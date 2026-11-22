@@ -66,7 +66,7 @@ constexpr char BUILD_TIME[] = __TIME__;
 namespace {
 
 ShaderInjectData shader_injection;
-static_assert(sizeof(ShaderInjectData) == 11 * 4 * sizeof(float), "Keep the DX9 c200-c210 injection layout in sync.");
+static_assert(sizeof(ShaderInjectData) == 12 * 4 * sizeof(float), "Keep the DX9 c200-c211 injection layout in sync.");
 // Capture controls once for all replaced draws in a host frame. Presentation
 // uses a fixed nit reference, so UI changes cannot rescale an older scene frame.
 ShaderInjectData frame_injection;
@@ -604,7 +604,24 @@ bool IsPsychoMode() {
 }
 
 bool IsPsychoV31Mode() {
-  return shader_injection.hdr >= 1.f && shader_injection.hdr <= 2.f && IsAdvancedSettings();
+  return shader_injection.hdr == 1.f && IsAdvancedSettings();
+}
+
+// PsychoV31's sliders (Attila's): 0 - max, 1 = its own.
+renodx::utils::settings::Setting* V31Slider(const std::string& key, float* binding, const std::string& label,
+                                            const std::string& tooltip, float max = 2.f, float default_value = 1.f) {
+  return new renodx::utils::settings::Setting{
+      .key = key,
+      .binding = binding,
+      .default_value = default_value,
+      .label = label,
+      .section = "Psycho V31",
+      .tooltip = tooltip,
+      .max = max,
+      .format = "%.2f",
+      .is_enabled = IsPsychoV31Mode,
+      .is_visible = IsPsychoV31Mode,
+  };
 }
 
 bool IsPsychoV35Mode() {
@@ -826,58 +843,74 @@ void OnPresentFrame(
   frame_latched = false;
 }
 
-// Reset (Extended) and SDR: every look control at its default.
-void ApplyDefaultLook(float rendering_mode) {
-  // Every look row (Motion Blur and Depth of Field at the game's 1 too); Peak, Paper White, UI and Output kept.
+// The Rendering Mode row's labels; the shader's mode (shared.h hdr) skips 2 (PsychoV31 Full Replacement until 2026-11-22).
+constexpr float RENDERING_MODE_SDR = 0.f;
+constexpr float RENDERING_MODE_PSYCHO_V35 = 2.f;
+constexpr float RENDERING_MODE_EXTENDED = 3.f;
+
+// Every look row at its default (Motion Blur, Depth of Field and Video AutoHDR as given); Peak, Paper White, UI and
+// Output kept. PsychoV31's are Attila's (twattila/addon.cpp).
+void ApplyLook(float rendering_mode, float motion_blur, float video_autohdr) {
   renodx::utils::settings::UpdateSettings({
       {"rendering_mode", rendering_mode},
 
       // PsychoV31
-      {"exposure", 1.f},
-      {"highlights", 1.f},
-      {"shadows", 1.f},
-      {"contrast", 1.f},
-      {"purity_scale", 1.f},
-      {"cone_response_exponent", 1.f},
-      {"hue_shift", 2.f},
+      {"v31_exposure", 1.f},
+      {"v31_highlights", 1.f},
+      {"v31_shadows", 1.f},
+      {"v31_contrast", 1.f},
+      {"v31_highlight_contrast", 1.f},
+      {"v31_shadow_contrast", 1.f},
+      {"v31_flare", 0.f},
+      {"v31_saturation", 1.f},
+      {"v31_dechroma", 0.f},
+      {"v31_highlight_saturation", 0.7f},
+      {"v31_roll_off", 1.f},
+      {"v31_gamut_compression", 1.f},
+      {"v31_gamut_compression_mode", 1.f},
+      {"v31_highlight_hue_shift", 0.04f},
+      {"v31_highlight_saturation_shift", 0.f},
 
       // Extra
       {"bloom", 1.f},
       {"vignette", 1.f},
-      {"motion_blur",1.f},
-      {"depth_of_field",1.f},
-      {"video_autohdr", 0.f},
+      {"motion_blur", motion_blur},
+      {"depth_of_field", 1.f},
+      {"video_autohdr", video_autohdr},
       {"video_dithering", 1.f},
   });
   renodx::utils::settings::UpdateSettings(twattila::psycho35::Defaults(HUE_CLIP_DEFAULT));
 }
 
+// Reset (Extended) and SDR: every look control at its default.
+void ApplyDefaultLook(float rendering_mode) {
+  ApplyLook(rendering_mode, 1.f, 0.f);
+}
+
 // ATN 2026-11-12: Musa's PsychoV35 at its defaults (the V35 fit, test/tw_ruse_bridge v35_fit.cpp: already the game's
-// picture below white after the map's response); PsychoV31's sliders as before, for its modes.
+// picture below white after the map's response); Motion Blur off (ATN 11-22, decisions 35); Video AutoHDR 0.2
+// (hdr-review-rules).
 void ApplyPsychoRecommended() {
-  // The look rows (Motion Blur off: ATN 11-22, decisions 35; Video AutoHDR 0.2, hdr-review-rules); Peak, Paper White, UI
-  // and Output kept.
-  renodx::utils::settings::UpdateSettings(twattila::psycho35::Defaults(HUE_CLIP_DEFAULT));
-  renodx::utils::settings::UpdateSettings({
-      {"rendering_mode", 3.f},
+  ApplyLook(RENDERING_MODE_PSYCHO_V35, 0.f, 0.2f);
+}
 
-      // PsychoV31
-      {"exposure", 1.f},
-      {"highlights", 1.65f},
-      {"shadows", 1.f},
-      {"contrast", 1.f},
-      {"purity_scale", 1.f},
-      {"cone_response_exponent", 1.f},
-      {"hue_shift", 2.f},
+// Rendering Mode until 2026-11-22 (no RenderingModeLayout key saved): 0 SDR, 1 PsychoV31 Native Tone, 2 PsychoV31 Full
+// Replacement, 3 PsychoV35, 4 Extended. Each saved preset moves once (Full Replacement to PsychoV31) and keeps the key
+// (the row's own, saved with the others from then on).
+constexpr int RENDERING_MODE_LAYOUT = 2;
 
-      // Extra
-      {"bloom", 1.f},
-      {"vignette", 1.f},
-      {"motion_blur",0.f},
-      {"depth_of_field",1.f},
-      {"video_autohdr", 0.2f},
-      {"video_dithering", 1.f},
-  });
+void MoveSavedRenderingModes() {
+  for (const char* preset : {"-preset1", "-preset2", "-preset3"}) {
+    const std::string section = renodx::utils::settings::global_name + preset;
+    int layout = 0;
+    float saved = 0.f;
+    if (reshade::get_config_value(nullptr, section.c_str(), "RenderingModeLayout", layout)
+        || !reshade::get_config_value(nullptr, section.c_str(), "rendering_mode", saved)) {
+      continue;
+    }
+    reshade::set_config_value(nullptr, section.c_str(), "rendering_mode", (saved >= 2.f) ? std::max(saved - 1.f, 1.f) : saved);
+    reshade::set_config_value(nullptr, section.c_str(), "RenderingModeLayout", RENDERING_MODE_LAYOUT);
+  }
 }
 
 renodx::mods::shader::CustomShaders custom_shaders;
@@ -951,17 +984,26 @@ void BuildRuntimeData() {
           .key = "rendering_mode",
           .binding = &shader_injection.hdr,
           .value_type = renodx::utils::settings::SettingValueType::INTEGER,
-          .default_value = 3.f,
+          .default_value = RENDERING_MODE_PSYCHO_V35,
           .label = "Rendering Mode",
           .section = "General",
           .tooltip = "Needs the in-game HDR setting on.\n"
                      "SDR: the game's original picture (no tonemapper, highlights clip).\n"
-                     "PsychoV31 - Native Tone: applies PsychoV31 after the game's gamma/brightness response.\n"
-                     "PsychoV31 - Full Replacement: PsychoV31 replaces that response.\n"
+                     "PsychoV31: PsychoV31 after the map's own gamma/brightness, more grading sliders.\n"
                      "PsychoV35: Musa's PsychoV35 after the map's own gamma/brightness, with Hue Clip Emulation (Recommended).\n"
                      "Extended: the game's picture up to Paper White, its clipped highlights rolled off to Peak.\n"
                      "All HDR modes retain the game's colour grading, bloom and vignette.",
-          .labels = {"SDR", "HDR (PsychoV31 - Native Tone)", "HDR (PsychoV31 - Full Replacement)", "HDR (PsychoV35)", "HDR (Extended)"},
+          .labels = {"SDR", "HDR (PsychoV31)", "HDR (PsychoV35)", "HDR (Extended)"},
+          // The shader's modes: 0 SDR, 1 PsychoV31, 3 PsychoV35, 4 Extended.
+          .parse = [](float value) { return (value >= RENDERING_MODE_PSYCHO_V35) ? value + 1.f : value; },
+      },
+      new renodx::utils::settings::Setting{
+          // MoveSavedRenderingModes' mark: this preset's rendering_mode is in the labels above.
+          .key = "RenderingModeLayout",
+          .value_type = renodx::utils::settings::SettingValueType::INTEGER,
+          .default_value = static_cast<float>(RENDERING_MODE_LAYOUT),
+          .can_reset = false,
+          .is_visible = [] { return false; },
       },
       new renodx::utils::settings::Setting{
           .value_type = renodx::utils::settings::SettingValueType::BUTTON,
@@ -971,7 +1013,7 @@ void BuildRuntimeData() {
           .tooltip = "Selects HDR (Extended) with every look control at its default (Motion Blur and Depth of Field at 1).\n"
                      "Peak, Paper White, UI and Output are kept.",
           .on_change = []() {
-            ApplyDefaultLook(4.f);
+            ApplyDefaultLook(RENDERING_MODE_EXTENDED);
           },
       },
       new renodx::utils::settings::Setting{
@@ -982,7 +1024,7 @@ void BuildRuntimeData() {
           .tooltip = "For displays without HDR: Rendering Mode SDR and Output SDR (restart the game if it was HDR),\n"
                      "every look control at its default. Peak, Paper White and UI are kept.",
           .on_change = []() {
-            ApplyDefaultLook(0.f);
+            ApplyDefaultLook(RENDERING_MODE_SDR);
             renodx::utils::settings::UpdateSettings({{"SwapChainEncoding", static_cast<float>(twattila::output_encoding::SDR)}});
           },
       },
@@ -998,103 +1040,64 @@ void BuildRuntimeData() {
           },
       },
 
-      // Psycho V31 //////////////////////////////////////////////////////////////////////////////
+      // Psycho V31 (Attila's rows, twattila/addon.cpp) //////////////////////////////////////////////
+      V31Slider("v31_exposure", &shader_injection.v31_exposure, "Exposure", ""),
+      V31Slider("v31_highlights", &shader_injection.v31_highlights, "Highlights", ""),
+      V31Slider("v31_shadows", &shader_injection.v31_shadows, "Shadows", ""),
+      V31Slider("v31_contrast", &shader_injection.v31_contrast, "Contrast", "1 = PsychoV31's own."),
+      V31Slider("v31_highlight_contrast", &shader_injection.v31_highlight_contrast, "Highlight Contrast",
+                "Contrast above mid gray. 1 = PsychoV31's own."),
+      V31Slider("v31_shadow_contrast", &shader_injection.v31_shadow_contrast, "Shadow Contrast",
+                "Contrast below mid gray. 1 = PsychoV31's own."),
       new renodx::utils::settings::Setting{
-          .key = "exposure",
-          .binding = &shader_injection.exposure,
-          .value_type = renodx::utils::settings::SettingValueType::FLOAT,
-          .default_value = 1.00f,
-          .label = "Exposure",
+          .key = "v31_flare",
+          .binding = &shader_injection.v31_flare,
+          .default_value = 0.f,
+          .label = "Flare",
           .section = "Psycho V31",
-          .min = 0.00f,
-          .max = 2.00f,
+          .tooltip = "Deepens the darkest shadows. 0 = off.",
+          .max = 1.f,
           .format = "%.2f",
           .is_enabled = IsPsychoV31Mode,
+          .parse = [](float value) { return std::pow(value, 5.f); },
           .is_visible = IsPsychoV31Mode,
       },
+      V31Slider("v31_saturation", &shader_injection.v31_saturation, "Saturation / Purity", "1 = PsychoV31's own."),
+      V31Slider("v31_dechroma", &shader_injection.v31_dechroma, "Dechroma",
+                "Very bright colors fade toward white, as if overexposed. 0 = off.", 1.f, 0.f),
+      V31Slider("v31_roll_off", &shader_injection.v31_roll_off, "Highlight Roll-off",
+                "How soon highlights start to compress toward Peak. 0 = latest, 1 = default, 2 = soonest."),
+      V31Slider("v31_gamut_compression", &shader_injection.v31_gamut_compression, "Gamut Compression",
+                "Pulls colors your display can't show back inside its color space.\n"
+                "0 = off (the display clips them), 1 = full (default).",
+                1.f, 1.f),
       new renodx::utils::settings::Setting{
-          .key = "highlights",
-          .binding = &shader_injection.highlights,
-          .value_type = renodx::utils::settings::SettingValueType::FLOAT,
-          .default_value = 1.00f,
-          .label = "Highlights",
+          .key = "v31_gamut_compression_mode",
+          .binding = &shader_injection.v31_gamut_compression_mode,
+          .value_type = renodx::utils::settings::SettingValueType::INTEGER,
+          .default_value = 1.f,
+          .label = "Gamut Compression Mode",
           .section = "Psycho V31",
-          .min = 0.00f,
-          .max = 2.00f,
-          .format = "%.2f",
-          .is_enabled = IsPsychoV31Mode,
+          .tooltip = "The color space colors are fitted into.\n"
+                     "BT.2020: the whole HDR signal (default).\n"
+                     "Display P3: what most HDR monitors and TVs show. BT.709: SDR colors.",
+          .labels = {"BT.709", "BT.2020", "Display P3"},
+          .is_enabled = [] { return IsPsychoV31Mode() && IsHdrOutput(); },
+          // PsychoV31's modes: 0 BT.709, 1 BT.2020, 3 Display P3.
+          .parse = [](float value) { return (value == 2.f ? 3.f : value); },
           .is_visible = IsPsychoV31Mode,
       },
-      new renodx::utils::settings::Setting{
-          .key = "shadows",
-          .binding = &shader_injection.shadows,
-          .value_type = renodx::utils::settings::SettingValueType::FLOAT,
-          .default_value = 1.00f,
-          .label = "Shadows",
-          .section = "Psycho V31",
-          .min = 0.00f,
-          .max = 2.00f,
-          .format = "%.2f",
-          .is_enabled = IsPsychoV31Mode,
-          .is_visible = IsPsychoV31Mode,
-      },
-      new renodx::utils::settings::Setting{
-          .key = "contrast",
-          .binding = &shader_injection.contrast,
-          .value_type = renodx::utils::settings::SettingValueType::FLOAT,
-          .default_value = 1.00f,
-          .label = "Contrast",
-          .section = "Psycho V31",
-          .min = 0.00f,
-          .max = 2.00f,
-          .format = "%.2f",
-          .is_enabled = IsPsychoV31Mode,
-          .is_visible = IsPsychoV31Mode,
-      },
-      new renodx::utils::settings::Setting{
-          .key = "purity_scale",
-          .binding = &shader_injection.saturation,
-          .value_type = renodx::utils::settings::SettingValueType::FLOAT,
-          .default_value = 1.00f,
-          .label = "Saturation / Purity",
-          .section = "Psycho V31",
-          .min = 0.00f,
-          .max = 2.00f,
-          .format = "%.2f",
-          .is_enabled = IsPsychoV31Mode,
-          .is_visible = IsPsychoV31Mode,
-      },
-      new renodx::utils::settings::Setting{
-          .key = "cone_response_exponent",
-          .binding = &shader_injection.cone_response_exponent,
-          .value_type = renodx::utils::settings::SettingValueType::FLOAT,
-          .default_value = 1.00f,
-          .label = "Cone Response Exponent",
-          .section = "Psycho V31",
-          .tooltip = "Multiplies Contrast to set PsychoV31's cone-response power.",
-          .min = 0.00f,
-          .max = 2.00f,
-          .format = "%.2f",
-          .is_enabled = IsPsychoV31Mode,
-          .is_visible = IsPsychoV31Mode,
-      },
-
-      new renodx::utils::settings::Setting{
-          .key = "hue_shift",
-          .binding = &shader_injection.hue_shift,
-          .value_type = renodx::utils::settings::SettingValueType::FLOAT,
-          .default_value = 2.f,
-          .label = "Highlight Hue Shift",
-          .section = "Psycho V31",
-          .tooltip = "Both PsychoV31 modes. 1 = bisector hue, 2 = cone-response hue (default).\n"
-                     "Intermediate values blend these hue directions according to colour brightness.\n"
-                     "Affects all hues; it does not select a fixed red/orange/yellow target.",
-          .min = 1.f,
-          .max = 2.f,
-          .format = "%.2f",
-          .is_enabled = IsPsychoV31Mode,
-          .is_visible = IsPsychoV31Mode,
-      },
+      V31Slider("v31_highlight_saturation", &shader_injection.v31_highlight_saturation, "Highlight Saturation",
+                "Saturation of bright colors. 0 = less, 1 = PsychoV31's own, 2 = more. Default 0.70.", 2.f, 0.7f),
+      V31Slider("v31_highlight_hue_shift", &shader_injection.v31_highlight_hue_shift, "Highlight Hue Shift",
+                "Bright colors take the SDR image's hues: fire more orange / yellow, less pink.\n"
+                "0 = off, 1 = SDR hues. Default 0.04.",
+                1.f, 0.04f),
+      V31Slider("v31_highlight_saturation_shift", &shader_injection.v31_highlight_saturation_shift,
+                "Highlight Saturation Shift",
+                "Gives bright colors the saturation of the SDR image (fire cores less pale and pink).\n"
+                "0 = off (default), 1 = SDR's.",
+                1.f, 0.f),
 
       // Extra //////////////////////////////////////////////////////////////////////////////////
       new renodx::utils::settings::Setting{
@@ -1219,9 +1222,11 @@ void ConfigureAddon() {
 
   // Construct the non-trivial containers here rather than during DLL loading.
   BuildRuntimeData();
+  // Before any setting loads (and before the first-start check reads rendering_mode).
+  MoveSavedRenderingModes();
 
   // Shaders: DX9 has no constant buffers, the injection goes into pixel shader
-  // constants c200-c210 (11 registers, shared.h; c210 the rays' texel). The game's shaders use the low registers.
+  // constants c200-c211 (12 registers, shared.h; c210 the rays' texel). The game's shaders use the low registers.
   renodx::mods::shader::force_pipeline_cloning = true;
   renodx::mods::shader::expected_constant_buffer_space = 50;
   renodx::mods::shader::expected_constant_buffer_index = 13;
@@ -1284,7 +1289,7 @@ void ConfigureAddon() {
     twattila::output_encoding::Configure({
         .shader_encoding = &shader_injection.swap_chain_encoding,
         .setting = static_cast<int>(setting->GetValue()),
-        .first_start_without_hdr = []() { ApplyDefaultLook(0.f); },
+        .first_start_without_hdr = []() { ApplyDefaultLook(RENDERING_MODE_SDR); },
         .first_start_key = "rendering_mode",
         .recommended_preset = &ApplyPsychoRecommended,
         .log_name = "[R.U.S.E.]",

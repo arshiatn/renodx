@@ -253,8 +253,11 @@ static ruse::ShaderInjectData Injection(float mode) {
   si.vignette = 1.f;
   si.motion_blur = 1.f;
   si.depth_of_field = 1.f;
-  si.exposure = si.highlights = si.shadows = si.contrast = si.saturation = si.cone_response_exponent = 1.f;
-  si.hue_shift = 2.f;
+  si.v31_exposure = si.v31_highlights = si.v31_shadows = si.v31_contrast = 1.f;
+  si.v31_highlight_contrast = si.v31_shadow_contrast = si.v31_saturation = 1.f;
+  si.v31_highlight_saturation = 0.7f;
+  si.v31_roll_off = si.v31_gamut_compression = si.v31_gamut_compression_mode = 1.f;
+  si.v31_highlight_hue_shift = 0.04f;
   si.hue_clip = HUE_CLIP;
   si.v35_exposure = si.v35_highlights = si.v35_shadows = si.v35_contrast = 1.f;
   si.v35_highlight_contrast = si.v35_shadow_contrast = 1.f;

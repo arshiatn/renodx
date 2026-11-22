@@ -14,8 +14,44 @@
 #endif
 
 #include "../shared.h"
-#include "../psycho_test31.hlsli"
+#if (__SHADER_TARGET_MAJOR == 3)
+// SM3: fxc lowers isinf() to rcp(x) == 0 and then miscompiles V31 (the whole
+// tonemapper folds to black). SM3 has no reliable NaN/Inf anyway: checks off.
+#define isnan(x) ((x) != (x))
+#define isinf(x) ((x) != (x))
+#endif
+#include "../../twattila/psycho_test31.hlsli"
 #include "../../twattila/psycho35.hlsli"
+
+// PsychoV31 as Attila's (twattila/hdr_to_screen.hlsli ApplyPsychoV31, its rows), anchored at mid gray after the map's
+// response; `sdr` the clipped SDR picture its Highlight Hue / Saturation Shift go toward.
+float3 ApplyPsychoV31(float3 color, float3 sdr) {
+  // SDR output: BT.709 (its chain is BT.709).
+  const int target_gamut = (SI.swap_chain_encoding == 2.f) ? renodx::tonemap::psychov::CUSTOM_PSYCHO31_TARGET_GAMUT_BT709
+                                                           : int(SI.v31_gamut_compression_mode);
+  const float compression = 1.f + 0.5f * SI.v31_roll_off * SI.v31_roll_off;
+  float3 result = renodx::tonemap::psychov::custom_psychotm_test31(
+      color, HDR_PEAK, SI.v31_exposure, SI.v31_highlights, SI.v31_shadows, SI.v31_contrast, SI.v31_flare,
+      SI.v31_highlight_contrast, SI.v31_shadow_contrast, SI.v31_saturation, SI.v31_highlight_saturation,
+      SI.v31_dechroma, 0.18f, 0.18f, 0.f, SI.v31_gamut_compression, target_gamut, compression, 1.f, 0.5f, 0.f,
+      renodx::tonemap::psychov::PSYCHO30_SOURCE_BOUNDARY_BT709, 1.f);
+  const float scene_y = renodx::color::y::from::BT709(color * SI.v31_exposure);
+  [branch]
+  if ((SI.v31_highlight_hue_shift > 0.f || SI.v31_highlight_saturation_shift > 0.f) && scene_y > 0.18f) {
+    const float t = saturate(log2(scene_y / 0.18f) / log2(1.f / 0.18f));
+    const float weight = t * t * (3.f - 2.f * t);
+    result = renodx::color::correct::Hue(result, sdr, SI.v31_highlight_hue_shift * weight);
+    [branch]
+    if (SI.v31_highlight_saturation_shift > 0.f) {
+      result = renodx::tonemap::psychov::ShiftSaturationToward(result, sdr, SI.v31_highlight_saturation_shift * weight);
+    }
+  }
+  [branch]
+  if (SI.v31_gamut_compression > 0.f) {
+    result = renodx::tonemap::psychov::FitToTargetGamut(result, target_gamut);
+  }
+  return result;
+}
 
 float4 PostProcess[11] : register(c0);
 #define OverlayColor      PostProcess[1].xyz
@@ -119,28 +155,11 @@ float4 main(float2 v0 : TEXCOORD0, float2 v1 : TEXCOORD1, float2 v2 : TEXCOORD2)
   color *= vignette;
 #endif
 
-  float psycho_anchor_in = 0.18f;
-  bool direct_response = false;
-  [branch]
-  if (hdr_mode == 2 && Gamma > 0.0001f && Brightness > 0.0001f) {
-    // Under the retained gamma-2.2 output assumption, the decoded neutral is
-    // V(x) = (Brightness * x^Gamma)^2.2. Calibrate in the same domain as Psycho input.
-    float log_anchor = (log2(0.18f) - 2.2f * log2(Brightness)) / Gamma;
-    if (log_anchor >= -16.f && log_anchor <= 16.f) {
-      psycho_anchor_in = exp2(log_anchor);
-      direct_response = true;
-    }
-  }
-
-  // Every mode but Full Replacement keeps the native response: the map's Brightness / Gamma grade, whose clip at 1 is the
-  // game's only tone mapping (test/tw_psychov35 part 6: its slope and colours kept there); degenerate anchors too.
-  // `responded`: the SDR picture before its clip.
+  // Every mode keeps the native response: the map's Brightness / Gamma grade, whose clip at 1 is the game's only tone
+  // mapping (test/tw_psychov35 part 6: its slope and colours kept there). `responded`: the SDR picture before its clip.
   const float luma = dot(color, kLuma);
   const float3 responded = ((luma > 0.f) ? color * pow(luma, Gamma - 1.f) : 0.f) * Brightness;
-  [branch]
-  if (!direct_response) {
-    color = responded;
-  }
+  color = responded;
 
   if (!hdr) {
     if (!injection_valid) return float4(saturate(color), 1.f);
@@ -149,7 +168,7 @@ float4 main(float2 v0 : TEXCOORD0, float2 v1 : TEXCOORD1, float2 v2 : TEXCOORD2)
     return float4(renodx::color::gamma::EncodeSafe(color), 1.f);
   }
 
-  // The HDR modes replace the clip (V31 Full Replacement the response too) and retain decoded RGB ratios.
+  // The HDR modes replace the clip and retain decoded RGB ratios.
   color = renodx::color::gamma::DecodeSafe(color);
   [branch]
   if (hdr_mode == 4) {
@@ -165,7 +184,7 @@ float4 main(float2 v0 : TEXCOORD0, float2 v1 : TEXCOORD1, float2 v2 : TEXCOORD2)
     }
     color = ApplyPsychoV35(color, HDR_PEAK, SI.swap_chain_encoding == 2.f);
   } else {
-    color = ApplyPsychoV31Reference(color, psycho_anchor_in);
+    color = ApplyPsychoV31(color, renodx::color::gamma::DecodeSafe(saturate(responded)));
   }
   color *= SI.diffuse_white_nits / RUSE_REFERENCE_WHITE;
   return float4(renodx::color::gamma::EncodeSafe(color), 1.f);

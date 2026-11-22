@@ -10,12 +10,13 @@ tone maps. The game has no tone mapper of its own; its 8-bit back buffer clips a
 | Mode | Behaviour |
 |---|---|
 | SDR | The game's own picture (its map response, clipped highlights), scaled by Paper White. |
-| PsychoV31 - Native Tone | PsychoV31 after the map's gamma / brightness response. |
-| PsychoV31 - Full Replacement | PsychoV31 in place of that response (the earlier builds' last V31 mode). |
+| PsychoV31 | PsychoV31 after the map's gamma / brightness response, with Attila's V31 rows and defaults (Highlight Saturation 0.7, Highlight Hue Shift 0.04, Highlight Saturation Shift, Gamut Compression Mode, ...). Full Replacement (V31 in place of the response) is gone since 2026-11-22 (ATN: one V31 mode). |
 | PsychoV35 | Recommended and the default for new players. Musa's PsychoV35 (`twattila/psycho_test35.hlsli`) with its own sliders (`v35_*`, `twattila/psycho35_settings.hpp`) and Hue Clip Emulation (default 100), in place of the game's clip at 1, after the map's Brightness / Gamma response (test/tw_psychov35 part 6: slope at grey = the map's Gamma, the 15 pre-inverted markers at their authored colour). |
 | Extended | The SDR picture up to Paper White, each channel above it rolled off to Peak (Ryse fix32's Neutwo shoulder). Reset selects it. |
 
-The `rendering_mode` key: 0 SDR, 1 Native Tone, 2 Full Replacement, 3 PsychoV35, 4 Extended. Output: HDR10, scRGB, SDR or
+The `rendering_mode` key: 0 SDR, 1 PsychoV31, 2 PsychoV35, 3 Extended (the shader's `hdr`: 0, 1, 3, 4). A preset saved
+before (no `RenderingModeLayout` key) moves once at the start: Native Tone and Full Replacement to PsychoV31, PsychoV35 and
+Extended to theirs. Output: HDR10, scRGB, SDR or
 Auto (default: scRGB with Windows HDR on, else SDR; `twattila/output_encoding.hpp`). SDR output keeps the game's picture
 (Peak, Paper White and UI at the back buffer's 203-nit white). A first start without Windows HDR takes the SDR preset;
 Output Auto switches to Recommended and back as Windows HDR changes.
@@ -127,8 +128,8 @@ installed.`); the proxy's overlay stays.
 Gamma 2.2 is the mod's working decode / encode. The final response is `Brightness * rgb * luma^(Gamma - 1)` (the map's
 c5.x / c6.x, per-map TPostProcess values: `tools/nontw/ruse/map_postprocess.tsv`).
 
-The injection: `ShaderInjectData`, 44 floats in DX9 c200-c210 (the game's shaders read c0-c199; c210 holds the rays'
-texel size for the patched shaders); the proxy reads it at b13.
+The injection: `ShaderInjectData`, 48 floats in DX9 c200-c211 (the game's shaders read c0-c199; c210 holds the rays'
+texel size for the patched shaders, so V31's last two sliders went to c211); the proxy reads it at b13.
 
 ## Build and verification
 
