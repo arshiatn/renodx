@@ -1340,11 +1340,6 @@ void ConfigureAddon() {
     if (setting->key == "light_bounce_strength") {
       setting->tooltip = "Lit ground and walls bounce their light and colour into nearby shadows.\n1: physically correct; 0: off.";
     }
-    // Auto Thickness on by default, as GT-VBAO's (ATN 2026-11-22, every game and preset).
-    if (setting->key == "light_bounce_auto_thickness") {
-      setting->default_value = 1.f;
-      setting->label = "Auto Thickness";
-    }
     if (setting->key == "light_bounce_temporal" || setting->key == "light_bounce_denoise" || setting->key == "light_bounce_multi_bounce") {
       setting->is_visible = [] { return divinity2::ray_tracing::sliders.light_bounce == 0.f; };
     }
