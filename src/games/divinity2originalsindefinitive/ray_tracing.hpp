@@ -74,7 +74,7 @@ namespace internal {
 // The perspective camera's sun shadow masks (CascadedPCF / PCSS / VSM / Unfiltered / ShadowsDebug x 2 or 4 cascades x
 // 1024 or 2048, EngineShaders.pak; the debug ones share bytes across sizes). The orthographic camera's have no rays (no
 // jittered camera there).
-constexpr std::array<uint32_t, 16> SUN_MASK_SHADERS = {0xD91F061A, 0xC1768EDE, 0x59902559, 0x767A46DF,  // PCF
+constexpr std::array<uint32_t, 16> SUN_MASK_SHADERS = {0xD91F061A, 0xC1768EDE, 0x59902559, 0x767A46DF,  // PCF (2048 replaced)
                                                        0x772DD22F, 0x2087D506, 0x55D4F3B3, 0x34974AB4,  // PCSS (replaced)
                                                        0x9ACAC163, 0x5F71F674,                          // VSM
                                                        0x9BC27A7E, 0x16097D3D,                          // Unfiltered

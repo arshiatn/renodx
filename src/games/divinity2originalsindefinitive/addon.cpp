@@ -45,6 +45,7 @@
 #include "./dlaa.hpp"
 #include "./ray_tracing.hpp"
 #include "./screen_space.hpp"
+#include "./shadow_map.hpp"
 #include "./shared.h"
 
 const std::string build_date = __DATE__;
@@ -54,6 +55,7 @@ namespace {
 
 ShaderInjectData shader_injection;
 float current_settings_mode = 0.f;
+float shadow_map_size = 0.f;  // 0: the game's 2048 cascades, 1: 4096 (shadow_map.hpp)
 
 bool IsAdvancedSettings() {
   return current_settings_mode >= 1.f;
@@ -1274,7 +1276,8 @@ void ConfigureAddon() {
         .on_drawn = divinity2::ray_tracing::OnAmbientPassDrawn,
     };
   }
-  // The sun shadow masks without code here (the replaced PCSS ones above): the rays' visibility in the filter's place.
+  // The sun shadow masks without code here (the replaced PCSS and 2048 PCF ones above): the rays' visibility in the
+  // filter's place.
   for (const uint32_t hash : divinity2::ray_tracing::internal::SUN_MASK_SHADERS) {
     if (custom_shaders.contains(hash)) continue;
     custom_shaders[hash] = {
@@ -1330,6 +1333,18 @@ void ConfigureAddon() {
       .section = twattila::feature_settings::AA_SECTION,
       .tooltip = "With ray-traced shadows: nothing is drawn into the game's sun shadow maps, the rays replace them. Faster.",
       .labels = {"Off", "On"},
+  });
+  settings.push_back(new renodx::utils::settings::Setting{
+      .key = "GraphicsShadowMapSize",
+      .binding = &shadow_map_size,
+      .value_type = renodx::utils::settings::SettingValueType::INTEGER,
+      .default_value = 0.f,
+      .label = "Shadow Map Size",
+      .section = twattila::feature_settings::AA_SECTION,
+      .tooltip = "Sharper sun shadows at the game's highest Shadow Quality. More video memory.\n"
+                 "Applies after a restart.",
+      .labels = {"2048 (Game's)", "4096"},
+      .on_change = [] { divinity2::shadow_map::Set(shadow_map_size != 0.f); },
   });
   // Global Illumination's rows (GT-VBGI's, lighting_settings'; Strength also the rays' and the paths'), the
   // screen-space search's off under the rays; GT-VBGI's own smoothing rows shown with it alone (the rays' bounce here
@@ -1493,6 +1508,8 @@ bool AttachAddon() {
   twattila::graphics_page::ClearSavedRows(3, {"ssao_auto_thickness", "light_bounce_auto_thickness"});
   renodx::utils::settings::Use(DLL_PROCESS_ATTACH, &settings, nullptr);
   twattila::test_hooks::Install(&settings, true, "[Divinity 2]");
+  // With the saved row, before the game makes its shadows.
+  divinity2::shadow_map::Install(shadow_map_size != 0.f);
   // A ray tracing row on at launch: its scene's shaders kept from the start (Specular Occlusion alone is none:
   // rt_scene::SettingsOf drops it).
   if (divinity2::ray_tracing::sliders.sun_shadows != 0.f || divinity2::ray_tracing::sliders.ambient_occlusion != 0.f
@@ -1524,6 +1541,7 @@ void DetachAddon() {
   divinity2::dlaa::Uninstall();
   divinity2::screen_space::Uninstall();
   divinity2::ray_tracing::Uninstall();
+  divinity2::shadow_map::Uninstall();
   twattila::frame_generation::Uninstall();
   twattila::reflex::Uninstall();
   // The fast draw dispatch detached before mods::shader (command_action).

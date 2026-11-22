@@ -12,6 +12,8 @@ together. Do not combine these shaders with the previous addon binary.
 - New: **Modded Auto Exposure (Experimental, off)** with its Sensitivity (1-8 stops, default 4): the meter ignores
   highlights above the sensitivity, so torches and spells no longer darken the scene.
 - New: **Fog (Experimental)** (0-2) and **Vignette** (0-1) rows, Advanced; 1 = the game's.
+- New: **Shadow Map Size** 4096 (off: the game's 2048), sharper sun shadows at the highest Shadow Quality, after a
+  restart.
 - New: **Auto Thickness** on by default for GT-VBAO and GT-VBGI (saved values cleared once).
 - Fixed: the auto-exposure meter skips a NaN / infinite scene pixel instead of spreading it.
 
@@ -304,6 +306,17 @@ Without the helper (`screen_space.hpp`, Experimental, off until a game run):
   after the game's sun mask is drawn, the occlusion multiplied into it: fine
   contact shadows over the game's maps. Under the rays' sun shadows the mask
   is theirs.
+- **Shadow Map Size** (`shadow_map.hpp`, default 2048 = the game's; applies
+  after a restart): 4096 cascades at the game's highest Shadow Quality (an
+  8192 x 8192 R16 atlas, 128 MB instead of 32). The exe's cascade size table
+  ({2048, 1024, 1024} by Shadow Quality) gets 4096, and the shader-set choice
+  (1024 or 2048 only, else the game's assert) takes "not 1024" as 2048, so
+  4096 uses the 2048 filters. Their 8 replacements (`shaders/pcf*2048`,
+  `pcss*2048`) take the atlas texel from its width (1 / 4096 the game's
+  constants, bit for bit; 1 / 8192 at 4096): each tile's edge clamp and the
+  smallest filter radius follow it, the largest radius stays the game's.
+  Unfiltered, VSM and the debug view have no size in their code. Not found
+  (another exe): the row does nothing.
 
 No RT/PT (Recommended) turns GT-VBAO, GT-VBGI and Bend on, as Attila's does.
 
