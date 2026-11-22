@@ -38,6 +38,7 @@
 #include "../twattila/feature_settings.hpp"
 #include "../twattila/frame_generation.hpp"
 #include "../twattila/graphics_page.hpp"
+#include "../twattila/output_encoding.hpp"
 #include "../twattila/pass_timing.hpp"
 #include "../twattila/psycho35_settings.hpp"
 #include "../twattila/reflex.hpp"
@@ -144,6 +145,18 @@ void ApplyResetPreset() {
   renodx::utils::settings::UpdateSettings(V35_GAME_RESPONSE);
 }
 
+// Recommended: PsychoV35 with ATN's bloom (its button; Output Auto once Windows HDR comes on).
+void ApplyRecommendedPreset() {
+  ApplyResetPreset();
+  renodx::utils::settings::UpdateSettings({{"tonemap_type", 4.f}, {"bloom", 0.44f}});
+}
+
+// SDR (monitors without HDR): Reset and Off, the game's own picture (its button; Output Auto's first start without
+// Windows HDR).
+void ApplySdrPreset() {
+  ApplyResetPreset();
+  renodx::utils::settings::UpdateSettings({{"tonemap_type", 0.f}});
+}
 
 bool ShowPsychoFireHue() {
   return ShowPsychoSettings() && shader_injection.fire_color_strength > 0.f;
@@ -285,10 +298,7 @@ renodx::utils::settings::Settings settings = {
         .group = "preset-buttons-0",
         .tooltip = "Recommended look: Vanilla+ (PsychoV35) with the game's darker shadows and stronger colours, Bloom 0.44.\n"
                    "Peak, Paper White, UI, Settings Mode and Output are kept.",
-        .on_change = []() {
-          ApplyResetPreset();
-          renodx::utils::settings::UpdateSettings({{"tonemap_type", 4.f}, {"bloom", 0.44f}});
-        },
+        .on_change = &ApplyRecommendedPreset,
     },
     new renodx::utils::settings::Setting{
         .value_type = renodx::utils::settings::SettingValueType::BUTTON,
@@ -307,10 +317,7 @@ renodx::utils::settings::Settings settings = {
         .tooltip = "For SDR monitors: Rendering Mode Off (the game's own picture).\n"
                    "Turn HDR off in the game's graphics options too.",
         .tint = 0xFFC107,
-        .on_change = []() {
-          ApplyResetPreset();
-          renodx::utils::settings::UpdateSettings({{"tonemap_type", 0.f}});
-        },
+        .on_change = &ApplySdrPreset,
     },
     new renodx::utils::settings::Setting{
         .value_type = renodx::utils::settings::SettingValueType::BUTTON,
@@ -979,25 +986,36 @@ void ConfigureAddon() {
   //     .usage_include = reshade::api::resource_usage::render_target,
   // });
 
-  // Appended Settings (HDR10)
+  // Output (twattila/output_encoding.hpp): the game makes its own HDR10 chain (game_owned_output: the chain and the proxy
+  // stay HDR10), decided at each new swap chain (device_loss's create_swapchain): Auto gives a first start without
+  // Windows HDR the SDR preset, the Recommended one when Windows HDR comes on, as the other games. The row's values are
+  // HDR10 (0, as saved before) and Auto.
   {
-      auto* setting = new renodx::utils::settings::Setting{
-          .key = "SwapChainEncoding",
-          .value_type = renodx::utils::settings::SettingValueType::INTEGER,
-          .default_value = 0.f,
-          .label = "Output",
-          .section = "Output (Restart Required)",
-          // .tooltip = "HDR10: 10bit, enough quality (banding?).\nscRGB: 16bit, overkill quality.",
-          // .labels = {"HDR10", "scRGB"},
-          .tooltip = "HDR10: 10bit",
-          .labels = {"HDR10"},
-          .is_global = true,
-      };
-      renodx::utils::settings::LoadSetting(renodx::utils::settings::global_name, setting);
-      auto v = setting->GetValue();
-      shader_injection.swap_chain_encoding = v;
-      renodx::mods::swapchain::SetUseHDR10(v == 0);
-      settings.push_back(setting);
+    auto* setting = new renodx::utils::settings::Setting{
+        .key = "SwapChainEncoding",
+        .value_type = renodx::utils::settings::SettingValueType::INTEGER,
+        .default_value = 1.f,
+        .label = "Output",
+        .section = "Output (Restart Required)",
+        .tooltip = "The game makes its own HDR10 output (HDR on or off in its graphics options).\n"
+                   "Auto (default): a first start without Windows HDR gets the SDR preset, Recommended once Windows HDR is on.\n"
+                   "HDR10: the presets stay as you set them.",
+        .labels = {"HDR10", "Auto"},
+        .is_global = true,
+    };
+    renodx::utils::settings::LoadSetting(renodx::utils::settings::global_name, setting);
+    renodx::mods::swapchain::SetUseHDR10(true);
+    twattila::output_encoding::Configure({
+        .shader_encoding = &shader_injection.swap_chain_encoding,
+        .setting = (setting->GetValue() == 0.f ? twattila::output_encoding::HDR10 : twattila::output_encoding::AUTO),
+        .hdr_encoding = [](int) { return twattila::output_encoding::HDR10; },
+        .first_start_without_hdr = &ApplySdrPreset,
+        .first_start_key = "tonemap_type",
+        .recommended_preset = &ApplyRecommendedPreset,
+        .log_name = "[Divinity 2]",
+        .game_owned_output = true,
+    });
+    settings.push_back(setting);
   }
 
   // Experimental, off (D2-8b): the game keeps its scene (lighting, forward passes, bloom, PPApplyLUT's input) in
@@ -1430,8 +1448,9 @@ bool AttachAddon() {
       || divinity2::ray_tracing::sliders.light_bounce != 0.f || divinity2::ray_tracing::sliders.reflections != 0.f) {
     divinity2::ray_tracing::Install();
   }
-  // Before the swap chain mod (below): a removed device's chain let go, the no-frame limit and stall log after it. The
-  // output stays HDR10 (no Output choice to decide, no flip chain let go before the next).
+  // Before the swap chain mod (below): a removed device's chain let go, the no-frame limit and stall log after it, the
+  // Output decided for each new chain (presets only: the game's own HDR10 chain stays; no flip chain let go before the
+  // next).
   twattila::device_loss::Install();
   renodx::mods::swapchain::Use(DLL_PROCESS_ATTACH, &shader_injection);
   renodx::mods::shader::Use(DLL_PROCESS_ATTACH, custom_shaders, &shader_injection);

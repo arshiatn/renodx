@@ -288,8 +288,13 @@ Not yet: render scale below 100%, the game's settings above its maximum.
   next frame into `divinity2_pass_timing.txt` next to `EoCApp.exe`.
 - A removed device (GPU reset): `twattila/device_loss.hpp` lets the old chain go,
   logs the reason and closes the game when no frame comes for 90 s with its window
-  in front; the
-  output stays HDR10 (no Output choice to decide).
+  in front. The game's own HDR10 chain stays as the game makes it.
+- **Output** (Output section): **Auto** (default; `twattila/output_encoding.hpp`
+  with `game_owned_output`, decided at each new swap chain): a first start
+  without Windows HDR gets the SDR preset, Recommended once Windows HDR comes on,
+  until a row is changed, as the other games. **HDR10** (the earlier only value,
+  kept for saved settings): presets stay as set. The chain, the proxy and
+  frame generation's picture stay the game's own (the proxy passes it through).
 - `RENODX_TW_SET` / `RENODX_TW_SHOT` (or `renodx_test_hooks.txt` next to the exe)
   set rows and take screenshots in scripted runs.
 - ReShade: `dxgi.dll` in `DefEd\bin` today. Norbyte's Script Extender installs
