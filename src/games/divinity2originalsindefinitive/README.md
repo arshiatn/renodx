@@ -32,6 +32,20 @@ take the sun's angle from `LightProperties.x`; the row scales its tangent, the
 light size that sets the blocker search and the penumbra, as Divinity 1's row
 does. 1 is the game's bytes.
 
+**Fog (Experimental, Extra, default 1)** and **Vignette (Extra, default 1):**
+DeferredFog's height and distance fog (fog00 / fog01, the perspective and the
+orthographic camera's) and PPVignette(_HDR)'s mask (vignette00 / vignette01,
+HDR and SDR) times the row; 1 is the game's (fog: the change skipped at 1;
+vignette: x 1). The vignette is not in a traced frame yet.
+
+**Modded Auto Exposure (Experimental, Extra, off):** the meter's first
+downsample (PPDownSampleLog2, autoexposure00) counts each sample at most
+2^Sensitivity (default 4) times the exposed scene's steady average (1 / 4.8:
+the scene is exposed by the last frame's exposure, PPLuminanceAccum settles it
+there), its colour kept, so the sun, fires and spells darken the picture less;
+the picture itself is untouched. Off: the game's own meter (it already takes
+log2 above 2). The Total War games' rows and keys.
+
 PsychoV35 replaces everything after the game's white balance and regional
 grading (the untonemapped scene-linear point, `t00` before the former V30 call),
 like V30: no curve runs on another curve's output. It has no fire rows: Hue Clip
@@ -261,6 +275,13 @@ Without the helper (`screen_space.hpp`, Experimental, off until a game run):
   (Experimental, off; shs2_ 2026-11-17): each sample's depth at its own place
   between pixels where the four around it lie on one plane (twattila/bitmask.hlsli
   BitmaskPlaneDepth), so open ground seen at a low angle no longer shades itself.
+  On WARP over open flat ground as the game's linear depth holds it (view z / far,
+  1280 x 720, camera 12 m up, Radius 1 m; the right answer is 1): off, mean 0.975 /
+  0.979 / 0.986 / 0.992 at 13.6 / 30 / 45 / 60 degrees down, 36-41 % of pixels
+  below 0.99, the lowest 0.56; on, 0.99996 - 0.99999, under 0.2 % below 0.99 (the
+  lowest 0.73 - 0.92, single pixels). Auto Thickness changes neither on flat ground.
+  Auto Thickness (GT-VBAO's and GT-VBGI's) is on by default (ATN 2026-11-22, every
+  game); presets saved at the old default take it once (SettingsRevision 3).
 - **GT-VBGI** (Global Illumination's method, Strength above 0 with the rays'
   bounce off): the Total War games' passes (`talesofarise_dlss/ue_light_bounce.hpp`;
   `bounce_gbuffer.hlsli` reads GBuffer1-3 and LinearizeDepth's depth through
@@ -281,7 +302,7 @@ Not yet: render scale below 100%, the game's settings above its maximum.
 ## Data runs and installing
 
 - **Trace One Frame** (Advanced, Debug), `renodx_trace_now` next to the exe or
-  `RENODX_TW_SET`'s `trace` key: `tales_frame_trace.txt` next to `EoCApp.exe`
+  `RENODX_TW_SET`'s `trace` key: `divinity2_frame_trace.txt` next to `EoCApp.exe`
   with every draw / dispatch, their formats, PPComputeLUT's cb0 (each LUT, HDR
   and the inventory's SDR) and PerView b12 at the sight pass.
 - **Time Each Pass (One Frame)** (Advanced, Debug): every pass's GPU time of the

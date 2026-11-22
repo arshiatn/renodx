@@ -80,6 +80,15 @@ struct ShaderInjectData {
 
   // Experimental, 1 = the game's: the PCSS sun shadows' light size (tan of the sun's angle) x this.
   float sun_shadow_softness;
+
+  // Experimental, 0 = off: Modded Auto Exposure (autoexposure00, PPDownSampleLog2), each metered sample at most
+  // 2^headroom_stops x the exposed scene's steady average.
+  float auto_exposure_highlight_protection;
+  float auto_exposure_highlight_headroom_stops;
+
+  // 1 = the game's: PPVignette(_HDR)'s mask (vignette00 / 01) and DeferredFog's height and distance fog (fog00 / 01) x these.
+  float vignette;
+  float fog_strength;
 };
 
 #define SI shader_injection

@@ -140,6 +140,10 @@ void ApplyResetPreset() {
       {"vanilla_per_channel_shoulder", 1.f},
       {"exact_lut_sampling", 0.f},
       {"sun_shadow_softness", 1.f},
+      {"auto_exposure_highlight_protection", 0.f},
+      {"auto_exposure_highlight_headroom_stops", 4.f},
+      {"fog_strength", 1.f},
+      {"vignette", 1.f},
   });
   renodx::utils::settings::UpdateSettings(twattila::psycho35::Defaults(HUE_CLIP_DEFAULT));
   renodx::utils::settings::UpdateSettings(V35_GAME_RESPONSE);
@@ -741,6 +745,57 @@ renodx::utils::settings::Settings settings = {
         .format = "%.2f",
         .is_visible = IsAdvancedSettings,
     },
+    new renodx::utils::settings::Setting{
+        .key = "fog_strength",
+        .binding = &shader_injection.fog_strength,
+        .default_value = 1.f,
+        .label = "Fog (Experimental)",
+        .section = "Extra",
+        .tooltip = "How thick the distance and height fog is. 1: the game's.",
+        .min = 0.f,
+        .max = 2.f,
+        .format = "%.2f",
+        .is_visible = IsAdvancedSettings,
+    },
+    new renodx::utils::settings::Setting{
+        .key = "vignette",
+        .binding = &shader_injection.vignette,
+        .default_value = 1.f,
+        .label = "Vignette",
+        .section = "Extra",
+        .tooltip = "How dark the picture's edges get where the game darkens them. 1: the game's; 0: none.",
+        .min = 0.f,
+        .max = 1.f,
+        .format = "%.2f",
+        .is_visible = IsAdvancedSettings,
+    },
+    // The Total War games' two rows and keys (autoexposure00, PPDownSampleLog2).
+    new renodx::utils::settings::Setting{
+        .key = "auto_exposure_highlight_protection",
+        .binding = &shader_injection.auto_exposure_highlight_protection,
+        .value_type = renodx::utils::settings::SettingValueType::BOOLEAN,
+        .default_value = 0.f,
+        .label = "Modded Auto Exposure (Experimental)",
+        .section = "Extra",
+        .tooltip = "The sun, fires and spells darken the whole picture less when the camera looks at them. Their own "
+                   "brightness stays. Off is the game's.",
+        .labels = {"Off (Game's)", "On"},
+        .is_visible = IsAdvancedSettings,
+    },
+    new renodx::utils::settings::Setting{
+        .key = "auto_exposure_highlight_headroom_stops",
+        .binding = &shader_injection.auto_exposure_highlight_headroom_stops,
+        .default_value = 4.f,
+        .label = "Modded Auto Exposure: Sensitivity",
+        .section = "Extra",
+        .tooltip = "How much brighter than the picture a highlight may count, in stops. Lower: steadier exposure; higher: "
+                   "closer to the game's.",
+        .min = 1.f,
+        .max = 8.f,
+        .format = "%.0f",
+        .is_enabled = [] { return shader_injection.auto_exposure_highlight_protection != 0.f; },
+        .is_visible = IsAdvancedSettings,
+    },
     // new renodx::utils::settings::Setting{
     //     .key = "vignette",
     //     .binding = &shader_injection.vignette,
@@ -1054,7 +1109,7 @@ void ConfigureAddon() {
           .label = "Trace One Frame",
           .section = "Debug",
           .tooltip = "Writes the next frame's draws, their formats and the colour LUT's settings to\n"
-                     "tales_frame_trace.txt next to the game's exe.",
+                     "divinity2_frame_trace.txt next to the game's exe.",
           .on_change = []() { talesofarise::frame_trace::Request(); },
           .is_visible = IsAdvancedSettings,
       },
@@ -1285,6 +1340,11 @@ void ConfigureAddon() {
     if (setting->key == "light_bounce_strength") {
       setting->tooltip = "Lit ground and walls bounce their light and colour into nearby shadows.\n1: physically correct; 0: off.";
     }
+    // Auto Thickness on by default, as GT-VBAO's (ATN 2026-11-22, every game and preset).
+    if (setting->key == "light_bounce_auto_thickness") {
+      setting->default_value = 1.f;
+      setting->label = "Auto Thickness";
+    }
     if (setting->key == "light_bounce_temporal" || setting->key == "light_bounce_denoise" || setting->key == "light_bounce_multi_bounce") {
       setting->is_visible = [] { return divinity2::ray_tracing::sliders.light_bounce == 0.f; };
     }
@@ -1367,8 +1427,8 @@ void ConfigureAddon() {
                                             .key = "ssao_auto_thickness",
                                             .binding = &lighting_rows.ssao_auto_thickness,
                                             .value_type = SettingValueType::BOOLEAN,
-                                            .default_value = 0.f,
-                                            .label = "Auto Thickness (Experimental)",
+                                            .default_value = 1.f,
+                                            .label = "Auto Thickness",
                                             .section = section,
                                             .tooltip = "Guesses each object's thickness from its width, Thickness as the least:\n"
                                                        "thin poles stay thin, walls and pillars block fully.",
@@ -1440,6 +1500,8 @@ bool AttachAddon() {
 
   // GT-VBGI joins Global Illumination: presets that had it off keep it off (SettingsRevision 2).
   talesofarise::ue_light_bounce::KeepSavedGiOff(2);
+  // Auto Thickness on by default (ATN 2026-11-22): presets saved at the old default (off) take the new one, once.
+  twattila::graphics_page::ClearSavedRows(3, {"ssao_auto_thickness", "light_bounce_auto_thickness"});
   renodx::utils::settings::Use(DLL_PROCESS_ATTACH, &settings, nullptr);
   twattila::test_hooks::Install(&settings, true, "[Divinity 2]");
   // A ray tracing row on at launch: its scene's shaders kept from the start (Specular Occlusion alone is none:
