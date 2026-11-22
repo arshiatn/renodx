@@ -89,8 +89,8 @@ the ground at 256 x 144, at 4K about a quarter of the rays' surface offset). Our
 Not covered: 2 shaders whose shadow select writes an output (the ground mask's pre-passes `0x8588D239` / `0x1AD365A4`:
 the mask is covered by its target, whichever draws it), 60 lit object shaders the guides can't patch (52 without the
 sun's N.L, 6 without uniAmbientColor / uniSunDirection, 2 whose light goes into a `lrp`), 2 terrain shaders without
-uniAmbientColor (`0xE697765A` / `0xF17D27A4`; they keep the game's shading). The game's shadow-map pass still draws (its readers: water, sprites,
-the shaders above).
+uniAmbientColor (`0xE697765A` / `0xF17D27A4`; they keep the game's shading). The game's shadow-map pass still draws
+(its readers: water, sprites, the shaders above).
 
 The log says what runs: `[R.U.S.E.] Anti-aliasing: DLAA ready at WxH`, `... applied`, `[R.U.S.E.] Ray tracing:
 tracing (...)` or `... not tracing (why)`, `[R.U.S.E.] Patched game shaders installed: ...`, `[R.U.S.E.] Frame
@@ -157,3 +157,5 @@ In game: in-game AA becomes 1x after the first start with Anti-Aliasing on (chec
 1`), the next start logs `Anti-aliasing: DLAA ready` and `... applied`; with any ground row `Ground passes ready at
 WxH: ...`; with the rays, `Ray tracing: tracing (...)`.
 Compare each row off / on in one battle (F1 takes the HDR runtime's screenshot).
+UI copy shaders `0x412D2D43` / `0x9C69F169` (none drawn in the U1 trace): a frame trace where they draw shows them on
+UI into the back buffer only, never a scene copy (the UI row scales them).

@@ -1971,9 +1971,10 @@ int main(int argc, char** argv) {
           }
         }
         const int got = red(result, x, y);
+        const int drawn = red(aliased, x, y);
         if (lowest == highest) {
-          const bool kept = std::abs(got - red(aliased, x, y)) <= 3;
-          const size_t tone = (red(aliased, x, y) > (background + foreground) / 2) ? 1 : 0;
+          const bool kept = std::abs(got - drawn) <= 3;
+          const size_t tone = (drawn > (background + foreground) / 2) ? 1 : 0;
           ++flat;
           ++tone_flat[tone];
           tone_sum[tone] += got;
@@ -1981,7 +1982,7 @@ int main(int argc, char** argv) {
             ++flat_kept;
             ++tone_kept[tone];
           }
-        } else if (std::abs(red(aliased, x + 1, y) - red(aliased, x, y)) > 100 || std::abs(red(aliased, x, y + 1) - red(aliased, x, y)) > 100) {
+        } else if (std::abs(red(aliased, x + 1, y) - drawn) > 100 || std::abs(red(aliased, x, y + 1) - drawn) > 100) {
           ++edge;
           if (got > background + 8 && got < foreground - 8) ++edge_between;
         }

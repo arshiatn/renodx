@@ -10,8 +10,8 @@
 // highlights (grey within 10 % of Musa's own where Musa's own is 100 nits up to 95 % of Peak). Coarse to fine: every 0.1
 // over the ranges, then 0.05 and 0.01 steps around the best. R.U.S.E.'s V35 sits after the map's response, and the fit
 // (2026-11-22: 1.00 / 1.00 / 1.00 / 0.99, worst 0.0 %) found Musa's own sliders already the game's picture: the add-on
-// keeps them. Checks: Musa's own (Recommended's) within 5 % and within 0.5 % of the fit's best; control: HDR (Extended)
-// must be the game's grey.
+// keeps them. Checks: Musa's own (Recommended's) within 5 % and within 0.5 % of the fit's best; controls: Contrast +
+// Saturation 1.2 must miss by over 5 %, HDR (Extended) must be the game's grey.
 // v35_fit <folder with ruse_post.cso>
 #include <windows.h>
 #include <d3d11.h>
@@ -487,6 +487,10 @@ int main(int argc, char** argv) {
   CHECK(own_score < 0.05f, "R.U.S.E.'s V35 defaults miss the game by %.1f %%", 100.f * own_score);
   CHECK(own_score <= best.score + 0.005f, "R.U.S.E.'s V35 defaults (%.1f %%) are not the fit's best (%.1f %%)", 100.f * own_score,
         100.f * best.score);
+  // Negative control (g01_'s): Contrast and Saturation 1.2 must miss the game by over 5 %, else the measure sees nothing.
+  const float control_score = below_white(Compare(sdr, draw(with(own, {1.2f, 1.f, 1.2f, 1.f}))));
+  std::printf("   control, Contrast + Saturation 1.2: worst %.1f %% (must be over 5 %%)\n", 100.f * control_score);
+  CHECK(control_score > 0.05f, "Contrast + Saturation 1.2 is only %.1f %% off the game: the measure is blind", 100.f * control_score);
   Report("R.U.S.E. Musa's own sliders, median map", sdr, own_ramp);
   // The measure's own check: Extended is the SDR picture up to Paper White (every grey band here), so a wrong decode,
   // white or binding would show.
