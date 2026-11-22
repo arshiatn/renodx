@@ -289,8 +289,8 @@ Without the helper (`screen_space.hpp`, Experimental, off until a game run):
   ClusteredLightingWithSSAO, from the scene it lit, added to it times each
   pixel's diffuse colour: where the rays' bounce goes.
 - **Bend's screen-space shadows** (Shadows' method): Bend Studio's passes
-  (`talesofarise_dlss/ue_screen_space_shadows.hpp`; `ue_sss_depth` on the
-  G-buffer pass's D24S8 depth, `ue_sss_setup` on PerView and PerFrame's sun)
+  (`talesofarise_dlss/ue_screen_space_shadows.hpp`; `host_sss_depth` on the
+  G-buffer pass's D24S8 depth, `host_sss_setup` on PerView and PerFrame's sun)
   after the game's sun mask is drawn, the occlusion multiplied into it: fine
   contact shadows over the game's maps. Under the rays' sun shadows the mask
   is theirs.

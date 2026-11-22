@@ -40,8 +40,8 @@
 // at the rays' place, ClusteredLightingWithSSAO drawn: from the scene it lit, added to it x each pixel's diffuse colour,
 // once a frame, the main view's (the camera dlaa.hpp keeps, and the last frame's for the history).
 // Bend's screen-space sun shadows (Shadows' method without rays): Bend Studio's passes through the same host's
-// talesofarise_dlss/ue_screen_space_shadows.hpp (their wrappers here: ue_sss_depth on the G-buffer pass's D24S8 depth
-// dlaa.hpp keeps, ue_sss_setup on PerView and PerFrame's sun) after the sun's shadow mask is drawn, the occlusion
+// talesofarise_dlss/ue_screen_space_shadows.hpp (their wrappers here: host_sss_depth on the G-buffer pass's D24S8 depth
+// dlaa.hpp keeps, host_sss_setup on PerView and PerFrame's sun) after the sun's shadow mask is drawn, the occlusion
 // multiplied into its red (the sun's visibility ClusteredLightingWithSSAO reads): over the game's shadow maps, as
 // Attila's. Under the rays' sun shadows the mask is theirs (its draw skipped: no Bend).
 namespace divinity2::screen_space {

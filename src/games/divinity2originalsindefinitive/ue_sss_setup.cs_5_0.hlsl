@@ -7,7 +7,7 @@
 // dispatch list: Bend Studio's BuildDispatchList (twattila/sss_dispatch.hlsli) for Divinity 2's main camera and sun as
 // the sun mask's draw reads them, on the GPU as the game's constants are: PerFrame (b0; its LightPropertyMatrix
 // column-major, row 0 = c0-c2's x, toward the sun) and PerView (b1; GlobalConstants_DX11.shdh: ViewProjection rows acting
-// on column vectors, ViewInfo's size the render size). Bend's depth is the standard device depth (ue_sss_depth: far 1):
+// on column vectors, ViewInfo's size the render size). Bend's depth is the standard device depth (host_sss_depth: far 1):
 // the sun's is the projection's depth at infinity. Also the settings sss_bend and sss_blur read (u2, copied into their
 // b2): the add-on's (b3) with the render size. As talesofarise_dlss/ue_sss_setup.hlsli, on this game's constants.
 
