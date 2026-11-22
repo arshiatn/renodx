@@ -5,6 +5,16 @@ contains source, not a compiled addon. The shared shader-data layout changed,
 and t00/t01 now communicate through LUT metadata: rebuild and install them
 together. Do not combine these shaders with the previous addon binary.
 
+### Round 2026-11-22 (built only, not run in game)
+
+- New: **Output: Auto** (the default): HDR10 with Windows HDR on, the SDR preset on a first start without it, then
+  Recommended once HDR is on. HDR10 keeps the old behaviour.
+- New: **Modded Auto Exposure (Experimental, off)** with its Sensitivity (1-8 stops, default 4): the meter ignores
+  highlights above the sensitivity, so torches and spells no longer darken the scene.
+- New: **Fog (Experimental)** (0-2) and **Vignette** (0-1) rows, Advanced; 1 = the game's.
+- New: **Auto Thickness** on by default for GT-VBAO and GT-VBGI (saved values cleared once).
+- Fixed: the auto-exposure meter skips a NaN / infinite scene pixel instead of spreading it.
+
 ## Modes
 
 | Mode | Rendering | Neutral gray at Paper White 203 |

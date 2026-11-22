@@ -52,7 +52,8 @@ void main(
   r0.x = r0.x / global_FogPropertyMatrix._m32;
   r0.x = max(r0.y, r0.x);
   r0.x = min(1, r0.x);
-  // Fog (Extra): the height fog's (x) and the distance fog's (z) share of the fog colour x SI.fog_strength.
+  // Fog (Extra): the scene's share past the height fog (x) and the distance fog (z), 1 = no fog;
+  // the fog's part (1 - share) x SI.fog_strength.
   if (SI.fog_strength != 1.f) {
     r0.x = saturate(1.f - SI.fog_strength * (1.f - r0.x));
     r0.z = saturate(1.f - SI.fog_strength * (1.f - r0.z));
