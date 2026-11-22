@@ -1504,8 +1504,6 @@ bool AttachAddon() {
 
   // GT-VBGI joins Global Illumination: presets that had it off keep it off (SettingsRevision 2).
   talesofarise::ue_light_bounce::KeepSavedGiOff(2);
-  // Auto Thickness on by default (ATN 2026-11-22): presets saved at the old default (off) take the new one, once.
-  twattila::graphics_page::ClearSavedRows(3, {"ssao_auto_thickness", "light_bounce_auto_thickness"});
   renodx::utils::settings::Use(DLL_PROCESS_ATTACH, &settings, nullptr);
   twattila::test_hooks::Install(&settings, true, "[Divinity 2]");
   // With the saved row, before the game makes its shadows.

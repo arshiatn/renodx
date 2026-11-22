@@ -293,7 +293,8 @@ Without the helper (`screen_space.hpp`, Experimental, off until a game run):
   below 0.99, the lowest 0.56; on, 0.99996 - 0.99999, under 0.2 % below 0.99 (the
   lowest 0.73 - 0.92, single pixels). Auto Thickness changes neither on flat ground.
   Auto Thickness (GT-VBAO's and GT-VBGI's) is on by default (ATN 2026-11-22, every
-  game); presets saved at the old default take it once (SettingsRevision 3).
+  game); presets saved at the old default take it once (the shared graphics
+  page's GraphicsPageRevision 1).
 - **GT-VBGI** (Global Illumination's method, Strength above 0 with the rays'
   bounce off): the Total War games' passes (`talesofarise_dlss/ue_light_bounce.hpp`;
   `bounce_gbuffer.hlsli` reads GBuffer1-3 and LinearizeDepth's depth through
