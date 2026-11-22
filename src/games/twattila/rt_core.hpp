@@ -478,6 +478,9 @@ struct Host {
   // Whether the host calls FlushUnitCaptures before the game writes the bones its unit draws read again (Attila's PackAnimations
   // hook): Batched Unit Capture makes their corners later than the draw. Null: never batched.
   bool (*flushes_unit_captures)() = nullptr;
+  // The host writes the paths' sky itself (WriteSky, or its own pass into the sun texture's texels 3-8): Path-Traced Ambient
+  // without InstallSunDraws' ambient cube (the games outside Total War). False: only with that cube.
+  bool sky = false;
 };
 
 namespace internal {
@@ -4796,6 +4799,25 @@ inline void WriteSun(ID3D11DeviceContext* native, const std::array<float, 3>& to
   const D3D11_BOX light_texel = {.left = 2, .top = 0, .front = 0, .right = 3, .bottom = 1, .back = 1};
   native->UpdateSubresource(bridge.rt_sun.texture.Get(), 0, &light_texel, light.data(), 16, 0);
   internal::sun_light_written.store(true, std::memory_order_relaxed);
+}
+
+// A Host::sky host's sky for the paths (dlaa_helper/rt_path.hlsli SkyLight, OpenSky): its light on a white surface facing
+// +x, -x, +y, -y, +z, -z into the sun texture's texels 3-8 (w 1), in the game's units times `scale` (texel 4's w), the
+// normal as it is (texel 6's w 0: no stretch of y, which Attila's sun light shaders have). Null: no sky (all 0, texel 3's
+// w 0: the paths keep their learned shade).
+inline void WriteSky(ID3D11DeviceContext* native, const std::array<std::array<float, 3>, 6>* sky, float scale = 1.f) {
+  auto& bridge = dlaa_bridge::bridge;
+  if (!bridge.rt_sun.texture) return;
+  std::array<std::array<float, 4>, 6> texels = {};
+  if (sky != nullptr) {
+    for (size_t side = 0; side < texels.size(); ++side) {
+      texels[side] = {(*sky)[side][0], (*sky)[side][1], (*sky)[side][2], 1.f};
+    }
+    texels[1][3] = scale;
+    texels[3][3] = 0.f;
+  }
+  const D3D11_BOX sky_texels = {.left = 3, .top = 0, .front = 0, .right = 9, .bottom = 1, .back = 1};
+  native->UpdateSubresource(bridge.rt_sun.texture.Get(), 0, &sky_texels, texels.data(), static_cast<UINT>(sizeof(texels)), 0);
 }
 
 // This frame's traced sun and ambient visibility (R8 at the render size, the bridge's textures' top-left; 1 open); null
