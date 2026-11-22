@@ -513,6 +513,8 @@ int main(int argc, char** argv) {
   std::setvbuf(stdout, nullptr, _IONBF, 0);
   const std::string census = (argc > 1) ? argv[1] : R"(C:\Users\arshi\.claude\projects\D--Dev-renodx\tools\nontw\ruse\census\cso)";
   const std::string upscaler = (argc > 2) ? argv[2] : "dlss";
+  // Tests 1 to 5 (the set-up H2 needs) and 7 alone: a short run on a shared GPU ticket (run.ps1 -AntiAliasing).
+  const bool anti_aliasing_alone = argc > 3 && std::string(argv[3]) == "aa";
   Devices devices = MakeDevices();
   auto* host = devices.host.Get();
 
@@ -838,7 +840,7 @@ int main(int argc, char** argv) {
   state.render_target_is_frame_sized = false;
 
   // 6. GT-VBAO without the helper.
-  {
+  if (!anti_aliasing_alone) {
     state = bridge::State{};
     state.width = WIDTH;
     state.height = HEIGHT;
@@ -1808,7 +1810,7 @@ int main(int argc, char** argv) {
   }
 
   // 9. Guides.
-  {
+  if (!anti_aliasing_alone) {
     auto& rays = ruse::ray_tracing::state;
     REQUIRE(bridge::MakeShared(devices.proxy.Get(), host, D3DFMT_A8R8G8B8, &rays.guide_albedo));
     REQUIRE(bridge::MakeShared(devices.proxy.Get(), host, D3DFMT_A16B16G16R16F, &rays.guide_normal));
@@ -1879,7 +1881,7 @@ int main(int argc, char** argv) {
 
   // 13. Time Each Pass (bridge.hpp): a requested frame's stamps at its present, the camera pass, the bloom, the final
   // post and its present (no trace point, no anti-aliasing: not reached), the answer a few presents on.
-  {
+  if (!anti_aliasing_alone) {
     state = bridge::State{};
     state.pass_timing.requested = true;
     bridge::OnPresent(host);
@@ -2005,9 +2007,10 @@ int main(int argc, char** argv) {
           }
         }
         const int got = red(result, x, y);
+        const int drawn = red(aliased, x, y);
         if (lowest == highest) {
-          const bool kept = std::abs(got - red(aliased, x, y)) <= 3;
-          const size_t tone = (red(aliased, x, y) > (background + foreground) / 2) ? 1 : 0;
+          const bool kept = std::abs(got - drawn) <= 3;
+          const size_t tone = (drawn > (background + foreground) / 2) ? 1 : 0;
           ++flat;
           ++tone_flat[tone];
           tone_sum[tone] += got;
@@ -2015,7 +2018,7 @@ int main(int argc, char** argv) {
             ++flat_kept;
             ++tone_kept[tone];
           }
-        } else if (std::abs(red(aliased, x + 1, y) - red(aliased, x, y)) > 100 || std::abs(red(aliased, x, y + 1) - red(aliased, x, y)) > 100) {
+        } else if (std::abs(red(aliased, x + 1, y) - drawn) > 100 || std::abs(red(aliased, x, y + 1) - drawn) > 100) {
           ++edge;
           if (got > background + 8 && got < foreground - 8) ++edge_between;
         }
@@ -2033,7 +2036,7 @@ int main(int argc, char** argv) {
 
     // 8. Frame generation through R.U.S.E.'s hand-over (frame_generation.hpp's Install and present event need ReShade:
     // their state set here, the present's request made as OnReshadePresent makes it).
-    if (upscaler == "dlss") {
+    if (upscaler == "dlss" && !anti_aliasing_alone) {
       namespace generation = twattila::frame_generation;
       auto& generation_state = generation::internal::state;
       auto& helper = twattila::dlaa_bridge::bridge;
