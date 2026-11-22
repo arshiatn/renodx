@@ -1459,17 +1459,11 @@ void ConfigureAddon() {
                                              .rays_preset_as_attila = true,
                                              .path_ambient_tested = false,
                                              .rays_tested = false,
+                                             .screen_space_tested = false,
                                              .has_fog_shadows = false,
                                              .every_row = false});
   const std::vector<std::string> page_sections = twattila::graphics_page::Sections();
   for (auto* setting : settings) {
-    // No RT/PT (Recommended) as Attila's: GT-VBAO too, while its row's default stays the game's AO.
-    if (setting->value_type == renodx::utils::settings::SettingValueType::BUTTON && setting->label == "No RT/PT (Recommended)") {
-      setting->on_change = [apply = setting->on_change] {
-        apply();
-        renodx::utils::settings::UpdateSettings({{"ssao_mode", 1.f}});
-      };
-    }
     if (std::ranges::find(page_sections, setting->section) == page_sections.end()) continue;
     setting->is_visible = [shown = setting->is_visible] { return IsAdvancedSettings() && (shown == nullptr || shown()); };
   }
