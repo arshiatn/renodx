@@ -744,7 +744,7 @@ Rebuild it when boxes change; the boxes themselves are the record.
 - (x20_ scripted -PartDOnly 16:4x: 72 runs, ~35 min, ~8 GB, still camera only (the ... | coord -> gl_
 - X20 OTHER ROW USERS' READMEs (rx20_ N5): the IGN-under-RR row's text in the othe ... | coord -> the X20 merge step
 - X20 HOST-PATH RUN (x20_ SHOULD 1): HARNESS_SCENE_FLAGS B arm (spec item 3 in scr ... | j23p_ (harness) -> gl_
-- X20 AT THE DEFAULT (ATN; CONFIRMED by x20_'s fix round 15:57): the IGN-under-RR ... | coord -> ATN
+- X20 IN-GAME LOOK (ATN): ATN checks white noise under RR in motion in game (above ... | ATN, at his next game session
 - J3 HOLD DOES NOT FREEZE (hrc_ -> a fix owner -> reviews -> gated helper build): ... | coord -> hrc_
 - X10 REFLECTION CALL SITE UNMEASURED (J2 round 7 / fj23p5_ round 3): the REFLECT ... | coord -> wave 2 (scene_ / harness) or ATN's eye at the next 
 - X10 EDGE PATH UNPROVEN (j23p_ round 2): rt_trace's edge-on change (X10 MUST-2) c ... | coord -> wave 2 (scene_ / harness) or ATN's eye at the next 
@@ -19511,12 +19511,15 @@ heading text are in HANDOFF_ARCHIVE.md)
         edge error 0.10087 vs 0.11737 (+18.3 SE); s0 noise 0.00318 vs 0.00413 (+59.3 SE), bias 0.01201 vs 0.01401
         (+16.3 SE), edge 0.09645 vs 0.11287 (+30.1 SE). 1 ray: IGN = white (+0.0 SE). Host path (HARNESS_SCENE_FLAGS=4
         -> bit 30): PASS. Limit: still camera only (the fork gives RR zero motion); NVIDIA's reason for white is motion.
-        - [ ] X20 AT THE DEFAULT (ATN; CONFIRMED by x20_'s fix round 15:57): the IGN-under-RR row changes the picture
+        - [x] X20 AT THE DEFAULT (ATN; CONFIRMED by x20_'s fix round 15:57): the IGN-under-RR row changes the picture
           only above 1 ray per pixel (fx20_), so at the default it does nothing: keep the row as it is, or a design
           that also acts at 1 ray / px? Owner: coord -> ATN.
           + PART D (17:33): at 4 rays after RR, white is worse than IGN on noise / bias / edges (still camera).
           Coord suggestion to ATN: default the row's Gradient (IGN) above 1 ray until ATN sees motion in game; the
           default 1 ray is unchanged either way. ATN decides (look item).
+          ATN 11-28 22:08: KEEP NVIDIA's suggestion (white noise under RR, as merged in 732ba4cf0); no code change.
+        - [ ] X20 IN-GAME LOOK (ATN): ATN checks white noise under RR in motion in game (above 1 ray / px, where it acts).
+          Owner: ATN, at his next game session.
         j23p_ DONE 15:10 (~35 of 60 min; RN\handoff_plan\handbacks\j23p__handback.md; files outside the repo, branch
         j23p_1128 no commits): pdi1 fork tools\tw\reference\pdi1_harness_src (only it has reference_mode.hpp;
         *.before_j23p backups): HARNESS_CUT_OUT_BOX=cut_out|leaf (a room whose sun-side wall is a palisade cut-out card,
@@ -19763,6 +19766,9 @@ heading text are in HANDOFF_ARCHIVE.md)
           e4 plays, useless; rest = 12 cost plays + 5 Nsight dumps, kept), x08 36 (keep), w3 12. Needed: proof 4.24 +
           J3 231.1 GB. Asked ATN: delete J0 + X20 + J2 + J3's empty plays (~377 GB -> ~563 free, ~328 after J3; my
           pick) / only J0 + X20 (~114 -> ~300 free, J3 does not fit) / keep all.
+          ATN 11-28 22:08: he NEVER gave a 230 GB keep-free rule (an old memory line wrongly said so; fixed): the
+          scripts' 230 GB guard is our own margin. He asks: why ~400 GB written again, and a list of what on C: / D:
+          can and should go. Coord measures C: + D: now and sends the list; deletes only on his word per item.
         - [ ] j23p_ FOLLOW-UPS (harness, after its J2 / J3 hand-back): X20's post-RR torch switch
           (scratch\x20_\harness_rr_torch_spec.md); X38's FLIP dump switch (x38__handback.md); the pdi1 v33 field fix
           if not done. Owner: coord -> j23p_.
