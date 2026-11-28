@@ -19813,6 +19813,10 @@ heading text are in HANDOFF_ARCHIVE.md)
           + ref_cache.py compare ref_mean over the grid (not the meta hash); backups *.bak_rsz; CPU self-tests PASS.
           RSZ-1 proof scratch\rsz_\rsz_proof_job.ps1 (<= 13.8 GiB, ~10-14 GPU min), not run. Re-check frsz_ round 2
           STARTED 23:08; GO -> gl_ RSZ-1 -> merge rsz_1128.
+          frsz_ round 2 GO, no MUST: 0b9a135ad = style + an unmatched-name note on the 'done' log line (no data change),
+          headers + live exe re-checked; fail-closed scripts + the grid ref_mean compare sound; the proof cannot pass by
+          construction (it can false-FAIL on a non-reproducible reference). SHOULD rec_scan.py exits 0 on a dump with no
+          outputs -> rsz_ (not used by the proof). gl_ RSZ-1 STARTED 23:11.
         - [ ] j23p_ FOLLOW-UPS (harness, after its J2 / J3 hand-back): X20's post-RR torch switch
           (scratch\x20_\harness_rr_torch_spec.md); X38's FLIP dump switch (x38__handback.md); the pdi1 v33 field fix
           if not done. Owner: coord -> j23p_.
