@@ -749,6 +749,7 @@ Rebuild it when boxes change; the boxes themselves are the record.
 - X10 EDGE PATH UNPROVEN (j23p_ round 2): rt_trace's edge-on change (X10 MUST-2) c ... | coord -> wave 2 (scene_ / harness) or ATN's eye at the next 
 - DRED IN THE PLAYER: helper main.cpp:306 starts DRED with details = false, so J3' ... | coord -> wave 2 (main
 - REFERENCE DISK (ATN): J0 ~100 + X08 ~108 + J2 up to ~255 + J3 ~75 = ~540 GB of r ... | ATN
+- DISK USE (ATN 11-28: 'why so much space? we are wasting'; 'older or next GPU stu ... | coord -> rsz_ / aud_ -> ATN
 - j23p_ FOLLOW-UPS (harness, after its J2 / J3 hand-back): X20's post-RR torch swi ... | coord -> j23p_
 - W3 PART 2 (j23p_ harness + gq2_ rows): pan with a moving bounce VP, an upright s ... | j23p_ -> gq2_ -> gl_
 - J0 HIGHER-ROUGHNESS REFLECT PAIR (gq2_): one later J0 set (~1 GPU min, ~3.6 GB) ... | coord -> gl_ (when the lock is free, before W3)
@@ -19777,6 +19778,19 @@ heading text are in HANDOFF_ARCHIVE.md)
           2 / 2, freeze_frame 1921; '1218 requests played (1 passes, the last frame held 404 times)'; helper AA1C44F03582
           (= build_ref); lock < 1 min, 4.24 GB, D: 182.1 GB free. MERGED dee57a0f1 (hfx_1128, --no-ff): helper build
           exit 0, gated amd64 twattila exit 0 (61 warnings, as before). J3 HOLD box done; J3 waits for ATN's deletes.
+        - [ ] DISK USE (ATN 11-28: 'why so much space? we are wasting'; 'older or next GPU stuff: don't break my SSD,
+          don't write the useless parts; what saved references still have useless parts?'). j23p_ round 10 DONE 22:05
+          ('Round 10'): ~68 % of a J3 play = play\output_*.bin, read by nothing (rt_d3d12.hpp:2851 always records them);
+          judges read 7 ref files (candidate_shift / mean / m2 / cross / previous, ref_mean, ref_m2; + ref_groups, J3
+          r0's ref_aux, J2 edge's frozen_visibility); never read: candidate_last, frozen_* (but edge's), state.bin, most
+          harness_* masks past r0, cost_* / ns_* play dumps, *.stale_*; j_judge now fails closed (UNJUDGED) on a missing
+          judged file. J3 231 -> ~49.7 GB, a J2 pair set 26.9 -> 17.9 (7.6 with a grid crop). Never read today: j2 87.4,
+          j3 82.0 GiB. C: tools = ~1112 GB (!). Coord 22:33: (a) rsz_ (Opus High, branch rsz_1128): helper DEFAULTS =
+          plays write no outputs (RENODX_TW_PLAY_OUTPUTS=1 opt-in), the reference dump writes only the judged set
+          (RENODX_TW_REF_FILES=all opt-in), grid crop if clean; raw float32 kept; live cannot change. (b) aud_ (Opus
+          High, read only): every big folder on C: + D: -> SHOULD / CAN / KEEP / ATN-KEEP with useless GB, + which job
+          scripts lack a whole-job disk plan. Then: harness masks + job scripts (j23p_), reviews, ATN's delete list.
+          Memory feedback_disk_use. Owner: coord -> rsz_ / aud_ -> ATN.
         - [ ] j23p_ FOLLOW-UPS (harness, after its J2 / J3 hand-back): X20's post-RR torch switch
           (scratch\x20_\harness_rr_torch_spec.md); X38's FLIP dump switch (x38__handback.md); the pdi1 v33 field fix
           if not done. Owner: coord -> j23p_.
