@@ -19923,6 +19923,12 @@ heading text are in HANDOFF_ARCHIVE.md)
           bootstrap P(< 0.2 %) <= 5 %; J0's old pair bootstrap must reproduce 41 / 5 / 15 % first; flag check.
           j0_job.ps1 -Rough (backup j0_job.bak_j0r); dry run exit 0: 10 replicates, 20.5 GB planned, ~4.5 GPU min ->
           gl_ after the dsk_ proof.
+          dsk_proof run 2 ALL PASSED ~00:5x (gl_, scratch\gl_\dsk_proof\verdict2.md, exit 0): 1a room, 1b helper stop on
+          C:, 2a room, 2b harness stop (exit 4 by its line); lock 1.8 min, C: 0.29 / D: 1.91 GB (deletable). MERGED
+          5e12e1537 (dsk_1128, --no-ff); builds exit 0 (helper 0 warnings; twattila amd64 the same 61 old warnings). The stop reaches a job only when its helper / harness is
+          rebuilt from atn-mods / tools\tw\rt_harness: every pinned run folder keeps its old exes (J3's play3_, gq1_ /
+          gq2_ / x20_ / h4k_ run folders, the lab) until its next rebuild; the scripts' whole-job plans (margin 50) guard
+          them meanwhile. J3's next run rebuilds its helpers with it (play4_). gl_ J0 -Rough STARTED ~00:5x.
           J3 RUN 2 DONE 00:34 (gl_, scratch\gl_\j3\verdict2.md): X09 gate exit 1. e4 FAIL (control / fixed moved
           -25.886 %, limit 14.327 %, expected up, went DOWN); e5 CONTROL FAILED TO FAIL (no texel moved between the
           hold-outs); e4off PASS +71.265 % (limit 0.2 %, up). Digests PASS, 12 cost plays reused, Nsight retry exit 0, no
