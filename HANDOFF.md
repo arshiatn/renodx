@@ -19817,6 +19817,16 @@ heading text are in HANDOFF_ARCHIVE.md)
           headers + live exe re-checked; fail-closed scripts + the grid ref_mean compare sound; the proof cannot pass by
           construction (it can false-FAIL on a non-reproducible reference). SHOULD rec_scan.py exits 0 on a dump with no
           outputs -> rsz_ (not used by the proof). gl_ RSZ-1 STARTED 23:11.
+          rsz_ rec_scan.py: exit 2 'NOTHING SCANNED' on a folder with no outputs (backup .bak_rsz), self-test PASS, no
+          callers in tools\tw\reference. RSZ-1 DONE ~23:2x (gl_, scratch\gl_\rsz_proof\verdict.md): exit 1 but NO judged
+          value changed: judged files equal over the grid (A5, B5), routeb ratio identical (1.832582866925648), pair sums
+          identical, left-out files absent, a_base outputs = a_atn (rec_compare 60 same); the one FAIL = B3 'written = the
+          judged set' compared as an ORDERED list (same 10 names, ref_aux / ref_groups swapped; the on-disk check = ok) =
+          a proof-script bug, not the change: rsz_ made it a set compare (rsz_proof_verdict.py), CPU re-judge of the kept
+          data = RSZ-1 PASS exit 0, self-test PASS. Lock 4 min, 12.55 GB, D: 169.3 GB free. MERGED 4bc78d61a (rsz_1128,
+          --no-ff): helper build exit 0, twattila amd64 exit 0 (same 61 old warnings as the hfx_ merge). -> j23p_ round 11 (resumed 23:19): J3
+          helpers rec3_ / play3_ (j3h_1128 + the rsz_ commits), budgets from the new sizes. J3 ~50-56 GB still waits for
+          ATN's delete answers (169 free vs our 150 margin).
         - [ ] j23p_ FOLLOW-UPS (harness, after its J2 / J3 hand-back): X20's post-RR torch switch
           (scratch\x20_\harness_rr_torch_spec.md); X38's FLIP dump switch (x38__handback.md); the pdi1 v33 field fix
           if not done. Owner: coord -> j23p_.
