@@ -19929,6 +19929,21 @@ heading text are in HANDOFF_ARCHIVE.md)
           rebuilt from atn-mods / tools\tw\rt_harness: every pinned run folder keeps its old exes (J3's play3_, gq1_ /
           gq2_ / x20_ / h4k_ run folders, the lab) until its next rebuild; the scripts' whole-job plans (margin 50) guard
           them meanwhile. J3's next run rebuilds its helpers with it (play4_). gl_ J0 -Rough STARTED ~00:5x.
+          j3rc_ DONE ~00:5x (scratch\j3rc_\rootcause.md, CPU on the kept data): J3 is NOT a sound gate; its verdicts
+          say nothing about X09 / X10. (1) e4's Expect 'up' (j3_job.ps1:57 / :103) contradicts the design (control
+          DARKER under canopies: fx4b__handback.md:88 / :112, commit 51e36f46f); the combined arm mixes X10 (up) and X09
+          (down); 'the same leaves' is false (CUT_OUTS = mask 0x40 rigid alpha-tested meshes, leaves 0x04;
+          rt_scene.hlsli:204-219, :396-398). (2) The 8 replicates are a time series of ONE held play (state recorded
+          11-17 by an older helper): on the 774 'moved' texels the fixed arm brightens every window (cand / ref 2.299 ->
+          2.970, hold-out 3.111), the control stays flat; the rise is in every arm WITH X10's cut-out query, not in
+          control_visibility -> points at X10; iid SE wrong; -25.886 % reproduced. Elsewhere the control is darker as
+          designed (leaf region -0.247 %, sd 0.011 %, 8 / 8). (3) e5 cannot fail by construction (the REFLECT
+          reference reads the rough ray 747223522 reverted in both arms, rt_path.hlsli:2071; all 9 pairs byte-identical;
+          known from j23p_ round 7). Verdicts: e4 UNJUDGED, e5 REPORT-ONLY, e4off PASS stands (+71.265 %, stationary).
+          Next: D1 diagnostic (long settles 1000-8000 on play3_; does the X10-linked rise level off or grow = an X10
+          energy bug?; ~12 GPU min, ~6.5 GB) -> G re-gate pre-registered (visibility-only control, Expect 'down', gate
+          mask = e4off's hold-out 'moved', stationarity check, settle from D1; ~26-38 GPU min, ~19 GB) -> reviews ->
+          gl_. j23p_ round 12 STARTED 00:52. w4b2_1128 merge + wave 2 still wait (X10's drift may be a bug).
           J3 RUN 2 DONE 00:34 (gl_, scratch\gl_\j3\verdict2.md): X09 gate exit 1. e4 FAIL (control / fixed moved
           -25.886 %, limit 14.327 %, expected up, went DOWN); e5 CONTROL FAILED TO FAIL (no texel moved between the
           hold-outs); e4off PASS +71.265 % (limit 0.2 %, up). Digests PASS, 12 cost plays reused, Nsight retry exit 0, no
