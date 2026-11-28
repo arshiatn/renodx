@@ -19622,6 +19622,10 @@ heading text are in HANDOFF_ARCHIVE.md)
         predicted signs info only, other sets 'up'), bake line reworded, Test-SetDisk counts only Test-Kept replicates,
         NITs 5-7; exe still e2c32c825ba1; re-run 32 replicates ~55 GB ~23 GPU min; dry runs + selfcheck + judge
         self-test exit 0. Re-check fj23p5_ round 2 (resumed, Sonnet High) STARTED 19:34; GO -> gl_.
+        fj23p5_ round 2 DONE ~19:3x (1 min, review.md 'Round 2') GO, no MUST: bounce env facing, the 16 inside-view
+        reflect replicates listed REDONE, failed bounce ones by the no-meta branch; Expect per set (other sets 'up',
+        unchanged); 'apart' still gives CONTROL FAILED TO FAIL when nothing moves; disk count fixed; exe hashes OK.
+        -> gl_ J2 re-run (-Sets bounce,reflect -RunPrefix run5_, results3, verdict3.md) sent 19:36.
         - [ ] X10 EDGE PATH UNPROVEN (j23p_ round 2): rt_trace's edge-on change (X10 MUST-2) cannot be shown in the
           harness (exact depth normals, so fixed = control); it needs a normal source where the edge path matters
           (game G-buffer normals / a reconstructed-normal harness mode) or an in-game look. Owner: coord -> wave 2
