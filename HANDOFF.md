@@ -19712,6 +19712,15 @@ heading text are in HANDOFF_ARCHIVE.md)
           behaviour': to be checked). Builds exit 0, 0 warnings; RENODX_TW_RECORDER_BUILD added to build_ref (the proof
           needs it). proof_play.ps1 written, NOT run (SETTLE 4, FRAMES 320, HOLD 404, ~4.24 GB, ~2-3 GPU min).
           Reviews rhfx_ round 2 (Opus xHigh) + fhfx_ round 2 (Sonnet High) STARTED 21:05.
+          fhfx_ round 2 GO WITH CHANGES: C++ right (HOLD unset: scene_frame a const copy of frame; held_frames zeroed
+          on every exit; Record growth = codegen only; no stamp compared against the advancing frame); proof covers both
+          bands + J3's settings; MUST proof_play.ps1:39 writes hhd_proof.txt / .err.txt BESIDE the folder on D:. rhfx_
+          round 2 GO, no MUST: every keep / age input (rt_place's frame, all CPU drawn_frame uses, release) holds;
+          parities / histories / seeds / NRD / Paths advance; live exe +125 bytes in Record only (pdata-checked, [&]
+          lambdas capture the alias, same behaviour); window 1604..1923 covers both bands; SHOULD freeze_frame == 1921 in
+          the pass rule; rebuild J3's rec helpers with both commits. -> hhd_ fix round (script only) + j23p_ round 9
+          (J3's 3 rec helpers from w4b2_1128 + hfx_1128 on j3h_1128, new digests, -RedoEmpty planned) STARTED 21:11.
+          hfx_1128 merges into atn-mods only after the proof play passes (needs D: room: ATN).
         - [ ] X10 REFLECTION CALL SITE UNMEASURED (J2 round 7 / fj23p5_ round 3): the REFLECT reference accumulates
           specular occlusion (rt_d3d12.hpp:6095), not reflection radiance, so no J2 set measures X10 at the reflection
           rays' TraceSurface call (rt_path.hlsli:2063 -> :736; same function pt + bounce prove). Needs a reference kind
