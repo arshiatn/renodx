@@ -19896,6 +19896,14 @@ heading text are in HANDOFF_ARCHIVE.md)
           JSON 19.1, 47 worktrees ~20, pictures in captures_1117 / wh3_batch6 / attila_ptgi_1113. -> del_ deletes the
           SAFE manifest after J3 (ATN 23:3x: 'find the useless parts ... and delete those too'); the rest in the morning
           report.
+          dsk_ FIX ROUND DONE ~00:2x ('Fix round'): f624fc7ee on dsk_1128, pushed; every MUST / SHOULD / NIT but the pdi1
+          absolute include (copies compile elsewhere); bad env values -> 50 + a NOTE line; read-backs reset after a
+          stop; the w3 resume had the same last-dump hole (fixed); builds exit 0, 0 new warnings (helper rec+ref
+          4D464A457326, plain 194B738FF7B6 without the DISK STOP string, harness base EBB211FD81B3, pdi1 4K
+          1A93C2D8B475); CPU self-tests + 15 script checks + dry runs PASS, nothing on D:. dsk_proof_job.ps1 written, not
+          run. Left: stale markers (an old complete.txt / meta.json survives a rerun that stops) -> dsk_ round 4
+          STARTED 00:26 (each writer clears only its own markers at start); HARNESS_DI_FRAMES readers (old gpu_job_*
+          scripts) must require all frames: noted, not edited. Then re-checks rdsk_ + fdsk_, gl_'s proof after J3.
           del_ DONE ~00:1x (scratch\del_\handback.md, 0 errors, nothing locked): 1385.2 GiB deleted (PART 1 the 10
           picks 857.3; PART 2 527.9: RenoDX_refs\j2 WHOLE 215.3 (no open item / script reads it), x20_nv9 refs 19.0,
           scratchpad_copy_1123 51.5 (etl folders + .dmp / .ngfx / .replay holders kept), build dirs before 11-25 52.7,
