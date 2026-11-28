@@ -19918,6 +19918,10 @@ heading text are in HANDOFF_ARCHIVE.md)
           data. w4b2_1128 merge + wave 2 (path_ / trace_ / scene_ share its 3 files) wait for it. del_ round 3 (uslp_'s
           SAFE manifest, 82.81 GiB) STARTED 00:36; j0r_ (Opus High, scripts only) STARTED 00:36: the J0
           HIGHER-ROUGHNESS REFLECT PAIR set, pre-registered, dry run -> gl_.
+          del_ ROUND 3 DONE ~00:3x (del_\deleted3.tsv): every safe = yes file of uslp_'s manifest, 33373 files, 82.81
+          GiB, none skipped / locked; M6 baseline + j3 untouched. Free C: 775.4 -> 846.4, D: 930.1 -> 941.9 GiB.
+          Total freed tonight 1468.0 GiB. Left for ATN: M6 bins 60.87, bench ETLs ~18.9, render_mt\ebo 40.8,
+          merged worktrees ~20, the captures_1117 / wh3_batch6 / attila_ptgi_1113 pictures.
           del_ DONE ~00:1x (scratch\del_\handback.md, 0 errors, nothing locked): 1385.2 GiB deleted (PART 1 the 10
           picks 857.3; PART 2 527.9: RenoDX_refs\j2 WHOLE 215.3 (no open item / script reads it), x20_nv9 refs 19.0,
           scratchpad_copy_1123 51.5 (etl folders + .dmp / .ngfx / .replay holders kept), build dirs before 11-25 52.7,
