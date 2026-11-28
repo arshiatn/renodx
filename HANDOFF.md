@@ -19907,6 +19907,17 @@ heading text are in HANDOFF_ARCHIVE.md)
           dsk_ round 4 DONE ~00:3x: 5d2041de0 on dsk_1128, pushed: recordings, references + the harness clear only their
           own old done markers at start; no resume path needs an old marker; builds pass; CPU test complete -> rerun ->
           stop -> no marker PASS; proof dry run PASS. Re-checks rdsk_ + fdsk_ STARTED 00:30.
+          fdsk_ re-check GO, no MUST (both MUSTs + SHOULDs fixed; env -> 50 + NOTE; markers own only; 8 scripts parse on
+          PS 5.1; nothing on D:). rdsk_ re-check pending.
+          J3 RUN 2 DONE 00:34 (gl_, scratch\gl_\j3\verdict2.md): X09 gate exit 1. e4 FAIL (control / fixed moved
+          -25.886 %, limit 14.327 %, expected up, went DOWN); e5 CONTROL FAILED TO FAIL (no texel moved between the
+          hold-outs); e4off PASS +71.265 % (limit 0.2 %, up). Digests PASS, 12 cost plays reused, Nsight retry exit 0, no
+          STOP / TDR; free RAM 11.9 GB at the start (rule 12, noted). Lock 35 min, 56 GB, D: 986 -> 930 free. ->
+          j3rc_ (Opus xHigh, read only + CPU on the kept data) STARTED 00:36: real X09 / X10 regression vs a
+          job / judge / reference bug, e5 can't-fail by construction?, what makes J3 sound; no rule change after the
+          data. w4b2_1128 merge + wave 2 (path_ / trace_ / scene_ share its 3 files) wait for it. del_ round 3 (uslp_'s
+          SAFE manifest, 82.81 GiB) STARTED 00:36; j0r_ (Opus High, scripts only) STARTED 00:36: the J0
+          HIGHER-ROUGHNESS REFLECT PAIR set, pre-registered, dry run -> gl_.
           del_ DONE ~00:1x (scratch\del_\handback.md, 0 errors, nothing locked): 1385.2 GiB deleted (PART 1 the 10
           picks 857.3; PART 2 527.9: RenoDX_refs\j2 WHOLE 215.3 (no open item / script reads it), x20_nv9 refs 19.0,
           scratchpad_copy_1123 51.5 (etl folders + .dmp / .ngfx / .replay holders kept), build dirs before 11-25 52.7,
