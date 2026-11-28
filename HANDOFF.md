@@ -19726,6 +19726,15 @@ heading text are in HANDOFF_ARCHIVE.md)
           coord read the script: Test-DiskRoom before the folder is made, never overwrites an existing folder, one lock
           wait, nothing else on D:. PROOF READY (scratch\hhd_\proof_play.ps1, ~4.24 GB, ~2-3 GPU min) -> gl_ once D:
           has room.
+          j23p_ ROUND 9 DONE 21:25 ('Round 9'): branch j3h_1128 (pushed) = 747223522 + cherry-picks 97a209bd8 (=
+          f82eae18b) + 9a42b22ae (= 586cf9725), not a merge (a merge would add 73 atn-mods commits to J3's X09 / X10
+          arms); worktree .claude\worktrees\j3h_ has JUNCTIONS (bin, build\downloads, external\*): unlink alone before
+          any recursive delete. New helpers rec2_ / play2_ (recorder + reference build): fixed 280CA3172AEB,
+          control_visibility EDADD48D80D4, control_leaves_culled A13E3794A0FD; 119 headers byte-equal but
+          rt_reference_digest.h, exes differ (rt_d3d12.hpp). j3_job.ps1: reference plays on play2_, cost + Nsight stay on
+          play_ / rec_ (no HOLD / REFERENCE there; 12 cost csv + 5 traces kept), $HelperShas per prefix (exit 7),
+          -RedoEmpty renames the 11 empty e4 plays before the lock. Dry run exit 0, D: unchanged, self-tests PASS. J3 =
+          231.1 GB, ~21-35 GPU min; needs 274.8 GB freed (D: 186.3 free). Re-check fj23p5_ round 5 STARTED 21:19.
         - [ ] X10 REFLECTION CALL SITE UNMEASURED (J2 round 7 / fj23p5_ round 3): the REFLECT reference accumulates
           specular occlusion (rt_d3d12.hpp:6095), not reflection radiance, so no J2 set measures X10 at the reflection
           rays' TraceSurface call (rt_path.hlsli:2063 -> :736; same function pt + bounce prove). Needs a reference kind
