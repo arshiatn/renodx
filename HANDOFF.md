@@ -19841,6 +19841,11 @@ heading text are in HANDOFF_ARCHIVE.md)
           permanent); dsk_ (Opus High, branch dsk_1128) STARTED 23:23: a disk stop in the helper + harness dump
           writers (below the margin: stop writing, fail closed) + whole-job GB plans in the scripts that run again, one
           150 GB margin; j23p_ told: count *.stale_* in the J3 plan, never auto-delete. Owner: ATN (deletes) / dsk_.
+          j23p_ round 11 DONE ~23:3x ('Round 11'): the two rsz_ commits on j3h_1128, pushed; helpers play3_ (fixed
+          7A056E96B014, control_visibility D96166A525EE, control_leaves_culled BF98C128400A); a play measures 1.0 GiB
+          (ref_aux + frozen_visibility on every play); J3 = 56.2 GiB, ~46 GPU min + 1 for the Nsight retry; 19.3 GiB
+          over the 150 margin -> J3 waits for ATN's deletes (e4 alone, 18, would fit); J2 scripts unchanged (old
+          helpers, no new switches needed); dry runs + self-tests exit 0. Resumed for the stale_* count + no D: reuse.
         - [ ] j23p_ FOLLOW-UPS (harness, after its J2 / J3 hand-back): X20's post-RR torch switch
           (scratch\x20_\harness_rr_torch_spec.md); X38's FLIP dump switch (x38__handback.md); the pdi1 v33 field fix
           if not done. Owner: coord -> j23p_.
