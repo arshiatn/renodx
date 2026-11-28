@@ -19686,6 +19686,12 @@ heading text are in HANDOFF_ARCHIVE.md)
           self-test 9 / 9; 96 runs, ~15 GPU min, ~14.4 GB; -DryRun 'ready'. Risks: X11 may fall under the 0.2 % floor;
           X23 reads nothing if the dumps come before NRD (either = W3 FAIL). Reviews rw3_ (Opus xHigh) + fw3_ (Sonnet
           High) STARTED 17:09 (each row's control must be able to fail); W3 runs after GO, after J2.
+          fw3_ DONE ~17:2x (scratch\fw3_\review.md) NO-GO as scripted (GO WITH CHANGES after M1-M3, CPU only): machinery
+          sound (controls differ only in their fx3 families, compare re-run on 6; self-test; DryRun; one lock wait).
+          MUST: X02 / X04 / X05 / X06 cannot clear 0.2 % in these scenes (X11 borderline, X23 unsized): `ambient` is a
+          constant 1, HARNESS_PAN leaves the bounce VP static so history is rejected, the sail card is horizontal, X48
+          is a no-op -> make them REPORT-ONLY; the PASS text must say X01 was not run. Fixing pan = j23p_'s harness
+          work. Waiting for rw3_.
           - [ ] J0 HIGHER-ROUGHNESS REFLECT PAIR (gq2_): one later J0 set (~1 GPU min, ~3.6 GB) makes the no_g2g1 read
             robust. Owner: coord -> gl_ (when the lock is free, before W3).
         - [ ] CONTACTSHADE 4K RESIDUAL (j0rc_): at 4K the candidate misses even the `contact` reference (boxes -1.02 %,
