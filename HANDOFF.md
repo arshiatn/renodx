@@ -19875,6 +19875,13 @@ heading text are in HANDOFF_ARCHIVE.md)
           line on a second resident recording -> FinishRecording writes complete.txt with no files; MUST 2 x20
           Invoke-Run writes .done after exit 4; SHOULD a bad / negative env value turns the stop off, gq1_ retries after
           DISK STOP, x08 resumes on bounce.bin. -> fix round after rdsk_.
+          rdsk_ GO WITH CHANGES (scratch\rdsk_\review.md): binaries fine; MUST x20_nv9_job.ps1:119 .done after a DISK
+          STOP (poisons the resume state; = fdsk_ M2), rec_compare.py:73-82 passes a stopped first folder (no
+          complete.txt check); SHOULD read-back leak after a stop (rt_d3d12.hpp:10945), refjob Invoke-Harness ignores
+          DISK STOP, h4k_'s env stripped by h0 Invoke-Logged, Test-JobDisk under-counts since the deletes (use
+          Max(measured, $ReplicateGb)); NIT [[nodiscard]] DiskRoom. A small 4K GPU proof before merge (~3 min, ~0.5 GB:
+          helper stop + volume choice, harness exits). -> dsk_ fix round STARTED 00:05 (all MUST / SHOULD, the proof
+          as a script, not run); gl_ runs it after J3; narrow re-check; merge; rebuild the run-folder exes.
           del_ DONE ~00:1x (scratch\del_\handback.md, 0 errors, nothing locked): 1385.2 GiB deleted (PART 1 the 10
           picks 857.3; PART 2 527.9: RenoDX_refs\j2 WHOLE 215.3 (no open item / script reads it), x20_nv9 refs 19.0,
           scratchpad_copy_1123 51.5 (etl folders + .dmp / .ngfx / .replay holders kept), build dirs before 11-25 52.7,
