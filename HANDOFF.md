@@ -19807,6 +19807,12 @@ heading text are in HANDOFF_ARCHIVE.md)
           silently (rec_det_batch.sh:26, fix1_roundtrip.sh:22, rec_lp2_reprove.sh:17-18): fail closed + PLAY_OUTPUTS=1
           there; MUST 2 GPU proof RSZ-1 (~8 GiB, ~6-8 GPU min). -> rsz_ fix round (resumed 22:55): both MUSTs as a
           written (not run) proof script, the SHOULDs; then a narrow re-check, gl_ runs RSZ-1, merge.
+          rsz_ FIX ROUND DONE ~23:0x ('Fix round'): helper 0b9a135ad on rsz_1128, pushed (build_ref 942995A8; headers
+          byte-equal atn-mods, live exe without the new code); rec_compare.py + fix1_lum.py exit 2 when nothing compares;
+          RENODX_TW_PLAY_OUTPUTS=1 in 7 play scripts; j_judge UNJUDGED on a listed but missing ref_groups; ref_compare.py
+          + ref_cache.py compare ref_mean over the grid (not the meta hash); backups *.bak_rsz; CPU self-tests PASS.
+          RSZ-1 proof scratch\rsz_\rsz_proof_job.ps1 (<= 13.8 GiB, ~10-14 GPU min), not run. Re-check frsz_ round 2
+          STARTED 23:08; GO -> gl_ RSZ-1 -> merge rsz_1128.
         - [ ] j23p_ FOLLOW-UPS (harness, after its J2 / J3 hand-back): X20's post-RR torch switch
           (scratch\x20_\harness_rr_torch_spec.md); X38's FLIP dump switch (x38__handback.md); the pdi1 v33 field fix
           if not done. Owner: coord -> j23p_.
