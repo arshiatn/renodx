@@ -19692,6 +19692,20 @@ heading text are in HANDOFF_ARCHIVE.md)
           (ref 4AC0894A, live 4B025CF4, base 12023BD3), 100 live shader headers byte-equal to base. Worktree
           .claude\worktrees\hfx_ links bin / external as JUNCTIONS (like x20_): unlink them alone before any
           recursive delete. Reviews rhfx_ (Opus xHigh) + fhfx_ (Sonnet High) STARTED 20:38.
+          fhfx_ (2 min, scratch\fhfx_\review.md) GO WITH CHANGES, no MUST: mask right (FRAME_MASK 24 bits place:95,
+          flags byte kept), nothing real lost, live unaffected, old equal digests stay equal; SHOULD proof at J3's real
+          settings; SHOULD kept instances with older stamps expire inside J3's window. rhfx_ (16 min, scratch\rhfx_\
+          review.md) GO WITH CHANGES: code right (DXIL checked; the live exe difference = worktree path + a +1 line shift,
+          classified over .text / .data); J0 / J2 / X08 / W3 unchanged (subset of the old inputs). MUST the SETTLE 4
+          proof window sits on rt_place's kept-instance expiries. SHOULD-1 every held frame advances rt_place's frame,
+          so kept instances age during the hold: near-view still meshes not in their PLACE_TURNS turn + grass go at
+          age > 8 (1605..1607), others at recent_frames 300 (1897..1899; Attila sends rt_kept_frames 0), recorded kept
+          descs anywhere in 1599..1898 -> the held scene loses the near-view grass / leaves J3 judges; r2's window holds
+          1897..1899. SHOULD-2 the hpp:2869-2874 comment. Its same-path rebuild was denied by a hook (not needed, not
+          retried). Coord: option (ii) = rt_place gets the held frame in held loops only, everything else advances;
+          (i) loses the near-view grass, (iii) changes the scene per frame. hhd_ (Opus High, on hfx_1128) STARTED 20:55:
+          the change, live / playback cannot change, comments, builds, a written (not run) proof play covering both
+          expiry bands, D:\RenoDX_refs\hhd_proof behind Test-DiskRoom.
         - [ ] X10 REFLECTION CALL SITE UNMEASURED (J2 round 7 / fj23p5_ round 3): the REFLECT reference accumulates
           specular occlusion (rt_d3d12.hpp:6095), not reflection radiance, so no J2 set measures X10 at the reflection
           rays' TraceSurface call (rt_path.hlsli:2063 -> :736; same function pt + bounce prove). Needs a reference kind
