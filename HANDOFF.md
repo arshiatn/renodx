@@ -19609,6 +19609,15 @@ heading text are in HANDOFF_ARCHIVE.md)
         -Sets bounce,reflect -RunPrefix run5_ (32 replicates, ~55 GB, ~23 GPU min; stale inside-view + failed
         bounce replicates set aside as .stale_*, ~26 GB stay on D:); J2 / J3's exe a9233c7bffcc untouched; dry runs
         + self-tests PASS. Narrow re-check fj23p5_ (Sonnet High) STARTED 19:24; GO -> gl_ re-runs the 2 sets.
+        fj23p5_ DONE ~19:4x (7 min, scratch\fj23p5_\review.md) NO GO as is: MUST bounce in the inside view cannot differ
+        (rt_bounce adds light only where the hit projects on screen; the card is 0.7 m behind the eye; CPU replay 30.7677 %
+        contributing rays in both arms); facing view: fixed 21.6 % vs control 9.1 % of rays (fixed adds dim plank-face
+        light) -> '--expect up' would read FAIL. SHOULD reflect sign not derived; bake line claims a mechanism. Flag 65536
+        path (paths branch, BOUNCE request, meta.json), -Sets scoping, rename-only set-aside, exe hashes all OK. Coord
+        (before any facing data): bounce gets HARNESS_CUT_OUT_VIEW=facing; per-set Expect, bounce + reflect = APART
+        (two-sided; signs depend on light magnitudes nobody derived; predicted signs info only), the other sets keep
+        'up'; bake line 'in this scene', no mechanism; NITs 4-7. -> j23p_ fix round 6 (resumed 19:32), then a narrow
+        re-check, then gl_.
         - [ ] X10 EDGE PATH UNPROVEN (j23p_ round 2): rt_trace's edge-on change (X10 MUST-2) cannot be shown in the
           harness (exact depth normals, so fixed = control); it needs a normal source where the edge path matters
           (game G-buffer normals / a reconstructed-normal harness mode) or an in-game look. Owner: coord -> wave 2
