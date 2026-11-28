@@ -19626,6 +19626,12 @@ heading text are in HANDOFF_ARCHIVE.md)
         reflect replicates listed REDONE, failed bounce ones by the no-meta branch; Expect per set (other sets 'up',
         unchanged); 'apart' still gives CONTROL FAILED TO FAIL when nothing moves; disk count fixed; exe hashes OK.
         -> gl_ J2 re-run (-Sets bounce,reflect -RunPrefix run5_, results3, verdict3.md) sent 19:36.
+        J2 RE-RUN DONE 19:48 (gl_, scratch\gl_\j2\verdict3.md; lock 9.9 min, ~50 GB, D: 278.2 GB free): exit 1. PASS
+        bounce +5.426 % (apart; predicted down = info; helper's written, 8 / 8 judged; micromaps baked in all 8).
+        CONTROL FAILED TO FAIL reflect (facing view) +0.000 % exactly again, micromaps baked in all 8. Old replicates
+        renamed *.stale_* (kept). No STOP, no TDR. => X10 PASS on pt, leafpt, bake, reuse, sharc, bounce; reflect exactly
+        zero twice = structural -> j23p_ round 7 (resumed 19:49, CPU only): byte compare + which pipeline the REFLECT
+        reference dispatches; A = a fix proven before any GPU run, B = REPORT-ONLY with the cited reason.
         - [ ] X10 EDGE PATH UNPROVEN (j23p_ round 2): rt_trace's edge-on change (X10 MUST-2) cannot be shown in the
           harness (exact depth normals, so fixed = control); it needs a normal source where the edge path matters
           (game G-buffer normals / a reconstructed-normal harness mode) or an in-game look. Owner: coord -> wave 2
