@@ -19591,6 +19591,14 @@ heading text are in HANDOFF_ARCHIVE.md)
         j23p_ fix round 4 DONE ~17:0x ('Fix round 4'): a warm-up failing twice STOPs the whole job (exit 6: each set needs
         both arms); a helper alive after 60 s STOPs; 5 SHOULDs + most NITs; t_copy.ps1 PASS (19 cases incl. the failed
         warm-up); dry runs exit 0; the kept pt_fixed_r0 reused. J2 -> gl_ queued 17:07 after X20 part D.
+        J2 RUN 2 DONE 19:01 (gl_, scratch\gl_\j2\verdict2.md; lock 85.5 min, ~163 GB kept, D: 339.9 GB free): exit 1. PASS
+        pt (control vs fixed +4.324 %, micromaps baked in all 8, DXR 1.2), leafpt (+6.365 %, micromaps none as asked),
+        bake proof (8 / 8 both arms, 3072 frames; info: bake fixed vs pt fixed +0.000 %, the fx4b 'expected APART' did
+        not show), reuse +5.052 %, sharc +8.064 %; REPORT edge (control - fixed +0.0001 on 399642 px). CONTROL FAILED
+        TO FAIL reflect (+0.000 %: the scene does not see the bug). UNJUDGED bounce (0 of 8: every run + retry 'files
+        written; helper's NOT written', path flags 0). No STOP, no TDR. => X10's core sets PASS; reflect + bounce
+        -> j23p_ fix round 5 (resumed 19:15): fix the bounce set, a reflect scene that sees the bug or REPORT-ONLY,
+        re-run only those 2 sets (<= ~100 GB). J3 still waits for the disk answer (ATN).
         - [ ] X10 EDGE PATH UNPROVEN (j23p_ round 2): rt_trace's edge-on change (X10 MUST-2) cannot be shown in the
           harness (exact depth normals, so fixed = control); it needs a normal source where the edge path matters
           (game G-buffer normals / a reconstructed-normal harness mode) or an in-game look. Owner: coord -> wave 2
@@ -19724,6 +19732,15 @@ heading text are in HANDOFF_ARCHIVE.md)
           gq2_ W3 fix round 2 DONE ~17:5x: GATED = X02 + X11 only; X05 report-only (W3 part 2's CARD_VERTICAL may gate
           it); a same-seed repeat in all 3 scenes must match exactly or the verdict exits 3; self-test 16 / 16 (old
           code fails 3); DryRun 83 runs, ~13 GPU min, ~12.8 GB. W3 -> gl_ queued 17:54 after J2.
+          W3 DONE ~19:1x (gl_, scratch\gl_\w3\verdict.md; lock 11.5 min, 11.9 GB, no TDR): exit 1 = X11's control not
+          caught. Same-seed repeat: base + ao deterministic (0 texels), nrd bounce NOT (996349 texels differ). X02
+          CAUGHT (bounce +0.318 % on 76.2 % support, bar 0.2 %). X11 NOT CAUGHT: ambient -0.108 % on 44.8 %, reflection
+          -0.116 % on 60.2 % (predicted sign, deterministic, below the 0.2 % floor), bounce unchanged. Report-only: X05
+          no texel changed, X04 -0.002 % on 53.8 %, X06 -0.050 % on 4.5 %, X48 no texel changed, X23 -2.368 % on 81.4 %
+          (but the nrd scene is not deterministic, so its texel support is not valid). X01 + X48's 0.05 arm wait for W3
+          part 2. Coord: X11 = effect real (predicted sign) but under the floor = NOT PROVEN by the rule; no rule change
+          after the data; an AO-heavier scene in W3 part 2. X23 / nrd rows need a stochastic paired rule (R 8), not texel
+          support. Both fixes stay merged (no picture action).
           - [ ] W3 PART 2 (j23p_ harness + gq2_ rows): pan with a moving bounce VP, an upright sail card, a varying
             ambient, X01's needs, X48's 0.05 arm -> X04 / X06 / X48 / X23 / X01 gateable. Owner: j23p_ -> gq2_ -> gl_.
             HARNESS PART DONE ~17:5x (j23p__handback.md 'W3 part 2'): new exe scratch\j23p_\harness_w3p2\
