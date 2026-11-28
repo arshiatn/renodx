@@ -19871,6 +19871,20 @@ heading text are in HANDOFF_ARCHIVE.md)
           dsk_ round 2 DONE ~00:0x: both harnesses (outside the repo) stop on quality refs + PFMs, DI_E, .rays (exit 4,
           no file; margin 0 writes); builds exit 0, no new warnings; .hits (helper, every build, <= 33 KB) unchecked;
           dsk_1128 stays 9085b100e. Reviews rdsk_ (Opus xHigh) + fdsk_ (Sonnet High) STARTED 23:50.
+          fdsk_ GO WITH CHANGES (scratch\fdsk_\review.md): MUST 1 rt_d3d12.hpp:5818 the sticky disk_stopped_ writes no
+          line on a second resident recording -> FinishRecording writes complete.txt with no files; MUST 2 x20
+          Invoke-Run writes .done after exit 4; SHOULD a bad / negative env value turns the stop off, gq1_ retries after
+          DISK STOP, x08 resumes on bounce.bin. -> fix round after rdsk_.
+          del_ DONE ~00:1x (scratch\del_\handback.md, 0 errors, nothing locked): 1385.2 GiB deleted (PART 1 the 10
+          picks 857.3; PART 2 527.9: RenoDX_refs\j2 WHOLE 215.3 (no open item / script reads it), x20_nv9 refs 19.0,
+          scratchpad_copy_1123 51.5 (etl folders + .dmp / .ngfx / .replay holders kept), build dirs before 11-25 52.7,
+          pdi4c_ 60.4, helper copies 62.7, small done jobs 23.5, gbf 15.6, pdi1_ build 10.4, s3c dumps 10.2, h0 builds
+          6.8). Junctions removed alone, targets checked (external, build\downloads, bin present). Free C: 205.2 ->
+          775.4, D: 169.1 -> 986.0 GiB. Kept: j0 / x08 judged parts (J0 HIGHER-ROUGHNESS REFLECT PAIR, W3 part 2,
+          wave 2 reuse), rec_play2, h0 pre\20261122_120946, ebr_ / lsp_ / fx1_ / pdf_ / fx4b_ (open boxes), the build
+          dirs scripts / release_zip name. render_mt\ebo UNTOUCHED: *.csv 21.7 + *.json 19.1 GB (658k files) -> ATN
+          (my 'keep the json' meant gates / manifest, not 19 GB). J3 -> gl_ 23:55 (-Reuse results_20261128_195946,
+          dry run first); uslp_'s manifest deletes wait until J3 is done (no C: delete load under the cost reuse).
         - [ ] j23p_ FOLLOW-UPS (harness, after its J2 / J3 hand-back): X20's post-RR torch switch
           (scratch\x20_\harness_rr_torch_spec.md); X38's FLIP dump switch (x38__handback.md); the pdi1 v33 field fix
           if not done. Owner: coord -> j23p_.
