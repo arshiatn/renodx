@@ -749,6 +749,7 @@ Rebuild it when boxes change; the boxes themselves are the record.
 - DRED IN THE PLAYER: helper main.cpp:306 starts DRED with details = false, so J3' ... | coord -> wave 2 (main
 - REFERENCE DISK (ATN): J0 ~100 + X08 ~108 + J2 up to ~255 + J3 ~75 = ~540 GB of r ... | ATN
 - j23p_ FOLLOW-UPS (harness, after its J2 / J3 hand-back): X20's post-RR torch swi ... | coord -> j23p_
+- W3 PART 2 (j23p_ harness + gq2_ rows): pan with a moving bounce VP, an upright s ... | j23p_ -> gq2_ -> gl_
 - J0 HIGHER-ROUGHNESS REFLECT PAIR (gq2_): one later J0 set (~1 GPU min, ~3.6 GB) ... | coord -> gl_ (when the lock is free, before W3)
 - CONTACTSHADE 4K RESIDUAL (j0rc_): at 4K the candidate misses even the `contact` ... | the ContactShade (H9) / GI energy wave (:21115 area)
 - REF_BREAK COMMENTS (j0rc_): rt_reference.hlsli:139-140 says range_half darkens c ... | wave 2 tail (rt_reference owner)
@@ -19709,6 +19710,15 @@ heading text are in HANDOFF_ARCHIVE.md)
           -> gq2_ W3 fix round (resumed 17:32): rows that cannot fail = REPORT-ONLY (named in the PASS text); AO-on
           scene for X11, changed-texel support, fail-closed two-sided rows, X48 0.05 arm (report); harness needs (pan
           VP, sail card, ambient, X01) -> one 'W3 part 2' spec for j23p_.
+          gq2_ W3 fix round DONE ~17:4x ('W3 fix round'): GATED 3 = X02 (+, bounce), X05 (two-sided, bounce + reflection),
+          X11 (-, a new AO scene with AO + torch ratio on), each read on the texels its control changes; REPORT-ONLY =
+          X04, X06, X48 (support 0 expected), X23; NOT RUN = X01, X48's 0.05 arm (named in the verdict line); a bad run
+          status gives no verdict, a non-finite control is not a catch, a crash exits 3; self-test 14 / 14 (old code fails
+          11); DryRun 80 runs, ~12 GPU min, ~12.3 GB; headers PASS. W3 part 2 spec (7 items, ~22 GPU min more) -> j23p_
+          (started 17:40: new switches only, new exe folder, J2 / J3's exe untouched). Narrow re-check fw3b_ (Sonnet High)
+          STARTED 17:40; GO -> W3 via gl_ after J2.
+          - [ ] W3 PART 2 (j23p_ harness + gq2_ rows): pan with a moving bounce VP, an upright sail card, a varying
+            ambient, X01's needs, X48's 0.05 arm -> X04 / X06 / X48 / X23 / X01 gateable. Owner: j23p_ -> gq2_ -> gl_.
           - [ ] J0 HIGHER-ROUGHNESS REFLECT PAIR (gq2_): one later J0 set (~1 GPU min, ~3.6 GB) makes the no_g2g1 read
             robust. Owner: coord -> gl_ (when the lock is free, before W3).
         - [ ] CONTACTSHADE 4K RESIDUAL (j0rc_): at 4K the candidate misses even the `contact` reference (boxes -1.02 %,
