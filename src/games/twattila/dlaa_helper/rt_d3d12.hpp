@@ -1097,6 +1097,19 @@ class RtScene12 {
       reference_.folder = (GetEnvironmentVariableW(L"RENODX_TW_REF_DUMP", dump.data(), static_cast<DWORD>(dump.size())) != 0)
                               ? std::filesystem::path(dump.data())
                               : (folder / L"tw_reference");
+      // RENODX_TW_REF_FILES=<all | names, comma-separated>: the reads whose .bin is written (all: every one marked written);
+      // unset, the judged set (REF_JUDGED_FILES).
+      std::string files_asked(GetEnvironmentVariableA("RENODX_TW_REF_FILES", nullptr, 0), '\0');
+      files_asked.resize(GetEnvironmentVariableA("RENODX_TW_REF_FILES", files_asked.data(), static_cast<DWORD>(files_asked.size())));
+      if (files_asked.empty()) {
+        reference_.file_names.assign(REF_JUDGED_FILES.begin(), REF_JUDGED_FILES.end());
+      } else {
+        for (size_t start = 0; start <= files_asked.size();) {
+          const size_t end = std::min(files_asked.find(',', start), files_asked.size());
+          if (end > start) reference_.file_names.emplace_back(files_asked.substr(start, end - start));
+          start = end + 1;
+        }
+      }
       // The traced passes' DXR 1.2 builds on the micromapped TLAS (X18).
       const bool traced_twins = dxr12_ && QUERY_TWINS;
       const std::array<std::pair<std::span<const uint8_t>, ComPtr<ID3D12PipelineState>*>, 7> passes = {{
@@ -2627,7 +2640,8 @@ class RtScene12 {
     recording_.on = false;
     if (recording_writer_.valid()) recording_writer_.wait();
     const std::string failed = recording_.notes + recording_.failed;
-    const std::string summary = std::format("{} requests of frames {} to {} written to {}, {} MB{}", recording_.requests, recording_.first, recording_.last,
+    const std::string summary = std::format("{} requests of frames {} to {} {} {}, {} MB{}", recording_.requests, recording_.first, recording_.last,
+                                            recording_.outputs ? "written to" : "played without their outputs (RENODX_TW_PLAY_OUTPUTS unset) into",
                                             recording_.folder.string(), recording_.bytes >> 20, failed.empty() ? std::string() : "; INCOMPLETE: " + failed);
     if (failed.empty() && recording_.requests != 0) std::ofstream(recording_.folder / L"complete.txt") << summary << "\n";
     recording_ = {};
@@ -2834,7 +2848,8 @@ class RtScene12 {
   }
 
   // The player's "play" (main.cpp): LoadPlayback, then each request (`before_trace` before each trace) with its inputs as
-  // recorded, its outputs and each trace's digest into `dump` as the recorder writes them. False: `report` says why.
+  // recorded, complete.txt into `dump` (with RENODX_TW_PLAY_OUTPUTS its outputs and each trace's digest too, as the recorder
+  // writes them). False: `report` says why.
   bool PlayRecording(const std::filesystem::path& recording, const std::filesystem::path& dump, const std::function<void()>& before_trace,
                      std::string* report) {
     // RENODX_TW_PLAY_MICROMAP_LEVEL / RENODX_TW_PLAY_LEAF_MICROMAP_LEVEL=<level> (tests): grass's / leaves' micromaps baked
@@ -2849,6 +2864,11 @@ class RtScene12 {
     const std::string loaded_report = *report;
     const auto [first_frame, last_frame] = PlaybackFrames();
     RecordFrames(dump, first_frame, last_frame, false, true);
+    // RENODX_TW_PLAY_OUTPUTS=1 (debug): each request's outputs (the last frame's histories too, ~2.5 GB at 4K) and each
+    // trace's digest into `dump`; unset, only complete.txt (no judge reads the others: ATN 11-28, the disks filled).
+    std::array<wchar_t, 16> outputs_value = {};
+    recording_.outputs = GetEnvironmentVariableW(L"RENODX_TW_PLAY_OUTPUTS", outputs_value.data(), static_cast<DWORD>(outputs_value.size())) != 0
+                         && _wtoi(outputs_value.data()) != 0;
     // RENODX_TW_PLAY_TRACE_FLAGS / RENODX_TW_PLAY_PATH_FLAGS=<set>[,<clear>] (tests; 0x for hex): every request's rt_flags /
     // rt_path_flags with `clear`'s bits off, then `set`'s on, as the addon's settings would send them (the helper makes
     // what they need as it does live).
@@ -5792,7 +5812,7 @@ class RtScene12 {
   // furnace, lout, contact, same_route, contact_sky: rt_reference.hlsli REF_*), _SCALE (the synthetic control: the reference
   // x it), _BREAK (the code-break control: the reference wrong in one known way, REF_BREAKS; a name not there: no run),
   // _INSIDE (count, the default: hits inside a solid counted; dark: they end their paths too, REF_INSIDE_DARK; else no run),
-  // _FURNACE (<albedo>,<light>), _DUMP (the folder).
+  // _FURNACE (<albedo>,<light>), _DUMP (the folder), _FILES (the .bin files written: REF_JUDGED_FILES unset, all, or names).
   enum class ReferenceEffect : uint32_t { PATHS, REFLECT };
   enum class ReferencePhase : uint32_t { OFF, SETTLE, WINDOW, SLICES, DUMPING, DONE };
   enum class ReferenceKind : uint32_t { TRACE, BOUNCE, REFLECTIONS };
@@ -5818,6 +5838,11 @@ class RtScene12 {
   // REF_CENSUS's outputs (rt_reference.hlsli REF_OUT_*).
   static constexpr std::array<std::string_view, 12> REF_OUTPUTS = {"bounce", "reflection", "specular", "own_sky_0", "own_sky_1", "reuse_0", "reuse_1",
                                                                   "fog_lights", "ref_mean", "candidate_mean", "ref_m2", "candidate_m2"};
+  // The reads a judge reads (j23p_ round 10: ref_compare.py's Run, j_judge.py's pair / routeb / edge, aux_share.py): the
+  // files written by default (RENODX_TW_REF_FILES); every read is still hashed into meta.json.
+  static constexpr std::array<std::string_view, 10> REF_JUDGED_FILES = {"candidate_shift", "candidate_mean", "candidate_m2", "candidate_cross",
+                                                                        "candidate_previous", "ref_mean", "ref_m2", "ref_groups", "ref_aux",
+                                                                        "frozen_visibility"};
   enum class ReferenceView : uint32_t { TEXTURE, ARRAY, TEXTURE_UAV, BUFFER_UAV };
   // A frozen input: its source and the state its request holds it in (one subresource, or UINT32_MAX: all), its view in the
   // frozen table, whether its file is written (else only hashed), its copy.
@@ -5860,7 +5885,8 @@ class RtScene12 {
     uint32_t inside_mode = 0;                    // its index in REF_INSIDE_MODES (REF_INSIDE_MODES.size(): unknown)
     std::array<float, 2> furnace = {0.5f, 1.f};  // albedo, light
     std::filesystem::path folder;
-    std::string note;  // its line for the log
+    std::vector<std::string> file_names;  // RENODX_TW_REF_FILES's: the reads written ("all": every read marked written)
+    std::string note;                     // its line for the log
     ReferencePhase phase = ReferencePhase::OFF;
     uint32_t effect_frames = 0;
     uint32_t freeze_frame = 0;
@@ -5949,26 +5975,42 @@ class RtScene12 {
       }
       std::string files;
       std::string hashes;
+      std::string written_names;
       std::array<uint32_t, REF_STATE_WORDS> state = {};
+      const bool all_files = std::ranges::find(run.file_names, "all") != run.file_names.end();
       for (const ReferenceRead& read : run.reads) {
+        const bool write = all_files ? read.written : (std::ranges::find(run.file_names, read.name) != run.file_names.end());
+        const D3D12_RESOURCE_DESC desc = read.resource->GetDesc();
+        // The reference's own outputs cropped to its grid (the top-left texels the shaders write: a Light Bounce's grid in a
+        // render-sized texture), so ref_compare.py's image() reads them by their entries; the frozen inputs whole (their
+        // readers take the render's size). Every hash stays the whole resource's.
+        const bool crop = write && desc.Dimension != D3D12_RESOURCE_DIMENSION_BUFFER && !read.name.starts_with("frozen_")
+                          && (desc.Width > run.grid[0] || desc.Height > run.grid[1]);
+        const uint64_t crop_row_bytes = (read.row_bytes[0] / desc.Width) * std::min<uint64_t>(desc.Width, run.grid[0]);
+        const UINT crop_rows = std::min(desc.Height, run.grid[1]);
         std::vector<uint8_t> packed;
+        std::vector<uint8_t> cropped;
         for (size_t sub = 0; sub < read.footprints.size(); ++sub) {
           const auto* bytes = static_cast<const uint8_t*>(mapped) + read.footprints[sub].Offset;
           for (UINT row = 0; row < read.rows[sub]; ++row) {
             const uint8_t* line = bytes + (uint64_t{row} * read.footprints[sub].Footprint.RowPitch);
             packed.insert(packed.end(), line, line + read.row_bytes[sub]);
+            if (crop && row < crop_rows) cropped.insert(cropped.end(), line, line + crop_row_bytes);
           }
         }
         if (read.name == "state") std::memcpy(state.data(), packed.data(), std::min(packed.size(), sizeof(state)));
         const uint64_t hash = hash_bytes(packed);
-        const D3D12_RESOURCE_DESC desc = read.resource->GetDesc();
-        files += std::format("{}\n    \"{}\": {{\"format\": {}, \"width\": {}, \"height\": {}, \"slices\": {}, \"row_bytes\": {}, \"hash\": \"{:016x}\"}}",
-                             files.empty() ? "" : ",", read.name, static_cast<uint32_t>(desc.Format), desc.Width, desc.Height,
-                             (desc.Dimension == D3D12_RESOURCE_DIMENSION_BUFFER) ? 1u : desc.DepthOrArraySize, read.row_bytes[0], hash);
+        files += std::format("{}\n    \"{}\": {{\"format\": {}, \"width\": {}, \"height\": {}, \"slices\": {}, \"row_bytes\": {}, \"hash\": \"{:016x}\"{}}}",
+                             files.empty() ? "" : ",", read.name, static_cast<uint32_t>(desc.Format), crop ? std::min<uint64_t>(desc.Width, run.grid[0]) : desc.Width,
+                             crop ? crop_rows : desc.Height, (desc.Dimension == D3D12_RESOURCE_DIMENSION_BUFFER) ? 1u : desc.DepthOrArraySize,
+                             crop ? crop_row_bytes : read.row_bytes[0], hash,
+                             crop ? std::format(", \"resource\": [{}, {}], \"file_hash\": \"{:016x}\"", desc.Width, desc.Height, hash_bytes(cropped)) : std::string());
         if (read.name.starts_with("frozen_")) hashes += std::format("{}\"{}\": \"{:016x}\"", hashes.empty() ? "" : ", ", read.name.substr(7), hash);
-        if (!read.written) continue;
+        if (!write) continue;
+        written_names += std::format("{}\"{}\"", written_names.empty() ? "" : ", ", read.name);
+        const std::vector<uint8_t>& file_bytes = (crop ? cropped : packed);
         std::ofstream file(run.folder / (read.name + ".bin"), std::ios::binary | std::ios::trunc);
-        file.write(reinterpret_cast<const char*>(packed.data()), static_cast<std::streamsize>(packed.size()));
+        file.write(reinterpret_cast<const char*>(file_bytes.data()), static_cast<std::streamsize>(file_bytes.size()));
       }
       const D3D12_RANGE written = {};
       run.readback->Unmap(0, &written);
@@ -5996,13 +6038,13 @@ class RtScene12 {
           "  \"paths\": {{\"flags\": {}, \"bounces\": {}, \"samples\": {}, \"bounce_range\": {}, \"reflection_range\": {}, \"sky_range\": {}, "
           "\"bounce_size\": [{}, {}, {}]}},\n  \"lights\": {},\n"
           "  \"digest\": {{\"frozen\": \"{:08x}{:08x}{:08x}{:08x}\", \"cpu\": \"{:08x}{:08x}\", \"changes_in_window\": {}, \"dropped_slices\": {}, "
-          "\"groups_done\": {}, \"group_slices\": [{}]}},\n  \"frozen\": {{{}, \"constants\": \"{:016x}\"}},\n  \"files\": {{{}\n  }}\n}}\n",
+          "\"groups_done\": {}, \"group_slices\": [{}]}},\n  \"frozen\": {{{}, \"constants\": \"{:016x}\"}},\n  \"files\": {{{}\n  }},\n  \"written\": [{}]\n}}\n",
           (run.effect == ReferenceEffect::REFLECT) ? "reflect" : "paths", REF_VARIANTS[run.variant], run.scale, run.direct, REF_BREAKS[run.code_break], (REF_INSIDE_MODES[run.inside_mode] == "dark") ? "dark" : "count", run.furnace[0], run.furnace[1],
           run.slice_samples, run.total_samples, run.groups, run.total_samples / run.groups, run.settle, run.frames, REF_BATCH, run.seed, run.grid[0],
           run.grid[1], run.freeze_frame, settings, paths.flags, paths.bounces, paths.samples, paths.bounce_range, paths.reflection_range, paths.sky_range,
           paths.bounce_width, paths.bounce_height, paths.bounce_scale, light_count, state[132], state[133], state[134], state[135],
           run.frozen_mesh_hash[0], run.frozen_mesh_hash[1], state[141], state[143], state[208], group_slices, hashes, hash_bytes(run.frozen_constants),
-          files);
+          files, written_names);
       slow_report_ += std::format("\n[TW reference] done: {}", run.folder.string());
       run.readback.Reset();
       run.frozen.clear();
@@ -10308,6 +10350,7 @@ class RtScene12 {
     bool on = false;
     bool inputs = false;
     bool histories = false;
+    bool outputs = true;  // each request's output_*.bin and each trace's digest_*.txt (a play's: RENODX_TW_PLAY_OUTPUTS)
     uint32_t first = 0;
     uint32_t last = 0;
     std::filesystem::path folder;
@@ -10899,6 +10942,12 @@ class RtScene12 {
     ID3D12GraphicsCommandList4* list = RecorderList();
     if (list == nullptr) {
       recording_.notes += stem + " (no command list); ";
+      return;
+    }
+    // A play without its outputs: the list still runs (empty), so the queue's fence values stay as with them, and with
+    // them the played picture (Record's micromap builds wait 2 x SLOTS of those values).
+    if (!recording_.outputs) {
+      SubmitRecorderList(list);
       return;
     }
     constexpr D3D12_RESOURCE_STATES COMMON = D3D12_RESOURCE_STATE_COMMON;
