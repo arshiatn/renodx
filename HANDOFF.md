@@ -19680,6 +19680,12 @@ heading text are in HANDOFF_ARCHIVE.md)
           kept data: exit 0, KEEP (= gl_'s); self-tests pass, 4 new cases fail on the old code. X08 CLOSED = KEEP.
           W3 SCRIPT -> gq2_ (resumed 16:51): signed control-vs-shipped rows on X08's references, control helpers built
           from HEAD with the 116-header compare, smallest disk the gate allows, X48 floor numbers for ATN (no look gate).
+          W3 SCRIPTED ~17:1x (gq2__handback.md 'W3'; nothing run, D: untouched): 7 helpers from 302e4c50b, all exit 0;
+          116-header compare: each control changes only its fx3 families; X08's shipped arm NOT reusable (other helper,
+          16 rt_lights* headers differ since X20); plain A/B, 6 gated rows, X01 needs harness work, X48 report-only;
+          self-test 9 / 9; 96 runs, ~15 GPU min, ~14.4 GB; -DryRun 'ready'. Risks: X11 may fall under the 0.2 % floor;
+          X23 reads nothing if the dumps come before NRD (either = W3 FAIL). Reviews rw3_ (Opus xHigh) + fw3_ (Sonnet
+          High) STARTED 17:09 (each row's control must be able to fail); W3 runs after GO, after J2.
           - [ ] J0 HIGHER-ROUGHNESS REFLECT PAIR (gq2_): one later J0 set (~1 GPU min, ~3.6 GB) makes the no_g2g1 read
             robust. Owner: coord -> gl_ (when the lock is free, before W3).
         - [ ] CONTACTSHADE 4K RESIDUAL (j0rc_): at 4K the candidate misses even the `contact` reference (boxes -1.02 %,
