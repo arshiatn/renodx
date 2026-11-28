@@ -19769,6 +19769,11 @@ heading text are in HANDOFF_ARCHIVE.md)
           ATN 11-28 22:08: he NEVER gave a 230 GB keep-free rule (an old memory line wrongly said so; fixed): the
           scripts' 230 GB guard is our own margin. He asks: why ~400 GB written again, and a list of what on C: / D:
           can and should go. Coord measures C: + D: now and sends the list; deletes only on his word per item.
+          Coord 22:21: job_common.ps1 $KeepFreeGb 230 -> 150 (our own margin; its comment had said '(ATN)';
+          backup selfcheck\job_common.coord_1128.ps1); t_disk pins its own 230 cases (backup t_disk.coord_1128.ps1),
+          DISK SELF-TEST PASS. Stopped p1a_'s leftover wait loop bqb8grkbw (grepped 'build exit', the log says 'build32
+          exit 0': looping since 11-27 15:52). ATN 11-28: 'continue the GPU works' -> gl_ hhd_ proof play (4.24 GB)
+          sent 22:21; J3 (231 GB) waits for ATN's delete answer.
         - [ ] j23p_ FOLLOW-UPS (harness, after its J2 / J3 hand-back): X20's post-RR torch switch
           (scratch\x20_\harness_rr_torch_spec.md); X38's FLIP dump switch (x38__handback.md); the pdi1 v33 field fix
           if not done. Owner: coord -> j23p_.
