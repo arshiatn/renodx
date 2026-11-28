@@ -19649,6 +19649,15 @@ heading text are in HANDOFF_ARCHIVE.md)
         ~38 GB) and marks the rest UNJUDGED (not started); the other 2 sets (~76 GB) wait for ATN's disk answer. After
         the run: j23p_ adds a -Sets switch to j3_job.ps1 (narrow re-check) so only the left sets re-run. Verdict
         scratch\gl_\j3\verdict.md.
+        J3 PART 1 DONE 20:15 (gl_, verdict.md): exit 1, NO verdict. e4 UNJUDGED (fixed r0..7 + hold done,
+        control_visibility r0..r1, then the per-play STOP at 231.6 GB free); e5 / e4off not started. Play log trace
+        flags bit 128 set as asked. Nsight 5 / 6 (j23p_j3_fixed_leaveson exit 7 'Launching process... Failed').
+        Lock 9.1 min. **ATN's D: RULE BROKEN: 278.2 -> 186.5 GB free (44 GB under the 230 GB keep-free)**: each play
+        wrote 4.24 GB (budget 2.1) and the 12 cost plays + 5 Nsight dumps (~2.5 GB each, ~43 GB) ran AFTER the disk
+        stop without a guard check. Coord's slip: sent J3 on a budget that was never measured. No more D: writes until
+        ATN decides. D:\RenoDX_refs now: j0 94, j2 216 (incl. ~26 GB .stale_*), j3 92, x08 36, w3 12, x20_nv9* ~20 GB.
+        -> j23p_ round 8 (resumed 20:16, CPU only): guard before EVERY D: write, measured budgets, fail closed,
+        -Sets + reuse of the kept replicates, the Nsight launch failure, j2_job checked the same way, GB still needed.
         - [ ] X10 REFLECTION CALL SITE UNMEASURED (J2 round 7 / fj23p5_ round 3): the REFLECT reference accumulates
           specular occlusion (rt_d3d12.hpp:6095), not reflection radiance, so no J2 set measures X10 at the reflection
           rays' TraceSurface call (rt_path.hlsli:2063 -> :736; same function pt + bounce prove). Needs a reference kind
