@@ -1098,7 +1098,8 @@ class RtScene12 {
                               ? std::filesystem::path(dump.data())
                               : (folder / L"tw_reference");
       // RENODX_TW_REF_FILES=<all | names, comma-separated>: the reads whose .bin is written (all: every one marked written);
-      // unset, the judged set (REF_JUDGED_FILES).
+      // unset, the judged set (REF_JUDGED_FILES). A list without ref_groups makes ref_compare.py's reference() take the
+      // luminance variance's upper bound instead of the groups'.
       std::string files_asked(GetEnvironmentVariableA("RENODX_TW_REF_FILES", nullptr, 0), '\0');
       files_asked.resize(GetEnvironmentVariableA("RENODX_TW_REF_FILES", files_asked.data(), static_cast<DWORD>(files_asked.size())));
       if (files_asked.empty()) {
@@ -1106,7 +1107,9 @@ class RtScene12 {
       } else {
         for (size_t start = 0; start <= files_asked.size();) {
           const size_t end = std::min(files_asked.find(',', start), files_asked.size());
-          if (end > start) reference_.file_names.emplace_back(files_asked.substr(start, end - start));
+          if (end > start) {
+            reference_.file_names.emplace_back(files_asked.substr(start, end - start));
+          }
           start = end + 1;
         }
       }
@@ -2641,7 +2644,7 @@ class RtScene12 {
     if (recording_writer_.valid()) recording_writer_.wait();
     const std::string failed = recording_.notes + recording_.failed;
     const std::string summary = std::format("{} requests of frames {} to {} {} {}, {} MB{}", recording_.requests, recording_.first, recording_.last,
-                                            recording_.outputs ? "written to" : "played without their outputs (RENODX_TW_PLAY_OUTPUTS unset) into",
+                                            recording_.outputs ? "written to" : "played without their outputs (RENODX_TW_PLAY_OUTPUTS off) into",
                                             recording_.folder.string(), recording_.bytes >> 20, failed.empty() ? std::string() : "; INCOMPLETE: " + failed);
     if (failed.empty() && recording_.requests != 0) std::ofstream(recording_.folder / L"complete.txt") << summary << "\n";
     recording_ = {};
@@ -2865,7 +2868,7 @@ class RtScene12 {
     const auto [first_frame, last_frame] = PlaybackFrames();
     RecordFrames(dump, first_frame, last_frame, false, true);
     // RENODX_TW_PLAY_OUTPUTS=1 (debug): each request's outputs (the last frame's histories too, ~2.5 GB at 4K) and each
-    // trace's digest into `dump`; unset, only complete.txt (no judge reads the others: ATN 11-28, the disks filled).
+    // trace's digest into `dump`; unset, only complete.txt (no judge reads the others, ~3 GB a play at 4K).
     std::array<wchar_t, 16> outputs_value = {};
     recording_.outputs = GetEnvironmentVariableW(L"RENODX_TW_PLAY_OUTPUTS", outputs_value.data(), static_cast<DWORD>(outputs_value.size())) != 0
                          && _wtoi(outputs_value.data()) != 0;
@@ -5836,7 +5839,7 @@ class RtScene12 {
   // REF_CENSUS's outputs (rt_reference.hlsli REF_OUT_*).
   static constexpr std::array<std::string_view, 12> REF_OUTPUTS = {"bounce", "reflection", "specular", "own_sky_0", "own_sky_1", "reuse_0", "reuse_1",
                                                                   "fog_lights", "ref_mean", "candidate_mean", "ref_m2", "candidate_m2"};
-  // The reads a judge reads (j23p_ round 10: ref_compare.py's Run, j_judge.py's pair / routeb / edge, aux_share.py): the
+  // The reads a judge reads (ref_compare.py's Run, j_judge.py's pair / routeb / edge, aux_share.py): the
   // files written by default (RENODX_TW_REF_FILES); every read is still hashed into meta.json.
   static constexpr std::array<std::string_view, 10> REF_JUDGED_FILES = {"candidate_shift", "candidate_mean", "candidate_m2", "candidate_cross",
                                                                         "candidate_previous", "ref_mean", "ref_m2", "ref_groups", "ref_aux",
@@ -5977,14 +5980,15 @@ class RtScene12 {
       std::array<uint32_t, REF_STATE_WORDS> state = {};
       const bool all_files = std::ranges::find(run.file_names, "all") != run.file_names.end();
       for (const ReferenceRead& read : run.reads) {
-        const bool write = all_files ? read.written : (std::ranges::find(run.file_names, read.name) != run.file_names.end());
+        const bool write = (all_files ? read.written : (std::ranges::find(run.file_names, read.name) != run.file_names.end()));
         const D3D12_RESOURCE_DESC desc = read.resource->GetDesc();
         // The reference's own outputs cropped to its grid (the top-left texels the shaders write: a Light Bounce's grid in a
         // render-sized texture), so ref_compare.py's image() reads them by their entries; the frozen inputs whole (their
         // readers take the render's size). Every hash stays the whole resource's.
         const bool crop = write && desc.Dimension != D3D12_RESOURCE_DIMENSION_BUFFER && !read.name.starts_with("frozen_")
                           && (desc.Width > run.grid[0] || desc.Height > run.grid[1]);
-        const uint64_t crop_row_bytes = (read.row_bytes[0] / desc.Width) * std::min<uint64_t>(desc.Width, run.grid[0]);
+        const uint64_t crop_width = std::min<uint64_t>(desc.Width, run.grid[0]);
+        const uint64_t crop_row_bytes = (read.row_bytes[0] / desc.Width) * crop_width;
         const UINT crop_rows = std::min(desc.Height, run.grid[1]);
         std::vector<uint8_t> packed;
         std::vector<uint8_t> cropped;
@@ -5993,13 +5997,15 @@ class RtScene12 {
           for (UINT row = 0; row < read.rows[sub]; ++row) {
             const uint8_t* line = bytes + (uint64_t{row} * read.footprints[sub].Footprint.RowPitch);
             packed.insert(packed.end(), line, line + read.row_bytes[sub]);
-            if (crop && row < crop_rows) cropped.insert(cropped.end(), line, line + crop_row_bytes);
+            if (crop && row < crop_rows) {
+              cropped.insert(cropped.end(), line, line + crop_row_bytes);
+            }
           }
         }
         if (read.name == "state") std::memcpy(state.data(), packed.data(), std::min(packed.size(), sizeof(state)));
         const uint64_t hash = hash_bytes(packed);
         files += std::format("{}\n    \"{}\": {{\"format\": {}, \"width\": {}, \"height\": {}, \"slices\": {}, \"row_bytes\": {}, \"hash\": \"{:016x}\"{}}}",
-                             files.empty() ? "" : ",", read.name, static_cast<uint32_t>(desc.Format), crop ? std::min<uint64_t>(desc.Width, run.grid[0]) : desc.Width,
+                             files.empty() ? "" : ",", read.name, static_cast<uint32_t>(desc.Format), crop ? crop_width : desc.Width,
                              crop ? crop_rows : desc.Height, (desc.Dimension == D3D12_RESOURCE_DIMENSION_BUFFER) ? 1u : desc.DepthOrArraySize,
                              crop ? crop_row_bytes : read.row_bytes[0], hash,
                              crop ? std::format(", \"resource\": [{}, {}], \"file_hash\": \"{:016x}\"", desc.Width, desc.Height, hash_bytes(cropped)) : std::string());
@@ -6043,7 +6049,17 @@ class RtScene12 {
           paths.bounce_width, paths.bounce_height, paths.bounce_scale, light_count, state[132], state[133], state[134], state[135],
           run.frozen_mesh_hash[0], run.frozen_mesh_hash[1], state[141], state[143], state[208], group_slices, hashes, hash_bytes(run.frozen_constants),
           files, written_names);
-      slow_report_ += std::format("\n[TW reference] done: {}", run.folder.string());
+      // A RENODX_TW_REF_FILES name that matches no read (a typo) writes nothing: said here, not only by a judge later.
+      std::string unmatched;
+      for (const std::string& name : run.file_names) {
+        const bool known = name == "all" || std::ranges::find(REF_JUDGED_FILES, name) != REF_JUDGED_FILES.end()
+                           || std::ranges::find(run.reads, name, &ReferenceRead::name) != run.reads.end();
+        if (!known) {
+          unmatched += std::format("{}'{}'", unmatched.empty() ? "" : ", ", name);
+        }
+      }
+      slow_report_ += std::format("\n[TW reference] done: {}{}", run.folder.string(),
+                                  unmatched.empty() ? std::string() : "; RENODX_TW_REF_FILES names that match no read: " + unmatched);
       run.readback.Reset();
       run.frozen.clear();
       run.reads.clear();
