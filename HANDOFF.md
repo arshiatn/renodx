@@ -19882,6 +19882,20 @@ heading text are in HANDOFF_ARCHIVE.md)
           Max(measured, $ReplicateGb)); NIT [[nodiscard]] DiskRoom. A small 4K GPU proof before merge (~3 min, ~0.5 GB:
           helper stop + volume choice, harness exits). -> dsk_ fix round STARTED 00:05 (all MUST / SHOULD, the proof
           as a script, not run); gl_ runs it after J3; narrow re-check; merge; rebuild the run-folder exes.
+          uslp_ DONE ~00:1x (read only; scratch\uslp_\manifest.tsv 51 rows + refruns_files.txt / other_files.txt; its
+          report.md write was blocked by a tool, the report is in its hand-back): SAFE useless 82.81 GiB = T1 PT
+          reference runs 47.76 (A every run: frozen_positions / frozen_guide_* / frozen_light / harness_sun_share 19.45;
+          B paths runs: harness_lights_pixels 6.45 (read only by reflect); C E4 prefixes p2 / p5 / p3 / f1 / p2f / s2*:
+          candidate_last, harness_albedo / lout / lout_stored / open_sky 19.63 (read only by --synth frozen / --closed,
+          no open job; such a run would then stop loudly, FileNotFoundError); D harness_normals 2.24; ref_groups +
+          ref_aux stay (read); rec_ / verify_ / fix1rt whole; ref_cache keys from meta, no hit -> miss), T3
+          tw_recordings\_rcg_play output bins 5.72 (a play dump), T4 w3 *_fog* 0.36, T5 23.25 (zips, index.sqlite copies,
+          exe copies of 13 merged jobs, F7 outputs, pictures, grass_range\runs, *.obj), T6 rsz_proof play outputs 5.72.
+          FOR ATN: the M6 baseline bins 60.87 (digest run PASSED 1655 / 1655, readers use only the tsv + post text;
+          'they stay' earlier), bench ETLs ~18.9 of 48.8 (W3-2 / W3-5 ETLs are keeps), render_mt\ebo CSV 21.7 +
+          JSON 19.1, 47 worktrees ~20, pictures in captures_1117 / wh3_batch6 / attila_ptgi_1113. -> del_ deletes the
+          SAFE manifest after J3 (ATN 23:3x: 'find the useless parts ... and delete those too'); the rest in the morning
+          report.
           del_ DONE ~00:1x (scratch\del_\handback.md, 0 errors, nothing locked): 1385.2 GiB deleted (PART 1 the 10
           picks 857.3; PART 2 527.9: RenoDX_refs\j2 WHOLE 215.3 (no open item / script reads it), x20_nv9 refs 19.0,
           scratchpad_copy_1123 51.5 (etl folders + .dmp / .ngfx / .replay holders kept), build dirs before 11-25 52.7,
