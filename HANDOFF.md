@@ -19791,6 +19791,14 @@ heading text are in HANDOFF_ARCHIVE.md)
           High, read only): every big folder on C: + D: -> SHOULD / CAN / KEEP / ATN-KEEP with useless GB, + which job
           scripts lack a whole-job disk plan. Then: harness masks + job scripts (j23p_), reviews, ATN's delete list.
           Memory feedback_disk_use. Owner: coord -> rsz_ / aud_ -> ATN.
+          rsz_ DONE ~22:4x (scratch\rsz_\handback.md): 7e9ba48e5 on rsz_1128, pushed. P1 a play writes no
+          output_*.bin / digest_*.txt / histories unless RENODX_TW_PLAY_OUTPUTS=1 (complete.txt + the Played line kept);
+          P2 the reference dump writes only the judged set unless RENODX_TW_REF_FILES=all / a list (meta.json hashes every
+          read + 'written'); P3 written outputs cropped to the grid, frozen_* whole (old uncropped vs new cropped
+          ref_mean bytes will not compare). Live + reference shader headers byte-equal to atn-mods; 4 builds exit 0, 0
+          warnings; CPU crop check PASS. New sizes: J3 ~56 GB (was 231), J2 paths replicate 0.50 GB (was 1.62).
+          Reviews rrsz_ (Opus xHigh) + frsz_ (Sonnet High) STARTED 22:44; then a small 4K GPU proof (defaults vs
+          all: judged files equal on the grid, same judge numbers), then merge.
         - [ ] j23p_ FOLLOW-UPS (harness, after its J2 / J3 hand-back): X20's post-RR torch switch
           (scratch\x20_\harness_rr_torch_spec.md); X38's FLIP dump switch (x38__handback.md); the pdi1 v33 field fix
           if not done. Owner: coord -> j23p_.
