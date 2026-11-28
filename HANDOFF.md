@@ -19578,6 +19578,9 @@ heading text are in HANDOFF_ARCHIVE.md)
         fj23p4_ DONE ~17:0x (scratch\fj23p4_\review.md) GO WITH CHANGES: copy, stops, the kept r0, dry runs ok; MUST a
         warm-up that fails twice only logs (Invoke-Warmup :136) -> stop the arm with a reason; 5 SHOULDs (-ErrorAction
         Stop on Rename-Item / New-Item / Set-Content). -> j23p_ fix round 4 (resumed 17:01, small); then J2 via gl_.
+        j23p_ fix round 4 DONE ~17:0x ('Fix round 4'): a warm-up failing twice STOPs the whole job (exit 6: each set needs
+        both arms); a helper alive after 60 s STOPs; 5 SHOULDs + most NITs; t_copy.ps1 PASS (19 cases incl. the failed
+        warm-up); dry runs exit 0; the kept pt_fixed_r0 reused. J2 -> gl_ queued 17:07 after X20 part D.
         - [ ] X10 EDGE PATH UNPROVEN (j23p_ round 2): rt_trace's edge-on change (X10 MUST-2) cannot be shown in the
           harness (exact depth normals, so fixed = control); it needs a normal source where the edge path matters
           (game G-buffer normals / a reconstructed-normal harness mode) or an in-game look. Owner: coord -> wave 2
