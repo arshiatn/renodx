@@ -19799,6 +19799,14 @@ heading text are in HANDOFF_ARCHIVE.md)
           warnings; CPU crop check PASS. New sizes: J3 ~56 GB (was 231), J2 paths replicate 0.50 GB (was 1.62).
           Reviews rrsz_ (Opus xHigh) + frsz_ (Sonnet High) STARTED 22:44; then a small 4K GPU proof (defaults vs
           all: judged files equal on the grid, same judge numbers), then merge.
+          frsz_ (6 min) GO WITH CHANGES, no code MUST: P1 holds (the per-request fence Signal kept), P2 / P3 right,
+          headers + live exe byte-equal; MUST = the GPU proof before merge / use (~12 min, 13 GB); SHOULD fix1_roundtrip.sh
+          + fix1_play.sh need RENODX_TW_PLAY_OUTPUTS=1; j_judge requires ref_groups.bin when meta lists it;
+          ref_compare.py:353 + ref_cache.py:124 compare the meta hash. rrsz_ GO WITH CHANGES (own header check): MUST 1
+          rec_compare.py (:70, :126-128) compares nothing on a default dump and exits 0 -> play-vs-play checks pass
+          silently (rec_det_batch.sh:26, fix1_roundtrip.sh:22, rec_lp2_reprove.sh:17-18): fail closed + PLAY_OUTPUTS=1
+          there; MUST 2 GPU proof RSZ-1 (~8 GiB, ~6-8 GPU min). -> rsz_ fix round (resumed 22:55): both MUSTs as a
+          written (not run) proof script, the SHOULDs; then a narrow re-check, gl_ runs RSZ-1, merge.
         - [ ] j23p_ FOLLOW-UPS (harness, after its J2 / J3 hand-back): X20's post-RR torch switch
           (scratch\x20_\harness_rr_torch_spec.md); X38's FLIP dump switch (x38__handback.md); the pdi1 v33 field fix
           if not done. Owner: coord -> j23p_.
