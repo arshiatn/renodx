@@ -749,7 +749,7 @@ Rebuild it when boxes change; the boxes themselves are the record.
 - X10 EDGE PATH UNPROVEN (j23p_ round 2): rt_trace's edge-on change (X10 MUST-2) c ... | coord -> wave 2 (scene_ / harness) or ATN's eye at the next 
 - DRED IN THE PLAYER: helper main.cpp:306 starts DRED with details = false, so J3' ... | coord -> wave 2 (main
 - REFERENCE DISK (ATN): J0 ~100 + X08 ~108 + J2 up to ~255 + J3 ~75 = ~540 GB of r ... | ATN
-- DISK USE (ATN 11-28: 'why so much space? we are wasting'; 'older or next GPU stu ... | coord -> rsz_ / aud_ -> ATN
+- DISK USE (ATN 11-28: 'why so much space? we are wasting'; 'older or next GPU stu ... | ATN (deletes) / dsk_
 - j23p_ FOLLOW-UPS (harness, after its J2 / J3 hand-back): X20's post-RR torch swi ... | coord -> j23p_
 - W3 PART 2 (j23p_ harness + gq2_ rows): pan with a moving bounce VP, an upright s ... | j23p_ -> gq2_ -> gl_
 - J0 HIGHER-ROUGHNESS REFLECT PAIR (gq2_): one later J0 set (~1 GPU min, ~3.6 GB) ... | coord -> gl_ (when the lock is free, before W3)
@@ -19827,6 +19827,20 @@ heading text are in HANDOFF_ARCHIVE.md)
           --no-ff): helper build exit 0, twattila amd64 exit 0 (same 61 old warnings as the hfx_ merge). -> j23p_ round 11 (resumed 23:19): J3
           helpers rec3_ / play3_ (j3h_1128 + the rsz_ commits), budgets from the new sizes. J3 ~50-56 GB still waits for
           ATN's delete answers (169 free vs our 150 margin).
+          aud_ DONE ~23:2x (scratch\aud_\audit.md, read only, nothing deleted): free C: 208.0 / D: 181.9 GB. SHOULD
+          ~392 C: / ~558 D: = pdi3_step3 worktree play dumps 207.3 + pdi4c_step4c_r3 91.2 (merged; only digests judged),
+          RenoDX_refs\j3 91.8 (11 empty e4 plays + cost_ / ns_ play dumps nothing reads; the reuse reads the C: CSVs +
+          nsight\runs), never-read parts of j2 87.4 / j0 ~40 / x08 ~15 (estimates for j0 / x08), pds2 + bal3 worktree
+          builds 22.3, hhd_proof\play 2.9; C: lab\run dumps of merged steps ~210, h0 offline + old runs 89.4, s5a_ +
+          dfi_ F7 outputs 80.9, scratch pdi3_ 12.2. CAN ~255 C: / ~345 D: (judged j2 / j0 / x08 copies ~202, x20_nv9
+          18.9, build dirs before 11-25 57.0, scratchpad_copy_1123 55.8, pdi4c_ 62.3, render_mt\ebo 43.4 (keep the
+          json), helper exe copies 65.6, ...). ATN-KEEP with useless parts: reference\runs ~100 of 202 (est.), the M6
+          baseline bins 60.9 (once the digest run passes), tw_recordings\_rcg_play 5.7 (a play dump). No disk plan:
+          x20_nv9_job, h4k ref_set (per side only), gpu_trace.ps1, the lab, 8 gpu_job_* HARNESS_DUMP scripts; j0 / x08 /
+          w3 guards still 230; j3_job -RedoEmpty keeps *.stale_* uncounted. -> delete list to ATN 23:23 (per item,
+          permanent); dsk_ (Opus High, branch dsk_1128) STARTED 23:23: a disk stop in the helper + harness dump
+          writers (below the margin: stop writing, fail closed) + whole-job GB plans in the scripts that run again, one
+          150 GB margin; j23p_ told: count *.stale_* in the J3 plan, never auto-delete. Owner: ATN (deletes) / dsk_.
         - [ ] j23p_ FOLLOW-UPS (harness, after its J2 / J3 hand-back): X20's post-RR torch switch
           (scratch\x20_\harness_rr_torch_spec.md); X38's FLIP dump switch (x38__handback.md); the pdi1 v33 field fix
           if not done. Owner: coord -> j23p_.
