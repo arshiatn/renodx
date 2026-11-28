@@ -745,6 +745,7 @@ Rebuild it when boxes change; the boxes themselves are the record.
 - X20 OTHER ROW USERS' READMEs (rx20_ N5): the IGN-under-RR row's text in the othe ... | coord -> the X20 merge step
 - X20 HOST-PATH RUN (x20_ SHOULD 1): HARNESS_SCENE_FLAGS B arm (spec item 3 in scr ... | j23p_ (harness) -> gl_
 - X20 AT THE DEFAULT (ATN; CONFIRMED by x20_'s fix round 15:57): the IGN-under-RR ... | coord -> ATN
+- X10 REFLECTION CALL SITE UNMEASURED (J2 round 7 / fj23p5_ round 3): the REFLECT ... | coord -> wave 2 (scene_ / harness) or ATN's eye at the next 
 - X10 EDGE PATH UNPROVEN (j23p_ round 2): rt_trace's edge-on change (X10 MUST-2) c ... | coord -> wave 2 (scene_ / harness) or ATN's eye at the next 
 - DRED IN THE PLAYER: helper main.cpp:306 starts DRED with details = false, so J3' ... | coord -> wave 2 (main
 - REFERENCE DISK (ATN): J0 ~100 + X08 ~108 + J2 up to ~255 + J3 ~75 = ~540 GB of r ... | ATN
@@ -19639,6 +19640,16 @@ heading text are in HANDOFF_ARCHIVE.md)
         pair --report-only, r0 / r1 reused, no GPU). Bounce up: rays through the planks reach visible sunlit surfaces
         (rt_bounce.cs_6_5.hlsl:61-63). Verify fj23p5_ round 3 (Sonnet High: the cites, any in-game reflection path
         X10 changes left unproven, J3 untouched) STARTED 19:57.
+        fj23p5_ round 3 DONE ~20:0x GO: cause confirmed at 747223522 (specular occlusion fixed 1.0 at roughness 0.376;
+        cite fix: the rough-surface ray is rt_path.hlsli:2071, not :2088); reflection rays do use TraceSurface through
+        PathRadiance (:2063 -> :736), the same function pt + bounce prove; the reflection call site itself is unmeasured
+        (new box); J3 / job_common unchanged. J2 CLOSED 19:58: X10 PASS on pt, leafpt, bake, reuse, sharc, bounce;
+        edge + reflect REPORT-ONLY. X10 / X09 merge (w4b2_1128 747223522) waits for J3 (disk: ATN).
+        - [ ] X10 REFLECTION CALL SITE UNMEASURED (J2 round 7 / fj23p5_ round 3): the REFLECT reference accumulates
+          specular occlusion (rt_d3d12.hpp:6095), not reflection radiance, so no J2 set measures X10 at the reflection
+          rays' TraceSurface call (rt_path.hlsli:2063 -> :736; same function pt + bounce prove). Needs a reference kind
+          that accumulates reflection radiance (harness) or ATN's eye on cut-outs in reflections. Owner: coord -> wave 2
+          (scene_ / harness) or ATN's eye at the next game batch.
         - [ ] X10 EDGE PATH UNPROVEN (j23p_ round 2): rt_trace's edge-on change (X10 MUST-2) cannot be shown in the
           harness (exact depth normals, so fixed = control); it needs a normal source where the edge path matters
           (game G-buffer normals / a reconstructed-normal harness mode) or an in-game look. Owner: coord -> wave 2
