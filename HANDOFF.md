@@ -19687,6 +19687,11 @@ heading text are in HANDOFF_ARCHIVE.md)
           J3 (j0 47 / j2 116 / x08 16 refs all 0), so J0 / J2 / X08 are not affected. Fix hfx_ (Opus Medium, worktree
           hfx_, branch hfx_1128; builds only, no GPU) STARTED 20:35; then Opus xHigh + Sonnet High reviews, then
           j23p_ rebuilds the 3 J3 helpers (w4b2_ + the fix) + a proof set; the proof runs on D: after ATN's disk answer.
+          hfx_ DONE ~20:4x (3 min; scratch\hfx_\handback.md): f82eae18b on hfx_1128 (from b31fa8220), pushed; the CPU
+          instance's +52 place is bookkeeping read only by rt_probe (no scene content lost); builds exit 0, 0 warnings
+          (ref 4AC0894A, live 4B025CF4, base 12023BD3), 100 live shader headers byte-equal to base. Worktree
+          .claude\worktrees\hfx_ links bin / external as JUNCTIONS (like x20_): unlink them alone before any
+          recursive delete. Reviews rhfx_ (Opus xHigh) + fhfx_ (Sonnet High) STARTED 20:38.
         - [ ] X10 REFLECTION CALL SITE UNMEASURED (J2 round 7 / fj23p5_ round 3): the REFLECT reference accumulates
           specular occlusion (rt_d3d12.hpp:6095), not reflection radiance, so no J2 set measures X10 at the reflection
           rays' TraceSurface call (rt_path.hlsli:2063 -> :736; same function pt + bounce prove). Needs a reference kind
