@@ -19645,6 +19645,10 @@ heading text are in HANDOFF_ARCHIVE.md)
         PathRadiance (:2063 -> :736), the same function pt + bounce prove; the reflection call site itself is unmeasured
         (new box); J3 / job_common unchanged. J2 CLOSED 19:58: X10 PASS on pt, leafpt, bake, reuse, sharc, bounce;
         edge + reflect REPORT-ONLY. X10 / X09 merge (w4b2_1128 747223522) waits for J3 (disk: ATN).
+        J3 PART 1 -> gl_ 19:59: D: ~278 GB free, guard 230 -> J3's whole-job budget runs only the first set (e4,
+        ~38 GB) and marks the rest UNJUDGED (not started); the other 2 sets (~76 GB) wait for ATN's disk answer. After
+        the run: j23p_ adds a -Sets switch to j3_job.ps1 (narrow re-check) so only the left sets re-run. Verdict
+        scratch\gl_\j3\verdict.md.
         - [ ] X10 REFLECTION CALL SITE UNMEASURED (J2 round 7 / fj23p5_ round 3): the REFLECT reference accumulates
           specular occlusion (rt_d3d12.hpp:6095), not reflection radiance, so no J2 set measures X10 at the reflection
           rays' TraceSurface call (rt_path.hlsli:2063 -> :736; same function pt + bounce prove). Needs a reference kind
