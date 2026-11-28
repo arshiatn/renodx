@@ -752,7 +752,6 @@ Rebuild it when boxes change; the boxes themselves are the record.
 - DISK USE (ATN 11-28: 'why so much space? we are wasting'; 'older or next GPU stu ... | del_ / uslp_ -> coord
 - j23p_ FOLLOW-UPS (harness, after its J2 / J3 hand-back): X20's post-RR torch swi ... | coord -> j23p_
 - W3 PART 2 (j23p_ harness + gq2_ rows): pan with a moving bounce VP, an upright s ... | j23p_ -> gq2_ -> gl_
-- J0 HIGHER-ROUGHNESS REFLECT PAIR (gq2_): one later J0 set (~1 GPU min, ~3.6 GB) ... | coord -> gl_ (when the lock is free, before W3)
 - CONTACTSHADE 4K RESIDUAL (j0rc_): at 4K the candidate misses even the `contact` ... | the ContactShade (H9) / GI energy wave (:21115 area)
 - REF_BREAK COMMENTS (j0rc_): rt_reference.hlsli:139-140 says range_half darkens c ... | wave 2 tail (rt_reference owner)
 - W3 SCRIPT SIGNED SHIFTS (j0rc_): W3's 'control BIAS > 1 %' rows (fx3__handback.m ... | whoever scripts W3 (gq2_ writes the rows)
@@ -20105,8 +20104,13 @@ heading text are in HANDOFF_ARCHIVE.md)
             (1) a status field for 'history accepted n of m bounce texels'; (3) a null bit; (4) REUSE_VALIDATION_PERIOD
             under #ifndef (rt_path.hlsli:131) and (5) BACK_FACING_COSINE under #ifndef (rt_path.hlsli:1885) -> path_;
             (7) REBLUR's bounce hit distance shared through the bridge -> trace_ / bridge owner. Then gq2_ rows, gl_.
-          - [ ] J0 HIGHER-ROUGHNESS REFLECT PAIR (gq2_): one later J0 set (~1 GPU min, ~3.6 GB) makes the no_g2g1 read
+          - [x] J0 HIGHER-ROUGHNESS REFLECT PAIR (gq2_): one later J0 set (~1 GPU min, ~3.6 GB) makes the no_g2g1 read
             robust. Owner: coord -> gl_ (when the lock is free, before W3).
+            DONE 11-29 ~01:0x (j0r_ pre-registered scratch\j0r_\plan.md; gl_ scratch\gl_\j0\verdict_rough.md): PASS,
+            exit 0, no_g2g1 ROBUST at the player's Squared Lobe (alpha 0.814; the default lobe caps alpha at 0.1024 =
+            J0's byte 230): concave READ +1.235 % (P(boot < 0.2 %) 0.001), edge READ +2.217 % (P 0.000); the null
+            control onelight not read; flags reached the helper; J0's old-pair bootstrap reproduced 41 / 5 / 15 %.
+            Lock 3.9 min, ~20 GB (D:\RenoDX_refs\j0\reflect_sq*), D: 922 GB free. J0's reflect read stands.
         - [ ] CONTACTSHADE 4K RESIDUAL (j0rc_): at 4K the candidate misses even the `contact` reference (boxes -1.02 %,
           concave +1.1 %, outliers 0.106 % vs 0.015 % at 640); the REFERENCE side moves (face means +1.6 / +2.2 / +0.9 %,
           candidate <= 0.3 %); 640 hid it. Owner: the ContactShade (H9) / GI energy wave (:21115 area).
