@@ -745,7 +745,6 @@ Rebuild it when boxes change; the boxes themselves are the record.
 - X20 OTHER ROW USERS' READMEs (rx20_ N5): the IGN-under-RR row's text in the othe ... | coord -> the X20 merge step
 - X20 HOST-PATH RUN (x20_ SHOULD 1): HARNESS_SCENE_FLAGS B arm (spec item 3 in scr ... | j23p_ (harness) -> gl_
 - X20 IN-GAME LOOK (ATN): ATN checks white noise under RR in motion in game (above ... | ATN, at his next game session
-- J3 HOLD DOES NOT FREEZE (hrc_ -> a fix owner -> reviews -> gated helper build): ... | coord -> hrc_
 - X10 REFLECTION CALL SITE UNMEASURED (J2 round 7 / fj23p5_ round 3): the REFLECT ... | coord -> wave 2 (scene_ / harness) or ATN's eye at the next 
 - X10 EDGE PATH UNPROVEN (j23p_ round 2): rt_trace's edge-on change (X10 MUST-2) c ... | coord -> wave 2 (scene_ / harness) or ATN's eye at the next 
 - DRED IN THE PLAYER: helper main.cpp:306 starts DRED with details = false, so J3' ... | coord -> wave 2 (main
@@ -19678,7 +19677,7 @@ heading text are in HANDOFF_ARCHIVE.md)
         6 in GiB; Test-PlayKept rejects empty plays, -RedoEmpty renames only; routeb UNJUDGED on empty; --no-timeout
         bounded by the 180 s watch; J2 verdicts unchanged. NITs only. J3 scripts READY; J3 waits for the hold fix +
         ATN's disk answer.
-        - [ ] J3 HOLD DOES NOT FREEZE (hrc_ -> a fix owner -> reviews -> gated helper build): RENODX_TW_PLAY_HOLD must
+        - [x] J3 HOLD DOES NOT FREEZE (hrc_ -> a fix owner -> reviews -> gated helper build): RENODX_TW_PLAY_HOLD must
           keep the held frame's scene digest; until then every route-B play is empty. Owner: coord -> hrc_.
           hrc_ DONE ~20:4x (4 min; scratch\hrc_\rootcause.md) PROVEN by code + data: the digest hashes the frame stamp
           rt_place writes into every drawn placed instance (rt_place.cs_6_5.hlsl:264, +52 low 24 bits); the digest zeroes
@@ -19774,6 +19773,10 @@ heading text are in HANDOFF_ARCHIVE.md)
           DISK SELF-TEST PASS. Stopped p1a_'s leftover wait loop bqb8grkbw (grepped 'build exit', the log says 'build32
           exit 0': looping since 11-27 15:52). ATN 11-28: 'continue the GPU works' -> gl_ hhd_ proof play (4.24 GB)
           sent 22:21; J3 (231 GB) waits for ATN's delete answer.
+          PROOF PASS ~22:2x (gl_, scratch\gl_\hhd_proof\verdict.md): changes_in_window 0, dropped_slices 0, groups_done
+          2 / 2, freeze_frame 1921; '1218 requests played (1 passes, the last frame held 404 times)'; helper AA1C44F03582
+          (= build_ref); lock < 1 min, 4.24 GB, D: 182.1 GB free. MERGED dee57a0f1 (hfx_1128, --no-ff): helper build
+          exit 0, gated amd64 twattila exit 0 (61 warnings, as before). J3 HOLD box done; J3 waits for ATN's deletes.
         - [ ] j23p_ FOLLOW-UPS (harness, after its J2 / J3 hand-back): X20's post-RR torch switch
           (scratch\x20_\harness_rr_torch_spec.md); X38's FLIP dump switch (x38__handback.md); the pdi1 v33 field fix
           if not done. Owner: coord -> j23p_.
