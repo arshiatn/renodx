@@ -749,7 +749,7 @@ Rebuild it when boxes change; the boxes themselves are the record.
 - X10 EDGE PATH UNPROVEN (j23p_ round 2): rt_trace's edge-on change (X10 MUST-2) c ... | coord -> wave 2 (scene_ / harness) or ATN's eye at the next 
 - DRED IN THE PLAYER: helper main.cpp:306 starts DRED with details = false, so J3' ... | coord -> wave 2 (main
 - REFERENCE DISK (ATN): J0 ~100 + X08 ~108 + J2 up to ~255 + J3 ~75 = ~540 GB of r ... | ATN
-- DISK USE (ATN 11-28: 'why so much space? we are wasting'; 'older or next GPU stu ... | ATN (deletes) / dsk_
+- DISK USE (ATN 11-28: 'why so much space? we are wasting'; 'older or next GPU stu ... | del_ / uslp_ -> coord
 - j23p_ FOLLOW-UPS (harness, after its J2 / J3 hand-back): X20's post-RR torch swi ... | coord -> j23p_
 - W3 PART 2 (j23p_ harness + gq2_ rows): pan with a moving bounce VP, an upright s ... | j23p_ -> gq2_ -> gl_
 - J0 HIGHER-ROUGHNESS REFLECT PAIR (gq2_): one later J0 set (~1 GPU min, ~3.6 GB) ... | coord -> gl_ (when the lock is free, before W3)
@@ -19850,6 +19850,14 @@ heading text are in HANDOFF_ARCHIVE.md)
           deleted by a job; J3 holds 46.6 GB empty plays, J2 23.8 GB stale); J3 needs nothing from D:\RenoDX_refs\j3
           (cost + Nsight reuse from C:; a dry run with no -Out folder plans all 54 plays, exit 0) -> ATN may delete
           it (item 3); every run sets RENODX_TW_KEEP_FREE_GB=150 for dsk_'s helpers (today's ignore it).
+          ATN 23:34 (going to sleep): 'Delete your 10 picks'; the CAN list: 'delete things that we don't [need]
+          anymore here too'; 'pick 50 GB' as the margin (not 150); 'let delete finish, find the useless parts of our
+          references and other things and delete those too, then do GPU stuff from all plan md again'. Coord: margin
+          50 in job_common.ps1 (backup .bak_m50), dsk_ told 50; memory feedback_disk_use. del_ (Opus High) STARTED 23:34:
+          the 10 picks + the CAN items not needed (keeps scripts / text, unlinks junctions first, logs every GB);
+          uslp_ (Opus xHigh, read only) STARTED 23:34: exact useless parts of kept references (reference\runs,
+          M6 baseline, _rcg_play, w3, not-drilled ~104 GB) -> manifest -> del_ deletes it. Then the GPU lane from
+          all_plans (J3 first). Owner: del_ / uslp_ -> coord.
         - [ ] j23p_ FOLLOW-UPS (harness, after its J2 / J3 hand-back): X20's post-RR torch switch
           (scratch\x20_\harness_rr_torch_spec.md); X38's FLIP dump switch (x38__handback.md); the pdi1 v33 field fix
           if not done. Owner: coord -> j23p_.
