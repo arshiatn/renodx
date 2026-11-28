@@ -19735,6 +19735,11 @@ heading text are in HANDOFF_ARCHIVE.md)
           play_ / rec_ (no HOLD / REFERENCE there; 12 cost csv + 5 traces kept), $HelperShas per prefix (exit 7),
           -RedoEmpty renames the 11 empty e4 plays before the lock. Dry run exit 0, D: unchanged, self-tests PASS. J3 =
           231.1 GB, ~21-35 GPU min; needs 274.8 GB freed (D: 186.3 free). Re-check fj23p5_ round 5 STARTED 21:19.
+          fj23p5_ round 5 DONE 21:20 GO, no MUST: j3h_1128 = 747223522 + the two cherry-picks (changed lines equal
+          git diff f82eae18b~1 586cf9725); both arms of every pair on play2_; cost / Nsight on the old helpers sound;
+          -RedoEmpty renames only, after the plan fits, before the lock; guards unchanged. J3 READY: order = gl_
+          proof_play.ps1 (PASS needed) -> j3_job.ps1 -Reuse j3\results_20261128_195946 -RedoEmpty -> merge hfx_1128
+          (after the proof) + w4b2_1128 (after J3). Blocked only on ATN's disk answer.
         - [ ] X10 REFLECTION CALL SITE UNMEASURED (J2 round 7 / fj23p5_ round 3): the REFLECT reference accumulates
           specular occlusion (rt_d3d12.hpp:6095), not reflection radiance, so no J2 set measures X10 at the reflection
           rays' TraceSurface call (rt_path.hlsli:2063 -> :736; same function pt + bounce prove). Needs a reference kind
@@ -19753,6 +19758,11 @@ heading text are in HANDOFF_ARCHIVE.md)
           the three cannot all finish without deletes or trims (control arms R 4 would save ~87 GB).
           rj23p_ 15:38: J3 ~100-110 GB; with bins only in r0, J2 ~196 GB. J0 92 (kept) + X08 ~110 + J2 ~196 + J3
           ~105 = ~503 GB vs ~332 usable: still needs ATN's delete-after-verdict yes (my pick) or another answer.
+          11-28 21:2x NOW: D: 186.3 GB free = 43.7 UNDER ATN's 230 keep-free (J3 part 1's overshoot). D:\RenoDX_refs:
+          j0 94 (final), x20_nv9* ~20 (final), j2 216 (closed today; ~26 GB .stale_*), j3 92 (46.6 GB = the 11 empty
+          e4 plays, useless; rest = 12 cost plays + 5 Nsight dumps, kept), x08 36 (keep), w3 12. Needed: proof 4.24 +
+          J3 231.1 GB. Asked ATN: delete J0 + X20 + J2 + J3's empty plays (~377 GB -> ~563 free, ~328 after J3; my
+          pick) / only J0 + X20 (~114 -> ~300 free, J3 does not fit) / keep all.
         - [ ] j23p_ FOLLOW-UPS (harness, after its J2 / J3 hand-back): X20's post-RR torch switch
           (scratch\x20_\harness_rr_torch_spec.md); X38's FLIP dump switch (x38__handback.md); the pdi1 v33 field fix
           if not done. Owner: coord -> j23p_.
