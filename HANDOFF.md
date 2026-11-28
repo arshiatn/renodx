@@ -745,6 +745,7 @@ Rebuild it when boxes change; the boxes themselves are the record.
 - X20 OTHER ROW USERS' READMEs (rx20_ N5): the IGN-under-RR row's text in the othe ... | coord -> the X20 merge step
 - X20 HOST-PATH RUN (x20_ SHOULD 1): HARNESS_SCENE_FLAGS B arm (spec item 3 in scr ... | j23p_ (harness) -> gl_
 - X20 AT THE DEFAULT (ATN; CONFIRMED by x20_'s fix round 15:57): the IGN-under-RR ... | coord -> ATN
+- J3 HOLD DOES NOT FREEZE (hrc_ -> a fix owner -> reviews -> gated helper build): ... | coord -> hrc_
 - X10 REFLECTION CALL SITE UNMEASURED (J2 round 7 / fj23p5_ round 3): the REFLECT ... | coord -> wave 2 (scene_ / harness) or ATN's eye at the next 
 - X10 EDGE PATH UNPROVEN (j23p_ round 2): rt_trace's edge-on change (X10 MUST-2) c ... | coord -> wave 2 (scene_ / harness) or ATN's eye at the next 
 - DRED IN THE PLAYER: helper main.cpp:306 starts DRED with details = false, so J3' ... | coord -> wave 2 (main
@@ -19658,6 +19659,19 @@ heading text are in HANDOFF_ARCHIVE.md)
         ATN decides. D:\RenoDX_refs now: j0 94, j2 216 (incl. ~26 GB .stale_*), j3 92, x08 36, w3 12, x20_nv9* ~20 GB.
         -> j23p_ round 8 (resumed 20:16, CPU only): guard before EVERY D: write, measured budgets, fail closed,
         -Sets + reuse of the kept replicates, the Nsight launch failure, j2_job checked the same way, GB still needed.
+        j23p_ ROUND 8 DONE 20:35 ('Round 8'): FINDING all 11 kept e4 plays are EMPTY (dropped_slices 16 / 16, groups 0
+        / 2, ref_mean all zero): RENODX_TW_PLAY_HOLD does not freeze the scene digest (rt_d3d12.hpp:2869-2873 says it
+        should) -> no J3 reference set may run before a helper / player fix; e5 / e4off would be empty too. Scripts:
+        Test-DiskRoom before every D: write, sticky DiskStop (t_disk replays gl_'s order: 11 writes, then nothing);
+        Test-JobDisk budgets the whole job with measured sizes (play 4.24, cost 2.94, Nsight dump 2.18, J2 replicate
+        1.65 + 0.55 GiB), fails closed exit 6; -Sets e4,e5,e4off,cost,nsight; Test-PlayKept rejects empty plays,
+        -RedoEmpty renames them aside; j_judge routeb UNJUDGED on an empty reference; Nsight failure = ngfx's own
+        launch timeout -> --no-timeout (180 s watch still bounds it); J2's replicate retry now guarded. J3 needs 231.1
+        GB (e4 76.3 in full + e5 76.3 + e4off 76.3 + ns retry 2.2; 12 cost plays kept). Self-tests + dry runs exit 0,
+        D: unchanged. Re-check fj23p5_ round 4 (Sonnet High) + root cause hrc_ (Opus High, CPU, read only: why the
+        hold does not freeze; fix + a proof before any 4 GB play) STARTED 20:30.
+        - [ ] J3 HOLD DOES NOT FREEZE (hrc_ -> a fix owner -> reviews -> gated helper build): RENODX_TW_PLAY_HOLD must
+          keep the held frame's scene digest; until then every route-B play is empty. Owner: coord -> hrc_.
         - [ ] X10 REFLECTION CALL SITE UNMEASURED (J2 round 7 / fj23p5_ round 3): the REFLECT reference accumulates
           specular occlusion (rt_d3d12.hpp:6095), not reflection radiance, so no J2 set measures X10 at the reflection
           rays' TraceSurface call (rt_path.hlsli:2063 -> :736; same function pt + bounce prove). Needs a reference kind
