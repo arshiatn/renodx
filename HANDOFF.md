@@ -19721,6 +19721,11 @@ heading text are in HANDOFF_ARCHIVE.md)
           the pass rule; rebuild J3's rec helpers with both commits. -> hhd_ fix round (script only) + j23p_ round 9
           (J3's 3 rec helpers from w4b2_1128 + hfx_1128 on j3h_1128, new digests, -RedoEmpty planned) STARTED 21:11.
           hfx_1128 merges into atn-mods only after the proof play passes (needs D: room: ATN).
+          hhd_ fix round DONE 21:12 (script only, outside the repo): proof.txt / .err.txt inside
+          D:\RenoDX_refs\hhd_proof; pass = changes_in_window 0 + dropped_slices 0 + groups_done 2 + freeze_frame 1921;
+          coord read the script: Test-DiskRoom before the folder is made, never overwrites an existing folder, one lock
+          wait, nothing else on D:. PROOF READY (scratch\hhd_\proof_play.ps1, ~4.24 GB, ~2-3 GPU min) -> gl_ once D:
+          has room.
         - [ ] X10 REFLECTION CALL SITE UNMEASURED (J2 round 7 / fj23p5_ round 3): the REFLECT reference accumulates
           specular occlusion (rt_d3d12.hpp:6095), not reflection radiance, so no J2 set measures X10 at the reflection
           rays' TraceSurface call (rt_path.hlsli:2063 -> :736; same function pt + bounce prove). Needs a reference kind
