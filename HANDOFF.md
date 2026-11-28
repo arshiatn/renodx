@@ -19692,6 +19692,14 @@ heading text are in HANDOFF_ARCHIVE.md)
           constant 1, HARNESS_PAN leaves the bounce VP static so history is rejected, the sail card is horizontal, X48
           is a no-op -> make them REPORT-ONLY; the PASS text must say X01 was not run. Fixing pan = j23p_'s harness
           work. Waiting for rw3_.
+          rw3_ DONE ~17:3x (scratch\rw3_\review.md) GO WITH CHANGES: M1 AO is off in every scene (trace flags 68799417),
+          so ambient = 255 everywhere and X11's AO + torch sites never run; M2 X11's size 0.1-1.2 % a pixel, diluted
+          below 0.2 % -> report-only or an AO-on scene; M3 whole-picture means miss local fixes: read the shift on the
+          changed-texel support (deterministic harness); X23's dumps are post-NRD but report-only; M4 failed runs pass
+          two-sided rows; M5 X48 needs a 0.05 arm to answer 1e-3 vs 0.05. S1-S5 incl. X02's sign '+' and X01's owners.
+          -> gq2_ W3 fix round (resumed 17:32): rows that cannot fail = REPORT-ONLY (named in the PASS text); AO-on
+          scene for X11, changed-texel support, fail-closed two-sided rows, X48 0.05 arm (report); harness needs (pan
+          VP, sail card, ambient, X01) -> one 'W3 part 2' spec for j23p_.
           - [ ] J0 HIGHER-ROUGHNESS REFLECT PAIR (gq2_): one later J0 set (~1 GPU min, ~3.6 GB) makes the no_g2g1 read
             robust. Owner: coord -> gl_ (when the lock is free, before W3).
         - [ ] CONTACTSHADE 4K RESIDUAL (j0rc_): at 4K the candidate misses even the `contact` reference (boxes -1.02 %,
