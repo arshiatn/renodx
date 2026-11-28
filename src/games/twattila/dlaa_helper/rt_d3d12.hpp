@@ -2870,7 +2870,9 @@ class RtScene12 {
     // frame's requests n times more as recorded, a frame later each (not dumped). The helper's per-frame state then follows
     // from consecutive frames of one block as it does live: its parities turn, its history-valid bits are on (each
     // history's frame the one before), light_previous is the identity (the same lights) and the previous positions and
-    // view-projection are the current ones (the same inputs), so the scene digest stays the held frame's.
+    // view-projection are the current ones (the same inputs). Only the scene's keep decisions stay at the held frame
+    // (playback_.held_frames; Record's scene_frame: the meshes' drawn frames, rt_place's stamps and expiry ages), so no
+    // kept instance ages, expires or is released while it is held, and the scene digest stays the held frame's.
     std::array<wchar_t, 16> hold_value = {};
     const uint32_t hold = static_cast<uint32_t>(std::max(
         (GetEnvironmentVariableW(L"RENODX_TW_PLAY_HOLD", hold_value.data(), static_cast<DWORD>(hold_value.size())) != 0) ? _wtoi(hold_value.data()) : 0, 0));
@@ -2882,6 +2884,7 @@ class RtScene12 {
     for (uint32_t loop = 0; loop < loops + hold; ++loop) {
       const bool held = loop >= loops;
       const uint32_t frame_offset = (held ? ((loops - 1) * pass_frames) + (loop - loops + 1) : (loop * pass_frames));
+      playback_.held_frames = (held ? (loop - loops + 1) : 0u);
       for (size_t index = (held ? last_frame_request : 0); index < PlaybackRequests(); ++index) {
         const auto edit = [&](dlaa_bridge::Shared* block) {
           const uint32_t recorded_flags = std::exchange(block->rt_flags, (block->rt_flags & ~trace_masks.second) | trace_masks.first);
@@ -2892,12 +2895,14 @@ class RtScene12 {
           }
         };
         if (!PlayRequest(index, frame_offset, edit, nullptr, before_trace, report)) {
+          playback_.held_frames = 0;
           *report += std::format(" (pass {})", loop + 1);
           return false;
         }
         ++played;
       }
     }
+    playback_.held_frames = 0;
     *report = std::format("{}; {} requests played ({} passes{}){}: {}", loaded_report, played, loops,
                           (hold != 0) ? std::format(", the last frame held {} times", hold) : std::string(), flags, FinishRecording());
     return true;
@@ -6752,6 +6757,14 @@ class RtScene12 {
 #endif
     Stamp(list, slot_index * STAMPS);
     const uint32_t frame = shared.rt_frame;
+    // The frame the scene's keep decisions see (the meshes' drawn frames and ages, rt_place's stamps and expiry ages):
+    // RENODX_TW_PLAY_HOLD's held frames keep the held frame's (no kept instance ages while it is held, and no stamp is
+    // past it); everything else advances with `frame`.
+#if defined(RENODX_RECORDER)
+    const uint32_t scene_frame = frame - playback_.held_frames;
+#else
+    const uint32_t scene_frame = frame;
+#endif
     const D3D12_RESOURCE_BARRIER uav_barrier = {.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV};
     ID3D12DescriptorHeap* heaps[] = {descriptors_.Get()};
     list->SetDescriptorHeaps(1, heaps);
@@ -7701,7 +7714,7 @@ class RtScene12 {
         }
         Mesh& mesh = meshes_[capture.key];
         if (mesh.blas.address != 0) ReleaseMesh(&mesh);
-        mesh = {.blas = std::move(blas), .build = ++builds_, .bytes = bytes, .drawn_frame = frame,
+        mesh = {.blas = std::move(blas), .build = ++builds_, .bytes = bytes, .drawn_frame = scene_frame,
                 .triangles = capture.vertex_count / 3, .record = placement.record, .normal_offset = placement.normal_offset,
                 .uv_offset = placement.uv_offset, .terrain = (capture.flags & dlaa_bridge::RT_TERRAIN) != 0, .foliage = placement.masked,
                 .grass = placement.masked && (capture.flags & dlaa_bridge::RT_GRASS) != 0,
@@ -8318,7 +8331,7 @@ class RtScene12 {
     // What the frame drew.
     const uint32_t drawn_count = std::min(shared.rt_drawn_count, dlaa_bridge::RT_DRAWN);
     for (uint32_t index = 0; index < drawn_count; ++index) {
-      if (const auto mesh = meshes_.find(shared.rt_drawn[index]); mesh != meshes_.end()) mesh->second.drawn_frame = frame;
+      if (const auto mesh = meshes_.find(shared.rt_drawn[index]); mesh != meshes_.end()) mesh->second.drawn_frame = scene_frame;
     }
     // The scene (InstanceID: the record of its first geometry).
     UINT instance_count = 0;
@@ -8329,8 +8342,8 @@ class RtScene12 {
       bytes += mesh.bytes;
       separate_bytes += (mesh.bytes + 0xFFFFu) & ~uint64_t{0xFFFFu};
       if (mesh.placed || instance_count == MAX_INSTANCES) continue;
-      const bool current = mesh.drawn_frame == frame;
-      const bool recent = !mesh.terrain && mesh.drawn_frame + RECENT_FRAMES >= frame;
+      const bool current = mesh.drawn_frame == scene_frame;
+      const bool recent = !mesh.terrain && mesh.drawn_frame + RECENT_FRAMES >= scene_frame;
       if (!current && !recent) continue;
       if (mesh.transforms.empty()) {
         AddInstance(slot, &instance_count, mesh.blas.address, mesh.record, mesh.foliage, nullptr, mesh.record, InstanceMask(mesh));
@@ -8387,7 +8400,7 @@ class RtScene12 {
       const bool drawn_known = (shared.rt_flags & dlaa_bridge::RT_DRAWN_PLACED) != 0 && drawn_count < dlaa_bridge::RT_DRAWN;
       for (const auto& [key, mesh] : meshes_) {
         if (mesh.placed) {
-          record_blas[mesh.record] = mesh.blas.address | (mesh.grass ? 2u : 0u) | ((!drawn_known || mesh.drawn_frame == frame) ? 4u : 0u) | (mesh.moved ? 16u : 0u)
+          record_blas[mesh.record] = mesh.blas.address | (mesh.grass ? 2u : 0u) | ((!drawn_known || mesh.drawn_frame == scene_frame) ? 4u : 0u) | (mesh.moved ? 16u : 0u)
                                      | (mesh.solid_cut_out ? 32u : 0u);
         }
       }
@@ -8399,7 +8412,7 @@ class RtScene12 {
           return;
         }
         Mesh& mesh = found->second;
-        mesh.drawn_frame = frame;
+        mesh.drawn_frame = scene_frame;
         record_blas[mesh.record] |= 4u;
         if ((draw.flags & dlaa_bridge::RT_PLACE_MOVING) != 0) {
           mesh.moved = true;
@@ -8456,7 +8469,7 @@ class RtScene12 {
       for (const auto& [mode, threads] : {std::pair{0u, std::max(place_end, placed_capacity_ / 2)}, std::pair{1u, items}, std::pair{2u, items}, std::pair{3u, items}}) {
         // Clearing also takes the dedupe table and its owners, four entries a thread.
         if (threads == 0) continue;
-        const std::array<uint32_t, 8> place_dispatch = {mode | (with_kept ? 16u : 0u), job_count, placed_drawn, instance_count, frame, place_end,
+        const std::array<uint32_t, 8> place_dispatch = {mode | (with_kept ? 16u : 0u), job_count, placed_drawn, instance_count, scene_frame, place_end,
                                                         (version >= 24 && shared.rt_kept_frames != 0) ? shared.rt_kept_frames : RECENT_FRAMES,
                                                         STATIC_RECORDS};
         list->SetComputeRoot32BitConstants(ROOT_DISPATCH, static_cast<UINT>(place_dispatch.size()), place_dispatch.data(), 0);
@@ -9176,7 +9189,7 @@ class RtScene12 {
     // Meshes unseen for long give their BLAS (and micromaps, record, pool ranges) back once the GPU is past this request.
     std::erase_if(meshes_, [&](auto& entry) {
       const uint64_t release_frames = (entry.second.placed && version >= 24 && shared.rt_kept_frames != 0) ? shared.rt_kept_frames : RELEASE_FRAMES;
-      if (entry.second.drawn_frame + release_frames >= frame) return false;
+      if (entry.second.drawn_frame + release_frames >= scene_frame) return false;
       ReleaseMesh(&entry.second);
       return true;
     });
@@ -10528,6 +10541,7 @@ class RtScene12 {
     uint32_t version = 0;
     uint32_t first_frame = 0;
     uint32_t last_frame = 0;
+    uint32_t held_frames = 0;  // RENODX_TW_PLAY_HOLD's: the playing request's frames past the held frame (0: not held)
   };
   // A request's block (~1 MB: off the stack) as recorded, the player's handles in it, its frame `frame_offset` later.
   [[nodiscard]] std::unique_ptr<dlaa_bridge::Shared> PlaybackBlock(const PlaybackRequest& request, uint32_t frame_offset) const {
