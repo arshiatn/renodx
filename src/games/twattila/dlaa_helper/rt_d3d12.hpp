@@ -2928,7 +2928,8 @@ class RtScene12 {
     playback_.held_frames = 0;
     *report = std::format("{}; {} requests played ({} passes{}){}: {}", loaded_report, played, loops,
                           (hold != 0) ? std::format(", the last frame held {} times", hold) : std::string(), flags, FinishRecording());
-    return true;
+    // A disk stop fails the play (the player's exit 1; FinishRecording wrote no complete.txt).
+    return !disk_stopped_;
   }
 
   // The resident's scene primitives (rt_serve.h: its snapshot and resets, its timing, burn, stems and moments).
@@ -5801,6 +5802,31 @@ class RtScene12 {
     }
   }
 
+#if defined(RENODX_RECORDER) || defined(RENODX_REFERENCE)
+  // The dump writers' disk stop (a recording's or a play's files, a reference's; never live play): `bytes` more into `file`
+  // only while its volume keeps RENODX_TW_KEEP_FREE_GB (GiB, 50 by default; the job scripts set their margin) free after
+  // them. Else nothing more is written this run (disk_stopped_ stays set; the first refusal appends its line and "; " to
+  // `stop`), so the run's done marker is never written. Free space that cannot be read stops too.
+  bool DiskRoom(const std::filesystem::path& file, uint64_t bytes, std::string* stop) {
+    static const double keep_free_gb = [] {
+      std::array<wchar_t, 32> value = {};
+      return (GetEnvironmentVariableW(L"RENODX_TW_KEEP_FREE_GB", value.data(), static_cast<DWORD>(value.size())) != 0) ? std::max(_wtof(value.data()), 0.0)
+                                                                                                                         : 50.0;
+    }();
+    if (disk_stopped_) return false;
+    ULARGE_INTEGER free_bytes = {};
+    const bool known = GetDiskFreeSpaceExW(file.parent_path().c_str(), &free_bytes, nullptr, nullptr) != 0;
+    const double free_gb = known ? (static_cast<double>(free_bytes.QuadPart) / (1ull << 30)) : 0.0;
+    const double file_gb = static_cast<double>(bytes) / (1ull << 30);
+    if (known && free_gb >= keep_free_gb + file_gb) return true;
+    if (!disk_stopped_.exchange(true)) {
+      *stop += std::format("DISK STOP {:.1f} GB < {:g} + {:.3f} GB ({}){}; ", free_gb, keep_free_gb, file_gb, file.string(),
+                           known ? "" : ": its free space unknown");
+    }
+    return false;
+  }
+#endif
+
 #if defined(RENODX_REFERENCE)
   // The reference build's run (RENODX_TW_REFERENCE; tests only; rt_reference.hlsli; tools/tw/round_notes/plan_1117/
   // reference_suite.md 2.1-2.2): the effect's requests counted; after `settle` of them a window of `frames` in which its
@@ -5977,6 +6003,7 @@ class RtScene12 {
       std::string files;
       std::string hashes;
       std::string written_names;
+      std::string disk_stop;
       std::array<uint32_t, REF_STATE_WORDS> state = {};
       const bool all_files = std::ranges::find(run.file_names, "all") != run.file_names.end();
       for (const ReferenceRead& read : run.reads) {
@@ -6011,13 +6038,20 @@ class RtScene12 {
                              crop ? std::format(", \"resource\": [{}, {}], \"file_hash\": \"{:016x}\"", desc.Width, desc.Height, hash_bytes(cropped)) : std::string());
         if (read.name.starts_with("frozen_")) hashes += std::format("{}\"{}\": \"{:016x}\"", hashes.empty() ? "" : ", ", read.name.substr(7), hash);
         if (!write) continue;
-        written_names += std::format("{}\"{}\"", written_names.empty() ? "" : ", ", read.name);
         const std::vector<uint8_t>& file_bytes = (crop ? cropped : packed);
+        if (!DiskRoom(run.folder / (read.name + ".bin"), file_bytes.size(), &disk_stop)) break;
+        written_names += std::format("{}\"{}\"", written_names.empty() ? "" : ", ", read.name);
         std::ofstream file(run.folder / (read.name + ".bin"), std::ios::binary | std::ios::trunc);
         file.write(reinterpret_cast<const char*>(file_bytes.data()), static_cast<std::streamsize>(file_bytes.size()));
       }
       const D3D12_RANGE written = {};
       run.readback->Unmap(0, &written);
+      // No census.json and no meta.json (the harness's and the jobs' done marker): the replicate stays unjudged.
+      if (disk_stopped_) {
+        slow_report_ += std::format("\n[TW reference] {}nothing more written into {} (no meta.json)",
+                                    disk_stop.empty() ? std::string("DISK STOP earlier in this run; ") : disk_stop, run.folder.string());
+        return;
+      }
       std::string census;
       for (size_t output = 0; output < REF_OUTPUTS.size(); ++output) {
         const uint32_t* counts = state.data() + (output * 4);
@@ -10891,9 +10925,16 @@ class RtScene12 {
   }
 
   // A recording's file: its header, the CPU's chunks, each read-back's chunk (with `skip_unchanged` one the same as the
-  // last written under its name left out: the inputs a request did not change), the end. Its read-backs let go.
+  // last written under its name left out: the inputs a request did not change), the end. Its read-backs let go. Not
+  // written past the disk stop (DiskRoom, with an upper bound of its size: each read-back's payload header and buffer).
   void WriteRecordingFile(const std::filesystem::path& path, const recording::FileHeader& header, const std::vector<uint8_t>& chunks,
                           std::vector<Readback>* readbacks, bool skip_unchanged) {
+    uint64_t most_bytes = sizeof(header) + chunks.size() + sizeof(recording::ChunkHeader);
+    for (const Readback& readback : *readbacks) {
+      most_bytes += sizeof(recording::ChunkHeader) + readback.name.size() + sizeof(recording::TextureHeader) + sizeof(recording::BufferHeader)
+                    + readback.buffer->GetDesc().Width;
+    }
+    if (!DiskRoom(path, most_bytes, &recording_.failed)) return;
     std::ofstream file(path, std::ios::binary | std::ios::trunc);
     file.write(reinterpret_cast<const char*>(&header), sizeof(header));
     file.write(reinterpret_cast<const char*>(chunks.data()), static_cast<std::streamsize>(chunks.size()));
@@ -11017,7 +11058,7 @@ class RtScene12 {
                               blas_names = std::move(blas_names), scene = std::move(scene)]() mutable {
       if (!chunks.empty() || !inputs.empty()) WriteRecordingFile(folder / ("request_" + stem + ".bin"), header, chunks, &inputs, true);
       WriteRecordingFile(folder / ("output_" + stem + ".bin"), header, {}, &outputs, false);
-      if (request != 1) return;
+      if (request != 1 || disk_stopped_) return;
       uint64_t records_hash = 0;
       for (Readback& read : digest_reads) {
         uint8_t* mapped = nullptr;
@@ -11471,6 +11512,9 @@ class RtScene12 {
   bool failed_ = false;
   std::atomic_bool request_failed_ = false;  // Lost (the worker sets it, main.cpp reads it)
   std::atomic_bool timed_out_ = false;       // TimedOut (likewise)
+#if defined(RENODX_RECORDER) || defined(RENODX_REFERENCE)
+  std::atomic_bool disk_stopped_ = false;  // DiskRoom's stop (the recording's writer or the request thread sets it), sticky
+#endif
   Stall stall_;                              // LastStall (the worker's, read after its drain)
   bool details_ = false;  // the addon's Log Details or profile (this request's): GPU times, markers, the status, the log's lines
   void NoteNrd(uint32_t signal, bool ran) {
