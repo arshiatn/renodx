@@ -19706,6 +19706,12 @@ heading text are in HANDOFF_ARCHIVE.md)
           (i) loses the near-view grass, (iii) changes the scene per frame. hhd_ (Opus High, on hfx_1128) STARTED 20:55:
           the change, live / playback cannot change, comments, builds, a written (not run) proof play covering both
           expiry bands, D:\RenoDX_refs\hhd_proof behind Test-DiskRoom.
+          hhd_ DONE ~21:1x (scratch\hhd_\handback.md): 586cf9725 on hfx_1128, pushed. In held loops only, Record's
+          scene_frame (rt_place's frame + the CPU meshes' ages / release) stays at the held frame; the rest advances.
+          Recorder builds only; 100 live shader headers byte-equal; the live exe's Record grew 125 bytes ('same
+          behaviour': to be checked). Builds exit 0, 0 warnings; RENODX_TW_RECORDER_BUILD added to build_ref (the proof
+          needs it). proof_play.ps1 written, NOT run (SETTLE 4, FRAMES 320, HOLD 404, ~4.24 GB, ~2-3 GPU min).
+          Reviews rhfx_ round 2 (Opus xHigh) + fhfx_ round 2 (Sonnet High) STARTED 21:05.
         - [ ] X10 REFLECTION CALL SITE UNMEASURED (J2 round 7 / fj23p5_ round 3): the REFLECT reference accumulates
           specular occlusion (rt_d3d12.hpp:6095), not reflection radiance, so no J2 set measures X10 at the reflection
           rays' TraceSurface call (rt_path.hlsli:2063 -> :736; same function pt + bounce prove). Needs a reference kind
