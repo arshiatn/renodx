@@ -19904,6 +19904,9 @@ heading text are in HANDOFF_ARCHIVE.md)
           run. Left: stale markers (an old complete.txt / meta.json survives a rerun that stops) -> dsk_ round 4
           STARTED 00:26 (each writer clears only its own markers at start); HARNESS_DI_FRAMES readers (old gpu_job_*
           scripts) must require all frames: noted, not edited. Then re-checks rdsk_ + fdsk_, gl_'s proof after J3.
+          dsk_ round 4 DONE ~00:3x: 5d2041de0 on dsk_1128, pushed: recordings, references + the harness clear only their
+          own old done markers at start; no resume path needs an old marker; builds pass; CPU test complete -> rerun ->
+          stop -> no marker PASS; proof dry run PASS. Re-checks rdsk_ + fdsk_ STARTED 00:30.
           del_ DONE ~00:1x (scratch\del_\handback.md, 0 errors, nothing locked): 1385.2 GiB deleted (PART 1 the 10
           picks 857.3; PART 2 527.9: RenoDX_refs\j2 WHOLE 215.3 (no open item / script reads it), x20_nv9 refs 19.0,
           scratchpad_copy_1123 51.5 (etl folders + .dmp / .ngfx / .replay holders kept), build dirs before 11-25 52.7,
