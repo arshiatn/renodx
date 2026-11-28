@@ -1097,6 +1097,10 @@ class RtScene12 {
       reference_.folder = (GetEnvironmentVariableW(L"RENODX_TW_REF_DUMP", dump.data(), static_cast<DWORD>(dump.size())) != 0)
                               ? std::filesystem::path(dump.data())
                               : (folder / L"tw_reference");
+      // An earlier run's done markers in the folder go first (before the harness waits for meta.json): a run that stops or
+      // fails never leaves them over its new files.
+      std::error_code stale;
+      for (const wchar_t* marker : {L"meta.json", L"census.json"}) std::filesystem::remove(reference_.folder / marker, stale);
       // RENODX_TW_REF_FILES=<all | names, comma-separated>: the reads whose .bin is written (all: every one marked written);
       // unset, the judged set (REF_JUDGED_FILES). A list without ref_groups makes ref_compare.py's reference() take the
       // luminance variance's upper bound instead of the groups'.
@@ -2637,6 +2641,9 @@ class RtScene12 {
     if (disk_stopped_) recording_.notes += STOPPED_EARLIER;
     std::error_code ignored;
     std::filesystem::create_directories(folder, ignored);
+    // An earlier recording's done marker in the folder goes first: a recording that stops or fails never leaves it over
+    // its new files (FinishRecording writes it again when this one is complete).
+    std::filesystem::remove(folder / L"complete.txt", ignored);
   }
 
   // The recording's files all written (its writer waited for); its summary for the log (complete.txt beside them when no
