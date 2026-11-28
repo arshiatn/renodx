@@ -19721,6 +19721,9 @@ heading text are in HANDOFF_ARCHIVE.md)
           G-buffer is ground + wall only, no sail: control inert) -> REPORT-ONLY; MUST 2 no same-seed shipped repeat proves
           determinism (esp. the AO scene) -> 3 runs, verdict refuses on a difference. X02 + X11 can fail; report-only,
           fail-closed, self-test, dry run, headers fine. -> gq2_ W3 fix round 2 (resumed 17:52); gated = X02 + X11.
+          gq2_ W3 fix round 2 DONE ~17:5x: GATED = X02 + X11 only; X05 report-only (W3 part 2's CARD_VERTICAL may gate
+          it); a same-seed repeat in all 3 scenes must match exactly or the verdict exits 3; self-test 16 / 16 (old
+          code fails 3); DryRun 83 runs, ~13 GPU min, ~12.8 GB. W3 -> gl_ queued 17:54 after J2.
           - [ ] W3 PART 2 (j23p_ harness + gq2_ rows): pan with a moving bounce VP, an upright sail card, a varying
             ambient, X01's needs, X48's 0.05 arm -> X04 / X06 / X48 / X23 / X01 gateable. Owner: j23p_ -> gq2_ -> gl_.
             HARNESS PART DONE ~17:5x (j23p__handback.md 'W3 part 2'): new exe scratch\j23p_\harness_w3p2\
