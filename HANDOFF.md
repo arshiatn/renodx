@@ -19858,6 +19858,16 @@ heading text are in HANDOFF_ARCHIVE.md)
           uslp_ (Opus xHigh, read only) STARTED 23:34: exact useless parts of kept references (reference\runs,
           M6 baseline, _rcg_play, w3, not-drilled ~104 GB) -> manifest -> del_ deletes it. Then the GPU lane from
           all_plans (J3 first). Owner: del_ / uslp_ -> coord.
+          dsk_ DONE ~23:5x (scratch\dsk_\handback.md): 9085b100e on dsk_1128, pushed. Writer-side stop in the helper
+          (rt_d3d12.hpp play outputs + reference dump) and both harnesses (HARNESS_DUMP, reference_mode.hpp masks):
+          free < RENODX_TW_KEEP_FREE_GB (default 50) + the file -> 'DISK STOP' line, no more writes, exit 4, no
+          complete.txt; CPU proof through the sources (margin 0 / default = writes as before; margin > free = stops
+          before the first file); builds exit 0, no new warnings. Scripts (backups *.bak_dsk, $KeepFreeGb = 50 sets the
+          env): refjob_common (j0 / x08), w3_job, h4k ref_set (whole-job plan: 266.9 GB DOES NOT FIT the 119 GB room ->
+          exits 6 before the lock), x20_nv9_job, gpu_trace.ps1 (C: plan (warmup + 2 s) x 2.5 GB/s <= 30); dry runs no
+          D: writes. NOT covered yet: quality_mode.hpp WriteReference / WritePfm, HARNESS_DI_E, HARNESS_FIRST_HIT ->
+          dsk_ round 2 STARTED 23:44; then reviews (Opus xHigh + Sonnet High) -> merge -> rebuild the deployed
+          run-folder exes (they keep the old exes until then).
         - [ ] j23p_ FOLLOW-UPS (harness, after its J2 / J3 hand-back): X20's post-RR torch switch
           (scratch\x20_\harness_rr_torch_spec.md); X38's FLIP dump switch (x38__handback.md); the pdi1 v33 field fix
           if not done. Owner: coord -> j23p_.
