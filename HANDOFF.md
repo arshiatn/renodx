@@ -19599,6 +19599,16 @@ heading text are in HANDOFF_ARCHIVE.md)
         written; helper's NOT written', path flags 0). No STOP, no TDR. => X10's core sets PASS; reflect + bounce
         -> j23p_ fix round 5 (resumed 19:15): fix the bounce set, a reflect scene that sees the bug or REPORT-ONLY,
         re-run only those 2 sets (<= ~100 GB). J3 still waits for the disk answer (ATN).
+        j23p_ FIX ROUND 5 DONE 19:25 (j23p__handback.md 'Fix round 5'; GPU-untested): bounce = path flags 0 run
+        rt_bounce in the !uses_paths branch, where no ReferenceRequest is made (no 'done:', no meta.json) -> the set
+        uses 65536 (RT_PATH_CACHE_FILL: same rt_bounce_omm pipeline, paths branch, the BOUNCE request as with
+        reflections on); reflect = the inside view looks away from the card, its hits' light is the same CPU light
+        in both arms (+0.000 % by construction) -> new HARNESS_CUT_OUT_VIEW=facing (exe harness_fx5 e2c32c825ba1,
+        folders run5_*; CPU estimate 50 % of floor mirror rays meet the card; expected up); the bake info line =
+        a cut-out is not culled whole while its bake is pending, fx4b's leaf item stays open. Re-run: j2_job.ps1
+        -Sets bounce,reflect -RunPrefix run5_ (32 replicates, ~55 GB, ~23 GPU min; stale inside-view + failed
+        bounce replicates set aside as .stale_*, ~26 GB stay on D:); J2 / J3's exe a9233c7bffcc untouched; dry runs
+        + self-tests PASS. Narrow re-check fj23p5_ (Sonnet High) STARTED 19:24; GO -> gl_ re-runs the 2 sets.
         - [ ] X10 EDGE PATH UNPROVEN (j23p_ round 2): rt_trace's edge-on change (X10 MUST-2) cannot be shown in the
           harness (exact depth normals, so fixed = control); it needs a normal source where the edge path matters
           (game G-buffer normals / a reconstructed-normal harness mode) or an in-game look. Owner: coord -> wave 2
