@@ -19569,6 +19569,12 @@ heading text are in HANDOFF_ARCHIVE.md)
         lines, no runtime micromap lines. Not re-run. -> j23p_ fix round 3 (resumed 16:42): race-free log copy
         (wait for exit, share-tolerant / bounded retry, never an unhandled throw), a Stop reason on every exit, the
         first-answer timeout from the helper's startup (or one warm-up), a held-file self-test, reuse r0 if valid.
+        j23p_ fix round 3 DONE ~16:5x (no GPU; 'Fix round 3'): cause = the helper holds its log exclusively, so
+        Copy-Item threw and ended the try silently; now wait for the helper, then a non-throwing copy, a failed copy
+        marks the replicate; any loop error = STOP reason (exit 6), exit codes print their meaning; the slow first
+        start = a cold pipeline cache (8-19 s vs the bridge's fixed 20 s) -> one warm-up per arm; the kept
+        pt_fixed_r0 is valid and reused; t_copy.ps1 fails on the old code, passes now; all tests + dry runs pass.
+        Narrow re-check fj23p4_ (Sonnet High) STARTED 16:51; GO -> J2 via gl_ after X20 part D.
         - [ ] X10 EDGE PATH UNPROVEN (j23p_ round 2): rt_trace's edge-on change (X10 MUST-2) cannot be shown in the
           harness (exact depth normals, so fixed = control); it needs a normal source where the edge path matters
           (game G-buffer normals / a reconstructed-normal harness mode) or an in-game look. Owner: coord -> wave 2
