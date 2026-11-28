@@ -19618,6 +19618,10 @@ heading text are in HANDOFF_ARCHIVE.md)
         (two-sided; signs depend on light magnitudes nobody derived; predicted signs info only), the other sets keep
         'up'; bake line 'in this scene', no mechanism; NITs 4-7. -> j23p_ fix round 6 (resumed 19:32), then a narrow
         re-check, then gl_.
+        j23p_ FIX ROUND 6 DONE ~19:4x ('Fix round 6'): bounce facing view, a per-set Expect (bounce + reflect apart,
+        predicted signs info only, other sets 'up'), bake line reworded, Test-SetDisk counts only Test-Kept replicates,
+        NITs 5-7; exe still e2c32c825ba1; re-run 32 replicates ~55 GB ~23 GPU min; dry runs + selfcheck + judge
+        self-test exit 0. Re-check fj23p5_ round 2 (resumed, Sonnet High) STARTED 19:34; GO -> gl_.
         - [ ] X10 EDGE PATH UNPROVEN (j23p_ round 2): rt_trace's edge-on change (X10 MUST-2) cannot be shown in the
           harness (exact depth normals, so fixed = control); it needs a normal source where the edge path matters
           (game G-buffer normals / a reconstructed-normal harness mode) or an in-game look. Owner: coord -> wave 2
