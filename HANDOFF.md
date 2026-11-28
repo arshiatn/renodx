@@ -19909,6 +19909,9 @@ heading text are in HANDOFF_ARCHIVE.md)
           stop -> no marker PASS; proof dry run PASS. Re-checks rdsk_ + fdsk_ STARTED 00:30.
           fdsk_ re-check GO, no MUST (both MUSTs + SHOULDs fixed; env -> 50 + NOTE; markers own only; 8 scripts parse on
           PS 5.1; nothing on D:). rdsk_ re-check pending.
+          rdsk_ re-check GO, no MUST (every MUST / SHOULD of both fixed; round 4 clears only the writer's own markers, no
+          resume path breaks; live play untouched; the proof tests what was asked: ~3 GPU min, 0.39 GB C: + 0.6 GB D:);
+          SHOULD M after the lock -> dsk_ fixed (exit 5 if too close), dry run PASS. gl_ dsk_proof STARTED 00:39.
           J3 RUN 2 DONE 00:34 (gl_, scratch\gl_\j3\verdict2.md): X09 gate exit 1. e4 FAIL (control / fixed moved
           -25.886 %, limit 14.327 %, expected up, went DOWN); e5 CONTROL FAILED TO FAIL (no texel moved between the
           hold-outs); e4off PASS +71.265 % (limit 0.2 %, up). Digests PASS, 12 cost plays reused, Nsight retry exit 0, no
