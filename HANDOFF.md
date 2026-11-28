@@ -19868,6 +19868,9 @@ heading text are in HANDOFF_ARCHIVE.md)
           D: writes. NOT covered yet: quality_mode.hpp WriteReference / WritePfm, HARNESS_DI_E, HARNESS_FIRST_HIT ->
           dsk_ round 2 STARTED 23:44; then reviews (Opus xHigh + Sonnet High) -> merge -> rebuild the deployed
           run-folder exes (they keep the old exes until then).
+          dsk_ round 2 DONE ~00:0x: both harnesses (outside the repo) stop on quality refs + PFMs, DI_E, .rays (exit 4,
+          no file; margin 0 writes); builds exit 0, no new warnings; .hits (helper, every build, <= 33 KB) unchecked;
+          dsk_1128 stays 9085b100e. Reviews rdsk_ (Opus xHigh) + fdsk_ (Sonnet High) STARTED 23:50.
         - [ ] j23p_ FOLLOW-UPS (harness, after its J2 / J3 hand-back): X20's post-RR torch switch
           (scratch\x20_\harness_rr_torch_spec.md); X38's FLIP dump switch (x38__handback.md); the pdi1 v33 field fix
           if not done. Owner: coord -> j23p_.
