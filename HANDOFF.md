@@ -19670,6 +19670,11 @@ heading text are in HANDOFF_ARCHIVE.md)
         GB (e4 76.3 in full + e5 76.3 + e4off 76.3 + ns retry 2.2; 12 cost plays kept). Self-tests + dry runs exit 0,
         D: unchanged. Re-check fj23p5_ round 4 (Sonnet High) + root cause hrc_ (Opus High, CPU, read only: why the
         hold does not freeze; fix + a proof before any 4 GB play) STARTED 20:30.
+        fj23p5_ round 4 DONE ~20:3x GO, no MUST (review.md 'Round 4'): Test-DiskRoom before every D: write (J2
+        replicate + retry, J3 play + hold-out, cost play, Nsight dump), DiskStop sticky; Test-JobDisk fails closed exit
+        6 in GiB; Test-PlayKept rejects empty plays, -RedoEmpty renames only; routeb UNJUDGED on empty; --no-timeout
+        bounded by the 180 s watch; J2 verdicts unchanged. NITs only. J3 scripts READY; J3 waits for the hold fix +
+        ATN's disk answer.
         - [ ] J3 HOLD DOES NOT FREEZE (hrc_ -> a fix owner -> reviews -> gated helper build): RENODX_TW_PLAY_HOLD must
           keep the held frame's scene digest; until then every route-B play is empty. Owner: coord -> hrc_.
         - [ ] X10 REFLECTION CALL SITE UNMEASURED (J2 round 7 / fj23p5_ round 3): the REFLECT reference accumulates
