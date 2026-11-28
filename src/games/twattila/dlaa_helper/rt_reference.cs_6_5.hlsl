@@ -127,12 +127,13 @@ void main(uint3 id : SV_DispatchThreadID) {
   }
 #elif defined(REF_DIGEST)
   // A 64-byte element a thread (an instance desc: its transform, ID, mask, flags; its BLAS's address left out, which is
-  // another in every process; a record: four of them), hashed with the lane and summed without its place: the same
-  // scene in another order is the same digest (placed instances come in the order the GPU wrote them).
+  // another in every process, and its frame stamp left out, rt_place's low 24 bits at +52 that advance every frame (a
+  // CPU instance's place there), its flags byte kept; a record: four of them), hashed with the lane and summed without
+  // its place: the same scene in another order is the same digest (placed instances come in the order the GPU wrote them).
   if (id.x >= ref_a) return;
   uint4 words[4] = {ref_digest_input.Load4(id.x * 64u), ref_digest_input.Load4(id.x * 64u + 16u), ref_digest_input.Load4(id.x * 64u + 32u),
                     ref_digest_input.Load4(id.x * 64u + 48u)};
-  if (ref_word == 0u) words[3].zw = 0u;
+  if (ref_word == 0u) words[3].yzw = uint3(words[3].y & 0xFF000000u, 0u, 0u);
   uint4 hash = Pcg4d(words[0] ^ uint4(ref_word, 0x85EBCA6Bu, 0xC2B2AE35u, 0x27D4EB2Fu));
   hash = Pcg4d(hash ^ words[1]);
   hash = Pcg4d(hash ^ words[2]);
