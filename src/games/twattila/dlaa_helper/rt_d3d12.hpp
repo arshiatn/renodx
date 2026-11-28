@@ -2870,7 +2870,8 @@ class RtScene12 {
     // frame's requests n times more as recorded, a frame later each (not dumped). The helper's per-frame state then follows
     // from consecutive frames of one block as it does live: its parities turn, its history-valid bits are on (each
     // history's frame the one before), light_previous is the identity (the same lights) and the previous positions and
-    // view-projection are the current ones (the same inputs), so the scene digest stays the held frame's.
+    // view-projection are the current ones (the same inputs), so the scene digest stays the held frame's (the placed
+    // instances' frame stamps advance; the digest leaves them out).
     std::array<wchar_t, 16> hold_value = {};
     const uint32_t hold = static_cast<uint32_t>(std::max(
         (GetEnvironmentVariableW(L"RENODX_TW_PLAY_HOLD", hold_value.data(), static_cast<DWORD>(hold_value.size())) != 0) ? _wtoi(hold_value.data()) : 0, 0));
