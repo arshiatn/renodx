@@ -19717,6 +19717,10 @@ heading text are in HANDOFF_ARCHIVE.md)
           11); DryRun 80 runs, ~12 GPU min, ~12.3 GB; headers PASS. W3 part 2 spec (7 items, ~22 GPU min more) -> j23p_
           (started 17:40: new switches only, new exe folder, J2 / J3's exe untouched). Narrow re-check fw3b_ (Sonnet High)
           STARTED 17:40; GO -> W3 via gl_ after J2.
+          fw3b_ DONE ~17:5x (scratch\fw3b_\review.md) GO WITH CHANGES: MUST 1 X05's gated row cannot fail (the base
+          G-buffer is ground + wall only, no sail: control inert) -> REPORT-ONLY; MUST 2 no same-seed shipped repeat proves
+          determinism (esp. the AO scene) -> 3 runs, verdict refuses on a difference. X02 + X11 can fail; report-only,
+          fail-closed, self-test, dry run, headers fine. -> gq2_ W3 fix round 2 (resumed 17:52); gated = X02 + X11.
           - [ ] W3 PART 2 (j23p_ harness + gq2_ rows): pan with a moving bounce VP, an upright sail card, a varying
             ambient, X01's needs, X48's 0.05 arm -> X04 / X06 / X48 / X23 / X01 gateable. Owner: j23p_ -> gq2_ -> gl_.
             HARNESS PART DONE ~17:5x (j23p__handback.md 'W3 part 2'): new exe scratch\j23p_\harness_w3p2\
