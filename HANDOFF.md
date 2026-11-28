@@ -19912,6 +19912,17 @@ heading text are in HANDOFF_ARCHIVE.md)
           rdsk_ re-check GO, no MUST (every MUST / SHOULD of both fixed; round 4 clears only the writer's own markers, no
           resume path breaks; live play untouched; the proof tests what was asked: ~3 GPU min, 0.39 GB C: + 0.6 GB D:);
           SHOULD M after the lock -> dsk_ fixed (exit 5 if too close), dry run PASS. gl_ dsk_proof STARTED 00:39.
+          dsk_proof run 1 (gl_, scratch\gl_\dsk_proof\verdict.md): exit 1, 3 FAIL, all the script's: the helper DID stop
+          on C: ('DISK STOP 846.1 GB < 936 + 0.031 GB', no meta.json) but copying the still-open helper log threw and
+          ended the lock's try (part 2 never ran); no room control. Lock 1.3 min, C: 0.29 / D: 0.42 GB. dsk_ fixed it +
+          room controls 1a / 2a (margin 0 / room must write as before); dry run PASS; gl_ run 2 STARTED ~00:5x.
+          j0r_ DONE ~00:5x (scratch\j0r_\plan.md pre-registered, handback.md): the guide byte cannot raise alpha (the
+          default lobe caps alpha at 0.1024 = J0's byte 230), so the set uses the player's Squared Lobe
+          (HARNESS_REF_REFLECT_FLAGS=16390, alpha 0.814, no harness change); sets reflect_sq (R 8), reflect_sq_no_g2g1,
+          reflect_sq_onelight (null control: must not read); gates concave + edge, ROBUST = READ on both + tile
+          bootstrap P(< 0.2 %) <= 5 %; J0's old pair bootstrap must reproduce 41 / 5 / 15 % first; flag check.
+          j0_job.ps1 -Rough (backup j0_job.bak_j0r); dry run exit 0: 10 replicates, 20.5 GB planned, ~4.5 GPU min ->
+          gl_ after the dsk_ proof.
           J3 RUN 2 DONE 00:34 (gl_, scratch\gl_\j3\verdict2.md): X09 gate exit 1. e4 FAIL (control / fixed moved
           -25.886 %, limit 14.327 %, expected up, went DOWN); e5 CONTROL FAILED TO FAIL (no texel moved between the
           hold-outs); e4off PASS +71.265 % (limit 0.2 %, up). Digests PASS, 12 cost plays reused, Nsight retry exit 0, no
