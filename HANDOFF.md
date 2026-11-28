@@ -19632,6 +19632,13 @@ heading text are in HANDOFF_ARCHIVE.md)
         renamed *.stale_* (kept). No STOP, no TDR. => X10 PASS on pt, leafpt, bake, reuse, sharc, bounce; reflect exactly
         zero twice = structural -> j23p_ round 7 (resumed 19:49, CPU only): byte compare + which pipeline the REFLECT
         reference dispatches; A = a fix proven before any GPU run, B = REPORT-ONLY with the cited reason.
+        j23p_ ROUND 7 DONE ~19:5x ('Round 7'): B. The REFLECT reference accumulates specular occlusion, not the
+        reflections (rt_d3d12.hpp:6095, rt_reference.cs_6_5.hlsl:55); at the floor's roughness (<= ROUGH_LIMIT 0.75,
+        rt_path.hlsli:191 / :2014) occlusion is fixed at 1 (:2201) -> 1.0 in every texel, both arms byte-identical; a
+        rougher floor uses Occluded (:2088), which no control changes. Reflect = REPORT-ONLY (j2_job.ps1 R=2, j_judge
+        pair --report-only, r0 / r1 reused, no GPU). Bounce up: rays through the planks reach visible sunlit surfaces
+        (rt_bounce.cs_6_5.hlsl:61-63). Verify fj23p5_ round 3 (Sonnet High: the cites, any in-game reflection path
+        X10 changes left unproven, J3 untouched) STARTED 19:57.
         - [ ] X10 EDGE PATH UNPROVEN (j23p_ round 2): rt_trace's edge-on change (X10 MUST-2) cannot be shown in the
           harness (exact depth normals, so fixed = control); it needs a normal source where the edge path matters
           (game G-buffer normals / a reconstructed-normal harness mode) or an in-game look. Owner: coord -> wave 2
