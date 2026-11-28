@@ -19502,9 +19502,18 @@ heading text are in HANDOFF_ARCHIVE.md)
           the row. Owner: coord -> the X20 merge step.
         - [ ] X20 HOST-PATH RUN (x20_ SHOULD 1): HARNESS_SCENE_FLAGS B arm (spec item 3 in scratch\x20_\
           harness_rr_torch_spec.md) proves add-on -> rt_scene_flags -> rt_d3d12. Owner: j23p_ (harness) -> gl_.
+        X20 PART D DONE 17:32 (gl_, scratch\gl_\x20\verdict_d.md; lock ~41 min, ~7.5 GB kept; the new harness exe's first
+        GPU run, no TDR): verdict exit 0, part D valid, controls hold. AFTER RR, still camera, 4 rays: WHITE IS WORSE than
+        IGN on every number: s16 temporal noise 0.00666 vs 0.00833 (+20.9 SE), mean bias 0.01274 vs 0.01556 (+12.7 SE),
+        edge error 0.10087 vs 0.11737 (+18.3 SE); s0 noise 0.00318 vs 0.00413 (+59.3 SE), bias 0.01201 vs 0.01401
+        (+16.3 SE), edge 0.09645 vs 0.11287 (+30.1 SE). 1 ray: IGN = white (+0.0 SE). Host path (HARNESS_SCENE_FLAGS=4
+        -> bit 30): PASS. Limit: still camera only (the fork gives RR zero motion); NVIDIA's reason for white is motion.
         - [ ] X20 AT THE DEFAULT (ATN; CONFIRMED by x20_'s fix round 15:57): the IGN-under-RR row changes the picture
           only above 1 ray per pixel (fx20_), so at the default it does nothing: keep the row as it is, or a design
           that also acts at 1 ray / px? Owner: coord -> ATN.
+          + PART D (17:33): at 4 rays after RR, white is worse than IGN on noise / bias / edges (still camera).
+          Coord suggestion to ATN: default the row's Gradient (IGN) above 1 ray until ATN sees motion in game; the
+          default 1 ray is unchanged either way. ATN decides (look item).
         j23p_ DONE 15:10 (~35 of 60 min; RN\handoff_plan\handbacks\j23p__handback.md; files outside the repo, branch
         j23p_1128 no commits): pdi1 fork tools\tw\reference\pdi1_harness_src (only it has reference_mode.hpp;
         *.before_j23p backups): HARNESS_CUT_OUT_BOX=cut_out|leaf (a room whose sun-side wall is a palisade cut-out card,
