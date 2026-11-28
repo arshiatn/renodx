@@ -2633,6 +2633,8 @@ class RtScene12 {
     recording_.folder = folder;
     recording_.frame = UINT32_MAX;
     recording_.requests = 0;
+    // After a disk stop (DiskRoom) the recording's requests copy nothing (RecordRequest) and it is never complete.
+    if (disk_stopped_) recording_.notes += STOPPED_EARLIER;
     std::error_code ignored;
     std::filesystem::create_directories(folder, ignored);
   }
@@ -2643,9 +2645,10 @@ class RtScene12 {
     recording_.on = false;
     if (recording_writer_.valid()) recording_writer_.wait();
     const std::string failed = recording_.notes + recording_.failed;
-    const std::string summary = std::format("{} requests of frames {} to {} {} {}, {} MB{}", recording_.requests, recording_.first, recording_.last,
+    const std::string summary = std::format("{} requests of frames {} to {} {} {}, {} MB{}{}", recording_.requests, recording_.first, recording_.last,
                                             recording_.outputs ? "written to" : "played without their outputs (RENODX_TW_PLAY_OUTPUTS off) into",
-                                            recording_.folder.string(), recording_.bytes >> 20, failed.empty() ? std::string() : "; INCOMPLETE: " + failed);
+                                            recording_.folder.string(), recording_.bytes >> 20, failed.empty() ? std::string() : "; INCOMPLETE: " + failed,
+                                            KeepFree().second);
     if (failed.empty() && recording_.requests != 0) std::ofstream(recording_.folder / L"complete.txt") << summary << "\n";
     recording_ = {};
     return summary;
@@ -5805,26 +5808,43 @@ class RtScene12 {
   }
 
 #if defined(RENODX_RECORDER) || defined(RENODX_REFERENCE)
-  // The dump writers' disk stop (a recording's or a play's files, a reference's; never live play): `bytes` more into `file`
-  // only while its volume keeps RENODX_TW_KEEP_FREE_GB (GiB, 50 by default; the job scripts set their margin) free after
-  // them. Else nothing more is written this run (disk_stopped_ stays set; the first refusal appends its line and "; " to
-  // `stop`), so the run's done marker is never written. Free space that cannot be read stops too.
-  bool DiskRoom(const std::filesystem::path& file, uint64_t bytes, std::string* stop) {
-    static const double keep_free_gb = [] {
-      std::array<wchar_t, 32> value = {};
-      return (GetEnvironmentVariableW(L"RENODX_TW_KEEP_FREE_GB", value.data(), static_cast<DWORD>(value.size())) != 0) ? std::max(_wtof(value.data()), 0.0)
-                                                                                                                         : 50.0;
+  // The dump writers' margin: RENODX_TW_KEEP_FREE_GB (GiB; the job scripts set their margin; 0 turns the stop off for
+  // tests), 50 when unset; a value that is no number >= 0 (or over 63 characters) is 50 too, and the note (for the
+  // recording's summary and the reference's report) says so: a typo never turns the stop off.
+  static const std::pair<double, std::string>& KeepFree() {
+    static const std::pair<double, std::string> keep_free = [] {
+      std::array<wchar_t, 64> value = {};
+      const DWORD length = GetEnvironmentVariableW(L"RENODX_TW_KEEP_FREE_GB", value.data(), static_cast<DWORD>(value.size()));
+      if (length == 0) return std::pair(50.0, std::string());
+      wchar_t* end = nullptr;
+      const double gb = (length < value.size()) ? std::wcstod(value.data(), &end) : -1.0;
+      if (end != nullptr && end != value.data() && *end == L'\0' && gb >= 0.0) return std::pair(gb, std::string());
+      return std::pair(50.0, std::string("; RENODX_TW_KEEP_FREE_GB is no number >= 0 (or over 63 characters): 50 GB kept free"));
     }();
-    if (disk_stopped_) return false;
-    ULARGE_INTEGER free_bytes = {};
-    const bool known = GetDiskFreeSpaceExW(file.parent_path().c_str(), &free_bytes, nullptr, nullptr) != 0;
-    const double free_gb = known ? (static_cast<double>(free_bytes.QuadPart) / (1ull << 30)) : 0.0;
-    const double file_gb = static_cast<double>(bytes) / (1ull << 30);
-    if (known && free_gb >= keep_free_gb + file_gb) return true;
-    if (!disk_stopped_.exchange(true)) {
-      *stop += std::format("DISK STOP {:.1f} GB < {:g} + {:.3f} GB ({}){}; ", free_gb, keep_free_gb, file_gb, file.string(),
-                           known ? "" : ": its free space unknown");
+    return keep_free;
+  }
+
+  // The dump writers' disk stop (a recording's or a play's files, a reference's; never live play): `bytes` more into `file`
+  // only while its volume keeps KeepFree() GiB free after them. Else nothing more is written for the life of the process
+  // (disk_stopped_ stays set; a resident's later dump is refused too): the first refusal appends its line and "; " to
+  // `stop`, a later one into a `stop` without a DISK STOP line "DISK STOP earlier in this process; ", so no run after the
+  // stop writes its done marker. Free space that cannot be read stops too.
+  static constexpr std::string_view STOPPED_EARLIER = "DISK STOP earlier in this process; ";
+  [[nodiscard]] bool DiskRoom(const std::filesystem::path& file, uint64_t bytes, std::string* stop) {
+    if (!disk_stopped_) {
+      const double keep_free_gb = KeepFree().first;
+      ULARGE_INTEGER free_bytes = {};
+      const bool known = GetDiskFreeSpaceExW(file.has_parent_path() ? file.parent_path().c_str() : L".", &free_bytes, nullptr, nullptr) != 0;
+      const double free_gb = (known ? (static_cast<double>(free_bytes.QuadPart) / (1ull << 30)) : 0.0);
+      const double file_gb = static_cast<double>(bytes) / (1ull << 30);
+      if (known && free_gb >= keep_free_gb + file_gb) return true;
+      if (!disk_stopped_.exchange(true)) {
+        *stop += std::format("DISK STOP {:.1f} GB < {:g} + {:.3f} GB ({}){}; ", free_gb, keep_free_gb, file_gb, file.string(),
+                             known ? "" : ": its free space unknown");
+        return false;
+      }
     }
+    if (stop->find("DISK STOP") == std::string::npos) *stop += STOPPED_EARLIER;
     return false;
   }
 #endif
@@ -6048,10 +6068,17 @@ class RtScene12 {
       }
       const D3D12_RANGE written = {};
       run.readback->Unmap(0, &written);
+      // The dump's GPU copies let go (the meta.json below reads only their names and the frozen hashes).
+      run.readback.Reset();
+      run.frozen.clear();
+      run.outputs = {};
+      run.constants.Reset();
       // No census.json and no meta.json (the harness's and the jobs' done marker): the replicate stays unjudged.
       if (disk_stopped_) {
-        slow_report_ += std::format("\n[TW reference] {}nothing more written into {} (no meta.json)",
-                                    disk_stop.empty() ? std::string("DISK STOP earlier in this run; ") : disk_stop, run.folder.string());
+        slow_report_ += std::format("\n[TW reference] {}nothing more written into {} (no meta.json){}",
+                                    disk_stop.empty() ? std::string(STOPPED_EARLIER) : disk_stop, run.folder.string(),
+                                    KeepFree().second);
+        run.reads.clear();
         return;
       }
       std::string census;
@@ -6094,13 +6121,9 @@ class RtScene12 {
           unmatched += std::format("{}'{}'", unmatched.empty() ? "" : ", ", name);
         }
       }
-      slow_report_ += std::format("\n[TW reference] done: {}{}", run.folder.string(),
-                                  unmatched.empty() ? std::string() : "; RENODX_TW_REF_FILES names that match no read: " + unmatched);
-      run.readback.Reset();
-      run.frozen.clear();
+      slow_report_ += std::format("\n[TW reference] done: {}{}{}", run.folder.string(),
+                                  unmatched.empty() ? std::string() : "; RENODX_TW_REF_FILES names that match no read: " + unmatched, KeepFree().second);
       run.reads.clear();
-      run.outputs = {};
-      run.constants.Reset();
       return;
     }
     if (call.kind == ReferenceKind::TRACE) {
@@ -10942,7 +10965,10 @@ class RtScene12 {
       most_bytes += sizeof(recording::ChunkHeader) + readback.name.size() + sizeof(recording::TextureHeader) + sizeof(recording::BufferHeader)
                     + readback.buffer->GetDesc().Width;
     }
-    if (!DiskRoom(path, most_bytes, &recording_.failed)) return;
+    if (!DiskRoom(path, most_bytes, &recording_.failed)) {
+      for (Readback& readback : *readbacks) readback.buffer.Reset();
+      return;
+    }
     std::ofstream file(path, std::ios::binary | std::ios::trunc);
     file.write(reinterpret_cast<const char*>(&header), sizeof(header));
     file.write(reinterpret_cast<const char*>(chunks.data()), static_cast<std::streamsize>(chunks.size()));
@@ -11001,9 +11027,10 @@ class RtScene12 {
       recording_.notes += stem + " (no command list); ";
       return;
     }
-    // A play without its outputs: the list still runs (empty), so the queue's fence values stay as with them, and with
-    // them the played picture (Record's micromap builds wait 2 x SLOTS of those values).
-    if (!recording_.outputs) {
+    // A play without its outputs, or any request after a disk stop (DiskRoom: nothing more is written): the list still runs
+    // (empty), so the queue's fence values stay as with them, and with them the played picture (Record's micromap builds
+    // wait 2 x SLOTS of those values).
+    if (!recording_.outputs || disk_stopped_) {
       SubmitRecorderList(list);
       return;
     }
@@ -11066,7 +11093,10 @@ class RtScene12 {
                               blas_names = std::move(blas_names), scene = std::move(scene)]() mutable {
       if (!chunks.empty() || !inputs.empty()) WriteRecordingFile(folder / ("request_" + stem + ".bin"), header, chunks, &inputs, true);
       WriteRecordingFile(folder / ("output_" + stem + ".bin"), header, {}, &outputs, false);
-      if (request != 1 || disk_stopped_) return;
+      if (request != 1 || disk_stopped_) {
+        digest_reads.clear();
+        return;
+      }
       uint64_t records_hash = 0;
       for (Readback& read : digest_reads) {
         uint8_t* mapped = nullptr;
