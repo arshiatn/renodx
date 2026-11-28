@@ -19719,6 +19719,13 @@ heading text are in HANDOFF_ARCHIVE.md)
           STARTED 17:40; GO -> W3 via gl_ after J2.
           - [ ] W3 PART 2 (j23p_ harness + gq2_ rows): pan with a moving bounce VP, an upright sail card, a varying
             ambient, X01's needs, X48's 0.05 arm -> X04 / X06 / X48 / X23 / X01 gateable. Owner: j23p_ -> gq2_ -> gl_.
+            HARNESS PART DONE ~17:5x (j23p__handback.md 'W3 part 2'): new exe scratch\j23p_\harness_w3p2\
+            tw_rt_harness_4k.exe 6baa28dbb207 (J2 / J3's a9233c7bffcc untouched); switches HARNESS_PAN_HISTORY / ROOF /
+            CARD_VERTICAL / OCCLUDER_WALK / GRAZING_NORMALS / DUMP_W3 (ndotv, class); unset = old by reading only (no CPU
+            hash possible); nothing GPU-tested; selfcheck + judge self-test PASS. HELPER ITEMS (wave 2, the file owners):
+            (1) a status field for 'history accepted n of m bounce texels'; (3) a null bit; (4) REUSE_VALIDATION_PERIOD
+            under #ifndef (rt_path.hlsli:131) and (5) BACK_FACING_COSINE under #ifndef (rt_path.hlsli:1885) -> path_;
+            (7) REBLUR's bounce hit distance shared through the bridge -> trace_ / bridge owner. Then gq2_ rows, gl_.
           - [ ] J0 HIGHER-ROUGHNESS REFLECT PAIR (gq2_): one later J0 set (~1 GPU min, ~3.6 GB) makes the no_g2g1 read
             robust. Owner: coord -> gl_ (when the lock is free, before W3).
         - [ ] CONTACTSHADE 4K RESIDUAL (j0rc_): at 4K the candidate misses even the `contact` reference (boxes -1.02 %,
