@@ -19662,6 +19662,12 @@ heading text are in HANDOFF_ARCHIVE.md)
           A/B +0.000 +- 0.00005, tail excess 0 (cuts nothing here). => wave 2 path_ step 1 = X08 KEEP (cite this job,
           no rework). gq2_ fix round 2 (resumed 16:42): fgq2b_'s 2 SHOULDs + an explicit non-finite read, re-run the
           verdict on the kept data. Next: W3's script on X08's references (gq2_ after that).
+          gq2_ fix round 2 DONE ~16:5x (x08_verdict.py only; 'Fix round 2'): an A/A null failure flags the verdict NOT
+          trusted; short reflection dumps print 'not gated', no forced exit 3 (bounce A/B needs 8 dumps an arm); a
+          non-finite shift reads 'KEEP: the clamp is NEEDED' (235-289 non-finite texels per replicate); re-run on the
+          kept data: exit 0, KEEP (= gl_'s); self-tests pass, 4 new cases fail on the old code. X08 CLOSED = KEEP.
+          W3 SCRIPT -> gq2_ (resumed 16:51): signed control-vs-shipped rows on X08's references, control helpers built
+          from HEAD with the 116-header compare, smallest disk the gate allows, X48 floor numbers for ATN (no look gate).
           - [ ] J0 HIGHER-ROUGHNESS REFLECT PAIR (gq2_): one later J0 set (~1 GPU min, ~3.6 GB) makes the no_g2g1 read
             robust. Owner: coord -> gl_ (when the lock is free, before W3).
         - [ ] CONTACTSHADE 4K RESIDUAL (j0rc_): at 4K the candidate misses even the `contact` reference (boxes -1.02 %,
@@ -19670,7 +19676,7 @@ heading text are in HANDOFF_ARCHIVE.md)
         - [ ] REF_BREAK COMMENTS (j0rc_): rt_reference.hlsli:139-140 says range_half darkens crevices; it brightens
           (past the halved 3 m the ray takes the sky). Comment fix, text from gq2_. Owner: wave 2 tail (rt_reference owner).
         - [ ] W3 SCRIPT SIGNED SHIFTS (j0rc_): W3's 'control BIAS > 1 %' rows (fx3__handback.md:77-80) must be signed
-          control-vs-shipped shifts (D-a floor). Owner: whoever scripts W3 (gq2_ writes the rows).
+          control-vs-shipped shifts (D-a floor). Owner: whoever scripts W3 (gq2_ writes the rows). gq2_ scripting W3 16:51.
         w0ca_ DONE ~15:0x (17 of 40 min; RN\handoff_plan\handbacks\w0ca__handback.md): w0ca_1128 c5534d6da (on
         8053e666a, pushed), comments only: already tagged (targetHistoryLength 4, camera-only DiMotion, S6 at
         rt_di_shade.hlsl:24-26, 8192 DI offsets); new tags RabSampler (dev:), RegirLights 128 cap (guard inert),
