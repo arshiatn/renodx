@@ -19677,6 +19677,16 @@ heading text are in HANDOFF_ARCHIVE.md)
         ATN's disk answer.
         - [ ] J3 HOLD DOES NOT FREEZE (hrc_ -> a fix owner -> reviews -> gated helper build): RENODX_TW_PLAY_HOLD must
           keep the held frame's scene digest; until then every route-B play is empty. Owner: coord -> hrc_.
+          hrc_ DONE ~20:4x (4 min; scratch\hrc_\rootcause.md) PROVEN by code + data: the digest hashes the frame stamp
+          rt_place writes into every drawn placed instance (rt_place.cs_6_5.hlsl:264, +52 low 24 bits); the digest zeroes
+          only .zw (rt_reference.cs_6_5.hlsl:135); each held frame runs one frame later (rt_d3d12.hpp:2884, :10543) ->
+          new digest every trace; changes_in_window 46 = 30 window traces + 16 slices exactly. Fix (reference build only,
+          live play cannot change): :135 words[3].yzw = uint3(words[3].y & 0xFF000000u, 0u, 0u) + 2 comments. Proof:
+          one 4K play HOLD=40, 2 slices, ~4.3 GB, < 1 GPU min; pass = 0 changes, 0 dropped (the old shader's control
+          is already shown by the 11 empty e4 plays). Coord check of D:\RenoDX_refs meta.json: dropped slices only in
+          J3 (j0 47 / j2 116 / x08 16 refs all 0), so J0 / J2 / X08 are not affected. Fix hfx_ (Opus Medium, worktree
+          hfx_, branch hfx_1128; builds only, no GPU) STARTED 20:35; then Opus xHigh + Sonnet High reviews, then
+          j23p_ rebuilds the 3 J3 helpers (w4b2_ + the fix) + a proof set; the proof runs on D: after ATN's disk answer.
         - [ ] X10 REFLECTION CALL SITE UNMEASURED (J2 round 7 / fj23p5_ round 3): the REFLECT reference accumulates
           specular occlusion (rt_d3d12.hpp:6095), not reflection radiance, so no J2 set measures X10 at the reflection
           rays' TraceSurface call (rt_path.hlsli:2063 -> :736; same function pt + bounce prove). Needs a reference kind
