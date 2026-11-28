@@ -1,5 +1,12 @@
 # Total War: ATTILA (RenoDX HDR, ATN)
 
+## Dev, torch shadows under Ray Reconstruction (2026-11-28; built only, not stamped, not installed, not run in game)
+
+- Fixed: **torch and fire shadows under DLSS Ray Reconstruction with more than 1 ray a pixel** (Rays a Pixel) use
+  white noise, as NVIDIA's Ray Reconstruction guide asks, instead of a screen-space pattern. At 1 ray a pixel and
+  without Ray Reconstruction nothing changes.
+- New: **Torch Shadow Sampling**, with the torch rows: NVIDIA (default) or Gradient (the older pattern).
+
 ## Dev, 64-bit defaults from the 11-28 tests (2026-11-28; built only, not stamped, not installed, not run in game)
 
 - New (64-bit): Keep Render Core Free is on by default.
