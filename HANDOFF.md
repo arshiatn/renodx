@@ -741,12 +741,15 @@ Rebuild it when boxes change; the boxes themselves are the record.
 - STAGE B NEXT: ATN 11-28 12:2x 'keep it off and have an opus agent design a fix'. ... | coord
 - Batch 3 arms per rsbf_ MUST 1 + SHOULD 3 (ep8, ep8b, ep8, ep8btt8 + ep8b Contact ... | coord -> ATN
 - BATCH 3 (owner: coord; ATN 11-28 14:23): after Stage B + Step Pieces First, one ... | ?
+- (x20_ scripted -PartDOnly 16:4x: 72 runs, ~35 min, ~8 GB, still camera only (the ... | coord -> gl_
 - X20 OTHER ROW USERS' READMEs (rx20_ N5): the IGN-under-RR row's text in the othe ... | coord -> the X20 merge step
 - X20 HOST-PATH RUN (x20_ SHOULD 1): HARNESS_SCENE_FLAGS B arm (spec item 3 in scr ... | j23p_ (harness) -> gl_
 - X20 AT THE DEFAULT (ATN; CONFIRMED by x20_'s fix round 15:57): the IGN-under-RR ... | coord -> ATN
+- X10 EDGE PATH UNPROVEN (j23p_ round 2): rt_trace's edge-on change (X10 MUST-2) c ... | coord -> wave 2 (scene_ / harness) or ATN's eye at the next 
 - DRED IN THE PLAYER: helper main.cpp:306 starts DRED with details = false, so J3' ... | coord -> wave 2 (main
 - REFERENCE DISK (ATN): J0 ~100 + X08 ~108 + J2 up to ~255 + J3 ~75 = ~540 GB of r ... | ATN
 - j23p_ FOLLOW-UPS (harness, after its J2 / J3 hand-back): X20's post-RR torch swi ... | coord -> j23p_
+- J0 HIGHER-ROUGHNESS REFLECT PAIR (gq2_): one later J0 set (~1 GPU min, ~3.6 GB) ... | coord -> gl_ (when the lock is free, before W3)
 - CONTACTSHADE 4K RESIDUAL (j0rc_): at 4K the candidate misses even the `contact` ... | the ContactShade (H9) / GI energy wave (:21115 area)
 - REF_BREAK COMMENTS (j0rc_): rt_reference.hlsli:139-140 says range_half darkens c ... | wave 2 tail (rt_reference owner)
 - W3 SCRIPT SIGNED SHIFTS (j0rc_): W3's 'control BIAS > 1 %' rows (fx3__handback.m ... | whoever scripts W3 (gq2_ writes the rows)
@@ -19486,6 +19489,15 @@ heading text are in HANDOFF_ARCHIVE.md)
         verdict FAILS 3; self-test now runs before Enter-GpuLock + in -DryRun; NV9 -DryRun exit 0, 83 runs. The
         add-on -> rt_scene_flags -> rt_d3d12 hunk is checked by reading (2 reviews) until the HARNESS_SCENE_FLAGS run.
         NV9 -> gl_ (resumed 15:59, after J0 -NewOnly).
+        X20 NV9 PASS ~16:2x (gl_, scratch\gl_\x20\verdict.md; ~23.5 min under the lock, ~11.5 GB, no TDR): verdict exit
+        0; A: RR off byte-identical base vs new; B: the must-differ control at 4 rays differs, all 5 must-equal checks
+        equal; C (numbers for ATN, RR's input): dark share IGN vs white same within 4 SE (0.299 / 0.296); lag-1
+        autocorrelation IGN -0.11..-0.13 vs white ~0 when still, ~+0.95 both when panning; D skipped (no HARNESS_RR_TORCH
+        in the job's exe yet). MERGED 732ba4cf0 (--no-ff, 3 commits); post-merge builds: 14 amd64 + 3 x86 includer
+        targets + the player helper, all exit 0.
+        - [ ] (x20_ scripted -PartDOnly 16:4x: 72 runs, ~35 min, ~8 GB, still camera only (the fork gives RR zero motion), host-path arms in; gl_ STARTED 16:49) X20 PART D (after RR): run NV9's part D on j23p_'s exe with HARNESS_RR_TORCH (untested on the GPU) once
+          the J2 / J3 re-check passes; the after-RR look numbers go to ATN with the X20 AT THE DEFAULT box. Owner: coord
+          -> gl_.
         - [ ] X20 OTHER ROW USERS' READMEs (rx20_ N5): the IGN-under-RR row's text in the other games' READMEs that show
           the row. Owner: coord -> the X20 merge step.
         - [ ] X20 HOST-PATH RUN (x20_ SHOULD 1): HARNESS_SCENE_FLAGS B arm (spec item 3 in scratch\x20_\
@@ -19540,6 +19552,27 @@ heading text are in HANDOFF_ARCHIVE.md)
         -> read helper.log. SHOULD: the edge set likely cannot tell fixed from control (the harness depth normal is
         exact); the dump switch dumps warm-up runs; J3 = X09 + X10 together (OK if labeled). -> j23p_ fix round 2
         (resumed 16:19): helper.log + self-test, edge set able to fail or REPORT-ONLY, skip warm-up dumps, labels.
+        j23p_ fix round 2 DONE ~16:3x (no GPU; j23p__handback.md 'Fix round 2'): Test-Runtime reads the 'DXR 1.2 opacity
+        micromaps' ready line + the 'Leaf micromaps: N meshes baked' count from helper.log (leafpt needs 0; self-test on
+        real samples: old false-FAILs, new passes); EDGE = REPORT-ONLY at R 2 (the harness's exact depth normal means
+        fixed and control cannot differ there); dumps skip warm-up; labels X09 + X10; stale log / csv copies skipped;
+        NITs done; exe a9233c7bffcc; all checks + both dry runs pass. Narrow re-check fj23p3_ (Sonnet High) STARTED
+        16:28; GO -> J2 via gl_, then J3.
+        fj23p3_ DONE ~16:3x (scratch\fj23p3_\review.md) GO, no MUST: Test-Runtime reads the ready line + Leaf-micromaps
+        count from helper.log, missing logs fail, self-test old FAILS / new passes; exe a9233c7bffcc = its sources; all
+        checks + dry runs pass. SHOULD (noted, not blocking: a real failure may stop the job): edge's runtime FAIL /
+        UNJUDGED / judge crash can still set the exit code; leafpt '0 bakes' untested on the GPU (J2's first run shows
+        it). J2 -> gl_ queued 16:34 after X08 (~220 GB; D: 526 GB free 16:3x). J3 waits for the disk answer.
+        J2 STOPPED ~16:4x (gl_, scratch\gl_\j2\verdict.md; lock 1 min, 2.07 GB kept): exit 5 after one replicate, all 8
+        sets UNJUDGED: pt_fixed_r0's first try = helper did not answer in 20 s (retry passed), then job_common.ps1:103's
+        helper-log Copy-Item threw IOException (file in use) and the job ended with no Stop reason. No PASS / FAIL
+        lines, no runtime micromap lines. Not re-run. -> j23p_ fix round 3 (resumed 16:42): race-free log copy
+        (wait for exit, share-tolerant / bounded retry, never an unhandled throw), a Stop reason on every exit, the
+        first-answer timeout from the helper's startup (or one warm-up), a held-file self-test, reuse r0 if valid.
+        - [ ] X10 EDGE PATH UNPROVEN (j23p_ round 2): rt_trace's edge-on change (X10 MUST-2) cannot be shown in the
+          harness (exact depth normals, so fixed = control); it needs a normal source where the edge path matters
+          (game G-buffer normals / a reconstructed-normal harness mode) or an in-game look. Owner: coord -> wave 2
+          (scene_ / harness) or ATN's eye at the next game batch.
         - [ ] DRED IN THE PLAYER: helper main.cpp:306 starts DRED with details = false, so J3's play-back arms run without
           DRED details (a TDR still stops the arm). Owner: coord -> wave 2 (main.cpp has no wave-1 writer); rj23p_ says
           whether J3 is safe to judge without it.
@@ -19613,6 +19646,24 @@ heading text are in HANDOFF_ARCHIVE.md)
           for the history clamp, Own ReSTIR's clamp is ungated (numbers to ATN). With M1: 16 replicates, ~34 GB, ~10
           GPU min; e5 compare RAM ~8.4 GB. -> gq2_ fix round (resumed 16:20): M1 + M2, no_g2g1 read on edge / concave
           (boxes info), both reviews' SHOULDs; then X08 via gl_ after NV9.
+          gq2_ fix round DONE ~16:3x (gq2__handback.md 'Fix round'): e5 dropped from X08; DROP / RE-SET decide only the
+          bounce clamps; Own ReSTIR's clamp = a labelled NOT GATED block (reflection A/B + tail count) for ATN; no_g2g1
+          passes only on edge or concave (boxes info); J0 still PASSES on the 45 + 2; most SHOULDs / NITs done (skipped
+          with reasons: LF endings, R = 2 quirks, seed check); X08 -DryRun exit 0: 16 replicates, ~10 GPU min, ~35 + 2.5
+          GB; self-tests pass. X08 -> gl_ (resumed 16:29); narrow re-check fgq2b_ (Sonnet High) beside it.
+          fgq2b_ DONE ~16:3x (scratch\fgq2b_\review.md) GO, no MUST: e5 gone (one comment left); DROP / RE-SET gate only
+          the bounce clamps, Own ReSTIR NOT GATED; its own j0_judge on results2 copies exit 0 = gq2_'s, a no-op edge /
+          concave break gives NOT READ (exit 1); skips acceptable; x08 -DryRun 16 replicates, 4K, one lock, no deletes.
+          SHOULD (after gl_'s X08 run, the verdict re-runs on the kept dumps): an A/A null failure must flag the
+          verdict; short reflection dumps must not force exit 3 -> gq2_.
+          X08 DONE ~16:4x (gl_, scratch\gl_\x08\verdict.md; lock 9.3 min, ~35.6 GB kept): KEEP the bounce clamps (exit
+          0): clamp off = signed shift NaN on every mask but open (+0.000 %), non-finite values + new outliers (all
+          +133838, boxes +99369), plain bounce luminance 0.479 vs 30.52 (+6267 %). Own ReSTIR clamp NOT GATED: reflection
+          A/B +0.000 +- 0.00005, tail excess 0 (cuts nothing here). => wave 2 path_ step 1 = X08 KEEP (cite this job,
+          no rework). gq2_ fix round 2 (resumed 16:42): fgq2b_'s 2 SHOULDs + an explicit non-finite read, re-run the
+          verdict on the kept data. Next: W3's script on X08's references (gq2_ after that).
+          - [ ] J0 HIGHER-ROUGHNESS REFLECT PAIR (gq2_): one later J0 set (~1 GPU min, ~3.6 GB) makes the no_g2g1 read
+            robust. Owner: coord -> gl_ (when the lock is free, before W3).
         - [ ] CONTACTSHADE 4K RESIDUAL (j0rc_): at 4K the candidate misses even the `contact` reference (boxes -1.02 %,
           concave +1.1 %, outliers 0.106 % vs 0.015 % at 640); the REFERENCE side moves (face means +1.6 / +2.2 / +0.9 %,
           candidate <= 0.3 %); 640 hid it. Owner: the ContactShade (H9) / GI energy wave (:21115 area).
