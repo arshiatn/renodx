@@ -691,7 +691,7 @@ Rebuild it when boxes change; the boxes themselves are the record.
 - X37's one-function home in texture_lod_bias.hpp (fx5a__handback.md:175). Owner: ... | next texture_lod_bias writer (low)
 - PARITY ROME REMASTERED 12 OPEN: 8 Grass.hlsl + 4 Terrain.hlsl VSMain level-B cas ... | next Rome Remastered round
 - PT RUN-TO-RUN STATES (omx_ 11-27): two GPU states fixed per run in both builds ( ... | GPU plan (Opus xHigh design, later)
-- PT GATE METHOD (omx_ 11-27): sort runs by state first, or judge on the whole-run ... | ATN (yes / no) -> tools agent
+- PT GATE METHOD (omx_ 11-27): sort runs by state first, or judge on the whole-run ... | ATN (yes / no) -> tools agent 11-29: jw2_'s G9 (omm-lib 1
 - GPU ITEM 7 PLAN (i7s_ 11-27, tools\tw\round_notes\designs\gpu_item7_plan.md): sm ... | lss0_ / lsp3_ / sms_ -> coord
 - OLD MG RETEST NOW? ATN wanted it 'once unified PT is in' (not in yet); lsp3_'s p ... | coord (ask ATN again at the game batch)
 - SMOKE SPHERES S3 review (Opus xHigh, smr_ STARTED 07:0x) of designs\smoke_sphere ... | S6 implementer
@@ -758,7 +758,6 @@ Rebuild it when boxes change; the boxes themselves are the record.
 - X10 REFLECTION CALL SITE UNMEASURED (J2 round 7 / fj23p5_ round 3): the REFLECT ... | coord -> wave 2 (scene_ / harness) or ATN's eye at the next 
 - X10 EDGE PATH UNPROVEN (j23p_ round 2): rt_trace's edge-on change (X10 MUST-2) c ... | coord -> wave 2 (scene_ / harness) or ATN's eye at the next 
 - DRED IN THE PLAYER: helper main.cpp:306 starts DRED with details = false, so J3' ... | coord -> wave 2 (main
-- REFERENCE DISK (ATN): J0 ~100 + X08 ~108 + J2 up to ~255 + J3 ~75 = ~540 GB of r ... | ATN
 - DISK USE (ATN 11-28: 'why so much space? we are wasting'; 'older or next GPU stu ... | del_ / uslp_ -> coord
 - F-T1K reset fidelity (sft1k_ NIT 6, lab-only): after ResetTo, set 1 of the kept ... | coord
 - DiSTORE GUARD TRACE (rrd_ S5): rt_di_shade.hlsl's NaN / half-overflow guard is p ... | the next helper writer slot (rt_di_shade
@@ -767,7 +766,6 @@ Rebuild it when boxes change; the boxes themselves are the record.
 - F-T1 moving-frame deviations + edge / box cases (j23p_ 'Round 23' step 5b: Start ... | coord
 - F-T1 Start Past half: before WH3's 'No Black Patches on Trunks (Experimental)' l ... | coord
 - F-T1 multi-ray timing (rt_path / rt_path_ser at Light Bounce Rays >= 2): the for ... | coord -> the next recording / game run
-- ATN (after the F-T1 proof): cheaper + exact F-T1 = keep last frame's surface_ori ... | ATN
 - j23p_ FOLLOW-UPS (harness, after its J2 / J3 hand-back): X20's post-RR torch swi ... | coord -> j23p_
 - W3 PART 2 (j23p_ harness + gq2_ rows): pan with a moving bounce VP, an upright s ... | j23p_ -> gq2_ -> gl_
 - CONTACTSHADE 4K RESIDUAL (j0rc_): at 4K the candidate misses even the `contact` ... | the ContactShade (H9) / GI energy wave (:21115 area)
@@ -17584,6 +17582,8 @@ heading text are in HANDOFF_ARCHIVE.md)
         deterministic gains no speed but removes ~0.1-0.2 ms of spread from every PT gate. Owner: GPU plan (Opus xHigh design, later)
         - [ ] PT GATE METHOD (omx_ 11-27): sort runs by state first, or judge on the whole-run helper timestamps over >= 8 runs a
         side: resolves ~0.3 % instead of ~2 %. The gates are ATN's. Owner: ATN (yes / no) -> tools agent
+          11-29: jw2_'s G9 (omm-lib 1.10 vs 1.12) uses the whole-run timestamps over 8 paired processes -> re-asked
+          ATN 08:57 (G9 waits for his yes or reads as REPORT).
         - [x] TOLERANCE AND GUARD CONSTANTS (tune_1127a, 11-27): 2 shader files, picture unchanged (byte check of the affected
         shaders, tw_aa_frame_gamma PASS x86 / amd64 / Thrones / WH3), 14 builds exit 0; merged aeaa1a5c5. Owner: done
         - [ ] GPU ITEM 7 PLAN (i7s_ 11-27, tools\tw\round_notes\designs\gpu_item7_plan.md): smoke spheres S0 recording scan
@@ -19487,10 +19487,14 @@ heading text are in HANDOFF_ARCHIVE.md)
           own shader with credit or vendored ffx_spd.h = coordinator / ATN OK) proofs after the prerequisites. Owner:
           lanes A / B / R.
         - [ ] S2 parked until a dump with banners; C4 + banners + a sub-100 % render share as one extra segment in
-          the next 64-bit start (no start of its own). Owner: coordinator.
+          the next 64-bit start (no start of its own). Owner: coordinator. ATN 11-29: YES.
         - [ ] ATN: (1) do you play with Torch and Fire Shadows on (4 torches = 3.0 ms)? (2) G15 floor (<= 0.01 % of
           pixels one sector apart) = same picture for A1 / B1? (3) the extra segment in the next 64-bit start? (4)
           look-risk ideas with FLIP numbers after the exact round? Owner: ATN.
+          ATN 11-29 08:57: (1) YES, he plays unified PT, and players may max the torches -> the torch levers keep
+          their place; (3) YES; (4) YES. (2) open: 'isn't 0.01 % too low?' -> re-asked with the numbers (A1 / B1 =
+          float-math rewrites; <= 0.01 % = ~470 of 4.67 M AO pixels, each one of 32 sectors apart, before the
+          denoise; coord's pick: same picture, 0.01 % stays the hard limit, above it FLIP numbers to ATN).
         ga_ DONE 08:4x (4 min; scratch\ga_\handback.md, ga.diff): ff46b08da on ga_1128 (worktree .claude\worktrees\ga_,
         links: bin, 8 external, build\downloads = junctions, unlink first), rt_core.hpp only: flag
         status_line_without_helper; the helper's first status re-arms the line 3 s later once; gated amd64 + x86 exit
@@ -20275,7 +20279,7 @@ heading text are in HANDOFF_ARCHIVE.md)
         - [ ] DRED IN THE PLAYER: helper main.cpp:306 starts DRED with details = false, so J3's play-back arms run without
           DRED details (a TDR still stops the arm). Owner: coord -> wave 2 (main.cpp has no wave-1 writer); rj23p_ says
           whether J3 is safe to judge without it.
-        - [ ] REFERENCE DISK (ATN): J0 ~100 + X08 ~108 + J2 up to ~255 + J3 ~75 = ~540 GB of raw references vs ATN's
+        - [x] DONE (superseded by ATN 11-28: no fixed GB cap; 50 GB free margin, GB before big jobs, deletes offered after verdicts): REFERENCE DISK (ATN): J0 ~100 + X08 ~108 + J2 up to ~255 + J3 ~75 = ~540 GB of raw references vs ATN's
           ~100-200 GB (D1) and D: ~452 GB free + 87 GB from del_. Asked ATN 15:10. Owner: ATN.
           fj23p_ 15:25: D: 565 GB free, guard at 232.5 GB -> 332 GB usable; J2 255 + J3 ~84 + X08 ~110 = ~449 GB, so
           the three cannot all finish without deletes or trims (control arms R 4 would save ~87 GB).
@@ -20927,7 +20931,7 @@ heading text are in HANDOFF_ARCHIVE.md)
         - [ ] F-T1 multi-ray timing (rt_path / rt_path_ser at Light Bounce Rays >= 2): the forest recording asks for 1
           ray (rt_d3d12.hpp:4367); needs a recording with rays >= 2 or a play switch (host change). Owner: coord ->
           the next recording / game run.
-        - [ ] ATN (after the F-T1 proof): cheaper + exact F-T1 = keep last frame's surface_origin (ping-pong u58 with
+        - [x] DONE (F-T1K merged 5d88c1ff1 after D6 PASS; ATN 11-29: keep it, 132.7 MB): ATN (after the F-T1 proof): cheaper + exact F-T1 = keep last frame's surface_origin (ping-pong u58 with
           the reuse parity): 1 load, no ray, both deviations gone; needs a host change + one bounce-size RGBA32F (~33
           MB at a 1920x1080 bounce). Owner: ATN.
           J3 RUN 2 DONE 00:34 (gl_, scratch\gl_\j3\verdict2.md): X09 gate exit 1. e4 FAIL (control / fixed moved
