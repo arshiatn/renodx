@@ -20779,6 +20779,9 @@ heading text are in HANDOFF_ARCHIVE.md)
           (08:10): no one-frame S6 trace exists in the add-on, so d41605096's census is not the named
           trace -> doc_ D3 rewords rt_di_shade.hlsl:26 (helper headers equal) -> one Opus xHigh review of both
           branches -> Sonnet final -> merge.
+          doc_ D3 DONE: 0cc20d1be (rt_di_shade.hlsl:26 'no live trace counts it'; proof = the pdf_1127-S6 census),
+          helper headers 116 / 116 equal, gated twattila amd64 + x86 exit 0; doc__1129 = eca028e69 + c7fa6d62a +
+          0cc20d1be; ref__1129 unchanged 8229941d4. -> rrd_ (Opus xHigh review of both) STARTED 08:17.
         - [ ] F-T1 moving-frame deviations + edge / box cases (j23p_ 'Round 23' step 5b: StartPast + the non-planar
           start on this frame's camera / TLAS under motion): prove on a moving recording before F-T1's Start Past
           half or a moving-camera claim. Owner: coord.
