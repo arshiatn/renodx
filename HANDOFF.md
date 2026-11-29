@@ -21169,6 +21169,11 @@ heading text are in HANDOFF_ARCHIVE.md)
           :132-134. Unused data: pan ~4.7 of 14.1 GB, still ~2.36, G1 ~1.76 (needs a harness file switch). -> scene_
           RESUMED 10:19 (R1 + P1 + P2); then sk2_ second key for pan (+ R1 / P1). GPU order: chain 2 (G8, G4) -> G2 ->
           G6 still -> G9 -> G1 -> G6 pan (longest first among ready).
+          scene_ SHORT ROUND DONE 10:22: R1 verdict.txt UTF-8 (g1_job :101-105, g6_job :179-183, python -u); P1 pan V6
+          STAGE first (12 runs ~6 min: 4 references + M_ao_pan_ign_k / Z_ao_pan_k k 0..3; rule pre-registered g6_verdict
+          :52-56, stage() :193, exit 5 stops the part, g6_job :132-140 / :155-166 / :173; 4 self-test cases, 12 in all);
+          P2 docstring :33-35. Pins: g6_verdict 38C97998 (new), g1_verdict 49377DAC (same). Dry runs 0 x 3. -> sk2_
+          RESUMED 10:22 (pan second key + still-path delta check + R1).
         - [ ] G5 ref_compare BANDS (j23p2_ H6): ref_compare.py needs near / mid / far masks from harness_reach.bin (the
           3-line text in scratch\j23p2_\handback.md); without it G5 = INVALID (fail-closed). Owner: coord -> trace_
           (g5's owner) next slot.
