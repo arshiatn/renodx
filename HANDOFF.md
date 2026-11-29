@@ -19039,6 +19039,15 @@ heading text are in HANDOFF_ARCHIVE.md)
           Now: C1 passed every frame verdict = S1's plain-sss_bend scope -> d11p_ step A (C1-only AA + Twin, a Rev 1
           subset) STARTED 04:35 -> re-check -> gl_; step B (Rev 2 tool fix) after the coord answers where
           replay.cpp lives + whether src\games\twattila\sss_bend.cs_5_0.hlsl is touched (S1 writes it later).
+          d11p_ step A DONE: -C1Only (AA + Twin only) = D11P-AA-C1 on 15900 + the sss_bend C1 trace (D11P-S1);
+          -AA-C2a / -TWIN-C3 print 'UNJUDGED not run'; plan.md 'Rev 1, C1 subset after H0 FAIL' (no rule changed);
+          H0 / Profile refuse -C1Only (exit 6); pins plan 2D68676C9B67, job 3F7BDE05B098, verdict F0CBC7FB9E21; 6 dry
+          runs exit 0; AA ~4 + Twin ~2.5 GPU min. -> rd11p_ quick re-check STARTED 04:38 -> gl_. Code: replay.cpp =
+          test\tw_d3d11_replay\ (repo, + run.ps1); twin.cpp = testbin\d11s_twin (not in the repo); the race slots
+          sit in src\games\twattila\sss_bend.cs_5_0.hlsl under #ifdef BEND_SSS_RACE_MAP (test csos only). Step B GO
+          (coord): branch d11rev2_1129 (BEND_SSS_RACE_SLOTS default 16 + replay.cpp prints + run.ps1), add-on DXBC
+          byte-equal proof, replay.exe under testbin, reviews before merge; d11p_ = the file's only writer, S1 waits;
+          plan / job / verdict untouched until gl_'s C1 runs end.
         - [ ] Draw-hosted replay (ao.draw, bounce.sun_draw, sss.lights) + AO / bounce twins: needed before A1 / A2 /
           B6 / B1-B3 / torch proofs (fix tooling now: design first, Opus xHigh). Owner: coordinator -> a tool lane.
         - [ ] S1 Bend LDS tier: decide after the sss_bend twin trace (drops out if registers already cap at <= 6
