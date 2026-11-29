@@ -19102,6 +19102,9 @@ heading text are in HANDOFF_ARCHIVE.md)
           power state?) before R2b / R4's timing. Owner: d11p_ / gl_.
         - [ ] Draw-hosted replay (ao.draw, bounce.sun_draw, sss.lights) + AO / bounce twins: needed before A1 / A2 /
           B6 / B1-B3 / torch proofs (fix tooling now: design first, Opus xHigh). Owner: coordinator -> a tool lane.
+          dhr_ design STARTED 05:09 (Opus xHigh, no GPU / builds; prior art RenderDoc / apitrace / Nsight C++
+          capture first) -> round_notes\plan_1117\designs\d3d11_draw_replay.md; code steps wait for the
+          d11rev2_1129 merge (replay.cpp).
         - [ ] S1 Bend LDS tier: decide after the sss_bend twin trace (drops out if registers already cap at <= 6
           groups); _steps tier by the grid's slot need. Owner: lane S.
         - [ ] A1 / A2, B6 (before B1; B6 + B1 both write light_bounce.hpp: one writer, in order), R2b + R4 (SPD:
