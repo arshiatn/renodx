@@ -19175,6 +19175,18 @@ heading text are in HANDOFF_ARCHIVE.md)
           C1 s1_ writes no replay file (verified: twattila only); C2 d11p_ re-pins in P1; C3 + C4 -> rdhr_. Can't
           cover yet: MSAA, Directional / Multi-bounce H0, sub-100 % share, banners, rays path, hook skips.
           -> rdhr_ (Opus xHigh design review) STARTED 05:29.
+          rdhr_ GO after 7 MUSTs (feasible: replay.cpp at HEAD already builds amd64 with light_bounce / command_action
+          / frame_history / pass_timing / pass_dump; capture add-on 64-bit; spec cites + InterlockedAnd order-free
+          confirmed): M1 H0-DRAW built on the capture worktree (sss.lights' files changed after 620049332), D1 / D2
+          compile on both trees, containment covers the draw csos; M2 reset all CPU / own-object state before every
+          run (else --time runs 2..N silently skip resolve / prepare / march); M3 order-independent set-up
+          (objects.uploaded, own befores, --only == all); M4 --case also switches C++ branches; M5 reuse
+          test\tw_particle_history\mock_reshade.hpp (16 TW tests use it); M6 twin self-check fails closed + D24S8 two
+          planes; M7 AA-DRAW adds C3 24120 (torch floor; G1 ~38 GPU min). + 11 SHOULDs (spike S0-a CPU / S0-b WARP /
+          S0-c 5090 <= 2 min first; per-run clocks; L2 flush; t47 in the apply twin; ...) + 12 NITs. Writer order
+          (coord): s1_ writes replay.cpp / run.ps1 / tw_screen_space_shadows now (the both-tier swap gated by
+          __has_include so the capture tree still builds); D1 / D2 start after S1 merges; T1 (testbin\d11d_twin)
+          beside S1. -> dhr_ Rev 1 STARTED 05:49 -> rdhr_ re-check.
         - [ ] S1 Bend LDS tier: decide after the sss_bend twin trace (drops out if registers already cap at <= 6
           groups); _steps tier by the grid's slot need. Owner: lane S.
         - [ ] A1 / A2, B6 (before B1; B6 + B1 both write light_bounce.hpp: one writer, in order), R2b + R4 (SPD:
