@@ -21205,6 +21205,15 @@ heading text are in HANDOFF_ARCHIVE.md)
           non-bit-exact noise pass ~1.4 %) -> scene_ RESUMED 10:26: + mean(z - m) >= 2 % of the M edge error, staged
           in g6_verdict_pan_v2.py (NOT installed: G6 still in chain 3 re-pins g6_verdict before its verdict); coord
           installs after G6 still. SHOULD 2: pinned-file copies beside the pins.
+          scene_ TINY ROUND DONE 10:29 (staged, NOT installed): SC\scene_\pan_v2\g6_verdict.py EBAEC74F (V6 + stage():
+          mean(z - m) >= 2 % of the M edge error, dated pre-data; still path + V1-V5 unchanged; 3 new self-test cases,
+          15 pass) + pan_v2\g6_job.ps1 D6436C78 (only RulesPin :56 + $Verdict from $PSScriptRoot :60, = $Sc after the
+          install). Pinned copies in SC\scene_\pinned\ (<name>.<sha8>, 9 files). Dry runs pan 103 runs ~52 min 13.09
+          GB / still 57 runs ~30 min 5.76 GB, 0. Live g6_verdict 38C97998 + g6_job 613E6698 untouched (coord checked 10:30).
+          -> coord: after G6 still (chain 3) copy both pan_v2 files over the live ones, dry run, then G6 pan (~52 min).
+          ATN 10:29: MAX 1 SUBAGENT from now (rtj_ runs; no new one until none runs); from 11:30 no new work: agents
+          + chain 3 finish, results logged, all_plans + HANDOFF saved; ATN switches account 12:00-12:30 for the API
+          Stage B (sbx_ brief ready); this session stays for his questions.
         - [ ] G5 ref_compare BANDS (j23p2_ H6): ref_compare.py needs near / mid / far masks from harness_reach.bin (the
           3-line text in scratch\j23p2_\handback.md); without it G5 = INVALID (fail-closed). Owner: coord -> trace_
           (g5's owner) next slot.
