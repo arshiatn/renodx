@@ -20008,6 +20008,13 @@ heading text are in HANDOFF_ARCHIVE.md)
           samples under the older ContactShade + Jacobian shift rules; box = the OLDER ReSTIR path, X10 merges with its
           fix. Next D3 = G's visibility-only control + 4 reuse switches (~5.4 GB, ~6 GPU min) -> j23p_ round 16
           STARTED 02:52 (variant-matched baselines written into d3_plan.md) -> rg_ + x10c_ checks -> gl_.
+          j23p_ round 16 DONE ~03:1x: d3_job.ps1 + d3_plan.md (every anchor from the play's own reference variant,
+          mismatch -> UNJUDGED; + D3-0 play4_fixed twin); 21 / 21 self-tests; pins plan e293a8ed24dd, read
+          d0e37a736055, job 655390f6985f; 6 GiB, ~7-10 GPU min. rg_ D3 review GO after 2 reader MUSTs (D3-0 != twin-f
+          -> G UNJUDGED, never read against play3_'s reuse-off play; a switch counts only if it moves E > 1.36 %).
+          x10c_ D3 check DISAGREE as written: the suspect bits switch D3-4 / D3-5 (and D2's P5) to the TESTS build (5
+          neighbours at r12, not Near's 3 at r6) -> add D3-6 (SKY_DIRECTION, a do-nothing bit) as their anchor; fix
+          D3-1's lo anchor + its X09 attribution. -> j23p_ round 17 STARTED 03:01 -> narrow re-checks -> gl_ D3.
           J3 RUN 2 DONE 00:34 (gl_, scratch\gl_\j3\verdict2.md): X09 gate exit 1. e4 FAIL (control / fixed moved
           -25.886 %, limit 14.327 %, expected up, went DOWN); e5 CONTROL FAILED TO FAIL (no texel moved between the
           hold-outs); e4off PASS +71.265 % (limit 0.2 %, up). Digests PASS, 12 cost plays reused, Nsight retry exit 0, no
