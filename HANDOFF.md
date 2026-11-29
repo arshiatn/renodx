@@ -20638,6 +20638,18 @@ heading text are in HANDOFF_ARCHIVE.md)
           frame 1. Fix cost (ft1_): +1 4K RGBA32F (~133 MB) per snapshot + one copy per ResetTo; as a ResourceRow it
           changes the RecordingLayout hash (old recordings stop loading, state.bin +133 MB); a snapshot-only list
           avoids that (second path). Decide when a reset-pass A/B needs it. Owner: coord.
+        - [x] D6 PASS (gl_, 07:10-07:30, scratch\gl_\j3\d6.md; ~19.8 GPU min; 13.52 GB to D:\RenoDX_refs\j3d6): exit 0,
+          13 verdicts, 0 FAIL, 0 UNJUDGED. F-T1K PASS (scope Start Past off, held frame): C-hi, C-ctl6, PK0b, PK0
+          (N 0.9504, -0.0034 vs lo, T 0.0132), leaf, must-not-move, PK1, PK8, no runaway (S 0; max 6.55 / 6.55 / 6.67
+          vs 88.18 / 88.18 / 101.7), flips (max |rho - 1| 0.0078), history kept (set 0 AND set 1). X09 AT LO.
+          Calib 5 / 5 as registered. 1598 hop reads the recorded starts (set 0). VRAM 132.7 MB (126.6 MiB) at 4K.
+          Speed REPORT vs twin-f (gpu_paths medians, n 599): one sp1 +0.010 ms, one sp0 (default) +0.048, ser sp1
+          +0.028, ser sp0 +0.042; Nsight one: path tracing +0.039, all +0.033; ser all +0.043. -> F-T1 is a bug fix
+          (the temporal shift's exact start): ON by default (ATN 11-22 rule), cost listed for ATN. CPU: quiet at the
+          start + end, not sampled between. Merge (plan step 6, exit 0): after ft1_ round 7 (helper build at
+          f88c98e42, 121 headers = round 5's) -> branch from w4b2_1128 747223522 + cherry-pick 43981f029..f88c98e42
+          (tree 68ec8aa5a) -> --no-ff into atn-mods (the j3h_ commits are already there: git cherry '-'; merge-tree
+          clean) -> main-tree builds -> wave 2. ATN report: the +0.04 ms, the 132.7 MB, f16 half (66.4 MB) on offer.
         - [ ] F-T1 moving-frame deviations + edge / box cases (j23p_ 'Round 23' step 5b: StartPast + the non-planar
           start on this frame's camera / TLAS under motion): prove on a moving recording before F-T1's Start Past
           half or a moving-camera claim. Owner: coord.
