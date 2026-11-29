@@ -762,6 +762,7 @@ Rebuild it when boxes change; the boxes themselves are the record.
 - F-T1K reset fidelity (sft1k_ NIT 6, lab-only): after ResetTo, set 1 of the kept ... | coord
 - DiSTORE GUARD TRACE (rrd_ S5): rt_di_shade.hlsl's NaN / half-overflow guard is p ... | ATN (start) -> coord (copy results into HANDOFF + all_plans)
 - G5 / G10 SHOULDs (sk2_ review_g5_g10.md; none blocks the first pass): S1 a repli ... | trace_, before any G5 / G10 RERUN (coord's shell has none of
+- G2 NSIGHT PLAY LOG EMPTY (chain 3 stop 10:54): root-cause why the ngfx-launched ... | path_ (next free slot) -> rps_ + sk2_ keys
 - G5 ref_compare BANDS (j23p2_ H6): ref_compare.py needs near / mid / far masks fr ... | coord -> trace_ (g5's owner) next slot
 - G10 MESH GROWTH (j23p2_): G10's reader tracks the harness status line 'N meshes ... | trace_ before G10 (sk2_ says MUST or not)
 - WARP CRASH (j23p2_): HARNESS_FRAME_SLEEP=3000 on WARP -> the helper crashes in d ... | trace_ (helper stall path)
@@ -21267,6 +21268,22 @@ heading text are in HANDOFF_ARCHIVE.md)
           10:51: SELFTEST PASS), dry run 0. ~4 GPU min, ~0.03 GB C:. Parser check on G4's old outputs only (control
           q 0.33-0.68, fix ~0.076): not a verdict. -> rps_ FIRST KEY 10:51 (the one subagent), then sk2_; then G4b
           after chain 4.
+          CHAIN 3 STOPPED 10:54 after G2 (exit 6, 29 min; SC\coord_\chain3_G2.log): all 64 cost runs + 4 o_ replays ran
+          (lock 10:24-10:52:52, 28 min); then the Nsight stage: gpu_trace path_g2_hint exit 0, trace + table made
+          (ns_hint_table.txt), but D:\RenoDX_refs\path_g2\ns_hint_dump\renodx-tw-play.log = 0 BYTES (created 10:52:58)
+          -> Save-PlayEvidence 'no play log lines' -> STOP, no verdict. Coord looked: 69 saved G2 helper logs, 0 with
+          removal text, only ns_hint's empty; 0 events; every plain play log ~1.3 KB; the Nsight run folder
+          (SC\path_\ns_harness_run_serhint\renodx-tw-dlaa64.log) has 'Started (game 0)' + 'Nsight Graphics activity 1:
+          frame boundaries on' at 10:52:58, then nothing; ngfx: 'Terminating process...', exit 0. LogWithTime fflushes
+          (main.cpp:73-79), so the empty play log is not lost buffering: cause unknown (a second launch truncating
+          with 'w'? a child process?) = a TOOLING GAP, not a GPU stop. Chain 4 then exited 9 as designed (no start).
+          CHAIN 5 STARTED 10:57 (SC\coord_\gpu_chain_1058.sh, logs chain5_*.log): G6 still -> G9 -> G1 -> pan v2
+          install (sha gates) + pan dry run -> G6 pan -> G5 -> G10 (last); exit 6 / 7 ends it; ~3 h, ends ~14:00.
+        - [ ] G2 NSIGHT PLAY LOG EMPTY (chain 3 stop 10:54): root-cause why the ngfx-launched player writes 0 bytes to
+          <dump>\renodx-tw-play.log (main.cpp play branch ~:295-306 + gpu_trace.ps1 / ns_trace_run.py launch), then fix
+          G2's Nsight evidence (a source that exists under ngfx, still STOP on removal / events) + keys; then G2's
+          verdict: from results_20261129_102446 if the rules allow, else a rerun (~36 GPU min). Owner: path_ (next
+          free slot) -> rps_ + sk2_ keys.
         - [ ] G5 ref_compare BANDS (j23p2_ H6): ref_compare.py needs near / mid / far masks from harness_reach.bin (the
           3-line text in scratch\j23p2_\handback.md); without it G5 = INVALID (fail-closed). Owner: coord -> trace_
           (g5's owner) next slot.
