@@ -19973,6 +19973,20 @@ heading text are in HANDOFF_ARCHIVE.md)
           -> x10c_ (Opus xHigh, read only + CPU) STARTED 01:42: why the candidate is 2x the reference on solid
           cut-outs even in the control, 3.2x with X10, still rising at 8000 frames; X10 defect / older path / reference
           gap; prior art first; the smallest GPU diagnostic. w4b2_1128 merge + wave 2 wait for it.
+          x10c_ DONE ~02:1x (scratch\x10c_\rootcause.md; CPU on j3 + j3d1 + the 11-17 state.bin): (1) the control's 2x
+          is the gate's general gap: e4 culls the leaves on the candidate side only (leaf region 2.21 under e4 vs 1.29
+          under e4off) + the `full` reference vs the route model (1.62 scene-wide); the reference on moved774 is fixed
+          (1.868-1.875). (2) X10's +1.46 / texel at s1000 = warm single-bounce sun (R 2.00 / G 1.02 / B 0.33) where X10
+          now stops rays at layered cut-out cards (depth-edge texels), entering through OLDER paths: SeenNow's
+          0.35-2.5 m tolerance, the cache's shared cells (rt_path.hlsli:788), SunLit's 1.8-12.6 cm shadow start; 70 %
+          builds after settle 150 via one accumulator (tau 255-400); the late rise is a heavy tail (paired t +0.86,
+          top 10 texels = 204 % of the change); the control's +8.6 % = the recorded 11-17 cache expiring (settle >=
+          3600 needed). (3) Verdict: an older path (separate box), not X10's query, not the reference; hold the merge
+          for P1 (fixed / same_route ~1 and control ~1 -> route model, X10 may merge; fixed >> 1 with control ~1 ->
+          X10's estimator, fix first). (4) Fixes by outcome, prior art first: F1 SeenNow depth-relative test (NRD
+          disocclusion), F2 the cache read rule (SHaRC 1.8.3 voxel diagonal), shadow ray offsets (Waechter & Binder
+          2019), ReSTIR GI age cap / boiling filter (RTXDI). Diagnostic D2 = P1-P6 (~6.4 GB, ~9-12 GPU min). ->
+          j23p_ round 14 (d2_job.ps1 + d2_plan.md with a NUMERIC merge rule, pre-registered) STARTED 02:13.
           J3 RUN 2 DONE 00:34 (gl_, scratch\gl_\j3\verdict2.md): X09 gate exit 1. e4 FAIL (control / fixed moved
           -25.886 %, limit 14.327 %, expected up, went DOWN); e5 CONTROL FAILED TO FAIL (no texel moved between the
           hold-outs); e4off PASS +71.265 % (limit 0.2 %, up). Digests PASS, 12 cost plays reused, Nsight retry exit 0, no
