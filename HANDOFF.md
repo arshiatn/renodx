@@ -764,7 +764,6 @@ Rebuild it when boxes change; the boxes themselves are the record.
 - G5 ref_compare BANDS (j23p2_ H6): ref_compare.py needs near / mid / far masks fr ... | coord -> trace_ (g5's owner) next slot
 - G10 MESH GROWTH (j23p2_): G10's reader tracks the harness status line 'N meshes ... | trace_ before G10 (sk2_ says MUST or not)
 - WARP CRASH (j23p2_): HARNESS_FRAME_SLEEP=3000 on WARP -> the helper crashes in d ... | trace_ (helper stall path)
-- X19 EXE PATH: x19_job.ps1 must use j23p2_'s scratch\j23p2_\harness_w2\tw_rt_harn ... | jw2_ next slot
 - G3 W3 PART 2 INPUTS READY: H4 (HARNESS_AO_RIBS, n 6) + path_'s P3 stems + RENODX ... | coord -> gq2_ or its successor
 - path_ FIXES FROM rps_ (G2 MUST 1 + G8 MUST 2 + the G2 / G8 SHOULDs + the P1 / P4 ... | coord -> resume path_ at the next free slot (after jw2_)
 - scene_ G1 / G6 SCRIPTS (rps_: S3 / S4 merge only after they pass). Owner: coord ... | coord -> resume scene_
@@ -21224,6 +21223,10 @@ heading text are in HANDOFF_ARCHIVE.md)
           a held log -> exit 1 (= G10's RESET code); 'GPU reset' also matches the recorder line main.cpp:639 (never
           set in G5 / G10). Until G5-1b: never resume G5 into the same -Out. -> trace_ ROUND 5 (10:30, the one
           subagent); then sk2_ Sonnet second key G5 + G10.
+          ATN 10:32: X07 = KEEP the shipped Eq. 37 (G8: the defensive form shows no gain; X07 closed, no code
+          change). DELETES on ATN's yes: D:\RenoDX_refs\x19 (6.83 GB, incl. stopped_0956) + D:\RenoDX_refs\path_g8
+          (12.76 GB, incl. stopped_0959); looked first (no links, no user), 302 small text files (verdict txt / helper
+          logs / events / meta json, 1.07 MB) kept in SC\coord_\kept_refs_1029\; D: free 847 -> 866.6 GB.
         - [ ] G5 ref_compare BANDS (j23p2_ H6): ref_compare.py needs near / mid / far masks from harness_reach.bin (the
           3-line text in scratch\j23p2_\handback.md); without it G5 = INVALID (fail-closed). Owner: coord -> trace_
           (g5's owner) next slot.
@@ -21233,8 +21236,9 @@ heading text are in HANDOFF_ARCHIVE.md)
         - [ ] WARP CRASH (j23p2_): HARNESS_FRAME_SLEEP=3000 on WARP -> the helper crashes in d3d10warp.dll+0x3036BC
           (C0000005) 7 of 7, right after its stall path re-opens ray tracing. WARP-only so far; crash budget = root
           cause before the final bench. Owner: trace_ (helper stall path).
-        - [ ] X19 EXE PATH: x19_job.ps1 must use j23p2_'s scratch\j23p2_\harness_w2\tw_rt_harness_4k.exe (sha256
+        - [x] X19 EXE PATH: x19_job.ps1 must use j23p2_'s scratch\j23p2_\harness_w2\tw_rt_harness_4k.exe (sha256
           1C73E0CB...), not scratch\j23p_\harness_h3. Owner: jw2_ next slot.
+          DONE (coord 10:32): x19_job.ps1:41 = harness_w2; G7 ran on it 10:0x.
         - [ ] G3 W3 PART 2 INPUTS READY: H4 (HARNESS_AO_RIBS, n 6) + path_'s P3 stems + RENODX_TW_REUSE_HISTORY_PLAIN ->
           re-script G3. Owner: coord -> gq2_ or its successor.
         - [ ] path_ FIXES FROM rps_ (G2 MUST 1 + G8 MUST 2 + the G2 / G8 SHOULDs + the P1 / P4 / P8 long lines +
