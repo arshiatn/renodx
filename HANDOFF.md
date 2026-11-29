@@ -20124,6 +20124,17 @@ heading text are in HANDOFF_ARCHIVE.md)
           (Ouyang Eq. 11 / RTXDI, saturated cosines) from the neighbour's real origin (TexelSurface's rule from held +
           the stored normal), one origin for J + the ContactShade move, the move once before Validate. ft1_ told: F-T1
           behind one control macro (default on) for play5c_. -> j23p_ scripts the job after ft1_ + reviews.
+          ft1_ DONE ~04:1x: ft1_1129 67e4a3315 + 40995060f (on 43981f029; rt_path.hlsli only, +35 / -11; pushed).
+          Half 2: the neighbour's real origin StartPast(RayOrigin(held, held_normal, PlanarOf(...)), held) by
+          TexelSurface's rule (RTXDI TemporalResampling.hlsli:98); that one origin feeds the saturated-cosine Jacobian
+          (Ouyang 2021 Eq. 11, RTXDI :151, 0.1-10 cut kept) + the 4-arg ReuseTarget ContactShade move (half 1), once,
+          right after the cut, BEFORE Validate (marked deviation from :1301: after Validate = twice); merge keeps the
+          3-arg target. Marked: non-planar start + StartPast use this frame's camera. Control -D
+          CONTROL_TEMPORAL_OWN_OFFSET = the old shift byte-for-byte (DXIL equal in 10 builds); 12 configs compile, 0
+          warnings; cherry-picks cleanly onto w4b2_1128 747223522. Cost: 5 loads + one StartPast ray (<= 1.5 m) per
+          history-passing texel (Rays Start Past Hidden Shapes on) -> G1 / Nsight report in the proof job. Tales'
+          rt_path.hlsli has no temporal hop: nothing to port. -> rft1_ (Opus xHigh code review) + j23p_ round 21
+          (d5 job script; play5_ / play5c_ recipe, built only after the reviews) STARTED 04:11.
           J3 RUN 2 DONE 00:34 (gl_, scratch\gl_\j3\verdict2.md): X09 gate exit 1. e4 FAIL (control / fixed moved
           -25.886 %, limit 14.327 %, expected up, went DOWN); e5 CONTROL FAILED TO FAIL (no texel moved between the
           hold-outs); e4off PASS +71.265 % (limit 0.2 %, up). Digests PASS, 12 cost plays reused, Nsight retry exit 0, no
