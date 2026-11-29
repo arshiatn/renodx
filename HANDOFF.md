@@ -19281,6 +19281,12 @@ heading text are in HANDOFF_ARCHIVE.md)
           results). WARP -Check PASS (build.ps1 exit 0; self-check counts = round 1; coverage EQUAL 7397800). 112 MB
           check bins. -> st1_ (Sonnet High final) STARTED 07:06 -> gl_ `build.ps1 -Check <C1 15900> -Hardware`
           (~8 GPU min est.; exe sha must stay 5049c7c478b2a06c).
+          st1_ DONE (Sonnet High final, 4 min): GO, 0 MUSTs (guard order pre-check -> vacuity 5 -> self-check 3 ->
+          coverage 4; -Hardware fails any non-zero; read scrub can't fold; ABBA equal counts; ReadFormat = round 1
+          for every view at 620049332; DSV checks right). SHOULDs = fail-open paths: unvalidated args (a typo exits
+          0), no covered-0 check outside --dump, build.ps1 passes with a missing cso / zero checks + stale dxil csos,
+          unchecked struct copies (OOB on a short dump), no before / after target id check. -> t1_ round 3 (all 5 +
+          NITs + 3 negative tests) STARTED 07:10 -> gl_ -Hardware after D6 (new exe sha).
           -> d1_ (Opus High, branch d1_1129 from 4047811f6): D1 spike S0-a (amd64 on HEAD + the capture tree, no src\
           edit) + S0-b (WARP, ao.draw#0 / bounce.sun_draw#3 of C1 15900, sss.lights#4 of C3 24120) STARTED; stops
           before S0-c (gl_, 5090, <= 2 GPU min).
@@ -20560,6 +20566,19 @@ heading text are in HANDOFF_ARCHIVE.md)
           headers = round 4's); merge-tree onto 747223522 clean (1d27acdf5); helper builds (431404d8f6a78ee0). The
           zero copy + log line not run yet (D6 runs them). -> sft1k_ (Sonnet High final) + j23p_ round 28 (pin
           30ba1366d, build the D6 helpers) STARTED 07:04 in parallel -> gl_ D6 on GO.
+          j23p_ round 28 DONE (5 min): D6 helpers on 30ba1366d: play6_fixed CD90F1DD6402, play6c_fixed
+          EBF2CCD5E674 (gate: rec6c_ == rec4_fixed every header; rec6_fixed u58 in 0 headers, u86 in 45; worktree
+          back on j3h_1128 43981f029). Pins: d6_plan 07064a445c56, d6_read 7fa94477b1e5, d6_job 9ebb7409d300,
+          recipe e2aa5963757f, helpers e8345eeb66d2. NIT 6's line parsed by no reader ('REPORT 1598 hop (PK0)'
+          added). 44 / 44; D6 dry run on the real pins exit 0 (disk plan 49.94 GB guard of 871 free).
+          sft1k_ DONE (Sonnet High final, 5 min): GO, 0 MUST, no SHOULD (zero copy states / size / lifetime right;
+          made chain also fixes the old Written-before-set-1 order; u86-u87 in the table; REUSE_SET = the old
+          expression at 6 sites; NIT 6 mapping right; sky / w 0 fallback J = 1 exactly; no race). 7 NITs: 1 an early
+          return leaves the recorder list open (as UploadRecorded's); 2-5 style / comments; 6 reset fidelity (after
+          ResetTo set 1 is zero even when live set 1 held starts; lab-only; = the load); 7 no action.
+          -> gl_ D6 STARTED 07:10 (~19-20 GPU min, ~14 GB; quiet-CPU check before the cost plays + Nsight).
+          -> ft1_ round 6 (NITs 1-5, dxc proofs, no helper build until D6 ends) STARTED 07:10.
+          If D6 PASSES: merge w4b2_1128 + F-T1K (cherry-pick 43981f029..tip onto 747223522; --no-ff) -> wave 2.
         - [ ] F-T1 moving-frame deviations + edge / box cases (j23p_ 'Round 23' step 5b: StartPast + the non-planar
           start on this frame's camera / TLAS under motion): prove on a moving recording before F-T1's Start Past
           half or a moving-camera claim. Owner: coord.
