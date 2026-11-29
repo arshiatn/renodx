@@ -402,7 +402,10 @@ inline void ApplyLights(const LightFrame& frame, dlaa_bridge::Shared* block) {
 // config's fields: the numeric Shared fields a lab arm may set (rt_light_count: a cap on the recorded count;
 // rt_path_flags: over path_flags, e.g. one kind's). A name may end in "@trace", "@bounce" or "@reflections": that
 // request kind's alone. `version`: the block version that added it (an edit lifts an older recording's block to it, so
-// the helper reads it; 0: older than any recording).
+// the helper reads it; 0: older than any recording). The lift is sound while a field's absent value is its default
+// initializer (dlaa_bridge.h Shared): the fields past an old block keep those (rt_d3d12.hpp PlaybackBlock), so every
+// field a lift reaches but no edit sets reads as an older addon's. A field whose absent value is not its initializer
+// breaks that.
 using SharedMember = std::variant<uint32_t dlaa_bridge::Shared::*, float dlaa_bridge::Shared::*>;
 struct SharedField {
   std::string_view name;
