@@ -21198,6 +21198,13 @@ heading text are in HANDOFF_ARCHIVE.md)
           cases (g10_job 59E6F01D, g10_verdict 0CEAD270). T3: t3_verdict 7D03952F (+ GPU reset; the finished T3 still
           PASS), t3_job F16F7F6E. prep_runs moves aside instead of deleting. Dry runs + self-tests + bands_test 0. ->
           rtj_ RESUMED 10:26 (re-check G5-1 / G10-A / B / C); Sonnet second key after the pan review.
+          sk2_ PAN SECOND KEY DONE 10:26 (SC\sk2_\review_scene_pan.md): G6 PAN GO (both keys), part still unchanged + GO,
+          R1 changes no exit code; 0 MUST. Zero-vector control can fail (MOTION=2 skips only the vector write; RR
+          ignoring them = MOTION UNUSED = stop); V1 from CPU positions; stage rule pinned + checked before the lock /
+          stage / verdict; stage can't pass a broken run. SHOULD 1: V6 / stage on 4 pairs with no minimum effect (a
+          non-bit-exact noise pass ~1.4 %) -> scene_ RESUMED 10:26: + mean(z - m) >= 2 % of the M edge error, staged
+          in g6_verdict_pan_v2.py (NOT installed: G6 still in chain 3 re-pins g6_verdict before its verdict); coord
+          installs after G6 still. SHOULD 2: pinned-file copies beside the pins.
         - [ ] G5 ref_compare BANDS (j23p2_ H6): ref_compare.py needs near / mid / far masks from harness_reach.bin (the
           3-line text in scratch\j23p2_\handback.md); without it G5 = INVALID (fail-closed). Owner: coord -> trace_
           (g5's owner) next slot.
