@@ -21086,6 +21086,13 @@ heading text are in HANDOFF_ARCHIVE.md)
           bundled CLI (Claude-Data\...\claude-code\2.1.331\...\claude.exe --model claude-fable-5-2 --effort xhigh),
           the key typed by ATN in that window only. Memory: API-credit Fable allowed for sbx_ (feedback_fable_review_end).
           Owner: ATN (start) -> coord (copy results into HANDOFF + all_plans).
+          sk2_ ROUND 3 DONE 09:55 (SC\sk2_eview3.md): G2 GO, G2-2 closed (dump\playenodx-tw-play.log is the player's
+          real path; move-aside before every play incl. KILLED; Nsight dumps match ns_trace_run.py:293; no $null pitfall;
+          0 of 128 real j3 play logs false-stop). SHOULDs S1 (ReadAllBytes throws on a held log) + S2 (Nsight-loop
+          Move-PlayLogAside outside the try) FIXED BY COORD 09:56: play_evidence reads with FileShare.ReadWrite
+          (A5CE614A -> A0BD4EB6, pin updated in g2_job :37), the Nsight move in a try -> STOP; offline: held log read 23 B
+          no stop, held move caught, none = STOP; g2_job 08CC5BC3, dry run 0. G2 READY (~36 GPU min, 12.3 GB D:): runs
+          after the G7 / G8 / G4 chain and once no build runs (timing job), then G9.
         - [ ] G5 ref_compare BANDS (j23p2_ H6): ref_compare.py needs near / mid / far masks from harness_reach.bin (the
           3-line text in scratch\j23p2_\handback.md); without it G5 = INVALID (fail-closed). Owner: coord -> trace_
           (g5's owner) next slot.
