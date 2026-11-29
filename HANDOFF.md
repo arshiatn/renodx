@@ -760,6 +760,7 @@ Rebuild it when boxes change; the boxes themselves are the record.
 - REFERENCE DISK (ATN): J0 ~100 + X08 ~108 + J2 up to ~255 + J3 ~75 = ~540 GB of r ... | ATN
 - DISK USE (ATN 11-28: 'why so much space? we are wasting'; 'older or next GPU stu ... | del_ / uslp_ -> coord
 - F-T1K reset fidelity (sft1k_ NIT 6, lab-only): after ResetTo, set 1 of the kept ... | coord
+- DiSTORE GUARD TRACE (rrd_ S5): rt_di_shade.hlsl's NaN / half-overflow guard is p ... | coord -> ATN
 - O-SR2 NEEDS A POST-X26 CAPTURE (jw2_ J3 INVALID): the day1 capture was made on d ... | coord -> the next day1 capture run
 - F-T1 moving-frame deviations + edge / box cases (j23p_ 'Round 23' step 5b: Start ... | coord
 - F-T1 Start Past half: before WH3's 'No Black Patches on Trunks (Experimental)' l ... | coord
@@ -20808,6 +20809,21 @@ heading text are in HANDOFF_ARCHIVE.md)
           doc_ D3 DONE: 0cc20d1be (rt_di_shade.hlsl:26 'no live trace counts it'; proof = the pdf_1127-S6 census),
           helper headers 116 / 116 equal, gated twattila amd64 + x86 exit 0; doc__1129 = eca028e69 + c7fa6d62a +
           0cc20d1be; ref__1129 unchanged 8229941d4. -> rrd_ (Opus xHigh review of both) STARTED 08:17.
+          rrd_ DONE (~12 min): ref__1129 GO (S4 optional), doc__1129 GO after 1 MUST. M1 frame_gamma.hlsli:11 'the
+          game has no 2.2' false as written (4 data.pack shaders have a 2.2 pow: 0x832926BC, 0x60FF0EBB, 0xD5ABA922,
+          0x153D2C2F) -> 'the game's frame encode has no 2.2'. S1 cite :131-134 (through the exp2); S2 c0.z = 1 / the
+          in-game Gamma; S3 six READMEs use their own '### <title> (date; built only, not run in game)' form
+          (Thrones keeps 'Dev,'); S4 ref_ RANGE_HALF brightens only with Path-Traced Ambient. Checks passed: ref_
+          text = gq2_ 5c (cite move right), D1 row visibility (7 games call InstallPointLights; Rome Remastered
+          never does), comment-stripped code identical, no /Zi so line shifts can't change DXBC (the other
+          frame_gamma includers not built = a harmless gate deviation, recorded), 116 / 116 headers each, merge-tree
+          clean both (disjoint files). COORD fixed it all itself (08:33, 3-agent cap): doc__1129 e11bdb42c (M1, S1,
+          S2, S3, NITs: Attila's hash, forward slash, 'no one-frame trace counts it'), ref__1129 35c2ee791 (S4 + cite
+          by name, :474-479); both diffs comment / heading lines only; pushed. Commit-scope NIT on eca028e69 left
+          (no amend). -> Sonnet final of both (next free slot) -> merge.
+        - [ ] DiSTORE GUARD TRACE (rrd_ S5): rt_di_shade.hlsl's NaN / half-overflow guard is proven never to fire by the
+          pdf_1127-S6 census, but has no one-frame trace showing when it fires (the guard rule). Either ATN says the
+          census is enough, or a one-frame trace line is added (helper writer). Owner: coord -> ATN.
           rfw2_ DONE (~20 min; Opus xHigh plan review): GO after 5 MUSTs (scratch\rfw2_\review.md, coord decisions
           marked). M1 G1 fail-closed (reach settings named, uncapped TRACE_NEAREST exact arm, equal = INVALID, merge
           only if closer to exact else ATN; TraceSurface :420 leg stays on Occluded's rule until wave 3). M2 W2-8
