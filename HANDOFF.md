@@ -21189,6 +21189,15 @@ heading text are in HANDOFF_ARCHIVE.md)
           self-tests pass; dry runs g2 / g9 / g6 still / g1 all 0; RAM 19.4 GB, no builds.
           CHAIN 3 STARTED 10:25 (SC\coord_\gpu_chain_1025.sh, logs chain3_*.log): G2 (~36) -> G6 still (~30) -> G9
           (~22) -> G1 (~20); exit 6 / 7 ends it. G6 pan after sk2_'s second key; G5 / G10 after trace_ round 4 + keys.
+          trace_ ROUND 4 DONE 10:25 (trace__handback.md 'Round 4'): SC\trace_\evidence_text.ps1 960FC1E0 (path_common's
+          evidence text copied + a .second.txt marker + Copy-SharedFile), dot-sourced by trace_'s OWN refjob_common copy
+          (SC\trace_\refjob_common.ps1 04014615; gq1_'s C4E59649 untouched, so G9 / G4 / G8 / X19 pins hold). G5:
+          evidence per replicate + retry + cost run, csv after Stop-RunHelper, RAM, A/A early stop, $Slim -2 files (~62 GB
+          max), 'no bands' case, exception -> 4 (g5_job 535930BF, g5_verdict 558ED3FE, re-registered 10:24). G10:
+          Invoke-SoakRun evidence, hang_ on an ended helper, check run first, GPU reset + lost the device, 18 self-test
+          cases (g10_job 59E6F01D, g10_verdict 0CEAD270). T3: t3_verdict 7D03952F (+ GPU reset; the finished T3 still
+          PASS), t3_job F16F7F6E. prep_runs moves aside instead of deleting. Dry runs + self-tests + bands_test 0. ->
+          rtj_ RESUMED 10:26 (re-check G5-1 / G10-A / B / C); Sonnet second key after the pan review.
         - [ ] G5 ref_compare BANDS (j23p2_ H6): ref_compare.py needs near / mid / far masks from harness_reach.bin (the
           3-line text in scratch\j23p2_\handback.md); without it G5 = INVALID (fail-closed). Owner: coord -> trace_
           (g5's owner) next slot.
