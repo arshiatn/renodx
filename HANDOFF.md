@@ -19294,6 +19294,12 @@ heading text are in HANDOFF_ARCHIVE.md)
           0), no covered-0 check outside --dump, build.ps1 passes with a missing cso / zero checks + stale dxil csos,
           unchecked struct copies (OOB on a short dump), no before / after target id check. -> t1_ round 3 (all 5 +
           NITs + 3 negative tests) STARTED 07:10 -> gl_ -Hardware after D6 (new exe sha).
+          t1_ round 3 DONE (8 min): draw_twin.cpp 108884bdc2cd8d93, build.ps1 216a2f17495c0c59, header
+          e8adea45c7e62548; exe 5627347d6066440b (reproducible: /Brepro). All 5 SHOULDs + NITs; beyond: an uncaught json
+          error aborted with exit 3 (= WARP REPORT) -> all lookups at / contains + main function-try-block exits 5.
+          WARP -Check exit 0, '6 checks ran', counts = round 2. Negative tests fail as required (--dum 2, frames 0 2,
+          -Passes typo throws, --dump + --pair 2, --pair 6 2, --row without value 2). -> st1_ narrow re-check
+          STARTED 07:18 -> gl_ -Hardware after D6 + S0-c (exe must be 5627347d6066440b).
           -> d1_ (Opus High, branch d1_1129 from 4047811f6): D1 spike S0-a (amd64 on HEAD + the capture tree, no src\
           edit) + S0-b (WARP, ao.draw#0 / bounce.sun_draw#3 of C1 15900, sss.lights#4 of C3 24120) STARTED; stops
           before S0-c (gl_, 5090, <= 2 GPU min).
