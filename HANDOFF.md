@@ -737,6 +737,7 @@ Rebuild it when boxes change; the boxes themselves are the record.
 - SSR A/A re-run (ssr.resolve#5 UNJUDGED: 21 outliers in slots 0 / 3 on 15900; cau ... | d11p_ / gl_
 - Draw-hosted replay (ao.draw, bounce.sun_draw, sss.lights) + AO / bounce twins: n ... | coordinator -> a tool lane
 - LEFTOVER ATTILA PROCESS (PID 32028, created 11-28 06:03, parent gone, 0.9 MB, no ... | ATN (Task Manager / reboot)
+- D2: KEEP DEVICE OBJECTS ACROSS RUNS (rd1_ SHOULD 7, deferred by d1r2_): one per- ... | D2's implementer
 - S1 Bend LDS tier: decide after the sss_bend twin trace (drops out if registers a ... | lane S
 - A1 / A2, B6 (before B1; B6 + B1 both write light_bounce.hpp: one writer, in orde ... | lanes A / B / R
 - S2 parked until a dump with banners; C4 + banners + a sub-100 % render share as ... | coordinator
@@ -19461,6 +19462,24 @@ heading text are in HANDOFF_ARCHIVE.md)
           deleted scratch commit + the capture exe's source not checkable (no build record) -> round 2 writes one.
           -> d1r2_ (Opus High: MUSTs + SHOULDs + NITs + negative tests, WARP 3 trees, new capture exe + build
           record) STARTED 08:14 -> Sonnet final -> merge d1_1129 -> D2.
+          d1r2_ DONE (~26 min): d1_1129 d07db7da5 (hooks, pushed; coord checked: only replay.cpp + run.ps1 vs 7161fbf2d).
+          MUST 1 --time prints 'not timed (D2)' for the 3 draw-hosted events, no rows; MUST 2 Compare counts short /
+          missing / extra subresources + failed Maps, --against fails on a missing base .bin, '<name> not made';
+          MUST 3 one '<label> verdict: PASS|FAIL: <rules>' line per event (old 'draw:' line = 'callback:'; P1 reads
+          the new names). SHOULDs: each of the 7 events alone in a fresh child (--only, x 3 frames, exit 0) +
+          OwnTexture shared; RunDraw = RunCallbacks; previous_camera only with Temporal; SH set restored + compared
+          (8 names, light_bounce.hpp:524-531; Directional frame equal); unknown names exit 2; shared host ids
+          refused; SHOULD 7 (device objects kept) -> D2 item. NITs in. Exes HEAD amd64 FD830D1549713EAE, x86
+          866A4A73C75D7174, capture tree amd64 A3DA0D3952C310EA (= H0-DRAW's exe; scratch commit 7893cfec0 on
+          d274d035f, test folder = d07db7da5's, coord checked; build record scratch\d1r2_\build_record.txt): WARP
+          self test PASS x3, every control + negative test fires. Real-dump WARP check: callbacks PASS, second
+          replay equal, only 'the dump's afters' differ (WARP vs hardware, expected). Deviations: child processes
+          for SHOULD 1, 8 SH names, new self-test flag --synthetic-ao. d11cap_1129: a failed git switch (DLSS gitdir)
+          -> HEAD re-pointed by symbolic-ref; coord checked: on d11cap_1129 at d274d035f, clean. -> Sonnet final
+          (next free slot, with ref_ / doc_'s) -> merge d1_1129 -> D2.
+        - [ ] D2: KEEP DEVICE OBJECTS ACROSS RUNS (rd1_ SHOULD 7, deferred by d1r2_): one per-frame cache in Frame keyed
+          by event + site, designed with D2's S6 create hooks (the CRC table must see each create once); avoids a
+          first-use shader compile inside a timed window. Owner: D2's implementer.
         - [ ] S1 Bend LDS tier: decide after the sss_bend twin trace (drops out if registers already cap at <= 6
           groups); _steps tier by the grid's slot need. Owner: lane S.
         - [ ] A1 / A2, B6 (before B1; B6 + B1 both write light_bounce.hpp: one writer, in order), R2b + R4 (SPD:
