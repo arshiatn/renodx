@@ -45,9 +45,9 @@
 #include <nvapi.h>
 #define RENODX_NVAPI_CLUSTERS 1
 #endif
-// NVIDIA's Opacity Micro-Map SDK (NVIDIA RTX SDKs License; build.ps1 adds its header when build\downloads\omm holds its
-// Windows release): the leaves' opacity micromaps baked on the CPU (its omm-lib.dll next to the helper, loaded at run
-// time; without it, none).
+// NVIDIA's Opacity Micro-Map SDK (NVIDIA RTX SDKs License; build.ps1 adds its header when build\downloads\omm\extracted
+// holds its 1.12.0 build from source, build.ps1's note): the leaves' opacity micromaps baked by it (its omm-lib.dll
+// next to the helper, loaded at run time; without it, none).
 #if __has_include(<omm.h>)
 #include <omm.h>
 #define RENODX_OMM_SDK 1
@@ -254,7 +254,7 @@
 // cache and the learned lighting for what the screen never saw), and a third request traces reflections and specular
 // occlusion. All run as compute shaders (DXR 1.2's shader execution reordering made each pass slower in the harness at
 // 640 x 360 to 4K, with and without clutter in view: the paths' hits need lookups, not divergent shading); Path Tracing
-// SER (Experimental, v105) runs the paths as ray generation shaders that reorder at their first surface (rt_path_ser)
+// SER (Experimental, v105) runs the paths as ray generation shaders that reorder at every surface hit (rt_path_ser)
 // for tests in the game's cities. With
 // NVAPI's cluster operations (RTX Mega Geometry; set RENODX_TW_NO_CLUSTERS to turn them off) the units are built each
 // frame as clusters (CLAS) into one cluster BLAS instead of the refitted BLAS; compact draws (bridge v16: a draw's
@@ -1196,7 +1196,11 @@ class RtScene12 {
     status_ = std::format("Ray tracing ready ({}{}{}; {}{})", dxr12_ ? "DXR 1.2: opacity micromaps" : "DXR 1.1",
                           std::string(path_ser_ ? ", shader execution reordering" : "") + (sharc_path_pipeline_ ? ", SHaRC" : (sharc_failed_.empty() ? "" : ", no SHaRC: its " + sharc_failed_ + " failed"))
                               + (reuse_balanced_pipelines_[0] ? (reuse_balanced_raytraced_pipelines_[0] ? "" : ", no Balanced ReSTIR Light Raytraced: its reuse builds failed")
-                                                              : ", no Balanced ReSTIR Light: its reuse builds failed"),
+                                                              : ", no Balanced ReSTIR Light: its reuse builds failed")
+#if defined(RENODX_REUSE_COMPATIBLE)
+                              + (reuse_compatible_pipeline_ ? "" : ", no Matched ReSTIR Neighbours: its reuse builds failed")
+#endif
+                              ,
                           (dxr12_ && bake_micromaps_) ? (gpu_micromaps_ ? "; leaf micromaps: NVIDIA OMM SDK (CPU, GPU)"
                                                                         : "; leaf micromaps: NVIDIA OMM SDK (CPU; GPU off: " + gpu_baker + ")")
                                                       : std::string(),
@@ -3737,9 +3741,24 @@ class RtScene12 {
     LARGE_INTEGER cpu_start;
     QueryPerformanceCounter(&cpu_start);
     WaitFor(slot.value);
+#if defined(TRACE_WAIT_OFF)
+    // O-HANG (a)'s lab arm (tests only, through RENODX_TW_CONTROL_DEFINES): no wait for the last trace, only for this
+    // slot's own last request (above). Its proof that it ran: the traces recorded while the last trace still ran, a Log
+    // Details line every 256 traces (0 of them where the slots alone order the traces: three requests a frame).
+    static uint32_t traces_unwaited = 0;
+    static uint32_t traces_overlapped = 0;
+    if (own_fence_->GetCompletedValue() < trace_value_) {
+      ++traces_overlapped;
+    }
+    if (++traces_unwaited % 256 == 0 && details_) {
+      slow_report_ += std::format("{}[TW ray tracing] TRACE_WAIT_OFF: {} of {} traces recorded while the last ran.",
+                                  (slow_report_.empty() ? "" : "\n"), traces_overlapped, traces_unwaited);
+    }
+#else
     // The last trace done first: recorded over its run the GPU reset at its sway or micromap passes (ATN's debug36). Three
     // requests a frame bring that about (the same slot); with fewer the traces change slots (Light Bounce off).
     WaitFor(trace_value_);
+#endif
 #if defined(RENODX_RECORDER)
     TakeJournalReads(&slot);
     recorded_vertex_end_ = 0;
@@ -3758,8 +3777,14 @@ class RtScene12 {
       }
     }
 #endif
-    // The last trace's placed instances (it is done: its slot's readback).
-    if (placed_slot_ != SLOTS) {
+    // The last trace's placed instances (it is done: its slot's readback; TRACE_WAIT_OFF: once it is, else at a later
+    // trace, the count meanwhile the one before).
+#if defined(TRACE_WAIT_OFF)
+    const bool placed_done = placed_slot_ != SLOTS && own_fence_->GetCompletedValue() >= slots_[placed_slot_].value;
+#else
+    const bool placed_done = placed_slot_ != SLOTS;
+#endif
+    if (placed_done) {
       placed_written_ = slots_[placed_slot_].left_out_data[LEFT_OUT_BYTES / 4];
       placed_slot_ = SLOTS;
     }
@@ -4350,22 +4375,45 @@ class RtScene12 {
 #if defined(RENODX_REGIR)
         // Torch Light in Path-Traced GI's ReGIR (PT DI step 3, T2): RTXDI's onion of cells around the camera (its defaults,
         // 5 detail and 10 coverage layers, the radii in cells: REGIR_CELL_SIZE), REGIR_LIGHTS_PER_CELL lights a cell picked
-        // uniformly from REGIR_BUILD_SAMPLES, no jitter (every cell's lights all that may reach it); uniform outside.
+        // uniformly from REGIR_BUILD_SAMPLES, no jitter (its dev: below); uniform outside.
         static const auto [onion_parameters, onion_slots] = [] {
           rtxdi::RISBufferSegmentAllocator cells;
           const rtxdi::ReGIRContext context({.mode = rtxdi::ReGIRMode::Onion, .lightsPerCell = REGIR_LIGHTS_PER_CELL}, cells);
           const rtxdi::ReGIROnionCalculatedParameters calculated = context.GetReGIROnionCalculatedParameters();
+#if defined(RENODX_REFERENCE)
+          // RENODX_TW_TEST_REGIR_CELL=<metres> (reference builds, tests only: W0c FIND 2's A / B, fw2_ G5): cells of
+          // that size in place of REGIR_CELL_SIZE, read once; a player's helper has REGIR_CELL_SIZE alone.
+          const float cell_size = [] {
+            std::array<wchar_t, 32> value = {};
+            const DWORD length = GetEnvironmentVariableW(L"RENODX_TW_TEST_REGIR_CELL", value.data(),
+                                                         static_cast<DWORD>(value.size()));
+            const float asked = (length != 0 ? std::wcstof(value.data(), nullptr) : 0.f);
+            return (asked > 0.f) ? asked : REGIR_CELL_SIZE;
+          }();
+#else
+          constexpr float cell_size = REGIR_CELL_SIZE;
+#endif
+          // dev: spec:rtxdi-lib@b67f61c:Include/Rtxdi/ReGIR/ReGIR.h:129: localLightSamplingFallbackMode UNIFORM, not
+          // Power_RIS, outside the onion: b4 has no light PDF texture (at most 128 lights; rt_rtxdi_bridge.hlsli's
+          // header).
+          // dev: spec:rtxdi@fdbd9b3:Samples/FullSample/Source/RenderPasses/LightingPasses/LightingPasses.cpp:523:
+          // samplingJitter 0, not RTXDI's 2 (regirSamplingJitter 1, ReGIR.h:138, doubled): a surface reads the one
+          // cell it lies in; jitter would widen each cell's build radius by (jitter + 1)
+          // (PresamplingFunctions.hlsli:197), loosening, not breaking, the volume bound. ours, unmeasured.
+          // dev: spec:rtxdi-lib@b67f61c:Include/Rtxdi/ReGIR/ReGIR.h:132: localLightPresamplingMode UNIFORM candidates
+          // for the cells, not Power_RIS: no light PDF texture; the cells do the locality (rt_rtxdi_bridge.hlsli's
+          // header).
           ReGIR_Parameters parameters = {.commonParams = {.localLightSamplingFallbackMode = REGIR_LOCAL_LIGHT_FALLBACK_MODE_UNIFORM,
                                                           .risBufferOffset = context.GetReGIRCellOffset(),
                                                           .lightsPerCell = REGIR_LIGHTS_PER_CELL,
-                                                          .cellSize = REGIR_CELL_SIZE,
+                                                          .cellSize = cell_size,
                                                           .samplingJitter = 0.f,
                                                           .localLightPresamplingMode = REGIR_LOCAL_LIGHT_PRESAMPLING_MODE_UNIFORM,
                                                           .numRegirBuildSamples = REGIR_BUILD_SAMPLES}};
           for (size_t index = 0; index < calculated.regirOnionLayers.size(); ++index) {
             parameters.onionParams.layers[index] = calculated.regirOnionLayers[index];
-            parameters.onionParams.layers[index].innerRadius *= REGIR_CELL_SIZE;
-            parameters.onionParams.layers[index].outerRadius *= REGIR_CELL_SIZE;
+            parameters.onionParams.layers[index].innerRadius *= cell_size;
+            parameters.onionParams.layers[index].outerRadius *= cell_size;
           }
           std::ranges::copy(calculated.regirOnionRings, parameters.onionParams.rings);
           parameters.onionParams.numLayerGroups = static_cast<uint32_t>(calculated.regirOnionLayers.size());
@@ -5139,6 +5187,9 @@ class RtScene12 {
                                                  | REUSE_TEST_VALIDATE_KEEP_CHROMA | REUSE_TEST_NO_HISTORY_CLAMP | REUSE_TEST_VALIDATE_NO_CACHE
                                                  | REUSE_BIAS_PAIRWISE;
   static constexpr UINT RTXDI_RESERVOIR_BYTES = 32;  // RTXDI_PackedGIReservoir
+  // dev: spec:rtxdi-lib@b67f61c:Include/Rtxdi/DI/ReSTIRDI.h:44: 1024, not 8192: the reference GI contest's buffer.
+  // pdi4c_ measured DI's offsets (1024 vs 8192, no change, G-1126-70); this GI-contest constant has no source or reason
+  // of its own (critic O-DI4; 8192 would need rt_path.hlsli's RTXDI_NEIGHBOUR_OFFSETS too).
   static constexpr UINT RTXDI_OFFSET_COUNT = 1024;   // rt_path.hlsli RTXDI_NEIGHBOUR_OFFSETS
   static constexpr uint32_t LIGHTS_IN_PATHS = 128;  // rt_camera.hlsli (PathConstants::lights_in_bounce)
   static constexpr uint32_t LIGHTS_RATIO_BITS = 256;  // rt_camera.hlsli: a trace's, the addon reads flagged bits (RT_SCENE_LIGHT_BITS)
@@ -5225,12 +5276,15 @@ class RtScene12 {
   static constexpr UINT REGIR_OFFSET = LIGHT_KINDS_OFFSET + dlaa_bridge::RT_ALL_LIGHTS;
   static_assert(REGIR_OFFSET % 16 == 0 && sizeof(ReGIR_Parameters) % 16 == 0);
   static constexpr UINT LIGHT_CONSTANT_BYTES = (REGIR_OFFSET + sizeof(ReGIR_Parameters) + 255) / 256 * 256;
-  // RTXDI's onion with its default layers (5 detail, 10 coverage: ~2100 cells out to ~144 cells from the centre): cells of
+  // RTXDI's onion with its default layers (5 detail, 10 coverage: 2253 cells out to ~145 from the centre): cells of
   // REGIR_CELL_SIZE metres at the camera (~290 m out; past it every light picked uniformly), REGIR_LIGHTS_PER_CELL picks a
   // cell (slots past the onion write nothing) of REGIR_BUILD_SAMPLES uniform candidates each (RTXDI's default), no jitter (a
-  // surface takes the cell it lies in, which every light it gets light from reaches: RAB_GetLightTargetPdfForVolume).
+  // surface reads the one cell it lies in: the samplingJitter dev: at the paths' ReGIR parameters).
   static constexpr float REGIR_CELL_SIZE = 2.f;
+  // dev: spec:rtxdi-lib@b67f61c:Include/Rtxdi/ReGIR/ReGIR.h:78: 16 lights a cell, not 512: the lab cost gate's pick
+  // (B12C2, pdi3_): ReGIR cells 0.010 ms (budget 0.02) [G-1125-123]; 64 a cell x 32 samples cost 0.065 ms [G-1125-87].
   static constexpr uint32_t REGIR_LIGHTS_PER_CELL = 16;
+  // src: spec:rtxdi-lib@b67f61c:Include/Rtxdi/ReGIR/ReGIR.h:141 regirNumBuildSamples 8.
   static constexpr uint32_t REGIR_BUILD_SAMPLES = 8;
 #else
   static constexpr UINT LIGHT_CONSTANT_BYTES = (LIGHT_KINDS_OFFSET + dlaa_bridge::RT_ALL_LIGHTS + 255) / 256 * 256;
@@ -11539,7 +11593,8 @@ class RtScene12 {
   ComPtr<ID3D12PipelineState> reuse_rtxdi_pipeline_;       // its reuse (REUSE_RTXDI)
   ComPtr<ID3D12Resource> rtxdi_reservoirs_;  // its reservoirs (RTXDI_GI_RESERVOIRS)
   ComPtr<ID3D12Resource> rtxdi_offsets_;     // its neighbour offsets (RTXDI_OFFSETS)
-  // ReSTIR GI's and Own ReSTIR's reservoir formats (rt_path.hlsli ReservoirPoint / ReservoirData; G4: RT_RESERVOIR_COMPACT).
+  // ReSTIR GI's and Own ReSTIR's reservoir formats (rt_path.hlsli ReservoirPoint / ReservoirData; G4:
+  // RT_RESERVOIR_COMPACT).
   static constexpr DXGI_FORMAT RESERVOIR_POINTS = (RT_RESERVOIR_COMPACT ? DXGI_FORMAT_R32G32B32A32_UINT : DXGI_FORMAT_R32G32B32A32_FLOAT);
   static constexpr DXGI_FORMAT RESERVOIR_DATA = (RT_RESERVOIR_COMPACT ? DXGI_FORMAT_R32G32_UINT : DXGI_FORMAT_R32G32B32A32_UINT);
   std::array<ComPtr<ID3D12Resource>, 2> reuse_samples_;

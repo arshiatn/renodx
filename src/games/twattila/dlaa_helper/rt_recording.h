@@ -25,9 +25,9 @@ struct FileHeader {
   // dlaa_bridge::VERSION of the helper that wrote it; a player of a later bridge plays it as it answers an older addon
   // (OLDEST_VERSION on: all requests at the first one's block version, the fields past that version's block absent;
   // a request whose block a newer field's edit changed plays at that field's version, rt_serve.h ApplyField, the newer
-  // fields it did not edit 0).
+  // fields it did not edit at their default initializers (their absent values).
   uint32_t bridge_version = 0;
-  uint32_t shared_bytes = 0;    // its block's bytes (a request's CHUNK_BLOCK)
+  uint32_t shared_bytes = 0;    // the writing helper's sizeof(dlaa_bridge::Shared), not a request's CHUNK_BLOCK bytes
   uint64_t layout = 0;          // a hash of the snapshot's field names and sizes (state.bin)
   uint32_t frame = 0;           // the request's frame (state.bin: the first recorded frame)
   uint32_t request = 0;         // 1 trace, 2 Light Bounce, 3 reflections (state.bin: 0)
