@@ -21254,6 +21254,9 @@ heading text are in HANDOFF_ARCHIVE.md)
           set G10's exit, G10 doesn't pin ref_compare; rtj_ NITs (main.cpp:639 recorder line matches 'GPU reset';
           t3_job unpinned refjob_common). Owner: trace_, before any G5 / G10 RERUN (coord's shell has none of the S3
           variables, checked 10:44).
+          path_ RESUMED 10:45 (the one subagent): G4b design, scripts only, NEW files in SC\path_\g4b\ (no edit of
+          any existing path_ file: G2 runs on them); a must-fail control that fails 8 / 8, rules dated pre-data, self-
+          tests incl. 'control passes 1 of 8'; harness asks for j23p_ written, not built. Stops at a safe point by 11:25.
         - [ ] G5 ref_compare BANDS (j23p2_ H6): ref_compare.py needs near / mid / far masks from harness_reach.bin (the
           3-line text in scratch\j23p2_\handback.md); without it G5 = INVALID (fail-closed). Owner: coord -> trace_
           (g5's owner) next slot.
