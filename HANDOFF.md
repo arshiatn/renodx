@@ -19383,6 +19383,16 @@ heading text are in HANDOFF_ARCHIVE.md)
           C3 24120 12 + 6 + 1 a run -> the draw replay is exact on the 5090. -> d1_ rest of D1 (synthetic draw
           events, 5.3 controls, --only equivalence, includes.txt, resident restores, |delta| histograms, NITs a-h,
           usage doc; the capture-tree exe again at the tip) STARTED 07:34.
+          d1_ D1 DONE (~22 min): d1_1129 7161fbf2d (pushed; replay.cpp + run.ps1, no src\ edit). WARP self test PASS
+          (0 failures) on HEAD amd64 63796A842659F988, HEAD x86 2D761704EA4B5272, capture tree amd64 7981830F43A61430
+          (= H0-DRAW's exe for P1 / G1; scratch\d1_\d1cap\amd64). Synthetic AO + sun draws + a read-only D24S8 DSV +
+          two light draws a frame; --only equivalence; back-to-back OWN pass lists; GPU-resident restores (resources
+          only); decoded |delta| histograms; NITs a-h; run.ps1 includes.txt (HEAD: 6 src files changed since
+          620049332, REPORT). Controls fire: flipped ao.raw byte, host s0 linear on ao.raw (N11), changed
+          bounce.constants_prepare byte, + the old 3. 11 deviations listed (D2: --case controls, S6 log, effective-
+          branch line). RULE SLIP: d1_ first committed the capture-tree SCRATCH commit with -c core.hooksPath=NUL,
+          then reset + re-committed with hooks (exe from hooked 97a119c06; scratch branch deleted). -> rd1_ (Opus
+          xHigh review, incl. the hooks check) STARTED 07:57 -> Sonnet final -> merge d1_1129 -> D2.
         - [ ] S1 Bend LDS tier: decide after the sss_bend twin trace (drops out if registers already cap at <= 6
           groups); _steps tier by the grid's slot need. Owner: lane S.
         - [ ] A1 / A2, B6 (before B1; B6 + B1 both write light_bounce.hpp: one writer, in order), R2b + R4 (SPD:
@@ -20707,6 +20717,18 @@ heading text are in HANDOFF_ARCHIVE.md)
           -> fw2_ (Opus xHigh planner) wave 2 plan + briefs (scratch\fw2_\plan.md; every HANDOFF line routed to
           wave 2 / path_ / trace_ / scene_ / tails gets an owner + step, or 'not wave 2: where'; from 5d88c1ff1;
           F-T1K controls kept byte-equal) STARTED 07:36.
+          fw2_ DONE (~20 min): scratch\fw2_\plan.md (598 lines): base 24de9d566 (helper files = 5d88c1ff1's); path_ (90 /
+          180: X08 cite, W0c cites, W3P2 stems, X13, lamp 1 mm, 3a, Own Sky arm, X07), trace_ (60 / 120: W0c host +
+          build lines, DRED in the player, O-HANG (a), ReGIR cell), scene_ (60 / 120: TRACE_NEAREST, R-A, note 5,
+          IGN sites, OctahedralFold), tails ref_ / doc_ / flip_ / jw2_ / sss_; GPU queue 10 jobs ~227 GPU min ~112 GB
+          (O-HANG (a) last). X08 KEEP (closes fa2_ G-1). Wave 2.5 = CONTACTSHADE 4K RESIDUAL (analysis now, fix after
+          path_). Already done: tw_romer_dlaa, X20 HOST-PATH RUN, W3 SIGNED SHIFTS; fa3_ B1 / B2 / B6 + fa6_ BUG-3
+          look closed by X09 / X10 / X18 (coord to verify + tick). Coord answers: Q1 yes (ATN's X20 call; sun-spot
+          white under RR, IGN control; in-game look); Q2 ATN's eye at GB4; Q3 no-wait soak runs last, the must-hang
+          control + default flip wait for ATN at home; Q4 confirmed; lane S holds the SSS files (sss_ waits); Q5 X08
+          KEEP; Q6 O-SR2 -> jw2_ (day1 dumps, read only); Q7 ATN (omv_ trim; flip_ waits); Q8 fine.
+          -> rfw2_ (Opus xHigh plan review) + path_ / trace_ / scene_ (Opus High) + ref_ -> doc_ / jw2_ (Opus Medium)
+          STARTED 07:57 (no-bytes steps first; review changes forwarded).
         - [ ] F-T1 moving-frame deviations + edge / box cases (j23p_ 'Round 23' step 5b: StartPast + the non-planar
           start on this frame's camera / TLAS under motion): prove on a moving recording before F-T1's Start Past
           half or a moving-camera claim. Owner: coord.
