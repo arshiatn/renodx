@@ -764,6 +764,7 @@ Rebuild it when boxes change; the boxes themselves are the record.
 - G5 / G10 SHOULDs (sk2_ review_g5_g10.md; none blocks the first pass): S1 a repli ... | trace_, before any G5 / G10 RERUN (coord's shell has none of
 - G2 NSIGHT PLAY LOG EMPTY (chain 3 stop 10:54): root-cause why the ngfx-launched ... | path_ (next free slot) -> rps_ + sk2_ keys
 - ATN: G2 RULE 5 READER (mask the FileHeader build stamp, bytes 32-95, before comp ... | ATN
+- G4b / g2_fix SHOULDs (sk2_ review_g4b_g2fix.md): G4b S1 `trap { exit 6 }` in g4b ... | path_ -> rps_
 - G5 ref_compare BANDS (j23p2_ H6): ref_compare.py needs near / mid / far masks fr ... | coord -> trace_ (g5's owner) next slot
 - G10 MESH GROWTH (j23p2_): G10's reader tracks the harness status line 'N meshes ... | trace_ before G10 (sk2_ says MUST or not)
 - WARP CRASH (j23p2_): HARNESS_FRAME_SLEEP=3000 on WARP -> the helper crashes in d ... | trace_ (helper stall path)
@@ -21317,6 +21318,24 @@ heading text are in HANDOFF_ARCHIVE.md)
         - [ ] ATN: G2 RULE 5 READER (mask the FileHeader build stamp, bytes 32-95, before comparing outputs; a rule
           change after data). Coord's pick: yes (12 bytes at 36-63 only, checked on 2 files). No: keep reader 369490C9
           and swap only the Nsight evidence (then rule 5 reads FAIL on the stamp). Owner: ATN.
+          sk2_ FINAL ROUND DONE 11:15 (SC\sk2_\review_g4b_g2fix.md). G4b SECOND KEY: GO, 0 MUST (MUST 1 closed: halved
+          -> FAIL, bright -> UNJUDGED; control sound vs G4 min 0.331 / mean 0.456; .ok closes the resume; exception ->
+          5; pins match, rules dated 11:00:32 pre-data; self-test 16, dry run 0) -> G4b BOTH KEYS GO, runs after chain
+          5 (~4 min). g2_fix FIRST LOOK: GO WITH SHOULDs, 0 MUST (Nsight evidence sound; resume into
+          results_20261129_102446 safe: only the 3 traces run; mask = exactly FileHeader::helper 32-95, still ATN's
+          go). NOT RUN: sk2_'s -DryRun into chain 3's real results folder was BLOCKED by the permission classifier
+          (it writes a summary there); coord did not run it in its place (no laundering) -> ATN.
+        - [ ] G4b / g2_fix SHOULDs (sk2_ review_g4b_g2fix.md): G4b S1 `trap { exit 6 }` in g4b_job (an uncaught error
+          exits 1 = FAIL's code), S2 fix-vs-target vacuity guard, S3 STOP on a harness nonzero exit / 'helper stopped
+          answering', S4 control median / min; g2_fix S5 ns_evidence :29-31 must require the ngfx text file FRESH
+          (LastWriteTime >= start; the 10:53 file already says 'GPU Trace report saved'), S6 .old.log / second-helper
+          check in the Nsight evidence. g2_fix still needs the Opus key (rps_) after S5. Owner: path_ -> rps_.
+          WIND-DOWN 11:16 (ATN 10:29: max 1 subagent, from 11:30 no new work; ATN switches account 12:00-12:30 for the
+          API Stage B, sbx_ brief ready in round_notes\api_1129\stage_b_brief.md). NO subagent running. GPU: chain 5
+          (bfp4h4cm8, SC\coord_\gpu_chain_1058.sh, logs chain5_*.log) G6 still -> G9 -> G1 -> pan v2 install -> G6 pan
+          -> G5 -> G10, ends ~14:00; coord logs its results when it ends. NEXT (on ATN's word / next round): ATN's
+          rule-5 go; G4b (~4 min); path_ S5 -> rps_ key -> G2 Nsight-only resume (~5 min) + G2 verdict; trace_ G5 /
+          G10 SHOULDs before any rerun; G4b SHOULDs; WARP crash root cause; D2; gq2_ successor for G3.
         - [ ] G5 ref_compare BANDS (j23p2_ H6): ref_compare.py needs near / mid / far masks from harness_reach.bin (the
           3-line text in scratch\j23p2_\handback.md); without it G5 = INVALID (fail-closed). Owner: coord -> trace_
           (g5's owner) next slot.
