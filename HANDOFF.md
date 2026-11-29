@@ -756,6 +756,7 @@ Rebuild it when boxes change; the boxes themselves are the record.
 - DRED IN THE PLAYER: helper main.cpp:306 starts DRED with details = false, so J3' ... | coord -> wave 2 (main
 - REFERENCE DISK (ATN): J0 ~100 + X08 ~108 + J2 up to ~255 + J3 ~75 = ~540 GB of r ... | ATN
 - DISK USE (ATN 11-28: 'why so much space? we are wasting'; 'older or next GPU stu ... | del_ / uslp_ -> coord
+- F-T1 moving-frame deviations + edge / box cases (j23p_ 'Round 23' step 5b: Start ... | coord
 - F-T1 Start Past half: before WH3's 'No Black Patches on Trunks (Experimental)' l ... | coord
 - F-T1 multi-ray timing (rt_path / rt_path_ser at Light Bounce Rays >= 2): the for ... | coord -> the next recording / game run
 - ATN (after the F-T1 proof): cheaper + exact F-T1 = keep last frame's surface_ori ... | ATN
@@ -20262,6 +20263,15 @@ heading text are in HANDOFF_ARCHIVE.md)
           (2) X09 UNJUDGED unless PF0 + history kept PASS; (3) speed lines name rt_path_one_omm, the NOT TIMED reason
           (RR = one ray); (4) scope 'Start Past off, held frame' + re-pins. Start Past is off everywhere + Experimental
           (WH3 only) -> later box. -> j23p_ round 23 STARTED 04:43 -> narrow re-checks -> gl_ D5 (~40 GB, ~46 min).
+          j23p_ round 23 DONE: rg_ MUST 1 + history kept + the X09 gate + rt_path_one_omm + the scope line in; pins
+          plan f9c529a57643, read 5fe73b85f68c, job 02c07b9cc9b6 (+ tip 5cc5f1bd4, build 654e1bbb217e, helpers
+          e26a928ef8ea); 90 / 90; dry run, rehearsal + C-hi-UNJUDGED runs exit 0, fail-closed 3; ~40 GB, ~46 GPU min.
+          Finding (source): PLAY_OUTPUTS dumps only the first pass's last frame 1599, not the held repeats
+          (rt_d3d12.hpp:2902-2903, :11014) -> 'history kept' reads M at 1598 / 1599 on state.bin's live history (mean
+          M 4.6 on moved774). -> x10c_ + rg_ narrow re-checks (can it fail? the 0.95 band) STARTED 04:59.
+        - [ ] F-T1 moving-frame deviations + edge / box cases (j23p_ 'Round 23' step 5b: StartPast + the non-planar
+          start on this frame's camera / TLAS under motion): prove on a moving recording before F-T1's Start Past
+          half or a moving-camera claim. Owner: coord.
         - [ ] F-T1 Start Past half: before WH3's 'No Black Patches on Trunks (Experimental)' leaves Experimental or
           enters a preset, 4 plays with Start Past on (twin-f, play5_ with / without reuse, play5c_ == twin-f bytes),
           D5's numbers + own anchors, ~4 GiB, ~4 GPU min, best on a WH3 frame (x10c_ 'D5 check'). Owner: coord.
