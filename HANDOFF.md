@@ -19297,6 +19297,17 @@ heading text are in HANDOFF_ARCHIVE.md)
           -> d1_ (Opus High, branch d1_1129 from 4047811f6): D1 spike S0-a (amd64 on HEAD + the capture tree, no src\
           edit) + S0-b (WARP, ao.draw#0 / bounce.sun_draw#3 of C1 15900, sss.lights#4 of C3 24120) STARTED; stops
           before S0-c (gl_, 5090, <= 2 GPU min).
+          d1_ DONE (20 min): d1_1129 54f5ff926 (pushed; replay.cpp only, no src\ edit). S0-a: amd64 builds on HEAD
+          4047811f6 and the capture tree (d274d035f + the replay files, scratch branch deleted after); x86 builds +
+          its WARP self test passes. S0-b PASS on all 3 events on both trees (no mock throw, 0 'constant bytes
+          differ', each OwnPass once, every output the dump changed also changed; ao post returned, drawn_frame ==
+          frame, history_index flipped; bounce bypass, traced_frame == frame; lights.marched); second replays all
+          equal. WARP bytes vs dump REPORT (exit 1 as expected). Deviation: pre-check 5.1 b now accepts the game's
+          CRC 0xBD389EF1 OR bytes equal to embed __0xBD389EF1 (pass_dump keeps the add-on's replacement PS) ->
+          design addendum (coord) + D1's reviewer checks it. S0-c exe 786A7704BA067B88 (scratch\d1_\s0c\amd64).
+          -> gl_ S0-c after D6 (4 runs: C1 15900 --only ao.draw,bounce.sun_draw x2, C3 24120 --only sss.lights x2;
+          exit 0, all equal) -> the rest of D1 (synthetic draw events, 5.3 controls, --only equivalence,
+          includes.txt, resident restores, |delta| histograms, NITs a-g, usage fix).
         - [ ] S1 Bend LDS tier: decide after the sss_bend twin trace (drops out if registers already cap at <= 6
           groups); _steps tier by the grid's slot need. Owner: lane S.
         - [ ] A1 / A2, B6 (before B1; B6 + B1 both write light_bounce.hpp: one writer, in order), R2b + R4 (SPD:
