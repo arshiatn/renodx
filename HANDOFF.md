@@ -21043,6 +21043,17 @@ heading text are in HANDOFF_ARCHIVE.md)
         - [ ] path_ FIXES FROM rps_ (G2 MUST 1 + G8 MUST 2 + the G2 / G8 SHOULDs + the P1 / P4 / P8 long lines +
           rt_path_ser.lib_6_9.hlsl:6-7). Owner: coord -> resume path_ at the next free slot (after jw2_).
         - [ ] scene_ G1 / G6 SCRIPTS (rps_: S3 / S4 merge only after they pass). Owner: coord -> resume scene_.
+          scene_ DONE 09:38 (scripts only, SC\scene_): scene_common.ps1 (helper log + nvlddmkm / 4101 events per run,
+          removal / event / DISK STOP = stop, pins + header manifest re-check, 50 GB guard), prep_runs.ps1, g1_job +
+          g1_verdict (leaf stress 8 + 8000 grass cards, micromaps off; soft / nrd / ltl x fixed / control / exact + A/A;
+          8 ABBA trace-ms pairs; S4 part A 6 runs; exact arm last (TDR risk); 34 runs ~20 GPU min 2.6 GB; NRD judged on
+          SIGMA visibility: hit distance not dumped), g6_job -Part still (57 runs ~30 min 5.8 GB) / pan (103 runs ~52
+          min 13.1 GB, BLOCKED exit 8 until j23p_ adds HARNESS_RR_SUN + HARNESS_RR_MOTION=2 zero-vector control). Pins:
+          harness 1C73E0CB; G1 helpers fixed 93AC5823 / control 9C060B79 / exact 9AA980FB / ctlsun 105BF334, g1_verdict
+          65128682, headers 38003B91 (4 x 116); G6 helpers from LOCAL unpushed test merge 0c6f4c357 (bfccf537e +
+          28a142967): shipped 6CFCC817 / ctl_sun 7EF26F14 / ao_white C209219C / sky_white F6643915, g6_verdict
+          89029622, headers EAE6739C. Dry runs 0. -> first key (Opus xHigh) + second key (Sonnet High) at free slots;
+          j23p2_ resumed for HARNESS_RR_SUN + RR_MOTION=2 at a free slot (G6 pan = the longest GPU job).
         - [ ] jw2_ FIXES FROM rtj_ (g9 MUST: helper log + System events, removal = stop; J3 osr2_verdict.py wording
           08:0x / 08:19 edit disclosed / line 1 / trial frame; x19 SHOULD 5 _fog_lights.bin + SHOULD 6). Owner: coord
           -> resume jw2_ (aaef69617f64b30ea) at the next free slot (3-agent cap).
