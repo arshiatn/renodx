@@ -20666,6 +20666,11 @@ heading text are in HANDOFF_ARCHIVE.md)
           5d88c1ff1 (--no-ff, pushed; rt_d3d12.hpp auto-merged with atn-mods' own changes). -> ft1_ round 8
           (main-tree build check in a clean worktree: helper REF / REC / PROBE + shipping, 121 headers vs
           f88c98e42's, twattila amd64) STARTED 07:34.
+          ft1_ round 8 DONE: main tree 5d88c1ff1 builds clean: helper REF / REC / PROBE 121 headers 0 warnings (exe
+          681bbf64f8b0e27d), shipping 100 headers 0 warnings (438009c3ce634b89); 105 headers = f88c98e42's (every
+          rt_path / rt_reuse / rt_di / rt_regir); the 16 rt_lights* differ = atn-mods' X20 (8ceac6a52 / 5fccb564b,
+          merged + proven 11-28), not F-T1K; twattila addon64 exit 0, 61 -Wdeprecated warnings (as before). atn-mods'
+          other dlaa_helper adds = rsz_ / dsk_ / hfx_ host code + W0c comments. F-T1K MERGE CHECKED.
           -> fw2_ (Opus xHigh planner) wave 2 plan + briefs (scratch\fw2_\plan.md; every HANDOFF line routed to
           wave 2 / path_ / trace_ / scene_ / tails gets an owner + step, or 'not wave 2: where'; from 5d88c1ff1;
           F-T1K controls kept byte-equal) STARTED 07:36.
