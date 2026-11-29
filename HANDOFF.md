@@ -19190,6 +19190,11 @@ heading text are in HANDOFF_ARCHIVE.md)
           ue_screen_space_shadows.hpp), Rome Remastered (contact_shadows.hpp), ruse = their own C++ pick (one shared
           tier-test function proposed) + gates 1 + 2; Divinity 1 parity only (nothing binds sss_bend); Shogun 2 S1-SH2
           needs a design (SAMPLE_COUNT 3840, 31744 B). -> ss1_ (Sonnet High final) STARTED 06:46 -> merge.
+          ss1_ DONE (Sonnet High final): GO, no MUST (12 hosts' 1920 csos identical). MERGED s1_1129 into atn-mods
+          4047811f6 (--no-ff, pushed). -> s1p_ (Opus Medium) port wave 1 STARTED 06:56: twtroy / twpharaohdynasties /
+          twwarhammer / 2 / 3 + twrome2 / twthronesofbritannia (build32 gate 3) + divinityoriginalsinenhanced (parity),
+          *_short wrappers only, gate 1 md5 = Attila's, branch s1p_1129, build only -> Opus xHigh review -> Sonnet
+          final -> merge. Rows 8-11 / 13 (own C++ pick, shared tier test) + Shogun 2 S1-SH2 (design) later.
         - [ ] S1 open items: (a) a third tier (rs1_: 1088 = 1216 slots, 9.5 KB; Quality <= 508, DLAA 960, Ultra Perf 480;
           one slot-need number + a tier table; after S1's T report); (b) W adds
           test\tw_screen_space_shadows on WARP? (rs1_: yes -> in round 2); (c) T's --time has no constant-check bypass if HEAD's replay voids
@@ -19257,6 +19262,19 @@ heading text are in HANDOFF_ARCHIVE.md)
           518400 (0.0214 %, largest 0.272), light_bounce_apply 0 / 7397800 + coverage EQUAL -> WARP's 7-8 % = WARP's
           rounding. T1 done-when (coord): WARP lines REPORT, the bound judged on the 5090 (now met); the bound itself
           unchanged. rt1_ told; its review continues.
+          rt1_ DONE (Opus xHigh, 13 min): GO after 1 MUST. Bindings right (ao_pass.hpp:252-305, light_bounce.hpp:
+          534-763 at 620049332), D24S8 split right. No binding error fits the 5090's flips: 0 / 203463 history
+          texels differ, the 111 trace px are isolated (none adjacent, no 16 px pattern, 52 up / 58 down, along each
+          pixel's own colour), AO 13 px = one sector each; csos sha1 = the capture build's -> D3D12 vs D3D11 driver
+          compiles of one DXBC (inference). MUST: -Check on WARP always throws (self-check exit 3 = coverage fail) ->
+          exit 4 coverage / 3 self-check, build.ps1 takes 3 on WARP as REPORT, a -Hardware switch. SHOULDs: 2 vacuity
+          guards (covered changed > bound x covered; 0 changed outside covered), --pair ABBA, a read scrub (design
+          7.4 addendum, coord), --cold = 2 submits a frame. 11 NITs (T1b's calls change shape -> its Medium brief).
+          Done-when split into the design's T1 row (coord addendum). -> t1_ round 2 STARTED 06:56 -> gl_ -Hardware
+          re-run -> Sonnet final.
+          -> d1_ (Opus High, branch d1_1129 from 4047811f6): D1 spike S0-a (amd64 on HEAD + the capture tree, no src\
+          edit) + S0-b (WARP, ao.draw#0 / bounce.sun_draw#3 of C1 15900, sss.lights#4 of C3 24120) STARTED; stops
+          before S0-c (gl_, 5090, <= 2 GPU min).
         - [ ] S1 Bend LDS tier: decide after the sss_bend twin trace (drops out if registers already cap at <= 6
           groups); _steps tier by the grid's slot need. Owner: lane S.
         - [ ] A1 / A2, B6 (before B1; B6 + B1 both write light_bounce.hpp: one writer, in order), R2b + R4 (SPD:
@@ -20512,6 +20530,19 @@ heading text are in HANDOFF_ARCHIVE.md)
           PK0 / PK0b / PK1 / PK8 / Hk play6_. Q2: PK1's '1598 drop' caveat no longer holds -> j23p_ updates the
           plan (before data). -> rft1k_ (Opus xHigh review) STARTED 06:35 -> Sonnet final -> j23p_ pins ->
           gl_ D6 (after S1's T).
+          rft1k_ DONE (Opus xHigh): GO, no MUST. Kept start exact by construction (game + player); set indexing,
+          size / frame gates, barriers right; controls byte-equal (re-derived with dxc). Q1 keep the controls on u58;
+          Q2 / Q3 right. SHOULDs: 1 RestoreResources doesn't restore reuse_surface_[2] (lab-only: stale starts after a
+          resident reset with set 1); 2 the 3 temporal controls move the origin slot to u58 alone (a single-stem lab
+          swap splits writer / reader); 3 a static 'no u58 in any non-control rt_*.h' gate; 4 dump readers by
+          reuse_parity. 7 NITs. -> ft1_ round 5 (SHOULDs 1-2 + NITs, re-prove controls, DXIL-change list,
+          cherry-pick proof) STARTED ~07:0x; j23p_ round 27 (SHOULDs 3-4 + the j3h_1128 assert) STARTED ~07:0x.
+          j23p_ round 27 DONE (3 min, no builds): recipe fails if any rec6_fixed rt_*.h binds u58 or none binds u86
+          (parser checked on test lines + rec5_fixed: u58 in 45 headers); C-ctl6 row's 'reader left behind' claim
+          removed; no D6 reader reads a reuse_surface row (set 1 not dumped: plan 2); j3h_1128 == 43981f029 asserted.
+          Pins: d6_plan 07c86c4c0dd6, d6_read 7a1660c4cf2a, recipe 0627f0c85fa5; job c980ed658c0c + helpers
+          8d042aa6b7bf unchanged. 44 / 44; recipe dry run (b8734c920), D6 dry run, rehearsal exit 0. Real D6 exits 7
+          while the commit is TBD. -> ft1_ round 5 -> Sonnet final -> pins + builds -> gl_ D6.
         - [ ] F-T1 moving-frame deviations + edge / box cases (j23p_ 'Round 23' step 5b: StartPast + the non-planar
           start on this frame's camera / TLAS under motion): prove on a moving recording before F-T1's Start Past
           half or a moving-camera claim. Owner: coord.
