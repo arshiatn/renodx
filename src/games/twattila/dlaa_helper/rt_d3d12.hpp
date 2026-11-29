@@ -254,7 +254,7 @@
 // cache and the learned lighting for what the screen never saw), and a third request traces reflections and specular
 // occlusion. All run as compute shaders (DXR 1.2's shader execution reordering made each pass slower in the harness at
 // 640 x 360 to 4K, with and without clutter in view: the paths' hits need lookups, not divergent shading); Path Tracing
-// SER (Experimental, v105) runs the paths as ray generation shaders that reorder at their first surface (rt_path_ser)
+// SER (Experimental, v105) runs the paths as ray generation shaders that reorder at every surface hit (rt_path_ser)
 // for tests in the game's cities. With
 // NVAPI's cluster operations (RTX Mega Geometry; set RENODX_TW_NO_CLUSTERS to turn them off) the units are built each
 // frame as clusters (CLAS) into one cluster BLAS instead of the refitted BLAS; compact draws (bridge v16: a draw's
@@ -3744,7 +3744,7 @@ class RtScene12 {
 #if defined(TRACE_WAIT_OFF)
     // O-HANG (a)'s lab arm (tests only, through RENODX_TW_CONTROL_DEFINES): no wait for the last trace, only for this
     // slot's own last request (above). Its proof that it ran: the traces recorded while the last trace still ran, a Log
-    // Details line every 256 traces (none of them: the slots alone ordered the traces, as at three requests a frame).
+    // Details line every 256 traces (0 of them where the slots alone order the traces: three requests a frame).
     static uint32_t traces_unwaited = 0;
     static uint32_t traces_overlapped = 0;
     if (own_fence_->GetCompletedValue() < trace_value_) {
@@ -5276,7 +5276,7 @@ class RtScene12 {
   static constexpr UINT REGIR_OFFSET = LIGHT_KINDS_OFFSET + dlaa_bridge::RT_ALL_LIGHTS;
   static_assert(REGIR_OFFSET % 16 == 0 && sizeof(ReGIR_Parameters) % 16 == 0);
   static constexpr UINT LIGHT_CONSTANT_BYTES = (REGIR_OFFSET + sizeof(ReGIR_Parameters) + 255) / 256 * 256;
-  // RTXDI's onion with its default layers (5 detail, 10 coverage: ~2100 cells out to ~144 cells from the centre): cells of
+  // RTXDI's onion with its default layers (5 detail, 10 coverage: 2253 cells out to ~145 from the centre): cells of
   // REGIR_CELL_SIZE metres at the camera (~290 m out; past it every light picked uniformly), REGIR_LIGHTS_PER_CELL picks a
   // cell (slots past the onion write nothing) of REGIR_BUILD_SAMPLES uniform candidates each (RTXDI's default), no jitter (a
   // surface reads the one cell it lies in: the samplingJitter dev: at the paths' ReGIR parameters).
