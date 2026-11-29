@@ -19093,6 +19093,11 @@ heading text are in HANDOFF_ARCHIVE.md)
           plan.md Rev 2 before data; pins plan FF3AFD5B11E0, job BB5478AE517B, verdict 4CA6222867E4; H0 ~6 GPU min
           (3.2 GB GPU + 3.2 GB CPU per frame). -> sd11_ (Sonnet High final of d11rev2_1129) + rd11p_ re-check STARTED
           05:07 -> merge -> gl_ 5090 self-test + Rev 2 H0 (after / between D5).
+          rd11p_ re-check GO (no MUST): --against + SHOULDs in; Rev 2 rules as listed; the verdict parses the new
+          exe's real WARP log (self-test PASS, H0 dry run exit 0, pins equal); the ao_filter trio is fine (never
+          judged, day1 has none); ~7 GB peak readback on 19 GB committed fits the 45 GB start guard. Note: --out
+          writes a 3.2 GB race_tuples.bin per sss event (no d11p_ job does) -> any job using run.ps1 --out counts it
+          in its GB plan. Waiting for sd11_.
         - [ ] SSR A/A re-run (ssr.resolve#5 UNJUDGED: 21 outliers in slots 0 / 3 on 15900; cause first: clocks /
           power state?) before R2b / R4's timing. Owner: d11p_ / gl_.
         - [ ] Draw-hosted replay (ao.draw, bounce.sun_draw, sss.lights) + AO / bounce twins: needed before A1 / A2 /
@@ -20282,6 +20287,10 @@ heading text are in HANDOFF_ARCHIVE.md)
           kept); x10c_ AGREE after MUST 5: history kept = the SHARE of texels with M >= 2, not mean M (1599 is a
           validation frame; D3-3 reads 0 vs twin-f's 84 %); twin-f >= 10 % with history for a set to be judged; frame
           0.95 PASS / <= 2/3 FAIL / REVIEW between; no new plays. -> j23p_ round 24 STARTED 05:03 -> gl_ D5.
+          j23p_ round 24 DONE: history kept = share of texels with M >= 2 (floor 0.10 on moved774; each set past it
+          judged; frame FAIL at <= 2/3); self-test 95 / 95 (+ x10c_'s 6 cases); dry run + rehearsal exit 0, j3d5 not
+          created; pins plan 828de95926c5, read 4d38ac55fef6, job 02c07b9cc9b6 (unchanged) + the 8 others checked
+          by coord (all equal). ~40 GB on D: (894 GB free), ~46 GPU min. -> gl_ D5 STARTED 05:08.
         - [ ] F-T1 moving-frame deviations + edge / box cases (j23p_ 'Round 23' step 5b: StartPast + the non-planar
           start on this frame's camera / TLAS under motion): prove on a moving recording before F-T1's Start Past
           half or a moving-camera claim. Owner: coord.
