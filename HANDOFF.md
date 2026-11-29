@@ -755,6 +755,7 @@ Rebuild it when boxes change; the boxes themselves are the record.
 - DRED IN THE PLAYER: helper main.cpp:306 starts DRED with details = false, so J3' ... | coord -> wave 2 (main
 - REFERENCE DISK (ATN): J0 ~100 + X08 ~108 + J2 up to ~255 + J3 ~75 = ~540 GB of r ... | ATN
 - DISK USE (ATN 11-28: 'why so much space? we are wasting'; 'older or next GPU stu ... | del_ / uslp_ -> coord
+- ATN (after the F-T1 proof): cheaper + exact F-T1 = keep last frame's surface_ori ... | ATN
 - j23p_ FOLLOW-UPS (harness, after its J2 / J3 hand-back): X20's post-RR torch swi ... | coord -> j23p_
 - W3 PART 2 (j23p_ harness + gq2_ rows): pan with a moving bounce VP, an upright s ... | j23p_ -> gq2_ -> gl_
 - CONTACTSHADE 4K RESIDUAL (j0rc_): at 4K the candidate misses even the `contact` ... | the ContactShade (H9) / GI energy wave (:21115 area)
@@ -20144,6 +20145,18 @@ heading text are in HANDOFF_ARCHIVE.md)
           history-passing texel (Rays Start Past Hidden Shapes on) -> G1 / Nsight report in the proof job. Tales'
           rt_path.hlsli has no temporal hop: nothing to port. -> rft1_ (Opus xHigh code review) + j23p_ round 21
           (d5 job script; play5_ / play5c_ recipe, built only after the reviews) STARTED 04:11.
+          rft1_ DONE (Opus xHigh): GO after 1 comment MUST. Jacobian = Ouyang Eq. 11 / RTXDI_CalculateJacobian term
+          for term (source held_origin, target this origin, both cosines at the hit normal, saturated); held + its 4
+          neighbours + the stored normal all last frame's (nothing stale); ContactShade exactly once on every path;
+          OWN_OFFSET token-identical; no NaN on the default path. MUST: mark that StartPast's ray meets THIS frame's
+          TLAS. SHOULDs: dead held.w > 0 at :1299; mark RTXDI's 1/3-3 J clamp we don't have; 'by inference'; G0 readers:
+          REUSE_TEST_SKY_DIRECTION's history sky samples move now; speed unmeasured (est. 0.1-0.2 ms, more in
+          rt_path_ser) -> Nsight timings in the F-T1 job; after the verdict: hoist :1300-1301 (4 loads, not 5) + a shared
+          start-rule helper. -> ft1_ round 2 (comments + dead test, control DXIL re-check) + j23p_ addendum (Nsight
+          rt_path / _one / _ser timings) STARTED 04:22 -> Sonnet High final -> builds -> gl_.
+        - [ ] ATN (after the F-T1 proof): cheaper + exact F-T1 = keep last frame's surface_origin (ping-pong u58 with
+          the reuse parity): 1 load, no ray, both deviations gone; needs a host change + one bounce-size RGBA32F (~33
+          MB at a 1920x1080 bounce). Owner: ATN.
           J3 RUN 2 DONE 00:34 (gl_, scratch\gl_\j3\verdict2.md): X09 gate exit 1. e4 FAIL (control / fixed moved
           -25.886 %, limit 14.327 %, expected up, went DOWN); e5 CONTROL FAILED TO FAIL (no texel moved between the
           hold-outs); e4off PASS +71.265 % (limit 0.2 %, up). Digests PASS, 12 cost plays reused, Nsight retry exit 0, no
