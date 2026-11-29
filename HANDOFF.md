@@ -620,7 +620,6 @@ Rebuild it when boxes change; the boxes themselves are the record.
 - pd3c_ S4 MISSING BOXES: S5 probe gate still open (x1.07 at 29 / 128); pre-existi ... | coord (critic pass)
 - pd3c_ S5 SOURCE COMMENTS (Forge): Validate keep cites RTXDI; TORCH_CANDIDATES 2 ... | coord pdi3_ HAND-BACK 11-25 20:2x (handoff_plan\handbacks\pd
 - ATN NUMBERS (if no step-3 variant meets total +0.05 / ReGIR 0.02 on the final he ... | pdi3_, coord -> ATN
-- F16 AUDIT LIST (pd5r_, emulated drift): running averages that drift DARKER: rt_t ... | coord (next helper writer slot)
 - CLEANUP after steps 3 + 5 merge: one shared OctahedralFold / OctahedralUnfold in ... | coord (next helper writer slot)
 - PITFALL (pd4r_): RTXDI_ALLOWED_BIAS_CORRECTION is a user macro only SpatialResam ... | coord
 - PITFALL (pdi4c_): a Python rewrite of a CRLF working file left mixed line ending ... | coord
@@ -811,16 +810,12 @@ Rebuild it when boxes change; the boxes themselves are the record.
 - 4b ROW LINES (graphics_page.hpp): grey 'Torch and Fire Light from Path Tracing ( ... | 4b implementer
 - fa1_ UNCITED BLOCKS: T1 (probe gate x1.07 at 29 / 128 not met) + camera-only DiM ... | pdi3_ (T1) / pdi4c_ (DiMotion)
 - fa4_ B6 aa_dlaa_prepare:56 zeroes non-finite motion, cause unnamed (Forge lens): ... | coord -> owner GUARD ORIGINS (coord 11-26 for ATN's 'did we 
-- fa3_ B1 TWO VISIBILITY KINDS IN ONE STREAM (bias): in OMM builds TRACE_SURFACE c ... | next RT writer after the merges
-- fa3_ B2 LIGHT LEAKS THROUGH SOLID CUT-OUTS (thatch, fences) in GI / bounce / SHa ... | with B1
 - fa3_ B5 SER NOT AS RTXPT'S: maybeReorderThread with a NOP hit object + 1-bit hin ... | R2 / R3 owner
-- fa3_ B6 OMM BAKE vs ALPHA TEST AT THE CUTOFF (omm.h:406 '>' vs AlphaPasses '>=') ... | OMM owner
-- fa3_ UNKNOWNs: rt_reference cs_6_5 RayQuery on an OMM TLAS without the opt-in (r ... | critic -> owners fa2_ DONE (27 min
+- fa3_ UNKNOWNs: (part 1 DONE, rfw2_ 11-29: X18's twins 52109a03a) rt_reference cs ... | critic -> owners fa2_ DONE (27 min
 - fa2_ B3 REFLECTION REUSE (:1662) is U2-type (diffuse bounce reservoir, constant ... | same (with pds2_'s 3a 'From ReSTIR GI' fix)
 - fa2_ G-1 W CLAMP (ClampWeight) also hides our own bright biases (B1 / B2 / U1) - ... | same, last
 - fa2_ G-2 / G-3 SHaRC BANS ('reflections hung at 4K', 'depth 4 hung'; 1.6.5, neve ... | SHaRC depth 4 slot (ATN home, quiet GPU)
 - fa2_ U1 VALIDATE'S LIGHT SWAP = leading candidate for pds2_'s unexplained colour ... | fa7_, fa8_, fa9_, critic fa6_ DONE (17 min
-- fa6_ BUG-3 rt_cache_fill built cs_6_5 only (4 plain allocateRayQuery, no OMM fla ... | next RT writer after the merges
 - fa6_ C2 PTLAS STALL LIKELY CAUSE: helper21 sent UPDATE_INSTANCE with a null BLAS ... | U12b
 - fa6_ THREE 'CAUSE UNKNOWN' HANGS MAY BE OURS: GrowBuffer(&member) released in-fl ... | SHaRC depth 4 slot
 - fa6_ SER CAP: NVAPI's THREAD_REORDERING cap answers the 'SER ON OLDER RTX' box n ... | SER on older RTX box
@@ -16375,12 +16370,15 @@ heading text are in HANDOFF_ARCHIVE.md)
         rec_scan; S2 lab jobs 20-28 warm both arms + timing-total + G5 toggle + G4 reflections dump; G5 E4 + night3; G4
         E4). M1 baseline = pdi3_'s tonight e52ec9e28 all_modes run (4cd4c6122 = HANDOFF-only on top of it), not 11-22.
         WAITING for 'pdi5_ GPU go' (after pdi3_, ~00:20).
-        - [ ] F16 AUDIT LIST (pd5r_, emulated drift): running averages that drift DARKER: rt_trace.cs_6_5.hlsl:77
+        - [x] DONE (rfw2_ 11-29: X11 8a6aeb9a0, merged 3415dba18; all four sites store the nearest half): F16 AUDIT LIST (pd5r_, emulated drift): running averages that drift DARKER: rt_trace.cs_6_5.hlsl:77
         ambient_history (-0.14..-0.20 %), rt_path.hlsli:1995 specular_accumulated (-0.33..-0.49 %), :1996 specular_meta,
         :1622 light_ratio; :1108 own_sky = one store, no drift. Remedy: store f16tof32(F32ToF16Nearest(x)) (the S1-fixed
         function). BUG FIX = always on; after steps 3 + 5 merge (rt_path.hlsli has both writers). Owner: coord (next
         helper writer slot)
         - [ ] CLEANUP after steps 3 + 5 merge: one shared OctahedralFold / OctahedralUnfold in rt_scene.hlsli used by
+          rfw2_ M2 (11-29): W2-8 is OUT of wave 2 (rt_path.hlsli:1000-1015 = path_'s file; single-use helpers else;
+          RT_RESERVOIR_COMPACT is #define 0, so shipped headers prove nothing): one writer of both files after path_
+          + scene_ merge; proof built with RT_RESERVOIR_COMPACT 1. Owner: coord, after wave 2's merges.
         OctahedralEncode / Decode and G4's 8+8 pack (pd5r_ DRY nit; coord said no mid-round: pdi3_ owns Encode / Decode);
         prove player DXIL unchanged with the listings. Owner: coord (next helper writer slot)
         - [ ] PITFALL (pd4r_): RTXDI_ALLOWED_BIAS_CORRECTION is a user macro only SpatialResampling.hlsli defaults ->
@@ -20782,6 +20780,16 @@ heading text are in HANDOFF_ARCHIVE.md)
           doc_ D3 DONE: 0cc20d1be (rt_di_shade.hlsl:26 'no live trace counts it'; proof = the pdf_1127-S6 census),
           helper headers 116 / 116 equal, gated twattila amd64 + x86 exit 0; doc__1129 = eca028e69 + c7fa6d62a +
           0cc20d1be; ref__1129 unchanged 8229941d4. -> rrd_ (Opus xHigh review of both) STARTED 08:17.
+          rfw2_ DONE (~20 min; Opus xHigh plan review): GO after 5 MUSTs (scratch\rfw2_\review.md, coord decisions
+          marked). M1 G1 fail-closed (reach settings named, uncapped TRACE_NEAREST exact arm, equal = INVALID, merge
+          only if closer to exact else ATN; TraceSurface :420 leg stays on Occluded's rule until wave 3). M2 W2-8
+          out of wave 2. M3 scene_ S1-S2 first, S0 on the coord's relay after path_'s P4, merges with P4 after G2.
+          M4 ReGIR cell size = onion reach (~72 / 145 / 290 m), G5 lights past 72 m + bytes-differ control, default
+          flips only over the reach difference else ATN. M5 J3 on a copy in SC\jw2_, 'day1 only'. SHOULDs 1-10 +
+          NITs accepted (DRED in trace_'s hold, G6 ~80 min / 16 GB, must-fail controls per job, budgets path_ 150,
+          trace_ 90, rpath_ 45; T4 exe section compare; P4 cites Tales' rt_path :40-48; IGN `dev:`). Boxes closed
+          (commits checked in atn-mods): F16 AUDIT LIST, fa3_ B1 / B2 / B6, fa6_ BUG-3, fa3_ UNKNOWNs part 1.
+          Forwarded 08:19 to path_ / trace_ / scene_ / jw2_. GPU queue ~267 GPU min, >= 116 GB until jw2_'s re-sum.
         - [ ] F-T1 moving-frame deviations + edge / box cases (j23p_ 'Round 23' step 5b: StartPast + the non-planar
           start on this frame's camera / TLAS under motion): prove on a moving recording before F-T1's Start Past
           half or a moving-camera claim. Owner: coord.
@@ -22006,11 +22014,11 @@ heading text are in HANDOFF_ARCHIVE.md)
         + rt_lights (SceneRayFlags never called in paths / reflections / reuse / SHaRC update / fog / bounce); IGN does
         animate (frame & 63, rt_scene.hlsli:435). NV1 compiled-in check = pdi4c_'s nv1_r2 header diff (rt_di_shade
         byte-identical). Memory reference_omm_opaque_states reworded 11-26 (spec RT:1446 contradicts it).
-        - [ ] fa3_ B1 TWO VISIBILITY KINDS IN ONE STREAM (bias): in OMM builds TRACE_SURFACE culls non-opaque (holes in
+        - [x] DONE (rfw2_ 11-29: X09 51e36f46f + 747223522, merged 5d88c1ff1; >64 non-OMM rule = chosen cost, waves 3-4): fa3_ B1 TWO VISIBILITY KINDS IN ONE STREAM (bias): in OMM builds TRACE_SURFACE culls non-opaque (holes in
         leaves / cut-outs) while Validate, shifts and RAB Occluded are alpha-tested 4-state (DXIL path_omm 2 vs 12,
         reflect_omm 1 vs 9) -> samples through a hole dropped every 3rd frame / zero target when shifted. X4 (gpu_plan:26)
         is the fix: judge it as a BUG FIX, not a look-risk speed-up. Owner: next RT writer after the merges
-        - [ ] fa3_ B2 LIGHT LEAKS THROUGH SOLID CUT-OUTS (thatch, fences) in GI / bounce / SHaRC / reflections:
+        - [x] DONE (rfw2_ 11-29: X10 307afb564 + 747223522, merged 5d88c1ff1; X10's measurement boxes stay open): fa3_ B2 LIGHT LEAKS THROUGH SOLID CUT-OUTS (thatch, fences) in GI / bounce / SHaRC / reflections:
         TRACE_SURFACE culls 'unknown opaque' wall triangles (rt_omm_uvs); only the sun + first sky miss are patched
         (rt_path.hlsli:661-668). Fix: a CUT_OUTS-only alpha-tested nearest query in TRACE_SURFACE, keep the nearer hit.
         Owner: with B1
@@ -22023,12 +22031,12 @@ heading text are in HANDOFF_ARCHIVE.md)
         - [ ] fa3_ B5 SER NOT AS RTXPT'S: maybeReorderThread with a NOP hit object + 1-bit hint at the first surface
         only; RTXPT reorders FromRayQuery + hint every bounce -> dx::HitObject::FromRayQuery(query) (SER:739). With NV5
         before the SER re-measure. Owner: R2 / R3 owner
-        - [ ] fa3_ B6 OMM BAKE vs ALPHA TEST AT THE CUTOFF (omm.h:406 '>' vs AlphaPasses '>='): bake with
+        - [x] DONE (rfw2_ 11-29: X14 71e7641d3 + 08bfd4e09, merged fe8ff5078; BakeCutoff rt_d3d12.hpp:9787): fa3_ B6 OMM BAKE vs ALPHA TEST AT THE CUTOFF (omm.h:406 '>' vs AlphaPasses '>='): bake with
         nextafter(cutoff, 0). Owner: OMM owner
         - [x] DONE (audit 11-27: critic X15; bc1439270 grass 4-state comment, merged a8e223f14 (19140)): fa3_ B7 stale comment rt_d3d12.hpp:9365-9368 ('Grass ... 2-state for every ray'). Owner: next twattila writer
         - B8 PTLAS env-only (siege stall, cause unknown) -> fa6_ with fa3_'s leads (instanceMask 0xFF at
         rt_d3d12.hpp:8012; cluster + units BLAS all place MAX_INSTANCES -> one slot at :7976).
-        - [ ] fa3_ UNKNOWNs: rt_reference cs_6_5 RayQuery on an OMM TLAS without the opt-in (read or build cs_6_9);
+        - [ ] fa3_ UNKNOWNs: (part 1 DONE, rfw2_ 11-29: X18's twins 52109a03a) rt_reference cs_6_5 RayQuery on an OMM TLAS without the opt-in;
         COMMON resting state (Nsight barrier / wait-for-idle count); IGN uniformity over 64 frames (CPU histogram).
         Owner: critic -> owners
         fa2_ DONE (27 min; fidelity\restir_gi_sharc_fog.md; trees AM 9dc3b64dc, S3 ec96c503c, S5 f370cd3bd, FG
@@ -22043,6 +22051,8 @@ heading text are in HANDOFF_ARCHIVE.md)
         receiver's FirstRange counts twice (surface + sky) -> p_hat = 0 past FirstRange (one line). Test sky_range 2 m.
         Owner: same
         - [ ] fa2_ B3 REFLECTION REUSE (:1662) is U2-type (diffuse bounce reservoir, constant 1/2 MIS over unequal
+          rfw2_ (11-29): the 3a 'weight bias' = X03 (ATN-gated, only if he uses From ReSTIR GI); wave 2 item 7 + G4
+          name it.
         supports, no texel-to-pixel Jacobian, mean mixed with integral) -> generalized balance, p_hat_B = 0 outside B's
         support. Owner: same (with pds2_'s 3a 'From ReSTIR GI' fix)
         - [x] DONE (audit 11-27: critic X04; c5697db47 temporal shift with Jacobian, merged W3 3415dba18): fa2_ B4 TEMPORAL SHIFT WITHOUT THE RECONNECTION JACOBIAN (RTXDI applies one; previous origin not stored;
@@ -22075,7 +22085,7 @@ heading text are in HANDOFF_ARCHIVE.md)
         PTLAS = TEST-ONLY (RENODX_TW_PTLAS + NVAPI cap, rt_d3d12.hpp:590-630; recorder refuses it :1567); CLAS,
         templates, cluster BLAS on by default. PTLAS REJECTION STILL HOLDS after BUG-1 / BUG-2 (stall from 10-27 had
         mask 0xFF + one cluster BLAS too; the 0.1-0.45 ms bound is our own TLAS build). 6 STALE: A18, C2, C5, C6, C7, C12.
-        - [ ] fa6_ BUG-3 rt_cache_fill built cs_6_5 only (4 plain allocateRayQuery, no OMM flag) traces the OMM TLAS
+        - [x] DONE (rfw2_ 11-29: X18 b499c3473 + 52109a03a + 08bfd4e09, merged fe8ff5078; build.ps1:218): fa6_ BUG-3 rt_cache_fill built cs_6_5 only (4 plain allocateRayQuery, no OMM flag) traces the OMM TLAS
         under dxr12_ (rt_d3d12.hpp:4033) = undefined (Raytracing.md:6588) -> add it to build.ps1's cs_6_9 OMM variant
         loop (:57-58). Test: static DXIL check that no v1 allocateRayQuery runs on a dxr12_ device; today's headers
         must fail. (fa3_'s rt_reference UNKNOWN is the same class.) Owner: next RT writer after the merges
@@ -22302,6 +22312,7 @@ heading text are in HANDOFF_ARCHIVE.md)
         501 blocks + 497 guards; the audit tables tag ~140 sites directly, the rest when first touched; tags land with
         the critic's waves, comment-only tag commits = byte-identical DXIL. Owner: done
         - [ ] cbd_ NEW UNCITED ITEMS (not in the audit lists; step 3 code on atn-mods): ReGIR 64 / 32 -> 16 / 8 + the 2 m
+          rfw2_ (11-29): closes when W0c part a (c6f9ddf2f) + wave 2's W2-* items + T5 are merged. Owner: coord.
         cell; TORCH_CANDIDATES 8 -> 2; RabSampler leaves RTXDI's seeding; RegirLights' 128-light cap; RefRouteIncoming
         (the reference judge's light set changed); + others in testbin\scratch\cbd_\flags_a.tsv. Each: cite, 'ours:
         why' with numbers, or fix. Owner: step 3 follow-ups (with pd3c_ S1 / S2 / S5, after the 4c merge)
