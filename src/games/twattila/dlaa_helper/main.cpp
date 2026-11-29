@@ -227,8 +227,9 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     return static_cast<int>(failed_step);
   }
 #if defined(RENODX_RECORDER)
-  // The recorder build's player: "<any> play <recording folder> [<dump folder>]" (below, once Nsight Graphics' activity is up);
-  // the helper's own log held shut until then (its open below fails instead of emptying it: the player logs into its own).
+  // The recorder build's player: "<any> play <recording folder> [<dump folder>] [--no-dred]" (below, once Nsight
+  // Graphics' activity is up); the helper's own log held shut until then (its open below fails instead of emptying it:
+  // the player logs into its own).
   const std::vector<std::wstring> play_arguments(arguments, arguments + argument_count);
   const bool play = play_arguments.size() >= 4 && play_arguments[2] == L"play";
   // The resident: "<any> serve <recording>\frame_<N> <control folder> [--nsight] [--no-dred]" (rt_serve.h), its log resident.log there.
@@ -289,21 +290,26 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
 #if defined(RENODX_RECORDER)
   // The player: a recording's requests on a scene of its own on the first adapter, no game (rt_d3d12.hpp PlayRecording; Nsight
   // Graphics' frame boundary before each trace); its dump <recording>\play by default, its log renodx-tw-play.log there.
+  // "<any> play <recording folder> [<dump folder>] [--no-dred]": DRED's details on (a lost device's report, as the
+  // resident's), --no-dred last turns them off (the cost plays: their timing as before DRED was on).
   if (play) {
     if (log_file != nullptr) fclose(log_file);
     if (kept_log != INVALID_HANDLE_VALUE) CloseHandle(kept_log);
     // Its log in its dump folder, beside its outputs.
     const std::filesystem::path recording = play_arguments[3];
-    const std::filesystem::path dump = (play_arguments.size() >= 5) ? std::filesystem::path(play_arguments[4]) : recording / L"play";
+    const bool dred = play_arguments.back() != L"--no-dred";
+    const size_t named_arguments = play_arguments.size() - (dred ? 0 : 1);
+    const std::filesystem::path dump = (named_arguments >= 5) ? std::filesystem::path(play_arguments[4]) : recording / L"play";
     std::error_code made;
     std::filesystem::create_directories(dump, made);
     _wfopen_s(&log_file, (dump / L"renodx-tw-play.log").c_str(), L"w");
+    LogWithTime(std::format("[TW player] DRED details {} (--no-dred: off).", (dred ? "on" : "off")).c_str());
     ComPtr<IDXGIFactory4> play_factory;
     ComPtr<IDXGIAdapter1> play_adapter;
     auto player = std::make_unique<twattila::dlaa_helper::RtScene12>();
     std::string report;
     const bool played = SUCCEEDED(CreateDXGIFactory1(IID_PPV_ARGS(play_factory.GetAddressOf())))
-                        && SUCCEEDED(play_factory->EnumAdapters1(0, play_adapter.GetAddressOf())) && player->Initialize(play_adapter.Get(), folder, false)
+                        && SUCCEEDED(play_factory->EnumAdapters1(0, play_adapter.GetAddressOf())) && player->Initialize(play_adapter.Get(), folder, dred)
                         && player->PlayRecording(recording, dump,
                                                  [&] {
                                                    NGFX_FrameBoundary_D3D12_Params boundary = {.version = NGFX_FrameBoundary_D3D12_Params_VER,
