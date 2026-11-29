@@ -2258,19 +2258,27 @@ static void TestTiers() {
       const std::string label = std::format("{} {}x{} {:.0f} samples{} (pick: {} tier)", what, frame.camera.width,
                                             frame.camera.height, samples, (settings == &softer) ? ", Softer" : "",
                                             picked_short ? "512" : "1920");
-      CompareRuns(label.c_str(), ours, theirs, same, 0);
+      // Not vacuous: more than 100 pixels over half (the smallest frame's 178 at 320 x 180).
+      CompareRuns(label.c_str(), ours, theirs, same, 100);
       if (same && settings == &softer) {
-        // CompareRuns' apart: no run of one side gives a value a run of the other gave.
+        // CompareRuns' apart: no run of one side gives a value a run of the other gave; and over 100 pixels with a
+        // penumbra in every run of both (stable, not 0).
         int apart = 0;
+        int with_penumbra = 0;
         for (size_t pixel = 0; pixel < our_penumbra[0].size(); ++pixel) {
           bool shared = false;
+          bool stable = true;
           for (const auto& our_run : our_penumbra) {
             for (const auto& their_run : their_penumbra) shared = shared || our_run[pixel] == their_run[pixel];
+            stable = stable && our_run[pixel] == our_penumbra[0][pixel];
           }
+          for (const auto& their_run : their_penumbra) stable = stable && their_run[pixel] == our_penumbra[0][pixel];
           apart += shared ? 0 : 1;
+          with_penumbra += (stable && our_penumbra[0][pixel] != 0) ? 1 : 0;
         }
-        std::printf("   %s: penumbra %d of %zu pixels apart\n", label.c_str(), apart, our_penumbra[0].size());
-        CHECK(apart == 0 && !our_penumbra[0].empty());
+        std::printf("   %s: penumbra %d of %zu pixels apart, %d with one\n", label.c_str(), apart,
+                    our_penumbra[0].size(), with_penumbra);
+        CHECK(apart == 0 && with_penumbra > 100);
       }
     }
     return picked_short;
