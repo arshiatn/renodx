@@ -758,6 +758,7 @@ Rebuild it when boxes change; the boxes themselves are the record.
 - DRED IN THE PLAYER: helper main.cpp:306 starts DRED with details = false, so J3' ... | coord -> wave 2 (main
 - REFERENCE DISK (ATN): J0 ~100 + X08 ~108 + J2 up to ~255 + J3 ~75 = ~540 GB of r ... | ATN
 - DISK USE (ATN 11-28: 'why so much space? we are wasting'; 'older or next GPU stu ... | del_ / uslp_ -> coord
+- F-T1K reset fidelity (sft1k_ NIT 6, lab-only): after ResetTo, set 1 of the kept ... | coord
 - F-T1 moving-frame deviations + edge / box cases (j23p_ 'Round 23' step 5b: Start ... | coord
 - F-T1 Start Past half: before WH3's 'No Black Patches on Trunks (Experimental)' l ... | coord
 - F-T1 multi-ray timing (rt_path / rt_path_ser at Light Bounce Rays >= 2): the for ... | coord -> the next recording / game run
@@ -20585,6 +20586,15 @@ heading text are in HANDOFF_ARCHIVE.md)
           -> gl_ D6 STARTED 07:10 (~19-20 GPU min, ~14 GB; quiet-CPU check before the cost plays + Nsight).
           -> ft1_ round 6 (NITs 1-5, dxc proofs, no helper build until D6 ends) STARTED 07:10.
           If D6 PASSES: merge w4b2_1128 + F-T1K (cherry-pick 43981f029..tip onto 747223522; --no-ff) -> wave 2.
+          ft1_ round 6 DONE (sft1k_ NITs 1-5): f88c98e42 on ft1_1129 (pushed; host C++ only, not compiled yet:
+          helper build after D6). zero made before RecorderList(); first_hop named; braces; comments. dxc: 3
+          controls byte-equal as before; 10 rt_path configs = 30ba1366d's; merge-tree onto 747223522 clean
+          (68ec8aa5a). Merge tip = f88c98e42 after its helper build + D6 PASS.
+        - [ ] F-T1K reset fidelity (sft1k_ NIT 6, lab-only): after ResetTo, set 1 of the kept starts is zero even when
+          the live scene's set 1 held starts. Matters only if an A/B compares a first pass with reset passes in
+          frame 1. Fix cost (ft1_): +1 4K RGBA32F (~133 MB) per snapshot + one copy per ResetTo; as a ResourceRow it
+          changes the RecordingLayout hash (old recordings stop loading, state.bin +133 MB); a snapshot-only list
+          avoids that (second path). Decide when a reset-pass A/B needs it. Owner: coord.
         - [ ] F-T1 moving-frame deviations + edge / box cases (j23p_ 'Round 23' step 5b: StartPast + the non-planar
           start on this frame's camera / TLAS under motion): prove on a moving recording before F-T1's Start Past
           half or a moving-camera claim. Owner: coord.
