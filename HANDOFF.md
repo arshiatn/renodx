@@ -19074,6 +19074,15 @@ heading text are in HANDOFF_ARCHIVE.md)
           writes sss_bend*.cs_5_0.hlsl + bend_sss_gpu.hlsli (15 folders, M8 port gate each) -> it waits for
           d11rev2_1129 (one writer: sss_bend.cs_5_0.hlsl) to pass its reviews + merge, then branches from it (its X0
           proof needs the 16-slot race map at HEAD).
+          rd11p_ code review of d11rev2_1129 168c4a381: GO after 2 MUSTs (add-on's 10 Bend csos re-compiled: equal;
+          slot indexing u5 0-7 / u6 8-15 right, each 1.59 GB < 2 GB; the 2nd replay compare is real; the patch applies
+          cleanly at 620049332, whose 5 plain csos are the capture's): (1) --against reads past its buffers on a
+          race_tuples.bin with another slot count -> size check; (2) d11p_verdict.py can't parse the new lines (every
+          frame would read UNJUDGED) -> regexes + Rev 2 rules + plan Rev 2 + new pins. + SHOULDs (RACE_SLOTS >= 2, all =
+          false when the race build didn't run, again.mismatches, partial-failure reset, role names, -Out required,
+          WARP -RaceSlots 4 + a flipped-byte control). -> d11p_ round C1 (code) + C2 (620049332 worktree build,
+          verdict / plan Rev 2) STARTED 04:55 -> Sonnet High final -> merge d11rev2_1129 -> gl_ 5090 self-test +
+          Rev 2 H0; then S1 branches from it.
         - [ ] SSR A/A re-run (ssr.resolve#5 UNJUDGED: 21 outliers in slots 0 / 3 on 15900; cause first: clocks /
           power state?) before R2b / R4's timing. Owner: d11p_ / gl_.
         - [ ] Draw-hosted replay (ao.draw, bounce.sun_draw, sss.lights) + AO / bounce twins: needed before A1 / A2 /
