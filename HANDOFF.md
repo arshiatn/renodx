@@ -777,11 +777,8 @@ Rebuild it when boxes change; the boxes themselves are the record.
 - API JOBS (ATN 17:16: $200 Console credit on each of his two accounts; the key he ... | ?
 - HARNESS W6 (j23p2_ round 6 STOPPED for usage 17:28 at a safe point; SC\j23p2_\ha ... | ?
 - API digest boxes (coord unless named; digest section 4): | ?
-- sbx_: save Stage B v2 design + R-int census (private) + handback from recovered; ... | ?
-- G10: pools fix by Edit (.r5 backup), selftest, new $VerdictPin, re-judge results ... | ?
-- G2: g2_job M1 re-table + S1-S5, dry run on chain 3, then ~5 GPU min resume (path ... | ?
-- G9: g9_job Test-Path + catch + exit 6 (same catch in x19 g4 g1 g6 j0 x08 osr2_hw ... | ?
-- w6: M1 gpu_flicker '&& reflect_flicker == 0', gpu_proven defaults, rebuild, shor ... | ?
+- G9: fix APPLIED 21:3x (.before_api; parse 0; dry run ready); RUNNING in chain 7 ... | ?
+- w7 BUILT 21:4x (src_w7 = w6 + patch_w7_defaults.py: M1, S2 RR_MOTION_READ stays ... | ?
 - G1: ATN answers run / variant (digest Q11); then M1-M4 + w7 build + 42 runs | ?
 - G3: settle X23 nondeterminism MUST 1, extract w3p2_ scripts, 10 builds, ~19-25 G ... | ?
 - G5: rule c1000 (ATN Q10); Step 0 NO_MASKS; (b) tolerances MUST 1 | ?
@@ -21569,11 +21566,23 @@ heading text are in HANDOFF_ARCHIVE.md)
           21 / 21 pairs equal (6 G6 'DIFFER' = only the printed folder path; 0 bin + 0 non-path stdout diffs), half probe
           63488 / 63488, ao_pan 8.7 s (w5 12.1, w4 20.8, w3 271.5), still ~6.5 s (helper round trip), GPU-force ~8 s vs CPU ~18 s.
         - [ ] API digest boxes (coord unless named; digest section 4):
-          - [ ] sbx_: save Stage B v2 design + R-int census (private) + handback from recovered; ATN decisions 1-9
-          - [ ] G10: pools fix by Edit (.r5 backup), selftest, new $VerdictPin, re-judge results_20261129_173600 on CPU
-          - [ ] G2: g2_job M1 re-table + S1-S5, dry run on chain 3, then ~5 GPU min resume (path_)
-          - [ ] G9: g9_job Test-Path + catch + exit 6 (same catch in x19 g4 g1 g6 j0 x08 osr2_hw), then ~22 GPU min
-          - [ ] w6: M1 gpu_flicker '&& reflect_flicker == 0', gpu_proven defaults, rebuild, short re-proof, w6 in
+          - [x] sbx_ texts SAVED 21:4x: RN\attila64\designs\pk8_stage_b_v2_design.md + pk8_b_census_rint.md (private),
+                RN\handoff_plan\handbacks\sbx__handback.md. [ ] ATN decisions 1-9 (digest section 2)
+          - [x] G10 RE-JUDGED 21:3x (no rerun): verdict round 6 DDD254AC (pools from the profile, own frames; .r5 kept),
+                SELF-TEST PASS, $VerdictPin re-pinned (g10_job.ps1.before_r6), dry run 0. results_20261129_173600\verdict_pools.txt:
+                NO RESET in 8 x 600 frames per arm, pools flat 704 meshes / 109 MB, nowait 4053 / 4096 overlapped, CPU wait
+                -14.3 ms (SE 0.19) READ. 'Remove the wait' still needs the must-hang control at ATN's home slot.
+          - [x] G2 DONE 21:4x: M1 (re-table with the arm's fin_ headers, proven on chain 3: 4 frames, ser_one 3.930) + S1-S6
+                in g2_fix (ns_evidence FD2600EE, reader 5DC4B103 with byte 31 / 96 tests; .before_api kept); resume on chain 3's
+                results: all PASS (A/A, sensitivity, X13 cost forest +0.08 % / city -0.13 %, light byte-equal, reorder ran);
+                Nsight REPORT rt_path_ser_one hitobj 4.253 vs hint 4.444 ms/frame (-4.30 %). The tables were UTF-16 (PS 5.1
+                '*>'): converted (.utf16 kept), re-read on the CPU (g2_table_utf8.txt), job now writes UTF-8 (.before_utf8).
+          - [ ] G9: fix APPLIED 21:3x (.before_api; parse 0; dry run ready); RUNNING in chain 7 (coord_\chain7_g9_w7.sh).
+                [ ] same catch in x19 g4 g1 g6 j0 x08 osr2_hw + the other *_job.ps1 before their next real run
+          - [ ] w7 BUILT 21:4x (src_w7 = w6 + patch_w7_defaults.py: M1, S2 RR_MOTION_READ stays CPU, gpu_proven = flicker_frames
+                == 0 only, gpu_flicker on by default; 4K E4F529B4); re-proof proof_w7.ps1 plan_w7.txt (38 runs: G6 six + x20d
+                vs w6, x20c x6 gpu vs cpu incl. S4 s0 + F7 still, s2 x10 vs w6 cpu, M1 lrflicker, S3 vflicker, S1 chk) in chain 7.
+                Was: w6: M1 gpu_flicker '&& reflect_flicker == 0', gpu_proven defaults, rebuild, short re-proof, w6 in
                 w5_g6_pairs (33 settings) before the G6 re-pin; install into pdi1_harness_src (j23p2_)
           - [ ] G1: ATN answers run / variant (digest Q11); then M1-M4 + w7 build + 42 runs
           - [ ] G3: settle X23 nondeterminism MUST 1, extract w3p2_ scripts, 10 builds, ~19-25 GPU min, 20.9 GB
