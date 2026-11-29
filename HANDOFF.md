@@ -20028,6 +20028,15 @@ heading text are in HANDOFF_ARCHIVE.md)
           re-run; 3 report-only NITs, no reading change: cite :4484 not :4495, '!=' wording for non-reproducible plays,
           no direct self-test of d3_read :219). -> gl_ D3 STARTED 03:14 (pins checked before the lock; verdict
           by the frozen d3_plan.md -> scratch\gl_\j3\d3.md).
+          D3 DONE 03:22 (gl_, scratch\gl_\j3\d3.md; pins matched; 8 / 8 plays sound, every switch taken; lock 7.7 min,
+          ~8 GB, D: 902 free; exit 0). D3-3 (history) CARRIES: removed 1.006 +- 0.008 = the ReSTIR temporal history
+          carries ALL of the excess (persistence / age cap, Validate's asymmetric count / weight cuts rt_path :1120-1126,
+          or the history cap :1294-1295). D3-1 CARRIES 0.774 but on moved & leaf only (0.934; not-leaf 0.422 PARTIAL) =
+          G's own visibility-only control mismatches at leaves (rt_scene.hlsli:328-330): no box, but G's re-gate needs
+          a leaf-matched control. D3-2 (spatial merge) ADDS excess (-0.413), D3-4 (neighbour visibility) -0.000 and D3-5
+          (W clamp) 0.006 DO NOT CARRY. D3-6b == P4 bytes (no tests-paths swap under NO_REUSE). -> x10c_ 'After D3'
+          (the history fix design, prior art first: RTXDI ReSTIR GI age cap + boiling filter; the smallest split /
+          proof; G's leaf-matched control) STARTED 03:23. w4b2_1128 merge + wave 2 still wait.
           J3 RUN 2 DONE 00:34 (gl_, scratch\gl_\j3\verdict2.md): X09 gate exit 1. e4 FAIL (control / fixed moved
           -25.886 %, limit 14.327 %, expected up, went DOWN); e5 CONTROL FAILED TO FAIL (no texel moved between the
           hold-outs); e4off PASS +71.265 % (limit 0.2 %, up). Digests PASS, 12 cost plays reused, Nsight retry exit 0, no
