@@ -21093,6 +21093,20 @@ heading text are in HANDOFF_ARCHIVE.md)
           (A5CE614A -> A0BD4EB6, pin updated in g2_job :37), the Nsight move in a try -> STOP; offline: held log read 23 B
           no stop, held move caught, none = STOP; g2_job 08CC5BC3, dry run 0. G2 READY (~36 GPU min, 12.3 GB D:): runs
           after the G7 / G8 / G4 chain and once no build runs (timing job), then G9.
+          GPU CHAIN 1 STOPPED (exit 6 after G8; lock waited 09:48-09:56 on ns_busy = j23p2_'s WARP processes): G7 r0 ran
+          (SOME FAILED 3 = leaf / sail / compact alpha with light through leaves off = an accepted run status) then
+          Save-RunEvidence threw: ReadAllBytes on run_ref's helper log still held by the run's helper -> no verdict (exit
+          3). G8: 4 replicates ALL PASSED, then STOP 'no helper log lines' on g8_defensive_r1 (exit 6). ROOT CAUSE (one):
+          the helper opens renodx-tw-dlaa64.log anew ('w', dlaa_helper\main.cpp:243) at every start, so the size-before
+          tail is EMPTY on a same-length rerun and misses the head on a longer one; plus no wait for the run's helper in
+          jw2_common. FIX (coord 10:03, backups scratchpad bak_1005\): jw2_common + path_common: Move-HelperLogAside before
+          each run (old log -> <log>.<stamp>.old, never deleted), Save-RunEvidence waits / ends the run's helper (Stop-
+          RunHelper 60 s = sk2_ S1) and reads the WHOLE new log with FileShare.ReadWrite; g9 / x19 a KILLED run stops the
+          job (sk2_ round 2 S2). Offline 4 / 4 (same-length rerun, held by a writer, no log = STOP, removal = STOP); dry
+          runs x19 / g8 / g4 / g2 / g9 all 0. Old outputs MOVED (not deleted): D:\RenoDX_refs\x19\stopped_0956\ (12
+          files), D:\RenoDX_refs\path_g8\stopped_0959\ (r0 / r1 x 2, ~2.8 GB) -> delete offer after the verdicts.
+          CHAIN 2 STARTED 10:03 (same script). A short Sonnet read of this fix = when usage allows (fail-closed: a
+          wrong evidence read only stops a job).
         - [ ] G5 ref_compare BANDS (j23p2_ H6): ref_compare.py needs near / mid / far masks from harness_reach.bin (the
           3-line text in scratch\j23p2_\handback.md); without it G5 = INVALID (fail-closed). Owner: coord -> trace_
           (g5's owner) next slot.
