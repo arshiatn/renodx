@@ -19364,6 +19364,13 @@ heading text are in HANDOFF_ARCHIVE.md)
           self-check 3 / 591124 (0.0005 %) WITHIN BOUND even on WARP; structure EQUAL; exit 0. T1 regression (C1,
           -Frames 4): counts = round 2. -Check never runs --pair (manual / Nsight only). -> rt2_ (Opus xHigh review)
           STARTED 07:48 -> Sonnet final -> gl_ -Hardware C3 (T2) + C1 (T1 on the new exe).
+          rt2_ DONE (Opus xHigh): GO after 1 MUST. Bindings / march / light mode (b3.y = 1 -> sss_bend.cs:209-237,
+          InterlockedAnd on u3) / command signature (DISPATCH stride 12; 83648 groups -> 65535 x 2 x 1) / wrapper all
+          match d274d035f; the CPU port matches the HLSL op for op (exact to the source; a too-small covered set fails
+          closed via vacuity / structure); finish keeps T1's behaviour; the cso compare reads d11cap_1129's embed.
+          MUST: build.ps1:64-65 a missing embed passes ('not compared') -> throw. SHOULDs: a march that never ran
+          exits 3 / 0 (-> twin-changed <= bound x covered = exit 5); bad-input UB (args formula, waves_y wrap,
+          size_t, finite settings, blob sizes); pin -Tree to d274d035f + clean. 8 NITs. -> t1_ T2 round 2 STARTED 08:00.
           -> d1_ (Opus High, branch d1_1129 from 4047811f6): D1 spike S0-a (amd64 on HEAD + the capture tree, no src\
           edit) + S0-b (WARP, ao.draw#0 / bounce.sun_draw#3 of C1 15900, sss.lights#4 of C3 24120) STARTED; stops
           before S0-c (gl_, 5090, <= 2 GPU min).
