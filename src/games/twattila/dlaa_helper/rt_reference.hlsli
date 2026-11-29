@@ -136,8 +136,11 @@ static const uint REF_DIRECT = 512u;
 // candidate's copies of 2.6, so a player's shaders stay byte-identical; either side broken must fail the same comparison.
 static const uint REF_BREAK_SHIFT = 10u;
 static const uint REF_BREAK_NOCAL = 1u;       // RefSky without its calibration (the raw cube: open sky off by OpenSky / E_cos)
-static const uint REF_BREAK_RANGE_HALF = 2u;  // REF_PATHS: the first ray reaches half the integral's range (dark in crevices)
-static const uint REF_BREAK_CONE2 = 3u;       // the sun's disk twice its radius (penumbrae twice as wide, open ground unchanged)
+static const uint REF_BREAK_RANGE_HALF = 2u;  // REF_PATHS: the first ray reaches half the integral's range; past
+                                              // it the ray takes the sky (RefIncoming's miss branch, :474-479):
+                                              // with Path-Traced Ambient the reference BRIGHTENS, without it darker
+static const uint REF_BREAK_CONE2 = 3u;       // the sun's disk twice its radius: the receiver's penumbra (variant
+                                              // lout) twice as wide; in the bounce only at path hits (averages out)
 static const uint REF_BREAK_ONELIGHT = 4u;    // RefLights: the first local light only
 static const uint REF_BREAK_NO_G2G1 = 5u;     // REF_REFLECT: every visible-normal sample above the horizon weighed 1, not G2 / G1
 // The word's bit 14 (RENODX_TW_REF_INSIDE=dark): a hit inside a solid (RefNearest's `inside`) ends its path with no light;
