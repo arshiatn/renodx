@@ -760,6 +760,7 @@ Rebuild it when boxes change; the boxes themselves are the record.
 - REFERENCE DISK (ATN): J0 ~100 + X08 ~108 + J2 up to ~255 + J3 ~75 = ~540 GB of r ... | ATN
 - DISK USE (ATN 11-28: 'why so much space? we are wasting'; 'older or next GPU stu ... | del_ / uslp_ -> coord
 - F-T1K reset fidelity (sft1k_ NIT 6, lab-only): after ResetTo, set 1 of the kept ... | coord
+- O-SR2 NEEDS A POST-X26 CAPTURE (jw2_ J3 INVALID): the day1 capture was made on d ... | coord -> the next day1 capture run
 - F-T1 moving-frame deviations + edge / box cases (j23p_ 'Round 23' step 5b: Start ... | coord
 - F-T1 Start Past half: before WH3's 'No Black Patches on Trunks (Experimental)' l ... | coord
 - F-T1 multi-ray timing (rt_path / rt_path_ser at Light Bounce Rays >= 2): the for ... | coord -> the next recording / game run
@@ -20790,6 +20791,25 @@ heading text are in HANDOFF_ARCHIVE.md)
           trace_ 90, rpath_ 45; T4 exe section compare; P4 cites Tales' rt_path :40-48; IGN `dev:`). Boxes closed
           (commits checked in atn-mods): F16 AUDIT LIST, fa3_ B1 / B2 / B6, fa6_ BUG-3, fa3_ UNKNOWNs part 1.
           Forwarded 08:19 to path_ / trace_ / scene_ / jw2_. GPU queue ~267 GPU min, >= 116 GB until jw2_'s re-sum.
+          jw2_ DONE (26 min, est 45; no GPU; worktree .claude\worktrees\jw2_ on jw2_1129 = ecfdf819c, no commits, junctions;
+          handback jw2__handback.md). RULE SLIP: a recursive grep of round_notes\ (stopped after 2 min). J3 O-SR2
+          (CPU / WARP; `dev:` replays the real ssr00 / ssr01 draw instead of a tw_sssr_hits copy) = INVALID by its own
+          fidelity rule (amended once after one trial frame, before the judged run, stricter): C2a 19021 hit sets
+          differ 16.9 % (5 frames pass 1.7-3.9 %). Coord checked: the day1 capture tree d274d035f does NOT contain X26
+          (8f8bf5d62), which explains the control being nearer the capture. Indicative, day1 only: cap 64 = 19-837 px a
+          frame (<= 0.011 % of drawn px), cap 16 = 18-43 % of the control's hits. J1 / G7 X19 scripted, NOT READY (H3).
+          J2 / G9 READY (omm-lib 1.10 vs 1.12, 4 PT modes, 8 paired processes, control AO rays 8). Queue re-sum ~268
+          GPU min, ~167 GB (G4 ~51, G8 ~36); D: 855 GB free. -> j23p2_ (Opus High, harness H1 / H4 / H3 with
+          HARNESS_WALL_HALF_WIDTH=12 / H2, then X38 + pdi1 v33) STARTED 08:23.
+          path_ (08:23): X13 patch for scene_ ready (scratch\path_\x13_rt_scene.patch), but path__1129 already
+          carries the same hunk as 303df16c9 (bytes = the patch; P4 a9ecfc60c needs it). FILE-OWNER SLIP accepted:
+          scene_ drops S0, 303df16c9 merges with P4 after G2; scene_ keeps off TraceSurface :391-426 + the macro and
+          reports merge-tree vs path__1129. path_'s SHOULD 2 / 8 / 9 + NITs in e45739f71. P4 headers: only
+          rt_path_ser / rt_path_ser_one change; CONTROL_SER_FIRST_HINT build = base on all 121 headers.
+        - [ ] O-SR2 NEEDS A POST-X26 CAPTURE (jw2_ J3 INVALID): the day1 capture was made on d274d035f (no X26), so
+          the fidelity rule fails one frame. A valid size of X26 needs one day1 capture on today's build, then J3
+          re-run on the CPU (script SC\jw2_\osr2, rule re-registered before the run). Owner: coord -> the next
+          day1 capture run.
         - [ ] F-T1 moving-frame deviations + edge / box cases (j23p_ 'Round 23' step 5b: StartPast + the non-planar
           start on this frame's camera / TLAS under motion): prove on a moving recording before F-T1's Start Past
           half or a moving-camera claim. Owner: coord.
