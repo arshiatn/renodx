@@ -21214,6 +21214,16 @@ heading text are in HANDOFF_ARCHIVE.md)
           ATN 10:29: MAX 1 SUBAGENT from now (rtj_ runs; no new one until none runs); from 11:30 no new work: agents
           + chain 3 finish, results logged, all_plans + HANDOFF saved; ATN switches account 12:00-12:30 for the API
           Stage B (sbx_ brief ready); this session stays for his questions.
+          rtj_ RE-CHECK DONE 10:29 (SC\rtj_\review_g5_g10.md, stamped section): G10 GO (G10-A / B / C + S1-S4 closed;
+          dry run 0, self-test 18 / 18). G5 GO for a FRESH -Out only (G5-1 + SHOULDs closed, dry run 0, self-test 9 / 9,
+          67.65 GB plan; registration 10:24:30 after the last edit, 7 hashes match); T3 pattern ok. NEW MUST G5-1b: a
+          replicate stopped by a removal keeps meta.json, a rerun into the same -Out keeps it (refjob_common :84) and the
+          compares use it (fails open on CHANGE) -> move the stopped replicate aside / refuse it + exit 6 before the
+          compares, re-register. SHOULD R4-1 (G10: setup stops write reset_ = 'RESET / HANG SEEN', no reason shown),
+          R4-2 (refjob_common / evidence_text loaded unpinned in g5 / g10 jobs). NITs: detect control on any marker;
+          a held log -> exit 1 (= G10's RESET code); 'GPU reset' also matches the recorder line main.cpp:639 (never
+          set in G5 / G10). Until G5-1b: never resume G5 into the same -Out. -> trace_ ROUND 5 (10:30, the one
+          subagent); then sk2_ Sonnet second key G5 + G10.
         - [ ] G5 ref_compare BANDS (j23p2_ H6): ref_compare.py needs near / mid / far masks from harness_reach.bin (the
           3-line text in scratch\j23p2_\handback.md); without it G5 = INVALID (fail-closed). Owner: coord -> trace_
           (g5's owner) next slot.
