@@ -21027,6 +21027,23 @@ heading text are in HANDOFF_ARCHIVE.md)
           DRED on by default: every later cost play passes --no-dred), 5c2a1d616 d1_1129, b54d3119d ref__1129,
           55c5e0271 doc__1129. Main-tree checks (SC\coord_\w2m_merge_checks.sh: helper build, gated amd64 14 + x86
           3, tw_helper_lifetime amd64 + x86) STARTED 09:35. Next: D2 from 5c2a1d616 (D track ~47 GPU min).
+          path_ sk2_ ROUND DONE 09:39 (scripts only, offline stub tests; branch path__1129 unchanged c0ef7f0f7): new
+          SC\path_\path_common.ps1 30A608F4 (Assert-Pinned exit 7, Save-RunEvidence copy, Stop-RunHelper, Invoke-
+          HarnessChecked: KILLED = stop, Test-FreeRam >= 12) + run_evidence.py 48B343C7 (every run needs a helper log +
+          events file; removal / driver event anywhere = UNJUDGED). g2_job: pins job_common 1DC2D9A0 + run_evidence,
+          DXIL -ne 3, RAM, evidence + stop per play (120 s cost / 300 s outputs), Nsight evidence, re-pin, no read after a
+          stop. g4_job: refjob_common C4E59649 pin, Invoke-HarnessChecked 120 s. g8_job: x08_verdict 1F1B70A5 pin, one
+          retry only with no removal / event after 15 s, r0 meta.json stop. Readers g2_read 82CA16C9 / g4_read C6BD02CD /
+          g8_read 984D4F52 (removal / event / no_evidence self-tests = exit 5). Dry runs 0. G2 ~36 min 12.3 GB D:, G4 ~6
+          min 0.1 GB, G8 ~7 min 23.8 GB D:.
+          jw2_ sk2_ ROUND DONE 09:41: g9_verdict :118 any judged row past its bar = SLOWER / exit 1 (rule dated before data,
+          3 new self-tests), RAM >= 12 GB before the lock (g9 :87, x19 :116), x19 :42 harness_w2 1C73E0CB + WALL_HALF_WIDTH
+          =12 (X19 READY). Pins g9_job 6EA0C5F4 / g9_verdict 7E064811 / x19_job 340782A4. G9 ~22 min 0.1 GB, G7 ~14 min
+          7.2 GB.
+          COORD FIX 09:44 (path_'s find, reproduced: MethodInvocationException): jw2_common.ps1 Save-RunEvidence's empty
+          tail unrolled to $null and WriteAllBytes threw (no .helper.log) -> path_'s tail copy; 031E2A07 -> 3463F84E;
+          offline test 4 / 4 (empty / tail / removal / no log); G9 + X19 dry runs 0 (18.9 GB free); backup in the
+          scratchpad. -> sk2_ RESUMED (short Sonnet High re-check of G2 / G4 / G8 / G9 / G7 + this fix, review2.md).
         - [ ] G5 ref_compare BANDS (j23p2_ H6): ref_compare.py needs near / mid / far masks from harness_reach.bin (the
           3-line text in scratch\j23p2_\handback.md); without it G5 = INVALID (fail-closed). Owner: coord -> trace_
           (g5's owner) next slot.
