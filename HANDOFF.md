@@ -20039,6 +20039,13 @@ heading text are in HANDOFF_ARCHIVE.md)
           (W clamp) 0.006 DO NOT CARRY. D3-6b == P4 bytes (no tests-paths swap under NO_REUSE). -> x10c_ 'After D3'
           (the history fix design, prior art first: RTXDI ReSTIR GI age cap + boiling filter; the smallest split /
           proof; G's leaf-matched control) STARTED 03:23. w4b2_1128 merge + wave 2 still wait.
+          x10c_ 'After D3' DONE ~03:3x (rootcause.md): the history carries 100 %; P5 vs D3-6 only 4 % (corrects After
+          D2). Likely cause from code: PERMUTE's temporal hop skips the ContactShade move + uses an approximate origin
+          (rt_path.hlsli:1266, :1277-1301); age / Validate cuts / history cap unlikely. D4 = 7 existing-switch plays
+          (~7 GiB, ~8 min): PERMUTE off, the NO_CONTACT pair, NO_CUTS, HISTORY_PLAIN, NO_VALIDATE. Fix F-T1 ~10 lines
+          rt_path.hlsli (Ouyang 2021 + RTXDI temporal; no age cap / boiling filter). G re-gate: X09 must sit at lo after
+          the fix. Order: D4 -> F-T1 (Opus High; Opus xHigh + Sonnet High reviews) -> proof -> G -> w4b2_ merge -> wave
+          2 (~18 GPU min in all). -> j23p_ round 19 (d4_job + d4_plan, pre-registered) STARTED 03:29.
           J3 RUN 2 DONE 00:34 (gl_, scratch\gl_\j3\verdict2.md): X09 gate exit 1. e4 FAIL (control / fixed moved
           -25.886 %, limit 14.327 %, expected up, went DOWN); e5 CONTROL FAILED TO FAIL (no texel moved between the
           hold-outs); e4off PASS +71.265 % (limit 0.2 %, up). Digests PASS, 12 cost plays reused, Nsight retry exit 0, no
