@@ -19067,6 +19067,13 @@ heading text are in HANDOFF_ARCHIVE.md)
           gl_ AA -C1Only DONE ~04:5x (lock 2.6 min; PID 32028 only a NOTE now): D11P-AA-C1 floors on frame 15900:
           ssr.build#4 0.0011 ms (0.77 %), sss.compute#1 0.0036 ms (0.25 %) (report-only); ssr.resolve#5 UNJUDGED (21
           outliers in slots 0 and 3). S1 does not use the floors -> gl_ Twin -C1Only STARTED 04:50.
+          gl_ Twin -C1Only DONE 04:51 (lock 0.6 min, 8.7 MB; UNJUDGED = the planned twin gaps + TWIN-C3): D11P-S1
+          GO: sss_bend C1 occupancy 23.9 %, 40 registers / thread, 11.5 warps / SM measured (LDS-bound window
+          6.0-12.6); LDS caps 6 groups plain / 5 with the 1 KB reserve vs a register cap of 25 = Bend is LDS-bound.
+          -> S1 (Bend groupshared by sample tier, est. -0.43..0.80 ms at Recommended, exact) is worth building: it
+          writes sss_bend*.cs_5_0.hlsl + bend_sss_gpu.hlsli (15 folders, M8 port gate each) -> it waits for
+          d11rev2_1129 (one writer: sss_bend.cs_5_0.hlsl) to pass its reviews + merge, then branches from it (its X0
+          proof needs the 16-slot race map at HEAD).
         - [ ] SSR A/A re-run (ssr.resolve#5 UNJUDGED: 21 outliers in slots 0 / 3 on 15900; cause first: clocks /
           power state?) before R2b / R4's timing. Owner: d11p_ / gl_.
         - [ ] Draw-hosted replay (ao.draw, bounce.sun_draw, sss.lights) + AO / bounce twins: needed before A1 / A2 /
