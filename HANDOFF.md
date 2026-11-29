@@ -772,7 +772,6 @@ Rebuild it when boxes change; the boxes themselves are the record.
 - G5 / G7 UNREAD GB (rtj_): ask j23p2_ for the dump-list switches with H3 / H6 (G5 ... | coord -> j23p2_ + trace_
 - spec.py LOOKUP FILE (rtj_ side effect): tools\specs\lookups\L-e06ebb14db3b.json ... | ATN
 - gq2_ W3 PART 2 RE-SCRIPT INPUTS (path_: gq2_ unreachable): path_'s P3 stem names ... | coord -> the W3 part 2 scripter
-- O-SR2 NEEDS A 5090 HARDWARE REPLAY (jw2_ J3 INVALID; corrected by rtj_ 09:02): t ... | coord -> gl_'s GPU queue
 - F-T1 moving-frame deviations + edge / box cases (j23p_ 'Round 23' step 5b: Start ... | coord
 - F-T1 Start Past half: before WH3's 'No Black Patches on Trunks (Experimental)' l ... | coord
 - F-T1 multi-ray timing (rt_path / rt_path_ser at Light Bounce Rays >= 2): the for ... | coord -> the next recording / game run
@@ -21020,6 +21019,14 @@ heading text are in HANDOFF_ARCHIVE.md)
           changes / recent / keep-list worktrees, the 32-bit render_mt ETLs + ebo (ATN). C: 780 -> 861, D: 855 -> 867 GB.
           GPU 09:32: coord runs J3 hw (osr2_hw_job.ps1 sha d2092c37c666bfc5, ~2 min) then T3 (t3_job.ps1 c38605af6212cfe1,
           t3_verdict.py 5b0d698b49f08203 pinned here before data, ~5 min); lock free, RAM 16.8 GB, no builds.
+          GPU DONE 09:3x (coord, lock free, RAM 17 GB, no builds): J3 hw = X26 LIVE in day1 only (C1 / C2a / C3 at 4K;
+          the control takes hits today's build drops, cap 64; e.g. C3 ssr00 0.25 q: 0.19 % of pixels, 1 q: 0.01 %;
+          C2a 0.000-0.003 %), exit 0, 1.0 min. T3 PASS (default play DRED on, --no-dred off, both played; 8 / 8
+          self-tests; lock held 0.6 min; dumps 0.00 GB in D:\RenoDX_refs\t3).
+          MERGED 09:35 (--no-ff, pushed): b0f7b4fae scene_ S1, 8b796a603 path_ P1-P3, b488b34ec trace__1129 (player
+          DRED on by default: every later cost play passes --no-dred), 5c2a1d616 d1_1129, b54d3119d ref__1129,
+          55c5e0271 doc__1129. Main-tree checks (SC\coord_\w2m_merge_checks.sh: helper build, gated amd64 14 + x86
+          3, tw_helper_lifetime amd64 + x86) STARTED 09:35. Next: D2 from 5c2a1d616 (D track ~47 GPU min).
         - [ ] G5 ref_compare BANDS (j23p2_ H6): ref_compare.py needs near / mid / far masks from harness_reach.bin (the
           3-line text in scratch\j23p2_\handback.md); without it G5 = INVALID (fail-closed). Owner: coord -> trace_
           (g5's owner) next slot.
@@ -21047,7 +21054,7 @@ heading text are in HANDOFF_ARCHIVE.md)
         - [ ] gq2_ W3 PART 2 RE-SCRIPT INPUTS (path_: gq2_ unreachable): path_'s P3 stem names, the null bit
           RENODX_TW_REUSE_HISTORY_PLAIN and scene_'s skywhite helper are in path__handback.md; gq2_ (or its
           successor) re-scripts W3 part 2 after P3 + j23p2_'s H4. Owner: coord -> the W3 part 2 scripter.
-        - [ ] O-SR2 NEEDS A 5090 HARDWARE REPLAY (jw2_ J3 INVALID; corrected by rtj_ 09:02): the INVALID is WARP
+        - [x] DONE (coord 09:32, J3 hw on the 5090: X26 LIVE in day1 only, C1 / C2a / C3 at 4K; verdict exit 0, ~1 GPU min; SC\jw2_\osr2\hw\verdict_hw.txt): O-SR2 NEEDS A 5090 HARDWARE REPLAY (jw2_ J3 INVALID; corrected by rtj_ 09:02): the INVALID is WARP
           replay fidelity on a few-hit frame (C2a 19021), not X26 (the d274d035f capture = the control arm, so no
           post-X26 capture is needed). A valid size of X26 = J3 re-run as a hardware (5090) replay under the GPU
           lock (script SC\jw2_\osr2 after jw2_'s wording fixes, rule re-registered before the run). Owner: coord ->
