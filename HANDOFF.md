@@ -19131,6 +19131,9 @@ heading text are in HANDOFF_ARCHIVE.md)
           split-half once raw exists; outlier rate info only. D2: GPU-resident restores + raw per-sample + real
           GPU clock, then a new A/A baseline. s1_ told (T gates on median stability). 5090 self-test call found
           (--self-test <empty folder> --race-map ...) -> gl_ STARTED 05:47.
+          gl_ 5090 self-test DONE 05:50: Rev 2 exe CA5DD80A132FAB11 (no --warp) PASS (0 failures), exit 0; 665 race
+          pixels, 0 no-writer; second real-build replay equal; all 3 controls caught their change; lock via the job
+          scripts' own Enter-GpuLock / Exit-GpuLock (wrapper scratch\gl_\d11p\selftest_5090.ps1); 88 MB kept.
         - [ ] ATN: lock the GPU clocks for timing runs (nvidia-smi --lock-gpu-clocks; a system setting, your call)?
           It removes the clock suspect from the A/A tail; runs then measure at the locked clock and it must be reset
           after. SetStablePowerState (in-process) needs Windows Developer Mode. Owner: ATN.
