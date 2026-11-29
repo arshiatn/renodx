@@ -788,7 +788,19 @@ Rebuild it when boxes change; the boxes themselves are the record.
 - r6: helper opens RR then RT in series (2.7 s a run) -> helper item + HARNESS_PHA ... | ?
 - Last ride: 6 plan edits, a64_ab patch g, P1 rehearsal, ATN Q1-Q8 | ?
 - Smoke: Rev 1 with M1-M5 (Fable, other account); RT reflections TW: step 0 census ... | ?
-- ATN: fix the other account's key (org / workspace with the $200) | ?
+- ATN: fix the other account's key (org / workspace with the $200) 11-29 NIGHT RES ... | ?
+- API res jobs 11-29: copy design/plan texts from D:\RenoDX_api\api_res_* to scrat ... | ?
+- G3: copy out\w3p2_ to SC\w3p2_, Opus key, build x10, selftest, dry run, ONE lock ... | ?
+- G5: ATN picks c1000 rule (A any / B 'all'); Step 0 + PA4, key on sec 3, (a) w7 p ... | ?
+- G5: ask j23p2_ whether the night scene's sun term (sun off, 256 rays) is intende ... | ?
+- WARP crash: run_brief stage 0-4 (4 dumps with cdb + public symbols, HIDDEN/exact ... | ?
+- WARP crash: apply corrections.md (HANDOFF :21616, :21093, j23p2_ :106/:229) + wa ... | ?
+- r6: P0 write check, w8a (X0 + stamps), WPR capture, w8b (X1/X3); ATN: X6 + helpe ... | ?
+- Last ride: key the 16-edit patch g diff (untested), ATN Q1/Q5/Q8, P1 rehearsal, ... | ?
+- Smoke shadows: V0 CPU fit now, Sonnet check of Rev 1, Q4 bridge (coord), V1 ~5 G ... | ?
+- RT reflections TW: step 0 census (45-60 min read only); ATN decision 4; steps 1- ... | ?
+- play_bounce_rays + OMM comment diffs by Edit in the next helper commit; multi-ra ... | ?
+- F-T1K Start Past + moving-frame start: close per ft1k audit (play's first set-1 ... | ?
 - G5 ref_compare BANDS (j23p2_ H6): ref_compare.py needs near / mid / far masks fr ... | coord -> trace_ (g5's owner) next slot
 - G10 MESH GROWTH (j23p2_): G10's reader tracks the harness status line 'N meshes ... | trace_ before G10 (sk2_ says MUST or not)
 - WARP CRASH (j23p2_): HARNESS_FRAME_SLEEP=3000 on WARP -> the helper crashes in d ... | trace_ (helper stall path)
@@ -21607,6 +21619,24 @@ heading text are in HANDOFF_ARCHIVE.md)
           - [ ] Last ride: 6 plan edits, a64_ab patch g, P1 rehearsal, ATN Q1-Q8
           - [ ] Smoke: Rev 1 with M1-M5 (Fable, other account); RT reflections TW: step 0 census + 3 MUSTs addendum
           - [ ] ATN: fix the other account's key (org / workspace with the $200)
+          11-29 NIGHT RES JOBS (ATN, API credit, $45.98; all 8 success, 0 refused writes): res_smoke, res_rtrefl, res_lastride
+          (Fable), res_r6, res_g5gpu, res_warp, res_gpuplan + digest2 = D:\RenoDX_api\api_digest2\digest.md (texts stay in
+          D:\RenoDX_api\api_res_<job>\: design / plan / changes / briefs / diffs; 14 spot-checks held). ATN: keep the ~$215 API left
+          for future Fable work. ATN decisions open (digest2 section 3): G5 c1000 A / B, last ride Q1 / Q5 / Q8 (rec yes), rtrefl
+          decision 4 (rec a), r6 X6 + helper H1, smoke Q1-Q3 by eye. Keys still wanted (digest2 4.9): lastride diff, g5gpu sec 3,
+          gpuplan verdict / job, r6 design.
+        - [ ] API res jobs 11-29: copy design/plan texts from D:\RenoDX_api\api_res_* to scratch (coord)
+        - [ ] G3: copy out\w3p2_ to SC\w3p2_, Opus key, build x10, selftest, dry run, ONE lock ~22 GPU min
+        - [ ] G5: ATN picks c1000 rule (A any / B 'all'); Step 0 + PA4, key on sec 3, (a) w7 proofs, (b) PB0-PB4
+        - [ ] G5: ask j23p2_ whether the night scene's sun term (sun off, 256 rays) is intended; ATN decides
+        - [ ] WARP crash: run_brief stage 0-4 (4 dumps with cdb + public symbols, HIDDEN/exact request, REPLAYABLE); CPU only
+        - [ ] WARP crash: apply corrections.md (HANDOFF :21616, :21093, j23p2_ :106/:229) + warp_scripts.diff
+        - [ ] r6: P0 write check, w8a (X0 + stamps), WPR capture, w8b (X1/X3); ATN: X6 + helper H1 (-1.14 s a run)
+        - [ ] Last ride: key the 16-edit patch g diff (untested), ATN Q1/Q5/Q8, P1 rehearsal, starts after batch 3
+        - [ ] Smoke shadows: V0 CPU fit now, Sonnet check of Rev 1, Q4 bridge (coord), V1 ~5 GPU min, ATN Q1-Q3 by eye
+        - [ ] RT reflections TW: step 0 census (45-60 min read only); ATN decision 4; steps 1-8 wait for unified PT
+        - [ ] play_bounce_rays + OMM comment diffs by Edit in the next helper commit; multi-ray timing under Nsight later
+        - [ ] F-T1K Start Past + moving-frame start: close per ft1k audit (play's first set-1 hop uses live fallback)
         - [ ] G5 ref_compare BANDS (j23p2_ H6): ref_compare.py needs near / mid / far masks from harness_reach.bin (the
           3-line text in scratch\j23p2_\handback.md); without it G5 = INVALID (fail-closed). Owner: coord -> trace_
           (g5's owner) next slot.
