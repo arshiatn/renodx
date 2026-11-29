@@ -1316,8 +1316,16 @@ void PathTraceTexel(uint2 id) {
   const bool sky_samples = (path_flags & PATH_AMBIENT) != 0u && !sky_apart;
   // ours: the Own Sky Rays turn is interleaved gradient noise by analogy with rt_trace's AO turn (v96: Ray
   // Reconstruction's residual a third of white noise's; denoisers R25 / R26); unmeasured for these rays (X20's IGN
-  // table).
+  // table). SKY_TURN_WHITE (a lab arm, never build.ps1's; G6's numbers in motion): under Ray Reconstruction white noise
+  // instead, DIM_BAND_JITTER's free index 1. dev: the paths' constants carry no RECONSTRUCTED bit (rt_d3d12.hpp's
+  // settings word for them: TRACE_NRD_BOUNCE | RT_MICROMAPS), so PATH_PERMUTE stands for it (set with ReSTIR GI under
+  // Ray Reconstruction, ATN's paths): without ReSTIR GI the arm is today's turn.
+#if defined(SKY_TURN_WHITE)
+  const float turn = ((path_flags & PATH_PERMUTE) != 0u) ? Random(uint4(id, frame, DIM_BAND_JITTER + 1u))
+                                                         : InterleavedGradientNoise(float2(id));
+#else
   const float turn = InterleavedGradientNoise(float2(id));
+#endif
   const float band_jitter = Random(uint4(id, frame, DIM_BAND_JITTER));
   float3 sky = 0.f;
   float3 arriving = 0.f;
