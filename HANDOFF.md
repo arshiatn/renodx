@@ -20447,6 +20447,13 @@ heading text are in HANDOFF_ARCHIVE.md)
           hazard on 3 hops in 4 with RR); a half-VRAM exact variant (f16 start offset) exists.
           -> ft1_ round 4 = F-T1b (B, exact kept start, + the no-start fallback + a D5-F-T1 control macro) and
           j23p_ round 25 = D6 pre-registration (x10c_ section 5 + rg_ MUSTs 1-3; helper pins TBD) STARTED 06:21.
+          j23p_ round 25 DONE: d6_plan.md 0baeb023efb5, d6_read.py dee3250c3606, d6_job.ps1 cafec377d4f5 (imports d2 /
+          d3 / d5_read unchanged); self-tests 41 / 41 (rg_ MUST 1 calib 5 / 5 as named: PF1 + PF0 FAIL, D3-3 PASS,
+          runaway PF1 FAIL / PF0 PASS); dry run + rehearsal exit 0, j3d6 not created (rehearsal: F-T1K FAILs PK1,
+          runaway, flips). Additions flagged: must-not-move REVIEW within F of one anchor; X09 judged on PK0.
+          ~14 GB written (~18 with Hk2), ~19 GPU min. Waits on ft1_: commit, play6_ / play6c_ macros,
+          d6_helpers.json, a D6 build recipe + rec6_fixed (B changes the host), HISTORY_MODE a / b, the VRAM log
+          line. -> rg_ + x10c_ narrow re-checks STARTED 06:32.
         - [ ] F-T1 moving-frame deviations + edge / box cases (j23p_ 'Round 23' step 5b: StartPast + the non-planar
           start on this frame's camera / TLAS under motion): prove on a moving recording before F-T1's Start Past
           half or a moving-camera claim. Owner: coord.
