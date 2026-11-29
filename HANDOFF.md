@@ -732,6 +732,7 @@ Rebuild it when boxes change; the boxes themselves are the record.
 - G-a: re-log the RT status line once the helper's first status arrives (or arm th ... | coord, apply phase (add-on change + gated build + a3_smoke)
 - a64_ab R2Kill: check_logs' 'the helper stopped' line after the kill time is the ... | coord, next a64_ab patch (with G-a's check)
 - D3D11 pass speed prerequisites (offline, kept 4K dumps): H0 byte-exact replay, r ... | d11p_ / gl_
+- ATN: lock the GPU clocks for timing runs (nvidia-smi --lock-gpu-clocks; a system ... | ATN
 - S1 open items: (a) a third tier (rs1_: 1088 = 1216 slots, 9.5 KB; Quality <= 508 ... | coord / lane S
 - SSR A/A re-run (ssr.resolve#5 UNJUDGED: 21 outliers in slots 0 / 3 on 15900; cau ... | d11p_ / gl_
 - Draw-hosted replay (ao.draw, bounce.sun_draw, sss.lights) + AO / bounce twins: n ... | coordinator -> a tool lane
@@ -19121,6 +19122,18 @@ heading text are in HANDOFF_ARCHIVE.md)
           self-test skipped: replay.exe --self-test needs an undocumented folder argument -> NIT (h) for dhr_'s D1.
           -> d11p_ A/A outlier cause (CPU only, scratch\d11p_\aa_outliers.md; feeds P1 / D2 and the SSR A/A box)
           STARTED 05:43. S1's T floor depends on it.
+          d11p_ outliers DONE (scratch\d11p_\aa_outliers.md; plan / job / verdict untouched): the 3 UNJUDGED come from
+          the RULE: a steady 9-13 % tail outside 5xMAD vs a cap of 20 / 200 (C1 passes or fails by chance); medians
+          stable (|trimmed mean - median| <= 0.17 %). 'Odd slots' = C2a's 8 lifetimes (extended_find 2.30 ms, the
+          tightest band). Ruled out: slot order / A', race map, the 0-thread leftover, gaps. Open (unproven): clock
+          dips from ~90 % idle per lifetime, per-sample restore uploads, outside GPU work. Data gap: `raw` null,
+          gpu_clock_mhz a placeholder 1. -> P1 (Rev 3): drop the count cap; gate on median stability (<= 0.5 %) +
+          split-half once raw exists; outlier rate info only. D2: GPU-resident restores + raw per-sample + real
+          GPU clock, then a new A/A baseline. s1_ told (T gates on median stability). 5090 self-test call found
+          (--self-test <empty folder> --race-map ...) -> gl_ STARTED 05:47.
+        - [ ] ATN: lock the GPU clocks for timing runs (nvidia-smi --lock-gpu-clocks; a system setting, your call)?
+          It removes the clock suspect from the A/A tail; runs then measure at the locked clock and it must be reset
+          after. SetStablePowerState (in-process) needs Windows Developer Mode. Owner: ATN.
           s1_ DONE (code only, 15 min): s1_1129 923cb0b24 (pushed; 14 files): sss_bend SAMPLE_COUNT 512 (5120 B /
           group vs 16384) + imin clamp; 10 *_long wrappers keep 1920; BendShader(objects, extended, variant) in
           screen_space_shadows.hpp picks 512 when the count (rounded to 4) <= 512 and, below 100 % share, the steps grid
