@@ -760,7 +760,7 @@ Rebuild it when boxes change; the boxes themselves are the record.
 - DRED IN THE PLAYER: helper main.cpp:306 starts DRED with details = false, so J3' ... | coord -> wave 2 (main
 - DISK USE (ATN 11-28: 'why so much space? we are wasting'; 'older or next GPU stu ... | del_ / uslp_ -> coord
 - F-T1K reset fidelity (sft1k_ NIT 6, lab-only): after ResetTo, set 1 of the kept ... | coord
-- DiSTORE GUARD TRACE (rrd_ S5): rt_di_shade.hlsl's NaN / half-overflow guard is p ... | the next helper writer slot (rt_di_shade
+- DiSTORE GUARD TRACE (rrd_ S5): rt_di_shade.hlsl's NaN / half-overflow guard is p ... | ATN
 - G5 ref_compare BANDS (j23p2_ H6): ref_compare.py needs near / mid / far masks fr ... | coord -> trace_ (g5's owner) next slot
 - G10 MESH GROWTH (j23p2_): G10's reader tracks the harness status line 'N meshes ... | trace_ before G10 (sk2_ says MUST or not)
 - WARP CRASH (j23p2_): HARNESS_FRAME_SLEEP=3000 on WARP -> the helper crashes in d ... | trace_ (helper stall path)
@@ -21044,6 +21044,13 @@ heading text are in HANDOFF_ARCHIVE.md)
           tail unrolled to $null and WriteAllBytes threw (no .helper.log) -> path_'s tail copy; 031E2A07 -> 3463F84E;
           offline test 4 / 4 (empty / tail / removal / no log); G9 + X19 dry runs 0 (18.9 GB free); backup in the
           scratchpad. -> sk2_ RESUMED (short Sonnet High re-check of G2 / G4 / G8 / G9 / G7 + this fix, review2.md).
+          MAIN-TREE CHECKS PASS 09:47 (SC\coord_\w2m_*.log, after the six 09:3x merges at 55c5e0271): helper build
+          exit 0 (helper sha 3b7bfa505bebe6c6), gated amd64 14 add-ons exit 0, x86 3 exit 0, tw_helper_lifetime amd64 + x86
+          exit 0 (25 PASS lines each). -> D2 from 5c2a1d616 may start at the next free slot (3 / 3 now: trace_, sk2_,
+          j23p2_). ATN 09:4x: the $200 = Console API credit; docs (claude-code-guide): the desktop Code tab + Remote Control
+          ignore API keys; only a CLI session in a terminal at the PC (key typed by ATN in that window only), no Remote
+          Control, stops at $0. Candidate: the Fable 5.2 xHigh Stage B design (+ critic, + Step Pieces First) before
+          Mon 22:00; asked ATN when he can be at the PC. Owner: ATN.
         - [ ] G5 ref_compare BANDS (j23p2_ H6): ref_compare.py needs near / mid / far masks from harness_reach.bin (the
           3-line text in scratch\j23p2_\handback.md); without it G5 = INVALID (fail-closed). Owner: coord -> trace_
           (g5's owner) next slot.
