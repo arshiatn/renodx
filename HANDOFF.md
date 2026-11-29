@@ -20454,6 +20454,23 @@ heading text are in HANDOFF_ARCHIVE.md)
           ~14 GB written (~18 with Hk2), ~19 GPU min. Waits on ft1_: commit, play6_ / play6c_ macros,
           d6_helpers.json, a D6 build recipe + rec6_fixed (B changes the host), HISTORY_MODE a / b, the VRAM log
           line. -> rg_ + x10c_ narrow re-checks STARTED 06:32.
+          x10c_ AGREE (plan == its section 5; rg_'s MUSTs + both additions accepted; 88.18 stays a coarse judged net
+          on PK0 / PK1, PK8 101.69; flips is the sharp test).
+          rg_ D6 re-check GO, no MUST (scratchg_eview.md 'D6 re-check'): MUSTs 1-3 in as meant; H0 played fresh;
+          mode a's path right (a commit that still drops history at 1598 reads FAIL); mode b refused (own round);
+          both additions sound and can fail. Pins wait on ft1_'s reviewed commit.
+          ft1_ round 4 DONE: F-T1K = b8734c920 on ft1_1129 (pushed; rt_path.hlsli + rt_d3d12.hpp, +80 / -38):
+          surface_origins[2] at u86 (two sets by PATH_REUSE_PARITY), THIS_SURFACE_ORIGIN for the 7 this-frame
+          users; the temporal rebuild (PlanarOf + RayOrigin + StartPast ray) -> one load of the kept start; no kept
+          start (w 0) = this frame's start (ours; RTXDI drops; in game only sky texels, already dropped by the normal
+          test). Host: SURFACE_ORIGINS u86-u87, DESCRIPTOR_COUNT 88, reuse_surface_ 2 -> 3 (R32G32B32A32 at RENDER
+          size: 132.7 MB at 4K at every bounce scale; x10c_'s 33 MB at scale 2 would need bounce-size textures); not in
+          the recorder rows (layout hash). Controls byte-equal in 10 dxc builds: OWN_OFFSET = 43981f029, NO_SHIFT,
+          new CONTROL_TEMPORAL_REBUILT_START = 5cc5f1bd4. Helper builds; cherry-pick onto w4b2_1128 clean. f16
+          offset variant (66.4 MB) written down only. D6 arms: C-hi play3_fixed; C-ctl6 play6c_ (OWN_OFFSET);
+          PK0 / PK0b / PK1 / PK8 / Hk play6_. Q2: PK1's '1598 drop' caveat no longer holds -> j23p_ updates the
+          plan (before data). -> rft1k_ (Opus xHigh review) STARTED 06:35 -> Sonnet final -> j23p_ pins ->
+          gl_ D6 (after S1's T).
         - [ ] F-T1 moving-frame deviations + edge / box cases (j23p_ 'Round 23' step 5b: StartPast + the non-planar
           start on this frame's camera / TLAS under motion): prove on a moving recording before F-T1's Start Past
           half or a moving-camera claim. Owner: coord.
