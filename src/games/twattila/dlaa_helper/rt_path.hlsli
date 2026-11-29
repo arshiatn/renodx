@@ -149,8 +149,8 @@ static const uint REUSE_VALIDATION_PERIOD = 3u;
 // helper from build.ps1 with RENODX_TW_CONTROL_DEFINES, which it announces; one build A / B against the shipped one,
 // never a player's): CONTROL_TARGET_PAST_RANGE (X02, ReuseTarget), CONTROL_HISTORY_NO_DEPTH
 // (X05, HistoryDepthMatches' callers), CONTROL_TEMPORAL_NO_SHIFT (X04, PathTraceTexel), CONTROL_TEMPORAL_OWN_OFFSET
-// (F-T1, PathTraceTexel), CONTROL_F16_STORE_RAW (X11,
-// StoredHalf; rt_trace.cs_6_5.hlsl's too), CONTROL_NRD_CHOSEN_HIT (X23), CONTROL_N_DOT_V_CLAMP (X48, ViewFacingNormal),
+// (F-T1, PathTraceTexel), CONTROL_F16_STORE_RAW (X11, StoredHalf; rt_trace.cs_6_5.hlsl's too), CONTROL_NRD_CHOSEN_HIT
+// (X23), CONTROL_N_DOT_V_CLAMP (X48, ViewFacingNormal),
 // CONTROL_SURFACE_CUT_OUTS_CULLED (X10, rt_scene.hlsli TraceSurface and PathRadiance's sky test),
 // CONTROL_VISIBILITY_ALPHA_TESTED (X09, rt_scene.hlsli SURFACE_OCCLUDED's callers here), CONTROL_SURFACE_LEAVES_CULLED
 // (rt_scene.hlsli LEAF_MICROMAPS: TRACE_SURFACE / SURFACE_OCCLUDED cull the leaves without their micromaps too);
@@ -1281,12 +1281,16 @@ void PathTraceTexel(uint2 id) {
     // is TexelSurface's rule on that texel's own surface, last frame's position and the normal its reservoir was made for.
     // src: RTXDI-Library GI/TemporalResampling.hlsli:98 (the temporal surface: the permuted pixel's previous G-buffer) and
     // :151 (RTXDI_CalculateJacobian from it, weightSum x J); RTXDI FullSample RAB_SpatialHelpers.hlsli:37-40
-    // (RAB_ValidateGISampleWithJacobian: 0.1-10); Ouyang et al. 2021 Eq. 11 (the radiance stored at the sample's point,
-    // the target at the receiver). ours: the rays' start in place of RTXDI's surface position, and ContactShade is
-    // receiver-dependent, so it moves with the shift: the stored light carries it at its own start's distance (J3 D4: this
-    // texel's offset on the neighbour's position and no move carried all of X10's excess at centimetre cut-out hits on
-    // depth edges). One start feeds the Jacobian and the move. deviation: a start off a non-planar surface and StartPast
-    // look along this frame's way to the camera (last frame's is not kept; the same but for a frame's move).
+    // (RAB_ValidateGISampleWithJacobian: 0.1-10; deviation, older code shared with the spatial merge: its :45 also
+    // clamps J to 1/3-3, ours does not); Ouyang et al. 2021 Eq. 11 (the radiance stored at the sample's point, the
+    // target at the receiver). ours: the rays' start in place of RTXDI's surface position, and ContactShade is
+    // receiver-dependent, so it moves with the shift: the stored light carries it at its own start's distance (J3 D4:
+    // the permuted hop, with this texel's offset on the neighbour's position and no move, carried all of X10's excess;
+    // at centimetre cut-out hits on depth edges by inference). One start feeds the Jacobian and the move.
+    // deviation: a start off a non-planar surface and StartPast look along this frame's way to the camera, and
+    // StartPast's ray meets this frame's scene (last frame's camera and scene are not kept; the same but for a frame's
+    // move: a walking unit, sway). held.w > 0 stays: without the depth test (CONTROL_HISTORY_NO_DEPTH) a sky texel's
+    // history passes, and StartPast's reach (0.5 x depth) needs a surface.
     // CONTROL_TEMPORAL_NO_SHIFT: no shift (no Jacobian, cut or move); CONTROL_TEMPORAL_OWN_OFFSET (F-T1): today's shift
     // (this texel's offset on the neighbour's position, no move).
 #if defined(CONTROL_TEMPORAL_NO_SHIFT)
