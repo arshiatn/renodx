@@ -1,6 +1,6 @@
 # Total War: WARHAMMER II (RenoDX HDR, ATN)
 
-### Dev, torch shadows under Ray Reconstruction (2026-11-28; built only, not stamped, not installed, not run in game)
+### Torch shadows under Ray Reconstruction (2026-11-28; built only, not run in game)
 
 - Fixed: **torch and fire shadows under DLSS Ray Reconstruction with more than 1 ray a pixel** (Rays a Pixel) use
   white noise, as NVIDIA's Ray Reconstruction guide asks, instead of a screen-space pattern. At 1 ray a pixel and
