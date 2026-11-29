@@ -19054,6 +19054,15 @@ heading text are in HANDOFF_ARCHIVE.md)
           kept by a handle; not ours, not killed). Twin not run. Lock ~2.6 min. -> d11p_ guard fix (count only
           processes with >= 1 thread; NOTE line; a precondition, not a verdict rule) STARTED 04:43 -> gl_ AA + Twin
           -C1Only again.
+          Guard fix DONE (coord checked the 12 lines + pins: plan 55F9A995D799, job 84E6ED2F08B0, verdict F0CBC7FB9E21)
+          -> gl_ AA + Twin -C1Only again STARTED 04:47. Step B code DONE: d11rev2_1129 168c4a381 (pushed, not
+          merged): BEND_SSS_RACE_SLOTS 16 (3.2 GB split on u5 / u6, D3D11's 2 GB limit), replay.cpp prints + the 2nd
+          real-build replay (Rev 2 FAIL rule), run.ps1 -RaceSlots / -BuildOnly; add-on's 10 sss_bend* csos byte-equal
+          before / after; replay.exe at scratch\d11rev2_\replay\amd64 (DD5D4D8544180610), GPU self-test not run.
+          BLOCKER: HEAD's Bend shaders are not the capture's (bend_sss_gpu.hlsli +355 lines since 620049332; 15 of 23
+          DXBC missing from the capture add-on) -> a Rev 2 H0 on the day1 dumps needs the patch on a 620049332 tree +
+          an add-on shader build there (the patch applies unchanged). Worktree junctions: external\* + build\
+          twattila.include (unlink alone). -> rd11p_ code review STARTED 04:47.
         - [ ] Draw-hosted replay (ao.draw, bounce.sun_draw, sss.lights) + AO / bounce twins: needed before A1 / A2 /
           B6 / B1-B3 / torch proofs (fix tooling now: design first, Opus xHigh). Owner: coordinator -> a tool lane.
         - [ ] S1 Bend LDS tier: decide after the sss_bend twin trace (drops out if registers already cap at <= 6
