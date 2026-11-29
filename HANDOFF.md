@@ -766,7 +766,7 @@ Rebuild it when boxes change; the boxes themselves are the record.
 - G4b / g2_fix SHOULDs (sk2_ review_g4b_g2fix.md): G4b S1 `trap { exit 6 }` in g4b ... | path_ -> rps_
 - G9 RAN NOTHING (chain 5, 11:35): find why sharc_leaf_omm110_r0 wrote no txt (Inv ... | jw2_
 - G1 SOFT NOT REACHED (chain 5, 11:41): the soft-shadow arm's scene doesn't reach ... | scene_ (+ j23p_ if a harness switch is needed)
-- G6 PAN TIME: pan runs ~10x the plan (~290 s vs ~30 s); find the CPU cost (RR_STA ... | scene_
+- G6 PAN TIME: pan runs ~10x the plan (~290 s vs ~30 s). ROOT CAUSE (coord 15:00): ... | j23p2_
 - G5 ref_compare BANDS (j23p2_ H6): ref_compare.py needs near / mid / far masks fr ... | coord -> trace_ (g5's owner) next slot
 - G10 MESH GROWTH (j23p2_): G10's reader tracks the harness status line 'N meshes ... | trace_ before G10 (sk2_ says MUST or not)
 - WARP CRASH (j23p2_): HARNESS_FRAME_SLEEP=3000 on WARP -> the helper crashes in d ... | trace_ (helper stall path)
@@ -21359,8 +21359,17 @@ heading text are in HANDOFF_ARCHIVE.md)
         - [ ] G1 SOFT NOT REACHED (chain 5, 11:41): the soft-shadow arm's scene doesn't reach the soft code (control ==
           fixed == exact) -> a scene that reaches it (a soft light / penumbra in view), re-registered, keys, rerun
           (~20 GPU min). Owner: scene_ (+ j23p_ if a harness switch is needed).
-        - [ ] G6 PAN TIME: pan runs ~10x the plan (~290 s vs ~30 s); find the CPU cost (RR_STATS / motion read-back
-          per frame at 4K?) before the next pan job; budget rule = 2x -> look. Owner: scene_.
+        - [ ] G6 PAN TIME: pan runs ~10x the plan (~290 s vs ~30 s). ROOT CAUSE (coord 15:00): the harness is
+          SINGLE-THREADED CPU work each pan frame: measured 0.99 cores busy (249 s CPU in 254 s), GPU 0 %. Under
+          HARNESS_PAN + HARNESS_RR_MOTION every frame does, over all 8.3 M 4K pixels on one core (src_w3
+          tw_rt_harness.cpp): the CPU G-buffer trace_pixel + write_gbuffer (:3440-3447), motion vectors + depth + the
+          'landed' self-check x2 (:3478-3494), the pan tracking (:3507-3525), a 133 MB last-positions copy + per-frame
+          allocations, ~350 MB of UpdateSubresource uploads, and RR's 4K read-back + luminance (:4057-4076); a still
+          run builds its G-buffer once (~37 s a run). ATN 15:00: 'There must be a bottleneck that we can surely fix'
+          -> j23p2_ RESUMED 15:00 (the one subagent): thread the per-pixel loops, bit-identical, hoist allocations,
+          swap instead of copy; build into NEW SC\j23p2_\harness_w4\ (harness_w3 untouched: G6 pan runs on it); CPU-only
+          proof now, GPU proof (2 pan runs old vs new, outputs byte-equal) after chain 5. Later option: the analytic
+          G-buffer + motion as a GPU compute pass. The running G6 pan finishes on harness_w3 (pins). Owner: j23p2_.
         - [ ] G5 ref_compare BANDS (j23p2_ H6): ref_compare.py needs near / mid / far masks from harness_reach.bin (the
           3-line text in scratch\j23p2_\handback.md); without it G5 = INVALID (fail-closed). Owner: coord -> trace_
           (g5's owner) next slot.
