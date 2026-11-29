@@ -2621,7 +2621,14 @@ class RtScene12 {
       return false;
     }
     *first_frame = header.frame;
-    *why = std::format("state of frame {} loaded: {} meshes, {} cluster sets, {} GPU resources", header.frame, meshes_.size(), sets_.size(), resources.size()) + rebake_report;
+    // F-T1K: the first ReSTIR GI history hop reads set 1 - reuse_parity_ of the kept ray starts; only set 0 is recorded
+    // (reuse_surface_0), set 1 is made zero (rt_path.hlsli: this frame's start, J 1, no move).
+    *why = std::format("state of frame {} loaded: {} meshes, {} cluster sets, {} GPU resources{}", header.frame, meshes_.size(), sets_.size(), resources.size(),
+                       (!reuse_surface_[2] || reuse_frame_ == UINT32_MAX) ? ""
+                       : (reuse_parity_ != 0)                             ? "; ReSTIR GI's first history hop reads the recorded ray starts (set 0)"
+                                                                          : "; ReSTIR GI's first history hop has no kept ray starts (set 1, not recorded: "
+                                                                            "this frame's start, F-T1K's fallback)") +
+           rebake_report;
     return true;
   }
 
@@ -3065,6 +3072,22 @@ class RtScene12 {
       const auto copied = Transition(resource.resource, D3D12_RESOURCE_STATE_COPY_DEST, resource.state);
       list->ResourceBarrier(1, &copied);
     }
+    // F-T1K's set 1 of the kept ray starts (reuse_surface_[2], no recorded row) made zero again, as LoadPlayback's
+    // EnsureHistory made it, so a reset's first history hop reads what the load's read (a zero committed texture copied
+    // over it, ~133 MB at 4K while the list runs).
+    if (list != nullptr && reuse_surface_[2]) {
+      ComPtr<ID3D12Resource> zero;
+      if (!Texture(DXGI_FORMAT_R32G32B32A32_FLOAT, &zero, D3D12_RESOURCE_STATE_COPY_SOURCE)) {
+        *why = "the kept ray starts' zero texture could not be made";
+        return false;
+      }
+      const auto to_copy = Transition(reuse_surface_[2].Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_DEST);
+      list->ResourceBarrier(1, &to_copy);
+      list->CopyResource(reuse_surface_[2].Get(), zero.Get());
+      const auto copied = Transition(reuse_surface_[2].Get(), D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+      list->ResourceBarrier(1, &copied);
+      uploads.push_back(std::move(zero));
+    }
     if (list == nullptr || !WaitFor(SubmitRecorderList(list))) {
       *why = "the reset's copies failed";
       return false;
@@ -3324,6 +3347,8 @@ class RtScene12 {
   // A stem's pipeline from `code` (a compute shader's DXIL, checked by rt_serve.h; empty: the base build's again), made with
   // the scene's root signature: rt_trace, rt_bounce, rt_path, rt_reflect, rt_reuse, rt_reflect_reservoir, rt_fog, rt_lights,
   // rt_cache_fill (their DXR 1.2 builds where Dxr12()), rt_soft, rt_scene_data, rt_place, rt_cache_resolve. False: `why`.
+  // Not for rt_path.hlsli's CONTROL_TEMPORAL_U58 controls (a whole control helper only: one swapped stem would write or
+  // read the ray starts at u58 while the others use u86-u87; the DXIL does not say its defines, so none is refused here).
   // SwapStem's stems and their pipelines (the first nine: DXR 1.2 builds where Dxr12(), their headers' _omm; under X18's
   // control the first eight: rt_cache_fill's DXR 1.1 build runs, UseStem names it so).
   using StemPipeline = std::pair<std::string_view, ComPtr<ID3D12PipelineState> RtScene12::*>;
@@ -5007,8 +5032,8 @@ class RtScene12 {
     NRD_AMBIENT_SIGNAL,
     OWN_SKY,  // u54-u55 (helpers 107 on): Path-Traced Ambient's own sky at the bounce texels, two sets
     LIGHT_RATIO = OWN_SKY + 2,  // u56-u57 (helpers 111 on): Torch and Fire Shadows from the Light Bounce's ratio, two sets
-    SURFACE_ORIGIN = LIGHT_RATIO + 2,  // u58: ReSTIR GI's bounce texels' surfaces as this frame's paths found them
-    SURFACE_NORMAL,                    // u59
+    SURFACE_ORIGIN = LIGHT_RATIO + 2,  // u58: ReSTIR GI's bounce texels' rays' origins, set 0 (SURFACE_ORIGINS')
+    SURFACE_NORMAL,                    // u59: their normals as this frame's paths found them
     // The reference build's (rt_reference.hlsli u60-u72): the candidate's batch sums, the reference's group sums, the
     // run's state; the table twice in the heap (the second, the frozen copies', for the reference's slices). The slot rule
     // (PT DI step 2): one enum in both builds, every new slot after REF_STATE at a fixed register, null where unused
@@ -6632,38 +6657,39 @@ class RtScene12 {
         trace_positions_slice_ = NO_SLICE;
         return true;
       case HISTORY_REUSE:
-        // ReSTIR GI's two sets of reservoirs (the path-traced Light Bounce's) and the bounce texels' surfaces (rt_path.hlsli
-        // surface_origin, surface_normal: this frame's only; ~265 MB at 4K), the origins' other set (F-T1K, ~133 MB at 4K:
-        // surface_origins, the reservoirs' lifetime; made zero, no start, as the history is invalid until a frame's paths
-        // write a set: reuse_frame_ below).
+        // ReSTIR GI's two sets of reservoirs (the path-traced Light Bounce's) and the bounce texels' surfaces, ~133 MB each
+        // at 4K: the rays' origins, two sets (F-T1K, rt_path.hlsli surface_origins at u86-u87; set 0 is also surface_origin
+        // at u58, the temporal controls' only set) and the normals (surface_normal: this frame's only). All made zero (no
+        // start: the history is invalid until a frame's paths write a set, reuse_frame_ below), then viewed, so a failure
+        // leaves no view on a released texture.
         if (reuse_samples_[0]) return true;
-        for (UINT set = 0; set < 2; ++set) {
-          if (!Texture(RESERVOIR_POINTS, &reuse_samples_[set]) || !Texture(RESERVOIR_DATA, &reuse_data_[set])) {
-            reuse_samples_ = {};
-            reuse_data_ = {};
-            return false;
+        {
+          bool made = true;
+          for (UINT set = 0; set < 2; ++set) {
+            made = made && Texture(RESERVOIR_POINTS, &reuse_samples_[set]) && Texture(RESERVOIR_DATA, &reuse_data_[set]);
           }
-          Written(reuse_samples_[set].Get(), RESERVOIR_POINTS, REUSE_SAMPLES + set);
-          Written(reuse_data_[set].Get(), RESERVOIR_DATA, REUSE_DATA + set);
-        }
-        for (ComPtr<ID3D12Resource>& surface : reuse_surface_) {
-          if (!Texture(DXGI_FORMAT_R32G32B32A32_FLOAT, &surface)) {
+          for (ComPtr<ID3D12Resource>& surface : reuse_surface_) made = made && Texture(DXGI_FORMAT_R32G32B32A32_FLOAT, &surface);
+          if (!made) {
             reuse_samples_ = {};
             reuse_data_ = {};
             reuse_surface_ = {};
             return false;
           }
         }
+        for (UINT set = 0; set < 2; ++set) {
+          Written(reuse_samples_[set].Get(), RESERVOIR_POINTS, REUSE_SAMPLES + set);
+          Written(reuse_data_[set].Get(), RESERVOIR_DATA, REUSE_DATA + set);
+        }
         Written(reuse_surface_[0].Get(), DXGI_FORMAT_R32G32B32A32_FLOAT, SURFACE_ORIGIN);
         Written(reuse_surface_[1].Get(), DXGI_FORMAT_R32G32B32A32_FLOAT, SURFACE_NORMAL);
         Written(reuse_surface_[0].Get(), DXGI_FORMAT_R32G32B32A32_FLOAT, SURFACE_ORIGINS);
         Written(reuse_surface_[2].Get(), DXGI_FORMAT_R32G32B32A32_FLOAT, SURFACE_ORIGINS + 1);
         {
-          const D3D12_RESOURCE_DESC kept = reuse_surface_[2]->GetDesc();
-          const uint64_t kept_bytes = kept.Width * kept.Height * 16;
+          const D3D12_RESOURCE_DESC kept_desc = reuse_surface_[2]->GetDesc();
+          const uint64_t kept_bytes = kept_desc.Width * kept_desc.Height * 16;
           slow_report_ += std::format("{}[TW ray tracing] ReSTIR GI's kept ray starts (F-T1K): {:.1f} MB ({:.1f} MiB) at {} x {}.",
                                       slow_report_.empty() ? "" : "\n", static_cast<double>(kept_bytes) / 1e6,
-                                      static_cast<double>(kept_bytes) / (1 << 20), kept.Width, kept.Height);
+                                      static_cast<double>(kept_bytes) / (1 << 20), kept_desc.Width, kept_desc.Height);
         }
         reuse_frame_ = UINT32_MAX;
         return true;
@@ -11505,8 +11531,9 @@ class RtScene12 {
   static constexpr DXGI_FORMAT RESERVOIR_DATA = (RT_RESERVOIR_COMPACT ? DXGI_FORMAT_R32G32_UINT : DXGI_FORMAT_R32G32B32A32_UINT);
   std::array<ComPtr<ID3D12Resource>, 2> reuse_samples_;
   std::array<ComPtr<ID3D12Resource>, 2> reuse_data_;
-  // The bounce texels' rays' origins and normals (SURFACE_ORIGIN, SURFACE_NORMAL), and the origins' other set (F-T1K:
-  // SURFACE_ORIGINS + 1; not recorded, so a recording's layout stays: rt_path.hlsli takes this frame's start then).
+  // The bounce texels' rays' origins and normals (SURFACE_ORIGIN, SURFACE_NORMAL), and the origins' set 1 (F-T1K:
+  // SURFACE_ORIGINS + 1; not recorded, so a recording's layout stays: RestoreResources zeroes it, and a history hop
+  // reading it takes this frame's start, rt_path.hlsli; set 0, [0], is recorded and restored).
   std::array<ComPtr<ID3D12Resource>, 3> reuse_surface_;
   uint32_t reuse_frame_ = UINT32_MAX;  // the frame the reservoirs were last made in
   uint32_t reuse_lights_mode_ = 0;     // its Torch and Fire Light in the Light Bounce mode as asked, carried or not (rt_camera.hlsli LIGHTS_MODE; 0: none)
