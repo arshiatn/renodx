@@ -1015,11 +1015,20 @@ bool PairwiseMerge(inout Reservoir reservoir, inout float canonical_share, Reser
 // G2's last step after PairwiseMerge's (RTXDI's StreamCanonicalWithPairwiseStep and FinalizeResampling): the canonical
 // sample merged with W x p_c(y_c) (`canonical_target`) x its share (1 with no neighbour streamed), then W = the sum over
 // (the kept sample's target at this receiver x the techniques streamed).
+// REUSE_PAIRWISE_DEFENSIVE (X07, a lab arm, never build.ps1's; G8): the defensive form instead, G22 Eq. 38 as rpgc_
+// corrected it (designs restir_pg_recheck.md "Defensive sum"; Bitterli 2022 thesis 9.1's defensive pairwise MIS):
+// with M = streamed + 1 techniques, a neighbour's weight its pairwise one / M, the canonical sample's (1 + its shares)
+// / M, so the weights sum to 1 at any targets. Here: ReuseTexel's canonical_share starts at 1 and W divides by streamed + 1.
+// Today's (G22 Eq. 37, RTXDI's) is the control.
 void PairwiseFinish(inout Reservoir combined, Reservoir canonical, float canonical_target, float canonical_share, uint streamed,
                     float random, float3 receiver, float3 receiver_normal) {
   Merge(combined, canonical, canonical_target * canonical.weight * ((streamed > 0u) ? canonical_share : 1.f), random);
   const float target = ReuseTarget(receiver, receiver_normal, combined);
+#if defined(REUSE_PAIRWISE_DEFENSIVE)
+  combined.weight = (target > 0.f) ? combined.weight / (target * (float)(streamed + 1u)) : 0.f;
+#else
   combined.weight = (target > 0.f) ? combined.weight / (target * (float)max(streamed, 1u)) : 0.f;
+#endif
 }
 
 // A shift the spatial merges drop: its Jacobian outside 0.1-10 with `cut`, else outside the finite positive ones (G2's
@@ -1729,7 +1738,11 @@ void ReuseTexel(uint2 id) {
   const bool jacobian_cut = (REUSE_SUSPECTS & REUSE_TEST_NO_JACOBIAN_CUT) == 0u;
   uint merged = 0u;   // the neighbours merged (bits), for the bias correction's second walk
   uint chosen = ~0u;  // the one whose sample was kept (~0: the texel's own)
+#if defined(REUSE_PAIRWISE_DEFENSIVE)
+  float canonical_share = 1.f;  // X07's defensive arm: its own share first (PairwiseFinish)
+#else
   float canonical_share = 0.f;  // G2: the own sample's shares against the neighbours streamed
+#endif
   uint streamed = 0u;           // G2: the neighbours streamed
   const float own_target = pairwise ? ReuseTarget(origin, normal, own) : 0.f;  // G2: p_c(y_c)
 #if defined(REUSE_COMPATIBLE)
