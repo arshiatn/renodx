@@ -732,7 +732,7 @@ Rebuild it when boxes change; the boxes themselves are the record.
 - G-a: re-log the RT status line once the helper's first status arrives (or arm th ... | coord, apply phase (add-on change + gated build + a3_smoke)
 - a64_ab R2Kill: check_logs' 'the helper stopped' line after the kill time is the ... | coord, next a64_ab patch (with G-a's check)
 - D3D11 pass speed prerequisites (offline, kept 4K dumps): H0 byte-exact replay, r ... | d11p_ / gl_
-- S1 open items: (a) a third tier (~1280) so Quality (2/3) gains too (after S1's T ... | coord / lane S
+- S1 open items: (a) a third tier (rs1_: 1088 = 1216 slots, 9.5 KB; Quality <= 508 ... | coord / lane S
 - SSR A/A re-run (ssr.resolve#5 UNJUDGED: 21 outliers in slots 0 / 3 on 15900; cau ... | d11p_ / gl_
 - Draw-hosted replay (ao.draw, bounce.sun_draw, sss.lights) + AO / bounce twins: n ... | coordinator -> a tool lane
 - S1 Bend LDS tier: decide after the sss_bend twin trace (drops out if registers a ... | lane S
@@ -19130,8 +19130,19 @@ heading text are in HANDOFF_ARCHIVE.md)
           bend_sss_gpu.h (Apache 2.0) sizes by compile-time SAMPLE_COUNT. Proof job scratch\s1_\ (plan, s1_job.ps1
           X0 / T / W, s1_verdict.py; dry runs exit 0; pins TBD until builds; ~14.4 GB on C:, ~24 GPU min). Builds
           wait for D5's speed part. -> rs1_ (Opus xHigh review) STARTED 05:29.
-        - [ ] S1 open items: (a) a third tier (~1280) so Quality (2/3) gains too (after S1's T report); (b) W adds
-          test\tw_screen_space_shadows on WARP?; (c) T's --time has no constant-check bypass if HEAD's replay voids
+          rs1_ GO after 3 MUSTs: Attila exact (every SAMPLE_COUNT / READ_COUNT / slot use; C++ steps fit == HLSL;
+          3,155,904 picks 0 mismatches; torches safe). MUST 1: the 13 other hosts #include Attila's sss_bend*, so
+          they ALL got 512 (Length 960 / 1920 clamped; DLSS Quality 240 steps fall back) -> turn the tiers round:
+          base stays 1920, 10 Attila-only *_short wrappers + *_short members, __has_include gate falls back to the
+          1920 base (exact). MUST 2: replay.cpp / tests.cpp / run.ps1 swap one tier only -> swap both (race map
+          missed, CONTROLs bypassed). MUST 3: X0 judged vs the base RACE-MAP build -> add a base real-build run.
+          SHOULDs: clamp only in the short tier (1920 byte-identical to 9797287cb, every host unchanged), embed hash
+          check, WARP tier A/B, W runs tw_screen_space_shadows (WARP x86), honest UNJUDGED list. -> s1_ round 2
+          STARTED 05:45 (builds allowed; s1_ now writes test\tw_d3d11_replay + test\tw_screen_space_shadows:
+          dhr_'s D1 waits for s1_1129).
+        - [ ] S1 open items: (a) a third tier (rs1_: 1088 = 1216 slots, 9.5 KB; Quality <= 508, DLAA 960, Ultra Perf 480;
+          one slot-need number + a tier table; after S1's T report); (b) W adds
+          test\tw_screen_space_shadows on WARP? (rs1_: yes -> in round 2); (c) T's --time has no constant-check bypass if HEAD's replay voids
           on day1 (Rev 2 H0 answers it first); (d) M8 port to 12 folders + ruse check + Shogun 2's own S1-SH2
           (SAMPLE_COUNT 3840) after the proof. Owner: coord / lane S.
         - [ ] SSR A/A re-run (ssr.resolve#5 UNJUDGED: 21 outliers in slots 0 / 3 on 15900; cause first: clocks /
