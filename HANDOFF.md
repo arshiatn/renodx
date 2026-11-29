@@ -20083,6 +20083,12 @@ heading text are in HANDOFF_ARCHIVE.md)
           D4-1 DOES NOT CARRY (-> D4-3/4/5, else an age-cap build). 38 / 38 self-tests, dry run + rehearsal exit 0, a
           fail-closed run exits 3; pins plan e0b918a238f5, read e43135401c94, job 4ff69e3da207; ~8.6 GB, ~9 GPU min
           (max 12). -> rg_ D4 review + x10c_ D4 check STARTED 03:38 -> gl_ D4.
+          x10c_ D4 check AGREE after 1 wording MUST (the confirm text names both F-T1 halves: the 4-arg ReuseTarget
+          rt_path :1301 + the neighbour's own origin :1287). rg_ D4 review GO after 4 MUSTs: prove NO_REUSE from meta
+          paths.flags (0x400) + reuse-off sha != reuse-on (a lost NO_REUSE = removed 1.000 = false CONFIRMED); D4-0
+          EQUAL + D4-1b != P4 -> UNJUDGED; ref_mean hash == twin-f's e9a074e6aabd3f7f (NO_CONTACT is shader-wide); the
+          age-cap elimination needs D4-2..D4-5 all DO NOT CARRY. -> j23p_ round 20 STARTED 03:45 -> narrow
+          re-checks -> gl_ D4. d11p_ (D3D11 prerequisite scripts, Opus High, CPU) runs beside it.
           J3 RUN 2 DONE 00:34 (gl_, scratch\gl_\j3\verdict2.md): X09 gate exit 1. e4 FAIL (control / fixed moved
           -25.886 %, limit 14.327 %, expected up, went DOWN); e5 CONTROL FAILED TO FAIL (no texel moved between the
           hold-outs); e4off PASS +71.265 % (limit 0.2 %, up). Digests PASS, 12 cost plays reused, Nsight retry exit 0, no
