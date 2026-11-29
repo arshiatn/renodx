@@ -21505,6 +21505,18 @@ heading text are in HANDOFF_ARCHIVE.md)
           (fatal read-back) + S3 + S1 + NITs; the tracked read-back ring (same bits); harness-side fixed cost (setup
           traces, zero fills, compiles); phase B (F6 / F7 for X20); S2's switches with their own pairs or CPU
           fallback; S4 half probe; then the still-frame round trips after one Nsight Systems timeline. Owner: j23p2_.
+          sk2_ W5 KEY DONE 16:5x (SC\sk2_\review_harness_w5.md): GO for w5 in G6, no code MUST; MUST-1 confirmed from
+          the files (the coord's w4 mode had a script bug, $Arms[-1] = '4', data equal); w5 GPU = the delivered G6
+          data (w2 still, w3 pan) in 27 of 33 settings; S5 raised to 'before the next harness build'; SHOULD-2
+          read_gpu_buffer into G6's $HelperFailed; must-nots: prep_runs -Harness = the FULL exe path, only
+          $PanHarnessSha, scene_common's w2 pin (G1) + g6_verdict.py + the still part untouched (still = done, valid,
+          equal to w5). -> G6 still NOT rerun (chain 5's valid REPORT stands). INSTALLED 16:52 by chain 6: g6_job.ps1
+          06E2392D (pan pin w5 + read_gpu_buffer stop pattern; old one scene_\pinned\g6_job.ps1.d6436c78), g6p run
+          folders on w5 (4 / 4), pan dry run 0. CHAIN 6 RUNNING (coord_\gpu_chain_1650.sh, log coord_\chain6*.log):
+          G6 pan (103 runs, fresh -Out D:\RenoDX_refs\g6_w5, harness_pins.txt) -> G5 (fresh -Out) -> G4b -> G10 last.
+          j23p2_ ROUND 6 started 16:52 (harness_w6: S5 fatal read-back first, the tracked read-back ring, fixed cost,
+          phase B for X20, S2 / S4, the other CPU loops, a timeline before any still-frame fix; GPU proofs queue
+          behind chain 6 via the lock).
         - [ ] G5 ref_compare BANDS (j23p2_ H6): ref_compare.py needs near / mid / far masks from harness_reach.bin (the
           3-line text in scratch\j23p2_\handback.md); without it G5 = INVALID (fail-closed). Owner: coord -> trace_
           (g5's owner) next slot.
