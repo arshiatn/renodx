@@ -19957,6 +19957,13 @@ heading text are in HANDOFF_ARCHIVE.md)
           cand / ref on the 774 'moved' texels: fixed s1000 / 2000 / 4000 / 8000 = 3.126 / 3.158 / 3.149 / 3.218;
           control_visibility s1000 / 4000 = 1.993 / 2.165 (the control rises too); leaf region: fixed 2.219..2.223,
           control 2.213 / 2.214 (control darker, flat). -> rg_ (reads D1) then one j23p_ fix round.
+          rg_ (Opus xHigh) GO WITH CHANGES (scratch\rg_\review.md, written before D1's numbers): MUST freeze the rules
+          (--stationary on G's new plays only, e4off's PASS stands, keep the literal check, reject the alternative);
+          reused plays must match G's settle + frames; the job checks the mask sha + -GSettle, S computed by the
+          script; S from a complete, sound D1 only. SHOULD the gate mask shares G fixed's noise (a bias toward PASS);
+          the SE is valid only through the 0.2 % floor. Coord: the reviews disagree on stationarity -> KEEP the literal
+          per-arm check (fails closed), fg_'s paired alternative rejected with a reason; the mask-noise SHOULD is a MUST
+          (an independent gate mask). j23p_ round 13 (G fix round) STARTED 01:25; then narrow re-checks -> gl_ G.
           J3 RUN 2 DONE 00:34 (gl_, scratch\gl_\j3\verdict2.md): X09 gate exit 1. e4 FAIL (control / fixed moved
           -25.886 %, limit 14.327 %, expected up, went DOWN); e5 CONTROL FAILED TO FAIL (no texel moved between the
           hold-outs); e4off PASS +71.265 % (limit 0.2 %, up). Digests PASS, 12 cost plays reused, Nsight retry exit 0, no
