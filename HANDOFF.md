@@ -755,6 +755,7 @@ Rebuild it when boxes change; the boxes themselves are the record.
 - DRED IN THE PLAYER: helper main.cpp:306 starts DRED with details = false, so J3' ... | coord -> wave 2 (main
 - REFERENCE DISK (ATN): J0 ~100 + X08 ~108 + J2 up to ~255 + J3 ~75 = ~540 GB of r ... | ATN
 - DISK USE (ATN 11-28: 'why so much space? we are wasting'; 'older or next GPU stu ... | del_ / uslp_ -> coord
+- F-T1 multi-ray timing (rt_path / rt_path_ser at Light Bounce Rays >= 2): the for ... | coord -> the next recording / game run
 - ATN (after the F-T1 proof): cheaper + exact F-T1 = keep last frame's surface_ori ... | ATN
 - j23p_ FOLLOW-UPS (harness, after its J2 / J3 hand-back): X20's post-RR torch swi ... | coord -> j23p_
 - W3 PART 2 (j23p_ harness + gq2_ rows): pan with a moving bounce VP, an upright s ... | j23p_ -> gq2_ -> gl_
@@ -20178,6 +20179,14 @@ heading text are in HANDOFF_ARCHIVE.md)
           too); merge-tree onto 747223522 clean. NIT: speed unmeasured, PATH_ONE_SAMPLE is register-bound (128
           registers, 29 %) -> D5's speed report (bug fix = always on; the ms go to ATN with the exact-origin option).
           -> ft1_ round 3 (comment wording) STARTED 04:27 -> j23p_ builds play5_ / play5c_ -> gl_ D5.
+          ft1_ round 3 DONE: ft1_1129 5cc5f1bd4 (comment-only vs 9cf994989, coord checked; 12 configs, control DXIL
+          equal, clean cherry-pick). j23p_ addendum DONE: rt_path_one + rt_path_ser_one timed (D5-G1 / D5-NS gate
+          lines, play5_ vs twin-f, 4K, Start Past on, REPORT); the build gate checks the 4 SER / SHaRC headers; pins
+          plan 7b4cf76f8091, read 37c43bb57f48, job 1dcade4c3f6c; 53 / 53; whole D5 ~29.5 GB + ~42 GPU min (-NoSpeed
+          9 GiB / 14 min). -> j23p_ builds play5_ / play5c_ on 5cc5f1bd4 + rg_ D5 review + x10c_ D5 check STARTED 04:28.
+        - [ ] F-T1 multi-ray timing (rt_path / rt_path_ser at Light Bounce Rays >= 2): the forest recording asks for 1
+          ray (rt_d3d12.hpp:4367); needs a recording with rays >= 2 or a play switch (host change). Owner: coord ->
+          the next recording / game run.
         - [ ] ATN (after the F-T1 proof): cheaper + exact F-T1 = keep last frame's surface_origin (ping-pong u58 with
           the reuse parity): 1 load, no ray, both deviations gone; needs a host change + one bounce-size RGBA32F (~33
           MB at a 1920x1080 bounce). Owner: ATN.
