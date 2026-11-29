@@ -21135,6 +21135,17 @@ heading text are in HANDOFF_ARCHIVE.md)
           $RemovalPattern + '|GPU reset' (both files unpinned; G4 in chain 2 loads the new path_common). Offline: normal
           run clean, second helper with a GPU-reset line = STOP (both files). run_evidence.py / g9_verdict REMOVAL get
           'GPU reset' after chain 2 (pinned while G8 runs). scene_ told (MUST 6 + this text).
+          scene_ FIX ROUND DONE 10:11 (SC\scene_): rps_ MUSTs 1-6 + cheap SHOULDs + G6 pan on harness_w3. g1_verdict :128
+          support = control != exact OR fixed != exact, :145 prints moved-off-exact pixels, 2 new self-test cases (14 in
+          all; pin 49377DAC); g6_verdict :85 final line + rejects 'NOT written' (8 cases; pin 9657786F); scene_common :19
+          clears inherited env, :24 removal + GPU reset, :40 RAM >= 12 (dry run + before the lock), :89 / :96 / :103 the
+          coord evidence text (both logs aside, Stop-RunHelper 60 s, second helper / missing / empty / stale = STOP),
+          :129 stop rules + .done only when clean; trap -> exit 6, Python exception -> exit 5; rules re-pinned before the
+          verdict; still refs FRAME0=100000; tree 733cd27f checked; $PanHarnessSha = A3CC7929 (g6p run folders by
+          prep_runs). Dry runs: G1 0 (34 runs ~20 min 2.61 GB), G6 still 0 (57 ~30 min 5.76 GB), G6 pan 0 (103 ~52 min
+          13.09 GB); offline evidence 7 cases; g1_hole.py now REVIEW exit 4. Open SHOULDs: rps_ 1, 2, 3, 7, 10, 12 + NITs.
+          -> 10:12 rps_ RESUMED (MUSTs closed? + FIRST KEY for G6 pan) and sk2_ RESUMED (SECOND KEY G1 + G6 still,
+          review_scene.md) in parallel.
         - [ ] G5 ref_compare BANDS (j23p2_ H6): ref_compare.py needs near / mid / far masks from harness_reach.bin (the
           3-line text in scratch\j23p2_\handback.md); without it G5 = INVALID (fail-closed). Owner: coord -> trace_
           (g5's owner) next slot.
