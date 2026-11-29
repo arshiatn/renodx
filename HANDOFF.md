@@ -19165,6 +19165,14 @@ heading text are in HANDOFF_ARCHIVE.md)
           base_real; T gates on median stability (<= 0.5 %). Pins lane 4C5ECCF4F3E7D320 / base 7561EED02705216B.
           ~15.1 GiB (13.6 base_race, delete offered after X0 on ATN's yes) + ~26 GPU min. Worktree s1base_1129 stays
           until X0 + T. -> rs1_ re-check STARTED 06:17 -> gl_ X0 + T -> Sonnet final -> merge.
+          rs1_ round 2 GO, no MUST: 1920 tier SAME 10 / 10 in twattila, twrome2, talesofarise (own fxc compiles);
+          embeds == csos; every pin matches; replay sources equal in both trees. Round 1 MUST 3's premise was partly
+          wrong (Exact() already writes the real build's outputs in a race-map run): base_real redundant but kept.
+          --settings skip is sss.compute only, T read only after X0 PASS. Case 13's runs rule not weaker; 1920
+          control fair (5919 px apart). T stability gate vs gl_'s aa2 blocks: 0.07 % / 0.27 % < 0.5 %. NITs (for
+          the Sonnet final / merge round): stale state.mismatches when Expect is skipped (replay.cpp:644-654);
+          case 13 CompareRuns least=0 -> ~100; penumbra check needs a minimum count; a comment reflow.
+          -> gl_ S1 X0 (then T only on X0 PASS, after a quiet-CPU check) STARTED 06:24.
         - [ ] S1 open items: (a) a third tier (rs1_: 1088 = 1216 slots, 9.5 KB; Quality <= 508, DLAA 960, Ultra Perf 480;
           one slot-need number + a tier table; after S1's T report); (b) W adds
           test\tw_screen_space_shadows on WARP? (rs1_: yes -> in round 2); (c) T's --time has no constant-check bypass if HEAD's replay voids
