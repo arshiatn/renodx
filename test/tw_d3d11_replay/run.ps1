@@ -19,7 +19,7 @@ if (-not (Test-Path -LiteralPath $include)) { throw "No $include (build renodx-t
 $cache = Join-Path $repoRoot $(if ($Architecture -eq 'x86') { 'build32\CMakeCache.txt' } else { 'build\CMakeCache.txt' })
 $fxc = (Select-String -LiteralPath $cache -Pattern '^FXC_BIN:FILEPATH=(.*)$').Matches[0].Groups[1].Value
 
-# The race-map build: Bend's 5 wrappers as the add-on compiles them, plus the define.
+# The race-map build: every Bend wrapper (both S1 groupshared tiers) as the add-on compiles them, plus the define.
 $csos = Join-Path $build 'race_map'
 New-Item -ItemType Directory -Force -Path $csos | Out-Null
 $flags = @('/D', '__SHADER_TARGET_MAJOR=5', '/D', '__SHADER_TARGET_MINOR=0', '/DNDEBUG', '/Gec', '/nologo', '/O3', '/Qstrip_reflect', '-E', 'main',
