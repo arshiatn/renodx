@@ -21535,6 +21535,16 @@ heading text are in HANDOFF_ARCHIVE.md)
           from gpu_proven, gpu_flicker default if part C equal -> rebuild + re-prove -> still-frame design note from
           the timelines -> install (pdi1 still w5 b6574f32, backup .before_j23p2_w6) -> keys. Can run in ATN's
           API-paid interactive session (tools\tw\api_jobs\run_api_job.ps1 -Interactive).
+          CHAIN 6 DONE 17:41 (coord_\chain6_*.log). G6 PAN (w5, 103 runs ~20 min, was ~52 planned / ~8 h on w3): REPORT
+          valid (scene_\g6\results_pan_20261129_165153\verdict.txt): IGN vs white paired d: ao pan noise +15.7 SE, edge
+          +5.8 SE, bias -4.6 SE (IGN better noise / edge); sky pan noise +3.2 SE, bias -4.7 SE, edge +4.9 SE (IGN better);
+          torch pan / sun pan / sun still ~equal (<= 3 SE); V4 + V6 hold. -> numbers to ATN. G5 REPORT (trace_\g5\
+          results_20261129_171212): ReGIR cell c05 + c1 WORSE (mid / far noise), KEEP 2 m. G4b PASS (3a fix reads the
+          copy in 8 / 8, control fails as it must, light 0.979 x target). G10 INVALID (exit 4): every run 'pools 0
+          status lines (< 584)' = an evidence / tooling gap (the pool status lines missing from the read log), not a
+          GPU stop; runs otherwise VALID (590 rows) -> trace_ fix, then rerun G10. Left: G2 Nsight resume (fix + key),
+          G9 (api_g9 audit), G1 (new scene), G10 rerun, harness w6 proofs. Delete offer after verdicts:
+          D:\RenoDX_refs\g6_scene_0c6f4c3 (14 GB, old G6 pan partial), w5_g6_pairs (~9 GB), j23p2_ proofs (~3.8 GB).
         - [ ] G5 ref_compare BANDS (j23p2_ H6): ref_compare.py needs near / mid / far masks from harness_reach.bin (the
           3-line text in scratch\j23p2_\handback.md); without it G5 = INVALID (fail-closed). Owner: coord -> trace_
           (g5's owner) next slot.
