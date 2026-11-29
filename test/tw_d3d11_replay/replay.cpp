@@ -642,7 +642,9 @@ static Replayed ReplaySss(const Frame& frame, const json& event, Kept* kept, boo
 #endif
   }
   if (settings_override.contains("sss")) {
+    // No Expect: no check, and no mismatches left from an earlier event's.
     dump::internal::checking.store(false);
+    dump::internal::state.mismatches.clear();
   } else {
     Expect(frame, event, {"sss.shader_settings", "sss.extended_settings"});
   }
