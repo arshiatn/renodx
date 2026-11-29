@@ -19387,6 +19387,13 @@ heading text are in HANDOFF_ARCHIVE.md)
           formula, monotone first groups, waves_y / offsets bounded, finite render size, blob sizes; -CaptureCommit
           d274d035f + clean tree). WARP C3 + C1 (-Frames 4) exit 0, counts = round 1; negative tests throw. -> st1_
           (Sonnet High final of T2) STARTED 08:07 -> gl_ -Hardware C3 (T2) + C1 (T1 on 6e7ed8a5).
+          st1_ DONE (~3 min): GO after 1 MUST. MUST draw_twin.cpp:697-698 std::abs(INT_MIN) passes the +-2^20 wave-offset
+          guard -> overflow at :743-752 (fix: two-sided compare). SHOULD cap group_count at 2 * w * h / 64 (huge
+          counts loop / wrap at :720-724). Args formula, monotone rule, blob / light / size guards fail closed and
+          never fire on valid input; T1 unchanged except the two intended (vacuity exit 5 first, written_outside on
+          every pass); pinning to d274d035f valid for C1 (only sss_bend.cs differs from 620049332). NITs: single-
+          use locals (:686, :793-797), parameters_copy ByteWidth = 144, view_format range check. -> t1r3_ (Opus
+          Medium, round 3 + 2 negative tests, WARP C3 + C1) STARTED 08:11 -> gl_ -Hardware C3 (T2) + C1 (T1).
           -> d1_ (Opus High, branch d1_1129 from 4047811f6): D1 spike S0-a (amd64 on HEAD + the capture tree, no src\
           edit) + S0-b (WARP, ao.draw#0 / bounce.sun_draw#3 of C1 15900, sss.lights#4 of C3 24120) STARTED; stops
           before S0-c (gl_, 5090, <= 2 GPU min).
