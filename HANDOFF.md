@@ -20480,6 +20480,13 @@ heading text are in HANDOFF_ARCHIVE.md)
           rg_ D6 re-check GO, no MUST (scratchg_eview.md 'D6 re-check'): MUSTs 1-3 in as meant; H0 played fresh;
           mode a's path right (a commit that still drops history at 1598 reads FAIL); mode b refused (own round);
           both additions sound and can fail. Pins wait on ft1_'s reviewed commit.
+          j23p_ round 26 DONE (no builds): HISTORY_MODE a; arm macros (play6_ none, play6c_ OWN_OFFSET, no play6r_);
+          VRAM REPORT from PK0's log ('kept ray starts (F-T1K): '); new recipe build_ft1k_helpers.ps1 (rec6_ +
+          rec6c_fixed; scope = rt_d3d12.hpp + rt_path.hlsli only; rec6c_ == rec4_fixed; dry run on b8734c920 exit 0);
+          Q2 = text only (1598 takes the recorded starts or the fallback; both sets still judged; a drop still
+          FAILs). Pins: plan 761b57dd402c, read a2505b2aada9, job c980ed658c0c, recipe d95a1be0d738, helpers
+          8d042aa6b7bf (tip TBD). 43 / 43, calib 5 / 5. -> rg_ narrow check STARTED 06:43; builds + pins after
+          rft1k_ + the Sonnet final.
           ft1_ round 4 DONE: F-T1K = b8734c920 on ft1_1129 (pushed; rt_path.hlsli + rt_d3d12.hpp, +80 / -38):
           surface_origins[2] at u86 (two sets by PATH_REUSE_PARITY), THIS_SURFACE_ORIGIN for the 7 this-frame
           users; the temporal rebuild (PlanarOf + RayOrigin + StartPast ray) -> one load of the kept start; no kept
