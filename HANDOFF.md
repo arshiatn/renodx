@@ -19994,6 +19994,13 @@ heading text are in HANDOFF_ARCHIVE.md)
           before calling B X10's). rg_ D2 review GO after 3 CPU MUSTs: a missing twin-c control play -> UNJUDGED (not a
           stricter band); A / B only when X10's increment exceeds noise; the plan says the 2.6 % offset was seen first +
           the rehearsal tests the fixed arm only, re-pin. -> j23p_ round 15 STARTED 02:34 -> gl_ D2.
+          j23p_ round 15 DONE (3 MUSTs + x10c_'s P4 note; 36 / 36 self-tests; pins plan 26e080d4175c, d2_read
+          fcf4cf6551c2, d2_job 923946c5b739). D2 DONE ~02:5x (gl_, scratch\gl_\j3\d2.md; pins matched; lock 7 min,
+          6 GB, D: 910 free): INCONCLUSIVE by the frozen plan (no merge decision): N_fixed 1.6465 +- 0.0054 (far above,
+          F 0.284) but N_control 1.0518 +- 0.0034 (not 'about 1', band 0.0365); I_cand 1.5685; baseline guard ok
+          (+0.27 / +0.09 %); P4 NO_REUSE N 0.954 (x10c_'s pre-data key: ~0 rise -> ReSTIR, F4). All 6 plays sound.
+          -> x10c_ 'After D2' (cause: ReSTIR reuse at X10's cut-out hits vs X09's reuse rays vs both; the control's
+          +5 %; fix + box + next proof) STARTED 02:46. w4b2_1128 merge still waits.
           J3 RUN 2 DONE 00:34 (gl_, scratch\gl_\j3\verdict2.md): X09 gate exit 1. e4 FAIL (control / fixed moved
           -25.886 %, limit 14.327 %, expected up, went DOWN); e5 CONTROL FAILED TO FAIL (no texel moved between the
           hold-outs); e4off PASS +71.265 % (limit 0.2 %, up). Digests PASS, 12 cost plays reused, Nsight retry exit 0, no
