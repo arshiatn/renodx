@@ -19003,6 +19003,15 @@ heading text are in HANDOFF_ARCHIVE.md)
           H0 covers sss.compute + SSR only (20 events); no replay of ao.draw / bounce.sun_draw / sss.lights, no AO /
           bounce twins, so the A/A calibration control can't be done (floors REPORT-ONLY); light-mode twin = report-only
           stand-in; gpu_trace.ps1's first twin use = also a tool test. -> rd11p_ review (Opus xHigh) STARTED 03:56.
+          rd11p_ DONE: GO after 4 MUSTs (pins + self-test + dry runs checked; Bend / SSR shaders byte-inside both the
+          capture add-on and replay.exe; ao_filter's 3 are not = the 03:49 build is not exactly the capture tree, H0
+          unaffected): (1) a TDR is invisible + a false H0 FAIL would void the dumps -> System-log 4101 / nvlddmkm
+          check, device-removal Stop beats FAIL (exit 6); (2) S1 must not hang on ns_metrics' 'smem' label (85 % rule
+          vs a 1 KB reserve) -> occupancy check against both LDS caps; (3) gpu_trace.ps1 copies twin.exe + helper110
+          into D:\Dev\renodx\build (test exes outside testbin, D: written) -> ns_trace_run.py --run-dir testbin under
+          d11p_'s own lock; (4) plan-level gate ids D11P-H0 / -AA-C1 / -AA-C2a / -S1 / -TWIN-C3 (coord accepts;
+          gpu_gate.py is in the read-only gates folder). + 12 SHOULDs (Profile first, pins after the lock, containment
+          check, S1 scope, H0 non-vacuous, delete offer after verdicts). -> d11p_ fix round STARTED 04:14.
         - [ ] Draw-hosted replay (ao.draw, bounce.sun_draw, sss.lights) + AO / bounce twins: needed before A1 / A2 /
           B6 / B1-B3 / torch proofs (fix tooling now: design first, Opus xHigh). Owner: coordinator -> a tool lane.
         - [ ] S1 Bend LDS tier: decide after the sss_bend twin trace (drops out if registers already cap at <= 6
