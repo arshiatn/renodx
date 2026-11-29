@@ -761,6 +761,7 @@ Rebuild it when boxes change; the boxes themselves are the record.
 - DISK USE (ATN 11-28: 'why so much space? we are wasting'; 'older or next GPU stu ... | del_ / uslp_ -> coord
 - F-T1K reset fidelity (sft1k_ NIT 6, lab-only): after ResetTo, set 1 of the kept ... | coord
 - DiSTORE GUARD TRACE (rrd_ S5): rt_di_shade.hlsl's NaN / half-overflow guard is p ... | ATN (start) -> coord (copy results into HANDOFF + all_plans)
+- G5 / G10 SHOULDs (sk2_ review_g5_g10.md; none blocks the first pass): S1 a repli ... | trace_, before any G5 / G10 RERUN (coord's shell has none of
 - G5 ref_compare BANDS (j23p2_ H6): ref_compare.py needs near / mid / far masks fr ... | coord -> trace_ (g5's owner) next slot
 - G10 MESH GROWTH (j23p2_): G10's reader tracks the harness status line 'N meshes ... | trace_ before G10 (sk2_ says MUST or not)
 - WARP CRASH (j23p2_): HARNESS_FRAME_SLEEP=3000 on WARP -> the helper crashes in d ... | trace_ (helper stall path)
@@ -21237,6 +21238,22 @@ heading text are in HANDOFF_ARCHIVE.md)
           305E01B8; g5_verdict 558ED3FE / t3 unchanged. coord 10:37: shas match, dry runs g5 / g10 / t3 0, G10
           self-test 22 / 22. t3_job still dot-sources refjob_common unpinned (T3 already ran + passed; left).
           -> sk2_ SONNET SECOND KEY G5 + G10 (10:37, the one subagent).
+          sk2_ SECOND KEY G5 + G10 DONE ~10:46 (SC\sk2_\review_g5_g10.md): BOTH GO, 0 MUST (G5 for a fresh -Out;
+          D:\RenoDX_refs\g5 absent). Registration 10:36:07 after the last edit, 7 hashes match; R4-2 pins tested (exit 7);
+          dry runs 0, self-tests 9 / 9 + 22 / 22; G5-1b closed (real Invoke-RefSet with stubs); G10 setup_ / reset_ /
+          hang_ 11 stub cases right. -> BOTH KEYS GO for G5 + G10.
+          CHAIN 4 QUEUED 10:44 (SC\coord_\gpu_chain_1045.sh, logs chain4_*.log): waits for chain 3 (a chain 3 STOP = no
+          chain 4), sha-gated install of scene_'s pan v2 (old files in scene_\pinned), pan dry run, then G6 pan (~52,
+          13.1 GB) -> G5 (~23, <= ~68 GB D:) -> G10 (LAST, TDR risk, ~6-12 + Nsight ~10, ~4 GB C:); exit 6 / 7 ends it.
+        - [ ] G5 / G10 SHOULDs (sk2_ review_g5_g10.md; none blocks the first pass): S1 a replicate with no meta.json
+          after its retry is not a STOP (refjob_common :106-116 / :128; ~20 GPU min wasted, INVALID, reused in place on
+          a rerun) -> set a STOP; S2 harness exit code / 'helper stopped answering' / end line not read (:41-69, model
+          scene_common :147-152); S3 inherited HARNESS_* / RT_* / RENODX_TW_* not cleared (:31-38; scene_common :19);
+          S4 g5_verdict doesn't read the evidence files; S5 g10_job accepts an existing -Results without resume logic
+          (:66-67). NITs: old stdout pattern :58, no stale-log check, a start death reads RESET in G10, Nsight doesn't
+          set G10's exit, G10 doesn't pin ref_compare; rtj_ NITs (main.cpp:639 recorder line matches 'GPU reset';
+          t3_job unpinned refjob_common). Owner: trace_, before any G5 / G10 RERUN (coord's shell has none of the S3
+          variables, checked 10:44).
         - [ ] G5 ref_compare BANDS (j23p2_ H6): ref_compare.py needs near / mid / far masks from harness_reach.bin (the
           3-line text in scratch\j23p2_\handback.md); without it G5 = INVALID (fail-closed). Owner: coord -> trace_
           (g5's owner) next slot.
