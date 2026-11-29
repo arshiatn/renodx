@@ -801,6 +801,8 @@ Rebuild it when boxes change; the boxes themselves are the record.
 - RT reflections TW: step 0 census (45-60 min read only); ATN decision 4; steps 1- ... | ?
 - play_bounce_rays + OMM comment diffs by Edit in the next helper commit; multi-ra ... | ?
 - F-T1K Start Past + moving-frame start: close per ft1k audit (play's first set-1 ... | ?
+- G5 next run: rule B in code + c3 / c4 m arms (~20 GPU min) (trace_ / coord) | ?
+- G1 v2: apply M1-M4 / S1 / S5, w7 switch-off check, 42 runs (~10-20 GPU min) (j23 ... | ?
 - G5 ref_compare BANDS (j23p2_ H6): ref_compare.py needs near / mid / far masks fr ... | coord -> trace_ (g5's owner) next slot
 - G10 MESH GROWTH (j23p2_): G10's reader tracks the harness status line 'N meshes ... | trace_ before G10 (sk2_ says MUST or not)
 - WARP CRASH (j23p2_): HARNESS_FRAME_SLEEP=3000 on WARP -> the helper crashes in d ... | trace_ (helper stall path)
@@ -21637,6 +21639,15 @@ heading text are in HANDOFF_ARCHIVE.md)
         - [ ] RT reflections TW: step 0 census (45-60 min read only); ATN decision 4; steps 1-8 wait for unified PT
         - [ ] play_bounce_rays + OMM comment diffs by Edit in the next helper commit; multi-ray timing under Nsight later
         - [ ] F-T1K Start Past + moving-frame start: close per ft1k audit (play's first set-1 hop uses live fallback)
+        - [x] ATN 11-30 ~00:xx DECIDED (coord suggestions): G5 c1000 rule = B, the registered TEXT ('all') -> the 11-29 G5
+              reads INSENSITIVE (c1000 'all' noise +0.00194 < floor 0.00200), keep 2 m by default, fix the code to the
+              text; ADD bigger cells to the next G5 (c3 / c4 m: RTXDI's default is 1 m, ReGIR.h:123, its sample slider
+              0.1-4; only 0.5 / 1 / 1000 were tested); last ride Q1 six probe arms YES, Q5 Microsoft public symbols YES, Q8
+              python -I YES; rtrefl decision 4 = (a) accept one-frame-old reflected light, row Experimental, ATN looks in
+              game; r6 X6 two runs per lock YES narrowly (byte-judged jobs, after an A/A pair), helper H1 LATER (after the
+              open gates); G1 v2 RUN (42 runs); smoke Q1-Q3 by eye after V4-V6.
+        - [ ] G5 next run: rule B in code + c3 / c4 m arms (~20 GPU min) (trace_ / coord)
+        - [ ] G1 v2: apply M1-M4 / S1 / S5, w7 switch-off check, 42 runs (~10-20 GPU min) (j23p2_ / trace_ / coord)
         - [ ] G5 ref_compare BANDS (j23p2_ H6): ref_compare.py needs near / mid / far masks from harness_reach.bin (the
           3-line text in scratch\j23p2_\handback.md); without it G5 = INVALID (fail-closed). Owner: coord -> trace_
           (g5's owner) next slot.
