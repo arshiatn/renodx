@@ -20487,6 +20487,10 @@ heading text are in HANDOFF_ARCHIVE.md)
           FAILs). Pins: plan 761b57dd402c, read a2505b2aada9, job c980ed658c0c, recipe d95a1be0d738, helpers
           8d042aa6b7bf (tip TBD). 43 / 43, calib 5 / 5. -> rg_ narrow check STARTED 06:43; builds + pins after
           rft1k_ + the Sonnet final.
+          rg_ round 26 check GO, no MUST (Q2 text only: read() unchanged, both sets judged, a 1598 drop FAILs;
+          b8734c920 writes set, reads 1 - set; scope + rec6c_ == rec4_fixed gates sound). SHOULD: assert j3h_1128 ==
+          43981f029 before moving the worktree -> coord checked 06:44: j3h_1128 = origin = 43981f029 (j23p_ adds
+          the assert at the pin round).
           ft1_ round 4 DONE: F-T1K = b8734c920 on ft1_1129 (pushed; rt_path.hlsli + rt_d3d12.hpp, +80 / -38):
           surface_origins[2] at u86 (two sets by PATH_REUSE_PARITY), THIS_SURFACE_ORIGIN for the 7 this-frame
           users; the temporal rebuild (PlanarOf + RayOrigin + StartPast ray) -> one load of the kept start; no kept
