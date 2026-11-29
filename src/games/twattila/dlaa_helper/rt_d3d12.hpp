@@ -1785,6 +1785,8 @@ class RtScene12 {
         UseName{"light_ratio", LIGHT_RATIO, [](RtScene12* scene) { return scene->light_ratio_.data(); }, 2},
         UseName{"reuse_surface_0", SURFACE_ORIGIN, [](RtScene12* scene) { return std::addressof(scene->reuse_surface_[0]); }},
         UseName{"reuse_surface_1", SURFACE_NORMAL, [](RtScene12* scene) { return std::addressof(scene->reuse_surface_[1]); }},
+        UseName{"reuse_surface_0", SURFACE_ORIGINS, [](RtScene12* scene) { return std::addressof(scene->reuse_surface_[0]); }},
+        UseName{"reuse_surface_2", SURFACE_ORIGINS + 1, [](RtScene12* scene) { return std::addressof(scene->reuse_surface_[2]); }},
         buffer("tlas", [](RtScene12* scene) { return std::addressof(scene->tlas_); }),
         buffer("tlas_scratch", [](RtScene12* scene) { return std::addressof(scene->tlas_scratch_); }),
         buffer("scratch", [](RtScene12* scene) { return std::addressof(scene->scratch_); }),
@@ -5036,7 +5038,10 @@ class RtScene12 {
     DI_OFFSETS,              // u81: RTXDI's spatial neighbour offsets
     DI_LIGHT,                // u82, u83: the addon's two DI textures (di_light)
     DI_ORIGIN = DI_LIGHT + 2,  // u84, u85: each DI pixel's ray origin, this trace's and the last's by parity (di_origin)
-    DESCRIPTOR_COUNT = DI_ORIGIN + 2,
+    // u86, u87 (F-T1K): ReSTIR GI's bounce texels' rays' origins, two sets by reuse_parity_ (rt_path.hlsli surface_origins;
+    // u86 is SURFACE_ORIGIN's texture, which the temporal controls' builds read at u58 alone).
+    SURFACE_ORIGINS = DI_ORIGIN + 2,
+    DESCRIPTOR_COUNT = SURFACE_ORIGINS + 2,
   };
   // The registers (the last UAV range starts at u10 with CACHE_KEYS).
   static_assert(REF_CANDIDATE_BATCH - CACHE_KEYS + 10 == 60 && REF_STATE - CACHE_KEYS + 10 == 72);
@@ -5049,7 +5054,8 @@ class RtScene12 {
   static_assert(LIGHT_SURFACE_PREVIOUS - CACHE_KEYS + 10 == 79);
   static_assert(DI_RESERVOIRS - CACHE_KEYS + 10 == 80);
   static_assert(DI_OFFSETS - CACHE_KEYS + 10 == 81);
-  static_assert(DI_LIGHT - CACHE_KEYS + 10 == 82 && DI_ORIGIN - CACHE_KEYS + 10 == 84 && DESCRIPTOR_COUNT - CACHE_KEYS + 10 == 86);
+  static_assert(DI_LIGHT - CACHE_KEYS + 10 == 82 && DI_ORIGIN - CACHE_KEYS + 10 == 84);
+  static_assert(SURFACE_ORIGINS - CACHE_KEYS + 10 == 86 && DESCRIPTOR_COUNT - CACHE_KEYS + 10 == 88);
 #if defined(RENODX_REFERENCE)
   static constexpr UINT TABLES = 2;  // the live table, the reference's frozen one
 #else
@@ -6627,21 +6633,38 @@ class RtScene12 {
         return true;
       case HISTORY_REUSE:
         // ReSTIR GI's two sets of reservoirs (the path-traced Light Bounce's) and the bounce texels' surfaces (rt_path.hlsli
-        // surface_origin, surface_normal: this frame's only; ~265 MB at 4K).
+        // surface_origin, surface_normal: this frame's only; ~265 MB at 4K), the origins' other set (F-T1K, ~133 MB at 4K:
+        // surface_origins, the reservoirs' lifetime; made zero, no start, as the history is invalid until a frame's paths
+        // write a set: reuse_frame_ below).
         if (reuse_samples_[0]) return true;
         for (UINT set = 0; set < 2; ++set) {
-          if (!Texture(RESERVOIR_POINTS, &reuse_samples_[set]) || !Texture(RESERVOIR_DATA, &reuse_data_[set])
-              || !Texture(DXGI_FORMAT_R32G32B32A32_FLOAT, &reuse_surface_[set])) {
+          if (!Texture(RESERVOIR_POINTS, &reuse_samples_[set]) || !Texture(RESERVOIR_DATA, &reuse_data_[set])) {
             reuse_samples_ = {};
             reuse_data_ = {};
-            reuse_surface_ = {};
             return false;
           }
           Written(reuse_samples_[set].Get(), RESERVOIR_POINTS, REUSE_SAMPLES + set);
           Written(reuse_data_[set].Get(), RESERVOIR_DATA, REUSE_DATA + set);
         }
+        for (ComPtr<ID3D12Resource>& surface : reuse_surface_) {
+          if (!Texture(DXGI_FORMAT_R32G32B32A32_FLOAT, &surface)) {
+            reuse_samples_ = {};
+            reuse_data_ = {};
+            reuse_surface_ = {};
+            return false;
+          }
+        }
         Written(reuse_surface_[0].Get(), DXGI_FORMAT_R32G32B32A32_FLOAT, SURFACE_ORIGIN);
         Written(reuse_surface_[1].Get(), DXGI_FORMAT_R32G32B32A32_FLOAT, SURFACE_NORMAL);
+        Written(reuse_surface_[0].Get(), DXGI_FORMAT_R32G32B32A32_FLOAT, SURFACE_ORIGINS);
+        Written(reuse_surface_[2].Get(), DXGI_FORMAT_R32G32B32A32_FLOAT, SURFACE_ORIGINS + 1);
+        {
+          const D3D12_RESOURCE_DESC kept = reuse_surface_[2]->GetDesc();
+          const uint64_t kept_bytes = kept.Width * kept.Height * 16;
+          slow_report_ += std::format("{}[TW ray tracing] ReSTIR GI's kept ray starts (F-T1K): {:.1f} MB ({:.1f} MiB) at {} x {}.",
+                                      slow_report_.empty() ? "" : "\n", static_cast<double>(kept_bytes) / 1e6,
+                                      static_cast<double>(kept_bytes) / (1 << 20), kept.Width, kept.Height);
+        }
         reuse_frame_ = UINT32_MAX;
         return true;
       case HISTORY_SKY:
@@ -6788,8 +6811,8 @@ class RtScene12 {
     if (water_positions_ && unused(HISTORY_WATER)) release("water's positions", {std::addressof(water_positions_)}, {});
     if (reuse_samples_[0] && unused(HISTORY_REUSE)) {
       release("ReSTIR GI", {std::addressof(reuse_samples_[0]), std::addressof(reuse_samples_[1]), std::addressof(reuse_data_[0]), std::addressof(reuse_data_[1]),
-                            std::addressof(reuse_surface_[0]), std::addressof(reuse_surface_[1])},
-              {REUSE_SAMPLES, REUSE_SAMPLES + 1, REUSE_DATA, REUSE_DATA + 1, SURFACE_ORIGIN, SURFACE_NORMAL});
+                            std::addressof(reuse_surface_[0]), std::addressof(reuse_surface_[1]), std::addressof(reuse_surface_[2])},
+              {REUSE_SAMPLES, REUSE_SAMPLES + 1, REUSE_DATA, REUSE_DATA + 1, SURFACE_ORIGIN, SURFACE_NORMAL, SURFACE_ORIGINS, SURFACE_ORIGINS + 1});
     }
     if (own_sky_[0] && unused(HISTORY_SKY)) release("own sky's", {std::addressof(own_sky_[0]), std::addressof(own_sky_[1])}, {OWN_SKY, OWN_SKY + 1});
     // Torch Light in Path-Traced GI's torch light and ReGIR cells: their row's paths' frame (no history kind of their own).
@@ -11482,7 +11505,9 @@ class RtScene12 {
   static constexpr DXGI_FORMAT RESERVOIR_DATA = (RT_RESERVOIR_COMPACT ? DXGI_FORMAT_R32G32_UINT : DXGI_FORMAT_R32G32B32A32_UINT);
   std::array<ComPtr<ID3D12Resource>, 2> reuse_samples_;
   std::array<ComPtr<ID3D12Resource>, 2> reuse_data_;
-  std::array<ComPtr<ID3D12Resource>, 2> reuse_surface_;  // the bounce texels' rays' origins and normals (SURFACE_ORIGIN, SURFACE_NORMAL)
+  // The bounce texels' rays' origins and normals (SURFACE_ORIGIN, SURFACE_NORMAL), and the origins' other set (F-T1K:
+  // SURFACE_ORIGINS + 1; not recorded, so a recording's layout stays: rt_path.hlsli takes this frame's start then).
+  std::array<ComPtr<ID3D12Resource>, 3> reuse_surface_;
   uint32_t reuse_frame_ = UINT32_MAX;  // the frame the reservoirs were last made in
   uint32_t reuse_lights_mode_ = 0;     // its Torch and Fire Light in the Light Bounce mode as asked, carried or not (rt_camera.hlsli LIGHTS_MODE; 0: none)
   // The last trace whose rt_lights left Torch and Fire Light in the Light Bounce's lights dark (mode 1 without Path-Traced
