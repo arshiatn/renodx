@@ -702,7 +702,6 @@ Rebuild it when boxes change; the boxes themselves are the record.
 - LIGHT BOUNCE FAILURE PATH (m1d_): a bounce that fails after a dark trace (helper ... | m1 implementer (R4 number) -> ATN (fix or accept)
 - LIGHT BOUNCE RESOLVE ACROSS A CARRY SWITCH (m1d_): light_bounce.hpp:709-717 (var ... | ATN (eye, after the plans)
 - M1 NOT READ (m1d_): a settings change between the trace and the Light Bounce pas ... | m1 implementer (read + note)
-- omv_ DUMPS: testbin\scratch\omv_\dumps = 7.8 GB of 4K raw textures (results are ... | ATN (trim yes / no)
 - LAST REVIEW lr1_ DONE (attila64\designs\last_review_l2b_pk2p.md): L2B + PK2P GO ... | l2r2_ -> W3 (after rri_'s addon
 - LAST REVIEW lr3_ DONE (attila64\designs\last_review_pk5_pk9.md): PK5-64 + PK9 GO ... | design fix rounds (after lr4_ / lr5_) -> coord
 - LAST REVIEW lr5_ DONE (attila64\designs\last_review_rt64_rest.md): rt_port_64 Re ... | S5e after C8 W4p
@@ -731,12 +730,13 @@ Rebuild it when boxes change; the boxes themselves are the record.
 - G-a: re-log the RT status line once the helper's first status arrives (or arm th ... | coord, apply phase (add-on change + gated build + a3_smoke)
 - a64_ab R2Kill: check_logs' 'the helper stopped' line after the kill time is the ... | coord, next a64_ab patch (with G-a's check)
 - D3D11 pass speed prerequisites (offline, kept 4K dumps): H0 byte-exact replay, r ... | d11p_ / gl_
-- ATN: lock the GPU clocks for timing runs (nvidia-smi --lock-gpu-clocks; a system ... | ATN
+- FOLIAGE STATE AFTER A SKIPPED on_drawn (s1d2_ Q2, pre-existing, not S1): with Li ... | coord -> SH-1's reviewer checks reachability
 - SSS_E2 REBASE NOTE (rs1d_ NIT): the parked 11-24 branch sss_e2 overlaps 5 of S1 ... | coord, at sss_e2's next turn
 - UNREAL STEPS SHADER BELOW 100 % (s1d_ Q5, pre-existing, not S1): Tales / Expedit ... | coord -> the next Tales / Expeditions run
 - S1 open items: (a) a third tier (rs1_: 1088 = 1216 slots, 9.5 KB; Quality <= 508 ... | coord / lane S
 - SSR A/A re-run (ssr.resolve#5 UNJUDGED: 21 outliers in slots 0 / 3 on 15900; cau ... | d11p_ / gl_
 - Draw-hosted replay (ao.draw, bounce.sun_draw, sss.lights) + AO / bounce twins: n ... | coordinator -> a tool lane
+- LEFTOVER ATTILA PROCESS (PID 32028, created 11-28 06:03, parent gone, 0.9 MB, no ... | ATN (Task Manager / reboot)
 - S1 Bend LDS tier: decide after the sss_bend twin trace (drops out if registers a ... | lane S
 - A1 / A2, B6 (before B1; B6 + B1 both write light_bounce.hpp: one writer, in orde ... | lanes A / B / R
 - S2 parked until a dump with banners; C4 + banners + a sub-100 % render share as ... | coordinator
@@ -17692,7 +17692,7 @@ heading text are in HANDOFF_ARCHIVE.md)
         map -, grass -, grass cells -, campaign trees -, sprites -$'; E5 stays '2 sites' for B0 (W2 makes it 3); E6 (:1941)
         misses the new 'not loaded' texts in its 'no other outcome' list. Owner: L2B W4 / T0 (a64_ab's next writer; backup + dry
         run)
-        - [ ] omv_ DUMPS: testbin\scratch\omv_\dumps = 7.8 GB of 4K raw textures (results are in its tables). Owner: ATN (trim yes
+        - [x] DONE (ATN 11-29 yes; the dumps were already gone, omv_ = 0.13 GB of builds / logs; flip_ may start): omv_ DUMPS: testbin\scratch\omv_\dumps = 7.8 GB of 4K raw textures (results are in its tables). Owner: ATN (trim yes
         / no)
         - [x] DONE (audit 11-27: 'DESIGN CLOSED at Rev 4b' + ATN 11-27 go for Stage B (18286)): PK8 STAGE B DESIGN DONE (pk8b_ Fable 5.2 xHigh 11-27, tools\tw\round_notes\attila64\designs\pk8_stage_b_design.md;
         hex-only summary in its section 0, private names only in its appendix): one entry hook at 0x5df300; a read-only parallel
@@ -19136,7 +19136,7 @@ heading text are in HANDOFF_ARCHIVE.md)
           gl_ 5090 self-test DONE 05:50: Rev 2 exe CA5DD80A132FAB11 (no --warp) PASS (0 failures), exit 0; 665 race
           pixels, 0 no-writer; second real-build replay equal; all 3 controls caught their change; lock via the job
           scripts' own Enter-GpuLock / Exit-GpuLock (wrapper scratch\gl_\d11p\selftest_5090.ps1); 88 MB kept.
-        - [ ] ATN: lock the GPU clocks for timing runs (nvidia-smi --lock-gpu-clocks; a system setting, your call)?
+        - [x] DONE (ATN 11-29: NO; his 2200 MHz UV curve keeps clocks steady, never go above it): ATN: lock the GPU clocks for timing runs (nvidia-smi --lock-gpu-clocks; a system setting, your call)?
           It removes the clock suspect from the A/A tail; runs then measure at the locked clock and it must be reset
           after. SetStablePowerState (in-process) needs Windows Developer Mode. Owner: ATN.
           s1_ DONE (code only, 15 min): s1_1129 923cb0b24 (pushed; 14 files): sss_bend SAMPLE_COUNT 512 (5120 B /
@@ -19251,6 +19251,17 @@ heading text are in HANDOFF_ARCHIVE.md)
           fractions, swap-chain test on mock_reshade, OnShadowPassTier mutex / ReleaseObjects, 8x / 16x in game,
           S5 UNJUDGED holds merges + race-map GB (16 slots = 3.2 GB / 4K config), S6 --time-only 2/3 + 1/2,
           S7 foliage-marked depth); 5 NITs. -> s1d2_ (Opus xHigh design addendum) STARTED 08:10 -> W2-0 || W2-A.
+          s1d2_ DONE (~15 min): s1_wave2.md 523 -> 717 lines; every MUST / SHOULD / NIT mapped (Addendum rs1d_),
+          none rejected, two narrowed (S3's own-copy check = the module's own copies; M3 step 4 + an x < 16384
+          bound, marked dev: = inert UB guard -> coord ACCEPTS). S2 = a new WARP suite test\tw_shogun2_sss_tiers\
+          (mock_reshade; frame_trace can't see our copy). GPU ~17 min in one lock task (H2 ~6, HS ~11); race map
+          only on UNJUDGED (needs d11cap_1129 merged + a case 13 --race-map step; 16 slots = 3.2 GB VRAM + up to
+          3.2 GB RAM a 4K config, 8 = 1.6, 4 = 0.8; nothing on disk). Budgets W2-A 75, W2-B 75, R2 50, SH-0 40,
+          SH-1 130, RS 50 min (accepted). SH-0 may start beside W2-B || W2-C. -> W2-0 || W2-A wait for a free slot
+          (ATN's 3-agent cap).
+        - [ ] FOLIAGE STATE AFTER A SKIPPED on_drawn (s1d2_ Q2, pre-existing, not S1): with Light Through Foliage on,
+          a skipped on_drawn leaves foliage_light's depth swap bound. Only matters if a later bypass on these hashes
+          is reachable (none found, not proven). Owner: coord -> SH-1's reviewer checks reachability.
         - [ ] SSS_E2 REBASE NOTE (rs1d_ NIT): the parked 11-24 branch sss_e2 overlaps 5 of S1 wave 2's files
           (BendShader's included); rebase it after wave 2 merges. Owner: coord, at sss_e2's next turn.
         - [ ] UNREAL STEPS SHADER BELOW 100 % (s1d_ Q5, pre-existing, not S1): Tales / Expeditions / Divinity 2 may bind
@@ -19393,6 +19404,22 @@ heading text are in HANDOFF_ARCHIVE.md)
           every pass); pinning to d274d035f valid for C1 (only sss_bend.cs differs from 620049332). NITs: single-
           use locals (:686, :793-797), parameters_copy ByteWidth = 144, view_format range check. -> t1r3_ (Opus
           Medium, round 3 + 2 negative tests, WARP C3 + C1) STARTED 08:11 -> gl_ -Hardware C3 (T2) + C1 (T1).
+          t1r3_ DONE (~13 min): draw_twin.cpp 6d40b943cdf3a559 (build.ps1 / header unchanged), exe 461105585c0b2199
+          (/Brepro, d274d035f clean, 6 / 6 csos = embeds). MUST two-sided offset guard (:697-698); SHOULD group_count
+          <= 2 * w * h / 64 (int64, :717-720; src sss_lights.cs_5_0.hlsl:217 at d274d035f); NITs single-use locals,
+          parameters ByteWidth 144 (:670), view_format whole 0..115 (:795-800). WARP C3 exit 0 (counts = round 2:
+          3 / 591124 within bound, structure EQUAL), C1 exit 0, all 8 check bins byte-equal to round 2. Negative
+          tests INT_MIN offset + budget + 1 = exit 5. Scratch t1r3_ copies 3.14 GB (delete = ATN's word). -> gl_
+          -Hardware C3 (T2) + C1 (T1) on 461105585c0b2199 STARTED 08:25 (scratch\gl_\t2\verdict.md).
+          gl_ stopped at its precondition (an 'Attila' process): PID 32028 = a leftover from 11-28 06:03 (parent
+          gone, 0.9 MB, not in nvidia-smi), not a game run; not ended (not ours). ATN's 3-agent cap -> the coord ran
+          gl_'s job itself: scratch\gl_\t2\t2_run.ps1 (t1_r3_run.ps1's pattern, one lock hold). T2 + T1 -Hardware
+          PASS (exit 0 / 0; scratch\gl_\t2\verdict.md): T2 C3 dxbc 0 / 591124 (EXACT), dxil 2 / 591124 REPORT,
+          vacuity OK, structure EQUAL; T1 C1 = r3's numbers (13 / 111 / 0, all WITHIN; coverage EQUAL). Warm T2 dxbc
+          0.625 ms. exe 461105585C0B2199 before / after. RULE SLIP (coord): free RAM 9.6 GB at the start (rule
+          >= 12 GB). T2 DONE -> its users (S1 wave 2 light-mode proofs, D2 rows) may use it.
+        - [ ] LEFTOVER ATTILA PROCESS (PID 32028, created 11-28 06:03, parent gone, 0.9 MB, not on the GPU): may
+          block a Steam start ('already running'). Not ours, so not ended. Owner: ATN (Task Manager / reboot).
           -> d1_ (Opus High, branch d1_1129 from 4047811f6): D1 spike S0-a (amd64 on HEAD + the capture tree, no src\
           edit) + S0-b (WARP, ao.draw#0 / bounce.sun_draw#3 of C1 15900, sss.lights#4 of C3 24120) STARTED; stops
           before S0-c (gl_, 5090, <= 2 GPU min).
@@ -20806,6 +20833,21 @@ heading text are in HANDOFF_ARCHIVE.md)
           scene_ drops S0, 303df16c9 merges with P4 after G2; scene_ keeps off TraceSurface :391-426 + the macro and
           reports merge-tree vs path__1129. path_'s SHOULD 2 / 8 / 9 + NITs in e45739f71. P4 headers: only
           rt_path_ser / rt_path_ser_one change; CONTROL_SER_FIRST_HINT build = base on all 121 headers.
+          ATN 11-29 ~08:3x: almost at 90 % usage -> MAX 3 SUBAGENTS until Mon 11-30 22:00; running ones finish; then
+          the long GPU-LOCK jobs first. Answers: Q2 omv_ trim YES (dumps already gone); Q3 F-T1K KEEP as is (132.7
+          MB, no half-float variant); Q4 X20 sun-spot rule under RR OK (he checks in game); Q5 O-HANG (a) soak LAST
+          OK; Q6 NO clock locking (his 2200 MHz UV curve, never above it); Q8 X10 cut-outs by his eye at GB4 OK;
+          Q1 deletes: his answer within ~60 min; Q7 race-map slots: asked the difference (answered: 16 keeps every
+          writer's value, 4 only counts past 4 writers; VRAM / RAM only).
+          trace_ DONE (~31 min; trace__1129 pushed, base dfb010143; handback trace__handback.md): T1 575dab16a
+          cites (item 12's lines are code: untouched; ~:11556 wrapped), T2 fac6f8806 @regir on G5's two lines (p5_dxil
+          on a COPY, 64 / 64 listings same), T3 3e660e0c1 DRED in the player on by default (--no-dred last turns it
+          off), T4 1e348335f TRACE_WAIT_OFF, T5 9ffabcdef RENODX_TW_TEST_REGIR_CELL (reference build only). 119 headers
+          byte-identical; T4 / T5 player PE sections identical; gated amd64 + x86 exit 0. Jobs (SC\trace_, dry runs
+          exit 0): t3_job.ps1 (own hold ~5 min), g10_job.ps1 (LAST, gates nothing; FINDING: soak at 2 requests a
+          frame, at 3 TRACE_WAIT_OFF does nothing), g5_job.ps1 NOT READY until H6 (far-lights scene, near / mid /
+          far masks; forwarded to j23p2_ 08:30). Must-hang patch written, never built. -> review (Opus xHigh) ->
+          Sonnet final -> merge; t3 / g10 after review GO; waits for a free slot (3-agent cap).
         - [ ] O-SR2 NEEDS A POST-X26 CAPTURE (jw2_ J3 INVALID): the day1 capture was made on d274d035f (no X26), so
           the fidelity rule fails one frame. A valid size of X26 needs one day1 capture on today's build, then J3
           re-run on the CPU (script SC\jw2_\osr2, rule re-registered before the run). Owner: coord -> the next
