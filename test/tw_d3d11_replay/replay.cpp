@@ -2,14 +2,21 @@
 // blobs\, done.txt) replayed through the modules' own internal entry points, each event from its own dumped inputs, on
 // the hardware GPU (--warp: WARP).
 //   replay.exe --self-test <folder> [--warp] [--race-map <csos>]   dumps its own small frames (320 x 180) through
-//              pass_dump into <folder>\self\, replays them, then its controls (each must fail)
+//              pass_dump into <folder>\self\, replays them, then its controls (each must fail); its runs of this exe
+//              again (each event alone in a new process, --time, unknown names) and its doctored copies stay there
 //   replay.exe --exact <frame> [--race-map <csos>] [--out <dir>] [--against <dir>] [--skip <event>[,<event>]]
-//              [--only <event>[,<event>]] [--warp]   (--only: these events alone, the others "not asked")
+//              [--only <event>[,<event>]] [--warp]   (--only: these events alone, the others "not asked"; a name that
+//              is no event's exits 2, one the frame lacks is printed)
 //     --race-map <csos>: run.ps1's race-map csos, its race_map_s<N> folder (N: this build's BEND_SSS_RACE_SLOTS; any
 //     other folder is refused: another slot count's csos would write past this build's buffers)
+//     Each replayed event ends with one "verdict" line: PASS, or FAIL and the rules it broke (the dump's afters, the
+//     callback's checks, --against, the second replay, the race-map build).
 //   replay.exe --time <n> <frame> --out <block.json> [--settings <matrix.json>] [--warp]
 //     (--settings: its first case, so no constant-byte check, as --settings' own runs; an event whose constant bytes
-//     differ from the dump's is void: no row, never the time of a pass that returned early)
+//     differ from the dump's is void: no row, never the time of a pass that returned early; the draw-hosted events are
+//     "not timed (D2)": their stamps are D2's own-pass rows)
+//   --synthetic-ao: the self test's own runs of this exe (--exact, --time) on its frames: the pre-check's one exemption
+//   (N5), its synthetic AO shader's CRC in place of ssao00's; a real dump's AO event is then refused
 //   replay.exe --settings <matrix.json> <frame> --out <dir> [--warp]
 //   replay.exe --profile [<exe name> ...]                            the driver profile's filtering keys (NVAPI DRS, read only)
 // Replayed: sss.compute (screen_space_shadows' Compute), ssr.build / ssr.resolve (ssr_hiz), ao_filter.filter, and the
@@ -101,6 +108,7 @@ namespace action = renodx::utils::command_action;
 
 static ComPtr<ID3D11Device> device;
 static ComPtr<ID3D11DeviceContext> context;
+static bool warp_device = false;  // --warp (the self test's runs of this exe take it too)
 static int failures = 0;
 
 #define CHECK(condition)                                                    \
@@ -206,10 +214,10 @@ static std::vector<uint8_t> Bytes(const Frame& frame, const json& event, const s
 
 // ---- Resources from copies --------------------------------------------------------------------------------------------
 
-// `bound` (a host state's, d3d11_draw_replay.md 3.1): a depth-stencil texture stays one, made without data and filled by
-// CopyResource from a typeless texture made with its bytes (D3D11 takes no initial data and no UpdateSubresource for a
-// depth-stencil; RenderDoc's d3d11_initstate.cpp, MIT, fills one the same way). Else the replay only reads it, through a
-// view, so it is made as that typeless texture.
+// `bound` (a host state's, d3d11_draw_replay.md 3.1): a depth-stencil texture stays one, made without data: Restore fills
+// it by CopyResource from its initial copy, the typeless texture made with its bytes (D3D11 takes no initial data and no
+// UpdateSubresource for a depth-stencil; RenderDoc's d3d11_initstate.cpp, MIT, fills one the same way). Else the replay
+// only reads it, through a view, so it is made as that typeless texture.
 static ComPtr<ID3D11Resource> Make(const Copy& copy, bool bound = false) {
   const auto& d = copy.desc;
   ComPtr<ID3D11Resource> made;
@@ -229,23 +237,17 @@ static ComPtr<ID3D11Resource> Make(const Copy& copy, bool bound = false) {
     if (copy.multisampled) return nullptr;
     UINT bind = d["BindFlags"];
     const bool depth_stencil = (bind & D3D11_BIND_DEPTH_STENCIL) != 0;
-    if (depth_stencil) {
+    const bool filled_by_restore = bound && depth_stencil;
+    if (depth_stencil && !bound) {
       bind = (bind & ~static_cast<UINT>(D3D11_BIND_DEPTH_STENCIL)) | D3D11_BIND_SHADER_RESOURCE;
     }
-    D3D11_TEXTURE2D_DESC desc = {.Width = d["Width"], .Height = d["Height"], .MipLevels = d["MipLevels"], .ArraySize = d["ArraySize"],
+    const D3D11_TEXTURE2D_DESC desc = {.Width = d["Width"], .Height = d["Height"], .MipLevels = d["MipLevels"], .ArraySize = d["ArraySize"],
                                        .Format = static_cast<DXGI_FORMAT>(d["Format"].get<int>()), .SampleDesc = {.Count = 1},
                                        .Usage = D3D11_USAGE_DEFAULT, .BindFlags = bind,
                                        .MiscFlags = d["MiscFlags"].get<UINT>() & D3D11_RESOURCE_MISC_TEXTURECUBE};
     ComPtr<ID3D11Texture2D> texture;
-    if (SUCCEEDED(device->CreateTexture2D(&desc, initial.data(), texture.GetAddressOf()))) made = texture;
-    if (bound && depth_stencil && made) {
-      desc.BindFlags = d["BindFlags"];
-      ComPtr<ID3D11Texture2D> target;
-      made.Reset();
-      if (SUCCEEDED(device->CreateTexture2D(&desc, nullptr, target.GetAddressOf()))) {
-        context->CopyResource(target.Get(), texture.Get());
-        made = target;
-      }
+    if (SUCCEEDED(device->CreateTexture2D(&desc, filled_by_restore ? nullptr : initial.data(), texture.GetAddressOf()))) {
+      made = texture;
     }
   } else if (copy.kind == "texture3d") {
     const D3D11_TEXTURE3D_DESC desc = {.Width = d["Width"], .Height = d["Height"], .Depth = d["Depth"], .MipLevels = d["MipLevels"],
@@ -286,7 +288,9 @@ static void Fill(ID3D11Resource* resource, const Copy* copy) {
 static void Restore(const Frame& frame, ID3D11Resource* resource, const Copy* copy) {
   if (resource == nullptr || copy == nullptr) return;
   auto& initial = frame.resident[static_cast<size_t>(copy - frame.copies.data())].initial;
-  if (!initial) initial = Make(*copy);
+  if (!initial) {
+    initial = Make(*copy);
+  }
   if (initial) {
     context->CopyResource(resource, initial.Get());
   } else {
@@ -301,7 +305,8 @@ static ID3D11Resource* Of(ID3D11View* view) {
   return resource.Get();  // the view holds it
 }
 
-// `resource` read back in `like`'s packing (its subresources' rows).
+// `resource` read back in `like`'s packing (its subresources' rows); a subresource that can't be mapped is empty, and no
+// staging copy none at all (Compare counts both as differing).
 static std::vector<std::vector<uint8_t>> Read(ID3D11Resource* resource, const Copy& like) {
   std::vector<std::vector<uint8_t>> out;
   D3D11_RESOURCE_DIMENSION dimension = {};
@@ -333,8 +338,9 @@ static std::vector<std::vector<uint8_t>> Read(ID3D11Resource* resource, const Co
   context->CopyResource(staging.Get(), resource);
   for (const auto& subresource : like.subresources) {
     D3D11_MAPPED_SUBRESOURCE mapped = {};
-    std::vector<uint8_t> data(size_t{subresource.row_bytes} * subresource.rows * subresource.depth);
+    std::vector<uint8_t> data;
     if (SUCCEEDED(context->Map(staging.Get(), subresource.index, D3D11_MAP_READ, 0, &mapped))) {
+      data.resize(size_t{subresource.row_bytes} * subresource.rows * subresource.depth);
       for (UINT slice = 0; slice < subresource.depth; ++slice) {
         for (UINT row = 0; row < subresource.rows; ++row) {
           std::memcpy(data.data() + ((size_t{slice} * subresource.rows) + row) * subresource.row_bytes,
@@ -364,7 +370,9 @@ static_assert(sizeof(RaceTuple) == 24);
 #endif
 constexpr uint32_t RACE_SLOTS = BEND_SSS_RACE_SLOTS;
 constexpr uint32_t RACE_HALF = RACE_SLOTS / 2;
-static_assert(RACE_SLOTS >= 2 && RACE_SLOTS % 2 == 0 && RACE_SLOTS < 32);  // two halves; `matching` holds a bit a slot
+// Two halves; at most 20 (NIT a: at 4K more make each half pass 2 GB, which CreateBuffer refuses; `matching` holds a bit
+// a slot).
+static_assert(RACE_SLOTS >= 2 && RACE_SLOTS % 2 == 0 && RACE_SLOTS <= 20);
 // The earlier race map's slot count: pixels above it are printed (its overflow).
 constexpr uint32_t PREVIOUS_RACE_SLOTS = 4;
 
@@ -373,6 +381,7 @@ constexpr uint32_t PREVIOUS_RACE_SLOTS = 4;
 // through the compute).
 struct RaceMap {
   bool loaded = false;
+  fs::path folder;  // the self test's runs of this exe take it too
   ComPtr<ID3D11ComputeShader> bend;
   std::array<ComPtr<ID3D11ComputeShader>, 4> bend_extended;
   ComPtr<ID3D11ComputeShader> bend_short;
@@ -389,10 +398,12 @@ static RaceMap race_map;
 // Only run.ps1's race_map_s<RACE_SLOTS> folder (NIT b): another slot count's csos write past this build's buffers, and
 // D3D11 drops out-of-bounds UAV writes without a word.
 static bool LoadRaceMap(const fs::path& folder) {
-  if (const auto name = std::format("race_map_s{}", RACE_SLOTS); (folder.has_filename() ? folder : folder.parent_path()).filename() != name) {
+  const fs::path& named = (folder.has_filename() ? folder : folder.parent_path());
+  if (const auto name = std::format("race_map_s{}", RACE_SLOTS); named.filename() != name) {
     std::printf("race map: %s is not a %s folder (refused: another -RaceSlots' csos)\n", folder.string().c_str(), name.c_str());
     return false;
   }
+  race_map.folder = folder;
   const auto shader = [&](const char* name, ComPtr<ID3D11ComputeShader>* made) {
     const auto code = ReadFile(folder / (std::string(name) + ".race_map.cso"));
     return !code.empty() && SUCCEEDED(device->CreateComputeShader(code.data(), code.size(), nullptr, made->GetAddressOf()));
@@ -480,14 +491,23 @@ static RaceResult ReadRaceMap() {
     D3D11_BUFFER_DESC desc = {};
     buffer->GetDesc(&desc);
     const Copy like = {.kind = "buffer", .subresources = {{.width = desc.ByteWidth, .row_bytes = desc.ByteWidth}}};
-    const auto data = Read(buffer, like)[0];
-    out->resize(data.size() / sizeof((*out)[0]));
-    std::memcpy(out->data(), data.data(), data.size());
+    const auto data = Read(buffer, like);
+    // A failed readback: no race pixels (every byte then compared, nothing excused).
+    if (data.empty() || data[0].empty()) {
+      std::printf("race map: its readback failed\n");
+      out->clear();
+      return;
+    }
+    out->resize(data[0].size() / sizeof((*out)[0]));
+    std::memcpy(out->data(), data[0].data(), data[0].size());
   };
   RaceResult result;
   read(race_map.count.Get(), &result.count);
   read(race_map.tuples[0].Get(), &result.tuples[0]);
   read(race_map.tuples[1].Get(), &result.tuples[1]);
+  if (result.tuples[0].empty() || result.tuples[1].empty()) {
+    result.count.clear();
+  }
   return result;
 }
 
@@ -507,19 +527,36 @@ struct Compared {
 // `got` against `want` byte for byte; with a race map for a Bend output (`channel`: 0 occlusion R8, 1 penumbra R16F,
 // 2 tint RGBA8), its race pixels by its writers instead: each race pixel's bit of `matching` (one bit a writer slot)
 // stays set only for the writers whose value, every channel of it, this output's `want` holds (the joint rule).
+// A short or failed readback (fewer bytes or subresources than `want`, or more) differs by every byte one side lacks:
+// a truncated --out file or an absent base never compares equal.
 static Compared Compare(const std::vector<std::vector<uint8_t>>& got, const Copy& want, const RaceResult* race = nullptr, int channel = -1,
                         std::vector<uint32_t>* matching = nullptr) {
   Compared result;
-  for (size_t sub = 0; sub < want.subresources.size() && sub < got.size(); ++sub) {
+  // A subresource one side lacks: its bytes and one more (an empty one differs too).
+  for (size_t sub = want.subresources.size(); sub < got.size(); ++sub) {
+    result.bytes += got[sub].size() + 1;
+  }
+  for (size_t sub = 0; sub < want.subresources.size(); ++sub) {
     const auto& expected = want.subresources[sub].data;
+    if (sub >= got.size()) {
+      result.bytes += expected.size() + 1;
+      continue;
+    }
     const auto& actual = got[sub];
-    const size_t texel = (want.subresources[sub].width == 0) ? 1 : std::max<size_t>(1, want.subresources[sub].row_bytes / want.subresources[sub].width);
-    for (size_t byte = 0; byte < std::min(expected.size(), actual.size()); ++byte) {
+    const size_t common = std::min(expected.size(), actual.size());
+    result.bytes += std::max(expected.size(), actual.size()) - common;
+    const size_t texel = ((want.subresources[sub].width == 0) ? 1 : std::max<size_t>(1, want.subresources[sub].row_bytes / want.subresources[sub].width));
+    for (size_t byte = 0; byte < common; ++byte) {
       if (expected[byte] == actual[byte]) continue;
       const size_t pixel = byte / texel;
       if (race != nullptr && sub == 0 && pixel < race->count.size() && race->Raced(pixel)) continue;
       ++result.bytes;
-      if (result.first == SIZE_MAX) result.first = byte;
+      if (result.first == SIZE_MAX) {
+        result.first = byte;
+      }
+    }
+    if (result.first == SIZE_MAX && actual.size() != expected.size()) {
+      result.first = common;
     }
     if (race != nullptr && sub == 0 && matching != nullptr) {
       const auto format = (channel == 1) ? DXGI_FORMAT_R16_FLOAT : DXGI_FORMAT_R8_UNORM;
@@ -548,7 +585,120 @@ static Compared Compare(const std::vector<std::vector<uint8_t>>& got, const Copy
       }
     }
   }
+  // Only a lacking subresource differed: its start.
+  if (result.bytes != 0 && result.first == SIZE_MAX) {
+    result.first = 0;
+  }
   return result;
+}
+
+// A DIFFERS line's rest (S7): its differences decoded by format outside `skipped`'s race pixels: pixels apart, the largest
+// (its steps: unorm / uint steps, a float's ulps, from a key whose difference counts them) and per channel the |delta|
+// bins 0 / <= 1 step / <= 4 / <= 16 / <= 2^-10 relative / more. Buffers as 32-bit floats; other formats by byte. A short
+// readback is named first.
+static void PrintDifferences(const std::vector<std::vector<uint8_t>>& got, const Copy& expected, const RaceResult* skipped) {
+  size_t got_bytes_total = 0;
+  size_t want_bytes_total = 0;
+  for (const auto& data : got) got_bytes_total += data.size();
+  for (const auto& subresource : expected.subresources) want_bytes_total += subresource.data.size();
+  if (got.size() != expected.subresources.size() || got_bytes_total != want_bytes_total) {
+    std::printf(", readback of %zu subresources / %zu bytes (expected %zu / %zu)", got.size(), got_bytes_total, expected.subresources.size(),
+                want_bytes_total);
+  }
+  const int format = (expected.desc.contains("Format") ? expected.desc["Format"].get<int>() : DXGI_FORMAT_R32_FLOAT);
+  const auto decode = [format](const uint8_t* texel, size_t bytes, std::array<double, 4>* values, std::array<int64_t, 4>* keys) -> size_t {
+    const auto half = [&](size_t index) {
+      uint16_t bits = 0;
+      std::memcpy(&bits, texel + (index * 2), 2);
+      (*values)[index] = DirectX::PackedVector::XMConvertHalfToFloat(bits);
+      (*keys)[index] = ((bits & 0x8000) ? -static_cast<int64_t>(bits & 0x7FFF) : (bits & 0x7FFF));
+    };
+    const auto word = [&](size_t index, bool real) {
+      uint32_t bits = 0;
+      std::memcpy(&bits, texel + (index * 4), 4);
+      float value = 0.f;
+      std::memcpy(&value, &bits, 4);
+      (*values)[index] = (real ? static_cast<double>(value) : static_cast<double>(bits));
+      (*keys)[index] = (real ? ((bits & 0x80000000u) ? -static_cast<int64_t>(bits & 0x7FFFFFFFu) : (bits & 0x7FFFFFFFu)) : bits);
+    };
+    switch (format) {
+      case DXGI_FORMAT_R16G16B16A16_FLOAT:
+      case DXGI_FORMAT_R16G16_FLOAT:
+      case DXGI_FORMAT_R16_FLOAT:
+        for (size_t index = 0; index < bytes / 2 && index < 4; ++index) half(index);
+        return std::min<size_t>(bytes / 2, 4);
+      case DXGI_FORMAT_R11G11B10_FLOAT: {
+        uint32_t bits = 0;
+        std::memcpy(&bits, texel, 4);
+        DirectX::XMFLOAT3 value = {};
+        const DirectX::PackedVector::XMFLOAT3PK packed(bits);
+        DirectX::XMStoreFloat3(&value, DirectX::PackedVector::XMLoadFloat3PK(&packed));
+        *values = {value.x, value.y, value.z, 0.0};
+        *keys = {bits & 0x7FF, (bits >> 11) & 0x7FF, bits >> 22, 0};
+        return 3;
+      }
+      case DXGI_FORMAT_R32G32B32A32_UINT:
+      case DXGI_FORMAT_R32G32_UINT:
+      case DXGI_FORMAT_R32_UINT:
+      case DXGI_FORMAT_R32G32B32A32_FLOAT:
+      case DXGI_FORMAT_R32G32_FLOAT:
+      case DXGI_FORMAT_R32_FLOAT:
+        for (size_t index = 0; index < bytes / 4 && index < 4; ++index) {
+          word(index, format != DXGI_FORMAT_R32G32B32A32_UINT && format != DXGI_FORMAT_R32G32_UINT && format != DXGI_FORMAT_R32_UINT);
+        }
+        return std::min<size_t>(bytes / 4, 4);
+      default:  // unorm 8 (R8, RGBA8) and the rest: by byte
+        for (size_t index = 0; index < bytes && index < 4; ++index) {
+          (*values)[index] = texel[index] / 255.0;
+          (*keys)[index] = texel[index];
+        }
+        return std::min<size_t>(bytes, 4);
+    }
+  };
+  size_t pixels_apart = 0;
+  double largest = 0.0;
+  int64_t largest_steps = 0;
+  std::array<std::array<size_t, 6>, 4> bins = {};
+  size_t channels = 0;
+  for (size_t sub = 0; sub < expected.subresources.size() && sub < got.size(); ++sub) {
+    const auto& want_bytes = expected.subresources[sub].data;
+    const auto& got_bytes = got[sub];
+    const auto& subresource = expected.subresources[sub];
+    // A buffer's texel: a word; a texture's from its row.
+    const size_t texel = ((expected.kind == "buffer" || subresource.width == 0) ? 4 : std::max<size_t>(1, subresource.row_bytes / subresource.width));
+    for (size_t pixel = 0; (pixel + 1) * texel <= std::min(want_bytes.size(), got_bytes.size()); ++pixel) {
+      if (skipped != nullptr && sub == 0 && pixel < skipped->count.size() && skipped->Raced(pixel)) continue;
+      std::array<double, 4> want_values = {};
+      std::array<int64_t, 4> want_keys = {};
+      std::array<double, 4> got_values = {};
+      std::array<int64_t, 4> got_keys = {};
+      channels = decode(want_bytes.data() + (pixel * texel), texel, &want_values, &want_keys);
+      decode(got_bytes.data() + (pixel * texel), texel, &got_values, &got_keys);
+      bool apart = false;
+      for (size_t index = 0; index < channels; ++index) {
+        const int64_t steps = std::abs(want_keys[index] - got_keys[index]);
+        const double delta = std::fabs(want_values[index] - got_values[index]);
+        apart = apart || steps != 0;
+        if (steps > largest_steps || (steps == largest_steps && delta > largest)) {
+          largest_steps = steps;
+          largest = delta;
+        }
+        size_t bin = 5;
+        if (steps <= 16) {
+          bin = ((steps == 0) ? 0 : ((steps <= 1) ? 1 : ((steps <= 4) ? 2 : 3)));
+        } else if (delta <= std::ldexp(std::max(std::fabs(want_values[index]), std::fabs(got_values[index])), -10)) {
+          bin = 4;
+        }
+        ++bins[index][bin];
+      }
+      pixels_apart += (apart ? 1 : 0);
+    }
+  }
+  std::printf(", %zu pixels apart, largest %.6g (%lld steps); |delta| bins 0 / <=1 / <=4 / <=16 / <=2^-10 rel / more:", pixels_apart, largest,
+              static_cast<long long>(largest_steps));
+  for (size_t index = 0; index < channels; ++index) {
+    std::printf(" c%zu %zu/%zu/%zu/%zu/%zu/%zu", index, bins[index][0], bins[index][1], bins[index][2], bins[index][3], bins[index][4], bins[index][5]);
+  }
 }
 
 // ---- The events -------------------------------------------------------------------------------------------------------
@@ -624,6 +774,18 @@ struct Kept {
   }
 };
 
+// A module's own texture made from the event's before `name` (its object as the frame had them), viewed as `format`
+// (unknown: the texture's own); left as it is without that before (sss.compute's and sss.lights' set-up, M3).
+static void OwnTexture(const Frame& frame, const json& event, const char* name, ComPtr<ID3D11Texture2D>* texture,
+                       ComPtr<ID3D11ShaderResourceView>* srv, DXGI_FORMAT format) {
+  const Copy* copy = Find(frame, event, "before", name);
+  if (copy == nullptr) return;
+  ComPtr<ID3D11Resource> resource = Make(*copy);
+  if (!resource || FAILED(resource.As(texture))) return;
+  const D3D11_SHADER_RESOURCE_VIEW_DESC desc = {.Format = format, .ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D, .Texture2D = {.MipLevels = 1}};
+  device->CreateShaderResourceView(texture->Get(), (format == DXGI_FORMAT_UNKNOWN) ? nullptr : &desc, srv->ReleaseAndGetAddressOf());
+}
+
 static Replayed ReplaySss(const Frame& frame, const json& event, Kept* kept, bool with_race_map) {
   Replayed out;
   auto& runtime = sss::internal::runtime;
@@ -669,14 +831,6 @@ static Replayed ReplaySss(const Frame& frame, const json& event, Kept* kept, boo
   ID3D11ShaderResourceView* colour = view("sss.colour");
   ID3D11ShaderResourceView* material = view("sss.material");
   // The module's own inputs: the foliage's depth copies, the banners' depth (their objects as the frame had them).
-  const auto own_texture = [&](const char* name, ComPtr<ID3D11Texture2D>* texture, ComPtr<ID3D11ShaderResourceView>* srv, DXGI_FORMAT format) {
-    const Copy* copy = Find(frame, event, "before", name);
-    if (copy == nullptr) return;
-    ComPtr<ID3D11Resource> resource = Make(*copy);
-    if (!resource || FAILED(resource.As(texture))) return;
-    const D3D11_SHADER_RESOURCE_VIEW_DESC desc = {.Format = format, .ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D, .Texture2D = {.MipLevels = 1}};
-    device->CreateShaderResourceView(texture->Get(), (format == DXGI_FORMAT_UNKNOWN) ? nullptr : &desc, srv->ReleaseAndGetAddressOf());
-  };
   const auto depth_read = [](const Copy* copy) {
     if (copy == nullptr) return DXGI_FORMAT_UNKNOWN;
     switch (static_cast<DXGI_FORMAT>(copy->desc["Format"].get<int>())) {
@@ -687,9 +841,11 @@ static Replayed ReplaySss(const Frame& frame, const json& event, Kept* kept, boo
       default: return DXGI_FORMAT_UNKNOWN;
     }
   };
-  own_texture("sss.before_foliage", &objects.before_foliage, &objects.before_foliage_srv, depth_read(Find(frame, event, "before", "sss.before_foliage")));
-  own_texture("sss.after_foliage", &objects.after_foliage, &objects.after_foliage_srv, depth_read(Find(frame, event, "before", "sss.after_foliage")));
-  own_texture("sss.thin", &objects.thin_texture, &objects.thin_srv, DXGI_FORMAT_UNKNOWN);
+  OwnTexture(frame, event, "sss.before_foliage", &objects.before_foliage, &objects.before_foliage_srv,
+             depth_read(Find(frame, event, "before", "sss.before_foliage")));
+  OwnTexture(frame, event, "sss.after_foliage", &objects.after_foliage, &objects.after_foliage_srv,
+             depth_read(Find(frame, event, "before", "sss.after_foliage")));
+  OwnTexture(frame, event, "sss.thin", &objects.thin_texture, &objects.thin_srv, DXGI_FORMAT_UNKNOWN);
   // Its outputs as they were before the event (Bend leaves the pixels it skips as they were).
   if (runtime.settings.sun_disk > 0.f && !objects.penumbra_uav) {
     sss::internal::MakeTexture(device.Get(), width, height, DXGI_FORMAT_R16_FLOAT, &objects.penumbra_uav, &objects.penumbra_srv);
@@ -908,6 +1064,12 @@ static Replayed ReplayAoFilter(const Frame& frame, const json& event, Kept* kept
 
 // ---- Draw-hosted events (d3d11_draw_replay.md 3) ---------------------------------------------------------------------
 
+// The events this build replays by their modules' internal entry points, those through their draw callbacks (3), and
+// those it lists without replaying (the header's): every name --only / --skip may take.
+constexpr std::array<const char*, 4> COMPUTE_EVENTS = {"sss.compute", "ssr.build", "ssr.resolve", "ao_filter.filter"};
+constexpr std::array<const char*, 3> DRAW_HOSTED = {"ao.draw", "bounce.sun_draw", "sss.lights"};
+constexpr std::array<const char*, 1> NOT_REPLAYED = {"smoke.map"};
+
 // A frame counter's Value (UINT64_MAX is "none yet", which a double does not hold).
 static uint64_t Counter(const json& event, const std::string& name) { return event["values"].value(name, uint64_t{0}); }
 
@@ -943,7 +1105,9 @@ static std::string BindHost(const Frame& frame, const json& event, Kept* kept, H
   context.As(&context1);
   std::string refused;
   const auto refuse = [&](std::string why) {
-    if (refused.empty()) refused = std::move(why);
+    if (refused.empty()) {
+      refused = std::move(why);
+    }
   };
   const auto from_words = [](const json& words, auto* desc) {
     if (!words.is_array() || words.size() * 4 != sizeof(*desc)) return false;
@@ -954,14 +1118,23 @@ static std::string BindHost(const Frame& frame, const json& event, Kept* kept, H
   const auto resource = [&](const json& index) -> ID3D11Resource* {
     const Copy& copy = frame.copies[index.get<size_t>()];
     if (const auto found = resources->find(copy.id); found != resources->end()) {
-      if (!SameBytes(*found->second.second, copy)) refuse(std::format("two copies of {} with other bytes", copy.id));
-      return found->second.first;
+      const auto& [made, made_from] = found->second;
+      if (!SameBytes(*made_from, copy)) {
+        refuse(std::format("two copies of {} with other bytes", copy.id));
+      }
+      return made;
     }
-    if (copy.multisampled) refuse(std::format("{} is multisampled (not copied)", copy.id));
+    if (copy.multisampled) {
+      refuse(std::format("{} is multisampled (not copied)", copy.id));
+    }
     // Kept across runs (the frame's), restored from its initial copy each run (3.4).
     auto& live = frame.resident[index.get<size_t>()].live;
-    if (!live) live = Make(copy, true);
-    if (!live) refuse(std::format("{} could not be made", copy.id));
+    if (!live) {
+      live = Make(copy, true);
+    }
+    if (!live) {
+      refuse(std::format("{} could not be made", copy.id));
+    }
     Restore(frame, live.Get(), &copy);
     (*resources)[copy.id] = {live.Get(), &copy};
     return live.Get();
@@ -973,7 +1146,9 @@ static std::string BindHost(const Frame& frame, const json& event, Kept* kept, H
       refuse(std::format("the {} stage's shader is not in the dump", key));
     } else if (index >= 0) {
       const auto& code = frame.copies[static_cast<size_t>(index)].subresources[0].data;
-      if (FAILED((device.Get()->*create)(code.data(), code.size(), nullptr, shader.GetAddressOf()))) refuse(std::format("the {} shader failed", key));
+      if (FAILED((device.Get()->*create)(code.data(), code.size(), nullptr, shader.GetAddressOf()))) {
+        refuse(std::format("the {} shader failed", key));
+      }
       (context.Get()->*set_shader)(shader.Get(), nullptr, 0);
       kept->children.push_back(shader);
     }
@@ -1013,7 +1188,9 @@ static std::string BindHost(const Frame& frame, const json& event, Kept* kept, H
 
   // OM.
   const json& om = host["om"];
-  if (!om["uav"].empty()) refuse("OM UAVs (not replayed)");
+  if (!om["uav"].empty()) {
+    refuse("OM UAVs (not replayed)");
+  }
   std::array<ID3D11RenderTargetView*, D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT> targets = {};
   for (const auto& item : om["rtv"]) {
     D3D11_RENDER_TARGET_VIEW_DESC desc = {};
@@ -1129,15 +1306,19 @@ static std::string BindHost(const Frame& frame, const json& event, Kept* kept, H
   if (!ia["ib"].is_null()) {
     context->IASetIndexBuffer(static_cast<ID3D11Buffer*>(resource(ia["ib"][0])), static_cast<DXGI_FORMAT>(ia["ib"][1].get<int>()), ia["ib"][2].get<UINT>());
   }
-  if (host["draw"].is_null() || (host["draw"]["kind"] != "draw" && host["draw"]["kind"] != "indexed")) refuse("its host command is not a draw");
+  if (host["draw"].is_null() || (host["draw"]["kind"] != "draw" && host["draw"]["kind"] != "indexed")) {
+    refuse("its host command is not a draw");
+  }
   return refused;
 }
 
 // The host state's resource an event's before `name` is a copy of (the same native id: one object, 3.1); null and `why`
-// when the host has none, or other bytes for it.
+// when the host has none, or other bytes for it, or when any other before of the event shares a native id with a host
+// binding: only `name` is unified with the host, so another would be written in one object and compared in another (the
+// design's "unify by id" pitfall).
 static ID3D11Resource* HostOutput(const Frame& frame, const json& event, const std::string& name, const HostResources& resources, std::string* why) {
   const Copy* copy = Find(frame, event, "before", name);
-  const auto found = (copy == nullptr) ? resources.end() : resources.find(copy->id);
+  const auto found = ((copy == nullptr) ? resources.end() : resources.find(copy->id));
   if (found == resources.end()) {
     *why = name + ": not one of the host's resources";
     return nullptr;
@@ -1147,12 +1328,20 @@ static ID3D11Resource* HostOutput(const Frame& frame, const json& event, const s
     *why = name + ": other bytes than the host's copy";
     return nullptr;
   }
+  for (const auto& item : event["before"].items()) {
+    const std::string& other = item.key();
+    const Copy* other_copy = Find(frame, event, "before", other);
+    if (other == name || other_copy == nullptr || !resources.contains(other_copy->id)) continue;
+    *why = std::format("{} shares {} with a host binding (only {} is unified with the host)", other, other_copy->id, name);
+    return nullptr;
+  }
   return resource;
 }
 
-// A draw callback as command_action's RunCallbacks runs it (command_action.hpp:318-380), through the tests' ReShade mock
-// (its other calls throw): the callback, the host draw unless it bypasses it (what cmd_list->draw reaches), then its post
-// callback. Returns its bypass; `posted`: it had a post callback.
+// A draw callback as command_action's RunCallbacks runs one registration (command_action.hpp:318-590), through the tests'
+// ReShade mock (its other calls throw): the callback; on bypass only its finalize callback (:376-378) and no draw; else
+// the host draw (what cmd_list->draw reaches, or the game's own call when nothing asks a replay), its post callback, then
+// its finalize callback (:584-587). Returns its bypass; `posted`: its post callback ran.
 template <typename Data>
 static bool RunDraw(const auto& callback, const Data& data, const json& draw, bool* posted) {
   mock::Device mock_device;
@@ -1163,9 +1352,17 @@ static bool RunDraw(const auto& callback, const Data& data, const json& draw, bo
   const auto run = [&](auto arguments) {
     action::CommandContext<decltype(arguments)> command = {.cmd_list = &commands, .arguments = arguments, .callback_data = &data};
     const auto result = callback.template operator()<Data>(command);
-    if (!result.bypass) twattila::frame_history::DrawAgain(context.Get(), arguments);
-    *posted = result.post_callback != nullptr;
-    if (result.post_callback != nullptr) result.post_callback(command, result.post_data);
+    *posted = false;
+    if (!result.bypass) {
+      twattila::frame_history::DrawAgain(context.Get(), arguments);
+      if (result.post_callback != nullptr) {
+        result.post_callback(command, result.post_data);
+        *posted = true;
+      }
+    }
+    if (result.finalize_callback != nullptr) {
+      result.finalize_callback(command, result.post_data);
+    }
     return result.bypass;
   };
   if (draw["kind"] == "indexed") {
@@ -1219,12 +1416,16 @@ static Replayed ReplayAoDraw(const Frame& frame, const json& event, Kept* kept) 
   const auto height = static_cast<UINT>(std::ceil(target_desc.Height / runtime.scale));
   const auto history_index = static_cast<size_t>(Value(event, "ao.history_index"));
   auto& objects = runtime.objects;
-  if (objects.device != device || objects.width != width || objects.height != height) runtime.objects = {.device = device, .width = width, .height = height};
+  if (objects.device != device || objects.width != width || objects.height != height) {
+    runtime.objects = {.device = device, .width = width, .height = height};
+  }
   objects.history_index = history_index;
   const auto own_target = [&](const char* name, twattila::frame_history::Target* made) {
     const Copy* copy = Find(frame, event, "before", name);
     D3D11_TEXTURE2D_DESC desc = {};
-    if (made->texture) made->texture->GetDesc(&desc);
+    if (made->texture) {
+      made->texture->GetDesc(&desc);
+    }
     if (copy == nullptr) {
       *made = {};
     } else if (desc.Format == static_cast<DXGI_FORMAT>(copy->desc["Format"].get<int>())
@@ -1263,9 +1464,12 @@ static Replayed ReplayAoDraw(const Frame& frame, const json& event, Kept* kept) 
                  {"ao.history_1", objects.history[1].texture.Get()},
                  {"ao.denoised", objects.denoised.texture.Get()},
                  {"ao.previous_camera", objects.previous_camera.Get()}};
-  // KeepCamera's copy of this frame's camera (host PS b0).
+  // KeepCamera's copy of this frame's camera (host PS b0); it runs with Temporal Smoothing only (ao_pass.hpp:340), else
+  // the camera stays its before, the dump's after.
   for (const auto& item : host["ps"]["cb"]) {
-    if (item[0] == ao::internal::CAMERA_SLOT) out.against_host["ao.previous_camera"] = &frame.copies[item[1].get<size_t>()];
+    if (runtime.temporal && item[0] == ao::internal::CAMERA_SLOT) {
+      out.against_host["ao.previous_camera"] = &frame.copies[item[1].get<size_t>()];
+    }
   }
   const bool own_targets = runtime.scale > 1.f || runtime.temporal || runtime.denoise;
   const bool resolved = runtime.temporal && Counter(event, "ao.drawn_frame") != runtime.frame;
@@ -1275,8 +1479,12 @@ static Replayed ReplayAoDraw(const Frame& frame, const json& event, Kept* kept) 
   out.expected_passes = {"depth_levels"};
   if (own_targets) {
     out.expected_passes.push_back("ao_bitmask");
-    if (resolved) out.expected_passes.push_back("ao_resolve");
-    if (runtime.denoise) out.expected_passes.push_back("ao_denoise");
+    if (resolved) {
+      out.expected_passes.push_back("ao_resolve");
+    }
+    if (runtime.denoise) {
+      out.expected_passes.push_back("ao_denoise");
+    }
   }
   return out;
 }
@@ -1286,16 +1494,21 @@ static Replayed ReplayAoDraw(const Frame& frame, const json& event, Kept* kept) 
 // sss.compute values (MainViewport reads them).
 static Replayed ReplayBounce(const Frame& frame, const json& event, Kept* kept) {
   const auto constants = Bytes(frame, event, "bounce.constants");
-  const auto trace_constants = Bytes(frame, event, "bounce.constants_trace");
-  if (constants.size() != sizeof(LightBounceConstants) || trace_constants.size() != sizeof(LightBounceConstants)) {
+  if (constants.size() != sizeof(LightBounceConstants)) {
     return {.why = std::format("bounce.constants are {} bytes, LightBounceConstants {}", constants.size(), sizeof(LightBounceConstants))};
   }
   LightBounceConstants settings = {};
   std::memcpy(&settings, constants.data(), sizeof(settings));
-  LightBounceConstants traced = {};
-  std::memcpy(&traced, trace_constants.data(), sizeof(traced));
-  // Rays traced it where its texel_centre is scale / 2: the replay has none (2.2, N8).
-  if (traced.texel_centre != 0.f) return {.why = "the rays traced it (constants_trace's texel_centre)"};
+  // Rays traced it where its texel_centre is scale / 2: the replay has none (2.2, N8). A sun draw that traced nothing
+  // (not the frame's first standard one) has no trace constants.
+  if (const auto trace_constants = Bytes(frame, event, "bounce.constants_trace"); !trace_constants.empty()) {
+    if (trace_constants.size() != sizeof(LightBounceConstants)) {
+      return {.why = std::format("bounce.constants_trace are {} bytes, LightBounceConstants {}", trace_constants.size(), sizeof(LightBounceConstants))};
+    }
+    LightBounceConstants traced = {};
+    std::memcpy(&traced, trace_constants.data(), sizeof(traced));
+    if (traced.texel_centre != 0.f) return {.why = "the rays traced it (constants_trace's texel_centre)"};
+  }
   if (Value(event, "bounce.directional") != 0.0 && Value(event, "bounce.ray_traced") != 0.0) return {.why = "Directional with rays set"};
   const json& rtv = event["host"]["om"]["rtv"];
   if (rtv.empty() || rtv[0][0] != 0) return {.why = "no host render target 0"};
@@ -1350,10 +1563,24 @@ static Replayed ReplayBounce(const Frame& frame, const json& event, Kept* kept) 
                  {"bounce.history_1", objects.history[1].texture.Get()},
                  {"bounce.history_frames_0", objects.history_frames[0].texture.Get()},
                  {"bounce.history_frames_1", objects.history_frames[1].texture.Get()},
-                 {"bounce.denoised", objects.denoised.texture.Get()},
-                 {"bounce.previous_camera", objects.previous_camera.Get()}};
+                 {"bounce.denoised", objects.denoised.texture.Get()}};
+  // Directional Light Bounce's set (3.5, SHOULD 4: restored and compared as the others; Prepare made it, as in game).
+  if (objects.directional) {
+    out.outputs.insert(out.outputs.end(), {{"bounce.traced_sh_direction", objects.traced_sh.direction.texture.Get()},
+                                           {"bounce.traced_sh_zonal", objects.traced_sh.zonal.texture.Get()},
+                                           {"bounce.history_sh_0_direction", objects.history_sh[0].direction.texture.Get()},
+                                           {"bounce.history_sh_0_zonal", objects.history_sh[0].zonal.texture.Get()},
+                                           {"bounce.history_sh_1_direction", objects.history_sh[1].direction.texture.Get()},
+                                           {"bounce.history_sh_1_zonal", objects.history_sh[1].zonal.texture.Get()},
+                                           {"bounce.denoised_sh_direction", objects.denoised_sh.direction.texture.Get()},
+                                           {"bounce.denoised_sh_zonal", objects.denoised_sh.zonal.texture.Get()}});
+  }
+  // Last: KeepCamera may make it again (set after the callback).
+  out.outputs.emplace_back("bounce.previous_camera", objects.previous_camera.Get());
   // The light is the host's (restored there).
-  for (size_t index = 1; index < out.outputs.size(); ++index) Restore(frame, out.outputs[index].second, Find(frame, event, "before", out.outputs[index].first));
+  for (size_t index = 1; index < out.outputs.size(); ++index) {
+    Restore(frame, out.outputs[index].second, Find(frame, event, "before", out.outputs[index].first));
+  }
 
   Expect(frame, event, {"bounce.constants", "bounce.constants_prepare", "bounce.constants_trace"});
   const bounce::SunDraw sun_draw = {.standard = Value(event, "bounce.standard") != 0.0,
@@ -1367,11 +1594,13 @@ static Replayed ReplayBounce(const Frame& frame, const json& event, Kept* kept) 
   out.outputs.back().second = objects.previous_camera.Get();  // KeepCamera's (made again when the camera's size differs)
   out.checks = {{"bypass returned", bypass}, {"traced_frame == frame", objects.traced_frame == runtime.frame}};
   // Its passes' names (light_bounce.hpp:588-762; the *_sh ones with Directional Light Bounce, single-sampled here).
-  const std::string sh = runtime.directional ? "_sh" : "";
+  const std::string sh = (objects.directional ? "_sh" : "");
   if (sun_draw.standard && Counter(event, "bounce.traced_frame") != runtime.frame) {
     out.expected_passes = {"light_bounce_light_copy", "light_bounce_prepare" + sh, "light_bounce_levels", "light_bounce_trace" + sh,
                            "light_bounce_resolve" + sh};
-    if (runtime.denoise) out.expected_passes.push_back("light_bounce_denoise" + sh);
+    if (runtime.denoise) {
+      out.expected_passes.push_back("light_bounce_denoise" + sh);
+    }
   }
   out.expected_passes.push_back("light_bounce_apply" + sh);
   return out;
@@ -1407,12 +1636,18 @@ static Replayed ReplayLights(const Frame& frame, const json& event, Kept* kept) 
   runtime.computed_frame = runtime.frame;
   std::memcpy(&objects.uploaded_extended, extended_bytes.data(), sizeof(objects.uploaded_extended));
   std::memcpy(&objects.uploaded, uploaded->subresources[0].data.data(), sizeof(objects.uploaded));
+  // The banners' depth: made from its before when sss.compute's replay didn't make it (--only sss.lights, M3), then
+  // restored below with the other inputs.
   if (Find(frame, event, "before", "sss.thin") == nullptr) {
     objects.thin_texture.Reset();
     objects.thin_srv.Reset();
+  } else if (!objects.thin_texture) {
+    OwnTexture(frame, event, "sss.thin", &objects.thin_texture, &objects.thin_srv, DXGI_FORMAT_UNKNOWN);
   }
   own.camera.Reset();
-  if (const Copy* copy = Find(frame, event, "before", "sss.lights_camera"); copy != nullptr) Make(*copy).As(&own.camera);
+  if (const Copy* copy = Find(frame, event, "before", "sss.lights_camera"); copy != nullptr) {
+    Make(*copy).As(&own.camera);
+  }
   own.frame = runtime.frame;
   lights::OnLightDraw(context.Get(), {});
   if (!own.shader) return {.why = "its buffers were not made"};
@@ -1454,7 +1689,7 @@ static Replayed Replay(const Frame& frame, const json& event, Kept* kept, bool w
   if (name == "ssr.resolve") return ReplaySsrResolve(frame, event, kept);
   if (name == "ao_filter.filter") return ReplayAoFilter(frame, event, kept);
   if (name == "smoke.map") return {.why = "not replayed: its list's order differs run to run (an input, out of H0)"};
-  if (name != "ao.draw" && name != "bounce.sun_draw" && name != "sss.lights") return {.why = "not replayed yet"};
+  if (std::ranges::find(DRAW_HOSTED, name) == DRAW_HOSTED.end()) return {.why = "not replayed yet"};
   // A draw-hosted event's own passes by name (its OwnPass marks): Time Each Pass driven in this process, a timed frame of
   // one GAME command (the host) with stamps enough for an event's marks (6.2; the replay's tie to pass_timing.hpp's
   // internal layout, as to the modules'). A mock call that throws leaves the device's state unknown (3.2).
@@ -1489,7 +1724,9 @@ static Replayed Replay(const Frame& frame, const json& event, Kept* kept, bool w
     timing.in_frame.store(false);
     timing.phase = twattila::pass_timing::internal::Phase::IDLE;
     for (const auto& command : timing.commands) {
-      if (command.role == twattila::pass_timing::internal::Role::OWN) out.passes.emplace_back(command.kind);
+      if (command.role == twattila::pass_timing::internal::Role::OWN) {
+        out.passes.emplace_back(command.kind);
+      }
     }
     timing.commands.clear();
     timing.stamps.clear();
@@ -1549,106 +1786,9 @@ static bool Check(const std::string& label, const Frame& frame, const json& even
     equal = equal && (compared.bytes == 0 || reported);
     std::printf("  %s %s%s: %s", label.c_str(), name.c_str(), (replayed.injected && name == "sss.soft") ? " (from the dump's occlusion)" : "",
                 (compared.bytes == 0) ? "equal" : "DIFFERS");
-    if (compared.bytes != 0) std::printf(", %zu bytes apart (first at byte %zu)", compared.bytes, compared.first);
-    // Its differences decoded by format outside the race pixels (S7): pixels apart, the largest (its steps: unorm / uint
-    // steps, a float's ulps, from a key whose difference counts them) and per channel the |delta| bins 0 / <= 1 step /
-    // <= 4 / <= 16 / <= 2^-10 relative / more. Buffers as 32-bit floats; other formats by byte.
     if (compared.bytes != 0) {
-      const int format = expected->desc.contains("Format") ? expected->desc["Format"].get<int>() : DXGI_FORMAT_R32_FLOAT;
-      const auto decode = [format](const uint8_t* texel, size_t bytes, std::array<double, 4>* values, std::array<int64_t, 4>* keys) -> size_t {
-        const auto half = [&](size_t index) {
-          uint16_t bits = 0;
-          std::memcpy(&bits, texel + (index * 2), 2);
-          (*values)[index] = DirectX::PackedVector::XMConvertHalfToFloat(bits);
-          (*keys)[index] = (bits & 0x8000) ? -static_cast<int64_t>(bits & 0x7FFF) : (bits & 0x7FFF);
-        };
-        const auto word = [&](size_t index, bool real) {
-          uint32_t bits = 0;
-          std::memcpy(&bits, texel + (index * 4), 4);
-          float value = 0.f;
-          std::memcpy(&value, &bits, 4);
-          (*values)[index] = real ? static_cast<double>(value) : static_cast<double>(bits);
-          (*keys)[index] = !real ? bits : ((bits & 0x80000000u) ? -static_cast<int64_t>(bits & 0x7FFFFFFFu) : (bits & 0x7FFFFFFFu));
-        };
-        switch (format) {
-          case DXGI_FORMAT_R16G16B16A16_FLOAT:
-          case DXGI_FORMAT_R16G16_FLOAT:
-          case DXGI_FORMAT_R16_FLOAT:
-            for (size_t index = 0; index < bytes / 2 && index < 4; ++index) half(index);
-            return std::min<size_t>(bytes / 2, 4);
-          case DXGI_FORMAT_R11G11B10_FLOAT: {
-            uint32_t bits = 0;
-            std::memcpy(&bits, texel, 4);
-            DirectX::XMFLOAT3 value = {};
-            const DirectX::PackedVector::XMFLOAT3PK packed(bits);
-            DirectX::XMStoreFloat3(&value, DirectX::PackedVector::XMLoadFloat3PK(&packed));
-            *values = {value.x, value.y, value.z, 0.0};
-            *keys = {bits & 0x7FF, (bits >> 11) & 0x7FF, bits >> 22, 0};
-            return 3;
-          }
-          case DXGI_FORMAT_R32G32B32A32_UINT:
-          case DXGI_FORMAT_R32G32_UINT:
-          case DXGI_FORMAT_R32_UINT:
-          case DXGI_FORMAT_R32G32B32A32_FLOAT:
-          case DXGI_FORMAT_R32G32_FLOAT:
-          case DXGI_FORMAT_R32_FLOAT:
-            for (size_t index = 0; index < bytes / 4 && index < 4; ++index) {
-              word(index, format != DXGI_FORMAT_R32G32B32A32_UINT && format != DXGI_FORMAT_R32G32_UINT && format != DXGI_FORMAT_R32_UINT);
-            }
-            return std::min<size_t>(bytes / 4, 4);
-          default:  // unorm 8 (R8, RGBA8) and the rest: by byte
-            for (size_t index = 0; index < bytes && index < 4; ++index) {
-              (*values)[index] = texel[index] / 255.0;
-              (*keys)[index] = texel[index];
-            }
-            return std::min<size_t>(bytes, 4);
-        }
-      };
-      const RaceResult* skipped = (channel >= 0) ? race : nullptr;
-      size_t pixels_apart = 0;
-      double largest = 0.0;
-      int64_t largest_steps = 0;
-      std::array<std::array<size_t, 6>, 4> bins = {};
-      size_t channels = 0;
-      for (size_t sub = 0; sub < expected->subresources.size() && sub < got.size(); ++sub) {
-        const auto& want_bytes = expected->subresources[sub].data;
-        const auto& got_bytes = got[sub];
-        const auto& subresource = expected->subresources[sub];
-        // A buffer's texel: a word; a texture's from its row.
-        const size_t texel = (expected->kind == "buffer" || subresource.width == 0) ? 4 : std::max<size_t>(1, subresource.row_bytes / subresource.width);
-        for (size_t pixel = 0; (pixel + 1) * texel <= std::min(want_bytes.size(), got_bytes.size()); ++pixel) {
-          if (skipped != nullptr && sub == 0 && pixel < skipped->count.size() && skipped->Raced(pixel)) continue;
-          std::array<double, 4> want_values = {};
-          std::array<int64_t, 4> want_keys = {};
-          std::array<double, 4> got_values = {};
-          std::array<int64_t, 4> got_keys = {};
-          channels = decode(want_bytes.data() + (pixel * texel), texel, &want_values, &want_keys);
-          decode(got_bytes.data() + (pixel * texel), texel, &got_values, &got_keys);
-          bool apart = false;
-          for (size_t index = 0; index < channels; ++index) {
-            const int64_t steps = std::abs(want_keys[index] - got_keys[index]);
-            const double delta = std::fabs(want_values[index] - got_values[index]);
-            apart = apart || steps != 0;
-            if (steps > largest_steps || (steps == largest_steps && delta > largest)) {
-              largest_steps = steps;
-              largest = delta;
-            }
-            size_t bin = 5;
-            if (steps <= 16) {
-              bin = (steps == 0) ? 0 : (steps <= 1) ? 1 : (steps <= 4) ? 2 : 3;
-            } else if (delta <= std::ldexp(std::max(std::fabs(want_values[index]), std::fabs(got_values[index])), -10)) {
-              bin = 4;
-            }
-            ++bins[index][bin];
-          }
-          pixels_apart += apart ? 1 : 0;
-        }
-      }
-      std::printf(", %zu pixels apart, largest %.6g (%lld steps); |delta| bins 0 / <=1 / <=4 / <=16 / <=2^-10 rel / more:", pixels_apart, largest,
-                  static_cast<long long>(largest_steps));
-      for (size_t index = 0; index < channels; ++index) {
-        std::printf(" c%zu %zu/%zu/%zu/%zu/%zu/%zu", index, bins[index][0], bins[index][1], bins[index][2], bins[index][3], bins[index][4], bins[index][5]);
-      }
+      std::printf(", %zu bytes apart (first at byte %zu)", compared.bytes, compared.first);
+      PrintDifferences(got, *expected, (channel >= 0) ? race : nullptr);
     }
     if (reported && compared.bytes != 0) std::printf(" (printed, not counted)");
     if (race != nullptr && channel >= 0) std::printf(" (race pixels no writer gives: %zu%s)", output_no_writer, (channel == 1) ? ", not counted" : "");
@@ -1660,11 +1800,17 @@ static bool Check(const std::string& label, const Frame& frame, const json& even
     size_t above_previous = 0;
     size_t overflow = 0;
     for (size_t pixel = 0; pixel < race->count.size(); ++pixel) {
-      if (race->count[pixel] > PREVIOUS_RACE_SLOTS) ++above_previous;
-      if (race->count[pixel] > RACE_SLOTS) ++overflow;
+      if (race->count[pixel] > PREVIOUS_RACE_SLOTS) {
+        ++above_previous;
+      }
+      if (race->count[pixel] > RACE_SLOTS) {
+        ++overflow;
+      }
       if (!race->Raced(pixel)) continue;
       ++raced;
-      if (no_writer[pixel]) ++bad;
+      if (no_writer[pixel]) {
+        ++bad;
+      }
     }
     equal = equal && bad == 0;
     std::printf("  %s race pixels: %zu, %zu with an occlusion or tint no writer gives; %zu above %u writers, %zu above %u (overflow)\n",
@@ -1673,13 +1819,15 @@ static bool Check(const std::string& label, const Frame& frame, const json& even
   return equal;
 }
 
-// The events this build does not replay (the header's list): listed, not failed.
-constexpr std::array<const char*, 1> NOT_REPLAYED = {"smoke.map"};
 // --skip's events: not replayed without failing the frame. --only's: these alone (the others "not asked").
 static std::vector<std::string> skipped_events;
 static std::vector<std::string> only_events;
+// The self test's flipped-byte control (5.3): this output's first-replay snapshot gets one byte flipped, so the second
+// replay must differ and the event's verdict read FAIL.
+static std::string flipped_output;
 
-// A replay's outputs read back, shaped as the dump's afters.
+// A replay's outputs read back, shaped as the dump's afters: only what was read (a failed or short readback stays short,
+// and Compare counts it).
 static std::map<std::string, Copy> Snapshot(const Frame& frame, const json& event, const Replayed& replay) {
   std::map<std::string, Copy> outputs;
   for (const auto& [name, resource] : replay.outputs) {
@@ -1687,7 +1835,8 @@ static std::map<std::string, Copy> Snapshot(const Frame& frame, const json& even
     if (like == nullptr || resource == nullptr) continue;
     Copy copy = *like;
     const auto data = Read(resource, *like);
-    for (size_t sub = 0; sub < data.size(); ++sub) copy.subresources[sub].data = data[sub];
+    copy.subresources.resize(std::min(copy.subresources.size(), data.size()));
+    for (size_t sub = 0; sub < copy.subresources.size(); ++sub) copy.subresources[sub].data = data[sub];
     outputs[name] = std::move(copy);
   }
   return outputs;
@@ -1695,50 +1844,84 @@ static std::map<std::string, Copy> Snapshot(const Frame& frame, const json& even
 
 // The real build again: byte equal to `first` (the first replay's Snapshot) outside the race pixels (Bend's outputs)
 // and everywhere else; its constant bytes checked as the first's, its own passes the first's (`first_passes`, M2).
-static bool ReplayAgain(const std::string& label, const Frame& frame, const json& event, const RaceResult& race,
-                        const std::map<std::string, Copy>& first, const std::vector<std::string>& first_passes) {
+// What differed (empty: nothing): an output's name, "passes", "constant bytes", or "not replayed".
+static std::vector<std::string> ReplayAgain(const std::string& label, const Frame& frame, const json& event, const RaceResult& race,
+                                            const std::map<std::string, Copy>& first, const std::vector<std::string>& first_passes) {
   Kept kept;
   const auto again = Replay(frame, event, &kept, false);
   if (!again.replayed) {
     std::printf("  %s second real-build replay: %s\n", label.c_str(), again.why.c_str());
-    return false;
+    return {"not replayed"};
   }
-  bool equal = again.passes == first_passes;
-  if (!equal) std::printf("  %s second real-build replay: its passes differ (%zu, the first's %zu)\n", label.c_str(), again.passes.size(), first_passes.size());
+  std::vector<std::string> differs;
+  if (again.passes != first_passes) {
+    std::printf("  %s second real-build replay: its passes differ (%zu, the first's %zu)\n", label.c_str(), again.passes.size(), first_passes.size());
+    differs.emplace_back("passes");
+  }
   for (const auto& mismatch : again.mismatches) {
     std::printf("  %s second real-build replay: constant bytes differ: %s (void)\n", label.c_str(), mismatch.c_str());
-    equal = false;
+  }
+  if (!again.mismatches.empty()) {
+    differs.emplace_back("constant bytes");
   }
   for (const auto& [name, resource] : again.outputs) {
     const auto found = first.find(name);
-    if (found == first.end() || resource == nullptr) continue;
-    const auto compared = Compare(Read(resource, found->second), found->second,
-                                  (name == "sss.occlusion" || name == "sss.penumbra" || name == "sss.tint") ? &race : nullptr);
-    equal = equal && compared.bytes == 0;
+    if (found == first.end()) continue;
+    if (resource == nullptr) {
+      std::printf("  %s second real-build replay %s: not made\n", label.c_str(), name.c_str());
+      differs.push_back(name);
+      continue;
+    }
+    // Read in the dump's packing: a first snapshot that is short differs.
+    const auto got = Read(resource, *Find(frame, event, "after", name));
+    const RaceResult* skipped = ((name == "sss.occlusion" || name == "sss.penumbra" || name == "sss.tint") ? &race : nullptr);
+    const auto compared = Compare(got, found->second, skipped);
     std::printf("  %s second real-build replay %s: %s", label.c_str(), name.c_str(), (compared.bytes == 0) ? "equal" : "DIFFERS");
-    if (compared.bytes != 0) std::printf(", %zu bytes apart (first at byte %zu)", compared.bytes, compared.first);
+    if (compared.bytes != 0) {
+      std::printf(", %zu bytes apart (first at byte %zu)", compared.bytes, compared.first);
+      PrintDifferences(got, found->second, skipped);
+      differs.push_back(name);
+    }
     std::printf("\n");
   }
-  return equal;
+  return differs;
 }
 
 // Every event of a frame replayed against its afters (H0); `out`: the replay's outputs written there (raw, per event).
-static bool Exact(const Frame& frame, const fs::path& out, const fs::path& against) {
+// Each replayed event ends with its verdict line: PASS, or FAIL and the rules it broke (the dump's afters, the callback's
+// checks, the race-map build, --against, the second replay), also put in `verdicts` by label (empty: PASS).
+static bool Exact(const Frame& frame, const fs::path& out, const fs::path& against,
+                  std::map<std::string, std::vector<std::string>>* verdicts = nullptr) {
   bool all = true;
   size_t replayed_count = 0;
+  const auto join = [](const std::vector<std::string>& items) {
+    std::string joined;
+    for (const auto& item : items) joined += (joined.empty() ? "" : ", ") + item;
+    return joined;
+  };
+  // Asked names the frame has no event of: printed, not failed (main refuses names that are no event's).
+  for (const auto* asked : {&only_events, &skipped_events}) {
+    for (const auto& name : *asked) {
+      if (FindEvent(frame, name) == nullptr) {
+        std::printf("  %s %s: not in this frame\n", (asked == &only_events) ? "--only" : "--skip", name.c_str());
+      }
+    }
+  }
   for (const auto& event : frame.manifest["events"]) {
     Kept kept;
-    const std::string label = std::format("{}#{}", event["name"].get<std::string>(), event["index"].get<int>());
-    if (!only_events.empty() && std::ranges::find(only_events, event["name"].get<std::string>()) == only_events.end()) {
+    const std::string name = event["name"];
+    const std::string label = std::format("{}#{}", name, event["index"].get<int>());
+    if (!only_events.empty() && std::ranges::find(only_events, name) == only_events.end()) {
       std::printf("  %s: not asked\n", label.c_str());
       continue;
     }
-    const bool draw_hosted = event["name"] == "ao.draw" || event["name"] == "bounce.sun_draw" || event["name"] == "sss.lights";
+    const bool draw_hosted = std::ranges::find(DRAW_HOSTED, name) != DRAW_HOSTED.end();
+    std::vector<std::string> broken;  // its verdict's rules
     // The race set first (the race-map build: its outputs kept), then the real build's outputs.
     RaceResult race;
     bool have_race = false;
     std::map<std::string, Copy> race_outputs;
-    if (event["name"] == "sss.compute" && race_map.loaded) {
+    if (name == "sss.compute" && race_map.loaded) {
       Kept race_kept;
       auto racing = Replay(frame, event, &race_kept, true);
       if (racing.replayed) {
@@ -1747,6 +1930,7 @@ static bool Exact(const Frame& frame, const fs::path& out, const fs::path& again
         race_outputs = Snapshot(frame, event, racing);
       } else {
         std::printf("  %s: the race-map build: %s\n", label.c_str(), racing.why.c_str());
+        broken.push_back("the race-map build: " + racing.why);
         all = false;
       }
     }
@@ -1757,75 +1941,93 @@ static bool Exact(const Frame& frame, const fs::path& out, const fs::path& again
       break;
     }
     if (!replayed.replayed) {
-      const std::string name = event["name"];
       const bool listed = std::ranges::find(NOT_REPLAYED, name) != NOT_REPLAYED.end() || std::ranges::find(skipped_events, name) != skipped_events.end();
       std::printf("  %s: %s%s\n", label.c_str(), replayed.why.c_str(), listed ? "" : " (FAIL: replayable here; --skip names it)");
       all = all && listed;
       continue;
     }
     ++replayed_count;
-    const bool compare_other = !against.empty();
     // Against the dump (H0); --settings' sss cases changed what the dump has: shown, not counted.
-    const bool dump_counts = !(event["name"] == "sss.compute" && settings_override.contains("sss"));
-    if (!Check(dump_counts ? label : label + " (settings changed: not counted)", frame, event, replayed, [&](const std::string& name) {
-          const auto host = replayed.against_host.find(name);
-          return (host == replayed.against_host.end()) ? Find(frame, event, "after", name) : host->second;
-        }, have_race ? &race : nullptr)) {
-      all = all && !dump_counts;
+    const bool dump_counts = !(name == "sss.compute" && settings_override.contains("sss"));
+    if (!Check(dump_counts ? label : label + " (settings changed: not counted)", frame, event, replayed, [&](const std::string& output) {
+          const auto host = replayed.against_host.find(output);
+          return (host == replayed.against_host.end()) ? Find(frame, event, "after", output) : host->second;
+        }, have_race ? &race : nullptr) && dump_counts) {
+      broken.emplace_back("the dump's afters");
     }
     if (draw_hosted) {
       // Its callback ran its passes (d3d11_draw_replay.md 5.1 1g, 8.1 S0-b): its CPU state, each expected pass once,
-      // and every output the dump's frame changed changed here too (the bytes against the dump: the lines above).
+      // every output the dump has an after of made, and every one the dump's frame changed changed here too (the bytes
+      // against the dump: the lines above).
       std::vector<std::string> failed;
       for (const auto& [check, held] : replayed.checks) {
-        if (!held) failed.push_back(check);
+        if (!held) {
+          failed.push_back(check);
+        }
       }
-      if (!replayed.mismatches.empty()) failed.emplace_back("constant bytes differ");
-      if (replayed.passes != replayed.expected_passes) failed.emplace_back("its passes");
-      const auto bytes_of = [](const Copy& copy) {
-        std::vector<std::vector<uint8_t>> data;
-        for (const auto& subresource : copy.subresources) data.push_back(subresource.data);
-        return data;
-      };
+      if (!replayed.mismatches.empty()) {
+        failed.emplace_back("constant bytes differ");
+      }
+      if (replayed.passes != replayed.expected_passes) {
+        failed.emplace_back("its passes");
+      }
       size_t dump_changed = 0;
-      for (const auto& [name, resource] : replayed.outputs) {
-        const Copy* before = Find(frame, event, "before", name);
-        const Copy* after = Find(frame, event, "after", name);
-        if (before == nullptr || after == nullptr || resource == nullptr || SameBytes(*before, *after)) continue;
+      for (const auto& [output, resource] : replayed.outputs) {
+        const Copy* before = Find(frame, event, "before", output);
+        const Copy* after = Find(frame, event, "after", output);
+        if (after != nullptr && resource == nullptr) {
+          failed.push_back(output + " not made");
+          continue;
+        }
+        if (before == nullptr || after == nullptr || SameBytes(*before, *after)) continue;
         ++dump_changed;
-        if (Read(resource, *before) == bytes_of(*before)) failed.push_back(name + " unchanged");
+        if (Compare(Read(resource, *before), *before).bytes == 0) {
+          failed.push_back(output + " unchanged");
+        }
       }
-      if (dump_changed == 0) failed.emplace_back("no output the dump's frame changed");
+      if (dump_changed == 0) {
+        failed.emplace_back("no output the dump's frame changed");
+      }
       std::string passes;
       for (const auto& pass : replayed.passes) passes += " " + pass;
       std::string expected;
       for (const auto& pass : replayed.expected_passes) expected += " " + pass;
       std::printf("  %s passes:%s (expected:%s)\n", label.c_str(), passes.c_str(), expected.c_str());
-      std::string reasons;
-      for (const auto& reason : failed) reasons += (reasons.empty() ? std::string() : std::string(", ")) + reason;
-      std::printf("  %s draw: %s%s (%zu outputs the dump's frame changed)\n", label.c_str(), failed.empty() ? "PASS" : "FAIL: ", reasons.c_str(), dump_changed);
-      all = all && failed.empty();
+      if (name == "ao.draw") {
+        std::printf("  %s ao.settings: fed (not a check: the replay feeds these bytes)\n", label.c_str());
+      }
+      std::printf("  %s callback: %s%s (%zu outputs the dump's frame changed)\n", label.c_str(), failed.empty() ? "PASS" : "FAIL: ", join(failed).c_str(),
+                  dump_changed);
+      if (!failed.empty()) {
+        broken.push_back("the callback: " + join(failed));
+      }
     }
     // The race-map build computes what the real build does: equal outside the race pixels, a writer's value at them.
-    if (have_race && !Check(label + " against the race-map build", frame, event, replayed, [&](const std::string& name) {
-          const auto found = race_outputs.find(name);
+    if (have_race && !Check(label + " against the race-map build", frame, event, replayed, [&](const std::string& output) {
+          const auto found = race_outputs.find(output);
           return (found == race_outputs.end()) ? nullptr : &found->second;
         }, &race, true)) {
-      all = false;
+      broken.emplace_back("the race-map build");
     }
     // The real build again (after --out and --against, which read the first one's objects): byte equal to the first
     // outside the race pixels (Bend's outputs) and everywhere else.
     std::map<std::string, Copy> first_outputs;
-    if (have_race || draw_hosted) first_outputs = Snapshot(frame, event, replayed);
+    if (have_race || draw_hosted) {
+      first_outputs = Snapshot(frame, event, replayed);
+    }
+    if (const auto flipped = first_outputs.find(flipped_output);
+        flipped != first_outputs.end() && !flipped->second.subresources.empty() && !flipped->second.subresources[0].data.empty()) {
+      flipped->second.subresources[0].data[0] ^= 1;
+    }
     if (!out.empty()) {
       const fs::path folder = out / label;
       fs::create_directories(folder);
-      for (const auto& [name, resource] : replayed.outputs) {
-        const Copy* like = Find(frame, event, "after", name);
+      for (const auto& [output, resource] : replayed.outputs) {
+        const Copy* like = Find(frame, event, "after", output);
         if (like == nullptr || resource == nullptr) continue;
         const auto data = Read(resource, *like);
         for (size_t sub = 0; sub < data.size(); ++sub) {
-          std::ofstream(folder / std::format("{}.{}.bin", name, sub), std::ios::binary).write(reinterpret_cast<const char*>(data[sub].data()), data[sub].size());
+          std::ofstream(folder / std::format("{}.{}.bin", output, sub), std::ios::binary).write(reinterpret_cast<const char*>(data[sub].data()), data[sub].size());
         }
       }
       if (have_race) {
@@ -1834,11 +2036,12 @@ static bool Exact(const Frame& frame, const fs::path& out, const fs::path& again
         for (const auto& half : race.tuples) tuples_file.write(reinterpret_cast<const char*>(half.data()), half.size() * sizeof(RaceTuple));
       }
     }
-    if (compare_other) {
+    if (!against.empty()) {
       // Lane against base: the other exe's outputs (its --out), its race map with this one's (the joint rule).
       const fs::path folder = against / label;
       RaceResult other_race;
-      // Its race files unusable: the frame failed, and its outputs are not compared (their lines would be noise).
+      // Its files unusable (a missing one, another slot count's race map): the event failed, and its outputs are not
+      // compared (their lines would be noise).
       bool other_failed = false;
       if (have_race && fs::exists(folder / "race_count.bin")) {
         const auto count = ReadFile(folder / "race_count.bin");
@@ -1849,11 +2052,11 @@ static bool Exact(const Frame& frame, const fs::path& out, const fs::path& again
         if (!fs::exists(folder / "race_tuples.bin")) {
           std::printf("  %s against %s: race_tuples.bin missing\n", label.c_str(), against.string().c_str());
           other_failed = true;
-          all = false;
+          broken.emplace_back("--against: race_tuples.bin missing");
         } else if (count.size() % 4 != 0 || tuples.size() != 2 * half_bytes) {
           other_failed = true;
           std::printf("  %s against %s: race_tuples.bin written with another slot count\n", label.c_str(), against.string().c_str());
-          all = false;
+          broken.emplace_back("--against: race_tuples.bin of another slot count");
         } else {
           other_race.count.resize(pixels);
           std::memcpy(other_race.count.data(), count.data(), count.size());
@@ -1880,34 +2083,56 @@ static bool Exact(const Frame& frame, const fs::path& out, const fs::path& again
           for (uint32_t slot = 0; slot < std::min(other_race.count[pixel], RACE_SLOTS); ++slot) theirs.push_back(key(other_race.Tuple(pixel, slot)));
           std::ranges::sort(mine);
           std::ranges::sort(theirs);
-          if (mine != theirs) ++apart;
+          if (mine != theirs) {
+            ++apart;
+          }
         }
         std::printf("  %s against %s: %zu race pixels whose writers differ\n", label.c_str(), against.string().c_str(), apart);
-        all = all && apart == 0;
+        if (apart != 0) {
+          broken.emplace_back("--against: race writers");
+        }
       }
+      // The other exe's files (MUST 2: a missing one fails, never reads as an empty output).
       std::vector<Copy> theirs;
-      for (const auto& [name, resource] : replayed.outputs) {
-        const Copy* like = Find(frame, event, "after", name);
+      for (const auto& [output, resource] : replayed.outputs) {
+        const Copy* like = Find(frame, event, "after", output);
         if (like == nullptr) continue;
         Copy copy = *like;
-        for (auto& subresource : copy.subresources) subresource.data = ReadFile(folder / std::format("{}.{}.bin", name, subresource.index));
+        for (auto& subresource : copy.subresources) {
+          const fs::path file = folder / std::format("{}.{}.bin", output, subresource.index);
+          if (!fs::exists(file)) {
+            std::printf("  %s against %s: %s missing\n", label.c_str(), against.string().c_str(), file.filename().string().c_str());
+            broken.push_back(std::format("--against: {} missing", file.filename().string()));
+            other_failed = true;
+          }
+          subresource.data = ReadFile(file);
+        }
         theirs.push_back(std::move(copy));
       }
       size_t index = 0;
       std::map<std::string, size_t> by_name;
-      for (const auto& [name, resource] : replayed.outputs) {
-        if (Find(frame, event, "after", name) != nullptr) by_name[name] = index++;
+      for (const auto& [output, resource] : replayed.outputs) {
+        if (Find(frame, event, "after", output) != nullptr) {
+          by_name[output] = index++;
+        }
       }
-      if (!other_failed && !Check(label + " against", frame, event, replayed, [&](const std::string& name) {
-            const auto found = by_name.find(name);
+      if (!other_failed && !Check(label + " against", frame, event, replayed, [&](const std::string& output) {
+            const auto found = by_name.find(output);
             return (found == by_name.end()) ? nullptr : &theirs[found->second];
           }, have_race ? &other_race : nullptr)) {
-        all = false;
+        broken.emplace_back("--against");
       }
     }
-    if ((have_race || draw_hosted) && !ReplayAgain(label, frame, event, race, first_outputs, replayed.passes)) {
-      all = false;
+    if (have_race || draw_hosted) {
+      if (const auto differs = ReplayAgain(label, frame, event, race, first_outputs, replayed.passes); !differs.empty()) {
+        broken.push_back("the second replay: " + join(differs));
+      }
     }
+    std::printf("  %s verdict: %s%s\n", label.c_str(), broken.empty() ? "PASS" : "FAIL: ", join(broken).c_str());
+    if (verdicts != nullptr) {
+      (*verdicts)[label] = broken;
+    }
+    all = all && broken.empty();
   }
   std::printf("%s: %zu events replayed, %s\n", frame.folder.string().c_str(), replayed_count, all ? "all equal" : "NOT all equal");
   return all && replayed_count != 0;
@@ -1922,6 +2147,12 @@ static bool Time(const Frame& frame, int n, const fs::path& out) {
   for (const auto& event : frame.manifest["events"]) {
     std::vector<double> ms;
     const std::string label = std::format("{}#{}", event["name"].get<std::string>(), event["index"].get<int>());
+    // Their replays end no stamps (their rows are D2's own-pass rows, 6.2): a row here would wait on timestamps never
+    // ended, or time nothing.
+    if (std::ranges::find(DRAW_HOSTED, event["name"].get<std::string>()) != DRAW_HOSTED.end()) {
+      std::printf("  %s: not timed (D2)\n", label.c_str());
+      continue;
+    }
     for (int run = 0; run < n + 3; ++run) {
       ComPtr<ID3D11Query> disjoint;
       ComPtr<ID3D11Query> begin;
@@ -2027,6 +2258,25 @@ static void Profile(const std::vector<std::wstring>& exes) {
 }
 
 // ---- The self test ----------------------------------------------------------------------------------------------------
+
+// The self test's shaders (D3DCompile): its game draws' interpolants, and its synthetic AO pixel shader, whose CRC is the
+// pre-check's one exemption (N5) in the self test and in its runs of this exe (--synthetic-ao).
+constexpr const char* SYNTHETIC_INTERPOLANTS = "float4 position : SV_Position; float2 uv : TEXCOORD0; float2 uv1 : TEXCOORD1;";
+static const std::string SYNTHETIC_AO_SHADER = std::format(
+    "Texture2D<float4> depth : register(t0); SamplerState depth_sampler : register(s0);"
+    " struct In {{ {} }}; float4 main(In i) : SV_Target {{ return depth.SampleLevel(depth_sampler, i.uv, 0.f).rrrr; }}",
+    SYNTHETIC_INTERPOLANTS);
+
+static std::vector<uint8_t> Compile(const std::string& source, const char* target) {
+  ComPtr<ID3DBlob> code;
+  ComPtr<ID3DBlob> errors;
+  if (FAILED(D3DCompile(source.data(), source.size(), nullptr, nullptr, nullptr, "main", target, 0, 0, code.GetAddressOf(), errors.GetAddressOf()))) {
+    std::printf("self test: D3DCompile failed: %s\n", errors ? static_cast<const char*>(errors->GetBufferPointer()) : "");
+    return {};
+  }
+  const auto* bytes = static_cast<const uint8_t*>(code->GetBufferPointer());
+  return {bytes, bytes + code->GetBufferSize()};
+}
 
 // A synthetic frame for each module: a ground plane and boxes seen from above at an angle (the depth), a camera in
 // Attila's layout, the sun's direction, a reflection target and an AO texture of noise.
@@ -2162,26 +2412,12 @@ static Synthetic MakeSynthetic(uint32_t seed) {
   device->CreateShaderResourceView(s.ao.Get(), nullptr, s.ao_srv.GetAddressOf());
 
   // The game's draws: their shaders (D3DCompile), registered as pass_dump's OnInitPipeline would (by native object).
-  const auto compile = [](const char* source, const char* target) {
-    ComPtr<ID3DBlob> code;
-    ComPtr<ID3DBlob> errors;
-    if (FAILED(D3DCompile(source, std::strlen(source), nullptr, nullptr, nullptr, "main", target, 0, 0, code.GetAddressOf(), errors.GetAddressOf()))) {
-      std::printf("self test: D3DCompile failed: %s\n", errors ? static_cast<const char*>(errors->GetBufferPointer()) : "");
-      return std::vector<uint8_t>();
-    }
-    const auto* bytes = static_cast<const uint8_t*>(code->GetBufferPointer());
-    return std::vector<uint8_t>(bytes, bytes + code->GetBufferSize());
-  };
-  constexpr const char* INTERPOLANTS = "float4 position : SV_Position; float2 uv : TEXCOORD0; float2 uv1 : TEXCOORD1;";
-  const auto vs = compile(std::format("struct Out {{ {} }}; Out main(float2 position : POSITION) {{ Out o; o.position = float4(position, 0.f, 1.f);"
+  const auto vs = Compile(std::format("struct Out {{ {} }}; Out main(float2 position : POSITION) {{ Out o; o.position = float4(position, 0.f, 1.f);"
                                       " o.uv = position * float2(0.5f, -0.5f) + 0.5f; o.uv1 = o.uv; return o; }}",
-                                      INTERPOLANTS).c_str(),
+                                      SYNTHETIC_INTERPOLANTS),
                           "vs_5_0");
-  const auto ao_ps = compile(std::format("Texture2D<float4> depth : register(t0); SamplerState depth_sampler : register(s0);"
-                                         " struct In {{ {} }}; float4 main(In i) : SV_Target {{ return depth.SampleLevel(depth_sampler, i.uv, 0.f).rrrr; }}",
-                                         INTERPOLANTS).c_str(),
-                             "ps_5_0");
-  const auto sun_ps = compile(std::format("struct In {{ {} }}; float4 main(In i) : SV_Target {{ return float4(i.uv, 0.25f, 1.f); }}", INTERPOLANTS).c_str(),
+  const auto ao_ps = Compile(SYNTHETIC_AO_SHADER, "ps_5_0");
+  const auto sun_ps = Compile(std::format("struct In {{ {} }}; float4 main(In i) : SV_Target {{ return float4(i.uv, 0.25f, 1.f); }}", SYNTHETIC_INTERPOLANTS),
                               "ps_5_0");
   device->CreateVertexShader(vs.data(), vs.size(), nullptr, s.game_vs.GetAddressOf());
   device->CreatePixelShader(ao_ps.data(), ao_ps.size(), nullptr, s.ao_ps.GetAddressOf());
@@ -2200,14 +2436,15 @@ static Synthetic MakeSynthetic(uint32_t seed) {
   // The pre-check's one exemption (N5): the synthetic AO shader's CRC.
   ao_draw.shader_hash = renodx::utils::hash::ComputeCRC32(ao_ps.data(), ao_ps.size());
   constexpr std::array<float, 8> STRIP = {-1.f, -1.f, -1.f, 1.f, 1.f, -1.f, 1.f, 1.f};
-  const D3D11_BUFFER_DESC strip_desc = {sizeof(STRIP), D3D11_USAGE_DEFAULT, D3D11_BIND_VERTEX_BUFFER, 0, 0, 0};
+  const D3D11_BUFFER_DESC strip_desc = {.ByteWidth = sizeof(STRIP), .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_VERTEX_BUFFER};
   const D3D11_SUBRESOURCE_DATA strip_data = {STRIP.data(), 0, 0};
   device->CreateBuffer(&strip_desc, &strip_data, s.strip.GetAddressOf());
   const D3D11_SAMPLER_DESC point_desc = {.Filter = D3D11_FILTER_MIN_MAG_MIP_POINT, .AddressU = D3D11_TEXTURE_ADDRESS_CLAMP, .AddressV = D3D11_TEXTURE_ADDRESS_CLAMP,
                                          .AddressW = D3D11_TEXTURE_ADDRESS_CLAMP, .MaxLOD = D3D11_FLOAT32_MAX};
   device->CreateSamplerState(&point_desc, s.point.GetAddressOf());
   const auto target = [&](DXGI_FORMAT format, ComPtr<ID3D11RenderTargetView>* view) {
-    const D3D11_TEXTURE2D_DESC desc = {s.width, s.height, 1, 1, format, {1, 0}, D3D11_USAGE_DEFAULT, D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET, 0, 0};
+    const D3D11_TEXTURE2D_DESC desc = {.Width = s.width, .Height = s.height, .MipLevels = 1, .ArraySize = 1, .Format = format, .SampleDesc = {.Count = 1},
+                                       .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET};
     ComPtr<ID3D11Texture2D> texture;
     device->CreateTexture2D(&desc, nullptr, texture.GetAddressOf());
     device->CreateRenderTargetView(texture.Get(), nullptr, view->GetAddressOf());
@@ -2218,10 +2455,11 @@ static Synthetic MakeSynthetic(uint32_t seed) {
                                                    .Flags = D3D11_DSV_READ_ONLY_DEPTH | D3D11_DSV_READ_ONLY_STENCIL};
   device->CreateDepthStencilView(s.depth_stencil.Get(), &read_only, s.read_only_depth.GetAddressOf());
   D3D11_DEPTH_STENCIL_DESC stencil_desc_state = {.DepthEnable = FALSE, .StencilEnable = TRUE, .StencilReadMask = 0xFF, .StencilWriteMask = 0};
-  stencil_desc_state.FrontFace = {D3D11_STENCIL_OP_KEEP, D3D11_STENCIL_OP_KEEP, D3D11_STENCIL_OP_KEEP, D3D11_COMPARISON_EQUAL};
+  stencil_desc_state.FrontFace = {.StencilFailOp = D3D11_STENCIL_OP_KEEP, .StencilDepthFailOp = D3D11_STENCIL_OP_KEEP, .StencilPassOp = D3D11_STENCIL_OP_KEEP,
+                                  .StencilFunc = D3D11_COMPARISON_EQUAL};
   stencil_desc_state.BackFace = stencil_desc_state.FrontFace;
   device->CreateDepthStencilState(&stencil_desc_state, s.stencil_equal.GetAddressOf());
-  const D3D11_BUFFER_DESC instances_desc = {4 * 32, D3D11_USAGE_DEFAULT, D3D11_BIND_SHADER_RESOURCE, 0, 0, 0};
+  const D3D11_BUFFER_DESC instances_desc = {.ByteWidth = 4 * 32, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_SHADER_RESOURCE};
   device->CreateBuffer(&instances_desc, nullptr, s.instances.GetAddressOf());
   return s;
 }
@@ -2229,11 +2467,11 @@ static Synthetic MakeSynthetic(uint32_t seed) {
 // The module calls one frame makes (sss: plain with Softness in frame 1, extended with Softer and Auto Thickness from
 // frame 2: its penumbra, made in frame 2, is an event input from frame 3 on; two light draws a frame, marched from frame
 // 2 on: last frame's), then the game's AO draw (bitmask at 3/4, Temporal Smoothing and the Denoiser) and its sun draw
-// (Light Bounce at half, the Denoiser) through the callbacks as command_action runs them (RunDraw).
+// (Light Bounce at half, the Denoiser; Directional in frame 3) through the callbacks as command_action runs them (RunDraw).
 static void RunSynthetic(const Synthetic& s, int frame) {
   auto& sss_runtime = sss::internal::runtime;
   ++sss_runtime.frame;
-  sss_runtime.settings = {.enabled = true, .samples = 120.f, .softness = (frame == 1) ? 1.5f : 0.f, .lights = 4};
+  sss_runtime.settings = {.enabled = true, .samples = 120.f, .softness = ((frame == 1) ? 1.5f : 0.f), .lights = 4};
   if (frame >= 2) {
     sss_runtime.settings.auto_thickness = true;
     sss_runtime.settings.sun_disk = 2.f;
@@ -2280,7 +2518,7 @@ static void RunSynthetic(const Synthetic& s, int frame) {
     context->VSSetShader(s.game_vs.Get(), nullptr, 0);
     context->PSSetShader(shader, nullptr, 0);
     context->PSSetConstantBuffers(0, 1, s.camera.GetAddressOf());
-    const D3D11_VIEWPORT viewport = {0.f, 0.f, static_cast<float>(s.width), static_cast<float>(s.height), 0.f, 1.f};
+    const D3D11_VIEWPORT viewport = {.Width = static_cast<float>(s.width), .Height = static_cast<float>(s.height), .MaxDepth = 1.f};
     context->RSSetViewports(1, &viewport);
     const std::unique_lock lock(dump::internal::state.mutex);
     dump::internal::state.draw = R"({"kind":"draw","vertex_count":4,"instance_count":1,"first_vertex":0,"first_instance":0})";
@@ -2321,7 +2559,8 @@ static void RunSynthetic(const Synthetic& s, int frame) {
   bounce_runtime.display_width = s.width;
   bounce_runtime.display_height = s.height;
   bounce_runtime.denoise = true;
-  bounce_runtime.directional = false;
+  // Directional Light Bounce in frame 3 (its SH set made there: restored and compared, SHOULD 4).
+  bounce_runtime.directional = bounce::internal::DIRECTIONAL_BUILT && frame >= 3;
   game_draw(s.sun_ps.Get());
   const std::array<ID3D11ShaderResourceView*, 4> gbuffer = {s.target_srv.Get(), s.target_srv.Get(), s.target_srv.Get(), s.depth_stencil_srv.Get()};
   context->PSSetShaderResources(0, 4, gbuffer.data());
@@ -2364,6 +2603,48 @@ static bool SelfTest(const fs::path& folder) {
   CHECK(frames.size() == 3);
   std::ranges::sort(frames);
   bool all = !frames.empty();
+  // This exe again in a new process (no module state carried over; --synthetic-ao: its frames' AO shader, and --warp as
+  // this one), its output into `log`: whether it ended within 5 minutes (else it is ended), its exit code, what it printed.
+  struct ChildRun {
+    bool finished = false;
+    DWORD exit_code = 0;
+    std::string printed;
+  };
+  const auto run = [](std::vector<std::string> arguments, const fs::path& log) {
+    arguments.emplace_back("--synthetic-ao");
+    if (warp_device) {
+      arguments.emplace_back("--warp");
+    }
+    std::array<wchar_t, MAX_PATH> own = {};
+    GetModuleFileNameW(nullptr, own.data(), MAX_PATH);
+    std::wstring command = std::format(L"\"{}\"", own.data());
+    for (const auto& argument : arguments) command += std::format(L" \"{}\"", fs::path(argument).wstring());
+    ChildRun result;
+    SECURITY_ATTRIBUTES inherited = {.nLength = sizeof(inherited), .bInheritHandle = TRUE};
+    HANDLE output = CreateFileW(log.c_str(), GENERIC_WRITE, FILE_SHARE_READ, &inherited, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (output == INVALID_HANDLE_VALUE) {
+      std::printf("self test: %s could not be made (%lu)\n", log.string().c_str(), GetLastError());
+      return result;
+    }
+    STARTUPINFOW startup = {.cb = sizeof(startup), .dwFlags = STARTF_USESTDHANDLES, .hStdOutput = output, .hStdError = output};
+    PROCESS_INFORMATION process = {};
+    if (CreateProcessW(nullptr, command.data(), nullptr, nullptr, TRUE, 0, nullptr, nullptr, &startup, &process)) {
+      result.finished = WaitForSingleObject(process.hProcess, 5 * 60 * 1000) == WAIT_OBJECT_0;
+      if (!result.finished) {
+        TerminateProcess(process.hProcess, 3);
+        WaitForSingleObject(process.hProcess, 10000);
+      }
+      GetExitCodeProcess(process.hProcess, &result.exit_code);
+      CloseHandle(process.hThread);
+      CloseHandle(process.hProcess);
+    } else {
+      std::printf("self test: CreateProcess failed (%lu)\n", GetLastError());
+    }
+    CloseHandle(output);
+    const auto printed = ReadFile(log);
+    result.printed.assign(printed.begin(), printed.end());
+    return result;
+  };
   for (const auto& path : frames) {
     Frame frame;
     CHECK(LoadFrame(path, &frame));
@@ -2398,29 +2679,102 @@ static bool SelfTest(const fs::path& folder) {
     all = Exact(frame, path / "replay_out", {}) && all;
     // The replay against its own outputs (the --against path, its race maps the same): equal.
     all = Exact(frame, {}, path / "replay_out") && all;
-    // --only equivalence (M3): each event alone against all of them together (their outputs, byte for byte).
+    // --only equivalence (M3, SHOULD 1): each event alone in a new process of this exe (no module state but its own
+    // set-up's) against all of them together (their outputs, byte for byte, and its verdict).
     for (const auto& name : expected_names) {
-      only_events = {name};
-      std::printf("self test: --only %s against all together\n", name.c_str());
-      all = Exact(frame, {}, path / "replay_out") && all;
+      std::vector<std::string> alone_arguments = {"--exact", path.string(), "--only", name, "--against", (path / "replay_out").string()};
+      if (race_map.loaded) {
+        alone_arguments.insert(alone_arguments.end(), {"--race-map", race_map.folder.string()});
+      }
+      const auto alone = run(alone_arguments, path / std::format("only_{}.txt", name));
+      std::printf("self test: --only %s alone (a new process) against all together: %s\n", name.c_str(),
+                  alone.finished ? std::format("exit {}", alone.exit_code).c_str() : "no exit in 5 minutes");
+      if (!alone.finished || alone.exit_code != 0) {
+        std::printf("%s", alone.printed.c_str());
+        CHECK(!"--only alone differs from all together");
+      }
+    }
+
+    // The draw events' controls (5.3, each must DIFFER or fire), the event's verdict line FAIL with the one rule each
+    // breaks (MUST 3): the second replay against a first with one byte of ao.raw flipped; ao.raw's dumped after with one
+    // byte flipped; a base file missing or one byte short under --against (MUST 2).
+    const std::string ao_label = std::format("ao.draw#{}", FindEvent(frame, "ao.draw")->at("index").get<int>());
+    const auto verdict_of = [&](const Frame& replayed_frame, const fs::path& against) {
+      std::map<std::string, std::vector<std::string>> verdicts;
+      CHECK(!Exact(replayed_frame, {}, against, &verdicts));
+      return verdicts[ao_label];
+    };
+    only_events = {"ao.draw"};
+    {
+      std::printf("self test: CONTROL flipped ao.raw byte (the second replay against it)\n");
+      flipped_output = "ao.raw";
+      const auto broken = verdict_of(frame, {});
+      flipped_output.clear();
+      CHECK(broken == std::vector<std::string>{"the second replay: ao.raw"});
+    }
+    {
+      std::printf("self test: CONTROL ao.raw's dumped after one byte off (the dump compare)\n");
+      Frame changed = frame;
+      json& ao_event = changed.manifest["events"][index_of("ao.draw")];
+      // A copy of its own: pass_dump keeps equal bytes once, so the blob may be another output's too.
+      const int index = ao_event["after"]["ao.raw"];
+      changed.copies.push_back(changed.copies[static_cast<size_t>(index)]);
+      changed.copies.back().subresources[0].data[0] ^= 1;
+      ao_event["after"]["ao.raw"] = changed.copies.size() - 1;
+      CHECK(verdict_of(changed, {}) == std::vector<std::string>{"the dump's afters"});
+    }
+    {
+      // Copies of this frame's ao.draw outputs under <frame>\doctored\<kind>\, ao.raw's file removed or one byte short.
+      const auto doctored = [&](const char* kind) {
+        const fs::path base = path / "doctored" / kind;
+        fs::remove_all(base, ignored);
+        fs::create_directories(base);
+        fs::copy(path / "replay_out" / ao_label, base / ao_label, fs::copy_options::recursive);
+        return base;
+      };
+      std::printf("self test: CONTROL --against base without ao.raw.0.bin\n");
+      const fs::path missing = doctored("missing");
+      CHECK(fs::remove(missing / ao_label / "ao.raw.0.bin"));
+      CHECK(verdict_of(frame, missing) == std::vector<std::string>{"--against: ao.raw.0.bin missing"});
+      std::printf("self test: CONTROL --against base with ao.raw.0.bin one byte short\n");
+      const fs::path short_base = doctored("short");
+      const fs::path short_file = short_base / ao_label / "ao.raw.0.bin";
+      fs::resize_file(short_file, fs::file_size(short_file) - 1);
+      CHECK(verdict_of(frame, short_base) == std::vector<std::string>{"--against"});
     }
     only_events.clear();
-
-    // The draw events' controls (5.3, each must DIFFER or fire): the second replay against a first with one byte of
-    // ao.raw flipped; AO's host s0 changed point -> linear (N11: the host state is used); a changed byte in
-    // bounce.constants_prepare's expected bytes.
     {
-      const json& ao_event = *FindEvent(frame, "ao.draw");
+      // MUST 2: a short or failed readback (Read's empty subresource, no staging copy, an extra subresource) differs.
+      const Copy& raw = *Find(frame, *FindEvent(frame, "ao.draw"), "after", "ao.raw");
+      std::vector<std::vector<uint8_t>> read;
+      for (const auto& subresource : raw.subresources) read.push_back(subresource.data);
+      CHECK(Compare(read, raw).bytes == 0);
+      auto one_short = read;
+      one_short[0].pop_back();
+      CHECK(Compare(one_short, raw).bytes == 1);
+      auto unmapped = read;
+      unmapped[0].clear();
+      CHECK(Compare(unmapped, raw).bytes == raw.subresources[0].data.size());
+      CHECK(Compare({}, raw).bytes > raw.subresources[0].data.size());
+      auto extra = read;
+      extra.emplace_back();
+      CHECK(Compare(extra, raw).bytes == 1);
+      std::printf("  CONTROL short / failed readbacks: %zu / %zu / %zu / %zu bytes apart\n", Compare(one_short, raw).bytes, Compare(unmapped, raw).bytes,
+                  Compare({}, raw).bytes, Compare(extra, raw).bytes);
+    }
+    {
+      // SHOULD 6: a module before sharing a native id with a host binding it is not unified with refuses the event.
+      Frame changed = frame;
+      json& ao_event = changed.manifest["events"][index_of("ao.draw")];
+      const int raw_index = ao_event["before"]["ao.raw"];
+      const int host_index = ao_event["host"]["ps"]["srv"][0][1];
+      changed.copies.push_back(changed.copies[static_cast<size_t>(raw_index)]);
+      changed.copies.back().id = changed.copies[static_cast<size_t>(host_index)].id;
+      ao_event["before"]["ao.raw"] = changed.copies.size() - 1;
       Kept kept;
-      const auto first_replay = Replay(frame, ao_event, &kept, false);
-      auto first = Snapshot(frame, ao_event, first_replay);
-      const auto raw = first.find("ao.raw");
-      const bool flippable = raw != first.end() && !raw->second.subresources.empty() && !raw->second.subresources[0].data.empty();
-      CHECK(flippable);
-      if (flippable) {
-        raw->second.subresources[0].data[0] ^= 1;
-        CHECK(!ReplayAgain("CONTROL flipped ao.raw byte", frame, ao_event, RaceResult{}, first, first_replay.passes));
-      }
+      const auto refused = Replay(changed, ao_event, &kept, false);
+      CHECK(!refused.replayed && refused.why.starts_with("ao.raw shares"));
+      std::printf("  CONTROL ao.raw on a host binding's id: %s\n", refused.replayed ? "replayed" : refused.why.c_str());
     }
     {
       Frame changed = frame;
@@ -2479,17 +2833,58 @@ static bool SelfTest(const fs::path& folder) {
       std::printf("  CONTROL changed constant byte: %s\n", voided.mismatches.empty() ? "not seen" : voided.mismatches[0].c_str());
     }
     {
-      // The second real-build replay against a first one with one byte flipped (no race pixels skipped): it must differ.
+      // The second real-build replay against a first one with one byte flipped at a pixel no race touches (the race-map
+      // build's race set skipped, as Exact skips it): it must differ, in that output alone.
+      RaceResult race;
+      if (race_map.loaded) {
+        Kept race_kept;
+        auto racing = Replay(frame, sss_event, &race_kept, true);
+        CHECK(racing.replayed);
+        race = std::move(racing.race);
+      }
       Kept kept;
       auto first = Snapshot(frame, sss_event, Replay(frame, sss_event, &kept, false));
       const auto occlusion = first.find("sss.occlusion");
       const bool flippable = occlusion != first.end() && !occlusion->second.subresources.empty() && !occlusion->second.subresources[0].data.empty();
-      CHECK(flippable);
-      if (flippable) {
-        occlusion->second.subresources[0].data[0] ^= 1;
-        CHECK(!ReplayAgain("CONTROL flipped byte", frame, sss_event, RaceResult{}, first, {}));
+      CHECK(flippable && race_map.loaded);
+      // R8: a byte a pixel.
+      size_t byte = 0;
+      while (byte < race.count.size() && race.Raced(byte)) ++byte;
+      if (flippable && byte < occlusion->second.subresources[0].data.size()) {
+        occlusion->second.subresources[0].data[byte] ^= 1;
+        CHECK(ReplayAgain("CONTROL flipped byte", frame, sss_event, race, first, {}) == std::vector<std::string>{"sss.occlusion"});
       }
     }
+  }
+
+  // This exe's own checks in new processes, on the last frame: --time leaves the draw-hosted events "not timed (D2)" and
+  // ends (MUST 1); --only / --skip names that are no event's exit 2 (SHOULD 5); a name the frame lacks is printed.
+  if (!frames.empty()) {
+    const fs::path& last = frames.back();
+    Frame frame;
+    CHECK(LoadFrame(last, &frame));
+    const auto timed = run({"--time", "1", last.string(), "--out", (last / "time.json").string()}, last / "time.txt");
+    std::printf("self test: --time 1 (a new process): %s\n", timed.finished ? std::format("exit {}", timed.exit_code).c_str() : "no exit in 5 minutes");
+    CHECK(timed.finished && timed.exit_code == 0);
+    const json block = json::parse(std::ifstream(last / "time.json"), nullptr, false);
+    size_t untimed = 0;
+    for (const auto& event : frame.manifest["events"]) {
+      const std::string name = event["name"];
+      const std::string event_label = std::format("{}#{}", name, event["index"].get<int>());
+      if (std::ranges::find(DRAW_HOSTED, name) == DRAW_HOSTED.end()) continue;
+      ++untimed;
+      CHECK(timed.printed.find(event_label + ": not timed (D2)") != std::string::npos);
+      CHECK(block.is_object() && block.contains("rows") && !block.at("rows").contains(event_label));
+    }
+    CHECK(untimed == DRAW_HOSTED.size());
+    for (const char* option : {"--only", "--skip"}) {
+      const auto unknown = run({"--exact", last.string(), option, "ao.drawn"}, last / std::format("unknown{}.txt", option));
+      std::printf("self test: %s ao.drawn (no event's name, a new process): %s\n", option,
+                  unknown.finished ? std::format("exit {}", unknown.exit_code).c_str() : "no exit in 5 minutes");
+      CHECK(unknown.finished && unknown.exit_code == 2 && unknown.printed.find("ao.drawn: no event's name") != std::string::npos);
+    }
+    const auto lacking = run({"--exact", frames.front().string(), "--only", "sss.lights"}, last / "only_lacking.txt");
+    CHECK(lacking.finished && lacking.printed.find("--only sss.lights: not in this frame") != std::string::npos);
   }
   CHECK(all);
   return failures == 0;
@@ -2516,6 +2911,21 @@ int main(int argc, char** argv) {
     Profile(exes);
     return 0;
   }
+  // --skip / --only: each name one of the events this build knows (a typo would else skip or ask nothing, silently).
+  for (const auto& [key, events] : {std::pair{"--skip", &skipped_events}, std::pair{"--only", &only_events}}) {
+    for (std::string list = option(key); !list.empty();) {
+      const size_t comma = list.find(',');
+      const std::string name = list.substr(0, comma);
+      if (std::ranges::find(COMPUTE_EVENTS, name) == COMPUTE_EVENTS.end() && std::ranges::find(DRAW_HOSTED, name) == DRAW_HOSTED.end()
+          && std::ranges::find(NOT_REPLAYED, name) == NOT_REPLAYED.end()) {
+        std::printf("%s %s: no event's name (refused)\n", key, name.c_str());
+        return 2;
+      }
+      events->push_back(name);
+      list = ((comma == std::string::npos) ? std::string() : list.substr(comma + 1));
+    }
+  }
+  warp_device = warp;
   constexpr D3D_FEATURE_LEVEL LEVEL = D3D_FEATURE_LEVEL_11_0;
   if (FAILED(D3D11CreateDevice(nullptr, warp ? D3D_DRIVER_TYPE_WARP : D3D_DRIVER_TYPE_HARDWARE, nullptr, 0, &LEVEL, 1, D3D11_SDK_VERSION,
                                device.GetAddressOf(), nullptr, context.GetAddressOf()))) {
@@ -2523,12 +2933,9 @@ int main(int argc, char** argv) {
     return 2;
   }
   if (const auto csos = option("--race-map"); !csos.empty() && !LoadRaceMap(csos)) return 2;
-  for (const auto& [key, events] : {std::pair{"--skip", &skipped_events}, std::pair{"--only", &only_events}}) {
-    for (std::string list = option(key); !list.empty();) {
-      const size_t comma = list.find(',');
-      events->push_back(list.substr(0, comma));
-      list = (comma == std::string::npos) ? std::string() : list.substr(comma + 1);
-    }
+  if (std::ranges::find(arguments, "--synthetic-ao") != arguments.end()) {
+    const auto code = Compile(SYNTHETIC_AO_SHADER, "ps_5_0");
+    ao_draw.shader_hash = renodx::utils::hash::ComputeCRC32(code.data(), code.size());
   }
   if (const auto folder = option("--self-test"); !folder.empty()) {
     const bool passed = SelfTest(folder);

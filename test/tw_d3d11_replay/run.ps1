@@ -9,7 +9,10 @@
 # pass 2 GB, which CreateBuffer refuses), for the csos (race_map_s<N>\, the only folder name replay.exe takes) and
 # replay.exe alike.
 # Beside the exe: includes.txt, the repository's files replay.cpp includes (clang-cl /showIncludes), and a printed line of
-# those changed since the capture's commit (620049332: a report, never a verdict; d3d11_draw_replay.md 2.3).
+# those changed since the capture's commit (620049332: a report, never a verdict; d3d11_draw_replay.md 2.3). C++ includes
+# only: the embedded shaders' HLSL sources (the embeds are built from them) never appear in it.
+# x86 in a worktree: build32\twattila.include may be a junction to build\twattila.include (d1_1129's: the embeds are the
+# same bytes); remove it as a link alone (cmd /c rmdir) before any recursive delete there.
 param([ValidateSet('x86', 'amd64')][string]$Architecture = 'amd64', [switch]$Warp, [string[]]$Arguments, [switch]$BuildOnly,
       [ValidateScript({ $_ -ge 2 -and $_ -le 20 -and $_ % 2 -eq 0 })][int]$RaceSlots = 16,
       [string]$Out = 'C:\Users\arshi\.claude\projects\D--Dev-renodx\tools\tw\testbin\scratch\d11i_\replay')
@@ -69,6 +72,7 @@ try {
   $tracked = @($files | Where-Object { $_ -notmatch '^(external|build[^/]*)/' })
   $changed = @(& git -C $repoRoot diff --ignore-submodules=all --name-only 620049332..HEAD -- @tracked)
   "changed since 620049332: $(if ($changed) { $changed -join ' ' } else { 'none' })"
+  '  (C++ includes only: the embedded shaders'' HLSL sources are not in that list)'
 } finally {
   Pop-Location
 }
