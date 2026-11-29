@@ -19109,6 +19109,8 @@ heading text are in HANDOFF_ARCHIVE.md)
           S1: s1_ (Opus High) STARTED 05:12 on s1_1129 from 9797287cb (worktree .claude\worktrees\s1_1129):
           Attila only; fxc only until D5's speed part is done; X0 + T job (D11P-S1-X0 / D11P-S1-T) for gl_ after
           Rev 2 H0 passes; port list for the other 14 folders after the proof.
+          gl_ Rev 2 (5090 self-test if no rebuild, then d11p_job -Job H0; AA / Twin only on an H0 PASS; pins
+          rechecked 05:3x) STARTED 05:33 -> scratch\gl_\d11p\verdict_rev2.md.
           s1_ DONE (code only, 15 min): s1_1129 923cb0b24 (pushed; 14 files): sss_bend SAMPLE_COUNT 512 (5120 B /
           group vs 16384) + imin clamp; 10 *_long wrappers keep 1920; BendShader(objects, extended, variant) in
           screen_space_shadows.hpp picks 512 when the count (rounded to 4) <= 512 and, below 100 % share, the steps grid
@@ -20328,6 +20330,15 @@ heading text are in HANDOFF_ARCHIVE.md)
           judged; frame FAIL at <= 2/3); self-test 95 / 95 (+ x10c_'s 6 cases); dry run + rehearsal exit 0, j3d5 not
           created; pins plan 828de95926c5, read 4d38ac55fef6, job 02c07b9cc9b6 (unchanged) + the 8 others checked
           by coord (all equal). ~40 GB on D: (894 GB free), ~46 GPU min. -> gl_ D5 STARTED 05:08.
+          gl_ D5 DONE (exit 1; scratch\gl_\j3\d5.md; lock 17.9 min, 22.8 with Nsight; ~20.7 GB on D:, D: 872.7 GB
+          free): F-T1 FAIL on PF1 only (PERMUTE off: moved774 N -1.601 % vs F 1.419 %, leaf_rest +2.341 % vs F
+          0.590 %, notleaf -0.001 %); C-hi / C-ctl / PF0b / PF0 (N 0.9504, removed 1.006 = the permuted-hop fix
+          removes the excess fully) / leaf / must-not-move / PF8 PASS. X09 UNJUDGED (history kept UNJUDGED: h0's
+          bytes != d33's though every stat equal; info: h5 M > 1 share 0.728 / 0.774 = hh's). G5 INFO: X09 neutral.
+          Speed REPORT (Start Past on, rt_path_one_omm): D5-G1-one paths +0.534 ms (gpu_b +0.583), D5-NS-one path
+          tracing +0.632 / all +0.453 ms; ser +0.624 / +0.380. NO merge of w4b2_ + F-T1. hh / h5 / h0 dumps 2.86 GB
+          each kept (delete on ATN's word). -> x10c_ 'After D5' (PF1 cause; options A permuted-hop only / B kept
+          exact origin u58 / C prior art; the +0.53 ms split; h0 vs d33; D6 pre-registration) STARTED 05:33.
         - [ ] F-T1 moving-frame deviations + edge / box cases (j23p_ 'Round 23' step 5b: StartPast + the non-planar
           start on this frame's camera / TLAS under motion): prove on a moving recording before F-T1's Start Past
           half or a moving-camera claim. Owner: coord.
