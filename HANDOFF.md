@@ -761,6 +761,8 @@ Rebuild it when boxes change; the boxes themselves are the record.
 - DISK USE (ATN 11-28: 'why so much space? we are wasting'; 'older or next GPU stu ... | del_ / uslp_ -> coord
 - F-T1K reset fidelity (sft1k_ NIT 6, lab-only): after ResetTo, set 1 of the kept ... | coord
 - DiSTORE GUARD TRACE (rrd_ S5): rt_di_shade.hlsl's NaN / half-overflow guard is p ... | the next helper writer slot (rt_di_shade
+- path_ FIXES FROM rps_ (G2 MUST 1 + G8 MUST 2 + the G2 / G8 SHOULDs + the P1 / P4 ... | coord -> resume path_ at the next free slot (after jw2_)
+- scene_ G1 / G6 SCRIPTS (rps_: S3 / S4 merge only after they pass). Owner: coord ... | coord -> resume scene_
 - jw2_ FIXES FROM rtj_ (g9 MUST: helper log + System events, removal = stop; J3 os ... | coord -> resume jw2_ (aaef69617f64b30ea) at the next free sl
 - G5 / G7 UNREAD GB (rtj_): ask j23p2_ for the dump-list switches with H3 / H6 (G5 ... | coord -> j23p2_ + trace_
 - spec.py LOOKUP FILE (rtj_ side effect): tools\specs\lookups\L-e06ebb14db3b.json ... | ATN
@@ -20934,6 +20936,26 @@ heading text are in HANDOFF_ARCHIVE.md)
           tools\specs\lookups\L-e06ebb14db3b.json (tools\specs read-only for us; lookups is the one unprotected
           folder; NOT deleted, ATN's word). -> trace_ RESUMED 09:02 for g10 MUST 1 / 2 + SHOULD 1-4 + NITs (re-pin
           G10's h_tip_shipped / h_waitoff_shipped from 9ffabcdef).
+          rps_ DONE (08:43-09:04, first key; review text testbin\scratch\rps_review.md, rtj_'s in rtj_review.md):
+          path__1129 GO after 2 MUSTs (both in job scripts; shader code SHOULDs only; 121 headers per group
+          reproduced, controls = base, twattila amd64 + x86 0, diff --check clean, CRLF kept); scene__1129 GO (S1
+          merges now; S3 / S4 merge only after their G1 / G6 scripts exist + pass; force-push lost nothing).
+          MUST 1 g2_read.py:23: rule 4 reads Nsight only for the rt_path_ser_one row -> pre-register REPORT / REVIEW
+          on its ms/frame, hitobj vs hint, REVIEW to ATN if hitobj > ~1 % slower. MUST 2 g8_read.py:85: the REPORT
+          line must say 'E4 quality only; fa2_ B8 lit-wall control frame (Eq. 37 canonical weight -> 0) not run'.
+          SHOULDs: rt_path_ser.lib_6_9.hlsl:6-7 stale 'first surface' (path_) + rt_d3d12.hpp:257 (trace_); G2 'one'
+          arm 0x9011,0x80; G2 DXIL content check before the lock (FromRayQuery / maybeReorderThread in tip_shipped's
+          rt_path_ser*, absent in tip_serhint); G2 header: DRED off in both arms; G8 RENODX_TW_REF_FILES on every
+          replicate except g8_eq37_r0 (~6.1 GB saved). Jobs: G2 NOT READY (~36 GPU min; real D: use ~9-12 GB, not
+          21.7); G4 READY (~6 min, ~0.1 GB); G8 NOT READY (~7 min; ~26.5 GB real, ~20.4 with the trim; ~13.3 GB
+          unread: +7.2 GB with a j23p_ harness mask switch, +2.0 GB if ref_compare checks meta hashes on r1+). All
+          files raw fp32 in their own format, no widening. Merge-trees clean (atn-mods + path_ 6542fad79, + scene_
+          945566d7b, path_ + scene_ 0b97bbfcc). MERGE ORDER: scene_ S1 a032c8bf4 -> path_ P1-P3 to aa61c1e98 -> the
+          rest of path_ after G2 PASS (S0 + P4) and G4 PASS (P5 + P6; on REVIEW drop S0 / P4 / P4's part of
+          e45739f71) -> scene_ S3 + S4 after G1 (S4 also after part A + Q1) -> bfccf537e with / after scene_.
+        - [ ] path_ FIXES FROM rps_ (G2 MUST 1 + G8 MUST 2 + the G2 / G8 SHOULDs + the P1 / P4 / P8 long lines +
+          rt_path_ser.lib_6_9.hlsl:6-7). Owner: coord -> resume path_ at the next free slot (after jw2_).
+        - [ ] scene_ G1 / G6 SCRIPTS (rps_: S3 / S4 merge only after they pass). Owner: coord -> resume scene_.
         - [ ] jw2_ FIXES FROM rtj_ (g9 MUST: helper log + System events, removal = stop; J3 osr2_verdict.py wording
           08:0x / 08:19 edit disclosed / line 1 / trial frame; x19 SHOULD 5 _fog_lights.bin + SHOULD 6). Owner: coord
           -> resume jw2_ (aaef69617f64b30ea) at the next free slot (3-agent cap).
