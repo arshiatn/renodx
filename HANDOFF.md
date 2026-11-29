@@ -790,7 +790,8 @@ Rebuild it when boxes change; the boxes themselves are the record.
 - Smoke: Rev 1 with M1-M5 (Fable, other account); RT reflections TW: step 0 census ... | ?
 - ATN: fix the other account's key (org / workspace with the $200) 11-29 NIGHT RES ... | ?
 - API res jobs 11-29: copy design/plan texts from D:\RenoDX_api\api_res_* to scrat ... | ?
-- G3: copy out\w3p2_ to SC\w3p2_, Opus key, build x10, selftest, dry run, ONE lock ... | ?
+- G3: stronger X04 / X11 scenes (or a pre-registered smaller bar from the A/A floo ... | ?
+- X48: ATN picks 1e-3 vs 0.05 with G3's bin numbers (coord asks) | ?
 - G5: ATN picks c1000 rule (A any / B 'all'); Step 0 + PA4, key on sec 3, (a) w7 p ... | ?
 - G5: ask j23p2_ whether the night scene's sun term (sun off, 256 rays) is intende ... | ?
 - WARP crash: run_brief stage 0-4 (4 dumps with cdb + public symbols, HIDDEN/exact ... | ?
@@ -801,7 +802,7 @@ Rebuild it when boxes change; the boxes themselves are the record.
 - RT reflections TW: step 0 census (45-60 min read only); ATN decision 4; steps 1- ... | ?
 - play_bounce_rays + OMM comment diffs by Edit in the next helper commit; multi-ra ... | ?
 - F-T1K Start Past + moving-frame start: close per ft1k audit (play's first set-1 ... | ?
-- G5 next run: rule B in code + c3 / c4 m arms (~20 GPU min) (trace_ / coord) | ?
+- G5 next run = a SWEEP (ATN 11-30: a deterministic way to the best size): rule B ... | ?
 - G1 v2: apply M1-M4 / S1 / S5, w7 switch-off check, 42 runs (~10-20 GPU min) (j23 ... | ?
 - G5 ref_compare BANDS (j23p2_ H6): ref_compare.py needs near / mid / far masks fr ... | coord -> trace_ (g5's owner) next slot
 - G10 MESH GROWTH (j23p2_): G10's reader tracks the harness status line 'N meshes ... | trace_ before G10 (sk2_ says MUST or not)
@@ -21628,7 +21629,15 @@ heading text are in HANDOFF_ARCHIVE.md)
           decision 4 (rec a), r6 X6 + helper H1, smoke Q1-Q3 by eye. Keys still wanted (digest2 4.9): lastride diff, g5gpu sec 3,
           gpuplan verdict / job, r6 design.
         - [ ] API res jobs 11-29: copy design/plan texts from D:\RenoDX_api\api_res_* to scratch (coord)
-        - [ ] G3: copy out\w3p2_ to SC\w3p2_, Opus key, build x10, selftest, dry run, ONE lock ~22 GPU min
+        - [x] G3 RAN 11-29 23:49-00:08 (chain 8 / 8b: 10 builds at ce651f7d, headers PASS after one expectation fix: x04 also
+              changes rt_reuse* via CONTROL_TEMPORAL_U58, rt_path.hlsli:84-92, w3p2_headers.py.before_x04; selftest ALL PASSED;
+              dry run ready; 142 runs, phase-1 repeats ok). VERDICT FAIL exit 1 = two controls NOT CAUGHT: X04 (pan contact
+              bounce +0.093 % vs bar 0.200 %) and X11 (ao ambient -0.133 %, reflection -0.177 % vs 0.200 %; design expected
+              0.12-0.5 %). Caught: X05, X06, X01, X23 (PAIRED nrd rule used). w3p2_\results_20261129_234939, D:\RenoDX_refs\w3p2.
+              X48 / X48c numbers (ATN's 1e-3 vs 0.05): x48 clamp moves the n.v < 1e-3 bin (5.8 % of seen px) only; c005 moves
+              < 1e-3 +142 % and 1e-3..0.05 (1.6 % of px) +20.8 % there, > 0.05 unchanged. No Opus key on the scripts yet.
+        - [ ] G3: stronger X04 / X11 scenes (or a pre-registered smaller bar from the A/A floor), then rerun those two (design)
+        - [ ] X48: ATN picks 1e-3 vs 0.05 with G3's bin numbers (coord asks)
         - [ ] G5: ATN picks c1000 rule (A any / B 'all'); Step 0 + PA4, key on sec 3, (a) w7 proofs, (b) PB0-PB4
         - [ ] G5: ask j23p2_ whether the night scene's sun term (sun off, 256 rays) is intended; ATN decides
         - [ ] WARP crash: run_brief stage 0-4 (4 dumps with cdb + public symbols, HIDDEN/exact request, REPLAYABLE); CPU only
