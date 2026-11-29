@@ -769,7 +769,6 @@ Rebuild it when boxes change; the boxes themselves are the record.
 - G6 PAN TIME: pan runs ~10x the plan (~290 s vs ~30 s). ROOT CAUSE (coord 15:00): ... | j23p2_
 - HARNESS CPU -> GPU (ATN 11-29): (a) NOW j23p2_: thread the pan inputs (bit-ident ... | j23p2_ -> keys
 - G5 CPU PART: measure ref_compare.py's wall time in G5 (32 x 4K compares); > 2x t ... | trace_
-- OMM GPU BAKING AS DEFAULT?: the mod bakes leaf micromaps on the CPU by default s ... | coord -> ATN decides (crash history)
 - G5 ref_compare BANDS (j23p2_ H6): ref_compare.py needs near / mid / far masks fr ... | coord -> trace_ (g5's owner) next slot
 - G10 MESH GROWTH (j23p2_): G10's reader tracks the harness status line 'N meshes ... | trace_ before G10 (sk2_ says MUST or not)
 - WARP CRASH (j23p2_): HARNESS_FRAME_SLEEP=3000 on WARP -> the helper crashes in d ... | trace_ (helper stall path)
@@ -21387,6 +21386,7 @@ heading text are in HANDOFF_ARCHIVE.md)
           S1 wave 2's WARP self-tests = CPU on purpose (no lock beside GPU jobs, small). Mod side: OMM baking uses
           the OMM SDK's CPU baker BY DEFAULT (rt_d3d12.hpp:342-343: 'the first GPU bake stopped ATN's GPU three
           times, 2026-10-28'); its GPU baker = the GPU Micromap Baking option (BakeMicromapsOnGpu :9850).
+          (CORRECTED 15:15: that comment is stale; GPU Micromap Baking is ON by default since v117, see the box below.)
         - [ ] HARNESS CPU -> GPU (ATN 11-29): (a) NOW j23p2_: thread the pan inputs (bit-identical, harness_w4) =
           the quick 10x; (b) NEXT j23p2_: a GPU compute pass for the analytic pan G-buffer + motion vectors + the
           self-check / tracking counters, and RR_STATS sums on the GPU (read back once at the end, no per-frame Map
@@ -21396,9 +21396,12 @@ heading text are in HANDOFF_ARCHIVE.md)
           every future pan / RR-stats job. Owner: j23p2_ -> keys.
         - [ ] G5 CPU PART: measure ref_compare.py's wall time in G5 (32 x 4K compares); > 2x the GPU time -> a GPU
           compare or a threaded one. Owner: trace_.
-        - [ ] OMM GPU BAKING AS DEFAULT?: the mod bakes leaf micromaps on the CPU by default since 10-28 (GPU bakes
-          stopped ATN's GPU 3x then); re-test GPU Micromap Baking (soak, both OMM versions) and make it the default if
-          stable + the same picture (faster + same picture = on). Owner: coord -> ATN decides (crash history).
+        - [x] OMM GPU BAKING AS DEFAULT?: WRONG ALARM (coord 15:15): GPU Micromap Baking IS the default (rt_scene.hpp:128
+          slider gpu_micromaps = 1, -> RT_GPU_MICROMAPS rt_core.hpp:3722; README 'on by default ... no longer
+          Experimental', since v117; the 10-28 freeze = bakes beside the game's frame, fixed; OMM G3 11-27 PASS: GPU
+          rebake 370 / 375 micromaps, 0 failed, same picture, same speed). The coord read the STALE comment
+          rt_d3d12.hpp:342-343 ('its CPU baker by default'); CPU bakes run only with the setting off. ATN 15:15 had
+          said 'retest it' -> nothing to retest. The stale comments (:269, :342-343) join the fa6_ stale-comment box.
         - [ ] G5 ref_compare BANDS (j23p2_ H6): ref_compare.py needs near / mid / far masks from harness_reach.bin (the
           3-line text in scratch\j23p2_\handback.md); without it G5 = INVALID (fail-closed). Owner: coord -> trace_
           (g5's owner) next slot.
@@ -22760,7 +22763,7 @@ heading text are in HANDOFF_ARCHIVE.md)
         - [ ] fa6_ SER CAP: NVAPI's THREAD_REORDERING cap answers the 'SER ON OLDER RTX' box now
         (OPTIONS22.ShaderExecutionReorderingActuallyReorders not in our headers yet). Owner: SER on older RTX box
         - [ ] fa6_ UNKNOWN: DXR 1.2 OMM arrays passed to NVAPI cluster ops while the pipeline sets cluster support
-        only; NVAPI silent -> ask / test. Stale comment rt_d3d12.hpp:269 (OMM CPU bake; GPU bake back since v117).
+        only; NVAPI silent -> ask / test. Stale comments rt_d3d12.hpp:269 + :342-343 (OMM CPU bake 'by default'; GPU bake back since v117).
         Owner: OMM owner
         - [ ] fa6_ LATER (spec v1.47): a PSO flag lets pre-6.9 shaders opt in to OMMs -> once the Agility SDK ships it,
         drop the duplicated cs_6_5 / _OMM builds (closes BUG-3 + fa3_ F6 by construction). DXR 2.0 native clusters +
