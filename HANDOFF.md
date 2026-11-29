@@ -19190,6 +19190,13 @@ heading text are in HANDOFF_ARCHIVE.md)
           (coord): s1_ writes replay.cpp / run.ps1 / tw_screen_space_shadows now (the both-tier swap gated by
           __has_include so the capture tree still builds); D1 / D2 start after S1 merges; T1 (testbin\d11d_twin)
           beside S1. -> dhr_ Rev 1 STARTED 05:49 -> rdhr_ re-check.
+          dhr_ Rev 1 DONE (changelog maps every MUST / SHOULD / NIT): H0-DRAW exe on d11cap_1129 (sss.lights changed
+          after the capture; ao / bounce not: X0's HEAD base keeps H0 by containment + no diff); C0 removed; D1
+          after S1 merges, opens with S0-a/b/c; T1 beside S1; T1b (d11s_twin on a shared header) + T2 (light-mode
+          Bend twin) after S1. Extra choices: S6's bound-shader print = a test-only 9-slot vtable patch, never with
+          --time; per-sample clocks via NVAPI GetAllClockFrequencies into raw. Cost G1 ~39 GPU min, <= 3.1 GiB C:;
+          + SSR A/A re-run ~8 (inside G1, coord), S0-c <= 2, T2 2.5, ~15 per lever. Coord: NITs a / c-g in D1;
+          d11p_ re-pins at P1. -> rdhr_ re-check STARTED 06:08.
         - [ ] S1 Bend LDS tier: decide after the sss_bend twin trace (drops out if registers already cap at <= 6
           groups); _steps tier by the grid's slot need. Owner: lane S.
         - [ ] A1 / A2, B6 (before B1; B6 + B1 both write light_bounce.hpp: one writer, in order), R2b + R4 (SPD:
