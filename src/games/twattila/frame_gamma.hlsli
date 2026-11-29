@@ -8,6 +8,9 @@
 // x^2.0, the lighter darks ATN rejected 2026-11-01 (fidelity audit fa8_ B1, ATN 2026-11-26 'fix A').
 // C++ includes this file after its shared.h too (SI the addon's shader_injection): the add-on's own passes that decode
 // or encode the frame (an upscaler's prepare and finish) take the same gamma in their constants.
+// ours: 2.2 is the display's decode (a gamma 2.2 SDR display's), not the game's: the game has no 2.2. Its hdr_to_screen
+// (0x2C8169CA, names.tsv; shaders\t01_0x2C8169CA.ps_4_0.hlsl:131-133) encodes with g_inv_gamma_output
+// (colorimetry_VS_PS c0.z, the in-game Gamma), a runtime value; Gamma Correction swaps that for 2.0 shown at 2.2.
 #define TW_FRAME_GAMMA ((SI.gamma_correction != 0.f) ? 2.2f : 2.f)
 
 #ifndef __cplusplus
