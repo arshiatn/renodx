@@ -19423,6 +19423,17 @@ heading text are in HANDOFF_ARCHIVE.md)
           branch line). RULE SLIP: d1_ first committed the capture-tree SCRATCH commit with -c core.hooksPath=NUL,
           then reset + re-committed with hooks (exe from hooked 97a119c06; scratch branch deleted). -> rd1_ (Opus
           xHigh review, incl. the hooks check) STARTED 07:57 -> Sonnet final -> merge d1_1129 -> D2.
+          rd1_ DONE (~16 min): GO after 3 MUSTs (scratch\rd1_\review.md). MUST 1 --time hangs / fakes 0 ms on the
+          draw-hosted events (no Stamp) -> 'not timed (D2)'. MUST 2 Compare passes missing / short / failed
+          readbacks (min sizes; --against reads a missing .bin as empty) -> size / count differences = differing,
+          missing fails. MUST 3 '<event> draw: PASS' ignores the dump compare + second replay -> one ANDed per-event
+          verdict. SHOULDs: --only state carry-over (sss.thin made only by ReplaySss), RunDraw != RunCallbacks
+          (bypass / finalize), previous_camera only with Temporal, bounce SH set (Directional), unknown --only /
+          --skip names exit 2, unify-by-id refusal, keep device objects (D2 timing). NITs incl. CXX_STYLE lines.
+          Hooks: reflog clean on d1_1129, no hooksPath anywhere, only git-lfs hooks -> content can't differ; the
+          deleted scratch commit + the capture exe's source not checkable (no build record) -> round 2 writes one.
+          -> d1r2_ (Opus High: MUSTs + SHOULDs + NITs + negative tests, WARP 3 trees, new capture exe + build
+          record) STARTED 08:14 -> Sonnet final -> merge d1_1129 -> D2.
         - [ ] S1 Bend LDS tier: decide after the sss_bend twin trace (drops out if registers already cap at <= 6
           groups); _steps tier by the grid's slot need. Owner: lane S.
         - [ ] A1 / A2, B6 (before B1; B6 + B1 both write light_bounce.hpp: one writer, in order), R2b + R4 (SPD:
