@@ -20995,6 +20995,31 @@ heading text are in HANDOFF_ARCHIVE.md)
           09:14: path_ RESUMED (G2 / G8 MUSTs; the 09:09 'resumed' line above was early), scene_ RESUMED (G1 / G6
           scripts, G6 first in line), sk2_ (Sonnet High, second key: trace__1129, T3, G10, G9, J3 hw, G4, d1_1129,
           ref__1129, doc__1129, scene_ S1 + path_ P1-P3 early merges) STARTED. 3 of 3.
+          path_ rps_ ROUND DONE (09:1x-09:21): path__1129 -> c0ef7f0f7 (comment-only, pushed; 121 headers byte-equal in
+          all 7 arms; exe pins new); g2_read rule 4b (Nsight rt_path_ser_one hitobj vs hint, REVIEW > 1 %), g8_read
+          'E4 quality only' REPORT, G2 one arm 0x9011,0x80 + pre-lock DXIL check + ABBA + DRED note + 12.3 GB plan,
+          G8 REF_FILES trim (23.8 GB). Two code lines > 120 columns left (P5 :169, P6 :130).
+          sk2_ DONE (09:13-09:26, Sonnet High second key; testbin\scratch\sk2_\review.md): GO = trace__1129 e8abde4b0
+          (merge-tree clean), T3, G9 (SHOULD first: only the total row sets exit 1), J3 hw, d1_1129 d07db7da5,
+          ref__1129, doc__1129 (claims checked), scene_ S1 a032c8bf4 + path_ P1-P3 aa61c1e98 (merge now). NO-GO =
+          G10 (G10-1: a hung run is KILLED after 900 s with no stop / no HANG marker), G4 / G2 / G8 (helper log not
+          read, no events, KILLED / exit != 0 does not stop; G8 retries right after a removal). G2 DXIL check right
+          (hint keeps one reorder; 3 = the SURFACE_TAKE calls) but SHOULD -eq 3. Mesh tracking = SHOULD (use the
+          profile csv's micromaps_built > 0). G9 at 4 a side = a 2.9x wider bar. Cross-job SHOULD: no free-RAM
+          precheck in GPU jobs (coord checks before each run). After trace__1129 merges the player's DRED is on:
+          later cost plays need --no-dred. -> path_ RESUMED 09:32 (G2 / G4 / G8 evidence MUSTs); trace_ (running)
+          gets G10-1; jw2_ next slot (G9 SHOULD).
+          ATN 11-29 ~09:2x: (1) deletes = 'your advice, then delete the ones not needed by any job'; (2) PT gate: 8
+          a side (DECIDED); (3) the spec lookup file: 'you choose' -> KEPT (a --help record with no covers, tools\specs
+          untouched). DELETE DONE 09:32 (coord, del_'s reparse-safe walker; plan + log scratchpad del_1129_*.txt):
+          92.54 GiB: M6 bins 60.87 (3402 listed files, size-checked; tsv / txt kept), S1 X0 base_race C1 + C2a 13.11,
+          t1r3_ 3.14 (scripts kept), dsk_proof 1.91 (text kept), pictures only (png / jpg) in captures_1117 2.29 /
+          wh3_batch6 1.27 / attila_ptgi_1113 0.36 (backups, replays, notes, logs kept), 20 clean idle worktrees 9.35
+          (links removed alone first; branches stay; 0 errors; git worktree prune). KEPT: j3d5 21 GB (the F-T1 Start
+          Past box uses D5's data), the b23_1127 + fx4b_1127 worktrees (open / parked boxes), dirty / unmerged-with-
+          changes / recent / keep-list worktrees, the 32-bit render_mt ETLs + ebo (ATN). C: 780 -> 861, D: 855 -> 867 GB.
+          GPU 09:32: coord runs J3 hw (osr2_hw_job.ps1 sha d2092c37c666bfc5, ~2 min) then T3 (t3_job.ps1 c38605af6212cfe1,
+          t3_verdict.py 5b0d698b49f08203 pinned here before data, ~5 min); lock free, RAM 16.8 GB, no builds.
         - [ ] G5 ref_compare BANDS (j23p2_ H6): ref_compare.py needs near / mid / far masks from harness_reach.bin (the
           3-line text in scratch\j23p2_\handback.md); without it G5 = INVALID (fail-closed). Owner: coord -> trace_
           (g5's owner) next slot.
