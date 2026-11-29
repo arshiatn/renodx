@@ -1196,7 +1196,11 @@ class RtScene12 {
     status_ = std::format("Ray tracing ready ({}{}{}; {}{})", dxr12_ ? "DXR 1.2: opacity micromaps" : "DXR 1.1",
                           std::string(path_ser_ ? ", shader execution reordering" : "") + (sharc_path_pipeline_ ? ", SHaRC" : (sharc_failed_.empty() ? "" : ", no SHaRC: its " + sharc_failed_ + " failed"))
                               + (reuse_balanced_pipelines_[0] ? (reuse_balanced_raytraced_pipelines_[0] ? "" : ", no Balanced ReSTIR Light Raytraced: its reuse builds failed")
-                                                              : ", no Balanced ReSTIR Light: its reuse builds failed"),
+                                                              : ", no Balanced ReSTIR Light: its reuse builds failed")
+#if defined(RENODX_REUSE_COMPATIBLE)
+                              + (reuse_compatible_pipeline_ ? "" : ", no Matched ReSTIR Neighbours: its reuse builds failed")
+#endif
+                              ,
                           (dxr12_ && bake_micromaps_) ? (gpu_micromaps_ ? "; leaf micromaps: NVIDIA OMM SDK (CPU, GPU)"
                                                                         : "; leaf micromaps: NVIDIA OMM SDK (CPU; GPU off: " + gpu_baker + ")")
                                                       : std::string(),

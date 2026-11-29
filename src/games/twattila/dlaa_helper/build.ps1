@@ -176,8 +176,8 @@ foreach ($variant in $compatible) {
   Remove-Item "$out\$($variant[1]).h", "$out\$($variant[1])_omm.h" -ErrorAction SilentlyContinue
   if (-not $rtxdi_found) { continue }
   $defines = $variant[0].Split(' ') | ForEach-Object { '-D', $_ }
-  Dxc -nologo -T cs_6_5 -E main -O3 @defines -I "$rtxdi\Include" -Fh "$out\$($variant[1]).h" -Vn $variant[2] "$PSScriptRoot\rt_path.cs_6_5.hlsl"
-  Dxc -nologo -T cs_6_9 -E main -O3 @defines -D OPACITY_MICROMAPS -I "$rtxdi\Include" -Fh "$out\$($variant[1])_omm.h" -Vn "$($variant[2])_OMM" "$PSScriptRoot\rt_path.cs_6_5.hlsl"
+  Dxc -nologo -T cs_6_5 -E main -O3 @defines @regir -Fh "$out\$($variant[1]).h" -Vn $variant[2] "$PSScriptRoot\rt_path.cs_6_5.hlsl"
+  Dxc -nologo -T cs_6_9 -E main -O3 @defines @regir -D OPACITY_MICROMAPS -Fh "$out\$($variant[1])_omm.h" -Vn "$($variant[2])_OMM" "$PSScriptRoot\rt_path.cs_6_5.hlsl"
 }
 # Path-Traced Torch Light (PT DI step 4c): rt_lights' LIGHTS_DI build (the tiles' members, the DI pixels' words), its
 # twin with T1 (rt_lights_di_torch), both with Torch and Fire Shadows from the Light Bounce (rt_lights_di_bounce,
