@@ -1904,8 +1904,9 @@ static void Time(const std::string& before) {
         const std::array<ComPtr<ID3D11ComputeShader>, 4> module_shaders = {objects.bend, objects.bend_steps, objects.bend_extended[2],
                                                                            objects.bend_extended_steps[2]};
         // S1: the *_short tier's too (BendShader picks either by the count).
-        const std::array<ComPtr<ID3D11ComputeShader>, 4> module_short = {objects.bend_short, objects.bend_steps_short,
-                                                                         objects.bend_extended_short[2], objects.bend_extended_steps_short[2]};
+        const std::array<ComPtr<ID3D11ComputeShader>, 4> module_short = {
+            objects.bend_short, objects.bend_steps_short, objects.bend_extended_short[2],
+            objects.bend_extended_steps_short[2]};
         // A form's shaders in the module's place (the 100% row's plain shaders stay: there the steps ones never run).
         const auto timed = [&](const ComPtr<ID3D11ComputeShader>& plain, const ComPtr<ID3D11ComputeShader>& find) {
           objects.bend_steps = objects.bend_steps_short = plain;
@@ -2127,8 +2128,12 @@ static StepResult MarchAt(const Frame& render, const sss::Settings& settings, co
                                                                      objects.bend_extended_steps[2]};
   // S1: the *_short tier's too (BendShader picks either by the count): a form runs in both.
   const std::array<ComPtr<ID3D11ComputeShader>, 4> module_short = {objects.bend_short, objects.bend_steps_short,
-                                                                   objects.bend_extended_short[2], objects.bend_extended_steps_short[2]};
-  if (form.plain != nullptr) objects.bend = objects.bend_steps = objects.bend_short = objects.bend_steps_short = form.plain;
+                                                                   objects.bend_extended_short[2],
+                                                                   objects.bend_extended_steps_short[2]};
+  if (form.plain != nullptr) {
+    objects.bend = objects.bend_steps = form.plain;
+    objects.bend_short = objects.bend_steps_short = form.plain;
+  }
   if (form.find != nullptr) {
     objects.bend_extended[2] = objects.bend_extended_steps[2] = form.find;
     objects.bend_extended_short[2] = objects.bend_extended_steps_short[2] = form.find;
@@ -2214,18 +2219,19 @@ static void TraceHeight(Frame* frame, Height height) {
 }
 
 // Case 13 (S1, designs\d3d11_pass_speed.md 7.1): Bend's groupshared tiers. BendShader's pick (the *_short tier where it
-// holds the march) against the 1920 tier forced (its shaders in both tiers' place): at 100%, case 11's shares and W11's,
-// 220 / 224 / 228 samples (2/3's boundary: its exact grid fits 640 slots up to 224) and 240 / 480, the plain march and
-// Softer's (_find, its penumbra too): equal (case 1's rule, runs of each). CONTROLS (must differ): the 512 tier forced at
-// 2/3 and 240 (it would fall back to a point a screen pixel) and at 100% and 1920 samples (clamped to 512).
+// holds the march) against the 1920 tier forced (its shaders in both tiers' place): at 100%, case 11's shares and
+// W11's, 220 / 224 / 228 samples (2/3's boundary: its exact grid fits 640 slots at 220, 224 needs 641) and 240 / 480,
+// the plain march and Softer's (_find, its penumbra too): equal (case 1's rule, runs of each). CONTROLS (must differ):
+// the 512 tier forced at 2/3 and 240 (it would fall back to a point a screen pixel) and at 100% and 1920 samples
+// (clamped to 512: a box at the left edge, the sun low from the left, its shadow across the screen).
 static void TestTiers() {
   std::printf("13. groupshared tiers (S1)\n");
   MakeDevice(D3D_DRIVER_TYPE_WARP);
   auto& objects = sss::internal::runtime.objects;
   REQUIRE(sss::internal::Prepare(device.Get(), DISPLAY_W, DISPLAY_H));
-  // A low sun: shadows across the ground longer than 512 pixels (the 1920 control).
   const Vector low_sun = {0.9f, -0.15f, 0.4f};
-  constexpr std::array<std::array<UINT, 2>, 6> SIZES = {{{960, 540}, {640, 360}, {480, 270}, {320, 180}, {557, 313}, {641, 361}}};
+  constexpr std::array<std::array<UINT, 2>, 6> SIZES = {
+      {{960, 540}, {640, 360}, {480, 270}, {320, 180}, {557, 313}, {641, 361}}};
   // `samples` through BendShader's pick and with `form` forced, RUNS of each; whether the pick was the *_short tier.
   const auto compare = [&](const char* what, const Frame& frame, float samples, const StepForm& form, bool same) {
     sss::Settings plain = Defaults();
@@ -2237,8 +2243,8 @@ static void TestTiers() {
     for (const sss::Settings* settings : {&plain, &softer}) {
       std::vector<std::vector<uint8_t>> ours;
       std::vector<std::vector<uint8_t>> theirs;
-      std::vector<uint16_t> our_penumbra;
-      std::vector<uint16_t> their_penumbra;
+      std::vector<std::vector<uint16_t>> our_penumbra;
+      std::vector<std::vector<uint16_t>> their_penumbra;
       for (int run = 0; run < RUNS; ++run) {
         const StepResult picked = MarchAt(frame, *settings);
         const auto& short_plain = (steps ? objects.bend_steps_short : objects.bend_short);
@@ -2246,16 +2252,25 @@ static void TestTiers() {
         const StepResult forced = MarchAt(frame, *settings, form);
         ours.push_back(picked.occlusion);
         theirs.push_back(forced.occlusion);
-        our_penumbra = picked.penumbra;
-        their_penumbra = forced.penumbra;
+        our_penumbra.push_back(picked.penumbra);
+        their_penumbra.push_back(forced.penumbra);
       }
-      const std::string label = std::format("{} {}x{} {:.0f} samples{} (pick: {} tier)", what, frame.camera.width, frame.camera.height, samples,
-                                            (settings == &softer) ? ", Softer" : "", picked_short ? "512" : "1920");
+      const std::string label = std::format("{} {}x{} {:.0f} samples{} (pick: {} tier)", what, frame.camera.width,
+                                            frame.camera.height, samples, (settings == &softer) ? ", Softer" : "",
+                                            picked_short ? "512" : "1920");
       CompareRuns(label.c_str(), ours, theirs, same, 0);
       if (same && settings == &softer) {
-        const auto apart = std::ranges::mismatch(our_penumbra, their_penumbra).in1 != our_penumbra.end();
-        std::printf("   %s: penumbra %s\n", label.c_str(), apart ? "DIFFERS" : "equal");
-        CHECK(!apart && !our_penumbra.empty());
+        // CompareRuns' apart: no run of one side gives a value a run of the other gave.
+        int apart = 0;
+        for (size_t pixel = 0; pixel < our_penumbra[0].size(); ++pixel) {
+          bool shared = false;
+          for (const auto& our_run : our_penumbra) {
+            for (const auto& their_run : their_penumbra) shared = shared || our_run[pixel] == their_run[pixel];
+          }
+          apart += shared ? 0 : 1;
+        }
+        std::printf("   %s: penumbra %d of %zu pixels apart\n", label.c_str(), apart, our_penumbra[0].size());
+        CHECK(apart == 0 && !our_penumbra[0].empty());
       }
     }
     return picked_short;
@@ -2272,13 +2287,15 @@ static void TestTiers() {
     }
   }
   std::printf("   %d of %zu cases on the 512 tier\n", short_picks, SIZES.size() * 5);
-  // Not vacuous: 100%'s five counts and 2/3's 220 / 224 at least.
+  // Not vacuous: 100%'s five counts and 2/3's 220 at least.
   CHECK(short_picks >= 7);
   const Frame two_thirds = MakeFrame(640, 360, BOX_SCENE, low_sun);
   compare("CONTROL the 512 tier forced", two_thirds, 240.f,
           {.plain = objects.bend_steps_short.Get(), .find = objects.bend_extended_steps_short[2].Get()}, false);
-  const Frame full = MakeFrame(DISPLAY_W, DISPLAY_H, BOX_SCENE, low_sun);
-  compare("CONTROL the 512 tier forced", full, 1920.f, {.plain = objects.bend_short.Get(), .find = objects.bend_extended_short[2].Get()}, false);
+  const std::array<Box, 1> left_box = {{{.low = {-9.f, -2.f, 9.f}, .high = {-7.f, 1.f, 11.f}}}};
+  const Frame full = MakeFrame(DISPLAY_W, DISPLAY_H, left_box, {1.f, -0.1f, 0.05f});
+  compare("CONTROL the 512 tier forced", full, 1920.f,
+          {.plain = objects.bend_short.Get(), .find = objects.bend_extended_short[2].Get()}, false);
 }
 
 // Case 12 (X30, fidelity screen_space.md SS-B5): Softness's sss_blur near the far plane. A projection whose far plane is
