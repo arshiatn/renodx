@@ -21584,6 +21584,8 @@ heading text are in HANDOFF_ARCHIVE.md)
                 Nsight REPORT rt_path_ser_one hitobj 4.253 vs hint 4.444 ms/frame (-4.30 %). The tables were UTF-16 (PS 5.1
                 '*>'): converted (.utf16 kept), re-read on the CPU (g2_table_utf8.txt), job now writes UTF-8 (.before_utf8).
           - [ ] G9: fix APPLIED 21:3x (.before_api; parse 0; dry run ready); RUNNING in chain 7 (coord_\chain7_g9_w7.sh).
+                21:58: G9 RAN all 72 runs clean (lock 20.4 min) -> NO VERDICT exit 3: sharc_leaf_omm110_r0 'no micromaps built (the
+                mode does not exercise omm-lib)' = an arm design gap, not the job. [ ] fix the sharc_leaf arm so it bakes (jw2_ / res)
                 [ ] same catch in x19 g4 g1 g6 j0 x08 osr2_hw + the other *_job.ps1 before their next real run
           - [ ] w7 BUILT 21:4x (src_w7 = w6 + patch_w7_defaults.py: M1, S2 RR_MOTION_READ stays CPU, gpu_proven = flicker_frames
                 == 0 only, gpu_flicker on by default; 4K E4F529B4); re-proof proof_w7.ps1 plan_w7.txt (38 runs: G6 six + x20d
