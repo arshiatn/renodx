@@ -474,6 +474,14 @@ struct SurfaceHit {
   uint CommittedPrimitiveIndex() { return primitive_index; }
   float3x4 CommittedObjectToWorld3x4() { return object_to_world; }
 };
+// X13 (rt_path.hlsli PathRadiance): in the SER build TraceSurface also hands back the committed hit's HitObject,
+// for MaybeReorderThread (CONTROL_SER_FIRST_HINT: not, today's bytes).
+#if defined(PATH_REORDER) && !defined(CONTROL_SER_FIRST_HINT)
+#define SURFACE_HIT_OBJECT
+#define SURFACE_TAKE_HIT_OBJECT(query) hit_object = dx::HitObject::FromRayQuery(query);
+#else
+#define SURFACE_TAKE_HIT_OBJECT(query)
+#endif
 // A query's committed triangle hit into a SurfaceHit.
 #define SURFACE_TAKE(hit, query)                                \
   hit.status = COMMITTED_TRIANGLE_HIT;                          \
@@ -481,7 +489,8 @@ struct SurfaceHit {
   hit.instance_id = query.CommittedInstanceID();                \
   hit.geometry_index = query.CommittedGeometryIndex();          \
   hit.primitive_index = query.CommittedPrimitiveIndex();        \
-  hit.object_to_world = query.CommittedObjectToWorld3x4();
+  hit.object_to_world = query.CommittedObjectToWorld3x4();      \
+  SURFACE_TAKE_HIT_OBJECT(query)
 
 // The culled query's nearest solid hit, then the solid cut-outs (CUT_OUTS) up to it, alpha-tested as TRACE_NEAREST (as
 // Occluded, the sun's and the lights' rays, and OccludedSolid's second query see them), the nearer kept. ours (X10, critic
@@ -494,7 +503,12 @@ struct SurfaceHit {
 // alpha-tested query instead, as a GPU without DXR 1.2 traces (review rfx4b_ MUST 2). CONTROL_SURFACE_LEAVES_CULLED: culled
 // there too, as before. CONTROL_SURFACE_CUT_OUTS_CULLED: the culled query alone (and PathRadiance's sky test), today's macro
 // to the byte.
+#if defined(SURFACE_HIT_OBJECT)
+SurfaceHit TraceSurface(RayDesc ray, out dx::HitObject hit_object) {
+  hit_object = dx::HitObject::MakeNop();  // no hit
+#else
 SurfaceHit TraceSurface(RayDesc ray) {
+#endif
   SurfaceHit hit = (SurfaceHit)0;
 #if !defined(CONTROL_SURFACE_LEAVES_CULLED)
   if ((flags & LEAF_MICROMAPS) == 0u) {
@@ -518,7 +532,11 @@ SurfaceHit TraceSurface(RayDesc ray) {
   }
   return hit;
 }
+#if defined(SURFACE_HIT_OBJECT)
+#define TRACE_SURFACE(query, ray) dx::HitObject query##_object; SurfaceHit query = TraceSurface(ray, query##_object);
+#else
 #define TRACE_SURFACE(query, ray) SurfaceHit query = TraceSurface(ray);
+#endif
 #elif defined(OPACITY_MICROMAPS)
 #define TRACE_SURFACE(query, ray)                                                    \
   SCENE_QUERY(RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES | RAY_FLAG_CULL_NON_OPAQUE) query; \
