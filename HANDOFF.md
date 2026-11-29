@@ -19336,6 +19336,16 @@ heading text are in HANDOFF_ARCHIVE.md)
           7397800 + coverage EQUAL; warm medians ao 1.550 / trace 0.303 / apply 0.395 ms (dxil REPORT 1.401 / 0.334
           / 0.315). T1 DONE. G1 re-takes TWIN-AO / TWIN-BOUNCE with P1's pinned exe. -> t1_ T2 (light-mode Bend
           twin, C3 24120) STARTED 07:34.
+          t1_ T2 DONE (~12 min): draw_twin.cpp e6acc4825798a88c, build.ps1 1af1ee567e0c6fdb (header unchanged); exe
+          f9ad8d152030ac8b (replaces 371EFBF2). sss_bend_light pass: clear to lit (outside the stamps) + the extended
+          march in light mode via ExecuteIndirect of the dumped args; covered = dispatched tiles (Bend's light-mode
+          group mapping + ComputeWavefrontExtents on the CPU, +-1e-3 edges both counted); exit 5 on bad sizes / Auto
+          Thickness mismatch / no draws / bad header / empty dispatch. New for every pass: dxbc csos vs the capture
+          build's embed (6 / 6 equal) + a structure check (no twin pixel outside covered changes, exit 4); one
+          `finish` lambda for the tail. WARP C3 24120: 32 dispatches, 83648 groups; vacuity 115228 (bound 591) / 0;
+          self-check 3 / 591124 (0.0005 %) WITHIN BOUND even on WARP; structure EQUAL; exit 0. T1 regression (C1,
+          -Frames 4): counts = round 2. -Check never runs --pair (manual / Nsight only). -> rt2_ (Opus xHigh review)
+          STARTED 07:48 -> Sonnet final -> gl_ -Hardware C3 (T2) + C1 (T1 on the new exe).
           -> d1_ (Opus High, branch d1_1129 from 4047811f6): D1 spike S0-a (amd64 on HEAD + the capture tree, no src\
           edit) + S0-b (WARP, ao.draw#0 / bounce.sun_draw#3 of C1 15900, sss.lights#4 of C3 24120) STARTED; stops
           before S0-c (gl_, 5090, <= 2 GPU min).
