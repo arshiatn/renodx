@@ -767,6 +767,9 @@ Rebuild it when boxes change; the boxes themselves are the record.
 - G9 RAN NOTHING (chain 5, 11:35): find why sharc_leaf_omm110_r0 wrote no txt (Inv ... | jw2_
 - G1 SOFT NOT REACHED (chain 5, 11:41): the soft-shadow arm's scene doesn't reach ... | scene_ (+ j23p_ if a harness switch is needed)
 - G6 PAN TIME: pan runs ~10x the plan (~290 s vs ~30 s). ROOT CAUSE (coord 15:00): ... | j23p2_
+- HARNESS CPU -> GPU (ATN 11-29): (a) NOW j23p2_: thread the pan inputs (bit-ident ... | j23p2_ -> keys
+- G5 CPU PART: measure ref_compare.py's wall time in G5 (32 x 4K compares); > 2x t ... | trace_
+- OMM GPU BAKING AS DEFAULT?: the mod bakes leaf micromaps on the CPU by default s ... | coord -> ATN decides (crash history)
 - G5 ref_compare BANDS (j23p2_ H6): ref_compare.py needs near / mid / far masks fr ... | coord -> trace_ (g5's owner) next slot
 - G10 MESH GROWTH (j23p2_): G10's reader tracks the harness status line 'N meshes ... | trace_ before G10 (sk2_ says MUST or not)
 - WARP CRASH (j23p2_): HARNESS_FRAME_SLEEP=3000 on WARP -> the helper crashes in d ... | trace_ (helper stall path)
@@ -21370,6 +21373,32 @@ heading text are in HANDOFF_ARCHIVE.md)
           swap instead of copy; build into NEW SC\j23p2_\harness_w4\ (harness_w3 untouched: G6 pan runs on it); CPU-only
           proof now, GPU proof (2 pan runs old vs new, outputs byte-equal) after chain 5. Later option: the analytic
           G-buffer + motion as a GPU compute pass. The running G6 pan finishes on harness_w3 (pins). Owner: j23p2_.
+          CPU AUDIT 15:06 (ATN: 'Using CPU for something that GPU can do, is just tooooo slow an inefficient. Anything
+          in our gpu plan that was planned to use CPU or CPU+GPU instead of full gpu?'; rule in memory feedback-fix-
+          tooling-now). Per-frame CPU work in the harness (src_w3 tw_rt_harness.cpp frame loop :3297-4390, all on
+          ONE core): HARNESS_PAN (CPU G-buffer every frame, :3440), + RR_MOTION (motion + 'landed' self-check +
+          tracking, :3478 / :3507), HARNESS_RR_STATS (RR's 4K output read back EVERY stats frame + CPU mean / square,
+          :4057; a Map stall each frame, so even still RR runs take ~37 s for 96 frames), LIGHT_FLICKER / FLICKER /
+          still-visibility / grass-still / water checks (per-frame read-backs + CPU compares, :3657-3931), rr_extra
+          guide layers built on the CPU and uploaded each frame (:4018). Queued jobs hit: G6 (pan + RR_STATS +
+          RR_MOTION: running now, 49 pan runs ~5 min each), X20 NV9 (still + pan, RR_STATS 32, LIGHT_FLICKER 32);
+          G5 = analytic scene CPU-traced once a run (fine) + ref_compare.py 32 x 4K compares on the CPU (numpy,
+          measure); G1 / G9 / G10 / G2 / D2 / G4b / G3 (W3 dropped the pan) = GPU work + read-back at the end (fine);
+          S1 wave 2's WARP self-tests = CPU on purpose (no lock beside GPU jobs, small). Mod side: OMM baking uses
+          the OMM SDK's CPU baker BY DEFAULT (rt_d3d12.hpp:342-343: 'the first GPU bake stopped ATN's GPU three
+          times, 2026-10-28'); its GPU baker = the GPU Micromap Baking option (BakeMicromapsOnGpu :9850).
+        - [ ] HARNESS CPU -> GPU (ATN 11-29): (a) NOW j23p2_: thread the pan inputs (bit-identical, harness_w4) =
+          the quick 10x; (b) NEXT j23p2_: a GPU compute pass for the analytic pan G-buffer + motion vectors + the
+          self-check / tracking counters, and RR_STATS sums on the GPU (read back once at the end, no per-frame Map
+          stall); (c) then the per-frame read-back checks (flicker / visibility / grass / water) as GPU reductions,
+          rr_extra layers made on the GPU. New pins + a dated A/B vs (a) for every job that moves (float sums may
+          change in the last digits: fresh jobs only, never mixed with old data). Jobs after (b): G6 reruns, X20 NV9,
+          every future pan / RR-stats job. Owner: j23p2_ -> keys.
+        - [ ] G5 CPU PART: measure ref_compare.py's wall time in G5 (32 x 4K compares); > 2x the GPU time -> a GPU
+          compare or a threaded one. Owner: trace_.
+        - [ ] OMM GPU BAKING AS DEFAULT?: the mod bakes leaf micromaps on the CPU by default since 10-28 (GPU bakes
+          stopped ATN's GPU 3x then); re-test GPU Micromap Baking (soak, both OMM versions) and make it the default if
+          stable + the same picture (faster + same picture = on). Owner: coord -> ATN decides (crash history).
         - [ ] G5 ref_compare BANDS (j23p2_ H6): ref_compare.py needs near / mid / far masks from harness_reach.bin (the
           3-line text in scratch\j23p2_\handback.md); without it G5 = INVALID (fail-closed). Owner: coord -> trace_
           (g5's owner) next slot.
