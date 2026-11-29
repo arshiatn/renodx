@@ -135,9 +135,12 @@ static const float REFLECT_RADIUS = 12.f;  // half-resolution texels at roughnes
 static const float REFLECT_SHIFT = 1.f;    // a neighbour at most this x alpha x its sample's distance away
 static const float REUSE_HISTORY = 20.f;      // last frame's samples at most this many times this frame's
 static const float REUSE_W_CLAMP = 10.f;      // a sample's weight at most this many times one ray's (kajiya's RESTIR_RESERVOIR_W_CLAMP; the bounce's: W x cos / pi)
-// X08 (fidelity restir_gi_sharc_fog.md G-1: an output-changing clamp over the estimator's biases, re-set where it cuts
-// nothing at PASS or dropped, by the GPU's numbers and ATN's word; no default change here). Builds of their own (never
-// in build.ps1; a lab stem swap): REUSE_W_CLAMP_OFF the clamp off (the history's ClampWeight, PathTraceTexel, and Own
+// X08 (fidelity restir_gi_sharc_fog.md G-1) CLOSED = KEEP: the bounce clamps stay (gl_ x08 11-28, 4K, R 8).
+// src: kajiya's RESTIR_RESERVOIR_W_CLAMP (REUSE_W_CLAMP's own line). Clamp off gives non-finite texels (235-289 a
+// replicate) and +6267 % bounce luminance (0.479 -> 30.52).
+// guard inert: Own ReSTIR's merge clamp (ReflectPixel) is NOT GATED: it cut nothing in the 4K job (reflection A/B
+// +0.000000 +- 0.000049, A/A 0.007; harness only).
+// Builds of their own (never in build.ps1; a lab stem swap): REUSE_W_CLAMP_OFF the clamp off (the history's ClampWeight, PathTraceTexel, and Own
 // ReSTIR's merge ratio, ReflectPixel; the spatial one is off already, REUSE_TEST_SPATIAL_CLAMP's), REUSE_CLAMP_TRACE a
 // one-frame trace of where it cuts: the bounce's w = 1 the history's clamp cut this texel's W, + 2 the spatial one would
 // have (its distance from the camera's place; ReuseTexel), specular_meta's x = 1 where Own ReSTIR clamped a merge (0
