@@ -21443,6 +21443,15 @@ heading text are in HANDOFF_ARCHIVE.md)
           %). Then re-pin + dry runs + keys for G6 (still + pan, fresh -Out), X20 NV9, G5, G10, G4b, G1, G9; then the
           GPU queue: G6 -> G5 -> G4b -> G2 Nsight resume -> G9 / G1 after their fixes -> G10 last. Owner: j23p2_
           (after rtj_'s w4 review: max 1 subagent) -> rtj_ + sk2_ keys.
+          rtj_ W4 FIRST KEY DONE 15:23 (SC\rtj_\review_harness_w4.md): GO for the code (no race, no shared write, no
+          reordered float sum; swap valid; switches unset = old prints / files / exits). MUST-P: the RR colour / output
+          / tracked loops never ran on w4 (WARP has no NGX) -> GPU A/B w3 vs w4 byte-equal before any w4 data is
+          judged (fail-closed). S1 a second PAN_CHECK hash after the RR loops; S2 rerun selfcheck_w4.sh on the final
+          exe; NITs (unbraced bodies, chained zeroing, comment history). LOCK: gpu_lock.py's Acquire takes over a v1
+          record whose pid is gone (docstring :11) -> the next job takes the dead pid-648 lock itself; no unstick
+          needed. -> j23p2_ ROUND 5 15:24 (the one subagent, GPU free): 0 base proof w3 vs w4 on the 5090 + S2; 1 design
+          note (inventory of every CPU per-pixel loop + every queued job's harness pin, one unified build?, prior
+          art); 2 the GPU passes in harness_w5; 3 proofs at 4K (w4 vs w5 per buffer, each job's settings, timings).
         - [ ] G5 ref_compare BANDS (j23p2_ H6): ref_compare.py needs near / mid / far masks from harness_reach.bin (the
           3-line text in scratch\j23p2_\handback.md); without it G5 = INVALID (fail-closed). Owner: coord -> trace_
           (g5's owner) next slot.
