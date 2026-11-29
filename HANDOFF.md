@@ -20725,7 +20725,7 @@ heading text are in HANDOFF_ARCHIVE.md)
           line. -> rg_ + x10c_ narrow re-checks STARTED 06:32.
           x10c_ AGREE (plan == its section 5; rg_'s MUSTs + both additions accepted; 88.18 stays a coarse judged net
           on PK0 / PK1, PK8 101.69; flips is the sharp test).
-          rg_ D6 re-check GO, no MUST (scratchg_eview.md 'D6 re-check'): MUSTs 1-3 in as meant; H0 played fresh;
+          rg_ D6 re-check GO, no MUST (scratch\rg_\review.md 'D6 re-check'): MUSTs 1-3 in as meant; H0 played fresh;
           mode a's path right (a commit that still drops history at 1598 reads FAIL); mode b refused (own round);
           both additions sound and can fail. Pins wait on ft1_'s reviewed commit.
           j23p_ round 26 DONE (no builds): HISTORY_MODE a; arm macros (play6_ none, play6c_ OWN_OFFSET, no play6r_);
@@ -21086,7 +21086,7 @@ heading text are in HANDOFF_ARCHIVE.md)
           bundled CLI (Claude-Data\...\claude-code\2.1.331\...\claude.exe --model claude-fable-5-2 --effort xhigh),
           the key typed by ATN in that window only. Memory: API-credit Fable allowed for sbx_ (feedback_fable_review_end).
           Owner: ATN (start) -> coord (copy results into HANDOFF + all_plans).
-          sk2_ ROUND 3 DONE 09:55 (SC\sk2_eview3.md): G2 GO, G2-2 closed (dump\playenodx-tw-play.log is the player's
+          sk2_ ROUND 3 DONE 09:55 (SC\sk2_\review3.md): G2 GO, G2-2 closed (dump\play\renodx-tw-play.log is the player's
           real path; move-aside before every play incl. KILLED; Nsight dumps match ns_trace_run.py:293; no $null pitfall;
           0 of 128 real j3 play logs false-stop). SHOULDs S1 (ReadAllBytes throws on a held log) + S2 (Nsight-loop
           Move-PlayLogAside outside the try) FIXED BY COORD 09:56: play_evidence reads with FileShare.ReadWrite
