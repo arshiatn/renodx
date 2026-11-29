@@ -19028,6 +19028,17 @@ heading text are in HANDOFF_ARCHIVE.md)
           control PASS; UNJUDGED only the planned ones. Race pixels 0.28-0.33 % (C1 / C3), 1.35-1.41 % (C2a / C2b).
           AA + Twin not run. Verdict stands (no rule change after data). -> rd11p_ root cause (Opus xHigh, CPU: race
           vs shader vs replay input vs CB; fix = Rev 2 rule for new data only) STARTED 04:29.
+          rd11p_ root cause DONE (CPU): the DUMPS ARE FINE (the real build replays byte-exact on every frame + output);
+          the FAIL is replay.exe's test-only race-map build: (1) its extended_find penumbra differs from the real build
+          (same DXBC radius math, NVIDIA's compiler fuses / reorders differently when the race record keeps r4 alive;
+          refactoringAllowed; a near-equal position subtraction magnifies it; plain sss_bend writes no penumbra, so C1
+          passes); (2) the race map keeps 4 writers a pixel (19-23 'no writer' pixels on C2a / C2b). Not the race, the
+          shader, a missing input or the CB. Fix = Rev 2 for new data only: race slots 4 -> 16 + overflow count, no-writer
+          prints, penumbra race-build equality -> REPORT + a new FAIL rule (a 2nd real-build replay byte-equal outside the
+          race set), occlusion's checks stay FAIL; plan Rev 2 + rebuild + replay self-test + fresh H0 (~4.5 GPU min).
+          Now: C1 passed every frame verdict = S1's plain-sss_bend scope -> d11p_ step A (C1-only AA + Twin, a Rev 1
+          subset) STARTED 04:35 -> re-check -> gl_; step B (Rev 2 tool fix) after the coord answers where
+          replay.cpp lives + whether src\games\twattila\sss_bend.cs_5_0.hlsl is touched (S1 writes it later).
         - [ ] Draw-hosted replay (ao.draw, bounce.sun_draw, sss.lights) + AO / bounce twins: needed before A1 / A2 /
           B6 / B1-B3 / torch proofs (fix tooling now: design first, Opus xHigh). Owner: coordinator -> a tool lane.
         - [ ] S1 Bend LDS tier: decide after the sss_bend twin trace (drops out if registers already cap at <= 6
@@ -20195,6 +20206,10 @@ heading text are in HANDOFF_ARCHIVE.md)
           headers == rec4_fixed's; rec5_'s 10 rt_path* headers differ; the 4 SER / SHaRC headers compile with F-T1
           on); D5 dry run exit 0; recipe fixed (checkout --detach fails on the j3h_ worktree's junction submodules ->
           HEAD move + rt_path.hlsli restore; worktree back on j3h_1128, clean); build_ft1_helpers 654e1bbb217e.
+          rg_ D5 review: GO after 2 MUSTs: (1) C-ctl / PF0b read UNJUDGED unless C-hi passed (not FAIL); (2) F-T1 PASS
+          can't tell a fix from one that DROPS the temporal history (D3-3 for PF0 passes every item) -> x10c_
+          registers a 'history kept' item before data (e.g. history reservoirs from a PLAY_OUTPUTS=1 play). x10c_'s D5
+          check + that item pending -> j23p_ round 23.
         - [ ] F-T1 multi-ray timing (rt_path / rt_path_ser at Light Bounce Rays >= 2): the forest recording asks for 1
           ray (rt_d3d12.hpp:4367); needs a recording with rays >= 2 or a play switch (host change). Owner: coord ->
           the next recording / game run.
