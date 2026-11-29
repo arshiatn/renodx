@@ -776,6 +776,20 @@ Rebuild it when boxes change; the boxes themselves are the record.
 - HARNESS ROUND 6 (j23p2_ after sk2_; code + WARP while chain 6 holds the GPU, GPU ... | j23p2_
 - API JOBS (ATN 17:16: $200 Console credit on each of his two accounts; the key he ... | ?
 - HARNESS W6 (j23p2_ round 6 STOPPED for usage 17:28 at a safe point; SC\j23p2_\ha ... | ?
+- API digest boxes (coord unless named; digest section 4): | ?
+- sbx_: save Stage B v2 design + R-int census (private) + handback from recovered; ... | ?
+- G10: pools fix by Edit (.r5 backup), selftest, new $VerdictPin, re-judge results ... | ?
+- G2: g2_job M1 re-table + S1-S5, dry run on chain 3, then ~5 GPU min resume (path ... | ?
+- G9: g9_job Test-Path + catch + exit 6 (same catch in x19 g4 g1 g6 j0 x08 osr2_hw ... | ?
+- w6: M1 gpu_flicker '&& reflect_flicker == 0', gpu_proven defaults, rebuild, shor ... | ?
+- G1: ATN answers run / variant (digest Q11); then M1-M4 + w7 build + 42 runs | ?
+- G3: settle X23 nondeterminism MUST 1, extract w3p2_ scripts, 10 builds, ~19-25 G ... | ?
+- G5: rule c1000 (ATN Q10); Step 0 NO_MASKS; (b) tolerances MUST 1 | ?
+- WARP crash: dumps + REPLAYABLE first; exact placed_list run | ?
+- r6: helper opens RR then RT in series (2.7 s a run) -> helper item + HARNESS_PHA ... | ?
+- Last ride: 6 plan edits, a64_ab patch g, P1 rehearsal, ATN Q1-Q8 | ?
+- Smoke: Rev 1 with M1-M5 (Fable, other account); RT reflections TW: step 0 census ... | ?
+- ATN: fix the other account's key (org / workspace with the $200) | ?
 - G5 ref_compare BANDS (j23p2_ H6): ref_compare.py needs near / mid / far masks fr ... | coord -> trace_ (g5's owner) next slot
 - G10 MESH GROWTH (j23p2_): G10's reader tracks the harness status line 'N meshes ... | trace_ before G10 (sk2_ says MUST or not)
 - WARP CRASH (j23p2_): HARNESS_FRAME_SLEEP=3000 on WARP -> the helper crashes in d ... | trace_ (helper stall path)
