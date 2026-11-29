@@ -184,7 +184,8 @@ static const float REUSE_W_CLAMP = 10.f;      // a sample's weight at most this 
 // CONTROL_SURFACE_CUT_OUTS_CULLED (X10, rt_scene.hlsli TraceSurface and PathRadiance's sky test),
 // CONTROL_VISIBILITY_ALPHA_TESTED (X09, rt_scene.hlsli SURFACE_OCCLUDED's callers here), CONTROL_SURFACE_LEAVES_CULLED
 // (rt_scene.hlsli LEAF_MICROMAPS: TRACE_SURFACE / SURFACE_OCCLUDED cull the leaves without their micromaps too),
-// CONTROL_SER_FIRST_HINT (X13, PathRadiance), CONTROL_LAMP_FLOOR_UNLIT (LAMP 1 MM RULE, ReuseTexel);
+// CONTROL_SER_FIRST_HINT (X13, PathRadiance), CONTROL_LAMP_FLOOR_UNLIT (LAMP 1 MM RULE, ReuseTexel),
+// CONTROL_REFLECT_REUSE_STORED_LIGHT (3a, ReflectPixel);
 // REUSE_W_CLAMP_OFF / REUSE_CLAMP_TRACE (X08, at REUSE_W_CLAMP). X01's and X06's are bits (rt_reuse_bits.h).
 #if defined(REUSE_NEAR)
 // Near ReSTIR Reuse (only its rt_reuse_near build): three neighbours within half the reach (Lean Reuse's test with these
@@ -2208,7 +2209,23 @@ void ReflectPixel(uint2 id) {
     const float3 to_hit = bounce.hit - origin;
     const float hit_distance = length(to_hit);
     const float3 own = (weights > 0.f) ? gathered / weights : 0.f;
+#if defined(CONTROL_REFLECT_REUSE_STORED_LIGHT)
     const float3 bounce_light = ThroughFog(bounce.light, origin, bounce.hit);
+#else
+    // 3a: with PATH_LIGHT_FINAL this request's light is the game's light buffer, the Light Bounce's (stored with its
+    // sample) the prepared light: the reused sample's light is read again as this request's rays read theirs (HitLight,
+    // the cache as for a ray that long), the stored light where nobody knows it (off the screen: the paths' own unseen
+    // route, the same in both requests). Its W stays: an unbiased contribution weight of the sample's point whatever
+    // the integrand (src: Lin et al. 2022, "Generalized Resampled Importance Sampling", the reused W as 1 / p). The
+    // harness known answer carried the bounce's light (red vs green; HANDOFF "REFLECTION REUSE 'FROM ReSTIR GI' FIX").
+    // CONTROL_REFLECT_REUSE_STORED_LIGHT: the stored light, as before.
+    float3 reused_light = bounce.light;
+    if ((path_flags & PATH_LIGHT_FINAL) != 0u && bounce.weight > 0.f && any(bounce.hit_normal != 0.f)) {
+      float3 light_now;
+      if (HitLight(bounce.hit, bounce.hit_normal, light_now, hit_distance >= CacheCellSize(bounce.hit))) reused_light = light_now;
+    }
+    const float3 bounce_light = ThroughFog(reused_light, origin, bounce.hit);
+#endif
     const float bounce_weight = (bounce.weight > 0.f && hit_distance > 1e-3f)
                                     ? Luminance(bounce_light) * LobeDensity(origin, normal, view, alpha, bounce.hit) * bounce.weight
                                     : 0.f;
