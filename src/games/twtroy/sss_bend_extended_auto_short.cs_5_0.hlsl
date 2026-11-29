@@ -3,6 +3,5 @@
  * SPDX-License-Identifier: MIT
  */
 
-// Attila's screen-space shadows shader sss_bend_extended_auto_short (twattila/screen_space_shadows.hpp; its 512-sample tier).
-#define SAMPLE_COUNT 512
+// Attila's screen-space shadows shader sss_bend_extended_auto_short (twattila/screen_space_shadows.hpp; its *_short tier).
 #include "../twattila/sss_bend_extended_auto_short.cs_5_0.hlsl"
