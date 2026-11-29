@@ -330,10 +330,11 @@ struct DispatchParameters
 	}
 
 	// Number of bilinear sample reads performed per-thread
-	// RenoDX: groupshared sized for the most samples (SAMPLE_COUNT); WriteScreenSpaceShadow's inSampleCount (Shadow
-	// samples, at run time) reads read_count per thread. v25: each read's shadow depth goes to groupshared in the read
-	// loop (Bend keeps 4 arrays of READ_COUNT per thread for a second loop: 248 registers at 3840), and the loops run
-	// (unrolled, 3840 samples would be tens of thousands of instructions per count); the results are Bend's.
+	// RenoDX: groupshared sized for the tier's most samples (SAMPLE_COUNT, sss_bend's S1 tiers);
+	// WriteScreenSpaceShadow's inSampleCount (Shadow samples, at run time) reads read_count per thread. v25: each read's
+	// shadow depth goes to groupshared in the read loop (Bend keeps 4 arrays of READ_COUNT per thread for a second loop:
+	// 248 registers at 3840), and the loops run (unrolled, 3840 samples would be tens of thousands of instructions per
+	// count); the results are Bend's.
 	#define READ_COUNT (SAMPLE_COUNT / WAVE_SIZE + 2)
 
 	// Common shared data
@@ -584,9 +585,10 @@ struct DispatchParameters
 		//   positions (lane L's n at L + (n + 1) x share).
 		// - Else (ours, deviation): one point a screen pixel (render / full width), a lane's first the point nearest A''s
 		//   first sample: its samples move by at most half a screen pixel.
-		// - Slots: point j in groupshared slot j + 2, all within the 16 KB (no new groupshared): exact where it fits, else
-		//   one point a screen pixel, else the samples cut to fit with the fade moved in (ours, deviation: 1920 samples
-		//   at 50% and below, -4 at 50%).
+		// - Slots: point j in groupshared slot j + 2, all within the tier's READ_COUNT x WAVE_SIZE (no new groupshared):
+		//   exact where it fits, else one point a screen pixel, else the samples cut to fit with the fade moved in (ours,
+		//   deviation: 1920 samples at 50% and below, -4 at 50%). S1: the host picks the 512 tier only where these choices
+		//   are the 1920 tier's (screen_space_shadows.hpp's BendShader mirrors them).
 		const uint render_w = (uint)inParameters.RenderSize.x;
 		const uint full_w = (uint)inParameters.FullSize.x;
 #if BEND_SSS_STEP_CONTROL == 4

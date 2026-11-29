@@ -3,7 +3,9 @@
 // the hardware GPU (--warp: WARP).
 //   replay.exe --self-test <folder> [--warp] [--race-map <csos>]   dumps its own frames through pass_dump, replays them
 //   replay.exe --exact <frame> [--race-map <csos>] [--out <dir>] [--against <dir>] [--skip <event>[,<event>]] [--warp]
-//   replay.exe --time <n> <frame> --out <block.json> [--warp]
+//   replay.exe --time <n> <frame> --out <block.json> [--settings <matrix.json>] [--warp]
+//     (--settings: its first case, so no constant-byte check, as --settings' own runs; an event whose constant bytes
+//     differ from the dump's is void: no row, never the time of a pass that returned early)
 //   replay.exe --settings <matrix.json> <frame> --out <dir> [--warp]
 //   replay.exe --profile [<exe name> ...]                            the driver profile's filtering keys (NVAPI DRS, read only)
 // Replayed: sss.compute (screen_space_shadows' Compute), ssr.build / ssr.resolve (ssr_hiz), ao_filter.filter. Listed, not
@@ -308,11 +310,15 @@ static_assert(RACE_SLOTS >= 2 && RACE_SLOTS % 2 == 0 && RACE_SLOTS < 32);  // tw
 // The Rev 1 race map's slots: the pixels with more writers (its overflow) are printed.
 constexpr uint32_t REV1_RACE_SLOTS = 4;
 
-// The race-map build's Bend shaders (run.ps1's csos) and its buffers (bound at u4 / u5 through the compute).
+// The race-map build's Bend shaders (run.ps1's csos), both groupshared tiers (S1: BendShader's 1920 and *_short ones;
+// a tree without the *_short embeds, the capture tree's, has the 1920 ones alone), and its buffers (bound at u4 / u5
+// through the compute).
 struct RaceMap {
   bool loaded = false;
   ComPtr<ID3D11ComputeShader> bend;
   std::array<ComPtr<ID3D11ComputeShader>, 4> bend_extended;
+  ComPtr<ID3D11ComputeShader> bend_short;
+  std::array<ComPtr<ID3D11ComputeShader>, 4> bend_extended_short;
   UINT width = 0;
   UINT height = 0;
   ComPtr<ID3D11Buffer> count;
@@ -329,6 +335,13 @@ static bool LoadRaceMap(const fs::path& folder) {
   };
   race_map.loaded = shader("sss_bend", &race_map.bend);
   for (size_t index = 0; race_map.loaded && index < 4; ++index) race_map.loaded = shader(sss::internal::EXTENDED_NAMES[index], &race_map.bend_extended[index]);
+#if __has_include(<embed/sss_bend_short.h>)
+  race_map.loaded = race_map.loaded && shader("sss_bend_short", &race_map.bend_short);
+  for (size_t index = 0; race_map.loaded && index < 4; ++index) {
+    race_map.loaded = shader((std::string(sss::internal::EXTENDED_NAMES[index]) + "_short").c_str(),
+                             &race_map.bend_extended_short[index]);
+  }
+#endif
   if (!race_map.loaded) std::printf("race map: its csos are missing in %s\n", folder.string().c_str());
   return race_map.loaded;
 }
@@ -612,15 +625,26 @@ static Replayed ReplaySss(const Frame& frame, const json& event, Kept* kept, boo
   for (const auto& [name, resource] : out.outputs) Fill(resource, Find(frame, event, "before", name));
 
   const bool racing = with_race_map && race_map.loaded;
-  std::array<ComPtr<ID3D11ComputeShader>, 5> real = {objects.bend, objects.bend_extended[0], objects.bend_extended[1], objects.bend_extended[2],
-                                                     objects.bend_extended[3]};
+  // Both tiers swapped (S1: BendShader picks either by the count); the race map runs at 100 % render share only.
+  const ComPtr<ID3D11ComputeShader> real_bend = objects.bend;
+  const auto real_extended = objects.bend_extended;
+#if __has_include(<embed/sss_bend_short.h>)
+  const ComPtr<ID3D11ComputeShader> real_bend_short = objects.bend_short;
+  const auto real_extended_short = objects.bend_extended_short;
+#endif
   if (racing) {
     if (!BindRaceMap(width, height)) return {.why = "race map: its buffers could not be made"};
     objects.bend = race_map.bend;
     objects.bend_extended = race_map.bend_extended;
+#if __has_include(<embed/sss_bend_short.h>)
+    objects.bend_short = race_map.bend_short;
+    objects.bend_extended_short = race_map.bend_extended_short;
+#endif
   }
   if (settings_override.contains("sss")) {
+    // No Expect: no check, and no mismatches left from an earlier event's.
     dump::internal::checking.store(false);
+    dump::internal::state.mismatches.clear();
   } else {
     Expect(frame, event, {"sss.shader_settings", "sss.extended_settings"});
   }
@@ -633,8 +657,12 @@ static Replayed ReplaySss(const Frame& frame, const json& event, Kept* kept, boo
   if (racing) {
     out.race = ReadRaceMap();
     out.raced = true;
-    objects.bend = real[0];
-    for (size_t index = 0; index < 4; ++index) objects.bend_extended[index] = real[index + 1];
+    objects.bend = real_bend;
+    objects.bend_extended = real_extended;
+#if __has_include(<embed/sss_bend_short.h>)
+    objects.bend_short = real_bend_short;
+    objects.bend_extended_short = real_extended_short;
+#endif
   }
   // A texture made by this Compute (none before) is an output too.
   out.outputs[4].second = Of(objects.penumbra_srv.Get());
@@ -1110,7 +1138,14 @@ static bool Time(const Frame& frame, int n, const fs::path& out) {
       const auto replayed = Replay(frame, event, &kept, false);
       stamps = {};
       context->End(disjoint.Get());
-      if (!replayed.replayed) break;
+      // Constant bytes not the dump's: the module returned before its dispatches (pass_dump::Bytes), nothing to time.
+      if (!replayed.replayed || !replayed.mismatches.empty()) {
+        if (!replayed.mismatches.empty()) {
+          std::printf("  %s: void, constant bytes differ: %s\n", label.c_str(), replayed.mismatches[0].c_str());
+        }
+        ms.clear();
+        break;
+      }
       D3D11_QUERY_DATA_TIMESTAMP_DISJOINT data = {};
       while (context->GetData(disjoint.Get(), &data, sizeof(data), 0) == S_FALSE) std::this_thread::yield();
       UINT64 a = 0;
@@ -1471,6 +1506,9 @@ int main(int argc, char** argv) {
     const auto found = std::ranges::find(arguments, "--time");
     Frame frame;
     if (found + 2 >= arguments.end() || !LoadFrame(*(found + 2), &frame)) return 1;
+    if (const auto matrix = option("--settings"); !matrix.empty()) {
+      settings_override = json::parse(std::ifstream(matrix)).at(0);
+    }
     return Time(frame, std::stoi(n), option("--out")) ? 0 : 1;
   }
   if (const auto matrix = option("--settings"); !matrix.empty()) {

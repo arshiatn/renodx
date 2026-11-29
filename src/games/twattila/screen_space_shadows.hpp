@@ -694,6 +694,10 @@ struct DeviceObjects {
   // Below 100% render scale sss_bend_steps (O-SS5: one sample a screen pixel); 100% the plain sss_bend, Bend's loops
   // (fx8_ G1: the steps' code cost +58% at 100%).
   ComPtr<ID3D11ComputeShader> bend_steps;
+  // S1: these and bend_extended's hold 1920 samples in groupshared (16 KB a group: the twin trace, Bend's occupancy is
+  // bound by it), the *_short ones 512 (5 KB); BendShader picks.
+  ComPtr<ID3D11ComputeShader> bend_short;
+  ComPtr<ID3D11ComputeShader> bend_steps_short;
   ComPtr<ID3D11ComputeShader> blur;
   ComPtr<ID3D11ComputeShader> debug;
   ComPtr<ID3D11Buffer> settings;
@@ -735,6 +739,8 @@ struct DeviceObjects {
   std::array<ComPtr<ID3D11ComputeShader>, 4> bend_extended;
   // Theirs below 100% render scale (the *_steps shaders, as bend_steps).
   std::array<ComPtr<ID3D11ComputeShader>, 4> bend_extended_steps;
+  std::array<ComPtr<ID3D11ComputeShader>, 4> bend_extended_short;
+  std::array<ComPtr<ID3D11ComputeShader>, 4> bend_extended_steps_short;
   ComPtr<ID3D11ComputeShader> soft;
   ComPtr<ID3D11PixelShader> thin_pixel_shader;
   ComPtr<ID3D11Buffer> extended_settings;
@@ -801,6 +807,48 @@ inline size_t ExtendedVariant(bool auto_thickness, bool find) { return (auto_thi
 // Their shaders' embed names (Time Each Pass's marks, the pass dump's uses.tsv).
 constexpr std::array<const char*, 4> EXTENDED_NAMES = {"sss_bend_extended", "sss_bend_extended_auto", "sss_bend_extended_find",
                                                        "sss_bend_extended_auto_find"};
+
+// The march for the uploaded settings (the sun's Compute, the torch lights' after it): the plain sss_bend or
+// (`extended`) sss_bend_extended's `variant`, below 100% render scale the *_steps one. S1 (designs\d3d11_pass_speed.md
+// 7.1, exact): the *_short one (512 samples in groupshared) where it holds what the 1920 tier's march reads. Bend's own
+// header sizes groupshared by its compile-time SAMPLE_COUNT (one shader a count); ours: two tiers, picked at run time.
+inline ID3D11ComputeShader* BendShader(const DeviceObjects& objects, bool extended, size_t variant) {
+  constexpr uint32_t WAVE_SIZE = 64;
+  constexpr uint32_t SHORT_SAMPLES = 512;  // the *_short wrappers' SAMPLE_COUNT
+  // bend_sss_gpu.hlsli's READ_COUNT x WAVE_SIZE.
+  constexpr uint32_t SHORT_SLOTS = ((SHORT_SAMPLES / WAVE_SIZE) + 2) * WAVE_SIZE;
+  const auto render_width = static_cast<uint32_t>(objects.uploaded.render_width);
+  const auto full_width = static_cast<uint32_t>(objects.uploaded.width);
+  const bool steps = render_width < full_width;
+  // sss_bend's count: rounded up to fours. Without screen steps its reads reach entry count + 63, within the tier.
+  const uint32_t count = (static_cast<uint32_t>(objects.uploaded.samples) + 3) & ~3u;
+  bool short_tier = count <= SHORT_SAMPLES;
+  if (short_tier && steps) {
+    // WriteScreenSpaceShadow's grid (bend_sss_gpu.hlsli, mirrored): the share p / q with the least q in 2..4, else a
+    // point a screen pixel; its G points and 3 entries past them. Where the 512 tier's slots hold them, the 1920 tier's
+    // hold them too (neither falls back to a point a screen pixel nor cuts samples): the same grid and count.
+    uint32_t grid_u = render_width;
+    uint32_t grid_v = full_width;
+    uint32_t grid_p = 1;
+    for (uint32_t q = 4; q >= 2; --q) {
+      if ((render_width * q) % full_width == 0) {
+        grid_u = 1;
+        grid_v = q;
+        grid_p = render_width * q / full_width;
+      }
+    }
+    const uint32_t last_base = ((((WAVE_SIZE - 1) * grid_v) + (grid_u / 2)) / grid_u) + grid_p;
+    short_tier = last_base + ((count - 1) * grid_p) + 4 <= SHORT_SLOTS;
+  }
+  if (extended) {
+    const auto& extended_tier = (short_tier ? (steps ? objects.bend_extended_steps_short : objects.bend_extended_short)
+                                            : (steps ? objects.bend_extended_steps : objects.bend_extended));
+    return extended_tier[variant].Get();
+  }
+  const auto& plain = (short_tier ? (steps ? objects.bend_steps_short : objects.bend_short)
+                                   : (steps ? objects.bend_steps : objects.bend));
+  return plain.Get();
+}
 
 // A texture of the screen's `width` x `height` the compute writes and the draws read.
 inline bool MakeTexture(ID3D11Device* device, UINT width, UINT height, DXGI_FORMAT format, ComPtr<ID3D11UnorderedAccessView>* uav,
@@ -885,6 +933,25 @@ inline bool Prepare(ID3D11Device* device, UINT width, UINT height) {
                 && SUCCEEDED(device->CreateShaderResourceView(objects.parameters.Get(), nullptr,
                                                               objects.parameters_srv.GetAddressOf()))
                 && SUCCEEDED(device->CreateSamplerState(&border_desc, objects.border.GetAddressOf()));
+#if __has_include(<embed/sss_bend_short.h>)
+    made = made && compute(__sss_bend_short, &objects.bend_short)
+           && compute(__sss_bend_steps_short, &objects.bend_steps_short)
+           && compute(__sss_bend_extended_short, &objects.bend_extended_short[0])
+           && compute(__sss_bend_extended_auto_short, &objects.bend_extended_short[1])
+           && compute(__sss_bend_extended_find_short, &objects.bend_extended_short[2])
+           && compute(__sss_bend_extended_auto_find_short, &objects.bend_extended_short[3])
+           && compute(__sss_bend_extended_steps_short, &objects.bend_extended_steps_short[0])
+           && compute(__sss_bend_extended_auto_steps_short, &objects.bend_extended_steps_short[1])
+           && compute(__sss_bend_extended_find_steps_short, &objects.bend_extended_steps_short[2])
+           && compute(__sss_bend_extended_auto_find_steps_short, &objects.bend_extended_steps_short[3]);
+#else
+    // A host without the *_short shaders (the other folders until S1's port): both tiers its 1920-sample ones (exact,
+    // the base's speed).
+    objects.bend_short = objects.bend;
+    objects.bend_steps_short = objects.bend_steps;
+    objects.bend_extended_short = objects.bend_extended;
+    objects.bend_extended_steps_short = objects.bend_extended_steps;
+#endif
     // sss_bend's b3: which of the list's dispatches it is.
     for (UINT index = 0; made && index < DISPATCH_COUNT; ++index) {
       const std::array<UINT, 4> value = {index, 0, 0, 0};
@@ -1196,14 +1263,13 @@ inline void Compute(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth
     const size_t variant = ExtendedVariant(runtime.settings.auto_thickness, soft || coloured);
     pass_dump::Value("sss.extended_variant", extended ? variant : SIZE_MAX);
     const pass_timing::OwnPass mark(native, extended ? EXTENDED_NAMES[variant] : "sss_bend", pass_timing::Stage::COMPUTE);
-    const bool steps = render[0] < objects.width;
     if (extended) {
-      ComputeState::Bind(native, (steps ? objects.bend_extended_steps : objects.bend_extended)[variant].Get(),
+      ComputeState::Bind(native, BendShader(objects, true, variant),
                          {objects.depth_srv.Get(), objects.parameters_srv.Get(), thin ? objects.thin_srv.Get() : nullptr, coloured ? colour : nullptr},
                          {objects.occlusion_uav.Get(), soft ? objects.penumbra_uav.Get() : nullptr, coloured ? objects.tint_uav.Get() : nullptr},
                          {camera, nullptr, objects.settings.Get(), nullptr, objects.extended_settings.Get()});
     } else {
-      ComputeState::Bind(native, (steps ? objects.bend_steps : objects.bend).Get(), {objects.depth_srv.Get(), objects.parameters_srv.Get()},
+      ComputeState::Bind(native, BendShader(objects, false, 0), {objects.depth_srv.Get(), objects.parameters_srv.Get()},
                          {objects.occlusion_uav.Get()},
                          {nullptr, nullptr, objects.settings.Get()});
     }
