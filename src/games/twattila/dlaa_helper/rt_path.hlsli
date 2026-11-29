@@ -1268,25 +1268,44 @@ void PathTraceTexel(uint2 id) {
     Reservoir previous = LoadReservoir(reuse_samples[1u - set], reuse_data[1u - set], previous_texel);
     // Last frame's reservoir was made for a surface facing about the same way and at its depth (its texel's centre pixel;
     // CONTROL_HISTORY_NO_DEPTH: the normal alone, today's), else a new history starts.
-    if (dot(LoadReceiverNormal(reuse_data[1u - set], previous_texel), normal) < 0.8f) previous.count = 0.f;
-    const float4 held = previous_positions[uint3(min(previous_texel * bounce_scale + bounce_scale / 2u, uint2(width, height) - 1u),
-                                                 previous_positions_slice)];
+    const float3 held_normal = LoadReceiverNormal(reuse_data[1u - set], previous_texel);
+    if (dot(held_normal, normal) < 0.8f) previous.count = 0.f;
+    const uint2 held_pixel = min(previous_texel * bounce_scale + bounce_scale / 2u, uint2(width, height) - 1u);
+    const float4 held = previous_positions[uint3(held_pixel, previous_positions_slice)];
 #if !defined(CONTROL_HISTORY_NO_DEPTH)
     if (!HistoryDepthMatches(held, position.xyz)) previous.count = 0.f;
 #endif
-    // The temporal shift (X04): the history's sample was made from last frame's origin at its texel's centre, up to a texel
-    // from this one, so it moves here by the reconnection Jacobian and its 0.1-10 cut, as the spatial merge's. That origin
-    // is not stored: its position (`held`) plus this texel's offset from its surface to its rays' start (RayOrigin's,
-    // StartPast's; ours: the same offset, both texels on one surface by the tests above). src: RTXDI-Library
-    // GI/TemporalResampling.hlsli:151-156 (RTXDI_CalculateJacobian from the temporal surface, weightSum x J) and RTXDI
-    // FullSample RAB_SpatialHelpers.hlsli:37-40 (RAB_ValidateGISampleWithJacobian: 0.1-10); Ouyang et al. 2021 Eq. 11.
-    // CONTROL_TEMPORAL_NO_SHIFT: today's (no Jacobian, no cut).
+    // The temporal shift (X04, F-T1): the history's sample was made from last frame's rays' start at the texel taken (under
+    // PATH_PERMUTE a 2 x 2 neighbour), so it moves here as the spatial merge's does: by the reconnection Jacobian and its
+    // 0.1-10 cut, and its light to this receiver's ContactShade (the 4-argument ReuseTarget). That start is not stored: it
+    // is TexelSurface's rule on that texel's own surface, last frame's position and the normal its reservoir was made for.
+    // src: RTXDI-Library GI/TemporalResampling.hlsli:98 (the temporal surface: the permuted pixel's previous G-buffer) and
+    // :151 (RTXDI_CalculateJacobian from it, weightSum x J); RTXDI FullSample RAB_SpatialHelpers.hlsli:37-40
+    // (RAB_ValidateGISampleWithJacobian: 0.1-10); Ouyang et al. 2021 Eq. 11 (the radiance stored at the sample's point,
+    // the target at the receiver). ours: the rays' start in place of RTXDI's surface position, and the ContactShade move,
+    // because the stored light carries ContactShade at its own start's distance (J3 D4: this texel's offset on the
+    // neighbour's position and no move carried all of X10's excess at centimetre cut-out hits on depth edges).
+    // deviation: a start off a non-planar surface and StartPast look along this frame's way to the camera (last frame's is
+    // not kept; the same but for a frame's move). CONTROL_TEMPORAL_NO_SHIFT: no Jacobian, no cut.
+    float3 held_origin = held.xyz;
+    if (previous.count > 0.f && held.w > 0.f) {
+      const int2 last = int2(width, height) - 1;
+      Neighbours around;
+      around.left = previous_positions[uint3(clamp(int2(held_pixel) - int2(1, 0), 0, last), previous_positions_slice)];
+      around.right = previous_positions[uint3(clamp(int2(held_pixel) + int2(1, 0), 0, last), previous_positions_slice)];
+      around.above = previous_positions[uint3(clamp(int2(held_pixel) - int2(0, 1), 0, last), previous_positions_slice)];
+      around.below = previous_positions[uint3(clamp(int2(held_pixel) + int2(0, 1), 0, last), previous_positions_slice)];
+      held_origin = StartPast(RayOrigin(held, held_normal, PlanarOf(held, held_normal, around)), held);
+    }
 #if defined(CONTROL_TEMPORAL_NO_SHIFT)
     const float jacobian = 1.f;
 #else
-    const float jacobian = ReuseJacobian(previous, held.xyz + (origin - position.xyz), origin);
+    const float jacobian = ReuseJacobian(previous, held_origin, origin);
     if (ShiftCut(jacobian, (REUSE_SUSPECTS & REUSE_TEST_NO_JACOBIAN_CUT) == 0u)) previous.count = 0.f;
 #endif
+    // deviation (ours, from the spatial merge's, whose merge target moves it): the move before Validate, which compares the
+    // stored light with, and relights it at, this receiver's ContactShade (moved after it, a relit light would move twice).
+    ReuseTarget(origin, normal, held_origin, previous);
     float invalidity = 0.f;
     if (previous.count > 0.f && previous.weight > 0.f && frame % REUSE_VALIDATION_PERIOD == 0u && (reuse_tests & REUSE_TEST_NO_VALIDATE) == 0u) {
       invalidity = Validate(previous, origin, true);
@@ -1296,8 +1315,6 @@ void PathTraceTexel(uint2 id) {
     // deviation: from G22 Eq. 36 (Talbot over {canonical, history}): 1 / M, because our target has no visibility and the
     // history comes from a surface facing the same way at the reprojected point, so Talbot's weights reduce to 1 / M; the
     // bias left is the visibility domain, RTXDI's Raytraced temporal's (unified_pt.md:1771-1784, fa2 B6). No Talbot code.
-    // deviation: the spatial merge's ContactShade move is not applied (the origins lie within a texel; Validate's frames
-    // take the light now at this origin's ContactShade).
     Merge(reservoir, previous, ReuseTarget(origin, normal, previous) * previous.weight * previous.count * jacobian,
           Random(uint4(id, frame, DIM_HISTORY_MERGE)));
   }
