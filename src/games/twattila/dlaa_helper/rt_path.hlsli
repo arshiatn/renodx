@@ -69,14 +69,27 @@ typedef uint4 ReservoirData;
 #endif
 RWTexture2D<ReservoirPoint> reuse_samples[2] : register(u23);  // the surface's position, W (its unbiased contribution weight)
 RWTexture2D<ReservoirData> reuse_data[2] : register(u25);      // its light (f16 r | g, b | M), its normal, the texel's (octahedral)
-// This frame's surface of each bounce texel as PathTraceTexel found it (TexelSurface's), for ReuseTexel: its rays' origin
-// (w: its depth; 0: the sky) and its normal. Found again there for itself and five neighbours (StartPast's ray, the
-// normal's and planarity's fetches each), they cost more than the reuse's own work (Nsight at 4K: 2.5 -> 1.5 ms).
-// Every texel ReuseTexel reads holds this request's: its paths and its reuse dispatch the same bounce_width x
-// bounce_height with the same constants (rt_d3d12.hpp), and no mode traces a part of them; one that would must write the
-// texels it leaves out as the sky (w 0).
+// This frame's surface of each bounce texel as PathTraceTexel found it (TexelSurface's), for ReuseTexel: its rays'
+// origin (w: its depth; 0: the sky; THIS_SURFACE_ORIGIN) and its normal. Found again there for itself and five
+// neighbours (StartPast's ray, the normal's and planarity's fetches each), they cost more than the reuse's own work
+// (Nsight at 4K: 2.5 -> 1.5 ms). Every texel ReuseTexel reads holds this request's: its paths and its reuse dispatch the
+// same bounce_width x bounce_height with the same constants (rt_d3d12.hpp), and no mode traces a part of them; one that
+// would must write the texels it leaves out as the sky (w 0).
 RWTexture2D<float4> surface_origin : register(u58);
 RWTexture2D<float4> surface_normal : register(u59);
+// F-T1K: the rays' origins kept a frame, two sets (this frame's at REUSE_SET, as the reservoirs; u86 is u58's texture,
+// rt_d3d12.hpp SURFACE_ORIGINS), so the temporal shift reads the exact start its sample was made from (PathTraceTexel).
+// THIS_SURFACE_ORIGIN is this frame's set. The temporal controls (CONTROL_TEMPORAL_U58: the one list of them) keep the
+// origins at u58 alone, this frame's only, as before F-T1K.
+#if defined(CONTROL_TEMPORAL_NO_SHIFT) || defined(CONTROL_TEMPORAL_OWN_OFFSET) || defined(CONTROL_TEMPORAL_REBUILT_START)
+#define CONTROL_TEMPORAL_U58
+#endif
+#if defined(CONTROL_TEMPORAL_U58)
+#define THIS_SURFACE_ORIGIN surface_origin
+#else
+RWTexture2D<float4> surface_origins[2] : register(u86);
+#define THIS_SURFACE_ORIGIN surface_origins[REUSE_SET]
+#endif
 // Own ReSTIR (Reflection Reuse): the reflections' own reservoirs at half the render pixels (ReflectReservoirTexel), laid
 // out as ReSTIR GI's; two sets, this frame's at PATH_REFLECT_PARITY.
 RWTexture2D<ReservoirPoint> reflect_samples[2] : register(u36);
@@ -98,6 +111,7 @@ static const uint PATH_RAW = 512u;            // Ray Reconstruction denoises the
 static const uint PATH_REUSE = 1024u;         // ReSTIR GI
 static const uint PATH_REUSE_HISTORY = 2048u; // last frame's reservoirs are last frame's
 static const uint PATH_REUSE_PARITY = 4096u;  // this frame's set: 1 (else 0)
+#define REUSE_SET (((path_flags & PATH_REUSE_PARITY) != 0u) ? 1u : 0u)  // this frame's ReSTIR GI set
 static const uint PATH_LOCAL_LIGHTS = 8192u;  // the local lights light the surfaces the screen never saw (b4, v11)
 static const uint PATH_PERMUTE = 65536u;      // last frame's reservoir from a neighbour texel (Ray Reconstruction)
 static const uint PATH_AMBIENT = 262144u;     // Path-Traced Ambient: a camera ray that escapes brings the sky's light
@@ -145,10 +159,17 @@ static const uint REUSE_VALIDATION_PERIOD = 3u;
 #else
 #define REUSE_SUSPECTS (reuse_tests & REUSE_TEST_VALIDATE_KEEP_LIGHT)
 #endif
-// The fidelity fixes' controls (11-26 wave 3; -D in a build of its own, never in build.ps1: a lab stem swap or the WARP
-// tests, one build A / B against the shipped one): CONTROL_TARGET_PAST_RANGE (X02, ReuseTarget), CONTROL_HISTORY_NO_DEPTH
-// (X05, HistoryDepthMatches' callers), CONTROL_TEMPORAL_NO_SHIFT (X04, PathTraceTexel), CONTROL_F16_STORE_RAW (X11,
-// StoredHalf; rt_trace.cs_6_5.hlsl's too), CONTROL_NRD_CHOSEN_HIT (X23), CONTROL_N_DOT_V_CLAMP (X48, ViewFacingNormal);
+// The fidelity fixes' controls (11-26 wave 3; -D in a build of its own: a lab stem swap, the WARP tests, or a whole control
+// helper from build.ps1 with RENODX_TW_CONTROL_DEFINES, which it announces; one build A / B against the shipped one,
+// never a player's): CONTROL_TARGET_PAST_RANGE (X02, ReuseTarget), CONTROL_HISTORY_NO_DEPTH
+// (X05, HistoryDepthMatches' callers), CONTROL_TEMPORAL_NO_SHIFT (X04, PathTraceTexel), CONTROL_TEMPORAL_OWN_OFFSET
+// (F-T1, PathTraceTexel), CONTROL_TEMPORAL_REBUILT_START (F-T1K, PathTraceTexel; these three, CONTROL_TEMPORAL_U58,
+// move this frame's origins from u86-u87 to u58 in every stem that writes or reads them: a whole control helper only,
+// never a single-stem lab swap, which would split the writer from its readers), CONTROL_F16_STORE_RAW (X11,
+// StoredHalf; rt_trace.cs_6_5.hlsl's too), CONTROL_NRD_CHOSEN_HIT (X23), CONTROL_N_DOT_V_CLAMP (X48, ViewFacingNormal),
+// CONTROL_SURFACE_CUT_OUTS_CULLED (X10, rt_scene.hlsli TraceSurface and PathRadiance's sky test),
+// CONTROL_VISIBILITY_ALPHA_TESTED (X09, rt_scene.hlsli SURFACE_OCCLUDED's callers here), CONTROL_SURFACE_LEAVES_CULLED
+// (rt_scene.hlsli LEAF_MICROMAPS: TRACE_SURFACE / SURFACE_OCCLUDED cull the leaves without their micromaps too);
 // REUSE_W_CLAMP_OFF / REUSE_CLAMP_TRACE (X08, at REUSE_W_CLAMP). X01's and X06's are bits (rt_reuse_bits.h).
 #if defined(REUSE_NEAR)
 // Near ReSTIR Reuse (only its rt_reuse_near build): three neighbours within half the reach (Lean Reuse's test with these
@@ -746,9 +767,9 @@ float3 PathRadiance(float3 origin, float3 direction, float range, float3 sky_cal
     if (!hit) {
       // Past the first surface the sky (the game's ambient by direction); from the camera's pixel the game's own
       // ambient covers it, but with Path-Traced Ambient (the game's taken away: the paths' the occluded sky).
-      // No sky for the pixel itself through a solid cut-out either (TRACE_SURFACE culls what is alpha-tested: a thatched
-      // house's parts without a known micromap state were holes to it). Only here: asked of every ray that escapes, the
-      // bounce and the reflections cost 7 to 8% more (4K harness). Past it calibrated at the surface the ray left, as the
+      // A solid cut-out stops the ray in TRACE_SURFACE (X10), so no sky through one; CONTROL_SURFACE_CUT_OUTS_CULLED's
+      // TRACE_SURFACE culls them, and its sky test for the pixel itself stays with it (asked of every ray that escapes, the
+      // bounce and the reflections cost 7 to 8% more, 4K harness). Past it calibrated at the surface the ray left, as the
       // first ray's at its start and the screen's open sky (OpenSky): uncalibrated, Kept Cube's sky left the off-screen hits'
       // light 2.2% dark on box faces (reference suite step 2, contact_sky).
       if (vertex > 0u) {
@@ -758,7 +779,7 @@ float3 PathRadiance(float3 origin, float3 direction, float range, float3 sky_cal
         probe_sky += sky_there;
 #endif
       } else if ((path_flags & PATH_AMBIENT) != 0u && !Occluded(origin, direction, min(range, GRASS_AMBIENT_RANGE), GRASS_STILL)
-#if defined(OPACITY_MICROMAPS)
+#if defined(OPACITY_MICROMAPS) && defined(CONTROL_SURFACE_CUT_OUTS_CULLED)
                  && !Occluded(origin, direction, range, CUT_OUTS)
 #endif
       ) {
@@ -1089,7 +1110,7 @@ float4 StoredHalf(float4 value) {
 float Validate(inout Reservoir previous, float3 origin, bool contact) {
   const float3 to_hit = previous.hit - origin;
   const float hit_distance = length(to_hit);
-  if (hit_distance <= 9.999733e-4f || ((REUSE_SUSPECTS & REUSE_TEST_VALIDATE_NO_DROP) != 0u && Occluded(origin, to_hit / hit_distance, hit_distance * 0.99f, NO_GRASS_SMOKE))) {
+  if (hit_distance <= 9.999733e-4f || ((REUSE_SUSPECTS & REUSE_TEST_VALIDATE_NO_DROP) != 0u && SURFACE_OCCLUDED(origin, to_hit / hit_distance, hit_distance * 0.99f))) {
     previous.count = 0.f;
     return 0.f;
   }
@@ -1181,10 +1202,10 @@ void PathTraceTexel(uint2 id) {
   const float4 position = TexelSurface(id, normal, origin);
   const bool reuse = (path_flags & PATH_REUSE) != 0u;
   if (reuse) {
-    surface_origin[id] = float4(origin, position.w);
+    THIS_SURFACE_ORIGIN[id] = float4(origin, position.w);
     surface_normal[id] = float4(normal, 0.f);
   }
-  const uint set = ((path_flags & PATH_REUSE_PARITY) != 0u) ? 1u : 0u;
+  const uint set = REUSE_SET;
   // With the game's sun light the sky its rays bring is kept for the light this surface sends back as the next frame's
   // paths meet it (ScreenSky).
   const bool sky_kept = (path_flags & (PATH_AMBIENT | PATH_SUN_LIGHT)) == (PATH_AMBIENT | PATH_SUN_LIGHT);
@@ -1270,18 +1291,58 @@ void PathTraceTexel(uint2 id) {
 #if !defined(CONTROL_HISTORY_NO_DEPTH)
     if (!HistoryDepthMatches(held, position.xyz)) previous.count = 0.f;
 #endif
-    // The temporal shift (X04): the history's sample was made from last frame's origin at its texel's centre, up to a texel
-    // from this one, so it moves here by the reconnection Jacobian and its 0.1-10 cut, as the spatial merge's. That origin
-    // is not stored: its position (`held`) plus this texel's offset from its surface to its rays' start (RayOrigin's,
-    // StartPast's; ours: the same offset, both texels on one surface by the tests above). src: RTXDI-Library
-    // GI/TemporalResampling.hlsli:151-156 (RTXDI_CalculateJacobian from the temporal surface, weightSum x J) and RTXDI
-    // FullSample RAB_SpatialHelpers.hlsli:37-40 (RAB_ValidateGISampleWithJacobian: 0.1-10); Ouyang et al. 2021 Eq. 11.
-    // CONTROL_TEMPORAL_NO_SHIFT: today's (no Jacobian, no cut).
+    // The temporal shift (X04, F-T1, F-T1K): the history's sample was made from last frame's rays' start at the texel
+    // taken (under PATH_PERMUTE a 2 x 2 neighbour), so it moves here as the spatial merge's does: by the reconnection
+    // Jacobian and its 0.1-10 cut, and its light to this receiver's ContactShade (the 4-argument ReuseTarget). That start
+    // is the one kept (surface_origins' other set, written by that texel's paths last frame), so each move divides by the
+    // factor the light carries and the moves telescope: in a held frame the stored light stays bit for bit (J, an fp32
+    // rcp and mul, may land 1 ulp off 1 and reaches W alone, bounded), in motion f16 rounding per move.
+    // src: RTXDI-Library GI/TemporalResampling.hlsli:98 (the temporal surface: the permuted pixel's previous G-buffer,
+    // kept, not rebuilt) and :151-156 (RTXDI_CalculateJacobian from it, weightSum x J); RTXDI FullSample
+    // RAB_SpatialHelpers.hlsli:37-40 (RAB_ValidateGISampleWithJacobian: 0.1-10; deviation, older code shared with the
+    // spatial merge: its :45 also clamps J to 1/3-3, ours does not); Ouyang et al. 2021 Eq. 11 (the radiance stored at
+    // the sample's point, the target at the receiver). ours: the rays' start in place of RTXDI's surface position, and
+    // ContactShade is receiver-dependent, so it moves with the shift: the stored light carries it at its own start's
+    // distance (J3 D4: the permuted hop, with this texel's offset on the neighbour's position and no move, carried all of
+    // X10's excess; at centimetre cut-out hits on depth edges by inference). One start feeds the Jacobian and the move.
+    // ours: no kept start (w 0: a set not written since it was made, or set 1 after a recording's state was loaded:
+    // only set 0, u58's texture, is recorded, and RestoreResources zeroes set 1) takes this frame's start, J 1 and no
+    // move, in place of RTXDI's drop when the previous surface is missing (:100-103): the history passed the normal and
+    // depth tests, so it is kept as the shift before F-T1 kept it. In game every hop with PATH_REUSE_HISTORY reads a set
+    // its paths wrote last frame (rt_d3d12.hpp), so only the sky's texels (w 0, already dropped by the normal test) take
+    // it.
+    // CONTROL_TEMPORAL_NO_SHIFT: no shift (no Jacobian, cut or move); CONTROL_TEMPORAL_OWN_OFFSET (F-T1): the shift before
+    // F-T1 (this texel's offset on the neighbour's position, no move); CONTROL_TEMPORAL_REBUILT_START (F-T1K): F-T1 at
+    // 5cc5f1bd4, the start rebuilt by TexelSurface's rule from last frame's position and the stored normal (D5: PlanarOf
+    // flips on the 16-bit normal, and at an own-texel hop the move compounds; StartPast's ray meets this frame's scene).
 #if defined(CONTROL_TEMPORAL_NO_SHIFT)
     const float jacobian = 1.f;
-#else
+#elif defined(CONTROL_TEMPORAL_OWN_OFFSET)
     const float jacobian = ReuseJacobian(previous, held.xyz + (origin - position.xyz), origin);
     if (ShiftCut(jacobian, (REUSE_SUSPECTS & REUSE_TEST_NO_JACOBIAN_CUT) == 0u)) previous.count = 0.f;
+#else
+#if defined(CONTROL_TEMPORAL_REBUILT_START)
+    float3 held_origin = held.xyz;
+    if (previous.count > 0.f && held.w > 0.f) {
+      const float3 held_normal = LoadReceiverNormal(reuse_data[1u - set], previous_texel);
+      const uint2 held_pixel = min(previous_texel * bounce_scale + bounce_scale / 2u, uint2(width, height) - 1u);
+      const int2 last = int2(width, height) - 1;
+      Neighbours around;
+      around.left = previous_positions[uint3(clamp(int2(held_pixel) - int2(1, 0), 0, last), previous_positions_slice)];
+      around.right = previous_positions[uint3(clamp(int2(held_pixel) + int2(1, 0), 0, last), previous_positions_slice)];
+      around.above = previous_positions[uint3(clamp(int2(held_pixel) - int2(0, 1), 0, last), previous_positions_slice)];
+      around.below = previous_positions[uint3(clamp(int2(held_pixel) + int2(0, 1), 0, last), previous_positions_slice)];
+      held_origin = StartPast(RayOrigin(held, held_normal, PlanarOf(held, held_normal, around)), held);
+    }
+#else
+    const float4 kept_start = surface_origins[1u - set][previous_texel];
+    const float3 held_origin = (kept_start.w > 0.f) ? kept_start.xyz : origin;
+#endif
+    const float jacobian = ReuseJacobian(previous, held_origin, origin);
+    if (ShiftCut(jacobian, (REUSE_SUSPECTS & REUSE_TEST_NO_JACOBIAN_CUT) == 0u)) previous.count = 0.f;
+    // deviation (ours, from the spatial merge's, whose merge target moves it): the move once, before Validate, which
+    // compares the stored light with, and relights it at, this receiver's ContactShade (after it, a relit light moved twice).
+    ReuseTarget(origin, normal, held_origin, previous);
 #endif
     float invalidity = 0.f;
     if (previous.count > 0.f && previous.weight > 0.f && frame % REUSE_VALIDATION_PERIOD == 0u && (reuse_tests & REUSE_TEST_NO_VALIDATE) == 0u) {
@@ -1292,8 +1353,6 @@ void PathTraceTexel(uint2 id) {
     // deviation: from G22 Eq. 36 (Talbot over {canonical, history}): 1 / M, because our target has no visibility and the
     // history comes from a surface facing the same way at the reprojected point, so Talbot's weights reduce to 1 / M; the
     // bias left is the visibility domain, RTXDI's Raytraced temporal's (unified_pt.md:1771-1784, fa2 B6). No Talbot code.
-    // deviation: the spatial merge's ContactShade move is not applied (the origins lie within a texel; Validate's frames
-    // take the light now at this origin's ContactShade).
     Merge(reservoir, previous, ReuseTarget(origin, normal, previous) * previous.weight * previous.count * jacobian,
           Random(uint4(id, frame, DIM_HISTORY_MERGE)));
   }
@@ -1416,7 +1475,7 @@ static const float BOIL_STRENGTH = 0.2f;  // RTXDI's (0, 1]: a texel above (10 /
 
 void BoilTexel(uint2 id, uint2 local) {
   if (WaveGetLaneCount() < RTXDI_BOILING_FILTER_MIN_LANE_COUNT) return;
-  const uint set = ((path_flags & PATH_REUSE_PARITY) != 0u) ? 1u : 0u;
+  const uint set = REUSE_SET;
   const bool inside = id.x < bounce_width && id.y < bounce_height;
   Reservoir reservoir = (Reservoir)0;
   if (inside) reservoir = LoadReservoir(reuse_samples[set], reuse_data[set], id);
@@ -1454,7 +1513,7 @@ RWBuffer<float2> rtxdi_neighbour_offsets : register(u74);
 #define RTXDI_NEIGHBOR_OFFSETS_BUFFER rtxdi_neighbour_offsets
 static const uint RTXDI_NEIGHBOUR_OFFSETS = 1024u;  // u74's offsets (a power of two: RTXDI masks its index)
 
-// RTXDI's application bridge: a bounce texel's rays' start, normal and depth (PathTraceTexel's u58 / u59).
+// RTXDI's application bridge: a bounce texel's rays' start, normal and depth (PathTraceTexel's THIS_SURFACE_ORIGIN / u59).
 struct RAB_Surface {
   float3 origin;
   float3 normal;
@@ -1465,7 +1524,7 @@ struct RAB_Material {
 };
 RAB_Surface RAB_GetGBufferSurface(int2 texel, bool previous) {
   RAB_Surface surface;
-  const float4 origin = surface_origin[uint2(texel)];
+  const float4 origin = THIS_SURFACE_ORIGIN[uint2(texel)];
   surface.origin = origin.xyz;
   surface.normal = surface_normal[uint2(texel)].xyz;
   surface.depth = origin.w;
@@ -1485,7 +1544,7 @@ bool RAB_ValidateGISampleWithJacobian(inout float jacobian) {
 }
 bool RAB_GetConservativeVisibility(RAB_Surface surface, float3 position) {
   const float3 to_sample = position - surface.origin;
-  return !Occluded(surface.origin, normalize(to_sample), length(to_sample) * 0.99f, NO_GRASS_SMOKE);
+  return !SURFACE_OCCLUDED(surface.origin, normalize(to_sample), length(to_sample) * 0.99f);
 }
 #include "Rtxdi/Utils/RandomSamplerState.hlsli"
 #include "Rtxdi/GI/SpatialResampling.hlsli"
@@ -1508,10 +1567,10 @@ void RtxdiPackTexel(uint2 id) {
     const float2 spot = SpotOf(index, 0.f) + 0.5f;
     rtxdi_neighbour_offsets[index] = sqrt(spot.x) * float2(cos(6.2831853f * spot.y), sin(6.2831853f * spot.y));
   }
-  const uint set = ((path_flags & PATH_REUSE_PARITY) != 0u) ? 1u : 0u;
+  const uint set = REUSE_SET;
   const Reservoir ours = LoadReservoir(reuse_samples[set], reuse_data[set], id);
   RTXDI_GIReservoir packed = RTXDI_EmptyGIReservoir();
-  const float3 facing = surface_origin[id].xyz - ours.hit;
+  const float3 facing = THIS_SURFACE_ORIGIN[id].xyz - ours.hit;
   if (ours.count > 0.f && dot(facing, facing) > 0.f) {
     packed.position = ours.hit;
     packed.normal = any(ours.hit_normal != 0.f) ? ours.hit_normal : normalize(facing);
@@ -1532,9 +1591,10 @@ void RtxdiPackTexel(uint2 id) {
 // entry point uses (dxc drops it).
 RWByteAddressBuffer rtxdi_neighbour_selection_unused;
 #define RTXDI_SPATIAL_NEIGHBOR_SELECTION_BUFFER rtxdi_neighbour_selection_unused
-// A bounce texel's surface as PathTraceTexel found it (u58 / u59): its normal, rays' origin and depth (false: the sky).
+// A bounce texel's surface as PathTraceTexel found it (THIS_SURFACE_ORIGIN / u59): its normal, rays' origin and depth
+// (false: the sky).
 bool RAB_GetNeighborSelectionSurface(int2 texel, out float3 normal, out float3 position, out float depth) {
-  const float4 surface = surface_origin[uint2(texel)];
+  const float4 surface = THIS_SURFACE_ORIGIN[uint2(texel)];
   normal = surface_normal[uint2(texel)].xyz;
   position = surface.xyz;
   depth = surface.w;
@@ -1573,7 +1633,7 @@ void ReuseTexel(uint2 id) {
     return;
   }
   const float3 normal = surface_normal[id].xyz;
-  const float3 origin = surface_origin[id].xyz;
+  const float3 origin = THIS_SURFACE_ORIGIN[id].xyz;
 #if defined(REUSE_RTXDI)
   RTXDI_RuntimeParameters runtime = (RTXDI_RuntimeParameters)0;
   runtime.neighborOffsetMask = RTXDI_NEIGHBOUR_OFFSETS - 1u;
@@ -1599,7 +1659,7 @@ void ReuseTexel(uint2 id) {
   const float clamp_marks = surface_normal[id].w;  // RTXDI's resampling has no spatial clamp of ours
 #endif
 #else
-  const uint set = ((path_flags & PATH_REUSE_PARITY) != 0u) ? 1u : 0u;
+  const uint set = REUSE_SET;
   const Reservoir own = LoadReservoir(reuse_samples[set], reuse_data[set], id);
   // G2 (pairwise MIS): the texel's own reservoir merged last, its share known once every neighbour was streamed.
   const bool pairwise = (REUSE_SUSPECTS & REUSE_BIAS_PAIRWISE) != 0u;
@@ -1658,7 +1718,7 @@ void ReuseTexel(uint2 id) {
     }
     const float3 other_origin = other_position.xyz;
 #else
-    const float4 other_surface = surface_origin[uint2(texel)];
+    const float4 other_surface = THIS_SURFACE_ORIGIN[uint2(texel)];
     if (other_surface.w <= 0.f || abs(other_surface.w - position.w) > 0.1f * position.w || dot(surface_normal[uint2(texel)].xyz, normal) < 0.9f) continue;
     const float3 other_origin = other_surface.xyz;
 #endif
@@ -1689,7 +1749,7 @@ void ReuseTexel(uint2 id) {
     float target = ReuseTarget(origin, normal, other_origin, other);
     if ((REUSE_SUSPECTS & REUSE_TEST_NEIGHBOUR_VISIBILITY) != 0u && target > 0.f) {
       const float3 to_other = other.hit - origin;
-      if (Occluded(origin, normalize(to_other), length(to_other) * 0.99f, NO_GRASS_SMOKE)) target = 0.f;
+      if (SURFACE_OCCLUDED(origin, normalize(to_other), length(to_other) * 0.99f)) target = 0.f;
     }
     merged |= 1u << neighbour;
     if (pairwise) {
@@ -1720,7 +1780,7 @@ void ReuseTexel(uint2 id) {
       const float3 other_origin = positions[min(texel * bounce_scale + bounce_scale / 2u, uint2(width, height) - 1u)].xyz;
       const float3 other_normal = LoadReceiverNormal(reuse_data[set], texel);
 #else
-      const float3 other_origin = surface_origin[texel].xyz;
+      const float3 other_origin = THIS_SURFACE_ORIGIN[texel].xyz;
       const float3 other_normal = surface_normal[texel].xyz;
 #endif
       Reservoir there = combined;
@@ -1729,7 +1789,7 @@ void ReuseTexel(uint2 id) {
       if (jacobian_cut && !(jacobian > 0.1f && jacobian < 10.f)) target_there = 0.f;
       if ((REUSE_SUSPECTS & REUSE_BIAS_RAYTRACED) != 0u && target_there > 0.f) {
         const float3 to_hit = there.hit - other_origin;
-        if (Occluded(other_origin, normalize(to_hit), length(to_hit) * 0.99f, NO_GRASS_SMOKE)) target_there = 0.f;
+        if (SURFACE_OCCLUDED(other_origin, normalize(to_hit), length(to_hit) * 0.99f)) target_there = 0.f;
       }
       if (chosen == neighbour) chosen_target = target_there;
       targets += target_there * LoadReservoir(reuse_samples[set], reuse_data[set], texel).count;
@@ -1755,7 +1815,7 @@ void ReuseTexel(uint2 id) {
   // of its lamp.
   const uint lights_mode = lights_in_bounce & LIGHTS_MODE;
   float3 arriving = ((path_flags & PATH_SKY_APART) != 0u && (reuse_tests & REUSE_TEST_NO_SKY) == 0u && lights_mode != 2u) ? bounce[id].rgb : 0.f;
-  if (lights_mode != 2u && combined.weight > 0.f && hit_distance > 1e-3f && !Occluded(origin, to_hit / hit_distance, hit_distance * 0.99f, NO_GRASS_SMOKE)) {
+  if (lights_mode != 2u && combined.weight > 0.f && hit_distance > 1e-3f && !SURFACE_OCCLUDED(origin, to_hit / hit_distance, hit_distance * 0.99f)) {
     arriving += combined.light * (max(dot(normal, to_hit / hit_distance), 0.f) / 3.14159265f) * combined.weight;
   }
   float total = 0.f;  // the lights' unshadowed light here (luminance)
@@ -1805,7 +1865,7 @@ void ReuseTexel(uint2 id) {
   }
 #else
   float3 arriving = ((path_flags & PATH_SKY_APART) != 0u && (reuse_tests & REUSE_TEST_NO_SKY) == 0u) ? bounce[id].rgb : 0.f;
-  if (combined.weight > 0.f && hit_distance > 1e-3f && !Occluded(origin, to_hit / hit_distance, hit_distance * 0.99f, NO_GRASS_SMOKE)) {
+  if (combined.weight > 0.f && hit_distance > 1e-3f && !SURFACE_OCCLUDED(origin, to_hit / hit_distance, hit_distance * 0.99f)) {
     arriving += combined.light * (max(dot(normal, to_hit / hit_distance), 0.f) / 3.14159265f) * combined.weight;
   }
 #endif
@@ -2077,7 +2137,7 @@ void ReflectPixel(uint2 id) {
   // by its target over their density, the reservoir's by the lobe's density at it times its W); one ray to the chosen
   // reservoir sample.
   if ((path_flags & PATH_REFLECT_REUSE) != 0u && traced && !mirror && alpha >= REFLECT_REUSE_ALPHA) {
-    const uint set = ((path_flags & PATH_REUSE_PARITY) != 0u) ? 1u : 0u;
+    const uint set = REUSE_SET;
     const Reservoir bounce = LoadReservoir(reuse_samples[set], reuse_data[set], min(id / bounce_scale, uint2(bounce_width, bounce_height) - 1u));
     const float3 to_hit = bounce.hit - origin;
     const float hit_distance = length(to_hit);
@@ -2090,7 +2150,7 @@ void ReflectPixel(uint2 id) {
     const float total = own_weight + bounce_weight;
     if (total > 0.f) {
       const bool bounce_chosen = Random(uint4(id, frame, DIM_REFLECT_CHOICE)) * total < bounce_weight
-                                 && !Occluded(origin, to_hit / hit_distance, hit_distance * 0.99f, NO_GRASS_SMOKE);
+                                 && !SURFACE_OCCLUDED(origin, to_hit / hit_distance, hit_distance * 0.99f);
       const float3 chosen = bounce_chosen ? bounce_light : own;
       gathered = chosen / max(Luminance(chosen), 1e-6f) * (0.5f * total);
       weights = 1.f;
@@ -2184,7 +2244,7 @@ void ReflectPixel(uint2 id) {
     }
     const float3 to_hit = combined.hit - origin;
     const float hit_distance = length(to_hit);
-    if (combined.weight > 0.f && hit_distance > 1e-3f && !Occluded(origin, to_hit / hit_distance, hit_distance * 0.99f, NO_GRASS_SMOKE)) {
+    if (combined.weight > 0.f && hit_distance > 1e-3f && !SURFACE_OCCLUDED(origin, to_hit / hit_distance, hit_distance * 0.99f)) {
       const float3 reused = ThroughFog(combined.light / max(Luminance(combined.light), 1e-6f) * (weight_sum / counted), origin, combined.hit);
       const float own_count = (weights > 0.f) ? (float)met : 0.f;
       gathered = (((weights > 0.f) ? gathered / weights : 0.f) * own_count + reused * counted) / (own_count + counted);
