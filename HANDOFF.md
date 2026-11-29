@@ -21051,6 +21051,28 @@ heading text are in HANDOFF_ARCHIVE.md)
           ignore API keys; only a CLI session in a terminal at the PC (key typed by ATN in that window only), no Remote
           Control, stops at $0. Candidate: the Fable 5.2 xHigh Stage B design (+ critic, + Step Pieces First) before
           Mon 22:00; asked ATN when he can be at the PC. Owner: ATN.
+          sk2_ ROUND 2 DONE 09:47 (Sonnet High, SC\sk2_\review2.md): GO G4 (G4-1 closed), G8 (G8-1 closed), G9, G7 = X19,
+          coord's jw2_common fix verified. NO-GO G2 on new MUST G2-2: plays (renodx-tw-dlaa64.exe 0 play) keep the
+          run-folder helper log shut (main.cpp kept_log), the player logs to <dump>\renodx-tw-play.log -> empty
+          helper logs = STOP after the first play + g2_read rule 4 UNJUDGED; the play log is never scanned. SHOULD S1
+          path_common :50 Stop-RunHelper 30 -> 60 s; S2 g9_job :105 drops Invoke-Harness's result (a KILLED run costs GPU
+          time, the verdict refuses the row). G2-1 closed (DXIL 3 / 0, reorder 1 / 1).
+          trace_ ROUND 3 DONE 09:47 (handbacks\trace__handback.md 'Round 3'): G5 READY (ref_compare --reach-bands opt-in,
+          byte-identical without it on j0 torch r0 + r1; bands_test PASS; no job pins ref_compare; g5 pins harness
+          1C73E0CB, g5_verdict 804E3EC7, ref_compare B64C0312, helper 719115A9; rule registered 09:26; ~23 GPU min, <=
+          67.65 GB D:). G10: G10-1 fixed (180 s timeout, no end line = HANG + hang_ marker + arm stop, per-run helper
+          stop, verdict 'RESET / HANG SEEN' exit 1) + SHOULDs (events always, no deletes, helper log required,
+          micromaps_built / gpu_bakes > 0 after frame 5, meshes 10 / 300 / 590, RAM >= 12, verdict F79178ED) + mesh / MB
+          pool growth; self-test 14 / 14; ~6-12 GPU min + Nsight ~4 GB C:. WARP crash NARROWED, not named: 3 / 3, WARP
+          workers read null + 0x10; main thread in RtScene12::Paths ExecuteCommandLists (rt_d3d12.hpp:4805, main.cpp:
+          1305) = the first Light Bounce request on the scene reopened on the same set after the stall; a new set
+          (HARNESS_RELEASE) traces fine; passing the resume's request does not fix it (2 / 3). WARP scratch ~2 GB on C:
+          = a delete offer for ATN after review. -> G5 + G10 need keys (rtj_ a596b891 first key at the next slot).
+          GPU 09:49 (coord, lock free, RAM 18.9 GB, no builds; the old Attila PID 32028 only): CHAIN G7 (x19_job) -> G8
+          (g8_job) -> G4 (g4_job), quality jobs, exit 6 / 7 ends the chain (SC\coord_\gpu_chain_0950.sh, logs chain_G*.log).
+          path_ RESUMED (G2-2 in g2_job / g2_read only; path_common + G4 / G8 files frozen while the chain runs; S1
+          after). rps_ RESUMED (Opus xHigh first key: scene_ G1 + G6 still, review_scene_g1g6.md). G9 (timing gate)
+          after j23p2_'s harness build (no builds during a timing gate).
         - [ ] G5 ref_compare BANDS (j23p2_ H6): ref_compare.py needs near / mid / far masks from harness_reach.bin (the
           3-line text in scratch\j23p2_\handback.md); without it G5 = INVALID (fail-closed). Owner: coord -> trace_
           (g5's owner) next slot.
