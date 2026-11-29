@@ -19156,6 +19156,15 @@ heading text are in HANDOFF_ARCHIVE.md)
           check, WARP tier A/B, W runs tw_screen_space_shadows (WARP x86), honest UNJUDGED list. -> s1_ round 2
           STARTED 05:45 (builds allowed; s1_ now writes test\tw_d3d11_replay + test\tw_screen_space_shadows:
           dhr_'s D1 waits for s1_1129).
+          s1_ round 2 DONE (31 min; agent claimed > 120): s1_1129 2ff08cc03 (pushed; 5 commits: c1060be94 tiers
+          turned round, 1920 base + 10 *_short; db4507434 replay both tiers (__has_include); c51ce3245 --time voids
+          constant-byte mismatches, --settings skips only that; 2dc76ac70 tests case 13 + 1920 control; 2ff08cc03
+          lines). 1920 tier byte-identical to 9797287cb (Attila 10 / 10, twwarhammer3 10 / 10); embeds == csos;
+          capture-tree cherry-pick builds + WARP PASS. W exit 0 (pick_check 4,608,000 cases 0 mismatches; replay
+          WARP PASS; tw_screen_space_shadows x86 PASS but the 3 known W11 O2 CHECKs). Plan EDD36E3B989B3857: X0 vs
+          base_real; T gates on median stability (<= 0.5 %). Pins lane 4C5ECCF4F3E7D320 / base 7561EED02705216B.
+          ~15.1 GiB (13.6 base_race, delete offered after X0 on ATN's yes) + ~26 GPU min. Worktree s1base_1129 stays
+          until X0 + T. -> rs1_ re-check STARTED 06:17 -> gl_ X0 + T -> Sonnet final -> merge.
         - [ ] S1 open items: (a) a third tier (rs1_: 1088 = 1216 slots, 9.5 KB; Quality <= 508, DLAA 960, Ultra Perf 480;
           one slot-need number + a tier table; after S1's T report); (b) W adds
           test\tw_screen_space_shadows on WARP? (rs1_: yes -> in round 2); (c) T's --time has no constant-check bypass if HEAD's replay voids
@@ -19204,6 +19213,12 @@ heading text are in HANDOFF_ARCHIVE.md)
           STDMETHODCALLTYPE; + the 3 indirect / auto draws or UNJUDGED); NVAPI clocks placed right (init once, LUID
           match, call timed, fail closed when n/a on the 5090). G1 ~47 GPU min (+4 settle). Q1-Q3 agreed.
           -> dhr_ Rev 2 STARTED 06:14.
+          dhr_ Rev 2 DONE (884 lines): H0 measured at every X0 base (--exact --only E; 'H0 not carried'); /showIncludes
+          diff REPORT; 12 vtable slots each patched once (tw_pass_timing pattern); NVAPI once, LUID match, fail
+          closed; G1 ~47 GPU min (+4 settle). Coord accepted (the MUST's fix is exactly rdhr_'s text). Steps: T1
+          now (new files only) -> D1 (spike S0-a/b/c first) after S1 merges -> D2 -> T1b / T2 -> P1 -> G1.
+          -> t1_ (Opus High: testbin\d11d_twin\draw_twin.cpp + build.ps1 + testbin\d11_twin_common.hpp; WARP
+          -Check on C1 15900) STARTED 06:17.
         - [ ] S1 Bend LDS tier: decide after the sss_bend twin trace (drops out if registers already cap at <= 6
           groups); _steps tier by the grid's slot need. Owner: lane S.
         - [ ] A1 / A2, B6 (before B1; B6 + B1 both write light_bounce.hpp: one writer, in order), R2b + R4 (SPD:
