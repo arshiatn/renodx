@@ -21284,6 +21284,17 @@ heading text are in HANDOFF_ARCHIVE.md)
           G2's Nsight evidence (a source that exists under ngfx, still STOP on removal / events) + keys; then G2's
           verdict: from results_20261129_102446 if the rules allow, else a rerun (~36 GPU min). Owner: path_ (next
           free slot) -> rps_ + sk2_ keys.
+          rps_ G4b FIRST KEY DONE 10:59 (SC\rps_\review_g4b.md): NO-GO until MUST 1, then GO. q arithmetic right
+          (copy ~0.076, stored ~0.5; G4 control mean 0.456, sd 0.112, 0.331-0.685; pick + W shared over texels), bands
+          a priori; dry run 0, pins match. MUST 1 (g4b_verdict :71-77): a fix whose reuse reads black / is never picked
+          gives 0.5 x own at the copy's q -> PASS while halved -> a-priori brightness rule: mean-of-8 fix / target
+          luminance in [0.7, 1.4] PASS, <= 0.6 FAIL, between UNJUDGED (+ 'fix halved' / 'fix bright' self-tests,
+          re-pin). SHOULD 1 'all 8 control >= 0.25' ~24 % no-proof risk (~8.5 % exit 1 = FAIL's code) -> copy <= 0.12 /
+          stored >= 0.15, or control mean of 8 + min > COPY_MAX; S2 a verdict exception exits 1 -> 5; S3 resume keeps
+          stopped runs (second helper / helper alive / DISK STOP) -> per-run .ok marker; S4 no STOP on 'helper stopped
+          answering' / other harness exits (path_common :72-80, refjob_common :36-61). NITs: g4_read :55 'ALL PASSED'
+          anywhere; REPORT line: only the target uses the harness check. -> path_ ROUND 10:59 (G4b MUST + S1-S3, G2
+          Nsight root cause, staged); then sk2_ key.
         - [ ] G5 ref_compare BANDS (j23p2_ H6): ref_compare.py needs near / mid / far masks from harness_reach.bin (the
           3-line text in scratch\j23p2_\handback.md); without it G5 = INVALID (fail-closed). Owner: coord -> trace_
           (g5's owner) next slot.
