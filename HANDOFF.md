@@ -775,6 +775,7 @@ Rebuild it when boxes change; the boxes themselves are the record.
 - HARNESS GPU ROUND 6 (j23p2_, after the keys): phase B (F6 light flicker / torch ... | j23p2_ -> keys
 - HARNESS ROUND 6 (j23p2_ after sk2_; code + WARP while chain 6 holds the GPU, GPU ... | j23p2_
 - API JOBS (ATN 17:16: $200 Console credit on each of his two accounts; the key he ... | ?
+- HARNESS W6 (j23p2_ round 6 STOPPED for usage 17:28 at a safe point; SC\j23p2_\ha ... | ?
 - G5 ref_compare BANDS (j23p2_ H6): ref_compare.py needs near / mid / far masks fr ... | coord -> trace_ (g5's owner) next slot
 - G10 MESH GROWTH (j23p2_): G10's reader tracks the harness status line 'N meshes ... | trace_ before G10 (sk2_ says MUST or not)
 - WARP CRASH (j23p2_): HARNESS_FRAME_SLEEP=3000 on WARP -> the helper crashes in d ... | trace_ (helper stall path)
@@ -21525,6 +21526,15 @@ heading text are in HANDOFF_ARCHIVE.md)
           (RN\api_1129\stage_b_brief.md, Fable 5.2 xHigh, cap $90, SC\sbx_), r6 (independent round-6 design note,
           Opus xHigh, $30, SC\api_r6), g2fix (Opus key on path_'s G2 fix, $20, SC\api_g2fix), g9 (why G9 ran nothing
           + fix diff, Opus High, $15, SC\api_g9). Window A = stageb, window B = r6,g2fix,g9. Coord reviews the outputs.
+        - [ ] HARNESS W6 (j23p2_ round 6 STOPPED for usage 17:28 at a safe point; SC\j23p2_\handback.md 'Round 6 (stopped
+          for usage)' + progress.md): BUILT, UNPROVEN, NOT installed: harness_w6 9ad5005e (src_w6 16b8a08d, w6_vs_w5.diff).
+          In it: fatal read-back (S5), S3, NITs, gpu_proven gate (GPU default only on G6's proven settings), tracked
+          read-back ring, GPU clears + parallel compiles + threaded setup, F6 / F7 passes (opt-in), F13, half probe,
+          HARNESS_PHASES=1 / 2 timelines. NEXT EXACTLY: proof_w6.ps1 -Plan (plan_w6_p1.txt + w6:s2_extra:force,
+          w6:s2_extra:cpu; one lock hold, ~37 runs, ~3.8 GB) after chain 6 -> compare_p1.sh -> drop proven conditions
+          from gpu_proven, gpu_flicker default if part C equal -> rebuild + re-prove -> still-frame design note from
+          the timelines -> install (pdi1 still w5 b6574f32, backup .before_j23p2_w6) -> keys. Can run in ATN's
+          API-paid interactive session (tools\tw\api_jobs\run_api_job.ps1 -Interactive).
         - [ ] G5 ref_compare BANDS (j23p2_ H6): ref_compare.py needs near / mid / far masks from harness_reach.bin (the
           3-line text in scratch\j23p2_\handback.md); without it G5 = INVALID (fail-closed). Owner: coord -> trace_
           (g5's owner) next slot.
