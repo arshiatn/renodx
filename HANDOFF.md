@@ -19195,6 +19195,12 @@ heading text are in HANDOFF_ARCHIVE.md)
           twwarhammer / 2 / 3 + twrome2 / twthronesofbritannia (build32 gate 3) + divinityoriginalsinenhanced (parity),
           *_short wrappers only, gate 1 md5 = Attila's, branch s1p_1129, build only -> Opus xHigh review -> Sonnet
           final -> merge. Rows 8-11 / 13 (own C++ pick, shared tier test) + Shogun 2 S1-SH2 (design) later.
+          s1p_ DONE (15 min): s1p_1129 3e8148dc2 (pushed): 80 added files, 10 *_short wrappers each in the 8
+          hosts (folder MIT block + comment + SAMPLE_COUNT 512 + ../twattila include, CRLF); no CMake / C++ edit.
+          Gate 1: all 8 hosts' 20 sss_bend* csos md5 = Attila's csos\new (Rome II / Thrones from build32 = gate 3).
+          1920 unchanged (adds only; base csos = Attila's). Built only: 6 .addon64 + 2 .addon32; nothing installed /
+          stamped. Worktree s1p_1129 kept (junctions). -> rs1p_ (Opus xHigh review: X0 carry-over per host's include
+          path, the duplicate SAMPLE_COUNT define) STARTED 07:11 -> Sonnet final -> merge.
         - [ ] S1 open items: (a) a third tier (rs1_: 1088 = 1216 slots, 9.5 KB; Quality <= 508, DLAA 960, Ultra Perf 480;
           one slot-need number + a tier table; after S1's T report); (b) W adds
           test\tw_screen_space_shadows on WARP? (rs1_: yes -> in round 2); (c) T's --time has no constant-check bypass if HEAD's replay voids
