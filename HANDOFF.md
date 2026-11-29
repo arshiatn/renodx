@@ -732,6 +732,7 @@ Rebuild it when boxes change; the boxes themselves are the record.
 - G-a: re-log the RT status line once the helper's first status arrives (or arm th ... | coord, apply phase (add-on change + gated build + a3_smoke)
 - a64_ab R2Kill: check_logs' 'the helper stopped' line after the kill time is the ... | coord, next a64_ab patch (with G-a's check)
 - D3D11 pass speed prerequisites (offline, kept 4K dumps): H0 byte-exact replay, r ... | d11p_ / gl_
+- S1 open items: (a) a third tier (~1280) so Quality (2/3) gains too (after S1's T ... | coord / lane S
 - SSR A/A re-run (ssr.resolve#5 UNJUDGED: 21 outliers in slots 0 / 3 on 15900; cau ... | d11p_ / gl_
 - Draw-hosted replay (ao.draw, bounce.sun_draw, sss.lights) + AO / bounce twins: n ... | coordinator -> a tool lane
 - S1 Bend LDS tier: decide after the sss_bend twin trace (drops out if registers a ... | lane S
@@ -19108,6 +19109,19 @@ heading text are in HANDOFF_ARCHIVE.md)
           S1: s1_ (Opus High) STARTED 05:12 on s1_1129 from 9797287cb (worktree .claude\worktrees\s1_1129):
           Attila only; fxc only until D5's speed part is done; X0 + T job (D11P-S1-X0 / D11P-S1-T) for gl_ after
           Rev 2 H0 passes; port list for the other 14 folders after the proof.
+          s1_ DONE (code only, 15 min): s1_1129 923cb0b24 (pushed; 14 files): sss_bend SAMPLE_COUNT 512 (5120 B /
+          group vs 16384) + imin clamp; 10 *_long wrappers keep 1920; BendShader(objects, extended, variant) in
+          screen_space_shadows.hpp picks 512 when the count (rounded to 4) <= 512 and, below 100 % share, the steps grid
+          fits 640 slots; torches use it too; 13 other hosts reuse their 1920 shaders via __has_include. fxc diffs:
+          1920 tier = base + imin only. pick_check.py 164,628 cases 0 mismatches (control 20,939). Tiers at 4K: 240 /
+          480 -> 512 at DLAA / Balanced / Performance; Ultra Perf 240 only; Quality (2/3) none. Prior art: Bend's
+          bend_sss_gpu.h (Apache 2.0) sizes by compile-time SAMPLE_COUNT. Proof job scratch\s1_\ (plan, s1_job.ps1
+          X0 / T / W, s1_verdict.py; dry runs exit 0; pins TBD until builds; ~14.4 GB on C:, ~24 GPU min). Builds
+          wait for D5's speed part. -> rs1_ (Opus xHigh review) STARTED 05:29.
+        - [ ] S1 open items: (a) a third tier (~1280) so Quality (2/3) gains too (after S1's T report); (b) W adds
+          test\tw_screen_space_shadows on WARP?; (c) T's --time has no constant-check bypass if HEAD's replay voids
+          on day1 (Rev 2 H0 answers it first); (d) M8 port to 12 folders + ruse check + Shogun 2's own S1-SH2
+          (SAMPLE_COUNT 3840) after the proof. Owner: coord / lane S.
         - [ ] SSR A/A re-run (ssr.resolve#5 UNJUDGED: 21 outliers in slots 0 / 3 on 15900; cause first: clocks /
           power state?) before R2b / R4's timing. Owner: d11p_ / gl_.
         - [ ] Draw-hosted replay (ao.draw, bounce.sun_draw, sss.lights) + AO / bounce twins: needed before A1 / A2 /
@@ -19115,6 +19129,16 @@ heading text are in HANDOFF_ARCHIVE.md)
           dhr_ design STARTED 05:09 (Opus xHigh, no GPU / builds; prior art RenderDoc / apitrace / Nsight C++
           capture first) -> round_notes\plan_1117\designs\d3d11_draw_replay.md; code steps wait for the
           d11rev2_1129 merge (replay.cpp).
+          dhr_ DONE (19 min): design Rev 0 round_notes\plan_1117\designs\d3d11_draw_replay.md (454 lines). Dump-only
+          route: all 8 day1 manifests hold every stage / VB / IB / SRV / CB / sampler / RS / OM state for ao.draw,
+          bounce.sun_draw, sss.lights (C3 only); no MSAA, rays never ran. Calls the modules' own callbacks through
+          a test-only stub command_list + the real CommandContext (lanes A / B stay the only writers); sss.lights =
+          compute + InterlockedAnd mask (no race map). Steps D1 exact (+ NITs a-g) / D2 timing (+ --case: GT-VBAO
+          1 vs 2 directions) / T1 twins (testbin\d11d_twin) / P1 d11p_ plan Rev 3 / G1 ~32 GPU min, <= 3.1 GiB C:.
+          Prior art RenderDoc + apitrace (MIT), Nsight C++ capture layout; PIX rejected (D3D11On12). Coord answers:
+          C1 s1_ writes no replay file (verified: twattila only); C2 d11p_ re-pins in P1; C3 + C4 -> rdhr_. Can't
+          cover yet: MSAA, Directional / Multi-bounce H0, sub-100 % share, banners, rays path, hook skips.
+          -> rdhr_ (Opus xHigh design review) STARTED 05:29.
         - [ ] S1 Bend LDS tier: decide after the sss_bend twin trace (drops out if registers already cap at <= 6
           groups); _steps tier by the grid's slot need. Owner: lane S.
         - [ ] A1 / A2, B6 (before B1; B6 + B1 both write light_bounce.hpp: one writer, in order), R2b + R4 (SPD:
