@@ -20883,6 +20883,18 @@ heading text are in HANDOFF_ARCHIVE.md)
           frame, at 3 TRACE_WAIT_OFF does nothing), g5_job.ps1 NOT READY until H6 (far-lights scene, near / mid /
           far masks; forwarded to j23p2_ 08:30). Must-hang patch written, never built. -> review (Opus xHigh) ->
           Sonnet final -> merge; t3 / g10 after review GO; waits for a free slot (3-agent cap).
+          scene_ DONE for now (~44 min; scene__1129 3c063119a pushed, base dfb010143; handback scene__handback.md):
+          S1 a032c8bf4 comments only (116 headers equal; the one early-merge commit); S3 e8b125c6d rt_trace's four
+          TRACE_NEAREST sites -> new TRACE_NEAREST_PASSED (stops past 64, keeps the nearest that passed; TRACE_NEAREST
+          unchanged; control CONTROL_TRACE_NEAREST_65TH); S4 3c063119a sun-spot turn white under RR (control
+          CONTROL_SUN_TURN_GRADIENT) + AO_TURN_WHITE lab arm; commit says Q1 waives merging before G6. S3 / S4 change
+          only rt_trace.h + rt_trace_omm.h in all 4 helpers; both controls = base on 116; F-T1K control diffs same 45;
+          gated amd64 + x86 PASS; merge-tree vs path__1129 clean. W2-8 tried twice before M2 (12-15 headers moved) and
+          dropped; S0 dropped; TraceSurface + macro untouched; AO-turn cite `dev:`. RULE SLIP: force-with-lease on its
+          own branch (3 pushed commits from before M1 replaced; old tip kept local as scene__1129_pre_m1; nobody else
+          had them) — the no-force rule. NOT DONE: the G1 / G6 job scripts (needs in the hand-back) -> resume scene_
+          at a free slot. path_ got scene_'s control-list text 08:42.
+          rtj_ (Opus xHigh, first key: trace__1129 + t3 / g10 / g5 + jw2_'s G9 / G7 scripts + J3's verdict) STARTED 08:42.
         - [ ] O-SR2 NEEDS A POST-X26 CAPTURE (jw2_ J3 INVALID): the day1 capture was made on d274d035f (no X26), so
           the fidelity rule fails one frame. A valid size of X26 needs one day1 capture on today's build, then J3
           re-run on the CPU (script SC\jw2_\osr2, rule re-registered before the run). Owner: coord -> the next
