@@ -764,6 +764,9 @@ Rebuild it when boxes change; the boxes themselves are the record.
 - G5 / G10 SHOULDs (sk2_ review_g5_g10.md; none blocks the first pass): S1 a repli ... | trace_, before any G5 / G10 RERUN (coord's shell has none of
 - G2 NSIGHT PLAY LOG EMPTY (chain 3 stop 10:54): root-cause why the ngfx-launched ... | path_ (next free slot) -> rps_ + sk2_ keys
 - G4b / g2_fix SHOULDs (sk2_ review_g4b_g2fix.md): G4b S1 `trap { exit 6 }` in g4b ... | path_ -> rps_
+- G9 RAN NOTHING (chain 5, 11:35): find why sharc_leaf_omm110_r0 wrote no txt (Inv ... | jw2_
+- G1 SOFT NOT REACHED (chain 5, 11:41): the soft-shadow arm's scene doesn't reach ... | scene_ (+ j23p_ if a harness switch is needed)
+- G6 PAN TIME: pan runs ~10x the plan (~290 s vs ~30 s); find the CPU cost (RR_STA ... | scene_
 - G5 ref_compare BANDS (j23p2_ H6): ref_compare.py needs near / mid / far masks fr ... | coord -> trace_ (g5's owner) next slot
 - G10 MESH GROWTH (j23p2_): G10's reader tracks the harness status line 'N meshes ... | trace_ before G10 (sk2_ says MUST or not)
 - WARP CRASH (j23p2_): HARNESS_FRAME_SLEEP=3000 on WARP -> the helper crashes in d ... | trace_ (helper stall path)
@@ -21337,6 +21340,27 @@ heading text are in HANDOFF_ARCHIVE.md)
           -> G5 -> G10, ends ~14:00; coord logs its results when it ends. NEXT (on ATN's word / next round): ATN's
           rule-5 go; G4b (~4 min); path_ S5 -> rps_ key -> G2 Nsight-only resume (~5 min) + G2 verdict; trace_ G5 /
           G10 SHOULDs before any rerun; G4b SHOULDs; WARP crash root cause; D2; gq2_ successor for G3.
+          CHAIN 5 STATUS 14:47 (coord, SC\coord_\chain5_*.log): G6 STILL exit 0 (38 min, 11:35): VERDICT REPORT valid,
+          V4 holds on all 3; IGN vs white after RR (paired d = white - IGN): torch noise / bias / edge all ~0 (<= 1.5
+          SE); ao noise +0.00008 (+8.9 SE, IGN less noise), edge -0.00009 (-3.0 SE, white a hair better), bias -1.0 SE;
+          sky noise +0.00052 (+5.7 SE), edge +0.00479 (+5.7 SE, IGN better), bias +0.00092 (+2.8 SE) -> numbers to ATN.
+          G9 exit 3 in 0 min: lock 11:35:37-11:35:38, its first run sharc_leaf_omm110_r0 wrote no txt, g9_job.ps1:101
+          Select-String threw on the missing file -> NO VERDICT; nothing measured (cause open: the harness launch
+          inside jw2_common's Invoke-Harness after the 10:0x evidence edits?). G1 exit 5 in 5 min: INVALID 'soft not
+          reached' (control == fixed == exact on every pixel; rule 2), other rules ran (trace ms soft not slower,
+          part A EQUAL / DIFFER as wanted). pan v2 installed 11:41 (sha gates ok). G6 PAN RUNNING since 11:41: 54 of
+          103 runs done at 14:45; STAGE V6 passed (+0.04462 +- 0.00005, least 0.00013: RR uses the vectors); every
+          pan run takes ~285-300 s, not the planned ~30 s (CPU-bound, GPU ~0 % between frames; still runs ~37 s as
+          planned) and its harness checks read SOME FAILED 17-18 (the still-camera geometry checks, expected under a
+          pan; not a g6 rule). 49 pan runs left = ~4 h -> G6 pan ends ~18:40, then G5 (~23) + G10 (~20) ~19:30.
+        - [ ] G9 RAN NOTHING (chain 5, 11:35): find why sharc_leaf_omm110_r0 wrote no txt (Invoke-Harness in
+          jw2_common.ps1 after the coord's evidence edits?), make g9_job :101 STOP (exit 6) on a missing txt instead of
+          throwing, rerun G9 (~22 GPU min). Owner: jw2_.
+        - [ ] G1 SOFT NOT REACHED (chain 5, 11:41): the soft-shadow arm's scene doesn't reach the soft code (control ==
+          fixed == exact) -> a scene that reaches it (a soft light / penumbra in view), re-registered, keys, rerun
+          (~20 GPU min). Owner: scene_ (+ j23p_ if a harness switch is needed).
+        - [ ] G6 PAN TIME: pan runs ~10x the plan (~290 s vs ~30 s); find the CPU cost (RR_STATS / motion read-back
+          per frame at 4K?) before the next pan job; budget rule = 2x -> look. Owner: scene_.
         - [ ] G5 ref_compare BANDS (j23p2_ H6): ref_compare.py needs near / mid / far masks from harness_reach.bin (the
           3-line text in scratch\j23p2_\handback.md); without it G5 = INVALID (fail-closed). Owner: coord -> trace_
           (g5's owner) next slot.
