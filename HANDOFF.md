@@ -20001,6 +20001,13 @@ heading text are in HANDOFF_ARCHIVE.md)
           (+0.27 / +0.09 %); P4 NO_REUSE N 0.954 (x10c_'s pre-data key: ~0 rise -> ReSTIR, F4). All 6 plays sound.
           -> x10c_ 'After D2' (cause: ReSTIR reuse at X10's cut-out hits vs X09's reuse rays vs both; the control's
           +5 %; fix + box + next proof) STARTED 02:46. w4b2_1128 merge still waits.
+          x10c_ 'After D2' DONE ~03:0x (rootcause.md): ReSTIR reuse carries ALL of the excess (P4 NO_REUSE N 0.954 vs
+          reuse 1.524, no rise without reuse); the route model is clean (same_route / full 1.009); the control's +5 % is
+          the plan's full-variant offset applied to same_route (computes to 1.0517; P2 bit-identical) = a D2 plan bug the
+          D2 check missed (the INCONCLUSIVE stands: no rule change after data). Leading cause: X10's centimetre cut-out
+          samples under the older ContactShade + Jacobian shift rules; box = the OLDER ReSTIR path, X10 merges with its
+          fix. Next D3 = G's visibility-only control + 4 reuse switches (~5.4 GB, ~6 GPU min) -> j23p_ round 16
+          STARTED 02:52 (variant-matched baselines written into d3_plan.md) -> rg_ + x10c_ checks -> gl_.
           J3 RUN 2 DONE 00:34 (gl_, scratch\gl_\j3\verdict2.md): X09 gate exit 1. e4 FAIL (control / fixed moved
           -25.886 %, limit 14.327 %, expected up, went DOWN); e5 CONTROL FAILED TO FAIL (no texel moved between the
           hold-outs); e4off PASS +71.265 % (limit 0.2 %, up). Digests PASS, 12 cost plays reused, Nsight retry exit 0, no
