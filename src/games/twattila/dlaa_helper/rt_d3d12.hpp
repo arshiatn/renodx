@@ -4380,6 +4380,19 @@ class RtScene12 {
           rtxdi::RISBufferSegmentAllocator cells;
           const rtxdi::ReGIRContext context({.mode = rtxdi::ReGIRMode::Onion, .lightsPerCell = REGIR_LIGHTS_PER_CELL}, cells);
           const rtxdi::ReGIROnionCalculatedParameters calculated = context.GetReGIROnionCalculatedParameters();
+#if defined(RENODX_REFERENCE)
+          // RENODX_TW_TEST_REGIR_CELL=<metres> (reference builds, tests only: W0c FIND 2's A / B, fw2_ G5): cells of
+          // that size in place of REGIR_CELL_SIZE, read once; a player's helper has REGIR_CELL_SIZE alone.
+          const float cell_size = [] {
+            std::array<wchar_t, 32> value = {};
+            const DWORD length = GetEnvironmentVariableW(L"RENODX_TW_TEST_REGIR_CELL", value.data(),
+                                                         static_cast<DWORD>(value.size()));
+            const float asked = (length != 0 ? std::wcstof(value.data(), nullptr) : 0.f);
+            return (asked > 0.f) ? asked : REGIR_CELL_SIZE;
+          }();
+#else
+          constexpr float cell_size = REGIR_CELL_SIZE;
+#endif
           // dev: spec:rtxdi-lib@b67f61c:Include/Rtxdi/ReGIR/ReGIR.h:129: localLightSamplingFallbackMode UNIFORM, not
           // Power_RIS, outside the onion: b4 has no light PDF texture (at most 128 lights; rt_rtxdi_bridge.hlsli's
           // header).
@@ -4393,14 +4406,14 @@ class RtScene12 {
           ReGIR_Parameters parameters = {.commonParams = {.localLightSamplingFallbackMode = REGIR_LOCAL_LIGHT_FALLBACK_MODE_UNIFORM,
                                                           .risBufferOffset = context.GetReGIRCellOffset(),
                                                           .lightsPerCell = REGIR_LIGHTS_PER_CELL,
-                                                          .cellSize = REGIR_CELL_SIZE,
+                                                          .cellSize = cell_size,
                                                           .samplingJitter = 0.f,
                                                           .localLightPresamplingMode = REGIR_LOCAL_LIGHT_PRESAMPLING_MODE_UNIFORM,
                                                           .numRegirBuildSamples = REGIR_BUILD_SAMPLES}};
           for (size_t index = 0; index < calculated.regirOnionLayers.size(); ++index) {
             parameters.onionParams.layers[index] = calculated.regirOnionLayers[index];
-            parameters.onionParams.layers[index].innerRadius *= REGIR_CELL_SIZE;
-            parameters.onionParams.layers[index].outerRadius *= REGIR_CELL_SIZE;
+            parameters.onionParams.layers[index].innerRadius *= cell_size;
+            parameters.onionParams.layers[index].outerRadius *= cell_size;
           }
           std::ranges::copy(calculated.regirOnionRings, parameters.onionParams.rings);
           parameters.onionParams.numLayerGroups = static_cast<uint32_t>(calculated.regirOnionLayers.size());
