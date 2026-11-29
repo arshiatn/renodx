@@ -20107,6 +20107,14 @@ heading text are in HANDOFF_ARCHIVE.md)
           Re-checks DONE: x10c_ AGREE; rg_ GO, no MUST (59 / 59 re-run; D4-2's read branch run once in memory on kept
           plays = CARRIES 0.768, round 19's number: self-test-only cover accepted). -> gl_ D4 STARTED 03:51 (pins
           checked before the lock; verdict by the frozen d4_plan.md -> scratch\gl_\j3\d4.md).
+          D4 DONE 04:00 (gl_, scratch\gl_\j3\d4.md; pins matched, 8 / 8 sound, lock 7.6 min, ~8 GB, D: 894 free):
+          CAUSE CONFIRMED = the permuted temporal hop -> F-T1, BOTH halves: d4-1 (PERMUTE off, flags 0x482E2DD9 as
+          expected) removed 1.005 +- 0.008. (i) ContactShade move vs (ii) approximate origin NOT split: d4-2 UNJUDGED
+          (NO_CONTACT changes the reference: ref_mean bc464c07f78edd6f != twin-f's). d4-4 UNJUDGED (switch not taken).
+          d4-3 (Validate's cuts) -0.000 and d4-5 (Validate whole) 0.042 DO NOT CARRY. -> F-T1 code (ft1_, Opus High,
+          rt_path.hlsli only: the 4-arg ReuseTarget :1301 + the neighbour's own origin :1287; Ouyang 2021 + RTXDI) +
+          x10c_ pre-registers the F-T1 proof + G's leaf-matched re-gate, both STARTED 04:01 -> Opus xHigh + Sonnet
+          High reviews -> j23p_ builds play5_ + scripts -> gl_ -> w4b2_1128 merge (X10 + F-T1) -> wave 2.
           J3 RUN 2 DONE 00:34 (gl_, scratch\gl_\j3\verdict2.md): X09 gate exit 1. e4 FAIL (control / fixed moved
           -25.886 %, limit 14.327 %, expected up, went DOWN); e5 CONTROL FAILED TO FAIL (no texel moved between the
           hold-outs); e4off PASS +71.265 % (limit 0.2 %, up). Digests PASS, 12 cost plays reused, Nsight retry exit 0, no
