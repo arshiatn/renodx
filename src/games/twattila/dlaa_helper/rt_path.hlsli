@@ -800,7 +800,8 @@ float3 PathRadiance(float3 origin, float3 direction, float range, float3 sky_cal
     // light as without it.
     // src: RTXPT PathTracerSample.hlsl:152-154 (MaybeReorderThread(hit, hint, 1) at every bounce, a miss shaded inline
     // before it) and SERUtils.hlsli:43-52 (FromRayQuery); hlsl-specs 0027 "HitObject::FromRayQuery", "MaybeReorderThread
-    // with HitObject and coherence hint". No code copied.
+    // with HitObject and coherence hint". No code copied. src: this repo's talesofarise/rt_path.hlsli:40-48 and :101
+    // (REORDER: FromRayQuery + MaybeReorderThread(hit, hint, 4) at a path's first hit, the hint from its instance).
     // dev: RTXPT sets the hit group's shader table index (its materials' closest-hit records); ours has no hit group
     // records, and a HitObject from a RayQuery with none set needs no valid record (0027 "MaybeReorderThread with
     // HitObject"), so the sort is the hit's own (implementation-defined); the hint is ours, the unseen route's branch.
@@ -1323,12 +1324,13 @@ void PathTraceTexel(uint2 id) {
   // AO's, their plain mean (kept in the bounce for ReuseTexel to add).
   const bool sky_apart = (path_flags & PATH_SKY_APART) != 0u;
   const bool sky_samples = (path_flags & PATH_AMBIENT) != 0u && !sky_apart;
-  // ours: the Own Sky Rays turn is interleaved gradient noise by analogy with rt_trace's AO turn (v96: Ray
-  // Reconstruction's residual a third of white noise's; denoisers R25 / R26); unmeasured for these rays (X20's IGN
-  // table). SKY_TURN_WHITE (a lab arm, never build.ps1's; G6's numbers in motion): under Ray Reconstruction white noise
-  // instead, DIM_BAND_JITTER's free index 1. dev: the paths' constants carry no RECONSTRUCTED bit (rt_d3d12.hpp's
-  // settings word for them: TRACE_NRD_BOUNCE | RT_MICROMAPS), so PATH_PERMUTE stands for it (set with ReSTIR GI under
-  // Ray Reconstruction, ATN's paths): without ReSTIR GI the arm is today's turn.
+  // dev: the Own Sky Rays turn is interleaved gradient noise, a knowing departure from the Ray Reconstruction guide
+  // (3.5, pp. 17-18), by analogy with rt_trace's AO turn (v96: Ray Reconstruction's residual a third of white noise's;
+  // denoisers R25 / R26); unmeasured for these rays (X20's IGN table; G6's numbers to ATN). SKY_TURN_WHITE (a lab
+  // arm, never build.ps1's; G6's numbers in motion): under Ray Reconstruction white noise instead, DIM_BAND_JITTER's
+  // free index 1. dev: the paths' constants carry no RECONSTRUCTED bit (rt_d3d12.hpp's settings word for them:
+  // TRACE_NRD_BOUNCE | RT_MICROMAPS), so PATH_PERMUTE stands for it (rt_d3d12.hpp:4232, RT_PATH_RECONSTRUCTED with
+  // ReSTIR GI, ATN's paths): without ReSTIR GI the arm is today's turn.
 #if defined(SKY_TURN_WHITE)
   const float turn = ((path_flags & PATH_PERMUTE) != 0u) ? Random(uint4(id, frame, DIM_BAND_JITTER + 1u))
                                                          : InterleavedGradientNoise(float2(id));
