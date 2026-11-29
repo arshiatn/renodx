@@ -307,27 +307,39 @@ bool Occluded(float3 origin, float3 direction, float range, uint instances) {
     }                                                                                                \
   }
 
-// TRACE_NEAREST for rt_trace's sun rays (soft sun shadows without RR or Light Through Leaves, the sheets' and the
-// leaves' layers, NRD's blocker distance; under RR or hard shadows the sun takes Occluded): past MAX_CANDIDATES
-// alpha-tested surfaces the query ends with the nearest passed so far, as TRACE_SURFACE_TESTED does (Q5 row 7 (4),
-// cost_caps_q5.md: the last counting committed the 65th candidate and every later one, a blocker where none passed and
-// the wrong NRD / soft-shadow distance). CONTROL_TRACE_NEAREST_65TH: TRACE_NEAREST, as before.
-#if defined(CONTROL_TRACE_NEAREST_65TH)
-#define TRACE_NEAREST_PASSED(query, ray, instances) TRACE_NEAREST(query, ray, instances)
-#else
-#define TRACE_NEAREST_PASSED(query, ray, instances)                       \
+// An alpha-tested query's nearest passed hit (its query, committed): past `candidates` alpha-tested surfaces it ends
+// with the nearest passed so far. TRACE_NEAREST_PASSED and TRACE_SURFACE_TESTED.
+#define TRACE_TESTED(query, ray, ray_flags, instances, candidates)        \
   SCENE_QUERY(RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES) query;                 \
-  query.TraceRayInline(scene, scene_ray_flags, (instances), (ray));       \
+  query.TraceRayInline(scene, (ray_flags), (instances), (ray));           \
   {                                                                       \
-    uint trace_candidates = 0u;                                           \
+    uint tested_candidates = 0u;                                          \
     while (query.Proceed()) {                                             \
-      if (++trace_candidates > MAX_CANDIDATES) {                          \
+      if (++tested_candidates > (candidates)) {                           \
         query.Abort();                                                    \
       } else if (CANDIDATE_PASSES(query)) {                               \
         query.CommitNonOpaqueTriangleHit();                               \
       }                                                                   \
     }                                                                     \
   }
+
+// TRACE_NEAREST for rt_trace's sun rays (soft sun shadows without RR or Light Through Leaves, the sheets' and the
+// leaves' layers, NRD's blocker distance; under RR or hard shadows the sun takes Occluded): past MAX_CANDIDATES
+// alpha-tested surfaces the query ends with the nearest passed so far, as TRACE_SURFACE_TESTED does (Q5 row 7 (4),
+// cost_caps_q5.md: the last counting committed the 65th candidate and every later one, a blocker where none passed and
+// the wrong NRD / soft-shadow distance). CONTROL_TRACE_NEAREST_65TH: TRACE_NEAREST, as before.
+// TRACE_NEAREST_UNCAPPED (a lab arm for G1, never a player's): TRACE_NEAREST_PASSED without the cap, the exact alpha
+// test along the ray: the reference the fix and CONTROL_TRACE_NEAREST_65TH are judged against.
+#if defined(TRACE_NEAREST_UNCAPPED)
+static const uint TRACE_NEAREST_CANDIDATES = 0xFFFFFFFFu;
+#else
+static const uint TRACE_NEAREST_CANDIDATES = MAX_CANDIDATES;
+#endif
+#if defined(CONTROL_TRACE_NEAREST_65TH)
+#define TRACE_NEAREST_PASSED(query, ray, instances) TRACE_NEAREST(query, ray, instances)
+#else
+#define TRACE_NEAREST_PASSED(query, ray, instances) \
+  TRACE_TESTED(query, ray, scene_ray_flags, instances, TRACE_NEAREST_CANDIDATES)
 #endif
 
 // Whether a solid surface lies along a ray: alpha-tested ones are culled in the hardware (the solid parts of leaves with
@@ -378,19 +390,7 @@ bool SurfaceOccluded(float3 origin, float3 direction, float range) {
 // solid parts among them (an alpha test for every candidate nearer than the hit, grass by the dozen, made them cost up
 // to 30 ms a frame, ATN 2026-10-29), and the solid cut-outs where their alpha test passes (X10, below); else
 // alpha-tested, at most MAX_CANDIDATES (TRACE_SURFACE_TESTED; with micromaps too where the leaves have none).
-#define TRACE_SURFACE_TESTED(query, ray)                                    \
-  SCENE_QUERY(RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES) query;                   \
-  query.TraceRayInline(scene, RAY_FLAG_NONE, NO_GRASS_SMOKE, (ray));        \
-  {                                                                         \
-    uint surface_candidates = 0u;                                           \
-    while (query.Proceed()) {                                               \
-      if (++surface_candidates > MAX_CANDIDATES) {                          \
-        query.Abort();                                                      \
-      } else if (CANDIDATE_PASSES(query)) {                                 \
-        query.CommitNonOpaqueTriangleHit();                                 \
-      }                                                                     \
-    }                                                                       \
-  }
+#define TRACE_SURFACE_TESTED(query, ray) TRACE_TESTED(query, ray, RAY_FLAG_NONE, NO_GRASS_SMOKE, MAX_CANDIDATES)
 #if defined(OPACITY_MICROMAPS) && !defined(CONTROL_SURFACE_CUT_OUTS_CULLED)
 // TRACE_SURFACE's hit with opacity micromaps, read as a RayQuery's committed one (its callers' query.Committed*()).
 struct SurfaceHit {
