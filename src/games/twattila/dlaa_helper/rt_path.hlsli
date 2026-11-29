@@ -477,7 +477,12 @@ float3 LocalLights(float3 surface, float3 normal, uint4 seed) {
 #if defined(PATH_REGIR)
 #include "./rt_rtxdi_bridge.hlsli"
 #define TORCH_REGIR (TORCH_LIGHT_IN_PATHS && (lights_in_bounce & LIGHTS_REGIR) != 0u)
-static const uint TORCH_CANDIDATES = 2u;  // a surface's picks from its cell, resampled
+// A surface's picks from its cell, resampled.
+// src: spec:rtxdi@fdbd9b3:Samples/FullSample/Source/RenderPasses/LightingPasses/LightingPasses.cpp:58-59 RTXDI's path
+// tracer's secondary surfaces: ReGIR_RIS, numLocalLightSamples 2. Measured (B12C2, pdi3_): total +0.06 ms day
+// [G-1125-123] (over the +0.05 budget) / +0.04 night [G-1125-126]; noise p75 x1.001 / x1.071 at 29 / 128 lights
+// (row-off base x1.149 / x1.229); E4 128 paired -0.0105 +- 0.036, its mean ~1 % below the base.
+static const uint TORCH_CANDIDATES = 2u;
 #else
 #define TORCH_REGIR false
 #endif
@@ -609,6 +614,9 @@ float3 SeenDiffuseLight(uint2 pixel, float3 world, float3 normal, float3 albedo,
   float3 light_leaving = SunLit(surface, world, normal, albedo, 0.f, visibility) + albedo * ScreenSky(world, normal);
   if (TORCH_LIGHT_IN_PATHS && (path_flags & PATH_LOCAL_LIGHTS) != 0u) {
 #if defined(PATH_REGIR)
+    // ours: T1 (PT DI step 3, design 4): a screen hit takes rt_lights' torch light at its pixel (that tile's listed
+    // lights' LightArriving times rt_lights' kept visibility bits, its own temporal reuse), no ray; probe seen / unseen
+    // x1.07 at 29 / 128 lights (pd3r_ S5: gate not met, the base neither).
     const float4 traced = ((lights_in_bounce & LIGHTS_TORCH_IRRADIANCE) != 0u) ? torch_irradiance[pixel] : 0.f;
     if (traced.a > 0.f) return light_leaving + albedo * traced.rgb;
 #endif
@@ -1236,6 +1244,9 @@ void PathTraceTexel(uint2 id) {
   // AO's, their plain mean (kept in the bounce for ReuseTexel to add).
   const bool sky_apart = (path_flags & PATH_SKY_APART) != 0u;
   const bool sky_samples = (path_flags & PATH_AMBIENT) != 0u && !sky_apart;
+  // ours: the Own Sky Rays turn is interleaved gradient noise by analogy with rt_trace's AO turn (v96: Ray
+  // Reconstruction's residual a third of white noise's; denoisers R25 / R26); unmeasured for these rays (X20's IGN
+  // table).
   const float turn = InterleavedGradientNoise(float2(id));
   const float band_jitter = Random(uint4(id, frame, DIM_BAND_JITTER));
   float3 sky = 0.f;
