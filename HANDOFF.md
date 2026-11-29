@@ -19243,6 +19243,11 @@ heading text are in HANDOFF_ARCHIVE.md)
           per -Check. Deviation: the apply's DSV read-only for stencil too (refuses if the host writes stencil).
           Coord: the bound is the 5090's -> gl_ hardware --dump of the 3 passes (~3 GPU min) + rt1_ (Opus xHigh
           review; also: could a binding error explain the one-step spread?) STARTED 06:40.
+          gl_ T1 on the 5090 DONE 06:40 (scratch\gl_	1erdict.md; ~1 GPU min; 53 MB check_hw_*.bin kept): all 3
+          WITHIN the 0.1 % bound: ao_bitmask 13 / 4665600 (0.0003 %, largest 0.03125), light_bounce_trace 111 /
+          518400 (0.0214 %, largest 0.272), light_bounce_apply 0 / 7397800 + coverage EQUAL -> WARP's 7-8 % = WARP's
+          rounding. T1 done-when (coord): WARP lines REPORT, the bound judged on the 5090 (now met); the bound itself
+          unchanged. rt1_ told; its review continues.
         - [ ] S1 Bend LDS tier: decide after the sss_bend twin trace (drops out if registers already cap at <= 6
           groups); _steps tier by the grid's slot need. Owner: lane S.
         - [ ] A1 / A2, B6 (before B1; B6 + B1 both write light_bounce.hpp: one writer, in order), R2b + R4 (SPD:
