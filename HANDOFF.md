@@ -19235,6 +19235,14 @@ heading text are in HANDOFF_ARCHIVE.md)
           now (new files only) -> D1 (spike S0-a/b/c first) after S1 merges -> D2 -> T1b / T2 -> P1 -> G1.
           -> t1_ (Opus High: testbin\d11d_twin\draw_twin.cpp + build.ps1 + testbin\d11_twin_common.hpp; WARP
           -Check on C1 15900) STARTED 06:17.
+          t1_ DONE (22 min; new files only: testbin\d11_twin_common.hpp, testbin\d11d_twin\draw_twin.cpp + build.ps1;
+          draw_twin.exe 1282f79e2c2a932b; dxbc csos == the capture build's): WARP -Check C1 15900: ao_bitmask 7.06 %
+          apart (1.21 % > 1 step, exactly one AO sector, even up / down), trace 8.26 % (3.46 %), apply 7.72 % (0.11 %)
+          -> all UNJUDGED vs the 0.1 % bound (unchanged); apply coverage EQUAL pixel for pixel (7397800). t1_: WARP's
+          round-to-zero conversion vs the 5090 (inference) + ALU precision. G1 cost ~2.5 GPU min a pass, ~107 MB
+          per -Check. Deviation: the apply's DSV read-only for stencil too (refuses if the host writes stencil).
+          Coord: the bound is the 5090's -> gl_ hardware --dump of the 3 passes (~3 GPU min) + rt1_ (Opus xHigh
+          review; also: could a binding error explain the one-step spread?) STARTED 06:40.
         - [ ] S1 Bend LDS tier: decide after the sss_bend twin trace (drops out if registers already cap at <= 6
           groups); _steps tier by the grid's slot need. Owner: lane S.
         - [ ] A1 / A2, B6 (before B1; B6 + B1 both write light_bounce.hpp: one writer, in order), R2b + R4 (SPD:
