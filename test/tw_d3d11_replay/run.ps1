@@ -1,12 +1,20 @@
 # The D3D11 pass replay (replay.cpp; d3d11_pass_speed.md 3.3) built for x86 or amd64 into the test-exe folder, the Bend
 # race-map csos (sss_bend*.cs_5_0.hlsl with BEND_SSS_RACE_MAP, the add-ons' fxc flags) beside it. Needs the add-on's
 # embedded shaders (build32\twattila.include for x86, build\twattila.include for amd64: build renodx-twattila first).
-#   run.ps1 -Architecture x86 -Warp                 builds, then the self test on WARP
-#   run.ps1 -Architecture amd64 -Arguments '--exact','D:\Dev\d11_dumps\...\frame_000123'
-#   run.ps1 -Architecture amd64 -BuildOnly -Out <folder>   builds the csos and replay.exe there, runs nothing
-# -RaceSlots: the race map's writer slots a pixel (BEND_SSS_RACE_SLOTS, even, 2..30), for the csos and replay.exe alike.
-param([ValidateSet('x86', 'amd64')][string]$Architecture = 'x86', [switch]$Warp, [string[]]$Arguments, [switch]$BuildOnly,
-      [ValidateScript({ $_ -ge 2 -and $_ -le 30 -and $_ % 2 -eq 0 })][int]$RaceSlots = 16,
+#   run.ps1 -Warp                                   builds amd64, then the self test on WARP (its dumps: <out>\amd64\self_test)
+#   run.ps1 -Architecture x86 -Warp                 the same for x86 (the self test's 320 x 180; x86 refuses 4K race maps)
+#   run.ps1 -Arguments '--exact','D:\Dev\d11_dumps\...\frame_000123'
+#   run.ps1 -BuildOnly -Out <folder>                builds the csos and replay.exe there, runs nothing
+# -RaceSlots: the race map's writer slots a pixel (BEND_SSS_RACE_SLOTS, even, 2..20: at 4K more than 20 make each half
+# pass 2 GB, which CreateBuffer refuses), for the csos (race_map_s<N>\, the only folder name replay.exe takes) and
+# replay.exe alike.
+# Beside the exe: includes.txt, the repository's files replay.cpp includes (clang-cl /showIncludes), and a printed line of
+# those changed since the capture's commit (620049332: a report, never a verdict; d3d11_draw_replay.md 2.3). C++ includes
+# only: the embedded shaders' HLSL sources (the embeds are built from them) never appear in it.
+# x86 in a worktree: build32\twattila.include may be a junction to build\twattila.include (d1_1129's: the embeds are the
+# same bytes); remove it as a link alone (cmd /c rmdir) before any recursive delete there.
+param([ValidateSet('x86', 'amd64')][string]$Architecture = 'amd64', [switch]$Warp, [string[]]$Arguments, [switch]$BuildOnly,
+      [ValidateScript({ $_ -ge 2 -and $_ -le 20 -and $_ % 2 -eq 0 })][int]$RaceSlots = 16,
       [string]$Out = 'C:\Users\arshi\.claude\projects\D--Dev-renodx\tools\tw\testbin\scratch\d11i_\replay')
 $ErrorActionPreference = 'Stop'
 # A build-only run never replaces the default folder's exe (other rounds' runs use it): it names its own.
@@ -20,7 +28,7 @@ $cache = Join-Path $repoRoot $(if ($Architecture -eq 'x86') { 'build32\CMakeCach
 $fxc = (Select-String -LiteralPath $cache -Pattern '^FXC_BIN:FILEPATH=(.*)$').Matches[0].Groups[1].Value
 
 # The race-map build: every Bend wrapper (both S1 groupshared tiers) as the add-on compiles them, plus the define.
-$csos = Join-Path $build 'race_map'
+$csos = Join-Path $build "race_map_s$RaceSlots"
 New-Item -ItemType Directory -Force -Path $csos | Out-Null
 $flags = @('/D', '__SHADER_TARGET_MAJOR=5', '/D', '__SHADER_TARGET_MINOR=0', '/DNDEBUG', '/Gec', '/nologo', '/O3', '/Qstrip_reflect', '-E', 'main',
            '-T', 'cs_5_0', '/D', 'BEND_SSS_RACE_MAP', '/D', "BEND_SSS_RACE_SLOTS=$RaceSlots")
@@ -42,12 +50,29 @@ Push-Location -LiteralPath $build
 try {
   $ErrorActionPreference = 'Continue'
   $triple = if ($Architecture -eq 'x86') { 'i686-pc-windows-msvc' } else { 'x86_64-pc-windows-msvc' }
-  & 'C:\Program Files\LLVM\bin\clang-cl.exe' "--target=$triple" /nologo /std:c++20 /EHsc /O2 /MT /DNOMINMAX /DWIN32=1 "/DBEND_SSS_RACE_SLOTS=$RaceSlots" -Wno-deprecated-declarations `
-    /I $repoRoot /I $include /I "$repoRoot\external\reshade" /I "$repoRoot\external\frozen\include" /I "$repoRoot\external\Detours\include" `
-    /I "$repoRoot\external\gtl\include" /I "$repoRoot\external\json\include" /I $nvapi (Join-Path $PSScriptRoot 'replay.cpp') /Fe:replay.exe `
-    /link /OPT:REF /OPT:ICF user32.lib d3d11.lib d3d12.lib dxgi.lib d3dcompiler.lib $nvapiLib
-  if ($LASTEXITCODE -ne 0) { throw 'replay compile failed' }
+  $source = Join-Path $PSScriptRoot 'replay.cpp'
+  $compiled = & 'C:\Program Files\LLVM\bin\clang-cl.exe' "--target=$triple" /nologo /std:c++20 /EHsc /O2 /MT /DNOMINMAX /DWIN32=1 "/DBEND_SSS_RACE_SLOTS=$RaceSlots" -Wno-deprecated-declarations `
+    /showIncludes /I $repoRoot /I $include /I "$repoRoot\external\reshade" /I "$repoRoot\external\frozen\include" /I "$repoRoot\external\Detours\include" `
+    /I "$repoRoot\external\gtl\include" /I "$repoRoot\external\json\include" /I $nvapi $source /Fe:replay.exe `
+    /link /OPT:REF /OPT:ICF user32.lib d3d11.lib d3d12.lib dxgi.lib d3dcompiler.lib $nvapiLib 2>&1
+  $exitCode = $LASTEXITCODE
   $ErrorActionPreference = 'Stop'
+  # The include lines into includes.txt (the repository's files, repository-relative), the other lines printed.
+  $included = @($source)
+  foreach ($line in $compiled) {
+    if ("$line" -match '^Note: including file:\s*(.+)$') { $included += $Matches[1].Trim() } else { Write-Host "$line" }
+  }
+  if ($exitCode -ne 0) { throw 'replay compile failed' }
+  $rootPrefix = $repoRoot.TrimEnd('\') + '\'
+  $files = @($included | ForEach-Object { [System.IO.Path]::GetFullPath($_) } |
+             Where-Object { $_.StartsWith($rootPrefix, [System.StringComparison]::OrdinalIgnoreCase) } |
+             ForEach-Object { $_.Substring($rootPrefix.Length).Replace('\', '/') } | Sort-Object -Unique)
+  Set-Content -LiteralPath (Join-Path $build 'includes.txt') -Value $files -Encoding utf8
+  # The submodules' and build folders' files are not this repository's (git refuses a path inside a submodule).
+  $tracked = @($files | Where-Object { $_ -notmatch '^(external|build[^/]*)/' })
+  $changed = @(& git -C $repoRoot diff --ignore-submodules=all --name-only 620049332..HEAD -- @tracked)
+  "changed since 620049332: $(if ($changed) { $changed -join ' ' } else { 'none' })"
+  '  (C++ includes only: the embedded shaders'' HLSL sources are not in that list)'
 } finally {
   Pop-Location
 }
