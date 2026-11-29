@@ -761,7 +761,7 @@ Rebuild it when boxes change; the boxes themselves are the record.
 - REFERENCE DISK (ATN): J0 ~100 + X08 ~108 + J2 up to ~255 + J3 ~75 = ~540 GB of r ... | ATN
 - DISK USE (ATN 11-28: 'why so much space? we are wasting'; 'older or next GPU stu ... | del_ / uslp_ -> coord
 - F-T1K reset fidelity (sft1k_ NIT 6, lab-only): after ResetTo, set 1 of the kept ... | coord
-- DiSTORE GUARD TRACE (rrd_ S5): rt_di_shade.hlsl's NaN / half-overflow guard is p ... | coord -> ATN
+- DiSTORE GUARD TRACE (rrd_ S5): rt_di_shade.hlsl's NaN / half-overflow guard is p ... | the next helper writer slot (rt_di_shade
 - gq2_ W3 PART 2 RE-SCRIPT INPUTS (path_: gq2_ unreachable): path_'s P3 stem names ... | coord -> the W3 part 2 scripter
 - O-SR2 NEEDS A POST-X26 CAPTURE (jw2_ J3 INVALID): the day1 capture was made on d ... | coord -> the next day1 capture run
 - F-T1 moving-frame deviations + edge / box cases (j23p_ 'Round 23' step 5b: Start ... | coord
@@ -20843,7 +20843,9 @@ heading text are in HANDOFF_ARCHIVE.md)
           (no amend). -> Sonnet final of both (next free slot) -> merge.
         - [ ] DiSTORE GUARD TRACE (rrd_ S5): rt_di_shade.hlsl's NaN / half-overflow guard is proven never to fire by the
           pdf_1127-S6 census, but has no one-frame trace showing when it fires (the guard rule). Either ATN says the
-          census is enough, or a one-frame trace line is added (helper writer). Owner: coord -> ATN.
+          census is enough, or a one-frame trace line is added (helper writer). ATN 11-29: ADD the one-frame trace
+          (a count of the pixels the guard changed, in frame_trace's one-frame report; no live counter). Owner: the
+          next helper writer slot (rt_di_shade.hlsl + its trace line), after wave 2's merges.
           rfw2_ DONE (~20 min; Opus xHigh plan review): GO after 5 MUSTs (scratch\rfw2_\review.md, coord decisions
           marked). M1 G1 fail-closed (reach settings named, uncapped TRACE_NEAREST exact arm, equal = INVALID, merge
           only if closer to exact else ATN; TraceSurface :420 leg stays on Occluded's rule until wave 3). M2 W2-8
@@ -20875,6 +20877,9 @@ heading text are in HANDOFF_ARCHIVE.md)
           OK; Q6 NO clock locking (his 2200 MHz UV curve, never above it); Q8 X10 cut-outs by his eye at GB4 OK;
           Q1 deletes: his answer within ~60 min; Q7 race-map slots: asked the difference (answered: 16 keeps every
           writer's value, 4 only counts past 4 writers; VRAM / RAM only).
+          ATN 11-29 08:50: Q7 = 16 SLOTS ('plenty of VRAM and RAM'); the DiStore guard gets a one-frame trace (his
+          'sure, add a trace'); asked why GPU jobs write GB to the SSD (answered: picture compares across processes +
+          Nsight proofs; GPU-side judging proposed as a tooling item, all_plans 12).
           trace_ DONE (~31 min; trace__1129 pushed, base dfb010143; handback trace__handback.md): T1 575dab16a
           cites (item 12's lines are code: untouched; ~:11556 wrapped), T2 fac6f8806 @regir on G5's two lines (p5_dxil
           on a COPY, 64 / 64 listings same), T3 3e660e0c1 DRED in the player on by default (--no-dred last turns it
