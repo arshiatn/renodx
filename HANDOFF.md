@@ -20650,6 +20650,12 @@ heading text are in HANDOFF_ARCHIVE.md)
           f88c98e42, 121 headers = round 5's) -> branch from w4b2_1128 747223522 + cherry-pick 43981f029..f88c98e42
           (tree 68ec8aa5a) -> --no-ff into atn-mods (the j3h_ commits are already there: git cherry '-'; merge-tree
           clean) -> main-tree builds -> wave 2. ATN report: the +0.04 ms, the 132.7 MB, f16 half (66.4 MB) on offer.
+          ft1_ round 7 DONE: helper at f88c98e42 builds (0 warnings), 121 headers = round 5's; exe e3deb617be0d41dd;
+          no no-GPU smoke reaches RestoreResources (ResetTo needs a D3D12 device) -> compiled, not run.
+          MERGED 07:34: ft1k_m1129 (747223522 + 7 cherry-picks, tree 68ec8aa5a = ft1_'s proof) -> atn-mods
+          5d88c1ff1 (--no-ff, pushed; rt_d3d12.hpp auto-merged with atn-mods' own changes). -> ft1_ round 8
+          (main-tree build check in a clean worktree: helper REF / REC / PROBE + shipping, 121 headers vs
+          f88c98e42's, twattila amd64) STARTED 07:34.
         - [ ] F-T1 moving-frame deviations + edge / box cases (j23p_ 'Round 23' step 5b: StartPast + the non-planar
           start on this frame's camera / TLAS under motion): prove on a moving recording before F-T1's Start Past
           half or a moving-camera claim. Owner: coord.
