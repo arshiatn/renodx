@@ -19371,6 +19371,11 @@ heading text are in HANDOFF_ARCHIVE.md)
           MUST: build.ps1:64-65 a missing embed passes ('not compared') -> throw. SHOULDs: a march that never ran
           exits 3 / 0 (-> twin-changed <= bound x covered = exit 5); bad-input UB (args formula, waves_y wrap,
           size_t, finite settings, blob sizes); pin -Tree to d274d035f + clean. 8 NITs. -> t1_ T2 round 2 STARTED 08:00.
+          t1_ T2 round 2 DONE (~6 min): draw_twin.cpp 9175831ab8f2eaff, build.ps1 6199d59f73fbeac5; exe 6e7ed8a5154394af.
+          MUST + 3 SHOULDs + NITs in (missing embed throws; twin-own vacuity exit 5 every pass; args = sss_lights'
+          formula, monotone first groups, waves_y / offsets bounded, finite render size, blob sizes; -CaptureCommit
+          d274d035f + clean tree). WARP C3 + C1 (-Frames 4) exit 0, counts = round 1; negative tests throw. -> st1_
+          (Sonnet High final of T2) STARTED 08:07 -> gl_ -Hardware C3 (T2) + C1 (T1 on 6e7ed8a5).
           -> d1_ (Opus High, branch d1_1129 from 4047811f6): D1 spike S0-a (amd64 on HEAD + the capture tree, no src\
           edit) + S0-b (WARP, ao.draw#0 / bounce.sun_draw#3 of C1 15900, sss.lights#4 of C3 24120) STARTED; stops
           before S0-c (gl_, 5090, <= 2 GPU min).
