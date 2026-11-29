@@ -19022,6 +19022,12 @@ heading text are in HANDOFF_ARCHIVE.md)
           rd11p_ re-check GO (27 pins pinned, twin only from testbin\d11s_twin, nothing writes to D:). Coordinator:
           the plan-level D11P- ids satisfy 'no GPU number without a gate id' for this job (gpu_gate.py is in the
           read-only gates folder; ATN may say otherwise). -> gl_ Profile -> H0 -> AA -> Twin STARTED 04:25.
+          gl_ chain STOPPED at H0 ~04:3x (scratch\gl_\d11p\verdict.md; pins matched; ~63 MB on C:): D11P-PROFILE
+          SAME (exit 0); D11P-H0 FAIL (exit 1): sss.compute#1 sss.penumbra DIFFERS on 6 / 8 frames (C2a / C2b / C3 =
+          the extended / find segments, 4104-30980 bytes apart vs the race-map build); C1 frames + containment +
+          control PASS; UNJUDGED only the planned ones. Race pixels 0.28-0.33 % (C1 / C3), 1.35-1.41 % (C2a / C2b).
+          AA + Twin not run. Verdict stands (no rule change after data). -> rd11p_ root cause (Opus xHigh, CPU: race
+          vs shader vs replay input vs CB; fix = Rev 2 rule for new data only) STARTED 04:29.
         - [ ] Draw-hosted replay (ao.draw, bounce.sun_draw, sss.lights) + AO / bounce twins: needed before A1 / A2 /
           B6 / B1-B3 / torch proofs (fix tooling now: design first, Opus xHigh). Owner: coordinator -> a tool lane.
         - [ ] S1 Bend LDS tier: decide after the sss_bend twin trace (drops out if registers already cap at <= 6
