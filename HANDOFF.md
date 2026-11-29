@@ -19202,6 +19202,19 @@ heading text are in HANDOFF_ARCHIVE.md)
           1920 unchanged (adds only; base csos = Attila's). Built only: 6 .addon64 + 2 .addon32; nothing installed /
           stamped. Worktree s1p_1129 kept (junctions). -> rs1p_ (Opus xHigh review: X0 carry-over per host's include
           path, the duplicate SAMPLE_COUNT define) STARTED 07:11 -> Sonnet final -> merge.
+          rs1p_ DONE (Opus xHigh): GO after 1 MUST (rule only, no bytes): drop the dead `#define SAMPLE_COUNT 512`
+          (Attila's *_short already defines it; a change there = 80 X1519 warnings + a stale 512; no /WX). Gate 1
+          re-checked 160 / 160; each host's own embed path has sss_bend_short.h; all 7 TW add-ons carry the _short
+          bytes (branch taken); same C++ + inputs; the steps-tier check matches bend_sss_gpu.hlsli:601-622 for any
+          integer widths (incl. WH3's learned render width); torches + WH2 atlas consistent; Divinity 1 parity only
+          (never Installs; no sss_bend bytes linked). PROOF SCOPE (SHOULD 1): the hosts get exactly Attila's: X0 =
+          100 % render share, plain + extended_find (4 planned UNJUDGED); *_steps tiers, torches, extended / _auto /
+          _auto_find rest on W + pick_check.py; WH3 below 100 % on that analysis, not a dump. Wave 2 note: Tales'
+          ue_screen_space_shadows.hpp:19 includes Attila's header (shorts there flip Attila's __has_include,
+          harmless: never Installs); their own picks (:248) need the shared tier test. Release: re-run gate 1 on
+          the release tree, stamp + S1 mark; Rome II / Thrones now ahead of M10: every 32-bit build from now ships
+          S1 (build32 + mark); 6 hosts need a 'New:' line; Divinity 1 none. -> s1p_ round 2 (MUST + NIT comment +
+          brief fix; fxc /P equality now, gate-1 rebuild after D6) STARTED 07:19 -> Sonnet final -> merge.
         - [ ] S1 open items: (a) a third tier (rs1_: 1088 = 1216 slots, 9.5 KB; Quality <= 508, DLAA 960, Ultra Perf 480;
           one slot-need number + a tier table; after S1's T report); (b) W adds
           test\tw_screen_space_shadows on WARP? (rs1_: yes -> in round 2); (c) T's --time has no constant-check bypass if HEAD's replay voids
