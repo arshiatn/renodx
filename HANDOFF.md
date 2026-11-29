@@ -21174,6 +21174,21 @@ heading text are in HANDOFF_ARCHIVE.md)
           :52-56, stage() :193, exit 5 stops the part, g6_job :132-140 / :155-166 / :173; 4 self-test cases, 12 in all);
           P2 docstring :33-35. Pins: g6_verdict 38C97998 (new), g1_verdict 49377DAC (same). Dry runs 0 x 3. -> sk2_
           RESUMED 10:22 (pan second key + still-path delta check + R1).
+          CHAIN 2 DONE 10:23 (coord, SC\coord_\chain_G*.log): G7 exit 1 (X19 below the floor at 4K, a fix, stays on;
+          9 min). G8 exit 0 (lock 10:12:47-10:18:53): PASS support (defensive candidates differ from Eq. 37's); REPORT
+          X07 for ATN: E4 quality only, mean EQUAL on every mask, noise lower on none / higher on none (A/A SD-ratio
+          0.59-1.70), outliers no change; fa2_ B8 lit-wall control frame not run (no harness scene, a j23p_ ask). G4
+          exit 1 (3 min): PASS target (no reuse reads the copy, 8 / 8), PASS 3a (the fix reads the copy 8 / 8), CONTROL
+          FAILED TO FAIL (stored light passes in 6 of 8: r0 / r1 fail, r2-r7 pass) -> no proof from this scene (rules
+          pre-registered: no change); REPORT X03 green fix / target - 1 = -6.02 % (floor 35.18 %, within), red spread fix
+          0.0643 / control 0.8753 / target 0.0021; nocopy fix == control (3a inert without the copy); lamp latent.
+          Post-check: 82 saved helper logs + events of chain 2: no 'GPU reset', no events. -> G4's control needs a
+          stronger scene (path_ + j23p_: a must-fail that fails 8 / 8) = a NEW pre-registered G4b; owner coord -> path_.
+          PATTERNS 10:25: run_evidence.py 48B343C7 -> 4657E8B8 (+ 'GPU reset'; pins renewed in g2_job x2, g4_job x2,
+          g8_job x1), g9_verdict.py 7E064811 -> 884F9440 (+ 'GPU reset'; G9's pin = this line, before any G9 data);
+          self-tests pass; dry runs g2 / g9 / g6 still / g1 all 0; RAM 19.4 GB, no builds.
+          CHAIN 3 STARTED 10:25 (SC\coord_\gpu_chain_1025.sh, logs chain3_*.log): G2 (~36) -> G6 still (~30) -> G9
+          (~22) -> G1 (~20); exit 6 / 7 ends it. G6 pan after sk2_'s second key; G5 / G10 after trace_ round 4 + keys.
         - [ ] G5 ref_compare BANDS (j23p2_ H6): ref_compare.py needs near / mid / far masks from harness_reach.bin (the
           3-line text in scratch\j23p2_\handback.md); without it G5 = INVALID (fail-closed). Owner: coord -> trace_
           (g5's owner) next slot.
