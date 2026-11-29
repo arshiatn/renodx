@@ -21146,6 +21146,20 @@ heading text are in HANDOFF_ARCHIVE.md)
           13.09 GB); offline evidence 7 cases; g1_hole.py now REVIEW exit 4. Open SHOULDs: rps_ 1, 2, 3, 7, 10, 12 + NITs.
           -> 10:12 rps_ RESUMED (MUSTs closed? + FIRST KEY for G6 pan) and sk2_ RESUMED (SECOND KEY G1 + G6 still,
           review_scene.md) in parallel.
+          sk2_ SECOND KEY scene_ DONE 10:16 (SC\sk2_\review_scene.md): G1 GO + G6 still GO, 0 MUST (rps_'s 6 MUSTs closed;
+          the removal text matched nothing in 243 healthy files; a healthy run starts one helper, so .old.log does not
+          false-stop). SHOULDs: the verdicts never check .helper.log / .events.txt themselves; rps_'s open SHOULDs.
+          G1 / G6 still run after rps_'s re-check (and G6 pan after its first + second key).
+          G7 DONE 10:12 (chain 2, lock 10:04-10:1x, evidence clean every run): X19 VERDICT exit 1 = 'code reached, effect
+          below the floor at 4K (the control READ nowhere; still a bug fix, on)'; still runs SOME FAILED 3 + pan 4 = the
+          accepted leaf / sail / alpha checks with light through leaves off. Data D:\RenoDX_refs\x19 (~7.2 GB) + stopped_0956
+          = delete offer for ATN.
+          rtj_ FIRST KEY DONE 10:16 (SC\rtj_\review_g5_g10.md): G5 NO-GO (G5-1: no helper / System log read at all; csv
+          copied while the helper may hold it; retry beside a live helper), G10 NO-GO (G10-A copy before the 30 s wait, no
+          shared read; G10-B .old.log ignored; G10-C no 'GPU reset' in g10_verdict :51 / g10_job :140). Fine: bands
+          byte-identical without the flag, reach.bin form, bands_test, self-tests 8 / 8 + 14 / 14, pins. SHOULDs: G5 A/A
+          early stop (saves ~20 GPU min on a bad pair), slim drop ~5.6 GB, G10 exit mapping + 3 self-test cases; NIT: T3's
+          t3_verdict :24 lacks 'GPU reset'. -> trace_ RESUMED 10:18 (fix round 4).
         - [ ] G5 ref_compare BANDS (j23p2_ H6): ref_compare.py needs near / mid / far masks from harness_reach.bin (the
           3-line text in scratch\j23p2_\handback.md); without it G5 = INVALID (fail-closed). Owner: coord -> trace_
           (g5's owner) next slot.
