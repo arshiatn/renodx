@@ -1138,7 +1138,9 @@ static bool Time(const Frame& frame, int n, const fs::path& out) {
       context->End(disjoint.Get());
       // Constant bytes not the dump's: the module returned before its dispatches (pass_dump::Bytes), nothing to time.
       if (!replayed.replayed || !replayed.mismatches.empty()) {
-        if (!replayed.mismatches.empty()) std::printf("  %s: void, constant bytes differ: %s\n", label.c_str(), replayed.mismatches[0].c_str());
+        if (!replayed.mismatches.empty()) {
+          std::printf("  %s: void, constant bytes differ: %s\n", label.c_str(), replayed.mismatches[0].c_str());
+        }
         ms.clear();
         break;
       }
@@ -1502,7 +1504,9 @@ int main(int argc, char** argv) {
     const auto found = std::ranges::find(arguments, "--time");
     Frame frame;
     if (found + 2 >= arguments.end() || !LoadFrame(*(found + 2), &frame)) return 1;
-    if (const auto matrix = option("--settings"); !matrix.empty()) settings_override = json::parse(std::ifstream(matrix)).at(0);
+    if (const auto matrix = option("--settings"); !matrix.empty()) {
+      settings_override = json::parse(std::ifstream(matrix)).at(0);
+    }
     return Time(frame, std::stoi(n), option("--out")) ? 0 : 1;
   }
   if (const auto matrix = option("--settings"); !matrix.empty()) {
