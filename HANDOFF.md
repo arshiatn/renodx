@@ -21227,6 +21227,16 @@ heading text are in HANDOFF_ARCHIVE.md)
           change). DELETES on ATN's yes: D:\RenoDX_refs\x19 (6.83 GB, incl. stopped_0956) + D:\RenoDX_refs\path_g8
           (12.76 GB, incl. stopped_0959); looked first (no links, no user), 302 small text files (verdict txt / helper
           logs / events / meta json, 1.07 MB) kept in SC\coord_\kept_refs_1029\; D: free 847 -> 866.6 GB.
+          trace_ ROUND 5 DONE 10:36 (trace__handback.md 'Round 5'; *.r4 backups): G5-1b: a stopped replicate gets
+          STOPPED.txt + is renamed <set>_r<k>.stopped_<stamp> (never deleted), a STOPPED.txt folder is refused
+          (refjob_common :88-91), any stop exits 6 before the compares (g5_job :143-144); stub unit test passes; G5
+          RE-REGISTERED 10:36 (7 hashes). R4-1: G10 setup stops (held log, no helper lines, disk stop) write setup_,
+          exit 6, the verdict prints reasons + returns 6 first (dated pre-data). R4-2: refjob_common + evidence_text
+          sha-checked before dot-sourcing in g5 / g10 jobs (exit 7, tested). NIT: detect control needs removal TEXT.
+          Shas: refjob_common C17F8604, evidence_text CA40B5F1, g5_job E0C2DF7C, g10_job EA052520, g10_verdict
+          305E01B8; g5_verdict 558ED3FE / t3 unchanged. coord 10:37: shas match, dry runs g5 / g10 / t3 0, G10
+          self-test 22 / 22. t3_job still dot-sources refjob_common unpinned (T3 already ran + passed; left).
+          -> sk2_ SONNET SECOND KEY G5 + G10 (10:37, the one subagent).
         - [ ] G5 ref_compare BANDS (j23p2_ H6): ref_compare.py needs near / mid / far masks from harness_reach.bin (the
           3-line text in scratch\j23p2_\handback.md); without it G5 = INVALID (fail-closed). Owner: coord -> trace_
           (g5's owner) next slot.
