@@ -20024,6 +20024,10 @@ heading text are in HANDOFF_ARCHIVE.md)
           j23p_ round 18 DONE: MUST A + MUST B + D3-6b in; 52 / 52 self-tests (both MUST A cases also on real data);
           dry run + rehearsal exit 0; pins plan c7c42e5bdfc3, read 68079a8520d6, job b6cb2b99e6cf; ~8.6 GB, ~9-12 GPU
           min. -> narrow re-checks (rg_ + x10c_) STARTED 03:11 -> gl_ D3.
+          Re-checks DONE: x10c_ AGREE (D3-6b is the right lo: NO_REUSE turns off every suspect swap); rg_ GO (52 / 52
+          re-run; 3 report-only NITs, no reading change: cite :4484 not :4495, '!=' wording for non-reproducible plays,
+          no direct self-test of d3_read :219). -> gl_ D3 STARTED 03:14 (pins checked before the lock; verdict
+          by the frozen d3_plan.md -> scratch\gl_\j3\d3.md).
           J3 RUN 2 DONE 00:34 (gl_, scratch\gl_\j3\verdict2.md): X09 gate exit 1. e4 FAIL (control / fixed moved
           -25.886 %, limit 14.327 %, expected up, went DOWN); e5 CONTROL FAILED TO FAIL (no texel moved between the
           hold-outs); e4off PASS +71.265 % (limit 0.2 %, up). Digests PASS, 12 cost plays reused, Nsight retry exit 0, no
