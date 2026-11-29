@@ -184,6 +184,9 @@ static const float REUSE_W_CLAMP = 10.f;      // a sample's weight at most this 
 // CONTROL_SURFACE_CUT_OUTS_CULLED (X10, rt_scene.hlsli TraceSurface and PathRadiance's sky test),
 // CONTROL_VISIBILITY_ALPHA_TESTED (X09, rt_scene.hlsli SURFACE_OCCLUDED's callers here), CONTROL_SURFACE_LEAVES_CULLED
 // (rt_scene.hlsli LEAF_MICROMAPS: TRACE_SURFACE / SURFACE_OCCLUDED cull the leaves without their micromaps too),
+// CONTROL_TRACE_NEAREST_65TH (Q5 row 7 (4), rt_scene.hlsli TRACE_NEAREST_PASSED: rt_trace's sun rays commit the 65th
+// candidate as before), CONTROL_SUN_TURN_GRADIENT (X20, rt_trace.cs_6_5.hlsl: the sun spots' turn as gradient noise
+// under RR too); lab arm AO_TURN_WHITE (rt_trace's AO turn as white noise under RR, G6);
 // CONTROL_SER_FIRST_HINT (X13, PathRadiance), CONTROL_LAMP_FLOOR_UNLIT (LAMP 1 MM RULE, ReuseTexel),
 // CONTROL_REFLECT_REUSE_STORED_LIGHT (3a, ReflectPixel);
 // REUSE_W_CLAMP_OFF / REUSE_CLAMP_TRACE (X08, at REUSE_W_CLAMP). X01's and X06's are bits (rt_reuse_bits.h).
