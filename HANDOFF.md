@@ -20543,6 +20543,14 @@ heading text are in HANDOFF_ARCHIVE.md)
           Pins: d6_plan 07c86c4c0dd6, d6_read 7a1660c4cf2a, recipe 0627f0c85fa5; job c980ed658c0c + helpers
           8d042aa6b7bf unchanged. 44 / 44; recipe dry run (b8734c920), D6 dry run, rehearsal exit 0. Real D6 exits 7
           while the commit is TBD. -> ft1_ round 5 -> Sonnet final -> pins + builds -> gl_ D6.
+          ft1_ round 5 DONE (11 min): F-T1K tip = 30ba1366d on ft1_1129 (pushed, on b8734c920). SHOULD 1:
+          RestoreResources copies a zero texture over reuse_surface_[2] (set 1 -> w 0 = the fallback; LoadPlayback
+          already fresh). SHOULD 2 documented only (CONTROL_TEMPORAL_U58, 'whole control helper only'; SwapStem's
+          DXIL has no defines). NITs 1-7 (one made chain, REUSE_SET at 6 sites, kept_desc, 'Loaded:' line says
+          1598's hop). Controls byte-equal in 10 dxc configs; shipped DXIL unchanged (10 configs + 121 helper
+          headers = round 4's); merge-tree onto 747223522 clean (1d27acdf5); helper builds (431404d8f6a78ee0). The
+          zero copy + log line not run yet (D6 runs them). -> sft1k_ (Sonnet High final) + j23p_ round 28 (pin
+          30ba1366d, build the D6 helpers) STARTED 07:04 in parallel -> gl_ D6 on GO.
         - [ ] F-T1 moving-frame deviations + edge / box cases (j23p_ 'Round 23' step 5b: StartPast + the non-planar
           start on this frame's camera / TLAS under motion): prove on a moving recording before F-T1's Start Past
           half or a moving-camera claim. Owner: coord.
