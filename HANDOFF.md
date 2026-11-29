@@ -755,6 +755,7 @@ Rebuild it when boxes change; the boxes themselves are the record.
 - DRED IN THE PLAYER: helper main.cpp:306 starts DRED with details = false, so J3' ... | coord -> wave 2 (main
 - REFERENCE DISK (ATN): J0 ~100 + X08 ~108 + J2 up to ~255 + J3 ~75 = ~540 GB of r ... | ATN
 - DISK USE (ATN 11-28: 'why so much space? we are wasting'; 'older or next GPU stu ... | del_ / uslp_ -> coord
+- F-T1 Start Past half: before WH3's 'No Black Patches on Trunks (Experimental)' l ... | coord
 - F-T1 multi-ray timing (rt_path / rt_path_ser at Light Bounce Rays >= 2): the for ... | coord -> the next recording / game run
 - ATN (after the F-T1 proof): cheaper + exact F-T1 = keep last frame's surface_ori ... | ATN
 - j23p_ FOLLOW-UPS (harness, after its J2 / J3 hand-back): X20's post-RR torch swi ... | coord -> j23p_
@@ -20219,6 +20220,15 @@ heading text are in HANDOFF_ARCHIVE.md)
           can't tell a fix from one that DROPS the temporal history (D3-3 for PF0 passes every item) -> x10c_
           registers a 'history kept' item before data (e.g. history reservoirs from a PLAY_OUTPUTS=1 play). x10c_'s D5
           check + that item pending -> j23p_ round 23.
+          x10c_ D5 check AGREE after 4 MUSTs (+ rg_'s MUST 1): (1) 'history kept' = 3 PLAY_OUTPUTS=1 plays (twin-f, F-T1,
+          D3-3 no-history control; byte-equal to the kept runs) read the stored history count from the reservoirs: F-T1
+          keeps >= 2/3 of twin-f's on moved774 and >= 0.95 on the frame (both - 3 SE), <= 1/3 FAIL (~10.5 GB, ~4 min);
+          (2) X09 UNJUDGED unless PF0 + history kept PASS; (3) speed lines name rt_path_one_omm, the NOT TIMED reason
+          (RR = one ray); (4) scope 'Start Past off, held frame' + re-pins. Start Past is off everywhere + Experimental
+          (WH3 only) -> later box. -> j23p_ round 23 STARTED 04:43 -> narrow re-checks -> gl_ D5 (~40 GB, ~46 min).
+        - [ ] F-T1 Start Past half: before WH3's 'No Black Patches on Trunks (Experimental)' leaves Experimental or
+          enters a preset, 4 plays with Start Past on (twin-f, play5_ with / without reuse, play5c_ == twin-f bytes),
+          D5's numbers + own anchors, ~4 GiB, ~4 GPU min, best on a WH3 frame (x10c_ 'D5 check'). Owner: coord.
         - [ ] F-T1 multi-ray timing (rt_path / rt_path_ser at Light Bounce Rays >= 2): the forest recording asks for 1
           ray (rt_d3d12.hpp:4367); needs a recording with rays >= 2 or a play switch (host change). Owner: coord ->
           the next recording / game run.
