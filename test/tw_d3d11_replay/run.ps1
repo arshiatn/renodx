@@ -3,11 +3,14 @@
 # embedded shaders (build32\twattila.include for x86, build\twattila.include for amd64: build renodx-twattila first).
 #   run.ps1 -Architecture x86 -Warp                 builds, then the self test on WARP
 #   run.ps1 -Architecture amd64 -Arguments '--exact','D:\Dev\d11_dumps\...\frame_000123'
-#   run.ps1 -Architecture amd64 -BuildOnly          builds the csos and replay.exe, runs nothing
-# -RaceSlots: the race map's writer slots a pixel (BEND_SSS_RACE_SLOTS), set for the csos and replay.exe alike.
-param([ValidateSet('x86', 'amd64')][string]$Architecture = 'x86', [switch]$Warp, [string[]]$Arguments, [switch]$BuildOnly, [int]$RaceSlots = 16,
+#   run.ps1 -Architecture amd64 -BuildOnly -Out <folder>   builds the csos and replay.exe there, runs nothing
+# -RaceSlots: the race map's writer slots a pixel (BEND_SSS_RACE_SLOTS, even, 2..30), for the csos and replay.exe alike.
+param([ValidateSet('x86', 'amd64')][string]$Architecture = 'x86', [switch]$Warp, [string[]]$Arguments, [switch]$BuildOnly,
+      [ValidateScript({ $_ -ge 2 -and $_ -le 30 -and $_ % 2 -eq 0 })][int]$RaceSlots = 16,
       [string]$Out = 'C:\Users\arshi\.claude\projects\D--Dev-renodx\tools\tw\testbin\scratch\d11i_\replay')
 $ErrorActionPreference = 'Stop'
+# A build-only run never replaces the default folder's exe (other rounds' runs use it): it names its own.
+if ($BuildOnly -and -not $PSBoundParameters.ContainsKey('Out')) { throw '-BuildOnly needs -Out' }
 $repoRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $build = Join-Path $Out $Architecture
 New-Item -ItemType Directory -Force -Path $build | Out-Null

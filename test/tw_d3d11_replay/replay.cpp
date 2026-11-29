@@ -19,7 +19,7 @@
 // occlusion and another's penumbra). Unorm 8 and half: within 1 step, D3D's conversions may round or truncate.
 // Overflow (more writers than the race map's slots): passes only if one of the kept gives it; lane against base
 // (--against) only if both overflow, else the writers' multisets must match. The penumbra is judged by the real build
-// only: the race-map build's may differ (its compile keeps the race record's registers live; extended_find, H0 11-29),
+// only: the race-map build's may differ (its compile keeps the race record's registers live: seen on extended_find frames),
 // so its race-build difference and its race pixels' writers are printed, not counted; instead the real build replays
 // twice, byte equal outside the race pixels.
 // An event this build can replay that is not replayed (an input not made, a module not prepared) fails the frame, unless
@@ -304,9 +304,9 @@ static_assert(sizeof(RaceTuple) == 24);
 #endif
 constexpr uint32_t RACE_SLOTS = BEND_SSS_RACE_SLOTS;
 constexpr uint32_t RACE_HALF = RACE_SLOTS / 2;
-static_assert(RACE_SLOTS % 2 == 0 && RACE_SLOTS < 32);  // `matching` holds a bit a slot
-// The slots before 11-29: the pixels with more writers are printed (they overflowed then).
-constexpr uint32_t RACE_SLOTS_BEFORE = 4;
+static_assert(RACE_SLOTS >= 2 && RACE_SLOTS % 2 == 0 && RACE_SLOTS < 32);  // two halves; `matching` holds a bit a slot
+// The Rev 1 race map's slots: the pixels with more writers (its overflow) are printed.
+constexpr uint32_t REV1_RACE_SLOTS = 4;
 
 // The race-map build's Bend shaders (run.ps1's csos) and its buffers (bound at u4 / u5 through the compute).
 struct RaceMap {
@@ -373,7 +373,12 @@ static bool BindRaceMap(UINT width, UINT height) {
     const bool made = buffer(4, width * height, &race_map.count, &race_map.count_uav)
                       && buffer(sizeof(RaceTuple), width * height * RACE_HALF, &race_map.tuples[0], &race_map.tuples_uavs[0])
                       && buffer(sizeof(RaceTuple), width * height * RACE_HALF, &race_map.tuples[1], &race_map.tuples_uavs[1]);
-    if (!made) return false;
+    if (!made) {
+      // Some buffers may be new and some gone: the next event makes them all again.
+      race_map.width = 0;
+      race_map.height = 0;
+      return false;
+    }
     race_map.width = width;
     race_map.height = height;
   }
@@ -880,10 +885,10 @@ static bool Check(const std::string& label, const Frame& frame, const json& even
   if (race != nullptr) {
     size_t raced = 0;
     size_t bad = 0;
-    size_t above_before = 0;
+    size_t above_rev1 = 0;
     size_t overflow = 0;
     for (size_t pixel = 0; pixel < race->count.size(); ++pixel) {
-      if (race->count[pixel] > RACE_SLOTS_BEFORE) ++above_before;
+      if (race->count[pixel] > REV1_RACE_SLOTS) ++above_rev1;
       if (race->count[pixel] > RACE_SLOTS) ++overflow;
       if (!race->Raced(pixel)) continue;
       ++raced;
@@ -891,7 +896,7 @@ static bool Check(const std::string& label, const Frame& frame, const json& even
     }
     equal = equal && bad == 0;
     std::printf("  %s race pixels: %zu, %zu with an occlusion or tint no writer gives; %zu above %u writers, %zu above %u (overflow)\n",
-                label.c_str(), raced, bad, above_before, RACE_SLOTS_BEFORE, overflow, RACE_SLOTS);
+                label.c_str(), raced, bad, above_rev1, REV1_RACE_SLOTS, overflow, RACE_SLOTS);
   }
   return equal;
 }
@@ -901,6 +906,48 @@ constexpr std::array<const char*, 4> NOT_REPLAYED = {"sss.lights", "smoke.map", 
 // --skip's events: not replayed without failing the frame.
 static std::vector<std::string> skipped_events;
 
+// A replay's outputs read back, shaped as the dump's afters.
+static std::map<std::string, Copy> Snapshot(const Frame& frame, const json& event, const Replayed& replay) {
+  std::map<std::string, Copy> outputs;
+  for (const auto& [name, resource] : replay.outputs) {
+    const Copy* like = Find(frame, event, "after", name);
+    if (like == nullptr || resource == nullptr) continue;
+    Copy copy = *like;
+    const auto data = Read(resource, *like);
+    for (size_t sub = 0; sub < data.size(); ++sub) copy.subresources[sub].data = data[sub];
+    outputs[name] = std::move(copy);
+  }
+  return outputs;
+}
+
+// The real build again: byte equal to `first` (the first replay's Snapshot) outside the race pixels (Bend's outputs)
+// and everywhere else; its constant bytes checked as the first's.
+static bool ReplayAgain(const std::string& label, const Frame& frame, const json& event, const RaceResult& race,
+                        const std::map<std::string, Copy>& first) {
+  Kept kept;
+  const auto again = Replay(frame, event, &kept, false);
+  if (!again.replayed) {
+    std::printf("  %s second real-build replay: %s\n", label.c_str(), again.why.c_str());
+    return false;
+  }
+  bool equal = true;
+  for (const auto& mismatch : again.mismatches) {
+    std::printf("  %s second real-build replay: constant bytes differ: %s (void)\n", label.c_str(), mismatch.c_str());
+    equal = false;
+  }
+  for (const auto& [name, resource] : again.outputs) {
+    const auto found = first.find(name);
+    if (found == first.end() || resource == nullptr) continue;
+    const bool bend_output = name == "sss.occlusion" || name == "sss.penumbra" || name == "sss.tint";
+    const auto compared = Compare(Read(resource, found->second), found->second, bend_output ? &race : nullptr);
+    equal = equal && compared.bytes == 0;
+    std::printf("  %s second real-build replay %s: %s", label.c_str(), name.c_str(), (compared.bytes == 0) ? "equal" : "DIFFERS");
+    if (compared.bytes != 0) std::printf(", %zu bytes apart (first at byte %zu)", compared.bytes, compared.first);
+    std::printf("\n");
+  }
+  return equal;
+}
+
 // Every event of a frame replayed against its afters (H0); `out`: the replay's outputs written there (raw, per event).
 static bool Exact(const Frame& frame, const fs::path& out, const fs::path& against) {
   bool all = true;
@@ -908,19 +955,6 @@ static bool Exact(const Frame& frame, const fs::path& out, const fs::path& again
   for (const auto& event : frame.manifest["events"]) {
     Kept kept;
     const std::string label = std::format("{}#{}", event["name"].get<std::string>(), event["index"].get<int>());
-    // A replay's outputs read back, shaped as the dump's afters.
-    const auto snapshot = [&](const Replayed& replay) {
-      std::map<std::string, Copy> outputs;
-      for (const auto& [name, resource] : replay.outputs) {
-        const Copy* like = Find(frame, event, "after", name);
-        if (like == nullptr || resource == nullptr) continue;
-        Copy copy = *like;
-        const auto data = Read(resource, *like);
-        for (size_t sub = 0; sub < data.size(); ++sub) copy.subresources[sub].data = data[sub];
-        outputs[name] = std::move(copy);
-      }
-      return outputs;
-    };
     // The race set first (the race-map build: its outputs kept), then the real build's outputs.
     RaceResult race;
     bool have_race = false;
@@ -931,9 +965,10 @@ static bool Exact(const Frame& frame, const fs::path& out, const fs::path& again
       if (racing.replayed) {
         race = std::move(racing.race);
         have_race = true;
-        race_outputs = snapshot(racing);
+        race_outputs = Snapshot(frame, event, racing);
       } else {
         std::printf("  %s: the race-map build: %s\n", label.c_str(), racing.why.c_str());
+        all = false;
       }
     }
     const auto replayed = Replay(frame, event, &kept, false);
@@ -962,7 +997,7 @@ static bool Exact(const Frame& frame, const fs::path& out, const fs::path& again
     // The real build again (after --out and --against, which read the first one's objects): byte equal to the first
     // outside the race pixels (Bend's outputs) and everywhere else.
     std::map<std::string, Copy> first_outputs;
-    if (have_race) first_outputs = snapshot(replayed);
+    if (have_race) first_outputs = Snapshot(frame, event, replayed);
     if (!out.empty()) {
       const fs::path folder = out / label;
       fs::create_directories(folder);
@@ -987,13 +1022,22 @@ static bool Exact(const Frame& frame, const fs::path& out, const fs::path& again
       if (have_race && fs::exists(folder / "race_count.bin")) {
         const auto count = ReadFile(folder / "race_count.bin");
         const auto tuples = ReadFile(folder / "race_tuples.bin");
-        other_race.count.resize(count.size() / 4);
-        std::memcpy(other_race.count.data(), count.data(), count.size());
-        const size_t half_bytes = (tuples.size() / 2 / sizeof(RaceTuple)) * sizeof(RaceTuple);
-        for (size_t half = 0; half < 2; ++half) {
-          other_race.tuples[half].resize(half_bytes / sizeof(RaceTuple));
-          std::memcpy(other_race.tuples[half].data(), tuples.data() + (half * half_bytes), half_bytes);
+        const size_t pixels = count.size() / 4;
+        const size_t half_bytes = pixels * RACE_HALF * sizeof(RaceTuple);
+        // Each half's tuples are read by this build's slot count: another one's file would be read past its end.
+        if (count.size() % 4 != 0 || tuples.size() != 2 * half_bytes) {
+          std::printf("  %s against %s: race_tuples.bin written with another slot count\n", label.c_str(), against.string().c_str());
+          all = false;
+        } else {
+          other_race.count.resize(pixels);
+          std::memcpy(other_race.count.data(), count.data(), count.size());
+          for (size_t half = 0; half < 2; ++half) {
+            other_race.tuples[half].resize(pixels * RACE_HALF);
+            std::memcpy(other_race.tuples[half].data(), tuples.data() + (half * half_bytes), half_bytes);
+          }
         }
+      }
+      if (!other_race.count.empty()) {
         // The race sets and each race pixel's writers (as a multiset) must be the same; an overflow on both sides passes.
         size_t apart = 0;
         for (size_t pixel = 0; pixel < std::min(race.count.size(), other_race.count.size()); ++pixel) {
@@ -1035,23 +1079,8 @@ static bool Exact(const Frame& frame, const fs::path& out, const fs::path& again
         all = false;
       }
     }
-    if (have_race) {
-      Kept again_kept;
-      const auto again = Replay(frame, event, &again_kept, false);
-      if (!again.replayed) {
-        std::printf("  %s second real-build replay: %s\n", label.c_str(), again.why.c_str());
-        all = false;
-      }
-      for (const auto& [name, resource] : again.outputs) {
-        const auto found = first_outputs.find(name);
-        if (found == first_outputs.end() || resource == nullptr || !again.replayed) continue;
-        const bool bend_output = name == "sss.occlusion" || name == "sss.penumbra" || name == "sss.tint";
-        const auto compared = Compare(Read(resource, found->second), found->second, bend_output ? &race : nullptr);
-        all = all && compared.bytes == 0;
-        std::printf("  %s second real-build replay %s: %s", label.c_str(), name.c_str(), (compared.bytes == 0) ? "equal" : "DIFFERS");
-        if (compared.bytes != 0) std::printf(", %zu bytes apart (first at byte %zu)", compared.bytes, compared.first);
-        std::printf("\n");
-      }
+    if (have_race && !ReplayAgain(label, frame, event, race, first_outputs)) {
+      all = false;
     }
   }
   std::printf("%s: %zu events replayed, %s\n", frame.folder.string().c_str(), replayed_count, all ? "all equal" : "NOT all equal");
@@ -1377,6 +1406,18 @@ static bool SelfTest(const fs::path& folder) {
       const auto voided = Replay(changed, changed.manifest["events"][2], &kept, false);
       CHECK(voided.replayed && voided.mismatches.size() == 1 && voided.mismatches[0].starts_with("ssr.resolve_settings: word 0"));
       std::printf("  CONTROL changed constant byte: %s\n", voided.mismatches.empty() ? "not seen" : voided.mismatches[0].c_str());
+    }
+    {
+      // The second real-build replay against a first one with one byte flipped (no race pixels skipped): it must differ.
+      Kept kept;
+      auto first = Snapshot(frame, sss_event, Replay(frame, sss_event, &kept, false));
+      const auto occlusion = first.find("sss.occlusion");
+      const bool flippable = occlusion != first.end() && !occlusion->second.subresources.empty() && !occlusion->second.subresources[0].data.empty();
+      CHECK(flippable);
+      if (flippable) {
+        occlusion->second.subresources[0].data[0] ^= 1;
+        CHECK(!ReplayAgain("CONTROL flipped byte", frame, sss_event, RaceResult{}, first));
+      }
     }
   }
   CHECK(all);
