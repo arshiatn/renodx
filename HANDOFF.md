@@ -19173,6 +19173,14 @@ heading text are in HANDOFF_ARCHIVE.md)
           the Sonnet final / merge round): stale state.mismatches when Expect is skipped (replay.cpp:644-654);
           case 13 CompareRuns least=0 -> ~100; penumbra check needs a minimum count; a comment reflow.
           -> gl_ S1 X0 (then T only on X0 PASS, after a quiet-CPU check) STARTED 06:24.
+          gl_ S1 DONE (scratch\gl_\s1\verdict.md; ~9.8 GPU min under the lock; no build / WARP running before T):
+          D11P-S1-X0 PASS (8 PASS, 0 FAIL; len476 controls differ; 4 planned UNJUDGED). D11P-S1-T REPORT, arms
+          separated: C1 sss.compute 1.4876 -> 1.4487 ms (-0.039, -2.62 %), C2a (extended_find) 2.3030 -> 1.8761 ms
+          (-0.427, -18.53 %); twins -1.36 % / -16.43 %; ssr within noise; C2a ssr.build#4 UNJUDGED (B median
+          0.60 % > 0.5 %; not S1's). REPORT: C1 twin at 512 caps on registers (16 groups, 64 regs/t in D3D12's
+          compile), 29.4 warps / SM (was 11.5). Disk: X0 22.49 GiB on C: (plan 14.8: base_race 6.8 GiB a case);
+          base_race kept (delete on ATN's word). -> s1_ round 3 (rs1_'s 4 NITs + port brief) STARTED 06:36 ->
+          Sonnet final -> merge (speed gate passed: faster).
         - [ ] S1 open items: (a) a third tier (rs1_: 1088 = 1216 slots, 9.5 KB; Quality <= 508, DLAA 960, Ultra Perf 480;
           one slot-need number + a tier table; after S1's T report); (b) W adds
           test\tw_screen_space_shadows on WARP? (rs1_: yes -> in round 2); (c) T's --time has no constant-check bypass if HEAD's replay voids
