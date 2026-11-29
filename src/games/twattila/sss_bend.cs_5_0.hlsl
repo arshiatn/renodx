@@ -14,7 +14,12 @@
 // shadowed (rt_local_lights.hlsli's mask).
 #include "./sss.hlsli"
 
-#define SAMPLE_COUNT        1920
+// S1 (designs\d3d11_pass_speed.md 7.1): groupshared for SAMPLE_COUNT samples (Bend's READ_COUNT x WAVE_SIZE entries a
+// group, its count a compile-time macro as in Bend's own header): 512 here (Length 240, 480: 5 KB a group), 1920 in the
+// *_long wrappers (16 KB; screen_space_shadows.hpp's BendShader picks by the count this march takes).
+#ifndef SAMPLE_COUNT
+#define SAMPLE_COUNT        512
+#endif
 #define HARD_SHADOW_SAMPLES 4
 #define FADE_OUT_SAMPLES    8
 #define BEND_SSS_OCCLUSION
@@ -250,7 +255,9 @@ void main(int3 group_id : SV_GroupID, int thread_id : SV_GroupThreadID)
   // after the hard ones).
   // ours (X27): both marches; the plain one took the hosts' odd counts as they were (up to 3 fade samples unfaded, the
   // fade lanes permuted). Every host's count is fours at 100%: there nothing changes.
-  const int sample_count = ((int)g_sss_samples + 3) & ~3;
+  // ours (S1): at most the groupshared's SAMPLE_COUNT (a count above it wrote past the arrays); inert, BendShader picks a
+  // tier that holds every count the host sends.
+  const int sample_count = min(((int)g_sss_samples + 3) & ~3, SAMPLE_COUNT);
   dp.FadeOutSamples = max(min(dp.FadeOutSamples, sample_count - dp.HardShadowSamples) & ~3, 4);
   WriteScreenSpaceShadow(dp, group_id, thread_id, sample_count);
 }
