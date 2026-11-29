@@ -137,7 +137,8 @@ static const uint REF_DIRECT = 512u;
 static const uint REF_BREAK_SHIFT = 10u;
 static const uint REF_BREAK_NOCAL = 1u;       // RefSky without its calibration (the raw cube: open sky off by OpenSky / E_cos)
 static const uint REF_BREAK_RANGE_HALF = 2u;  // REF_PATHS: the first ray reaches half the integral's range; past
-                                              // it the ray takes the sky (:473-478): the reference BRIGHTENS
+                                              // it the ray takes the sky (RefIncoming's miss branch, :474-479):
+                                              // with Path-Traced Ambient the reference BRIGHTENS, without it darker
 static const uint REF_BREAK_CONE2 = 3u;       // the sun's disk twice its radius: the receiver's penumbra (variant
                                               // lout) twice as wide; in the bounce only at path hits (averages out)
 static const uint REF_BREAK_ONELIGHT = 4u;    // RefLights: the first local light only
