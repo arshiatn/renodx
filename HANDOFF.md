@@ -20536,7 +20536,7 @@ heading text are in HANDOFF_ARCHIVE.md)
           resident reset with set 1); 2 the 3 temporal controls move the origin slot to u58 alone (a single-stem lab
           swap splits writer / reader); 3 a static 'no u58 in any non-control rt_*.h' gate; 4 dump readers by
           reuse_parity. 7 NITs. -> ft1_ round 5 (SHOULDs 1-2 + NITs, re-prove controls, DXIL-change list,
-          cherry-pick proof) STARTED ~07:0x; j23p_ round 27 (SHOULDs 3-4 + the j3h_1128 assert) STARTED ~07:0x.
+          cherry-pick proof) STARTED ~06:5x; j23p_ round 27 (SHOULDs 3-4 + the j3h_1128 assert) STARTED ~06:5x.
           j23p_ round 27 DONE (3 min, no builds): recipe fails if any rec6_fixed rt_*.h binds u58 or none binds u86
           (parser checked on test lines + rec5_fixed: u58 in 45 headers); C-ctl6 row's 'reader left behind' claim
           removed; no D6 reader reads a reuse_surface row (set 1 not dumped: plan 2); j3h_1128 == 43981f029 asserted.
