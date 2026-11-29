@@ -19013,6 +19013,11 @@ heading text are in HANDOFF_ARCHIVE.md)
           d11p_'s own lock; (4) plan-level gate ids D11P-H0 / -AA-C1 / -AA-C2a / -S1 / -TWIN-C3 (coord accepts;
           gpu_gate.py is in the read-only gates folder). + 12 SHOULDs (Profile first, pins after the lock, containment
           check, S1 scope, H0 non-vacuous, delete offer after verdicts). -> d11p_ fix round STARTED 04:14.
+          d11p_ fix round DONE: 4 MUSTs + all SHOULDs in, plan.md Rev 1 before data; pins plan BBC8B94043EE, job
+          F3BFC5AB7C4A, verdict DBB2FE049825, ns_trace_run.py FDFEFC9D6FD498EE, gpu_trace_table.py F6C6E572333CCF8B;
+          ids + D11P-PROFILE / D11P-TWIN-GAPS; LDS caps 6 plain / 5 reserved, occupancy window 6.0-12.6 warps / SM;
+          self-test + 4 dry runs exit 0, forced DISK STOP 4. ~17.5 GPU min, <= 0.6 GiB on C:. -> rd11p_ re-check
+          STARTED 04:24 -> gl_ (Profile -> H0 -> AA -> Twin) while F-T1 builds wait for sft1_.
         - [ ] Draw-hosted replay (ao.draw, bounce.sun_draw, sss.lights) + AO / bounce twins: needed before A1 / A2 /
           B6 / B1-B3 / torch proofs (fix tooling now: design first, Opus xHigh). Owner: coordinator -> a tool lane.
         - [ ] S1 Bend LDS tier: decide after the sss_bend twin trace (drops out if registers already cap at <= 6
@@ -20154,6 +20159,15 @@ heading text are in HANDOFF_ARCHIVE.md)
           rt_path_ser) -> Nsight timings in the F-T1 job; after the verdict: hoist :1300-1301 (4 loads, not 5) + a shared
           start-rule helper. -> ft1_ round 2 (comments + dead test, control DXIL re-check) + j23p_ addendum (Nsight
           rt_path / _one / _ser timings) STARTED 04:22 -> Sonnet High final -> builds -> gl_.
+          j23p_ round 21 DONE: D5 (F-T1 proof + G re-gate, x10c_'s 9 plays) scripted + pre-registered; the macro is
+          not in meta -> the helper stamp + the build gate's header compare stand in; speed = G1 cost A/B + 2 Nsight
+          traces, REPORT (-NoSpeed drops it); pins plan 7ef1c5f9faae, read b9b01a56cb1f, job 5a35063bef5e,
+          build_ft1_helpers 174aac73675a (build_rec2_helpers 15ca9c2d3fe2: + -Extra); 45 / 45 self-tests; dry run,
+          rehearsal + recipe dry run on 40995060f exit 0; fail-closed 3; unbuilt helpers 7. ~19 GB + ~28 GPU min with
+          the speed report (plays 9 GiB / 14 min). The rt_path / _one / _ser timing addendum is in its queue.
+          ft1_ round 2 DONE: ft1_1129 9cf994989 (comments only; held.w > 0 kept with its reason: NO_DEPTH lets a sky
+          history through, StartPast needs a surface); 12 configs 0 warnings, control DXIL == 43981f029 in 10 builds,
+          clean cherry-pick onto 747223522. -> sft1_ (Sonnet High final) STARTED 04:24.
         - [ ] ATN (after the F-T1 proof): cheaper + exact F-T1 = keep last frame's surface_origin (ping-pong u58 with
           the reuse parity): 1 load, no ray, both deviations gone; needs a host change + one bounce-size RGBA32F (~33
           MB at a 1920x1080 bounce). Owner: ATN.
