@@ -19215,6 +19215,11 @@ heading text are in HANDOFF_ARCHIVE.md)
           the release tree, stamp + S1 mark; Rome II / Thrones now ahead of M10: every 32-bit build from now ships
           S1 (build32 + mark); 6 hosts need a 'New:' line; Divinity 1 none. -> s1p_ round 2 (MUST + NIT comment +
           brief fix; fxc /P equality now, gate-1 rebuild after D6) STARTED 07:19 -> Sonnet final -> merge.
+          s1p_ round 2 DONE: dcfbbf5f0 on s1p_1129 (pushed): the define dropped in all 80, '*_short tier' in the 70
+          TW comments; fxc /P before / after identical 80 / 80 (minus #line / blank lines); port_brief.md:10 = two
+          forms (default = base wrapper form + include alone; own-copy form = define + include of the BASE
+          wrapper). -> ss1p_ (Sonnet High final) STARTED 07:21 -> gate-1 rebuild (x64 + build32) after D6 ->
+          merge.
         - [ ] S1 open items: (a) a third tier (rs1_: 1088 = 1216 slots, 9.5 KB; Quality <= 508, DLAA 960, Ultra Perf 480;
           one slot-need number + a tier table; after S1's T report); (b) W adds
           test\tw_screen_space_shadows on WARP? (rs1_: yes -> in round 2); (c) T's --time has no constant-check bypass if HEAD's replay voids
