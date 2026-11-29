@@ -19943,6 +19943,12 @@ heading text are in HANDOFF_ARCHIVE.md)
           energy bug?; ~12 GPU min, ~6.5 GB) -> G re-gate pre-registered (visibility-only control, Expect 'down', gate
           mask = e4off's hold-out 'moved', stationarity check, settle from D1; ~26-38 GPU min, ~19 GB) -> reviews ->
           gl_. j23p_ round 12 STARTED 00:52. w4b2_1128 merge + wave 2 still wait (X10's drift may be a bug).
+          j23p_ round 12 DONE ~01:1x ('Round 12'; no GPU, nothing on D:): d1_job.ps1 (~8.5 GPU min, ~6 GiB; table of
+          the 774 texels + the leaf region per play), dry run exit 0; G pre-registered in scratch\j23p_\j3\g_plan.md
+          (settle rule written out); visibility-only control in play4_ (j3h_1128 43981f029, pushed; build gate PASS);
+          G = 18 GiB, ~16-46 GPU min by settle; 29 judge self-tests PASS. Open for the reviews: the stationarity check
+          as literally written would also make e4off UNJUDGED (coord: a new rule applies to new data only; e4off stays
+          as judged). gl_ D1 STARTED 01:12; reviews rg_ (Opus xHigh) + fg_ (Sonnet High) of G STARTED 01:12.
           J3 RUN 2 DONE 00:34 (gl_, scratch\gl_\j3\verdict2.md): X09 gate exit 1. e4 FAIL (control / fixed moved
           -25.886 %, limit 14.327 %, expected up, went DOWN); e5 CONTROL FAILED TO FAIL (no texel moved between the
           hold-outs); e4off PASS +71.265 % (limit 0.2 %, up). Digests PASS, 12 cost plays reused, Nsight retry exit 0, no
