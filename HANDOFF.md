@@ -773,6 +773,7 @@ Rebuild it when boxes change; the boxes themselves are the record.
 - FULLY GPU HARNESS (ATN 11-29 15:2x 'Fully GPU'): every per-pixel CPU loop of the ... | j23p2_ (after rtj_'s w4 review: max 1 subagent) -> rtj_ + sk
 - HARNESS W5 KEYS + G6 RE-PIN: rtj_ Opus key (started 16:22, SC\rtj_\review_harnes ... | ?
 - HARNESS GPU ROUND 6 (j23p2_, after the keys): phase B (F6 light flicker / torch ... | j23p2_ -> keys
+- HARNESS ROUND 6 (j23p2_ after sk2_; code + WARP while chain 6 holds the GPU, GPU ... | j23p2_
 - G5 ref_compare BANDS (j23p2_ H6): ref_compare.py needs near / mid / far masks fr ... | coord -> trace_ (g5's owner) next slot
 - G10 MESH GROWTH (j23p2_): G10's reader tracks the harness status line 'N meshes ... | trace_ before G10 (sk2_ says MUST or not)
 - WARP CRASH (j23p2_): HARNESS_FRAME_SLEEP=3000 on WARP -> the helper crashes in d ... | trace_ (helper stall path)
@@ -21480,6 +21481,30 @@ heading text are in HANDOFF_ARCHIVE.md)
         - [ ] HARNESS GPU ROUND 6 (j23p2_, after the keys): phase B (F6 light flicker / torch lit-dark, F7 sun
           flicker as GPU reductions, for X20 NV9), the next bottleneck (GPU 18-27 % busy at 0.6 cores: find the wait),
           the rest of F5 / F8-F11 / F13 and the tracked fold if exactness allows. Owner: j23p2_ -> keys.
+          rtj_ W5 KEY DONE 16:4x (SC\rtj_\review_harness_w5.md): GO (code); no reachable bit mismatch (double
+          division holds even ~4 ulp off; sqrt fix covers 2 ulp; /255 table + DirectXMath software half exact; denorms
+          / NaN unreachable; 64-bit group sums exact; no races; new bridge sets handled). MUST-1 w4 vs w5 on
+          M_torch_pan (shipped) + M_sky_pan_white (sky_white): coord ran it 16:48: 3 / 3 EQUAL (RR_STATS + stdout).
+          COORD PAIR JOB 16:25-16:43 (coord_\w5_g6_pairs.ps1 / .log, D:\RenoDX_refs\w5_g6_pairs ~9 GB): w5 GPU vs
+          w5 CPU loops on ALL 33 distinct G6 settings (R / M ign / M white / C ign / C white per still kind, R / M per
+          pan kind, Z) on the 4 helper arms: 33 / 33 EQUAL. SHOULDs: S1 hand-back says 8 MB -> 66 MB + 'ping-pong'
+          -> a GPU copy; S2 every RR job other than G6 sets HARNESS_CPU_INPUTS=1 until its own pair (X20, JITTER,
+          AO_RIBS under the pan, RR_HIGHLIGHT, SR ... do not fall back); S3 an inert third sqrt step; S4 a 4K probe of
+          all 65536 halves through the UAV store; S5 a failed read_gpu_buffer only prints + writes zeros into judged
+          files -> make it fatal. New for RR jobs on w5: ~1.1 GB more VRAM at 4K, exit 1 on a shader compile failure.
+          NEXT BOTTLENECK (rtj_): the tracked-steps read-back :4262-4273 = 66 MB a pan frame (new staging buffer +
+          Map stall behind the RR + 2 x 66 MB vectors + a serial fold) ~50 ms = the pan-minus-still +54 ms -> a ring
+          of 3 staging buffers made once, Map 2 frames later, fold from the mapped pointer (same bits): pan run
+          ~7 s, not 12 s. Then ~3.5 s fixed a run (the helper opens RR 1.2 s then RT 1.6 s serially; harness serial
+          setup traces, ~0.7 GB zero fills, 6 shader compiles); still frames ~35 ms vs ~10 ms GPU = bridge round trips
+          (one Nsight Systems timeline before a design). G5 / G4b / G10 dry runs 16:48: exit 0 / 0 / 0. G6 on w5
+          STAGED: coord_\g6_w5\g6_job.ps1 21F52D56 (w5 pin for both parts; scene_common's w2 pin stays G1's) +
+          CHAIN 6 coord_\gpu_chain_1650.sh (sha-gated install, prep_runs.ps1 -Harness w5 for g6 + g6p, both dry runs,
+          then G6 still -> G6 pan into D:\RenoDX_refs\g6_w5 -> G5 -> G4b -> G10 last); starts after sk2_'s key.
+        - [ ] HARNESS ROUND 6 (j23p2_ after sk2_; code + WARP while chain 6 holds the GPU, GPU proofs after): rtj_ S5
+          (fatal read-back) + S3 + S1 + NITs; the tracked read-back ring (same bits); harness-side fixed cost (setup
+          traces, zero fills, compiles); phase B (F6 / F7 for X20); S2's switches with their own pairs or CPU
+          fallback; S4 half probe; then the still-frame round trips after one Nsight Systems timeline. Owner: j23p2_.
         - [ ] G5 ref_compare BANDS (j23p2_ H6): ref_compare.py needs near / mid / far masks from harness_reach.bin (the
           3-line text in scratch\j23p2_\handback.md); without it G5 = INVALID (fail-closed). Owner: coord -> trace_
           (g5's owner) next slot.
