@@ -140,11 +140,12 @@ static const float REUSE_W_CLAMP = 10.f;      // a sample's weight at most this 
 // replicate) and +6267 % bounce luminance (0.479 -> 30.52).
 // guard inert: Own ReSTIR's merge clamp (ReflectPixel) is NOT GATED: it cut nothing in the 4K job (reflection A/B
 // +0.000000 +- 0.000049, A/A 0.007; harness only).
-// Builds of their own (never in build.ps1; a lab stem swap): REUSE_W_CLAMP_OFF the clamp off (the history's ClampWeight, PathTraceTexel, and Own
-// ReSTIR's merge ratio, ReflectPixel; the spatial one is off already, REUSE_TEST_SPATIAL_CLAMP's), REUSE_CLAMP_TRACE a
-// one-frame trace of where it cuts: the bounce's w = 1 the history's clamp cut this texel's W, + 2 the spatial one would
-// have (its distance from the camera's place; ReuseTexel), specular_meta's x = 1 where Own ReSTIR clamped a merge (0
-// else; its open share's place). The bounce's other parts and every other output as without it.
+// Builds of their own (never in build.ps1; a lab stem swap): REUSE_W_CLAMP_OFF the clamp off (the history's
+// ClampWeight, PathTraceTexel, and Own ReSTIR's merge ratio, ReflectPixel; the spatial one is off already,
+// REUSE_TEST_SPATIAL_CLAMP's), REUSE_CLAMP_TRACE a one-frame trace of where it cuts: the bounce's w = 1 the history's
+// clamp cut this texel's W, + 2 the spatial one would have (its distance from the camera's place; ReuseTexel),
+// specular_meta's x = 1 where Own ReSTIR clamped a merge (0 else; its open share's place). The bounce's other parts and
+// every other output as without it.
 // W3 part 2's lab stems, the same way (each writes the bounce's w alone; one of these trace stems a build):
 // REUSE_HISTORY_TRACE the bounce's w = 1 where SeenLastFrame accepted the texel's history (PATH_REUSE_HISTORY on), 0
 // else (PathTraceTexel; ReuseTexel reads it into the bounce); NRD_HIT_TRACE the bounce's w = REBLUR's input hit
@@ -779,14 +780,15 @@ float3 PathRadiance(float3 origin, float3 direction, float range, float3 sky_cal
     ray.TMax = (vertex == 0u) ? range : bounce_range;
     TRACE_SURFACE(query, ray)
     const bool hit = query.CommittedStatus() == COMMITTED_TRIANGLE_HIT;
-    // Shader execution reordering (DXR 1.2, rt_path_ser.lib_6_9.hlsl) at every surface a path meets (X13): the hit as a
-    // HitObject (HitObject::FromRayQuery of the query that committed it) plus a 1-bit hint; a miss runs in place. The bit:
-    // the surface is off the screen (the projection alone), so it takes the unseen route (its own sun and lights, the
-    // path going on) where an on-screen hit mostly ends on the screen's light. Every thread keeps its own path: the same
-    // light as without it.
+    // Shader execution reordering (DXR 1.2, rt_path_ser.lib_6_9.hlsl) at every surface a path meets (X13): the hit as
+    // a HitObject (HitObject::FromRayQuery of the query that committed it) plus a 1-bit hint; a miss runs in place. The
+    // bit: the surface is off the screen (the projection alone), so it takes the unseen route (its own sun and lights,
+    // the path going on) where an on-screen hit mostly ends on the screen's light. Every thread keeps its own path: the
+    // same light as without it.
     // src: RTXPT PathTracerSample.hlsl:152-154 (MaybeReorderThread(hit, hint, 1) at every bounce, a miss shaded inline
-    // before it) and SERUtils.hlsli:43-52 (FromRayQuery); hlsl-specs 0027 "HitObject::FromRayQuery", "MaybeReorderThread
-    // with HitObject and coherence hint". No code copied. src: this repo's talesofarise/rt_path.hlsli:40-48 and :101
+    // before it) and SERUtils.hlsli:43-52 (FromRayQuery); hlsl-specs 0027 "HitObject::FromRayQuery",
+    // "MaybeReorderThread with HitObject and coherence hint". No code copied. src: this repo's
+    // talesofarise/rt_path.hlsli:40-48 and :101
     // (REORDER: FromRayQuery + MaybeReorderThread(hit, hint, 4) at a path's first hit, the hint from its instance).
     // dev: RTXPT sets the hit group's shader table index (its materials' closest-hit records); ours has no hit group
     // records, and a HitObject from a RayQuery with none set needs no valid record (0027 "MaybeReorderThread with
@@ -1022,8 +1024,9 @@ bool PairwiseMerge(inout Reservoir reservoir, inout float canonical_share, Reser
 // REUSE_PAIRWISE_DEFENSIVE (X07, a lab arm, never build.ps1's; G8): the defensive form instead, G22 Eq. 38 as rpgc_
 // corrected it (designs restir_pg_recheck.md "Defensive sum"; Bitterli 2022 thesis 9.1's defensive pairwise MIS):
 // with M = streamed + 1 techniques, a neighbour's weight its pairwise one / M, the canonical sample's (1 + its shares)
-// / M, so the weights sum to 1 at any targets. Here: ReuseTexel's canonical_share starts at 1 and W divides by streamed + 1.
-// Today's (G22 Eq. 37, RTXDI's) is the control.
+// / M. Both forms' weights sum to 1; the defensive point is that the canonical's share stays >= 1 / M (Eq. 37's can go
+// to 0). Here: ReuseTexel's canonical_share starts at 1 and W divides by streamed + 1. Today's (G22 Eq. 37, RTXDI's) is
+// the control.
 void PairwiseFinish(inout Reservoir combined, Reservoir canonical, float canonical_target, float canonical_share, uint streamed,
                     float random, float3 receiver, float3 receiver_normal) {
   Merge(combined, canonical, canonical_target * canonical.weight * ((streamed > 0u) ? canonical_share : 1.f), random);
