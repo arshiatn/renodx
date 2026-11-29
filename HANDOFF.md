@@ -763,6 +763,7 @@ Rebuild it when boxes change; the boxes themselves are the record.
 - DiSTORE GUARD TRACE (rrd_ S5): rt_di_shade.hlsl's NaN / half-overflow guard is p ... | ATN (start) -> coord (copy results into HANDOFF + all_plans)
 - G5 / G10 SHOULDs (sk2_ review_g5_g10.md; none blocks the first pass): S1 a repli ... | trace_, before any G5 / G10 RERUN (coord's shell has none of
 - G2 NSIGHT PLAY LOG EMPTY (chain 3 stop 10:54): root-cause why the ngfx-launched ... | path_ (next free slot) -> rps_ + sk2_ keys
+- ATN: G2 RULE 5 READER (mask the FileHeader build stamp, bytes 32-95, before comp ... | ATN
 - G5 ref_compare BANDS (j23p2_ H6): ref_compare.py needs near / mid / far masks fr ... | coord -> trace_ (g5's owner) next slot
 - G10 MESH GROWTH (j23p2_): G10's reader tracks the harness status line 'N meshes ... | trace_ before G10 (sk2_ says MUST or not)
 - WARP CRASH (j23p2_): HARNESS_FRAME_SLEEP=3000 on WARP -> the helper crashes in d ... | trace_ (helper stall path)
@@ -21295,6 +21296,27 @@ heading text are in HANDOFF_ARCHIVE.md)
           answering' / other harness exits (path_common :72-80, refjob_common :36-61). NITs: g4_read :55 'ALL PASSED'
           anywhere; REPORT line: only the target uses the harness check. -> path_ ROUND 10:59 (G4b MUST + S1-S3, G2
           Nsight root cause, staged); then sk2_ key.
+          path_ ROUND G4b-2 + G2 NSIGHT DONE 11:08 (path__handback.md, same name). G4b: MUST 1 brightness b = mean-of-8
+          fix / target luminance ([0.7, 1.4] PASS, <= 0.6 FAIL, else UNJUDGED); control: every q > 0.15 AND mean of 8
+          >= 0.25 (else CFTF exit 3 / UNJUDGED 5); exception -> 5; per-run .ok marker for resume; exits 0 / 1 / 3 / 5 /
+          2; rules re-dated pre-data; pins rules 4F7E7B1B, verdict 9CCB84AE, job 3E880E71; self-test 17 / 17, dry run 0.
+          G2 NSIGHT ROOT CAUSE: the player writes renodx-tw-play.log only at its END (main.cpp:315-316 at c0ef7f0f7)
+          and ngfx ends the traced process after its 4 frames -> a traced play's log is ALWAYS empty (+ an old run-
+          folder log held shut by kept_log, main.cpp:236-242). STAGED, not installed: SC\path_\g2_fix\ ns_evidence.ps1
+          114AC912 (Save-NsightEvidence: helper stop; helper log + ngfx stdout / stderr + play log joined; STOP on no
+          'frame boundaries on', no 'GPU Trace report saved', removal / TDR / GPU reset, events; offline test on the
+          10:52 files), g2_job.ps1 3893021E (Move-HelperLogAside per trace, -DryRun 0), g2_read.py 71E96565, README.
+          RULE-5 FINDING: chain 3's 'o_hitobj vs o_hint 6 of 6 differ' is the FileHeader build stamp (helper[64] =
+          bytes 32-95, rt_recording.h:22-35); coord CHECKED 11:10 on output_1598_0_trace.bin (96 MB) +
+          output_1599_2_reflections.bin (867 MB): 12 differing bytes each, all at 36-63, none outside the stamp. The
+          staged reader masks 32-95: hitobj 0 differ, hint2 0, noreuse still 2 (control caught). = A RULE CHANGE AFTER
+          DATA -> ATN's go (asked 11:10). G2 cost read-only from results_20261129_102446: A/A forest +0.124 % /
+          city -0.011 %, X13 hitobj vs hint +0.084 % (floor 0.405) / -0.128 %, one vs hint -0.849 % / -2.125 %: 6 checks
+          PASS (not yet a verdict). Rule 4 needs the 3 Nsight traces -> a resume run (-Results that folder): only the 3
+          traces use the GPU, ~5 min, ~0.15 GB C:. -> sk2_ SECOND KEY G4b round 2 + g2_fix (11:10).
+        - [ ] ATN: G2 RULE 5 READER (mask the FileHeader build stamp, bytes 32-95, before comparing outputs; a rule
+          change after data). Coord's pick: yes (12 bytes at 36-63 only, checked on 2 files). No: keep reader 369490C9
+          and swap only the Nsight evidence (then rule 5 reads FAIL on the stamp). Owner: ATN.
         - [ ] G5 ref_compare BANDS (j23p2_ H6): ref_compare.py needs near / mid / far masks from harness_reach.bin (the
           3-line text in scratch\j23p2_\handback.md); without it G5 = INVALID (fail-closed). Owner: coord -> trace_
           (g5's owner) next slot.
