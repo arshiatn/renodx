@@ -732,6 +732,7 @@ Rebuild it when boxes change; the boxes themselves are the record.
 - G-a: re-log the RT status line once the helper's first status arrives (or arm th ... | coord, apply phase (add-on change + gated build + a3_smoke)
 - a64_ab R2Kill: check_logs' 'the helper stopped' line after the kill time is the ... | coord, next a64_ab patch (with G-a's check)
 - D3D11 pass speed prerequisites (offline, kept 4K dumps): H0 byte-exact replay, r ... | d11p_ / gl_
+- SSR A/A re-run (ssr.resolve#5 UNJUDGED: 21 outliers in slots 0 / 3 on 15900; cau ... | d11p_ / gl_
 - Draw-hosted replay (ao.draw, bounce.sun_draw, sss.lights) + AO / bounce twins: n ... | coordinator -> a tool lane
 - S1 Bend LDS tier: decide after the sss_bend twin trace (drops out if registers a ... | lane S
 - A1 / A2, B6 (before B1; B6 + B1 both write light_bounce.hpp: one writer, in orde ... | lanes A / B / R
@@ -19063,6 +19064,11 @@ heading text are in HANDOFF_ARCHIVE.md)
           DXBC missing from the capture add-on) -> a Rev 2 H0 on the day1 dumps needs the patch on a 620049332 tree +
           an add-on shader build there (the patch applies unchanged). Worktree junctions: external\* + build\
           twattila.include (unlink alone). -> rd11p_ code review STARTED 04:47.
+          gl_ AA -C1Only DONE ~04:5x (lock 2.6 min; PID 32028 only a NOTE now): D11P-AA-C1 floors on frame 15900:
+          ssr.build#4 0.0011 ms (0.77 %), sss.compute#1 0.0036 ms (0.25 %) (report-only); ssr.resolve#5 UNJUDGED (21
+          outliers in slots 0 and 3). S1 does not use the floors -> gl_ Twin -C1Only STARTED 04:50.
+        - [ ] SSR A/A re-run (ssr.resolve#5 UNJUDGED: 21 outliers in slots 0 / 3 on 15900; cause first: clocks /
+          power state?) before R2b / R4's timing. Owner: d11p_ / gl_.
         - [ ] Draw-hosted replay (ao.draw, bounce.sun_draw, sss.lights) + AO / bounce twins: needed before A1 / A2 /
           B6 / B1-B3 / torch proofs (fix tooling now: design first, Opus xHigh). Owner: coordinator -> a tool lane.
         - [ ] S1 Bend LDS tier: decide after the sss_bend twin trace (drops out if registers already cap at <= 6
