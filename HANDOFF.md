@@ -20953,6 +20953,16 @@ heading text are in HANDOFF_ARCHIVE.md)
           945566d7b, path_ + scene_ 0b97bbfcc). MERGE ORDER: scene_ S1 a032c8bf4 -> path_ P1-P3 to aa61c1e98 -> the
           rest of path_ after G2 PASS (S0 + P4) and G4 PASS (P5 + P6; on REVIEW drop S0 / P4 / P4's part of
           e45739f71) -> scene_ S3 + S4 after G1 (S4 also after part A + Q1) -> bfccf537e with / after scene_.
+          trace_ ROUND 2 DONE (09:0x-09:09): trace__1129 -> e8abde4b0 (pushed; comments only, rt_d3d12.hpp 3 lines:
+          :5279 2253 cells, :257 SER 'at every surface hit', :3747 counter text; 119 headers equal; checked: one
+          file, 3 + / 3 -). Pins KEPT: both helpers rebuilt at HEAD, every PE section equal, only the timestamp
+          differs (719115A9 wait, 2473E47F nowait). g10_job.ps1 :131-135 MUST 1 (-HarnessArgs '1 36913 1' -Frames
+          $Frames), :105-107 MUST 2 (helper-log removal stops the arm), :103 events nvlddmkm or Display 4101. t3_job
+          :11 / t3_verdict :14 wording (argument parse + both plays, not DRED's effect), :25 0.1 GB a play. g5 (still
+          waits for H6): c2 r0 A/A pair (:29-31, :92; bytes differ = INVALID), REF_FILES slim on 31 non-truth
+          replicates (:53, ~12.3 GB saved), the dev: ReGIR.h:123 KEEP tag + 2253 cells (g5_verdict :3 / :23 / :84 /
+          :129). T2's subject line needs a force push -> NOT changed (corrected wording in the hand-back); SHOULD 1
+          text under 'Round 2' in handbacks\trace__handback.md. -> T3 + G10 ready for the second key.
         - [ ] path_ FIXES FROM rps_ (G2 MUST 1 + G8 MUST 2 + the G2 / G8 SHOULDs + the P1 / P4 / P8 long lines +
           rt_path_ser.lib_6_9.hlsl:6-7). Owner: coord -> resume path_ at the next free slot (after jw2_).
         - [ ] scene_ G1 / G6 SCRIPTS (rps_: S3 / S4 merge only after they pass). Owner: coord -> resume scene_.
