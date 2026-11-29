@@ -20089,6 +20089,10 @@ heading text are in HANDOFF_ARCHIVE.md)
           EQUAL + D4-1b != P4 -> UNJUDGED; ref_mean hash == twin-f's e9a074e6aabd3f7f (NO_CONTACT is shader-wide); the
           age-cap elimination needs D4-2..D4-5 all DO NOT CARRY. -> j23p_ round 20 STARTED 03:45 -> narrow
           re-checks -> gl_ D4. d11p_ (D3D11 prerequisite scripts, Opus High, CPU) runs beside it.
+          j23p_ round 20 DONE: rg_'s 4 MUSTs + x10c_'s wording MUST in (+ a PERMUTE meta proof, D4-2's relative form
+          REPORT-ONLY); 59 / 59 self-tests, dry run + rehearsal exit 0, fail-closed exit 3; pins plan aaca63d64a70, read
+          5394d8dde61d, job 27a1519659b9; ~8.6 GB, ~9 GPU min (max 12). The rehearsal reads D4-2 UNJUDGED (no kept
+          reuse-off play differs from P4: the ratio is covered by the self-test only). -> narrow re-checks STARTED 03:49.
           J3 RUN 2 DONE 00:34 (gl_, scratch\gl_\j3\verdict2.md): X09 gate exit 1. e4 FAIL (control / fixed moved
           -25.886 %, limit 14.327 %, expected up, went DOWN); e5 CONTROL FAILED TO FAIL (no texel moved between the
           hold-outs); e4off PASS +71.265 % (limit 0.2 %, up). Digests PASS, 12 cost plays reused, Nsight retry exit 0, no
