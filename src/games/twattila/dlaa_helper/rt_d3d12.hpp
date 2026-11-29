@@ -3741,9 +3741,24 @@ class RtScene12 {
     LARGE_INTEGER cpu_start;
     QueryPerformanceCounter(&cpu_start);
     WaitFor(slot.value);
+#if defined(TRACE_WAIT_OFF)
+    // O-HANG (a)'s lab arm (tests only, through RENODX_TW_CONTROL_DEFINES): no wait for the last trace, only for this
+    // slot's own last request (above). Its proof that it ran: the traces recorded while the last trace still ran, a Log
+    // Details line every 256 traces (none of them: the slots alone ordered the traces, as at three requests a frame).
+    static uint32_t traces_unwaited = 0;
+    static uint32_t traces_overlapped = 0;
+    if (own_fence_->GetCompletedValue() < trace_value_) {
+      ++traces_overlapped;
+    }
+    if (++traces_unwaited % 256 == 0 && details_) {
+      slow_report_ += std::format("{}[TW ray tracing] TRACE_WAIT_OFF: {} of {} traces recorded while the last ran.",
+                                  (slow_report_.empty() ? "" : "\n"), traces_overlapped, traces_unwaited);
+    }
+#else
     // The last trace done first: recorded over its run the GPU reset at its sway or micromap passes (ATN's debug36). Three
     // requests a frame bring that about (the same slot); with fewer the traces change slots (Light Bounce off).
     WaitFor(trace_value_);
+#endif
 #if defined(RENODX_RECORDER)
     TakeJournalReads(&slot);
     recorded_vertex_end_ = 0;
@@ -3762,8 +3777,14 @@ class RtScene12 {
       }
     }
 #endif
-    // The last trace's placed instances (it is done: its slot's readback).
-    if (placed_slot_ != SLOTS) {
+    // The last trace's placed instances (it is done: its slot's readback; TRACE_WAIT_OFF: once it is, else at a later
+    // trace, the count meanwhile the one before).
+#if defined(TRACE_WAIT_OFF)
+    const bool placed_done = placed_slot_ != SLOTS && own_fence_->GetCompletedValue() >= slots_[placed_slot_].value;
+#else
+    const bool placed_done = placed_slot_ != SLOTS;
+#endif
+    if (placed_done) {
       placed_written_ = slots_[placed_slot_].left_out_data[LEFT_OUT_BYTES / 4];
       placed_slot_ = SLOTS;
     }
