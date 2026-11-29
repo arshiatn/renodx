@@ -19181,6 +19181,15 @@ heading text are in HANDOFF_ARCHIVE.md)
           compile), 29.4 warps / SM (was 11.5). Disk: X0 22.49 GiB on C: (plan 14.8: base_race 6.8 GiB a case);
           base_race kept (delete on ATN's word). -> s1_ round 3 (rs1_'s 4 NITs + port brief) STARTED 06:36 ->
           Sonnet final -> merge (speed gate passed: faster).
+          s1_ round 3 DONE: s1_1129 e5a45d21a (pushed; 017507e35 NITs 2-4, e5a45d21a replay NIT 1 = clear
+          state.mismatches when Expect is skipped). Lane shader bytes unchanged (X0 / T stand); 1920 tier
+          byte-identical 20 / 20 (Attila + twwarhammer3); capture-tree cherry-pick + WARP PASS; W exit 0. plan.md
+          post-data cost note (base_race 6.8 GiB a case; $BaseCaseGb 6.8), re-pinned 8921CAC2BED0A7AD. Port brief
+          scratch\s1_\port_brief.md: Rome II / Thrones / Troy / Pharaoh / WH1-3 = 10 ../twattila *_short wrappers +
+          gate 1 (Rome II + Thrones gate 3 at their next 32-bit release); Tales / Expeditions / Divinity 2 (shared
+          ue_screen_space_shadows.hpp), Rome Remastered (contact_shadows.hpp), ruse = their own C++ pick (one shared
+          tier-test function proposed) + gates 1 + 2; Divinity 1 parity only (nothing binds sss_bend); Shogun 2 S1-SH2
+          needs a design (SAMPLE_COUNT 3840, 31744 B). -> ss1_ (Sonnet High final) STARTED 06:46 -> merge.
         - [ ] S1 open items: (a) a third tier (rs1_: 1088 = 1216 slots, 9.5 KB; Quality <= 508, DLAA 960, Ultra Perf 480;
           one slot-need number + a tier table; after S1's T report); (b) W adds
           test\tw_screen_space_shadows on WARP? (rs1_: yes -> in round 2); (c) T's --time has no constant-check bypass if HEAD's replay voids
