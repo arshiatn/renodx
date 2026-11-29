@@ -127,6 +127,8 @@ void main(uint3 id : SV_DispatchThreadID, uint3 group : SV_GroupID, uint index :
     light_mask[id.xy] = 0u;
     light_history[parity_written][id.xy] = DI_PIXEL_WORD;
 #if defined(TORCH_IRRADIANCE)
+    // ours: a DI pixel's torch light 0 (alpha 0: not listed), so the paths' hits there take T2 (pd4r_ S6), never a
+    // stale T1 value.
     torch_irradiance[id.xy] = 0.f;
 #endif
     return;
@@ -344,6 +346,9 @@ void main(uint3 id : SV_DispatchThreadID, uint3 group : SV_GroupID, uint index :
   // Torch Light in Path-Traced GI's torch light here (PT DI step 3, T1: the paths' hits the screen shows take it,
   // rt_path.hlsli SeenDiffuseLight): the listed lights' light by their bits, kept ones too; its a 1 where the list held
   // every light reaching the tile (and none left to the Light Bounce), else the paths trace their own (T2).
+  // ours: T1 (PT DI step 3, design 4): a screen hit takes rt_lights' torch light at this pixel (that tile's listed
+  // lights' LightArriving times rt_lights' kept visibility bits, its own temporal reuse), no ray; probe seen / unseen
+  // x1.07 at 29 / 128 lights (pd3r_ S5: gate not met, the base neither).
   float3 torch = 0.f;
   [loop]
   for (uint slot = 0u; slot < size; ++slot) {
