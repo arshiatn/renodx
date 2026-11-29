@@ -763,7 +763,6 @@ Rebuild it when boxes change; the boxes themselves are the record.
 - DiSTORE GUARD TRACE (rrd_ S5): rt_di_shade.hlsl's NaN / half-overflow guard is p ... | ATN (start) -> coord (copy results into HANDOFF + all_plans)
 - G5 / G10 SHOULDs (sk2_ review_g5_g10.md; none blocks the first pass): S1 a repli ... | trace_, before any G5 / G10 RERUN (coord's shell has none of
 - G2 NSIGHT PLAY LOG EMPTY (chain 3 stop 10:54): root-cause why the ngfx-launched ... | path_ (next free slot) -> rps_ + sk2_ keys
-- ATN: G2 RULE 5 READER (mask the FileHeader build stamp, bytes 32-95, before comp ... | ATN
 - G4b / g2_fix SHOULDs (sk2_ review_g4b_g2fix.md): G4b S1 `trap { exit 6 }` in g4b ... | path_ -> rps_
 - G5 ref_compare BANDS (j23p2_ H6): ref_compare.py needs near / mid / far masks fr ... | coord -> trace_ (g5's owner) next slot
 - G10 MESH GROWTH (j23p2_): G10's reader tracks the harness status line 'N meshes ... | trace_ before G10 (sk2_ says MUST or not)
@@ -21315,9 +21314,11 @@ heading text are in HANDOFF_ARCHIVE.md)
           city -0.011 %, X13 hitobj vs hint +0.084 % (floor 0.405) / -0.128 %, one vs hint -0.849 % / -2.125 %: 6 checks
           PASS (not yet a verdict). Rule 4 needs the 3 Nsight traces -> a resume run (-Results that folder): only the 3
           traces use the GPU, ~5 min, ~0.15 GB C:. -> sk2_ SECOND KEY G4b round 2 + g2_fix (11:10).
-        - [ ] ATN: G2 RULE 5 READER (mask the FileHeader build stamp, bytes 32-95, before comparing outputs; a rule
+        - [x] ATN: G2 RULE 5 READER (mask the FileHeader build stamp, bytes 32-95, before comparing outputs; a rule
           change after data). Coord's pick: yes (12 bytes at 36-63 only, checked on 2 files). No: keep reader 369490C9
           and swap only the Nsight evidence (then rule 5 reads FAIL on the stamp). Owner: ATN.
+          ATN 11:19: YES ('Your pick sounds good') -> the g2_fix reader g2_read.py 71E96565 (mask 32-95) is the G2
+          reader, dated: rule change after data, on ATN's go. Install still waits for path_ S5 + rps_'s Opus key.
           sk2_ FINAL ROUND DONE 11:15 (SC\sk2_\review_g4b_g2fix.md). G4b SECOND KEY: GO, 0 MUST (MUST 1 closed: halved
           -> FAIL, bright -> UNJUDGED; control sound vs G4 min 0.331 / mean 0.456; .ok closes the resume; exception ->
           5; pins match, rules dated 11:00:32 pre-data; self-test 16, dry run 0) -> G4b BOTH KEYS GO, runs after chain
