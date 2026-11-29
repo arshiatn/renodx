@@ -148,7 +148,8 @@ static const uint REUSE_VALIDATION_PERIOD = 3u;
 // The fidelity fixes' controls (11-26 wave 3; -D in a build of its own: a lab stem swap, the WARP tests, or a whole control
 // helper from build.ps1 with RENODX_TW_CONTROL_DEFINES, which it announces; one build A / B against the shipped one,
 // never a player's): CONTROL_TARGET_PAST_RANGE (X02, ReuseTarget), CONTROL_HISTORY_NO_DEPTH
-// (X05, HistoryDepthMatches' callers), CONTROL_TEMPORAL_NO_SHIFT (X04, PathTraceTexel), CONTROL_F16_STORE_RAW (X11,
+// (X05, HistoryDepthMatches' callers), CONTROL_TEMPORAL_NO_SHIFT (X04, PathTraceTexel), CONTROL_TEMPORAL_OWN_OFFSET
+// (F-T1, PathTraceTexel), CONTROL_F16_STORE_RAW (X11,
 // StoredHalf; rt_trace.cs_6_5.hlsl's too), CONTROL_NRD_CHOSEN_HIT (X23), CONTROL_N_DOT_V_CLAMP (X48, ViewFacingNormal),
 // CONTROL_SURFACE_CUT_OUTS_CULLED (X10, rt_scene.hlsli TraceSurface and PathRadiance's sky test),
 // CONTROL_VISIBILITY_ALPHA_TESTED (X09, rt_scene.hlsli SURFACE_OCCLUDED's callers here), CONTROL_SURFACE_LEAVES_CULLED
@@ -1268,10 +1269,9 @@ void PathTraceTexel(uint2 id) {
     Reservoir previous = LoadReservoir(reuse_samples[1u - set], reuse_data[1u - set], previous_texel);
     // Last frame's reservoir was made for a surface facing about the same way and at its depth (its texel's centre pixel;
     // CONTROL_HISTORY_NO_DEPTH: the normal alone, today's), else a new history starts.
-    const float3 held_normal = LoadReceiverNormal(reuse_data[1u - set], previous_texel);
-    if (dot(held_normal, normal) < 0.8f) previous.count = 0.f;
-    const uint2 held_pixel = min(previous_texel * bounce_scale + bounce_scale / 2u, uint2(width, height) - 1u);
-    const float4 held = previous_positions[uint3(held_pixel, previous_positions_slice)];
+    if (dot(LoadReceiverNormal(reuse_data[1u - set], previous_texel), normal) < 0.8f) previous.count = 0.f;
+    const float4 held = previous_positions[uint3(min(previous_texel * bounce_scale + bounce_scale / 2u, uint2(width, height) - 1u),
+                                                 previous_positions_slice)];
 #if !defined(CONTROL_HISTORY_NO_DEPTH)
     if (!HistoryDepthMatches(held, position.xyz)) previous.count = 0.f;
 #endif
@@ -1282,13 +1282,23 @@ void PathTraceTexel(uint2 id) {
     // src: RTXDI-Library GI/TemporalResampling.hlsli:98 (the temporal surface: the permuted pixel's previous G-buffer) and
     // :151 (RTXDI_CalculateJacobian from it, weightSum x J); RTXDI FullSample RAB_SpatialHelpers.hlsli:37-40
     // (RAB_ValidateGISampleWithJacobian: 0.1-10); Ouyang et al. 2021 Eq. 11 (the radiance stored at the sample's point,
-    // the target at the receiver). ours: the rays' start in place of RTXDI's surface position, and the ContactShade move,
-    // because the stored light carries ContactShade at its own start's distance (J3 D4: this texel's offset on the
-    // neighbour's position and no move carried all of X10's excess at centimetre cut-out hits on depth edges).
-    // deviation: a start off a non-planar surface and StartPast look along this frame's way to the camera (last frame's is
-    // not kept; the same but for a frame's move). CONTROL_TEMPORAL_NO_SHIFT: no Jacobian, no cut.
+    // the target at the receiver). ours: the rays' start in place of RTXDI's surface position, and ContactShade is
+    // receiver-dependent, so it moves with the shift: the stored light carries it at its own start's distance (J3 D4: this
+    // texel's offset on the neighbour's position and no move carried all of X10's excess at centimetre cut-out hits on
+    // depth edges). One start feeds the Jacobian and the move. deviation: a start off a non-planar surface and StartPast
+    // look along this frame's way to the camera (last frame's is not kept; the same but for a frame's move).
+    // CONTROL_TEMPORAL_NO_SHIFT: no shift (no Jacobian, cut or move); CONTROL_TEMPORAL_OWN_OFFSET (F-T1): today's shift
+    // (this texel's offset on the neighbour's position, no move).
+#if defined(CONTROL_TEMPORAL_NO_SHIFT)
+    const float jacobian = 1.f;
+#elif defined(CONTROL_TEMPORAL_OWN_OFFSET)
+    const float jacobian = ReuseJacobian(previous, held.xyz + (origin - position.xyz), origin);
+    if (ShiftCut(jacobian, (REUSE_SUSPECTS & REUSE_TEST_NO_JACOBIAN_CUT) == 0u)) previous.count = 0.f;
+#else
     float3 held_origin = held.xyz;
     if (previous.count > 0.f && held.w > 0.f) {
+      const float3 held_normal = LoadReceiverNormal(reuse_data[1u - set], previous_texel);
+      const uint2 held_pixel = min(previous_texel * bounce_scale + bounce_scale / 2u, uint2(width, height) - 1u);
       const int2 last = int2(width, height) - 1;
       Neighbours around;
       around.left = previous_positions[uint3(clamp(int2(held_pixel) - int2(1, 0), 0, last), previous_positions_slice)];
@@ -1297,15 +1307,12 @@ void PathTraceTexel(uint2 id) {
       around.below = previous_positions[uint3(clamp(int2(held_pixel) + int2(0, 1), 0, last), previous_positions_slice)];
       held_origin = StartPast(RayOrigin(held, held_normal, PlanarOf(held, held_normal, around)), held);
     }
-#if defined(CONTROL_TEMPORAL_NO_SHIFT)
-    const float jacobian = 1.f;
-#else
     const float jacobian = ReuseJacobian(previous, held_origin, origin);
     if (ShiftCut(jacobian, (REUSE_SUSPECTS & REUSE_TEST_NO_JACOBIAN_CUT) == 0u)) previous.count = 0.f;
-#endif
-    // deviation (ours, from the spatial merge's, whose merge target moves it): the move before Validate, which compares the
-    // stored light with, and relights it at, this receiver's ContactShade (moved after it, a relit light would move twice).
+    // deviation (ours, from the spatial merge's, whose merge target moves it): the move once, before Validate, which
+    // compares the stored light with, and relights it at, this receiver's ContactShade (after it, a relit light moved twice).
     ReuseTarget(origin, normal, held_origin, previous);
+#endif
     float invalidity = 0.f;
     if (previous.count > 0.f && previous.weight > 0.f && frame % REUSE_VALIDATION_PERIOD == 0u && (reuse_tests & REUSE_TEST_NO_VALIDATE) == 0u) {
       invalidity = Validate(previous, origin, true);
