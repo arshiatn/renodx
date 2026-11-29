@@ -777,6 +777,8 @@ Rebuild it when boxes change; the boxes themselves are the record.
 - API JOBS (ATN 17:16: $200 Console credit on each of his two accounts; the key he ... | ?
 - HARNESS W6 (j23p2_ round 6 STOPPED for usage 17:28 at a safe point; SC\j23p2_\ha ... | ?
 - API digest boxes (coord unless named; digest section 4): | ?
+- Stage B v2 build: Fable 5.2 Medium implementers (design section 8), other accoun ... | ?
+- Stage B v2: web-check the six prior-art claims of design section 12 (coord) | ?
 - G9: fix APPLIED 21:3x (.before_api; parse 0; dry run ready); RUNNING in chain 7 ... | ?
 - w7 BUILT 21:4x (src_w7 = w6 + patch_w7_defaults.py: M1, S2 RR_MOTION_READ stays ... | ?
 - G1: ATN answers run / variant (digest Q11); then M1-M4 + w7 build + 42 runs | ?
@@ -21567,7 +21569,11 @@ heading text are in HANDOFF_ARCHIVE.md)
           63488 / 63488, ao_pan 8.7 s (w5 12.1, w4 20.8, w3 271.5), still ~6.5 s (helper round trip), GPU-force ~8 s vs CPU ~18 s.
         - [ ] API digest boxes (coord unless named; digest section 4):
           - [x] sbx_ texts SAVED 21:4x: RN\attila64\designs\pk8_stage_b_v2_design.md + pk8_b_census_rint.md (private),
-                RN\handoff_plan\handbacks\sbx__handback.md. [ ] ATN decisions 1-9 (digest section 2)
+                RN\handoff_plan\handbacks\sbx__handback.md. [x] ATN decisions 1-9 DECIDED 11-29 (design addendum): 1 P15' 7 starts,
+                2 ep8p2 pair yes, 3 a64_ab patch yes, 4 3 helpers at 15 task threads else game loop, 5 by numbers, 6 On if fps >=
+                ep8 else Off + ASK ATN if slower, 7 lever 3 by rule, 8 coord web-checks 6 claims, 9 SPF parked (box goes).
+          - [ ] Stage B v2 build: Fable 5.2 Medium implementers (design section 8), other account; then P15' in batch 3 (coord)
+          - [ ] Stage B v2: web-check the six prior-art claims of design section 12 (coord)
           - [x] G10 RE-JUDGED 21:3x (no rerun): verdict round 6 DDD254AC (pools from the profile, own frames; .r5 kept),
                 SELF-TEST PASS, $VerdictPin re-pinned (g10_job.ps1.before_r6), dry run 0. results_20261129_173600\verdict_pools.txt:
                 NO RESET in 8 x 600 frames per arm, pools flat 704 meshes / 109 MB, nowait 4053 / 4096 overlapped, CPU wait
