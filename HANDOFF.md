@@ -733,6 +733,7 @@ Rebuild it when boxes change; the boxes themselves are the record.
 - a64_ab R2Kill: check_logs' 'the helper stopped' line after the kill time is the ... | coord, next a64_ab patch (with G-a's check)
 - D3D11 pass speed prerequisites (offline, kept 4K dumps): H0 byte-exact replay, r ... | d11p_ / gl_
 - ATN: lock the GPU clocks for timing runs (nvidia-smi --lock-gpu-clocks; a system ... | ATN
+- UNREAL STEPS SHADER BELOW 100 % (s1d_ Q5, pre-existing, not S1): Tales / Expedit ... | coord -> the next Tales / Expeditions run
 - S1 open items: (a) a third tier (rs1_: 1088 = 1216 slots, 9.5 KB; Quality <= 508 ... | coord / lane S
 - SSR A/A re-run (ssr.resolve#5 UNJUDGED: 21 outliers in slots 0 / 3 on 15900; cau ... | d11p_ / gl_
 - Draw-hosted replay (ao.draw, bounce.sun_draw, sss.lights) + AO / bounce twins: n ... | coordinator -> a tool lane
@@ -19229,6 +19230,23 @@ heading text are in HANDOFF_ARCHIVE.md)
           each host's next release (gate 1 on the release tree, stamp + S1 mark, a 'New:' line for the 6 TW 64-bit +
           Rome II / Thrones; Divinity 1 none). Worktree s1p_1129 kept (junctions). Wave 2 (own-pick hosts) +
           S1-SH2: s1d_ design running.
+          s1d_ DONE (Opus xHigh design, ~25 min): round_notes\plan_1117\designs\s1_wave2.md (523 lines). Shared
+          ShortTierHolds(samples, render_width, full_width, steps) = BendShader's 816-842 moved (3 callers: BendShader
+          + torches, the Unreal file's Compute, Rome Remastered's Draw); gate D11P-S1P2-W (exhaustive old-vs-new, new
+          pick_check2.py, W on x86). Unreal file: 100 % = count test; below 100 % a new Inputs.render_width (0 = keep
+          1920, exact; Expeditions from its sun viewport, Tales from the constant mirror or 0; Divinity 2 no steps).
+          Rome Remastered: count test alone. R.U.S.E.: fixed 240 -> __sss_bend_short + static_assert. 41 wrapper files.
+          Gate 2: WARP tiers cases (tw_ue_sss_gi, tw_romer_rays 6t, tw_ruse_bridge 6 / 6c) + case 13 --hardware at 4K
+          (~5 GPU min; first hardware proof of the *_steps tiers). S1-SH2: no screen-steps grid; tiers 512 / 1920 /
+          3840 (31744 -> 5120 B light casters; 15872 -> 2560 B sss00 / 01); game-bound sss00 / 01 keep 3840, our
+          per-tier copies swapped at the draw (12 wrappers); case 14 WARP + --hardware + --time-only (~8-10 GPU min).
+          Coord answers: Q1 mirror read-only if it serves, else 0; Q2 case 13 --hardware is the host picks' hardware
+          gate; Q3 hardware diffs = UNJUDGED + race-map follow-up (Shogun 2's -> ATN with numbers); Q4 3 tiers; Q5 own
+          box; Q6 R.U.S.E.'s unused wrapper stays. -> rs1d_ (Opus xHigh design review) STARTED 07:50.
+        - [ ] UNREAL STEPS SHADER BELOW 100 % (s1d_ Q5, pre-existing, not S1): Tales / Expeditions / Divinity 2 may bind
+          the *_steps Bend shader below 100 % while their depth is render-sized (dlss_graphics.hpp:964-976), paying
+          the steps cost for no gain. One depth-size trace at the next Tales run settles it; any fix = a separate,
+          non-exact item for ATN. Owner: coord -> the next Tales / Expeditions run.
         - [ ] S1 open items: (a) a third tier (rs1_: 1088 = 1216 slots, 9.5 KB; Quality <= 508, DLAA 960, Ultra Perf 480;
           one slot-need number + a tier table; after S1's T report); (b) W adds
           test\tw_screen_space_shadows on WARP? (rs1_: yes -> in round 2); (c) T's --time has no constant-check bypass if HEAD's replay voids
