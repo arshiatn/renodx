@@ -3,7 +3,9 @@
 // the hardware GPU (--warp: WARP).
 //   replay.exe --self-test <folder> [--warp] [--race-map <csos>]   dumps its own frames through pass_dump, replays them
 //   replay.exe --exact <frame> [--race-map <csos>] [--out <dir>] [--against <dir>] [--skip <event>[,<event>]] [--warp]
-//   replay.exe --time <n> <frame> --out <block.json> [--warp]
+//   replay.exe --time <n> <frame> --out <block.json> [--settings <matrix.json>] [--warp]
+//     (--settings: its first case, so no constant-byte check, as --settings' own runs; an event whose constant bytes
+//     differ from the dump's is void: no row, never the time of a pass that returned early)
 //   replay.exe --settings <matrix.json> <frame> --out <dir> [--warp]
 //   replay.exe --profile [<exe name> ...]                            the driver profile's filtering keys (NVAPI DRS, read only)
 // Replayed: sss.compute (screen_space_shadows' Compute), ssr.build / ssr.resolve (ssr_hiz), ao_filter.filter. Listed, not
@@ -1134,7 +1136,12 @@ static bool Time(const Frame& frame, int n, const fs::path& out) {
       const auto replayed = Replay(frame, event, &kept, false);
       stamps = {};
       context->End(disjoint.Get());
-      if (!replayed.replayed) break;
+      // Constant bytes not the dump's: the module returned before its dispatches (pass_dump::Bytes), nothing to time.
+      if (!replayed.replayed || !replayed.mismatches.empty()) {
+        if (!replayed.mismatches.empty()) std::printf("  %s: void, constant bytes differ: %s\n", label.c_str(), replayed.mismatches[0].c_str());
+        ms.clear();
+        break;
+      }
       D3D11_QUERY_DATA_TIMESTAMP_DISJOINT data = {};
       while (context->GetData(disjoint.Get(), &data, sizeof(data), 0) == S_FALSE) std::this_thread::yield();
       UINT64 a = 0;
@@ -1495,6 +1502,7 @@ int main(int argc, char** argv) {
     const auto found = std::ranges::find(arguments, "--time");
     Frame frame;
     if (found + 2 >= arguments.end() || !LoadFrame(*(found + 2), &frame)) return 1;
+    if (const auto matrix = option("--settings"); !matrix.empty()) settings_override = json::parse(std::ifstream(matrix)).at(0);
     return Time(frame, std::stoi(n), option("--out")) ? 0 : 1;
   }
   if (const auto matrix = option("--settings"); !matrix.empty()) {
