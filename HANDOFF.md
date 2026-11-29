@@ -19197,6 +19197,13 @@ heading text are in HANDOFF_ARCHIVE.md)
           --time; per-sample clocks via NVAPI GetAllClockFrequencies into raw. Cost G1 ~39 GPU min, <= 3.1 GiB C:;
           + SSR A/A re-run ~8 (inside G1, coord), S0-c <= 2, T2 2.5, ~15 per lever. Coord: NITs a / c-g in D1;
           d11p_ re-pins at P1. -> rdhr_ re-check STARTED 06:08.
+          rdhr_ re-check GO after 1 MUST: the M1 carry to HEAD is unsound (hand list misses light_bounce.hpp ->
+          dlaa_bridge.hpp / .h + frame_trace.hpp, all changed after 620049332) -> measure H0 at every base (X0's base
+          run with --exact --only E, no extra GPU min; DIFFERS = 'H0 not carried', base-vs-lane only); /showIncludes
+          diff as REPORT. Vtable hooks needed + safe (cite tw_pass_timing tests.cpp:107-120; patch once per vtable;
+          STDMETHODCALLTYPE; + the 3 indirect / auto draws or UNJUDGED); NVAPI clocks placed right (init once, LUID
+          match, call timed, fail closed when n/a on the 5090). G1 ~47 GPU min (+4 settle). Q1-Q3 agreed.
+          -> dhr_ Rev 2 STARTED 06:14.
         - [ ] S1 Bend LDS tier: decide after the sss_bend twin trace (drops out if registers already cap at <= 6
           groups); _steps tier by the grid's slot need. Owner: lane S.
         - [ ] A1 / A2, B6 (before B1; B6 + B1 both write light_bounce.hpp: one writer, in order), R2b + R4 (SPD:
