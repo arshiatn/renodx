@@ -732,6 +732,7 @@ Rebuild it when boxes change; the boxes themselves are the record.
 - G-a: re-log the RT status line once the helper's first status arrives (or arm th ... | coord, apply phase (add-on change + gated build + a3_smoke)
 - a64_ab R2Kill: check_logs' 'the helper stopped' line after the kill time is the ... | coord, next a64_ab patch (with G-a's check)
 - D3D11 pass speed prerequisites (offline, kept 4K dumps): H0 byte-exact replay, r ... | d11p_ / gl_
+- Draw-hosted replay (ao.draw, bounce.sun_draw, sss.lights) + AO / bounce twins: n ... | coordinator -> a tool lane
 - S1 Bend LDS tier: decide after the sss_bend twin trace (drops out if registers a ... | lane S
 - A1 / A2, B6 (before B1; B6 + B1 both write light_bounce.hpp: one writer, in orde ... | lanes A / B / R
 - S2 parked until a dump with banners; C4 + banners + a sub-100 % render share as ... | coordinator
@@ -18994,6 +18995,16 @@ heading text are in HANDOFF_ARCHIVE.md)
         - [ ] D3D11 pass speed prerequisites (offline, kept 4K dumps): H0 byte-exact replay, race map, A/A + positive
           control, twin traces (sss_bend C1, sss_bend_extended light C3, ao_bitmask C1, light_bounce_apply C1): ~17
           GPU min, <= 1.5 GiB -> scripts (d11p_) -> review -> gl_. Owner: d11p_ / gl_.
+          d11p_ DONE 03:56 (~40 min, CPU): scratch\d11p_\ plan.md DC36DFB02E6A, d11p_job.ps1 48E80E333C75,
+          d11p_verdict.py 1B22624C9EB6; gl_ order -Job H0 (4.5 min) -> Profile (0) -> AA (8) -> Twin (5) = ~17.5 GPU
+          min, <= 0.6 GiB on C: (D: read only); self-test + 4 dry runs exit 0; forced DISK STOP exit 4; sha pins exit
+          7. Base = coord_d11hw replay.exe (867705B6, the 11-26 5090 self test). Known now: every Bend shader = 16 KB
+          groupshared / 64 threads -> <= 6 groups / SM (LDS can cap at 25 %); S1 decided by the sss_bend C1 twin. Gaps:
+          H0 covers sss.compute + SSR only (20 events); no replay of ao.draw / bounce.sun_draw / sss.lights, no AO /
+          bounce twins, so the A/A calibration control can't be done (floors REPORT-ONLY); light-mode twin = report-only
+          stand-in; gpu_trace.ps1's first twin use = also a tool test. -> rd11p_ review (Opus xHigh) STARTED 03:56.
+        - [ ] Draw-hosted replay (ao.draw, bounce.sun_draw, sss.lights) + AO / bounce twins: needed before A1 / A2 /
+          B6 / B1-B3 / torch proofs (fix tooling now: design first, Opus xHigh). Owner: coordinator -> a tool lane.
         - [ ] S1 Bend LDS tier: decide after the sss_bend twin trace (drops out if registers already cap at <= 6
           groups); _steps tier by the grid's slot need. Owner: lane S.
         - [ ] A1 / A2, B6 (before B1; B6 + B1 both write light_bounce.hpp: one writer, in order), R2b + R4 (SPD:
