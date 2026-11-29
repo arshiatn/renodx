@@ -21160,6 +21160,15 @@ heading text are in HANDOFF_ARCHIVE.md)
           byte-identical without the flag, reach.bin form, bands_test, self-tests 8 / 8 + 14 / 14, pins. SHOULDs: G5 A/A
           early stop (saves ~20 GPU min on a bad pair), slim drop ~5.6 GB, G10 exit mapping + 3 self-test cases; NIT: T3's
           t3_verdict :24 lacks 'GPU reset'. -> trace_ RESUMED 10:18 (fix round 4).
+          rps_ RE-CHECK + PAN FIRST KEY DONE 10:17 (review_scene_g1g6.md, section 10:12-10:17): MUSTs 1-6 CLOSED (file:line
+          in the file; g1_hole.py now FARTHER / REVIEW exit 4; the trap's exit 6 runs the lock's finally first, tested on
+          PS 5.1). G1 GO, G6 still GO, G6 PAN GO (103 runs ~52 min 13.09 GiB; RR_SUN / RR_MOTION=2 as specified, V6 a real
+          must-fail control, references share one camera path, g6p pins match). => G1 + G6 still have BOTH KEYS.
+          SHOULDs: R1 verdict.txt mixes ANSI + UTF-16LE (g1_job :99-100, g6_job :153-154); pan P1 run the 8 V6 runs first
+          with a pre-registered early stop (~48 min saved if RR's first motion-vector use fails); P2 docstring :33 vs code
+          :132-134. Unused data: pan ~4.7 of 14.1 GB, still ~2.36, G1 ~1.76 (needs a harness file switch). -> scene_
+          RESUMED 10:19 (R1 + P1 + P2); then sk2_ second key for pan (+ R1 / P1). GPU order: chain 2 (G8, G4) -> G2 ->
+          G6 still -> G9 -> G1 -> G6 pan (longest first among ready).
         - [ ] G5 ref_compare BANDS (j23p2_ H6): ref_compare.py needs near / mid / far masks from harness_reach.bin (the
           3-line text in scratch\j23p2_\handback.md); without it G5 = INVALID (fail-closed). Owner: coord -> trace_
           (g5's owner) next slot.
