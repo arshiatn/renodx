@@ -19098,6 +19098,16 @@ heading text are in HANDOFF_ARCHIVE.md)
           judged, day1 has none); ~7 GB peak readback on 19 GB committed fits the 45 GB start guard. Note: --out
           writes a 3.2 GB race_tuples.bin per sss event (no d11p_ job does) -> any job using run.ps1 --out counts it
           in its GB plan. Waiting for sd11_.
+          sd11_ (Sonnet High final) GO, no MUST: slot math HLSL == C++, every reader clamps to RACE_SLOTS, 16 slots
+          at 4K = 1.59 GB / half (< 2^27 elements, < 2 GB); partial-failure reset + --against size check right;
+          ReplayAgain snapshots before reuse; WARP -RaceSlots 4 + 2 exit 0, 3 rejected; the 10 add-on csos re-compiled
+          byte-equal; merge-tree clean. MERGED 05:12 as 9797287cb (--no-ff, pushed; add-on csos unchanged = no
+          install). NITs (a)-(g) folded into dhr_'s first replay code step (slot cap 20 at 4K, cso folder tied to the
+          slot count, amd64 for race runs, quiet --against mismatch, role name for REV1_RACE_SLOTS, inline
+          bend_output, missing-tuples wording). -> gl_ 5090 self-test + Rev 2 H0 AFTER D5 (one lock).
+          S1: s1_ (Opus High) STARTED 05:12 on s1_1129 from 9797287cb (worktree .claude\worktrees\s1_1129):
+          Attila only; fxc only until D5's speed part is done; X0 + T job (D11P-S1-X0 / D11P-S1-T) for gl_ after
+          Rev 2 H0 passes; port list for the other 14 folders after the proof.
         - [ ] SSR A/A re-run (ssr.resolve#5 UNJUDGED: 21 outliers in slots 0 / 3 on 15900; cause first: clocks /
           power state?) before R2b / R4's timing. Owner: d11p_ / gl_.
         - [ ] Draw-hosted replay (ao.draw, bounce.sun_draw, sss.lights) + AO / bounce twins: needed before A1 / A2 /
