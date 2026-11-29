@@ -21257,6 +21257,16 @@ heading text are in HANDOFF_ARCHIVE.md)
           path_ RESUMED 10:45 (the one subagent): G4b design, scripts only, NEW files in SC\path_\g4b\ (no edit of
           any existing path_ file: G2 runs on them); a must-fail control that fails 8 / 8, rules dated pre-data, self-
           tests incl. 'control passes 1 of 8'; harness asks for j23p_ written, not built. Stops at a safe point by 11:25.
+          path_ G4b DONE 10:50 (path__handback.md 'G4b', SC\path_\g4b\, new files only): G4's control passing 6 / 8 is a
+          coin flip by construction (2-candidate GRIS weights 1/2, rt_path.hlsli:2232-2270 -> r ~0.97 / g ~0.96 under
+          the control; check green > red, tw_rt_harness.cpp:4432); no switch fixes it, no j23p_ ask. G4b: same scene,
+          seeds k*1000 + 500, fix / control / target x 8, read-out red share q = r / (r + g): copy <= 0.15 (~0.076),
+          stored >= 0.25 (~0.5), grey between; control q < 0.2 = no proof, [0.2, 0.25) UNJUDGED. path_common evidence,
+          RAM check, pins (rules B3EEB3EE, verdict 892C480F, path_common D560F851, run_evidence 4657E8B8, g4_read
+          C6BD02CD, refjob_common C4E59649, helpers A64D3B5E / C5BD5F2C, harness B6714867). Self-test 13 (coord re-run
+          10:51: SELFTEST PASS), dry run 0. ~4 GPU min, ~0.03 GB C:. Parser check on G4's old outputs only (control
+          q 0.33-0.68, fix ~0.076): not a verdict. -> rps_ FIRST KEY 10:51 (the one subagent), then sk2_; then G4b
+          after chain 4.
         - [ ] G5 ref_compare BANDS (j23p2_ H6): ref_compare.py needs near / mid / far masks from harness_reach.bin (the
           3-line text in scratch\j23p2_\handback.md); without it G5 = INVALID (fail-closed). Owner: coord -> trace_
           (g5's owner) next slot.
