@@ -1280,7 +1280,7 @@ void PathTraceTexel(uint2 id) {
     // 0.1-10 cut, and its light to this receiver's ContactShade (the 4-argument ReuseTarget). That start is not stored: it
     // is TexelSurface's rule on that texel's own surface, last frame's position and the normal its reservoir was made for.
     // src: RTXDI-Library GI/TemporalResampling.hlsli:98 (the temporal surface: the permuted pixel's previous G-buffer) and
-    // :151 (RTXDI_CalculateJacobian from it, weightSum x J); RTXDI FullSample RAB_SpatialHelpers.hlsli:37-40
+    // :151-156 (RTXDI_CalculateJacobian from it, weightSum x J); RTXDI FullSample RAB_SpatialHelpers.hlsli:37-40
     // (RAB_ValidateGISampleWithJacobian: 0.1-10; deviation, older code shared with the spatial merge: its :45 also
     // clamps J to 1/3-3, ours does not); Ouyang et al. 2021 Eq. 11 (the radiance stored at the sample's point, the
     // target at the receiver). ours: the rays' start in place of RTXDI's surface position, and ContactShade is
@@ -1289,8 +1289,9 @@ void PathTraceTexel(uint2 id) {
     // at centimetre cut-out hits on depth edges by inference). One start feeds the Jacobian and the move.
     // deviation: a start off a non-planar surface and StartPast look along this frame's way to the camera, and
     // StartPast's ray meets this frame's scene (last frame's camera and scene are not kept; the same but for a frame's
-    // move: a walking unit, sway). held.w > 0 stays: without the depth test (CONTROL_HISTORY_NO_DEPTH) a sky texel's
-    // history passes, and StartPast's reach (0.5 x depth) needs a surface.
+    // move: a walking unit, sway). held.w > 0 stays as a guard: StartPast's reach (0.5 x depth) needs a surface. A sky
+    // texel's reservoir holds no receiver normal, so the normal test already drops its history, with or without
+    // CONTROL_HISTORY_NO_DEPTH.
     // CONTROL_TEMPORAL_NO_SHIFT: no shift (no Jacobian, cut or move); CONTROL_TEMPORAL_OWN_OFFSET (F-T1): today's shift
     // (this texel's offset on the neighbour's position, no move).
 #if defined(CONTROL_TEMPORAL_NO_SHIFT)
