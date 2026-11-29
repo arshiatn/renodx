@@ -19964,6 +19964,15 @@ heading text are in HANDOFF_ARCHIVE.md)
           the SE is valid only through the 0.2 % floor. Coord: the reviews disagree on stationarity -> KEEP the literal
           per-arm check (fails closed), fg_'s paired alternative rejected with a reason; the mask-noise SHOULD is a MUST
           (an independent gate mask). j23p_ round 13 (G fix round) STARTED 01:25; then narrow re-checks -> gl_ G.
+          j23p_ round 13 DONE ~01:4x ('Round 13'): every rg_ / fg_ MUST fixed; g_plan.md FROZEN + pinned (G's new plays
+          only, e4off's PASS stands; literal per-arm stationarity, fg_'s paired alternative rejected: its tolerance
+          comes from the observed shift, it reads an invalid SE, it fails open); judge self-tests 55 PASS. G DOES NOT
+          RUN: by the settle rule written BEFORE D1 (round 12 copy selfcheck\g_plan.fix13.md:77, coord checked) the
+          774 cut-out texels must change <= 1.44 % between settles; D1 gives +2.2 % from 4000 to 8000 -> S = none;
+          `j3_job.ps1 -Sets g` exits 5, no lock, no D: write. With a future S: 18 GiB, ~25 / 36 / 60 GPU min.
+          -> x10c_ (Opus xHigh, read only + CPU) STARTED 01:42: why the candidate is 2x the reference on solid
+          cut-outs even in the control, 3.2x with X10, still rising at 8000 frames; X10 defect / older path / reference
+          gap; prior art first; the smallest GPU diagnostic. w4b2_1128 merge + wave 2 wait for it.
           J3 RUN 2 DONE 00:34 (gl_, scratch\gl_\j3\verdict2.md): X09 gate exit 1. e4 FAIL (control / fixed moved
           -25.886 %, limit 14.327 %, expected up, went DOWN); e5 CONTROL FAILED TO FAIL (no texel moved between the
           hold-outs); e4off PASS +71.265 % (limit 0.2 %, up). Digests PASS, 12 cost plays reused, Nsight retry exit 0, no
