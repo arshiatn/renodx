@@ -1,5 +1,12 @@
 # Total War: ROME II - Emperor Edition (RenoDX HDR, ATN)
 
+### Dev, torch shadows under Ray Reconstruction (2026-11-28; built only, not stamped, not installed, not run in game)
+
+- Fixed: **torch and fire shadows under DLSS Ray Reconstruction with more than 1 ray a pixel** (Rays a Pixel) use
+  white noise, as NVIDIA's Ray Reconstruction guide asks, instead of a screen-space pattern. At 1 ray a pixel and
+  without Ray Reconstruction nothing changes.
+- New: **Torch Shadow Sampling**, with the torch rows: NVIDIA (default) or Gradient (the older pattern).
+
 ### Open items G01 (2026-11-22; built only, not run in game)
 
 New (off until the Rome II trace pass: `RAYS_REPLACE_MAPS` 0, the rays multiply the maps as before):
