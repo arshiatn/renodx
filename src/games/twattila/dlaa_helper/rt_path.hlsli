@@ -774,16 +774,34 @@ float3 PathRadiance(float3 origin, float3 direction, float range, float3 sky_cal
     ray.TMax = (vertex == 0u) ? range : bounce_range;
     TRACE_SURFACE(query, ray)
     const bool hit = query.CommittedStatus() == COMMITTED_TRIANGLE_HIT;
-#if defined(PATH_REORDER)
-    // Shader execution reordering (DXR 1.2, rt_path_ser.lib_6_9.hlsl), ours: a 1-bit hint with no HitObject, at a path's
-    // first surface only, before its state grows (RTXPT reorders a HitObject::FromRayQuery hit + hint at every bounce:
-    // PathTracerSample.hlsl:152-154, SERUtils.hlsli:43-52); a miss runs in place. One bit: the surface is off the screen
-    // (the projection alone), so it takes the unseen route (its own sun and lights, the path going on) where an on-screen
-    // hit mostly ends on the screen's light. Every thread keeps its own path: the same light as without it.
+    // Shader execution reordering (DXR 1.2, rt_path_ser.lib_6_9.hlsl) at every surface a path meets (X13): the hit as a
+    // HitObject (HitObject::FromRayQuery of the query that committed it) plus a 1-bit hint; a miss runs in place. The bit:
+    // the surface is off the screen (the projection alone), so it takes the unseen route (its own sun and lights, the
+    // path going on) where an on-screen hit mostly ends on the screen's light. Every thread keeps its own path: the same
+    // light as without it.
+    // src: RTXPT PathTracerSample.hlsl:152-154 (MaybeReorderThread(hit, hint, 1) at every bounce, a miss shaded inline
+    // before it) and SERUtils.hlsli:43-52 (FromRayQuery); hlsl-specs 0027 "HitObject::FromRayQuery", "MaybeReorderThread
+    // with HitObject and coherence hint". No code copied.
+    // dev: RTXPT sets the hit group's shader table index (its materials' closest-hit records); ours has no hit group
+    // records, and a HitObject from a RayQuery with none set needs no valid record (0027 "MaybeReorderThread with
+    // HitObject"), so the sort is the hit's own (implementation-defined); the hint is ours, the unseen route's branch.
+    // CONTROL_SER_FIRST_HINT: the hint alone at a path's first surface, no HitObject (before X13).
+#if defined(PATH_REORDER) && defined(CONTROL_SER_FIRST_HINT)
     if (vertex == 0u && hit) {
       const float4 clip = ClipOf(origin + direction * query.CommittedRayT(), view_projection);
       const float2 uv = clip.xy / clip.w * float2(0.5f, -0.5f) + 0.5f;
       dx::MaybeReorderThread((clip.w <= 0.f || any(uv < 0.f) || any(uv >= 1.f)) ? 1u : 0u, 1u);
+    }
+#elif defined(PATH_REORDER)
+    if (hit) {
+      const float4 clip = ClipOf(origin + direction * query.CommittedRayT(), view_projection);
+      const float2 uv = clip.xy / clip.w * float2(0.5f, -0.5f) + 0.5f;
+#if defined(SURFACE_HIT_OBJECT)
+      const dx::HitObject hit_object = query_object;  // rt_scene.hlsli TRACE_SURFACE's (TraceSurface's out)
+#else
+      const dx::HitObject hit_object = dx::HitObject::FromRayQuery(query);  // TRACE_SURFACE's RayQuery itself
+#endif
+      dx::MaybeReorderThread(hit_object, (clip.w <= 0.f || any(uv < 0.f) || any(uv >= 1.f)) ? 1u : 0u, 1u);
     }
 #endif
     if (!hit) {
