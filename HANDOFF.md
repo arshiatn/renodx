@@ -21107,6 +21107,25 @@ heading text are in HANDOFF_ARCHIVE.md)
           files), D:\RenoDX_refs\path_g8\stopped_0959\ (r0 / r1 x 2, ~2.8 GB) -> delete offer after the verdicts.
           CHAIN 2 STARTED 10:03 (same script). A short Sonnet read of this fix = when usage allows (fail-closed: a
           wrong evidence read only stops a job).
+          rps_ FIRST KEY DONE 10:02 (Opus xHigh, SC\rps_\review_scene_g1g6.md): G1 + G6 still NO-GO, 5 MUSTs: (1)
+          g1_verdict :122-143 support = control != exact only, so a fix wrong where control is right still PASSES
+          (probe g1_hole.py: error 62.0 vs 12.5 -> PASS) -> judge on (control != exact) | (fixed != exact); (2)
+          scene_common :90 removal text misses the helper's 'A GPU reset removed <x> device' (main.cpp:1021 etc.);
+          (3) KILLED / exit != 0 / 2 / 'the helper stopped answering' do not stop and count as done; (4) no RAM >= 12
+          check; (5) :69 deletes the helper log before each run (coord: the fix = move aside + whole log, not rps_'s
+          'size-before tail', which is the bug G8 hit). Holds: pins, header sets, self-tests incl. must-fail, pre-
+          registration, env switches, DRED, GpuLock finally, ABBA, 4K; test merge 0c6f4c357 reproducible (tree 733cd27f =
+          merge-tree of bfccf537e + 28a142967). 13 SHOULDs. Disk: G1 ~1.76 GB + G6 ~2.36 GB written but not judged
+          (needs a harness switch or judging them). -> scene_ RESUMED 10:05 (MUSTs + cheap SHOULDs; + G6 pan's w3 pin).
+          SAME GAP IN OUR PATTERNS: jw2_common / path_common / run_evidence.py / g9_verdict REMOVAL miss 'GPU reset'
+          (only the driver-event check would catch such a run) -> coord adds 'GPU reset' after chain 2 (pins re-set),
+          and greps chain 2's saved helper logs for it.
+          j23p2_ ROUND 3 DONE 10:05: harness_w3 SC\j23p2_\harness_w3\tw_rt_harness_4k.exe A3CC7929 (HARNESS_RR_SUN=<gain>
+          :3941-3945 / :3967; HARNESS_RR_MOTION=2 zero vectors :3109-3116 / :3485; HARNESS_RR_MOTION_READ=1 counter);
+          WARP: unset / RR_SUN-without-RR / MOTION=1 byte-equal to w2, MOTION=2 uploads 0 of 1,843,200; RR can't run on
+          WARP (Prepare 0xC0000005) -> RR_SUN's colour path by code + the first GPU run's _rr_in_mean.bin; never read the
+          motion texture back (crashed WARP 2 / 2). Source also installed in tools\tw\reference\pdi1_harness_src (backup
+          .before_j23p2_w3). -> scene_ pins it for G6 pan.
         - [ ] G5 ref_compare BANDS (j23p2_ H6): ref_compare.py needs near / mid / far masks from harness_reach.bin (the
           3-line text in scratch\j23p2_\handback.md); without it G5 = INVALID (fail-closed). Owner: coord -> trace_
           (g5's owner) next slot.
