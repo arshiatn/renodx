@@ -731,7 +731,11 @@ Rebuild it when boxes change; the boxes themselves are the record.
 - E64-RT2C (R3): S5e's batch arm; literals in scratch\s5e_\handback.md (4 cascade ... | next a64_ab writer (apply phase): read the horizon from zz_c
 - G-a: re-log the RT status line once the helper's first status arrives (or arm th ... | coord, apply phase (add-on change + gated build + a3_smoke)
 - a64_ab R2Kill: check_logs' 'the helper stopped' line after the kill time is the ... | coord, next a64_ab patch (with G-a's check)
-- APPLY i: the d11 day1 dumps (group I) -> the 2.10 D3D11 pass analysis, after wav ... | d11a_ (Opus xHigh, CPU only, read only) STARTED 11-29 03:25 
+- D3D11 pass speed prerequisites (offline, kept 4K dumps): H0 byte-exact replay, r ... | d11p_ / gl_
+- S1 Bend LDS tier: decide after the sss_bend twin trace (drops out if registers a ... | lane S
+- A1 / A2, B6 (before B1; B6 + B1 both write light_bounce.hpp: one writer, in orde ... | lanes A / B / R
+- S2 parked until a dump with banners; C4 + banners + a sub-100 % render share as ... | coordinator
+- ATN: (1) do you play with Torch and Fire Shadows on (4 torches = 3.0 ms)? (2) G1 ... | ATN
 - Check whether any non-Attila job expects exactly ONE 'Ray tracing with' line (th ... | coord, before the next non-TW build
 - sbi_ -> Opus xHigh review -> Sonnet High final -> merge -> fresh backups -> grou ... | coord
 - fxp_ -> read the proofs -> merge fxh2_1127 after step 4's captures (check rt_cor ... | coord
@@ -18969,9 +18973,37 @@ heading text are in HANDOFF_ARCHIVE.md)
         ga_ RT status line after the helper's first status (Opus High, worktree ga_1128, gated amd64 + x86 builds,
         15 / 30); gb_ RR Before Tone Mapping at 50 % root cause (Opus xHigh, 15 / 30); jcr_ J exit crash dump (Opus
         Medium, 10 / 20); s4c_ S4 census (Opus Medium, 12 / 24). Overlap: one writer (ga_, rt_core.hpp); the rest read.
-        - [ ] APPLY i: the d11 day1 dumps (group I) -> the 2.10 D3D11 pass analysis, after wave 1. Owner: d11a_
-          (Opus xHigh, CPU only, read only) STARTED 11-29 03:25 beside the J3 chain (no shared files): cost table,
-          ranked levers (prior art first), proofs for gl_ (4K, judged files, 50 GB margin) -> scratch\d11a_\analysis.md.
+        - [x] APPLY i: the d11 day1 dumps (group I) -> the 2.10 D3D11 pass analysis. d11a_ (Opus xHigh, CPU, read only)
+          DONE 11-29 03:3x (~45 / 40-80 min). Its report file write was refused by the harness (subagents return text);
+          it did not work around it; the findings are logged here (report text in this session's d11a_ hand-back).
+          C1 (4K, Recommended, 80.7 % foliage): our passes 4.63 / 4.99 ms = 44-47 % of the 10.54 ms GPU busy (CPU-bound
+          view, 56 fps); Bend sss_bend 1.44-1.60 + GT-VBAO ao_bitmask 1.36-1.52 = 61 % of ours; GT-VBGI 0.84-0.87; SSSR
+          0.38. Torches 4 (Off at Recommended) 3.0 ms = the biggest own pass. A/A press-to-press noise 2-12 % (decisions
+          from the offline replay's own A/A only). Ranked levers (exact unless said): S1 Bend groupshared by sample tier
+          -0.43..0.80 ms IF the twin trace shows LDS caps occupancy (16 KB / 64-thread group -> ~25 %; source Bend
+          bend_sss_gpu.h, tiers ours; _steps must pick the tier by the grid's slot need); A1 GT-VBAO V1 / V2 -0.14..0.27
+          (G15 floor); R2b one-dispatch depth pyramid (AMD FidelityFX SPD, MIT) -0.08..0.12; B6 bounce apply depth from
+          t_prepared_geometry -0.04..0.12 (ours; needs t47 bound always, light_bounce.hpp:747); R4 SSR resolve without
+          its two copies ~-0.05; A2 exact_depth / auto_thickness variants 0..0.12; B1-B3, R3, R1 small; R5 PARKED (a
+          write tracker in addon.cpp). Sum exact ~0.6-1.2 ms, with A1 / B1 ~0.8-1.5. S2 (Coloured) 0 here: no banner
+          (thin) draws in any of the 8 dumps. Gaps: C4 (VBGI Directional + Multi-bounce) never ran (start ended at 399
+          s); C2b has no SSR. Look-risk (FLIP numbers to ATN only): A6 deinterleaved AO, S9 Bend 32-wide, A5 V3. No
+          fix touches rt_path / rt_d3d12 / rt_scene, addon.cpp, feature_settings.hpp or a64_ab.ps1. Proofs: ~45 GPU min
+          (gl_, one job at a time, after / between the J3 chain's GPU steps), <= 2.3 GiB judged files, offline on the
+          kept 4K dumps, no new capture. Design addendum written (plan_1117\designs\d3d11_pass_speed.md, 11-29).
+        - [ ] D3D11 pass speed prerequisites (offline, kept 4K dumps): H0 byte-exact replay, race map, A/A + positive
+          control, twin traces (sss_bend C1, sss_bend_extended light C3, ao_bitmask C1, light_bounce_apply C1): ~17
+          GPU min, <= 1.5 GiB -> scripts (d11p_) -> review -> gl_. Owner: d11p_ / gl_.
+        - [ ] S1 Bend LDS tier: decide after the sss_bend twin trace (drops out if registers already cap at <= 6
+          groups); _steps tier by the grid's slot need. Owner: lane S.
+        - [ ] A1 / A2, B6 (before B1; B6 + B1 both write light_bounce.hpp: one writer, in order), R2b + R4 (SPD:
+          own shader with credit or vendored ffx_spd.h = coordinator / ATN OK) proofs after the prerequisites. Owner:
+          lanes A / B / R.
+        - [ ] S2 parked until a dump with banners; C4 + banners + a sub-100 % render share as one extra segment in
+          the next 64-bit start (no start of its own). Owner: coordinator.
+        - [ ] ATN: (1) do you play with Torch and Fire Shadows on (4 torches = 3.0 ms)? (2) G15 floor (<= 0.01 % of
+          pixels one sector apart) = same picture for A1 / B1? (3) the extra segment in the next 64-bit start? (4)
+          look-risk ideas with FLIP numbers after the exact round? Owner: ATN.
         ga_ DONE 08:4x (4 min; scratch\ga_\handback.md, ga.diff): ff46b08da on ga_1128 (worktree .claude\worktrees\ga_,
         links: bin, 8 external, build\downloads = junctions, unlink first), rt_core.hpp only: flag
         status_line_without_helper; the helper's first status re-arms the line 3 s later once; gated amd64 + x86 exit
@@ -20046,6 +20078,11 @@ heading text are in HANDOFF_ARCHIVE.md)
           rt_path.hlsli (Ouyang 2021 + RTXDI temporal; no age cap / boiling filter). G re-gate: X09 must sit at lo after
           the fix. Order: D4 -> F-T1 (Opus High; Opus xHigh + Sonnet High reviews) -> proof -> G -> w4b2_ merge -> wave
           2 (~18 GPU min in all). -> j23p_ round 19 (d4_job + d4_plan, pre-registered) STARTED 03:29.
+          j23p_ round 19 DONE: D4 = 8 plays (x10c_'s 7 + D4-0 twin); anchors per build (D4-1 vs D4-1b, D4-3 / D4-4 vs
+          D3-6 / D3-6b); log check proves 0x20 cleared in D4-1 / D4-1b; confirm = D4-1 + D4-2 CARRY (-> F-T1), refute =
+          D4-1 DOES NOT CARRY (-> D4-3/4/5, else an age-cap build). 38 / 38 self-tests, dry run + rehearsal exit 0, a
+          fail-closed run exits 3; pins plan e0b918a238f5, read e43135401c94, job 4ff69e3da207; ~8.6 GB, ~9 GPU min
+          (max 12). -> rg_ D4 review + x10c_ D4 check STARTED 03:38 -> gl_ D4.
           J3 RUN 2 DONE 00:34 (gl_, scratch\gl_\j3\verdict2.md): X09 gate exit 1. e4 FAIL (control / fixed moved
           -25.886 %, limit 14.327 %, expected up, went DOWN); e5 CONTROL FAILED TO FAIL (no texel moved between the
           hold-outs); e4off PASS +71.265 % (limit 0.2 %, up). Digests PASS, 12 cost plays reused, Nsight retry exit 0, no
