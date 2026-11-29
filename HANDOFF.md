@@ -19049,6 +19049,11 @@ heading text are in HANDOFF_ARCHIVE.md)
           (coord): branch d11rev2_1129 (BEND_SSS_RACE_SLOTS default 16 + replay.cpp prints + run.ps1), add-on DXBC
           byte-equal proof, replay.exe under testbin, reviews before merge; d11p_ = the file's only writer, S1 waits;
           plan / job / verdict untouched until gl_'s C1 runs end.
+          rd11p_ re-check GO. gl_ AA -C1Only ~04:4x: exit 5 but D11P-AA-C1 UNJUDGED (no data): all 8 A/A slots read
+          'Attila running' = a leftover Attila.exe PID 32028 with 0 threads / 0 handles (an exited process object
+          kept by a handle; not ours, not killed). Twin not run. Lock ~2.6 min. -> d11p_ guard fix (count only
+          processes with >= 1 thread; NOTE line; a precondition, not a verdict rule) STARTED 04:43 -> gl_ AA + Twin
+          -C1Only again.
         - [ ] Draw-hosted replay (ao.draw, bounce.sun_draw, sss.lights) + AO / bounce twins: needed before A1 / A2 /
           B6 / B1-B3 / torch proofs (fix tooling now: design first, Opus xHigh). Owner: coordinator -> a tool lane.
         - [ ] S1 Bend LDS tier: decide after the sss_bend twin trace (drops out if registers already cap at <= 6
