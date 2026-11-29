@@ -19111,6 +19111,16 @@ heading text are in HANDOFF_ARCHIVE.md)
           Rev 2 H0 passes; port list for the other 14 folders after the proof.
           gl_ Rev 2 (5090 self-test if no rebuild, then d11p_job -Job H0; AA / Twin only on an H0 PASS; pins
           rechecked 05:3x) STARTED 05:33 -> scratch\gl_\d11p\verdict_rev2.md.
+          gl_ Rev 2 DONE (scratch\gl_\d11p\verdict_rev2.md; lock ~8.2 min, 82 MB; pins equal; no TDR): D11P-H0 PASS
+          (exit 5: 8 frames PASS, 20 events byte-exact, second real-build replay equal, control DIFFERS; planned
+          UNJUDGED = the draw-hosted events). AA exit 5: REPORT floors C1 ssr.build 0.0006 ms, C1 ssr.resolve 0.0063 ms
+          (2.58 %), C2a ssr.build 0.0008 ms; UNPLANNED UNJUDGED (outliers): C1 sss.compute (slot 12, 29; was 0.0036
+          ms in the earlier run), C2a ssr.resolve (slot 13, 21), C2a sss.compute (all 8 odd A slots, 23-30 each).
+          Twin exit 5: D11P-S1 C1 GO; D11P-TWIN-C3 extended_find GO (24.2 %, 56 regs, LDS 6 / 5 vs regs 18).
+          Slip: gl_'s chain ran Twin before reading AA's UNJUDGED lines (independent; nothing re-run). 5090
+          self-test skipped: replay.exe --self-test needs an undocumented folder argument -> NIT (h) for dhr_'s D1.
+          -> d11p_ A/A outlier cause (CPU only, scratch\d11p_\aa_outliers.md; feeds P1 / D2 and the SSR A/A box)
+          STARTED 05:43. S1's T floor depends on it.
           s1_ DONE (code only, 15 min): s1_1129 923cb0b24 (pushed; 14 files): sss_bend SAMPLE_COUNT 512 (5120 B /
           group vs 16384) + imin clamp; 10 *_long wrappers keep 1920; BendShader(objects, extended, variant) in
           screen_space_shadows.hpp picks 512 when the count (rounded to 4) <= 512 and, below 100 % share, the steps grid
