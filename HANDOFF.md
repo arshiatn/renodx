@@ -769,6 +769,7 @@ Rebuild it when boxes change; the boxes themselves are the record.
 - G6 PAN TIME: pan runs ~10x the plan (~290 s vs ~30 s). ROOT CAUSE (coord 15:00): ... | j23p2_
 - HARNESS CPU -> GPU (ATN 11-29): (a) NOW j23p2_: thread the pan inputs (bit-ident ... | j23p2_ -> keys
 - G5 CPU PART: measure ref_compare.py's wall time in G5 (32 x 4K compares); > 2x t ... | trace_
+- HARNESS W4 KEYS + GPU PROOF: rtj_ first key (started 15:17, SC\rtj_\review_harne ... | coord
 - G5 ref_compare BANDS (j23p2_ H6): ref_compare.py needs near / mid / far masks fr ... | coord -> trace_ (g5's owner) next slot
 - G10 MESH GROWTH (j23p2_): G10's reader tracks the harness status line 'N meshes ... | trace_ before G10 (sk2_ says MUST or not)
 - WARP CRASH (j23p2_): HARNESS_FRAME_SLEEP=3000 on WARP -> the helper crashes in d ... | trace_ (helper stall path)
@@ -21402,6 +21403,22 @@ heading text are in HANDOFF_ARCHIVE.md)
           rebake 370 / 375 micromaps, 0 failed, same picture, same speed). The coord read the STALE comment
           rt_d3d12.hpp:342-343 ('its CPU baker by default'); CPU bakes run only with the setting off. ATN 15:15 had
           said 'retest it' -> nothing to retest. The stale comments (:269, :342-343) join the fa6_ stale-comment box.
+          j23p2_ CPU PAN INPUTS DONE 15:16 (SC\j23p2_\handback.md 'CPU pan inputs'): THE MAIN COST was
+          std::getenv("HARNESS_RR_SPECULAR") called per ground pixel (twice, src_w3 tw_rt_harness.cpp:1517-1519; ~4 M
+          calls a frame) -> hoisted (src_w4 :1500-1503 / :1521): 3.5 s -> 0.38 s a frame on one thread. Plus
+          HARNESS_PAN_THREADS (default all 32 threads; 1 = serial), for_row_chunks over the pan trace / G-buffer /
+          rr_albedo, motion + check, tracking, RR colour + output sums (per-chunk integer counters; distances summed
+          serially in pixel order = bit-identical), swap not copy, buffers hoisted, HARNESS_PAN_CHECK=1 per-frame
+          FNV-1a hashes. 4K CPU ms a frame (WARP, pan + RR_MOTION): w3 3630 / 3683 / 3356 -> w4 1 thread 310 / 393 /
+          377 -> 32 threads 101 / 103 / 92 (the rest: ~250 MB uploads + thread starts). Hash proofs 1 vs 32 / 7
+          threads equal 8 / 8 (640x360) + 3 / 3 (4K); control RR_MOTION=2 differs 7 / 8. Exe SC\j23p2_\harness_w4\
+          34607F15FD70E7A2 (coord checked 15:17); src_w4 = src_w3 + patch_w4.py 47cfd3cb; also installed in
+          pdi1_harness_src (backup .before_j23p2_w4 = w3). Expected G6 pan run ~45 s, not ~290 s. harness_w3 untouched;
+          G6 pan 60 / 103 at 15:17, still on w3.
+        - [ ] HARNESS W4 KEYS + GPU PROOF: rtj_ first key (started 15:17, SC\rtj_\review_harness_w4.md) -> sk2_ Sonnet
+          key -> GPU proof after chain 5: 2 pan runs (g6p's M_ao_pan env) w3 vs w4, every RR_STATS file + stdout
+          (timings masked) byte-equal, wall times; a w3 vs w3 pair first if RR varies run to run. Then w4 for every
+          later pan / RR job (G6 reruns, X20 NV9). Owner: coord.
         - [ ] G5 ref_compare BANDS (j23p2_ H6): ref_compare.py needs near / mid / far masks from harness_reach.bin (the
           3-line text in scratch\j23p2_\handback.md); without it G5 = INVALID (fail-closed). Owner: coord -> trace_
           (g5's owner) next slot.
