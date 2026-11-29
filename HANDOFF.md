@@ -771,6 +771,8 @@ Rebuild it when boxes change; the boxes themselves are the record.
 - G5 CPU PART: measure ref_compare.py's wall time in G5 (32 x 4K compares); > 2x t ... | trace_
 - HARNESS W4 KEYS + GPU PROOF: rtj_ first key (started 15:17, SC\rtj_\review_harne ... | coord
 - FULLY GPU HARNESS (ATN 11-29 15:2x 'Fully GPU'): every per-pixel CPU loop of the ... | j23p2_ (after rtj_'s w4 review: max 1 subagent) -> rtj_ + sk
+- HARNESS W5 KEYS + G6 RE-PIN: rtj_ Opus key (started 16:22, SC\rtj_\review_harnes ... | ?
+- HARNESS GPU ROUND 6 (j23p2_, after the keys): phase B (F6 light flicker / torch ... | j23p2_ -> keys
 - G5 ref_compare BANDS (j23p2_ H6): ref_compare.py needs near / mid / far masks fr ... | coord -> trace_ (g5's owner) next slot
 - G10 MESH GROWTH (j23p2_): G10's reader tracks the harness status line 'N meshes ... | trace_ before G10 (sk2_ says MUST or not)
 - WARP CRASH (j23p2_): HARNESS_FRAME_SLEEP=3000 on WARP -> the helper crashes in d ... | trace_ (helper stall path)
@@ -21452,6 +21454,32 @@ heading text are in HANDOFF_ARCHIVE.md)
           needed. -> j23p2_ ROUND 5 15:24 (the one subagent, GPU free): 0 base proof w3 vs w4 on the 5090 + S2; 1 design
           note (inventory of every CPU per-pixel loop + every queued job's harness pin, one unified build?, prior
           art); 2 the GPU passes in harness_w5; 3 proofs at 4K (w4 vs w5 per buffer, each job's settings, timings).
+          j23p2_ ROUND 5 'FULLY GPU' DONE 16:19 (~55 min of 2 h; SC\j23p2_\handback.md 'Fully GPU', design
+          gpu_harness_design.md: F1-F14 per frame + O1-O6 one-time). HARNESS W5 = SC\j23p2_\harness_w5\
+          tw_rt_harness_4k.exe 4AA72375DEBA4BDF (bridge v33; src b6574f32 in pdi1_harness_src, backup
+          .before_j23p2_w5 = w4; recipe src_w4 + patch_w5.py + patch_w5_a2.py; w5_vs_w4.diff 1309 lines). On the GPU
+          now: A1 RR colour + RR output / tracked sums (read the helper's textures directly, sums read back once at
+          the end); A2 pan G-buffer + motion / depth / motion check + tracking (compute passes writing the bridge
+          textures through UAVs, group-reduced 64-bit counters). Exact by construction (precise + IEEE strictness,
+          double division, corrected sqrt, the CPU's /255 table, software half, x86 floor). Unset switches = w4;
+          HARNESS_CPU_INPUTS=1 = the CPU loops. PROOFS (5090, 4K, shipped helper): w3 = w4 (ao_pan, w4 A/A equal);
+          w4 = w5 RR_STATS + stdout byte-equal on ao_pan / sun_pan / torch_still / sky_still / z_ao_pan / torch_ign;
+          PAN_CHECK GPU vs CPU 192 / 192 per-frame buffer hashes equal (ao_pan, sun_pan); coord re-ran the compares 16:22:
+          all equal. TIMES (wall / harness cores / GPU %): ao_pan w3 271.5 s / 0.98 / 2 % -> w4 20.8 s / 6.99 / 10 %
+          -> w5 12.1 s / 0.62 / 18 %; stills w4 ~14 s / ~5.5 -> w5 ~6.8 s / ~0.36 / ~25 %. Left on the CPU: the
+          tracked-distance serial fold (8 MB a pan frame, exact bits), F5-F11 + F13 (no queued G6 use; F6 / F7 =
+          X20's LIGHT_FLICKER / FLICKER = phase B), O1-O6 one-time. The GPU still idles ~75-80 % (helper frame +
+          bridge round trip?). Proof data 3.8 GB in D:\RenoDX_refs\j23p2_w4_base / _w5_proof / _w5_a2 / _w5_final
+          (delete offer after verdicts). RE-PIN LIST: G6 -> w5 (both parts); X20 NV9 only after its own A/A (other
+          tree, LIGHT_FLICKER stays CPU); G3 pan optional (needs v33); G1 / G5 / G9 / G10 / T3 / G4b / G2 / G8 keep
+          their pins (no RR, no gain).
+        - [ ] HARNESS W5 KEYS + G6 RE-PIN: rtj_ Opus key (started 16:22, SC\rtj_\review_harness_w5.md, incl. the
+          helper arms the proofs skipped: ctl_sun / ao_white / sky_white, and where the remaining ~90 ms a pan frame
+          go) -> sk2_ Sonnet key -> coord: run folders via prep_runs.ps1 -Harness harness_w5 (g6 + g6p), the pins in
+          g6_job.ps1, dry runs, fresh -Out -> G6 still + pan -> G5 -> G4b -> G2 Nsight -> G9 / G1 after fixes -> G10.
+        - [ ] HARNESS GPU ROUND 6 (j23p2_, after the keys): phase B (F6 light flicker / torch lit-dark, F7 sun
+          flicker as GPU reductions, for X20 NV9), the next bottleneck (GPU 18-27 % busy at 0.6 cores: find the wait),
+          the rest of F5 / F8-F11 / F13 and the tracked fold if exactness allows. Owner: j23p2_ -> keys.
         - [ ] G5 ref_compare BANDS (j23p2_ H6): ref_compare.py needs near / mid / far masks from harness_reach.bin (the
           3-line text in scratch\j23p2_\handback.md); without it G5 = INVALID (fail-closed). Owner: coord -> trace_
           (g5's owner) next slot.
