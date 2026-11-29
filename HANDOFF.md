@@ -21126,6 +21126,15 @@ heading text are in HANDOFF_ARCHIVE.md)
           WARP (Prepare 0xC0000005) -> RR_SUN's colour path by code + the first GPU run's _rr_in_mean.bin; never read the
           motion texture back (crashed WARP 2 / 2). Source also installed in tools\tw\reference\pdi1_harness_src (backup
           .before_j23p2_w3). -> scene_ pins it for G6 pan.
+          rps_ ADDENDUM 10:04: MUST 6 scene_common :79-83 / :100 (a live helper keeps its 'w' log unsharable: the read
+          throws, 'no helper log', the run still marked done; the next run starts beside the live helper) -> Stop-
+          RunHelper first; MUST 5 = drop the delete (rps_'s size-before advice withdrawn); our patterns miss 'GPU reset'.
+          COORD 10:06: the helper moves its last log to renodx-tw-dlaa64.old.log at start (main.cpp:242), so a second
+          helper in a run hid the first one's log there -> jw2_common + path_common: Move-HelperLogAside moves .log AND
+          .old.log aside; Save-RunEvidence reads .old.log + .log (oldest first) and STOPs on a second helper;
+          $RemovalPattern + '|GPU reset' (both files unpinned; G4 in chain 2 loads the new path_common). Offline: normal
+          run clean, second helper with a GPU-reset line = STOP (both files). run_evidence.py / g9_verdict REMOVAL get
+          'GPU reset' after chain 2 (pinned while G8 runs). scene_ told (MUST 6 + this text).
         - [ ] G5 ref_compare BANDS (j23p2_ H6): ref_compare.py needs near / mid / far masks from harness_reach.bin (the
           3-line text in scratch\j23p2_\handback.md); without it G5 = INVALID (fail-closed). Owner: coord -> trace_
           (g5's owner) next slot.
