@@ -21647,7 +21647,8 @@ heading text are in HANDOFF_ARCHIVE.md)
               game; r6 X6 two runs per lock YES narrowly (byte-judged jobs, after an A/A pair), helper H1 LATER (after the
               open gates); G1 v2 RUN (42 runs); smoke Q1-Q3 by eye after V4-V6.
         - [ ] G5 next run = a SWEEP (ATN 11-30: a deterministic way to the best size): rule B in code + cells 1.5 / 2 / 3 / 4 / 6 m
-              + RTXDI's ReGIR Onion mode (cells grow with distance: prior art for our mid / far result), ~30 GPU min (trace_ / coord)
+              of the ONION's base cell (we already use RTXDI's Onion, rt_d3d12.hpp:4376-4381 / :5283 REGIR_CELL_SIZE 2 m; RTXDI's
+              sample passes slider x 0.5 to Onion = 0.5 m default, LightingPasses.cpp:518): 1 / 1.5 / 2 / 3 / 4 / 6 m, ~30 GPU min (trace_)
         - [ ] G1 v2: apply M1-M4 / S1 / S5, w7 switch-off check, 42 runs (~10-20 GPU min) (j23p2_ / trace_ / coord)
         - [ ] G5 ref_compare BANDS (j23p2_ H6): ref_compare.py needs near / mid / far masks from harness_reach.bin (the
           3-line text in scratch\j23p2_\handback.md); without it G5 = INVALID (fail-closed). Owner: coord -> trace_
