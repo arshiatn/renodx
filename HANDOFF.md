@@ -19272,6 +19272,15 @@ heading text are in HANDOFF_ARCHIVE.md)
           7.4 addendum, coord), --cold = 2 submits a frame. 11 NITs (T1b's calls change shape -> its Medium brief).
           Done-when split into the design's T1 row (coord addendum). -> t1_ round 2 STARTED 06:56 -> gl_ -Hardware
           re-run -> Sonnet final.
+          t1_ round 2 DONE (11 min; files only: draw_twin.cpp 11c0bb8ce43ea6ad, build.ps1 e98a2cc6bb46ad6c, header
+          fcd12432f02b3694; exe 5049c7c478b2a06c replaces 1282F79E2C2A932B): exits 3 self-check / 4 coverage / 5
+          pre-check or vacuity / 1 call / 2 usage; build.ps1 takes 3 on WARP as REPORT, -Hardware fails on any
+          non-zero; vacuity guards (C1 15900: ao 4227473 covered changed vs 4666 bound, trace 513059 vs 518, apply
+          6887922 vs 7398; 0 outside covered each); --pair ABBA (cold / warm 1.021 on WARP); read scrub (Load4 over
+          256 MiB, store behind a root-constant 'never'); all 11 NITs; whole-resource SRVs take ReadFormat (same
+          results). WARP -Check PASS (build.ps1 exit 0; self-check counts = round 1; coverage EQUAL 7397800). 112 MB
+          check bins. -> st1_ (Sonnet High final) STARTED 07:06 -> gl_ `build.ps1 -Check <C1 15900> -Hardware`
+          (~8 GPU min est.; exe sha must stay 5049c7c478b2a06c).
           -> d1_ (Opus High, branch d1_1129 from 4047811f6): D1 spike S0-a (amd64 on HEAD + the capture tree, no src\
           edit) + S0-b (WARP, ao.draw#0 / bounce.sun_draw#3 of C1 15900, sss.lights#4 of C3 24120) STARTED; stops
           before S0-c (gl_, 5090, <= 2 GPU min).
