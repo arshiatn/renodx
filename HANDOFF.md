@@ -760,7 +760,7 @@ Rebuild it when boxes change; the boxes themselves are the record.
 - DRED IN THE PLAYER: helper main.cpp:306 starts DRED with details = false, so J3' ... | coord -> wave 2 (main
 - DISK USE (ATN 11-28: 'why so much space? we are wasting'; 'older or next GPU stu ... | del_ / uslp_ -> coord
 - F-T1K reset fidelity (sft1k_ NIT 6, lab-only): after ResetTo, set 1 of the kept ... | coord
-- DiSTORE GUARD TRACE (rrd_ S5): rt_di_shade.hlsl's NaN / half-overflow guard is p ... | ATN
+- DiSTORE GUARD TRACE (rrd_ S5): rt_di_shade.hlsl's NaN / half-overflow guard is p ... | ATN (start) -> coord (copy results into HANDOFF + all_plans)
 - G5 ref_compare BANDS (j23p2_ H6): ref_compare.py needs near / mid / far masks fr ... | coord -> trace_ (g5's owner) next slot
 - G10 MESH GROWTH (j23p2_): G10's reader tracks the harness status line 'N meshes ... | trace_ before G10 (sk2_ says MUST or not)
 - WARP CRASH (j23p2_): HARNESS_FRAME_SLEEP=3000 on WARP -> the helper crashes in d ... | trace_ (helper stall path)
@@ -21073,6 +21073,19 @@ heading text are in HANDOFF_ARCHIVE.md)
           path_ RESUMED (G2-2 in g2_job / g2_read only; path_common + G4 / G8 files frozen while the chain runs; S1
           after). rps_ RESUMED (Opus xHigh first key: scene_ G1 + G6 still, review_scene_g1g6.md). G9 (timing gate)
           after j23p2_'s harness build (no builds during a timing gate).
+          path_ G2-2 DONE 09:52: new SC\path_\play_evidence.ps1 A5CE614A (Move-PlayLogAside: an old play log is renamed
+          .<stamp>.old, never deleted; Save-PlayEvidence: the play log -> <stem>.helper.log + events, stop on no lines /
+          removal / event); g2_job :111-116 plays + :164-172 Nsight dumps use renodx-tw-play.log; g2_read 369490C9 (rule 6
+          = the play log; fixtures from real j3 play-log text; case run_folder_log -> exit 5); path_common / run_evidence
+          / G4 / G8 files unchanged (chain running). Dry run 0 (DXIL 3 / 0, 1 / 1; 64 cost plays). -> sk2_ round 3
+          (G2-2 only) RESUMED 09:54. path_ waits for 'chain done' before S1 (Stop-RunHelper 60 s).
+          ATN ~10:0x: limit at 94 %; he can reach the PC by AnyDesk (his brother starts it) -> 'ready the stage B brief'.
+          BRIEF DONE 09:54: tools\tw\round_notes\api_1129\stage_b_brief.md (prefix sbx_, Fable 5.2 xHigh, design only:
+          census R-int, Stage B v2 design pk8_stage_b_v2_design.md, Step Pieces First verdict, Opus xHigh + Sonnet High
+          keys + a Fable fix round if the budget holds; no builds / runs / git / HANDOFF writes). Start: the desktop's
+          bundled CLI (Claude-Data\...\claude-code\2.1.331\...\claude.exe --model claude-fable-5-2 --effort xhigh),
+          the key typed by ATN in that window only. Memory: API-credit Fable allowed for sbx_ (feedback_fable_review_end).
+          Owner: ATN (start) -> coord (copy results into HANDOFF + all_plans).
         - [ ] G5 ref_compare BANDS (j23p2_ H6): ref_compare.py needs near / mid / far masks from harness_reach.bin (the
           3-line text in scratch\j23p2_\handback.md); without it G5 = INVALID (fail-closed). Owner: coord -> trace_
           (g5's owner) next slot.
