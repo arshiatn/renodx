@@ -21610,7 +21610,8 @@ heading text are in HANDOFF_ARCHIVE.md)
                 'GPU passes' line differs, as it must); s2_sr DIFFER once (RR out 5433 of 8.3 M px, inputs byte-equal) -> A/A rerun
                 (D:\RenoDX_refs\j23p2_w7sr, 4 runs): w7 gpu = w7 cpu = w6 force = w6 cpu = the old w6 force: a ONE-OFF RR output
                 difference with SR (run-to-run), not the harness (note for any SR gate: an A/A pair). Installed: pdi1_harness_src\
-                tw_rt_harness.cpp = src_w7 5a01141c (backup .before_j23p2_w7 = w5 b6574f32). [ ] re-pin X20 / G6 jobs to harness_w7
+                tw_rt_harness.cpp = src_w7 5a01141c (backup .before_j23p2_w7 = w5 b6574f32). 00:14 [x] w7 vs the kept w5 GPU runs on
+                ALL 33 G6 settings: 33 / 33 EQUAL (coord_\w5_g6_pairs.ps1 -Harness w7, .before_w7). [ ] re-pin X20 / G6 jobs to harness_w7
                 (E4F529B4) + w7 in w5_g6_pairs (33 settings) before the G6 re-pin (j23p2_ / coord).
                 Was: w6: M1 gpu_flicker '&& reflect_flicker == 0', gpu_proven defaults, rebuild, short re-proof, w6 in
                 w5_g6_pairs (33 settings) before the G6 re-pin; install into pdi1_harness_src (j23p2_)
