@@ -19949,6 +19949,14 @@ heading text are in HANDOFF_ARCHIVE.md)
           G = 18 GiB, ~16-46 GPU min by settle; 29 judge self-tests PASS. Open for the reviews: the stationarity check
           as literally written would also make e4off UNJUDGED (coord: a new rule applies to new data only; e4off stays
           as judged). gl_ D1 STARTED 01:12; reviews rg_ (Opus xHigh) + fg_ (Sonnet High) of G STARTED 01:12.
+          fg_ (Sonnet High) GO WITH CHANGES (scratch\fg_\review.md): MUST 1 Test-PlayKept ignores the settle
+          (job_common.ps1:366-381) -> G could reuse plays of another -GSettle; MUST 2 register ONE stationarity rule now:
+          the per-arm check rejects drift both arms share -> a paired ratio + a 'could flip the verdict' test. Sign,
+          e4off (no --stationary), helper shas / patch-ids, build gate, disk plan fine; self-tests leave gaps.
+          D1 DONE ~01:2x (gl_, scratch\gl_\j3\d1.md; REPORT, all 6 plays sound; lock 10.3 min, 6 GB, D: 916 free):
+          cand / ref on the 774 'moved' texels: fixed s1000 / 2000 / 4000 / 8000 = 3.126 / 3.158 / 3.149 / 3.218;
+          control_visibility s1000 / 4000 = 1.993 / 2.165 (the control rises too); leaf region: fixed 2.219..2.223,
+          control 2.213 / 2.214 (control darker, flat). -> rg_ (reads D1) then one j23p_ fix round.
           J3 RUN 2 DONE 00:34 (gl_, scratch\gl_\j3\verdict2.md): X09 gate exit 1. e4 FAIL (control / fixed moved
           -25.886 %, limit 14.327 %, expected up, went DOWN); e5 CONTROL FAILED TO FAIL (no texel moved between the
           hold-outs); e4off PASS +71.265 % (limit 0.2 %, up). Digests PASS, 12 cost plays reused, Nsight retry exit 0, no
