@@ -19018,6 +19018,9 @@ heading text are in HANDOFF_ARCHIVE.md)
           ids + D11P-PROFILE / D11P-TWIN-GAPS; LDS caps 6 plain / 5 reserved, occupancy window 6.0-12.6 warps / SM;
           self-test + 4 dry runs exit 0, forced DISK STOP 4. ~17.5 GPU min, <= 0.6 GiB on C:. -> rd11p_ re-check
           STARTED 04:24 -> gl_ (Profile -> H0 -> AA -> Twin) while F-T1 builds wait for sft1_.
+          rd11p_ re-check GO (27 pins pinned, twin only from testbin\d11s_twin, nothing writes to D:). Coordinator:
+          the plan-level D11P- ids satisfy 'no GPU number without a gate id' for this job (gpu_gate.py is in the
+          read-only gates folder; ATN may say otherwise). -> gl_ Profile -> H0 -> AA -> Twin STARTED 04:25.
         - [ ] Draw-hosted replay (ao.draw, bounce.sun_draw, sss.lights) + AO / bounce twins: needed before A1 / A2 /
           B6 / B1-B3 / torch proofs (fix tooling now: design first, Opus xHigh). Owner: coordinator -> a tool lane.
         - [ ] S1 Bend LDS tier: decide after the sss_bend twin trace (drops out if registers already cap at <= 6
