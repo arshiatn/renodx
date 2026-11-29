@@ -30,8 +30,13 @@
 #endif
 #ifdef BEND_SSS_RACE_MAP
 // Test only (test/tw_d3d11_replay's race-map build, never an add-on's): every write's tuple (the occlusion, the penumbra
-// and the filter as written, -1 not written; the dispatch, b3's index) in the next of the pixel's 4 slots, its writers
-// counted (above 4: overflow), so the pixels two waves of one dispatch write are known.
+// and the filter as written, -1 not written; the dispatch, b3's index) in the next of the pixel's BEND_SSS_RACE_SLOTS
+// slots (run.ps1 sets it), its writers counted (above the slots: overflow), so the pixels two waves of one dispatch write
+// are known. The slots' two halves are two buffers: 16 slots of 24 B at 4K are 3.2 GB, above D3D11's 2 GB a resource.
+#ifndef BEND_SSS_RACE_SLOTS
+#define BEND_SSS_RACE_SLOTS 16
+#endif
+#define BEND_SSS_RACE_HALF ((uint)BEND_SSS_RACE_SLOTS / 2u)
 struct RaceTuple
 {
   float occlusion;
@@ -41,6 +46,7 @@ struct RaceTuple
 };
 RWStructuredBuffer<uint> t_rw_race_count : register(u4);
 RWStructuredBuffer<RaceTuple> t_rw_race_tuples : register(u5);
+RWStructuredBuffer<RaceTuple> t_rw_race_tuples_high : register(u6);
 // Declared before the include: bend_sss_gpu.hlsli's write calls it, and its body (below) needs that file's types.
 void RaceRecord(int2 xy, float occlusion, float penumbra, float3 tint);
 #endif
@@ -60,14 +66,18 @@ void RaceRecord(int2 xy, float occlusion, float penumbra, float3 tint)
   const uint pixel = (uint)xy.y * (uint)g_sss_size.x + (uint)xy.x;
   uint slot;
   InterlockedAdd(t_rw_race_count[pixel], 1u, slot);
-  if (slot < 4u)
+  RaceTuple tuple;
+  tuple.occlusion = occlusion;
+  tuple.penumbra = penumbra;
+  tuple.tint = tint;
+  tuple.dispatch = g_sss_dispatch;
+  if (slot < BEND_SSS_RACE_HALF)
   {
-    RaceTuple tuple;
-    tuple.occlusion = occlusion;
-    tuple.penumbra = penumbra;
-    tuple.tint = tint;
-    tuple.dispatch = g_sss_dispatch;
-    t_rw_race_tuples[pixel * 4u + slot] = tuple;
+    t_rw_race_tuples[pixel * BEND_SSS_RACE_HALF + slot] = tuple;
+  }
+  else if (slot < 2u * BEND_SSS_RACE_HALF)
+  {
+    t_rw_race_tuples_high[pixel * BEND_SSS_RACE_HALF + slot - BEND_SSS_RACE_HALF] = tuple;
   }
 }
 #endif

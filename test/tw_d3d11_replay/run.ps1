@@ -3,9 +3,14 @@
 # embedded shaders (build32\twattila.include for x86, build\twattila.include for amd64: build renodx-twattila first).
 #   run.ps1 -Architecture x86 -Warp                 builds, then the self test on WARP
 #   run.ps1 -Architecture amd64 -Arguments '--exact','D:\Dev\d11_dumps\...\frame_000123'
-param([ValidateSet('x86', 'amd64')][string]$Architecture = 'x86', [switch]$Warp, [string[]]$Arguments,
+#   run.ps1 -Architecture amd64 -BuildOnly -Out <folder>   builds the csos and replay.exe there, runs nothing
+# -RaceSlots: the race map's writer slots a pixel (BEND_SSS_RACE_SLOTS, even, 2..30), for the csos and replay.exe alike.
+param([ValidateSet('x86', 'amd64')][string]$Architecture = 'x86', [switch]$Warp, [string[]]$Arguments, [switch]$BuildOnly,
+      [ValidateScript({ $_ -ge 2 -and $_ -le 30 -and $_ % 2 -eq 0 })][int]$RaceSlots = 16,
       [string]$Out = 'C:\Users\arshi\.claude\projects\D--Dev-renodx\tools\tw\testbin\scratch\d11i_\replay')
 $ErrorActionPreference = 'Stop'
+# A build-only run never replaces the default folder's exe (other rounds' runs use it): it names its own.
+if ($BuildOnly -and -not $PSBoundParameters.ContainsKey('Out')) { throw '-BuildOnly needs -Out' }
 $repoRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $build = Join-Path $Out $Architecture
 New-Item -ItemType Directory -Force -Path $build | Out-Null
@@ -18,7 +23,7 @@ $fxc = (Select-String -LiteralPath $cache -Pattern '^FXC_BIN:FILEPATH=(.*)$').Ma
 $csos = Join-Path $build 'race_map'
 New-Item -ItemType Directory -Force -Path $csos | Out-Null
 $flags = @('/D', '__SHADER_TARGET_MAJOR=5', '/D', '__SHADER_TARGET_MINOR=0', '/DNDEBUG', '/Gec', '/nologo', '/O3', '/Qstrip_reflect', '-E', 'main',
-           '-T', 'cs_5_0', '/D', 'BEND_SSS_RACE_MAP')
+           '-T', 'cs_5_0', '/D', 'BEND_SSS_RACE_MAP', '/D', "BEND_SSS_RACE_SLOTS=$RaceSlots")
 foreach ($shader in Get-ChildItem -LiteralPath (Join-Path $repoRoot 'src\games\twattila') -Filter 'sss_bend*.cs_5_0.hlsl') {
   $name = $shader.Name -replace '\.cs_5_0\.hlsl$', ''
   # Native tools' warnings on stderr are not errors (their exit codes are checked).
@@ -37,7 +42,7 @@ Push-Location -LiteralPath $build
 try {
   $ErrorActionPreference = 'Continue'
   $triple = if ($Architecture -eq 'x86') { 'i686-pc-windows-msvc' } else { 'x86_64-pc-windows-msvc' }
-  & 'C:\Program Files\LLVM\bin\clang-cl.exe' "--target=$triple" /nologo /std:c++20 /EHsc /O2 /MT /DNOMINMAX /DWIN32=1 -Wno-deprecated-declarations `
+  & 'C:\Program Files\LLVM\bin\clang-cl.exe' "--target=$triple" /nologo /std:c++20 /EHsc /O2 /MT /DNOMINMAX /DWIN32=1 "/DBEND_SSS_RACE_SLOTS=$RaceSlots" -Wno-deprecated-declarations `
     /I $repoRoot /I $include /I "$repoRoot\external\reshade" /I "$repoRoot\external\frozen\include" /I "$repoRoot\external\Detours\include" `
     /I "$repoRoot\external\gtl\include" /I "$repoRoot\external\json\include" /I $nvapi (Join-Path $PSScriptRoot 'replay.cpp') /Fe:replay.exe `
     /link /OPT:REF /OPT:ICF user32.lib d3d11.lib d3d12.lib dxgi.lib d3dcompiler.lib $nvapiLib
@@ -47,6 +52,7 @@ try {
   Pop-Location
 }
 $exe = Join-Path $build 'replay.exe'
+if ($BuildOnly) { exit 0 }
 if (-not $Arguments) { $Arguments = @('--self-test', (Join-Path $build 'self_test')) }
 if ($Warp) { $Arguments += '--warp' }
 if ($Arguments[0] -ne '--profile') { $Arguments += @('--race-map', $csos) }
