@@ -19326,6 +19326,11 @@ heading text are in HANDOFF_ARCHIVE.md)
           change). NIT catch (...) -> t1_ round 4: draw_twin.cpp 89dd70ccd99b48fe, exe 371efbf24764c4c0 (negative
           tests fail as required; WARP -Check skipped: catch path only). T1 REVIEWED. -> gl_ -Hardware after D6 +
           S0-c: the exe must be 371efbf24764c4c0.
+          gl_ T1 -Hardware PASS (scratch\gl_\t1\verdict_r3.md; ~0.4 GPU min; 106.8 MB bins): exit 0, exe
+          371EFBF24764C4C0 before + after the rebuild, vacuity OK; dxbc ao 13 / 4665600, trace 111 / 518400, apply 0 /
+          7397800 + coverage EQUAL; warm medians ao 1.550 / trace 0.303 / apply 0.395 ms (dxil REPORT 1.401 / 0.334
+          / 0.315). T1 DONE. G1 re-takes TWIN-AO / TWIN-BOUNCE with P1's pinned exe. -> t1_ T2 (light-mode Bend
+          twin, C3 24120) STARTED 07:34.
           -> d1_ (Opus High, branch d1_1129 from 4047811f6): D1 spike S0-a (amd64 on HEAD + the capture tree, no src\
           edit) + S0-b (WARP, ao.draw#0 / bounce.sun_draw#3 of C1 15900, sss.lights#4 of C3 24120) STARTED; stops
           before S0-c (gl_, 5090, <= 2 GPU min).
@@ -19340,6 +19345,11 @@ heading text are in HANDOFF_ARCHIVE.md)
           -> gl_ S0-c after D6 (4 runs: C1 15900 --only ao.draw,bounce.sun_draw x2, C3 24120 --only sss.lights x2;
           exit 0, all equal) -> the rest of D1 (synthetic draw events, 5.3 controls, --only equivalence,
           includes.txt, resident restores, |delta| histograms, NITs a-g, usage fix).
+          gl_ S0-c PASS (scratch\gl_\d1\s0c.md; exe 786A7704BA067B88; ~1.1 GPU min): 4 / 4 runs exit 0, 0 DIFFERS, 0
+          'constant bytes differ', 0 'mock threw'; C1 15900 36 equal + 18 second-replay equal + 2 draw PASS a run;
+          C3 24120 12 + 6 + 1 a run -> the draw replay is exact on the 5090. -> d1_ rest of D1 (synthetic draw
+          events, 5.3 controls, --only equivalence, includes.txt, resident restores, |delta| histograms, NITs a-h,
+          usage doc; the capture-tree exe again at the tip) STARTED 07:34.
         - [ ] S1 Bend LDS tier: decide after the sss_bend twin trace (drops out if registers already cap at <= 6
           groups); _steps tier by the grid's slot need. Owner: lane S.
         - [ ] A1 / A2, B6 (before B1; B6 + B1 both write light_bounce.hpp: one writer, in order), R2b + R4 (SPD:
