@@ -19313,6 +19313,10 @@ heading text are in HANDOFF_ARCHIVE.md)
           WARP -Check exit 0, '6 checks ran', counts = round 2. Negative tests fail as required (--dum 2, frames 0 2,
           -Passes typo throws, --dump + --pair 2, --pair 6 2, --row without value 2). -> st1_ narrow re-check
           STARTED 07:18 -> gl_ -Hardware after D6 + S0-c (exe must be 5627347d6066440b).
+          st1_ re-check GO, 0 MUSTs (5 SHOULDs closed; no exit 0 / 3 where 5 / 2 is right; /Brepro = no codegen
+          change). NIT catch (...) -> t1_ round 4: draw_twin.cpp 89dd70ccd99b48fe, exe 371efbf24764c4c0 (negative
+          tests fail as required; WARP -Check skipped: catch path only). T1 REVIEWED. -> gl_ -Hardware after D6 +
+          S0-c: the exe must be 371efbf24764c4c0.
           -> d1_ (Opus High, branch d1_1129 from 4047811f6): D1 spike S0-a (amd64 on HEAD + the capture tree, no src\
           edit) + S0-b (WARP, ao.draw#0 / bounce.sun_draw#3 of C1 15900, sss.lights#4 of C3 24120) STARTED; stops
           before S0-c (gl_, 5090, <= 2 GPU min).
