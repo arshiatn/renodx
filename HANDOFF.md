@@ -774,6 +774,7 @@ Rebuild it when boxes change; the boxes themselves are the record.
 - HARNESS W5 KEYS + G6 RE-PIN: rtj_ Opus key (started 16:22, SC\rtj_\review_harnes ... | ?
 - HARNESS GPU ROUND 6 (j23p2_, after the keys): phase B (F6 light flicker / torch ... | j23p2_ -> keys
 - HARNESS ROUND 6 (j23p2_ after sk2_; code + WARP while chain 6 holds the GPU, GPU ... | j23p2_
+- API JOBS (ATN 17:16: $200 Console credit on each of his two accounts; the key he ... | ?
 - G5 ref_compare BANDS (j23p2_ H6): ref_compare.py needs near / mid / far masks fr ... | coord -> trace_ (g5's owner) next slot
 - G10 MESH GROWTH (j23p2_): G10's reader tracks the harness status line 'N meshes ... | trace_ before G10 (sk2_ says MUST or not)
 - WARP CRASH (j23p2_): HARNESS_FRAME_SLEEP=3000 on WARP -> the helper crashes in d ... | trace_ (helper stall path)
@@ -21517,6 +21518,13 @@ heading text are in HANDOFF_ARCHIVE.md)
           j23p2_ ROUND 6 started 16:52 (harness_w6: S5 fatal read-back first, the tracked read-back ring, fixed cost,
           phase B for X20, S2 / S4, the other CPU loops, a timeline before any still-frame fix; GPU proofs queue
           behind chain 6 via the lock).
+        - [ ] API JOBS (ATN 17:16: $200 Console credit on each of his two accounts; the key he pasted in chat was
+          DISABLED by him; keys only typed at a hidden prompt in his own window): launcher tools\tw\api_jobs\
+          run_api_job.ps1 -Jobs <list> (Read-Host -AsSecureString, key in that process only, claude -p headless,
+          read tools + Edit only in the job's folder, --max-budget-usd cap, result JSON + cost saved). Jobs: stageb
+          (RN\api_1129\stage_b_brief.md, Fable 5.2 xHigh, cap $90, SC\sbx_), r6 (independent round-6 design note,
+          Opus xHigh, $30, SC\api_r6), g2fix (Opus key on path_'s G2 fix, $20, SC\api_g2fix), g9 (why G9 ran nothing
+          + fix diff, Opus High, $15, SC\api_g9). Window A = stageb, window B = r6,g2fix,g9. Coord reviews the outputs.
         - [ ] G5 ref_compare BANDS (j23p2_ H6): ref_compare.py needs near / mid / far masks from harness_reach.bin (the
           3-line text in scratch\j23p2_\handback.md); without it G5 = INVALID (fail-closed). Owner: coord -> trace_
           (g5's owner) next slot.
