@@ -677,7 +677,7 @@ Rebuild it when boxes change; the boxes themselves are the record.
 - O2d HOST CONTRACT (o2_ handback:83-86): O2d is exact only while no host marks de ... | next SSS writer
 - AA FEED: CMAA2 ON THE GPU (aaf2_ handback:122): only its CPU model was checked. ... | aaf3_ if the harness runs CMAA2, else the next AA agent
 - FLIP PNGs: no bin-to-PNG step for reference\flip_tool.py from the trimmed OMM du ... | tools agent
-- OPTIONAL (a): a fresh CPU-baked grass recording (one 32-bit Attila start; its ru ... | ATN (yes / no) -> game batch
+- PARKED (ATN 11-29: YES, parked in all_plans): OPTIONAL (a): a fresh CPU-baked gr ... | ATN (yes / no) -> game batch
 - sdku__handback.md:102 calls the CPU baker the default (the GPU baker is; omr_ ha ... | coord (correct the note, low)
 - pdi4c_ NOT DONE (a): no per-pass Nsight split of the DI passes (pdi4c_handback.m ... | pdf_ if inside its budget, else the next DI agent
 - pdi4c_ NOT DONE (e): the forced recording builds were not picture-checked (handb ... | pdf_ / next DI agent
@@ -761,6 +761,11 @@ Rebuild it when boxes change; the boxes themselves are the record.
 - DISK USE (ATN 11-28: 'why so much space? we are wasting'; 'older or next GPU stu ... | del_ / uslp_ -> coord
 - F-T1K reset fidelity (sft1k_ NIT 6, lab-only): after ResetTo, set 1 of the kept ... | coord
 - DiSTORE GUARD TRACE (rrd_ S5): rt_di_shade.hlsl's NaN / half-overflow guard is p ... | the next helper writer slot (rt_di_shade
+- G5 ref_compare BANDS (j23p2_ H6): ref_compare.py needs near / mid / far masks fr ... | coord -> trace_ (g5's owner) next slot
+- G10 MESH GROWTH (j23p2_): G10's reader tracks the harness status line 'N meshes ... | trace_ before G10 (sk2_ says MUST or not)
+- WARP CRASH (j23p2_): HARNESS_FRAME_SLEEP=3000 on WARP -> the helper crashes in d ... | trace_ (helper stall path)
+- X19 EXE PATH: x19_job.ps1 must use j23p2_'s scratch\j23p2_\harness_w2\tw_rt_harn ... | jw2_ next slot
+- G3 W3 PART 2 INPUTS READY: H4 (HARNESS_AO_RIBS, n 6) + path_'s P3 stems + RENODX ... | coord -> gq2_ or its successor
 - path_ FIXES FROM rps_ (G2 MUST 1 + G8 MUST 2 + the G2 / G8 SHOULDs + the P1 / P4 ... | coord -> resume path_ at the next free slot (after jw2_)
 - scene_ G1 / G6 SCRIPTS (rps_: S3 / S4 merge only after they pass). Owner: coord ... | coord -> resume scene_
 - jw2_ FIXES FROM rtj_ (g9 MUST: helper log + System events, removal = stop; J3 os ... | coord -> resume jw2_ (aaef69617f64b30ea) at the next free sl
@@ -17532,7 +17537,7 @@ heading text are in HANDOFF_ARCHIVE.md)
           PASS (0 failures; WARP; 8 phases at 100 %, 32 at 50 %; swap chain hook at exe + 0xfb420; DLSS below 100 % ok).
         - [ ] FLIP PNGs: no bin-to-PNG step for reference\flip_tool.py from the trimmed OMM dumps (omr_ handback:87). Owner: tools
         agent
-        - [ ] OPTIONAL (a): a fresh CPU-baked grass recording (one 32-bit Attila start; its runner is not written). Owner: ATN
+        - [ ] PARKED (ATN 11-29: YES, parked in all_plans): OPTIONAL (a): a fresh CPU-baked grass recording (one 32-bit Attila start; its runner is not written). Owner: ATN
         (yes / no) -> game batch
         - [ ] sdku__handback.md:102 calls the CPU baker the default (the GPU baker is; omr_ handback:83-84). Owner: coord (correct
         the note, low)
@@ -17588,7 +17593,8 @@ heading text are in HANDOFF_ARCHIVE.md)
         - [ ] PT GATE METHOD (omx_ 11-27): sort runs by state first, or judge on the whole-run helper timestamps over >= 8 runs a
         side: resolves ~0.3 % instead of ~2 %. The gates are ATN's. Owner: ATN (yes / no) -> tools agent
           11-29: jw2_'s G9 (omm-lib 1.10 vs 1.12) uses the whole-run timestamps over 8 paired processes -> re-asked
-          ATN 08:57 (G9 waits for his yes or reads as REPORT).
+          ATN 08:57 (G9 waits for his yes or reads as REPORT). ATN ~09:1x: '8 runs?! too much?' -> explained: 8 a side ~22
+          GPU min, ~0.3 %; 4 a side ~11 min, ~0.5 %; one trace ~2 % (PT has 2 run states ~2 % apart); waits for his pick.
         - [x] TOLERANCE AND GUARD CONSTANTS (tune_1127a, 11-27): 2 shader files, picture unchanged (byte check of the affected
         shaders, tw_aa_frame_gamma PASS x86 / amd64 / Thrones / WH3), 14 builds exit 0; merged aeaa1a5c5. Owner: done
         - [ ] GPU ITEM 7 PLAN (i7s_ 11-27, tools\tw\round_notes\designs\gpu_item7_plan.md): smoke spheres S0 recording scan
@@ -19500,6 +19506,7 @@ heading text are in HANDOFF_ARCHIVE.md)
           their place; (3) YES; (4) YES. (2) open: 'isn't 0.01 % too low?' -> re-asked with the numbers (A1 / B1 =
           float-math rewrites; <= 0.01 % = ~470 of 4.67 M AO pixels, each one of 32 sectors apart, before the
           denoise; coord's pick: same picture, 0.01 % stays the hard limit, above it FLIP numbers to ATN).
+          ATN 11-29 ~09:1x: (2) YES ('sounds great') -> the G15 floor is DECIDED.
         ga_ DONE 08:4x (4 min; scratch\ga_\handback.md, ga.diff): ff46b08da on ga_1128 (worktree .claude\worktrees\ga_,
         links: bin, 8 external, build\downloads = junctions, unlink first), rt_core.hpp only: flag
         status_line_without_helper; the helper's first status re-arms the line 3 s later once; gated amd64 + x86 exit
@@ -20963,6 +20970,44 @@ heading text are in HANDOFF_ARCHIVE.md)
           replicates (:53, ~12.3 GB saved), the dev: ReGIR.h:123 KEEP tag + 2253 cells (g5_verdict :3 / :23 / :84 /
           :129). T2's subject line needs a force push -> NOT changed (corrected wording in the hand-back); SHOULD 1
           text under 'Round 2' in handbacks\trace__handback.md. -> T3 + G10 ready for the second key.
+          j23p2_ DONE (08:23-09:08, ~46 of 90 min; scratch\j23p2_\handback.md): H1 HARNESS_RR_MOTION=1 (+ HARNESS_RR_STATS,
+          not with HARNESS_GRASS_STILL; WARP: motion on the right point 99.99 % vs zero-motion control 20.46 %; RR's own
+          use untested until the first GPU run); H4 HARNESS_AO_RIBS=<n> (n 6 suggested); H3 HARNESS_WALL_HALF_WIDTH
+          (12 = 100 % of columns at 4K); H6 HARNESS_ANALYTIC=far (+ harness_reach.bin bands); H2 no new switch (existing
+          ones listed); H5 not needed. Exe harness_w2\tw_rt_harness_4k.exe sha256 1C73E0CBE740008C...; source installed
+          in tools\tw\reference\pdi1_harness_src (backups *.before_j23p2; bridge v33). Default-off proof on WARP (common
+          state byte-identical before vs new; HARNESS_WARP=1 + RENODX_TW_FAKE_VENDOR=10DE; runs serial).
+          jw2_ DONE (09:05-09:12, rtj_ fixes): jw2_common.ps1 Save-RunEvidence (helper log + nvlddmkm / Display 4101,
+          removal = exit 6) in g9 + x19; x19 Test-X19Done on the real .bin files; exit-1 wording; refjob_common.ps1
+          pinned C4E59649 (exit 7 else); osr2_verdict.py honesty text (08:0x, 08:19:41 edit after the data, rule
+          unchanged, trial frame judged, cause = WARP fidelity on C2a 19021); osr2_hw_job.ps1 + osr2_replay.cpp `hw`
+          (pins exe DD39F6CF, rule F851181B re-registered, extract 2C8A47FA; WARP exe D178CBD8 kept). Dry runs 0 (x19 1
+          NOT READY: H3 exe path). G7 ~14 min / 7.2 GB; G9 ~22 min / 0.1 GB; J3 hw ~2 min / ~0 GB.
+          ATN 11-29 ~09:1x: (1) deletes: KEEP the 32-bit render_mt data (bench ETLs ~18.9 + render_mt\ebo 40.8); 'do you
+          still need the rest?' -> answered: not needed = M6 bins 60.87 (digests replaced them), S1 base_race 13.6, j3d5
+          21, t1r3_ 3.14, dsk_proof 2.0, 47 merged worktrees ~20, pictures captures_1117 / wh3_batch6 / attila_ptgi_1113
+          -> asked one yes for that list; (2) G15 floor YES; (3) '8 runs too much?' -> explained (22 vs 11 GPU min,
+          ~0.3 vs ~0.5 %); (4) citation checker = my picks; (5) grass recording YES, parked. Rules: 'can you not just
+          run them? You are allowed to. I am not home' -> the runs: yes, I attempt them when they come up (a refusal =
+          stop + report); the permission lines stay his (I never write permission settings). ATN: run the LONGEST
+          GPU-lock jobs first -> order G6 (~80) > D track (~47) > G2 (~36) > G5 (~25) > G9 / G3 (~22) > S1 wave 2 (~17)
+          > G1 (~15) > G7 (~14) > G8 / G4 / T3 / J3 hw; G10 stays LAST (TDR risk).
+          09:14: path_ RESUMED (G2 / G8 MUSTs; the 09:09 'resumed' line above was early), scene_ RESUMED (G1 / G6
+          scripts, G6 first in line), sk2_ (Sonnet High, second key: trace__1129, T3, G10, G9, J3 hw, G4, d1_1129,
+          ref__1129, doc__1129, scene_ S1 + path_ P1-P3 early merges) STARTED. 3 of 3.
+        - [ ] G5 ref_compare BANDS (j23p2_ H6): ref_compare.py needs near / mid / far masks from harness_reach.bin (the
+          3-line text in scratch\j23p2_\handback.md); without it G5 = INVALID (fail-closed). Owner: coord -> trace_
+          (g5's owner) next slot.
+        - [ ] G10 MESH GROWTH (j23p2_): G10's reader tracks the harness status line 'N meshes (... MB)' over the run,
+          fail-closed on growth (WARP can't show whether LEAF_STORM stays in the pools). Owner: trace_ before G10 (sk2_
+          says MUST or not).
+        - [ ] WARP CRASH (j23p2_): HARNESS_FRAME_SLEEP=3000 on WARP -> the helper crashes in d3d10warp.dll+0x3036BC
+          (C0000005) 7 of 7, right after its stall path re-opens ray tracing. WARP-only so far; crash budget = root
+          cause before the final bench. Owner: trace_ (helper stall path).
+        - [ ] X19 EXE PATH: x19_job.ps1 must use j23p2_'s scratch\j23p2_\harness_w2\tw_rt_harness_4k.exe (sha256
+          1C73E0CB...), not scratch\j23p_\harness_h3. Owner: jw2_ next slot.
+        - [ ] G3 W3 PART 2 INPUTS READY: H4 (HARNESS_AO_RIBS, n 6) + path_'s P3 stems + RENODX_TW_REUSE_HISTORY_PLAIN ->
+          re-script G3. Owner: coord -> gq2_ or its successor.
         - [ ] path_ FIXES FROM rps_ (G2 MUST 1 + G8 MUST 2 + the G2 / G8 SHOULDs + the P1 / P4 / P8 long lines +
           rt_path_ser.lib_6_9.hlsl:6-7). Owner: coord -> resume path_ at the next free slot (after jw2_).
         - [ ] scene_ G1 / G6 SCRIPTS (rps_: S3 / S4 merge only after they pass). Owner: coord -> resume scene_.
@@ -22579,6 +22624,8 @@ heading text are in HANDOFF_ARCHIVE.md)
         src-tagged function must touch the tag line [no, review checks]; 4 'guard inert ... proof pending' allowed while
         its box is open [yes]; 5 a code 'src: spec:' tag counts as the commit's API cite for that symbol [yes]; 6 Python
         judges: tags by review only or a later snapshot check?; 7 third-party list aa_smaa.hlsli, aa_cmaa2.hlsli,
+        ATN 11-29 ~09:1x 'your picks': 2 saturate warn-only for good; 6 Python judges by review only; 7 the list as
+        given (complete); strict switch after the plans. -> owner: cbi_ / the tools agent, with the strict switch.
         bend_sss_gpu.hlsli, psycho_test*.hlsli, src/shaders/ - complete? Owner: ATN (morning)
         - [ ] FIX WAVE 1 judges X46 / X47 / X49 (must be able to fail before waves 2-6 are scored; pdi5 edits
         rt_reference.cs). WAVE 2 = review + merge r4 (X50 / X51). WAVE 3 PT estimator X01, X02, X05, X04 (+ Talbot), X06,
