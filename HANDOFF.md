@@ -20171,6 +20171,13 @@ heading text are in HANDOFF_ARCHIVE.md)
           ft1_ round 2 DONE: ft1_1129 9cf994989 (comments only; held.w > 0 kept with its reason: NO_DEPTH lets a sky
           history through, StartPast needs a surface); 12 configs 0 warnings, control DXIL == 43981f029 in 10 builds,
           clean cherry-pick onto 747223522. -> sft1_ (Sonnet High final) STARTED 04:24.
+          sft1_ DONE (Sonnet High final): GO after 1 comment MUST (the held.w > 0 reason was wrong: a sky texel's
+          reservoir has receiver normal 0, so :1272 already drops it; the guard stays). Macros exclusive, no name
+          clash, NaN Jacobian -> ShiftCut cuts the history; RTXDI cites :98 / :151 right (:151-156), RAB_SpatialHelpers
+          :45 found (tools\nvsdk\RTXDI\...\RtxdiApplicationBridge); Ouyang PDF not on disk (old comment cited it
+          too); merge-tree onto 747223522 clean. NIT: speed unmeasured, PATH_ONE_SAMPLE is register-bound (128
+          registers, 29 %) -> D5's speed report (bug fix = always on; the ms go to ATN with the exact-origin option).
+          -> ft1_ round 3 (comment wording) STARTED 04:27 -> j23p_ builds play5_ / play5c_ -> gl_ D5.
         - [ ] ATN (after the F-T1 proof): cheaper + exact F-T1 = keep last frame's surface_origin (ping-pong u58 with
           the reuse parity): 1 load, no ray, both deviations gone; needs a host change + one bounce-size RGBA32F (~33
           MB at a 1920x1080 bounce). Owner: ATN.
