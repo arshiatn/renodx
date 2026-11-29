@@ -21545,6 +21545,30 @@ heading text are in HANDOFF_ARCHIVE.md)
           GPU stop; runs otherwise VALID (590 rows) -> trace_ fix, then rerun G10. Left: G2 Nsight resume (fix + key),
           G9 (api_g9 audit), G1 (new scene), G10 rerun, harness w6 proofs. Delete offer after verdicts:
           D:\RenoDX_refs\g6_scene_0c6f4c3 (14 GB, old G6 pan partial), w5_g6_pairs (~9 GB), j23p2_ proofs (~3.8 GB).
+          11-29 API DAY (ATN's Console credits, PowerShell windows he runs): launcher tools\tw\api_jobs\run_api_job.ps1 (key at a
+          hidden prompt, claude -p, Edit only in the job folder); 32 jobs done, $139.69 (this account ~$80 left, expires 12-22;
+          other account $200, expires 12-16, key gave 'Credit balance too low' = likely wrong org / workspace; ATN: Fable jobs
+          on the other account). Every write under .claude was refused ('sensitive') -> recovered from the result JSONs to
+          D:\RenoDX_api\recovered\<job>\<stamp>\ + final_<stamp>.md (check_recovered.py: NOTHING LOST); new outputs go to
+          D:\RenoDX_api\<job>. Digest: D:\RenoDX_api\recovered\api_digest\20261129_205616\...\api_digest\digest.md (13 jobs, 17
+          ATN decisions, 11-step coordinator order). HARNESS W6 PROVEN (ATN 21:10-21:18, proof_w6.ps1 plan_w6_p1 + s2_extra):
+          21 / 21 pairs equal (6 G6 'DIFFER' = only the printed folder path; 0 bin + 0 non-path stdout diffs), half probe
+          63488 / 63488, ao_pan 8.7 s (w5 12.1, w4 20.8, w3 271.5), still ~6.5 s (helper round trip), GPU-force ~8 s vs CPU ~18 s.
+        - [ ] API digest boxes (coord unless named; digest section 4):
+          - [ ] sbx_: save Stage B v2 design + R-int census (private) + handback from recovered; ATN decisions 1-9
+          - [ ] G10: pools fix by Edit (.r5 backup), selftest, new $VerdictPin, re-judge results_20261129_173600 on CPU
+          - [ ] G2: g2_job M1 re-table + S1-S5, dry run on chain 3, then ~5 GPU min resume (path_)
+          - [ ] G9: g9_job Test-Path + catch + exit 6 (same catch in x19 g4 g1 g6 j0 x08 osr2_hw), then ~22 GPU min
+          - [ ] w6: M1 gpu_flicker '&& reflect_flicker == 0', gpu_proven defaults, rebuild, short re-proof, w6 in
+                w5_g6_pairs (33 settings) before the G6 re-pin; install into pdi1_harness_src (j23p2_)
+          - [ ] G1: ATN answers run / variant (digest Q11); then M1-M4 + w7 build + 42 runs
+          - [ ] G3: settle X23 nondeterminism MUST 1, extract w3p2_ scripts, 10 builds, ~19-25 GPU min, 20.9 GB
+          - [ ] G5: rule c1000 (ATN Q10); Step 0 NO_MASKS; (b) tolerances MUST 1
+          - [ ] WARP crash: dumps + REPLAYABLE first; exact placed_list run
+          - [ ] r6: helper opens RR then RT in series (2.7 s a run) -> helper item + HARNESS_PHASES + WPR capture
+          - [ ] Last ride: 6 plan edits, a64_ab patch g, P1 rehearsal, ATN Q1-Q8
+          - [ ] Smoke: Rev 1 with M1-M5 (Fable, other account); RT reflections TW: step 0 census + 3 MUSTs addendum
+          - [ ] ATN: fix the other account's key (org / workspace with the $200)
         - [ ] G5 ref_compare BANDS (j23p2_ H6): ref_compare.py needs near / mid / far masks from harness_reach.bin (the
           3-line text in scratch\j23p2_\handback.md); without it G5 = INVALID (fail-closed). Owner: coord -> trace_
           (g5's owner) next slot.
