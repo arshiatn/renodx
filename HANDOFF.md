@@ -20269,6 +20269,10 @@ heading text are in HANDOFF_ARCHIVE.md)
           Finding (source): PLAY_OUTPUTS dumps only the first pass's last frame 1599, not the held repeats
           (rt_d3d12.hpp:2902-2903, :11014) -> 'history kept' reads M at 1598 / 1599 on state.bin's live history (mean
           M 4.6 on moved774). -> x10c_ + rg_ narrow re-checks (can it fail? the 0.95 band) STARTED 04:59.
+          Re-checks: rg_ GO (no MUST; a drop resets M to 1-2 vs twin-f's ~5.6-12.5; X09 needs C-hi + PF0 + history
+          kept); x10c_ AGREE after MUST 5: history kept = the SHARE of texels with M >= 2, not mean M (1599 is a
+          validation frame; D3-3 reads 0 vs twin-f's 84 %); twin-f >= 10 % with history for a set to be judged; frame
+          0.95 PASS / <= 2/3 FAIL / REVIEW between; no new plays. -> j23p_ round 24 STARTED 05:03 -> gl_ D5.
         - [ ] F-T1 moving-frame deviations + edge / box cases (j23p_ 'Round 23' step 5b: StartPast + the non-planar
           start on this frame's camera / TLAS under motion): prove on a moving recording before F-T1's Start Past
           half or a moving-camera claim. Owner: coord.
