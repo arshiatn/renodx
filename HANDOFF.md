@@ -19084,6 +19084,15 @@ heading text are in HANDOFF_ARCHIVE.md)
           WARP -RaceSlots 4 + a flipped-byte control). -> d11p_ round C1 (code) + C2 (620049332 worktree build,
           verdict / plan Rev 2) STARTED 04:55 -> Sonnet High final -> merge d11rev2_1129 -> gl_ 5090 self-test +
           Rev 2 H0; then S1 branches from it.
+          d11p_ C1 + C2 DONE: d11rev2_1129 281ab033d (pushed; --against size check + SHOULDs; ReplayAgain shared with a
+          self-test CONTROL, one flipped byte DIFFERS; WARP passes at -RaceSlots 4 and 2; add-on csos still equal).
+          Worktree .claude\worktrees\d11cap_1129 = 620049332 + the two commits (local; junctions: unlink alone);
+          twattila-shaders built there (5 Bend csos == the capture's); exe testbin\scratch\d11rev2_\replay_cap\b1\
+          amd64\replay.exe CA5DD80A132FAB11 + 5 race csos pinned; containment still misses the ao_filter trio (the
+          capture add-on's ao_filter differs from the capture tree's build; never judged). Verdict reads Rev 2 lines;
+          plan.md Rev 2 before data; pins plan FF3AFD5B11E0, job BB5478AE517B, verdict 4CA6222867E4; H0 ~6 GPU min
+          (3.2 GB GPU + 3.2 GB CPU per frame). -> sd11_ (Sonnet High final of d11rev2_1129) + rd11p_ re-check STARTED
+          05:07 -> merge -> gl_ 5090 self-test + Rev 2 H0 (after / between D5).
         - [ ] SSR A/A re-run (ssr.resolve#5 UNJUDGED: 21 outliers in slots 0 / 3 on 15900; cause first: clocks /
           power state?) before R2b / R4's timing. Owner: d11p_ / gl_.
         - [ ] Draw-hosted replay (ao.draw, bounce.sun_draw, sss.lights) + AO / bounce twins: needed before A1 / A2 /
