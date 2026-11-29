@@ -339,7 +339,8 @@ void main(uint3 id : SV_DispatchThreadID) {
       float3 toward = toward_sun.xyz;
       if (on_disk) {
         // Uniform over the sun's disk (sun_cone: the tan of its angular radius). For NRD gradient noise, 8 patterns in
-        // turn (its guide: SIGMA settles such noise far better than white).
+        // turn (its guide: SIGMA settles such noise far better than white). src: denoisers R27 (SIGMA's blue-noise ask;
+        // NRD_SUN only: RT_NRD is never sent under RR, so X20's white-noise rule does not reach it).
         const float2 disk = ((flags & NRD_SUN) != 0u)
                                 ? float2(InterleavedGradientNoise(float2(id.xy) + 5.588238f * float(frame & 7u) + float(ray) * 17.f),
                                          InterleavedGradientNoise(float2(id.yx) + 9.f + 7.137f * float(frame & 7u) + float(ray) * 29.f))
@@ -377,7 +378,8 @@ void main(uint3 id : SV_DispatchThreadID) {
           result = float2(0.f, NearestBlocker(start, toward, GRASS, grass_ray.TMin, grass.CommittedRayT()));
         }
       }
-      // The smoke apart where the sun still comes through: Smoke Shadow Quality's particles that dim it (8, 16 or 32).
+      // The smoke apart where the sun still comes through: Smoke Shadow Quality's particles that dim it (8, 16, 32 or
+      // 64: 8u << its 2 bits).
       if (facing && result.x > 0.f) result.x *= SmokeTransmittance(start, toward, 1.0e4f, 8u << ((flags >> SMOKE_QUALITY_SHIFT) & 3u));
       sum += result;
       tint_sum += result.x * sun_tint;
@@ -403,6 +405,8 @@ void main(uint3 id : SV_DispatchThreadID) {
     // The rays spread over the hemisphere: each its band of the cosine-weighted disk's radius, the golden angle from the
     // last, the set turned per pixel by interleaved gradient noise and jittered within the bands. Less noise than
     // independent rays (Ray Reconstruction left ~20% of theirs), and what is left settles faster.
+    // dev: DLSS-RR Integration Guide 3.5, printed p17-18 (white noise under RR; X20), because v96 chose the gradient
+    // turn under RR by RR's residual (a third of white noise's, denoisers R25); it stays until the motion numbers (G6).
     const float turn = InterleavedGradientNoise(float2(id.xy));
     const float band_jitter = Random(uint4(id.xy, frame, DIM_AO_JITTER));
     uint escaped = 0u;

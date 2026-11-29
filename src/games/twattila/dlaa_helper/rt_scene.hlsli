@@ -192,8 +192,9 @@ bool AlphaPasses(uint record_index, uint primitive, float2 barycentrics) {
 // each ray's cost bounded).
 static const uint MAX_CANDIDATES = 64u;
 
-// The share of the sun's light left at which smoke counts as dark: its ray goes no further (each particle a candidate;
-// at 4K through 1000 particles the trace took 80 ms a frame, each sun ray dozens).
+// The share of the sun's light left at which smoke counts as dark: its ray goes no further (each particle a candidate).
+// Not this cap's cost: the 80 ms a frame at 4K through 1000 particles once cited here was the 10-29 harness with every
+// ray kind meeting the smoke (the instance mask alone took it from 81.5 to 7.9 ms; i7s_, HANDOFF "OLD MG NUMBERS").
 static const float SMOKE_DARK = 0.05f;
 // A candidate dimming less counts against no ray's particles (corners outside the disk, rims, chords behind its start).
 static const float SMOKE_FAINT = 0.05f;
@@ -221,10 +222,12 @@ static const float GRASS_AMBIENT_RANGE = 0.5f;  // metres: grass's share of the 
 
 // The share of the sun's light the smoke along a ray lets through, in the smoke's own TLAS: of the first `particles` that
 // dim it at most, twice as many met at most. The sun's and the fog's rays meet the smoke apart from the rest: each particle
-// is a candidate, and with up to MAX_CANDIDATES of them a ray, 120K-235K particles of arrows' smoke a frame took the sun's
-// rays from 14 to 138 ms and the fog's from 6 to 143 ms (ATN's 2026-11-01 Constantinople profile; its late traces left grass
-// shadows flickering). Counting those that barely dim left holes and flicker in thick smoke (which a ray met first changes
-// from frame to frame; ATN 2026-11-02).
+// is a candidate. ATN's 2026-11-01 Constantinople profile (the sun's rays 14 -> 138 ms, the fog's 6 -> 143 ms,
+// 120K-235K particles of arrows' smoke a frame; its late traces left grass shadows flickering) was the smoke as
+// candidates of the main sun and fog rays, fixed by its own ray in helper63 (321434abd); of those frames only the
+// 194 ms was the old Mega Geometry smoke's own cluster layout (i7s_; that path stays in rt_d3d12.hpp, ATN: keep).
+// Counting those that barely dim left holes and flicker in thick smoke (which a ray met first changes from frame to
+// frame; ATN 2026-11-02).
 float SmokeTransmittance(float3 origin, float3 direction, float range, uint particles) {
   if ((flags & SMOKE_MET) == 0u) return 1.f;
   RayDesc ray;
@@ -621,6 +624,7 @@ static const uint DIM_SEEN_LIGHTS = 21u << 12;       // HitLight's SeenDiffuseLi
 static const uint DIM_SUN_DISK = 22u << 12;          // rt_trace: a ray's point of the sun's disk (ray x 2 + 0 / 1)
 static const uint DIM_AO_JITTER = 23u << 12;         // rt_trace: Ray-Traced AO's band jitter
 static const uint DIM_LIGHT_DISK = 24u << 12;        // rt_lights: a ray's point of a light's disk (light x 16 + ray x 2 + 0 / 1)
+                                                     // under RR its X20 threshold (+ 2048 + light) and turn (+ 2176)
 static const uint DIM_LIGHT_IMPORTANCE = 25u << 12;  // rt_lights: the importance picks' start (lanes the 8 x 8 block's)
 static const uint DIM_FOG_JITTER = 26u << 12;        // rt_fog: the points' jitter
 static const uint DIM_FOG_LIGHT = 27u << 12;         // rt_fog: a point's light pick (point)
