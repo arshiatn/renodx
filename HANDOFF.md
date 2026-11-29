@@ -733,6 +733,7 @@ Rebuild it when boxes change; the boxes themselves are the record.
 - a64_ab R2Kill: check_logs' 'the helper stopped' line after the kill time is the ... | coord, next a64_ab patch (with G-a's check)
 - D3D11 pass speed prerequisites (offline, kept 4K dumps): H0 byte-exact replay, r ... | d11p_ / gl_
 - ATN: lock the GPU clocks for timing runs (nvidia-smi --lock-gpu-clocks; a system ... | ATN
+- SSS_E2 REBASE NOTE (rs1d_ NIT): the parked 11-24 branch sss_e2 overlaps 5 of S1 ... | coord, at sss_e2's next turn
 - UNREAL STEPS SHADER BELOW 100 % (s1d_ Q5, pre-existing, not S1): Tales / Expedit ... | coord -> the next Tales / Expeditions run
 - S1 open items: (a) a third tier (rs1_: 1088 = 1216 slots, 9.5 KB; Quality <= 508 ... | coord / lane S
 - SSR A/A re-run (ssr.resolve#5 UNJUDGED: 21 outliers in slots 0 / 3 on 15900; cau ... | d11p_ / gl_
@@ -19243,6 +19244,16 @@ heading text are in HANDOFF_ARCHIVE.md)
           Coord answers: Q1 mirror read-only if it serves, else 0; Q2 case 13 --hardware is the host picks' hardware
           gate; Q3 hardware diffs = UNJUDGED + race-map follow-up (Shogun 2's -> ATN with numbers); Q4 3 tiers; Q5 own
           box; Q6 R.U.S.E.'s unused wrapper stays. -> rs1d_ (Opus xHigh design review) STARTED 07:50.
+          rs1d_ DONE (~18 min): GO after 3 MUSTs (scratch\rs1d_\review.md). M1 R.U.S.E.'s sss_bend.cs_5_0.hlsl
+          stays (Q6; gate 1 = 2 csos). M2 SH-0 adds a fail-closed 3840-bytes check (git archive base, all 7 Bend
+          includers of sss.hlsli both sides, sha256) + gate 1 on the Shogun 2 embed. M3 Tales reads render_width
+          from the mirror (ray_tracing.hpp:317-322 way: count >= 123 + Trusted, VIEW_SIZE row, int() of a finite
+          x >= 1, else 0); Unreal pick needs render_width != 0 && <= full. SHOULDs S1-S7 (exhaustive 1..1923 +
+          fractions, swap-chain test on mock_reshade, OnShadowPassTier mutex / ReleaseObjects, 8x / 16x in game,
+          S5 UNJUDGED holds merges + race-map GB (16 slots = 3.2 GB / 4K config), S6 --time-only 2/3 + 1/2,
+          S7 foliage-marked depth); 5 NITs. -> s1d2_ (Opus xHigh design addendum) STARTED 08:10 -> W2-0 || W2-A.
+        - [ ] SSS_E2 REBASE NOTE (rs1d_ NIT): the parked 11-24 branch sss_e2 overlaps 5 of S1 wave 2's files
+          (BendShader's included); rebase it after wave 2 merges. Owner: coord, at sss_e2's next turn.
         - [ ] UNREAL STEPS SHADER BELOW 100 % (s1d_ Q5, pre-existing, not S1): Tales / Expeditions / Divinity 2 may bind
           the *_steps Bend shader below 100 % while their depth is render-sized (dlss_graphics.hpp:964-976), paying
           the steps cost for no gain. One depth-size trace at the next Tales run settles it; any fix = a separate,
@@ -20741,6 +20752,15 @@ heading text are in HANDOFF_ARCHIVE.md)
           KEEP; Q6 O-SR2 -> jw2_ (day1 dumps, read only); Q7 ATN (omv_ trim; flip_ waits); Q8 fine.
           -> rfw2_ (Opus xHigh plan review) + path_ / trace_ / scene_ (Opus High) + ref_ -> doc_ / jw2_ (Opus Medium)
           STARTED 07:57 (no-bytes steps first; review changes forwarded).
+          ref_ / doc_ DONE (~11 min, pushed, not merged; handbacks in handoff_plan\handbacks\). ref__1129 8229941d4:
+          REF_BREAK text at rt_reference.hlsli:139-142 (cites :473-478, the two new lines move it); reference-build
+          helper headers 116 / 116 byte-equal. doc__1129 (from 2261cae23): eca028e69 X20 Torch Shadow Sampling
+          lines in 7 READMEs (Pharaoh, Rome II, Thrones, Troy, WH1-3; Rome Remastered's row never shows);
+          c7fa6d62a frame_gamma.hlsli:11 `ours:` (no game 2.2: hdr_to_screen 0x2C8169CA t01:131-133 encodes with
+          g_inv_gamma_output; 2.2 = the display's decode); gated twattila amd64 + x86 exit 0. D3 coord word
+          (08:10): no one-frame S6 trace exists in the add-on, so d41605096's census is not the named
+          trace -> doc_ D3 rewords rt_di_shade.hlsl:26 (helper headers equal) -> one Opus xHigh review of both
+          branches -> Sonnet final -> merge.
         - [ ] F-T1 moving-frame deviations + edge / box cases (j23p_ 'Round 23' step 5b: StartPast + the non-planar
           start on this frame's camera / TLAS under motion): prove on a moving recording before F-T1's Start Past
           half or a moving-camera claim. Owner: coord.
