@@ -20388,6 +20388,18 @@ heading text are in HANDOFF_ARCHIVE.md)
           tracing +0.632 / all +0.453 ms; ser +0.624 / +0.380. NO merge of w4b2_ + F-T1. hh / h5 / h0 dumps 2.86 GB
           each kept (delete on ATN's word). -> x10c_ 'After D5' (PF1 cause; options A permuted-hop only / B kept
           exact origin u58 / C prior art; the +0.53 ms split; h0 vs d33; D6 pre-registration) STARTED 05:33.
+          x10c_ 'After D5' DONE (scratch\x10c_\rootcause.md; kept data only): PF1 = PlanarOf flips on the stored 16+16
+          normal (rt_path.hlsli :1305 -> :1313); PERMUTE off -> the texel takes its own history every frame -> the
+          move (:1319) multiplies the same light by the same ContactShade ratio until f16 saturates (65504); only W
+          clamped (:1340); Validate relights 1 in 3. Proof: PF1's 19 saturated texels at (3537, 458) = a flip; PF0's
+          frame max (3815, 760) 2.4x D4-1 is a flip too (hazard on permuted hops). Pick B = exact kept start
+          (132.7 MB at the 4K bounce as played, 33 MB at bounce scale 2; host change); A = permuted-hop-only
+          fallback (no VRAM, hazard stays); C (RTXDI-style) moves it into W. +0.53 ms = StartPast's extra ray (RT
+          stalls +0.58; loads +0.004 / +0.030); Start Past is OFF by default (untimed, est. <= +0.05 / +0.1 ms).
+          PLAY_OUTPUTS changes nothing (hh == d1); h0 vs d33 = 1 texel (1585, 700), 5.7e-5 (run-to-run GPU order).
+          D6 pre-reg in its section 5 (play6_ / play6c_; C-hi, C-ctl6, PK0b, PK0, PK1, PK8, Hk + lo8; 'no runaway';
+          H0 near-equal <= 100 texels; speed Start Past on + off; ~9 GB, ~20 GPU min; reuses D5's Hh + H0 dumps:
+          KEEP them). -> rg_ review STARTED 06:02 -> F-T1b (B) implement -> reviews -> j23p_ D6 -> gl_.
         - [ ] F-T1 moving-frame deviations + edge / box cases (j23p_ 'Round 23' step 5b: StartPast + the non-planar
           start on this frame's camera / TLAS under motion): prove on a moving recording before F-T1's Start Past
           half or a moving-camera claim. Owner: coord.
