@@ -20666,6 +20666,9 @@ heading text are in HANDOFF_ARCHIVE.md)
           5d88c1ff1 (--no-ff, pushed; rt_d3d12.hpp auto-merged with atn-mods' own changes). -> ft1_ round 8
           (main-tree build check in a clean worktree: helper REF / REC / PROBE + shipping, 121 headers vs
           f88c98e42's, twattila amd64) STARTED 07:34.
+          -> fw2_ (Opus xHigh planner) wave 2 plan + briefs (scratch\fw2_\plan.md; every HANDOFF line routed to
+          wave 2 / path_ / trace_ / scene_ / tails gets an owner + step, or 'not wave 2: where'; from 5d88c1ff1;
+          F-T1K controls kept byte-equal) STARTED 07:36.
         - [ ] F-T1 moving-frame deviations + edge / box cases (j23p_ 'Round 23' step 5b: StartPast + the non-planar
           start on this frame's camera / TLAS under motion): prove on a moving recording before F-T1's Start Past
           half or a moving-camera claim. Owner: coord.
