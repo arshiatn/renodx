@@ -19224,6 +19224,11 @@ heading text are in HANDOFF_ARCHIVE.md)
           comments; 10 / 10 per host; same include depth; LF index + final newline; diff --check clean; no risk
           beyond the tier pick; unported hosts keep the #else fallback). 2 NITs (Divinity 1 / Thrones comments: true).
           -> s1p_ gate-1 rebuild (x64 + build32) after D6's cost plays -> merge s1p_1129 --no-ff.
+          s1p_ round 3 DONE: gate 1 at dcfbbf5f0 160 / 160 (embeds rebuilt after the edit; 6 x64 + 2 build32).
+          MERGED 07:40: s1p_1129 -> atn-mods 99b1f3645 (--no-ff, pushed). S1 now in 8 hosts' trees; ships with
+          each host's next release (gate 1 on the release tree, stamp + S1 mark, a 'New:' line for the 6 TW 64-bit +
+          Rome II / Thrones; Divinity 1 none). Worktree s1p_1129 kept (junctions). Wave 2 (own-pick hosts) +
+          S1-SH2: s1d_ design running.
         - [ ] S1 open items: (a) a third tier (rs1_: 1088 = 1216 slots, 9.5 KB; Quality <= 508, DLAA 960, Ultra Perf 480;
           one slot-need number + a tier table; after S1's T report); (b) W adds
           test\tw_screen_space_shadows on WARP? (rs1_: yes -> in round 2); (c) T's --time has no constant-check bypass if HEAD's replay voids
