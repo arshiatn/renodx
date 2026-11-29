@@ -761,8 +761,11 @@ Rebuild it when boxes change; the boxes themselves are the record.
 - DISK USE (ATN 11-28: 'why so much space? we are wasting'; 'older or next GPU stu ... | del_ / uslp_ -> coord
 - F-T1K reset fidelity (sft1k_ NIT 6, lab-only): after ResetTo, set 1 of the kept ... | coord
 - DiSTORE GUARD TRACE (rrd_ S5): rt_di_shade.hlsl's NaN / half-overflow guard is p ... | the next helper writer slot (rt_di_shade
+- jw2_ FIXES FROM rtj_ (g9 MUST: helper log + System events, removal = stop; J3 os ... | coord -> resume jw2_ (aaef69617f64b30ea) at the next free sl
+- G5 / G7 UNREAD GB (rtj_): ask j23p2_ for the dump-list switches with H3 / H6 (G5 ... | coord -> j23p2_ + trace_
+- spec.py LOOKUP FILE (rtj_ side effect): tools\specs\lookups\L-e06ebb14db3b.json ... | ATN
 - gq2_ W3 PART 2 RE-SCRIPT INPUTS (path_: gq2_ unreachable): path_'s P3 stem names ... | coord -> the W3 part 2 scripter
-- O-SR2 NEEDS A POST-X26 CAPTURE (jw2_ J3 INVALID): the day1 capture was made on d ... | coord -> the next day1 capture run
+- O-SR2 NEEDS A 5090 HARDWARE REPLAY (jw2_ J3 INVALID; corrected by rtj_ 09:02): t ... | coord -> gl_'s GPU queue
 - F-T1 moving-frame deviations + edge / box cases (j23p_ 'Round 23' step 5b: Start ... | coord
 - F-T1 Start Past half: before WH3's 'No Black Patches on Trunks (Experimental)' l ... | coord
 - F-T1 multi-ray timing (rt_path / rt_path_ser at Light Bounce Rays >= 2): the for ... | coord -> the next recording / game run
@@ -20915,13 +20918,38 @@ heading text are in HANDOFF_ARCHIVE.md)
           g2_job ~36 GPU min 21.7 GB; g4_job ~6 min ~0 GB (P5 latent); g8_job ~7 min 32.8 GB (E4 quality as the
           nearest case: no harness scene has fa2 B8's lit wall). For ATN after numbers: G2 if slower, X03, G8, G6.
           -> rps_ (Opus xHigh, first key: path__1129 + scene__1129 + g2 / g4 / g8) STARTED 08:43.
+          rtj_ DONE (08:42-09:00, first key): trace__1129 (9ffabcdef) GO (merge-tree clean vs a01111a37, 119 headers
+          equal); t3_job READY / GO (~5 GPU min, MB only); g10_job GO after 2 MUSTs (~16-22 min incl. Nsight); jw2_'s
+          g9_job GO after 1 MUST (~22-24 min, 0.1 GB); g5 NOT READY (waits for H6); x19 NOT READY (waits for H3). g10
+          MUST 1: :130 -HarnessArgs passes '600 1 36913 1' after --frames -> an unregistered heavier load; MUST 2: :105
+          stop test misses a removal only the helper log shows. g9 MUST: :95 sees removals only in harness text ->
+          copy each run's renodx-tw-dlaa64.log + the System nvlddmkm / Display events; a removal = stop + no verdict.
+          J3: INVALID is right, but the cause is WARP replay fidelity on a few-hit frame (C2a 19021), NOT X26: the
+          capture = the control arm (a valid run would read LIVE); osr2_verdict.py wording: 'AMENDED 08:3x' = 08:0x,
+          the 08:19 post-data wording edit not in the hand-back, line 1's claim false, the trial frame judged too.
+          No job widens fp16 to fp32. UNREAD DATA: G5 never reads ~24 of ~53 GB (~12.3 GB ref_m2 + ref_groups on 31
+          non-truth replicates via RENODX_TW_REF_FILES; ~12.2 GB harness-side fields = a j23p2_ switch); G7 never reads
+          ~2.7 of 7.2 GB (a j23p2_ dump-list switch). x19 SHOULD 5: Test-PlainDone needs _fog_lights.bin (never
+          written); SHOULD 6: exit-1 wording + refjob_common.ps1 unpinned. Side effect: rtj_'s `spec.py --help` wrote
+          tools\specs\lookups\L-e06ebb14db3b.json (tools\specs read-only for us; lookups is the one unprotected
+          folder; NOT deleted, ATN's word). -> trace_ RESUMED 09:02 for g10 MUST 1 / 2 + SHOULD 1-4 + NITs (re-pin
+          G10's h_tip_shipped / h_waitoff_shipped from 9ffabcdef).
+        - [ ] jw2_ FIXES FROM rtj_ (g9 MUST: helper log + System events, removal = stop; J3 osr2_verdict.py wording
+          08:0x / 08:19 edit disclosed / line 1 / trial frame; x19 SHOULD 5 _fog_lights.bin + SHOULD 6). Owner: coord
+          -> resume jw2_ (aaef69617f64b30ea) at the next free slot (3-agent cap).
+        - [ ] G5 / G7 UNREAD GB (rtj_): ask j23p2_ for the dump-list switches with H3 / H6 (G5 harness fields ~12.2
+          GB, G7 extras ~2.7 GB); trace_ drops ref_m2 + ref_groups on G5's 31 non-truth replicates (~12.3 GB).
+          Owner: coord -> j23p2_ + trace_.
+        - [ ] spec.py LOOKUP FILE (rtj_ side effect): tools\specs\lookups\L-e06ebb14db3b.json from `spec.py --help`;
+          keep or delete = ATN's word. Owner: ATN.
         - [ ] gq2_ W3 PART 2 RE-SCRIPT INPUTS (path_: gq2_ unreachable): path_'s P3 stem names, the null bit
           RENODX_TW_REUSE_HISTORY_PLAIN and scene_'s skywhite helper are in path__handback.md; gq2_ (or its
           successor) re-scripts W3 part 2 after P3 + j23p2_'s H4. Owner: coord -> the W3 part 2 scripter.
-        - [ ] O-SR2 NEEDS A POST-X26 CAPTURE (jw2_ J3 INVALID): the day1 capture was made on d274d035f (no X26), so
-          the fidelity rule fails one frame. A valid size of X26 needs one day1 capture on today's build, then J3
-          re-run on the CPU (script SC\jw2_\osr2, rule re-registered before the run). Owner: coord -> the next
-          day1 capture run.
+        - [ ] O-SR2 NEEDS A 5090 HARDWARE REPLAY (jw2_ J3 INVALID; corrected by rtj_ 09:02): the INVALID is WARP
+          replay fidelity on a few-hit frame (C2a 19021), not X26 (the d274d035f capture = the control arm, so no
+          post-X26 capture is needed). A valid size of X26 = J3 re-run as a hardware (5090) replay under the GPU
+          lock (script SC\jw2_\osr2 after jw2_'s wording fixes, rule re-registered before the run). Owner: coord ->
+          gl_'s GPU queue.
         - [ ] F-T1 moving-frame deviations + edge / box cases (j23p_ 'Round 23' step 5b: StartPast + the non-planar
           start on this frame's camera / TLAS under motion): prove on a moving recording before F-T1's Start Past
           half or a moving-camera claim. Owner: coord.
