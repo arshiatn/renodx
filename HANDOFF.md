@@ -21590,6 +21590,13 @@ heading text are in HANDOFF_ARCHIVE.md)
           - [ ] w7 BUILT 21:4x (src_w7 = w6 + patch_w7_defaults.py: M1, S2 RR_MOTION_READ stays CPU, gpu_proven = flicker_frames
                 == 0 only, gpu_flicker on by default; 4K E4F529B4); re-proof proof_w7.ps1 plan_w7.txt (38 runs: G6 six + x20d
                 vs w6, x20c x6 gpu vs cpu incl. S4 s0 + F7 still, s2 x10 vs w6 cpu, M1 lrflicker, S3 vflicker, S1 chk) in chain 7.
+                22:11 W7 PROVEN + INSTALLED: 38 / 38 runs ok; half probe 63488 / 63488; 24 pairs EQUAL (G6 six + x20d vs w6, x20c x6
+                incl. S4 s0 + F7 still, M1 lrflicker, S3 vflicker force, s2 x9); chk pairs equal in every bin (only the 'CPU loops' /
+                'GPU passes' line differs, as it must); s2_sr DIFFER once (RR out 5433 of 8.3 M px, inputs byte-equal) -> A/A rerun
+                (D:\RenoDX_refs\j23p2_w7sr, 4 runs): w7 gpu = w7 cpu = w6 force = w6 cpu = the old w6 force: a ONE-OFF RR output
+                difference with SR (run-to-run), not the harness (note for any SR gate: an A/A pair). Installed: pdi1_harness_src\
+                tw_rt_harness.cpp = src_w7 5a01141c (backup .before_j23p2_w7 = w5 b6574f32). [ ] re-pin X20 / G6 jobs to harness_w7
+                (E4F529B4) + w7 in w5_g6_pairs (33 settings) before the G6 re-pin (j23p2_ / coord).
                 Was: w6: M1 gpu_flicker '&& reflect_flicker == 0', gpu_proven defaults, rebuild, short re-proof, w6 in
                 w5_g6_pairs (33 settings) before the G6 re-pin; install into pdi1_harness_src (j23p2_)
           - [ ] G1: ATN answers run / variant (digest Q11); then M1-M4 + w7 build + 42 runs
