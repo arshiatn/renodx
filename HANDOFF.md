@@ -770,6 +770,7 @@ Rebuild it when boxes change; the boxes themselves are the record.
 - HARNESS CPU -> GPU (ATN 11-29): (a) NOW j23p2_: thread the pan inputs (bit-ident ... | j23p2_ -> keys
 - G5 CPU PART: measure ref_compare.py's wall time in G5 (32 x 4K compares); > 2x t ... | trace_
 - HARNESS W4 KEYS + GPU PROOF: rtj_ first key (started 15:17, SC\rtj_\review_harne ... | coord
+- FULLY GPU HARNESS (ATN 11-29 15:2x 'Fully GPU'): every per-pixel CPU loop of the ... | j23p2_ (after rtj_'s w4 review: max 1 subagent) -> rtj_ + sk
 - G5 ref_compare BANDS (j23p2_ H6): ref_compare.py needs near / mid / far masks fr ... | coord -> trace_ (g5's owner) next slot
 - G10 MESH GROWTH (j23p2_): G10's reader tracks the harness status line 'N meshes ... | trace_ before G10 (sk2_ says MUST or not)
 - WARP CRASH (j23p2_): HARNESS_FRAME_SLEEP=3000 on WARP -> the helper crashes in d ... | trace_ (helper stall path)
@@ -21419,6 +21420,29 @@ heading text are in HANDOFF_ARCHIVE.md)
           key -> GPU proof after chain 5: 2 pan runs (g6p's M_ao_pan env) w3 vs w4, every RR_STATS file + stdout
           (timings masked) byte-equal, wall times; a w3 vs w3 pair first if RR varies run to run. Then w4 for every
           later pan / RR job (G6 reruns, X20 NV9). Owner: coord.
+          ATN 15:2x: 'They are all running at 4k right? ... Stop it, we make them all use only the GPU, then run the
+          G6 again and everything that was coming after the chain' + 'Fully GPU.' -> CHAIN 5 STOPPED 15:23 by the
+          coord: TaskStop bfp4h4cm8, then Stop-Process of the chain's own processes (sh 25440 / 468, G6 job powershell
+          648, harness 2504, helper 15184; nothing else touched). G6 pan stopped at 61 / 103 runs (data kept in
+          D:\RenoDX_refs\g6_scene_0c6f4c3, 14 GB incl. G6 still; delete offer after the rerun's verdict). G5 / G10
+          never started. GPU LOCK: owner pid 648 DEAD, but `gpu_lock.py unstick` REFUSED ('ours running: ngfx-mcp.exe
+          pid 17656, Attila.exe pid 32028') -> left as is (a safety check, not worked around); before the next GPU
+          job: does Enter-GpuLock take a dead owner's lock, else ATN decides. All jobs run at 4K (640x360 was only
+          j23p2_'s WARP self-check).
+        - [ ] FULLY GPU HARNESS (ATN 11-29 15:2x 'Fully GPU'): every per-pixel CPU loop of the harness on the GPU,
+          incl. the one-time ones: (1) analytic G-buffers as compute passes writing the textures directly (the pan's
+          per frame; the startup scene :1544-1701; pedestal / leak :812 / :1139; quality_mode.hpp's boxes;
+          reference_mode.hpp's analytic scenes), no UpdateSubresource of 4K buffers; (2) motion vectors + depth + the
+          'landed' self-check + tracking, counters by GPU reductions; (3) RR_STATS mean / square / count / tracked
+          sums in GPU buffers, read back once at the end; (4) the per-frame read-back checks (flicker, light
+          flicker, still visibility, grass still, water, torch) as GPU reductions; (5) rr_extra layers + the RR colour
+          loop on the GPU. Design note FIRST (an inventory of every CPU per-pixel loop + every queued job's harness
+          pin and switches; one unified build for all jobs?), prior art first (NVIDIA samples / our helper's compute
+          code). Proofs at 4K: CPU (w4) vs GPU per buffer (exact where the math allows, pre-registered tolerances
+          else), each queued job's settings old vs new (verdict inputs within tolerance; wall time, cores busy, GPU
+          %). Then re-pin + dry runs + keys for G6 (still + pan, fresh -Out), X20 NV9, G5, G10, G4b, G1, G9; then the
+          GPU queue: G6 -> G5 -> G4b -> G2 Nsight resume -> G9 / G1 after their fixes -> G10 last. Owner: j23p2_
+          (after rtj_'s w4 review: max 1 subagent) -> rtj_ + sk2_ keys.
         - [ ] G5 ref_compare BANDS (j23p2_ H6): ref_compare.py needs near / mid / far masks from harness_reach.bin (the
           3-line text in scratch\j23p2_\handback.md); without it G5 = INVALID (fail-closed). Owner: coord -> trace_
           (g5's owner) next slot.
