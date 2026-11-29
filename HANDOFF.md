@@ -20190,6 +20190,11 @@ heading text are in HANDOFF_ARCHIVE.md)
           lines, play5_ vs twin-f, 4K, Start Past on, REPORT); the build gate checks the 4 SER / SHaRC headers; pins
           plan 7b4cf76f8091, read 37c43bb57f48, job 1dcade4c3f6c; 53 / 53; whole D5 ~29.5 GB + ~42 GPU min (-NoSpeed
           9 GiB / 14 min). -> j23p_ builds play5_ / play5c_ on 5cc5f1bd4 + rg_ D5 review + x10c_ D5 check STARTED 04:28.
+          j23p_ builds DONE 04:32: from 5cc5f1bd4 (pinned): play5_fixed A4F9851D9379, play5_control_visibility_only
+          133388D9A05E, play5c_fixed 62FD91E1E0ED (d5_helpers.json e26a928ef8ea); build gate PASS (the macro build's
+          headers == rec4_fixed's; rec5_'s 10 rt_path* headers differ; the 4 SER / SHaRC headers compile with F-T1
+          on); D5 dry run exit 0; recipe fixed (checkout --detach fails on the j3h_ worktree's junction submodules ->
+          HEAD move + rt_path.hlsli restore; worktree back on j3h_1128, clean); build_ft1_helpers 654e1bbb217e.
         - [ ] F-T1 multi-ray timing (rt_path / rt_path_ser at Light Bounce Rays >= 2): the forest recording asks for 1
           ray (rt_d3d12.hpp:4367); needs a recording with rays >= 2 or a play switch (host change). Owner: coord ->
           the next recording / game run.
