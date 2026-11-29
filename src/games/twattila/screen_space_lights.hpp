@@ -204,7 +204,7 @@ inline bool OnLightDraw(ID3D11DeviceContext* native, const Instances& instances)
       const size_t variant = screen_space_shadows::internal::ExtendedVariant(runtime.settings.auto_thickness, false);
       const pass_timing::OwnPass mark(native, screen_space_shadows::internal::EXTENDED_NAMES[variant], pass_timing::Stage::COMPUTE);
       ID3D11ShaderResourceView* thin = (settings.thin_light > 0.f) ? objects.thin_srv.Get() : nullptr;
-      // The sun's render share and sample count (screen_space_shadows' Compute): its march's steps and groupshared tier.
+      // The sun's render share and sample count (screen_space_shadows' Compute): the march's steps and its tier.
       ComputeState::Bind(native, screen_space_shadows::internal::BendShader(objects, true, variant),
                          {objects.depth_srv.Get(), objects.parameters_srv.Get(), thin, nullptr, lights.dispatches_srv.Get(), lights.coordinates_srv.Get()},
                          {nullptr, nullptr, nullptr, lights.mask_uav.Get()},

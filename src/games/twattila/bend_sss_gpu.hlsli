@@ -330,8 +330,9 @@ struct DispatchParameters
 	}
 
 	// Number of bilinear sample reads performed per-thread
-	// RenoDX: groupshared sized for the tier's most samples (SAMPLE_COUNT, sss_bend's S1 tiers); WriteScreenSpaceShadow's inSampleCount (Shadow
-	// samples, at run time) reads read_count per thread. v25: each read's shadow depth goes to groupshared in the read
+	// RenoDX: groupshared sized for the tier's most samples (SAMPLE_COUNT, sss_bend's S1 tiers); WriteScreenSpaceShadow's
+	// inSampleCount (Shadow samples, at run time) reads read_count per thread. v25: each read's shadow depth goes to
+	// groupshared in the read
 	// loop (Bend keeps 4 arrays of READ_COUNT per thread for a second loop: 248 registers at 3840), and the loops run
 	// (unrolled, 3840 samples would be tens of thousands of instructions per count); the results are Bend's.
 	#define READ_COUNT (SAMPLE_COUNT / WAVE_SIZE + 2)

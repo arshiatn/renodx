@@ -15,10 +15,11 @@
 #include "./sss.hlsli"
 
 // S1 (designs\d3d11_pass_speed.md 7.1): groupshared for SAMPLE_COUNT samples (Bend's READ_COUNT x WAVE_SIZE entries a
-// group, its count a compile-time macro as in Bend's own header): 512 here (Length 240, 480: 5 KB a group), 1920 in the
-// *_long wrappers (16 KB; screen_space_shadows.hpp's BendShader picks by the count this march takes).
+// group, its count a compile-time macro as in Bend's own header): 1920 here (16 KB a group), 512 in Attila's
+// *_short wrappers (5 KB; screen_space_shadows.hpp's BendShader picks them where they hold the march: Length 60 to 480
+// at 100 %, below it only where the steps grid fits).
 #ifndef SAMPLE_COUNT
-#define SAMPLE_COUNT        512
+#define SAMPLE_COUNT        1920
 #endif
 #define HARD_SHADOW_SAMPLES 4
 #define FADE_OUT_SAMPLES    8
@@ -255,9 +256,13 @@ void main(int3 group_id : SV_GroupID, int thread_id : SV_GroupThreadID)
   // after the hard ones).
   // ours (X27): both marches; the plain one took the hosts' odd counts as they were (up to 3 fade samples unfaded, the
   // fade lanes permuted). Every host's count is fours at 100%: there nothing changes.
-  // ours (S1): at most the groupshared's SAMPLE_COUNT (a count above it wrote past the arrays); inert, BendShader picks a
-  // tier that holds every count the host sends.
+#if SAMPLE_COUNT < 1920
+  // ours (S1, the *_short tier only): at most its SAMPLE_COUNT (a count above it wrote past the arrays); inert,
+  // BendShader picks this tier only for counts it holds. The 1920 tier keeps its bytes (hosts' counts: 1920 at most).
   const int sample_count = min(((int)g_sss_samples + 3) & ~3, SAMPLE_COUNT);
+#else
+  const int sample_count = ((int)g_sss_samples + 3) & ~3;
+#endif
   dp.FadeOutSamples = max(min(dp.FadeOutSamples, sample_count - dp.HardShadowSamples) & ~3, 4);
   WriteScreenSpaceShadow(dp, group_id, thread_id, sample_count);
 }
