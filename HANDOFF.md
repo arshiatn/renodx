@@ -731,7 +731,7 @@ Rebuild it when boxes change; the boxes themselves are the record.
 - E64-RT2C (R3): S5e's batch arm; literals in scratch\s5e_\handback.md (4 cascade ... | next a64_ab writer (apply phase): read the horizon from zz_c
 - G-a: re-log the RT status line once the helper's first status arrives (or arm th ... | coord, apply phase (add-on change + gated build + a3_smoke)
 - a64_ab R2Kill: check_logs' 'the helper stopped' line after the kill time is the ... | coord, next a64_ab patch (with G-a's check)
-- APPLY i: the d11 day1 dumps (group I) -> the 2.10 D3D11 pass analysis, after wav ... | coord
+- APPLY i: the d11 day1 dumps (group I) -> the 2.10 D3D11 pass analysis, after wav ... | d11a_ (Opus xHigh, CPU only, read only) STARTED 11-29 03:25 
 - Check whether any non-Attila job expects exactly ONE 'Ray tracing with' line (th ... | coord, before the next non-TW build
 - sbi_ -> Opus xHigh review -> Sonnet High final -> merge -> fresh backups -> grou ... | coord
 - fxp_ -> read the proofs -> merge fxh2_1127 after step 4's captures (check rt_cor ... | coord
@@ -18969,7 +18969,9 @@ heading text are in HANDOFF_ARCHIVE.md)
         ga_ RT status line after the helper's first status (Opus High, worktree ga_1128, gated amd64 + x86 builds,
         15 / 30); gb_ RR Before Tone Mapping at 50 % root cause (Opus xHigh, 15 / 30); jcr_ J exit crash dump (Opus
         Medium, 10 / 20); s4c_ S4 census (Opus Medium, 12 / 24). Overlap: one writer (ga_, rt_core.hpp); the rest read.
-        - [ ] APPLY i: the d11 day1 dumps (group I) -> the 2.10 D3D11 pass analysis, after wave 1. Owner: coord.
+        - [ ] APPLY i: the d11 day1 dumps (group I) -> the 2.10 D3D11 pass analysis, after wave 1. Owner: d11a_
+          (Opus xHigh, CPU only, read only) STARTED 11-29 03:25 beside the J3 chain (no shared files): cost table,
+          ranked levers (prior art first), proofs for gl_ (4K, judged files, 50 GB margin) -> scratch\d11a_\analysis.md.
         ga_ DONE 08:4x (4 min; scratch\ga_\handback.md, ga.diff): ff46b08da on ga_1128 (worktree .claude\worktrees\ga_,
         links: bin, 8 external, build\downloads = junctions, unlink first), rt_core.hpp only: flag
         status_line_without_helper; the helper's first status re-arms the line 3 s later once; gated amd64 + x86 exit
