@@ -762,6 +762,7 @@ Rebuild it when boxes change; the boxes themselves are the record.
 - DISK USE (ATN 11-28: 'why so much space? we are wasting'; 'older or next GPU stu ... | del_ / uslp_ -> coord
 - F-T1K reset fidelity (sft1k_ NIT 6, lab-only): after ResetTo, set 1 of the kept ... | coord
 - DiSTORE GUARD TRACE (rrd_ S5): rt_di_shade.hlsl's NaN / half-overflow guard is p ... | coord -> ATN
+- gq2_ W3 PART 2 RE-SCRIPT INPUTS (path_: gq2_ unreachable): path_'s P3 stem names ... | coord -> the W3 part 2 scripter
 - O-SR2 NEEDS A POST-X26 CAPTURE (jw2_ J3 INVALID): the day1 capture was made on d ... | coord -> the next day1 capture run
 - F-T1 moving-frame deviations + edge / box cases (j23p_ 'Round 23' step 5b: Start ... | coord
 - F-T1 Start Past half: before WH3's 'No Black Patches on Trunks (Experimental)' l ... | coord
@@ -20895,6 +20896,19 @@ heading text are in HANDOFF_ARCHIVE.md)
           had them) — the no-force rule. NOT DONE: the G1 / G6 job scripts (needs in the hand-back) -> resume scene_
           at a free slot. path_ got scene_'s control-list text 08:42.
           rtj_ (Opus xHigh, first key: trace__1129 + t3 / g10 / g5 + jw2_'s G9 / G7 scripts + J3's verdict) STARTED 08:42.
+          path_ DONE (07:57-08:43; path__1129 bfccf537e pushed, base dfb010143; handback path__handback.md): P1 X08
+          KEEP cite, P2 cites, P3 W3 part-2 stems, S0 303df16c9 (rt_scene X13 hunk, kept), P4 a9ecfc60c X13 HitObject
+          at every surface hit (control CONTROL_SER_FIRST_HINT), P5 lamp 1 mm, P6 3a, P7 SKY_TURN_WHITE arm (keys on
+          PATH_PERMUTE rt_d3d12.hpp:4232: the paths' settings have no RT_RECONSTRUCTED; G6 needs ReSTIR GI on), P8 X07
+          Eq. 38 arm, 2 docs commits (rfw2_ SHOULD 8 / 9 + scene_'s control-list text). W2-8 untouched. Headers per
+          merge group (121): P1-P3 none, P4 rt_path_ser*, P5-P6 rt_reuse_lights* + rt_reflect*, P7-P8 none; controls
+          = base on their stems; twattila amd64 + x86 exit 0. Jobs SC\path_ (pinned, self-tested, dry runs 0):
+          g2_job ~36 GPU min 21.7 GB; g4_job ~6 min ~0 GB (P5 latent); g8_job ~7 min 32.8 GB (E4 quality as the
+          nearest case: no harness scene has fa2 B8's lit wall). For ATN after numbers: G2 if slower, X03, G8, G6.
+          -> rps_ (Opus xHigh, first key: path__1129 + scene__1129 + g2 / g4 / g8) STARTED 08:43.
+        - [ ] gq2_ W3 PART 2 RE-SCRIPT INPUTS (path_: gq2_ unreachable): path_'s P3 stem names, the null bit
+          RENODX_TW_REUSE_HISTORY_PLAIN and scene_'s skywhite helper are in path__handback.md; gq2_ (or its
+          successor) re-scripts W3 part 2 after P3 + j23p2_'s H4. Owner: coord -> the W3 part 2 scripter.
         - [ ] O-SR2 NEEDS A POST-X26 CAPTURE (jw2_ J3 INVALID): the day1 capture was made on d274d035f (no X26), so
           the fidelity rule fails one frame. A valid size of X26 needs one day1 capture on today's build, then J3
           re-run on the CPU (script SC\jw2_\osr2, rule re-registered before the run). Owner: coord -> the next
