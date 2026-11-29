@@ -20115,6 +20115,15 @@ heading text are in HANDOFF_ARCHIVE.md)
           rt_path.hlsli only: the 4-arg ReuseTarget :1301 + the neighbour's own origin :1287; Ouyang 2021 + RTXDI) +
           x10c_ pre-registers the F-T1 proof + G's leaf-matched re-gate, both STARTED 04:01 -> Opus xHigh + Sonnet
           High reviews -> j23p_ builds play5_ + scripts -> gl_ -> w4b2_1128 merge (X10 + F-T1) -> wave 2.
+          x10c_ 'After D4' DONE (pre-registered before any F-T1 data): ONE job (9 plays, ~9.6 GiB, ~14 GPU min) =
+          F-T1 proof + G re-gate. F-T1 PASS = N on moved774 at lo within max(3 SE, 1 %) and removed - 3 SE >= 2/3;
+          leaf region within D4-1's floor; the scene outside the leaves does not move against twin-f; controls that
+          can fail: C-hi == twin-f bytes, play5c_ (F-T1's control macro off) == twin-f bytes; PF0b (NO_REUSE) == P4
+          bytes; PF1 (PERMUTE off) at D4-1; an s8000 stationarity pair. G: X09 is its own leaf-matched control (X09 at
+          lo on moved774 + both leaf parts); G5 (old visibility, own NO_REUSE lo) information only. Review points: J
+          (Ouyang Eq. 11 / RTXDI, saturated cosines) from the neighbour's real origin (TexelSurface's rule from held +
+          the stored normal), one origin for J + the ContactShade move, the move once before Validate. ft1_ told: F-T1
+          behind one control macro (default on) for play5c_. -> j23p_ scripts the job after ft1_ + reviews.
           J3 RUN 2 DONE 00:34 (gl_, scratch\gl_\j3\verdict2.md): X09 gate exit 1. e4 FAIL (control / fixed moved
           -25.886 %, limit 14.327 %, expected up, went DOWN); e5 CONTROL FAILED TO FAIL (no texel moved between the
           hold-outs); e4off PASS +71.265 % (limit 0.2 %, up). Digests PASS, 12 cost plays reused, Nsight retry exit 0, no
