@@ -21757,6 +21757,18 @@ heading text are in HANDOFF_ARCHIVE.md)
           8C5CBF41 (g1c_\b\<arm>\); g1v3_job needs no edit (-HelperFb / -HelperFbSha / -HelperFbNoc / -HelperFbNocSha);
           dry run exit 0 (81 runs, 5.94 GB). kg1c_ (Opus xHigh key) RUNNING -> [ ] Sonnet High -> [ ] w9 proof (~2 GPU min) +
           G1 v3 (~12 GPU min) after gpu_chain_1201.
+          LR2 TABLES NOT YET: tbl2_ handed back while its tbl2_run.py (pid 21160) still parses LR2 (d1lr 4.38 GB; full parse
+          started 00:40, waits whenever gpu_job.lock is held) -> analysts read LR2 from start logs only; [ ] after LR2_* tables
+          land: one LR2 addendum pass (Opus xHigh) over the 16 analyses before the critic. Queries also wait on the GPU chain.
+          lr15_ DONE 00:4x (lastride\analysis\lr15_streaming_io.md): in-battle IO ~0.03 ms/f main, <= 0.3 ms/f tasks = nothing
+          to fix. (1) helper first request blocks main ~3.1 s at every PT-on battle start (known grs_first_frame; NEW: RR open
+          1.6-1.7 s then RT 1.3-1.4 s serial; fix: open in the loading screen -3.1 s or side by side -1.3 s). (2) NEW, likely
+          the 14-vs-12 CPU-SET CAUSE: the plugin's one-time 'render thread busy?' check 1 s after the battle-core reserve fell
+          inside that 3.1 s block on S0 / S1 -> render core dropped ('render core: not used' only on those two) -> LR4 -> LR1
+          deltas compare render core held vs not; PT players likely lose it too; fix: provisional check, re-check later (->
+          lr05_ / coord; inferred, not logged). (3) battle load synchronous on main 12-24 s, never captured (fca G15): one WPR
+          across the load with FileIO (ATN's profile has none). (4) NEW: failed file opens per battle load W3 +10.6k / D1
+          +34.7k, est. 0.2-1.4 s: negative-lookup cache in Sol's open / stat shims. 2 NEW, 2 known.
           gpuj_ DONE 22:3x (scratch\gpuj_\handback.md): G6 (g6_job 895AD67F, -Out g6_w7, prep_runs re-run) + X20 (x20_nv9_job
           770A98F9, -Out x20_nv9_w7 / x20_nv9d_w7) pinned to harness w7 E4F529B4, dry runs 0, -Out guards exit 7. Stop rule (exit 6
           on empty stdout / hang / script error) added to x19 2D6689AC, g4 E1C83938, j0 599DC2AC, x08 2CCD7167, osr2_hw D7750498,
