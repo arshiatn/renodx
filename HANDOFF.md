@@ -21752,6 +21752,13 @@ heading text are in HANDOFF_ARCHIVE.md)
           WPR gate 100 % in front): 15.0 fps, med 66.2 ms, p99 87.5, GPU busy 65.2 ms (S0 39.1: look why in the tables), steps/s
           7.84, slow motion 95 %, golden same. LR-Gate pass path ran live ('LR: ... budget 1100 s'). S4 / S3 / S0b / S2 dry runs 0;
           chain coord_\lr_chain.ps1 (stops on first non-zero) STARTED 22:56.
+          CAPTURES DONE 23:18, all valid, golden same (w3), WPR gate 100 %. ETLs in D:\RenoDX_WPR (attila_wpr_<batch>_1_<kind>.etl):
+          S4 w3lr0 225609 1.85 GB: 13.4 fps, med 74.9, GPU 24.4 ms, steps/s 7.40, slow 96 % | S3 w3slr 230244 1.82 GB: steps/s 9.85,
+          slow 66 % | S0b d1lrrec 230809 (recording): steps/s 9.13, slow 12 % | S2 d1lr 231302 4.38 GB: steps/s 9.99, slow 0 %;
+          LR line live on S2 too. FLAGS for the tables: (1) CPU sets measured 14 (logical 0-13) on S0 / S1 but 12 (0-11) on
+          S4 / S3 / S0b / S2 (same 'CacheAFFINITY' rule; cause unknown -> ATN) = S1 - S4 crosses a CPU-set change; (2) the
+          runner's fps table reads NaN on S3 / S0b / S2 although presentmon.csv is there (16-20 MB) -> tables read the CSV;
+          (3) chain logs are UTF-16 (coord_\lr_<S>_run.txt). [ ] N1' / N2' Nsight on S0 / S0b recordings; tbl_ pass 2; analysts.
           rtrefl0_ DONE 22:5x (scratch\rtrefl0_\census.md + capture_requests.md + handback.md; read only): forms Rome II CUBE
           (12 slm), Troy CUBE_ARRAY (4 slm + 4 skin), Pharaoh CUBE_ARRAY_MARCH (3 slm + 4 skin); t46 / t47 / t48 / cb10 free
           everywhere; register after anti_aliasing::Install, before light_bounce::Install. DESIGN FIXES: Rome II AO is a mad
