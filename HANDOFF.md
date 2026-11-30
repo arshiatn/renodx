@@ -21774,6 +21774,9 @@ heading text are in HANDOFF_ARCHIVE.md)
           input copies 1.4); S0b 23.1-23.4 (sun + AO 11.8-11.9, clusters 3.0, PT 2.4, reuse 1.6-1.8). Traces D:\RenoDX_refs\lastride\nsight\
           lr_n1_* / lr_n2_*. NEW: rt_path_one_omm spills to local memory (~1 GB a frame, all 4 views) -> [ ] fix item. No speed
           verdict (no gate id). G9 job STARTED 23:4x by coord (log coord_\g9_run_1130.txt).
+          w3p2b_ DONE 23:4x (scratch\w3p2b_\handback.md): w3p2b_job.ps1 A25D224D + w3p2b_verdict.py E802695A, self-test 25 cases,
+          dry run ready (5.42 GB, ~7 GPU min); replay on G3's data reproduces g3x_'s numbers (pipeline check only); pin tolerance
+          2 -> 5 % (folder check only). kw3b_ (Opus xHigh key) STARTED -> Sonnet High -> one lock.
           rtrefl0_ DONE 22:5x (scratch\rtrefl0_\census.md + capture_requests.md + handback.md; read only): forms Rome II CUBE
           (12 slm), Troy CUBE_ARRAY (4 slm + 4 skin), Pharaoh CUBE_ARRAY_MARCH (3 slm + 4 skin); t46 / t47 / t48 / cb10 free
           everywhere; register after anti_aliasing::Install, before light_bounce::Install. DESIGN FIXES: Rome II AO is a mad
