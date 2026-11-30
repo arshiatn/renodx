@@ -21777,6 +21777,12 @@ heading text are in HANDOFF_ARCHIVE.md)
           w3p2b_ DONE 23:4x (scratch\w3p2b_\handback.md): w3p2b_job.ps1 A25D224D + w3p2b_verdict.py E802695A, self-test 25 cases,
           dry run ready (5.42 GB, ~7 GPU min); replay on G3's data reproduces g3x_'s numbers (pipeline check only); pin tolerance
           2 -> 5 % (folder check only). kw3b_ (Opus xHigh key) STARTED -> Sonnet High -> one lock.
+          smk2_ DONE 23:5x (design.md addendum '11-30 b'; scratch\smk2_\handback.md): trigger reading = NET signed level mass error
+          (max 0.719 % on V0 -> not met -> V1 runs NO two-word arm; binds every later census; V0 text fix: max abs 4.14 %). V2 rule =
+          cumulative prefix-sum rounding (Knuth 1995 / Doerr 2004): exact totals, never negative, ~5 ALU / voxel; pre-registered CPU
+          replica + WARP H2 + negative control. Q5: smoke_map strength is 0 under RT sun (addon.cpp:2241) -> the census switch must
+          arm the behaviours copy itself; brief B3 (RENODX_TW_SMOKE_CENSUS, 64-bit, own worktree, ~45 min, 3 runs ~12 GPU min).
+          [ ] Q5 census build (Opus xHigh) AFTER x48_ lands (possible addon.cpp overlap) -> Sonnet -> 3 runs. [ ] V2 builder copies B2.
           rtrefl0_ DONE 22:5x (scratch\rtrefl0_\census.md + capture_requests.md + handback.md; read only): forms Rome II CUBE
           (12 slm), Troy CUBE_ARRAY (4 slm + 4 skin), Pharaoh CUBE_ARRAY_MARCH (3 slm + 4 skin); t46 / t47 / t48 / cb10 free
           everywhere; register after anti_aliasing::Install, before light_bounce::Install. DESIGN FIXES: Rome II AO is a mad
