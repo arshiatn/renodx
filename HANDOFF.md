@@ -21829,6 +21829,12 @@ heading text are in HANDOFF_ARCHIVE.md)
           '01:xx' stamps in the lines above since g1fb_ rev 2 are wrong guesses; real times were ~23:4x-00:0x.)
           GPU CHAIN STARTED 00:0x (coord_/gpu_chain_1201.ps1, log gpu_chain_1201.log, one lock at a time): G6 still, G6 pan,
           X20 A-C, X20 D, X19, G4, J3 hw (~2-3 h, ~46 GB on D:, 720 GB free).
+          G6 still DONE 00:14 + G6 pan DONE 00:29 (both exit 0, verdict VALID; scene_\g6\results_still_20261201_000603 /
+          results_pan_20261201_001416\verdict.txt): white noise for the turn (AO_TURN_WHITE) is NEVER better than shipped IGN
+          after RR: torch / sun same (all |d| <= 3 SE, tiny); AO temporal noise worse with white (+8.9 SE still, +15.7 SE pan),
+          AO edge mixed (-3.0 still, +5.8 pan); SKY worse with white (still edge +5.7 SE; pan edge 0.480 -> 0.629, +4.9 SE; pan
+          bias -0.040 -> -0.057). V4 / V6 hold (RR uses the vectors). COORD READ: keep shipped IGN; the white arm stays a lab arm
+          (numbers to ATN). Pan harness 'SOME FAILED' lines are the per-run self-checks the verdict already counts (valid).
           smk2_ DONE 23:5x (design.md addendum '11-30 b'; scratch\smk2_\handback.md): trigger reading = NET signed level mass error
           (max 0.719 % on V0 -> not met -> V1 runs NO two-word arm; binds every later census; V0 text fix: max abs 4.14 %). V2 rule =
           cumulative prefix-sum rounding (Knuth 1995 / Doerr 2004): exact totals, never negative, ~5 ALU / voxel; pre-registered CPU
