@@ -713,8 +713,7 @@ struct ContactCell {
 static_assert(sizeof(ContactCell) == CELL_BYTES && offsetof(ContactCell, head) == CELL_HEAD);
 
 // Ours. Under MIN_OBJECTS the walk is too short to gain; ids are 16 bits. A chunk is the unit a thread claims. The
-// helpers of the game's task threads, each with its own slot, and the step's thread with the last. Two task threads
-// stay out: the step's own, and one that keeps taking the engine's other tasks.
+// helpers of the game's task threads, each with its own slot, and the step's thread with the last.
 inline constexpr uint32_t MIN_OBJECTS = 2048;
 inline constexpr uint32_t OBJECT_LIMIT = 65536;
 inline constexpr uint32_t CHUNK_OBJECTS = 128;
@@ -722,8 +721,17 @@ inline constexpr uint32_t HELPER_COUNT = 15;
 inline constexpr uint32_t SLOT_COUNT = 16;
 inline constexpr uint32_t OWNER_SLOT = HELPER_COUNT;
 static_assert(SLOT_COUNT == HELPER_COUNT + 1);
-inline constexpr uint32_t KEPT_OUT_THREADS = 2;
-inline constexpr uint32_t MIN_TASK_THREADS = 4;
+// The helper cap (ours, estimates; the fps cost of 13 helpers on 8 cores is measured, the split of the rest is not):
+// helpers = min(task threads - KEPT_OUT_THREADS, HELPER_COUNT, chunks - 1, usable cores - RESERVED_CORES), and below
+// MIN_HELPERS the game's loop. Four task threads stay out: the step's own and three left to the drawing's
+// preparation. Five cores are not counted on: the step's, one for the main and render threads, three for the
+// drawing's preparation. A machine whose cores were not read counts as DEFAULT_USABLE_CORES (the measured PC) only
+// where the game made its full set of HELPER_COUNT task threads (16 logical CPUs or more).
+inline constexpr uint32_t KEPT_OUT_THREADS = 4;
+inline constexpr uint32_t MIN_HELPERS = 2;
+inline constexpr uint32_t MIN_TASK_THREADS = KEPT_OUT_THREADS + MIN_HELPERS;
+inline constexpr uint32_t RESERVED_CORES = 5;
+inline constexpr uint32_t DEFAULT_USABLE_CORES = 8;
 // An object with more cells takes the game's walk. A walk that visits more ids clears its whole private set.
 inline constexpr uint32_t FAKE_ENTRY_COUNT = 64;
 inline constexpr uint32_t VISITED_LIMIT = 2048;
@@ -2746,11 +2754,12 @@ enum ContactReason : uint8_t {
   CONTACT_REASON_NESTED,       // the pass was entered again while a tick ran
   CONTACT_REASON_TABLE,        // the game table a walk reads is not built: off until the game ends
   CONTACT_REASON_OTHER_WORLD,  // an object of another environment than the manager's
+  CONTACT_REASON_CORES,        // fewer usable cores than RESERVED_CORES + MIN_HELPERS
   CONTACT_REASON_COUNT
 };
 inline constexpr std::array<const char*, CONTACT_REASON_COUNT> CONTACT_REASON_WORDS = {
     "too few task threads", "ships", "list pool", "id set", "queue lock", "unknown class", "nested",
-    "game table not loaded", "environment differs"};
+    "game table not loaded", "environment differs", "too few cores"};
 // A region that ends with one of these set leaves its tick to the game's loop.
 inline constexpr uint32_t STOP_OTHER_WORLD = 1u << 0;
 inline constexpr uint32_t STOP_NAVAL = 1u << 1;
@@ -2807,6 +2816,7 @@ struct ContactState {
   std::atomic<bool> code_read = false;         // CheckContactCode held, at init and at the game's start
   std::atomic<uint32_t> reasons_logged = 0;    // bit per ContactReason
   std::atomic<uint32_t> original_ticks = 0;    // the ticks a reason or the skip latch left to the game's loop
+  std::atomic<uint32_t> cores_key = 0;         // the ContactCores test key, written at init; 0: no key
   bool code_line_logged = false;
   bool other_mod = false;                      // the last code check's only misses were pinned masks
   bool table_off = false;                      // never cleared
@@ -3266,8 +3276,10 @@ inline constexpr HelperTable HELPER_TABLE;
 }
 
 // The contact pass for `manager`: true = done here with the game's results, false = the caller runs the game's
-// function (nothing of the game's was written or called before a false, and the region is closed).
-[[nodiscard]] static bool ContactTick(void* manager, Block* block, const LoaderApi& loader) noexcept {
+// function (nothing of the game's was written or called before a false, and the region is closed). `usable_cores`:
+// the battle core's count of cores the game may use (0: not read), for the helper cap.
+[[nodiscard]] static bool ContactTick(void* manager, Block* block, const LoaderApi& loader,
+                                      uint32_t usable_cores) noexcept {
   if (!contact.code_read.load(std::memory_order_relaxed)) return false;
   if ((block->core_wanted.load(std::memory_order_relaxed) & CORE_SPLIT) == 0) {
     SetLane(block, ENGINE_OFF, ENGINE_SPLIT_SHIFT);
@@ -3323,6 +3335,20 @@ inline constexpr HelperTable HELPER_TABLE;
   if (task_manager == nullptr) return original(CONTACT_REASON_THREADS);
   const uint32_t task_threads = At<uint32_t>(task_manager, TASK_MANAGER_THREADS);
   if (task_threads < MIN_TASK_THREADS) return original(CONTACT_REASON_THREADS);
+  // The cores the helpers may count on: the test key, else the CPU's.
+  uint32_t cores = contact.cores_key.load(std::memory_order_relaxed);
+  const char* cores_source = " (test key)";
+  if (cores == 0) {
+    cores = usable_cores;
+    cores_source = "";
+  }
+  if (cores == 0 && task_threads >= HELPER_COUNT) {
+    // A machine that was not read. Ours: the measured PC's count, only where the game made its full set of task
+    // threads (16 logical CPUs or more). A smaller one stays at 0: too few cores.
+    cores = DEFAULT_USABLE_CORES;
+    cores_source = " (default)";
+  }
+  if (cores < RESERVED_CORES + MIN_HELPERS) return original(CONTACT_REASON_CORES);
   const uint32_t object_count = At<uint32_t>(manager, CONTACT_OBJECT_COUNT);
   if (object_count < MIN_OBJECTS || object_count > OBJECT_LIMIT) return false;
   if (tick / RESORT_PERIOD == contact.skip_period) {
@@ -3351,7 +3377,9 @@ inline constexpr HelperTable HELPER_TABLE;
   // The region: opened, the helpers started, the step thread's own share, closed. The exclusive lock of the close
   // waits until every helper has left, so every claimed chunk is done before anything below reads the items.
   const uint32_t chunk_count = (object_count + CHUNK_OBJECTS - 1) / CHUNK_OBJECTS;
-  const uint32_t helper_count = std::min({task_threads - KEPT_OUT_THREADS, HELPER_COUNT, chunk_count - 1});
+  // No term wraps: the tests above leave MIN_HELPERS or more in the first and the last, and MIN_OBJECTS is 16 chunks.
+  const uint32_t helper_count =
+      std::min({task_threads - KEPT_OUT_THREADS, HELPER_COUNT, chunk_count - 1, cores - RESERVED_CORES});
   const auto region_start = std::chrono::steady_clock::now();
   {
     const std::unique_lock lock(contact.gate);
@@ -3525,9 +3553,10 @@ inline constexpr HelperTable HELPER_TABLE;
   const bool partly = (contact.reasons_logged.load(std::memory_order_relaxed) & ~(1u << CONTACT_REASON_ID_SET)) != 0;
   SetLane(block, (partly ? ENGINE_PARTLY : ENGINE_ACTIVE), ENGINE_SPLIT_SHIFT);
   if (contact.handled_ticks == 1) {
-    loader.log("renodx_attila64: contact split: active (objects %u, plain %u, listed %llu, helpers %u"
+    loader.log("renodx_attila64: contact split: active (objects %u, plain %u, listed %llu, helpers %u, cores %u%s"
                ", radius addition %g)",
-               object_count, plain_objects, listed, helper_count, double{contact.radius_addition});
+               object_count, plain_objects, listed, helper_count, cores, cores_source,
+               double{contact.radius_addition});
   }
   if (std::ranges::find(SUMMARY_TICKS, contact.handled_ticks) != SUMMARY_TICKS.end()) {
     const auto microseconds = [](uint64_t time) {

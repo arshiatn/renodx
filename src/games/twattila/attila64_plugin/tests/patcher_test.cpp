@@ -31,6 +31,7 @@
 #include <string>
 #include <string_view>
 #include <thread>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -1639,6 +1640,14 @@ int wmain(int argc, wchar_t** argv) {
                && dll_bytes.find("\0renodx_attila64: shadow map %u: patched\0"sv) != std::string::npos
                && dll_bytes.find("\0renodx_attila64: shadow map: game's size\0"sv) != std::string::npos,
            "dll: the file holds the two applied lines and the shadow row's two lines as whole strings");
+    // The contact split's test key: its line as a whole string (the batch tool's check of a ContactCores arm), and
+    // the key's name (a wide string).
+    const std::wstring_view cores_key(INI_CONTACT_CORES);
+    Expect(dll_bytes.find("\0renodx_attila64: contact split: test key ContactCores=%d\0"sv) != std::string::npos
+               && dll_bytes.find(std::string_view(reinterpret_cast<const char*>(cores_key.data()),
+                                                  (cores_key.size() + 1) * sizeof(wchar_t)))
+                      != std::string::npos,
+           "dll: the file holds the contact split's test-key line as a whole string, and the ContactCores key");
     // The parallel effects row's word marks a DLL that reads the EffectsMode key: a whole string of its own (no line
     // of the row ends in it), and the key's name is in the file too (a wide string).
     const std::wstring_view mode_key(INI_EFFECTS_MODE);
@@ -1753,6 +1762,26 @@ int wmain(int argc, wchar_t** argv) {
            "dll: game start finds a site changed after init");
   } else {
     Expect(false, "dll: init for the changed-later case");
+  }
+
+  // The ContactCores test key: its line once with the contact split's site in, whatever the row's code check said
+  // (this image is game code it does not know: the row's one other line). No line with the key 0, or with the row's
+  // own key 0 (its site left out). Without the key: the main case's one "contact split: " line above.
+  for (const auto& [case_name, split_key, cores_key] :
+       {std::tuple{L"contact_cores_16", L"1", L"16"}, std::tuple{L"contact_cores_0", L"1", L"0"},
+        std::tuple{L"contact_cores_no_site", L"0", L"16"}}) {
+    set_ini_key_off(nullptr);
+    WritePrivateProfileStringW(INI_SECTION, ROW_INI_KEYS[ROW_CONTACT_SPLIT], split_key, ini_path.c_str());
+    WritePrivateProfileStringW(INI_SECTION, INI_CONTACT_CORES, cores_key, ini_path.c_str());
+    write_game();
+    const auto [plugin, result] = init_copy(case_name, MODULE_NAME, api);
+    const bool site_in = split_key[0] == L'1';
+    const bool key_line = site_in && cores_key[0] != L'0';
+    Expect(result == 0 && std::ranges::count(log_lines, std::string("renodx_attila64: contact split: test key ContactCores=16")) == (key_line ? 1 : 0)
+               && std::ranges::count_if(log_lines, [](const std::string& line) { return line.find("contact split: ") != std::string::npos; })
+                      == (site_in ? 1 : 0) + (key_line ? 1 : 0)
+               && Logged("renodx_attila64: contact split: off (game code differs at ") == site_in,
+           "dll: the ContactCores key's line comes once with the contact split's site in and a count of 1 or more, else not");
   }
 
   // The EffectsMode key: the two effect bits at init with the mode's line, and the DLL's walk hook through the site.

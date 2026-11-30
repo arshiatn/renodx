@@ -263,6 +263,8 @@ inline constexpr wchar_t INI_SECTION[] = L"Attila64Plugin";
 inline constexpr wchar_t INI_ENABLED[] = L"Enabled";
 // Absent: the build's default; 0: off; 1: CORE_RENDER set at init (an A/B without the add-on).
 inline constexpr wchar_t INI_RENDER_CORE[] = L"RenderCore";
+// A test key, 1 or more: the count of usable cores the contact split's helper cap uses in place of the CPU's.
+inline constexpr wchar_t INI_CONTACT_CORES[] = L"ContactCores";
 inline constexpr wchar_t INI_TWEAKS[] = L"Tweaks";  // check and publish the engine values at all
 // Absent: no change (Off); 0 Off, 1 Automatic, 2 On: sets CORE_EFFECTS / CORE_EFFECTS_AUTO at init (an A/B without the
 // add-on).

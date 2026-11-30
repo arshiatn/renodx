@@ -1660,6 +1660,9 @@ void FreshContact() {
   contact.drops = {};
   contact.idle_objects = 0;
   contact_hints.fill(0);
+  // No test key, and a core count the helper cap never binds at: a case of the cap stores its own.
+  contact.cores_key.store(0);
+  battle_core::state.usable_cores.store(HELPER_COUNT + RESERVED_CORES);
   block.core_wanted.store(CORE_SPLIT);
   block.engine_status.store(uint32_t{ENGINE_NOT_USED_YET} << ENGINE_SPLIT_SHIFT);
 }
@@ -2125,7 +2128,7 @@ void RunRegionCases(const std::function<std::vector<void*>(uint32_t)>& base_scen
     // The id set must be empty after a tick: its count would grow with every region otherwise.
     const bool repeatable = first_right && alone.handled && alone.calls.empty() && At<uint32_t>(id_set_memory, ID_SET_COUNT) == 0;
     Expect(repeatable && contact.listed == MIN_OBJECTS + (MIN_OBJECTS / 2) && contact.drops[DROP_ORDER] == MIN_OBJECTS / 2
-               && LinesWith("helpers 15, radius addition 0)") == 1,
+               && LinesWith("helpers 15, cores 20, radius addition 0)") == 1,
            "region stress: a world without a response, every object but the last with one kept node on a fresh tick, every "
            "second one on the tick after it, fifteen helpers a region");
     const uint32_t runs_before = helpers_run.load();
@@ -2136,7 +2139,7 @@ void RunRegionCases(const std::function<std::vector<void*>(uint32_t)>& base_scen
     in_tick = true;
     const auto start = std::chrono::steady_clock::now();
     for (uint32_t region = 0; region < (repeatable ? STRESS_REGIONS : 0); ++region) {
-      const bool handled = ContactTick(scene.manager, &block, api);
+      const bool handled = ContactTick(scene.manager, &block, api, HELPER_COUNT + RESERVED_CORES);
       // The close let everyone out: nothing writes the items from here on.
       wrong_regions += ((handled && !contact.open && contact.next_chunk.load() >= contact.chunk_count
                          && ItemsValue(MIN_OBJECTS + 1) == items_alone)
@@ -2261,7 +2264,7 @@ void RunContactCases() {
     base_scene();
     const ContactOutcome alone = ExpectContactSame("contact base: neighbours pass the game's filters, the row does the tick");
     Expect(alone.handled && alone.regions == 1 && alone.calls.size() == 53 && LaneIs(ENGINE_ACTIVE) && active_line(2100, 0) == 1
-               && step_lines.size() == 1 && LinesWith("listed 106, helpers 6, radius addition 0)") == 1
+               && step_lines.size() == 1 && LinesWith("listed 106, helpers 6, cores 20, radius addition 0)") == 1
                && !contact.busy.load() && !contact.open,
            "contact base: active, one line with the tick's sizes, the row free again");
     Expect(cells_untouched(), "contact base: the swap's cell entries are zero but each head pointer, after a tick too");
@@ -2461,7 +2464,7 @@ void RunContactCases() {
                 "the pool's edge: 1449 objects in one cell stop");
   }
   {
-    // With helpers (the scene's 8 task threads queue 6 helper tasks: 7 participants with the step thread) each may
+    // With helpers (the scene's 10 task threads queue 6 helper tasks: 7 participants with the step thread) each may
     // leave up to 1023 nodes of its last block unused: 1446 x 1445 + 7 x 1023 = 2,096,631 <= 2,097,152 fit.
     crowded_scene(1446);
     const ContactOutcome alone = ExpectContactSame("the pool's edge with helpers: 1446 objects in one cell");
@@ -2669,7 +2672,7 @@ void RunContactCases() {
            "gate: with no task manager the getter is not called (none is built)");
     *reinterpret_cast<void**>(TASK_MANAGER_POINTER) = scene.task_manager;
     row([] { At<uint32_t>(scene.task_manager, TASK_MANAGER_THREADS) = MIN_TASK_THREADS - 1; }, ENGINE_PARTLY,
-        "renodx_attila64: contact split: partly (too few task threads)", "gate: three task threads");
+        "renodx_attila64: contact split: partly (too few task threads)", "gate: five task threads");
     row([] { At<uint32_t>(scene.manager, CONTACT_OBJECT_COUNT) = MIN_OBJECTS - 1; }, ENGINE_NOT_USED_YET, nullptr, "gate: a short list");
     row([] { At<uint32_t>(scene.manager, CONTACT_OBJECT_COUNT) = OBJECT_LIMIT + 1; }, ENGINE_NOT_USED_YET, nullptr,
         "gate: more objects than ids");
@@ -2678,13 +2681,13 @@ void RunContactCases() {
     Expect(contact.busy.load(), "gate: the entry that found the row busy leaves `busy` set");
     contact.busy.store(false);
 
-    // The boundaries are the row's: four task threads, the shortest list, and a stale period of another battle.
+    // The boundaries are the row's: six task threads, the shortest list, and a stale period of another battle.
     FreshContact();
     RestoreContactWorld();
     At<uint32_t>(scene.task_manager, TASK_MANAGER_THREADS) = MIN_TASK_THREADS;
     KeepContactWorld();
-    Expect(RunContact(true).handled && LinesWith("helpers 2, radius addition 0)") == 1,
-           "gate: four task threads are enough, two helpers");
+    Expect(RunContact(true).handled && LinesWith("helpers 2, cores 20, radius addition 0)") == 1,
+           "gate: six task threads are enough, two helpers");
     KeepTick(250);
     contact.skip_period = 1;
     Expect(RunContact(true, 0, false).handled, "skip latch: a stale period skips only its own number");
@@ -2731,6 +2734,60 @@ void RunContactCases() {
     }
     Expect(std::ranges::all_of(step_lines, [](const std::string& line) { return line.size() < 1024; }),
            "contact lines: each under 1 KB");
+  }
+  {
+    // The helper cap: the game's task threads, the battle core's count of usable cores (0: not read) and the
+    // ContactCores test key (0: none) give the helpers a region queues (the tick's helpers are left in the queue and
+    // counted), or the reason the tick is the game's.
+    struct CapRow {
+      uint32_t task_threads = 0;
+      uint32_t usable_cores = 0;
+      uint32_t cores_key = 0;
+      uint32_t helpers = 0;         // 0: the game's loop, with `words`
+      const char* words = nullptr;  // the active line's part behind the helpers, or the reason
+    };
+    for (const CapRow& row : std::initializer_list<CapRow>{
+             {15, 8, 0, 3, "cores 8,"},
+             {15, 16, 0, 11, "cores 16,"},
+             {15, 0, 0, 3, "cores 8 (default),"},
+             {11, 0, 0, 0, "too few cores"},
+             {15, 6, 0, 0, "too few cores"},
+             {15, 7, 0, 2, "cores 7,"},
+             {5, 16, 0, 0, "too few task threads"},
+             {6, 16, 0, 2, "cores 16,"},
+             {8, 16, 0, 4, "cores 16,"},
+             {HELPER_COUNT + KEPT_OUT_THREADS, 20, 0, 15, "cores 20,"},
+             {15, 8, 16, 11, "cores 16 (test key),"},
+             {15, 8, 10, 5, "cores 10 (test key),"},
+             {15, 16, 6, 0, "too few cores"},
+         }) {
+      base_scene();
+      At<uint32_t>(scene.task_manager, TASK_MANAGER_THREADS) = row.task_threads;
+      KeepContactWorld();
+      FreshContact();
+      battle_core::state.usable_cores.store(row.usable_cores);
+      contact.cores_key.store(row.cores_key);
+      const ContactOutcome game = RunContact(false, 0, false);
+      leave_queued = true;
+      const ContactOutcome tick = RunContact(true, 0, false);
+      leave_queued = false;
+      const uint32_t queued = At<uint32_t>(scene.task_manager, TASK_MANAGER_COUNT);
+      RunQueuedTasks(0);
+      char line[96];
+      if (row.helpers != 0) {
+        std::snprintf(line, sizeof(line), "helpers %u, %s radius addition 0)", row.helpers, row.words);
+      } else {
+        std::snprintf(line, sizeof(line), "renodx_attila64: contact split: partly (%s)", row.words);
+      }
+      char what[160];
+      std::snprintf(what, sizeof(what), "helper cap: %u task threads, %u usable cores, key %u: %u helpers, %s", row.task_threads,
+                    row.usable_cores, row.cores_key, row.helpers, row.words);
+      Expect(Same(game, tick) && tick.handled == (row.helpers != 0) && queued == row.helpers && tick.regions == ((row.helpers != 0) ? 1u : 0u)
+                 && step_lines.size() == 1 && LinesWith(line) == 1 && LaneIs((row.helpers != 0) ? ENGINE_ACTIVE : ENGINE_PARTLY)
+                 && QueueIs({}) && HelpersAre(0),
+             what);
+    }
+    contact.cores_key.store(0);
   }
   {
     // The smallest list the row takes, and a short last chunk.

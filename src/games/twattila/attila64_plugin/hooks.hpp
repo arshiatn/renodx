@@ -697,7 +697,10 @@ static ATTILA64_GAME_CALL void PairsEntry(void* manager) {
 // catch gate on it); the row reads core_wanted itself and ignores hooks_wanted.
 static ATTILA64_GAME_CALL void ContactEntry(void* manager) {
   LogFirstCall(LABEL_CONTACT_ENTRY);
-  if (battle_step::ContactTick(manager, &block, *loader)) return;
+  if (battle_step::ContactTick(manager, &block, *loader,
+                               battle_core::state.usable_cores.load(std::memory_order_relaxed))) {
+    return;
+  }
   [[clang::musttail]] return reinterpret_cast<PairsFn>(originals[LABEL_CONTACT_ENTRY])(manager);
 }
 
