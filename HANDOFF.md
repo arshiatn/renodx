@@ -21835,6 +21835,17 @@ heading text are in HANDOFF_ARCHIVE.md)
           true (draw.hpp:41 -> render.hpp:889) = a Flush before Present in every job, 0.13: set false like devkit / device_proxy.
           (8) AF14 push_descriptors prologue 0.14. (10) plugin LOD hooks 1.48 / 1.45 / 0.03 on tasks (scale LOD tables once?).
           Low-risk same-picture set (4 + 7 + 8) ~0.2-0.35 ms/f every job. Probe 1.47 / 2.04 / 0.28 (= lr06_). 3 NEW, 7 known.
+          lr11_ DONE 01:4x (lastridenalysis\lr11_soldiers.md; D1 est.): (1) BIG: sprite soldier shadows still BUILT ON THE CPU
+          under Ray-Traced Shadows Only (known A2 but sized ~0.1-0.2, really ~20x): LR1 main -3.2 / task -15.6 ms/f, D1 est. main
+          -0.9 / task -4..-6; ours: A1 sets unit shadow distance 0 -> every soldier gets a sprite shadow; we skip the draws on the
+          GPU but the CPU builds them (1.07 M shadow-sprite indices vs 50-60 k main view, 95 %); A1 alone likely net NEGATIVE on CPU;
+          fix: plugin keeps the per-soldier sprite-shadow flag clear while CastersSkipped, same picture, low risk. (2) anim-texture
+          fill serial half on main 5.37 / 7.01 / ~0 / D1 1.86 (PK3 / C12 unpark line MET, est. -4.6 / -6.2; PerfFix prefetch site
+          inside 0x3416de0: coordinate). (3) NEW: the 'unattributed' 0x7ff0xxxx page tracks the soldier fill + list loops (ratio
+          1.40 / 1.46 in every third; main 6.48 / 8.55). (4) soldier instance-list loops on main 2.0-2.4 (C16 / PK2R unpark MET).
+          (5) phase A census tasks 124 / 113 / 30 ms/f (~-1 main per 10 % cut). (6) stock sprite chain 4.63 = 31 % of stock main
+          (NEW: parallel / direct-write vertex copy <= -0.8). PerfFix RVA 0x5000 16.5 ms/f on tasks maxed, no game caller (-> lr05_).
+          3 NEW, 6 known.
           gpuj_ DONE 22:3x (scratch\gpuj_\handback.md): G6 (g6_job 895AD67F, -Out g6_w7, prep_runs re-run) + X20 (x20_nv9_job
           770A98F9, -Out x20_nv9_w7 / x20_nv9d_w7) pinned to harness w7 E4F529B4, dry runs 0, -Out guards exit 7. Stop rule (exit 6
           on empty stdout / hang / script error) added to x19 2D6689AC, g4 E1C83938, j0 599DC2AC, x08 2CCD7167, osr2_hw D7750498,
