@@ -21748,6 +21748,10 @@ heading text are in HANDOFF_ARCHIVE.md)
           W3 maxed PT on: 14.7 fps, median 65.1 ms, p99 88.2, GPU busy 39.1 ms, steps/s 7.53, SLOW MOTION 96 %, window 238.8 s;
           golden same; record B 85 / 100 written; typeperf ran + stopped; recorder helper ready, 0.05 CPUs; probe's known 1 skip
           (4bf0268, as every batch today). log_timed: nothing unusual. S1 (w3lr -Wpr, dry run 0) STARTED 22:48, log coord_\lr_S1_run.txt.
+          S1 DONE 22:54 (ab_runs\20261130_224836_AB, valid; ETL D:\RenoDX_WPR\attila_wpr_20261130_224836_AB_1_B64P-w3lr.etl 1.92 GB,
+          WPR gate 100 % in front): 15.0 fps, med 66.2 ms, p99 87.5, GPU busy 65.2 ms (S0 39.1: look why in the tables), steps/s
+          7.84, slow motion 95 %, golden same. LR-Gate pass path ran live ('LR: ... budget 1100 s'). S4 / S3 / S0b / S2 dry runs 0;
+          chain coord_\lr_chain.ps1 (stops on first non-zero) STARTED 22:56.
           rtrefl0_ DONE 22:5x (scratch\rtrefl0_\census.md + capture_requests.md + handback.md; read only): forms Rome II CUBE
           (12 slm), Troy CUBE_ARRAY (4 slm + 4 skin), Pharaoh CUBE_ARRAY_MARCH (3 slm + 4 skin); t46 / t47 / t48 / cb10 free
           everywhere; register after anti_aliasing::Install, before light_bounce::Install. DESIGN FIXES: Rome II AO is a mad
