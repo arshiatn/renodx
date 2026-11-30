@@ -21685,15 +21685,21 @@ heading text are in HANDOFF_ARCHIVE.md)
         - [ ] Last ride: key the 16-edit patch g diff (untested), ATN Q1/Q5/Q8, P1 rehearsal, starts after batch 3 (batch 3 DONE 11-30)
           ATN 11-30 ~16:4x: EVERYTHING non-Fable on the SUBSCRIPTION (analysts too); Fable ONLY on the API credit (~$200):
           lcr critic + Fable designs + Fable Medium implementers. Prep STARTED 16:5x:
+          22:0x ATN's other account: rlrg_ + tbl_ RESUMED; night agents gpuj_ (re-pin G6 / X20 to w7, G9 sharc_leaf, no-output
+          catch), g1v2_ (G1 v2 + harness w8), warp_ (stages 0-4), rtrefl0_ (step 0 census), smokev0_ (V0), g3x_ (X04 / X11 +
+          X48 table) STARTED 22:1x (rules coord_\rules_1130.md; GPU-lock runs by coord only).
           - [ ] rlrg_ (Opus xHigh key of patch g vs the LIVE a64_ab 20a4e101, after patches h / i) RUNNING -> Sonnet final
           - [x] P1b: E64-pt (20261128_065848_Smoke) - attila64.exe presents on its one swapchain as in DLAA / RT (66,777 vs
                 65,907); PresentMon filtered attila64.exe; T8 uses the game's presents
           - [ ] tbl_ P1 rehearsal (Opus High, scratch\tbl_\brief_p1.md, data D:\RenoDX_refs\lastride) RUNNING
-          - [x] P5 disk: D: 763 GB free (job ~57 GB). P6: rt_stage = 11-28 set (plain + recorder from 129a0246c, sha256.txt);
-                49 helper commits since (docs + test switches + player DRED default); keep the batch-2-proven stage unless coord
-                finds a shipped-bytes change
-          - [ ] P3 symbols: NO PDBs are built for the plugin (build.ps1) or the helpers (b1128 / b1128rec): T11 'our modules by
-                PDB function' needs them -> PDB builds (clang-cl /Zi + /DEBUG, same /O2) staged before the captures (coord; ask ATN)
+          - [x] P5 disk: D: 763 GB free (job ~57 GB). P6: superseded by the PDB restage below (P3).
+          - [x] P3 + P6 DONE 11-30 22:0x-22:1x (ATN: yes, PDB builds). No script edits: CL=/Z7, LINK=/DEBUG:FULL /OPT:REF
+                /OPT:ICF /INCREMENTAL:NO (same /O2 code; plugin .text 0x27e36 = the non-PDB build). Plugin build\attila64_plugin
+                40583ab4 + .pdb (= $EP_SRC + sidecar). Helpers from HEAD into build\tw_dlaa_helper_b1130 / b1130rec, staged:
+                rt_stage plain 936cfbe6, recorder e08dd2ff, PDBs in rt_stage\pdb\ (old set moved to rt_stage_1128). Add-on:
+                a3_smoke renodx-twattila.addon64 = build\Release af1894cb (11-29, no add-on source commit since) + pdb\
+                (old stage copied to a3_smoke_prev_4bcb75cf). Sol's exe PDB: sol_fixes_1128\...\exe_fixes\attila64.pdb (580efafe).
+                NOTE: new helper + add-on are first seen by the last ride's own smokes (w3lrrec / d1lrrec) and S0.
           - [ ] P4 CPU Set Setter line from patch g's dry run; CHECK box (H24, PK1-64 U1 / U2, PT rows, allocator line)
         - [ ] Smoke shadows: V0 CPU fit now, Sonnet check of Rev 1, Q4 bridge (coord), V1 ~5 GPU min, ATN Q1-Q3 by eye
         - [ ] RT reflections TW: step 0 census (45-60 min read only); ATN decision 4; steps 1-8 wait for unified PT
