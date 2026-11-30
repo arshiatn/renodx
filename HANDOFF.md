@@ -783,7 +783,7 @@ Rebuild it when boxes change; the boxes themselves are the record.
 - G1: ATN answers run / variant (digest Q11); then M1-M4 + w7 build + 42 runs | ?
 - G3: settle X23 nondeterminism MUST 1, extract w3p2_ scripts, 10 builds, ~19-25 G ... | ?
 - G5: rule c1000 (ATN Q10); Step 0 NO_MASKS; (b) tolerances MUST 1 | ?
-- WARP crash: dumps + REPLAYABLE first; exact placed_list run | ?
+- WARP crash: root cause proven (WARP null-BLAS bug); 5090 arm + fix choice | ?
 - r6: helper opens RR then RT in series (2.7 s a run) -> helper item + HARNESS_PHA ... | ?
 - Last ride: 6 plan edits, a64_ab patch g, P1 rehearsal, ATN Q1-Q8 | ?
 - Smoke: Rev 1 with M1-M5 (Fable, other account); RT reflections TW: step 0 census ... | ?
@@ -21656,7 +21656,7 @@ heading text are in HANDOFF_ARCHIVE.md)
           - [ ] G1: ATN answers run / variant (digest Q11); then M1-M4 + w7 build + 42 runs
           - [ ] G3: settle X23 nondeterminism MUST 1, extract w3p2_ scripts, 10 builds, ~19-25 GPU min, 20.9 GB
           - [ ] G5: rule c1000 (ATN Q10); Step 0 NO_MASKS; (b) tolerances MUST 1
-          - [ ] WARP crash: dumps + REPLAYABLE first; exact placed_list run
+          - [ ] WARP crash: root cause proven (WARP null-BLAS bug, warp_ 11-30); 5090 arm (coord) + fix F1/F2/F3 (trace_)
           - [ ] r6: helper opens RR then RT in series (2.7 s a run) -> helper item + HARNESS_PHASES + WPR capture
           - [ ] Last ride: 6 plan edits, a64_ab patch g, P1 rehearsal, ATN Q1-Q8
           - [ ] Smoke: Rev 1 with M1-M5 (Fable, other account); RT reflections TW: step 0 census + 3 MUSTs addendum
@@ -21801,9 +21801,13 @@ heading text are in HANDOFF_ARCHIVE.md)
         - [ ] G10 MESH GROWTH (j23p2_): G10's reader tracks the harness status line 'N meshes (... MB)' over the run,
           fail-closed on growth (WARP can't show whether LEAF_STORM stays in the pools). Owner: trace_ before G10 (sk2_
           says MUST or not).
-        - [ ] WARP CRASH (j23p2_): HARNESS_FRAME_SLEEP=3000 on WARP -> the helper crashes in d3d10warp.dll+0x3036BC
-          (C0000005) 7 of 7, right after its stall path re-opens ray tracing. WARP-only so far; crash budget = root
-          cause before the final bench. Owner: trace_ (helper stall path).
+        - [ ] WARP CRASH (j23p2_ + trace_; ROOT CAUSE PROVEN warp_ 11-30, scratch\warp_\handback.md): WARP's bug, not the
+          helper's. d3d10warp 10.0.26100.9818's TLAS build (LoadInstancesImpl -> BVHReadBoundingBox -> RetrieveImpl<AABBNode>
+          +0x28 = +0x3036BC) reads each desc's BLAS box with no null test; null-BLAS descs are legal (Raytracing.md:2179-2184).
+          The placed TLAS zeroes its unwritten tail (rt_d3d12.hpp:8669 / :8725, rt_place :353-357) -> descs 9-11 of 12 null.
+          Fresh device: HIDDEN=2 FAULT 2/2, exact request FAULT 3/3, C0 clean; cdb AV at desc 9. The re-open was only the route.
+          Players: spec-legal; 5090 arm (coord, ~1 GPU min) confirms. Next: fix F1 (harness, WARP only) / F2 (helper, WARP
+          only) / F3 (newer WARP). Owner: trace_ + g1v2_ (F1).
         - [x] X19 EXE PATH: x19_job.ps1 must use j23p2_'s scratch\j23p2_\harness_w2\tw_rt_harness_4k.exe (sha256
           1C73E0CB...), not scratch\j23p_\harness_h3. Owner: jw2_ next slot.
           DONE (coord 10:32): x19_job.ps1:41 = harness_w2; G7 ran on it 10:0x.
