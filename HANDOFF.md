@@ -21779,7 +21779,8 @@ heading text are in HANDOFF_ARCHIVE.md)
           2 -> 5 % (folder check only). kw3b_ (Opus xHigh key) STARTED -> Sonnet High -> one lock.
           kw3b_ GO WITH CHANGES 00:1x (scratch\kw3b_\review.md; 0 MUST): rules match the ruling, seeds really new, box mask exact.
           S1 cap self-test case, S2 pin rule files by sha, S3 exit codes (lock -> 6, -Out -> 4), NITs; pin tolerance back to 2 %.
-          Fix round by w3p2b_ RUNNING -> Sonnet High final -> one lock.
+          Fix round DONE 00:2x: job BBDC2444, verdict BBF51E1E, self-test 30 cases (+ no-cap mutant fails), dry run ready,
+          exits 4 / 6 as asked. fw3b_ (Sonnet High final) RUNNING -> one lock (~7 GPU min).
           smk2_ DONE 23:5x (design.md addendum '11-30 b'; scratch\smk2_\handback.md): trigger reading = NET signed level mass error
           (max 0.719 % on V0 -> not met -> V1 runs NO two-word arm; binds every later census; V0 text fix: max abs 4.14 %). V2 rule =
           cumulative prefix-sum rounding (Knuth 1995 / Doerr 2004): exact totals, never negative, ~5 ALU / voxel; pre-registered CPU
