@@ -660,6 +660,41 @@ inline constexpr size_t RECORD_Y = 0x24;
 inline constexpr size_t RECORD_Z = 0x28;
 inline constexpr size_t RECORD_HEIGHT = 0x2c;
 inline constexpr size_t RECORD_RADIUS = 0x30;
+// The fields the walk's integer tests read (0x803e86..0x804624). A node's record is its owner's OBJECT_RECORD.
+inline constexpr size_t OBJECT_ID = 0x54;           // compared with the other's RECORD_SKIPPED_ID
+inline constexpr size_t OBJECT_RECORD = 0x58;
+inline constexpr size_t RECORD_ACTIVE = 0x0;        // a byte; 0: walks pass it by, and its own function returns at once
+inline constexpr size_t RECORD_ADDS = 0x3;          // a byte; not 0: this side's radius gains the addition in a wide pair
+inline constexpr size_t RECORD_FLAGS = 0x8;
+inline constexpr size_t RECORD_MASK = 0xc;
+inline constexpr size_t RECORD_SKIPPED_ID = 0x10;   // the one node id this object's walk passes by
+inline constexpr size_t RECORD_GROUP = 0x18;        // a pointer; compared, never followed
+inline constexpr size_t RECORD_TIE = 0x8c;
+inline constexpr uint32_t FLAGS_WALK = 0x287;       // none set: the object's function returns at once
+inline constexpr uint32_t FLAG_ANY_GROUP = 0x80;
+inline constexpr uint32_t FLAG_NO_GROUP = 0x4;
+inline constexpr uint32_t FLAG_OTHER_GROUP = 0x2;
+inline constexpr uint32_t FLAG_SAME_GROUP = 0x1;
+inline constexpr uint32_t FLAG_TIE = 0x200;
+static_assert((FLAG_ANY_GROUP | FLAG_NO_GROUP | FLAG_OTHER_GROUP | FLAG_SAME_GROUP | FLAG_TIE) == FLAGS_WALK);
+// One hint per id of the game's id set.
+inline constexpr size_t HINT_COUNT = ID_SET_WORDS * 32;
+static_assert(HINT_COUNT == size_t{1} << 16);       // ContactItem keeps a key in 16 bits
+// Why detect dropped a node: the game's own tests in the walk's order (0x8040a8..0x8041e2), then ours by the list's
+// order (the game's done flag, 0x8040cf, where the order proves it).
+enum ContactDrop : uint8_t {
+  DROP_OFF,
+  DROP_SKIPPED_ID,
+  DROP_SKIPS_US,
+  DROP_NO_GROUP,
+  DROP_OTHER_GROUP,
+  DROP_SAME_GROUP,
+  DROP_TIE,
+  DROP_MASK,
+  DROP_REACH,
+  DROP_ORDER,
+  DROP_COUNT
+};
 inline constexpr size_t TASK_MANAGER_THREADS = 0x38;  // a uint32_t
 struct ContactNode {
   uint32_t kind = 0;
@@ -678,8 +713,7 @@ struct ContactCell {
 static_assert(sizeof(ContactCell) == CELL_BYTES && offsetof(ContactCell, head) == CELL_HEAD);
 
 // Ours. Under MIN_OBJECTS the walk is too short to gain; ids are 16 bits. A chunk is the unit a thread claims. The
-// helpers of the game's task threads, each with its own slot, and the step's thread with the last. Two task threads
-// stay out: the step's own, and one that keeps taking the engine's other tasks.
+// helpers of the game's task threads, each with its own slot, and the step's thread with the last.
 inline constexpr uint32_t MIN_OBJECTS = 2048;
 inline constexpr uint32_t OBJECT_LIMIT = 65536;
 inline constexpr uint32_t CHUNK_OBJECTS = 128;
@@ -687,8 +721,17 @@ inline constexpr uint32_t HELPER_COUNT = 15;
 inline constexpr uint32_t SLOT_COUNT = 16;
 inline constexpr uint32_t OWNER_SLOT = HELPER_COUNT;
 static_assert(SLOT_COUNT == HELPER_COUNT + 1);
-inline constexpr uint32_t KEPT_OUT_THREADS = 2;
-inline constexpr uint32_t MIN_TASK_THREADS = 4;
+// The helper cap (ours, estimates; the fps cost of 13 helpers on 8 cores is measured, the split of the rest is not):
+// helpers = min(task threads - KEPT_OUT_THREADS, HELPER_COUNT, chunks - 1, usable cores - RESERVED_CORES), and below
+// MIN_HELPERS the game's loop. Four task threads stay out: the step's own and three left to the drawing's
+// preparation. Five cores are not counted on: the step's, one for the main and render threads, three for the
+// drawing's preparation. A machine whose cores were not read counts as DEFAULT_USABLE_CORES (the measured PC) only
+// where the game made its full set of HELPER_COUNT task threads (16 logical CPUs or more).
+inline constexpr uint32_t KEPT_OUT_THREADS = 4;
+inline constexpr uint32_t MIN_HELPERS = 2;
+inline constexpr uint32_t MIN_TASK_THREADS = KEPT_OUT_THREADS + MIN_HELPERS;
+inline constexpr uint32_t RESERVED_CORES = 5;
+inline constexpr uint32_t DEFAULT_USABLE_CORES = 8;
 // An object with more cells takes the game's walk. A walk that visits more ids clears its whole private set.
 inline constexpr uint32_t FAKE_ENTRY_COUNT = 64;
 inline constexpr uint32_t VISITED_LIMIT = 2048;
@@ -712,8 +755,9 @@ using ContactTailFn = void(ATTILA64_GAME_CALL*)(void* listed) noexcept;
 // How the apply runs an object: the game's walk, the game's function on the kept nodes, or the game's walk with the
 // fence read around it. The classes of the collision-object base by table pointer: FAST when a walk's two calls
 // through the object's table stay in the code read, FENCED for the one class whose path writes filter inputs, NAVAL for
-// the one whose path leaves the code read (a tick that meets it is the game's).
-enum ContactMode : uint8_t { CONTACT_PLAIN, CONTACT_FAST, CONTACT_FENCED, CONTACT_NAVAL };
+// the one whose path leaves the code read (a tick that meets it is the game's). IDLE is an item's mode only (the class
+// table never holds it): the object's function returns at one of its own first two tests.
+enum ContactMode : uint8_t { CONTACT_PLAIN, CONTACT_FAST, CONTACT_FENCED, CONTACT_NAVAL, CONTACT_IDLE };
 struct ContactClass {
   uintptr_t vptr = 0;  // 0: an empty slot of the lookup table
   ContactMode mode = CONTACT_PLAIN;
@@ -2710,11 +2754,12 @@ enum ContactReason : uint8_t {
   CONTACT_REASON_NESTED,       // the pass was entered again while a tick ran
   CONTACT_REASON_TABLE,        // the game table a walk reads is not built: off until the game ends
   CONTACT_REASON_OTHER_WORLD,  // an object of another environment than the manager's
+  CONTACT_REASON_CORES,        // fewer usable cores than RESERVED_CORES + MIN_HELPERS
   CONTACT_REASON_COUNT
 };
 inline constexpr std::array<const char*, CONTACT_REASON_COUNT> CONTACT_REASON_WORDS = {
     "too few task threads", "ships", "list pool", "id set", "queue lock", "unknown class", "nested",
-    "game table not loaded", "environment differs"};
+    "game table not loaded", "environment differs", "too few cores"};
 // A region that ends with one of these set leaves its tick to the game's loop.
 inline constexpr uint32_t STOP_OTHER_WORLD = 1u << 0;
 inline constexpr uint32_t STOP_NAVAL = 1u << 1;
@@ -2728,11 +2773,17 @@ struct ContactItem {
   uint32_t node_count = 0;
   uint32_t mark_count = 0;  // the ids the game's walk would push
   ContactMode mode = CONTACT_PLAIN;
+  bool has_hint = false;  // the object has a cell entry: `hint_key` is its own node's id, for the next tick's order test
+  uint16_t hint_key = 0;
 };
-// A participant's own: the id bits of the walk it runs, and the words it set.
+static_assert(sizeof(ContactItem) == 24 && offsetof(ContactItem, mode) == 20 && offsetof(ContactItem, has_hint) == 21
+              && offsetof(ContactItem, hint_key) == 22);
+// A participant's own: the id bits of the walk it runs, the words it set, and the nodes it dropped in the region, by
+// test.
 struct ContactSlot {
   std::array<uint32_t, ID_SET_WORDS> marks = {};
   std::array<uint16_t, VISITED_LIMIT> visited = {};
+  std::array<uint64_t, DROP_COUNT> drops = {};
 };
 // The cell entries an object has during its apply: the first leads to `head`, the others to `none`. Every other byte
 // stays zero and nothing but `head`'s value is written after the build, so another thread that reads an object's cell
@@ -2765,6 +2816,7 @@ struct ContactState {
   std::atomic<bool> code_read = false;         // CheckContactCode held, at init and at the game's start
   std::atomic<uint32_t> reasons_logged = 0;    // bit per ContactReason
   std::atomic<uint32_t> original_ticks = 0;    // the ticks a reason or the skip latch left to the game's loop
+  std::atomic<uint32_t> cores_key = 0;         // the ContactCores test key, written at init; 0: no key
   bool code_line_logged = false;
   bool other_mod = false;                      // the last code check's only misses were pinned masks
   bool table_off = false;                      // never cleared
@@ -2784,6 +2836,8 @@ struct ContactState {
   uint64_t most_listed = 0;  // the largest shortlist of one handled tick
   uint64_t plain_objects = 0;
   uint64_t objects_seen = 0;
+  std::array<uint64_t, DROP_COUNT> drops = {};  // visited == listed + these, on every handled tick
+  uint64_t idle_objects = 0;
 
   // The tests' fake tables stand in here, and a margin that is too small for one control.
   double reach_margin = REACH_MARGIN;
@@ -2802,6 +2856,10 @@ struct ContactState {
 };
 static ContactState contact;
 static std::array<ContactItem, OBJECT_LIMIT> contact_items;                             // 1.6 MB, zero until used
+// The order test's hints, 256 KB: by an object's own node id, its place + 1 in the last region's list that was not
+// stopped (0 = none). Written by the step's thread between regions, read by the next region's detect, which trusts
+// only its own compare of the object at that place.
+static std::array<uint32_t, HINT_COUNT> contact_hints = {};
 // 80 MiB of zero pages; a region touches its own tick's need only.
 static std::array<ContactNode, size_t{NODE_BLOCK_COUNT} * NODE_BLOCK_NODES> contact_nodes;
 static std::array<ContactSlot, SLOT_COUNT> contact_slots;
@@ -2921,8 +2979,9 @@ static uint32_t RunRegionShare(uint32_t slot) noexcept {
   }
   if (!contact.open) return 0;
   ContactSlot& own = contact_slots[slot];
-  const double twice_addition = 2.0 * std::fabs(double{contact.radius_addition});
+  const double addition = std::fabs(double{contact.radius_addition});
   const double margin = contact.reach_margin;
+  std::array<uint64_t, DROP_COUNT> drops = {};
   uint32_t next_node = 0;  // the next free node of this participant's block, and the block's end
   uint32_t block_end = 0;
   uint32_t chunks_done = 0;
@@ -2960,22 +3019,45 @@ static uint32_t RunRegionShare(uint32_t slot) noexcept {
         contact.stop_bits.fetch_or(STOP_NAVAL, std::memory_order_relaxed);
         continue;
       }
+      // This object's place for the next tick's order test, under the id its own nodes carry.
+      const uint32_t cell_count = At<uint32_t>(object, OBJECT_CELL_COUNT);
+      if (cell_count != 0) {
+        item.has_hint = true;
+        item.hint_key =
+            static_cast<uint16_t>(At<uint32_t>(At<void*>(object, OBJECT_CELLS), offsetof(ContactNode, id)) % HINT_COUNT);
+      }
       if (known->mode == CONTACT_FENCED) {
         item.mode = CONTACT_FENCED;
         continue;
       }
-      const uint32_t cell_count = At<uint32_t>(object, OBJECT_CELL_COUNT);
       if (cell_count > FAKE_ENTRY_COUNT) continue;
+      void* const own_record = static_cast<uint8_t*>(object) + OBJECT_RECORD;
+      const uint32_t own_flags = At<uint32_t>(own_record, RECORD_FLAGS);
+      // The function's own two tests (0x803e86, 0x803e90): it returns before any mark. The apply calls it on the
+      // object's own list, so nothing here is relied on.
+      if (At<uint8_t>(own_record, RECORD_ACTIVE) == 0 || (own_flags & FLAGS_WALK) == 0) {
+        item.mode = CONTACT_IDLE;
+        continue;
+      }
 
       // The game's walk (its cells in order, each chain in order, the object's own node skipped, an id's first node
       // only), with a test the game's circle and height filters cannot pass without: all in double, on the stored
       // values' sizes, so neither rounding nor the order of the game's float operations matters. A NaN keeps the node.
+      // Before it the game's own integer tests of a node, in the game's order (census row R-int: nothing stores into
+      // the fields they read from the region's open until this object's walk in the apply), and after it the order
+      // test. A node gets one drop counter: the first test that fails.
       // The object's own terms are read once: nothing writes game memory while the region is open.
       const double object_radius = std::fabs(double{At<float>(object, OBJECT_RADIUS)});
       const double object_height = std::fabs(double{At<float>(object, OBJECT_HEIGHT)});
       const float object_x = At<float>(object, OBJECT_X);
       const float object_y = At<float>(object, OBJECT_Y);
       const float object_z = At<float>(object, OBJECT_Z);
+      const uint32_t own_mask = At<uint32_t>(own_record, RECORD_MASK);
+      const uint32_t own_skipped = At<uint32_t>(own_record, RECORD_SKIPPED_ID);
+      void* const own_group = At<void*>(own_record, RECORD_GROUP);
+      const uint32_t own_tie = At<uint32_t>(own_record, RECORD_TIE);
+      const uint32_t own_id = At<uint32_t>(object, OBJECT_ID);  // the game reads it once too (0x803eab)
+      const double own_addition = ((At<uint8_t>(own_record, RECORD_ADDS) != 0) ? addition : 0.0);
       ContactNode* last_kept = nullptr;
       bool pool_full = false;
       for (uint32_t cell = 0; cell < cell_count && !pool_full; ++cell) {
@@ -2993,15 +3075,65 @@ static uint32_t RunRegionShare(uint32_t slot) noexcept {
           }
           ++item.mark_count;
 
+          // A record whose active byte is 0 is still part of a live object: its other fields are readable, and a
+          // dropped node's values are not used.
           void* const record = At<void*>(node, offsetof(ContactNode, record));
-          const double reach = object_radius + std::fabs(double{At<float>(record, RECORD_RADIUS)}) + twice_addition;
-          const float x_distance = At<float>(record, RECORD_X) - object_x;
-          const float z_distance = At<float>(record, RECORD_Z) - object_z;
-          const double distance_squared = (double{x_distance} * x_distance) + (double{z_distance} * z_distance);
-          const float y_distance = object_y - At<float>(record, RECORD_Y);
-          const double height = std::max(object_height, std::fabs(double{At<float>(record, RECORD_HEIGHT)}));
-          if (distance_squared > (reach * reach * margin) + REACH_FLOOR
-              || std::fabs(double{y_distance}) > (height * margin) + REACH_FLOOR) {
+          const uint32_t other_flags = At<uint32_t>(record, RECORD_FLAGS);
+          const uint32_t common = own_flags & other_flags;
+          void* const other_group = At<void*>(record, RECORD_GROUP);
+          const bool any_group = (common & FLAG_ANY_GROUP) != 0;
+          const bool grouped = own_group != nullptr && other_group != nullptr;
+          // The game's r13b: set only where it compared two groups and found them different.
+          const bool wide = !any_group && grouped && own_group != other_group;
+          const bool same_group = !any_group && grouped && !wide;
+          ContactDrop drop = DROP_COUNT;
+          if (At<uint8_t>(record, RECORD_ACTIVE) == 0) {
+            drop = DROP_OFF;
+          } else if (id == own_skipped) {
+            drop = DROP_SKIPPED_ID;
+          } else if (At<uint32_t>(record, RECORD_SKIPPED_ID) == own_id) {
+            drop = DROP_SKIPS_US;
+          } else if (!any_group && !grouped && (common & FLAG_NO_GROUP) == 0) {
+            drop = DROP_NO_GROUP;
+          } else if (wide && (common & FLAG_OTHER_GROUP) == 0) {
+            drop = DROP_OTHER_GROUP;
+          } else if (same_group && (common & FLAG_SAME_GROUP) == 0) {
+            drop = DROP_SAME_GROUP;
+          } else if (same_group && (common & FLAG_TIE) != 0 && own_tie == At<uint32_t>(record, RECORD_TIE)) {
+            drop = DROP_TIE;
+          } else if ((own_mask & other_flags) != 0 || (At<uint32_t>(record, RECORD_MASK) & own_flags) != 0) {
+            drop = DROP_MASK;
+          }
+          if (drop == DROP_COUNT) {
+            // The reach test with the game's own addition: once per side that adds, in a wide pair only. Still a
+            // superset of the game's compare: abs(r0) + abs(r1) + abs(C) x sides >= abs(r0 + r1 + C x sides).
+            const double reach = object_radius + std::fabs(double{At<float>(record, RECORD_RADIUS)})
+                                 + (wide ? (own_addition + ((At<uint8_t>(record, RECORD_ADDS) != 0) ? addition : 0.0))
+                                         : 0.0);
+            const float x_distance = At<float>(record, RECORD_X) - object_x;
+            const float z_distance = At<float>(record, RECORD_Z) - object_z;
+            const double distance_squared = (double{x_distance} * x_distance) + (double{z_distance} * z_distance);
+            const float y_distance = object_y - At<float>(record, RECORD_Y);
+            const double height = std::max(object_height, std::fabs(double{At<float>(record, RECORD_HEIGHT)}));
+            if (distance_squared > (reach * reach * margin) + REACH_FLOOR
+                || std::fabs(double{y_distance}) > (height * margin) + REACH_FLOOR) {
+              drop = DROP_REACH;
+            }
+          }
+          if (drop == DROP_COUNT) {
+            // The order test (ours): the other object sits at an earlier place of this list, so the game's function
+            // ran on it before this object's walk and set its done flag, which this walk's own compare (0x8040cf)
+            // then finds. It relies on the tests above: the other is active and has a walk flag, so its function did
+            // not return early. The hint only proposes a place; the compare with this region's own list decides, and
+            // a stale, shared or missing hint keeps the node.
+            const uint32_t hint = contact_hints[id % HINT_COUNT];
+            if (hint != 0 && hint <= place
+                && contact.objects[hint - 1] == static_cast<uint8_t*>(record) - OBJECT_RECORD) {
+              drop = DROP_ORDER;
+            }
+          }
+          if (drop != DROP_COUNT) {
+            ++drops[drop];
             continue;
           }
           if (next_node == block_end) {
@@ -3039,6 +3171,10 @@ static uint32_t RunRegionShare(uint32_t slot) noexcept {
       }
       item.mode = CONTACT_FAST;
     }
+  }
+  // Added, not stored: a helper left over from an earlier region can run twice in one region.
+  for (size_t drop = 0; drop < DROP_COUNT; ++drop) {
+    own.drops[drop] += drops[drop];
   }
   return chunks_done;
 }
@@ -3142,8 +3278,10 @@ inline constexpr HelperTable HELPER_TABLE;
 }
 
 // The contact pass for `manager`: true = done here with the game's results, false = the caller runs the game's
-// function (nothing of the game's was written or called before a false, and the region is closed).
-[[nodiscard]] static bool ContactTick(void* manager, Block* block, const LoaderApi& loader) noexcept {
+// function (nothing of the game's was written or called before a false, and the region is closed). `usable_cores`:
+// the battle core's count of cores the game may use (0: not read), for the helper cap.
+[[nodiscard]] static bool ContactTick(void* manager, Block* block, const LoaderApi& loader,
+                                      uint32_t usable_cores) noexcept {
   if (!contact.code_read.load(std::memory_order_relaxed)) return false;
   if ((block->core_wanted.load(std::memory_order_relaxed) & CORE_SPLIT) == 0) {
     SetLane(block, ENGINE_OFF, ENGINE_SPLIT_SHIFT);
@@ -3199,6 +3337,20 @@ inline constexpr HelperTable HELPER_TABLE;
   if (task_manager == nullptr) return original(CONTACT_REASON_THREADS);
   const uint32_t task_threads = At<uint32_t>(task_manager, TASK_MANAGER_THREADS);
   if (task_threads < MIN_TASK_THREADS) return original(CONTACT_REASON_THREADS);
+  // The cores the helpers may count on: the test key, else the CPU's.
+  uint32_t cores = contact.cores_key.load(std::memory_order_relaxed);
+  const char* cores_source = " (test key)";
+  if (cores == 0) {
+    cores = usable_cores;
+    cores_source = "";
+  }
+  if (cores == 0 && task_threads >= HELPER_COUNT) {
+    // A machine that was not read. Ours: the measured PC's count, only where the game made its full set of task
+    // threads (16 logical CPUs or more). A smaller one stays at 0: too few cores.
+    cores = DEFAULT_USABLE_CORES;
+    cores_source = " (default)";
+  }
+  if (cores < RESERVED_CORES + MIN_HELPERS) return original(CONTACT_REASON_CORES);
   const uint32_t object_count = At<uint32_t>(manager, CONTACT_OBJECT_COUNT);
   if (object_count < MIN_OBJECTS || object_count > OBJECT_LIMIT) return false;
   if (tick / RESORT_PERIOD == contact.skip_period) {
@@ -3227,7 +3379,9 @@ inline constexpr HelperTable HELPER_TABLE;
   // The region: opened, the helpers started, the step thread's own share, closed. The exclusive lock of the close
   // waits until every helper has left, so every claimed chunk is done before anything below reads the items.
   const uint32_t chunk_count = (object_count + CHUNK_OBJECTS - 1) / CHUNK_OBJECTS;
-  const uint32_t helper_count = std::min({task_threads - KEPT_OUT_THREADS, HELPER_COUNT, chunk_count - 1});
+  // No term wraps: the tests above leave MIN_HELPERS or more in the first and the last, and MIN_OBJECTS is 16 chunks.
+  const uint32_t helper_count =
+      std::min({task_threads - KEPT_OUT_THREADS, HELPER_COUNT, chunk_count - 1, cores - RESERVED_CORES});
   const auto region_start = std::chrono::steady_clock::now();
   {
     const std::unique_lock lock(contact.gate);
@@ -3239,6 +3393,9 @@ inline constexpr HelperTable HELPER_TABLE;
     contact.next_chunk.store(0, std::memory_order_relaxed);
     contact.next_block.store(0, std::memory_order_relaxed);
     contact.stop_bits.store(0, std::memory_order_relaxed);
+    for (ContactSlot& slot : contact_slots) {
+      slot.drops = {};
+    }
     contact.open = true;
   }
   const bool started = StartHelpers(task_manager, helper_count);
@@ -3271,15 +3428,27 @@ inline constexpr HelperTable HELPER_TABLE;
   uint64_t visited = 0;
   uint64_t listed = 0;
   uint32_t plain_objects = 0;
+  uint32_t idle_objects = 0;
   bool grows = false;
   for (uint32_t place = 0; place < object_count; ++place) {
     const ContactItem& item = contact_items[place];
-    if (item.mode == CONTACT_FAST) {
-      visited += item.mark_count;
-      listed += item.node_count;
-      grows = grows || item.mark_count > At<uint32_t>(id_set, ID_SET_CAPACITY);
-    } else {
-      ++plain_objects;
+    // The next region's order hints: this region was not stopped, so every item is this tick's. Only a value that
+    // differs is stored.
+    if (item.has_hint && contact_hints[item.hint_key] != place + 1) {
+      contact_hints[item.hint_key] = place + 1;
+    }
+    switch (item.mode) {
+      case CONTACT_FAST:
+        visited += item.mark_count;
+        listed += item.node_count;
+        grows = grows || item.mark_count > At<uint32_t>(id_set, ID_SET_CAPACITY);
+        break;
+      case CONTACT_IDLE:
+        ++idle_objects;
+        break;
+      default:
+        ++plain_objects;
+        break;
     }
   }
   if (grows) return original_after_busy(CONTACT_REASON_ID_SET);
@@ -3373,15 +3542,23 @@ inline constexpr HelperTable HELPER_TABLE;
   contact.listed += listed;
   contact.most_listed = std::max(contact.most_listed, listed);
   contact.plain_objects += plain_objects;
+  contact.idle_objects += idle_objects;
   contact.objects_seen += object_count;
+  // The close's exclusive lock put every helper's writes before these reads.
+  for (const ContactSlot& slot : contact_slots) {
+    for (size_t drop = 0; drop < DROP_COUNT; ++drop) {
+      contact.drops[drop] += slot.drops[drop];
+    }
+  }
   ++contact.handled_ticks;
   // Partly is sticky, as the battle step row's: a reason's line stays true of this game start.
   const bool partly = (contact.reasons_logged.load(std::memory_order_relaxed) & ~(1u << CONTACT_REASON_ID_SET)) != 0;
   SetLane(block, (partly ? ENGINE_PARTLY : ENGINE_ACTIVE), ENGINE_SPLIT_SHIFT);
   if (contact.handled_ticks == 1) {
-    loader.log("renodx_attila64: contact split: active (objects %u, plain %u, listed %llu, helpers %u"
+    loader.log("renodx_attila64: contact split: active (objects %u, plain %u, listed %llu, helpers %u, cores %u%s"
                ", radius addition %g)",
-               object_count, plain_objects, listed, helper_count, double{contact.radius_addition});
+               object_count, plain_objects, listed, helper_count, cores, cores_source,
+               double{contact.radius_addition});
   }
   if (std::ranges::find(SUMMARY_TICKS, contact.handled_ticks) != SUMMARY_TICKS.end()) {
     const auto microseconds = [](uint64_t time) {
@@ -3396,6 +3573,13 @@ inline constexpr HelperTable HELPER_TABLE;
                (contact.own_chunks * 100) / contact.chunks, contact.visited, contact.listed, contact.most_listed,
                (contact.plain_objects * 100) / contact.objects_seen, contact.fence_ticks, contact.first_fence_tick,
                contact.first_fence_index, contact.original_ticks.load(std::memory_order_relaxed));
+    loader.log("renodx_attila64: contact split: %u ticks, dropped: off %llu, skipped id %llu, skips us %llu, no group "
+               "%llu, other group %llu, same group %llu, tie %llu, mask %llu, reach %llu, order %llu; idle %llu %%",
+               contact.handled_ticks, contact.drops[DROP_OFF], contact.drops[DROP_SKIPPED_ID],
+               contact.drops[DROP_SKIPS_US], contact.drops[DROP_NO_GROUP], contact.drops[DROP_OTHER_GROUP],
+               contact.drops[DROP_SAME_GROUP], contact.drops[DROP_TIE], contact.drops[DROP_MASK],
+               contact.drops[DROP_REACH], contact.drops[DROP_ORDER],
+               (contact.idle_objects * 100) / contact.objects_seen);
   }
   contact.busy.store(false, std::memory_order_release);
   return true;

@@ -523,6 +523,14 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
     }
     battle_step::SetLane(&block, lane, engine.lane_shift);
   }
+  // A test key: the core count the contact split's helper cap uses in place of the CPU's. With the row's site in,
+  // whatever its code check said; nothing else reads the key.
+  if ((block.rows_applied & RowBit(ROW_CONTACT_SPLIT)) != 0) {
+    if (const int cores_key = ini_int(INI_CONTACT_CORES, 0); cores_key > 0) {
+      battle_step::contact.cores_key.store(static_cast<uint32_t>(cores_key), std::memory_order_relaxed);
+      loader->log("renodx_attila64: contact split: test key ContactCores=%d", cores_key);
+    }
+  }
   char rows[ROWS_LINE_CAPACITY] = {};
   size_t rows_length = 0;
   for (uint32_t row = 0; row < ROW_COUNT && rows_length < sizeof(rows); ++row) {
