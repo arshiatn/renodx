@@ -21732,6 +21732,14 @@ heading text are in HANDOFF_ARCHIVE.md)
           s05 soft 3.7 -> 86.7, nrd 2.6 -> 66.9 FARTHER (0.7-1.4 % screen). = shipped fix LEAKS LIGHT through a solid behind
           >= 65 leaf crossings (always lighter). [ ] numbers to ATN; coord suggestion: after the bench design a fallback (at the
           cap: opaque-only continuation ray so solids still occlude; prior-art search first), then G1 v3 on the same scenes.
+          warp_ DONE 22:3x (scratch\warp_\handback.md): ROOT CAUSE PROVEN = WARP bug (d3d10warp 10.0.26100.9818, public
+          symbols): TLAS build reads every desc's BLAS box, never checks address 0 (spec allows null-BLAS instances, Raytracing.md
+          :2179-2184); our placed TLAS zero-fills its tail (descs 9-11 of 12) -> AV at null+0x10. Helper is legal; players unaffected
+          (confirm: stage 5 5090 arm ~1 GPU min after the bench). Fix options: F1 harness (no placements on WARP all-capture frames),
+          F2 helper WARP-only, F3 newer WARP NuGet (download = ATN's call). Side: 24 helper dumps 0 bytes (once-flag, trace_);
+          plain WARP self-checks never run frames 1+. OVERLAPS: WARP runs beside g1v2_ selfcheck / w8 proof / G1 v2 4K runs ->
+          pictures byte-judged + A/A EQUAL (OK); G1 v2 timing row (not slower) may be disturbed -> re-check later. [ ] coord
+          applies warp_'s HANDOFF corrections (handback section). [ ] ATN: deletes 2.3 GB warp_ runs (keep both cdb.txt).
           rtrefl0_ DONE 22:5x (scratch\rtrefl0_\census.md + capture_requests.md + handback.md; read only): forms Rome II CUBE
           (12 slm), Troy CUBE_ARRAY (4 slm + 4 skin), Pharaoh CUBE_ARRAY_MARCH (3 slm + 4 skin); t46 / t47 / t48 / cb10 free
           everywhere; register after anti_aliasing::Install, before light_bounce::Install. DESIGN FIXES: Rome II AO is a mad
