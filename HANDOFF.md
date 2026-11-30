@@ -21800,6 +21800,8 @@ heading text are in HANDOFF_ARCHIVE.md)
           -0.18..-0.26 %). -> G3's two misses closed: the gate set is complete. proof_w9 STARTED 01:3x.
           proof_w9 RAN 00:04-00:05 12-01: PROVEN, w9 = w8 with the switch unset (4 / 4 + A/A EQUAL). (Coord time note: the
           '01:xx' stamps in the lines above since g1fb_ rev 2 are wrong guesses; real times were ~23:4x-00:0x.)
+          GPU CHAIN STARTED 00:0x (coord_/gpu_chain_1201.ps1, log gpu_chain_1201.log, one lock at a time): G6 still, G6 pan,
+          X20 A-C, X20 D, X19, G4, J3 hw (~2-3 h, ~46 GB on D:, 720 GB free).
           smk2_ DONE 23:5x (design.md addendum '11-30 b'; scratch\smk2_\handback.md): trigger reading = NET signed level mass error
           (max 0.719 % on V0 -> not met -> V1 runs NO two-word arm; binds every later census; V0 text fix: max abs 4.14 %). V2 rule =
           cumulative prefix-sum rounding (Knuth 1995 / Doerr 2004): exact totals, never negative, ~5 ALU / voxel; pre-registered CPU
