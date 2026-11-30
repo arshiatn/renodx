@@ -41,6 +41,7 @@
 #include <iterator>
 #include <limits>
 #include <mutex>
+#include <numeric>
 #include <random>
 #include <span>
 #include <string>
@@ -1280,6 +1281,13 @@ enum OwnerAction : uint32_t {
   ACTION_FENCE_PUSH_AND_MOVE,  // class H's path with a write the reasoning does not cover: what the fence is for
   ACTION_SWAP_LISTED,       // once: the object list's entry at OBJECT_VALUE changes places with the next
   ACTION_GROW_LIST,         // once: the object list gets two entries longer (the memory behind it holds objects)
+  // Stores the row's reasoning says no walk makes, into what detect's integer tests relied on: the done flag of an
+  // object that was walked already is cleared; a later object gets the any-group flag. And the same from class H's
+  // path, which the fence covers.
+  ACTION_CLEAR_DONE,
+  ACTION_SET_FLAG,
+  ACTION_FENCE_PUSH_AND_CLEAR_DONE,
+  ACTION_FENCE_PUSH_AND_SET_FLAG,
 };
 
 struct ContactScene {
@@ -1336,6 +1344,18 @@ ATTILA64_GAME_CALL void FakeOwner(void* owner, void* walking) noexcept {
     case ACTION_GROW_LIST:
       At<uint32_t>(scene.manager, CONTACT_OBJECT_COUNT) += 2;
       At<uint32_t>(walking, OBJECT_ACTION) = ACTION_NONE;
+      break;
+    case ACTION_FENCE_PUSH_AND_CLEAR_DONE:
+      ++At<uint32_t>(scene.fence, FENCE_COUNT);
+      [[fallthrough]];
+    case ACTION_CLEAR_DONE:
+      At<uint8_t>(At<void*>(walking, OBJECT_TARGET), 0x59) = 0;
+      break;
+    case ACTION_FENCE_PUSH_AND_SET_FLAG:
+      ++At<uint32_t>(scene.fence, FENCE_COUNT);
+      [[fallthrough]];
+    case ACTION_SET_FLAG:
+      At<uint32_t>(At<void*>(walking, OBJECT_TARGET), 0x60) |= 0x80;
       break;
     default:
       break;
@@ -1534,7 +1554,7 @@ void NewContactScene(uint32_t object_capacity, uint32_t id_capacity) {
   At<void*>(scene.model, MODEL_FENCE_MANAGER) = scene.fence;
   At<void*>(scene.core, CORE_DATABASE) = scene.database;
   At<void*>(scene.database, DATABASE_TABLE) = Take(16);
-  At<uint32_t>(scene.task_manager, TASK_MANAGER_THREADS) = 8;
+  At<uint32_t>(scene.task_manager, TASK_MANAGER_THREADS) = KEPT_OUT_THREADS + 6;
   // The getter's own variable: mov rbx, [rip + rel32] at 0x3061e64.
   int32_t variable_offset = 0;
   std::memcpy(&variable_offset, reinterpret_cast<const void*>(TASK_MANAGER_GETTER + 7), sizeof(variable_offset));
@@ -1637,10 +1657,15 @@ void FreshContact() {
   contact.most_listed = 0;
   contact.plain_objects = 0;
   contact.objects_seen = 0;
+  contact.drops = {};
+  contact.idle_objects = 0;
+  contact_hints.fill(0);
   block.core_wanted.store(CORE_SPLIT);
   block.engine_status.store(uint32_t{ENGINE_NOT_USED_YET} << ENGINE_SPLIT_SHIFT);
 }
 bool LaneIs(EngineState lane) { return block.engine_status.load() == (uint32_t{lane} << ENGINE_SPLIT_SHIFT); }
+// The nodes detect dropped in the handled ticks since the row's state was fresh, over every test.
+uint64_t DropSum() { return std::accumulate(contact.drops.begin(), contact.drops.end(), uint64_t{0}); }
 
 // One tick on the world as it was kept: the owner calls it made and the memory after it.
 // The last case that compared the game's pass with the row's, for the line of a run that ends in an access violation
@@ -1731,6 +1756,8 @@ ContactOutcome ExpectContactSame(const char* what) {
   const ContactOutcome threaded = RunContact(true, 3);
   ContactOutcome alone = RunContact(true);
   Expect(Same(game, alone) && Same(game, threaded) && alone.handled == threaded.handled, what);
+  // T-F9: a visited node is kept or has exactly one drop counter.
+  Expect(!alone.handled || contact.visited == contact.listed + DropSum(), "counts: visited is listed plus the ten drop counts");
   return alone;
 }
 // A tick the row must refuse before it touches anything: false, no region, the arena and the id set as they were.
@@ -1801,7 +1828,7 @@ void BuildContactWorld(std::mt19937_64* random, const ContactShape& shape) {
     At<uint8_t>(object, 0x58) = (chance(95) ? 1 : 0);
     At<uint8_t>(object, 0x59) = (chance(5) ? 1 : 0);
     At<uint8_t>(object, 0x5a) = (chance(10) ? 1 : 0);
-    At<uint8_t>(object, 0x5b) = (chance(20) ? 1 : 0);
+    At<uint8_t>(object, 0x5b) = (chance(20) ? std::array<uint8_t, 3>{1, 2, 0xff}[below(3)] : 0);
     uint32_t flags = (chance(60) ? 0x80 : 0);
     for (const uint32_t flag : {0x1u, 0x2u, 0x4u, 0x20u, 0x200u, 0x8000u, 0x10000u}) {
       flags |= (chance(30) ? flag : 0);
@@ -1835,6 +1862,11 @@ void BuildContactWorld(std::mt19937_64* random, const ContactShape& shape) {
     if (at_boundary && At<uint32_t>(object, OBJECT_CELL_COUNT) < 6 && At<uint32_t>(previous, OBJECT_CELL_COUNT) != 0) {
       AddToCell(object, At<void**>(At<void*>(previous, OBJECT_CELLS), CELL_HEAD), 8);
     }
+    // After the object's nodes took its id: the id its walk passes by is, for some, another object's (the other's
+    // +0x68 against this one's +0x54 is varied above).
+    if (chance(10)) {
+      At<uint32_t>(object, 0x68) = below(shape.objects);
+    }
     previous = object;
   }
 }
@@ -1849,6 +1881,8 @@ uint64_t ItemsValue(uint32_t object_count) {
     add(item.mode);
     add(item.node_count);
     add(item.mark_count);
+    add(item.has_hint);
+    add(item.hint_key);
     const ContactNode* node = ((item.node_count != 0) ? &contact_nodes[item.first_node] : nullptr);
     for (uint32_t kept = 0; kept < item.node_count; ++kept) {
       add(node->kind);
@@ -1859,6 +1893,29 @@ uint64_t ItemsValue(uint32_t object_count) {
     }
   }
   return value;
+}
+
+// The world as built now through the game's pass, then for three helpers and for the step's thread alone: a fresh tick
+// (no order hints) and the same tick again with the first one's hints, as the next tick of the same list order. All
+// four the same as the game's, and the items the same for both thread counts on the first tick and on the second.
+// Returns the second run alone; the row's sums are then the two ticks' alone.
+ContactOutcome ExpectContactSameTwice(const char* what) {
+  contact_case = what;
+  KeepContactWorld();
+  const uint32_t object_count = At<uint32_t>(scene.manager, CONTACT_OBJECT_COUNT);
+  const ContactOutcome game = RunContact(false);
+  std::array<ContactOutcome, 4> runs;
+  std::array<uint64_t, 4> items = {};
+  for (size_t run = 0; run < runs.size(); ++run) {
+    runs[run] = RunContact(true, ((run < 2) ? 3 : 0), run % 2 == 0);
+    items[run] = ItemsValue(object_count);
+  }
+  Expect(std::ranges::all_of(runs, [&](const ContactOutcome& run) { return Same(game, run); })
+             && runs[0].handled == runs[2].handled && runs[1].handled == runs[3].handled
+             && (!runs[2].handled || items[0] == items[2]) && (!runs[3].handled || items[1] == items[3]),
+         what);
+  Expect(contact.visited == contact.listed + DropSum(), "counts: visited is listed plus the ten drop counts, over two ticks");
+  return runs[3];
 }
 
 // A fake task of the engine's (no parent, not a child task), and one whose run is a join: it fetches as a task thread
@@ -2049,23 +2106,28 @@ void RunRegionCases(const std::function<std::vector<void*>(uint32_t)>& base_scen
   {
     // The region under load: fifteen task threads that yield at random, no wait between regions (so helpers are taken
     // late, left over, skipped and queued again), a world the game's pass answers nothing in (every pair is rejected
-    // by its flags after detect kept it), so every tick starts from the same one. Every region's items equal the
-    // one-thread detect's.
+    // by its done flag, which detect never reads and the pass only ever sets), so every tick starts from the same one.
+    // Every region's items equal the one-thread detect's, with the order hints of the tick before.
     std::vector<void*> objects = NewPlainScene(MIN_OBJECTS + 1);
     for (uint32_t object = 0; object + 1 < objects.size(); object += 2) {
       MakeNeighbours(objects[object], objects[object + 1]);
     }
     for (void* object : objects) {
-      At<uint32_t>(object, 0x60) = 1;
+      At<uint8_t>(object, 0x59) = 1;
     }
     At<uint32_t>(scene.task_manager, TASK_MANAGER_THREADS) = HELPER_COUNT + KEPT_OUT_THREADS;
     KeepContactWorld();
-    const ContactOutcome alone = RunContact(true);
+    const ContactOutcome first = RunContact(true);
+    const bool first_right = first.handled && first.calls.empty() && contact.listed == MIN_OBJECTS;
+    // The tick after it, with the first one's hints: the later object of each pair drops the earlier one's node.
+    const ContactOutcome alone = RunContact(true, 0, false);
     const uint64_t items_alone = ItemsValue(MIN_OBJECTS + 1);
     // The id set must be empty after a tick: its count would grow with every region otherwise.
-    const bool repeatable = alone.handled && alone.calls.empty() && At<uint32_t>(id_set_memory, ID_SET_COUNT) == 0;
-    Expect(repeatable && contact.listed == MIN_OBJECTS && LinesWith("helpers 15, radius addition 0)") == 1,
-           "region stress: a world without a response, every object but the last with one kept node, fifteen helpers a region");
+    const bool repeatable = first_right && alone.handled && alone.calls.empty() && At<uint32_t>(id_set_memory, ID_SET_COUNT) == 0;
+    Expect(repeatable && contact.listed == MIN_OBJECTS + (MIN_OBJECTS / 2) && contact.drops[DROP_ORDER] == MIN_OBJECTS / 2
+               && LinesWith("helpers 15, radius addition 0)") == 1,
+           "region stress: a world without a response, every object but the last with one kept node on a fresh tick, every "
+           "second one on the tick after it, fifteen helpers a region");
     const uint32_t runs_before = helpers_run.load();
     const uint64_t own_chunks_before = contact.own_chunks;
     uint32_t wrong_regions = 0;
@@ -2125,9 +2187,34 @@ void RunContactCases() {
   // Random worlds: under the row's object minimum (the game's function), then big enough for a region; plain
   // geometry, special values, the reach boundary with and without the radius addition, class H objects, objects
   // with more cells than the row swaps, an id vector the walks outgrow.
+  const auto world_shape = [](std::mt19937_64* random, uint32_t world_index, uint32_t small_worlds) {
+    const auto below = [&](uint32_t limit) { return static_cast<uint32_t>((*random)() % limit); };
+    ContactShape shape = {.objects = ((world_index < small_worlds) ? below(MIN_OBJECTS) : MIN_OBJECTS + below(1000))};
+    switch (world_index % 5) {
+      case 1:
+        shape.special_percent = 3;
+        break;
+      case 2:
+        shape.boundary_percent = 30;
+        shape.radius_addition = ((below(2) == 0) ? 0.f : 0.1f);
+        break;
+      case 3:
+        shape.fenced_per_mille = 10;
+        shape.big_objects = below(3);
+        break;
+      case 4:
+        shape.id_capacity = std::array<uint32_t, 4>{0, 1, 8, 64}[below(4)];
+        shape.special_percent = 1;
+        shape.boundary_percent = 5;
+        shape.radius_addition = 0.05f;
+        break;
+      default:
+        break;
+    }
+    return shape;
+  };
   {
     std::mt19937_64 random(0x636f6e74);
-    const auto below = [&](uint32_t limit) { return static_cast<uint32_t>(random() % limit); };
     uint32_t handled = 0;
     uint32_t with_calls = 0;
     uint32_t fence_worlds = 0;
@@ -2135,29 +2222,7 @@ void RunContactCases() {
     uint64_t visited = 0;
     constexpr uint32_t WORLDS = 150;
     for (uint32_t world_index = 0; world_index < WORLDS; ++world_index) {
-      ContactShape shape = {.objects = ((world_index < 20) ? below(MIN_OBJECTS) : MIN_OBJECTS + below(1000))};
-      switch (world_index % 5) {
-        case 1:
-          shape.special_percent = 3;
-          break;
-        case 2:
-          shape.boundary_percent = 30;
-          shape.radius_addition = ((below(2) == 0) ? 0.f : 0.1f);
-          break;
-        case 3:
-          shape.fenced_per_mille = 10;
-          shape.big_objects = below(3);
-          break;
-        case 4:
-          shape.id_capacity = std::array<uint32_t, 4>{0, 1, 8, 64}[below(4)];
-          shape.special_percent = 1;
-          shape.boundary_percent = 5;
-          shape.radius_addition = 0.05f;
-          break;
-        default:
-          break;
-      }
-      BuildContactWorld(&random, shape);
+      BuildContactWorld(&random, world_shape(&random, world_index, 20));
       KeepContactWorld();
       const ContactOutcome game = RunContact(false);
       const ContactOutcome threaded = RunContact(true, 3);
@@ -2167,6 +2232,10 @@ void RunContactCases() {
         ++failures;
         std::printf("FAIL: contact world %u: the row differs from the game's pass (%s)\n", world_index,
                     (Same(game, alone) ? "with helpers" : "alone"));
+      }
+      if (alone.handled && contact.visited != contact.listed + DropSum()) {
+        ++failures;
+        std::printf("FAIL: contact world %u: visited is not listed plus the drop counts\n", world_index);
       }
       handled += (alone.handled ? 1 : 0);
       with_calls += (game.calls.empty() ? 0 : 1);
@@ -2198,19 +2267,22 @@ void RunContactCases() {
     Expect(cells_untouched(), "contact base: the swap's cell entries are zero but each head pointer, after a tick too");
     const ContactOutcome again = RunContact(true, 0, false);
     Expect(again.handled && step_lines.size() == 1, "contact base: a second tick logs nothing");
-    // An id's first node only, as the game's id set does it: a neighbour twice in one cell is visited and kept once
-    // (and its own walk meets its second node there, once: 107 visits and kept nodes for the 106 of the base).
+    // An id's first node only, as the game's id set does it: a neighbour twice in one cell is visited and kept once.
+    // Its own walk meets its second node there, once: 107 visits for the 106 of the base. That node carries the id
+    // its walk passes by, so detect drops it as the game's walk does: 106 kept.
     RestoreContactWorld();
     std::vector<void*> objects = base_scene();
     AddToCell(objects[1], At<void**>(At<void*>(objects[0], OBJECT_CELLS), CELL_HEAD), 8);
-    Expect(ExpectContactSame("an object twice in one cell").handled && contact.visited == 107 && contact.listed == 107
-               && contact.most_listed == 107,
-           "an object twice in one cell: visited once, kept once");
-    // A smaller tick after it, without the reset: the largest shortlist stays.
+    Expect(ExpectContactSame("an object twice in one cell").handled && contact.visited == 107 && contact.listed == 106
+               && contact.most_listed == 106 && contact.drops[DROP_SKIPPED_ID] == 1 && DropSum() == 1,
+           "an object twice in one cell: visited once, kept once, its own second node dropped by its id");
+    // A smaller tick after it, without the reset: the largest shortlist stays. It runs with the hints of the tick
+    // before, so the later object of each of the 53 pairs drops the earlier one's node: 53 kept, not 106.
     base_scene();
     KeepContactWorld();
-    Expect(RunContact(true, 0, false).handled && contact.listed == 107 + 106 && contact.most_listed == 107,
-           "listed max: a smaller tick after a larger one keeps the larger");
+    Expect(RunContact(true, 0, false).handled && contact.listed == 106 + 53 && contact.most_listed == 106
+               && contact.drops[DROP_ORDER] == 53,
+           "listed max: a smaller tick after a larger one keeps the larger (the second tick drops by order: 53 kept)");
     // The active line's radius addition.
     base_scene();
     *reinterpret_cast<float*>(CONTACT_RADIUS_ADDITION) = 0.1f;
@@ -2351,15 +2423,16 @@ void RunContactCases() {
     At<void*>(objects[3], OBJECT_ENVIRONMENT) = Take(0x70);
     expect_stop("renodx_attila64: contact split: partly (environment differs)", 1, "another environment: the game's tick");
   }
-  // The node pool: the first `crowded` objects in one cell, at one place, with flags the game's filters reject at
-  // once, so each of their walks keeps crowded - 1 nodes; the rest of the 2100 alone in their own cells.
+  // The node pool: the first `crowded` objects in one cell, at one place, with the done flag set, which the game's
+  // walk rejects at once and detect never reads, so each of their walks keeps crowded - 1 nodes on a fresh tick; the
+  // rest of the 2100 alone in their own cells.
   const auto crowded_scene = [](uint32_t crowded) {
     NewContactScene(2108, 8192);
     void** head = NewHead();
     for (uint32_t object = 0; object < 2100; ++object) {
       if (object < crowded) {
         void* made = NewObject(fast_tables[0], object, 0.f, 0.f, 1);
-        At<uint32_t>(made, 0x60) = 1;
+        At<uint8_t>(made, 0x59) = 1;
         AddToCell(made, head, 8);
       } else {
         AddToCell(NewObject(fast_tables[0], object, 10.f * static_cast<float>(object), 0.f, 1), NewHead(), 8);
@@ -2646,6 +2719,15 @@ void RunContactCases() {
       Expect(handled && LinesWith(line) == 1 && LinesWith("own chunks 100 %, visited ") != 0 && LinesWith(tail) == 1
                  && LinesWith(", listed max 106, plain ") == ((ticks == 1000) ? 1u : 2u),
              "summary: one line at the 1000th and at the 3000th tick");
+      // The second line. Every tick here but the first ran with hints (53 of the 106 dropped by order): the ticks at
+      // 250 and 301 and this loop's, so three of them before the first line and five before the second.
+      char drops_line[256];
+      std::snprintf(drops_line, sizeof(drops_line),
+                    "renodx_attila64: contact split: %u ticks, dropped: off 0, skipped id 0, skips us 0, no group 0, other "
+                    "group 0, same group 0, tie 0, mask 0, reach 0, order %u; idle 0 %%",
+                    ticks, ((ticks == 1000) ? 3u : 5u) * 53);
+      Expect(step_lines.size() == lines_before_tick + 2 && step_lines.back() == drops_line,
+             "summary: the drop counts' line behind it, the listed max of 106 from the first tick, 53 a tick by order after it");
     }
     Expect(std::ranges::all_of(step_lines, [](const std::string& line) { return line.size() < 1024; }),
            "contact lines: each under 1 KB");
@@ -2656,6 +2738,420 @@ void RunContactCases() {
     Expect(ExpectContactSame("the shortest list").handled, "gate: 2048 objects are enough");
     base_scene(MIN_OBJECTS + 1);
     Expect(ExpectContactSame("a last chunk of one object").handled && contact.chunks == 17, "a last chunk of one object");
+  }
+  // T-F1..T-F6 and T-F8: the game's integer tests in detect, each on the base world's pair at places 80 and 81 in a
+  // fresh tick (no order hints). The comparison with the game's pass says a drop is right; the pair's kept counts and
+  // the one counter that moved say the test is used. A pair the game lets through answers once: 53 owner calls with
+  // the other 52 pairs', else 52.
+  static char family_case[200];
+  {
+    std::vector<void*> objects;
+    const auto expect_pair = [&](const char* what, uint32_t first_kept, uint32_t second_kept, ContactDrop counter,
+                                 uint64_t dropped, size_t calls) {
+      const ContactOutcome alone = ExpectContactSame(what);
+      Expect(alone.handled && alone.calls.size() == calls && contact_items[80].node_count == first_kept
+                 && contact_items[81].node_count == second_kept && DropSum() == dropped
+                 && (counter == DROP_COUNT || contact.drops[counter] == dropped) && contact.listed == 104 + first_kept + second_kept,
+             what);
+    };
+
+    // T-F1: the other's active byte. An object that is not active is idle itself.
+    objects = base_scene();
+    At<uint8_t>(objects[81], 0x58) = 0;
+    expect_pair("T-F1: the other is not active: dropped", 0, 0, DROP_OFF, 1, 52);
+    Expect(contact_items[81].mode == CONTACT_IDLE && contact.idle_objects == 1, "T-F1: the object that is not active is idle");
+    for (const uint8_t active : {uint8_t{2}, uint8_t{0xff}}) {
+      objects = base_scene();
+      At<uint8_t>(objects[81], 0x58) = active;
+      expect_pair("T-F1: an active byte of 2 or 0xff is active: kept", 1, 1, DROP_COUNT, 0, 53);
+    }
+
+    // T-F2: the id this object's walk passes by (+0x68, written after the nodes took their ids).
+    objects = base_scene();
+    At<uint32_t>(objects[80], 0x68) = 81;
+    expect_pair("T-F2: the first skips the second's node id: dropped (the second's walk finds the first done)", 0, 1,
+                DROP_SKIPPED_ID, 1, 52);
+    objects = base_scene();
+    At<uint32_t>(objects[81], 0x68) = 80;
+    expect_pair("T-F2: the second skips the first's node id: dropped, after the first's walk answered", 1, 0,
+                DROP_SKIPPED_ID, 1, 53);
+    objects = base_scene();
+    At<uint32_t>(objects[80], 0x68) = 500;
+    expect_pair("T-F2: the first skips a third object's id: kept", 1, 1, DROP_COUNT, 0, 53);
+
+    // T-F3: the other's skipped id against this object's own id (+0x54).
+    objects = base_scene();
+    At<uint32_t>(objects[80], 0x54) = 7777;
+    At<uint32_t>(objects[81], 0x68) = 7777;
+    expect_pair("T-F3: the second skips the first's id: dropped in the first's walk", 0, 1, DROP_SKIPS_US, 1, 52);
+    objects = base_scene();
+    At<uint32_t>(objects[81], 0x54) = 7777;
+    At<uint32_t>(objects[80], 0x68) = 7777;
+    expect_pair("T-F3: the first skips the second's id: dropped in the second's walk", 1, 0, DROP_SKIPS_US, 1, 53);
+    objects = base_scene();
+    At<uint32_t>(objects[80], 0x54) = 7777;
+    At<uint32_t>(objects[81], 0x68) = 7778;
+    expect_pair("T-F3: the second skips another id than the first's: kept", 1, 1, DROP_COUNT, 0, 53);
+
+    // T-F4: flags and groups, every branch. A row: the two objects' flags, groups (pointers that are only compared)
+    // and ties, and the counter both walks drop the other's node by (DROP_COUNT: the pair passes). Every flag an
+    // object has here is a walk flag, so none is idle.
+    struct FlagRow {
+      uint32_t first_flags = 0;
+      uint32_t second_flags = 0;
+      uintptr_t first_group = 0;
+      uintptr_t second_group = 0;
+      uint32_t first_tie = 0;
+      uint32_t second_tie = 0;
+      ContactDrop drop = DROP_COUNT;
+    };
+    constexpr uintptr_t G = 0x10;
+    constexpr uintptr_t H = 0x20;
+    for (const FlagRow& row : std::initializer_list<FlagRow>{
+             // The any-group flag in common: passes whatever the groups.
+             {0x80, 0x80, 0, 0, 0, 0, DROP_COUNT},
+             {0x80, 0x80, G, G, 0, 0, DROP_COUNT},
+             {0x80, 0x80, G, H, 0, 0, DROP_COUNT},
+             {0x280, 0x280, G, G, 3, 3, DROP_COUNT},
+             // On one side only it is not in common: the groups decide.
+             {0x80, 0x4, 0, 0, 0, 0, DROP_NO_GROUP},
+             {0x84, 0x4, 0, 0, 0, 0, DROP_COUNT},
+             {0x80, 0x2, G, H, 0, 0, DROP_OTHER_GROUP},
+             {0x82, 0x2, G, H, 0, 0, DROP_COUNT},
+             {0x80, 0x1, G, G, 0, 0, DROP_SAME_GROUP},
+             {0x81, 0x1, G, G, 0, 0, DROP_COUNT},
+             // A null group on this side, on the other, on both: the no-group flag in common, on one side, on none.
+             {0x4, 0x4, 0, G, 0, 0, DROP_COUNT},
+             {0x4, 0x4, G, 0, 0, 0, DROP_COUNT},
+             {0x4, 0x4, 0, 0, 0, 0, DROP_COUNT},
+             {0x4, 0x3, 0, G, 0, 0, DROP_NO_GROUP},
+             {0x3, 0x4, 0, G, 0, 0, DROP_NO_GROUP},
+             {0x4, 0x3, G, 0, 0, 0, DROP_NO_GROUP},
+             {0x3, 0x4, 0, 0, 0, 0, DROP_NO_GROUP},
+             {0x3, 0x3, 0, G, 0, 0, DROP_NO_GROUP},
+             {0x3, 0x3, G, 0, 0, 0, DROP_NO_GROUP},
+             {0x203, 0x203, 0, 0, 3, 3, DROP_NO_GROUP},
+             {0x204, 0x204, 0, 0, 3, 3, DROP_COUNT},
+             // Different groups: the other-group flag.
+             {0x2, 0x2, G, H, 0, 0, DROP_COUNT},
+             {0x2, 0x5, G, H, 0, 0, DROP_OTHER_GROUP},
+             {0x5, 0x2, G, H, 0, 0, DROP_OTHER_GROUP},
+             {0x5, 0x5, G, H, 0, 0, DROP_OTHER_GROUP},
+             {0x201, 0x201, G, H, 3, 3, DROP_OTHER_GROUP},
+             {0x203, 0x203, G, H, 3, 3, DROP_COUNT},
+             // The same group: the same-group flag, then the tie.
+             {0x1, 0x1, G, G, 0, 0, DROP_COUNT},
+             {0x1, 0x6, G, G, 0, 0, DROP_SAME_GROUP},
+             {0x6, 0x1, G, G, 0, 0, DROP_SAME_GROUP},
+             {0x6, 0x6, G, G, 0, 0, DROP_SAME_GROUP},
+             {0x206, 0x206, G, G, 3, 3, DROP_SAME_GROUP},
+             {0x201, 0x201, G, G, 3, 3, DROP_TIE},
+             {0x201, 0x201, G, G, 0, 0, DROP_TIE},
+             {0x201, 0x201, G, G, 3, 4, DROP_COUNT},
+             {0x201, 0x1, G, G, 3, 3, DROP_COUNT},
+             {0x1, 0x201, G, G, 3, 3, DROP_COUNT},
+         }) {
+      objects = base_scene();
+      At<uint32_t>(objects[80], 0x60) = row.first_flags;
+      At<uint32_t>(objects[81], 0x60) = row.second_flags;
+      At<uintptr_t>(objects[80], 0x70) = row.first_group;
+      At<uintptr_t>(objects[81], 0x70) = row.second_group;
+      At<uint32_t>(objects[80], 0xe4) = row.first_tie;
+      At<uint32_t>(objects[81], 0xe4) = row.second_tie;
+      std::snprintf(family_case, sizeof(family_case), "T-F4: flags %#x / %#x, groups %#llx / %#llx, ties %u / %u: %s",
+                    row.first_flags, row.second_flags, uint64_t{row.first_group}, uint64_t{row.second_group}, row.first_tie,
+                    row.second_tie, ((row.drop == DROP_COUNT) ? "kept" : "dropped by both walks"));
+      if (row.drop == DROP_COUNT) {
+        expect_pair(family_case, 1, 1, DROP_COUNT, 0, 53);
+      } else {
+        expect_pair(family_case, 0, 0, row.drop, 2, 52);
+      }
+    }
+
+    // T-F5: the masks (+0x64) against the other's flags, each way. A mask that hits only its own object's flags, or
+    // only the other's mask, hits nothing.
+    struct MaskRow {
+      uint32_t first_flags = 0;
+      uint32_t first_mask = 0;
+      uint32_t second_mask = 0;
+      bool hits = false;
+    };
+    for (const MaskRow& row : std::initializer_list<MaskRow>{{0x80, 0x80, 0, true},
+                                                             {0x80, 0, 0x80, true},
+                                                             {0xa0, 0, 0x20, true},
+                                                             {0x80, 0x800, 0, false},
+                                                             {0x80, 0x100, 0x100, false},
+                                                             {0xa0, 0x20, 0, false}}) {
+      objects = base_scene();
+      At<uint32_t>(objects[80], 0x60) = row.first_flags;
+      At<uint32_t>(objects[80], 0x64) = row.first_mask;
+      At<uint32_t>(objects[81], 0x64) = row.second_mask;
+      std::snprintf(family_case, sizeof(family_case), "T-F5: flags %#x / 0x80, masks %#x / %#x: %s", row.first_flags,
+                    row.first_mask, row.second_mask, (row.hits ? "dropped by both walks" : "kept"));
+      if (row.hits) {
+        expect_pair(family_case, 0, 0, DROP_MASK, 2, 52);
+      } else {
+        expect_pair(family_case, 1, 1, DROP_COUNT, 0, 53);
+      }
+    }
+
+    // T-F6: the radius addition, C = 0.5 in the game's constant, radii 0.5 + 0.5. The pair just inside and just
+    // outside (beyond detect's margin) of r0 + r1, + C and + 2C; the adds byte of each side 0, 1, 2 and 0xff. The
+    // addition counts once per side that adds and only in a wide pair: different groups under the other-group flag,
+    // not under the any-group flag, not without groups.
+    uint32_t addition_cases = 0;
+    for (const uint32_t make : {0u, 1u, 2u}) {
+      for (const uint8_t first_adds : {uint8_t{0}, uint8_t{1}, uint8_t{2}, uint8_t{0xff}}) {
+        for (const uint8_t second_adds : {uint8_t{0}, uint8_t{1}, uint8_t{2}, uint8_t{0xff}}) {
+          for (const float target : {1.f, 1.5f, 2.f}) {
+            for (const float factor : {0.999f, 1.002f}) {
+              objects = base_scene();
+              *reinterpret_cast<float*>(CONTACT_RADIUS_ADDITION) = 0.5f;
+              for (const uint32_t place : {80u, 81u}) {
+                At<uint32_t>(objects[place], 0x60) = std::array<uint32_t, 3>{0x80, 0x2, 0x82}[make];
+                At<uintptr_t>(objects[place], 0x70) = ((make == 0) ? 0 : ((place == 80) ? G : H));
+              }
+              At<uint8_t>(objects[80], 0x5b) = first_adds;
+              At<uint8_t>(objects[81], 0x5b) = second_adds;
+              At<float>(objects[81], OBJECT_X) = At<float>(objects[80], OBJECT_X) + (target * factor);
+              const float sides = static_cast<float>(((first_adds != 0) ? 1 : 0) + ((second_adds != 0) ? 1 : 0));
+              const float reach = 1.f + ((make == 1) ? (0.5f * sides) : 0.f);
+              std::snprintf(family_case, sizeof(family_case),
+                            "T-F6: make %u (0 no groups, 1 wide, 2 any-group flag), adds %u / %u, apart %g x %g, reach %g", make,
+                            first_adds, second_adds, double{target}, double{factor}, double{reach});
+              if (target * factor < reach) {
+                expect_pair(family_case, 1, 1, DROP_COUNT, 0, 53);
+              } else {
+                expect_pair(family_case, 0, 0, DROP_REACH, 2, 52);
+              }
+              ++addition_cases;
+            }
+          }
+        }
+      }
+    }
+    Expect(addition_cases == 288, "T-F6: 288 cases of the radius addition");
+
+    // T-F8: idle objects. Not active, or without a walk flag: the game's function on the object's own list (it
+    // returns at once), no marks, not a plain object.
+    for (const bool inactive : {true, false}) {
+      objects = base_scene();
+      if (inactive) {
+        At<uint8_t>(objects[80], 0x58) = 0;
+      } else {
+        At<uint32_t>(objects[80], 0x60) = 0x8020;
+      }
+      expect_pair((inactive ? "T-F8: the first is not active: idle" : "T-F8: the first has no walk flag: idle"), 0, 0,
+                  (inactive ? DROP_OFF : DROP_NO_GROUP), 1, 52);
+      Expect(contact_items[80].mode == CONTACT_IDLE && contact_items[80].mark_count == 0 && contact_items[80].has_hint
+                 && contact.idle_objects == 1 && contact.visited == 105 && active_line(2100, 0) == 1,
+             "T-F8: an idle object has no marks and no kept list, keeps its hint and is not a plain one");
+    }
+    // An object in four cells whose walk would visit three ids, with an id vector of two: the game's tick while it
+    // is active, the row's once it is idle (its marks are no longer counted).
+    objects = NewPlainScene(2100, 2);
+    for (uint32_t other = 1; other < 4; ++other) {
+      AddToCell(objects[0], At<void**>(At<void*>(objects[other], OBJECT_CELLS), CELL_HEAD), 8);
+    }
+    Expect(!ExpectContactSame("T-F8 control: an active object's walk past the id vector's capacity").handled
+               && LinesWith("renodx_attila64: contact split: partly (id set)") == 1,
+           "T-F8 control: an active object's walk past the id vector's capacity is the game's tick");
+    RestoreContactWorld();
+    At<uint8_t>(objects[0], 0x58) = 0;
+    Expect(ExpectContactSame("T-F8: an idle object with more neighbours than the id vector holds").handled
+               && LinesWith("(id set)") == 0 && contact.idle_objects == 1 && contact.drops[DROP_OFF] == 3 && DropSum() == 3,
+           "T-F8: an idle object with more neighbours than the id vector holds gives no id-set tick");
+  }
+
+  // T-F7: the order test, on two ticks of one world (the second with the first one's hints). The numbers are the
+  // two ticks' sums: the first tick drops nothing by order (a hint of 0 is none).
+  {
+    std::vector<void*> objects = base_scene();
+    Expect(ExpectContactSameTwice("T-F7: the earlier of a pair is dropped from the later one's list").handled
+               && contact_items[80].node_count == 1 && contact_items[81].node_count == 0 && contact.drops[DROP_ORDER] == 53
+               && DropSum() == 53 && contact.listed == 106 + 53 && contact.most_listed == 106,
+           "T-F7: on the second tick the later object of each pair drops the earlier one's node, and nothing else is dropped");
+    objects = base_scene();
+    std::swap(At<void**>(scene.manager, CONTACT_OBJECTS)[80], At<void**>(scene.manager, CONTACT_OBJECTS)[81]);
+    Expect(ExpectContactSameTwice("T-F7: the pair in the other order").handled && contact_items[80].object == objects[81]
+               && contact_items[80].node_count == 1 && contact_items[81].object == objects[80]
+               && contact_items[81].node_count == 0 && contact.drops[DROP_ORDER] == 53,
+           "T-F7: the other way round in the list, the other one's node is dropped");
+    // The earlier one without a walk flag, and not active: its function returned early and set no done flag. The
+    // game's own tests take those nodes, before the order test.
+    objects = base_scene();
+    At<uint32_t>(objects[80], 0x60) = 0x20;
+    Expect(ExpectContactSameTwice("T-F7: the earlier one without a walk flag").handled && contact_items[80].mode == CONTACT_IDLE
+               && contact_items[81].node_count == 0 && contact.drops[DROP_NO_GROUP] == 2 && contact.drops[DROP_ORDER] == 52
+               && DropSum() == 54,
+           "T-F7: an earlier object without a walk flag is dropped by the flags, not by order");
+    objects = base_scene();
+    At<uint8_t>(objects[80], 0x58) = 0;
+    Expect(ExpectContactSameTwice("T-F7: the earlier one not active").handled && contact_items[80].mode == CONTACT_IDLE
+               && contact_items[81].node_count == 0 && contact.drops[DROP_OFF] == 2 && contact.drops[DROP_ORDER] == 52
+               && DropSum() == 54,
+           "T-F7: an earlier object that is not active is dropped by its active byte, not by order");
+    // The earlier one of class H: its walk is the game's and sets the done flag too. With a fence fire every later
+    // object takes the game's walk.
+    for (const OwnerAction action : {ACTION_NONE, ACTION_FENCE_PUSH}) {
+      objects = base_scene();
+      At<void**>(objects[80], 0) = fenced_table.data();
+      At<uint32_t>(objects[80], OBJECT_ACTION) = action;
+      Expect(ExpectContactSameTwice("T-F7: the earlier one of class H").handled && contact_items[80].mode == CONTACT_FENCED
+                 && contact_items[80].has_hint && contact_items[81].node_count == 0 && contact.drops[DROP_ORDER] == 53
+                 && contact.fence_ticks == ((action == ACTION_NONE) ? 0u : 2u),
+             "T-F7: an earlier object of class H is dropped by order; with a fence fire the tick is the game's from there on");
+    }
+    // The earlier one with more cells than the row swaps (the game's walk): a later object beside it drops its node,
+    // and the node of the object whose cell it is in.
+    {
+      objects = base_scene();
+      void* big = NewObject(fast_tables[1], 3000, At<float>(objects[64], OBJECT_X) + 0.25f, 0.f, FAKE_ENTRY_COUNT + 1);
+      for (uint32_t cell = 0; cell < FAKE_ENTRY_COUNT + 1; ++cell) {
+        AddToCell(big, At<void**>(At<void*>(objects[cell], OBJECT_CELLS), CELL_HEAD), 8);
+      }
+      void* late = NewObject(fast_tables[0], 3001, At<float>(objects[64], OBJECT_X) + 0.5f, 0.f, 4);
+      AddToCell(late, At<void**>(At<void*>(objects[64], OBJECT_CELLS), CELL_HEAD), 8);
+      const ContactOutcome first = ExpectContactSame("T-F7: an object with 65 cells and a later one beside it, a fresh tick");
+      Expect(first.handled && contact_items[2100].mode == CONTACT_PLAIN && contact_items[2100].has_hint
+                 && contact_items[2101].node_count == 2 && contact.drops[DROP_ORDER] == 0,
+             "T-F7: the later object keeps both neighbours on a fresh tick");
+      RestoreContactWorld();
+      Expect(ExpectContactSameTwice("T-F7: an object with 65 cells and a later one beside it").handled
+                 && contact_items[2100].mode == CONTACT_PLAIN && contact_items[2101].node_count == 0
+                 && contact.drops[DROP_ORDER] == 55,
+             "T-F7: an earlier object with more than 64 cells is dropped by order");
+    }
+    // A stale hint: the list reordered between two ticks. The hint proposes a place, detect's own compare of the
+    // object at that place decides.
+    {
+      // The object of place 80 moves to place 1000: its hint still says 81, where another object sits now. Its
+      // neighbour at place 81 keeps its node (it is walked later now), and it drops the neighbour's.
+      objects = base_scene();
+      KeepContactWorld();
+      contact_case = "T-F7: a stale hint";
+      const bool first_handled = RunContact(true).handled;
+      RestoreContactWorld();
+      std::swap(At<void**>(scene.manager, CONTACT_OBJECTS)[80], At<void**>(scene.manager, CONTACT_OBJECTS)[1000]);
+      KeepContactWorld();
+      const ContactOutcome game = RunContact(false, 0, false);
+      const ContactOutcome second = RunContact(true, 3, false);
+      const bool second_right = second.handled && Same(game, second) && contact_items[81].node_count == 1
+                                && contact_items[1000].object == objects[80] && contact_items[1000].node_count == 0;
+      const ContactOutcome third = RunContact(true, 0, false);
+      Expect(first_handled && second_right && third.handled && Same(game, third) && contact_items[81].node_count == 1
+                 && contact_items[1000].node_count == 0,
+             "T-F7: a hint whose place holds another object keeps the node");
+      // Two neighbours change places: on the tick after it both hints point past their walker (both nodes kept), a
+      // tick later the hints are the new places.
+      objects = base_scene();
+      KeepContactWorld();
+      const bool swap_first_handled = RunContact(true).handled;
+      RestoreContactWorld();
+      std::swap(At<void**>(scene.manager, CONTACT_OBJECTS)[80], At<void**>(scene.manager, CONTACT_OBJECTS)[81]);
+      KeepContactWorld();
+      const ContactOutcome swapped_game = RunContact(false, 0, false);
+      const ContactOutcome swapped_second = RunContact(true, 3, false);
+      const bool swapped_second_right = swapped_second.handled && Same(swapped_game, swapped_second)
+                                        && contact_items[80].node_count == 1 && contact_items[81].node_count == 1;
+      const ContactOutcome swapped_third = RunContact(true, 0, false);
+      Expect(swap_first_handled && swapped_second_right && swapped_third.handled && Same(swapped_game, swapped_third)
+                 && contact_items[80].node_count == 1 && contact_items[81].object == objects[80]
+                 && contact_items[81].node_count == 0,
+             "T-F7: after a reorder a stale hint keeps the node for one tick; the tick after it drops it");
+    }
+    // Two objects whose ids share the low 16 bits (the first of the pairs at 80 and at 1000) share a hint: the later
+    // place's stays, so the earlier one's node is kept where it could have been dropped, and the later one's is
+    // dropped as in the other 51 pairs.
+    objects = base_scene();
+    At<uint32_t>(objects[1000], 0x68) = 0x10000 + 80;
+    At<uint32_t>(At<void*>(objects[1000], OBJECT_CELLS), offsetof(ContactNode, id)) = 0x10000 + 80;
+    Expect(ExpectContactSameTwice("T-F7: two ids that share their low 16 bits").handled && contact_items[80].hint_key == 80
+               && contact_items[1000].hint_key == 80 && contact_hints[80] == 1001 && contact_items[81].node_count == 1
+               && contact_items[1001].node_count == 0 && contact.drops[DROP_ORDER] == 52,
+           "T-F7: a shared hint keeps the one object's node and drops the other's");
+  }
+
+  // T-F10: random worlds on two ticks, with every field the integer tests read varied.
+  {
+    std::mt19937_64 random(0x6f726472);
+    std::array<uint64_t, DROP_COUNT> drops = {};
+    uint64_t idle_objects = 0;
+    uint64_t listed = 0;
+    uint32_t handled = 0;
+    constexpr uint32_t WORLDS = 60;
+    for (uint32_t world_index = 0; world_index < WORLDS; ++world_index) {
+      BuildContactWorld(&random, world_shape(&random, world_index, 0));
+      std::snprintf(family_case, sizeof(family_case), "T-F10: random world %u on two ticks", world_index);
+      handled += (ExpectContactSameTwice(family_case).handled ? 1 : 0);
+      for (size_t drop = 0; drop < DROP_COUNT; ++drop) {
+        drops[drop] += contact.drops[drop];
+      }
+      idle_objects += contact.idle_objects;
+      listed += contact.listed;
+    }
+    std::printf("    %u worlds on two ticks: %u done by the row; kept %llu; dropped: off %llu, skipped id %llu, skips us %llu, "
+                "no group %llu, other group %llu, same group %llu, tie %llu, mask %llu, reach %llu, order %llu; idle %llu\n",
+                WORLDS, handled, listed, drops[DROP_OFF], drops[DROP_SKIPPED_ID], drops[DROP_SKIPS_US], drops[DROP_NO_GROUP],
+                drops[DROP_OTHER_GROUP], drops[DROP_SAME_GROUP], drops[DROP_TIE], drops[DROP_MASK], drops[DROP_REACH],
+                drops[DROP_ORDER], idle_objects);
+    Expect(handled * 2 > WORLDS && idle_objects != 0 && std::ranges::all_of(drops, [](uint64_t count) { return count != 0; }),
+           "T-F10: the random worlds reach the row, idle objects and every drop counter");
+  }
+
+  // Negative controls: the comparison must be able to fail. Only a store that lets a dropped node pass can differ.
+  {
+    // N1a / N2a: the done flag of an object that was walked already is cleared by a later walk's owner call. The
+    // first object has a second neighbour at place 100, which drops its node by order on the second tick; the game's
+    // walk finds the flag clear and answers. From class H's path with the fence push the tick is the game's.
+    for (const OwnerAction action : {ACTION_NONE, ACTION_CLEAR_DONE, ACTION_FENCE_PUSH_AND_CLEAR_DONE}) {
+      std::vector<void*> objects = base_scene();
+      MakeNeighbours(objects[0], objects[100]);
+      At<float>(objects[100], OBJECT_X) = At<float>(objects[0], OBJECT_X) - 0.25f;
+      At<uint32_t>(objects[40], OBJECT_ACTION) = action;
+      At<void*>(objects[40], OBJECT_TARGET) = objects[0];
+      if (action == ACTION_CLEAR_DONE) {
+        KeepContactWorld();
+        contact_case = "N1a";
+        const ContactOutcome game = RunContact(false);
+        const ContactOutcome first = RunContact(true);
+        const ContactOutcome second = RunContact(true, 0, false);
+        Expect(first.handled && Same(game, first) && second.handled && !Same(game, second)
+                   && second.calls.size() + 1 == game.calls.size() && contact_items[100].node_count == 0,
+               "N1a: a cleared done flag of a walked object is found (the order drop misses one answer)");
+        continue;
+      }
+      if (action == ACTION_FENCE_PUSH_AND_CLEAR_DONE) {
+        At<void**>(objects[40], 0) = fenced_table.data();
+      }
+      Expect(ExpectContactSameTwice("N1 base / N2a").handled && contact_items[100].node_count == 0
+                 && contact.fence_ticks == ((action == ACTION_NONE) ? 0u : 2u),
+             "N1 base / N2a: without the store, or with it from class H's path and the fence push, the tick is the game's");
+    }
+    // N1b / N2b: a later object gets the any-group flag after detect dropped its pair by the flags.
+    for (const OwnerAction action : {ACTION_NONE, ACTION_SET_FLAG, ACTION_FENCE_PUSH_AND_SET_FLAG}) {
+      std::vector<void*> objects = base_scene();
+      MakeNeighbours(objects[100], objects[101]);
+      At<uint32_t>(objects[100], 0x60) = 0x1;
+      At<uint32_t>(objects[40], OBJECT_ACTION) = action;
+      At<void*>(objects[40], OBJECT_TARGET) = objects[100];
+      if (action == ACTION_SET_FLAG) {
+        KeepContactWorld();
+        contact_case = "N1b";
+        const ContactOutcome game = RunContact(false);
+        const ContactOutcome row = RunContact(true);
+        Expect(row.handled && !Same(game, row) && row.calls.size() + 1 == game.calls.size()
+                   && contact_items[100].node_count == 0 && contact.drops[DROP_NO_GROUP] == 2,
+               "N1b: a flag set on a later object whose pair the flags dropped is found");
+        continue;
+      }
+      if (action == ACTION_FENCE_PUSH_AND_SET_FLAG) {
+        At<void**>(objects[40], 0) = fenced_table.data();
+      }
+      Expect(ExpectContactSame("N1 base / N2b").handled && contact_items[100].node_count == 0
+                 && contact.drops[DROP_NO_GROUP] == 2 && contact.fence_ticks == ((action == ACTION_NONE) ? 0u : 1u),
+             "N1 base / N2b: without the store, or with it from class H's path and the fence push, the tick is the game's");
+    }
   }
   RunRegionCases(base_scene);
   {
