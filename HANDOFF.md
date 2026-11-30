@@ -778,7 +778,6 @@ Rebuild it when boxes change; the boxes themselves are the record.
 - HARNESS W6 (j23p2_ round 6 STOPPED for usage 17:28 at a safe point; SC\j23p2_\ha ... | ?
 - API digest boxes (coord unless named; digest section 4): | ?
 - Stage B v2 build: Fable 5.2 Medium implementers (design section 8), other accoun ... | ?
-- Stage B v2: web-check the six prior-art claims of design section 12 (coord) | ?
 - G9: fix APPLIED 21:3x (.before_api; parse 0; dry run ready); RUNNING in chain 7 ... | ?
 - w7 BUILT 21:4x (src_w7 = w6 + patch_w7_defaults.py: M1, S2 RR_MOTION_READ stays ... | ?
 - G1: ATN answers run / variant (digest Q11); then M1-M4 + w7 build + 42 runs | ?
@@ -21588,7 +21587,8 @@ heading text are in HANDOFF_ARCHIVE.md)
                 2 ep8p2 pair yes, 3 a64_ab patch yes, 4 3 helpers at 15 task threads else game loop, 5 by numbers, 6 On if fps >=
                 ep8 else Off + ASK ATN if slower, 7 lever 3 by rule, 8 coord web-checks 6 claims, 9 SPF parked (box goes).
           - [ ] Stage B v2 build: Fable 5.2 Medium implementers (design section 8), other account; then P15' in batch 3 (coord)
-          - [ ] Stage B v2: web-check the six prior-art claims of design section 12 (coord)
+          - [x] Stage B v2 prior art CHECKED 11-30 (design addendum): Box2D v3 / Jolt PARTLY (credits kept, wording fixed),
+                oneTBB HELD (reserved_slots), PhysX UNVERIFIED (out of credits), UE4 UNVERIFIABLE (citation removed; ours)
           - [x] G10 RE-JUDGED 21:3x (no rerun): verdict round 6 DDD254AC (pools from the profile, own frames; .r5 kept),
                 SELF-TEST PASS, $VerdictPin re-pinned (g10_job.ps1.before_r6), dry run 0. results_20261129_173600\verdict_pools.txt:
                 NO RESET in 8 x 600 frames per arm, pools flat 704 meshes / 109 MB, nowait 4053 / 4096 overlapped, CPU wait
@@ -21659,6 +21659,12 @@ heading text are in HANDOFF_ARCHIVE.md)
         - [ ] G5 next run = a SWEEP (ATN 11-30: a deterministic way to the best size): rule B in code + cells 1.5 / 2 / 3 / 4 / 6 m
               of the ONION's base cell (we already use RTXDI's Onion, rt_d3d12.hpp:4376-4381 / :5283 REGIR_CELL_SIZE 2 m; RTXDI's
               sample passes slider x 0.5 to Onion = 0.5 m default, LightingPasses.cpp:518): 1 / 1.5 / 2 / 3 / 4 / 6 m, ~30 GPU min (trace_)
+              11-30 coord: the Onion has a FIXED 2253 cells, so the base size only trades near detail for REACH (145 cells:
+              0.5 m -> 72 m, 1 m -> 145 m, 2 m -> 290 m, 4 m -> 580 m; past it lights are picked uniformly). c05 / c1 lost
+              ONLY in the bands past their reach. So the deterministic answer = the reach the GAME needs (how far our lit
+              torches go from the camera in real battles), not a sweep in a 290 m scene; RTXDI's other knob = more
+              coverage layers (reach grows, near cells stay small). [ ] measure torch distances in recordings, then
+              size (and / or layers) by rule; the sweep only confirms. ASK ATN which way.
         - [ ] G1 v2: apply M1-M4 / S1 / S5, w7 switch-off check, 42 runs (~10-20 GPU min) (j23p2_ / trace_ / coord)
         - [ ] G5 ref_compare BANDS (j23p2_ H6): ref_compare.py needs near / mid / far masks from harness_reach.bin (the
           3-line text in scratch\j23p2_\handback.md); without it G5 = INVALID (fail-closed). Owner: coord -> trace_
