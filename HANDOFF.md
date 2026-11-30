@@ -21726,6 +21726,12 @@ heading text are in HANDOFF_ARCHIVE.md)
           ~10 min, 3.76 GB) only on exit 0. Left: k1 S2 / S3 noted, k2 S6 not done, w8 not installed into pdi1_harness_src.
           w8 proof 22:22-22:23: PROVEN, 4 / 4 pairs EQUAL + A/A EQUAL (base soft / nrd self-tests '6 failed' in w7 and w8
           alike). G1 v2 job STARTED 22:2x (log g1v2_\g1_job_run.txt).
+          G1 v2 RAN 22:24-22:28: VERDICT REVIEW (exit 4; scene_\g1\results_20261130_222331\verdict.txt), precheck + A/A + part A
+          all as wanted, not slower (12.6 vs 13.6 ms). Shipped TRACE_NEAREST_PASSED vs old 65th-crossing control, mean |x - exact|
+          bytes: r (leaves only, 9.4 % screen) 225.7 -> 8.3 CLOSER; s005 soft 104.5 -> 107.6 FARTHER, nrd 96.2 -> 96.0 SAME;
+          s05 soft 3.7 -> 86.7, nrd 2.6 -> 66.9 FARTHER (0.7-1.4 % screen). = shipped fix LEAKS LIGHT through a solid behind
+          >= 65 leaf crossings (always lighter). [ ] numbers to ATN; coord suggestion: after the bench design a fallback (at the
+          cap: opaque-only continuation ray so solids still occlude; prior-art search first), then G1 v3 on the same scenes.
           rtrefl0_ DONE 22:5x (scratch\rtrefl0_\census.md + capture_requests.md + handback.md; read only): forms Rome II CUBE
           (12 slm), Troy CUBE_ARRAY (4 slm + 4 skin), Pharaoh CUBE_ARRAY_MARCH (3 slm + 4 skin); t46 / t47 / t48 / cb10 free
           everywhere; register after anti_aliasing::Install, before light_bounce::Install. DESIGN FIXES: Rome II AO is a mad
