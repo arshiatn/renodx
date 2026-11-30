@@ -63,7 +63,8 @@ Dxc -nologo -T cs_6_9 -E main -O3 @regir -D REFLECT_RESERVOIR -D OPACITY_MICROMA
 # Lean Reuse (REUSE_LEAN: the reuse's neighbours with fewer fetches), Near Reuse (REUSE_NEAR: fewer, nearer neighbours),
 # the reflections of one sample a pixel (REFLECT_ONE_SAMPLE) and the paths of one ray a texel (PATH_ONE_SAMPLE): the same
 # picture in fewer registers; Balanced ReSTIR Light's reuse (REUSE_BALANCED: G1 Basic; REUSE_BALANCED_RAYTRACED: G1
-# Raytraced) as each of the four reuse builds.
+# Raytraced) as each of the four reuse builds; Grazing-Angle Reflections' twins of the reflections, of their one sample a pixel and of
+# Own ReSTIR's reservoirs (rt_path.hlsli BACK_FACING_COSINE at 0.05, RTXPT's; the builds above keep 1e-3).
 # RENODX_TW_REFERENCE_BUILD set: ReSTIR GI's test switches' too (REUSE_TESTS: the paths and the
 # reuse with PT DI step 2's suspects and bias correction, rt_path.hlsli REUSE_SUSPECTS; tests only, a player's helper has none).
 $variants = @(@('rt_path', 'TORCHES_IN_BOUNCE REUSE', 'rt_reuse_lights', 'RT_REUSE_LIGHTS'), @('rt_lights', 'TORCHES_IN_BOUNCE', 'rt_lights_bounce', 'RT_LIGHTS_BOUNCE'),
@@ -76,7 +77,10 @@ $variants = @(@('rt_path', 'TORCHES_IN_BOUNCE REUSE', 'rt_reuse_lights', 'RT_REU
               @('rt_path', 'REUSE_BALANCED_RAYTRACED TORCHES_IN_BOUNCE REUSE', 'rt_reuse_lights_balanced_raytraced', 'RT_REUSE_LIGHTS_BALANCED_RAYTRACED'),
               @('rt_path', 'REUSE_BALANCED_RAYTRACED REUSE_LEAN REUSE', 'rt_reuse_lean_balanced_raytraced', 'RT_REUSE_LEAN_BALANCED_RAYTRACED'),
               @('rt_path', 'REUSE_BALANCED_RAYTRACED REUSE_NEAR REUSE', 'rt_reuse_near_balanced_raytraced', 'RT_REUSE_NEAR_BALANCED_RAYTRACED'),
-              @('rt_path', 'REFLECT_ONE_SAMPLE REFLECT', 'rt_reflect_one', 'RT_REFLECT_ONE'), @('rt_path', 'PATH_ONE_SAMPLE', 'rt_path_one', 'RT_PATH_ONE'))
+              @('rt_path', 'REFLECT_ONE_SAMPLE REFLECT', 'rt_reflect_one', 'RT_REFLECT_ONE'), @('rt_path', 'PATH_ONE_SAMPLE', 'rt_path_one', 'RT_PATH_ONE'),
+              @('rt_path', 'REFLECT BACK_FACING_COSINE=0.05f', 'rt_reflect_graze', 'RT_REFLECT_GRAZE'),
+              @('rt_path', 'REFLECT_ONE_SAMPLE REFLECT BACK_FACING_COSINE=0.05f', 'rt_reflect_one_graze', 'RT_REFLECT_ONE_GRAZE'),
+              @('rt_path', 'REFLECT_RESERVOIR BACK_FACING_COSINE=0.05f', 'rt_reflect_reservoir_graze', 'RT_REFLECT_RESERVOIR_GRAZE'))
 Remove-Item "$out\rt_path_tests.h", "$out\rt_path_tests_omm.h", "$out\rt_reuse_tests.h", "$out\rt_reuse_tests_omm.h" -ErrorAction SilentlyContinue
 if ($env:RENODX_TW_REFERENCE_BUILD) {
   $variants += @(@('rt_path', 'REUSE_TESTS', 'rt_path_tests', 'RT_PATH_TESTS'), @('rt_path', 'REUSE_TESTS REUSE', 'rt_reuse_tests', 'RT_REUSE_TESTS'))

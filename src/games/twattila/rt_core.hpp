@@ -130,6 +130,7 @@ struct Settings {
   // RT_REFLECTIONS_SQUARED_LOBE.
   bool reflection_squared_lobe = false;
   bool reflection_fog = false;  // RT_REFLECTIONS_FOG (the host writes the fog: rt_leg_fog.hlsli)
+  bool reflection_graze = false;  // Grazing-Angle Reflections (Experimental): dlaa_bridge.h RT_REFLECTION_GRAZE
   // The local lights' shadows (bridge v9): of the lights the game's light draws had (AddLocalLight) the last frame's
   // nearest and brightest go with the trace; their lit bits and positions for the light draws: BindLocalLights. At most
   // `light_count` of them (v31: up to RT_ALL_LIGHTS, each 8 x 8 tile its own RT_MAX_LIGHTS), those within `light_range`
@@ -4269,6 +4270,7 @@ inline std::array<ID3D11ShaderResourceView*, 2> Reflections(ID3D11DeviceContext*
                  // Only over the scene's light before its fog (this pass's buffer, or the Light Bounce's prepared light): last
                  // frame's picture has its fog in it.
                  | ((runtime.settings.reflection_fog && (light_copied || runtime.bounced_frame == runtime.frame)) ? dlaa_bridge::RT_REFLECTIONS_FOG : 0u),
+        .reflection_flags = (runtime.settings.reflection_graze ? dlaa_bridge::RT_REFLECTION_GRAZE : 0u),
         .samples = runtime.settings.reflection_samples,
         .bounces = runtime.settings.path_tracing ? runtime.settings.path_bounces : 0u,
         .range = runtime.settings.light_bounce_range * internal::RangeScale(),

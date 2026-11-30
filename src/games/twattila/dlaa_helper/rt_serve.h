@@ -412,7 +412,7 @@ struct SharedField {
   SharedMember member;
   uint32_t version = 0;
 };
-inline constexpr std::array<SharedField, 17> SHARED_FIELDS = {{
+inline constexpr std::array<SharedField, 18> SHARED_FIELDS = {{
     {.name = "rt_shadow_rays", .member = &dlaa_bridge::Shared::rt_shadow_rays},
     {.name = "rt_sun_softness", .member = &dlaa_bridge::Shared::rt_sun_softness},
     {.name = "rt_light_size", .member = &dlaa_bridge::Shared::rt_light_size},
@@ -430,6 +430,7 @@ inline constexpr std::array<SharedField, 17> SHARED_FIELDS = {{
     {.name = "rt_light_count", .member = &dlaa_bridge::Shared::rt_light_count},
     {.name = "rt_path_flags", .member = &dlaa_bridge::Shared::rt_path_flags},
     {.name = "rt_restir_flags", .member = &dlaa_bridge::Shared::rt_restir_flags, .version = 32},
+    {.name = "rt_reflection_flags", .member = &dlaa_bridge::Shared::rt_reflection_flags, .version = 33},
 }};
 inline constexpr std::array<std::string_view, 3> REQUEST_KINDS = {"trace", "bounce", "reflections"};  // rt_request 1, 2, 3
 struct FieldEdit {

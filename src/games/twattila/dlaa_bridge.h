@@ -330,6 +330,10 @@ constexpr uint32_t RT_PATH_REUSE_BALANCED = 1u << 28;
 // With RT_PATH_REUSE_BALANCED, Balanced ReSTIR Light Raytraced (older helpers ignore it: Basic): a neighbour could have made
 // the merge's sample only where it sees the sample's surface (RTXDI's ray-traced bias correction, one shadow ray a neighbour).
 constexpr uint32_t RT_PATH_REUSE_BALANCED_RAYTRACED = 1u << 29;
+// Reflection flags (Shared::rt_reflection_flags, a reflections request's; older helpers ignore them). Grazing-Angle
+// Reflections (Experimental): a pixel's lobe turned toward the view up to n.v 0.05, not 1e-3 (the helper's reflection
+// builds with rt_path.hlsli's BACK_FACING_COSINE at 0.05: RTXPT's start).
+constexpr uint32_t RT_REFLECTION_GRAZE = 1;
 // Scene flags (Shared::rt_scene_flags, a trace request's). Smoke BLAS Fast Build (helpers before 113 ignore it): the smoke's
 // BLAS, built anew each request, built for a fast build, not fast rays (which particles a ray meets first, and so counts, can
 // change: Smoke Shadow Quality's count).
@@ -613,9 +617,10 @@ struct Shared {
   // The addon's (v33, at the start and with every request; older addons: none, 1): the game's view-space unit in
   // metres, FSR's viewSpaceToMetersFactor (src: FSR SDK 2.4.0 ffx_upscale.h:110, ffx_framegeneration.h:241, "The scale
   // factor to convert view space units to meters"): 1 for the games in metres, 0.01 for Unreal's and R.U.S.E.'s
-  // centimetres, WH3's campaign map 1 / its metre. Then four free bytes (0).
+  // centimetres, WH3's campaign map 1 / its metre.
   float metres_per_unit = 1.f;
-  uint32_t free_v33 = 0;
+  // The addon's (in v33's padding; an older v33 addon leaves it 0: none): RT_REFLECTION_* in a reflections request.
+  uint32_t rt_reflection_flags = 0;
 };
 
 // The block's size for a version (an older addon's ends earlier).
@@ -650,7 +655,7 @@ static_assert(offsetof(Shared, rt_light_surface) == offsetof(Shared, rt_restir_f
               "no padding before v32's 64-bit handle in the 32- and 64-bit builds");
 static_assert(SharedBytes(32) == offsetof(Shared, rt_di_light) + sizeof(Shared::rt_di_light),
               "v33 starts right after v32's block");
-static_assert(sizeof(Shared) == offsetof(Shared, free_v33) + sizeof(uint32_t),
+static_assert(sizeof(Shared) == offsetof(Shared, rt_reflection_flags) + sizeof(uint32_t),
               "the block ends at its last field in both builds");
 
 // The helper's exit codes (not in the block: no version), each end of its own (dlaa_helper/main.cpp) and the addon's

@@ -125,6 +125,7 @@ struct ReflectRequest {
   uint32_t width = 0;
   uint32_t height = 0;
   uint32_t flags = 0;
+  uint32_t reflection_flags = 0;  // Shared::rt_reflection_flags: RT_REFLECTION_*
   uint32_t samples = 1;
   uint32_t bounces = 1;
   float range = 10.f;
@@ -1436,6 +1437,7 @@ inline bool TraceReflections(ID3D11DeviceContext* context, const ReflectRequest&
     shared->rt_width = request.width;
     shared->rt_height = request.height;
     shared->rt_path_flags = request.flags | (bridge.color_square_root ? RT_PATH_COLOR_SQUARE_ROOT : 0u);
+    shared->rt_reflection_flags = request.reflection_flags;
     shared->rt_path_bounces = request.bounces;
     shared->rt_path_samples = request.samples;
     shared->rt_bounce_range = request.range;
