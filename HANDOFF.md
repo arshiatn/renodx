@@ -21749,6 +21749,14 @@ heading text are in HANDOFF_ARCHIVE.md)
           g1c_ (G1 helper code C, Opus High, new branch scene__g1c from scene__1129 in a new worktree; GPU jobs keep
           scene__1129 / scene__g6_test); rr1_ (RT reflections step 1 design check, Opus xHigh, no code). Files: no overlap
           (rt_smoke* / rt_core.hpp vs rt_scene.hlsli; rr1_ read only).
+          g1c_ DONE 00:5x (scratch\g1c_\handback.md): branch scene__g1c c8ef196dd (worktree .claude\worktrees\g1c_; links bin,
+          external\*, build\downloads), no merge. TRACE_NEAREST_REACHING (65th..256th candidate, then one CULL_NON_OPAQUE
+          re-trace + one Proceed()) at :139 / :164 / :210; :118 / TRACE_TESTED / TRACE_SURFACE_TESTED unchanged; [N6] fallback
+          TAKEN (shared-loop shape changed rt_bounce.h: DXC did not fold) = own loop, marked deviation. Headers: fb vs shipped and
+          fb_noc vs fb differ only in rt_trace.h / rt_trace_omm.h; exact + ctl65 byte-equal on 116. Helpers fb 4D164854, fb_noc
+          8C5CBF41 (g1c_\b\<arm>\); g1v3_job needs no edit (-HelperFb / -HelperFbSha / -HelperFbNoc / -HelperFbNocSha);
+          dry run exit 0 (81 runs, 5.94 GB). kg1c_ (Opus xHigh key) RUNNING -> [ ] Sonnet High -> [ ] w9 proof (~2 GPU min) +
+          G1 v3 (~12 GPU min) after gpu_chain_1201.
           gpuj_ DONE 22:3x (scratch\gpuj_\handback.md): G6 (g6_job 895AD67F, -Out g6_w7, prep_runs re-run) + X20 (x20_nv9_job
           770A98F9, -Out x20_nv9_w7 / x20_nv9d_w7) pinned to harness w7 E4F529B4, dry runs 0, -Out guards exit 7. Stop rule (exit 6
           on empty stdout / hang / script error) added to x19 2D6689AC, g4 E1C83938, j0 599DC2AC, x08 2CCD7167, osr2_hw D7750498,
