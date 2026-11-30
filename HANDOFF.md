@@ -21722,6 +21722,11 @@ heading text are in HANDOFF_ARCHIVE.md)
           fx48_ GO WITH CHANGES 01:1x (no MUST; default + bridge + fallback verified; Tales / Expeditions / Divinity 2 row works,
           keep). Coord: twins built LAZILY on first graze request (SHOULD 2), log on twin failure, run page_dump / parity /
           test/tw_* (SHOULD 1). x48_ fix round RUNNING.
+          x48_ fix round DONE 00:3x: commit 5e092127c (rt_d3d12.hpp only): twins built lazily on the first graze request (all-or-
+          none, retry after device loss), one failure log line, includes aligned; default headers byte-identical; helper 9629401c;
+          page dumps SAME but the new row (a64 rows shift by one; s2 dump exe crashes 0xC0000005 in its buttons section since 11-25
+          -> [ ] owner); parity: new key = one OPEN line each in Divinity 1 + Ryse ([ ] ledger lines from x48_ handback after
+          merge); tests 13/13 PASS; static checks unchanged. fx48b_ (Sonnet check of the fix commit) RUNNING -> merge.
           gpuj_ DONE 22:3x (scratch\gpuj_\handback.md): G6 (g6_job 895AD67F, -Out g6_w7, prep_runs re-run) + X20 (x20_nv9_job
           770A98F9, -Out x20_nv9_w7 / x20_nv9d_w7) pinned to harness w7 E4F529B4, dry runs 0, -Out guards exit 7. Stop rule (exit 6
           on empty stdout / hang / script error) added to x19 2D6689AC, g4 E1C83938, j0 599DC2AC, x08 2CCD7167, osr2_hw D7750498,
