@@ -21619,7 +21619,9 @@ heading text are in HANDOFF_ARCHIVE.md)
                 PASS, no crash. Pairs x0.996 / 0.954 / 0.966 / 0.968 -> R x0.9711 (spread 0.042, not noisy), pooled x0.972 (real time
                 x0.963, slow x0.980); A/A x1.020 / 0.993 / 0.975 / 0.997. Step x0.917 PASS, seg 29 22.16 vs 31.03 PASS. Steps/s 10.34 vs
                 9.84, slow motion 56 vs 64 %. VERDICT (registered): R < 1.000 -> Stage B row stays hidden / Off; numbers to ATN.
-                [ ] ATN: keep Off (rec) / other; the flat part = design section 5 (last ride analysts can read it).
+                [x] ATN 11-30 ~16:3x: real battle speed beats 3 % fps; Stage B stays hidden / Off UNTIL the last ride decides whether
+                we need it to get out of slow motion (it cuts slow motion 64 -> 56 %, steps/s 9.84 -> 10.34, fps x0.971). [ ] last ride:
+                decide Stage B with the full slow-motion picture (coord + ATN).
                 [x] Patch h (step 6) APPLIED to a64_ab.ps1 e3d09ce4 -> e70a092a (backup .bak_sb2h_20261130; scratch\sb2p_\patch_h.py):
                 kinds ep8bc16 / ep8bp2, ContactCores key row, lines P15' + pair; dry runs exit 0, self-test ok every arm, 7 starts
                 in order. [ ] merge sb2_1130 after the fix round -> main-tree plugin build + sidecar -> smoke -> P15' + pair.
