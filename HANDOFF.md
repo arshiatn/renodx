@@ -21798,6 +21798,8 @@ heading text are in HANDOFF_ARCHIVE.md)
           w3p2b RAN 01:2x-01:3x: VERDICT PASS (exit 0): gated X04 (box ring) + X11 (ambient, reflection) controls CAUGHT, null
           checks clean; report-only rows reproduce G3 (whole contact +0.10 %, wall foot +0.49 %, x4 boxes -0.19 %, X11 rows / dark
           -0.18..-0.26 %). -> G3's two misses closed: the gate set is complete. proof_w9 STARTED 01:3x.
+          proof_w9 RAN 00:04-00:05 12-01: PROVEN, w9 = w8 with the switch unset (4 / 4 + A/A EQUAL). (Coord time note: the
+          '01:xx' stamps in the lines above since g1fb_ rev 2 are wrong guesses; real times were ~23:4x-00:0x.)
           smk2_ DONE 23:5x (design.md addendum '11-30 b'; scratch\smk2_\handback.md): trigger reading = NET signed level mass error
           (max 0.719 % on V0 -> not met -> V1 runs NO two-word arm; binds every later census; V0 text fix: max abs 4.14 %). V2 rule =
           cumulative prefix-sum rounding (Knuth 1995 / Doerr 2004): exact totals, never negative, ~5 ALU / voxel; pre-registered CPU
