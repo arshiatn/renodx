@@ -21682,7 +21682,19 @@ heading text are in HANDOFF_ARCHIVE.md)
         - [ ] WARP crash: run_brief stage 0-4 (4 dumps with cdb + public symbols, HIDDEN/exact request, REPLAYABLE); CPU only
         - [ ] WARP crash: apply corrections.md (HANDOFF :21616, :21093, j23p2_ :106/:229) + warp_scripts.diff
         - [ ] r6: P0 write check, w8a (X0 + stamps), WPR capture, w8b (X1/X3); ATN: X6 + helper H1 (-1.14 s a run)
-        - [ ] Last ride: key the 16-edit patch g diff (untested), ATN Q1/Q5/Q8, P1 rehearsal, starts after batch 3
+        - [ ] Last ride: key the 16-edit patch g diff (untested), ATN Q1/Q5/Q8, P1 rehearsal, starts after batch 3 (batch 3 DONE 11-30)
+          ATN 11-30 ~16:4x: EVERYTHING non-Fable on the SUBSCRIPTION (analysts too); Fable ONLY on the API credit (~$200):
+          lcr critic + Fable designs + Fable Medium implementers. Prep STARTED 16:5x:
+          - [ ] rlrg_ (Opus xHigh key of patch g vs the LIVE a64_ab 20a4e101, after patches h / i) RUNNING -> Sonnet final
+          - [x] P1b: E64-pt (20261128_065848_Smoke) - attila64.exe presents on its one swapchain as in DLAA / RT (66,777 vs
+                65,907); PresentMon filtered attila64.exe; T8 uses the game's presents
+          - [ ] tbl_ P1 rehearsal (Opus High, scratch\tbl_\brief_p1.md, data D:\RenoDX_refs\lastride) RUNNING
+          - [x] P5 disk: D: 763 GB free (job ~57 GB). P6: rt_stage = 11-28 set (plain + recorder from 129a0246c, sha256.txt);
+                49 helper commits since (docs + test switches + player DRED default); keep the batch-2-proven stage unless coord
+                finds a shipped-bytes change
+          - [ ] P3 symbols: NO PDBs are built for the plugin (build.ps1) or the helpers (b1128 / b1128rec): T11 'our modules by
+                PDB function' needs them -> PDB builds (clang-cl /Zi + /DEBUG, same /O2) staged before the captures (coord; ask ATN)
+          - [ ] P4 CPU Set Setter line from patch g's dry run; CHECK box (H24, PK1-64 U1 / U2, PT rows, allocator line)
         - [ ] Smoke shadows: V0 CPU fit now, Sonnet check of Rev 1, Q4 bridge (coord), V1 ~5 GPU min, ATN Q1-Q3 by eye
         - [ ] RT reflections TW: step 0 census (45-60 min read only); ATN decision 4; steps 1-8 wait for unified PT
         - [ ] play_bounce_rays + OMM comment diffs by Edit in the next helper commit; multi-ray timing under Nsight later
