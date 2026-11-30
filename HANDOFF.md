@@ -21587,7 +21587,7 @@ heading text are in HANDOFF_ARCHIVE.md)
                 2 ep8p2 pair yes, 3 a64_ab patch yes, 4 3 helpers at 15 task threads else game loop, 5 by numbers, 6 On if fps >=
                 ep8 else Off + ASK ATN if slower, 7 lever 3 by rule, 8 coord web-checks 6 claims, 9 SPF parked (box goes).
           - [ ] Stage B v2 build NOW, Fable 5.2 Medium as designed (ATN 11-30 10:5x: he runs it in two API-key sessions,
-                run_api_job.ps1 -Interactive -Model claude-fable-5-2 -Effort medium; the Opus start was stopped before any
+                headless run_api_job.ps1 -Jobs sb2a / sb2b (worktrees moved to D:/RenoDX_wt); Opus start stopped before any
                 edit). In parallel: A = steps 1, 3, 4 (sb2_\brief.md, worktree sb2_ / sb2_1130), B = step 2 (brief_b.md,
                 worktree sb2b_ / sb2b_1130, A cherry-picks it before step 3). Then step 5 reviews (Opus xHigh, Sonnet High
                 final, fix round), step 6 a64_ab patch (verified copy, sha-gated, dry run), step 7 smoke + P15' (coord)
