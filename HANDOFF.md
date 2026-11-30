@@ -21827,6 +21827,12 @@ heading text are in HANDOFF_ARCHIVE.md)
           reach rule ('A NOT REACHED' = REVIEW); one Proceed(); dv8 RTXDI deviation; holds with micromaps off (OMM Leaves off /
           no DXR 1.2). g1v3h_ (Opus High: harness w9 + WARP proof + g1v3_job / verdict) STARTED; helper code C after x48_ merges.
           [ ] boxes: TRACE_SURFACE_TESTED leak (own gate), NearestBlocker :118 on shipped bounds (note), Occluded's cap (wave 3).
+          g1v3h_ DONE 01:3x (scratch\g1v3h_\handback.md): harness w9 4K 002EB189 (roof key 422; 421 = AO_RIBS), WARP: unset w8 ==
+          w9, set r != rb; roof certificate 720 / 298 rays. WATCH: on WARP fixed leaks past the roof on 12.1 % of the box (R1 needs
+          20 %) -> may be 'rb NOT REACHED' = REVIEW. g1v3_verdict 96AB6057 self-test 45/45; g1v3_job 062A579B (81 runs, 5.94 GB,
+          helpers fb / fb_noc as pinned params, placeholder -> exit 7); proof_w9.ps1 DCEB15C6. Agent's open choices (coord checks
+          with the G1 v3 key): no-differ tag = NOT REACHED; rb counts only when R1 reached; T0 SUN_SOFTNESS 0.5. [ ] proof_w9
+          (~2 GPU min) after w3p2b; [ ] helper code C (after x48_ merge) -> keys -> G1 v3 (~12 GPU min).
           rtrefl0_ DONE 22:5x (scratch\rtrefl0_\census.md + capture_requests.md + handback.md; read only): forms Rome II CUBE
           (12 slm), Troy CUBE_ARRAY (4 slm + 4 skin), Pharaoh CUBE_ARRAY_MARCH (3 slm + 4 skin); t46 / t47 / t48 / cb10 free
           everywhere; register after anti_aliasing::Install, before light_bounce::Install. DESIGN FIXES: Rome II AO is a mad
