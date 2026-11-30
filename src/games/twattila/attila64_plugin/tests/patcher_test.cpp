@@ -22,6 +22,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <fstream>
 #include <initializer_list>
@@ -1613,7 +1614,23 @@ int wmain(int argc, wchar_t** argv) {
     }
   };
   const auto init_copy = [&](const wchar_t* folder, const wchar_t* file_name, const LoaderApi& case_api) {
-    const Plugin plugin = LoadPlugin(copy_plugin(folder, file_name).c_str());
+    // The load's own error is read before anything prints. A copy that does not load (seen: the fresh file not found
+    // right after its copy) leaves no block to read, and every case after it reads one: the run ends here, with its
+    // FAIL lines flushed and the failures as the exit code.
+    const std::wstring dll_path = copy_plugin(folder, file_name);
+    const HMODULE loaded = LoadLibraryW(dll_path.c_str());
+    const DWORD load_error = (loaded != nullptr) ? DWORD{ERROR_SUCCESS} : GetLastError();
+    const Plugin plugin = (loaded != nullptr) ? LoadPlugin(dll_path.c_str()) : Plugin{};
+    if (loaded != nullptr) {
+      FreeLibrary(loaded);  // LoadPlugin holds its own reference
+    }
+    if (plugin.init == nullptr) {
+      Expect(false, "dll: a copy of the plugin DLL loads with its three exports");
+      std::printf("FAIL: plugin DLL %ls, load error %lu: the run stops here\n", dll_path.c_str(), load_error);
+      std::printf("FAIL: %d checks, %d failure(s)\n", checks, failures);
+      std::fflush(stdout);
+      std::exit(failures);
+    }
     log_lines.clear();
     return std::pair{plugin, (plugin.init != nullptr) ? plugin.init(&case_api) : -1};
   };

@@ -3108,7 +3108,8 @@ static uint32_t RunRegionShare(uint32_t slot) noexcept {
             // The reach test with the game's own addition: once per side that adds, in a wide pair only. Still a
             // superset of the game's compare: abs(r0) + abs(r1) + abs(C) x sides >= abs(r0 + r1 + C x sides).
             const double reach = object_radius + std::fabs(double{At<float>(record, RECORD_RADIUS)})
-                                 + (wide ? (own_addition + ((At<uint8_t>(record, RECORD_ADDS) != 0) ? addition : 0.0)) : 0.0);
+                                 + (wide ? (own_addition + ((At<uint8_t>(record, RECORD_ADDS) != 0) ? addition : 0.0))
+                                         : 0.0);
             const float x_distance = At<float>(record, RECORD_X) - object_x;
             const float z_distance = At<float>(record, RECORD_Z) - object_z;
             const double distance_squared = (double{x_distance} * x_distance) + (double{z_distance} * z_distance);
@@ -3126,7 +3127,8 @@ static uint32_t RunRegionShare(uint32_t slot) noexcept {
             // not return early. The hint only proposes a place; the compare with this region's own list decides, and
             // a stale, shared or missing hint keeps the node.
             const uint32_t hint = contact_hints[id % HINT_COUNT];
-            if (hint != 0 && hint <= place && contact.objects[hint - 1] == static_cast<uint8_t*>(record) - OBJECT_RECORD) {
+            if (hint != 0 && hint <= place
+                && contact.objects[hint - 1] == static_cast<uint8_t*>(record) - OBJECT_RECORD) {
               drop = DROP_ORDER;
             }
           }

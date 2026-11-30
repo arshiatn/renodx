@@ -626,7 +626,7 @@ static void OnStepStart(Block* shared, const LoaderApi& api) noexcept {
       // and FAILED stay for the session (no second pick) and end the render part with the battle part.
       state.shared = shared;
       state.api = &api;
-      const auto refuse = [&](CoreState gate, DWORD error, const char* failed_call) {
+      const auto refuse = [&](CoreState gate, DWORD error, const char* call) {
         Publish(&state, gate, 0, 0, 0, error);
         if (!StaysForSession(state.render_state)) {
           PublishRender(&state, CORE_WITH_BATTLE, 0, 0, ERROR_SUCCESS);
@@ -643,7 +643,7 @@ static void OnStepStart(Block* shared, const LoaderApi& api) noexcept {
                           "renodx_attila64: battle core: not used: more than 64 logical CPUs, or processor groups");
             break;
           default:
-            std::snprintf(change_line, sizeof(change_line), FAILED_FORMAT, failed_call, error);
+            std::snprintf(change_line, sizeof(change_line), FAILED_FORMAT, call, error);
             break;
         }
       };
@@ -759,14 +759,14 @@ static void OnStepStart(Block* shared, const LoaderApi& api) noexcept {
       state.step_tid = GetCurrentThreadId();
       ULONG selected_count = 0;
       GROUP_AFFINITY thread_affinity = {};
-      DWORD_PTR process_affinity = 0;
+      DWORD_PTR affinity_now = 0;
       DWORD_PTR system_affinity = 0;
       // A fresh handle per thread: a thread id may be used again.
       HANDLE self = nullptr;
       if (GetThreadSelectedCpuSets(GetCurrentThread(), nullptr, 0, &selected_count) == FALSE || selected_count != 0
           || GetThreadGroupAffinity(GetCurrentThread(), &thread_affinity) == FALSE
-          || GetProcessAffinityMask(GetCurrentProcess(), &process_affinity, &system_affinity) == FALSE
-          || thread_affinity.Mask != process_affinity) {
+          || GetProcessAffinityMask(GetCurrentProcess(), &affinity_now, &system_affinity) == FALSE
+          || thread_affinity.Mask != affinity_now) {
         if (!state.own_rule_logged) {
           state.own_rule_logged = true;
           std::snprintf(thread_line, sizeof(thread_line),
