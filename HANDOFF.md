@@ -21593,7 +21593,13 @@ heading text are in HANDOFF_ARCHIVE.md)
                 final, fix round), step 6 a64_ab patch (verified copy, sha-gated, dry run), step 7 smoke + P15' (coord)
           - [x] 11-30 11:33 sb2a / sb2b DONE (Fable 5.2 Medium, ~45 min): A fa0710519 step 1 (46/46 mutants), d2de571fe = B 9af0bf1e9
                 step 2, 4f2a20e4f step 3; step 4 build.ps1 -Test exit 0, DLL e2ec6f38; branch sb2_1130 (D:/RenoDX_wt/sb2_). Open: patcher_test
-                crash 1 in 14 (handback). [ ] rsb2_ review Opus xHigh STARTED 11:4x -> Sonnet High final -> Fable fix round (sb2a)
+                crash 1 in 14 (handback). 
+                rsb2_ (Opus xHigh) GO, 0 MUST: SHOULD patcher_test null block after a failed load (test-only; crash = harness flake,
+                STATUS_DLL_NOT_FOUND on the fresh copy, 1 in 20, older than this work); NITs 2 lines > 120, 2 shadowed names, 2 design-text
+                fixes (hint mutant not equivalent; 3.2 7900X3D row = ACTIVE). [ ] fsb2_ Sonnet High final RUNNING -> Fable fix round.
+                [x] Patch h (step 6) APPLIED to a64_ab.ps1 e3d09ce4 -> e70a092a (backup .bak_sb2h_20261130; scratch\sb2p_\patch_h.py):
+                kinds ep8bc16 / ep8bp2, ContactCores key row, lines P15' + pair; dry runs exit 0, self-test ok every arm, 7 starts
+                in order. [ ] merge sb2_1130 after the fix round -> main-tree plugin build + sidecar -> smoke -> P15' + pair.
           - [x] Stage B v2 prior art CHECKED 11-30 (design addendum): Box2D v3 / Jolt PARTLY (credits kept, wording fixed),
                 oneTBB HELD (reserved_slots), PhysX UNVERIFIED (out of credits), UE4 UNVERIFIABLE (citation removed; ours)
           - [x] G10 RE-JUDGED 21:3x (no rerun): verdict round 6 DDD254AC (pools from the profile, own frames; .r5 kept),
