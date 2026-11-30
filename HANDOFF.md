@@ -777,7 +777,7 @@ Rebuild it when boxes change; the boxes themselves are the record.
 - API JOBS (ATN 17:16: $200 Console credit on each of his two accounts; the key he ... | ?
 - HARNESS W6 (j23p2_ round 6 STOPPED for usage 17:28 at a safe point; SC\j23p2_\ha ... | ?
 - API digest boxes (coord unless named; digest section 4): | ?
-- Stage B v2 build NOW on Opus (ATN 11-30 10:3x: bench Stage B before tonight so t ... | ?
+- Stage B v2 build NOW, Fable 5.2 Medium as designed (ATN 11-30 10:5x: he runs it ... | ?
 - G9: fix APPLIED 21:3x (.before_api; parse 0; dry run ready); RUNNING in chain 7 ... | ?
 - w7 BUILT 21:4x (src_w7 = w6 + patch_w7_defaults.py: M1, S2 RR_MOTION_READ stays ... | ?
 - G1: ATN answers run / variant (digest Q11); then M1-M4 + w7 build + 42 runs | ?
@@ -21586,10 +21586,11 @@ heading text are in HANDOFF_ARCHIVE.md)
                 RN\handoff_plan\handbacks\sbx__handback.md. [x] ATN decisions 1-9 DECIDED 11-29 (design addendum): 1 P15' 7 starts,
                 2 ep8p2 pair yes, 3 a64_ab patch yes, 4 3 helpers at 15 task threads else game loop, 5 by numbers, 6 On if fps >=
                 ep8 else Off + ASK ATN if slower, 7 lever 3 by rule, 8 coord web-checks 6 claims, 9 SPF parked (box goes).
-          - [ ] Stage B v2 build NOW on Opus (ATN 11-30 10:3x: bench Stage B before tonight so the last ride starts tonight;
-                Fable only for the last ride): sb2_ (Opus 5.5 High, worktree sb2_ / branch sb2_1130) steps 1-3 + step 4 build
-                STARTED 10:4x (testbin\scratch\sb2_\brief.md). Then step 5 reviews (Opus xHigh, Sonnet High final, fix round),
-                step 6 a64_ab patch (verified copy, sha-gated, dry run), step 7 smoke + P15' 7 starts + ep8p2 / ep8bp2 (coord)
+          - [ ] Stage B v2 build NOW, Fable 5.2 Medium as designed (ATN 11-30 10:5x: he runs it in two API-key sessions,
+                run_api_job.ps1 -Interactive -Model claude-fable-5-2 -Effort medium; the Opus start was stopped before any
+                edit). In parallel: A = steps 1, 3, 4 (sb2_\brief.md, worktree sb2_ / sb2_1130), B = step 2 (brief_b.md,
+                worktree sb2b_ / sb2b_1130, A cherry-picks it before step 3). Then step 5 reviews (Opus xHigh, Sonnet High
+                final, fix round), step 6 a64_ab patch (verified copy, sha-gated, dry run), step 7 smoke + P15' (coord)
           - [x] Stage B v2 prior art CHECKED 11-30 (design addendum): Box2D v3 / Jolt PARTLY (credits kept, wording fixed),
                 oneTBB HELD (reserved_slots), PhysX UNVERIFIED (out of credits), UE4 UNVERIFIABLE (citation removed; ours)
           - [x] G10 RE-JUDGED 21:3x (no rerun): verdict round 6 DDD254AC (pools from the profile, own frames; .r5 kept),
