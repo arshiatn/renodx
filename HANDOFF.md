@@ -21698,13 +21698,19 @@ heading text are in HANDOFF_ARCHIVE.md)
           (run_rs_pkg_580efafe exe); helper exe has no rule (as planned). BLOCKER: F12 refuses every w3-path line until G
           (-Smoke -C2 with plugin 40583ab4 + exe 580efafe) runs -> G FIRST, then S0. Test copies (*_nof12, *_lrtest*, dry\)
           + 23 dry-run batch folders in ab_runs: delete on ATN's word. fsg2_ (Sonnet High final) STARTED 22:2x.
+          fsg2_ GO (0 MUST / 0 SHOULD / 4 NIT; scratch\fsg2_\review.md). PATCH G LIVE 22:25: a64_ab.ps1 20a4e101 -> 86ccb451
+          (apply_g2.py; backup a64_ab.ps1.bak_g2_20261130), parse 0, G dry run (-Smoke -ReShade -EnginePlugin -C2) exit 0.
+          After S0: look for the 'LR: ...' line (LR-Gate pass path never ran live) and read log_timed.txt before S1.
+          + 9 more *_AB_dryrun folders (fsg2_): delete on ATN's word.
           g3x_ DONE 22:2x (scratch\g3x_\design.md + handback.md, CPU only): X04 = per-object biases that cancel (left-edge
           box ring +1.44 % in 8/8 pairs, wall foot +0.49, boxes x4 -0.20 -> class net +0.09 %); X11 real but capped ~0.13-0.18 %
           (f16 drift, settles in 60 frames). Coord RULING 22:2x: (a) + (b) together, pre-registered BEFORE new data: X04 read on
           the box-ring mask (x04_box_mask.bin, sign +); floor = min(0.2 %, measured A/A floor) + all 8 pairs same sign; NEW seeds
           HARNESS_FRAME0 = 8000 + 1000k; G3 binaries unchanged (hashes re-checked). [ ] after the bench: scripter (Opus Medium)
           w3p2b_job.ps1 + w3p2b_verdict.py (design s3) -> key Opus xHigh -> Sonnet High -> one lock, ~4.5-6 GPU min, ~5.4 GB
-          D:\RenoDX_refs\w3p2b. [ ] ATN X48: 1e-3 (today, suggested) vs 0.05 -> harness sees 36 of 6.9 M pixels change.
+          D:\RenoDX_refs\w3p2b. [x] ATN X48 22:5x: keep 1e-3 default, ADD 0.05 as a player option (ATN tests later).
+          [ ] after the bench: X48 option (helper rt_path.hlsli BACK_FACING_COSINE / CONTROL_N_DOT_V_CLAMP + DLSS overlay row,
+          all TW games with RT reflections), Opus xHigh + Sonnet High final; no look change at default.
           gpuj_ DONE 22:3x (scratch\gpuj_\handback.md): G6 (g6_job 895AD67F, -Out g6_w7, prep_runs re-run) + X20 (x20_nv9_job
           770A98F9, -Out x20_nv9_w7 / x20_nv9d_w7) pinned to harness w7 E4F529B4, dry runs 0, -Out guards exit 7. Stop rule (exit 6
           on empty stdout / hang / script error) added to x19 2D6689AC, g4 E1C83938, j0 599DC2AC, x08 2CCD7167, osr2_hw D7750498,
