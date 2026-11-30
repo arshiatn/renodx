@@ -21740,6 +21740,7 @@ heading text are in HANDOFF_ARCHIVE.md)
           plain WARP self-checks never run frames 1+. OVERLAPS: WARP runs beside g1v2_ selfcheck / w8 proof / G1 v2 4K runs ->
           pictures byte-judged + A/A EQUAL (OK); G1 v2 timing row (not slower) may be disturbed -> re-check later. [ ] coord
           applies warp_'s HANDOFF corrections (handback section). [ ] ATN: deletes 2.3 GB warp_ runs (keep both cdb.txt).
+          LAST RIDE BATCH STARTED 22:3x (all agents finished): G (-Smoke -ReShade -EnginePlugin -C2) running, log coord_/lr_G_run.txt.
           rtrefl0_ DONE 22:5x (scratch\rtrefl0_\census.md + capture_requests.md + handback.md; read only): forms Rome II CUBE
           (12 slm), Troy CUBE_ARRAY (4 slm + 4 skin), Pharaoh CUBE_ARRAY_MARCH (3 slm + 4 skin); t46 / t47 / t48 / cb10 free
           everywhere; register after anti_aliasing::Install, before light_bounce::Install. DESIGN FIXES: Rome II AO is a mad
