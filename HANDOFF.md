@@ -21727,6 +21727,17 @@ heading text are in HANDOFF_ARCHIVE.md)
           page dumps SAME but the new row (a64 rows shift by one; s2 dump exe crashes 0xC0000005 in its buttons section since 11-25
           -> [ ] owner); parity: new key = one OPEN line each in Divinity 1 + Ryse ([ ] ledger lines from x48_ handback after
           merge); tests 13/13 PASS; static checks unchanged. fx48b_ (Sonnet check of the fix commit) RUNNING -> merge.
+          fx48b_ DONE 00:2x (scratch\fx48b_\review.md): GO WITH CHANGES, no MUST; SHOULD 1 = the twin lambda copied init's
+          pipeline lambda (DRY). Coord fix (uncommitted in the x48_ worktree): one private member MakePso (outside the RECORDER
+          block) used by init (64 calls) and the graze twins (6); rebuild player + RECORDER/REFERENCE test helpers RUNNING ->
+          headers check -> commit -> merge. NITs: first-On PSO hitch unmeasured (expect one hitch; 'made in N ms' later);
+          after a twin failure only the 'off, builds failed' line; no suite covers rt_d3d12.hpp (first-On game run = the proof).
+          tbl2_ DONE 00:1x (scratch\tbl2_\README_pass2.md): T0-T11 for LR1 / LR4 / LR3 / LR2 + deltas LR3->LR4, LR4->LR1 (CPU-set
+          FLAG), query script; FOUND: PresentMon GPU busy wrong in PT-on WPR starts (S1 '65 ms' = ETL 39.6 ms, same as S0);
+          0x7ff00000..0x7ff10000 leaf-only code ~10 % of main on maxed W3 = 'unattributed' (Sol's draw-list sort or PerfFix;
+          [ ] ask the authors); LR1 battle clock jump (116 catch-up steps in one frame). 16 LAST-RIDE ANALYSTS lr01_..lr16_
+          STARTED 00:3x (Opus xHigh, subscription; brief round_notes\attila64\lastride\lr_analyst_brief.md; out
+          lastride\analysis\) -> Fable lcr critic + designs via ATN's PowerShell (API credit).
           gpuj_ DONE 22:3x (scratch\gpuj_\handback.md): G6 (g6_job 895AD67F, -Out g6_w7, prep_runs re-run) + X20 (x20_nv9_job
           770A98F9, -Out x20_nv9_w7 / x20_nv9d_w7) pinned to harness w7 E4F529B4, dry runs 0, -Out guards exit 7. Stop rule (exit 6
           on empty stdout / hang / script error) added to x19 2D6689AC, g4 E1C83938, j0 599DC2AC, x08 2CCD7167, osr2_hw D7750498,
