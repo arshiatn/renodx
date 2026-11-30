@@ -21744,6 +21744,10 @@ heading text are in HANDOFF_ARCHIVE.md)
           G PASS 22:38 (ab_runs\20261130_223142_Smoke, smoke_pass True; plugin 40583ab4, 21 sites applied, clean exit, no WER;
           capture HDR p50 38 nits). S0 (-AB -Arms w3lrrec -ReShade -PerfFix -EnginePlugin -Probe full, dry run 0) STARTED 22:4x,
           log coord_\lr_S0_run.txt. (Coord slip 22:4x: one recursive file search under round_notes, stopped / failed at 120 s.)
+          S0 DONE 22:47 (ab_runs\20261130_224137_AB, valid, no problem; recording D:\RenoDX_archive\recordings\a64_20261130_224137_AB):
+          W3 maxed PT on: 14.7 fps, median 65.1 ms, p99 88.2, GPU busy 39.1 ms, steps/s 7.53, SLOW MOTION 96 %, window 238.8 s;
+          golden same; record B 85 / 100 written; typeperf ran + stopped; recorder helper ready, 0.05 CPUs; probe's known 1 skip
+          (4bf0268, as every batch today). log_timed: nothing unusual. S1 (w3lr -Wpr, dry run 0) STARTED 22:48, log coord_\lr_S1_run.txt.
           rtrefl0_ DONE 22:5x (scratch\rtrefl0_\census.md + capture_requests.md + handback.md; read only): forms Rome II CUBE
           (12 slm), Troy CUBE_ARRAY (4 slm + 4 skin), Pharaoh CUBE_ARRAY_MARCH (3 slm + 4 skin); t46 / t47 / t48 / cb10 free
           everywhere; register after anti_aliasing::Install, before light_bounce::Install. DESIGN FIXES: Rome II AO is a mad
