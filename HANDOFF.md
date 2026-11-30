@@ -21691,10 +21691,21 @@ heading text are in HANDOFF_ARCHIVE.md)
           ATN 11-30 ~22:3x: NO NEW AGENTS after 23:30 (except the Sonnet final of patch g, which the captures need); running
           agents finish (never paused); then the last-ride captures ~00:30-01:00 on a quiet PC (TV stays on); after the bench as
           many parallel agents as the file rules allow. lrgfix_ (patch g fix round: rlrg_ GO WITH CHANGES, 2 MUST / 4 SHOULD) RUNNING.
+          ATN 22:1x: cutoff moved to NOW (22:17): no new agents except the patch g Sonnet final; the batch starts as soon as
+          patch g is applied and the running agents finish.
           - [ ] rlrg_ (Opus xHigh key of patch g vs the LIVE a64_ab 20a4e101, after patches h / i) RUNNING -> Sonnet final
           - [x] P1b: E64-pt (20261128_065848_Smoke) - attila64.exe presents on its one swapchain as in DLAA / RT (66,777 vs
                 65,907); PresentMon filtered attila64.exe; T8 uses the game's presents
-          - [ ] tbl_ P1 rehearsal (Opus High, scratch\tbl_\brief_p1.md, data D:\RenoDX_refs\lastride) RUNNING
+          - [x] tbl_ P1 DONE 11-30 22:1x (handback scratch\tbl_\handback_p1.md; README D:\RenoDX_refs\lastride\tables): W3E
+                reproduces (memcpy 10.43 %, waits 0.277 ms; submission 6.11 % = p6c_'s known slip, verdict holds); lost events 0,
+                CSwitch chains clean. MISSING in ATN's WPR profile: heap, VirtualAlloc, FileIO ops, frequency -> la4 / la8 / lc7
+                from samples + hard faults + mem.csv (profile files are ATN's, not edited); typeperf (patch g E13) = only clock.
+                No kernel symbols (Q5 open). ETW stack-walk cost on main 0.7-3.3 ms a frame (lower bound). 'Unknown' anon code
+                8-14 % of main on OLD-E/1/2 -> T10 range rows needed in pass 2. Main waits reopen on OLD-1 / OLD-2 (7.2 / 3.7 ms).
+                G9 (coord 22:1x): W3 maxed load peak s 180-200 (~91 ms) is outside WPR B 100..160 (78-83 ms); KEEP the
+                pre-registered window (no patch g scope change before the batch); the peak is read from PresentMon / typeperf.
+                [ ] pass 2 (T1-T11, T8 join, T10 owners, query script) after the captures. [ ] ATN: delete 0.52 GB lost_OLD-1.txt
+                + ~1.1 GB extra start subfolders in D:\RenoDX_refs\lastride\starts? (on his word only)
           - [x] P5 disk: D: 763 GB free (job ~57 GB). P6: superseded by the PDB restage below (P3).
           - [x] P3 + P6 DONE 11-30 22:0x-22:1x (ATN: yes, PDB builds). No script edits: CL=/Z7, LINK=/DEBUG:FULL /OPT:REF
                 /OPT:ICF /INCREMENTAL:NO (same /O2 code; plugin .text 0x27e36 = the non-PDB build). Plugin build\attila64_plugin
@@ -21705,7 +21716,7 @@ heading text are in HANDOFF_ARCHIVE.md)
                 NOTE: new helper + add-on are first seen by the last ride's own smokes (w3lrrec / d1lrrec) and S0.
           - [ ] P4 CPU Set Setter line from patch g's dry run; CHECK box (H24, PK1-64 U1 / U2, PT rows, allocator line)
         - [ ] Smoke shadows: V0 CPU fit now, Sonnet check of Rev 1, Q4 bridge (coord), V1 ~5 GPU min, ATN Q1-Q3 by eye
-          [x] V0 DONE 11-30 22:4x (smokev0_; design addendum): LUT rule 2 PASS 0.0006 (power kernel FAIL), census clean
+          [x] V0 DONE 11-30 22:1x (smokev0_; design addendum): LUT rule 2 PASS 0.0006 (power kernel FAIL), census clean
               (no clamp, 100-650 m); open: trigger reading, V2 negative-remainder rule, Q5 emitter census = switch + 3 runs
         - [ ] RT reflections TW: step 0 census (45-60 min read only); ATN decision 4; steps 1-8 wait for unified PT
         - [ ] play_bounce_rays + OMM comment diffs by Edit in the next helper commit; multi-ray timing under Nsight later
