@@ -21614,7 +21614,12 @@ heading text are in HANDOFF_ARCHIVE.md)
                 whether a position-balanced re-gate is wanted: ATN 11-30 ~15:3x YES.
                 [ ] P15b pre-registered (scratch\sb2p_\p15b_registration.md: warm-up + ABBA ABBA ep8 / ep8b, R = mean of 4 adjacent
                 pair fps ratios, R >= 1.000 -> row may go On, else Off + ATN); patch i APPLIED (a64_ab e70a092a -> 20a4e101, backup
-                .bak_sb2i_20261130, dry run 9 starts ok); P15b RUNNING 15:3x (p15b_pairs.py).
+                .bak_sb2i_20261130, dry run 9 starts ok).
+                [x] P15b RAN 15:34-16:2x (ab_runs61130_153353_AB; sb2p_\p15b_out.txt): golden same x9, determinism same x36, G3
+                PASS, no crash. Pairs x0.996 / 0.954 / 0.966 / 0.968 -> R x0.9711 (spread 0.042, not noisy), pooled x0.972 (real time
+                x0.963, slow x0.980); A/A x1.020 / 0.993 / 0.975 / 0.997. Step x0.917 PASS, seg 29 22.16 vs 31.03 PASS. Steps/s 10.34 vs
+                9.84, slow motion 56 vs 64 %. VERDICT (registered): R < 1.000 -> Stage B row stays hidden / Off; numbers to ATN.
+                [ ] ATN: keep Off (rec) / other; the flat part = design section 5 (last ride analysts can read it).
                 [x] Patch h (step 6) APPLIED to a64_ab.ps1 e3d09ce4 -> e70a092a (backup .bak_sb2h_20261130; scratch\sb2p_\patch_h.py):
                 kinds ep8bc16 / ep8bp2, ContactCores key row, lines P15' + pair; dry runs exit 0, self-test ok every arm, 7 starts
                 in order. [ ] merge sb2_1130 after the fix round -> main-tree plugin build + sidecar -> smoke -> P15' + pair.
