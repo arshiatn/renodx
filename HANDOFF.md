@@ -21713,6 +21713,11 @@ heading text are in HANDOFF_ARCHIVE.md)
           pass; bakes do happen (9 / 8 meshes, 0 failed). Coord pick: A (verdict reads <stem>.helper.log 'Leaf micromaps: N meshes
           baked', N >= 1, 0 failed), re-registered before a fresh run; no build. [ ] after the bench: A + key, then queue G9.
           Ready GPU-lock jobs after the bench (one at a time): G6 still / pan, X20 A-C / D, X19, G4, J3 hw (J0 / X08 re-judge only).
+          g1v2_ DONE 22:2x (scratch\g1v2_\handback.md): harness w8 73CF85D2 (w7 + HARNESS_LEAF_STRESS_SOLID + certificate;
+          w7 rebuild reproduces E4F529B4 but PE stamp); g1_job 2b159a39 (M1-M4, S1, PS 5.1 array fix), g1_verdict 6d8a8f57 (P1-P5,
+          self-test 25/25), runs.txt 49bfa25c. WARP: switch-off w7 == w8, SOLID=0 control differs, certificate r 720 / s005 204 /
+          s05 0. Dry runs 0. proof_w8.ps1 (9 runs, ~2 GPU min, 1.3 GB) STARTED 22:4x by coord before the batch; G1 v2 (42 runs,
+          ~10 min, 3.76 GB) only on exit 0. Left: k1 S2 / S3 noted, k2 S6 not done, w8 not installed into pdi1_harness_src.
           - [ ] rlrg_ (Opus xHigh key of patch g vs the LIVE a64_ab 20a4e101, after patches h / i) RUNNING -> Sonnet final
           - [x] P1b: E64-pt (20261128_065848_Smoke) - attila64.exe presents on its one swapchain as in DLAA / RT (66,777 vs
                 65,907); PresentMon filtered attila64.exe; T8 uses the game's presents
