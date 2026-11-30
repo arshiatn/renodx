@@ -21790,6 +21790,13 @@ heading text are in HANDOFF_ARCHIVE.md)
           Pharaoh sun_test regen) STARTED 23:5x. R1-R4 captures still needed for Rome II 2.5, Troy / Pharaoh SSR-off keep points,
           night torches. [ ] ATN decision 6 (before step 5c): Pharaoh env scale - ours plain = up to 1.75x (0.57) / 1.5x (0.67)
           brighter than the game on mid-rough metal; or take the game's scale (site before the game's factor).
+          g1fb_ DONE 00:0x (scratch\g1fb_\design.md): opaque-only continuation CANNOT fix the leak (s005 / s05 'solids' are
+          alpha-passing leaf triangles, non-opaque). No prior art caps alpha candidates (ours). PICK option C at the 4
+          TRACE_NEAREST_PASSED sites: far cap 256 when nothing committed (ours, deviation) + CULL_NON_OPAQUE re-trace (RTXDI
+          GetConservativeVisibility); RR untouched; model: s005 0.264 -> 0.037, s05 -> ~0, r unchanged. G1 v3 pre-registered
+          (+ scene rb = deviation; harness w9 HARNESS_LEAF_STRESS_ROOF; 81 runs ~12 GPU min, 6.3 GB). kg1fb_ (Opus xHigh key)
+          STARTED -> implementers (code + 116-header check; w9 + proof; g1v3 job / verdict) -> GPU. Open for ATN later:
+          TRACE_SURFACE_TESTED (paths / bounce / reflections w/o leaf micromaps) leaks the same way past 64.
           rtrefl0_ DONE 22:5x (scratch\rtrefl0_\census.md + capture_requests.md + handback.md; read only): forms Rome II CUBE
           (12 slm), Troy CUBE_ARRAY (4 slm + 4 skin), Pharaoh CUBE_ARRAY_MARCH (3 slm + 4 skin); t46 / t47 / t48 / cb10 free
           everywhere; register after anti_aliasing::Install, before light_bounce::Install. DESIGN FIXES: Rome II AO is a mad
