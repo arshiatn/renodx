@@ -21597,7 +21597,14 @@ heading text are in HANDOFF_ARCHIVE.md)
                 rsb2_ (Opus xHigh) GO, 0 MUST: SHOULD patcher_test null block after a failed load (test-only; crash = harness flake,
                 STATUS_DLL_NOT_FOUND on the fresh copy, 1 in 20, older than this work); NITs 2 lines > 120, 2 shadowed names, 2 design-text
                 fixes (hint mutant not equivalent; 3.2 7900X3D row = ACTIVE). [x] fsb2_ (Sonnet High) GO, confirms all; patcher_test 1 crash in 38. [x] sb2fix DONE fdc1b91b3 (patcher_test 10/10, DLL d6a08474 = one assert line number). MERGED e796a0fdd, pushed.
-                Main-tree plugin build.ps1 -Test -Elf exit 0 (570 s), DLL eeae2582 (sidecar). [ ] smoke (-Smoke -ReShade -EnginePlugin -C2) STARTED 12:2x.
+                Main-tree plugin build.ps1 -Test -Elf exit 0 (570 s), DLL eeae2582 (sidecar). [x] smoke PASS 12:27 (ab_runs\20261130_122051_Smoke: both starts, 21 sites, clean exits, 0 dumps).
+                [x] P15' batch 1 12:28-13:03 (ab_runs\20261130_122816_AB; p15v2_pairs.py in scratch\sb2p_, out p15v2_out.txt):
+                G1 golden same x7, G2 determinism same 3749 ticks all 21 pairs, G3 lines PASS (s2 / s6 helpers 3 cores 8, s4 helpers 11
+                cores 16 test key; visited = listed + 10 drops exactly), G4 step s2 88.95 vs 97.19 x0.915 PASS, G5 seg 29 21.75 <= 24.05
+                PASS, G6 fps T123 x0.984 PASS (real time x0.984, slow x0.994, mixed x0.981), G8 no crash (no Event 1000, no dumps).
+                G7 INVALID: ep8 s3 / s1 fps 0.964, step 0.973 (ep8 spread s1 / s3 / s5 63.8 / 61.5 / 62.9 fps). Reported: ep8bc16 (11
+                helpers) T345 x0.958, step 84.46, seg 29 17.95; ep8btt8 vs s5 x0.880. Pair 20261130_130326_AB: ep8p2 64.6 fps vs ep8bp2
+                62.6 (PresentMon, reported only). [ ] RE-RUN (design 6.3 G7: one re-run, the second batch is final) STARTED 13:1x.
                 [x] Patch h (step 6) APPLIED to a64_ab.ps1 e3d09ce4 -> e70a092a (backup .bak_sb2h_20261130; scratch\sb2p_\patch_h.py):
                 kinds ep8bc16 / ep8bp2, ContactCores key row, lines P15' + pair; dry runs exit 0, self-test ok every arm, 7 starts
                 in order. [ ] merge sb2_1130 after the fix round -> main-tree plugin build + sidecar -> smoke -> P15' + pair.
