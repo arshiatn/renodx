@@ -21768,6 +21768,12 @@ heading text are in HANDOFF_ARCHIVE.md)
           check, g9_job -DryRun ready (job unchanged 747E9F49). Coord ACCEPTS the re-registration: [ ] queue G9 (~22 GPU min) after
           nsl_ releases the GPU. gpu_chain_1650.sh line 30 sha -> 895AD67F, BUT the chain still copies the w5 g6_job over w7 (line
           36), w5 harness / prep / -Out g6_w5 -> DO NOT RUN gpu_chain_1650.sh; run G6 by gpuj_'s direct commands.
+          nsl_ DONE 23:4x (scratch\nsl_\handback.md, prereg.md): WARP 5090 arm CLEAN (arm exit 0, control's only FAIL = the
+          expected placed check; no removal / TDR / WER) -> PLAYERS UNAFFECTED by the WARP null-BLAS bug. N1' / N2' (recorder helper
+          e08dd2ff, the recordings' build): helper GPU ms a frame S0 14.5-14.6 (sun + AO 5.8, clusters 3.2, PT 0.9, reuse 0.6,
+          input copies 1.4); S0b 23.1-23.4 (sun + AO 11.8-11.9, clusters 3.0, PT 2.4, reuse 1.6-1.8). Traces D:\RenoDX_refs\lastride\nsight\
+          lr_n1_* / lr_n2_*. NEW: rt_path_one_omm spills to local memory (~1 GB a frame, all 4 views) -> [ ] fix item. No speed
+          verdict (no gate id). G9 job STARTED 23:4x by coord (log coord_\g9_run_1130.txt).
           rtrefl0_ DONE 22:5x (scratch\rtrefl0_\census.md + capture_requests.md + handback.md; read only): forms Rome II CUBE
           (12 slm), Troy CUBE_ARRAY (4 slm + 4 skin), Pharaoh CUBE_ARRAY_MARCH (3 slm + 4 skin); t46 / t47 / t48 / cb10 free
           everywhere; register after anti_aliasing::Install, before light_bounce::Install. DESIGN FIXES: Rome II AO is a mad
