@@ -21826,6 +21826,15 @@ heading text are in HANDOFF_ARCHIVE.md)
           smoke_map_list.h. Add-on amd64 ef2b6009 (61 warnings, none in new code). 3 declared deviations (3 #if blocks, emitters
           >= 512 split, bool + out slice). 23 min / 90. kq5c_ (Opus xHigh key) RUNNING -> Sonnet High -> 3 runs (snow / fog / night1,
           RENODX_TW_SMOKE_CENSUS=60,12,10, ~12 GPU min, GPU lock, fresh backup).
+          lr14_ DONE 01:3x (lastridenalysis\lr14_ours_rt_addon.md; ms/f LR1 / LR4 / LR3, LR2 = LR1 +-10 % est.): (1) object
+          motion 1.25 / 0.04 / 0.03 (U1 / U1b, gate fired; AA cost, LR4 / LR3 ran AntiAliasing 0 -> LR4->LR1 delta = RT + AA). (2) RT
+          capture 1.20 (0.45 us x 2,465 a frame; 41 % in d3d11; NEW fix: short-key lookup before the per-slot GetDesc dynamic test
+          rt_core.hpp:1869 vs :1984 + per-buffer dynamic cache, -0.1..-0.35). (3) bridge Signal + Flush x3 0.65 (ABRG step 2; one
+          shared Flush <= -0.16, GPU check). (4) NEW texture_lod_bias OnPushDescriptors 0.22 / 0.20 / 0.08, 98 % prologue: inline
+          gate + noinline body / unregister when off, -0.15..-0.20, same picture, S. (7) NEW swapchain proxy auto_device_flush
+          true (draw.hpp:41 -> render.hpp:889) = a Flush before Present in every job, 0.13: set false like devkit / device_proxy.
+          (8) AF14 push_descriptors prologue 0.14. (10) plugin LOD hooks 1.48 / 1.45 / 0.03 on tasks (scale LOD tables once?).
+          Low-risk same-picture set (4 + 7 + 8) ~0.2-0.35 ms/f every job. Probe 1.47 / 2.04 / 0.28 (= lr06_). 3 NEW, 7 known.
           gpuj_ DONE 22:3x (scratch\gpuj_\handback.md): G6 (g6_job 895AD67F, -Out g6_w7, prep_runs re-run) + X20 (x20_nv9_job
           770A98F9, -Out x20_nv9_w7 / x20_nv9d_w7) pinned to harness w7 E4F529B4, dry runs 0, -Out guards exit 7. Stop rule (exit 6
           on empty stdout / hang / script error) added to x19 2D6689AC, g4 E1C83938, j0 599DC2AC, x08 2CCD7167, osr2_hw D7750498,
