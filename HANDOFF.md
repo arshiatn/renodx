@@ -21846,6 +21846,18 @@ heading text are in HANDOFF_ARCHIVE.md)
           (5) phase A census tasks 124 / 113 / 30 ms/f (~-1 main per 10 % cut). (6) stock sprite chain 4.63 = 31 % of stock main
           (NEW: parallel / direct-write vertex copy <= -0.8). PerfFix RVA 0x5000 16.5 ms/f on tasks maxed, no game caller (-> lr05_).
           3 NEW, 6 known.
+          lr01_ DONE 01:5x (lastridenalysis\lr01_main_thread.md; D1 = run summaries only): (1) the battle step WAITS for main's
+          once-a-frame check 33.3 / 42.2 / 8.5 ms a step = 45 / 61 / 13 s of the 180 s window (19 / 25 / 7 %), D1 ~0: this wait, not
+          step work, is most of maxed W3's slow motion (without it ~95 % real time); fix A1 = a second hand-over point in main's
+          frame (-17 / -39 / -5 s; high risk, design first); every 1 ms/f main saved on maxed ~ 2 s of battle window. (2) NEW BUG
+          = lr15_ / lr06_: PK2P render core dropped by the 1-s busy check after a reserve; the drop is logged once a session (2nd
+          drop silent, log still names the core) -> PK2P x1.034 lost on PT starts; fix: log every drop + re-check in battle (A/B
+          needed: LR4 with the core waits 5.37 vs 1.79 at task joins). (3) PK8 Stage B v2 alone -3.5 / -2.2 / -6.7 s; with A1
+          -24 / -46 / -13 s -> keep Off alone on maxed, pair with A1 / (6). (4) task wakes 2.2 / 2.8 / 0.8 ms/f (C03-64 reopen met).
+          (5) Step Pieces First reopen met on LR4. (6) NEW create the next tick earlier (3.7 -> 0.8 ms: -1.8..-2.3 s, +2.4-2.9 s on
+          A1). (7) ordering leaf 0x75a350 12.7 ms a step (bit-exact 2x: ~-4 s). (8) NEW tick on the LOS thread 5-24 % of steps,
+          slower. (9) NEW: the 'catch-up steps' are 115 no-work ticks while the clock jumps (all 3 WPR starts); the game's real
+          catch-up never runs, slow motion never made up; each makes one frame +36-69 ms (-> lr16_). 5 NEW, 4 known.
           gpuj_ DONE 22:3x (scratch\gpuj_\handback.md): G6 (g6_job 895AD67F, -Out g6_w7, prep_runs re-run) + X20 (x20_nv9_job
           770A98F9, -Out x20_nv9_w7 / x20_nv9d_w7) pinned to harness w7 E4F529B4, dry runs 0, -Out guards exit 7. Stop rule (exit 6
           on empty stdout / hang / script error) added to x19 2D6689AC, g4 E1C83938, j0 599DC2AC, x08 2CCD7167, osr2_hw D7750498,
