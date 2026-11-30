@@ -21819,6 +21819,13 @@ heading text are in HANDOFF_ARCHIVE.md)
           calls, -0.35..-0.42 CPU, same picture, ~20 lines plugin, READY; V4 NEW grass / tree / billboard sorts 1.7 CPU W3, ~3.0
           D1 -> Sol's fast sort; V5 serial grass / tree lists on main 0.3 (-> render_mt); V6 grass per-instance append 0.8 CPU
           (study); V3 = lr10_ B1 seen from the grass side; V7 / V8 known. Plugin stub page 4.16 ms/f on workers (-> lr11_ / lr14_).
+          q5c_ DONE 01:3x (scratch\q5c_\handback.md): branch q5c_1201 7bfba1ca2 (from e205655c4), no merge / push. New
+          smoke_weather.hlsli (one shared SmokeWeather), census twin rt_smoke_census, rt_core.hpp env read at InstallScene, copy on
+          'stream_particles || census', u2 counters, bindings restored, DO_NOT_WAIT read-back, one log line a census. Weight sums =
+          two-word carry (2^-12 m^2; 64 B buffer vs 16+16 MB records). G0 byte-equal: Attila rt_smoke.h + smoke_map_list.h, Rome II
+          smoke_map_list.h. Add-on amd64 ef2b6009 (61 warnings, none in new code). 3 declared deviations (3 #if blocks, emitters
+          >= 512 split, bool + out slice). 23 min / 90. kq5c_ (Opus xHigh key) RUNNING -> Sonnet High -> 3 runs (snow / fog / night1,
+          RENODX_TW_SMOKE_CENSUS=60,12,10, ~12 GPU min, GPU lock, fresh backup).
           gpuj_ DONE 22:3x (scratch\gpuj_\handback.md): G6 (g6_job 895AD67F, -Out g6_w7, prep_runs re-run) + X20 (x20_nv9_job
           770A98F9, -Out x20_nv9_w7 / x20_nv9d_w7) pinned to harness w7 E4F529B4, dry runs 0, -Out guards exit 7. Stop rule (exit 6
           on empty stdout / hang / script error) added to x19 2D6689AC, g4 E1C83938, j0 599DC2AC, x08 2CCD7167, osr2_hw D7750498,
