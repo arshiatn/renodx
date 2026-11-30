@@ -21816,6 +21816,11 @@ heading text are in HANDOFF_ARCHIVE.md)
           kg1fb_ GO WITH CHANGES 00:4x (scratch\kg1fb_eview.md, 2 MUST / 5 SHOULD): main finding confirmed; C spec-legal.
           Coord: NearestBlocker :118 (grass / NRD too) stays on shipped bounds; cost per call (THIN_HITS 8 x 257 worst);
           3b -> REVIEW reach rule; one Proceed() drain. g1fb_ rev 2 RUNNING. TRACE_SURFACE_TESTED = own item later.
+          g1fb_ rev 2 DONE 01:0x (design.md rev 2, rev 1 = design_r1.md): C at :139 / :164 / :210 (:118 stays shipped), worst
+          8 x (256 + 1 culled) per sun ray, ~2.8-3x on capped rays; :139 banners + :210 Light Through Leaves reach RR frames; R2
+          reach rule ('A NOT REACHED' = REVIEW); one Proceed(); dv8 RTXDI deviation; holds with micromaps off (OMM Leaves off /
+          no DXR 1.2). g1v3h_ (Opus High: harness w9 + WARP proof + g1v3_job / verdict) STARTED; helper code C after x48_ merges.
+          [ ] boxes: TRACE_SURFACE_TESTED leak (own gate), NearestBlocker :118 on shipped bounds (note), Occluded's cap (wave 3).
           rtrefl0_ DONE 22:5x (scratch\rtrefl0_\census.md + capture_requests.md + handback.md; read only): forms Rome II CUBE
           (12 slm), Troy CUBE_ARRAY (4 slm + 4 skin), Pharaoh CUBE_ARRAY_MARCH (3 slm + 4 skin); t46 / t47 / t48 / cb10 free
           everywhere; register after anti_aliasing::Install, before light_bounce::Install. DESIGN FIXES: Rome II AO is a mad
