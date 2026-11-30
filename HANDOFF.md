@@ -21798,6 +21798,13 @@ heading text are in HANDOFF_ARCHIVE.md)
           unnamed game spin elf!0x2defbb0 tasks 2.2-2.5. (7) task queue lock ~0.2-0.33 main (C03-64). FLAG NEW: the bench
           probe (renodx_a64probe) costs main 1.46 / 2.04 / 0.28 ms/f -> subtract like ETW cost (critic + verify bench must know).
           Private name queries refused (gpu_job.lock held by x20; not forced). 4 NEW, 5 known.
+          lr12_ DONE 01:2x (lastridenalysis\lr12_terrain_water.md): terrain + water small (< 1 % of game CPU; main 0.22 / 0.32
+          / 0.05 ms/f). (1) battle height query family (known map 2.P, parked): step 1.24 / 1.29 / 0.29 ms/f, tasks 2.4 / 3.5; NEW:
+          13-16 % slower per step when maxed (memory-bound), 64 % of it outside the step (display / AI / projectiles); fix: offline
+          micro-bench -> bit-exact SSE patch (Stage B contact mask) or the memo cache; est. +0.5..0.8 % steps/s, fps ~0. (2) NEW
+          (-> lr14_): our PT terrain capture every frame, main est. 0.15-0.5 ms/f (W3 128 draws / 0.89 M SO indices, D1 161 /
+          3.49 M): content-keyed BLAS reuse (risk: stale terrain, 10-28 black band). (3) terrain submit 0.1-0.25 main, no fix.
+          (4) water callback ruled out. 1 known, 3 NEW; D1 = proxies (LR2 tables pending).
           gpuj_ DONE 22:3x (scratch\gpuj_\handback.md): G6 (g6_job 895AD67F, -Out g6_w7, prep_runs re-run) + X20 (x20_nv9_job
           770A98F9, -Out x20_nv9_w7 / x20_nv9d_w7) pinned to harness w7 E4F529B4, dry runs 0, -Out guards exit 7. Stop rule (exit 6
           on empty stdout / hang / script error) added to x19 2D6689AC, g4 E1C83938, j0 599DC2AC, x08 2CCD7167, osr2_hw D7750498,
