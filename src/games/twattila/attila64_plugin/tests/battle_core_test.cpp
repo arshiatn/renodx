@@ -7,9 +7,10 @@
 // process's own CPU sets with its own "step" threads (reserve, the step's thread moving, threads with a rule of their
 // own, the row's bit turned off and on, the watchdog's release, another program's change, the states that stay), and
 // the render part with a "render" thread of its own (both cores in one reserve, each way it ends alone, the RenderCore
-// key, the two bits switched live).
+// key, the two bits switched live), and the count of usable cores it keeps for the contact split's helper cap.
 // The live cases need a machine the pick accepts (8 cores with two logical CPUs each); elsewhere they are left out and
-// the last line says so. A write of the default that Windows refuses is made through this exe's own import slot.
+// the last line says so. A write or a read of the default that Windows refuses is made through this exe's own import
+// slots.
 // battle_core_test.exe; exit code = failures.
 
 #include <windows.h>
@@ -119,6 +120,7 @@ struct PickCase {
   CoreState render = CORE_WAITING;  // where the battle part has no reason against both
   uint8_t render_a = 0;
   uint8_t render_b = 0;
+  uint8_t usable_cores = UINT8_MAX;  // UINT8_MAX: not given, the checker's own count alone decides
 };
 
 // ---- live cases ----
@@ -239,6 +241,15 @@ BOOL WINAPI RefusableSetProcessDefault(HANDLE process, const ULONG* ids, ULONG c
   return FALSE;
 }
 
+// The same for GetProcessDefaultCpuSets: while `refused_read_error` is set, the next read is refused with that error.
+decltype(&GetProcessDefaultCpuSets) real_get_process_default = nullptr;
+DWORD refused_read_error = ERROR_SUCCESS;
+BOOL WINAPI RefusableGetProcessDefault(HANDLE process, PULONG ids, ULONG capacity, PULONG count) {
+  if (refused_read_error == ERROR_SUCCESS) return real_get_process_default(process, ids, capacity, count);
+  SetLastError(std::exchange(refused_read_error, ERROR_SUCCESS));
+  return FALSE;
+}
+
 bool Reserved() {
   const std::scoped_lock lock(battle_core::state.mutex);
   return battle_core::state.reserved;
@@ -261,6 +272,16 @@ int wmain() {
   too_many.push_back(too_many.back());
   const std::vector<battle_core::L3Cache> one_96 = {{.logical_cpus = 0xffff, .bytes = 96 * MEGABYTE}};
   const uint32_t both = CORE_BATTLE | CORE_RENDER;
+  // Performance cores (class 1, two logical CPUs) and one-CPU efficiency cores, as the 6 + 4, 6 + 8 and 8 + 4 CPUs.
+  Table six_and_four;
+  AddCores(&six_and_four, 0, 6, 2, 0, 1);
+  AddCores(&six_and_four, 12, 4, 1, 0, 0);
+  Table six_and_eight;
+  AddCores(&six_and_eight, 0, 6, 2, 0, 1);
+  AddCores(&six_and_eight, 12, 8, 1, 0, 0);
+  Table eight_and_four;
+  AddCores(&eight_and_four, 0, 8, 2, 0, 1);
+  AddCores(&eight_and_four, 16, 4, 1, 0, 0);
   const std::vector<PickCase> cases = {
       {"two caches 96 + 32 MB, a rule for logical 0-15", TwoCaches(), 0xffff, TwoCacheSizes(96, 32), CORE_ACTIVE, 14, 15, 8, 96},
       {"two caches 96 + 32 MB, no rule", TwoCaches(), every, TwoCacheSizes(96, 32), CORE_ACTIVE, 14, 15, 16, 96},
@@ -325,6 +346,65 @@ int wmain() {
        CORE_ACTIVE, 14, 15},
       {"render alone, a cache of 4 cores: 3 below, none", Caches(2, 4), every, {}, CORE_WAITING, 0, 0, 0, 0, CORE_RENDER, CORE_NO_CORE},
       {"render alone, 6 cores: neither part", OneCache(6, 2), every, {}, CORE_FEW_CORES, 0, 0, 0, 0, CORE_RENDER},
+      // The usable cores for the contact split's helper cap (the last number): the CPU table's shapes.
+      {"usable: two caches, a rule for logical 0-15", TwoCaches(), 0xffff, TwoCacheSizes(96, 32), CORE_ACTIVE, 14, 15, 8, 96,
+       CORE_BATTLE, CORE_WAITING, 0, 0, 8},
+      {"usable: two caches, no rule, the second parked", With(TwoCaches(), 0xffff0000, 0), every, TwoCacheSizes(96, 32),
+       CORE_ACTIVE, 14, 15, 16, 96, CORE_BATTLE, CORE_WAITING, 0, 0, 8},
+      {"usable: two caches, no rule, nothing parked", TwoCaches(), every, TwoCacheSizes(96, 32), CORE_ACTIVE, 14, 15, 16, 96,
+       CORE_BATTLE, CORE_WAITING, 0, 0, 16},
+      {"usable: two caches of 6 cores, the second parked", With(Caches(2, 6), 0xfff000, 0), every, {}, CORE_ACTIVE, 10, 11, 12, 0,
+       CORE_BATTLE, CORE_WAITING, 0, 0, 6},
+      {"usable: 12 cores", OneCache(12, 2), every, {}, CORE_ACTIVE, 22, 23, 12, 0, CORE_BATTLE, CORE_WAITING, 0, 0, 12},
+      {"usable: 32 cores, 64 logical CPUs", OneCache(32, 2), every, {}, CORE_ACTIVE, 62, 63, 32, 0, CORE_BATTLE, CORE_WAITING, 0,
+       0, 32},
+      {"usable: 6 cores", OneCache(6, 2), every, {}, CORE_FEW_CORES, 0, 0, 0, 0, CORE_BATTLE, CORE_WAITING, 0, 0, 6},
+      {"usable: 4 cores", OneCache(4, 2), every, {}, CORE_FEW_CORES, 0, 0, 0, 0, CORE_BATTLE, CORE_WAITING, 0, 0, 4},
+      {"usable: 8 cores, one logical CPU each", OneCache(8, 1), every, {}, CORE_NO_SMT, 0, 0, 0, 0, CORE_BATTLE, CORE_WAITING, 0,
+       0, 8},
+      {"usable: 6 cores, one logical CPU each", OneCache(6, 1), every, {}, CORE_NO_SMT, 0, 0, 0, 0, CORE_BATTLE, CORE_WAITING, 0,
+       0, 6},
+      {"usable: 6 performance + 4 efficiency cores", six_and_four, every, {}, CORE_FEW_CORES, 0, 0, 0, 0, CORE_BATTLE,
+       CORE_WAITING, 0, 0, 10},
+      {"usable: 6 performance + 8 efficiency cores", six_and_eight, every, {}, CORE_FEW_CORES, 0, 0, 0, 0, CORE_BATTLE,
+       CORE_WAITING, 0, 0, 14},
+      {"usable: 8 performance + 4 efficiency cores", eight_and_four, every, {}, CORE_ACTIVE, 14, 15, 8, 0, CORE_BATTLE,
+       CORE_WAITING, 0, 0, 12},
+      {"usable: 8 performance + 16 efficiency cores", Hybrid(2, 1), every, {}, CORE_ACTIVE, 14, 15, 8, 0, CORE_BATTLE,
+       CORE_WAITING, 0, 0, 24},
+      {"usable: the higher CPU of a core not allowed: the core counts", TwoCaches(), 0xffff7fff, TwoCacheSizes(96, 32),
+       CORE_ACTIVE, 12, 13, 15, 96, CORE_BATTLE, CORE_WAITING, 0, 0, 16},
+      {"usable: the lower CPU of a core not allowed: counted at the higher", TwoCaches(), 0xffffbfff, TwoCacheSizes(96, 32),
+       CORE_ACTIVE, 12, 13, 15, 96, CORE_BATTLE, CORE_WAITING, 0, 0, 16},
+      {"usable: one CPU of a core parked: the core counts", With(TwoCaches(), 0x4000, 0), 0xffff, TwoCacheSizes(96, 32),
+       CORE_ACTIVE, 12, 13, 8, 96, CORE_BATTLE, CORE_WAITING, 0, 0, 8},
+      {"usable: a whole core parked: not counted", With(TwoCaches(), 0xc000, 0), 0xffff, TwoCacheSizes(96, 32), CORE_ACTIVE, 12,
+       13, 8, 96, CORE_BATTLE, CORE_WAITING, 0, 0, 7},
+      {"usable: a core with one CPU parked and the other not allowed: not counted", With(TwoCaches(), 0x4000, 0), 0x7fff,
+       TwoCacheSizes(96, 32), CORE_FEW_CORES, 0, 0, 0, 0, CORE_BATTLE, CORE_WAITING, 0, 0, 7},
+      {"usable: a rule for one logical CPU of each core", TwoCaches(), 0x55555555, TwoCacheSizes(96, 32), CORE_NO_SMT, 0, 0, 0,
+       0, CORE_BATTLE, CORE_WAITING, 0, 0, 16},
+      {"usable: nothing allowed", TwoCaches(), 0, TwoCacheSizes(96, 32), CORE_NO_SMT, 0, 0, 0, 0, CORE_BATTLE, CORE_WAITING, 0,
+       0, 0},
+      {"usable: with the render part asked for too", TwoCaches(), 0xffff, TwoCacheSizes(96, 32), CORE_ACTIVE, 14, 15, 8, 96,
+       both, CORE_ACTIVE, 12, 13, 8},
+      {"usable: no part asked for (the count alone)", TwoCaches(), 0xffff, TwoCacheSizes(96, 32), CORE_WAITING, 0, 0, 0, 0, 0,
+       CORE_WAITING, 0, 0, 8},
+      {"usable: more than 64 logical CPUs: not read", too_many, every, {}, CORE_UNSUPPORTED, 0, 0, 0, 0, CORE_BATTLE,
+       CORE_WAITING, 0, 0, 0},
+      {"usable: a second processor group: not read", With(two_groups, 0, 0xff00), every, {}, CORE_UNSUPPORTED, 0, 0, 0, 0,
+       CORE_BATTLE, CORE_WAITING, 0, 0, 0},
+  };
+  // The test's own count of usable cores: the cores with an allowed logical CPU that is not parked.
+  const auto open_cores = [](std::span<const SYSTEM_CPU_SET_INFORMATION> table, std::span<const ULONG> allowed_ids) {
+    std::vector<BYTE> cores;
+    for (const SYSTEM_CPU_SET_INFORMATION& entry : table) {
+      if (entry.CpuSet.Parked == 0 && std::ranges::find(allowed_ids, entry.CpuSet.Id) != allowed_ids.end()
+          && std::ranges::find(cores, entry.CpuSet.CoreIndex) == cores.end()) {
+        cores.push_back(entry.CpuSet.CoreIndex);
+      }
+    }
+    return cores.size();
   };
   for (const PickCase& test : cases) {
     std::vector<ULONG> allowed_ids;
@@ -348,6 +428,14 @@ int wmain() {
       std::printf("  got state %u, logical %u + %u, cores %u, L3 %u MB; render state %u, logical %u + %u\n", pick.state,
                   pick.logical[0], pick.logical[1], pick.cores, pick.l3_mb, picks.render.state, picks.render.logical[0],
                   picks.render.logical[1]);
+    }
+    // The usable cores: the checker's count on every row (none where the table is not read), and the row's own number.
+    const size_t usable_cores = (pick.state == CORE_UNSUPPORTED) ? 0 : open_cores(test.table, allowed_ids);
+    const bool usable_as_expected = picks.usable_cores == usable_cores
+                                    && (test.usable_cores == UINT8_MAX || picks.usable_cores == test.usable_cores);
+    Expect(usable_as_expected, "pick: the usable cores");
+    if (!usable_as_expected) {
+      std::printf("  %s: got %u usable cores, the checker counts %zu\n", test.name, picks.usable_cores, usable_cores);
     }
     // Over every table: a picked core is two allowed logical CPUs, both of one core that has no third, of the highest
     // class allowed (never an efficiency core beside performance cores), not parked; without a pick, no ids.
@@ -443,31 +531,42 @@ int wmain() {
     return ids;
   };
 
-  // The import slot is found by its name: the lookup table beside each DLL's slots holds the names.
+  // An import slot is found by its name: the lookup table beside each DLL's slots holds the names. Swapped for
+  // `replacement`; the function it held comes back (0: no such import).
   auto* const image = reinterpret_cast<uint8_t*>(GetModuleHandleW(nullptr));
   const IMAGE_DATA_DIRECTORY& imports =
       reinterpret_cast<const IMAGE_NT_HEADERS*>(image + reinterpret_cast<const IMAGE_DOS_HEADER*>(image)->e_lfanew)
           ->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_IMPORT];
-  for (const auto* dll = reinterpret_cast<const IMAGE_IMPORT_DESCRIPTOR*>(image + imports.VirtualAddress);
-       real_set_process_default == nullptr && dll->OriginalFirstThunk != 0; ++dll) {
-    const auto* name = reinterpret_cast<const IMAGE_THUNK_DATA*>(image + dll->OriginalFirstThunk);
-    for (auto* slot = reinterpret_cast<IMAGE_THUNK_DATA*>(image + dll->FirstThunk); name->u1.AddressOfData != 0; ++name, ++slot) {
-      if (IMAGE_SNAP_BY_ORDINAL(name->u1.Ordinal)
-          || std::strcmp(reinterpret_cast<const IMAGE_IMPORT_BY_NAME*>(image + name->u1.AddressOfData)->Name,
-                         "SetProcessDefaultCpuSets")
-                 != 0) {
-        continue;
+  const auto swap_import = [&](const char* function, ULONGLONG replacement) -> ULONGLONG {
+    for (const auto* dll = reinterpret_cast<const IMAGE_IMPORT_DESCRIPTOR*>(image + imports.VirtualAddress);
+         dll->OriginalFirstThunk != 0; ++dll) {
+      const auto* name = reinterpret_cast<const IMAGE_THUNK_DATA*>(image + dll->OriginalFirstThunk);
+      for (auto* slot = reinterpret_cast<IMAGE_THUNK_DATA*>(image + dll->FirstThunk); name->u1.AddressOfData != 0;
+           ++name, ++slot) {
+        if (IMAGE_SNAP_BY_ORDINAL(name->u1.Ordinal)
+            || std::strcmp(reinterpret_cast<const IMAGE_IMPORT_BY_NAME*>(image + name->u1.AddressOfData)->Name, function)
+                   != 0) {
+          continue;
+        }
+        const ULONGLONG real = slot->u1.Function;
+        DWORD protection = 0;
+        VirtualProtect(slot, sizeof(*slot), PAGE_READWRITE, &protection);
+        slot->u1.Function = replacement;
+        VirtualProtect(slot, sizeof(*slot), protection, &protection);
+        return real;
       }
-      real_set_process_default = reinterpret_cast<decltype(real_set_process_default)>(slot->u1.Function);
-      DWORD protection = 0;
-      VirtualProtect(slot, sizeof(*slot), PAGE_READWRITE, &protection);
-      slot->u1.Function = reinterpret_cast<ULONGLONG>(&RefusableSetProcessDefault);
-      VirtualProtect(slot, sizeof(*slot), protection, &protection);
-      break;
     }
-  }
+    return 0;
+  };
+  // Nothing else runs yet: no call comes between a slot's swap and the store of what it held.
+  real_set_process_default = reinterpret_cast<decltype(real_set_process_default)>(
+      swap_import("SetProcessDefaultCpuSets", reinterpret_cast<ULONGLONG>(&RefusableSetProcessDefault)));
   const bool write_swapped = real_set_process_default != nullptr;
   Expect(write_swapped, "seam: this exe's import of SetProcessDefaultCpuSets is swapped");
+  real_get_process_default = reinterpret_cast<decltype(real_get_process_default)>(
+      swap_import("GetProcessDefaultCpuSets", reinterpret_cast<ULONGLONG>(&RefusableGetProcessDefault)));
+  const bool read_swapped = real_get_process_default != nullptr;
+  Expect(read_swapped, "seam: this exe's import of GetProcessDefaultCpuSets is swapped");
 
   battle_core::watchdog_ms = 50;
   battle_core::release_after_ms = 600000;
@@ -479,9 +578,52 @@ int wmain() {
   };
   const auto handle_of = [&](size_t index) { return static_cast<HANDLE>(threads[index].thread.native_handle()); };
 
+  // The test's own count of this machine's usable cores right now, by the default and the affinity of the moment; 0
+  // where the plugin reads nothing (more than 64 logical CPUs, processor groups).
+  const auto usable_now = [&]() -> size_t {
+    std::array<SYSTEM_CPU_SET_INFORMATION, 256> table = {};
+    ULONG table_bytes = 0;
+    DWORD_PTR affinity_now = 0;
+    DWORD_PTR system_now = 0;
+    GetSystemCpuSetInformation(table.data(), sizeof(table), &table_bytes, GetCurrentProcess(), 0);
+    GetProcessAffinityMask(GetCurrentProcess(), &affinity_now, &system_now);
+    const std::span entries = std::span(table).first(table_bytes / sizeof(SYSTEM_CPU_SET_INFORMATION));
+    if (entries.size() > battle_core::MAX_CPUS
+        || std::ranges::any_of(entries, [](const SYSTEM_CPU_SET_INFORMATION& entry) { return entry.CpuSet.Group != 0; })) {
+      return 0;
+    }
+    const std::vector<ULONG> default_now = ProcessDefault();
+    std::vector<ULONG> allowed_now;
+    for (const SYSTEM_CPU_SET_INFORMATION& entry : entries) {
+      if ((default_now.empty() || std::ranges::find(default_now, entry.CpuSet.Id) != default_now.end())
+          && ((affinity_now >> entry.CpuSet.LogicalProcessorIndex) & 1) != 0
+          && (entry.CpuSet.Allocated == 0 || entry.CpuSet.AllocatedToTargetProcess != 0) && entry.CpuSet.RealTime == 0) {
+        allowed_now.push_back(entry.CpuSet.Id);
+      }
+    }
+    return open_cores(entries, allowed_now);
+  };
+  // A step that is to read the tables; true when the count it left is the test's own. Windows parks and unparks
+  // cores at any time, so the test counts before and after the step and either number is right.
+  const auto counted_step = [&](size_t thread, bool* error_kept) {
+    const size_t before = usable_now();
+    *error_kept = threads[thread].Step() && *error_kept;
+    const size_t counted = battle_core::state.usable_cores.load();
+    return counted == before || counted == usable_now();
+  };
+  const auto forget_count = [] {
+    const std::scoped_lock lock(battle_core::state.mutex);
+    battle_core::state.cores_counted = false;
+    battle_core::state.usable_cores = 0;
+  };
+
   // The reserve, with a default of this process's own: every CPU it may use.
   SetProcessDefault(every_id);
-  bool last_error_kept = threads[0].Step();
+  Expect(battle_core::state.usable_cores.load() == 0, "count: not read before the first step");
+  bool last_error_kept = true;
+  // On every machine, whatever the pick says: the first step's read leaves the count.
+  Expect(counted_step(0, &last_error_kept) && (battle_core::state.usable_cores.load() != 0 || usable_now() == 0),
+         "count: the first step's reserve leaves the usable cores");
   const bool live = StatusField(CORE_STATE_SHIFT) == CORE_ACTIVE;
   if (live) {
     const std::array<ULONG, 2> core = battle_core::state.battle_ids;
@@ -1083,6 +1225,115 @@ int wmain() {
     step(0);
     Expect(StatusField(CORE_STATE_SHIFT) == CORE_WAITING && ProcessDefault().empty(), "affinity: the release leaves no default again");
     SetProcessAffinityMask(GetCurrentProcess(), found_affinity);
+
+    // ---- the count of usable cores, where no reserve reads the tables ----
+    // The battle core's row off. Without the split's bit nothing is read.
+    new_session(-1);
+    shared.core_wanted.store(CORE_STEP);
+    forget_count();
+    step(0);
+    Expect(battle_core::state.usable_cores.load() == 0 && !Reserved() && ProcessDefault() == every_id && LinesWith("") == 0,
+           "count: the battle core's row off, the split's bit clear: not read");
+    // With it, one step leaves the count and nothing else: no reserve, no status, no line.
+    shared.core_wanted.store(CORE_STEP | CORE_SPLIT);
+    const bool counted_alone = counted_step(0, &last_error_kept);
+    const uint32_t count_alone = battle_core::state.usable_cores.load();
+    Expect(counted_alone && count_alone >= battle_core::MIN_CORES && !Reserved() && ProcessDefault() == every_id
+               && StatusField(CORE_STATE_SHIFT) == CORE_WAITING && holders(core) == 0 && LinesWith("") == 0,
+           "count: the battle core's row off, the split's bit set: one step leaves the count and nothing else");
+    // Once per battle: the next steps do not read again, whatever the CPU sets become.
+    SetProcessDefault(four_cores);
+    step(0);
+    step(1);
+    Expect(battle_core::state.usable_cores.load() == count_alone, "count: not read again inside a battle");
+    // The first step after the steps stopped (the watchdog's threshold) reads again.
+    battle_core::release_after_ms = 0;
+    const bool counted_fresh = counted_step(0, &last_error_kept);
+    battle_core::release_after_ms = 600000;
+    Expect(counted_fresh && battle_core::state.usable_cores.load() <= 4 && battle_core::state.usable_cores.load() != 0,
+           "count: read again at the next battle's first step (a rule for four cores)");
+    SetProcessDefault(every_id);
+    // An outcome that stays for the session: its steps reserve nothing, and the count is still read.
+    shared.core_wanted.store(CORE_BATTLE | CORE_SPLIT);
+    {
+      const std::scoped_lock lock(battle_core::state.mutex);
+      battle_core::state.core_state = CORE_FEW_CORES;
+      shared.core_status.store(uint64_t{CORE_FEW_CORES} << CORE_STATE_SHIFT);
+    }
+    forget_count();
+    const bool counted_staying = counted_step(0, &last_error_kept);
+    Expect(counted_staying && battle_core::state.usable_cores.load() == count_alone && !Reserved()
+               && StatusField(CORE_STATE_SHIFT) == CORE_FEW_CORES && ProcessDefault() == every_id && LinesWith("") == 0,
+           "count: an outcome that stays for the session, the split's bit set: the count is read");
+    forget_count();
+    shared.core_wanted.store(CORE_BATTLE);
+    step(0);
+    Expect(battle_core::state.usable_cores.load() == 0 && StatusField(CORE_STATE_SHIFT) == CORE_FEW_CORES,
+           "count: an outcome that stays, the split's bit clear: not read");
+    BackToWaiting();
+    // A reserve stores its own count (the split's bit is not needed), and while it holds nothing reads again: the
+    // default is the reduced one then.
+    forget_count();
+    const bool counted_reserve = counted_step(0, &last_error_kept);
+    shared.core_wanted.store(CORE_BATTLE | CORE_SPLIT);
+    step(0);
+    step(1);
+    Expect(counted_reserve && Reserved() && StatusField(CORE_STATE_SHIFT) == CORE_ACTIVE && ProcessDefault() == kept
+               && battle_core::state.usable_cores.load() == count_alone,
+           "count: a reserve stores the count of the CPUs it found, and it stands while reserved");
+    forget_count();
+    step(1);
+    Expect(battle_core::state.usable_cores.load() == 0 && Reserved(),
+           "count: while reserved no step reads the tables, even with no count");
+
+    if (read_swapped) {
+      // A step whose read of the default Windows refuses with `error`; true when the step's read was the refused one.
+      const auto refused_read_step = [&](DWORD error) {
+        refused_read_error = error;
+        step(0);
+        return std::exchange(refused_read_error, ERROR_SUCCESS) == ERROR_SUCCESS;
+      };
+      // The reserve's read refused: the battle part fails for the session with the call and the error, as before the
+      // count was added, and no count is left.
+      new_session(-1);
+      shared.core_wanted.store(CORE_BATTLE | CORE_SPLIT);
+      forget_count();
+      const bool refused_reserve = refused_read_step(ERROR_ACCESS_DENIED);
+      Expect(refused_reserve && StatusField(CORE_STATE_SHIFT) == CORE_FAILED
+                 && (shared.core_status.load() >> CORE_ERROR_SHIFT) == ERROR_ACCESS_DENIED && !Reserved()
+                 && ProcessDefault() == every_id && battle_core::state.usable_cores.load() == 0 && LinesWith("") == 1
+                 && LinesWith("battle core: stopped: Windows refused (the game's CPU sets, error 5)") == 1,
+             "refused read: the reserve fails with the call and its error, no count is left");
+      step(0);
+      Expect(battle_core::state.usable_cores.load() == 0 && StatusField(CORE_STATE_SHIFT) == CORE_FAILED && LinesWith("") == 1,
+             "refused read: stays for the session, and the count is not read again in this battle");
+      battle_core::release_after_ms = 0;
+      const bool counted_after_refusal = counted_step(0, &last_error_kept);
+      battle_core::release_after_ms = 600000;
+      Expect(counted_after_refusal && battle_core::state.usable_cores.load() == count_alone
+                 && StatusField(CORE_STATE_SHIFT) == CORE_FAILED && LinesWith("") == 1,
+             "refused read: the next battle's first step reads the count alone");
+      // A list that does not fit is a bigger machine: not used, with no error, and not read.
+      new_session(-1);
+      shared.core_wanted.store(CORE_BATTLE | CORE_SPLIT);
+      forget_count();
+      const bool refused_as_bigger = refused_read_step(ERROR_INSUFFICIENT_BUFFER);
+      Expect(refused_as_bigger && StatusField(CORE_STATE_SHIFT) == CORE_UNSUPPORTED
+                 && (shared.core_status.load() >> CORE_ERROR_SHIFT) == 0 && !Reserved() && ProcessDefault() == every_id
+                 && battle_core::state.usable_cores.load() == 0 && LinesWith("") == 1
+                 && LinesWith("battle core: not used: more than 64 logical CPUs, or processor groups") == 1,
+             "refused read: a list that does not fit is a bigger machine, no count is left");
+      // The count alone with its read refused: 0 (not read), nothing published, no line, no second read in the battle.
+      new_session(-1);
+      shared.core_wanted.store(CORE_STEP | CORE_SPLIT);
+      forget_count();
+      const bool refused_count = refused_read_step(ERROR_ACCESS_DENIED);
+      step(0);
+      Expect(refused_count && battle_core::state.usable_cores.load() == 0 && StatusField(CORE_STATE_SHIFT) == CORE_WAITING
+                 && (shared.core_status.load() >> CORE_ERROR_SHIFT) == 0 && !Reserved() && ProcessDefault() == every_id
+                 && LinesWith("") == 0,
+             "refused read: the count alone stays 0 (not read), with no state and no line");
+    }
 
     new_session(-1);
     battle_core::render_busy_after_ms = 1000;

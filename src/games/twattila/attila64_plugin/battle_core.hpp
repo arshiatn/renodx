@@ -84,6 +84,7 @@ struct Picks {
   Pick battle;  // or the reason neither part is used
   Pick render;  // or CORE_NO_CORE; CORE_WAITING: not asked for; CORE_WITH_BATTLE with a reason in `battle`
   IdList keep;  // the allowed CPUs without both cores
+  uint8_t usable_cores = 0;  // for the contact split's helper cap; 0 with CORE_UNSUPPORTED: not read
 };
 
 struct State {
@@ -113,6 +114,11 @@ struct State {
   bool render_busy_checked = false;
   std::array<bool, CORE_STATE_COUNT> render_logged = {};  // each outcome's line, once per session
   bool render_clear_logged = false;
+  // The count of usable cores for the contact split's helper cap, from the last read of the tables (Picks). 0: not
+  // read; the contact pass's hook reads it without the mutex. `cores_counted`: a read was tried since the plugin's
+  // start (under the mutex).
+  std::atomic<uint32_t> usable_cores = 0;
+  bool cores_counted = false;
   // The reserve's tables, used only under the lock: the step runs on a game thread whose stack size is not ours.
   std::array<SYSTEM_CPU_SET_INFORMATION, MAX_CPUS> system = {};
   IdList allowed;
@@ -176,6 +182,15 @@ enum Drift : uint8_t { DRIFT_NONE, DRIFT_AFFINITY, DRIFT_DEFAULT };
       whole |= core_cpus[index];
     }
   }
+  // For the contact split's helper cap: the cores with an allowed CPU that is not parked, of any class. Each core is
+  // counted at its lowest such CPU.
+  uint8_t usable_cores = 0;
+  for (size_t index = 0; index < system.size(); ++index) {
+    const uint64_t open_cpus = core_cpus[index] & allowed & ~parked;
+    if (open_cpus != 0 && system[index].CpuSet.LogicalProcessorIndex == std::countr_zero(open_cpus)) {
+      ++usable_cores;
+    }
+  }
 
   // (level-3 bytes, whole-core CPUs, lower index first) of the best cache so far.
   int cache_index = -1;
@@ -219,9 +234,15 @@ enum Drift : uint8_t { DRIFT_NONE, DRIFT_AFFINITY, DRIFT_DEFAULT };
     return best;
   };
   const int first = highest_core(0);
-  if (first < 0) return {.battle = {.state = CORE_NO_SMT}, .render = {.state = CORE_WITH_BATTLE}};
+  if (first < 0) {
+    return {.battle = {.state = CORE_NO_SMT}, .render = {.state = CORE_WITH_BATTLE}, .usable_cores = usable_cores};
+  }
   const auto cores = static_cast<uint8_t>(std::popcount(whole) / 2);
-  if (cores < MIN_CORES) return {.battle = {.state = CORE_FEW_CORES, .cores = cores}, .render = {.state = CORE_WITH_BATTLE}};
+  if (cores < MIN_CORES) {
+    return {.battle = {.state = CORE_FEW_CORES, .cores = cores},
+            .render = {.state = CORE_WITH_BATTLE},
+            .usable_cores = usable_cores};
+  }
 
   const auto core_pick = [&](int index) {
     Pick pick = {
@@ -241,7 +262,7 @@ enum Drift : uint8_t { DRIFT_NONE, DRIFT_AFFINITY, DRIFT_DEFAULT };
     }
     return pick;
   };
-  Picks picks = {.battle = {.state = CORE_WAITING}, .render = {.state = CORE_WAITING}};
+  Picks picks = {.battle = {.state = CORE_WAITING}, .render = {.state = CORE_WAITING}, .usable_cores = usable_cores};
   uint64_t taken = 0;
   if ((wanted & CORE_BATTLE) != 0) {
     picks.battle = core_pick(first);
@@ -523,6 +544,8 @@ static VOID CALLBACK Watchdog(PTP_CALLBACK_INSTANCE /*instance*/, PVOID context,
 // At the start of each battle step that runs beside the drawing, on the step's thread (from the hook, before the
 // game's function): reserves at the first step, follows the step's thread, releases when a row was switched (the
 // next step then reserves what is asked for). Changes nothing the game can see: the thread's last error is put back.
+// Also keeps State::usable_cores for the contact split: every reserve stores its count, and with the split's bit set
+// a step that no reserve serves reads the tables for the count alone, once per battle.
 static void OnStepStart(Block* shared, const LoaderApi& api) noexcept {
   const DWORD last_error = GetLastError();
   // Formatted under the lock, logged after it: the loader's log may wait for its own lock.
@@ -531,8 +554,70 @@ static void OnStepStart(Block* shared, const LoaderApi& api) noexcept {
   char render_line[LINE_CAPACITY] = "";
   {
     const std::scoped_lock lock(state.mutex);
-    state.last_step_ms = GetTickCount64();
+    const uint64_t now_ms = GetTickCount64();
+    // The watchdog's own rule for steps that stopped: this step starts a battle.
+    const bool fresh_battle = now_ms - state.last_step_ms >= release_after_ms;
+    state.last_step_ms = now_ms;
     const uint32_t wanted = WantedParts(state, *shared);
+    // The CPU tables as every reserve reads them, and the pick for `parts` (0: only the count of usable cores is
+    // used). A failed read comes back as the battle part's state, with the call and its error in the two locals.
+    DWORD read_error = ERROR_SUCCESS;
+    const char* failed_call = nullptr;
+    ULONG default_count = 0;
+    DWORD_PTR process_affinity = 0;
+    const auto read_picks = [&](uint32_t parts) -> Picks {
+      // A list that does not fit 64 entries is a bigger machine, not a failure.
+      const auto failed = [&](const char* call, bool list_read) -> Picks {
+        read_error = GetLastError();
+        failed_call = call;
+        if (list_read && read_error == ERROR_INSUFFICIENT_BUFFER) {
+          read_error = ERROR_SUCCESS;
+          return {.battle = {.state = CORE_UNSUPPORTED}, .render = {.state = CORE_WITH_BATTLE}};
+        }
+        return {.battle = {.state = CORE_FAILED}, .render = {.state = CORE_WITH_BATTLE}};
+      };
+      ULONG system_bytes = 0;
+      DWORD_PTR system_affinity = 0;
+      if (GetSystemCpuSetInformation(state.system.data(), sizeof(state.system), &system_bytes, GetCurrentProcess(), 0)
+          == FALSE) {
+        return failed("the CPU set list", true);
+      }
+      if (GetProcessDefaultCpuSets(GetCurrentProcess(), state.original.ids.data(), MAX_CPUS, &default_count) == FALSE) {
+        return failed("the game's CPU sets", true);
+      }
+      if (GetProcessAffinityMask(GetCurrentProcess(), &process_affinity, &system_affinity) == FALSE) {
+        return failed("the game's affinity", false);
+      }
+      // Allowed: the default (none: every CPU), inside the affinity (a hard affinity wins over CPU sets), without
+      // the CPUs another process holds and the real-time ones.
+      const std::span system = std::span(state.system).first(system_bytes / sizeof(SYSTEM_CPU_SET_INFORMATION));
+      const std::span original = std::span<const ULONG>(state.original.ids).first(default_count);
+      state.allowed.count = 0;
+      for (const SYSTEM_CPU_SET_INFORMATION& entry : system) {
+        const bool in_default = original.empty() || std::ranges::find(original, entry.CpuSet.Id) != original.end();
+        const bool in_affinity = ((process_affinity >> entry.CpuSet.LogicalProcessorIndex) & 1) != 0;
+        const bool taken = entry.CpuSet.Allocated != 0 && entry.CpuSet.AllocatedToTargetProcess == 0;
+        if (in_default && in_affinity && !taken && entry.CpuSet.RealTime == 0) {
+          state.allowed.ids[state.allowed.count++] = entry.CpuSet.Id;
+        }
+      }
+      // The level-3 sizes; when the read fails they count as equal.
+      size_t l3_count = 0;
+      DWORD cache_bytes = sizeof(state.caches);
+      if (GetLogicalProcessorInformationEx(
+              RelationCache, reinterpret_cast<SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX*>(state.caches.data()), &cache_bytes)
+          != FALSE) {
+        for (DWORD offset = 0; offset < cache_bytes && l3_count < state.l3.size();) {
+          const auto* info = reinterpret_cast<const SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX*>(state.caches.data() + offset);
+          if (info->Relationship == RelationCache && info->Cache.Level == 3 && info->Cache.GroupMask.Group == 0) {
+            state.l3[l3_count++] = {.logical_cpus = info->Cache.GroupMask.Mask, .bytes = info->Cache.CacheSize};
+          }
+          offset += info->Size;
+        }
+      }
+      const std::span allowed = std::span<const ULONG>(state.allowed.ids).first(state.allowed.count);
+      return PickCores(system, allowed, std::span<const L3Cache>(state.l3).first(l3_count), parts);
+    };
     if (state.reserved && wanted != state.mask_at_reserve) {
       Release(&state, CORE_WAITING, ERROR_SUCCESS, (((state.mask_at_reserve & ~wanted) != 0) ? "turned off" : "turned on"),
               change_line, render_line);
@@ -562,142 +647,102 @@ static void OnStepStart(Block* shared, const LoaderApi& api) noexcept {
             break;
         }
       };
-      // A list that does not fit 64 entries is a bigger machine, not a failure.
-      const auto refuse_read = [&](const char* failed_call) {
-        const DWORD error = GetLastError();
-        if (error == ERROR_INSUFFICIENT_BUFFER) {
-          refuse(CORE_UNSUPPORTED, ERROR_SUCCESS, failed_call);
-        } else {
-          refuse(CORE_FAILED, error, failed_call);
-        }
-      };
-      ULONG system_bytes = 0;
-      ULONG default_count = 0;
-      DWORD_PTR process_affinity = 0;
-      DWORD_PTR system_affinity = 0;
-      if (GetSystemCpuSetInformation(state.system.data(), sizeof(state.system), &system_bytes, GetCurrentProcess(), 0)
-          == FALSE) {
-        refuse_read("the CPU set list");
-      } else if (GetProcessDefaultCpuSets(GetCurrentProcess(), state.original.ids.data(), MAX_CPUS, &default_count)
-                 == FALSE) {
-        refuse_read("the game's CPU sets");
-      } else if (GetProcessAffinityMask(GetCurrentProcess(), &process_affinity, &system_affinity) == FALSE) {
-        refuse(CORE_FAILED, GetLastError(), "the game's affinity");
-      } else {
-        // Allowed: the default (none: every CPU), inside the affinity (a hard affinity wins over CPU sets), without
-        // the CPUs another process holds and the real-time ones.
-        const std::span system = std::span(state.system).first(system_bytes / sizeof(SYSTEM_CPU_SET_INFORMATION));
-        const std::span original = std::span<const ULONG>(state.original.ids).first(default_count);
-        state.allowed.count = 0;
-        for (const SYSTEM_CPU_SET_INFORMATION& entry : system) {
-          const bool in_default = original.empty() || std::ranges::find(original, entry.CpuSet.Id) != original.end();
-          const bool in_affinity = ((process_affinity >> entry.CpuSet.LogicalProcessorIndex) & 1) != 0;
-          const bool taken = entry.CpuSet.Allocated != 0 && entry.CpuSet.AllocatedToTargetProcess == 0;
-          if (in_default && in_affinity && !taken && entry.CpuSet.RealTime == 0) {
-            state.allowed.ids[state.allowed.count++] = entry.CpuSet.Id;
-          }
-        }
-        // The level-3 sizes; when the read fails they count as equal.
-        size_t l3_count = 0;
-        DWORD cache_bytes = sizeof(state.caches);
-        if (GetLogicalProcessorInformationEx(
-                RelationCache, reinterpret_cast<SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX*>(state.caches.data()), &cache_bytes)
-            != FALSE) {
-          for (DWORD offset = 0; offset < cache_bytes && l3_count < state.l3.size();) {
-            const auto* info = reinterpret_cast<const SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX*>(state.caches.data() + offset);
-            if (info->Relationship == RelationCache && info->Cache.Level == 3 && info->Cache.GroupMask.Group == 0) {
-              state.l3[l3_count++] = {.logical_cpus = info->Cache.GroupMask.Mask, .bytes = info->Cache.CacheSize};
-            }
-            offset += info->Size;
-          }
-        }
-        const std::span allowed = std::span<const ULONG>(state.allowed.ids).first(state.allowed.count);
-        const Picks picks = PickCores(system, allowed, std::span<const L3Cache>(state.l3).first(l3_count), wanted);
-        // Before the render part: an outcome that stays for the session takes its bit out again.
+      const Picks picks = read_picks(wanted);
+      state.cores_counted = true;
+      state.usable_cores.store(picks.usable_cores, std::memory_order_relaxed);
+      // Before the render part: an outcome that stays for the session takes its bit out again.
+      if (failed_call == nullptr) {
         state.mask_at_reserve = wanted;
-        if (picks.battle.state != CORE_ACTIVE && picks.battle.state != CORE_WAITING) {
-          refuse(picks.battle.state, ERROR_SUCCESS, nullptr);
-        } else {
-          // The render thread first, so a refused select leaves its two CPUs in the default. Selected only when it
-          // still runs and has no rule of its own (no selected sets but ours, the process's affinity).
-          if (picks.render.state == CORE_NO_CORE) {
-            RenderOutcome(&state, CORE_NO_CORE, ERROR_SUCCESS, render_line);
-          } else if (picks.render.state == CORE_ACTIVE) {
-            std::array<ULONG, MAX_CPUS> selected;
-            ULONG selected_count = 0;
-            GROUP_AFFINITY thread_affinity = {};
-            if (WaitForSingleObject(state.render_thread, 0) != WAIT_TIMEOUT) {
-              RenderOutcome(&state, CORE_NO_THREAD, ERROR_SUCCESS, render_line);
-            } else if (GetThreadSelectedCpuSets(state.render_thread, selected.data(), MAX_CPUS, &selected_count) == FALSE
-                       || (selected_count != 0
-                           && !SameIds(std::span<const ULONG>(selected).first(selected_count), picks.render.ids))
-                       || GetThreadGroupAffinity(state.render_thread, &thread_affinity) == FALSE
-                       || thread_affinity.Mask != process_affinity) {
-              RenderOutcome(&state, CORE_OWN_RULE, ERROR_SUCCESS, render_line);
-            } else if (SetThreadSelectedCpuSets(state.render_thread, picks.render.ids.data(),
-                                                static_cast<ULONG>(picks.render.ids.size()))
-                       == FALSE) {
-              RenderOutcome(&state, CORE_FAILED, GetLastError(), render_line);
-            } else {
-              state.render_ids = picks.render.ids;
-              state.render_busy_start_ms = state.last_step_ms;
-              state.render_busy_checked = !ReadCpuTime(state.render_thread, &state.render_busy_cpu_100ns);
-              PublishRender(&state, CORE_ACTIVE, picks.render.logical[0], picks.render.logical[1], ERROR_SUCCESS);
-            }
-          }
-          // What is written: the allowed CPUs without the cores now held.
-          state.written = picks.keep;
-          if (picks.render.state == CORE_ACTIVE && state.render_state != CORE_ACTIVE) {
-            for (const ULONG id : picks.render.ids) {
-              state.written.ids[state.written.count++] = id;
-            }
-          }
-          if (SetProcessDefaultCpuSets(GetCurrentProcess(), state.written.ids.data(), state.written.count) == FALSE) {
-            const DWORD error = GetLastError();
-            ClearRenderThread(&state, render_line);
-            refuse(CORE_FAILED, error, "the CPU set write");
+      }
+      if (picks.battle.state != CORE_ACTIVE && picks.battle.state != CORE_WAITING) {
+        refuse(picks.battle.state, read_error, failed_call);
+      } else {
+        // The render thread first, so a refused select leaves its two CPUs in the default. Selected only when it
+        // still runs and has no rule of its own (no selected sets but ours, the process's affinity).
+        if (picks.render.state == CORE_NO_CORE) {
+          RenderOutcome(&state, CORE_NO_CORE, ERROR_SUCCESS, render_line);
+        } else if (picks.render.state == CORE_ACTIVE) {
+          std::array<ULONG, MAX_CPUS> selected;
+          ULONG selected_count = 0;
+          GROUP_AFFINITY thread_affinity = {};
+          if (WaitForSingleObject(state.render_thread, 0) != WAIT_TIMEOUT) {
+            RenderOutcome(&state, CORE_NO_THREAD, ERROR_SUCCESS, render_line);
+          } else if (GetThreadSelectedCpuSets(state.render_thread, selected.data(), MAX_CPUS, &selected_count) == FALSE
+                     || (selected_count != 0
+                         && !SameIds(std::span<const ULONG>(selected).first(selected_count), picks.render.ids))
+                     || GetThreadGroupAffinity(state.render_thread, &thread_affinity) == FALSE
+                     || thread_affinity.Mask != process_affinity) {
+            RenderOutcome(&state, CORE_OWN_RULE, ERROR_SUCCESS, render_line);
+          } else if (SetThreadSelectedCpuSets(state.render_thread, picks.render.ids.data(),
+                                              static_cast<ULONG>(picks.render.ids.size()))
+                     == FALSE) {
+            RenderOutcome(&state, CORE_FAILED, GetLastError(), render_line);
           } else {
-            state.reserved = true;
-            state.original.count = default_count;
-            state.battle_ids = picks.battle.ids;
-            state.affinity_at_reserve = process_affinity;
-            if (state.timer == nullptr) {
-              state.timer = CreateThreadpoolTimer(&Watchdog, &state, nullptr);
+            state.render_ids = picks.render.ids;
+            state.render_busy_start_ms = state.last_step_ms;
+            state.render_busy_checked = !ReadCpuTime(state.render_thread, &state.render_busy_cpu_100ns);
+            PublishRender(&state, CORE_ACTIVE, picks.render.logical[0], picks.render.logical[1], ERROR_SUCCESS);
+          }
+        }
+        // What is written: the allowed CPUs without the cores now held.
+        state.written = picks.keep;
+        if (picks.render.state == CORE_ACTIVE && state.render_state != CORE_ACTIVE) {
+          for (const ULONG id : picks.render.ids) {
+            state.written.ids[state.written.count++] = id;
+          }
+        }
+        if (SetProcessDefaultCpuSets(GetCurrentProcess(), state.written.ids.data(), state.written.count) == FALSE) {
+          const DWORD error = GetLastError();
+          ClearRenderThread(&state, render_line);
+          refuse(CORE_FAILED, error, "the CPU set write");
+        } else {
+          state.reserved = true;
+          state.original.count = default_count;
+          state.battle_ids = picks.battle.ids;
+          state.affinity_at_reserve = process_affinity;
+          if (state.timer == nullptr) {
+            state.timer = CreateThreadpoolTimer(&Watchdog, &state, nullptr);
+          }
+          if (state.timer == nullptr) {
+            Release(&state, CORE_FAILED, GetLastError(), "the watchdog timer", change_line, render_line);
+          } else {
+            // Relative, in 100 ns.
+            const int64_t due_100ns = -int64_t{watchdog_ms} * 10000;
+            FILETIME due = {.dwLowDateTime = static_cast<DWORD>(due_100ns),
+                            .dwHighDateTime = static_cast<DWORD>(due_100ns >> 32)};
+            SetThreadpoolTimer(state.timer, &due, watchdog_ms, 0);
+            // One line for the cores now held: the battle part's, then the render part's.
+            int length = 0;
+            if (picks.battle.state == CORE_ACTIVE) {
+              Publish(&state, CORE_ACTIVE, picks.battle.logical[0], picks.battle.logical[1], picks.battle.cores,
+                      ERROR_SUCCESS);
+              length = std::snprintf(
+                  change_line, sizeof(change_line),
+                  "renodx_attila64: battle core: logical %u + %u, allowed cores %u, L3 %u MB, scheduling class %u",
+                  picks.battle.logical[0], picks.battle.logical[1], picks.battle.cores, picks.battle.l3_mb,
+                  picks.battle.scheduling_class);
             }
-            if (state.timer == nullptr) {
-              Release(&state, CORE_FAILED, GetLastError(), "the watchdog timer", change_line, render_line);
-            } else {
-              // Relative, in 100 ns.
-              const int64_t due_100ns = -int64_t{watchdog_ms} * 10000;
-              FILETIME due = {.dwLowDateTime = static_cast<DWORD>(due_100ns),
-                              .dwHighDateTime = static_cast<DWORD>(due_100ns >> 32)};
-              SetThreadpoolTimer(state.timer, &due, watchdog_ms, 0);
-              // One line for the cores now held: the battle part's, then the render part's.
-              int length = 0;
-              if (picks.battle.state == CORE_ACTIVE) {
-                Publish(&state, CORE_ACTIVE, picks.battle.logical[0], picks.battle.logical[1], picks.battle.cores,
-                        ERROR_SUCCESS);
-                length = std::snprintf(
-                    change_line, sizeof(change_line),
-                    "renodx_attila64: battle core: logical %u + %u, allowed cores %u, L3 %u MB, scheduling class %u",
-                    picks.battle.logical[0], picks.battle.logical[1], picks.battle.cores, picks.battle.l3_mb,
-                    picks.battle.scheduling_class);
-              }
-              if (state.render_state == CORE_ACTIVE) {
-                length += std::snprintf(change_line + length, sizeof(change_line) - length, "%s",
-                                        ((length == 0) ? "renodx_attila64: " : ", "));
-                std::snprintf(change_line + length, sizeof(change_line) - length,
-                              "render core: logical %u + %u (render thread %lu), scheduling class %u",
-                              picks.render.logical[0], picks.render.logical[1], state.render_tid,
-                              picks.render.scheduling_class);
-              }
-              if (length != 0) {
-                CapChangeLine(&state, change_line);
-              }
+            if (state.render_state == CORE_ACTIVE) {
+              length += std::snprintf(change_line + length, sizeof(change_line) - length, "%s",
+                                      ((length == 0) ? "renodx_attila64: " : ", "));
+              std::snprintf(change_line + length, sizeof(change_line) - length,
+                            "render core: logical %u + %u (render thread %lu), scheduling class %u",
+                            picks.render.logical[0], picks.render.logical[1], state.render_tid,
+                            picks.render.scheduling_class);
+            }
+            if (length != 0) {
+              CapChangeLine(&state, change_line);
             }
           }
         }
       }
+    } else if (!state.reserved && (shared->core_wanted.load(std::memory_order_relaxed) & CORE_SPLIT) != 0
+               && (fresh_battle || !state.cores_counted)) {
+      // The count alone, where no reserve reads the tables: the battle core's row off, or an outcome that stays for
+      // the session. Once per battle. A failed read leaves 0: the contact split then uses its rule for a machine
+      // that was not read.
+      state.cores_counted = true;
+      state.usable_cores.store(read_picks(0).usable_cores, std::memory_order_relaxed);
     }
 
     // The step's thread, at the reserve and whenever the step moved to another one: the previous thread is cleared
