@@ -21719,6 +21719,9 @@ heading text are in HANDOFF_ARCHIVE.md)
           Builds: helper 57d1e86d, test helper 112e75f7, build32 3 add-ons, x64 13 add-ons. Also reaches Tales / Expeditions /
           Divinity 2 via the shared function (not asked). Not run: page dumps, parity_check, harness, test/tw_*. fx48_ (Sonnet
           High final) RUNNING -> merge -> then Q5 census build + RT reflections step 1 (both wait for x48_ to land).
+          fx48_ GO WITH CHANGES 01:1x (no MUST; default + bridge + fallback verified; Tales / Expeditions / Divinity 2 row works,
+          keep). Coord: twins built LAZILY on first graze request (SHOULD 2), log on twin failure, run page_dump / parity /
+          test/tw_* (SHOULD 1). x48_ fix round RUNNING.
           gpuj_ DONE 22:3x (scratch\gpuj_\handback.md): G6 (g6_job 895AD67F, -Out g6_w7, prep_runs re-run) + X20 (x20_nv9_job
           770A98F9, -Out x20_nv9_w7 / x20_nv9d_w7) pinned to harness w7 E4F529B4, dry runs 0, -Out guards exit 7. Stop rule (exit 6
           on empty stdout / hang / script error) added to x19 2D6689AC, g4 E1C83938, j0 599DC2AC, x08 2CCD7167, osr2_hw D7750498,
