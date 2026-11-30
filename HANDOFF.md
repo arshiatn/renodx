@@ -21783,6 +21783,13 @@ heading text are in HANDOFF_ARCHIVE.md)
           replica + WARP H2 + negative control. Q5: smoke_map strength is 0 under RT sun (addon.cpp:2241) -> the census switch must
           arm the behaviours copy itself; brief B3 (RENODX_TW_SMOKE_CENSUS, 64-bit, own worktree, ~45 min, 3 runs ~12 GPU min).
           [ ] Q5 census build (Opus xHigh) AFTER x48_ lands (possible addon.cpp overlap) -> Sonnet -> 3 runs. [ ] V2 builder copies B2.
+          rrd_ DONE 23:5x: D:\RenoDX_api\api_res_rtrefl\design.md rev 3 (D4827163, 94 [r3] marks, s11 fixes, s12 'step 1 ready?';
+          rev 2 backup scratch\rrd_\design_r2_backup.md). Rome II AO: add -rS before / +rS after the game's mad (E5d); flag home =
+          bridge bits 30 / 31 or Shared field + new Paths uint; Softer Water: census gate NOT adopted (would bring back the deep-water
+          history fault), 3 routes for step 1. STEP 1 READY after step 0b (no captures needed) -> sun0b_ (Opus High, Troy /
+          Pharaoh sun_test regen) STARTED 23:5x. R1-R4 captures still needed for Rome II 2.5, Troy / Pharaoh SSR-off keep points,
+          night torches. [ ] ATN decision 6 (before step 5c): Pharaoh env scale - ours plain = up to 1.75x (0.57) / 1.5x (0.67)
+          brighter than the game on mid-rough metal; or take the game's scale (site before the game's factor).
           rtrefl0_ DONE 22:5x (scratch\rtrefl0_\census.md + capture_requests.md + handback.md; read only): forms Rome II CUBE
           (12 slm), Troy CUBE_ARRAY (4 slm + 4 skin), Pharaoh CUBE_ARRAY_MARCH (3 slm + 4 skin); t46 / t47 / t48 / cb10 free
           everywhere; register after anti_aliasing::Install, before light_bounce::Install. DESIGN FIXES: Rome II AO is a mad
