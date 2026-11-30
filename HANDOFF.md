@@ -21741,6 +21741,9 @@ heading text are in HANDOFF_ARCHIVE.md)
           pictures byte-judged + A/A EQUAL (OK); G1 v2 timing row (not slower) may be disturbed -> re-check later. [ ] coord
           applies warp_'s HANDOFF corrections (handback section). [ ] ATN: deletes 2.3 GB warp_ runs (keep both cdb.txt).
           LAST RIDE BATCH STARTED 22:3x (all agents finished): G (-Smoke -ReShade -EnginePlugin -C2) running, log coord_/lr_G_run.txt.
+          G PASS 22:38 (ab_runs\20261130_223142_Smoke, smoke_pass True; plugin 40583ab4, 21 sites applied, clean exit, no WER;
+          capture HDR p50 38 nits). S0 (-AB -Arms w3lrrec -ReShade -PerfFix -EnginePlugin -Probe full, dry run 0) STARTED 22:4x,
+          log coord_\lr_S0_run.txt. (Coord slip 22:4x: one recursive file search under round_notes, stopped / failed at 120 s.)
           rtrefl0_ DONE 22:5x (scratch\rtrefl0_\census.md + capture_requests.md + handback.md; read only): forms Rome II CUBE
           (12 slm), Troy CUBE_ARRAY (4 slm + 4 skin), Pharaoh CUBE_ARRAY_MARCH (3 slm + 4 skin); t46 / t47 / t48 / cb10 free
           everywhere; register after anti_aliasing::Install, before light_bounce::Install. DESIGN FIXES: Rome II AO is a mad
