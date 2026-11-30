@@ -88,12 +88,6 @@
 #include "rt_reflect_omm.h"       // dxc -Fh (build.ps1)
 #include "rt_reflect_one.h"       // dxc -Fh (build.ps1)
 #include "rt_reflect_one_omm.h"   // dxc -Fh (build.ps1)
-#include "rt_reflect_graze.h"               // dxc -Fh (build.ps1)
-#include "rt_reflect_graze_omm.h"           // dxc -Fh (build.ps1)
-#include "rt_reflect_one_graze.h"           // dxc -Fh (build.ps1)
-#include "rt_reflect_one_graze_omm.h"       // dxc -Fh (build.ps1)
-#include "rt_reflect_reservoir_graze.h"     // dxc -Fh (build.ps1)
-#include "rt_reflect_reservoir_graze_omm.h" // dxc -Fh (build.ps1)
 #include "rt_reuse.h"             // dxc -Fh (build.ps1)
 #include "rt_reuse_omm.h"         // dxc -Fh (build.ps1)
 #include "rt_reuse_lights.h"      // dxc -Fh (build.ps1)
@@ -102,6 +96,12 @@
 #include "rt_reuse_lean_omm.h"    // dxc -Fh (build.ps1)
 #include "rt_reuse_near.h"        // dxc -Fh (build.ps1)
 #include "rt_reuse_near_omm.h"    // dxc -Fh (build.ps1)
+#include "rt_reflect_graze.h"               // dxc -Fh (build.ps1)
+#include "rt_reflect_graze_omm.h"           // dxc -Fh (build.ps1)
+#include "rt_reflect_one_graze.h"           // dxc -Fh (build.ps1)
+#include "rt_reflect_one_graze_omm.h"       // dxc -Fh (build.ps1)
+#include "rt_reflect_reservoir_graze.h"     // dxc -Fh (build.ps1)
+#include "rt_reflect_reservoir_graze_omm.h" // dxc -Fh (build.ps1)
 #include "rt_reuse_balanced.h"              // dxc -Fh (build.ps1)
 #include "rt_reuse_balanced_omm.h"          // dxc -Fh (build.ps1)
 #include "rt_reuse_lights_balanced.h"       // dxc -Fh (build.ps1)
@@ -1006,18 +1006,6 @@ class RtScene12 {
                  : pipeline(RT_REFLECT_ONE, sizeof(RT_REFLECT_ONE), &reflect_one_pipeline_))) {
       reflect_one_pipeline_.Reset();
     }
-    // Grazing-Angle Reflections' twins (BACK_FACING_COSINE 0.05) of the reflections, of their one sample a pixel and of Own
-    // ReSTIR's reservoirs, all or none (none: the row does nothing; the ready line says so).
-    if (!(dxr12_ ? (pipeline(RT_REFLECT_GRAZE_OMM, sizeof(RT_REFLECT_GRAZE_OMM), &reflect_graze_pipeline_)
-                    && pipeline(RT_REFLECT_ONE_GRAZE_OMM, sizeof(RT_REFLECT_ONE_GRAZE_OMM), &reflect_one_graze_pipeline_)
-                    && pipeline(RT_REFLECT_RESERVOIR_GRAZE_OMM, sizeof(RT_REFLECT_RESERVOIR_GRAZE_OMM), &reflect_reservoir_graze_pipeline_))
-                 : (pipeline(RT_REFLECT_GRAZE, sizeof(RT_REFLECT_GRAZE), &reflect_graze_pipeline_)
-                    && pipeline(RT_REFLECT_ONE_GRAZE, sizeof(RT_REFLECT_ONE_GRAZE), &reflect_one_graze_pipeline_)
-                    && pipeline(RT_REFLECT_RESERVOIR_GRAZE, sizeof(RT_REFLECT_RESERVOIR_GRAZE), &reflect_reservoir_graze_pipeline_)))) {
-      reflect_graze_pipeline_.Reset();
-      reflect_one_graze_pipeline_.Reset();
-      reflect_reservoir_graze_pipeline_.Reset();
-    }
     if (!(dxr12_ ? pipeline(RT_PATH_ONE_OMM, sizeof(RT_PATH_ONE_OMM), &path_one_pipeline_)
                  : pipeline(RT_PATH_ONE, sizeof(RT_PATH_ONE), &path_one_pipeline_))) {
       path_one_pipeline_.Reset();
@@ -1215,7 +1203,6 @@ class RtScene12 {
                           std::string(path_ser_ ? ", shader execution reordering" : "") + (sharc_path_pipeline_ ? ", SHaRC" : (sharc_failed_.empty() ? "" : ", no SHaRC: its " + sharc_failed_ + " failed"))
                               + (reuse_balanced_pipelines_[0] ? (reuse_balanced_raytraced_pipelines_[0] ? "" : ", no Balanced ReSTIR Light Raytraced: its reuse builds failed")
                                                               : ", no Balanced ReSTIR Light: its reuse builds failed")
-                              + (reflect_graze_pipeline_ ? "" : ", no Grazing-Angle Reflections: its reflection builds failed")
 #if defined(RENODX_REUSE_COMPATIBLE)
                               + (reuse_compatible_pipeline_ ? "" : ", no Matched ReSTIR Neighbours: its reuse builds failed")
 #endif
@@ -4219,9 +4206,35 @@ class RtScene12 {
         const bool reflect_own = reflections && guides && (flags & PATH_REFLECTIONS) != 0 && version >= 19
                                  && (requested & dlaa_bridge::RT_REFLECTIONS_OWN) != 0 && EnsureHistory(HISTORY_REFLECT, frame);
         const bool reflect_made = reflect_own && reflect_frame_ == frame;
-        // Grazing-Angle Reflections (in v33's padding; older addons leave it 0): the reflection passes' twins, when made.
-        const bool graze = reflections && version >= 33 && (shared.rt_reflection_flags & dlaa_bridge::RT_REFLECTION_GRAZE) != 0
-                           && reflect_graze_pipeline_;
+        // Grazing-Angle Reflections (in v33's padding; older addons leave it 0): the reflection passes' twins
+        // (BACK_FACING_COSINE 0.05), made on the first request that asks (not at start for every player; a cold shader cache
+        // compiles them here, like NRD's), all or none; none: today's builds, said once.
+        const bool graze_asked = reflections && version >= 33 && (shared.rt_reflection_flags & dlaa_bridge::RT_REFLECTION_GRAZE) != 0;
+        if (graze_asked && !graze_tried_) {
+          graze_tried_ = true;
+          const auto twin = [&](const void* code, size_t bytes, ComPtr<ID3D12PipelineState>* state) {
+            const D3D12_COMPUTE_PIPELINE_STATE_DESC desc = {.pRootSignature = root_signature_.Get(), .CS = {.pShaderBytecode = code, .BytecodeLength = bytes}};
+            const bool made = SUCCEEDED(device_->CreateComputePipelineState(&desc, IID_PPV_ARGS(state->GetAddressOf())));
+#if defined(RENODX_RECORDER)
+            if (made) {
+              KeepCode(state->Get(), code, bytes);
+            }
+#endif
+            return made;
+          };
+          if (!(dxr12_ ? (twin(RT_REFLECT_GRAZE_OMM, sizeof(RT_REFLECT_GRAZE_OMM), &reflect_graze_pipeline_)
+                          && twin(RT_REFLECT_ONE_GRAZE_OMM, sizeof(RT_REFLECT_ONE_GRAZE_OMM), &reflect_one_graze_pipeline_)
+                          && twin(RT_REFLECT_RESERVOIR_GRAZE_OMM, sizeof(RT_REFLECT_RESERVOIR_GRAZE_OMM), &reflect_reservoir_graze_pipeline_))
+                       : (twin(RT_REFLECT_GRAZE, sizeof(RT_REFLECT_GRAZE), &reflect_graze_pipeline_)
+                          && twin(RT_REFLECT_ONE_GRAZE, sizeof(RT_REFLECT_ONE_GRAZE), &reflect_one_graze_pipeline_)
+                          && twin(RT_REFLECT_RESERVOIR_GRAZE, sizeof(RT_REFLECT_RESERVOIR_GRAZE), &reflect_reservoir_graze_pipeline_)))) {
+            reflect_graze_pipeline_.Reset();
+            reflect_one_graze_pipeline_.Reset();
+            reflect_reservoir_graze_pipeline_.Reset();
+            slow_report_ += std::format("{}[TW ray tracing] Grazing-Angle Reflections: off, its reflection builds failed.", (slow_report_.empty() ? "" : "\n"));
+          }
+        }
+        const bool graze = graze_asked && reflect_graze_pipeline_;
         if (reflections && graze != graze_logged_) {
           graze_logged_ = graze;
           slow_report_ += std::format("{}[TW ray tracing] Grazing-Angle Reflections: {}.", (slow_report_.empty() ? "" : "\n"), (graze ? "on" : "off"));
@@ -11537,10 +11550,12 @@ class RtScene12 {
   ComPtr<ID3D12PipelineState> reflect_pipeline_;
   ComPtr<ID3D12PipelineState> reflect_one_pipeline_;  // its build for one sample a pixel (REFLECT_ONE_SAMPLE)
   // Grazing-Angle Reflections' twins (rt_path.hlsli BACK_FACING_COSINE 0.05): of reflect_pipeline_, reflect_one_pipeline_ and
-  // reflect_reservoir_pipeline_ (all or none), and whether they ran at the last log line.
+  // reflect_reservoir_pipeline_ (all or none, made on the first request that asks), whether that was tried, and whether
+  // they ran at the last log line.
   ComPtr<ID3D12PipelineState> reflect_graze_pipeline_;
   ComPtr<ID3D12PipelineState> reflect_one_graze_pipeline_;
   ComPtr<ID3D12PipelineState> reflect_reservoir_graze_pipeline_;
+  bool graze_tried_ = false;
   bool graze_logged_ = false;
   // Path Tracing SER (DXR 1.2; null: unavailable): the paths' ray generation shaders, the general build's and the one of
   // one ray a texel's (PATH_ONE_SAMPLE), their records (at 0 and at PATH_SER_RECORD).
