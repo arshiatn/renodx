@@ -21858,6 +21858,17 @@ heading text are in HANDOFF_ARCHIVE.md)
           A1). (7) ordering leaf 0x75a350 12.7 ms a step (bit-exact 2x: ~-4 s). (8) NEW tick on the LOS thread 5-24 % of steps,
           slower. (9) NEW: the 'catch-up steps' are 115 no-work ticks while the clock jumps (all 3 WPR starts); the game's real
           catch-up never runs, slow motion never made up; each makes one frame +36-69 ms (-> lr16_). 5 NEW, 4 known.
+          lr16_ DONE 02:0x (lastridenalysis\lr16_frame_pacing.md): (1) NEW TOOLING BUG, blocks the verify bench: the PresentMon
+          date parse in a64_ab.ps1:929 + bench_summary.py:55 drops rows with a 1-digit day / month -> S4's runner 13.40 fps used only
+          132 s (full window 12.80 fps / 77.93 ms); S3 / S0b / S2 read 0 frames / NaN but valid = True; every bench 12-01..12-09
+          reads EMPTY. pmd_ (Opus High: copy + sha-gated patch h + bench_summary fix + 0-frame start = INVALID + dry run on the 6
+          starts + tbl2_ T8 join check) STARTED 02:0x; [ ] Sonnet -> apply -> LR4 / LR3 T8 re-run. (2) render-core drop: S0 / LR1
+          only; S0 switched to 12 sets at window +67.6 s (mixed window). (3) NEW helper bridge requests each Signal + Flush + driver
+          wait 0.376 ms/f LR1: batching -0.15..-0.25 (gate). (4) NEW D1 PT-on is GPU-bound: Present blocks 11-12.5 ms, 63 ms to
+          screen; CPU items give no fps on D1; Reflex on by default would cut ~40-50 ms latency -> [ ] ATN decides (rule: Reflex +
+          vsync + G-Sync already the recommendation). (5) W3 PT-on GPU idles median 9.5 ms a frame -> CPU gains > ~9.5 ms/f give no
+          more fps there. Also: the D1 '5 s hitch' = zz_capture add-on (RENODX_CAPTURE_AT 70..140 s, ~100 ms each), a test hook;
+          runner should mask +-1 s around its own markers; FG unmeasured. 5 NEW, 3 known.
           gpuj_ DONE 22:3x (scratch\gpuj_\handback.md): G6 (g6_job 895AD67F, -Out g6_w7, prep_runs re-run) + X20 (x20_nv9_job
           770A98F9, -Out x20_nv9_w7 / x20_nv9d_w7) pinned to harness w7 E4F529B4, dry runs 0, -Out guards exit 7. Stop rule (exit 6
           on empty stdout / hang / script error) added to x19 2D6689AC, g4 E1C83938, j0 599DC2AC, x08 2CCD7167, osr2_hw D7750498,
