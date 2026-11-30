@@ -21688,6 +21688,9 @@ heading text are in HANDOFF_ARCHIVE.md)
           22:0x ATN's other account: rlrg_ + tbl_ RESUMED; night agents gpuj_ (re-pin G6 / X20 to w7, G9 sharc_leaf, no-output
           catch), g1v2_ (G1 v2 + harness w8), warp_ (stages 0-4), rtrefl0_ (step 0 census), smokev0_ (V0), g3x_ (X04 / X11 +
           X48 table) STARTED 22:1x (rules coord_\rules_1130.md; GPU-lock runs by coord only).
+          ATN 11-30 ~22:3x: NO NEW AGENTS after 23:30 (except the Sonnet final of patch g, which the captures need); running
+          agents finish (never paused); then the last-ride captures ~00:30-01:00 on a quiet PC (TV stays on); after the bench as
+          many parallel agents as the file rules allow. lrgfix_ (patch g fix round: rlrg_ GO WITH CHANGES, 2 MUST / 4 SHOULD) RUNNING.
           - [ ] rlrg_ (Opus xHigh key of patch g vs the LIVE a64_ab 20a4e101, after patches h / i) RUNNING -> Sonnet final
           - [x] P1b: E64-pt (20261128_065848_Smoke) - attila64.exe presents on its one swapchain as in DLAA / RT (66,777 vs
                 65,907); PresentMon filtered attila64.exe; T8 uses the game's presents
