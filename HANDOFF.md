@@ -21791,7 +21791,11 @@ heading text are in HANDOFF_ARCHIVE.md)
           bridge bits 30 / 31 or Shared field + new Paths uint; Softer Water: census gate NOT adopted (would bring back the deep-water
           history fault), 3 routes for step 1. STEP 1 READY after step 0b (no captures needed) -> sun0b_ (Opus High, Troy /
           Pharaoh sun_test regen) STARTED 23:5x. R1-R4 captures still needed for Rome II 2.5, Troy / Pharaoh SSR-off keep points,
-          night torches. [ ] ATN decision 6 (before step 5c): Pharaoh env scale - ours plain = up to 1.75x (0.57) / 1.5x (0.67)
+          night torches. [x] sun0b_ step 0b DONE 23:45 (scratch\sun0b_\handback.md): generators were fine, only generated files stale
+          (RENODX_REPO = removed worktree); Troy + Pharaoh regenerated, WARP ALL PASSED, results byte-identical to the last good
+          runs; build_sun.sh -> testbin; Rome II sun_patch_code.h:3 / :8 stale too (step 3 reruns its generator). Old 11-13 / 11-14
+          exe / obj in both sun_test folders: delete on ATN's word. [ ] step 1 (helper) after x48_ lands; 'Ports wait' (ATN 11-25)
+          still applies to steps 2-8. night torches. [ ] ATN decision 6 (before step 5c): Pharaoh env scale - ours plain = up to 1.75x (0.57) / 1.5x (0.67)
           brighter than the game on mid-rough metal; or take the game's scale (site before the game's factor).
           g1fb_ DONE 00:0x (scratch\g1fb_\design.md): opaque-only continuation CANNOT fix the leak (s005 / s05 'solids' are
           alpha-passing leaf triangles, non-opaque). No prior art caps alpha candidates (ours). PICK option C at the 4
