@@ -21698,6 +21698,13 @@ heading text are in HANDOFF_ARCHIVE.md)
           (run_rs_pkg_580efafe exe); helper exe has no rule (as planned). BLOCKER: F12 refuses every w3-path line until G
           (-Smoke -C2 with plugin 40583ab4 + exe 580efafe) runs -> G FIRST, then S0. Test copies (*_nof12, *_lrtest*, dry\)
           + 23 dry-run batch folders in ab_runs: delete on ATN's word. fsg2_ (Sonnet High final) STARTED 22:2x.
+          g3x_ DONE 22:2x (scratch\g3x_\design.md + handback.md, CPU only): X04 = per-object biases that cancel (left-edge
+          box ring +1.44 % in 8/8 pairs, wall foot +0.49, boxes x4 -0.20 -> class net +0.09 %); X11 real but capped ~0.13-0.18 %
+          (f16 drift, settles in 60 frames). Coord RULING 22:2x: (a) + (b) together, pre-registered BEFORE new data: X04 read on
+          the box-ring mask (x04_box_mask.bin, sign +); floor = min(0.2 %, measured A/A floor) + all 8 pairs same sign; NEW seeds
+          HARNESS_FRAME0 = 8000 + 1000k; G3 binaries unchanged (hashes re-checked). [ ] after the bench: scripter (Opus Medium)
+          w3p2b_job.ps1 + w3p2b_verdict.py (design s3) -> key Opus xHigh -> Sonnet High -> one lock, ~4.5-6 GPU min, ~5.4 GB
+          D:\RenoDX_refs\w3p2b. [ ] ATN X48: 1e-3 (today, suggested) vs 0.05 -> harness sees 36 of 6.9 M pixels change.
           - [ ] rlrg_ (Opus xHigh key of patch g vs the LIVE a64_ab 20a4e101, after patches h / i) RUNNING -> Sonnet final
           - [x] P1b: E64-pt (20261128_065848_Smoke) - attila64.exe presents on its one swapchain as in DLAA / RT (66,777 vs
                 65,907); PresentMon filtered attila64.exe; T8 uses the game's presents
