@@ -21711,6 +21711,14 @@ heading text are in HANDOFF_ARCHIVE.md)
           D:\RenoDX_refs\w3p2b. [x] ATN X48 22:5x: keep 1e-3 default, ADD 0.05 as a player option (ATN tests later).
           [ ] after the bench: X48 option (helper rt_path.hlsli BACK_FACING_COSINE / CONTROL_N_DOT_V_CLAMP + DLSS overlay row,
           all TW games with RT reflections), Opus xHigh + Sonnet High final; no look change at default.
+          x48_ DONE 00:5x (scratch\x48_\handback.md): branch x48_1130 commit 4016660b8 (worktree agent-ac0ea89811f554a6a, from
+          9f8188cc8). Row 'Grazing-Angle Reflections (Experimental)' key RayTracedReflectionGraze Off/On default Off (Graphics >
+          Reflections, when RT reflections on); Shared::rt_reflection_flags in v33's unused padding (layout / VERSION unchanged);
+          6 extra helper shaders with BACK_FACING_COSINE=0.05f (= G3's c005 arm), all-or-none, used only with flag + bridge >= 33;
+          prior art RTXPT ShadingData.hlsli:222-224 (k = 0.05). DEFAULT PROOF: all 100 old shader headers byte-identical.
+          Builds: helper 57d1e86d, test helper 112e75f7, build32 3 add-ons, x64 13 add-ons. Also reaches Tales / Expeditions /
+          Divinity 2 via the shared function (not asked). Not run: page dumps, parity_check, harness, test/tw_*. fx48_ (Sonnet
+          High final) RUNNING -> merge -> then Q5 census build + RT reflections step 1 (both wait for x48_ to land).
           gpuj_ DONE 22:3x (scratch\gpuj_\handback.md): G6 (g6_job 895AD67F, -Out g6_w7, prep_runs re-run) + X20 (x20_nv9_job
           770A98F9, -Out x20_nv9_w7 / x20_nv9d_w7) pinned to harness w7 E4F529B4, dry runs 0, -Out guards exit 7. Stop rule (exit 6
           on empty stdout / hang / script error) added to x19 2D6689AC, g4 E1C83938, j0 599DC2AC, x08 2CCD7167, osr2_hw D7750498,
