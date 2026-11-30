@@ -21705,6 +21705,14 @@ heading text are in HANDOFF_ARCHIVE.md)
           HARNESS_FRAME0 = 8000 + 1000k; G3 binaries unchanged (hashes re-checked). [ ] after the bench: scripter (Opus Medium)
           w3p2b_job.ps1 + w3p2b_verdict.py (design s3) -> key Opus xHigh -> Sonnet High -> one lock, ~4.5-6 GPU min, ~5.4 GB
           D:\RenoDX_refs\w3p2b. [ ] ATN X48: 1e-3 (today, suggested) vs 0.05 -> harness sees 36 of 6.9 M pixels change.
+          gpuj_ DONE 22:3x (scratch\gpuj_\handback.md): G6 (g6_job 895AD67F, -Out g6_w7, prep_runs re-run) + X20 (x20_nv9_job
+          770A98F9, -Out x20_nv9_w7 / x20_nv9d_w7) pinned to harness w7 E4F529B4, dry runs 0, -Out guards exit 7. Stop rule (exit 6
+          on empty stdout / hang / script error) added to x19 2D6689AC, g4 E1C83938, j0 599DC2AC, x08 2CCD7167, osr2_hw D7750498,
+          g6 (catch); stop_path_test 6/6. NOTE gpu_chain_1650.sh's install sha check (g6 D6436C78) now stops -> update before use.
+          G9 NOT READY: g9_verdict.py:76-77 reads 'N micromaps' from rt_status, cut at 255 chars (dlaa_bridge.h:423) -> can never
+          pass; bakes do happen (9 / 8 meshes, 0 failed). Coord pick: A (verdict reads <stem>.helper.log 'Leaf micromaps: N meshes
+          baked', N >= 1, 0 failed), re-registered before a fresh run; no build. [ ] after the bench: A + key, then queue G9.
+          Ready GPU-lock jobs after the bench (one at a time): G6 still / pan, X20 A-C / D, X19, G4, J3 hw (J0 / X08 re-judge only).
           - [ ] rlrg_ (Opus xHigh key of patch g vs the LIVE a64_ab 20a4e101, after patches h / i) RUNNING -> Sonnet final
           - [x] P1b: E64-pt (20261128_065848_Smoke) - attila64.exe presents on its one swapchain as in DLAA / RT (66,777 vs
                 65,907); PresentMon filtered attila64.exe; T8 uses the game's presents
