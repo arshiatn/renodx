@@ -21738,6 +21738,17 @@ heading text are in HANDOFF_ARCHIVE.md)
           [ ] ask the authors); LR1 battle clock jump (116 catch-up steps in one frame). 16 LAST-RIDE ANALYSTS lr01_..lr16_
           STARTED 00:3x (Opus xHigh, subscription; brief round_notes\attila64\lastride\lr_analyst_brief.md; out
           lastride\analysis\) -> Fable lcr critic + designs via ATN's PowerShell (API credit).
+          X48 MERGED 00:4x: coord fix 0e6b4bc86 (MakePso member; player + RECORDER/REFERENCE helpers 0 warnings, 106 headers
+          identical, player helper F9403589) -> Sonnet fx48c_ GO -> merge 20fd92a86 pushed. Parity ledger lines added (outside
+          the repo): parity\divinity1.tsv line 69 key list + nontw\ryse\ryse.tsv 'RayTracedReflectionGraze SHARED STEP'.
+          [ ] TEST (ATN, by eye, later): Graphics > Reflections > 'Grazing-Angle Reflections (Experimental)' On with RT
+          reflections: expect ONE hitch on the first On (3 PSOs made), log line 'Grazing-Angle Reflections: on' (or 'off, its
+          reflection builds failed'); look at water / wet floors at grazing angles vs Off. [ ] worktree agent-ac0ea89811f554a6a
+          delete (links alone first) on ATN's word.
+          AFTER-MERGE WAVE STARTED 00:4x: q5c_ (Q5 smoke census build, Opus xHigh, own worktree branch q5c_1201, no merge);
+          g1c_ (G1 helper code C, Opus High, new branch scene__g1c from scene__1129 in a new worktree; GPU jobs keep
+          scene__1129 / scene__g6_test); rr1_ (RT reflections step 1 design check, Opus xHigh, no code). Files: no overlap
+          (rt_smoke* / rt_core.hpp vs rt_scene.hlsli; rr1_ read only).
           gpuj_ DONE 22:3x (scratch\gpuj_\handback.md): G6 (g6_job 895AD67F, -Out g6_w7, prep_runs re-run) + X20 (x20_nv9_job
           770A98F9, -Out x20_nv9_w7 / x20_nv9d_w7) pinned to harness w7 E4F529B4, dry runs 0, -Out guards exit 7. Stop rule (exit 6
           on empty stdout / hang / script error) added to x19 2D6689AC, g4 E1C83938, j0 599DC2AC, x08 2CCD7167, osr2_hw D7750498,
