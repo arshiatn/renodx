@@ -1978,8 +1978,10 @@ float3 GgxDirection(float3x3 basis, float3 view, float3 view_local, float alpha,
 // neither the real one nor unit. src: RTXPT ShadingData.hlsli:196-227 (AdjustShadingNormalAndComputeTangentSpace: the
 // normal pulled toward V; its Falcor branch blends it toward the face normal), pbrt-v4 scattering.h:166. ours: the form
 // (the shortest turn, not RTXPT's N + t V; no code copied) and its floor, the old clamp's 1e-3, so every pixel at n.v >=
-// 1e-3 keeps today's lobe (RTXPT starts at 0.05: a look choice for ATN). CONTROL_N_DOT_V_CLAMP: today's. W3 part 2's
-// arm sets it (-D BACK_FACING_COSINE=0.05f, a control helper's RENODX_TW_CONTROL_DEFINES; a #define, so a -D can).
+// 1e-3 keeps today's lobe. RTXPT starts at 0.05 (Rtxpt/Shaders/PathTracer/Surface/ShadingData.hlsli:222-224, its k):
+// Grazing-Angle Reflections (Experimental, dlaa_bridge.h RT_REFLECTION_GRAZE) is that floor, the reflection builds' _graze
+// twins (build.ps1: -D BACK_FACING_COSINE=0.05f); the default builds stay today's to the byte. CONTROL_N_DOT_V_CLAMP:
+// today's. A control helper may set it for every build (RENODX_TW_CONTROL_DEFINES; a #define, so a -D can).
 #if !defined(BACK_FACING_COSINE)
 #define BACK_FACING_COSINE 1e-3f
 #endif

@@ -335,6 +335,7 @@ struct RaySliders {
   float water_reflections = 0.f;
   float water_steady = 0.f;
   float water_soft = 0.f;
+  float reflection_graze = 0.f;  // Grazing-Angle Reflections (Experimental)
   float specular_occlusion = 0.f;
   float light_bounce = 0.f;  // the Global Illumination's light from rays (Shogun's: off or on; PathTracing: paths)
   float light_bounce_rays = 1.f;
@@ -402,6 +403,7 @@ twattila::rt_scene::Settings RaySettings() {
   // Softer Water Reflections (Attila's): the water's guide rougher (ray_tracing.hpp WaterSurface), its reflections' history
   // from the water's own positions (rt_core's RT_REFLECTIONS_WATER_POSITIONS).
   rays.water_soft = rays.water_reflections && on(rows.water_soft);
+  rays.reflection_graze = on(rows.reflection_graze);
   rays.local_lights = on(rows.local_lights);
   rays.fog_shadows = on(rows.fog_shadows);
   // Smoke Shadows (Attila's keys; ray_tracing.hpp SMOKE_VERTEX_SHADERS): Low to Maximum, 1 Medium.
@@ -682,6 +684,7 @@ const Values RAYS_RESET = {
     {"RayTracedWaterReflections", 0.f},
     {"RayTracedWaterSteady", 0.f},
     {"RayTracedWaterSoft", 0.f},
+    {"RayTracedReflectionGraze", 0.f},
     {"RayTracedLightBounceRays", 1.f},
     {"RayTracedLightBounceRange", 50.f},
     {"RayTracedLightBounceResolution", 0.f},
@@ -2284,6 +2287,10 @@ void BuildRuntimeData() {
                  "Fewer flickering dots in calm water's reflections: each pixel stays within what the water around it shows.", water),
       ray_choice("RayTracedWaterSoft", &rt_sliders.water_soft, 0.f, "Softer water reflections (Experimental)", off_on,
                  "Calmer water reflections, a little softer. Samples and reuse then work on water too. Heavier.", water),
+      ray_choice("RayTracedReflectionGraze", &rt_sliders.reflection_graze, 0.f, "Grazing-angle reflections (Experimental)", off_on,
+                 "Surfaces seen almost edge-on, like far water, reflect at a slightly steeper angle.\n"
+                 "Try it if far water looks dark or sparkly.",
+                 reflections),
       ray_toggle("RayTracedSpecularOcclusion", &rt_sliders.specular_occlusion, "Ray-traced specular occlusion (Experimental)",
                  "The sky's reflection taken off shiny surfaces where something stands over them (inside\n"
                  "doorways, under hulls and roofs). Works with Ray-traced reflections on.",

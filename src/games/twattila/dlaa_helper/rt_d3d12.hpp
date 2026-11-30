@@ -96,6 +96,12 @@
 #include "rt_reuse_lean_omm.h"    // dxc -Fh (build.ps1)
 #include "rt_reuse_near.h"        // dxc -Fh (build.ps1)
 #include "rt_reuse_near_omm.h"    // dxc -Fh (build.ps1)
+#include "rt_reflect_graze.h"               // dxc -Fh (build.ps1)
+#include "rt_reflect_graze_omm.h"           // dxc -Fh (build.ps1)
+#include "rt_reflect_one_graze.h"           // dxc -Fh (build.ps1)
+#include "rt_reflect_one_graze_omm.h"       // dxc -Fh (build.ps1)
+#include "rt_reflect_reservoir_graze.h"     // dxc -Fh (build.ps1)
+#include "rt_reflect_reservoir_graze_omm.h" // dxc -Fh (build.ps1)
 #include "rt_reuse_balanced.h"              // dxc -Fh (build.ps1)
 #include "rt_reuse_balanced_omm.h"          // dxc -Fh (build.ps1)
 #include "rt_reuse_lights_balanced.h"       // dxc -Fh (build.ps1)
@@ -768,23 +774,13 @@ class RtScene12 {
     use_ranges_ = ranges;
     use_parameters_ = parameters;
 #endif
-    const auto pipeline = [&](const void* code, size_t bytes, ComPtr<ID3D12PipelineState>* state) {
-      const D3D12_COMPUTE_PIPELINE_STATE_DESC desc = {.pRootSignature = root_signature_.Get(), .CS = {.pShaderBytecode = code, .BytecodeLength = bytes}};
-      const bool made = SUCCEEDED(device_->CreateComputePipelineState(&desc, IID_PPV_ARGS(state->GetAddressOf())));
-#if defined(RENODX_RECORDER)
-      if (made) {
-        KeepCode(state->Get(), code, bytes);
-      }
-#endif
-      return made;
-    };
     // DXR 1.2: the ray queries that use the micromaps; else (or when they fail) DXR 1.1.
-    dxr12_ = dxr12_ && pipeline(RT_TRACE_OMM, sizeof(RT_TRACE_OMM), &trace_pipeline_)
-             && pipeline(RT_BOUNCE_OMM, sizeof(RT_BOUNCE_OMM), &bounce_pipeline_) && pipeline(RT_PATH_OMM, sizeof(RT_PATH_OMM), &path_pipeline_)
-             && pipeline(RT_REFLECT_OMM, sizeof(RT_REFLECT_OMM), &reflect_pipeline_) && pipeline(RT_REUSE_OMM, sizeof(RT_REUSE_OMM), &reuse_pipeline_)
-             && pipeline(RT_REFLECT_RESERVOIR_OMM, sizeof(RT_REFLECT_RESERVOIR_OMM), &reflect_reservoir_pipeline_)
-             && pipeline(RT_FOG_OMM, sizeof(RT_FOG_OMM), &fog_pipeline_) && pipeline(RT_LIGHTS_OMM, sizeof(RT_LIGHTS_OMM), &lights_pipeline_)
-             && (!QUERY_TWINS || pipeline(RT_CACHE_FILL_OMM, sizeof(RT_CACHE_FILL_OMM), &cache_fill_pipeline_));
+    dxr12_ = dxr12_ && MakePso(RT_TRACE_OMM, sizeof(RT_TRACE_OMM), &trace_pipeline_)
+             && MakePso(RT_BOUNCE_OMM, sizeof(RT_BOUNCE_OMM), &bounce_pipeline_) && MakePso(RT_PATH_OMM, sizeof(RT_PATH_OMM), &path_pipeline_)
+             && MakePso(RT_REFLECT_OMM, sizeof(RT_REFLECT_OMM), &reflect_pipeline_) && MakePso(RT_REUSE_OMM, sizeof(RT_REUSE_OMM), &reuse_pipeline_)
+             && MakePso(RT_REFLECT_RESERVOIR_OMM, sizeof(RT_REFLECT_RESERVOIR_OMM), &reflect_reservoir_pipeline_)
+             && MakePso(RT_FOG_OMM, sizeof(RT_FOG_OMM), &fog_pipeline_) && MakePso(RT_LIGHTS_OMM, sizeof(RT_LIGHTS_OMM), &lights_pipeline_)
+             && (!QUERY_TWINS || MakePso(RT_CACHE_FILL_OMM, sizeof(RT_CACHE_FILL_OMM), &cache_fill_pipeline_));
     if (!dxr12_) {
       trace_pipeline_.Reset();
       bounce_pipeline_.Reset();
@@ -796,18 +792,18 @@ class RtScene12 {
       lights_pipeline_.Reset();
       cache_fill_pipeline_.Reset();
     }
-    if ((!trace_pipeline_ && !pipeline(RT_TRACE, sizeof(RT_TRACE), &trace_pipeline_))
-        || (!bounce_pipeline_ && !pipeline(RT_BOUNCE, sizeof(RT_BOUNCE), &bounce_pipeline_)) || !pipeline(RT_SOFT, sizeof(RT_SOFT), &soft_pipeline_)
-        || !pipeline(RT_SCENE_DATA, sizeof(RT_SCENE_DATA), &scene_data_pipeline_) || !pipeline(RT_PLACE, sizeof(RT_PLACE), &place_pipeline_)
-        || (!path_pipeline_ && !pipeline(RT_PATH, sizeof(RT_PATH), &path_pipeline_))
-        || (!reflect_pipeline_ && !pipeline(RT_REFLECT, sizeof(RT_REFLECT), &reflect_pipeline_))
-        || (!reuse_pipeline_ && !pipeline(RT_REUSE, sizeof(RT_REUSE), &reuse_pipeline_))
-        || (!reflect_reservoir_pipeline_ && !pipeline(RT_REFLECT_RESERVOIR, sizeof(RT_REFLECT_RESERVOIR), &reflect_reservoir_pipeline_))
-        || (!fog_pipeline_ && !pipeline(RT_FOG, sizeof(RT_FOG), &fog_pipeline_))
-        || (!lights_pipeline_ && !pipeline(RT_LIGHTS, sizeof(RT_LIGHTS), &lights_pipeline_))
-        || (!cache_fill_pipeline_ && !pipeline(RT_CACHE_FILL, sizeof(RT_CACHE_FILL), &cache_fill_pipeline_))
-        || !pipeline(RT_CACHE_RESOLVE, sizeof(RT_CACHE_RESOLVE), &cache_resolve_pipeline_)
-        || !pipeline(RT_REFLECT_FILTER, sizeof(RT_REFLECT_FILTER), &reflect_filter_pipeline_)
+    if ((!trace_pipeline_ && !MakePso(RT_TRACE, sizeof(RT_TRACE), &trace_pipeline_))
+        || (!bounce_pipeline_ && !MakePso(RT_BOUNCE, sizeof(RT_BOUNCE), &bounce_pipeline_)) || !MakePso(RT_SOFT, sizeof(RT_SOFT), &soft_pipeline_)
+        || !MakePso(RT_SCENE_DATA, sizeof(RT_SCENE_DATA), &scene_data_pipeline_) || !MakePso(RT_PLACE, sizeof(RT_PLACE), &place_pipeline_)
+        || (!path_pipeline_ && !MakePso(RT_PATH, sizeof(RT_PATH), &path_pipeline_))
+        || (!reflect_pipeline_ && !MakePso(RT_REFLECT, sizeof(RT_REFLECT), &reflect_pipeline_))
+        || (!reuse_pipeline_ && !MakePso(RT_REUSE, sizeof(RT_REUSE), &reuse_pipeline_))
+        || (!reflect_reservoir_pipeline_ && !MakePso(RT_REFLECT_RESERVOIR, sizeof(RT_REFLECT_RESERVOIR), &reflect_reservoir_pipeline_))
+        || (!fog_pipeline_ && !MakePso(RT_FOG, sizeof(RT_FOG), &fog_pipeline_))
+        || (!lights_pipeline_ && !MakePso(RT_LIGHTS, sizeof(RT_LIGHTS), &lights_pipeline_))
+        || (!cache_fill_pipeline_ && !MakePso(RT_CACHE_FILL, sizeof(RT_CACHE_FILL), &cache_fill_pipeline_))
+        || !MakePso(RT_CACHE_RESOLVE, sizeof(RT_CACHE_RESOLVE), &cache_resolve_pipeline_)
+        || !MakePso(RT_REFLECT_FILTER, sizeof(RT_REFLECT_FILTER), &reflect_filter_pipeline_)
         || FAILED(device_->CreateDescriptorHeap(&heap_desc, IID_PPV_ARGS(descriptors_.GetAddressOf())))) {
       return Fail("Ray tracing: the trace shaders failed (needs shader model 6.5)");
     }
@@ -841,7 +837,7 @@ class RtScene12 {
       const std::span<const uint8_t> probe_code = ((dxr12_ && QUERY_TWINS) ? std::span<const uint8_t>(RT_PROBE_OMM)
                                                                             : std::span<const uint8_t>(RT_PROBE));
       bool made = probe_rays_ && probe_hits_ && SUCCEEDED(probe_rays_->Map(0, nullptr, &mapped))
-                  && pipeline(probe_code.data(), probe_code.size(), &probe_pipeline_);
+                  && MakePso(probe_code.data(), probe_code.size(), &probe_pipeline_);
       if (mapped != nullptr) {
         std::memcpy(mapped, rays.data(), ray_bytes);
         probe_rays_->Unmap(0, nullptr);
@@ -858,35 +854,35 @@ class RtScene12 {
                                made ? "" : " (off: no list or no memory)");
     }
     // Torch and Fire Light in the Light Bounce's builds (TORCHES_IN_BOUNCE; none: its rows do nothing).
-    if (!(dxr12_ ? pipeline(RT_REUSE_LIGHTS_OMM, sizeof(RT_REUSE_LIGHTS_OMM), &reuse_lights_pipeline_)
-                       && pipeline(RT_LIGHTS_BOUNCE_OMM, sizeof(RT_LIGHTS_BOUNCE_OMM), &lights_bounce_pipeline_)
-                 : pipeline(RT_REUSE_LIGHTS, sizeof(RT_REUSE_LIGHTS), &reuse_lights_pipeline_)
-                       && pipeline(RT_LIGHTS_BOUNCE, sizeof(RT_LIGHTS_BOUNCE), &lights_bounce_pipeline_))) {
+    if (!(dxr12_ ? MakePso(RT_REUSE_LIGHTS_OMM, sizeof(RT_REUSE_LIGHTS_OMM), &reuse_lights_pipeline_)
+                       && MakePso(RT_LIGHTS_BOUNCE_OMM, sizeof(RT_LIGHTS_BOUNCE_OMM), &lights_bounce_pipeline_)
+                 : MakePso(RT_REUSE_LIGHTS, sizeof(RT_REUSE_LIGHTS), &reuse_lights_pipeline_)
+                       && MakePso(RT_LIGHTS_BOUNCE, sizeof(RT_LIGHTS_BOUNCE), &lights_bounce_pipeline_))) {
       reuse_lights_pipeline_.Reset();
       lights_bounce_pipeline_.Reset();
     }
     // Lean Reuse's and Near Reuse's builds (REUSE_LEAN, REUSE_NEAR; none: its switch does nothing).
-    if (!(dxr12_ ? pipeline(RT_REUSE_LEAN_OMM, sizeof(RT_REUSE_LEAN_OMM), &reuse_lean_pipeline_)
-                 : pipeline(RT_REUSE_LEAN, sizeof(RT_REUSE_LEAN), &reuse_lean_pipeline_))) {
+    if (!(dxr12_ ? MakePso(RT_REUSE_LEAN_OMM, sizeof(RT_REUSE_LEAN_OMM), &reuse_lean_pipeline_)
+                 : MakePso(RT_REUSE_LEAN, sizeof(RT_REUSE_LEAN), &reuse_lean_pipeline_))) {
       reuse_lean_pipeline_.Reset();
     }
-    if (!(dxr12_ ? pipeline(RT_REUSE_NEAR_OMM, sizeof(RT_REUSE_NEAR_OMM), &reuse_near_pipeline_)
-                 : pipeline(RT_REUSE_NEAR, sizeof(RT_REUSE_NEAR), &reuse_near_pipeline_))) {
+    if (!(dxr12_ ? MakePso(RT_REUSE_NEAR_OMM, sizeof(RT_REUSE_NEAR_OMM), &reuse_near_pipeline_)
+                 : MakePso(RT_REUSE_NEAR, sizeof(RT_REUSE_NEAR), &reuse_near_pipeline_))) {
       reuse_near_pipeline_.Reset();
     }
 #if defined(RENODX_REUSE_COMPATIBLE)
     // Matched ReSTIR Neighbours' build and its Balanced ReSTIR Light twin, both or neither (none: the switch does nothing).
     bool compatible_made = false;
     if (dxr12_) {
-      compatible_made = pipeline(RT_REUSE_COMPATIBLE_OMM, sizeof(RT_REUSE_COMPATIBLE_OMM), &reuse_compatible_pipeline_);
+      compatible_made = MakePso(RT_REUSE_COMPATIBLE_OMM, sizeof(RT_REUSE_COMPATIBLE_OMM), &reuse_compatible_pipeline_);
       if (compatible_made) {
-        compatible_made = pipeline(RT_REUSE_COMPATIBLE_BALANCED_OMM, sizeof(RT_REUSE_COMPATIBLE_BALANCED_OMM),
+        compatible_made = MakePso(RT_REUSE_COMPATIBLE_BALANCED_OMM, sizeof(RT_REUSE_COMPATIBLE_BALANCED_OMM),
                                    &reuse_compatible_balanced_pipeline_);
       }
     } else {
-      compatible_made = pipeline(RT_REUSE_COMPATIBLE, sizeof(RT_REUSE_COMPATIBLE), &reuse_compatible_pipeline_);
+      compatible_made = MakePso(RT_REUSE_COMPATIBLE, sizeof(RT_REUSE_COMPATIBLE), &reuse_compatible_pipeline_);
       if (compatible_made) {
-        compatible_made = pipeline(RT_REUSE_COMPATIBLE_BALANCED, sizeof(RT_REUSE_COMPATIBLE_BALANCED),
+        compatible_made = MakePso(RT_REUSE_COMPATIBLE_BALANCED, sizeof(RT_REUSE_COMPATIBLE_BALANCED),
                                    &reuse_compatible_balanced_pipeline_);
       }
     }
@@ -897,7 +893,7 @@ class RtScene12 {
       // Its Balanced ReSTIR Light Raytraced twin (none: Raytraced runs the Basic one there).
       const std::span<const unsigned char> code = (dxr12_ ? std::span<const unsigned char>(RT_REUSE_COMPATIBLE_BALANCED_RAYTRACED_OMM)
                                                           : std::span<const unsigned char>(RT_REUSE_COMPATIBLE_BALANCED_RAYTRACED));
-      if (!pipeline(code.data(), code.size(), &reuse_compatible_balanced_raytraced_pipeline_)) {
+      if (!MakePso(code.data(), code.size(), &reuse_compatible_balanced_raytraced_pipeline_)) {
         reuse_compatible_balanced_raytraced_pipeline_.Reset();
       }
     }
@@ -912,7 +908,7 @@ class RtScene12 {
         const BalancedTwin& twin = twins[kind];
         const std::span<const unsigned char> code = (raytraced ? (dxr12_ ? twin.code_raytraced_omm : twin.code_raytraced)
                                                                : (dxr12_ ? twin.code_omm : twin.code));
-        balanced_made = balanced_made && pipeline(code.data(), code.size(), &made_pipelines[kind]);
+        balanced_made = balanced_made && MakePso(code.data(), code.size(), &made_pipelines[kind]);
       }
       if (!balanced_made) {
         for (ComPtr<ID3D12PipelineState>& state : made_pipelines) {
@@ -922,37 +918,37 @@ class RtScene12 {
     }
 #if defined(RENODX_REUSE_TESTS)
     // ReSTIR GI's test switches' builds (REUSE_TESTS: the paths', the reuse's; none: those switches do nothing).
-    if (!(dxr12_ ? pipeline(RT_PATH_TESTS_OMM, sizeof(RT_PATH_TESTS_OMM), &path_tests_pipeline_)
-                       && pipeline(RT_REUSE_TESTS_OMM, sizeof(RT_REUSE_TESTS_OMM), &reuse_tests_pipeline_)
-                 : pipeline(RT_PATH_TESTS, sizeof(RT_PATH_TESTS), &path_tests_pipeline_)
-                       && pipeline(RT_REUSE_TESTS, sizeof(RT_REUSE_TESTS), &reuse_tests_pipeline_))) {
+    if (!(dxr12_ ? MakePso(RT_PATH_TESTS_OMM, sizeof(RT_PATH_TESTS_OMM), &path_tests_pipeline_)
+                       && MakePso(RT_REUSE_TESTS_OMM, sizeof(RT_REUSE_TESTS_OMM), &reuse_tests_pipeline_)
+                 : MakePso(RT_PATH_TESTS, sizeof(RT_PATH_TESTS), &path_tests_pipeline_)
+                       && MakePso(RT_REUSE_TESTS, sizeof(RT_REUSE_TESTS), &reuse_tests_pipeline_))) {
       path_tests_pipeline_.Reset();
       reuse_tests_pipeline_.Reset();
     }
 #endif
 #if defined(RENODX_RTXDI)
     // ReSTIR GI's boiling filter (REUSE_BOIL: no ray tracing, one build; none: its switch does nothing).
-    if (!pipeline(RT_REUSE_BOIL, sizeof(RT_REUSE_BOIL), &reuse_boil_pipeline_)) {
+    if (!MakePso(RT_REUSE_BOIL, sizeof(RT_REUSE_BOIL), &reuse_boil_pipeline_)) {
       reuse_boil_pipeline_.Reset();
     }
 #endif
 #if defined(RENODX_REGIR)
     // Torch Light in Path-Traced GI's ReGIR build (no ray tracing; none: the paths' torch light stays LocalLights') and
     // rt_lights' twins with its T1, both or none (none: the paths trace every hit's torch light).
-    if (!pipeline(RT_REGIR_PRESAMPLE, sizeof(RT_REGIR_PRESAMPLE), &regir_pipeline_)) {
+    if (!MakePso(RT_REGIR_PRESAMPLE, sizeof(RT_REGIR_PRESAMPLE), &regir_pipeline_)) {
       regir_pipeline_.Reset();
     }
-    if (!(dxr12_ ? pipeline(RT_LIGHTS_TORCH_OMM, sizeof(RT_LIGHTS_TORCH_OMM), &lights_torch_pipelines_[0])
-                       && pipeline(RT_LIGHTS_BOUNCE_TORCH_OMM, sizeof(RT_LIGHTS_BOUNCE_TORCH_OMM), &lights_torch_pipelines_[1])
-                 : pipeline(RT_LIGHTS_TORCH, sizeof(RT_LIGHTS_TORCH), &lights_torch_pipelines_[0])
-                       && pipeline(RT_LIGHTS_BOUNCE_TORCH, sizeof(RT_LIGHTS_BOUNCE_TORCH), &lights_torch_pipelines_[1]))) {
+    if (!(dxr12_ ? MakePso(RT_LIGHTS_TORCH_OMM, sizeof(RT_LIGHTS_TORCH_OMM), &lights_torch_pipelines_[0])
+                       && MakePso(RT_LIGHTS_BOUNCE_TORCH_OMM, sizeof(RT_LIGHTS_BOUNCE_TORCH_OMM), &lights_torch_pipelines_[1])
+                 : MakePso(RT_LIGHTS_TORCH, sizeof(RT_LIGHTS_TORCH), &lights_torch_pipelines_[0])
+                       && MakePso(RT_LIGHTS_BOUNCE_TORCH, sizeof(RT_LIGHTS_BOUNCE_TORCH), &lights_torch_pipelines_[1]))) {
       for (ComPtr<ID3D12PipelineState>& state : lights_torch_pipelines_) {
         state.Reset();
       }
     }
 #if defined(RENODX_SHARC)
     // rt_sharc_update's twin with T2 (none: the update keeps LocalLights' torch light while the paths take T2).
-    if (!(dxr12_ && pipeline(RT_SHARC_UPDATE_REGIR, sizeof(RT_SHARC_UPDATE_REGIR), &sharc_update_regir_pipeline_))) {
+    if (!(dxr12_ && MakePso(RT_SHARC_UPDATE_REGIR, sizeof(RT_SHARC_UPDATE_REGIR), &sharc_update_regir_pipeline_))) {
       sharc_update_regir_pipeline_.Reset();
     }
 #endif
@@ -977,7 +973,7 @@ class RtScene12 {
     bool di_made = true;
     for (const DiBuild& build : di_builds) {
       const std::span<const unsigned char> code = (dxr12_ ? build.code_omm : build.code);
-      di_made = di_made && pipeline(code.data(), code.size(), build.state);
+      di_made = di_made && MakePso(code.data(), code.size(), build.state);
     }
     if (!di_made) {
       for (const DiBuild& build : di_builds) {
@@ -987,24 +983,24 @@ class RtScene12 {
 #endif
 #if defined(RENODX_RTXDI_GI)
     // The RTXDI GI contest's (REUSE_RTXDI_PACK: no ray tracing, one build; REUSE_RTXDI: the reuse's).
-    if (!(pipeline(RT_REUSE_RTXDI_PACK, sizeof(RT_REUSE_RTXDI_PACK), &reuse_rtxdi_pack_pipeline_)
-          && (dxr12_ ? pipeline(RT_REUSE_RTXDI_OMM, sizeof(RT_REUSE_RTXDI_OMM), &reuse_rtxdi_pipeline_)
-                     : pipeline(RT_REUSE_RTXDI, sizeof(RT_REUSE_RTXDI), &reuse_rtxdi_pipeline_)))) {
+    if (!(MakePso(RT_REUSE_RTXDI_PACK, sizeof(RT_REUSE_RTXDI_PACK), &reuse_rtxdi_pack_pipeline_)
+          && (dxr12_ ? MakePso(RT_REUSE_RTXDI_OMM, sizeof(RT_REUSE_RTXDI_OMM), &reuse_rtxdi_pipeline_)
+                     : MakePso(RT_REUSE_RTXDI, sizeof(RT_REUSE_RTXDI), &reuse_rtxdi_pipeline_)))) {
       reuse_rtxdi_pack_pipeline_.Reset();
       reuse_rtxdi_pipeline_.Reset();
     }
 #endif
     // The reflections' build for one sample a pixel (REFLECT_ONE_SAMPLE) and the paths' for one ray a texel
     // (PATH_ONE_SAMPLE; none: the general build).
-    if (!(dxr12_ ? pipeline(RT_REFLECT_ONE_OMM, sizeof(RT_REFLECT_ONE_OMM), &reflect_one_pipeline_)
-                 : pipeline(RT_REFLECT_ONE, sizeof(RT_REFLECT_ONE), &reflect_one_pipeline_))) {
+    if (!(dxr12_ ? MakePso(RT_REFLECT_ONE_OMM, sizeof(RT_REFLECT_ONE_OMM), &reflect_one_pipeline_)
+                 : MakePso(RT_REFLECT_ONE, sizeof(RT_REFLECT_ONE), &reflect_one_pipeline_))) {
       reflect_one_pipeline_.Reset();
     }
-    if (!(dxr12_ ? pipeline(RT_PATH_ONE_OMM, sizeof(RT_PATH_ONE_OMM), &path_one_pipeline_)
-                 : pipeline(RT_PATH_ONE, sizeof(RT_PATH_ONE), &path_one_pipeline_))) {
+    if (!(dxr12_ ? MakePso(RT_PATH_ONE_OMM, sizeof(RT_PATH_ONE_OMM), &path_one_pipeline_)
+                 : MakePso(RT_PATH_ONE, sizeof(RT_PATH_ONE), &path_one_pipeline_))) {
       path_one_pipeline_.Reset();
     }
-    clusters_ = clusters_ && pipeline(RT_COMPACT, sizeof(RT_COMPACT), &compact_pipeline_);
+    clusters_ = clusters_ && MakePso(RT_COMPACT, sizeof(RT_COMPACT), &compact_pipeline_);
     // DXR 1.2: the paths as ray generation shaders for Path Tracing SER (none: their compute shaders), the general build
     // and the one of one ray a texel, each its state object and its record (the general at 0, the other at
     // PATH_SER_RECORD).
@@ -1046,10 +1042,10 @@ class RtScene12 {
         path_ser_table_.Reset();
       }
     }
-    if (clusters_ && !pipeline(RT_SWAY, sizeof(RT_SWAY), &sway_pipeline_)) sway_pipeline_.Reset();
+    if (clusters_ && !MakePso(RT_SWAY, sizeof(RT_SWAY), &sway_pipeline_)) sway_pipeline_.Reset();
 #if defined(RENODX_PATH_PROBE)
-    if (!(dxr12_ ? pipeline(RT_PATH_PROBE_OMM, sizeof(RT_PATH_PROBE_OMM), &path_probe_pipeline_)
-                 : pipeline(RT_PATH_PROBE, sizeof(RT_PATH_PROBE), &path_probe_pipeline_))) {
+    if (!(dxr12_ ? MakePso(RT_PATH_PROBE_OMM, sizeof(RT_PATH_PROBE_OMM), &path_probe_pipeline_)
+                 : MakePso(RT_PATH_PROBE, sizeof(RT_PATH_PROBE), &path_probe_pipeline_))) {
       path_probe_pipeline_.Reset();
     }
 #endif
@@ -1130,7 +1126,7 @@ class RtScene12 {
           {(traced_twins ? std::span<const uint8_t>(RT_REFERENCE_REFLECT_OMM) : std::span<const uint8_t>(RT_REFERENCE_REFLECT)),
            &reference_.reflect},
       }};
-      const bool made = std::ranges::all_of(passes, [&](const auto& pass) { return pipeline(pass.first.data(), pass.first.size(), pass.second); });
+      const bool made = std::ranges::all_of(passes, [&](const auto& pass) { return MakePso(pass.first.data(), pass.first.size(), pass.second); });
       reference_.phase = made ? ReferencePhase::SETTLE : ReferencePhase::OFF;
       reference_.note = std::format("\n[TW reference] {} {} {} samples ({} a frame), settle {}, window {}, {} groups, seed {}{}", made ? "on:" : "its shaders failed:",
                                   (reference_.effect == ReferenceEffect::REFLECT) ? "reflect" : "paths", REF_VARIANTS[reference_.variant],
@@ -1149,7 +1145,7 @@ class RtScene12 {
           {RT_SHARC_RESOLVE, sizeof(RT_SHARC_RESOLVE), &sharc_resolve_pipeline_, "resolve"},
       }};
       for (const auto& [code, bytes, state, name] : sharc_pipelines) {
-        if (sharc_failed_.empty() && !pipeline(code, bytes, state)) sharc_failed_ = name;
+        if (sharc_failed_.empty() && !MakePso(code, bytes, state)) sharc_failed_ = name;
       }
       if (!sharc_failed_.empty()) {
         for (const auto& sharc_pipeline : sharc_pipelines) std::get<2>(sharc_pipeline)->Reset();
@@ -1158,7 +1154,7 @@ class RtScene12 {
 #endif
     std::string gpu_baker = "no micromaps";
 #if defined(RENODX_OMM_SDK)
-    if (dxr12_ && bake_micromaps_) gpu_baker = pipeline(RT_OMM_UVS, sizeof(RT_OMM_UVS), &omm_gpu_.clamp) ? std::string() : "rt_omm_uvs";
+    if (dxr12_ && bake_micromaps_) gpu_baker = MakePso(RT_OMM_UVS, sizeof(RT_OMM_UVS), &omm_gpu_.clamp) ? std::string() : "rt_omm_uvs";
     gpu_micromaps_ = gpu_baker.empty() && MakeGpuBaker(&gpu_baker);
 #endif
     for (Slot& slot : slots_) {
@@ -4200,6 +4196,29 @@ class RtScene12 {
         const bool reflect_own = reflections && guides && (flags & PATH_REFLECTIONS) != 0 && version >= 19
                                  && (requested & dlaa_bridge::RT_REFLECTIONS_OWN) != 0 && EnsureHistory(HISTORY_REFLECT, frame);
         const bool reflect_made = reflect_own && reflect_frame_ == frame;
+        // Grazing-Angle Reflections (in v33's padding; older addons leave it 0): the reflection passes' twins
+        // (BACK_FACING_COSINE 0.05), made on the first request that asks (not at start for every player; a cold shader cache
+        // compiles them here, like NRD's), all or none; none: today's builds, said once.
+        const bool graze_asked = reflections && version >= 33 && (shared.rt_reflection_flags & dlaa_bridge::RT_REFLECTION_GRAZE) != 0;
+        if (graze_asked && !graze_tried_) {
+          graze_tried_ = true;
+          if (!(dxr12_ ? (MakePso(RT_REFLECT_GRAZE_OMM, sizeof(RT_REFLECT_GRAZE_OMM), &reflect_graze_pipeline_)
+                          && MakePso(RT_REFLECT_ONE_GRAZE_OMM, sizeof(RT_REFLECT_ONE_GRAZE_OMM), &reflect_one_graze_pipeline_)
+                          && MakePso(RT_REFLECT_RESERVOIR_GRAZE_OMM, sizeof(RT_REFLECT_RESERVOIR_GRAZE_OMM), &reflect_reservoir_graze_pipeline_))
+                       : (MakePso(RT_REFLECT_GRAZE, sizeof(RT_REFLECT_GRAZE), &reflect_graze_pipeline_)
+                          && MakePso(RT_REFLECT_ONE_GRAZE, sizeof(RT_REFLECT_ONE_GRAZE), &reflect_one_graze_pipeline_)
+                          && MakePso(RT_REFLECT_RESERVOIR_GRAZE, sizeof(RT_REFLECT_RESERVOIR_GRAZE), &reflect_reservoir_graze_pipeline_)))) {
+            reflect_graze_pipeline_.Reset();
+            reflect_one_graze_pipeline_.Reset();
+            reflect_reservoir_graze_pipeline_.Reset();
+            slow_report_ += std::format("{}[TW ray tracing] Grazing-Angle Reflections: off, its reflection builds failed.", (slow_report_.empty() ? "" : "\n"));
+          }
+        }
+        const bool graze = graze_asked && reflect_graze_pipeline_;
+        if (reflections && graze != graze_logged_) {
+          graze_logged_ = graze;
+          slow_report_ += std::format("{}[TW ray tracing] Grazing-Angle Reflections: {}.", (slow_report_.empty() ? "" : "\n"), (graze ? "on" : "off"));
+        }
         if (reflect_own) {
           const uint32_t reflect_set = (reflect_made ? (reflect_parity_ ^ 1u) : reflect_parity_);
           flags |= PATH_REFLECT_OWN | (reflect_set != 0 ? PATH_REFLECT_PARITY : 0u);
@@ -4721,7 +4740,8 @@ class RtScene12 {
         ProfileStamp(list, slot_index, 2);
         if (reflect_own && !reflect_made) {
           Mark(list, L"reflection reservoirs");
-          list->SetPipelineState(reflect_reservoir_pipeline_.Get());
+          const ComPtr<ID3D12PipelineState>& reservoir_pipeline = (graze ? reflect_reservoir_graze_pipeline_ : reflect_reservoir_pipeline_);
+          list->SetPipelineState(reservoir_pipeline.Get());
           list->Dispatch(((width + 1) / 2 + 7) / 8, ((height + 1) / 2 + 7) / 8, 1);
           list->ResourceBarrier(1, &uav_barrier);
           reflect_frame_ = frame;
@@ -4731,8 +4751,11 @@ class RtScene12 {
         if (reflections) {
           Mark(list, L"reflections");
           // One sample a pixel: its own build (the same picture; the general one spilled registers at 4K). Not reordered
-          // under Path Tracing SER (a mirror or lobe ray a pixel: nothing to regroup).
-          list->SetPipelineState(((constants.samples == 1 && reflect_one_pipeline_) ? reflect_one_pipeline_ : reflect_pipeline_).Get());
+          // under Path Tracing SER (a mirror or lobe ray a pixel: nothing to regroup). Grazing-Angle Reflections: their twins.
+          const ComPtr<ID3D12PipelineState>& one_sample_pipeline = (graze ? reflect_one_graze_pipeline_ : reflect_one_pipeline_);
+          const ComPtr<ID3D12PipelineState>& samples_pipeline = (graze ? reflect_graze_pipeline_ : reflect_pipeline_);
+          const ComPtr<ID3D12PipelineState>& reflect_state = ((constants.samples == 1 && one_sample_pipeline) ? one_sample_pipeline : samples_pipeline);
+          list->SetPipelineState(reflect_state.Get());
           list->Dispatch((width + 7) / 8, (height + 7) / 8, 1);
           list->ResourceBarrier(1, &uav_barrier);
           list->SetPipelineState(reflect_filter_pipeline_.Get());
@@ -10388,6 +10411,19 @@ class RtScene12 {
     }
   }
 
+  // A compute pipeline of the scene's root signature (init's and Grazing-Angle Reflections' twins on first use); the
+  // RECORDER build keeps its DXIL.
+  bool MakePso(const void* code, size_t bytes, ComPtr<ID3D12PipelineState>* state) {
+    const D3D12_COMPUTE_PIPELINE_STATE_DESC desc = {.pRootSignature = root_signature_.Get(), .CS = {.pShaderBytecode = code, .BytecodeLength = bytes}};
+    const bool made = SUCCEEDED(device_->CreateComputePipelineState(&desc, IID_PPV_ARGS(state->GetAddressOf())));
+#if defined(RENODX_RECORDER)
+    if (made) {
+      KeepCode(state->Get(), code, bytes);
+    }
+#endif
+    return made;
+  }
+
 #if defined(RENODX_RECORDER)
   // The recorder's (SaveRecordingState and the rest above). A static mesh's chunk (then its transforms, its vertices and,
   // with MESH_MICROMAPS, its bake: MicromapBytes) and a cluster set's (then its clusters' descs and, with SET_MICROMAPS,
@@ -11506,6 +11542,14 @@ class RtScene12 {
 #endif
   ComPtr<ID3D12PipelineState> reflect_pipeline_;
   ComPtr<ID3D12PipelineState> reflect_one_pipeline_;  // its build for one sample a pixel (REFLECT_ONE_SAMPLE)
+  // Grazing-Angle Reflections' twins (rt_path.hlsli BACK_FACING_COSINE 0.05): of reflect_pipeline_, reflect_one_pipeline_ and
+  // reflect_reservoir_pipeline_ (all or none, made on the first request that asks), whether that was tried, and whether
+  // they ran at the last log line.
+  ComPtr<ID3D12PipelineState> reflect_graze_pipeline_;
+  ComPtr<ID3D12PipelineState> reflect_one_graze_pipeline_;
+  ComPtr<ID3D12PipelineState> reflect_reservoir_graze_pipeline_;
+  bool graze_tried_ = false;
+  bool graze_logged_ = false;
   // Path Tracing SER (DXR 1.2; null: unavailable): the paths' ray generation shaders, the general build's and the one of
   // one ray a texel's (PATH_ONE_SAMPLE), their records (at 0 and at PATH_SER_RECORD).
   ComPtr<ID3D12StateObject> path_ser_;

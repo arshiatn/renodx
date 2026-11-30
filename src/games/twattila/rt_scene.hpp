@@ -148,6 +148,7 @@ struct Sliders {
   float reflection_reuse = 0.f;  // 0 off, 1 from ReSTIR GI, 2 Own ReSTIR
   float water_steady = 1.f;  // Steadier Water Reflections
   float water_soft = 1.f;    // Softer Water Reflections
+  float reflection_graze = 0.f;  // Grazing-Angle Reflections (Experimental)
   float debug_view = 0.f;  // games whose tone mapper hook calls OnTonemapDrawn
   float scene_test = 0.f;  // with the Debug View on
 };
@@ -210,6 +211,7 @@ inline Settings SettingsOf(const Sliders& sliders, const feature_settings::AaSli
       .reflection_own = sliders.reflection_reuse == 2.f,
       .water_steady = sliders.water_steady != 0.f,
       .water_soft = sliders.water_soft != 0.f && sliders.reflections != 0.f && sliders.water_reflections != 0.f && dlaa,
+      .reflection_graze = sliders.reflection_graze != 0.f,
       // Ray-traced sun shadows are every shadow: the point lights' too (games whose light draws InstallPointLights hooks),
       // the game's sun shadow maps not drawn (games that InstallShadowsOnly).
       .local_lights = sliders.local_lights != 0.f && sliders.sun_shadows != 0.f && dlaa,
@@ -2790,6 +2792,18 @@ inline void AppendSettings(std::vector<renodx::utils::settings::Setting*>* setti
               return feature_settings::Upscaling(*aa) && sliders->reflections != 0.f && sliders->water_reflections != 0.f;
             },
             .is_visible = [] { return internal::water_pass; },
+        },
+        new renodx::utils::settings::Setting{
+            .key = "RayTracedReflectionGraze",
+            .binding = &sliders->reflection_graze,
+            .value_type = renodx::utils::settings::SettingValueType::BOOLEAN,
+            .default_value = 0.f,
+            .label = "Grazing-Angle Reflections (Experimental)",
+            .section = section,
+            .tooltip = "Surfaces seen almost edge-on, like far water, reflect at a slightly steeper angle.\n"
+                       "Try it if far water looks dark or sparkly.",
+            .labels = {"Off", "On"},
+            .is_enabled = [sliders, aa] { return feature_settings::Upscaling(*aa) && sliders->reflections != 0.f; },
         },
         new renodx::utils::settings::Setting{
             .key = "RayTracedSpecularOcclusion",
