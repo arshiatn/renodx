@@ -21792,6 +21792,9 @@ heading text are in HANDOFF_ARCHIVE.md)
           S1 cap self-test case, S2 pin rule files by sha, S3 exit codes (lock -> 6, -Out -> 4), NITs; pin tolerance back to 2 %.
           Fix round DONE 00:2x: job BBDC2444, verdict BBF51E1E, self-test 30 cases (+ no-cap mutant fails), dry run ready,
           exits 4 / 6 as asked. fw3b_ GO 00:4x (0 MUST / 0 SHOULD; no-cap mutant bites; rules untouched) -> run after G9.
+          G9 RAN 23:28-23:53 (lock 24.2 min; log coord_/g9_run_1130.txt): VERDICT NO SLOWDOWN in every mode, OMM lib 1.12 vs
+          1.10 (sharc_leaf / sharc_gpu_leaf / sky_ser_leaf / ser_rr_leaf, total + trace inside bars; positive control +41 %
+          caught). -> OMM SDK 1.12 may be adopted (bake path unchanged speed). w3p2b job STARTED 01:2x (log coord_/w3p2b_run_1201.txt).
           smk2_ DONE 23:5x (design.md addendum '11-30 b'; scratch\smk2_\handback.md): trigger reading = NET signed level mass error
           (max 0.719 % on V0 -> not met -> V1 runs NO two-word arm; binds every later census; V0 text fix: max abs 4.14 %). V2 rule =
           cumulative prefix-sum rounding (Knuth 1995 / Doerr 2004): exact totals, never negative, ~5 ALU / voxel; pre-registered CPU
