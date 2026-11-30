@@ -21796,7 +21796,7 @@ heading text are in HANDOFF_ARCHIVE.md)
           (RENODX_REPO = removed worktree); Troy + Pharaoh regenerated, WARP ALL PASSED, results byte-identical to the last good
           runs; build_sun.sh -> testbin; Rome II sun_patch_code.h:3 / :8 stale too (step 3 reruns its generator). Old 11-13 / 11-14
           exe / obj in both sun_test folders: delete on ATN's word. [ ] step 1 (helper) after x48_ lands; 'Ports wait' (ATN 11-25)
-          still applies to steps 2-8. night torches. [ ] ATN decision 6 (before step 5c): Pharaoh env scale - ours plain = up to 1.75x (0.57) / 1.5x (0.67)
+          still applies to steps 2-8. night torches. [x] ATN decision 6 DECIDED 00:3x: Pharaoh MATCHES THE GAME'S env scale (site before the game's factor; ours plain would be 1.75x (0.57) / 1.5x (0.67)
           brighter than the game on mid-rough metal; or take the game's scale (site before the game's factor).
           g1fb_ DONE 00:0x (scratch\g1fb_\design.md): opaque-only continuation CANNOT fix the leak (s005 / s05 'solids' are
           alpha-passing leaf triangles, non-opaque). No prior art caps alpha candidates (ours). PICK option C at the 4
