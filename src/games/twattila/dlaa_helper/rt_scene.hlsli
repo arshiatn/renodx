@@ -342,6 +342,60 @@ static const uint TRACE_NEAREST_CANDIDATES = MAX_CANDIDATES;
   TRACE_TESTED(query, ray, scene_ray_flags, instances, TRACE_NEAREST_CANDIDATES)
 #endif
 
+// TRACE_NEAREST_PASSED for the sheets' and the leaves' layers and the soft sun (rt_trace's SunRay: the call's answer is
+// lit or not). A call with nothing committed by its 65th candidate goes on alpha-testing up to
+// TRACE_NEAREST_FAR_CANDIDATES; still nothing there, its query is traced once more with the alpha-tested surfaces culled
+// (one Proceed): the nearest solid one. Calls that committed something by their 65th candidate, or met <= 64, are as
+// TRACE_NEAREST_PASSED. It changes only sparse-alpha stacks (edge-on fences, thin cards toward a low sun, leaves without
+// micromaps: Opacity Micromaps (Leaves) off or no DXR 1.2), toward the uncapped test. Cost a call: up to 4x the alpha
+// tests and one culled traversal; the layer loops call it up to THIN_HITS times a ray. Cut-outs without a baked
+// micromap past the far cap are culled by the re-trace: still lit there. NearestBlocker (a distance only, after its
+// callers set visibility; grass) keeps TRACE_NEAREST_PASSED. ours (G1 fallback C, g1fb_ design rev 2):
+// - dv1: NVIDIA's samples (RTXDI, RTXPT, NRD-Sample, Falcor) have no candidate cap. The far cap and the commit-aware cut
+//   are ours: 256 from G1's w8 window crossings (quartiles 56 / 129 / 297), a 4x bound a call.
+// - dv2: CULL_NON_OPAQUE, not FORCE_OPAQUE (every clear leaf would block: the old 65th rule).
+// - dv3: one Proceed, as OccludedSolid / TraceSurface and RTXDI's GetConservativeVisibility: an OMM-unknown candidate
+//   ends it with what it has, lit ("if unsure, visible"), never the unbounded walk the cap exists against.
+// - dv4: the same RayQuery traced again (DXR spec: TraceRayInline may be called again at any time), only when nothing is
+//   committed, so it drops nothing.
+// - dv5 / dv6: the call's own instances and ray flags (2-state only under Fast Leaf Shadows, the player's own).
+// - dv8: RTXDI's culled ray is a resampling-only test (its final shading is uncapped); here it is the final answer past
+//   the far cap, and the nearest hit, not the first accepted (the sites read its distance).
+// - A loop of its own beside TRACE_TESTED (design [N6]): the shared loop with a far cap changed rt_bounce.h's bytes
+//   (DXC kept the folded test), so every other shader keeps today's bytes this way.
+// TRACE_NEAREST_UNCAPPED and CONTROL_TRACE_NEAREST_65TH: TRACE_NEAREST_PASSED's arm. CONTROL_TRACE_NEAREST_NO_CONTINUATION
+// (a lab arm, G1 v3's fb_noc): the far cap without the re-trace.
+static const uint TRACE_NEAREST_FAR_CANDIDATES = 256u;
+#if defined(CONTROL_TRACE_NEAREST_NO_CONTINUATION)
+static const bool TRACE_NEAREST_CONTINUES = false;
+#else
+static const bool TRACE_NEAREST_CONTINUES = true;
+#endif
+#if defined(TRACE_NEAREST_UNCAPPED) || defined(CONTROL_TRACE_NEAREST_65TH)
+#define TRACE_NEAREST_REACHING(query, ray, instances) TRACE_NEAREST_PASSED(query, ray, instances)
+#else
+#define TRACE_NEAREST_REACHING(query, ray, instances)                                                         \
+  SCENE_QUERY(RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES) query;                                                       \
+  query.TraceRayInline(scene, scene_ray_flags, (instances), (ray));                                             \
+  {                                                                                                             \
+    uint reaching_candidates = 0u;                                                                              \
+    while (query.Proceed()) {                                                                                   \
+      if (++reaching_candidates > TRACE_NEAREST_CANDIDATES                                                      \
+          && (reaching_candidates > TRACE_NEAREST_FAR_CANDIDATES                                                \
+              || query.CommittedStatus() != COMMITTED_NOTHING)) {                                               \
+        query.Abort();                                                                                          \
+      } else if (CANDIDATE_PASSES(query)) {                                                                     \
+        query.CommitNonOpaqueTriangleHit();                                                                     \
+      }                                                                                                         \
+    }                                                                                                           \
+    if (TRACE_NEAREST_CONTINUES && reaching_candidates > TRACE_NEAREST_FAR_CANDIDATES                           \
+        && query.CommittedStatus() == COMMITTED_NOTHING) {                                                      \
+      query.TraceRayInline(scene, scene_ray_flags | RAY_FLAG_CULL_NON_OPAQUE, (instances), (ray));              \
+      query.Proceed();                                                                                          \
+    }                                                                                                           \
+  }
+#endif
+
 // Whether a solid surface lies along a ray: alpha-tested ones are culled in the hardware (the solid parts of leaves with
 // opacity micromaps stay), the smoke's and the grass's instances left out (a culled blade blocks nothing, and the ray
 // walked every field it crossed). A ray goes on through every culled one (through a canopy 5x the cost of alpha tests

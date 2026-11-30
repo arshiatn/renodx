@@ -136,7 +136,7 @@ float2 SunRay(float3 origin, float3 direction, uint instances, uint sheet) {
     float last_sheet = -1.f;
     [loop]
     for (uint layer = 0u; layer < THIN_HITS; ++layer) {
-      TRACE_NEAREST_PASSED(layered, ray, instances)
+      TRACE_NEAREST_REACHING(layered, ray, instances)
       if (layered.CommittedStatus() != COMMITTED_TRIANGLE_HIT) return float2(lit, first);
       const float met = layered.CommittedRayT();
       const uint record = layered.CommittedInstanceID() + layered.CommittedGeometryIndex();
@@ -161,7 +161,7 @@ float2 SunRay(float3 origin, float3 direction, uint instances, uint sheet) {
   }
   if ((flags & LEAF_LIGHT) == 0u) {
     if (sun_cone == 0.f || (flags & RECONSTRUCTED) != 0u) return float2(Occluded(origin, direction, 1.0e4f, instances) ? 0.f : 1.f, 0.f);
-    TRACE_NEAREST_PASSED(query, ray, instances)
+    TRACE_NEAREST_REACHING(query, ray, instances)
     return (query.CommittedStatus() == COMMITTED_TRIANGLE_HIT) ? float2(0.f, query.CommittedRayT()) : float2(1.f, 0.f);
   }
   // Light Through Leaves: one ray first against everything: none met, lit (most rays in the open; every lit pixel was
@@ -207,7 +207,7 @@ float2 SunRay(float3 origin, float3 direction, uint instances, uint sheet) {
       float last_sheet = -1.f;
       [loop]
       for (uint layer = 0u; layer < THIN_HITS; ++layer) {
-        TRACE_NEAREST_PASSED(layered, ray, NO_LEAVES & instances)
+        TRACE_NEAREST_REACHING(layered, ray, NO_LEAVES & instances)
         if (layered.CommittedStatus() != COMMITTED_TRIANGLE_HIT) break;
         if (layer == 0u) first = layered.CommittedRayT();
         const uint record_flags = records[layered.CommittedInstanceID() + layered.CommittedGeometryIndex()].z >> 16;
