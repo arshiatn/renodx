@@ -12,8 +12,10 @@
 #include <array>
 #include <atomic>
 #include <bit>
+#include <charconv>
 #include <chrono>
 #include <cmath>
+#include <cstddef>
 #include <cstdint>
 #include <cstring>
 #include <filesystem>
@@ -27,6 +29,7 @@
 #include <shared_mutex>
 #include <span>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <type_traits>
 #include <unordered_map>
@@ -547,6 +550,23 @@ constexpr UINT INDIRECT_PARTICLES = 1u << 16;
 constexpr UINT MAX_SMOKE_QUADS = 1u << 15;
 constexpr float SMOKE_LEAST = 0.05f;  // the opacity over area a particle needs for a quad, at the least
 constexpr uint64_t SMOKE_KEY = 0x534D4F4B45ull;
+// RENODX_TW_SMOKE_CENSUS (tests only): rt_smoke_census, in the hosts that build it (Attila), and its counters
+// (rt_smoke.cs_5_0.hlsl RT_SMOKE_CENSUS, in this order): the streamed and the eligible particles (all, snow, haze, emitters
+// past the behaviours' table), the eligible ones' rt_smoke weight in 2^-12 m^2 (all, snow, haze: low and high word), and
+// rt_smoke's quads wanted that frame (its count, copied in after the census).
+#if __has_include(<embed/rt_smoke_census.h>)
+constexpr std::span<const uint8_t> SMOKE_CENSUS_SHADER = __rt_smoke_census;
+#else
+constexpr std::span<const uint8_t> SMOKE_CENSUS_SHADER = {};
+#endif
+struct SmokeCensusCounts {
+  std::array<uint32_t, 4> streamed = {};
+  std::array<uint32_t, 4> eligible = {};
+  std::array<std::array<uint32_t, 2>, 3> weight = {};
+  uint32_t wanted = 0;
+  uint32_t padding = 0;
+};
+constexpr double SMOKE_CENSUS_UNITS = 4096.0;  // a weight unit's inverse (m^2)
 // Tessellated draws: their triangles a frame at most (the hull shader decides how many, so past the draw), the draws (a
 // count each), their capture's key.
 constexpr UINT MAX_TESSELLATED_VERTICES = 6u << 20;
@@ -679,6 +699,12 @@ struct DeviceObjects {
   ComPtr<ID3D11Buffer> smoke_quads_read;  // that count read back
   bool smoke_read_waiting = false;
   float smoke_least = SMOKE_LEAST;  // raised while more want a quad than there is room for
+  // RENODX_TW_SMOKE_CENSUS (made only while it is set): rt_smoke_census, its counters and their read-back.
+  ComPtr<ID3D11ComputeShader> census_shader;
+  ComPtr<ID3D11Buffer> census_counts;
+  ComPtr<ID3D11UnorderedAccessView> census_counts_uav;
+  ComPtr<ID3D11Buffer> census_counts_read;
+  bool census_waiting = false;
   // The sun's occlusion for the patched sun shaders (the display's size).
   ComPtr<ID3D11Texture2D> occlusion;
   ComPtr<ID3D11ShaderResourceView> occlusion_srv;
@@ -963,6 +989,25 @@ struct Runtime {
   uint32_t particles = 0;
   uint64_t particles_frame = 0;
   ParticleStream particle_stream;
+  uint64_t behaviours_frame = UINT64_MAX;  // the frame whose first particle draw copied the behaviours (none yet)
+  // RENODX_TW_SMOKE_CENSUS (InstallScene; tests only): `frames` censuses (0: unset), the first `delay_ms` after the first
+  // present (`first_tick`, 0: none yet), each next one `apart_ms` after the one before (`next_tick`: none before the first
+  // present), `taken` so far; the last one's numbers known on the CPU, for its line when its counts come back
+  // (DeviceObjects::census_waiting).
+  struct SmokeCensus {
+    uint32_t frames = 0;
+    uint64_t delay_ms = 0;
+    uint64_t apart_ms = 0;
+    uint64_t first_tick = 0;
+    uint64_t next_tick = UINT64_MAX;
+    uint32_t taken = 0;
+    uint64_t present = 0;
+    uint64_t at_ms = 0;
+    UINT room = 0;
+    float smoke_least = 0.f;
+    bool behaviours_copied = false;
+  };
+  SmokeCensus smoke_census;
   struct Known {
     uint64_t frame = 0;  // last drawn
     // A placed mesh's instances over a frame's draws: this frame's so far, those placed, the last frame's; a frame after
@@ -1497,6 +1542,22 @@ inline bool PrepareDevice(ID3D11Device* device) {
   for (auto& timing : objects.timings) {
     device->CreateQuery(&disjoint_desc, timing.disjoint.GetAddressOf());
     for (auto& stamp : timing.stamps) device->CreateQuery(&stamp_desc, stamp.GetAddressOf());
+  }
+  if (made && runtime.smoke_census.frames != 0) {
+    const D3D11_BUFFER_DESC census_desc = {.ByteWidth = sizeof(SmokeCensusCounts), .Usage = D3D11_USAGE_DEFAULT,
+                                           .BindFlags = D3D11_BIND_UNORDERED_ACCESS};
+    const D3D11_BUFFER_DESC census_read_desc = {.ByteWidth = sizeof(SmokeCensusCounts), .Usage = D3D11_USAGE_STAGING,
+                                                .CPUAccessFlags = D3D11_CPU_ACCESS_READ};
+    D3D11_UNORDERED_ACCESS_VIEW_DESC census_view = {.Format = DXGI_FORMAT_R32_UINT, .ViewDimension = D3D11_UAV_DIMENSION_BUFFER};
+    census_view.Buffer.NumElements = sizeof(SmokeCensusCounts) / sizeof(uint32_t);
+    // Without them no census; the rays go on.
+    if (!compute(SMOKE_CENSUS_SHADER, &objects.census_shader)
+        || FAILED(device->CreateBuffer(&census_desc, nullptr, objects.census_counts.GetAddressOf()))
+        || FAILED(device->CreateUnorderedAccessView(objects.census_counts.Get(), &census_view, objects.census_counts_uav.GetAddressOf()))
+        || FAILED(device->CreateBuffer(&census_read_desc, nullptr, objects.census_counts_read.GetAddressOf()))) {
+      objects.census_shader.Reset();
+      renodx::utils::log::w("[Total War] Smoke census: could not create its shader or buffers: none on this device.");
+    }
   }
   if (!made) {
     renodx::utils::log::w("[Total War] Ray tracing: could not create its shaders or buffers.");
@@ -3139,8 +3200,9 @@ void CaptureParticles(Context& command) {
   // The quad shader reads the vertex shader's constants with their ranges (D3D11.1).
   ID3D11DeviceContext1* const native1 = (INDEXED ? Context1(native, vertex_shader->hash) : nullptr);
   if (INDEXED && native1 == nullptr) return;
-  if (first_draw && runtime.settings.stream_particles && vertex_shader->behaviours_at_cb3) {
-    // cb_vfx_emitter_constants_common (the particle vertex shader's cb3): smoke_map_list tells the weather by it.
+  if (first_draw && (runtime.settings.stream_particles || runtime.smoke_census.frames != 0) && vertex_shader->behaviours_at_cb3) {
+    // cb_vfx_emitter_constants_common (the particle vertex shader's cb3): smoke_map_list and rt_smoke_census tell the
+    // weather by it.
     ComPtr<ID3D11Buffer> behaviours;
     native->VSGetConstantBuffers(3, 1, behaviours.GetAddressOf());
     D3D11_BUFFER_DESC behaviours_bound = {};
@@ -3148,6 +3210,7 @@ void CaptureParticles(Context& command) {
     if (behaviours_bound.ByteWidth >= 8192) {
       const D3D11_BOX box = {.left = 0, .top = 0, .front = 0, .right = 8192, .bottom = 1, .back = 1};
       native->CopySubresourceRegion(stream.behaviours.Get(), 0, 0, 0, 0, behaviours.Get(), 0, &box);
+      runtime.behaviours_frame = runtime.frame;
     }
   }
   ComPtr<ID3D11GeometryShader> game_geometry_shader;
@@ -3572,11 +3635,30 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
     // the captures (rt_smoke; its second dispatch empties the quads left): a capture whose particles dim the helper's sun rays.
     const UINT smoke_room = MAX_SMOKE_QUADS << (std::max(runtime.settings.smoke_quality, 1u) - 1u);
     const UINT smoke_quads = std::min(runtime.particles, smoke_room);
+    // RENODX_TW_SMOKE_CENSUS: the last census's counts, read back without a wait (as the quads' count below), a line each.
+    auto& census = runtime.smoke_census;
+    if (D3D11_MAPPED_SUBRESOURCE census_read = {};
+        objects.census_waiting && SUCCEEDED(native->Map(objects.census_counts_read.Get(), 0, D3D11_MAP_READ, D3D11_MAP_FLAG_DO_NOT_WAIT, &census_read))) {
+      SmokeCensusCounts counts = {};
+      std::memcpy(&counts, census_read.pData, sizeof(counts));
+      native->Unmap(objects.census_counts_read.Get(), 0);
+      objects.census_waiting = false;
+      const auto square_metres = [&counts](size_t weather) {
+        return static_cast<double>((uint64_t{counts.weight[weather][1]} << 32) | counts.weight[weather][0]) / SMOKE_CENSUS_UNITS;
+      };
+      renodx::utils::log::i(std::format(
+          "[Total War] Smoke census {}/{} present {} ({:.1f} s): particles {}, eligible {} / {:.3f} m^2, snow {} / {} / {:.3f} m^2, "
+          "haze {} / {} / {:.3f} m^2, emitters >= 512 {} / {}, room {}, wanted {}, smoke_least {:.4f}, behaviours copied {}.",
+          census.taken, census.frames, census.present, static_cast<double>(census.at_ms) / 1000.0, counts.streamed[0],
+          counts.eligible[0], square_metres(0), counts.streamed[1], counts.eligible[1], square_metres(1), counts.streamed[2],
+          counts.eligible[2], square_metres(2), counts.streamed[3], counts.eligible[3], census.room, counts.wanted,
+          census.smoke_least, (census.behaviours_copied ? "yes" : "no")));
+    }
     if (runtime.settings.smoke_shadows && smoke_quads != 0 && runtime.particles_frame + 1 >= runtime.frame
         && runtime.captures.size() < dlaa_bridge::RT_CAPTURES && runtime.captured_vertices + (smoke_quads * 6) <= MAX_VERTICES) {
-      const auto smoke_pass = [&](UINT particles, UINT items) {
+      const auto smoke_pass = [&](ID3D11ComputeShader* shader, UINT particles, UINT items) {
         const std::array<uint32_t, 5> smoke = {runtime.captured_vertices, particles, dlaa_bridge::RT_TRANSFER_WIDTH, smoke_quads, std::bit_cast<uint32_t>(objects.smoke_least)};
-        Dispatch(native, objects.smoke_shader.Get(), {runtime.particle_stream.srv.Get(), dlaa_bridge::bridge.rt_sun.srv.Get()},
+        Dispatch(native, shader, {runtime.particle_stream.srv.Get(), dlaa_bridge::bridge.rt_sun.srv.Get()},
                  {dlaa_bridge::bridge.rt_vertices.uav.Get(), objects.smoke_quads_uav.Get()}, smoke.data(), sizeof(smoke), (items + 63) / 64, 1);
       };
       constexpr std::array<UINT, 4> NO_QUADS = {};
@@ -3596,8 +3678,38 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
         }
       }
       native->ClearUnorderedAccessViewUint(objects.smoke_quads_uav.Get(), NO_QUADS.data());
-      smoke_pass(runtime.particles, runtime.particles);
-      smoke_pass(0, smoke_quads);
+      smoke_pass(objects.smoke_shader.Get(), runtime.particles, runtime.particles);
+      // A census frame: rt_smoke_census over the same particles with the same constants (the behaviours at b3, its
+      // counters at u2: the game's bindings put back), rt_smoke's count of quads wanted copied beside its counters.
+      if (census.taken < census.frames && objects.census_shader && !objects.census_waiting) {
+        if (const uint64_t tick = GetTickCount64(); tick >= census.next_tick) {
+          ComPtr<ID3D11Buffer> game_behaviours;
+          ComPtr<ID3D11UnorderedAccessView> game_counts;
+          native->CSGetConstantBuffers(3, 1, game_behaviours.GetAddressOf());
+          native->CSGetUnorderedAccessViews(2, 1, game_counts.GetAddressOf());
+          constexpr std::array<UINT, 4> NO_COUNTS = {};
+          constexpr UINT KEEP_COUNT = UINT_MAX;
+          native->ClearUnorderedAccessViewUint(objects.census_counts_uav.Get(), NO_COUNTS.data());
+          native->CSSetConstantBuffers(3, 1, runtime.particle_stream.behaviours.GetAddressOf());
+          native->CSSetUnorderedAccessViews(2, 1, objects.census_counts_uav.GetAddressOf(), &KEEP_COUNT);
+          smoke_pass(objects.census_shader.Get(), runtime.particles, runtime.particles);
+          native->CSSetUnorderedAccessViews(2, 1, game_counts.GetAddressOf(), &KEEP_COUNT);
+          native->CSSetConstantBuffers(3, 1, game_behaviours.GetAddressOf());
+          const D3D11_BOX wanted = {.left = 0, .top = 0, .front = 0, .right = sizeof(uint32_t), .bottom = 1, .back = 1};
+          native->CopySubresourceRegion(objects.census_counts.Get(), 0, static_cast<UINT>(offsetof(SmokeCensusCounts, wanted)), 0, 0,
+                                        objects.smoke_quads.Get(), 0, &wanted);
+          native->CopyResource(objects.census_counts_read.Get(), objects.census_counts.Get());
+          objects.census_waiting = true;
+          ++census.taken;
+          census.next_tick = tick + census.apart_ms;
+          census.present = runtime.frame;
+          census.at_ms = tick - census.first_tick;
+          census.room = smoke_room;
+          census.smoke_least = objects.smoke_least;
+          census.behaviours_copied = runtime.behaviours_frame == runtime.particles_frame;
+        }
+      }
+      smoke_pass(objects.smoke_shader.Get(), 0, smoke_quads);
       if (!objects.smoke_read_waiting) {
         native->CopyResource(objects.smoke_quads_read.Get(), objects.smoke_quads.Get());
         objects.smoke_read_waiting = true;
@@ -4511,6 +4623,10 @@ inline void Update(const Settings& settings) {
   internal::active.store(internal::Enabled(), std::memory_order_relaxed);
   const uint64_t tick = GetTickCount64();
   if (runtime.traced_frame == runtime.frame) runtime.traced_tick = tick;
+  if (auto& census = runtime.smoke_census; census.frames != 0 && census.first_tick == 0) {
+    census.first_tick = tick;
+    census.next_tick = tick + census.delay_ms;
+  }
   ++runtime.frame;
   if (runtime.address_space_present == runtime.frame + 1) {
     internal::address_space_after_present.store(true, std::memory_order_relaxed);
@@ -5204,6 +5320,38 @@ inline void InstallScene(std::span<const SceneShader> shaders, const Host& host)
       && GetEnvironmentVariableA("RENODX_TW_SCENE_RELEASE", value.data(), static_cast<DWORD>(value.size())) == 1 && value[0] == '0') {
     internal::host.scene_release = false;
     renodx::utils::log::i("[Total War] Ray tracing: the loading screen's release off (RENODX_TW_SCENE_RELEASE=0).");
+  }
+  // A test's weather census (hosts with rt_smoke_census; read once here, parsed without the C runtime's locale):
+  // RENODX_TW_SMOKE_CENSUS=<seconds after the first present>[,<census frames>[,<seconds apart>]] (RENODX_TW_MAP_TRACE's
+  // form), default 1 frame, 10 s apart. Unset: nothing.
+  std::array<char, 64> census_setting = {};
+  if (const DWORD length = GetEnvironmentVariableA("RENODX_TW_SMOKE_CENSUS", census_setting.data(), static_cast<DWORD>(census_setting.size()));
+      length != 0 && !internal::SMOKE_CENSUS_SHADER.empty()) {
+    // Too long: GetEnvironmentVariableA leaves the buffer unfilled; refused as empty.
+    const std::string_view value(census_setting.data(), (length < census_setting.size() ? length : 0));
+    const char* const value_end = value.data() + value.size();
+    double delay_s = -1.;
+    uint32_t frames = 1;
+    double apart_s = 10.;
+    std::from_chars_result parsed = std::from_chars(value.data(), value_end, delay_s);
+    if (parsed.ec == std::errc{} && parsed.ptr != value_end && *parsed.ptr == ',') {
+      parsed = std::from_chars(parsed.ptr + 1, value_end, frames);
+      if (parsed.ec == std::errc{} && parsed.ptr != value_end && *parsed.ptr == ',') {
+        parsed = std::from_chars(parsed.ptr + 1, value_end, apart_s);
+      }
+    }
+    if (parsed.ec == std::errc{} && parsed.ptr == value_end && delay_s >= 0. && delay_s <= 86400. && frames >= 1 && frames <= 10000
+        && apart_s >= 0. && apart_s <= 86400.) {
+      const std::unique_lock lock(internal::runtime.mutex);
+      internal::runtime.smoke_census = {.frames = frames,
+                                        .delay_ms = static_cast<uint64_t>(delay_s * 1000.),
+                                        .apart_ms = static_cast<uint64_t>(apart_s * 1000.)};
+      renodx::utils::log::i(std::format("[Total War] Smoke census (RENODX_TW_SMOKE_CENSUS={}): {} census frames from {} s after the first present, {} s apart.",
+                                        value, frames, delay_s, apart_s));
+    } else {
+      renodx::utils::log::w(std::format("[Total War] Smoke census: RENODX_TW_SMOKE_CENSUS=\"{}\" is not <seconds after the first present, 0-86400>[,<census frames 1-10000>[,<seconds apart 0-86400>]]: off.",
+                                        value));
+    }
   }
   // A cascade draw streaming out world positions (Host::cascade_world, SceneShader::cascade_world) is no clip-space capture, nor
   // is a geometry capture (SceneShader::capture_geometry_shader).

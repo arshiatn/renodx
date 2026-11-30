@@ -34,6 +34,42 @@ void WriteCorner(uint quad, uint corner, float4 vertex)
   vertices[uint2(texel % rt_smoke.z, texel / rt_smoke.z)] = vertex;
 }
 
+#if defined(RT_SMOKE_CENSUS)
+// rt_smoke_census (rt_core.hpp, RENODX_TW_SMOKE_CENSUS, tests only): the weather among the particles rt_smoke would give a
+// quad, counted (no vertex written, no quad taken). Its counters (rt_core.hpp SmokeCensusCounts): from CENSUS_STREAMED
+// every particle, from CENSUS_ELIGIBLE those with a quad's eligibility, each all, snow, haze, emitters past the behaviours'
+// table; from CENSUS_WEIGHT the eligible ones' rt_smoke weight in 2^-12 m^2, all, snow, haze, two words each.
+#include "./smoke_weather.hlsli"
+RWBuffer<uint> census : register(u2);
+
+static const uint CENSUS_STREAMED = 0u;
+static const uint CENSUS_ELIGIBLE = 4u;
+static const uint CENSUS_WEIGHT = 8u;
+
+// A particle into the counts from `first` on: all, its weather's (`weather` 1 snow, 2 haze, 0 none), past the table.
+void CensusCount(uint first, uint weather, bool past_table)
+{
+  InterlockedAdd(census[first], 1u);
+  if (weather != 0u) {
+    InterlockedAdd(census[first + weather], 1u);
+  }
+  if (past_table) {
+    InterlockedAdd(census[first + 3u], 1u);
+  }
+}
+
+// `units` into the two words at `first`: the low word's wrap carries into the high one (design §2.3's two-word carry), so
+// 2^21 particles of up to 2^32 units each stay exact.
+void CensusWeigh(uint first, uint units)
+{
+  uint low = 0u;
+  InterlockedAdd(census[first], units, low);
+  if (low + units < low) {
+    InterlockedAdd(census[first + 1u], 1u);
+  }
+}
+#endif
+
 [numthreads(64, 1, 1)]
 void main(uint3 id : SV_DispatchThreadID)
 {
@@ -54,8 +90,25 @@ void main(uint3 id : SV_DispatchThreadID)
   // The quad's plane faces the sun: two directions across it.
   const float3 normal = normalize(toward_sun.xyz);
   const float weight = opacity * radius * radius * 4.f;
+#if defined(RT_SMOKE_CENSUS)
+  const float emitter = particles[id.x * 3u + 2u].w;
+  uint weather_slice;
+  const uint weather = SmokeWeather(emitter, weather_slice) ? ((weather_slice == 1u) ? 1u : 2u) : 0u;
+  const bool past_table = (uint)emitter >= 512u;
+  CensusCount(CENSUS_STREAMED, weather, past_table);
+#endif
   // Less than 0.05 m^2 of full opacity (a 0.25 m square, or 1 m^2 at 5%): no shadow anyone sees.
   if (toward_sun.w == 0.f || !(weight >= rt_smoke_least) || !all(isfinite(centre)) || !all(isfinite(normal))) return;
+#if defined(RT_SMOKE_CENSUS)
+  CensusCount(CENSUS_ELIGIBLE, weather, past_table);
+  // The largest float under 2^32 at most (a weight past 2^20 m^2 counts as that).
+  const uint units = (uint)min(weight * 4096.f + 0.5f, 4294967040.f);
+  CensusWeigh(CENSUS_WEIGHT, units);
+  if (weather != 0u) {
+    CensusWeigh(CENSUS_WEIGHT + (weather * 2u), units);
+  }
+  return;
+#endif
   uint quad = 0u;
   InterlockedAdd(quads_taken[0], 1u, quad);
   if (quad >= rt_smoke.w) return;
