@@ -21705,6 +21705,8 @@ heading text are in HANDOFF_ARCHIVE.md)
                 NOTE: new helper + add-on are first seen by the last ride's own smokes (w3lrrec / d1lrrec) and S0.
           - [ ] P4 CPU Set Setter line from patch g's dry run; CHECK box (H24, PK1-64 U1 / U2, PT rows, allocator line)
         - [ ] Smoke shadows: V0 CPU fit now, Sonnet check of Rev 1, Q4 bridge (coord), V1 ~5 GPU min, ATN Q1-Q3 by eye
+          [x] V0 DONE 11-30 22:4x (smokev0_; design addendum): LUT rule 2 PASS 0.0006 (power kernel FAIL), census clean
+              (no clamp, 100-650 m); open: trigger reading, V2 negative-remainder rule, Q5 emitter census = switch + 3 runs
         - [ ] RT reflections TW: step 0 census (45-60 min read only); ATN decision 4; steps 1-8 wait for unified PT
         - [ ] play_bounce_rays + OMM comment diffs by Edit in the next helper commit; multi-ray timing under Nsight later
         - [ ] F-T1K Start Past + moving-frame start: close per ft1k audit (play's first set-1 hop uses live fallback)
