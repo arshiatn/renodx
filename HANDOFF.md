@@ -21763,6 +21763,11 @@ heading text are in HANDOFF_ARCHIVE.md)
           agent), tbl2_ (tables pass 2), g9v_ (G9 verdict fix A + chain sha), w3p2b_ (X04 / X11 scripts), x48_ (0.05 option,
           worktree), g1fb_ (G1 solid fallback design), rrd_ (RT reflections design fixes), smk2_ (smoke trigger + V2 rule + Q5
           brief). Next after tbl2_: 16 analysts; after designs: keys; Fable lcr / designs via ATN's PowerShell.
+          g9v_ DONE 23:2x (scratch\g9v_\handback.md): jw2_\g9\g9_verdict.py 884F9440 -> 4C392F55 (fix A, re-registered in the
+          docstring 11-30; also an unreadable 'Leaf micromaps:' line = no verdict), self-test 16/16, 11-29 logs 72/72 pass the new
+          check, g9_job -DryRun ready (job unchanged 747E9F49). Coord ACCEPTS the re-registration: [ ] queue G9 (~22 GPU min) after
+          nsl_ releases the GPU. gpu_chain_1650.sh line 30 sha -> 895AD67F, BUT the chain still copies the w5 g6_job over w7 (line
+          36), w5 harness / prep / -Out g6_w5 -> DO NOT RUN gpu_chain_1650.sh; run G6 by gpuj_'s direct commands.
           rtrefl0_ DONE 22:5x (scratch\rtrefl0_\census.md + capture_requests.md + handback.md; read only): forms Rome II CUBE
           (12 slm), Troy CUBE_ARRAY (4 slm + 4 skin), Pharaoh CUBE_ARRAY_MARCH (3 slm + 4 skin); t46 / t47 / t48 / cb10 free
           everywhere; register after anti_aliasing::Install, before light_bounce::Install. DESIGN FIXES: Rome II AO is a mad
