@@ -21604,7 +21604,14 @@ heading text are in HANDOFF_ARCHIVE.md)
                 PASS, G6 fps T123 x0.984 PASS (real time x0.984, slow x0.994, mixed x0.981), G8 no crash (no Event 1000, no dumps).
                 G7 INVALID: ep8 s3 / s1 fps 0.964, step 0.973 (ep8 spread s1 / s3 / s5 63.8 / 61.5 / 62.9 fps). Reported: ep8bc16 (11
                 helpers) T345 x0.958, step 84.46, seg 29 17.95; ep8btt8 vs s5 x0.880. Pair 20261130_130326_AB: ep8p2 64.6 fps vs ep8bp2
-                62.6 (PresentMon, reported only). [ ] RE-RUN (design 6.3 G7: one re-run, the second batch is final) STARTED 13:1x.
+                62.6 (PresentMon, reported only). [x] RE-RUN 13:14-13:5x (ab_runs\20261130_131441_AB; p15v2_rerun_out.txt): G1 golden same x7, G2 same x21, G3 PASS,
+                G4 step x0.922 PASS, G5 21.87 <= 23.87 PASS, G6 fps x0.9755 PASS (real time x0.965, slow x0.985, mixed x0.967), G8 no
+                crash; G7 INVALID AGAIN (ep8 s3 / s1 fps 0.958, step 0.991). Per design 6.3: NO fps VERDICT, the row stays hidden / Off,
+                both batches' numbers to ATN. Reported: ep8bc16 T345 x0.973 (step 86.39, seg 29 18.00); ep8btt8 vs s5 x0.855.
+                Pattern in BOTH batches: the 2nd start (s1) is the fastest ep8, the 4th (s3) the slowest (63.8 / 61.5, 65.8 / 63.0):
+                a position effect larger than G7's 2 % bar. ep8b: step -8 %, slow-motion share 56 % vs 64-66 %, steps/s 10.33 vs 9.83,
+                fps x0.976-0.984 (below both neighbours in batch 2). [ ] ATN (decision 6): row stays Off while slower; his call +
+                whether a position-balanced re-gate is wanted (coord asks).
                 [x] Patch h (step 6) APPLIED to a64_ab.ps1 e3d09ce4 -> e70a092a (backup .bak_sb2h_20261130; scratch\sb2p_\patch_h.py):
                 kinds ep8bc16 / ep8bp2, ContactCores key row, lines P15' + pair; dry runs exit 0, self-test ok every arm, 7 starts
                 in order. [ ] merge sb2_1130 after the fix round -> main-tree plugin build + sidecar -> smoke -> P15' + pair.
