@@ -21611,7 +21611,10 @@ heading text are in HANDOFF_ARCHIVE.md)
                 Pattern in BOTH batches: the 2nd start (s1) is the fastest ep8, the 4th (s3) the slowest (63.8 / 61.5, 65.8 / 63.0):
                 a position effect larger than G7's 2 % bar. ep8b: step -8 %, slow-motion share 56 % vs 64-66 %, steps/s 10.33 vs 9.83,
                 fps x0.976-0.984 (below both neighbours in batch 2). [ ] ATN (decision 6): row stays Off while slower; his call +
-                whether a position-balanced re-gate is wanted (coord asks).
+                whether a position-balanced re-gate is wanted: ATN 11-30 ~15:3x YES.
+                [ ] P15b pre-registered (scratch\sb2p_\p15b_registration.md: warm-up + ABBA ABBA ep8 / ep8b, R = mean of 4 adjacent
+                pair fps ratios, R >= 1.000 -> row may go On, else Off + ATN); patch i APPLIED (a64_ab e70a092a -> 20a4e101, backup
+                .bak_sb2i_20261130, dry run 9 starts ok); P15b RUNNING 15:3x (p15b_pairs.py).
                 [x] Patch h (step 6) APPLIED to a64_ab.ps1 e3d09ce4 -> e70a092a (backup .bak_sb2h_20261130; scratch\sb2p_\patch_h.py):
                 kinds ep8bc16 / ep8bp2, ContactCores key row, lines P15' + pair; dry runs exit 0, self-test ok every arm, 7 starts
                 in order. [ ] merge sb2_1130 after the fix round -> main-tree plugin build + sidecar -> smoke -> P15' + pair.
