@@ -21769,6 +21769,15 @@ heading text are in HANDOFF_ARCHIVE.md)
           lr05_ / coord; inferred, not logged). (3) battle load synchronous on main 12-24 s, never captured (fca G15): one WPR
           across the load with FileIO (ATN's profile has none). (4) NEW: failed file opens per battle load W3 +10.6k / D1
           +34.7k, est. 0.2-1.4 s: negative-lookup cache in Sol's open / stat shims. 2 NEW, 2 known.
+          rr1_ DONE 01:0x (scratch\rr1_\step1.md): RT reflections STEP 1 DONE, no clash with unified PT v2.8. Picks: P1 flags in
+          X48's rt_reflection_flags (WATER_LANE 2, LIGHT_PREVIOUS 4, SURFACES 8; NO bridge bump, v33 stays; helper gets a
+          reflect_flags cbuffer word); P2 lane own history pair 12 B/px = 99.5 MB at 4K only with Softer Water (shared set
+          impossible: rt_reflect_filter :56-58); P3 R13 route 1 + SURFACES position copy (copy -0.15..+0.30 ms 4K bounce off,
+          +133 MB HISTORY_WATER in Softer Water cells); P4 lane re-runs Own ReSTIR on its texels. Rev-3 ERRORS fixed: P5 the
+          radiance-cache fill moves to A (rt_d3d12.hpp:4526-4551) -> fill stamp; P6 no-light A reads last frame's DLAA colour
+          (rt_path.hlsli:667-671) -> REFLECT_NO_COLOR bit. Addenda PASTED by coord into api_res_rtrefl\design.md (rev 4) +
+          plan_1117\designs\unified_pt.md. Step 2 design-ready; BUILD waits ('ports wait' + decision 2; rebases on U5a's
+          ReflectPixel, unified PT NOT STARTED). [ ] key review of rev 4 with the step-2 brief. R1-R4 captures don't block.
           gpuj_ DONE 22:3x (scratch\gpuj_\handback.md): G6 (g6_job 895AD67F, -Out g6_w7, prep_runs re-run) + X20 (x20_nv9_job
           770A98F9, -Out x20_nv9_w7 / x20_nv9d_w7) pinned to harness w7 E4F529B4, dry runs 0, -Out guards exit 7. Stop rule (exit 6
           on empty stdout / hang / script error) added to x19 2D6689AC, g4 E1C83938, j0 599DC2AC, x08 2CCD7167, osr2_hw D7750498,
