@@ -21596,7 +21596,8 @@ heading text are in HANDOFF_ARCHIVE.md)
                 crash 1 in 14 (handback). 
                 rsb2_ (Opus xHigh) GO, 0 MUST: SHOULD patcher_test null block after a failed load (test-only; crash = harness flake,
                 STATUS_DLL_NOT_FOUND on the fresh copy, 1 in 20, older than this work); NITs 2 lines > 120, 2 shadowed names, 2 design-text
-                fixes (hint mutant not equivalent; 3.2 7900X3D row = ACTIVE). [x] fsb2_ (Sonnet High) GO, confirms all; patcher_test 1 crash in 38. [ ] Fable fix round = ATN runs -Jobs sb2fix (brief_fix.md).
+                fixes (hint mutant not equivalent; 3.2 7900X3D row = ACTIVE). [x] fsb2_ (Sonnet High) GO, confirms all; patcher_test 1 crash in 38. [x] sb2fix DONE fdc1b91b3 (patcher_test 10/10, DLL d6a08474 = one assert line number). MERGED e796a0fdd, pushed.
+                Main-tree plugin build.ps1 -Test -Elf exit 0 (570 s), DLL eeae2582 (sidecar). [ ] smoke (-Smoke -ReShade -EnginePlugin -C2) STARTED 12:2x.
                 [x] Patch h (step 6) APPLIED to a64_ab.ps1 e3d09ce4 -> e70a092a (backup .bak_sb2h_20261130; scratch\sb2p_\patch_h.py):
                 kinds ep8bc16 / ep8bp2, ContactCores key row, lines P15' + pair; dry runs exit 0, self-test ok every arm, 7 starts
                 in order. [ ] merge sb2_1130 after the fix round -> main-tree plugin build + sidecar -> smoke -> P15' + pair.
