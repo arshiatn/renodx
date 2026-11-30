@@ -21787,6 +21787,17 @@ heading text are in HANDOFF_ARCHIVE.md)
           only if LR2 shows main waits. B2 known (track C / PK2R): D1 948 rigid G-buffer draws, est. 1.8-2.1 ms/f main PT on.
           B4 siege step logic ~0.74 D1 (OLD-2). B5 zone path / gate check 1.27-1.30 ms a step (-> lr01_). 4 NEW, 1 known.
           Note: delta LR4->LR1 FLAG.txt not written yet (tbl2_run still on LR2).
+          lr06_ DONE 01:1x (lastride\analysis\lr06_locks_waits.md; ms/f LR1 / LR4 / LR3, ETW cost out, LR2 none): (1) main waits
+          on one task thread's sort (Sol's fast_sort_range) 1.76 / 5.38 / 0 = PK4-64 reopen rule MET: parallel radix + main
+          helps (ips2ra), est. -1.1..-1.3 LR1 / -3.2..-4.0 LR4. (2) main herd wake posts 2.05 / 2.63 / 0.76 (880-1275 wakes/f)
+          = C03-64 reopen (c) MET LR1 / LR4: bounded spin in PK9's effect phase or fuse small effect types. (3) Sol's effect
+          gate main ~1.0, tasks 10-14 ms/f (PK9 N1 / N2); NEW root cause: 13 threads writing ONE shared-lock word (contended
+          path 6.1 ms/f on LR3 = 4.6x the work) -> per-thread reader slots (BRAVO / folly SharedMutex), est. -0.8..-0.95 main.
+          (4) NEW, CONFIRMS lr15_: S0 / S1 logged 'render core: not used: render thread mostly idle' -> main shared CPUs 0-13
+          with tasks: main ready 1.61 ms/f LR1 vs 0.14 / 0.01. (5) engine allocator mutex tasks 8-10 ms/f (-> lr04_). (6) NEW
+          unnamed game spin elf!0x2defbb0 tasks 2.2-2.5. (7) task queue lock ~0.2-0.33 main (C03-64). FLAG NEW: the bench
+          probe (renodx_a64probe) costs main 1.46 / 2.04 / 0.28 ms/f -> subtract like ETW cost (critic + verify bench must know).
+          Private name queries refused (gpu_job.lock held by x20; not forced). 4 NEW, 5 known.
           gpuj_ DONE 22:3x (scratch\gpuj_\handback.md): G6 (g6_job 895AD67F, -Out g6_w7, prep_runs re-run) + X20 (x20_nv9_job
           770A98F9, -Out x20_nv9_w7 / x20_nv9d_w7) pinned to harness w7 E4F529B4, dry runs 0, -Out guards exit 7. Stop rule (exit 6
           on empty stdout / hang / script error) added to x19 2D6689AC, g4 E1C83938, j0 599DC2AC, x08 2CCD7167, osr2_hw D7750498,
