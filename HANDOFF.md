@@ -21720,6 +21720,15 @@ heading text are in HANDOFF_ARCHIVE.md)
           ~10 min, 3.76 GB) only on exit 0. Left: k1 S2 / S3 noted, k2 S6 not done, w8 not installed into pdi1_harness_src.
           w8 proof 22:22-22:23: PROVEN, 4 / 4 pairs EQUAL + A/A EQUAL (base soft / nrd self-tests '6 failed' in w7 and w8
           alike). G1 v2 job STARTED 22:2x (log g1v2_\g1_job_run.txt).
+          rtrefl0_ DONE 22:5x (scratch\rtrefl0_\census.md + capture_requests.md + handback.md; read only): forms Rome II CUBE
+          (12 slm), Troy CUBE_ARRAY (4 slm + 4 skin), Pharaoh CUBE_ARRAY_MARCH (3 slm + 4 skin); t46 / t47 / t48 / cb10 free
+          everywhere; register after anti_aliasing::Install, before light_bounce::Install. DESIGN FIXES: Rome II AO is a mad
+          (sun = addend); 820C7A2D is a reflection view (never drawn); Troy + Pharaoh skin builds have the cube, Pharaoh's march;
+          Troy no-shadow builds' coefficient = cb2[23].z; Pharaoh env scale = lerp(...) then skydome desat (site after it; read
+          cb0[18].z live: 0.57 / 0.67 / 1.0); t48 unbound = roughness 0, not 'off'; helper path word has NO free bit (29-31 used)
+          -> new Shared field (bridge word bits 30 / 31 free); Softer Water copy runs with bounce off (+2 x ~0.15 ms 4K) unless
+          ordered; Troy sun_test stale (regenerate before step 1). [ ] design owner folds these in. [ ] captures R1 Rome II cube +
+          light buffer, R2 / R3 Troy / Pharaoh SSR off, R4 night point lights (4K, < 1 GB each) after the last ride.
           - [ ] rlrg_ (Opus xHigh key of patch g vs the LIVE a64_ab 20a4e101, after patches h / i) RUNNING -> Sonnet final
           - [x] P1b: E64-pt (20261128_065848_Smoke) - attila64.exe presents on its one swapchain as in DLAA / RT (66,777 vs
                 65,907); PresentMon filtered attila64.exe; T8 uses the game's presents
