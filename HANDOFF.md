@@ -21759,6 +21759,10 @@ heading text are in HANDOFF_ARCHIVE.md)
           S4 / S3 / S0b / S2 (same 'CacheAFFINITY' rule; cause unknown -> ATN) = S1 - S4 crosses a CPU-set change; (2) the
           runner's fps table reads NaN on S3 / S0b / S2 although presentmon.csv is there (16-20 MB) -> tables read the CSV;
           (3) chain logs are UTF-16 (coord_\lr_<S>_run.txt). [ ] N1' / N2' Nsight on S0 / S0b recordings; tbl_ pass 2; analysts.
+          AFTER-BENCH WAVE STARTED 23:2x (table coord_\wave_1130b.md): nsl_ (N1' / N2' Nsight + WARP 5090 arm; the one GPU-lock
+          agent), tbl2_ (tables pass 2), g9v_ (G9 verdict fix A + chain sha), w3p2b_ (X04 / X11 scripts), x48_ (0.05 option,
+          worktree), g1fb_ (G1 solid fallback design), rrd_ (RT reflections design fixes), smk2_ (smoke trigger + V2 rule + Q5
+          brief). Next after tbl2_: 16 analysts; after designs: keys; Fable lcr / designs via ATN's PowerShell.
           rtrefl0_ DONE 22:5x (scratch\rtrefl0_\census.md + capture_requests.md + handback.md; read only): forms Rome II CUBE
           (12 slm), Troy CUBE_ARRAY (4 slm + 4 skin), Pharaoh CUBE_ARRAY_MARCH (3 slm + 4 skin); t46 / t47 / t48 / cb10 free
           everywhere; register after anti_aliasing::Install, before light_bounce::Install. DESIGN FIXES: Rome II AO is a mad
