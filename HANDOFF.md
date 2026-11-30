@@ -21777,7 +21777,16 @@ heading text are in HANDOFF_ARCHIVE.md)
           radiance-cache fill moves to A (rt_d3d12.hpp:4526-4551) -> fill stamp; P6 no-light A reads last frame's DLAA colour
           (rt_path.hlsli:667-671) -> REFLECT_NO_COLOR bit. Addenda PASTED by coord into api_res_rtrefl\design.md (rev 4) +
           plan_1117\designs\unified_pt.md. Step 2 design-ready; BUILD waits ('ports wait' + decision 2; rebases on U5a's
-          ReflectPixel, unified PT NOT STARTED). [ ] key review of rev 4 with the step-2 brief. R1-R4 captures don't block.
+          ReflectPixel, unified PT NOT STARTED). krr4_ (Opus xHigh key of rev 4) RUNNING. R1-R4 captures don't block.
+          lr10_ DONE 01:1x (lastride\analysis\lr10_buildings.md; LR2 cells 'pending', fill commands at the end): B1 NEW BUG: our
+          ROW_GRASS hook sits at the shared rigid instance-add entry (0x33f3e00), so building / lite-building / prop / siege models
+          also get model_lods::Scale x16 (Grass Detail Distance 4, default) - 32-bit OnDrawScrub same scope; CPU 0.11-0.13 ms/f
+          task (W3 maxed), GPU / RT cost unknown; fix = hook the scrub's call site or a return-address filter (plugin, S, low
+          risk) BUT buildings go back to the game's LOD distances = look change -> [ ] TELL ATN (bug fix vs look). B3 building
+          display 0.15-0.20 task / ~0.02 main W3 (D1 OLD-2 ~4.0 task / 0.42 main): cache static instance lists (L, high risk)
+          only if LR2 shows main waits. B2 known (track C / PK2R): D1 948 rigid G-buffer draws, est. 1.8-2.1 ms/f main PT on.
+          B4 siege step logic ~0.74 D1 (OLD-2). B5 zone path / gate check 1.27-1.30 ms a step (-> lr01_). 4 NEW, 1 known.
+          Note: delta LR4->LR1 FLAG.txt not written yet (tbl2_run still on LR2).
           gpuj_ DONE 22:3x (scratch\gpuj_\handback.md): G6 (g6_job 895AD67F, -Out g6_w7, prep_runs re-run) + X20 (x20_nv9_job
           770A98F9, -Out x20_nv9_w7 / x20_nv9d_w7) pinned to harness w7 E4F529B4, dry runs 0, -Out guards exit 7. Stop rule (exit 6
           on empty stdout / hang / script error) added to x19 2D6689AC, g4 E1C83938, j0 599DC2AC, x08 2CCD7167, osr2_hw D7750498,
