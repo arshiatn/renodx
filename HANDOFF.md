@@ -21805,6 +21805,20 @@ heading text are in HANDOFF_ARCHIVE.md)
           (-> lr14_): our PT terrain capture every frame, main est. 0.15-0.5 ms/f (W3 128 draws / 0.89 M SO indices, D1 161 /
           3.49 M): content-keyed BLAS reuse (risk: stale terrain, 10-28 black band). (3) terrain submit 0.1-0.25 main, no fix.
           (4) water callback ruled out. 1 known, 3 NEW; D1 = proxies (LR2 tables pending).
+          kg1c_ DONE 01:2x (scratch\kg1c_\review.md): GO WITH CHANGES, 0 MUST: loop / re-trace / OMM / call sites / lab arms /
+          header proof (re-done with cmp) / job pins all hold; G1 v3 may run AS PINNED. SHOULD (comment-only, after the job,
+          before merge, then 116 headers byte-equal to g1c_\b\fb): (1) rt_scene.hlsli :326-330 TRACE_NEAREST_PASSED comment
+          now only NearestBlocker (:118); (2) smoke left in the units' BLAS (rt_d3d12.hpp :7974-7986, mask 1, never passes the
+          alpha test) -> sun rays through >= 65 such particles pay 256 + one culled traversal (x8 on banner / Light Through
+          Leaves layers): add to the :349-350 comment + the cost item. 3 NITs (:357, :364, :393). [ ] G1 v3 after
+          gpu_chain_1201 (command in g1c_ handback) -> comment fixes -> Sonnet High -> merge decision.
+          lr09_ DONE 01:2x (lastride\analysis\lr09_vegetation.md; D1 = OLD-2 proxy): vegetation main 1.49 / 1.50 / 0.55 ms/f
+          (LR1 / LR4 / LR3), all threads 10.2 / 9.8 / 2.6; task-side vegetation is NOT on main's wait chain on W3 (that chain =
+          Sol's fast sort). V1 NEW far-tree billboards alone on main 0.58 / 0.57 / 0.32 (study first, est. -0.25..-0.45); V2
+          (fca U2 class, 64-bit cost NEW) our grass draw hook re-checks LODs per instance 0.86 ms/f CPU -> skip for cell-loop
+          calls, -0.35..-0.42 CPU, same picture, ~20 lines plugin, READY; V4 NEW grass / tree / billboard sorts 1.7 CPU W3, ~3.0
+          D1 -> Sol's fast sort; V5 serial grass / tree lists on main 0.3 (-> render_mt); V6 grass per-instance append 0.8 CPU
+          (study); V3 = lr10_ B1 seen from the grass side; V7 / V8 known. Plugin stub page 4.16 ms/f on workers (-> lr11_ / lr14_).
           gpuj_ DONE 22:3x (scratch\gpuj_\handback.md): G6 (g6_job 895AD67F, -Out g6_w7, prep_runs re-run) + X20 (x20_nv9_job
           770A98F9, -Out x20_nv9_w7 / x20_nv9d_w7) pinned to harness w7 E4F529B4, dry runs 0, -Out guards exit 7. Stop rule (exit 6
           on empty stdout / hang / script error) added to x19 2D6689AC, g4 E1C83938, j0 599DC2AC, x08 2CCD7167, osr2_hw D7750498,
