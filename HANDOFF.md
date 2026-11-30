@@ -21693,6 +21693,11 @@ heading text are in HANDOFF_ARCHIVE.md)
           many parallel agents as the file rules allow. lrgfix_ (patch g fix round: rlrg_ GO WITH CHANGES, 2 MUST / 4 SHOULD) RUNNING.
           ATN 22:1x: cutoff moved to NOW (22:17): no new agents except the patch g Sonnet final; the batch starts as soon as
           patch g is applied and the running agents finish.
+          lrgfix_ DONE 22:20 (handback scratch\lrgfix_\handback.md): apply_g2.py dc893f5f -> a64_ab_g2.ps1 86ccb451, 0 parse
+          errors, M1 M2 S1-S4 N1 N2 N4 applied; old-line dry runs identical. P4 line: 'CacheAFFINITY' -> affinity left alone
+          (run_rs_pkg_580efafe exe); helper exe has no rule (as planned). BLOCKER: F12 refuses every w3-path line until G
+          (-Smoke -C2 with plugin 40583ab4 + exe 580efafe) runs -> G FIRST, then S0. Test copies (*_nof12, *_lrtest*, dry\)
+          + 23 dry-run batch folders in ab_runs: delete on ATN's word. fsg2_ (Sonnet High final) STARTED 22:2x.
           - [ ] rlrg_ (Opus xHigh key of patch g vs the LIVE a64_ab 20a4e101, after patches h / i) RUNNING -> Sonnet final
           - [x] P1b: E64-pt (20261128_065848_Smoke) - attila64.exe presents on its one swapchain as in DLAA / RT (66,777 vs
                 65,907); PresentMon filtered attila64.exe; T8 uses the game's presents
