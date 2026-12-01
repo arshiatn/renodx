@@ -1472,7 +1472,7 @@
         - [ ] gpu5_ 12-01 causes R-614..R-626 (scratch\gpu5_\notes.md): groups A precise (R-617 PROVEN fix, R-626
           design), B UNORM / fp16 ties (R-615 / R-616 / R-620 / R-624), C races (R-619 the game's own, R-621 ours), D
           program order (R-614 / R-618 / R-623), E sampler weights (R-622, R-625?), F control (R-622). [ ] R-619 ATN
-          (exposure 1.7x). [ ] gpu5_ run2.ps1 denied -> ATN. [x] sr1_ R-617 8abbc9239 (A 0 on the 5090). [ ] ksr1_ key -> merge. [ ] ov1_ R-625 probe, then the rest by plan.
+          (exposure 1.7x). [ ] gpu5_ run2.ps1 denied -> ATN. [x] sr1_ R-617 8abbc9239 (A 0 on the 5090). [ ] ksr1_ key -> merge. [x] ov1_ R-625 = the test's identity matrix puts reads on a texel edge; not ours, not visible. [ ] zb2_ applies the test fix. [ ] the rest by plan.
         - [ ] R-631 4K census done (66 tests: A 42 / B 27 / C 11): zb2_ / zb3_ / zb4_ batches running; Z1 after G1, Z5 with
           the WARP moves; U (4 upstream tests) = ATN.
 ## Working with ATN
