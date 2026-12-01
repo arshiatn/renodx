@@ -1469,6 +1469,10 @@
           R-628 pharaoh test no compile. [x] kwg3_ MERGE WITH NITS (R1 rome2_shaders real -Before blocks). [x] gpu5_ got R-623..R-626. [ ] fx20_ fixes + R-629 -> merge. [ ] R-630 gtvbao_exact real before.
         - [ ] ATN 12-01 evening: R-608 yes (done); R-609 = my pick (rr9_ finds who holds the 184 MB); R-631 every test
           at 4K, no small sizes (szc_ census; fg_initialization 4K in fx22_).
+        - [ ] gpu5_ 12-01 causes R-614..R-626 (scratch\gpu5_\notes.md): groups A precise (R-617 PROVEN fix, R-626
+          design), B UNORM / fp16 ties (R-615 / R-616 / R-620 / R-624), C races (R-619 the game's own, R-621 ours), D
+          program order (R-614 / R-618 / R-623), E sampler weights (R-622, R-625?), F control (R-622). [ ] R-619 ATN
+          (exposure 1.7x). [ ] gpu5_ run2.ps1 denied -> ATN. [ ] sr1_ R-617, ov1_ R-625 probe, then the rest by plan.
 ## Working with ATN
 - Very short answers, short code comments. Deliver changed files as a zip in `C:\Users\arshi\Downloads` (game folder
   at the zip root). Never push upstream. ATN tests in game and sends `ReShade.log` (next to `Ryse.exe`).
