@@ -22061,7 +22061,14 @@ heading text are in HANDOFF_ARCHIVE.md)
           [ ] ATN RULE LINE needed (I never write it): "PowerShell(& 'C:\\Users\\arshi\\.claude\\projects\\D--Dev-renodx\\tools\\tw\\testbin\\scratch\\u0a1b_\\u0a1b_job.ps1' *)"
           (85 runs, ~20 GPU min 4K, <= 7 GB on D:\RenoDX_refs\u0a1b_; takes the GPU lock itself).
           u0a1b_ RESUMED: CPU-only MUST 4 rest (helper-stream K, K3, K2 sun on helper) into the job, no GPU; U2 scope = coord
-          later. u0a2b_ RESUMED: align k_table.py names (k_exact, _ctl list, fault switches, w10c pin).
+          later. [x] u0a2b_ follow-up DONE: k_table reads 'k_exact' + k_margin 0.01; K runs = HARNESS_K_SCENE=<name>; each _ctl
+          must FAIL vs the plain closed form + PASS vs its own K files; e7p information only (never in exit code) until U1;
+          CONTROL_FAULTS DLAA HARNESS_RR_RESET=1, Q HARNESS_RR_JITTER_SIGN=-1, guides.json 'fault' checked (missing = UNJUDGED,
+          wrong = VOID). Pins: w10c FBE92E12 (+ 7 src files), helper_ref 77309142, rules u0_verdict 1781c7b6 / k_table
+          d4529027, u0_plan 8e2a5be4, u0_pins 44931764. Self-tests 34 / 7 / 13 pass; 10 real kfiles read right, cross-reads
+          refused. Dry runs exit 7 only on open pins (K-U0a gate line, u0b scope / day1 / night1 / truth_indirect / recording,
+          c1 list, c5 rr_go + open plane, c6 census / K3 / helper-stream / profile / starve / recording). Sizes: u0b trimmed
+          scenes-only 92 runs 16.1 GB ~23 GPU min; c6 126 runs 5.9 GB ~32 min.
           [x] u0a2b_ DONE (~30 min CPU, scratch\u0a2b_\handback.md; u0a2_ unchanged): all 9 items. MUST 11 iq_spatial v2 fresh
           seeds 9000-9007 4K PASS 79 / 79 (pinned b10129fd first; max z 2.36, no RESOLUTION clause needed). MUST 5 domain_check
           w10 replica HOLDS 0 ulp D1 / D2 / D3 on grey + 8 saturated ramps; round-1 replica 10-62 % off (control). MUST 6 one
