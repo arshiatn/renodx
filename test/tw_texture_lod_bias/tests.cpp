@@ -1,4 +1,4 @@
-// Texture LOD Bias on WARP (texture_lod_bias.hpp): which of D3D11's sample instructions follow a sampler's MipLODBias
+// Texture LOD Bias on the GPU (texture_lod_bias.hpp): which of D3D11's sample instructions follow a sampler's MipLODBias
 // (Warhammer III's G-buffer shaders: sample, sample_l, sample_b, sample_d), and which of the game's samplers the addon's
 // clones replace in the main view (anisotropic always, wrapping trilinear with SetWrappingTrilinear, others never).
 #include <windows.h>
@@ -11,6 +11,8 @@
 #include <stdexcept>
 #include <string>
 #include <vector>
+
+#include "../tw_device.hpp"
 extern "C" __declspec(dllexport) void ReShadeLogMessage(void*, int, const char*) {}
 #include "test/tw_sampler_lifetime/mock_reshade.hpp"
 
@@ -39,7 +41,7 @@ int main() {
   mock::Device device;
   mock::CommandList commands;
   commands.owner = &device;
-  Check(SUCCEEDED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, &device.native, nullptr, &commands.native)), "device");
+  Check(SUCCEEDED(D3D11CreateDevice(tw_test::Adapter().Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, &device.native, nullptr, &commands.native)), "device");
   mock::Queue queue;
   queue.commands = &commands;
   ID3D11Device* native = device.native.Get();

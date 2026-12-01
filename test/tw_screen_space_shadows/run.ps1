@@ -1,8 +1,9 @@
-# Screen-space shadows' extended march on WARP (tests.cpp) with Attila's addon's shaders (build32\twattila.include: build
+# Screen-space shadows' extended march on WARP until R-621 (tests.cpp) with Attila's addon's shaders (build32\twattila.include: build
 # renodx-twattila.addon32 first). First the shader bytes: the plain passes and Shogun 2's own Bend passes compiled from
 # this tree and from fc24dbce (the last commit before round v42's phase D) with the build's flags must be the same, but
 # sss_setup (its dispatch list moved into sss_dispatch.hlsli), whose output case 1 compares on WARP with fc24dbce's.
-# Run as x86 and amd64; -Time also times the rows on the hardware GPU at 4K.
+# Run as x86 and amd64; -Time also times the rows on the hardware GPU at 4K, the run under an exclusive ticket of
+# tools/tw's GPU lock (the WARP cases alone take none).
 param([ValidateSet('x86', 'amd64')][string]$Architecture = 'x86', [switch]$Time)
 $ErrorActionPreference = 'Stop'
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
@@ -121,5 +122,18 @@ $triple = if ($Architecture -eq 'x86') { 'i686-pc-windows-msvc' } else { 'x86_64
 if ($LASTEXITCODE -ne 0) { throw 'Screen-space shadows test compile failed' }
 $arguments = @($beforeShaders)
 if ($Time) { $arguments += '--time' }
-& (Join-Path $testBuild 'screen_space_shadows.exe') @arguments
-if ($LASTEXITCODE -ne 0) { throw 'Screen-space shadows test failed' }
+$lockModule = Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\lab\GpuLock.psm1'
+$record = $null
+if ($Time -and (Test-Path -LiteralPath $lockModule)) {
+  Import-Module $lockModule -Force
+  # GPU timing runs alone.
+  $record = Enter-GpuLock -Script $PSCommandPath -Note 'tw_screen_space_shadows -Time (GPU)' -Kind exclusive
+} elseif ($Time) {
+  "No $lockModule`: the GPU timing without the lock."
+}
+try {
+  & (Join-Path $testBuild 'screen_space_shadows.exe') @arguments
+  if ($LASTEXITCODE -ne 0) { throw 'Screen-space shadows test failed' }
+} finally {
+  if ($record) { Exit-GpuLock -Record $record }
+}

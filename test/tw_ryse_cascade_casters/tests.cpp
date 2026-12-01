@@ -1,4 +1,4 @@
-// Ryse's Shadow Casters Out of View (rysesonofrome/ray_tracing.hpp SceneDraw, rt_core's cascade capture) on WARP with the
+// Ryse's Shadow Casters Out of View (rysesonofrome/ray_tracing.hpp SceneDraw, rt_core's cascade capture) on the GPU with the
 // game's own sun caster vertex shaders (the dumped 0x7EB6531F: solid, SV_Position; 0x48CE820A: alpha-tested, SV_Position and
 // TEXCOORD0) and the geometry shaders the add-on streams them through (Warhammer III's rt_outside_view, Ryse's
 // rt_outside_view_uv). The draw as rt_core makes it: the game's vertex shader bound, PER_FRAME (b2) replaced by rt_core's
@@ -31,6 +31,7 @@
 #include <span>
 #include <vector>
 
+#include "../tw_device.hpp"
 #include "src/games/rysesonofrome/rt_outside_view_uv_gs.h"
 #include "src/games/twwarhammer3/rt_outside_view_gs.h"
 
@@ -98,9 +99,9 @@ int main(int argc, char** argv) {
   }
   ComPtr<ID3D11Device> device;
   ComPtr<ID3D11DeviceContext> context;
-  if (FAILED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, device.GetAddressOf(), nullptr,
+  if (FAILED(D3D11CreateDevice(tw_test::Adapter().Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, device.GetAddressOf(), nullptr,
                                context.GetAddressOf()))) {
-    std::printf("no WARP device\n");
+    std::printf("no device\n");
     return 2;
   }
 

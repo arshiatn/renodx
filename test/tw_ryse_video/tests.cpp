@@ -1,4 +1,4 @@
-// Ryse's videos (Scaleform YUV video00 0x37ABF6CF, YUVA video01 0xC1F889A4) on WARP: Video Highlights (AutoHDR) and
+// Ryse's videos (Scaleform YUV video00 0x37ABF6CF, YUVA video01 0xC1F889A4) on the GPU: Video Highlights (AutoHDR) and
 // Video Dithering saved on, Rendering Mode HDR, on an SDR output (swap chain encoding 2): the add-on's built shaders must
 // draw the game's bytes (no ITM, no dither on SDR). Control: the same on an HDR10 output with Peak = Paper White = UI (the
 // ITM's stretch 1, the encode's scale 1) differs from the game's by the dither, so the test sees it.
@@ -21,6 +21,7 @@
 #include <string>
 #include <vector>
 
+#include "../tw_device.hpp"
 #include "src/games/rysesonofrome/shared.h"
 
 using Microsoft::WRL::ComPtr;
@@ -75,9 +76,9 @@ int main(int argc, char** argv) {
   const std::filesystem::path embed = std::filesystem::path(argv[1]) / "build/rysesonofrome.include/embed";
   const std::filesystem::path dump = argv[2];
   const D3D_FEATURE_LEVEL level = D3D_FEATURE_LEVEL_11_0;
-  if (FAILED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0, &level, 1, D3D11_SDK_VERSION, device.GetAddressOf(), nullptr,
+  if (FAILED(D3D11CreateDevice(tw_test::Adapter().Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, &level, 1, D3D11_SDK_VERSION, device.GetAddressOf(), nullptr,
                                context.GetAddressOf()))) {
-    std::printf("no WARP device\n");
+    std::printf("no device\n");
     return 2;
   }
   ComPtr<ID3DBlob> vertex_blob;

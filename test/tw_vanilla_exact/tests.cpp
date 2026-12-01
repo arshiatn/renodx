@@ -59,6 +59,7 @@
 #include <utility>
 #include <vector>
 
+#include "../tw_device.hpp"
 #include "test/tw_vanilla_exact/mutants.h"
 
 using Microsoft::WRL::ComPtr;
@@ -1114,7 +1115,8 @@ static std::string Number(double value) {
 
 int main(int argc, char** argv) {
   REQUIRE(argc >= 2);
-  REQUIRE(SUCCEEDED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, &device, nullptr, &context)));
+  // WARP until R-622: on the 5090 RyseSrgb upscale00_0xCD8548F6 FAILs and Ryse video00 / 01's controls are not caught.
+  REQUIRE(SUCCEEDED(D3D11CreateDevice(tw_test::Adapter(/*warp=*/true).Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, &device, nullptr, &context)));
   D3D11_FEATURE_DATA_D3D11_OPTIONS3 options3 = {};
   layer_output = SUCCEEDED(device->CheckFeatureSupport(D3D11_FEATURE_D3D11_OPTIONS3, &options3, sizeof(options3)))
                  && options3.VPAndRTArrayIndexFromAnyShaderFeedingRasterizer;
