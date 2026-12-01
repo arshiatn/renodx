@@ -22297,6 +22297,12 @@ heading text are in HANDOFF_ARCHIVE.md)
           1.3.40', loop prefetch 12 / 12, batch fixes left to the loader's batching patch; probe build id matches; heapfix.ini
           unchanged; no unticked folders). [ ] nba_ (Opus xHigh) analysis -> scratch\nba_\b0_results.md (baseline vs old pair,
           arms, PFP0 cause + fix, CPU sets 14, golden re-baseline) RUNNING. Machine free: wave 0 may start beside the analysis.
+          WAVE 0 STARTED ~09:2x (common rules scratch\coord_\wave0_rules.md; plan round_notes\impl_plan_1201.md):
+          [ ] ku0a3_ (Opus xHigh) merge key of u0a1_1201 -> H0; [ ] ipe3_ (Opus xHigh) R2 pointer read + R3 E3 addendum;
+          [ ] t1g_ (High) generator guard-only HELD + check-only kind; [ ] p1b_ (Medium) PKG-B M04 + M03; [ ] a1c_ (Medium)
+          PKG-C PC1-PC3b (+ shared consumers); [ ] a2c_ (Medium) PC4 + PC5 census lines; [ ] h3g_ (High) PKG-F G13 reserved
+          probe (GPU lock; denied = command back). HELD: H0 / H1 (after ku0a3_), t2n_ a64_ab bundle (after nba_'s PFP0
+          fix), p2e_ / p3a_ (when build slots free), U2 (own lane).
           [x] pec2_ CT (part B) DONE ~18 min (api_pkgec\pkge_census_ct.md; work\*.pkl 623 MB = delete offer after verdicts):
           B1 hand-over at frame top (check phase 0.002-0.008, create 0.05-0.2); soldier / entity draw block at phase 0.40-0.90
           on W3P / W3R -> if it reads the sync state the safe point is LATE (E; static A5 decides). B2 span = per-tick display
