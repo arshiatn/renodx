@@ -22081,7 +22081,15 @@ heading text are in HANDOFF_ARCHIVE.md)
           waits for U2; c6 = 184 runs 9.0 GB ~46 GPU min. Rules shas: k_table 63d83724, u0_verdict 1781c7b6; u0_plan 73b2053d,
           u0_pins cebed93a, u0_job 405bf830. Self-tests 34 / 11 / 14; 17 kfiles read right, 7 cross reads refused.
           [ ] ku0a2_ (Opus xHigh) re-key over both sides BEFORE the GPU job's data (incl. truth>0 pixel set, must-BOIL
-          power, U2 scope recommendation) RUNNING.
+          power, U2 scope recommendation) DONE (scratch\ku0a2_\key.md): both sides GO WITH CHANGES; job may NOT start as is.
+          Groups A-E (85 runs ~20 min) MAY start: -Only "k2sun_,e7p,u1hard,k1ctl,k2sunctl,k2locctl,k4ctl,ab_,cap,rrfault"
+          (needs ATN's rule line). Group F waits: MUST A k2sunh needs RT_EXTRA_TRACE_FLAGS=256 (else PCSS, SE 0, false PASS);
+          MUST B k1h_ctl expected = FP16(L) 0.970215; MUST C rebuild w10c + re-pin + WARP smoke. MUST D truth_indirect
+          converged, never stand-in + truth==0 bleed rows; MUST E Quality must-BOIL may not BOIL -> RR_RESET at Q too.
+          ku0a_ MUST 1, 3, 5, 6, 7, 10, 11 FIXED; 2 partly (k_judge2 scene rule), 4 partly, 8 code ok, 9 partly. Clean: K3
+          closed form (7.5e-8), k1h all-EXACT justified, control power, RR jitter sign, DLAA reset BOILs, job hygiene.
+          Coord rulings (unified_pt.md addendum 12-01b): U2 BUILT then one all-views FULL-plan U0b; both controls RR_RESET;
+          D1 pow overage information only. u0a1b_ round 3 (A-C + SHOULDs, then U2) + u0a2b_ round 3 (D, E + SHOULDs) RUNNING.
           [x] u0a2b_ DONE (~30 min CPU, scratch\u0a2b_\handback.md; u0a2_ unchanged): all 9 items. MUST 11 iq_spatial v2 fresh
           seeds 9000-9007 4K PASS 79 / 79 (pinned b10129fd first; max z 2.36, no RESOLUTION clause needed). MUST 5 domain_check
           w10 replica HOLDS 0 ulp D1 / D2 / D3 on grey + 8 saturated ramps; round-1 replica 10-62 % off (control). MUST 6 one
