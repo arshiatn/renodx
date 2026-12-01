@@ -22201,7 +22201,20 @@ heading text are in HANDOFF_ARCHIVE.md)
           (overlap check vs u0a1b_ first). M21: W3 battle-start train 2.59 s = ours, cause unproven -> Nsight GA7.
           ATN Q-A1..A8 (coord picks in chat): A1 branch now, ONE helper drop after the gates; A2 all 16 games; A3 load-time
           start later; A4 (f) to PKG-F; A5 (d') out; A6 2 Nsight traces yes; A7 FG-on read in S6; A8 cold-cache open only
-          on ATN's word. [ ] waits for C / E / F, then keys / implementers in one plan.
+          on ATN's word. [ ] waits for E / F, then keys / implementers in one plan.
+          [x] PKG-C DONE 04:40 (~$15 of 30; api_pkgc\pkgc_design.md + handback): add-on trims, all Opus Medium / High + key +
+          Sonnet: PC1 I5 texture_lod_bias call-free gate (-0.15..-0.20 ms/f main, all 8 TW add-ons); PC2 I6 resource_upgrade
+          type test (shared file, -0.03..-0.06); PC3a/b I9 proxy Flush opt-in static in swapchain_v2.hpp (default = today),
+          TW sets false (-0.03..-0.08, may be 0); PC4 G6 / G7 census lines; PC5 R13 census + T0; PC6 M09 packed sort keys same
+          order (-0.06..-0.10 D1P); PC7 R15 buffer-usage cache + destroy handler (-0.02..-0.05); PC8 R13 T1; PC9 T2 on ATN's
+          word. R19 NO CODE (Flush sites cost ~0; the wait is inside Signal); G7 NO SKIP (draws read by design). Gates GC1-GC13;
+          33 extra starts ~234 GPU min. Corrections: lr14/16 'Flush waits' wrong; M09 cost = the key sort (0.295 of 0.40);
+          R15 only GetDesc goes; lcr W3 wrong (shared file needed). FOUND (not PKG-C): D1 cuts ~1,360 of ~9,550 lights at
+          MAX_LOCAL_LIGHTS 8192 + fills the 16,384 read-back cap (ATN Q C6); RT short key + 'known' address-keyed for 3,600
+          frames -> a re-used static buffer address could show an old mesh (rt_core owner: [ ] check).
+          ATN Q C1..C8 (coord picks = Fable's): C1 I9 twattila opt-in only; C2 I6 in the shared file (upstream-safe: default
+          unchanged?) ; C3 keep 3 Flushes; C4 G7 no skip; C5 build PC7; C6 exact packed keys + light caps = ATN; C7 R13 T2 on
+          census numbers; C8 all 8 TW add-ons at next build.
           [x] PKG-B DONE 03:34 (~$11 of 35; api_pkgb\pkgb_design.md + handback): R01 at the sprite queue entry 0x32d93a0 (raw
           stub + mirror byte written by UnitLodEntry; deviation from brief on purpose, rule R01-PICK); caller class = the
           function the return address lies in; M04 cells_node publish; M03 non-grass class own scale slot 24; soldier parts:
