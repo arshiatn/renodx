@@ -22119,7 +22119,14 @@ heading text are in HANDOFF_ARCHIVE.md)
           cpuset w0 n=12 + 'CPU sets 12' at +300 and +1000 steps; VOID / FAIL rules; on S0's files it says FAIL x3).
           [x] gate PASS 03:19 (run scratch\r02b_\runs\20261201_031358_w3p): render thread 3960 = pass draw's first thread
           (positive); two reserves both 'render core: logical 12 + 13'; probe cpuset w0 + w1 n=12; 'CPU sets 12' at +300 and
-          +1000 steps; no NOT_RENDER line; ATN's 17 files restored, hashes equal. [ ] kr02b_ key RUNNING -> Sonnet -> merge.
+          +1000 steps; no NOT_RENDER line; ATN's 17 files restored, hashes equal. kr02b_ key DONE: GO WITH CHANGES (first ViewDrawEntry = render thread in ~100 logged starts; atomics OK;
+          old code fails S0 test; mutants caught). MUST addon.cpp:1364 text -> 'not used: the game draws on another
+          thread' (page dumps get a 1-line diff). SHOULD 1: test pins NoteDrawingThread() above the hooks_wanted early
+          return (patcher_test expect_hook_bodies). SHOULD 2: CORE_NOT_RENDER into StaysForSession (verdict is per process;
+          else 3 capped lines per battle eat the 16-line budget) + fix the 'until the next reserve' comment. NITs: :115
+          wording (hook not installed, not row off), cap comments, drop commit history + busy spin in test, add 'draw first
+          seen after reserve' test. Plan note: render thread change mid-session is not detected (capture-once design).
+          [ ] r02c_ (Opus Medium) applies MUST + SHOULD + NITs -> [ ] Sonnet High final -> merge.
           [ ] addon.cpp:1364 CORE_NOT_RENDER status text now wrong -> one-line fix with the merge (kr02b_ gives text).
           ATN 12-01 ~03:3x (going to sleep): ADDED both CPU Set Setter rules (run_rs_pkg_a54886e0201b2a2d +
           run_pkg_a54886e0201b2a2d attila64.exe); reminder: I may add rules myself, then the app must restart (memory
