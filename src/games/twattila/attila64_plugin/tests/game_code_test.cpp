@@ -978,7 +978,17 @@ int wmain(int argc, wchar_t** argv) {
         Expect(changed_at_start(build_site.address) && logged_line(changed_line(build_site)),
                "shadows, game start: a changed byte of the builder's site, which is not written, is seen");
 
-        // The switch through the DLL's unit LOD hook: on only with entry 16's bit and its scale at 0.
+        // The switch through the DLL's unit LOD hook. The row is in rows_changed from the two changes above: off,
+        // whatever entry 16 says, also when it was on before.
+        *guard_switch = 1;
+        Expect((plugin.block->rows_changed.load() & SHADOWS) != 0 && unit_lod_call(plugin.block, true, 0.f)
+                   && *guard_switch == 0 && unit_lod_call(plugin.block, true, 0.f) && *guard_switch == 0,
+               "switch: the row changed after init, off with entry 16 scaled to 0");
+        *guard_switch = 1;
+        Expect(unit_lod_call(plugin.block, false, 1.f) && *guard_switch == 0,
+               "switch: the row changed after init, off on the hook's neutral path too");
+        plugin.block->rows_changed.store(0);
+        // Without a change: on only with entry 16's bit and its scale at 0.
         Expect(unit_lod_call(plugin.block, false, 1.f) && *guard_switch == 0, "switch: neutral, off");
         Expect(unit_lod_call(plugin.block, true, 0.f) && *guard_switch == 1,
                "switch: entry 16 scaled to 0 with its bit, on");

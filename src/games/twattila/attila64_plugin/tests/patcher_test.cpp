@@ -1184,7 +1184,20 @@ int wmain(int argc, wchar_t** argv) {
              "shadow switch: 0 without its bit beside another entry's scale, off");
       shared->scales_active.fetch_or(1u << 16);
       Expect(unit_lod_once(1) && guard_switch == 1, "shadow switch: the bit back, on");
+      // A guard site or its held code changed after init: off for as long as the row is in rows_changed.
+      shared->rows_changed.fetch_or(RowBit(ROW_SPRITE_SHADOWS));
+      Expect(unit_lod_once(1) && guard_switch == 0 && lod_table[16] == 0.f && unit_lod_once(1) && guard_switch == 0,
+             "shadow switch: the row changed after init, off and it stays off (entry 16 still scaled)");
+      shared->rows_changed.fetch_and(~RowBit(ROW_SPRITE_SHADOWS));
+      shared->rows_changed.fetch_or(RowBit(ROW_UNIT_LOD));
+      Expect(unit_lod_once(1) && guard_switch == 1, "shadow switch: another row's change leaves it on");
+      shared->rows_changed.fetch_and(~RowBit(ROW_UNIT_LOD));
       set_scale(shared, 0, 1.f);
+      // Entry 16 alone: the row's change with no other scale active.
+      shared->rows_changed.fetch_or(RowBit(ROW_SPRITE_SHADOWS));
+      Expect(unit_lod_once(1) && guard_switch == 0, "shadow switch: the row changed, off with entry 16's scale alone");
+      shared->rows_changed.fetch_and(~RowBit(ROW_SPRITE_SHADOWS));
+      Expect(unit_lod_once(1) && guard_switch == 1, "shadow switch: the change gone, on again");
       set_scale(shared, 16, 1.f);
       Expect(unit_lod_once(1) && guard_switch == 0 && shared->scales_active.load() == 0,
              "shadow switch: back at 1x on the neutral path, off");

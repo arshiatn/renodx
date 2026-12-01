@@ -426,11 +426,15 @@ static ATTILA64_GAME_CALL float* UnitLodEntry(float* distances, void* display, u
   LogFirstCall(LABEL_UNIT_LOD_ENTRY);
   const uint32_t active = block.scales_active.load(std::memory_order_relaxed) & UNIT_LOD_SCALES;
   // The sprite shadows row's switch (pkgb_addendum_s0c.md R01): on while entry 16, the units' shadow distance, is
-  // scaled to 0, which is the add-on's Shadows Only skipping their casters (only with the rays on). Stored on a
-  // change only: the guards' code shares its page.
+  // scaled to 0, which is the add-on's Shadows Only skipping their casters (only with the rays on). Off while the
+  // row is in rows_changed: a guard site or its held code changed after init, so the guards' results are no longer
+  // the game's. Stored on a change only: the guards' code shares its page.
   if (shadow_guard_switch != nullptr) {
     const uint8_t casters_skipped =
-        (((active & (1u << 16)) != 0 && block.scales[16].load(std::memory_order_relaxed) == 0.f) ? 1 : 0);
+        (((active & (1u << 16)) != 0 && block.scales[16].load(std::memory_order_relaxed) == 0.f
+          && (block.rows_changed.load(std::memory_order_relaxed) & RowBit(ROW_SPRITE_SHADOWS)) == 0)
+             ? 1
+             : 0);
     if (*shadow_guard_switch != casters_skipped) {
       *shadow_guard_switch = casters_skipped;
     }
