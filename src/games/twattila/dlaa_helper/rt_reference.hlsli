@@ -148,6 +148,11 @@ static const uint REF_BREAK_NO_G2G1 = 5u;     // REF_REFLECT: every visible-norm
 // holds for scenes wound outward (the analytic harness); a game snapshot's winding is unproven (mirrored or two-sided
 // meshes drawn without culling), so it is counted there until its back-face share is measured (fx1r_ review).
 static const uint REF_INSIDE_DARK = 1u << 14;
+// The word's bit 15 (RENODX_TW_REF_LIGHT_DISK, u0a1_ for the known-answer scenes K2 / K4, unified_pt.md A00.5): a local
+// light's visibility is one ray to a point of its disk (radius light_size, facing the surface), its light still
+// LightArriving's at the centre: the helper's soft rays (rt_lights.cs_6_5.hlsl LightRayReaches with rt_scene.hlsli
+// DiskPoint: uniform by area on that disk). Without it one ray to the centre (hard), as before.
+static const uint REF_LIGHT_DISK = 1u << 15;
 
 // A slice's break (REF_BREAK_*; 0: none).
 uint RefBreak() {
@@ -409,10 +414,27 @@ float RefSunVisibility(float3 surface, float3 normal, float2 u, inout uint overf
   return RefSunTransmittance(surface, direction, 1.0e4f, overflow);
 }
 
+// Whether the ray from `origin` toward local light `index` (its centre `direction` at `light_distance`) reaches it,
+// stopping LIGHT_CLEARANCE short; leaves block, grass and smoke pass. With REF_LIGHT_DISK and a light_size, toward one
+// point of the light's disk instead (RefConcentricDisk: uniform by area; `u` turned by the light's index along the R2
+// sequence so two lights' points are not the same draw; ours: each light's marginal stays uniform).
+bool RefLightReaches(uint index, float3 origin, float3 direction, float light_distance, float2 u, inout uint overflow) {
+  float3 toward = direction * light_distance;
+  if ((ref_word & REF_LIGHT_DISK) != 0u && light_size > 0.f) {
+    float3 tangent;
+    float3 bitangent;
+    RefBasis(direction, tangent, bitangent);
+    const float2 disk = RefConcentricDisk(frac(u + float2(0.7548777f, 0.5698403f) * (float)index)) * light_size;
+    toward += tangent * disk.x + bitangent * disk.y;
+  }
+  const float reach = length(toward);
+  return !RefBlocked(origin, toward / reach, reach - min(LIGHT_CLEARANCE, 0.5f * reach), NO_GRASS_SMOKE, overflow);
+}
+
 // Every local light's direct light at a surface (pbrt's sum over all lights, each with its own ray; the first `most` of b4's:
-// all 128 in `full`, the paths' first 32 in `same_route`): the game's falloff by LightArriving, the ray stopping
-// LIGHT_CLEARANCE short; leaves block, grass and smoke pass.
-float3 RefLights(float3 surface, float3 normal, uint most, inout uint overflow) {
+// all 128 in `full`, the paths' first 32 in `same_route`): the game's falloff by LightArriving, RefLightReaches' ray
+// (`u` its disk point with REF_LIGHT_DISK).
+float3 RefLights(float3 surface, float3 normal, uint most, float2 u, inout uint overflow) {
   float3 total = 0.f;
   [loop]
   for (uint index = 0u; index < min(light_count, (RefBreak() == REF_BREAK_ONELIGHT) ? 1u : most); ++index) {
@@ -420,7 +442,7 @@ float3 RefLights(float3 surface, float3 normal, uint most, inout uint overflow) 
     float light_distance;
     const float3 arriving = LightArriving(index, surface, normal, direction, light_distance);
     if (all(arriving <= 0.f)) continue;
-    if (!RefBlocked(surface, direction, light_distance - min(LIGHT_CLEARANCE, 0.5f * light_distance), NO_GRASS_SMOKE, overflow)) total += arriving;
+    if (RefLightReaches(index, surface, direction, light_distance, u, overflow)) total += arriving;
   }
   return total;
 }
@@ -446,7 +468,7 @@ float3 RefEmitted(float3 hit, float3 normal, uint record_index, float3 albedo, b
   } else if (transmittance > 0.f) {
     emitted = RefSunLight() * (-n_dot_l * transmittance) * RefSunVisibility(RefOffset(hit, -normal), -normal, u, overflow);
   }
-  if ((path_flags & PATH_LOCAL_LIGHTS) != 0u) emitted += RefLights(RefOffset(hit, normal), normal, 128u, overflow);
+  if ((path_flags & PATH_LOCAL_LIGHTS) != 0u) emitted += RefLights(RefOffset(hit, normal), normal, 128u, u, overflow);
   return albedo * emitted;
 }
 
@@ -554,7 +576,10 @@ float3 RefRouteIncoming(float3 origin, float3 direction, float3 origin_normal, f
     const float3 albedo = HitAlbedo(hit, normal);
     const float transmittance = RefTransmittance(record_index);
     float3 emitted = SunLit(RefOffset(hit, normal), RefOffset(hit, -normal), normal, albedo, transmittance, -1.f);
-    if (unseen_lights) emitted += albedo * RefLights(RefOffset(hit, normal), normal, TORCH_LIGHT_COUNT, overflow);
+    if (unseen_lights) {
+      const float2 light_point = float2(RefRandom(texel, sample_index, dimension), RefRandom(texel, sample_index, dimension + 1u));
+      emitted += albedo * RefLights(RefOffset(hit, normal), normal, TORCH_LIGHT_COUNT, light_point, overflow);
+    }
     if (vertex == path_bounces) {
       radiance += throughput * (emitted + albedo * shade);
       break;
