@@ -153,6 +153,31 @@ int wmain(int argc, wchar_t** argv) {
   // The rest pack's return address follows a call of the pack function.
   Expect(*at(REST_PACK_RETURN - 5) == 0xe8 && REST_PACK_RETURN + static_cast<int32_t>(word_at(REST_PACK_RETURN - 4)) == SITES[LABEL_PACK_ENTRY].address,
          "rest pack: its return address is right after a call of the pack site");
+  // The sprite shadows row in the game's own code (pkgbc_r01.md A4 / A8). The queue's entry is called through a table
+  // word from two places, each right after its store of the shadow-only argument, the eighth (the second on the stack:
+  // [rsp + 8] at the call, [rsp + 0x10] at the entry, where the guard reads it): 0 for a main-view sprite, 1 for a
+  // shadow-only one. The builder keeps its state argument, ecx, in ebp and compares it with 3, the shadow pass, right
+  // behind the site and once more; both of its direct callers call the site.
+  {
+    uint64_t queue_word = 0;
+    std::memcpy(&queue_word, at(0x3c3c190), sizeof(queue_word));
+    constexpr std::array<uint8_t, 7> SHADOW_ONLY_STORE = {0xc7, 0x44, 0x24, 0x08, 0x00, 0x00, 0x00};
+    Expect(queue_word == SITES[LABEL_SPRITE_SHADOWS].address
+               && std::memcmp(at(0xa56f3e), SHADOW_ONLY_STORE.data(), 4) == 0 && word_at(0xa56f3e + 4) == 0
+               && std::memcmp(at(0xa572c2), SHADOW_ONLY_STORE.data(), 4) == 0 && word_at(0xa572c2 + 4) == 1
+               && *at(0xa56f69) == 0xff && *at(0xa56f6a) == 0xd0 && *at(0xa572ef) == 0xff && *at(0xa572f0) == 0xd0,
+           "sprite shadows: the queue's two callers store the shadow-only argument, 0 and 1, where the guard reads it");
+    constexpr std::array<uint8_t, 3> STATE_IS_SHADOW = {0x83, 0xfd, 0x03};  // cmp ebp, 3
+    const uint32_t build = SITES[LABEL_SHADOW_BUILD].address;
+    Expect(*at(0x32d95f1) == 0x89 && *at(0x32d95f2) == 0xcd
+               && std::memcmp(at(0x32d95fc), STATE_IS_SHADOW.data(), STATE_IS_SHADOW.size()) == 0
+               && std::memcmp(at(0x32d9d0f), STATE_IS_SHADOW.data(), STATE_IS_SHADOW.size()) == 0
+               && *at(0x33739f9) == 0xe8 && 0x33739f9 + 5 + word_at(0x33739f9 + 1) == build
+               && *at(0x3373e19) == 0xe8 && 0x3373e19 + 5 + word_at(0x3373e19 + 1) == build,
+           "sprite shadows: the builder's state is ecx, 3 its shadow pass, and its callers call the site");
+    Expect(std::ranges::all_of(HELD_RANGES, [](const HeldRange& range) { return HeldRangeUnchanged(range, false); }),
+           "every held range of sites.h is the game's");
+  }
 
   // The grass and campaign tree rows in the game's own code: each instruction that holds a field offset the hooks and
   // model_lods.hpp read, the two camera getters' whole code, and the draw's code from its entry to its no-LOD return

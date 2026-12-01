@@ -41,6 +41,9 @@ static Block block;
 static std::array<void*, LABEL_COUNT> originals = {};
 // For the first-call lines; the loader's interface stays valid for the process.
 static const LoaderApi* loader = nullptr;
+// The sprite shadows row's switch byte in its code near the game (game_code.hpp SHADOW_GUARDS), set at init once the
+// row's guards are in; nullptr = the row is out. UnitLodEntry stores it.
+static uint8_t* shadow_guard_switch = nullptr;
 static std::array<std::atomic_bool, LABEL_COUNT> first_call_logged = {};
 
 // The game functions' prototypes, typed noexcept: a C++ exception in game code is unwound by the game's own unwinder,
@@ -421,6 +424,16 @@ static ATTILA64_GAME_CALL float* UnitLodEntry(float* distances, void* display, u
   const auto original = reinterpret_cast<UnitLodFn>(originals[LABEL_UNIT_LOD_ENTRY]);
   LogFirstCall(LABEL_UNIT_LOD_ENTRY);
   const uint32_t active = block.scales_active.load(std::memory_order_relaxed) & UNIT_LOD_SCALES;
+  // The sprite shadows row's switch (pkgb_addendum_s0c.md R01): on while entry 16, the units' shadow distance, is
+  // scaled to 0, which is the add-on's Shadows Only skipping their casters (only with the rays on). Stored on a
+  // change only: the guards' code shares its page.
+  if (shadow_guard_switch != nullptr) {
+    const uint8_t casters_skipped =
+        (((active & (1u << 16)) != 0 && block.scales[16].load(std::memory_order_relaxed) == 0.f) ? 1 : 0);
+    if (*shadow_guard_switch != casters_skipped) {
+      *shadow_guard_switch = casters_skipped;
+    }
+  }
   if (active == 0) {
     [[clang::musttail]] return original(distances, display, quality, second, third, fourth);
   }

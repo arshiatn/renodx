@@ -394,14 +394,24 @@ static Plugin LoadPlugin(const wchar_t* dll_path) {
   return plugin;
 }
 
+// The rows whose hand-made stubs stand on held game code (sites.h HELD_RANGES): the game code row and the sprite
+// shadows row.
+inline constexpr uint32_t HELD_ROWS = [] {
+  uint32_t rows = 0;
+  for (const HeldRange& range : HELD_RANGES) {
+    rows |= RowBit(static_cast<Row>(range.row));
+  }
+  return rows;
+}();
+
 // The plugin DLL's init and game start as the loader runs them, on a game image that holds every site's window and
 // every tweak object (WriteTweakObjects) and the loader's effect guards (WriteLoaderGuards), with no route note beside
-// the test and no ReShade.ini keys but, with `game_code_key_off`, the game code row's install key 0 (an image without
-// the game code that row stands on): every other row with a site goes in, and no patch site has other bytes to
+// the test and no ReShade.ini keys but, with `held_rows_off`, the HELD_ROWS' install keys 0 (an image without the
+// game code those rows stand on): every other row with a site goes in, and no patch site has other bytes to
 // write. A hand-made stub's site is in with our jump, or only checked (its stub not built). `step_lane` and
 // `split_lane`: what the battle step row's and the contact split row's checks of the game's code must find on this
 // image (the contact split's bit is not in the build's default: OFF on the game's code).
-static Plugin ExpectPluginDll(const LoaderApi& api, const wchar_t* dll_path, bool game_code_key_off,
+static Plugin ExpectPluginDll(const LoaderApi& api, const wchar_t* dll_path, bool held_rows_off,
                               EngineState step_lane, EngineState split_lane) {
   const Plugin plugin = LoadPlugin(dll_path);
   if (plugin.init == nullptr) return plugin;
@@ -414,7 +424,7 @@ static Plugin ExpectPluginDll(const LoaderApi& api, const wchar_t* dll_path, boo
   const Block* shared = plugin.block;
   Expect(shared->version == VERSION && shared->bytes == BlockBytes(VERSION), "the block's version and size");
   Expect(shared->status.load(std::memory_order_acquire) == STATUS_READY, "the block is READY after init");
-  const uint32_t rows_off = (game_code_key_off ? RowBit(ROW_GAME_CODE) : 0);
+  const uint32_t rows_off = (held_rows_off ? HELD_ROWS : 0);
   uint32_t rows = 0;
   for (const Site& site : SITES) {
     rows |= RowBit(static_cast<Row>(site.row)) & ~rows_off;
@@ -440,13 +450,13 @@ static Plugin ExpectPluginDll(const LoaderApi& api, const wchar_t* dll_path, boo
              && Logged("Changes drawing, sound memory and CPU core use only; battles, replays and multiplayer stay the same.")
              && Logged("PACK_ENTRY 0x3416d50: applied") && Logged("VIEW_DRAW_ENTRY 0x33f6120: applied")
              && Logged("STEP_ENTRY 0xbb4e00: applied") && Logged("renodx_attila64: shadow map: game's size")
-             && Logged(game_code_key_off
+             && Logged(held_rows_off
                            ? "rows: bone flush on, pass draw on, battle core on, unit lod on, model detail on, shadow map on, "
                              "grass on, grass cells on, campaign trees on, sprites on, game code off, parallel effects on, "
-                             "battle step on, contact split on"
+                             "battle step on, contact split on, sprite shadows off"
                            : "rows: bone flush on, pass draw on, battle core on, unit lod on, model detail on, shadow map on, "
                              "grass on, grass cells on, campaign trees on, sprites on, game code on, parallel effects on, "
-                             "battle step on, contact split on")
+                             "battle step on, contact split on, sprite shadows on")
              && Logged("EFFECT_WALK_ENTRY 0x32fbf60: applied")
              && Logged("renodx_attila64: site CONTACT_ENTRY 0x5df300: applied")
              && Logged("renodx_attila64: parallel effects mode Off (ini EffectsMode)"),
@@ -486,7 +496,7 @@ static Plugin ExpectPluginDll(const LoaderApi& api, const wchar_t* dll_path, boo
                   site.address, ((site.kind == SITE_PATCH || site.kind == SITE_CHECK) ? " (game's bytes kept)" : ""));
     char unwritten_line[96];
     std::snprintf(unwritten_line, sizeof(unwritten_line), "renodx_attila64: site %s %#x: %s", LABEL_WORDS[site.label],
-                  site.address, (game_code_key_off ? "skipped (OFF)" : "checked (check only)"));
+                  site.address, (held_rows_off ? "skipped (OFF)" : "checked ("));
     if (site.kind == SITE_RAW_STUB && !Logged(applied_line)) {
       Expect(Logged(unwritten_line)
                  && std::memcmp(reinterpret_cast<const void*>(uintptr_t{site.address}), site.window.data() + SITE_MARGIN,

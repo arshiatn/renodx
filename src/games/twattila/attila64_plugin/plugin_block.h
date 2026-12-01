@@ -80,6 +80,9 @@ enum Row : uint32_t {
   ROW_PARALLEL_EFFECTS,  // Effects on All Cores: the walk over a scene node's effect types (core_wanted CORE_EFFECTS)
   ROW_BATTLE_STEP,     // Faster Battle Step: the battle step's pair resolver (core_wanted CORE_STEP, engine_status)
   ROW_CONTACT_SPLIT,   // Multithreaded Collisions: the battle step's contact pass (core_wanted CORE_SPLIT, engine_status)
+  // No sprites queued for the game's shadow map while the add-on's Shadows Only skips the units' casters (scale 16 at 0
+  // with its bit; needs ROW_UNIT_LOD); with INI_SPRITE_SHADOW_BUILD none built for it either. Restart-only.
+  ROW_SPRITE_SHADOWS,
   ROW_COUNT
 };
 
@@ -283,7 +286,8 @@ inline constexpr int TWEAKS_DEFAULT = 1;
 inline constexpr const wchar_t* ROW_INI_KEYS[ROW_COUNT] = {L"BoneFlush", L"PassDraw",   L"CpuPlacement", L"UnitLod",
                                                            L"ModelDetail", L"ShadowMap", L"Grass",       L"GrassCells",
                                                            L"CampaignTrees", L"Sprites",  L"GameCode",
-                                                           L"ParallelEffects", L"BattleStep", L"ContactSplit"};
+                                                           L"ParallelEffects", L"BattleStep", L"ContactSplit",
+                                                           L"SpriteShadows"};
 inline constexpr int ROW_INSTALL_DEFAULT = 1;
 // The restart-only values the add-on writes and the plugin reads at init.
 inline constexpr wchar_t INI_VALUES_SECTION[] = L"Attila64Plugin.Values";
@@ -303,6 +307,10 @@ inline constexpr int FASTER_GAME_CODE_DEFAULT = 1;
 // numbers (2, 0) over High's and Max's, anything else (0, absent) keeps the game's. The add-on writes 0 or 1 (1 only
 // with its row and the rays' shadows on). Written only on the DirectX 11 route.
 inline constexpr wchar_t INI_SHADOW_CASCADES[] = L"ShadowCascades";
+// The sprite shadows row's second site for the next start, read as a decimal integer: exactly 1 writes the guard at
+// the game's sprite builder too (no shadow-pass build while Shadows Only skips the casters), anything else (0, absent)
+// leaves that site checked only.
+inline constexpr wchar_t INI_SPRITE_SHADOW_BUILD[] = L"SpriteShadowBuild";
 
 static_assert(std::ranges::find(ROW_INI_KEYS, nullptr) == std::end(ROW_INI_KEYS), "an install key for every row");
 static_assert(std::is_standard_layout_v<PassMeasure> && sizeof(PassMeasure) == 16);

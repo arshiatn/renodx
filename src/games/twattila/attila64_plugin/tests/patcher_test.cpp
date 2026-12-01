@@ -412,15 +412,15 @@ void PassEnd(uint32_t pass_kind, const PassMeasure& measure) noexcept {
 const Callbacks CALLBACKS = {.before_pack = &BeforePack, .pass_begin = &PassBegin, .pass_end = &PassEnd};
 const Callbacks OTHER_CALLBACKS = CALLBACKS;
 
-// The rows of this test's fake game: every row with a site but the game code row. The fake game does not hold the
-// game code that row's stubs stand on, so every plugin init here runs with that row's install key 0
-// (tests\game_code_test.cpp has the row, on the game's file).
+// The rows of this test's fake game: every row with a site but the HELD_ROWS. The fake game does not hold the game
+// code those rows' stubs stand on, so every plugin init here runs with their install keys 0
+// (tests\game_code_test.cpp has the rows, on the game's file).
 inline constexpr uint32_t ALL_ROWS = [] {
   uint32_t rows = 0;
   for (const Site& site : SITES) {
     rows |= RowBit(static_cast<Row>(site.row));
   }
-  return rows & ~RowBit(ROW_GAME_CODE);
+  return rows & ~HELD_ROWS;
 }();
 inline constexpr uint32_t HOOK_SITE_COUNT = [] {
   uint32_t count = 0;
@@ -1129,6 +1129,35 @@ int wmain(int argc, wchar_t** argv) {
     Expect(shared->scales_active.load() == 0 && unit_lod_once(1) && unit_lod_record->return_address == UNIT_LOD_CALL + 5
                && std::memcmp(lod_table.data(), game_distances.data(), sizeof(lod_table)) == 0,
            "unit lod: back at 1x, the game's bits again");
+    // The sprite shadows row's switch (pkgb_addendum_s0c.md R01), with the test's own copy of the hooks (the DLL's
+    // row is out on this fake game; tests\game_code_test.cpp has it): on only while entry 16 is scaled to 0 with
+    // its bit, stored on the neutral path too, and not at all without the row.
+    if (shared == &block) {
+      uint8_t guard_switch = 0xee;
+      shadow_guard_switch = &guard_switch;
+      Expect(unit_lod_once(1) && guard_switch == 0 && unit_lod_record->return_address == UNIT_LOD_CALL + 5,
+             "shadow switch: neutral, off, still a tail call");
+      set_scale(shared, 16, 0.f);
+      Expect(unit_lod_once(1) && guard_switch == 1 && lod_table[16] == 0.f, "shadow switch: entry 16 at 0, on");
+      set_scale(shared, 16, 0.5f);
+      Expect(unit_lod_once(1) && guard_switch == 0, "shadow switch: entry 16 scaled but not to 0, off");
+      set_scale(shared, 16, 0.f);
+      set_scale(shared, 0, 8.f);
+      shared->scales_active.fetch_and(~(1u << 16));
+      Expect(unit_lod_once(1) && guard_switch == 0 && same_bits(lod_table[16], game_distances[16]),
+             "shadow switch: 0 without its bit beside another entry's scale, off");
+      shared->scales_active.fetch_or(1u << 16);
+      Expect(unit_lod_once(1) && guard_switch == 1, "shadow switch: the bit back, on");
+      set_scale(shared, 0, 1.f);
+      set_scale(shared, 16, 1.f);
+      Expect(unit_lod_once(1) && guard_switch == 0 && shared->scales_active.load() == 0,
+             "shadow switch: back at 1x on the neutral path, off");
+      shadow_guard_switch = nullptr;
+      guard_switch = 0xee;
+      set_scale(shared, 16, 0.f);
+      Expect(unit_lod_once(1) && guard_switch == 0xee, "shadow switch: without the row nothing is stored");
+      set_scale(shared, 16, 1.f);
+    }
 
     // The model LOD pick: only the distance changes, and only with its bit; always a tail call.
     *model_lod_record = {};
@@ -1726,7 +1755,11 @@ int wmain(int argc, wchar_t** argv) {
   };
   const auto set_ini_key_off = [&](const wchar_t* key) {
     DeleteFileW(ini_path.c_str());
-    WritePrivateProfileStringW(INI_SECTION, ROW_INI_KEYS[ROW_GAME_CODE], L"0", ini_path.c_str());
+    for (uint32_t row = 0; row < ROW_COUNT; ++row) {
+      if ((HELD_ROWS & RowBit(static_cast<Row>(row))) != 0) {
+        WritePrivateProfileStringW(INI_SECTION, ROW_INI_KEYS[row], L"0", ini_path.c_str());
+      }
+    }
     if (key != nullptr) {
       WritePrivateProfileStringW(INI_SECTION, key, L"0", ini_path.c_str());
     }
@@ -1996,11 +2029,12 @@ int wmain(int argc, wchar_t** argv) {
     for (const Site& site : SITES) {
       only_its_site_untouched = only_its_site_untouched
                                 && site_untouched(site)
-                                       == (site.row == row || site.row == ROW_GAME_CODE || site.kind == SITE_PATCH
+                                       == (site.row == row || (HELD_ROWS & RowBit(static_cast<Row>(site.row))) != 0
+                                           || site.kind == SITE_PATCH
                                            || site.kind == SITE_CHECK);
     }
     Expect(result == 0 && status_of(plugin) == STATUS_READY && plugin.block->rows_applied == others
-               && plugin.block->rows_refused == (RowBit(row) | RowBit(ROW_GAME_CODE)) && plugin.block->rows_tried == others
+               && plugin.block->rows_refused == (RowBit(row) | HELD_ROWS) && plugin.block->rows_tried == others
                && Logged("skipped (OFF)") && only_its_site_untouched,
            "dll: a row's install key 0 leaves that row out, and out of the rows tried");
     // The battle step row's own key 0 is its lane's word, with the game's code not read; with the row in, this image
@@ -2045,7 +2079,7 @@ int wmain(int argc, wchar_t** argv) {
   {
     const auto [plugin, result] = init_copy(L"differs", MODULE_NAME, api);
     Expect(result == 0 && plugin.block->rows_applied == (ALL_ROWS & ~RowBit(ROW_BONE_FLUSH))
-               && plugin.block->rows_refused == (RowBit(ROW_BONE_FLUSH) | RowBit(ROW_GAME_CODE)) && plugin.block->rows_tried == ALL_ROWS
+               && plugin.block->rows_refused == (RowBit(ROW_BONE_FLUSH) | HELD_ROWS) && plugin.block->rows_tried == ALL_ROWS
                && Logged("PACK_ENTRY 0x3416d50: skipped (DIFFERS)"),
            "dll: a site whose bytes differ is left out (still tried)");
   }
@@ -2055,7 +2089,7 @@ int wmain(int argc, wchar_t** argv) {
   {
     const auto [plugin, result] = init_copy(L"step_neighbour", MODULE_NAME, api);
     Expect(result == 0 && plugin.block->rows_applied == (ALL_ROWS & ~RowBit(ROW_CPU_PLACEMENT))
-               && plugin.block->rows_refused == (RowBit(ROW_CPU_PLACEMENT) | RowBit(ROW_GAME_CODE)) && plugin.block->rows_tried == ALL_ROWS
+               && plugin.block->rows_refused == (RowBit(ROW_CPU_PLACEMENT) | HELD_ROWS) && plugin.block->rows_tried == ALL_ROWS
                && plugin.block->core_status.load() == 0 && plugin.block->render_core_status.load() == 0
                && site_untouched(SITES[ROW_CPU_PLACEMENT])
                && Logged("STEP_ENTRY 0xbb4e00: skipped (NEIGHBOUR)"),
@@ -2067,7 +2101,7 @@ int wmain(int argc, wchar_t** argv) {
   {
     const auto [plugin, result] = init_copy(L"no_memory", MODULE_NAME, api);
     Expect(result == 0 && status_of(plugin) == STATUS_READY && plugin.block->rows_applied == RowBit(ROW_SHADOW_MAP)
-               && plugin.block->rows_refused == ((ALL_ROWS & ~RowBit(ROW_SHADOW_MAP)) | RowBit(ROW_GAME_CODE)) && plugin.block->core_status.load() == 0
+               && plugin.block->rows_refused == ((ALL_ROWS & ~RowBit(ROW_SHADOW_MAP)) | HELD_ROWS) && plugin.block->core_status.load() == 0
                && Logged("PACK_ENTRY 0x3416d50: skipped (NO_MEMORY)") && Logged("SPRITE_DISTANCE 0xa5049c: skipped (NO_MEMORY)")
                && site_untouched(SITES[LABEL_SPRITE_DISTANCE]),
            "dll: no memory near the game leaves every hook and stub row out (the patch row needs none)");
@@ -2086,7 +2120,7 @@ int wmain(int argc, wchar_t** argv) {
   {
     const auto [plugin, result] = init_copy(L"sprite_write", MODULE_NAME, api);
     Expect(result == 0 && failing_patch_calls == 0 && plugin.block->rows_applied == (ALL_ROWS & ~RowBit(ROW_SPRITES))
-               && plugin.block->rows_refused == (RowBit(ROW_SPRITES) | RowBit(ROW_GAME_CODE)) && plugin.block->rows_tried == ALL_ROWS
+               && plugin.block->rows_refused == (RowBit(ROW_SPRITES) | HELD_ROWS) && plugin.block->rows_tried == ALL_ROWS
                && Logged("site SPRITE_DISTANCE 0xa5049c: skipped (WRITE_FAILED)") && Logged("campaign trees on, sprites off")
                && site_untouched(SITES[LABEL_SPRITE_DISTANCE]),
            "sprite: its jump refused leaves the game's bytes and the row out, the other rows in");
@@ -2104,7 +2138,7 @@ int wmain(int argc, wchar_t** argv) {
   {
     const auto [plugin, result] = init_copy(L"grass_second_hook", MODULE_NAME, api);
     Expect(result == 0 && failing_hook_calls == 0 && plugin.block->rows_applied == (ALL_ROWS & ~RowBit(ROW_GRASS))
-               && plugin.block->rows_refused == (RowBit(ROW_GRASS) | RowBit(ROW_GAME_CODE)) && plugin.block->rows_tried == ALL_ROWS
+               && plugin.block->rows_refused == (RowBit(ROW_GRASS) | HELD_ROWS) && plugin.block->rows_tried == ALL_ROWS
                && Logged("site GRASS_UPDATE_ENTRY 0x33fb140: applied")
                && Logged("site GRASS_DRAW_ENTRY 0x33f3e00: skipped (NO_MEMORY)")
                && Logged("grass off, grass cells on, campaign trees on"),
@@ -2195,7 +2229,7 @@ int wmain(int argc, wchar_t** argv) {
     // Every site in: the hooks' stubs and the sprite site's own, with 1 KB left of the loader's page for the loader.
     Expect(near_code_used - near_code_before <= LOADER_NEAR_CODE_BYTES - 0x400,
            "dll: one game run's code near the game fits the loader's page");
-    Expect(result == 0 && plugin.block->rows_applied == ALL_ROWS && plugin.block->rows_refused == RowBit(ROW_GAME_CODE)
+    Expect(result == 0 && plugin.block->rows_applied == ALL_ROWS && plugin.block->rows_refused == HELD_ROWS
                && shadow_sizes(4096.f, 2048.f) && Logged("renodx_attila64: shadow map 4096: patched")
                && Logged("renodx_attila64: site SHADOW_SIZE_MAX 0x30e46eb: applied")
                && !Logged("site SHADOW_SIZE_MAX 0x30e46eb: applied (")
@@ -2262,7 +2296,7 @@ int wmain(int argc, wchar_t** argv) {
   Expect(cascades_are(GAME_CASCADES), "cascades: the fake game holds the game's counts");
   {
     const auto [plugin, result] = cascade_case(L"cascades_1", L"1", L"0", true, 0);
-    Expect(result == 0 && plugin.block->rows_applied == ALL_ROWS && plugin.block->rows_refused == RowBit(ROW_GAME_CODE)
+    Expect(result == 0 && plugin.block->rows_applied == ALL_ROWS && plugin.block->rows_refused == HELD_ROWS
                && cascades_are(TWO_CASCADES) && site_untouched(SITES[LABEL_SHADOW_SIZE_HIGH])
                && site_untouched(SITES[LABEL_SHADOW_SIZE_MAX]) && site_untouched(SITES[LABEL_SHADOW_SIZE_MEDIUM]),
            "cascades: ShadowCascades=1 writes 2, 0, 2, 0 at the four cascade sites, the sizes stay the game's");
@@ -2326,7 +2360,7 @@ int wmain(int argc, wchar_t** argv) {
     const auto [plugin, result] = cascade_case(L"cascades_differs", L"1", L"1", true, SITES[LABEL_SHADOW_EXTRA_MAX].address);
     *at(SITES[LABEL_SHADOW_EXTRA_MAX].address) ^= 1;
     Expect(result == 0 && plugin.block->rows_applied == (ALL_ROWS & ~RowBit(ROW_SHADOW_MAP))
-               && plugin.block->rows_refused == (RowBit(ROW_SHADOW_MAP) | RowBit(ROW_GAME_CODE)) && shadow_sizes(2048.f, 1024.f)
+               && plugin.block->rows_refused == (RowBit(ROW_SHADOW_MAP) | HELD_ROWS) && shadow_sizes(2048.f, 1024.f)
                && Logged("site SHADOW_EXTRA_MAX 0x30e4717: skipped (DIFFERS)") && Logged("site SHADOW_COUNT_HIGH 0x30e46d8: skipped (ROW)")
                && !Logged("renodx_attila64: shadow cascades") && !Logged("renodx_attila64: shadow map") && !Logged("withdrawn"),
            "cascades: the fourth cascade site differs, the whole row stays out with the game's bytes");
@@ -2337,7 +2371,7 @@ int wmain(int argc, wchar_t** argv) {
         std::tuple{L"cascades_medium_key_0", L"0", MEDIUM_COUNT_OFFSET}}) {
     const auto [plugin, result] = cascade_case(folder, key_text, L"1", true, MEDIUM_CASCADES_ADDRESS + offset);
     Expect(result == 0 && plugin.block->rows_applied == (ALL_ROWS & ~RowBit(ROW_SHADOW_MAP))
-               && plugin.block->rows_refused == (RowBit(ROW_SHADOW_MAP) | RowBit(ROW_GAME_CODE)) && shadow_sizes(2048.f, 1024.f)
+               && plugin.block->rows_refused == (RowBit(ROW_SHADOW_MAP) | HELD_ROWS) && shadow_sizes(2048.f, 1024.f)
                && Logged("renodx_attila64: shadow cascades: Medium's own writes at 0x30e4751 are not the game's, the shadow map row stays out")
                && Logged("site SHADOW_SIZE_HIGH 0x30e46b7: skipped (ROW)") && Logged("site SHADOW_EXTRA_MAX 0x30e4717: skipped (ROW)")
                && !Logged("patched") && !Logged("game's counts") && !Logged("withdrawn"),
@@ -2352,7 +2386,7 @@ int wmain(int argc, wchar_t** argv) {
     failing_patch_calls = 1u << 3;
     const auto [plugin, result] = init_copy(L"cascades_write_fails", MODULE_NAME, api);
     Expect(result == 0 && failing_patch_calls == 0 && plugin.block->rows_applied == (ALL_ROWS & ~RowBit(ROW_SHADOW_MAP))
-               && plugin.block->rows_refused == (RowBit(ROW_SHADOW_MAP) | RowBit(ROW_GAME_CODE)) && shadow_sizes(2048.f, 1024.f)
+               && plugin.block->rows_refused == (RowBit(ROW_SHADOW_MAP) | HELD_ROWS) && shadow_sizes(2048.f, 1024.f)
                && !Logged("renodx_attila64: shadow cascades") && !Logged("renodx_attila64: shadow map"),
            "cascades: a refused fourth write rolls the row back to the game's bytes");
     Expect(Logged("site SHADOW_EXTRA_MAX 0x30e4717: skipped (WRITE_FAILED)") && Logged("site SHADOW_SIZE_MEDIUM 0x30e4737: skipped (ROW)")
@@ -2373,7 +2407,7 @@ int wmain(int argc, wchar_t** argv) {
     const auto [plugin, result] = init_copy(L"shadow_differs", MODULE_NAME, api);
     *at(SITES[LABEL_SHADOW_COUNT_MAX].address) ^= 1;
     Expect(result == 0 && plugin.block->rows_applied == (ALL_ROWS & ~RowBit(ROW_SHADOW_MAP))
-               && plugin.block->rows_refused == (RowBit(ROW_SHADOW_MAP) | RowBit(ROW_GAME_CODE)) && plugin.block->rows_tried == ALL_ROWS
+               && plugin.block->rows_refused == (RowBit(ROW_SHADOW_MAP) | HELD_ROWS) && plugin.block->rows_tried == ALL_ROWS
                && shadow_sizes(2048.f, 1024.f) && !Logged("renodx_attila64: shadow map"),
            "shadow: one site that differs leaves the whole row out, nothing written");
     Expect(Logged("site SHADOW_COUNT_MAX 0x30e470c: skipped (DIFFERS)") && Logged("site SHADOW_EXTRA_MAX 0x30e4717: skipped (NEIGHBOUR)")
@@ -2391,7 +2425,7 @@ int wmain(int argc, wchar_t** argv) {
   {
     const auto [plugin, result] = init_copy(L"shadow_write_fails", MODULE_NAME, api);
     Expect(result == 0 && failing_patch_calls == 0 && plugin.block->rows_applied == (ALL_ROWS & ~RowBit(ROW_SHADOW_MAP))
-               && plugin.block->rows_refused == (RowBit(ROW_SHADOW_MAP) | RowBit(ROW_GAME_CODE)) && shadow_sizes(2048.f, 1024.f) && !Logged("renodx_attila64: shadow map"),
+               && plugin.block->rows_refused == (RowBit(ROW_SHADOW_MAP) | HELD_ROWS) && shadow_sizes(2048.f, 1024.f) && !Logged("renodx_attila64: shadow map"),
            "shadow: a refused write rolls the row back to the game's bytes");
     Expect(Logged("site SHADOW_SIZE_MEDIUM 0x30e4737: skipped (WRITE_FAILED)")
                && Logged("site SHADOW_SIZE_HIGH 0x30e46b7: withdrawn (a later site of its row failed)")
@@ -2407,7 +2441,7 @@ int wmain(int argc, wchar_t** argv) {
   {
     const auto [plugin, result] = init_copy(L"shadow_second_write_fails", MODULE_NAME, api);
     Expect(result == 0 && failing_patch_calls == 0 && plugin.block->rows_applied == (ALL_ROWS & ~RowBit(ROW_SHADOW_MAP))
-               && plugin.block->rows_refused == (RowBit(ROW_SHADOW_MAP) | RowBit(ROW_GAME_CODE)) && shadow_sizes(2048.f, 1024.f) && !Logged("renodx_attila64: shadow map"),
+               && plugin.block->rows_refused == (RowBit(ROW_SHADOW_MAP) | HELD_ROWS) && shadow_sizes(2048.f, 1024.f) && !Logged("renodx_attila64: shadow map"),
            "shadow: a refused second write leaves the game's bytes everywhere");
     Expect(Logged("site SHADOW_SIZE_MAX 0x30e46eb: skipped (WRITE_FAILED)") && Logged("site SHADOW_COUNT_MAX 0x30e470c: skipped (ROW)")
                && Logged("site SHADOW_EXTRA_MAX 0x30e4717: skipped (ROW)") && Logged("site SHADOW_SIZE_MEDIUM 0x30e4737: skipped (ROW)")
@@ -2424,7 +2458,7 @@ int wmain(int argc, wchar_t** argv) {
   {
     const auto [plugin, result] = init_copy(L"shadow_put_back_fails", MODULE_NAME, api);
     Expect(result == 0 && failing_patch_calls == 0 && plugin.block->rows_applied == (ALL_ROWS & ~RowBit(ROW_SHADOW_MAP))
-               && plugin.block->rows_refused == (RowBit(ROW_SHADOW_MAP) | RowBit(ROW_GAME_CODE)) && !Logged("renodx_attila64: shadow map"),
+               && plugin.block->rows_refused == (RowBit(ROW_SHADOW_MAP) | HELD_ROWS) && !Logged("renodx_attila64: shadow map"),
            "shadow: a refused put-back leaves the row refused");
     const std::array<float, 2> doubled = {4096.f, 4096.f};
     Expect(std::memcmp(at(SITES[LABEL_SHADOW_SIZE_HIGH].address), doubled.data(), sizeof(doubled)) == 0

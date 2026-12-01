@@ -53,6 +53,8 @@ enum SiteLabel : uint8_t {
   LABEL_EFFECT_WALK_ENTRY,
   LABEL_PAIRS_ENTRY,
   LABEL_CONTACT_ENTRY,
+  LABEL_SPRITE_SHADOWS,
+  LABEL_SHADOW_BUILD,
   LABEL_COUNT
 };
 inline constexpr std::array<const char*, LABEL_COUNT> LABEL_WORDS = {
@@ -61,7 +63,7 @@ inline constexpr std::array<const char*, LABEL_COUNT> LABEL_WORDS = {
     "SHADOW_SIZE_MAX", "SHADOW_COUNT_MAX", "SHADOW_EXTRA_MAX", "SHADOW_SIZE_MEDIUM",
     "GRASS_UPDATE_ENTRY", "GRASS_DRAW_ENTRY", "GRASS_CELL_ENTRY", "CAMPAIGN_TREE_ENTRY",
     "SPRITE_DISTANCE", "HALF_ENTRY", "SPRITE_ROWS", "EFFECT_WALK_ENTRY",
-    "PAIRS_ENTRY", "CONTACT_ENTRY",
+    "PAIRS_ENTRY", "CONTACT_ENTRY", "SPRITE_SHADOWS", "SHADOW_BUILD",
 };
 
 // HOOK: a function's first whole instructions, replaced by the loader's entry hook. PATCH: one instruction's
@@ -82,7 +84,7 @@ struct Site {
   std::array<uint8_t, (2 * SITE_MARGIN) + SITE_MAX_LENGTH> window = {};
 };
 
-inline constexpr std::array<Site, 22> SITES = {{
+inline constexpr std::array<Site, 24> SITES = {{
     {
         .address = 0x3416d50,
         .length = 5,
@@ -347,6 +349,30 @@ inline constexpr std::array<Site, 22> SITES = {{
             0x89, 0xff, 0x8a, 0x05, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
         },
     },
+    {
+        .address = 0x32d93a0,
+        .length = 6,
+        .row = ROW_SPRITE_SHADOWS,
+        .label = LABEL_SPRITE_SHADOWS,
+        .kind = SITE_RAW_STUB,
+        .window = {
+            0xa4, 0x09, 0x00, 0x48, 0x83, 0xc4, 0x70, 0x5b, 0x41, 0x5c, 0x41, 0x5e, 0x41, 0x5f, 0x5d, 0xc3,
+            0x55, 0x41, 0x56, 0x53, 0x8b, 0x02, 0x3b, 0x05, 0xd8, 0x91, 0xf8, 0x01, 0x0f, 0x84, 0xdc, 0x01,
+            0x00, 0x00, 0x8a, 0x1d, 0x0a, 0x4a, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        },
+    },
+    {
+        .address = 0x32d95e0,
+        .length = 5,
+        .row = ROW_SPRITE_SHADOWS,
+        .label = LABEL_SHADOW_BUILD,
+        .kind = SITE_RAW_STUB,
+        .window = {
+            0x00, 0xc3, 0x66, 0x66, 0x66, 0x66, 0x66, 0x2e, 0x0f, 0x1f, 0x84, 0x00, 0x00, 0x00, 0x00, 0x00,
+            0x55, 0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x53, 0x48, 0x81, 0xec, 0x98, 0x00, 0x00,
+            0x00, 0x89, 0xcd, 0x0f, 0x28, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        },
+    },
 }};
 
 // The game code a RAW_STUB site's stub depends on: memory [lo, hi), with the site inside. span_hash = FNV-1a 64 of
@@ -360,9 +386,11 @@ struct HeldRange {
   uint64_t span_hash = 0;
   uint64_t whole_hash = 0;
 };
-inline constexpr std::array<HeldRange, 2> HELD_RANGES = {{
+inline constexpr std::array<HeldRange, 4> HELD_RANGES = {{
     {.lo = 0x3009b90, .hi = 0x3009c43, .row = ROW_GAME_CODE, .label = LABEL_HALF_ENTRY, .span_hash = 0x60bdddb446795942, .whole_hash = 0xeb2efd4ede0b8a3a},
     {.lo = 0x32d9d49, .hi = 0x32da032, .row = ROW_GAME_CODE, .label = LABEL_SPRITE_ROWS, .span_hash = 0x8d9bee2c05a30924, .whole_hash = 0x71aed05d902f839e},
+    {.lo = 0x32d93a0, .hi = 0x32d9593, .row = ROW_SPRITE_SHADOWS, .label = LABEL_SPRITE_SHADOWS, .span_hash = 0xcaff5de53229ebd4, .whole_hash = 0x7e8cfae6157847ac},
+    {.lo = 0x32d95e0, .hi = 0x32d9655, .row = ROW_SPRITE_SHADOWS, .label = LABEL_SHADOW_BUILD, .span_hash = 0x7654557670eb98cf, .whole_hash = 0x1f7417efb4a94bfd},
 }};
 // Where the sprite rows' stub goes on: after the region (done), or into it after the site (a row it leaves).
 inline constexpr uint32_t SPRITE_ROWS_DONE = 0x32da007;
