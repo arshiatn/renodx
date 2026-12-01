@@ -22014,6 +22014,13 @@ heading text are in HANDOFF_ARCHIVE.md)
           '01:xx' stamps in the lines above since g1fb_ rev 2 are wrong guesses; real times were ~23:4x-00:0x.)
           GPU CHAIN STARTED 00:0x (coord_/gpu_chain_1201.ps1, log gpu_chain_1201.log, one lock at a time): G6 still, G6 pan,
           X20 A-C, X20 D, X19, G4, J3 hw (~2-3 h, ~46 GB on D:, 720 GB free).
+          GPU CHAIN ALL DONE 01:05: X20 A-C exit 0 ALL PASSED (A, B); X20 D exit 0 (A/A EQUAL, no-flag control DIFFER, flag 4
+          EQUAL incl. visibility / ambient / occlusion / reflection); X19 exit 1 'code reached, effect below the floor at 4K (the
+          control READ nowhere; still a bug fix, on)', every run 'SOME FAILED (4)'; G4 exit 1: target PASS + 3a PASS 8/8 but
+          CONTROL FAILED TO FAIL (stored light passes 6 of 8), X03 REPORT -6.02 % (within floor), lamp latent; J3 hw exit 0 'X26
+          LIVE in day1 only (C1 / C2a / C3 at 4K)'. gv2_ (Opus xHigh, read only) reading X19 + G4 -> verdict + next step.
+          G1 v3 STARTED 03:0x (first launch from bash failed exit 6: '*>' globbed; relaunched with '> 2>&1'; log
+          coord_\gpu_G1v3_1201.txt).
           G6 still DONE 00:14 + G6 pan DONE 00:29 (both exit 0, verdict VALID; scene_\g6\results_still_20261201_000603 /
           results_pan_20261201_001416\verdict.txt): white noise for the turn (AO_TURN_WHITE) is NEVER better than shipped IGN
           after RR: torch / sun same (all |d| <= 3 SE, tiny); AO temporal noise worse with white (+8.9 SE still, +15.7 SE pan),
