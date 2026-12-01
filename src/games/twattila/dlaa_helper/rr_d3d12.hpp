@@ -230,11 +230,23 @@ class RayReconstruction12 {
   [[nodiscard]] bool Lost() const { return FAILED(RemovedReason()); }
   [[nodiscard]] const std::string& Status() const { return status_; }
 
-  ~RayReconstruction12() {
+  // NVIDIA's runtime lets go of this device (its feature and parameters first). The D3D12 objects stay for the destructor,
+  // which may then run on another thread: NGX's API is not thread safe, its calls stay on the requests' thread (main.cpp).
+  void Shutdown() {
     WaitForGpuBeforeRelease(own_fence_.Get(), event_, own_value_, GPU_WAIT_TIMEOUT, "Ray Reconstruction");
-    if (feature_ != nullptr) NVSDK_NGX_D3D12_ReleaseFeature(feature_);
-    if (parameters_ != nullptr) NVSDK_NGX_D3D12_DestroyParameters(parameters_);
-    if (initialized_) NVSDK_NGX_D3D12_Shutdown1(device_.Get());
+    ReleaseFeature();
+    if (parameters_ != nullptr) {
+      NVSDK_NGX_D3D12_DestroyParameters(parameters_);
+      parameters_ = nullptr;
+    }
+    if (initialized_) {
+      NVSDK_NGX_D3D12_Shutdown1(device_.Get());
+      initialized_ = false;
+    }
+  }
+
+  ~RayReconstruction12() {
+    Shutdown();
     if (event_ != nullptr) CloseHandle(event_);
   }
 
