@@ -505,7 +505,7 @@ int main(int argc, char** argv) {
           "%s CONTROL", name);
   }
   // Reflection Quality: the game's march's hits move by less than a step (the same scene texel at most pixels). The
-  // hierarchical march's step cap (32 at least) is reached on a few pixels at most: printed only.
+  // hierarchical march's step cap (32 at least) may be reached on some pixels: its counts printed only.
   for (const Path path : {Path::GAME, Path::HIERARCHICAL}) {
     const auto game = Run(before, path, 1, nullptr, 1.f);
     const int quality_2 = Differ(Run(after, path, 1, nullptr, 2.f), game);
