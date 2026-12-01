@@ -2074,15 +2074,19 @@ static Words NightGradeMatrix() { return F({0.9f, 0.f, 0.f, -0.04f, 0.f, 0.95f, 
 // a. PsychoV35 alone (v35_edges.hlsl: ApplyPsychoV35, every game's) on EdgeInputs(), HDR (Peak 1000 / 203, BT.2020 fit)
 //    and SDR output, Recommended's sliders (Musa's defaults), Gamut Compression 0.5 and 0, and each of its own sliders
 //    moved: finite everywhere; a grey of either sign stays grey; below black one grey at or under 0, no larger than it
-//    came in (black: the stock picture clips it); beyond the locus within Peak, at Recommended's shape with Gamut
-//    Compression 1 lit (its largest channel in the target at least a quarter of Peak: R-466, it was black); NaN black; infinities and huge values within Peak (grey ones grey); at Recommended's sliders a
-//    dark colour's channels kept (within 1e-3 of the largest, positive ones; the others no more spread than they came in).
+//    came in (black: the stock picture clips it); beyond the locus its blue (under 0) never above the lower of red and
+//    green, with Gamut Compression 1 within Peak and at Recommended's shape no target channel under -1e-3 x Peak and
+//    lit (its largest channel in the target at least a quarter of Peak: R-466, it was black); NaN black; infinities and
+//    huge values within Peak (grey ones grey); at Recommended's sliders a dark colour's channels kept (within 1e-3 of
+//    the largest, positive ones; the others no more spread than they came in).
 //    CONTROL: -Before's (V35 before the fix) must fail these (a grey under 0 turned into a colour, a bluish pixel below
 //    black turned red, below black mid grey under Contrast or Flare, NaN Peak-bright, beyond the locus inverted). Part 3's
 //    ramp (64 colours x 48 steps) at every slider set: every pixel whose cones are all over 0 the same bits as -Before's;
-//    the colour beyond the locus there ((1.2, 0.9, -0.2), S cone under 0) counted apart, its blue (the channel under 0)
-//    never higher than -Before's under Contrast / Flare, and from Paper White up never black at Recommended's shape
-//    (R-466; CONTROL -Before's must show black there). Dark colours stay dark at every slider set (no channel past 4x the input's largest).
+//    the colour beyond the locus there (column 55: (1.2, 0.9, -0.2), S cone under 0) counted apart, its blue never
+//    higher than -Before's under Contrast / Flare, the edge inputs' hue and under-black checks, and from Paper White up
+//    at Recommended's shape its largest channel at least a quarter of the lower of Peak and the input's largest (R-466;
+//    CONTROL -Before's must fail both: a grey far under black there). Dark colours stay dark at every slider set (no
+//    channel past 4x the input's largest).
 // b. Attila's t01 (Rendering Mode 3) on a bluish night frame (blue the largest channel, then green, 2^-16 to 2^-2 of
 //    white) under NightGradeMatrix(): no pixel redder than blue (ours, V31 and SDR; -Before's V35 must show them), at
 //    HDR10, scRGB and SDR output.
@@ -2090,6 +2094,13 @@ static Words NightGradeMatrix() { return F({0.9f, 0.f, 0.f, -0.04f, 0.f, 0.95f, 
 //    its output never under 0 (the S-curve texture floors it); NaN / infinities counted; V35 after it finite.
 static void TestEdges(const std::filesystem::path& before, const std::filesystem::path& after, const Chain& chain) {
   const auto inputs = EdgeInputs();
+  // The colours beyond the locus (blue under 0, red and green over it): their hue kept, blue never above the lower of
+  // red and green (-Before's inverted them under Contrast / Flare); with Gamut Compression 1 inside the target toward
+  // black too (-Before's gave a grey far under black).
+  const auto beyond_hue_kept = [](const Float3& out) { return out[2] <= std::min(out[0], out[1]) + 1e-3f * Largest(out); };
+  const auto beyond_in_target = [](const Float3& target, float peak) {
+    return std::min({target[0], target[1], target[2]}) >= -1e-3f * peak;
+  };
   struct Sliders {
     const char* name;
     std::function<void(attila::ShaderInjectData*)> move;
@@ -2119,7 +2130,9 @@ static void TestEdges(const std::filesystem::path& before, const std::filesystem
   int ramp_differences = 0;
   int ramp_beyond = 0;
   int beyond_bluer = 0;
-  int beyond_black[2] = {};
+  int beyond_guard[2] = {};
+  int beyond_dark[2] = {};
+  int beyond_under_black_open[2] = {};
   for (const auto& sliders : slider_sets) {
     auto si = AttilaInjection(3.f, 1.f);
     sliders.move(&si);
@@ -2141,7 +2154,8 @@ static void TestEdges(const std::filesystem::path& before, const std::filesystem
           const float spread = Spread(out);
           const bool grey_out = spread <= 1e-6f * Largest(out);
           const Float3 target = (sdr ? out : Bt709ToBt2020(out));
-          const bool within_peak = std::max({target[0], target[1], target[2]}) <= peak * 1.002f + 1e-3f;
+          const float target_largest = std::max({target[0], target[1], target[2]});
+          const bool within_peak = target_largest <= peak * 1.002f + 1e-3f;
           bool ok = finite;
           switch (inputs[i].kind) {
             case Edge::GREY:
@@ -2151,9 +2165,15 @@ static void TestEdges(const std::filesystem::path& before, const std::filesystem
               ok = ok && grey_out && std::max({out[0], out[1], out[2]}) <= 0.f && Largest(out) <= Largest(in);
               break;
             case Edge::BEYOND_LOCUS:
+              ok = ok && beyond_hue_kept(out);
               // Gamut Compression under 1 leaves part of the colour outside the target (0: the display clips it).
-              if (gamut_compression == 1.f) {
-                ok = ok && within_peak && (std::max({target[0], target[1], target[2]}) >= 0.25f * peak || !sliders.recommended_shape);
+              // Open (12-01): the fix doesn't hold the under-black check at Shadow Contrast 0, Saturation 2 and Highlight
+              // Saturation 2 ((10, 10, -12) / (300, 300, -300) become a grey under black there): counted, not checked.
+              if (gamut_compression == 1.f && sliders.recommended_shape) {
+                ok = ok && within_peak && beyond_in_target(target, peak) && target_largest >= 0.25f * peak;
+              } else if (gamut_compression == 1.f) {
+                ok = ok && within_peak;
+                if (!beyond_in_target(target, peak)) ++beyond_under_black_open[side];
               }
               break;
             case Edge::DARK_COLOUR:
@@ -2252,27 +2272,39 @@ static void TestEdges(const std::filesystem::path& before, const std::filesystem
       }
       ramp_differences += different;
       ramp_beyond += beyond;
-      // R-466: at Recommended's shape with Gamut Compression 1 the colour beyond the locus from Paper White up is lit (its
-      // largest channel over 0); it went black once its linear negative cone took the response's mean under 0.
-      if (sliders.recommended_shape && gamut_compression == 1.f) {
-        for (size_t i = 0; i < ramp_cases.size(); ++i) {
-          const Float3 in = {ramp_cases[i].color_and_peak[0], ramp_cases[i].color_and_peak[1], ramp_cases[i].color_and_peak[2]};
-          if (!BeyondLocus(in) || Largest(in) < 1.f) continue;
-          if (std::max({ramp_after[i][0], ramp_after[i][1], ramp_after[i][2]}) <= 0.f) ++beyond_black[0];
-          if (std::max({ramp_before[i][0], ramp_before[i][1], ramp_before[i][2]}) <= 0.f) ++beyond_black[1];
+      // Column 55 (the colour beyond the locus) down the ramp, ours / -Before's: its hue kept at every slider set, inside
+      // the target toward black at Gamut Compression 1, and (R-466) at Recommended's shape with Gamut Compression 1 lit
+      // from Paper White up (its largest channel at least a quarter of the lower of Peak and the input's largest; it went
+      // black once its linear negative cone took the response's mean under 0).
+      for (size_t i = 55; i < ramp_cases.size(); i += WIDTH) {
+        const Float3 in = {ramp_cases[i].color_and_peak[0], ramp_cases[i].color_and_peak[1], ramp_cases[i].color_and_peak[2]};
+        for (int side = 0; side < 2; ++side) {
+          const auto& result = (side == 0 ? ramp_after[i] : ramp_before[i]);
+          const Float3 out = {result[0], result[1], result[2]};
+          const bool in_target = beyond_in_target(sdr ? out : Bt709ToBt2020(out), peak);
+          if (!beyond_hue_kept(out) || (gamut_compression == 1.f && !in_target)) ++beyond_guard[side];
+          if (sliders.recommended_shape && gamut_compression == 1.f && Largest(in) >= 1.f
+              && std::max({out[0], out[1], out[2]}) < 0.25f * std::min(peak, Largest(in))) {
+            ++beyond_dark[side];
+          }
         }
       }
     }
   }
   std::printf("9a. Failures in all: ours %d, CONTROL %d (must be over 0); ramp pixels different from -Before's: %d, beyond the locus %d "
-              "(%d bluer than -Before's under Contrast / Flare); bright beyond the locus black: ours %d, CONTROL %d (must be over 0)\n",
-              ours_failures, control_failures, ramp_differences, ramp_beyond, beyond_bluer, beyond_black[0], beyond_black[1]);
+              "(%d bluer than -Before's under Contrast / Flare); column 55 hue or under black: ours %d, CONTROL %d (must be over 0); "
+              "bright column 55 dark: ours %d, CONTROL %d (must be over 0); open: beyond the locus under black off "
+              "Recommended's shape: ours %d, CONTROL %d\n",
+              ours_failures, control_failures, ramp_differences, ramp_beyond, beyond_bluer, beyond_guard[0], beyond_guard[1],
+              beyond_dark[0], beyond_dark[1], beyond_under_black_open[0], beyond_under_black_open[1]);
   CHECK(ours_failures == 0);
   CHECK(control_failures > 0);
   CHECK(ramp_differences == 0);
   CHECK(beyond_bluer == 0);
-  CHECK(beyond_black[0] == 0);
-  CHECK(beyond_black[1] > 0);
+  CHECK(beyond_guard[0] == 0);
+  CHECK(beyond_guard[1] > 0);
+  CHECK(beyond_dark[0] == 0);
+  CHECK(beyond_dark[1] > 0);
 
   // b. The night frame through Attila's t01.
   std::vector<Float3> palette;

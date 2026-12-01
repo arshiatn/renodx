@@ -4,8 +4,8 @@
 // Total War: ATTILA and Warhammer III: copy of Musa's customtest35 (2026-11-12), only this include's path changed, the
 // SM3 forms below (RUSE's DX9 shaders: no bit casts, no bitwise operations on bools), pixels at or under black: black,
 // the target fit's room toward black never under 0 (custom_psychotm_test35; Musa's assumes an interior mean) and a cone
-// under 0 kept at 0 by Contrast / Flare as a zero cone is (custom_psycho35_ApplyAnchoredTonalGrading), and a cone under 0
-// given the largest cone's roll-off gain (custom_psycho35_Response).
+// under 0 kept at 0 by Contrast / Flare as a zero cone is (custom_psycho35_ApplyAnchoredTonalGrading), and a cone
+// under 0 given the largest cone's roll-off gain (custom_psycho35_Response).
 // Needs renodx.hlsl (shared.h).
 
 /*
@@ -173,7 +173,9 @@ float3 custom_psycho35_Response(
   // Ours (not Musa's): a cone under 0 (beyond the spectral locus) takes the largest cone's gain. The roll-off leaves it
   // linear while the others saturate, so a bright colour's response mean fell under 0 and the fit made it black. The
   // gain (roll-off / input) falls as the input grows, so the smallest gain is the largest cone's; one at or under the
-  // anchor is 1, so a pixel whose cones stay there, and every pixel without a cone under 0, keeps its bits.
+  // anchor is 1, so a pixel whose cones stay there, and every pixel without a cone under 0, keeps its bits. Every cone's
+  // gain is at least that smallest one, so the response mean stays at least the smallest gain x the graded mean: over 0
+  // whenever the graded mean is.
   const float3 gain = renodx::math::Select(graded > anchor_out, rolled / graded, 1.f);
   const float3 response = renodx::math::Select(graded < 0.f, graded * renodx::math::Min(gain), rolled);
   const float3 range = clip_lms - anchor_out;
