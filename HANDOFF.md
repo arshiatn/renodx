@@ -1452,7 +1452,7 @@
         - [ ] fx9_ DONE 12-01 (R-200 / bf2_): 63f084e5d; b4 trace NOT PROVEN (trace runs before our bind). [x] fx11_
           one-frame bind-time check + WH2 run = PROVEN f0f2025be (4 facts, DLAA ran on a matching helper). [x] kf2s_ final MERGE WITH NITS. [x] fx14_ NITs 36c06a62d -> bf2_1201 MERGED 12-01 (merged build below).
         - [ ] h1m_ DONE 12-01 (R-610 H1 / PKG-A M01): helper_ab_1201 47d6dd064 + 0f4894bfa, helper 8138B239; first request
-          cold 1665 ms -> warm 118 ms, 46 real starts PASS. [x] kh1m_ key MERGE WITH NITS (4 SHOULD). [x] fx16_ 24ca9a09f (56 real starts PASS, warm 121 ms). [ ] kh1s_ final -> H2; atn-mods at H7 after the gates.
+          cold 1665 ms -> warm 118 ms, 46 real starts PASS. [x] kh1m_ key MERGE WITH NITS (4 SHOULD). [x] fx16_ 24ca9a09f (56 real starts PASS, warm 121 ms). [x] kh1s_ final OK for H2. [ ] h2f_ H2 (PKG-F F0 / F1 / F6) running; atn-mods at H7 after the gates.
         - [x] plan_check.py: an edited continuation line now takes its box's id from the box head above (false 'no id' twice 12-01).
         - [ ] fx10_ DONE 12-01 (R-611 / R-605): master harness has T1 + C3 (build 4B6009AD not run yet); u1o_ list as 4 lanes
           = 4.3 min at 18 % GPU busy vs 11.8 min at 7 %, bytes equal, verdict PASS. [x] fx17_ master GPU arm PASS (184 MiB a set confirmed; master :2204 include fix applied, A16AD638). [ ] harness lines merge + its build script's bridge path, bf6_ / u0 lanes,
