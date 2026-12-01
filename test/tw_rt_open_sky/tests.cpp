@@ -20,9 +20,9 @@
 // 5. Wave 3's fixes (the same in either mode: fixed values hold, each control fails them): ReuseTexel's Jacobian behind
 //    a thin card (X06) and its target past FirstRange (X02); StoredHalf's f16 stores (X11, f16_store.cs_6_5.hlsl).
 // Each check: |measured - expected| within 4 standard errors (texel-frames independent) + the storage's rounding.
-// tests.exe <repository> <folder of dxcompiler.dll and dxil.dll> [now | exact]
-// now (default): today's values must hold, and the exact ones must fail somewhere in each part (CONTROL: the bias is
-// seen). exact: the exact values must hold (a fixed helper), and today's must fail somewhere (CONTROL).
+// tests.exe <repository> <folder of dxcompiler.dll and dxil.dll> [exact | now]
+// exact (default; the helper since its fixes): the exact values must hold, and today's must fail somewhere (CONTROL).
+// now: the old helper's values must hold, and the exact ones must fail somewhere in each part (CONTROL: the bias seen).
 #include <windows.h>
 #include <d3d12.h>
 #include <d3d12shader.h>
@@ -49,8 +49,12 @@ using Microsoft::WRL::ComPtr;
 namespace {
 
 constexpr double PI = 3.14159265358979323846;
-constexpr uint32_t BLOCK = 32;        // a patch's pixels a side (its outer ring left out of the sums)
-constexpr float SPACING = 0.001f;     // metres between a patch's pixels
+// The game's 4K view (R-631): every part's texels. Parts 1-3 split it into a patch a cell (its outer ring left out of the
+// sums, rows or columns past the last cell left empty); a patch spans PATCH metres either way whatever its pixels (32
+// pixels 1 mm apart before 4K), so the surfaces and the expectations stay those of the 32 x 32 patches.
+constexpr uint32_t WIDTH = 3840;
+constexpr uint32_t HEIGHT = 2160;
+constexpr double PATCH = 0.032;
 constexpr uint32_t SO_SAMPLES = 8;    // path_samples of the specular occlusion's runs
 constexpr uint32_t SO_FRAMES = 16;
 constexpr uint32_t SKY_SAMPLES = 8;   // path_samples of the sky's runs
@@ -106,12 +110,12 @@ struct Stats {
 
 int main(int argc, char** argv) {
   if (argc < 3) {
-    std::printf("usage: tests.exe <repository> <dxc folder> [now | exact]\n");
+    std::printf("usage: tests.exe <repository> <dxc folder> [exact | now]\n");
     return 2;
   }
   const std::string repository = argv[1];
   const std::string dxc_folder = argv[2];
-  const bool expect_exact = argc > 3 && std::string(argv[3]) == "exact";
+  const bool expect_exact = argc <= 3 || std::string(argv[3]) != "now";
   int failures = 0;
 #define CHECK(x)                                                \
   do {                                                          \
@@ -541,8 +545,10 @@ int main(int argc, char** argv) {
   const std::array<double, 6> roughnesses = {0.0, 0.25, 0.5, 0.75, 0.85, 1.0};
   const std::array<double, 7> view_cosines = {0.999, 0.7, 0.5, 0.3, 0.2, 0.1, 0.05};
   {
-    const uint32_t width = BLOCK * static_cast<uint32_t>(roughnesses.size());
-    const uint32_t height = BLOCK * static_cast<uint32_t>(view_cosines.size());
+    constexpr uint32_t width = WIDTH;
+    constexpr uint32_t height = HEIGHT;
+    const uint32_t cell_width = width / static_cast<uint32_t>(roughnesses.size());
+    const uint32_t cell_height = height / static_cast<uint32_t>(view_cosines.size());
     std::vector<std::array<float, 4>> positions(size_t{width} * height);
     std::vector<std::array<float, 4>> normals(positions.size(), {0.f, 1.f, 0.f, 0.f});
     std::vector<float> roughness(positions.size());
@@ -553,12 +559,12 @@ int main(int argc, char** argv) {
         const double azimuth = (column + 0.5) * 2.0 * PI / roughnesses.size() + row * 0.1;
         const Vec3 radial = {std::cos(azimuth), 0.0, std::sin(azimuth)};
         const Vec3 tangent = {-std::sin(azimuth), 0.0, std::cos(azimuth)};
-        for (uint32_t y = 0; y < BLOCK; ++y) {
-          for (uint32_t x = 0; x < BLOCK; ++x) {
-            const double a = (x - (BLOCK - 1) * 0.5) * SPACING;
-            const double b = (y - (BLOCK - 1) * 0.5) * SPACING;
+        for (uint32_t y = 0; y < cell_height; ++y) {
+          for (uint32_t x = 0; x < cell_width; ++x) {
+            const double a = (x - (cell_width - 1) * 0.5) * PATCH / cell_width;
+            const double b = (y - (cell_height - 1) * 0.5) * PATCH / cell_height;
             const Vec3 at = {radial.x * reach + tangent.x * a + radial.x * b, 0.0, radial.z * reach + tangent.z * a + radial.z * b};
-            const size_t index = size_t{row * BLOCK + y} * width + column * BLOCK + x;
+            const size_t index = size_t{row * cell_height + y} * width + column * cell_width + x;
             const Vec3 to_camera = {camera.x - at.x, camera.y - at.y, camera.z - at.z};
             positions[index] = {static_cast<float>(at.x), 0.f, static_cast<float>(at.z), static_cast<float>(std::sqrt(Dot(to_camera, to_camera)))};
             roughness[index] = static_cast<float>(roughnesses[column]);
@@ -640,12 +646,13 @@ int main(int argc, char** argv) {
         const std::vector<uint8_t> accumulated = read(accumulated_texture.Get(), 8);
         for (uint32_t y = 0; y < height; ++y) {
           for (uint32_t x = 0; x < width; ++x) {
-            if (x % BLOCK == 0 || x % BLOCK == BLOCK - 1 || y % BLOCK == 0 || y % BLOCK == BLOCK - 1) continue;
+            if (x % cell_width == 0 || x % cell_width == cell_width - 1 || y % cell_height == 0 || y % cell_height == cell_height - 1) continue;
+            if (x / cell_width >= roughnesses.size() || y / cell_height >= view_cosines.size()) continue;
             const size_t index = size_t{y} * width + x;
-            const size_t column = x / BLOCK;
+            const size_t column = x / cell_width;
             // Traced (roughness <= 0.75 with reflections): the share that met a surface; else the open share.
             const bool traced = roof && roughnesses[column] <= 0.75;
-            cells[column][y / BLOCK].Add(traced ? half_at(accumulated, index * 4 + 3) : half_at(meta, index * 2));
+            cells[column][y / cell_height].Add(traced ? half_at(accumulated, index * 4 + 3) : half_at(meta, index * 2));
           }
         }
       }
@@ -688,8 +695,10 @@ int main(int argc, char** argv) {
     }
     constexpr uint32_t COLUMNS = 8;
     const uint32_t rows = (static_cast<uint32_t>(surface_normals.size()) + COLUMNS - 1) / COLUMNS;
-    const uint32_t width = BLOCK * COLUMNS;
-    const uint32_t height = BLOCK * rows;
+    constexpr uint32_t width = WIDTH;
+    constexpr uint32_t height = HEIGHT;
+    const uint32_t cell_width = width / COLUMNS;
+    const uint32_t cell_height = height / rows;
     std::vector<std::array<float, 4>> positions(size_t{width} * height, {0.f, 0.f, 0.f, 0.f});
     std::vector<std::array<float, 4>> normals(positions.size(), {0.f, 0.f, 0.f, 0.f});
     std::vector<std::array<float, 3>> quads;
@@ -703,12 +712,12 @@ int main(int argc, char** argv) {
       const std::array<float, 4> normal = {static_cast<float>(n.x), static_cast<float>(n.y), static_cast<float>(n.z), 0.f};
       const float length = std::sqrt(normal[0] * normal[0] + normal[1] * normal[1] + normal[2] * normal[2]);
       shown_normals.push_back({normal[0] / length, normal[1] / length, normal[2] / length});
-      for (uint32_t y = 0; y < BLOCK; ++y) {
-        for (uint32_t x = 0; x < BLOCK; ++x) {
-          const double s = (x - (BLOCK - 1) * 0.5) * SPACING;
-          const double r = (y - (BLOCK - 1) * 0.5) * SPACING;
+      for (uint32_t y = 0; y < cell_height; ++y) {
+        for (uint32_t x = 0; x < cell_width; ++x) {
+          const double s = (x - (cell_width - 1) * 0.5) * PATCH / cell_width;
+          const double r = (y - (cell_height - 1) * 0.5) * PATCH / cell_height;
           const Vec3 at = {centre.x + u.x * s + v.x * r, centre.y + u.y * s + v.y * r, centre.z + u.z * s + v.z * r};
-          const size_t index = size_t{(patch / COLUMNS) * BLOCK + y} * width + (patch % COLUMNS) * BLOCK + x;
+          const size_t index = size_t{(patch / COLUMNS) * cell_height + y} * width + (patch % COLUMNS) * cell_width + x;
           positions[index] = {static_cast<float>(at.x), static_cast<float>(at.y), static_cast<float>(at.z), static_cast<float>(std::sqrt(Dot(at, at)))};
           normals[index] = normal;
         }
@@ -772,9 +781,9 @@ int main(int argc, char** argv) {
         CHECK(dispatch(&paths, width, height));
         const std::vector<uint8_t> bounce = read(bounce_texture.Get(), 8);
         for (size_t patch = 0; patch < surface_normals.size(); ++patch) {
-          for (uint32_t y = 1; y + 1 < BLOCK; ++y) {
-            for (uint32_t x = 1; x + 1 < BLOCK; ++x) {
-              const size_t index = size_t{(patch / COLUMNS) * BLOCK + y} * width + (patch % COLUMNS) * BLOCK + x;
+          for (uint32_t y = 1; y + 1 < cell_height; ++y) {
+            for (uint32_t x = 1; x + 1 < cell_width; ++x) {
+              const size_t index = size_t{(patch / COLUMNS) * cell_height + y} * width + (patch % COLUMNS) * cell_width + x;
               for (int channel = 0; channel < 3; ++channel) measured[patch][channel].Add(half_at(bounce, index * 4 + channel));
             }
           }
@@ -851,9 +860,7 @@ int main(int argc, char** argv) {
   // FOG_RANGE: the same march). A roof 30 m up over the first 300 m shades part of each march from the sun and the two
   // lights. Today: a sky texel sun 1, no glow. Exact: the wall's values (the same rays), within the storage's rounding.
   {
-    // The game's 4K view (R-631), the fog a quarter of it each way (960 x 540).
-    constexpr uint32_t WIDTH = 3840;
-    constexpr uint32_t HEIGHT = 2160;
+    // The fog a quarter of the view each way (960 x 540).
     constexpr uint32_t FOG_FRAMES = 4;
     const uint32_t fog_width = (WIDTH + 3) / 4;
     const uint32_t fog_height = (HEIGHT + 3) / 4;
@@ -974,7 +981,7 @@ int main(int argc, char** argv) {
 
   // Part 5: wave 3's fixes (fx3_ 11-26), the same in either mode: the fixed helper's values must hold and its control
   // (the old rule, by its test bit or CONTROL_* build) must fail them. ReuseTexel (-D REUSE -D REUSE_TESTS: its bits read)
-  // over a 32 x 32 grid of bounce texels on a floor (y 0, normal +y, 5 cm apart), their reservoirs written here; the
+  // over the 4K view's bounce texels on a floor (y 0, normal +y, 5 cm apart), their reservoirs written here; the
   // scene one far triangle (nothing blocks the final rays).
   // X06: a thin card (the plane x 0, 1 m up) whose samples the left half made (its normal toward them, -x); the right half
   // has none. Fixed: no right texel takes a card sample (0, saturate's Jacobian 0, cut). CONTROL abs (the
@@ -990,7 +997,6 @@ int main(int argc, char** argv) {
   // show. It is an exact-limit guard (the same rays in any frame without a hit past 9,999.99 m): the GPU job list's
   // all_modes_check byte compare covers it.
   {
-    constexpr uint32_t GRID = 32;
     constexpr float STEP = 0.05f;
     constexpr uint32_t REUSE_FRAMES = 16;
     constexpr uint32_t REUSE_TEST_JACOBIAN_SATURATE = 4096u;  // rt_reuse_bits.h (X06: today's abs)
@@ -1015,26 +1021,26 @@ int main(int argc, char** argv) {
       return std::max((static_cast<uint32_t>(qx) & 0xFFFFu) | (static_cast<uint32_t>(qy) << 16), 1u);
     };
     const auto half_bits = [](float value) { return static_cast<uint32_t>(DirectX::PackedVector::XMConvertFloatToHalf(value)); };
-    std::vector<std::array<float, 4>> positions(size_t{GRID} * GRID);
+    std::vector<std::array<float, 4>> positions(size_t{WIDTH} * HEIGHT);
     std::vector<std::array<float, 4>> origins(positions.size());
     const std::vector<std::array<float, 4>> normals(positions.size(), {0.f, 1.f, 0.f, 0.f});
-    for (uint32_t y = 0; y < GRID; ++y) {
-      for (uint32_t x = 0; x < GRID; ++x) {
-        const float world_x = (x - (GRID - 1) * 0.5f) * STEP;
-        const float world_z = (y - (GRID - 1) * 0.5f) * STEP;
-        positions[size_t{y} * GRID + x] = {world_x, 0.f, world_z, 10.f};
-        origins[size_t{y} * GRID + x] = {world_x, 0.001f, world_z, 10.f};
+    for (uint32_t y = 0; y < HEIGHT; ++y) {
+      for (uint32_t x = 0; x < WIDTH; ++x) {
+        const float world_x = (x - (WIDTH - 1) * 0.5f) * STEP;
+        const float world_z = (y - (HEIGHT - 1) * 0.5f) * STEP;
+        positions[size_t{y} * WIDTH + x] = {world_x, 0.f, world_z, 10.f};
+        origins[size_t{y} * WIDTH + x] = {world_x, 0.001f, world_z, 10.f};
       }
     }
     std::vector<std::array<float, 4>> sun(16, {0.f, 0.f, 0.f, 0.f});
     sun[1] = {0.f, 10.f, 0.f, 1.f};
-    ComPtr<ID3D12Resource> positions_texture = texture(GRID, GRID, DXGI_FORMAT_R32G32B32A32_FLOAT);
-    ComPtr<ID3D12Resource> origins_texture = texture(GRID, GRID, DXGI_FORMAT_R32G32B32A32_FLOAT);
-    ComPtr<ID3D12Resource> normals_texture = texture(GRID, GRID, DXGI_FORMAT_R32G32B32A32_FLOAT);
+    ComPtr<ID3D12Resource> positions_texture = texture(WIDTH, HEIGHT, DXGI_FORMAT_R32G32B32A32_FLOAT);
+    ComPtr<ID3D12Resource> origins_texture = texture(WIDTH, HEIGHT, DXGI_FORMAT_R32G32B32A32_FLOAT);
+    ComPtr<ID3D12Resource> normals_texture = texture(WIDTH, HEIGHT, DXGI_FORMAT_R32G32B32A32_FLOAT);
     ComPtr<ID3D12Resource> sun_texture = texture(16, 1, DXGI_FORMAT_R32G32B32A32_FLOAT);
-    ComPtr<ID3D12Resource> samples_texture = texture(GRID, GRID, DXGI_FORMAT_R32G32B32A32_FLOAT);
-    ComPtr<ID3D12Resource> data_texture = texture(GRID, GRID, DXGI_FORMAT_R32G32B32A32_UINT);
-    ComPtr<ID3D12Resource> bounce_texture = texture(GRID, GRID, DXGI_FORMAT_R16G16B16A16_FLOAT);  // the helper's format
+    ComPtr<ID3D12Resource> samples_texture = texture(WIDTH, HEIGHT, DXGI_FORMAT_R32G32B32A32_FLOAT);
+    ComPtr<ID3D12Resource> data_texture = texture(WIDTH, HEIGHT, DXGI_FORMAT_R32G32B32A32_UINT);
+    ComPtr<ID3D12Resource> bounce_texture = texture(WIDTH, HEIGHT, DXGI_FORMAT_R16G16B16A16_FLOAT);  // the helper's format
     fill(positions_texture.Get(), positions.data(), 16);
     fill(origins_texture.Get(), origins.data(), 16);
     fill(normals_texture.Get(), normals.data(), 16);
@@ -1061,15 +1067,15 @@ int main(int argc, char** argv) {
       bind_pass(pass, {{"scene", far_scene.tlas.Get()},
                        {"positions", positions_texture.Get()},
                        {"sun", sun_texture.Get()},
-                       {"surface_origin", origins_texture.Get()},
+                       {"surface_origins", origins_texture.Get()},  // F-T1K's two sets (u86): both this one
                        {"surface_normal", normals_texture.Get()},
                        {"reuse_samples", samples_texture.Get()},
                        {"reuse_data", data_texture.Get()},
                        {"bounce", bounce_texture.Get()}});
-      set_uint(pass, "Settings", "width", GRID);
-      set_uint(pass, "Settings", "height", GRID);
-      set_uint(pass, "Paths", "bounce_width", GRID);
-      set_uint(pass, "Paths", "bounce_height", GRID);
+      set_uint(pass, "Settings", "width", WIDTH);
+      set_uint(pass, "Settings", "height", HEIGHT);
+      set_uint(pass, "Paths", "bounce_width", WIDTH);
+      set_uint(pass, "Paths", "bounce_height", HEIGHT);
       set_uint(pass, "Paths", "bounce_scale", 1);
       set_float(pass, "Paths", "bounce_range", bounce_range);
       set_float(pass, "Paths", "sky_range", bounce_range);
@@ -1078,12 +1084,12 @@ int main(int argc, char** argv) {
       double largest = 0.0;
       for (uint32_t frame = 1; frame <= REUSE_FRAMES; ++frame) {
         set_uint(pass, "Settings", "frame", frame);
-        if (!dispatch(pass, GRID, GRID)) return std::array<double, 2>{-1.0, -1.0};
+        if (!dispatch(pass, WIDTH, HEIGHT)) return std::array<double, 2>{-1.0, -1.0};
         const std::vector<uint8_t> bounce = read(bounce_texture.Get(), 8);
-        for (uint32_t y = 2; y + 2 < GRID; ++y) {
-          for (uint32_t x = 0; x < GRID; ++x) {
+        for (uint32_t y = 2; y + 2 < HEIGHT; ++y) {
+          for (uint32_t x = 0; x < WIDTH; ++x) {
             if (!measured(x)) continue;
-            const double red = half_at(bounce, (size_t{y} * GRID + x) * 4);
+            const double red = half_at(bounce, (size_t{y} * WIDTH + x) * 4);
             stats.Add(red);
             largest = std::max(largest, red);
           }
@@ -1098,11 +1104,11 @@ int main(int argc, char** argv) {
     // X06.
     {
       std::vector<Held> held(positions.size());
-      for (uint32_t y = 0; y < GRID; ++y) {
-        for (uint32_t x = 0; x < GRID / 2; ++x) held[size_t{y} * GRID + x] = {{0.f, 1.f, positions[size_t{y} * GRID + x][2]}, {-1.f, 0.f, 0.f}, 1.f, 1.f};
+      for (uint32_t y = 0; y < HEIGHT; ++y) {
+        for (uint32_t x = 0; x < WIDTH / 2; ++x) held[size_t{y} * WIDTH + x] = {{0.f, 1.f, positions[size_t{y} * WIDTH + x][2]}, {-1.f, 0.f, 0.f}, 1.f, 1.f};
       }
-      const auto behind = [](uint32_t x) { return x >= GRID / 2 && x < GRID / 2 + 8; };
-      const auto in_front = [](uint32_t x) { return x + 8 >= GRID / 2 && x < GRID / 2; };
+      const auto behind = [](uint32_t x) { return x >= WIDTH / 2 && x < WIDTH / 2 + 8; };
+      const auto in_front = [](uint32_t x) { return x + 8 >= WIDTH / 2 && x < WIDTH / 2; };
       const auto fixed = reuse_run(&reuse, held, 10.f, 0u, behind);
       const auto control = reuse_run(&reuse, held, 10.f, REUSE_TEST_JACOBIAN_SATURATE, behind);
       const auto front = reuse_run(&reuse, held, 10.f, 0u, in_front);
@@ -1117,13 +1123,13 @@ int main(int argc, char** argv) {
     // X02.
     {
       std::vector<Held> held(positions.size());
-      for (uint32_t y = 0; y < GRID; ++y) {
-        for (uint32_t x = 0; x < GRID; ++x) {
-          const std::array<float, 4>& o = origins[size_t{y} * GRID + x];
-          held[size_t{y} * GRID + x] = {{o[0], o[1] + 1.5f, o[2]}, {0.f, -1.f, 0.f}, (x % 2 == 1) ? 1.f : 0.f, 1.f};
+      for (uint32_t y = 0; y < HEIGHT; ++y) {
+        for (uint32_t x = 0; x < WIDTH; ++x) {
+          const std::array<float, 4>& o = origins[size_t{y} * WIDTH + x];
+          held[size_t{y} * WIDTH + x] = {{o[0], o[1] + 1.5f, o[2]}, {0.f, -1.f, 0.f}, (x % 2 == 1) ? 1.f : 0.f, 1.f};
         }
       }
-      const auto even = [](uint32_t x) { return x % 2 == 0 && x >= 2 && x + 2 < GRID; };
+      const auto even = [](uint32_t x) { return x % 2 == 0 && x >= 2 && x + 2 < WIDTH; };
       const auto fixed = reuse_run(&reuse, held, 1.5005f, 0u, even);
       const auto control = reuse_run(&reuse_past_range, held, 1.5005f, 0u, even);
       std::printf("X02 past FirstRange: even texels largest %.5f mean %.5f (fixed: 0); CONTROL CONTROL_TARGET_PAST_RANGE: largest %.5f mean %.5f "

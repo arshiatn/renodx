@@ -2,10 +2,10 @@
 # roofed ground, Path-Traced Ambient's sky on open surfaces, the fog's sky texels; the helper's own rt_path.cs_6_5.hlsl and
 # rt_fog.cs_6_5.hlsl on the GPU. amd64.
 # -Bin: the folder of dxcompiler.dll and dxil.dll (the repository's bin; a worktree without one: the main checkout's).
-# -Expect now (today's values hold, the exact ones fail: the bias seen) | exact (a fixed helper).
+# -Expect exact (default: the helper since its fixes) | now (the old helper's values hold, the exact ones fail: the bias seen).
 # -Lock: a shared ticket of tools/tw's GPU lock while the exe runs (another lock file; '' = the default gpu_job.lock ticket). -Warp
 # (or RENODX_TW_TEST_WARP=1): on WARP (CPU), no lock. -NoLock: the caller already holds the GPU lock.
-param([string]$Bin = '', [ValidateSet('now', 'exact')][string]$Expect = 'now', [string]$Lock = '', [switch]$Warp, [switch]$NoLock)
+param([string]$Bin = '', [ValidateSet('exact', 'now')][string]$Expect = 'exact', [string]$Lock = '', [switch]$Warp, [switch]$NoLock)
 $ErrorActionPreference = 'Stop'
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $testRoot = Join-Path $repairRoot 'test\tw_rt_open_sky'
