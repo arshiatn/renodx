@@ -125,6 +125,12 @@ inline constexpr uint32_t GRASS_SCALES =
     (1u << SCALE_GRASS_LOD) | (1u << SCALE_GRASS_RADIUS) | (1u << SCALE_GRASS_DENSITY);
 // The scales that move where grass can be drawn at all: only these cut a cell's radius, or the scrub's.
 inline constexpr uint32_t GRASS_REACH_SCALES = (1u << SCALE_GRASS_LOD) | (1u << SCALE_GRASS_RADIUS);
+// The grass draw's class is the function its return address lies in (ours, pkgb 4.1: every caller calls through the
+// rigid node's vtable, so there is no call site to patch). The grass cell loop (GrassCellEntry's site) holds its one
+// call, `call rbx` at 0x33fd9a2 (census pkgbc D2); every other return address is the "other" class: buildings,
+// props, terrain decals, campaign buildings and props (census D1: 8 call sites in 7 functions).
+inline constexpr uintptr_t GRASS_CELL_LOOP = SITES[LABEL_GRASS_CELL_ENTRY].address;
+inline constexpr uintptr_t GRASS_CELL_LOOP_BYTES = 0x33fd9cc - GRASS_CELL_LOOP;  // its last byte 0x33fd9cb
 
 // A scrub's radius and bias as the game set them and as the update hook wrote them, and per slot the radius its
 // records need. Written by the scrub's update hook before the game's update starts the cell loop on its task threads,
@@ -190,7 +196,28 @@ static size_t FindScrubState(const uint8_t* scrub) noexcept {
 // The hooks that write game memory run their bodies from their row's first scale that is not neutral on, for the
 // process: back at 1x they write the game's values x 1, the game's bits (the 32-bit add-on's models_scaled).
 static std::atomic_bool grass_scaled = false;
+static std::atomic_bool objects_scaled = false;  // the grass draw's other class: its LOD scale once not 1x
 static std::atomic_bool campaign_trees_scaled = false;
+// The model node whose scrub's update has just scaled every slot's model (M04, ours: the update hook states the
+// invariant the cell loop's draws read): its draws from the cell loop skip the cache and holds(). The game's task
+// start orders the update's store before the loop. The update's holds() per slot still finds a model the game set up
+// again within one frame, and a scale changed after the update applies from the next one (a slider drag only).
+static std::atomic<const uint8_t*> cells_node = nullptr;
+
+// The LOD Caller Trace (SCALE_CALLER_TRACE, gate GB8): while its bit is set (one frame, the add-on's) the grass draw
+// counts its calls per return address; the first call after the bit cleared writes one line and empties the table.
+// Ours: the census found 9 call sites, so 16 return addresses hold a frame's callers; others are counted together.
+inline constexpr size_t TRACED_CALLERS = 16;
+struct CallerTrace {
+  std::shared_mutex mutex;
+  std::array<uintptr_t, TRACED_CALLERS> return_addresses = {};
+  std::array<uint64_t, TRACED_CALLERS> calls = {};
+  uint64_t other_calls = 0;  // past the table
+};
+static CallerTrace caller_trace;
+static_assert(std::is_trivially_destructible_v<CallerTrace>);
+// Calls counted since the last line; stored under the trace's lock, tested without it beside the bit.
+static std::atomic_bool caller_trace_open = false;
 // Both camera getters hold their code (the update hook reads it every frame: the loader and other plugins write
 // game code after our init too).
 static std::atomic_bool camera_getters_read = false;
@@ -425,6 +452,19 @@ static float ActiveScale(Scale scale) noexcept {
               : NEUTRAL_SCALES[scale]);
 }
 
+// The model LOD classes' scales as their hooks apply them (model_lods::Scale takes the larger for a model of several).
+// The other class follows Grass Detail Distance while its own scale's bit is clear.
+static model_lods::ClassScales LodClassScales() noexcept {
+  model_lods::ClassScales class_scales = {};
+  class_scales[model_lods::CLASS_GRASS] = ActiveScale(SCALE_GRASS_LOD);
+  class_scales[model_lods::CLASS_OBJECT] =
+      (((block.scales_active.load(std::memory_order_relaxed) & (1u << SCALE_OBJECT_LOD)) != 0)
+           ? block.scales[SCALE_OBJECT_LOD].load(std::memory_order_relaxed)
+           : class_scales[model_lods::CLASS_GRASS]);
+  class_scales[model_lods::CLASS_CAMPAIGN_TREE] = ActiveScale(SCALE_CAMPAIGN_TREES);
+  return class_scales;
+}
+
 // Whether the grass row's two hooks run their bodies. A hook cannot be taken out again: when the row's second hook
 // was refused its first one stays in, so both test the row itself, whatever the add-on's scales say.
 static bool GrassRowRuns() noexcept {
@@ -451,7 +491,7 @@ static ATTILA64_GAME_CALL void GrassUpdateEntry(uint8_t* scrub) {
                            GET_CAMERA_POSITION_CODE.size()) == 0,
         std::memory_order_relaxed);
     const float radius_scale = ActiveScale(SCALE_GRASS_RADIUS);
-    const float lod_scale = ActiveScale(SCALE_GRASS_LOD);
+    const model_lods::ClassScales class_scales = LodClassScales();
     int32_t radius = 0;
     uint32_t bias = 0;
     const uint8_t* node = nullptr;
@@ -521,6 +561,7 @@ static ATTILA64_GAME_CALL void GrassUpdateEntry(uint8_t* scrub) {
       if (!scrub_refused_logged.exchange(true)) {
         loader->log("renodx_attila64: grass: no state left for a grass area, it keeps the game's radius");
       }
+      cells_node.store(nullptr, std::memory_order_relaxed);
       [[clang::musttail]] return reinterpret_cast<GrassUpdateFn>(originals[LABEL_GRASS_UPDATE_ENTRY])(scrub);
     }
     const std::scoped_lock lock(scrub_states.mutex);
@@ -542,7 +583,8 @@ static ATTILA64_GAME_CALL void GrassUpdateEntry(uint8_t* scrub) {
     float farthest = 0.f;  // distance squared, over every slot
     for (uint32_t slot = 0; slot < known.slot_count; ++slot) {
       known.slot_radius[slot] = INT32_MAX;
-      const uint8_t* model = model_lods::Scale(node, slots[slot], lod_scale, &block.notices);
+      const uint8_t* model =
+          model_lods::Scale(node, slots[slot], model_lods::CLASS_GRASS, class_scales, &block.notices);
       if (model == nullptr) continue;
       uint32_t lod_count = 0;
       const uint8_t* const* lods = nullptr;
@@ -564,6 +606,7 @@ static ATTILA64_GAME_CALL void GrassUpdateEntry(uint8_t* scrub) {
         known.slot_radius[slot] = static_cast<int32_t>(slot_radius);
       }
     }
+    cells_node.store(((known.slot_count != 0) ? node : nullptr), std::memory_order_relaxed);
     // The cells no farther than 1 m past the farthest enabled LOD of any slot: a cell wholly past it holds no record
     // with a LOD, so the same set is drawn.
     if ((block.scales_active.load(std::memory_order_relaxed) & GRASS_REACH_SCALES) != 0 && farthest > 0.f) {
@@ -582,19 +625,91 @@ static ATTILA64_GAME_CALL void GrassUpdateEntry(uint8_t* scrub) {
   [[clang::musttail]] return reinterpret_cast<GrassUpdateFn>(originals[LABEL_GRASS_UPDATE_ENTRY])(scrub);
 }
 
-// ROW_GRASS, a grass or plant instance's draw: its model's LOD distances x Grass Distance squared (model_lods.hpp).
-// Then the game's own pick, before the game: an instance past every enabled LOD of its model draws nothing there (the
-// game's code from its entry to that return only reads, calls the two camera getters and writes its own frame), so its
-// call is left out, as the 32-bit add-on's OnDrawScrub does. The key in the game's order: (dy^2 + dx^2) + dz^2, plus
-// (the instance's bias + the node's offset); the first LOD with distance > key that is enabled is taken.
+// ROW_GRASS, a model instance's draw through the rigid node (grass and plants from the cell loop, and every other
+// caller): its model's LOD distances x its class's scale squared (model_lods.hpp): Grass Distance for the cell loop's
+// draws, SCALE_OBJECT_LOD for the others (Grass Distance while its bit is clear). An other-class call goes to the game
+// at once until that class's scale was once not 1x (as grass_scaled). Then the game's own pick, before the game: an
+// instance past every enabled LOD of its model draws nothing there (the game's code from its entry to that return only
+// reads, calls the two camera getters and writes its own frame), so its call is left out, as the 32-bit add-on's
+// OnDrawScrub does. The key in the game's order: (dy^2 + dx^2) + dz^2, plus (the instance's bias + the node's offset);
+// the first LOD with distance > key that is enabled is taken.
 static ATTILA64_GAME_CALL void GrassDrawEntry(const uint8_t* node, const uint32_t* model, const float* transform,
                                               void* clip, const uint8_t* params, uintptr_t flag) {
   const auto original = reinterpret_cast<GrassDrawFn>(originals[LABEL_GRASS_DRAW_ENTRY]);
   LogFirstCall(LABEL_GRASS_DRAW_ENTRY);
-  if (!GrassRowRuns()) {
-    [[clang::musttail]] return original(node, model, transform, clip, params, flag);
+  const auto return_address = reinterpret_cast<uintptr_t>(__builtin_return_address(0));
+  if (const bool tracing = (block.scales_active.load(std::memory_order_relaxed) & (1u << SCALE_CALLER_TRACE)) != 0;
+      tracing || caller_trace_open.load(std::memory_order_relaxed)) {
+    std::unique_lock lock(caller_trace.mutex);
+    if (tracing) {
+      caller_trace_open.store(true, std::memory_order_relaxed);
+      size_t entry = 0;
+      while (entry < TRACED_CALLERS && caller_trace.return_addresses[entry] != return_address
+             && caller_trace.return_addresses[entry] != 0) {
+        ++entry;
+      }
+      if (entry < TRACED_CALLERS) {
+        caller_trace.return_addresses[entry] = return_address;
+        ++caller_trace.calls[entry];
+      } else {
+        ++caller_trace.other_calls;
+      }
+    } else if (caller_trace_open.load(std::memory_order_relaxed)) {
+      uint64_t grass_calls = 0;
+      const uint64_t past_table_calls = caller_trace.other_calls;
+      uint64_t other_calls = past_table_calls;
+      std::array<char, 1024> callers = {};
+      size_t written = 0;
+      for (size_t entry = 0; entry < TRACED_CALLERS && caller_trace.return_addresses[entry] != 0; ++entry) {
+        const uintptr_t traced = caller_trace.return_addresses[entry];
+        const uint64_t calls = caller_trace.calls[entry];
+        const bool grass = (traced - GRASS_CELL_LOOP) < GRASS_CELL_LOOP_BYTES;
+        if (grass) {
+          grass_calls += calls;
+        } else {
+          other_calls += calls;
+        }
+        const int length = std::snprintf(callers.data() + written, callers.size() - written, ", %#llx %s %llu",
+                                         static_cast<unsigned long long>(traced), (grass ? "grass" : "other"),
+                                         static_cast<unsigned long long>(calls));
+        written = std::min(written + static_cast<size_t>(std::max(length, 0)), callers.size() - 1);
+      }
+      caller_trace.return_addresses = {};
+      caller_trace.calls = {};
+      caller_trace.other_calls = 0;
+      caller_trace_open.store(false, std::memory_order_relaxed);
+      // The loader's log writes a file: not under the trace's lock, which the other threads' traced draws wait on.
+      lock.unlock();
+      loader->log("renodx_attila64: LOD callers, one frame: grass %llu, other %llu (%llu past the table), second-class "
+                  "joins since start %u (a model counts again after the game sets it up again)%s",
+                  static_cast<unsigned long long>(grass_calls), static_cast<unsigned long long>(other_calls),
+                  static_cast<unsigned long long>(past_table_calls),
+                  model_lods::second_class_joins.load(std::memory_order_relaxed), callers.data());
+    }
   }
-  const uint8_t* scaled_model = model_lods::Scale(node, *model, ActiveScale(SCALE_GRASS_LOD), &block.notices);
+  const uint8_t* scaled_model = nullptr;
+  if ((return_address - GRASS_CELL_LOOP) < GRASS_CELL_LOOP_BYTES) {
+    if (!GrassRowRuns()) {
+      [[clang::musttail]] return original(node, model, transform, clip, params, flag);
+    }
+    if (node == cells_node.load(std::memory_order_relaxed)) {
+      scaled_model = model_lods::NodeModel(node, *model);
+    } else {
+      scaled_model = model_lods::Scale(node, *model, model_lods::CLASS_GRASS, LodClassScales(), &block.notices);
+    }
+  } else {
+    if ((block.rows_applied & RowBit(ROW_GRASS)) == 0) {
+      [[clang::musttail]] return original(node, model, transform, clip, params, flag);
+    }
+    const model_lods::ClassScales class_scales = LodClassScales();
+    if (!objects_scaled.load(std::memory_order_relaxed)) {
+      if (class_scales[model_lods::CLASS_OBJECT] == 1.f) {
+        [[clang::musttail]] return original(node, model, transform, clip, params, flag);
+      }
+      objects_scaled.store(true, std::memory_order_relaxed);
+    }
+    scaled_model = model_lods::Scale(node, *model, model_lods::CLASS_OBJECT, class_scales, &block.notices);
+  }
   if (scaled_model != nullptr && grass_draw_code_read.load(std::memory_order_relaxed)
       && camera_getters_read.load(std::memory_order_relaxed)) {
     const uint8_t* scene = nullptr;
@@ -676,7 +791,7 @@ static ATTILA64_GAME_CALL void* CampaignTreeEntry(const uint8_t* node, const uin
     campaign_trees_scaled.store(true, std::memory_order_relaxed);
   }
   if (campaign_trees_scaled.load(std::memory_order_relaxed)) {
-    model_lods::Scale(node, *model, ActiveScale(SCALE_CAMPAIGN_TREES), &block.notices);
+    model_lods::Scale(node, *model, model_lods::CLASS_CAMPAIGN_TREE, LodClassScales(), &block.notices);
   }
   [[clang::musttail]] return reinterpret_cast<CampaignTreeFn>(originals[LABEL_CAMPAIGN_TREE_ENTRY])(
       node, model, position, fourth, fifth, sixth, first_float, second_float);

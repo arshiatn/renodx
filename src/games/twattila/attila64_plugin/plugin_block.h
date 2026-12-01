@@ -72,7 +72,7 @@ enum Row : uint32_t {
   ROW_UNIT_LOD,        // the unit LOD distances: Unit Detail and the animation, variety and footstep rows (scales 0-16)
   ROW_MODEL_DETAIL,    // Model Detail Distance (scale 17)
   ROW_SHADOW_MAP,      // Shadow Map Size and Two Shadow Cascades Under Rays: code patches at init, restart-only
-  ROW_GRASS,           // Grass Detail Distance and Grass Density (scales 19-21)
+  ROW_GRASS,           // Grass Detail Distance and Grass Density (scales 19-21), the other callers' LODs (24)
   ROW_GRASS_CELLS,     // the grass cell radius (scales 19 and 20)
   ROW_CAMPAIGN_TREES,  // Campaign Tree Detail Distance (scale 18)
   ROW_SPRITES,         // Small Soldiers as Sprites, Sprite Size and Dead Unit Detail (scales 22 and 23)
@@ -203,8 +203,9 @@ struct TweakSlot {
 inline constexpr uint32_t NOTICE_REST_PACK = 1u << 0;         // the game packed the rest of a big battle's animation
 inline constexpr uint32_t NOTICE_MODEL_TABLE_FULL = 1u << 1;  // models past the LOD table keep the game's distances
 
-// One live multiplier each; bit s of scales_active = scales[s] is not NEUTRAL_SCALES[s]. Slots 24-31 are reserved
-// (neutral, bit clear): a later plugin reads a new scale without a v3, and an older add-on leaves it neutral.
+// One live multiplier each; bit s of scales_active = scales[s] is not NEUTRAL_SCALES[s]. Slots 25-30 are reserved
+// (neutral, bit clear): a later plugin reads a new scale without a v3, and an older add-on leaves it neutral. The
+// hooks test a scale's bit, never its value against their own neutral table.
 enum Scale : uint32_t {
   SCALE_UNIT_LOD = 0,       // 0-16: the unit LOD table's entries 0-16 (17, the cap, is kept)
   SCALE_MODEL_DETAIL = 17,  // the key x 1 / s^2
@@ -214,12 +215,19 @@ enum Scale : uint32_t {
   SCALE_GRASS_DENSITY,
   SCALE_SPRITE_DISTANCE,  // metres per metre of soldier height; 0 = off
   SCALE_DEAD_UNITS,
+  // s^2 for the grass draw's callers other than the grass cell loop (buildings, props, decals, campaign callers);
+  // 0 = follows SCALE_GRASS_LOD (an older add-on keeps today's picture).
+  SCALE_OBJECT_LOD = 24,
+  // The LOD Caller Trace: not 0 for one frame = the grass draw counts its callers, one log line after it.
+  SCALE_CALLER_TRACE = 31,
   SCALE_COUNT = 32
 };
 inline constexpr auto NEUTRAL_SCALES = [] {
   std::array<float, SCALE_COUNT> neutral = {};
   neutral.fill(1.0f);
   neutral[SCALE_SPRITE_DISTANCE] = 0.0f;
+  neutral[SCALE_OBJECT_LOD] = 0.0f;
+  neutral[SCALE_CALLER_TRACE] = 0.0f;
   return neutral;
 }();
 
