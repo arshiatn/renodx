@@ -26,6 +26,19 @@
 // locking order: the thread's own cache, the shared lock, the exclusive lock. No allocation; nothing here throws.
 namespace twattila::attila64_plugin::model_lods {
 
+// Who draws a model, each with a scale of its own. A model drawn by several classes takes the larger of their scales
+// (ours, pkgb M03: two scales written into one model would fight; the larger errs to more detail). The game registers
+// a model by its file name alone, so one file in a grass list and in a building list is one model (census pkgbc D3).
+enum ModelClass : uint32_t {
+  CLASS_GRASS,          // the grass cell loop's draws
+  CLASS_OBJECT,         // every other caller of the grass draw: buildings, props, terrain decals, campaign callers
+  CLASS_CAMPAIGN_TREE,  // the campaign map's tree draw
+  CLASS_COUNT
+};
+using ClassScales = std::array<float, CLASS_COUNT>;
+// The models a second class reached while their values held (for the LOD caller trace's line).
+static std::atomic<uint32_t> models_of_two_classes = 0;
+
 // A scene node's models, a model's LOD entries (pointers), and an entry's fields, as the game's code reads them.
 inline constexpr size_t NODE_MODEL_COUNT = 0x34;
 inline constexpr size_t NODE_MODELS = 0x38;
@@ -39,6 +52,7 @@ inline constexpr uint32_t MAX_MODEL_LODS = 8;
 struct Model {
   uintptr_t model = 0;                                // its address; 0: a free slot
   uint32_t count = 0;
+  uint32_t classes = 0;                               // a bit (1 << ModelClass) per class since its values were set
   std::array<uint32_t, MAX_MODEL_LODS> game = {};     // the game's distances squared, as bits
   std::array<uint32_t, MAX_MODEL_LODS> written = {};  // the scaled ones written over them
 };
@@ -64,24 +78,33 @@ static_assert(std::is_trivially_destructible_v<Stripe>);
 // the same scale needs nothing and no lock. 512 entries as on 32-bit (twice the grass models, the trees beside them).
 struct CachedModel {
   const uint8_t* model = nullptr;
-  float scale = 0.f;
+  float scale = 0.f;  // the larger scale of `classes`, as written
   uint32_t count = 0;
+  uint32_t classes = 0;
   std::array<uint32_t, MAX_MODEL_LODS> written = {};
   bool stripe_full = false;  // the model found its stripe full: it keeps the game's distances for good
 };
 inline constexpr uint32_t CACHED_MODEL_BITS = 9;
 static thread_local std::array<CachedModel, size_t{1} << CACHED_MODEL_BITS> cached_models;
 
-// The node's model `index`: its LOD distances (squared) x `scale` (squared). Returns the model; nullptr: none at
-// `index`. A model that finds its stripe full keeps the game's distances and leaves NOTICE_MODEL_TABLE_FULL.
-static const uint8_t* Scale(const uint8_t* node, uint32_t index, float scale, std::atomic<uint32_t>* notices) noexcept {
+// The node's model `index`, as the game's draws take it; nullptr: none at `index`.
+static const uint8_t* NodeModel(const uint8_t* node, uint32_t index) noexcept {
   uint32_t model_count = 0;
   std::memcpy(&model_count, node + NODE_MODEL_COUNT, sizeof(model_count));
   if (index >= model_count) return nullptr;
   const uint8_t* const* models = nullptr;
   std::memcpy(&models, node + NODE_MODELS, sizeof(models));
-  const uint8_t* model = models[index];
+  return models[index];
+}
+
+// The node's model `index`, drawn by `model_class`: its LOD distances (squared) x the larger scale (squared) of the
+// classes that drew it since its values were set. Returns the model; nullptr: none at `index`. A model that finds its
+// stripe full keeps the game's distances and leaves NOTICE_MODEL_TABLE_FULL.
+static const uint8_t* Scale(const uint8_t* node, uint32_t index, ModelClass model_class, const ClassScales& class_scales,
+                            std::atomic<uint32_t>* notices) noexcept {
+  const uint8_t* model = NodeModel(node, index);
   if (model == nullptr) return nullptr;
+  const uint32_t class_bit = 1u << model_class;
   const auto key = reinterpret_cast<uintptr_t>(model);
   const uint32_t hash = static_cast<uint32_t>(key >> 4) * 0x9E3779B1u;
   CachedModel& cached = cached_models[hash >> (32 - CACHED_MODEL_BITS)];
@@ -98,10 +121,23 @@ static const uint8_t* Scale(const uint8_t* node, uint32_t index, float scale, st
     }
     return true;
   };
-  if (cached.model == model && cached.scale == scale && cached.count == count && holds(cached.written)) return model;
+  const auto larger_scale = [&](uint32_t classes) {
+    float scale = 0.f;
+    for (uint32_t each = 0; each < CLASS_COUNT; ++each) {
+      if ((classes & (1u << each)) != 0) {
+        scale = std::max(scale, class_scales[each]);
+      }
+    }
+    return scale;
+  };
+  // Another class's write shows as a failed holds(), as any other change does.
+  if (cached.model == model && (cached.classes & class_bit) != 0 && cached.count == count
+      && cached.scale == larger_scale(cached.classes) && holds(cached.written)) {
+    return model;
+  }
 
   // An infinite distance stays infinite and a NaN is kept; x 1 is the game's bits.
-  const auto scaled = [&](uint32_t game_bits) {
+  const auto scaled = [](uint32_t game_bits, float scale) {
     const auto game = std::bit_cast<float>(game_bits);
     return ((game < FLT_MAX) ? std::bit_cast<uint32_t>(std::min(game * scale, FLT_MAX)) : game_bits);
   };
@@ -131,12 +167,14 @@ static const uint8_t* Scale(const uint8_t* node, uint32_t index, float scale, st
       leave_notice();
       return model;
     }
-    bool settled = (found->model == key && found->count == count && holds(found->written));
+    bool settled = (found->model == key && found->count == count && (found->classes & class_bit) != 0
+                    && holds(found->written));
+    const float scale = larger_scale(found->classes);
     for (uint32_t lod = 0; settled && lod < count; ++lod) {
-      settled = (found->written[lod] == scaled(found->game[lod]));
+      settled = (found->written[lod] == scaled(found->game[lod], scale));
     }
     if (settled) {
-      cached = {.model = model, .scale = scale, .count = count, .written = found->written};
+      cached = {.model = model, .scale = scale, .count = count, .classes = found->classes, .written = found->written};
       return model;
     }
   }
@@ -149,20 +187,31 @@ static const uint8_t* Scale(const uint8_t* node, uint32_t index, float scale, st
     return model;
   }
   const bool every_value_is_the_games = (slot->model != key || slot->count != count);
-  slot->model = key;
-  slot->count = count;
+  std::array<uint32_t, MAX_MODEL_LODS> found_bits = {};
+  bool values_set_again = every_value_is_the_games;
   for (uint32_t lod = 0; lod < count; ++lod) {
-    uint32_t bits = 0;
-    std::memcpy(&bits, lods[lod] + LOD_DISTANCE_SQUARED, sizeof(bits));
-    if (every_value_is_the_games || bits != slot->written[lod]) {
-      slot->game[lod] = bits;
-    }
-    slot->written[lod] = scaled(slot->game[lod]);
-    if (slot->written[lod] != bits) {
-      std::memcpy(lods[lod] + LOD_DISTANCE_SQUARED, &slot->written[lod], sizeof(bits));
+    std::memcpy(&found_bits[lod], lods[lod] + LOD_DISTANCE_SQUARED, sizeof(uint32_t));
+    if (every_value_is_the_games || found_bits[lod] != slot->written[lod]) {
+      slot->game[lod] = found_bits[lod];
+      values_set_again = true;
     }
   }
-  cached = {.model = model, .scale = scale, .count = count, .written = slot->written};
+  // Values the game set again start with the caller's class alone: the classes before drew the old setup.
+  const uint32_t classes = (values_set_again ? class_bit : (slot->classes | class_bit));
+  if (std::popcount(slot->classes) == 1 && std::popcount(classes) > 1) {
+    models_of_two_classes.fetch_add(1, std::memory_order_relaxed);
+  }
+  slot->model = key;
+  slot->count = count;
+  slot->classes = classes;
+  const float scale = larger_scale(classes);
+  for (uint32_t lod = 0; lod < count; ++lod) {
+    slot->written[lod] = scaled(slot->game[lod], scale);
+    if (slot->written[lod] != found_bits[lod]) {
+      std::memcpy(lods[lod] + LOD_DISTANCE_SQUARED, &slot->written[lod], sizeof(uint32_t));
+    }
+  }
+  cached = {.model = model, .scale = scale, .count = count, .classes = classes, .written = slot->written};
   return model;
 }
 

@@ -472,6 +472,8 @@ int wmain(int argc, wchar_t** argv) {
   constexpr uintptr_t GRASS_UPDATE_CALL = CALLER_THUNKS + 0x200 + CALLER_CALL_OFFSET;
   constexpr uintptr_t GRASS_DRAW_CALL = CALLER_THUNKS + 0x300 + CALLER_CALL_OFFSET;
   constexpr uintptr_t CAMPAIGN_TREE_CALL = CALLER_THUNKS + 0x400 + CALLER_CALL_OFFSET;
+  // A grass draw from inside the grass cell loop, its return address the game's (its call is `call rbx`, 2 bytes).
+  constexpr uintptr_t CELL_LOOP_DRAW_CALL = 0x33fd9a4 - 5;
   // The cell's caller is its own: it passes the 48 bytes of clip state it got on the stack on (six qwords copied down).
   constexpr uintptr_t GRASS_CELL_CALLER = CALLER_THUNKS + 0x500;
   constexpr uintptr_t GRASS_CELL_CALL = GRASS_CELL_CALLER + 4 + (6 * 10);
@@ -557,6 +559,7 @@ int wmain(int argc, wchar_t** argv) {
     }
     WriteCaller(GRASS_UPDATE_CALL, SITES[LABEL_GRASS_UPDATE_ENTRY].address);
     WriteCaller(GRASS_DRAW_CALL, SITES[LABEL_GRASS_DRAW_ENTRY].address);
+    WriteCaller(CELL_LOOP_DRAW_CALL, SITES[LABEL_GRASS_DRAW_ENTRY].address);
     WriteCaller(CAMPAIGN_TREE_CALL, SITES[LABEL_CAMPAIGN_TREE_ENTRY].address);
     std::vector<uint8_t> cell_caller = {0x48, 0x83, 0xec, 0x38};  // sub rsp, 0x38
     for (uint8_t qword = 0; qword < 6; ++qword) {
@@ -934,7 +937,9 @@ int wmain(int argc, wchar_t** argv) {
   };
   // One instance of model `index`, `distance` metres from the camera; true when the game's draw ran as a tail call with
   // its whole registers (`reaches_game`), or did not run at all.
-  const auto grass_draw_once = [&](uint32_t index, float distance, float bias, bool reaches_game) {
+  // The same through the caller whose call sits at `call` (the class is the caller's function), of `draw_node`.
+  const auto draw_from = [&](uintptr_t call, const uint8_t* draw_node, uint32_t index, float distance, float bias,
+                             bool reaches_game) {
     forget_callee_saved();
     const uint32_t calls_before = grass_draw_record->calls;
     grass_draw_record->arguments = {};
@@ -945,14 +950,21 @@ int wmain(int argc, wchar_t** argv) {
     transform[11] = camera_position[2];
     std::array<uint8_t, 0x20> params = {};
     put(params.data(), PARAMS_BIAS, bias);
-    grass_draw(model_node.data(), &index, transform.data(), reinterpret_cast<void*>(0x4444), params.data(), 0x6666000000000001);
+    reinterpret_cast<GrassDrawFn>(call - CALLER_CALL_OFFSET)(draw_node, &index, transform.data(), reinterpret_cast<void*>(0x4444),
+                                                             params.data(), 0x6666000000000001);
     if (!reaches_game) return callee_saved_kept() && grass_draw_record->calls == calls_before;
-    return callee_saved_kept() && grass_draw_record->calls == calls_before + 1
-           && grass_draw_record->return_address == GRASS_DRAW_CALL + 5
+    return callee_saved_kept() && grass_draw_record->calls == calls_before + 1 && grass_draw_record->return_address == call + 5
            && grass_draw_record->arguments
-                  == std::array<uint64_t, 6>{reinterpret_cast<uint64_t>(model_node.data()), reinterpret_cast<uint64_t>(&index),
+                  == std::array<uint64_t, 6>{reinterpret_cast<uint64_t>(draw_node), reinterpret_cast<uint64_t>(&index),
                                              reinterpret_cast<uint64_t>(transform.data()), 0x4444,
                                              reinterpret_cast<uint64_t>(params.data()), 0x6666000000000001};
+  };
+  const auto grass_draw_once = [&](uint32_t index, float distance, float bias, bool reaches_game) {
+    return draw_from(GRASS_DRAW_CALL, model_node.data(), index, distance, bias, reaches_game);
+  };
+  // From the grass cell loop: its one call's return address (the game's 0x33fd9a4).
+  const auto cell_draw_once = [&](const uint8_t* draw_node, uint32_t index, float distance, float bias, bool reaches_game) {
+    return draw_from(CELL_LOOP_DRAW_CALL, draw_node, index, distance, bias, reaches_game);
   };
   // One cell whose records have these slots; true when the game's loop ran as a tail call with the registers and the
   // clip state as they came and `expected` as its radius squared, bit for bit.
@@ -1235,6 +1247,86 @@ int wmain(int argc, wchar_t** argv) {
            "grass: back at 1x, the game's bits in the scrub and in every LOD");
     Expect(grass_draw_once(1, 20.f, 0.f, true) && grass_draw_once(1, 50.f, 0.f, false) && lods_are({2500.f, 10000.f, 900.f, 1.0e6f, 90000.f}),
            "grass draw: back at 1x, the game's own pick; a draw the game would return from is still left out");
+
+    // The cell loop's draws (the grass class) of the node the scrub's update has just scaled skip the model table: a
+    // value the game set after the update is the draw's as it is, until the next update. Another node's draw from the
+    // loop still scales its model.
+    {
+      set_scale(shared, SCALE_GRASS_LOD, 4.f);
+      constexpr std::array<float, 5> AT_4X = {10000.f, 40000.f, 3600.f, 4.0e6f, 90000.f};
+      Expect(grass_update_once() && lods_are(AT_4X) && cell_draw_once(model_node.data(), 1, 50.f, 0.f, true)
+                 && cell_draw_once(model_node.data(), 1, 70.f, 0.f, false),
+             "cell loop draw: the update's node, drawn inside the scaled LOD, past it left out");
+      put(lod_entries[2].data(), model_lods::LOD_DISTANCE_SQUARED, 900.f);
+      Expect(cell_draw_once(model_node.data(), 1, 50.f, 0.f, false) && lods_are({10000.f, 40000.f, 900.f, 4.0e6f, 90000.f}),
+             "cell loop draw: the update's node, the model as it is (no table)");
+      Expect(grass_update_once() && lods_are(AT_4X) && cell_draw_once(model_node.data(), 1, 50.f, 0.f, true),
+             "cell loop draw: the next update scales the value the game set again");
+      std::array<uint8_t, 0xea0> other_node = model_node;
+      put(lod_entries[2].data(), model_lods::LOD_DISTANCE_SQUARED, 900.f);
+      Expect(cell_draw_once(other_node.data(), 1, 50.f, 0.f, true) && lods_are(AT_4X),
+             "cell loop draw: another node than the update's, its model scaled through the table");
+      // The loop's range by its last byte: a return address there is the grass class, the next byte's the other one
+      // (which scales through the table).
+      for (const auto& [return_address, grass] : {std::pair{uintptr_t{0x33fd9cb}, true}, std::pair{uintptr_t{0x33fd9cc}, false}}) {
+        WriteCaller(return_address - 5, SITES[LABEL_GRASS_DRAW_ENTRY].address);
+        put(lod_entries[2].data(), model_lods::LOD_DISTANCE_SQUARED, 900.f);
+        Expect(draw_from(return_address - 5, model_node.data(), 1, 50.f, 0.f, !grass)
+                   && lods_are(grass ? std::array<float, 5>{10000.f, 40000.f, 900.f, 4.0e6f, 90000.f} : AT_4X),
+               (grass ? "cell loop draw: a return address at the loop's last byte is the grass class"
+                      : "cell loop draw: a return address past the loop is the other class"));
+        grass_update_once();
+      }
+      WriteCaller(CELL_LOOP_DRAW_CALL, SITES[LABEL_GRASS_DRAW_ENTRY].address);
+
+      // The other class: its own scale while its bit is set (1x keeps the game's LODs of a model of its own), Grass
+      // Distance while it is clear (its value not read); a model both classes draw takes the larger scale.
+      set_scale(shared, SCALE_OBJECT_LOD, 1.f);
+      Expect(grass_draw_once(2, 100.f, 0.f, true) && lods_are(AT_4X),
+             "other class: its row at 1x, a model of its own keeps the game's LODs under Grass Distance 4x");
+      shared->scales_active.fetch_and(~(1u << SCALE_OBJECT_LOD));
+      shared->scales[SCALE_OBJECT_LOD].store(2.f);
+      Expect(grass_draw_once(2, 100.f, 0.f, true) && lods_are({10000.f, 40000.f, 3600.f, 4.0e6f, 360000.f}),
+             "other class: its bit clear, Grass Distance (its value is not read)");
+      set_scale(shared, SCALE_OBJECT_LOD, 2.f);
+      Expect(grass_draw_once(2, 100.f, 0.f, true) && lods_are({10000.f, 40000.f, 3600.f, 4.0e6f, 180000.f}),
+             "other class: its row at 2x");
+      set_scale(shared, SCALE_OBJECT_LOD, 8.f);
+      Expect(grass_draw_once(1, 50.f, 0.f, true) && lods_are({10000.f, 40000.f, 7200.f, 8.0e6f, 180000.f})
+                 && grass_update_once() && lods_are({10000.f, 40000.f, 7200.f, 8.0e6f, 180000.f})
+                 && cell_draw_once(model_node.data(), 1, 80.f, 0.f, true),
+             "both classes on one model: the larger scale, whichever drew last");
+
+      // The LOD Caller Trace: one line for the calls while its bit was set, at the first call after it cleared.
+      const auto last_line = [&] {
+        const std::shared_lock lock(log_mutex);
+        return log_lines.back();
+      };
+      const auto line_count = [&] {
+        const std::shared_lock lock(log_mutex);
+        return log_lines.size();
+      };
+      set_scale(shared, SCALE_CALLER_TRACE, 1.f);
+      cell_draw_once(model_node.data(), 1, 50.f, 0.f, true);
+      cell_draw_once(model_node.data(), 1, 50.f, 0.f, true);
+      grass_draw_once(1, 50.f, 0.f, true);
+      const size_t lines_traced = line_count();
+      set_scale(shared, SCALE_CALLER_TRACE, 0.f);
+      cell_draw_once(model_node.data(), 1, 50.f, 0.f, true);
+      const std::string line = last_line();
+      Expect(line_count() == lines_traced + 1
+                 && line.find("LOD callers, one frame: grass 2, other 1 (0 past the table)") != std::string::npos
+                 && line.find("0x33fd9a4 grass 2") != std::string::npos,
+             "caller trace: one line, the calls by class and by return address");
+      cell_draw_once(model_node.data(), 1, 50.f, 0.f, true);
+      Expect(line_count() == lines_traced + 1, "caller trace: no line without a trace");
+
+      set_scale(shared, SCALE_GRASS_LOD, 1.f);
+      set_scale(shared, SCALE_OBJECT_LOD, 0.f);
+      Expect(grass_update_once() && grass_draw_once(2, 100.f, 0.f, true)
+                 && lods_are({2500.f, 10000.f, 900.f, 1.0e6f, 90000.f}) && shared->scales_active.load() == 0,
+             "classes: back at 1x, the game's bits");
+    }
 
     // Two scrubs updating in turn, each with its own state: neither's written radius or bias is ever taken for the
     // game's (the bias would grow by scale / density at every turn).

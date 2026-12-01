@@ -74,6 +74,10 @@ struct FakeNode {
 
 int main() {
   std::atomic<uint32_t> notices = 0;
+  // Most cases are one class's: the cell loop's grass draws.
+  const auto scale_grass = [&](const uint8_t* node, uint32_t index, float scale) {
+    return model_lods::Scale(node, index, model_lods::CLASS_GRASS, {scale, 1.f, 1.f}, &notices);
+  };
 
   // One model: its first scaling, the same scale again, a value the game set again, back at 1x.
   {
@@ -82,36 +86,77 @@ int main() {
     fake.Set(0, 0, 100.f);
     fake.Set(0, 1, 400.f);
     fake.Set(0, 2, 900.f);
-    Expect(model_lods::Scale(fake.node.data(), 0, 4.f, &notices) == fake.list[0] && fake.Holds(0, 0, 400.f)
+    Expect(scale_grass(fake.node.data(), 0, 4.f) == fake.list[0] && fake.Holds(0, 0, 400.f)
                && fake.Holds(0, 1, 1600.f) && fake.Holds(0, 2, 3600.f),
            "a model's first scaling: each distance x the scale, the model back");
-    Expect(model_lods::Scale(fake.node.data(), 2, 4.f, &notices) == nullptr
-               && model_lods::Scale(fake.node.data(), 1, 4.f, &notices) == nullptr,
+    Expect(scale_grass(fake.node.data(), 2, 4.f) == nullptr
+               && scale_grass(fake.node.data(), 1, 4.f) == nullptr,
            "no model at the index: nullptr");
-    Expect(model_lods::Scale(fake.node.data(), 0, 4.f, &notices) == fake.list[0] && fake.Holds(0, 0, 400.f)
+    Expect(scale_grass(fake.node.data(), 0, 4.f) == fake.list[0] && fake.Holds(0, 0, 400.f)
                && fake.Holds(0, 1, 1600.f) && fake.Holds(0, 2, 3600.f),
            "the same scale again writes nothing new");
-    Expect(model_lods::Scale(fake.node.data(), 0, 2.f, &notices) == fake.list[0] && fake.Holds(0, 0, 200.f)
+    Expect(scale_grass(fake.node.data(), 0, 2.f) == fake.list[0] && fake.Holds(0, 0, 200.f)
                && fake.Holds(0, 1, 800.f) && fake.Holds(0, 2, 1800.f),
            "another scale: from the game's values, not from the written ones");
     fake.Set(0, 1, 250.f);
-    Expect(model_lods::Scale(fake.node.data(), 0, 2.f, &notices) == fake.list[0] && fake.Holds(0, 0, 200.f)
+    Expect(scale_grass(fake.node.data(), 0, 2.f) == fake.list[0] && fake.Holds(0, 0, 200.f)
                && fake.Holds(0, 1, 500.f) && fake.Holds(0, 2, 1800.f),
            "a value the game set again is the new base, the others keep theirs");
-    Expect(model_lods::Scale(fake.node.data(), 0, 1.f, &notices) == fake.list[0] && fake.Holds(0, 0, 100.f)
+    Expect(scale_grass(fake.node.data(), 0, 1.f) == fake.list[0] && fake.Holds(0, 0, 100.f)
                && fake.Holds(0, 1, 250.f) && fake.Holds(0, 2, 900.f),
            "back at 1x: the game's bits");
     // The game builds the model again with another count: every value found then is the game's.
-    model_lods::Scale(fake.node.data(), 0, 2.f, &notices);
+    scale_grass(fake.node.data(), 0, 2.f);
     fake.SetCount(0, 2);
     fake.Set(0, 0, 200.f);
     fake.Set(0, 1, 50.f);
-    Expect(model_lods::Scale(fake.node.data(), 0, 2.f, &notices) == fake.list[0] && fake.Holds(0, 0, 400.f)
+    Expect(scale_grass(fake.node.data(), 0, 2.f) == fake.list[0] && fake.Holds(0, 0, 400.f)
                && fake.Holds(0, 1, 100.f) && fake.Holds(0, 2, 1800.f),
            "another LOD count: every value is the game's again, even one equal to the last written");
-    Expect(model_lods::Scale(fake.node.data(), 0, 1.f, &notices) == fake.list[0] && fake.Holds(0, 0, 200.f)
+    Expect(scale_grass(fake.node.data(), 0, 1.f) == fake.list[0] && fake.Holds(0, 0, 200.f)
                && fake.Holds(0, 1, 50.f),
            "another LOD count: back at 1x");
+  }
+
+  // The classes: a model drawn by two takes the larger of their scales, whichever drew last; values the game set again
+  // start with the caller's class alone; a model of one class takes that class's scale only.
+  {
+    FakeNode fake(2, 2);
+    fake.Set(0, 0, 100.f);
+    fake.Set(0, 1, 400.f);
+    fake.Set(1, 0, 100.f);
+    const auto scale_as = [&](uint32_t index, model_lods::ModelClass model_class, const model_lods::ClassScales& scales) {
+      return model_lods::Scale(fake.node.data(), index, model_class, scales, &notices);
+    };
+    Expect(scale_as(0, model_lods::CLASS_GRASS, {4.f, 2.f, 1.f}) == fake.list[0] && fake.Holds(0, 0, 400.f)
+               && fake.Holds(0, 1, 1600.f) && model_lods::models_of_two_classes.load() == 0,
+           "classes: grass alone, its own scale (the other class's smaller one is not seen)");
+    Expect(scale_as(0, model_lods::CLASS_OBJECT, {4.f, 2.f, 1.f}) == fake.list[0] && fake.Holds(0, 0, 400.f)
+               && fake.Holds(0, 1, 1600.f) && model_lods::models_of_two_classes.load() == 1,
+           "classes: the other class draws a grass model with a smaller scale, the larger stays");
+    Expect(scale_as(0, model_lods::CLASS_OBJECT, {4.f, 8.f, 1.f}) == fake.list[0] && fake.Holds(0, 0, 800.f)
+               && fake.Holds(0, 1, 3200.f),
+           "classes: the other class's scale grows past grass's, the larger is written");
+    Expect(scale_as(0, model_lods::CLASS_GRASS, {4.f, 8.f, 1.f}) == fake.list[0] && fake.Holds(0, 0, 800.f)
+               && fake.Holds(0, 1, 3200.f),
+           "classes: grass draws it again, the larger stays (not the last writer's)");
+    Expect(scale_as(0, model_lods::CLASS_GRASS, {2.f, 1.f, 1.f}) == fake.list[0] && fake.Holds(0, 0, 200.f)
+               && fake.Holds(0, 1, 800.f),
+           "classes: both scales lower, the larger of the new ones, from the game's values");
+    fake.Set(0, 0, 50.f);
+    Expect(scale_as(0, model_lods::CLASS_GRASS, {2.f, 8.f, 1.f}) == fake.list[0] && fake.Holds(0, 0, 100.f)
+               && fake.Holds(0, 1, 800.f),
+           "classes: a value the game set again, the caller's class alone");
+    Expect(scale_as(0, model_lods::CLASS_OBJECT, {2.f, 8.f, 1.f}) == fake.list[0] && fake.Holds(0, 0, 400.f)
+               && fake.Holds(0, 1, 3200.f) && model_lods::models_of_two_classes.load() == 2,
+           "classes: the other class again after the reset, the larger again");
+    Expect(scale_as(1, model_lods::CLASS_OBJECT, {4.f, 1.f, 1.f}) == fake.list[1] && fake.Holds(1, 0, 100.f)
+               && scale_as(1, model_lods::CLASS_CAMPAIGN_TREE, {4.f, 1.f, 3.f}) == fake.list[1] && fake.Holds(1, 0, 300.f),
+           "classes: a model of the other class alone keeps its 1x under a larger grass scale; a tree class's 3x");
+    Expect(scale_as(0, model_lods::CLASS_GRASS, {1.f, 1.f, 1.f}) == fake.list[0] && fake.Holds(0, 0, 50.f)
+               && fake.Holds(0, 1, 400.f) && scale_as(1, model_lods::CLASS_OBJECT, {1.f, 1.f, 1.f}) == fake.list[1]
+               && fake.Holds(1, 0, 100.f),
+           "classes: every class back at 1x, the game's bits");
   }
 
   // Entries past the eighth keep the game's distances; distances that are no finite range stay as they are.
@@ -120,7 +165,7 @@ int main() {
     for (uint32_t lod = 0; lod < 10; ++lod) {
       fake.Set(0, lod, 10.f + static_cast<float>(lod));
     }
-    model_lods::Scale(fake.node.data(), 0, 4.f, &notices);
+    scale_grass(fake.node.data(), 0, 4.f);
     bool scaled = true;
     for (uint32_t lod = 0; lod < 10; ++lod) {
       scaled = scaled && fake.Holds(0, lod, (10.f + static_cast<float>(lod)) * ((lod < model_lods::MAX_MODEL_LODS) ? 4.f : 1.f));
@@ -134,11 +179,11 @@ int main() {
     fake.Set(1, 2, FLT_MAX);
     fake.Set(1, 3, 1.0e38f);
     fake.Set(1, 4, 0.f);
-    model_lods::Scale(fake.node.data(), 1, 4.f, &notices);
+    scale_grass(fake.node.data(), 1, 4.f);
     Expect(fake.Holds(1, 0, std::numeric_limits<float>::infinity()) && fake.Bits(1, 1) == nan_bits && fake.Holds(1, 2, FLT_MAX)
                && fake.Holds(1, 3, FLT_MAX) && fake.Holds(1, 4, 0.f),
            "infinity, a NaN and the largest float stay; a product past the largest float stops there");
-    model_lods::Scale(fake.node.data(), 1, 1.f, &notices);
+    scale_grass(fake.node.data(), 1, 1.f);
     Expect(fake.Holds(1, 0, std::numeric_limits<float>::infinity()) && fake.Bits(1, 1) == nan_bits && fake.Holds(1, 2, FLT_MAX)
                && fake.Holds(1, 3, 1.0e38f) && fake.Holds(1, 4, 0.f),
            "back at 1x: the clamped distance is the game's again");
@@ -165,7 +210,7 @@ int main() {
         }
         for (int repeat = 0; repeat < PASSES; ++repeat) {
           for (size_t model = 0; model < MODELS; ++model) {
-            model_lods::Scale(fake.node.data(), static_cast<uint32_t>(reversed ? (MODELS - 1 - model) : model), scale, &notices);
+            scale_grass(fake.node.data(), static_cast<uint32_t>(reversed ? (MODELS - 1 - model) : model), scale);
           }
         }
       };
@@ -213,7 +258,7 @@ int main() {
     size_t scaled = 0;
     size_t kept = 0;
     for (size_t model = 0; model < MODELS; ++model) {
-      model_lods::Scale(fake.node.data(), static_cast<uint32_t>(model), 4.f, &notices);
+      scale_grass(fake.node.data(), static_cast<uint32_t>(model), 4.f);
       scaled += (fake.Holds(model, 0, 400.f) ? 1 : 0);
       kept += (fake.Holds(model, 0, 100.f) ? 1 : 0);
     }
@@ -239,14 +284,14 @@ int main() {
       std::atomic<bool> done_again = false;
       std::thread other([&] {
         for (size_t model = 0; model < MODELS; ++model) {
-          model_lods::Scale(fake.node.data(), static_cast<uint32_t>(model), 4.f, &notices);
+          scale_grass(fake.node.data(), static_cast<uint32_t>(model), 4.f);
         }
-        model_lods::Scale(fake.node.data(), static_cast<uint32_t>(last_kept), 4.f, &notices);
+        scale_grass(fake.node.data(), static_cast<uint32_t>(last_kept), 4.f);
         done = true;
         while (!all_exclusive.load()) {
           Sleep(1);
         }
-        model_lods::Scale(fake.node.data(), static_cast<uint32_t>(last_kept), 4.f, &notices);
+        scale_grass(fake.node.data(), static_cast<uint32_t>(last_kept), 4.f);
         done_again = true;
       });
       for (int waited = 0; waited < 5000 && !done.load(); ++waited) {
@@ -273,7 +318,7 @@ int main() {
     }
     size_t back = 0;
     for (size_t model = 0; model < MODELS; ++model) {
-      model_lods::Scale(fake.node.data(), static_cast<uint32_t>(model), 1.f, &notices);
+      scale_grass(fake.node.data(), static_cast<uint32_t>(model), 1.f);
       back += (fake.Holds(model, 0, 100.f) ? 1 : 0);
     }
     Expect(back == MODELS, "a full stripe: back at 1x, every model holds the game's bits");
