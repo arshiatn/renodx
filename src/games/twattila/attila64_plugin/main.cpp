@@ -387,9 +387,9 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
   };
   // The game code row, after the loop's rows have their code memory and before the sprite shadows row's step: when
   // the loader's page is full, only these two rows stay out. All of its stubs go into one piece of code memory, whole
-  // before the first site points at it, then the sites
-  // one by one; a site that fails ends the row (the loop below takes its earlier sites out again). With the add-on's
-  // value key 0 nothing is written and the row is in: its checks passed, and the key is the player's own.
+  // before the first site points at it, then the sites one by one; a site that fails ends the row (the loop below
+  // takes its earlier sites out again). With the add-on's value key 0 nothing is written and the row is in: its checks
+  // passed, and the key is the player's own.
   if ((block.rows_tried & RowBit(ROW_GAME_CODE)) != 0 && (block.rows_refused & RowBit(ROW_GAME_CODE)) == 0) {
     const bool stubs_wanted = values_int(INI_FASTER_GAME_CODE, FASTER_GAME_CODE_DEFAULT) != 0;
     Refusal row_refusal = REFUSAL_NONE;

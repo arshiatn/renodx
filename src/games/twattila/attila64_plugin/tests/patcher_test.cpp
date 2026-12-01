@@ -2351,7 +2351,8 @@ int wmain(int argc, wchar_t** argv) {
   const auto soldier_parts_lines = [] {
     const std::shared_lock lock(log_mutex);
     return std::ranges::count(
-        log_lines, std::string("renodx_attila64: soldier parts: the model detail row is not in, the soldier parts row stays out"));
+        log_lines,
+        std::string("renodx_attila64: soldier parts: the model detail row is not in, the soldier parts row stays out"));
   };
   // Every row of the fake game (the sites table says which).
   for (uint32_t row_index = 0; row_index < ROW_COUNT; ++row_index) {

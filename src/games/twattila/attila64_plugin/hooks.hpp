@@ -98,7 +98,7 @@ static_assert(SCALE_UNIT_LOD == 0, "the unit LOD scales start at bit 0 and at th
 // The unit LOD table's entry 16 and its scale: the units' shadow distance, which the add-on scales to 0 while its
 // Shadows Only skips their casters.
 inline constexpr uint32_t UNIT_SHADOW_DISTANCE = 16;
-static_assert(UNIT_SHADOW_DISTANCE < SCALE_MODEL_DETAIL);
+static_assert(UNIT_SHADOW_DISTANCE < SCALE_MODEL_DETAIL, "the units' shadow distance is one of the unit LOD scales");
 
 // The scrub: the scene node that draws a battle's grass and plants. Each frame it takes the cells of its quadtree
 // within `radius` metres of the camera; a cell's records (18 bytes each: a position, a slot of the scrub's models, a
@@ -461,9 +461,9 @@ static ATTILA64_GAME_CALL float* UnitLodEntry(float* distances, void* display, u
   LogFirstCall(LABEL_UNIT_LOD_ENTRY);
   const uint32_t active = block.scales_active.load(std::memory_order_relaxed) & UNIT_LOD_SCALES;
   // The sprite shadows row's switch (pkgb_addendum_s0c.md R01): on while the units' shadow distance is scaled to 0,
-  // which is the add-on's Shadows Only skipping their casters (only with the rays on). Off while the
-  // row is in rows_changed: a guard site or its held code changed after init, so the guards' results are no longer
-  // the game's. Stored on a change only: the guards' code shares its page.
+  // which is the add-on's Shadows Only skipping their casters (only with the rays on). Off while the row is in
+  // rows_changed: a guard site or its held code changed after init, so the guards' results are no longer the game's.
+  // Stored on a change only: the guards' code shares its page.
   if (shadow_guard_switch != nullptr) {
     const uint8_t casters_skipped =
         (((active & (1u << UNIT_SHADOW_DISTANCE)) != 0
