@@ -1405,6 +1405,9 @@
         - [x] fx1_ DONE 12-01 (R-597): p1b_1201 e21399f2b (S1 unlock before log, S2 counter -> second_class_joins, S3 tail-call
           test fails on the mutant, NITs; -Test -Elf 0 failures, 962 checks) + t1g_1201 43c601731 (SITE_CHECK test lines, NITs;
           937 checks). [ ] fk1_ Sonnet final RUNNING -> merge p1b_ then t1g_ (no run gate).
+        - [x] MERGED 12-01 (R-597): p1b_1201 61f7badb1 (fk1_ MERGE: unlock before log, rename safe, S3 test kills the mutant)
+          + t1g_1201 738ca6f33 (fk1_ MERGE WITH NITS: SITE_PATCH checks unchanged, CHECK added), patcher_test.cpp auto-merged.
+          [ ] combined plugin -Test -Elf build RUNNING (scratch\fk1_\merged_build.log). A3 item -> R-604 (+ impl_plan A3 row).
 ## Working with ATN
 - Very short answers, short code comments. Deliver changed files as a zip in `C:\Users\arshi\Downloads` (game folder
   at the zip root). Never push upstream. ATN tests in game and sends `ReShade.log` (next to `Ryse.exe`).
