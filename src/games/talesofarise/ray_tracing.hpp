@@ -21,6 +21,7 @@
 
 #include "../../utils/command_action.hpp"
 #include "../../utils/directx.hpp"
+#include "../../utils/pipeline.hpp"
 #include "../talesofarise_dlss/constant_mirror.hpp"
 #include "../talesofarise_dlss/matrix.hpp"
 #include "../talesofarise_dlss/native_state.hpp"
@@ -33,8 +34,9 @@
 // Arise's scene through the Total War helper (twattila/rt_core.hpp; renodx-tw-dlaa64.exe, its own D3D12 device), in
 // metres (Unreal's centimetres / 100). The scene: the depth prepass's draws into the scene depth (no target, depth
 // written): the opaque prepass's vertex shaders (rt_shadows::DEPTH_SHADERS; the characters' dynamic) and the masked
-// prepass's (rt_core's SceneCoverage: an alpha test at a texture coordinate as drawn or times a material register, at
-// the game's 0.3333, without the material's opacity factor; a dithered fade solid; the characters' by
+// prepass's (rt_shadows::MASKED_SHADERS' registers, else rt_core's SceneCoverage: an alpha test at a texture coordinate as
+// drawn or times a material register, the alpha times the material's opacity factor, at the game's 0.3333; a dithered
+// fade solid; the characters' by
 // rt_shadows::SKINNED_MASKED_SHADERS dynamic). The trace at Bandai's sun shadow mask (cs 0x2084C889: the scene depth at
 // t0, ScreenToShadow at b0 c28-c30, the View at b1): the camera (TranslatedWorldToClip c0-c3 and PreViewTranslation c62
 // in metres), the direction toward the sun (0x7A1E0D12's TowardSun, here on the CPU); then the traced sun at t40 for
@@ -73,6 +75,8 @@ constexpr uint32_t VIEW_SIZE = 122;
 constexpr uint32_t VIEW_ROWS = VIEW_SIZE + 1;
 constexpr uint32_t SCREEN_TO_SHADOW = 28;
 constexpr double CENTIMETRES = 100.0;
+// The masked prepass's clip value (0x7A1E0D11's ALPHA_CUTOFF, the in-process rays').
+constexpr float LEAF_CUTOFF = 0.3333f;
 
 // A traced texture copied to the scene depth's size (the lighting passes read it by UV, as the in-process rays'), the
 // render pixels at its top-left, and the frame it was copied.
@@ -128,7 +132,33 @@ inline bool SceneDraw(ID3D11DeviceContext* native, twattila::rt_scene::SceneShad
   }
   ComPtr<ID3D11PixelShader> pixel_shader;
   native->PSGetShader(pixel_shader.GetAddressOf(), nullptr, nullptr);
-  if (!pixel_shader || !twattila::rt_scene::SceneCoverage(native, shader)) return false;
+  if (!pixel_shader) return false;
+  // A listed masked prepass shader by its registers (the in-process rays' table: the UV's scale wherever its mul lies, and
+  // the opacity factor the alpha is multiplied by before the 0.3333 test); else its coverage as rt_core reads it.
+  const uint32_t pixel_hash = renodx::utils::pipeline::GetPipelineShaderHash({reinterpret_cast<uint64_t>(pixel_shader.Get())},
+                                                                              reshade::api::pipeline_stage::pixel_shader);
+  if (const auto masked = std::ranges::find(rt_shadows::MASKED_SHADERS, pixel_hash, &rt_shadows::MaskedShader::hash);
+      masked != rt_shadows::MASKED_SHADERS.end()) {
+    if (masked->opacity == rt_shadows::Opacity::NEVER) return false;
+    if (masked->opacity == rt_shadows::Opacity::MASK) {
+      shader->foliage = true;
+      shader->uv_semantic = "TEXCOORD";
+      shader->uv_semantic_index = masked->uv_index;
+      if (masked->uv_slot != rt_shadows::NO_REGISTER) {
+        shader->uv_scale_slot = masked->uv_slot;
+        shader->uv_scale_register = masked->uv_register;
+        shader->uv_scale_components = masked->uv_components;
+      }
+      if (masked->alpha_slot != rt_shadows::NO_REGISTER) {
+        shader->alpha_scale_slot = masked->alpha_slot;
+        shader->alpha_scale_register = masked->alpha_register;
+        shader->alpha_scale_component = masked->alpha_component;
+      }
+      shader->alpha_cutoff = LEAF_CUTOFF;
+    }
+  } else if (!twattila::rt_scene::SceneCoverage(native, shader)) {
+    return false;
+  }
   shader->dynamic = std::ranges::find(rt_shadows::SKINNED_MASKED_SHADERS, shader->hash) != rt_shadows::SKINNED_MASKED_SHADERS.end();
   return true;
 }
@@ -239,9 +269,9 @@ inline const twattila::rt_scene::Host HOST = {
     },
     .capture_camera = [](ID3D11DeviceContext*, twattila::rt_scene::Camera*) { return true; },
     .scene_draw = internal::SceneDraw,
-    // The masked prepass's clip value (0x7A1E0D11's, the in-process rays'), and its 37 masks read at the UV times a
-    // material register (rt_vertices.cs_5_0.hlsl's RT_VERTICES_UV_SCALES): in the scene, not left out.
-    .leaf_cutoff = 0.3333f,
+    // The masked prepass's clip value, and its 37 masks read at the UV times a material register (rt_vertices.cs_5_0.hlsl's
+    // RT_VERTICES_UV_SCALES) and their alpha times the opacity factor (rt_atlas): in the scene, not left out.
+    .leaf_cutoff = internal::LEAF_CUTOFF,
     .mask_uv_scales = true,
     .characters_dynamic = true,
 };
