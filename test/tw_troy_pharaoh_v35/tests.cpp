@@ -225,6 +225,8 @@ static Chain MakeChain(const char* name, const std::filesystem::path& embed, uin
   char file[32];
   Chain chain = {.name = name, .pharaoh = pharaoh, .handoff = tw_test::MakeScreenTarget(device.Get()),
                  .output = tw_test::MakeScreenTarget(device.Get())};
+  // t01 reads the handoff after its tile check: Run clears it to NaN after t01's draw instead.
+  chain.handoff.read_by_next_draw = true;
   std::snprintf(file, sizeof(file), "0x%08X.cso", t00);
   chain.tone_mapper = LoadPixelShader(embed / file);
   std::snprintf(file, sizeof(file), "0x%08X.cso", t01);
@@ -266,6 +268,7 @@ static std::vector<Float3> Run(const Chain& chain, const Injection& si) {
   second.views.back() = chain.handoff.view;
   std::vector<Float3> linear(WIDTH * HEIGHT);
   const auto output = Draw(chain.hdr_to_screen.Get(), second, chain.output);
+  tw_test::ClearToNaN(context.Get(), chain.handoff);
   for (size_t i = 0; i < output.size(); ++i) {
     for (int c = 0; c < 3; ++c) linear[i][c] = std::copysign(std::pow(std::abs(output[i][c]), 2.2f), output[i][c]);
   }
