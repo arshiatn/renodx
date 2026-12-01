@@ -21832,7 +21832,10 @@ heading text are in HANDOFF_ARCHIVE.md)
           'stream_particles || census', u2 counters, bindings restored, DO_NOT_WAIT read-back, one log line a census. Weight sums =
           two-word carry (2^-12 m^2; 64 B buffer vs 16+16 MB records). G0 byte-equal: Attila rt_smoke.h + smoke_map_list.h, Rome II
           smoke_map_list.h. Add-on amd64 ef2b6009 (61 warnings, none in new code). 3 declared deviations (3 #if blocks, emitters
-          >= 512 split, bool + out slice). 23 min / 90. kq5c_ (Opus xHigh key) RUNNING -> Sonnet High -> 3 runs (snow / fog / night1,
+          >= 512 split, bool + out slice). 23 min / 90. kq5c_ DONE 02:2x: GO, 0 MUST / 0 SHOULD, 8 NITs (scratch\kq5c_eview.md;
+          unset inert, b3 / u2 restored, carry exact < 2^53, eligible == wanted exact, G0 re-proven incl. vs 11-17 embeds; note:
+          'behaviours copied yes' = first particle draw's cb3 only, same assumption as smoke_map_list). fq5c_ (Sonnet High final)
+          RUNNING -> 3 runs (snow / fog / night1,
           RENODX_TW_SMOKE_CENSUS=60,12,10, ~12 GPU min, GPU lock, fresh backup).
           lr14_ DONE 01:3x (lastridenalysis\lr14_ours_rt_addon.md; ms/f LR1 / LR4 / LR3, LR2 = LR1 +-10 % est.): (1) object
           motion 1.25 / 0.04 / 0.03 (U1 / U1b, gate fired; AA cost, LR4 / LR3 ran AntiAliasing 0 -> LR4->LR1 delta = RT + AA). (2) RT
