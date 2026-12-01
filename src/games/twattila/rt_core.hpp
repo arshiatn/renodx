@@ -1284,12 +1284,12 @@ inline bool CheapFogAlone(const Settings& settings) {
               || settings.local_lights);
 }
 
-// The Denoiser at NRD is asked (RT_NRD) while Ray Reconstruction denoises nothing. Until a set's first evaluation answers,
-// the choice of it stands for it (as Configure: not with the fog's shadows alone): a set's first traced frame under RR asks
-// no NRD, the addon's own filters take that frame (R-639; before, the helper made REBLUR AO, bounce and reflection NRD there).
+// The Denoiser at NRD is asked (RT_NRD) while Ray Reconstruction denoises nothing. Until an evaluation since the set was
+// made (Release / Prepare) answers, the choice of it stands for it (as Configure: not with the fog's shadows alone): a
+// set's first traced frame under RR asks no NRD, the addon's own filters take that frame.
 inline bool NrdAsked(const Settings& settings) {
-  const bool reconstructs = dlaa_bridge::bridge.reconstruction_answered ? dlaa_bridge::bridge.reconstructing
-                                                                        : (settings.ray_reconstruction && !CheapFogAlone(settings));
+  const bool reconstructs = (dlaa_bridge::bridge.reconstruction_answered ? dlaa_bridge::bridge.reconstructing
+                                                                         : (settings.ray_reconstruction && !CheapFogAlone(settings)));
   return settings.nrd && !reconstructs;
 }
 

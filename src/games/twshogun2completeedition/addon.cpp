@@ -2518,7 +2518,7 @@ void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchain* swap
   if (ray_tracing_installed) {
     // NRD reads the upscaler's motion and depth: only with the helper's.
     rays.nrd = rays.nrd && upscaler != 0;
-    rays.ray_reconstruction = DlssRayReconstruction();
+    rays.ray_reconstruction = twshogun2::upscaling::Reconstructing();
     // Rays a Pixel: Match Output, those of the output pixels a render pixel stands for (at most 8).
     const auto render = twshogun2::ray_tracing::HOST.render_size();
     const uint32_t display = render_scale::back_buffer_width.load();
