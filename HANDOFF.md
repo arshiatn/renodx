@@ -1438,7 +1438,7 @@
         - [x] gb1_ GAME BENCH DONE 12-01 (R-598, scratch\gb1_\report.md): bf1_ PASS -> MERGED fe6efc9d3. [ ] bf2_ PARTIAL
           (trace build with the 3 b4 hashes + one WH2 start). [ ] bf3_ NOT RUN (computer-use for Tales denied: ATN at home).
           [ ] bf5_ look shots for ATN's eye.
-        - [ ] ATN 12-01 ~13:4x: R-607 Q1-Q4 = all picks. [ ] R-608 GPU lock kinds: exclusive only for timing / Nsight / games,
+        - [ ] ATN 12-01 ~13:4x: R-607 Q1-Q4 = all picks. [x] R-608 ATN YES 12-01 evening -> [ ] apply: exclusive only for timing / Nsight / games,
           shared for correctness jobs = coord's proposal, waits for ATN's yes.
         - [x] MEMGROW JOB DONE 12-01 13:26 (D:\RenoDX_refs\fx7_ml): R-600 CLOSED (test expectation; T1 settle fixes it, leak
           control C2 fails as wanted); R-118 fence half = measuring artefact (flat after one Nsight step). [ ] R-609 L1
