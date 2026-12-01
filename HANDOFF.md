@@ -22215,7 +22215,21 @@ heading text are in HANDOFF_ARCHIVE.md)
           (overlap check vs u0a1b_ first). M21: W3 battle-start train 2.59 s = ours, cause unproven -> Nsight GA7.
           ATN Q-A1..A8 (coord picks in chat): A1 branch now, ONE helper drop after the gates; A2 all 16 games; A3 load-time
           start later; A4 (f) to PKG-F; A5 (d') out; A6 2 Nsight traces yes; A7 FG-on read in S6; A8 cold-cache open only
-          on ATN's word. [ ] waits for E / F, then keys / implementers in one plan.
+          on ATN's word. [ ] waits for F, then keys / implementers in one plan.
+          [x] PKG-E DONE 05:13 (~$20 of 60, both parts one session; api_pkge\pkge_design.md, pkge_s04.md, census brief,
+          pkge_a64ab_patch.md, pkge_model.py): MAIN FINDING (model on LR1 / LR4 / LR3 probes): the 2nd hand-over point pays only
+          at frame phase 0.35-0.65 (W3P / W3R / W3S window: -17.4 / -37.9 / -6.6 s at 0.50; -3.9 / -3.4 / -2.9 at frame end;
+          two points -30.8 / -42.7 / -8.7) -> S01 size depends on where main last reads the sync's state (census A5 + B1).
+          Picks: S04 KEPT_OUT_THREADS 4 -> 3 / MIN_TASK_THREADS 6 -> 5 (ATN's PC unchanged, 3 helpers); S01 k = 2 'Safe' first,
+          'Full' (phase 0.5, mixed tick, Experimental, ATN's eye) second; S06 likely closed by census; S07 measure first ->
+          Sol note; S05 Sol note (-0.4 / -1.3 / -0.2 s, not -2.1..-2.8); S09 no row; S03 census first; X08 2 extra starts.
+          Gates GE1-GE15; steps E0 S04 (Medium) ... E14; 68 extra starts (7.9 h, 12.5 GB), short 49. ATN Q E1..E12 (coord
+          picks = Fable's): k = 2 first, rows Experimental Off, MP off, Stage B with S01 by bench arm, S05 Sol note, 'Full'
+          for ATN's eye yes, close S06 if census says, S07 measure first, one hand-over a frame at 2x / 4x, 68 starts in 4
+          blocks, S03 only if order strict / stable, S04 5-helper pair if Stage B On.
+          [ ] census pec1_ (CS: A, C, D, 75 min) + pec2_ (CT: B, 45 min) RUNNING (read only, D:\RenoDX_api\api_pkgec\).
+          Coord: u0a1b_ stops after round 3 items 1-4 (U2 = fresh step AFTER the new-pair bench, plan in its handback);
+          bench starts when PKG-F + censuses + u0a1b_ are done (no builds beside it).
           [x] PKG-C DONE 04:40 (~$15 of 30; api_pkgc\pkgc_design.md + handback): add-on trims, all Opus Medium / High + key +
           Sonnet: PC1 I5 texture_lod_bias call-free gate (-0.15..-0.20 ms/f main, all 8 TW add-ons); PC2 I6 resource_upgrade
           type test (shared file, -0.03..-0.06); PC3a/b I9 proxy Flush opt-in static in swapchain_v2.hpp (default = today),
