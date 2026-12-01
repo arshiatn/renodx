@@ -494,14 +494,14 @@ static Plugin ExpectPluginDll(const LoaderApi& api, const wchar_t* dll_path, boo
   size_t sites_in = 0;
   for (const Site& site : SITES) {
     if ((DEFAULT_OFF_ROWS & RowBit(static_cast<Row>(site.row))) != 0) {
-      char off_line[96];
-      std::snprintf(off_line, sizeof(off_line), "renodx_attila64: site %s %#x: skipped (OFF)", LABEL_WORDS[site.label],
+      char site_line[96];
+      std::snprintf(site_line, sizeof(site_line), "renodx_attila64: site %s %#x:", LABEL_WORDS[site.label],
                     site.address);
-      Expect(Logged(off_line)
+      Expect(!Logged(site_line)
                  && std::memcmp(reinterpret_cast<const void*>(uintptr_t{site.address}),
                                 site.window.data() + SITE_MARGIN, site.length)
                         == 0,
-             "a default-off row's site keeps the game's bytes and says so");
+             "a default-off row's site keeps the game's bytes and has no line (no key 0 of its own)");
       continue;
     }
     char applied_line[96];
@@ -540,7 +540,8 @@ static Plugin ExpectPluginDll(const LoaderApi& api, const wchar_t* dll_path, boo
   char started[64];
   std::snprintf(started, sizeof(started), "game started: %zu sites unchanged", sites_in);
   Expect(shared->rows_changed.load() == 0 && Logged(started), "game start finds every site unchanged");
-  Expect(!Logged("hand-over: "), "no hand-over line without the row's keys, at init or at the game's start");
+  Expect(!Logged("hand-over: ") && !Logged("CHECK_ENTRY") && !Logged("TICK_ENTRY"),
+         "no hand-over line and no line of its sites without the row's keys, at init or at the game's start");
   // Every engine value checked once and published; nothing restart-only without its key.
   char tweaks_line[96];
   std::snprintf(tweaks_line, sizeof(tweaks_line), "renodx_attila64: tweaks: %zu checked, %zu ok, 2 absent, restart-only: 0 applied",

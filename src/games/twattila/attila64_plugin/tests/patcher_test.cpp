@@ -2187,6 +2187,13 @@ int wmain(int argc, wchar_t** argv) {
       return std::ranges::count_if(
           log_lines, [](const std::string& line) { return line.find("hand-over: ") != std::string::npos; });
     };
+    // The lines that name either site (its site line, its first call).
+    const auto site_lines = [] {
+      const std::shared_lock lock(log_mutex);
+      return std::ranges::count_if(log_lines, [](const std::string& line) {
+        return line.find("CHECK_ENTRY") != std::string::npos || line.find("TICK_ENTRY") != std::string::npos;
+      });
+    };
     // Whose code the game's step returned to last: this exe's (the hook passed the step on with a tail call), or the
     // DLL's (its hook called the step and stamped its end).
     const auto step_returned_here = [&] {
@@ -2219,11 +2226,23 @@ int wmain(int argc, wchar_t** argv) {
       const auto [plugin, result] = hand_over_case(L"hand_over_default", {}, nullptr, LABEL_COUNT);
       Expect(result == 0 && plugin.block->rows_applied == ALL_ROWS && plugin.block->rows_tried == ALL_ROWS
                  && plugin.block->rows_refused == OFF_ROWS && plugin.block->core_wanted.load() == CORE_WANTED_DEFAULT
-                 && both_untouched() && Logged(", hand over off") && hand_over_lines() == 0,
+                 && both_untouched() && Logged(", hand over off") && hand_over_lines() == 0 && site_lines() == 0,
              "hand-over: without its keys the row is not tried, its sites keep the game's bytes, no line");
       start_game(plugin);
-      Expect(hand_over_lines() == 0 && step_once() && step_returned_here(),
+      char sites_in[64];
+      std::snprintf(sites_in, sizeof(sites_in), "game started: %zu sites unchanged", FAKE_GAME_SITE_COUNT);
+      Expect(hand_over_lines() == 0 && site_lines() == 0 && Logged(sites_in) && step_once() && step_returned_here(),
              "hand-over: without its keys no line at the game's start, and the step is passed on with a tail call");
+    }
+    // HandOver=0 alone: the row's own key 0, so both sites say skipped (OFF) as every row's do.
+    {
+      const auto [plugin, result] = hand_over_case(L"hand_over_off", {}, ROW_INI_KEYS[ROW_HAND_OVER], LABEL_COUNT);
+      Expect(result == 0 && plugin.block->rows_applied == ALL_ROWS && plugin.block->rows_tried == ALL_ROWS
+                 && plugin.block->rows_refused == OFF_ROWS && both_untouched()
+                 && Logged("renodx_attila64: site CHECK_ENTRY 0xce75f0: skipped (OFF)")
+                 && Logged("renodx_attila64: site TICK_ENTRY 0xb99870: skipped (OFF)") && site_lines() == 2
+                 && Logged(", hand over off") && hand_over_lines() == 0,
+             "hand-over: HandOver=0 leaves the sites out, each with its skipped (OFF) line");
     }
     // HandOverMeasure=1: both hooks in, the 1000-tick line from the DLL's own hooks; the task fetch holds other bytes.
     {
@@ -2294,6 +2313,9 @@ int wmain(int argc, wchar_t** argv) {
           hand_over_case(L"hand_over_off_measure", {INI_HAND_OVER_MEASURE}, ROW_INI_KEYS[ROW_HAND_OVER], LABEL_COUNT);
       Expect(result == 0 && plugin.block->rows_applied == ALL_ROWS && plugin.block->rows_tried == ALL_ROWS
                  && plugin.block->rows_refused == OFF_ROWS && both_untouched()
+                 && Logged("renodx_attila64: site CHECK_ENTRY 0xce75f0: skipped (OFF)")
+                 && Logged("renodx_attila64: site TICK_ENTRY 0xb99870: skipped (OFF)") && site_lines() == 2
+                 && Logged(", hand over off")
                  && Logged("renodx_attila64: hand-over: HandOverMeasure=1, but the row is not in: no lines")
                  && hand_over_lines() == 1,
              "hand-over: HandOver=0 with HandOverMeasure=1 leaves the sites out and says so");

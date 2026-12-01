@@ -268,7 +268,7 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
       std::memory_order_relaxed);
   // Every site is checked before any is written: a row goes in whole or not at all, and one site's bytes can lie in
   // another's window (the shadow sizes and cascade counts). The hand-over row is in by default only with its test key
-  // (P6: the row measures, its point comes with P8).
+  // (P6: the row measures, its point comes with P8); left out by that default, its sites get no `skipped (OFF)` line.
   const bool hand_over_measure = ini_int(INI_HAND_OVER_MEASURE, 0) == 1;
   std::array<SiteCheck, SITES.size()> site_checks = {};
   for (size_t index = 0; index < SITES.size(); ++index) {
@@ -372,6 +372,8 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
       }
     } else {
       block.rows_refused |= RowBit(row);
+      // Off without a key 0 of the row's own: its install default left it out, which is no skipped site.
+      if (check.refusal == REFUSAL_OFF && ini_int(ROW_INI_KEYS[row], 1) != 0) continue;
       const bool foreign = (check.refusal == REFUSAL_FOREIGN);
       loader->log("renodx_attila64: site %s %#x: skipped (%s%s%s)", LABEL_WORDS[site.label], site.address,
                   REFUSAL_WORDS[check.refusal], (foreign ? " " : ""), (foreign ? OWNER_WORDS[check.owner] : ""));
