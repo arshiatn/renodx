@@ -2,8 +2,8 @@
  * Copyright (C) 2026 ArshiaTN
  * SPDX-License-Identifier: MIT
  *
- * The shader tests' WARP device, their HRESULT check, and their read and compile of the add-on's HLSL from its source
- * folder (nested includes as fxc resolves them).
+ * The shader tests' device (the GPU; WARP on request: test/tw_device.hpp), their HRESULT check, and their read and
+ * compile of the add-on's HLSL from its source folder (nested includes as fxc resolves them).
  */
 
 #pragma once
@@ -22,6 +22,8 @@
 #include <d3d11.h>
 #include <d3dcompiler.h>
 #include <wrl/client.h>
+
+#include "../../../../test/tw_device.hpp"
 
 namespace warp {
 
@@ -77,10 +79,10 @@ inline ComPtr<ID3DBlob> Compile(const std::filesystem::path& file, const char* t
   return Compile(Read(file), file, target);
 }
 
-inline ComPtr<ID3D11Device> Device(ComPtr<ID3D11DeviceContext>* context) {
+inline ComPtr<ID3D11Device> Device(ComPtr<ID3D11DeviceContext>* context, bool warp = false) {
   ComPtr<ID3D11Device> device;
-  Check(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, device.GetAddressOf(), nullptr,
-                          context->GetAddressOf()));
+  Check(D3D11CreateDevice(tw_test::Adapter(warp).Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION,
+                          device.GetAddressOf(), nullptr, context->GetAddressOf()));
   return device;
 }
 
