@@ -36,7 +36,9 @@ if ($Warp) {
 }
 try {
   # PowerShell 5.1 drops an empty argument to a native program (the items then read as the build before): '-' for none.
-  & (Join-Path $testBuild 'bounce_sh.exe') $repairRoot $(if ($Before) { $Before } else { '-' }) $Items | Tee-Object -FilePath (Join-Path $testBuild 'last_run.txt')
+  $beforeArgument = if ($Before) { $Before } else { '-' }
+  & (Join-Path $testBuild 'bounce_sh.exe') $repairRoot $beforeArgument $Items |
+    Tee-Object -FilePath (Join-Path $testBuild 'last_run.txt')
   if ($LASTEXITCODE -ne 0) { throw "Directional Light Bounce test failed (exit $LASTEXITCODE)" }
 } finally {
   if ($record) { Exit-GpuLock -Record $record -Lock $Lock }

@@ -363,34 +363,41 @@ static float Largest(const std::vector<Float4>& a, const std::vector<Float4>& b)
 // between two compiled variants of that pass at whole draws (its refactoringAllowed lets the driver fold the camera's
 // add and subtract before the view vector away; the specular pow, exponent up to 255, amplifies it; with specular off
 // both agree): the same inputs come out 0.00112641 apart on 4.7 % of the pixels in 1-15 % of the draws (R-641; fx28_'s
-// CPU float emulation: the fold, not FMA fusion, moves the same pixels). So the reference is drawn before and after
-// ours; a try counts when the two references are equal (ours judged against them) or ours equals either one exactly
-// (the same variant: 0); otherwise the three are drawn again (8 tries, then INFINITY: the item fails).
+// CPU float emulation: the fold, not FMA fusion, moves the same pixels). So reference, ours, reference, ours are drawn;
+// a try counts when ours equals a reference exactly (the same variant: 0), or when the two references are equal and the
+// two ours are equal (each pinned to one variant; ours judged against the references); otherwise the four are drawn
+// again (8 tries, then INFINITY: the item fails). tw_test::MatchVariant does not fit: it needs ours bit-equal to a
+// variant, and item 5 judges a gap.
 template <typename Ours, typename Reference>
 static float LargestSameWay(const char* item, const Ours& draw_ours, const Reference& draw_reference) {
   float first = 0.f;
-  float first_flip = 0.f;
+  float first_reference_flip = 0.f;
+  float first_ours_flip = 0.f;
   for (int tries = 1; tries <= 8; ++tries) {
-    const auto before = draw_reference();
-    const auto ours = draw_ours();
-    const auto after = draw_reference();
-    const float from_before = Largest(ours, before);
-    const float from_after = Largest(ours, after);
-    const float flip = Largest(before, after);
+    const auto reference_first = draw_reference();
+    const auto ours_first = draw_ours();
+    const auto reference_second = draw_reference();
+    const auto ours_second = draw_ours();
+    const float reference_flip = Largest(reference_first, reference_second);
+    const float ours_flip = Largest(ours_first, ours_second);
+    const std::array<float, 4> apart = {Largest(ours_first, reference_first), Largest(ours_first, reference_second),
+                                        Largest(ours_second, reference_first), Largest(ours_second, reference_second)};
     if (tries == 1) {
-      first = from_before;
-      first_flip = flip;
+      first = apart[0];
+      first_reference_flip = reference_flip;
+      first_ours_flip = ours_flip;
     }
-    if (flip == 0.f || from_before == 0.f || from_after == 0.f) {
-      std::printf("   %s: %d tries of reference, ours, reference; the first: ours %.3g apart, the references %.3g; the "
-                  "last: ours %.3g / %.3g from the two\n",
-                  item, tries, first, first_flip, from_before, from_after);
-      return std::min(from_before, from_after);
+    const bool ours_equals_a_reference = std::ranges::any_of(apart, [](float gap) { return gap == 0.f; });
+    if (ours_equals_a_reference || (reference_flip == 0.f && ours_flip == 0.f)) {
+      std::printf("   %s: %d tries of reference, ours, reference, ours; the first: ours %.3g apart, the references "
+                  "%.3g, ours %.3g; the last: ours %.3g apart\n",
+                  item, tries, first, first_reference_flip, first_ours_flip, std::ranges::min(apart));
+      return std::ranges::min(apart);
     }
   }
-  std::printf("   %s: in 8 tries the references never came the same way nor ours equal to one (the first: ours %.3g "
-              "apart, the references %.3g)\n",
-              item, first, first_flip);
+  std::printf("   %s: in 8 tries neither both references and both ours came the same way nor ours equal to a reference "
+              "(the first: ours %.3g apart, the references %.3g, ours %.3g)\n",
+              item, first, first_reference_flip, first_ours_flip);
   return INFINITY;
 }
 

@@ -70,8 +70,7 @@ struct TileCheck {
 
 struct FirstTile {
   std::vector<std::array<float, 4>> texels;  // width x height, row by row
-  uint32_t mismatches = 0;  // as TileCheck
-  uint32_t shifted = 0;
+  TileCheck check;
 };
 
 // NaN in every channel: a target cleared to it after its check, so a draw that writes nothing leaves every texel the
@@ -180,7 +179,7 @@ void main(uint2 id : SV_DispatchThreadID, uint index : SV_GroupIndex) {
 // `read_by_next_draw`).
 inline FirstTile ReadFirstTile(ID3D11Device* device, ID3D11DeviceContext* context, const ScreenTarget& screen,
                                UINT width, UINT height) {
-  const TileCheck check = CheckTiles(device, context, screen.view.Get(), width, height);
+  FirstTile result = {.check = CheckTiles(device, context, screen.view.Get(), width, height)};
   D3D11_TEXTURE2D_DESC tile_desc = {};
   screen.texture->GetDesc(&tile_desc);
   tile_desc.Width = width;
@@ -195,9 +194,7 @@ inline FirstTile ReadFirstTile(ID3D11Device* device, ID3D11DeviceContext* contex
   }
   const D3D11_BOX first = {.left = 0, .top = 0, .front = 0, .right = width, .bottom = height, .back = 1};
   context->CopySubresourceRegion(tile.Get(), 0, 0, 0, 0, screen.texture.Get(), 0, &first);
-  FirstTile result = {.texels = std::vector<std::array<float, 4>>(size_t{width} * height),
-                      .mismatches = check.mismatches,
-                      .shifted = check.shifted};
+  result.texels.resize(size_t{width} * height);
   D3D11_MAPPED_SUBRESOURCE mapped = {};
   if (FAILED(context->Map(tile.Get(), 0, D3D11_MAP_READ, 0, &mapped))) {
     std::printf("tw_test::ReadFirstTile: the tile could not be read\n");

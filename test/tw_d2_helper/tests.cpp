@@ -677,7 +677,8 @@ int main(int argc, char** argv) {
     for (size_t at = 0; at < back.size(); ++at) {
       const float scale = std::max({Half(frame[at][0]), Half(frame[at][1]), Half(frame[at][2]), 0.1f});
       for (int channel = 0; channel < 4; ++channel) {
-        const double error = std::abs(Half(back[at][channel]) - Half(frame[at][channel])) / (channel == 3 ? 1.f : scale);
+        const double error =
+            std::abs(Half(back[at][channel]) - Half(frame[at][channel])) / (channel == 3 ? 1.f : scale);
         if (!(error <= round_trip)) {
           round_trip = std::isnan(error) ? INFINITY : error;
           worst_at = at;
@@ -685,8 +686,8 @@ int main(int argc, char** argv) {
         }
       }
     }
-    std::printf("finish(prepare(frame)): worst %.2e of the pixel's brightest channel off the frame (8 half steps: %.2e) at "
-                "%zu, %zu channel %d: %.6g for %.6g\n",
+    std::printf("finish(prepare(frame)): worst %.2e of the pixel's brightest channel off the frame (8 half steps: "
+                "%.2e) at %zu, %zu channel %d: %.6g for %.6g\n",
                 round_trip, 8. / 2048., worst_at % WIDTH, worst_at / WIDTH, worst_channel,
                 Half(back[worst_at][worst_channel]), Half(frame[worst_at][worst_channel]));
     CHECK(round_trip < 8. / 2048.);

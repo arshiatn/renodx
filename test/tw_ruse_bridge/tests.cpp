@@ -600,10 +600,10 @@ int main(int argc, char** argv) {
   const std::array<float, 16> previous_float = ToFloat(moved);
   const Matrix previous = ToDouble(previous_float);
   // The camera pass's c0-c8 (`previous`, `inverse`, RenderDt) as the add-on keeps them: Evaluate's prepare constants.
-  std::array<float, 36> camera = {};
-  std::ranges::copy(previous_float, camera.begin());
-  std::ranges::copy(inverse_float, camera.begin() + 16);
-  camera[32] = RENDER_DT;
+  std::array<float, 36> camera_registers = {};
+  std::ranges::copy(previous_float, camera_registers.begin());
+  std::ranges::copy(inverse_float, camera_registers.begin() + 16);
+  camera_registers[32] = RENDER_DT;
 
   for (const D3DFORMAT format : {D3DFMT_A2R10G10B10, D3DFMT_A2B10G10R10}) {
     const ComPtr<IDirect3DTexture9> scene = MakeTarget(host, format);
@@ -620,7 +620,8 @@ int main(int argc, char** argv) {
     for (const float hdr_param : {1.f, 2.f, 4.f}) {
       Fill(host, scene.Get(), format, pattern);
       const bool game_velocity = (hdr_param == 2.f);
-      const std::array<float, 40> constants = bridge::PrepareConstants(camera, WIDTH, HEIGHT, hdr_param, game_velocity);
+      const std::array<float, 40> constants =
+          bridge::PrepareConstants(camera_registers, WIDTH, HEIGHT, hdr_param, game_velocity);
       const std::array<IDirect3DSurface9*, 3> inputs = {state.color.host_surface.Get(), state.depth.host_surface.Get(), state.motion.host_surface.Get()};
       const std::array<IDirect3DBaseTexture9*, 3> sources = {scene.Get(), depth_texture.Get(), velocity.Get()};
       host->BeginScene();

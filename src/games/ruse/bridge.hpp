@@ -375,7 +375,7 @@ inline std::array<float, 40> PrepareConstants(const std::array<float, 36>& camer
   constants[36] = static_cast<float>(width);
   constants[37] = static_cast<float>(height);
   constants[38] = hdr_param;
-  constants[39] = game_velocity ? 1.f : 0.f;
+  constants[39] = (game_velocity ? 1.f : 0.f);
   return constants;
 }
 

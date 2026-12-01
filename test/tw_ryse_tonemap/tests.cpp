@@ -242,7 +242,7 @@ int main(int argc, char** argv) {
     context->Draw(3, 0);
     context->ClearState();
     const tw_test::FirstTile tile = tw_test::ReadFirstTile(device.Get(), context.Get(), target, WIDTH, HEIGHT);
-    CHECK(tile.mismatches == 0 && tile.shifted > 0);
+    CHECK(tile.check.mismatches == 0 && tile.check.shifted > 0);
     std::vector<float> pixels(WIDTH * HEIGHT * 4);
     std::memcpy(pixels.data(), tile.texels.data(), pixels.size() * sizeof(float));
     return pixels;
