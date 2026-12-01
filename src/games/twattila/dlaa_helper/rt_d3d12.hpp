@@ -511,9 +511,33 @@ class RtScene12 {
       if (FAILED(made)) return Fail(std::format("Ray tracing: no D3D12 command lists (0x{:08X})", static_cast<uint32_t>(made)));
       slot.list->SetName(std::format(L"slot {}", &slot - slots_.data()).c_str());
     }
+    // PKG-F F2: the five fixed pools (the vertex copy, UVs, normals, templates, sets) reserved at today's sizes (the same
+    // addresses, views and indices), their tiles mapped as their use grows (MapPools). Tiled resources tier 1 (reserved
+    // buffers) or better, else committed as before. Src: Microsoft's D3D12 docs (CreateReservedResource, tiers).
+    D3D12_FEATURE_DATA_D3D12_OPTIONS options = {};
+    tiled_pools_ = SUCCEEDED(device_->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS, &options, sizeof(options)))
+                   && options.TiledResourcesTier >= D3D12_TILED_RESOURCES_TIER_1;
+    const auto pool_buffer = [&](uint64_t bytes, D3D12_RESOURCE_FLAGS flags, D3D12_RESOURCE_STATES state,
+                                 std::source_location where = std::source_location::current()) {
+      if (!tiled_pools_) return Buffer(bytes, D3D12_HEAP_TYPE_DEFAULT, flags, state, where);
+      const D3D12_RESOURCE_DESC desc = {
+          .Dimension = D3D12_RESOURCE_DIMENSION_BUFFER,
+          .Width = bytes,
+          .Height = 1,
+          .DepthOrArraySize = 1,
+          .MipLevels = 1,
+          .SampleDesc = {.Count = 1},
+          .Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR,
+          .Flags = flags,
+      };
+      ComPtr<ID3D12Resource> buffer;
+      if (SUCCEEDED(device_->CreateReservedResource(&desc, state, nullptr, IID_PPV_ARGS(buffer.GetAddressOf())))) {
+        buffer->SetName(std::format(L"rt_d3d12.hpp:{}", where.line()).c_str());
+      }
+      return buffer;
+    };
     // The vertex copy (BLAS inputs), the records and pools, the TLAS and its instances' room (PlacedRoom).
-    vertex_buffer_ = Buffer(uint64_t{TRANSFER_VERTICES} * 16, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
-                            D3D12_RESOURCE_STATE_COPY_DEST);
+    vertex_buffer_ = pool_buffer(uint64_t{TRANSFER_VERTICES} * 16, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_DEST);
     // The scene data pass's garbage count starts from these (none, no capture).
     left_out_start_ = Buffer(LEFT_OUT_BYTES, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_GENERIC_READ);
     if (uint32_t* start = nullptr; left_out_start_ && SUCCEEDED(left_out_start_->Map(0, nullptr, reinterpret_cast<void**>(&start)))) {
@@ -534,9 +558,6 @@ class RtScene12 {
                          D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE);
     smoke_tlas_scratch_ = Buffer(smoke_info.ScratchDataSizeInBytes, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
                                  D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
-    const auto pool = [&](uint64_t bytes) {
-      return Buffer(bytes, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
-    };
     // A request's alpha-tested corners (grass, swaying leaves): all on GPUs over 20 GB, half over 12 GB, else a quarter
     // (the addon reads it back: rt_dynamic_uvs).
     DXGI_ADAPTER_DESC1 adapter_desc = {};
@@ -554,9 +575,10 @@ class RtScene12 {
                     : (video_memory > (size_t{12} << 30)) ? (1u << 23)
                                                           : (1u << 22);
     uv_pool_ = STATIC_UVS + (SLOTS * dynamic_uvs_);
-    records_ = pool(uint64_t{RECORD_COUNT} * 16);
-    uvs_ = pool(uint64_t{uv_pool_} * 4);
-    normals_ = pool(uint64_t{NORMAL_POOL} * 4);
+    records_ = Buffer(uint64_t{RECORD_COUNT} * 16, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
+                      D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+    uvs_ = pool_buffer(uint64_t{uv_pool_} * 4, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+    normals_ = pool_buffer(uint64_t{NORMAL_POOL} * 4, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
     // Placed meshes (v14): their build rows by record.
     build_rows_ = Buffer(uint64_t{STATIC_RECORDS} * 48, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
                          D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
@@ -678,8 +700,10 @@ class RtScene12 {
         template_bytes_ = static_cast<uint32_t>(Align(template_info.resultDataMaxSizeInBytes, NVAPI_D3D12_RAYTRACING_CLUSTER_TEMPLATE_BYTE_ALIGNMENT));
         cluster_destination_ = ClusterBuffer(8, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
         cluster_indices_ = Buffer(256, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_COPY_DEST);
-        set_pool_ = Buffer(uint64_t{SET_POOL_BYTES} + 16, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
-        templates_ = ClusterBuffer(TEMPLATE_POOL_BYTES, D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE);
+        set_pool_ = pool_buffer(uint64_t{SET_POOL_BYTES} + 16, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+        // A reserved buffer may hold acceleration structures (DXR spec Raytracing.md :2338-2352; GF13: NVAPI's cluster
+        // builds into one bit-equal on the 5090).
+        templates_ = pool_buffer(TEMPLATE_POOL_BYTES, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE);
         template_destinations_ = ClusterBuffer(uint64_t{TEMPLATE_BUILDS} * 8, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
         template_geometry_ = Buffer(uint64_t{dlaa_bridge::RT_CLUSTER_TRIANGLES} * 4, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_FLAG_NONE,
                                     D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
@@ -754,6 +778,27 @@ class RtScene12 {
     for (uint32_t record = STATIC_RECORDS; record > 0; --record) {
       free_records_.push_back(record - 1);
     }
+    // PKG-F F2's regions: the pools' static parts and each slot's dynamic share, each mapped from its start (MapPools).
+    pool_regions_[POOL_VERTICES] = {.buffer = vertex_buffer_.Get(), .room = uint64_t{TRANSFER_VERTICES} * 16};
+    pool_regions_[POOL_STATIC_NORMALS] = {.buffer = normals_.Get(), .room = uint64_t{STATIC_TRIANGLES} * 4};
+    pool_regions_[POOL_STATIC_UVS] = {.buffer = uvs_.Get(), .room = uint64_t{STATIC_UVS} * 4};
+    pool_regions_[POOL_TEMPLATES] = {.buffer = templates_.Get(), .room = TEMPLATE_POOL_BYTES};
+    pool_regions_[POOL_SETS] = {.buffer = set_pool_.Get(), .room = uint64_t{SET_POOL_BYTES} + 16};
+    for (size_t slot = 0; slot < SLOTS; ++slot) {
+      pool_regions_[POOL_DYNAMIC_NORMALS + slot] = {.buffer = normals_.Get(), .base = (uint64_t{STATIC_TRIANGLES} + (slot * DYNAMIC_TRIANGLES)) * 4,
+                                                    .room = uint64_t{DYNAMIC_TRIANGLES} * 4};
+      pool_regions_[POOL_DYNAMIC_UVS + slot] = {.buffer = uvs_.Get(), .base = (uint64_t{STATIC_UVS} + (slot * dynamic_uvs_)) * 4, .room = uint64_t{dynamic_uvs_} * 4};
+    }
+#if defined(RENODX_RECORDER) || defined(RENODX_REFERENCE)
+    // Every tile at the open: a recording's resources are written before its first request, and its dumps and digests
+    // read the pools whole (the same bytes as committed pools).
+    std::array<std::pair<size_t, uint64_t>, POOL_REGIONS> whole_pools = {};
+    for (size_t region = 0; region < POOL_REGIONS; ++region) whole_pools[region] = {region, pool_regions_[region].room};
+    if (!MapPools(whole_pools)) return Fail("Ray tracing: no memory for its pools");
+#else
+    // The first heaps on a worker (none made inside a request while they last: G13, CreateHeap ~1.2 ms per 64 MiB).
+    if (tiled_pools_) pool_heaps_coming_ = std::async(std::launch::async, [this] { return PoolHeaps(FIRST_POOL_HEAPS); });
+#endif
     const Clock::time_point rooms_made = Clock::now();
     // The passes: t0 the TLAS (root SRV); the table (Descriptor); b0 the settings, b1 a dispatch's (root constants); t8
     // the capture table, u6 / u7 / u8 the micromaps' buffers (root descriptors); s0 linear wrap.
@@ -1265,7 +1310,7 @@ class RtScene12 {
       slow_report_ += std::format(", Mega Geometry {} clusters a frame ({})", cluster_room_, ClusterRoomBuffers());
     }
 #endif
-    slow_report_ += ".";
+    slow_report_ += tiled_pools_ ? "; pools reserved, mapped by use." : "; pools committed (no tiled resources).";
     sdk_ = sdk;
 #if defined(RENODX_REFERENCE)
     slow_report_ += reference_.note;
@@ -1473,26 +1518,26 @@ class RtScene12 {
   [[nodiscard]] uint32_t NrdOff() const { return nrd_off_.load(); }
   // Whether the last trace request ran Path-Traced Torch Light (dlaa_bridge.h rt_di_ok: 1, else 0).
   [[nodiscard]] uint32_t DiOk() const { return di_ok_.load(); }
-  // PKG-F F0 (ours): the pools' high-water marks so far at `event` (what F2's mapping by use would hold): the vertex copy,
-  // the static normals and UVs (first fit: up to the last free range) and a slot's dynamic share. Empty before the set's
-  // first trace.
+  // PKG-F F0 (ours): the pools' high-water marks so far at `event` (what F2 maps): the vertex copy, the static normals
+  // and UVs (first fit: up to the last free range) and a slot's dynamic share; F2's mapped memory (all five pools, whole
+  // heaps). Empty before the set's first trace.
   [[nodiscard]] std::string PoolsLine(std::string_view event) const {
     if (!pools_said_) return {};
-    const auto taken_end = [](const Ranges& ranges, uint32_t size) {
-      if (ranges.free.empty()) return size;
-      const auto& [offset, count] = *ranges.free.rbegin();
-      return (offset + count == size) ? offset : size;
-    };
-    const uint64_t static_normals = uint64_t{taken_end(free_triangles_, STATIC_TRIANGLES)} * 4;
-    const uint64_t static_uvs = uint64_t{taken_end(free_uvs_, STATIC_UVS)} * 4;
+    const uint64_t static_normals = uint64_t{TakenEnd(free_triangles_, STATIC_TRIANGLES)} * 4;
+    const uint64_t static_uvs = uint64_t{TakenEnd(free_uvs_, STATIC_UVS)} * 4;
     constexpr uint64_t MB = uint64_t{1} << 20;
+    const uint64_t pools_room = std::accumulate(pool_regions_.begin(), pool_regions_.end(), uint64_t{0},
+                                                [](uint64_t sum, const PoolRegion& region) { return sum + ((region.buffer != nullptr) ? region.room : 0); });
+    const std::string mapped = tiled_pools_ ? std::format("{} MB mapped in {} heaps for {} MB of room ({} calls)", (pool_tiles_ * POOL_TILE_BYTES) / MB,
+                                                          pool_heaps_.size(), pools_room / MB, pool_map_calls_)
+                                            : std::string("committed");
     return std::format(
         "[TW ray tracing] Pools at {}: vertices {} of {} MB; normals {} of {} MB (static {}, a slot's share {} MB); UVs {} of {} MB "
-        "(static {}, a slot's share {} MB).",
+        "(static {}, a slot's share {} MB); {}.",
         event, (uint64_t{vertex_peak_} * 16) / MB, (uint64_t{TRANSFER_VERTICES} * 16) / MB,
         (static_normals + (uint64_t{SLOTS} * dynamic_triangles_peak_ * 4)) / MB, (uint64_t{NORMAL_POOL} * 4) / MB, static_normals / MB,
         (uint64_t{dynamic_triangles_peak_} * 4) / MB, (static_uvs + (uint64_t{SLOTS} * dynamic_uvs_peak_ * 4)) / MB, (uint64_t{uv_pool_} * 4) / MB,
-        static_uvs / MB, (uint64_t{dynamic_uvs_peak_} * 4) / MB);
+        static_uvs / MB, (uint64_t{dynamic_uvs_peak_} * 4) / MB, mapped);
   }
 
   [[nodiscard]] std::string Status() const {
@@ -4928,6 +4973,7 @@ class RtScene12 {
       if (baking.valid()) baking.wait();
     }
     if (placed_growing_.valid()) placed_growing_.wait();
+    if (pool_heaps_coming_.valid()) pool_heaps_coming_.wait();
 #if defined(RENODX_NVAPI_CLUSTERS)
     if (cluster_growing_.valid()) cluster_growing_.wait();
 #endif
@@ -5001,6 +5047,21 @@ class RtScene12 {
   // destinations after the new sets' data), the templates' pool.
   static constexpr uint32_t TEMPLATE_BUILDS = 16384;
   static constexpr uint64_t TEMPLATE_POOL_BYTES = 128ull << 20;  // ~43,000 templates of 3 KB (a battle: ~700 sets)
+  // PKG-F F2: the pools' 64 KiB tiles, their heaps (64 MiB, G13's) and those made at the open (pkgf_design 5: a first heap
+  // a pool); the pools' regions (MapPools: the static parts, then each slot's dynamic share of the normals and UVs).
+  static constexpr uint64_t POOL_TILE_BYTES = D3D12_TILED_RESOURCE_TILE_SIZE_IN_BYTES;
+  static constexpr uint32_t POOL_HEAP_TILES = 1024;
+  static constexpr uint32_t FIRST_POOL_HEAPS = 5;
+  enum PoolRegionIndex : size_t {
+    POOL_VERTICES,
+    POOL_STATIC_NORMALS,
+    POOL_STATIC_UVS,
+    POOL_TEMPLATES,
+    POOL_SETS,
+    POOL_DYNAMIC_NORMALS,
+    POOL_DYNAMIC_UVS = POOL_DYNAMIC_NORMALS + SLOTS,
+    POOL_REGIONS = POOL_DYNAMIC_UVS + SLOTS,
+  };
   // The static BLASes' pools (BlasPlace): chunks of 32 MB in 256-byte units; a BLAS past 8 MB takes a buffer of its own.
   static constexpr uint64_t BLAS_CHUNK_BYTES = 32ull << 20;
   static constexpr uint32_t BLAS_CHUNK_UNITS = static_cast<uint32_t>(BLAS_CHUNK_BYTES / D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BYTE_ALIGNMENT);
@@ -5767,6 +5828,121 @@ class RtScene12 {
       }
     }
     return buffer;
+  }
+
+  // PKG-F F2: `count` heaps for the pools' tiles (any thread; fewer: no memory). Zeroed like a committed buffer's memory,
+  // so a newly mapped tile reads as the committed pool's did (G13: the not-zeroed flag made them no faster).
+  std::vector<ComPtr<ID3D12Heap>> PoolHeaps(uint32_t count) const {
+    const D3D12_HEAP_DESC desc = {.SizeInBytes = uint64_t{POOL_HEAP_TILES} * POOL_TILE_BYTES, .Properties = {.Type = D3D12_HEAP_TYPE_DEFAULT},
+                                  .Flags = D3D12_HEAP_FLAG_ALLOW_ONLY_BUFFERS};
+    std::vector<ComPtr<ID3D12Heap>> heaps;
+    for (uint32_t made = 0; made < count; ++made) {
+      ComPtr<ID3D12Heap> heap;
+      if (FAILED(device_->CreateHeap(&desc, IID_PPV_ARGS(heap.GetAddressOf())))) break;
+      heaps.push_back(std::move(heap));
+    }
+    return heaps;
+  }
+
+  // The end of a first-fit pool's taken units (everything taken lies under it): the free range reaching its end starts it.
+  static uint32_t TakenEnd(const Ranges& ranges, uint32_t size) {
+    if (ranges.free.empty()) return size;
+    const auto& [offset, count] = *ranges.free.rbegin();
+    return (offset + count == size) ? offset : size;
+  }
+
+  // PKG-F F2: maps each `wanted` region (pool_regions_) up to its end (bytes from its start), the tiles not mapped yet, on
+  // the queue (before the lists recorded after them run). The heaps' tiles go out in order, so none is mapped twice
+  // (Raytracing.md :2349-2352) and a call's tiles are one heap range: one UpdateTileMappings call a buffer and heap (G13 on
+  // the 5090: 1,024 tiles in one range 0.3 ms, in 1,024 calls 80 ms). Nothing is unmapped while the scene lives (the pools
+  // keep their high-water marks). Heaps come from the worker; a request waits only when it needs more than are made (one
+  // line each). False: no memory for them (the region stays as it was).
+  bool MapPools(std::span<const std::pair<size_t, uint64_t>> wanted) {
+    if (!tiled_pools_) return true;
+    struct Run {
+      PoolRegion* region;
+      uint32_t first;  // its tiles in the buffer
+      uint32_t tiles;
+    };
+    std::vector<Run> runs;
+    uint64_t tiles = 0;
+    for (const auto& [index, end] : wanted) {
+      PoolRegion& region = pool_regions_[index];
+      assert(end <= region.room);
+      if (region.buffer == nullptr || end <= region.mapped) continue;
+      const uint64_t first = (region.base + region.mapped) / POOL_TILE_BYTES;
+      const uint64_t last = (region.base + end + POOL_TILE_BYTES - 1) / POOL_TILE_BYTES;
+      runs.push_back({.region = &region, .first = static_cast<uint32_t>(first), .tiles = static_cast<uint32_t>(last - first)});
+      tiles += last - first;
+    }
+    if (runs.empty()) return true;
+    const auto free_tiles = [&] { return (pool_heaps_.size() * uint64_t{POOL_HEAP_TILES}) - pool_tiles_; };
+    const auto take_coming = [&] {
+      for (ComPtr<ID3D12Heap>& heap : pool_heaps_coming_.get()) pool_heaps_.push_back(std::move(heap));
+    };
+    if (pool_heaps_coming_.valid() && pool_heaps_coming_.wait_for(std::chrono::seconds(0)) == std::future_status::ready) take_coming();
+    if (free_tiles() < tiles) {
+      const auto waited_from = std::chrono::steady_clock::now();
+      if (pool_heaps_coming_.valid()) take_coming();
+      if (free_tiles() < tiles) {
+        for (ComPtr<ID3D12Heap>& heap : PoolHeaps(static_cast<uint32_t>((tiles - free_tiles() + POOL_HEAP_TILES - 1) / POOL_HEAP_TILES))) {
+          pool_heaps_.push_back(std::move(heap));
+        }
+      }
+      const std::chrono::duration<double, std::milli> waited = std::chrono::steady_clock::now() - waited_from;
+      if (free_tiles() < tiles) {
+        slow_report_ += std::format("{}[TW ray tracing] No memory for the pools' next {} MB.", slow_report_.empty() ? "" : "\n",
+                                    (tiles * POOL_TILE_BYTES) >> 20);
+        return false;
+      }
+      slow_report_ += std::format("{}[TW ray tracing] Waited {:.1f} ms for memory: the pools' next {} MB.", slow_report_.empty() ? "" : "\n",
+                                  waited.count(), (tiles * POOL_TILE_BYTES) >> 20);
+    }
+    std::vector<D3D12_TILED_RESOURCE_COORDINATE> coordinates;
+    std::vector<D3D12_TILE_REGION_SIZE> sizes;
+    ID3D12Resource* call_buffer = nullptr;
+    uint64_t call_heap = 0;
+    UINT call_start = 0;
+    UINT call_tiles = 0;
+    const auto map = [&] {
+      if (coordinates.empty()) return;
+      queue_->UpdateTileMappings(call_buffer, static_cast<UINT>(coordinates.size()), coordinates.data(), sizes.data(), pool_heaps_[call_heap].Get(), 1,
+                                 nullptr, &call_start, &call_tiles, D3D12_TILE_MAPPING_FLAG_NONE);
+      ++pool_map_calls_;
+      coordinates.clear();
+      sizes.clear();
+      call_tiles = 0;
+    };
+    for (auto [region, first, count] : runs) {
+      while (count != 0) {
+        const uint64_t heap = pool_tiles_ / POOL_HEAP_TILES;
+        const auto at = static_cast<UINT>(pool_tiles_ % POOL_HEAP_TILES);
+        const uint32_t piece = std::min(count, POOL_HEAP_TILES - at);
+        if (region->buffer != call_buffer || heap != call_heap) {
+          map();
+          call_buffer = region->buffer;
+          call_heap = heap;
+          call_start = at;
+        }
+        coordinates.push_back({.X = first});
+        sizes.push_back({.NumTiles = piece});
+        call_tiles += piece;
+        pool_tiles_ += piece;
+        first += piece;
+        count -= piece;
+      }
+      region->mapped = (uint64_t{first} * POOL_TILE_BYTES) - region->base;
+    }
+    map();
+    // One heap ahead on the worker while less than a heap's tiles are left (ours: the rooms' worker pattern, ATN 10-29).
+    if (!pool_heaps_coming_.valid() && free_tiles() < POOL_HEAP_TILES) {
+      pool_heaps_coming_ = std::async(std::launch::async, [this] { return PoolHeaps(1); });
+    }
+    // An event line (a growth, like the rooms'; never one a frame once the pools hold their high-water marks).
+    slow_report_ += std::format("{}[TW ray tracing] Pools: {} KB more mapped at request {}, {} MB in {} heaps ({} calls so far).",
+                                slow_report_.empty() ? "" : "\n", (tiles * POOL_TILE_BYTES) >> 10, own_value_ + 1, (pool_tiles_ * POOL_TILE_BYTES) >> 20,
+                                pool_heaps_.size(), pool_map_calls_);
+    return true;
   }
 
   // RENODX_TW_TEST_BUFFERS (GPU harness): each report counts the buffers Buffer made since the last (warm: none a frame).
@@ -9135,6 +9311,22 @@ class RtScene12 {
       slow_report_ += std::format("{}[TW ray tracing] No memory for the soft shadows' rays: hard shadows until the next set.", slow_report_.empty() ? "" : "\n");
     }
     const bool soft = soft_asked && (reconstructed || sun_rays_);
+    // PKG-F F2: the pools' tiles this request's lists may touch, mapped before they run (ours, pkgf_design F2: by the
+    // request's own counts): the vertex copy's rows, the static parts up to their allocators' high-water marks (first fit:
+    // every range handed out lies under them; a set's word past its end too: SET_POOL_BYTES) and this slot's dynamic share.
+    const uint64_t vertex_rows = (uint64_t{vertex_end} + dlaa_bridge::RT_TRANSFER_WIDTH - 1) / dlaa_bridge::RT_TRANSFER_WIDTH;
+    const uint64_t templates_end =
+        (template_bytes_ != 0) ? uint64_t{TakenEnd(free_templates_, static_cast<uint32_t>(TEMPLATE_POOL_BYTES / template_bytes_))} * template_bytes_ : 0;
+    const std::array<std::pair<size_t, uint64_t>, 7> pools_used = {{
+        {POOL_VERTICES, vertex_rows * dlaa_bridge::RT_TRANSFER_WIDTH * 16},
+        {POOL_STATIC_NORMALS, uint64_t{TakenEnd(free_triangles_, STATIC_TRIANGLES)} * 4},
+        {POOL_DYNAMIC_NORMALS + slot_index, uint64_t{dynamic_triangles_used} * 4},
+        {POOL_STATIC_UVS, uint64_t{TakenEnd(free_uvs_, STATIC_UVS)} * 4},
+        {POOL_DYNAMIC_UVS + slot_index, uint64_t{dynamic_uvs_used} * 4},
+        {POOL_TEMPLATES, templates_end},
+        {POOL_SETS, (uint64_t{TakenEnd(free_set_units_, SET_POOL_BYTES / 16)} * 16) + 16},
+    }};
+    if (!MapPools(pools_used)) return skip("Ray tracing: no memory for its pools");
     vertex_peak_ = std::max(vertex_peak_, vertex_end);
     dynamic_triangles_peak_ = std::max(dynamic_triangles_peak_, dynamic_triangles_used);
     dynamic_uvs_peak_ = std::max(dynamic_uvs_peak_, dynamic_uvs_used);
@@ -11489,6 +11681,20 @@ class RtScene12 {
   uint64_t own_value_ = 0;
   uint64_t trace_value_ = 0;  // own_fence_'s value after the last trace
   HANDLE event_ = nullptr;
+  // PKG-F F2: the pools reserved (else committed), their regions, the heaps their tiles come from (pool_tiles_ handed out
+  // in order), the worker's next ones and the mapping calls so far. Declared before the pools: released after them.
+  struct PoolRegion {
+    ID3D12Resource* buffer = nullptr;  // its pool (made once, at Initialize)
+    uint64_t base = 0;                 // bytes
+    uint64_t room = 0;
+    uint64_t mapped = 0;  // from base, whole tiles
+  };
+  bool tiled_pools_ = false;
+  std::array<PoolRegion, POOL_REGIONS> pool_regions_ = {};
+  std::vector<ComPtr<ID3D12Heap>> pool_heaps_;
+  uint64_t pool_tiles_ = 0;
+  std::future<std::vector<ComPtr<ID3D12Heap>>> pool_heaps_coming_;
+  uint32_t pool_map_calls_ = 0;
   ComPtr<ID3D12Resource> vertex_buffer_;
   ComPtr<ID3D12Resource> scratch_;
   uint64_t scratch_bytes_ = 0;
