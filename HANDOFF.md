@@ -22239,7 +22239,15 @@ heading text are in HANDOFF_ARCHIVE.md)
           picks = Fable's): k = 2 first, rows Experimental Off, MP off, Stage B with S01 by bench arm, S05 Sol note, 'Full'
           for ATN's eye yes, close S06 if census says, S07 measure first, one hand-over a frame at 2x / 4x, 68 starts in 4
           blocks, S03 only if order strict / stable, S04 5-helper pair if Stage B On.
-          [ ] census pec1_ (CS: A, C, D, 75 min) + pec2_ (CT: B, 45 min) RUNNING (read only, D:\RenoDX_api\api_pkgec\).
+          [ ] census pec1_ (CS: A, C, D) RUNNING.
+          [x] pec2_ CT (part B) DONE ~18 min (api_pkgec\pkge_census_ct.md; work\*.pkl 623 MB = delete offer after verdicts):
+          B1 hand-over at frame top (check phase 0.002-0.008, create 0.05-0.2); soldier / entity draw block at phase 0.40-0.90
+          on W3P / W3R -> if it reads the sync state the safe point is LATE (E; static A5 decides). B2 span = per-tick display
+          refresh (entity / sprite trackers in parallel, LOS unit entries, UI pulse) -> S06 CLOSED; span 2.94 / 2.88 / 2.73 ms
+          (brief's 2.47.. mixed in ~115 inline lines). B3 lcr C1 slow frame = the hand-over frame (364 / 364 W3S): +4.31 ms main,
+          +25.5 ms task CPU. B4 ticks on another thread are NOT slower paired with neighbours (-1.3..-1.5 ms); lr01's +3.4..+14
+          = raw means at heavy moments -> S07 can be CLOSED. B5 FPIECE + NULL per step 1.38 / 3.14 / 0.22 ms (1.5 ms bar only
+          W3R t1 / t2). Note for A3 / A5: the span writes display-side entity state in parallel tasks too.
           Coord: u0a1b_ stops after round 3 items 1-4 (U2 = fresh step AFTER the new-pair bench, plan in its handback);
           bench starts when PKG-F + censuses + u0a1b_ are done (no builds beside it).
           [x] PKG-C DONE 04:40 (~$15 of 30; api_pkgc\pkgc_design.md + handback): add-on trims, all Opus Medium / High + key +
