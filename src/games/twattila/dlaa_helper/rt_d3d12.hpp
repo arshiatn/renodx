@@ -738,13 +738,8 @@ class RtScene12 {
       }
       for (Slot& slot : slots_) {
         if (!clusters_) break;
-        slot.clusters = Buffer(CLUSTER_UPLOAD_BYTES, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_GENERIC_READ);
         slot.compact = Buffer(COMPACT_UPLOAD_BYTES, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_GENERIC_READ);
-        clusters_ = slot.clusters && SUCCEEDED(slot.clusters->Map(0, nullptr, reinterpret_cast<void**>(&slot.cluster_data))) && slot.compact
-                    && SUCCEEDED(slot.compact->Map(0, nullptr, reinterpret_cast<void**>(&slot.compact_data)));
-        if (clusters_) {
-          for (uint32_t index = 0; index < 256; ++index) slot.cluster_data[CLUSTER_INDICES_OFFSET + index] = static_cast<uint8_t>(index);
-        }
+        clusters_ = slot.compact && SUCCEEDED(slot.compact->Map(0, nullptr, reinterpret_cast<void**>(&slot.compact_data)));
       }
       free_set_units_.free = {{0, SET_POOL_BYTES / 16}};
       if (clusters_) free_templates_.free = {{0, static_cast<uint32_t>(TEMPLATE_POOL_BYTES / template_bytes_)}};
@@ -5162,14 +5157,15 @@ class RtScene12 {
   static constexpr uint64_t COMPACT_TEMPLATE_DESTINATIONS_OFFSET = COMPACT_TEMPLATE_ARGS_OFFSET + uint64_t{TEMPLATE_BUILDS} * 72;
   static constexpr uint64_t COMPACT_TEMPLATE_COUNT_OFFSET = COMPACT_TEMPLATE_DESTINATIONS_OFFSET + uint64_t{TEMPLATE_BUILDS} * 8;
   static constexpr uint64_t COMPACT_UPLOAD_BYTES = COMPACT_TEMPLATE_COUNT_OFFSET + 16;
-  // A slot's upload buffer for the captures' clusters: the CLASes' arguments (64 bytes each, copied into cluster_args_
-  // after the compact draws' built from triangles), the cluster BLASes' (16 each: the rest's before and after the
-  // grass's, the grass's, the smoke's), the CLAS counts (built from triangles, from templates), the BLASes'
-  // destinations, the indices (0-255), the clusters' records (by geometry index).
+  // A slot's upload buffer for the captures' clusters (PKG-F F5: sized by the room, made with it: ClusterRoom): the
+  // cluster BLASes' arguments (16 bytes each: the rest's before and after the grass's, the grass's, the smoke's), the
+  // CLAS counts (built from triangles, from templates), the BLASes' destinations, the indices (0-255), then the CLASes'
+  // arguments (64 bytes each for the room's run built from triangles, copied into cluster_args_ after the compact
+  // draws' built from triangles), the clusters' records (16 each for the whole room, by geometry index:
+  // ClusterRecordsOffset). Ours: the fixed part first, so only the records' offset follows the room.
   static constexpr size_t CLUSTER_BLASES = 4;
   static_assert(POOL_REGIONS - POOL_ROOM == 4 + CLUSTER_BLASES);
-  static constexpr uint64_t CLUSTER_ARGS_OFFSET = 0;
-  static constexpr uint64_t CLUSTER_BLAS_ARGS_OFFSET = uint64_t{MAX_CLUSTERS} * 64;
+  static constexpr uint64_t CLUSTER_BLAS_ARGS_OFFSET = 0;
   static constexpr uint64_t CLUSTER_COUNT_OFFSET = CLUSTER_BLAS_ARGS_OFFSET + (CLUSTER_BLASES * 16);
   // rt_sway.hlsli's flags; sway_counts_'s bytes (the cluster BLASes' arguments and the CLAS counts, as in that upload, then
   // rt_sway's own: its GROUPS, 16 bytes per 64 clusters).
@@ -5180,8 +5176,8 @@ class RtScene12 {
   static constexpr uint64_t CLUSTER_BLAS_COUNT_OFFSET = CLUSTER_DESTINATION_OFFSET + (CLUSTER_BLASES * 8);  // the batched build's
   static constexpr uint64_t CLUSTER_INDICES_OFFSET = CLUSTER_DESTINATION_OFFSET + 248;
   static_assert(CLUSTER_BLAS_COUNT_OFFSET + 4 <= CLUSTER_INDICES_OFFSET);
-  static constexpr uint64_t CLUSTER_RECORDS_OFFSET = CLUSTER_INDICES_OFFSET + 256;
-  static constexpr uint64_t CLUSTER_UPLOAD_BYTES = CLUSTER_RECORDS_OFFSET + uint64_t{MAX_CLUSTERS} * 16;
+  static constexpr uint64_t CLUSTER_ARGS_OFFSET = CLUSTER_INDICES_OFFSET + 256;
+  static constexpr uint64_t ClusterRecordsOffset(uint32_t built) { return CLUSTER_ARGS_OFFSET + (uint64_t{built} * 64); }
   // The partitioned TLAS: an instance per static record and per instanced mesh's instance, then the units' BLAS or each
   // cluster BLAS (MAX_INSTANCES + its index), this many a partition; a slot's upload buffer: the write arguments (104
   // bytes each), then the operation (room for 64 bytes) and its count.
@@ -5612,7 +5608,7 @@ class RtScene12 {
     ComPtr<ID3D12Resource> jobs;  // the records' BLAS addresses and its placement jobs (rt_place's t8)
     uint8_t* jobs_data = nullptr;
     uint8_t* light_data = nullptr;
-    ComPtr<ID3D12Resource> clusters;  // Mega Geometry's arguments and records (CLUSTER_*_OFFSET)
+    ComPtr<ID3D12Resource> clusters;  // Mega Geometry's arguments and records (CLUSTER_*_OFFSET; ClusterRoom's)
     uint8_t* cluster_data = nullptr;
     ComPtr<ID3D12Resource> compact;  // its compact draws' table and new cluster sets (COMPACT_*)
     uint8_t* compact_data = nullptr;
@@ -6254,6 +6250,9 @@ class RtScene12 {
     std::array<ComPtr<ID3D12Resource>, 4 + CLUSTER_BLASES> buffers;  // committed only
     uint32_t heaps = 0;  // reserved: the heaps the worker makes for its new tiles
     PoolHeapsMade new_heaps;
+    // PKG-F F5: each slot's cluster upload buffer for this room (ClusterRecordsOffset), mapped, its indices written.
+    std::array<ComPtr<ID3D12Resource>, SLOTS> uploads;
+    std::array<uint8_t*, SLOTS> upload_data = {};
   };
   static constexpr std::array<D3D12_RESOURCE_STATES, 4 + CLUSTER_BLASES> CLUSTER_ROOM_STATES = {
       D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE, D3D12_RESOURCE_STATE_COMMON,
@@ -6308,17 +6307,32 @@ class RtScene12 {
     if (made->room > TestRoomLimit()) return false;
     if (tiled_pools_) {
       made->new_heaps = PoolHeaps(made->heaps);
-      return SUCCEEDED(made->new_heaps.refused);
+      if (FAILED(made->new_heaps.refused)) return false;
+    } else {
+      for (size_t index = 0; index < made->buffers.size(); ++index) {
+        made->buffers[index] = ClusterBuffer(made->bytes[index], CLUSTER_ROOM_STATES[index]);
+        if (!made->buffers[index]) return false;
+      }
     }
-    for (size_t index = 0; index < made->buffers.size(); ++index) {
-      made->buffers[index] = ClusterBuffer(made->bytes[index], CLUSTER_ROOM_STATES[index]);
-      if (!made->buffers[index]) return false;
+    // PKG-F F5: the slots' upload buffers for this room's clusters (before: each for MAX_CLUSTERS, 80 MiB, on every
+    // GPU). Sized by the counts they hold as NVIDIA's vk_animated_clusters sizes its cluster build infos
+    // (renderer_raytrace_clusters.cpp: m_numTotalClusters infos); remade with the room (ours: the room grows), here, so
+    // a growth made on the worker makes them there too.
+    for (size_t slot = 0; slot < SLOTS; ++slot) {
+      made->uploads[slot] = Buffer(ClusterRecordsOffset(made->built) + (uint64_t{made->room} * 16), D3D12_HEAP_TYPE_UPLOAD,
+                                   D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_GENERIC_READ);
+      if (!made->uploads[slot] || FAILED(made->uploads[slot]->Map(0, nullptr, reinterpret_cast<void**>(&made->upload_data[slot])))) {
+        return false;
+      }
+      uint8_t* indices = made->upload_data[slot] + CLUSTER_INDICES_OFFSET;
+      std::iota(indices, indices + 256, uint8_t{0});
     }
     return true;
   }
 
-  // In place of the room before: its tiles mapped (before the lists recorded after this run), else its buffers (the old
-  // ones released once the GPU is past this request). False: no memory for its tiles (the room stays as it was).
+  // In place of the room before: its tiles mapped (before the lists recorded after this run), else its buffers, and the
+  // slots' upload buffers (the old ones released once the GPU is past this request; a request reads its slot's after
+  // its last growth). False: no memory for its tiles (the room stays as it was).
   [[nodiscard]] bool UseClusterRoom(ClusterRoom* made) {
     if (tiled_pools_) {
       for (ComPtr<ID3D12Heap>& heap : made->new_heaps.heaps) pool_heaps_.push_back(std::move(heap));
@@ -6335,6 +6349,12 @@ class RtScene12 {
         }
         *room[index] = std::move(made->buffers[index]);
       }
+    }
+    for (size_t index = 0; index < SLOTS; ++index) {
+      Slot& slot = slots_[index];
+      if (slot.clusters) releases_.push_back({.value = own_value_ + 1, .resource = std::move(slot.clusters)});
+      slot.clusters = std::move(made->uploads[index]);
+      slot.cluster_data = made->upload_data[index];
     }
     clas_inputs_ = made->clas_inputs;
     instantiate_inputs_ = made->instantiate_inputs;
@@ -8798,9 +8818,6 @@ class RtScene12 {
       // Mega Geometry: the units' captures split into clusters (CLAS) after the compact draws' (the compact pass wrote
       // theirs), built with one cluster BLAS from them all; each cluster a geometry whose record points at its normals.
       if (clusters_ && (!unit_sources.empty() || compact_clusters != 0)) {
-        uint8_t* data = slot->cluster_data;
-        auto* args = reinterpret_cast<NVAPI_D3D12_RAYTRACING_ACCELERATION_STRUCTURE_MULTI_INDIRECT_TRIANGLE_CLUSTER_ARGS*>(data + CLUSTER_ARGS_OFFSET);
-        auto* cluster_records = reinterpret_cast<std::array<uint32_t, 4>*>(data + CLUSTER_RECORDS_OFFSET);
         uint32_t cluster_count = compact_clusters;
         const auto cluster_triangles_of = [](uint32_t capture_flags) {
           return ((capture_flags & dlaa_bridge::RT_SCATTERED) != 0) ? 2u : CLUSTER_TRIANGLES;
@@ -8836,6 +8853,11 @@ class RtScene12 {
                 || !GrowBuffer(std::addressof(sway_lists_), cluster_room_bytes_[2]))) {
           return skip("Ray tracing: the sway's buffers could not grow with the Mega Geometry room");
         }
+        // The slot's upload buffer after the room's last growth (PKG-F F5: made with the room).
+        uint8_t* data = slot->cluster_data;
+        const uint64_t records_offset = ClusterRecordsOffset(built_limit_);
+        auto* args = reinterpret_cast<NVAPI_D3D12_RAYTRACING_ACCELERATION_STRUCTURE_MULTI_INDIRECT_TRIANGLE_CLUSTER_ARGS*>(data + CLUSTER_ARGS_OFFSET);
+        auto* cluster_records = reinterpret_cast<std::array<uint32_t, 4>*>(data + records_offset);
         for (size_t source = 0; source < unit_count; ++source) {
           const auto& [first_vertex, unit_triangles, normal_offset, record_flags, uv_offset, slice, capture_flags] = unit_sources[source];
           const bool masked = (record_flags & RECORD_MASKED) != 0;
@@ -8905,7 +8927,7 @@ class RtScene12 {
         list->ResourceBarrier(static_cast<UINT>(to_copy.size()), to_copy.data());
         if (captured != 0) {
           list->CopyBufferRegion(records_.Get(), (uint64_t{first_cluster_record} + compact_clusters) * 16, slot->clusters.Get(),
-                                 CLUSTER_RECORDS_OFFSET + (uint64_t{compact_clusters} * 16), captured * 16);
+                                 records_offset + (uint64_t{compact_clusters} * 16), captured * 16);
           const uint64_t built_compact = compact_clusters - templated_clusters;
           list->CopyBufferRegion(cluster_args_.Get(), (uint64_t{cluster_room_ - built_limit_} * 32) + (built_compact * 64), slot->clusters.Get(),
                                  CLUSTER_ARGS_OFFSET + (built_compact * 64), captured * 64);
