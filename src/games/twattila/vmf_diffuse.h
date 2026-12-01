@@ -19,6 +19,10 @@ static const float VMF_MAX_ALBEDO = 0.999f;  // the paper's Eq. 9 takes sqrt(1 -
 static const float VMF_MIN_COSINE = 1e-4f;   // the model's 1 / (u_l + u_v) terms stay finite
 static const float VMF_MIN_ALPHA = 1e-6f;    // Eq. 4's 1 / alpha terms stay finite (r below ~1e-12 is Lambert in fp32)
 static const float VMF_FADE_COSINE = 0.1f;   // R fades to 1 below it (grazing and back-facing normal-mapped pixels)
+// The r of Eqs. 4-6's seams at alpha 0.25 and 0.9, (1 - e^-alpha)^2: VmfLobe picks the branch by r, since its alpha is a
+// log whose last bits differ between GPUs and the CPU (the RTX 5090 took Eq. 4 at r 0.048929, where alpha is 0.25).
+static const float VMF_EQ5_MIN_ROUGHNESS = 0.048929095f;
+static const float VMF_EQ6_MIN_ROUGHNESS = 0.35215956f;
 // Eq. 9's fm is wrong below r ~0.2 (negative where the walk's orders 4+ are < 0.4 %): ramped in over r 0.15-0.40
 // (s0_report 1-2).
 static const float VMF_FM_START = 0.15f;

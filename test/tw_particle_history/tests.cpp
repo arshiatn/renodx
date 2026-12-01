@@ -1,8 +1,7 @@
 // Smooth Half-Size Particles (twattila/particle_history.hpp and its resolve), Warhammer III's composite
-// (twwarhammer3/vfx_particles.hpp) and Attila's Particles at Half Resolution (twattila/particle_layer.hpp) on the GPU
-// (Warhammer III's build on WARP until R-613), with the addons' own shaders: built once a game, PARTICLE_TEST_WH3
-// against build\twwarhammer3.include, else Attila against build32\twattila.include. tests.exe [<Warhammer III's shader
-// dump folder: 43606BB8's bytes>] [--time]
+// (twwarhammer3/vfx_particles.hpp) and Attila's Particles at Half Resolution (twattila/particle_layer.hpp) on the GPU, with
+// the addons' own shaders: built once a game, PARTICLE_TEST_WH3 against build\twwarhammer3.include, else Attila
+// against build32\twattila.include. tests.exe [<Warhammer III's shader dump folder: 43606BB8's bytes>] [--time]
 // Both games, the resolve on a 64 x 32 layer of a 128 x 64 render (a flat wall 20 m away, the camera looking at it):
 // 1. A spark flipping between two neighbouring texels every frame: both average it (over 8 frames their spread at most 25% of
 //    their mean, the mean within 5% of half the spark).
@@ -686,7 +685,10 @@ static CompositeRig MakeCompositeRig(const char* dump, UINT width, UINT height) 
 
 static CompositeInputs RandomInputs(UINT width, UINT height, float distance, uint32_t seed) {
   std::mt19937 random(seed);
-  std::uniform_real_distribution<float> unit(0.f, 1.f);
+  // On a 1/64 lattice: every 2- and 4-texel mean the texture filter takes at a pixel's corner is an exact fp16 value,
+  // so any filter (NVIDIA's rounds bilinear R16G16B16A16_FLOAT results to about fp16) gives the exact mean.
+  std::uniform_int_distribution<int> steps(0, 64);
+  const auto unit = [&steps](std::mt19937& engine) { return static_cast<float>(steps(engine)) / 64.f; };
   const size_t full = static_cast<size_t>(width) * height;
   const size_t half = full / 4;
   CompositeInputs in = {.width = width, .height = height};
@@ -696,11 +698,11 @@ static CompositeInputs RandomInputs(UINT width, UINT height, float distance, uin
   for (size_t index = 0; index < full; ++index) {
     in.full_optical_depth.push_back({2.f * unit(random) + 0.35f, 0.f, 0.f, 1.f});
     in.full_colour.push_back({2.f * unit(random), 2.f * unit(random), 2.f * unit(random), unit(random)});
-    in.ui_full.push_back({0.5f * unit(random), 0.5f * unit(random), 0.5f * unit(random), 0.3f * unit(random)});
+    in.ui_full.push_back({0.5f * unit(random), 0.5f * unit(random), 0.5f * unit(random), 0.25f * unit(random)});
   }
   for (size_t index = 0; index < half; ++index) {
     in.half_colour.push_back({3.f * unit(random), 3.f * unit(random), 3.f * unit(random), unit(random)});
-    in.ui_half.push_back({0.5f * unit(random), 0.5f * unit(random), 0.5f * unit(random), 0.3f * unit(random)});
+    in.ui_half.push_back({0.5f * unit(random), 0.5f * unit(random), 0.5f * unit(random), 0.25f * unit(random)});
   }
   return in;
 }
@@ -1435,9 +1437,7 @@ int main(int argc, char** argv) {
     }
   }
 #ifdef PARTICLE_TEST_WH3
-  // WARP until R-613: on the RTX 5090 part 5's composite is 5.25e-04 (relative) from the game's (WARP 2.75e-06, bar
-  // 1e-5), Particle Edges by Depth the same.
-  MakeDevice(/*warp=*/true);
+  MakeDevice(/*warp=*/false);
   std::printf("Warhammer III\n");
   REQUIRE(dump != nullptr);
 #else

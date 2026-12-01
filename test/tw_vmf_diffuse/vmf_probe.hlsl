@@ -3,8 +3,8 @@
  * SPDX-License-Identifier: MIT
  */
 
-// tests.cpp's probe: src/games/twattila/vmf_diffuse.hlsli per record, compiled by fxc (cs_5_0, D3D11 WARP) and dxc
-// (cs_6_5, D3D12 WARP). The record count is a multiple of 64 (no bounds: a D3D12 root descriptor has no size).
+// tests.cpp's probe: src/games/twattila/vmf_diffuse.hlsli per record, compiled by fxc (cs_5_0, D3D11) and dxc
+// (cs_6_5, D3D12). The record count is a multiple of 64 (no bounds: a D3D12 root descriptor has no size).
 #include "../../src/games/twattila/vmf_diffuse.hlsli"
 
 struct ProbeInput {

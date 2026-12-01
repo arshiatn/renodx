@@ -7,8 +7,8 @@
 // against its CPU twin (below: a float port of vmf_s0.cpp's Model / SigmaEq / Coeffs / FmTerm with the x2 series, the
 // fm ramp, R clamped to [0, 4] over the clamped base, c <= 0.999 and the u_v fade), and the twin against S0's walk and
 // model. Both take their constants and S0's tables from the one src/games/twattila/vmf_diffuse.h. The header runs in
-// vmf_probe.hlsl on WARP until R-612, compiled by fxc (cs_5_0, D3D11) and dxc (cs_6_5, D3D12); dxc's cs_6_9 build is
-// checked statically only.
+// vmf_probe.hlsl on the GPU, compiled by fxc (cs_5_0, D3D11) and dxc (cs_6_5, D3D12); dxc's cs_6_9 build is checked
+// statically only.
 // Gates (each PASS / FAIL line):
 //   erf     Abramowitz-Stegun 7.1.26 (the header's VmfErf) against std::erf: |error| <= 1e-6 on [-6, 6]
 //   T0p     the twin against S0's double model at T0's points (r 0.005 / 0.05 / 0.15 / 0.26 / 0.40, c 0.1 / 0.5 / 0.8,
@@ -108,10 +108,10 @@ Angles AnglesOf(float n_dot_l, float n_dot_v, float l_dot_v) {
           .s = std::clamp(l_dot_v - (u_l * u_v), -sines, sines)};
 }
 
-// The cross section sigma(u) by the paper's alpha branches (Eqs. 4-6), as VmfLobe's float3.
-float Sigma(float u, float alpha) {
+// The cross section sigma(u) by the paper's alpha branches (Eqs. 4-6), as VmfLobe's float3: the branch by r.
+float Sigma(float u, float alpha, float r) {
   const float a2 = alpha * alpha;
-  if (alpha < 0.25f) {
+  if (r < VMF_EQ5_MIN_ROUGHNESS) {
     const float decay = std::exp(-2.f / a2);
     const float tanh_term = (1.f - decay) / (1.f + decay);
     const float rest = std::max(1.f - (u * u), 1e-12f);
@@ -119,7 +119,7 @@ float Sigma(float u, float alpha) {
     return (0.25f * ((tanh_term * (u - (a2 * std::abs(u)))) + ((-a2 - 2.f) * u) + (u / tanh_term)))
            + (0.5f * ((u * (Erf(u / width) + 1.f)) + (width * std::exp(-u * u / (a2 * rest)) * 0.56418958f)));
   }
-  if (alpha < 0.9f) {
+  if (r < VMF_EQ6_MIN_ROUGHNESS) {
     const float u2 = u * u;
     const float fall = (1.f - alpha) * (1.f - alpha) * (1.f - alpha) * (1.f - alpha);
     return 0.25f + ((0.4975f - (0.273731f * std::pow(alpha - 0.1f, 1.7f))) * u)
@@ -145,9 +145,9 @@ struct Orders {
 
 Orders OrdersOf(const Angles& angles, float r, float series, float back_shift = 0.f) {
   const float alpha = std::max(-std::log(1.f - std::sqrt(r)), VMF_MIN_ALPHA);
-  const float sigma_l = Sigma(angles.u_l, alpha);
-  const float shadowing = sigma_l * Sigma(angles.u_v, alpha);
-  const float denominator = (angles.u_l * (Sigma(-angles.u_v, alpha) + back_shift)) + (angles.u_v * sigma_l);
+  const float sigma_l = Sigma(angles.u_l, alpha, r);
+  const float shadowing = sigma_l * Sigma(angles.u_v, alpha, r);
+  const float denominator = (angles.u_l * (Sigma(-angles.u_v, alpha, r) + back_shift)) + (angles.u_v * sigma_l);
   const float p = angles.p;
   const float t = angles.t;
   const float s = angles.s;
@@ -625,10 +625,13 @@ int main(int argc, char** argv) {
     std::string rows;
     bool seams_ok = true;
     for (const float seam_alpha : {0.25f, 0.9f}) {
+      const float seam_r = static_cast<float>(std::pow(1.0 - std::exp(-static_cast<double>(seam_alpha)), 2.0));
+      seams_ok = seams_ok && seam_r == ((seam_alpha == 0.25f) ? VMF_EQ5_MIN_ROUGHNESS : VMF_EQ6_MIN_ROUGHNESS);
+      const float below = std::nextafter(seam_r, 0.f);
       double worst = 0;
       for (int step = -100; step <= 100; ++step) {
         const float u = static_cast<float>(step) / 100.f;
-        const float jump = Sigma(u, seam_alpha * (1.f - 1e-6f)) - Sigma(u, seam_alpha);
+        const float jump = Sigma(u, -std::log(1.f - std::sqrt(below)), below) - Sigma(u, seam_alpha, seam_r);
         worst = std::max(worst, static_cast<double>(std::abs(jump)));
       }
       seams_ok = seams_ok && worst <= 0.02;
@@ -985,8 +988,7 @@ int main(int argc, char** argv) {
 
     ComPtr<ID3D11Device> device;
     ComPtr<ID3D11DeviceContext> context;
-    // WARP until R-612: on the RTX 5090 both builds miss the twin past the 1e-4 bar (T4 and T4 fade).
-    if (FAILED(D3D11CreateDevice(tw_test::Adapter(/*warp=*/true).Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION,
+    if (FAILED(D3D11CreateDevice(tw_test::Adapter().Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION,
                                  device.GetAddressOf(), nullptr, context.GetAddressOf()))) {
       return setup_failed("no D3D11 device");
     }
@@ -1106,8 +1108,8 @@ int main(int argc, char** argv) {
     const ComPtr<IDxcBlob> object = compile(L"cs_6_5", "cs_6_5");
     if (object == nullptr) return setup_failed("dxc cs_6_5");
 
-    // Checked: D3D12CreateDevice(nullptr) would take the default adapter. WARP until R-612 (the D3D11 build's).
-    const ComPtr<IDXGIAdapter1> adapter = tw_test::Adapter(/*warp=*/true);
+    // Checked: D3D12CreateDevice(nullptr) would take the default adapter.
+    const ComPtr<IDXGIAdapter1> adapter = tw_test::Adapter();
     ComPtr<ID3D12Device> device;
     if (adapter == nullptr || FAILED(D3D12CreateDevice(adapter.Get(), D3D_FEATURE_LEVEL_12_0, IID_PPV_ARGS(&device)))) {
       return setup_failed("no D3D12 device");

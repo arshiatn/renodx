@@ -71,12 +71,13 @@ float3 VmfLobe(float n_dot_l, float n_dot_v, float l_dot_v, float3 base, float r
   const float squares = angles.u_l * angles.u_l + angles.u_v * angles.u_v;
 
   // The cross section sigma at u_l, u_v and -u_v by the paper's alpha branches (Eqs. 4-6; Eq. 5 is its own loose fit,
-  // 1-6 %, s0_report 1). alpha is floored so Eq. 4's 1 / alpha terms stay finite (r below ~1e-12).
+  // 1-6 %, s0_report 1). alpha is floored so Eq. 4's 1 / alpha terms stay finite (r below ~1e-12). Ours: the branch
+  // takes r, at the seams' r (vmf_diffuse.h), since alpha's log differs in its last bits between GPUs and the CPU.
   const float alpha = max(-log(1.f - sqrt(r)), VMF_MIN_ALPHA);
   const float a2 = alpha * alpha;
   const float3 u = float3(angles.u_l, angles.u_v, -angles.u_v);
   float3 sigma;
-  if (alpha < 0.25f) {
+  if (r < VMF_EQ5_MIN_ROUGHNESS) {
     // Eq. 4: tanh(1 / alpha^2) from e^(-2 / alpha^2), which underflows to 0 (never an infinity); 1 - u^2 kept off 0 at
     // u 1 (the Beckmann term's e^(u^2 / (alpha^2 (u^2 - 1))) and erf(u / (alpha sqrt(1 - u^2)))).
     const float decay = exp(-2.f / a2);
@@ -85,7 +86,7 @@ float3 VmfLobe(float n_dot_l, float n_dot_v, float l_dot_v, float3 base, float r
     const float3 width = alpha * sqrt(rest);
     sigma = 0.25f * (tanh_term * (u - a2 * abs(u)) + (-a2 - 2.f) * u + u / tanh_term)
             + 0.5f * (u * (VmfErf(u / width) + 1.f) + width * exp(-u * u / (a2 * rest)) * 0.56418958f);  // 1/sqrt(pi)
-  } else if (alpha < 0.9f) {
+  } else if (r < VMF_EQ6_MIN_ROUGHNESS) {
     // Eq. 5.
     const float3 u2 = u * u;
     const float fall = (1.f - alpha) * (1.f - alpha) * (1.f - alpha) * (1.f - alpha);
