@@ -115,7 +115,9 @@ static std::vector<float> Draw(ID3D11PixelShader* shader, UINT scale, const std:
   std::vector<float> out(W * H * 4);
   for (UINT y = 0; y < H; ++y) std::memcpy(out.data() + y * W * 4, static_cast<const uint8_t*>(mapped.pData) + y * mapped.RowPitch, W * 16);
   context->Unmap(staging.Get(), 0);
+  // D3D11 destroys released resources only at a flush (as test/tw_d1_post's Draw).
   context->ClearState();
+  context->Flush();
   return out;
 }
 

@@ -467,7 +467,9 @@ static Result Run(const Frame& frame, ID3D11PixelShader* shader, UINT scale, con
     }
     context->Unmap(staging.Get(), 0);
   }
+  // D3D11 destroys released resources only at a flush (as test/tw_d1_post's Draw).
   context->ClearState();
+  context->Flush();
   return result;
 }
 
