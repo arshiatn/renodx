@@ -378,8 +378,9 @@ int main(int argc, char** argv) {
     return SUCCEEDED(device->CreateDescriptorHeap(&heap_desc, IID_PPV_ARGS(&pass->heap)));
   };
   // The views: `bound` by name (a texture, or for an acceleration structure its TLAS), the rest null of their kind; the
-  // cbuffers as zeros (set with set_constant).
+  // cbuffers as zeros (set with set_constant). A `bound` name the shader does not have ends the test.
   const auto bind_pass = [&](Pass* pass, const std::map<std::string, ID3D12Resource*>& bound) {
+    size_t matched = 0;
     D3D12_SHADER_DESC shader_desc = {};
     pass->reflection->GetDesc(&shader_desc);
     const UINT step = device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
@@ -390,6 +391,7 @@ int main(int argc, char** argv) {
       if (bind.Type == D3D_SIT_SAMPLER) continue;
       const auto found = bound.find(bind.Name);
       ID3D12Resource* resource = (found != bound.end()) ? found->second : nullptr;
+      if (found != bound.end()) ++matched;
       const UINT components = ((bind.uFlags & D3D_SIF_TEXTURE_COMPONENTS) >> 2) + 1;
       DXGI_FORMAT format = DXGI_FORMAT_R32G32B32A32_FLOAT;
       if (bind.ReturnType == D3D_RETURN_TYPE_UINT) {
@@ -440,6 +442,17 @@ int main(int argc, char** argv) {
         }
         handle.ptr += step;
       }
+    }
+    if (matched != bound.size()) {
+      std::printf("FAIL: %zu of %zu bound names in the pass:", matched, bound.size());
+      for (const auto& [name, resource] : bound) {
+        D3D12_SHADER_INPUT_BIND_DESC bind = {};
+        if (FAILED(pass->reflection->GetResourceBindingDescByName(name.c_str(), &bind))) {
+          std::printf(" %s", name.c_str());
+        }
+      }
+      std::printf(" missing\n");
+      std::exit(1);
     }
   };
   // A cbuffer variable by name (its bytes); a name the shader does not have ends the test.
@@ -545,11 +558,9 @@ int main(int argc, char** argv) {
   const std::array<double, 6> roughnesses = {0.0, 0.25, 0.5, 0.75, 0.85, 1.0};
   const std::array<double, 7> view_cosines = {0.999, 0.7, 0.5, 0.3, 0.2, 0.1, 0.05};
   {
-    constexpr uint32_t width = WIDTH;
-    constexpr uint32_t height = HEIGHT;
-    const uint32_t cell_width = width / static_cast<uint32_t>(roughnesses.size());
-    const uint32_t cell_height = height / static_cast<uint32_t>(view_cosines.size());
-    std::vector<std::array<float, 4>> positions(size_t{width} * height);
+    const uint32_t cell_width = WIDTH / static_cast<uint32_t>(roughnesses.size());
+    const uint32_t cell_height = HEIGHT / static_cast<uint32_t>(view_cosines.size());
+    std::vector<std::array<float, 4>> positions(size_t{WIDTH} * HEIGHT);
     std::vector<std::array<float, 4>> normals(positions.size(), {0.f, 1.f, 0.f, 0.f});
     std::vector<float> roughness(positions.size());
     const Vec3 camera = {0.0, CAMERA_HEIGHT, 0.0};
@@ -564,7 +575,7 @@ int main(int argc, char** argv) {
             const double a = (x - (cell_width - 1) * 0.5) * PATCH / cell_width;
             const double b = (y - (cell_height - 1) * 0.5) * PATCH / cell_height;
             const Vec3 at = {radial.x * reach + tangent.x * a + radial.x * b, 0.0, radial.z * reach + tangent.z * a + radial.z * b};
-            const size_t index = size_t{row * cell_height + y} * width + column * cell_width + x;
+            const size_t index = size_t{row * cell_height + y} * WIDTH + column * cell_width + x;
             const Vec3 to_camera = {camera.x - at.x, camera.y - at.y, camera.z - at.z};
             positions[index] = {static_cast<float>(at.x), 0.f, static_cast<float>(at.z), static_cast<float>(std::sqrt(Dot(to_camera, to_camera)))};
             roughness[index] = static_cast<float>(roughnesses[column]);
@@ -574,12 +585,12 @@ int main(int argc, char** argv) {
     }
     std::vector<std::array<float, 4>> sun(16, {0.f, 0.f, 0.f, 0.f});
     sun[1] = {static_cast<float>(camera.x), static_cast<float>(camera.y), static_cast<float>(camera.z), 1.f};
-    ComPtr<ID3D12Resource> positions_texture = texture(width, height, DXGI_FORMAT_R32G32B32A32_FLOAT);
-    ComPtr<ID3D12Resource> normals_texture = texture(width, height, DXGI_FORMAT_R32G32B32A32_FLOAT);
-    ComPtr<ID3D12Resource> roughness_texture = texture(width, height, DXGI_FORMAT_R32_FLOAT);
+    ComPtr<ID3D12Resource> positions_texture = texture(WIDTH, HEIGHT, DXGI_FORMAT_R32G32B32A32_FLOAT);
+    ComPtr<ID3D12Resource> normals_texture = texture(WIDTH, HEIGHT, DXGI_FORMAT_R32G32B32A32_FLOAT);
+    ComPtr<ID3D12Resource> roughness_texture = texture(WIDTH, HEIGHT, DXGI_FORMAT_R32_FLOAT);
     ComPtr<ID3D12Resource> sun_texture = texture(16, 1, DXGI_FORMAT_R32G32B32A32_FLOAT);
-    ComPtr<ID3D12Resource> meta_texture = texture(width, height, DXGI_FORMAT_R16G16_FLOAT);             // the helper's format
-    ComPtr<ID3D12Resource> accumulated_texture = texture(width, height, DXGI_FORMAT_R16G16B16A16_FLOAT);
+    ComPtr<ID3D12Resource> meta_texture = texture(WIDTH, HEIGHT, DXGI_FORMAT_R16G16_FLOAT);  // the helper's format
+    ComPtr<ID3D12Resource> accumulated_texture = texture(WIDTH, HEIGHT, DXGI_FORMAT_R16G16B16A16_FLOAT);
     fill(positions_texture.Get(), positions.data(), 16);
     fill(normals_texture.Get(), normals.data(), 16);
     fill(roughness_texture.Get(), roughness.data(), 4);
@@ -630,8 +641,8 @@ int main(int argc, char** argv) {
                            {"guide_roughness", roughness_texture.Get()},
                            {"specular_meta", meta_texture.Get()},
                            {"specular_accumulated", accumulated_texture.Get()}});
-      set_uint(&reflect, "Settings", "width", width);
-      set_uint(&reflect, "Settings", "height", height);
+      set_uint(&reflect, "Settings", "width", WIDTH);
+      set_uint(&reflect, "Settings", "height", HEIGHT);
       set_uint(&reflect, "Paths", "path_flags", PATH_GUIDES | PATH_SPECULAR_OCCLUSION | (roof ? PATH_REFLECTIONS : 0u) | (squared ? PATH_SQUARED_LOBE : 0u));
       set_uint(&reflect, "Paths", "path_samples", SO_SAMPLES);
       set_uint(&reflect, "Paths", "path_bounces", 0);
@@ -641,14 +652,14 @@ int main(int argc, char** argv) {
       std::array<std::array<Stats, 7>, 6> cells = {};
       for (uint32_t frame = 1; frame <= SO_FRAMES; ++frame) {
         set_uint(&reflect, "Settings", "frame", frame);
-        CHECK(dispatch(&reflect, width, height));
+        CHECK(dispatch(&reflect, WIDTH, HEIGHT));
         const std::vector<uint8_t> meta = read(meta_texture.Get(), 4);
         const std::vector<uint8_t> accumulated = read(accumulated_texture.Get(), 8);
-        for (uint32_t y = 0; y < height; ++y) {
-          for (uint32_t x = 0; x < width; ++x) {
+        for (uint32_t y = 0; y < HEIGHT; ++y) {
+          for (uint32_t x = 0; x < WIDTH; ++x) {
             if (x % cell_width == 0 || x % cell_width == cell_width - 1 || y % cell_height == 0 || y % cell_height == cell_height - 1) continue;
             if (x / cell_width >= roughnesses.size() || y / cell_height >= view_cosines.size()) continue;
-            const size_t index = size_t{y} * width + x;
+            const size_t index = size_t{y} * WIDTH + x;
             const size_t column = x / cell_width;
             // Traced (roughness <= 0.75 with reflections): the share that met a surface; else the open share.
             const bool traced = roof && roughnesses[column] <= 0.75;
@@ -695,11 +706,9 @@ int main(int argc, char** argv) {
     }
     constexpr uint32_t COLUMNS = 8;
     const uint32_t rows = (static_cast<uint32_t>(surface_normals.size()) + COLUMNS - 1) / COLUMNS;
-    constexpr uint32_t width = WIDTH;
-    constexpr uint32_t height = HEIGHT;
-    const uint32_t cell_width = width / COLUMNS;
-    const uint32_t cell_height = height / rows;
-    std::vector<std::array<float, 4>> positions(size_t{width} * height, {0.f, 0.f, 0.f, 0.f});
+    const uint32_t cell_width = WIDTH / COLUMNS;
+    const uint32_t cell_height = HEIGHT / rows;
+    std::vector<std::array<float, 4>> positions(size_t{WIDTH} * HEIGHT, {0.f, 0.f, 0.f, 0.f});
     std::vector<std::array<float, 4>> normals(positions.size(), {0.f, 0.f, 0.f, 0.f});
     std::vector<std::array<float, 3>> quads;
     std::vector<Vec3> shown_normals;  // the guide normals as the shader normalizes them (float)
@@ -717,16 +726,17 @@ int main(int argc, char** argv) {
           const double s = (x - (cell_width - 1) * 0.5) * PATCH / cell_width;
           const double r = (y - (cell_height - 1) * 0.5) * PATCH / cell_height;
           const Vec3 at = {centre.x + u.x * s + v.x * r, centre.y + u.y * s + v.y * r, centre.z + u.z * s + v.z * r};
-          const size_t index = size_t{(patch / COLUMNS) * cell_height + y} * width + (patch % COLUMNS) * cell_width + x;
+          const size_t index = size_t{(patch / COLUMNS) * cell_height + y} * WIDTH + (patch % COLUMNS) * cell_width + x;
           positions[index] = {static_cast<float>(at.x), static_cast<float>(at.y), static_cast<float>(at.z), static_cast<float>(std::sqrt(Dot(at, at)))};
           normals[index] = normal;
         }
       }
     }
-    ComPtr<ID3D12Resource> positions_texture = texture(width, height, DXGI_FORMAT_R32G32B32A32_FLOAT);
-    ComPtr<ID3D12Resource> normals_texture = texture(width, height, DXGI_FORMAT_R32G32B32A32_FLOAT);
+    ComPtr<ID3D12Resource> positions_texture = texture(WIDTH, HEIGHT, DXGI_FORMAT_R32G32B32A32_FLOAT);
+    ComPtr<ID3D12Resource> normals_texture = texture(WIDTH, HEIGHT, DXGI_FORMAT_R32G32B32A32_FLOAT);
     ComPtr<ID3D12Resource> sun_texture = texture(16, 1, DXGI_FORMAT_R32G32B32A32_FLOAT);
-    ComPtr<ID3D12Resource> bounce_texture = texture(width, height, DXGI_FORMAT_R16G16B16A16_FLOAT);  // the helper's format
+    // the helper's format
+    ComPtr<ID3D12Resource> bounce_texture = texture(WIDTH, HEIGHT, DXGI_FORMAT_R16G16B16A16_FLOAT);
     fill(positions_texture.Get(), positions.data(), 16);
     fill(normals_texture.Get(), normals.data(), 16);
     CHECK(execute());
@@ -741,10 +751,10 @@ int main(int argc, char** argv) {
     constexpr uint32_t PATH_GUIDES = 64u;
     constexpr uint32_t PATH_AMBIENT = 262144u;
     constexpr uint32_t PATH_KEEP_CUBE = 1073741824u;
-    set_uint(&paths, "Settings", "width", width);
-    set_uint(&paths, "Settings", "height", height);
-    set_uint(&paths, "Paths", "bounce_width", width);
-    set_uint(&paths, "Paths", "bounce_height", height);
+    set_uint(&paths, "Settings", "width", WIDTH);
+    set_uint(&paths, "Settings", "height", HEIGHT);
+    set_uint(&paths, "Paths", "bounce_width", WIDTH);
+    set_uint(&paths, "Paths", "bounce_height", HEIGHT);
     set_uint(&paths, "Paths", "bounce_scale", 1);
     set_uint(&paths, "Paths", "path_flags", PATH_GUIDES | PATH_AMBIENT | PATH_KEEP_CUBE);
     set_uint(&paths, "Paths", "path_samples", SKY_SAMPLES);
@@ -778,12 +788,13 @@ int main(int argc, char** argv) {
       std::vector<std::array<Stats, 3>> measured(surface_normals.size());
       for (uint32_t frame = 1; frame <= SKY_FRAMES; ++frame) {
         set_uint(&paths, "Settings", "frame", frame);
-        CHECK(dispatch(&paths, width, height));
+        CHECK(dispatch(&paths, WIDTH, HEIGHT));
         const std::vector<uint8_t> bounce = read(bounce_texture.Get(), 8);
         for (size_t patch = 0; patch < surface_normals.size(); ++patch) {
           for (uint32_t y = 1; y + 1 < cell_height; ++y) {
             for (uint32_t x = 1; x + 1 < cell_width; ++x) {
-              const size_t index = size_t{(patch / COLUMNS) * cell_height + y} * width + (patch % COLUMNS) * cell_width + x;
+              const size_t index =
+                  size_t{(patch / COLUMNS) * cell_height + y} * WIDTH + (patch % COLUMNS) * cell_width + x;
               for (int channel = 0; channel < 3; ++channel) measured[patch][channel].Add(half_at(bounce, index * 4 + channel));
             }
           }
@@ -1040,7 +1051,8 @@ int main(int argc, char** argv) {
     ComPtr<ID3D12Resource> sun_texture = texture(16, 1, DXGI_FORMAT_R32G32B32A32_FLOAT);
     ComPtr<ID3D12Resource> samples_texture = texture(WIDTH, HEIGHT, DXGI_FORMAT_R32G32B32A32_FLOAT);
     ComPtr<ID3D12Resource> data_texture = texture(WIDTH, HEIGHT, DXGI_FORMAT_R32G32B32A32_UINT);
-    ComPtr<ID3D12Resource> bounce_texture = texture(WIDTH, HEIGHT, DXGI_FORMAT_R16G16B16A16_FLOAT);  // the helper's format
+    // the helper's format
+    ComPtr<ID3D12Resource> bounce_texture = texture(WIDTH, HEIGHT, DXGI_FORMAT_R16G16B16A16_FLOAT);
     fill(positions_texture.Get(), positions.data(), 16);
     fill(origins_texture.Get(), origins.data(), 16);
     fill(normals_texture.Get(), normals.data(), 16);

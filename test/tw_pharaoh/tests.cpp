@@ -443,19 +443,14 @@ static void TestDeadUnits(const std::string& exe_path) {
     std::memcpy(&slot_value, jump + 6 + displacement, sizeof(slot_value));
     return slot_value;
   };
-  // The game's jump to the stub: E9 straight there or through Detours' jmp [rip] beside the trampoline.
-  const auto reaches = [&](const uint8_t* from, const uint8_t* to) {
-    for (int hop = 0; hop < 3 && from != nullptr; ++hop) {
-      from = destination(from);
-      if (from == to) return true;
-    }
-    return false;
-  };
 
   std::memcpy(code_copy, original.data(), window_size);
   const std::string result = dead::Install(sections);
   CHECK(result == "dead units patched" && dead::stub != nullptr && dead::scale != nullptr, "dead units: Install: %s", result.c_str());
-  if (dead::stub == nullptr) return;
+  if (dead::stub == nullptr) {
+    VirtualFree(code_copy, 0, MEM_RELEASE);
+    return;
+  }
   size_t changed = 0;
   size_t outside = 0;
   for (size_t index = 0; index < window_size; ++index) {
@@ -463,13 +458,24 @@ static void TestDeadUnits(const std::string& exe_path) {
     ++changed;
     if (code_copy + index < target || code_copy + index >= target + TEST_SIZE) ++outside;
   }
-  CHECK(changed > 0 && outside == 0 && target[0] == 0xE9 && reaches(target, dead::stub),
+  // The game's jump to the stub: E9 straight there or through Detours' jmp [rip] beside the trampoline.
+  bool reaches_stub = false;
+  const uint8_t* hop_target = target;
+  for (int hop = 0; hop < 3 && hop_target != nullptr && !reaches_stub; ++hop) {
+    hop_target = destination(hop_target);
+    reaches_stub = (hop_target == dead::stub);
+  }
+  CHECK(changed > 0 && outside == 0 && target[0] == 0xE9 && reaches_stub,
         "dead units: Detours' jump to the stub: %zu bytes changed, %zu outside the 6", changed, outside);
   // The trampoline (the stub's slot after the commit): the game's comiss, its jb to the sprite path, a jump back after the jb.
   const uint8_t* trampoline = nullptr;
   std::memcpy(&trampoline, dead::stub + dead::TRAMPOLINE_OFFSET, sizeof(trampoline));
   CHECK(trampoline != nullptr && trampoline != target, "dead units: the stub's slot not moved to a trampoline");
-  if (trampoline == nullptr || trampoline == target) return;
+  if (trampoline == nullptr || trampoline == target) {
+    twpharaohdynasties::dead_units::Uninstall();
+    VirtualFree(code_copy, 0, MEM_RELEASE);
+    return;
+  }
   const bool trampoline_comiss = std::memcmp(trampoline, COMPARE.data(), 4) == 0;
   PVOID jb_target = nullptr;
   const auto* jb = static_cast<const uint8_t*>(DetourCopyInstruction(nullptr, nullptr, const_cast<uint8_t*>(trampoline), nullptr, nullptr));
@@ -486,11 +492,14 @@ static void TestDeadUnits(const std::string& exe_path) {
   const bool restored = std::memcmp(code_copy, original.data(), window_size) == 0;
   CHECK(restored && dead::stub == nullptr, "dead units: Uninstall put the game's bytes back");
   // CONTROL: the copy with the comiss made a ucomiss: Install finds nothing and patches nothing.
-  std::memcpy(code_copy, original.data(), window_size);
-  target[2] = 0x2E;
+  std::string control_original(original);
+  control_original[offset - window_start + 2] = static_cast<char>(0x2E);
+  std::memcpy(code_copy, control_original.data(), window_size);
   const std::string control_result = dead::Install(sections);
-  CHECK(control_result == "dead units: the game's code was not found" && dead::stub == nullptr,
-        "dead units: CONTROL a ucomiss through Install: %s", control_result.c_str());
+  const bool control_untouched = std::memcmp(code_copy, control_original.data(), window_size) == 0;
+  CHECK(control_result == "dead units: the game's code was not found" && dead::stub == nullptr && control_untouched,
+        "dead units: CONTROL a ucomiss through Install: %s (code %s)", control_result.c_str(),
+        control_untouched ? "untouched" : "CHANGED");
   VirtualFree(code_copy, 0, MEM_RELEASE);
   std::printf("7 dead units, the Detours path on a copy: %zu bytes changed, all in the 6, the jump reaches the stub; the trampoline's "
               "comiss, jb %+lld and jump back after the jb; scale 2.5 in the stub; Uninstall %s; CONTROL a ucomiss: %s\n",

@@ -43,6 +43,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <cwchar>
 #include <filesystem>
@@ -51,6 +52,7 @@
 #include <random>
 #include <span>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "../tw_device.hpp"
@@ -1218,6 +1220,18 @@ static void TestWater(const std::string& games, const std::string& folder, const
       for (size_t value = 0; value < reference[output].size(); ++value) {
         const float expected = reference[output][value];
         const bool masked = mask[value / channels] > 0.5f;
+        // The first 10 values off the game's (unbound or no hits), as data for R-636's 4K finding: where, both
+        // values, how many float steps apart.
+        for (const auto& [kind, ours_value] :
+             {std::pair{"unbound", unbound[output][value]}, std::pair{"no hits", no_hits[output][value]}}) {
+          if (same(ours_value, expected) || differs_unbound + differs_kept >= 10) continue;
+          const size_t pixel = value / channels;
+          const long long steps =
+              std::llabs(static_cast<long long>(std::bit_cast<int32_t>(ours_value)) - std::bit_cast<int32_t>(expected));
+          std::printf("  %ls %s (probes %g) o%zu.%zu at %zu, %zu (mask %g): game %.9g, ours %.9g, %lld float steps\n",
+                      water.ours, kind, probes, output, value % channels, pixel % WIDTH, pixel / WIDTH, mask[pixel], expected,
+                      ours_value, steps);
+        }
         differs_unbound += same(unbound[output][value], expected) ? 0 : 1;
         differs_kept += same(no_hits[output][value], expected) ? 0 : 1;
         control_changed += same(control[output][value], expected) ? 0 : 1;
@@ -3077,7 +3091,7 @@ static void TestSoftMask(const std::string& games) {
 static void TestBannerReplay(const std::string& games, const std::string& folder) {
   constexpr UINT WIDTH = 3840;
   constexpr UINT HEIGHT = 2160;
-  constexpr size_t PIXELS_A_PIXEL = (HEIGHT / 64.0) * (HEIGHT / 64.0);
+  constexpr size_t PIXELS_A_PIXEL = (size_t{HEIGHT} * HEIGHT) / (64 * 64);
   constexpr float CLEAR_DEPTH = 0.999f;
   const auto read = [&folder](const char* name) {
     std::ifstream file(folder + "/" + name, std::ios::binary);
@@ -3401,8 +3415,8 @@ static void TestResolve(const std::string& games, const std::string& folder) {
     device->CreateShaderResourceView(cubes.Get(), &view, views[slot].GetAddressOf());
   }
   // t2, the BRDF table, stays 16 x 16 (sampled by its own coordinates, not the screen's).
-  const auto brdf = values(16 * 16 * 4);
-  views[2] = Srv(Texture(16, 16, DXGI_FORMAT_R32G32B32A32_FLOAT, brdf.data(), 16 * 16, D3D11_BIND_SHADER_RESOURCE).Get());
+  views[2] = Srv(Texture(16, 16, DXGI_FORMAT_R32G32B32A32_FLOAT, values(16 * 16 * 4).data(), 16 * sizeof(float[4]),
+                         D3D11_BIND_SHADER_RESOURCE).Get());
   for (const UINT slot : {3u, 4u, 5u, 7u, 9u}) views[slot] = plain(values(PIXELS * 4));
   auto constants_texels = values(PIXELS * 4);
   constexpr std::array<float, 4> FLAGS = {1.f, 65.f, 129.f, 193.f};
