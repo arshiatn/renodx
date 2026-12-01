@@ -1943,14 +1943,14 @@ inline void Resolve(ID3D11DeviceContext* native, uint64_t frame) {
     frame_trace::Mark(std::format(
         "object motion census: moving {} (in-draw {}, drawn again {}, early {}; units {}, rigid {}, deformed {}); runs {} (longest {}, "
         "mean {:.1f}); bind sequence same as the previous moving draw {} of {}; left alone since the previous moving draw: VS {}, "
-        "PS {}, blend {}, depth {}, VS constants {}, t9-t15 {}, index buffer {}, animation map {}, targets {}; ring maps {} of {}; "
-        "record draws {}",
+        "PS {}, blend {}, depth {}, VS constants {}, t9-t15 {}, targets {}; index buffer left alone since the previous tabled draw "
+        "{} of {}; animation map left alone since the previous unit draw {} of {}; ring maps {} of {}; record draws {}",
         census.moving, census.in_draw, census.moving - census.in_draw, census.calls - census.moving, census.units, census.rigid,
         census.deformed, census.runs, census.longest_run,
         (census.runs != 0 ? static_cast<double>(census.in_draw) / census.runs : 0.0), census.same_sequence, census.moving,
         census.same_vertex_shader, census.same_pixel_shader, census.same_blend, census.same_depth, census.same_vs_constants,
-        census.same_views, census.same_index_buffer, census.same_animation_map, census.same_targets, census.ring_maps, census.moving,
-        census.record_draws));
+        census.same_views, census.same_targets, census.same_index_buffer, census.units + census.rigid + census.deformed,
+        census.same_animation_map, census.units, census.ring_maps, census.moving, census.record_draws));
     state.census = {};
   }
   for (auto& readback : objects.rigid_readbacks) {
