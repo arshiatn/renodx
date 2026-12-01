@@ -22107,7 +22107,12 @@ heading text are in HANDOFF_ARCHIVE.md)
           AC217976 (151 runs, ~40 GPU min, <= 22 GB on D:; -Groups / -Only / -List). U2 plan in handback (recording_mode.hpp
           + patch_u2.py; proof via PlayRecording digests; 4-8 h + 1-2 h + ~1 h) -> fresh step AFTER the bench.
           Delete offers after verdicts: run_ref2\, helper_ref2\, helper_ref3_warp\, run_warp3\, warp_out\s3_*.
-          u0a2b_ RESUMED: re-pin to round 3 shas + wire jitter_told info arms.
+          [x] u0a2b_ follow-up 4 DONE: pins w10c 190E1688 (+ src 59a16379 / 3c61b811 / fe52b306), helper_ref2 E3F0AE0E, k_files
+          block (kfiles_pin 3D10D130, k_judge3 A796A42C, k_judge2 b70037aa), RR b49435ae; domain_check HOLDS 31 / 31; FP16
+          furnace values enforced; frame0 = seed x 65536 checked; failed-seed rule (same seed once, then FAILED_SEED.txt
+          UNJUDGED); JITTER_TOLD info arms (never decide). Rules shas u0_verdict ef2fdec9, k_table 7b157637, u0_plan b8d2f94c.
+          Self-tests 37 / 14 / 18. Dry runs refuse only on open pins (K-U0a gate line; u0b day1 / night1 + 2 converged truth
+          dumps: 255 runs 40.1 GB ~64 min; c6 open plane / recordings / U2: 184 runs 9.0 GB ~46 min).
           [x] u0a2b_ DONE (~30 min CPU, scratch\u0a2b_\handback.md; u0a2_ unchanged): all 9 items. MUST 11 iq_spatial v2 fresh
           seeds 9000-9007 4K PASS 79 / 79 (pinned b10129fd first; max z 2.36, no RESOLUTION clause needed). MUST 5 domain_check
           w10 replica HOLDS 0 ulp D1 / D2 / D3 on grey + 8 saturated ramps; round-1 replica 10-62 % off (control). MUST 6 one
