@@ -22028,6 +22028,19 @@ heading text are in HANDOFF_ARCHIVE.md)
           Two-slot lock: gpu_lock.py already has --kind shared (2 holders) but gsi_'s shared-mode gate never ran,
           Enter-GpuLock has no -Kind, no joiner peak check -> proposal u0a2_\lock_two_slot_proposal.md -> [ ] lab key.
           Until then u0_job.ps1 refuses -Pair (pairs wait). GB: u0b 47.2, c5 34.0, c6 9.1; D: 660 GB free.
+          [x] u0a1_ DONE 03:05 (scratch\u0a1_\handback.md; 58 / 240 min, GPU 13.9 min, D: 8.2 GB): u0a1_1201 (pushed, not
+          merged) bea6581a7 REF_LIGHT_DISK, da23f45ca E7-P REF_PARTICLE(_SHADOWED), 624ad9a81 REF_CAP_CENSUS; items 4-7
+          (compose, RR scene, glossy, fog_particles / fog_anim) in scratch harness only. Pins: helper 0DD0BB77 (plain,
+          cf893e33a), w10 4K exe CCEC0BA8 (harness_w10m; = w9 + 11-28 RR-domain / HARNESS_SCENE; smoke shader via
+          HARNESS_TREE + include handler; A00.4 pins refused outside HARNESS_SCENE). K-U0a PASS (K1 12, K2 sun 7, K2 local
+          7, K4 13 regions; every control fails); M6-U0a PASS (114 / 114 headers, 8 digests x 4 runs byte-equal). Deviation:
+          EXACT rule for noise-free regions (SE <= 1e-6|c|). Census stem has power (cap 300: 942030 rays z; cap 1 = 0).
+          D3 ALSO applies 709 -> 2020 (AaFrameLinear; u0a2_ domain_check wrong there). RR runs clean (cornell D1 RR /
+          compose 1.004; glossy 1.003); guides + colour share the jitter in scene mode. Open: U1 E7-P bias -2e-4 rel, z to
+          -37 in light 0 penumbra; U2 no recording / starve / profile in w10, no C-scene reference run; U3 no reflection
+          request in scene mode; U4 old scene tools can't read particle / specular; U5 rt_d3d12.hpp ~:1131 format arg
+          mismatch; U6 u0_verdict needs EXACT + D3 matrix. GB: ~0.27 / RR scene run, 1.06 / 16-frame clip, ~9.9 GB VRAM.
+          ku0a_ (Opus xHigh key over U0a-1 + U0a-2, judges post-hoc / EXACT / t-bound rules, D3 matrix, U1) RUNNING.
           [x] ATN 12-01 ~11:0x: (1) 'install them yourself' (Sol 1.3.40 + PerfFix 7.7.1) + a new bench (yes: new baseline);
           (2) PFP0 arm YES, on the newest versions; (3) ATN sent Caesar EVERYTHING (11-24 package + notes); ATN STARTED the
           Fable lcr critic (with the version-gap section); c2 timing / Nsight jobs run ALONE (coord suggestion, ATN yes).
