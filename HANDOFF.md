@@ -1448,7 +1448,7 @@
           Trace button + ROW_GRASS slots 24 / 31 + one-time copy; addon64 D3FACF21, F7 6 / 6 PASS. [x] ka3b_ key = FIX FIRST (test regex). [x] fx13_ 32352cb32 (tests PASS, real addon32 OK). [x] ka3s_ final -> MERGED 09d67249c (addon64 C19F08DA, addon32 656195F0).
           Sonnet -> build32 check -> merge. [ ] G1 / GB8 run checks.
         - [ ] wg0_ G0 DONE 12-01 (R-607): ce65dd4c0 on wgx0_1201; pilot tw_ao_upsample G arm on the 5090 = W arm (13 ok +
-          CONTROLs equal). [x] exe timing G 0.201 / G2 0.198 / W 0.085 s (tiny test: device creation). [x] kwg0_ key = MERGE WITH NITS. [x] fx12_ 59471b67e (R1 G = W, torch_traced bit-exact on the 5090). [x] kwgs_ final MERGE WITH NITS. [ ] fx15_ last fixes + -NoLock run -> merge -> G1-G4.
+          CONTROLs equal). [x] exe timing G 0.201 / G2 0.198 / W 0.085 s (tiny test: device creation). [x] kwg0_ key = MERGE WITH NITS. [x] fx12_ 59471b67e (R1 G = W, torch_traced bit-exact on the 5090). [x] kwgs_ final MERGE WITH NITS. [x] fx15_ dc49a2066 -> G0 MERGED a3c8762fd. [ ] G1-G4 running (wg1_..wg4_, R-607). [ ] G5 after bf5_.
         - [ ] fx9_ DONE 12-01 (R-200 / bf2_): 63f084e5d; b4 trace NOT PROVEN (trace runs before our bind). [x] fx11_
           one-frame bind-time check + WH2 run = PROVEN f0f2025be (4 facts, DLAA ran on a matching helper). [x] kf2s_ final MERGE WITH NITS. [x] fx14_ NITs 36c06a62d -> bf2_1201 MERGED 12-01 (merged build below).
         - [ ] h1m_ DONE 12-01 (R-610 H1 / PKG-A M01): helper_ab_1201 47d6dd064 + 0f4894bfa, helper 8138B239; first request
