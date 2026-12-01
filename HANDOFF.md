@@ -1191,7 +1191,45 @@
           Experimental Off. r4 stays an ATN question. [ ] NEEDS A RUN: WH2 PsychoV35 fog battle at burn 0.05 / 0.1 (per-map
           look applies), SDR <-> V35 switch mid-battle, Alt+Enter / resolution change (no crash, no copy warning).
           [ ] key + Sonnet final -> merge.
-        - [ ] u0j_ (Opus xHigh) judging U0a groups A-F + furnace-escape lead (read only).
+        - [~] bf3_ on bf3_1201 (pushed, NOT merged; scratch\bf3_\handback.md; Tales addon64 EA36E7D8, Expeditions
+          6786CF55 builds clean; tw_tales_unit 6 / 6 incl. new WARP atlas_scale 9 / 9, control 10-43 / 64 texels wrong).
+          R-383 FIXED (bug fix, always on): helper SceneCoverage tested raw mask alpha, the game tests alpha x cbS[R].c vs
+          0.3333. 3c262d8f6 [twattila] rt_core SceneShader::alpha_scale_* (atlas slice keyed by texture + bound register;
+          rt_atlas multiplies; masks without a scale keep the old key = other games unchanged; SHARED rt_core.hpp -> merge
+          care). 3fb3fae07 [talesofarise] SceneDraw reads UV / UV scale / opacity factor from MASKED_SHADERS (55 MASK
+          shaders' registers match the dumps; NEVER left out, DITHER solid). [ ] 7 shaders (5EFDBB5F 757450FD B0B93022
+          B4D98995 CFC69E83 DD01507D E5F8BD78) also multiply a 2nd saturated factor: not applied (in-process path skips it
+          too) -> R follow-up. R-382 = NOT A BUG, no change: the 4 shaders are Bandai's scene-colour averages (fill light
+          on faces turned from the sun, toon tint / rims), not a GI add; TOA_GAME_GI_SHARE already removes the GI add in all
+          16 lighting + toon passes -> close R-382. [ ] NEEDS A RUN (RT in the Helper on): foliage / grass / fence
+          cut-outs in sun shadows + AO match the in-process rays (leaves not fuller / thinner), no new 'left out' log
+          lines. [ ] key + Sonnet final -> merge. (80 min vs 75 budget.)
+        - [~] bf5_ R-466 on bf5_1201 50013395e (pushed, NOT merged; scratch\bf5_\handback.md, v35_model.py / repro.py /
+          sweep.py). Cause: custom_psycho35_Response roll-off is identity at / under the anchor, so a NEGATIVE cone (beyond
+          the locus) stays linear and grows while positive cones saturate at Peak -> response mean < 0 -> fit support 0
+          -> grey under black (no NaN). Fix (bug fix, always on): a cone < 0 scales by the largest cone's roll-off gain
+          (1 when no cone is above the anchor); bit-identical for all real colours (no cone < 0) and for cones <= mid grey;
+          Contrast / Flare unchanged; upstream test35.hlsl untouched. Numpy sweep 16k colours: black pixels at >= 1/16 PW
+          183342 -> 0; ramps never below 0.71 of peak so far; at <= 4x PW median luma +0.2 %, 852 px > 1 % darker, worst
+          -22 % (deep beyond-locus blues). tw_psychov35 PASS amd64 + x86 (9a ours 0 / control 4132; ramp all-cones>0 diff
+          vs 4b5099035 = 0; R.U.S.E. ps_3_0 slots 2082 / 2190 / 2212); test changed (9a expects lit, new beyond-locus ramp
+          check, blue check now Contrast / Flare only). 17 builds pass (x64 14 + x86 3). [ ] NEEDS A RUN + ATN's EYE
+          (PsychoV35 Recommended, HDR): black-hole glows now lit; deep saturated blues up to -22 % darker = ATN's call
+          (LOOK-RISK row); normal content identical. [ ] key + Sonnet final -> merge.
+        - [x] u0j_ DONE (scratch\u0j_\verdicts.md, out\; pins 304 / 304 ok). Two judge-input gaps (e7plift has no
+          candidate files; F seeds 1-7 metas lack the k_stream key) -> reading 1 (k_judge3 as pinned) REFUSES those; reading
+          2 (e7plift by pinned k_judge2; k_stream filled in memory only after the log's 'K SCENE' line proves it; k_judge3
+          unchanged). A k2sun PASS (0 / 7, max |z| 0.69; provisional PASS confirmed). B (info till U1): e7p / e7pold /
+          e7pswap FAIL 4 / 13 regions (7 / 14 / 21 / 28, z to -34.7); e7plift r2 PASS; U1 table row 1 = FIX RefOffset (light
+          order not the bug). C controls pass own K files + CONTROL FAIL vs plain (e7p_ctl fails own 5 / 13, info); A/B
+          pairs byte-equal. D census 4 / 4. E smoke PASS (must-BOIL control has power; DLAA none 0.078 vs Q none 0.025). F r2
+          PASS all 7 (k1h / k1h7 exact, k2sunh 2.76, k3 2.99), controls CONTROL FAIL vs plain. No seed re-runs needed.
+          COORDINATOR RULING 12-01: reading 2 RATIFIED (input-source fallbacks only, each proven by the run's own log; no
+          threshold / rule change) + [ ] harness writes k_stream into NO_MASKS metas so later runs need no fallback.
+          FURNACE ESCAPE LEAD (not proof): paths leave at the floor-wall junction: wall hit um above the 120 m ground, normal
+          offset puts the origin ~2 um above the ground, ray heads down (58 / 67), misses the ground, leaves (61 / 104 within
+          1e-5 m of a seam vs null 1-2 / 60). Same family as E7-P ground self-hits; SHIPPED PathRadiance likely leaks at wall
+          feet. Prior art: Ray Tracing Gems ch. 6 (Waechter & Binder, self-intersection offset). -> U1 = RefOffset fix.
 ## Working with ATN
 - Very short answers, short code comments. Deliver changed files as a zip in `C:\Users\arshi\Downloads` (game folder
   at the zip root). Never push upstream. ATN tests in game and sends `ReShade.log` (next to `Ryse.exe`).
