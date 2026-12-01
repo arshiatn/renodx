@@ -1,9 +1,11 @@
-// Standalone tests of the production bridge's IPC/process/thread lifetime. No game or vendor helper runs.
+// Standalone tests of the production bridge's IPC/process/thread lifetime. No game runs; the real helper only with --real.
 #include <windows.h>
 #include <d3d11.h>
 #include <d3d12.h>
-#include <dxgi1_4.h>
+#include <dxgi1_6.h>
+#include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -11,6 +13,7 @@
 #include <mutex>
 #include <string>
 #include <thread>
+#include <vector>
 
 namespace {
 unsigned fail_transfer_at = 0;
@@ -276,13 +279,26 @@ void CheckClosed() {
   }
 }
 
+// The game's and the fake helper's adapter: the fastest hardware one (ATN 2026-12-01: what can run on the GPU runs there),
+// the software one only with RENODX_TW_TEST_WARP set (a PC without a GPU). The fake helper and the rescue inherit it.
+ComPtr<IDXGIAdapter1> TestAdapter() {
+  ComPtr<IDXGIFactory6> factory;
+  ComPtr<IDXGIAdapter1> adapter;
+  Check(SUCCEEDED(CreateDXGIFactory1(IID_PPV_ARGS(&factory))), "DXGI factory");
+  if (GetEnvironmentVariableW(L"RENODX_TW_TEST_WARP", nullptr, 0) != 0) {
+    Check(SUCCEEDED(factory->EnumWarpAdapter(IID_PPV_ARGS(&adapter))), "WARP adapter");
+    return adapter;
+  }
+  DXGI_ADAPTER_DESC1 description = {};
+  Check(SUCCEEDED(factory->EnumAdapterByGpuPreference(0, DXGI_GPU_PREFERENCE_HIGH_PERFORMANCE, IID_PPV_ARGS(&adapter)))
+            && SUCCEEDED(adapter->GetDesc1(&description)) && (description.Flags & DXGI_ADAPTER_FLAG_SOFTWARE) == 0,
+        "a hardware adapter (RENODX_TW_TEST_WARP=1 for the software one)");
+  return adapter;
+}
+
 ComPtr<ID3D12Device> MakeHelperDevice() {
-  ComPtr<IDXGIFactory4> factory;
-  ComPtr<IDXGIAdapter> adapter;
   ComPtr<ID3D12Device> device;
-  Check(SUCCEEDED(CreateDXGIFactory1(IID_PPV_ARGS(&factory))), "helper DXGI factory");
-  Check(SUCCEEDED(factory->EnumWarpAdapter(IID_PPV_ARGS(&adapter))), "helper WARP adapter");
-  Check(SUCCEEDED(D3D12CreateDevice(adapter.Get(), D3D_FEATURE_LEVEL_11_0, IID_PPV_ARGS(&device))), "helper D3D12 device");
+  Check(SUCCEEDED(D3D12CreateDevice(TestAdapter().Get(), D3D_FEATURE_LEVEL_11_0, IID_PPV_ARGS(&device))), "helper D3D12 device");
   return device;
 }
 
@@ -422,16 +438,179 @@ void StartReady(const Game& game, const char* what) {
 bool RequestAs(const Game& game, bridge_api::RequestKind kind, uint32_t mode) {
   return bridge_api::internal::Request(game.context.Get(), kind, [&](bridge_api::Shared* shared) { shared->rt_request = mode; });
 }
+
+// The real helper (build.ps1's renodx-tw-dlaa64.exe next to this exe, with nvngx_dlss.dll, nvngx_dlssd.dll and
+// D3D12\D3D12Core.dll) started by the production bridge at 4K on the GPU, one helper process a start (PKG-A S4, GA4's
+// harness): `cold` starts whose first request comes at once (it waits for the warm's rest), `warm` starts whose first
+// request comes after a 4 s lead (the PT battle starts' 1.4-3.3 s), then one start each: a warm no request follows
+// (released after IDLE_RELEASE), two sets published at once, ray tracing alone, Ray Reconstruction alone, FSR chosen,
+// RENODX_TW_REPLAYABLE. Each start's helper log is read after the helper ended: no failed or refused open, no removed
+// device, the opens and warm lines expected.
+int RealHelper(unsigned cold, unsigned warm) {
+  reshade::internal::get_reshade_module_handle(GetModuleHandleW(nullptr));
+  Game game;
+  Check(SUCCEEDED(D3D11CreateDevice(TestAdapter().Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION,
+                                    game.device.GetAddressOf(), nullptr, game.context.GetAddressOf()))
+            && SUCCEEDED(game.device.As(&game.device5)) && SUCCEEDED(game.context.As(&game.context4))
+            && SUCCEEDED(game.device5->CreateFence(0, D3D11_FENCE_FLAG_NONE, IID_PPV_ARGS(&game.tail))),
+        "the game's D3D11 device on the GPU");
+  std::wstring log_path(MAX_PATH, L'\0');
+  log_path.resize(GetModuleFileNameW(nullptr, log_path.data(), MAX_PATH));
+  log_path = log_path.substr(0, log_path.find_last_of(L"\\/")) + L"\\renodx-tw-dlaa64.log";
+  auto& bridge = bridge_api::bridge;
+  using Clock = std::chrono::steady_clock;
+  const auto ms_since = [](Clock::time_point start) {
+    return static_cast<long>(std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - start).count());
+  };
+  // The number after `text`'s first place in `log` (-1: not there).
+  const auto number_after = [](const std::string& log, const char* text) -> long {
+    const size_t found = log.find(text);
+    return (found == std::string::npos) ? -1 : std::strtol(log.c_str() + found + std::strlen(text), nullptr, 10);
+  };
+  struct Start {
+    const char* name;
+    bool guides = true;
+    bool ray_tracing = true;
+    uint32_t upscaler = bridge_api::UPSCALER_DLSS;
+    DWORD lead_ms = 0;
+    bool request = true;
+    bool second_set = false;   // a second set (2560 x 1440) published right after the first
+    bool replayable = false;
+    bool idle_release = false;  // no request: the warm let go after IDLE_RELEASE
+  };
+  std::vector<long> cold_blocks, warm_blocks, warmed_reconstruction, warmed_scene, readies;
+  const auto run = [&](const Start& start) {
+    SetEnvironmentVariableW(L"RENODX_TW_REPLAYABLE", start.replayable ? L"1" : nullptr);
+    const UINT width = start.second_set ? 2560 : 3840;
+    const UINT height = start.second_set ? 1440 : 2160;
+    Check(bridge_api::Prepare(game.device.Get(), 3840, 2160, start.guides, start.ray_tracing, DXGI_FORMAT_UNKNOWN, start.ray_tracing, start.upscaler),
+          "the set published (the helper started)");
+    if (start.second_set) {
+      Check(bridge_api::Prepare(game.device.Get(), width, height, start.guides, start.ray_tracing, DXGI_FORMAT_UNKNOWN, start.ray_tracing, start.upscaler),
+            "a second set at once");
+    }
+    const auto prepared = Clock::now();
+    while (bridge.shared->ready == 0 && ms_since(prepared) < 10000) Sleep(1);
+    Check(bridge.shared->ready == 1, "the helper ready within 10 s");
+    const auto ready = Clock::now();
+    const uint32_t device_before = bridge.shared->rt_device;
+    long released_ms = -1;
+    if (start.idle_release) {
+      // Ray tracing's release counts its device (rt_device), in the same idle wake as Ray Reconstruction's, after it.
+      while (bridge.shared->rt_device == device_before && ms_since(ready) < 20000) Sleep(1);
+      released_ms = ms_since(ready);
+      Sleep(1500);
+    }
+    Sleep(start.lead_ms);
+    long block_ms = -1;
+    if (start.request) {
+      const bridge_api::RayReconstruction reconstruction = {.world_to_view = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1},
+                                                            .view_to_clip = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1}};
+      const auto asked = Clock::now();
+      Check(bridge_api::Evaluate(game.context.Get(), width, height, 0.f, 0.f, true, 0, start.guides ? &reconstruction : nullptr),
+            "the first request evaluated");
+      block_ms = ms_since(asked);
+      game.QueueTail();
+      Check(game.TailWithin(10000), "the game's GPU gets past the helper's work");
+    } else if (!start.idle_release) {
+      Sleep(4000);  // the warm done before the unload ends the helper
+    }
+    bridge_api::Shutdown();
+    CheckClosed();
+    SetEnvironmentVariableW(L"RENODX_TW_REPLAYABLE", nullptr);
+    std::string log;
+    if (const HANDLE file = CreateFileW(log_path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
+                                        OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+        file != INVALID_HANDLE_VALUE) {
+      LARGE_INTEGER size = {};
+      DWORD got = 0;
+      GetFileSizeEx(file, &size);
+      log.resize(static_cast<size_t>(size.QuadPart));
+      ReadFile(file, log.data(), static_cast<DWORD>(log.size()), &got, nullptr);
+      log.resize(got);
+      CloseHandle(file);
+    }
+    const auto has = [&](const char* text) { return log.find(text) != std::string::npos; };
+    const bool reconstruction_wanted = start.guides && start.upscaler == bridge_api::UPSCALER_DLSS;
+    for (const char* failure : {"no D3D12 device", "did not start", "Ray Reconstruction unavailable", "could not be", "removed", "Fault ",
+                                "Stopped", "Ray tracing needs", "failed"}) {
+      if (has(failure)) std::fprintf(stderr, "%s: the helper's log has \"%s\":\n%s\n", start.name, failure, log.c_str());
+      Check(!has(failure), "no failed, refused or lost open");
+    }
+    const long ready_ms = number_after(log, "Ready after ");
+    Check(ready_ms >= 0, "the ready line");
+    readies.push_back(ready_ms);
+    const char* warm_line = "Warmed ahead (the helper's start): ";
+    if (start.replayable) {
+      Check(!has(warm_line) && !has("side by side"), "a replayable helper never warms");
+    } else {
+      Check(has(warm_line), "the warm at the helper's start");
+      Check(has("start): Ray Reconstruction not asked") != reconstruction_wanted, "Ray Reconstruction warmed as asked");
+      Check(has(start.ray_tracing ? "on its own thread" : "ray tracing not asked"), "ray tracing warmed as asked, on its own thread");
+      Check(!has("Opened side by side"), "the first request found both made");
+    }
+    if (start.request && !start.replayable) {
+      Check(has("Ray Reconstruction opened in") == reconstruction_wanted, "Ray Reconstruction opened by the first request");
+      Check(has("Ray tracing opened in") == start.ray_tracing, "ray tracing opened by the first request");
+      Check(!start.ray_tracing || number_after(log, "(device and pipelines ") <= 5, "the request's ray tracing open found its device made");
+      Check(has("first request answered in"), "the first request's line");
+    }
+    if (start.idle_release) {
+      Check(has("Ray Reconstruction off for 10 s") && has("Off for 10 s: its memory released"), "both let go after 10 s");
+      // The warm's own time: the number before its line's " ms in all".
+      const size_t in_all = log.find(" ms in all");
+      const long total_ms = std::strtol(log.c_str() + log.rfind("; ", in_all) + 2, nullptr, 10);
+      std::printf("  %s: released %ld ms after ready, %ld ms after the warm's end\n", start.name, released_ms, released_ms - total_ms);
+      Check(released_ms >= 0 && released_ms - total_ms <= 12000, "released within 12 s of the warm (GA5)");
+      const size_t memory = log.find("its memory released");
+      std::printf("  %s: %s\n", start.name, log.substr(memory, log.find('\n', memory) - memory).c_str());
+    }
+    const long reconstruction_ms = number_after(log, "start): Ray Reconstruction ");  // 0: not asked
+    const long scene_ms = number_after(log, ", ray tracing ");  // 0: not asked
+    if (start.request && start.lead_ms == 0 && !start.second_set && reconstruction_wanted && start.ray_tracing) cold_blocks.push_back(block_ms);
+    if (start.request && start.lead_ms != 0 && !start.replayable) warm_blocks.push_back(block_ms);
+    if (reconstruction_wanted && start.ray_tracing && !start.replayable) {
+      warmed_reconstruction.push_back(reconstruction_ms);
+      warmed_scene.push_back(scene_ms);
+    }
+    std::printf("PASS: real helper, %s: ready %ld ms, warm RR %ld ms / RT %ld ms, first request %ld ms (helper's own line %ld ms)\n", start.name,
+                ready_ms, reconstruction_ms, scene_ms, block_ms, number_after(log, "first request answered in "));
+  };
+  for (unsigned index = 0; index < cold; ++index) run({.name = "cold (request at once)"});
+  for (unsigned index = 0; index < warm; ++index) run({.name = "warm (request after 4 s)", .lead_ms = 4000});
+  run({.name = "a warm with no request", .request = false, .idle_release = true});
+  run({.name = "two sets published at once", .second_set = true});
+  run({.name = "ray tracing alone", .guides = false});
+  run({.name = "Ray Reconstruction alone", .ray_tracing = false});
+  run({.name = "FSR chosen", .upscaler = bridge_api::UPSCALER_FSR, .request = false});
+  run({.name = "RENODX_TW_REPLAYABLE", .lead_ms = 3000, .replayable = true});
+  const auto summary = [](const char* what, std::vector<long> values) {
+    if (values.empty()) return;
+    std::ranges::sort(values);
+    std::printf("%s: n %zu, min %ld, median %ld, max %ld ms\n", what, values.size(), values.front(), values[values.size() / 2], values.back());
+  };
+  summary("first request, cold", cold_blocks);
+  summary("first request, warm", warm_blocks);
+  summary("warm, Ray Reconstruction", warmed_reconstruction);
+  summary("warm, ray tracing", warmed_scene);
+  summary("ready", readies);
+  std::puts("PASS: real helper starts: no failed, refused or lost open");
+  return 0;
+}
 }
 
 int main(int argc, char** argv) {
   std::setvbuf(stdout, nullptr, _IONBF, 0);
   if (argc > 2 && std::strcmp(argv[2], "rescue") == 0) return RescueStub(argc, argv);
+  // --real [<cold starts> <warm starts>] (2 + 2; GA4: 20 + 20): the real helper next to this exe.
+  if (argc > 1 && std::strcmp(argv[1], "--real") == 0) {
+    return RealHelper((argc > 3) ? std::strtoul(argv[2], nullptr, 10) : 2u, (argc > 3) ? std::strtoul(argv[3], nullptr, 10) : 2u);
+  }
   if (argc > 1 && std::strcmp(argv[1], "--missing") != 0) return HelperStub(argv);
   reshade::internal::get_reshade_module_handle(GetModuleHandleW(nullptr));
   Game game;
-  Check(SUCCEEDED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION,
-                                  game.device.GetAddressOf(), nullptr, game.context.GetAddressOf())), "create software D3D11 device");
+  Check(SUCCEEDED(D3D11CreateDevice(TestAdapter().Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION,
+                                  game.device.GetAddressOf(), nullptr, game.context.GetAddressOf())), "create the game's D3D11 device");
   ID3D11Device* device = game.device.Get();
   if (argc > 1) {
     Check(!bridge_api::internal::Start(device), "missing executable must fail startup");
@@ -771,8 +950,8 @@ int main(int argc, char** argv) {
     const uint64_t waited = bridge.watchdog.waited.load();
     {
       ComPtr<ID3D11Device> other;
-      Check(SUCCEEDED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, other.GetAddressOf(),
-                                        nullptr, nullptr)), "another device");
+      Check(SUCCEEDED(D3D11CreateDevice(TestAdapter().Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION,
+                                        other.GetAddressOf(), nullptr, nullptr)), "another device");
       bridge_api::OnDestroyDevice(other.Get());
     }
     Check(bridge.width == 16 && bridge.device && bridge.fence == first_fence && bridge.watchdog.recovery == recovery
