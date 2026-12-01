@@ -75,6 +75,7 @@
 #include <vector>
 
 #include "../tw_device.hpp"
+#include "../tw_tiles.hpp"
 #include "src/games/divinity2originalsindefinitive/dlaa.hpp"
 #include "src/games/divinity2originalsindefinitive/ray_tracing.hpp"
 #include "src/games/divinity2originalsindefinitive/screen_space.hpp"
@@ -378,7 +379,8 @@ int main(int argc, char** argv) {
     const auto after = Apply(Rows(upload.data() + 32), point);
     const double moved_x = ((after[0] / after[3]) - (before[0] / before[3])) * 0.5 * WIDTH;
     const double moved_y = ((after[1] / after[3]) - (before[1] / before[3])) * 0.5 * HEIGHT;
-    std::printf("camera: a point moved %.4f, %.4f px by the jitter %.2f, %.2f\n", moved_x, moved_y, jitter[0], jitter[1]);
+    std::printf("camera: a point moved %.4f, %.4f px by the jitter %.2f, %.2f (off %.2e, %.2e px, the bar 5e-3 px)\n",
+                moved_x, moved_y, jitter[0], jitter[1], std::abs(moved_x - jitter[0]), std::abs(moved_y - jitter[1]));
     // CPU math on the uploaded float rows (the same on every device): 1.5e-3 px off at 3840 x 2160, the bar 5e-3 px.
     CHECK(std::abs(moved_x - jitter[0]) < 5e-3 && std::abs(moved_y - jitter[1]) < 5e-3);
     // The point back from its jittered clip position through the kept inverse (floats, as the shaders and the helper read
@@ -642,12 +644,21 @@ int main(int argc, char** argv) {
     std::printf("colour for NVIDIA: linear worst %.2e relative; CONTROL Attila's square: nearest %.2e\n", linear_worst, squared_best);
     CHECK(linear_worst < 2e-3);
     CHECK(squared_best > 1e-2);
+    // The ramp's 64 x 36 tiles: every pixel of the prepared colour bit-equal to its first tile's (the 1-in-5 sample
+    // above judges the values); CONTROL: a period one texel wider differs.
+    const tw_test::TileCheck tiles =
+        tw_test::CheckTiles(device.Get(), context.Get(), Srv(color_out.Get()).Get(), 64, 36);
+    CHECK(tiles.mismatches == 0);
+    CHECK(tiles.shifted > 0);
   }
   {
     const auto color_srv = Srv(color_out.Get());
     const auto motion_srv = Srv(motion_out.Get());
     const auto result_uav = Uav(result.Get());
     const std::array<ID3D11ShaderResourceView*, 3> views = {color_srv.Get(), frame_srv.Get(), motion_srv.Get()};
+    // Its own constants, as dlaa.hpp keeps them bound from prepare (the tile check between cleared b0).
+    const std::array<ID3D11Buffer*, 2> constants = {settings_buffer.Get(), taa_buffer.Get()};
+    context->CSSetConstantBuffers(0, 2, constants.data());
     context->CSSetShader(finish.Get(), nullptr, 0);
     context->CSSetShaderResources(0, 3, views.data());
     context->CSSetUnorderedAccessViews(0, 1, result_uav.GetAddressOf(), nullptr);
@@ -659,14 +670,26 @@ int main(int argc, char** argv) {
     const auto back = ReadBack<std::array<uint16_t, 4>>(result.Get(), WIDTH, HEIGHT);
     // Relative to the pixel's brightest channel: the BT.2020 frame between is half floats too, so a dim channel next to a bright
     // one carries the bright one's rounding: three roundings (2^-11 each) through the 2.3x BT.2020 to BT.709 rows, 8 steps.
+    // A NaN error reads as the worst (std::max would drop it).
     double round_trip = 0.;
+    size_t worst_at = 0;
+    int worst_channel = 0;
     for (size_t at = 0; at < back.size(); ++at) {
       const float scale = std::max({Half(frame[at][0]), Half(frame[at][1]), Half(frame[at][2]), 0.1f});
       for (int channel = 0; channel < 4; ++channel) {
-        round_trip = std::max(round_trip, static_cast<double>(std::abs(Half(back[at][channel]) - Half(frame[at][channel])) / (channel == 3 ? 1.f : scale)));
+        const double error =
+            std::abs(Half(back[at][channel]) - Half(frame[at][channel])) / (channel == 3 ? 1.f : scale);
+        if (!(error <= round_trip)) {
+          round_trip = std::isnan(error) ? INFINITY : error;
+          worst_at = at;
+          worst_channel = channel;
+        }
       }
     }
-    std::printf("finish(prepare(frame)): worst %.2e of the pixel's brightest channel off the frame (8 half steps: %.2e)\n", round_trip, 8. / 2048.);
+    std::printf("finish(prepare(frame)): worst %.2e of the pixel's brightest channel off the frame (8 half steps: "
+                "%.2e) at %zu, %zu channel %d: %.6g for %.6g\n",
+                round_trip, 8. / 2048., worst_at % WIDTH, worst_at / WIDTH, worst_channel,
+                Half(back[worst_at][worst_channel]), Half(frame[worst_at][worst_channel]));
     CHECK(round_trip < 8. / 2048.);
   }
   run_prepare(true);
@@ -2053,11 +2076,12 @@ int main(int argc, char** argv) {
                                         + ((world[2] - kept_a.position[2]) * (world[2] - kept_a.position[2])));
       distance_worst = std::max(distance_worst, std::abs(moved[2][at][2] - distance));
     }
-    std::printf("GT-VBGI's view of the G-buffer: positions within %.2e of the cast (relative), normals %.2e, diffuse colour %.2e, pixels per "
-                "metre %.2e; the last frame's pixel %.2e px, distance %.2e m; CONTROLS the rows without the jitter %.2e, the world normal %.3f, "
-                "the moved camera's own view-projection %.2f px off at least\n",
-                position_worst, normal_worst, albedo_worst, scale_worst, previous_worst, distance_worst, unjittered_worst, world_normal_worst,
-                own_camera_least);
+    std::printf("GT-VBGI's view of the G-buffer: positions within %.2e of the cast (relative), normals %.2e, diffuse "
+                "colour %.2e, pixels per metre %.2e; the last frame's pixel %.2e px (the bar 0.03 px), distance "
+                "%.2e m; CONTROLS the rows without the jitter %.2e, the world normal %.3f, the moved camera's own "
+                "view-projection %.2f px off at least\n",
+                position_worst, normal_worst, albedo_worst, scale_worst, previous_worst, distance_worst,
+                unjittered_worst, world_normal_worst, own_camera_least);
     // The jitter's footprint shrinks with the pixels (1.75e-3 at 256 wide, 1.2e-4 here): the positions' bar 2e-5 (it was
     // 1e-4), the control over twice it. The last frame's pixel through the kept float rows: 0.0120 px off on the 5090,
     // 0.0123 on WARP at 3840 x 2160, the bar 0.03 px.

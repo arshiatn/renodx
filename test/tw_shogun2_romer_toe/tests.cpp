@@ -205,7 +205,7 @@ static std::vector<Float3> Draw(ID3D11PixelShader* shader, const Bindings& bindi
   context->Draw(3, 0);
   context->ClearState();
   const tw_test::FirstTile tile = tw_test::ReadFirstTile(device.Get(), context.Get(), target, WIDTH, HEIGHT);
-  CHECK(tile.mismatches == 0 && tile.shifted > 0, "the tile line above");
+  CHECK(tile.check.mismatches == 0 && tile.check.shifted > 0, "the tile line above");
   std::vector<Float3> linear(WIDTH * HEIGHT);
   for (size_t i = 0; i < linear.size(); ++i) {
     for (int c = 0; c < 3; ++c) linear[i][c] = std::copysign(std::pow(std::abs(tile.texels[i][c]), 2.2f), tile.texels[i][c]);

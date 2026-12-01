@@ -283,7 +283,7 @@ static std::vector<Float4> Draw(const Shader& shader, const Bindings& bindings, 
     context->Draw(3, 0);
     context->ClearState();
     tw_test::FirstTile tile = tw_test::ReadFirstTile(device.Get(), context.Get(), *screen, WIDTH, HEIGHT);
-    CHECK(tile.mismatches == 0 && tile.shifted > 0);
+    CHECK(tile.check.mismatches == 0 && tile.check.shifted > 0);
     return std::move(tile.texels);
   }
   const D3D11_TEXTURE2D_DESC target_desc = {WIDTH, HEIGHT, 1, 1, DXGI_FORMAT_R32G32B32A32_FLOAT, {1, 0}, D3D11_USAGE_DEFAULT,

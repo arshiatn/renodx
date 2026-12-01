@@ -508,26 +508,9 @@ Output main() {
   return output;
 })";
 
-// The bridge's per-frame constants as Evaluate lays them out: the camera pass's c0-c8 (`previous`, `inverse`,
-// RenderDt) composed by the add-on's ClipToPreviousClip into c0-c3, c8 RenderDt, then the size, HDRParam and whether
-// s2 holds the game's velocity.
-static std::array<float, 40> PrepareConstants(const std::array<float, 16>& previous,
-                                              const std::array<float, 16>& inverse, float hdr_param,
-                                              bool game_velocity) {
-  std::array<float, 36> camera = {};
-  std::ranges::copy(previous, camera.begin());
-  std::ranges::copy(inverse, camera.begin() + 16);
-  std::array<float, 40> constants = {};
-  std::ranges::copy(bridge::ClipToPreviousClip(camera), constants.begin());
-  constants[32] = RENDER_DT;
-  constants[36] = static_cast<float>(WIDTH);
-  constants[37] = static_cast<float>(HEIGHT);
-  constants[38] = hdr_param;
-  constants[39] = game_velocity ? 1.f : 0.f;
-  return constants;
-}
-
 int main(int argc, char** argv) {
+  // Unbuffered: a crash keeps every line printed before it (run.ps1 pipes the output: fully buffered otherwise).
+  std::setvbuf(stdout, nullptr, _IONBF, 0);
   const std::string census = (argc > 1) ? argv[1] : R"(C:\Users\arshi\.claude\projects\D--Dev-renodx\tools\nontw\ruse\census\cso)";
   const std::string upscaler = (argc > 2) ? argv[2] : "dlss";
   Devices devices = MakeDevices();
@@ -616,6 +599,11 @@ int main(int argc, char** argv) {
   const Matrix moved = Multiply(view_projection, {1, 0, 0, 60, 0, 1, 0, 20, 0, 0, 1, 0, 0, 0, 0, 1});
   const std::array<float, 16> previous_float = ToFloat(moved);
   const Matrix previous = ToDouble(previous_float);
+  // The camera pass's c0-c8 (`previous`, `inverse`, RenderDt) as the add-on keeps them: Evaluate's prepare constants.
+  std::array<float, 36> camera_registers = {};
+  std::ranges::copy(previous_float, camera_registers.begin());
+  std::ranges::copy(inverse_float, camera_registers.begin() + 16);
+  camera_registers[32] = RENDER_DT;
 
   for (const D3DFORMAT format : {D3DFMT_A2R10G10B10, D3DFMT_A2B10G10R10}) {
     const ComPtr<IDirect3DTexture9> scene = MakeTarget(host, format);
@@ -632,7 +620,8 @@ int main(int argc, char** argv) {
     for (const float hdr_param : {1.f, 2.f, 4.f}) {
       Fill(host, scene.Get(), format, pattern);
       const bool game_velocity = (hdr_param == 2.f);
-      const std::array<float, 40> constants = PrepareConstants(previous_float, inverse_float, hdr_param, game_velocity);
+      const std::array<float, 40> constants =
+          bridge::PrepareConstants(camera_registers, WIDTH, HEIGHT, hdr_param, game_velocity);
       const std::array<IDirect3DSurface9*, 3> inputs = {state.color.host_surface.Get(), state.depth.host_surface.Get(), state.motion.host_surface.Get()};
       const std::array<IDirect3DBaseTexture9*, 3> sources = {scene.Get(), depth_texture.Get(), velocity.Get()};
       host->BeginScene();
@@ -704,7 +693,7 @@ int main(int argc, char** argv) {
               const double error = std::abs(Half(motion, (index * 2) + axis) - expected[axis]);
               // 0.05 px: the add-on composes clip to last frame's clip in doubles (ClipToPreviousClip), so the shader's
               // float math never holds a world position (2e6 units here: that round trip was ~0.16 px off at 3840).
-              const double allowed = std::max(0.05, 3e-3 * std::abs(expected[axis]));
+              const double allowed = std::max(0.05, 1e-3 * std::abs(expected[axis]));
               double& worst = object ? worst_object : worst_camera;
               worst = std::max(worst, error / allowed);
               if (!object) {
@@ -2141,8 +2130,13 @@ int main(int argc, char** argv) {
       const double m2 = 78.84375;
       const double powered = std::pow(light, m1);
       const double expected_code = std::pow((0.8359375 + (18.8515625 * powered)) / (1.0 + (18.6875 * powered)), m2) * 1023.0;
-      const std::vector<uint8_t> hudless = ReadProxy(devices, helper.fg_hudless.Get(), 4);
-      double worst_code = 0;
+      // No HUD-less texture shared (the helper never took frame generation): its worst code infinite, the bar fails.
+      std::printf("FG: the helper's HUD-less texture shared %d (%d requests, %d presented)\n",
+                  (helper.fg_hudless != nullptr) ? 1 : 0, requests, presented);
+      CHECK(helper.fg_hudless != nullptr);
+      const std::vector<uint8_t> hudless =
+          (helper.fg_hudless != nullptr) ? ReadProxy(devices, helper.fg_hudless.Get(), 4) : std::vector<uint8_t>{};
+      double worst_code = hudless.empty() ? INFINITY : 0;
       for (size_t index = 0; index < hudless.size() / 4; ++index) {
         uint32_t pixel = 0;
         std::memcpy(&pixel, hudless.data() + (index * 4), 4);

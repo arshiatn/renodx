@@ -948,7 +948,12 @@ void main(uint index : SV_DispatchThreadID) {
   if (index >= normals) return;
   const float3 n = t_normals[index].xyz;
   float3 f0 = 0.f;
-  float c0 = 0.f;
+  // c0 sums the same Y thousands of times (the fields are constant over caps and bands): a plain float running sum
+  // rounds each add the same way (1.11e-4 of the mean on the 5090; numpy's float32 sums of these fields: up to 4e-5 of
+  // each normal's own c0), so a compensated (Kahan) sum; `precise` keeps the compiler from folding its correction away.
+  // The other sums' terms vary with the cosine or the direction (their errors 2e-6 to 6e-6).
+  precise float c0 = 0.f;
+  precise float c0_lost = 0.f;
   float3 c1 = 0.f;
   float3 m1 = 0.f;
   for (uint k = 0u; k < directions; ++k) {
@@ -956,7 +961,10 @@ void main(uint index : SV_DispatchThreadID) {
     const float c = dot(n, d.xyz);
     if (c <= 0.f) continue;
     f0 += t_radiance[k].rgb * c;
-    c0 += d.w;
+    precise const float term = d.w - c0_lost;
+    precise const float sum = c0 + term;
+    c0_lost = (sum - c0) - term;
+    c0 = sum;
     c1 += d.xyz * d.w;
     m1 += d.xyz * (d.w * c);
   }
@@ -1364,7 +1372,11 @@ struct ChainResult {
   std::array<Stats, CONFIGS> stats;
   bool finite = true;
   double truth_worst = 0;   // the GPU's float truth against the sums in doubles (256 normals a field)
-  double filter_worst = 0;  // the GPU's wide filter against the same sums in doubles (256 texels a filter)
+  std::array<double, 3> moment_worst = {};  // its c0, c1, m1 the same way, each relative to its mean
+  // CONTROL: the same compare against c0 and c1 without the horizon cut and m1 without the cosine (must be far off).
+  std::array<double, 3> moment_control = {};
+  std::array<size_t, 3> moment_fields = {};  // fields judged (a mean <= 1e-9 is not judged, and fails the bar)
+  double filter_worst = 0;  // the GPU's wide filter against the same sums in doubles (256 texels + 4 corners a filter)
 };
 
 // Item 4's statistics: every 15th pixel each way (a 15 x 15 block's centre: 256 x 144 = 36,864 samples, 9 times the
@@ -1455,25 +1467,75 @@ ChainResult ChainCheck(const Passes& on, double strength, UINT scale, const std:
   for (size_t t = 0; t < texels; ++t) n0_floats[t] = Float4(n0[t], 0);
   const GpuBuffer n0_buffer = MakeBuffer(texels, &n0_floats);
   const std::array<GpuBuffer, 2> filtered = {MakeBuffer(texels), MakeBuffer(texels)};
-  // The spot checks' 256 sampled normals and 256 texels, evenly through the rows.
+  // The spot checks' 256 sampled normals and 256 texels, evenly through the rows, and the 4 corner texels (the filter's
+  // clipped footprints).
   constexpr size_t SPOTS = 256;
+  std::vector<size_t> spot_texels = {0, tw - 1, size_t{th - 1} * tw, texels - 1};
+  for (size_t k = 0; k < SPOTS; ++k) spot_texels.push_back((k * (texels / SPOTS)) + (texels / SPOTS / 2));
+  // std::max drops a NaN (it reads as no error): a non-finite error counts as infinite, so its bar fails.
+  const auto worse = [](double worst, double error) {
+    return std::isfinite(error) ? std::max(worst, error) : INFINITY;
+  };
+  const auto length = [](V3 v) { return std::sqrt(Dot(v, v)); };
   ChainResult result;
   for (const Field& field : fields) {
     std::vector<double> truth(STAT_SAMPLES);
     const auto at_samples = Project(field, sampled_normals);
     for (size_t s = 0; s < STAT_SAMPLES; ++s) truth[s] = Luminance(at_samples[s].f0);
-    // The GPU's float truth against the base's CPU Truth (Y x the cosine summed in doubles), relative to their mean.
+    // The GPU's float truth against the base's CPU Truth (Y x the cosine summed in doubles), and its c0, c1, m1 against
+    // the same sums as PROJECT's above the normal's horizon, each relative to its mean.
     double truth_error = 0;
     double truth_mean = 0;
+    std::array<double, 3> moment_error = {};
+    std::array<double, 3> moment_mean = {};
+    std::array<double, 3> control_error = {};
     for (size_t k = 0; k < SPOTS; ++k) {
       const size_t s = (k * (STAT_SAMPLES / SPOTS)) + (STAT_SAMPLES / SPOTS / 2);
       double sum = 0;
-      for (size_t d = 0; d < field.direction.size(); ++d) sum += field.y[d] * std::max(0.0, Dot(sampled_normals[s], field.direction[d]));
+      double c0 = 0;
+      V3 c1;
+      V3 m1;
+      double c0_uncut = 0;
+      V3 c1_uncut;
+      V3 m1_no_cosine;
+      for (size_t d = 0; d < field.direction.size(); ++d) {
+        const double cosine = Dot(sampled_normals[s], field.direction[d]);
+        c0_uncut += field.y[d];
+        c1_uncut = c1_uncut + (field.direction[d] * field.y[d]);
+        if (cosine <= 0) continue;
+        sum += field.y[d] * cosine;
+        c0 += field.y[d];
+        c1 = c1 + (field.direction[d] * field.y[d]);
+        m1 = m1 + (field.direction[d] * (field.y[d] * cosine));
+        m1_no_cosine = m1_no_cosine + (field.direction[d] * field.y[d]);
+      }
       const double cpu_truth = sum * field.dw / PI;
-      truth_error = std::max(truth_error, std::abs(truth[s] - cpu_truth));
+      const double cpu_c0 = c0 * field.dw / (4 * PI);
+      const V3 cpu_c1 = c1 * (field.dw / (2 * PI));
+      const V3 cpu_m1 = m1 * (field.dw / PI);
+      const Moments& gpu = at_samples[s];
+      truth_error = worse(truth_error, std::abs(truth[s] - cpu_truth));
       truth_mean += cpu_truth / SPOTS;
+      moment_error[0] = worse(moment_error[0], std::abs(gpu.c0 - cpu_c0));
+      moment_mean[0] += cpu_c0 / SPOTS;
+      moment_error[1] = worse(moment_error[1], length(gpu.c1 - cpu_c1));
+      moment_mean[1] += length(cpu_c1) / SPOTS;
+      moment_error[2] = worse(moment_error[2], length(gpu.m1 - cpu_m1));
+      moment_mean[2] += length(cpu_m1) / SPOTS;
+      // std::max drops a NaN here: a NaN must not pass a CONTROL (the bars above already fail it).
+      control_error[0] = std::max(control_error[0], std::abs(gpu.c0 - (c0_uncut * field.dw / (4 * PI))));
+      control_error[1] = std::max(control_error[1], length(gpu.c1 - (c1_uncut * (field.dw / (2 * PI)))));
+      control_error[2] = std::max(control_error[2], length(gpu.m1 - (m1_no_cosine * (field.dw / PI))));
     }
     if (truth_mean > 1e-9) result.truth_worst = std::max(result.truth_worst, truth_error / truth_mean);
+    for (size_t moment = 0; moment < 3; ++moment) {
+      if (moment_mean[moment] > 1e-9) {
+        const double mean = moment_mean[moment];
+        result.moment_worst[moment] = std::max(result.moment_worst[moment], moment_error[moment] / mean);
+        result.moment_control[moment] = std::max(result.moment_control[moment], control_error[moment] / mean);
+        ++result.moment_fields[moment];
+      }
+    }
     const auto moments = Project(field, n0_in_fields);
     const auto [light, stored] = InjectedMoments(moments);
     std::vector<std::array<float, 4>> m1_in_view(texels);
@@ -1548,12 +1610,11 @@ ChainResult ChainCheck(const Passes& on, double strength, UINT scale, const std:
                {filtered[0].uav.Get(), filtered[1].uav.Get()}, (tw + 7) / 8, (th + 7) / 8);
       const auto filtered_light = ReadBuffer(filtered[0], texels);
       const auto filtered_g = ReadBuffer(filtered[1], texels);
-      // 256 texels of it against the same sums in doubles (the filter as it ran on the CPU before), relative to the
-      // texels' mean largest component.
+      // The spot texels of it against the same sums in doubles (the filter as it ran on the CPU before), relative to
+      // the texels' mean largest component.
       double filter_error = 0;
       double filter_mean = 0;
-      for (size_t k = 0; k < SPOTS; ++k) {
-        const size_t t = (k * (texels / SPOTS)) + (texels / SPOTS / 2);
+      for (const size_t t : spot_texels) {
         const int ty = static_cast<int>(t / tw);
         const int tx = static_cast<int>(t % tw);
         std::array<double, 3> rgb = {};
@@ -1580,10 +1641,10 @@ ChainResult ChainCheck(const Passes& on, double strength, UINT scale, const std:
                                           filtered_g[t][2]};
         double largest = 0;
         for (size_t c = 0; c < cpu.size(); ++c) {
-          filter_error = std::max(filter_error, std::abs(gpu[c] - cpu[c]));
+          filter_error = worse(filter_error, std::abs(gpu[c] - cpu[c]));
           largest = std::max(largest, std::abs(cpu[c]));
         }
-        filter_mean += largest / SPOTS;
+        filter_mean += largest / spot_texels.size();
       }
       if (filter_mean > 1e-9) result.filter_worst = std::max(result.filter_worst, filter_error / filter_mean);
       ResetHistory(&chain);
@@ -1609,12 +1670,22 @@ void ChainChecks(const Passes& on) {
   std::array<double, 3> helper_worst = {};
   bool finite = true;
   double truth_worst = 0;
+  std::array<double, 3> moment_worst = {};
+  std::array<double, 3> moment_control = {};
+  std::array<size_t, 3> moment_fields = {};
+  size_t field_checks = 0;
   double filter_worst = 0;
   for (double strength : {0.15, 0.35, 0.6}) {
     for (UINT scale : {2u, 4u, 8u}) {
       const ChainResult result = ChainCheck(on, strength, scale, fields);
       finite = finite && result.finite;
       truth_worst = std::max(truth_worst, result.truth_worst);
+      for (size_t moment = 0; moment < 3; ++moment) {
+        moment_worst[moment] = std::max(moment_worst[moment], result.moment_worst[moment]);
+        moment_control[moment] = std::max(moment_control[moment], result.moment_control[moment]);
+        moment_fields[moment] += result.moment_fields[moment];
+      }
+      field_checks += fields.size();
       filter_worst = std::max(filter_worst, result.filter_worst);
       std::printf("   m %.2f, b %u%s\n", strength, scale, (strength > 0.5) ? " (printed, no pass rule)" : "");
       for (size_t c = 0; c < CONFIGS; ++c) {
@@ -1639,7 +1710,18 @@ void ChainChecks(const Passes& on) {
   // Floats against doubles; the bar 1e-4 of the mean is under the shifts' printed 0.01 %.
   Verdict(truth_worst <= 1e-4, "  the GPU's truth (floats) against the CPU's in doubles, 256 normals a field: largest %.2e of the mean (bar 1e-4)",
           truth_worst);
-  Verdict(filter_worst <= 1e-4, "  the GPU's wide filter (floats) against the CPU's in doubles, 256 texels a filter: largest %.2e of the mean (bar 1e-4)",
+  // Every field judged (none has a moment mean near 0), and each compare shown live by its CONTROL at > 100x the bar.
+  for (size_t moment = 0; moment < 3; ++moment) {
+    Verdict(moment_worst[moment] <= 1e-4 && moment_control[moment] > 1e-2 && moment_fields[moment] == field_checks,
+            "  the GPU's %s (floats) against the CPU's in doubles, 256 normals a field: largest %.2e of the mean "
+            "(bar 1e-4); %zu of %zu fields judged; CONTROL %s %.2e (> 1e-2)",
+            std::array{"c0", "c1", "m1"}[moment], moment_worst[moment], moment_fields[moment], field_checks,
+            std::array{"without the horizon cut", "without the horizon cut", "without the cosine"}[moment],
+            moment_control[moment]);
+  }
+  Verdict(filter_worst <= 1e-4,
+          "  the GPU's wide filter (floats) against the CPU's in doubles, 256 texels + 4 corners a filter: "
+          "largest %.2e of the mean (bar 1e-4)",
           filter_worst);
   std::printf("   beta at b 4, m 0.35 (denoiser on): shift %+.2f%% / %+.2f%% / %+.2f%% at 0 / 0.5 / 1 -> ", 100 * beta_shift[0],
               100 * beta_shift[1], 100 * beta_shift[2]);
@@ -1981,7 +2063,7 @@ int main(int argc, char** argv) {
     return 2;
   }
   repository = argv[1];
-  before_root = argv[2];
+  before_root = (std::string(argv[2]) == "-") ? "" : argv[2];
   const std::string items = (argc > 3) ? argv[3] : "123456";
   const bool timing = (items == "t");
   if (FAILED(D3D11CreateDevice(tw_test::Adapter().Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION,
@@ -2003,25 +2085,39 @@ int main(int argc, char** argv) {
   wide_filter = compute_shader(Compile(WIDE_FILTER, "wide_filter", attila_folder, {}, "cs_5_0"));
   if (!inject || !copy || !project || !gather || !wide_filter) return 3;
 
-  // Attila's passes: the build before's, these sources as built (checked against the build's), with the define.
+  // Attila's passes with the define; for item 1 and the timing also the build before's (run.ps1 -Before) and these
+  // sources as built (build32\, checked against the build's code). Items 2-6 run the define's passes alone.
+  const bool row_off = timing || (items.find('1') != std::string::npos);
   std::array<std::vector<char>, 9> before_code;
   std::array<std::vector<char>, 9> on_code;
   size_t same_as_built = 0;
   for (size_t i = 0; i < PASS_NAMES.size(); ++i) {
     const std::string source = Attila(std::string(PASS_NAMES[i]) + ".ps_5_0.hlsl");
-    before_code[i] = ReadFile(before_root + "\\twattila\\" + PASS_NAMES[i] + ".cso");
     on_code[i] = CompileFile(source, {{"LIGHT_BOUNCE_DIRECTIONAL", "1"}}, "ps_5_0");
-    const auto plain = CompileFile(source, {}, "ps_5_0");
-    const auto built = ReadFile(repository + "\\build32\\twattila.include\\embed\\" + PASS_NAMES[i] + ".cso");
-    same_as_built += (!plain.empty() && Code(plain) == Code(built)) ? 1 : 0;
-    if (before_code[i].empty() || on_code[i].empty()) {
-      std::printf("%s: before %zu bytes, with the define %zu bytes\n", PASS_NAMES[i], before_code[i].size(), on_code[i].size());
+    if (on_code[i].empty()) {
+      std::printf("%s with the define: no code (%s)\n", PASS_NAMES[i], source.c_str());
       return 3;
     }
+    if (!row_off) continue;
+    const std::string before_file = before_root + "\\twattila\\" + PASS_NAMES[i] + ".cso";
+    before_code[i] = ReadFile(before_file);
+    if (before_code[i].empty()) {
+      std::printf("%s: no build before at %s (item 1 and the timing need run.ps1 -Before <folder>)\n", PASS_NAMES[i],
+                  before_file.c_str());
+      return 3;
+    }
+    const auto plain = CompileFile(source, {}, "ps_5_0");
+    const std::string built_file = repository + "\\build32\\twattila.include\\embed\\" + PASS_NAMES[i] + ".cso";
+    const auto built = ReadFile(built_file);
+    if (built.empty()) std::printf("  %s: not built\n", built_file.c_str());
+    same_as_built += (!plain.empty() && !built.empty() && Code(plain) == Code(built)) ? 1 : 0;
   }
-  Verdict(same_as_built == PASS_NAMES.size(), "the test's compile of Attila's passes (no define) = the build's code: %zu of %zu", same_as_built,
-          PASS_NAMES.size());
-  const Passes before = MakePasses(before_code);
+  if (row_off) {
+    Verdict(same_as_built == PASS_NAMES.size(),
+            "the test's compile of Attila's passes (no define) = the build's code: %zu of %zu", same_as_built,
+            PASS_NAMES.size());
+  }
+  const Passes before = row_off ? MakePasses(before_code) : Passes{};
   const Passes on = MakePasses(on_code);
 
   if (timing) Timing(before, on);

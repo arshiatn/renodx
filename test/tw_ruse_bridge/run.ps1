@@ -111,6 +111,19 @@ if ($Replay) {
   }
   return
 }
+# H2 runs on this tree's helper alone: without one in -Helper, an older run's copy beside the test goes (H2 skipped),
+# deleted only inside tools\tw\testbin (a -Build elsewhere may hold a real helper: the run stops instead).
+$staleHelper = Join-Path $testBuild 'renodx-tw-dlaa64.exe'
+$helperGiven = Test-Path -LiteralPath (Join-Path $Helper 'renodx-tw-dlaa64.exe')
+if (-not $helperGiven -and (Test-Path -LiteralPath $staleHelper)) {
+  $testbin = 'C:\Users\arshi\.claude\projects\D--Dev-renodx\tools\tw\testbin\'
+  $buildFull = [System.IO.Path]::GetFullPath($testBuild).TrimEnd('\') + '\'
+  if (-not $buildFull.StartsWith($testbin, [System.StringComparison]::OrdinalIgnoreCase)) {
+    throw "No helper in $Helper and an older one in $testBuild (outside testbin, not deleted): pass -Helper."
+  }
+  "No helper in $Helper`: the older copy beside the test removed (H2 skipped)."
+  Remove-Item -LiteralPath $staleHelper -Force
+}
 foreach ($file in Get-ChildItem -LiteralPath $Helper -File -ErrorAction SilentlyContinue | Where-Object { $_.Extension -in '.exe', '.dll' }) {
   Copy-Item -LiteralPath $file.FullName -Destination $testBuild -Force
 }
@@ -121,5 +134,5 @@ if (Test-Path -LiteralPath (Join-Path $testBuild 'renodx-tw-dlaa64.exe')) {
 }
 Invoke-GpuJob {
   & (Join-Path $testBuild 'ruse_bridge.exe') $Census $Upscaler
-  if ($LASTEXITCODE -ne 0) { throw 'R.U.S.E. bridge test failed' }
+  if ($LASTEXITCODE -ne 0) { throw ('R.U.S.E. bridge test failed (exit 0x{0:X8})' -f $LASTEXITCODE) }
 }

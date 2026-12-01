@@ -202,8 +202,8 @@ static std::vector<Float4> Draw(ID3D11PixelShader* shader, const Globals& global
   context->OMSetRenderTargets(0, nullptr, nullptr);
   if (tiled) {
     const tw_test::FirstTile first_tile = tw_test::ReadFirstTile(device.Get(), context.Get(), drawn, WIDTH, HEIGHT);
-    tile_texels_apart += first_tile.mismatches;
-    if (first_tile.shifted == 0) {
+    tile_texels_apart += first_tile.check.mismatches;
+    if (first_tile.check.shifted == 0) {
       ++silent_controls;
     }
     ++tiled_draws;
