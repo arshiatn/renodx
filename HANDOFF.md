@@ -1445,12 +1445,12 @@
           CONFIRMED ~184 MiB per RT + RR set until exit -> ATN picks the route. [ ] fx10_ ports T1 + C3 to the master harness,
           then R-605 multi-run mode (same file, one writer). [ ] gpu_trace.ps1 comment text = ATN's.
         - [ ] a3b_ DONE 12-01 (R-604 / PKG-B S2): e8858d870 on a3b_1201 = building row (default 1x = grass) + LOD Caller
-          Trace button + ROW_GRASS slots 24 / 31 + one-time copy; addon64 D3FACF21, F7 6 / 6 PASS. [x] ka3b_ key = FIX FIRST (test regex). [ ] fx13_ fix round ->
+          Trace button + ROW_GRASS slots 24 / 31 + one-time copy; addon64 D3FACF21, F7 6 / 6 PASS. [x] ka3b_ key = FIX FIRST (test regex). [x] fx13_ 32352cb32 (tests PASS, real addon32 OK). [ ] ka3s_ Sonnet final ->
           Sonnet -> build32 check -> merge. [ ] G1 / GB8 run checks.
         - [ ] wg0_ G0 DONE 12-01 (R-607): ce65dd4c0 on wgx0_1201; pilot tw_ao_upsample G arm on the 5090 = W arm (13 ok +
           CONTROLs equal). [x] exe timing G 0.201 / G2 0.198 / W 0.085 s (tiny test: device creation). [x] kwg0_ key = MERGE WITH NITS. [ ] fx12_ fix round + R1 tales_unit G / W run (R-607) -> Sonnet -> merge -> G1-G4.
         - [ ] fx9_ DONE 12-01 (R-200 / bf2_): 63f084e5d; b4 trace NOT PROVEN (trace runs before our bind). [x] fx11_
-          one-frame bind-time check + WH2 run = PROVEN f0f2025be (4 facts, DLAA ran on a matching helper). [ ] kf2s_ final -> merge bf2_.
+          one-frame bind-time check + WH2 run = PROVEN f0f2025be (4 facts, DLAA ran on a matching helper). [x] kf2s_ final MERGE WITH NITS. [ ] fx14_ NITs -> merge bf2_.
         - [ ] h1m_ DONE 12-01 (R-610 H1 / PKG-A M01): helper_ab_1201 47d6dd064 + 0f4894bfa, helper 8138B239; first request
           cold 1665 ms -> warm 118 ms, 46 real starts PASS. [ ] kh1m_ key -> Sonnet -> GA1-GA6 + GL-a -> merge.
         - [x] plan_check.py: an edited continuation line now takes its box's id from the box head above (false 'no id' twice 12-01).
