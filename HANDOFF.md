@@ -1461,6 +1461,9 @@
           0.1 off on the 5090 at grazing n.v (real finding) + R-613 WH3 particle 5e-4: vmf5_ root cause running.
         - [ ] wg1_ G1 PARTIAL 12-01 (R-607): fd27ff0b3, 18 tests converted, 3 left on WARP (R-614 gtvbao_variants, R-615
           fg_initialization, R-616 d2_helper bar = ATN). [ ] wg1b_ finishes the runs -> key -> merge.
+        - [ ] wg4_ G4 PARTIAL 12-01 (R-607): e9ce6ee92, 13 converted (G = W), 6 left on WARP = R-617..R-622 (thrones_ssr,
+          wh3 point shadows, wh auto exposure off, ue_sss_gi Bend 110 / 218, SSS penumbra writers, vanilla_exact). [ ] kwg4_
+          key. [ ] gpu5_ analysis of every 5090 finding (R-614..R-622) -> fixes at the source.
 ## Working with ATN
 - Very short answers, short code comments. Deliver changed files as a zip in `C:\Users\arshi\Downloads` (game folder
   at the zip root). Never push upstream. ATN tests in game and sends `ReShade.log` (next to `Ryse.exe`).
