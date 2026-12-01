@@ -400,6 +400,7 @@ static int Run(const std::string& mode) {
 }
 
 int main(int argc, char** argv) {
+  std::setvbuf(stdout, nullptr, _IONBF, 0);  // a crash keeps every line printed before it (R-670)
   try {
     const int result = Run(argc > 1 ? argv[1] : "");
     std::printf(result == 0 ? "PASS\n" : "FAILED\n");

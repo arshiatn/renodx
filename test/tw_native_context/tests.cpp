@@ -156,6 +156,7 @@ static PickedLights PickLights(std::vector<core::LocalLight>* lights_last, const
 }
 
 int main() {
+  std::setvbuf(stdout, nullptr, _IONBF, 0);  // a crash keeps every line printed before it (R-670)
   ComPtr<ID3D11Device> device;
   ComPtr<ID3D11DeviceContext> immediate;
   CHECK(SUCCEEDED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, &device, nullptr,

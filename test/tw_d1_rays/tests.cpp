@@ -444,8 +444,6 @@ static SunInputs MakeSunInputs(const GBuffer& g, const std::array<float, 16>& pe
 }
 
 int main(int argc, char** argv) {
-  // Unbuffered: a section's lines reach the log even if a later one stops the program.
-  std::setvbuf(stdout, nullptr, _IONBF, 0);
   REQUIRE(argc >= 11);
   REQUIRE(SUCCEEDED(D3D11CreateDevice(tw_test::Adapter().Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, &device, nullptr, &context)));
   const auto pixel = [](const char* path) {

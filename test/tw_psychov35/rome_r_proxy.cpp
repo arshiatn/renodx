@@ -162,6 +162,7 @@ static int Errors(const char* name, const std::vector<Case>& cases, const std::v
 }
 
 int main(int argc, char** argv) {
+  std::setvbuf(stdout, nullptr, _IONBF, 0);  // a crash keeps every line printed before it (R-670)
   REQUIRE(argc >= 3);
   const D3D_FEATURE_LEVEL level = D3D_FEATURE_LEVEL_11_0;
   REQUIRE(SUCCEEDED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0, &level, 1, D3D11_SDK_VERSION, &device, nullptr, &context)));

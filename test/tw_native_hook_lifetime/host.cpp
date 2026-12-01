@@ -26,6 +26,7 @@ static float reset_value = 10.f;
 static uint8_t flag_value = 0;
 static float constant_value = 10.f;
 int main(int argc, char** argv) {
+  std::setvbuf(stdout, nullptr, _IONBF, 0);  // a crash keeps every line printed before it (R-670)
   CHECK(argc == 2);
   const int stage = std::atoi(argv[1]);
   auto distance_call = &Distances;

@@ -16,6 +16,7 @@ struct Case {
   bool expected_at_active;
 };
 int main() {
+  std::setvbuf(stdout, nullptr, _IONBF, 0);  // a crash keeps every line printed before it (R-670)
   int failures = 0;
   constexpr uint32_t L = NVSDK_NGX_DLSS_Hint_Render_Preset_L;
   constexpr uint32_t M = NVSDK_NGX_DLSS_Hint_Render_Preset_M;

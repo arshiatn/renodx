@@ -557,6 +557,7 @@ static std::unique_ptr<Node> Build(std::vector<Record> records, float extent, in
 }  // namespace scrub
 
 int main() {
+  std::setvbuf(stdout, nullptr, _IONBF, 0);  // a crash keeps every line printed before it (R-670)
   std::mt19937 random(1113);
   // 1. Two copies of one scene: 8 grass models of 1 to 5 LODs (and FLT_MAX ends).
   World before;

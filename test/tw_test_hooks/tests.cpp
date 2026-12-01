@@ -337,6 +337,7 @@ static int RunSetFile(const std::string& mode) {
 }
 
 int main(int argc, char** argv) {
+  std::setvbuf(stdout, nullptr, _IONBF, 0);  // a crash keeps every line printed before it (R-670)
   const std::string mode = (argc > 1) ? argv[1] : "proxy";
   if (mode == "setfile" || mode == "bothset" || mode == "nohooks" || mode == "nofile" || mode == "bom" || mode == "utf16") return RunSetFile(mode);
   // A D3D9 game behind the proxy, the case the filter is for; the control expects it without the proxy.

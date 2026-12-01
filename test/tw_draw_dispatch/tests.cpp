@@ -300,6 +300,7 @@ static void Command(command_list* cmd_list, Kind kind) {
 }
 
 int main() {
+  std::setvbuf(stdout, nullptr, _IONBF, 0);  // a crash keeps every line printed before it (R-670)
   for (size_t index = 0u; index < ids.size(); ++index) ids[index] = static_cast<int>(index);
 
   const Shader vs1 = MakeShader("vs_5_0", 1);

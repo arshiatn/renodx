@@ -22,7 +22,6 @@ namespace fg = twattila::frame_generation::internal;
     }                                             \
   } while (false)
 int main() {
-  setvbuf(stdout, nullptr, _IONBF, 0);
   ComPtr<ID3D11Device> device;
   ComPtr<ID3D11DeviceContext> context;
   CHECK(SUCCEEDED(D3D11CreateDevice(tw_test::Adapter().Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, &device, nullptr, &context)));

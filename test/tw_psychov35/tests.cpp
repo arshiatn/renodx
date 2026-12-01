@@ -2394,6 +2394,7 @@ static void TestEdges(const std::filesystem::path& before, const std::filesystem
 }
 
 int main(int argc, char** argv) {
+  std::setvbuf(stdout, nullptr, _IONBF, 0);  // a crash keeps every line printed before it (R-670)
   REQUIRE(argc >= 3);
   const std::filesystem::path before = argv[1];
   const std::filesystem::path after = argv[2];

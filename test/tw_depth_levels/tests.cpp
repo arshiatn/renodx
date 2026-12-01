@@ -48,6 +48,7 @@ extern "C" __declspec(dllexport) void ReShadeLogMessage(void*, int, const char*)
   } while (false)
 namespace levels = twattila::depth_levels;
 int main(int argc, char** argv) {
+  std::setvbuf(stdout, nullptr, _IONBF, 0);  // a crash keeps every line printed before it (R-670)
   CHECK(argc == 2);
   ComPtr<ID3D11Device> device;
   ComPtr<ID3D11DeviceContext> context;

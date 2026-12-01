@@ -677,7 +677,6 @@ static size_t Differences(const std::vector<uint32_t>& left, const std::vector<u
 }
 
 int main() {
-  setvbuf(stdout, nullptr, _IONBF, 0);
   CHECK(Compile());
   // The removals below take the ring out at the row's Off (part 1 latches it on purpose).
   bp::internal::latch_off = false;

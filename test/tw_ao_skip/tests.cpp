@@ -35,6 +35,7 @@ extern "C" __declspec(dllexport) const char* const NAME = "AO skip test";
 extern "C" __declspec(dllexport) void ReShadeLogMessage(void*, int, const char*) {}
 
 int main() {
+  std::setvbuf(stdout, nullptr, _IONBF, 0);  // a crash keeps every line printed before it (R-670)
   namespace rt = twattila::rt_scene;
   auto& runtime = rt::internal::runtime;
   auto& bridge = twattila::dlaa_bridge::bridge;

@@ -31,6 +31,7 @@ constexpr uint32_t BIAS_VECTOR = 133;
 constexpr UINT VIEW_BYTES = 4096;
 
 int main() {
+  std::setvbuf(stdout, nullptr, _IONBF, 0);  // a crash keeps every line printed before it (R-670)
   ComPtr<ID3D11Device> device;
   if (FAILED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, device.GetAddressOf(), nullptr, nullptr))) {
     std::printf("FAIL: no WARP device\n");
