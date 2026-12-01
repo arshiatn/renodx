@@ -1,5 +1,5 @@
 // R13 (hdr-review-rules.md, "Vanilla exact first"): every replaced shader's Vanilla path (Rendering Mode SDR; Off where
-// a mod's Vanilla is its own) on WARP against the game's own bytes, on the same inputs.
+// a mod's Vanilla is its own) on the GPU (WARP with the mutants) against the game's own bytes, on the same inputs.
 // vanilla_exact.exe <manifest> [--no-mutants] [--dump <part of a name>]: one shader a line, tab-separated: game, shader,
 // the game's cso, the add-on's cso (the build's flags, its reflection kept), settings (name=value,...: the add-on's
 // shader_injection members on top of BASE_SETTINGS), constant registers (GameConstants). run.ps1 writes it from its table
@@ -59,6 +59,7 @@
 #include <utility>
 #include <vector>
 
+#include "../tw_device.hpp"
 #include "test/tw_vanilla_exact/mutants.h"
 
 using Microsoft::WRL::ComPtr;
@@ -1114,16 +1115,18 @@ static std::string Number(double value) {
 
 int main(int argc, char** argv) {
   REQUIRE(argc >= 2);
-  REQUIRE(SUCCEEDED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, &device, nullptr, &context)));
-  D3D11_FEATURE_DATA_D3D11_OPTIONS3 options3 = {};
-  layer_output = SUCCEEDED(device->CheckFeatureSupport(D3D11_FEATURE_D3D11_OPTIONS3, &options3, sizeof(options3)))
-                 && options3.VPAndRTArrayIndexFromAnyShaderFeedingRasterizer;
   bool run_mutants = true;
   std::string dump;  // --dump <parts of shader names, comma-separated>: their worst texels
   for (int a = 2; a < argc; ++a) {
     if (std::string_view(argv[a]) == "--no-mutants") run_mutants = false;
     if (std::string_view(argv[a]) == "--dump" && a + 1 < argc) dump = argv[++a];
   }
+  // WARP while the mutants run: on the 5090 the driver's compiles of Ryse dof00_0x910E0E0C's mutants alone took over 6 min
+  // (2 cores, the GPU idle; R-607 wg4_ 12-01). --no-mutants runs on the GPU.
+  REQUIRE(SUCCEEDED(D3D11CreateDevice(tw_test::Adapter(/*warp=*/run_mutants).Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, &device, nullptr, &context)));
+  D3D11_FEATURE_DATA_D3D11_OPTIONS3 options3 = {};
+  layer_output = SUCCEEDED(device->CheckFeatureSupport(D3D11_FEATURE_D3D11_OPTIONS3, &options3, sizeof(options3)))
+                 && options3.VPAndRTArrayIndexFromAnyShaderFeedingRasterizer;
   int exact = 0, r6 = 0, failed = 0, blind = 0, gamma_checked = 0, gamma_failed = 0;
   std::vector<std::string> gamma_lines;
   std::printf("%-12s %-34s %-8s %-9s %-9s %-9s %-9s %s\n", "game", "shader", "result", "exact", "full", "control", "mutants", "notes");
