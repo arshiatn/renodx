@@ -51,7 +51,7 @@ inline constexpr std::array<std::array<char, ROW_WORD_CAPACITY>, ROW_COUNT> ROW_
     {"bone flush"}, {"pass draw"},        {"battle core"}, {"unit lod"},       {"model detail"},
     {"shadow map"}, {"grass"},            {"grass cells"}, {"campaign trees"}, {"sprites"},
     {"game code"},  {"parallel effects"}, {"battle step"}, {"contact split"},  {"sprite shadows"},
-    {"soldier parts"}}};
+    {"soldier parts"}, {"hand over"}}};
 static_assert(std::ranges::none_of(ROW_WORDS, [](const auto& word) { return word.front() == 0 || word.back() != 0; }),
               "a word for every row, with its zero byte");
 // The rows with a site in this build; the rows line shows the others as "-".
@@ -267,12 +267,14 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
           == GRASS_DRAW_NO_LOD_HASH,
       std::memory_order_relaxed);
   // Every site is checked before any is written: a row goes in whole or not at all, and one site's bytes can lie in
-  // another's window (the shadow sizes and cascade counts).
+  // another's window (the shadow sizes and cascade counts). The hand-over row is in by default only with its test key
+  // (P6: the row measures, its point comes with P8).
+  const bool hand_over_measure = ini_int(INI_HAND_OVER_MEASURE, 0) == 1;
   std::array<SiteCheck, SITES.size()> site_checks = {};
   for (size_t index = 0; index < SITES.size(); ++index) {
     const auto row = static_cast<Row>(SITES[index].row);
     site_checks[index] = {.refusal = REFUSAL_OFF};
-    if (ini_int(ROW_INI_KEYS[row], ROW_INSTALL_DEFAULT) != 0) {
+    if (ini_int(ROW_INI_KEYS[row], ((row == ROW_HAND_OVER) ? int{hand_over_measure} : ROW_INSTALL_DEFAULT)) != 0) {
       block.rows_tried |= RowBit(row);
       site_checks[index] = CheckSite(SITES[index], FOREIGN);
       // A hand-made stub stands on all of its row's held game code, not only on its own range: the sprite rows' stub
@@ -625,6 +627,26 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
       loader->log("renodx_attila64: contact split: test key ContactCores=%d", cores_key);
     }
   }
+  // The hand-over row (hand_over.hpp): its install key 1 sets the row's bit for a start without the add-on, as the
+  // engine rows' keys do; nothing reads the bit before the row's point is built (P8). The 1000-tick line only with the
+  // test key and both hooks in; its step stamps are the battle core row's hook's.
+  if (ini_int(ROW_INI_KEYS[ROW_HAND_OVER], -1) == 1) {
+    block.core_wanted.fetch_or(CORE_HAND_OVER_POINT, std::memory_order_relaxed);
+  }
+  hand_over::state.measuring = hand_over_measure && (block.rows_applied & RowBit(ROW_HAND_OVER)) != 0;
+  if ((block.rows_applied & RowBit(ROW_HAND_OVER)) != 0) {
+    LARGE_INTEGER frequency = {};
+    QueryPerformanceFrequency(&frequency);
+    hand_over::state.frequency = frequency.QuadPart;
+    loader->log("renodx_attila64: hand-over: sites in, no point yet (switch %s, measure %s)",
+                (((block.core_wanted.load(std::memory_order_relaxed) & CORE_HAND_OVER_POINT) != 0) ? "on" : "off"),
+                (hand_over::state.measuring ? "on" : "off"));
+    if (hand_over::state.measuring && (block.rows_applied & RowBit(ROW_CPU_PLACEMENT)) == 0) {
+      loader->log("renodx_attila64: hand-over: the battle core row is not in: wait, h and other threads print -");
+    }
+  } else if (hand_over_measure) {
+    loader->log("renodx_attila64: hand-over: HandOverMeasure=1, but the row is not in: no lines");
+  }
   char rows[ROWS_LINE_CAPACITY] = {};
   size_t rows_length = 0;
   for (uint32_t row = 0; row < ROW_COUNT && rows_length < sizeof(rows); ++row) {
@@ -643,6 +665,12 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
 // After the loader's late writes and before the game's main: our bytes must still be ours (nothing can be undone).
 extern "C" __declspec(dllexport) void attila64_plugin_game_started(const LoaderApi* /*api*/) {
   if (block.status.load(std::memory_order_relaxed) != STATUS_READY) return;
+  // The loader's own image: a hook of its own jumps into it (patcher.hpp LoaderHooked).
+  const auto* image = reinterpret_cast<const uint8_t*>(GetModuleHandleW(nullptr));
+  const auto* dos_header = reinterpret_cast<const IMAGE_DOS_HEADER*>(image);
+  const auto* nt_headers = reinterpret_cast<const IMAGE_NT_HEADERS*>(image + dos_header->e_lfanew);
+  const auto image_lo = reinterpret_cast<uintptr_t>(image);
+  const uintptr_t image_hi = image_lo + nt_headers->OptionalHeader.SizeOfImage;
   uint32_t unchanged = 0;
   for (size_t index = 0; index < SITES.size(); ++index) {
     const Site& site = SITES[index];
@@ -679,6 +707,22 @@ extern "C" __declspec(dllexport) void attila64_plugin_game_started(const LoaderA
     loader->log("renodx_attila64: shadow cascades: Medium's own writes changed after we patched the counts");
   }
   loader->log("renodx_attila64: game started: %u sites unchanged", unchanged);
+  // The hand-over row: what stands at the game's task fetch on this loader (census pkge_census_cs D2: the 1.3.28
+  // loader hooks it). Logged only; the row has no site there.
+  if ((block.rows_applied & RowBit(ROW_HAND_OVER)) != 0) {
+    const auto* fetch = reinterpret_cast<const uint8_t*>(hand_over::FETCH_ENTRY);
+    if (LoaderHooked(std::array{hand_over::FETCH_ENTRY}, image_lo, image_hi)) {
+      loader->log("renodx_attila64: hand-over: task fetch %#llx: the loader's hook",
+                  static_cast<unsigned long long>(hand_over::FETCH_ENTRY));
+    } else if (std::memcmp(fetch, hand_over::FETCH_ENTRY_BYTES.data(), hand_over::FETCH_ENTRY_BYTES.size()) == 0) {
+      loader->log("renodx_attila64: hand-over: task fetch %#llx: the game's bytes",
+                  static_cast<unsigned long long>(hand_over::FETCH_ENTRY));
+    } else {
+      loader->log("renodx_attila64: hand-over: task fetch %#llx: other bytes %02x %02x %02x %02x %02x",
+                  static_cast<unsigned long long>(hand_over::FETCH_ENTRY), fetch[0], fetch[1], fetch[2], fetch[3],
+                  fetch[4]);
+    }
+  }
   // The grass draw's code once more, after the loader's late writes: our jump is in its first bytes now, so the
   // site's own bytes stand in for them.
   if ((block.rows_applied & RowBit(ROW_GRASS)) != 0 && grass_draw_code_read.load(std::memory_order_relaxed)) {
@@ -716,11 +760,6 @@ extern "C" __declspec(dllexport) void attila64_plugin_game_started(const LoaderA
       // and the walk hook stays inert.
       static_assert(TWEAKS[tweaks::LOADER_FLAG_TWEAK].object + TWEAK_KINDS[TWEAK_BOOL].value_offset == EFFECT_FLAG);
       if (index == tweaks::LOADER_FLAG_TWEAK && slot->verdict == VERDICT_OK) {
-        const auto* image = reinterpret_cast<const uint8_t*>(GetModuleHandleW(nullptr));
-        const auto* dos_header = reinterpret_cast<const IMAGE_DOS_HEADER*>(image);
-        const auto* nt_headers = reinterpret_cast<const IMAGE_NT_HEADERS*>(image + dos_header->e_lfanew);
-        const auto image_lo = reinterpret_cast<uintptr_t>(image);
-        const uintptr_t image_hi = image_lo + nt_headers->OptionalHeader.SizeOfImage;
         if ((block.rows_applied & RowBit(ROW_PARALLEL_EFFECTS)) == 0) {
           loader->log("renodx_attila64: parallel effects: not offered (its row is off)");
           slot->verdict = VERDICT_ABSENT;

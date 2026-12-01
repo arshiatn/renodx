@@ -403,14 +403,16 @@ inline constexpr uint32_t HELD_ROWS = [] {
   }
   return rows;
 }();
+// The rows whose install default is 0: the hand-over row, in only with its own key or its test key (main.cpp).
+inline constexpr uint32_t DEFAULT_OFF_ROWS = RowBit(ROW_HAND_OVER);
 
 // The plugin DLL's init and game start as the loader runs them, on a game image that holds every site's window and
 // every tweak object (WriteTweakObjects) and the loader's effect guards (WriteLoaderGuards), with no route note beside
 // the test and no ReShade.ini keys but, with `held_rows_off`, the HELD_ROWS' install keys 0 (an image without the
-// game code those rows stand on): every other row with a site goes in, and no patch site has other bytes to
-// write. A hand-made stub's site is in with our jump, or only checked (its stub not built). `step_lane` and
-// `split_lane`: what the battle step row's and the contact split row's checks of the game's code must find on this
-// image (the contact split's bit is not in the build's default: OFF on the game's code).
+// game code those rows stand on): every other row with a site but the DEFAULT_OFF_ROWS goes in, and no patch site has
+// other bytes to write. A hand-made stub's site is in with our jump, or only checked (its stub not built).
+// `step_lane` and `split_lane`: what the battle step row's and the contact split row's checks of the game's code must
+// find on this image (the contact split's bit is not in the build's default: OFF on the game's code).
 static Plugin ExpectPluginDll(const LoaderApi& api, const wchar_t* dll_path, bool held_rows_off,
                               EngineState step_lane, EngineState split_lane) {
   const Plugin plugin = LoadPlugin(dll_path);
@@ -424,7 +426,7 @@ static Plugin ExpectPluginDll(const LoaderApi& api, const wchar_t* dll_path, boo
   const Block* shared = plugin.block;
   Expect(shared->version == VERSION && shared->bytes == BlockBytes(VERSION), "the block's version and size");
   Expect(shared->status.load(std::memory_order_acquire) == STATUS_READY, "the block is READY after init");
-  const uint32_t rows_off = (held_rows_off ? HELD_ROWS : 0);
+  const uint32_t rows_off = (held_rows_off ? HELD_ROWS : 0) | DEFAULT_OFF_ROWS;
   uint32_t rows = 0;
   for (const Site& site : SITES) {
     rows |= RowBit(static_cast<Row>(site.row)) & ~rows_off;
@@ -453,10 +455,10 @@ static Plugin ExpectPluginDll(const LoaderApi& api, const wchar_t* dll_path, boo
              && Logged(held_rows_off
                            ? "rows: bone flush on, pass draw on, battle core on, unit lod on, model detail on, shadow map on, "
                              "grass on, grass cells on, campaign trees on, sprites on, game code off, parallel effects on, "
-                             "battle step on, contact split on, sprite shadows off, soldier parts on"
+                             "battle step on, contact split on, sprite shadows off, soldier parts on, hand over off"
                            : "rows: bone flush on, pass draw on, battle core on, unit lod on, model detail on, shadow map on, "
                              "grass on, grass cells on, campaign trees on, sprites on, game code on, parallel effects on, "
-                             "battle step on, contact split on, sprite shadows on, soldier parts on")
+                             "battle step on, contact split on, sprite shadows on, soldier parts on, hand over off")
              && Logged("EFFECT_WALK_ENTRY 0x32fbf60: applied")
              && Logged("renodx_attila64: site CONTACT_ENTRY 0x5df300: applied")
              && Logged("renodx_attila64: parallel effects mode Off (ini EffectsMode)"),
@@ -491,6 +493,17 @@ static Plugin ExpectPluginDll(const LoaderApi& api, const wchar_t* dll_path, boo
   Expect(rows_line_follows_the_tables, "the rows line: an entry per row, on for each row with a site");
   size_t sites_in = 0;
   for (const Site& site : SITES) {
+    if ((DEFAULT_OFF_ROWS & RowBit(static_cast<Row>(site.row))) != 0) {
+      char off_line[96];
+      std::snprintf(off_line, sizeof(off_line), "renodx_attila64: site %s %#x: skipped (OFF)", LABEL_WORDS[site.label],
+                    site.address);
+      Expect(Logged(off_line)
+                 && std::memcmp(reinterpret_cast<const void*>(uintptr_t{site.address}),
+                                site.window.data() + SITE_MARGIN, site.length)
+                        == 0,
+             "a default-off row's site keeps the game's bytes and says so");
+      continue;
+    }
     char applied_line[96];
     std::snprintf(applied_line, sizeof(applied_line), "renodx_attila64: site %s %#x: applied%s", LABEL_WORDS[site.label],
                   site.address, ((site.kind == SITE_PATCH || site.kind == SITE_CHECK) ? " (game's bytes kept)" : ""));
@@ -527,6 +540,7 @@ static Plugin ExpectPluginDll(const LoaderApi& api, const wchar_t* dll_path, boo
   char started[64];
   std::snprintf(started, sizeof(started), "game started: %zu sites unchanged", sites_in);
   Expect(shared->rows_changed.load() == 0 && Logged(started), "game start finds every site unchanged");
+  Expect(!Logged("hand-over: "), "no hand-over line without the row's keys, at init or at the game's start");
   // Every engine value checked once and published; nothing restart-only without its key.
   char tweaks_line[96];
   std::snprintf(tweaks_line, sizeof(tweaks_line), "renodx_attila64: tweaks: %zu checked, %zu ok, 2 absent, restart-only: 0 applied",
