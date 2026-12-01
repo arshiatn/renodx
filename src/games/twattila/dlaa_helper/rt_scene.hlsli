@@ -611,7 +611,7 @@ float SurfaceOffset(float depth) {
 // so backing up along it moves the start away from every surface near the hit without crossing one; backing up along the
 // leaving ray would cross the floor behind a wall's foot for rays heading up.
 float3 LeavingOrigin(float3 off_surface, float3 incoming, float offset, float hit_distance) {
-  return off_surface - incoming * (0.5f * min(offset, hit_distance));
+  return off_surface - incoming * min(0.5f * offset, 0.5f * hit_distance);
 }
 
 // Whether the four neighbours lie on the pixel's surface (`normal`: its plane): not a corner, crack or edge, where the
