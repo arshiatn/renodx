@@ -567,6 +567,14 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
   ComPtr<ID3D11Texture2D> motion;
   ComPtr<ID3D11Texture2D> output;
   ComPtr<ID3D11Fence> fence;
+  // RENODX_TW_TEST_SET_LEAK=<n> (a test switch, the GPU harness's HARNESS_RELEASE control, memgrow C2): every n-th set's depth
+  // kept until the helper ends, a known leak its "no memory kept by sets" check must catch. Unset: nothing kept.
+  uint32_t test_set_leak = 0;
+  if (std::array<wchar_t, 16> every = {}; GetEnvironmentVariableW(L"RENODX_TW_TEST_SET_LEAK", every.data(), static_cast<DWORD>(every.size())) != 0) {
+    test_set_leak = std::wcstoul(every.data(), nullptr, 10);
+  }
+  uint32_t test_sets = 0;
+  std::vector<ComPtr<ID3D11Texture2D>> test_kept_depths;
   // Ray tracing requests of a kind (trace, Light Bounce, reflections) that ran last time are answered once copied (their
   // fence value is always the next; v16: with their new cluster sets' data, which the addon writes again for its next)
   // and recorded in order by a worker of their own while the game goes on; the rest, and anything that opens or closes
@@ -1159,6 +1167,10 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
       if (version >= 18) keep({shared->rt_fog_lights});
       if (version >= 19) keep({shared->rt_tint});
       if (version >= 32) keep({shared->rt_light_surface, shared->rt_di_light[0], shared->rt_di_light[1]});
+      ++test_sets;
+      if (test_set_leak != 0 && test_sets % test_set_leak == 0) {
+        test_kept_depths.push_back(depth);
+      }
       color.Reset();
       depth.Reset();
       motion.Reset();
