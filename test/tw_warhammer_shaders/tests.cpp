@@ -238,6 +238,7 @@ static ComPtr<ID3D11DeviceContext> context;
 // Part 25's GPU (the game's luma sum races there); every other part on `device`.
 static ComPtr<ID3D11Device> gpu_device;
 static ComPtr<ID3D11DeviceContext> gpu_context;
+static bool gpu_is_warp = false;  // RENODX_TW_TEST_WARP=1 (run.ps1 -Warp)
 static int failures = 0;
 
 #define CHECK(x, ...)                                         \
@@ -2926,7 +2927,7 @@ static void TestLuma(const std::string& root, const std::string& include, const 
   int off_source_differ = 0;
   int off_outside = 0;
   int fixed_moved = 0;
-  int fixed_min_max_differ = 0;
+  int fixed_max_differ = 0;
   int fixed_source_differ = 0;
   int mutant_sums_differ = 0;
   std::string game_sums;
@@ -2941,7 +2942,7 @@ static void TestLuma(const std::string& root, const std::string& include, const 
     off_source_differ += same_source(off_runs[run], reference) ? 0 : 1;
     off_outside += in_off_bar(off_runs[run].stats[2]) ? 0 : 1;
     fixed_moved += (fixed_runs[run].stats == fixed_runs[0].stats && same_source(fixed_runs[run], fixed_runs[0])) ? 0 : 1;
-    fixed_min_max_differ += same_max(fixed_runs[run]) ? 0 : 1;
+    fixed_max_differ += same_max(fixed_runs[run]) ? 0 : 1;
     fixed_source_differ += same_source(fixed_runs[run], reference) ? 0 : 1;
     mutant_sums_differ += (mutant_runs[run].stats[2] == mutant_runs[0].stats[2]) ? 0 : 1;
     game_sums += std::format(" {:08X}", game_runs[run].stats[2]);
@@ -2952,6 +2953,7 @@ static void TestLuma(const std::string& root, const std::string& include, const 
   }
   const uint32_t fixed_sum = fixed_runs[0].stats[2];
   const double fixed_from_warp = std::fabs(static_cast<double>(fixed_sum) - static_cast<double>(fixed_warp.stats[2])) / static_cast<double>(fixed_warp.stats[2]);
+  const double fixed_from_true = std::fabs(static_cast<double>(fixed_sum) - static_cast<double>(true_sum)) / static_cast<double>(true_sum);
   const uint32_t true_min = quantised.front();
   const bool fixed_min_true = fixed_min + 2u >= true_min && fixed_min <= true_min + 2u;
   CHECK(game_min_max_moved == 0 && game_source_moved == 0, "luma: %s on the GPU: the game's max moved or min not a racy one in %d of %d runs (%s), its source in %d",
@@ -2960,12 +2962,17 @@ static void TestLuma(const std::string& root, const std::string& include, const 
         "luma: %s on the GPU: off: max not the game's or min not a racy one in %d of %d runs (the game's%s; ours%s), source in %d, sum outside the bar in %d "
         "(the game's%s; ours%s)", game_name, off_min_max_differ, RUNS, game_mins.c_str(), off_mins.c_str(), off_source_differ, off_outside, game_sums.c_str(),
         off_sums.c_str());
-  CHECK(fixed_moved == 0 && fixed_min_max_differ == 0 && fixed_source_differ == 0 && fixed_min_true && fixed_from_warp <= 2e-4,
+  CHECK(fixed_moved == 0 && fixed_max_differ == 0 && fixed_source_differ == 0 && fixed_min_true && fixed_from_warp <= 2e-4
+            && fixed_from_true <= 1e-6,
         "luma: %s on the GPU: Exposure Meter Fix: %d of %d runs not the first's, max not the game's in %d, source in %d, min %08X (the true %08X), sum %08X "
-        "%.2e from WARP's %08X", game_name, fixed_moved, RUNS, fixed_min_max_differ, fixed_source_differ, fixed_min, true_min, fixed_sum, fixed_from_warp,
-        fixed_warp.stats[2]);
-  CHECK(!in_off_bar(fixed_sum) && mutant_sums_differ > 0, "luma: %s on the GPU: CONTROLS: the fix's sum %08X inside the off bar %d; without its barrier %d of %d runs "
-        "differ from the first (%s)", game_name, fixed_sum, in_off_bar(fixed_sum), mutant_sums_differ, RUNS, mutant_sums.c_str());
+        "%.2e from WARP's %08X, %.2e from the true %08X", game_name, fixed_moved, RUNS, fixed_max_differ, fixed_source_differ, fixed_min, true_min, fixed_sum,
+        fixed_from_warp, fixed_warp.stats[2], fixed_from_true, true_sum);
+  // On WARP (run.ps1 -Warp) the barrier-less build's race runs the same every time: its CONTROL can't fire there.
+  CHECK(!in_off_bar(fixed_sum) && (gpu_is_warp || mutant_sums_differ > 0), "luma: %s on the GPU: CONTROLS: the fix's sum %08X inside the off bar %d; without "
+        "its barrier %d of %d runs differ from the first (%s)", game_name, fixed_sum, in_off_bar(fixed_sum), mutant_sums_differ, RUNS, mutant_sums.c_str());
+  if (gpu_is_warp) {
+    std::printf("luma: %s: race CONTROL not judged on WARP\n", game_name);
+  }
   std::printf("Exposure Meter Fix (%s, GPU, %d runs each): the game's sums%s (spread %lld = %.2f %% of the lowest), mins%s (racy; max %08X and the source "
               "the same in every run: %s); our off%s, mins%s: max / source the game's, mins racy ones %s, sums within the bar [%lld, %lld] %s; the fix: %08X "
               "in every run %s (min %08X = the true %08X, max / source the game's %s), %.4f %% from WARP's %08X (bar 0.02 %%); the true sum from the source %08X "
@@ -2974,7 +2981,7 @@ static void TestLuma(const std::string& root, const std::string& include, const 
               game_mins.c_str(), reference.stats[1], (game_min_max_moved == 0 && game_source_moved == 0) ? "yes" : "NO", off_sums.c_str(), off_mins.c_str(),
               (off_min_max_differ == 0 && off_source_differ == 0) ? "yes" : "NO", static_cast<long long>(game_low - spread),
               static_cast<long long>(game_high + spread), (off_outside == 0) ? "yes" : "NO", fixed_sum, (fixed_moved == 0) ? "yes" : "NO", fixed_min,
-              true_min, (fixed_min_max_differ == 0 && fixed_source_differ == 0) ? "yes" : "NO", 100.0 * fixed_from_warp, fixed_warp.stats[2], true_sum,
+              true_min, (fixed_max_differ == 0 && fixed_source_differ == 0) ? "yes" : "NO", 100.0 * fixed_from_warp, fixed_warp.stats[2], true_sum,
               100.0 * static_cast<double>(game_low) / true_sum, 100.0 * static_cast<double>(game_high) / true_sum, in_off_bar(fixed_sum) ? "NO" : "yes",
               mutant_sums.c_str(), mutant_sums_differ, RUNS);
 }
@@ -4535,13 +4542,19 @@ int main(int argc, char** argv) {
     std::printf("tests <repo root> <the game's shader dump folder> <Warhammer II's shader dump folder>\n");
     return 2;
   }
-  // WARP until R-633: the SSR parts 2 / 27 / 30 not judged on the 5090 yet. Part 25 (R-619) also runs on the GPU.
+  // WARP until R-640: the SSR parts 2 / 27 / 30 not judged on the 5090 yet. Part 25 (R-619) also runs on the GPU.
   if (FAILED(D3D11CreateDevice(tw_test::Adapter(/*warp=*/true).Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, device.GetAddressOf(), nullptr,
-                               context.GetAddressOf()))
-      || FAILED(D3D11CreateDevice(tw_test::Adapter().Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, gpu_device.GetAddressOf(), nullptr,
-                                  gpu_context.GetAddressOf()))) {
+                               context.GetAddressOf()))) {
     return 2;
   }
+  const auto gpu_adapter = tw_test::Adapter();
+  if (FAILED(D3D11CreateDevice(gpu_adapter.Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, gpu_device.GetAddressOf(), nullptr,
+                               gpu_context.GetAddressOf()))) {
+    return 2;
+  }
+  DXGI_ADAPTER_DESC1 gpu_desc = {};
+  gpu_adapter->GetDesc1(&gpu_desc);
+  gpu_is_warp = (gpu_desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE) != 0;
   const auto vertex_code = CompileText("float4 main(uint id : SV_VertexID) : SV_Position { const float2 uv = float2((id << 1) & 2, id & 2);"
                                        " return float4(uv * float2(2, -2) + float2(-1, 1), 0, 1); }",
                                        "triangle", "main", "vs_5_0");

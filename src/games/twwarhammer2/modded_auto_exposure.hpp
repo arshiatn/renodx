@@ -39,7 +39,7 @@ struct LumaLastSum {
 static LumaLastSum luma_last_sum;
 struct MeterFix {
   std::shared_mutex mutex;
-  ID3D11Device* device = nullptr;  // its shader's (compared only)
+  ID3D11Device* device = nullptr;  // its shader's or its failed create's (compared only)
   Microsoft::WRL::ComPtr<ID3D11ComputeShader> shader;
   Microsoft::WRL::ComPtr<ID3D11ComputeShader> replaced;  // ours, bound back after the dispatch
   bool logged = false;
@@ -99,30 +99,30 @@ inline void BindLastSum(reshade::api::command_list* cmd_list, bool bind) {
 }
 
 // Around our compute_luma_stats (Exposure Meter Fix on): `bytecode` (autoexposure00_meter_fix) made on the context's device
-// and bound in its place before the dispatch (bind); after it (not bind) ours bound back, if it was replaced.
+// and bound in its place before the dispatch (bind); after it (not bind) ours bound back, if it was replaced. A failed
+// create is kept for its device (logged once, nothing bound) until OnDestroyDevice.
 inline void BindMeterFix(reshade::api::command_list* cmd_list, std::span<const uint8_t> bytecode, bool bind) {
-  auto* native = twattila::rt_scene::internal::NativeContext(cmd_list);
-  if (native == nullptr) return;
   auto& state = internal::meter_fix;
   const std::unique_lock lock(state.mutex);
+  if (!bind && !state.replaced) return;
+  auto* native = twattila::rt_scene::internal::NativeContext(cmd_list);
+  if (native == nullptr) return;
   if (!bind) {
-    if (state.replaced) {
-      native->CSSetShader(state.replaced.Get(), nullptr, 0);
-      state.replaced.Reset();
-    }
+    native->CSSetShader(state.replaced.Get(), nullptr, 0);
+    state.replaced.Reset();
     return;
   }
   Microsoft::WRL::ComPtr<ID3D11Device> device;
   native->GetDevice(device.GetAddressOf());
   if (state.device != device.Get()) {
     state.shader.Reset();
-    state.device = nullptr;
-    if (FAILED(device->CreateComputeShader(bytecode.data(), bytecode.size(), nullptr, state.shader.GetAddressOf()))) {
-      renodx::utils::log::e("[Total War] Exposure Meter Fix: CreateComputeShader failed; the game's light meter stays.");
-      return;
-    }
     state.device = device.Get();
+    if (FAILED(device->CreateComputeShader(bytecode.data(), bytecode.size(), nullptr, state.shader.GetAddressOf()))) {
+      state.shader.Reset();
+      renodx::utils::log::e("[Total War] Exposure Meter Fix: CreateComputeShader failed; the game's light meter stays.");
+    }
   }
+  if (!state.shader) return;
   native->CSGetShader(state.replaced.ReleaseAndGetAddressOf(), nullptr, nullptr);
   native->CSSetShader(state.shader.Get(), nullptr, 0);
   if (!std::exchange(state.logged, true)) {

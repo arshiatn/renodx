@@ -1213,7 +1213,8 @@ void BuildRuntimeData() {
         .is_enabled = IsModdedAutoExposureEnabled,
     },
     // Exposure Meter Fix (Experimental, off; ATN 2026-12-01): compute_luma_stats with a barrier after its groupshared set
-    // (autoexposure00_meter_fix), so the metered sum is the true one, the same every run; off: the game's instructions.
+    // (autoexposure00_meter_fix), so the metered sum is the true one, the same every run; off: our recompile of the
+    // game's (R-642).
     new renodx::utils::settings::Setting{
         .key = "auto_exposure_meter_fix",
         .binding = &auto_exposure_meter_fix,
@@ -1221,7 +1222,7 @@ void BuildRuntimeData() {
         .default_value = 0.0f,
         .label = "Exposure Meter Fix",
         .section = "Extra (Experimental)",
-        .tooltip = "Fixes the game's light meter on NVIDIA GPUs. Changes the exposure.",
+        .tooltip = "Fixes the game's light meter on some GPUs. Changes the exposure.",
         .labels = {"Off", "On"},
     },
     // VFX //////////////////////////////////////////////////////////////////////////////////////
