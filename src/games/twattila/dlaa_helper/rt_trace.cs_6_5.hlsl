@@ -115,7 +115,7 @@ float NearestBlocker(float3 origin, float3 direction, uint instances, float t_mi
   ray.Direction = direction;
   ray.TMin = t_min;
   ray.TMax = accepted;
-  TRACE_NEAREST(query, ray, instances)
+  TRACE_NEAREST_PASSED(query, ray, instances)
   return (query.CommittedStatus() == COMMITTED_TRIANGLE_HIT) ? query.CommittedRayT() : accepted;
 }
 
@@ -136,7 +136,7 @@ float2 SunRay(float3 origin, float3 direction, uint instances, uint sheet) {
     float last_sheet = -1.f;
     [loop]
     for (uint layer = 0u; layer < THIN_HITS; ++layer) {
-      TRACE_NEAREST(layered, ray, instances)
+      TRACE_NEAREST_REACHING(layered, ray, instances)
       if (layered.CommittedStatus() != COMMITTED_TRIANGLE_HIT) return float2(lit, first);
       const float met = layered.CommittedRayT();
       const uint record = layered.CommittedInstanceID() + layered.CommittedGeometryIndex();
@@ -161,7 +161,7 @@ float2 SunRay(float3 origin, float3 direction, uint instances, uint sheet) {
   }
   if ((flags & LEAF_LIGHT) == 0u) {
     if (sun_cone == 0.f || (flags & RECONSTRUCTED) != 0u) return float2(Occluded(origin, direction, 1.0e4f, instances) ? 0.f : 1.f, 0.f);
-    TRACE_NEAREST(query, ray, instances)
+    TRACE_NEAREST_REACHING(query, ray, instances)
     return (query.CommittedStatus() == COMMITTED_TRIANGLE_HIT) ? float2(0.f, query.CommittedRayT()) : float2(1.f, 0.f);
   }
   // Light Through Leaves: one ray first against everything: none met, lit (most rays in the open; every lit pixel was
@@ -207,7 +207,7 @@ float2 SunRay(float3 origin, float3 direction, uint instances, uint sheet) {
       float last_sheet = -1.f;
       [loop]
       for (uint layer = 0u; layer < THIN_HITS; ++layer) {
-        TRACE_NEAREST(layered, ray, NO_LEAVES & instances)
+        TRACE_NEAREST_REACHING(layered, ray, NO_LEAVES & instances)
         if (layered.CommittedStatus() != COMMITTED_TRIANGLE_HIT) break;
         if (layer == 0u) first = layered.CommittedRayT();
         const uint record_flags = records[layered.CommittedInstanceID() + layered.CommittedGeometryIndex()].z >> 16;
@@ -330,7 +330,15 @@ void main(uint3 id : SV_DispatchThreadID) {
     // NRD's SIGMA one: it takes a ray's blocker distance and what came through blockers (their mean counted the lit rays'
     // distances as 0 and passed the lit share as translucency).
     const uint rays = ((flags & NRD_SUN) != 0u) ? 1u : clamp(shadow_rays, 1u, 8u);
+    // The spots' turn (rays > 1 on planar pixels only): under RR white noise, new each frame, as rt_lights' X20 turn
+    // (its src: the DLSS-RR Integration Guide 3.5, printed p17-18); its index past the disk's ray x 2 + 0 / 1 < 16.
+    // Without RR the interleaved gradient noise as before. CONTROL_SUN_TURN_GRADIENT: the gradient noise under RR too.
+#if defined(CONTROL_SUN_TURN_GRADIENT)
     const float turn = InterleavedGradientNoise(float2(id.xy) + 37.f);
+#else
+    const float turn = ((flags & RECONSTRUCTED) != 0u) ? Random(uint4(id.xy, frame, DIM_SUN_DISK + 2048u))
+                                                       : InterleavedGradientNoise(float2(id.xy) + 37.f);
+#endif
     float2 sum = 0.f;
     float3 tint_sum = 0.f;
     [loop]
@@ -407,7 +415,14 @@ void main(uint3 id : SV_DispatchThreadID) {
     // independent rays (Ray Reconstruction left ~20% of theirs), and what is left settles faster.
     // dev: DLSS-RR Integration Guide 3.5, printed p17-18 (white noise under RR; X20), because v96 chose the gradient
     // turn under RR by RR's residual (a third of white noise's, denoisers R25); it stays until the motion numbers (G6).
+    // AO_TURN_WHITE (a lab arm for G6, never a player's): under RR white noise, new each frame (index 1: the band
+    // jitter takes 0).
+#if defined(AO_TURN_WHITE)
+    const float turn = ((flags & RECONSTRUCTED) != 0u) ? Random(uint4(id.xy, frame, DIM_AO_JITTER + 1u))
+                                                       : InterleavedGradientNoise(float2(id.xy));
+#else
     const float turn = InterleavedGradientNoise(float2(id.xy));
+#endif
     const float band_jitter = Random(uint4(id.xy, frame, DIM_AO_JITTER));
     uint escaped = 0u;
     [loop]
