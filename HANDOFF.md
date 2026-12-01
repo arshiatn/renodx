@@ -22234,7 +22234,16 @@ heading text are in HANDOFF_ARCHIVE.md)
           call rax in 0xa56ad0 (0xa56f69 sprite soldiers, 0xa572ef 3D past entry 16); record rewritten every call (A6).
           Part D: 9 model-LOD call sites in 8 functions; new: 0x9c6f90 terrain decals, 0x15da9f0 campaign buildings,
           0x1b622b0 / 0x1b62c80 campaign props; no siege / ship caller. 7 cannot-tells -> GB4 / GB8 / 7.7.1 window check.
-          [ ] pbc2_ (B + C) RUNNING.
+          [x] pbc2_ census B + C DONE (~29 min; pkgbc_parts.md, pkgbc_r16.md, handback_bc): RIGID_ADD_FRAME = 0x408 (prologue 6
+          pushes + sub rsp 0x3d8 = unwind CFA rsp+0x410 - 8); one pick call 0x33f2cad, ret 0x33f2cb2 -> test frame[1] ==
+          0x33f2cb2 exactly. Check row 1 prologue 0x33f2690 len 10 OK. Row 2 at the call REFUSED (window overlaps PerfFix
+          0x33f2c96+16; a call = BRANCH) -> proposed 0x33f2cb8 len 6 (0f 84 ab 10 00 00) + a NEW generator 'check-only' site
+          kind (compare only; keep FOREIGN + BYTES rules). Ranges cover every rigid part of variant-mesh models (soldiers AND
+          campaign characters, ship damage variants, cinematics, front end); 6 soldier-side direct rigid adds + 1 helper lie
+          outside ('rest'). Attach-point queries pass distance 0 (no range needed). R16: 0x32a9ab0 = per-view COUNT, not fill;
+          game already fills in parallel; R16-T (transfer off main) possible under C2's 4 conditions; design section 5
+          reasons (1) + (2) wrong, verdict 'plain parallel loop not safe' holds.
+          Generator work for PKG-B (S0c, coord): guard-only entry-range HELD variant (R01) + check-only site kind (parts row 2).
           Clean runs: the new-pair bench (nb_bench.ps1 -Rows b2) starts AFTER the Fable jobs finish (their python table
           queries + CLI share the CPU); pass / fail jobs (R02 gate) may run beside them.
           ATN asks: a Sol-like licence for our work? -> coord answer in chat (MIT parts stay MIT; new ATN-only parts can
