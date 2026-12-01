@@ -22036,6 +22036,18 @@ heading text are in HANDOFF_ARCHIVE.md)
           restore b3 after 2nd smoke_pass, one float4 load, mark the row-511 clamp as deviation, drop 3 redundant
           '.behaviours_at_cb3 = false'. -> [ ] q5f2_ (Opus Medium) applies -> Sonnet High final -> proofs A + B -> merge.
           [ ] Weather in Pharaoh / Troy / WH1 / WH2 rt_smoke (owner: q5f follow-up, after Attila proofs).
+          Sol installer DONE: Total War Attila\attila64 (exe a54886e0..., plugins\attila_8p64.dll only, NO perffix64 since
+          we skipped Caesar's Workshop item). The Play-button prompt got an empty Enter before ATN's N -> Steam's Attila
+          Launch Options now = '"...\attila64\attila64.exe" %command%' (was empty). [ ] ATN clears Launch Options in
+          Steam (Properties > General) if he wants normal Attila on Play (launcher = ATN's hands).
+          Sol (Discord 12-01 02:19, via ATN): the only change since 1.3.28 that matters = 1.3.35 'V-Sync off: DX11 no longer
+          stops at refresh' + 8-player plugin + new licence -> no CPU-path change; our 1.3.28 numbers hold for his part.
+          ATN asks: merge our CPU work into attila64 (full credit, full control of our CPU page, read / write his code)?
+          Coord advice: plugin-first (our own CPU plugin via attila64_plugin.h, own page / credit, licence allows it
+          without asking) + for SOL-DEPENDENT items (lcr list) ask Sol for private-source read access + patches he merges
+          with changelog credit (like b1) or plugin hooks; no fork of MIT 1.3.34. -> [ ] ATN talks to Sol (draft given).
+          nb_ (Opus High) RUNNING: run_pkg for 1.3.40 + 7.7.1, a64_ab arms OLD / NEW / NEW_PFP0 (sha-gated patch, dry runs
+          only), 7.7.1 stub-table remap, CPU Set Setter path for ATN.
           pfp_ DONE 03:1x (scratch\pfp_\findings.md, written by coord; harness refused the agent's write): 99.9 % of page
           0x7ff00000 = PerfFix's loop-prefetch stubs (0x7ff01000 + 64 i). ms/f LR1 6.50 = soldiers main view stub 0 3.66 +
           animation-texture fill stub 12 2.30 + rigid 0.37 + decal 0.17; LR4 8.54 (stub 12 3.42, stub 0 3.25, soldiers depth
