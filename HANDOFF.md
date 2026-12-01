@@ -1372,6 +1372,21 @@
           (R-118); p1b_ / t1g_ and bf2_ / bf5_ after fx1_ / fx4_.
         - [x] R-602 plan_check.py BUILT (tools\tw\round_notes\plan_check.py): new open HANDOFF boxes need an id in P, ids in code
           commit subjects must be closed, one line per id; --mark stores the base, --archive moves done lines weekly. CLEAN.
+        - [x] MERGED 12-01 (R-597): a1c_ PC1 + PC2 + PC3a + the comment cherry-picked onto atn-mods (575b3a96f 957ee0f64 19f1b7131
+          1176fc5c5; fk3_: GC4 evidence sound, the map puts both gates where disassembled, tail jumps valid); PC3b b6dc45b88 stays
+          HELD (cherry-pick after GC9 + GC3). a2c_1201 merged eefabcd7e (fk2_: MUST 1 + 2 fixed, no run gate). Builds after
+          both: twattila + twwarhammer3 addon64, twrome2 addon32 OK. Pushed.
+        - [ ] fk3_ bf1_1201 MERGE WITH NITS (R-042), tonight's run checks: ReShade.log 'the game exits (code N) with its D3D11
+          device: the add-on unloads here.' on the frame thread (not 'another thread', not 'exit hook could not be installed');
+          'Unregistered add-on' before 'Exiting'; no 'Add-ons are still loaded!'; process gone in a few s, no WER 1000 /
+          CrashDump; no new WARN / ERROR; menu quit AND battle quit. SHOULD overflow_unhandled -> fx6_ (running).
+        - [ ] fk2_ bf3_1201 MERGE WITH NITS after its Tales run (R-383); conflict resolution in the plan line. New a2c_ NIT
+          (census text denominators) -> fx6_ on a2c2_1201 (R-597).
+        - [x] F_fg GATE PASS 12-01 (R-118): 6 fix vs 7 base runs interleaved, no phase under 15 fps, phase 2 -4 % not
+          significant (U 8 > 6), no per-frame code changed. [ ] fk5_ Sonnet final bf6_ RUNNING -> merge -> rebuild + stamp helper.
+        - [ ] u1o_ FIX BUILT (R-593): cause = triangle-size ray error (details in the plan line); u1o_job.ps1 (74518FCD, 55 runs,
+          ~11 min, <= 4 GB D:\RenoDX_refs\u1o_) RUNNING; then key + Sonnet final. Delete offer after the verdict:
+          scratch\u1o_\run_warp_* (~600 MB), warp_out, helper_base.
 ## Working with ATN
 - Very short answers, short code comments. Deliver changed files as a zip in `C:\Users\arshi\Downloads` (game folder
   at the zip root). Never push upstream. ATN tests in game and sends `ReShade.log` (next to `Ryse.exe`).
