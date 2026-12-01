@@ -22364,6 +22364,16 @@ heading text are in HANDOFF_ARCHIVE.md)
           Never commit *_revert.cmp / rc_defaults_test.txt / Files\ (no git add -A); never install E3F0AE0E, 88BA4469, 77309142,
           027BAB89, 25668DC6, B5E41592, 3571F4C2. [ ] M6 CPU half once on the merge commit before the next player install
           (m6_compare.py vs helper_pin 0DD0BB77; 'timestamp plus immediates'). [ ] Sonnet High final -> H0 merge (HELD for cleanup).
+          [x] ipe3_ DONE R2 + R3 (PKG-E; read only, ~100 / 90 min): R2 = frame memory (M), T4 NOT needed. P = 0x574c7f (7 B,
+          phase ~0.31, class SAFE, GE9 must read 'mixed 0'); k = 3 site 0x574c8c (11 B); 0x574c3c rejected (jne 0x574bcc skips it).
+          Model: k = 2 at 0.31 -> -10.1 / -13.3 / -3.3 s (W3P / W3R / W3S); k = 3 -> -12.3 / -20.7 / -4.2; the 0.5 band is
+          unreachable (engine draw is one call 0.31..0.95). Point test = loads only (SP [B+0x64478]==0, top not handed over,
+          clean result, task exists, first-tick clear, [B+0x640f0] != 1; skip, never wait; replaces step_done). Stash rule (ours)
+          for next-handler / code / battle-end results. 15-row CT / CS correction table; S06 / S07 / S03 closed. DEVIATION 8: does
+          NOT re-run 0xb99d80 at P (not factor-only: sound 0x9a3d50, camera vt+0x2f8, [B+0x645a0]) -> [ ] needs the key's /
+          ATN's acceptance. Open (E, no block for P6 / P8): effects tasks in flight at P (P8 stamps + G-E2 WPR); span removing
+          meshes / imposters while queued (GE2 / GE13); camera / UI readers see the reset factor (GE9 + ATN's live battle).
+          Files: D:\RenoDX_api\api_pkge\pkge_addendum_e3.md (+ _private.md), scratch\ipe3_\.
           [ ] ATN 12-01 ~11:xx: let the running agents finish (no new starts), save every hand-back here + in HANDOFF, THEN clean up HANDOFF + memory: finished history -> archive, open / new items kept; double-check nothing not-done or new is lost. HELD until then: keys / merges, t2n_, H0 / H1, p2e_ / p3a_, U2.
           [x] pec2_ CT (part B) DONE ~18 min (api_pkgec\pkge_census_ct.md; work\*.pkl 623 MB = delete offer after verdicts):
           B1 hand-over at frame top (check phase 0.002-0.008, create 0.05-0.2); soldier / entity draw block at phase 0.40-0.90
