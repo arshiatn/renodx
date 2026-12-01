@@ -1458,16 +1458,16 @@
           = 4.3 min at 18 % GPU busy vs 11.8 min at 7 %, bytes equal, verdict PASS. [x] fx17_ master GPU arm PASS (184 MiB a set confirmed; master :2204 include fix applied, A16AD638). [ ] harness lines merge + its build script's bridge path, bf6_ / u0 lanes,
           helper multi-set mode.
         - [ ] wg2_ G2 DONE 12-01 (R-607): bb0be092e, 19 / 21 tests on the GPU. [x] kwg2_ key MERGE WITH NITS. [x] fx18_ 6b2d7feee (runs PASS, x86 WARP crash 0 / 3). [x] kw2s_ final -> G2 MERGED 12-01. [x] rt_di + nrd_front PASS on the merged tree (5090). [ ] -NoLock for callers holding the lock (R-607). [ ] R-612 vmf_diffuse
-          0.1 off = branch flip at a seam (5090 log 6 ulp; not visible, no shader uses it yet) + R-613 = the 5090's fp16 filter rounding (ours closer to exact): fixes proven. [x] vf1_ 87e7028b2 (both tests on the GPU, proofs PASS). [x] kvf1_ MERGE WITH NITS. [x] fx21_ ec7857123 (runs PASS). [x] kvf1s_ MERGE WITH NITS -> MERGED 12-01. [ ] mc1v_ repo particle runner x86 + amd64 + -Time, vmf amd64.
+          0.1 off = branch flip at a seam (5090 log 6 ulp; not visible, no shader uses it yet) + R-613 = the 5090's fp16 filter rounding (ours closer to exact): fixes proven. [x] vf1_ 87e7028b2 (both tests on the GPU, proofs PASS). [x] kvf1_ MERGE WITH NITS. [x] fx21_ ec7857123 (runs PASS). [x] kvf1s_ MERGE WITH NITS -> MERGED 12-01. [x] mc1v_ PASS (vmf, particle x86 + amd64, -Time exclusive ticket).
         - [ ] wg1_ G1 PARTIAL 12-01 (R-607): fd27ff0b3, 18 tests converted, 3 left on WARP (R-614 gtvbao_variants, R-615
-          fg_initialization, R-616 d2_helper bar = ATN). [x] wg1b_ runs (all G = W; fg = UNORM tie, colour moves off it; d2_helper 2 bars for ATN). [x] kwg1_ MERGE WITH NITS. [x] fx22_ 6bcab6097 (fg 0.502 at 4K PASS on G + W). [x] kwg1s_ MERGE WITH NITS -> G1 MERGED 12-01 (R-615 done). [ ] mc1_ merged check. [ ] zb1_ Z1 4K batch.
+          fg_initialization, R-616 d2_helper bar = ATN). [x] wg1b_ runs (all G = W; fg = UNORM tie, colour moves off it; d2_helper 2 bars for ATN). [x] kwg1_ MERGE WITH NITS. [x] fx22_ 6bcab6097 (fg 0.502 at 4K PASS on G + W). [x] kwg1s_ MERGE WITH NITS -> G1 MERGED 12-01 (R-615 done). [x] mc1_ merged check PASS (4 / 4). [ ] zb1_ Z1 4K batch.
         - [ ] wg4_ G4 PARTIAL 12-01 (R-607): e9ce6ee92, 13 converted (G = W), 6 left on WARP = R-617..R-622 (thrones_ssr,
           wh3 point shadows, wh auto exposure off, ue_sss_gi Bend 110 / 218, SSS penumbra writers, vanilla_exact). [x] kwg4_ MERGE WITH NITS. [x] fx19_ fixes 199f6c373 (runs PASS; SSS W11 58 % fails pre-existing). [x] kwg4s_ MERGE -> G4 MERGED 12-01. [x] mc4_ merged check PASS (4 / 4) ->
           key. [ ] gpu5_ analysis of every 5090 finding (R-614..R-622) -> fixes at the source.
         - [ ] wg3_ G3 PARTIAL 12-01 (R-607): bef3de8c3, 8 / 14 on the GPU; findings R-623 romer exposure (10-142 ulp), R-624
           AO blur clear-to-1, R-625 overlay mapping < 100 %, R-626 point_light (up to 26949 ulp); R-627 attila_builds method;
           R-628 pharaoh test no compile. [x] kwg3_ MERGE WITH NITS (R1 rome2_shaders real -Before blocks). [x] gpu5_ got R-623..R-626. [x] fx20_ 7c267b1b7 (R1 PASS G + W; R-629 Attila 44 rows). [x] kwg3s_ MERGE WITH NITS -> G3 MERGED 12-01. [x] mc3_ merged check PASS (3 / 3, two shared holders seen). [ ] R-630 gtvbao_exact real before.
-        - [ ] ATN 12-01 evening: R-608 yes (done); R-609 = my pick (rr9_ finds who holds the 184 MB); R-631 every test
+        - [ ] ATN 12-01 evening: R-608 yes (done); R-609 CLOSED (rr9_: Windows' per-process counter artifact, the GPU frees it; R-632 harness reads adapter-wide); R-631 every test
           at 4K, no small sizes (szc_ census; fg_initialization 4K in fx22_).
         - [ ] gpu5_ 12-01 causes R-614..R-626 (scratch\gpu5_\notes.md): groups A precise (R-617 PROVEN fix, R-626
           design), B UNORM / fp16 ties (R-615 / R-616 / R-620 / R-624), C races (R-619 the game's own, R-621 ours), D
