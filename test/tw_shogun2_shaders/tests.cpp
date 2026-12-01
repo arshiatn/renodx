@@ -52,6 +52,7 @@
 #include <random>
 #include <span>
 #include <string>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -1194,59 +1195,126 @@ static void TestWater(const std::string& games, const std::string& folder, const
     return Constants(registers.data(), sizeof(registers));
   };
   const std::array<ComPtr<ID3D11Buffer>, 3> water_settings = {injection(1.f, 0.f), injection(4.f, 0.f), injection(1.f, 1.f)};
+  // NVIDIA's driver (RTX 5090, 12-01) runs each of these pixel shaders, the game's and ours alike, as one of two compiled
+  // variants at whole draws (their refactoringAllowed; R-641's class): the same inputs come out two ways, 828694 values
+  // apart bit for bit in ocean01's sky branch (343 of them past `same`), any draw either way, and in the same variant ours
+  // is the game's to the bit (R-650's A/A). So each pass of ours is judged against the reference variant it matches;
+  // while none does, the reference and that pass are drawn again (8 tries), and only a proven flip (a reference unequal
+  // bit for bit to every variant seen, or the pass unequal to its earlier draw) may try again.
+  // A pass in a variant not yet seen is off its reference by the variant gap alone, so a dead setting or ray path could
+  // count that gap as a change: a live change must exceed 1 in 1000 of the values it covers (ours: the gaps seen are
+  // 157-343 values of 116 million, the live changes millions), and every gap seen must stay 10 times below that floor.
+  size_t largest_gap = 0;
+  using Pass = std::array<std::vector<float>, 5>;
+  const auto bit_equal = [](const Pass& a, const Pass& b) {
+    return std::ranges::equal(a, b, [](const std::vector<float>& x, const std::vector<float>& y) {
+      return std::memcmp(x.data(), y.data(), x.size() * sizeof(float)) == 0;
+    });
+  };
+  // The values off `same` that must be the reference's (kept(output, value)).
+  const auto off = [&](const Pass& pass, const Pass& reference, const auto& kept) {
+    size_t count = 0;
+    for (size_t output = 0; output < 5; ++output) {
+      for (size_t value = 0; value < reference[output].size(); ++value) {
+        count += (kept(output, value) && !same(pass[output][value], reference[output][value])) ? 1 : 0;
+      }
+    }
+    return count;
+  };
+  const auto every_value = [](size_t, size_t) { return true; };
+  // The variant `pass` is judged against (its index); the variants and the pass drawn again while none matches.
+  const auto matched = [&](std::vector<Pass>* variants, Pass* pass, const auto& draw_reference, const auto& draw_pass, const auto& kept) {
+    for (int tries = 1;; ++tries) {
+      for (size_t index = 0; index < variants->size(); ++index) {
+        if (off(*pass, (*variants)[index], kept) == 0) return index;
+      }
+      if (tries == 8) return size_t{0};
+      Pass reference = draw_reference();
+      Pass again = draw_pass();
+      const bool new_variant = std::ranges::none_of(*variants, [&](const Pass& variant) { return bit_equal(variant, reference); });
+      const bool pass_flipped = !bit_equal(again, *pass);
+      const size_t reference_gap = new_variant ? off(reference, (*variants)[0], every_value) : 0;
+      const size_t pass_gap = pass_flipped ? off(again, *pass, every_value) : 0;
+      largest_gap = std::max({largest_gap, reference_gap, pass_gap});
+      std::printf("  %ls probes %g: try %d, a new reference variant %d (%zu values off the first), the pass flipped %d (%zu values)\n",
+                  water.ours, environment[17], tries + 1, new_variant ? 1 : 0, reference_gap, pass_flipped ? 1 : 0, pass_gap);
+      if (!new_variant && !pass_flipped) return size_t{0};
+      if (new_variant) variants->push_back(std::move(reference));
+      *pass = std::move(again);
+    }
+  };
   for (const float probes : {1.f, 0.f}) {
     environment[17] = probes;  // g_specular_probes_count
     const auto environment_buffer = Constants(environment.data(), sizeof(environment));
-    const auto reference = run(game.Get(), environment_buffer.Get(), nullptr, nullptr);
+    const auto draw_reference = [&] { return run(game.Get(), environment_buffer.Get(), nullptr, nullptr); };
+    std::vector<Pass> variants = {draw_reference()};
     // The water rows' passes first (each pass about 0.5 GB at 4K: fewer held at once).
     if (water_rows) {
-      const auto neutral = run(ours.Get(), environment_buffer.Get(), nullptr, nullptr, water_settings[0].Get());
-      const auto clear = run(ours.Get(), environment_buffer.Get(), nullptr, nullptr, water_settings[1].Get());
-      const auto rippled = run(ours.Get(), environment_buffer.Get(), nullptr, nullptr, water_settings[2].Get());
-      for (size_t output = 0; output < 5; ++output) {
-        for (size_t value = 0; value < reference[output].size(); ++value) {
-          differs_neutral += same(neutral[output][value], reference[output][value]) ? 0 : 1;
-          clearer += same(clear[output][value], reference[output][value]) ? 0 : 1;
-          caustics += same(rippled[output][value], reference[output][value]) ? 0 : 1;
-        }
+      const auto draw_neutral = [&] { return run(ours.Get(), environment_buffer.Get(), nullptr, nullptr, water_settings[0].Get()); };
+      Pass neutral = draw_neutral();
+      differs_neutral += off(neutral, variants[matched(&variants, &neutral, draw_reference, draw_neutral, every_value)], every_value);
+      // The CONTROLs' changes against every variant seen (a variant alone is no change).
+      for (const auto& [setting, count] : {std::pair{1, &clearer}, std::pair{2, &caustics}}) {
+        const Pass changed_pass = run(ours.Get(), environment_buffer.Get(), nullptr, nullptr, water_settings[setting].Get());
+        size_t fewest = SIZE_MAX;
+        for (const Pass& variant : variants) fewest = std::min(fewest, off(changed_pass, variant, every_value));
+        *count += fewest;
       }
     }
-    const auto unbound = run(ours.Get(), environment_buffer.Get(), nullptr, nullptr);
-    const auto no_hits = run(ours.Get(), environment_buffer.Get(), rays[0].Get(), flags[1].Get());
-    const auto control = run(ours.Get(), environment_buffer.Get(), rays[1].Get(), flags[0].Get());
-    const auto hits = run(ours.Get(), environment_buffer.Get(), rays[1].Get(), flags[1].Get());
+    const auto draw_unbound = [&] { return run(ours.Get(), environment_buffer.Get(), nullptr, nullptr); };
+    const auto draw_no_hits = [&] { return run(ours.Get(), environment_buffer.Get(), rays[0].Get(), flags[1].Get()); };
+    const auto draw_control = [&] { return run(ours.Get(), environment_buffer.Get(), rays[1].Get(), flags[0].Get()); };
+    const auto draw_hits = [&] { return run(ours.Get(), environment_buffer.Get(), rays[1].Get(), flags[1].Get()); };
+    const auto outside_rays = [&](size_t output, size_t value) { return output != 0 || mask[value / 4] <= 0.5f; };
+    Pass unbound = draw_unbound();
+    Pass no_hits = draw_no_hits();
+    Pass control = draw_control();
+    Pass hits = draw_hits();
+    const size_t unbound_variant = matched(&variants, &unbound, draw_reference, draw_unbound, every_value);
+    const size_t no_hits_variant = matched(&variants, &no_hits, draw_reference, draw_no_hits, every_value);
+    const size_t control_variant = matched(&variants, &control, draw_reference, draw_control, every_value);
+    const size_t hits_variant = matched(&variants, &hits, draw_reference, draw_hits, outside_rays);
     for (size_t output = 0; output < 5; ++output) {
       const size_t channels = (output < 3) ? 4 : 1;
-      for (size_t value = 0; value < reference[output].size(); ++value) {
-        const float expected = reference[output][value];
+      for (size_t value = 0; value < variants[0][output].size(); ++value) {
         const bool masked = mask[value / channels] > 0.5f;
+        const float expected = variants[unbound_variant][output][value];
         // The first 10 values off the game's (unbound or no hits), as data for R-636's 4K finding: where, both
         // values, how many float steps apart.
-        for (const auto& [kind, ours_value] :
-             {std::pair{"unbound", unbound[output][value]}, std::pair{"no hits", no_hits[output][value]}}) {
-          if (same(ours_value, expected) || differs_unbound + differs_kept >= 10) continue;
+        for (const auto& [kind, ours_value, reference_value] :
+             {std::tuple{"unbound", unbound[output][value], expected},
+              std::tuple{"no hits", no_hits[output][value], variants[no_hits_variant][output][value]}}) {
+          if (same(ours_value, reference_value) || differs_unbound + differs_kept >= 10) continue;
           const size_t pixel = value / channels;
           const long long steps =
-              std::llabs(static_cast<long long>(std::bit_cast<int32_t>(ours_value)) - std::bit_cast<int32_t>(expected));
+              std::llabs(static_cast<long long>(std::bit_cast<int32_t>(ours_value)) - std::bit_cast<int32_t>(reference_value));
           std::printf("  %ls %s (probes %g) o%zu.%zu at %zu, %zu (mask %g): game %.9g, ours %.9g, %lld float steps\n",
-                      water.ours, kind, probes, output, value % channels, pixel % WIDTH, pixel / WIDTH, mask[pixel], expected,
+                      water.ours, kind, probes, output, value % channels, pixel % WIDTH, pixel / WIDTH, mask[pixel], reference_value,
                       ours_value, steps);
         }
         differs_unbound += same(unbound[output][value], expected) ? 0 : 1;
-        differs_kept += same(no_hits[output][value], expected) ? 0 : 1;
-        control_changed += same(control[output][value], expected) ? 0 : 1;
-        changed += (masked && output == 0 && !same(hits[output][value], expected)) ? 1 : 0;
-        changed_outside += ((!masked || output != 0) && !same(hits[output][value], expected)) ? 1 : 0;
+        differs_kept += same(no_hits[output][value], variants[no_hits_variant][output][value]) ? 0 : 1;
+        control_changed += same(control[output][value], variants[control_variant][output][value]) ? 0 : 1;
+        const bool hit_changed = !same(hits[output][value], variants[hits_variant][output][value]);
+        changed += (masked && output == 0 && hit_changed) ? 1 : 0;
+        changed_outside += ((!masked || output != 0) && hit_changed) ? 1 : 0;
       }
     }
+    std::printf("%ls probes %g: %zu reference variant(s) seen\n", water.ours, probes, variants.size());
   }
   const std::string name(water.ours, water.ours + std::wcslen(water.ours));
   CHECK(differs_unbound == 0 && differs_kept == 0, "%s: %zu values differ unbound, %zu with no hits", name.c_str(), differs_unbound, differs_kept);
-  CHECK(changed > 0 && changed_outside == 0, "%s: %zu colour values changed under the mask, %zu elsewhere", name.c_str(), changed, changed_outside);
+  // The floors over both probe settings: output 0's masked half (4 values a pixel), and whole passes (14 values a pixel).
+  const size_t masked_floor = (size_t{2} * WIDTH * HEIGHT * 2) / 1000;
+  const size_t pass_floor = (size_t{2} * WIDTH * HEIGHT * 14) / 1000;
+  CHECK(largest_gap * 10 < masked_floor, "%s: a variant gap of %zu values, past 1/10 of the %zu floor", name.c_str(), largest_gap, masked_floor);
+  CHECK(changed > masked_floor && changed_outside == 0, "%s: %zu colour values changed under the mask (floor %zu), %zu elsewhere", name.c_str(),
+        changed, masked_floor, changed_outside);
   CHECK(control_changed == 0, "CONTROL %s: %zu values changed with the flags off", name.c_str(), control_changed);
   if (water_rows) {
     CHECK(differs_neutral == 0, "%s: %zu values differ at clarity 1, caustics 0", name.c_str(), differs_neutral);
-    CHECK(clearer > 0 && caustics > 0, "CONTROL %s: clarity 4 changed %zu values, caustics 1 %zu", name.c_str(), clearer, caustics);
+    CHECK(clearer > pass_floor && caustics > pass_floor, "CONTROL %s: clarity 4 changed %zu values, caustics 1 %zu (floor %zu)", name.c_str(),
+          clearer, caustics, pass_floor);
     std::printf("%s: clarity 1, caustics 0 the game's; clarity 4 changes %zu values, caustics 1 %zu\n", name.c_str(), clearer, caustics);
   }
   std::printf("%s %ux%u, probe and sky branches: the game's outputs unbound / no hits / flags off; %zu colour values the rays' under the mask\n",
