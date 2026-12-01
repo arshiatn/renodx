@@ -22379,7 +22379,13 @@ heading text are in HANDOFF_ARCHIVE.md)
           k1h7 231 of 2,073,600 furnace texels a hair below exact (e.g. 0.93707 vs 0.9375); k3 / k3_ctl fog region 0 min 0.99825
           not exactly 1 (fits ku0a3_'s MUST 1: fog_ read while COMMON); k2sunh / k2sunh_ctl smoke ok. [ ] judge A-E (k_judge3 /
           k_judge2) + fix F (furnace exactness + MUST 1) -> re-run F only (HELD until the cleanup per ATN).
-          [ ] g13_ GPU job STARTED 09:4x by the coordinator on ATN's chat go ('I allow you to do it') -> out scratch\g13_\g13_job.out.txt.
+          [x] g13_ GPU job DONE 09:48 (coordinator, ATN's chat go; lock 0.04 min; D:\RenoDX_refs\g13_\g13_results.tsv): RESULT PASS on
+          the 5090 (driver 59579, tiled tier 4, clusters 1). Q1 ANSWERED: cluster builds (CLAS + cluster BLAS + TLAS) into
+          RESERVED buffers work: modes C / R / C4 / PB / PC x 3 repeats all BIT_EQUAL (digest 174520968533242e, 8,294,400 hits);
+          build ms equal (CLAS ~0.16, BLAS ~0.165, trace ~0.435). Q2 CreateHeap 64 MiB ~1.15-1.21 ms median, zeroed ~= not-zeroed
+          (flag saves nothing on the 5090). Q3 UpdateTileMappings 1,024 tiles: one range 0.26-0.31 ms; 1,024 ranges in one call
+          3.6-4.3 ms; 1,024 calls 78-82 ms -> map in ONE call with few ranges. Q4 not-zeroed heaps read 0 here (no stale words).
+          -> PKG-F F3 steps 1 + 2 (reserved pools / room) are feasible; heap creation belongs outside the frame (~1.2 ms each).
           [ ] ATN 12-01 ~11:xx: let the running agents finish (no new starts), save every hand-back here + in HANDOFF, THEN clean up HANDOFF + memory: finished history -> archive, open / new items kept; double-check nothing not-done or new is lost. HELD until then: keys / merges, t2n_, H0 / H1, p2e_ / p3a_, U2.
           [x] pec2_ CT (part B) DONE ~18 min (api_pkgec\pkge_census_ct.md; work\*.pkl 623 MB = delete offer after verdicts):
           B1 hand-over at frame top (check phase 0.002-0.008, create 0.05-0.2); soldier / entity draw block at phase 0.40-0.90
