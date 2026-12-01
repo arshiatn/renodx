@@ -1457,6 +1457,8 @@
         - [ ] fx10_ DONE 12-01 (R-611 / R-605): master harness has T1 + C3 (build 4B6009AD not run yet); u1o_ list as 4 lanes
           = 4.3 min at 18 % GPU busy vs 11.8 min at 7 %, bytes equal, verdict PASS. [x] fx17_ master GPU arm PASS (184 MiB a set confirmed; master :2204 include fix applied, A16AD638). [ ] harness lines merge + its build script's bridge path, bf6_ / u0 lanes,
           helper multi-set mode.
+        - [ ] wg2_ G2 DONE 12-01 (R-607): bb0be092e, 19 / 21 tests on the GPU. [ ] kwg2_ key -> merge. [ ] R-612 vmf_diffuse
+          0.1 off on the 5090 at grazing n.v (real finding) + R-613 WH3 particle 5e-4: vmf5_ root cause running.
 ## Working with ATN
 - Very short answers, short code comments. Deliver changed files as a zip in `C:\Users\arshi\Downloads` (game folder
   at the zip root). Never push upstream. ATN tests in game and sends `ReShade.log` (next to `Ryse.exe`).
