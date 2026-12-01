@@ -1402,6 +1402,9 @@
         - [x] fx6_ DONE 12-01 (R-042, R-200, R-466, R-597): bf1_ f2edcde07 overflow skip; a2c2_ 322dc3750 census text -> MERGED;
           bf2_ b41bd231a rewraps (shared_mutex kept: CXX_STYLE.md); bf5_ 1c5f99008 CHECK open <= 12. All built / tests PASS.
           bf1_ / bf2_ / bf3_ / bf5_ now wait only for tonight's runs + ATN's eye (R-598).
+        - [x] fx1_ DONE 12-01 (R-597): p1b_1201 e21399f2b (S1 unlock before log, S2 counter -> second_class_joins, S3 tail-call
+          test fails on the mutant, NITs; -Test -Elf 0 failures, 962 checks) + t1g_1201 43c601731 (SITE_CHECK test lines, NITs;
+          937 checks). [ ] fk1_ Sonnet final RUNNING -> merge p1b_ then t1g_ (no run gate).
 ## Working with ATN
 - Very short answers, short code comments. Deliver changed files as a zip in `C:\Users\arshi\Downloads` (game folder
   at the zip root). Never push upstream. ATN tests in game and sends `ReShade.log` (next to `Ryse.exe`).
