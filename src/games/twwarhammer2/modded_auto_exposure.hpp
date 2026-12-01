@@ -8,7 +8,9 @@
 #include <d3d11.h>
 #include <wrl/client.h>
 
+#include <cstdint>
 #include <shared_mutex>
+#include <span>
 #include <utility>
 
 #include <include/reshade.hpp>
@@ -21,6 +23,9 @@
 // ATN's traces: the clear (166E783A / 242CA153), then compute_luma_stats, the buffer copied out after it; one buffer for every
 // frame of a device). With the row on, the sum it still holds at the clear (last frame's) is copied into `sum` first, and
 // our compute_luma_stats (shaders/autoexposure00) reads it at t1 to cap the metered maximum.
+// Exposure Meter Fix (Experimental, off): the add-on's autoexposure00_meter_fix (ours with a barrier after the groupshared
+// set) bound in our compute_luma_stats' place for its dispatch; a separate shader, since a skipped barrier in ours would
+// change how the game's race runs with the row off.
 namespace tw::modded_auto_exposure {
 
 namespace internal {
@@ -32,6 +37,14 @@ struct LumaLastSum {
   bool logged = false;
 };
 static LumaLastSum luma_last_sum;
+struct MeterFix {
+  std::shared_mutex mutex;
+  ID3D11Device* device = nullptr;  // its shader's or its failed create's (compared only)
+  Microsoft::WRL::ComPtr<ID3D11ComputeShader> shader;
+  Microsoft::WRL::ComPtr<ID3D11ComputeShader> replaced;  // ours, bound back after the dispatch
+  bool logged = false;
+};
+static MeterFix meter_fix;
 }  // namespace internal
 
 // At the game's clear (row on): last frame's sum (bytes 8 - 11 of the statistics at u0) copied out.
@@ -85,15 +98,58 @@ inline void BindLastSum(reshade::api::command_list* cmd_list, bool bind) {
   native->CSSetShaderResources(1, 1, &view);  // t1: t_luma_last_sum
 }
 
-// Its buffer's device (nullptr: the addon's end, DetachAddon).
+// Around our compute_luma_stats (Exposure Meter Fix on): `bytecode` (autoexposure00_meter_fix) made on the context's device
+// and bound in its place before the dispatch (bind); after it (not bind) ours bound back, if it was replaced. A failed
+// create is kept for its device (logged once, nothing bound) until OnDestroyDevice.
+inline void BindMeterFix(reshade::api::command_list* cmd_list, std::span<const uint8_t> bytecode, bool bind) {
+  auto& state = internal::meter_fix;
+  const std::unique_lock lock(state.mutex);
+  if (!bind && !state.replaced) return;
+  auto* native = twattila::rt_scene::internal::NativeContext(cmd_list);
+  if (native == nullptr) return;
+  if (!bind) {
+    native->CSSetShader(state.replaced.Get(), nullptr, 0);
+    state.replaced.Reset();
+    return;
+  }
+  Microsoft::WRL::ComPtr<ID3D11Device> device;
+  native->GetDevice(device.GetAddressOf());
+  if (state.device != device.Get()) {
+    state.shader.Reset();
+    state.device = device.Get();
+    if (FAILED(device->CreateComputeShader(bytecode.data(), bytecode.size(), nullptr, state.shader.GetAddressOf()))) {
+      state.shader.Reset();
+      renodx::utils::log::e("[Total War] Exposure Meter Fix: CreateComputeShader failed; the game's light meter stays.");
+    }
+  }
+  if (!state.shader) return;
+  native->CSGetShader(state.replaced.ReleaseAndGetAddressOf(), nullptr, nullptr);
+  native->CSSetShader(state.shader.Get(), nullptr, 0);
+  if (!std::exchange(state.logged, true)) {
+    renodx::utils::log::i("[Total War] First run: Exposure Meter Fix: compute_luma_stats with its barrier.");
+  }
+}
+
+// Their buffer's and shader's device (nullptr: the addon's end, DetachAddon).
 inline void OnDestroyDevice(reshade::api::device* device) {
   if (device != nullptr && device->get_api() != reshade::api::device_api::d3d11) return;
-  auto& state = internal::luma_last_sum;
+  auto* native_device = (device != nullptr) ? reinterpret_cast<ID3D11Device*>(device->get_native()) : nullptr;
+  {
+    auto& state = internal::luma_last_sum;
+    const std::unique_lock lock(state.mutex);
+    if (device == nullptr || state.device == native_device) {
+      state.view.Reset();
+      state.sum.Reset();
+      state.device = nullptr;
+    }
+  }
+  auto& state = internal::meter_fix;
   const std::unique_lock lock(state.mutex);
-  if (device != nullptr && state.device != reinterpret_cast<ID3D11Device*>(device->get_native())) return;
-  state.view.Reset();
-  state.sum.Reset();
-  state.device = nullptr;
+  if (device == nullptr || state.device == native_device) {
+    state.shader.Reset();
+    state.replaced.Reset();
+    state.device = nullptr;
+  }
 }
 
 }  // namespace tw::modded_auto_exposure

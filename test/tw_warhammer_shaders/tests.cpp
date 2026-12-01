@@ -1,4 +1,4 @@
-// Total War: WARHAMMER's sun light and screen-space reflection shaders (src/games/twwarhammer) on WARP.
+// Total War: WARHAMMER's sun light and screen-space reflection shaders (src/games/twwarhammer) on WARP; part 25 also on the GPU.
 // tests <repo root> <the game's shader dump folder (cso: 0x230F2241.ps_4_1.cso)>
 // 1. The game's own sun light shader 230F2241 (directionallight slm highdef; its bytes, read only) at one G-buffer pixel:
 //    normal +x, sun from +x, lit (no cascade, no cloud), no material flags, no specular colour, AO 1. Its diffuse light per
@@ -128,13 +128,20 @@
 //    (cb12 0.5, the rest 7): at every half-size pixel of the view the same march (its hit, and its length in the half-size
 //    texture's uv half as long). CONTROLS: the game's bytes, the patch with cb12 unbound differ. Printed: with the rest of the
 //    depth near (0.2), how many differ (the march's bounds are the texture's half size, not the view's).
-// 25. Modded Auto Exposure: our compute_luma_stats (shaders/autoexposure00, the build's embed/0x96BCFCBB.cso) against the
-//    game's 96BCFCBB over a 512 x 288 scene (a gradient, fire specks, a sun past the white limit), each after the game's clear
-//    166E783A, last frame's sum copied out of the statistics before the clear as the add-on does: off (t1 unbound or bound),
-//    or on without a sum at t1, the game's minimum / maximum / sum and bloom source bit for bit; on with Sensitivity 1 the
-//    maximum last frame's average x 2 (the minimum, sum and source the game's); Sensitivity 16 the game's. CONTROL: the capped
-//    maximum lower than the game's. The same for Warhammer II's A50883CE after its clear 242CA153 (its dump, the build's
-//    twwarhammer2.include/embed/0xA50883CE.cso, its own settings buffer: twwarhammer2/shared.h).
+// 25. Modded Auto Exposure and Exposure Meter Fix: our compute_luma_stats (shaders/autoexposure00, the build's
+//    embed/0x96BCFCBB.cso) against the game's 96BCFCBB over a 3840 x 2160 scene (a gradient, fire specks, a sun past the white
+//    limit; the bloom's source the game's own 512 x 512), each after the game's clear 166E783A, last frame's sum copied out of
+//    the statistics before the clear as the add-on does. On WARP: off (t1 unbound or bound), or on without a sum at t1, the
+//    game's minimum / maximum / sum and bloom source bit for bit; on with Sensitivity 1 the maximum last frame's average x 2
+//    (the minimum, sum and source the game's); Sensitivity 16 the game's. CONTROL: the capped maximum lower than the game's.
+//    On the GPU (the game's own sum races there: every thread sets the groupshared statistics, no barrier before the atomics),
+//    8 runs each: off the game's maximum and source bit for bit, its minimum a racy one (the race loses minimums too: some
+//    texel's quantised luma at or above the true one) and its sum within the game's own run-to-run spread (its 8 sums' range
+//    widened by that range on each side); Exposure Meter Fix (the build's embed/autoexposure00_meter_fix.cso: ours with the
+//    barrier) the same maximum and source, the true minimum and one sum in all 8 runs, within 0.02 % of WARP's.
+//    CONTROLS: the fix's sum outside the off bar; the fix's source without its barrier (recompiled here) gives more than one
+//    sum in its 8 runs. The same for Warhammer II's A50883CE after its clear 242CA153 (its dump, the build's
+//    twwarhammer2.include/embed/, its own settings buffer: twwarhammer2/shared.h).
 // 26. GT-VBAO leaves the game's sweep 0C83DB37 and collect 38F6D9B6 out (reader_census_wh1.txt: sweep -> A, collect A -> B,
 //    blur_x E3DA9A8D (A, from depth t0 and B at t1), blur_y 4C1918DA (B, from depth t0 and A at t1); the sun reads B): on
 //    64 x 48 R8 targets (the traced format), ours in blur_x's place (the build's embed/ao_bitmask_blur.cso, as
@@ -228,6 +235,10 @@ using Microsoft::WRL::ComPtr;
 
 static ComPtr<ID3D11Device> device;
 static ComPtr<ID3D11DeviceContext> context;
+// Part 25's GPU (the game's luma sum races there); every other part on `device`.
+static ComPtr<ID3D11Device> gpu_device;
+static ComPtr<ID3D11DeviceContext> gpu_context;
+static bool gpu_is_warp = false;  // RENODX_TW_TEST_WARP=1 (run.ps1 -Warp)
 static int failures = 0;
 
 #define CHECK(x, ...)                                         \
@@ -2688,9 +2699,12 @@ static void TestRaycast(const std::string& dump) {
               patched.ndc, patched.projected, equal, PIXELS, hits, marched - hits, PIXELS - marched, game_differs, unbound_differs, near_differs);
 }
 
-// The luma statistics (compute_luma_stats' u1: minimum, maximum, sum) and its bloom source (u0) of `code` over `scene`
-// (512 x 288), after the game's clear `clear` on `stats` (16 bytes, raw), Modded Auto Exposure's rows in b13 and `last_sum` at
-// t1 (null: unbound).
+// The luma statistics (compute_luma_stats' u1: minimum, maximum, sum) and its bloom source (u0, the game's 512 x 512) of
+// `code` over `scene` (LUMA_WIDTH x LUMA_HEIGHT: a 4K screen), after the game's clear `clear` on `stats` (16 bytes, raw),
+// Modded Auto Exposure's rows in b13 and `last_sum` at t1 (null: unbound), on `device`.
+constexpr UINT LUMA_WIDTH = 3840;
+constexpr UINT LUMA_HEIGHT = 2160;
+
 struct LumaRun {
   std::array<uint32_t, 3> stats = {};
   std::vector<Float4> source;
@@ -2715,10 +2729,10 @@ static LumaRun RunLuma(std::span<const uint8_t> code, std::span<const uint8_t> c
   context->ClearState();
   std::array<float, 32 * 4> camera = {};
   for (const size_t reg : {29u, 31u}) {
-    camera[(reg * 4) + 0] = 512.f;
-    camera[(reg * 4) + 1] = 288.f;
-    camera[(reg * 4) + 2] = 1.f / 512.f;
-    camera[(reg * 4) + 3] = 1.f / 288.f;
+    camera[(reg * 4) + 0] = static_cast<float>(LUMA_WIDTH);
+    camera[(reg * 4) + 1] = static_cast<float>(LUMA_HEIGHT);
+    camera[(reg * 4) + 2] = 1.f / static_cast<float>(LUMA_WIDTH);
+    camera[(reg * 4) + 3] = 1.f / static_cast<float>(LUMA_HEIGHT);
   }
   const std::array<float, 4> limits = {0.001f, 0.5f, 0.05f, 64.f};  // luma_stats_buffer: black, -, -, white
   Injected injected = {};
@@ -2761,82 +2775,215 @@ static LumaRun RunLuma(std::span<const uint8_t> code, std::span<const uint8_t> c
 }
 
 // `game_name`'s compute_luma_stats `hash` (ours: the build's embed/0x<hash>.cso in `include`, its settings `Injected`) after
-// its clear `clear_hash`.
+// its clear `clear_hash`: on WARP (`device`) and on the GPU (`gpu_device`).
 template <typename Injected>
 static void TestLuma(const std::string& root, const std::string& include, const std::string& dump, uint32_t hash, uint32_t clear_hash, const char* game_name) {
   const auto game = GameBytes(dump, hash);
   const auto clear = GameBytes(dump, clear_hash);
   const auto ours = Bytes(std::format("{}/build/{}/embed/0x{:08X}.cso", root, include, hash));
-  if (game.empty() || clear.empty() || ours.empty()) {
-    CHECK(false, "luma: %s's %08X / %08X's bytes, ours", game_name, hash, clear_hash);
+  const auto fix = Bytes(std::format("{}/build/{}/embed/autoexposure00_meter_fix.cso", root, include));
+  if (game.empty() || clear.empty() || ours.empty() || fix.empty()) {
+    CHECK(false, "luma: %s's %08X / %08X's bytes, ours, the fix's", game_name, hash, clear_hash);
     return;
   }
-  // A scene of 512 x 288: a lit gradient (0.05 - 2.5), fire specks (30) and a sun (400, past the white limit 64).
-  std::vector<Float4> texels(512 * 288);
-  for (UINT y = 0; y < 288; ++y) {
-    for (UINT x = 0; x < 512; ++x) {
-      const float lit = 0.05f + (2.45f * static_cast<float>(x + y) / 798.f);
+  // CONTROL: the fix's source (ours with AUTO_EXPOSURE_METER_FIX) without its barrier, compiled here.
+  const std::string source_path = std::format("{}/src/games/{}/shaders/autoexposure00_0x{:08X}.cs_5_0.hlsl", root, include.substr(0, include.find('.')), hash);
+  std::string source_text = ReadText(source_path);
+  std::erase(source_text, '\r');
+  const D3D_SHADER_MACRO fix_macros[] = {{"AUTO_EXPOSURE_METER_FIX", "1"}, {nullptr, nullptr}};
+  const auto mutant_code = CompileText(Without(source_text, "#ifdef AUTO_EXPOSURE_METER_FIX\n  GroupMemoryBarrierWithGroupSync();\n#endif\n", ""), source_path,
+                                       "main", "cs_5_0", fix_macros);
+  const std::span<const uint8_t> mutant(static_cast<const uint8_t*>(mutant_code->GetBufferPointer()), mutant_code->GetBufferSize());
+  // A 4K scene: a lit gradient (0.05 - 2.5), fire specks (30) and a sun (400, past the white limit 64).
+  std::vector<Float4> texels(static_cast<size_t>(LUMA_WIDTH) * LUMA_HEIGHT);
+  for (UINT y = 0; y < LUMA_HEIGHT; ++y) {
+    for (UINT x = 0; x < LUMA_WIDTH; ++x) {
+      const float lit = 0.05f + (2.45f * static_cast<float>(x + y) / static_cast<float>(LUMA_WIDTH + LUMA_HEIGHT - 2));
       Float4 texel = {lit, lit * 0.8f, lit * 0.6f, 1.f};
       if ((x * 7 + y * 13) % 97 == 0) texel = {30.f, 12.f, 3.f, 1.f};
-      if (x >= 400 && x < 424 && y >= 20 && y < 44) texel = {400.f, 380.f, 300.f, 1.f};
-      texels[(y * 512) + x] = texel;
+      if (x >= 3000 && x < 3180 && y >= 150 && y < 330) texel = {400.f, 380.f, 300.f, 1.f};
+      texels[(static_cast<size_t>(y) * LUMA_WIDTH) + x] = texel;
     }
   }
-  const D3D11_TEXTURE2D_DESC scene_desc = {.Width = 512, .Height = 288, .MipLevels = 1, .ArraySize = 1, .Format = DXGI_FORMAT_R32G32B32A32_FLOAT,
-                                           .SampleDesc = {.Count = 1}, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_SHADER_RESOURCE};
-  const D3D11_SUBRESOURCE_DATA scene_data = {.pSysMem = texels.data(), .SysMemPitch = 512 * 16};
-  ComPtr<ID3D11Texture2D> scene_texture;
-  device->CreateTexture2D(&scene_desc, &scene_data, scene_texture.GetAddressOf());
-  ComPtr<ID3D11ShaderResourceView> scene;
-  device->CreateShaderResourceView(scene_texture.Get(), nullptr, scene.GetAddressOf());
-  const D3D11_BUFFER_DESC stats_desc = {.ByteWidth = 16, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_UNORDERED_ACCESS,
-                                        .MiscFlags = D3D11_RESOURCE_MISC_BUFFER_ALLOW_RAW_VIEWS};
-  const D3D11_BUFFER_DESC kept_desc = {.ByteWidth = 16, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_SHADER_RESOURCE,
-                                       .MiscFlags = D3D11_RESOURCE_MISC_BUFFER_ALLOW_RAW_VIEWS};
-  ComPtr<ID3D11Buffer> stats;
-  ComPtr<ID3D11Buffer> kept;
-  device->CreateBuffer(&stats_desc, nullptr, stats.GetAddressOf());
-  device->CreateBuffer(&kept_desc, nullptr, kept.GetAddressOf());
-  const D3D11_SHADER_RESOURCE_VIEW_DESC kept_view_desc = {.Format = DXGI_FORMAT_R32_TYPELESS, .ViewDimension = D3D11_SRV_DIMENSION_BUFFEREX,
-                                                          .BufferEx = {.FirstElement = 0, .NumElements = 4, .Flags = D3D11_BUFFEREX_SRV_FLAG_RAW}};
-  ComPtr<ID3D11ShaderResourceView> kept_view;
-  device->CreateShaderResourceView(kept.Get(), &kept_view_desc, kept_view.GetAddressOf());
+  // The scene, the statistics and the add-on's copy of last frame's sum on `device`.
+  struct LumaScene {
+    ComPtr<ID3D11ShaderResourceView> scene;
+    ComPtr<ID3D11Buffer> stats;
+    ComPtr<ID3D11Buffer> kept;
+    ComPtr<ID3D11ShaderResourceView> kept_view;
+  };
+  const auto make_scene = [&] {
+    const D3D11_TEXTURE2D_DESC scene_desc = {.Width = LUMA_WIDTH, .Height = LUMA_HEIGHT, .MipLevels = 1, .ArraySize = 1, .Format = DXGI_FORMAT_R32G32B32A32_FLOAT,
+                                             .SampleDesc = {.Count = 1}, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_SHADER_RESOURCE};
+    const D3D11_SUBRESOURCE_DATA scene_data = {.pSysMem = texels.data(), .SysMemPitch = LUMA_WIDTH * 16};
+    ComPtr<ID3D11Texture2D> scene_texture;
+    device->CreateTexture2D(&scene_desc, &scene_data, scene_texture.GetAddressOf());
+    LumaScene made;
+    device->CreateShaderResourceView(scene_texture.Get(), nullptr, made.scene.GetAddressOf());
+    const D3D11_BUFFER_DESC stats_desc = {.ByteWidth = 16, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_UNORDERED_ACCESS,
+                                          .MiscFlags = D3D11_RESOURCE_MISC_BUFFER_ALLOW_RAW_VIEWS};
+    const D3D11_BUFFER_DESC kept_desc = {.ByteWidth = 16, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_SHADER_RESOURCE,
+                                         .MiscFlags = D3D11_RESOURCE_MISC_BUFFER_ALLOW_RAW_VIEWS};
+    device->CreateBuffer(&stats_desc, nullptr, made.stats.GetAddressOf());
+    device->CreateBuffer(&kept_desc, nullptr, made.kept.GetAddressOf());
+    const D3D11_SHADER_RESOURCE_VIEW_DESC kept_view_desc = {.Format = DXGI_FORMAT_R32_TYPELESS, .ViewDimension = D3D11_SRV_DIMENSION_BUFFEREX,
+                                                            .BufferEx = {.FirstElement = 0, .NumElements = 4, .Flags = D3D11_BUFFEREX_SRV_FLAG_RAW}};
+    device->CreateShaderResourceView(made.kept.Get(), &kept_view_desc, made.kept_view.GetAddressOf());
+    return made;
+  };
+  const auto warp_scene = make_scene();
   // As the add-on at the clear: last frame's sum (bytes 8 - 11 of the game's statistics) into ours.
   const auto keep_sum = [&] {
     const D3D11_BOX sum_bytes = {.left = 8, .top = 0, .front = 0, .right = 12, .bottom = 1, .back = 1};
-    context->CopySubresourceRegion(kept.Get(), 0, 0, 0, 0, stats.Get(), 0, &sum_bytes);
+    context->CopySubresourceRegion(warp_scene.kept.Get(), 0, 0, 0, 0, warp_scene.stats.Get(), 0, &sum_bytes);
   };
-  const auto expected = RunLuma<Injected>(game, clear, scene.Get(), stats.Get(), nullptr, 0.f, 4.f);
-  const auto off = RunLuma<Injected>(ours, clear, scene.Get(), stats.Get(), nullptr, 0.f, 4.f);
+  ID3D11ShaderResourceView* scene = warp_scene.scene.Get();
+  ID3D11Buffer* stats = warp_scene.stats.Get();
+  const auto expected = RunLuma<Injected>(game, clear, scene, stats, nullptr, 0.f, 4.f);
+  const auto off = RunLuma<Injected>(ours, clear, scene, stats, nullptr, 0.f, 4.f);
   keep_sum();
-  const auto off_bound = RunLuma<Injected>(ours, clear, scene.Get(), stats.Get(), kept_view.Get(), 0.f, 1.f);
+  const auto off_bound = RunLuma<Injected>(ours, clear, scene, stats, warp_scene.kept_view.Get(), 0.f, 1.f);
   keep_sum();
-  const auto capped = RunLuma<Injected>(ours, clear, scene.Get(), stats.Get(), kept_view.Get(), 1.f, 1.f);
+  const auto capped = RunLuma<Injected>(ours, clear, scene, stats, warp_scene.kept_view.Get(), 1.f, 1.f);
   keep_sum();
-  const auto wide = RunLuma<Injected>(ours, clear, scene.Get(), stats.Get(), kept_view.Get(), 1.f, 16.f);
-  const auto unbound = RunLuma<Injected>(ours, clear, scene.Get(), stats.Get(), nullptr, 1.f, 1.f);
+  const auto wide = RunLuma<Injected>(ours, clear, scene, stats, warp_scene.kept_view.Get(), 1.f, 16.f);
+  const auto unbound = RunLuma<Injected>(ours, clear, scene, stats, nullptr, 1.f, 1.f);
+  const auto fixed_warp = RunLuma<Injected>(fix, clear, scene, stats, nullptr, 0.f, 4.f);
   CHECK(expected.source.size() == 512 * 512 && off.source.size() == 512 * 512 && capped.source.size() == 512 * 512, "luma: %s's outputs", game_name);
   if (expected.source.size() != 512 * 512 || off.source.size() != 512 * 512 || capped.source.size() != 512 * 512) return;
-  const auto same_source = [&](const LumaRun& run) { return std::memcmp(run.source.data(), expected.source.data(), expected.source.size() * 16) == 0; };
+  const auto same_source = [](const LumaRun& run, const LumaRun& reference) {
+    return run.source.size() == reference.source.size() && std::memcmp(run.source.data(), reference.source.data(), reference.source.size() * 16) == 0;
+  };
   // The cap as the shader makes it (last frame's sum: this scene's), within a float's rounding of the quantised value.
   const float black = 0.001f;
   const float span = 64.f - black;
   const double average = black + (static_cast<double>(span) * (static_cast<double>(expected.stats[2]) / 4294967296.0));
   const double ceiling = std::min(4294967295.0, 4294967296.0 * std::max(average * 2.0 - black, 0.0) / span);
   const double expected_max = std::min(static_cast<double>(expected.stats[1]), ceiling);
-  const bool off_same = off.stats == expected.stats && off_bound.stats == expected.stats && unbound.stats == expected.stats && same_source(off) &&
-                        same_source(off_bound) && same_source(unbound);
-  const bool capped_right = capped.stats[0] == expected.stats[0] && capped.stats[2] == expected.stats[2] && same_source(capped) &&
+  const bool off_same = off.stats == expected.stats && off_bound.stats == expected.stats && unbound.stats == expected.stats && same_source(off, expected) &&
+                        same_source(off_bound, expected) && same_source(unbound, expected);
+  const bool capped_right = capped.stats[0] == expected.stats[0] && capped.stats[2] == expected.stats[2] && same_source(capped, expected) &&
                             std::fabs(static_cast<double>(capped.stats[1]) - expected_max) <= 4294967296.0 * 2e-6;
-  const bool wide_same = wide.stats == expected.stats && same_source(wide);
+  const bool wide_same = wide.stats == expected.stats && same_source(wide, expected);
   CHECK(off_same && capped_right && wide_same && capped.stats[1] < expected.stats[1],
         "luma: %s: off %d, capped %d (max %u, expected %.0f, the game's %u), Sensitivity 16 the game's %d", game_name, off_same, capped_right, capped.stats[1],
         expected_max, expected.stats[1], wide_same);
-  std::printf("Modded Auto Exposure (%s): our %08X off (t1 unbound, bound, or on without last frame's sum) the game's bits (min %08X max %08X sum %08X, "
+  std::printf("Modded Auto Exposure (%s, WARP): our %08X off (t1 unbound, bound, or on without last frame's sum) the game's bits (min %08X max %08X sum %08X, "
               "the bloom's 512 x 512 source) %s; on, Sensitivity 1: max %08X = last frame's average x 2 (expected %.0f; the game's %08X: CONTROL "
-              "lower), min and sum and source the game's %s; Sensitivity 16 the game's %s\n",
+              "lower), min and sum and source the game's %s; Sensitivity 16 the game's %s; Exposure Meter Fix sum %08X\n",
               game_name, hash, expected.stats[0], expected.stats[1], expected.stats[2], off_same ? "yes" : "NO", capped.stats[1], expected_max, expected.stats[1],
-              capped_right ? "yes" : "NO", wide_same ? "yes" : "NO");
+              capped_right ? "yes" : "NO", wide_same ? "yes" : "NO", fixed_warp.stats[2]);
+
+  // On the GPU: the helpers draw on `device`, so it is swapped for `gpu_device` around these runs. Each kind 8 times,
+  // interleaved (the same GPU state for each).
+  constexpr int RUNS = 8;
+  std::vector<LumaRun> game_runs;
+  std::vector<LumaRun> off_runs;
+  std::vector<LumaRun> fixed_runs;
+  std::vector<LumaRun> mutant_runs;
+  std::swap(device, gpu_device);
+  std::swap(context, gpu_context);
+  {
+    const auto gpu_scene = make_scene();
+    for (int run = 0; run < RUNS; ++run) {
+      game_runs.push_back(RunLuma<Injected>(game, clear, gpu_scene.scene.Get(), gpu_scene.stats.Get(), nullptr, 0.f, 4.f));
+      off_runs.push_back(RunLuma<Injected>(ours, clear, gpu_scene.scene.Get(), gpu_scene.stats.Get(), nullptr, 0.f, 4.f));
+      fixed_runs.push_back(RunLuma<Injected>(fix, clear, gpu_scene.scene.Get(), gpu_scene.stats.Get(), nullptr, 0.f, 4.f));
+      mutant_runs.push_back(RunLuma<Injected>(mutant, clear, gpu_scene.scene.Get(), gpu_scene.stats.Get(), nullptr, 0.f, 4.f));
+    }
+  }
+  std::swap(device, gpu_device);
+  std::swap(context, gpu_context);
+  const auto& reference = game_runs[0];
+  const auto [lowest, highest] = std::ranges::minmax_element(game_runs, {}, [](const LumaRun& run) { return run.stats[2]; });
+  const int64_t game_low = lowest->stats[2];
+  const int64_t game_high = highest->stats[2];
+  const int64_t spread = game_high - game_low;
+  // The off bar: the game's own 8 sums' range, widened by that range on each side (8 more draws of the same race may land
+  // past the range of 8; a sum outside the widened range is another program).
+  const auto in_off_bar = [&](uint32_t sum) { return sum >= game_low - spread && sum <= game_high + spread; };
+  // Each texel's quantised luma (the shader's, from the game's bloom source: its w the luma) and their sum, which no race loses.
+  std::vector<uint32_t> quantised;
+  uint32_t true_sum = 0;
+  for (const auto& texel : reference.source) {
+    const float limited = std::min(64.f, std::max(black, texel[3]));
+    // ftou saturates: the white limit's 2^32 is 0xFFFFFFFF.
+    quantised.push_back(static_cast<uint32_t>(std::min(4294967295.0, static_cast<double>(4.2949673e+009f * ((limited - black) / (64.f - black))))));
+    true_sum += quantised.back() >> 18;
+  }
+  std::ranges::sort(quantised);
+  // The minimum races too (a late set wipes a wave's InterlockedMin as well; 48 runs: the game's 2 of 48 above the true
+  // one, ours 29 of 48, the same two values): a racy minimum is some texel's quantised luma (within 2 of the CPU's: its
+  // divide rounds) at or above the true one, the fix's.
+  const uint32_t fixed_min = fixed_runs[0].stats[0];
+  const auto racy_min = [&](uint32_t min) {
+    const auto nearest = std::ranges::lower_bound(quantised, (min > 2u) ? (min - 2u) : 0u);
+    return min >= fixed_min && nearest != quantised.end() && *nearest <= min + 2u;
+  };
+  const auto same_max = [&](const LumaRun& run) { return run.stats[1] == reference.stats[1]; };
+  int game_min_max_moved = 0;
+  int game_source_moved = 0;
+  int off_min_max_differ = 0;
+  int off_source_differ = 0;
+  int off_outside = 0;
+  int fixed_moved = 0;
+  int fixed_max_differ = 0;
+  int fixed_source_differ = 0;
+  int mutant_sums_differ = 0;
+  std::string game_sums;
+  std::string off_sums;
+  std::string mutant_sums;
+  std::string game_mins;
+  std::string off_mins;
+  for (int run = 0; run < RUNS; ++run) {
+    game_min_max_moved += (racy_min(game_runs[run].stats[0]) && same_max(game_runs[run])) ? 0 : 1;
+    game_source_moved += same_source(game_runs[run], reference) ? 0 : 1;
+    off_min_max_differ += (racy_min(off_runs[run].stats[0]) && same_max(off_runs[run])) ? 0 : 1;
+    off_source_differ += same_source(off_runs[run], reference) ? 0 : 1;
+    off_outside += in_off_bar(off_runs[run].stats[2]) ? 0 : 1;
+    fixed_moved += (fixed_runs[run].stats == fixed_runs[0].stats && same_source(fixed_runs[run], fixed_runs[0])) ? 0 : 1;
+    fixed_max_differ += same_max(fixed_runs[run]) ? 0 : 1;
+    fixed_source_differ += same_source(fixed_runs[run], reference) ? 0 : 1;
+    mutant_sums_differ += (mutant_runs[run].stats[2] == mutant_runs[0].stats[2]) ? 0 : 1;
+    game_sums += std::format(" {:08X}", game_runs[run].stats[2]);
+    off_sums += std::format(" {:08X}", off_runs[run].stats[2]);
+    game_mins += std::format(" {:08X}", game_runs[run].stats[0]);
+    off_mins += std::format(" {:08X}", off_runs[run].stats[0]);
+    mutant_sums += std::format(" {:08X}", mutant_runs[run].stats[2]);
+  }
+  const uint32_t fixed_sum = fixed_runs[0].stats[2];
+  const double fixed_from_warp = std::fabs(static_cast<double>(fixed_sum) - static_cast<double>(fixed_warp.stats[2])) / static_cast<double>(fixed_warp.stats[2]);
+  const double fixed_from_true = std::fabs(static_cast<double>(fixed_sum) - static_cast<double>(true_sum)) / static_cast<double>(true_sum);
+  const uint32_t true_min = quantised.front();
+  const bool fixed_min_true = fixed_min + 2u >= true_min && fixed_min <= true_min + 2u;
+  CHECK(game_min_max_moved == 0 && game_source_moved == 0, "luma: %s on the GPU: the game's max moved or min not a racy one in %d of %d runs (%s), its source in %d",
+        game_name, game_min_max_moved, RUNS, game_mins.c_str(), game_source_moved);
+  CHECK(off_min_max_differ == 0 && off_source_differ == 0 && off_outside == 0,
+        "luma: %s on the GPU: off: max not the game's or min not a racy one in %d of %d runs (the game's%s; ours%s), source in %d, sum outside the bar in %d "
+        "(the game's%s; ours%s)", game_name, off_min_max_differ, RUNS, game_mins.c_str(), off_mins.c_str(), off_source_differ, off_outside, game_sums.c_str(),
+        off_sums.c_str());
+  CHECK(fixed_moved == 0 && fixed_max_differ == 0 && fixed_source_differ == 0 && fixed_min_true && fixed_from_warp <= 2e-4
+            && fixed_from_true <= 1e-6,
+        "luma: %s on the GPU: Exposure Meter Fix: %d of %d runs not the first's, max not the game's in %d, source in %d, min %08X (the true %08X), sum %08X "
+        "%.2e from WARP's %08X, %.2e from the true %08X", game_name, fixed_moved, RUNS, fixed_max_differ, fixed_source_differ, fixed_min, true_min, fixed_sum,
+        fixed_from_warp, fixed_warp.stats[2], fixed_from_true, true_sum);
+  // On WARP (run.ps1 -Warp) the barrier-less build's race runs the same every time: its CONTROL can't fire there.
+  CHECK(!in_off_bar(fixed_sum) && (gpu_is_warp || mutant_sums_differ > 0), "luma: %s on the GPU: CONTROLS: the fix's sum %08X inside the off bar %d; without "
+        "its barrier %d of %d runs differ from the first (%s)", game_name, fixed_sum, in_off_bar(fixed_sum), mutant_sums_differ, RUNS, mutant_sums.c_str());
+  if (gpu_is_warp) {
+    std::printf("luma: %s: race CONTROL not judged on WARP\n", game_name);
+  }
+  std::printf("Exposure Meter Fix (%s, GPU, %d runs each): the game's sums%s (spread %lld = %.2f %% of the lowest), mins%s (racy; max %08X and the source "
+              "the same in every run: %s); our off%s, mins%s: max / source the game's, mins racy ones %s, sums within the bar [%lld, %lld] %s; the fix: %08X "
+              "in every run %s (min %08X = the true %08X, max / source the game's %s), %.4f %% from WARP's %08X (bar 0.02 %%); the true sum from the source %08X "
+              "(the game's %.1f - %.1f %% of it); CONTROLS: the fix outside the off bar %s, without its barrier%s (%d of %d differ from the first)\n",
+              game_name, RUNS, game_sums.c_str(), static_cast<long long>(spread), 100.0 * static_cast<double>(spread) / static_cast<double>(game_low),
+              game_mins.c_str(), reference.stats[1], (game_min_max_moved == 0 && game_source_moved == 0) ? "yes" : "NO", off_sums.c_str(), off_mins.c_str(),
+              (off_min_max_differ == 0 && off_source_differ == 0) ? "yes" : "NO", static_cast<long long>(game_low - spread),
+              static_cast<long long>(game_high + spread), (off_outside == 0) ? "yes" : "NO", fixed_sum, (fixed_moved == 0) ? "yes" : "NO", fixed_min,
+              true_min, (fixed_max_differ == 0 && fixed_source_differ == 0) ? "yes" : "NO", 100.0 * fixed_from_warp, fixed_warp.stats[2], true_sum,
+              100.0 * static_cast<double>(game_low) / true_sum, 100.0 * static_cast<double>(game_high) / true_sum, in_off_bar(fixed_sum) ? "NO" : "yes",
+              mutant_sums.c_str(), mutant_sums_differ, RUNS);
 }
 
 static void TestAoAlone(const std::string& games, const std::string& dump) {
@@ -4395,11 +4542,19 @@ int main(int argc, char** argv) {
     std::printf("tests <repo root> <the game's shader dump folder> <Warhammer II's shader dump folder>\n");
     return 2;
   }
-  // WARP until R-619: on the 5090 Modded Auto Exposure off (96BCFCBB, A50883CE) is not the game's bits; WARP's is.
+  // WARP until R-640: the SSR parts 2 / 27 / 30 not judged on the 5090 yet. Part 25 (R-619) also runs on the GPU.
   if (FAILED(D3D11CreateDevice(tw_test::Adapter(/*warp=*/true).Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, device.GetAddressOf(), nullptr,
                                context.GetAddressOf()))) {
     return 2;
   }
+  const auto gpu_adapter = tw_test::Adapter();
+  if (FAILED(D3D11CreateDevice(gpu_adapter.Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, gpu_device.GetAddressOf(), nullptr,
+                               gpu_context.GetAddressOf()))) {
+    return 2;
+  }
+  DXGI_ADAPTER_DESC1 gpu_desc = {};
+  gpu_adapter->GetDesc1(&gpu_desc);
+  gpu_is_warp = (gpu_desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE) != 0;
   const auto vertex_code = CompileText("float4 main(uint id : SV_VertexID) : SV_Position { const float2 uv = float2((id << 1) & 2, id & 2);"
                                        " return float4(uv * float2(2, -2) + float2(-1, 1), 0, 1); }",
                                        "triangle", "main", "vs_5_0");

@@ -117,6 +117,8 @@ bool IsModdedAutoExposureEnabled() {
   return shader_injection.auto_exposure_highlight_protection == 1.f;
 }
 
+float auto_exposure_meter_fix = 0.f;  // Exposure Meter Fix (Experimental): 1 autoexposure00_meter_fix in A50883CE's place
+
 void ApplyResetPreset() {
   // Reset only controls that are currently active in this addon.
   // Peak / Paper White / UI brightness, Settings Mode, and output settings
@@ -128,6 +130,7 @@ void ApplyResetPreset() {
       {"lensflare", 1.f},
       {"auto_exposure_highlight_protection", 0.f},
       {"auto_exposure_highlight_headroom_stops", 4.f},
+      {"auto_exposure_meter_fix", 0.f},
       // PsychoV31
       {"v31_exposure", 1.f},
       {"v31_highlights", 1.f},
@@ -757,9 +760,14 @@ void BuildRuntimeData() {
     }
     return true;
   };
+  // Exposure Meter Fix: autoexposure00_meter_fix bound in its place for the dispatch, ours back after it (even when the row
+  // went off in between).
   custom_shaders[0xA50883CE].on_draw = [](auto* cmd_list) {
     if (IsModdedAutoExposureEnabled()) {
       tw::modded_auto_exposure::BindLastSum(cmd_list, true);
+    }
+    if (auto_exposure_meter_fix > 0.50007844f) {
+      tw::modded_auto_exposure::BindMeterFix(cmd_list, __autoexposure00_meter_fix, true);
     }
     return true;
   };
@@ -767,6 +775,7 @@ void BuildRuntimeData() {
     if (IsModdedAutoExposureEnabled()) {
       tw::modded_auto_exposure::BindLastSum(cmd_list, false);
     }
+    tw::modded_auto_exposure::BindMeterFix(cmd_list, __autoexposure00_meter_fix, false);
   };
   // The point and spot lights' and the fog's shaders: ours only while the rays are bound (RaysShader above).
   PointLightRays::Take(&custom_shaders);
@@ -1526,6 +1535,19 @@ void BuildRuntimeData() {
         .max = 8.0f,
         .format = "%.0f",
         .is_enabled = IsModdedAutoExposureEnabled,
+    },
+    // Exposure Meter Fix (Experimental, off; ATN 2026-12-01; Warhammer's): compute_luma_stats with a barrier after its
+    // groupshared set (autoexposure00_meter_fix), so the metered sum is the true one, the same every run; off: our
+    // recompile of the game's (R-642).
+    new renodx::utils::settings::Setting{
+        .key = "auto_exposure_meter_fix",
+        .binding = &auto_exposure_meter_fix,
+        .value_type = renodx::utils::settings::SettingValueType::BOOLEAN,
+        .default_value = 0.0f,
+        .label = "Exposure Meter Fix",
+        .section = "Extra (Experimental)",
+        .tooltip = "Fixes the game's light meter on some GPUs. Changes the exposure.",
+        .labels = {"Off", "On"},
     },
     // VFX //////////////////////////////////////////////////////////////////////////////////////
     // new renodx::utils::settings::Setting{
