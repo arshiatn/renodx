@@ -16,10 +16,14 @@
 // fit's best) within 5 % and within 0.5 % of that fit's best, its guard at 1000 / 203, 2500 / 275 within 20 %; CONTROL
 // that must fail 5 %: Contrast and Saturation 1.2; the grey ramps rise, SDR reaches 100 nits, the measured bands are not
 // empty. Report: Rome II on the S-shaped curve (a scene the fit did not see), before and after.
+// At 4K (R-631): each chain over the 3840 x 2160 screen, the fit's scene tiled (test/tw_tiles.hpp), every draw's tiles
+// bit-equal to its first, the fits and the bars on that first tile. The chains' 1 x 1 bloom, black and white points and
+// fog-of-war mask and the 256 x 1 S-curve stay the game's sizes.
 // tests <cso folder> (run.ps1: r_t00, r_t01, th_t00, th_t01 with the build's flags, reflection kept).
 #include <chrono>
 
 #include "../tw_device.hpp"
+#include "../tw_tiles.hpp"
 
 #define main psychov35_main
 #include "test/tw_psychov35/tests.cpp"
@@ -39,23 +43,19 @@ static std::vector<Float4> FitScene() {
   return Scene(columns, -14.f, 0.45f, 1.f);
 }
 
-// Rome2Injection and the identity curve's RunRome2 (3 arguments) come from test/tw_psychov35/tests.cpp; this one takes
-// the curve (false: the S-shaped one).
-static std::vector<Float3> RunRome2(const Chain& chain, const std::vector<Float4>& scene, const rome2::ShaderInjectData& si,
-                                    bool identity_curve) {
-  Bindings first = AttilaToneMapper(scene, identity_curve);
-  first.views["g_black_and_white_points_sampler"] = Texture2D(1, 1, {Float4{-4.f, 1e-4f, 0.f, 1.f}});
-  first.injection = Bytes(si);
-  const auto handoff = Draw(chain.rome2_tone_mapper->after, first);
-  Bindings second = AttilaHdrToScreen(handoff, true);
-  second.views["god_rays_sampler"] = Texture2D(WIDTH, HEIGHT, std::vector<Float4>(WIDTH * HEIGHT, Float4{}));
-  second.words["g_gamma_output"] = F({2.2f});
-  second.words["g_inv_gamma_output"] = F({1.f / 2.2f});
-  second.injection = Bytes(si);
-  std::vector<Float3> linear;
-  for (const auto& o : Draw(chain.rome2_hdr_to_screen->after, second)) linear.push_back(Decode(o, 2.2f));
-  return linear;
-}
+// The screen's inputs, made once: the two targets (t00's, which t01 reads as its frame, and t01's), the fit's scene tiled,
+// t01's gbuffer depth (0.5, also as its 4x MSAA copy) and its distortion and god rays (0), as AttilaToneMapper and
+// AttilaHdrToScreen give them at the chart's size.
+struct Screen {
+  tw_test::ScreenTarget handoff, output;
+  ComPtr<ID3D11ShaderResourceView> scene, grey, grey_multisampled, zero;
+};
+
+// One game's t00 -> t01 over the screen: AttilaToneMapper's and AttilaHdrToScreen's bindings with their screen-sized
+// views and sizes replaced by the screen's.
+struct ScreenChain {
+  Bindings first, second;
+};
 
 template <typename Injection>
 static Injection WithSliders(Injection si, const Values& values) {
@@ -298,13 +298,71 @@ int main(int argc, char** argv) {
   chain.thrones_tone_mapper = &shaders["th_t00"];
   chain.thrones_hdr_to_screen = &shaders["th_t01"];
   const auto scene = FitScene();
+  constexpr size_t SCREEN_PIXELS = size_t{tw_test::SCREEN_WIDTH} * tw_test::SCREEN_HEIGHT;
+  Screen screen = {
+      .handoff = tw_test::MakeScreenTarget(device.Get()),
+      .output = tw_test::MakeScreenTarget(device.Get()),
+      .scene = Texture2D(tw_test::SCREEN_WIDTH, tw_test::SCREEN_HEIGHT, tw_test::Tiled(scene, WIDTH, HEIGHT)),
+      .grey = Texture2D(tw_test::SCREEN_WIDTH, tw_test::SCREEN_HEIGHT, std::vector<Float4>(SCREEN_PIXELS, Float4{0.5f, 0.5f, 0.5f, 1.f})),
+      .grey_multisampled = MultisampledTexture(tw_test::SCREEN_WIDTH, tw_test::SCREEN_HEIGHT, {0.5f, 0.5f, 0.5f, 1.f}),
+      .zero = Texture2D(tw_test::SCREEN_WIDTH, tw_test::SCREEN_HEIGHT, std::vector<Float4>(SCREEN_PIXELS, Float4{})),
+  };
+  // t01 reads the handoff after its tile check: run_screen clears it to NaN after t01's draw instead.
+  screen.handoff.read_by_next_draw = true;
+  const auto make_screen_chain = [&](Bindings first, Bindings second) {
+    const Words size = F({tw_test::SCREEN_WIDTH, tw_test::SCREEN_HEIGHT, 1.f / tw_test::SCREEN_WIDTH,
+                          1.f / tw_test::SCREEN_HEIGHT});
+    for (Bindings* bindings : {&first, &second}) {
+      for (const char* name : {"g_screen_size", "g_viewport_dimensions", "g_render_target_dimensions"}) {
+        bindings->words[name] = size;
+      }
+    }
+    first.views["g_hdr_rgb_texture_sampler"] = screen.scene;
+    second.views["frame_sampler"] = screen.handoff.view;
+    second.views["gbuffer_channel_4_sampler"] = screen.grey;
+    second.views["gbuffer_channel_4_texture_ms"] = screen.grey_multisampled;
+    second.views["distortion_sampler"] = screen.zero;
+    second.views["god_rays_sampler"] = screen.zero;
+    return ScreenChain{.first = std::move(first), .second = std::move(second)};
+  };
+  // The chain at `si`: t01's first tile as linear BT.709 in units of the UI's white. The fixed 2.2 decode is
+  // test/tw_psychov35's for both: RunRome2's always, RunThrones' frame gamma for ThronesInjection(.., 1) (Gamma
+  // Correction on, scRGB: never its SDR-on-SDR 2.0 case), the only Thrones injection the fit draws.
+  const auto run_screen = [&](const Shader& tone_mapper, const Shader& hdr_to_screen, ScreenChain* chain,
+                              const auto& si) {
+    chain->first.injection = chain->second.injection = Bytes(si);
+    Draw(tone_mapper, chain->first, nullptr, &screen.handoff);
+    std::vector<Float3> linear;
+    for (const auto& o : Draw(hdr_to_screen, chain->second, nullptr, &screen.output)) linear.push_back(Decode(o, 2.2f));
+    tw_test::ClearToNaN(context.Get(), screen.handoff);
+    return linear;
+  };
+  // Rome II's chain as test/tw_psychov35's RunRome2 binds it (black 10^-4, white 1, Gamma 2.2), the identity curve or the
+  // S-shaped one (AttilaSCurve's); Thrones' as its RunThrones. AttilaHdrToScreen's frame is the screen's handoff.
+  const auto rome2_chain = [&](bool identity_curve) {
+    Bindings first = AttilaToneMapper(scene, identity_curve);
+    first.views["g_black_and_white_points_sampler"] = Texture2D(1, 1, {Float4{-4.f, 1e-4f, 0.f, 1.f}});
+    Bindings second = AttilaHdrToScreen(scene, true);
+    second.words["g_gamma_output"] = F({2.2f});
+    second.words["g_inv_gamma_output"] = F({1.f / 2.2f});
+    return make_screen_chain(std::move(first), std::move(second));
+  };
+  ScreenChain rome2 = rome2_chain(true);
+  ScreenChain rome2_s_curve = rome2_chain(false);
+  ScreenChain thrones = make_screen_chain(AttilaToneMapper(scene, true), AttilaHdrToScreen(scene, true));
 
   // Rome II: Recommended's Hue Clip 0.8 (HUE_CLIP_DEFAULT 80), SDR without it (ReportToe's).
   FitGame(
-      "Rome II", [&](const rome2::ShaderInjectData& si) { return RunRome2(chain, scene, si); }, Rome2Injection(0.f, 0.f),
-      Rome2Injection(3.f, 0.8f), {ROME2_V35_CONTRAST, ROME2_V35_SHADOWS, ROME2_V35_SATURATION, ROME2_V35_HIGHLIGHT_CONTRAST});
+      "Rome II",
+      [&](const rome2::ShaderInjectData& si) {
+        return run_screen(chain.rome2_tone_mapper->after, chain.rome2_hdr_to_screen->after, &rome2, si);
+      },
+      Rome2Injection(0.f, 0.f), Rome2Injection(3.f, 0.8f),
+      {ROME2_V35_CONTRAST, ROME2_V35_SHADOWS, ROME2_V35_SATURATION, ROME2_V35_HIGHLIGHT_CONTRAST});
   // A scene the fit did not see: Rome II on Attila's S-shaped curve (test/tw_psychov35's AttilaSCurve), before and after.
-  const auto s_curve = [&](const rome2::ShaderInjectData& si) { return RunRome2(chain, scene, si, false); };
+  const auto s_curve = [&](const rome2::ShaderInjectData& si) {
+    return run_screen(chain.rome2_tone_mapper->after, chain.rome2_hdr_to_screen->after, &rome2_s_curve, si);
+  };
   const auto s_curve_sdr = s_curve(Rome2Injection(0.f, 0.f));
   Report("Rome II, S-shaped curve, before", s_curve_sdr, s_curve(Rome2Injection(3.f, 0.8f)));
   Report("Rome II, S-shaped curve, after", s_curve_sdr,
@@ -312,7 +370,10 @@ int main(int argc, char** argv) {
                              {ROME2_V35_CONTRAST, ROME2_V35_SHADOWS, ROME2_V35_SATURATION, ROME2_V35_HIGHLIGHT_CONTRAST})));
   // Thrones of Britannia: Hue Clip 0.4 (HUE_CLIP_DEFAULT 40, ThronesInjection's); its defaults Musa's own (the fit's best).
   FitGame(
-      "Thrones of Britannia", [&](const thrones::ShaderInjectData& si) { return RunThrones(chain, scene, si); },
+      "Thrones of Britannia",
+      [&](const thrones::ShaderInjectData& si) {
+        return run_screen(chain.thrones_tone_mapper->after, chain.thrones_hdr_to_screen->after, &thrones, si);
+      },
       ThronesInjection(0.f, 1.f), ThronesInjection(3.f, 1.f), MUSA);
   std::printf(failures == 0 ? "PASS\n" : "FAILED (%d)\n", failures);
   return failures == 0 ? 0 : 1;
