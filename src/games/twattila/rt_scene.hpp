@@ -1806,6 +1806,9 @@ inline void InstallShadowReaders(std::span<const uint32_t> shader_hashes) {
 constexpr auto OnCutOutShadowDraw = []<typename Context>(Context& command) -> renodx::utils::command_action::CallbackResult<Context> {
   auto* native = internal::NativeContext(command.cmd_list);
   if (native == nullptr || !internal::active.load(std::memory_order_relaxed)) return {};
+  if (frame_trace::Tracing()) {
+    internal::Count(internal::CENSUS_SUN_CUT_OUT);
+  }
   ComPtr<ID3D11ShaderResourceView> view;
   native->PSGetShaderResources(0, 1, view.GetAddressOf());
   if (!view) return {};
@@ -1846,11 +1849,36 @@ inline bool SkippingCasters() {
 inline void OnBindTargets(reshade::api::command_list* cmd_list, uint32_t count, const reshade::api::resource_view*,
                           reshade::api::resource_view dsv) {
   bool skip = false;
+  bool sun_map = false;
   const uint64_t map = internal::shadow_map.load(std::memory_order_relaxed);
   if (count == 0 && dsv.handle != 0 && map != 0 && cmd_list->get_device()->get_resource_from_view(dsv).handle == map) {
+    sun_map = true;
     skip = CastersSkipped();
   }
   internal::skipping_casters.store(skip, std::memory_order_relaxed);
+  if (frame_trace::Tracing()) {
+    internal::census_sun_map.store(sun_map, std::memory_order_relaxed);
+  }
+}
+
+// The sun map census (a traced frame's draws while the sun's shadow map is bound alone): its draws by the quadrant of the
+// atlas their viewport starts in, and those skipped here.
+inline void CountSunMapDraw(reshade::api::command_list* cmd_list) {
+  if (!frame_trace::Tracing() || !internal::census_sun_map.load(std::memory_order_relaxed)) return;
+  internal::Count(internal::CENSUS_SUN_DRAWS);
+  if (internal::skipping_casters.load(std::memory_order_relaxed)) {
+    internal::Count(internal::CENSUS_SUN_SKIPPED);
+  }
+  auto* native = internal::NativeContext(cmd_list);
+  if (native == nullptr) return;
+  UINT viewport_count = 1;
+  D3D11_VIEWPORT viewport = {};
+  native->RSGetViewports(&viewport_count, &viewport);
+  const reshade::api::resource_desc map_desc =
+      cmd_list->get_device()->get_resource_desc({internal::shadow_map.load(std::memory_order_relaxed)});
+  const bool right = viewport.TopLeftX * 2.f >= static_cast<float>(map_desc.texture.width);
+  const bool lower = viewport.TopLeftY * 2.f >= static_cast<float>(map_desc.texture.height);
+  internal::Count(static_cast<internal::Census>(internal::CENSUS_SUN_QUADRANT_0 + (right ? 1 : 0) + (lower ? 2 : 0)));
 }
 
 // Under it, in the frame Update picks every 10 s: a draw whose pixel shader reads the sun's shadow map and is no patched
@@ -1882,16 +1910,19 @@ inline void NoteShadowReader(reshade::api::command_list* cmd_list) {
 
 inline bool OnCasterDraw(reshade::api::command_list* cmd_list, uint32_t, uint32_t, uint32_t, uint32_t) {
   NoteShadowReader(cmd_list);
+  CountSunMapDraw(cmd_list);
   return internal::skipping_casters.load(std::memory_order_relaxed);
 }
 
 inline bool OnCasterDrawIndexed(reshade::api::command_list* cmd_list, uint32_t, uint32_t, uint32_t, int32_t, uint32_t) {
   NoteShadowReader(cmd_list);
+  CountSunMapDraw(cmd_list);
   return internal::skipping_casters.load(std::memory_order_relaxed);
 }
 
-inline bool OnCasterDrawIndirect(reshade::api::command_list*, reshade::api::indirect_command, reshade::api::resource, uint64_t, uint32_t,
-                                 uint32_t) {
+inline bool OnCasterDrawIndirect(reshade::api::command_list* cmd_list, reshade::api::indirect_command, reshade::api::resource, uint64_t,
+                                 uint32_t, uint32_t) {
+  CountSunMapDraw(cmd_list);
   return internal::skipping_casters.load(std::memory_order_relaxed);
 }
 

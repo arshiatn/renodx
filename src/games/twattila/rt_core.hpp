@@ -1181,6 +1181,68 @@ static std::atomic_bool address_space_callback = false;
 // (PublishAmbientReplaced): read without the lock (its lock, once a frame at present, was contended).
 static std::atomic_bool ambient_replaced = false;
 
+// The frame trace's census (PKG-C G6 + G7, ours: what R15 and a far-cascade skip would save): counted only in a traced
+// frame (its callers test frame_trace::Tracing() first), written as MARK lines by Update at that frame's present and
+// cleared. Atomics: the push_descriptors and shadow-map draw callbacks may come from any thread.
+enum Census : uint8_t {
+  CENSUS_CAPTURES,
+  CENSUS_SHORT_HITS,
+  CENSUS_SHORT_AMBIGUOUS,
+  CENSUS_KNOWN,
+  CENSUS_NEW_FIRST,
+  CENSUS_NEW_AGAIN,
+  CENSUS_PLACED,
+  CENSUS_PLACED_IN_TURN,
+  CENSUS_PLACED_RESTED,
+  CENSUS_DYNAMIC,
+  CENSUS_DYNAMIC_REDRAWN,
+  CENSUS_CASCADE,
+  CENSUS_LEFT_OUT,
+  CENSUS_DESCRIBED,
+  CENSUS_PUSH_SAMPLERS,
+  CENSUS_PUSH_VIEWS,
+  CENSUS_PUSH_OTHER,
+  CENSUS_SUN_DRAWS,
+  CENSUS_SUN_QUADRANT_0,
+  CENSUS_SUN_QUADRANT_1,
+  CENSUS_SUN_QUADRANT_2,
+  CENSUS_SUN_QUADRANT_3,
+  CENSUS_SUN_SKIPPED,
+  CENSUS_SUN_KEPT,
+  CENSUS_SUN_CUT_OUT,
+  CENSUS_COUNT,
+};
+static std::array<std::atomic_uint32_t, CENSUS_COUNT> census = {};
+// The sun's shadow map bound alone for drawing (OnBindTargets, in a traced frame).
+static std::atomic_bool census_sun_map = false;
+// The push_descriptors census listens while a trace is still to come (Update); false at a traced frame's end: its
+// trace started at once (the on-demand marker) and its push_descriptors went uncounted.
+static bool census_listening = false;
+
+inline void Count(Census field) {
+  census[field].fetch_add(1, std::memory_order_relaxed);
+}
+
+inline void OnCensusPushDescriptors(reshade::api::command_list*, reshade::api::shader_stage, reshade::api::pipeline_layout, uint32_t,
+                                    const reshade::api::descriptor_table_update& update) {
+  if (!frame_trace::Tracing()) return;
+  switch (update.type) {
+    case reshade::api::descriptor_type::sampler:
+      Count(CENSUS_PUSH_SAMPLERS);
+      break;
+    case reshade::api::descriptor_type::sampler_with_resource_view:
+    case reshade::api::descriptor_type::shader_resource_view:
+    case reshade::api::descriptor_type::unordered_access_view:
+    case reshade::api::descriptor_type::buffer_shader_resource_view:
+    case reshade::api::descriptor_type::buffer_unordered_access_view:
+      Count(CENSUS_PUSH_VIEWS);
+      break;
+    default:
+      Count(CENSUS_PUSH_OTHER);
+      break;
+  }
+}
+
 inline float RangeScale() {
   return (frame_history::campaign_frames.load(std::memory_order_relaxed) != 0 ? host.campaign_metre : 1.f);
 }
@@ -1816,10 +1878,12 @@ inline void FlushBatch(ID3D11DeviceContext* native) {
 // a later callback's skip of that draw would drop a post callback.
 template <typename Context>
 void Capture(Context& command, const SceneShader& shader) {
-  if (frame_trace::Tracing()) {
+  const bool traced = frame_trace::Tracing();
+  if (traced) {
     frame_trace::Mark(std::format("ray tracing capture: vs {:08X} ps {:08X}", shader.hash,
                                   renodx::utils::state::GetCurrentShaderHash(command.cmd_list, reshade::api::pipeline_stage::pixel_shader,
                                                                              &command.bound_state_cache)));
+    Count(CENSUS_CAPTURES);
   }
   auto* native = NativeContext(command.cmd_list);
   if (native == nullptr) return;
@@ -1844,6 +1908,9 @@ void Capture(Context& command, const SceneShader& shader) {
   bool thin = shader.thin || (shader.thin_row != nullptr && *shader.thin_row != 0.f);
   const bool cascade_draw = !shader.cascade_keep.empty();
   if (cascade_draw && !(shader.terrain ? runtime.settings.terrain_outside_view : runtime.settings.casters_out_of_view)) return;
+  if (traced && cascade_draw) {
+    Count(CENSUS_CASCADE);
+  }
   if (!cascade_draw && ((shader.foliage && !shader.rows_shader.empty()) || thin)) {
     ComPtr<ID3D11RenderTargetView> colour_target;
     native->OMGetRenderTargets(1, colour_target.GetAddressOf(), nullptr);
@@ -1877,6 +1944,9 @@ void Capture(Context& command, const SceneShader& shader) {
       D3D11_BUFFER_DESC buffer_desc = {};
       input.vertex_buffers[slot]->GetDesc(&buffer_desc);
       dynamic = dynamic || buffer_desc.Usage == D3D11_USAGE_DYNAMIC;
+      if (traced) {
+        Count(CENSUS_DESCRIBED);
+      }
     }
   }
   if (!thin && dynamic && !cascade_draw && shader.thin_sheets_row != nullptr && (*shader.thin_sheets_row != 0.f || runtime.settings.debug_log)) {
@@ -1960,6 +2030,9 @@ void Capture(Context& command, const SceneShader& shader) {
   }
   if ((topology != drawn_topology && !strip) || vertex_count == 0 || vertex_count > MAX_VERTICES || (geometry_capture && clip_captures)) {
     if (vertex_count != 0) {
+      if (traced) {
+        Count(CENSUS_LEFT_OUT);
+      }
       const std::unique_lock lock(runtime.mutex);
       if (runtime.left_out_logged.insert(shader.hash).second) {
         renodx::utils::log::i(std::format("[Total War] Ray tracing: left out: vs {:08X}, topology {}, {} vertices.", shader.hash,
@@ -2008,12 +2081,19 @@ void Capture(Context& command, const SceneShader& shader) {
     mix_short((uint64_t{static_cast<uint32_t>(input.index_format)} << 32) | input.index_offset);
     const std::unique_lock lock(runtime.mutex);
     runtime.scene_frame = runtime.frame;
-    if (const auto entry = runtime.short_keys.find(short_key); entry != runtime.short_keys.end() && !entry->second.ambiguous) {
-      if (const auto known = runtime.known.find(entry->second.key); known != runtime.known.end()) {
+    if (const auto entry = runtime.short_keys.find(short_key); entry != runtime.short_keys.end()) {
+      if (entry->second.ambiguous) {
+        if (traced) {
+          Count(CENSUS_SHORT_AMBIGUOUS);
+        }
+      } else if (const auto known = runtime.known.find(entry->second.key); known != runtime.known.end()) {
         runtime.last_key = entry->second.key;
         if (known->second.frame != runtime.frame) {
           known->second.frame = runtime.frame;
           if (runtime.drawn.size() < dlaa_bridge::RT_DRAWN) runtime.drawn.push_back(entry->second.key);
+        }
+        if (traced) {
+          Count(CENSUS_SHORT_HITS);
         }
         return;
       }
@@ -2220,8 +2300,14 @@ void Capture(Context& command, const SceneShader& shader) {
       };
       full_share = static_cast<size_t>(std::ranges::find(full, true) - full.begin());
     }
+    if (traced && dynamic) {
+      Count(CENSUS_DYNAMIC);
+    }
     // A dynamic draw is never a known mesh: not looked up.
     if (const auto known = (dynamic ? runtime.known.end() : runtime.known.find(key)); known != runtime.known.end()) {
+      if (traced) {
+        Count(placed ? CENSUS_PLACED : CENSUS_KNOWN);
+      }
       // A leaf's slice stays in use while it is drawn.
       if (kept_mask != nullptr) {
         if (const auto found = runtime.atlas_slices.find(read_mask_resource()); found != runtime.atlas_slices.end()) {
@@ -2263,12 +2349,23 @@ void Capture(Context& command, const SceneShader& shader) {
         // Drawn all the same (RT_DRAWN_PLACED: its kept instances stay).
         if (seen.frame != runtime.frame && runtime.drawn.size() < dlaa_bridge::RT_DRAWN) runtime.drawn.push_back(key);
         seen.frame = runtime.frame;
+        if (traced) {
+          Count(CENSUS_PLACED_RESTED);
+        }
         return;
+      }
+      if (traced) {
+        Count(CENSUS_PLACED_IN_TURN);
       }
       place = !corners_wanted;
     } else if (!shader.tessellated && !(shader.every_draw && dynamic) && runtime.captured_keys.contains(key)) {
+      if (traced) {
+        Count(dynamic ? CENSUS_DYNAMIC_REDRAWN : CENSUS_NEW_AGAIN);
+      }
       if (!placed) return;
       place = true;
+    } else if (traced && !dynamic) {
+      Count(CENSUS_NEW_FIRST);
     }
   }
   if (cut_out_texture_asked && !cut_out) {
@@ -2333,6 +2430,9 @@ void Capture(Context& command, const SceneShader& shader) {
     }
   }
   if (full_share < SHARE_NAMES.size()) {
+    if (traced) {
+      Count(CENSUS_LEFT_OUT);
+    }
     runtime.costs.left_out += texels;
     runtime.costs.left_out_shaders[shader.hash][full_share] += texels;
     return;
@@ -2971,6 +3071,9 @@ void Capture(Context& command, const SceneShader& shader) {
     runtime.placements.push_back({.key = key, .first_vertex = rows_vertex, .instances = instances,
                                   .flags = (moving ? dlaa_bridge::RT_PLACE_MOVING : 0u) | (sway ? dlaa_bridge::RT_PLACE_HIDDEN : 0u)
                                            | (cascade_draw ? dlaa_bridge::RT_PLACE_CASCADE : 0u)});
+    if (traced && cascade_draw) {
+      Count(CENSUS_SUN_KEPT);
+    }
     next_vertex += row_texels;
     if (const auto known = runtime.known.find(key); known != runtime.known.end()) {
       known->second.frame = runtime.frame;
@@ -3000,6 +3103,9 @@ void Capture(Context& command, const SceneShader& shader) {
     }
   }
   runtime.captured_keys.insert(key);
+  if (traced && cascade_draw) {
+    Count(CENSUS_SUN_KEPT);
+  }
   if (material) {
     native->CopySubresourceRegion(objects.uv_scales.Get(), 0, static_cast<UINT>(runtime.uv_scales.size()) * 16, 0, 0, material.Get(), 0,
                                   &material_register);
@@ -4521,6 +4627,41 @@ inline void Update(const Settings& settings) {
   internal::active.store(internal::Enabled(), std::memory_order_relaxed);
   const uint64_t tick = GetTickCount64();
   if (runtime.traced_frame == runtime.frame) runtime.traced_tick = tick;
+  // The traced frame's census (this present comes before the frame trace's, which saves it), then cleared.
+  if (frame_trace::Tracing()) {
+    using namespace internal;
+    std::array<uint32_t, CENSUS_COUNT> counts = {};
+    for (size_t field = 0; field < counts.size(); ++field) {
+      counts[field] = census[field].exchange(0, std::memory_order_relaxed);
+    }
+    census_sun_map.store(false, std::memory_order_relaxed);
+    const std::string push_split =
+        (census_listening ? std::format("sampler {}, views {}, other {}", counts[CENSUS_PUSH_SAMPLERS], counts[CENSUS_PUSH_VIEWS],
+                                        counts[CENSUS_PUSH_OTHER])
+                          : std::string("not counted: an on-demand trace"));
+    frame_trace::Mark(std::format(
+        "RT capture census: captures {}; short-path hits {}; short key ambiguous {}; known by full key {}; new {} (first {}, again {}); "
+        "placed {} (in turn {}, rested {}); dynamic {} (redrawn {}); cascade-only {}; left out {}; buffers described {}; "
+        "push_descriptors by type ({})",
+        counts[CENSUS_CAPTURES], counts[CENSUS_SHORT_HITS], counts[CENSUS_SHORT_AMBIGUOUS], counts[CENSUS_KNOWN],
+        counts[CENSUS_NEW_FIRST] + counts[CENSUS_NEW_AGAIN], counts[CENSUS_NEW_FIRST], counts[CENSUS_NEW_AGAIN], counts[CENSUS_PLACED],
+        counts[CENSUS_PLACED_IN_TURN], counts[CENSUS_PLACED_RESTED], counts[CENSUS_DYNAMIC], counts[CENSUS_DYNAMIC_REDRAWN],
+        counts[CENSUS_CASCADE], counts[CENSUS_LEFT_OUT], counts[CENSUS_DESCRIBED], push_split));
+    frame_trace::Mark(std::format(
+        "sun map census: draws {} (quadrants {} {} {} {}); skipped at the draw {}; kept for the out-of-view capture {}; seen by the "
+        "cut-out census {}",
+        counts[CENSUS_SUN_DRAWS], counts[CENSUS_SUN_QUADRANT_0], counts[CENSUS_SUN_QUADRANT_1], counts[CENSUS_SUN_QUADRANT_2],
+        counts[CENSUS_SUN_QUADRANT_3], counts[CENSUS_SUN_SKIPPED], counts[CENSUS_SUN_KEPT], counts[CENSUS_SUN_CUT_OUT]));
+  }
+  // The push_descriptors census listens from the present before a traced frame (FrameTrace) to that frame's end.
+  if (const bool listen = frame_trace::Wanted(); listen != internal::census_listening) {
+    internal::census_listening = listen;
+    if (listen) {
+      reshade::register_event<reshade::addon_event::push_descriptors>(internal::OnCensusPushDescriptors);
+    } else {
+      reshade::unregister_event<reshade::addon_event::push_descriptors>(internal::OnCensusPushDescriptors);
+    }
+  }
   ++runtime.frame;
   if (runtime.address_space_present == runtime.frame + 1) {
     internal::address_space_after_present.store(true, std::memory_order_relaxed);
@@ -5272,6 +5413,9 @@ inline void UninstallScene() {
   renodx::utils::command_action::fast::ClearGate(OnAnyDraw);
   renodx::utils::command_action::Unregister(OnAnyDraw);
   const std::unique_lock lock(internal::runtime.mutex);
+  if (std::exchange(internal::census_listening, false)) {
+    reshade::unregister_event<reshade::addon_event::push_descriptors>(internal::OnCensusPushDescriptors);
+  }
   internal::scene_shaders = {};
 }
 
