@@ -22004,6 +22004,17 @@ heading text are in HANDOFF_ARCHIVE.md)
           spill. [ ] ATN Q1-Q5 (RR preset Default after boil check / Q1 both RR places + RR-of-reference floor / keep X08
           clamp + RTXDI firefly arm until U3 fixes the cause / U0 GPU jobs one at a time + GB line / Own Sky Rays turn IGN).
           upt29_ (Opus xHigh, design only) folding M1-M5 + SHOULDs into v2.9 + U0a / U0b / U0c briefs; ATN's answers fold in.
+          [x] upt29_ DONE 04:3x (scratch\upt29_\handback.md): unified_pt.md v2.9 (A00 + ~90 'v2.9:' edits; backup
+          .before_v29). M1 A00.4 RR domains D1 pow 1.1 / D2 tonemap / D3 RR-before-tonemap + RR-of-reference floor + 10 PQ
+          bands; M2 A00.5 U0a-1 (Opus High C++/HLSL, K1-K4 closed forms, 3 SE over K>=8 seeds, controls must FAIL) +
+          U0a-2 (Opus Medium Python / jobs) side by side, U0b RR boil, U0c c1-c6 (450-960 GPU min, 200-480 GB); M3 A00.6
+          X08 clamp stays, RTXDI firefly arm D1f; M4 A00.7 P14 owns TRACE_SURFACE_TESTED leak, REF_CAP_CENSUS stem; M5 A00.8
+          O11: dxr12_ drops VendorId check (Tier 1.2 + SM 6.9, Experimental), clusters / PTLAS NVIDIA-only. 10 SHOULD + 6 NIT
+          folded. Briefs designs\u0a_brief.md / u0b_brief.md / u0c_brief.md. Their addition (ATN not yet told): timing /
+          Nsight jobs (c2) run ALONE even under Q4. gpu_lock.py = one holder -> two-slot mode needs a lab key (U0a-2 item 5).
+          Coord pins filled in u0a_brief: tree cf893e33a, branch u0a1_1201, helper = U0a-1 step-0 plain build, harness w9
+          src g1v3h_\src_w9 + exe 002EB189, RR 310.9.16 b49435ae (SL 2.14.16 bin\x64) / 310.7.0 f4e97624 (external rel).
+          u0a1_ (Opus High) + u0a2_ (Opus Medium) RUNNING side by side (no shared files).
           pfp_ DONE 03:1x (scratch\pfp_\findings.md, written by coord; harness refused the agent's write): 99.9 % of page
           0x7ff00000 = PerfFix's loop-prefetch stubs (0x7ff01000 + 64 i). ms/f LR1 6.50 = soldiers main view stub 0 3.66 +
           animation-texture fill stub 12 2.30 + rigid 0.37 + decal 0.17; LR4 8.54 (stub 12 3.42, stub 0 3.25, soldiers depth
