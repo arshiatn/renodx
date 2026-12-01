@@ -126,9 +126,11 @@ inline constexpr std::array<std::pair<plugin::Row, uint32_t>, 5> ROW_SCALES = {{
     {plugin::ROW_UNIT_LOD, (1u << plugin::SCALE_MODEL_DETAIL) - (1u << plugin::SCALE_UNIT_LOD)},
     {plugin::ROW_MODEL_DETAIL, 1u << plugin::SCALE_MODEL_DETAIL},
     // ROW_GRASS_CELLS reads 19 and 20 as well, but cuts only what ROW_GRASS's hooks reached: no bits of its own (a
-    // refused grass row leaves its cell hook without work).
+    // refused grass row leaves its cell hook without work). The grass draw hook reads the other callers' LOD scale and
+    // the LOD Caller Trace too.
     {plugin::ROW_GRASS,
-     (1u << plugin::SCALE_GRASS_LOD) | (1u << plugin::SCALE_GRASS_RADIUS) | (1u << plugin::SCALE_GRASS_DENSITY)},
+     (1u << plugin::SCALE_GRASS_LOD) | (1u << plugin::SCALE_GRASS_RADIUS) | (1u << plugin::SCALE_GRASS_DENSITY)
+         | (1u << plugin::SCALE_OBJECT_LOD) | (1u << plugin::SCALE_CALLER_TRACE)},
     {plugin::ROW_CAMPAIGN_TREES, 1u << plugin::SCALE_CAMPAIGN_TREES},
     {plugin::ROW_SPRITES, (1u << plugin::SCALE_SPRITE_DISTANCE) | (1u << plugin::SCALE_DEAD_UNITS)},
 }};
