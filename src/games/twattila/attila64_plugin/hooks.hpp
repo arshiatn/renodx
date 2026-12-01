@@ -336,10 +336,12 @@ static ATTILA64_GAME_CALL bool PackEntry(void* self, void* context, bool flag, v
 // ROW_PASS_DRAW, in the game's own order: a node the game would skip never reaches the add-on; then pass_begin decides.
 // Only a measured call keeps this frame around the original, and its pass_end runs only with the same Callbacks pointer
 // as its pass_begin: an add-on that unregistered, or registered another Callbacks, in between gets none (one that
-// registered the same address again tells by its epoch in PassMeasure::reserved).
+// registered the same address again tells by its epoch in PassMeasure::reserved). Every call first names the drawing
+// thread for the render core (battle_core.hpp), whatever the add-on wants.
 static ATTILA64_GAME_CALL void ViewDrawEntry(void* node, void* context, void* view) {
   const auto original = reinterpret_cast<ViewDrawFn>(originals[LABEL_VIEW_DRAW_ENTRY]);
   LogFirstCall(LABEL_VIEW_DRAW_ENTRY);
+  battle_core::NoteDrawingThread();
   if ((block.hooks_wanted.load(std::memory_order_relaxed) & RowBit(ROW_PASS_DRAW)) == 0
       || *(static_cast<const uint8_t*>(node) + NODE_ENABLED_OFFSET) == 0) {
     [[clang::musttail]] return original(node, context, view);

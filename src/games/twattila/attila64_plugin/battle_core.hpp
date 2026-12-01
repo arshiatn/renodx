@@ -37,8 +37,9 @@
 //
 // Its render part, Keep Render Core Free: in the same reserve the next whole core of the same cache goes to the render
 // thread (the thread the loader starts the game on), with its second logical CPU idle too. It has its own state and
-// error (render_core_status): a refused select, a rule of another tool on that thread, a thread that ended or is mostly
-// idle end only the render part, and its two CPUs go back to the default. What ends the battle part ends both.
+// error (render_core_status): a refused select, a rule of another tool on that thread, a thread that ended or that the
+// game does not draw on end only the render part, and its two CPUs go back to the default. What ends the battle part
+// ends both.
 namespace twattila::attila64_plugin::battle_core {
 
 inline constexpr size_t MAX_CPUS = 64;  // one processor group; more is CORE_UNSUPPORTED
@@ -47,8 +48,6 @@ inline constexpr uint32_t MIN_CORES = 8;
 // Ours: the render core keeps this many whole cores of its cache below it for the drawing's task threads, which also
 // keeps it off the cache's first cores (the graphics driver's interrupt work). Unmeasured on smaller caches: off there.
 inline constexpr uint32_t RENDER_POOL_CORES = 4;
-// Ours: the counted idle windows (see the watchdog) after which the render core goes; never on one sample.
-inline constexpr uint32_t RENDER_IDLE_WINDOWS = 2;
 inline constexpr uint32_t CHANGE_LINES = 16;  // the reserve / release lines logged per session
 inline constexpr size_t LINE_CAPACITY = 256;
 inline constexpr DWORD STEP_THREAD_ACCESS = THREAD_QUERY_LIMITED_INFORMATION | THREAD_SET_LIMITED_INFORMATION | SYNCHRONIZE;
@@ -57,10 +56,8 @@ inline constexpr char FAILED_FORMAT[] = "renodx_attila64: battle core: stopped: 
 // The tests shorten these. 2 s is about ten times the 90th-percentile step interval of a big battle.
 static DWORD release_after_ms = 2000;
 static DWORD watchdog_ms = 250;
-// The render thread's handle rights (a test leaves one out), and the window in which it must have been busy for half
-// of the time: the loader's interface does not say which thread starts the game.
+// The render thread's handle rights (a test leaves one out).
 static DWORD render_handle_access = STEP_THREAD_ACCESS;
-static DWORD render_busy_after_ms = 1000;
 
 struct IdList {
   std::array<ULONG, MAX_CPUS> ids = {};
@@ -111,13 +108,12 @@ struct State {
   DWORD render_tid = 0;
   CoreState render_state = CORE_NO_THREAD;
   std::array<ULONG, 2> render_ids = {};
-  uint64_t render_busy_cpu_100ns = 0;  // the thread's CPU time and the tick count at the busy window's start
-  uint64_t render_busy_start_ms = 0;
-  uint64_t render_step_gap_ms = 0;     // the longest wait between two steps since then
-  uint32_t render_idle_windows = 0;    // the counted idle windows since the reserve
-  bool render_busy_checked = false;
+  uint64_t render_reserved_ms = 0;  // the tick count at the render core's reserve
   std::array<bool, CORE_STATE_COUNT> render_logged = {};  // each outcome's line, once per session
   bool render_clear_logged = false;
+  // The thread the game draws on: the first one through the pass draw hook (NoteDrawingThread), kept for the process
+  // and written once without the lock. 0: no draw seen (the pass draw row off, or nothing drawn yet).
+  std::atomic<DWORD> drawing_tid = 0;
   // The count of usable cores for the contact split's helper cap, from the last read of the tables (Picks). 0: not
   // read; the contact pass's hook reads it without the mutex. `cores_counted`: a read was tried since the plugin's
   // start (under the mutex).
@@ -308,18 +304,6 @@ enum Drift : uint8_t { DRIFT_NONE, DRIFT_AFFINITY, DRIFT_DEFAULT };
   return StaysForSession(state.render_state) ? (wanted & ~CORE_RENDER) : wanted;
 }
 
-// A thread's CPU time so far (kernel + user) in 100 ns; false when Windows refused.
-[[nodiscard]] static bool ReadCpuTime(HANDLE thread, uint64_t* cpu_100ns) noexcept {
-  FILETIME created;
-  FILETIME exited;
-  FILETIME kernel;
-  FILETIME user;
-  if (GetThreadTimes(thread, &created, &exited, &kernel, &user) == FALSE) return false;
-  *cpu_100ns = ((uint64_t{kernel.dwHighDateTime} << 32) | kernel.dwLowDateTime)
-               + ((uint64_t{user.dwHighDateTime} << 32) | user.dwLowDateTime);
-  return true;
-}
-
 // Takes a thread's selected CPU sets away only while they are still exactly `ids` and it still runs: another tool's
 // rule stays. True when cleared; an ended thread or a refused clear is not a failure of the feature.
 static bool ClearIfOurs(HANDLE thread, std::span<const ULONG> ids) noexcept {
@@ -357,26 +341,6 @@ static void PublishRender(State* state, CoreState next, uint32_t logical_a, uint
                                           std::memory_order_relaxed);
 }
 
-// The render part is not used or stopped: published, and its line (once per session for each outcome) goes into `line`
-// for the caller to log after the unlock.
-static void RenderOutcome(State* state, CoreState outcome, DWORD error, std::span<char> line) noexcept {
-  PublishRender(state, outcome, 0, 0, error);
-  if (state->render_logged[outcome]) return;
-  state->render_logged[outcome] = true;
-  const char* text = nullptr;
-  switch (outcome) {
-    case CORE_NO_CORE:    text = "not used: no free core next to the battle core"; break;
-    case CORE_OWN_RULE:   text = "not used: the render thread has its own CPU rule"; break;
-    case CORE_OFF_INI:    text = "off in ReShade.ini, RenderCore=0"; break;
-    case CORE_NO_THREAD:  text = "not used: the render thread has ended"; break;
-    case CORE_NOT_RENDER: text = "not used: the render thread was mostly idle"; break;
-    case CORE_YIELDED:    text = "stopped: another program changed the render thread's CPU sets, left as they are"; break;
-    default:              text = "stopped: Windows refused"; break;
-  }
-  std::snprintf(line.data(), line.size(), "renodx_attila64: render core: %s (render thread %lu, error %lu)", text,
-                state->render_tid, error);
-}
-
 // A reserve or release line just formatted into `line`: kept for the first CHANGE_LINES, then one line says that the
 // rest is not logged, then none.
 static void CapChangeLine(State* state, std::span<char> line) noexcept {
@@ -388,6 +352,35 @@ static void CapChangeLine(State* state, std::span<char> line) noexcept {
   if (state->changes_logged > CHANGE_LINES) {
     std::snprintf(line.data(), line.size(), "renodx_attila64: further battle core changes not logged");
   }
+}
+
+// The render part is not used or stopped: published, and its line goes into `line` for the caller to log after the
+// unlock. Once per session for each outcome; CORE_NOT_RENDER ends one reserve's render core, so its line is the
+// reserve's own (capped with the reserve and release lines) and a later reserve's is never hidden.
+static void RenderOutcome(State* state, CoreState outcome, DWORD error, std::span<char> line) noexcept {
+  PublishRender(state, outcome, 0, 0, error);
+  if (outcome == CORE_NOT_RENDER) {
+    std::snprintf(line.data(), line.size(),
+                  "renodx_attila64: render core: not used: the game draws on thread %lu, not on the render thread %lu "
+                  "(%llu ms after the reserve)",
+                  state->drawing_tid.load(std::memory_order_relaxed), state->render_tid,
+                  GetTickCount64() - state->render_reserved_ms);
+    CapChangeLine(state, line);
+    return;
+  }
+  if (state->render_logged[outcome]) return;
+  state->render_logged[outcome] = true;
+  const char* text = nullptr;
+  switch (outcome) {
+    case CORE_NO_CORE:   text = "not used: no free core next to the battle core"; break;
+    case CORE_OWN_RULE:  text = "not used: the render thread has its own CPU rule"; break;
+    case CORE_OFF_INI:   text = "off in ReShade.ini, RenderCore=0"; break;
+    case CORE_NO_THREAD: text = "not used: the render thread has ended"; break;
+    case CORE_YIELDED:   text = "stopped: another program changed the render thread's CPU sets, left as they are"; break;
+    default:             text = "stopped: Windows refused"; break;
+  }
+  std::snprintf(line.data(), line.size(), "renodx_attila64: render core: %s (render thread %lu, error %lu)", text,
+                state->render_tid, error);
 }
 
 // A failed read counts as a changed default: with our own list written, the 64-id buffer can only be too small after
@@ -476,7 +469,7 @@ static void Release(State* state, CoreState next, DWORD error, const char* reaso
 
 // Every watchdog_ms while the default is the one written (context: the State): releases when the steps stopped or a
 // row was switched, and yields when another program changed the default or the affinity. Then the render part alone:
-// it ends when another program changed the render thread's CPU sets, or when that thread is not the busy one.
+// it ends when another program changed the render thread's CPU sets, or when the game draws on another thread.
 static VOID CALLBACK Watchdog(PTP_CALLBACK_INSTANCE /*instance*/, PVOID context, PTP_TIMER /*timer*/) noexcept {
   auto* watched = static_cast<State*>(context);
   char line[LINE_CAPACITY] = "";
@@ -524,30 +517,14 @@ static VOID CALLBACK Watchdog(PTP_CALLBACK_INSTANCE /*instance*/, PVOID context,
         }
       } else if (!SameIds(std::span<const ULONG>(selected).first(count), watched->render_ids)) {
         drop(CORE_YIELDED, ERROR_SUCCESS);
-      } else if (!watched->render_busy_checked && now_ms - watched->render_busy_start_ms >= render_busy_after_ms) {
-        // The render thread is busy nearly all of a battle (99 % measured); another thread would hold a whole core
-        // for nothing. One window busy for half of it (or a refused read) settles it for this reserve. An idle window
-        // counts only while the steps went on through it: they wait for the render thread's frame, so a stall for
-        // half of it means that thread was blocked (the helper's first request, 3.1 s at a PT battle start), not
-        // that it is another thread. RENDER_IDLE_WINDOWS counted: not it, until the next reserve looks again.
-        const uint64_t window_ms = now_ms - watched->render_busy_start_ms;
-        uint64_t cpu_100ns = 0;
-        if (!ReadCpuTime(watched->render_thread, &cpu_100ns)
-            || (cpu_100ns - watched->render_busy_cpu_100ns) * 2 >= window_ms * 10000) {
-          watched->render_busy_checked = true;
-        } else {
-          if (std::max(watched->render_step_gap_ms, now_ms - watched->last_step_ms) * 2 < window_ms) {
-            ++watched->render_idle_windows;
-          }
-          if (watched->render_idle_windows >= RENDER_IDLE_WINDOWS) {
-            ClearIfOurs(watched->render_thread, watched->render_ids);
-            drop(CORE_NOT_RENDER, ERROR_SUCCESS);
-          } else {
-            watched->render_busy_cpu_100ns = cpu_100ns;
-            watched->render_busy_start_ms = now_ms;
-            watched->render_step_gap_ms = 0;
-          }
-        }
+      } else if (const DWORD drawing_tid = watched->drawing_tid.load(std::memory_order_relaxed);
+                 drawing_tid != 0 && drawing_tid != watched->render_tid) {
+        // The core is for the thread the game draws on; another thread would hold it for nothing. Not it, until the
+        // next reserve looks again. With no draw seen the core stays: nothing says the captured thread is not the
+        // drawing one (on the loader every main-thread hook's first call names it), and its CPU time cannot tell: at a
+        // PT battle start it waits in Present for most of each frame while the steps go on.
+        ClearIfOurs(watched->render_thread, watched->render_ids);
+        drop(CORE_NOT_RENDER, ERROR_SUCCESS);
       }
     }
   }
@@ -573,10 +550,8 @@ static void OnStepStart(Block* shared, const LoaderApi& api) noexcept {
   {
     const std::scoped_lock lock(state.mutex);
     const uint64_t now_ms = GetTickCount64();
-    const uint64_t step_gap_ms = now_ms - state.last_step_ms;
     // The watchdog's own rule for steps that stopped: this step starts a battle.
-    const bool fresh_battle = step_gap_ms >= release_after_ms;
-    state.render_step_gap_ms = std::max(state.render_step_gap_ms, step_gap_ms);
+    const bool fresh_battle = now_ms - state.last_step_ms >= release_after_ms;
     state.last_step_ms = now_ms;
     const uint32_t wanted = WantedParts(state, *shared);
     // The CPU tables as every reserve reads them, and the pick for `parts` (0: only the count of usable cores is
@@ -699,10 +674,7 @@ static void OnStepStart(Block* shared, const LoaderApi& api) noexcept {
             RenderOutcome(&state, CORE_FAILED, GetLastError(), render_line);
           } else {
             state.render_ids = picks.render.ids;
-            state.render_busy_start_ms = state.last_step_ms;
-            state.render_step_gap_ms = 0;
-            state.render_idle_windows = 0;
-            state.render_busy_checked = !ReadCpuTime(state.render_thread, &state.render_busy_cpu_100ns);
+            state.render_reserved_ms = state.last_step_ms;
             PublishRender(&state, CORE_ACTIVE, picks.render.logical[0], picks.render.logical[1], ERROR_SUCCESS);
           }
         }
@@ -863,6 +835,14 @@ static void SetRenderThread(Block* shared, const LoaderApi& api) noexcept {
   if (line[0] != '\0') {
     api.log("%s", line);
   }
+}
+
+// From the pass draw hook (hooks.hpp), on the thread that draws: the first one is kept as State::drawing_tid (the
+// game draws on one thread). After that one relaxed load per call; no lock, nothing logged.
+static void NoteDrawingThread() noexcept {
+  if (state.drawing_tid.load(std::memory_order_relaxed) != 0) return;
+  DWORD none = 0;
+  state.drawing_tid.compare_exchange_strong(none, GetCurrentThreadId(), std::memory_order_relaxed);
 }
 
 }  // namespace twattila::attila64_plugin::battle_core
