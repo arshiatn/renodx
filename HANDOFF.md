@@ -21985,6 +21985,20 @@ heading text are in HANDOFF_ARCHIVE.md)
           ATN. Side: Sol's loader writes used_mods_64.txt into the game folder each start (moved out by the job). [ ] q5f_
           (Opus High) builds the fix -> key -> Sonnet -> merge (bug fix = always on); [ ] fallback raws ~60 MB / run: delete
           on ATN's OK.
+          upr_ DONE 03:0x (Opus xHigh key of unified PT v2.8, scratch\upr_\review.md; ATN asked 02:0x): GO WITH CHANGES for U0,
+          5 MUST / 10 SHOULD / 6 NIT; critic MUSTs 17 / 18 resolved (17 partly); Q1-Q11 right, O6 / O11 only in addenda.
+          M1 RR input domain: A9.3 'RR feed row' does not exist (anti_aliasing.hpp:144-145, :1171-1194 unchanged) -> Q1 / Q2
+          runs per RR domain + an 'RR fed the reference' floor + per-luminance-band means. M2 U0 not lab-ready: no pinned tree /
+          harness sha, O6 boil check has no gate id, K1 closed albedo-1 emissive box has no finite answer (use HARNESS_ANALYTIC
+          =box furnace), J4 widened without cost, no GB plan -> split U0a tools / U0b RR check / U0c baselines. M3 X08 KEEP
+          (rt_path.hlsli:137-142) vs CD19 / P3; D1 misses RTXDI PT's firefly replacement (default under RR); D2 bias gate can't
+          pass with the clamp. M4 kinds A / B differ past 64 (rt_scene.hlsli:430-431 / :451-452): TRACE_SURFACE_TESTED same leak
+          as G1 -> owner before U3's Q-gates. M5 O11 body still NVIDIA-only (A9.6, O11 row; DXR 1.2 gate also toggles SHaRC).
+          SHOULDs: re-base (W4b / X07 / W-H2 / W2 / X20 / G1-C merged -> P1 / P2 / P5 / P6 done), G6 keep-IGN vs CD18 white
+          noise, dimension kinds stop at 63, 99 keys now, VRAM rows miss F-T1K +132.7 MB + RR 468 MB, rt_path_one_omm 1 GB
+          spill. [ ] ATN Q1-Q5 (RR preset Default after boil check / Q1 both RR places + RR-of-reference floor / keep X08
+          clamp + RTXDI firefly arm until U3 fixes the cause / U0 GPU jobs one at a time + GB line / Own Sky Rays turn IGN).
+          upt29_ (Opus xHigh, design only) folding M1-M5 + SHOULDs into v2.9 + U0a / U0b / U0c briefs; ATN's answers fold in.
           lr14_ DONE 01:3x (lastride\analysis\lr14_ours_rt_addon.md; ms/f LR1 / LR4 / LR3, LR2 = LR1 +-10 % est.): (1) object
           motion 1.25 / 0.04 / 0.03 (U1 / U1b, gate fired; AA cost, LR4 / LR3 ran AntiAliasing 0 -> LR4->LR1 delta = RT + AA). (2) RT
           capture 1.20 (0.45 us x 2,465 a frame; 41 % in d3d11; NEW fix: short-key lookup before the per-slot GetDesc dynamic test
