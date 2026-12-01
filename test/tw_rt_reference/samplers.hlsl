@@ -5,7 +5,7 @@
 
 // The reference build's samplers (src/games/twattila/dlaa_helper/rt_reference.hlsli) on WARP for tests.cpp: one sample a
 // thread from its input's uniform numbers. ref_word: the sampler; ref_a: the thread count; ref_b: the random numbers' sample
-// index (0) or the strata (5).
+// index (0) or the strata (5); ref_f: the texels' row (0).
 #include "rt_reference.hlsli"
 
 struct TestInput {
@@ -22,8 +22,8 @@ void main(uint id : SV_DispatchThreadID) {
   float4 output = 0.f;
   switch (ref_word) {
     case 0u: {
-      // Four dimensions of one sample of texel (id % 512, id / 512).
-      const uint2 texel = uint2(id % 512u, id / 512u);
+      // Four dimensions of one sample of texel (id % ref_f, id / ref_f): the 4K view's texels.
+      const uint2 texel = uint2(id % ref_f, id / ref_f);
       output = float4(RefRandom(texel, ref_b, 0u), RefRandom(texel, ref_b, 1u), RefRandom(texel, ref_b, 2u), RefRandom(texel, ref_b, 3u));
       break;
     }

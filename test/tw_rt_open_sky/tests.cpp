@@ -851,8 +851,9 @@ int main(int argc, char** argv) {
   // FOG_RANGE: the same march). A roof 30 m up over the first 300 m shades part of each march from the sun and the two
   // lights. Today: a sky texel sun 1, no glow. Exact: the wall's values (the same rays), within the storage's rounding.
   {
-    constexpr uint32_t WIDTH = 64;
-    constexpr uint32_t HEIGHT = 32;
+    // The game's 4K view (R-631), the fog a quarter of it each way (960 x 540).
+    constexpr uint32_t WIDTH = 3840;
+    constexpr uint32_t HEIGHT = 2160;
     constexpr uint32_t FOG_FRAMES = 4;
     const uint32_t fog_width = (WIDTH + 3) / 4;
     const uint32_t fog_height = (HEIGHT + 3) / 4;
