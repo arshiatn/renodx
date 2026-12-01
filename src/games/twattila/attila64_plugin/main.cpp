@@ -692,6 +692,13 @@ extern "C" __declspec(dllexport) void attila64_plugin_game_started(const LoaderA
     block.rows_changed.fetch_or(RowBit(static_cast<Row>(range.row)));
     loader->log("renodx_attila64: site %s changed after we patched it", LABEL_WORDS[range.label]);
   }
+  // The soldier parts row's scale is applied by the model detail row's hook (hooks.hpp ModelLodEntry): with that row's
+  // site changed the soldier parts row stops too.
+  if ((block.rows_changed.load(std::memory_order_relaxed) & RowBit(ROW_MODEL_DETAIL)) != 0
+      && (block.rows_applied & RowBit(ROW_SOLDIER_PARTS)) != 0) {
+    block.rows_changed.fetch_or(RowBit(ROW_SOLDIER_PARTS));
+    loader->log("renodx_attila64: soldier parts: the model detail row's site changed, the soldier parts row stops too");
+  }
   // Medium's own cascade writes once more where the counts were written (a count site in with other bytes than the
   // game's): the written numbers stand on them, as a stub on its held range. src: the 32-bit add-on compares them at
   // every Set (graphics_hooks.hpp shadow_map).

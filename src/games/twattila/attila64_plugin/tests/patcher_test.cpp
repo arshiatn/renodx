@@ -2073,6 +2073,23 @@ int wmain(int argc, wchar_t** argv) {
   } else {
     Expect(false, "dll: init for the changed-later case");
   }
+  // The model detail row's site changed after init: the soldier parts row, whose scale that row's hook applies, stops
+  // with it, with its own line once.
+  write_game();
+  if (const auto [plugin, result] = init_copy(L"parts_model_changed", MODULE_NAME, api); result == 0) {
+    *at(SITES[LABEL_MODEL_LOD_ENTRY].address + 1) ^= 1;
+    plugin.game_started(&api);
+    Expect(plugin.block->rows_changed.load() == (RowBit(ROW_MODEL_DETAIL) | RowBit(ROW_SOLDIER_PARTS))
+               && Logged("MODEL_LOD_ENTRY changed after we patched it")
+               && std::ranges::count(log_lines,
+                                     std::string("renodx_attila64: soldier parts: the model detail row's site changed, "
+                                                 "the soldier parts row stops too"))
+                      == 1
+               && !Logged("PARTS_PROLOGUE changed") && !Logged("PARTS_CALL changed"),
+           "dll: the model detail row's site changed after init stops the soldier parts row too");
+  } else {
+    Expect(false, "dll: init for the model-detail-changed-later case");
+  }
 
   // The ContactCores test key: its line once with the contact split's site in, whatever the row's code check said
   // (this image is game code it does not know: the row's one other line). No line with the key 0, or with the row's

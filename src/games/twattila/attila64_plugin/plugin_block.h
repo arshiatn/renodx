@@ -83,7 +83,7 @@ enum Row : uint32_t {
   // No sprites queued for the game's shadow map while the add-on's Shadows Only skips the units' casters (scale 16 at 0
   // with its bit; needs ROW_UNIT_LOD); with INI_SPRITE_SHADOW_BUILD none built for it either. Restart-only.
   ROW_SPRITE_SHADOWS,
-  // Soldier and Character Detail Distance (scale 25): the model LOD pick of the models a soldier or character is
+  // Soldier Part Detail Distance (scale 25): the model LOD pick of the models a soldier or character is
   // made of (also campaign characters, ship damage variants, cinematics and front-end models). Two check sites.
   ROW_SOLDIER_PARTS,
   // Battle Hand-over (Experimental): the tick function's and the model update's entry hooks; P6 measures only, the
