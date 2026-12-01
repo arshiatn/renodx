@@ -22119,6 +22119,14 @@ heading text are in HANDOFF_ARCHIVE.md)
           cpuset w0 n=12 + 'CPU sets 12' at +300 and +1000 steps; VOID / FAIL rules; on S0's files it says FAIL x3).
           [ ] gate RUNNING (coord, log coord_\r02b_gate_1201.txt) + kr02b_ (Opus xHigh key) RUNNING -> Sonnet -> merge.
           [ ] addon.cpp:1364 CORE_NOT_RENDER status text now wrong -> one-line fix with the merge (kr02b_ gives text).
+          ATN 12-01 ~03:3x (going to sleep): ADDED both CPU Set Setter rules (run_rs_pkg_a54886e0201b2a2d +
+          run_pkg_a54886e0201b2a2d attila64.exe); reminder: I may add rules myself, then the app must restart (memory
+          updated). ATN STARTED the 5 Fable package jobs (-Jobs pkga,pkgb,pkgc,pkge,pkgf, sequential). Coord: watcher on
+          D:\RenoDX_api\api_pkg*\api_final_* -> read + log when all five are done (no 'Fable done' needed from ATN).
+          Clean runs: the new-pair bench (nb_bench.ps1 -Rows b2) starts AFTER the Fable jobs finish (their python table
+          queries + CLI share the CPU); pass / fail jobs (R02 gate) may run beside them.
+          ATN asks: a Sol-like licence for our work? -> coord answer in chat (MIT parts stay MIT; new ATN-only parts can
+          carry an own licence from a version on; past public commits stay MIT; upstream / RenoDX team = ask first).
           [x] WMI poll: wmi_ DONE = our bench runner tools\tw\attila64\ab\a64_ab.ps1 (NOT shipped code; src has no WMI):
           start loop every 2 s: Win32_Process by ParentProcessId (:2419-2422), $scanHelpers Win32_Process by Name on helper
           kinds (:2045-2047), Commit-GB Win32_OperatingSystem (:679). WmiPrvSE ~48-70 ms CPU per second (constant in wall
