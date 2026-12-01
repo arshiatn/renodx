@@ -1455,8 +1455,8 @@
           cold 1665 ms -> warm 118 ms, 46 real starts PASS. [x] kh1m_ key MERGE WITH NITS (4 SHOULD). [ ] fx16_ fix round + real 20 + 20 -> Sonnet -> H2; atn-mods at H7 after the gates.
         - [x] plan_check.py: an edited continuation line now takes its box's id from the box head above (false 'no id' twice 12-01).
         - [ ] fx10_ DONE 12-01 (R-611 / R-605): master harness has T1 + C3 (build 4B6009AD not run yet); u1o_ list as 4 lanes
-          = 4.3 min at 18 % GPU busy vs 11.8 min at 7 %, bytes equal, verdict PASS. [ ] harness lines merge, bf6_ / u0 lanes,
-          master first GPU arm, helper multi-set mode.
+          = 4.3 min at 18 % GPU busy vs 11.8 min at 7 %, bytes equal, verdict PASS. [x] fx17_ master GPU arm PASS (184 MiB a set confirmed; master :2204 include fix applied, A16AD638). [ ] harness lines merge + its build script's bridge path, bf6_ / u0 lanes,
+          helper multi-set mode.
 ## Working with ATN
 - Very short answers, short code comments. Deliver changed files as a zip in `C:\Users\arshi\Downloads` (game folder
   at the zip root). Never push upstream. ATN tests in game and sends `ReShade.log` (next to `Ryse.exe`).
