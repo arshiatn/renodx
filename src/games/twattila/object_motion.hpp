@@ -343,7 +343,7 @@ struct DeviceObjects {
   UINT ring_first = UINT_MAX;
   MotionConstants ring_uploaded = {};
   ComPtr<ID3D11Texture2D> motion;
-  std::array<UINT, 2> motion_size = {};  // `motion`'s width and height, kept at its creation (no GetDesc a moving draw)
+  std::array<UINT, 2> motion_size = {};  // `motion`'s width and height, kept at its creation (no GetDesc per moving draw)
   ComPtr<ID3D11RenderTargetView> motion_rtv;
   ComPtr<ID3D11ShaderResourceView> motion_srv;
   std::array<ComPtr<ID3D11DepthStencilState>, 9> motion_depth_states;  // by D3D11_COMPARISON_FUNC
@@ -466,8 +466,8 @@ struct MotionCensus {
   uint32_t same_depth = 0;
   uint32_t same_vs_constants = 0;
   uint32_t same_views = 0;
-  uint32_t same_index_buffer = 0;  // of the tabled draws (the only ones that read it), against the last tabled one
-  uint32_t same_animation_map = 0;
+  uint32_t same_index_buffer = 0;   // of the tabled draws (the only ones that read it), against the last tabled one
+  uint32_t same_animation_map = 0;  // of the unit draws (the only ones that read it), against the last unit one
   uint32_t same_targets = 0;
   uint32_t ring_maps = 0;
   uint32_t record_draws = 0;
@@ -734,16 +734,14 @@ bool DrawObjectMotion(Context& command, bool* draw_again) {
   const bool tabled = (shader.kind == MotionKind::UNIT || shader.kind == MotionKind::RIGID || shader.kind == MotionKind::DEFORMED);
   // Units, rigid objects and deformed meshes: the mesh.
   uint32_t mesh_key = 0;
+  ID3D11Buffer* mesh_index_buffer = nullptr;  // compared only (the census), still bound to the input assembler
   if (tabled) {
     ComPtr<ID3D11Buffer> index_buffer;
     DXGI_FORMAT index_format = DXGI_FORMAT_UNKNOWN;
     UINT index_offset = 0;
     native->IAGetIndexBuffer(index_buffer.GetAddressOf(), &index_format, &index_offset);
     mesh_key = MeshKey(index_buffer.Get(), index_offset, arguments);
-    if (traced) {
-      census.same_index_buffer += (index_buffer.Get() == census.index_buffer ? 1u : 0u);
-      census.index_buffer = index_buffer.Get();
-    }
+    mesh_index_buffer = index_buffer.Get();
   }
   // Rigid objects: recorded while sampled (first seen, every RIGID_SAMPLE_PERIOD frames) or moving, drawn again while
   // moving.
@@ -1388,23 +1386,30 @@ bool DrawObjectMotion(Context& command, bool* draw_again) {
     if (const auto* list_state = renodx::utils::state::internal::GetCommandListStateHandle(command.cmd_list); list_state != nullptr) {
       sequence = renodx::utils::state::internal::WithCommandListState(list_state, [](const auto& tracked) { return tracked.bind_sequence; });
     }
-    census.same_sequence += (census.moving > 1 && sequence == census.sequence ? 1u : 0u);
+    const bool previous = (census.moving > 1);
+    census.same_sequence += (previous && sequence == census.sequence ? 1u : 0u);
     census.sequence = sequence;
-    census.same_vertex_shader += (game_vertex_shader == census.vertex_shader ? 1u : 0u);
+    census.same_vertex_shader += (previous && game_vertex_shader == census.vertex_shader ? 1u : 0u);
     census.vertex_shader = game_vertex_shader;
-    census.same_pixel_shader += (game_pixel_shader == census.pixel_shader ? 1u : 0u);
+    census.same_pixel_shader += (previous && game_pixel_shader == census.pixel_shader ? 1u : 0u);
     census.pixel_shader = game_pixel_shader;
-    census.same_blend += (game_blend == census.blend ? 1u : 0u);
+    census.same_blend += (previous && game_blend == census.blend ? 1u : 0u);
     census.blend = game_blend;
-    census.same_depth += (game_depth_state.Get() == census.depth ? 1u : 0u);
+    census.same_depth += (previous && game_depth_state.Get() == census.depth ? 1u : 0u);
     census.depth = game_depth_state.Get();
-    census.same_vs_constants += (game_vs_constants == census.vs_constants ? 1u : 0u);
+    census.same_vs_constants += (previous && game_vs_constants == census.vs_constants ? 1u : 0u);
     census.vs_constants = game_vs_constants;
-    census.same_views += (game_motion_views == census.views ? 1u : 0u);
+    census.same_views += (previous && game_motion_views == census.views ? 1u : 0u);
     census.views = game_motion_views;
-    census.same_animation_map += (animation_map.Get() == census.animation_map ? 1u : 0u);
-    census.animation_map = animation_map.Get();
-    census.same_targets += (game_targets == census.targets && depth_stencil.Get() == census.depth_stencil ? 1u : 0u);
+    if (tabled) {
+      census.same_index_buffer += (previous && mesh_index_buffer == census.index_buffer ? 1u : 0u);
+      census.index_buffer = mesh_index_buffer;
+    }
+    if (shader.kind == MotionKind::UNIT) {
+      census.same_animation_map += (previous && animation_map.Get() == census.animation_map ? 1u : 0u);
+      census.animation_map = animation_map.Get();
+    }
+    census.same_targets += (previous && game_targets == census.targets && depth_stencil.Get() == census.depth_stencil ? 1u : 0u);
     census.targets = game_targets;
     census.depth_stencil = depth_stencil.Get();
   }
