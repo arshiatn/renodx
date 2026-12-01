@@ -15,6 +15,7 @@
 #include <cmath>
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <format>
 #include <string>
 #include <utility>
@@ -525,12 +526,30 @@ struct ToneMappingCopy {
     if (native == nullptr) return {};
     native->PSGetConstantBuffers(COPY_SLOT, 1, state.game_b4.ReleaseAndGetAddressOf());
     native->PSSetConstantBuffers(COPY_SLOT, 1, state.copy.GetAddressOf());
+    // The traced frame only (frame_trace's own draw line reads b4 before this bind): what the draw gets, read back.
+    if (twattila::frame_trace::Tracing()) {
+      Microsoft::WRL::ComPtr<ID3D11Buffer> bound;
+      native->PSGetConstantBuffers(COPY_SLOT, 1, bound.GetAddressOf());
+      const std::vector<uint32_t> copied = twattila::frame_trace::ReadBuffer<uint32_t>(native, state.copy.Get(), 0, 8);
+      std::string values = "c0=unread";
+      if (copied.size() == 8) {
+        values = std::format("c0={} {} c1x=0x{:08X}", std::bit_cast<float>(copied[0]), std::bit_cast<float>(copied[1]), copied[4]);
+      }
+      renodx::utils::log::i(std::format("[Total War] hdr_to_screen b4 bind: ours={} {}",
+                                        (bound.Get() == state.copy.Get() ? "yes" : "no"), values));
+    }
     return {.finalize_callback = [](Context& drawn, const void*) {
       auto* drawn_native = reinterpret_cast<ID3D11DeviceContext*>(drawn.cmd_list->get_native());
       renodx::utils::directx::TryNativeFromReShadeProxy(&drawn_native);
       const std::unique_lock drawn_lock(state.mutex);
       if (drawn_native != nullptr) {
         drawn_native->PSSetConstantBuffers(COPY_SLOT, 1, state.game_b4.GetAddressOf());
+        if (twattila::frame_trace::Tracing()) {
+          Microsoft::WRL::ComPtr<ID3D11Buffer> bound;
+          drawn_native->PSGetConstantBuffers(COPY_SLOT, 1, bound.GetAddressOf());
+          renodx::utils::log::i(std::format("[Total War] hdr_to_screen b4 after: game's={}",
+                                            ((bound.Get() == state.game_b4.Get() && bound.Get() != state.copy.Get()) ? "yes" : "no")));
+        }
       }
       state.game_b4.Reset();
     }};
