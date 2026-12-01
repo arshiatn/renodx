@@ -1,5 +1,5 @@
 // P0.d's map replay (render_mt track A, step S3): the render thread's D3D11 stream of a map trace replayed on one
-// single-threaded FL 11_0 device (WARP or the NVIDIA adapter), every replayed call timed with QPC.
+// single-threaded FL 11_0 device (the GPU, or WARP with --warp), every replayed call timed with QPC.
 //
 // Input: map trace v3 (twattila/frame_trace.hpp: tw_map_trace_v3.txt, the call stream in order, with the resource
 // descriptions of tw_map_trace.txt beside it), or v2 (tw_map_trace.txt alone: the game's maps at their draw positions,
@@ -47,6 +47,7 @@
 #include <utility>
 #include <vector>
 
+#include "../tw_device.hpp"
 #include "./ring_seam.hpp"
 
 namespace tw_map_replay {
@@ -795,7 +796,7 @@ enum class Control : uint8_t {
 enum class Park : uint8_t { NONE, CB, VB, ALL };
 
 struct Options {
-  bool warp = true;  // else the first NVIDIA adapter
+  bool warp = false;  // else the GPU (tw_test::Adapter)
   uint32_t first_frame = 0;
   uint32_t last_frame = UINT32_MAX;
   uint32_t loops = 1;
@@ -881,22 +882,12 @@ inline Result Replay(const Stream& stream, const Options& options) {
     if (FAILED(hr)) throw std::runtime_error(std::format("{} failed: 0x{:08x}", what, static_cast<uint32_t>(hr)));
   };
 
-  ComPtr<IDXGIFactory2> factory;
-  check(CreateDXGIFactory1(IID_PPV_ARGS(&factory)), "CreateDXGIFactory1");
-  ComPtr<IDXGIAdapter1> adapter;
-  if (!options.warp) {
-    for (UINT index = 0; factory->EnumAdapters1(index, adapter.ReleaseAndGetAddressOf()) != DXGI_ERROR_NOT_FOUND; ++index) {
-      DXGI_ADAPTER_DESC1 description;
-      adapter->GetDesc1(&description);
-      if (description.VendorId == 0x10DE) break;
-      adapter.Reset();
-    }
-    if (adapter == nullptr) throw std::runtime_error("no NVIDIA adapter");
-  }
+  const auto adapter = tw_test::Adapter(options.warp);
+  if (adapter == nullptr) throw std::runtime_error("no adapter");
   const D3D_FEATURE_LEVEL level = D3D_FEATURE_LEVEL_11_0;
   ComPtr<ID3D11Device> device;
   ComPtr<ID3D11DeviceContext> context;
-  check(D3D11CreateDevice(adapter.Get(), (adapter != nullptr ? D3D_DRIVER_TYPE_UNKNOWN : D3D_DRIVER_TYPE_WARP), nullptr,
+  check(D3D11CreateDevice(adapter.Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr,
                           D3D11_CREATE_DEVICE_SINGLETHREADED, &level, 1, D3D11_SDK_VERSION, &device, nullptr, &context),
         "D3D11CreateDevice");
   ComPtr<ID3D11Device1> device1;

@@ -1,4 +1,4 @@
-// Divinity 2's helper route on WARP (src/games/divinity2originalsindefinitive/dlaa.hpp, ray_tracing.hpp), through the
+// Divinity 2's helper route on the GPU (src/games/divinity2originalsindefinitive/dlaa.hpp, ray_tracing.hpp), through the
 // module's own hooks and the shaders the addon embeds (build\divinity2originalsindefinitive.include). The camera is R1b's
 // PerView b12 (run_r1b_235909, the Arx city frame: View c0-3, Projection c4-7, ViewProjection c8-11 as rows acting on
 // column vectors, ViewPos c12, ViewInfo c13 = far 100, near 1, then the size: here 64 x 36, the same 16:9 aspect).
@@ -73,6 +73,8 @@
 #include <string>
 #include <utility>
 #include <vector>
+
+#include "../tw_device.hpp"
 #include "src/games/divinity2originalsindefinitive/dlaa.hpp"
 #include "src/games/divinity2originalsindefinitive/ray_tracing.hpp"
 #include "src/games/divinity2originalsindefinitive/screen_space.hpp"
@@ -332,7 +334,7 @@ static WallScene BuildWallScene(const Matrix& to_world, UINT width, UINT height)
 }
 
 int main(int argc, char** argv) {
-  REQUIRE(SUCCEEDED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, device.GetAddressOf(), nullptr,
+  REQUIRE(SUCCEEDED(D3D11CreateDevice(tw_test::Adapter().Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, device.GetAddressOf(), nullptr,
                                       context.GetAddressOf())));
   mock_device.native = device;
   mock_list.owner = &mock_device;
@@ -825,7 +827,7 @@ int main(int argc, char** argv) {
 
   // 7. The overlays left out of the rays' scene: every OVERLAY_PIXEL_SHADERS hash is a shipped pixel shader whose bytes'
   //    CRC32 it is; the game's surface (RS3_Surface_Source3, 141 of the city's G-buffer draws) and decal shaders made on
-  //    WARP are noted by init_pipeline and let go by destroy_pipeline (CONTROL: Base_GM_PBR's, an opaque wall's, not noted).
+  //    the device are noted by init_pipeline and let go by destroy_pipeline (CONTROL: Base_GM_PBR's, an opaque wall's, not noted).
   {
     const std::string census = std::string(argv[1]).substr(0, std::string(argv[1]).find_last_of("\\/") + 1);
     const auto read = [&](uint32_t hash) {

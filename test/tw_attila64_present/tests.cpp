@@ -49,6 +49,7 @@
 #include <string_view>
 #include <vector>
 
+#include "../tw_device.hpp"
 #include "src/games/twattila/attila64_plugin/plugin_block.h"
 #include "src/utils/float16.hpp"
 
@@ -501,21 +502,13 @@ struct D3D11Game {
   uint32_t height = 0;
 };
 
-bool use_warp = true;
 // The plugin's renodx_f7_pack_on_present (plugin cases): called before each Present, its bone pack on this thread with
 // RENODX_F7_PACK=present (fake_plugin.cpp).
 void (*pack_on_present)() = nullptr;
 
-// WARP through its adapter (driver type unknown): ReShade skips a device made with D3D_DRIVER_TYPE_WARP.
 HRESULT CreateD3D11(ID3D11Device** device, ID3D11DeviceContext** context) {
-  ComPtr<IDXGIAdapter> adapter;
-  if (use_warp) {
-    ComPtr<IDXGIFactory4> factory;
-    CreateDXGIFactory2(0, IID_PPV_ARGS(&factory));
-    factory->EnumWarpAdapter(IID_PPV_ARGS(&adapter));
-  }
-  const D3D_DRIVER_TYPE type = use_warp ? D3D_DRIVER_TYPE_UNKNOWN : D3D_DRIVER_TYPE_HARDWARE;
-  return D3D11CreateDevice(adapter.Get(), type, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, device, nullptr, context);
+  return D3D11CreateDevice(tw_test::Adapter().Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION,
+                           device, nullptr, context);
 }
 
 // A device made and released at once (the loader's probe, a plugin's test device).
@@ -744,9 +737,11 @@ int RunD3D11(bool fixed_form, Expect expect, bool pitch8) {
 int RunD3D12() {
   ComPtr<IDXGIFactory4> factory;
   CreateDXGIFactory2(0, IID_PPV_ARGS(&factory));
-  ComPtr<IDXGIAdapter> adapter;
-  if (use_warp) {
-    factory->EnumWarpAdapter(IID_PPV_ARGS(&adapter));
+  // Null-checked: D3D12CreateDevice(nullptr) would take the default adapter.
+  const auto adapter = tw_test::Adapter();
+  if (adapter == nullptr) {
+    Fail("no adapter for D3D12");
+    return 1;
   }
   ComPtr<ID3D12Device> device;
   if (FAILED(D3D12CreateDevice(adapter.Get(), D3D_FEATURE_LEVEL_11_0, IID_PPV_ARGS(&device)))) {
@@ -894,7 +889,6 @@ int main(int argc, char** argv) {
   here = fs::path(exe).parent_path();
   std::vector<std::string_view> args(argv + 1, argv + argc);
   const auto has = [&args](std::string_view what) { return std::ranges::find(args, what) != args.end(); };
-  use_warp = !has("gpu");
   const std::string_view api = args.empty() ? "d3d11" : args[0];
 
   // 1. The game's range, as the loader keeps it before the game thread maps the game.

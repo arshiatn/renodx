@@ -1,5 +1,5 @@
 // mods::shader's native D3D11 injection (PushNativeD3D11Injection, use_native_d3d11_injection: Attila's Fewer Constant
-// Uploads) on WARP with ReShade's command list mocked and the context's Map counted (its vtable slot):
+// Uploads) on the GPU with ReShade's command list mocked and the context's Map counted (its vtable slot):
 // 1. The opt-in is off by default: not taken (false, no map, nothing bound) on a device that never used it; then on.
 // 2. 200 pushes of the same 432 bytes (Attila's ShaderInjectData size): one upload (one WRITE_DISCARD map), 200 binds
 //    (slot 13 cleared before each push, bound again after it at VS, HS, DS, GS and PS, not CS); the bound buffer holds
@@ -14,7 +14,7 @@
 // 6. The latch: the opt-in off after the ring's device used it: still taken there (an upload, the bytes bound), not on
 //    another device that never used it. CONTROL: the ring told it follows no device: not taken (ReShade's push).
 // 7. destroy_device of the ring's device releases it (then not taken with the opt-in off); another device's leaves it.
-// 8. (`hardware`, run.ps1 -Hardware: alone in its own process, so the Map count is never patched in) No regression on
+// 8. (`timing`, run.ps1 -Timing: alone in its own process, so the Map count is never patched in) No regression on
 //    the hardware adapter, flags 0 as the 64-bit port's device: 540 draws a frame into a 3840 x 2160 target, each after
 //    its arm's push. Arm R is ReShade's D3D11 push (d3d11_impl_command_list.cpp push_constants: its copy, a 432-byte
 //    WRITE_DISCARD map, 5 binds); arm F is PushNativeD3D11Injection with the bytes changed 4 times a frame (F(4)) or
@@ -37,6 +37,7 @@
 #include <thread>
 #include <vector>
 
+#include "../tw_device.hpp"
 #include "src/mods/shader.hpp"
 #include "test/tw_particle_history/mock_reshade.hpp"
 
@@ -147,12 +148,12 @@ static ComPtr<ID3DBlob> Compile(const char* source, const char* target) {
 }
 
 int main(int argc, char** argv) {
-  const bool hardware = argc > 1 && std::strcmp(argv[1], "hardware") == 0;
+  const bool timing = argc > 1 && std::strcmp(argv[1], "timing") == 0;
   ComPtr<ID3D11Device> device;
   ComPtr<ID3D11DeviceContext> immediate;
   // Flags 0 on the default adapter in case 8: the 64-bit port's own D3D11CreateDevice.
-  CHECK(SUCCEEDED(D3D11CreateDevice(nullptr, (hardware ? D3D_DRIVER_TYPE_HARDWARE : D3D_DRIVER_TYPE_WARP), nullptr, 0, nullptr,
-                                    0, D3D11_SDK_VERSION, &device, nullptr, &immediate)));
+  CHECK(SUCCEEDED(D3D11CreateDevice(tw_test::Adapter().Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, nullptr, 0,
+                                    D3D11_SDK_VERSION, &device, nullptr, &immediate)));
   Device game_device;
   game_device.native = device;
   mock::CommandList cmd_list;
@@ -165,7 +166,7 @@ int main(int argc, char** argv) {
   shader::shader_injection_size = FLOATS;
   auto& ring = shader::internal::native_injection_ring;
 
-  if (hardware) {
+  if (timing) {
     // 8. The timing follows Microsoft's "Accurately Profiling Direct3D API Calls" (QPC around the calls, an event query
     // and a flush to bound the GPU work) with a frame latency of 2, as IDXGIDevice1::SetMaximumFrameLatency keeps a
     // game's present queue: each frame ends with an event and a Flush, then waits for frame N-2's event outside the timed

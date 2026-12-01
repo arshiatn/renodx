@@ -5,6 +5,8 @@
 #include <array>
 #include <cstdio>
 #include <cstring>
+
+#include "../tw_device.hpp"
 #include "src/games/twattila/frame_generation.hpp"
 static int log_lines = 0;
 extern "C" __declspec(dllexport) void ReShadeLogMessage(void*, int, const char*) { ++log_lines; }
@@ -21,7 +23,7 @@ int main() {
   setvbuf(stdout, nullptr, _IONBF, 0);
   ComPtr<ID3D11Device> device;
   ComPtr<ID3D11DeviceContext> context;
-  CHECK(SUCCEEDED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, &device, nullptr, &context)));
+  CHECK(SUCCEEDED(D3D11CreateDevice(tw_test::Adapter().Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, &device, nullptr, &context)));
   ComPtr<ID3D11Device1> device1;
   CHECK(SUCCEEDED(device.As(&device1)));
   const char* vs = "float4 main(uint id:SV_VertexID):SV_Position{return float4((id==2?3:-1),(id==1?3:-1),0,1);}";
@@ -123,5 +125,5 @@ int main() {
   fg::state.objects = {};
   bridge.fg_hudless_rtv.Reset();
   std::puts("PASS: four real setup failures logged once a streak, backoff, same-device retry, successful HUD-less draw and scRGB intermediate, "
-            "and a kept back buffer dropped before ResizeBuffers on WARP");
+            "and a kept back buffer dropped before ResizeBuffers");
 }

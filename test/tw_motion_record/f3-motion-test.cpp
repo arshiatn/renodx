@@ -7,11 +7,14 @@
 #include <cmath>
 #include <cstdio>
 #include <limits>
+
+#include "../tw_device.hpp"
+
 using Microsoft::WRL::ComPtr;
 void Check(bool good) { if (!good) { puts("FAIL"); ExitProcess(1); } }
 int main() {
   ComPtr<ID3D11Device> device; ComPtr<ID3D11DeviceContext> context;
-  Check(SUCCEEDED(D3D11CreateDevice(nullptr,D3D_DRIVER_TYPE_WARP,nullptr,0,nullptr,0,D3D11_SDK_VERSION,&device,nullptr,&context)));
+  Check(SUCCEEDED(D3D11CreateDevice(tw_test::Adapter().Get(),D3D_DRIVER_TYPE_UNKNOWN,nullptr,0,nullptr,0,D3D11_SDK_VERSION,&device,nullptr,&context)));
   ComPtr<ID3DBlob> code,error;
   HRESULT hr=D3DCompileFromFile(L"f3-motion-test.hlsl",nullptr,D3D_COMPILE_STANDARD_FILE_INCLUDE,"main","cs_5_0",D3DCOMPILE_ENABLE_STRICTNESS,0,&code,&error);
   if(error) puts((char*)error->GetBufferPointer()); Check(SUCCEEDED(hr));
@@ -44,5 +47,5 @@ int main() {
     for(unsigned slot=0;slot<65536*8;++slot) if(data[slot]) { Check(data[slot]==1 && expected.contains(slot/8)); ++count; }
     Check(count==expected.size()); context->Unmap(staging.Get(),0); ++tested;
   }
-  printf("PASS: %u actual MotionRecord WARP cases, normal cells identical; invalid/extreme inputs make no writes\n",tested);
+  printf("PASS: %u actual MotionRecord cases, normal cells identical; invalid/extreme inputs make no writes\n",tested);
 }
