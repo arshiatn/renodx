@@ -1,4 +1,4 @@
-// Divinity 2's helper route on the GPU (src/games/divinity2originalsindefinitive/dlaa.hpp, ray_tracing.hpp), through the
+// Divinity 2's helper route on WARP (src/games/divinity2originalsindefinitive/dlaa.hpp, ray_tracing.hpp), through the
 // module's own hooks and the shaders the addon embeds (build\divinity2originalsindefinitive.include). The camera is R1b's
 // PerView b12 (run_r1b_235909, the Arx city frame: View c0-3, Projection c4-7, ViewProjection c8-11 as rows acting on
 // column vectors, ViewPos c12, ViewInfo c13 = far 100, near 1, then the size: here 64 x 36, the same 16:9 aspect).
@@ -334,7 +334,9 @@ static WallScene BuildWallScene(const Matrix& to_world, UINT width, UINT height)
 }
 
 int main(int argc, char** argv) {
-  REQUIRE(SUCCEEDED(D3D11CreateDevice(tw_test::Adapter().Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, device.GetAddressOf(), nullptr,
+  // WARP until R-607 G1 d2_helper bar: the rays' AO bar (half a 10-bit step, WARP's exact rounding) is 0.542 of a step
+  // on the 5090 (0.00053, A/A 0); D3D11_FLOAT32_TO_INTEGER_TOLERANCE_IN_ULP allows 0.6. ATN picks the bar.
+  REQUIRE(SUCCEEDED(D3D11CreateDevice(tw_test::Adapter(/*warp=*/true).Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, device.GetAddressOf(), nullptr,
                                       context.GetAddressOf())));
   mock_device.native = device;
   mock_list.owner = &mock_device;

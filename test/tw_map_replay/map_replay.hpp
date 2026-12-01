@@ -882,6 +882,8 @@ inline Result Replay(const Stream& stream, const Options& options) {
     if (FAILED(hr)) throw std::runtime_error(std::format("{} failed: 0x{:08x}", what, static_cast<uint32_t>(hr)));
   };
 
+  ComPtr<IDXGIFactory2> factory;
+  check(CreateDXGIFactory1(IID_PPV_ARGS(&factory)), "CreateDXGIFactory1");
   const auto adapter = tw_test::Adapter(options.warp);
   if (adapter == nullptr) throw std::runtime_error("no adapter");
   const D3D_FEATURE_LEVEL level = D3D_FEATURE_LEVEL_11_0;

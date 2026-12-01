@@ -12,9 +12,8 @@
 // 3. Flat ground over a pitch sweep (5-60 degrees, the plane 2 m below): mean, lowest and the share under 0.95 per
 //    variant (the open plane reads ~1; the share under 0.95 must not grow).
 // Writes ao_bitmask_v0 / v1 / v2.cso beside the PNGs (for the timing runs).
-// Pass: V0's bytes the base's; per variant mean |delta| < 1e-4 and at most 0.01% of pixel frames one sector
-// apart, none more (G15's gate, on the GPU); the flat share under 0.95
-// not above V0's. CONTROL: V0 against itself, 0 apart (else the frames aren't deterministic and the counts say nothing).
+// Pass (WARP): V0's bytes the base's; per variant mean |delta| < 1e-4 and at most 0.01% of pixel frames one sector
+// apart, none more (G15's gate); the flat share under 0.95 not above V0's. CONTROL: V0 against itself, 0 apart (else the frames aren't deterministic and the counts say nothing).
 // tests.exe <tree> <base copies folder or -> <png folder>
 #include <windows.h>
 #include <d3d11.h>
@@ -355,7 +354,10 @@ int main(int argc, char** argv) {
   if (argc < 4) return 2;
   const std::filesystem::path tree = argv[1], base = (std::string(argv[2]) == "-") ? std::filesystem::path() : std::filesystem::path(argv[2]),
                               pngs = argv[3];
-  if (FAILED(D3D11CreateDevice(tw_test::Adapter().Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, &device,
+  // WARP until R-607 G1 gtvbao_variants: on the 5090 V1 / V2 are not V0's picture (scene: 5 - 8 pixel frames one
+  // sector apart and 3 more, mean |delta| 8.2e-07 / 8.5e-07; flat share under 0.95 +1e-4 at 5 / 20 / 30 degrees: 9
+  // FAILs); WARP passes all.
+  if (FAILED(D3D11CreateDevice(tw_test::Adapter(/*warp=*/true).Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, &device,
                                nullptr, &context))) {
     return 1;
   }

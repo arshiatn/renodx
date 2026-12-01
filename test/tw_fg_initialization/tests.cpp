@@ -8,6 +8,8 @@
 
 #include "../tw_device.hpp"
 #include "src/games/twattila/frame_generation.hpp"
+// utils/settings.hpp declares the add-on's NAME (addon.cpp defines it): the test exe's own.
+extern "C" __declspec(dllexport) constexpr const char* NAME = "RenoDX FG Initialization Test";
 static int log_lines = 0;
 extern "C" __declspec(dllexport) void ReShadeLogMessage(void*, int, const char*) { ++log_lines; }
 using Microsoft::WRL::ComPtr;
