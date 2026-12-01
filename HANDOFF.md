@@ -1445,15 +1445,18 @@
           CONFIRMED ~184 MiB per RT + RR set until exit -> ATN picks the route. [ ] fx10_ ports T1 + C3 to the master harness,
           then R-605 multi-run mode (same file, one writer). [ ] gpu_trace.ps1 comment text = ATN's.
         - [ ] a3b_ DONE 12-01 (R-604 / PKG-B S2): e8858d870 on a3b_1201 = building row (default 1x = grass) + LOD Caller
-          Trace button + ROW_GRASS slots 24 / 31 + one-time copy; addon64 D3FACF21, F7 6 / 6 PASS. [x] ka3b_ key = FIX FIRST (test regex). [x] fx13_ 32352cb32 (tests PASS, real addon32 OK). [ ] ka3s_ Sonnet final ->
+          Trace button + ROW_GRASS slots 24 / 31 + one-time copy; addon64 D3FACF21, F7 6 / 6 PASS. [x] ka3b_ key = FIX FIRST (test regex). [x] fx13_ 32352cb32 (tests PASS, real addon32 OK). [x] ka3s_ final -> MERGED 09d67249c (addon64 C19F08DA, addon32 656195F0).
           Sonnet -> build32 check -> merge. [ ] G1 / GB8 run checks.
         - [ ] wg0_ G0 DONE 12-01 (R-607): ce65dd4c0 on wgx0_1201; pilot tw_ao_upsample G arm on the 5090 = W arm (13 ok +
-          CONTROLs equal). [x] exe timing G 0.201 / G2 0.198 / W 0.085 s (tiny test: device creation). [x] kwg0_ key = MERGE WITH NITS. [ ] fx12_ fix round + R1 tales_unit G / W run (R-607) -> Sonnet -> merge -> G1-G4.
+          CONTROLs equal). [x] exe timing G 0.201 / G2 0.198 / W 0.085 s (tiny test: device creation). [x] kwg0_ key = MERGE WITH NITS. [x] fx12_ 59471b67e (R1 G = W, torch_traced bit-exact on the 5090). [x] kwgs_ final MERGE WITH NITS. [ ] fx15_ last fixes + -NoLock run -> merge -> G1-G4.
         - [ ] fx9_ DONE 12-01 (R-200 / bf2_): 63f084e5d; b4 trace NOT PROVEN (trace runs before our bind). [x] fx11_
-          one-frame bind-time check + WH2 run = PROVEN f0f2025be (4 facts, DLAA ran on a matching helper). [x] kf2s_ final MERGE WITH NITS. [ ] fx14_ NITs -> merge bf2_.
+          one-frame bind-time check + WH2 run = PROVEN f0f2025be (4 facts, DLAA ran on a matching helper). [x] kf2s_ final MERGE WITH NITS. [x] fx14_ NITs 36c06a62d -> bf2_1201 MERGED 12-01 (merged build below).
         - [ ] h1m_ DONE 12-01 (R-610 H1 / PKG-A M01): helper_ab_1201 47d6dd064 + 0f4894bfa, helper 8138B239; first request
-          cold 1665 ms -> warm 118 ms, 46 real starts PASS. [ ] kh1m_ key -> Sonnet -> GA1-GA6 + GL-a -> merge.
+          cold 1665 ms -> warm 118 ms, 46 real starts PASS. [x] kh1m_ key MERGE WITH NITS (4 SHOULD). [ ] fx16_ fix round + real 20 + 20 -> Sonnet -> H2; atn-mods at H7 after the gates.
         - [x] plan_check.py: an edited continuation line now takes its box's id from the box head above (false 'no id' twice 12-01).
+        - [ ] fx10_ DONE 12-01 (R-611 / R-605): master harness has T1 + C3 (build 4B6009AD not run yet); u1o_ list as 4 lanes
+          = 4.3 min at 18 % GPU busy vs 11.8 min at 7 %, bytes equal, verdict PASS. [ ] harness lines merge, bf6_ / u0 lanes,
+          master first GPU arm, helper multi-set mode.
 ## Working with ATN
 - Very short answers, short code comments. Deliver changed files as a zip in `C:\Users\arshi\Downloads` (game folder
   at the zip root). Never push upstream. ATN tests in game and sends `ReShade.log` (next to `Ryse.exe`).
