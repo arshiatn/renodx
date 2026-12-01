@@ -1474,7 +1474,7 @@
           program order (R-614 / R-618 / R-623), E sampler weights (R-622, R-625?), F control (R-622). [ ] R-619 ATN
           (exposure 1.7x). [ ] gpu5_ run2.ps1 denied -> ATN. [x] sr1_ R-617 8abbc9239 (A 0 on the 5090). [x] ksr1_ MERGE WITH NITS. [ ] fx24_ NITs + R-634 -> Sonnet final -> merge. [ ] sr2_ R-633 (WH1 / WH2 same precise class). [x] ov1_ R-625 = the test's identity matrix puts reads on a texel edge; not ours, not visible. [ ] zb2_ applies the test fix. [ ] the rest by plan.
         - [ ] R-631 4K census done (66 tests: A 42 / B 27 / C 11): zb2_ / zb3_ / zb4_ batches running; Z1 after G1, Z5 with
-          the WARP moves; U (4 upstream tests) = ATN 12-01: not ours, leave them. gpu5_ run2: ATN go for one unchanged retry (12-01).
+          the WARP moves; U (4 upstream tests) = ATN 12-01: not ours, leave them. gpu5_ run2: the retry was denied again by the hook; dropped (small sizes), its arms go into the 4K R-622 round and fx24_'s R-634 run.
 ## Working with ATN
 - Very short answers, short code comments. Deliver changed files as a zip in `C:\Users\arshi\Downloads` (game folder
   at the zip root). Never push upstream. ATN tests in game and sends `ReShade.log` (next to `Ryse.exe`).
