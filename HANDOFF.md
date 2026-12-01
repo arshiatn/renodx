@@ -22049,7 +22049,19 @@ heading text are in HANDOFF_ARCHIVE.md)
           8 (must-BOIL control + floor determinism), 10 (judge_c6 + k_table builder), 11 (iq_spatial v2 fresh-seed proof).
           Coordinator rulings -> unified_pt.md addendum 12-01: decision bound = 5.00 SE family-wise (3 SE info); EXACT
           declared from geometry; U0b A/A stills only; day1 / night1 need a w10 recording mode (U2) -> u0a1b_ builds it.
-          [ ] u0a1b_ (Opus High, GPU lock) u0a1_ side on u0a1_1201 + [ ] u0a2b_ (Opus High, CPU) u0a2_ side -> key again.
+          [ ] u0a1b_ (Opus High, GPU lock) u0a1_ side on u0a1_1201 RUNNING.
+          [x] u0a2b_ DONE (~30 min CPU, scratch\u0a2b_\handback.md; u0a2_ unchanged): all 9 items. MUST 11 iq_spatial v2 fresh
+          seeds 9000-9007 4K PASS 79 / 79 (pinned b10129fd first; max z 2.36, no RESOLUTION clause needed). MUST 5 domain_check
+          w10 replica HOLDS 0 ulp D1 / D2 / D3 on grey + 8 saturated ramps; round-1 replica 10-62 % off (control). MUST 6 one
+          truth per view (.shown.f32, sha in metrics); MUST 7 rules pin covers all imports (+ flip_numpy / flip_tool / masks);
+          MUST 8 must-BOIL cells (D1 cornell DLAA + Q) + floor repeat, VOID if no BOIL; MUST 10 judge_c6 declared EXACT, 5.00
+          SE, k_table.py builder. U0b sizes: trimmed all views 198 runs 30.1 GB ~50 min; scenes only 92 / 15.1 GB / ~23 min.
+          Dry runs refuse only on unfilled pins. Deviations: (1) no scene-mode fault switch in w10 -> sent to u0a1b_; (2) pixel
+          set = truth > 0 only (cornell truth 53 % exact 0) -> KEY JUDGES: RR bleeds up to 676 nits into truth-0 pixels;
+          (3) trimmed Q cells without A' use 4 dof (b_B 7.10); (5) floor determinism rule = bit-equal or within 0.1 of A/A
+          floor (ours); (6) assumed names k_exact_regions / _ctl list -> sent to u0a1b_. Rules shas after key: u0_verdict
+          52bb86b1, k_table f9bf0c39. Coord still owes: u0b_scope, truth_indirect, open-plane scene, K-U0a gate line.
+          [ ] key again over u0a1b_ + u0a2b_ when u0a1b_ is done.
           [x] ATN 12-01 ~11:0x: (1) 'install them yourself' (Sol 1.3.40 + PerfFix 7.7.1) + a new bench (yes: new baseline);
           (2) PFP0 arm YES, on the newest versions; (3) ATN sent Caesar EVERYTHING (11-24 package + notes); ATN STARTED the
           Fable lcr critic (with the version-gap section); c2 timing / Nsight jobs run ALONE (coord suggestion, ATN yes).
