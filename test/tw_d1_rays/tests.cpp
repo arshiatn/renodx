@@ -353,14 +353,33 @@ static float Largest(const std::vector<Float4>& a, const std::vector<Float4>& b)
   return worst;
 }
 
-// Items 4 and 8's exact compares: at 4K the 5090 draws the game's sun pass one of two ways now and then (the same
-// inputs 0.00113 apart on 4.7 % of the pixels; 3 of 124 draws in a row in zb1_'s probe, 12-01), so the pair is drawn
-// again until both came the same way (8 tries); different inputs never match.
-template <typename A, typename B>
-static float LargestSameWay(const A& draw_a, const B& draw_b) {
-  float smallest = Largest(draw_a(), draw_b());
-  for (int i = 1; i < 8 && smallest != 0.f; ++i) smallest = std::min(smallest, Largest(draw_a(), draw_b()));
-  return smallest;
+// Items 4, 5 and 8: ours against a reference, both through the game's sun pass. NVIDIA's driver (RTX 5090, 12-01) swaps
+// between two compiled variants of that pass at whole draws (its refactoringAllowed lets the driver fold the camera's
+// add and subtract before the view vector away; the specular pow, exponent up to 255, amplifies it; with specular off
+// both agree): the same inputs come out 0.00112641 apart on 4.7 % of the pixels in 1-15 % of the draws (R-641; fx28_'s
+// CPU float emulation: the fold, not FMA fusion, moves the same pixels). So the reference is drawn before and after
+// ours; only a proven flip (those two unequal) draws the three again (8 tries), otherwise ours is judged on that try.
+template <typename Ours, typename Reference>
+static float LargestSameWay(const char* item, const Ours& draw_ours, const Reference& draw_reference) {
+  float first = 0.f;
+  float first_flip = 0.f;
+  for (int tries = 1; tries <= 8; ++tries) {
+    const auto before = draw_reference();
+    const float largest = Largest(draw_ours(), before);
+    const float flip = Largest(before, draw_reference());
+    if (tries == 1) {
+      first = largest;
+      first_flip = flip;
+    }
+    if (flip == 0.f) {
+      std::printf("   %s: %d tries of reference, ours, reference; the first: ours %.3g apart, the references %.3g\n", item, tries,
+                  first, first_flip);
+      return largest;
+    }
+  }
+  std::printf("   %s: the references never came the same way in 8 tries (the first: ours %.3g apart, the references %.3g)\n",
+              item, first, first_flip);
+  return INFINITY;
 }
 
 // Random G-buffer contents (R32F linear depth, RG32F encoded normals, RGBA8 colours), a few sky pixels.
@@ -718,7 +737,7 @@ int main(int argc, char** argv) {
     const auto filter = SunPass(lit_inputs, no_occlusion.Get(), filter_view.Get());
     const auto red = SunPass(lit_inputs, no_occlusion.Get(), make(red_alone).Get());
     const auto unshadowed = SunPass(lit_inputs, no_occlusion.Get(), make(ones).Get());
-    const float ours = LargestSameWay([&] { return SunPass(lit_inputs, no_occlusion.Get(), View(mask.Get()).Get()); },
+    const float ours = LargestSameWay("4", [&] { return SunPass(lit_inputs, no_occlusion.Get(), View(mask.Get()).Get()); },
                                       [&] { return SunPass(lit_inputs, no_occlusion.Get(), filter_view.Get()); });
     std::printf("4. shadow mask: %zu of %zu bytes unlike the filter's form; the game's sun pass from it against from that form: largest\n"
                 "   difference %.3g; controls: the visibility in red alone %.3g, no shadow %.3g\n",
@@ -755,14 +774,16 @@ int main(int argc, char** argv) {
     const auto average_texture = Texture(DXGI_FORMAT_R32G32B32A32_FLOAT, WIDTH / 2, HEIGHT / 2, D3D11_BIND_SHADER_RESOURCE, average.data(), (WIDTH / 2) * 16);
     const std::vector<uint8_t> ones(WIDTH * HEIGHT * 4, 255);
     const auto unshadowed = View(Texture(DXGI_FORMAT_R8G8B8A8_UNORM, WIDTH, HEIGHT, D3D11_BIND_SHADER_RESOURCE, ones.data(), WIDTH * 4).Get());
-    const auto from_ours = SunPass(lit_inputs, View(ours.Get()).Get(), unshadowed.Get());
-    const auto from_average = SunPass(lit_inputs, View(average_texture.Get()).Get(), unshadowed.Get());
+    const auto average_view = View(average_texture.Get());
+    const auto from_average = SunPass(lit_inputs, average_view.Get(), unshadowed.Get());
     const auto from_stretched = SunPass(lit_inputs, View(stretched.Get()).Get(), unshadowed.Get());
+    const float from_ours = LargestSameWay("5", [&] { return SunPass(lit_inputs, View(ours.Get()).Get(), unshadowed.Get()); },
+                                           [&] { return SunPass(lit_inputs, average_view.Get(), unshadowed.Get()); });
     std::printf("5. ambient occlusion: texels against the 2 x 2 averages, largest difference %.3g; the game's sun pass from ours against from\n"
                 "   the averages: %.3g; control (the texel step without the sizes) %.3g\n",
-                worst, Largest(from_ours, from_average), Largest(from_stretched, from_average));
+                worst, from_ours, Largest(from_stretched, from_average));
     CHECK(worst <= 1e-3);
-    CHECK(Largest(from_ours, from_average) <= 2e-3f);
+    CHECK(from_ours <= 2e-3f);
     CHECK(Largest(from_stretched, from_average) > 2e-2f);
   }
 
@@ -924,7 +945,7 @@ int main(int argc, char** argv) {
       inputs.per_frame = per_frame;
       return SunPass(inputs, no_occlusion.Get(), unshadowed.Get());
     };
-    const float ours = LargestSameWay([&] { return with_frame(frame_copy); }, [&] { return with_frame(zeroed_buffer); });
+    const float ours = LargestSameWay("8", [&] { return with_frame(frame_copy); }, [&] { return with_frame(zeroed_buffer); });
     const auto reference = with_frame(zeroed_buffer);
     const auto game = with_frame(Constants(PER_FRAME_FULL));
     std::printf("8. PerFrame without the ambient: bytes as R1's with the sky and ground zeroed %d; the game's sun pass from it against\n"

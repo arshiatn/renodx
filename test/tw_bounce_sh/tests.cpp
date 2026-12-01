@@ -14,8 +14,9 @@
 //     them, the resolve (32 static frames) -> denoiser (off; beta 0 / 0.5 / 1) -> apply against the exact per-pixel F:
 //     mean shift, error, detail, beside the scalar (the row off); the helper's pinned form (A 0, g 1.2 m1) after a
 //     wide filter and its rewrite (NRD and rt_nrd_finish's stand-in), denoiser off (B2 / B4's chain). Picks beta at
-//     b = 4, m 0.35 (the largest within 1%; none: 0, numbers printed as look-risk). The quadrature on the GPU; the
-//     statistics over every 15th pixel each way (36,864, 9 x the 64 x 64 patch's), every pixel's output checked finite.
+//     b = 4, m 0.35 (the largest within 1%; none: 0, numbers printed as look-risk). The quadrature and the wide filter
+//     on the GPU, each against the CPU in doubles at 256 points; the statistics over every 15th pixel each way (36,864,
+//     9 x the 64 x 64 patch's), every pixel's output checked finite.
 //   5 the rewrite last: a history with another g and Y: after the resolve and after the denoiser Y(n0) = Y0.
 //   6 bumpy normals (Full scalar vs Quarter scalar and Quarter + SH, printed); guards: rgb0 0, huge g, back-facing pixel
 //     normals, grazing light (the gain cap), a thin pole in front of the lit wall (the trace exact at n0); the _ms
@@ -37,13 +38,11 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
-#include <execution>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
 #include <memory>
 #include <numbers>
-#include <numeric>
 #include <random>
 #include <string>
 #include <utility>
@@ -294,7 +293,10 @@ std::vector<std::array<uint32_t, 4>> ReadBack(const Texture& from, UINT level = 
   device->CreateTexture2D(&desc, nullptr, &staging);
   context->CopySubresourceRegion(staging.Get(), 0, 0, 0, 0, source.Get(), subresource, nullptr);
   D3D11_MAPPED_SUBRESOURCE mapped = {};
-  context->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &mapped);
+  if (const HRESULT mapped_result = context->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &mapped); FAILED(mapped_result)) {
+    std::printf("texture %u x %u format %d not read back (Map 0x%08lX)\n", width, height, from.format, static_cast<unsigned long>(mapped_result));
+    std::exit(4);
+  }
   const UINT bytes = TexelBytes(from.format);
   const bool halves = (from.format == DXGI_FORMAT_R16G16B16A16_FLOAT || from.format == DXGI_FORMAT_R16_FLOAT);
   std::vector<std::array<uint32_t, 4>> texels(size_t{width} * height);
@@ -907,7 +909,10 @@ GpuBuffer MakeBuffer(size_t count, const std::vector<std::array<float, 4>>* data
 std::vector<std::array<float, 4>> ReadBuffer(const GpuBuffer& from, size_t count) {
   context->CopyResource(from.staging.Get(), from.buffer.Get());
   D3D11_MAPPED_SUBRESOURCE mapped = {};
-  context->Map(from.staging.Get(), 0, D3D11_MAP_READ, 0, &mapped);
+  if (const HRESULT mapped_result = context->Map(from.staging.Get(), 0, D3D11_MAP_READ, 0, &mapped); FAILED(mapped_result)) {
+    std::printf("buffer of %zu float4s not read back (Map 0x%08lX)\n", count, static_cast<unsigned long>(mapped_result));
+    std::exit(4);
+  }
   std::vector<std::array<float, 4>> values(count);
   std::memcpy(values.data(), mapped.pData, count * 16);
   context->Unmap(from.staging.Get(), 0);
@@ -1358,6 +1363,8 @@ std::string ConfigName(size_t config) {
 struct ChainResult {
   std::array<Stats, CONFIGS> stats;
   bool finite = true;
+  double truth_worst = 0;   // the GPU's float truth against the sums in doubles (256 normals a field)
+  double filter_worst = 0;  // the GPU's wide filter against the same sums in doubles (256 texels a filter)
 };
 
 // Item 4's statistics: every 15th pixel each way (a 15 x 15 block's centre: 256 x 144 = 36,864 samples, 9 times the
@@ -1378,6 +1385,47 @@ void main(uint2 pixel : SV_DispatchThreadID) {
   const float4 value = t_output.Load(int3(pixel, 0));
   if (!all(isfinite(value.rgb))) InterlockedAdd(u_non_finite[0].x, 1u);
   if (all(pixel % STRIDE == STRIDE / 2u)) u_samples[(pixel.y / STRIDE) * (width / STRIDE) + (pixel.x / STRIDE)] = value;
+}
+)";
+
+// Item 4's helper filter on the GPU (WIDE_FILTER, a thread a texel, floats): rgb0 and g = 1.2 m1 averaged over the
+// texels within the radius by their Gaussian (`t_spatial` by offset, 0 outside) x the normals' facing^8.
+ComPtr<ID3D11ComputeShader> wide_filter;
+constexpr const char* WIDE_FILTER = R"(
+StructuredBuffer<float4> t_normals : register(t0);  // n0, view space
+StructuredBuffer<float4> t_light : register(t1);    // F0 rgb
+StructuredBuffer<float4> t_m1 : register(t2);       // m1, view space
+StructuredBuffer<float4> t_spatial : register(t3);  // x: the Gaussian by offset, (2 reach + 1)^2
+RWStructuredBuffer<float4> u_light : register(u0);
+RWStructuredBuffer<float4> u_g : register(u1);
+cbuffer wide_filter : register(b0) { uint width; uint height; int reach; }
+[numthreads(8, 8, 1)]
+void main(uint2 texel : SV_DispatchThreadID) {
+  if (any(texel >= uint2(width, height))) return;
+  const uint t = (texel.y * width) + texel.x;
+  const float3 n = t_normals[t].xyz;
+  const int side = (2 * reach) + 1;
+  float3 rgb = 0.f;
+  float3 g = 0.f;
+  float weights = 0.f;
+  for (int dy = -reach; dy <= reach; ++dy) {
+    const int jy = int(texel.y) + dy;
+    if (jy < 0 || jy >= int(height)) continue;
+    for (int dx = -reach; dx <= reach; ++dx) {
+      const int jx = int(texel.x) + dx;
+      const float spatial = t_spatial[((dy + reach) * side) + dx + reach].x;
+      if (jx < 0 || jx >= int(width) || spatial == 0.f) continue;
+      const uint j = (uint(jy) * width) + uint(jx);
+      const float facing = max(dot(n, t_normals[j].xyz), 0.f);
+      const float facing4 = facing * facing * facing * facing;
+      const float weight = spatial * facing4 * facing4;
+      rgb += t_light[j].rgb * weight;
+      g += t_m1[j].xyz * (1.2f * weight);
+      weights += weight;
+    }
+  }
+  u_light[t] = float4(rgb / weights, 0.f);
+  u_g[t] = float4(g / weights, 0.f);
 }
 )";
 
@@ -1403,15 +1451,35 @@ ChainResult ChainCheck(const Passes& on, double strength, UINT scale, const std:
   }
   const GpuBuffer samples = MakeBuffer(STAT_SAMPLES);
   const GpuBuffer non_finite = MakeBuffer(1);
-  std::vector<UINT> rows(th);
-  std::iota(rows.begin(), rows.end(), 0u);
+  std::vector<std::array<float, 4>> n0_floats(texels);
+  for (size_t t = 0; t < texels; ++t) n0_floats[t] = Float4(n0[t], 0);
+  const GpuBuffer n0_buffer = MakeBuffer(texels, &n0_floats);
+  const std::array<GpuBuffer, 2> filtered = {MakeBuffer(texels), MakeBuffer(texels)};
+  // The spot checks' 256 sampled normals and 256 texels, evenly through the rows.
+  constexpr size_t SPOTS = 256;
   ChainResult result;
   for (const Field& field : fields) {
     std::vector<double> truth(STAT_SAMPLES);
     const auto at_samples = Project(field, sampled_normals);
     for (size_t s = 0; s < STAT_SAMPLES; ++s) truth[s] = Luminance(at_samples[s].f0);
+    // The GPU's float truth against the base's CPU Truth (Y x the cosine summed in doubles), relative to their mean.
+    double truth_error = 0;
+    double truth_mean = 0;
+    for (size_t k = 0; k < SPOTS; ++k) {
+      const size_t s = (k * (STAT_SAMPLES / SPOTS)) + (STAT_SAMPLES / SPOTS / 2);
+      double sum = 0;
+      for (size_t d = 0; d < field.direction.size(); ++d) sum += field.y[d] * std::max(0.0, Dot(sampled_normals[s], field.direction[d]));
+      const double cpu_truth = sum * field.dw / PI;
+      truth_error = std::max(truth_error, std::abs(truth[s] - cpu_truth));
+      truth_mean += cpu_truth / SPOTS;
+    }
+    if (truth_mean > 1e-9) result.truth_worst = std::max(result.truth_worst, truth_error / truth_mean);
     const auto moments = Project(field, n0_in_fields);
     const auto [light, stored] = InjectedMoments(moments);
+    std::vector<std::array<float, 4>> m1_in_view(texels);
+    for (size_t t = 0; t < texels; ++t) m1_in_view[t] = Float4(ToView(moments[t].m1), 0);
+    const GpuBuffer light_buffer = MakeBuffer(texels, &light);
+    const GpuBuffer m1_buffer = MakeBuffer(texels, &m1_in_view);
     const auto measure = [&](size_t config, bool denoised, float directional, float beta) {
       chain.lb.directional = directional;
       chain.lb.transport = beta;
@@ -1471,34 +1539,53 @@ ChainResult ChainCheck(const Passes& on, double strength, UINT scale, const std:
           spatial[(static_cast<size_t>(dy + reach) * side) + dx + reach] = (d2 > (radius * radius) + 1e-9) ? 0 : std::exp(-d2 / (2 * sigma * sigma));
         }
       }
-      std::vector<std::array<float, 4>> filtered_light(texels);
-      std::vector<std::array<float, 4>> filtered_g(texels);
-      std::for_each(std::execution::par, rows.begin(), rows.end(), [&](UINT ty) {
-        for (UINT tx = 0; tx < tw; ++tx) {
-          const size_t t = (size_t{ty} * tw) + tx;
-          std::array<double, 3> rgb = {};
-          V3 g;
-          double weights = 0;
-          for (int dy = -reach; dy <= reach; ++dy) {
-            const int jy = static_cast<int>(ty) + dy;
-            if (jy < 0 || jy >= static_cast<int>(th)) continue;
-            for (int dx = -reach; dx <= reach; ++dx) {
-              const int jx = static_cast<int>(tx) + dx;
-              const double spatial_weight = spatial[(static_cast<size_t>(dy + reach) * side) + dx + reach];
-              if (jx < 0 || jx >= static_cast<int>(tw) || spatial_weight == 0) continue;
-              const size_t j = (static_cast<size_t>(jy) * tw) + jx;
-              const double facing = std::max(Dot(n0[t], n0[j]), 0.0);
-              const double facing4 = facing * facing * facing * facing;
-              const double weight = spatial_weight * facing4 * facing4;
-              for (size_t c = 0; c < 3; ++c) rgb[c] += moments[j].f0[c] * weight;
-              g = g + (ToView(moments[j].m1) * (1.2 * weight));
-              weights += weight;
-            }
+      std::vector<std::array<float, 4>> spatial_floats(spatial.size());
+      for (size_t k = 0; k < spatial.size(); ++k) spatial_floats[k] = {static_cast<float>(spatial[k]), 0.f, 0.f, 0.f};
+      const GpuBuffer spatial_buffer = MakeBuffer(spatial_floats.size(), &spatial_floats);
+      const std::array<uint32_t, 4> filter_constants = {tw, th, static_cast<uint32_t>(reach), 0};
+      SetConstants(0, filter_constants.data(), sizeof(filter_constants));
+      Dispatch(wide_filter.Get(), {n0_buffer.srv.Get(), light_buffer.srv.Get(), m1_buffer.srv.Get(), spatial_buffer.srv.Get()},
+               {filtered[0].uav.Get(), filtered[1].uav.Get()}, (tw + 7) / 8, (th + 7) / 8);
+      const auto filtered_light = ReadBuffer(filtered[0], texels);
+      const auto filtered_g = ReadBuffer(filtered[1], texels);
+      // 256 texels of it against the same sums in doubles (the filter as it ran on the CPU before), relative to the
+      // texels' mean largest component.
+      double filter_error = 0;
+      double filter_mean = 0;
+      for (size_t k = 0; k < SPOTS; ++k) {
+        const size_t t = (k * (texels / SPOTS)) + (texels / SPOTS / 2);
+        const int ty = static_cast<int>(t / tw);
+        const int tx = static_cast<int>(t % tw);
+        std::array<double, 3> rgb = {};
+        V3 g;
+        double weights = 0;
+        for (int dy = -reach; dy <= reach; ++dy) {
+          const int jy = ty + dy;
+          if (jy < 0 || jy >= static_cast<int>(th)) continue;
+          for (int dx = -reach; dx <= reach; ++dx) {
+            const int jx = tx + dx;
+            const double spatial_weight = spatial[(static_cast<size_t>(dy + reach) * side) + dx + reach];
+            if (jx < 0 || jx >= static_cast<int>(tw) || spatial_weight == 0) continue;
+            const size_t j = (static_cast<size_t>(jy) * tw) + jx;
+            const double facing = std::max(Dot(n0[t], n0[j]), 0.0);
+            const double facing4 = facing * facing * facing * facing;
+            const double weight = spatial_weight * facing4 * facing4;
+            for (size_t c = 0; c < 3; ++c) rgb[c] += moments[j].f0[c] * weight;
+            g = g + (ToView(moments[j].m1) * (1.2 * weight));
+            weights += weight;
           }
-          filtered_light[t] = {static_cast<float>(rgb[0] / weights), static_cast<float>(rgb[1] / weights), static_cast<float>(rgb[2] / weights), 0.f};
-          filtered_g[t] = Float4(g * (1 / weights), 0);
         }
-      });
+        const std::array<double, 6> cpu = {rgb[0] / weights, rgb[1] / weights, rgb[2] / weights, g.x / weights, g.y / weights, g.z / weights};
+        const std::array<float, 6> gpu = {filtered_light[t][0], filtered_light[t][1], filtered_light[t][2], filtered_g[t][0], filtered_g[t][1],
+                                          filtered_g[t][2]};
+        double largest = 0;
+        for (size_t c = 0; c < cpu.size(); ++c) {
+          filter_error = std::max(filter_error, std::abs(gpu[c] - cpu[c]));
+          largest = std::max(largest, std::abs(cpu[c]));
+        }
+        filter_mean += largest / SPOTS;
+      }
+      if (filter_mean > 1e-9) result.filter_worst = std::max(result.filter_worst, filter_error / filter_mean);
       ResetHistory(&chain);
       chain.lb.directional = 1.f;
       Inject(&chain, on, filtered_light, filtered_g, 2.f, 32);
@@ -1521,10 +1608,14 @@ void ChainChecks(const Passes& on) {
   std::array<double, 3> beta_shift = {};
   std::array<double, 3> helper_worst = {};
   bool finite = true;
+  double truth_worst = 0;
+  double filter_worst = 0;
   for (double strength : {0.15, 0.35, 0.6}) {
     for (UINT scale : {2u, 4u, 8u}) {
       const ChainResult result = ChainCheck(on, strength, scale, fields);
       finite = finite && result.finite;
+      truth_worst = std::max(truth_worst, result.truth_worst);
+      filter_worst = std::max(filter_worst, result.filter_worst);
       std::printf("   m %.2f, b %u%s\n", strength, scale, (strength > 0.5) ? " (printed, no pass rule)" : "");
       for (size_t c = 0; c < CONFIGS; ++c) {
         const Stats& stats = result.stats[c];
@@ -1545,6 +1636,11 @@ void ChainChecks(const Passes& on) {
     }
   }
   Verdict(finite, "  every output finite");
+  // Floats against doubles; the bar 1e-4 of the mean is under the shifts' printed 0.01 %.
+  Verdict(truth_worst <= 1e-4, "  the GPU's truth (floats) against the CPU's in doubles, 256 normals a field: largest %.2e of the mean (bar 1e-4)",
+          truth_worst);
+  Verdict(filter_worst <= 1e-4, "  the GPU's wide filter (floats) against the CPU's in doubles, 256 texels a filter: largest %.2e of the mean (bar 1e-4)",
+          filter_worst);
   std::printf("   beta at b 4, m 0.35 (denoiser on): shift %+.2f%% / %+.2f%% / %+.2f%% at 0 / 0.5 / 1 -> ", 100 * beta_shift[0],
               100 * beta_shift[1], 100 * beta_shift[2]);
   if (chosen >= 0) {
@@ -1904,7 +2000,8 @@ int main(int argc, char** argv) {
   };
   project = compute_shader(Compile(PROJECT, "project", attila_folder, {}, "cs_5_0"));
   gather = compute_shader(Compile(GATHER, "gather", attila_folder, {{"STRIDE", std::to_string(STAT_STRIDE) + "u"}}, "cs_5_0"));
-  if (!inject || !copy || !project || !gather) return 3;
+  wide_filter = compute_shader(Compile(WIDE_FILTER, "wide_filter", attila_folder, {}, "cs_5_0"));
+  if (!inject || !copy || !project || !gather || !wide_filter) return 3;
 
   // Attila's passes: the build before's, these sources as built (checked against the build's), with the define.
   std::array<std::vector<char>, 9> before_code;

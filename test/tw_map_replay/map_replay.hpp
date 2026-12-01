@@ -913,7 +913,9 @@ inline Result Replay(const Stream& stream, const Options& options) {
     throw std::runtime_error("the device lacks constant buffer offsetting or NO_OVERWRITE on constant buffers");
   }
 
-  // The window and its flip-model swap chain at the display's size (the game presents flip, sync interval 0 here).
+  // The window and its flip-model swap chain at the display's size (the game presents flip, sync interval 0 here). The
+  // timed replay tool (map_replay.cpp) presents at this size too since 12-01 (its present 0.82 -> 1.03 ms): render_mt
+  // baselines from before then were at 320 x 180.
   constexpr UINT WINDOW_WIDTH = 3840;
   constexpr UINT WINDOW_HEIGHT = 2160;
   const HINSTANCE instance = GetModuleHandleW(nullptr);

@@ -379,8 +379,8 @@ int main(int argc, char** argv) {
     const double moved_x = ((after[0] / after[3]) - (before[0] / before[3])) * 0.5 * WIDTH;
     const double moved_y = ((after[1] / after[3]) - (before[1] / before[3])) * 0.5 * HEIGHT;
     std::printf("camera: a point moved %.4f, %.4f px by the jitter %.2f, %.2f\n", moved_x, moved_y, jitter[0], jitter[1]);
-    // The float rows' rounding is a share of the screen, so its pixels grow with the width: 1e-3 px at 64 wide.
-    CHECK(std::abs(moved_x - jitter[0]) < 1e-3 * WIDTH / 64 && std::abs(moved_y - jitter[1]) < 1e-3 * WIDTH / 64);
+    // CPU math on the uploaded float rows (the same on every device): 1.5e-3 px off at 3840 x 2160, the bar 5e-3 px.
+    CHECK(std::abs(moved_x - jitter[0]) < 5e-3 && std::abs(moved_y - jitter[1]) < 5e-3);
     // The point back from its jittered clip position through the kept inverse (floats, as the shaders and the helper read
     // it); CONTROL: the unjittered view-projection's inverse misses it by the jitter's footprint.
     const auto recovered_by = [&](const Matrix& inverse) {
@@ -2059,10 +2059,10 @@ int main(int argc, char** argv) {
                 position_worst, normal_worst, albedo_worst, scale_worst, previous_worst, distance_worst, unjittered_worst, world_normal_worst,
                 own_camera_least);
     // The jitter's footprint shrinks with the pixels (1.75e-3 at 256 wide, 1.2e-4 here): the positions' bar 2e-5 (it was
-    // 1e-4), the control over twice it. The last frame's pixel: its float rounding is a share of the screen, 1e-2 px at
-    // 256 wide.
+    // 1e-4), the control over twice it. The last frame's pixel through the kept float rows: 0.0120 px off on the 5090,
+    // 0.0123 on WARP at 3840 x 2160, the bar 0.03 px.
     CHECK(position_worst < 2e-5 && normal_worst < 2e-3 && albedo_worst < 1e-6 && scale_worst < 1e-4);
-    CHECK(previous_worst < 1e-2 * GI_WIDTH / 256 && distance_worst < 1e-3);
+    CHECK(previous_worst < 0.03 && distance_worst < 1e-3);
     CHECK(unjittered_worst > 5e-5 && world_normal_worst > .1 && own_camera_least > 1.);
     rows = {};
     dlaa::screen_effects = false;

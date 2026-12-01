@@ -4,8 +4,8 @@
 # build32). Reads build\ and build32\ of this repository.
 # -Items: which items (e.g. 24; all: 123456; t alone: the passes' time). The run holds a shared ticket of tools/tw's GPU
 # lock (t: the whole lock; -Lock: another lock file; '' = the default gpu_job.lock ticket). -Warp (or
-# RENODX_TW_TEST_WARP=1): on WARP (CPU), no lock. -NoLock: the caller already holds the GPU lock (gpu_lock.py has no
-# re-entry: it would wait on itself).
+# RENODX_TW_TEST_WARP=1): on WARP (CPU), no lock; impractical at 3840 x 2160 (WARP draws item 4's 252 chains on the
+# CPU). -NoLock: the caller already holds the GPU lock (gpu_lock.py has no re-entry: it would wait on itself).
 param([string]$Before, [string]$Items = '123456', [string]$Lock = '', [switch]$Warp, [switch]$NoLock)
 $ErrorActionPreference = 'Stop'
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
