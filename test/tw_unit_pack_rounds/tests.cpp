@@ -1,6 +1,7 @@
 // Attila's unit motion when the game packs its soldiers' bones more than once a frame (twattila/object_motion.hpp and
-// motion_unit_records.cs; graphics_hooks.hpp's PackAnimations calls FlushUnitRecords first) on WARP, through the addon's
-// own draw, record and resolve code with its built shaders and the game's weightedcommon vs30_main (0x5F9CD405).
+// motion_unit_records.cs; graphics_hooks.hpp's PackAnimations calls FlushUnitRecords first) on the GPU, through the
+// addon's own draw, record and resolve code with its built shaders and the game's weightedcommon vs30_main
+// (0x5F9CD405).
 // The game's main pass packs soldiers into its animation pages, draws them, and packs again into the same pages until all
 // are drawn (graphics_hooks.hpp). A paused battle: nothing moves, so every soldier's motion must be 0.
 // 1. Two packs on one page, soldier A at row 0, then soldier B (another pose) at row 0: A and B 0 px, with the pack hook
@@ -26,9 +27,9 @@
 // With RENODX_TW_MOTION_DUMP=<file> every read frame's motion targets go into <file> byte for byte (old vs new builds;
 // /DBEFORE_RINGS leaves out the rings' checks for the header before them).
 // Then the fix's cost timed: on the game's thread the texture write check and the pack hook, and a pack round's records on
-// 10 pages on the CPU and the GPU (timestamps: real numbers with `hardware` only).
+// 10 pages on the CPU and the GPU (timestamps: real numbers on the GPU, not with RENODX_TW_TEST_WARP=1).
 // Built with /DGAME_CALLS_ONLY the game's calls alone reach the addon (no write event, no pack hook), as before the fix.
-// tests.exe <the built shaders' folder (motion_unit_*.cso)> <the game's shaders' folder (0x5F9CD405.vs_4_0.cso)> [hardware]
+// tests.exe <the built shaders' folder (motion_unit_*.cso)> <the game's shaders' folder (0x5F9CD405.vs_4_0.cso)>
 #include <windows.h>
 #include <d3d11.h>
 #include <d3dcompiler.h>
@@ -47,7 +48,13 @@
 #include <string>
 #include <thread>
 #include <vector>
+
+#include "../tw_device.hpp"
+
 #include "src/games/twattila/object_motion.hpp"
+
+// Needed through device_loss.hpp -> output_encoding.hpp -> utils/settings.hpp.
+extern "C" __declspec(dllexport) const char* const NAME = "Attila unit pack rounds test";
 
 using Microsoft::WRL::ComPtr;
 namespace om = twattila::object_motion;
@@ -466,7 +473,7 @@ static void Restart(Hook pack_hook, bool in_draw = false) {
   om::internal::RestoreBindings(context.Get());
   om::internal::state.objects = {};
   om::internal::state.in_draw = {};
-  om::internal::state.uav_overlap = {.loaded = true};  // no NVIDIA UAV overlap on WARP
+  om::internal::state.uav_overlap = {.loaded = true};  // no NVIDIA UAV overlap (no NVAPI here)
   ring_counts = {};
   hook = pack_hook;
   in_draw_mode = in_draw;
@@ -639,17 +646,14 @@ static int PatchedAgain(const char* name) {
 
 int main(int argc, char** argv) {
   if (argc < 3) {
-    std::printf("usage: tests.exe <built shaders folder> <game shaders folder> [hardware]\n");
+    std::printf("usage: tests.exe <built shaders folder> <game shaders folder>\n");
     return 2;
   }
   const std::string built = argv[1];
   const std::string game = argv[2];
-  // "hardware": the same on the GPU's driver, for its CPU timings (WARP's runtime is slower).
-  const bool hardware = (argc > 3 && std::string(argv[3]) == "hardware");
   const D3D_FEATURE_LEVEL level = D3D_FEATURE_LEVEL_11_0;
-  CHECK(SUCCEEDED(D3D11CreateDevice(nullptr, (hardware ? D3D_DRIVER_TYPE_HARDWARE : D3D_DRIVER_TYPE_WARP), nullptr, 0, &level, 1,
-                                    D3D11_SDK_VERSION, device.GetAddressOf(), nullptr, context.GetAddressOf())));
-  std::printf("device: %s\n", (hardware ? "hardware" : "WARP"));
+  CHECK(SUCCEEDED(D3D11CreateDevice(tw_test::Adapter().Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, &level, 1, D3D11_SDK_VERSION,
+                                    device.GetAddressOf(), nullptr, context.GetAddressOf())));
   cmd_list.native = context;
   if (const char* dump_path = std::getenv("RENODX_TW_MOTION_DUMP"); dump_path != nullptr) {
     dump.open(dump_path, std::ios::binary | std::ios::trunc);

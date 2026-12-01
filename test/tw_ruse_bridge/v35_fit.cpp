@@ -1,4 +1,4 @@
-// R.U.S.E.'s V35 FIT on WARP (the recipe every game copies: tools\tw\testbin\scratch\g04_\v35_pilot.md): the add-on's
+// R.U.S.E.'s V35 FIT on the GPU (the recipe every game copies: tools\tw\testbin\scratch\g04_\v35_pilot.md): the add-on's
 // final post (src/games/ruse/shaders/postprocess00_0x232EB5DF, D3D9 ps_3_0 in the game, compiled by run.ps1 -V35 as
 // ps_5_0 /Gec from the same source, as test/tw_psychov35 runs it) at Rendering Mode SDR (the game's picture: ru_post_vanilla
 // proves it the game's bytecode at Paper White 203) against PsychoV35 at Hue Clip 100 (Recommended's), 1000 / 203 nits,
@@ -32,6 +32,8 @@
 #include <map>
 #include <string>
 #include <vector>
+
+#include "../tw_device.hpp"
 
 namespace ruse {
 #include "src/games/ruse/shared.h"
@@ -382,7 +384,7 @@ int main(int argc, char** argv) {
     std::printf("v35_fit <folder with ruse_post.cso>\n");
     return 2;
   }
-  REQUIRE(SUCCEEDED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, device.GetAddressOf(),
+  REQUIRE(SUCCEEDED(D3D11CreateDevice(tw_test::Adapter().Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, device.GetAddressOf(),
                                       nullptr, context.GetAddressOf())));
   // The post reads TEXCOORD0 (vignette), TEXCOORD1 (scene) and TEXCOORD2 (camera motion, 0 here).
   constexpr char VERTEX_SOURCE[] =

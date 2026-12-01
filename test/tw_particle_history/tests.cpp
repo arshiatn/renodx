@@ -1,7 +1,8 @@
 // Smooth Half-Size Particles (twattila/particle_history.hpp and its resolve), Warhammer III's composite
-// (twwarhammer3/vfx_particles.hpp) and Attila's Particles at Half Resolution (twattila/particle_layer.hpp) on WARP, with the
-// addons' own shaders: built once a game, PARTICLE_TEST_WH3 against build\twwarhammer3.include, else Attila against
-// build32\twattila.include. tests.exe [<Warhammer III's shader dump folder: 43606BB8's bytes>] [--time]
+// (twwarhammer3/vfx_particles.hpp) and Attila's Particles at Half Resolution (twattila/particle_layer.hpp) on the GPU
+// (Warhammer III's build on WARP until R-613), with the addons' own shaders: built once a game, PARTICLE_TEST_WH3
+// against build\twwarhammer3.include, else Attila against build32\twattila.include. tests.exe [<Warhammer III's shader
+// dump folder: 43606BB8's bytes>] [--time]
 // Both games, the resolve on a 64 x 32 layer of a 128 x 64 render (a flat wall 20 m away, the camera looking at it):
 // 1. A spark flipping between two neighbouring texels every frame: both average it (over 8 frames their spread at most 25% of
 //    their mean, the mean within 5% of half the spark).
@@ -48,6 +49,9 @@
 #include <span>
 #include <string>
 #include <vector>
+
+#include "../tw_device.hpp"
+
 #ifdef PARTICLE_TEST_WH3
 #include "src/games/twwarhammer3/vfx_particles.hpp"
 #else
@@ -120,10 +124,10 @@ static ComPtr<ID3D11PixelShader> PixelShader(const char* source) {
   return shader;
 }
 
-static void MakeDevice(D3D_DRIVER_TYPE type) {
+static void MakeDevice(bool warp) {
   device.Reset();
   context.Reset();
-  REQUIRE(SUCCEEDED(D3D11CreateDevice(nullptr, type, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, device.GetAddressOf(), nullptr,
+  REQUIRE(SUCCEEDED(D3D11CreateDevice(tw_test::Adapter(warp).Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, device.GetAddressOf(), nullptr,
                                       context.GetAddressOf())));
   full_screen_vs = VertexShader(FULL_SCREEN_VS);
   copy_ps = PixelShader(COPY_PS);
@@ -1352,7 +1356,7 @@ static double Median(std::vector<double> values) {
 }
 
 static void TimePasses(const char* dump) {
-  MakeDevice(D3D_DRIVER_TYPE_HARDWARE);
+  MakeDevice(/*warp=*/false);
   GpuTimer timer;
   constexpr int FRAMES = 60;
 #ifdef PARTICLE_TEST_WH3
@@ -1430,11 +1434,14 @@ int main(int argc, char** argv) {
       dump = argv[index];
     }
   }
-  MakeDevice(D3D_DRIVER_TYPE_WARP);
 #ifdef PARTICLE_TEST_WH3
+  // WARP until R-613: on the RTX 5090 part 5's composite is 5.25e-04 (relative) from the game's (WARP 2.75e-06, bar
+  // 1e-5), Particle Edges by Depth the same.
+  MakeDevice(/*warp=*/true);
   std::printf("Warhammer III\n");
   REQUIRE(dump != nullptr);
 #else
+  MakeDevice(/*warp=*/false);
   std::printf("Attila\n");
 #endif
   TestResolve();

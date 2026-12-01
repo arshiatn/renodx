@@ -1,7 +1,8 @@
-# vMF diffuse S1 (tests.cpp): src/games/twattila/vmf_diffuse.hlsli against its CPU twin, S0's walk and model, on WARP
-# with fxc (cs_5_0, D3D11) and dxc (cs_6_5, D3D12). amd64. No GPU job: WARP only.
-# -Bin: the folder of dxcompiler.dll and dxil.dll (the repository's bin; a worktree without one: the main checkout's).
-param([string]$Bin = '')
+# vMF diffuse S1 (tests.cpp): src/games/twattila/vmf_diffuse.hlsli against its CPU twin, S0's walk and model, with fxc
+# (cs_5_0, D3D11) and dxc (cs_6_5, D3D12), on WARP until R-612. amd64. -Bin: the folder of dxcompiler.dll and dxil.dll
+# (the repository's bin; a worktree without one: the main checkout's). WARP-only until R-612, so no GPU ticket: -Lock,
+# -Warp and -NoLock are kept for callers and change nothing.
+param([string]$Bin = '', [string]$Lock = '', [switch]$Warp, [switch]$NoLock)
 $ErrorActionPreference = 'Stop'
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $testRoot = Join-Path $repairRoot 'test\tw_vmf_diffuse'

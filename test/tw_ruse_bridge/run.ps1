@@ -5,7 +5,9 @@
 # build.ps1, or -Helper: its folder's exe and DLLs are copied beside the test, NVIDIA's from -Ngx where it has none;
 # without the helper H2 is skipped). Each GPU job waits for tools\tw\gpu_job.lock and lets it go after. -Census: the
 # census cso folder (the ground VS 0xF01502EA); -Upscaler dlss / fsr / xess for H2; -CompileOnly builds the exes alone.
-# -V35: the V35 fit (v35_fit.cpp) on WARP alone. The game is 64-bit: amd64 only.
+# -V35: the V35 fit (v35_fit.cpp) alone, on the GPU under a shared ticket of tools/tw's GPU lock (-Lock: another lock
+# file; '' = the default gpu_job.lock ticket). -Warp (or RENODX_TW_TEST_WARP=1): the fit on WARP (CPU), no lock;
+# -NoLock: the caller already holds the GPU lock. The game is 64-bit: amd64 only.
 param(
   [string]$Census = 'C:\Users\arshi\.claude\projects\D--Dev-renodx\tools\nontw\ruse\census\cso',
   [string]$Helper = '',
@@ -13,8 +15,12 @@ param(
   [ValidateSet('dlss', 'fsr', 'xess')][string]$Upscaler = 'dlss',
   [switch]$Replay,
   [switch]$CompileOnly,
-  # The V35 fit (v35_fit.cpp) alone, on WARP: no GPU job, no add-on build needed (the post compiled here).
+  # The V35 fit (v35_fit.cpp) alone: no add-on build needed (the post compiled here).
   [switch]$V35,
+  # -V35's GPU lock: -Lock another lock file, -Warp on WARP (no lock), -NoLock under the caller's.
+  [string]$Lock = '',
+  [switch]$Warp,
+  [switch]$NoLock,
   # Test exes go to the folder Bitdefender leaves alone (tools\tw\testbin).
   [string]$Build = 'C:\Users\arshi\.claude\projects\D--Dev-renodx\tools\tw\testbin\tw_ruse_bridge'
 )
@@ -39,8 +45,28 @@ if ($V35) {
   & 'C:\Program Files\LLVM\bin\clang-cl.exe' --target=x86_64-pc-windows-msvc /nologo /std:c++20 /EHsc /O2 /MT /DNOMINMAX /DWIN32=1 -Wno-macro-redefined `
       /I $repairRoot (Join-Path $testRoot 'v35_fit.cpp') /Fe:ruse_v35_fit.exe /link /OPT:REF /OPT:ICF d3d11.lib d3dcompiler.lib
   if ($LASTEXITCODE -ne 0) { throw 'R.U.S.E. v35_fit.cpp compile failed' }
-  & (Join-Path $testBuild 'ruse_v35_fit.exe') $testBuild
-  if ($LASTEXITCODE -ne 0) { throw 'R.U.S.E. V35 fit failed' }
+  $lockModule = Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\lab\GpuLock.psm1'
+  $record = $null
+  $callerWarp = $env:RENODX_TW_TEST_WARP
+  $Warp = $Warp -or $env:RENODX_TW_TEST_WARP -eq '1'
+  if ($Warp) {
+    $env:RENODX_TW_TEST_WARP = '1'
+  } elseif ($NoLock) {
+    'The GPU run under the caller''s lock (-NoLock).'
+  } elseif (Test-Path -LiteralPath $lockModule) {
+    Import-Module $lockModule -Force
+    # -SettleS 0: the settle only re-checks against takers that skip the queue; a shared correctness run need not wait.
+    $record = Enter-GpuLock -Script $PSCommandPath -Note 'tw_ruse_bridge V35 (GPU)' -Kind shared -SettleS 0 -Lock $Lock
+  } else {
+    "No $lockModule`: the GPU run without the lock."
+  }
+  try {
+    & (Join-Path $testBuild 'ruse_v35_fit.exe') $testBuild
+    if ($LASTEXITCODE -ne 0) { throw 'R.U.S.E. V35 fit failed' }
+  } finally {
+    if ($record) { Exit-GpuLock -Record $record -Lock $Lock }
+    $env:RENODX_TW_TEST_WARP = $callerWarp
+  }
   return
 }
 foreach ($test in @(@('tests.cpp', 'ruse_bridge.exe'), @('replay.cpp', 'ruse_replay.exe'))) {
