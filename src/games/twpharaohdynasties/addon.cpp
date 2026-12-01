@@ -1630,7 +1630,7 @@ float lod_bias_trilinear_row = 0.f;
 // no rays under the game's MSAA.
 // 109B79CE binds cb0 (camera) and cb1 (cb_vfx) only (fxc -dumpbin): its cb3 slot holds another draw's buffer, no emitter
 // behaviours for smoke_map_list's weather test (the quad shader already drops unlit emitters and what stays around the camera).
-constexpr std::array<twattila::rt_scene::SmokeVertexShader, 1> SMOKE_VERTEX_SHADERS = {{{.hash = 0x109B79CE, .quad_shader = __rt_particle_quads, .behaviours_at_cb3 = false}}};
+constexpr std::array<twattila::rt_scene::SmokeVertexShader, 1> SMOKE_VERTEX_SHADERS = {{{.hash = 0x109B79CE, .quad_shader = __rt_particle_quads}}};
 // Smoke Shadows without rays (twattila/smoke_map.hpp; Experimental, off): last frame's lit particles from the same stream,
 // splatted into a map seen from the sun, dimming the sun draws' t49 (Bend's, the rays' or none).
 twattila::smoke_map::Sliders smoke_map_sliders;

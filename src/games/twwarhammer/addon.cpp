@@ -360,7 +360,7 @@ constexpr std::array<twattila::rt_scene::PixelMask, 10> CUT_OUT_MASKS = {{
 constexpr std::array<twattila::rt_scene::SmokeVertexShader, 1> SMOKE_VERTEX_SHADERS = {{
     // It binds cb0-cb2 only (camera, cb_vfx_shared, cb_vfx; fxc -dumpbin), as Warhammer II's 1FC776EF: no emitter constants at
     // cb3 for smoke_map's weather test.
-    {.hash = 0x9FD3EC63, .quad_shader = __rt_particle_quads, .indirect = true, .behaviours_at_cb3 = false},
+    {.hash = 0x9FD3EC63, .quad_shader = __rt_particle_quads, .indirect = true},
 }};
 constexpr std::array<twattila::rt_scene::SmokePixelShader, 1> SMOKE_PIXEL_SHADERS = {{{.hash = 0x122F218C}}};
 // Smoke Shadows without rays (twattila/smoke_map.hpp; Experimental, off; Warhammer II's): last frame's lit particles from the

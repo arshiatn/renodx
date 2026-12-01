@@ -13,11 +13,7 @@ Buffer<float4> particles : register(t0);  // three a particle: centre, colour an
 StructuredBuffer<SmokeView> view : register(t1);
 RWStructuredBuffer<SmokeSplat> splats : register(u0);  // past its end: writes dropped, the extra instances read radius 0
 RWByteAddressBuffer arguments : register(u1);
-
-cbuffer cb_vfx_emitter_constants_common : register(b3)
-{
-  uint4 behaviour_mask[512];
-}
+#include "./smoke_slices.hlsli"
 
 [numthreads(64, 1, 1)]
 void main(uint3 id : SV_DispatchThreadID)
@@ -30,10 +26,9 @@ void main(uint3 id : SV_DispatchThreadID)
   const float radius = 0.5f * sqrt(max(size.x * size.y, 0.f));
   // As rt_smoke: less than 0.05 m^2 of full opacity (arrows' trails) shows no shadow.
   if (!(opacity * radius * radius * 4.f >= 0.05f) || !all(isfinite(centre))) return;
-#ifndef SMOKE_MAP_WITHOUT_BEHAVIOURS  // Rome II: its smoke effects' quads hold no emitter, and no weather is among them
-  // The textures' weather (vfx00): snow (slice 1) and the fog and haze kept around the camera (slice 7) cast none.
-  const uint4 behaviour = behaviour_mask[min((uint)size.w, 511u)];
-  if ((behaviour.x & 0x20000u) != 0u && (behaviour.y == 1u || behaviour.y == 7u)) return;
+#ifndef SMOKE_MAP_WITHOUT_BEHAVIOURS  // Rome II: its smoke effects' quads hold no emitter, and no slice 1 / 7 is among them
+  // Diffuse slices 1 (sparks / rain / snow) and 7 (blood / desert storm / fog) cast none.
+  if (DiffuseSlice1Or7(size.w)) return;
 #endif
   const float2 at = float2(dot(centre, map.right), dot(centre, map.up)) - map.origin;
   const float half_coverage = map.coverage * 0.5f;

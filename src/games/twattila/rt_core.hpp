@@ -290,9 +290,12 @@ struct SmokeVertexShader {
   uint32_t hash = 0;
   std::span<const uint8_t> quad_shader;
   bool indirect = false;
-  // Its cb3 is cb_vfx_emitter_constants_common (smoke_map_list's weather test reads it); false: it binds no cb3 (Pharaoh's
-  // 109B79CE: cb0 / cb1 only), so the slot holds another draw's buffer and the test sees none.
-  bool behaviours_at_cb3 = true;
+  // Its cb3 is cb_vfx_emitter_constants_common (rt_smoke's and smoke_map_list's diffuse slice 1 / 7 test reads it,
+  // smoke_slices.hlsli): Attila's and Thrones' A7F257B5 / A3966664. false: its cb3 is another buffer or none, the slot
+  // holding another draw's (fxc /dumpbin: Pharaoh 109B79CE and Troy F5CE48CC cb0 / cb1, Rome II's three cb0, Shogun 2
+  // BEA3F2D4 scripted_effect_info_constants_VS, Warhammer I / II cb0-cb2), so the behaviours stay zero and the test sees
+  // neither slice.
+  bool behaviours_at_cb3 = false;
 };
 
 // SceneShader::uv_scale_slot: none.
@@ -3139,8 +3142,9 @@ void CaptureParticles(Context& command) {
   // The quad shader reads the vertex shader's constants with their ranges (D3D11.1).
   ID3D11DeviceContext1* const native1 = (INDEXED ? Context1(native, vertex_shader->hash) : nullptr);
   if (INDEXED && native1 == nullptr) return;
-  if (first_draw && runtime.settings.stream_particles && vertex_shader->behaviours_at_cb3) {
-    // cb_vfx_emitter_constants_common (the particle vertex shader's cb3): smoke_map_list tells the weather by it.
+  if (first_draw && vertex_shader->behaviours_at_cb3) {
+    // cb_vfx_emitter_constants_common (the particle vertex shader's cb3): rt_smoke and smoke_map_list tell diffuse slices 1
+    // and 7 by it, so it is copied whenever either reads this stream (`wanted`).
     ComPtr<ID3D11Buffer> behaviours;
     native->VSGetConstantBuffers(3, 1, behaviours.GetAddressOf());
     D3D11_BUFFER_DESC behaviours_bound = {};
@@ -3596,8 +3600,14 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
         }
       }
       native->ClearUnorderedAccessViewUint(objects.smoke_quads_uav.Get(), NO_QUADS.data());
+      // The particles' behaviours at b3 for rt_smoke's diffuse slice 1 / 7 test (smoke_slices.hlsli); the game's b3 put back
+      // after both passes (both declare b3), as FlushBatch puts back its b2-b3.
+      ComPtr<ID3D11Buffer> game_behaviours;
+      native->CSGetConstantBuffers(3, 1, game_behaviours.GetAddressOf());
+      native->CSSetConstantBuffers(3, 1, runtime.particle_stream.behaviours.GetAddressOf());
       smoke_pass(runtime.particles, runtime.particles);
       smoke_pass(0, smoke_quads);
+      native->CSSetConstantBuffers(3, 1, game_behaviours.GetAddressOf());
       if (!objects.smoke_read_waiting) {
         native->CopyResource(objects.smoke_quads_read.Get(), objects.smoke_quads.Get());
         objects.smoke_read_waiting = true;

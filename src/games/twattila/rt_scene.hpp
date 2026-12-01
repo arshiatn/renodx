@@ -1713,7 +1713,8 @@ constexpr auto OnFogDraw = []<typename Context>(Context& command) -> renodx::uti
 // S) and the main pass's lit pixel shaders: ps_main_high_quality by the game's shadow mode (gather, fetch4, pcf, software,
 // none: smoke and dust) and shader model, ps_main (torch and fire smoke). Fire's glow is added, the overlay pass's.
 constexpr std::array<uint32_t, 2> PARTICLE_VERTEX_SHADER_HASHES = {0xA7F257B5, 0xA3966664};
-constexpr std::array<SmokeVertexShader, 2> PARTICLE_VERTEX_SHADERS = {{{.hash = PARTICLE_VERTEX_SHADER_HASHES[0]}, {.hash = PARTICLE_VERTEX_SHADER_HASHES[1]}}};
+constexpr std::array<SmokeVertexShader, 2> PARTICLE_VERTEX_SHADERS = {{{.hash = PARTICLE_VERTEX_SHADER_HASHES[0], .behaviours_at_cb3 = true},
+                                                                       {.hash = PARTICLE_VERTEX_SHADER_HASHES[1], .behaviours_at_cb3 = true}}};
 constexpr std::array<SmokePixelShader, 13> LIT_PARTICLE_PIXEL_SHADERS = {
     {{.hash = 0xACE33D5D}, {.hash = 0xDF0F041A}, {.hash = 0x905429B6}, {.hash = 0x79A71E7B}, {.hash = 0xF9D9D3FB}, {.hash = 0xF5379F78},
      {.hash = 0xF5F73B79}, {.hash = 0x1F60E59D}, {.hash = 0x2F66954B}, {.hash = 0x3A12A66D}, {.hash = 0xEA5AB372}, {.hash = 0x2CA01137},

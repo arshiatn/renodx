@@ -303,8 +303,8 @@ Rows other TW add-ons have, brought over where Pharaoh's own shaders were read. 
 - Scale census at this build: its 11 "BUG (B)" rows are settled: 9 fixed in v58-v61 with WARP proofs the census can't see; the
   smoke streams 3F1B86E1 / E8524BB1 use the screen position only for depth (their traced inverse projection has no x / y
   term there), so below 100% doesn't move them.
-- Shared code: `twattila/rt_core.hpp` SmokeVertexShader::behaviours_at_cb3 (default true, today's; false for Pharaoh's
-  109B79CE, which binds no cb3); `twtroy/rt_capture_campaign_billboard` takes its card scale from RT_BILLBOARD_SCALE (Troy's
+- Shared code: `twattila/rt_core.hpp` SmokeVertexShader::behaviours_at_cb3 (default false since q5f_: only Attila's and
+  Thrones' particle vertex shaders set it; Pharaoh's 109B79CE binds no cb3); `twtroy/rt_capture_campaign_billboard` takes its card scale from RT_BILLBOARD_SCALE (Troy's
   bytes unchanged).
 - Page dump against the round's start: only the new rows differ. After RT/PT against Attila's: only per-game rows (Smoke
   Shadows off in both its forms, as in v57).
