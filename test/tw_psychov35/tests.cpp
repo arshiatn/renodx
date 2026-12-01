@@ -16,8 +16,8 @@
 //    at burn 0.3, this tree alone), an exposure ramp of 64 colours, 2^-8 to 2^12 of the
 //    game's white, at 203 / 1000 and 203 / 400 nits and SDR output, every V35 slider at its ends: finite; BT.2020 within Peak
 //    (SDR: BT.709 within 1) with Gamut Compression 1, luminance within Peak always (Gamut Compression 0: within 1%);
-//    grey's ramp never darker as it rises. WH2's tone-mapping copy at b4: untagged (the game's buffer) Musa's own, tagged
-//    the burn's response.
+//    grey's ramp never darker as it rises. WH2's tone-mapping copy at b4: untagged (the game's buffer) Musa's own,
+//    tagged the burn's response.
 // 4. Report: PsychoV35's hue (OkLab) against the game's own SDR picture (the same chain in its SDR mode) where SDR
 //    reaches its clip, for fire, sky blue and 48 hues, Hue Clip 0 to 1 (sky to 2): what the default comes from. Rome II's
 //    own chain too (t00 EE1DA45C -> t01 850AEE44, Rendering Mode 3: its SDR curve is on xyY luminance, then each channel
@@ -1141,8 +1141,8 @@ static std::vector<Float3> RunWh3(const Chain& chain, const std::vector<Float4>&
 // Warhammer's or Warhammer II's t00 (`first`: Wh1ToneMapper / Wh2ToneMapper) -> its t01 (part 7's bindings, plus `b4`:
 // WH2's tone-mapping copy), t01's raw output.
 template <typename T>
-static std::vector<Float4> DrawWarhammer(const Shader& tone_mapper, const Shader& hdr_to_screen, Bindings first, const T& si,
-                                         const std::map<std::string, Words>& b4 = {}) {
+static std::vector<Float4> DrawWarhammer(const Shader& tone_mapper, const Shader& hdr_to_screen, Bindings first,
+                                         const T& si, const std::map<std::string, Words>& b4 = {}) {
   first.injection = Bytes(si);
   Bindings second = GammaBindings(Draw(tone_mapper, first));
   second.injection = Bytes(si);
@@ -1156,7 +1156,9 @@ static std::vector<Float3> RunWarhammer(const Shader& tone_mapper, const Shader&
                                         const T& si, const std::map<std::string, Words>& b4 = {}) {
   const float frame_gamma = FrameGamma(si.gamma_correction);
   std::vector<Float3> linear;
-  for (const auto& o : DrawWarhammer(tone_mapper, hdr_to_screen, first, si, b4)) linear.push_back(Decode(o, frame_gamma));
+  for (const auto& o : DrawWarhammer(tone_mapper, hdr_to_screen, first, si, b4)) {
+    linear.push_back(Decode(o, frame_gamma));
+  }
   return linear;
 }
 
@@ -1404,8 +1406,8 @@ static void TestPsychoV35(const Chain& chain) {
   }
   CHECK(failures_in_ramp == 0);
 
-  // WH2's tone-mapping copy at b4 (addon.cpp ToneMappingCopy) at burn 0.1: a b4 of the game's (the battle fog's density and
-  // height at c0, no tag) gives Musa's own bit for bit; the tagged copy gives the burn's response.
+  // WH2's tone-mapping copy at b4 (addon.cpp ToneMappingCopy) at burn 0.1: a b4 of the game's (the battle fog's density
+  // and height at c0, no tag) gives Musa's own bit for bit; the tagged copy gives the burn's response.
   const Bindings wh2_scene = Wh2ToneMapper(Scene(columns, -8.f, 20.f / 47.f, Wh3White(0.1f)), 0.1f);
   const auto wh2_si = TwInjection<wh2::ShaderInjectData>(4.f, 1.f, 1.f, 1000.f);
   const auto musa = DrawWarhammer(*chain.wh2_tone_mapper, *chain.wh2_hdr_to_screen, wh2_scene, wh2_si);

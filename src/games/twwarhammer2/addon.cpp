@@ -450,8 +450,8 @@ constexpr UINT ATLAS_SLOT = 1;
 // PsychoV35 at the game's response per map (shared.h WH2_V35_*, hdr_to_screen.hlsli): t00's tone_mapping (b1: the
 // map's brightness and burn) copied on the GPU at t00's draw into c0 of a 32-byte buffer of ours (c1.x
 // WH2_TONE_MAPPING_COPY_TAG), bound at hdr_to_screen's b4 at t01 - t08's draws (the game's b4 bound again after).
-// Only in Rendering Mode PsychoV35; nothing read back. Where the hook can't run (a deferred context, no buffer) b4 keeps
-// the game's buffer, which has no tag: the shader gives Musa's own.
+// Only in Rendering Mode PsychoV35; nothing read back. Where the hook can't run (a deferred context, no buffer) b4
+// keeps the game's buffer, which has no tag: the shader gives Musa's own.
 struct ToneMappingCopyState {
   std::shared_mutex mutex;
   reshade::api::device* device = nullptr;     // the copy's (kept after a failed creation: not tried again)
