@@ -3354,6 +3354,7 @@ inline void OnPushDescriptors(
     uint32_t layout_param,
     const reshade::api::descriptor_table_update& update) {
   if (update.count == 0u) return;
+  // Same case list as UpgradePushDescriptors' switch (update.type): keep the two in step.
   switch (update.type) {
     case reshade::api::descriptor_type::sampler_with_resource_view:
     case reshade::api::descriptor_type::texture_shader_resource_view:
