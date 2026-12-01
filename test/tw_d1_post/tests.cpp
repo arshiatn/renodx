@@ -11,10 +11,10 @@
 // functions of the position; both shaders get the same). The add-on's shader data at b10: Rendering Mode SDR, every row
 // at its default.
 // Compared: passes after the tone map through saturate (the game's UNORM targets), passes before it as they are
-// (R11G11B10F / RGBA16F targets), relative to max(1, |game|). The shipped bytes (what runs in the game): the game's and
-// ours carry refactoringAllowed, and NVIDIA's driver (RTX 5090, 12-01) may refactor the two programs apart even where
-// their DXBC does the same ops (godsrays 0x940951FA: 0.00262 at 4K, one bilinear weight step of a tap's uv). Printed
-// only: both with the flag cleared ("as written", R-649a).
+// (R11G11B10F / RGBA16F targets), relative to max(1, |game|). The gate is the shipped bytes, what runs in the game
+// (refactoringAllowed set in the game's and ours, as they ship): a gap there is a real one in our shader (godsrays
+// 0x940951FA's 0.00262 at 4K was our DXBC's float tap counter and multiply position, R-661). Printed only, a
+// diagnostic: both with the flag cleared ("as written", R-649a).
 // tests.exe <manifest>: lines "<hash> <pre|post> <game cso> <add-on cso> <mutant cso> [row|soft] [cb<slot>=<file> ...]
 // [t<slot>=<width>x<height> ...]"; exit code 0 when every check holds. A line's cb<slot> files (floats, whitespace
 // apart, zeros after them) are a fourth input set's constant buffers at those slots: values that reach a pass's branch
