@@ -717,8 +717,11 @@
           mark every hit). Reference helper BE5D3F8C (NEVER install); shipped 106 .h byte-equal to pin 0DD0BB77. Smoke 6184C3F8
           (pre-registered: furnace R / G exact + blue whole marks <= 1e-6 of paths; fog short texel only where CPU predicts it).
           COORDINATOR RULING 12-01: escaped paths left out of the furnace mean = accepted (test tooling; counted + bounded).
-          [ ] u0f_ GPU job (group F only, 56 runs, ~16 GPU min, <= 12 GB D:\RenoDX_refs\u0f_) STARTED by the coordinator ->
-          judge with k_judge3.py (+ A-E judging still open).
+          [x] u0f_ GPU job DONE 10:52-11:05 (lock 13.1 min, released; D:\RenoDX_refs\u0f_): 56 / 56 exit 0 'ALL PASSED'; smoke
+          6184C3F8 ok on all 7 k0: furnace R / G EXACT (k1h 0.9375, k1h7 0.9921875, ctl 0.97021484); escaped-path marks 104 /
+          231 / 104 (<= 1.1e-7 of paths), ALL single marks, grazing share 0.000 -> the GRAZING HYPOTHESIS IS REJECTED (cause of
+          the ~1 in 2e7 escapes still unknown -> [ ] U1 follow-up); fog: 17 short texels = all CPU-predicted point-7 frames,
+          unexplained 0; k2sunh ok. [ ] judge F (+ A-E) with k_judge3 / k_judge2 -> verdict table.
           [x] g13_ GPU job DONE 09:48 (coordinator, ATN's chat go; lock 0.04 min; D:\RenoDX_refs\g13_\g13_results.tsv): RESULT PASS on
           the 5090 (driver 59579, tiled tier 4, clusters 1). Q1 ANSWERED: cluster builds (CLAS + cluster BLAS + TLAS) into
           RESERVED buffers work: modes C / R / C4 / PB / PC x 3 repeats all BIT_EQUAL (digest 174520968533242e, 8,294,400 hits);
