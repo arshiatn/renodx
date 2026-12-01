@@ -79,9 +79,9 @@ inline ComPtr<ID3DBlob> Compile(const std::filesystem::path& file, const char* t
   return Compile(Read(file), file, target);
 }
 
-inline ComPtr<ID3D11Device> Device(ComPtr<ID3D11DeviceContext>* context, bool warp = false) {
+inline ComPtr<ID3D11Device> Device(ComPtr<ID3D11DeviceContext>* context, bool use_warp = false) {
   ComPtr<ID3D11Device> device;
-  Check(D3D11CreateDevice(tw_test::Adapter(warp).Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION,
+  Check(D3D11CreateDevice(tw_test::Adapter(use_warp).Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION,
                           device.GetAddressOf(), nullptr, context->GetAddressOf()));
   return device;
 }
