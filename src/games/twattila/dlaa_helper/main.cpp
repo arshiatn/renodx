@@ -462,13 +462,17 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
   // How long the game's first requests had to pass without the helper (PKG-A S1): from this process's start, its D3D11
   // device's part apart.
   {
-    const auto device_ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - device_started).count();
-    std::array<FILETIME, 4> times = {};  // created, exited, kernel, user
+    FILETIME created = {};
+    FILETIME exited = {};
+    FILETIME kernel = {};
+    FILETIME user = {};
     FILETIME now = {};
-    GetProcessTimes(GetCurrentProcess(), &times[0], &times[1], &times[2], &times[3]);
+    GetProcessTimes(GetCurrentProcess(), &created, &exited, &kernel, &user);
     GetSystemTimePreciseAsFileTime(&now);
     const auto ticks = [](FILETIME time) { return (uint64_t{time.dwHighDateTime} << 32) | time.dwLowDateTime; };
-    LogWithTime(std::format("[TW DLAA helper] Ready after {} ms (its D3D11 device {} ms).", (ticks(now) - ticks(times[0])) / 10000, device_ms).c_str());
+    LogWithTime(std::format("[TW DLAA helper] Ready after {} ms (its D3D11 device {} ms).", (ticks(now) - ticks(created)) / 10000,
+                            std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - device_started).count())
+                    .c_str());
   }
 
   talesofarise::dlss::Backend backend;
@@ -870,15 +874,19 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
   // Reconstruction's here, so NVIDIA's runtime is only ever called from this thread (DLSS Programming Guide 5.2.4: NGX's
   // API is not thread safe; the DLSS and frame generation calls run here too). Ray Reconstruction's device first, alone:
   // both makings go through D3D12's process-wide entry points (D3D12GetInterface, D3D12CreateDevice), for which Microsoft
-  // documents no thread safety (ours: in order, not a lock rt_d3d12.hpp would have to share). The thread reads nothing
-  // shared (its values copied first), writes only its scene and is joined before anything else uses either object.
+  // documents no thread safety (ours: in order, not a lock rt_d3d12.hpp would have to share). That order covers only our
+  // own process-wide calls (MakeOwnDevice done before the thread starts). What NGX does inside
+  // NVSDK_NGX_D3D12_Init_with_ProjectID while the thread runs D3D12GetInterface, CreateDeviceFactory and NvAPI_Initialize
+  // is undocumented: that they run side by side safely is shown by runs only (GL-a: 40 starts, GF10), not by any guarantee.
+  // The thread reads nothing shared (its values copied first), writes only its scene and is joined before anything else
+  // uses either object.
   // Normal priority, not the idle one NVIDIA gives PSOs made with no hurry (T. Cheblokov, "Advanced API Performance:
   // Pipeline State Objects"): the game waits for these. open_reconstruction and open_scene then find their devices made
   // and open the set alone; a failure stays theirs to say (Initialize again: sticky, or tried again as before). `what`:
   // the line's start; nothing to make, no line.
   const auto make_side_by_side = [&](bool make_reconstruction, bool make_scene, const char* what) {
     if (replayable) return;
-    make_reconstruction = make_reconstruction && !reconstruction->Initialized();
+    make_reconstruction = make_reconstruction && !reconstruction->Settled();
     make_scene = make_scene && !scene_off() && !stalled_scene && scene->Queue() == nullptr;
     if (!make_reconstruction && !make_scene) return;
     if (make_reconstruction) wait_release(&reconstruction_release);
@@ -1150,23 +1158,29 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
   // first request came 1.4-3.3 s after the helper's start in the PT battle starts measured, so the ~3.1 s of opens no
   // longer block it. Read without a request: only scalars Prepare writes before `++generation` (dlaa_bridge.hpp Prepare,
   // Publish's last line), `generation` read again after them (a second publish meanwhile: read again). Looked for every
-  // 5 ms for at most 5 s (no set: the first request opens as before). A request meanwhile waits for the rest: the remainder
-  // it would have had. A warm no request follows (a stale read, a set without one) is let go by release_idle.
+  // 5 ms for at most 5 s, ended by the first set read (no set: the first request opens as before). Only a set with DLSS's
+  // textures warms: one without (DLSS off, dlaa_bridge::Release) ends the look too, as the request event is not watched
+  // here and the addon may already wait for its answer. A request meanwhile waits for the rest: the remainder it would
+  // have had. A warm no request follows (a stale read, a set without one) is let go by release_idle.
   if (!replayable) {
     const auto look_until = std::chrono::steady_clock::now() + std::chrono::seconds(5);
     std::atomic_ref published(shared->generation);
-    bool read = false;
+    bool set_read = false;
+    bool set_has_color = false;
     bool reconstruction_asked = false;
     bool scene_asked = false;
-    while (!read && std::chrono::steady_clock::now() < look_until) {
-      if (const uint32_t looked = published.load(std::memory_order_acquire); looked != 0 && shared->color != 0) {
+    while (!set_read && std::chrono::steady_clock::now() < look_until) {
+      if (const uint32_t looked = published.load(std::memory_order_acquire); looked != 0) {
+        set_has_color = shared->color != 0;
         reconstruction_asked = reconstruction_wanted();
         scene_asked = scene_wanted();
-        read = published.load(std::memory_order_acquire) == looked;
+        // The reads above stay before `generation`'s second load (a seqlock's reader).
+        std::atomic_thread_fence(std::memory_order_acquire);
+        set_read = published.load(std::memory_order_relaxed) == looked;
       }
-      if (!read && WaitForSingleObject(game, 5) != WAIT_TIMEOUT) break;
+      if (!set_read && WaitForSingleObject(game, 5) != WAIT_TIMEOUT) break;
     }
-    if (read) {
+    if (set_read && set_has_color) {
       make_side_by_side(reconstruction_asked, scene_asked, "Warmed ahead (the helper's start)");
     }
   }
@@ -1312,7 +1326,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
       }
     }
     if (scene_resumes) {
-      if (!scene_open && version >= 4 && shared->rt_vertices != 0 && !scene_idle) {
+      if (!scene_open && scene_wanted() && !scene_idle) {
         open_scene();
       }
       // What the addon captured meanwhile reached no scene: again.

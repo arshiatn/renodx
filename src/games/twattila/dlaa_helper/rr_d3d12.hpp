@@ -225,8 +225,8 @@ class RayReconstruction12 {
   }
 
   [[nodiscard]] bool Ready() const { return fence_ != nullptr; }
-  // Initialize has nothing left to do: its device made, or refused for good (main.cpp's side-by-side making then skips it).
-  [[nodiscard]] bool Initialized() const { return device_ != nullptr || failed_; }
+  // Initialize has nothing left to try: its device made, or refused for good (main.cpp's side-by-side making then skips it).
+  [[nodiscard]] bool Settled() const { return device_ != nullptr || failed_; }
   // A GPU reset removed its device (the helper makes a new one).
   [[nodiscard]] HRESULT RemovedReason() const { return device_ ? device_->GetDeviceRemovedReason() : S_OK; }
   [[nodiscard]] bool Lost() const { return FAILED(RemovedReason()); }

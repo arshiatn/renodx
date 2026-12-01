@@ -1,4 +1,10 @@
-param([ValidateSet('x86', 'amd64')][string]$Architecture = 'x86')
+param(
+  [ValidateSet('x86', 'amd64')][string]$Architecture = 'x86',
+  # A folder with build.ps1's renodx-tw-dlaa64.exe and its runtime DLLs: the test runs there with --real instead.
+  [string]$RealHelper = '',
+  [int]$Cold = 2,
+  [int]$Warm = 2
+)
 $ErrorActionPreference = 'Stop'
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $testRoot = Join-Path $repairRoot 'test\tw_helper_lifetime'
@@ -10,6 +16,15 @@ Set-Location -LiteralPath $testBuild
 $triple = if ($Architecture -eq 'x86') { 'i686-pc-windows-msvc' } else { 'x86_64-pc-windows-msvc' }
 & 'C:\Program Files\LLVM\bin\clang-cl.exe' "--target=$triple" /nologo /std:c++20 /EHsc /O2 /MT /DNOMINMAX /DWIN32=1 /I $repairRoot /I "$repairRoot\external\reshade" /I "$repairRoot\external\frozen\include" /I "$repairRoot\external\Detours\include" /I "$repairRoot\external\gtl\include" "$testRoot\tests.cpp" /Fe:helper_lifetime.exe /link /OPT:REF /OPT:ICF user32.lib d3d11.lib d3d12.lib dxgi.lib
 if ($LASTEXITCODE -ne 0) { throw 'Helper lifetime regression compile failed' }
+if ($RealHelper -ne '') {
+  $realRoot = (Resolve-Path -LiteralPath $RealHelper).Path
+  if (-not (Test-Path -LiteralPath (Join-Path $realRoot 'renodx-tw-dlaa64.exe'))) { throw "No renodx-tw-dlaa64.exe in $realRoot" }
+  Copy-Item -LiteralPath (Join-Path $testBuild 'helper_lifetime.exe') -Destination $realRoot -Force
+  Set-Location -LiteralPath $realRoot
+  & (Join-Path $realRoot 'helper_lifetime.exe') --real $Cold $Warm
+  if ($LASTEXITCODE -ne 0) { throw 'Real helper regression failed' }
+  return
+}
 $helperPath = Join-Path $testBuild 'renodx-tw-dlaa64.exe'
 if (Test-Path -LiteralPath $helperPath) { Remove-Item -LiteralPath $helperPath }
 & (Join-Path $testBuild 'helper_lifetime.exe') --missing
