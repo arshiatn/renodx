@@ -22015,6 +22015,19 @@ heading text are in HANDOFF_ARCHIVE.md)
           Coord pins filled in u0a_brief: tree cf893e33a, branch u0a1_1201, helper = U0a-1 step-0 plain build, harness w9
           src g1v3h_\src_w9 + exe 002EB189, RR 310.9.16 b49435ae (SL 2.14.16 bin\x64) / 310.7.0 f4e97624 (external rel).
           u0a1_ (Opus High) + u0a2_ (Opus Medium) RUNNING side by side (no shared files).
+          [x] u0a2_ DONE 02:29 (scratch\u0a2_\handback.md): iq_spatial / masks_u0 / band_means / stall / domain_check /
+          chunk_names + job set (u0_pins.json, u0_plan.py, u0_verdict.py rules sha ce3e4ff2.., u0_common.ps1, u0_job.ps1);
+          dry runs REFUSED exit 7 on missing pins (expected). SYNTH blotch caught at 4K; first rule failed 2 / 79 (own bug +
+          5.02 vs 5.00 SE), a post-hoc second rule passes 79 / 79 -> KEYS JUDGE it. FINDINGS -> sent to u0a1_: (1) w9 src has
+          NO RR domain pins / HARNESS_SCENE (pow:1.1 -> atof 0 = black RR input); w10 must merge w9 + 11-28 rt_harness copy;
+          (2) roughness guide ~binary (93.9 % > 0.75) -> glossy bands only from the glossy scene; (3) game feeds RR BT.2020,
+          harness BT.709 (up to 57 % on saturated) -> compose function in the game's space; (6) day1 / night1 frames in
+          tw_recordings\day1_battle / night1_battle. (4) U0b as briefed = 270 runs ~90 GPU min, 47 GB (brief 12-24 GB):
+          COORD: A/A arm on still views only + pans in D1 only (re-plan in u0b keys). (5) family-wise t bounds for U0b
+          (~5.6 SE), c6 keeps 3 SE. (7) U0b floors need the reference composed colour (c3 or a U0a-1 self-check output).
+          Two-slot lock: gpu_lock.py already has --kind shared (2 holders) but gsi_'s shared-mode gate never ran,
+          Enter-GpuLock has no -Kind, no joiner peak check -> proposal u0a2_\lock_two_slot_proposal.md -> [ ] lab key.
+          Until then u0_job.ps1 refuses -Pair (pairs wait). GB: u0b 47.2, c5 34.0, c6 9.1; D: 660 GB free.
           [x] ATN 12-01 ~11:0x: (1) 'install them yourself' (Sol 1.3.40 + PerfFix 7.7.1) + a new bench (yes: new baseline);
           (2) PFP0 arm YES, on the newest versions; (3) ATN sent Caesar EVERYTHING (11-24 package + notes); ATN STARTED the
           Fable lcr critic (with the version-gap section); c2 timing / Nsight jobs run ALONE (coord suggestion, ATN yes).
@@ -22062,6 +22075,14 @@ heading text are in HANDOFF_ARCHIVE.md)
           q5f_ only smoke_map_list left slices 1 / 7 out and cb3 was copied only for it; from q5f_ rt_smoke leaves them out
           too and the copy runs whenever the stream is wanted. ALSO removes RT smoke shadows from sparks, rain and blood.
           sq5f_ (Sonnet High final) RUNNING -> jobs A + B (coord) -> merge.
+          sq5f_ DONE: GO WITH CHANGES, no MUST; shipped code correct, G0 re-checked (23 .cso byte-equal). SHOULD 1 job B
+          dropped the verdict exit (-> fixed by coord: $LASTEXITCODE -> $rc, no ReShade.log -> 2); SHOULD 2 job A could pass
+          vacuously (-> fixed by coord: path-substitution greps, 'wanted' lines required, non-empty columns). NITs: reflow
+          >120-col comment lines (rt_smoke.cs_5_0.hlsl:15-16, rt_core.hpp:294-297 / :3603, smoke_slices.hlsli:19, Pharaoh
+          README:306, rt_scene.hpp:1716-1717) [ ] before merge; EmitterBehaviour single-use (inline if census never lands);
+          verdict loads q5_verdict.py unpinned; leftover build rt_smoke_census.* in worktree build dir (not shipped).
+          [x] job A PASS 12-01 (job_a_run_1201.txt): 20000 identical; 80000 old != old (atomic order), wanted / least identical.
+          [ ] job B RUNNING (night1, GPU lock; log coord_\q5f_jobb_1201.txt).
           pfp_ DONE 03:1x (scratch\pfp_\findings.md, written by coord; harness refused the agent's write): 99.9 % of page
           0x7ff00000 = PerfFix's loop-prefetch stubs (0x7ff01000 + 64 i). ms/f LR1 6.50 = soldiers main view stub 0 3.66 +
           animation-texture fill stub 12 2.30 + rigid 0.37 + decal 0.17; LR4 8.54 (stub 12 3.42, stub 0 3.25, soldiers depth
