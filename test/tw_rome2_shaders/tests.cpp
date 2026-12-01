@@ -9,7 +9,9 @@
 // Paths: the game's march (Reflection Method Game's), the hierarchical march (its min pyramid at t10), the rays'
 // reflection (t47 at the render size, b10's x 1).
 // 1. 100% (b12 unbound), Reflection Quality 1: after = before, bit for bit, every path. CONTROLs Quality 2 and 0.25
-//    (the game's march) differ.
+//    (both marches, over the scene with a field of posts in the lake) differ from 1; the game's quality_factor (c10)
+//    scales Quality; a higher Quality (0.25 - 16) only adds the hierarchical march's hits, and 16 adds some over 4;
+//    each Quality's GPU time.
 // 2. 50%: the display 2x, the depth's view in its top-left (the rest 1, far), the scene copy and target 2x, the
 //    viewport the render's half, b12 (0.5, 0.5, 0.5, 0.5): after's view = after at 100% (game's march and rays bit for
 //    bit, the hierarchical march allowed a few pixels: its pyramid has one level more). CONTROLs: before at 50%, after
@@ -139,8 +141,9 @@ static Camera MakeCamera() {
   return {vp, Inverse(vp), eye};
 }
 
-// The view's depth at a texel of a w x h view: the lake bed (y -2) or the wall (z 150, |x| < 150, y < 150), else far.
-static float SceneDepth(const Camera& camera, UINT px, UINT py, UINT w, UINT h) {
+// The view's depth at a texel of a w x h view: the lake bed (y -2) or the wall (z 150, |x| < 150, y < 150), else far;
+// `posts`: also 3 rows (z 0, 40, 80) of 1 m square posts 102 m tall, every 8 m across |x| <= 120 (masts, towers).
+static float SceneDepth(const Camera& camera, UINT px, UINT py, UINT w, UINT h, bool posts) {
   const double ndc_x = (px + 0.5) / w * 2.0 - 1.0;
   const double ndc_y = 1.0 - (py + 0.5) / h * 2.0;
   auto n = Apply(camera.inverse, {ndc_x, ndc_y, 0.0, 1.0});
@@ -155,6 +158,23 @@ static float SceneDepth(const Camera& camera, UINT px, UINT py, UINT w, UINT h) 
     const double wx = a[0] + d[0] * tw;
     const double wy = a[1] + d[1] * tw;
     if (tw > 0.0 && std::abs(wx) < 150.0 && wy < 150.0 && wy > -2.0) t = std::min(t, tw);
+  }
+  if (posts) {
+    for (int post = 0; post < 3 * 31; ++post) {
+      const double x = (post % 31 - 15) * 8.0;
+      const double z = (post / 31) * 40.0;
+      const std::array<double, 3> low = {x - 0.5, -2.0, z - 0.5};
+      const std::array<double, 3> high = {x + 0.5, 100.0, z + 0.5};
+      double enter = 0.0;
+      double leave = 2.0;
+      for (int axis = 0; axis < 3; ++axis) {
+        const double t0 = (low[axis] - a[axis]) / d[axis];
+        const double t1 = (high[axis] - a[axis]) / d[axis];
+        enter = std::max(enter, std::min(t0, t1));
+        leave = std::min(leave, std::max(t0, t1));
+      }
+      if (enter <= leave) t = std::min(t, enter);
+    }
   }
   if (t > 1.0) return 1.f;
   const auto clip = Apply(camera.view_projection, {a[0] + d[0] * t, a[1] + d[1] * t, a[2] + d[2] * t, 1.0});
@@ -234,9 +254,11 @@ static ComPtr<ID3D11VertexShader> quad;
 static ComPtr<ID3D11SamplerState> point_clamp;
 
 // The shader's output over its view: `scale` 1 (100%) or 2 (50%: the display, depth, scene copy and target 2x, the view
-// in their top-left); `share` b12's value (null: unbound).
+// in their top-left); `share` b12's value (null: unbound); `quality` shader_injection's ssr_quality; `posts`
+// SceneDepth's; `quality_factor` the game's (c10); `draw_ms`: the draw's GPU time, the least of 8 more.
 static std::vector<std::array<float, 4>> Run(const std::vector<char>& cso, Path path, UINT scale, const float* share,
-                                             float quality) {
+                                             float quality, bool posts = false, float quality_factor = 1.f,
+                                             double* draw_ms = nullptr) {
   ComPtr<ID3D11PixelShader> shader;
   CHECK(SUCCEEDED(device->CreatePixelShader(cso.data(), cso.size(), nullptr, &shader)), "the reflection shader");
   if (!shader) return {};
@@ -247,7 +269,7 @@ static std::vector<std::array<float, 4>> Run(const std::vector<char>& cso, Path 
   std::vector<std::array<float, 4>> depth(size_t{dw} * dh, {1.f, 0.f, 0.f, 0.f});
   for (UINT y = 0; y < HEIGHT; ++y) {
     for (UINT x = 0; x < WIDTH; ++x) {
-      depth[size_t{y} * dw + x] = {SceneDepth(camera, x, y, WIDTH, HEIGHT), 0.f, 0.f, 0.f};
+      depth[size_t{y} * dw + x] = {SceneDepth(camera, x, y, WIDTH, HEIGHT, posts), 0.f, 0.f, 0.f};
     }
   }
   // The scene copy (half the display, drawn whole): a pattern of the 100% copy's texels, each 2 x 2 at 50%.
@@ -296,7 +318,7 @@ static std::vector<std::array<float, 4>> Run(const std::vector<char>& cso, Path 
   params[37] = 0.f;  // max_water_height
   params[38] = 16.f;
   params[39] = 2000.f;  // playable_area_size
-  params[40] = 1.f;     // quality_factor
+  params[40] = quality_factor;
   ShaderInjectData injection = {};
   injection.ssr_quality = quality;
   injection.ssr_hierarchical = (path == Path::HIERARCHICAL) ? 1.f : 0.f;
@@ -338,6 +360,35 @@ static std::vector<std::array<float, 4>> Run(const std::vector<char>& cso, Path 
   ID3D11SamplerState* samplers[3] = {point_clamp.Get(), point_clamp.Get(), point_clamp.Get()};
   context->PSSetSamplers(0, 3, samplers);
   context->Draw(3, 0);
+  if (draw_ms != nullptr) {
+    // The same draw again (the same output, no blend), timestamps around each.
+    const D3D11_QUERY_DESC disjoint_desc = {.Query = D3D11_QUERY_TIMESTAMP_DISJOINT};
+    const D3D11_QUERY_DESC stamp_desc = {.Query = D3D11_QUERY_TIMESTAMP};
+    *draw_ms = 1e9;
+    for (int repeat = 0; repeat < 8; ++repeat) {
+      ComPtr<ID3D11Query> disjoint;
+      ComPtr<ID3D11Query> start;
+      ComPtr<ID3D11Query> end;
+      device->CreateQuery(&disjoint_desc, &disjoint);
+      device->CreateQuery(&stamp_desc, &start);
+      device->CreateQuery(&stamp_desc, &end);
+      context->Begin(disjoint.Get());
+      context->End(start.Get());
+      context->Draw(3, 0);
+      context->End(end.Get());
+      context->End(disjoint.Get());
+      D3D11_QUERY_DATA_TIMESTAMP_DISJOINT clock = {};
+      UINT64 start_ticks = 0;
+      UINT64 end_ticks = 0;
+      while (context->GetData(disjoint.Get(), &clock, sizeof(clock), 0) == S_FALSE) {
+      }
+      while (context->GetData(start.Get(), &start_ticks, sizeof(start_ticks), 0) == S_FALSE) {
+      }
+      while (context->GetData(end.Get(), &end_ticks, sizeof(end_ticks), 0) == S_FALSE) {
+      }
+      if (!clock.Disjoint) *draw_ms = std::min(*draw_ms, (end_ticks - start_ticks) * 1000.0 / clock.Frequency);
+    }
+  }
 
   D3D11_TEXTURE2D_DESC staging_desc = target_desc;
   staging_desc.Usage = D3D11_USAGE_STAGING;
@@ -504,15 +555,58 @@ int main(int argc, char** argv) {
     CHECK(before_50 > static_cast<int>(reference.size()) / 10 && unbound_50 > static_cast<int>(reference.size()) / 10,
           "%s CONTROL", name);
   }
-  // Reflection Quality: the game's march's hits move by less than a step (the same scene texel at most pixels). The
-  // hierarchical march's step cap (32 at least) may be reached on some pixels: its counts printed only.
+  // Reflection Quality over the scene with posts: Quality 2 and 0.25 each differ from 1 on more than 0.5% of the pixels.
+  // The game's march: finer steps move its hits. The hierarchical march: its only knob is FidelityFX SSSR's
+  // max_traversal_intersections (128 x Quality, 32 - 2048), as AMD's sample exposes it; on open water and the wall its
+  // rays end within 32 steps (R-665: 0 / 18 pixels, no CONTROL). A ray grazing a post's edge (the mirrored rays run
+  // along the screen's verticals, as the posts' edges do) steps at the finest levels, 32 - 2048 steps. The baseline is
+  // after at 1, not before: over the posts the build before X26 (9d5f27a89) took a capped ray's end as a hit, so part 1
+  // leaves the posts out. The game's quality_factor (c10) 2 at Quality 1 is Quality 2, bit for bit. The hierarchical
+  // march: a higher cap only adds hits, so every pixel that differs from the next lower Quality is a miss (all 0) there;
+  // the slider's whole range works (16 adds hits over 4, whose 512 steps were the old cap). Each Quality's GPU time.
+  const auto hits_lost = [](const std::vector<std::array<float, 4>>& lower,
+                            const std::vector<std::array<float, 4>>& higher) {
+    int count = 0;
+    for (size_t i = 0; i < lower.size() && i < higher.size(); ++i) {
+      if (std::memcmp(lower[i].data(), higher[i].data(), 16) != 0 && lower[i] != std::array<float, 4>{}) ++count;
+    }
+    return count;
+  };
   for (const Path path : {Path::GAME, Path::HIERARCHICAL}) {
-    const auto game = Run(before, path, 1, nullptr, 1.f);
-    const int quality_2 = Differ(Run(after, path, 1, nullptr, 2.f), game);
-    const int quality_quarter = Differ(Run(after, path, 1, nullptr, 0.25f), game);
-    std::printf("%s, CONTROL Reflection Quality 2: %d differ, 0.25: %d differ\n", names[static_cast<int>(path)],
-                quality_2, quality_quarter);
-    CHECK(path != Path::GAME || (quality_2 > 0 && quality_quarter > 0), "Reflection Quality");
+    const char* name = names[static_cast<int>(path)];
+    constexpr std::array<float, 6> QUALITIES = {0.25f, 1.f, 2.f, 4.f, 8.f, 16.f};
+    std::array<std::vector<std::array<float, 4>>, QUALITIES.size()> views;
+    std::array<double, QUALITIES.size()> draw_ms = {};
+    for (size_t q = 0; q < QUALITIES.size(); ++q) {
+      views[q] = Run(after, path, 1, nullptr, QUALITIES[q], true, 1.f, &draw_ms[q]);
+    }
+    const auto& quality_quarter = views[0];
+    const auto& quality_1 = views[1];
+    const auto& quality_2 = views[2];
+    const int bar = static_cast<int>(quality_1.size()) / 200;
+    const int differ_2 = Differ(quality_2, quality_1);
+    const int differ_quarter = Differ(quality_quarter, quality_1);
+    const int factor_2 = Differ(Run(after, path, 1, nullptr, 1.f, true, 2.f), quality_2);
+    std::printf("%s, CONTROL Reflection Quality 2: %d differ, 0.25: %d differ (bar %d); quality_factor 2 vs Quality 2: "
+                "%d differ\n",
+                name, differ_2, differ_quarter, bar, factor_2);
+    CHECK(differ_2 > bar && differ_quarter > bar, "%s Reflection Quality", name);
+    CHECK(factor_2 == 0, "%s quality_factor", name);
+    std::printf("%s, GPU ms per draw at Quality 0.25 / 1 / 2 / 4 / 8 / 16: %.3f / %.3f / %.3f / %.3f / %.3f / %.3f\n",
+                name, draw_ms[0], draw_ms[1], draw_ms[2], draw_ms[3], draw_ms[4], draw_ms[5]);
+    if (path == Path::HIERARCHICAL) {
+      int lost = 0;
+      for (size_t q = 1; q < QUALITIES.size(); ++q) {
+        const int lost_here = hits_lost(views[q - 1], views[q]);
+        std::printf("%s, Quality %.2f vs %.2f: %d differ, %d not a miss at %.2f\n", name, QUALITIES[q],
+                    QUALITIES[q - 1], Differ(views[q], views[q - 1]), lost_here, QUALITIES[q - 1]);
+        lost += lost_here;
+      }
+      CHECK(lost == 0, "%s: a higher Reflection Quality only adds hits", name);
+      const int differ_16 = Differ(views[5], views[3]);
+      std::printf("%s, Quality 16 vs 4: %d differ\n", name, differ_16);
+      CHECK(differ_16 > 0, "%s: Reflection Quality above 4", name);
+    }
   }
   // Part 3: the HBAO resolve under the rays' AO.
   {
