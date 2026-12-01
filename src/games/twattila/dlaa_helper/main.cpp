@@ -477,11 +477,15 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
   }
   // This process's video memory (the release lines) and PKG-F F0's memory lines at its events (rt_d3d12.hpp MemoryLine:
   // the helper's start, the opens, the first answer, the idle releases; the scene's own in its reports). `open`: an open's
-  // line, with the low-commit line under 2 GB left.
+  // line, then a line of its own under 2 GB of commit left (no behaviour change: pkgf_design Q-F4).
   ComPtr<IDXGIAdapter3> memory_adapter;
   adapter.As(&memory_adapter);
   const auto log_memory = [&](std::string_view event, bool open) {
-    LogWithTime(twattila::dlaa_helper::MemoryLine(memory_adapter.Get(), event, open).c_str());
+    LogWithTime(twattila::dlaa_helper::MemoryLine(memory_adapter.Get(), event).c_str());
+    constexpr double GB = 1024.0 * 1024.0 * 1024.0;
+    if (MEMORYSTATUSEX system = {.dwLength = sizeof(system)}; open && GlobalMemoryStatusEx(&system) && system.ullAvailPageFile < (uint64_t{2} << 30)) {
+      LogWithTime(std::format("[TW DLAA helper] Low memory: {:.1f} GB of commit left.", static_cast<double>(system.ullAvailPageFile) / GB).c_str());
+    }
   };
   log_memory("the helper's start", false);
 
@@ -589,9 +593,10 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
   bool generation_open = false;
   uint32_t opened_generation = 0;
   // Opened by a set's first DLSS request: a shared texture opened twice in this process (D3D11 and D3D12, or Ray Reconstruction
-  // and frame generation) stays in video memory after both let it go, until the process ends, whichever the order or a new
-  // D3D11 device (2026-11-03, tw_fg_test: 190 MiB with each Ray Reconstruction set, now 2; frame generation's depth and motion
-  // still 64 MiB with each of its sets beside DLSS or Ray Reconstruction).
+  // and frame generation) stays on Windows' per-process GPU counter after both let it go, until the process ends, though the
+  // GPU frees it (adapter-wide reads stay flat; rr9_, R-609), whichever the order or a new D3D11 device (2026-11-03,
+  // tw_fg_test: 190 MiB counted with each Ray Reconstruction set, now 2; frame generation's depth and motion still 64 MiB
+  // with each of its sets beside DLSS or Ray Reconstruction).
   ComPtr<ID3D11Texture2D> color;
   ComPtr<ID3D11Texture2D> depth;
   ComPtr<ID3D11Texture2D> motion;
@@ -604,6 +609,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
   struct Work {
     std::unique_ptr<twattila::dlaa_bridge::Shared> shared;
     std::vector<uint8_t> sets;
+    bool hold_sun_nrd = false;  // RtScene12::Trace's
   };
   struct RtWork {
     std::mutex mutex;
@@ -714,7 +720,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     say(std::format("[TW recorder] Recording frames {} to {} into {} ({}).", frame, recorder.last, into.string(), why));
   };
 #endif
-  const auto run = [&](const twattila::dlaa_bridge::Shared& from, std::span<const uint8_t> sets) {
+  const auto run = [&](const twattila::dlaa_bridge::Shared& from, std::span<const uint8_t> sets, bool hold_sun_nrd) {
     if (version >= 7 && from.rt_request >= 2) return scene->Paths(from, version, from.rt_request == 3);
 #if defined(RENODX_RECORDER)
     record(from);
@@ -723,7 +729,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     // frame boundary (the helper never presents, its default delimiter).
     NGFX_FrameBoundary_D3D12_Params boundary = {.version = NGFX_FrameBoundary_D3D12_Params_VER, .commandQueue = scene->Queue()};
     NGFX_FrameBoundary_D3D12(&boundary);
-    return scene->Trace(from, version, sets);
+    return scene->Trace(from, version, sets, hold_sun_nrd);
   };
   const auto kind = [&](const twattila::dlaa_bridge::Shared& from) {
     return std::min<uint32_t>(version >= 7 ? from.rt_request : 1u, 3u) - 1;
@@ -754,7 +760,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
       rt_work.pending.pop_front();
       rt_work.busy = true;
       lock.unlock();
-      const bool ran = run(*work.shared, work.sets);
+      const bool ran = run(*work.shared, work.sets, work.hold_sun_nrd);
       publish();
       lock.lock();
       rt_work.ran[kind(*work.shared)] = ran;
@@ -1104,6 +1110,10 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     }
     if (scene_live && version >= 15 && as_of - rt_used > IDLE_RELEASE) {
       rt_drain();
+      // Its pools' high-water marks at the end (PKG-F F0: a battle's peak), its memory line with the release's.
+      if (const std::string pools = scene->PoolsLine("the idle release"); !pools.empty()) {
+        LogWithTime(pools.c_str());
+      }
       release_beside(&scene_release, "[TW ray tracing] Off for 10 s: its memory released, beside the requests (it starts again when turned on)",
                      std::move(scene));
       scene = std::make_unique<twattila::dlaa_helper::RtScene12>();
@@ -1202,9 +1212,8 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     }
   }
   auto refused_tried = std::chrono::steady_clock::now();
-  // PKG-F F1: this set's first traced frame (UINT32_MAX: none yet), and NRD's held line said.
+  // PKG-F F1: this set's first traced frame (UINT32_MAX: none yet).
   uint32_t first_traced_frame = UINT32_MAX;
-  bool nrd_held_said = false;
   uint32_t exit_code = twattila::dlaa_bridge::HELPER_EXIT_DONE;
   DWORD woken = WAIT_OBJECT_0;
   while ((woken = next_request()) == WAIT_OBJECT_0) {
@@ -1307,7 +1316,6 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
       upscaler_open = false;
       reconstruction_open = false;
       first_traced_frame = UINT32_MAX;
-      nrd_held_said = false;
       const bool opens_reconstruction = reconstruction_wanted() && !reconstruction_idle;
       const bool opens_scene = scene_wanted() && !scene_idle;
       // A lost scene replaced first, so its new device is made beside Ray Reconstruction's (r6 H1).
@@ -1451,34 +1459,15 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
         if (version >= 18) shared->rt_sway_range = 0.f;
         if (version >= 31) shared->rt_grass_range = 0.f;
       }
-      // PKG-F F1, a bug fix (ours: our own flags' timing, pkgf_design F1; rt_core.hpp:3845-3846 asks for NRD while
-      // bridge.reconstructing is false, which only Ray Reconstruction's first answer turns true): with Ray Reconstruction
-      // open for this set, the set's first traced frame (its trace, Light Bounce and reflections, before the frame's
-      // upscale: Ray Reconstruction's first answer) makes no NRD where it has no RT_RECONSTRUCTED (1.0 GB and ~40 ms at
-      // 4K, released unused 120 frames later: pkgf_census T1). Its NRD asks are cleared here, as the paused options'
-      // above, so the built-in ways serve it as NRD refused would, but without rt_nrd_off: NoteNrd sets it only where NRD
-      // was asked and clears it only where NRD ran, so under Ray Reconstruction it would stay set for the set.
-      // DEVIATION from the design's `shared->ray_reconstruction != 0`: the addon writes that with its upscale request only
-      // (dlaa_bridge.hpp Evaluate), after the frame's traces, so a new helper's first traced frame (T1's) reads 0; the
-      // set's first traced frame is used instead. Its cost: a set with Ray Reconstruction's guides but without it (Path
-      // Tracing, reflections or specular occlusion on) and Denoiser NRD has that one frame on the built-in ways and NRD
-      // made a frame later. A Ray Reconstruction that did not open leaves reconstruction_open false: NRD as before.
+      // PKG-F F1, a bug fix (pkgf_design F1; the narrative in the plan, R-610): with Ray Reconstruction open for this set,
+      // its first traced frame comes before Ray Reconstruction's first answer (no RT_RECONSTRUCTED yet), so NRD SIGMA made
+      // there would never run again: that trace holds it (the built-in soft-shadow filter instead). Only SIGMA: for a frame
+      // that asks NRD the addon skips its own AO, Light Bounce and reflection filters, so those denoisers run as asked.
       if (shared->rt_request == 1 && first_traced_frame == UINT32_MAX) {
         first_traced_frame = shared->rt_frame;
       }
-      if (reconstruction_open && shared->rt_frame == first_traced_frame && (shared->rt_flags & twattila::dlaa_bridge::RT_RECONSTRUCTED) == 0) {
-        uint32_t held = 0;
-        if (shared->rt_request == 1) {
-          held = shared->rt_flags & twattila::dlaa_bridge::RT_NRD;
-          shared->rt_flags &= ~twattila::dlaa_bridge::RT_NRD;
-        } else if (version >= 8) {
-          held = shared->rt_path_flags & twattila::dlaa_bridge::RT_PATH_NRD;
-          shared->rt_path_flags &= ~twattila::dlaa_bridge::RT_PATH_NRD;
-        }
-        if (held != 0 && !std::exchange(nrd_held_said, true)) {
-          LogWithTime("[TW ray tracing] NRD not made for this set's first traced frame (before Ray Reconstruction's first answer): the built-in ways there.");
-        }
-      }
+      const bool hold_sun_nrd = reconstruction_open && shared->rt_request == 1 && shared->rt_frame == first_traced_frame
+                                && (shared->rt_flags & twattila::dlaa_bridge::RT_RECONSTRUCTED) == 0;
       bool queued = false;
       bool pending_full = false;
       if (scene_open) {
@@ -1488,7 +1477,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
           auto copy = std::make_unique<twattila::dlaa_bridge::Shared>();
           std::memcpy(copy.get(), shared, twattila::dlaa_bridge::SharedBytes(version));
           const auto sets = new_sets(*shared);
-          rt_work.pending.push_back({.shared = std::move(copy), .sets = {sets.begin(), sets.end()}});
+          rt_work.pending.push_back({.shared = std::move(copy), .sets = {sets.begin(), sets.end()}, .hold_sun_nrd = hold_sun_nrd});
           queued = true;
         }
       }
@@ -1512,7 +1501,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
         if (replayable && scene_open) {
           twattila::dlaa_helper::WaitForGpu(fence.Get(), replay_wait, shared->value, 5000);
         }
-        evaluated = scene_open && run(*shared, new_sets(*shared));
+        evaluated = scene_open && run(*shared, new_sets(*shared), hold_sun_nrd);
         if (scene_open) {
           const std::unique_lock lock(rt_work.mutex);
           rt_work.ran[kind(*shared)] = evaluated;
