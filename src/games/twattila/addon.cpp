@@ -2607,6 +2607,8 @@ void ConfigureAddon() {
   renodx::utils::pipeline::use_bind_cache = true;
   renodx::mods::swapchain::force_borderless = false;
   renodx::mods::swapchain::prevent_full_screen = true;
+  // No Flush before Present: D3D11 Present submits anyway (ReShade draws its overlay there without one, lr14 I9).
+  renodx::mods::swapchain::swapchain_proxy_auto_device_flush = false;
 
   // Proxy Shaders
   renodx::mods::swapchain::swap_chain_proxy_shaders = {
