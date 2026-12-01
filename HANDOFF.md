@@ -1448,7 +1448,7 @@
           Trace button + ROW_GRASS slots 24 / 31 + one-time copy; addon64 D3FACF21, F7 6 / 6 PASS. [ ] ka3b_ key ->
           Sonnet -> build32 check -> merge. [ ] G1 / GB8 run checks.
         - [ ] wg0_ G0 DONE 12-01 (R-607): ce65dd4c0 on wgx0_1201; pilot tw_ao_upsample G arm on the 5090 = W arm (13 ok +
-          CONTROLs equal). [ ] exe timing G / G2 / W queued (scratch\wg0_\g_arm.txt). [ ] kwg0_ key -> Sonnet -> merge -> G1-G4.
+          CONTROLs equal). [x] exe timing G 0.201 / G2 0.198 / W 0.085 s (tiny test: device creation). [ ] kwg0_ key -> Sonnet -> merge -> G1-G4.
         - [ ] fx9_ DONE 12-01 (R-200 / bf2_): 63f084e5d; b4 trace NOT PROVEN (trace runs before our bind). [ ] fx11_
           one-frame bind-time check + WH2 run with a matching helper -> then kbf2_ key -> merge bf2_.
 ## Working with ATN
