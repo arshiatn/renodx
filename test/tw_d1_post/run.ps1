@@ -51,11 +51,13 @@ foreach ($hash in $passes.Keys) {
   # The light passes: Player / Local Light Intensity at 2 must double the game's light.
   $row = if ($lightRows -contains $hash) { ' row' } else { '' }
   # The PCSS sun shadows: R1 save T1's traced b0 / b12 (pcss_r1_cb0.txt: its 64 traced floats, then an orthographic
-  # projection of the two cascades' widths and far planes, which the trace does not hold).
-  if ($hash -eq '8F114E47') { $row += " cb0=$testRoot\pcss_r1_cb0.txt cb12=$testRoot\pcss_r1_cb12.txt" }
-  # SMAA's blend weights: Base2 its area texture (160 x 560) and Base3 its search texture (64 x 16), the game's data at
-  # their own size (the screen buffers 4K).
-  if ($hash -eq '6AF33A9B') { $row += ' t1=160x560 t2=64x16' }
+  # projection of the two cascades' widths and far planes, which the trace does not hold); the cascade atlas (Shadow,
+  # t1) at its traced size (b0's ShadowProperties 1, 2, 0, 2048).
+  if ($hash -eq '8F114E47') { $row += " cb0=$testRoot\pcss_r1_cb0.txt cb12=$testRoot\pcss_r1_cb12.txt t1=2048x2048" }
+  # SMAA's blend weights, plain and light volumes: Base2 its area texture and Base3 its search texture at the game's
+  # size (EngineShaders.pak's SMAA_AreaTex.dds 160 x 560, SMAA_SearchTex.dds 66 x 33: SMAA before 2.8, point sampled
+  # at e.r x 0.5 + 0 / 0.5), the screen buffers 4K.
+  if ($hash -eq '6AF33A9B' -or $hash -eq 'AD516F39') { $row += ' t1=160x560 t2=66x33' }
   $manifest += "$hash $($passes[$hash]) $game $addon $mutant$row"
 }
 $manifestPath = Join-Path $testBuild 'manifest.txt'

@@ -11,10 +11,10 @@
 // functions of the position; both shaders get the same). The add-on's shader data at b10: Rendering Mode SDR, every row
 // at its default.
 // Compared: passes after the tone map through saturate (the game's UNORM targets), passes before it as they are
-// (R11G11B10F / RGBA16F targets), relative to max(1, |game|). Every shader as written: the game's bytes and ours carry
-// refactoringAllowed, and NVIDIA's driver (RTX 5090, 12-01) refactors the two programs apart even where their DXBC
-// does the same ops (godsrays 0x940951FA: 0.00262 at 4K, one bilinear weight step of a tap's uv; each program alone
-// draws the same bits every time), so the flag is cleared in each (R-649a).
+// (R11G11B10F / RGBA16F targets), relative to max(1, |game|). The shipped bytes (what runs in the game): the game's and
+// ours carry refactoringAllowed, and NVIDIA's driver (RTX 5090, 12-01) may refactor the two programs apart even where
+// their DXBC does the same ops (godsrays 0x940951FA: 0.00262 at 4K, one bilinear weight step of a tap's uv). Printed
+// only: both with the flag cleared ("as written", R-649a).
 // tests.exe <manifest>: lines "<hash> <pre|post> <game cso> <add-on cso> <mutant cso> [row|soft] [cb<slot>=<file> ...]
 // [t<slot>=<width>x<height> ...]"; exit code 0 when every check holds. A line's cb<slot> files (floats, whitespace
 // apart, zeros after them) are a fourth input set's constant buffers at those slots: values that reach a pass's branch
@@ -49,6 +49,7 @@
 #include <vector>
 
 #include "../tw_device.hpp"
+#include "../tw_tiles.hpp"
 #include "src/games/twattila/dxbc.hpp"
 
 namespace divinity {
@@ -64,8 +65,8 @@ using Microsoft::WRL::ComPtr;
 static int failures = 0;
 #define CHECK(x) do { if (!(x)) { std::printf("FAIL line %d: %s\n", __LINE__, #x); ++failures; } } while (false)
 
-constexpr UINT SCREEN_WIDTH = 3840;
-constexpr UINT SCREEN_HEIGHT = 2160;
+using tw_test::SCREEN_HEIGHT;
+using tw_test::SCREEN_WIDTH;
 constexpr UINT SHADOW_MAP_SIZE = 64;
 constexpr float TOLERANCE = 1e-5f;
 constexpr UINT INJECTION_SLOT = 10;
@@ -302,6 +303,10 @@ static std::vector<std::array<float, 4>> Draw(const std::vector<char>& code, con
                 SCREEN_WIDTH * sizeof(texels[0]));
   }
   context->Unmap(staging.Get(), 0);
+  // D3D11 destroys released resources only at a flush: without one each draw's 4K target, staging copy and inputs
+  // stayed alive, and a whole manifest's run ended in a fail-fast (0xC0000409) at five draws a set.
+  context->ClearState();
+  context->Flush();
   return texels;
 }
 
@@ -337,6 +342,16 @@ int main(int argc, char** argv) {
   const ComPtr<ID3D11Buffer> injection = MakeConstants(&vanilla, sizeof(vanilla));
   const auto changed = ChangedInjection();
   const ComPtr<ID3D11Buffer> changed_injection = MakeConstants(&changed, sizeof(changed));
+  // `code` with dcl_globalFlags' refactoringAllowed (D3D10_SB_GLOBAL_FLAG_REFACTORING_ALLOWED, bit 11) cleared, its
+  // checksum again: a diagnostic only (the gate is the shipped bytes, what runs in the game).
+  const auto as_written = [](const std::vector<char>& code) {
+    const std::span bytes(reinterpret_cast<const uint8_t*>(code.data()), code.size());
+    auto program = twattila::dxbc::Read(bytes);
+    if (program.tokens.size() < 3 || (program.tokens[2] & 0x7FF) != twattila::dxbc::OP_DCL_GLOBAL_FLAGS) return code;
+    program.tokens[2] &= ~(uint32_t{1} << 11);
+    const auto written = twattila::dxbc::Write(bytes, program);
+    return std::vector<char>(written.begin(), written.end());
+  };
   std::ifstream manifest(argv[1]);
   int passes = 0;
   for (std::string line; std::getline(manifest, line);) {
@@ -359,22 +374,14 @@ int main(int argc, char** argv) {
       }
     }
     const bool post = stage == "post";
-    // `code` with dcl_globalFlags' refactoringAllowed (D3D10_SB_GLOBAL_FLAG_REFACTORING_ALLOWED, bit 11) cleared, its
-    // checksum again.
-    const auto as_written = [](const std::vector<char>& code) {
-      const std::span bytes(reinterpret_cast<const uint8_t*>(code.data()), code.size());
-      auto program = twattila::dxbc::Read(bytes);
-      constexpr uint32_t OP_DCL_GLOBAL_FLAGS = 106;
-      if (program.tokens.size() < 3 || (program.tokens[2] & 0x7FF) != OP_DCL_GLOBAL_FLAGS) return code;
-      program.tokens[2] &= ~(uint32_t{1} << 11);
-      const auto written = twattila::dxbc::Write(bytes, program);
-      return std::vector<char>(written.begin(), written.end());
-    };
-    const auto game_code = as_written(ReadFile(game_path));
-    const auto addon_code = as_written(ReadFile(addon_path));
-    const auto mutant_code = as_written(ReadFile(mutant_path));
+    const auto game_code = ReadFile(game_path);
+    const auto addon_code = ReadFile(addon_path);
+    const auto mutant_code = ReadFile(mutant_path);
     CHECK(!game_code.empty() && !addon_code.empty() && !mutant_code.empty());
+    const auto game_as_written = as_written(game_code);
+    const auto addon_as_written = as_written(addon_code);
     float worst = 0.f;
+    float as_written_worst = 0.f;  // printed only: both programs with refactoringAllowed cleared
     float mutant_worst = 0.f;  // caught when any input set shows it (saturate hides it where a set's output is past 1)
     float row_worst = 0.f;     // a light pass at its row's 2 against twice the game's light
     float soft_change = 0.f;   // a soft pass at Sun Shadow Softness 2 against the game's shadow
@@ -401,6 +408,8 @@ int main(int argc, char** argv) {
         if (!game.empty() && texel != game[0]) flat = false;
       }
       worst = std::max(worst, Difference(game, Draw(addon_code, inputs, injection.Get()), post));
+      as_written_worst = std::max(as_written_worst, Difference(Draw(game_as_written, inputs, injection.Get()),
+                                                               Draw(addon_as_written, inputs, injection.Get()), post));
       mutant_worst = std::max(mutant_worst, Difference(game, Draw(mutant_code, inputs, injection.Get()), post));
       if (row == "row") {
         auto twice = game;
@@ -416,7 +425,8 @@ int main(int argc, char** argv) {
       CHECK(skipped.empty());
       continue;
     }
-    std::printf("0x%s (%s): add-on against the game's bytes %.3g, the wrong copy %.3g%s", hash.c_str(), stage.c_str(), worst, mutant_worst,
+    std::printf("0x%s (%s): add-on against the game's bytes %.3g (as written %.3g, printed only), the wrong copy "
+                "%.3g%s", hash.c_str(), stage.c_str(), worst, as_written_worst, mutant_worst,
                 (flat ? " (the game's output one value: one branch only)" : ""));
     if (row == "row") std::printf("; its light row at 2 against twice the game's light %.3g", row_worst);
     if (row == "soft") std::printf("; Sun Shadow Softness 2 against the game's shadow %.3g", soft_change);
