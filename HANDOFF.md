@@ -21786,6 +21786,12 @@ heading text are in HANDOFF_ARCHIVE.md)
           via surfaces_frame_. S1 read new bits only on reflections requests from v33; S2 P4 re-run must not flip parity /
           stamps; S3 recorder rows; S4 history reset spelled out; S5 U5a / U5b reservoirs follow P4; S6 one H1 0 MB arm.
           NIT: unified_pt.md:840 VERSION 33 now -> mode bump v34. rr1_ RESUMED to fold all into rev 4b (coord pastes).
+          rr1_ rev 4b DONE 03:2x (scratchr1_\step1_r4b.md): all 3 MUST + 6 SHOULD folded, none rejected (M1 meta (1, 0) at non-lane
+          pixels; M2 A-only fill rule, light_fill_frame_ withdrawn, self-heals; M3 copy_kept via surfaces_frame_, trace_taken_frame_
+          withdrawn, avoids +0.15 ms/f in every Light Bounce game incl. Attila; S4 same stamp; S6 H1 arm with shared_history_frame_).
+          NEW: with the DLAA colour ruled out, Troy / Pharaoh with SSR off (before R2 / R3) + bounce off + water off have no light
+          source for A -> A not made, the game's sky stays. 'Addendum 12-01 b' PASTED into api_res_rtrefl\design.md + unified_pt.md
+          (A11.2: VERSION 33 at HEAD -> mode bump v34). Step 2 design-ready; build waits 'ports wait' + decision 2.
           lr10_ DONE 01:1x (lastride\analysis\lr10_buildings.md; LR2 cells 'pending', fill commands at the end): B1 NEW BUG: our
           ROW_GRASS hook sits at the shared rigid instance-add entry (0x33f3e00), so building / lite-building / prop / siege models
           also get model_lods::Scale x16 (Grass Detail Distance 4, default) - 32-bit OnDrawScrub same scope; CPU 0.11-0.13 ms/f
