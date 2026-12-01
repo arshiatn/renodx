@@ -1301,6 +1301,29 @@
           keep both) -> merge a2c_ first, then bf3_ after its run. [ ] Run checks: build32 of one 32-bit rt_core user (Shogun 2 /
           R.U.S.E.); Tales RT in the Helper cut-outs match in-process; ~5 min densest foliage: 'atlas slices' well under 256 vs
           atn-mods; no new 'left out' lines.
+        - [x] kbf6_ KEY bf6_1201 (89f6c5ae4) = MERGE WITH NITS, gated by runs. NGX calls all stay on the loop (DLSS guide 5.2.4
+          checked), side thread = D3D12 releases only, joined at exit (main.cpp:1456); past MAX_PENDING nothing dropped (inline
+          path). Control in the job: A_release_rr_on (base) FAILS 'longest answer 141.8 ms', T_release_rr_on (new) PASSES.
+          [ ] SHOULD: one log line the first time pending hits MAX_PENDING (main.cpp:1298). [ ] NITs: 1 cap drains all 16
+          (harness only); 2 braces main.cpp:801-803; 3 Lost() RR object released inline in release_idle (side-thread window vs
+          MakeOwnDevice, main.cpp:984-986); 4 release_beside declared in release_idle + break :969; 5 rr_d3d12.hpp:237-240 call
+          ReleaseFeature(). [ ] RUN: F_fg_new came back SLOW (1 phase < 15 fps) while F_fg_base DONE -> re-run base / new / base;
+          slow phase on new only (esp. phase 2) = FIX FIRST. Rebuild + stamp the helper from the merge (EA3E9294 is on the old
+          base). Merge order free (no shared files).
+        - [ ] NEW (kbf6_ / bf6_ job): EVERY HARNESS_RELEASE run with ray tracing fails 'no memory kept by sets' on BOTH helpers
+          (base A_release_rr 1042 -> 1839 -> 1934 MiB; new T_release 1042 -> 1616 -> 1711) -> atn-mods 431fb76dd or the w10c
+          harness, not bf6_ -> plan line (R-600 queued), owner: next helper fix agent.
+        - [x] kbf5_ KEY bf5_1201 (50013395e) = MERGE WITH NITS, only after ATN's eye. HLSL = model (217, 163, -36.1) ->
+          (4.84, 4.99, -0.0259) both; sweep re-run exact; SDR fixed too (black 236364 -> 0); cannot go black at Recommended
+          (proof); bit-identity holds. [ ] SHOULD 1 hue guard at every slider set (blue never above min(r, g); Gamut Compression
+          1 lowest channel >= -1e-3 x Peak), tests.cpp:2153-2157 / :2209-2211; [ ] SHOULD 2 'black' = largest >= 0.25 x
+          min(Peak, input max) (tests.cpp:2257-2263); [ ] SHOULD 3 OTHER SLIDERS STILL GO BLACK: Saturation 2 87676 / 1.09 M px,
+          Shadow Contrast 0 82475, 0.5 35408 (every-setting rule -> plan line R-599 queued; not R-466's gate). NITs: rewrap
+          tests.cpp:2078 / :2085, psycho_test35.hlsli:7; tests.cpp:2156 reuse within_peak; :176 comment. After bf2_ + bf5_ both in:
+          run tw_psychov35 once on the merged tree (x86 + amd64). Scripts: coordinator scratchpad key_check.py / key_sliders.py.
+        - [ ] DONE-CHECK hand-backs saved as TSVs (scratch\dc_\dc4_ / dc5_ / dc7_.tsv): dc4_ 88 boxes (DONE 2, DUP 26, PARTLY 14,
+          UNCLEAR 1), dc5_ 89 (DONE 1, SUPERSEDED 1, DUP 13, PARTLY 11, UNCLEAR 1), dc7_ 78 (DONE 4, SUPERSEDED 1, DUP 6, PARTLY 3,
+          UNCLEAR 1). Apply waits for dc1_ / dc2_ / dc3_ / dc6_.
 ## Working with ATN
 - Very short answers, short code comments. Deliver changed files as a zip in `C:\Users\arshi\Downloads` (game folder
   at the zip root). Never push upstream. ATN tests in game and sends `ReShade.log` (next to `Ryse.exe`).
