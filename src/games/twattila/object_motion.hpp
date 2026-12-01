@@ -35,6 +35,7 @@
 #include "../../utils/directx.hpp"
 #include "../../utils/log.hpp"
 #include "../../utils/pipeline.hpp"
+#include "../../utils/state.hpp"
 #include "./dxbc.hpp"
 #include "./frame_history.hpp"
 #include "./frame_trace.hpp"
@@ -342,6 +343,7 @@ struct DeviceObjects {
   UINT ring_first = UINT_MAX;
   MotionConstants ring_uploaded = {};
   ComPtr<ID3D11Texture2D> motion;
+  std::array<UINT, 2> motion_size = {};  // `motion`'s width and height, kept at its creation (no GetDesc a moving draw)
   ComPtr<ID3D11RenderTargetView> motion_rtv;
   ComPtr<ID3D11ShaderResourceView> motion_srv;
   std::array<ComPtr<ID3D11DepthStencilState>, 9> motion_depth_states;  // by D3D11_COMPARISON_FUNC
@@ -443,6 +445,46 @@ struct UavOverlap {
   int(__cdecl* end)(IUnknown* context) = nullptr;
 };
 
+// The frame trace's census of the moving draws (PKG-C R13, ours: what T1 / T2 could skip), counted only in a traced frame
+// and written by Resolve: each moving draw's reads compared with the previous moving draw's (no read of its own but the
+// bind sequence). `calls`: DrawObjectMotion past its lock; `moving`: those that reached the state reads. A run: in-draw
+// draws in a row, each finding the last one's bindings kept.
+struct MotionCensus {
+  uint32_t calls = 0;
+  uint32_t moving = 0;
+  uint32_t in_draw = 0;
+  uint32_t units = 0;
+  uint32_t rigid = 0;
+  uint32_t deformed = 0;
+  uint32_t runs = 0;
+  uint32_t longest_run = 0;
+  uint32_t run = 0;
+  uint32_t same_sequence = 0;
+  uint32_t same_vertex_shader = 0;
+  uint32_t same_pixel_shader = 0;
+  uint32_t same_blend = 0;
+  uint32_t same_depth = 0;
+  uint32_t same_vs_constants = 0;
+  uint32_t same_views = 0;
+  uint32_t same_index_buffer = 0;  // of the tabled draws (the only ones that read it), against the last tabled one
+  uint32_t same_animation_map = 0;
+  uint32_t same_targets = 0;
+  uint32_t ring_maps = 0;
+  uint32_t record_draws = 0;
+  // The previous moving draw's (compared only).
+  uint64_t sequence = 0;
+  ID3D11VertexShader* vertex_shader = nullptr;
+  ID3D11PixelShader* pixel_shader = nullptr;
+  ID3D11BlendState* blend = nullptr;
+  ID3D11DepthStencilState* depth = nullptr;
+  ID3D11Buffer* vs_constants = nullptr;
+  std::array<ID3D11ShaderResourceView*, MOTION_VIEWS> views = {};
+  ID3D11Buffer* index_buffer = nullptr;
+  ID3D11ShaderResourceView* animation_map = nullptr;
+  std::array<ID3D11RenderTargetView*, D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT> targets = {};
+  ID3D11DepthStencilView* depth_stencil = nullptr;
+};
+
 struct State {
   std::shared_mutex mutex;
   Shaders shaders;              // the addon's (Install), kept while installed
@@ -450,6 +492,7 @@ struct State {
   DeviceObjects objects;
   InDraw in_draw;  // the in-draw draw in progress
   UavOverlap uav_overlap;
+  MotionCensus census;
 };
 
 static State state;
@@ -637,8 +680,13 @@ bool DrawObjectMotion(Context& command, bool* draw_again) {
   const MakeView host_view = make_view.load(std::memory_order_relaxed);
   View view;
   if (!camera || host_view == nullptr || !host_view(camera.Get(), &view)) return false;
+  const bool traced = frame_trace::Tracing();
   const std::unique_lock lock(state.mutex);
   auto& objects = state.objects;
+  auto& census = state.census;
+  if (traced) {
+    ++census.calls;
+  }
   if (&shader < state.shaders.shaders.data() || &shader >= state.shaders.shaders.data() + state.shaders.shaders.size()) return false;
   const size_t index = static_cast<size_t>(&shader - state.shaders.shaders.data());
   state.frame = view.frame;
@@ -692,6 +740,10 @@ bool DrawObjectMotion(Context& command, bool* draw_again) {
     UINT index_offset = 0;
     native->IAGetIndexBuffer(index_buffer.GetAddressOf(), &index_format, &index_offset);
     mesh_key = MeshKey(index_buffer.Get(), index_offset, arguments);
+    if (traced) {
+      census.same_index_buffer += (index_buffer.Get() == census.index_buffer ? 1u : 0u);
+      census.index_buffer = index_buffer.Get();
+    }
   }
   // Rigid objects: recorded while sampled (first seen, every RIGID_SAMPLE_PERIOD frames) or moving, drawn again while
   // moving.
@@ -889,13 +941,10 @@ bool DrawObjectMotion(Context& command, bool* draw_again) {
   const bool unit_stream = shader.kind == MotionKind::UNIT && objects.unit_records_compute && objects.record_outputs[index];
   const bool unit_table = shader.kind == MotionKind::UNIT && !unit_stream;
   const bool pixel_constants = !drawn || captures;
-  if (D3D11_TEXTURE2D_DESC current = {}; objects.motion) {
-    objects.motion->GetDesc(&current);
-    if (current.Width != texture_desc.Width || current.Height != texture_desc.Height) {
-      objects.motion.Reset();
-      objects.motion_rtv.Reset();
-      objects.motion_srv.Reset();
-    }
+  if (objects.motion && (objects.motion_size[0] != texture_desc.Width || objects.motion_size[1] != texture_desc.Height)) {
+    objects.motion.Reset();
+    objects.motion_rtv.Reset();
+    objects.motion_srv.Reset();
   }
   // The motion target, and the in-draw ones where the addon has in-draw shaders.
   const auto make_target = [&](DXGI_FORMAT format, ComPtr<ID3D11Texture2D>* texture, ComPtr<ID3D11RenderTargetView>* rtv,
@@ -932,6 +981,7 @@ bool DrawObjectMotion(Context& command, bool* draw_again) {
       release_targets();
       return false;
     }
+    objects.motion_size = {texture_desc.Width, texture_desc.Height};
     objects.motion_frame = UINT64_MAX;
     drawn_target_views[0].store(reinterpret_cast<uint64_t>(objects.drawn_motion_rtv.Get()), std::memory_order_relaxed);
     drawn_target_views[1].store(reinterpret_cast<uint64_t>(objects.drawn_depth_rtv.Get()), std::memory_order_relaxed);
@@ -1207,6 +1257,9 @@ bool DrawObjectMotion(Context& command, bool* draw_again) {
       std::memcpy(slot, &constants, sizeof(constants));
       std::memset(slot + sizeof(constants), 0, MOTION_RING_SLOT_BYTES - sizeof(constants));
       native->Unmap(written, 0);
+      if (traced) {
+        ++census.ring_maps;
+      }
       objects.ring_first = objects.ring_next * MOTION_RING_SLOT_CONSTANTS;
       objects.ring_uploaded = constants;
       ++objects.ring_next;
@@ -1314,6 +1367,47 @@ bool DrawObjectMotion(Context& command, bool* draw_again) {
   }
   D3D11_PRIMITIVE_TOPOLOGY topology = D3D11_PRIMITIVE_TOPOLOGY_UNDEFINED;
   native->IAGetPrimitiveTopology(&topology);
+  if (traced) {
+    ++census.moving;
+    census.units += (shader.kind == MotionKind::UNIT ? 1u : 0u);
+    census.rigid += (shader.kind == MotionKind::RIGID ? 1u : 0u);
+    census.deformed += (shader.kind == MotionKind::DEFORMED ? 1u : 0u);
+    if (in_draw) {
+      ++census.in_draw;
+      if (census.run != 0 && bindings_kept.load(std::memory_order_relaxed)) {
+        ++census.run;
+      } else {
+        ++census.runs;
+        census.run = 1;
+      }
+      census.longest_run = std::max(census.longest_run, census.run);
+    } else {
+      census.run = 0;
+    }
+    uint64_t sequence = 0;
+    if (const auto* list_state = renodx::utils::state::internal::GetCommandListStateHandle(command.cmd_list); list_state != nullptr) {
+      sequence = renodx::utils::state::internal::WithCommandListState(list_state, [](const auto& tracked) { return tracked.bind_sequence; });
+    }
+    census.same_sequence += (census.moving > 1 && sequence == census.sequence ? 1u : 0u);
+    census.sequence = sequence;
+    census.same_vertex_shader += (game_vertex_shader == census.vertex_shader ? 1u : 0u);
+    census.vertex_shader = game_vertex_shader;
+    census.same_pixel_shader += (game_pixel_shader == census.pixel_shader ? 1u : 0u);
+    census.pixel_shader = game_pixel_shader;
+    census.same_blend += (game_blend == census.blend ? 1u : 0u);
+    census.blend = game_blend;
+    census.same_depth += (game_depth_state.Get() == census.depth ? 1u : 0u);
+    census.depth = game_depth_state.Get();
+    census.same_vs_constants += (game_vs_constants == census.vs_constants ? 1u : 0u);
+    census.vs_constants = game_vs_constants;
+    census.same_views += (game_motion_views == census.views ? 1u : 0u);
+    census.views = game_motion_views;
+    census.same_animation_map += (animation_map.Get() == census.animation_map ? 1u : 0u);
+    census.animation_map = animation_map.Get();
+    census.same_targets += (game_targets == census.targets && depth_stencil.Get() == census.depth_stencil ? 1u : 0u);
+    census.targets = game_targets;
+    census.depth_stencil = depth_stencil.Get();
+  }
 
   const size_t last = objects.placement_index ^ 1;
   const size_t current = objects.placement_index;
@@ -1352,6 +1446,9 @@ bool DrawObjectMotion(Context& command, bool* draw_again) {
   // frame with a unit of cavalry on screen). The game's stream output back at once: the records' left bound through the
   // game's draws cost ~10 us of GPU time a unit draw.
   const auto stream_records = [&](ID3D11Buffer* records, UINT offset) {
+    if (traced) {
+      ++census.record_draws;
+    }
     ComPtr<ID3D11GeometryShader> game_geometry_shader;
     native->GSGetShader(game_geometry_shader.GetAddressOf(), nullptr, nullptr);
     ComPtr<ID3D11Buffer> game_output;
@@ -1836,6 +1933,21 @@ inline void Resolve(ID3D11DeviceContext* native, uint64_t frame) {
   RestoreBindings(native);
   const std::unique_lock lock(state.mutex);
   auto& objects = state.objects;
+  if (frame_trace::Tracing()) {
+    const MotionCensus& census = state.census;
+    frame_trace::Mark(std::format(
+        "object motion census: moving {} (in-draw {}, drawn again {}, early {}; units {}, rigid {}, deformed {}); runs {} (longest {}, "
+        "mean {:.1f}); bind sequence same as the previous moving draw {} of {}; left alone since the previous moving draw: VS {}, "
+        "PS {}, blend {}, depth {}, VS constants {}, t9-t15 {}, index buffer {}, animation map {}, targets {}; ring maps {} of {}; "
+        "record draws {}",
+        census.moving, census.in_draw, census.moving - census.in_draw, census.calls - census.moving, census.units, census.rigid,
+        census.deformed, census.runs, census.longest_run,
+        (census.runs != 0 ? static_cast<double>(census.in_draw) / census.runs : 0.0), census.same_sequence, census.moving,
+        census.same_vertex_shader, census.same_pixel_shader, census.same_blend, census.same_depth, census.same_vs_constants,
+        census.same_views, census.same_index_buffer, census.same_animation_map, census.same_targets, census.ring_maps, census.moving,
+        census.record_draws));
+    state.census = {};
+  }
   for (auto& readback : objects.rigid_readbacks) {
     D3D11_MAPPED_SUBRESOURCE mapped = {};
     if (readback.meshes.empty() || readback.frame + 2 > frame
