@@ -21799,6 +21799,16 @@ heading text are in HANDOFF_ARCHIVE.md)
           explains 32-bit D1 grass hook 2.6x W3); hits every player at default Grass Detail Distance 4; D1 GPU-bound so fewer
           building triangles may be the bigger gain (game run). B3 D1 display task 3.93 / main 0.46. B2 D1 main 15.7 ms/f in d3d,
           9.9 of it Present blocking (GPU limit). Unattributed block on D1 4.2 % of main (2.0 ms/f), not building load.
+          lr05_ DONE 02:3x (lastridenalysis\lr05_workers_pool.md; all 4 jobs, steady): A main sleeps on the soldier draw-list
+          prepare 1.80 / 5.36 / 0 / 1.49 (LR1 / LR4 / LR3 / LR2; PK4-64 reopen MET in 3): arm ATTILA_PREPARE_HELPERS=7 (-1.8 LR4,
+          -0.6 LR1), main helps the share-out (offer to Sol, up to -2.6 with 7 helpers), parallel push. B wake posts 2.05 / 2.63 /
+          0.75 / 1.15 (C03-64 reopen MET): chained / tree / targeted wake, arm task_waits=fast (32-bit WU was +0.33 slower). X1 NEW
+          = render core: battle_core.hpp:523-531 one busy check 1 s after a reserve; RenderOutcome logs once a session (:360); LR1
+          cost up to -2.4 ms/f (ready +1.5, lock +0.9); LR2 keeps the core. C queue lock / join polling 0.2-1.3 (small). D Step
+          Pieces First bar met LR4 (~3 % sim). E NEW worker oversubscription, no main cost. CROSS: a64_ab's B5 check wrongly marks
+          all 6 starts INVALID (stale since the RenderCore default changed) -> added to pmd_'s patch h; PK8 Stage B v2's
+          KEPT_OUT_THREADS assumption WRONG (soldier prepare = 1 task + 3 own pp_helper threads) -> [ ] Stage B designers must
+          know. D1 GPU-bound 100 % of frames. 2 NEW + 2 cross, 4 known.
           lr06_ DONE 01:1x (lastride\analysis\lr06_locks_waits.md; ms/f LR1 / LR4 / LR3, ETW cost out, LR2 none): (1) main waits
           on one task thread's sort (Sol's fast_sort_range) 1.76 / 5.38 / 0 = PK4-64 reopen rule MET: parallel radix + main
           helps (ips2ra), est. -1.1..-1.3 LR1 / -3.2..-4.0 LR4. (2) main herd wake posts 2.05 / 2.63 / 0.76 (880-1275 wakes/f)
