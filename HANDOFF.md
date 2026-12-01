@@ -1444,6 +1444,9 @@
           control C2 fails as wanted); R-118 fence half = measuring artefact (flat after one Nsight step). [ ] R-609 L1
           CONFIRMED ~184 MiB per RT + RR set until exit -> ATN picks the route. [ ] fx10_ ports T1 + C3 to the master harness,
           then R-605 multi-run mode (same file, one writer). [ ] gpu_trace.ps1 comment text = ATN's.
+        - [ ] a3b_ DONE 12-01 (R-604 / PKG-B S2): e8858d870 on a3b_1201 = building row (default 1x = grass) + LOD Caller
+          Trace button + ROW_GRASS slots 24 / 31 + one-time copy; addon64 D3FACF21, F7 6 / 6 PASS. [ ] ka3b_ key ->
+          Sonnet -> build32 check -> merge. [ ] G1 / GB8 run checks.
 ## Working with ATN
 - Very short answers, short code comments. Deliver changed files as a zip in `C:\Users\arshi\Downloads` (game folder
   at the zip root). Never push upstream. ATN tests in game and sends `ReShade.log` (next to `Ryse.exe`).
