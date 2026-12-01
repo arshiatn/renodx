@@ -21869,6 +21869,16 @@ heading text are in HANDOFF_ARCHIVE.md)
           vsync + G-Sync already the recommendation). (5) W3 PT-on GPU idles median 9.5 ms a frame -> CPU gains > ~9.5 ms/f give no
           more fps there. Also: the D1 '5 s hitch' = zz_capture add-on (RENODX_CAPTURE_AT 70..140 s, ~100 ms each), a test hook;
           runner should mask +-1 s around its own markers; FG unmeasured. 5 NEW, 3 known.
+          lr07_ DONE 02:1x (lastridenalysis\lr07_gpu_idle.md): (1) NEW: W3 PT on is near its GPU floor: game 39.63 + helper
+          18.88 strictly serial = 58.51 ms floor; GPU idle ~6.3 ms/f net of ETW (~5 late) -> CPU-saving CAP per job: LR1 ~6 (5
+          late), LR3 stock ~6, LR4 RT off ~49, D1 0. (2) NEW: the GAME's own GPU queue +11.45 ms/f with the RT / PT rows at W3
+          maxed (LR4 28.18 -> LR1 39.63; at stock the rows save 2.5): unit capture for RT geometry = first suspect, unproven ->
+          [ ] one paused 'Time Each Pass' A/B run splits it; up to 11.45 GPU on LR1, ~6 into the D1 frame if D1 matches 32-bit
+          +6.2. (3) D1 PT on GPU-bound: frame 52.24 vs GPU 51.97 (game 25.22, helper 26.75: trace 15.79, bounce 4.60, RR 6.15).
+          (4) render core (= lr15_). (5) GPU waits on game code, not submission: main in D3D calls 0.65 / 2.37 < C15's ~4 -> C15
+          stays parked. (6) hand-off hops ~0.25-0.30 GPU: recommends CLOSING 'fewer hand-offs'; late-battle GPU growth W3 PT 32
+          -> 46. 2 NEW, 8 known, 14 ruled out. Its xperf dumps in RenoDX_refs\lastride\query (LR1 239 MB, LR2 352, LR4 219, one
+          0-byte) -> [ ] delete offer to ATN after the verdicts.
           gpuj_ DONE 22:3x (scratch\gpuj_\handback.md): G6 (g6_job 895AD67F, -Out g6_w7, prep_runs re-run) + X20 (x20_nv9_job
           770A98F9, -Out x20_nv9_w7 / x20_nv9d_w7) pinned to harness w7 E4F529B4, dry runs 0, -Out guards exit 7. Stop rule (exit 6
           on empty stdout / hang / script error) added to x19 2D6689AC, g4 E1C83938, j0 599DC2AC, x08 2CCD7167, osr2_hw D7750498,
