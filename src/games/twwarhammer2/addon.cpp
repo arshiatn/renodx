@@ -2916,7 +2916,7 @@ bool AttachAddon() {
   // Constants once each: the 11 single-sampled sun PS (directionallight slm / skinlm), the tone mapper (reinhard 2333E142), the
   // point and spot lights' VS (D2A0FF23, 5E0BC81E), the battle fog (inscattering 492B87C7, extinction 16AB86F4), the battle water
   // and river (31AB3DFB, A5294D06), the lit particles (F32116B4, DDABB799; their blend and 687378DB's) and their VS's buffers
-  // (C3300B96, 1FC776EF); the lights' instances with FrameTraceReads (trace_reads.hpp).
+  // (C3300B96, 1FC776EF), hdr_to_screen t01 - t03 (ToneMappingCopy's b4); the lights' instances with FrameTraceReads (trace_reads.hpp).
   // The game maps some uvs to its viewport itself (uv x (c29.zw x c31.xy): the MSAA SSR resolve 4CFEBDF1, the particle
   // collision 537C77D0; tools\tw\wh2\scale_census_wh2_base.txt): view_share leaves them.
   twattila::view_share::SetViewportChains(true);
@@ -2929,7 +2929,8 @@ bool AttachAddon() {
                                    {
                                        .value_hashes = {0x1AB80044, 0x2DCA8E30, 0xA03688A3, 0xC960A275, 0xE091B8C4, 0xF2484739, 0x1494188B,
                                                         0x1579598F, 0x3115B6D3, 0x37237EC7, 0xDF7EA1A3, 0x2333E142, 0xD2A0FF23, 0x5E0BC81E,
-                                                        0x492B87C7, 0x16AB86F4, 0x31AB3DFB, 0xA5294D06, 0xF32116B4, 0xDDABB799},
+                                                        0x492B87C7, 0x16AB86F4, 0x31AB3DFB, 0xA5294D06, 0xF32116B4, 0xDDABB799,
+                                                        0x187C9C6D, 0x4B738F1E, 0xF4B4EBD5},
                                        .value_slots = 6,
                                        .value_floats = 256,
                                        .on_demand = true,
