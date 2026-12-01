@@ -9,7 +9,7 @@
 // Paths: the game's march (Reflection Method Game's), the hierarchical march (its min pyramid at t10), the rays'
 // reflection (t47 at the render size, b10's x 1).
 // 1. 100% (b12 unbound), Reflection Quality 1: after = before, bit for bit, every path. CONTROLs Quality 2 and 0.25
-//    (the game's march) differ.
+//    (both marches, over the scene with a field of posts in the lake) differ from 1.
 // 2. 50%: the display 2x, the depth's view in its top-left (the rest 1, far), the scene copy and target 2x, the
 //    viewport the render's half, b12 (0.5, 0.5, 0.5, 0.5): after's view = after at 100% (game's march and rays bit for
 //    bit, the hierarchical march allowed a few pixels: its pyramid has one level more). CONTROLs: before at 50%, after
@@ -139,8 +139,9 @@ static Camera MakeCamera() {
   return {vp, Inverse(vp), eye};
 }
 
-// The view's depth at a texel of a w x h view: the lake bed (y -2) or the wall (z 150, |x| < 150, y < 150), else far.
-static float SceneDepth(const Camera& camera, UINT px, UINT py, UINT w, UINT h) {
+// The view's depth at a texel of a w x h view: the lake bed (y -2) or the wall (z 150, |x| < 150, y < 150), else far;
+// `posts`: also 3 rows (z 0, 40, 80) of 1 m square posts 102 m tall, every 8 m across |x| <= 120 (masts, towers).
+static float SceneDepth(const Camera& camera, UINT px, UINT py, UINT w, UINT h, bool posts) {
   const double ndc_x = (px + 0.5) / w * 2.0 - 1.0;
   const double ndc_y = 1.0 - (py + 0.5) / h * 2.0;
   auto n = Apply(camera.inverse, {ndc_x, ndc_y, 0.0, 1.0});
@@ -155,6 +156,21 @@ static float SceneDepth(const Camera& camera, UINT px, UINT py, UINT w, UINT h) 
     const double wx = a[0] + d[0] * tw;
     const double wy = a[1] + d[1] * tw;
     if (tw > 0.0 && std::abs(wx) < 150.0 && wy < 150.0 && wy > -2.0) t = std::min(t, tw);
+  }
+  for (int post = 0; posts && post < 3 * 31; ++post) {
+    const double x = (post % 31 - 15) * 8.0;
+    const double z = (post / 31) * 40.0;
+    const std::array<double, 3> low = {x - 0.5, -2.0, z - 0.5};
+    const std::array<double, 3> high = {x + 0.5, 100.0, z + 0.5};
+    double enter = 0.0;
+    double leave = 2.0;
+    for (int axis = 0; axis < 3; ++axis) {
+      const double t0 = (low[axis] - a[axis]) / d[axis];
+      const double t1 = (high[axis] - a[axis]) / d[axis];
+      enter = std::max(enter, std::min(t0, t1));
+      leave = std::min(leave, std::max(t0, t1));
+    }
+    if (enter <= leave) t = std::min(t, enter);
   }
   if (t > 1.0) return 1.f;
   const auto clip = Apply(camera.view_projection, {a[0] + d[0] * t, a[1] + d[1] * t, a[2] + d[2] * t, 1.0});
@@ -234,9 +250,9 @@ static ComPtr<ID3D11VertexShader> quad;
 static ComPtr<ID3D11SamplerState> point_clamp;
 
 // The shader's output over its view: `scale` 1 (100%) or 2 (50%: the display, depth, scene copy and target 2x, the view
-// in their top-left); `share` b12's value (null: unbound).
+// in their top-left); `share` b12's value (null: unbound); `posts` SceneDepth's.
 static std::vector<std::array<float, 4>> Run(const std::vector<char>& cso, Path path, UINT scale, const float* share,
-                                             float quality) {
+                                             float quality, bool posts = false) {
   ComPtr<ID3D11PixelShader> shader;
   CHECK(SUCCEEDED(device->CreatePixelShader(cso.data(), cso.size(), nullptr, &shader)), "the reflection shader");
   if (!shader) return {};
@@ -247,7 +263,7 @@ static std::vector<std::array<float, 4>> Run(const std::vector<char>& cso, Path 
   std::vector<std::array<float, 4>> depth(size_t{dw} * dh, {1.f, 0.f, 0.f, 0.f});
   for (UINT y = 0; y < HEIGHT; ++y) {
     for (UINT x = 0; x < WIDTH; ++x) {
-      depth[size_t{y} * dw + x] = {SceneDepth(camera, x, y, WIDTH, HEIGHT), 0.f, 0.f, 0.f};
+      depth[size_t{y} * dw + x] = {SceneDepth(camera, x, y, WIDTH, HEIGHT, posts), 0.f, 0.f, 0.f};
     }
   }
   // The scene copy (half the display, drawn whole): a pattern of the 100% copy's texels, each 2 x 2 at 50%.
@@ -504,15 +520,22 @@ int main(int argc, char** argv) {
     CHECK(before_50 > static_cast<int>(reference.size()) / 10 && unbound_50 > static_cast<int>(reference.size()) / 10,
           "%s CONTROL", name);
   }
-  // Reflection Quality: the game's march's hits move by less than a step (the same scene texel at most pixels). The
-  // hierarchical march's step cap (32 at least) may be reached on some pixels: its counts printed only.
+  // Reflection Quality over the scene with posts: Quality 2 and 0.25 each differ from 1 (part 1: after at 1 = the
+  // game's) on more than 0.5% of the pixels. The game's march: finer steps move its hits. The hierarchical march: its
+  // only knob is FidelityFX SSSR's max_traversal_intersections (128 x Quality, 32 - 512), as AMD's sample exposes it;
+  // on open water and the wall its rays end within 32 steps (R-665: 0 / 18 pixels, no CONTROL). A ray grazing a post's
+  // edge (the mirrored rays run along the screen's verticals, as the posts' edges do) steps at the finest levels, 32 -
+  // 512 steps. The posts stay out of parts 1 - 2: there the build before X26 (9d5f27a89) took a capped ray's end as a
+  // hit.
   for (const Path path : {Path::GAME, Path::HIERARCHICAL}) {
-    const auto game = Run(before, path, 1, nullptr, 1.f);
-    const int quality_2 = Differ(Run(after, path, 1, nullptr, 2.f), game);
-    const int quality_quarter = Differ(Run(after, path, 1, nullptr, 0.25f), game);
-    std::printf("%s, CONTROL Reflection Quality 2: %d differ, 0.25: %d differ\n", names[static_cast<int>(path)],
-                quality_2, quality_quarter);
-    CHECK(path != Path::GAME || (quality_2 > 0 && quality_quarter > 0), "Reflection Quality");
+    const char* name = names[static_cast<int>(path)];
+    const auto quality_1 = Run(after, path, 1, nullptr, 1.f, true);
+    const int quality_2 = Differ(Run(after, path, 1, nullptr, 2.f, true), quality_1);
+    const int quality_quarter = Differ(Run(after, path, 1, nullptr, 0.25f, true), quality_1);
+    std::printf("%s, CONTROL Reflection Quality 2: %d differ, 0.25: %d differ (bar %zu)\n", name, quality_2,
+                quality_quarter, quality_1.size() / 200);
+    CHECK(quality_2 > static_cast<int>(quality_1.size()) / 200 && quality_quarter > static_cast<int>(quality_1.size()) / 200,
+          "%s Reflection Quality", name);
   }
   // Part 3: the HBAO resolve under the rays' AO.
   {
