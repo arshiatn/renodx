@@ -1,7 +1,7 @@
-// twattila/rt_debug.cs_5_0.hlsl's Point Light Shadows view (6) on the light mask's words (rt_local_lights.hlsli), on the GPU:
-// the shader compiled from the tree given. Torch and Fire Shadows from Path Tracing writes a pixel's word as its shadow ratio
-// (a float, top bit clear) or, where no ratio texel serves it, its own bits with the top bit set; rt_core.hpp's
-// DrawDebugView flags such frames (rt_debug.y bit 8).
+// twattila/rt_debug.cs_5_0.hlsl's Point Light Shadows view (6) on the light mask's words (rt_local_lights.hlsli), on
+// the GPU: the shader compiled from the tree given. Torch and Fire Shadows from Path Tracing writes a pixel's word as
+// its shadow ratio (a float, top bit clear) or, where no ratio texel serves it, its own bits with the top bit set;
+// rt_core.hpp's DrawDebugView flags such frames (rt_debug.y bit 8).
 // 1. Flagged: a ratio word red by 1 - ratio (1 grey, 0.5 half, 0 red); a top-bit word by its blocked bits.
 // 2. Not flagged (every frame without the row): every word by its bits, as before (bits words, and a ratio word's bits).
 // tests.exe <repository> [old]: old: the tree's shader is today's (CONTROL: its flagged ratio words read as bits, red).

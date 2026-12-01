@@ -209,10 +209,11 @@ int main(int argc, char** argv) {
   std::printf("part 3: scaled mask: default host left out (as before), Host::mask_uv_scales in at cb%u[%u]; unscaled unchanged\n", in.uv_scale_slot,
               in.uv_scale_register);
 
-  // 4. rt_vertices on the GPU, this add-on's (RT_VERTICES_UV_SCALES) against the plain build (the include before): 4096 clip-space
-  //    vertices (identity camera), UVs 0.1 .. 1.1; scaled ranges [100, 400) x .xy, [1000, 1003) x .zz, [4000, 4096) x .xw of
-  //    their registers. Expected: the plain build's output with those UVs scaled on the CPU (the same float products), bit for
-  //    bit. No ranges: the plain build's bits. CONTROL: the plain build with the ranges bound leaves them unscaled.
+  // 4. rt_vertices on the GPU, this add-on's (RT_VERTICES_UV_SCALES) against the plain build (the include before): 4096
+  //    clip-space vertices (identity camera), UVs 0.1 .. 1.1; scaled ranges [100, 400) x .xy, [1000, 1003) x .zz,
+  //    [4000, 4096) x .xw of their registers. Expected: the plain build's output with those UVs scaled on the CPU (the
+  //    same float products), bit for bit. No ranges: the plain build's bits. CONTROL: the plain build with the ranges
+  //    bound leaves them unscaled.
   {
     constexpr UINT VERTICES = 4096;
     constexpr UINT WIDTH = 1024;

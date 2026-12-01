@@ -1,10 +1,11 @@
-// PsychoV35's V35 FIT for Troy and Pharaoh on the GPU, through the add-on's built tone mappers (build\<game>.include\embed):
-// each game's t00 (Troy 0C12E608, Pharaoh 976C1C74: the ACES fit with its lift, black and mid-gray handoff) then its t01
-// hdr_to_screen (Troy 48DBD700, Pharaoh 769869A4: PsychoV35 in Rendering Mode 4), the grade neutral (post-processing
-// bypassed: the tone mapper on the raw handoff), Gamma Correction on (the 2.2 display's decode), 1000 / 203 nits. The
-// game's constants: burn 0.2 (every Troy trace that draws t00, ps b1 c0.y; Pharaoh's battle and siege,
-// tools/tw/pharaoh/phase2.md: level A), Pharaoh's post_processing_strength 0 (traced); brightness and exposure cancel (the
-// handoff anchors mid gray: both curves are functions of the exposed scene), in-game gamma 2.0 (the games' default 20).
+// PsychoV35's V35 FIT for Troy and Pharaoh on the GPU, through the add-on's built tone mappers
+// (build\<game>.include\embed): each game's t00 (Troy 0C12E608, Pharaoh 976C1C74: the ACES fit with its lift, black and
+// mid-gray handoff) then its t01 hdr_to_screen (Troy 48DBD700, Pharaoh 769869A4: PsychoV35 in Rendering Mode 4), the
+// grade neutral (post-processing bypassed: the tone mapper on the raw handoff), Gamma Correction on (the 2.2 display's
+// decode), 1000 / 203 nits. The game's constants: burn 0.2 (every Troy trace that draws t00, ps b1 c0.y; Pharaoh's
+// battle and siege, tools/tw/pharaoh/phase2.md: level A), Pharaoh's post_processing_strength 0 (traced); brightness and
+// exposure cancel (the handoff anchors mid gray: both curves are functions of the exposed scene), in-game gamma 2.0
+// (the games' default 20).
 // The recipe: G04's Shogun 2 pilot (test/tw_shogun2_romer_toe, tools\tw\testbin\scratch\g04_\v35_pilot.md): PsychoV35's
 // Contrast, Shadows, Saturation and Highlight Contrast minimax-fitted to the game's SDR below white (grey where SDR is
 // 0.05 - 1 and 1 - 15 nits, OkLab chroma at equal lightness where SDR is 1 - 30 nits), PsychoV35's highlights guarded.

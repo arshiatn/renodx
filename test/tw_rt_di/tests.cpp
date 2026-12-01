@@ -1,7 +1,7 @@
-// Path-Traced Torch Light's RTXDI passes (PT DI step 4c, gate W4) on the GPU: the helper's own rt_di_initial, rt_di_temporal,
-// rt_di_spatial and rt_di_shade (dlaa_helper, compiled as build.ps1 compiles them: PATH_DI, PATH_REGIR, RTXDI's -I) over a
-// 64 x 64 floor of DI pixels, 8 x 8 tiles each listing its own set of the 40 lights (1 to 32 of them, in the lights'
-// order, as rt_lights' LIGHTS_DI build writes the mask's tile words and the members).
+// Path-Traced Torch Light's RTXDI passes (PT DI step 4c, gate W4) on the GPU: the helper's own rt_di_initial,
+// rt_di_temporal, rt_di_spatial and rt_di_shade (dlaa_helper, compiled as build.ps1 compiles them: PATH_DI, PATH_REGIR,
+// RTXDI's -I) over a 64 x 64 floor of DI pixels, 8 x 8 tiles each listing its own set of the 40 lights (1 to 32 of
+// them, in the lights' order, as rt_lights' LIGHTS_DI build writes the mask's tile words and the members).
 // 1. Initial sampling: every pick is a listed light; with every light at one place (the same target for each) the picks
 //    are uniform over the tile's list (chi-square over 16 frames, |z| <= 4) and each reservoir's weight W is the list's
 //    size (RIS with uniform candidates: W = sum of target x n / M over target = n).

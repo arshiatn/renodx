@@ -1,5 +1,6 @@
-// NRD's view depth from the helper's NRD inputs (dlaa_helper/rt_nrd_front.hlsl; X19, critic fa4 B1), on the GPU: the shader
-// compiled from this tree as build.ps1 compiles it, over a 16 x 9 view of a tilted ground plane from a turned camera.
+// NRD's view depth from the helper's NRD inputs (dlaa_helper/rt_nrd_front.hlsl; X19, critic fa4 B1), on the GPU: the
+// shader compiled from this tree as build.ps1 compiles it, over a 16 x 9 view of a tilted ground plane from a turned
+// camera.
 // 1. NRD_FRONT_AMBIENT (b3's camera): IN_VIEWZ = the view's z (clip.w; NRD.hlsli:20-21 "linear view space Z", NRDDescs.h
 //    IN_VIEWZ), not the camera distance positions.w holds (rt_positions.cs_5_0.hlsl). Sky texels: SKY_VIEW_Z.
 // 2. NRD_FRONT_BOUNCE (b2's camera): the same view z, and REBLUR's normalised hit distance on it,

@@ -1,6 +1,7 @@
 // Attila's unit motion when the game packs its soldiers' bones more than once a frame (twattila/object_motion.hpp and
-// motion_unit_records.cs; graphics_hooks.hpp's PackAnimations calls FlushUnitRecords first) on the GPU, through the addon's
-// own draw, record and resolve code with its built shaders and the game's weightedcommon vs30_main (0x5F9CD405).
+// motion_unit_records.cs; graphics_hooks.hpp's PackAnimations calls FlushUnitRecords first) on the GPU, through the
+// addon's own draw, record and resolve code with its built shaders and the game's weightedcommon vs30_main
+// (0x5F9CD405).
 // The game's main pass packs soldiers into its animation pages, draws them, and packs again into the same pages until all
 // are drawn (graphics_hooks.hpp). A paused battle: nothing moves, so every soldier's motion must be 0.
 // 1. Two packs on one page, soldier A at row 0, then soldier B (another pose) at row 0: A and B 0 px, with the pack hook
@@ -52,7 +53,7 @@
 
 #include "src/games/twattila/object_motion.hpp"
 
-// utils/settings.hpp's (object_motion.hpp's graphics rows).
+// Needed through device_loss.hpp -> output_encoding.hpp -> utils/settings.hpp.
 extern "C" __declspec(dllexport) const char* const NAME = "Attila unit pack rounds test";
 
 using Microsoft::WRL::ComPtr;

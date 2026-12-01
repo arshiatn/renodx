@@ -1,8 +1,8 @@
-# Smooth Half-Size Particles and Attila's Particles at Half Resolution on the GPU (tests.cpp), once a game: Warhammer III against
-# its addon's shaders (build\twwarhammer3.include\embed) and the game's composite from the shader dump
-# (bin\cmd_Decompiler-1.3.16\dump_shader_twwarhammer3_pack\cso, not in the repository: without it the Warhammer III test
-# fails), Attila against its addon's (build32\twattila.include\embed). Build both addons first. Run as x86 and amd64;
-# -Time also times the passes on the hardware GPU at 4K.
+# Smooth Half-Size Particles and Attila's Particles at Half Resolution on the GPU (tests.cpp; Warhammer III's build on
+# WARP until R-613), once a game: Warhammer III against its addon's shaders (build\twwarhammer3.include\embed) and the
+# game's composite from the shader dump (bin\cmd_Decompiler-1.3.16\dump_shader_twwarhammer3_pack\cso, not in the
+# repository: without it the Warhammer III test fails), Attila against its addon's (build32\twattila.include\embed).
+# Build both addons first. Run as x86 and amd64; -Time also times the passes at 4K on the device the run uses.
 # The exe run holds a shared ticket of tools/tw's GPU lock (-Lock: another lock file; '' = the default gpu_job.lock
 # ticket, not no lock). -Warp (or RENODX_TW_TEST_WARP=1): on WARP (CPU), no lock. -NoLock: the caller already holds the
 # GPU lock (gpu_lock.py has no re-entry: it would wait on itself).
