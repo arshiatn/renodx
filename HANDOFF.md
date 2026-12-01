@@ -1466,7 +1466,7 @@
           key. [ ] gpu5_ analysis of every 5090 finding (R-614..R-622) -> fixes at the source.
         - [ ] wg3_ G3 PARTIAL 12-01 (R-607): bef3de8c3, 8 / 14 on the GPU; findings R-623 romer exposure (10-142 ulp), R-624
           AO blur clear-to-1, R-625 overlay mapping < 100 %, R-626 point_light (up to 26949 ulp); R-627 attila_builds method;
-          R-628 pharaoh test no compile. [ ] kwg3_ key. [ ] gpu5_ gets R-623..R-626.
+          R-628 pharaoh test no compile. [x] kwg3_ MERGE WITH NITS (R1 rome2_shaders real -Before blocks). [x] gpu5_ got R-623..R-626. [ ] fx20_ fixes + R-629 -> merge. [ ] R-630 gtvbao_exact real before.
 ## Working with ATN
 - Very short answers, short code comments. Deliver changed files as a zip in `C:\Users\arshi\Downloads` (game folder
   at the zip root). Never push upstream. ATN tests in game and sends `ReShade.log` (next to `Ryse.exe`).
