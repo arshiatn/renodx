@@ -21877,6 +21877,14 @@ heading text are in HANDOFF_ARCHIVE.md)
           alpha test) -> sun rays through >= 65 such particles pay 256 + one culled traversal (x8 on banner / Light Through
           Leaves layers): add to the :349-350 comment + the cost item. 3 NITs (:357, :364, :393). [ ] G1 v3 after
           gpu_chain_1201 (command in g1c_ handback) -> comment fixes -> Sonnet High -> merge decision.
+          G1 v3 RAN -01:16 (exit 0, lock released; verdict exit 4 REVIEW, g1v3h_\g1v3\results_20261201_010641\verdict.txt):
+          R1 / R2 REACHED; all A/A EQUAL; fb (cap 256 + culled re-trace) CLOSER to exact than shipped 'fixed' everywhere, mean
+          |x - exact| bytes: r 8.31 -> 1.55, s005 soft 107.6 -> 9.8, s005 nrd 96.0 -> 9.9, s05 soft 86.7 -> 0.02, s05 nrd
+          66.5 -> 0.09, rb ~120 -> 0.0015 (fb_noc 43.9) = the light leak is gone. D_rec / D_off all 8 buffers EQUAL (no change
+          elsewhere). Speed: T0 2.73 vs 2.66 ms not slower; TR (dense-leaf stress) fb 18.32 vs fixed 12.88 ms = +5.44 SLOWER,
+          vs uncapped exact 17.40 = +0.92 slower (exact has no bound in game, [N5]). [S5] :139 / :210 call cost untested.
+          [ ] ATN decides (numbers + suggestion: fb = right picture with a bound, cost only on >= 65-leaf stacks). Meanwhile
+          kg1c_ comment fixes + 116-header check + Sonnet High (no merge before ATN).
           lr09_ DONE 01:2x (lastride\analysis\lr09_vegetation.md; D1 = OLD-2 proxy): vegetation main 1.49 / 1.50 / 0.55 ms/f
           (LR1 / LR4 / LR3), all threads 10.2 / 9.8 / 2.6; task-side vegetation is NOT on main's wait chain on W3 (that chain =
           Sol's fast sort). V1 NEW far-tree billboards alone on main 0.58 / 0.57 / 0.32 (study first, est. -0.25..-0.45); V2
@@ -21884,6 +21892,13 @@ heading text are in HANDOFF_ARCHIVE.md)
           calls, -0.35..-0.42 CPU, same picture, ~20 lines plugin, READY; V4 NEW grass / tree / billboard sorts 1.7 CPU W3, ~3.0
           D1 -> Sol's fast sort; V5 serial grass / tree lists on main 0.3 (-> render_mt); V6 grass per-instance append 0.8 CPU
           (study); V3 = lr10_ B1 seen from the grass side; V7 / V8 known. Plugin stub page 4.16 ms/f on workers (-> lr11_ / lr14_).
+          lr02_ DONE 00:5x (lastride\analysis\lr02_render_thread.md; ms/f LR1 / LR4 / LR3, LR2 pending): N1 = the render-core
+          drop (same as lr15_ / lr06_, bug fix, est. 1.5..4.5 on PT-on W3); K1 main waits on Sol's soldier-prepare chain
+          1.81 / 5.38 / ~0 (PK4-64 line); N2 NEW render lists built serially on main, one view after another 4.80 / 7.65 /
+          0.29 -> parallel per-view build, est. LR4 -3..-5, LR1 -2..-3 (L / high; engine patch or Sol offer); U1 page
+          0x7ff00000 on main 6.48 / 8.55 / 0 (owner unproven); N3 NEW Sol's backend binds one SRV slot per call 1.34 / 1.45 /
+          0.44 -> batch, -0.2..-0.4 (offer to Sol); K2 game submission 2.87 / 3.54 / 1.39 (PK2R line not met). 3 NEW, 4 known.
+          All 16 analysts DONE; [ ] tbl2_ re-runs (LR1 tables running) -> LR2 addendum pass -> Fable jobs to ATN.
           q5c_ DONE 01:3x (scratch\q5c_\handback.md): branch q5c_1201 7bfba1ca2 (from e205655c4), no merge / push. New
           smoke_weather.hlsli (one shared SmokeWeather), census twin rt_smoke_census, rt_core.hpp env read at InstallScene, copy on
           'stream_particles || census', u2 counters, bindings restored, DO_NOT_WAIT read-back, one log line a census. Weight sums =
