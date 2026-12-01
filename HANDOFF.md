@@ -21921,7 +21921,21 @@ heading text are in HANDOFF_ARCHIVE.md)
           e8b125c6d (TRACE_NEAREST_PASSED = the G1 v3 'fixed' base), 28a142967 (TRACE_TESTED macro), 3c063119a (sun-spot
           turn -> white noise under RR = player-visible; G6 said KEEP IGN) -> [ ] at merge: take e8b125c6d + 28a142967 +
           c8ef196dd + c84bcbcb2, NOT 3c063119a's white-noise default (check its arms / comments separately). NIT: comment lines
-          121-123 chars in rt_scene.hlsli (~:350-375) -> rewrap at merge. Merge waits on ATN (TR +5.4 ms).
+          121-123 chars in rt_scene.hlsli (~:350-375) -> rewrap later (comment-only).
+          Coord check: 3c063119a = X20 (sun-spot turn white noise under RR = ATN's 11-28 22:08 rule); G6's keep-IGN is the AO
+          turn (AO_TURN_WHITE stays a lab arm) -> no clash, whole branch merges.
+          [x] ATN 12-01 02:0x: 'Ship the G1 fallback' -> MERGED scene__g1c into atn-mods 82c6dc8b9 (pushed). ATN: measure in-game
+          cost with Nsight (not a play test) -> [ ] g1n_: Nsight GPU Trace A/B shipped-before vs G1 on the leaf-heavy replays
+          (GPU lock, after the Q5 census runs). No player toggle (bug fix = always on); a dev compare switch only on ATN's ask.
+          tbl2_ DONE 01:5x (scratch\tbl2_\handback.md): LR4 / LR3 re-run after the date fix (LR4 1004 / 1004 frames), T5
+          perffix frames own owner (T5_perffix_cpu_roles.csv, module + RVA), deltas LR3->LR4 / LR4->LR1 all 5 windows with
+          cpu_sets columns + FLAG.txt; class map 915 ELF functions, unknown 0.2 %; invalid frames 0-0.03 %. Findings: S1 GPU
+          busy 65 ms = PresentMon artifact under WPR (queues 39.6 ms); page 0x7ff00000 main-only 10-12 % of main maxed W3 /
+          4 % D1 (Sol's fast sort or PerfFix relocated loops -> authors); LR4 not a clean RT-off baseline (79.4 vs 68.1 ms,
+          main 73.9 vs 64.3) + CPU-set mix; battle clock jump 108.3 -> 119.9 s in all 3 W3 jobs (replay); LR2 no probe steps
+          in the window (runner ticks, ~1 s off); stack walks ~5 % of main (3.3 ms/f, subtract); add-on functions RVA only
+          (LTO PDB). Disk 6.1 GB (D: 662 GB free). -> [ ] LR2 addendum pass lr2a_ (Opus xHigh) over lr15 / 06 / 12 / 09 / 14 /
+          11 / 01 / 16 / 07, then the Fable jobs to ATN.
           q5c_ DONE 01:3x (scratch\q5c_\handback.md): branch q5c_1201 7bfba1ca2 (from e205655c4), no merge / push. New
           smoke_weather.hlsli (one shared SmokeWeather), census twin rt_smoke_census, rt_core.hpp env read at InstallScene, copy on
           'stream_particles || census', u2 counters, bindings restored, DO_NOT_WAIT read-back, one log line a census. Weight sums =
