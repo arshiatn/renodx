@@ -42,6 +42,7 @@
 #include <mutex>
 #include <span>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <utility>
 #include <vector>
@@ -474,6 +475,15 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
                             std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - device_started).count())
                     .c_str());
   }
+  // This process's video memory (the release lines) and PKG-F F0's memory lines at its events (rt_d3d12.hpp MemoryLine:
+  // the helper's start, the opens, the first answer, the idle releases; the scene's own in its reports). `open`: an open's
+  // line, with the low-commit line under 2 GB left.
+  ComPtr<IDXGIAdapter3> memory_adapter;
+  adapter.As(&memory_adapter);
+  const auto log_memory = [&](std::string_view event, bool open) {
+    LogWithTime(twattila::dlaa_helper::MemoryLine(memory_adapter.Get(), event, open).c_str());
+  };
+  log_memory("the helper's start", false);
 
   talesofarise::dlss::Backend backend;
   bool super_resolution_ran = false;  // its feature is made (freed while Ray Reconstruction runs)
@@ -844,6 +854,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
       LogWithTime(std::format("[TW DLAA helper] Ray tracing opened in {} ms (device and pipelines {} ms, the set {} ms).", open_ms,
                               initialize_ms, open_ms - initialize_ms)
                       .c_str());
+      log_memory("ray tracing opened", true);
     }
   };
   // The open set's objects in Ray Reconstruction and frame generation (their handles stay open: set_handles), the latter on a
@@ -864,6 +875,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     // A refused one is asked again each second: its refusal is said once.
     if (reconstruction_open) {
       LogWithTime(std::format("[TW DLAA helper] Ray Reconstruction opened in {} ms.", ms_since(started)).c_str());
+      log_memory("Ray Reconstruction opened", true);
     } else if (reconstruction->Status() != reconstruction_refusal) {
       reconstruction_refusal = reconstruction->Status();
       ReShadeLogMessage(nullptr, 0, ("[TW DLAA helper] " + reconstruction_refusal).c_str());
@@ -938,6 +950,8 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
       scene_part = std::format("ray tracing {} ms on its own thread{}", scene_ms, (scene_ready ? "" : " (" + scene->Status() + ")"));
     }
     LogWithTime(std::format("[TW DLAA helper] {}: {}, {}; {} ms in all.", what, reconstruction_part, scene_part, ms_since(started)).c_str());
+    // PKG-F F0, an event of ours beside the design's: M01 makes the devices and the scene's fixed rooms here, before the opens.
+    log_memory("the devices made side by side", true);
   };
   // Streamline stopped after a GPU reset (both start again, Streamline first), Ray Reconstruction's object made again before
   // it (fg_bridge_test 2026-11-16): NGX's shutdown in that object's destructor after Streamline's stop faults in nvngx_dlssd,
@@ -1041,9 +1055,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     if (streamline_lost && reconstruction_open) open_reconstruction();
   };
   // A release's line in the log: how long it stalled the requests (an answer later than 5 s turns DLSS off) and this
-  // process's video memory before and after.
-  ComPtr<IDXGIAdapter3> memory_adapter;
-  adapter.As(&memory_adapter);
+  // process's video memory before and after, then its memory line (PKG-F F0).
   const auto video_memory_mb = [&] {
     DXGI_QUERY_VIDEO_MEMORY_INFO info = {};
     if (memory_adapter) memory_adapter->QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &info);
@@ -1055,6 +1067,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     release();
     const auto took = ms_since(started);
     ReShadeLogMessage(nullptr, 0, std::format("{} ({} ms; this process's video memory {} -> {} MB).", what, took, before, video_memory_mb()).c_str());
+    log_memory("the idle release", false);
   };
   // Lets go what had no request for IDLE_RELEASE up to `as_of`: a request's start (so nothing it opens or asks for is let
   // go by it, also after an open longer than IDLE_RELEASE), else now.
@@ -1189,6 +1202,9 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     }
   }
   auto refused_tried = std::chrono::steady_clock::now();
+  // PKG-F F1: whether this set had an upscale request yet (DLSS's or Ray Reconstruction's), and NRD's held line said.
+  bool set_upscaled = false;
+  bool nrd_held_said = false;
   uint32_t exit_code = twattila::dlaa_bridge::HELPER_EXIT_DONE;
   DWORD woken = WAIT_OBJECT_0;
   while ((woken = next_request()) == WAIT_OBJECT_0) {
@@ -1290,6 +1306,8 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
       upscaler_tried = false;
       upscaler_open = false;
       reconstruction_open = false;
+      set_upscaled = false;
+      nrd_held_said = false;
       const bool opens_reconstruction = reconstruction_wanted() && !reconstruction_idle;
       const bool opens_scene = scene_wanted() && !scene_idle;
       // A lost scene replaced first, so its new device is made beside Ray Reconstruction's (r6 H1).
@@ -1381,9 +1399,10 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     }
     bool evaluated = false;
     bool answered = false;
+    const bool upscale_request = !(version >= 5 && shared->fg_request != 0) && !(version >= 4 && shared->rt_request != 0);
     // The upscaler's request when it changes (one line, never a frame's): which one, its preset by NVIDIA's number (11 K, 12 L,
     // 13 M; Ray Reconstruction's own), the sizes. A run's log then says what Auto chose.
-    if (fence && shared->color != 0 && !(version >= 5 && shared->fg_request != 0) && !(version >= 4 && shared->rt_request != 0)) {
+    if (fence && shared->color != 0 && upscale_request) {
       const bool reconstructs = shared->ray_reconstruction != 0;
       const std::array<uint32_t, 7> asked = {(version >= 22 ? shared->upscaler : 0u), (reconstructs ? 1u : 0u),
                                              (reconstructs ? shared->ray_reconstruction_preset : shared->preset),
@@ -1432,6 +1451,30 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
         if (version >= 8) shared->rt_path_flags &= ~PAUSED_PATH_FLAGS;
         if (version >= 18) shared->rt_sway_range = 0.f;
         if (version >= 31) shared->rt_grass_range = 0.f;
+      }
+      // PKG-F F1, a bug fix (ours: our own flags' timing, pkgf_design F1; rt_core.hpp:3845-3846 asks for NRD while
+      // bridge.reconstructing is false, which only Ray Reconstruction's first answer turns true): with Ray Reconstruction
+      // open for this set and no upscale request of the set yet, a request without RT_RECONSTRUCTED makes no NRD (1.0 GB
+      // and ~40 ms at 4K, released unused 120 frames later: pkgf_census T1). Its NRD asks are cleared here, as the paused
+      // options' above, so the built-in ways serve it as NRD refused would, but without rt_nrd_off: NoteNrd sets it only
+      // where NRD was asked and clears it only where NRD ran, so under Ray Reconstruction it would stay set for the set.
+      // DEVIATION from the design's `shared->ray_reconstruction != 0`: the addon writes that with its upscale request only
+      // (dlaa_bridge.hpp Evaluate), after the frame's traces, so a new helper's first traced frame (T1's) reads 0; "no
+      // upscale yet" is used instead. Its cost: a set with Ray Reconstruction's guides but without it (Path Tracing,
+      // reflections or specular occlusion on) and Denoiser NRD has its first traced frame on the built-in ways and NRD made
+      // a frame later. A Ray Reconstruction that did not open leaves reconstruction_open false: NRD as before.
+      if (reconstruction_open && !set_upscaled && (shared->rt_flags & twattila::dlaa_bridge::RT_RECONSTRUCTED) == 0) {
+        uint32_t held = 0;
+        if (shared->rt_request == 1) {
+          held = shared->rt_flags & twattila::dlaa_bridge::RT_NRD;
+          shared->rt_flags &= ~twattila::dlaa_bridge::RT_NRD;
+        } else if (version >= 8) {
+          held = shared->rt_path_flags & twattila::dlaa_bridge::RT_PATH_NRD;
+          shared->rt_path_flags &= ~twattila::dlaa_bridge::RT_PATH_NRD;
+        }
+        if (held != 0 && !std::exchange(nrd_held_said, true)) {
+          LogWithTime("[TW ray tracing] NRD waits for this set's first upscale (Ray Reconstruction may answer it): the built-in ways until then.");
+        }
       }
       bool queued = false;
       bool pending_full = false;
@@ -1578,6 +1621,9 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
       context4->Signal(fence.Get(), shared->value + 1);
       context->Flush();
     }
+    if (upscale_request && fence) {
+      set_upscaled = true;
+    }
     if (!answered) {
       shared->evaluated = (evaluated ? 1 : 0);
       // The fence value it signalled (none without a fence).
@@ -1586,6 +1632,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     }
     if (log_first_answer) {
       LogWithTime(std::format("[TW DLAA helper] A new set's first request answered in {} ms.", ms_since(last_request)).c_str());
+      log_memory("the set's first request answered", false);
     }
     // After the answer: what this request uses is not idle (its kind's time set above), and what goes holds up no answer
     // but the next request's (R-118: Ray Reconstruction's release held the answer to the DLSS request that found it idle).

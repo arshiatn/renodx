@@ -612,7 +612,22 @@ int RealHelper(unsigned cold, unsigned warm) {
       Check(has("Ray tracing opened in") == start.ray_tracing, "ray tracing opened by the first request");
       Check(!start.ray_tracing || number_after(log, "(device and pipelines ") <= 5, "the request's ray tracing open found its device made");
       Check(has("first request answered in"), "the first request's line");
+      // PKG-F F0: the memory lines at the opens and the first answer.
+      Check(has("Memory at Ray Reconstruction opened: ") == reconstruction_wanted, "the memory line at Ray Reconstruction's open (F0)");
+      Check(has("Memory at ray tracing opened: ") == start.ray_tracing, "the memory line at ray tracing's open (F0)");
+      Check(has("Memory at the set's first request answered: "), "the memory line at the first answer (F0)");
     }
+    // PKG-F F0: a memory line at the helper's start, at each idle release, and only at events (never one a frame).
+    Check(has("Memory at the helper's start: "), "the memory line at the helper's start (F0)");
+    if (start.idle_release || start.idle_trace) {
+      Check(has("Memory at the idle release: "), "the memory line at the idle release (F0)");
+    }
+    size_t memory_lines = 0;
+    for (size_t found = log.find("] Memory at "); found != std::string::npos; found = log.find("] Memory at ", found + 1)) {
+      ++memory_lines;
+    }
+    std::printf("  %s: %zu memory lines\n", start.name, memory_lines);
+    Check(memory_lines <= 16, "memory lines at events only (F0)");
     if (start.idle_release || start.idle_trace) {
       Check(has("Ray Reconstruction off for 10 s") && has("Off for 10 s: its memory released"), "both let go after 10 s");
     }

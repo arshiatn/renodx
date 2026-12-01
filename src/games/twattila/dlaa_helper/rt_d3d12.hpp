@@ -9,6 +9,7 @@
 
 #include <d3d12.h>
 #include <dxgi1_6.h>
+#include <psapi.h>
 #include <wrl/client.h>
 
 #include <algorithm>
@@ -32,6 +33,7 @@
 #include <source_location>
 #include <span>
 #include <string>
+#include <string_view>
 #include <unordered_map>
 #include <unordered_set>
 #include <utility>
@@ -276,6 +278,37 @@ namespace twattila::dlaa_helper {
 
 using Microsoft::WRL::ComPtr;
 
+// The helper's memory at `event` (PKG-F F0), one line, never one a frame (feedback_no_live_counters): this process's
+// video memory in use against its budget (the GPU's and the shared, system-RAM group), its private bytes and working set,
+// the system's commit and free RAM. With `open`, under 2 GB of commit left a second line says so (no behaviour change:
+// pkgf_design Q-F4). Src: Microsoft's D3D12 "Residency" docs (poll Budget and CurrentUsage of
+// IDXGIAdapter3::QueryVideoMemoryInfo, both segment groups), GetProcessMemoryInfo, GlobalMemoryStatusEx. Ours: the
+// events (main.cpp and the scene's room, NRD and pool lines) and a line at each instead of a budget notification thread.
+inline std::string MemoryLine(IDXGIAdapter3* adapter, std::string_view event, bool open = false) {
+  DXGI_QUERY_VIDEO_MEMORY_INFO video = {};
+  DXGI_QUERY_VIDEO_MEMORY_INFO shared = {};
+  if (adapter != nullptr) {
+    adapter->QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &video);
+    adapter->QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_NON_LOCAL, &shared);
+  }
+  PROCESS_MEMORY_COUNTERS_EX process = {.cb = sizeof(process)};
+  GetProcessMemoryInfo(GetCurrentProcess(), reinterpret_cast<PROCESS_MEMORY_COUNTERS*>(&process), sizeof(process));
+  MEMORYSTATUSEX system = {.dwLength = sizeof(system)};
+  GlobalMemoryStatusEx(&system);
+  constexpr uint64_t MB = uint64_t{1} << 20;
+  constexpr double GB = 1024.0 * 1024.0 * 1024.0;
+  const double commit_left_gb = static_cast<double>(system.ullAvailPageFile) / GB;
+  std::string line = std::format(
+      "[TW DLAA helper] Memory at {}: video {} / {} MB, shared {} / {} MB, private {} MB, working set {} MB, system commit {:.1f} / {:.1f} GB, RAM free {:.1f} GB.",
+      event, video.CurrentUsage / MB, video.Budget / MB, shared.CurrentUsage / MB, shared.Budget / MB, process.PrivateUsage / MB,
+      process.WorkingSetSize / MB, static_cast<double>(system.ullTotalPageFile - system.ullAvailPageFile) / GB,
+      static_cast<double>(system.ullTotalPageFile) / GB, static_cast<double>(system.ullAvailPhys) / GB);
+  if (open && commit_left_gb < 2.0) {
+    line += std::format("\n[TW DLAA helper] Low memory: {:.1f} GB of commit left.", commit_left_gb);
+  }
+  return line;
+}
+
 class RtScene12 {
  public:
   // X18's control (CONTROL_DXR11_QUERIES_ON_OMM, tests only): rt_cache_fill, rt_probe and the reference's traced passes
@@ -294,6 +327,7 @@ class RtScene12 {
     if (failed_) return false;
     if (device_) return true;
     folder_ = folder;
+    adapter->QueryInterface(IID_PPV_ARGS(memory_adapter_.ReleaseAndGetAddressOf()));
     // Where a start's time goes (PKG-A S1), said on the ready line: the device, the rooms (slots, pools, the placed and
     // cluster rooms), the pipelines and the micromap bakers (the OMM SDK's CPU bakers and its GPU pipelines).
     using Clock = std::chrono::steady_clock;
@@ -1230,6 +1264,14 @@ class RtScene12 {
     slow_report_ += std::format(" Made in {} ms: the device {} ms, the rooms {} ms, the pipelines {} ms, the micromap bakers {} ms.",
                                 ms(Clock::now() - initialize_started), ms(device_took), ms(rooms_made - device_made), ms(pipelines_made - rooms_made), ms(bakers_took));
     slow_report_ += probe_note;
+    // PKG-F F0 (ours): the rooms' buffers at every open (pkgf_census T2: a growth holds the old room beside the new).
+    slow_report_ += std::format(" Rooms: {} placed instances ({})", placed_capacity_, PlacedRoomBuffers());
+#if defined(RENODX_NVAPI_CLUSTERS)
+    if (clusters_) {
+      slow_report_ += std::format(", Mega Geometry {} clusters a frame ({})", cluster_room_, ClusterRoomBuffers());
+    }
+#endif
+    slow_report_ += ".";
     sdk_ = sdk;
 #if defined(RENODX_REFERENCE)
     slow_report_ += reference_.note;
@@ -1336,23 +1378,7 @@ class RtScene12 {
         specular_.Reset();
       }
     }
-    const D3D12_RESOURCE_DESC size = visibility_->GetDesc();
-    const D3D12_HEAP_PROPERTIES heap = {.Type = D3D12_HEAP_TYPE_DEFAULT};
-    const D3D12_RESOURCE_DESC rays_desc = {
-        .Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D,
-        .Width = size.Width,
-        .Height = size.Height,
-        .DepthOrArraySize = 1,
-        .MipLevels = 1,
-        .Format = DXGI_FORMAT_R16G16_FLOAT,
-        .SampleDesc = {.Count = 1},
-        .Flags = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
-    };
-    if (FAILED(device_->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &rays_desc, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, nullptr,
-                                                IID_PPV_ARGS(sun_rays_.GetAddressOf())))) {
-      Close();
-      return false;
-    }
+    pools_said_ = false;
     const D3D12_SHADER_RESOURCE_VIEW_DESC float4_view = {
         .Format = DXGI_FORMAT_R32G32B32A32_FLOAT,
         .ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D,
@@ -1366,13 +1392,13 @@ class RtScene12 {
         .Texture2DArray = {.MipLevels = 1, .ArraySize = dlaa_bridge::RT_ATLAS_SLICES},
     };
     const D3D12_UNORDERED_ACCESS_VIEW_DESC unorm_view = {.Format = DXGI_FORMAT_R8_UNORM, .ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2D};
-    const D3D12_UNORDERED_ACCESS_VIEW_DESC rays_view = {.Format = DXGI_FORMAT_R16G16_FLOAT, .ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2D};
     device_->CreateShaderResourceView(positions_.Get(), &float4_view, Descriptor(POSITIONS));
     device_->CreateShaderResourceView(sun_.Get(), &float4_view, Descriptor(SUN));
     device_->CreateShaderResourceView(atlas_.Get(), &atlas_view, Descriptor(ATLAS));
     device_->CreateUnorderedAccessView(visibility_.Get(), nullptr, &unorm_view, Descriptor(VISIBILITY));
     device_->CreateUnorderedAccessView(ambient_.Get(), nullptr, &unorm_view, Descriptor(AMBIENT));
-    device_->CreateUnorderedAccessView(sun_rays_.Get(), nullptr, &rays_view, Descriptor(SUN_RAYS));
+    // The soft shadows' rays are made at their first use (Record): a null view until then, so the descriptor is valid.
+    device_->CreateUnorderedAccessView(nullptr, nullptr, &SUN_RAYS_VIEW, Descriptor(SUN_RAYS));
     return true;
   }
 
@@ -5792,6 +5818,12 @@ class RtScene12 {
     placed_capacity_ = made->capacity;
   }
 
+  // The placed room's buffers in MB (PKG-F F0's room lines; ours).
+  [[nodiscard]] std::string PlacedRoomBuffers() const {
+    const auto mb = [](const ComPtr<ID3D12Resource>& buffer) { return buffer ? (buffer->GetDesc().Width >> 20) : uint64_t{0}; };
+    return std::format("TLAS {} MB, its scratch {} MB, descs 2 x {} MB", mb(tlas_), mb(tlas_scratch_), mb(placed_instances_[0]));
+  }
+
 #if defined(RENODX_NVAPI_CLUSTERS)
   // A buffer for Mega Geometry's operations (written by them: unordered access).
   ComPtr<ID3D12Resource> ClusterBuffer(uint64_t bytes, D3D12_RESOURCE_STATES state, std::source_location where = std::source_location::current()) const {
@@ -5888,6 +5920,18 @@ class RtScene12 {
     cluster_room_ = made->room;
     built_limit_ = made->built;
     cluster_bytes_ = std::accumulate(made->bytes.begin(), made->bytes.end(), uint64_t{0});
+  }
+
+  // The cluster room's 8 buffers in MB (PKG-F F0's room lines; ours): the CLASes, the scratch, the CLASes' addresses and
+  // arguments, each cluster BLAS.
+  [[nodiscard]] std::string ClusterRoomBuffers() const {
+    const auto mb = [](const ComPtr<ID3D12Resource>& buffer) { return buffer ? (buffer->GetDesc().Width >> 20) : uint64_t{0}; };
+    std::string blases;
+    for (const ComPtr<ID3D12Resource>& blas : cluster_blases_) {
+      blases += std::format("{}{}", (blases.empty() ? "" : " + "), mb(blas));
+    }
+    return std::format("CLASes {} MB, scratch {} MB, addresses {} MB, arguments {} MB, cluster BLASes {} MB", mb(clas_), mb(cluster_scratch_),
+                       mb(clas_addresses_), mb(cluster_args_), blases);
   }
 #endif
 
@@ -6771,8 +6815,8 @@ class RtScene12 {
       recorded.reset();
     }
 #endif
-    slow_report_ += std::format("{}[TW ray tracing] {}: {} MB at {} x {}, made in {} ms.", slow_report_.empty() ? "" : "\n", name,
-                                made->Bytes() >> 20, width, height, made_ms);
+    slow_report_ += std::format("{}[TW ray tracing] {}: {} MB at {} x {}, made in {} ms.\n{}", slow_report_.empty() ? "" : "\n", name,
+                                made->Bytes() >> 20, width, height, made_ms, MemoryLine(memory_adapter_.Get(), std::format("{} made", name)));
     signal->denoiser = std::move(made);
     signal->size = {width, height};
     return true;
@@ -7126,9 +7170,9 @@ class RtScene12 {
         }
 #endif
         UsePlacedRoom(made.get());
-        if (details_) {
-          slow_report_ += std::format("{}[TW ray tracing] Room for {} placed instances now ({} written).", (slow_report_.empty() ? "" : "\n"), placed_capacity_, placed_written_);
-        }
+        // PKG-F F0: always (before: with details only), the old room still held until the GPU is past this request.
+        slow_report_ += std::format("{}[TW ray tracing] Room for {} placed instances now ({} written; {}).\n{}", (slow_report_.empty() ? "" : "\n"),
+                                    placed_capacity_, placed_written_, PlacedRoomBuffers(), MemoryLine(memory_adapter_.Get(), "a placed room growth"));
       } else {
         placed_limit_ = std::max(placed_capacity_, placed_limit_ / 2);
         room_note_ = std::format("No memory: {} placed instances at most | ", placed_limit_);
@@ -7381,10 +7425,10 @@ class RtScene12 {
     if (cluster_growing_.valid() && cluster_growing_.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
       if (const std::unique_ptr<ClusterRoom> made = cluster_growing_.get(); made) {
         UseClusterRoom(made.get());
-        if (details_) {
-          slow_report_ += std::format("{}[TW ray tracing] Mega Geometry: room for {} clusters a frame now ({} MB).", (slow_report_.empty() ? "" : "\n"),
-                                      cluster_room_, (cluster_bytes_ + TEMPLATE_POOL_BYTES) >> 20);
-        }
+        // PKG-F F0: always (before: with details only), the old room still held until the GPU is past this request.
+        slow_report_ += std::format("{}[TW ray tracing] Mega Geometry: room for {} clusters a frame now ({} MB: {}).\n{}", (slow_report_.empty() ? "" : "\n"),
+                                    cluster_room_, (cluster_bytes_ + TEMPLATE_POOL_BYTES) >> 20, ClusterRoomBuffers(),
+                                    MemoryLine(memory_adapter_.Get(), "a Mega Geometry room growth"));
       } else {
         clusters_tier_below();
       }
@@ -9019,11 +9063,57 @@ class RtScene12 {
     list->SetComputeRootShaderResourceView(ROOT_SCENE, (ptlas_ != nullptr ? ptlas_ : tlas_.Get())->GetGPUVirtualAddress());
     list->SetComputeRootShaderResourceView(ROOT_SMOKE, (smoke_scene ? smoke_tlas_.Get() : (ptlas_ != nullptr ? ptlas_ : tlas_.Get()))->GetGPUVirtualAddress());
     const float softness = (version >= 6) ? std::clamp(shared.rt_sun_softness, 0.f, 5.000012f) : 0.f;
-    const bool soft = (shared.rt_flags & dlaa_bridge::RT_SUN_SHADOWS) != 0 && softness > 0.01f;
     // Under Ray Reconstruction no soft-shadow filter (rt_trace jitters its sun ray). AO only reaches RR multiplied into the
     // game's colour, and RR is no AO denoiser: the ambient keeps its history (the harness's RR test left 19-23% of the raw
     // 4-ray AO's noise, a third of that with it), or REBLUR cleans it first when the addon asks (RT_AO_REBLUR).
     const bool reconstructed = (shared.rt_flags & dlaa_bridge::RT_RECONSTRUCTED) != 0;
+    // PKG-F F6 (ours; pkgf_census: 32 MiB at 4K made at every Open): the soft shadows' rays (rt_trace writes them, rt_soft
+    // and NRD SIGMA read them) made at the first trace that filters them, so hard shadows and Ray Reconstruction (one ray
+    // toward the sun's disk, no filter) never hold them. As the other textures made at first use here, with its view; no
+    // memory for it: hard shadows this frame (the trace without its soft rays), said once, tried again at the next.
+    if ((shared.rt_flags & dlaa_bridge::RT_SUN_SHADOWS) != 0 && softness > 0.01f && !reconstructed && !sun_rays_) {
+      const D3D12_RESOURCE_DESC size = visibility_->GetDesc();
+      const D3D12_HEAP_PROPERTIES heap = {.Type = D3D12_HEAP_TYPE_DEFAULT};
+      const D3D12_RESOURCE_DESC rays_desc = {
+          .Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D,
+          .Width = size.Width,
+          .Height = size.Height,
+          .DepthOrArraySize = 1,
+          .MipLevels = 1,
+          .Format = DXGI_FORMAT_R16G16_FLOAT,
+          .SampleDesc = {.Count = 1},
+          .Flags = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
+      };
+      if (SUCCEEDED(device_->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &rays_desc, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, nullptr,
+                                                     IID_PPV_ARGS(sun_rays_.GetAddressOf())))) {
+        device_->CreateUnorderedAccessView(sun_rays_.Get(), nullptr, &SUN_RAYS_VIEW, Descriptor(SUN_RAYS));
+      } else if (!std::exchange(sun_rays_said_, true)) {
+        slow_report_ += std::format("{}[TW ray tracing] No memory for the soft shadows' rays: hard shadows until there is.", slow_report_.empty() ? "" : "\n");
+      }
+    }
+    const bool soft = (shared.rt_flags & dlaa_bridge::RT_SUN_SHADOWS) != 0 && softness > 0.01f && (reconstructed || sun_rays_);
+    // PKG-F F0 (ours): the pools' high-water marks so far, once a set at its first trace (what F2's mapping by use would
+    // hold): the vertex copy, the static normals and UVs (first fit: up to the last free range) and a slot's dynamic share.
+    vertex_peak_ = std::max(vertex_peak_, vertex_end);
+    dynamic_triangles_peak_ = std::max(dynamic_triangles_peak_, dynamic_triangles_used);
+    dynamic_uvs_peak_ = std::max(dynamic_uvs_peak_, dynamic_uvs_used);
+    if (!std::exchange(pools_said_, true)) {
+      const auto taken_end = [](const Ranges& ranges, uint32_t size) {
+        if (ranges.free.empty()) return size;
+        const auto& [offset, count] = *ranges.free.rbegin();
+        return (offset + count == size) ? offset : size;
+      };
+      const uint64_t static_normals = uint64_t{taken_end(free_triangles_, STATIC_TRIANGLES)} * 4;
+      const uint64_t static_uvs = uint64_t{taken_end(free_uvs_, STATIC_UVS)} * 4;
+      constexpr uint64_t MB = uint64_t{1} << 20;
+      slow_report_ += std::format(
+          "{}[TW ray tracing] Pools at the set's first trace: vertices {} of {} MB; normals {} of {} MB (static {}, a slot's share {} MB); UVs {} of {} MB "
+          "(static {}, a slot's share {} MB).\n{}",
+          slow_report_.empty() ? "" : "\n", (uint64_t{vertex_peak_} * 16) / MB, (uint64_t{TRANSFER_VERTICES} * 16) / MB,
+          (static_normals + (uint64_t{SLOTS} * dynamic_triangles_peak_ * 4)) / MB, (uint64_t{NORMAL_POOL} * 4) / MB, static_normals / MB,
+          (uint64_t{dynamic_triangles_peak_} * 4) / MB, (static_uvs + (uint64_t{SLOTS} * dynamic_uvs_peak_ * 4)) / MB, (uint64_t{uv_pool_} * 4) / MB,
+          static_uvs / MB, (uint64_t{dynamic_uvs_peak_} * 4) / MB, MemoryLine(memory_adapter_.Get(), "the set's first trace"));
+    }
     const bool ambient_by_nrd = (shared.rt_flags & (reconstructed ? dlaa_bridge::RT_AO_REBLUR : dlaa_bridge::RT_NRD)) != 0;
     // The Denoiser setting at NRD: SIGMA in place of the soft-shadow filter, REBLUR in place of the ambient's history. Any
     // signal unused for a while gives its memory back.
@@ -9034,7 +9124,8 @@ class RtScene12 {
       if (signal->denoiser && signal->used_frame + NRD_RELEASE_FRAMES < frame) {
         if (!WaitFor(own_value_)) break;
         signal->denoiser.reset();
-        slow_report_ += std::format("{}[TW ray tracing] An NRD denoiser released (unused for {} frames).", slow_report_.empty() ? "" : "\n", NRD_RELEASE_FRAMES);
+        slow_report_ += std::format("{}[TW ray tracing] An NRD denoiser released (unused for {} frames).\n{}", slow_report_.empty() ? "" : "\n", NRD_RELEASE_FRAMES,
+                                    MemoryLine(memory_adapter_.Get(), "an NRD release"));
       }
     }
     if (ambient_by_nrd) {
@@ -11769,7 +11860,16 @@ class RtScene12 {
   bool specular_history_valid_ = false;
   bool traced_ = false;  // a TLAS was built (the bounce traces it)
   std::array<uint32_t, HISTORY_KINDS> history_used_ = {};  // the frame each history was last used in
-  ComPtr<ID3D12Resource> sun_rays_;  // the helper's, the textures' size
+  ComPtr<ID3D12Resource> sun_rays_;  // the helper's, the textures' size: made at the first soft-shadow trace (PKG-F F6)
+  static constexpr D3D12_UNORDERED_ACCESS_VIEW_DESC SUN_RAYS_VIEW = {.Format = DXGI_FORMAT_R16G16_FLOAT, .ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2D};
+  bool sun_rays_said_ = false;  // its no-memory line
+  // PKG-F F0: the memory lines' adapter (this process's video memory), the pools' high-water marks (vertices, a slot's
+  // dynamic normals and UVs) and whether this set's first trace said them.
+  ComPtr<IDXGIAdapter3> memory_adapter_;
+  uint32_t vertex_peak_ = 0;
+  uint32_t dynamic_triangles_peak_ = 0;
+  uint32_t dynamic_uvs_peak_ = 0;
+  bool pools_said_ = false;
   ComPtr<ID3D12Fence> fence_;
   std::unordered_map<uint64_t, Mesh> meshes_;
   uint64_t builds_ = 0;
