@@ -2122,6 +2122,12 @@ int wmain(int argc, wchar_t** argv) {
                && !Logged("loader frame cap"),
            "dll: Enabled=0 refuses and writes nothing");
   }
+  // The soldier parts row's own refusal line (main.cpp), counted: it is logged once for the row, not per site.
+  const auto soldier_parts_lines = [] {
+    const std::shared_lock lock(log_mutex);
+    return std::ranges::count(
+        log_lines, std::string("renodx_attila64: soldier parts: the model detail row is not in, the soldier parts row stays out"));
+  };
   // Every row of the fake game (the sites table says which).
   for (uint32_t row_index = 0; row_index < ROW_COUNT; ++row_index) {
     const auto row = static_cast<Row>(row_index);
@@ -2129,7 +2135,9 @@ int wmain(int argc, wchar_t** argv) {
     set_ini_key_off(ROW_INI_KEYS[row]);
     write_game();
     const auto [plugin, result] = init_copy(ROW_INI_KEYS[row], MODULE_NAME, api);
-    const uint32_t others = ALL_ROWS & ~RowBit(row);
+    // The soldier parts row needs the model detail row, whose hook applies its scale.
+    const uint32_t dependents = ((row == ROW_MODEL_DETAIL) ? RowBit(ROW_SOLDIER_PARTS) : 0);
+    const uint32_t others = ALL_ROWS & ~RowBit(row) & ~dependents;
     // A patch or check site keeps the game's bytes without a key, in or out.
     bool only_its_site_untouched = true;
     for (const Site& site : SITES) {
@@ -2140,9 +2148,16 @@ int wmain(int argc, wchar_t** argv) {
                                            || site.kind == SITE_CHECK);
     }
     Expect(result == 0 && status_of(plugin) == STATUS_READY && plugin.block->rows_applied == others
-               && plugin.block->rows_refused == (RowBit(row) | HELD_ROWS) && plugin.block->rows_tried == others
-               && Logged("skipped (OFF)") && only_its_site_untouched,
+               && plugin.block->rows_refused == (RowBit(row) | dependents | HELD_ROWS)
+               && plugin.block->rows_tried == (others | dependents) && Logged("skipped (OFF)") && only_its_site_untouched,
            "dll: a row's install key 0 leaves that row out, and out of the rows tried");
+    Expect(soldier_parts_lines() == ((row == ROW_MODEL_DETAIL) ? 1 : 0)
+               && Logged("PARTS_PROLOGUE 0x33f2690: skipped (ROW)") == (row == ROW_MODEL_DETAIL)
+               && Logged("PARTS_CALL 0x33f2cb8: skipped (ROW)") == (row == ROW_MODEL_DETAIL)
+               && Logged(", soldier parts off") == (row == ROW_MODEL_DETAIL || row == ROW_SOLDIER_PARTS)
+               && Logged(", model detail off") == (row == ROW_MODEL_DETAIL),
+           "dll: the model detail row's key 0 refuses the soldier parts row too (tried, its own line once, both check "
+           "sites skipped by the row); no other row's key does");
     // The battle step row's own key 0 is its lane's word, with the game's code not read; with the row in, this image
     // is game code it does not know.
     // The contact split row's the same, in its own lane.
@@ -2207,6 +2222,29 @@ int wmain(int argc, wchar_t** argv) {
            "dll: a changed check site keeps the soldier parts row out");
   }
 
+  // The loader refuses the model detail row's hook (no memory for it): that row is out, and the soldier parts row,
+  // whose two check sites are the game's, is refused with it; a refused row's check sites are not re-checked.
+  write_game();
+  failing_hook_calls = 1u << static_cast<uint32_t>(std::ranges::count_if(
+      SITES.begin(), SITES.begin() + LABEL_MODEL_LOD_ENTRY, [](const Site& site) { return site.kind == SITE_HOOK; }));
+  {
+    constexpr uint32_t REFUSED = RowBit(ROW_MODEL_DETAIL) | RowBit(ROW_SOLDIER_PARTS);
+    const auto [plugin, result] = init_copy(L"parts_no_model_hook", MODULE_NAME, api);
+    Expect(result == 0 && failing_hook_calls == 0 && plugin.block->rows_applied == (ALL_ROWS & ~REFUSED)
+               && plugin.block->rows_refused == (REFUSED | HELD_ROWS) && plugin.block->rows_tried == ALL_ROWS
+               && Logged("site MODEL_LOD_ENTRY 0x33ee910: skipped (NO_MEMORY)") && soldier_parts_lines() == 1
+               && Logged("PARTS_PROLOGUE 0x33f2690: skipped (ROW)") && Logged("PARTS_CALL 0x33f2cb8: skipped (ROW)")
+               && !Logged("PARTS_PROLOGUE 0x33f2690: applied") && !Logged("PARTS_CALL 0x33f2cb8: applied")
+               && Logged("model detail off") && Logged("soldier parts off")
+               && site_untouched(SITES[LABEL_MODEL_LOD_ENTRY]),
+           "dll: the model detail row's hook refused by the loader keeps the soldier parts row out, with its own line");
+    plugin.game_started(&api);
+    char sites_in[64];
+    std::snprintf(sites_in, sizeof(sites_in), "game started: %zu sites unchanged", FAKE_GAME_SITE_COUNT - 3);
+    Expect(plugin.block->rows_changed.load() == 0 && Logged(sites_in),
+           "soldier parts: the refused row's two check sites are not re-checked");
+  }
+
   write_game();
   *at(SITES[ROW_BONE_FLUSH].address) ^= 1;
   {
@@ -2233,12 +2271,14 @@ int wmain(int argc, wchar_t** argv) {
   hook_mode = HOOK_NO_MEMORY;
   {
     const auto [plugin, result] = init_copy(L"no_memory", MODULE_NAME, api);
-    constexpr uint32_t NO_CODE_ROWS = RowBit(ROW_SHADOW_MAP) | RowBit(ROW_SOLDIER_PARTS);
+    constexpr uint32_t NO_CODE_ROWS = RowBit(ROW_SHADOW_MAP);
     Expect(result == 0 && status_of(plugin) == STATUS_READY && plugin.block->rows_applied == NO_CODE_ROWS
                && plugin.block->rows_refused == ((ALL_ROWS & ~NO_CODE_ROWS) | HELD_ROWS) && plugin.block->core_status.load() == 0
                && Logged("PACK_ENTRY 0x3416d50: skipped (NO_MEMORY)") && Logged("SPRITE_DISTANCE 0xa5049c: skipped (NO_MEMORY)")
-               && site_untouched(SITES[LABEL_SPRITE_DISTANCE]),
-           "dll: no memory near the game leaves every hook and stub row out (the patch row and the check row need none)");
+               && site_untouched(SITES[LABEL_SPRITE_DISTANCE]) && soldier_parts_lines() == 1
+               && Logged("PARTS_CALL 0x33f2cb8: skipped (ROW)"),
+           "dll: no memory near the game leaves every hook and stub row out (the patch row needs none; the check row "
+           "needs none either, but is out with the model detail row's hook)");
     // An engine row whose site is not in reads no game code: its lane says so without the row's code line.
     Expect(plugin.block->engine_status.load()
                    == ((uint32_t{ENGINE_CODE_DIFFERS} << ENGINE_STEP_SHIFT) | (uint32_t{ENGINE_CODE_DIFFERS} << ENGINE_SPLIT_SHIFT))

@@ -70,6 +70,15 @@ static_assert([] {
   }
   return length <= ROWS_LINE_CAPACITY;
 }(), "the rows line holds every row");
+// The site loop refuses the soldier parts row when the model detail row is not in by then.
+static_assert([] {
+  bool parts_seen = false;
+  for (const Site& site : SITES) {
+    parts_seen = parts_seen || site.row == ROW_SOLDIER_PARTS;
+    if (parts_seen && site.row == ROW_MODEL_DETAIL) return false;
+  }
+  return true;
+}(), "the model detail row's sites come before the soldier parts row's");
 inline constexpr DWORD PATH_CAPACITY = 1024;
 inline constexpr wchar_t INI_FILE[] = L"ReShade.ini";
 // MODULE_NAME for the loader's narrow file names (ASCII).
@@ -302,6 +311,13 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
     const Site& site = SITES[index];
     const auto row = static_cast<Row>(site.row);
     SiteCheck check = site_checks[index];
+    // The soldier parts row's scale is applied by the model detail row's hook (hooks.hpp ModelLodEntry), whose site
+    // comes first in the table: with that row off or refused the soldier parts row stays out, with a line of its own.
+    if (row == ROW_SOLDIER_PARTS && (block.rows_refused & RowBit(ROW_SOLDIER_PARTS)) == 0
+        && (block.rows_applied & ~block.rows_refused & RowBit(ROW_MODEL_DETAIL)) == 0) {
+      block.rows_refused |= RowBit(ROW_SOLDIER_PARTS);
+      loader->log("renodx_attila64: soldier parts: the model detail row is not in, the soldier parts row stays out");
+    }
     if (check.refusal == REFUSAL_NONE && (block.rows_refused & RowBit(row)) != 0) {
       check.refusal = REFUSAL_ROW;
     }
