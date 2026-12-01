@@ -2097,7 +2097,9 @@ static void TestEdges(const std::filesystem::path& before, const std::filesystem
   // The colours beyond the locus (blue under 0, red and green over it): their hue kept, blue never above the lower of
   // red and green (-Before's inverted them under Contrast / Flare); with Gamut Compression 1 inside the target toward
   // black too (-Before's gave a grey far under black).
-  const auto beyond_hue_kept = [](const Float3& out) { return out[2] <= std::min(out[0], out[1]) + 1e-3f * Largest(out); };
+  const auto beyond_hue_kept = [](const Float3& out) {
+    return out[2] <= std::min(out[0], out[1]) + 1e-3f * Largest(out);
+  };
   const auto beyond_in_target = [](const Float3& target, float peak) {
     return std::min({target[0], target[1], target[2]}) >= -1e-3f * peak;
   };
@@ -2167,8 +2169,9 @@ static void TestEdges(const std::filesystem::path& before, const std::filesystem
             case Edge::BEYOND_LOCUS:
               ok = ok && beyond_hue_kept(out);
               // Gamut Compression under 1 leaves part of the colour outside the target (0: the display clips it).
-              // Open (12-01): the fix doesn't hold the under-black check at Shadow Contrast 0, Saturation 2 and Highlight
-              // Saturation 2 ((10, 10, -12) / (300, 300, -300) become a grey under black there): counted, not checked.
+              // Open (12-01): the fix doesn't hold the under-black check at Shadow Contrast 0, Saturation 2 and
+              // Highlight Saturation 2 ((10, 10, -12) / (300, 300, -300) become a grey under black there): counted,
+              // capped at today's count.
               if (gamut_compression == 1.f && sliders.recommended_shape) {
                 ok = ok && within_peak && beyond_in_target(target, peak) && target_largest >= 0.25f * peak;
               } else if (gamut_compression == 1.f) {
@@ -2272,12 +2275,13 @@ static void TestEdges(const std::filesystem::path& before, const std::filesystem
       }
       ramp_differences += different;
       ramp_beyond += beyond;
-      // Column 55 (the colour beyond the locus) down the ramp, ours / -Before's: its hue kept at every slider set, inside
-      // the target toward black at Gamut Compression 1, and (R-466) at Recommended's shape with Gamut Compression 1 lit
-      // from Paper White up (its largest channel at least a quarter of the lower of Peak and the input's largest; it went
-      // black once its linear negative cone took the response's mean under 0).
+      // Column 55 (the colour beyond the locus) down the ramp, ours / -Before's: its hue kept at every slider set,
+      // inside the target toward black at Gamut Compression 1, and (R-466) at Recommended's shape with Gamut
+      // Compression 1 lit from Paper White up (its largest channel at least a quarter of the lower of Peak and the
+      // input's largest; it went black once its linear negative cone took the response's mean under 0).
       for (size_t i = 55; i < ramp_cases.size(); i += WIDTH) {
-        const Float3 in = {ramp_cases[i].color_and_peak[0], ramp_cases[i].color_and_peak[1], ramp_cases[i].color_and_peak[2]};
+        const Float3 in = {ramp_cases[i].color_and_peak[0], ramp_cases[i].color_and_peak[1],
+                           ramp_cases[i].color_and_peak[2]};
         for (int side = 0; side < 2; ++side) {
           const auto& result = (side == 0 ? ramp_after[i] : ramp_before[i]);
           const Float3 out = {result[0], result[1], result[2]};
@@ -2291,12 +2295,12 @@ static void TestEdges(const std::filesystem::path& before, const std::filesystem
       }
     }
   }
-  std::printf("9a. Failures in all: ours %d, CONTROL %d (must be over 0); ramp pixels different from -Before's: %d, beyond the locus %d "
-              "(%d bluer than -Before's under Contrast / Flare); column 55 hue or under black: ours %d, CONTROL %d (must be over 0); "
-              "bright column 55 dark: ours %d, CONTROL %d (must be over 0); open: beyond the locus under black off "
-              "Recommended's shape: ours %d, CONTROL %d\n",
-              ours_failures, control_failures, ramp_differences, ramp_beyond, beyond_bluer, beyond_guard[0], beyond_guard[1],
-              beyond_dark[0], beyond_dark[1], beyond_under_black_open[0], beyond_under_black_open[1]);
+  std::printf("9a. Failures in all: ours %d, CONTROL %d (must be over 0); ramp pixels different from -Before's: %d, "
+              "beyond the locus %d (%d bluer than -Before's under Contrast / Flare); column 55 hue or under black: "
+              "ours %d, CONTROL %d (must be over 0); bright column 55 dark: ours %d, CONTROL %d (must be over 0); "
+              "open: beyond the locus under black off Recommended's shape: ours %d (at most 12), CONTROL %d\n",
+              ours_failures, control_failures, ramp_differences, ramp_beyond, beyond_bluer, beyond_guard[0],
+              beyond_guard[1], beyond_dark[0], beyond_dark[1], beyond_under_black_open[0], beyond_under_black_open[1]);
   CHECK(ours_failures == 0);
   CHECK(control_failures > 0);
   CHECK(ramp_differences == 0);
@@ -2305,6 +2309,8 @@ static void TestEdges(const std::filesystem::path& before, const std::filesystem
   CHECK(beyond_guard[1] > 0);
   CHECK(beyond_dark[0] == 0);
   CHECK(beyond_dark[1] > 0);
+  // The open count may not grow (12 on 12-01; R-599 makes it a full check).
+  CHECK(beyond_under_black_open[0] <= 12);
 
   // b. The night frame through Attila's t01.
   std::vector<Float3> palette;
