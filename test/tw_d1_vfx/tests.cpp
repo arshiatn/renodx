@@ -5,8 +5,8 @@
 //    before each ret "mad o0.xyz, rT.xyzx, cb7[0].<row x 4>, rT.xyzx" and "mov o0.w, rT.wwww", and dcl_constantbuffer
 //    CB7[1] before dcl_temps; nothing else.
 // 2. On the GPU (both shaders created; every texture, sampler and constant buffer the game's reflection names filled with
-//    fixed noise, 0 - 1, a set with constants 0 - 16, and sets of -8 - 8 until one draws; the interpolants fixed
-//    functions of the position): cb7 unbound, both sliders at 1 (cb7 0, 0) and only the other row's slider at 2 the
+//    fixed noise, 0 - 1, a set with constants 0 - 16, and sets of -8 - 8 until one draws, the textures 64 x 64 (the
+//    effects' materials); the interpolants fixed functions of the position; a 3840 x 2160 target, compared on the GPU): cb7 unbound, both sliders at 1 (cb7 0, 0) and only the other row's slider at 2 the
 //    game's bits wherever the game's colour is finite; its own row's slider alone at 2 its rgb twice the game's, exact in
 //    float, its alpha the game's bits. Controls: a pixel drawn (not discarded) in each shader, and at 2 the colour off the
 //    game's somewhere.
@@ -52,7 +52,9 @@ static int failures = 0;
     }                                                  \
   } while (false)
 
-constexpr UINT TEXTURE_SIZE = 64;
+constexpr UINT TEXTURE_SIZE = 64;  // the materials' textures
+constexpr UINT SCREEN_WIDTH = 3840;  // the target
+constexpr UINT SCREEN_HEIGHT = 2160;
 constexpr float SENTINEL = -12345.f;  // the target's clear: a discarded pixel keeps it
 
 static ComPtr<ID3D11Device> device;
@@ -200,18 +202,19 @@ static Inputs MakeInputs(std::span<const uint8_t> game, float constant_low, floa
   return inputs;
 }
 
-// `brightness`: cb7[0] (null: cb7 unbound).
-static std::vector<Texel> Draw(ID3D11PixelShader* shader, const Inputs& inputs, const Texel* brightness) {
-  const D3D11_TEXTURE2D_DESC target_desc = {TEXTURE_SIZE, TEXTURE_SIZE, 1, 1, DXGI_FORMAT_R32G32B32A32_FLOAT, {1, 0}, D3D11_USAGE_DEFAULT, D3D11_BIND_RENDER_TARGET, 0, 0};
-  ComPtr<ID3D11Texture2D> target;
-  ComPtr<ID3D11RenderTargetView> target_view;
-  device->CreateTexture2D(&target_desc, nullptr, &target);
-  device->CreateRenderTargetView(target.Get(), nullptr, &target_view);
+// The five draws' 4K targets, made once (made per draw they cost most of the run).
+struct Target {
+  ComPtr<ID3D11RenderTargetView> draw;
+  ComPtr<ID3D11ShaderResourceView> read;
+};
+
+// `brightness`: cb7[0] (null: cb7 unbound), into `target` (read by the compare on the GPU).
+static void Draw(ID3D11PixelShader* shader, const Inputs& inputs, const Texel* brightness, const Target& target) {
   context->ClearState();
   const FLOAT clear[4] = {SENTINEL, SENTINEL, SENTINEL, SENTINEL};
-  context->ClearRenderTargetView(target_view.Get(), clear);
-  context->OMSetRenderTargets(1, target_view.GetAddressOf(), nullptr);
-  const D3D11_VIEWPORT viewport = {0, 0, TEXTURE_SIZE, TEXTURE_SIZE, 0, 1};
+  context->ClearRenderTargetView(target.draw.Get(), clear);
+  context->OMSetRenderTargets(1, target.draw.GetAddressOf(), nullptr);
+  const D3D11_VIEWPORT viewport = {0, 0, SCREEN_WIDTH, SCREEN_HEIGHT, 0, 1};
   context->RSSetViewports(1, &viewport);
   context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
   context->VSSetShader(inputs.vertex_shader.Get(), nullptr, 0);
@@ -224,18 +227,7 @@ static std::vector<Texel> Draw(ID3D11PixelShader* shader, const Inputs& inputs, 
     context->PSSetConstantBuffers(divinity::vfx_brightness::SLOT, 1, buffer.GetAddressOf());
   }
   context->Draw(3, 0);
-  const D3D11_TEXTURE2D_DESC staging_desc = {TEXTURE_SIZE, TEXTURE_SIZE, 1, 1, DXGI_FORMAT_R32G32B32A32_FLOAT, {1, 0}, D3D11_USAGE_STAGING, 0, D3D11_CPU_ACCESS_READ, 0};
-  ComPtr<ID3D11Texture2D> staging;
-  device->CreateTexture2D(&staging_desc, nullptr, &staging);
-  context->CopyResource(staging.Get(), target.Get());
-  D3D11_MAPPED_SUBRESOURCE mapped = {};
-  context->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &mapped);
-  std::vector<Texel> texels(TEXTURE_SIZE * TEXTURE_SIZE);
-  for (UINT row = 0; row < TEXTURE_SIZE; ++row) {
-    std::memcpy(&texels[row * TEXTURE_SIZE], static_cast<const uint8_t*>(mapped.pData) + row * mapped.RowPitch, TEXTURE_SIZE * sizeof(Texel));
-  }
-  context->Unmap(staging.Get(), 0);
-  return texels;
+  context->OMSetRenderTargets(0, nullptr, nullptr);
 }
 
 int main(int argc, char** argv) {
@@ -245,6 +237,73 @@ int main(int argc, char** argv) {
   }
   const std::filesystem::path folder = argv[1];
   const std::string slot = std::to_string(divinity::vfx_brightness::SLOT);
+  // The compare on the GPU (a 4K target's five draws): per pixel the CPU's checks, bit for bit (2 x the game's colour in
+  // integer arithmetic: denormals kept, as the CPU's float), counted per group, then into counts: drawn, infinite, off
+  // unbound, off at 1, off with the other row, off at 2, channels changed at 2.
+  const std::string compare_source = std::format(R"(Texture2D<float4> drawn[5] : register(t0);
+RWByteAddressBuffer counts : register(u0);
+groupshared uint group_counts[7];
+uint Doubled(uint bits) {{
+  const uint exponent = (bits >> 23) & 0xFF;
+  if (exponent == 0) return (bits & 0x80000000) | ((bits & 0x7FFFFF) << 1);
+  if (exponent >= 254) return (bits & 0x80000000) | 0x7F800000;
+  return bits + 0x800000;
+}}
+[numthreads(8, 8, 1)] void main(uint3 id : SV_DispatchThreadID, uint index : SV_GroupIndex) {{
+  if (index < 7) group_counts[index] = 0;
+  GroupMemoryBarrierWithGroupSync();
+  const int3 at = int3(id.xy, 0);
+  const uint sentinel = {};
+  const uint4 game = asuint(drawn[0].Load(at));
+  if (game.w != sentinel || game.x != sentinel) InterlockedAdd(group_counts[0], 1);
+  if (any(((game.xyz >> 23) & 0xFF) == 0xFF)) {{
+    InterlockedAdd(group_counts[1], 1);
+  }} else {{
+    if (any(asuint(drawn[1].Load(at)) != game)) InterlockedAdd(group_counts[2], 1);
+    if (any(asuint(drawn[2].Load(at)) != game)) InterlockedAdd(group_counts[3], 1);
+    if (any(asuint(drawn[3].Load(at)) != game)) InterlockedAdd(group_counts[4], 1);
+    const uint4 two = asuint(drawn[4].Load(at));
+    const bool discarded = game.x == sentinel && game.w == sentinel;
+    bool doubled = two.w == game.w;
+    uint changed = 0;
+    [unroll] for (int c = 0; c < 3; ++c) {{
+      doubled = doubled && two[c] == (discarded ? sentinel : Doubled(game[c]));
+      changed += (two[c] != game[c] && ((two[c] | game[c]) & 0x7FFFFFFF) != 0) ? 1 : 0;
+    }}
+    if (!doubled) InterlockedAdd(group_counts[5], 1);
+    InterlockedAdd(group_counts[6], changed);
+  }}
+  GroupMemoryBarrierWithGroupSync();
+  if (index < 7) counts.InterlockedAdd(index * 4, group_counts[index]);
+}}
+)", std::bit_cast<uint32_t>(SENTINEL));
+  ComPtr<ID3DBlob> compare_code;
+  ComPtr<ID3DBlob> compare_errors;
+  CHECK(SUCCEEDED(D3DCompile(compare_source.data(), compare_source.size(), nullptr, nullptr, nullptr, "main", "cs_5_0", 0, 0, &compare_code, &compare_errors)),
+        "the compare shader: %s", compare_errors ? static_cast<const char*>(compare_errors->GetBufferPointer()) : "");
+  if (compare_code == nullptr) return 1;
+  ComPtr<ID3D11ComputeShader> compare;
+  device->CreateComputeShader(compare_code->GetBufferPointer(), compare_code->GetBufferSize(), nullptr, &compare);
+  constexpr std::array<uint32_t, 8> NO_COUNTS = {};
+  const D3D11_BUFFER_DESC counts_desc = {sizeof(NO_COUNTS), D3D11_USAGE_DEFAULT, D3D11_BIND_UNORDERED_ACCESS, 0, D3D11_RESOURCE_MISC_BUFFER_ALLOW_RAW_VIEWS, 0};
+  ComPtr<ID3D11Buffer> counts;
+  device->CreateBuffer(&counts_desc, nullptr, &counts);
+  const D3D11_UNORDERED_ACCESS_VIEW_DESC counts_view_desc = {.Format = DXGI_FORMAT_R32_TYPELESS, .ViewDimension = D3D11_UAV_DIMENSION_BUFFER,
+                                                             .Buffer = {.FirstElement = 0, .NumElements = 8, .Flags = D3D11_BUFFER_UAV_FLAG_RAW}};
+  ComPtr<ID3D11UnorderedAccessView> counts_view;
+  device->CreateUnorderedAccessView(counts.Get(), &counts_view_desc, &counts_view);
+  const D3D11_BUFFER_DESC counts_staging_desc = {sizeof(NO_COUNTS), D3D11_USAGE_STAGING, 0, D3D11_CPU_ACCESS_READ, 0, 0};
+  ComPtr<ID3D11Buffer> counts_staging;
+  device->CreateBuffer(&counts_staging_desc, nullptr, &counts_staging);
+  const D3D11_TEXTURE2D_DESC target_desc = {SCREEN_WIDTH, SCREEN_HEIGHT, 1, 1, DXGI_FORMAT_R32G32B32A32_FLOAT, {1, 0}, D3D11_USAGE_DEFAULT,
+                                            D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE, 0, 0};
+  std::array<Target, 5> targets;
+  for (Target& target : targets) {
+    ComPtr<ID3D11Texture2D> texture;
+    device->CreateTexture2D(&target_desc, nullptr, &texture);
+    device->CreateRenderTargetView(texture.Get(), nullptr, &target.draw);
+    device->CreateShaderResourceView(texture.Get(), nullptr, &target.read);
+  }
   size_t checked = 0;
   size_t pixels_total = 0;
   size_t infinite_total = 0;
@@ -316,31 +375,31 @@ int main(int argc, char** argv) {
       at_two[row] = 1.f;
       Texel other_at_two = AT_ONE;  // the other row's
       other_at_two[1 - row] = 1.f;
-      const auto reference = Draw(game_shader.Get(), inputs, nullptr);
-      const auto unbound = Draw(patched_shader.Get(), inputs, nullptr);
-      const auto one = Draw(patched_shader.Get(), inputs, &AT_ONE);
-      const auto other = Draw(patched_shader.Get(), inputs, &other_at_two);
-      const auto two = Draw(patched_shader.Get(), inputs, &at_two);
-      for (size_t i = 0; i < reference.size(); ++i) {
-        const Texel& game_texel = reference[i];
-        if (game_texel[3] != SENTINEL || game_texel[0] != SENTINEL) ++drawn;
-        // x 0 + x: an infinite colour becomes NaN (the game's colour never is: counted, not checked).
-        if (!std::isfinite(game_texel[0]) || !std::isfinite(game_texel[1]) || !std::isfinite(game_texel[2])) {
-          ++infinite;
-          continue;
-        }
-        off_unbound += (std::memcmp(&unbound[i], &game_texel, sizeof(Texel)) != 0) ? 1 : 0;
-        off_one += (std::memcmp(&one[i], &game_texel, sizeof(Texel)) != 0) ? 1 : 0;
-        off_other += (std::memcmp(&other[i], &game_texel, sizeof(Texel)) != 0) ? 1 : 0;
-        const bool discarded = game_texel[0] == SENTINEL && game_texel[3] == SENTINEL;
-        bool doubled = std::bit_cast<uint32_t>(two[i][3]) == std::bit_cast<uint32_t>(game_texel[3]);
-        for (int c = 0; c < 3; ++c) {
-          const float expected = discarded ? SENTINEL : game_texel[c] * 2.f;
-          doubled = doubled && std::bit_cast<uint32_t>(two[i][c]) == std::bit_cast<uint32_t>(expected);
-          if (two[i][c] != game_texel[c]) ++changed_two;
-        }
-        off_two += doubled ? 0 : 1;
-      }
+      Draw(game_shader.Get(), inputs, nullptr, targets[0]);
+      Draw(patched_shader.Get(), inputs, nullptr, targets[1]);
+      Draw(patched_shader.Get(), inputs, &AT_ONE, targets[2]);
+      Draw(patched_shader.Get(), inputs, &other_at_two, targets[3]);
+      Draw(patched_shader.Get(), inputs, &at_two, targets[4]);
+      // x 0 + x: an infinite colour becomes NaN (the game's colour never is: counted, not checked).
+      ID3D11ShaderResourceView* draws[] = {targets[0].read.Get(), targets[1].read.Get(), targets[2].read.Get(), targets[3].read.Get(), targets[4].read.Get()};
+      context->UpdateSubresource(counts.Get(), 0, nullptr, NO_COUNTS.data(), 0, 0);
+      context->CSSetShader(compare.Get(), nullptr, 0);
+      context->CSSetShaderResources(0, 5, draws);
+      context->CSSetUnorderedAccessViews(0, 1, counts_view.GetAddressOf(), nullptr);
+      context->Dispatch(SCREEN_WIDTH / 8, SCREEN_HEIGHT / 8, 1);
+      context->CopyResource(counts_staging.Get(), counts.Get());
+      D3D11_MAPPED_SUBRESOURCE mapped = {};
+      context->Map(counts_staging.Get(), 0, D3D11_MAP_READ, 0, &mapped);
+      std::array<uint32_t, 8> counted = {};
+      std::memcpy(counted.data(), mapped.pData, sizeof(counted));
+      context->Unmap(counts_staging.Get(), 0);
+      drawn += counted[0];
+      infinite += counted[1];
+      off_unbound += counted[2];
+      off_one += counted[3];
+      off_other += counted[4];
+      off_two += counted[5];
+      changed_two += counted[6];
     }
     CHECK(drawn > 0, "%s: CONTROL: no pixel drawn (every input set discards)", name.c_str());
     CHECK(off_unbound == 0 && off_one == 0 && off_other == 0, "%s: %zu pixels off the game's with cb7 unbound, %zu at 1, %zu with the other row at 2",

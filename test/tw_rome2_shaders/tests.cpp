@@ -14,8 +14,8 @@
 //    the render's half, b12 (0.5, 0.5, 0.5, 0.5): after's view = after at 100% (game's march and rays bit for bit, the
 //    hierarchical march allowed a few pixels: its pyramid has one level more). CONTROLs: before at 50%, after at 50% with
 //    b12 unbound.
-// 3. The game's HBAO resolve (ssao01, the replacement's game's code) over a 64 x 64 view of a bumpy depth (view depth 4 -
-//    6 m through an identity inv_projection, the game's 4 directions x 4 steps, radius 4 m, a random jitter texture): with
+// 3. The game's HBAO resolve (ssao01, the replacement's game's code) over a 4K view of a bumpy depth (its 64 x 64 grid in
+//    screen fractions; view depth 4 - 6 m through an identity inv_projection, the game's 4 directions x 4 steps, radius 4 m, a random jitter texture): with
 //    rt_ambient_alone 0 after = before, bit for bit; with 1 (the rays' AO or the paths' in place of the game's, rt_scene
 //    multiplying the traced visibility in after the pass) every channel of every pixel 1. CONTROL: before occludes (some
 //    pixels below 1).
@@ -356,43 +356,46 @@ static int Differ(const std::vector<std::array<float, 4>>& a, const std::vector<
 
 // Part 3: the HBAO resolve's bytes (`code`) over the view, shader_injection's rt_ambient_alone `alone`.
 static std::vector<std::array<float, 4>> RunAmbient(const std::vector<char>& code, float alone) {
-  constexpr UINT SIZE = 64;
+  constexpr UINT AO_WIDTH = 3840;
+  constexpr UINT AO_HEIGHT = 2160;
+  constexpr UINT GRID = 64;  // the bumps' grid: in screen fractions
   ComPtr<ID3D11PixelShader> shader;
   if (FAILED(device->CreatePixelShader(code.data(), code.size(), nullptr, &shader))) return {};
   // camera_VS_PS: inv_projection (c17-c20) identity, so the view depth is the texture's x; g_screen_size (c27).
   std::array<float, 35 * 4> camera = {};
   for (int row = 0; row < 4; ++row) camera[(17 + row) * 4 + row] = 1.f;
-  camera[27 * 4 + 0] = SIZE;
-  camera[27 * 4 + 1] = SIZE;
-  camera[27 * 4 + 2] = 1.f / SIZE;
-  camera[27 * 4 + 3] = 1.f / SIZE;
-  camera[29 * 4 + 0] = SIZE;
-  camera[29 * 4 + 1] = SIZE;
+  camera[27 * 4 + 0] = AO_WIDTH;
+  camera[27 * 4 + 1] = AO_HEIGHT;
+  camera[27 * 4 + 2] = 1.f / AO_WIDTH;
+  camera[27 * 4 + 3] = 1.f / AO_HEIGHT;
+  camera[29 * 4 + 0] = AO_WIDTH;
+  camera[29 * 4 + 1] = AO_HEIGHT;
   // ssao_resolve_PS: steps, directions, radius, angle bias; attenuation, contrast, AO resolution; fov, strength, minimum,
   // jitter resolution.
-  const std::array<float, 12> resolve = {4.f, 4.f, 4.f, 0.1f, 1.f, 1.f, SIZE, SIZE, 1.f, 1.f, 0.f, 4.f};
+  const std::array<float, 12> resolve = {4.f, 4.f, 4.f, 0.1f, 1.f, 1.f, AO_WIDTH, AO_HEIGHT, 1.f, 1.f, 0.f, 4.f};
   ShaderInjectData injection = {};
   injection.rt_ambient_alone = alone;
   const auto camera_buffer = ConstantBuffer(camera.data(), sizeof(camera));
   const auto resolve_buffer = ConstantBuffer(resolve.data(), sizeof(resolve));
   const auto injection_buffer = ConstantBuffer(&injection, sizeof(injection));
-  std::vector<std::array<float, 4>> depth(size_t{SIZE} * SIZE);
+  std::vector<std::array<float, 4>> depth(size_t{AO_WIDTH} * AO_HEIGHT);
   std::vector<std::array<float, 4>> jitter(16);
   uint32_t seed = 12345u;
   const auto random = [&seed] {
     seed = seed * 1664525u + 1013904223u;
     return static_cast<float>(seed >> 8) / 16777216.f;
   };
-  for (UINT y = 0; y < SIZE; ++y) {
-    for (UINT x = 0; x < SIZE; ++x) {
-      const float bump = ((x / 8 + y / 8) % 2 == 0) ? 0.f : 1.5f;
-      depth[size_t{y} * SIZE + x] = {4.f + bump + 0.5f * std::sin(0.3f * x), 0.f, 0.f, 0.f};
+  for (UINT y = 0; y < AO_HEIGHT; ++y) {
+    for (UINT x = 0; x < AO_WIDTH; ++x) {
+      const UINT grid_x = x * GRID / AO_WIDTH, grid_y = y * GRID / AO_HEIGHT;
+      const float bump = ((grid_x / 8 + grid_y / 8) % 2 == 0) ? 0.f : 1.5f;
+      depth[size_t{y} * AO_WIDTH + x] = {4.f + bump + 0.5f * std::sin(0.3f * static_cast<float>(x * GRID) / AO_WIDTH), 0.f, 0.f, 0.f};
     }
   }
   for (auto& texel : jitter) texel = {random(), random(), random(), random()};
-  const auto depth_view = View(SIZE, SIZE, depth);
+  const auto depth_view = View(AO_WIDTH, AO_HEIGHT, depth);
   const auto jitter_view = View(4, 4, jitter);
-  const D3D11_TEXTURE2D_DESC target_desc = {.Width = SIZE, .Height = SIZE, .MipLevels = 1, .ArraySize = 1, .Format = DXGI_FORMAT_R32G32B32A32_FLOAT,
+  const D3D11_TEXTURE2D_DESC target_desc = {.Width = AO_WIDTH, .Height = AO_HEIGHT, .MipLevels = 1, .ArraySize = 1, .Format = DXGI_FORMAT_R32G32B32A32_FLOAT,
                                             .SampleDesc = {1, 0}, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_RENDER_TARGET};
   ComPtr<ID3D11Texture2D> target;
   device->CreateTexture2D(&target_desc, nullptr, &target);
@@ -402,7 +405,7 @@ static std::vector<std::array<float, 4>> RunAmbient(const std::vector<char>& cod
   context->ClearState();
   context->ClearRenderTargetView(target_view.Get(), clear);
   context->OMSetRenderTargets(1, target_view.GetAddressOf(), nullptr);
-  const D3D11_VIEWPORT viewport = {.Width = SIZE, .Height = SIZE, .MaxDepth = 1.f};
+  const D3D11_VIEWPORT viewport = {.Width = AO_WIDTH, .Height = AO_HEIGHT, .MaxDepth = 1.f};
   context->RSSetViewports(1, &viewport);
   context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
   context->VSSetShader(quad.Get(), nullptr, 0);
@@ -425,9 +428,9 @@ static std::vector<std::array<float, 4>> RunAmbient(const std::vector<char>& cod
   context->CopyResource(staging.Get(), target.Get());
   D3D11_MAPPED_SUBRESOURCE mapped = {};
   context->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &mapped);
-  std::vector<std::array<float, 4>> view(size_t{SIZE} * SIZE);
-  for (UINT y = 0; y < SIZE; ++y) {
-    std::memcpy(&view[size_t{y} * SIZE], static_cast<const char*>(mapped.pData) + size_t{y} * mapped.RowPitch, SIZE * 16);
+  std::vector<std::array<float, 4>> view(size_t{AO_WIDTH} * AO_HEIGHT);
+  for (UINT y = 0; y < AO_HEIGHT; ++y) {
+    std::memcpy(&view[size_t{y} * AO_WIDTH], static_cast<const char*>(mapped.pData) + size_t{y} * mapped.RowPitch, AO_WIDTH * 16);
   }
   context->Unmap(staging.Get(), 0);
   return view;

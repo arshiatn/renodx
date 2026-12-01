@@ -2,7 +2,8 @@
 // bytes (the shader as the game ships it, read by run.ps1 outside the repo) against the add-on's, compiled by run.ps1
 // with the build's flags.
 // Input: the scene-linear Base the stock loads (64 colours: grey, 48 hues, fire, sky, skin, foliage, black ... x 48
-// exposure steps, 2^-8 to 2^10.8 of the colour, grey 0.18 at row 20). Params from the game's atmospheres (the six most
+// exposure steps, 2^-8 to 2^10.8 of the colour, grey 0.18 at row 20), the chart tiled 60 x 45 over 3840 x 2160: every
+// draw's tiles bit-equal to the first (on the GPU), the checks on the first. The V35 fit (7) on its own one-tile chart. Params from the game's atmospheres (the six most
 // common Hable A / B / D and the extremes of mid gray 0.036 and 0.230); ColorMatrix identity and a saturation 1.97 one
 // (the engine's own construction is unknown: level C); Source / Target colours none, and Black Cove's.
 // 1. SDR (Native): the add-on's mode 0 = saturate(the game's bytes) within 1e-6 (the UNORM target's clamp).
@@ -36,6 +37,7 @@
 #include <array>
 #include <chrono>
 #include <cmath>
+#include <cstdint>
 #include <cstdlib>
 #include <cstring>
 #include <cstdio>
@@ -60,8 +62,11 @@ static int failures = 0;
 #define CHECK(x) do { if (!(x)) { std::printf("FAIL line %d: %s\n", __LINE__, #x); ++failures; } } while (false)
 #define REQUIRE(x) do { if (!(x)) { std::printf("FAIL line %d: %s\n", __LINE__, #x); std::exit(1); } } while (false)
 
-constexpr UINT WIDTH = 64;
+constexpr UINT WIDTH = 64;  // the chart: one tile
 constexpr UINT HEIGHT = 48;
+constexpr UINT SCREEN_WIDTH = 3840;  // the tiled chart's
+constexpr UINT SCREEN_HEIGHT = 2160;
+static_assert(SCREEN_WIDTH % WIDTH == 0 && SCREEN_HEIGHT % HEIGHT == 0);
 constexpr UINT GREY = 0;
 constexpr UINT FIRE = 49;
 constexpr UINT SKY = 51;
@@ -151,17 +156,26 @@ static ComPtr<ID3D11Buffer> ConstantBuffer(const T& data) {
 }
 
 static ComPtr<ID3D11ShaderResourceView> scene;
+// The tiles check: a texel's bits against its first tile's, the differing texels counted (tile_count's first word).
+static ComPtr<ID3D11ComputeShader> tile_check;
+static ComPtr<ID3D11Buffer> tile_count;
+static ComPtr<ID3D11UnorderedAccessView> tile_count_view;
+static ComPtr<ID3D11Buffer> tile_count_staging;
+static uint64_t tile_texels_apart = 0;
+static uint64_t tiled_draws = 0;
 
-// `input`: the Base the stock loads, WIDTH wide (the target as tall as it).
+// `input`: the Base the stock loads, the target its size: the tiled chart (its first tile returned, every tile checked
+// against it) or one tile WIDTH wide (returned whole).
 static std::vector<Float4> Draw(ID3D11PixelShader* shader, const Globals& globals, const divinity::ShaderInjectData& injection,
                                 ID3D11ShaderResourceView* input = scene.Get()) {
   ComPtr<ID3D11Resource> input_resource;
   input->GetResource(&input_resource);
   D3D11_TEXTURE2D_DESC input_desc = {};
   static_cast<ID3D11Texture2D*>(input_resource.Get())->GetDesc(&input_desc);
-  const UINT height = input_desc.Height;
-  const D3D11_TEXTURE2D_DESC target_desc = {WIDTH, height, 1, 1, DXGI_FORMAT_R32G32B32A32_FLOAT, {1, 0}, D3D11_USAGE_DEFAULT,
-                                            D3D11_BIND_RENDER_TARGET, 0, 0};
+  const bool tiled = input_desc.Width > WIDTH;
+  const UINT height = tiled ? HEIGHT : input_desc.Height;
+  const D3D11_TEXTURE2D_DESC target_desc = {input_desc.Width, input_desc.Height, 1, 1, DXGI_FORMAT_R32G32B32A32_FLOAT, {1, 0}, D3D11_USAGE_DEFAULT,
+                                            D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE, 0, 0};
   ComPtr<ID3D11Texture2D> target;
   REQUIRE(SUCCEEDED(device->CreateTexture2D(&target_desc, nullptr, &target)));
   ComPtr<ID3D11RenderTargetView> target_view;
@@ -175,17 +189,37 @@ static std::vector<Float4> Draw(ID3D11PixelShader* shader, const Globals& global
   context->PSSetConstantBuffers(0, 1, globals_buffer.GetAddressOf());
   context->PSSetConstantBuffers(10, 1, injection_buffer.GetAddressOf());
   context->PSSetShaderResources(0, 1, &input);
-  const D3D11_VIEWPORT viewport = {0.f, 0.f, WIDTH, static_cast<float>(height), 0.f, 1.f};
+  const D3D11_VIEWPORT viewport = {0.f, 0.f, static_cast<float>(input_desc.Width), static_cast<float>(input_desc.Height), 0.f, 1.f};
   context->RSSetViewports(1, &viewport);
   context->OMSetRenderTargets(1, target_view.GetAddressOf(), nullptr);
   context->Draw(3, 0);
+  context->OMSetRenderTargets(0, nullptr, nullptr);
+  if (tiled) {
+    ComPtr<ID3D11ShaderResourceView> target_texels;
+    REQUIRE(SUCCEEDED(device->CreateShaderResourceView(target.Get(), nullptr, &target_texels)));
+    constexpr std::array<uint32_t, 4> NOTHING_APART = {};
+    context->UpdateSubresource(tile_count.Get(), 0, nullptr, NOTHING_APART.data(), 0, 0);
+    context->CSSetShader(tile_check.Get(), nullptr, 0);
+    context->CSSetShaderResources(0, 1, target_texels.GetAddressOf());
+    context->CSSetUnorderedAccessViews(0, 1, tile_count_view.GetAddressOf(), nullptr);
+    context->Dispatch(SCREEN_WIDTH / 8, SCREEN_HEIGHT / 8, 1);
+    context->CopyResource(tile_count_staging.Get(), tile_count.Get());
+    D3D11_MAPPED_SUBRESOURCE counted = {};
+    REQUIRE(SUCCEEDED(context->Map(tile_count_staging.Get(), 0, D3D11_MAP_READ, 0, &counted)));
+    tile_texels_apart += *static_cast<const uint32_t*>(counted.pData);
+    context->Unmap(tile_count_staging.Get(), 0);
+    ++tiled_draws;
+  }
   D3D11_TEXTURE2D_DESC staging_desc = target_desc;
+  staging_desc.Width = WIDTH;
+  staging_desc.Height = height;
   staging_desc.Usage = D3D11_USAGE_STAGING;
   staging_desc.BindFlags = 0;
   staging_desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
   ComPtr<ID3D11Texture2D> staging;
   REQUIRE(SUCCEEDED(device->CreateTexture2D(&staging_desc, nullptr, &staging)));
-  context->CopyResource(staging.Get(), target.Get());
+  const D3D11_BOX first_tile = {0, 0, 0, WIDTH, height, 1};
+  context->CopySubresourceRegion(staging.Get(), 0, 0, 0, 0, target.Get(), 0, &first_tile);
   D3D11_MAPPED_SUBRESOURCE mapped = {};
   REQUIRE(SUCCEEDED(context->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &mapped)));
   std::vector<Float4> texels(WIDTH * height);
@@ -445,13 +479,33 @@ int main(int argc, char** argv) {
   ComPtr<ID3DBlob> vertex_code;
   REQUIRE(SUCCEEDED(D3DCompile(VERTEX, sizeof(VERTEX) - 1, nullptr, nullptr, nullptr, "main", "vs_5_0", 0, 0, &vertex_code, nullptr)));
   REQUIRE(SUCCEEDED(device->CreateVertexShader(vertex_code->GetBufferPointer(), vertex_code->GetBufferSize(), nullptr, &full_screen)));
-  const auto texels = SceneColours();
-  const D3D11_TEXTURE2D_DESC scene_desc = {WIDTH, HEIGHT, 1, 1, DXGI_FORMAT_R32G32B32A32_FLOAT, {1, 0}, D3D11_USAGE_DEFAULT,
+  const auto chart = SceneColours();
+  std::vector<Float4> texels(size_t{SCREEN_WIDTH} * SCREEN_HEIGHT);
+  for (UINT y = 0; y < SCREEN_HEIGHT; ++y) {
+    for (UINT x = 0; x < SCREEN_WIDTH; ++x) texels[(size_t{y} * SCREEN_WIDTH) + x] = chart[((y % HEIGHT) * WIDTH) + (x % WIDTH)];
+  }
+  const D3D11_TEXTURE2D_DESC scene_desc = {SCREEN_WIDTH, SCREEN_HEIGHT, 1, 1, DXGI_FORMAT_R32G32B32A32_FLOAT, {1, 0}, D3D11_USAGE_DEFAULT,
                                            D3D11_BIND_SHADER_RESOURCE, 0, 0};
-  const D3D11_SUBRESOURCE_DATA scene_init = {texels.data(), WIDTH * sizeof(Float4), 0};
+  const D3D11_SUBRESOURCE_DATA scene_init = {texels.data(), SCREEN_WIDTH * sizeof(Float4), 0};
   ComPtr<ID3D11Texture2D> scene_texture;
   REQUIRE(SUCCEEDED(device->CreateTexture2D(&scene_desc, &scene_init, &scene_texture)));
   REQUIRE(SUCCEEDED(device->CreateShaderResourceView(scene_texture.Get(), nullptr, &scene)));
+  const std::string tile_source = "Texture2D<float4> drawn : register(t0); RWByteAddressBuffer apart : register(u0);\n"
+                                  "[numthreads(8, 8, 1)] void main(uint3 id : SV_DispatchThreadID) {\n"
+                                  "  const uint4 texel = asuint(drawn.Load(int3(id.xy, 0)));\n"
+                                  "  const uint4 first = asuint(drawn.Load(int3(id.xy % uint2(" + std::to_string(WIDTH) + ", " +
+                                  std::to_string(HEIGHT) + "), 0)));\n"
+                                  "  if (any(texel != first)) apart.InterlockedAdd(0, 1); }\n";
+  ComPtr<ID3DBlob> tile_code;
+  REQUIRE(SUCCEEDED(D3DCompile(tile_source.data(), tile_source.size(), nullptr, nullptr, nullptr, "main", "cs_5_0", 0, 0, &tile_code, nullptr)));
+  REQUIRE(SUCCEEDED(device->CreateComputeShader(tile_code->GetBufferPointer(), tile_code->GetBufferSize(), nullptr, &tile_check)));
+  const D3D11_BUFFER_DESC count_desc = {16, D3D11_USAGE_DEFAULT, D3D11_BIND_UNORDERED_ACCESS, 0, D3D11_RESOURCE_MISC_BUFFER_ALLOW_RAW_VIEWS, 0};
+  REQUIRE(SUCCEEDED(device->CreateBuffer(&count_desc, nullptr, &tile_count)));
+  const D3D11_UNORDERED_ACCESS_VIEW_DESC count_view_desc = {.Format = DXGI_FORMAT_R32_TYPELESS, .ViewDimension = D3D11_UAV_DIMENSION_BUFFER,
+                                                            .Buffer = {.FirstElement = 0, .NumElements = 4, .Flags = D3D11_BUFFER_UAV_FLAG_RAW}};
+  REQUIRE(SUCCEEDED(device->CreateUnorderedAccessView(tile_count.Get(), &count_view_desc, &tile_count_view)));
+  const D3D11_BUFFER_DESC count_staging_desc = {16, D3D11_USAGE_STAGING, 0, D3D11_CPU_ACCESS_READ, 0, 0};
+  REQUIRE(SUCCEEDED(device->CreateBuffer(&count_staging_desc, nullptr, &tile_count_staging)));
   const auto stock = LoadPixelShader(argv[1]);
   const auto addon = LoadPixelShader(argv[2]);
 
@@ -961,6 +1015,10 @@ int main(int argc, char** argv) {
     Report("the V35 defaults (shared.h), the menu", menu_sdr, ours(menu, shipped));
   }
 
+  // The tiles: every draw of the tiled chart gave each tile the first one's bits.
+  std::printf("tiles: %llu draws of the chart tiled over %u x %u, %llu texels apart from their first tile\n",
+              static_cast<unsigned long long>(tiled_draws), SCREEN_WIDTH, SCREEN_HEIGHT, static_cast<unsigned long long>(tile_texels_apart));
+  CHECK(tiled_draws > 0 && tile_texels_apart == 0);
   std::printf(failures == 0 ? "tw_divinity1: all checks passed\n" : "tw_divinity1: %d checks failed\n", failures);
   return failures == 0 ? 0 : 1;
 }

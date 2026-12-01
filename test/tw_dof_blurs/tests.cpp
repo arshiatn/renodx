@@ -1,6 +1,6 @@
 // The depth of field blurs of Attila / Thrones / WARHAMMER (twattila/dof_blur_ps.hlsli, dof_blur_cs.hlsli) on the GPU
 // against the game's own bytes.
-// tests.exe {<label> <ps_h|ps_v|cs_h|cs_v> <game .cso> <ours .cso> <mutant .cso>}...: per case, on a 300 x 260
+// tests.exe {<label> <ps_h|ps_v|cs_h|cs_v> <game .cso> <ours .cso> <mutant .cso>}...: per case, on a 3840 x 2160
 // RGBA16F scene of random colours (-0.5 to 3) and circles of confusion (alpha: 0, 1 or random), with a second mip of
 // other noise, the game's draw (or dispatch) as the game makes it (camera c27 = size, c28 = texel offset):
 // 1. Rendering Mode SDR (the injection all 0): ours = the game's, bit for bit.
@@ -40,8 +40,8 @@ static int failures = 0;
     }                                                  \
   } while (false)
 
-constexpr UINT WIDTH = 300;
-constexpr UINT HEIGHT = 260;
+constexpr UINT WIDTH = 3840;
+constexpr UINT HEIGHT = 2160;
 constexpr float SENTINEL = -7.f;
 
 static std::vector<uint8_t> ReadFile(const char* path) {

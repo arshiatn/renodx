@@ -1091,9 +1091,10 @@ static bool CheckCutOuts(const std::string& dump_root, const std::string& build3
 
 // L. Rome II's cut-out alpha tests: every pixel shader the rays take as a unit cut-out (twrome2/addon.cpp
 //    UNIT_CUT_OUT_PIXEL_SHADERS: 72 ps30_gbuffer*, 16 ps30_alpha_overlay*) and the rigid objects' shadow alpha test 17CAF4B6, the
-//    dump's bytes on a 256 x 4 target: every input the column's u ((x + 0.5) / 256, v the row's, z -1, w 1: the blood ones'
-//    v9.x < v9.z discards nothing), t0 a 256 x 1 R8G8B8A8_UNORM ramp (alpha x / 255), point samplers, nothing else bound. Each
-//    discards exactly the columns whose alpha is below its game's cut-off: the units' 128 / 255 (their literal 0xBF008081,
+//    dump's bytes on a 3840 x 2160 target: every input the pixel's u ((x + 0.5) / 3840, v the row's, z -1, w 1: the blood
+//    ones' v9.x < v9.z discards nothing), t0 a 256 x 1 R8G8B8A8_UNORM ramp (alpha x / 255: each alpha column 15 pixels wide),
+//    point samplers, nothing else bound. Each discards exactly the columns whose alpha is below its game's cut-off, every
+//    pixel of a column or none (a column part discarded counts as apart): the units' 128 / 255 (their literal 0xBF008081,
 //    the disassembly's -0.501961: alpha 0 - 127 / 255, as the helper's 0.5), 17CAF4B6's 0.35 (0 - 89 / 255). Printed beside
 //    it: what the rays' cut-offs leave apart (the units at the helper's 0.5; the rigid rows at their alpha_cutoff 0.35:
 //    rt_core's RT_OWN_CUTOFF, a cut-out counting as foliage there). CONTROLS: the overlay without its clip
@@ -1111,8 +1112,11 @@ static bool CheckCutOutAlphaTests(const std::string& dump_root) {
       0xB168B30A, 0xB3455395, 0xB472B3AD, 0xB67F9CC8, 0xB682C0D6, 0xBD2B4EAA, 0xBDB29482, 0xC457FAB8, 0xC4AE865C,
       0xC655E116, 0xC6AC4399, 0xC745B3D0, 0xCB1560CE, 0xDCAFC814, 0xDDDFEBA6, 0xDE8841DF, 0xE2041D57, 0xE6B857F9,
       0xEBD4C46F, 0xEC8A8869, 0xF138735D, 0xF94DFB49, 0xF99FFC44, 0xFA1FD9E1, 0xFED3F26F};
-  constexpr UINT COLUMNS = 256;
-  constexpr UINT ROWS = 4;
+  constexpr UINT COLUMNS = 256;  // the ramp's alpha values
+  constexpr UINT TARGET_WIDTH = 3840;
+  constexpr UINT TARGET_HEIGHT = 2160;
+  constexpr UINT BAND = TARGET_WIDTH / COLUMNS;  // a column's pixels across
+  static_assert(TARGET_WIDTH % COLUMNS == 0);
   constexpr float UNIT_CUTOFF = 128.f / 255.f;  // the units' `add r, alpha, l(-0.501961)` (0xBF008081), discard below 0
   constexpr float RIGID_CUTOFF = 0.35f;      // 17CAF4B6's `add r, alpha, l(-0.350000)`
   constexpr float HELPER_CUTOFF = 0.5f;      // rt_scene_data.hlsli LEAF_ALPHA_CUTOFF
@@ -1135,7 +1139,7 @@ static bool CheckCutOutAlphaTests(const std::string& dump_root) {
     all.fill(point.Get());
     return all;
   }();
-  const D3D11_TEXTURE2D_DESC target_desc = {COLUMNS, ROWS, 1, 1, DXGI_FORMAT_R32G32B32A32_FLOAT, {1, 0}, D3D11_USAGE_DEFAULT, D3D11_BIND_RENDER_TARGET, 0, 0};
+  const D3D11_TEXTURE2D_DESC target_desc = {TARGET_WIDTH, TARGET_HEIGHT, 1, 1, DXGI_FORMAT_R32G32B32A32_FLOAT, {1, 0}, D3D11_USAGE_DEFAULT, D3D11_BIND_RENDER_TARGET, 0, 0};
   D3D11_TEXTURE2D_DESC staging_desc = target_desc;
   staging_desc.Usage = D3D11_USAGE_STAGING;
   staging_desc.BindFlags = 0;
@@ -1146,8 +1150,9 @@ static bool CheckCutOutAlphaTests(const std::string& dump_root) {
   device->CreateTexture2D(&target_desc, nullptr, target.GetAddressOf());
   device->CreateTexture2D(&staging_desc, nullptr, staging.GetAddressOf());
   device->CreateRenderTargetView(target.Get(), nullptr, target_view.GetAddressOf());
-  // The columns a pixel shader (the dump's, any target) discards in every row; empty: no bytes or no draw.
-  const auto discarded = [&](uint32_t hash) -> std::vector<bool> {
+  // Per column what a pixel shader (the dump's, any target) discards: 1 every pixel, 0 none, -1 some; empty: no bytes or
+  // no draw.
+  const auto discarded = [&](uint32_t hash) -> std::vector<int> {
     std::vector<uint8_t> code;
     for (const char* target_name : {"ps_4_0", "ps_4_1", "ps_5_0"}) {
       if (code.empty()) code = Load(std::format("{}\\dump_shader_twrome2_pack\\cso\\0x{:08X}.{}.cso", dump_root, hash, target_name));
@@ -1181,7 +1186,7 @@ static bool CheckCutOutAlphaTests(const std::string& dump_root) {
     context->ClearState();
     constexpr std::array<float, 4> SENTINEL = {-7.f, -7.f, -7.f, -7.f};
     context->ClearRenderTargetView(target_view.Get(), SENTINEL.data());
-    const D3D11_VIEWPORT viewport = {0.f, 0.f, float(COLUMNS), float(ROWS), 0.f, 1.f};
+    const D3D11_VIEWPORT viewport = {0.f, 0.f, float(TARGET_WIDTH), float(TARGET_HEIGHT), 0.f, 1.f};
     context->RSSetViewports(1, &viewport);
     context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
     context->VSSetShader(vertex_shader.Get(), nullptr, 0);
@@ -1194,20 +1199,26 @@ static bool CheckCutOutAlphaTests(const std::string& dump_root) {
     context->CopyResource(staging.Get(), target.Get());
     D3D11_MAPPED_SUBRESOURCE mapped = {};
     if (FAILED(context->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &mapped))) return {};
-    std::vector<bool> columns(COLUMNS, true);
-    for (UINT y = 0; y < ROWS; ++y) {
-      const auto* row = reinterpret_cast<const float*>(static_cast<const uint8_t*>(mapped.pData) + (y * mapped.RowPitch));
-      for (UINT x = 0; x < COLUMNS; ++x) {
-        if (!SameBits(row + (x * 4), SENTINEL.data(), 4)) columns[x] = false;
-      }
+    std::vector<UINT> discards(COLUMNS, 0);
+    for (UINT y = 0; y < TARGET_HEIGHT; ++y) {
+      const auto* row = reinterpret_cast<const float*>(static_cast<const uint8_t*>(mapped.pData) + (size_t{y} * mapped.RowPitch));
+      for (UINT x = 0; x < TARGET_WIDTH; ++x) discards[x / BAND] += SameBits(row + (size_t{x} * 4), SENTINEL.data(), 4) ? 1 : 0;
     }
     context->Unmap(staging.Get(), 0);
+    std::vector<int> columns(COLUMNS);
+    for (UINT x = 0; x < COLUMNS; ++x) {
+      if (discards[x] == BAND * TARGET_HEIGHT) {
+        columns[x] = 1;
+      } else {
+        columns[x] = (discards[x] == 0) ? 0 : -1;
+      }
+    }
     return columns;
   };
   // The columns a cut-off discards (the game's arithmetic: alpha - cut-off < 0), and how many of `columns` it leaves apart.
-  const auto apart = [&](const std::vector<bool>& columns, float cutoff) {
+  const auto apart = [&](const std::vector<int>& columns, float cutoff) {
     int count = 0;
-    for (UINT x = 0; x < COLUMNS; ++x) count += (columns[x] != ((static_cast<float>(x) / 255.f) - cutoff < 0.f)) ? 1 : 0;
+    for (UINT x = 0; x < COLUMNS; ++x) count += (columns[x] != (((static_cast<float>(x) / 255.f) - cutoff < 0.f) ? 1 : 0)) ? 1 : 0;
     return count;
   };
   int units = 0;
@@ -1215,7 +1226,7 @@ static bool CheckCutOutAlphaTests(const std::string& dump_root) {
   int helper_apart = 0;
   bool made = true;
   for (const uint32_t hash : UNIT_CUT_OUT_PIXEL_SHADERS) {
-    const std::vector<bool> columns = discarded(hash);
+    const std::vector<int> columns = discarded(hash);
     if (columns.empty()) {
       std::printf("L %08X: MISSING its bytes or no draw\n", hash);
       made = false;
@@ -1227,13 +1238,13 @@ static bool CheckCutOutAlphaTests(const std::string& dump_root) {
     units_apart += off;
     helper_apart = std::max(helper_apart, apart(columns, HELPER_CUTOFF));
   }
-  const std::vector<bool> rigid = discarded(0x17CAF4B6);
-  const std::vector<bool> control = discarded(0x418A12B2);
+  const std::vector<int> rigid = discarded(0x17CAF4B6);
+  const std::vector<int> control = discarded(0x418A12B2);
   if (rigid.empty() || control.empty()) made = false;
   const int rigid_apart = rigid.empty() ? -1 : apart(rigid, RIGID_CUTOFF);
   const int rigid_at_helper = rigid.empty() ? -1 : apart(rigid, HELPER_CUTOFF);
   const int rigid_at_units = rigid.empty() ? -1 : apart(rigid, UNIT_CUTOFF);
-  const int control_discarded = control.empty() ? -1 : static_cast<int>(std::ranges::count(control, true));
+  const int control_discarded = control.empty() ? -1 : static_cast<int>(COLUMNS - std::ranges::count(control, 0));
   const bool passed = made && units == static_cast<int>(UNIT_CUT_OUT_PIXEL_SHADERS.size()) && units_apart == 0 && rigid_apart == 0 && control_discarded == 0
                       && rigid_at_units > 0;
   std::printf("L Rome II cut-out alpha tests: %d of %zu unit PS discard exactly alpha < 128 / 255 (%d columns apart), 17CAF4B6 alpha < %g "

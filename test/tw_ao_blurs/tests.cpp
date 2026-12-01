@@ -42,8 +42,8 @@ static int failures = 0;
     }                                                  \
   } while (false)
 
-constexpr UINT WIDTH = 256;  // the AO pass's (and the depth's) size; the blurs draw half of it
-constexpr UINT HEIGHT = 128;
+constexpr UINT WIDTH = 3840;  // the AO pass's (and the depth's) size, 4K; the blurs draw half of it
+constexpr UINT HEIGHT = 2160;
 
 static std::vector<char> ReadFile(const std::string& path) {
   std::ifstream file(path, std::ios::binary);
@@ -256,7 +256,8 @@ int main(int argc, char** argv) {
     std::printf("FAIL: no device\n");
     return 1;
   }
-  // The depth (non-linear, 0 near): 8 x 8 blocks of far and near surfaces, a sky (1) and texels at the near plane.
+  // The depth (non-linear, 0 near): 8 x 8 blocks (in pixels, as the blurs' taps) of far and near surfaces, a sky (1)
+  // and texels at the near plane.
   std::vector<float> depth(WIDTH * HEIGHT);
   std::vector<float> white(WIDTH * HEIGHT, 1.f);
   std::vector<float> shaded(WIDTH * HEIGHT);

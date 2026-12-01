@@ -36,8 +36,9 @@ using Microsoft::WRL::ComPtr;
 
 namespace {
 
-constexpr UINT WIDTH = 160;
-constexpr UINT HEIGHT = 90;
+// 4K (the cameras' screen sizes below: these numbers as text).
+constexpr UINT WIDTH = 3840;
+constexpr UINT HEIGHT = 2160;
 
 ComPtr<ID3D11Device> device;
 ComPtr<ID3D11DeviceContext> context;
@@ -56,21 +57,22 @@ constexpr const char* DEFAULTS =
     "ssao_mode=1 ao_method=1 ssao_strength=1 ssao_radius=1 ssao_thickness=0.1 ssao_quality=1 ssao_directions=1 ssao_scale=1";
 // R.U.S.E.'s ground march (vbao_settings): P00 / P11 / A / B as a 60-degree camera (depth = A + B / z, z 6-23 over the
 // planes), the radius 2 and thickness 0.5 world units, noise frame 0; options.x 1 (this march's occlusion).
-// Attila's camera_VS_PS / ssao_resolve_PS (bitmask_ssao.hlsli): the 160 x 90 view, a 60-degree field of view and
+// Attila's camera_VS_PS / ssao_resolve_PS (bitmask_ssao.hlsli): the WIDTH x HEIGHT view, a 60-degree field of view and
 // inv_projection's z / w columns (c19 / c20) as R.U.S.E.'s A / B.
 constexpr const char* ATTILA =
-    "g_screen_size=160,90,0.00625,0.0111111 g_viewport_dimensions=160,90,0.00625,0.0111111 g_vpos_texel_offset=0"
-    " g_AOResolution=160,90 g_VerticalFieldOfView=1.0472 inv_projection+32=0,0,0,-5,0,0,1,-1.00005";
+    "g_screen_size=3840,2160,0.000260416667,0.000462962963 g_viewport_dimensions=3840,2160,0.000260416667,0.000462962963"
+    " g_vpos_texel_offset=0"
+    " g_AOResolution=3840,2160 g_VerticalFieldOfView=1.0472 inv_projection+32=0,0,0,-5,0,0,1,-1.00005";
 // Shogun 2's sweep camera (ao_bitmask_collect): the view, inv_projection's four columns (x / y the field of view's).
 constexpr const char* SHOGUN2 =
-    "g_viewport_dimensions=160,90,0.00625,0.0111111 inv_projection=-5.13,0,0,0,0,-2.887,0,0,0,0,0,-5,0,0,1,-1.00005";
+    "g_viewport_dimensions=3840,2160,0.000260416667,0.000462962963 inv_projection=-5.13,0,0,0,0,-2.887,0,0,0,0,0,-5,0,0,1,-1.00005";
 // Divinity 2's ao_vbao (PerView, ao_settings): far 100 (the depth texture view z / 100: 20 - 75 m), P00 1, P11 1.7, radius
 // 1 m, thickness 0.1 m, 16 steps, 2 slices, no Auto Thickness, noise frame 0.
 constexpr const char* DIVINITY2 =
-    "ao_view_info=100,0.1,160,90 ao_projection=1,0,0,0,0,1.7,0,0,0,0,1,0,0,0,1,0 ao_radius=1 ao_strength=1 ao_thickness=0.1"
+    "ao_view_info=100,0.1,3840,2160 ao_projection=1,0,0,0,0,1.7,0,0,0,0,1,0,0,0,1,0 ao_radius=1 ao_strength=1 ao_thickness=0.1"
     " ao_steps=16 ao_slices=2 ao_auto_thickness=0 ao_frame=0";
 constexpr const char* RUSE =
-    "projection=1,1.7,1.00005,-5 size=160,90,0.00625,0.0111111 range=2,0.5,0,1 options=1,0,0,0";
+    "projection=1,1.7,1.00005,-5 size=3840,2160,0.000260416667,0.000462962963 range=2,0.5,0,1 options=1,0,0,0";
 
 constexpr std::array<Job, 32> JOBS = {{
     {"twattila", true, "ao_bitmask.ps_5_0.hlsl", "ao_bitmask", "ssao_exact_depth", ATTILA},
