@@ -1466,7 +1466,7 @@
           key. [ ] gpu5_ analysis of every 5090 finding (R-614..R-622) -> fixes at the source.
         - [ ] wg3_ G3 PARTIAL 12-01 (R-607): bef3de8c3, 8 / 14 on the GPU; findings R-623 romer exposure (10-142 ulp), R-624
           AO blur clear-to-1, R-625 overlay mapping < 100 %, R-626 point_light (up to 26949 ulp); R-627 attila_builds method;
-          R-628 pharaoh test no compile. [x] kwg3_ MERGE WITH NITS (R1 rome2_shaders real -Before blocks). [x] gpu5_ got R-623..R-626. [x] fx20_ 7c267b1b7 (R1 PASS G + W; R-629 Attila 44 rows). [x] kwg3s_ MERGE WITH NITS -> G3 MERGED 12-01. [ ] mc3_ merged check. [ ] R-630 gtvbao_exact real before.
+          R-628 pharaoh test no compile. [x] kwg3_ MERGE WITH NITS (R1 rome2_shaders real -Before blocks). [x] gpu5_ got R-623..R-626. [x] fx20_ 7c267b1b7 (R1 PASS G + W; R-629 Attila 44 rows). [x] kwg3s_ MERGE WITH NITS -> G3 MERGED 12-01. [x] mc3_ merged check PASS (3 / 3, two shared holders seen). [ ] R-630 gtvbao_exact real before.
         - [ ] ATN 12-01 evening: R-608 yes (done); R-609 = my pick (rr9_ finds who holds the 184 MB); R-631 every test
           at 4K, no small sizes (szc_ census; fg_initialization 4K in fx22_).
         - [ ] gpu5_ 12-01 causes R-614..R-626 (scratch\gpu5_\notes.md): groups A precise (R-617 PROVEN fix, R-626
