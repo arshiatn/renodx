@@ -128,9 +128,10 @@ void main(
   r0.y = -g_legacy_force_fog.x + r0.y;
   r0.w = saturate(g_legacy_fog_distance_start);
   r0.w = 1 + -r0.w;
-  precise float fog_start = r0.w * 8 + -4;  // the game's mad, then add
-  precise float fog_distance = fog_start + r0.z;
-  r0.z = fog_distance;
+  // The game's mad, then add. Ours, no precise (fxc spreads it through the whole shader, mul + add for the game's mads,
+  // which NVIDIA fuses: R-617 / R-638): fog_start's second use keeps fxc from moving the -4 past r0.z.
+  const float fog_start = r0.w * 8 + -4;
+  r0.z = (fog_start == -4.f) ? (r0.z + -4) : (fog_start + r0.z);
   r0.z = 1.44269502 * r0.z;
   r0.z = exp2(r0.z);
   r0.z = g_legacy_fog_distance_scale / r0.z;
