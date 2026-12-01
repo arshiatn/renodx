@@ -22110,6 +22110,15 @@ heading text are in HANDOFF_ARCHIVE.md)
           WRONG: 3.1 s first-request stall = release first (>= 2 s), not the dropper (corrects lr15_ (2)).
           r02b_ (Opus High) RUNNING: fix (a) + S1-S4 + gate job draft (one W3P start: no NOT_RENDER, cpuset w0 n=12,
           'CPU sets 12'; old-pair package, coord runs) -> key again -> Sonnet -> merge.
+          r02b_ DONE: f32d89c03 on r02_1201 (pushed, not merged), DLL 8de96872 (/Brepro). Fix (a): NoteDrawingThread() at the
+          top of ViewDrawEntry CASes the first drawing thread into State::drawing_tid; watchdog drops ONLY if drawing_tid
+          != 0 && != render_tid; no draw seen = keep. CPU-time / step-gap logic removed. NOT_RENDER per reserve under
+          CapChangeLine ('game draws on thread X, not Y (N ms after the reserve)'). Tests: S0 pattern kept, wrong thread
+          dropped + 2nd line on re-reserve; old code FAILS S0 pattern; new 581 / 581 PASS. Gate job
+          scratch\r02b_\gate_render_core.ps1 (4d8bb292; one W3P S0-kind start, old pair; PASS = no NOT_RENDER + probe
+          cpuset w0 n=12 + 'CPU sets 12' at +300 and +1000 steps; VOID / FAIL rules; on S0's files it says FAIL x3).
+          [ ] gate RUNNING (coord, log coord_\r02b_gate_1201.txt) + kr02b_ (Opus xHigh key) RUNNING -> Sonnet -> merge.
+          [ ] addon.cpp:1364 CORE_NOT_RENDER status text now wrong -> one-line fix with the merge (kr02b_ gives text).
           [x] WMI poll: wmi_ DONE = our bench runner tools\tw\attila64\ab\a64_ab.ps1 (NOT shipped code; src has no WMI):
           start loop every 2 s: Win32_Process by ParentProcessId (:2419-2422), $scanHelpers Win32_Process by Name on helper
           kinds (:2045-2047), Commit-GB Win32_OperatingSystem (:679). WmiPrvSE ~48-70 ms CPU per second (constant in wall
