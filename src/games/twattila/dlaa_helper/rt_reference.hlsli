@@ -123,6 +123,11 @@ static const uint REF_LOUT = 3u;
 static const uint REF_CONTACT = 4u;
 static const uint REF_SAME_ROUTE = 5u;
 static const uint REF_CONTACT_SKY = 6u;
+// E7-P's probe kind (u0a1_; unified_pt.md Part B 6.1 item 4, NQ5): REF_PATHS at a point on a particle quad, the texel's
+// frozen position itself (no surface, no camera re-trace): every local light's colour x the game's falloff, `particle`
+// (i) unshadowed, `particle_shadowed` (ii) x RefLightReaches' visibility (RefParticleLight).
+static const uint REF_PARTICLE = 7u;
+static const uint REF_PARTICLE_SHADOWED = 8u;
 // Its synthetic control (the word's bit 8): the reference x ref_parameters[1].x.
 static const uint REF_SCALED = 256u;
 // The word's bit 9 (RENODX_TW_REF_DIRECT): each sample also brings the texel's own direct light of the first BOUNCE_LIGHTS
@@ -443,6 +448,26 @@ float3 RefLights(float3 surface, float3 normal, uint most, float2 u, inout uint 
     const float3 arriving = LightArriving(index, surface, normal, direction, light_distance);
     if (all(arriving <= 0.f)) continue;
     if (RefLightReaches(index, surface, direction, light_distance, u, overflow)) total += arriving;
+  }
+  return total;
+}
+
+// The light arriving at a particle's point `position` (E7-P): every local light's colour x the game's falloff and diffuse
+// scale (LightArriving's terms without N.L: a point has no surface), x RefLightReaches' visibility when `shadowed` (its ray
+// from just off the point toward the light). src: the design's E7-P reference ("every light's colour x falloff, x V for
+// (ii)"). ours: isotropic, no phase function (the helper's particle shading is NQ5's arm to measure against it).
+float3 RefParticleLight(float3 position, bool shadowed, float2 u, inout uint overflow) {
+  const float diffuse_scale = sun[uint2(SUN_LIGHT_TEXEL, 0)].w;
+  float3 total = 0.f;
+  [loop]
+  for (uint index = 0u; index < min(light_count, 128u); ++index) {
+    const float3 to_light = lights[index].xyz - position;
+    const float light_distance = length(to_light);
+    if (light_distance >= lights[index].w || light_distance <= 1e-3f) continue;
+    const float3 direction = to_light / light_distance;
+    if (shadowed && !RefLightReaches(index, RefOffset(position, direction), direction, light_distance, u, overflow)) continue;
+    const float falloff = 1.f - light_distance / lights[index].w;
+    total += max(light_colours[index].rgb, 0.f) * (LightLinear(index) ? falloff : falloff * falloff) * ((diffuse_scale > 0.f) ? diffuse_scale : 1.f);
   }
   return total;
 }
