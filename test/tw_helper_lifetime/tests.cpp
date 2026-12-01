@@ -589,7 +589,8 @@ int RealHelper(unsigned cold, unsigned warm) {
             "both parts on the side-by-side line");
       Check(after.find("Ray Reconstruction opened in") != std::string::npos && after.find("Ray tracing opened in") != std::string::npos,
             "both opened after their side-by-side making");
-      Check(number_after(after, "(device and pipelines ") <= 5, "ray tracing's open found its device made");
+      const long pipelines_ms = number_after(after, "(device and pipelines ");
+      Check(pipelines_ms != -1 && pipelines_ms <= 5, "ray tracing's open found its device made");
       return true;
     };
     if (start.replayable) {

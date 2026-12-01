@@ -889,8 +889,12 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     make_reconstruction = make_reconstruction && !reconstruction->Settled();
     make_scene = make_scene && !scene_off() && !stalled_scene && scene->Queue() == nullptr;
     if (!make_reconstruction && !make_scene) return;
-    if (make_reconstruction) wait_release(&reconstruction_release);
-    if (make_scene) wait_release(&scene_release);
+    if (make_reconstruction) {
+      wait_release(&reconstruction_release);
+    }
+    if (make_scene) {
+      wait_release(&scene_release);
+    }
     const auto started = std::chrono::steady_clock::now();
     ComPtr<ID3D12Device> reconstruction_device;
     HRESULT reconstruction_made = S_OK;
@@ -1157,11 +1161,11 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
   // published" to "the helper starts"): the addon publishes the set in the Prepare call that starts the helper, and its
   // first request came 1.4-3.3 s after the helper's start in the PT battle starts measured, so the ~3.1 s of opens no
   // longer block it. Read without a request: only scalars Prepare writes before `++generation` (dlaa_bridge.hpp Prepare,
-  // Publish's last line), `generation` read again after them (a second publish meanwhile: read again). Looked for every
-  // 5 ms for at most 5 s, ended by the first set read (no set: the first request opens as before). Only a set with DLSS's
-  // textures warms: one without (DLSS off, dlaa_bridge::Release) ends the look too, as the request event is not watched
-  // here and the addon may already wait for its answer. A request meanwhile waits for the rest: the remainder it would
-  // have had. A warm no request follows (a stale read, a set without one) is let go by release_idle.
+  // Publish's last line), `generation` read again after them (a publish that completed meanwhile is read again).
+  // Looked for every 5 ms for at most 5 s, ended by the first set read (no set: the first request opens as before). Only
+  // a set with DLSS's textures warms: one without (DLSS off, dlaa_bridge::Release) ends the look too, as the request
+  // event is not watched here and the addon may already wait for its answer. A request meanwhile waits for the rest: the
+  // remainder it would have had. A warm no request follows (a stale read, a set without one) is let go by release_idle.
   if (!replayable) {
     const auto look_until = std::chrono::steady_clock::now() + std::chrono::seconds(5);
     std::atomic_ref published(shared->generation);
@@ -1289,7 +1293,9 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
       const bool opens_reconstruction = reconstruction_wanted() && !reconstruction_idle;
       const bool opens_scene = scene_wanted() && !scene_idle;
       // A lost scene replaced first, so its new device is made beside Ray Reconstruction's (r6 H1).
-      if (scene->Lost()) replace_lost_scene();
+      if (scene->Lost()) {
+        replace_lost_scene();
+      }
       make_side_by_side(opens_reconstruction, opens_scene, "Opened side by side (a new set)");
       if (opens_reconstruction) {
         open_reconstruction();

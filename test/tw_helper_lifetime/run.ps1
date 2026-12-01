@@ -6,6 +6,11 @@ param(
   [int]$Warm = 2
 )
 $ErrorActionPreference = 'Stop'
+# renodx-tw-dlaa64.exe is 64-bit: --real is measured from a 64-bit test.
+if ($RealHelper -ne '') {
+  if ($PSBoundParameters.ContainsKey('Architecture') -and $Architecture -ne 'amd64') { throw '-RealHelper needs -Architecture amd64' }
+  $Architecture = 'amd64'
+}
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $testRoot = Join-Path $repairRoot 'test\tw_helper_lifetime'
 $vsRoot = & 'C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe' -products '*' -latest -property installationPath
