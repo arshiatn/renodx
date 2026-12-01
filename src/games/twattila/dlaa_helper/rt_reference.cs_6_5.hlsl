@@ -233,7 +233,7 @@ void main(uint3 id : SV_DispatchThreadID) {
     float3 origin;
     float3 surface = position.xyz;
 #if defined(REF_PATHS)
-    if (variant >= REF_PARTICLE) {
+    if (variant == REF_PARTICLE || variant == REF_PARTICLE_SHADOWED) {
       // E7-P: the frozen position is the particle's point (RefParticleLight; no surface to re-trace).
       normal = 0.f;
       origin = position.xyz;
@@ -282,7 +282,7 @@ void main(uint3 id : SV_DispatchThreadID) {
       const uint sample_index = ref_c * ref_d + in_group;
       const float2 u = RefStratified(in_group, ref_d, float2(RefRandom(id.xy, sample_index, 0u), RefRandom(id.xy, sample_index, 1u)));
 #if defined(REF_PATHS)
-      if (variant >= REF_PARTICLE) {
+      if (variant == REF_PARTICLE || variant == REF_PARTICLE_SHADOWED) {
         sum += float4(RefParticleLight(origin, variant == REF_PARTICLE_SHADOWED, u, overflow), 1.f);
       } else if (variant == REF_LOUT) {
         // The light the screen's surface sends back under the screen route's cut: its base colour x the sun's (a point of
