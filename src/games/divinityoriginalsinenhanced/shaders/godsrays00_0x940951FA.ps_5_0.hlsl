@@ -41,9 +41,12 @@ void main(
   r0.x = 0.055555556 * r0.x;
   r0.yz = w1.xy + -v1.xy;
   r0.w = cmp(PassIndex == 0.000000);
-  r1.xyzw = float4(0,0,0,0);
+  // The tap counter an int as in the game's bytes (itof at the top, iadd at the end): a float counter changes how the
+  // driver lowers the tap uvs (one bilinear weight step on some taps).
+  r1.xyz = float3(0,0,0);
+  int tap = 0;
   while (true) {
-    r2.x = (int)r1.w;
+    r2.x = (float)tap;
     r2.y = cmp(r2.x >= 6);
     if (r2.y != 0) break;
     r2.x = r2.x * r0.x;
@@ -62,7 +65,7 @@ void main(
       r2.xyz = Base3.Sample(LinearClampSampler_s, r2.xy).xyz;
       r1.xyz = r2.xyz + r1.xyz;
     }
-    r1.w = (int)r1.w + 1;
+    tap += 1;
   }
   r1.xyz = float3(0.166666672,0.166666672,0.166666672) * r1.xyz;
   r0.x = dot(r0.yz, r0.yz);
@@ -73,14 +76,12 @@ void main(
   r0.x = Power * r0.x;
   r0.x = exp2(r0.x);
   r0.xyz = r1.xyz * r0.xxx;
-  r0.xyz = RayIntensity * r0.xyz;
+  // GODRAYS (1.0 is stock; no hidden HDR doubling) scales RayIntensity: a multiply after the light colour lowers 1 ulp
+  // apart from the game's bytes on most pixels (likely the driver's colour mul + final add fusion).
+  r0.xyz = (RayIntensity * ((HDR == 1.f) ? GODRAYS : 1.f)) * r0.xyz;
   r1.x = global_LightPropertyMatrix._m20 * r0.x;
   r1.y = global_LightPropertyMatrix._m21 * r0.y;
   r1.z = global_LightPropertyMatrix._m22 * r0.z;
-
-  //GODRAYS BABY
-  if (HDR == 1.f) r1.xyz *= GODRAYS;  // 1.0 is stock; no hidden HDR doubling
-  
 
   r0.xy = (int2)v0.xy;
   r0.zw = float2(0,0);

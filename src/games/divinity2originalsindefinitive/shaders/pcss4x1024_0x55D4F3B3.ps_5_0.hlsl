@@ -183,7 +183,7 @@ void main(
       r1.x = r1.x + r1.y;
       r1.x = 0.0625 * r1.x;
     } else {
-      r1.x = 1;
+      r1.x = 1 + r3.w;  // r3.w is +0 here (no blocker); reading it keeps its div above the if, as in the game's bytes
     }
     r1.x = r1.x * r2.y;
     r1.y = cmp(r2.y < 1);
@@ -315,7 +315,7 @@ void main(
           r1.z = r1.w + r1.z;
           r1.z = 0.0714285746 * r1.z;
         } else {
-          r1.z = 1;
+          r1.z = 1 + r1.w;  // r1.w is +0 here (no blocker); reading it keeps its div above the if, as in the game's bytes
         }
         r1.x = r1.y * r1.z + r1.x;
       }
@@ -453,7 +453,7 @@ void main(
         r1.y = r1.y + r1.z;
         r1.y = 0.0714285746 * r1.y;
       } else {
-        r1.y = 1;
+        r1.y = 1 + r3.w;  // r3.w is +0 here (no blocker); reading it keeps its div above the if, as in the game's bytes
       }
       r1.x = r1.y * r2.z;
       r1.y = cmp(r2.z < 1);
@@ -578,7 +578,7 @@ void main(
             r1.y = r1.y + r1.z;
             r1.y = 0.0833333358 * r1.y;
           } else {
-            r1.y = 1;
+            r1.y = 1 + r2.z;  // r2.z is +0 here (no blocker); reading it keeps its div above the if, as in the game's bytes
           }
           r1.x = r2.x * r1.y + r1.x;
         }
@@ -710,7 +710,7 @@ void main(
         r1.y = r1.y + r1.z;
         r1.y = 0.0833333358 * r1.y;
       } else {
-        r1.y = 1;
+        r1.y = 1 + r3.w;  // r3.w is +0 here (no blocker); reading it keeps its div above the if, as in the game's bytes
       }
       r1.x = r1.y * r2.z;
       r1.y = cmp(r2.z < 1);
@@ -828,7 +828,7 @@ void main(
             r1.y = r1.y + r1.z;
             r1.y = 0.100000001 * r1.y;
           } else {
-            r1.y = 1;
+            r1.y = 1 + r2.z;  // r2.z is +0 here (no blocker); reading it keeps its div above the if, as in the game's bytes
           }
           r1.x = r2.x * r1.y + r1.x;
         }
@@ -953,7 +953,7 @@ void main(
         r0.x = r0.x + r0.y;
         r0.x = 0.100000001 * r0.x;
       } else {
-        r0.x = 1;
+        r0.x = 1 + r1.w;  // r1.w is +0 here (no blocker); reading it keeps its div above the if, as in the game's bytes
       }
       r0.x = r0.x * r0.w + -r0.w;
       r1.x = 1 + r0.x;
