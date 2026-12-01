@@ -1148,15 +1148,29 @@ int wmain() {
     Expect(RenderField(CORE_STATE_SHIFT) == CORE_ACTIVE && Selected(render_handle) == render_core_ids && ProcessDefault() == kept_both,
            "own rule: gone at the next reserve, the render core is used");
 
-    // The busy check: an idle "render" thread loses the core at the first tick after the threshold (its sets cleared,
-    // its CPUs back in the default); a busy one at the next reserve gets and keeps it.
+    // The busy check. Windows in which the steps stalled (the render thread blocked, as on the helper's 3.1 s first
+    // request at a PT battle start) are not counted, however long; an idle "render" thread with the steps going loses
+    // the core after RENDER_IDLE_WINDOWS such windows, never one (its sets cleared, its CPUs back in the default); a
+    // busy one at the next reserve gets and keeps it.
     battle_core::render_busy_after_ms = 200;
+    const char* const idle_line = "render core: not used: the render thread was mostly idle";
     new_session(1);
     capture_and_step();
-    Expect(WaitForLine("render core: not used: the render thread was mostly idle") && RenderField(CORE_STATE_SHIFT) == CORE_NOT_RENDER
-               && Selected(render_handle).empty() && ProcessDefault() == kept && StatusField(CORE_STATE_SHIFT) == CORE_ACTIVE
-               && LinesWith("released") == 0,
-           "busy: an idle thread is not the render thread, the battle core stays");
+    Sleep(6 * battle_core::render_busy_after_ms);
+    Expect(RenderField(CORE_STATE_SHIFT) == CORE_ACTIVE && Selected(render_handle) == render_core_ids
+               && ProcessDefault() == kept_both && LinesWith(idle_line) == 0,
+           "busy: windows with the steps stalled are not counted, the render core stays");
+    const uint64_t steps_from_ms = GetTickCount64();
+    for (int tries = 0; tries < 300 && LinesWith(idle_line) == 0; ++tries) {
+      step(0);
+      Sleep(10);
+    }
+    const uint64_t dropped_after_ms = GetTickCount64() - steps_from_ms;
+    Expect(WaitForLine(idle_line) && RenderField(CORE_STATE_SHIFT) == CORE_NOT_RENDER && Selected(render_handle).empty()
+               && ProcessDefault() == kept && StatusField(CORE_STATE_SHIFT) == CORE_ACTIVE && LinesWith("released") == 0,
+           "busy: an idle thread with the steps going is not the render thread, the battle core stays");
+    Expect(dropped_after_ms >= 2 * battle_core::render_busy_after_ms,
+           "busy: the render core goes after two idle windows with the steps going, not one");
     // The rule reads the thread's CPU time, and its two CPUs stay open to other processes: the busy thread outranks
     // normal work there, and copies of this test take turns (each picks the same render core).
     const HANDLE busy_turn = CreateMutexW(nullptr, FALSE, L"Local\\renodx_attila64_battle_core_test_busy");

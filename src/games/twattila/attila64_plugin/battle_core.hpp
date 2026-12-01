@@ -47,6 +47,8 @@ inline constexpr uint32_t MIN_CORES = 8;
 // Ours: the render core keeps this many whole cores of its cache below it for the drawing's task threads, which also
 // keeps it off the cache's first cores (the graphics driver's interrupt work). Unmeasured on smaller caches: off there.
 inline constexpr uint32_t RENDER_POOL_CORES = 4;
+// Ours: the counted idle windows (see the watchdog) after which the render core goes; never on one sample.
+inline constexpr uint32_t RENDER_IDLE_WINDOWS = 2;
 inline constexpr uint32_t CHANGE_LINES = 16;  // the reserve / release lines logged per session
 inline constexpr size_t LINE_CAPACITY = 256;
 inline constexpr DWORD STEP_THREAD_ACCESS = THREAD_QUERY_LIMITED_INFORMATION | THREAD_SET_LIMITED_INFORMATION | SYNCHRONIZE;
@@ -55,8 +57,8 @@ inline constexpr char FAILED_FORMAT[] = "renodx_attila64: battle core: stopped: 
 // The tests shorten these. 2 s is about ten times the 90th-percentile step interval of a big battle.
 static DWORD release_after_ms = 2000;
 static DWORD watchdog_ms = 250;
-// The render thread's handle rights (a test leaves one out), and how long after a reserve it must have been busy for
-// half of the time: the loader's interface does not say which thread starts the game.
+// The render thread's handle rights (a test leaves one out), and the window in which it must have been busy for half
+// of the time: the loader's interface does not say which thread starts the game.
 static DWORD render_handle_access = STEP_THREAD_ACCESS;
 static DWORD render_busy_after_ms = 1000;
 
@@ -109,8 +111,10 @@ struct State {
   DWORD render_tid = 0;
   CoreState render_state = CORE_NO_THREAD;
   std::array<ULONG, 2> render_ids = {};
-  uint64_t render_busy_cpu_100ns = 0;  // the thread's CPU time and the tick count at the reserve
+  uint64_t render_busy_cpu_100ns = 0;  // the thread's CPU time and the tick count at the busy window's start
   uint64_t render_busy_start_ms = 0;
+  uint64_t render_step_gap_ms = 0;     // the longest wait between two steps since then
+  uint32_t render_idle_windows = 0;    // the counted idle windows since the reserve
   bool render_busy_checked = false;
   std::array<bool, CORE_STATE_COUNT> render_logged = {};  // each outcome's line, once per session
   bool render_clear_logged = false;
@@ -521,14 +525,28 @@ static VOID CALLBACK Watchdog(PTP_CALLBACK_INSTANCE /*instance*/, PVOID context,
       } else if (!SameIds(std::span<const ULONG>(selected).first(count), watched->render_ids)) {
         drop(CORE_YIELDED, ERROR_SUCCESS);
       } else if (!watched->render_busy_checked && now_ms - watched->render_busy_start_ms >= render_busy_after_ms) {
-        // Once per reserve. The render thread is busy nearly all of a battle (99 % measured); another thread would
-        // hold a whole core for nothing. Below half: not it, until the next reserve looks again.
-        watched->render_busy_checked = true;
-        if (uint64_t cpu_100ns = 0;
-            ReadCpuTime(watched->render_thread, &cpu_100ns)
-            && (cpu_100ns - watched->render_busy_cpu_100ns) * 2 < (now_ms - watched->render_busy_start_ms) * 10000) {
-          ClearIfOurs(watched->render_thread, watched->render_ids);
-          drop(CORE_NOT_RENDER, ERROR_SUCCESS);
+        // The render thread is busy nearly all of a battle (99 % measured); another thread would hold a whole core
+        // for nothing. One window busy for half of it (or a refused read) settles it for this reserve. An idle window
+        // counts only while the steps went on through it: they wait for the render thread's frame, so a stall for
+        // half of it means that thread was blocked (the helper's first request, 3.1 s at a PT battle start), not
+        // that it is another thread. RENDER_IDLE_WINDOWS counted: not it, until the next reserve looks again.
+        const uint64_t window_ms = now_ms - watched->render_busy_start_ms;
+        uint64_t cpu_100ns = 0;
+        if (!ReadCpuTime(watched->render_thread, &cpu_100ns)
+            || (cpu_100ns - watched->render_busy_cpu_100ns) * 2 >= window_ms * 10000) {
+          watched->render_busy_checked = true;
+        } else {
+          if (std::max(watched->render_step_gap_ms, now_ms - watched->last_step_ms) * 2 < window_ms) {
+            ++watched->render_idle_windows;
+          }
+          if (watched->render_idle_windows >= RENDER_IDLE_WINDOWS) {
+            ClearIfOurs(watched->render_thread, watched->render_ids);
+            drop(CORE_NOT_RENDER, ERROR_SUCCESS);
+          } else {
+            watched->render_busy_cpu_100ns = cpu_100ns;
+            watched->render_busy_start_ms = now_ms;
+            watched->render_step_gap_ms = 0;
+          }
         }
       }
     }
@@ -555,8 +573,10 @@ static void OnStepStart(Block* shared, const LoaderApi& api) noexcept {
   {
     const std::scoped_lock lock(state.mutex);
     const uint64_t now_ms = GetTickCount64();
+    const uint64_t step_gap_ms = now_ms - state.last_step_ms;
     // The watchdog's own rule for steps that stopped: this step starts a battle.
-    const bool fresh_battle = now_ms - state.last_step_ms >= release_after_ms;
+    const bool fresh_battle = step_gap_ms >= release_after_ms;
+    state.render_step_gap_ms = std::max(state.render_step_gap_ms, step_gap_ms);
     state.last_step_ms = now_ms;
     const uint32_t wanted = WantedParts(state, *shared);
     // The CPU tables as every reserve reads them, and the pick for `parts` (0: only the count of usable cores is
@@ -680,6 +700,8 @@ static void OnStepStart(Block* shared, const LoaderApi& api) noexcept {
           } else {
             state.render_ids = picks.render.ids;
             state.render_busy_start_ms = state.last_step_ms;
+            state.render_step_gap_ms = 0;
+            state.render_idle_windows = 0;
             state.render_busy_checked = !ReadCpuTime(state.render_thread, &state.render_busy_cpu_100ns);
             PublishRender(&state, CORE_ACTIVE, picks.render.logical[0], picks.render.logical[1], ERROR_SUCCESS);
           }
