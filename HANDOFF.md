@@ -1464,6 +1464,9 @@
         - [ ] wg4_ G4 PARTIAL 12-01 (R-607): e9ce6ee92, 13 converted (G = W), 6 left on WARP = R-617..R-622 (thrones_ssr,
           wh3 point shadows, wh auto exposure off, ue_sss_gi Bend 110 / 218, SSS penumbra writers, vanilla_exact). [x] kwg4_ MERGE WITH NITS. [ ] fx19_ fixes ->
           key. [ ] gpu5_ analysis of every 5090 finding (R-614..R-622) -> fixes at the source.
+        - [ ] wg3_ G3 PARTIAL 12-01 (R-607): bef3de8c3, 8 / 14 on the GPU; findings R-623 romer exposure (10-142 ulp), R-624
+          AO blur clear-to-1, R-625 overlay mapping < 100 %, R-626 point_light (up to 26949 ulp); R-627 attila_builds method;
+          R-628 pharaoh test no compile. [ ] kwg3_ key. [ ] gpu5_ gets R-623..R-626.
 ## Working with ATN
 - Very short answers, short code comments. Deliver changed files as a zip in `C:\Users\arshi\Downloads` (game folder
   at the zip root). Never push upstream. ATN tests in game and sends `ReShade.log` (next to `Ryse.exe`).
