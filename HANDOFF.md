@@ -21805,7 +21805,7 @@ heading text are in HANDOFF_ARCHIVE.md)
           explains 32-bit D1 grass hook 2.6x W3); hits every player at default Grass Detail Distance 4; D1 GPU-bound so fewer
           building triangles may be the bigger gain (game run). B3 D1 display task 3.93 / main 0.46. B2 D1 main 15.7 ms/f in d3d,
           9.9 of it Present blocking (GPU limit). Unattributed block on D1 4.2 % of main (2.0 ms/f), not building load.
-          lr05_ DONE 02:3x (lastridenalysis\lr05_workers_pool.md; all 4 jobs, steady): A main sleeps on the soldier draw-list
+          lr05_ DONE 02:3x (lastride\analysis\lr05_workers_pool.md; all 4 jobs, steady): A main sleeps on the soldier draw-list
           prepare 1.80 / 5.36 / 0 / 1.49 (LR1 / LR4 / LR3 / LR2; PK4-64 reopen MET in 3): arm ATTILA_PREPARE_HELPERS=7 (-1.8 LR4,
           -0.6 LR1), main helps the share-out (offer to Sol, up to -2.6 with 7 helpers), parallel push. B wake posts 2.05 / 2.63 /
           0.75 / 1.15 (C03-64 reopen MET): chained / tree / targeted wake, arm task_waits=fast (32-bit WU was +0.33 slower). X1 NEW
@@ -21815,7 +21815,7 @@ heading text are in HANDOFF_ARCHIVE.md)
           all 6 starts INVALID (stale since the RenderCore default changed) -> added to pmd_'s patch h; PK8 Stage B v2's
           KEPT_OUT_THREADS assumption WRONG (soldier prepare = 1 task + 3 own pp_helper threads) -> [ ] Stage B designers must
           know. D1 GPU-bound 100 % of frames. 2 NEW + 2 cross, 4 known.
-          lr08_ DONE 02:4x (lastridenalysis\lr08_memory.md; main ms/f LR1 / LR4 / LR3 / LR2): (1) NEW two parallel unit
+          lr08_ DONE 02:4x (lastride\analysis\lr08_memory.md; main ms/f LR1 / LR4 / LR3 / LR2): (1) NEW two parallel unit
           render-data bodies 0x354ca10 / 0x354cfe0: main copies 1.98 / 3.69 / 0 / 0.89, workers 26 / 44 / 0.1 / 11.5; -45 % LR4 ->
           LR1 (guess: written once per view, SkipShadowPass removes shadow views); fix: offline byte read first, then write once
           / in place, est. main -0.9..-1.9 LR1, -1.7..-3.5 LR4. (2) PK3 anim-texture fill 6.3 / 8.8 / 0 / 1.7 (unpark MET). (3)
@@ -21826,7 +21826,7 @@ heading text are in HANDOFF_ARCHIVE.md)
           Sol's near-code pool / cover_frames / Sol's sort by the numbers. 32-bit M3 / M4 / M6 gone on 64-bit. Flags: D1 driver
           hard faults on nvgpucomp64.dll = shader compiles in battle (-> lr03_); D1 main ZwDelayExecution ~767k calls/s (->
           lr16_). 3 NEW, 5 known, 17 ruled out.
-          lr03_ DONE 02:5x (lastridenalysis\lr03_d3d11_driver.md; LR1 / LR4 / LR3 / LR2 steady): (1) render core drop (= lr05_
+          lr03_ DONE 02:5x (lastride\analysis\lr03_d3d11_driver.md; LR1 / LR4 / LR3 / LR2 steady): (1) render core drop (= lr05_
           X1; S0b / S2 reserved ~9 s after the helper start and kept it): re-arm / postpone the check + log every drop, est.
           -1.7..-1.8 ms/f in affected sessions. (2) NEW in PK2R: Sol forgets all 96 texture slots on every render-target change
           (dx11_device.inc:2297-2299) then re-binds one per call: dx_resources_all 1.41 / 1.54 / 0.45 / 1.50 -> forget only
@@ -21835,7 +21835,7 @@ heading text are in HANDOFF_ARCHIVE.md)
           4.47 (-> lr14_ / lr11_). (5) NEW present-time Flush in SHARED src\mods\swapchain_v1.hpp:1333-1336 (0.06-0.14) = same
           as lr14_ item 7 -> skipping on D3D11 touches a shared upstream file -> [ ] ATN OK needed. (6) NEW dx_tex_update driver
           copy every frame ~0.2 (-> lr13_). (7) NEW Steam overlay present hook ~0.1 (settings). 6 NEW, 3 known.
-          lr04_ DONE 03:0x (lastridenalysis\lr04_heap.md; LR1 / LR4 / LR3 / LR2): H1 game per-thread arena locked ~4 KB page
+          lr04_ DONE 03:0x (lastride\analysis\lr04_heap.md; LR1 / LR4 / LR3 / LR2): H1 game per-thread arena locked ~4 KB page
           refill: main ~2.0 / 1.7 / 0 / 1.2 (seen + hidden est.), tasks 19.8 / 16.9 / 0.2 / 10.6 (lock 64 % vs 1 % for the game's
           large-page family); H2 unlocked entries main 0.5 / 0.6; FCA A / A2 RE-OPENED (64-bit map's MOOT wrong for maxed W3):
           fix A1-64 bigger arena pages (16 -> 64 KB) plugin patch, main -0.6..-1.4 LR1, tasks -8..-12; risk medium-high (a missed
@@ -21856,14 +21856,14 @@ heading text are in HANDOFF_ARCHIVE.md)
           unnamed game spin elf!0x2defbb0 tasks 2.2-2.5. (7) task queue lock ~0.2-0.33 main (C03-64). FLAG NEW: the bench
           probe (renodx_a64probe) costs main 1.46 / 2.04 / 0.28 ms/f -> subtract like ETW cost (critic + verify bench must know).
           Private name queries refused (gpu_job.lock held by x20; not forced). 4 NEW, 5 known.
-          lr12_ DONE 01:2x (lastridenalysis\lr12_terrain_water.md): terrain + water small (< 1 % of game CPU; main 0.22 / 0.32
+          lr12_ DONE 01:2x (lastride\analysis\lr12_terrain_water.md): terrain + water small (< 1 % of game CPU; main 0.22 / 0.32
           / 0.05 ms/f). (1) battle height query family (known map 2.P, parked): step 1.24 / 1.29 / 0.29 ms/f, tasks 2.4 / 3.5; NEW:
           13-16 % slower per step when maxed (memory-bound), 64 % of it outside the step (display / AI / projectiles); fix: offline
           micro-bench -> bit-exact SSE patch (Stage B contact mask) or the memo cache; est. +0.5..0.8 % steps/s, fps ~0. (2) NEW
           (-> lr14_): our PT terrain capture every frame, main est. 0.15-0.5 ms/f (W3 128 draws / 0.89 M SO indices, D1 161 /
           3.49 M): content-keyed BLAS reuse (risk: stale terrain, 10-28 black band). (3) terrain submit 0.1-0.25 main, no fix.
           (4) water callback ruled out. 1 known, 3 NEW; D1 = proxies (LR2 tables pending).
-          lr13_ DONE 03:1x (lastridenalysis\lr13_effects.md; LR1 / LR4 / LR3 / LR2): A Sol's effect gate SRW per instance main
+          lr13_ DONE 03:1x (lastride\analysis\lr13_effects.md; LR1 / LR4 / LR3 / LR2): A Sol's effect gate SRW per instance main
           1.04 / 1.03 / 0.88 / 0, tasks 13.7 / 12.1 / 9.9 (= lr06_ 3; count once); NEW A2: the gate shares its 64-byte line with the
           particle pool lock + 4 hook pointers -> one _Alignas(64) per lock (Sol). B visible particle sum on main 1.31 / 1.33 / 0.46
           / 0.49 (H24 unpark MET; one combined stub with PK9's walk hook at 0x32fbf60; hit / miss run decides). E D1 runs the effect
@@ -21925,7 +21925,15 @@ heading text are in HANDOFF_ARCHIVE.md)
           'Smoke census 1/12' line, not at 60 s; (2) sun texel invalid (night1?) -> eligible = wanted = 0 with 'copied yes': valid 0
           only if wanted > 0 or eligible-all > 0. q5r_ (Opus High) preparing the run job + verdict (dry run only) -> 3 runs (snow / fog / night1,
           RENODX_TW_SMOKE_CENSUS=60,12,10, ~12 GPU min, GPU lock, fresh backup).
-          lr14_ DONE 01:3x (lastridenalysis\lr14_ours_rt_addon.md; ms/f LR1 / LR4 / LR3, LR2 = LR1 +-10 % est.): (1) object
+          q5r_ DONE 01:4x (scratch\q5r_\handback.md): job q5_census_job.ps1 (037606611e9c4269, built from a64_ab pieces,
+          last-ride run folder, q5c_ add-on staged for the start only, DLAA + RT sun + RT smoke, fresh 17-file backup + hash
+          restore, F11 posted at 'Smoke census 1/12' [UNVERIFIED; fallback zz raw at s90]) + q5_verdict.py (403d77a4, self-test
+          ALL PASSED). None of ATN's 9 replays is known snow / fog. Order: night1 (4dc93936) + fog stand-in Tiber
+          stress_test_log2 (30489f71, weak: dry ground, distance haze) -> FIX if any valid frame has eligible weather; only if
+          both all 0, Q5 CLOSED needs [ ] ATN: snow1.replay (winter, snow falling) + fog1.replay, ~1-2 min each. Dry runs exit 0
+          (snow without replay exit 2). ~4.5 GPU min a start, ~60 MB a run on C:. Sonnet High sq5r_ review RUNNING (touches
+          ATN's files) -> then night1 + Tiber.
+          lr14_ DONE 01:3x (lastride\analysis\lr14_ours_rt_addon.md; ms/f LR1 / LR4 / LR3, LR2 = LR1 +-10 % est.): (1) object
           motion 1.25 / 0.04 / 0.03 (U1 / U1b, gate fired; AA cost, LR4 / LR3 ran AntiAliasing 0 -> LR4->LR1 delta = RT + AA). (2) RT
           capture 1.20 (0.45 us x 2,465 a frame; 41 % in d3d11; NEW fix: short-key lookup before the per-slot GetDesc dynamic test
           rt_core.hpp:1869 vs :1984 + per-buffer dynamic cache, -0.1..-0.35). (3) bridge Signal + Flush x3 0.65 (ABRG step 2; one
@@ -21934,7 +21942,7 @@ heading text are in HANDOFF_ARCHIVE.md)
           true (draw.hpp:41 -> render.hpp:889) = a Flush before Present in every job, 0.13: set false like devkit / device_proxy.
           (8) AF14 push_descriptors prologue 0.14. (10) plugin LOD hooks 1.48 / 1.45 / 0.03 on tasks (scale LOD tables once?).
           Low-risk same-picture set (4 + 7 + 8) ~0.2-0.35 ms/f every job. Probe 1.47 / 2.04 / 0.28 (= lr06_). 3 NEW, 7 known.
-          lr11_ DONE 01:4x (lastridenalysis\lr11_soldiers.md; D1 est.): (1) BIG: sprite soldier shadows still BUILT ON THE CPU
+          lr11_ DONE 01:4x (lastride\analysis\lr11_soldiers.md; D1 est.): (1) BIG: sprite soldier shadows still BUILT ON THE CPU
           under Ray-Traced Shadows Only (known A2 but sized ~0.1-0.2, really ~20x): LR1 main -3.2 / task -15.6 ms/f, D1 est. main
           -0.9 / task -4..-6; ours: A1 sets unit shadow distance 0 -> every soldier gets a sprite shadow; we skip the draws on the
           GPU but the CPU builds them (1.07 M shadow-sprite indices vs 50-60 k main view, 95 %); A1 alone likely net NEGATIVE on CPU;
@@ -21945,7 +21953,7 @@ heading text are in HANDOFF_ARCHIVE.md)
           (5) phase A census tasks 124 / 113 / 30 ms/f (~-1 main per 10 % cut). (6) stock sprite chain 4.63 = 31 % of stock main
           (NEW: parallel / direct-write vertex copy <= -0.8). PerfFix RVA 0x5000 16.5 ms/f on tasks maxed, no game caller (-> lr05_).
           3 NEW, 6 known.
-          lr01_ DONE 01:5x (lastridenalysis\lr01_main_thread.md; D1 = run summaries only): (1) the battle step WAITS for main's
+          lr01_ DONE 01:5x (lastride\analysis\lr01_main_thread.md; D1 = run summaries only): (1) the battle step WAITS for main's
           once-a-frame check 33.3 / 42.2 / 8.5 ms a step = 45 / 61 / 13 s of the 180 s window (19 / 25 / 7 %), D1 ~0: this wait, not
           step work, is most of maxed W3's slow motion (without it ~95 % real time); fix A1 = a second hand-over point in main's
           frame (-17 / -39 / -5 s; high risk, design first); every 1 ms/f main saved on maxed ~ 2 s of battle window. (2) NEW BUG
@@ -21957,7 +21965,7 @@ heading text are in HANDOFF_ARCHIVE.md)
           A1). (7) ordering leaf 0x75a350 12.7 ms a step (bit-exact 2x: ~-4 s). (8) NEW tick on the LOS thread 5-24 % of steps,
           slower. (9) NEW: the 'catch-up steps' are 115 no-work ticks while the clock jumps (all 3 WPR starts); the game's real
           catch-up never runs, slow motion never made up; each makes one frame +36-69 ms (-> lr16_). 5 NEW, 4 known.
-          lr16_ DONE 02:0x (lastridenalysis\lr16_frame_pacing.md): (1) NEW TOOLING BUG, blocks the verify bench: the PresentMon
+          lr16_ DONE 02:0x (lastride\analysis\lr16_frame_pacing.md): (1) NEW TOOLING BUG, blocks the verify bench: the PresentMon
           date parse in a64_ab.ps1:929 + bench_summary.py:55 drops rows with a 1-digit day / month -> S4's runner 13.40 fps used only
           132 s (full window 12.80 fps / 77.93 ms); S3 / S0b / S2 read 0 frames / NaN but valid = True; every bench 12-01..12-09
           reads EMPTY. pmd_ (Opus High: copy + sha-gated patch h + bench_summary fix + 0-frame start = INVALID + dry run on the 6
@@ -21979,7 +21987,7 @@ heading text are in HANDOFF_ARCHIVE.md)
           vsync + G-Sync already the recommendation). (5) W3 PT-on GPU idles median 9.5 ms a frame -> CPU gains > ~9.5 ms/f give no
           more fps there. Also: the D1 '5 s hitch' = zz_capture add-on (RENODX_CAPTURE_AT 70..140 s, ~100 ms each), a test hook;
           runner should mask +-1 s around its own markers; FG unmeasured. 5 NEW, 3 known.
-          lr07_ DONE 02:1x (lastridenalysis\lr07_gpu_idle.md): (1) NEW: W3 PT on is near its GPU floor: game 39.63 + helper
+          lr07_ DONE 02:1x (lastride\analysis\lr07_gpu_idle.md): (1) NEW: W3 PT on is near its GPU floor: game 39.63 + helper
           18.88 strictly serial = 58.51 ms floor; GPU idle ~6.3 ms/f net of ETW (~5 late) -> CPU-saving CAP per job: LR1 ~6 (5
           late), LR3 stock ~6, LR4 RT off ~49, D1 0. (2) NEW: the GAME's own GPU queue +11.45 ms/f with the RT / PT rows at W3
           maxed (LR4 28.18 -> LR1 39.63; at stock the rows save 2.5): unit capture for RT geometry = first suspect, unproven ->
