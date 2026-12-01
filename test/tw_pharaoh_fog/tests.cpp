@@ -1,8 +1,8 @@
 // On the GPU: Pharaoh's battle fog below 100% (render scale 33%: "the picture in the top-left of a 3x texture against
 // 100%"), the game's bytes against the add-on's replacements (built from src/games/twpharaohdynasties/shaders):
 // (G) the fog's shadow ranges 99164788 (shader model 5) and 0CB1C821 (its gather 4.1 build): at 100% (cb12 unbound) ours
-//     is the game's; its 5x5 taps spread (10 x: whole texels apart at 100%): ours at 33% against 100% (the fix), the
-//     game's at 33% apart (CONTROL).
+//     is the game's (the sun off the view axis); its 5x5 taps spread (-7 to -42.65 x the step, every tap off a texel
+//     edge): ours at 33% against 100% (the fix), the game's at 33% apart (CONTROL).
 // (H) the fog's sun scan DB53BDDC: at 100% ours is the game's (u0.xyz bit for bit, the fade within 1e-6); at 33% ours
 //     keeps the visibility, the sun's texture uv (x 3) and now the screen-edge fade of 100%; the game's fade at 33% apart
 //     (CONTROL: the sun at the view's uv 0.3, 0.3).
@@ -14,6 +14,7 @@
 #include <d3dcompiler.h>
 #include <wrl/client.h>
 
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstdint>
@@ -179,12 +180,15 @@ int main(int argc, char** argv) {
     return 1;
   }
 
-  // (G) A perspective camera, the sun along the view axis (no x / y offset to cancel); t2 .x near / distance (near 0.5:
-  // distances 0.1-0.9), .y the range along the sun. The game's floor(uv x size) picks each tap's texel, so every tap
-  // must sit off a texel edge: at 4K, 33% and 100% take a pixel's uv through other float steps, and a tap on an edge
-  // lands a texel apart (R-649b). Each pixel's range makes its taps' spread a fixed `spread` x the game's 0.1 texel
-  // step: 1 keeps the 5 x 5 taps inside the pixel's texel, 10 puts them whole texels apart, all at least 0.3 of a texel
-  // off every edge (the pixel's own tap at its texel's centre).
+  // (G) A perspective camera; t2 .x near / distance (near 0.5: distances 0.1-0.9), .y the range along the sun.
+  // 1. The sun off the view axis (0.2, -0.3, -0.93), every range 100: at 100% (cb12 unbound) ours is the game's bits.
+  // 2. The sun along the view axis: a pixel's tap (i, j) lands at its texel's centre + 0.1 x F x (i, -j) texels,
+  //    F = 1 - range / (distance x the view ray's z) (the sun's x / y cancel, its w adds the range back in the divide).
+  //    The game's floor(uv x size) picks each tap's texel, and 33% and 100% take a pixel's uv through other float steps
+  //    (about 1e-4 texel apart at 4K, R-649b), so every tap must sit 0.01 texel or more off a texel edge (checked
+  //    below). F is -7, -13, -27.35 or -42.65 by (x * 7 + y * 3) % 4: the last two's outer taps 0.03 texel inside an
+  //    edge (2 x 2.735 = 5.47, 2 x 4.265 = 8.53), so a step 1% off (0.055 / 0.085 texel there, either way) moves them a
+  //    texel.
   for (const char* hash : {"0x99164788.ps_5_0", "0x0CB1C821.ps_4_1"}) {
     std::printf("(G) the fog's shadow ranges %s\n", hash);
     const auto pixel = [](const std::vector<uint8_t>& code) {
@@ -206,48 +210,67 @@ int main(int argc, char** argv) {
         {1, {1.f, 0.f, 0.f, 0.f}}, {2, {0.f, 1.f, 0.f, 0.f}}, {3, {0.f, 0.f, 1.f, 0.f}}, {4, {0.f, 0.f, 0.f, 1.f}},
         {5, x_row}, {6, y_row}, {7, z_row}, {8, w_row}, {17, inv_x}, {18, inv_y}, {19, inv_z}, {20, inv_w},
         {25, {0.5f, 2000.f, 0.f, 0.f}}};
-    std::vector<float> lighting(3 * 4, 0.f);
-    lighting[2 * 4 + 2] = 1.f;  // sun_disk_direction: the sun's view direction (0, 0, -1)
-    const auto lighting_buffer = Constants(lighting);
+    // sun_disk_direction: the sun's view direction is its negative.
+    const auto off_axis_sun = Constants({0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.2f, -0.3f, -0.93f, 0.f});
+    const auto view_axis_sun = Constants({0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 1.f, 0.f});
     std::vector<float> fog(11 * 4, 0.f);
     fog[10 * 4 + 3] = 1.f;  // g_fog_resolution
     const auto fog_buffer = Constants(fog);
     std::vector<Texel> distance(W * H);
-    // A pixel's taps spread by (view z - range) / view z (the clip w of its point plus the sun's range over its own: the
-    // sun's offset cancels in x / y and in the divide), so its range is (spread - 1) x -z, z its distance x the view
-    // ray's z (rows 17-20: the ray (ndc x / 1.2, ndc y / 1.6, -10)).
-    const auto fill = [&](double spread) {
+    // `along_view`: each pixel's range for its F (rows 17-20: the view ray (ndc x / 1.2, ndc y / 1.6, 1), normalized),
+    // else 100. Returns the taps' least distance to a texel edge (along_view only).
+    const auto fill = [&](bool along_view) {
+      constexpr std::array<double, 4> SPREADS = {7.0, 13.0, 27.35, 42.65};
+      double least_margin = 0.5;
       for (UINT y = 0; y < H; ++y) {
         for (UINT x = 0; x < W; ++x) {
           const float scene_x = static_cast<float>(x * SCENE_W) / W, scene_y = static_cast<float>(y * SCENE_H) / H;
           const UINT cell = (x * SCENE_W / W / 5) + (y * SCENE_H / H / 4);
-          const float value = 0.3f + 0.004f * scene_y + 0.1f * std::sin(0.3f * scene_x) + ((cell % 3 == 0) ? -0.15f : 0.f);
-          const double ndc_x = (x + 0.5) / W * 2.0 - 1.0, ndc_y = 1.0 - (y + 0.5) / H * 2.0;
+          const float value =
+              0.3f + (0.004f * scene_y) + (0.1f * std::sin(0.3f * scene_x)) + ((cell % 3 == 0) ? -0.15f : 0.f);
+          const double ndc_x = ((x + 0.5) / W * 2.0) - 1.0, ndc_y = 1.0 - ((y + 0.5) / H * 2.0);
           const double ray_x = ndc_x / 1.2, ray_y = ndc_y / 1.6;
-          const double view_z = 0.5 / value * -10.0 / std::sqrt(ray_x * ray_x + ray_y * ray_y + 100.0);
-          distance[y * W + x] = {value, static_cast<float>((spread - 1.0) * -view_z), 0.f, 0.f};
+          const double along = (0.5f / value) / std::sqrt((ray_x * ray_x) + (ray_y * ray_y) + 1.0);
+          const double spread = SPREADS[((x * 7) + (y * 3)) % 4];
+          const float range = along_view ? static_cast<float>((1.0 + spread) * along) : 100.f;
+          distance[(y * W) + x] = {value, range, 0.f, 0.f};
+          if (!along_view) continue;
+          const double step = 0.1 * (1.0 - (range / along));
+          for (int tap = -2; tap <= 2; ++tap) {
+            for (const double coordinate : {x + 0.5 + (step * tap), y + 0.5 - (step * tap)}) {
+              least_margin = std::min(least_margin, std::fabs(coordinate - std::round(coordinate)));
+            }
+          }
         }
       }
+      return least_margin;
     };
-    const auto run = [&](ID3D11PixelShader* shader, UINT scale, bool share) {
+    const auto run = [&](ID3D11PixelShader* shader, UINT scale, bool share, ID3D11Buffer* lighting_buffer) {
       const auto camera = Constants(Camera(scale, rows));
       const auto t1 = Screen(distance, scale), t2 = Screen(distance, scale);
       return Draw(shader, scale, [&] {
         ID3D11ShaderResourceView* views[] = {nullptr, t1.Get(), t2.Get()};
         context->PSSetShaderResources(0, 3, views);
-        ID3D11Buffer* buffers[] = {camera.Get(), lighting_buffer.Get(), fog_buffer.Get()};
+        ID3D11Buffer* buffers[] = {camera.Get(), lighting_buffer, fog_buffer.Get()};
         context->PSSetConstantBuffers(0, 3, buffers);
         if (share) context->PSSetConstantBuffers(12, 1, share_3d.GetAddressOf());
       });
     };
-    for (const double spread : {1.0, 10.0}) {
-      fill(spread);
-      std::printf(" taps %g x the step\n", spread);
-      const auto game100 = run(game.Get(), 1, false);
-      Expect("100%, ours (cb12 unbound) against the game's bytes", game100, run(ours.Get(), 1, false), 0.0, true);
-      Expect("33%, ours against the game's at 100%", game100, run(ours.Get(), S, true), 1e-5, true);
-      if (spread > 1.0) Expect("CONTROL 33%, the game's bytes against 100% (taps a third as far)", game100, run(game.Get(), S, true), 1e-5, false);
-    }
+    fill(false);
+    std::printf(" the sun off the view axis, range 100\n");
+    Expect("100%, ours (cb12 unbound) against the game's bytes", run(game.Get(), 1, false, off_axis_sun.Get()),
+           run(ours.Get(), 1, false, off_axis_sun.Get()), 0.0, true);
+    const double least_margin = fill(true);
+    const bool off_edges = least_margin >= 0.01;
+    std::printf(" the sun along the view axis, F -7 / -13 / -27.35 / -42.65: every tap %.4f texel or more off an edge: "
+                "%s\n", least_margin, off_edges ? "ok" : "FAIL");
+    failures += off_edges ? 0 : 1;
+    const auto game100 = run(game.Get(), 1, false, view_axis_sun.Get());
+    Expect("100%, ours (cb12 unbound) against the game's bytes", game100,
+           run(ours.Get(), 1, false, view_axis_sun.Get()), 0.0, true);
+    Expect("33%, ours against the game's at 100%", game100, run(ours.Get(), S, true, view_axis_sun.Get()), 1e-5, true);
+    Expect("CONTROL 33%, the game's bytes against 100% (taps a third as far)", game100,
+           run(game.Get(), S, true, view_axis_sun.Get()), 1e-5, false);
   }
 
   // (H) 32 x 32 rays around the sun, each visible where the depth at its projected uv x (c29.xy x c31.zw) x the depth's
