@@ -1343,6 +1343,35 @@
           [x] 136 -> 265. New R-599 (V35 other sliders still go black), R-600 (release check 'no memory kept by sets' fails on
           atn-mods' helper too). UNCLEAR left for the coordinator: R-008 / R-009 / R-010 (in Caesar's 11-24 package?), R-080,
           R-170, R-198, R-213, R-236 (Attila tooling filed under D1), R-330, R-535.
+        - [x] ATN 12-01 ~12:xx ANSWERS (r654, P backup scratch\dc_\all_plans_before_r654.md): all picks taken except A-05 (keep
+          the note), A-01 DONE (1.3.28 fix sent to Sol), A-11 ('untested on other CPUs'), A-43 / A-46 PARKED (after Attila + WH3
+          incl. unified PT / after the CPU + GPU sections), A-53 closed (32-bit frozen, keep its files), A-62 v2.5.7 final for
+          now. Closed: A-01 05 35 42 50 53 55 58 59 62. Tasks (open P lines): A-02 04 07 08 11 13 18 26 27 29 34 37 47 48 49 52 60.
+          Deletes done: A-58 lookup L-e06ebb14db3b.json -> Recycle Bin; A-59 D:\Dev\renodx-ejob (10 junctions unlinked alone,
+          worktree removed, ejob-fork kept). Rules: ONE TASK = ONE P LINE (R-602 plan_check.py), GPU JOBS KEEP THE GPU BUSY
+          (R-601; u1o_ told), FABLE 5.2 HIGH FINDS / OPUS 5.5 FIXES (R-603 memgrow job + command given to ATN).
+        - [x] bf6_ GPU JOB DONE 12-01 11:55 (summary D:\RenoDX_refs\bf6_\summary.txt, 15 GB): stall fixed (new longest answer
+          0.1-3.8 ms vs base 69.5 / 141.8 ms FAIL); HARNESS_DUMP 392 outputs, 0 CHANGED, 5 NRD base not repeatable; release
+          'no memory kept by sets' fails on both (R-600); F_fg new phase 1 10.8 fps vs base 17.5 (phase 2 30.5 vs 32.7).
+          [ ] R-118: F_fg ABABA re-run on fx5_'s A2814715 STARTED (scratch\bf6_\bf6_fg_rerun.ps1, ~3 min) -> Sonnet final.
+          [ ] R-118: delete offer D:\RenoDX_refs\bf6_ dumps (~15 GB) after the merge verdict (ATN's word).
+        - [x] fx5_ bf6_1201 DONE 3a946924b (pushed, not merged): SHOULD one-time MAX_PENDING log line (main.cpp:1306-1324,
+          flag :591), NITs braces :802-806, release_beside in release_idle :972-978, Lost() RR released inline :990-996,
+          Shutdown() -> ReleaseFeature() rr_d3d12.hpp:236-237. Helper build_fix A2814715, WARP tw_gpu_completion +
+          tw_helper_lifetime PASS. Not on a real GPU yet (= the F_fg re-run). R-118.
+        - [x] fx3_ DONE 12-01 (R-597, R-042): a1c_1201 9a9799cde gate comment (resource_upgrade.hpp:3358, sits on the HELD PC3b
+          b6dc45b88), tests.log 4 / 4 PASS (cause: NoDefaultCurrentDirectoryInExePath=1, run_tests.cmd now .\*.exe), LTO addon64
+          06e81c58; GC4 by llvm-objdump on a /MAP relink (scratch\a1c_\gc4_dis.txt; tools\tw\dis.py does not exist): both
+          OnPushDescriptors do no frame set-up before the first ret, tail calls are je / jb. bf1_1201 c7a800f99 no unload at a
+          crash exit; addon64 eb2565b7, addon32 eca33168; stack-overflow exit still unloads.
+        - [x] fx2_ DONE 12-01 (R-597, R-383): a2c_1201 1ca02e251 MUST 1 (raw index buffer compared under if (tabled), animation
+          map only for UNIT) + MUST 2 (twrome2 / thrones addon32, twattila / wh3 addon64 build) + NITs; bf3_1201 95f0dad1c NITs,
+          Tales tests 6 / 6, 32-bit check via twrome2.addon32 (Shogun 2 / R.U.S.E. have no 32-bit target). scratch\fx2_\build.cmd
+          returns exit 0 on a failed configure: do not reuse.
+        - [ ] FINALS (Sonnet High) STARTED 12-01 (R-597): fk3_ a1c_ + bf1_, fk2_ a2c_ + bf3_; fk for bf6_ after the F_fg verdict
+          (R-118); p1b_ / t1g_ and bf2_ / bf5_ after fx1_ / fx4_.
+        - [x] R-602 plan_check.py BUILT (tools\tw\round_notes\plan_check.py): new open HANDOFF boxes need an id in P, ids in code
+          commit subjects must be closed, one line per id; --mark stores the base, --archive moves done lines weekly. CLEAN.
 ## Working with ATN
 - Very short answers, short code comments. Deliver changed files as a zip in `C:\Users\arshi\Downloads` (game folder
   at the zip root). Never push upstream. ATN tests in game and sends `ReShade.log` (next to `Ryse.exe`).
