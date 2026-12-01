@@ -21927,6 +21927,11 @@ heading text are in HANDOFF_ARCHIVE.md)
           [x] ATN 12-01 02:0x: 'Ship the G1 fallback' -> MERGED scene__g1c into atn-mods 82c6dc8b9 (pushed). ATN: measure in-game
           cost with Nsight (not a play test) -> [ ] g1n_: Nsight GPU Trace A/B shipped-before vs G1 on the leaf-heavy replays
           (GPU lock, after the Q5 census runs). No player toggle (bug fix = always on); a dev compare switch only on ATN's ask.
+          [x] g1n_ DONE 04:1x (scratch\g1n_\handback.md): Nsight GPU Trace 4K, recorder replays of the 11-17 leaf recordings,
+          PT row 0x5020031, A = fb8e96550 vs B = 82c6dc8b9, 8 traces / view ABBA+BAAB (5 preempted dropped). Trace pass
+          forest 7.619 -> 7.627 (A/A 0.014), battle 2.613 -> 2.617 (0.016), city 2.617 -> 2.622 (0.004); frame totals in
+          the 0.10-0.15 noise. VERDICT: in-game cost within noise (<= 0.3 %); harness +5.4 ms TR not seen in real views.
+          Files 1.8 GB (scratch\g1n_ 1.1 GB + nsight\runs\g1n_* 0.68 GB = keep, Nsight traces).
           tbl2_ DONE 01:5x (scratch\tbl2_\handback.md): LR4 / LR3 re-run after the date fix (LR4 1004 / 1004 frames), T5
           perffix frames own owner (T5_perffix_cpu_roles.csv, module + RVA), deltas LR3->LR4 / LR4->LR1 all 5 windows with
           cpu_sets columns + FLAG.txt; class map 915 ELF functions, unknown 0.2 %; invalid frames 0-0.03 %. Findings: S1 GPU
@@ -22040,6 +22045,18 @@ heading text are in HANDOFF_ARCHIVE.md)
           16 rt_smoke change to one DXBC (CB3 decl + test). Builds exit 0: Attila da98ea26, Troy 0b14a4e9, Shogun 2 5b5a3b51,
           Rome II 32 012c56c8, Thrones 32 dee370b0. Proof A = rt_smoke_room_test (WARP-able), B = census lab build on night1
           (GPU lock). kq5f_ (Opus xHigh key) RUNNING -> Sonnet -> A + B -> merge.
+          sov_ DONE (scratch\sov_\findings.md, coord wrote it): Sol newest = 1.3.40 (Workshop 3834958414, 11-30), closed
+          source, NEW LICENCE from 1.3.35 (LICENSE.txt only in the Workshop files; not on this PC). Bench 580efafe = plain
+          1.3.28. All 4 sol_fixes_1124 fixes upstream since 1.3.27 + b1 in 1.3.29 (credited). Changelog: no CPU-path change;
+          1.3.32 moves unticked PerfFix / Upscaling files (check our dxgi.dll layout); 1.3.35 no refresh stop with V-Sync off.
+          pfv_ DONE (scratch\pfv_\findings.md, coord wrote it): PerfFix 7.7.1 has sort prefetch, anim prefetch, 32-bit exit
+          pin, all-threads pause (32), key bytes, x87 watch, fisttp, gather; NOT: 64-bit exit pin, memwatch low-water
+          (declined), shadow row, memfast, stub address in log. 7.7.1 on 64-bit: soldiers-depth prefetch dropped, soldier +
+          rigid sorts / batching -> loader, +97 x87 blocks + 10 s watcher, one 64 KB stub arena (remap our stub table).
+          Soldiers main i+4 + anim i+8 unchanged. Caesar note drafted (section 5) -> only via ATN.
+          lcr brief: '## Version gap' added (VERSION-FREE / SOL- / PERFFIX-DEPENDENT per item; verify bench = old pair + new
+          pair baselines, stub remap, PFP0, 1.3.32 moves). [ ] ATN: install Sol 1.3.40 + PerfFix 7.7.1, read LICENSE.txt;
+          [ ] ATN: PFP0 arm yes / no; [ ] ATN: was the 11-24 package sent to Caesar? [ ] ATN: send the Caesar note?
           lr14_ DONE 01:3x (lastride\analysis\lr14_ours_rt_addon.md; ms/f LR1 / LR4 / LR3, LR2 = LR1 +-10 % est.): (1) object
           motion 1.25 / 0.04 / 0.03 (U1 / U1b, gate fired; AA cost, LR4 / LR3 ran AntiAliasing 0 -> LR4->LR1 delta = RT + AA). (2) RT
           capture 1.20 (0.45 us x 2,465 a frame; 41 % in d3d11; NEW fix: short-key lookup before the per-slot GetDesc dynamic test
