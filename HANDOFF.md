@@ -22048,6 +22048,20 @@ heading text are in HANDOFF_ARCHIVE.md)
           with changelog credit (like b1) or plugin hooks; no fork of MIT 1.3.34. -> [ ] ATN talks to Sol (draft given).
           nb_ (Opus High) RUNNING: run_pkg for 1.3.40 + 7.7.1, a64_ab arms OLD / NEW / NEW_PFP0 (sha-gated patch, dry runs
           only), 7.7.1 stub-table remap, CPU Set Setter path for ATN.
+          q5f2_ DONE (scratch\q5f_\, hand-back in session): a1bd7ed05 on q5f_1201 (pushed, not merged). SHOULD 1-3 + NIT 1-4:
+          twattila/smoke_slices.hlsli DiffuseSlice1Or7 (+ RT_SMOKE_CENSUS overload), b3 restored after 2nd smoke_pass, float4
+          size load, row-511 clamp 'Deviation: ours', 3 redundant behaviours_at_cb3 = false dropped (+ Pharaoh README:306).
+          G0: all 23 wrappers byte-equal to 19a35c2d6 (rt_smoke d0811d31, embed rt_smoke.h b40c7163) = source-only change.
+          Builds b2: Attila 0421c4c6, Troy afb948ba, Shogun 2 497b72c4, Rome II 32 78e95722, Thrones 32 1c30384e.
+          Job A job_a.sh 2e058a0d (fe53432e0 old shader, 20000 exact; 80000 old-twice rule). Job B: lab branch
+          q5f_lab_1201 2570aad53 (local), lab add-on d5c0318a, job_b_census.ps1 003d0071, verdict job_b_verdict.py edee0c44
+          (PASS 0 / VOID 3 / FAIL 4; old q5r_ night1 = FAIL 4 of 12, Tiber = VOID).
+          Census history (moved out of the shader): Q5 census (q5c_ 7bfba1ca2, night1 12-01, 12 / 12 valid) found 1349
+          particles of diffuse slice 1 (sparks / rain / snow) eligible for rt_smoke quads, up to 15 % of a frame's eligible;
+          slice 7 (blood / desert storm / fog) 0 there, Tiber 0 of both; slice 1 in 4 / 12 frames, likely fire sparks. Before
+          q5f_ only smoke_map_list left slices 1 / 7 out and cb3 was copied only for it; from q5f_ rt_smoke leaves them out
+          too and the copy runs whenever the stream is wanted. ALSO removes RT smoke shadows from sparks, rain and blood.
+          sq5f_ (Sonnet High final) RUNNING -> jobs A + B (coord) -> merge.
           pfp_ DONE 03:1x (scratch\pfp_\findings.md, written by coord; harness refused the agent's write): 99.9 % of page
           0x7ff00000 = PerfFix's loop-prefetch stubs (0x7ff01000 + 64 i). ms/f LR1 6.50 = soldiers main view stub 0 3.66 +
           animation-texture fill stub 12 2.30 + rigid 0.37 + decal 0.17; LR4 8.54 (stub 12 3.42, stub 0 3.25, soldiers depth
