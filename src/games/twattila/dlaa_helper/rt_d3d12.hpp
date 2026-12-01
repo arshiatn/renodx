@@ -294,6 +294,11 @@ class RtScene12 {
     if (failed_) return false;
     if (device_) return true;
     folder_ = folder;
+    // Where a start's time goes (PKG-A S1), said on the ready line: the device, the rooms (slots, pools, the placed and
+    // cluster rooms), the pipelines and the micromap bakers (the OMM SDK's CPU bakers and its GPU pipelines).
+    using Clock = std::chrono::steady_clock;
+    const Clock::time_point initialize_started = Clock::now();
+    Clock::duration bakers_took = {};
 #if defined(RENODX_RECORDER)
     journal_on_ = GetEnvironmentVariableW(L"RENODX_TW_RECORD", nullptr, 0) != 0;
 #endif
@@ -345,6 +350,7 @@ class RtScene12 {
       record_removal(settings.Get());
     }
 #if defined(RENODX_OMM_SDK)
+    const Clock::time_point bakers_started = Clock::now();
     // Opacity micromaps for new leaves, baked by NVIDIA's OMM SDK (its omm-lib.dll next to the helper): its CPU baker by
     // default (the first GPU bake stopped ATN's GPU three times, 2026-10-28), its GPU baker with GPU Micromap Baking.
     if (HMODULE library = (omm_.library == nullptr) ? LoadLibraryW((folder / L"omm-lib.dll").c_str()) : nullptr; library != nullptr) {
@@ -383,6 +389,7 @@ class RtScene12 {
       }
     }
     bake_micromaps_ = omm_.bakers[0] != nullptr;
+    bakers_took += Clock::now() - bakers_started;
 #endif
     // Not for good: Windows refuses a process new devices for a while after GPU resets (ATN 2026-10-29: after four, "needs
     // DXR 1.1"); tried again at the next set.
@@ -417,6 +424,8 @@ class RtScene12 {
       clusters_ = NvAPI_D3D12_SetCreatePipelineStateOptions(device_.Get(), &options) == NVAPI_OK;
     }
 #endif
+    const Clock::time_point device_made = Clock::now();
+    const Clock::duration device_took = device_made - initialize_started - bakers_took;  // the CPU bakers' load apart
     const D3D12_COMMAND_QUEUE_DESC queue_desc = {.Type = D3D12_COMMAND_LIST_TYPE_DIRECT};
     if (GetEnvironmentVariableW(L"RENODX_TW_NO_GPU_TIMES", nullptr, 0) == 0) {
       const D3D12_QUERY_HEAP_DESC heap_desc = {.Type = D3D12_QUERY_HEAP_TYPE_TIMESTAMP, .Count = static_cast<UINT>(SLOTS * STAMPS)};
@@ -717,6 +726,7 @@ class RtScene12 {
     for (uint32_t record = STATIC_RECORDS; record > 0; --record) {
       free_records_.push_back(record - 1);
     }
+    const Clock::time_point rooms_made = Clock::now();
     // The passes: t0 the TLAS (root SRV); the table (Descriptor); b0 the settings, b1 a dispatch's (root constants); t8
     // the capture table, u6 / u7 / u8 the micromaps' buffers (root descriptors); s0 linear wrap.
     const std::array<D3D12_DESCRIPTOR_RANGE, 6> ranges = {{
@@ -1157,10 +1167,12 @@ class RtScene12 {
       }
     }
 #endif
+    const Clock::time_point pipelines_made = Clock::now();
     std::string gpu_baker = "no micromaps";
 #if defined(RENODX_OMM_SDK)
     if (dxr12_ && bake_micromaps_) gpu_baker = MakePso(RT_OMM_UVS, sizeof(RT_OMM_UVS), &omm_gpu_.clamp) ? std::string() : "rt_omm_uvs";
     gpu_micromaps_ = gpu_baker.empty() && MakeGpuBaker(&gpu_baker);
+    bakers_took += Clock::now() - pipelines_made;
 #endif
     for (Slot& slot : slots_) {
       slot.lights = Buffer(LIGHT_CONSTANT_BYTES, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_GENERIC_READ);
@@ -1214,6 +1226,9 @@ class RtScene12 {
                    + (info_queue_                ? std::string(" (D3D12 debug layer on).")
                       : (debug_result_ != S_FALSE) ? std::format(" (no D3D12 debug layer: 0x{:08X}).", static_cast<uint32_t>(debug_result_))
                                                    : std::string("."));
+    const auto ms = [](Clock::duration took) { return std::chrono::duration_cast<std::chrono::milliseconds>(took).count(); };
+    slow_report_ += std::format(" Made in {} ms: the device {} ms, the rooms {} ms, the pipelines {} ms, the micromap bakers {} ms.",
+                                ms(Clock::now() - initialize_started), ms(device_took), ms(rooms_made - device_made), ms(pipelines_made - rooms_made), ms(bakers_took));
     slow_report_ += probe_note;
     sdk_ = sdk;
 #if defined(RENODX_REFERENCE)

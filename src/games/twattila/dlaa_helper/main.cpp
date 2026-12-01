@@ -435,6 +435,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     if (SUCCEEDED(made)) made = context.As(&context4);
     return made;
   };
+  const auto device_started = std::chrono::steady_clock::now();
   {
     const char* step = "factory";
     HRESULT made = CreateDXGIFactory1(IID_PPV_ARGS(factory.GetAddressOf()));
@@ -458,6 +459,17 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     set_status("DLAA helper ready");
   }
   shared->ready = 1;
+  // How long the game's first requests had to pass without the helper (PKG-A S1): from this process's start, its D3D11
+  // device's part apart.
+  {
+    const auto device_ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - device_started).count();
+    std::array<FILETIME, 4> times = {};  // created, exited, kernel, user
+    FILETIME now = {};
+    GetProcessTimes(GetCurrentProcess(), &times[0], &times[1], &times[2], &times[3]);
+    GetSystemTimePreciseAsFileTime(&now);
+    const auto ticks = [](FILETIME time) { return (uint64_t{time.dwHighDateTime} << 32) | time.dwLowDateTime; };
+    LogWithTime(std::format("[TW DLAA helper] Ready after {} ms (its D3D11 device {} ms).", (ticks(now) - ticks(times[0])) / 10000, device_ms).c_str());
+  }
 
   talesofarise::dlss::Backend backend;
   bool super_resolution_ran = false;  // its feature is made (freed while Ray Reconstruction runs)
@@ -476,6 +488,10 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
   // own), FSR's viewSpaceToMetersFactor for its upscaler and frame generation.
   const auto metres_per_unit = [&] { return (version >= 33) ? shared->metres_per_unit : 1.f; };
   const auto other_upscaler = [&] { return version >= 22 && shared->upscaler != twattila::dlaa_bridge::UPSCALER_DLSS; };
+  // What the published set opens: Ray Reconstruction with its guides (they serve the paths too) unless FSR or XeSS runs,
+  // ray tracing with its textures.
+  const auto reconstruction_wanted = [&] { return version >= 3 && shared->diffuse_albedo != 0 && !other_upscaler(); };
+  const auto scene_wanted = [&] { return version >= 4 && shared->rt_vertices != 0; };
   std::array<uint32_t, 7> upscale_said = {};
   // Ray tracing (v4 addons with it on): its D3D12 device and the addon's objects opened there. After a GPU reset removed
   // it, a new one with the Experimental options that build the scene in their own way paused until the game restarts; a
@@ -849,6 +865,68 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
       ReShadeLogMessage(nullptr, 0, ("[TW DLAA helper] " + reconstruction_refusal).c_str());
     }
   };
+  // Ray Reconstruction's and ray tracing's devices and pipelines made side by side before their opens (PKG-A M01, r6 H1;
+  // one after the other they took ~3.1 s inside the game's first request): ray tracing's on a thread of its own, Ray
+  // Reconstruction's here, so NVIDIA's runtime is only ever called from this thread (DLSS Programming Guide 5.2.4: NGX's
+  // API is not thread safe; the DLSS and frame generation calls run here too). Ray Reconstruction's device first, alone:
+  // both makings go through D3D12's process-wide entry points (D3D12GetInterface, D3D12CreateDevice), for which Microsoft
+  // documents no thread safety (ours: in order, not a lock rt_d3d12.hpp would have to share). The thread reads nothing
+  // shared (its values copied first), writes only its scene and is joined before anything else uses either object.
+  // Normal priority, not the idle one NVIDIA gives PSOs made with no hurry (T. Cheblokov, "Advanced API Performance:
+  // Pipeline State Objects"): the game waits for these. open_reconstruction and open_scene then find their devices made
+  // and open the set alone; a failure stays theirs to say (Initialize again: sticky, or tried again as before). `what`:
+  // the line's start; nothing to make, no line.
+  const auto make_side_by_side = [&](bool make_reconstruction, bool make_scene, const char* what) {
+    if (replayable) return;
+    make_reconstruction = make_reconstruction && !reconstruction->Initialized();
+    make_scene = make_scene && !scene_off() && !stalled_scene && scene->Queue() == nullptr;
+    if (!make_reconstruction && !make_scene) return;
+    if (make_reconstruction) wait_release(&reconstruction_release);
+    if (make_scene) wait_release(&scene_release);
+    const auto started = std::chrono::steady_clock::now();
+    ComPtr<ID3D12Device> reconstruction_device;
+    HRESULT reconstruction_made = S_OK;
+    if (make_reconstruction) {
+      reconstruction_made = twattila::dlaa_helper::MakeOwnDevice(adapter.Get(), &reconstruction_device);
+    }
+    const auto reconstruction_device_ms = ms_since(started);
+    int64_t scene_ms = 0;
+    bool scene_ready = false;
+    std::thread scene_maker;
+    if (make_scene) {
+      const bool details = (shared->rt_flags & twattila::dlaa_bridge::RT_DETAILS) != 0;
+      scene_maker = std::thread([warming = scene.get(), on = adapter.Get(), &folder, details, any_gpu = other_upscaler(), &scene_ms,
+                                 &scene_ready, ms_since] {
+        const auto scene_started = std::chrono::steady_clock::now();
+        scene_ready = warming->Initialize(on, folder, details, any_gpu);
+        scene_ms = ms_since(scene_started);
+      });
+    }
+    const bool reconstruction_ready = reconstruction_device && reconstruction->Initialize(reconstruction_device.Get(), folder);
+    const auto reconstruction_ms = ms_since(started);
+    if (scene_maker.joinable()) {
+      scene_maker.join();
+    }
+    const auto made = std::chrono::steady_clock::now();
+    std::string reconstruction_part = "Ray Reconstruction not asked";
+    if (make_reconstruction) {
+      reconstruction_live = true;
+      rr_used = made;
+      if (FAILED(reconstruction_made)) {
+        reconstruction_part = std::format("Ray Reconstruction: no D3D12 device (0x{:08X})", static_cast<uint32_t>(reconstruction_made));
+      } else {
+        reconstruction_part = std::format("Ray Reconstruction {} ms (its device {} ms, NVIDIA's runtime {} ms{})", reconstruction_ms, reconstruction_device_ms,
+                                          reconstruction_ms - reconstruction_device_ms, (reconstruction_ready ? "" : "; " + reconstruction->Status()));
+      }
+    }
+    std::string scene_part = "ray tracing not asked";
+    if (make_scene) {
+      scene_live = true;
+      rt_used = made;
+      scene_part = std::format("ray tracing {} ms on its own thread{}", scene_ms, (scene_ready ? "" : " (" + scene->Status() + ")"));
+    }
+    LogWithTime(std::format("[TW DLAA helper] {}: {}, {}; {} ms in all.", what, reconstruction_part, scene_part, ms_since(started)).c_str());
+  };
   // Streamline stopped after a GPU reset (both start again, Streamline first), Ray Reconstruction's object made again before
   // it (fg_bridge_test 2026-11-16): NGX's shutdown in that object's destructor after Streamline's stop faults in nvngx_dlssd,
   // and with Streamline left running its next evaluation crashes (2026-11-03). A removed device of Ray Reconstruction's goes
@@ -1067,6 +1145,31 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     }
     return woken;
   };
+  // The first set's devices and pipelines made at the helper's start (PKG-A M01; ours: r6 H3 moved from "a set is
+  // published" to "the helper starts"): the addon publishes the set in the Prepare call that starts the helper, and its
+  // first request came 1.4-3.3 s after the helper's start in the PT battle starts measured, so the ~3.1 s of opens no
+  // longer block it. Read without a request: only scalars Prepare writes before `++generation` (dlaa_bridge.hpp Prepare,
+  // Publish's last line), `generation` read again after them (a second publish meanwhile: read again). Looked for every
+  // 5 ms for at most 5 s (no set: the first request opens as before). A request meanwhile waits for the rest: the remainder
+  // it would have had. A warm no request follows (a stale read, a set without one) is let go by release_idle.
+  if (!replayable) {
+    const auto look_until = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    std::atomic_ref published(shared->generation);
+    bool read = false;
+    bool reconstruction_asked = false;
+    bool scene_asked = false;
+    while (!read && std::chrono::steady_clock::now() < look_until) {
+      if (const uint32_t looked = published.load(std::memory_order_acquire); looked != 0 && shared->color != 0) {
+        reconstruction_asked = reconstruction_wanted();
+        scene_asked = scene_wanted();
+        read = published.load(std::memory_order_acquire) == looked;
+      }
+      if (!read && WaitForSingleObject(game, 5) != WAIT_TIMEOUT) break;
+    }
+    if (read) {
+      make_side_by_side(reconstruction_asked, scene_asked, "Warmed ahead (the helper's start)");
+    }
+  }
   auto refused_tried = std::chrono::steady_clock::now();
   uint32_t exit_code = twattila::dlaa_bridge::HELPER_EXIT_DONE;
   DWORD woken = WAIT_OBJECT_0;
@@ -1168,16 +1271,19 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
       upscaler->Close();
       upscaler_tried = false;
       upscaler_open = false;
-      // The guides serve Ray Reconstruction and the paths.
       reconstruction_open = false;
-      if (version >= 3 && shared->diffuse_albedo != 0 && !reconstruction_idle && !other_upscaler()) {
+      const bool opens_reconstruction = reconstruction_wanted() && !reconstruction_idle;
+      const bool opens_scene = scene_wanted() && !scene_idle;
+      // A lost scene replaced first, so its new device is made beside Ray Reconstruction's (r6 H1).
+      if (scene->Lost()) replace_lost_scene();
+      make_side_by_side(opens_reconstruction, opens_scene, "Opened side by side (a new set)");
+      if (opens_reconstruction) {
         open_reconstruction();
       } else {
         reconstruction->Close();
       }
-      if (scene->Lost()) replace_lost_scene();
       scene_open = false;
-      if (version >= 4 && shared->rt_vertices != 0 && !scene_idle) {
+      if (opens_scene) {
         open_scene();
         if (!scene_open) strncpy_s(shared->rt_status, scene_status().c_str(), _TRUNCATE);
       } else {
@@ -1228,6 +1334,11 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
       } else if (shared->ray_reconstruction != 0 && !reconstruction_open && !reconstruction_idle) {
         open_reconstruction();
       }
+    }
+    // Both let go after IDLE_RELEASE (a later battle, an alt-tab) and asked for again by this request (the Ray Reconstruction
+    // field stays from the last DLSS request): made side by side first.
+    if (shared->rt_request != 0 && scene_idle && shared->ray_reconstruction != 0 && reconstruction_idle) {
+      make_side_by_side(true, true, "Opened side by side (after 10 s idle)");
     }
     if (shared->rt_request != 0) {
       rt_used = now;
