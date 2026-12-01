@@ -482,9 +482,11 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
   adapter.As(&memory_adapter);
   const auto log_memory = [&](std::string_view event, bool open) {
     LogWithTime(twattila::dlaa_helper::MemoryLine(memory_adapter.Get(), event).c_str());
-    constexpr double GB = 1024.0 * 1024.0 * 1024.0;
-    if (MEMORYSTATUSEX system = {.dwLength = sizeof(system)}; open && GlobalMemoryStatusEx(&system) && system.ullAvailPageFile < (uint64_t{2} << 30)) {
-      LogWithTime(std::format("[TW DLAA helper] Low memory: {:.1f} GB of commit left.", static_cast<double>(system.ullAvailPageFile) / GB).c_str());
+    if (MEMORYSTATUSEX system = {.dwLength = sizeof(system)};
+        open && GlobalMemoryStatusEx(&system) && system.ullAvailPageFile < (uint64_t{2} << 30)) {
+      LogWithTime(std::format("[TW DLAA helper] Low memory: {:.1f} GB of commit left.",
+                              static_cast<double>(system.ullAvailPageFile) / twattila::dlaa_helper::GB)
+                      .c_str());
     }
   };
   log_memory("the helper's start", false);

@@ -283,6 +283,7 @@ using Microsoft::WRL::ComPtr;
 // the system's commit and free RAM. Src: Microsoft's D3D12 "Residency" docs (poll Budget and CurrentUsage of
 // IDXGIAdapter3::QueryVideoMemoryInfo, both segment groups), GetProcessMemoryInfo, GlobalMemoryStatusEx. Ours: the
 // events (main.cpp and the scene's room, NRD and pool lines) and a line at each instead of a budget notification thread.
+inline constexpr double GB = 1024.0 * 1024.0 * 1024.0;  // the memory lines' unit (main.cpp's low memory line too)
 inline std::string MemoryLine(IDXGIAdapter3* adapter, std::string_view event) {
   DXGI_QUERY_VIDEO_MEMORY_INFO video = {};
   DXGI_QUERY_VIDEO_MEMORY_INFO shared = {};
@@ -295,7 +296,6 @@ inline std::string MemoryLine(IDXGIAdapter3* adapter, std::string_view event) {
   MEMORYSTATUSEX system = {.dwLength = sizeof(system)};
   GlobalMemoryStatusEx(&system);
   constexpr uint64_t MB = uint64_t{1} << 20;
-  constexpr double GB = 1024.0 * 1024.0 * 1024.0;
   return std::format(
       "[TW DLAA helper] Memory at {}: video {} / {} MB, shared {} / {} MB, private {} MB, working set {} MB, system commit {:.1f} / {:.1f} GB, RAM free {:.1f} GB.",
       event, video.CurrentUsage / MB, video.Budget / MB, shared.CurrentUsage / MB, shared.Budget / MB, process.PrivateUsage / MB,
@@ -1281,7 +1281,8 @@ class RtScene12 {
     if (recording_.on) recording_.notes += "the textures were opened again (a new size) during the recording; ";
 #endif
     if (const std::string pools = PoolsLine("the last set's end"); !pools.empty()) {
-      slow_report_ += std::format("{}{}\n{}", slow_report_.empty() ? "" : "\n", pools, MemoryLine(memory_adapter_.Get(), "the last set's end"));
+      slow_report_ += std::format("{}{}\n{}", slow_report_.empty() ? "" : "\n", pools,
+                                  MemoryLine(memory_adapter_.Get(), "ray tracing's next open"));
     }
     Close();
     if (!device_) return false;
@@ -3248,10 +3249,11 @@ class RtScene12 {
     return HashBytes(std::as_bytes(std::span(parts)));
   }
 
-  // The CPU state a reset gives back beside the fields: each static mesh's last drawn frame and moved flag, each NRD
-  // denoiser's last frame's fields and use.
+  // The CPU state a reset gives back beside the fields: each static mesh's last drawn frame and moved flag, the soft
+  // shadows' rays' last use, each NRD denoiser's last frame's fields and use.
   struct Objects {
     std::vector<std::tuple<uint64_t, uint32_t, bool>> meshes;
+    uint32_t sun_rays_used = 0;
 #if defined(RENODX_NRD)
     std::array<std::optional<std::pair<Nrd12::Kept, uint32_t>>, 4> nrd;
 #endif
@@ -3267,6 +3269,7 @@ class RtScene12 {
     units_refits_ = 0;
     Objects objects;
     for (const auto& [key, mesh] : meshes_) objects.meshes.emplace_back(key, mesh.drawn_frame, mesh.moved);
+    objects.sun_rays_used = sun_rays_used_;
 #if defined(RENODX_NRD)
     for (size_t signal = 0; signal < NrdSignals().size(); ++signal) {
       const NrdSignal& nrd = *NrdSignals()[signal];
@@ -3286,6 +3289,7 @@ class RtScene12 {
       mesh.drawn_frame = shifted(drawn_frame);
       mesh.moved = moved;
     }
+    sun_rays_used_ = shifted(objects.sun_rays_used);
 #if defined(RENODX_NRD)
     for (size_t signal = 0; signal < NrdSignals().size(); ++signal) {
       NrdSignal& nrd = *NrdSignals()[signal];
@@ -7080,8 +7084,8 @@ class RtScene12 {
       trace_positions_slice_ = NO_SLICE;
     }
     if (water_positions_ && unused(HISTORY_WATER)) release("water's positions", {std::addressof(water_positions_)}, {});
-    // The soft shadows' rays by their last filtered trace (no history kind: history_used_ is recorded): Ray Reconstruction
-    // filters none after its set's first traced frame.
+    // The soft shadows' rays by their last filtered trace (no history kind: history_used_ is recorded; the resident's reset
+    // shifts it): Ray Reconstruction filters none after its set's first traced frame.
     if (sun_rays_ && sun_rays_used_ + HISTORY_FRAMES < frame) {
       release("soft shadows' rays", {std::addressof(sun_rays_)}, {SUN_RAYS});
     }
@@ -9177,6 +9181,12 @@ class RtScene12 {
         slow_report_ += std::format("{}[TW ray tracing] NRD SIGMA held at the set's first traced frame (before Ray Reconstruction's first answer): "
                                     "the built-in soft-shadow filter there.",
                                     slow_report_.empty() ? "" : "\n");
+#if defined(RENODX_RECORDER)
+        // The hold is main.cpp's and not recorded: a play traces this frame with NRD SIGMA.
+        if (recording_.on) {
+          recording_.notes += "NRD SIGMA held at the set's first traced frame during the recording; ";
+        }
+#endif
       }
     }
 #endif
