@@ -1399,6 +1399,9 @@
           energy EXACT; but e7p seed 0 refused (no outputs), E7-P judge 6 / 13 + lift control 8 / 13 FAIL, furnace marks x2000
           (counting?), GPU busy line FormatError. u1o_ resumed to diagnose (read only on data) + give the same-seed re-run. Not
           merged. [ ] delete offer D:\RenoDX_refs\u1o_ (5.6 GB, over its 4 GB plan) after the verdict.
+        - [x] fx6_ DONE 12-01 (R-042, R-200, R-466, R-597): bf1_ f2edcde07 overflow skip; a2c2_ 322dc3750 census text -> MERGED;
+          bf2_ b41bd231a rewraps (shared_mutex kept: CXX_STYLE.md); bf5_ 1c5f99008 CHECK open <= 12. All built / tests PASS.
+          bf1_ / bf2_ / bf3_ / bf5_ now wait only for tonight's runs + ATN's eye (R-598).
 ## Working with ATN
 - Very short answers, short code comments. Deliver changed files as a zip in `C:\Users\arshi\Downloads` (game folder
   at the zip root). Never push upstream. ATN tests in game and sends `ReShade.log` (next to `Ryse.exe`).
