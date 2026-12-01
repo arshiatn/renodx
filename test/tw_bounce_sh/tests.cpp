@@ -1,7 +1,7 @@
 // Directional Light Bounce (S1a: twattila/bitmask_sh.hlsli and the light_bounce_*.hlsli passes): shg_ design section 8's
 // V1, items 1-6, on the GPU. Attila's passes built as its _sh entries build them with Directional Light Bounce
 // (LIGHT_BOUNCE_DIRECTIONAL: "on" below), drawn as light_bounce.hpp draws them, on a synthetic G-buffer and camera (view
-// space = world space, the camera at the origin looking along +z; depth buffer value 1 / z):
+// space = world space, the camera at the origin looking along +z; depth buffer value 1 / z), every scene at 3840 x 2160:
 //   1 row off: every add-on's built Light Bounce shaders against the builds before (their code; dcl_temps before / after
 //     and with the define), the _sh builds Attila's 8 alone, each the define's code; Attila's chain with the define and
 //     the row off against the build before: every target's bits; the row on: they differ (CONTROL).
@@ -14,7 +14,9 @@
 //     them, the resolve (32 static frames) -> denoiser (off; beta 0 / 0.5 / 1) -> apply against the exact per-pixel F:
 //     mean shift, error, detail, beside the scalar (the row off); the helper's pinned form (A 0, g 1.2 m1) after a
 //     wide filter and its rewrite (NRD and rt_nrd_finish's stand-in), denoiser off (B2 / B4's chain). Picks beta at
-//     b = 4, m 0.35 (the largest within 1%; none: 0, numbers printed as look-risk).
+//     b = 4, m 0.35 (the largest within 1%; none: 0, numbers printed as look-risk). The quadrature and the wide filter
+//     on the GPU, each against the CPU in doubles at 256 points; the statistics over every 15th pixel each way (36,864,
+//     9 x the 64 x 64 patch's), every pixel's output checked finite.
 //   5 the rewrite last: a history with another g and Y: after the resolve and after the denoiser Y(n0) = Y0.
 //   6 bumpy normals (Full scalar vs Quarter scalar and Quarter + SH, printed); guards: rgb0 0, huge g, back-facing pixel
 //     normals, grazing light (the gain cap), a thin pole in front of the lit wall (the trace exact at n0); the _ms
@@ -56,6 +58,11 @@ namespace {
 constexpr double PI = std::numbers::pi;
 constexpr UINT SAMPLES = 4;          // the _ms G-buffer's
 constexpr double FOV_TAN = 0.57735;  // tan(30 degrees): a 60-degree vertical field of view
+// Every scene's screen: the display's. The passes' kernels are in trace texels (the denoiser's disk of 2.5, the
+// Checkerboard's 16 x 16 blocks) and the normal maps' detail in pixels, as in the game: those stay, the scenes are the
+// same in screen fractions (the room by its rays, the patches' charts by their rows and columns).
+constexpr UINT WIDTH = 3840;
+constexpr UINT HEIGHT = 2160;
 
 ComPtr<ID3D11Device> device;
 ComPtr<ID3D11DeviceContext> context;
@@ -90,6 +97,11 @@ V3 Unit(V3 a) {
 }
 // The fields' frame (z the plane's normal toward the camera, y down the rows) to view space and back (its own inverse).
 V3 ToView(V3 a) { return {a.x, -a.y, -a.z}; }
+std::vector<V3> ToView(const std::vector<V3>& normals) {
+  std::vector<V3> turned(normals.size());
+  for (size_t i = 0; i < normals.size(); ++i) turned[i] = ToView(normals[i]);
+  return turned;
+}
 double Luminance(const std::array<double, 3>& rgb) { return (0.25 * rgb[0]) + (0.5 * rgb[1]) + (0.25 * rgb[2]); }
 double Luminance(const std::array<float, 4>& rgb) { return (0.25 * rgb[0]) + (0.5 * rgb[1]) + (0.25 * rgb[2]); }
 
@@ -281,7 +293,10 @@ std::vector<std::array<uint32_t, 4>> ReadBack(const Texture& from, UINT level = 
   device->CreateTexture2D(&desc, nullptr, &staging);
   context->CopySubresourceRegion(staging.Get(), 0, 0, 0, 0, source.Get(), subresource, nullptr);
   D3D11_MAPPED_SUBRESOURCE mapped = {};
-  context->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &mapped);
+  if (const HRESULT mapped_result = context->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &mapped); FAILED(mapped_result)) {
+    std::printf("texture %u x %u format %d not read back (Map 0x%08lX)\n", width, height, from.format, static_cast<unsigned long>(mapped_result));
+    std::exit(4);
+  }
   const UINT bytes = TexelBytes(from.format);
   const bool halves = (from.format == DXGI_FORMAT_R16G16B16A16_FLOAT || from.format == DXGI_FORMAT_R16_FLOAT);
   std::vector<std::array<uint32_t, 4>> texels(size_t{width} * height);
@@ -430,23 +445,29 @@ std::vector<V3> NormalMap(uint64_t seed, UINT width, UINT height, double strengt
   std::normal_distribution<double> normal(0, 1);
   std::vector<double> heights(size_t{width} * height);
   for (double& h : heights) h = normal(rng);
+  // The Gaussian in its two axes (the same filter, a 4K map in a second).
   const int radius = static_cast<int>(std::ceil(4 * correlation));
-  std::vector<double> smooth(heights.size());
+  std::vector<double> kernel;
   double kernel_sum = 0;
-  for (int dy = -radius; dy <= radius; ++dy) {
-    for (int dx = -radius; dx <= radius; ++dx) kernel_sum += std::exp(-((dx * dx) + (dy * dy)) / (2 * correlation * correlation));
+  for (int d = -radius; d <= radius; ++d) {
+    kernel.push_back(std::exp(-(d * d) / (2 * correlation * correlation)));
+    kernel_sum += kernel.back();
   }
   const int w = static_cast<int>(width);
   const int h = static_cast<int>(height);
+  std::vector<double> across(heights.size());
   for (int y = 0; y < h; ++y) {
     for (int x = 0; x < w; ++x) {
       double sum = 0;
-      for (int dy = -radius; dy <= radius; ++dy) {
-        for (int dx = -radius; dx <= radius; ++dx) {
-          sum += heights[(size_t(((y + dy) % h + h) % h) * width) + size_t(((x + dx) % w + w) % w)]
-                 * std::exp(-((dx * dx) + (dy * dy)) / (2 * correlation * correlation));
-        }
-      }
+      for (int d = -radius; d <= radius; ++d) sum += heights[(size_t(y) * width) + size_t(((x + d) % w + w) % w)] * kernel[d + radius];
+      across[(size_t(y) * width) + x] = sum / kernel_sum;
+    }
+  }
+  std::vector<double> smooth(heights.size());
+  for (int y = 0; y < h; ++y) {
+    for (int x = 0; x < w; ++x) {
+      double sum = 0;
+      for (int d = -radius; d <= radius; ++d) sum += across[(size_t(((y + d) % h + h) % h) * width) + x] * kernel[d + radius];
       smooth[(size_t(y) * width) + x] = sum / kernel_sum;
     }
   }
@@ -527,8 +548,8 @@ Scene Room(UINT width, UINT height, double bump, bool pole) {
 }
 
 // A plane facing the camera (z 4) with each pixel's normal from `normals` (the fields' frame); white, unlit.
-Scene Patch(UINT size, const std::vector<V3>& normals) {
-  Scene scene = Blank(size, size);
+Scene Patch(UINT width, UINT height, const std::vector<V3>& normals) {
+  Scene scene = Blank(width, height);
   for (size_t i = 0; i < normals.size(); ++i) SetPixel(&scene, i, ToView(normals[i]), {0.f, 0.f, 0.f}, 1.f, 4, 0);
   return scene;
 }
@@ -860,27 +881,120 @@ struct Moments {
   V3 m1;
 };
 
-Moments Project(const Field& field, V3 n) {
-  Moments moments;
-  for (size_t k = 0; k < field.direction.size(); ++k) {
-    const double c = Dot(n, field.direction[k]);
-    if (c <= 0) continue;
-    for (size_t channel = 0; channel < 3; ++channel) moments.f0[channel] += field.radiance[k][channel] * c;
-    moments.c0 += field.y[k];
-    moments.c1 = moments.c1 + (field.direction[k] * field.y[k]);
-    moments.m1 = moments.m1 + (field.direction[k] * (field.y[k] * c));
+// A structured buffer of float4s (`data`: its contents, else zeros) with its views and a staging copy for reading back.
+struct GpuBuffer {
+  ComPtr<ID3D11Buffer> buffer;
+  ComPtr<ID3D11Buffer> staging;
+  ComPtr<ID3D11ShaderResourceView> srv;
+  ComPtr<ID3D11UnorderedAccessView> uav;
+};
+
+GpuBuffer MakeBuffer(size_t count, const std::vector<std::array<float, 4>>* data = nullptr) {
+  GpuBuffer made;
+  const auto bytes = static_cast<UINT>(count * 16);
+  const D3D11_BUFFER_DESC desc = {bytes, D3D11_USAGE_DEFAULT, D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS, 0,
+                                  D3D11_RESOURCE_MISC_BUFFER_STRUCTURED, 16};
+  const std::vector<std::array<float, 4>> zeros((data == nullptr) ? count : 0);
+  const D3D11_SUBRESOURCE_DATA init = {(data != nullptr) ? data->data() : zeros.data(), 0, 0};
+  const D3D11_BUFFER_DESC staging_desc = {bytes, D3D11_USAGE_STAGING, 0, D3D11_CPU_ACCESS_READ, 0, 0};
+  if (FAILED(device->CreateBuffer(&desc, &init, &made.buffer)) || FAILED(device->CreateShaderResourceView(made.buffer.Get(), nullptr, &made.srv))
+      || FAILED(device->CreateUnorderedAccessView(made.buffer.Get(), nullptr, &made.uav))
+      || FAILED(device->CreateBuffer(&staging_desc, nullptr, &made.staging))) {
+    std::printf("buffer of %zu float4s not made\n", count);
+    std::exit(4);
   }
-  for (double& channel : moments.f0) channel *= field.dw / PI;
-  moments.c0 *= field.dw / (4 * PI);
-  moments.c1 = moments.c1 * (field.dw / (2 * PI));
-  moments.m1 = moments.m1 * (field.dw / PI);
-  return moments;
+  return made;
 }
 
-double Truth(const Field& field, V3 n) {
-  double sum = 0;
-  for (size_t k = 0; k < field.direction.size(); ++k) sum += field.y[k] * std::max(0.0, Dot(n, field.direction[k]));
-  return sum * field.dw / PI;
+std::vector<std::array<float, 4>> ReadBuffer(const GpuBuffer& from, size_t count) {
+  context->CopyResource(from.staging.Get(), from.buffer.Get());
+  D3D11_MAPPED_SUBRESOURCE mapped = {};
+  if (const HRESULT mapped_result = context->Map(from.staging.Get(), 0, D3D11_MAP_READ, 0, &mapped); FAILED(mapped_result)) {
+    std::printf("buffer of %zu float4s not read back (Map 0x%08lX)\n", count, static_cast<unsigned long>(mapped_result));
+    std::exit(4);
+  }
+  std::vector<std::array<float, 4>> values(count);
+  std::memcpy(values.data(), mapped.pData, count * 16);
+  context->Unmap(from.staging.Get(), 0);
+  return values;
+}
+
+void Dispatch(ID3D11ComputeShader* shader, const std::vector<ID3D11ShaderResourceView*>& views, const std::vector<ID3D11UnorderedAccessView*>& outputs,
+              UINT groups_x, UINT groups_y) {
+  context->CSSetShader(shader, nullptr, 0);
+  context->CSSetShaderResources(0, static_cast<UINT>(views.size()), views.data());
+  context->CSSetUnorderedAccessViews(0, static_cast<UINT>(outputs.size()), outputs.data(), nullptr);
+  context->CSSetConstantBuffers(0, 1, constant_buffers[0].GetAddressOf());
+  context->Dispatch(groups_x, groups_y, 1);
+  const std::vector<ID3D11ShaderResourceView*> no_views(views.size());
+  const std::vector<ID3D11UnorderedAccessView*> no_outputs(outputs.size());
+  context->CSSetShaderResources(0, static_cast<UINT>(no_views.size()), no_views.data());
+  context->CSSetUnorderedAccessViews(0, static_cast<UINT>(no_outputs.size()), no_outputs.data(), nullptr);
+}
+
+// The test's quadrature on the GPU (PROJECT: each normal a thread, the field's directions summed in floats; 4K's texels
+// and pixels are too many for the CPU).
+ComPtr<ID3D11ComputeShader> project;
+constexpr const char* PROJECT = R"(
+StructuredBuffer<float4> t_directions : register(t0);  // xyz, Y
+StructuredBuffer<float4> t_radiance : register(t1);    // rgb
+StructuredBuffer<float4> t_normals : register(t2);
+RWStructuredBuffer<float4> u_light : register(u0);     // F0 rgb, c0
+RWStructuredBuffer<float4> u_c1 : register(u1);
+RWStructuredBuffer<float4> u_m1 : register(u2);
+cbuffer project : register(b0) { uint directions; uint normals; float dw; }
+[numthreads(64, 1, 1)]
+void main(uint index : SV_DispatchThreadID) {
+  if (index >= normals) return;
+  const float3 n = t_normals[index].xyz;
+  float3 f0 = 0.f;
+  float c0 = 0.f;
+  float3 c1 = 0.f;
+  float3 m1 = 0.f;
+  for (uint k = 0u; k < directions; ++k) {
+    const float4 d = t_directions[k];
+    const float c = dot(n, d.xyz);
+    if (c <= 0.f) continue;
+    f0 += t_radiance[k].rgb * c;
+    c0 += d.w;
+    c1 += d.xyz * d.w;
+    m1 += d.xyz * (d.w * c);
+  }
+  const float pi = 3.14159265f;
+  u_light[index] = float4(f0 * (dw / pi), c0 * (dw / (4.f * pi)));
+  u_c1[index] = float4(c1 * (dw / (2.f * pi)), 0.f);
+  u_m1[index] = float4(m1 * (dw / pi), 0.f);
+}
+)";
+
+// At each of `normals` (the fields' frame): F0, c0, c1, m1 (Truth: Y(F0), the cosine-weighted Y above n's horizon).
+std::vector<Moments> Project(const Field& field, const std::vector<V3>& normals) {
+  std::vector<std::array<float, 4>> directions(field.direction.size());
+  std::vector<std::array<float, 4>> radiance(field.direction.size());
+  for (size_t k = 0; k < directions.size(); ++k) {
+    directions[k] = {static_cast<float>(field.direction[k].x), static_cast<float>(field.direction[k].y), static_cast<float>(field.direction[k].z),
+                     static_cast<float>(field.y[k])};
+    radiance[k] = {static_cast<float>(field.radiance[k][0]), static_cast<float>(field.radiance[k][1]), static_cast<float>(field.radiance[k][2]), 0.f};
+  }
+  std::vector<std::array<float, 4>> at(normals.size());
+  for (size_t i = 0; i < normals.size(); ++i) at[i] = {static_cast<float>(normals[i].x), static_cast<float>(normals[i].y), static_cast<float>(normals[i].z), 0.f};
+  const GpuBuffer direction_buffer = MakeBuffer(directions.size(), &directions);
+  const GpuBuffer radiance_buffer = MakeBuffer(radiance.size(), &radiance);
+  const GpuBuffer normal_buffer = MakeBuffer(at.size(), &at);
+  const std::array<GpuBuffer, 3> outputs = {MakeBuffer(at.size()), MakeBuffer(at.size()), MakeBuffer(at.size())};
+  const std::array<uint32_t, 4> constants = {static_cast<uint32_t>(directions.size()), static_cast<uint32_t>(at.size()),
+                                             std::bit_cast<uint32_t>(static_cast<float>(field.dw)), 0};
+  SetConstants(0, constants.data(), sizeof(constants));
+  Dispatch(project.Get(), {direction_buffer.srv.Get(), radiance_buffer.srv.Get(), normal_buffer.srv.Get()},
+           {outputs[0].uav.Get(), outputs[1].uav.Get(), outputs[2].uav.Get()}, static_cast<UINT>((at.size() + 63) / 64), 1);
+  const auto light = ReadBuffer(outputs[0], at.size());
+  const auto c1 = ReadBuffer(outputs[1], at.size());
+  const auto m1 = ReadBuffer(outputs[2], at.size());
+  std::vector<Moments> moments(at.size());
+  for (size_t i = 0; i < moments.size(); ++i) {
+    moments[i] = {.f0 = {light[i][0], light[i][1], light[i][2]}, .c0 = light[i][3], .c1 = {c1[i][0], c1[i][1], c1[i][2]}, .m1 = {m1[i][0], m1[i][1], m1[i][2]}};
+  }
+  return moments;
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -1011,7 +1125,7 @@ void RowOff(const Passes& before, const Passes& on, const std::array<std::vector
 
   // Attila's passes with the define, the row off, against the build before: a bumpy room with the pole, Half, 3 frames
   // with Checkerboard, Multi-Bounce, Back-Face Rejection and the denoiser; then the _ms builds.
-  const Scene scene = Room(96, 64, 0.35, true);
+  const Scene scene = Room(WIDTH, HEIGHT, 0.35, true);
   struct Run {
     Chain chain;
     std::vector<size_t> differing;
@@ -1067,7 +1181,7 @@ std::vector<V3> TexelNormals(const Chain& chain) {
 // trace: printed).
 void FlatRoom(const Passes& on) {
   std::printf("\n== 2. Flat room, Quarter, the real trace: on vs off where pixel normal = trace normal\n");
-  const Scene scene = Room(192, 128, 0, false);
+  const Scene scene = Room(WIDTH, HEIGHT, 0, false);
   constexpr UINT SCALE = 4;
   std::vector<double> results[2];
   std::vector<Chain> chains;
@@ -1161,19 +1275,29 @@ std::array<float, 4> Float4(V3 v, double w) {
   return {static_cast<float>(v.x), static_cast<float>(v.y), static_cast<float>(v.z), static_cast<float>(w)};
 }
 
+// Inject's inputs from each texel's moments: the light F0 (rgb), and c1 (view space) with c0.
+std::pair<std::vector<std::array<float, 4>>, std::vector<std::array<float, 4>>> InjectedMoments(const std::vector<Moments>& moments) {
+  std::vector<std::array<float, 4>> light(moments.size());
+  std::vector<std::array<float, 4>> stored(moments.size());
+  for (size_t t = 0; t < moments.size(); ++t) {
+    light[t] = {static_cast<float>(moments[t].f0[0]), static_cast<float>(moments[t].f0[1]), static_cast<float>(moments[t].f0[2]), 0.f};
+    stored[t] = Float4(ToView(moments[t].c1), moments[t].c0);
+  }
+  return {light, stored};
+}
+
 // Item 3: the uniform sky at tilted pixel normals.
 void UniformSky(const Passes& on) {
   std::printf("\n== 3. Uniform sky injected (c0 0.5, c1 n0 / 2, Y0 1), pixel normals tilted 15-75 degrees off n0\n");
-  constexpr UINT SIZE = 64;
-  std::vector<V3> normals(size_t{SIZE} * SIZE);
-  for (UINT y = 0; y < SIZE; ++y) {
-    for (UINT x = 0; x < SIZE; ++x) {
-      const double tilt = (15.0 + (15.0 * (y * 5 / SIZE))) * PI / 180;
-      const double azimuth = 2 * PI * (x + 0.5) / SIZE;
-      normals[(size_t{y} * SIZE) + x] = {std::sin(tilt) * std::cos(azimuth), std::sin(tilt) * std::sin(azimuth), std::cos(tilt)};
+  std::vector<V3> normals(size_t{WIDTH} * HEIGHT);
+  for (UINT y = 0; y < HEIGHT; ++y) {
+    for (UINT x = 0; x < WIDTH; ++x) {
+      const double tilt = (15.0 + (15.0 * (y * 5 / HEIGHT))) * PI / 180;
+      const double azimuth = 2 * PI * (x + 0.5) / WIDTH;
+      normals[(size_t{y} * WIDTH) + x] = {std::sin(tilt) * std::cos(azimuth), std::sin(tilt) * std::sin(azimuth), std::cos(tilt)};
     }
   }
-  const Scene scene = Patch(SIZE, normals);
+  const Scene scene = Patch(WIDTH, HEIGHT, normals);
   for (int denoise = 0; denoise <= 1; ++denoise) {
     Chain chain = MakeChain(scene, 2);
     chain.sh = true;
@@ -1189,9 +1313,9 @@ void UniformSky(const Passes& on) {
     double most = 0;
     std::array<double, 5> band_most = {};
     size_t away = 0;
-    for (UINT y = 0; y < SIZE; ++y) {
-      for (UINT x = 0; x < SIZE; ++x) {
-        const size_t i = (size_t{y} * SIZE) + x;
+    for (UINT y = 0; y < HEIGHT; ++y) {
+      for (UINT x = 0; x < WIDTH; ++x) {
+        const size_t i = (size_t{y} * WIDTH) + x;
         const V3 position = Position(scene.camera, x, y, 0.25);
         const V3 n = Facing(ToView(normals[i]), position);
         // Turned toward the view past 90 degrees from n0 (grazing at the patch's sides): the bounce as without it.
@@ -1200,7 +1324,7 @@ void UniformSky(const Passes& on) {
         away += (cosine > 0) ? 0 : 1;
         const double error = std::abs(Luminance(output[i]) - expected) / expected;
         most = std::max(most, error);
-        band_most[y * 5 / SIZE] = std::max(band_most[y * 5 / SIZE], error);
+        band_most[y * 5 / HEIGHT] = std::max(band_most[y * 5 / HEIGHT], error);
       }
     }
     Verdict(most <= 2e-3,
@@ -1239,49 +1363,140 @@ std::string ConfigName(size_t config) {
 struct ChainResult {
   std::array<Stats, CONFIGS> stats;
   bool finite = true;
+  double truth_worst = 0;   // the GPU's float truth against the sums in doubles (256 normals a field)
+  double filter_worst = 0;  // the GPU's wide filter against the same sums in doubles (256 texels a filter)
 };
+
+// Item 4's statistics: every 15th pixel each way (a 15 x 15 block's centre: 256 x 144 = 36,864 samples, 9 times the
+// 64 x 64 patch's 4,096 pixels at the first size), gathered on the GPU (GATHER) with the whole output's finite check.
+constexpr UINT STAT_STRIDE = 15;
+constexpr UINT STAT_COLUMNS = WIDTH / STAT_STRIDE;
+constexpr UINT STAT_SAMPLES = STAT_COLUMNS * (HEIGHT / STAT_STRIDE);
+ComPtr<ID3D11ComputeShader> gather;
+constexpr const char* GATHER = R"(
+Texture2D<float4> t_output : register(t0);
+RWStructuredBuffer<float4> u_samples : register(u0);
+RWStructuredBuffer<uint4> u_non_finite : register(u1);
+[numthreads(8, 8, 1)]
+void main(uint2 pixel : SV_DispatchThreadID) {
+  uint width, height;
+  t_output.GetDimensions(width, height);
+  if (any(pixel >= uint2(width, height))) return;
+  const float4 value = t_output.Load(int3(pixel, 0));
+  if (!all(isfinite(value.rgb))) InterlockedAdd(u_non_finite[0].x, 1u);
+  if (all(pixel % STRIDE == STRIDE / 2u)) u_samples[(pixel.y / STRIDE) * (width / STRIDE) + (pixel.x / STRIDE)] = value;
+}
+)";
+
+// Item 4's helper filter on the GPU (WIDE_FILTER, a thread a texel, floats): rgb0 and g = 1.2 m1 averaged over the
+// texels within the radius by their Gaussian (`t_spatial` by offset, 0 outside) x the normals' facing^8.
+ComPtr<ID3D11ComputeShader> wide_filter;
+constexpr const char* WIDE_FILTER = R"(
+StructuredBuffer<float4> t_normals : register(t0);  // n0, view space
+StructuredBuffer<float4> t_light : register(t1);    // F0 rgb
+StructuredBuffer<float4> t_m1 : register(t2);       // m1, view space
+StructuredBuffer<float4> t_spatial : register(t3);  // x: the Gaussian by offset, (2 reach + 1)^2
+RWStructuredBuffer<float4> u_light : register(u0);
+RWStructuredBuffer<float4> u_g : register(u1);
+cbuffer wide_filter : register(b0) { uint width; uint height; int reach; }
+[numthreads(8, 8, 1)]
+void main(uint2 texel : SV_DispatchThreadID) {
+  if (any(texel >= uint2(width, height))) return;
+  const uint t = (texel.y * width) + texel.x;
+  const float3 n = t_normals[t].xyz;
+  const int side = (2 * reach) + 1;
+  float3 rgb = 0.f;
+  float3 g = 0.f;
+  float weights = 0.f;
+  for (int dy = -reach; dy <= reach; ++dy) {
+    const int jy = int(texel.y) + dy;
+    if (jy < 0 || jy >= int(height)) continue;
+    for (int dx = -reach; dx <= reach; ++dx) {
+      const int jx = int(texel.x) + dx;
+      const float spatial = t_spatial[((dy + reach) * side) + dx + reach].x;
+      if (jx < 0 || jx >= int(width) || spatial == 0.f) continue;
+      const uint j = (uint(jy) * width) + uint(jx);
+      const float facing = max(dot(n, t_normals[j].xyz), 0.f);
+      const float facing4 = facing * facing * facing * facing;
+      const float weight = spatial * facing4 * facing4;
+      rgb += t_light[j].rgb * weight;
+      g += t_m1[j].xyz * (1.2f * weight);
+      weights += weight;
+    }
+  }
+  u_light[t] = float4(rgb / weights, 0.f);
+  u_g[t] = float4(g / weights, 0.f);
+}
+)";
 
 // Item 4: the chain check, one normal map strength and block size.
 ChainResult ChainCheck(const Passes& on, double strength, UINT scale, const std::vector<Field>& fields) {
-  constexpr UINT SIZE = 64;
-  const auto normals = NormalMap(static_cast<uint64_t>(std::lround(strength * 1000)), SIZE, SIZE, strength, 1.5);
-  const Scene scene = Patch(SIZE, normals);
+  const auto normals = NormalMap(static_cast<uint64_t>(std::lround(strength * 1000)), WIDTH, HEIGHT, strength, 1.5);
+  const Scene scene = Patch(WIDTH, HEIGHT, normals);
   Chain chain = MakeChain(scene, scale);
   chain.sh = true;
   chain.lb.directional = 1.f;
   PrepareStep(chain, on, false);
   const auto n0 = TexelNormals(chain);
+  const auto n0_in_fields = ToView(n0);
   const size_t texels = n0.size();
-  // The texels' centres in pixels, for the helper's wide filter.
-  std::vector<std::array<double, 2>> centre(texels);
-  for (size_t t = 0; t < texels; ++t) {
-    centre[t] = {(static_cast<double>(t % chain.trace_width) + 0.5) * scale, (static_cast<double>(t / chain.trace_width) + 0.5) * scale};
+  const UINT tw = chain.trace_width;
+  const UINT th = chain.trace_height;
+  // The sampled pixels and their normals.
+  std::vector<size_t> sampled(STAT_SAMPLES);
+  std::vector<V3> sampled_normals(STAT_SAMPLES);
+  for (size_t s = 0; s < STAT_SAMPLES; ++s) {
+    sampled[s] = (((s / STAT_COLUMNS * STAT_STRIDE) + (STAT_STRIDE / 2)) * WIDTH) + (s % STAT_COLUMNS * STAT_STRIDE) + (STAT_STRIDE / 2);
+    sampled_normals[s] = normals[sampled[s]];
   }
+  const GpuBuffer samples = MakeBuffer(STAT_SAMPLES);
+  const GpuBuffer non_finite = MakeBuffer(1);
+  std::vector<std::array<float, 4>> n0_floats(texels);
+  for (size_t t = 0; t < texels; ++t) n0_floats[t] = Float4(n0[t], 0);
+  const GpuBuffer n0_buffer = MakeBuffer(texels, &n0_floats);
+  const std::array<GpuBuffer, 2> filtered = {MakeBuffer(texels), MakeBuffer(texels)};
+  // The spot checks' 256 sampled normals and 256 texels, evenly through the rows.
+  constexpr size_t SPOTS = 256;
   ChainResult result;
   for (const Field& field : fields) {
-    std::vector<double> truth(normals.size());
-    for (size_t i = 0; i < normals.size(); ++i) truth[i] = Truth(field, normals[i]);
-    std::vector<Moments> moments(texels);
-    for (size_t t = 0; t < texels; ++t) moments[t] = Project(field, ToView(n0[t]));
-    std::vector<std::array<float, 4>> light(texels);
-    std::vector<std::array<float, 4>> stored(texels);
-    for (size_t t = 0; t < texels; ++t) {
-      light[t] = {static_cast<float>(moments[t].f0[0]), static_cast<float>(moments[t].f0[1]), static_cast<float>(moments[t].f0[2]), 0.f};
-      stored[t] = Float4(ToView(moments[t].c1), moments[t].c0);
+    std::vector<double> truth(STAT_SAMPLES);
+    const auto at_samples = Project(field, sampled_normals);
+    for (size_t s = 0; s < STAT_SAMPLES; ++s) truth[s] = Luminance(at_samples[s].f0);
+    // The GPU's float truth against the base's CPU Truth (Y x the cosine summed in doubles), relative to their mean.
+    double truth_error = 0;
+    double truth_mean = 0;
+    for (size_t k = 0; k < SPOTS; ++k) {
+      const size_t s = (k * (STAT_SAMPLES / SPOTS)) + (STAT_SAMPLES / SPOTS / 2);
+      double sum = 0;
+      for (size_t d = 0; d < field.direction.size(); ++d) sum += field.y[d] * std::max(0.0, Dot(sampled_normals[s], field.direction[d]));
+      const double cpu_truth = sum * field.dw / PI;
+      truth_error = std::max(truth_error, std::abs(truth[s] - cpu_truth));
+      truth_mean += cpu_truth / SPOTS;
     }
+    if (truth_mean > 1e-9) result.truth_worst = std::max(result.truth_worst, truth_error / truth_mean);
+    const auto moments = Project(field, n0_in_fields);
+    const auto [light, stored] = InjectedMoments(moments);
+    std::vector<std::array<float, 4>> m1_in_view(texels);
+    for (size_t t = 0; t < texels; ++t) m1_in_view[t] = Float4(ToView(moments[t].m1), 0);
+    const GpuBuffer light_buffer = MakeBuffer(texels, &light);
+    const GpuBuffer m1_buffer = MakeBuffer(texels, &m1_in_view);
     const auto measure = [&](size_t config, bool denoised, float directional, float beta) {
       chain.lb.directional = directional;
       chain.lb.transport = beta;
       if (denoised) DenoiseStep(chain, on);
       ApplyStep(chain, on, denoised);
-      result.stats[config].Add(OutputLuminance(chain, &result.finite), truth);
+      Dispatch(gather.Get(), {chain.output.srv.Get()}, {samples.uav.Get(), non_finite.uav.Get()}, (WIDTH + 7) / 8, (HEIGHT + 7) / 8);
+      const auto values = ReadBuffer(samples, STAT_SAMPLES);
+      std::vector<double> estimate(STAT_SAMPLES);
+      for (size_t s = 0; s < STAT_SAMPLES; ++s) estimate[s] = Luminance(values[s]);
+      result.stats[config].Add(estimate, truth);
     };
     // Each pixel from its own texel's form (bitmask_sh.hlsli BitmaskShFromMoments with the memo; the apply's gain).
-    std::vector<double> own(normals.size());
-    for (size_t i = 0; i < normals.size(); ++i) {
-      const UINT x = static_cast<UINT>(i % SIZE);
-      const UINT y = static_cast<UINT>(i / SIZE);
-      const size_t t = (size_t{y / scale} * chain.trace_width) + (x / scale);
+    std::vector<double> own(STAT_SAMPLES);
+    for (size_t s = 0; s < STAT_SAMPLES; ++s) {
+      const UINT x = static_cast<UINT>(sampled[s] % WIDTH);
+      const UINT y = static_cast<UINT>(sampled[s] / WIDTH);
+      const size_t t = (size_t{y / scale} * tw) + (x / scale);
       const V3 c1 = ToView(moments[t].c1);
       const double c0 = moments[t].c0;
       const double y0 = Luminance(moments[t].f0);
@@ -1295,8 +1510,8 @@ ChainResult ChainCheck(const Passes& on, double strength, UINT scale, const std:
       };
       const V3 g = c1 + (n0[t] * (1.5 * (y0 - (c0 + Dot(c1, n0[t]) + zonal_term(c1, n0[t])))));
       const double w = Dot(g, n0[t]) + zonal_term(g, n0[t]);
-      const V3 n = Facing(ToView(normals[i]), Position(scene.camera, x, y, 0.25));
-      own[i] = y0 * std::clamp((y0 - w + Dot(g, n) + zonal_term(g, n)) / std::max(y0, (0.01 * y0) + 1e-6), 0.0, 4.0);
+      const V3 n = Facing(ToView(sampled_normals[s]), Position(scene.camera, x, y, 0.25));
+      own[s] = y0 * std::clamp((y0 - w + Dot(g, n) + zonal_term(g, n)) / std::max(y0, (0.01 * y0) + 1e-6), 0.0, 4.0);
     }
     result.stats[OWN_TEXEL].Add(own, truth);
     ResetHistory(&chain);
@@ -1313,38 +1528,78 @@ ChainResult ChainCheck(const Passes& on, double strength, UINT scale, const std:
     // NRD replaces it).
     for (size_t index = 0; index < HELPER_RADII.size(); ++index) {
       const double radius = HELPER_RADII[index];
-      std::vector<std::array<float, 4>> filtered_light(texels);
-      std::vector<std::array<float, 4>> filtered_g(texels);
-      for (size_t t = 0; t < texels; ++t) {
+      // The texels whose centres lie within the radius: `reach` texels each way, their Gaussian by offset (0: outside).
+      const int reach = static_cast<int>(radius / scale);
+      const double sigma = std::max(radius / 2, 1e-3);
+      const int side = (2 * reach) + 1;
+      std::vector<double> spatial(static_cast<size_t>(side) * side);
+      for (int dy = -reach; dy <= reach; ++dy) {
+        for (int dx = -reach; dx <= reach; ++dx) {
+          const double d2 = static_cast<double>((dx * dx) + (dy * dy)) * scale * scale;
+          spatial[(static_cast<size_t>(dy + reach) * side) + dx + reach] = (d2 > (radius * radius) + 1e-9) ? 0 : std::exp(-d2 / (2 * sigma * sigma));
+        }
+      }
+      std::vector<std::array<float, 4>> spatial_floats(spatial.size());
+      for (size_t k = 0; k < spatial.size(); ++k) spatial_floats[k] = {static_cast<float>(spatial[k]), 0.f, 0.f, 0.f};
+      const GpuBuffer spatial_buffer = MakeBuffer(spatial_floats.size(), &spatial_floats);
+      const std::array<uint32_t, 4> filter_constants = {tw, th, static_cast<uint32_t>(reach), 0};
+      SetConstants(0, filter_constants.data(), sizeof(filter_constants));
+      Dispatch(wide_filter.Get(), {n0_buffer.srv.Get(), light_buffer.srv.Get(), m1_buffer.srv.Get(), spatial_buffer.srv.Get()},
+               {filtered[0].uav.Get(), filtered[1].uav.Get()}, (tw + 7) / 8, (th + 7) / 8);
+      const auto filtered_light = ReadBuffer(filtered[0], texels);
+      const auto filtered_g = ReadBuffer(filtered[1], texels);
+      // 256 texels of it against the same sums in doubles (the filter as it ran on the CPU before), relative to the
+      // texels' mean largest component.
+      double filter_error = 0;
+      double filter_mean = 0;
+      for (size_t k = 0; k < SPOTS; ++k) {
+        const size_t t = (k * (texels / SPOTS)) + (texels / SPOTS / 2);
+        const int ty = static_cast<int>(t / tw);
+        const int tx = static_cast<int>(t % tw);
         std::array<double, 3> rgb = {};
         V3 g;
         double weights = 0;
-        for (size_t j = 0; j < texels; ++j) {
-          const double dx = centre[j][0] - centre[t][0];
-          const double dy = centre[j][1] - centre[t][1];
-          const double d2 = (dx * dx) + (dy * dy);
-          if (d2 > (radius * radius) + 1e-9) continue;
-          const double sigma = std::max(radius / 2, 1e-3);
-          const double weight = std::exp(-d2 / (2 * sigma * sigma)) * std::pow(std::max(Dot(n0[t], n0[j]), 0.0), 8);
-          for (size_t c = 0; c < 3; ++c) rgb[c] += moments[j].f0[c] * weight;
-          g = g + (ToView(moments[j].m1) * (1.2 * weight));
-          weights += weight;
+        for (int dy = -reach; dy <= reach; ++dy) {
+          const int jy = ty + dy;
+          if (jy < 0 || jy >= static_cast<int>(th)) continue;
+          for (int dx = -reach; dx <= reach; ++dx) {
+            const int jx = tx + dx;
+            const double spatial_weight = spatial[(static_cast<size_t>(dy + reach) * side) + dx + reach];
+            if (jx < 0 || jx >= static_cast<int>(tw) || spatial_weight == 0) continue;
+            const size_t j = (static_cast<size_t>(jy) * tw) + jx;
+            const double facing = std::max(Dot(n0[t], n0[j]), 0.0);
+            const double facing4 = facing * facing * facing * facing;
+            const double weight = spatial_weight * facing4 * facing4;
+            for (size_t c = 0; c < 3; ++c) rgb[c] += moments[j].f0[c] * weight;
+            g = g + (ToView(moments[j].m1) * (1.2 * weight));
+            weights += weight;
+          }
         }
-        filtered_light[t] = {static_cast<float>(rgb[0] / weights), static_cast<float>(rgb[1] / weights), static_cast<float>(rgb[2] / weights), 0.f};
-        filtered_g[t] = Float4(g * (1 / weights), 0);
+        const std::array<double, 6> cpu = {rgb[0] / weights, rgb[1] / weights, rgb[2] / weights, g.x / weights, g.y / weights, g.z / weights};
+        const std::array<float, 6> gpu = {filtered_light[t][0], filtered_light[t][1], filtered_light[t][2], filtered_g[t][0], filtered_g[t][1],
+                                          filtered_g[t][2]};
+        double largest = 0;
+        for (size_t c = 0; c < cpu.size(); ++c) {
+          filter_error = std::max(filter_error, std::abs(gpu[c] - cpu[c]));
+          largest = std::max(largest, std::abs(cpu[c]));
+        }
+        filter_mean += largest / SPOTS;
       }
+      if (filter_mean > 1e-9) result.filter_worst = std::max(result.filter_worst, filter_error / filter_mean);
       ResetHistory(&chain);
       chain.lb.directional = 1.f;
       Inject(&chain, on, filtered_light, filtered_g, 2.f, 32);
       for (size_t beta = 0; beta < BETAS.size(); ++beta) measure(Helper(index, beta), false, 1.f, BETAS[beta]);
     }
   }
+  result.finite = std::bit_cast<uint32_t>(ReadBuffer(non_finite, 1)[0][0]) == 0;
   return result;
 }
 
 void ChainChecks(const Passes& on) {
   std::printf("\n== 4. Chain check: exact moments injected -> resolve (32 frames) -> denoiser -> apply vs the exact per-pixel F\n");
-  std::printf("     (mean over the fields of the brightness shift [min, max], error = RMSE / mean, detail = correlation)\n");
+  std::printf("     (mean over the fields of the brightness shift [min, max], error = RMSE / mean, detail = correlation; over\n");
+  std::printf("     %u pixels, every %u-th each way)\n", STAT_SAMPLES, STAT_STRIDE);
   std::vector<Field> fields;
   for (const char* name : {"cap10_e45", "wall_side", "corridor", "courtyard"}) fields.push_back(MakeField(name, {}));
   std::mt19937_64 rng(404);
@@ -1353,10 +1608,14 @@ void ChainChecks(const Passes& on) {
   std::array<double, 3> beta_shift = {};
   std::array<double, 3> helper_worst = {};
   bool finite = true;
+  double truth_worst = 0;
+  double filter_worst = 0;
   for (double strength : {0.15, 0.35, 0.6}) {
     for (UINT scale : {2u, 4u, 8u}) {
       const ChainResult result = ChainCheck(on, strength, scale, fields);
       finite = finite && result.finite;
+      truth_worst = std::max(truth_worst, result.truth_worst);
+      filter_worst = std::max(filter_worst, result.filter_worst);
       std::printf("   m %.2f, b %u%s\n", strength, scale, (strength > 0.5) ? " (printed, no pass rule)" : "");
       for (size_t c = 0; c < CONFIGS; ++c) {
         const Stats& stats = result.stats[c];
@@ -1377,6 +1636,11 @@ void ChainChecks(const Passes& on) {
     }
   }
   Verdict(finite, "  every output finite");
+  // Floats against doubles; the bar 1e-4 of the mean is under the shifts' printed 0.01 %.
+  Verdict(truth_worst <= 1e-4, "  the GPU's truth (floats) against the CPU's in doubles, 256 normals a field: largest %.2e of the mean (bar 1e-4)",
+          truth_worst);
+  Verdict(filter_worst <= 1e-4, "  the GPU's wide filter (floats) against the CPU's in doubles, 256 texels a filter: largest %.2e of the mean (bar 1e-4)",
+          filter_worst);
   std::printf("   beta at b 4, m 0.35 (denoiser on): shift %+.2f%% / %+.2f%% / %+.2f%% at 0 / 0.5 / 1 -> ", 100 * beta_shift[0],
               100 * beta_shift[1], 100 * beta_shift[2]);
   if (chosen >= 0) {
@@ -1392,8 +1656,7 @@ void ChainChecks(const Passes& on) {
 // Item 5: the rewrite last (a history with another g and Y).
 void RewriteOrder(const Passes& on) {
   std::printf("\n== 5. Rewrite last: Y(n0) = Y0 after the resolve and after the denoiser, the history's g and Y blended in\n");
-  constexpr UINT SIZE = 64;
-  const Scene scene = Patch(SIZE, std::vector<V3>(size_t{SIZE} * SIZE, V3{0, 0, 1}));
+  const Scene scene = Patch(WIDTH, HEIGHT, std::vector<V3>(size_t{WIDTH} * HEIGHT, V3{0, 0, 1}));
   Chain chain = MakeChain(scene, 2);
   chain.sh = true;
   chain.lb.directional = 1.f;
@@ -1406,14 +1669,7 @@ void RewriteOrder(const Passes& on) {
   }
   SetGeometry(&chain, tilted);
   const auto n0 = TexelNormals(chain);
-  const Field field = MakeField("cap10_e45", {});
-  std::vector<std::array<float, 4>> light(texels);
-  std::vector<std::array<float, 4>> moments(texels);
-  for (size_t t = 0; t < texels; ++t) {
-    const Moments m = Project(field, ToView(n0[t]));
-    light[t] = {static_cast<float>(m.f0[0]), static_cast<float>(m.f0[1]), static_cast<float>(m.f0[2]), 0.f};
-    moments[t] = Float4(ToView(m.c1), m.c0);
-  }
+  const auto [light, moments] = InjectedMoments(Project(MakeField("cap10_e45", {}), ToView(n0)));
   // The last frame's: twice the light, another direction and zonal amplitude, 31 frames, the same surface.
   std::vector<std::array<float, 4>> history(texels);
   std::vector<std::array<float, 4>> history_sh(texels);
@@ -1465,7 +1721,7 @@ void RewriteOrder(const Passes& on) {
 // Item 6: bumpy normals and the guards.
 void Bumpy(const Passes& on) {
   std::printf("\n== 6. Bumpy normals (m 0.35) through the real trace, 32 frames: vs the Full-resolution scalar (printed; Full: the row's own change there)\n");
-  const Scene scene = Room(192, 128, 0.35, false);
+  const Scene scene = Room(WIDTH, HEIGHT, 0.35, false);
   const auto run = [&](UINT scale, bool row) {
     Chain chain = MakeChain(scene, scale);
     chain.lb.directional = row ? 1.f : 0.f;
@@ -1511,9 +1767,7 @@ void Bumpy(const Passes& on) {
   }
 
   std::printf("\n== 6. Guards\n");
-  constexpr UINT SIZE = 64;
-  const auto normals = NormalMap(350, SIZE, SIZE, 0.35, 1.5);
-  const Scene patch = Patch(SIZE, normals);
+  const Scene patch = Patch(WIDTH, HEIGHT, NormalMap(350, WIDTH, HEIGHT, 0.35, 1.5));
   const auto patch_chain = [&](const Scene& from) {
     Chain chain = MakeChain(from, 2);
     chain.sh = true;
@@ -1561,21 +1815,20 @@ void Bumpy(const Passes& on) {
   }
   {
     // Back-facing pixel normals (the G-buffer's turned away from the camera): the passes turn them back.
+    // The stored normals on a 2^-20 grid, where 1 - n is exact: the float rounding of 1 - n otherwise moves a few of
+    // the 2 million texels' packed normals one octahedron step, which the denoiser's weights carry to 3e-3 at 4K.
+    Scene front = patch;
     Scene flipped = patch;
-    for (auto& n : flipped.normal) n = {1.f - n[0], 1.f - n[1], 1.f - n[2], n[3]};
+    for (size_t i = 0; i < patch.normal.size(); ++i) {
+      for (size_t c = 0; c < 3; ++c) {
+        front.normal[i][c] = std::round(patch.normal[i][c] * 1048576.f) / 1048576.f;
+        flipped.normal[i][c] = 1.f - front.normal[i][c];
+      }
+    }
     std::vector<std::array<float, 4>> outputs[2];
     for (int side = 0; side < 2; ++side) {
-      Chain chain = patch_chain((side == 0) ? patch : flipped);
-      const size_t texels = size_t{chain.trace_width} * chain.trace_height;
-      const Field field = MakeField("wall_side", {});
-      const auto n0 = TexelNormals(chain);
-      std::vector<std::array<float, 4>> light(texels);
-      std::vector<std::array<float, 4>> moments(texels);
-      for (size_t t = 0; t < texels; ++t) {
-        const Moments m = Project(field, ToView(n0[t]));
-        light[t] = {static_cast<float>(m.f0[0]), static_cast<float>(m.f0[1]), static_cast<float>(m.f0[2]), 0.f};
-        moments[t] = Float4(ToView(m.c1), m.c0);
-      }
+      Chain chain = patch_chain((side == 0) ? front : flipped);
+      const auto [light, moments] = InjectedMoments(Project(MakeField("wall_side", {}), ToView(TexelNormals(chain))));
       Inject(&chain, on, light, moments, 0.f, 2);
       DenoiseStep(chain, on);
       ApplyStep(chain, on, true);
@@ -1592,16 +1845,7 @@ void Bumpy(const Passes& on) {
   {
     // Grazing light (a 10-degree cap 5 degrees above the plane) on the bumps: the gain within 0-4.
     Chain chain = patch_chain(patch);
-    const size_t texels = size_t{chain.trace_width} * chain.trace_height;
-    const Field field = MakeField("cap10_e5", {});
-    const auto n0 = TexelNormals(chain);
-    std::vector<std::array<float, 4>> light(texels);
-    std::vector<std::array<float, 4>> moments(texels);
-    for (size_t t = 0; t < texels; ++t) {
-      const Moments m = Project(field, ToView(n0[t]));
-      light[t] = {static_cast<float>(m.f0[0]), static_cast<float>(m.f0[1]), static_cast<float>(m.f0[2]), 0.f};
-      moments[t] = Float4(ToView(m.c1), m.c0);
-    }
+    const auto [light, moments] = InjectedMoments(Project(MakeField("cap10_e5", {}), ToView(TexelNormals(chain))));
     Inject(&chain, on, light, moments, 0.f, 2);
     ApplyStep(chain, on, false);
     const auto with = ReadFloats(chain.output);
@@ -1622,7 +1866,7 @@ void Bumpy(const Passes& on) {
   }
   {
     // A thin pole in front of the lit side wall (fresh sectors with a gap): the trace's stored form exact at n0.
-    Chain chain = MakeChain(Room(96, 64, 0, true), 2);
+    Chain chain = MakeChain(Room(WIDTH, HEIGHT, 0, true), 2);
     chain.sh = true;
     chain.lb.directional = 1.f;
     RunFrame(&chain, on, false);
@@ -1647,7 +1891,7 @@ void Bumpy(const Passes& on) {
   }
   {
     // The _ms builds on a 4x G-buffer (each sample the pixel's): the same as the single-sampled ones.
-    const Scene room = Room(96, 64, 0.35, false);
+    const Scene room = Room(WIDTH, HEIGHT, 0.35, false);
     Chain single = MakeChain(room, 2);
     single.sh = true;
     single.lb.directional = 1.f;
@@ -1710,7 +1954,7 @@ double GpuMilliseconds(Work work) {
 
 void Timing(const Passes& before, const Passes& on) {
   std::printf("\n== t. GPU time (ms) at 3840 x 2160, the hardware GPU, denoiser on (median of 30)\n");
-  const Scene scene = Room(3840, 2160, 0.35, true);
+  const Scene scene = Room(WIDTH, HEIGHT, 0.35, true);
   for (UINT scale : {2u, 4u}) {
     for (int row = 0; row < 3; ++row) {
       const Passes& passes = (row == 0) ? before : on;
@@ -1749,7 +1993,15 @@ int main(int argc, char** argv) {
   const std::string attila_folder = repository + "\\src\\games\\twattila";
   inject = PixelShader(Compile(INJECT, "inject", attila_folder, {{"LIGHT_BOUNCE_DIRECTIONAL", "1"}}, "ps_5_0"));
   copy = PixelShader(Compile(COPY, "copy", attila_folder, {}, "ps_5_0"));
-  if (!inject || !copy) return 3;
+  const auto compute_shader = [](const std::vector<char>& code) -> ComPtr<ID3D11ComputeShader> {
+    ComPtr<ID3D11ComputeShader> shader;
+    if (code.empty() || FAILED(device->CreateComputeShader(code.data(), code.size(), nullptr, &shader))) return nullptr;
+    return shader;
+  };
+  project = compute_shader(Compile(PROJECT, "project", attila_folder, {}, "cs_5_0"));
+  gather = compute_shader(Compile(GATHER, "gather", attila_folder, {{"STRIDE", std::to_string(STAT_STRIDE) + "u"}}, "cs_5_0"));
+  wide_filter = compute_shader(Compile(WIDE_FILTER, "wide_filter", attila_folder, {}, "cs_5_0"));
+  if (!inject || !copy || !project || !gather || !wide_filter) return 3;
 
   // Attila's passes: the build before's, these sources as built (checked against the build's), with the define.
   std::array<std::vector<char>, 9> before_code;

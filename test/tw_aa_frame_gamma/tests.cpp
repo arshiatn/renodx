@@ -39,8 +39,8 @@ using Microsoft::WRL::ComPtr;
 
 namespace {
 
-constexpr UINT WIDTH = 64;
-constexpr UINT HEIGHT = 48;
+constexpr UINT WIDTH = 3840;
+constexpr UINT HEIGHT = 2160;
 
 ComPtr<ID3D11Device> device;
 ComPtr<ID3D11DeviceContext> context;

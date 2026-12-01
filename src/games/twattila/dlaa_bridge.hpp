@@ -204,8 +204,8 @@ struct Bridge {
   // The last evaluation ran Ray Reconstruction: the addon's own denoisers (Light Bounce, AO filter, the reflections'
   // accumulation and filter) leave its noise to it. Not where the helper ran DLSS without it (rr_refused).
   bool reconstructing = false;
-  // An evaluation since the set was made (Release / Prepare) answered: `reconstructing` is known (before it rt_core.hpp
-  // NrdAsked goes by the choice).
+  // An evaluation since the set was made (Release / Prepare) answered: `reconstructing` is known (until then rt_core.hpp
+  // NrdAsked goes by the chosen upscaler).
   bool reconstruction_answered = false;
   bool rr_refused = false;  // the helper's last word on it (logged when it changes)
   // DLSS could not start on this GPU (the helper's dlss_refused): FSR in its place until the game restarts (DlssRefused;

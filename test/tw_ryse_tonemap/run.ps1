@@ -4,6 +4,7 @@
 # build\tw_ryse_tonemap_test_<arch>).
 # -Lock: a shared ticket of tools/tw's GPU lock while the exe runs (another lock file; '' = the default gpu_job.lock ticket). -Warp
 # (or RENODX_TW_TEST_WARP=1): on WARP (CPU), no lock. -NoLock: the caller already holds the GPU lock.
+# -Warp at 3840 x 2160 (R-631: every draw over the 4K screen) takes hours: the GPU run is the one to use.
 param([string]$GameShader = '', [ValidateSet('x86', 'amd64')][string]$Architecture = 'amd64', [string]$OutDir = '',
       [string]$Lock = '', [switch]$Warp, [switch]$NoLock)
 $ErrorActionPreference = 'Stop'

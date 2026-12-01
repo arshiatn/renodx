@@ -11,7 +11,8 @@
 // over the ranges, then 0.05 and 0.01 steps around the best. R.U.S.E.'s V35 sits after the map's response, and the fit
 // (2026-11-22: 1.00 / 1.00 / 1.00 / 0.99, worst 0.0 %) found Musa's own sliders already the game's picture: the add-on
 // keeps them. Checks: Musa's own (Recommended's) within 5 % and within 0.5 % of the fit's best; control: HDR (Extended)
-// must be the game's grey.
+// must be the game's grey. At 4K (R-631): the chart tiled over 3840 x 2160 (test/tw_tiles.hpp), every draw's tiles
+// bit-equal to its first, the fit and the bars on that first tile; DownSizeMap and ShadowMap stay the game's 1 x 1.
 // v35_fit <folder with ruse_post.cso>
 #include <windows.h>
 #include <d3d11.h>
@@ -34,6 +35,7 @@
 #include <vector>
 
 #include "../tw_device.hpp"
+#include "../tw_tiles.hpp"
 
 namespace ruse {
 #include "src/games/ruse/shared.h"
@@ -43,6 +45,7 @@ using Microsoft::WRL::ComPtr;
 using Float3 = std::array<float, 3>;
 using Float4 = std::array<float, 4>;
 
+// The chart, one tile of the screen.
 constexpr UINT WIDTH = 64;   // grey, then 21 hues x 3 saturations
 constexpr UINT HEIGHT = 96;  // a quarter stop a row
 constexpr float NITS = 203.f;
@@ -116,8 +119,10 @@ struct Bindings {
   std::vector<uint8_t> injection;
 };
 
-// The post over a WIDTH x HEIGHT target, its output decoded at 2.2 (Paper White 1).
+// The post over the screen, its output's first tile (every tile checked equal to it) decoded at 2.2 (Paper White 1).
 static std::vector<Float3> Draw(const Shader& shader, const Bindings& bindings) {
+  static tw_test::ScreenTarget target;
+  if (target.texture == nullptr) target = tw_test::MakeScreenTarget(device.Get());
   context->ClearState();
   D3D11_SHADER_DESC desc = {};
   shader.reflection->GetDesc(&desc);
@@ -160,37 +165,20 @@ static std::vector<Float3> Draw(const Shader& shader, const Bindings& bindings) 
       context->PSSetSamplers(bind.BindPoint, 1, linear_clamp.GetAddressOf());
     }
   }
-  const D3D11_TEXTURE2D_DESC target_desc = {.Width = WIDTH, .Height = HEIGHT, .MipLevels = 1, .ArraySize = 1,
-                                            .Format = DXGI_FORMAT_R32G32B32A32_FLOAT, .SampleDesc = {.Count = 1},
-                                            .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_RENDER_TARGET};
-  ComPtr<ID3D11Texture2D> target;
-  REQUIRE(SUCCEEDED(device->CreateTexture2D(&target_desc, nullptr, target.GetAddressOf())));
-  ComPtr<ID3D11RenderTargetView> target_view;
-  REQUIRE(SUCCEEDED(device->CreateRenderTargetView(target.Get(), nullptr, target_view.GetAddressOf())));
-  const D3D11_VIEWPORT viewport = {.Width = WIDTH, .Height = HEIGHT, .MaxDepth = 1.f};
+  const D3D11_VIEWPORT viewport = {.Width = tw_test::SCREEN_WIDTH, .Height = tw_test::SCREEN_HEIGHT, .MaxDepth = 1.f};
   context->RSSetViewports(1, &viewport);
-  context->OMSetRenderTargets(1, target_view.GetAddressOf(), nullptr);
+  context->OMSetRenderTargets(1, target.target.GetAddressOf(), nullptr);
   context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
   context->VSSetShader(full_screen.Get(), nullptr, 0);
   context->PSSetShader(shader.pixel.Get(), nullptr, 0);
   context->Draw(3, 0);
-  D3D11_TEXTURE2D_DESC staging_desc = target_desc;
-  staging_desc.Usage = D3D11_USAGE_STAGING;
-  staging_desc.BindFlags = 0;
-  staging_desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
-  ComPtr<ID3D11Texture2D> staging;
-  REQUIRE(SUCCEEDED(device->CreateTexture2D(&staging_desc, nullptr, staging.GetAddressOf())));
-  context->CopyResource(staging.Get(), target.Get());
-  D3D11_MAPPED_SUBRESOURCE mapped = {};
-  REQUIRE(SUCCEEDED(context->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &mapped)));
+  context->ClearState();
+  const tw_test::FirstTile tile = tw_test::ReadFirstTile(device.Get(), context.Get(), target, WIDTH, HEIGHT);
+  CHECK(tile.mismatches == 0 && tile.shifted > 0, "the tile line above");
   std::vector<Float3> linear(WIDTH * HEIGHT);
-  for (UINT y = 0; y < HEIGHT; ++y) {
-    const auto* row = reinterpret_cast<const float*>(static_cast<const uint8_t*>(mapped.pData) + (static_cast<size_t>(y) * mapped.RowPitch));
-    for (UINT x = 0; x < WIDTH; ++x) {
-      for (int i = 0; i < 3; ++i) linear[y * WIDTH + x][i] = std::copysign(std::pow(std::abs(row[x * 4 + i]), 2.2f), row[x * 4 + i]);
-    }
+  for (size_t i = 0; i < linear.size(); ++i) {
+    for (int c = 0; c < 3; ++c) linear[i][c] = std::copysign(std::pow(std::abs(tile.texels[i][c]), 2.2f), tile.texels[i][c]);
   }
-  context->Unmap(staging.Get(), 0);
   return linear;
 }
 
@@ -266,33 +254,14 @@ static ruse::ShaderInjectData Injection(float mode) {
   return si;
 }
 
-// The post, `scene`: the light the game's SDR picture shows with Gamma = Brightness = 1 (linear BT.709), kept
-// gamma-encoded and divided by HDRParam.x (its highest value) as the game's 10-bit target holds it. No motion, bloom,
-// vignette or tint. Linear BT.709 out in units of 203 nits (test/tw_psychov35's RunRuse).
-static std::vector<Float3> RunRuse(const Shader& post, const std::vector<Float4>& scene, const RuseGrade& grade,
-                                   const ruse::ShaderInjectData& si) {
-  std::vector<Float4> graded;
-  float highest = 1.f;
-  for (const auto& s : scene) {
-    Float4 g = {0.f, 0.f, 0.f, 1.f};
-    for (int c = 0; c < 3; ++c) {
-      g[c] = std::copysign(std::pow(std::abs(s[c]), 1.f / 2.2f), s[c]);
-      highest = std::max(highest, g[c]);
-    }
-    graded.push_back(g);
-  }
-  for (auto& g : graded) {
-    for (int c = 0; c < 3; ++c) g[c] /= highest;
-  }
-  Bindings bindings;
-  bindings.views["PrincipalMap"] = Texture2D(WIDTH, HEIGHT, graded);
-  bindings.views["DownSizeMap"] = Texture2D(1, 1, {Float4{0.f, 0.f, 0.f, 1.f}});
-  bindings.views["ShadowMap"] = Texture2D(1, 1, {Float4{1.f, 128.f / 255.f, 128.f / 255.f, 1.f}});
+// The post over main's scene bindings at the map's grade: linear BT.709 out in units of 203 nits (test/tw_psychov35's
+// RunRuse).
+static std::vector<Float3> RunRuse(const Shader& post, const Bindings& scene, const RuseGrade& grade, const ruse::ShaderInjectData& si) {
+  Bindings bindings = scene;
   // PostProcess: NoiseLevel, OverlayColor, MinVignettage, VignettageExtent, BloomFactor, Gamma, Brightness,
   // SkyBrightness, Desaturation, DominantColor, DominantColorProp (a register each).
   bindings.words["PostProcess"] = F({0, 0, 0, 0, 1, 1, 1, 0, 1, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, grade.gamma, 0, 0, 0,
                                      grade.brightness, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0});
-  bindings.words["PrincipalMap_HDRParam"] = F({highest, 1.f / highest});
   bindings.injection.resize(sizeof(si));
   std::memcpy(bindings.injection.data(), &si, sizeof(si));
   return Draw(post, bindings);
@@ -400,7 +369,28 @@ int main(int argc, char** argv) {
                                            .MaxAnisotropy = 1, .ComparisonFunc = D3D11_COMPARISON_NEVER, .MaxLOD = D3D11_FLOAT32_MAX};
   REQUIRE(SUCCEEDED(device->CreateSamplerState(&sampler_desc, linear_clamp.GetAddressOf())));
   const Shader post = LoadPixelShader(std::filesystem::path(argv[1]) / "ruse_post.cso");
-  const auto scene = Scene(-16.f, 1.f);
+  // The post's inputs, `scene`: the light the game's SDR picture shows with Gamma = Brightness = 1 (linear BT.709), kept
+  // gamma-encoded and divided by HDRParam.x (its highest value) as the game's 10-bit target holds it, tiled over the
+  // screen. No motion, bloom, vignette or tint.
+  std::vector<Float4> graded;
+  float highest = 1.f;
+  for (const auto& light : Scene(-16.f, 1.f)) {
+    Float4 g = {0.f, 0.f, 0.f, 1.f};
+    for (int c = 0; c < 3; ++c) {
+      g[c] = std::copysign(std::pow(std::abs(light[c]), 1.f / 2.2f), light[c]);
+      highest = std::max(highest, g[c]);
+    }
+    graded.push_back(g);
+  }
+  for (auto& g : graded) {
+    for (int c = 0; c < 3; ++c) g[c] /= highest;
+  }
+  Bindings scene;
+  scene.views["PrincipalMap"] =
+      Texture2D(tw_test::SCREEN_WIDTH, tw_test::SCREEN_HEIGHT, tw_test::Tiled(graded, WIDTH, HEIGHT));
+  scene.views["DownSizeMap"] = Texture2D(1, 1, {Float4{0.f, 0.f, 0.f, 1.f}});
+  scene.views["ShadowMap"] = Texture2D(1, 1, {Float4{1.f, 128.f / 255.f, 128.f / 255.f, 1.f}});
+  scene.words["PrincipalMap_HDRParam"] = F({highest, 1.f / highest});
   const auto draw_at = [&](const RuseGrade& grade) {
     return [&post, &scene, grade](const ruse::ShaderInjectData& si) { return RunRuse(post, scene, grade, si); };
   };

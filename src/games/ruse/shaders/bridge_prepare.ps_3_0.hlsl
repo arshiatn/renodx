@@ -2,13 +2,13 @@
 // oC0 the scene as light (the resolved main target holds the post's input / HDRParam, in the game's gamma 2.2), oC1 the
 // depth (INTZ, 0 near), oC2 the motion in pixels to where each pixel was last frame.
 // Motion: the camera pass (0x88292FC6) unprojects at the far plane; here each pixel's own depth goes through its
-// matrices (c0-c3 the previous view-projection, c4-c7 the inverse of this one, c8.x RenderDt), and where the game's
-// velocity (s2 .yz, x 0.05 / RenderDt + 0.502) disagrees with the far plane's, a moving object wrote it: its own.
+// matrices, composed on the CPU (bridge.hpp ClipToPreviousClip: c0-c3 this frame's clip to last frame's, no float world
+// position; c8.x RenderDt), and where the game's velocity (s2 .yz, x 0.05 / RenderDt + 0.502) disagrees with the far
+// plane's, a moving object wrote it: its own.
 sampler2D scene : register(s0);
 sampler2D depth : register(s1);
 sampler2D velocity : register(s2);
-row_major float4x4 previous_view_projection : register(c0);
-row_major float4x4 inverse_view_projection : register(c4);
+row_major float4x4 clip_to_previous_clip : register(c0);
 float4 render_dt : register(c8);
 float4 frame : register(c9);  // width, height, HDRParam.x, 1: the velocity is the game's
 
@@ -19,9 +19,7 @@ struct Output {
 };
 
 float2 PreviousNdc(float2 ndc, float z) {
-  float4 world = mul(inverse_view_projection, float4(ndc, z, 1.f));
-  world /= world.w;
-  const float4 previous = mul(previous_view_projection, world);
+  const float4 previous = mul(clip_to_previous_clip, float4(ndc, z, 1.f));
   return previous.xy / previous.w;
 }
 

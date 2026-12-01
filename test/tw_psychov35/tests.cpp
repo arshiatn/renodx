@@ -70,6 +70,8 @@
 #include <tuple>
 #include <vector>
 
+#include "../tw_tiles.hpp"
+
 namespace attila {
 #include "src/games/twattila/shared.h"
 }  // namespace attila
@@ -113,6 +115,7 @@ static int failures = 0;
 #define CHECK(x) do { if (!(x)) { std::printf("FAIL line %d: %s\n", __LINE__, #x); ++failures; } } while (false)
 #define REQUIRE(x) do { if (!(x)) { std::printf("FAIL line %d: %s\n", __LINE__, #x); std::exit(1); } } while (false)
 
+// The chart's size: this test's targets (WARP); tw_rome2_thrones_v35 tiles it over the 4K screen (Draw's `screen`).
 constexpr UINT WIDTH = 64;
 constexpr UINT HEIGHT = 48;
 
@@ -155,8 +158,8 @@ static ComPtr<ID3D11ShaderResourceView> Texture2D(UINT width, UINT height, const
 }
 
 // A 4-sample texture of one value (the MSAA tone mappers' depth).
-static ComPtr<ID3D11ShaderResourceView> MultisampledTexture(const Float4& value) {
-  const D3D11_TEXTURE2D_DESC desc = {WIDTH, HEIGHT, 1, 1, DXGI_FORMAT_R32G32B32A32_FLOAT, {4, 0}, D3D11_USAGE_DEFAULT,
+static ComPtr<ID3D11ShaderResourceView> MultisampledTexture(UINT width, UINT height, const Float4& value) {
+  const D3D11_TEXTURE2D_DESC desc = {width, height, 1, 1, DXGI_FORMAT_R32G32B32A32_FLOAT, {4, 0}, D3D11_USAGE_DEFAULT,
                                      D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET, 0, 0};
   ComPtr<ID3D11Texture2D> texture;
   REQUIRE(SUCCEEDED(device->CreateTexture2D(&desc, nullptr, &texture)));
@@ -223,7 +226,10 @@ static std::vector<uint8_t> Bytes(const T& value) {
   return bytes;
 }
 
-static std::vector<Float4> Draw(const Shader& shader, const Bindings& bindings, ID3D11VertexShader* vertex_shader = nullptr) {
+// Over a WIDTH x HEIGHT target; with `screen`, over the 3840 x 2160 screen into it (the bindings' screen-sized views
+// the chart tiled), its first tile (every tile checked equal to it).
+static std::vector<Float4> Draw(const Shader& shader, const Bindings& bindings, ID3D11VertexShader* vertex_shader = nullptr,
+                                const tw_test::ScreenTarget* screen = nullptr) {
   context->ClearState();
   D3D11_SHADER_DESC desc = {};
   shader.reflection->GetDesc(&desc);
@@ -267,6 +273,19 @@ static std::vector<Float4> Draw(const Shader& shader, const Bindings& bindings, 
       context->PSSetSamplers(bind.BindPoint, 1, linear_clamp.GetAddressOf());
     }
   }
+  context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+  context->VSSetShader((vertex_shader != nullptr ? vertex_shader : full_screen.Get()), nullptr, 0);
+  context->PSSetShader(shader.pixel.Get(), nullptr, 0);
+  if (screen != nullptr) {
+    const D3D11_VIEWPORT viewport = {0.f, 0.f, static_cast<float>(tw_test::SCREEN_WIDTH), static_cast<float>(tw_test::SCREEN_HEIGHT), 0.f, 1.f};
+    context->RSSetViewports(1, &viewport);
+    context->OMSetRenderTargets(1, screen->target.GetAddressOf(), nullptr);
+    context->Draw(3, 0);
+    context->ClearState();
+    tw_test::FirstTile tile = tw_test::ReadFirstTile(device.Get(), context.Get(), *screen, WIDTH, HEIGHT);
+    CHECK(tile.mismatches == 0 && tile.shifted > 0);
+    return std::move(tile.texels);
+  }
   const D3D11_TEXTURE2D_DESC target_desc = {WIDTH, HEIGHT, 1, 1, DXGI_FORMAT_R32G32B32A32_FLOAT, {1, 0}, D3D11_USAGE_DEFAULT,
                                             D3D11_BIND_RENDER_TARGET, 0, 0};
   ComPtr<ID3D11Texture2D> target;
@@ -276,9 +295,6 @@ static std::vector<Float4> Draw(const Shader& shader, const Bindings& bindings, 
   const D3D11_VIEWPORT viewport = {0.f, 0.f, static_cast<float>(WIDTH), static_cast<float>(HEIGHT), 0.f, 1.f};
   context->RSSetViewports(1, &viewport);
   context->OMSetRenderTargets(1, target_view.GetAddressOf(), nullptr);
-  context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-  context->VSSetShader((vertex_shader != nullptr ? vertex_shader : full_screen.Get()), nullptr, 0);
-  context->PSSetShader(shader.pixel.Get(), nullptr, 0);
   context->Draw(3, 0);
   D3D11_TEXTURE2D_DESC staging_desc = target_desc;
   staging_desc.BindFlags = 0;
@@ -536,7 +552,7 @@ static Bindings AttilaHdrToScreen(const std::vector<Float4>& frame, bool identit
   Bindings b;
   b.views["frame_sampler"] = Texture2D(WIDTH, HEIGHT, frame);
   b.views["gbuffer_channel_4_sampler"] = Texture2D(WIDTH, HEIGHT, std::vector<Float4>(WIDTH * HEIGHT, Float4{0.5f, 0.5f, 0.5f, 1.f}));
-  b.views["gbuffer_channel_4_texture_ms"] = MultisampledTexture({0.5f, 0.5f, 0.5f, 1.f});
+  b.views["gbuffer_channel_4_texture_ms"] = MultisampledTexture(WIDTH, HEIGHT, {0.5f, 0.5f, 0.5f, 1.f});
   b.views["s_fog_of_war_mask"] = Texture2D(1, 1, {Float4{1.f, 1.f, 1.f, 1.f}});
   b.views["distortion_sampler"] = Texture2D(WIDTH, HEIGHT, std::vector<Float4>(WIDTH * HEIGHT, Float4{}));
   b.words["g_screen_size"] = ScreenSize();

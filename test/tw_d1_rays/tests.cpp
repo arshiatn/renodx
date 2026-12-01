@@ -3,9 +3,9 @@
 // DeferredDirectionalWithSSAO, the census's bytes) reading what they write. The camera, the sun pass's invViewMatrix and
 // PerFrame are R1's (tools/nontw/divinity1/r1/run_r1_014005/traces/save_T1_trace.txt, the sun pass's b0 / b12 / b13).
 // 1. d1_upscale_inputs' motion: each pixel's point found through the jittered camera (the picture as drawn), moved by
-//    last frame's camera, against the shader's within 0.002 px (0.06 px at 3840 wide); a still camera with the jitter on
-//    gives none; the depth is the projection's (A + B / z). Controls (must fail): the motion's sign turned (now -
-//    before), y not flipped.
+//    last frame's camera, against the shader's within POSITION_BAR (0.002 px at 128 wide: 0.06 px here); a still camera
+//    with the jitter on gives none; the depth is the projection's (A + B / z). Controls (must fail): the motion's sign
+//    turned (now - before), y not flipped.
 // 2. The colour's round trip (d1_upscale_inputs' square root, an identity upscaler, d1_upscale_output's square) gives
 //    the scene back within fp16; control (must fail): the square left out.
 // 3. d1_rt_guides' world normals against the game's sun pass's own decode (six draws, the sun along +-x, +-y, +-z: its
@@ -16,8 +16,8 @@
 // 5. d1_rt_ambient over the SSAO result (half size): each texel the average of the 2 x 2 render pixels it covers, and
 //    the game's sun pass gives the same light as from that average; control (must fail): the texel step without the
 //    render / target sizes (the top-left quarter stretched).
-// 6. d1_rt_inputs: each position projected by the jittered camera lands on its pixel's centre, at the depth's distance;
-//    the sky none; the sun texels from PerFrame. Control (must fail): the jitter not taken out.
+// 6. d1_rt_inputs: each position projected by the jittered camera lands on its pixel's centre (within POSITION_BAR), at
+//    the depth's distance; the sky none; the sun texels from PerFrame. Control (must fail): the jitter not taken out.
 // 7. d1_rt_sky's sky texels (Path-Traced Ambient) against the game's sun pass lighting a white surface facing each world
 //    axis with R1's sky and ground (its sun and specular off), their w, zeros with it off, the other texels untouched.
 //    Control (must fail): the opposite axis' texel.
@@ -59,8 +59,11 @@ static int failures = 0;
 #define CHECK(x) do { if (!(x)) { std::printf("FAIL line %d: %s\n", __LINE__, #x); ++failures; } } while (false)
 #define REQUIRE(x) do { if (!(x)) { std::printf("FAIL line %d: %s\n", __LINE__, #x); std::exit(1); } } while (false)
 
-constexpr UINT WIDTH = 128;
-constexpr UINT HEIGHT = 72;
+constexpr UINT WIDTH = 3840;
+constexpr UINT HEIGHT = 2160;
+// Items 1 and 6's bar: the float clip space's rounding is a share of the screen, so its pixels grow with the width
+// (0.001 px at 128 wide, 0.03 px here); 0.002 px at 128 wide as a share of the width.
+constexpr double POSITION_BAR = 0.002 * WIDTH / 128;
 
 static ComPtr<ID3D11Device> device;
 static ComPtr<ID3D11DeviceContext> context;
@@ -350,6 +353,35 @@ static float Largest(const std::vector<Float4>& a, const std::vector<Float4>& b)
   return worst;
 }
 
+// Items 4, 5 and 8: ours against a reference, both through the game's sun pass. NVIDIA's driver (RTX 5090, 12-01) swaps
+// between two compiled variants of that pass at whole draws (its refactoringAllowed lets the driver fold the camera's
+// add and subtract before the view vector away; the specular pow, exponent up to 255, amplifies it; with specular off
+// both agree): the same inputs come out 0.00112641 apart on 4.7 % of the pixels in 1-15 % of the draws (R-641; fx28_'s
+// CPU float emulation: the fold, not FMA fusion, moves the same pixels). So the reference is drawn before and after
+// ours; only a proven flip (those two unequal) draws the three again (8 tries), otherwise ours is judged on that try.
+template <typename Ours, typename Reference>
+static float LargestSameWay(const char* item, const Ours& draw_ours, const Reference& draw_reference) {
+  float first = 0.f;
+  float first_flip = 0.f;
+  for (int tries = 1; tries <= 8; ++tries) {
+    const auto before = draw_reference();
+    const float largest = Largest(draw_ours(), before);
+    const float flip = Largest(before, draw_reference());
+    if (tries == 1) {
+      first = largest;
+      first_flip = flip;
+    }
+    if (flip == 0.f) {
+      std::printf("   %s: %d tries of reference, ours, reference; the first: ours %.3g apart, the references %.3g\n", item, tries,
+                  first, first_flip);
+      return largest;
+    }
+  }
+  std::printf("   %s: the references never came the same way in 8 tries (the first: ours %.3g apart, the references %.3g)\n",
+              item, first, first_flip);
+  return INFINITY;
+}
+
 // Random G-buffer contents (R32F linear depth, RG32F encoded normals, RGBA8 colours), a few sky pixels.
 struct GBuffer {
   std::vector<float> depth;
@@ -547,9 +579,8 @@ int main(int argc, char** argv) {
                 still_worst, reset_worst, depth_worst);
     std::printf("   controls: sign turned %.3g px, y not flipped %.3g px, the linear depth as device depth %.3g\n", sign_turned, y_unflipped,
                 depth_control);
-    // 0.002 px here is 0.06 px at 3840 wide (an error grows with the width).
-    CHECK(worst <= 0.002);
-    CHECK(still_worst <= 0.002);
+    CHECK(worst <= POSITION_BAR);
+    CHECK(still_worst <= POSITION_BAR);
     CHECK(reset_worst == 0.0);
     CHECK(depth_worst <= 1e-6);
     CHECK(largest_motion > 1.0);
@@ -702,15 +733,17 @@ int main(int argc, char** argv) {
       return View(Texture(DXGI_FORMAT_R8G8B8A8_UNORM, WIDTH, HEIGHT, D3D11_BIND_SHADER_RESOURCE, bytes.data(), WIDTH * 4).Get());
     };
     const std::vector<uint8_t> ones(WIDTH * HEIGHT * 4, 255);
-    const auto ours = SunPass(lit_inputs, no_occlusion.Get(), View(mask.Get()).Get());
-    const auto filter = SunPass(lit_inputs, no_occlusion.Get(), make(filter_form).Get());
+    const auto filter_view = make(filter_form);
+    const auto filter = SunPass(lit_inputs, no_occlusion.Get(), filter_view.Get());
     const auto red = SunPass(lit_inputs, no_occlusion.Get(), make(red_alone).Get());
     const auto unshadowed = SunPass(lit_inputs, no_occlusion.Get(), make(ones).Get());
+    const float ours = LargestSameWay("4", [&] { return SunPass(lit_inputs, no_occlusion.Get(), View(mask.Get()).Get()); },
+                                      [&] { return SunPass(lit_inputs, no_occlusion.Get(), filter_view.Get()); });
     std::printf("4. shadow mask: %zu of %zu bytes unlike the filter's form; the game's sun pass from it against from that form: largest\n"
                 "   difference %.3g; controls: the visibility in red alone %.3g, no shadow %.3g\n",
-                unequal, mask_bytes.size(), Largest(ours, filter), Largest(red, filter), Largest(unshadowed, filter));
+                unequal, mask_bytes.size(), ours, Largest(red, filter), Largest(unshadowed, filter));
     CHECK(unequal == 0);
-    CHECK(Largest(ours, filter) == 0.f);
+    CHECK(ours == 0.f);
     CHECK(Largest(red, filter) > 1e-2f && Largest(unshadowed, filter) > 1e-2f);
   }
 
@@ -741,14 +774,16 @@ int main(int argc, char** argv) {
     const auto average_texture = Texture(DXGI_FORMAT_R32G32B32A32_FLOAT, WIDTH / 2, HEIGHT / 2, D3D11_BIND_SHADER_RESOURCE, average.data(), (WIDTH / 2) * 16);
     const std::vector<uint8_t> ones(WIDTH * HEIGHT * 4, 255);
     const auto unshadowed = View(Texture(DXGI_FORMAT_R8G8B8A8_UNORM, WIDTH, HEIGHT, D3D11_BIND_SHADER_RESOURCE, ones.data(), WIDTH * 4).Get());
-    const auto from_ours = SunPass(lit_inputs, View(ours.Get()).Get(), unshadowed.Get());
-    const auto from_average = SunPass(lit_inputs, View(average_texture.Get()).Get(), unshadowed.Get());
+    const auto average_view = View(average_texture.Get());
+    const auto from_average = SunPass(lit_inputs, average_view.Get(), unshadowed.Get());
     const auto from_stretched = SunPass(lit_inputs, View(stretched.Get()).Get(), unshadowed.Get());
+    const float from_ours = LargestSameWay("5", [&] { return SunPass(lit_inputs, View(ours.Get()).Get(), unshadowed.Get()); },
+                                           [&] { return SunPass(lit_inputs, average_view.Get(), unshadowed.Get()); });
     std::printf("5. ambient occlusion: texels against the 2 x 2 averages, largest difference %.3g; the game's sun pass from ours against from\n"
                 "   the averages: %.3g; control (the texel step without the sizes) %.3g\n",
-                worst, Largest(from_ours, from_average), Largest(from_stretched, from_average));
+                worst, from_ours, Largest(from_stretched, from_average));
     CHECK(worst <= 1e-3);
-    CHECK(Largest(from_ours, from_average) <= 2e-3f);
+    CHECK(from_ours <= 2e-3f);
     CHECK(Largest(from_stretched, from_average) > 2e-2f);
   }
 
@@ -806,7 +841,7 @@ int main(int argc, char** argv) {
     std::printf("6. rays' positions projected by the jittered camera: largest distance to the pixel's centre %.3g px; distance and view z\n"
                 "   largest relative error %.3g; sky texels not zero %zu; sun texels right %d; control (jitter left in) %.3g px\n",
                 worst, distance_worst, sky_wrong, sun_right, control);
-    CHECK(worst <= 0.002);
+    CHECK(worst <= POSITION_BAR);
     CHECK(distance_worst <= 2e-5);
     CHECK(sky_wrong == 0 && sun_right);
     CHECK(control > 0.1);
@@ -905,17 +940,19 @@ int main(int argc, char** argv) {
     const auto copied = ReadBuffer(frame_copy.Get());
     const bool bytes_right = copied.size() == zeroed.size() && std::memcmp(copied.data(), zeroed.data(), sizeof(zeroed)) == 0;
     SunInputs inputs = MakeSunInputs(g, PER_FRAME, false);
-    inputs.per_frame = frame_copy;
-    const auto ours = SunPass(inputs, no_occlusion.Get(), unshadowed.Get());
-    inputs.per_frame = Constants(zeroed);
-    const auto reference = SunPass(inputs, no_occlusion.Get(), unshadowed.Get());
-    inputs.per_frame = Constants(PER_FRAME_FULL);
-    const auto game = SunPass(inputs, no_occlusion.Get(), unshadowed.Get());
+    const auto zeroed_buffer = Constants(zeroed);
+    const auto with_frame = [&](const ComPtr<ID3D11Buffer>& per_frame) {
+      inputs.per_frame = per_frame;
+      return SunPass(inputs, no_occlusion.Get(), unshadowed.Get());
+    };
+    const float ours = LargestSameWay("8", [&] { return with_frame(frame_copy); }, [&] { return with_frame(zeroed_buffer); });
+    const auto reference = with_frame(zeroed_buffer);
+    const auto game = with_frame(Constants(PER_FRAME_FULL));
     std::printf("8. PerFrame without the ambient: bytes as R1's with the sky and ground zeroed %d; the game's sun pass from it against\n"
                 "   from that: largest difference %.3g; control (R1's PerFrame as it is) %.3g\n",
-                bytes_right, Largest(ours, reference), Largest(game, reference));
+                bytes_right, ours, Largest(game, reference));
     CHECK(bytes_right);
-    CHECK(Largest(ours, reference) == 0.f);
+    CHECK(ours == 0.f);
     CHECK(Largest(game, reference) > 1e-2f);
   }
 
