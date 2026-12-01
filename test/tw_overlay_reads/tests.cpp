@@ -6,11 +6,11 @@
 // 2. The patches the runtime puts on top (screen_space_shadows' Patch / PatchAmbient on the sun and forward rows, water_effects'
 //    caustics / absorption / scale line on the water rows) take the new code as they took the old (empty or not alike), and
 //    at 100% (cb12 unbound) the chain on the new code gives the old chain's bits.
-// WARP until R-625, a full-screen draw at a W x H viewport at 0, 0 (100%: a W x H target; 33%: 3W x 3H, the picture
+// On the GPU, a full-screen draw at a W x H viewport at 0, 0 (100%: a W x H target; 33%: 3W x 3H, the picture
 // top-left, edges beyond): the overlays random pictures, the other render-space textures (G-buffer, depth) one texel each (their mapping
 // view_share's other sites), the rest (maps of their own, whole passes' outputs) the same random picture at both scales.
 // The camera as the game and the render scale set it (g_screen_size and g_render_target_dimensions the target's,
-// g_viewport_dimensions the viewport's), the matrices identity-like with a projective last row.
+// g_viewport_dimensions the viewport's), the matrices identity-like with a projective last row (the overlay's own a spread one).
 // 3. 100%: the patch with cb12 unbound gives the game's bits.
 // 4. 100%: another overlay picture changes the game's output (the overlay counts; tried over 8 seeds of the one-texel
 //    textures, else the row is listed: its overlay branch not reached in this frame).
@@ -284,10 +284,12 @@ static bool MakeFrame(const std::vector<uint8_t>& code, uint64_t region_slots, F
         std::memcpy(buffer.bytes.data() + variable_desc.StartOffset + offset, integer ? static_cast<const void*>(&one) : static_cast<const void*>(&value), 4);
       }
     }
-    for (const char* matrix : {"view", "projection", "view_projection", "inv_view", "inv_projection", "inv_view_projection", "g_overlay_view_projection",
-                               "overlay_view_projection_matrix", "view_projection_matrix"}) {
+    for (const char* matrix : {"view", "projection", "view_projection", "inv_view", "inv_projection", "inv_view_projection", "view_projection_matrix"}) {
       buffer.Set(matrix, identity);
     }
+    // Identity pinned the sun's v to the texel edge 24 / 48, where a device may read either row: no power-of-two entries.
+    const std::vector<float> overlay = {0.97f, 0.013f, 0.1f, 0.0071f, 0.031f, 0.47f, 0.87f, 0.0123f, 0.0029f, 0.011f, 0.93f, 0.0017f, 0.1f, 0.05f, 0.3f, 1.03f};
+    for (const char* matrix : {"g_overlay_view_projection", "overlay_view_projection_matrix"}) buffer.Set(matrix, overlay);
     buffer.Set("camera_position", {0.f, 0.f, -0.5f});
     buffer.Set("g_vpos_texel_offset", {0.f});
     buffer.Set("g_viewport_origin", {0.f, 0.f});
@@ -436,8 +438,7 @@ struct Chain {
 int main(int argc, char** argv) {
   if (argc < 3) return 2;
   const std::filesystem::path repo = argv[1], dumps = argv[2];
-  // WARP until R-625: on the 5090 117 rows fail OVERLAY MAPPING at 33%; the 6 other games' rows pass on WARP.
-  if (FAILED(D3D11CreateDevice(tw_test::Adapter(/*warp=*/true).Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, &device, nullptr, &context))) return 1;
+  if (FAILED(D3D11CreateDevice(tw_test::Adapter().Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, &device, nullptr, &context))) return 1;
   D3D11_SAMPLER_DESC sampler_desc = {.Filter = D3D11_FILTER_MIN_MAG_MIP_POINT, .AddressU = D3D11_TEXTURE_ADDRESS_CLAMP,
                                      .AddressV = D3D11_TEXTURE_ADDRESS_CLAMP, .AddressW = D3D11_TEXTURE_ADDRESS_CLAMP, .MaxLOD = D3D11_FLOAT32_MAX};
   device->CreateSamplerState(&sampler_desc, &point_clamp);

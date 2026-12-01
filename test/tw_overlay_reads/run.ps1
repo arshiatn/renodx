@@ -1,9 +1,10 @@
 # The overlays' readers below 100% (tests.cpp): every overlay RENDER_SCALE_READS row of Attila, Thrones of Britannia, Rome II,
-# Warhammer, Warhammer II, Troy and Pharaoh, the game's bytes from their dumps (only read), on WARP until R-625. view_share.hpp's Reflect and
+# Warhammer, Warhammer II, Troy and Pharaoh, the game's bytes from their dumps (only read), on the GPU. view_share.hpp's Reflect and
 # Patch (as view_share_patch), screen_space_shadows.hpp's Patch / PatchAmbient (as ambient_patch) and water_effects.hpp's water
 # patches (as water_patch) are copied out of this tree into the build folder's ambient_patch.h (the add-on's headers need
 # ReShade's).
-# WARP-only until R-625, so no GPU ticket: -Lock, -Warp and -NoLock are kept for callers and change nothing.
+# The run holds a shared ticket of tools/tw's GPU lock (-Lock: another lock file; '' = the default gpu_job.lock). -Warp
+# (or RENODX_TW_TEST_WARP=1): on WARP (CPU), no lock. -NoLock: the caller already holds the GPU lock.
 param([string]$Lock = '', [string]$Dumps = 'D:\Dev\renodx\bin\cmd_Decompiler-1.3.16', [switch]$Warp, [switch]$NoLock)
 $ErrorActionPreference = 'Stop'
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
@@ -44,5 +45,25 @@ $vsRoot = & 'C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.ex
 Set-Location -LiteralPath $testBuild
 & 'C:\Program Files\LLVM\bin\clang-cl.exe' --target=x86_64-pc-windows-msvc /nologo /std:c++20 /EHsc /O2 /MT /DNOMINMAX /DWIN32=1 "/I$testBuild" "$testRoot\tests.cpp" /Fe:overlay_reads.exe /link /OPT:REF /OPT:ICF d3d11.lib dxgi.lib d3dcompiler.lib dxguid.lib
 if ($LASTEXITCODE -ne 0) { throw 'overlay reads test compile failed' }
-& (Join-Path $testBuild 'overlay_reads.exe') $repairRoot $Dumps
-if ($LASTEXITCODE -ne 0) { throw 'overlay reads test failed' }
+$lockModule = Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\lab\GpuLock.psm1'
+$record = $null
+$callerWarp = $env:RENODX_TW_TEST_WARP
+$Warp = $Warp -or $env:RENODX_TW_TEST_WARP -eq '1'
+if ($Warp) {
+  $env:RENODX_TW_TEST_WARP = '1'
+} elseif ($NoLock) {
+  'The GPU run under the caller''s lock (-NoLock).'
+} elseif (Test-Path -LiteralPath $lockModule) {
+  Import-Module $lockModule -Force
+  # -SettleS 0: the settle only re-checks against takers that skip the queue; a shared correctness run need not wait.
+  $record = Enter-GpuLock -Script $PSCommandPath -Note 'tw_overlay_reads (GPU)' -Kind shared -SettleS 0 -Lock $Lock
+} else {
+  "No $lockModule`: the GPU run without the lock."
+}
+try {
+  & (Join-Path $testBuild 'overlay_reads.exe') $repairRoot $Dumps
+  if ($LASTEXITCODE -ne 0) { throw 'overlay reads test failed' }
+} finally {
+  if ($record) { Exit-GpuLock -Record $record -Lock $Lock }
+  $env:RENODX_TW_TEST_WARP = $callerWarp
+}
