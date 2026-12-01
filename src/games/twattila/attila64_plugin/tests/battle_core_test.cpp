@@ -1093,6 +1093,61 @@ int wmain() {
              "release: a render thread that ended is recorded as ended, with no line about its sets");
     }
 
+    // The watchdog's own read of the render thread's sets fails while both cores are held (the handle swapped for one
+    // without that right): the render part alone ends, as failed while the thread runs, as ended when it has ended.
+    // Control: with the full handle the watchdog's ticks before the swap leave the render core.
+    new_session(1);
+    capture_and_step();
+    Sleep(4 * battle_core::watchdog_ms);
+    const bool held_before_refusal = RenderField(CORE_STATE_SHIFT) == CORE_ACTIVE && ProcessDefault() == kept_both
+                                     && LinesWith(refused_line) == 0;
+    {
+      HANDLE unreadable = nullptr;
+      DuplicateHandle(GetCurrentProcess(), render_handle, GetCurrentProcess(), &unreadable,
+                      THREAD_SET_LIMITED_INFORMATION | SYNCHRONIZE, FALSE, 0);
+      const std::scoped_lock lock(battle_core::state.mutex);
+      CloseHandle(battle_core::state.render_thread);
+      battle_core::state.render_thread = unreadable;
+    }
+    Expect(held_before_refusal && WaitForLine(refused_line) && RenderField(CORE_STATE_SHIFT) == CORE_FAILED
+               && RenderField(RENDER_ERROR_SHIFT) == ERROR_ACCESS_DENIED && StatusField(CORE_STATE_SHIFT) == CORE_ACTIVE
+               && Reserved() && ProcessDefault() == kept && holders(core) == 1 && LinesWith(refused_line) == 1
+               && LinesWith(", error 5)") == 1 && LinesWith(yield_line) == 0 && LinesWith(ended_line) == 0
+               && LinesWith("released") == 0,
+           "watchdog: a refused read of the render thread's sets ends the render part alone, as failed with the error");
+    reserve_again();
+    Expect(StatusField(CORE_STATE_SHIFT) == CORE_ACTIVE && RenderField(CORE_STATE_SHIFT) == CORE_FAILED && ProcessDefault() == kept
+               && LinesWith(refused_line) == 1 && LinesWith(refused_piece) == 1,
+           "watchdog: the failed read stays for the session, the next reserve line says so");
+    new_session(1);
+    {
+      RenderThread ended;
+      ended.Run(RENDER_CAPTURE);
+      step(0);
+      Sleep(4 * battle_core::watchdog_ms);
+      const bool held_before_end = RenderField(CORE_STATE_SHIFT) == CORE_ACTIVE && ProcessDefault() == kept_both
+                                   && LinesWith(ended_line) == 0;
+      {
+        HANDLE unreadable = nullptr;
+        DuplicateHandle(GetCurrentProcess(), ended.thread.native_handle(), GetCurrentProcess(), &unreadable,
+                        THREAD_SET_LIMITED_INFORMATION | SYNCHRONIZE, FALSE, 0);
+        // Under the lock: the watchdog sees the ended thread only through the handle it cannot read.
+        const std::scoped_lock lock(battle_core::state.mutex);
+        CloseHandle(battle_core::state.render_thread);
+        battle_core::state.render_thread = unreadable;
+        end_thread(&ended);
+      }
+      Expect(held_before_end && WaitForLine(ended_line) && RenderField(CORE_STATE_SHIFT) == CORE_NO_THREAD
+                 && RenderField(RENDER_ERROR_SHIFT) == 0 && StatusField(CORE_STATE_SHIFT) == CORE_ACTIVE && Reserved()
+                 && ProcessDefault() == kept && holders(core) == 1 && LinesWith(ended_line) == 1 && LinesWith(refused_line) == 0
+                 && LinesWith(yield_line) == 0 && LinesWith("released") == 0,
+             "watchdog: a refused read on a render thread that ended ends the render part alone, as ended");
+      reserve_again();
+      Expect(StatusField(CORE_STATE_SHIFT) == CORE_ACTIVE && RenderField(CORE_STATE_SHIFT) == CORE_NO_THREAD
+                 && ProcessDefault() == kept && LinesWith(ended_line) == 1 && LinesWith(ended_piece) == 1,
+             "watchdog: the ended thread stays for the session, the next reserve line says so");
+    }
+
     if (write_swapped) {
       // A step whose reserve is to reach the armed write; true when it was refused there. Disarmed either way: a
       // reserve that missed the write would have the next case's reset refused.
