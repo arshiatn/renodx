@@ -250,7 +250,7 @@ int main(int argc, char** argv) {
     return 2;
   }
   const D3D_FEATURE_LEVEL level = D3D_FEATURE_LEVEL_11_0;
-  // WARP until R-624: on the 5090 the game's blurs of white are not exactly 1 (R16F blur_y: 3332 of 8192 texels).
+  // WARP until R-624: on the 5090 the game's blurs of white are not exactly 1 (R16F blur_y: 3332 of 8192 texels at 128 x 64).
   if (FAILED(D3D11CreateDevice(tw_test::Adapter(/*warp=*/true).Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, &level, 1, D3D11_SDK_VERSION, device.GetAddressOf(), nullptr,
                                context.GetAddressOf()))) {
     std::printf("FAIL: no device\n");

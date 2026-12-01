@@ -1210,7 +1210,7 @@ static bool CheckCutOutAlphaTests(const std::string& dump_root) {
       if (discards[x] == BAND * TARGET_HEIGHT) {
         columns[x] = 1;
       } else {
-        columns[x] = (discards[x] == 0) ? 0 : -1;
+        columns[x] = (discards[x] == 0 ? 0 : -1);
       }
     }
     return columns;
@@ -1218,7 +1218,10 @@ static bool CheckCutOutAlphaTests(const std::string& dump_root) {
   // The columns a cut-off discards (the game's arithmetic: alpha - cut-off < 0), and how many of `columns` it leaves apart.
   const auto apart = [&](const std::vector<int>& columns, float cutoff) {
     int count = 0;
-    for (UINT x = 0; x < COLUMNS; ++x) count += (columns[x] != (((static_cast<float>(x) / 255.f) - cutoff < 0.f) ? 1 : 0)) ? 1 : 0;
+    for (UINT x = 0; x < COLUMNS; ++x) {
+      const bool cut_off = ((static_cast<float>(x) / 255.f) - cutoff < 0.f);
+      count += (columns[x] != (cut_off ? 1 : 0)) ? 1 : 0;
+    }
     return count;
   };
   int units = 0;
