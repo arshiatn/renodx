@@ -21941,7 +21941,9 @@ heading text are in HANDOFF_ARCHIVE.md)
           S0b 17.74 / 51.85, S2 19.50 / 51.42; B5 all valid (S0 / S1 + FLAG NOT_RENDER, 14 sets). tbl2_ T8 code fixed 00:15 ->
           LR4 (00:08) + LR3 T8 need a re-run (asked tbl2_, + T5 perffix class fix + deltas / FLAG.txt). Still affected, NOT
           patched (32-bit / old tools): constantinople_bench.ps1:1283, b3_check.ps1:92, heapfixb.py:36, ab_pf.py:55,
-          cpu_runs\steps.py:49 -> [ ] patch when next used. fpmd_ (Sonnet High) RUNNING -> apply. (2) render-core drop: S0 / LR1
+          cpu_runs\steps.py:49 -> [ ] patch when next used. fpmd_ (Sonnet High) GO WITH CHANGES -> round-2 fold -> re-check GO ->
+          APPLIED 01:3x (apply_h.py, sha-gated, no runner live): a64_ab.ps1 86ccb451 -> c65fb266, bench_summary.py 90612c6d ->
+          5aecdbd9, analyze_d0.py 3b8b2b14 -> a7dc66e6 (backups *.bak_h_20261201). (2) render-core drop: S0 / LR1
           only; S0 switched to 12 sets at window +67.6 s (mixed window). (3) NEW helper bridge requests each Signal + Flush + driver
           wait 0.376 ms/f LR1: batching -0.15..-0.25 (gate). (4) NEW D1 PT-on is GPU-bound: Present blocks 11-12.5 ms, 63 ms to
           screen; CPU items give no fps on D1; Reflex on by default would cut ~40-50 ms latency -> [ ] ATN decides (rule: Reflex +
