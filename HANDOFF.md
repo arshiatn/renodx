@@ -21974,7 +21974,9 @@ heading text are in HANDOFF_ARCHIVE.md)
           game_fixes.inc:95). pfp_ (Opus High) RUNNING: offsets -> part / site, stall moved vs added cost, A/B arm
           (render_loop_prefetch / battle_draw_batching in heapfix.ini).
           q5r_ round 2 DONE: both MUSTs + 5 SHOULDs folded (job d9658b30, verdict 574ded52, backups *.bak_sq5r), dry runs
-          0 / 0 / 2, self-test 10 cases pass; cleanup block untested by dry runs. sq5r_ re-check RUNNING -> night1 + Tiber.
+          0 / 0 / 2, self-test 10 cases pass; cleanup block untested by dry runs. sq5r_ Round 2 GO (finally order, owner-text
+          lock release safe; nit: guard $dirsPkg too). Q5 census night1 + Tiber STARTED 02:4x (logs coord_\q5_night1_1201.txt,
+          q5_fog_1201.txt; job takes the GPU lock, fresh backup inside).
           lr14_ DONE 01:3x (lastride\analysis\lr14_ours_rt_addon.md; ms/f LR1 / LR4 / LR3, LR2 = LR1 +-10 % est.): (1) object
           motion 1.25 / 0.04 / 0.03 (U1 / U1b, gate fired; AA cost, LR4 / LR3 ran AntiAliasing 0 -> LR4->LR1 delta = RT + AA). (2) RT
           capture 1.20 (0.45 us x 2,465 a frame; 41 % in d3d11; NEW fix: short-key lookup before the per-slot GetDesc dynamic test
