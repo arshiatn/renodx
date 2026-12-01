@@ -449,9 +449,9 @@ constexpr UINT ATLAS_SLOT = 1;
 
 // PsychoV35 at the game's response per map (shared.h WH2_V35_*, hdr_to_screen.hlsli): t00's tone_mapping (b1: the
 // map's brightness and burn) copied on the GPU at t00's draw into c0 of a 32-byte buffer of ours (c1.x
-// WH2_TONE_MAPPING_COPY_TAG), bound at hdr_to_screen's b4 at t01 - t08's draws (the game's b4 bound again after). Only in
-// Rendering Mode PsychoV35; nothing read back. Where the hook can't run (a deferred context, no buffer) b4 keeps the game's
-// buffer, which has no tag: the shader gives Musa's own.
+// WH2_TONE_MAPPING_COPY_TAG), bound at hdr_to_screen's b4 at t01 - t08's draws (the game's b4 bound again after).
+// Only in Rendering Mode PsychoV35; nothing read back. Where the hook can't run (a deferred context, no buffer) b4 keeps
+// the game's buffer, which has no tag: the shader gives Musa's own.
 struct ToneMappingCopyState {
   std::shared_mutex mutex;
   reshade::api::device* device = nullptr;     // the copy's (kept after a failed creation: not tried again)
@@ -479,12 +479,20 @@ struct ToneMappingCopy {
       Microsoft::WRL::ComPtr<ID3D11Device> native_device;
       native->GetDevice(native_device.GetAddressOf());
       const std::array<uint32_t, 8> initial = {0, 0, 0, 0, WH2_TONE_MAPPING_COPY_TAG};
-      const D3D11_BUFFER_DESC desc = {.ByteWidth = sizeof(initial), .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_CONSTANT_BUFFER};
+      const D3D11_BUFFER_DESC desc = {
+          .ByteWidth = sizeof(initial),
+          .Usage = D3D11_USAGE_DEFAULT,
+          .BindFlags = D3D11_BIND_CONSTANT_BUFFER,
+      };
       const D3D11_SUBRESOURCE_DATA data = {.pSysMem = initial.data()};
-      if (FAILED(native_device->CreateBuffer(&desc, &data, state.copy.ReleaseAndGetAddressOf()))) {
-        renodx::utils::log::w("[Total War] PsychoV35 at the map's tone mapping: could not create the copy (Musa's own stays).");
+      const HRESULT created = native_device->CreateBuffer(&desc, &data, state.copy.ReleaseAndGetAddressOf());
+      if (SUCCEEDED(created)) {
+        renodx::utils::log::i(
+            "[Total War] First run: PsychoV35 at the map's tone mapping (t00's burn copied to hdr_to_screen).");
       } else {
-        renodx::utils::log::i("[Total War] First run: PsychoV35 at the map's tone mapping (t00's burn copied to hdr_to_screen).");
+        renodx::utils::log::w(std::format(
+            "[Total War] PsychoV35 at the map's tone mapping: could not create the copy (0x{:08X}; Musa's own stays).",
+            static_cast<uint32_t>(created)));
       }
     }
     if (!state.copy) return nullptr;
