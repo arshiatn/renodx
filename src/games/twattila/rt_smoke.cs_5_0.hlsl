@@ -10,10 +10,11 @@
 // radius), as two halves (the helper finds them). The quad lies one radius toward the sun of the centre: all a soft sphere
 // can shadow is behind it (through the centre the ground on its sun side took no shadow, and where the plane met the ground
 // its shadow ended in a straight line). Only particles with a finite centre and opacity over area enough to show, and
-// not of diffuse slice 1 (sparks / rain / snow) or 7 (blood / desert storm / fog), take a quad, its disk as large as the particle (an arrow's thin trail took a disk as wide as it was
-// long: big overlapping shadows under volleys, the sun's and fog's rays up to 46 ms with 6 x 480 archers, ATN
-// 2026-11-01); a second dispatch (y 0) empties those left (a NaN x, which DXR skips). rt_smoke_least: past the room the
-// smallest shadows give way (rt_core.hpp), fading in up to twice that so that one crossing it does not pop.
+// not of diffuse slice 1 (sparks / rain / snow) or 7 (blood / desert storm / fog), take a quad, its disk as large as
+// the particle (an arrow's thin trail took a disk as wide as it was long: big overlapping shadows under volleys, the
+// sun's and fog's rays up to 46 ms with 6 x 480 archers, ATN 2026-11-01); a second dispatch (y 0) empties those left
+// (a NaN x, which DXR skips). rt_smoke_least: past the room the smallest shadows give way (rt_core.hpp), fading in up to
+// twice that so that one crossing it does not pop.
 Buffer<float4> particles : register(t0);  // three a particle: centre (w its age), colour (w its opacity), size (xy; w emitter)
 Texture2D<float4> sun : register(t1);     // texel 0: toward the sun (w 0: none yet)
 RWTexture2D<float4> vertices : register(u0);
