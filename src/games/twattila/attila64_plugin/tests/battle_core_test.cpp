@@ -1103,8 +1103,11 @@ int wmain() {
                                      && LinesWith(refused_line) == 0;
     {
       HANDLE unreadable = nullptr;
-      DuplicateHandle(GetCurrentProcess(), render_handle, GetCurrentProcess(), &unreadable,
-                      THREAD_SET_LIMITED_INFORMATION | SYNCHRONIZE, FALSE, 0);
+      Expect(DuplicateHandle(GetCurrentProcess(), render_handle, GetCurrentProcess(), &unreadable,
+                             THREAD_SET_LIMITED_INFORMATION | SYNCHRONIZE, FALSE, 0)
+                 != FALSE,
+             "render: the render thread's handle is duplicated without the right to read it");
+      Expect(unreadable != nullptr, "render: the duplicate of the render thread's handle is a handle");
       const std::scoped_lock lock(battle_core::state.mutex);
       CloseHandle(battle_core::state.render_thread);
       battle_core::state.render_thread = unreadable;
@@ -1129,8 +1132,11 @@ int wmain() {
                                    && LinesWith(ended_line) == 0;
       {
         HANDLE unreadable = nullptr;
-        DuplicateHandle(GetCurrentProcess(), ended.thread.native_handle(), GetCurrentProcess(), &unreadable,
-                        THREAD_SET_LIMITED_INFORMATION | SYNCHRONIZE, FALSE, 0);
+        Expect(DuplicateHandle(GetCurrentProcess(), ended.thread.native_handle(), GetCurrentProcess(), &unreadable,
+                               THREAD_SET_LIMITED_INFORMATION | SYNCHRONIZE, FALSE, 0)
+                   != FALSE,
+               "render: the ended thread's handle is duplicated without the right to read it");
+        Expect(unreadable != nullptr, "render: the duplicate of the ended thread's handle is a handle");
         // Under the lock: the watchdog sees the ended thread only through the handle it cannot read.
         const std::scoped_lock lock(battle_core::state.mutex);
         CloseHandle(battle_core::state.render_thread);

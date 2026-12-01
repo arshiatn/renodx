@@ -57,6 +57,8 @@ enum SiteLabel : uint8_t {
   LABEL_SHADOW_BUILD,
   LABEL_PARTS_PROLOGUE,
   LABEL_PARTS_CALL,
+  LABEL_CHECK_ENTRY,
+  LABEL_TICK_ENTRY,
   LABEL_COUNT
 };
 inline constexpr std::array<const char*, LABEL_COUNT> LABEL_WORDS = {
@@ -66,7 +68,7 @@ inline constexpr std::array<const char*, LABEL_COUNT> LABEL_WORDS = {
     "GRASS_UPDATE_ENTRY", "GRASS_DRAW_ENTRY", "GRASS_CELL_ENTRY", "CAMPAIGN_TREE_ENTRY",
     "SPRITE_DISTANCE", "HALF_ENTRY", "SPRITE_ROWS", "EFFECT_WALK_ENTRY",
     "PAIRS_ENTRY", "CONTACT_ENTRY", "SPRITE_SHADOWS", "SHADOW_BUILD",
-    "PARTS_PROLOGUE", "PARTS_CALL",
+    "PARTS_PROLOGUE", "PARTS_CALL", "CHECK_ENTRY", "TICK_ENTRY",
 };
 
 // HOOK: a function's first whole instructions, replaced by the loader's entry hook. PATCH: one instruction's
@@ -87,7 +89,7 @@ struct Site {
   std::array<uint8_t, (2 * SITE_MARGIN) + SITE_MAX_LENGTH> window = {};
 };
 
-inline constexpr std::array<Site, 26> SITES = {{
+inline constexpr std::array<Site, 28> SITES = {{
     {
         .address = 0x3416d50,
         .length = 5,
@@ -400,6 +402,30 @@ inline constexpr std::array<Site, 26> SITES = {{
             0x3f, 0x0f, 0x57, 0xc0, 0x0f, 0x11, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
         },
     },
+    {
+        .address = 0xce75f0,
+        .length = 5,
+        .row = ROW_HAND_OVER,
+        .label = LABEL_CHECK_ENTRY,
+        .kind = SITE_HOOK,
+        .window = {
+            0x31, 0xc0, 0xc3, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90,
+            0x55, 0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x53, 0x48, 0x83, 0xec, 0x18, 0x48, 0x89,
+            0xf3, 0x49, 0x89, 0xfe, 0x48, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        },
+    },
+    {
+        .address = 0xb99870,
+        .length = 6,
+        .row = ROW_HAND_OVER,
+        .label = LABEL_TICK_ENTRY,
+        .kind = SITE_HOOK,
+        .window = {
+            0x83, 0xc4, 0x08, 0x5b, 0x41, 0x5e, 0xc3, 0x66, 0x0f, 0x1f, 0x84, 0x00, 0x00, 0x00, 0x00, 0x00,
+            0x41, 0x57, 0x41, 0x56, 0x41, 0x54, 0x53, 0x50, 0x49, 0x89, 0xf6, 0x49, 0x89, 0xfc, 0x41, 0x80,
+            0xbc, 0x24, 0xe8, 0x45, 0x06, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        },
+    },
 }};
 
 // The game code a RAW_STUB site's stub depends on: memory [lo, hi), with the site inside. span_hash = FNV-1a 64 of
@@ -436,10 +462,11 @@ struct Foreign {
 
 // Ranges no run-time window shows: the loader's checks and writes after our init (game start, test mode, exit),
 // its init write with a shorter check, the hooks no row may take, and any foreign range or target near a site.
-inline constexpr std::array<Foreign, 19> FOREIGN = {{
+inline constexpr std::array<Foreign, 20> FOREIGN = {{
     {.address = 0x573320, .length = 5, .owner = OWNER_LOADER, .kind = FOREIGN_RANGE},
     {.address = 0x5cafa0, .length = 8, .owner = OWNER_LOADER, .kind = FOREIGN_RANGE},
     {.address = 0x5cafa8, .length = 0, .owner = OWNER_LOADER, .kind = FOREIGN_TARGET},
+    {.address = 0xb9989a, .length = 5, .owner = OWNER_OTHER, .kind = FOREIGN_RANGE},
     {.address = 0xb9c700, .length = 8, .owner = OWNER_LOADER, .kind = FOREIGN_RANGE},
     {.address = 0xb9c708, .length = 0, .owner = OWNER_LOADER, .kind = FOREIGN_TARGET},
     {.address = 0xbb4e2a, .length = 5, .owner = OWNER_OTHER, .kind = FOREIGN_RANGE},

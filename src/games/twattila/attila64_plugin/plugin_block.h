@@ -83,9 +83,12 @@ enum Row : uint32_t {
   // No sprites queued for the game's shadow map while the add-on's Shadows Only skips the units' casters (scale 16 at 0
   // with its bit; needs ROW_UNIT_LOD); with INI_SPRITE_SHADOW_BUILD none built for it either. Restart-only.
   ROW_SPRITE_SHADOWS,
-  // Soldier and Character Detail Distance (scale 25): the model LOD pick of the models a soldier or character is
+  // Soldier Part Detail Distance (scale 25): the model LOD pick of the models a soldier or character is
   // made of (also campaign characters, ship damage variants, cinematics and front-end models). Two check sites.
   ROW_SOLDIER_PARTS,
+  // Battle Hand-over (Experimental): the tick function's and the model update's entry hooks; P6 measures only, the
+  // point comes with P8. Install key HandOver, default: only with HandOverMeasure=1.
+  ROW_HAND_OVER,
   ROW_COUNT
 };
 
@@ -114,8 +117,8 @@ struct Callbacks {
 // core_wanted, per bit. The plugin tests each part's bit (`& CORE_BATTLE`, `& CORE_RENDER`) and ignores bits it does
 // not know. The add-on changes only its rows' bits (`fetch_or` / `fetch_and`) and never stores the whole word, so a bit
 // that no loaded row writes keeps the plugin's initial value. The initial value is CORE_WANTED_DEFAULT; the plugin's
-// RenderCore key then sets or clears CORE_RENDER at init, its BattleStep key 1 sets CORE_STEP and its ContactSplit key 1
-// CORE_SPLIT.
+// RenderCore key then sets or clears CORE_RENDER at init, its BattleStep key 1 sets CORE_STEP, its ContactSplit key 1
+// CORE_SPLIT and its HandOver key 1 CORE_HAND_OVER_POINT.
 inline constexpr uint32_t CORE_BATTLE = 1u << 0;  // Keep Battle Core Free
 inline constexpr uint32_t CORE_RENDER = 1u << 1;  // Keep Render Core Free
 inline constexpr uint32_t CORE_STEP = 1u << 2;    // Faster Battle Step
@@ -125,6 +128,8 @@ inline constexpr uint32_t CORE_SPLIT = 1u << 3;   // Multithreaded Collisions (t
 // reader sees a stop that was not chosen.
 inline constexpr uint32_t CORE_EFFECTS = 1u << 4;       // Effects on All Cores
 inline constexpr uint32_t CORE_EFFECTS_AUTO = 1u << 5;  // ... only in big battles (Automatic)
+// The hand-over row's point (P8); nothing reads it in P6. Off by default.
+inline constexpr uint32_t CORE_HAND_OVER_POINT = 1u << 6;
 // The parts on by default are a release step (this constant), not a layout change: the battle core, the render
 // core (PK2P S-C, 11-28) and the battle step.
 inline constexpr uint32_t CORE_WANTED_DEFAULT = CORE_BATTLE | CORE_RENDER | CORE_STEP;
@@ -165,9 +170,11 @@ inline constexpr uint32_t RENDER_ERROR_LARGE = 0xff;
 
 // engine_status: one 8-bit lane per engine row; 0 = not built (the add-on hides that row). The plugin changes only its
 // own lane, with a compare-exchange loop, and only on a state change (no counters). The add-on only reads it. Bits
-// 16-31 are free (neutral 0).
+// 24-31 are free (neutral 0).
 inline constexpr uint32_t ENGINE_STEP_SHIFT = 0;   // the battle step row
 inline constexpr uint32_t ENGINE_SPLIT_SHIFT = 8;  // the contact split row
+// The hand-over row. P6 leaves the lane 0 (not built), so the add-on hides the row; P8 writes it.
+inline constexpr uint32_t ENGINE_HAND_OVER_SHIFT = 16;
 inline constexpr uint32_t ENGINE_LANE_MASK = 0xff;
 enum EngineState : uint8_t {
   ENGINE_NOT_USED_YET = 1,
@@ -254,7 +261,8 @@ struct Block {
   std::atomic<const Callbacks*> callbacks = nullptr;  // the add-on's
   // v2.
   std::atomic<uint32_t> core_wanted = CORE_WANTED_DEFAULT;  // per bit (CORE_BATTLE above)
-  uint32_t rows_tried = 0;                // final at READY: the rows with sites in this build, minus those off in the ini
+  // Final at READY: the rows with sites in this build, minus those whose install key (or its default) leaves them out.
+  uint32_t rows_tried = 0;
   std::atomic<uint64_t> core_status = 0;  // the battle part (CoreState and its fields above)
   std::atomic<uint32_t> tweaks_status = TWEAKS_NONE;
   uint32_t tweak_count = 0;  // with `tweaks`: final once tweaks_status is TWEAKS_READY
@@ -283,6 +291,9 @@ inline constexpr wchar_t INI_ENABLED[] = L"Enabled";
 inline constexpr wchar_t INI_RENDER_CORE[] = L"RenderCore";
 // A test key, 1 or more: the count of usable cores the contact split's helper cap uses in place of the CPU's.
 inline constexpr wchar_t INI_CONTACT_CORES[] = L"ContactCores";
+// A test key: 1 puts the hand-over row's sites in (unless HandOver=0) and prints its 1000-tick line, with no behaviour
+// change (the bench's measure-only kind, pkge_design.md 12.4).
+inline constexpr wchar_t INI_HAND_OVER_MEASURE[] = L"HandOverMeasure";
 inline constexpr wchar_t INI_TWEAKS[] = L"Tweaks";  // check and publish the engine values at all
 // Absent: no change (Off); 0 Off, 1 Automatic, 2 On: sets CORE_EFFECTS / CORE_EFFECTS_AUTO at init (an A/B without the
 // add-on).
@@ -294,7 +305,8 @@ inline constexpr const wchar_t* ROW_INI_KEYS[ROW_COUNT] = {L"BoneFlush", L"PassD
                                                            L"ModelDetail", L"ShadowMap", L"Grass",       L"GrassCells",
                                                            L"CampaignTrees", L"Sprites",  L"GameCode",
                                                            L"ParallelEffects", L"BattleStep", L"ContactSplit",
-                                                           L"SpriteShadows", L"SoldierParts"};
+                                                           L"SpriteShadows", L"SoldierParts", L"HandOver"};
+// ROW_HAND_OVER's default is HandOverMeasure (main.cpp).
 inline constexpr int ROW_INSTALL_DEFAULT = 1;
 // The restart-only values the add-on writes and the plugin reads at init.
 inline constexpr wchar_t INI_VALUES_SECTION[] = L"Attila64Plugin.Values";

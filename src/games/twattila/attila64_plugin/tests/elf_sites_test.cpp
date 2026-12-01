@@ -685,6 +685,35 @@ int wmain(int argc, wchar_t** argv) {
     SetEnvironmentVariableA(tweaks::ROUTE_VARIABLE, nullptr);
   }
 
+  // The hand-over row on the game file. Its install default is 0 (the first init above left it out, with both sites'
+  // skipped lines); with its test key both sites are the game's bytes and take their hooks, and the game's start finds
+  // the file's own bytes at the task fetch.
+  {
+    const std::wstring ini_path = std::wstring(exe_dir_wide) + L"\\ReShade.ini";
+    const Plugin copy = copy_on_the_game_again(L"hand_over_measure");
+    WritePrivateProfileStringW(INI_SECTION, INI_HAND_OVER_MEASURE, L"1", ini_path.c_str());
+    {
+      const std::scoped_lock lock(log_mutex);
+      log_lines.clear();
+    }
+    const bool init_ran = (copy.init != nullptr && copy.init(&api) == 0);
+    DeleteFileW(ini_path.c_str());
+    Expect(init_ran && (copy.block->rows_applied & RowBit(ROW_HAND_OVER)) != 0
+               && (copy.block->rows_refused & RowBit(ROW_HAND_OVER)) == 0
+               && *at(SITES[LABEL_CHECK_ENTRY].address) == 0xe9 && *at(SITES[LABEL_TICK_ENTRY].address) == 0xe9
+               && Logged("renodx_attila64: site CHECK_ENTRY 0xce75f0: applied")
+               && Logged("renodx_attila64: site TICK_ENTRY 0xb99870: applied")
+               && Logged("renodx_attila64: hand-over: sites in, no point yet (switch off, measure on)")
+               && !Logged("the battle core row is not in"),
+           "hand-over on the game file: HandOverMeasure=1 puts both sites in");
+    if (init_ran) {
+      copy.game_started(&api);
+      Expect(copy.block->rows_changed.load() == 0
+                 && Logged("renodx_attila64: hand-over: task fetch 0x6e88f0: the game's bytes"),
+             "hand-over on the game file: the task fetch holds the bytes that were read");
+    }
+  }
+
   std::printf("%s: %d checks, %d failure(s)\n", ((failures == 0) ? "PASS" : "FAIL"), checks, failures);
   return failures;
 }
