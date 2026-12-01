@@ -22069,6 +22069,13 @@ heading text are in HANDOFF_ARCHIVE.md)
           refused. Dry runs exit 7 only on open pins (K-U0a gate line, u0b scope / day1 / night1 / truth_indirect / recording,
           c1 list, c5 rr_go + open plane, c6 census / K3 / helper-stream / profile / starve / recording). Sizes: u0b trimmed
           scenes-only 92 runs 16.1 GB ~23 GPU min; c6 126 runs 5.9 GB ~32 min.
+          [x] u0a1b_ round 2b DONE 04:27 (CPU only): e1f917c02 on u0a1_1201 (probe kinds PROBE_FURNACE 19 / _REFERENCE 20 in
+          rt_path.hlsli probe build; RENODX_TW_REF_CANDIDATE switch + meta 'candidate'; REF_SOURCE_FOG). Helper ref + probe
+          88BA4469 (shipped headers byte-equal to 77309142 except rt_reference_accumulate.h). w10c B497EA8C: HARNESS_K_STREAM
+          + scenes k1h (0.9375) / k1h7 / k1h_ctl / k2sunh / k2sunh_ctl / k3 / k3_ctl (fog closed form vs 2e5 brute force
+          7.3e-7). k_judge3.py 6f278e3d. Job u0a1b_job.ps1 49ECB2B4: 141 runs, ~35 GPU min, <= 13 GB on D:. C: K files 9.7
+          GB. Not covered (ours): specular stream N, SHaRC end, ContactShade, UNORM 0.6 ulp. [ ] still needs ATN's rule line.
+          u0a2b_ RESUMED again: re-pin w10c B497EA8C + helper 88BA4469 + helper-stream scenes in k_table.py.
           [x] u0a2b_ DONE (~30 min CPU, scratch\u0a2b_\handback.md; u0a2_ unchanged): all 9 items. MUST 11 iq_spatial v2 fresh
           seeds 9000-9007 4K PASS 79 / 79 (pinned b10129fd first; max z 2.36, no RESOLUTION clause needed). MUST 5 domain_check
           w10 replica HOLDS 0 ulp D1 / D2 / D3 on grey + 8 saturated ramps; round-1 replica 10-62 % off (control). MUST 6 one
