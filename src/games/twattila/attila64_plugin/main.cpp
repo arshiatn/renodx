@@ -454,8 +454,8 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
   block.rows_applied &= ~block.rows_refused;
   for (size_t index = 0; index < SITES.size(); ++index) {
     const Site& site = SITES[index];
-    if ((site.kind != SITE_PATCH && site.kind != SITE_CHECK && site.kind != SITE_RAW_STUB) || !applied_sites[index].applied
-        || (block.rows_refused & RowBit(static_cast<Row>(site.row))) == 0) {
+    if ((site.kind != SITE_PATCH && site.kind != SITE_CHECK && site.kind != SITE_RAW_STUB)
+        || !applied_sites[index].applied || (block.rows_refused & RowBit(static_cast<Row>(site.row))) == 0) {
       continue;
     }
     if (RevertPatch(*api, site, &applied_sites[index])) {

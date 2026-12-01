@@ -1893,12 +1893,13 @@ int wmain(int argc, wchar_t** argv) {
     write_game();
     const auto [plugin, result] = init_copy(ROW_INI_KEYS[row], MODULE_NAME, api);
     const uint32_t others = ALL_ROWS & ~RowBit(row);
-    // A patch site keeps the game's bytes without a key, in or out.
+    // A patch or check site keeps the game's bytes without a key, in or out.
     bool only_its_site_untouched = true;
     for (const Site& site : SITES) {
       only_its_site_untouched = only_its_site_untouched
                                 && site_untouched(site)
-                                       == (site.row == row || site.row == ROW_GAME_CODE || site.kind == SITE_PATCH);
+                                       == (site.row == row || site.row == ROW_GAME_CODE || site.kind == SITE_PATCH
+                                           || site.kind == SITE_CHECK);
     }
     Expect(result == 0 && status_of(plugin) == STATUS_READY && plugin.block->rows_applied == others
                && plugin.block->rows_refused == (RowBit(row) | RowBit(ROW_GAME_CODE)) && plugin.block->rows_tried == others

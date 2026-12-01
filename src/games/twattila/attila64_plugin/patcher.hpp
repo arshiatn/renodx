@@ -256,8 +256,8 @@ static_assert(MEDIUM_EXTRA_OFFSET + sizeof(uint32_t) <= MEDIUM_CASCADES.size()
   return REFUSAL_NONE;
 }
 
-// An applied patch site or hand-made stub's site out again (a later site of its row failed): the game's bytes back
-// where ours were written.
+// An applied patch site, check site (nothing to put back) or hand-made stub's site out again (a later site of its row
+// failed): the game's bytes back where ours were written.
 // False when the loader could not write them back; the site counts as out either way.
 [[nodiscard]] inline bool RevertPatch(const LoaderApi& api, const Site& site, AppliedSite* applied) {
   const uint8_t* expect = site.window.data() + SITE_MARGIN;
