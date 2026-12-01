@@ -362,7 +362,8 @@ static void CapChangeLine(State* state, std::span<char> line) noexcept {
     case CORE_NO_CORE:    return "no free core next to the battle core";
     case CORE_OWN_RULE:   return "the render thread has its own CPU rule";
     case CORE_OFF_INI:    return "off in ReShade.ini, RenderCore=0";
-    case CORE_NO_THREAD:  return ((state.render_thread == nullptr) ? "no render thread captured" : "the render thread has ended");
+    case CORE_NO_THREAD:
+      return ((state.render_thread == nullptr) ? "no render thread captured" : "the render thread has ended");
     case CORE_YIELDED:    return "another program changed the render thread's CPU sets, left as they are";
     case CORE_FAILED:     return "Windows refused";
     case CORE_NOT_RENDER: return "the game draws on another thread";
