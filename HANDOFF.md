@@ -1451,6 +1451,9 @@
           CONTROLs equal). [x] exe timing G 0.201 / G2 0.198 / W 0.085 s (tiny test: device creation). [x] kwg0_ key = MERGE WITH NITS. [ ] fx12_ fix round + R1 tales_unit G / W run (R-607) -> Sonnet -> merge -> G1-G4.
         - [ ] fx9_ DONE 12-01 (R-200 / bf2_): 63f084e5d; b4 trace NOT PROVEN (trace runs before our bind). [x] fx11_
           one-frame bind-time check + WH2 run = PROVEN f0f2025be (4 facts, DLAA ran on a matching helper). [ ] kf2s_ final -> merge bf2_.
+        - [ ] h1m_ DONE 12-01 (R-610 H1 / PKG-A M01): helper_ab_1201 47d6dd064 + 0f4894bfa, helper 8138B239; first request
+          cold 1665 ms -> warm 118 ms, 46 real starts PASS. [ ] kh1m_ key -> Sonnet -> GA1-GA6 + GL-a -> merge.
+        - [x] plan_check.py: an edited continuation line now takes its box's id from the box head above (false 'no id' twice 12-01).
 ## Working with ATN
 - Very short answers, short code comments. Deliver changed files as a zip in `C:\Users\arshi\Downloads` (game folder
   at the zip root). Never push upstream. ATN tests in game and sends `ReShade.log` (next to `Ryse.exe`).
