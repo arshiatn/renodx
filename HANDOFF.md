@@ -22115,7 +22115,20 @@ heading text are in HANDOFF_ARCHIVE.md)
           kinds (:2045-2047), Commit-GB Win32_OperatingSystem (:679). WmiPrvSE ~48-70 ms CPU per second (constant in wall
           time; helper kinds +15-20). Bench-only load on other cores; players don't pay. Fix (psapi GetPerformanceInfo +
           Get-Process first, WMI once per new pid) -> handed to nb_ (sole a64_ab writer) as its own patch step + dry run.
-          [ ] Fable design briefs PKG-A / B / C / E / F (side by side) -> ATN's PowerShell; D = measurement job (GPU lock).
+          [x] fdb_ DONE (Opus xHigh): briefs tools\tw\api_jobs\briefs\pkga.md 995a9d2d, pkgb.md 935a762d, pkgc.md 653a512a,
+          pkge.md a85666f1, pkgf.md 0788f0b3 (+ api_table_lines.txt). Caps A 20 / B 35 / C 30 / E 60 / F 25 = 170 USD (credit
+          left ~183; est. real 85-100). PKG-E in Part 1 / 2 (resume from progress.md); pkge_s04.md (U16 premise fix) first.
+          run_api_job.ps1: 5 table lines added after lcr WITH WebSearch + WebFetch (prior-art rule), backup .before_pkg,
+          parse 0 errors, rest identical (sha 32d27af0). ATN's command (sequential in one window):
+          powershell -NoProfile -ExecutionPolicy RemoteSigned -File <tools>\tw\api_jobs\run_api_job.ps1 -Jobs pkga,pkgb,pkgc,pkge,pkgf
+          fdb_ found in lcr: (1) proxy flush needs an opt-in in shared src\mods\swapchain_v2.hpp:1241-1251 (lcr W3 wrong);
+          (2) dlaa_bridge in A + C: order A -> C -> F; (3) M01 / R19 touch the bridge of 13 add-ons -> every add-on + helper
+          re-pin; ATN 11-30 'helper H1 LATER' conflicts -> designs say which steps need a new helper; (4) A x F: RT during
+          load adds +8.7 GB inside the 42.2 GB peak; (5) C's per-draw numbers need re-measure on 7.7.1 (batching moved), I9
+          (1.3.35 V-Sync); (6) new-pair re-checks: sites.h bytes, CONTACT_MASKS :857-884 (7.5 x87 values), determinism
+          re-baseline, 10 s watcher vs S01 / S06; (7) M21 misses lr16 item 6 battle-start train (RT freeze 2.6-2.7 s); (8) R13
+          0 on W3R / W3S = AA-0 artifact -> TAA / DLAA RT-off arm; (10) MAP 3.3 holders merged, battle_core.hpp holder =
+          r02b_; (11) r02_ idle edge (moot after r02b_); (14) Q15 soldier-parts row default = ATN question with numbers.
           [x] ATN 12-01: lcr Q1-Q18 = Fable's picks, EXCEPT Q15: Model Detail stays off soldier parts, BUT add a separate
           soldier-parts detail row (ModelLodEntry soldier parts, tasks 0.71) -> new item in PKG-B (plugin patches).
           Q12 yes (two folders), Q13 yes (all arms but the optional task-thread one). ATN: 'shouldn't we run a bench with
