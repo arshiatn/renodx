@@ -234,10 +234,7 @@ class RayReconstruction12 {
   // which may then run on another thread: NGX's API is not thread safe, its calls stay on the requests' thread (main.cpp).
   void Shutdown() {
     WaitForGpuBeforeRelease(own_fence_.Get(), event_, own_value_, GPU_WAIT_TIMEOUT, "Ray Reconstruction");
-    if (feature_ != nullptr) {
-      NVSDK_NGX_D3D12_ReleaseFeature(feature_);
-      feature_ = nullptr;
-    }
+    ReleaseFeature();
     if (parameters_ != nullptr) {
       NVSDK_NGX_D3D12_DestroyParameters(parameters_);
       parameters_ = nullptr;

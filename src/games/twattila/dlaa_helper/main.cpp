@@ -588,6 +588,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
   // Trace: copies of the block and new sets queued without end, +11.3 GB of commit, A32) has its next request run here
   // after the worker's, as a kind's first does.
   constexpr size_t MAX_PENDING = 16;
+  bool pending_full_logged = false;  // one line the first time the queue is full, per helper run
   // A trace request's new cluster sets' data: the mapping's start up to the end of the last.
   const auto new_sets = [&](const twattila::dlaa_bridge::Shared& from) {
     size_t bytes = 0;
@@ -799,7 +800,9 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
   std::thread scene_release;
   std::thread reconstruction_release;
   const auto wait_release = [](std::thread* release) {
-    if (release->joinable()) release->join();
+    if (release->joinable()) {
+      release->join();
+    }
   };
   const auto ms_since = [](std::chrono::steady_clock::time_point start) {
     return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start).count();
@@ -963,14 +966,16 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     const auto took = ms_since(started);
     ReShadeLogMessage(nullptr, 0, std::format("{} ({} ms; this process's video memory {} -> {} MB).", what, took, before, video_memory_mb()).c_str());
   };
-  // `owner` destroyed on `*release` (the one before joined first), its line logged there.
-  const auto release_beside = [&](std::thread* release, const char* what, auto owner) {
-    wait_release(release);
-    *release = std::thread([what, owner = std::move(owner), &logged_release]() mutable { logged_release(what, [&] { owner.reset(); }); });
-  };
   // Lets go what had no request for IDLE_RELEASE up to `as_of`: a request's start (so nothing it opens or asks for is let
   // go by it, also after an open longer than IDLE_RELEASE), else now.
   const auto release_idle = [&](std::chrono::steady_clock::time_point as_of) {
+    // `owner` destroyed on `*release` (the one before joined first), its line logged there.
+    const auto release_beside = [&](std::thread* release, const char* what, auto owner) {
+      wait_release(release);
+      *release = std::thread([what, owner = std::move(owner), &logged_release]() mutable {
+        logged_release(what, [&] { owner.reset(); });
+      });
+    };
     // Ray Reconstruction first: its NGX shutdown on this thread then runs before the scene's release starts beside it.
     if (reconstruction_live && as_of - rr_used > IDLE_RELEASE) {
       reconstruction_live = false;
@@ -982,8 +987,13 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
         // NGX's shutdown stays on this thread: its API is not thread safe (DLSS Programming Guide 5.2.4) and DLSS's D3D11
         // evaluations run here. The D3D12 device and its objects go beside the requests.
         logged_release("[TW DLAA helper] Ray Reconstruction off for 10 s: NVIDIA's runtime shut down", [&] { reconstruction->Shutdown(); });
-        release_beside(&reconstruction_release, "[TW DLAA helper] Ray Reconstruction off for 10 s: its device released, beside the requests",
-                       std::move(reconstruction));
+        if (reconstruction->Lost()) {
+          // A removed device still held beside would refuse the next one made (MakeOwnDevice): it goes here, at once.
+          logged_release("[TW DLAA helper] Ray Reconstruction off for 10 s: its removed device released", [&] { reconstruction.reset(); });
+        } else {
+          release_beside(&reconstruction_release, "[TW DLAA helper] Ray Reconstruction off for 10 s: its device released, beside the requests",
+                         std::move(reconstruction));
+        }
         reconstruction = std::make_unique<twattila::dlaa_helper::RayReconstruction12>();
         reconstruction_open = false;
         reconstruction_idle = true;
@@ -1293,15 +1303,24 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
         if (version >= 31) shared->rt_grass_range = 0.f;
       }
       bool queued = false;
+      bool pending_full = false;
       if (scene_open) {
         const std::unique_lock lock(rt_work.mutex);
-        if (rt_work.ran[kind(*shared)] && rt_work.pending.size() < MAX_PENDING && !replayable && !serial_requests) {
+        pending_full = rt_work.pending.size() >= MAX_PENDING;
+        if (rt_work.ran[kind(*shared)] && !pending_full && !replayable && !serial_requests) {
           auto copy = std::make_unique<twattila::dlaa_bridge::Shared>();
           std::memcpy(copy.get(), shared, twattila::dlaa_bridge::SharedBytes(version));
           const auto sets = new_sets(*shared);
           rt_work.pending.push_back({.shared = std::move(copy), .sets = {sets.begin(), sets.end()}});
           queued = true;
         }
+      }
+      if (pending_full && !pending_full_logged) {
+        pending_full_logged = true;
+        LogWithTime(std::format("[TW ray tracing] {} requests waited for the worker: the next ones run on the request thread "
+                                "until fewer wait (logged once).",
+                                MAX_PENDING)
+                        .c_str());
       }
       if (queued) {
         rt_work.changed.notify_all();
