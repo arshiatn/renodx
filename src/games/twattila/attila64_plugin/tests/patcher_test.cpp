@@ -2652,9 +2652,14 @@ int wmain(int argc, wchar_t** argv) {
     return holds(LABEL_SHADOW_SIZE_HIGH, max_and_high) && holds(LABEL_SHADOW_SIZE_MAX, max_and_high)
            && holds(LABEL_SHADOW_SIZE_MEDIUM, medium) && cascades_untouched;
   };
-  const auto shadow_case = [&](const wchar_t* folder, const wchar_t* key_text, bool dx11) {
+  // `install_key`: a key of the install section set to 1 for this init only (nullptr: none).
+  const auto shadow_case = [&](const wchar_t* folder, const wchar_t* key_text, bool dx11,
+                               const wchar_t* install_key = nullptr) {
     SetEnvironmentVariableA(tweaks::ROUTE_VARIABLE, (dx11 ? "1" : nullptr));
     set_ini_key_off(nullptr);
+    if (install_key != nullptr) {
+      WritePrivateProfileStringW(INI_SECTION, install_key, L"1", ini_path.c_str());
+    }
     WritePrivateProfileStringW(INI_VALUES_SECTION, INI_SHADOW_MAP_SIZE, key_text, ini_path.c_str());
     write_game();
     return init_copy(folder, MODULE_NAME, api);
@@ -2664,19 +2669,29 @@ int wmain(int argc, wchar_t** argv) {
   Expect(shadow_sizes(2048.f, 1024.f), "shadow: the fake game holds the game's sizes");
   {
     const size_t near_code_before = near_code_used;
-    const auto [plugin, result] = shadow_case(L"shadow_1", L"1", true);
-    // Every site in: the hooks' stubs and the sprite site's own, with 1 KB left of the loader's page for the loader.
+    const auto [plugin, result] = shadow_case(L"shadow_1", L"1", true, INI_HAND_OVER_MEASURE);
+    // Every site in, the hand-over row's two hooks too (its test key): the hooks' stubs and the sprite site's own, with
+    // 1 KB left of the loader's page for the loader.
+    std::printf("  near code: %zu of %zu bytes with every site in\n", near_code_used - near_code_before,
+                LOADER_NEAR_CODE_BYTES);
     Expect(near_code_used - near_code_before <= LOADER_NEAR_CODE_BYTES - 0x400,
            "dll: one game run's code near the game fits the loader's page");
-    Expect(result == 0 && plugin.block->rows_applied == ALL_ROWS && plugin.block->rows_refused == OFF_ROWS
-               && shadow_sizes(4096.f, 2048.f) && Logged("renodx_attila64: shadow map 4096: patched")
+    Expect(result == 0 && plugin.block->rows_applied == (ALL_ROWS | RowBit(ROW_HAND_OVER))
+               && plugin.block->rows_refused == HELD_ROWS && *at(SITES[LABEL_CHECK_ENTRY].address) == 0xe9
+               && *at(SITES[LABEL_TICK_ENTRY].address) == 0xe9 && shadow_sizes(4096.f, 2048.f)
+               && Logged("renodx_attila64: shadow map 4096: patched")
                && Logged("renodx_attila64: site SHADOW_SIZE_MAX 0x30e46eb: applied")
                && !Logged("site SHADOW_SIZE_MAX 0x30e46eb: applied (")
                && Logged("renodx_attila64: site SHADOW_EXTRA_MAX 0x30e4717: applied (game's bytes kept)")
                && !Logged("game's size"),
            "shadow: ShadowMapSize=1 doubles the three sizes, the cascade sites are only checked");
     plugin.game_started(&api);
-    Expect(plugin.block->rows_changed.load() == 0 && Logged(every_site_unchanged),
+    char with_hand_over_unchanged[64];
+    std::snprintf(with_hand_over_unchanged, sizeof(with_hand_over_unchanged), "game started: %zu sites unchanged",
+                  FAKE_GAME_SITE_COUNT + std::ranges::count_if(SITES, [](const Site& site) {
+                    return site.row == ROW_HAND_OVER;
+                  }));
+    Expect(plugin.block->rows_changed.load() == 0 && Logged(with_hand_over_unchanged),
            "shadow: game start finds the written sizes unchanged");
     *at(SITES[LABEL_SHADOW_SIZE_MEDIUM].address + 3) ^= 1;
     plugin.game_started(&api);

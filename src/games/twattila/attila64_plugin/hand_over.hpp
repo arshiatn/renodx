@@ -47,7 +47,8 @@ struct StepStamps {
   int64_t end = 0;    // 0: still running
   DWORD thread = 0;
 };
-static_assert(std::is_trivially_destructible_v<StepStamps>);
+static_assert(std::is_trivially_destructible_v<StepStamps>,
+              "no exit-time destructor: a task thread may still stamp while the process ends");
 
 struct StepThread {
   DWORD thread = 0;  // 0: free
@@ -104,7 +105,7 @@ static void NoteStepEnd(StepStamps* stamps, int64_t start, int64_t now) noexcept
 }
 
 // One call of the tick function, at its entry (`now`), before the game's own code.
-static void OnTick(State* state, StepStamps* stamps, const uint8_t* battle, int64_t now,
+static void OnTick(State* measure, StepStamps* stamps, const uint8_t* battle, int64_t now,
                    const LoaderApi& api) noexcept {
   int64_t step_start = 0;
   int64_t step_end = 0;
@@ -124,13 +125,13 @@ static void OnTick(State* state, StepStamps* stamps, const uint8_t* battle, int6
     stamps->thread = 0;
   }
   // Another battle: no partial line, and no sample across battles (the stamps taken may be the old battle's).
-  if (battle != state->battle) {
-    state->battle = battle;
-    state->line = {};
-    state->last_handover = 0;
+  if (battle != measure->battle) {
+    measure->battle = battle;
+    measure->line = {};
+    measure->last_handover = 0;
     step_start = 0;
   }
-  Line* line = &state->line;
+  Line* line = &measure->line;
   uint64_t tick_task = 0;
   std::memcpy(&tick_task, battle + BATTLE_TICK_TASK, sizeof(tick_task));
   if (battle[BATTLE_BESIDE] != 0 && tick_task != 0) {
@@ -150,15 +151,15 @@ static void OnTick(State* state, StepStamps* stamps, const uint8_t* battle, int6
       line->wait_sum += ((step_end == 0) ? 0 : std::max<int64_t>(0, now - step_end));
       // deviation (ours, p6 brief 2.4): the design's h ends at the sync's return; that function is the loader's row, so
       // h ends at the next step's start: the design's h plus the task's create -> start latency.
-      if (state->last_handover != 0 && step_start >= state->last_handover) {
+      if (measure->last_handover != 0 && step_start >= measure->last_handover) {
         ++line->hs;
-        line->h_sum += step_start - state->last_handover;
+        line->h_sum += step_start - measure->last_handover;
       }
     }
-    state->last_handover = now;
+    measure->last_handover = now;
   } else {
     ++line->inline_ticks;
-    state->last_handover = 0;
+    measure->last_handover = 0;
   }
   ++line->ticks;
   if (line->ticks != LINE_TICKS) return;
@@ -168,10 +169,10 @@ static void OnTick(State* state, StepStamps* stamps, const uint8_t* battle, int6
     const uint32_t most_steps = std::ranges::max_element(line->threads, {}, &StepThread::steps)->steps;
     std::snprintf(other_threads, sizeof(other_threads), "%u", line->threaded_steps - most_steps);
   }
-  const auto mean = [state](int64_t sum, uint32_t count, char* text, size_t capacity) {
+  const auto mean = [measure](int64_t sum, uint32_t count, char* text, size_t capacity) {
     if (count != 0) {
       std::snprintf(text, capacity, "%.3f ms (n %u)",
-                    static_cast<double>(sum) * 1000.0 / static_cast<double>(state->frequency) / count, count);
+                    static_cast<double>(sum) * 1000.0 / static_cast<double>(measure->frequency) / count, count);
     }
   };
   char wait_mean[48] = "-";
@@ -181,7 +182,7 @@ static void OnTick(State* state, StepStamps* stamps, const uint8_t* battle, int6
   api.log("renodx_attila64: hand-over: %u ticks: top %u, point %u, inline %u, other threads %s, wait mean %s, "
           "h mean %s",
           line->ticks, line->top, line->point, line->inline_ticks, other_threads, wait_mean, h_mean);
-  state->line = {};
+  measure->line = {};
 }
 
 }  // namespace twattila::attila64_plugin::hand_over

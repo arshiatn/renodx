@@ -4,12 +4,14 @@
  */
 
 // The hand-over row's measuring part without a game (hand_over.hpp): the 1000-tick line's counts, means and text on
-// scripted ticks and step stamps with given times (a frequency of 1 000 000, so the means are exact); then the row's
-// hooks as shipped (hooks.hpp TickEntry, ModelUpdateEntry, StepTaskEntry) with fake functions for the game's.
+// scripted ticks and step stamps with given times (a frequency of 1 000 000, so the means are exact; H13: the counter's
+// real 10 000 000); then the row's hooks as shipped (hooks.hpp TickEntry, ModelUpdateEntry, StepTaskEntry) with fake
+// functions for the game's.
 // hand_over_test.exe; exit code = failures.
 
 #include <windows.h>
 
+#include <algorithm>
 #include <array>
 #include <cstdint>
 #include <cstdio>
@@ -314,6 +316,63 @@ int wmain() {
                       == "renodx_attila64: hand-over: 1000 ticks: top 999, point 0, inline 1, other threads 0, wait "
                          "mean 1.000 ms (n 3), h mean 2.000 ms (n 2)",
            "H8: no h sample across an inline tick");
+  }
+
+  // H13: the counter's real frequency (10 000 000, 100 ns a count): one step that waited 5000 counts = 0.5 ms and
+  // started 30 000 counts = 3 ms after the hand-over.
+  {
+    ClearLog();
+    Run run;
+    run.state.frequency = 10'000'000;
+    SetMode(&run.battle, 1, TICK_TASK);
+    run_ticks(&run, 0, 1000, [&](int64_t tick, int64_t now) {
+      if (tick == 1) {
+        NoteStep(&run.stamps, now, THREAD_A, 30'000, 5'000);
+      }
+    });
+    const std::vector<std::string> lines = HandOverLines();
+    Expect(lines.size() == 1
+               && lines.front()
+                      == "renodx_attila64: hand-over: 1000 ticks: top 1000, point 0, inline 0, other threads 0, wait "
+                         "mean 0.500 ms (n 1), h mean 3.000 ms (n 1)",
+           "H13: the means follow the counter's frequency (10 000 000 counts a second)");
+  }
+
+  // H14: more threads than a line holds: 64 threads with one step each, then a 65th with three. Its steps count, on
+  // no thread of the 64: other threads = 67 - 1.
+  {
+    ClearLog();
+    Run run;
+    SetMode(&run.battle, 1, TICK_TASK);
+    run_ticks(&run, 0, 1000, [&](int64_t tick, int64_t now) {
+      if (tick >= 1 && tick <= 67) {
+        NoteStep(&run.stamps, now, 0x1000 + static_cast<DWORD>(std::min<int64_t>(tick, 65)), 2'000, 1'000);
+      }
+    });
+    const std::vector<std::string> lines = HandOverLines();
+    Expect(hand_over::STEP_THREADS == 64 && lines.size() == 1
+               && lines.front()
+                      == "renodx_attila64: hand-over: 1000 ticks: top 1000, point 0, inline 0, other threads 66, wait "
+                         "mean 1.000 ms (n 67), h mean 2.000 ms (n 67)",
+           "H14: a step on a 65th thread within one line counts as other");
+  }
+
+  // H15: a step whose start stamp is before the last hand-over (1 ms before it) gives no h sample; its wait counts.
+  {
+    ClearLog();
+    Run run;
+    SetMode(&run.battle, 1, TICK_TASK);
+    run_ticks(&run, 0, 1000, [&](int64_t tick, int64_t now) {
+      if (tick == 1 || tick == 2) {
+        NoteStep(&run.stamps, now, THREAD_A, ((tick == 1) ? -1'000 : 2'000), 1'000);
+      }
+    });
+    const std::vector<std::string> lines = HandOverLines();
+    Expect(lines.size() == 1
+               && lines.front()
+                      == "renodx_attila64: hand-over: 1000 ticks: top 1000, point 0, inline 0, other threads 0, wait "
+                         "mean 1.000 ms (n 2), h mean 2.000 ms (n 1)",
+           "H15: a start before the last hand-over: no h sample, the wait counts");
   }
 
   // The hooks as shipped, with fake functions for the game's.
