@@ -494,6 +494,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
 
   talesofarise::dlss::Backend backend;
   bool super_resolution_ran = false;  // its feature is made (freed when another upscaler takes over)
+  int super_resolution_flags = 0;     // the create flags of its last request (a change makes the feature again)
   bool super_resolution_opened = false;  // this set's textures tried on D3D11
   // Ray Reconstruction (v3 addons with its guides): its D3D12 device and the addon's objects opened there (a new device
   // after a GPU reset removed it).
@@ -1079,10 +1080,11 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     log_memory("the idle release", false);
   };
   // DLSS's D3D11 objects let go (R-648: 1.3-1.9 GB stayed with Ray Reconstruction or FSR after DLAA, until an empty set).
-  // D3D11 defers destroying objects, and what is bound on the immediate context (NGX's evaluation leaves its own bound: the
-  // backend's caller owns the state) is still referenced, so a released feature's resources stayed while no D3D11
-  // evaluation followed. Src: Microsoft's ID3D11DeviceContext::Flush remarks (synchronous destruction: release all
-  // references, ClearState, then Flush) and IDXGIDevice3::Trim (the driver's internal buffers, after ClearState).
+  // NGX preserves the immediate context's state (NVIDIA's DLSS Programming Guide 5.2.5, p. 43), but a released feature's
+  // memory stays with D3D11 / its driver, which defer destruction, until ClearState + Flush + Trim; under Ray
+  // Reconstruction or FSR / XeSS (D3D12) no D3D11 work follows to flush it. Src: Microsoft's ID3D11DeviceContext::Flush
+  // remarks (synchronous destruction: release all references, ClearState, then Flush) and IDXGIDevice3::Trim (the
+  // driver's internal buffers, after ClearState).
   // `release_feature`: the feature and NGX go first (backend.Reset: NVIDIA's DLSS Programming Guide 5.5 order, no
   // evaluation still running), else the feature the request just made again (Evaluate let the one before go). The textures
   // stay with the set: the game's, opened here. Its line: this process's video memory / private bytes at each step.
@@ -1102,11 +1104,12 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     }
     context->ClearState();
     context->Flush();
-    if (ComPtr<IDXGIDevice3> dxgi_device; SUCCEEDED(device.As(&dxgi_device))) dxgi_device->Trim();
+    if (ComPtr<IDXGIDevice3> dxgi_device; SUCCEEDED(device.As(&dxgi_device))) {
+      dxgi_device->Trim();
+    }
     LogWithTime(std::format("[TW DLAA helper] DLSS let go: {} ({} ms; this process's video memory / private bytes {}{}, {} / {} after D3D11's flush).",
                             why, ms_since(started), before, feature_released, video_memory_mb(), private_mb())
                     .c_str());
-    log_memory("DLSS let go", false);
   };
   // Lets go what had no request for IDLE_RELEASE up to `as_of`: a request's start (so nothing it opens or asks for is let
   // go by it, also after an open longer than IDLE_RELEASE), else now.
@@ -1119,13 +1122,13 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
       });
     };
     // Why it goes: a request of another upscaler cleared its time (R-648), else IDLE_RELEASE without one.
-    const auto off = [](std::chrono::steady_clock::time_point used) {
-      return (used == std::chrono::steady_clock::time_point{}) ? "not asked (another upscaler took over)" : "off for 10 s";
+    const auto release_reason = [](std::chrono::steady_clock::time_point used) {
+      return (used == std::chrono::steady_clock::time_point{}) ? "not asked by this set (another upscaler took over)" : "off for 10 s";
     };
     // Ray Reconstruction first: its NGX shutdown on this thread then runs before the scene's release starts beside it.
     if (reconstruction_live && as_of - rr_used > IDLE_RELEASE) {
       reconstruction_live = false;
-      const std::string released = std::format("[TW DLAA helper] Ray Reconstruction {}: ", off(rr_used));
+      const std::string released = std::format("[TW DLAA helper] Ray Reconstruction {}: ", release_reason(rr_used));
       if (streamline_used) {
         // NGX stays: its shutdown, also of another device, crashes Streamline's next evaluation (2026-11-03, fg_bridge_test). The
         // feature's memory goes with it (FreeMemOnReleaseFeature).
@@ -1164,7 +1167,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
       ++shared->rt_device;
     }
     if (upscaler_live && as_of - upscale_used > IDLE_RELEASE) {
-      logged_release(std::format("[TW DLAA helper] FSR / XeSS {}: their memory released", off(upscale_used)).c_str(), new_upscaler);
+      logged_release(std::format("[TW DLAA helper] FSR / XeSS {}: their memory released", release_reason(upscale_used)).c_str(), new_upscaler);
       upscaler_tried = false;
       upscaler_open = false;
       upscaler_live = false;
@@ -1451,6 +1454,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     bool evaluated = false;
     bool answered = false;
     bool upscale_changed = false;
+    bool super_resolution_made_again = false;
     // The upscaler's request when it changes (one line, never a frame's): which one, its preset by NVIDIA's number (11 K, 12 L,
     // 13 M; Ray Reconstruction's own), the sizes. A run's log then says what Auto chose.
     if (fence && shared->color != 0 && !(version >= 5 && shared->fg_request != 0) && !(version >= 4 && shared->rt_request != 0)) {
@@ -1618,8 +1622,14 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
       if (version >= 25) shared->rr_refused = 0;
     } else if (fence) {
       reconstruction->ReleaseFeature();
-      // A changed request (preset, sizes) after one before: Evaluate makes the feature again.
-      const bool made_again = std::exchange(super_resolution_ran, true) && upscale_changed;
+      // src: DLSS Programming Guide (31 March 2026) 3.9, p. 25: the renderer's exposure as a 1x1 texture, "Only
+      // supported by Presets J and K"; 3.10, p. 27: that parameter "is the preferred method", AutoExposure its
+      // stand-in. So the addon's exposure (0: none), AutoExposure only without one.
+      const int create_flags = NVSDK_NGX_DLSS_Feature_Flags_IsHDR | NVSDK_NGX_DLSS_Feature_Flags_MVLowRes
+                               | (shared->dlss_exposure > 0.f ? 0 : NVSDK_NGX_DLSS_Feature_Flags_AutoExposure);
+      // A changed request (preset, sizes) or create flags after one before: Evaluate makes the feature again.
+      const bool flags_changed = std::exchange(super_resolution_flags, create_flags) != create_flags;
+      super_resolution_made_again = std::exchange(super_resolution_ran, true) && (upscale_changed || flags_changed);
       // Asked for Ray Reconstruction that couldn't start: DLSS instead, and the addon told (its rays then denoise without RR).
       if (version >= 25) shared->rr_refused = (shared->ray_reconstruction != 0) ? 1u : 0u;
       const auto open = [&](uint64_t handle, ComPtr<ID3D11Texture2D>* texture) {
@@ -1631,10 +1641,6 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
       }
       context4->Wait(fence.Get(), shared->value);
       if (output) {
-        // src: DLSS Programming Guide (31 March 2026) 3.9, p. 25: the renderer's exposure as a 1x1 texture, "Only
-        // supported by Presets J and K"; 3.10, p. 27: that parameter "is the preferred method", AutoExposure its
-        // stand-in. So the addon's exposure (0: none), AutoExposure only without one.
-        const int auto_exposure = (shared->dlss_exposure > 0.f ? 0 : NVSDK_NGX_DLSS_Feature_Flags_AutoExposure);
         evaluated = backend.Evaluate(context.Get(), {
                                                         .color = color.Get(),
                                                         .depth = depth.Get(),
@@ -1652,9 +1658,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
                                                                      ? talesofarise::dlss::Mode::DLSS_CUSTOM
                                                                      : talesofarise::dlss::Mode::DLAA),
                                                         .preset = shared->preset,
-                                                        .create_flags = NVSDK_NGX_DLSS_Feature_Flags_IsHDR
-                                                                        | NVSDK_NGX_DLSS_Feature_Flags_MVLowRes
-                                                                        | auto_exposure,
+                                                        .create_flags = create_flags,
                                                     });
         set_status(backend.Status());
       } else {
@@ -1662,9 +1666,6 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
       }
       context4->Signal(fence.Get(), shared->value + 1);
       context->Flush();
-      if (made_again) {
-        release_super_resolution("its feature made again (the one before)", false);
-      }
     }
     if (!answered) {
       shared->evaluated = (evaluated ? 1 : 0);
@@ -1677,7 +1678,11 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
       log_memory("the set's first request answered", false);
     }
     // After the answer: what this request uses is not idle (its kind's time set above), and what goes holds up no answer
-    // but the next request's (R-118: Ray Reconstruction's release held the answer to the DLSS request that found it idle).
+    // but the next request's (R-118: Ray Reconstruction's release held the answer to the DLSS request that found it idle;
+    // the made-again feature's flush held it ~91 ms).
+    if (super_resolution_made_again) {
+      release_super_resolution("its feature made again (the one before)", false);
+    }
     release_idle(last_request);
   }
   // WAIT_OBJECT_0 + 1: the game ended. WAIT_OBJECT_0: left above with its line.
