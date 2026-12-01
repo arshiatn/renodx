@@ -1,11 +1,11 @@
 # Total War: WARHAMMER's sun light shaders (the game's bytes from a shader dump: its cso folder, only read), WH1's rt_sun,
-# the ambient patch and the SSR resolve replacement on WARP until R-640, part 25 also on the GPU (tests.cpp). screen_space_shadows.hpp's
+# the ambient patch and the SSR resolve replacement on WARP, parts 25 and 34 (the resolves on the game's bytes) on the GPU (tests.cpp). screen_space_shadows.hpp's
 # Patch and PatchAmbient are copied out of this tree into the build folder's ambient_patch.h (the add-on's header needs ReShade's;
 # water_effects.hpp's WaterShader and PatchWaterCaustics too, as water_patch; view_share.hpp's Reflect and Patch as
 # view_share_patch), and out of -Before (the commit before Warhammer's AMBIENT_AFTER_HARMONICS_Z) for the other games' bytes.
 # The run holds a shared ticket of tools/tw's GPU lock (-Lock: another lock file; '' = the default gpu_job.lock ticket).
-# -Warp (or RENODX_TW_TEST_WARP=1): part 25's GPU runs on WARP too, no lock (its race CONTROL is then not judged: WARP's race is the
-# same every run). -NoLock: the caller already holds the GPU lock. -OutDir: where the test exe is built and run (ATN's
+# -Warp (or RENODX_TW_TEST_WARP=1): parts 25's and 34's GPU runs on WARP too, no lock (25's race CONTROL and 34's bare-subtraction
+# CONTROL are then not judged: WARP's race is the same every run, and WARP rounds that subtraction as the game's). -NoLock: the caller already holds the GPU lock. -OutDir: where the test exe is built and run (ATN's
 # antivirus-excluded test folder, tools\tw\testbin); else build\.
 param([Parameter(Mandatory = $true)][string]$Dump, [ValidateSet('x86', 'amd64')][string]$Architecture = 'amd64', [string]$Lock = '',
       [string]$Before = 'df1aff82', [string]$Wh2Dump = '', [string]$OutDir = '', [switch]$Warp, [switch]$NoLock)

@@ -1,4 +1,4 @@
-// Total War: WARHAMMER's sun light and screen-space reflection shaders (src/games/twwarhammer) on WARP; part 25 also on the GPU.
+// Total War: WARHAMMER's sun light and screen-space reflection shaders (src/games/twwarhammer) on WARP; parts 25 and 34 on the GPU.
 // tests <repo root> <the game's shader dump folder (cso: 0x230F2241.ps_4_1.cso)>
 // 1. The game's own sun light shader 230F2241 (directionallight slm highdef; its bytes, read only) at one G-buffer pixel:
 //    normal +x, sun from +x, lit (no cascade, no cloud), no material flags, no specular colour, AO 1. Its diffuse light per
@@ -196,6 +196,14 @@
 //    normals x gloss 0.3 / 0.8 x specular colour 0.04 / 0.3 against RrSpecularAlbedo itself at the worked-out NdotV (a
 //    reference compute shader including the same file); water (flags 64) its bare specular colour; diffuse albedo, normals
 //    and roughness bit-identical to the guides before. CONTROL: the Fresnel's specular differs from the bare colour.
+// 34. The SSR resolves the add-ons ship (the build's embed/0x6B80E35B.cso, twwarhammer2.include's 0x7E1CDD0A.cso) against
+//    the game's bytes on the GPU (tw_test::Adapter) at 3840 x 2160, the add-on's features off (t45-t47 unbound, cb13 0):
+//    parts 2's and 27's inputs, WH1 5 runs (radiance, the march's distance and confidence, water), WH2 6 (the game's AO
+//    below 1, the march's hits and mips, confidence, water); every texel's rgb bit for bit the game's (tw_test::MatchVariant:
+//    the variant of the game's it matches, R-650). Part 32's WH2 strength 0 under t46 (0.25) bit-identical to t46 unbound,
+//    here on the GPU. CONTROLS: the game's own with its radiance / AO 0.01 apart differ in more than half the texels; WH2's
+//    source with R-637's bare (rt_occluded - rt_environment), compiled here, is off the game's at AO 0.61 and its strength
+//    0 off its t46 unbound on the GPU (on WARP not judged: WARP rounds it as the game's).
 #include <windows.h>
 #include <d3d11.h>
 #include <d3d11shader.h>
@@ -838,12 +846,14 @@ static void TestSharedBytes(const std::string& games, const std::string& dump) {
               other_patched, ours_differ);
 }
 
-// The resolve's inputs at `size` x `size` (`view` x `view` of them the view's: the same texels; the rest 7s, the radiance's
-// ramp running on): normal (theta 0, phi -3 pi / 8: the reflection away from the camera), roughness 0.5, specular colour 0.5 with the SSR flag, depth 0.1 (10 m),
+// The resolve's inputs at `width` x `height` (`view` x `view` of them the view's, 0: all of them: the same texels; the rest
+// 7s, the radiance's ramp running on): normal (theta 0, phi -3 pi / 8: the reflection away from the camera), roughness 0.5, specular colour 0.5 with the SSR flag, depth 0.1 (10 m),
 // the march's hit (confidence 1, `hit`), the scene's radiance a ramp (x + 0.5, y + 0.5, 1) + `radiance`; the rays' reflections at
 // t47 (`rays` 0.3, 0.2, 0.1 and confidence 0.8) or unbound.
 struct ResolveRun {
-  UINT size = 64;
+  UINT width = 64;
+  UINT height = 64;
+  UINT view = 64;
   float share = 0.f;  // cb12's frame share (0: unbound)
   float hit = 65504.f;
   float radiance = 0.f;
@@ -866,17 +876,20 @@ static ComPtr<ID3D11Buffer> ReflectionOcclusionSettings(float strength) {
 }
 
 static std::vector<Float4> RunResolve(ID3D11ComputeShader* shader, const ResolveRun& run) {
-  constexpr UINT VIEW = 64;
-  const UINT size = run.size;
-  std::vector<Float4> normal(size * size, Float4{7.f, 7.f, 7.f, 7.f});
+  const UINT width = run.width;
+  const UINT height = run.height;
+  const UINT view_width = (run.view == 0) ? width : run.view;
+  const UINT view_height = (run.view == 0) ? height : run.view;
+  const size_t texels = static_cast<size_t>(width) * height;
+  std::vector<Float4> normal(texels, Float4{7.f, 7.f, 7.f, 7.f});
   std::vector<Float4> specular = normal;
   std::vector<Float4> depth = normal;
-  std::vector<Float4> radiance(size * size);
-  for (UINT y = 0; y < size; ++y) {
-    for (UINT x = 0; x < size; ++x) {
-      const size_t at = (static_cast<size_t>(y) * size) + x;
+  std::vector<Float4> radiance(texels);
+  for (UINT y = 0; y < height; ++y) {
+    for (UINT x = 0; x < width; ++x) {
+      const size_t at = (static_cast<size_t>(y) * width) + x;
       radiance[at] = {static_cast<float>(x) + 0.5f + run.radiance, static_cast<float>(y) + 0.5f + run.radiance, 1.f + run.radiance, 1.f};
-      if (x >= VIEW || y >= VIEW) continue;
+      if (x >= view_width || y >= view_height) continue;
       normal[at] = {0.5f, 0.3125f, 0.5f, 0.f};
       specular[at] = {0.5f, 0.5f, 0.5f, run.flags};
       depth[at] = {0.1f, 0.f, 0.f, 0.f};
@@ -889,11 +902,11 @@ static std::vector<Float4> RunResolve(ID3D11ComputeShader* shader, const Resolve
                                                      .TextureCubeArray = {.MostDetailedMip = 0, .MipLevels = 1, .First2DArrayFace = 0, .NumCubes = 1}};
   device->CreateShaderResourceView(cube_texture.Get(), &cube_desc, cube_view.GetAddressOf());
   const std::array<ID3D11ShaderResourceView*, 7> views = {
-      cube_view.Get(), View(size, size, normal).Detach(), View(size, size, specular).Detach(), View(size, size, depth).Detach(),
+      cube_view.Get(), View(width, height, normal).Detach(), View(width, height, specular).Detach(), View(width, height, depth).Detach(),
       View(64, 64, std::vector<Float4>(64 * 64, Float4{1.f, 0.5f, 0.5f, 0.f})).Detach(),
-      View(size / 2, size / 2, std::vector<Float4>((size / 2) * (size / 2), Float4{run.confidence, run.hit, 0.f, 0.f})).Detach(),
-      View(size, size, radiance).Detach()};
-  const auto output = Texture(size, size, nullptr, D3D11_BIND_UNORDERED_ACCESS);
+      View(width / 2, height / 2, std::vector<Float4>(static_cast<size_t>(width / 2) * (height / 2), Float4{run.confidence, run.hit, 0.f, 0.f})).Detach(),
+      View(width, height, radiance).Detach()};
+  const auto output = Texture(width, height, nullptr, D3D11_BIND_UNORDERED_ACCESS);
   ComPtr<ID3D11UnorderedAccessView> uav;
   device->CreateUnorderedAccessView(output.Get(), nullptr, uav.GetAddressOf());
   std::array<float, 16 * 4> environment = {};
@@ -911,11 +924,10 @@ static std::vector<Float4> RunResolve(ID3D11ComputeShader* shader, const Resolve
   camera[24 * 4 + 2] = 1.f;
   camera[25 * 4 + 0] = 9.5f;  // near, far: around the surface (10 m), the march's end on screen near its pixel
   camera[25 * 4 + 1] = 10.5f;
-  const auto extent = static_cast<float>(size);
-  camera[27 * 4 + 0] = extent;  // g_screen_size: the targets'
-  camera[27 * 4 + 1] = extent;
-  camera[27 * 4 + 2] = 1.f / extent;
-  camera[27 * 4 + 3] = 1.f / extent;
+  camera[27 * 4 + 0] = static_cast<float>(width);  // g_screen_size: the targets'
+  camera[27 * 4 + 1] = static_cast<float>(height);
+  camera[27 * 4 + 2] = 1.f / static_cast<float>(width);
+  camera[27 * 4 + 3] = 1.f / static_cast<float>(height);
   const std::array<float, 4> render_scale = {1.f, 1.f, run.share, run.share};
   const std::array<ID3D11Buffer*, 2> buffers = {Constants(environment.data(), 256).Detach(), Constants(camera.data(), 39 * 16).Detach()};
   const auto scale = Constants(render_scale.data(), 16);
@@ -934,16 +946,16 @@ static std::vector<Float4> RunResolve(ID3D11ComputeShader* shader, const Resolve
   if (run.share > 0.f) context->CSSetConstantBuffers(12, 1, scale.GetAddressOf());
   context->CSSetConstantBuffers(13, 1, settings.GetAddressOf());
   context->CSSetShaderResources(0, static_cast<UINT>(views.size()), views.data());
-  const auto rays = View(size, size, std::vector<Float4>(static_cast<size_t>(size) * size, Float4{0.3f, 0.2f, 0.1f, 0.8f}));
-  if (run.rays) context->CSSetShaderResources(47, 1, rays.GetAddressOf());
-  const auto occlusion = View(size, size, std::vector<Float4>(static_cast<size_t>(size) * size, Float4{run.occlusion, run.occlusion, run.occlusion, 1.f}));
-  if (run.occlusion >= 0.f) context->CSSetShaderResources(46, 1, occlusion.GetAddressOf());
-  const auto sun_ao = View(size, size, std::vector<Float4>(static_cast<size_t>(size) * size, Float4{run.ao, run.ao, run.ao, 1.f}));
-  if (run.ao >= 0.f) context->CSSetShaderResources(45, 1, sun_ao.GetAddressOf());
+  // The context holds a bound view until ClearState.
+  if (run.rays) context->CSSetShaderResources(47, 1, View(width, height, std::vector<Float4>(texels, Float4{0.3f, 0.2f, 0.1f, 0.8f})).GetAddressOf());
+  if (run.occlusion >= 0.f) {
+    context->CSSetShaderResources(46, 1, View(width, height, std::vector<Float4>(texels, Float4{run.occlusion, run.occlusion, run.occlusion, 1.f})).GetAddressOf());
+  }
+  if (run.ao >= 0.f) context->CSSetShaderResources(45, 1, View(width, height, std::vector<Float4>(texels, Float4{run.ao, run.ao, run.ao, 1.f})).GetAddressOf());
   context->CSSetSamplers(0, static_cast<UINT>(samplers.size()), samplers.data());
   context->CSSetSamplers(5, 1, linear_sampler.GetAddressOf());
   context->CSSetUnorderedAccessViews(0, 1, uav.GetAddressOf(), nullptr);
-  context->Dispatch((size + 31) / 32, (size + 31) / 32, 1);
+  context->Dispatch((width + 31) / 32, (height + 31) / 32, 1);
   context->ClearState();
   for (auto* buffer : buffers) buffer->Release();
   for (size_t index = 1; index < views.size(); ++index) views[index]->Release();
@@ -966,13 +978,13 @@ static void TestResolve(const std::string& games) {
                                           path);
   constexpr UINT VIEW = 64;
   constexpr float MARCH = 64000.f;  // -log2(64000 x 1.52662433e-005): 0.0335 of the uv
-  const auto full = RunResolve(fixed.Get(), {.size = VIEW});
-  const auto half = RunResolve(fixed.Get(), {.size = VIEW * 2, .share = 0.5f});
-  const auto unbound = RunResolve(fixed.Get(), {.size = VIEW * 2});
-  const auto half_no_position = RunResolve(no_position.Get(), {.size = VIEW * 2, .share = 0.5f});
-  const auto full_march = RunResolve(fixed.Get(), {.size = VIEW, .hit = MARCH});
-  const auto half_march = RunResolve(fixed.Get(), {.size = VIEW * 2, .share = 0.5f, .hit = MARCH});
-  const auto half_march_no_projected = RunResolve(no_projected.Get(), {.size = VIEW * 2, .share = 0.5f, .hit = MARCH});
+  const auto full = RunResolve(fixed.Get(), {.width = VIEW, .height = VIEW, .view = VIEW});
+  const auto half = RunResolve(fixed.Get(), {.width = VIEW * 2, .height = VIEW * 2, .view = VIEW, .share = 0.5f});
+  const auto unbound = RunResolve(fixed.Get(), {.width = VIEW * 2, .height = VIEW * 2, .view = VIEW});
+  const auto half_no_position = RunResolve(no_position.Get(), {.width = VIEW * 2, .height = VIEW * 2, .view = VIEW, .share = 0.5f});
+  const auto full_march = RunResolve(fixed.Get(), {.width = VIEW, .height = VIEW, .view = VIEW, .hit = MARCH});
+  const auto half_march = RunResolve(fixed.Get(), {.width = VIEW * 2, .height = VIEW * 2, .view = VIEW, .share = 0.5f, .hit = MARCH});
+  const auto half_march_no_projected = RunResolve(no_projected.Get(), {.width = VIEW * 2, .height = VIEW * 2, .view = VIEW, .share = 0.5f, .hit = MARCH});
   int same = 0;
   int unbound_differs = 0;
   int position_differs = 0;
@@ -3855,6 +3867,8 @@ static void TestBitmaskSkips(const std::string& root, const std::string& dump) {
 // Part 27: Warhammer II's resolve replacement with `hits` in t7 (its every texel's distance), `mips` added to t8's mips 1-6,
 // `shadow` t8 mip 0's alpha, the rays at t47 or not.
 struct Wh2ResolveRun {
+  UINT width = 64;  // the targets'
+  UINT height = 64;
   float hits = 65504.f;
   float mips = 0.f;
   float shadow = 1.f;
@@ -3868,26 +3882,29 @@ struct Wh2ResolveRun {
 };
 
 static std::vector<Float4> RunWh2Resolve(ID3D11ComputeShader* shader, const Wh2ResolveRun& run) {
-  constexpr UINT SIZE = 64;
   constexpr UINT MIPS = 7;
-  std::vector<Float4> normal(SIZE * SIZE, Float4{0.5f, 0.3125f, 0.5f, 0.f});
-  std::vector<Float4> specular(SIZE * SIZE, Float4{0.5f, 0.5f, 0.5f, run.flags});
-  std::vector<Float4> depth(SIZE * SIZE, Float4{0.1f, 0.f, 0.f, 0.f});
+  const UINT width = run.width;
+  const UINT height = run.height;
+  const size_t texels = static_cast<size_t>(width) * height;
+  std::vector<Float4> normal(texels, Float4{0.5f, 0.3125f, 0.5f, 0.f});
+  std::vector<Float4> specular(texels, Float4{0.5f, 0.5f, 0.5f, run.flags});
+  std::vector<Float4> depth(texels, Float4{0.1f, 0.f, 0.f, 0.f});
   // The march's hits and the lit scene with their mip chains (as the game's downscale leaves them).
   const auto mipped = [&](const std::function<Float4(UINT, UINT, UINT)>& texel) {
     std::vector<std::vector<Float4>> levels;
     std::vector<D3D11_SUBRESOURCE_DATA> initial;
     for (UINT mip = 0; mip < MIPS; ++mip) {
-      const UINT width = std::max(SIZE >> mip, 1u);
-      auto& level = levels.emplace_back(static_cast<size_t>(width) * width);
-      for (UINT y = 0; y < width; ++y) {
-        for (UINT x = 0; x < width; ++x) level[(static_cast<size_t>(y) * width) + x] = texel(mip, x, y);
+      const UINT level_width = std::max(width >> mip, 1u);
+      const UINT level_height = std::max(height >> mip, 1u);
+      auto& level = levels.emplace_back(static_cast<size_t>(level_width) * level_height);
+      for (UINT y = 0; y < level_height; ++y) {
+        for (UINT x = 0; x < level_width; ++x) level[(static_cast<size_t>(y) * level_width) + x] = texel(mip, x, y);
       }
     }
     for (UINT mip = 0; mip < MIPS; ++mip) {
-      initial.push_back({.pSysMem = levels[mip].data(), .SysMemPitch = std::max(SIZE >> mip, 1u) * 16});
+      initial.push_back({.pSysMem = levels[mip].data(), .SysMemPitch = std::max(width >> mip, 1u) * 16});
     }
-    const D3D11_TEXTURE2D_DESC desc = {.Width = SIZE, .Height = SIZE, .MipLevels = MIPS, .ArraySize = 1, .Format = DXGI_FORMAT_R32G32B32A32_FLOAT,
+    const D3D11_TEXTURE2D_DESC desc = {.Width = width, .Height = height, .MipLevels = MIPS, .ArraySize = 1, .Format = DXGI_FORMAT_R32G32B32A32_FLOAT,
                                        .SampleDesc = {.Count = 1}, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_SHADER_RESOURCE};
     ComPtr<ID3D11Texture2D> texture;
     ComPtr<ID3D11ShaderResourceView> view;
@@ -3907,15 +3924,15 @@ static std::vector<Float4> RunWh2Resolve(ID3D11ComputeShader* shader, const Wh2R
                                                      .TextureCubeArray = {.MostDetailedMip = 0, .MipLevels = 1, .First2DArrayFace = 0, .NumCubes = 1}};
   device->CreateShaderResourceView(cube_texture.Get(), &cube_desc, cube_view.GetAddressOf());
   const float ao_others = (run.ao_others < 0.f) ? run.ao : run.ao_others;
-  const auto ssao = View(SIZE, SIZE, std::vector<Float4>(SIZE * SIZE, Float4{run.ao, ao_others, ao_others, ao_others}));
+  const auto ssao = View(width, height, std::vector<Float4>(texels, Float4{run.ao, ao_others, ao_others, ao_others}));
   const auto harmonics = View(9, 6, std::vector<Float4>(9 * 6, Float4{}));
   const auto cloud = View(4, 4, std::vector<Float4>(16, Float4{}));
-  const auto normal_view = View(SIZE, SIZE, normal);
-  const auto specular_view = View(SIZE, SIZE, specular);
-  const auto depth_view = View(SIZE, SIZE, depth);
+  const auto normal_view = View(width, height, normal);
+  const auto specular_view = View(width, height, specular);
+  const auto depth_view = View(width, height, depth);
   const std::array<ID3D11ShaderResourceView*, 9> views = {cube_view.Get(),     ssao.Get(),       harmonics.Get(), cloud.Get(), normal_view.Get(),
                                                           specular_view.Get(), depth_view.Get(), hits.Get(),      radiance.Get()};
-  const auto output = Texture(SIZE, SIZE, nullptr, D3D11_BIND_UNORDERED_ACCESS);
+  const auto output = Texture(width, height, nullptr, D3D11_BIND_UNORDERED_ACCESS);
   ComPtr<ID3D11UnorderedAccessView> uav;
   device->CreateUnorderedAccessView(output.Get(), nullptr, uav.GetAddressOf());
   std::array<float, 16 * 4> environment = {};
@@ -3935,10 +3952,10 @@ static std::vector<Float4> RunWh2Resolve(ID3D11ComputeShader* shader, const Wh2R
   camera[25 * 4 + 0] = 9.5f;
   camera[25 * 4 + 1] = 10.5f;
   for (const size_t row : {27u, 29u, 31u}) {
-    camera[row * 4 + 0] = static_cast<float>(SIZE);
-    camera[row * 4 + 1] = static_cast<float>(SIZE);
-    camera[row * 4 + 2] = 1.f / static_cast<float>(SIZE);
-    camera[row * 4 + 3] = 1.f / static_cast<float>(SIZE);
+    camera[row * 4 + 0] = static_cast<float>(width);
+    camera[row * 4 + 1] = static_cast<float>(height);
+    camera[row * 4 + 2] = 1.f / static_cast<float>(width);
+    camera[row * 4 + 3] = 1.f / static_cast<float>(height);
   }
   // lighting_VS_PS: environment specular on, SSR on, no harmonics, cloud shadows off (scale 1, lerp 0); the sun overhead
   // (colour 1) and the sky's colour 0.5 (the resolve divides the sky's luminance by the sky's and the sun's: not 0 / 0).
@@ -3967,13 +3984,12 @@ static std::vector<Float4> RunWh2Resolve(ID3D11ComputeShader* shader, const Wh2R
   context->CSSetConstantBuffers(0, static_cast<UINT>(buffers.size()), buffers.data());
   context->CSSetConstantBuffers(13, 1, settings.GetAddressOf());
   context->CSSetShaderResources(0, static_cast<UINT>(views.size()), views.data());
-  const auto rays = View(SIZE, SIZE, std::vector<Float4>(static_cast<size_t>(SIZE) * SIZE, Float4{0.3f, 0.2f, 0.1f, 0.8f}));
-  if (run.rays) context->CSSetShaderResources(47, 1, rays.GetAddressOf());
-  const auto occlusion = View(SIZE, SIZE, std::vector<Float4>(static_cast<size_t>(SIZE) * SIZE, Float4{run.occlusion, 0.f, 0.f, 0.f}));
-  if (run.occlusion >= 0.f) context->CSSetShaderResources(46, 1, occlusion.GetAddressOf());
+  // The context holds a bound view until ClearState.
+  if (run.rays) context->CSSetShaderResources(47, 1, View(width, height, std::vector<Float4>(texels, Float4{0.3f, 0.2f, 0.1f, 0.8f})).GetAddressOf());
+  if (run.occlusion >= 0.f) context->CSSetShaderResources(46, 1, View(width, height, std::vector<Float4>(texels, Float4{run.occlusion, 0.f, 0.f, 0.f})).GetAddressOf());
   context->CSSetSamplers(0, static_cast<UINT>(samplers.size()), samplers.data());
   context->CSSetUnorderedAccessViews(0, 1, uav.GetAddressOf(), nullptr);
-  context->Dispatch((SIZE + 31) / 32, (SIZE + 31) / 32, 1);
+  context->Dispatch((width + 31) / 32, (height + 31) / 32, 1);
   context->ClearState();
   for (auto* buffer : buffers) buffer->Release();
   return Read(output.Get());
@@ -4537,12 +4553,120 @@ static void TestGuideFresnel(const std::string& games) {
               cases - fresnel_misses, cases, largest, water_misses, others_same, differs);
 }
 
+// Part 34 (R-640).
+static void TestResolvesOnGameBits(const std::string& root, const std::string& dump, const std::string& wh2_dump) {
+  constexpr UINT WIDTH = 3840;
+  constexpr UINT HEIGHT = 2160;
+  constexpr size_t TEXELS = size_t{WIDTH} * HEIGHT;
+  constexpr float WATER = 64.f / 255.f;
+  const std::string wh2_path = root + "/src/games/twwarhammer2/shaders/ssr00_0x7E1CDD0A.cs_5_0.hlsl";
+  const auto bare_code = CompileText(Without(ReadText(wh2_path), "(rt_occluded - (rt_occlusion ? rt_environment : 0.f))", "(rt_occluded - rt_environment)"),
+                                     wh2_path, "main", "cs_5_0");
+  const auto shader = [](std::span<const uint8_t> code) {
+    ComPtr<ID3D11ComputeShader> made;
+    if (!code.empty()) gpu_device->CreateComputeShader(code.data(), code.size(), nullptr, made.GetAddressOf());
+    return made;
+  };
+  const auto wh1_game = shader(GameBytes(dump, 0x6B80E35B));
+  const auto wh1_ours = shader(Bytes(root + "/build/twwarhammer.include/embed/0x6B80E35B.cso"));
+  const auto wh2_game = shader(GameBytes(wh2_dump, 0x7E1CDD0A));
+  const auto wh2_ours = shader(Bytes(root + "/build/twwarhammer2.include/embed/0x7E1CDD0A.cso"));
+  const auto wh2_bare = shader({static_cast<const uint8_t*>(bare_code->GetBufferPointer()), bare_code->GetBufferSize()});
+  if (!(wh1_game && wh1_ours && wh2_game && wh2_ours && wh2_bare)) {
+    CHECK(false, "resolves on the game's bits: the game's 6B80E35B / 7E1CDD0A, the build's csos, the bare control");
+    return;
+  }
+  const auto apart = [](const std::vector<Float4>& a, const std::vector<Float4>& b) {
+    size_t count = 0;
+    for (size_t at = 0; at < a.size(); ++at) count += (std::memcmp(a[at].data(), b[at].data(), 12) == 0) ? 0 : 1;
+    return count;
+  };
+  const auto bit_equal = [&](const std::vector<Float4>& a, const std::vector<Float4>& b) { return apart(a, b) == 0; };
+  size_t largest_gap = 0;
+  // The texels of `draw_ours` off the variant of `draw_game` (the reference) it matches.
+  const auto judge = [&](const std::string& label, const auto& draw_game, const auto& draw_ours) {
+    std::vector<std::vector<Float4>> variants = {draw_game()};
+    std::vector<Float4> pass = draw_ours();
+    const size_t matched = tw_test::MatchVariant(apart, apart, bit_equal, draw_game, draw_ours, label, &variants, &pass, &largest_gap);
+    const size_t off = apart(pass, variants[matched]);
+    std::printf("  %s: %zu of %zu texels off\n", label.c_str(), off, TEXELS);
+    return off;
+  };
+  // The helpers draw on `device`: swapped for `gpu_device` around these runs (as part 25's).
+  std::swap(device, gpu_device);
+  std::swap(context, gpu_context);
+  const std::array<std::pair<const char*, ResolveRun>, 5> wh1_runs = {{
+      {"default", {}},
+      {"radiance 0.37", {.radiance = 0.37f}},
+      {"march 64000, radiance 1.3", {.hit = 64000.f, .radiance = 1.3f}},
+      {"confidence 0.7, radiance 0.11", {.radiance = 0.11f, .confidence = 0.7f}},
+      {"water, radiance 0.29", {.radiance = 0.29f, .flags = WATER}},
+  }};
+  size_t wh1_off = 0;
+  for (const auto& [name, preset] : wh1_runs) {
+    ResolveRun run = preset;
+    run.width = WIDTH;
+    run.height = HEIGHT;
+    run.view = 0;
+    wh1_off += judge(std::format("WH1 6B80E35B {}", name), [&] { return RunResolve(wh1_game.Get(), run); }, [&] { return RunResolve(wh1_ours.Get(), run); });
+  }
+  const std::array<std::pair<const char*, Wh2ResolveRun>, 6> wh2_runs = {{
+      {"default", {}},
+      {"ao 0.37", {.ao = 0.37f}},
+      {"ao 0.73, hits 2, mips 100", {.hits = 2.f, .mips = 100.f, .ao = 0.73f}},
+      {"ao 0.61, confidence 0.7", {.ao = 0.61f, .confidence = 0.7f}},
+      {"ao 0.13, confidence 0.55", {.ao = 0.13f, .confidence = 0.55f}},
+      {"water, ao 0.37", {.ao = 0.37f, .flags = WATER}},
+  }};
+  size_t wh2_off = 0;
+  for (const auto& [name, preset] : wh2_runs) {
+    Wh2ResolveRun run = preset;
+    run.width = WIDTH;
+    run.height = HEIGHT;
+    wh2_off += judge(std::format("WH2 7E1CDD0A {}", name), [&] { return RunWh2Resolve(wh2_game.Get(), run); }, [&] { return RunWh2Resolve(wh2_ours.Get(), run); });
+  }
+  // CONTROLS: the game's own with its radiance / AO 0.01 apart; R-637's bare subtraction at AO 0.61.
+  const ResolveRun wh1_low = {.width = WIDTH, .height = HEIGHT, .view = 0, .radiance = 0.37f};
+  ResolveRun wh1_high = wh1_low;
+  wh1_high.radiance = 0.38f;
+  const size_t wh1_control = apart(RunResolve(wh1_game.Get(), wh1_low), RunResolve(wh1_game.Get(), wh1_high));
+  const Wh2ResolveRun wh2_low = {.width = WIDTH, .height = HEIGHT, .ao = 0.37f};
+  Wh2ResolveRun wh2_high = wh2_low;
+  wh2_high.ao = 0.38f;
+  const size_t wh2_control = apart(RunWh2Resolve(wh2_game.Get(), wh2_low), RunWh2Resolve(wh2_game.Get(), wh2_high));
+  const Wh2ResolveRun bare_run = {.width = WIDTH, .height = HEIGHT, .ao = 0.61f, .confidence = 0.7f};
+  const size_t bare_off = judge("CONTROL WH2 7E1CDD0A bare subtraction, ao 0.61, confidence 0.7", [&] { return RunWh2Resolve(wh2_game.Get(), bare_run); },
+                                [&] { return RunWh2Resolve(wh2_bare.Get(), bare_run); });
+  // Part 32's strength 0 under t46 = t46 unbound, here on the GPU: ours, and (CONTROL) the bare subtraction's own.
+  const Wh2ResolveRun strength_off = {.width = WIDTH, .height = HEIGHT, .ao = 0.61f, .occlusion = 0.25f, .confidence = 0.7f, .reflection_occlusion = 0.f};
+  const Wh2ResolveRun unbound_run = {.width = WIDTH, .height = HEIGHT, .ao = 0.61f, .confidence = 0.7f};
+  const size_t strength_off_apart = judge("WH2 7E1CDD0A strength 0 under t46 against t46 unbound", [&] { return RunWh2Resolve(wh2_ours.Get(), unbound_run); },
+                                          [&] { return RunWh2Resolve(wh2_ours.Get(), strength_off); });
+  const size_t bare_strength_off_apart = judge("CONTROL the bare subtraction's strength 0 under t46 against its t46 unbound",
+                                               [&] { return RunWh2Resolve(wh2_bare.Get(), unbound_run); }, [&] { return RunWh2Resolve(wh2_bare.Get(), strength_off); });
+  std::swap(device, gpu_device);
+  std::swap(context, gpu_context);
+  CHECK(wh1_off == 0 && wh2_off == 0, "resolves on the game's bits: WH1 %zu, WH2 %zu texels off", wh1_off, wh2_off);
+  CHECK(wh1_control > TEXELS / 2 && wh2_control > TEXELS / 2, "resolves on the game's bits: CONTROLS WH1 %zu, WH2 %zu of %zu", wh1_control, wh2_control,
+        TEXELS);
+  // WARP rounds the bare subtraction as the game's (run.ps1 -Warp): not judged there.
+  CHECK(gpu_is_warp || (bare_off > 0 && bare_strength_off_apart > 0), "resolves on the game's bits: CONTROLS R-637's bare subtraction %zu texels off, "
+        "its strength 0 %zu", bare_off, bare_strength_off_apart);
+  CHECK(strength_off_apart == 0, "resolves on the game's bits: WH2 strength 0 under t46 %zu texels off t46 unbound", strength_off_apart);
+  std::printf("SSR resolves on the game's bits (%s, %u x %u): WH1 6B80E35B %zu texels off in %zu runs, WH2 7E1CDD0A %zu in %zu runs (variant gap %zu); "
+              "WH2 strength 0 under t46 %zu off t46 unbound; CONTROLS the game's with radiance / AO 0.01 apart WH1 %zu, WH2 %zu of %zu; R-637's bare "
+              "subtraction %zu off the game's, its strength 0 %zu off its unbound%s\n",
+              gpu_is_warp ? "WARP" : "GPU", WIDTH, HEIGHT, wh1_off, wh1_runs.size(), wh2_off, wh2_runs.size(), largest_gap, strength_off_apart, wh1_control,
+              wh2_control, TEXELS, bare_off, bare_strength_off_apart, gpu_is_warp ? " (not judged on WARP)" : "");
+}
+
 int main(int argc, char** argv) {
   if (argc < 4) {
     std::printf("tests <repo root> <the game's shader dump folder> <Warhammer II's shader dump folder>\n");
     return 2;
   }
-  // WARP until R-640: the SSR parts 2 / 27 / 30 not judged on the 5090 yet. Part 25 (R-619) also runs on the GPU.
+  // WARP: the other parts judge our shaders against our own variants or the game's bytes on WARP; parts 25 (R-619) and 34
+  // (R-640: the SSR resolves against the game's bytes) run on the GPU.
   if (FAILED(D3D11CreateDevice(tw_test::Adapter(/*warp=*/true).Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, device.GetAddressOf(), nullptr,
                                context.GetAddressOf()))) {
     return 2;
@@ -4597,6 +4721,7 @@ int main(int argc, char** argv) {
   TestWh2AmbientReaders(games, argv[3]);
   TestReflectionOcclusionStrength(games);
   TestGuideFresnel(games);
+  TestResolvesOnGameBits(argv[1], argv[2], argv[3]);
   std::printf(failures == 0 ? "PASS\n" : "FAILED: %d\n", failures);
   return failures == 0 ? 0 : 1;
 }
