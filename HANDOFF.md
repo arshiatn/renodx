@@ -21820,6 +21820,15 @@ heading text are in HANDOFF_ARCHIVE.md)
           Sol's near-code pool / cover_frames / Sol's sort by the numbers. 32-bit M3 / M4 / M6 gone on 64-bit. Flags: D1 driver
           hard faults on nvgpucomp64.dll = shader compiles in battle (-> lr03_); D1 main ZwDelayExecution ~767k calls/s (->
           lr16_). 3 NEW, 5 known, 17 ruled out.
+          lr03_ DONE 02:5x (lastridenalysis\lr03_d3d11_driver.md; LR1 / LR4 / LR3 / LR2 steady): (1) render core drop (= lr05_
+          X1; S0b / S2 reserved ~9 s after the helper start and kept it): re-arm / postpone the check + log every drop, est.
+          -1.7..-1.8 ms/f in affected sessions. (2) NEW in PK2R: Sol forgets all 96 texture slots on every render-target change
+          (dx11_device.inc:2297-2299) then re-binds one per call: dx_resources_all 1.41 / 1.54 / 0.45 / 1.50 -> forget only
+          unbound slots + bind ranges (offer to Sol), -0.1..-0.5. (3) bridge 3 Signal syncs 0.37 / 0 / 0 / 0.85: merge trace scene
+          + bounce requests, -0.08..-0.14 LR1, -0.2..-0.3 LR2. (4) add-on PT capture inside the game's draws 3.91 / 1.20 / 0.64 /
+          4.47 (-> lr14_ / lr11_). (5) NEW present-time Flush in SHARED src\mods\swapchain_v1.hpp:1333-1336 (0.06-0.14) = same
+          as lr14_ item 7 -> skipping on D3D11 touches a shared upstream file -> [ ] ATN OK needed. (6) NEW dx_tex_update driver
+          copy every frame ~0.2 (-> lr13_). (7) NEW Steam overlay present hook ~0.1 (settings). 6 NEW, 3 known.
           lr06_ DONE 01:1x (lastride\analysis\lr06_locks_waits.md; ms/f LR1 / LR4 / LR3, ETW cost out, LR2 none): (1) main waits
           on one task thread's sort (Sol's fast_sort_range) 1.76 / 5.38 / 0 = PK4-64 reopen rule MET: parallel radix + main
           helps (ips2ra), est. -1.1..-1.3 LR1 / -3.2..-4.0 LR4. (2) main herd wake posts 2.05 / 2.63 / 0.76 (880-1275 wakes/f)
