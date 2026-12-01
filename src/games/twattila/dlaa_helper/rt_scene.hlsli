@@ -323,11 +323,11 @@ bool Occluded(float3 origin, float3 direction, float range, uint instances) {
     }                                                                     \
   }
 
-// TRACE_NEAREST for rt_trace's sun rays (soft sun shadows without RR or Light Through Leaves, the sheets' and the
-// leaves' layers, NRD's blocker distance; under RR or hard shadows the sun takes Occluded): past MAX_CANDIDATES
-// alpha-tested surfaces the query ends with the nearest passed so far, as TRACE_SURFACE_TESTED does (Q5 row 7 (4),
-// cost_caps_q5.md: the last counting committed the 65th candidate and every later one, a blocker where none passed and
-// the wrong NRD / soft-shadow distance). CONTROL_TRACE_NEAREST_65TH: TRACE_NEAREST, as before.
+// TRACE_NEAREST for NRD's blocker distance (rt_trace's NearestBlocker; the soft sun and the sheets' and the leaves'
+// layers take TRACE_NEAREST_REACHING, this only in its lab arms; under RR or hard shadows the sun takes Occluded): past
+// MAX_CANDIDATES alpha-tested surfaces the query ends with the nearest passed so far, as TRACE_SURFACE_TESTED does (Q5
+// row 7 (4), cost_caps_q5.md: the last counting committed the 65th candidate and every later one, a blocker where none
+// passed and the wrong NRD / soft-shadow distance). CONTROL_TRACE_NEAREST_65TH: TRACE_NEAREST, as before.
 // TRACE_NEAREST_UNCAPPED (a lab arm for G1, never a player's): TRACE_NEAREST_PASSED without the cap, the exact alpha
 // test along the ray: the reference the fix and CONTROL_TRACE_NEAREST_65TH are judged against.
 #if defined(TRACE_NEAREST_UNCAPPED)
@@ -347,22 +347,27 @@ static const uint TRACE_NEAREST_CANDIDATES = MAX_CANDIDATES;
 // TRACE_NEAREST_FAR_CANDIDATES; still nothing there, its query is traced once more with the alpha-tested surfaces culled
 // (one Proceed): the nearest solid one. Calls that committed something by their 65th candidate, or met <= 64, are as
 // TRACE_NEAREST_PASSED. It changes only sparse-alpha stacks (edge-on fences, thin cards toward a low sun, leaves without
-// micromaps: Opacity Micromaps (Leaves) off or no DXR 1.2), toward the uncapped test. Cost a call: up to 4x the alpha
-// tests and one culled traversal; the layer loops call it up to THIN_HITS times a ray. Cut-outs without a baked
-// micromap past the far cap are culled by the re-trace: still lit there. NearestBlocker (a distance only, after its
-// callers set visibility; grass) keeps TRACE_NEAREST_PASSED. ours (G1 fallback C, g1fb_ design rev 2):
+// micromaps: Opacity Micromaps (Leaves) off or no DXR 1.2), toward the uncapped test, and smoke left in the units' BLAS
+// (smoke before other dynamic captures, rt_d3d12.hpp: mask 1, non-opaque, never passes AlphaPasses): a ray through >= 65
+// of its particles takes the far cap and the re-trace. Cost a call: up to 4x the alpha tests and one culled traversal,
+// that smoke included (not measured by T0 / TR); the layer loops call it up to THIN_HITS times a ray. Cut-outs without
+// a baked micromap past the far cap are culled by the re-trace: still lit there. NearestBlocker (a distance only, after
+// its callers set visibility; grass) keeps TRACE_NEAREST_PASSED. ours (G1 fallback C, g1fb_ design rev 2):
 // - dv1: NVIDIA's samples (RTXDI, RTXPT, NRD-Sample, Falcor) have no candidate cap. The far cap and the commit-aware cut
 //   are ours: 256 from G1's w8 window crossings (quartiles 56 / 129 / 297), a 4x bound a call.
 // - dv2: CULL_NON_OPAQUE, not FORCE_OPAQUE (every clear leaf would block: the old 65th rule).
 // - dv3: one Proceed, as OccludedSolid / TraceSurface and RTXDI's GetConservativeVisibility: an OMM-unknown candidate
-//   ends it with what it has, lit ("if unsure, visible"), never the unbounded walk the cap exists against.
+//   (only a non-conforming driver yields one: the spec culls unknown states under CULL_NON_OPAQUE) ends it with what it
+//   has, lit if nothing was committed before it ("if unsure, visible"), never the unbounded walk the cap exists against.
 // - dv4: the same RayQuery traced again (DXR spec: TraceRayInline may be called again at any time), only when nothing is
 //   committed, so it drops nothing.
 // - dv5 / dv6: the call's own instances and ray flags (2-state only under Fast Leaf Shadows, the player's own).
 // - dv8: RTXDI's culled ray is a resampling-only test (its final shading is uncapped); here it is the final answer past
 //   the far cap, and the nearest hit, not the first accepted (the sites read its distance).
 // - A loop of its own beside TRACE_TESTED (design [N6]): the shared loop with a far cap changed rt_bounce.h's bytes
-//   (DXC kept the folded test), so every other shader keeps today's bytes this way.
+//   (DXC did not fold `t > 64 && (t > 64 || CommittedStatus())`), so every other shader keeps today's bytes this way.
+// - The re-trace's CULL_NON_OPAQUE is a dynamic flag (the template lacks it, so not the spec's template fast path; the
+//   callers read query.Committed*()); it costs only on calls with nothing committed past the far cap.
 // TRACE_NEAREST_UNCAPPED and CONTROL_TRACE_NEAREST_65TH: TRACE_NEAREST_PASSED's arm. CONTROL_TRACE_NEAREST_NO_CONTINUATION
 // (a lab arm, G1 v3's fb_noc): the far cap without the re-trace.
 static const uint TRACE_NEAREST_FAR_CANDIDATES = 256u;
