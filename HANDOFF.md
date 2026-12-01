@@ -1457,7 +1457,7 @@
         - [ ] fx10_ DONE 12-01 (R-611 / R-605): master harness has T1 + C3 (build 4B6009AD not run yet); u1o_ list as 4 lanes
           = 4.3 min at 18 % GPU busy vs 11.8 min at 7 %, bytes equal, verdict PASS. [x] fx17_ master GPU arm PASS (184 MiB a set confirmed; master :2204 include fix applied, A16AD638). [ ] harness lines merge + its build script's bridge path, bf6_ / u0 lanes,
           helper multi-set mode.
-        - [ ] wg2_ G2 DONE 12-01 (R-607): bb0be092e, 19 / 21 tests on the GPU. [x] kwg2_ key MERGE WITH NITS. [ ] fx18_ fix round -> Sonnet -> merge. [ ] -NoLock for callers holding the lock (R-607). [ ] R-612 vmf_diffuse
+        - [ ] wg2_ G2 DONE 12-01 (R-607): bb0be092e, 19 / 21 tests on the GPU. [x] kwg2_ key MERGE WITH NITS. [x] fx18_ 6b2d7feee (runs PASS, x86 WARP crash 0 / 3). [ ] kw2s_ final -> merge. [ ] -NoLock for callers holding the lock (R-607). [ ] R-612 vmf_diffuse
           0.1 off on the 5090 at grazing n.v (real finding) + R-613 WH3 particle 5e-4: vmf5_ root cause running.
         - [ ] wg1_ G1 PARTIAL 12-01 (R-607): fd27ff0b3, 18 tests converted, 3 left on WARP (R-614 gtvbao_variants, R-615
           fg_initialization, R-616 d2_helper bar = ATN). [ ] wg1b_ finishes the runs -> key -> merge.
