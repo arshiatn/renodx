@@ -33,28 +33,27 @@
 #include <vector>
 
 #include "../tw_device.hpp"
+#include "../tw_ruse_bridge/trace_camera.h"
 
 using Microsoft::WRL::ComPtr;
 
 namespace {
 
-constexpr UINT WIDTH = 3840;
-constexpr UINT HEIGHT = 2160;
+// The game's camera (its exact floats), read in doubles below.
+using ruse_trace::HEIGHT;
+using ruse_trace::VIEW_PROJECTION;
+using ruse_trace::WIDTH;
 // The test's screen distances, set on tw_ruse_bridge's 256 x 144 camera, in pixels of this size (the same lens).
 constexpr int SCALE = HEIGHT / 144;
 constexpr int OPEN_PIXELS = 24 * SCALE;
 constexpr int BESIDE_PIXELS = 3 * SCALE;
-constexpr std::array<double, 16> VIEW_PROJECTION = {0.696776032, 1.16561294, 1.01178506e-08, -3488510.,
-                                                    0.487397105, -0.291354597, 2.34648299, 56396.8555,
-                                                    0.834336698, -0.498746961, -0.235231012, 377480.5,
-                                                    0.834253252, -0.498697072, -0.235207483, 382442.75};
 constexpr double DISTANCE = 20000;
 constexpr float RADIUS = 2000.f;
 constexpr float THICKNESS = 500.f;
 
 double RowLength(int row) {
-  const double* v = VIEW_PROJECTION.data() + (row * 4);
-  return std::sqrt((v[0] * v[0]) + (v[1] * v[1]) + (v[2] * v[2]));
+  const float* v = VIEW_PROJECTION.data() + (row * 4);
+  return std::sqrt((double{v[0]} * v[0]) + (double{v[1]} * v[1]) + (double{v[2]} * v[2]));
 }
 
 struct Scene {

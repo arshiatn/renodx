@@ -10,7 +10,6 @@
 #pragma once
 
 #include <array>
-#include <cassert>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -64,10 +63,15 @@ inline ScreenTarget MakeScreenTarget(ID3D11Device* device) {
   return screen;
 }
 
-struct FirstTile {
-  std::vector<std::array<float, 4>> texels;  // width x height, row by row
+struct TileCheck {
   uint32_t mismatches = 0;  // screen pixels whose bits differ from the first tile's pixel at (x % width, y % height)
   uint32_t shifted = 0;  // the same against a period one texel wider: the check's control (a chart that varies differs)
+};
+
+struct FirstTile {
+  std::vector<std::array<float, 4>> texels;  // width x height, row by row
+  uint32_t mismatches = 0;  // as TileCheck
+  uint32_t shifted = 0;
 };
 
 // NaN in every channel: a target cleared to it after its check, so a draw that writes nothing leaves every texel the
@@ -78,11 +82,11 @@ inline void ClearToNaN(ID3D11DeviceContext* context, const ScreenTarget& screen)
   context->ClearRenderTargetView(screen.target.Get(), CLEAR.data());
 }
 
+// Every pixel of a screen-sized view (any 4-channel float format) against its first tile's, bit for bit, on the GPU.
 // One device per test binary: the check's shader and counters are made on the first call. Prints the counts on the
-// first call and on a failure; then clears the target to NaN (unless `read_by_next_draw`). Leaves the context's compute
-// stage cleared.
-inline FirstTile ReadFirstTile(ID3D11Device* device, ID3D11DeviceContext* context, const ScreenTarget& screen,
-                               UINT width, UINT height) {
+// first call and on a failure. Leaves the context's compute stage cleared.
+inline TileCheck CheckTiles(ID3D11Device* device, ID3D11DeviceContext* context, ID3D11ShaderResourceView* screen,
+                            UINT width, UINT height) {
   static ID3D11Device* first_device = nullptr;
   static Microsoft::WRL::ComPtr<ID3D11ComputeShader> shader;
   static Microsoft::WRL::ComPtr<ID3D11Buffer> counts;
@@ -122,34 +126,28 @@ void main(uint2 id : SV_DispatchThreadID, uint index : SV_GroupIndex) {
         || FAILED(device->CreateBuffer(&counts_desc, nullptr, counts.GetAddressOf()))
         || FAILED(device->CreateUnorderedAccessView(counts.Get(), &view_desc, counts_view.GetAddressOf()))
         || FAILED(device->CreateBuffer(&staging_desc, nullptr, counts_staging.GetAddressOf()))) {
-      std::printf("tw_test::ReadFirstTile: no tile check (%s)\n",
+      std::printf("tw_test::CheckTiles: no tile check (%s)\n",
                   (errors != nullptr) ? static_cast<const char*>(errors->GetBufferPointer()) : "");
       std::exit(2);
     }
   }
-  assert(device == first_device);
+  if (device != first_device) {
+    std::printf("tw_test::CheckTiles: another device than the first call's (its shader and counters are that one's)\n");
+    std::exit(2);
+  }
   const std::array<UINT, 4> tile_constants = {width, height, SCREEN_WIDTH, SCREEN_HEIGHT};
   const D3D11_BUFFER_DESC constants_desc = {.ByteWidth = sizeof(tile_constants), .Usage = D3D11_USAGE_DEFAULT,
                                             .BindFlags = D3D11_BIND_CONSTANT_BUFFER};
   const D3D11_SUBRESOURCE_DATA constants_data = {.pSysMem = tile_constants.data()};
   Microsoft::WRL::ComPtr<ID3D11Buffer> constants;
-  D3D11_TEXTURE2D_DESC tile_desc = {};
-  screen.texture->GetDesc(&tile_desc);
-  tile_desc.Width = width;
-  tile_desc.Height = height;
-  tile_desc.Usage = D3D11_USAGE_STAGING;
-  tile_desc.BindFlags = 0;
-  tile_desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
-  Microsoft::WRL::ComPtr<ID3D11Texture2D> tile;
-  if (FAILED(device->CreateBuffer(&constants_desc, &constants_data, constants.GetAddressOf()))
-      || FAILED(device->CreateTexture2D(&tile_desc, nullptr, tile.GetAddressOf()))) {
-    std::printf("tw_test::ReadFirstTile: no %ux%u staging\n", width, height);
+  if (FAILED(device->CreateBuffer(&constants_desc, &constants_data, constants.GetAddressOf()))) {
+    std::printf("tw_test::CheckTiles: no constants\n");
     std::exit(2);
   }
   constexpr std::array<UINT, 4> ZERO = {};
   context->ClearUnorderedAccessViewUint(counts_view.Get(), ZERO.data());
   context->CSSetShader(shader.Get(), nullptr, 0);
-  context->CSSetShaderResources(0, 1, screen.view.GetAddressOf());
+  context->CSSetShaderResources(0, 1, &screen);
   context->CSSetUnorderedAccessViews(0, 1, counts_view.GetAddressOf(), nullptr);
   context->CSSetConstantBuffers(0, 1, constants.GetAddressOf());
   context->Dispatch((SCREEN_WIDTH + 15) / 16, (SCREEN_HEIGHT + 15) / 16, 1);
@@ -159,17 +157,45 @@ void main(uint2 id : SV_DispatchThreadID, uint index : SV_GroupIndex) {
   context->CSSetUnorderedAccessViews(0, 1, &no_access, nullptr);
   context->CSSetShader(nullptr, nullptr, 0);
   context->CopyResource(counts_staging.Get(), counts.Get());
-  const D3D11_BOX first = {.left = 0, .top = 0, .front = 0, .right = width, .bottom = height, .back = 1};
-  context->CopySubresourceRegion(tile.Get(), 0, 0, 0, 0, screen.texture.Get(), 0, &first);
-  FirstTile result = {.texels = std::vector<std::array<float, 4>>(size_t{width} * height)};
+  TileCheck result;
   D3D11_MAPPED_SUBRESOURCE mapped = {};
   if (FAILED(context->Map(counts_staging.Get(), 0, D3D11_MAP_READ, 0, &mapped))) {
-    std::printf("tw_test::ReadFirstTile: the counts could not be read\n");
+    std::printf("tw_test::CheckTiles: the counts could not be read\n");
     std::exit(2);
   }
   std::memcpy(&result.mismatches, mapped.pData, 4);
   std::memcpy(&result.shifted, static_cast<const uint8_t*>(mapped.pData) + 4, 4);
   context->Unmap(counts_staging.Get(), 0);
+  if (first_call || result.mismatches != 0 || result.shifted == 0) {
+    std::printf("tw_test::CheckTiles: %u of %zu differ; control (one texel wider) %u\n", result.mismatches,
+                size_t{SCREEN_WIDTH} * SCREEN_HEIGHT, result.shifted);
+  }
+  return result;
+}
+
+// CheckTiles on an RGBA32F screen target, its first tile read back; then clears the target to NaN (unless
+// `read_by_next_draw`).
+inline FirstTile ReadFirstTile(ID3D11Device* device, ID3D11DeviceContext* context, const ScreenTarget& screen,
+                               UINT width, UINT height) {
+  const TileCheck check = CheckTiles(device, context, screen.view.Get(), width, height);
+  D3D11_TEXTURE2D_DESC tile_desc = {};
+  screen.texture->GetDesc(&tile_desc);
+  tile_desc.Width = width;
+  tile_desc.Height = height;
+  tile_desc.Usage = D3D11_USAGE_STAGING;
+  tile_desc.BindFlags = 0;
+  tile_desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+  Microsoft::WRL::ComPtr<ID3D11Texture2D> tile;
+  if (FAILED(device->CreateTexture2D(&tile_desc, nullptr, tile.GetAddressOf()))) {
+    std::printf("tw_test::ReadFirstTile: no %ux%u staging\n", width, height);
+    std::exit(2);
+  }
+  const D3D11_BOX first = {.left = 0, .top = 0, .front = 0, .right = width, .bottom = height, .back = 1};
+  context->CopySubresourceRegion(tile.Get(), 0, 0, 0, 0, screen.texture.Get(), 0, &first);
+  FirstTile result = {.texels = std::vector<std::array<float, 4>>(size_t{width} * height),
+                      .mismatches = check.mismatches,
+                      .shifted = check.shifted};
+  D3D11_MAPPED_SUBRESOURCE mapped = {};
   if (FAILED(context->Map(tile.Get(), 0, D3D11_MAP_READ, 0, &mapped))) {
     std::printf("tw_test::ReadFirstTile: the tile could not be read\n");
     std::exit(2);
@@ -179,10 +205,6 @@ void main(uint2 id : SV_DispatchThreadID, uint index : SV_GroupIndex) {
                 static_cast<const uint8_t*>(mapped.pData) + (size_t{y} * mapped.RowPitch), width * 16);
   }
   context->Unmap(tile.Get(), 0);
-  if (first_call || result.mismatches != 0 || result.shifted == 0) {
-    std::printf("tw_test::ReadFirstTile: %u of %zu differ; control (one texel wider) %u\n", result.mismatches,
-                size_t{SCREEN_WIDTH} * SCREEN_HEIGHT, result.shifted);
-  }
   if (!screen.read_by_next_draw) {
     ClearToNaN(context, screen);
   }

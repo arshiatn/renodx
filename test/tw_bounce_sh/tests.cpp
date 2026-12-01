@@ -1364,7 +1364,8 @@ struct ChainResult {
   std::array<Stats, CONFIGS> stats;
   bool finite = true;
   double truth_worst = 0;   // the GPU's float truth against the sums in doubles (256 normals a field)
-  double filter_worst = 0;  // the GPU's wide filter against the same sums in doubles (256 texels a filter)
+  std::array<double, 3> moment_worst = {};  // its c0, c1, m1 the same way, each relative to its mean
+  double filter_worst = 0;  // the GPU's wide filter against the same sums in doubles (256 texels + 4 corners a filter)
 };
 
 // Item 4's statistics: every 15th pixel each way (a 15 x 15 block's centre: 256 x 144 = 36,864 samples, 9 times the
@@ -1455,25 +1456,61 @@ ChainResult ChainCheck(const Passes& on, double strength, UINT scale, const std:
   for (size_t t = 0; t < texels; ++t) n0_floats[t] = Float4(n0[t], 0);
   const GpuBuffer n0_buffer = MakeBuffer(texels, &n0_floats);
   const std::array<GpuBuffer, 2> filtered = {MakeBuffer(texels), MakeBuffer(texels)};
-  // The spot checks' 256 sampled normals and 256 texels, evenly through the rows.
+  // The spot checks' 256 sampled normals and 256 texels, evenly through the rows, and the 4 corner texels (the filter's
+  // clipped footprints).
   constexpr size_t SPOTS = 256;
+  std::vector<size_t> spot_texels = {0, tw - 1, size_t{th - 1} * tw, texels - 1};
+  for (size_t k = 0; k < SPOTS; ++k) spot_texels.push_back((k * (texels / SPOTS)) + (texels / SPOTS / 2));
+  // std::max drops a NaN (it reads as no error): a non-finite error counts as infinite, so its bar fails.
+  const auto worse = [](double worst, double error) {
+    return std::isfinite(error) ? std::max(worst, error) : INFINITY;
+  };
+  const auto length = [](V3 v) { return std::sqrt(Dot(v, v)); };
   ChainResult result;
   for (const Field& field : fields) {
     std::vector<double> truth(STAT_SAMPLES);
     const auto at_samples = Project(field, sampled_normals);
     for (size_t s = 0; s < STAT_SAMPLES; ++s) truth[s] = Luminance(at_samples[s].f0);
-    // The GPU's float truth against the base's CPU Truth (Y x the cosine summed in doubles), relative to their mean.
+    // The GPU's float truth against the base's CPU Truth (Y x the cosine summed in doubles), and its c0, c1, m1 against
+    // the same sums as PROJECT's above the normal's horizon, each relative to its mean.
     double truth_error = 0;
     double truth_mean = 0;
+    std::array<double, 3> moment_error = {};
+    std::array<double, 3> moment_mean = {};
     for (size_t k = 0; k < SPOTS; ++k) {
       const size_t s = (k * (STAT_SAMPLES / SPOTS)) + (STAT_SAMPLES / SPOTS / 2);
       double sum = 0;
-      for (size_t d = 0; d < field.direction.size(); ++d) sum += field.y[d] * std::max(0.0, Dot(sampled_normals[s], field.direction[d]));
+      double c0 = 0;
+      V3 c1;
+      V3 m1;
+      for (size_t d = 0; d < field.direction.size(); ++d) {
+        const double cosine = Dot(sampled_normals[s], field.direction[d]);
+        if (cosine <= 0) continue;
+        sum += field.y[d] * cosine;
+        c0 += field.y[d];
+        c1 = c1 + (field.direction[d] * field.y[d]);
+        m1 = m1 + (field.direction[d] * (field.y[d] * cosine));
+      }
       const double cpu_truth = sum * field.dw / PI;
-      truth_error = std::max(truth_error, std::abs(truth[s] - cpu_truth));
+      const double cpu_c0 = c0 * field.dw / (4 * PI);
+      const V3 cpu_c1 = c1 * (field.dw / (2 * PI));
+      const V3 cpu_m1 = m1 * (field.dw / PI);
+      const Moments& gpu = at_samples[s];
+      truth_error = worse(truth_error, std::abs(truth[s] - cpu_truth));
       truth_mean += cpu_truth / SPOTS;
+      moment_error[0] = worse(moment_error[0], std::abs(gpu.c0 - cpu_c0));
+      moment_mean[0] += cpu_c0 / SPOTS;
+      moment_error[1] = worse(moment_error[1], length(gpu.c1 - cpu_c1));
+      moment_mean[1] += length(cpu_c1) / SPOTS;
+      moment_error[2] = worse(moment_error[2], length(gpu.m1 - cpu_m1));
+      moment_mean[2] += length(cpu_m1) / SPOTS;
     }
     if (truth_mean > 1e-9) result.truth_worst = std::max(result.truth_worst, truth_error / truth_mean);
+    for (size_t moment = 0; moment < 3; ++moment) {
+      if (moment_mean[moment] > 1e-9) {
+        result.moment_worst[moment] = std::max(result.moment_worst[moment], moment_error[moment] / moment_mean[moment]);
+      }
+    }
     const auto moments = Project(field, n0_in_fields);
     const auto [light, stored] = InjectedMoments(moments);
     std::vector<std::array<float, 4>> m1_in_view(texels);
@@ -1548,12 +1585,11 @@ ChainResult ChainCheck(const Passes& on, double strength, UINT scale, const std:
                {filtered[0].uav.Get(), filtered[1].uav.Get()}, (tw + 7) / 8, (th + 7) / 8);
       const auto filtered_light = ReadBuffer(filtered[0], texels);
       const auto filtered_g = ReadBuffer(filtered[1], texels);
-      // 256 texels of it against the same sums in doubles (the filter as it ran on the CPU before), relative to the
-      // texels' mean largest component.
+      // The spot texels of it against the same sums in doubles (the filter as it ran on the CPU before), relative to
+      // the texels' mean largest component.
       double filter_error = 0;
       double filter_mean = 0;
-      for (size_t k = 0; k < SPOTS; ++k) {
-        const size_t t = (k * (texels / SPOTS)) + (texels / SPOTS / 2);
+      for (const size_t t : spot_texels) {
         const int ty = static_cast<int>(t / tw);
         const int tx = static_cast<int>(t % tw);
         std::array<double, 3> rgb = {};
@@ -1580,10 +1616,10 @@ ChainResult ChainCheck(const Passes& on, double strength, UINT scale, const std:
                                           filtered_g[t][2]};
         double largest = 0;
         for (size_t c = 0; c < cpu.size(); ++c) {
-          filter_error = std::max(filter_error, std::abs(gpu[c] - cpu[c]));
+          filter_error = worse(filter_error, std::abs(gpu[c] - cpu[c]));
           largest = std::max(largest, std::abs(cpu[c]));
         }
-        filter_mean += largest / SPOTS;
+        filter_mean += largest / spot_texels.size();
       }
       if (filter_mean > 1e-9) result.filter_worst = std::max(result.filter_worst, filter_error / filter_mean);
       ResetHistory(&chain);
@@ -1609,12 +1645,16 @@ void ChainChecks(const Passes& on) {
   std::array<double, 3> helper_worst = {};
   bool finite = true;
   double truth_worst = 0;
+  std::array<double, 3> moment_worst = {};
   double filter_worst = 0;
   for (double strength : {0.15, 0.35, 0.6}) {
     for (UINT scale : {2u, 4u, 8u}) {
       const ChainResult result = ChainCheck(on, strength, scale, fields);
       finite = finite && result.finite;
       truth_worst = std::max(truth_worst, result.truth_worst);
+      for (size_t moment = 0; moment < 3; ++moment) {
+        moment_worst[moment] = std::max(moment_worst[moment], result.moment_worst[moment]);
+      }
       filter_worst = std::max(filter_worst, result.filter_worst);
       std::printf("   m %.2f, b %u%s\n", strength, scale, (strength > 0.5) ? " (printed, no pass rule)" : "");
       for (size_t c = 0; c < CONFIGS; ++c) {
@@ -1639,7 +1679,15 @@ void ChainChecks(const Passes& on) {
   // Floats against doubles; the bar 1e-4 of the mean is under the shifts' printed 0.01 %.
   Verdict(truth_worst <= 1e-4, "  the GPU's truth (floats) against the CPU's in doubles, 256 normals a field: largest %.2e of the mean (bar 1e-4)",
           truth_worst);
-  Verdict(filter_worst <= 1e-4, "  the GPU's wide filter (floats) against the CPU's in doubles, 256 texels a filter: largest %.2e of the mean (bar 1e-4)",
+  for (size_t moment = 0; moment < 3; ++moment) {
+    Verdict(moment_worst[moment] <= 1e-4,
+            "  the GPU's %s (floats) against the CPU's in doubles, 256 normals a field: largest %.2e of the mean "
+            "(bar 1e-4)",
+            std::array{"c0", "c1", "m1"}[moment], moment_worst[moment]);
+  }
+  Verdict(filter_worst <= 1e-4,
+          "  the GPU's wide filter (floats) against the CPU's in doubles, 256 texels + 4 corners a filter: "
+          "largest %.2e of the mean (bar 1e-4)",
           filter_worst);
   std::printf("   beta at b 4, m 0.35 (denoiser on): shift %+.2f%% / %+.2f%% / %+.2f%% at 0 / 0.5 / 1 -> ", 100 * beta_shift[0],
               100 * beta_shift[1], 100 * beta_shift[2]);

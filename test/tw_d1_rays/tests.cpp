@@ -345,10 +345,16 @@ static std::vector<Float4> SunPass(const SunInputs& inputs, ID3D11ShaderResource
   return ReadFloat4(target.Get());
 }
 
+// The largest channel difference (rgb); a NaN anywhere returns NaN, so it fails every bar and every control (std::max
+// would drop it: it would read as no difference).
 static float Largest(const std::vector<Float4>& a, const std::vector<Float4>& b) {
   float worst = 0.f;
   for (size_t i = 0; i < a.size(); ++i) {
-    for (int c = 0; c < 3; ++c) worst = std::max(worst, std::abs(a[i][c] - b[i][c]));
+    for (int c = 0; c < 3; ++c) {
+      const float difference = std::abs(a[i][c] - b[i][c]);
+      if (std::isnan(difference)) return difference;
+      worst = std::max(worst, difference);
+    }
   }
   return worst;
 }
@@ -358,26 +364,32 @@ static float Largest(const std::vector<Float4>& a, const std::vector<Float4>& b)
 // add and subtract before the view vector away; the specular pow, exponent up to 255, amplifies it; with specular off
 // both agree): the same inputs come out 0.00112641 apart on 4.7 % of the pixels in 1-15 % of the draws (R-641; fx28_'s
 // CPU float emulation: the fold, not FMA fusion, moves the same pixels). So the reference is drawn before and after
-// ours; only a proven flip (those two unequal) draws the three again (8 tries), otherwise ours is judged on that try.
+// ours; a try counts when the two references are equal (ours judged against them) or ours equals either one exactly
+// (the same variant: 0); otherwise the three are drawn again (8 tries, then INFINITY: the item fails).
 template <typename Ours, typename Reference>
 static float LargestSameWay(const char* item, const Ours& draw_ours, const Reference& draw_reference) {
   float first = 0.f;
   float first_flip = 0.f;
   for (int tries = 1; tries <= 8; ++tries) {
     const auto before = draw_reference();
-    const float largest = Largest(draw_ours(), before);
-    const float flip = Largest(before, draw_reference());
+    const auto ours = draw_ours();
+    const auto after = draw_reference();
+    const float from_before = Largest(ours, before);
+    const float from_after = Largest(ours, after);
+    const float flip = Largest(before, after);
     if (tries == 1) {
-      first = largest;
+      first = from_before;
       first_flip = flip;
     }
-    if (flip == 0.f) {
-      std::printf("   %s: %d tries of reference, ours, reference; the first: ours %.3g apart, the references %.3g\n", item, tries,
-                  first, first_flip);
-      return largest;
+    if (flip == 0.f || from_before == 0.f || from_after == 0.f) {
+      std::printf("   %s: %d tries of reference, ours, reference; the first: ours %.3g apart, the references %.3g; the "
+                  "last: ours %.3g / %.3g from the two\n",
+                  item, tries, first, first_flip, from_before, from_after);
+      return std::min(from_before, from_after);
     }
   }
-  std::printf("   %s: the references never came the same way in 8 tries (the first: ours %.3g apart, the references %.3g)\n",
+  std::printf("   %s: in 8 tries the references never came the same way nor ours equal to one (the first: ours %.3g "
+              "apart, the references %.3g)\n",
               item, first, first_flip);
   return INFINITY;
 }
