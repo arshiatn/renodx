@@ -225,7 +225,8 @@ void main(uint3 vThreadID : SV_DispatchThreadID)
     const float3 rt_lobe_occluded = RtOccludedEnvironment(rt_texel, rt_environment);
     const float3 rt_traced_occluded = (SI.reflection_game_ao == 0.f)
                                           ? rt_lobe_occluded
-                                          : rt_game_occluded * SI.reflection_game_ao + rt_lobe_occluded * (1.f - SI.reflection_game_ao);
+                                          : (rt_game_occluded * SI.reflection_game_ao
+                                             + rt_lobe_occluded * (1.f - SI.reflection_game_ao));
     if (!rt_reflected) r5.xyz = rt_traced_occluded;
     if (rt_reflected && rt_one_occlusion && r0.w == 0) r5.xyz = rt_sun_environment;
     r2.xw = r0.ww ? float2(1,0) : float2(0,1);
