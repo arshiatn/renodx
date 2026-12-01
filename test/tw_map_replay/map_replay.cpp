@@ -6,7 +6,7 @@
 //     parity: native, then --plugin with --control, each draw's strip compared bit for bit (exit 1 on a difference).
 //     overhead: --runs per mode (20), native and --plugin alternating ABBA; the render thread's D3D11 call time a frame
 //       (Present left out) and of the calls the ring hooks per mode, their 95 % intervals and the differences.
-//   --nvidia (else WARP)  --frames a-b  --loops n (1)  --pace on|off (on)  --gpu-ms x (0)  --target n (2048)
+//   --warp (else the GPU)  --frames a-b  --loops n (1)  --pace on|off (on)  --gpu-ms x (0)  --target n (2048)
 //   --plugin native|ring  --control none|upload|window|offset|park  --wait-ms x (0.1)  --warm n (1: frames left out of
 //   the summary)  --waits <join file> (v2: the ETL waits left out of the pacing)  --gap-cap-ms x (0.5, v2 without waits)
 //   --addon-buffers native|ring (native: the plugin gets the game's buffers alone, those mapped (tw_map_trace.txt) or
@@ -77,8 +77,8 @@ int main(int argc, char** argv) {
       };
       if (argument == "--mode") {
         mode = value();
-      } else if (argument == "--nvidia") {
-        options.warp = false;
+      } else if (argument == "--warp") {
+        options.warp = true;
       } else if (argument == "--frames") {
         const std::string_view frames = value();
         const size_t dash = frames.find('-');

@@ -1,6 +1,6 @@
 # twattila/rt_core.hpp PathFrames (tests.cpp): Path-Traced Ambient's run of path-traced frames across missed frames, with
-# the rule before as the control. CPU only. Needs build32\twattila.include (a renodx-twattila.addon32 build: rt_core.hpp's
-# embedded shaders; amd64 takes the same byte arrays).
+# the rule before as the control; NrdAsked's asks under Ray Reconstruction (part 6). CPU only. Needs build32\twattila.include
+# (a renodx-twattila.addon32 build: rt_core.hpp's embedded shaders; amd64 takes the same byte arrays).
 param([ValidateSet('x86', 'amd64')][string]$Architecture = 'x86')
 $ErrorActionPreference = 'Stop'
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path

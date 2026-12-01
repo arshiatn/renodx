@@ -5,7 +5,11 @@
 #include <array>
 #include <cstdio>
 #include <cstring>
+
+#include "../tw_device.hpp"
 #include "src/games/twattila/frame_generation.hpp"
+// utils/settings.hpp declares the add-on's NAME (addon.cpp defines it): the test exe's own.
+extern "C" __declspec(dllexport) constexpr const char* NAME = "RenoDX FG Initialization Test";
 static int log_lines = 0;
 extern "C" __declspec(dllexport) void ReShadeLogMessage(void*, int, const char*) { ++log_lines; }
 using Microsoft::WRL::ComPtr;
@@ -21,11 +25,12 @@ int main() {
   setvbuf(stdout, nullptr, _IONBF, 0);
   ComPtr<ID3D11Device> device;
   ComPtr<ID3D11DeviceContext> context;
-  CHECK(SUCCEEDED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, &device, nullptr, &context)));
+  CHECK(SUCCEEDED(D3D11CreateDevice(tw_test::Adapter().Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, &device, nullptr, &context)));
   ComPtr<ID3D11Device1> device1;
   CHECK(SUCCEEDED(device.As(&device1)));
   const char* vs = "float4 main(uint id:SV_VertexID):SV_Position{return float4((id==2?3:-1),(id==1?3:-1),0,1);}";
-  const char* ps = "float4 main():SV_Target{return float4(0.25,0.5,0.75,1);}";
+  // 0.502, not 0.5: 0.5 x 255 = 127.5 is an exact UNORM tie (spec: 127 or 128); off it every device gives 128.
+  const char* ps = "float4 main():SV_Target{return float4(0.25,0.502,0.75,1);}";
   ComPtr<ID3DBlob> vertex, pixel;
   CHECK(SUCCEEDED(D3DCompile(vs, strlen(vs), nullptr, nullptr, nullptr, "main", "vs_5_0", 0, 0, &vertex, nullptr)));
   CHECK(SUCCEEDED(D3DCompile(ps, strlen(ps), nullptr, nullptr, nullptr, "main", "ps_5_0", 0, 0, &pixel, nullptr)));
@@ -35,12 +40,15 @@ int main() {
   std::array<float, 4> constants = {};
   fg::state.injection = constants.data();
   fg::state.injection_bytes = sizeof(constants);
-  D3D11_TEXTURE2D_DESC desc = {.Width = 64, .Height = 64, .MipLevels = 1, .ArraySize = 1, .Format = DXGI_FORMAT_R8G8B8A8_UNORM, .SampleDesc = {.Count = 1}, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET};
+  // 4K, the size every GPU test runs at.
+  constexpr UINT WIDTH = 3840, HEIGHT = 2160;
+  D3D11_TEXTURE2D_DESC desc = {.Width = WIDTH, .Height = HEIGHT, .MipLevels = 1, .ArraySize = 1, .Format = DXGI_FORMAT_R8G8B8A8_UNORM, .SampleDesc = {.Count = 1}, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET};
   ComPtr<ID3D11Texture2D> target, output;
   CHECK(SUCCEEDED(device->CreateTexture2D(&desc, nullptr, &target)));
   CHECK(SUCCEEDED(device->CreateTexture2D(&desc, nullptr, &output)));
   auto& bridge = twattila::dlaa_bridge::bridge;
-  bridge.width = bridge.height = 64;
+  bridge.width = WIDTH;
+  bridge.height = HEIGHT;
   CHECK(SUCCEEDED(device->CreateRenderTargetView(output.Get(), nullptr, &bridge.fg_hudless_rtv)));
   const auto valid_vertex = fg::state.vertex_code;
   const auto valid_pixel = fg::state.pixel_code;
@@ -84,6 +92,7 @@ int main() {
   D3D11_MAPPED_SUBRESOURCE mapped = {};
   CHECK(SUCCEEDED(context->Map(readback.Get(), 0, D3D11_MAP_READ, 0, &mapped)));
   const auto* color = static_cast<const uint8_t*>(mapped.pData);
+  std::printf("scRGB intermediate's pixel: %d %d %d %d\n", color[0], color[1], color[2], color[3]);
   CHECK(color[0] == 64 && color[1] == 128 && color[2] == 191 && color[3] == 255);
   context->Unmap(readback.Get(), 0);
   context->ClearState();
@@ -93,9 +102,9 @@ int main() {
   fg::state.scrgb = false;
   ComPtr<IDXGIFactory1> factory;
   CHECK(SUCCEEDED(CreateDXGIFactory1(IID_PPV_ARGS(&factory))));
-  HWND window = CreateWindowExW(0, L"STATIC", L"tw_fg", WS_OVERLAPPEDWINDOW, 0, 0, 64, 64, nullptr, nullptr, nullptr, nullptr);
+  HWND window = CreateWindowExW(0, L"STATIC", L"tw_fg", WS_OVERLAPPEDWINDOW, 0, 0, WIDTH, HEIGHT, nullptr, nullptr, nullptr, nullptr);
   DXGI_SWAP_CHAIN_DESC chain_desc = {
-      .BufferDesc = {.Width = 64, .Height = 64, .Format = DXGI_FORMAT_R8G8B8A8_UNORM},
+      .BufferDesc = {.Width = WIDTH, .Height = HEIGHT, .Format = DXGI_FORMAT_R8G8B8A8_UNORM},
       .SampleDesc = {.Count = 1},
       .BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT | DXGI_USAGE_SHADER_INPUT,
       .BufferCount = 2,
@@ -113,15 +122,15 @@ int main() {
   }
   context->ClearState();
   context->Flush();
-  CHECK(chain->ResizeBuffers(2, 128, 128, DXGI_FORMAT_UNKNOWN, 0) == DXGI_ERROR_INVALID_CALL);
+  CHECK(chain->ResizeBuffers(2, WIDTH, HEIGHT, DXGI_FORMAT_UNKNOWN, 0) == DXGI_ERROR_INVALID_CALL);
   fg::OnDestroySwapchain(nullptr, true);
   CHECK(!fg::state.objects.target && !fg::state.objects.target_srv);
   context->Flush();
-  CHECK(SUCCEEDED(chain->ResizeBuffers(2, 128, 128, DXGI_FORMAT_UNKNOWN, 0)));
+  CHECK(SUCCEEDED(chain->ResizeBuffers(2, WIDTH, HEIGHT, DXGI_FORMAT_UNKNOWN, 0)));
   chain.Reset();
   DestroyWindow(window);
   fg::state.objects = {};
   bridge.fg_hudless_rtv.Reset();
   std::puts("PASS: four real setup failures logged once a streak, backoff, same-device retry, successful HUD-less draw and scRGB intermediate, "
-            "and a kept back buffer dropped before ResizeBuffers on WARP");
+            "and a kept back buffer dropped before ResizeBuffers");
 }

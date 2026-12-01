@@ -204,6 +204,9 @@ struct Bridge {
   // The last evaluation ran Ray Reconstruction: the addon's own denoisers (Light Bounce, AO filter, the reflections'
   // accumulation and filter) leave its noise to it. Not where the helper ran DLSS without it (rr_refused).
   bool reconstructing = false;
+  // An evaluation since the set was made (Release / Prepare) answered: `reconstructing` is known (before it rt_core.hpp
+  // NrdAsked goes by the choice).
+  bool reconstruction_answered = false;
   bool rr_refused = false;  // the helper's last word on it (logged when it changes)
   // DLSS could not start on this GPU (the helper's dlss_refused): FSR in its place until the game restarts (DlssRefused;
   // read by the settings' thread too).
@@ -944,6 +947,8 @@ inline bool Prepare(ID3D11Device* native_device, UINT width, UINT height, bool g
     bridge.fg_format = DXGI_FORMAT_UNKNOWN;
     bridge.fence.Reset();
     bridge.deferred = 0;
+    bridge.reconstructing = false;
+    bridge.reconstruction_answered = false;
   };
   release_prepared();
   if (bridge.device != device) bridge.rt_atlas = {};
@@ -1513,6 +1518,7 @@ inline bool Evaluate(ID3D11DeviceContext* context, UINT input_width, UINT input_
     }
   }
   bridge.reconstructing = evaluated && ray_reconstruction != nullptr && bridge.guides && !refused;
+  bridge.reconstruction_answered = bridge.reconstruction_answered || evaluated;
   // DLSS could not start (helpers that write it; older ones leave 0): latched, as nothing brings the DLL back while the
   // game runs.
   if (bridge.shared != nullptr && bridge.shared->dlss_refused != 0 && !bridge.dlss_refused.exchange(true)) {
@@ -1632,6 +1638,7 @@ inline void Release(bool tell_helper = false) {
   bridge.fence.Reset();
   bridge.width = 0;
   bridge.reconstructing = false;
+  bridge.reconstruction_answered = false;
   bridge.rr_refused = false;
   bridge.color_square_root = false;
   bridge.deferred = 0;

@@ -46,8 +46,9 @@ std::vector<char> ReadFile(const std::filesystem::path& path) {
   return {std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>()};
 }
 
-constexpr UINT WIDTH = 64;
-constexpr UINT HEIGHT = 36;
+// The lighting's size (R-631: every test at 4K); the reflections at half of it.
+constexpr UINT WIDTH = 3840;
+constexpr UINT HEIGHT = 2160;
 
 // The lighting's two instructions with t6 = `merged` (u0.x: ours) and with the game's t6 and the probes occluded (u0.y:
 // the intended), per channel; the third the control merge (no rescale) through the same use (u0.z). b0.x: 1 for the

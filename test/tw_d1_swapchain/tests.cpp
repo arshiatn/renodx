@@ -1,4 +1,4 @@
-// Divinity: Original Sin EE's start crash (2026-11-15, R0 18:04:11 and the retry 18:11:18) on WARP: the game recreates
+// Divinity: Original Sin EE's start crash (2026-11-15, R0 18:04:11 and the retry 18:11:18) on the GPU: the game recreates
 // its swap chain on one device and one window (SetFullscreenState FALSE, last Release, CreateSwapChain), 2 - 4 times a
 // start and at every window-mode change. It asks for a blt chain (DISCARD, 1 - 2 buffers); the swapchain mod makes it
 // FLIP_DISCARD with 2 buffers. ReShade logs "Reference count for IDXGISwapChain0 ... is inconsistent (1)" at each
@@ -29,6 +29,8 @@
 #include <wrl/client.h>
 
 #include <cstdio>
+
+#include "../tw_device.hpp"
 
 using Microsoft::WRL::ComPtr;
 
@@ -267,10 +269,10 @@ static HRESULT SwitchWindowMode(Gap gap, bool unbind_at_create, HRESULT* fallbac
 
 int main() {
   // The game's device: D3D11CreateDevice with SINGLETHREADED (ReShade.log 2026-10-17).
-  if (FAILED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, D3D11_CREATE_DEVICE_SINGLETHREADED, nullptr, 0,
+  if (FAILED(D3D11CreateDevice(tw_test::Adapter().Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, D3D11_CREATE_DEVICE_SINGLETHREADED, nullptr, 0,
                                D3D11_SDK_VERSION, &device, nullptr, &context))
       || FAILED(CreateDXGIFactory1(IID_PPV_ARGS(&factory)))) {
-    std::printf("FAIL: no WARP device\n");
+    std::printf("FAIL: no device\n");
     return 1;
   }
   constexpr auto BLT = DXGI_SWAP_EFFECT_DISCARD;
@@ -302,7 +304,7 @@ int main() {
   {
     const HRESULT early = Recreate(FLIP, Left::TARGET_AFTER_PRESENT, Release::NOTHING, FLIP,
                                    "flip -> flip, target after Present, unbind + Flush before the release only", true);
-    std::printf("  (the create-time Flush is %s)\n", (SUCCEEDED(early) ? "not needed on WARP" : "needed"));
+    std::printf("  (the create-time Flush is %s)\n", (SUCCEEDED(early) ? "not needed here" : "needed"));
   }
   // The fix in ReShade's order (twattila/device_loss.hpp release_flip_chains_before_recreate): unbind and Flush at
   // destroy_swapchain, Flush at the next create_swapchain.

@@ -66,8 +66,9 @@ Output main(uint id : SV_VertexID) {
 }
 )";
 
-constexpr UINT WIDTH = 64;
-constexpr UINT HEIGHT = 64;
+// The mask's screen (R-631: every test at 4K); the cascade map is shadow-map data, not screen-sized.
+constexpr UINT WIDTH = 3840;
+constexpr UINT HEIGHT = 2160;
 constexpr UINT MAP_SIZE = 256;
 constexpr float RECEIVER_DEPTH = 0.5f;
 

@@ -1,4 +1,4 @@
-// Divinity: Original Sin EE's helper inputs and ray-traced replacements (upscaling.hpp, ray_tracing.hpp) on WARP: the
+// Divinity: Original Sin EE's helper inputs and ray-traced replacements (upscaling.hpp, ray_tracing.hpp) on the GPU: the
 // add-on's d1_ shaders compiled by run.ps1 with the build's flags, the game's own sun pass (0xCCCB7253,
 // DeferredDirectionalWithSSAO, the census's bytes) reading what they write. The camera, the sun pass's invViewMatrix and
 // PerFrame are R1's (tools/nontw/divinity1/r1/run_r1_014005/traces/save_T1_trace.txt, the sun pass's b0 / b12 / b13).
@@ -48,6 +48,8 @@
 #include <iterator>
 #include <numbers>
 #include <vector>
+
+#include "../tw_device.hpp"
 
 using Microsoft::WRL::ComPtr;
 using Float4 = std::array<float, 4>;
@@ -394,7 +396,7 @@ int main(int argc, char** argv) {
   // Unbuffered: a section's lines reach the log even if a later one stops the program.
   std::setvbuf(stdout, nullptr, _IONBF, 0);
   REQUIRE(argc >= 11);
-  REQUIRE(SUCCEEDED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, &device, nullptr, &context)));
+  REQUIRE(SUCCEEDED(D3D11CreateDevice(tw_test::Adapter().Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, &device, nullptr, &context)));
   const auto pixel = [](const char* path) {
     const auto code = ReadFile(path);
     REQUIRE(!code.empty());
