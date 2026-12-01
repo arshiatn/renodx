@@ -21907,7 +21907,10 @@ heading text are in HANDOFF_ARCHIVE.md)
           g4b_job 2F4437A5, w3p2b_job 62161C4B, g5_job 3A41E4E6, g10_job E54B9FBA (older sha quotes in this file are
           SUPERSEDED). PS 5.1 test: '' without, '3' with. 10 scripts parse; 12 dry runs exit 0, nothing on D:. Open: [ ]
           trace_\g5_registration.txt round-6 sha line; [ ] dsk_proof_job.ps1 must load path_common.ps1 before any rerun;
-          [ ] x20 reruns need a fresh -Out (12-01 runs have no helper-log evidence). Sonnet High review sjfx_ RUNNING.
+          [ ] x20 reruns need a fresh -Out (12-01 runs have no helper-log evidence). sjfx_ (Sonnet High) DONE 01:5x
+          (scratch\sjfx_\review.md): GO, 0 MUST: 10 pins = Get-FileHash, backups = old shas, diffs only as stated, Handle
+          line before WaitForExit (gq1_ :47, trace_ :52, x20 :135), x20 stops skip the verdict (exit 2 / 6), path_common pinned
+          D560F851 like g4b, RAM check before the lock, lock only via Enter / Exit-GpuLock. Job scripts LIVE.
           g1f_ DONE 01:3x (scratch\g1f_\handback.md): kg1c_ 2 SHOULD + 3 NIT applied, comment-only (rt_scene.hlsli), commit
           c84bcbcb2 on scene__g1c (pushed, not merged); 116 / 116 headers byte-equal to g1c_\b\fb. G1 cost item [S5] + smoke:
           smoke left in the units' BLAS (mask 1, never passes the alpha test) pays the cap + one culled re-trace per sun ray
