@@ -1,7 +1,7 @@
 # Directional Light Bounce's V1 (tests.cpp: shg_ design 8, items 1-6). On the GPU, amd64 only: the shaders are the same on
 # x86, and item 1 reads the x86 builds' (build32) shaders too.
 # -Before: a folder of copies of the add-ons' embed folders before the change (<Before>\<game>\*.cso, the x86 ones from
-# build32). Reads build\ and build32\ of this repository.
+# build32); item 1 and t only (items 2-6 run without it). Item 1 reads build\ and build32\ of this repository.
 # -Items: which items (e.g. 24; all: 123456; t alone: the passes' time). The run holds a shared ticket of tools/tw's GPU
 # lock (t: the whole lock; -Lock: another lock file; '' = the default gpu_job.lock ticket). -Warp (or
 # RENODX_TW_TEST_WARP=1): on WARP (CPU), no lock; impractical at 3840 x 2160 (WARP draws item 4's 252 chains on the
@@ -35,8 +35,9 @@ if ($Warp) {
   "No $lockModule`: the GPU run without the lock."
 }
 try {
-  & (Join-Path $testBuild 'bounce_sh.exe') $repairRoot $Before $Items | Tee-Object -FilePath (Join-Path $testBuild 'last_run.txt')
-  if ($LASTEXITCODE -ne 0) { throw 'Directional Light Bounce test failed' }
+  # PowerShell 5.1 drops an empty argument to a native program (the items then read as the build before): '-' for none.
+  & (Join-Path $testBuild 'bounce_sh.exe') $repairRoot $(if ($Before) { $Before } else { '-' }) $Items | Tee-Object -FilePath (Join-Path $testBuild 'last_run.txt')
+  if ($LASTEXITCODE -ne 0) { throw "Directional Light Bounce test failed (exit $LASTEXITCODE)" }
 } finally {
   if ($record) { Exit-GpuLock -Record $record -Lock $Lock }
   $env:RENODX_TW_TEST_WARP = $callerWarp

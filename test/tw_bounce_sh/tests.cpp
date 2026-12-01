@@ -948,7 +948,12 @@ void main(uint index : SV_DispatchThreadID) {
   if (index >= normals) return;
   const float3 n = t_normals[index].xyz;
   float3 f0 = 0.f;
-  float c0 = 0.f;
+  // c0 sums the same Y thousands of times (the fields are constant over caps and bands): a plain float running sum
+  // rounds each add the same way (1.11e-4 of the mean on the 5090; numpy's float32 sums of these fields: up to 4e-5 of
+  // each normal's own c0), so a compensated (Kahan) sum; `precise` keeps the compiler from folding its correction away.
+  // The other sums' terms vary with the cosine or the direction (their errors 2e-6 to 6e-6).
+  precise float c0 = 0.f;
+  precise float c0_lost = 0.f;
   float3 c1 = 0.f;
   float3 m1 = 0.f;
   for (uint k = 0u; k < directions; ++k) {
@@ -956,7 +961,10 @@ void main(uint index : SV_DispatchThreadID) {
     const float c = dot(n, d.xyz);
     if (c <= 0.f) continue;
     f0 += t_radiance[k].rgb * c;
-    c0 += d.w;
+    precise const float term = d.w - c0_lost;
+    precise const float sum = c0 + term;
+    c0_lost = (sum - c0) - term;
+    c0 = sum;
     c1 += d.xyz * d.w;
     m1 += d.xyz * (d.w * c);
   }
@@ -2029,7 +2037,7 @@ int main(int argc, char** argv) {
     return 2;
   }
   repository = argv[1];
-  before_root = argv[2];
+  before_root = (std::string(argv[2]) == "-") ? "" : argv[2];
   const std::string items = (argc > 3) ? argv[3] : "123456";
   const bool timing = (items == "t");
   if (FAILED(D3D11CreateDevice(tw_test::Adapter().Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION,
@@ -2051,25 +2059,38 @@ int main(int argc, char** argv) {
   wide_filter = compute_shader(Compile(WIDE_FILTER, "wide_filter", attila_folder, {}, "cs_5_0"));
   if (!inject || !copy || !project || !gather || !wide_filter) return 3;
 
-  // Attila's passes: the build before's, these sources as built (checked against the build's), with the define.
+  // Attila's passes with the define; for item 1 and the timing also the build before's (run.ps1 -Before) and these
+  // sources as built (build32\, checked against the build's code). Items 2-6 run the define's passes alone.
+  const bool row_off = timing || (items.find('1') != std::string::npos);
   std::array<std::vector<char>, 9> before_code;
   std::array<std::vector<char>, 9> on_code;
   size_t same_as_built = 0;
   for (size_t i = 0; i < PASS_NAMES.size(); ++i) {
     const std::string source = Attila(std::string(PASS_NAMES[i]) + ".ps_5_0.hlsl");
-    before_code[i] = ReadFile(before_root + "\\twattila\\" + PASS_NAMES[i] + ".cso");
     on_code[i] = CompileFile(source, {{"LIGHT_BOUNCE_DIRECTIONAL", "1"}}, "ps_5_0");
-    const auto plain = CompileFile(source, {}, "ps_5_0");
-    const auto built = ReadFile(repository + "\\build32\\twattila.include\\embed\\" + PASS_NAMES[i] + ".cso");
-    same_as_built += (!plain.empty() && Code(plain) == Code(built)) ? 1 : 0;
-    if (before_code[i].empty() || on_code[i].empty()) {
-      std::printf("%s: before %zu bytes, with the define %zu bytes\n", PASS_NAMES[i], before_code[i].size(), on_code[i].size());
+    if (on_code[i].empty()) {
+      std::printf("%s with the define: no code (%s)\n", PASS_NAMES[i], source.c_str());
       return 3;
     }
+    if (!row_off) continue;
+    const std::string before_file = before_root + "\\twattila\\" + PASS_NAMES[i] + ".cso";
+    before_code[i] = ReadFile(before_file);
+    if (before_code[i].empty()) {
+      std::printf("%s: no build before at %s (item 1 and the timing need run.ps1 -Before <folder>)\n", PASS_NAMES[i],
+                  before_file.c_str());
+      return 3;
+    }
+    const auto plain = CompileFile(source, {}, "ps_5_0");
+    const std::string built_file = repository + "\\build32\\twattila.include\\embed\\" + PASS_NAMES[i] + ".cso";
+    const auto built = ReadFile(built_file);
+    if (built.empty()) std::printf("  %s: not built\n", built_file.c_str());
+    same_as_built += (!plain.empty() && !built.empty() && Code(plain) == Code(built)) ? 1 : 0;
   }
-  Verdict(same_as_built == PASS_NAMES.size(), "the test's compile of Attila's passes (no define) = the build's code: %zu of %zu", same_as_built,
-          PASS_NAMES.size());
-  const Passes before = MakePasses(before_code);
+  if (row_off) {
+    Verdict(same_as_built == PASS_NAMES.size(), "the test's compile of Attila's passes (no define) = the build's code: %zu of %zu",
+            same_as_built, PASS_NAMES.size());
+  }
+  const Passes before = row_off ? MakePasses(before_code) : Passes{};
   const Passes on = MakePasses(on_code);
 
   if (timing) Timing(before, on);
