@@ -3241,14 +3241,17 @@ inline void OnBindDescriptorTables(
 #endif
 }
 
-// Set DescriptorTables RSVs
-inline void OnPushDescriptors(
+namespace internal {
+
+// OnPushDescriptors' body, out of line on purpose (one call site, against docs/CXX_STYLE.md): Win64 has no
+// shrink-wrapping (LLVM ShrinkWrap.cpp, isShrinkWrapEnabled), so a body with thread_locals in the same function makes
+// every push_descriptors event pay its frame before the first test (0.14 ms/f in TW, lr14 I6).
+__declspec(noinline) inline void UpgradePushDescriptors(
     reshade::api::command_list* cmd_list,
     reshade::api::shader_stage stages,
     reshade::api::pipeline_layout layout,
     uint32_t layout_param,
     const reshade::api::descriptor_table_update& update) {
-  if (update.count == 0u) return;
   if (cmd_list->get_device()->get_api() == reshade::api::device_api::d3d12) return;
 
   static thread_local std::vector<reshade::api::resource_view> resource_view_descriptors;
@@ -3339,6 +3342,30 @@ inline void OnPushDescriptors(
 #ifdef DEBUG_LEVEL_3
   reshade::log::message(reshade::log::level::debug, "push_descriptors(done)");
 #endif
+}
+
+}  // namespace internal
+
+// Set DescriptorTables RSVs. Call-free tests only (no frame), then a tail call into the body.
+inline void OnPushDescriptors(
+    reshade::api::command_list* cmd_list,
+    reshade::api::shader_stage stages,
+    reshade::api::pipeline_layout layout,
+    uint32_t layout_param,
+    const reshade::api::descriptor_table_update& update) {
+  if (update.count == 0u) return;
+  switch (update.type) {
+    case reshade::api::descriptor_type::sampler_with_resource_view:
+    case reshade::api::descriptor_type::texture_shader_resource_view:
+    case reshade::api::descriptor_type::texture_unordered_access_view:
+    case reshade::api::descriptor_type::buffer_shader_resource_view:
+    case reshade::api::descriptor_type::buffer_unordered_access_view:
+    case reshade::api::descriptor_type::acceleration_structure:
+      break;
+    default:
+      return;
+  }
+  return internal::UpgradePushDescriptors(cmd_list, stages, layout, layout_param, update);
 }
 
 // Set render target RSV
