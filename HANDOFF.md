@@ -1459,6 +1459,8 @@
           helper multi-set mode.
         - [ ] wg2_ G2 DONE 12-01 (R-607): bb0be092e, 19 / 21 tests on the GPU. [x] kwg2_ key MERGE WITH NITS. [ ] fx18_ fix round -> Sonnet -> merge. [ ] -NoLock for callers holding the lock (R-607). [ ] R-612 vmf_diffuse
           0.1 off on the 5090 at grazing n.v (real finding) + R-613 WH3 particle 5e-4: vmf5_ root cause running.
+        - [ ] wg1_ G1 PARTIAL 12-01 (R-607): fd27ff0b3, 18 tests converted, 3 left on WARP (R-614 gtvbao_variants, R-615
+          fg_initialization, R-616 d2_helper bar = ATN). [ ] wg1b_ finishes the runs -> key -> merge.
 ## Working with ATN
 - Very short answers, short code comments. Deliver changed files as a zip in `C:\Users\arshi\Downloads` (game folder
   at the zip root). Never push upstream. ATN tests in game and sends `ReShade.log` (next to `Ryse.exe`).
