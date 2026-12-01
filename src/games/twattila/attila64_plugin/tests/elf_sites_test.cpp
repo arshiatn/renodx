@@ -93,6 +93,12 @@ int wmain(int argc, wchar_t** argv) {
       Expect(RevertPatch(api, site, &applied) && CheckSite(site, FOREIGN).refusal == REFUSAL_NONE, "the patch site put back");
       continue;
     }
+    if (site.kind == SITE_CHECK) {
+      Expect(ApplyPatch(api, site, nullptr, &applied) == REFUSAL_NONE && SiteUnchanged(site, applied)
+                 && std::memcmp(at(site.address), site.window.data() + SITE_MARGIN, site.length) == 0,
+             "the check site is in with the game's bytes");
+      continue;
+    }
     if (site.kind == SITE_MID) {
       Expect(ApplyMidSite(api, site, reinterpret_cast<trampoline::MidHandler>(REPLACEMENTS[site.label]), &block.scales_active,
                           MID_SITE_SCALES[site.label], &applied)

@@ -68,8 +68,9 @@ inline constexpr std::array<const char*, LABEL_COUNT> LABEL_WORDS = {
 // immediate: checked like a hook's bytes, and rewritten in place only when its row has other bytes for it.
 // MID: whole instructions inside a function, replaced by a jump to the plugin's own stub (trampoline.hpp), whose
 // trampoline runs them. RAW_STUB: whole instructions replaced by a jump to hand-made bytes in code near the game
-// (game_code.hpp), not a C++ function; the game code they stand on is a HELD range.
-enum SiteKind : uint8_t { SITE_HOOK, SITE_PATCH, SITE_MID, SITE_RAW_STUB };
+// (game_code.hpp), not a C++ function; the game code they stand on is a HELD range. CHECK: whole instructions
+// compared only, nothing written (a branch or a RIP-relative operand among them is no matter).
+enum SiteKind : uint8_t { SITE_HOOK, SITE_PATCH, SITE_MID, SITE_RAW_STUB, SITE_CHECK };
 
 // One replaced range. window = memory [address - SITE_MARGIN, address + length + SITE_MARGIN), the rest zero.
 struct Site {

@@ -483,7 +483,7 @@ static Plugin ExpectPluginDll(const LoaderApi& api, const wchar_t* dll_path, boo
   for (const Site& site : SITES) {
     char applied_line[96];
     std::snprintf(applied_line, sizeof(applied_line), "renodx_attila64: site %s %#x: applied%s", LABEL_WORDS[site.label],
-                  site.address, ((site.kind == SITE_PATCH) ? " (game's bytes kept)" : ""));
+                  site.address, ((site.kind == SITE_PATCH || site.kind == SITE_CHECK) ? " (game's bytes kept)" : ""));
     char unwritten_line[96];
     std::snprintf(unwritten_line, sizeof(unwritten_line), "renodx_attila64: site %s %#x: %s", LABEL_WORDS[site.label],
                   site.address, (game_code_key_off ? "skipped (OFF)" : "checked (check only)"));
@@ -497,11 +497,11 @@ static Plugin ExpectPluginDll(const LoaderApi& api, const wchar_t* dll_path, boo
     }
     ++sites_in;
     Expect(Logged(applied_line) && !Logged(unwritten_line), "each site has its applied line");
-    if (site.kind != SITE_PATCH) {
-      Expect(*reinterpret_cast<const uint8_t*>(site.address) == 0xe9, "each hook and stub site jumps to ours");
-    } else {
+    if (site.kind == SITE_PATCH || site.kind == SITE_CHECK) {
       Expect(std::memcmp(reinterpret_cast<const void*>(uintptr_t{site.address}), site.window.data() + SITE_MARGIN, site.length) == 0,
-             "each patch site keeps the game's bytes without a key");
+             "each patch and check site keeps the game's bytes without a key");
+    } else {
+      Expect(*reinterpret_cast<const uint8_t*>(site.address) == 0xe9, "each hook and stub site jumps to ours");
     }
   }
   plugin.game_started(&api);
