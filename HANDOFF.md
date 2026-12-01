@@ -22029,6 +22029,17 @@ heading text are in HANDOFF_ARCHIVE.md)
           11-15 note-1 site, which pfp_ finds looks ADDED on 64-bit) + soldiers i+4; main.c: no exit-crash PIN (our 11-24
           package item). pfv_ (Opus High, read only) RUNNING: every 11-15 / 11-24 item IN / NOT IN / CHANGED in 7.7.1 + what
           moves our numbers + a gap line -> folded into the lcr brief BEFORE ATN runs it (coord: hold lcr until then).
+          ATN 03:5x: 'what about Sol's newest version?' Sol's public repo Sol-Invictus2/64-bit-Attila = 404 tonight, user repo
+          list empty; PerfFix 7.7 says 'works with the newest 64-bit Attila'. Bench exe 580efafe = our sol_fixes_1128 build of
+          1.3.28. sov_ (Opus High, read only) RUNNING: where Sol's newest lives, version, our fixes in it, what moves our CPU
+          numbers -> also folded into the lcr brief.
+          q5f_ DONE 04:0x (scratch\q5f_\handback.md): commit 19a35c2d6 on q5f_1201 (pushed, not merged; worktree q5f_).
+          smoke_weather.hlsli (shared SmokeWeather), rt_smoke weather test after eligibility, cb3 copy whenever the stream is
+          wanted, b3 bound for rt_smoke then the game's put back (FlushBatch way), behaviours_at_cb3 opt-in (Attila A7F257B5 +
+          Thrones A3966664; Troy / Rome II / Shogun 2 had a stale slot -> zero now). G0: 7 smoke_map_list headers byte-equal,
+          16 rt_smoke change to one DXBC (CB3 decl + test). Builds exit 0: Attila da98ea26, Troy 0b14a4e9, Shogun 2 5b5a3b51,
+          Rome II 32 012c56c8, Thrones 32 dee370b0. Proof A = rt_smoke_room_test (WARP-able), B = census lab build on night1
+          (GPU lock). kq5f_ (Opus xHigh key) RUNNING -> Sonnet -> A + B -> merge.
           lr14_ DONE 01:3x (lastride\analysis\lr14_ours_rt_addon.md; ms/f LR1 / LR4 / LR3, LR2 = LR1 +-10 % est.): (1) object
           motion 1.25 / 0.04 / 0.03 (U1 / U1b, gate fired; AA cost, LR4 / LR3 ran AntiAliasing 0 -> LR4->LR1 delta = RT + AA). (2) RT
           capture 1.20 (0.45 us x 2,465 a frame; 41 % in d3d11; NEW fix: short-key lookup before the per-slot GetDesc dynamic test
