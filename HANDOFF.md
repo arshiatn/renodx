@@ -22279,6 +22279,13 @@ heading text are in HANDOFF_ARCHIVE.md)
           [x] addon.cpp:1364 CORE_NOT_RENDER text box: DONE in the merged r02 work (closed).
           [ ] B0 NEW-PAIR BENCH STARTED ~05:5x (nb_bench.ps1 -Rows b2, 34 starts ~4-5 h; log coord_\nb_bench_b2_1201.txt; dry run
           showed both CPU Set Setter rules CacheAFFINITY; C: 794 GB / D: 652 GB free). Nothing else runs beside it.
+          B0 STOPPED 06:14 at step 5 (exit 1; no crash, WER 0). Step 1 C8 smoke PASS (both starts clean). Steps 2-4 ran but are
+          INVALID by runner checks written for 1.3.28: (1) Sol 1.3.40 reworded his one-by-one effects line (now '... (settings.txt
+          parallel_effects=on or ATTILA_PARALLEL_VFX=1 tries all cores)'; a64_ab $SOL_VFX_OFF :651 exact match) -> P2 INVALID
+          on base / w3lrrec / d1lrrec; (2) probe '162 patches applied, 1 skipped: 4bf0268' on a54886e0 vs '163, 0 skipped'.
+          Also: golden n/a (new build -> determinism re-baseline, known). Base start 69.6 fps med 13.68 ms (information).
+          [ ] nbf_ (Opus High) sha-gated a64_ab patch (both texts accepted; 4bf0268 finding (a) per-exe count / (b) stop) +
+          re-analysis of steps 2-4 if possible -> resume -From 2 or 5.
           [x] pec2_ CT (part B) DONE ~18 min (api_pkgec\pkge_census_ct.md; work\*.pkl 623 MB = delete offer after verdicts):
           B1 hand-over at frame top (check phase 0.002-0.008, create 0.05-0.2); soldier / entity draw block at phase 0.40-0.90
           on W3P / W3R -> if it reads the sync state the safe point is LATE (E; static A5 decides). B2 span = per-tick display
