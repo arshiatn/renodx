@@ -1251,6 +1251,14 @@
         - [~] bf6_ GPU job STARTED 12-01 by the coordinator (bf6_job.ps1 read first: own-folder helpers only, Enter-GpuLock
           -Busy / finally Exit; 117 runs at 4K, ~55 GPU min, <= 15 GB D:\RenoDX_refs\bf6_; Nsight arms NOT in it) -> read
           summary.txt: T / A / F all PASSED / DONE, longest answer < 25 ms (base ~52-60), HARNESS_DUMP 0 CHANGED.
+        - [ ] DONE-CHECK STARTED 12-01 (7 read-only Opus xHigh, brief scratch\dc_\brief.md, frozen plan scratch\dc_\P_frozen.md
+          sha 373f1309): dc1_ P 1-747 + 837-1400 (0-11, 12.0, 12.1; A-lines skipped = hcq_), dc2_ 12.2, dc3_ 12.3-12.5, dc4_ /
+          dc5_ 12.6 halves, dc6_ 12.7-12.9, dc7_ 12.10-12.12. DONE only with proof; replies = tables -> one checked apply script
+          on the live plan (exact_old must match once) -> shorter lists for ATN. Plan NOT edited while they run.
+        - [ ] KEYS STARTED 12-01 (read only, brief scratch\dc_\key_brief.md; Opus xHigh): kbf1_ bf1_1201, kbf2_ bf2_1201,
+          kbf3_ bf3_1201, kbf5_ bf5_1201, kbf6_ bf6_1201, ka1c_ a1c_1201, ka2c_ a2c_1201, kp1b_ p1b_1201, kt1g_ t1g_1201 (may
+          run its one build.ps1 -Test -Elf directly; denied = report). fu0a1_ (Sonnet High) FINAL of u0a1_1201 -> H0 merge.
+          After each key: Sonnet High final; merge only after its NEEDS-A-RUN / GPU gate (R-597 / R-598).
 ## Working with ATN
 - Very short answers, short code comments. Deliver changed files as a zip in `C:\Users\arshi\Downloads` (game folder
   at the zip root). Never push upstream. ATN tests in game and sends `ReShade.log` (next to `Ryse.exe`).
