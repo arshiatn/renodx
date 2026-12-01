@@ -913,16 +913,20 @@ inline Result Replay(const Stream& stream, const Options& options) {
     throw std::runtime_error("the device lacks constant buffer offsetting or NO_OVERWRITE on constant buffers");
   }
 
-  // The window and its flip-model swap chain (the game presents flip, sync interval 0 here).
+  // The window and its flip-model swap chain at the display's size (the game presents flip, sync interval 0 here). The
+  // timed replay tool (map_replay.cpp) presents at this size too since 12-01 (its present 0.82 -> 1.03 ms): render_mt
+  // baselines from before then were at 320 x 180.
+  constexpr UINT WINDOW_WIDTH = 3840;
+  constexpr UINT WINDOW_HEIGHT = 2160;
   const HINSTANCE instance = GetModuleHandleW(nullptr);
   WNDCLASSW window_class = {.lpfnWndProc = DefWindowProcW, .hInstance = instance, .lpszClassName = L"tw_map_replay"};
   RegisterClassW(&window_class);
   const HWND window = CreateWindowExW(WS_EX_NOACTIVATE, L"tw_map_replay", L"tw_map_replay", WS_POPUP | WS_VISIBLE, 0, 0,
-                                      320, 180, nullptr, nullptr, instance, nullptr);
+                                      WINDOW_WIDTH, WINDOW_HEIGHT, nullptr, nullptr, instance, nullptr);
   if (window == nullptr) throw std::runtime_error("CreateWindowEx failed");
   const auto window_guard = std::unique_ptr<std::remove_pointer_t<HWND>, decltype(&DestroyWindow)>(window, &DestroyWindow);
   ComPtr<IDXGISwapChain1> swapchain;
-  const DXGI_SWAP_CHAIN_DESC1 swapchain_desc = {.Width = 320, .Height = 180, .Format = DXGI_FORMAT_B8G8R8A8_UNORM,
+  const DXGI_SWAP_CHAIN_DESC1 swapchain_desc = {.Width = WINDOW_WIDTH, .Height = WINDOW_HEIGHT, .Format = DXGI_FORMAT_B8G8R8A8_UNORM,
                                                 .SampleDesc = {1, 0}, .BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT,
                                                 .BufferCount = 2, .SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD};
   check(factory->CreateSwapChainForHwnd(device.Get(), window, &swapchain_desc, nullptr, nullptr, &swapchain),
