@@ -1,7 +1,8 @@
 // R.U.S.E.'s D3D9 bridge (src/games/ruse/bridge.hpp) on the GPU: a D3D9Ex and a D3D11 device on one adapter, the addon's
 // own bridge shaders (build\ruse.include: build renodx-ruse.addon64 first), the census VS 0xF01502EA (the ground
 // pre-pass's; argv[1] the census cso folder) and the B0 trace's constants (u1_trace_200820, trace2 3654: the camera pass's
-// c0-c8, the ground VS's c0-c12).
+// c0-c8, the ground VS's c0-c12; trace_camera.h) at the trace's frame, 3840 x 2160 (R-631; the scene laid out at
+// 256 x 144 before: its positions x 15, its pixel counts x 225).
 // H1 (no helper):
 // 1. Shared pairs: the four textures made by D3D9Ex (a KMT handle) and opened by D3D11; prepare (D3D9) writes colour /
 //    depth / motion that D3D11 reads, D3D11 writes the output that writeback (D3D9) reads.
@@ -11,35 +12,39 @@
 //    prepare (pow(code x HDRParam, 2.2) in RGBA16F, relative 2e-3) and writeback (output = colour) back exactly, HDRParam
 //    1 / 2 / 4.
 // 4. Motion: prepare's camera motion from that depth (c4-c7 the inverse view-projection, c0-c3 a previous one with the
-//    camera moved) against the CPU's reprojection of the same depth (worst 0.05 px or 0.3%); with the game's velocity
+//    camera moved) against the CPU's reprojection of the same depth (worst 0.05 px at 256 wide in parts of the frame,
+//    0.75 px here, or 0.3%); with the game's velocity
 //    (s2 .yz, c9.w 1): an object's patch takes its own, the rest the camera's.
 // 5. Jitter: OnDraw on a scene draw (its INTZ depth registered as ReShade's init_resource_view reports it: the bound
 //    level-0 surface, not the texture) writes rows 0 / 1 of c0-c3 + offset x row 3 (read back from the device), the census
-//    VS drawn with them moves clip.xy by offset x clip.w (worst 1% of the offset), the next non-scene draw gets the game's
+//    VS drawn with them moves clip.xy by offset x clip.w (worst 1% of the offset: 256 x 144's offset in parts of the frame,
+//    4.7 / -3 px here; 14% of a 0.3125 px one, the VS's float clip math), the next non-scene draw gets the game's
 //    c0-c3 back bit for bit.
 // 6. GT-VBAO (ray_tracing.hpp ShadeGround with the Screen-Space Ground Ambient Occlusion row alone: no helper, the
 //    anti-aliasing off): the ground quad and a plateau 1,000 units over its middle into the INTZ depth; the occlusion the
 //    terrain shaders read (the shared R32F, read back on D3D9) near 1 on open ground (mean over 0.95: seen at the trace
-//    camera's 13.6 degree pitch about one sector of 32 at the horizon goes, 0.969; 0.9975 facing the camera), darker on the
-//    ground beside the plateau on screen, and the same shader over the same depth and constants on WARP within one
-//    sector's share (1 / 128) at 99% of the pixels; released as at a D3D9 Reset and made again: the same occlusion. Then
-//    Bend's screen-space ground shadows (no helper) with a low sun: open ground lit; the plateau's shadow printed (a
-//    floating sheet is no caster for its march: 2-3 of 1,294 pixels; the old "20 shadowed" passed on stray pixels).
+//    camera's 13.6 degree pitch about one sector of 32 at the horizon goes, 0.969 at 256 x 144, 0.978 at 4K; 0.9975
+//    facing the camera), darker on the ground beside the plateau on screen, and the same shader over the same depth and
+//    constants on WARP (the whole 4K frame: 0.25 s) within one sector's share (1 / 128) at 99% of the pixels; released as
+//    at a D3D9 Reset and made again: the same occlusion. Then Bend's screen-space ground shadows (no helper) with a low
+//    sun: open ground lit; the plateau's shadow printed (at 256 x 144 the floating sheet was no caster for its march, 2-3
+//    of 1,294 pixels; at 4K its steps find it: 256,365 of 291,530, RTX 5090 2026-12-01).
 // 6b. The screen-space rows over O1's start depth (and H3's O1 reprojection on the GPU): the pre-pass's depth holds the
 //    ground alone (the game draws units, trees and buildings in the main pass), the plateau is only in the main depth
 //    the bridge's prepare pass writes at the bloom (OnBloom keeps it). The next frame, from a camera moved 500 units:
 //    the start depth holds the plateau where the CPU projects it (95% of its inner pixels nearer its depth than the
 //    ground's: the forward scatter leaves cracks that keep the ground's) and the ground elsewhere (99%); GT-VBAO darker
-//    beside it (Bend's printed, as in 6). The frame before (the ground's depth alone, every frame before this change)
-//    hasn't: the control. Then the Ground Debug View over a frame-sized target: the occlusion and the visibility
-//    exactly, magenta for the mask (not copied this frame).
+//    beside it (Bend's printed: 0 of its shadow before, 255,096 of 274,210 after at 4K). The frame before (the ground's
+//    depth alone, every frame before this change) hasn't: the control. Then the Ground Debug View over a frame-sized
+//    target: the occlusion and the visibility exactly, magenta for the mask (not copied this frame).
 // 6c. Bend over solid casters (BENDBOX_VS: world positions through c0-c3): a building (half the ground's width, 10 m
 //    tall) and a tank (6 x 3 x 3 m) standing on the ground, the low sun over +x. Ground pixels whose way to the sun
 //    crosses a box shrunk by a quarter of its smallest side (1.5 m at most) are its shadow, those missing it grown by
 //    1.5 m lit; Bend's visibility < 0.5 counted in each (bend_6c_<case>.ppm: grey Bend, red the shadow, blue the boxes,
 //    yellow shadowed lit ground). Cases: the ground alone; the boxes in the depth Bend marches, with ShadeGround's window
-//    and x 15 (its width in pixels at 3840 wide: at 256 x 144 a ray climbing a wall passes the default 0.5 % between two
-//    pixels); the boxes in the main depth alone (O1's start depth, as 6b: the units, trees and buildings in the game).
+//    (the game's at 3840 wide; at 256 x 144 a ray climbing a wall passed the default 0.5 % between two pixels, so the case
+//    also ran it x 15 there); the boxes in the main depth alone (O1's start depth, as 6b: the units, trees and buildings
+//    in the game).
 // 6d. The game's sun shadow map at 1024 (Rays Replace Shadow Maps' smaller map): the pre-pass mask's pixel shader
 //    (census 0x8588D239: its light-space UV `clip x (0.5, -0.5) + (0.5, 0.5029297)`, one bilinear tap, an exponential
 //    shadow test; every one of the 644 readers maps the same way, none has a texel-size constant for the map) over a
@@ -68,14 +73,14 @@
 // 7. Evaluate on a synthetic aliased frame (the ground quad's hard edges drawn with each frame's jitter) for 24 frames:
 //    a result each frame after the first, written back into the scene; flat pixels within 3 codes of the aliased
 //    reference (99%), at least half of the edge pixels between the two colours.
-// 8. Frame generation (argv[2] dlss: the helper's Auto backend, DLSS-G here) over this window, 300 frames at about 60 a
-//    second (the D3D9Ex device presenting under it as the game's does): the final
-//    post's FP16 target into the shared HUD-less texture at the next draw (KeepHudless), the frame ready at the present,
+// 8. Frame generation (argv[2] dlss: the helper's Auto backend, DLSS-G here) over this window (its client area the
+//    frame, over the screen), 300 frames at about 60 a second (the D3D9Ex device presenting under it as the game's
+//    does): the final post's FP16 target into the shared HUD-less texture at the next draw (KeepHudless), the frame ready at the present,
 //    KeepFrame's HUD-less pass through the proxy's swap chain shader (HDR10: its PQ code of the post's grey within 2), the
 //    inputs Evaluate kept (near 5,000 and far 5e7 from the trace camera, its forward axis), and the requests the
 //    proxy's present makes (frame_generation's OnReshadePresent, without ReShade's runtime) all answered once the first
-//    is, frame generation not failed. The frames DLSS-G shows a rendered one are printed, not checked: over this
-//    small test window it showed 2 in 7 of 11 runs and 1 ("no generated frames presented yet", no failure) in 4.
+//    is, frame generation not failed. The frames DLSS-G shows a rendered one are printed, not checked: over the old
+//    256 x 144 window it showed 2 in 7 of 11 runs and 1 ("no generated frames presented yet", no failure) in 4.
 // 12. The rays end to end (ray_tracing.hpp ShadeGround with Ray-Traced Ground Shadows and the helper's ray tracing): the
 //    ground and a plateau floating 1,000 units over its middle (test 6's) drawn by the census ground VS at the trace
 //    camera's world (coordinates near 2e6 world units) and recorded as the replay records scene draws, the next frame's
@@ -129,6 +134,7 @@
 #include "src/games/ruse/ray_tracing.hpp"
 #include "src/games/ruse/shared.h"
 #include "test/tw_particle_history/mock_reshade.hpp"
+#include "test/tw_ruse_bridge/trace_camera.h"
 
 static std::vector<std::string> logged;
 extern "C" __declspec(dllexport) const char* const NAME = "R.U.S.E. bridge test";
@@ -144,16 +150,16 @@ static int failures = 0;
 #define CHECK(x) do { if (!(x)) { std::printf("FAIL line %d: %s\n", __LINE__, #x); ++failures; } } while (false)
 #define REQUIRE(x) do { if (!(x)) { std::printf("FAIL line %d: %s\n", __LINE__, #x); std::exit(1); } } while (false)
 
-constexpr UINT WIDTH = 256;
-constexpr UINT HEIGHT = 144;
+using ruse_trace::HEIGHT;
+using ruse_trace::RENDER_DT;
+using ruse_trace::VIEW_PROJECTION;
+using ruse_trace::WIDTH;
+// The scene was laid out at 256 x 144 (R-631 moved it to the trace's 3840 x 2160): its screen positions and distances x
+// SCENE_SCALE, its pixel counts x SCENE_AREA, the same scene in parts of the frame.
+constexpr UINT SCENE_SCALE = WIDTH / 256;
+constexpr size_t SCENE_AREA = size_t{SCENE_SCALE} * SCENE_SCALE;
+static_assert(WIDTH == 256 * SCENE_SCALE && HEIGHT == 144 * SCENE_SCALE);
 constexpr D3DFORMAT INTZ = static_cast<D3DFORMAT>(MAKEFOURCC('I', 'N', 'T', 'Z'));
-
-// The ground VS's c0-c3 (uniModelViewProj, the terrain's model the identity) and the camera pass's c8 (RenderDt).
-constexpr std::array<float, 16> VIEW_PROJECTION = {0.696776032f, 1.16561294f, 1.01178506e-08f, -3488510.f,
-                                                   0.487397105f, -0.291354597f, 2.34648299f, 56396.8555f,
-                                                   0.834336698f, -0.498746961f, -0.235231012f, 377480.5f,
-                                                   0.834253252f, -0.498697072f, -0.235207483f, 382442.75f};
-constexpr float RENDER_DT = 0.00631099986f;
 
 using Matrix = std::array<double, 16>;  // row-major: clip_i = row_i . position
 using Vector = std::array<double, 4>;
@@ -284,6 +290,8 @@ static Devices MakeDevices() {
   Devices devices;
   const WNDCLASSW window_class = {.lpfnWndProc = DefWindowProcW, .hInstance = GetModuleHandleW(nullptr), .lpszClassName = L"ruse_bridge_test"};
   RegisterClassW(&window_class);
+  // The devices' bootstrap: no test reads the window or the D3D9 back buffer (the bridge's targets are frame-sized; test 8
+  // sizes the window to the frame for frame generation).
   devices.window = CreateWindowExW(0, window_class.lpszClassName, L"", WS_OVERLAPPEDWINDOW, 0, 0, 64, 64, nullptr, nullptr,
                                    window_class.hInstance, nullptr);
   REQUIRE(devices.window != nullptr);
@@ -592,8 +600,8 @@ int main(int argc, char** argv) {
   {
     // The far plane's value everywhere (still: 128 = 0.502), an object's own velocity (+40, -24 codes) in a patch.
     std::vector<uint32_t> pixels(static_cast<size_t>(WIDTH) * HEIGHT, 0xFF808080u);
-    for (UINT y = 40; y < 60; ++y) {
-      for (UINT x = 100; x < 140; ++x) pixels[(y * WIDTH) + x] = 0xFF00A868u;  // G 168, B 104
+    for (UINT y = 40 * SCENE_SCALE; y < 60 * SCENE_SCALE; ++y) {
+      for (UINT x = 100 * SCENE_SCALE; x < 140 * SCENE_SCALE; ++x) pixels[(y * WIDTH) + x] = 0xFF00A868u;  // G 168, B 104
     }
     Fill(host, velocity.Get(), D3DFMT_A8R8G8B8, pixels);
   }
@@ -660,7 +668,7 @@ int main(int argc, char** argv) {
           }
         }
         std::printf("INTZ: %zu ground pixels, worst %.2e; off the quad not 1: %zu\n", on_ground, worst_depth, off_wrong);
-        CHECK(on_ground > 1000);
+        CHECK(on_ground > 1000 * SCENE_AREA);
         CHECK(worst_depth < 1e-4);
         CHECK(off_wrong == 0);
       }
@@ -679,14 +687,16 @@ int main(int argc, char** argv) {
             const Vector world = Unproject(inverse, ndc_x, ndc_y, Float(depth, index));
             const Vector last = Transform(previous, world);
             std::array<double, 2> expected = {-(ndc_x - (last[0] / last[3])) * 0.5 * WIDTH, (ndc_y - (last[1] / last[3])) * 0.5 * HEIGHT};
-            const bool object = game_velocity && x >= 100 && x < 140 && y >= 40 && y < 60;
+            const bool object = game_velocity && x >= 100 * SCENE_SCALE && x < 140 * SCENE_SCALE && y >= 40 * SCENE_SCALE && y < 60 * SCENE_SCALE;
             if (object) {
               const double to_velocity = 0.05 / RENDER_DT;
               expected = {-((168 / 255.0) - 0.5019608) / to_velocity * 0.5 * WIDTH, ((104 / 255.0) - 0.5019608) / to_velocity * 0.5 * HEIGHT};
             }
             for (int axis = 0; axis < 2; ++axis) {
               const double error = std::abs(Half(motion, (index * 2) + axis) - expected[axis]);
-              const double allowed = std::max(0.05, 3e-3 * std::abs(expected[axis]));
+              // 0.05 px at 256 wide, in parts of the frame: the shader's float clip math at the trace camera's 2e6 world units
+              // (the CPU's in doubles) is off by a share of the frame, ~0.16 px at 3840.
+              const double allowed = std::max(0.05 * SCENE_SCALE, 3e-3 * std::abs(expected[axis]));
               double& worst = object ? worst_object : worst_camera;
               worst = std::max(worst, error / allowed);
             }
@@ -727,7 +737,9 @@ int main(int argc, char** argv) {
   state.depth_stencil = reinterpret_cast<uint64_t>(depth_surface.Get());
   register_depth();
   state.vertex_camera = VIEW_PROJECTION;
-  state.jitter = {0.3125f, -0.2f};
+  // The offset 256 x 144's (5 / 16 and -1 / 5 of a pixel there) in parts of the frame: the census VS's float clip math at
+  // the trace camera's 2e6 world units moves clip.xy by a share of the frame (~0.05 px at 3840: 14% of a 0.3125 px offset).
+  state.jitter = {0.3125f * SCENE_SCALE, -0.2f * SCENE_SCALE};
   host->SetVertexShaderConstantF(0, VIEW_PROJECTION.data(), 4);
   // The sprite atlas's draws (and the bloom's first pass) with the game's AA off: the pre-pass's frame-sized target and the
   // scene's depth, a smaller viewport (run_rn2_rt_084045's frame trace: 2048 x 2048, 1920 x 1080): no scene draws, the
@@ -773,7 +785,7 @@ int main(int argc, char** argv) {
                              static_cast<double>(std::abs(Float(moved_pixels, (index * 4) + 1) - offset_y) / std::abs(offset_y))});
   }
   std::printf("jitter: %zu pixels, worst %.2e of the offset\n", covered, worst_jitter);
-  CHECK(covered > 1000);
+  CHECK(covered > 1000 * SCENE_AREA);
   CHECK(worst_jitter < 0.01);
   state.render_target_is_frame_sized = false;
   bridge::OnDraw(&command_list);
@@ -859,35 +871,70 @@ int main(int argc, char** argv) {
     REQUIRE(shaded);
     const std::vector<uint8_t> occlusion = ReadHost(host, rays.occlusion.host_surface.Get(), 4);
 
-    // Plateau pixels (its top seen first), then each ground pixel's screen distance to the nearest of them.
+    // Plateau pixels (its top seen first), then the ground pixels near them on screen: "open" past OPEN pixels of the
+    // nearest, "beside" within BESIDE (24 and 3 at 256 wide: GT-VBAO's radius is world units, its reach on screen scales).
     std::vector<uint8_t> on_plateau(static_cast<size_t>(WIDTH) * HEIGHT);
     for (UINT y = 0; y < HEIGHT; ++y) {
       for (UINT x = 0; x < WIDTH; ++x) on_plateau[(y * WIDTH) + x] = HitGround(inverse, plateau, x, y).inside > -0.01 ? 1 : 0;
     }
+    constexpr int OPEN = 24 * SCENE_SCALE;
+    constexpr int BESIDE = 3 * SCENE_SCALE;
+    // Pixels whose Chebyshev distance to a marked one is at most `radius` (a marked one in the square of side 2 x radius +
+    // 1 around them), exact: each row's distance to its nearest marked pixel, then down each column the nearest row
+    // within `radius` of one (the old square search was 721 x 721 a pixel at 4K).
+    const auto near_marked = [](const std::vector<uint8_t>& marked, int radius) {
+      constexpr int FAR_AWAY = 1 << 20;
+      std::vector<int> row_distance(marked.size(), FAR_AWAY);
+      for (size_t y = 0; y < HEIGHT; ++y) {
+        int* row = row_distance.data() + (y * WIDTH);
+        const uint8_t* marks = marked.data() + (y * WIDTH);
+        int last = -FAR_AWAY;
+        for (int x = 0; x < static_cast<int>(WIDTH); ++x) {
+          if (marks[x] != 0) last = x;
+          row[x] = x - last;
+        }
+        int next = 2 * FAR_AWAY;
+        for (int x = static_cast<int>(WIDTH) - 1; x >= 0; --x) {
+          if (marks[x] != 0) next = x;
+          row[x] = std::min(row[x], next - x);
+        }
+      }
+      std::vector<uint8_t> in_reach(marked.size());
+      std::vector<int> last_row(WIDTH, -FAR_AWAY);
+      for (int y = 0; y < static_cast<int>(HEIGHT); ++y) {
+        for (size_t x = 0; x < WIDTH; ++x) {
+          const size_t index = (static_cast<size_t>(y) * WIDTH) + x;
+          if (row_distance[index] <= radius) last_row[x] = y;
+          in_reach[index] = (y - last_row[x] <= radius) ? 1 : 0;
+        }
+      }
+      std::vector<int> next_row(WIDTH, 2 * FAR_AWAY);
+      for (int y = static_cast<int>(HEIGHT) - 1; y >= 0; --y) {
+        for (size_t x = 0; x < WIDTH; ++x) {
+          const size_t index = (static_cast<size_t>(y) * WIDTH) + x;
+          if (row_distance[index] <= radius) next_row[x] = y;
+          if (next_row[x] - y <= radius) in_reach[index] = 1;
+        }
+      }
+      return in_reach;
+    };
+    const std::vector<uint8_t> within_open = near_marked(on_plateau, OPEN);
+    const std::vector<uint8_t> within_beside = near_marked(on_plateau, BESIDE);
     double open_sum = 0;
     double open_lowest = 1;
     size_t open = 0;
     double beside_sum = 0;
     size_t beside = 0;
-    for (int y = 0; y < static_cast<int>(HEIGHT); ++y) {
-      for (int x = 0; x < static_cast<int>(WIDTH); ++x) {
+    for (UINT y = 0; y < HEIGHT; ++y) {
+      for (UINT x = 0; x < WIDTH; ++x) {
         const size_t index = (static_cast<size_t>(y) * WIDTH) + x;
         if (on_plateau[index] != 0 || HitGround(inverse, ground, x, y).inside < 0.01) continue;
-        int nearest = 1 << 20;
-        for (int dy = -24; dy <= 24; ++dy) {
-          for (int dx = -24; dx <= 24; ++dx) {
-            const int sx = x + dx;
-            const int sy = y + dy;
-            if (sx < 0 || sy < 0 || sx >= static_cast<int>(WIDTH) || sy >= static_cast<int>(HEIGHT)) continue;
-            if (on_plateau[(static_cast<size_t>(sy) * WIDTH) + sx] != 0) nearest = std::min(nearest, std::max(std::abs(dx), std::abs(dy)));
-          }
-        }
         const double value = Float(occlusion, index);
-        if (nearest > 24) {
+        if (within_open[index] == 0) {
           ++open;
           open_sum += value;
           open_lowest = std::min(open_lowest, value);
-        } else if (nearest <= 3) {
+        } else if (within_beside[index] != 0) {
           ++beside;
           beside_sum += value;
         }
@@ -897,8 +944,8 @@ int main(int argc, char** argv) {
     const double beside_mean = beside_sum / std::max<size_t>(beside, 1);
     std::printf("GT-VBAO: open ground %zu pixels, mean %.4f, lowest %.4f; beside the plateau %zu pixels, mean %.4f\n", open, open_mean, open_lowest,
                 beside, beside_mean);
-    CHECK(open > 1000 && open_mean > 0.95);
-    CHECK(beside > 100 && beside_mean < open_mean - 0.03);
+    CHECK(open > 1000 * SCENE_AREA && open_mean > 0.95);
+    CHECK(beside > 100 * SCENE_AREA && beside_mean < open_mean - 0.03);
 
     // The same shader on WARP over the depth and constants this GPU had.
     ComPtr<ID3D11Device> warp;
@@ -942,8 +989,10 @@ int main(int argc, char** argv) {
     warp_context->CSSetShaderResources(0, 1, warp_depth_view.GetAddressOf());
     warp_context->CSSetUnorderedAccessViews(0, 1, warp_output_view.GetAddressOf(), nullptr);
     warp_context->CSSetConstantBuffers(0, 1, warp_constants.GetAddressOf());
+    const ULONGLONG warp_started = GetTickCount64();
     warp_context->Dispatch((WIDTH + 7) / 8, (HEIGHT + 7) / 8, 1);
     const std::vector<uint8_t> reference = ReadProxy({.proxy = warp, .context = warp_context}, warp_output.Get(), 4);
+    std::printf("GT-VBAO on WARP: %llu ms\n", GetTickCount64() - warp_started);
     double difference_sum = 0;
     double difference_most = 0;
     size_t within = 0;
@@ -995,7 +1044,7 @@ int main(int argc, char** argv) {
       size_t lit = 0;
       size_t in_shadow = 0;
       size_t shadowed_in = 0;
-      size_t beside_plateau = 0;  // of the shadowed pixels outside the shadow: within 3 pixels of the plateau's
+      size_t beside_plateau = 0;  // of the shadowed pixels outside the shadow: within BESIDE pixels of the plateau's
       size_t near_edge = 0;       // within 5 % of the ground's edge
       double lowest = 1;
       for (UINT y = 0; y < HEIGHT; ++y) {
@@ -1017,32 +1066,24 @@ int main(int argc, char** argv) {
             if (blocked) {
               ++shadowed_in;
             } else {
-              bool beside = false;
-              for (int dy = -3; dy <= 3; ++dy) {
-                for (int dx = -3; dx <= 3; ++dx) {
-                  const int sx = static_cast<int>(x) + dx;
-                  const int sy = static_cast<int>(y) + dy;
-                  if (sx >= 0 && sy >= 0 && sx < static_cast<int>(WIDTH) && sy < static_cast<int>(HEIGHT)
-                      && on_plateau[(static_cast<size_t>(sy) * WIDTH) + sx] != 0) {
-                    beside = true;
-                  }
-                }
+              if (within_beside[index] != 0) {
+                ++beside_plateau;
               }
-              if (beside) ++beside_plateau;
               if (hit.inside < 0.05) ++near_edge;
             }
           }
           if (value > 0.99) ++lit;
         }
       }
-      // RTX 5090 2026-11-16: 41-43 shadowed, lowest 0; the passes' old order: 0, lowest 1. Of them only 2-3 lie in the
-      // plateau's shadow (1,294 pixels): a floating sheet is no caster for a screen-space march (the ray passes under it,
-      // past the surface's thickness); the rest are single pixels on open ground (9 near its edge). Printed, not checked
-      // (the old check, 20 shadowed, passed on those): the march running and not darkening the ground.
+      // RTX 5090 2026-11-16 at 256 x 144: 41-43 shadowed, lowest 0; the passes' old order: 0, lowest 1. Of them only 2-3
+      // lay in the plateau's shadow (1,294 pixels): the ray passed under the floating sheet between two pixels, past the
+      // surface's thickness; the rest single pixels on open ground. At 4K (2026-12-01) its steps find it: 256,365 of
+      // 291,530, 2,239 beside it, 0 near the ground's edge. Printed, not checked: the march running and not darkening the
+      // ground.
       std::printf("Bend: ground pixels shadowed %zu (%zu of %zu in the plateau's shadow; outside it %zu beside the plateau, %zu near the ground's "
                   "edge), lit %zu, lowest visibility %.3f\n",
                   shadowed, shadowed_in, in_shadow, beside_plateau, near_edge, lit, lowest);
-      CHECK(lit > 1000);
+      CHECK(lit > 1000 * SCENE_AREA);
     }
 
     // 6b. The screen-space rows over O1's start depth.
@@ -1057,7 +1098,7 @@ int main(int argc, char** argv) {
       bridge::OnInitDepthView(&host_device, {reinterpret_cast<uint64_t>(ground_only.Get())}, reshade::api::resource_usage::depth_stencil,
                               reshade::api::resource_view_desc(reshade::api::resource_view_type::texture_2d, reshade::api::format::intz, 0, 1, 0, 1),
                               {reinterpret_cast<uint64_t>(ground_only_surface.Get())});
-      // Camera B: the world 500 units along +x in its view (about 6 pixels here).
+      // Camera B: the world 500 units along +x in its view (about 90 pixels here).
       Matrix view_projection_b = view_projection;
       for (size_t row = 0; row < 4; ++row) view_projection_b[(row * 4) + 3] += view_projection[row * 4] * 500.0;
       const std::array<float, 16> camera_b = ToFloat(view_projection_b);
@@ -1093,10 +1134,12 @@ int main(int argc, char** argv) {
         for (UINT y = 0; y < HEIGHT; ++y) {
           for (UINT x = 0; x < WIDTH; ++x) plateau_pixels[(y * WIDTH) + x] = HitGround(camera_inverse, plateau, x, y).inside > -0.01 ? 1 : 0;
         }
+        const std::vector<uint8_t> plateau_within_open = near_marked(plateau_pixels, OPEN);
+        const std::vector<uint8_t> plateau_within_beside = near_marked(plateau_pixels, BESIDE);
         GroundStats stats;
         size_t open = 0;
-        for (int y = 0; y < static_cast<int>(HEIGHT); ++y) {
-          for (int x = 0; x < static_cast<int>(WIDTH); ++x) {
+        for (UINT y = 0; y < HEIGHT; ++y) {
+          for (UINT x = 0; x < WIDTH; ++x) {
             const size_t index = (static_cast<size_t>(y) * WIDTH) + x;
             const GroundHit hit = HitGround(camera_inverse, ground, x, y);
             if (plateau_pixels[index] != 0 || hit.inside < 0.01) continue;
@@ -1111,19 +1154,10 @@ int main(int argc, char** argv) {
               ++stats.shadowed;
               if (blocked) ++stats.shadowed_in;
             }
-            int nearest = 1 << 20;
-            for (int dy = -24; dy <= 24; ++dy) {
-              for (int dx = -24; dx <= 24; ++dx) {
-                const int sx = x + dx;
-                const int sy = y + dy;
-                if (sx < 0 || sy < 0 || sx >= static_cast<int>(WIDTH) || sy >= static_cast<int>(HEIGHT)) continue;
-                if (plateau_pixels[(static_cast<size_t>(sy) * WIDTH) + sx] != 0) nearest = std::min(nearest, std::max(std::abs(dx), std::abs(dy)));
-              }
-            }
-            if (nearest > 24) {
+            if (plateau_within_open[index] == 0) {
               ++open;
               stats.open_mean += Float(occlusion, index);
-            } else if (nearest <= 3) {
+            } else if (plateau_within_beside[index] != 0) {
               ++stats.beside;
               stats.beside_mean += Float(occlusion, index);
             }
@@ -1225,10 +1259,11 @@ int main(int argc, char** argv) {
                   "start depth; Bend's shadowed ground pixels %zu before (%zu of %zu in the plateau's shadow), %zu after (%zu of %zu)\n",
                   before.beside_mean, before.open_mean, after.beside_mean, after.open_mean, before.shadowed, before.shadowed_in, before.in_shadow,
                   after.shadowed, after.shadowed_in, after.in_shadow);
-      CHECK(kept && plateau_inner > 500 && plateau_right * 100 >= plateau_inner * 95 && ground_right * 100 >= ground_open * 99);
+      CHECK(kept && plateau_inner > 500 * SCENE_AREA && plateau_right * 100 >= plateau_inner * 95 && ground_right * 100 >= ground_open * 99);
       // Before (the pre-pass's depth: the terrain alone): no darkening beside it (the control); after: GT-VBAO's. Bend's
-      // printed: the floating plateau is no caster for its march (test 6).
-      CHECK(before.beside > 100 && after.beside > 100 && after.beside_mean < before.beside_mean - 0.03 && after.beside_mean < after.open_mean - 0.03);
+      // printed, as in test 6.
+      CHECK(before.beside > 100 * SCENE_AREA && after.beside > 100 * SCENE_AREA && after.beside_mean < before.beside_mean - 0.03
+            && after.beside_mean < after.open_mean - 0.03);
 
       // The Ground Debug View over the scene (here a frame-sized RGBA16F target): the occlusion, the visibility, and
       // magenta for the ground mask (not copied this frame).
@@ -1338,20 +1373,9 @@ int main(int argc, char** argv) {
         }
         host->SetDepthStencilSurface(nullptr);
       };
-      // ShadeGround with Bend's window (SurfaceThickness) `window_scale` times ShadeGround's (its objects made by the first).
-      const auto shade = [&](float window_scale) {
-        if (rays.bend_objects.settings != nullptr) {
-          ruse::ray_tracing::BendSettings settings = {
-              .width = static_cast<float>(WIDTH),
-              .height = static_cast<float>(HEIGHT),
-              .inverse_width = 1.f / static_cast<float>(WIDTH),
-              .inverse_height = 1.f / static_cast<float>(HEIGHT),
-              .render_width = static_cast<float>(WIDTH),
-              .render_height = static_cast<float>(HEIGHT),
-          };
-          settings.thickness *= window_scale;
-          devices.context->UpdateSubresource(rays.bend_objects.settings.Get(), 0, nullptr, &settings, 0, 0);
-        }
+      // ShadeGround with its own Bend window (SurfaceThickness): at 3840 wide the game's (at 256 x 144 this case also ran it
+      // 15 times as wide, its width in pixels at 4K).
+      const auto shade = [&] {
         host->BeginScene();
         const bool bent = ruse::ray_tracing::ShadeGround(&command_list);
         host->EndScene();
@@ -1422,18 +1446,16 @@ int main(int argc, char** argv) {
         return count;
       };
       draw_scene(box_depth_surface.Get(), false);
-      shade(1.f);
+      shade();
       const BendCount alone = count_case("ground", false);
       draw_scene(box_depth_surface.Get(), true);
-      shade(1.f);
+      shade();
       const BendCount solid = count_case("boxes", true);
-      shade(15.f);
-      const BendCount wide = count_case("boxes_4k_window", true);
       // O1: frame A's pre-pass depth the ground alone, the boxes only in its main depth (the bridge's prepare pass writes
       // it at the bloom, OnBloom keeps it); frame B, the same camera: Bend over the kept depth reprojected over the ground.
       draw_scene(box_depth_surface.Get(), false);
       draw_scene(main_box_depth_surface.Get(), true);
-      shade(15.f);
+      shade();
       const std::array<IDirect3DSurface9*, 1> shared_depth = {state.depth.host_surface.Get()};
       const std::array<IDirect3DBaseTexture9*, 1> main_source = {main_box_depth.Get()};
       host->BeginScene();
@@ -1446,17 +1468,16 @@ int main(int argc, char** argv) {
       bridge::OnPresent(host);
       state.jitter = {};
       draw_scene(box_depth_surface.Get(), false);
-      shade(15.f);
-      const BendCount kept = count_case("o1_4k_window", true);
-      // The ground alone: no shadowed pixel (Bend's IgnoreEdgePixels: before it, 46-48 single pixels, the far rows' depth
-      // steps taken as edges). The boxes: the building's shadow nearly whole at the 4K window, as much over O1's start
-      // depth (OnBloom's hand-off: without it 0); the tank's in both; at most 1% of the lit ground shadowed at that
-      // window (occluders 15 times as thick here: the shadow's end runs past the building's corner).
-      CHECK(alone.lit_ground > 5000 && alone.stray == 0);
-      CHECK(solid.in_shadow[0] > 300 && solid.shadowed_in[0] * 100 >= solid.in_shadow[0] * 20);
-      CHECK(wide.shadowed_in[0] * 100 >= wide.in_shadow[0] * 90 && wide.in_shadow[1] > 0 && wide.shadowed_in[1] * 2 >= wide.in_shadow[1]);
-      CHECK(kept.in_shadow == wide.in_shadow && kept.shadowed_in[0] * 100 >= wide.shadowed_in[0] * 95 && kept.shadowed_in[1] * 2 >= kept.in_shadow[1]);
-      CHECK(wide.stray * 100 <= wide.lit_ground && kept.stray * 100 <= kept.lit_ground);
+      shade();
+      const BendCount kept = count_case("o1", true);
+      // The ground alone: no shadowed pixel (Bend's IgnoreEdgePixels: before it, 46-48 single pixels at 256 x 144, the far
+      // rows' depth steps taken as edges). The boxes: the building's shadow nearly whole at the game's window, as much over
+      // O1's start depth (OnBloom's hand-off: without it 0); the tank's in both; at most 1% of the lit ground shadowed.
+      CHECK(alone.lit_ground > 5000 * SCENE_AREA && alone.stray == 0);
+      CHECK(solid.in_shadow[0] > 300 * SCENE_AREA && solid.shadowed_in[0] * 100 >= solid.in_shadow[0] * 90);
+      CHECK(solid.in_shadow[1] > 0 && solid.shadowed_in[1] * 2 >= solid.in_shadow[1]);
+      CHECK(kept.in_shadow == solid.in_shadow && kept.shadowed_in[0] * 100 >= solid.shadowed_in[0] * 95 && kept.shadowed_in[1] * 2 >= kept.in_shadow[1]);
+      CHECK(solid.stray * 100 <= solid.lit_ground && kept.stray * 100 <= kept.lit_ground);
     }
     rays.bend = false;
 
@@ -1539,7 +1560,8 @@ int main(int argc, char** argv) {
       std::printf("Shadow map at 1024: the mask shader's shadowed pixels %td at 2048, %td at 1024 (%zu pixels differ); stretched control %td "
                   "(%zu differ)\n",
                   shadowed(at_2048), shadowed(at_1024), edge, shadowed(stretched), control);
-      CHECK(shadowed(at_2048) > 5000 && edge * 100 <= static_cast<size_t>(shadowed(at_2048)) && control > 2000);
+      const auto shadowed_2048 = static_cast<size_t>(shadowed(at_2048));
+      CHECK(shadowed_2048 > 5000 * SCENE_AREA && edge * 100 <= shadowed_2048 && control > 2000 * SCENE_AREA);
     }
 
     // 10. The trace point (GT-VBAO alone as its ground row).
@@ -1993,8 +2015,9 @@ int main(int argc, char** argv) {
                   (tone == 0 ? background : foreground), tone_flat[tone], tone_kept[tone],
                   (tone_flat[tone] != 0) ? static_cast<double>(tone_sum[tone]) / static_cast<double>(tone_flat[tone]) : 0.0);
     }
-    CHECK(flat > 1000 && flat_kept >= flat * 99 / 100);
-    CHECK(edge > 50 && edge_between * 2 >= edge);
+    CHECK(flat > 1000 * SCENE_AREA && flat_kept >= flat * 99 / 100);
+    // Edge pixels lie along the quad's outline: x SCENE_SCALE.
+    CHECK(edge > 50 * SCENE_SCALE && edge_between * 2 >= edge);
 
     // 8. Frame generation through R.U.S.E.'s hand-over (frame_generation.hpp's Install and present event need ReShade:
     // their state set here, the present's request made as OnReshadePresent makes it).
@@ -2012,8 +2035,10 @@ int main(int argc, char** argv) {
       generation::Update({.multiplier = 2});
       RECT frame_rect = {0, 0, static_cast<LONG>(WIDTH), static_cast<LONG>(HEIGHT)};
       AdjustWindowRect(&frame_rect, WS_OVERLAPPEDWINDOW, FALSE);
-      // Topmost while it runs: covered by another window, DLSS-G presents no generated frames.
-      SetWindowPos(devices.window, HWND_TOPMOST, 40, 40, frame_rect.right - frame_rect.left, frame_rect.bottom - frame_rect.top, SWP_NOACTIVATE);
+      // Topmost while it runs: covered by another window, DLSS-G presents no generated frames. The frame-sized client area
+      // over the screen's origin (its frame off the screen's edges).
+      SetWindowPos(devices.window, HWND_TOPMOST, frame_rect.left, frame_rect.top, frame_rect.right - frame_rect.left, frame_rect.bottom - frame_rect.top,
+                   SWP_NOACTIVATE);
       ShowWindow(devices.window, SW_SHOW);
       SetForegroundWindow(devices.window);
       const ComPtr<IDirect3DTexture9> post = MakeTarget(host, D3DFMT_A16B16G16R16F);
@@ -2417,7 +2442,7 @@ int main(int argc, char** argv) {
                     count.shadowed_wrong, count.lit_right, expected_lit, count.lit_wrong, count.lit_red, count.object_alpha_wrong,
                     count.object_shadowed);
       }
-      CHECK(traced.size() == 24 && expected_shadowed > 100 && expected_lit > 1000);
+      CHECK(traced.size() == 24 && expected_shadowed > 100 * SCENE_AREA && expected_lit > 1000 * SCENE_AREA);
       for (const Count& count : traced) {
         CHECK(count.shadowed_right * 10 >= expected_shadowed * 9 && count.lit_right * 100 >= expected_lit * 99);
         // Lit: the game's 0.5 kept, or the rays' 1 in its place.
