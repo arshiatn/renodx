@@ -21899,6 +21899,20 @@ heading text are in HANDOFF_ARCHIVE.md)
           0x7ff00000 on main 6.48 / 8.55 / 0 (owner unproven); N3 NEW Sol's backend binds one SRV slot per call 1.34 / 1.45 /
           0.44 -> batch, -0.2..-0.4 (offer to Sol); K2 game submission 2.87 / 3.54 / 1.39 (PK2R line not met). 3 NEW, 4 known.
           All 16 analysts DONE; [ ] tbl2_ re-runs (LR1 tables running) -> LR2 addendum pass -> Fable jobs to ATN.
+          jfx_ DONE 01:2x (scratch\jfx_\handback.md, shas jfx_\sha_old_new.tsv; backups *.bak_jfx_20261201): exit-code bug was
+          in 3 shared places -> '$null = $p.Handle' in gq1_\refjob_common.ps1 (C4E59649 -> A9103864), trace_\refjob_common.ps1
+          (C17F8604 -> E2C51BAB), x20_nv9_job.ps1 (770A98F9 -> A637065D, now X19 / G4 standard via path_common: helper log +
+          4101 evidence, 60 s leftover-helper stop, hang stop, RAM >= 12 GB else exit 4, lock lines, stop = exit 2 / 6).
+          scene_common (g1 / g1v3 / g6) already had it. Pins moved: jw2_common 39020FC4, g4_job ABC0C3A8, g8_job 5196D494,
+          g4b_job 2F4437A5, w3p2b_job 62161C4B, g5_job 3A41E4E6, g10_job E54B9FBA (older sha quotes in this file are
+          SUPERSEDED). PS 5.1 test: '' without, '3' with. 10 scripts parse; 12 dry runs exit 0, nothing on D:. Open: [ ]
+          trace_\g5_registration.txt round-6 sha line; [ ] dsk_proof_job.ps1 must load path_common.ps1 before any rerun;
+          [ ] x20 reruns need a fresh -Out (12-01 runs have no helper-log evidence). Sonnet High review sjfx_ RUNNING.
+          g1f_ DONE 01:3x (scratch\g1f_\handback.md): kg1c_ 2 SHOULD + 3 NIT applied, comment-only (rt_scene.hlsli), commit
+          c84bcbcb2 on scene__g1c (pushed, not merged); 116 / 116 headers byte-equal to g1c_\b\fb. G1 cost item [S5] + smoke:
+          smoke left in the units' BLAS (mask 1, never passes the alpha test) pays the cap + one culled re-trace per sun ray
+          through >= 65 particles, x8 on banner / Light Through Leaves layers; not measured by T0 / TR. Sonnet High sg1c_
+          RUNNING; merge waits on ATN (TR +5.4 ms).
           q5c_ DONE 01:3x (scratch\q5c_\handback.md): branch q5c_1201 7bfba1ca2 (from e205655c4), no merge / push. New
           smoke_weather.hlsli (one shared SmokeWeather), census twin rt_smoke_census, rt_core.hpp env read at InstallScene, copy on
           'stream_particles || census', u2 counters, bindings restored, DO_NOT_WAIT read-back, one log line a census. Weight sums =
