@@ -22352,6 +22352,18 @@ heading text are in HANDOFF_ARCHIVE.md)
           brief), patcher_test check case + site loops. 0x6e88f0 REFUSED (FOREIGN loader hook 0x6e88f0+5) -> P6's 1.3.40 probe
           row needs a design decision. P5: JUMP_SITE_COUNT test changes once a check row exists. [ ] build.ps1 -Test -Elf (needs
           ATN's rule line or the key agent's normal build) -> key + final -> merge.
+          [x] ku0a3_ DONE (scratch\ku0a3_\key.md): u0a1_1201 (7558185ae) -> atn-mods = MERGE WITH NITS. Shipped helper bit-same
+          (4 dlaa_helper files, all hunks behind RENODX_REFERENCE / PATH_PROBE / RENODX_TW_REFERENCE_BUILD; 106 shader .h of
+          pin 0DD0BB77 byte-equal to round 3 E3F0AE0E; FENCE_TIMEOUT 5000). merge-tree clean (8d30e5e31), no shared files.
+          ku0a2_ MUSTs A-C fixed + checked. MUST 1 (test path, before K3 / k3_ctl data are JUDGED, not a merge block):
+          REF_SOURCE_FOG reads fog_ (u27) as UAV in the BOUNCE list while it is COMMON (rt_d3d12.hpp :8933 / :9393; ambient
+          same) -> transition COMMON<->UAV around the accumulate pass or refuse fog / ambient; rebuild + re-pin reference helper.
+          => the RUNNING u0a1b_ job's K3 / k3_ctl / fog / ambient rows are NOT judged until that fix. NITs 1-9 (16 B name buffer
+          for specular_occlusion :1073; unknown candidate -> refuse; REFLECT meta says bounce; trim REF_CANDIDATES to bounce /
+          visibility / fog; probe bits 16-23 doc + rays < 256; variant >= REF_PARTICLE -> ==; reflow > 120 cols; log line names).
+          Never commit *_revert.cmp / rc_defaults_test.txt / Files\ (no git add -A); never install E3F0AE0E, 88BA4469, 77309142,
+          027BAB89, 25668DC6, B5E41592, 3571F4C2. [ ] M6 CPU half once on the merge commit before the next player install
+          (m6_compare.py vs helper_pin 0DD0BB77; 'timestamp plus immediates'). [ ] Sonnet High final -> H0 merge (HELD for cleanup).
           [ ] ATN 12-01 ~11:xx: let the running agents finish (no new starts), save every hand-back here + in HANDOFF, THEN clean up HANDOFF + memory: finished history -> archive, open / new items kept; double-check nothing not-done or new is lost. HELD until then: keys / merges, t2n_, H0 / H1, p2e_ / p3a_, U2.
           [x] pec2_ CT (part B) DONE ~18 min (api_pkgec\pkge_census_ct.md; work\*.pkl 623 MB = delete offer after verdicts):
           B1 hand-over at frame top (check phase 0.002-0.008, create 0.05-0.2); soldier / entity draw block at phase 0.40-0.90
