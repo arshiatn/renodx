@@ -18,6 +18,7 @@
 #include <wrl/client.h>
 
 #include <array>
+#include <cstdint>
 #include <cstdio>
 #include <format>
 #include <fstream>
@@ -59,13 +60,15 @@ static UINT TextureSlot(const std::string& path, const char* name) {
   return bind.BindPoint;
 }
 
-constexpr UINT TEXTURE_SIZE = 16;
+// The game's AO and rt_scene's combined texture: the display's size.
+constexpr UINT WIDTH = 3840;
+constexpr UINT HEIGHT = 2160;
 
 static ComPtr<ID3D11ShaderResourceView> Texture(ID3D11Device* device, float red) {
-  std::vector<float> texels(size_t{TEXTURE_SIZE} * TEXTURE_SIZE * 4);
+  std::vector<float> texels(size_t{WIDTH} * HEIGHT * 4);
   for (size_t texel = 0; texel < texels.size(); texel += 4) texels[texel] = red, texels[texel + 1] = 0.5f, texels[texel + 2] = 0.6f, texels[texel + 3] = 0.7f;
-  const D3D11_TEXTURE2D_DESC desc = {TEXTURE_SIZE, TEXTURE_SIZE, 1, 1, DXGI_FORMAT_R32G32B32A32_FLOAT, {1, 0}, D3D11_USAGE_DEFAULT, D3D11_BIND_SHADER_RESOURCE, 0, 0};
-  const D3D11_SUBRESOURCE_DATA init = {texels.data(), TEXTURE_SIZE * 16, 0};
+  const D3D11_TEXTURE2D_DESC desc = {WIDTH, HEIGHT, 1, 1, DXGI_FORMAT_R32G32B32A32_FLOAT, {1, 0}, D3D11_USAGE_DEFAULT, D3D11_BIND_SHADER_RESOURCE, 0, 0};
+  const D3D11_SUBRESOURCE_DATA init = {texels.data(), WIDTH * 16, 0};
   ComPtr<ID3D11Texture2D> texture;
   ComPtr<ID3D11ShaderResourceView> view;
   if (FAILED(device->CreateTexture2D(&desc, &init, &texture)) || FAILED(device->CreateShaderResourceView(texture.Get(), nullptr, &view))) return {};
@@ -98,9 +101,10 @@ int main(int argc, char** argv) {
   const auto other = Texture(device.Get(), 0.4f);
   CHECK(game_ao && combined && other);
 
-  // A draw of the slot's view: one pixel, its red (the pool's own t_ssao read is run.ps1's).
+  // A draw of the slot's view over the whole screen, each pixel its own texel: their red if every pixel's is the same,
+  // else -1 (the pool's own t_ssao read is run.ps1's).
   const auto read_slot = [&](UINT slot) -> float {
-    const std::string source = "Texture2D<float4> t : register(t" + std::to_string(slot) + "); float4 main(float4 p : SV_Position) : SV_Target { return t.Load(int3(3, 5, 0)); }";
+    const std::string source = "Texture2D<float4> t : register(t" + std::to_string(slot) + "); float4 main(float4 p : SV_Position) : SV_Target { return t.Load(int3(p.xy, 0)); }";
     const std::string vertex = "float4 main(uint id : SV_VertexID) : SV_Position { float2 uv = float2((id << 1) & 2, id & 2); return float4(uv * float2(2, -2) + float2(-1, 1), 0, 1); }";
     ComPtr<ID3DBlob> ps_code;
     ComPtr<ID3DBlob> vs_code;
@@ -110,7 +114,7 @@ int main(int argc, char** argv) {
     ComPtr<ID3D11VertexShader> vs;
     device->CreatePixelShader(ps_code->GetBufferPointer(), ps_code->GetBufferSize(), nullptr, &ps);
     device->CreateVertexShader(vs_code->GetBufferPointer(), vs_code->GetBufferSize(), nullptr, &vs);
-    const D3D11_TEXTURE2D_DESC desc = {1, 1, 1, 1, DXGI_FORMAT_R32G32B32A32_FLOAT, {1, 0}, D3D11_USAGE_DEFAULT, D3D11_BIND_RENDER_TARGET, 0, 0};
+    const D3D11_TEXTURE2D_DESC desc = {WIDTH, HEIGHT, 1, 1, DXGI_FORMAT_R32G32B32A32_FLOAT, {1, 0}, D3D11_USAGE_DEFAULT, D3D11_BIND_RENDER_TARGET, 0, 0};
     ComPtr<ID3D11Texture2D> target;
     ComPtr<ID3D11RenderTargetView> rtv;
     device->CreateTexture2D(&desc, nullptr, &target);
@@ -119,7 +123,7 @@ int main(int argc, char** argv) {
     staging_desc.Usage = D3D11_USAGE_STAGING, staging_desc.BindFlags = 0, staging_desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
     ComPtr<ID3D11Texture2D> staging;
     device->CreateTexture2D(&staging_desc, nullptr, &staging);
-    const D3D11_VIEWPORT viewport = {0, 0, 1, 1, 0, 1};
+    const D3D11_VIEWPORT viewport = {0, 0, static_cast<float>(WIDTH), static_cast<float>(HEIGHT), 0, 1};
     immediate->RSSetViewports(1, &viewport);
     immediate->OMSetRenderTargets(1, rtv.GetAddressOf(), nullptr);
     immediate->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
@@ -130,8 +134,13 @@ int main(int argc, char** argv) {
     D3D11_MAPPED_SUBRESOURCE mapped = {};
     if (FAILED(immediate->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &mapped))) return -1.f;
     const float red = *static_cast<const float*>(mapped.pData);
+    bool uniform = true;
+    for (UINT y = 0; y < HEIGHT && uniform; ++y) {
+      const auto* row = reinterpret_cast<const float*>(static_cast<const uint8_t*>(mapped.pData) + (size_t{y} * mapped.RowPitch));
+      for (UINT x = 0; x < WIDTH; ++x) uniform = uniform && row[x * 4] == red;
+    }
     immediate->Unmap(staging.Get(), 0);
-    return red;
+    return uniform ? red : -1.f;
   };
   const auto bound = [&](UINT slot) {
     ComPtr<ID3D11ShaderResourceView> view;
