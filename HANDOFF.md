@@ -22328,6 +22328,7 @@ heading text are in HANDOFF_ARCHIVE.md)
           tw_texture_lod_bias + tw_sampler_lifetime 4 / 4 (run.ps1 needs vswhere -> compiled by hand). Deviations:
           __declspec(noinline) + plain tail return (MSVC C5030 on [[clang::*]]). Open: GC4 dis.py on the LTO add-on; 32-bit
           Rome II / Thrones pick it up at their next .addon32. [ ] key (Opus xHigh) + Sonnet High final -> merge.
+          [ ] ATN 12-01 ~11:xx: let the running agents finish (no new starts), save every hand-back here + in HANDOFF, THEN clean up HANDOFF + memory: finished history -> archive, open / new items kept; double-check nothing not-done or new is lost. HELD until then: keys / merges, t2n_, H0 / H1, p2e_ / p3a_, U2.
           [x] pec2_ CT (part B) DONE ~18 min (api_pkgec\pkge_census_ct.md; work\*.pkl 623 MB = delete offer after verdicts):
           B1 hand-over at frame top (check phase 0.002-0.008, create 0.05-0.2); soldier / entity draw block at phase 0.40-0.90
           on W3P / W3R -> if it reads the sync state the safe point is LATE (E; static A5 decides). B2 span = per-tick display
