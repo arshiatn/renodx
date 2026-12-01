@@ -22088,6 +22088,15 @@ heading text are in HANDOFF_ARCHIVE.md)
           State render_step_gap_ms + render_idle_windows. +32 / -10. Test: new case FAILS before (2 / 581), PASSES after
           (581 / 581, 3 reruns). DLL 813dbb91. Bench check: 12 CPU sets in battle, render thread on 12+13, no 'mostly
           idle' line + CORE_ACTIVE; main ready toward 0.14 ms/f. -> kr02_ (Opus xHigh key) RUNNING -> Sonnet -> merge.
+          kr02_ (Opus xHigh key): NO-GO as the fix (safe, never drops earlier, but misses the drop that mattered). M1: the
+          costly drop is the SECOND one at re-reserve R2 (S0 45.869) during PT warm-up: main ~160 of ~220 ms in Present
+          (GPU-bound), steps still every ~0.22 s -> new rule counts it idle, drops ~1 s later. Silent: NOT_RENDER line is
+          once per session (:364-365). S0 run.txt:109 'CPU sets 14', probe cpuset w0 n=14; LR1 same. Fix (a): positive
+          render-thread ID from the draw hooks (effect_walk_thread hooks.hpp:301), no timing. S1 log NOT_RENDER under
+          CapChangeLine with 'after N ms'; S2 deterministic test; S3 S0-pattern test; S4 the commit / HANDOFF cause was
+          WRONG: 3.1 s first-request stall = release first (>= 2 s), not the dropper (corrects lr15_ (2)).
+          r02b_ (Opus High) RUNNING: fix (a) + S1-S4 + gate job draft (one W3P start: no NOT_RENDER, cpuset w0 n=12,
+          'CPU sets 12'; old-pair package, coord runs) -> key again -> Sonnet -> merge.
           [x] WMI poll: wmi_ DONE = our bench runner tools\tw\attila64\ab\a64_ab.ps1 (NOT shipped code; src has no WMI):
           start loop every 2 s: Win32_Process by ParentProcessId (:2419-2422), $scanHelpers Win32_Process by Name on helper
           kinds (:2045-2047), Commit-GB Win32_OperatingSystem (:679). WmiPrvSE ~48-70 ms CPU per second (constant in wall
