@@ -415,9 +415,11 @@ void main(uint3 vThreadID : SV_DispatchThreadID)
       r1.w = r2.w * r1.w;
       r0.xyz = r1.xyz * r0.xxx + -r0.yzw;
       r0.w = rt_reflected ? rt_traced.a : min(1, r1.w);
-      // Ours: the occlusion's change only where t46 takes the cubes' light. Unoccluded, fxc folded (rt_occluded -
-      // rt_environment) into a mad of the AO's product, which NVIDIA fuses to that product's rounding error, not 0.
-      if (rt_occlusion && !rt_reflected) r0.xyz = r0.www * r0.xyz + (rt_occluded - rt_environment);
+      // Ours: the occlusion's change only where t46 takes the cubes' light, rt_environment through a select. A bare
+      // (rt_occluded - rt_environment) fxc folds into mad(-ao, the AO's inner product, rt_occluded): NVIDIA fuses that to
+      // the product's rounding error, not 0, and the product's second use changes how it compiles the game's AO chain
+      // even with t46 unbound (R-637: 1 ulp off the game's bytes in up to 4.7 % of the texels at AO < 1).
+      if (rt_occlusion && !rt_reflected) r0.xyz = r0.www * r0.xyz + (rt_occluded - (rt_occlusion ? rt_environment : 0.f));
       else r0.xyz = r0.www * r0.xyz;
     } else {
       r1.xyz = float3(0,0,0);
