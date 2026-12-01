@@ -9,7 +9,8 @@
 // Paths: the game's march (Reflection Method Game's), the hierarchical march (its min pyramid at t10), the rays'
 // reflection (t47 at the render size, b10's x 1).
 // 1. 100% (b12 unbound), Reflection Quality 1: after = before, bit for bit, every path. CONTROLs Quality 2 and 0.25
-//    (both marches, over the scene with a field of posts in the lake) differ from 1.
+//    (both marches, over the scene with a field of posts in the lake) differ from 1; the game's quality_factor (c10)
+//    scales Quality; a higher Quality only adds the hierarchical march's hits.
 // 2. 50%: the display 2x, the depth's view in its top-left (the rest 1, far), the scene copy and target 2x, the
 //    viewport the render's half, b12 (0.5, 0.5, 0.5, 0.5): after's view = after at 100% (game's march and rays bit for
 //    bit, the hierarchical march allowed a few pixels: its pyramid has one level more). CONTROLs: before at 50%, after
@@ -157,20 +158,22 @@ static float SceneDepth(const Camera& camera, UINT px, UINT py, UINT w, UINT h, 
     const double wy = a[1] + d[1] * tw;
     if (tw > 0.0 && std::abs(wx) < 150.0 && wy < 150.0 && wy > -2.0) t = std::min(t, tw);
   }
-  for (int post = 0; posts && post < 3 * 31; ++post) {
-    const double x = (post % 31 - 15) * 8.0;
-    const double z = (post / 31) * 40.0;
-    const std::array<double, 3> low = {x - 0.5, -2.0, z - 0.5};
-    const std::array<double, 3> high = {x + 0.5, 100.0, z + 0.5};
-    double enter = 0.0;
-    double leave = 2.0;
-    for (int axis = 0; axis < 3; ++axis) {
-      const double t0 = (low[axis] - a[axis]) / d[axis];
-      const double t1 = (high[axis] - a[axis]) / d[axis];
-      enter = std::max(enter, std::min(t0, t1));
-      leave = std::min(leave, std::max(t0, t1));
+  if (posts) {
+    for (int post = 0; post < 3 * 31; ++post) {
+      const double x = (post % 31 - 15) * 8.0;
+      const double z = (post / 31) * 40.0;
+      const std::array<double, 3> low = {x - 0.5, -2.0, z - 0.5};
+      const std::array<double, 3> high = {x + 0.5, 100.0, z + 0.5};
+      double enter = 0.0;
+      double leave = 2.0;
+      for (int axis = 0; axis < 3; ++axis) {
+        const double t0 = (low[axis] - a[axis]) / d[axis];
+        const double t1 = (high[axis] - a[axis]) / d[axis];
+        enter = std::max(enter, std::min(t0, t1));
+        leave = std::min(leave, std::max(t0, t1));
+      }
+      if (enter <= leave) t = std::min(t, enter);
     }
-    if (enter <= leave) t = std::min(t, enter);
   }
   if (t > 1.0) return 1.f;
   const auto clip = Apply(camera.view_projection, {a[0] + d[0] * t, a[1] + d[1] * t, a[2] + d[2] * t, 1.0});
@@ -250,9 +253,10 @@ static ComPtr<ID3D11VertexShader> quad;
 static ComPtr<ID3D11SamplerState> point_clamp;
 
 // The shader's output over its view: `scale` 1 (100%) or 2 (50%: the display, depth, scene copy and target 2x, the view
-// in their top-left); `share` b12's value (null: unbound); `posts` SceneDepth's.
+// in their top-left); `share` b12's value (null: unbound); `quality` shader_injection's ssr_quality; `posts`
+// SceneDepth's; `quality_factor` the game's (c10).
 static std::vector<std::array<float, 4>> Run(const std::vector<char>& cso, Path path, UINT scale, const float* share,
-                                             float quality, bool posts = false) {
+                                             float quality, bool posts = false, float quality_factor = 1.f) {
   ComPtr<ID3D11PixelShader> shader;
   CHECK(SUCCEEDED(device->CreatePixelShader(cso.data(), cso.size(), nullptr, &shader)), "the reflection shader");
   if (!shader) return {};
@@ -312,7 +316,7 @@ static std::vector<std::array<float, 4>> Run(const std::vector<char>& cso, Path 
   params[37] = 0.f;  // max_water_height
   params[38] = 16.f;
   params[39] = 2000.f;  // playable_area_size
-  params[40] = 1.f;     // quality_factor
+  params[40] = quality_factor;
   ShaderInjectData injection = {};
   injection.ssr_quality = quality;
   injection.ssr_hierarchical = (path == Path::HIERARCHICAL) ? 1.f : 0.f;
@@ -520,22 +524,43 @@ int main(int argc, char** argv) {
     CHECK(before_50 > static_cast<int>(reference.size()) / 10 && unbound_50 > static_cast<int>(reference.size()) / 10,
           "%s CONTROL", name);
   }
-  // Reflection Quality over the scene with posts: Quality 2 and 0.25 each differ from 1 (part 1: after at 1 = the
-  // game's) on more than 0.5% of the pixels. The game's march: finer steps move its hits. The hierarchical march: its
-  // only knob is FidelityFX SSSR's max_traversal_intersections (128 x Quality, 32 - 512), as AMD's sample exposes it;
-  // on open water and the wall its rays end within 32 steps (R-665: 0 / 18 pixels, no CONTROL). A ray grazing a post's
-  // edge (the mirrored rays run along the screen's verticals, as the posts' edges do) steps at the finest levels, 32 -
-  // 512 steps. The posts stay out of parts 1 - 2: there the build before X26 (9d5f27a89) took a capped ray's end as a
-  // hit.
+  // Reflection Quality over the scene with posts: Quality 2 and 0.25 each differ from 1 on more than 0.5% of the pixels.
+  // The game's march: finer steps move its hits. The hierarchical march: its only knob is FidelityFX SSSR's
+  // max_traversal_intersections (128 x Quality, 32 - 512), as AMD's sample exposes it; on open water and the wall its
+  // rays end within 32 steps (R-665: 0 / 18 pixels, no CONTROL). A ray grazing a post's edge (the mirrored rays run
+  // along the screen's verticals, as the posts' edges do) steps at the finest levels, 32 - 512 steps. The baseline is
+  // after at 1, not before: over the posts the build before X26 (9d5f27a89) took a capped ray's end as a hit, so part 1
+  // leaves the posts out. The game's quality_factor (c10) 2 at Quality 1 is Quality 2, bit for bit. The hierarchical
+  // march: a higher cap only adds hits, so every pixel that differs from the next lower Quality is a miss (all 0) there.
+  const auto hits_lost = [](const std::vector<std::array<float, 4>>& lower,
+                            const std::vector<std::array<float, 4>>& higher) {
+    int count = 0;
+    for (size_t i = 0; i < lower.size() && i < higher.size(); ++i) {
+      if (std::memcmp(lower[i].data(), higher[i].data(), 16) != 0 && lower[i] != std::array<float, 4>{}) ++count;
+    }
+    return count;
+  };
   for (const Path path : {Path::GAME, Path::HIERARCHICAL}) {
     const char* name = names[static_cast<int>(path)];
+    const auto quality_quarter = Run(after, path, 1, nullptr, 0.25f, true);
     const auto quality_1 = Run(after, path, 1, nullptr, 1.f, true);
-    const int quality_2 = Differ(Run(after, path, 1, nullptr, 2.f, true), quality_1);
-    const int quality_quarter = Differ(Run(after, path, 1, nullptr, 0.25f, true), quality_1);
-    std::printf("%s, CONTROL Reflection Quality 2: %d differ, 0.25: %d differ (bar %zu)\n", name, quality_2,
-                quality_quarter, quality_1.size() / 200);
-    CHECK(quality_2 > static_cast<int>(quality_1.size()) / 200 && quality_quarter > static_cast<int>(quality_1.size()) / 200,
-          "%s Reflection Quality", name);
+    const auto quality_2 = Run(after, path, 1, nullptr, 2.f, true);
+    const int bar = static_cast<int>(quality_1.size()) / 200;
+    const int differ_2 = Differ(quality_2, quality_1);
+    const int differ_quarter = Differ(quality_quarter, quality_1);
+    const int factor_2 = Differ(Run(after, path, 1, nullptr, 1.f, true, 2.f), quality_2);
+    std::printf("%s, CONTROL Reflection Quality 2: %d differ, 0.25: %d differ (bar %d); quality_factor 2 vs Quality 2: "
+                "%d differ\n",
+                name, differ_2, differ_quarter, bar, factor_2);
+    CHECK(differ_2 > bar && differ_quarter > bar, "%s Reflection Quality", name);
+    CHECK(factor_2 == 0, "%s quality_factor", name);
+    if (path == Path::HIERARCHICAL) {
+      const int lost_quarter = hits_lost(quality_quarter, quality_1);
+      const int lost_1 = hits_lost(quality_1, quality_2);
+      std::printf("%s, differing pixels not a miss at the lower Quality: 0.25 vs 1 %d, 1 vs 2 %d\n", name,
+                  lost_quarter, lost_1);
+      CHECK(lost_quarter == 0 && lost_1 == 0, "%s: a higher Reflection Quality only adds hits", name);
+    }
   }
   // Part 3: the HBAO resolve under the rays' AO.
   {
