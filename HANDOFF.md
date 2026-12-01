@@ -22087,6 +22087,12 @@ heading text are in HANDOFF_ARCHIVE.md)
           time; helper kinds +15-20). Bench-only load on other cores; players don't pay. Fix (psapi GetPerformanceInfo +
           Get-Process first, WMI once per new pid) -> handed to nb_ (sole a64_ab writer) as its own patch step + dry run.
           [ ] Fable design briefs PKG-A / B / C / E / F (side by side) -> ATN's PowerShell; D = measurement job (GPU lock).
+          [x] ATN 12-01: lcr Q1-Q18 = Fable's picks, EXCEPT Q15: Model Detail stays off soldier parts, BUT add a separate
+          soldier-parts detail row (ModelLodEntry soldier parts, tasks 0.71) -> new item in PKG-B (plugin patches).
+          Q12 yes (two folders), Q13 yes (all arms but the optional task-thread one). ATN: 'shouldn't we run a bench with
+          the newest Caesar + Sol already?' -> YES: batch 2 Ref rows first (install check, Ref 4 scenes x3 + WPR, PFP0, R04 /
+          R08 arms, every-setting smoke; ~35 starts); Cand rows after the VERSION-FREE fixes land. Sent to nb_. Needs ATN's
+          CPU Set Setter rule for the new exe path (nb_ gives it).
           nb_ (Opus High) RUNNING: run_pkg for 1.3.40 + 7.7.1, a64_ab arms OLD / NEW / NEW_PFP0 (sha-gated patch, dry runs
           only), 7.7.1 stub-table remap, CPU Set Setter path for ATN.
           q5f2_ DONE (scratch\q5f_\, hand-back in session): a1bd7ed05 on q5f_1201 (pushed, not merged). SHOULD 1-3 + NIT 1-4:
