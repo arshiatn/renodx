@@ -22135,7 +22135,10 @@ heading text are in HANDOFF_ARCHIVE.md)
           else 3 capped lines per battle eat the 16-line budget) + fix the 'until the next reserve' comment. NITs: :115
           wording (hook not installed, not row off), cap comments, drop commit history + busy spin in test, add 'draw first
           seen after reserve' test. Plan note: render thread change mid-session is not detected (capture-once design).
-          [ ] r02c_ (Opus Medium) applies MUST + SHOULD + NITs -> [ ] Sonnet High final -> merge.
+          [x] r02c_ DONE: 1dbb503da on r02_1201 (pushed), DLL fc4e3247 (/Brepro, rebuilt = same sha), build.ps1 -Test -Elf
+          0 failures (battle_core_test 583). Text fixed; hook-position test in patcher_test; NOT_RENDER stays for the session;
+          draw-after-reserve test; busy spin + RenderThread::busy gone. Deviation: NOT_RENDER line moved under render_logged
+          (once per session, outside the 16-line cap) instead of 'counts toward the cap'. [ ] ksr02_ Sonnet High final -> merge.
           [ ] addon.cpp:1364 CORE_NOT_RENDER status text now wrong -> one-line fix with the merge (kr02b_ gives text).
           ATN 12-01 ~03:3x (going to sleep): ADDED both CPU Set Setter rules (run_rs_pkg_a54886e0201b2a2d +
           run_pkg_a54886e0201b2a2d attila64.exe); reminder: I may add rules myself, then the app must restart (memory
