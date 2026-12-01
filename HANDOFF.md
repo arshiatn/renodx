@@ -1268,6 +1268,19 @@
           shared with bf6_1201 or the other open branches.
           => MERGED 12-01 6d6db3fb3 (H0; --no-ff; 4 files +239 / -34). [ ] M6 CPU half on 6d6db3fb3 before the next player
           install (R-498, not a gate). Plan edits queued for the dc_ apply: R-499 DONE 6d6db3fb3; NIT 6 / 8 -> R-597 tail.
+        - [ ] u1o_ (Opus High) STARTED 12-01: R-593 U1 RefOffset / self-intersection fix (root cause first: W&B formula is
+          already in RefOffset; reference + SHIPPED PathRadiance; prior art RTXPT / RTXDI / RTG ch. 6) on u1o_1201 from 6d6db3fb3;
+          writes a GPU job script (E7-P K=8 + furnace escapes + shipped dump A/B) for the coordinator to run.
+        - [ ] bf6_ job (running) first rows: T_release / release_rr / release_rr_on / release_nrd / release_smoke /
+          rr_ao_reblur_release FAIL 1 each 'no memory kept by sets: 10..' AND the BASE helper fails the same (A_release_rr) ->
+          not bf6_'s regression; [ ] cause of that check failing on atn-mods' helper too (harness w10c vs the check?). Others pass.
+        - [ ] TOOLING (ATN 12-01 'why 55 min?'): GPU busy only ~36-44 % during a run, 0 % between runs (nvidia-smi 0.5 s);
+          time = release tests waiting on the helper's 10 s idle timers by design + ~100 separate process starts (device, PSOs,
+          BVH each) + writing / hashing ~12 GB raw 4K dumps on the CPU. Fix: all dump modes in ONE harness process, hash on the
+          GPU / in-process, reuse a pinned base dump set instead of re-rendering the base, env-shortened idle timers for tests.
+        - [x] ATN 12-01 ~11:4x: if Opus can't fix an issue after a real try -> ask ATN, he runs Fable (memory
+          feedback_fable_review_end updated). ATN asked how to stop 'forgetting' done tasks without big cleanups (cleanup cost
+          ~15 % weekly) -> coordinator proposal sent; waiting for his yes.
 ## Working with ATN
 - Very short answers, short code comments. Deliver changed files as a zip in `C:\Users\arshi\Downloads` (game folder
   at the zip root). Never push upstream. ATN tests in game and sends `ReShade.log` (next to `Ryse.exe`).
