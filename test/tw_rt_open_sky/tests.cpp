@@ -1174,8 +1174,8 @@ int main(int argc, char** argv) {
       CHECK(execute());
       Pass store;
       CHECK(make_pass(L"..\\..\\..\\..\\test\\tw_rt_open_sky\\f16_store.cs_6_5.hlsl", {}, &store));
-      bind_pass(&store, {{"scene", far_scene.tlas.Get()},
-                         {"f16_values", values_texture.Get()},
+      // No `scene`: f16_store only stores (no rays), so its reflection has no acceleration structure.
+      bind_pass(&store, {{"f16_values", values_texture.Get()},
                          {"f16_nearest", nearest_texture.Get()},
                          {"f16_truncated", truncated_texture.Get()},
                          {"f16_raw", raw_texture.Get()}});
