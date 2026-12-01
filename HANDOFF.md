@@ -1449,6 +1449,8 @@
           Sonnet -> build32 check -> merge. [ ] G1 / GB8 run checks.
         - [ ] wg0_ G0 DONE 12-01 (R-607): ce65dd4c0 on wgx0_1201; pilot tw_ao_upsample G arm on the 5090 = W arm (13 ok +
           CONTROLs equal). [ ] exe timing G / G2 / W queued (scratch\wg0_\g_arm.txt). [ ] kwg0_ key -> Sonnet -> merge -> G1-G4.
+        - [ ] fx9_ DONE 12-01 (R-200 / bf2_): 63f084e5d; b4 trace NOT PROVEN (trace runs before our bind). [ ] fx11_
+          one-frame bind-time check + WH2 run with a matching helper -> then kbf2_ key -> merge bf2_.
 ## Working with ATN
 - Very short answers, short code comments. Deliver changed files as a zip in `C:\Users\arshi\Downloads` (game folder
   at the zip root). Never push upstream. ATN tests in game and sends `ReShade.log` (next to `Ryse.exe`).
