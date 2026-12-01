@@ -425,9 +425,10 @@ static ATTILA64_GAME_CALL void* StepTaskEntry(void* task) {
   if (!hand_over::state.measuring) {
     [[clang::musttail]] return original(task);
   }
-  hand_over::NoteStepStart(&hand_over::step_stamps, hand_over::Now(), GetCurrentThreadId());
+  const int64_t start = hand_over::Now();
+  hand_over::NoteStepStart(&hand_over::step_stamps, start, GetCurrentThreadId());
   void* result = original(task);
-  hand_over::NoteStepEnd(&hand_over::step_stamps, hand_over::Now());
+  hand_over::NoteStepEnd(&hand_over::step_stamps, start, hand_over::Now());
   return result;
 }
 

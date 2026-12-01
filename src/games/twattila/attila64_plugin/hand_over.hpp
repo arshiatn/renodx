@@ -95,8 +95,11 @@ static void NoteStepStart(StepStamps* stamps, int64_t now, DWORD thread) noexcep
   stamps->thread = thread;
 }
 
-static void NoteStepEnd(StepStamps* stamps, int64_t now) noexcept {
+// The step that stamped `start` ends. Only under its own start: a step that signals the game inside its function and
+// gets here after the next step's start would write its end under that step's start (a wait of about one tick, not 0).
+static void NoteStepEnd(StepStamps* stamps, int64_t start, int64_t now) noexcept {
   const std::scoped_lock lock(stamps->mutex);
+  if (stamps->start != start) return;
   stamps->end = now;
 }
 
@@ -106,6 +109,11 @@ static void OnTick(State* state, StepStamps* stamps, const uint8_t* battle, int6
   int64_t step_start = 0;
   int64_t step_end = 0;
   DWORD step_thread = 0;
+  // Limits of the take (kp6_ S2; no cheap fix without a tick-exit or sync stamp): a task not started at tick N's entry
+  // gives no sample (top - wait n counts them); if a join loop or main runs it inside tick N and step N+1 has not
+  // started by tick N+1's entry, tick N+1 takes step N's stamps (wait about one tick, h a few us). And the start's time
+  // is read before NoteStepStart's lock, so a stamp landing just after this take is read one tick late (the
+  // `start >= last_handover` guard below drops its h; its wait counts).
   {
     const std::scoped_lock lock(stamps->mutex);
     step_start = stamps->start;

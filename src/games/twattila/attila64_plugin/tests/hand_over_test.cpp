@@ -60,23 +60,35 @@ ATTILA64_GAME_CALL void* GameModelUpdate(void* result, void* handler) noexcept {
   return model_update_result.data();
 }
 
-// The stamps as they are while the game's step runs.
+// The stamps as they are while the game's step runs. The step returns at a later time than its start stamp's (the
+// counter's step is 100 ns). With `next_step_thread` set it signals the game first, and the next step's start on that
+// thread lands before this one returns (`next_start`: its time).
 struct StepCalls {
   uint32_t calls = 0;
   const void* task = nullptr;
   int64_t start = 0;
   int64_t end = 0;
   DWORD thread = 0;
+  int64_t next_start = 0;
 };
 StepCalls step_calls;
+DWORD next_step_thread = 0;
 int step_result = 0;
 ATTILA64_GAME_CALL void* GameStep(void* task) noexcept {
-  const std::shared_lock lock(hand_over::step_stamps.mutex);
-  step_calls = {.calls = step_calls.calls + 1,
-                .task = task,
-                .start = hand_over::step_stamps.start,
-                .end = hand_over::step_stamps.end,
-                .thread = hand_over::step_stamps.thread};
+  {
+    const std::shared_lock lock(hand_over::step_stamps.mutex);
+    step_calls = {.calls = step_calls.calls + 1,
+                  .task = task,
+                  .start = hand_over::step_stamps.start,
+                  .end = hand_over::step_stamps.end,
+                  .thread = hand_over::step_stamps.thread};
+  }
+  while (hand_over::Now() == step_calls.start) {
+  }
+  if (next_step_thread != 0) {
+    step_calls.next_start = hand_over::Now();
+    hand_over::NoteStepStart(&hand_over::step_stamps, step_calls.next_start, next_step_thread);
+  }
   return &step_result;
 }
 
@@ -114,7 +126,7 @@ int64_t TickNow(int64_t tick) { return FIRST_TICK + (tick * TICK_TIME); }
 // A whole step before the tick at `now`: started `h` after the tick before it, ended `wait` before this one.
 void NoteStep(hand_over::StepStamps* stamps, int64_t now, DWORD thread, int64_t h, int64_t wait) {
   hand_over::NoteStepStart(stamps, now - TICK_TIME + h, thread);
-  hand_over::NoteStepEnd(stamps, now - wait);
+  hand_over::NoteStepEnd(stamps, now - TICK_TIME + h, now - wait);
 }
 
 // One measuring run: its own state and stamps, and one battle in beside mode with a task.
@@ -386,9 +398,28 @@ int wmain() {
              "H11: measuring, the step runs between its stamps: started, not ended, on this thread");
       Expect(start == step_calls.start && end >= start && end <= after && end != 0,
              "H11: measuring, the step's end is stamped after the game's step returns");
-      Expect(default_cpu_sets() == sets_before, "H11: the control still holds after the measured step");
+      // H12: the step signals the game inside its function and the next step's start (thread B) lands before this
+      // step's end: the end is not written under the other step's start, and the tick counts that step as running.
+      next_step_thread = THREAD_B;
+      const bool next_passed_on = StepTaskEntry(&task) == &step_result;
+      next_step_thread = 0;
+      DWORD thread = 0;
+      {
+        const std::shared_lock lock(hand_over::step_stamps.mutex);
+        start = hand_over::step_stamps.start;
+        end = hand_over::step_stamps.end;
+        thread = hand_over::step_stamps.thread;
+      }
+      Expect(next_passed_on && step_calls.calls == 3 && step_calls.start != step_calls.next_start
+                 && start == step_calls.next_start && thread == THREAD_B && end == 0,
+             "H12: a step's end after the next step's start leaves that step's stamps (its start and thread, end 0)");
+      hand_over::state.battle = battle.data();
+      hand_over::OnTick(&hand_over::state, &hand_over::step_stamps, battle.data(), hand_over::Now() + TICK_TIME, api);
+      Expect(hand_over::state.line.top == 1 && hand_over::state.line.waits == 1 && hand_over::state.line.wait_sum == 0,
+             "H12: the tick after it counts the running step's wait as 0");
+      Expect(default_cpu_sets() == sets_before, "H11: the control still holds after the measured steps");
     } else {
-      std::printf("  H11 not run: the battle core's step start changed the CPU sets with no part wanted\n");
+      std::printf("  H11, H12 not run: the battle core's step start changed the CPU sets with no part wanted\n");
     }
     hand_over::state.measuring = false;
   }
