@@ -1430,6 +1430,8 @@
           + B10, then P5 soldier parts; cap $60) + p23f (P2 S04 + P3 T12 + R-568 test; cap $30), two PowerShell windows side
           by side, worktrees D:\RenoDX_wt\p4b_ / p23_. R4 addendum pkgb_addendum_s0c.md written. [ ] ATN runs them tonight.
         - [ ] ku1o_ DONE (R-593): u1o_1201 MERGE WITH NITS, no MUST, no run gate. [ ] NIT round -> Sonnet final -> merge.
+        - [ ] RULE 12-01 (ATN): no WARP when the GPU can do it (memory feedback_fix_tooling_now). Sweep of the ~100 WARP
+          test files = R-607: wgc_ census + plan RUNNING (read only).
 ## Working with ATN
 - Very short answers, short code comments. Deliver changed files as a zip in `C:\Users\arshi\Downloads` (game folder
   at the zip root). Never push upstream. ATN tests in game and sends `ReShade.log` (next to `Ryse.exe`).
