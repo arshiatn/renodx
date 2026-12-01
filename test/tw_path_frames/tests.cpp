@@ -14,6 +14,13 @@
 //    game's AO comes back with the game's ambient (the published AmbientReplaced). An unchanged device keeps all three;
 //    the row turned off brings the game's AO back at that present (path_ambient_on still the last bounce's).
 //    CONTROL: the rule before kept the run, and the new scene never learned (grey far bounce, no sky).
+// 6. NRD's asks (rt_core.hpp NrdAsked: the trace's RT_NRD; Update's bounce, reflections and AO asks) under Ray
+//    Reconstruction (Settings::ray_reconstruction, R-639): before a set's first evaluation answers (dlaa_bridge Release
+//    to Evaluate) none, AO REBLUR with Path-Traced AO too, so the helper makes no NRD that frame (the addon's own filters
+//    take it); RR running: none (AO REBLUR: the paths' bounce, as before); RR refused: all; the fog's shadows alone: asked
+//    (no RR there, rt_scene.hpp Configure); DLSS / DLAA without RR: all, before and after the answer; no upscaler (the
+//    hosts' nrd off): none. CONTROL: the rule before (nrd && !reconstructing) asked NRD at that first frame.
+#include <array>
 #include <cstdint>
 #include <cstdio>
 #include <functional>
@@ -110,6 +117,48 @@ int main() {
   CHECK(core::runtime.path_frames == 0 && !core::runtime.path_ambient_on);
   CHECK(!core::ambient_replaced.load() && !core::AmbientReplacedNow());
   twattila::dlaa_bridge::bridge.shared = nullptr;
-  std::printf("5 a new helper scene: the run starts again, Path-Traced Ambient off, the game's AO back\nPASS\n");
+  std::printf("5 a new helper scene: the run starts again, Path-Traced Ambient off, the game's AO back\n");
+
+  // 6.
+  namespace dlaa = twattila::dlaa_bridge;
+  auto& bridge = dlaa::bridge;
+  using Asks = std::array<bool, 4>;
+  const auto asks = [&](const twattila::rt_scene::Settings& settings) {
+    twattila::rt_scene::Update(settings);
+    return Asks{core::NrdAsked(settings), bridge.nrd_ask_bounce, bridge.nrd_ask_reflections, bridge.nrd_ambient};
+  };
+  constexpr Asks NONE = {};
+  constexpr Asks ALL = {true, true, true, true};
+  const twattila::rt_scene::Settings dlss = {.sun_shadows = true, .ambient_occlusion = true, .light_bounce = true, .reflections = true, .nrd = true};
+  twattila::rt_scene::Settings rr = dlss;
+  rr.ray_reconstruction = true;
+  twattila::rt_scene::Settings rr_reblur = rr;
+  rr_reblur.path_tracing = true;
+  rr_reblur.path_ambient = true;
+  rr_reblur.ao_reblur = true;
+  bridge.reconstruction_answered = true;
+  bridge.reconstructing = true;
+  dlaa::Release();
+  CHECK(!bridge.reconstruction_answered && !bridge.reconstructing);
+  CHECK(asks(rr) == NONE && asks(rr_reblur) == NONE);
+  CHECK(rr.nrd && !bridge.reconstructing);  // CONTROL: the rule before asked NRD at this frame
+  bridge.reconstruction_answered = true;
+  bridge.reconstructing = true;
+  CHECK(asks(rr) == NONE);
+  CHECK(asks(rr_reblur) == (Asks{false, true, false, false}));
+  bridge.reconstructing = false;
+  CHECK(asks(rr) == ALL);
+  dlaa::Release();
+  CHECK(core::NrdAsked({.fog_shadows = true, .cheap_fog_alone = true, .nrd = true, .ray_reconstruction = true}));
+  CHECK(asks(dlss) == ALL);
+  bridge.reconstruction_answered = true;
+  CHECK(asks(dlss) == ALL);
+  twattila::rt_scene::Settings no_upscaler = dlss;
+  no_upscaler.nrd = false;
+  CHECK(asks(no_upscaler) == NONE);
+  dlaa::Release();
+  std::printf("6 a set's first traced frame under Ray Reconstruction: no NRD asked (with AO REBLUR too; CONTROL the rule before: "
+              "asked); RR running: none (AO REBLUR: the paths' bounce); RR refused: all; DLSS / DLAA without RR: all; no upscaler: "
+              "none\nPASS\n");
   return 0;
 }
