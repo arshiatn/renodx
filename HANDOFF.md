@@ -22040,7 +22040,16 @@ heading text are in HANDOFF_ARCHIVE.md)
           -37 in light 0 penumbra; U2 no recording / starve / profile in w10, no C-scene reference run; U3 no reflection
           request in scene mode; U4 old scene tools can't read particle / specular; U5 rt_d3d12.hpp ~:1131 format arg
           mismatch; U6 u0_verdict needs EXACT + D3 matrix. GB: ~0.27 / RR scene run, 1.06 / 16-frame clip, ~9.9 GB VRAM.
-          ku0a_ (Opus xHigh key over U0a-1 + U0a-2, judges post-hoc / EXACT / t-bound rules, D3 matrix, U1) RUNNING.
+          [x] ku0a_ DONE (key at scratch\ku0a_\key.md): U0a-1 + U0a-2 GO WITH CHANGES. K1 / K2 local / K4 PASS accepted;
+          K2 sun PROVISIONAL (rule + closed form fitted after the first FAIL); M6 OK for the plain helper (wording); D3 matrix:
+          u0a1_ right. U1 = E7-P path defect (uniform dt ~ +5e-4, right half worse; suspect frozen positions[pixel],
+          rt_reference.cs_6_5.hlsl:229-233) -> blocks E7-P truth, not U0b. 11 MUSTs: u0a1_ side 1 (REF_DIRECT disk centre),
+          2 (declared EXACT), 3 (K2 sun fresh seeds 8..15), 4 (c6 inputs: helper-stream K, K3 scene, data-side _ctl, NRD_SUN
+          IGN quadrature), 9 (guide jitter); u0a2_ side 5 (D3 replica), 6 (--truth, .f32), 7 (rules pin covers imports),
+          8 (must-BOIL control + floor determinism), 10 (judge_c6 + k_table builder), 11 (iq_spatial v2 fresh-seed proof).
+          Coordinator rulings -> unified_pt.md addendum 12-01: decision bound = 5.00 SE family-wise (3 SE info); EXACT
+          declared from geometry; U0b A/A stills only; day1 / night1 need a w10 recording mode (U2) -> u0a1b_ builds it.
+          [ ] u0a1b_ (Opus High, GPU lock) u0a1_ side on u0a1_1201 + [ ] u0a2b_ (Opus High, CPU) u0a2_ side -> key again.
           [x] ATN 12-01 ~11:0x: (1) 'install them yourself' (Sol 1.3.40 + PerfFix 7.7.1) + a new bench (yes: new baseline);
           (2) PFP0 arm YES, on the newest versions; (3) ATN sent Caesar EVERYTHING (11-24 package + notes); ATN STARTED the
           Fable lcr critic (with the version-gap section); c2 timing / Nsight jobs run ALONE (coord suggestion, ATN yes).
