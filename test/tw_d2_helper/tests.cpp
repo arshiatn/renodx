@@ -334,8 +334,8 @@ static WallScene BuildWallScene(const Matrix& to_world, UINT width, UINT height)
 }
 
 int main(int argc, char** argv) {
-  // WARP until R-607 G1 d2_helper bar: the rays' AO bar (half a 10-bit step, WARP's exact rounding) is 0.542 of a step
-  // on the 5090 (0.00053, A/A 0); D3D11_FLOAT32_TO_INTEGER_TOLERANCE_IN_ULP allows 0.6. ATN picks the bar.
+  // WARP until R-616: two bars over on the 5090, ATN picks them: the AO (:791) at 0.00053 vs 0.00049, the diffuse
+  // guide (:1453) at 0.0022 vs 0.5/255 + 1e-4 = 0.00206.
   REQUIRE(SUCCEEDED(D3D11CreateDevice(tw_test::Adapter(/*warp=*/true).Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, device.GetAddressOf(), nullptr,
                                       context.GetAddressOf())));
   mock_device.native = device;

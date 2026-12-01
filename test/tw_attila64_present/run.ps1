@@ -12,7 +12,7 @@
 # test folder; the controls stay in the default one).
 param([string]$Addon = '', [string[]]$Cases = @(), [switch]$Gpu, [switch]$Warp, [switch]$NoBuild, [switch]$BuildOnly, [string]$Stage = '')
 $ErrorActionPreference = 'Stop'
-if ($Warp) { throw 'F7 on WARP loads no add-on (ReShade skips Microsoft Basic Render Driver devices): run it on the GPU (f7_gpu.sh)' }
+if ($Warp -or $env:RENODX_TW_TEST_WARP -eq '1') { throw 'F7 on WARP loads no add-on (ReShade skips Microsoft Basic Render Driver devices): run it on the GPU (f7_gpu.sh)' }
 $repoRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $testRoot = Join-Path $repoRoot 'test\tw_attila64_present'
 $tools = Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw'

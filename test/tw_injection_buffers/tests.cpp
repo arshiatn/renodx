@@ -151,7 +151,7 @@ int main(int argc, char** argv) {
   const bool timing = argc > 1 && std::strcmp(argv[1], "timing") == 0;
   ComPtr<ID3D11Device> device;
   ComPtr<ID3D11DeviceContext> immediate;
-  // Flags 0 on the default adapter in case 8: the 64-bit port's own D3D11CreateDevice.
+  // Flags 0 on the high-performance adapter in case 8: the 64-bit port's own D3D11CreateDevice.
   CHECK(SUCCEEDED(D3D11CreateDevice(tw_test::Adapter().Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, nullptr, 0,
                                     D3D11_SDK_VERSION, &device, nullptr, &immediate)));
   Device game_device;

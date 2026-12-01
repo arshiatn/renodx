@@ -1,5 +1,5 @@
-# GT-VBAO's per-sample math variants (tests.cpp): Attila's AO pass at BITMASK_VARIANT 0 / 1 / 2 on WARP (tests.cpp says why), V0's
-# bytes against -Base's bitmask.hlsli / bitmask_ssao.hlsli (git), PNGs into -Png.
+# GT-VBAO's per-sample math variants (tests.cpp): Attila's AO pass at BITMASK_VARIANT 0 / 1 / 2 on WARP (tests.cpp
+# says why), V0's bytes against -Base's bitmask.hlsli / bitmask_ssao.hlsli (git), PNGs into -Png.
 param([string]$Base = 'atn-mods', [string]$Png = '')
 $ErrorActionPreference = 'Stop'
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path

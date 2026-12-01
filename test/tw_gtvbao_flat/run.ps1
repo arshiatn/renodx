@@ -1,6 +1,5 @@
 # GT-VBAO on flat ground over a pitch sweep (tests.cpp): on the GPU, R.U.S.E.'s ground_vbao.cs_5_0.hlsl by default or the
-# -Shader given (a fix's copy, or its control); -ExactDepth 1: its options.y (Exact Depth Samples). Holds tools/tw's GPU
-# job lock while it runs when -Lock names it.
+# -Shader given (a fix's copy, or its control); -ExactDepth 1: its options.y (Exact Depth Samples).
 # The run holds a shared ticket of tools/tw's GPU lock (-Lock: another lock file; '' = the default gpu_job.lock
 # ticket). -Warp (or RENODX_TW_TEST_WARP=1): on WARP (CPU), no lock. -NoLock: the caller already holds the GPU lock
 # (gpu_lock.py has no re-entry: it would wait on itself).
