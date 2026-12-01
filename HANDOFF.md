@@ -21857,6 +21857,13 @@ heading text are in HANDOFF_ARCHIVE.md)
           (-> lr14_): our PT terrain capture every frame, main est. 0.15-0.5 ms/f (W3 128 draws / 0.89 M SO indices, D1 161 /
           3.49 M): content-keyed BLAS reuse (risk: stale terrain, 10-28 black band). (3) terrain submit 0.1-0.25 main, no fix.
           (4) water callback ruled out. 1 known, 3 NEW; D1 = proxies (LR2 tables pending).
+          lr13_ DONE 03:1x (lastridenalysis\lr13_effects.md; LR1 / LR4 / LR3 / LR2): A Sol's effect gate SRW per instance main
+          1.04 / 1.03 / 0.88 / 0, tasks 13.7 / 12.1 / 9.9 (= lr06_ 3; count once); NEW A2: the gate shares its 64-byte line with the
+          particle pool lock + 4 hook pointers -> one _Alignas(64) per lock (Sol). B visible particle sum on main 1.31 / 1.33 / 0.46
+          / 0.49 (H24 unpark MET; one combined stub with PK9's walk hook at 0x32fbf60; hit / miss run decides). E D1 runs the effect
+          update serially on main 2.63 (PK9 7.5 threshold re-tune AFTER A). C Sol's group-check hook 0.4 (C10). D NEW effect texture
+          upload dx_tex_update ~0.2 flat (= lr03_ 6): live rows / skip unchanged. Plugin log says 'parallel effects mode Off' while
+          Automatic is active (-> check). 2 NEW, 4 known.
           kg1c_ DONE 01:2x (scratch\kg1c_\review.md): GO WITH CHANGES, 0 MUST: loop / re-trace / OMM / call sites / lab arms /
           header proof (re-done with cmp) / job pins all hold; G1 v3 may run AS PINNED. SHOULD (comment-only, after the job,
           before merge, then 116 headers byte-equal to g1c_\b\fb): (1) rt_scene.hlsli :326-330 TRACE_NEAREST_PASSED comment
@@ -21878,8 +21885,10 @@ heading text are in HANDOFF_ARCHIVE.md)
           smoke_map_list.h. Add-on amd64 ef2b6009 (61 warnings, none in new code). 3 declared deviations (3 #if blocks, emitters
           >= 512 split, bool + out slice). 23 min / 90. kq5c_ DONE 02:2x: GO, 0 MUST / 0 SHOULD, 8 NITs (scratch\kq5c_eview.md;
           unset inert, b3 / u2 restored, carry exact < 2^53, eligible == wanted exact, G0 re-proven incl. vs 11-17 embeds; note:
-          'behaviours copied yes' = first particle draw's cb3 only, same assumption as smoke_map_list). fq5c_ (Sonnet High final)
-          RUNNING -> 3 runs (snow / fog / night1,
+          'behaviours copied yes' = first particle draw's cb3 only, same assumption as smoke_map_list). fq5c_ DONE 03:1x: GO, no
+          MUST / code SHOULD; reading SHOULDs for the runs: (1) census clock starts at the first present (menu) -> screenshot on the
+          'Smoke census 1/12' line, not at 60 s; (2) sun texel invalid (night1?) -> eligible = wanted = 0 with 'copied yes': valid 0
+          only if wanted > 0 or eligible-all > 0. q5r_ (Opus High) preparing the run job + verdict (dry run only) -> 3 runs (snow / fog / night1,
           RENODX_TW_SMOKE_CENSUS=60,12,10, ~12 GPU min, GPU lock, fresh backup).
           lr14_ DONE 01:3x (lastridenalysis\lr14_ours_rt_addon.md; ms/f LR1 / LR4 / LR3, LR2 = LR1 +-10 % est.): (1) object
           motion 1.25 / 0.04 / 0.03 (U1 / U1b, gate fired; AA cost, LR4 / LR3 ran AntiAliasing 0 -> LR4->LR1 delta = RT + AA). (2) RT
