@@ -583,6 +583,11 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     bool busy = false;
     bool stop = false;
   } rt_work;
+  // At most this many wait for the worker (ours: above what a game queues, its CPU at most three frames ahead of its GPU,
+  // DXGI's default frame latency, with three requests a frame). A host further ahead (the 4K harness under Nsight's GPU
+  // Trace: copies of the block and new sets queued without end, +11.3 GB of commit, A32) has its next request run here
+  // after the worker's, as a kind's first does.
+  constexpr size_t MAX_PENDING = 16;
   // A trace request's new cluster sets' data: the mapping's start up to the end of the last.
   const auto new_sets = [&](const twattila::dlaa_bridge::Shared& from) {
     size_t bytes = 0;
@@ -1290,7 +1295,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
       bool queued = false;
       if (scene_open) {
         const std::unique_lock lock(rt_work.mutex);
-        if (rt_work.ran[kind(*shared)] && !replayable && !serial_requests) {
+        if (rt_work.ran[kind(*shared)] && rt_work.pending.size() < MAX_PENDING && !replayable && !serial_requests) {
           auto copy = std::make_unique<twattila::dlaa_bridge::Shared>();
           std::memcpy(copy.get(), shared, twattila::dlaa_bridge::SharedBytes(version));
           const auto sets = new_sets(*shared);
