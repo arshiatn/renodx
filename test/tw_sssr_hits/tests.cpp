@@ -28,9 +28,13 @@ using Microsoft::WRL::ComPtr;
 
 namespace {
 
-constexpr UINT WIDTH = 512;
-constexpr UINT HEIGHT = 256;
-constexpr UINT LEVELS = 10;  // 512 x 256 down to 1 x 1, as ssr_hiz.hpp makes them
+// The march's step caps are the game's (steps of its own depth pyramid's texels, at the game's 4K): kept; the scene is the
+// same in screen fractions (the camera's 60 degrees high), so the counts' bars scale with the pixels (x 3840 x 2160 over
+// the 512 x 256 before).
+constexpr UINT WIDTH = 3840;
+constexpr UINT HEIGHT = 2160;
+constexpr UINT LEVELS = 12;  // 3840 x 2160 down to 1 x 1, as ssr_hiz.hpp makes them
+constexpr double AREA_OVER_BEFORE = (WIDTH * HEIGHT) / (512. * 256.);  // 63.28
 constexpr float TAN_HALF_Y = 0.57735027f;  // 60 degrees high
 constexpr float TAN_HALF_X = TAN_HALF_Y * static_cast<float>(WIDTH) / static_cast<float>(HEIGHT);
 constexpr float NEAR_PLANE = 0.25f;
@@ -117,9 +121,12 @@ Scene MakeScene() {
     std::vector<float> next(width * height, 1.f);
     for (UINT y = 0; y < height; ++y) {
       for (UINT x = 0; x < width; ++x) {
+        // As ssr_hiz_reduce: 2 x 2, and 3 at an odd size's last row or column (2160 halves to 135, then 67).
+        const UINT rows = (y == height - 1 && (above_height & 1u) != 0) ? 3 : 2;
+        const UINT columns = (x == width - 1 && (above_width & 1u) != 0) ? 3 : 2;
         float least = 1.f;
-        for (UINT sy = 0; sy < 2; ++sy) {
-          for (UINT sx = 0; sx < 2; ++sx) {
+        for (UINT sy = 0; sy < rows; ++sy) {
+          for (UINT sx = 0; sx < columns; ++sx) {
             least = std::min(least, above[(std::min((y * 2) + sy, above_height - 1) * above_width) + std::min((x * 2) + sx, above_width - 1)]);
           }
         }
@@ -287,9 +294,9 @@ int main(int argc, char** argv) {
                 100.0 * amd_taken / std::max(traced, 1), fixed_taken);
     std::printf("   the other rays: %d end elsewhere at 512 steps, %d confidences apart from the control's\n", hits_moved, others_apart);
     if (cap != 8u) continue;
-    Check(traced > 10000, "the ground's rays traced");
+    Check(traced > 10000 * AREA_OVER_BEFORE, "the ground's rays traced");
     Check(amd_valid == traced, "AMD's valid_hit true for every ray (its check is dead)");
-    Check(ran_out > 100, "rays that ran out of steps at cap 8");
+    Check(ran_out > 100 * AREA_OVER_BEFORE, "rays that ran out of steps at cap 8");
     Check(amd_taken > 0, "CONTROL: AMD's takes some of them (must, else the scene shows nothing)");
     Check(fixed_taken == 0, "today's takes none of them");
     Check(hits_moved == 0, "a ray that found its hit ends where the 512-step march ends");

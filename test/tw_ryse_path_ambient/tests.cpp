@@ -59,8 +59,13 @@ int failures = 0;
     }                                                          \
   } while (false)
 
-constexpr UINT EDGE = 64;
-constexpr UINT TILES = (EDGE / 8) * (EDGE / 8);
+// The lighting's screen (R-631: every test at 4K) and its 8 x 8 tiles; sums over it are held to the 64 x 64 screen's bars
+// times AREA.
+constexpr UINT WIDTH = 3840;
+constexpr UINT HEIGHT = 2160;
+constexpr UINT TEXELS = WIDTH * HEIGHT;
+constexpr UINT TILES = (WIDTH / 8) * (HEIGHT / 8);
+constexpr double AREA = TEXELS / (64.0 * 64.0);
 constexpr UINT LIGHTS = 512;
 
 ComPtr<ID3D11Device> device;
@@ -264,8 +269,8 @@ Lit Run(ID3D11ComputeShader* shader, const Lights& lights, const std::array<ComP
   list_view.Buffer = {.FirstElement = 0, .NumElements = TILES * 255};
   std::array<ComPtr<ID3D11UnorderedAccessView>, 3> uavs;
   device->CreateUnorderedAccessView(list.Get(), &list_view, uavs[0].GetAddressOf());
-  const D3D11_TEXTURE2D_DESC target_desc = {.Width = EDGE,
-                                            .Height = EDGE,
+  const D3D11_TEXTURE2D_DESC target_desc = {.Width = WIDTH,
+                                            .Height = HEIGHT,
                                             .MipLevels = 1,
                                             .ArraySize = 1,
                                             .Format = DXGI_FORMAT_R32G32B32A32_FLOAT,
@@ -287,7 +292,7 @@ Lit Run(ID3D11ComputeShader* shader, const Lights& lights, const std::array<ComP
   context->CSSetUnorderedAccessViews(0, static_cast<UINT>(bound.size()), bound.data(), nullptr);
   context->CSSetConstantBuffers(0, 1, &constants);
   context->CSSetSamplers(15, 1, &sampler);
-  context->Dispatch(EDGE / 8, EDGE / 8, 1);
+  context->Dispatch(WIDTH / 8, HEIGHT / 8, 1);
   return {.scene = Floats(targets[0].Get()), .diffuse = Floats(targets[1].Get())};
 }
 
@@ -365,27 +370,31 @@ int main(int argc, char** argv) {
   // 1. The lighting. t0 depth, t1-t3 the G-buffer, t4 the shadow mask (array), t5 the directional occlusion, t6 the
   // reflections (black: alpha 0, the probes' own), t7 / t8 the BRDF table and colour bleeding.
   const std::array<ComPtr<ID3D11ShaderResourceView>, 9> textures = {
-      Texture(EDGE, EDGE, 1, false, DXGI_FORMAT_R32_FLOAT, 1),
-      Texture(EDGE, EDGE, 1, false, DXGI_FORMAT_R32G32B32A32_FLOAT, 4),
-      Texture(EDGE, EDGE, 1, false, DXGI_FORMAT_R32G32B32A32_FLOAT, 4),
-      Texture(EDGE, EDGE, 1, false, DXGI_FORMAT_R32G32B32A32_FLOAT, 4),
-      Texture(EDGE, EDGE, 4, false, DXGI_FORMAT_R32G32B32A32_FLOAT, 4),
-      Texture(EDGE, EDGE, 1, false, DXGI_FORMAT_R32G32B32A32_FLOAT, 4),
-      Texture(EDGE, EDGE, 1, false, DXGI_FORMAT_R32G32B32A32_FLOAT, 4, 0.f),
-      Texture(EDGE, EDGE, 1, false, DXGI_FORMAT_R32G32B32A32_FLOAT, 4),
-      Texture(EDGE, EDGE, 1, false, DXGI_FORMAT_R32G32B32A32_FLOAT, 4),
+      Texture(WIDTH, HEIGHT, 1, false, DXGI_FORMAT_R32_FLOAT, 1),
+      Texture(WIDTH, HEIGHT, 1, false, DXGI_FORMAT_R32G32B32A32_FLOAT, 4),
+      Texture(WIDTH, HEIGHT, 1, false, DXGI_FORMAT_R32G32B32A32_FLOAT, 4),
+      Texture(WIDTH, HEIGHT, 1, false, DXGI_FORMAT_R32G32B32A32_FLOAT, 4),
+      Texture(WIDTH, HEIGHT, 4, false, DXGI_FORMAT_R32G32B32A32_FLOAT, 4),
+      Texture(WIDTH, HEIGHT, 1, false, DXGI_FORMAT_R32G32B32A32_FLOAT, 4),
+      Texture(WIDTH, HEIGHT, 1, false, DXGI_FORMAT_R32G32B32A32_FLOAT, 4, 0.f),
+      Texture(WIDTH, HEIGHT, 1, false, DXGI_FORMAT_R32G32B32A32_FLOAT, 4),
+      Texture(WIDTH, HEIGHT, 1, false, DXGI_FORMAT_R32G32B32A32_FLOAT, 4),
   };
   const auto specular_cubes = Texture(8, 8, 12, true, DXGI_FORMAT_R32G32B32A32_FLOAT, 4);
   const auto black_specular = Texture(8, 8, 12, true, DXGI_FORMAT_R32G32B32A32_FLOAT, 4, 0.f);
   const auto diffuse_cubes = Texture(8, 8, 12, true, DXGI_FORMAT_R32G32B32A32_FLOAT, 4);
   const auto black_cube = BlackCube();
   const auto spots = Texture(16, 16, 4, false, DXGI_FORMAT_R32G32B32A32_FLOAT, 4);
+  // The constants and the probe lights (below) as the 64 x 64 screen's run drew them: the generator as that run left it
+  // after its 178176 texel draws (the nine screen textures, cubes and spots), whatever the screen's size.
+  seed = 12345;
+  for (UINT draw = 0; draw < 178176; ++draw) Random();
   std::array<float, 32> constants = {};
   for (auto& value : constants) value = (Random() * 2.f) - 1.f;
-  constants[28] = EDGE;
-  constants[29] = EDGE;
-  constants[30] = 1.f / EDGE;
-  constants[31] = 1.f / EDGE;
+  constants[28] = WIDTH;
+  constants[29] = HEIGHT;
+  constants[30] = 1.f / WIDTH;
+  constants[31] = 1.f / HEIGHT;
   const D3D11_BUFFER_DESC constants_desc = {.ByteWidth = sizeof(constants), .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_CONSTANT_BUFFER};
   const D3D11_SUBRESOURCE_DATA constants_data = {.pSysMem = constants.data()};
   ComPtr<ID3D11Buffer> constants_buffer;
@@ -411,7 +420,7 @@ int main(int argc, char** argv) {
     std::printf("%s lighting, probes only, their reflections black: scene sum %.4f (u2 %.4f) with the game's diffuse probes, "
                 "largest %.3g (u2 %.3g) with the black cube\n",
                 name, lit[0], lit_diffuse[0], black[1], black_diffuse[1]);
-    CHECK(lit[0] > 1.0);
+    CHECK(lit[0] > AREA);
     CHECK(black[1] == 0.0 && black_diffuse[1] == 0.0);
     // Control: the probes' reflections back (t33): kept under the black cube, which still takes the diffuse.
     const Lit reflected = Run(shader, probes, textures, specular_cubes.Get(), diffuse_cubes.Get(), spots.Get(), constants_buffer.Get(), sampler.Get());
@@ -419,7 +428,7 @@ int main(int argc, char** argv) {
     const auto with = Measure(reflected.scene);
     const auto without = Measure(reflected_black.scene);
     std::printf("  control, the probes' reflections on: scene sum %.4f with the game's diffuse probes, %.4f with the black cube\n", with[0], without[0]);
-    CHECK(without[0] > 0.01 && without[0] < with[0]);
+    CHECK(without[0] > 0.01 * AREA && without[0] < with[0]);
   }
 
   // 2. rt_probe_sky. Cubes: 1 x 1 faces, cube c face f = (0.1 (f + 1), c, 1).
@@ -564,10 +573,10 @@ int main(int argc, char** argv) {
   std::printf("rt_probe_sky without a light list: texels 3-8 zero (no sky): %s\n", empty ? "yes" : "no");
   CHECK(empty);
 
-  // 3a. ssdo00 at half resolution: a camera above a floor (1.5 m below) facing a wall 12 m ahead, camera space x right,
-  // y up, z forward (SSDO_CameraMatrix identity); the terrain's height 0 (1.5 m above the floor) for LSDO.
-  constexpr UINT SSDO_WIDTH = 160;
-  constexpr UINT SSDO_HEIGHT = 90;
+  // 3a. ssdo00 at half resolution (of 4K): a camera above a floor (1.5 m below) facing a wall 12 m ahead, camera space x
+  // right, y up, z forward (SSDO_CameraMatrix identity); the terrain's height 0 (1.5 m above the floor) for LSDO.
+  constexpr UINT SSDO_WIDTH = WIDTH / 2;
+  constexpr UINT SSDO_HEIGHT = HEIGHT / 2;
   constexpr float FAR_PLANE = 1000.f;
   constexpr float TAN_X = 0.7f;
   constexpr float TAN_Y = TAN_X * SSDO_HEIGHT / SSDO_WIDTH;
@@ -744,21 +753,21 @@ int main(int argc, char** argv) {
   lighting_constants[21] = 0.7f;
   lighting_constants[22] = 0.9f;
   const auto lighting_buffer = Constants(lighting_constants.data(), sizeof(lighting_constants));
-  std::vector<float> visibility(EDGE * EDGE);
-  std::vector<uint16_t> ours_texels(EDGE * EDGE * 4);
-  std::vector<uint16_t> old_texels(EDGE * EDGE * 4);
-  std::vector<float> reference_texels(EDGE * EDGE * 4);
-  for (UINT texel = 0; texel < EDGE * EDGE; ++texel) {
-    visibility[texel] = (texel % EDGE < EDGE / 2) ? 1.f : (0.2f + (0.8f * Random()));
+  std::vector<float> visibility(TEXELS);
+  std::vector<uint16_t> ours_texels(TEXELS * size_t{4});
+  std::vector<uint16_t> old_texels(TEXELS * size_t{4});
+  std::vector<float> reference_texels(TEXELS * size_t{4});
+  for (UINT texel = 0; texel < TEXELS; ++texel) {
+    visibility[texel] = (texel % WIDTH < WIDTH / 2) ? 1.f : (0.2f + (0.8f * Random()));
     for (UINT channel = 0; channel < 3; ++channel) {
-      ours_texels[(texel * 4) + channel] = XMConvertFloatToHalf(0.3f + (0.4f * Random()));
-      old_texels[(texel * 4) + channel] = ours_texels[(texel * 4) + channel];
-      reference_texels[(texel * 4) + channel] = XMConvertHalfToFloat(ours_texels[(texel * 4) + channel]);
+      ours_texels[(size_t{texel} * 4) + channel] = XMConvertFloatToHalf(0.3f + (0.4f * Random()));
+      old_texels[(size_t{texel} * 4) + channel] = ours_texels[(size_t{texel} * 4) + channel];
+      reference_texels[(size_t{texel} * 4) + channel] = XMConvertHalfToFloat(ours_texels[(size_t{texel} * 4) + channel]);
     }
     const float lsdo = 0.1f * Random();
-    ours_texels[(texel * 4) + 3] = XMConvertFloatToHalf(lsdo);
-    old_texels[(texel * 4) + 3] = XMConvertFloatToHalf(lsdo + (0.35f * Random()));
-    reference_texels[(texel * 4) + 3] = XMConvertHalfToFloat(ours_texels[(texel * 4) + 3]) + ((1.f - visibility[texel]) / lighting_constants[22]);
+    ours_texels[(size_t{texel} * 4) + 3] = XMConvertFloatToHalf(lsdo);
+    old_texels[(size_t{texel} * 4) + 3] = XMConvertFloatToHalf(lsdo + (0.35f * Random()));
+    reference_texels[(size_t{texel} * 4) + 3] = XMConvertHalfToFloat(ours_texels[(size_t{texel} * 4) + 3]) + ((1.f - visibility[texel]) / lighting_constants[22]);
   }
   ComPtr<ID3D11VertexShader> pass_vertex;
   ComPtr<ID3D11PixelShader> pass;
@@ -802,19 +811,19 @@ int main(int argc, char** argv) {
   device->CreateShaderResourceView(sun_buffer.Get(), &sun_view, sun_srv.GetAddressOf());
   const std::array<float, 4> contact_values = {1.f, 0.1f, 0.f, 0.f};
   const auto contact_buffer = Constants(contact_values.data(), sizeof(contact_values));
-  const std::vector<float> pass_depth(EDGE * EDGE, 0.5f);
-  const std::vector<uint32_t> mask_texels(EDGE * EDGE, 0u);
-  const auto pass_depth_image = Texture2D(EDGE, EDGE, DXGI_FORMAT_R32_FLOAT, pass_depth.data(), EDGE * 4);
-  const auto visibility_image = Texture2D(EDGE, EDGE, DXGI_FORMAT_R32_FLOAT, visibility.data(), EDGE * 4);
+  const std::vector<float> pass_depth(TEXELS, 0.5f);
+  const std::vector<uint32_t> mask_texels(TEXELS, 0u);
+  const auto pass_depth_image = Texture2D(WIDTH, HEIGHT, DXGI_FORMAT_R32_FLOAT, pass_depth.data(), WIDTH * 4);
+  const auto visibility_image = Texture2D(WIDTH, HEIGHT, DXGI_FORMAT_R32_FLOAT, visibility.data(), WIDTH * 4);
   const auto pass_run = [&](const std::vector<uint16_t>& texels, ID3D11BlendState* blend) {
-    auto occlusion = Texture2D(EDGE, EDGE, DXGI_FORMAT_R16G16B16A16_FLOAT, texels.data(), EDGE * 8, D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET);
-    const auto mask = Texture2D(EDGE, EDGE, DXGI_FORMAT_R8G8B8A8_UNORM, mask_texels.data(), EDGE * 4, D3D11_BIND_RENDER_TARGET);
+    auto occlusion = Texture2D(WIDTH, HEIGHT, DXGI_FORMAT_R16G16B16A16_FLOAT, texels.data(), WIDTH * 8, D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET);
+    const auto mask = Texture2D(WIDTH, HEIGHT, DXGI_FORMAT_R8G8B8A8_UNORM, mask_texels.data(), WIDTH * 4, D3D11_BIND_RENDER_TARGET);
     ComPtr<ID3D11RenderTargetView> mask_target;
     ComPtr<ID3D11RenderTargetView> occlusion_target;
     device->CreateRenderTargetView(mask.texture.Get(), nullptr, mask_target.GetAddressOf());
     device->CreateRenderTargetView(occlusion.texture.Get(), nullptr, occlusion_target.GetAddressOf());
     context->ClearState();
-    const D3D11_VIEWPORT viewport = {.Width = EDGE, .Height = EDGE, .MaxDepth = 1.f};
+    const D3D11_VIEWPORT viewport = {.Width = WIDTH, .Height = HEIGHT, .MaxDepth = 1.f};
     const std::array<ID3D11ShaderResourceView*, 4> inputs = {pass_depth_image.srv.Get(), sun_srv.Get(), nullptr, visibility_image.srv.Get()};
     const std::array<ID3D11Buffer*, 2> buffers = {lighting_buffer.Get(), contact_buffer.Get()};
     const std::array<ID3D11RenderTargetView*, 2> targets = {mask_target.Get(), occlusion_target.Get()};
@@ -858,17 +867,17 @@ int main(int argc, char** argv) {
   auto lit_textures = textures;
   lit_textures[5] = ours_occlusion.srv;
   const Lit ours_lit = Run(game_lighting.Get(), probes, lit_textures, specular_cubes.Get(), diffuse_cubes.Get(), spots.Get(), lighting_buffer.Get(), sampler.Get());
-  lit_textures[5] = Texture2D(EDGE, EDGE, DXGI_FORMAT_R32G32B32A32_FLOAT, reference_texels.data(), EDGE * 16).srv;
+  lit_textures[5] = Texture2D(WIDTH, HEIGHT, DXGI_FORMAT_R32G32B32A32_FLOAT, reference_texels.data(), WIDTH * 16).srv;
   const Lit reference_lit = Run(game_lighting.Get(), probes, lit_textures, specular_cubes.Get(), diffuse_cubes.Get(), spots.Get(), lighting_buffer.Get(), sampler.Get());
   lit_textures[5] = old_occlusion.srv;
   const Lit old_lit = Run(game_lighting.Get(), probes, lit_textures, specular_cubes.Get(), diffuse_cubes.Get(), spots.Get(), lighting_buffer.Get(), sampler.Get());
-  lit_textures[5] = Texture2D(EDGE, EDGE, DXGI_FORMAT_R16G16B16A16_FLOAT, old_texels.data(), EDGE * 8).srv;
+  lit_textures[5] = Texture2D(WIDTH, HEIGHT, DXGI_FORMAT_R16G16B16A16_FLOAT, old_texels.data(), WIDTH * 8).srv;
   const Lit game_lit = Run(game_lighting.Get(), probes, lit_textures, specular_cubes.Get(), diffuse_cubes.Get(), spots.Get(), lighting_buffer.Get(), sampler.Get());
   // The colour channels' sum on the left half (the rays see open sky there).
   const auto open_half = [](const std::vector<float>& texels) {
     double sum = 0.0;
     for (size_t index = 0; index < texels.size(); ++index) {
-      if (index % 4 != 3 && (index / 4) % EDGE < EDGE / 2) sum += texels[index];
+      if (index % 4 != 3 && (index / 4) % WIDTH < WIDTH / 2) sum += texels[index];
     }
     return sum;
   };
@@ -926,9 +935,9 @@ int main(int argc, char** argv) {
   std::printf("PER_BATCH's copy with SSDOParams.y 0: %d of 32 floats off what they should be (SSDOParams %.2f %.2f %.2f)\n", batch_differences,
               neutral_values[20], neutral_values[21], neutral_values[22]);
   CHECK(batch_differences == 0);
-  std::vector<float> open_texels(EDGE * EDGE * 4, 0.5f);
-  for (size_t texel = 0; texel < EDGE * EDGE; ++texel) open_texels[(texel * 4) + 3] = 0.f;
-  const auto open_occlusion = Texture2D(EDGE, EDGE, DXGI_FORMAT_R32G32B32A32_FLOAT, open_texels.data(), EDGE * 16);
+  std::vector<float> open_texels(TEXELS * size_t{4}, 0.5f);
+  for (size_t texel = 0; texel < TEXELS; ++texel) open_texels[(texel * 4) + 3] = 0.f;
+  const auto open_occlusion = Texture2D(WIDTH, HEIGHT, DXGI_FORMAT_R32G32B32A32_FLOAT, open_texels.data(), WIDTH * 16);
   const auto lit_with = [&](ID3D11ShaderResourceView* occlusion, ID3D11Buffer* batch) {
     auto inputs = textures;
     inputs[5] = occlusion;

@@ -1,7 +1,7 @@
 // The reference build's samplers (reference suite step 1, G1 / M1 / M7: src/games/twattila/dlaa_helper/rt_reference.hlsli)
 // on the GPU, through samplers.hlsl: each against its own closed form, computed here in double precision.
-// 1. RefRandom (pcg4d): uniform (mean, variance, 64 bins), no correlation between its dimensions, neighbouring texels or
-//    consecutive samples.
+// 1. RefRandom (pcg4d) over the 4K view's texels: uniform (mean, variance, 2025 bins of 4096 samples), no correlation
+//    between its dimensions, neighbouring texels or consecutive samples.
 // 2. RefConcentricDisk: the unit disk's moments from a 1024 x 1024 grid of u, equal areas (8 rings x 16 sectors: chi-square)
 //    from 2^22 random u.
 // 3. RefCosineDirection over six normals (the basis's z = -1 corner too): unit, above the surface, E[n.d] = 2/3,
@@ -40,6 +40,10 @@ using Microsoft::WRL::ComPtr;
 namespace {
 
 constexpr double PI = 3.14159265358979323846;
+// RefRandom's texels: the game's 4K view (R-631; 512 x 512 before), its uniformity bins 4096 samples each as then.
+constexpr uint32_t TEXELS_WIDTH = 3840;
+constexpr uint32_t TEXELS_HEIGHT = 2160;
+constexpr int RANDOM_BINS = static_cast<int>(TEXELS_WIDTH * TEXELS_HEIGHT / 4096);  // 2025
 
 struct TestInput {
   std::array<float, 4> u = {};
@@ -212,13 +216,14 @@ int main(int argc, char** argv) {
     const uint64_t output_size = uint64_t{count} * 16;
     ComPtr<ID3D12Resource> output_buffer = buffer(output_size, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
     ComPtr<ID3D12Resource> readback = buffer(output_size, D3D12_HEAP_TYPE_READBACK, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_FLAG_NONE);
-    const std::array<uint32_t, 8> words = {word, count, extra, 0u, 0u, 0u, 0u, 0u};
+    const std::array<uint32_t, 8> words = {word, count, extra, 0u, 0u, 0u, TEXELS_WIDTH, TEXELS_HEIGHT};
     list->SetComputeRootSignature(root.Get());
     list->SetPipelineState(pipeline.Get());
     list->SetComputeRoot32BitConstants(0, 8, words.data(), 0);
     list->SetComputeRootShaderResourceView(1, input_buffer->GetGPUVirtualAddress());
     list->SetComputeRootUnorderedAccessView(2, output_buffer->GetGPUVirtualAddress());
-    list->Dispatch((count + 63) / 64, 1, 1);
+    // Rows of 1024 groups of 64 (65536 ids a row): D3D12 takes at most 65535 groups a dimension (part 1 needs 129600).
+    list->Dispatch(1024, (count + 65535) / 65536, 1);
     const D3D12_RESOURCE_BARRIER to_copy = {.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION,
                                             .Transition = {.pResource = output_buffer.Get(),
                                                            .Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES,
@@ -267,10 +272,10 @@ int main(int argc, char** argv) {
     return inputs;
   };
 
-  // 1. RefRandom: 512 x 512 texels, sample 7 and 8.
+  // 1. RefRandom: 3840 x 2160 texels, sample 7 and 8.
   {
-    std::printf("RefRandom (pcg4d), 262144 texels\n");
-    const std::vector<TestInput> none(512 * 512);
+    std::printf("RefRandom (pcg4d), %u x %u texels\n", TEXELS_WIDTH, TEXELS_HEIGHT);
+    const std::vector<TestInput> none(size_t{TEXELS_WIDTH} * TEXELS_HEIGHT);
     const auto first = run(0, 7, none);
     const auto second = run(0, 8, none);
     const double n = static_cast<double>(first.size());
@@ -290,18 +295,19 @@ int main(int argc, char** argv) {
     };
     for (int dimension = 0; dimension < 4; ++dimension) {
       double sum = 0.0, squares = 0.0;
-      std::array<double, 64> bins = {};
+      std::vector<double> bins(RANDOM_BINS, 0.0);
       for (const auto& value : first) {
         sum += value[dimension];
         squares += value[dimension] * value[dimension];
-        bins[std::min(static_cast<int>(value[dimension] * 64.f), 63)] += 1.0;
+        bins[std::min(static_cast<int>(double{value[dimension]} * RANDOM_BINS), RANDOM_BINS - 1)] += 1.0;
       }
       double chi = 0.0;
-      for (const double bin : bins) chi += (bin - n / 64.0) * (bin - n / 64.0) / (n / 64.0);
+      for (const double bin : bins) chi += (bin - n / RANDOM_BINS) * (bin - n / RANDOM_BINS) / (n / RANDOM_BINS);
       const std::string label = "dimension " + std::to_string(dimension);
       expect((label + ": mean").c_str(), sum / n, 0.5, 4.0 * std::sqrt(1.0 / 12.0 / n));
       expect((label + ": variance").c_str(), squares / n - (sum / n) * (sum / n), 1.0 / 12.0, 4.0 * std::sqrt(1.0 / 180.0 / n));
-      expect((label + ": chi-square of 64 bins (63 dof)").c_str(), chi, 63.0, 4.0 * std::sqrt(2.0 * 63.0));
+      const double freedom = RANDOM_BINS - 1.0;
+      expect((label + ": chi-square of " + std::to_string(RANDOM_BINS) + " bins (" + std::to_string(RANDOM_BINS - 1) + " dof)").c_str(), chi, freedom, 4.0 * std::sqrt(2.0 * freedom));
     }
     const double limit = 4.0 / std::sqrt(n);
     expect("dimensions 0 / 1 correlation", correlation([&](size_t i) { return first[i][0]; }, [&](size_t i) { return first[i][1]; }, first.size()), 0.0, limit);

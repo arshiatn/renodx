@@ -38,7 +38,9 @@ int failures = 0;
     }                                                          \
   } while (false)
 
-constexpr UINT EDGE = 64;
+// The output's size (R-631: every test at 4K); the video planes the same size, one texel a pixel.
+constexpr UINT WIDTH = 3840;
+constexpr UINT HEIGHT = 2160;
 
 ComPtr<ID3D11Device> device;
 ComPtr<ID3D11DeviceContext> context;
@@ -91,22 +93,22 @@ int main(int argc, char** argv) {
   // Y, U, V, A planes (their alpha read): a ramp of luma up to white, chroma around neutral.
   std::array<ComPtr<ID3D11ShaderResourceView>, 4> planes;
   for (UINT plane = 0; plane < planes.size(); ++plane) {
-    std::vector<uint32_t> texels(EDGE * EDGE);
+    std::vector<uint32_t> texels(WIDTH * HEIGHT);
     for (UINT index = 0; index < texels.size(); ++index) {
-      const UINT x = index % EDGE;
-      const UINT y = index / EDGE;
-      const uint32_t value = (plane == 0) ? (16u + (219u * x / (EDGE - 1))) : (plane == 3) ? 255u : (112u + ((plane * 13u + y) % 32u));
+      const UINT x = index % WIDTH;
+      const UINT y = index / WIDTH;
+      const uint32_t value = (plane == 0) ? (16u + (219u * x / (WIDTH - 1))) : (plane == 3) ? 255u : (112u + ((plane * 13u + y) % 32u));
       texels[index] = value << 24;
     }
-    const D3D11_TEXTURE2D_DESC desc = {.Width = EDGE,
-                                       .Height = EDGE,
+    const D3D11_TEXTURE2D_DESC desc = {.Width = WIDTH,
+                                       .Height = HEIGHT,
                                        .MipLevels = 1,
                                        .ArraySize = 1,
                                        .Format = DXGI_FORMAT_R8G8B8A8_UNORM,
                                        .SampleDesc = {.Count = 1},
                                        .Usage = D3D11_USAGE_DEFAULT,
                                        .BindFlags = D3D11_BIND_SHADER_RESOURCE};
-    const D3D11_SUBRESOURCE_DATA data = {.pSysMem = texels.data(), .SysMemPitch = EDGE * 4};
+    const D3D11_SUBRESOURCE_DATA data = {.pSysMem = texels.data(), .SysMemPitch = WIDTH * 4};
     ComPtr<ID3D11Texture2D> texture;
     device->CreateTexture2D(&desc, &data, texture.GetAddressOf());
     device->CreateShaderResourceView(texture.Get(), nullptr, planes[plane].GetAddressOf());
@@ -141,8 +143,8 @@ int main(int argc, char** argv) {
     static_assert(sizeof(ShaderInjectData) <= sizeof(injection_floats));
     std::memcpy(injection_floats.data(), &injection, sizeof(injection));
     const auto injection_buffer = Constants(injection_floats.data(), sizeof(injection_floats));
-    const D3D11_TEXTURE2D_DESC target_desc = {.Width = EDGE,
-                                              .Height = EDGE,
+    const D3D11_TEXTURE2D_DESC target_desc = {.Width = WIDTH,
+                                              .Height = HEIGHT,
                                               .MipLevels = 1,
                                               .ArraySize = 1,
                                               .Format = DXGI_FORMAT_R32G32B32A32_FLOAT,
@@ -155,7 +157,7 @@ int main(int argc, char** argv) {
     context->ClearState();
     ID3D11RenderTargetView* output = target_view.Get();
     context->OMSetRenderTargets(1, &output, nullptr);
-    const D3D11_VIEWPORT viewport = {.Width = EDGE, .Height = EDGE, .MaxDepth = 1.f};
+    const D3D11_VIEWPORT viewport = {.Width = WIDTH, .Height = HEIGHT, .MaxDepth = 1.f};
     context->RSSetViewports(1, &viewport);
     context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
     context->VSSetShader(vertex.Get(), nullptr, 0);
@@ -178,9 +180,9 @@ int main(int argc, char** argv) {
     context->CopyResource(staging.Get(), target.Get());
     D3D11_MAPPED_SUBRESOURCE mapped = {};
     if (SUCCEEDED(context->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &mapped))) {
-      result.resize(static_cast<size_t>(EDGE) * EDGE * 4);
-      for (UINT row = 0; row < EDGE; ++row) {
-        std::memcpy(&result[static_cast<size_t>(row) * EDGE * 4], static_cast<const uint8_t*>(mapped.pData) + (row * mapped.RowPitch), EDGE * 16);
+      result.resize(static_cast<size_t>(WIDTH) * HEIGHT * 4);
+      for (UINT row = 0; row < HEIGHT; ++row) {
+        std::memcpy(&result[static_cast<size_t>(row) * WIDTH * 4], static_cast<const uint8_t*>(mapped.pData) + (static_cast<size_t>(row) * mapped.RowPitch), WIDTH * 16);
       }
       context->Unmap(staging.Get(), 0);
     }

@@ -200,8 +200,8 @@ int main(int argc, char** argv) {
   mock_device.native = device;
   command_list.owner = &mock_device;
   command_list.native = context;
-  constexpr UINT WIDTH = 64;
-  constexpr UINT HEIGHT = 36;
+  constexpr UINT WIDTH = 3840;
+  constexpr UINT HEIGHT = 2160;
   auto& camera_state = dlaa::internal::state;
   camera_state.display = {WIDTH, HEIGHT};
 
@@ -469,10 +469,11 @@ int main(int argc, char** argv) {
     const auto ao = MakeTexture(WIDTH, HEIGHT, DXGI_FORMAT_R8_UNORM, D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE, ao_bytes.data(), WIDTH);
     const auto ao_rtv = Rtv(ao.Get());
     // The game's state at the draw.
-    const auto game_target = MakeTexture(16, 16, DXGI_FORMAT_R8G8B8A8_UNORM, D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE);
+    const auto game_target = MakeTexture(WIDTH, HEIGHT, DXGI_FORMAT_R8G8B8A8_UNORM, D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE);
     const auto game_rtv = Rtv(game_target.Get());
     const auto game_view = Srv(atlas.Get(), DXGI_FORMAT_R16_UNORM);
-    const D3D11_VIEWPORT game_viewport = {.TopLeftX = 1.f, .Width = 10.f, .Height = 10.f, .MaxDepth = 1.f};
+    // One pixel in from the left and one narrower (DrawMultiply's own viewport is the mask's: 0, WIDTH).
+    const D3D11_VIEWPORT game_viewport = {.TopLeftX = 1.f, .Width = WIDTH - 1.f, .Height = HEIGHT - 1.f, .MaxDepth = 1.f};
     D3D11_BLEND_DESC game_blend_desc = {};
     game_blend_desc.RenderTarget[0] = {.BlendEnable = TRUE, .SrcBlend = D3D11_BLEND_ONE, .DestBlend = D3D11_BLEND_ONE, .BlendOp = D3D11_BLEND_OP_ADD,
                                        .SrcBlendAlpha = D3D11_BLEND_ONE, .DestBlendAlpha = D3D11_BLEND_ONE, .BlendOpAlpha = D3D11_BLEND_OP_ADD,
@@ -498,7 +499,8 @@ int main(int argc, char** argv) {
     context->PSGetShaderResources(0, 1, after_view.GetAddressOf());
     D3D11_PRIMITIVE_TOPOLOGY after_topology = {};
     context->IAGetPrimitiveTopology(&after_topology);
-    CHECK(after_rtv == game_rtv && after_dsv == scene_dsv && after_viewport.Width == 10.f && after_viewport.TopLeftX == 1.f);
+    CHECK(after_rtv == game_rtv && after_dsv == scene_dsv && after_viewport.Width == WIDTH - 1.f && after_viewport.Height == HEIGHT - 1.f
+          && after_viewport.TopLeftX == 1.f);
     CHECK(after_blend == game_blend && after_view == game_view && after_topology == D3D11_PRIMITIVE_TOPOLOGY_POINTLIST);
     context->ClearState();
     const auto mask_after = ReadBack<std::array<uint8_t, 2>>(mask.Get());
@@ -595,7 +597,8 @@ Output main(uint id : SV_VertexID) {
     const D3D11_SAMPLER_DESC sampler_desc = {.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR, .AddressU = D3D11_TEXTURE_ADDRESS_CLAMP, .AddressV = D3D11_TEXTURE_ADDRESS_CLAMP,
                                              .AddressW = D3D11_TEXTURE_ADDRESS_CLAMP, .MaxLOD = D3D11_FLOAT32_MAX};
     REQUIRE(SUCCEEDED(device->CreateSamplerState(&sampler_desc, sampler.GetAddressOf())));
-    const auto output = MakeTexture(8, 8, DXGI_FORMAT_R16G16B16A16_FLOAT, D3D11_BIND_RENDER_TARGET);
+    // The whole frame at the trace's 4K (c0 = 1 / 3840, 1 / 2160), its centre pixel read.
+    const auto output = MakeTexture(WIDTH, HEIGHT, DXGI_FORMAT_R16G16B16A16_FLOAT, D3D11_BIND_RENDER_TARGET);
     const auto output_rtv = Rtv(output.Get());
     const auto t0_srv = Srv(t0.Get());
     const auto t1_srv = Srv(t1.Get());
@@ -607,7 +610,7 @@ Output main(uint id : SV_VertexID) {
                                                                nullptr, nullptr, nullptr, mask_view, ao_view, t14_srv.Get(), t15_srv.Get(), t16.Get(), t17.Get()};
       const std::array<ID3D11SamplerState*, 6> samplers = {sampler.Get(), sampler.Get(), sampler.Get(), sampler.Get(), sampler.Get(), sampler.Get()};
       const std::array<ID3D11Buffer*, 9> constants = {b0.Get(), nullptr, nullptr, nullptr, b4.Get(), nullptr, nullptr, nullptr, frame_buffer.Get()};
-      const D3D11_VIEWPORT viewport = {.Width = 8.f, .Height = 8.f, .MaxDepth = 1.f};
+      const D3D11_VIEWPORT viewport = {.Width = static_cast<float>(WIDTH), .Height = static_cast<float>(HEIGHT), .MaxDepth = 1.f};
       context->ClearState();
       context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
       context->VSSetShader(vertex_shader.Get(), nullptr, 0);
@@ -619,7 +622,7 @@ Output main(uint id : SV_VertexID) {
       context->OMSetRenderTargets(1, output_rtv.GetAddressOf(), nullptr);
       context->Draw(3, 0);
       context->ClearState();
-      const auto pixel = ReadBack<std::array<uint16_t, 4>>(output.Get())[(4 * 8) + 4];
+      const auto pixel = ReadBack<std::array<uint16_t, 4>>(output.Get())[(static_cast<size_t>(HEIGHT / 2) * WIDTH) + (WIDTH / 2)];
       return std::array<double, 3>{Half(pixel[0]), Half(pixel[1]), Half(pixel[2])};
     };
     const auto uniform = [&](uint8_t red, uint8_t green, bool two_channels) {
@@ -676,8 +679,11 @@ Output main(uint id : SV_VertexID) {
   //    red (more of it with a thicker Thickness), the ground in the sun kept, the green kept; CONTROL: the sun from the
   //    right leaves that shadow lit.
   {
-    constexpr UINT SIZE_X = 480;
-    constexpr UINT SIZE_Y = 270;
+    // Bend's march, Softness and the 3-pixel clearance stay in pixels (the game's kernels are); the scene (the battle
+    // camera, the pillar) is the same in screen fractions; counts x AREA_OVER_BEFORE.
+    constexpr UINT SIZE_X = WIDTH;
+    constexpr UINT SIZE_Y = HEIGHT;
+    constexpr UINT AREA_OVER_BEFORE = (SIZE_X * SIZE_Y) / (480 * 270);  // 64: 3840 x 2160 over the 480 x 270 before
     dlaa::internal::Camera battle;
     std::copy_n(BATTLE.begin(), 16, battle.view.begin());
     std::copy_n(BATTLE.begin() + 16, 16, battle.projection.begin());
@@ -822,7 +828,7 @@ Output main(uint id : SV_VertexID) {
                 "(%.3f; %.3f), green kept %d; partial pixels %td, Softness 2: %td; CONTROL sun from the right: %.3f of them dark\n",
                 shadow_pixels, shadow_dark, thick_dark, soft_dark, sun_dark, thick_sun_dark, soft_sun_dark, green_kept ? 1 : 0, partial(hard),
                 partial(soft), control_dark);
-    CHECK(shadow_pixels > 50);
+    CHECK(shadow_pixels > 50 * AREA_OVER_BEFORE);
     CHECK(shadow_dark > 0.3);
     CHECK(thick_dark > shadow_dark + 0.1);
     CHECK(sun_dark < 0.02 && thick_sun_dark < 0.05 && soft_sun_dark < 0.02);
@@ -868,7 +874,7 @@ Output main(uint id : SV_VertexID) {
     shadowed(toward_sun);
     const auto [control_count, control_median, control_near, control_far] = penumbra(2.);
     battle.inverse_rows = inverse;
-    // A 20 degree disk (past the row's 2: wide enough on this 480 x 270 picture): sss_soft widens the shadow.
+    // A 20 degree disk (past the row's 2): sss_soft widens the shadow.
     bend::rows.distance_softness = 20.f;
     const auto wide = shadowed(toward_sun);
     const auto [wide_pixels, wide_dark, wide_sun_dark, wide_green] = shares(wide);
@@ -877,7 +883,7 @@ Output main(uint id : SV_VertexID) {
                 "%.3f, %.2f / %.2f px. 20 degrees: partial pixels %td (hard %td), %.3f dark\n",
                 softer_count, softer_median, softer_near, softer_far, softer_dark, softer_sun_dark, control_count, control_median, control_near,
                 control_far, partial(wide), partial(hard), wide_dark);
-    CHECK(softer_count > 30 && softer_median > 0.75 && softer_median < 1.25);
+    CHECK(softer_count > 30 * AREA_OVER_BEFORE && softer_median > 0.75 && softer_median < 1.25);
     CHECK(softer_far > 1.5 * softer_near);
     CHECK(std::abs(softer_dark - shadow_dark) < 0.15 && softer_sun_dark < 0.02 && softer_green);
     CHECK(!(control_median > 0.75 && control_median < 1.25 && control_far > 1.5 * control_near));
@@ -915,23 +921,30 @@ Output main(uint id : SV_VertexID) {
                 debug_drawn ? 1 : 0, debug_again ? 1 : 0, debug_worst, red_count(picture), edge_drawn ? 1 : 0, red_count(edge_picture),
                 control_drawn ? 1 : 0, control_kept ? 1 : 0);
     CHECK(debug_drawn && !debug_again && debug_worst < 2e-3 && red_count(picture) == 0);
-    CHECK(edge_drawn && red_count(edge_picture) > 1000);
+    CHECK(edge_drawn && red_count(edge_picture) > 1000 * AREA_OVER_BEFORE);
     CHECK(!control_drawn && control_kept);
   }
 
   // 7. DLSS below 100% with the rays (rt_core's Host::depth_at_render_size): the kept depth's size is the rays' render
-  //    size; a prepass draw into the render-size depth (64 x 36, the bridge DLSS's 96 x 54) is the main view's (Capture
-  //    marks it) with Rome's host; CONTROL: that host without the field (the bridge's size, today's rule), a depth of
-  //    another size. DrawMultiply reads the visibility's top-left corner (the traced render) texel for texel.
+  //    size; a prepass draw into the render-size depth (2560 x 1440, the bridge DLSS's 3840 x 2160: DLSS Quality at 4K) is
+  //    the main view's (Capture marks it) with Rome's host; CONTROL: that host without the field (the bridge's size,
+  //    today's rule), a depth of another size. DrawMultiply reads the visibility's top-left corner (the traced render)
+  //    texel for texel.
   {
-    constexpr UINT BRIDGE_WIDTH = WIDTH * 3 / 2;
-    constexpr UINT BRIDGE_HEIGHT = HEIGHT * 3 / 2;
+    constexpr UINT RENDER_WIDTH = WIDTH * 2 / 3;
+    constexpr UINT RENDER_HEIGHT = HEIGHT * 2 / 3;
+    constexpr UINT BRIDGE_WIDTH = WIDTH;
+    constexpr UINT BRIDGE_HEIGHT = HEIGHT;
+    const auto render_depth = MakeTexture(RENDER_WIDTH, RENDER_HEIGHT, DXGI_FORMAT_R32_TYPELESS, D3D11_BIND_DEPTH_STENCIL | D3D11_BIND_SHADER_RESOURCE);
+    ComPtr<ID3D11DepthStencilView> render_dsv;
+    REQUIRE(SUCCEEDED(device->CreateDepthStencilView(render_depth.Get(), &d32, render_dsv.GetAddressOf())));
+    const auto render_depth_srv = Srv(render_depth.Get(), DXGI_FORMAT_R32_FLOAT);
     dlaa::rays = true;
-    context->PSSetShaderResources(1, 1, camera_state.depth.GetAddressOf());
+    context->PSSetShaderResources(1, 1, render_depth_srv.GetAddressOf());
     dlaa::KeepDepth(&command_list, false);
     context->ClearState();
     const std::array<UINT, 2> scene_size = dlaa::SceneSize();
-    CHECK(scene_size[0] == WIDTH && scene_size[1] == HEIGHT);
+    CHECK(scene_size[0] == RENDER_WIDTH && scene_size[1] == RENDER_HEIGHT);
     auto& bridge = twattila::dlaa_bridge::bridge;
     auto& runtime = twattila::rt_scene::internal::runtime;
     const auto kept_bridge = std::tuple{bridge.width, bridge.height, bridge.ray_tracing};
@@ -945,7 +958,7 @@ Output main(uint id : SV_VertexID) {
       runtime.dynamic_vertices = twattila::rt_scene::internal::MAX_DYNAMIC_VERTICES;
       runtime.frame = 100;
     }
-    const auto other_depth = MakeTexture(WIDTH + 8, HEIGHT, DXGI_FORMAT_R32_TYPELESS, D3D11_BIND_DEPTH_STENCIL | D3D11_BIND_SHADER_RESOURCE);
+    const auto other_depth = MakeTexture(RENDER_WIDTH + 8, RENDER_HEIGHT, DXGI_FORMAT_R32_TYPELESS, D3D11_BIND_DEPTH_STENCIL | D3D11_BIND_SHADER_RESOURCE);
     ComPtr<ID3D11DepthStencilView> other_dsv;
     REQUIRE(SUCCEEDED(device->CreateDepthStencilView(other_depth.Get(), &d32, other_dsv.GetAddressOf())));
     // Whether a prepass draw (3 vertices, a dynamic scene shader) into `dsv` marked this frame's main view with `host`.
@@ -967,8 +980,8 @@ Output main(uint id : SV_VertexID) {
     };
     twattila::rt_scene::Host today = rays::HOST;
     today.depth_at_render_size = false;
-    const bool render_sized = main_view(rays::HOST, scene_dsv.Get());
-    const bool today_rule = main_view(today, scene_dsv.Get());
+    const bool render_sized = main_view(rays::HOST, render_dsv.Get());
+    const bool today_rule = main_view(today, render_dsv.Get());
     const bool other_size = main_view(rays::HOST, other_dsv.Get());
 
     // 8. One mesh drawn twice with other object matrices at VS b7 (outside rt_core's key: its slots 1-4, textures, buffers,
@@ -993,7 +1006,7 @@ Output main(uint id : SV_VertexID) {
         runtime.main_view_frame = 0;
       }
       twattila::rt_scene::internal::host = rays::HOST;
-      context->OMSetRenderTargets(0, nullptr, scene_dsv.Get());
+      context->OMSetRenderTargets(0, nullptr, render_dsv.Get());
       context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
       context->VSSetConstantBuffers(7, 1, object_constants.GetAddressOf());
       const twattila::rt_scene::SceneShader shader = {.hash = 0x77472F17, .dynamic = true, .every_draw = every_draw};
@@ -1013,9 +1026,9 @@ Output main(uint id : SV_VertexID) {
     CHECK(!every_draw_off);  // CONTROL: one capture a key a frame (the dropped BasicLit instances)
 
     // The bridge at the render size (100%): today's rule takes it too.
-    bridge.width = WIDTH;
-    bridge.height = HEIGHT;
-    const bool today_full = main_view(today, scene_dsv.Get());
+    bridge.width = RENDER_WIDTH;
+    bridge.height = RENDER_HEIGHT;
+    const bool today_full = main_view(today, render_dsv.Get());
     {
       const std::unique_lock lock(runtime.mutex);
       runtime.settings.sun_shadows = false;
@@ -1026,10 +1039,11 @@ Output main(uint id : SV_VertexID) {
 
     // The traced visibility in a bridge-size texture: 128 in the render's corner, 0 past it; the render-size mask's red 200.
     std::vector<uint8_t> traced(BRIDGE_WIDTH * BRIDGE_HEIGHT, 0);
-    for (UINT y = 0; y < HEIGHT; ++y) std::fill_n(traced.begin() + (static_cast<size_t>(y) * BRIDGE_WIDTH), WIDTH, uint8_t{128});
+    for (UINT y = 0; y < RENDER_HEIGHT; ++y) std::fill_n(traced.begin() + (static_cast<size_t>(y) * BRIDGE_WIDTH), RENDER_WIDTH, uint8_t{128});
     const auto traced_texture = MakeTexture(BRIDGE_WIDTH, BRIDGE_HEIGHT, DXGI_FORMAT_R8_UNORM, D3D11_BIND_SHADER_RESOURCE, traced.data(), BRIDGE_WIDTH);
-    const std::vector<std::array<uint8_t, 2>> corner_bytes(WIDTH * HEIGHT, {200, 77});
-    const auto corner_mask = MakeTexture(WIDTH, HEIGHT, DXGI_FORMAT_R8G8_UNORM, D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE, corner_bytes.data(), WIDTH * 2);
+    const std::vector<std::array<uint8_t, 2>> corner_bytes(RENDER_WIDTH * RENDER_HEIGHT, {200, 77});
+    const auto corner_mask = MakeTexture(RENDER_WIDTH, RENDER_HEIGHT, DXGI_FORMAT_R8G8_UNORM, D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE, corner_bytes.data(),
+                                         RENDER_WIDTH * 2);
     rays::internal::DrawMultiply(context1.Get(), Rtv(corner_mask.Get()).Get(), Srv(traced_texture.Get()).Get(), false);
     context->ClearState();
     const auto multiplied = ReadBack<std::array<uint8_t, 2>>(corner_mask.Get());
