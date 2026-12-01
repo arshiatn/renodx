@@ -22374,6 +22374,12 @@ heading text are in HANDOFF_ARCHIVE.md)
           ATN's acceptance. Open (E, no block for P6 / P8): effects tasks in flight at P (P8 stamps + G-E2 WPR); span removing
           meshes / imposters while queued (GE2 / GE13); camera / UI readers see the reset factor (GE9 + ATN's live battle).
           Files: D:\RenoDX_api\api_pkge\pkge_addendum_e3.md (+ _private.md), scratch\ipe3_\.
+          [~] u0a1b_ GPU JOB DONE 09:21-09:48 (lock held 26.3 min, released; out D:\RenoDX_refs\u0a1b_): groups A-E 104 runs
+          exit 0 'ALL PASSED (reference)'. Group F helper-stream SMOKE FAILED -> rest of F skipped by design: k1h / k1h_ctl 104 and
+          k1h7 231 of 2,073,600 furnace texels a hair below exact (e.g. 0.93707 vs 0.9375); k3 / k3_ctl fog region 0 min 0.99825
+          not exactly 1 (fits ku0a3_'s MUST 1: fog_ read while COMMON); k2sunh / k2sunh_ctl smoke ok. [ ] judge A-E (k_judge3 /
+          k_judge2) + fix F (furnace exactness + MUST 1) -> re-run F only (HELD until the cleanup per ATN).
+          [ ] g13_ GPU job STARTED 09:4x by the coordinator on ATN's chat go ('I allow you to do it') -> out scratch\g13_\g13_job.out.txt.
           [ ] ATN 12-01 ~11:xx: let the running agents finish (no new starts), save every hand-back here + in HANDOFF, THEN clean up HANDOFF + memory: finished history -> archive, open / new items kept; double-check nothing not-done or new is lost. HELD until then: keys / merges, t2n_, H0 / H1, p2e_ / p3a_, U2.
           [x] pec2_ CT (part B) DONE ~18 min (api_pkgec\pkge_census_ct.md; work\*.pkl 623 MB = delete offer after verdicts):
           B1 hand-over at frame top (check phase 0.002-0.008, create 0.05-0.2); soldier / entity draw block at phase 0.40-0.90
