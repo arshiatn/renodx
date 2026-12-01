@@ -1070,19 +1070,24 @@ class RtScene12 {
       reference_.seed = static_cast<uint32_t>(number("RENODX_TW_REF_SEED", 0));
       reference_.scale = static_cast<float>(number("RENODX_TW_REF_SCALE", 1));
       reference_.direct = number("RENODX_TW_REF_DIRECT", 0) != 0;
+      reference_.light_disk = number("RENODX_TW_REF_LIGHT_DISK", 0) != 0;
       std::array<char, 32> variant = {};
       GetEnvironmentVariableA("RENODX_TW_REF_VARIANT", variant.data(), static_cast<DWORD>(variant.size()));
       const auto variant_found = std::ranges::find(REF_VARIANTS, std::string_view(variant.data()));
       reference_.variant = (variant_found != REF_VARIANTS.end()) ? static_cast<uint32_t>(variant_found - REF_VARIANTS.begin()) : 0u;
-      // A value longer than its buffer (GetEnvironmentVariableA returns the size it needs) reads as unknown: no run.
-      const bool break_fits = GetEnvironmentVariableA("RENODX_TW_REF_BREAK", reference_.code_break_asked.data(), static_cast<DWORD>(reference_.code_break_asked.size()))
-                              < reference_.code_break_asked.size();
-      reference_.code_break = break_fits ? static_cast<uint32_t>(std::ranges::find(REF_BREAKS, std::string_view(reference_.code_break_asked.data())) - REF_BREAKS.begin())
-                                         : static_cast<uint32_t>(REF_BREAKS.size());
-      const bool inside_fits = GetEnvironmentVariableA("RENODX_TW_REF_INSIDE", reference_.inside_asked.data(), static_cast<DWORD>(reference_.inside_asked.size()))
-                               < reference_.inside_asked.size();
-      reference_.inside_mode = inside_fits ? static_cast<uint32_t>(std::ranges::find(REF_INSIDE_MODES, std::string_view(reference_.inside_asked.data())) - REF_INSIDE_MODES.begin())
-                                           : static_cast<uint32_t>(REF_INSIDE_MODES.size());
+      // A value longer than its buffer (GetEnvironmentVariableA returns the size it needs, the buffer's bytes undefined:
+      // its last one zeroed for the refusal's line) or not in its table reads as unknown (the table's size): no run
+      // (ReferenceRequest).
+      const auto asked_index = [](const char* name, std::span<char> asked, std::span<const std::string_view> table) {
+        const bool fits = GetEnvironmentVariableA(name, asked.data(), static_cast<DWORD>(asked.size())) < asked.size();
+        asked.back() = '\0';
+        return fits ? static_cast<uint32_t>(std::ranges::find(table, std::string_view(asked.data())) - table.begin()) : static_cast<uint32_t>(table.size());
+      };
+      reference_.code_break = asked_index("RENODX_TW_REF_BREAK", reference_.code_break_asked, REF_BREAKS);
+      reference_.inside_mode = asked_index("RENODX_TW_REF_INSIDE", reference_.inside_asked, REF_INSIDE_MODES);
+      reference_.candidate = (GetEnvironmentVariableA("RENODX_TW_REF_CANDIDATE", nullptr, 0) == 0)
+                                 ? REF_SOURCE_BOUNCE
+                                 : asked_index("RENODX_TW_REF_CANDIDATE", reference_.candidate_asked, REF_CANDIDATES);
       std::array<char, 64> furnace = {};
       if (GetEnvironmentVariableA("RENODX_TW_REF_FURNACE", furnace.data(), static_cast<DWORD>(furnace.size())) != 0) {
         char* rest = nullptr;
@@ -1128,7 +1133,7 @@ class RtScene12 {
       }};
       const bool made = std::ranges::all_of(passes, [&](const auto& pass) { return MakePso(pass.first.data(), pass.first.size(), pass.second); });
       reference_.phase = made ? ReferencePhase::SETTLE : ReferencePhase::OFF;
-      reference_.note = std::format("\n[TW reference] {} {} {} samples ({} a frame), settle {}, window {}, {} groups, seed {}{}", made ? "on:" : "its shaders failed:",
+      reference_.note = std::format("\n[TW reference] {} {} {} {} samples ({} a frame), settle {}, window {}, {} groups, seed {}{}", made ? "on:" : "its shaders failed:",
                                   (reference_.effect == ReferenceEffect::REFLECT) ? "reflect" : "paths", REF_VARIANTS[reference_.variant],
                                   reference_.total_samples, reference_.slice_samples, reference_.settle, reference_.frames, reference_.groups, reference_.seed,
                                   (reference_.scale != 1.f) ? std::format(", x{:.3f}", reference_.scale) : std::string());
@@ -5974,10 +5979,11 @@ class RtScene12 {
   // request (a slice on a frame whose digest is not the freeze frame's is dropped and counted); then every sum, the frozen
   // inputs (their hashes) and the state into `folder`: meta.json, census.json, a .bin a texture (rows packed).
   // RENODX_TW_REF_SETTLE (S, 150), _FRAMES (K, 384, a multiple of 16), _GROUPS (G, 8), _SEED, _VARIANT (full, same_start,
-  // furnace, lout, contact, same_route, contact_sky: rt_reference.hlsli REF_*), _SCALE (the synthetic control: the reference
+  // furnace, lout, contact, same_route, contact_sky, particle, particle_shadowed: rt_reference.hlsli REF_*), _SCALE (the synthetic control: the reference
   // x it), _BREAK (the code-break control: the reference wrong in one known way, REF_BREAKS; a name not there: no run),
   // _INSIDE (count, the default: hits inside a solid counted; dark: they end their paths too, REF_INSIDE_DARK; else no run),
-  // _FURNACE (<albedo>,<light>), _DUMP (the folder), _FILES (the .bin files written: REF_JUDGED_FILES unset, all, or names).
+  // _FURNACE (<albedo>,<light>), _LIGHT_DISK (1: each local light's ray to a point of its disk, REF_LIGHT_DISK), _DUMP (the
+  // folder), _FILES (the .bin files written: REF_JUDGED_FILES unset, all, or names).
   enum class ReferenceEffect : uint32_t { PATHS, REFLECT };
   enum class ReferencePhase : uint32_t { OFF, SETTLE, WINDOW, SLICES, DUMPING, DONE };
   enum class ReferenceKind : uint32_t { TRACE, BOUNCE, REFLECTIONS };
@@ -5992,14 +5998,31 @@ class RtScene12 {
   static constexpr uint32_t REF_BATCH = 16;
   static constexpr uint32_t REF_SCALED = 256;
   static constexpr uint32_t REF_DIRECT = 512;
+  static constexpr uint32_t REF_LIGHT_DISK = 1u << 15;  // rt_reference.hlsli's
+  // The lab stem REF_CAP_CENSUS (RENODX_TW_CONTROL_DEFINES; rt_reference.hlsli): ref_aux's z and w hold the census.
+#if defined(REF_CAP_CENSUS)
+  static constexpr bool REF_CAP_CENSUS_BUILT = true;
+#else
+  static constexpr bool REF_CAP_CENSUS_BUILT = false;
+#endif
   static constexpr uint32_t REF_BREAK_SHIFT = 10;  // rt_reference.hlsli REF_BREAK_*: their index in REF_BREAKS ("": none)
   static constexpr std::array<std::string_view, 6> REF_BREAKS = {"", "nocal", "range_half", "cone2", "onelight", "no_g2g1"};
   static constexpr uint32_t REF_INSIDE_DARK = 1u << 14;  // rt_reference.hlsli's: REF_INSIDE_MODES's "dark"
   static constexpr std::array<std::string_view, 3> REF_INSIDE_MODES = {"", "count", "dark"};
   static constexpr uint32_t REF_SOURCE_BOUNCE = 0;
   static constexpr uint32_t REF_SOURCE_SPECULAR_OCCLUSION = 2;
+  static constexpr uint32_t REF_SOURCE_VISIBILITY = 3;
+  static constexpr uint32_t REF_SOURCE_AMBIENT = 4;
+  static constexpr uint32_t REF_SOURCE_FOG = 5;
+  // RENODX_TW_REF_CANDIDATE (u0a1b_ 12-01, MUST 4's helper streams) = a Light Bounce's candidate read at the grid's own
+  // coordinates (rt_reference.hlsli REF_SOURCE_*: the index here is the source): bounce (unset), visibility (the sun's
+  // traced visibility: the render pixels with a bounce scale of 1; K2 sun), ambient (rt_trace's, the same pixels) or fog
+  // (rt_fog's: its texels with a bounce scale of 4; K3). Refused (no run): an unknown name, and reflection /
+  // specular_occlusion (the reflections' render-pixel outputs, not a Light Bounce's request's: ku0a3_ NIT 4).
+  static constexpr std::array<std::string_view, 6> REF_CANDIDATES = {"bounce", "reflection", "specular_occlusion", "visibility", "ambient", "fog"};
   static constexpr uint64_t REF_GROUP_PICTURES_MAX = uint64_t{1920} * 1080;  // grids up to this keep each group's mean (G3)
-  static constexpr std::array<std::string_view, 7> REF_VARIANTS = {"full", "same_start", "furnace", "lout", "contact", "same_route", "contact_sky"};
+  static constexpr std::array<std::string_view, 9> REF_VARIANTS = {"full", "same_start", "furnace", "lout", "contact", "same_route", "contact_sky",
+                                                                   "particle", "particle_shadowed"};
   // REF_CENSUS's outputs (rt_reference.hlsli REF_OUT_*).
   static constexpr std::array<std::string_view, 12> REF_OUTPUTS = {"bounce", "reflection", "specular", "own_sky_0", "own_sky_1", "reuse_0", "reuse_1",
                                                                   "fog_lights", "ref_mean", "candidate_mean", "ref_m2", "candidate_m2"};
@@ -6044,6 +6067,9 @@ class RtScene12 {
     uint32_t variant = 0;
     float scale = 1.f;
     bool direct = false;  // RENODX_TW_REF_DIRECT: the texel's own direct light of the bounce's lights too (REF_DIRECT)
+    bool light_disk = false;  // RENODX_TW_REF_LIGHT_DISK: each light's ray to a point of its disk (REF_LIGHT_DISK)
+    std::array<char, 32> candidate_asked = {};   // RENODX_TW_REF_CANDIDATE
+    uint32_t candidate = 0;                      // its index in REF_CANDIDATES (REF_CANDIDATES.size(): unknown)
     std::array<char, 32> code_break_asked = {};  // RENODX_TW_REF_BREAK
     uint32_t code_break = 0;                     // its index in REF_BREAKS (REF_BREAKS.size(): unknown)
     std::array<char, 16> inside_asked = {};      // RENODX_TW_REF_INSIDE
@@ -6106,6 +6132,17 @@ class RtScene12 {
       slow_report_ += std::format("\n[TW reference] RENODX_TW_REF_BREAK '{}' (nocal, range_half, cone2, onelight, no_g2g1) or RENODX_TW_REF_INSIDE '{}' "
                                   "(count, dark) unknown or too long: off",
                                   run.code_break_asked.data(), run.inside_asked.data());
+      return;
+    }
+    // A candidate the accumulate cannot read at the grid's coordinates would judge another texture's texels (ku0a3_ NITs
+    // 2 and 4): unknown, the reflections' outputs, fog without rt_fog's texture.
+    const bool candidate_read = run.candidate == REF_SOURCE_BOUNCE || run.candidate == REF_SOURCE_VISIBILITY || run.candidate == REF_SOURCE_AMBIENT
+                                || (run.candidate == REF_SOURCE_FOG && fog_);
+    if (!candidate_read) {
+      run.phase = ReferencePhase::OFF;
+      slow_report_ += std::format("\n[TW reference] RENODX_TW_REF_CANDIDATE '{}' (bounce, visibility, ambient, fog with Fog Shadows) unknown, too long "
+                                  "or not a Light Bounce's: off",
+                                  run.candidate_asked.data());
       return;
     }
     const D3D12_RESOURCE_BARRIER uav_barrier = {.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV};
@@ -6215,14 +6252,15 @@ class RtScene12 {
       uint32_t light_count = 0;
       std::memcpy(&light_count, run.frozen_constants.data() + sizeof(run.frozen_settings) + sizeof(PathConstants) + LIGHT_COUNT_OFFSET, sizeof(light_count));
       std::ofstream(run.folder / "meta.json", std::ios::trunc) << std::format(
-          "{{\n  \"suite\": \"ref1\",\n  \"effect\": \"{}\",\n  \"variant\": \"{}\",\n  \"scale\": {},\n  \"direct\": {},\n  \"break\": \"{}\",\n  \"inside\": \"{}\",\n  \"furnace\": [{}, {}],\n"
+          "{{\n  \"suite\": \"ref1\",\n  \"effect\": \"{}\",\n  \"variant\": \"{}\",\n  \"scale\": {},\n  \"direct\": {},\n  \"light_disk\": {},\n  \"candidate\": \"{}\",\n  \"cap_census\": {},\n  \"break\": \"{}\",\n  \"inside\": \"{}\",\n  \"furnace\": [{}, {}],\n"
           "  \"samples\": {{\"slice\": {}, \"total\": {}, \"groups\": {}, \"per_group\": {}}},\n  \"settle\": {},\n  \"frames\": {},\n  \"batch\": {},\n"
           "  \"seed\": {},\n  \"grid\": [{}, {}],\n  \"freeze_frame\": {},\n  \"settings\": [{}],\n"
           "  \"paths\": {{\"flags\": {}, \"bounces\": {}, \"samples\": {}, \"bounce_range\": {}, \"reflection_range\": {}, \"sky_range\": {}, "
           "\"bounce_size\": [{}, {}, {}]}},\n  \"lights\": {},\n"
           "  \"digest\": {{\"frozen\": \"{:08x}{:08x}{:08x}{:08x}\", \"cpu\": \"{:08x}{:08x}\", \"changes_in_window\": {}, \"dropped_slices\": {}, "
           "\"groups_done\": {}, \"group_slices\": [{}]}},\n  \"frozen\": {{{}, \"constants\": \"{:016x}\"}},\n  \"files\": {{{}\n  }},\n  \"written\": [{}]\n}}\n",
-          (run.effect == ReferenceEffect::REFLECT) ? "reflect" : "paths", REF_VARIANTS[run.variant], run.scale, run.direct, REF_BREAKS[run.code_break], (REF_INSIDE_MODES[run.inside_mode] == "dark") ? "dark" : "count", run.furnace[0], run.furnace[1],
+          (run.effect == ReferenceEffect::REFLECT) ? "reflect" : "paths", REF_VARIANTS[run.variant], run.scale, run.direct, run.light_disk,
+          REF_CANDIDATES[(run.effect == ReferenceEffect::PATHS) ? run.candidate : REF_SOURCE_SPECULAR_OCCLUSION], REF_CAP_CENSUS_BUILT, REF_BREAKS[run.code_break], (REF_INSIDE_MODES[run.inside_mode] == "dark") ? "dark" : "count", run.furnace[0], run.furnace[1],
           run.slice_samples, run.total_samples, run.groups, run.total_samples / run.groups, run.settle, run.frames, REF_BATCH, run.seed, run.grid[0],
           run.grid[1], run.freeze_frame, settings, paths.flags, paths.bounces, paths.samples, paths.bounce_range, paths.reflection_range, paths.sky_range,
           paths.bounce_width, paths.bounce_height, paths.bounce_scale, light_count, state[132], state[133], state[134], state[135],
@@ -6330,8 +6368,26 @@ class RtScene12 {
     if (index < run.frames) {
       // The candidate's output into its batch sums; the census of the request's outputs (B1, I10).
       const bool paths_effect = run.effect == ReferenceEffect::PATHS;
-      grid_pass(run.accumulate.Get(), {paths_effect ? REF_SOURCE_BOUNCE : REF_SOURCE_SPECULAR_OCCLUSION, index % REF_BATCH, index / REF_BATCH, 0u, 0u, 0u,
+      // rt_trace's ambient and fog are held in UNORDERED_ACCESS by the trace's list alone (Record's shared textures),
+      // COMMON in this one: the accumulate's UAV read of them needs its own transitions (ku0a3_ MUST 1; D3D12 promotes
+      // a non-simultaneous-access texture from COMMON implicitly only to its shader-resource and copy states, never to
+      // UNORDERED_ACCESS).
+      ID3D12Resource* trace_output = nullptr;
+      if (paths_effect && run.candidate == REF_SOURCE_AMBIENT) {
+        trace_output = ambient_.Get();
+      } else if (paths_effect && run.candidate == REF_SOURCE_FOG) {
+        trace_output = fog_.Get();
+      }
+      if (trace_output != nullptr) {
+        const D3D12_RESOURCE_BARRIER to_read = Transition(trace_output, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+        list->ResourceBarrier(1, &to_read);
+      }
+      grid_pass(run.accumulate.Get(), {paths_effect ? run.candidate : REF_SOURCE_SPECULAR_OCCLUSION, index % REF_BATCH, index / REF_BATCH, 0u, 0u, 0u,
                                        grid[0], grid[1]});
+      if (trace_output != nullptr) {
+        const D3D12_RESOURCE_BARRIER to_common = Transition(trace_output, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON);
+        list->ResourceBarrier(1, &to_common);
+      }
       // rt_reference.hlsli REF_OUT_*: a Light Bounce's bounce, own sky and reservoirs at its texels; reflections' at the pixels.
       const std::array<uint32_t, 5> outputs = paths_effect ? std::array<uint32_t, 5>{0u, 3u, 4u, 5u, 6u} : std::array<uint32_t, 5>{1u, 2u, 1u, 2u, 2u};
       for (const uint32_t output : outputs) grid_pass(run.census.Get(), {output, 0u, 0u, 0u, 0u, 0u, grid[0], grid[1]});
@@ -6504,7 +6560,7 @@ class RtScene12 {
     const std::array<float, 20> parameters = {run.furnace[0], run.furnace[1], 0.f, 0.f, run.scale};
     list->SetComputeRoot32BitConstants(ROOT_BOUNCE, static_cast<UINT>(parameters.size()), parameters.data(), 0);
     grid_pass(((run.effect == ReferenceEffect::PATHS) ? run.paths : run.reflect).Get(),
-              {run.variant | ((run.scale != 1.f) ? REF_SCALED : 0u) | (run.direct ? REF_DIRECT : 0u) | (run.code_break << REF_BREAK_SHIFT)
+              {run.variant | ((run.scale != 1.f) ? REF_SCALED : 0u) | (run.direct ? REF_DIRECT : 0u) | (run.light_disk ? REF_LIGHT_DISK : 0u) | (run.code_break << REF_BREAK_SHIFT)
                    | ((REF_INSIDE_MODES[run.inside_mode] == "dark") ? REF_INSIDE_DARK : 0u),
                samples, first, group,
                per_group, run.seed, grid[0], grid[1]});

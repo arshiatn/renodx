@@ -104,6 +104,7 @@ static const uint REF_SOURCE_REFLECTION = 1u;
 static const uint REF_SOURCE_SPECULAR_OCCLUSION = 2u;
 static const uint REF_SOURCE_VISIBILITY = 3u;
 static const uint REF_SOURCE_AMBIENT = 4u;
+static const uint REF_SOURCE_FOG = 5u;  // rt_fog's sun visibility along the camera's ray (K3, u0a1b_)
 static const uint REF_BATCH = 16u;
 
 // A slice's variants (its word's low byte): `full` (the effect's integral, the reference's own start and the game's values),
@@ -123,6 +124,11 @@ static const uint REF_LOUT = 3u;
 static const uint REF_CONTACT = 4u;
 static const uint REF_SAME_ROUTE = 5u;
 static const uint REF_CONTACT_SKY = 6u;
+// E7-P's probe kind (u0a1_; unified_pt.md Part B 6.1 item 4, NQ5): REF_PATHS at a point on a particle quad, the texel's
+// frozen position itself (no surface, no camera re-trace): every local light's colour x the game's falloff, `particle`
+// (i) unshadowed, `particle_shadowed` (ii) x RefLightReaches' visibility (RefParticleLight).
+static const uint REF_PARTICLE = 7u;
+static const uint REF_PARTICLE_SHADOWED = 8u;
 // Its synthetic control (the word's bit 8): the reference x ref_parameters[1].x.
 static const uint REF_SCALED = 256u;
 // The word's bit 9 (RENODX_TW_REF_DIRECT): each sample also brings the texel's own direct light of the first BOUNCE_LIGHTS
@@ -148,6 +154,11 @@ static const uint REF_BREAK_NO_G2G1 = 5u;     // REF_REFLECT: every visible-norm
 // holds for scenes wound outward (the analytic harness); a game snapshot's winding is unproven (mirrored or two-sided
 // meshes drawn without culling), so it is counted there until its back-face share is measured (fx1r_ review).
 static const uint REF_INSIDE_DARK = 1u << 14;
+// The word's bit 15 (RENODX_TW_REF_LIGHT_DISK, u0a1_ for the known-answer scenes K2 / K4, unified_pt.md A00.5): a local
+// light's visibility is one ray to a point of its disk (radius light_size, facing the surface), its light still
+// LightArriving's at the centre: the helper's soft rays (rt_lights.cs_6_5.hlsl LightRayReaches with rt_scene.hlsli
+// DiskPoint: uniform by area on that disk). Without it one ray to the centre (hard), as before.
+static const uint REF_LIGHT_DISK = 1u << 15;
 
 // A slice's break (REF_BREAK_*; 0: none).
 uint RefBreak() {
@@ -318,6 +329,20 @@ float RefSunTransmittance(float3 origin, float3 direction, float range, inout ui
 // must see them (fa9 B1). Facing: src: D3D12 Raytracing spec, D3D12_RAYTRACING_INSTANCE_FLAGS (front = clockwise seen from the ray in
 // object space, unchanged by the instance's transform; the helper sets no FRONT_COUNTERCLOCKWISE) via
 // CommittedTriangleFrontFace, not the pool normal's sign.
+#if defined(REF_CAP_CENSUS)
+// REF_CAP_CENSUS (u0a1_, unified_pt.md A00.7, CAP-U0c; a lab stem, never in build.ps1: built with
+// RENODX_TW_CONTROL_DEFINES as X08's stems, rt_path.hlsli:143-146): RefNearest's rays a texel that the helper's
+// TRACE_SURFACE_TESTED cap would leak, written to ref_aux's z and w in place of the cut paths and the inside / above counts.
+// z: rays with more than MAX_CANDIDATES (64, rt_scene.hlsli) candidates and nothing committed among the first 64 (the
+// helper's cap ends such a ray with nothing: a miss); w: the same past 256 (G1-C's far cap at TRACE_NEAREST_REACHING).
+// ours: "committed" counts an opaque hit met before the cap too (the helper's Abort keeps it). The reference's rays are not
+// the helper's: a census of the scene. Per-thread statics (HLSL static globals: one copy a thread).
+static const uint REF_CAP_NEAR = 64u;
+static const uint REF_CAP_FAR = 256u;
+static uint ref_cap_near_leaks = 0u;
+static uint ref_cap_far_leaks = 0u;
+#endif
+
 bool RefNearest(float3 origin, float3 direction, float range, uint instances, out float hit_distance, out uint record_index, out float3 hit_normal,
                 out bool inside, inout uint overflow) {
   RayDesc ray;
@@ -334,6 +359,15 @@ bool RefNearest(float3 origin, float3 direction, float range, uint instances, ou
       query.Abort();
       break;
     }
+#if defined(REF_CAP_CENSUS)
+    if ((candidates == REF_CAP_NEAR + 1u || candidates == REF_CAP_FAR + 1u) && query.CommittedStatus() != COMMITTED_TRIANGLE_HIT) {
+      if (candidates == REF_CAP_NEAR + 1u) {
+        ++ref_cap_near_leaks;
+      } else {
+        ++ref_cap_far_leaks;
+      }
+    }
+#endif
     if (CANDIDATE_PASSES(query)) query.CommitNonOpaqueTriangleHit();
   }
   hit_distance = 0.f;
@@ -409,10 +443,29 @@ float RefSunVisibility(float3 surface, float3 normal, float2 u, inout uint overf
   return RefSunTransmittance(surface, direction, 1.0e4f, overflow);
 }
 
+// Whether the ray from `origin` toward local light `index` (its centre `direction` at `light_distance`) reaches it,
+// stopping LIGHT_CLEARANCE short; leaves block, grass and smoke pass. With `on_disk`, REF_LIGHT_DISK and a light_size,
+// toward one point of the light's disk instead (RefConcentricDisk: uniform by area; `u` turned by the light's index along
+// the R2 sequence so two lights' points are not the same draw; ours: each light's marginal stays uniform). Off the disk
+// the ray is cf893e33a's centre ray, the same expressions (u0a1b_, ku0a_ SHOULD: no-disk runs bit-exact as before).
+bool RefLightReaches(uint index, float3 origin, float3 direction, float light_distance, bool on_disk, float2 u, inout uint overflow) {
+  if (on_disk && (ref_word & REF_LIGHT_DISK) != 0u && light_size > 0.f) {
+    float3 tangent;
+    float3 bitangent;
+    RefBasis(direction, tangent, bitangent);
+    const float2 disk = RefConcentricDisk(frac(u + float2(0.7548777f, 0.5698403f) * (float)index)) * light_size;
+    float3 toward = direction * light_distance;
+    toward += tangent * disk.x + bitangent * disk.y;
+    light_distance = length(toward);
+    direction = toward / light_distance;
+  }
+  return !RefBlocked(origin, direction, light_distance - min(LIGHT_CLEARANCE, 0.5f * light_distance), NO_GRASS_SMOKE, overflow);
+}
+
 // Every local light's direct light at a surface (pbrt's sum over all lights, each with its own ray; the first `most` of b4's:
-// all 128 in `full`, the paths' first 32 in `same_route`): the game's falloff by LightArriving, the ray stopping
-// LIGHT_CLEARANCE short; leaves block, grass and smoke pass.
-float3 RefLights(float3 surface, float3 normal, uint most, inout uint overflow) {
+// all 128 in `full`, the paths' first 32 in `same_route`): the game's falloff by LightArriving, RefLightReaches' ray
+// (`u` its disk point with `on_disk` and REF_LIGHT_DISK; REF_DIRECT's exact sum passes false: every light's centre).
+float3 RefLights(float3 surface, float3 normal, uint most, bool on_disk, float2 u, inout uint overflow) {
   float3 total = 0.f;
   [loop]
   for (uint index = 0u; index < min(light_count, (RefBreak() == REF_BREAK_ONELIGHT) ? 1u : most); ++index) {
@@ -420,7 +473,32 @@ float3 RefLights(float3 surface, float3 normal, uint most, inout uint overflow) 
     float light_distance;
     const float3 arriving = LightArriving(index, surface, normal, direction, light_distance);
     if (all(arriving <= 0.f)) continue;
-    if (!RefBlocked(surface, direction, light_distance - min(LIGHT_CLEARANCE, 0.5f * light_distance), NO_GRASS_SMOKE, overflow)) total += arriving;
+    if (RefLightReaches(index, surface, direction, light_distance, on_disk, u, overflow)) total += arriving;
+  }
+  return total;
+}
+
+// The light arriving at a particle's point `position` (E7-P): every local light's LightArriving with the light's own
+// direction as the normal (N.L 1: a point has no surface; the game's falloff and diffuse scale), x RefLightReaches'
+// visibility when `shadowed`: its ray from just off the point (RefOffset along the light's direction) aimed from there at
+// the light, so it ends at the light (ku0a_ NIT: aimed from the point it ended RefOffset's step past it). src: the
+// design's E7-P reference ("every light's colour x falloff, x V for (ii)"). ours: isotropic, no phase function (the
+// helper's particle shading is NQ5's arm to measure against it).
+float3 RefParticleLight(float3 position, bool shadowed, float2 u, inout uint overflow) {
+  float3 total = 0.f;
+  [loop]
+  for (uint index = 0u; index < min(light_count, 128u); ++index) {
+    float3 direction;
+    float light_distance;
+    const float3 arriving = LightArriving(index, position, normalize(lights[index].xyz - position), direction, light_distance);
+    if (all(arriving <= 0.f)) continue;
+    if (shadowed) {
+      const float3 origin = RefOffset(position, direction);
+      const float3 from_origin = lights[index].xyz - origin;
+      const float reach = length(from_origin);
+      if (!RefLightReaches(index, origin, from_origin / reach, reach, true, u, overflow)) continue;
+    }
+    total += arriving;
   }
   return total;
 }
@@ -446,7 +524,7 @@ float3 RefEmitted(float3 hit, float3 normal, uint record_index, float3 albedo, b
   } else if (transmittance > 0.f) {
     emitted = RefSunLight() * (-n_dot_l * transmittance) * RefSunVisibility(RefOffset(hit, -normal), -normal, u, overflow);
   }
-  if ((path_flags & PATH_LOCAL_LIGHTS) != 0u) emitted += RefLights(RefOffset(hit, normal), normal, 128u, overflow);
+  if ((path_flags & PATH_LOCAL_LIGHTS) != 0u) emitted += RefLights(RefOffset(hit, normal), normal, 128u, true, u, overflow);
   return albedo * emitted;
 }
 
@@ -554,7 +632,10 @@ float3 RefRouteIncoming(float3 origin, float3 direction, float3 origin_normal, f
     const float3 albedo = HitAlbedo(hit, normal);
     const float transmittance = RefTransmittance(record_index);
     float3 emitted = SunLit(RefOffset(hit, normal), RefOffset(hit, -normal), normal, albedo, transmittance, -1.f);
-    if (unseen_lights) emitted += albedo * RefLights(RefOffset(hit, normal), normal, TORCH_LIGHT_COUNT, overflow);
+    if (unseen_lights) {
+      const float2 light_point = float2(RefRandom(texel, sample_index, dimension), RefRandom(texel, sample_index, dimension + 1u));
+      emitted += albedo * RefLights(RefOffset(hit, normal), normal, TORCH_LIGHT_COUNT, true, light_point, overflow);
+    }
     if (vertex == path_bounces) {
       radiance += throughput * (emitted + albedo * shade);
       break;

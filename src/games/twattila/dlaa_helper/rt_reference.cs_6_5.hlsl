@@ -36,6 +36,10 @@ void Count(uint output, uint2 id, float4 value, bool4 signed_ok) {
 }
 #endif
 
+#if defined(REF_ACCUMULATE)
+RWTexture2D<unorm float> ref_fog_output : register(u27);  // rt_fog.cs_6_5.hlsl's fog
+#endif
+
 #if defined(REF_DIGEST)
 [numthreads(64, 1, 1)]
 #else
@@ -57,6 +61,9 @@ void main(uint3 id : SV_DispatchThreadID) {
       break;
     case REF_SOURCE_VISIBILITY:
       value = float4(traced_visibility[id.xy], 0.f, 0.f, 0.f);
+      break;
+    case REF_SOURCE_FOG:
+      value = float4(ref_fog_output[id.xy], 0.f, 0.f, 0.f);
       break;
     default:
       value = float4(ref_ambient_output[id.xy], 0.f, 0.f, 0.f);
@@ -226,7 +233,12 @@ void main(uint3 id : SV_DispatchThreadID) {
     float3 origin;
     float3 surface = position.xyz;
 #if defined(REF_PATHS)
-    if (variant == REF_SAME_START) {
+    if (variant == REF_PARTICLE || variant == REF_PARTICLE_SHADOWED) {
+      // E7-P: the frozen position is the particle's point (RefParticleLight; no surface to re-trace).
+      normal = 0.f;
+      origin = position.xyz;
+      met = 1u;
+    } else if (variant == REF_SAME_START) {
       TexelSurface(id.xy, normal, origin);
       met = 1u;
     } else {
@@ -249,7 +261,9 @@ void main(uint3 id : SV_DispatchThreadID) {
     const float first_range = (furnace ? 1.0e4f : (((path_flags & PATH_AMBIENT) != 0u) ? min(bounce_range, sky_range) : bounce_range))
                               * ((RefBreak() == REF_BREAK_RANGE_HALF) ? 0.5f : 1.f);
     const float3 screen_albedo = ((path_flags & PATH_GUIDES) != 0u) ? guide_albedo[pixel].rgb : UNSEEN_ALBEDO;
-    const float3 direct = ((ref_word & REF_DIRECT) != 0u) ? RefLights(origin, normal, 32u, overflow) : 0.f;
+    // The direct term's rays to every light's centre, also with REF_LIGHT_DISK (ku0a_ MUST 1: u (0.5, 0.5) gave lights >= 1
+    // a fixed off-centre point, frac(0.5 + R2 x index)).
+    const float3 direct = ((ref_word & REF_DIRECT) != 0u) ? RefLights(origin, normal, 32u, false, 0.f, overflow) : 0.f;
 #else
     const float roughness = saturate(guide_roughness[pixel]);
     const float alpha = ReflectAlpha(roughness);
@@ -268,11 +282,13 @@ void main(uint3 id : SV_DispatchThreadID) {
       const uint sample_index = ref_c * ref_d + in_group;
       const float2 u = RefStratified(in_group, ref_d, float2(RefRandom(id.xy, sample_index, 0u), RefRandom(id.xy, sample_index, 1u)));
 #if defined(REF_PATHS)
-      if (variant == REF_LOUT) {
+      if (variant == REF_PARTICLE || variant == REF_PARTICLE_SHADOWED) {
+        sum += float4(RefParticleLight(origin, variant == REF_PARTICLE_SHADOWED, u, overflow), 1.f);
+      } else if (variant == REF_LOUT) {
         // The light the screen's surface sends back under the screen route's cut: its base colour x the sun's (a point of
         // its disk) and every local light's, no bounce.
         float3 leaving = RefSunLight() * max(dot(normal, sun[uint2(0, 0)].xyz), 0.f) * RefSunVisibility(origin, normal, u, overflow);
-        if ((path_flags & PATH_LOCAL_LIGHTS) != 0u) leaving += RefLights(origin, normal, 128u, overflow);
+        if ((path_flags & PATH_LOCAL_LIGHTS) != 0u) leaving += RefLights(origin, normal, 128u, true, u, overflow);
         sum += float4(screen_albedo * leaving, 1.f);
       } else if (variant == REF_SAME_ROUTE) {
         // The helper's route model: two-sided as its HitNormal (an inside start lit as the helper lights it).
@@ -322,6 +338,10 @@ void main(uint3 id : SV_DispatchThreadID) {
   // The synthetic control (REF_SCALED): the reference x ref_parameters[1].x.
   if ((ref_word & REF_SCALED) != 0u) sum.xyz *= ref_parameters[1].x;
   ref_group_sum[id.xy] = ref_group_sum[id.xy] + sum;
+#if defined(REF_CAP_CENSUS)
+  ref_aux[id.xy] = ref_aux[id.xy] + uint4(met * ref_a, overflow, ref_cap_near_leaks, ref_cap_far_leaks);
+#else
   ref_aux[id.xy] = ref_aux[id.xy] + uint4(met * ref_a, overflow, cut, above_count + inside);
+#endif
 #endif
 }
