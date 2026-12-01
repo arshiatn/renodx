@@ -723,11 +723,12 @@ inline constexpr uint32_t OWNER_SLOT = HELPER_COUNT;
 static_assert(SLOT_COUNT == HELPER_COUNT + 1);
 // The helper cap (ours, estimates; the fps cost of 13 helpers on 8 cores is measured, the split of the rest is not):
 // helpers = min(task threads - KEPT_OUT_THREADS, HELPER_COUNT, chunks - 1, usable cores - RESERVED_CORES), and below
-// MIN_HELPERS the game's loop. Four task threads stay out: the step's own and three left to the drawing's
-// preparation. Five cores are not counted on: the step's, one for the main and render threads, three for the
-// drawing's preparation. A machine whose cores were not read counts as DEFAULT_USABLE_CORES (the measured PC) only
-// where the game made its full set of HELPER_COUNT task threads (16 logical CPUs or more).
-inline constexpr uint32_t KEPT_OUT_THREADS = 4;
+// MIN_HELPERS the game's loop. Three task threads stay out: the step's own, the one the line-of-sight task holds for
+// most of a frame, and one left free for the drawing's preparation, which runs on one task thread. Five cores are not
+// counted on: the step's, one for the main and render threads, three for the preparation's three helper threads
+// (the loader's own threads, not task threads). A machine whose cores were not read counts as DEFAULT_USABLE_CORES
+// (the measured PC) only where the game made its full set of HELPER_COUNT task threads (16 logical CPUs or more).
+inline constexpr uint32_t KEPT_OUT_THREADS = 3;
 inline constexpr uint32_t MIN_HELPERS = 2;
 inline constexpr uint32_t MIN_TASK_THREADS = KEPT_OUT_THREADS + MIN_HELPERS;
 inline constexpr uint32_t RESERVED_CORES = 5;
