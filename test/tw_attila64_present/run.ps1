@@ -241,22 +241,23 @@ foreach ($name in 'plugin_building_models', 'plugin_building_copy_once') {
   }
 }
 # Soldier Part Detail Distance (slot 25, applied by the model detail row's hook; a v2 block offering the model detail and
-# soldier parts rows, rows 0x8011). a7_soldier_parts: the row at 2x, Model Detail Distance at its 1x: bit 25 (one line).
-# a7_soldier_copy: settings revision 3 run, Model Detail Distance 2x saved, the row not saved: revision 4 copies it once,
-# so the rows are equal and slot 25 stays neutral (Model Detail's bit 17 only). a7_soldier_refused: the soldier parts row
-# tried, not offered (rows 0x11, tried 0x8011), the row at 2x: no bit 25.
+# soldier parts rows, rows 0x8011). a7_soldier_parts: the row at 2x, Model Detail Distance at its 1x: bit 25 (one line)
+# and slot 25 = 1 / 2^2 = 0.25. a7_soldier_copy: settings revision 3 run, Model Detail Distance 2x saved, the row not
+# saved: revision 4 copies it once, so the rows are equal and slot 25 stays neutral 0 (Model Detail's bit 17 only). The
+# exe checks slot 25's value (soldier_scale_<value>). a7_soldier_refused: the soldier parts row tried, not offered (rows
+# 0x11, tried 0x8011), the row at 2x: no bit 25.
 $soldierCases = [ordered]@{
   a7_soldier_parts = @{ plugin = '1 32785 0 2 32785'; ini = @('GraphicsSoldierPartDetail=2'); offered = '0x8011'
-                        scales = 'engine scales active 0x2000000' }
+                        scales = 'engine scales active 0x2000000'; value = 'soldier_scale_0.25' }
   a7_soldier_copy = @{ plugin = '1 32785 0 2 32785'; ini = @('GraphicsObjectDetail=2'); revision = 3; offered = '0x8011'
-                       scales = 'engine scales active 0x20000' }
+                       scales = 'engine scales active 0x20000'; value = 'soldier_scale_0' }
   a7_soldier_refused = @{ plugin = '1 17 0 2 32785'; ini = @('GraphicsSoldierPartDetail=2'); offered = '0x11' }
 }
 foreach ($name in $soldierCases.Keys) {
   $soldier = $soldierCases[$name]
   $table[$name] = @{
-    addon = 'current'; args = 'd3d11 fixed upgraded plugin'; encoding = 0; plugin = $soldier.plugin; ini = $soldier.ini
-    revision = $soldier.revision
+    addon = 'current'; args = "d3d11 fixed upgraded plugin $($soldier.value)".TrimEnd(); encoding = 0; plugin = $soldier.plugin
+    ini = $soldier.ini; revision = $soldier.revision
     lines = @($identity, $mapped, "[Total War] 64-bit Attila: engine plugin ready, rows offered $($soldier.offered)",
               '[Total War] 64-bit Attila: engine plugin rows tried 0x8011') +
             @($soldier.scales | Where-Object { $_ } | ForEach-Object { "[Total War] 64-bit Attila: $_" }) + $upgraded
