@@ -1426,6 +1426,10 @@
         - [ ] fx7_ DONE 12-01 (R-600, R-118): harness T1 + C3 (copy 26FE5C20), helper test switch ml1_1201 6f98a5aac,
           ns_trace_run.py logging, job ml_job.ps1 (9 arms) QUEUED behind gb1_'s GPU lock. [ ] verdicts -> port T1 + C3 to the
           master harness; gpu_trace.ps1 '2.5 GB/s' text = ATN's file (after N1 / N2).
+        - [ ] FABLE CPU ENGINE JOBS READY 12-01 (R-606; ATN: engine code = Fable 5.2 Medium on his API credit): p4f (P4 R01
+          + B10, then P5 soldier parts; cap $60) + p23f (P2 S04 + P3 T12 + R-568 test; cap $30), two PowerShell windows side
+          by side, worktrees D:\RenoDX_wt\p4b_ / p23_. R4 addendum pkgb_addendum_s0c.md written. [ ] ATN runs them tonight.
+        - [ ] ku1o_ DONE (R-593): u1o_1201 MERGE WITH NITS, no MUST, no run gate. [ ] NIT round -> Sonnet final -> merge.
 ## Working with ATN
 - Very short answers, short code comments. Deliver changed files as a zip in `C:\Users\arshi\Downloads` (game folder
   at the zip root). Never push upstream. ATN tests in game and sends `ReShade.log` (next to `Ryse.exe`).
