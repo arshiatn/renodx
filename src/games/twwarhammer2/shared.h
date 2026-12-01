@@ -188,6 +188,9 @@ struct ShaderInjectData {
 #define WH2_V35_SATURATIONS         0.84f, 0.87f, 0.87f, 0.87f, 0.87f, 0.90f, 0.91f, 0.97f, 1.00f, 1.01f, 0.99f
 #define WH2_V35_HIGHLIGHT_CONTRASTS 0.87f, 0.87f, 0.87f, 0.87f, 0.87f, 0.90f, 0.93f, 0.97f, 1.00f, 0.97f, 1.07f
 #define WH2_V35_KNOTS               11
+// c1.x of the add-on's copy at b4 (ours, "WH2T"): b4 without it is a buffer of the game's (e.g. the battle fog's, its
+// density at c0), not a copy, and gets Musa's own.
+#define WH2_TONE_MAPPING_COPY_TAG   0x57483254u
 
 // FOR VFX AND EXTRA STUFF
 #define HDR                       SI.hdr

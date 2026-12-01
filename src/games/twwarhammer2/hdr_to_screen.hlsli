@@ -10,11 +10,13 @@
 #include "../twattila/psycho35.hlsli"
 
 // t00's tone_mapping (2333E142's b1), copied by the add-on at t00's draw and bound here at t01 - t08's (addon.cpp
-// OnToneMapper / OnHdrToScreen). Its brightness is never 0 in the game's files: 0 means no copy (Musa's own).
+// OnToneMapper / OnHdrToScreen). Its brightness is never 0 in the game's files: 0 means no copy yet, and a b4 without
+// the tag the game's own buffer (the hook didn't run): both Musa's own.
 cbuffer wh2_tone_mapping_copy : register(b4)
 {
   float wh2_copied_brightness : packoffset(c0);
   float wh2_copied_burn : packoffset(c0.y);
+  uint wh2_copy_tag : packoffset(c1);
 }
 
 // PsychoV35's game response at the bound burn: shared.h's per-burn fit, linear between its burns, clamped at both ends.
@@ -26,7 +28,7 @@ float4 Wh2V35Response()
   static const float saturations[WH2_V35_KNOTS] = {WH2_V35_SATURATIONS};
   static const float highlight_contrasts[WH2_V35_KNOTS] = {WH2_V35_HIGHLIGHT_CONTRASTS};
   [branch]
-  if (wh2_copied_brightness == 0.f) return 1.f;
+  if (wh2_copy_tag != WH2_TONE_MAPPING_COPY_TAG || wh2_copied_brightness == 0.f) return 1.f;
   const float burn = clamp(wh2_copied_burn, burns[0], burns[WH2_V35_KNOTS - 1]);
   float4 response = float4(contrasts[0], shadows[0], saturations[0], highlight_contrasts[0]);
   [unroll]

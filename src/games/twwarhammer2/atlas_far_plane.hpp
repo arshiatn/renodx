@@ -50,7 +50,7 @@ inline UINT atlas_slot = 1;  // Install's
 
 // OWN_SAMPLER: ours at the atlas's sampler slot too (the builds that read it through a plain sampler).
 template <bool OWN_SAMPLER>
-constexpr auto ON_SUN_DRAW = []<typename Context>(Context& command) -> renodx::utils::command_action::CallbackResult<Context> {
+constexpr auto OnSunDraw = []<typename Context>(Context& command) -> renodx::utils::command_action::CallbackResult<Context> {
   if (command.cmd_list->get_device()->get_api() != reshade::api::device_api::d3d11) return {};
   auto* native = reinterpret_cast<ID3D11DeviceContext*>(command.cmd_list->get_native());
   renodx::utils::directx::TryNativeFromReShadeProxy(&native);
@@ -126,17 +126,17 @@ inline void Install(std::span<const uint32_t> comparison_shaders, std::span<cons
   reshade::register_event<reshade::addon_event::destroy_device>(internal::OnDestroyDevice);
   for (const uint32_t shader_hash : comparison_shaders) {
     renodx::utils::command_action::Register(
-        internal::ON_SUN_DRAW<false>, {.shader_hash = shader_hash, .command_types = renodx::utils::command_action::COMMAND_TYPE_DIRECT_DRAW});
+        internal::OnSunDraw<false>, {.shader_hash = shader_hash, .command_types = renodx::utils::command_action::COMMAND_TYPE_DIRECT_DRAW});
   }
   for (const uint32_t shader_hash : sampled_shaders) {
     renodx::utils::command_action::Register(
-        internal::ON_SUN_DRAW<true>, {.shader_hash = shader_hash, .command_types = renodx::utils::command_action::COMMAND_TYPE_DIRECT_DRAW});
+        internal::OnSunDraw<true>, {.shader_hash = shader_hash, .command_types = renodx::utils::command_action::COMMAND_TYPE_DIRECT_DRAW});
   }
 }
 
 inline void Uninstall() {
-  renodx::utils::command_action::Unregister(internal::ON_SUN_DRAW<false>);
-  renodx::utils::command_action::Unregister(internal::ON_SUN_DRAW<true>);
+  renodx::utils::command_action::Unregister(internal::OnSunDraw<false>);
+  renodx::utils::command_action::Unregister(internal::OnSunDraw<true>);
   reshade::unregister_event<reshade::addon_event::destroy_device>(internal::OnDestroyDevice);
   internal::OnDestroyDevice(nullptr);
 }
