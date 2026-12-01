@@ -22064,6 +22064,25 @@ heading text are in HANDOFF_ARCHIVE.md)
           game_code stubs, add-on hooks); its loader_api.h is our own declaration (MIT era, header not copied). Suggested:
           only the CPU plugin goes on Sol's list (own Workshop item, credit RenoDX / ATN, like Caesar); HDR + RT + DLSS
           package stays on our page. [ ] ATN asks Sol how his list picks up Workshop items.
+          [x] Fable lcr DONE 12-01 02:31 (ATN ran it; ~17 of 60 USD): D:\RenoDX_api\api_lcr\ lcr_ranked.md (sections 1-10 +
+          PRIVATE), lcr_boxes.md, lcr_handback.md. W3 PT on: cap ~4.6 ms/f filled by two VERSION-FREE fixes: R01 sprite
+          soldier shadows built under RT Shadows Only (-3.3) + R02 render-core drop bug N1 (up to -1.8) -> main = GPU ~58.5.
+          W3 RT off: R05 fill -6.5..-9.9, R06 lists -3..-5, R07 prepare wait -3.2..-4.0, R10 unit bodies -1.7..-3.5, R08 wake
+          posts -1.3..-2.1: all but R10 SOL / PERFFIX-dependent -> wait for new baseline. Stock: R09 effect gate -0.7..-0.95
+          (Sol), R12 sprite chain -0.8. D1 PT on: GPU levers only (trace 15.8, game queue 24.5, RR 6.2, bounce 4.6). Battle
+          speed: only A1 second hand-over (-17 / -39 / -5 s of 180); Stage B v2 stays Off. Verify: 31 / 37 groups match;
+          WRONG: lr06-1 (prepare helpers 84 % in fast sort, not memcpy), lr06-6 'spin' = 11-byte thread-index getter,
+          lr03-5 wrong swapchain file. NEW: PerfFix stub time runs INSIDE fill / list loops (fill 7.67 / 10.43); stock slow
+          band = frame after each tick; WmiPrvSE 3.0-4.5 ms/f beside every start = something of ours polls WMI; Sol 1.3.40
+          has no PDB. Packages VERSION-FREE: A PT battle start (R02, M01, M21), B plugin patches (R01, M04, M03 after Q1,
+          R16), C add-on trims (R13-R15, R19, M09), D GPU cost of RT rows (measure first: 8 paused captures + 2), E step
+          hand-over (L, high risk), F PT memory (M02, M22, M26), G stock sprites (R12, R17). Version-dependent: H soldier
+          fill + lists, I heap arena; Sol note (R04 / R07, R08, R09, R18, M05-M07, M11, S05) + Caesar note (R03, M13-M15,
+          S08) after PFP0. Bench: batch 1 old pair 53 starts, batch 2 new pair 47 (PFP0 6, install check 1). 18 questions
+          Q1-Q18 (picks first) -> ATN.
+          [ ] R02 bug fix now (one-line class, jumps the queue): r02_ Opus Medium -> Sonnet High -> merge.
+          [ ] WMI poll: find what of ours polls WMI (WmiPrvSE 3.0-4.5 ms/f) -> wmi_ read-only.
+          [ ] Fable design briefs PKG-A / B / C / E / F (side by side) -> ATN's PowerShell; D = measurement job (GPU lock).
           nb_ (Opus High) RUNNING: run_pkg for 1.3.40 + 7.7.1, a64_ab arms OLD / NEW / NEW_PFP0 (sha-gated patch, dry runs
           only), 7.7.1 stub-table remap, CPU Set Setter path for ATN.
           q5f2_ DONE (scratch\q5f_\, hand-back in session): a1bd7ed05 on q5f_1201 (pushed, not merged). SHOULD 1-3 + NIT 1-4:
