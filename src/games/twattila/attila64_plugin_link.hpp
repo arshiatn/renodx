@@ -122,9 +122,11 @@ inline constexpr auto SHADOW_CASCADES_KEY = Narrow(plugin::INI_SHADOW_CASCADES);
 inline constexpr auto FASTER_GAME_CODE_KEY = Narrow(plugin::INI_FASTER_GAME_CODE);
 // The scales_active bits of each scale row's hooks: set only while the row is offered (a refused row's hook may stay
 // in, the plugin's main.cpp).
-inline constexpr std::array<std::pair<plugin::Row, uint32_t>, 5> ROW_SCALES = {{
+inline constexpr std::array<std::pair<plugin::Row, uint32_t>, 6> ROW_SCALES = {{
     {plugin::ROW_UNIT_LOD, (1u << plugin::SCALE_MODEL_DETAIL) - (1u << plugin::SCALE_UNIT_LOD)},
     {plugin::ROW_MODEL_DETAIL, 1u << plugin::SCALE_MODEL_DETAIL},
+    // Applied by the model detail row's hook; the plugin offers this row only with that one.
+    {plugin::ROW_SOLDIER_PARTS, 1u << plugin::SCALE_SOLDIER_PARTS},
     // ROW_GRASS_CELLS reads 19 and 20 as well, but cuts only what ROW_GRASS's hooks reached: no bits of its own (a
     // refused grass row leaves its cell hook without work). The grass draw hook reads the other callers' LOD scale and
     // the LOD Caller Trace too.
