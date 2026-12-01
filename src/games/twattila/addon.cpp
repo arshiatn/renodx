@@ -4116,8 +4116,9 @@ bool AttachAddon() {
   // Ray Reconstruction is off, the banners' light and colour on. 2 (the render_mt defaults): the rows whose default changed
   // and the rows hidden now (a value saved earlier would stay on unseen). The 64-bit port has its own key,
   // Attila64SettingsRevision (32-bit never reads it): 1, the 64-bit port's first revision, Fewer Constant Uploads, on there
-  // by default. 2, the 11-28 batch's defaults: Effects on All Cores Automatic, Keep Render Core Free on. A later port
-  // default change takes the next number.
+  // by default. 2, the 11-28 batch's defaults: Effects on All Cores Automatic, Keep Render Core Free on. 3, Building
+  // Model Detail Distance's start value copied from Grass Detail Distance (below). A later port default change takes the
+  // next number.
   twattila::graphics_page::ClearSavedRows(1, {"RayTracingDenoiser", "ScreenSpaceShadowsBannerLight", "ScreenSpaceShadowsColoured"});
   twattila::graphics_page::ClearSavedRows(2, {"DrawRecordingStage", "DrawRecordingDepthA", "DrawRecordingColourA", "DrawRecordingDepthB",
                                               "DrawRecordingColourB", "DrawRecordingFamilies", "AnimationRowsWorkers", "ParallelInstanceFill",
@@ -4129,15 +4130,15 @@ bool AttachAddon() {
     // a preset's saved Grass Detail Distance is copied into the new row once (a value saved for the row itself stays):
     // nobody's picture changes on update.
     const std::string& global = renodx::utils::settings::global_name;
-    if (int saved = 0; !reshade::get_config_value(nullptr, global.c_str(), "Attila64SettingsRevision", saved) || saved < 3) {
+    if (int saved = 0;
+        !reshade::get_config_value(nullptr, global.c_str(), "Attila64SettingsRevision", saved) || saved < 3) {
       for (const char* suffix : {"-preset1", "-preset2", "-preset3"}) {
         const std::string preset = global + suffix;
         std::array<char, 32> grass = {};
         size_t grass_size = grass.size();
-        std::array<char, 32> building = {};
-        size_t building_size = building.size();
+        size_t building_size = 0;
         if (reshade::get_config_value(nullptr, preset.c_str(), "GraphicsGrassDistance", grass.data(), &grass_size)
-            && !reshade::get_config_value(nullptr, preset.c_str(), "GraphicsBuildingModelDetail", building.data(),
+            && !reshade::get_config_value(nullptr, preset.c_str(), "GraphicsBuildingModelDetail", nullptr,
                                           &building_size)) {
           reshade::set_config_value(nullptr, preset.c_str(), "GraphicsBuildingModelDetail",
                                     static_cast<const char*>(grass.data()));

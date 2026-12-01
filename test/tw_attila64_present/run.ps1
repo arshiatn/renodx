@@ -228,10 +228,11 @@ $spriteIni = @('GraphicsSmallSoldiersAsSprites=1', 'GraphicsDeadUnits=0.5')
 # Building Model Detail Distance (slot 24, the grass row's): plugin_grass above also runs the port's settings revision 3,
 # which copies the saved Grass Detail Distance into the row, so slot 24 stays neutral (0x380000). plugin_building_models:
 # the row saved at 1x beside Grass Detail 2x: not copied over, slot 24 = 1 (bit 24 too). plugin_building_copy_once:
-# revision 3 already run, the row not saved: its default 1x, slot 24's bit set.
+# revision 3 already run, the row not saved: its default 1x, slot 24 = 1 and its bit (the exe checks slot 24's value:
+# building_lod; the grass cases above check it neutral).
 foreach ($name in 'plugin_building_models', 'plugin_building_copy_once') {
   $table[$name] = @{
-    addon = 'current'; args = 'd3d11 fixed upgraded plugin grass_scales'; encoding = 0; plugin = '1 451 0 2 451'
+    addon = 'current'; args = 'd3d11 fixed upgraded plugin grass_scales building_lod'; encoding = 0; plugin = '1 451 0 2 451'
     ini = $grassIni + @(if ($name -eq 'plugin_building_models') { 'GraphicsBuildingModelDetail=1' })
     revision = $(if ($name -eq 'plugin_building_copy_once') { 3 } else { 2 })
     lines = @($identity, $mapped, '[Total War] 64-bit Attila: engine plugin ready, rows offered 0x1c3',

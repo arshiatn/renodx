@@ -20,7 +20,7 @@
 // Then the captures (zz_capture) against the reference of the swap chain proxy.
 // Usage: attila64.exe d3d11 <1320|fixed> <upgraded|plain|broken|no_overlay> [pitch8]
 //        [image_none|image_badmagic|image_table] [plugin [plugin_calls] [grass_scales|grass_scales_tree]
-//        [tree_value_written|tree_value_kept] [sprite_scales] [core_wanted_<bits>]] [perffix] [plain_empty] [gpu]
+//        [building_lod] [tree_value_written|tree_value_kept] [sprite_scales] [core_wanted_<bits>]] [perffix] [plain_empty] [gpu]
 //        attila64.exe d3d12 [gpu]   (C4: frames written; run.ps1 compares them with a run without the add-on)
 //        attila64.exe opengl        (C6: as C4, GPU only)
 
@@ -957,18 +957,22 @@ int main(int argc, char** argv) {
     if (has("plugin_calls") && calls == 0) Fail("no call into the add-on's callbacks (nothing registered)");
     // The grass and campaign tree scales the add-on folded (kept at its detach), from the case's ReShade.ini: Grass
     // Detail 2x, Grass Density 1.5x, Campaign Tree Detail 2x. grass_scales: the tree value not found or its row not
-    // offered (scale 18 neutral); grass_scales_tree: both (18 = 4). tree_value_written / tree_value_kept: the fake
-    // plugin's Campaign Tree Detail value written or left at the game's.
+    // offered (scale 18 neutral); grass_scales_tree: both (18 = 4). Scale 24, Building Model Detail Distance: neutral 0
+    // while the row equals Grass Detail (copied from it once); building_lod: the row at 1x (24 = 1). tree_value_written /
+    // tree_value_kept: the fake plugin's Campaign Tree Detail value written or left at the game's.
     if (block != nullptr && (has("grass_scales") || has("grass_scales_tree"))) {
-      const std::array<float, 4> expected = {(has("grass_scales_tree") ? 4.f : 1.f), 4.f, 2.f, 1.5f};
-      std::array<float, 4> scales = {};
-      for (size_t index = 0; index < scales.size(); ++index) {
+      const std::array<float, 5> expected = {(has("grass_scales_tree") ? 4.f : 1.f), 4.f, 2.f, 1.5f,
+                                             (has("building_lod") ? 1.f : 0.f)};
+      std::array<float, 5> scales = {};
+      for (size_t index = 0; index < 4; ++index) {
         scales[index] = block->scales[twattila::attila64_plugin::SCALE_CAMPAIGN_TREES + index].load();
       }
-      std::cout << std::format("  plugin: scales 18-21 {} {} {} {}\n", scales[0], scales[1], scales[2], scales[3]);
+      scales[4] = block->scales[twattila::attila64_plugin::SCALE_OBJECT_LOD].load();
+      std::cout << std::format("  plugin: scales 18-21 {} {} {} {}, 24 {}\n", scales[0], scales[1], scales[2], scales[3],
+                               scales[4]);
       if (scales != expected) {
-        Fail(std::format("scales 18-21 {} {} {} {}, expected {} {} {} {}", scales[0], scales[1], scales[2], scales[3],
-                         expected[0], expected[1], expected[2], expected[3]));
+        Fail(std::format("scales 18-21 {} {} {} {}, 24 {}, expected {} {} {} {}, {}", scales[0], scales[1], scales[2],
+                         scales[3], scales[4], expected[0], expected[1], expected[2], expected[3], expected[4]));
       }
     }
     // The sprite scales, from the case's ReShade.ini: Small Soldiers as Sprites on with no main view drawn (the focal
