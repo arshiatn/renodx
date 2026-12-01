@@ -22188,7 +22188,18 @@ heading text are in HANDOFF_ARCHIVE.md)
           (overlap check vs u0a1b_ first). M21: W3 battle-start train 2.59 s = ours, cause unproven -> Nsight GA7.
           ATN Q-A1..A8 (coord picks in chat): A1 branch now, ONE helper drop after the gates; A2 all 16 games; A3 load-time
           start later; A4 (f) to PKG-F; A5 (d') out; A6 2 Nsight traces yes; A7 FG-on read in S6; A8 cold-cache open only
-          on ATN's word. [ ] waits for B / C / E / F, then keys / implementers in one plan.
+          on ATN's word. [ ] waits for C / E / F, then keys / implementers in one plan.
+          [x] PKG-B DONE 03:34 (~$11 of 35; api_pkgb\pkgb_design.md + handback): R01 at the sprite queue entry 0x32d93a0 (raw
+          stub + mirror byte written by UnitLodEntry; deviation from brief on purpose, rule R01-PICK); caller class = the
+          function the return address lies in; M04 cells_node publish; M03 non-grass class own scale slot 24; soldier parts:
+          the model LOD pick's one hot caller (rigid instance add) read via a frame constant + 2 check-only sites, active only
+          while the two rows differ; R16 plain parallel loop NOT safe -> study only (sure part <= -0.05..-0.17 ms/f).
+          Gates GB1-GB14; steps S0a / S0b census (Opus xHigh) -> S1 M04 + M03 -> S2 building row -> S3 R01 -> S4 / S5 soldier
+          parts -> S6 gate runs (14 starts, 96 min, 37 GB ETL / 64 GB with dumps) -> S7 R16 addendum (Fable). ATN Q B1..B9
+          (coord picks = Fable's): B1 soldier-part default 8x (today's reach), B2 copy saved values once, B3 one building row,
+          B4 Q1 rule < 0.5 ms D1 GPU -> 4x else 1x, B5 no fold, B6 R01 off with RT off, B7 sprite-queue site, B8 R16 study
+          only, B9 shared model takes the larger row. [ ] census pbc1_ (A + D) + pbc2_ (B + C) RUNNING (read only,
+          D:\RenoDX_api\api_pkgbc\).
           Clean runs: the new-pair bench (nb_bench.ps1 -Rows b2) starts AFTER the Fable jobs finish (their python table
           queries + CLI share the CPU); pass / fail jobs (R02 gate) may run beside them.
           ATN asks: a Sol-like licence for our work? -> coord answer in chat (MIT parts stay MIT; new ATN-only parts can
