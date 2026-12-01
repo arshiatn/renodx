@@ -22303,6 +22303,11 @@ heading text are in HANDOFF_ARCHIVE.md)
           PKG-C PC1-PC3b (+ shared consumers); [ ] a2c_ (Medium) PC4 + PC5 census lines; [ ] h3g_ (High) PKG-F G13 reserved
           probe (GPU lock; denied = command back). HELD: H0 / H1 (after ku0a3_), t2n_ a64_ab bundle (after nba_'s PFP0
           fix), p2e_ / p3a_ (when build slots free), U2 (own lane).
+          [~] h3g_ BUILT g13_probe.exe (45D97C8B, WARP self-check PASS; scratch\g13_\handback.md; no repo code). GPU run DENIED
+          by the hook (not retried; 0 GPU min) -> needs ATN's rule line for scratch\g13_\g13_job.ps1 (~2 GPU min, 0.33 GB on D:).
+          WARP info only (M): CreateHeap 64 MiB ~0.16-0.21 ms zeroed / ~0.10 not-zeroed; UpdateTileMappings 1,024 tiles one call
+          0.10-0.37 ms vs 1,024 calls 14-26 ms; not-zeroed flag accepted (first heap held old pattern, allowed). Q1 (cluster
+          builds into reserved buffers) still UNVERIFIED until the 5090 run.
           [x] pec2_ CT (part B) DONE ~18 min (api_pkgec\pkge_census_ct.md; work\*.pkl 623 MB = delete offer after verdicts):
           B1 hand-over at frame top (check phase 0.002-0.008, create 0.05-0.2); soldier / entity draw block at phase 0.40-0.90
           on W3P / W3R -> if it reads the sync state the safe point is LATE (E; static A5 decides). B2 span = per-tick display
