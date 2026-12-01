@@ -22124,6 +22124,24 @@ heading text are in HANDOFF_ARCHIVE.md)
           CPU Set Setter rule for the new exe path (nb_ gives it).
           nb_ (Opus High) RUNNING: run_pkg for 1.3.40 + 7.7.1, a64_ab arms OLD / NEW / NEW_PFP0 (sha-gated patch, dry runs
           only), 7.7.1 stub-table remap, CPU Set Setter path for ATN.
+          [x] nb_ DONE 03:1x (scratch\nb_\handback.md): pkg_sol1340 + run_pkg_a54886e0201b2a2d (no-probe ref) +
+          run_rs_pkg_a54886e0201b2a2d (bench); Sol files byte-equal second local install, Attila hard link (ELF 217e1435),
+          update_off.txt, mod_list = run_1320's, perffix64 7.7.1 9ed953ce; heapfix.ini 7a6a9a21 (new keys
+          missing_file_cache=1, texture_guard=1; self_update=0 inert). crash_reports=off NOT written (start window never
+          shows; would make every start a settings.txt kind). attila_8p64.dll KEPT (players' default; loads in SP; per-frame
+          hooks unknown -> WPR module samples). 1.3.32 unticked move out of scope; runner stops on <run>\unticked or any
+          change in the installed folder. a64_ab.ps1 c65fb266 -> b66e481b (backup .bak_nb_20261201; patch
+          scratch\nb_\a64_ab_nb_patch.py, 31 edits = 26 nb_ + 5 step W). Kinds nb<o|n><scene><arm>[w]; arms Ref / pf0 / ph7
+          / twf / w; start.json vsync + ref_build. Step W (WMI out): Commit-GB psapi = CIM within 0.014 GB, 0 WMI calls per
+          tick. Stub remap pf_stubs.py: LR4 self-test VERIFIED on 7.5 (stubs 0 / 12 / 6 = 3.0 / 3.2 / 1.1 ms/f); 7.7.1
+          table decided by the first real WPR VERDICT line. Dry runs: old pair 28 lines PASS; new pair refused at F12 (no
+          smoke yet, no CPU rule) as expected. Batch 2 = 34 starts ~4-5 h, D: ~33 GB (13.4 GB RT recordings kept), C: ~10.
+          Driver: nb_bench.ps1 -Rows b2 (b2ref = steps 1-5 without PFP0; b1 = old pair; -From n). Then nb_install_check.ps1.
+          [ ] ATN: CPU Set Setter rules (mask CacheAFFINITY like the old pair) for
+          testbin\attila64_1124\run_rs_pkg_a54886e0201b2a2d\attila64.exe (REQUIRED) and
+          testbin\attila64_1124\run_pkg_a54886e0201b2a2d\attila64.exe -> coord starts nb_bench.ps1 -Rows b2.
+          Coord: batch 1 (old pair) waits for the Cand build (no value as Ref-only now). [ ] delete nb_ *_dryrun folders
+          under ab_runs (offer to ATN).
           q5f2_ DONE (scratch\q5f_\, hand-back in session): a1bd7ed05 on q5f_1201 (pushed, not merged). SHOULD 1-3 + NIT 1-4:
           twattila/smoke_slices.hlsli DiffuseSlice1Or7 (+ RT_SMOKE_CENSUS overload), b3 restored after 2nd smoke_pass, float4
           size load, row-511 clamp 'Deviation: ours', 3 redundant behaviours_at_cb3 = false dropped (+ Pharaoh README:306).
