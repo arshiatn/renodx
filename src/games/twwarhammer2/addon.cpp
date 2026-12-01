@@ -448,35 +448,51 @@ constexpr std::array<uint32_t, 18> ATLAS_SAMPLED_SUN_SHADERS = {
 constexpr UINT ATLAS_SLOT = 1;
 
 // PsychoV35 at the game's response per map (shared.h WH2_V35_*, hdr_to_screen.hlsli): t00's tone_mapping (b1: the
-// map's brightness and burn) copied on the GPU at t00's draw into a 16-byte buffer of ours, bound at hdr_to_screen's b4
-// at t01 - t08's draws (the game's b4 bound again after). Only in Rendering Mode PsychoV35; nothing read back.
+// map's brightness and burn) copied on the GPU at t00's draw into c0 of a 32-byte buffer of ours (c1.x
+// WH2_TONE_MAPPING_COPY_TAG), bound at hdr_to_screen's b4 at t01 - t08's draws (the game's b4 bound again after). Only in
+// Rendering Mode PsychoV35; nothing read back. Where the hook can't run (a deferred context, no buffer) b4 keeps the game's
+// buffer, which has no tag: the shader gives Musa's own.
+struct ToneMappingCopyState {
+  std::shared_mutex mutex;
+  reshade::api::device* device = nullptr;     // the copy's (kept after a failed creation: not tried again)
+  Microsoft::WRL::ComPtr<ID3D11Buffer> copy;  // c0 zeros until t00's first copy (brightness 0: Musa's own)
+  Microsoft::WRL::ComPtr<ID3D11Buffer> game_b4;
+};
 struct ToneMappingCopy {
   static constexpr uint32_t TONE_MAPPER = 0x2333E142;
   static constexpr std::array<uint32_t, 8> HDR_TO_SCREEN = {0x187C9C6D, 0x4B738F1E, 0xF4B4EBD5, 0x76357B37,
                                                             0x6122F5DA, 0x0B975FC2, 0xACA23A57, 0x100DB7F6};
   static constexpr UINT GAME_SLOT = 1;
   static constexpr UINT COPY_SLOT = 4;
-  static inline Microsoft::WRL::ComPtr<ID3D11Buffer> copy;  // zeros until t00's first copy (brightness 0: Musa's own)
-  static inline Microsoft::WRL::ComPtr<ID3D11Buffer> game_b4;
+  static inline ToneMappingCopyState state;
 
+  // The immediate context in PsychoV35 with the copy made on its device, else nullptr. The caller holds state.mutex.
   static ID3D11DeviceContext* Native(reshade::api::command_list* cmd_list) {
-    if (!IsPsychoV35Mode() || cmd_list->get_device()->get_api() != reshade::api::device_api::d3d11) return nullptr;
+    auto* device = cmd_list->get_device();
+    if (!IsPsychoV35Mode() || device->get_api() != reshade::api::device_api::d3d11) return nullptr;
     auto* native = reinterpret_cast<ID3D11DeviceContext*>(cmd_list->get_native());
     renodx::utils::directx::TryNativeFromReShadeProxy(&native);
     if (native == nullptr || native->GetType() != D3D11_DEVICE_CONTEXT_IMMEDIATE) return nullptr;
-    if (!copy) {
-      Microsoft::WRL::ComPtr<ID3D11Device> device;
-      native->GetDevice(device.GetAddressOf());
-      const std::array<float, 4> zeros = {};
-      const D3D11_BUFFER_DESC desc = {.ByteWidth = sizeof(zeros), .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_CONSTANT_BUFFER};
-      const D3D11_SUBRESOURCE_DATA data = {.pSysMem = zeros.data()};
-      if (FAILED(device->CreateBuffer(&desc, &data, copy.GetAddressOf()))) return nullptr;
-      renodx::utils::log::i("[Total War] First run: PsychoV35 at the map's tone mapping (t00's burn copied to hdr_to_screen).");
+    if (state.device != device) {
+      state.device = device;
+      state.game_b4.Reset();
+      Microsoft::WRL::ComPtr<ID3D11Device> native_device;
+      native->GetDevice(native_device.GetAddressOf());
+      const std::array<uint32_t, 8> initial = {0, 0, 0, 0, WH2_TONE_MAPPING_COPY_TAG};
+      const D3D11_BUFFER_DESC desc = {.ByteWidth = sizeof(initial), .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_CONSTANT_BUFFER};
+      const D3D11_SUBRESOURCE_DATA data = {.pSysMem = initial.data()};
+      if (FAILED(native_device->CreateBuffer(&desc, &data, state.copy.ReleaseAndGetAddressOf()))) {
+        renodx::utils::log::w("[Total War] PsychoV35 at the map's tone mapping: could not create the copy (Musa's own stays).");
+      } else {
+        renodx::utils::log::i("[Total War] First run: PsychoV35 at the map's tone mapping (t00's burn copied to hdr_to_screen).");
+      }
     }
+    if (!state.copy) return nullptr;
     return native;
   }
 
   static constexpr auto OnToneMapper = []<typename Context>(Context& command) -> renodx::utils::command_action::CallbackResult<Context> {
+    const std::unique_lock lock(state.mutex);
     auto* native = Native(command.cmd_list);
     if (native == nullptr) return {};
     // The game's b1 and where it starts (a D3D11.1 offset binding, else 0).
@@ -491,20 +507,24 @@ struct ToneMappingCopy {
     }
     if (!game) return {};
     const D3D11_BOX box = {.left = first * 16, .top = 0, .front = 0, .right = (first * 16) + 16, .bottom = 1, .back = 1};
-    native->CopySubresourceRegion(copy.Get(), 0, 0, 0, 0, game.Get(), 0, &box);
+    native->CopySubresourceRegion(state.copy.Get(), 0, 0, 0, 0, game.Get(), 0, &box);
     return {};
   };
 
   static constexpr auto OnHdrToScreen = []<typename Context>(Context& command) -> renodx::utils::command_action::CallbackResult<Context> {
+    const std::unique_lock lock(state.mutex);
     auto* native = Native(command.cmd_list);
     if (native == nullptr) return {};
-    native->PSGetConstantBuffers(COPY_SLOT, 1, game_b4.ReleaseAndGetAddressOf());
-    native->PSSetConstantBuffers(COPY_SLOT, 1, copy.GetAddressOf());
+    native->PSGetConstantBuffers(COPY_SLOT, 1, state.game_b4.ReleaseAndGetAddressOf());
+    native->PSSetConstantBuffers(COPY_SLOT, 1, state.copy.GetAddressOf());
     return {.finalize_callback = [](Context& drawn, const void*) {
       auto* drawn_native = reinterpret_cast<ID3D11DeviceContext*>(drawn.cmd_list->get_native());
       renodx::utils::directx::TryNativeFromReShadeProxy(&drawn_native);
-      if (drawn_native != nullptr) drawn_native->PSSetConstantBuffers(COPY_SLOT, 1, game_b4.GetAddressOf());
-      game_b4.Reset();
+      const std::unique_lock drawn_lock(state.mutex);
+      if (drawn_native != nullptr) {
+        drawn_native->PSSetConstantBuffers(COPY_SLOT, 1, state.game_b4.GetAddressOf());
+      }
+      state.game_b4.Reset();
     }};
   };
 
@@ -523,9 +543,13 @@ struct ToneMappingCopy {
     OnDestroyDevice(nullptr);
   }
 
-  static void OnDestroyDevice(reshade::api::device*) {
-    copy.Reset();
-    game_b4.Reset();
+  // Only the copy's device (nullptr: the addon's end, Uninstall).
+  static void OnDestroyDevice(reshade::api::device* device) {
+    const std::unique_lock lock(state.mutex);
+    if (device != nullptr && device != state.device) return;
+    state.copy.Reset();
+    state.game_b4.Reset();
+    state.device = nullptr;
   }
 };
 constexpr float RAYS_REPLACE_MAPS = 1.f;  // sun_replace_maps' row, always on
