@@ -48,6 +48,7 @@ struct SiteCheck {
 // The loader's entry hook copies the first bytes into 32 bytes near the game, the jump back right after them and its
 // way in at +16: lengths 12..15 would overlap that (a sites.h row of that length needs the plugin's own trampoline).
 // A patch is one instruction's immediate. A mid-function site holds the plugin's own jump, a hand-made stub's site too.
+// A check site is only compared, so its window bounds it.
 // SITES is indexed by label (main.cpp's applied sites too).
 static_assert([] {
   for (size_t index = 0; index < SITES.size(); ++index) {
@@ -59,11 +60,12 @@ inline constexpr uint8_t PATCH_SITE_LONGEST = 8;
 inline constexpr uint8_t RAW_STUB_SITE_LONGEST = 8;
 static_assert([] {
   for (const Site& site : SITES) {
-    const uint8_t shortest = ((site.kind == SITE_PATCH) ? 1 : trampoline::JUMP_BYTES);
+    const uint8_t shortest = ((site.kind == SITE_PATCH || site.kind == SITE_CHECK) ? 1 : trampoline::JUMP_BYTES);
     uint8_t longest = 11;
     switch (site.kind) {
       case SITE_PATCH:    longest = PATCH_SITE_LONGEST; break;
-      case SITE_MID:      longest = SITE_MAX_LENGTH; break;
+      case SITE_MID:
+      case SITE_CHECK:    longest = SITE_MAX_LENGTH; break;
       case SITE_RAW_STUB: longest = RAW_STUB_SITE_LONGEST; break;
       default:            break;
     }
@@ -71,7 +73,7 @@ static_assert([] {
   }
   return true;
 }(), "a hook site is 5..11 bytes, what the loader's entry hook can take; a patch site 1..8; a mid-function site 5..15; "
-     "a hand-made stub's site 5..8");
+     "a hand-made stub's site 5..8; a check site 1..15");
 // A held range is its own site's: the site inside it, on the same row.
 static_assert(std::ranges::all_of(HELD_RANGES, [](const HeldRange& range) {
   const Site& site = SITES[range.label];
@@ -244,7 +246,7 @@ static_assert(MEDIUM_EXTRA_OFFSET + sizeof(uint32_t) <= MEDIUM_CASCADES.size()
 }
 
 // A patch site CheckSite accepted: `bytes` (the site's length) written over the game's through the loader; with
-// nullptr nothing is written and the site is in with the game's bytes.
+// nullptr nothing is written and the site is in with the game's bytes (a check site always so).
 [[nodiscard]] inline Refusal ApplyPatch(const LoaderApi& api, const Site& site, const uint8_t* bytes, AppliedSite* applied) {
   if (bytes != nullptr && api.patch(site.address, site.window.data() + SITE_MARGIN, bytes, site.length) == 0) {
     return REFUSAL_WRITE_FAILED;

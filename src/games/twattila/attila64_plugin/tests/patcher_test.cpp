@@ -746,6 +746,21 @@ int wmain(int argc, wchar_t** argv) {
            "patch: a refused way back is reported, the site counts as out");
   }
 
+  // The check kind: compared like any site, then in with the game's bytes; nothing is written.
+  {
+    write_game();
+    Site site = SITES[LABEL_PACK_ENTRY];
+    site.kind = SITE_CHECK;
+    AppliedSite applied;
+    Expect(CheckSite(site, FOREIGN).refusal == REFUSAL_NONE && ApplyPatch(api, site, nullptr, &applied) == REFUSAL_NONE
+               && applied.applied && applied.original == nullptr && site_untouched(site) && SiteUnchanged(site, applied),
+           "check: accepted, in with the game's bytes");
+    Expect(RevertPatch(api, site, &applied) && !applied.applied && site_untouched(site), "check: out again, nothing to put back");
+    *at(site.address + 1) ^= 1;
+    Expect(CheckSite(site, FOREIGN).refusal == REFUSAL_DIFFERS, "check: its own byte changed");
+    *at(site.address + 1) ^= 1;
+  }
+
   // The stack-check rule: the windows hold its result.
   {
     constexpr std::array<uint8_t, 16> before = {0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x64,
@@ -1535,7 +1550,7 @@ int wmain(int argc, wchar_t** argv) {
   std::printf("  hooks: the test's copy\n");
   write_game();
   for (const Site& site : SITES) {
-    if (site.kind == SITE_PATCH) continue;
+    if (site.kind == SITE_PATCH || site.kind == SITE_CHECK) continue;
     AppliedSite applied;
     const Refusal refusal =
         ((site.kind == SITE_MID)

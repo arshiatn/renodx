@@ -344,8 +344,9 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
     if (check.refusal == REFUSAL_NONE) {
       originals[site.label] = applied_sites[index].original;
       block.rows_applied |= RowBit(row);
-      // A patch site that was only checked is in too (the game-start count is the sites in), with its own words.
-      if (site.kind == SITE_PATCH && !size_rewritten && cascade_number == nullptr) {
+      // A patch site that was only checked is in too (the game-start count is the sites in), with its own words; a
+      // check site is only ever checked.
+      if ((site.kind == SITE_PATCH || site.kind == SITE_CHECK) && !size_rewritten && cascade_number == nullptr) {
         loader->log("renodx_attila64: site %s %#x: applied (game's bytes kept)", LABEL_WORDS[site.label], site.address);
       } else {
         loader->log("renodx_attila64: site %s %#x: applied", LABEL_WORDS[site.label], site.address);
@@ -443,7 +444,7 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
       }
     }
   }
-  // A row is on only when all of its sites are. A patch site or a hand-made stub's site that went in before a later
+  // A row is on only when all of its sites are. A patch, check or hand-made stub's site that went in before a later
   // site of its row failed comes out again (the stub's code stays, unused; the loader has no call to give it back); when
   // the loader cannot put its bytes back, the row stays refused and its log line names the site.
   // A hook cannot come out (a mid-function site is left in like one; no row has one beside another site): a refused
@@ -453,7 +454,7 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
   block.rows_applied &= ~block.rows_refused;
   for (size_t index = 0; index < SITES.size(); ++index) {
     const Site& site = SITES[index];
-    if ((site.kind != SITE_PATCH && site.kind != SITE_RAW_STUB) || !applied_sites[index].applied
+    if ((site.kind != SITE_PATCH && site.kind != SITE_CHECK && site.kind != SITE_RAW_STUB) || !applied_sites[index].applied
         || (block.rows_refused & RowBit(static_cast<Row>(site.row))) == 0) {
       continue;
     }
