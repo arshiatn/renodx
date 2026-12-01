@@ -22089,7 +22089,13 @@ heading text are in HANDOFF_ARCHIVE.md)
           ku0a_ MUST 1, 3, 5, 6, 7, 10, 11 FIXED; 2 partly (k_judge2 scene rule), 4 partly, 8 code ok, 9 partly. Clean: K3
           closed form (7.5e-8), k1h all-EXACT justified, control power, RR jitter sign, DLAA reset BOILs, job hygiene.
           Coord rulings (unified_pt.md addendum 12-01b): U2 BUILT then one all-views FULL-plan U0b; both controls RR_RESET;
-          D1 pow overage information only. u0a1b_ round 3 (A-C + SHOULDs, then U2) + u0a2b_ round 3 (D, E + SHOULDs) RUNNING.
+          D1 pow overage information only. u0a1b_ round 3 (A-C + SHOULDs, then U2) RUNNING.
+          [x] u0a2b_ round 3 DONE: stand-in truth refused everywhere + incomplete dumps refused; truth SE < 0.1 x A/A band rule;
+          truth==0 bleed rows per arm; both must-BOIL controls RR_RESET, jitter_sign = 3-run info cell (never VOID); full plan
+          scope all (U0b 249 runs, 38.4 GB, ~62 GPU min); domain_check re-pinned fd5230ca, HOLDS 31 / 31, pow ruling written;
+          u0_plan.py pinned + plan.tsv sha checked; metrics after lock release; F_new repeated. Rules shas u0_verdict 8348eb10,
+          k_table 63d83724, u0_plan a04c6d09. Self-tests 37 / 11 / 17. Dry runs refuse on harness drift (w10c 5DAC633E on disk vs
+          B497EA8C pinned) -> re-pin after u0a1b_'s final shas. Asked u0a1b_ for HARNESS_RR_JITTER_TOLD=0 / snapped (info arms).
           [x] u0a2b_ DONE (~30 min CPU, scratch\u0a2b_\handback.md; u0a2_ unchanged): all 9 items. MUST 11 iq_spatial v2 fresh
           seeds 9000-9007 4K PASS 79 / 79 (pinned b10129fd first; max z 2.36, no RESOLUTION clause needed). MUST 5 domain_check
           w10 replica HOLDS 0 ulp D1 / D2 / D3 on grey + 8 saturated ramps; round-1 replica 10-62 % off (control). MUST 6 one
