@@ -22020,6 +22020,15 @@ heading text are in HANDOFF_ARCHIVE.md)
           FABLE lcr READY for ATN's PowerShell: run_api_job.ps1 -Jobs lcr (Fable 5.2 xHigh, cap $60, out D:\RenoDX_api\api_lcr;
           brief tools\tw\api_jobs\briefs\lcr.md = Rev 2 lcr_critic.md + 12-01 paths / facts; runner backup
           run_api_job.ps1.before_lcr, parse 0 errors, rest identical). After it: Fable designs per its package list.
+          [x] ATN 12-01 03:4x unified PT: Q1 / Q2 / Q3 / Q5 = coord suggestions (YES); Q4: U0 GPU jobs may run TWO at a time
+          (no shared files / outputs; GB line before each) -> sent to upt29_.
+          ATN 03:4x: 'we gave a lot of fixes to the perffix (caesar) guy ... are those in his newest version? ... should I run
+          the fable critic already?' Coord check: bench ran PerfFix 7.5 (local src shared\version.h 750); GitHub
+          JSa25/AttilaCPUPerfFix HEAD = 7.7.1 (11-30; 7.7 'Rebuilt from scratch', 'works with the newest 64-bit Attila'; 7.6 /
+          7.6.1 = Mod Manager). 7.7.1 64bit\src\passes.c: render-loop prefetch STILL 12 loops incl. 'anim' 0x3416D50 i+8 (= OUR
+          11-15 note-1 site, which pfp_ finds looks ADDED on 64-bit) + soldiers i+4; main.c: no exit-crash PIN (our 11-24
+          package item). pfv_ (Opus High, read only) RUNNING: every 11-15 / 11-24 item IN / NOT IN / CHANGED in 7.7.1 + what
+          moves our numbers + a gap line -> folded into the lcr brief BEFORE ATN runs it (coord: hold lcr until then).
           lr14_ DONE 01:3x (lastride\analysis\lr14_ours_rt_addon.md; ms/f LR1 / LR4 / LR3, LR2 = LR1 +-10 % est.): (1) object
           motion 1.25 / 0.04 / 0.03 (U1 / U1b, gate fired; AA cost, LR4 / LR3 ran AntiAliasing 0 -> LR4->LR1 delta = RT + AA). (2) RT
           capture 1.20 (0.45 us x 2,465 a frame; 41 % in d3d11; NEW fix: short-key lookup before the per-slot GetDesc dynamic test
