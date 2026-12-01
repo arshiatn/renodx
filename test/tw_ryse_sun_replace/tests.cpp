@@ -1,4 +1,4 @@
-// Ryse's Rays Replace Shadow Maps (rysesonofrome/contact_shadows.hpp) on WARP, with the add-on's built csos: the light
+// Ryse's Rays Replace Shadow Maps (rysesonofrome/contact_shadows.hpp) on the GPU, with the add-on's built csos: the light
 // list's sun found by 0x52C5E001, then contact_shadows::Apply's draws into the shadow mask array (RGBA8, two slices,
 // every channel holding the game's values): rt_sun_keep (x 0 in the sun's channels, x 1 elsewhere) and 0x52C5E003 (the
 // rays' shadow, max) with the contact march off as under the rays. Checked, for the sun in slice 0's G, A, R + B:
@@ -19,6 +19,8 @@
 #include <fstream>
 #include <iterator>
 #include <vector>
+
+#include "../tw_device.hpp"
 
 using Microsoft::WRL::ComPtr;
 
@@ -73,9 +75,9 @@ int main(int argc, char** argv) {
   const auto keep_code = ReadFile(embed / "rt_sun_keep.cso");
   ComPtr<ID3D11Device> device;
   ComPtr<ID3D11DeviceContext> context;
-  if (FAILED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, device.GetAddressOf(), nullptr,
+  if (FAILED(D3D11CreateDevice(tw_test::Adapter().Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, device.GetAddressOf(), nullptr,
                                context.GetAddressOf()))) {
-    std::printf("no WARP device\n");
+    std::printf("no device\n");
     return 2;
   }
   ComPtr<ID3D11ComputeShader> find_sun;

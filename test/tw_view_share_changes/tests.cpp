@@ -3,7 +3,7 @@
 // differ, each game's settings as its add-on installs them (whole textures, viewport chains, target sizes, its
 // RENDER_SCALE_READS region slots). G20: the contact march's texel addresses, a uv projected back from a rebuilt NDC, the
 // water's refraction distortion.
-// For each changed shader, on WARP (a W x H view; 33%: the view top-left of a 3W x 3H target, cb12 1/3):
+// For each changed shader, on the GPU (a W x H view; 33%: the view top-left of a 3W x 3H target, cb12 1/3):
 // 1. 100%: the new patch with cb12 unbound gives the game's bits.
 // 2. The runtime's patches on top (screen_space_shadows' Patch / PatchAmbient on the sun and forward rows, water_effects'
 //    caustics / absorption / scale line on the water rows) take the new code as they took the old (same steps), and at 100%
@@ -39,6 +39,7 @@
 #include <string>
 #include <vector>
 
+#include "../tw_device.hpp"
 #include "ambient_patch.h"
 
 using Microsoft::WRL::ComPtr;
@@ -199,7 +200,7 @@ struct Result {
   bool made = false;
 };
 
-// One pixel shader's WARP frame: its bindings and inputs from its reflection.
+// One pixel shader's frame: its bindings and inputs from its reflection.
 struct Frame {
   std::vector<D3D11_SHADER_INPUT_BIND_DESC> binds;
   std::vector<std::string> names;
@@ -418,7 +419,7 @@ static void Disassemble(const char* what, const std::vector<uint8_t>& code) {
 int main(int argc, char** argv) {
   if (argc < 3) return 2;
   const std::filesystem::path repo = argv[1], dumps = argv[2];
-  if (FAILED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, &device, nullptr, &context))) return 1;
+  if (FAILED(D3D11CreateDevice(tw_test::Adapter().Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, &device, nullptr, &context))) return 1;
   D3D11_SAMPLER_DESC sampler_desc = {.Filter = D3D11_FILTER_MIN_MAG_MIP_POINT, .AddressU = D3D11_TEXTURE_ADDRESS_CLAMP,
                                      .AddressV = D3D11_TEXTURE_ADDRESS_CLAMP, .AddressW = D3D11_TEXTURE_ADDRESS_CLAMP, .MaxLOD = D3D11_FLOAT32_MAX};
   device->CreateSamplerState(&sampler_desc, &point_clamp);

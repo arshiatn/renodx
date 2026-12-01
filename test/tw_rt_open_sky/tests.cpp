@@ -1,5 +1,5 @@
 // The helper's rays on surfaces nothing stands over and on the sky (reference suite step 0, review I5 and I4; DEBUG44 (d)),
-// on WARP: its own shaders (dlaa_helper/rt_path.cs_6_5.hlsl and rt_fog.cs_6_5.hlsl compiled as build.ps1 compiles them)
+// on the GPU: its own shaders (dlaa_helper/rt_path.cs_6_5.hlsl and rt_fog.cs_6_5.hlsl compiled as build.ps1 compiles them)
 // over planes in a scene of their own.
 // 1. Specular occlusion (ReflectPixel, -D REFLECT, Specular Occlusion without reflections: every roughness) on an open
 //    ground plane, per roughness and view (n.v), with both lobes (ReflectAlpha; PATH_SQUARED_LOBE). Today: the share of
@@ -41,6 +41,8 @@
 #include <map>
 #include <string>
 #include <vector>
+
+#include "../tw_device.hpp"
 
 using Microsoft::WRL::ComPtr;
 
@@ -132,13 +134,11 @@ int main(int argc, char** argv) {
   ComPtr<IDxcIncludeHandler> includes;
   CHECK(SUCCEEDED(utils->CreateDefaultIncludeHandler(&includes)));
 
-  // WARP with inline ray tracing.
-  ComPtr<IDXGIFactory4> factory;
-  CHECK(SUCCEEDED(CreateDXGIFactory1(IID_PPV_ARGS(&factory))));
-  ComPtr<IDXGIAdapter> warp;
-  CHECK(SUCCEEDED(factory->EnumWarpAdapter(IID_PPV_ARGS(&warp))));
+  // The GPU with inline ray tracing. A null adapter fails here: D3D12CreateDevice(nullptr) would take the default one.
+  const ComPtr<IDXGIAdapter1> adapter = tw_test::Adapter();
+  CHECK(adapter != nullptr);
   ComPtr<ID3D12Device5> device;
-  CHECK(SUCCEEDED(D3D12CreateDevice(warp.Get(), D3D_FEATURE_LEVEL_12_1, IID_PPV_ARGS(&device))));
+  CHECK(SUCCEEDED(D3D12CreateDevice(adapter.Get(), D3D_FEATURE_LEVEL_12_1, IID_PPV_ARGS(&device))));
   D3D12_FEATURE_DATA_D3D12_OPTIONS5 options5 = {};
   CHECK(SUCCEEDED(device->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS5, &options5, sizeof(options5))));
   CHECK(options5.RaytracingTier >= D3D12_RAYTRACING_TIER_1_1);

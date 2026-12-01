@@ -13,7 +13,10 @@
 # only: the embedded shaders' HLSL sources (the embeds are built from them) never appear in it.
 # x86 in a worktree: build32\twattila.include may be a junction to build\twattila.include (d1_1129's: the embeds are the
 # same bytes); remove it as a link alone (cmd /c rmdir) before any recursive delete there.
+# -Lock: a shared ticket of tools/tw's GPU lock while replay.exe runs (another lock file; '' = the default gpu_job.lock
+# ticket); none with -Warp (or RENODX_TW_TEST_WARP=1). -NoLock: the caller already holds the GPU lock.
 param([ValidateSet('x86', 'amd64')][string]$Architecture = 'amd64', [switch]$Warp, [string[]]$Arguments, [switch]$BuildOnly,
+      [string]$Lock = '', [switch]$NoLock,
       [ValidateScript({ $_ -ge 2 -and $_ -le 20 -and $_ % 2 -eq 0 })][int]$RaceSlots = 16,
       [string]$Out = 'C:\Users\arshi\.claude\projects\D--Dev-renodx\tools\tw\testbin\scratch\d11i_\replay')
 $ErrorActionPreference = 'Stop'
@@ -81,5 +84,23 @@ if ($BuildOnly) { exit 0 }
 if (-not $Arguments) { $Arguments = @('--self-test', (Join-Path $build 'self_test')) }
 if ($Warp) { $Arguments += '--warp' }
 if ($Arguments[0] -ne '--profile') { $Arguments += @('--race-map', $csos) }
-& $exe @Arguments
-exit $LASTEXITCODE
+$lockModule = Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\lab\GpuLock.psm1'
+$record = $null
+if ($Warp -or $env:RENODX_TW_TEST_WARP -eq '1') {
+  'The WARP run: no lock.'
+} elseif ($NoLock) {
+  'The GPU run under the caller''s lock (-NoLock).'
+} elseif (Test-Path -LiteralPath $lockModule) {
+  Import-Module $lockModule -Force
+  # -SettleS 0: the settle only re-checks against takers that skip the queue; a shared correctness run need not wait.
+  $record = Enter-GpuLock -Script $PSCommandPath -Note 'tw_d3d11_replay (GPU)' -Kind shared -SettleS 0 -Lock $Lock
+} else {
+  "No $lockModule`: the GPU run without the lock."
+}
+try {
+  & $exe @Arguments
+  $exitCode = $LASTEXITCODE
+} finally {
+  if ($record) { Exit-GpuLock -Record $record -Lock $Lock }
+}
+exit $exitCode

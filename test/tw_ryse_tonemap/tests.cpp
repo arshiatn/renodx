@@ -1,4 +1,4 @@
-// Ryse's tonemap00 (HDRFinalPass, 0xB9B672AA) on WARP: Rendering Mode SDR (the add-on's built shader, hdr 0) against the
+// Ryse's tonemap00 (HDRFinalPass, 0xB9B672AA) on the GPU: Rendering Mode SDR (the add-on's built shader, hdr 0) against the
 // game's own bytes over an exposure ramp of grey and coloured rows, with the same constants and textures: the SDR encode
 // (Hable, sRGB, the sun shafts' screen, the 16^3 colour chart) must be the game's. Control: HDR (Extended) on the same
 // inputs must differ (else the test could not see a change). Then PsychoV35 against the game below white (grey, chroma):
@@ -22,6 +22,7 @@
 #include <iterator>
 #include <vector>
 
+#include "../tw_device.hpp"
 #include "src/games/rysesonofrome/shared.h"
 
 using Microsoft::WRL::ComPtr;
@@ -125,9 +126,9 @@ int main(int argc, char** argv) {
 
   ComPtr<ID3D11Device> device;
   ComPtr<ID3D11DeviceContext> context;
-  if (FAILED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, device.GetAddressOf(), nullptr,
+  if (FAILED(D3D11CreateDevice(tw_test::Adapter().Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, device.GetAddressOf(), nullptr,
                                context.GetAddressOf()))) {
-    std::printf("no WARP device\n");
+    std::printf("no device\n");
     return 2;
   }
   ComPtr<ID3DBlob> vertex_code;

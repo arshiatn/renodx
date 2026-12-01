@@ -1,4 +1,4 @@
-// Troy's replaced shaders (src/games/twtroy/shaders) against the game's on WARP.
+// Troy's replaced shaders (src/games/twtroy/shaders) against the game's on the GPU.
 // tests.exe <the game's dumped csos> <the add-on's built csos (build\twtroy.include\embed)>
 // 1. Fog Strength: battlefog00 / 01 (the battle fog 018FED0C and its MSAA twin D9A3B04F, 4 samples) and their shader
 //    model 4.1 twins battlefog02 / 03 (4ED4200E, 78E00DBB: feature level 10.1 devices) with the camera and
@@ -36,6 +36,7 @@
 #include <string>
 #include <vector>
 
+#include "../tw_device.hpp"
 #include "../../src/games/twtroy/shared.h"
 #include "../../src/games/twtroy/vfx_brightness.hpp"
 #include "../../src/games/twtroy/rt_outside_view_colour_world_uv_gs.h"
@@ -827,7 +828,7 @@ static void TestVfxBrightness(const std::string& game_folder) {
     CHECK(placed && instructions == before[1], "%s: instructions: the game's and '%s' after the colour's movc, before the fog test",
           name, mad.c_str());
 
-    // On WARP: a grid of quads over random interpolants (each quad its own emitter), every resource the shader binds random.
+    // On the GPU: a grid of quads over random interpolants (each quad its own emitter), every resource the shader binds random.
     ComPtr<ID3D11ShaderReflection> reflection;
     CHECK(SUCCEEDED(D3DReflect(game.data(), game.size(), IID_PPV_ARGS(&reflection))), "%s: reflection", name);
     if (reflection == nullptr) continue;
@@ -856,8 +857,8 @@ static void TestVfxBrightness(const std::string& game_folder) {
     device->CreateVertexShader(vs->GetBufferPointer(), vs->GetBufferSize(), nullptr, &vertex_shader);
     ComPtr<ID3D11PixelShader> game_shader;
     ComPtr<ID3D11PixelShader> patched_shader;
-    CHECK(SUCCEEDED(device->CreatePixelShader(game.data(), game.size(), nullptr, &game_shader)), "%s: the game's on WARP", name);
-    CHECK(SUCCEEDED(device->CreatePixelShader(patched.data(), patched.size(), nullptr, &patched_shader)), "%s: patched on WARP", name);
+    CHECK(SUCCEEDED(device->CreatePixelShader(game.data(), game.size(), nullptr, &game_shader)), "%s: the game's on the device", name);
+    CHECK(SUCCEEDED(device->CreatePixelShader(patched.data(), patched.size(), nullptr, &patched_shader)), "%s: patched on the device", name);
     if (game_shader == nullptr || patched_shader == nullptr) continue;
 
     uint32_t seed = hash;
@@ -991,13 +992,13 @@ int main(int argc, char** argv) {
     return 2;
   }
   const D3D_FEATURE_LEVEL level = D3D_FEATURE_LEVEL_11_0;
-  if (FAILED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0, &level, 1, D3D11_SDK_VERSION, &device, nullptr, &context))) {
-    std::printf("no WARP device\n");
+  if (FAILED(D3D11CreateDevice(tw_test::Adapter().Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, &level, 1, D3D11_SDK_VERSION, &device, nullptr, &context))) {
+    std::printf("no device\n");
     return 1;
   }
   UINT quality = 0;
   device->CheckMultisampleQualityLevels(DXGI_FORMAT_R32G32B32A32_FLOAT, SAMPLES, &quality);
-  CHECK(quality > 0, "WARP without %u samples of R32G32B32A32_FLOAT", SAMPLES);
+  CHECK(quality > 0, "The device without %u samples of R32G32B32A32_FLOAT", SAMPLES);
   const auto vs = CompileSource(
       "float4 main(uint id : SV_VertexID) : SV_Position {\n"
       "  const float2 uv = float2((id << 1) & 2, id & 2);\n"

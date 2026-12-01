@@ -213,6 +213,7 @@
 #include <string>
 #include <vector>
 
+#include "../tw_device.hpp"
 #include "ambient_patch.h"
 // The add-on's settings buffer (b13) as the shaders read it; Warhammer II's (part 25) in wh2.
 #include "../../src/games/twwarhammer/shared.h"
@@ -4394,7 +4395,9 @@ int main(int argc, char** argv) {
     std::printf("tests <repo root> <the game's shader dump folder> <Warhammer II's shader dump folder>\n");
     return 2;
   }
-  if (FAILED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, device.GetAddressOf(), nullptr,
+  // WARP until R-607-F3: on the 5090 Modded Auto Exposure off (96BCFCBB, A50883CE) is not the game's bits (the luma
+  // pass's sum 032E7E9B against WARP's 005CB956); the rest the same as on WARP (wg4_ 12-01).
+  if (FAILED(D3D11CreateDevice(tw_test::Adapter(/*warp=*/true).Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, device.GetAddressOf(), nullptr,
                                context.GetAddressOf()))) {
     return 2;
   }

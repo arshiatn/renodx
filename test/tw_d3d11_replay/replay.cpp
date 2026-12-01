@@ -77,6 +77,7 @@
 #include <nvapi.h>
 #include <NvApiDriverSettings.h>
 #endif
+#include "../tw_device.hpp"
 #include "src/games/twattila/ao_filter.hpp"
 #include "src/games/twattila/ao_pass.hpp"
 #include "src/games/twattila/light_bounce.hpp"
@@ -2927,7 +2928,7 @@ int main(int argc, char** argv) {
   }
   warp_device = warp;
   constexpr D3D_FEATURE_LEVEL LEVEL = D3D_FEATURE_LEVEL_11_0;
-  if (FAILED(D3D11CreateDevice(nullptr, warp ? D3D_DRIVER_TYPE_WARP : D3D_DRIVER_TYPE_HARDWARE, nullptr, 0, &LEVEL, 1, D3D11_SDK_VERSION,
+  if (FAILED(D3D11CreateDevice(tw_test::Adapter(warp).Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, &LEVEL, 1, D3D11_SDK_VERSION,
                                device.GetAddressOf(), nullptr, context.GetAddressOf()))) {
     std::printf("no D3D11 device\n");
     return 2;

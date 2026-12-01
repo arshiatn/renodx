@@ -45,6 +45,7 @@
 #include <string>
 #include <vector>
 
+#include "../tw_device.hpp"
 #include "../../src/games/twwarhammer3/shared.h"
 
 using Microsoft::WRL::ComPtr;
@@ -1344,8 +1345,11 @@ int main(int argc, char** argv) {
     std::printf("usage: tests <the game's csos> <the add-on's built csos> [<the older build's csos>]\n");
     return 2;
   }
-  if (FAILED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, &device, nullptr, &context))) {
-    std::printf("no WARP device\n");
+  // WARP until R-607-F2: on the 5090 the game's point shadow shaders with a lit map are not their twins' bits
+  // (B2453C88 8752 values apart, 1315B4F2 8107, BE7249F1 8846, EE766574 8199; ours traced + reached 1.5e-05
+  // from B2453C88's twin); WARP gives 0 (wg4_ 12-01).
+  if (FAILED(D3D11CreateDevice(tw_test::Adapter(/*warp=*/true).Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, &device, nullptr, &context))) {
+    std::printf("no device\n");
     return 2;
   }
   for (const char* spec : {"03298FD5", "1C3500F0:TEXCOORD:1", "70F4C9F9"}) TestCaster(argv[1], spec);

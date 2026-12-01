@@ -1,5 +1,5 @@
 // Warhammer III's GPU-culled grass for the rays (twattila/rt_core.hpp CaptureIndirect, Settings::indirect_counts_later: its
-// Grass Without Waiting row) on WARP, through the addon's own CaptureIndirect and Capture over a stand-in for the game's
+// Grass Without Waiting row) on the GPU, through the addon's own CaptureIndirect and Capture over a stand-in for the game's
 // indirect draws: a compute pass writes each frame's numbers into a DRAWINDIRECT_ARGS buffer after GPU work that takes a
 // while (a compute loop). Two draws: draw 0 always drawn (index 36 x instances 100 + the frame), draw 1 empty every third
 // frame (else instances 1000 + the frame). Each draw's numbers reach Capture, whose "left out" line (a point-list topology
@@ -22,6 +22,7 @@
 #include <mutex>
 #include <string>
 #include <vector>
+#include "../tw_device.hpp"
 #include "src/games/twattila/rt_scene.hpp"
 #include "test/tw_particle_history/mock_reshade.hpp"
 
@@ -57,7 +58,7 @@ int main(int argc, char** argv) {
   const UINT load = (argc > 1) ? static_cast<UINT>(std::atoi(argv[1])) : 3u;
   mock::Device device;
   ComPtr<ID3D11DeviceContext> context;
-  if (FAILED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, device.native.GetAddressOf(), nullptr,
+  if (FAILED(D3D11CreateDevice(tw_test::Adapter().Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, device.native.GetAddressOf(), nullptr,
                                context.GetAddressOf()))) {
     return 2;
   }

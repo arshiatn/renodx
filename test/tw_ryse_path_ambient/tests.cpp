@@ -1,4 +1,4 @@
-// Ryse's Path-Traced Ambient (rysesonofrome/ray_tracing.hpp) on WARP.
+// Ryse's Path-Traced Ambient (rysesonofrome/ray_tracing.hpp) on the GPU.
 // 1. The tiled lighting (the game's cs 0x897232B5 and the add-on's raised one, tiled_lights_cs.h) with only probe lights
 //    (lightType 1) and the probes' reflections black (t33 cubes, t6 reflections): with the game's diffuse probes (t34) the
 //    scene is lit, with the add-on's black cube (one layer) at t34 it is black, u1 and u2 alike: the diffuse probes are
@@ -39,6 +39,7 @@
 #include <iterator>
 #include <vector>
 
+#include "../tw_device.hpp"
 #include "src/games/rysesonofrome/shared.h"
 #include "src/games/rysesonofrome/tiled_lights_cs.h"
 
@@ -345,9 +346,9 @@ int main(int argc, char** argv) {
     return 2;
   }
   const D3D_FEATURE_LEVEL level = D3D_FEATURE_LEVEL_11_0;
-  if (FAILED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0, &level, 1, D3D11_SDK_VERSION, device.GetAddressOf(), nullptr,
+  if (FAILED(D3D11CreateDevice(tw_test::Adapter().Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, &level, 1, D3D11_SDK_VERSION, device.GetAddressOf(), nullptr,
                                context.GetAddressOf()))) {
-    std::printf("no WARP device\n");
+    std::printf("no device\n");
     return 2;
   }
   ComPtr<ID3D11ComputeShader> game_lighting;
