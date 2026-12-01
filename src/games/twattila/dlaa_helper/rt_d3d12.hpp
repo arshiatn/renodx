@@ -5109,10 +5109,18 @@ class RtScene12 {
   static constexpr uint32_t CLUSTER_ROOM = 32768;  // Mega Geometry's room for a frame's clusters at first (~300 MB)
   static constexpr uint32_t CLUSTER_STEP = 8192;   // its runs grow in steps of this
   // The set's opening (PKG-F F3): its first this many requests with clusters since Open, grown in or not (ours: the first
-  // trace requests may hold only units, the compact draws come when their sets are sent; h5_'s harness S1 grew its room
-  // for 80,000 clusters at the log's request 4 (own_value_ + 1), after an opening ended by the first request without a
-  // growth; counted from the last growth instead, a room growing in steps kept the opening open, kh5_'s M1).
-  static constexpr uint32_t ROOM_OPENING_REQUESTS = 120;
+  // trace requests may hold only units, the compact draws come when their sets are sent; the harness's compact stress
+  // grew its room for 80,000 clusters at the log's request 4 (own_value_ + 1), after an opening ended by the first
+  // request without a growth; counted from the last growth instead, a room growing in steps kept the opening open).
+  // RENODX_TW_TEST_ROOM_OPENING=<requests> (GPU harness): a shorter opening, so a test's growths come after it.
+  static uint32_t RoomOpeningRequests() {
+    static const uint32_t requests = [] {
+      std::array<wchar_t, 16> value = {};
+      const bool set = GetEnvironmentVariableW(L"RENODX_TW_TEST_ROOM_OPENING", value.data(), static_cast<DWORD>(value.size())) != 0;
+      return set ? std::max(static_cast<uint32_t>(_wtoi(value.data())), 1u) : 120u;
+    }();
+    return requests;
+  }
   // Compact draws (v16): their cluster sets' pool (bytes, in 16-byte units; past it a word the compact pass may read),
   // a slot's upload buffer for its draws' table (four uint4 each: rt_compact.cs_6_5.hlsl), then its new sets' data.
   static constexpr uint32_t SET_POOL_BYTES = 64u << 20;
@@ -6005,13 +6013,13 @@ class RtScene12 {
     return static_cast<uint32_t>((std::max(tiles, have) - have + POOL_HEAP_TILES - 1) / POOL_HEAP_TILES);
   }
 
-  // The tiles MapPools maps for a region (PoolRegionIndex) up to `end` (bytes from its base): from the first past its
-  // mapped prefix to the end in steps of POOL_MAP_STEP_BYTES (a growing share, units coming into view, maps every few
-  // requests, not each one); none when the prefix reaches `end`.
   struct PoolTileRun {
     uint32_t first = 0;  // in the buffer
     uint32_t tiles = 0;
   };
+  // The tiles MapPools maps for a region (PoolRegionIndex) up to `end` (bytes from its base): from the first past its
+  // mapped prefix to the end in steps of POOL_MAP_STEP_BYTES (a growing share, units coming into view, maps every few
+  // requests, not each one); none when the prefix reaches `end`.
   PoolTileRun PoolTilesFor(size_t index, uint64_t end) const {
     const PoolRegion& region = pool_regions_[index];
     assert(end <= region.room);
@@ -7910,11 +7918,12 @@ class RtScene12 {
     // PKG-F F3 step 3: in the set's opening a reserved room grows inside the request, before anything that reads its
     // layout is recorded, its tiles mapped at once (a wait for heaps is allowed there: pkgf_design 5): nothing is left out
     // (the 11-01 battle start). After it a growth maps inside the request only when the made heaps cover its tiles and
-    // the heap MapPools keeps ahead, mapping only (kh5_'s S5, the coordinator's choice 12-01: no CreateHeap inside a
-    // request after the opening, so no new hitch class); else it is left to the worker (one line a request). Not with a
-    // committed room (its buffers would change under work already recorded).
-    const bool room_opening = tiled_pools_ && room_requests_ < ROOM_OPENING_REQUESTS;
-    bool room_grows_now = tiled_pools_ && clusters_;  // false once this request left a growth to the worker
+    // the heap MapPools keeps ahead, mapping only (no CreateHeap inside a request after the opening, so no new hitch
+    // class); else it is left to the worker (one line a request). Not with a committed room (its buffers would change
+    // under work already recorded).
+    const bool room_opening = tiled_pools_ && room_requests_ < RoomOpeningRequests();
+    // False once this request left a growth to the worker or a growth failed (no second try: each may make heaps and wait).
+    bool room_grows_now = tiled_pools_ && clusters_;
     const auto grow_now = [&](uint32_t templated, uint32_t built) {
       ClusterRoom made;
       if (!SizeClusterRoom(templated + built, built, &made)) {
@@ -7936,6 +7945,7 @@ class RtScene12 {
                                    (room_opening ? "the set's opening" : "after the opening, heaps already made"),
                                    own_value_ + 1, mapping.count()));
       } else {
+        room_grows_now = false;
         clusters_tier_below();
       }
     };
@@ -8501,6 +8511,12 @@ class RtScene12 {
             list->BuildRaytracingAccelerationStructure(&build, 0, nullptr);
           }
           list->ResourceBarrier(1, &uav_barrier);
+          // One line a device: the first bake's micromaps built (proof for the harness, the tally needs Log Details).
+          if (!micromaps_said_) {
+            micromaps_said_ = true;
+            slow_report_ += std::format("{}[TW ray tracing] Micromaps: the first bake's arrays built at request {} ({} arrays).",
+                                        (slow_report_.empty() ? "" : "\n"), own_value_ + 1, array_builds.size());
+          }
         } else if (!array_builds.empty()) {
           std::erase_if(micromap_arrays, [](const MicromapArray& made) { return made.array.Get() != nullptr; });
         }
@@ -8803,10 +8819,10 @@ class RtScene12 {
           const uint32_t templated_room = cluster_room_ - built_limit_;
           grow_now(templated_room, std::min(grown(built_limit_, built_wanted), cluster_limit_ - templated_room));
         }
-        // The set's ROOM_OPENING_REQUESTS-th request with clusters ends its opening (PKG-F F0: one line).
-        if (tiled_pools_ && room_requests_ < ROOM_OPENING_REQUESTS) {
+        // The set's RoomOpeningRequests()-th request with clusters ends its opening (PKG-F F0: one line).
+        if (tiled_pools_ && room_requests_ < RoomOpeningRequests()) {
           ++room_requests_;
-          if (room_requests_ == ROOM_OPENING_REQUESTS) {
+          if (room_requests_ == RoomOpeningRequests()) {
             slow_report_ += std::format("{}[TW ray tracing] Mega Geometry: the set's opening ended at request {}, its {}th "
                                         "with clusters (a room grows on the worker now, or inside a request from heaps "
                                         "already made).",
@@ -9530,6 +9546,11 @@ class RtScene12 {
         list->ResourceBarrier(1, &to_copy);
         ptlas_current_ = 1 - ptlas_current_;
         ptlas_ = next;
+        if (!ptlas_built_) {
+          // One line a device: the scene traced through the partitioned TLAS (proof for the harness).
+          slow_report_ += std::format("{}[TW ray tracing] Partitioned TLAS: first built at request {} ({} instances, {} written).",
+                                      (slow_report_.empty() ? "" : "\n"), own_value_ + 1, instance_count, write_count);
+        }
         ptlas_built_ = true;
       }
     }
@@ -12040,6 +12061,7 @@ class RtScene12 {
   bool cluster_micromaps_ = false;  // Mega Geometry's operations allow micromaps (grass sets' templates)
   uint64_t set_generation_ = 0;
   uint64_t micromap_logged_ = 0;                 // that line's time (GetTickCount64)
+  bool micromaps_said_ = false;                  // the first bake's line
   // The bakes' finest micromap levels: grass's, leaves' (the player's RENODX_TW_PLAY_MICROMAP_LEVEL and
   // RENODX_TW_PLAY_LEAF_MICROMAP_LEVEL set them for its bakes, LoadRecordingState).
   int grass_micromap_level_ = GRASS_MICROMAP_LEVEL;
@@ -12096,7 +12118,7 @@ class RtScene12 {
   uint32_t built_limit_ = MAX_CLUSTERS;    // of the room built from triangles (the rest instantiated from templates)
   uint64_t cluster_bytes_ = 0;             // the room's CLASes, cluster BLAS, scratch and arguments (the status)
   std::array<uint64_t, 4 + CLUSTER_BLASES> cluster_room_bytes_ = {};  // each of its buffers' (ClusterRoom::bytes)
-  // The requests with clusters since Open (up to ROOM_OPENING_REQUESTS): under it (the set's opening) a reserved room
+  // The requests with clusters since Open (up to RoomOpeningRequests()): under it (the set's opening) a reserved room
   // grows before the request's build, heaps made there if needed (PKG-F F3 step 3).
   uint32_t room_requests_ = 0;
   uint32_t cluster_reserved_ = 0;  // reserved: the limit the room's buffers hold (Initialize's cluster_limit_)
