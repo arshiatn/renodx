@@ -42,6 +42,7 @@
 
 #include "../../mods/shader.hpp"
 #include "../../mods/swapchain.hpp"
+#include "../../utils/detour.hpp"
 #include "../../utils/float16.hpp"
 #include "../../utils/path.hpp"
 #include "../../utils/platform.hpp"
@@ -68,6 +69,7 @@
 #include "./light_bounce.hpp"
 #include "./lighting_settings.hpp"
 #include "./module_version.hpp"
+#include "./native_hook_lifetime.hpp"
 #include "./particle_layer.hpp"
 #include "./pass_timing.hpp"
 #include "./rt_scene.hpp"
@@ -4310,6 +4312,49 @@ void DetachAddon() {
   attached = false;
 }
 
+// The port never releases its D3D11 device, so ReShade never unloads the add-on (AddonUninit) when the game quits:
+// OnExitProcess runs it on entry to ExitProcess, while the other threads still run and the loader lock is not held.
+// ExitProcess ends those threads first and then sends DLL_PROCESS_DETACH under the loader lock, where Microsoft's DllMain
+// rules forbid this work (waits for threads, calls into other modules; DllMain / Dynamic-Link Library Best Practices).
+// Without decltype: clang keeps ExitProcess's noreturn in the type, which OnExitProcess (it returns from AddonUninit) lacks.
+void(WINAPI* exit_process)(UINT) = &ExitProcess;
+std::vector<renodx::utils::detour::Function> exit_hooks;
+tw::native_hooks::Lifetime exit_hook_lifetime;
+
+}  // namespace
+
+extern "C" __declspec(dllexport) void AddonUninit(HMODULE addon_module, HMODULE) {
+  if constexpr (ATTILA64) {
+    // From OnExitProcess too: its call goes to ExitProcess itself then (Detours sets exit_process back).
+    try {
+      exit_hook_lifetime.Uninstall(&exit_hooks);
+    } catch (const std::exception& error) {
+      renodx::utils::log::e("[Total War] 64-bit Attila: the exit hook could not be removed; add-on retained until process exit: ", error.what());
+    }
+  }
+  DetachAddon();
+  twattila::dlaa_bridge::Shutdown();
+  if (addon_registered) {
+    reshade::unregister_addon(addon_module);
+    addon_registered = false;
+  }
+}
+
+namespace {
+
+// On the frame thread (or before any frame) the unload runs as ReShade's would on it: no present in flight. Another thread's
+// exit leaves the add-on to Windows (as before).
+void WINAPI OnExitProcess(UINT exit_code) {
+  const uint32_t frame_thread = twattila::device_loss::present_thread.load(std::memory_order_relaxed);
+  if (frame_thread == 0 || frame_thread == GetCurrentThreadId()) {
+    renodx::utils::log::i(std::format("[Total War] 64-bit Attila: the game exits (code {}) with its D3D11 device: the add-on unloads here.", exit_code));
+    AddonUninit(addon_module_handle, nullptr);
+  } else {
+    renodx::utils::log::w("[Total War] 64-bit Attila: the game exits on another thread than the frame thread: the add-on stays loaded.");
+  }
+  exit_process(exit_code);
+}
+
 }  // namespace
 
 extern "C" __declspec(dllexport) bool AddonInit(HMODULE addon_module, HMODULE) {
@@ -4319,16 +4364,20 @@ extern "C" __declspec(dllexport) bool AddonInit(HMODULE addon_module, HMODULE) {
     addon_registered = true;
   }
 
-  return AttachAddon();
-}
-
-extern "C" __declspec(dllexport) void AddonUninit(HMODULE addon_module, HMODULE) {
-  DetachAddon();
-  twattila::dlaa_bridge::Shutdown();
-  if (addon_registered) {
-    reshade::unregister_addon(addon_module);
-    addon_registered = false;
+  if (!AttachAddon()) return false;
+  if constexpr (ATTILA64) {
+    // Nothing runs ExitProcess while the game starts or plays (CALLER_GUARANTEES_QUIESCENCE).
+    if (exit_hooks.empty()) {
+      exit_hooks.emplace_back(&exit_process, &OnExitProcess, renodx::utils::detour::ThreadPolicy::CALLER_GUARANTEES_QUIESCENCE);
+      try {
+        exit_hook_lifetime.Install(exit_hooks);
+      } catch (const std::exception& error) {
+        exit_hooks.clear();
+        renodx::utils::log::w("[Total War] 64-bit Attila: the exit hook could not be installed (the add-on stays loaded at exit): ", error.what());
+      }
+    }
   }
+  return true;
 }
 
 BOOL APIENTRY DllMain(HMODULE h_module, DWORD fdw_reason, LPVOID lpv_reserved) {
