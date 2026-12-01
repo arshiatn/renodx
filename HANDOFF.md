@@ -21941,7 +21941,7 @@ heading text are in HANDOFF_ARCHIVE.md)
           'stream_particles || census', u2 counters, bindings restored, DO_NOT_WAIT read-back, one log line a census. Weight sums =
           two-word carry (2^-12 m^2; 64 B buffer vs 16+16 MB records). G0 byte-equal: Attila rt_smoke.h + smoke_map_list.h, Rome II
           smoke_map_list.h. Add-on amd64 ef2b6009 (61 warnings, none in new code). 3 declared deviations (3 #if blocks, emitters
-          >= 512 split, bool + out slice). 23 min / 90. kq5c_ DONE 02:2x: GO, 0 MUST / 0 SHOULD, 8 NITs (scratch\kq5c_eview.md;
+          >= 512 split, bool + out slice). 23 min / 90. kq5c_ DONE 02:2x: GO, 0 MUST / 0 SHOULD, 8 NITs (scratch\kq5c_\review.md;
           unset inert, b3 / u2 restored, carry exact < 2^53, eligible == wanted exact, G0 re-proven incl. vs 11-17 embeds; note:
           'behaviours copied yes' = first particle draw's cb3 only, same assumption as smoke_map_list). fq5c_ DONE 03:1x: GO, no
           MUST / code SHOULD; reading SHOULDs for the runs: (1) census clock starts at the first present (menu) -> screenshot on the
@@ -21977,6 +21977,14 @@ heading text are in HANDOFF_ARCHIVE.md)
           0 / 0 / 2, self-test 10 cases pass; cleanup block untested by dry runs. sq5r_ Round 2 GO (finally order, owner-text
           lock release safe; nit: guard $dirsPkg too). Q5 census night1 + Tiber STARTED 02:4x (logs coord_\q5_night1_1201.txt,
           q5_fog_1201.txt; job takes the GPU lock, fresh backup inside).
+          Q5 CENSUS RAN 01:32-01:39 (both exit 0, ATN's 17 files restored + every hash as before, locks released; runs in
+          q5r_\runs\20261201_013241_night1 / _013615_fog): night1 12 / 12 VALID, 1349 weather (snow) particles ELIGIBLE over
+          12 frames (e.g. 3/12 snow 247 eligible, 165 m^2; 12/12 snow 669, 1368 m^2; up to 15 % of eligible) -> DECISION: FIX
+          (weather reaches rt_smoke's quads -> always-on rt_smoke fix: shared weather test + cb3 copy whenever rt_smoke runs).
+          Tiber 10 / 12 valid, weather 0 (no fog there; the 2 invalid = sun not proven). No snow / fog replays needed from
+          ATN. Side: Sol's loader writes used_mods_64.txt into the game folder each start (moved out by the job). [ ] q5f_
+          (Opus High) builds the fix -> key -> Sonnet -> merge (bug fix = always on); [ ] fallback raws ~60 MB / run: delete
+          on ATN's OK.
           lr14_ DONE 01:3x (lastride\analysis\lr14_ours_rt_addon.md; ms/f LR1 / LR4 / LR3, LR2 = LR1 +-10 % est.): (1) object
           motion 1.25 / 0.04 / 0.03 (U1 / U1b, gate fired; AA cost, LR4 / LR3 ran AntiAliasing 0 -> LR4->LR1 delta = RT + AA). (2) RT
           capture 1.20 (0.45 us x 2,465 a frame; 41 % in d3d11; NEW fix: short-key lookup before the per-slot GetDesc dynamic test
