@@ -1181,6 +1181,16 @@
           (1) HARNESS_RELEASE 4K with RR: longest answer < 25 ms (was 52-60) + removal / switching_removal / release_* /
           leaf_storm / fg_bridge_test; (2) A32 under Nsight 3 arms (default / SERIAL / SERIAL RR off) commit peak + 5 min
           no Nsight flat private bytes; (3) HARNESS_DUMP 0 / 288 changed vs atn-mods. [ ] key + Sonnet final -> merge.
+        - [~] bf2_ R-200 on bf2_1201 (pushed, NOT merged; WH2 addon64 770b72a5, WH1 ea19348f; tw_psychov35 PASS x86 +
+          amd64): r1 root cause = when our hook can't run, hdr_to_screen reads the game's b4 = WH2's `fog` cbuffer
+          (density c0.x passes brightness==0, height read as burn) -> wrong per-map response. a4654ef06 (r1 + r2, bug
+          fixes, always on): 32 B copy tagged WH2_TONE_MAPPING_COPY_TAG at c1.x, shader uses it only when tagged, else
+          Musa's own; state under shared_mutex keeps its device, destroy_device releases only its copy, one warning on a
+          failed create. dd703a040 r5 rename; be2f7d362 r6 test (untagged b4 = Musa's own bit for bit). r3 NOT done:
+          design gives 2 options (0.25 knot / continuity fit) without a pick -> [ ] designer pick + WARP fits, would ship
+          Experimental Off. r4 stays an ATN question. [ ] NEEDS A RUN: WH2 PsychoV35 fog battle at burn 0.05 / 0.1 (per-map
+          look applies), SDR <-> V35 switch mid-battle, Alt+Enter / resolution change (no crash, no copy warning).
+          [ ] key + Sonnet final -> merge.
         - [ ] u0j_ (Opus xHigh) judging U0a groups A-F + furnace-escape lead (read only).
 ## Working with ATN
 - Very short answers, short code comments. Deliver changed files as a zip in `C:\Users\arshi\Downloads` (game folder
