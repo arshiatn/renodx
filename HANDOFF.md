@@ -1290,6 +1290,17 @@
           raw-bit compare (optional). Overlap: only bf5_1201 in test/tw_psychov35/tests.cpp, other hunks, merge-tree clean either
           order. [ ] DELETE OFFER: scratch\bf2_\build_log.txt 3.46 GB (failed first build's log) after the verdict (ATN's word).
           Plan: NIT fixes + Sonnet final batched after all keys return (merges wait for tonight's runs anyway).
+        - [x] kbf3_ KEY bf3_1201 (3fb3fae07) = MERGE WITH NITS, gated by its run. MUST none. Other games: same key ({texture,
+          nullptr, 0, 0} = old texture-only key; alpha_scale_slot set only in Tales' SceneDraw) and same bytes (fxc dump: old
+          code + one if_nz cb0[0].w block, skipped when component 0); only change = unordered -> std::map (eviction tie order,
+          contents equal). [ ] SHOULD: rt_core.hpp:1609 slice keyed by material buffer -> one texture x many material instances
+          = many slices (256 slices, 3600 frames) -> if the run shows near 256, apply the factor per capture or key by the
+          factor's value. [ ] NITs: rt_core.hpp:2498 / :2500 braces; rt_atlas.cs_5_0.hlsl:29 'per texel'; :31 copy only the 4
+          bytes of that component (dp4 lets inf / NaN in other components zero the slice); tests/atlas_scale.cpp:130 lock copy(0)
+          == quantised raw alpha. Merge: overlap ONLY a2c_1201 in rt_core.hpp (one conflict at the Capture known-mesh block:
+          keep both) -> merge a2c_ first, then bf3_ after its run. [ ] Run checks: build32 of one 32-bit rt_core user (Shogun 2 /
+          R.U.S.E.); Tales RT in the Helper cut-outs match in-process; ~5 min densest foliage: 'atlas slices' well under 256 vs
+          atn-mods; no new 'left out' lines.
 ## Working with ATN
 - Very short answers, short code comments. Deliver changed files as a zip in `C:\Users\arshi\Downloads` (game folder
   at the zip root). Never push upstream. ATN tests in game and sends `ReShade.log` (next to `Ryse.exe`).
