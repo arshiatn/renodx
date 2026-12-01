@@ -21778,6 +21778,14 @@ heading text are in HANDOFF_ARCHIVE.md)
           (rt_path.hlsli:667-671) -> REFLECT_NO_COLOR bit. Addenda PASTED by coord into api_res_rtrefl\design.md (rev 4) +
           plan_1117\designs\unified_pt.md. Step 2 design-ready; BUILD waits ('ports wait' + decision 2; rebases on U5a's
           ReflectPixel, unified PT NOT STARTED). krr4_ (Opus xHigh key of rev 4) RUNNING. R1-R4 captures don't block.
+          krr4_ DONE 02:2x (scratch\krr4_eview.md): GO WITH CHANGES, 3 MUST / 6 SHOULD / 6 NIT. P1 / P2 / P3 / P5 / P6 confirmed
+          in code. M1 lane history pair goes stale at shorelines (ghosting) -> lane filter invalidates meta at non-lane pixels
+          (~0.02 ms 4K), no lane history without Softer Water. M2 cache-fill rule unscoped -> can lock the bounce out / deadlock
+          -> only the surfaces request changes it (leave the fill when light_frame_ + 1 == frame), drop light_fill_frame_ (also
+          unified_pt.md:2973). M3 trace_taken_frame_ never bootstraps -> extra 0.15 ms copy every frame incl. Attila -> copy_kept
+          via surfaces_frame_. S1 read new bits only on reflections requests from v33; S2 P4 re-run must not flip parity /
+          stamps; S3 recorder rows; S4 history reset spelled out; S5 U5a / U5b reservoirs follow P4; S6 one H1 0 MB arm.
+          NIT: unified_pt.md:840 VERSION 33 now -> mode bump v34. rr1_ RESUMED to fold all into rev 4b (coord pastes).
           lr10_ DONE 01:1x (lastride\analysis\lr10_buildings.md; LR2 cells 'pending', fill commands at the end): B1 NEW BUG: our
           ROW_GRASS hook sits at the shared rigid instance-add entry (0x33f3e00), so building / lite-building / prop / siege models
           also get model_lods::Scale x16 (Grass Detail Distance 4, default) - 32-bit OnDrawScrub same scope; CPU 0.11-0.13 ms/f
