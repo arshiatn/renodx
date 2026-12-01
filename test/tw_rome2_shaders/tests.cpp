@@ -3,22 +3,22 @@
 // (waterreflection00) and the ambient occlusion's resolve 1ED22F9C (ssao01, part 3), the build
 // before this change and the one after it (run.ps1 compiles both with the build's flags), drawn as the game draws it: a
 // full-screen quad over the reflection target (half the display) at the render scale's viewport, its TEXCOORD0 the
-// viewport's 0 - 1 (helper_quad_vs), the display-size depth at t1, the scene copy at t0 (drawn whole), the water's height
-// map at t2 (water on a checker of 8 m tiles). A synthetic camera 40 m above a lake at y 0 with its bed at y -2 and a
-// wall 300 m ahead (150 m tall, 300 m wide); point samplers.
-// Paths: the game's march (Reflection Method Game's), the hierarchical march (its min pyramid at t10), the rays' reflection
-// (t47 at the render size, b10's x 1).
+// viewport's 0 - 1 (helper_quad_vs), the display-size depth at t1, the scene copy at t0 (drawn whole), the water's
+// height map at t2 (water on a checker of 8 m tiles). A synthetic camera 40 m above a lake at y 0 with its bed at y -2
+// and a wall 300 m ahead (150 m tall, 300 m wide); point samplers.
+// Paths: the game's march (Reflection Method Game's), the hierarchical march (its min pyramid at t10), the rays'
+// reflection (t47 at the render size, b10's x 1).
 // 1. 100% (b12 unbound), Reflection Quality 1: after = before, bit for bit, every path. CONTROLs Quality 2 and 0.25
 //    (the game's march) differ.
-// 2. 50%: the display 2x, the depth's view in its top-left (the rest 1, far), the scene copy and target 2x, the viewport
-//    the render's half, b12 (0.5, 0.5, 0.5, 0.5): after's view = after at 100% (game's march and rays bit for bit, the
-//    hierarchical march allowed a few pixels: its pyramid has one level more). CONTROLs: before at 50%, after at 50% with
-//    b12 unbound.
-// 3. The game's HBAO resolve (ssao01, the replacement's game's code) over a 64 x 64 view of a bumpy depth (view depth 4 -
-//    6 m through an identity inv_projection, the game's 4 directions x 4 steps, radius 4 m, a random jitter texture): with
-//    rt_ambient_alone 0 after = before, bit for bit; with 1 (the rays' AO or the paths' in place of the game's, rt_scene
-//    multiplying the traced visibility in after the pass) every channel of every pixel 1. CONTROL: before occludes (some
-//    pixels below 1).
+// 2. 50%: the display 2x, the depth's view in its top-left (the rest 1, far), the scene copy and target 2x, the
+//    viewport the render's half, b12 (0.5, 0.5, 0.5, 0.5): after's view = after at 100% (game's march and rays bit for
+//    bit, the hierarchical march allowed a few pixels: its pyramid has one level more). CONTROLs: before at 50%, after
+//    at 50% with b12 unbound.
+// 3. The game's HBAO resolve (ssao01, the replacement's game's code) over a 4K view of a bumpy depth (its 64 x 64 grid
+//    in screen fractions; view depth 4 - 6 m through an identity inv_projection, the game's 4 directions x 4 steps,
+//    radius 4 m, a random jitter texture): with rt_ambient_alone 0 after = before, bit for bit; with 1 (the rays' AO or
+//    the paths' in place of the game's, rt_scene multiplying the traced visibility in after the pass) every channel of
+//    every pixel 1. CONTROL: before occludes (some pixels below 1).
 #include <windows.h>
 #include <d3d11.h>
 #include <d3dcompiler.h>
@@ -127,7 +127,8 @@ static Camera MakeCamera() {
   for (auto& c : x) c /= xl;
   const std::array<double, 3> y = {f[1] * x[2] - f[2] * x[1], f[2] * x[0] - f[0] * x[2], f[0] * x[1] - f[1] * x[0]};
   const auto dot = [&](const std::array<double, 3>& a) { return a[0] * eye[0] + a[1] * eye[1] + a[2] * eye[2]; };
-  const Matrix view = {{{x[0], x[1], x[2], -dot(x)}, {y[0], y[1], y[2], -dot(y)}, {f[0], f[1], f[2], -dot(f)}, {0, 0, 0, 1}}};
+  const Matrix view = {
+      {{x[0], x[1], x[2], -dot(x)}, {y[0], y[1], y[2], -dot(y)}, {f[0], f[1], f[2], -dot(f)}, {0, 0, 0, 1}}};
   const double sy = 1.0 / std::tan(0.5 * 0.9);
   const double sx = sy * HEIGHT / WIDTH;
   const double q = FAR_Z / (FAR_Z - NEAR_Z);
@@ -166,7 +167,9 @@ static std::vector<char> ReadFile(const std::string& path) {
 static ComPtr<ID3D11Buffer> ConstantBuffer(const void* data, UINT size) {
   std::vector<char> padded((size + 15) & ~15u, 0);
   std::memcpy(padded.data(), data, size);
-  const D3D11_BUFFER_DESC desc = {.ByteWidth = static_cast<UINT>(padded.size()), .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_CONSTANT_BUFFER};
+  const D3D11_BUFFER_DESC desc = {.ByteWidth = static_cast<UINT>(padded.size()),
+                                  .Usage = D3D11_USAGE_DEFAULT,
+                                  .BindFlags = D3D11_BIND_CONSTANT_BUFFER};
   const D3D11_SUBRESOURCE_DATA initial = {.pSysMem = padded.data()};
   ComPtr<ID3D11Buffer> buffer;
   device->CreateBuffer(&desc, &initial, &buffer);
@@ -174,14 +177,16 @@ static ComPtr<ID3D11Buffer> ConstantBuffer(const void* data, UINT size) {
 }
 
 // A float4 (or, `single`, R32 with a min-mip chain: the hierarchical march's pyramid) texture's view from texels.
-static ComPtr<ID3D11ShaderResourceView> View(UINT width, UINT height, const std::vector<std::array<float, 4>>& texels, bool pyramid = false) {
+static ComPtr<ID3D11ShaderResourceView> View(UINT width, UINT height, const std::vector<std::array<float, 4>>& texels,
+                                             bool pyramid = false) {
   UINT levels = 1;
   if (pyramid) {
     while ((std::max(width, height) >> levels) != 0) ++levels;
   }
   const D3D11_TEXTURE2D_DESC desc = {.Width = width, .Height = height, .MipLevels = levels, .ArraySize = 1,
-                                     .Format = pyramid ? DXGI_FORMAT_R32_FLOAT : DXGI_FORMAT_R32G32B32A32_FLOAT, .SampleDesc = {1, 0},
-                                     .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_SHADER_RESOURCE};
+                                     .Format = pyramid ? DXGI_FORMAT_R32_FLOAT : DXGI_FORMAT_R32G32B32A32_FLOAT,
+                                     .SampleDesc = {1, 0}, .Usage = D3D11_USAGE_DEFAULT,
+                                     .BindFlags = D3D11_BIND_SHADER_RESOURCE};
   std::vector<std::vector<float>> data(levels);
   std::vector<D3D11_SUBRESOURCE_DATA> initial(levels);
   UINT w = width;
@@ -226,9 +231,10 @@ enum class Path { GAME, HIERARCHICAL, RAYS };
 static ComPtr<ID3D11VertexShader> quad;
 static ComPtr<ID3D11SamplerState> point_clamp;
 
-// The shader's output over its view: `scale` 1 (100%) or 2 (50%: the display, depth, scene copy and target 2x, the view in
-// their top-left); `share` b12's value (null: unbound).
-static std::vector<std::array<float, 4>> Run(const std::vector<char>& cso, Path path, UINT scale, const float* share, float quality) {
+// The shader's output over its view: `scale` 1 (100%) or 2 (50%: the display, depth, scene copy and target 2x, the view
+// in their top-left); `share` b12's value (null: unbound).
+static std::vector<std::array<float, 4>> Run(const std::vector<char>& cso, Path path, UINT scale, const float* share,
+                                             float quality) {
   ComPtr<ID3D11PixelShader> shader;
   CHECK(SUCCEEDED(device->CreatePixelShader(cso.data(), cso.size(), nullptr, &shader)), "the reflection shader");
   if (!shader) return {};
@@ -238,7 +244,9 @@ static std::vector<std::array<float, 4>> Run(const std::vector<char>& cso, Path 
   const UINT dh = HEIGHT * scale;
   std::vector<std::array<float, 4>> depth(size_t{dw} * dh, {1.f, 0.f, 0.f, 0.f});
   for (UINT y = 0; y < HEIGHT; ++y) {
-    for (UINT x = 0; x < WIDTH; ++x) depth[size_t{y} * dw + x] = {SceneDepth(camera, x, y, WIDTH, HEIGHT), 0.f, 0.f, 0.f};
+    for (UINT x = 0; x < WIDTH; ++x) {
+      depth[size_t{y} * dw + x] = {SceneDepth(camera, x, y, WIDTH, HEIGHT), 0.f, 0.f, 0.f};
+    }
   }
   // The scene copy (half the display, drawn whole): a pattern of the 100% copy's texels, each 2 x 2 at 50%.
   const UINT cw = dw / 2;
@@ -294,8 +302,9 @@ static std::vector<std::array<float, 4>> Run(const std::vector<char>& cso, Path 
   const auto share_buffer = (share != nullptr) ? ConstantBuffer(share, 16) : nullptr;
   const auto injection_buffer = ConstantBuffer(&injection, sizeof(injection));
 
-  const D3D11_TEXTURE2D_DESC target_desc = {.Width = cw, .Height = ch, .MipLevels = 1, .ArraySize = 1, .Format = DXGI_FORMAT_R32G32B32A32_FLOAT,
-                                            .SampleDesc = {1, 0}, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_RENDER_TARGET};
+  const D3D11_TEXTURE2D_DESC target_desc = {.Width = cw, .Height = ch, .MipLevels = 1, .ArraySize = 1,
+                                            .Format = DXGI_FORMAT_R32G32B32A32_FLOAT, .SampleDesc = {1, 0},
+                                            .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_RENDER_TARGET};
   ComPtr<ID3D11Texture2D> target;
   device->CreateTexture2D(&target_desc, nullptr, &target);
   ComPtr<ID3D11RenderTargetView> target_view;
@@ -337,14 +346,16 @@ static std::vector<std::array<float, 4>> Run(const std::vector<char>& cso, Path 
   context->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &mapped);
   std::vector<std::array<float, 4>> view(size_t{WIDTH / 2} * (HEIGHT / 2));
   for (UINT y = 0; y < HEIGHT / 2; ++y) {
-    std::memcpy(&view[size_t{y} * (WIDTH / 2)], static_cast<const char*>(mapped.pData) + size_t{y} * mapped.RowPitch, (WIDTH / 2) * 16);
+    std::memcpy(&view[size_t{y} * (WIDTH / 2)], static_cast<const char*>(mapped.pData) + size_t{y} * mapped.RowPitch,
+                (WIDTH / 2) * 16);
   }
   context->Unmap(staging.Get(), 0);
   return view;
 }
 
 // Pixels whose four values differ in any bit; `drawn`: those the shader wrote (not discarded) in `a`.
-static int Differ(const std::vector<std::array<float, 4>>& a, const std::vector<std::array<float, 4>>& b, int* drawn = nullptr) {
+static int Differ(const std::vector<std::array<float, 4>>& a, const std::vector<std::array<float, 4>>& b,
+                  int* drawn = nullptr) {
   int count = 0;
   if (drawn != nullptr) *drawn = 0;
   for (size_t i = 0; i < a.size() && i < b.size(); ++i) {
@@ -356,44 +367,49 @@ static int Differ(const std::vector<std::array<float, 4>>& a, const std::vector<
 
 // Part 3: the HBAO resolve's bytes (`code`) over the view, shader_injection's rt_ambient_alone `alone`.
 static std::vector<std::array<float, 4>> RunAmbient(const std::vector<char>& code, float alone) {
-  constexpr UINT SIZE = 64;
+  constexpr UINT AO_WIDTH = 3840;
+  constexpr UINT AO_HEIGHT = 2160;
+  constexpr UINT GRID = 64;  // the bumps' grid: in screen fractions
   ComPtr<ID3D11PixelShader> shader;
   if (FAILED(device->CreatePixelShader(code.data(), code.size(), nullptr, &shader))) return {};
   // camera_VS_PS: inv_projection (c17-c20) identity, so the view depth is the texture's x; g_screen_size (c27).
   std::array<float, 35 * 4> camera = {};
   for (int row = 0; row < 4; ++row) camera[(17 + row) * 4 + row] = 1.f;
-  camera[27 * 4 + 0] = SIZE;
-  camera[27 * 4 + 1] = SIZE;
-  camera[27 * 4 + 2] = 1.f / SIZE;
-  camera[27 * 4 + 3] = 1.f / SIZE;
-  camera[29 * 4 + 0] = SIZE;
-  camera[29 * 4 + 1] = SIZE;
-  // ssao_resolve_PS: steps, directions, radius, angle bias; attenuation, contrast, AO resolution; fov, strength, minimum,
-  // jitter resolution.
-  const std::array<float, 12> resolve = {4.f, 4.f, 4.f, 0.1f, 1.f, 1.f, SIZE, SIZE, 1.f, 1.f, 0.f, 4.f};
+  camera[27 * 4 + 0] = AO_WIDTH;
+  camera[27 * 4 + 1] = AO_HEIGHT;
+  camera[27 * 4 + 2] = 1.f / AO_WIDTH;
+  camera[27 * 4 + 3] = 1.f / AO_HEIGHT;
+  camera[29 * 4 + 0] = AO_WIDTH;
+  camera[29 * 4 + 1] = AO_HEIGHT;
+  // ssao_resolve_PS: steps, directions, radius, angle bias; attenuation, contrast, AO resolution; fov, strength,
+  // minimum, jitter resolution.
+  const std::array<float, 12> resolve = {4.f, 4.f, 4.f, 0.1f, 1.f, 1.f, AO_WIDTH, AO_HEIGHT, 1.f, 1.f, 0.f, 4.f};
   ShaderInjectData injection = {};
   injection.rt_ambient_alone = alone;
   const auto camera_buffer = ConstantBuffer(camera.data(), sizeof(camera));
   const auto resolve_buffer = ConstantBuffer(resolve.data(), sizeof(resolve));
   const auto injection_buffer = ConstantBuffer(&injection, sizeof(injection));
-  std::vector<std::array<float, 4>> depth(size_t{SIZE} * SIZE);
+  std::vector<std::array<float, 4>> depth(size_t{AO_WIDTH} * AO_HEIGHT);
   std::vector<std::array<float, 4>> jitter(16);
   uint32_t seed = 12345u;
   const auto random = [&seed] {
     seed = seed * 1664525u + 1013904223u;
     return static_cast<float>(seed >> 8) / 16777216.f;
   };
-  for (UINT y = 0; y < SIZE; ++y) {
-    for (UINT x = 0; x < SIZE; ++x) {
-      const float bump = ((x / 8 + y / 8) % 2 == 0) ? 0.f : 1.5f;
-      depth[size_t{y} * SIZE + x] = {4.f + bump + 0.5f * std::sin(0.3f * x), 0.f, 0.f, 0.f};
+  for (UINT y = 0; y < AO_HEIGHT; ++y) {
+    for (UINT x = 0; x < AO_WIDTH; ++x) {
+      const UINT grid_x = x * GRID / AO_WIDTH, grid_y = y * GRID / AO_HEIGHT;
+      const float bump = ((grid_x / 8 + grid_y / 8) % 2 == 0) ? 0.f : 1.5f;
+      depth[size_t{y} * AO_WIDTH + x] = {4.f + bump + 0.5f * std::sin(0.3f * static_cast<float>(x * GRID) / AO_WIDTH),
+                                         0.f, 0.f, 0.f};
     }
   }
   for (auto& texel : jitter) texel = {random(), random(), random(), random()};
-  const auto depth_view = View(SIZE, SIZE, depth);
+  const auto depth_view = View(AO_WIDTH, AO_HEIGHT, depth);
   const auto jitter_view = View(4, 4, jitter);
-  const D3D11_TEXTURE2D_DESC target_desc = {.Width = SIZE, .Height = SIZE, .MipLevels = 1, .ArraySize = 1, .Format = DXGI_FORMAT_R32G32B32A32_FLOAT,
-                                            .SampleDesc = {1, 0}, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_RENDER_TARGET};
+  const D3D11_TEXTURE2D_DESC target_desc = {.Width = AO_WIDTH, .Height = AO_HEIGHT, .MipLevels = 1, .ArraySize = 1,
+                                            .Format = DXGI_FORMAT_R32G32B32A32_FLOAT, .SampleDesc = {1, 0},
+                                            .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_RENDER_TARGET};
   ComPtr<ID3D11Texture2D> target;
   device->CreateTexture2D(&target_desc, nullptr, &target);
   ComPtr<ID3D11RenderTargetView> target_view;
@@ -402,7 +418,7 @@ static std::vector<std::array<float, 4>> RunAmbient(const std::vector<char>& cod
   context->ClearState();
   context->ClearRenderTargetView(target_view.Get(), clear);
   context->OMSetRenderTargets(1, target_view.GetAddressOf(), nullptr);
-  const D3D11_VIEWPORT viewport = {.Width = SIZE, .Height = SIZE, .MaxDepth = 1.f};
+  const D3D11_VIEWPORT viewport = {.Width = AO_WIDTH, .Height = AO_HEIGHT, .MaxDepth = 1.f};
   context->RSSetViewports(1, &viewport);
   context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
   context->VSSetShader(quad.Get(), nullptr, 0);
@@ -425,9 +441,10 @@ static std::vector<std::array<float, 4>> RunAmbient(const std::vector<char>& cod
   context->CopyResource(staging.Get(), target.Get());
   D3D11_MAPPED_SUBRESOURCE mapped = {};
   context->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &mapped);
-  std::vector<std::array<float, 4>> view(size_t{SIZE} * SIZE);
-  for (UINT y = 0; y < SIZE; ++y) {
-    std::memcpy(&view[size_t{y} * SIZE], static_cast<const char*>(mapped.pData) + size_t{y} * mapped.RowPitch, SIZE * 16);
+  std::vector<std::array<float, 4>> view(size_t{AO_WIDTH} * AO_HEIGHT);
+  for (UINT y = 0; y < AO_HEIGHT; ++y) {
+    std::memcpy(&view[size_t{y} * AO_WIDTH], static_cast<const char*>(mapped.pData) + size_t{y} * mapped.RowPitch,
+                AO_WIDTH * 16);
   }
   context->Unmap(staging.Get(), 0);
   return view;
@@ -443,14 +460,20 @@ int main(int argc, char** argv) {
   const auto ambient_before = ReadFile(argv[3]);
   const auto ambient_after = ReadFile(argv[4]);
   const D3D_FEATURE_LEVEL level = D3D_FEATURE_LEVEL_11_0;
-  if (FAILED(D3D11CreateDevice(tw_test::Adapter().Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, &level, 1, D3D11_SDK_VERSION, &device, nullptr, &context))) return 1;
+  if (FAILED(D3D11CreateDevice(tw_test::Adapter().Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, &level, 1,
+                               D3D11_SDK_VERSION, &device, nullptr, &context))) {
+    return 1;
+  }
   // helper_quad_vs's: TEXCOORD0 the quad's 0 - 1 over the viewport (a full-screen triangle).
   const char* source =
       "struct O { float4 position : SV_Position; float2 uv : TEXCOORD0; };"
       "O main(uint id : SV_VertexID) { O o; o.uv = float2((id << 1) & 2, id & 2);"
       "o.position = float4(o.uv * float2(2, -2) + float2(-1, 1), 0, 1); return o; }";
   ComPtr<ID3DBlob> code;
-  if (FAILED(D3DCompile(source, std::strlen(source), nullptr, nullptr, nullptr, "main", "vs_5_0", 0, 0, &code, nullptr))) return 1;
+  if (FAILED(
+          D3DCompile(source, std::strlen(source), nullptr, nullptr, nullptr, "main", "vs_5_0", 0, 0, &code, nullptr))) {
+    return 1;
+  }
   device->CreateVertexShader(code->GetBufferPointer(), code->GetBufferSize(), nullptr, &quad);
   const D3D11_SAMPLER_DESC sampler = {.Filter = D3D11_FILTER_MIN_MAG_MIP_POINT, .AddressU = D3D11_TEXTURE_ADDRESS_CLAMP,
                                       .AddressV = D3D11_TEXTURE_ADDRESS_CLAMP, .AddressW = D3D11_TEXTURE_ADDRESS_CLAMP,
@@ -464,15 +487,18 @@ int main(int argc, char** argv) {
     int drawn = 0;
     const auto reference = Run(after, path, 1, nullptr, 1.f);
     const int same_100 = Differ(reference, Run(before, path, 1, nullptr, 1.f), &drawn);
-    std::printf("%s, 100%%: after vs before, %d of %zu pixels differ (%d reflected)\n", name, same_100, reference.size(), drawn);
+    std::printf("%s, 100%%: after vs before, %d of %zu pixels differ (%d reflected)\n", name, same_100,
+                reference.size(), drawn);
     CHECK(same_100 == 0 && drawn > 0, "%s at 100%%", name);
     const int at_50 = Differ(Run(after, path, 2, half, 1.f), reference);
     std::printf("%s, 50%%: after vs after at 100%%, %d differ\n", name, at_50);
-    CHECK(path == Path::HIERARCHICAL ? (at_50 >= 0 && at_50 <= static_cast<int>(reference.size()) / 50) : at_50 == 0, "%s at 50%%", name);
+    CHECK(path == Path::HIERARCHICAL ? (at_50 >= 0 && at_50 <= static_cast<int>(reference.size()) / 50) : at_50 == 0,
+          "%s at 50%%", name);
     const int before_50 = Differ(Run(before, path, 2, half, 1.f), reference);
     const int unbound_50 = Differ(Run(after, path, 2, nullptr, 1.f), reference);
     std::printf("%s, CONTROL 50%%: before %d differ, after with b12 unbound %d differ\n", name, before_50, unbound_50);
-    CHECK(before_50 > static_cast<int>(reference.size()) / 10 && unbound_50 > static_cast<int>(reference.size()) / 10, "%s CONTROL", name);
+    CHECK(before_50 > static_cast<int>(reference.size()) / 10 && unbound_50 > static_cast<int>(reference.size()) / 10,
+          "%s CONTROL", name);
   }
   // Reflection Quality: the game's march's hits move by less than a step (the same scene texel at most pixels). The
   // hierarchical march's step cap (32 at least) is never reached on this 128-pixel view: printed only.
@@ -480,7 +506,8 @@ int main(int argc, char** argv) {
     const auto game = Run(before, path, 1, nullptr, 1.f);
     const int quality_2 = Differ(Run(after, path, 1, nullptr, 2.f), game);
     const int quality_quarter = Differ(Run(after, path, 1, nullptr, 0.25f), game);
-    std::printf("%s, CONTROL Reflection Quality 2: %d differ, 0.25: %d differ\n", names[static_cast<int>(path)], quality_2, quality_quarter);
+    std::printf("%s, CONTROL Reflection Quality 2: %d differ, 0.25: %d differ\n", names[static_cast<int>(path)],
+                quality_2, quality_quarter);
     CHECK(path != Path::GAME || (quality_2 > 0 && quality_quarter > 0), "Reflection Quality");
   }
   // Part 3: the HBAO resolve under the rays' AO.
@@ -493,12 +520,14 @@ int main(int argc, char** argv) {
     for (const auto& texel : alone) open += (texel == std::array<float, 4>{1.f, 1.f, 1.f, 1.f}) ? 1 : 0;
     for (const auto& texel : game) occluded += (texel[0] < 1.f && texel[0] != SENTINEL) ? 1 : 0;
     const int differ = Differ(kept, game);
-    std::printf("HBAO resolve: rt_ambient_alone 0 after vs before, %d of %zu pixels differ; 1: %d of %zu every channel 1; CONTROL before "
-                "occludes %d (min %.4f)\n",
-                differ, game.size(), open, alone.size(), occluded,
-                game.empty() ? 0.f : (*std::ranges::min_element(game, {}, [](const auto& texel) { return texel[0]; }))[0]);
+    std::printf(
+        "HBAO resolve: rt_ambient_alone 0 after vs before, %d of %zu pixels differ; 1: %d of %zu every channel 1; "
+        "CONTROL before occludes %d (min %.4f)\n",
+        differ, game.size(), open, alone.size(), occluded,
+        game.empty() ? 0.f : (*std::ranges::min_element(game, {}, [](const auto& texel) { return texel[0]; }))[0]);
     CHECK(!game.empty() && differ == 0, "HBAO resolve: rt_ambient_alone 0 is the game's code");
-    CHECK(!alone.empty() && open == static_cast<int>(alone.size()), "HBAO resolve: rt_ambient_alone 1 leaves no AO of its own");
+    CHECK(!alone.empty() && open == static_cast<int>(alone.size()),
+          "HBAO resolve: rt_ambient_alone 1 leaves no AO of its own");
     CHECK(occluded > static_cast<int>(game.size()) / 10, "HBAO resolve CONTROL: the game's occludes");
   }
   std::printf(failures == 0 ? "PASS\n" : "FAILED (%d)\n", failures);

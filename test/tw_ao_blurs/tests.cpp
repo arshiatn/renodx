@@ -42,8 +42,8 @@ static int failures = 0;
     }                                                  \
   } while (false)
 
-constexpr UINT WIDTH = 256;  // the AO pass's (and the depth's) size; the blurs draw half of it
-constexpr UINT HEIGHT = 128;
+constexpr UINT WIDTH = 3840;  // the AO pass's (and the depth's) size, 4K; the blurs draw half of it
+constexpr UINT HEIGHT = 2160;
 
 static std::vector<char> ReadFile(const std::string& path) {
   std::ifstream file(path, std::ios::binary);
@@ -250,13 +250,14 @@ int main(int argc, char** argv) {
     return 2;
   }
   const D3D_FEATURE_LEVEL level = D3D_FEATURE_LEVEL_11_0;
-  // WARP until R-624: on the 5090 the game's blurs of white are not exactly 1 (R16F blur_y: 3332 of 8192 texels).
+  // WARP until R-624: on the 5090 the game's blurs of white are not exactly 1 (R16F blur_y: 3332 of 8192 texels at 128 x 64).
   if (FAILED(D3D11CreateDevice(tw_test::Adapter(/*warp=*/true).Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, &level, 1, D3D11_SDK_VERSION, device.GetAddressOf(), nullptr,
                                context.GetAddressOf()))) {
     std::printf("FAIL: no device\n");
     return 1;
   }
-  // The depth (non-linear, 0 near): 8 x 8 blocks of far and near surfaces, a sky (1) and texels at the near plane.
+  // The depth (non-linear, 0 near): 8 x 8 blocks (in pixels, as the blurs' taps) of far and near surfaces, a sky (1)
+  // and texels at the near plane.
   std::vector<float> depth(WIDTH * HEIGHT);
   std::vector<float> white(WIDTH * HEIGHT, 1.f);
   std::vector<float> shaded(WIDTH * HEIGHT);

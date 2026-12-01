@@ -2,10 +2,11 @@
 // Divinity 2's ao_exact_depth)
 // in every shader that has it, on the GPU: the built shaders against the builds before the change.
 // Per shader: its bindings from its source's reflection (compiled as the build compiles it; its code checked against
-// the built one's), every texture a smooth plane (four texels on one plane: the exact path's case; channel 0 the depth),
-// the other constant buffers an invertible pattern (1 on each register's diagonal, 0.25 elsewhere), the injection's
-// GT-VBAO on. Off (0): every output bit the build before's. CONTROL on (1): its outputs must differ (the row reaches the
-// shader and its sample path runs on this input). Printed beside: the first output's channel 0, before and on.
+// the built one's), every texture a smooth plane (four texels on one plane: the exact path's case; channel 0 the
+// depth), the other constant buffers an invertible pattern (1 on each register's diagonal, 0.25 elsewhere), the
+// injection's GT-VBAO on. Off (0): every output bit the build before's. CONTROL on (1): its outputs must differ (the
+// row reaches the shader and its sample path runs on this input). Printed beside: the first output's channel 0, before
+// and on.
 // tests.exe <repository> <before root> (the before root: a copy of each add-on's embed folder, <root>\<game>\*.cso)
 #include <windows.h>
 #include <d3d11.h>
@@ -36,8 +37,9 @@ using Microsoft::WRL::ComPtr;
 
 namespace {
 
-constexpr UINT WIDTH = 160;
-constexpr UINT HEIGHT = 90;
+// 4K (the cameras' screen sizes below: these numbers as text).
+constexpr UINT WIDTH = 3840;
+constexpr UINT HEIGHT = 2160;
 
 ComPtr<ID3D11Device> device;
 ComPtr<ID3D11DeviceContext> context;
@@ -53,24 +55,28 @@ struct Job {
 
 // Every injection's GT-VBAO on, where the game has the field; then each job's own.
 constexpr const char* DEFAULTS =
-    "ssao_mode=1 ao_method=1 ssao_strength=1 ssao_radius=1 ssao_thickness=0.1 ssao_quality=1 ssao_directions=1 ssao_scale=1";
+    "ssao_mode=1 ao_method=1 ssao_strength=1 ssao_radius=1 ssao_thickness=0.1 ssao_quality=1 ssao_directions=1 "
+    "ssao_scale=1";
 // R.U.S.E.'s ground march (vbao_settings): P00 / P11 / A / B as a 60-degree camera (depth = A + B / z, z 6-23 over the
 // planes), the radius 2 and thickness 0.5 world units, noise frame 0; options.x 1 (this march's occlusion).
-// Attila's camera_VS_PS / ssao_resolve_PS (bitmask_ssao.hlsli): the 160 x 90 view, a 60-degree field of view and
+// Attila's camera_VS_PS / ssao_resolve_PS (bitmask_ssao.hlsli): the WIDTH x HEIGHT view, a 60-degree field of view and
 // inv_projection's z / w columns (c19 / c20) as R.U.S.E.'s A / B.
 constexpr const char* ATTILA =
-    "g_screen_size=160,90,0.00625,0.0111111 g_viewport_dimensions=160,90,0.00625,0.0111111 g_vpos_texel_offset=0"
-    " g_AOResolution=160,90 g_VerticalFieldOfView=1.0472 inv_projection+32=0,0,0,-5,0,0,1,-1.00005";
+    "g_screen_size=3840,2160,0.000260416667,0.000462962963 g_viewport_dimensions=3840,2160,0.000260416667,0.000462962963"
+    " g_vpos_texel_offset=0"
+    " g_AOResolution=3840,2160 g_VerticalFieldOfView=1.0472 inv_projection+32=0,0,0,-5,0,0,1,-1.00005";
 // Shogun 2's sweep camera (ao_bitmask_collect): the view, inv_projection's four columns (x / y the field of view's).
 constexpr const char* SHOGUN2 =
-    "g_viewport_dimensions=160,90,0.00625,0.0111111 inv_projection=-5.13,0,0,0,0,-2.887,0,0,0,0,0,-5,0,0,1,-1.00005";
-// Divinity 2's ao_vbao (PerView, ao_settings): far 100 (the depth texture view z / 100: 20 - 75 m), P00 1, P11 1.7, radius
-// 1 m, thickness 0.1 m, 16 steps, 2 slices, no Auto Thickness, noise frame 0.
+    "g_viewport_dimensions=3840,2160,0.000260416667,0.000462962963 "
+    "inv_projection=-5.13,0,0,0,0,-2.887,0,0,0,0,0,-5,0,0,1,-1.00005";
+// Divinity 2's ao_vbao (PerView, ao_settings): far 100 (the depth texture view z / 100: 20 - 75 m), P00 1, P11 1.7,
+// radius 1 m, thickness 0.1 m, 16 steps, 2 slices, no Auto Thickness, noise frame 0.
 constexpr const char* DIVINITY2 =
-    "ao_view_info=100,0.1,160,90 ao_projection=1,0,0,0,0,1.7,0,0,0,0,1,0,0,0,1,0 ao_radius=1 ao_strength=1 ao_thickness=0.1"
+    "ao_view_info=100,0.1,3840,2160 ao_projection=1,0,0,0,0,1.7,0,0,0,0,1,0,0,0,1,0 ao_radius=1 ao_strength=1 "
+    "ao_thickness=0.1"
     " ao_steps=16 ao_slices=2 ao_auto_thickness=0 ao_frame=0";
 constexpr const char* RUSE =
-    "projection=1,1.7,1.00005,-5 size=160,90,0.00625,0.0111111 range=2,0.5,0,1 options=1,0,0,0";
+    "projection=1,1.7,1.00005,-5 size=3840,2160,0.000260416667,0.000462962963 range=2,0.5,0,1 options=1,0,0,0";
 
 constexpr std::array<Job, 32> JOBS = {{
     {"twattila", true, "ao_bitmask.ps_5_0.hlsl", "ao_bitmask", "ssao_exact_depth", ATTILA},
@@ -84,7 +90,8 @@ constexpr std::array<Job, 32> JOBS = {{
     {"twwarhammer2", false, "ao_bitmask_collect.cs_5_0.hlsl", "ao_bitmask_collect", "ssao_exact_depth", ""},
     {"twwarhammer3", false, "ao_bitmask_collect01.cs_5_0.hlsl", "ao_bitmask_collect01", "ssao_exact_depth", ""},
     {"twwarhammer3", false, "ao_bitmask_collect02.cs_5_0.hlsl", "ao_bitmask_collect02", "ssao_exact_depth", ""},
-    {"twshogun2completeedition", false, "ao_bitmask_collect.cs_5_0.hlsl", "ao_bitmask_collect", "ssao_exact_depth", SHOGUN2},
+    {"twshogun2completeedition", false, "ao_bitmask_collect.cs_5_0.hlsl", "ao_bitmask_collect", "ssao_exact_depth",
+     SHOGUN2},
     {"rysesonofrome", false, "shaders/ssdo00_0xD1106E8B.ps_5_0.hlsl", "0xD1106E8B", "ssao_exact_depth", ""},
     {"rysesonofrome", false, "shaders/ssdo01_0xC17645D2.ps_5_0.hlsl", "0xC17645D2", "ssao_exact_depth", ""},
     {"rysesonofrome", false, "shaders/ssdo02_0xA65B60AF.ps_5_0.hlsl", "0xA65B60AF", "ssao_exact_depth", ""},
@@ -181,7 +188,8 @@ struct Constants {
 };
 
 // `name[+bytes]` in every buffer: the buffer's index and the float's index, if found.
-std::optional<std::pair<size_t, size_t>> Find(ID3D11ShaderReflection* reflection, const std::vector<Constants>& buffers, std::string name) {
+std::optional<std::pair<size_t, size_t>> Find(ID3D11ShaderReflection* reflection, const std::vector<Constants>& buffers,
+                                              std::string name) {
   UINT extra = 0;
   if (const size_t plus = name.find('+'); plus != std::string::npos) {
     extra = static_cast<UINT>(std::atoi(name.c_str() + plus + 1));
@@ -224,7 +232,9 @@ bool Apply(ID3D11ShaderReflection* reflection, std::vector<Constants>* buffers, 
     auto& values = (*buffers)[found->first].values;
     std::istringstream numbers(item.substr(equals + 1));
     std::string number;
-    for (size_t i = found->second; std::getline(numbers, number, ',') && i < values.size(); ++i) values[i] = std::strtof(number.c_str(), nullptr);
+    for (size_t i = found->second; std::getline(numbers, number, ',') && i < values.size(); ++i) {
+      values[i] = std::strtof(number.c_str(), nullptr);
+    }
   }
   return true;
 }
@@ -264,7 +274,10 @@ std::vector<uint32_t> ReadBack(const Output& output) {
   } else {
     const UINT row = WIDTH * output.texel_bytes;
     words.resize(size_t{row} / 4 * HEIGHT);
-    for (UINT y = 0; y < HEIGHT; ++y) std::memcpy(words.data() + (size_t{y} * row / 4), static_cast<const char*>(mapped.pData) + (size_t{y} * mapped.RowPitch), row);
+    for (UINT y = 0; y < HEIGHT; ++y) {
+      std::memcpy(words.data() + (size_t{y} * row / 4),
+                  static_cast<const char*>(mapped.pData) + (size_t{y} * mapped.RowPitch), row);
+    }
   }
   context->Unmap(staging.Get(), 0);
   return words;
@@ -274,7 +287,9 @@ DXGI_FORMAT Format(D3D_RESOURCE_RETURN_TYPE type, UINT components) {
   const bool uint = type == D3D_RETURN_TYPE_UINT;
   const bool sint = type == D3D_RETURN_TYPE_SINT;
   if (components == 1) return uint ? DXGI_FORMAT_R32_UINT : (sint ? DXGI_FORMAT_R32_SINT : DXGI_FORMAT_R32_FLOAT);
-  if (components == 2) return uint ? DXGI_FORMAT_R32G32_UINT : (sint ? DXGI_FORMAT_R32G32_SINT : DXGI_FORMAT_R32G32_FLOAT);
+  if (components == 2) {
+    return uint ? DXGI_FORMAT_R32G32_UINT : (sint ? DXGI_FORMAT_R32G32_SINT : DXGI_FORMAT_R32G32_FLOAT);
+  }
   return uint ? DXGI_FORMAT_R32G32B32A32_UINT : (sint ? DXGI_FORMAT_R32G32B32A32_SINT : DXGI_FORMAT_R32G32B32A32_FLOAT);
 }
 
@@ -284,8 +299,8 @@ struct Result {
 };
 
 // One shader on the bindings `reflection` names, the injection's `toggle` at `value`.
-Result Run(const std::vector<char>& code, bool compute, ID3D11ShaderReflection* reflection, const std::vector<Constants>& base_buffers,
-           const std::pair<size_t, size_t>& toggle, float value) {
+Result Run(const std::vector<char>& code, bool compute, ID3D11ShaderReflection* reflection,
+           const std::vector<Constants>& base_buffers, const std::pair<size_t, size_t>& toggle, float value) {
   Result result;
   std::vector<Constants> buffers = base_buffers;
   buffers[toggle.first].values[toggle.second] = value;
@@ -300,7 +315,8 @@ Result Run(const std::vector<char>& code, bool compute, ID3D11ShaderReflection* 
   std::array<ID3D11SamplerState*, 16> sampler_slots = {};
   UINT cb_count = 0, srv_count = 0, sampler_count = 0;
   for (const auto& constants : buffers) {
-    const D3D11_BUFFER_DESC desc = {static_cast<UINT>(constants.values.size() * 4 + 15) & ~15u, D3D11_USAGE_DEFAULT, D3D11_BIND_CONSTANT_BUFFER, 0, 0, 0};
+    const D3D11_BUFFER_DESC desc = {static_cast<UINT>(constants.values.size() * 4 + 15) & ~15u, D3D11_USAGE_DEFAULT,
+                                    D3D11_BIND_CONSTANT_BUFFER, 0, 0, 0};
     std::vector<float> bytes(desc.ByteWidth / 4);
     std::ranges::copy(constants.values, bytes.begin());
     const D3D11_SUBRESOURCE_DATA init = {bytes.data(), 0, 0};
@@ -316,8 +332,9 @@ Result Run(const std::vector<char>& code, bool compute, ID3D11ShaderReflection* 
     const UINT components = ((bind.uFlags & D3D_SIF_TEXTURE_COMPONENTS) >> 2) + 1;
     if (bind.Type == D3D_SIT_SAMPLER) {
       // Point sampling: the texels as they are (the same for both builds).
-      const D3D11_SAMPLER_DESC desc = {D3D11_FILTER_MIN_MAG_MIP_POINT, D3D11_TEXTURE_ADDRESS_CLAMP, D3D11_TEXTURE_ADDRESS_CLAMP,
-                                       D3D11_TEXTURE_ADDRESS_CLAMP, 0, 1, D3D11_COMPARISON_NEVER, {}, 0, D3D11_FLOAT32_MAX};
+      const D3D11_SAMPLER_DESC desc = {D3D11_FILTER_MIN_MAG_MIP_POINT, D3D11_TEXTURE_ADDRESS_CLAMP,
+                                       D3D11_TEXTURE_ADDRESS_CLAMP, D3D11_TEXTURE_ADDRESS_CLAMP, 0, 1,
+                                       D3D11_COMPARISON_NEVER, {}, 0, D3D11_FLOAT32_MAX};
       ComPtr<ID3D11SamplerState> sampler;
       device->CreateSamplerState(&desc, &sampler);
       sampler_slots[bind.BindPoint] = sampler.Get();
@@ -336,7 +353,8 @@ Result Run(const std::vector<char>& code, bool compute, ID3D11ShaderReflection* 
           const float u = (x + 0.5f) / WIDTH;
           const float v = (y + 0.5f) / HEIGHT;
           float* texel = texels.data() + ((size_t{y} * WIDTH + x) * 4);
-          texel[0] = 0.2f + (0.05f * u) + (0.5f * v), texel[1] = 0.5f + (0.3f * u), texel[2] = 0.5f + (0.3f * v), texel[3] = 0.75f;
+          texel[0] = 0.2f + (0.05f * u) + (0.5f * v), texel[1] = 0.5f + (0.3f * u), texel[2] = 0.5f + (0.3f * v),
+          texel[3] = 0.75f;
           if (integer) {
             const std::array<uint32_t, 4> words = {x, y, 1u, 0u};
             std::memcpy(texel, words.data(), 16);
@@ -344,7 +362,8 @@ Result Run(const std::vector<char>& code, bool compute, ID3D11ShaderReflection* 
         }
       }
       const DXGI_FORMAT format = Format(bind.ReturnType, 4);
-      const D3D11_TEXTURE2D_DESC desc = {WIDTH, HEIGHT, 1, 1, format, {1, 0}, D3D11_USAGE_DEFAULT, D3D11_BIND_SHADER_RESOURCE, 0, 0};
+      const D3D11_TEXTURE2D_DESC desc = {
+          WIDTH, HEIGHT, 1, 1, format, {1, 0}, D3D11_USAGE_DEFAULT, D3D11_BIND_SHADER_RESOURCE, 0, 0};
       const D3D11_SUBRESOURCE_DATA init = {texels.data(), WIDTH * 16, 0};
       ComPtr<ID3D11Texture2D> texture;
       ComPtr<ID3D11ShaderResourceView> view;
@@ -357,7 +376,10 @@ Result Run(const std::vector<char>& code, bool compute, ID3D11ShaderReflection* 
         view_desc.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
         view_desc.Texture2D = {0, 1};
       }
-      if (FAILED(device->CreateTexture2D(&desc, &init, &texture)) || FAILED(device->CreateShaderResourceView(texture.Get(), &view_desc, &view))) return result;
+      if (FAILED(device->CreateTexture2D(&desc, &init, &texture))
+          || FAILED(device->CreateShaderResourceView(texture.Get(), &view_desc, &view))) {
+        return result;
+      }
       srv_slots[bind.BindPoint] = view.Get();
       srv_count = std::max(srv_count, bind.BindPoint + 1);
       views.push_back(view);
@@ -365,19 +387,29 @@ Result Run(const std::vector<char>& code, bool compute, ID3D11ShaderReflection* 
       const UINT stride = bind.Type == D3D_SIT_STRUCTURED ? std::max(bind.NumSamples, 4u) : 4u;
       const UINT count = 4096;
       std::vector<float> data(size_t{stride} * count / 4, 0.5f);
-      D3D11_BUFFER_DESC desc = {stride * count, D3D11_USAGE_DEFAULT, D3D11_BIND_SHADER_RESOURCE,
-                                0, static_cast<UINT>(bind.Type == D3D_SIT_STRUCTURED ? D3D11_RESOURCE_MISC_BUFFER_STRUCTURED : D3D11_RESOURCE_MISC_BUFFER_ALLOW_RAW_VIEWS), stride};
+      D3D11_BUFFER_DESC desc = {
+          stride * count,
+          D3D11_USAGE_DEFAULT,
+          D3D11_BIND_SHADER_RESOURCE,
+          0,
+          static_cast<UINT>(bind.Type == D3D_SIT_STRUCTURED ? D3D11_RESOURCE_MISC_BUFFER_STRUCTURED
+                                                            : D3D11_RESOURCE_MISC_BUFFER_ALLOW_RAW_VIEWS),
+          stride};
       const D3D11_SUBRESOURCE_DATA init = {data.data(), 0, 0};
       ComPtr<ID3D11Buffer> buffer;
       ComPtr<ID3D11ShaderResourceView> view;
       D3D11_SHADER_RESOURCE_VIEW_DESC view_desc = {};
       if (bind.Type == D3D_SIT_STRUCTURED) {
-        view_desc.Format = DXGI_FORMAT_UNKNOWN, view_desc.ViewDimension = D3D11_SRV_DIMENSION_BUFFER, view_desc.Buffer = {{0}, {count}};
+        view_desc.Format = DXGI_FORMAT_UNKNOWN, view_desc.ViewDimension = D3D11_SRV_DIMENSION_BUFFER,
+        view_desc.Buffer = {{0}, {count}};
       } else {
         view_desc.Format = DXGI_FORMAT_R32_TYPELESS, view_desc.ViewDimension = D3D11_SRV_DIMENSION_BUFFEREX;
         view_desc.BufferEx = {0, count, D3D11_BUFFEREX_SRV_FLAG_RAW};
       }
-      if (FAILED(device->CreateBuffer(&desc, &init, &buffer)) || FAILED(device->CreateShaderResourceView(buffer.Get(), &view_desc, &view))) return result;
+      if (FAILED(device->CreateBuffer(&desc, &init, &buffer))
+          || FAILED(device->CreateShaderResourceView(buffer.Get(), &view_desc, &view))) {
+        return result;
+      }
       srv_slots[bind.BindPoint] = view.Get();
       srv_count = std::max(srv_count, bind.BindPoint + 1);
       views.push_back(view);
@@ -390,10 +422,13 @@ Result Run(const std::vector<char>& code, bool compute, ID3D11ShaderReflection* 
       const UINT made_components = components == 3 ? 4 : components;
       output.texel_bytes = made_components * 4;
       output.slot = bind.BindPoint;
-      const D3D11_TEXTURE2D_DESC desc = {WIDTH, HEIGHT, 1, 1, Format(bind.ReturnType, made_components), {1, 0}, D3D11_USAGE_DEFAULT,
-                                         D3D11_BIND_UNORDERED_ACCESS, 0, 0};
+      const D3D11_TEXTURE2D_DESC desc = {WIDTH, HEIGHT, 1, 1, Format(bind.ReturnType, made_components), {1, 0},
+                                         D3D11_USAGE_DEFAULT, D3D11_BIND_UNORDERED_ACCESS, 0, 0};
       ComPtr<ID3D11Texture2D> texture;
-      if (FAILED(device->CreateTexture2D(&desc, nullptr, &texture)) || FAILED(device->CreateUnorderedAccessView(texture.Get(), nullptr, &output.uav))) return result;
+      if (FAILED(device->CreateTexture2D(&desc, nullptr, &texture))
+          || FAILED(device->CreateUnorderedAccessView(texture.Get(), nullptr, &output.uav))) {
+        return result;
+      }
       output.resource = texture;
       outputs.push_back(output);
     } else if (bind.Type == D3D_SIT_UAV_RWSTRUCTURED || bind.Type == D3D_SIT_UAV_RWBYTEADDRESS) {
@@ -405,13 +440,18 @@ Result Run(const std::vector<char>& code, bool compute, ID3D11ShaderReflection* 
       output.buffer_bytes = stride * count;
       output.slot = bind.BindPoint;
       const D3D11_BUFFER_DESC desc = {output.buffer_bytes, D3D11_USAGE_DEFAULT, D3D11_BIND_UNORDERED_ACCESS, 0,
-                                      static_cast<UINT>(structured ? D3D11_RESOURCE_MISC_BUFFER_STRUCTURED : D3D11_RESOURCE_MISC_BUFFER_ALLOW_RAW_VIEWS), stride};
+                                      static_cast<UINT>(structured ? D3D11_RESOURCE_MISC_BUFFER_STRUCTURED
+                                                                   : D3D11_RESOURCE_MISC_BUFFER_ALLOW_RAW_VIEWS),
+                                      stride};
       ComPtr<ID3D11Buffer> buffer;
       D3D11_UNORDERED_ACCESS_VIEW_DESC view_desc = {};
       view_desc.Format = structured ? DXGI_FORMAT_UNKNOWN : DXGI_FORMAT_R32_TYPELESS;
       view_desc.ViewDimension = D3D11_UAV_DIMENSION_BUFFER;
       view_desc.Buffer = {0, count, structured ? 0u : static_cast<UINT>(D3D11_BUFFER_UAV_FLAG_RAW)};
-      if (FAILED(device->CreateBuffer(&desc, nullptr, &buffer)) || FAILED(device->CreateUnorderedAccessView(buffer.Get(), &view_desc, &output.uav))) return result;
+      if (FAILED(device->CreateBuffer(&desc, nullptr, &buffer))
+          || FAILED(device->CreateUnorderedAccessView(buffer.Get(), &view_desc, &output.uav))) {
+        return result;
+      }
       output.resource = buffer;
       outputs.push_back(output);
     } else if (bind.Type != D3D_SIT_CBUFFER) {
@@ -435,10 +475,14 @@ Result Run(const std::vector<char>& code, bool compute, ID3D11ShaderReflection* 
       reflection->GetInputParameterDesc(i, &parameter);
       if (parameter.SystemValueType != D3D_NAME_UNDEFINED) continue;
       const int count = std::popcount(static_cast<unsigned>(parameter.Mask));
-      const char* type = parameter.ComponentType == D3D_REGISTER_COMPONENT_UINT32 ? "uint" : (parameter.ComponentType == D3D_REGISTER_COMPONENT_SINT32 ? "int" : "float");
+      const char* type = parameter.ComponentType == D3D_REGISTER_COMPONENT_UINT32
+                             ? "uint"
+                             : (parameter.ComponentType == D3D_REGISTER_COMPONENT_SINT32 ? "int" : "float");
       const std::string name = "v" + std::to_string(i);
-      source += std::string(" ") + type + (count > 1 ? std::to_string(count) : "") + " " + name + " : " + parameter.SemanticName + std::to_string(parameter.SemanticIndex) + ";";
-      body += " o." + name + " = " + (std::strcmp(type, "float") == 0 ? "" : "0 * ") + "(" + type + (count > 1 ? std::to_string(count) : "") + ")float4(uv, 1 - uv);";
+      source += std::string(" ") + type + (count > 1 ? std::to_string(count) : "") + " " + name + " : "
+                + parameter.SemanticName + std::to_string(parameter.SemanticIndex) + ";";
+      body += " o." + name + " = " + (std::strcmp(type, "float") == 0 ? "" : "0 * ") + "(" + type
+              + (count > 1 ? std::to_string(count) : "") + ")float4(uv, 1 - uv);";
     }
     source += " }; O main(uint id : SV_VertexID) { O o; float2 uv = float2((id << 1) & 2, id & 2);"
               " o.position = float4(uv * float2(2, -2) + float2(-1, 1), 0, 1);" + body + " return o; }";
@@ -458,12 +502,18 @@ Result Run(const std::vector<char>& code, bool compute, ID3D11ShaderReflection* 
       }
       Output target;
       target.slot = parameter.SemanticIndex;
-      const D3D_RESOURCE_RETURN_TYPE type = parameter.ComponentType == D3D_REGISTER_COMPONENT_UINT32
-                                                ? D3D_RETURN_TYPE_UINT
-                                                : (parameter.ComponentType == D3D_REGISTER_COMPONENT_SINT32 ? D3D_RETURN_TYPE_SINT : D3D_RETURN_TYPE_FLOAT);
-      const D3D11_TEXTURE2D_DESC desc = {WIDTH, HEIGHT, 1, 1, Format(type, 4), {1, 0}, D3D11_USAGE_DEFAULT, D3D11_BIND_RENDER_TARGET, 0, 0};
+      const D3D_RESOURCE_RETURN_TYPE type =
+          parameter.ComponentType == D3D_REGISTER_COMPONENT_UINT32
+              ? D3D_RETURN_TYPE_UINT
+              : (parameter.ComponentType == D3D_REGISTER_COMPONENT_SINT32 ? D3D_RETURN_TYPE_SINT
+                                                                          : D3D_RETURN_TYPE_FLOAT);
+      const D3D11_TEXTURE2D_DESC desc = {
+          WIDTH, HEIGHT, 1, 1, Format(type, 4), {1, 0}, D3D11_USAGE_DEFAULT, D3D11_BIND_RENDER_TARGET, 0, 0};
       ComPtr<ID3D11Texture2D> texture;
-      if (FAILED(device->CreateTexture2D(&desc, nullptr, &texture)) || FAILED(device->CreateRenderTargetView(texture.Get(), nullptr, &target.rtv))) return result;
+      if (FAILED(device->CreateTexture2D(&desc, nullptr, &texture))
+          || FAILED(device->CreateRenderTargetView(texture.Get(), nullptr, &target.rtv))) {
+        return result;
+      }
       target.resource = texture;
       targets.push_back(target);
     }
@@ -476,7 +526,9 @@ Result Run(const std::vector<char>& code, bool compute, ID3D11ShaderReflection* 
     context->CSSetConstantBuffers(0, cb_count, cb_slots.data());
     context->CSSetShaderResources(0, srv_count, srv_slots.data());
     context->CSSetSamplers(0, sampler_count, sampler_slots.data());
-    for (const auto& output : outputs) context->CSSetUnorderedAccessViews(output.slot, 1, output.uav.GetAddressOf(), nullptr);
+    for (const auto& output : outputs) {
+      context->CSSetUnorderedAccessViews(output.slot, 1, output.uav.GetAddressOf(), nullptr);
+    }
     context->CSSetShader(cs.Get(), nullptr, 0);
     UINT x = 1, y = 1, z = 1;
     reflection->GetThreadGroupSize(&x, &y, &z);
@@ -499,7 +551,8 @@ Result Run(const std::vector<char>& code, bool compute, ID3D11ShaderReflection* 
       uavs[output.slot] = output.uav.Get();
       uav_end = std::max(uav_end, output.slot + 1);
     }
-    context->OMSetRenderTargetsAndUnorderedAccessViews(rtv_count, rtvs.data(), nullptr, rtv_count, uav_end - rtv_count, uavs.data() + rtv_count, nullptr);
+    context->OMSetRenderTargetsAndUnorderedAccessViews(rtv_count, rtvs.data(), nullptr, rtv_count, uav_end - rtv_count,
+                                                       uavs.data() + rtv_count, nullptr);
     const D3D11_VIEWPORT viewport = {0, 0, static_cast<float>(WIDTH), static_cast<float>(HEIGHT), 0, 1};
     context->RSSetViewports(1, &viewport);
     context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
@@ -549,35 +602,44 @@ int main(int argc, char** argv) {
   }
   const std::string repository = argv[1];
   const std::string before_root = argv[2];
-  if (FAILED(D3D11CreateDevice(tw_test::Adapter().Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, &device, nullptr, &context))) return 3;
+  if (FAILED(D3D11CreateDevice(tw_test::Adapter().Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, nullptr, 0,
+                               D3D11_SDK_VERSION, &device, nullptr, &context))) {
+    return 3;
+  }
   int failures = 0;
-  std::printf("%-26s %-22s %6s %9s %9s | %9s %8s %9s %8s\n", "game", "shader", "code", "off diff", "on diff", "before", "<0.999", "on", "<0.999");
+  std::printf("%-26s %-22s %6s %9s %9s | %9s %8s %9s %8s\n", "game", "shader", "code", "off diff", "on diff", "before",
+              "<0.999", "on", "<0.999");
   for (const auto& job : JOBS) {
     const std::string source = repository + "\\src\\games\\" + job.game + "\\" + job.source;
-    const std::string built = repository + (job.x86 ? "\\build32\\" : "\\build\\") + job.game + ".include\\embed\\" + job.cso + ".cso";
+    const std::string built =
+        repository + (job.x86 ? "\\build32\\" : "\\build\\") + job.game + ".include\\embed\\" + job.cso + ".cso";
     const std::string previous = before_root + "\\" + job.game + "\\" + job.cso + ".cso";
     const bool compute = std::strstr(job.source, ".cs_5_0.") != nullptr;
     const std::wstring wide(source.begin(), source.end());
-    const std::array<D3D_SHADER_MACRO, 3> macros = {{{"__SHADER_TARGET_MAJOR", "5"}, {"__SHADER_TARGET_MINOR", "0"}, {nullptr, nullptr}}};
+    const std::array<D3D_SHADER_MACRO, 3> macros = {
+        {{"__SHADER_TARGET_MAJOR", "5"}, {"__SHADER_TARGET_MINOR", "0"}, {nullptr, nullptr}}};
     ComPtr<ID3DBlob> blob;
     ComPtr<ID3DBlob> errors;
     Includes includes(source.substr(0, source.find_last_of("\\/")));
     if (FAILED(D3DCompileFromFile(wide.c_str(), macros.data(), &includes, "main", compute ? "cs_5_0" : "ps_5_0",
-                                  D3DCOMPILE_OPTIMIZATION_LEVEL3 | D3DCOMPILE_ENABLE_BACKWARDS_COMPATIBILITY, 0, &blob, &errors))) {
-      std::printf("%-26s %-22s FAIL: source not compiled: %s\n", job.game, job.cso, errors ? static_cast<const char*>(errors->GetBufferPointer()) : "?");
+                                  D3DCOMPILE_OPTIMIZATION_LEVEL3 | D3DCOMPILE_ENABLE_BACKWARDS_COMPATIBILITY, 0, &blob,
+                                  &errors))) {
+      std::printf("%-26s %-22s FAIL: source not compiled: %s\n", job.game, job.cso,
+                  errors ? static_cast<const char*>(errors->GetBufferPointer()) : "?");
       ++failures;
       continue;
     }
     const auto after_code = ReadFile(built);
     const auto before_code = ReadFile(previous);
     if (after_code.empty() || before_code.empty()) {
-      std::printf("%-26s %-22s FAIL: not found (%s: %zu bytes, %s: %zu bytes)\n", job.game, job.cso, built.c_str(), after_code.size(), previous.c_str(),
-                  before_code.size());
+      std::printf("%-26s %-22s FAIL: not found (%s: %zu bytes, %s: %zu bytes)\n", job.game, job.cso, built.c_str(),
+                  after_code.size(), previous.c_str(), before_code.size());
       ++failures;
       continue;
     }
     // The reflection belongs to the built shader: the same code.
-    const bool same_code = Code(blob->GetBufferPointer(), blob->GetBufferSize()) == Code(after_code.data(), after_code.size());
+    const bool same_code =
+        Code(blob->GetBufferPointer(), blob->GetBufferSize()) == Code(after_code.data(), after_code.size());
     ComPtr<ID3D11ShaderReflection> reflection;
     D3DReflect(blob->GetBufferPointer(), blob->GetBufferSize(), IID_PPV_ARGS(&reflection));
     D3D11_SHADER_DESC shader_desc = {};
@@ -618,8 +680,9 @@ int main(int argc, char** argv) {
     const auto [before_mean, before_under] = Channel0(before);
     const auto [on_mean, on_under] = Channel0(on);
     const bool pass = same_code && off_diff == 0 && on_diff > 0;
-    std::printf("%-26s %-22s %6s %9zu %9zu | %9.5f %8.4f %9.5f %8.4f %s\n", job.game, job.cso, same_code ? "same" : "OTHER", off_diff, on_diff, before_mean,
-                before_under, on_mean, on_under, pass ? "PASS" : (on_diff == 0 ? "FAIL (CONTROL: on the same)" : "FAIL"));
+    std::printf("%-26s %-22s %6s %9zu %9zu | %9.5f %8.4f %9.5f %8.4f %s\n", job.game, job.cso,
+                same_code ? "same" : "OTHER", off_diff, on_diff, before_mean, before_under, on_mean, on_under,
+                pass ? "PASS" : (on_diff == 0 ? "FAIL (CONTROL: on the same)" : "FAIL"));
     failures += pass ? 0 : 1;
   }
   std::printf(failures == 0 ? "PASS\n" : "%d FAILED\n", failures);
