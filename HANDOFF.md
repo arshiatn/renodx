@@ -1154,6 +1154,15 @@
                 NOTE: new helper + add-on are first seen by the last ride's own smokes (w3lrrec / d1lrrec) and S0.
           - [ ] P4 CPU Set Setter line from patch g's dry run; CHECK box (H24, PK1-64 U1 / U2, PT rows, allocator line)
 
+        - [ ] BUG-FIX WAVE 12-01 (ATN: 'Cannot we do them today?'): bf1_ R-042 Attila64 device never released -> uninit
+          never runs; bf2_ R-200 WH1 / WH2 g02_ r1 (b4 keeps the last buffer) + r2 (destroy_device) + r3; bf3_ R-383 Tales
+          alpha-mask factor + R-382 SSGI still dispatching under GT-VBGI; bf5_ R-466 V35 out-of-locus colours go black;
+          bf6_ R-118 helper RR idle release 50-60 ms stall + shared fence +11.9 GB commit growth. All Opus High, own
+          worktrees / branches, no merge; keys + Sonnet finals before merge; NEEDS A RUN lists to the coordinator.
+          Not today: R-540 / R-560 (32-bit frozen), R-309 (after U2), R-117 / R-007 (root cause first), R-012 / R-221 /
+          R-435 (CHECK only), R-037 (a note move). Next: R-259 D2 SupportTool dump (needs a run), R-061 AO normal fix.
+          LOOK-RISK rows (12) = ATN judges in game; numbers / screenshots prepared when their runs come.
+        - [ ] u0j_ (Opus xHigh) judging U0a groups A-F + furnace-escape lead (read only).
 ## Working with ATN
 - Very short answers, short code comments. Deliver changed files as a zip in `C:\Users\arshi\Downloads` (game folder
   at the zip root). Never push upstream. ATN tests in game and sends `ReShade.log` (next to `Ryse.exe`).
