@@ -22337,6 +22337,21 @@ heading text are in HANDOFF_ARCHIVE.md)
           cells_node = nullptr when a scrub has no state. Open: named mutants not run one by one; other-class first tail call
           untested alone; S2 MUST add slots 24 + 31 to ROW_GRASS in the add-on's ROW_SCALES (else PublishScales masks them).
           [ ] key (Opus xHigh) + Sonnet High final -> merge.
+          [x] a2c_ DONE A2 (PKG-C PC4 + PC5), a2c_1201 pushed, NOT merged (worktree junctions: external x8, bin, build\downloads).
+          6238eefeb PC4: 'RT capture census' + push_descriptors split (sampler / views / other) + 'sun map census' MARK lines at
+          the traced present. cf29e4c85 PC5: 'object motion census' (bind sequence via utils::state::internal) + T0 motion target
+          size kept at creation (per-draw GetDesc gone). GC13: counts behind frame_trace::Tracing(); push handler registered only
+          while Wanted() (FrameTrace=1). addon64 95da3bb8, diff --check clean, no denials. Deviation: on-demand (marker) trace
+          reads 'not counted' for the push split (fix needs frame_trace.hpp). Not run: GC13 / GC5 starts + PCR census reads
+          (game gates). [ ] key (Opus xHigh) + Sonnet High final -> merge.
+          [~] t1g_ T1 generator DONE, runtime 0d36a651c on t1g_1201 pushed but NOT BUILT: build call (background RAM-wait script
+          scratch\t1g_\build_when_ram.ps1) DENIED by the hook, not retried. gen_plugin_sites.py 8a33093e -> 92ba7470 (backup
+          .bak_t1): guard-only HELD variant (targets None, guard True; entry-start shape; dropped 'whole function ends in ret',
+          PerfFix rewrites x87 further in) + check kind (SITE_CHECK 1..15 B). Self-test 0 controls failed; sites.h byte-identical
+          rows (enum + 1 comment change). Runtime: patcher.hpp length 1..15 for SITE_CHECK, main.cpp 3 lines (P1's file, per
+          brief), patcher_test check case + site loops. 0x6e88f0 REFUSED (FOREIGN loader hook 0x6e88f0+5) -> P6's 1.3.40 probe
+          row needs a design decision. P5: JUMP_SITE_COUNT test changes once a check row exists. [ ] build.ps1 -Test -Elf (needs
+          ATN's rule line or the key agent's normal build) -> key + final -> merge.
           [ ] ATN 12-01 ~11:xx: let the running agents finish (no new starts), save every hand-back here + in HANDOFF, THEN clean up HANDOFF + memory: finished history -> archive, open / new items kept; double-check nothing not-done or new is lost. HELD until then: keys / merges, t2n_, H0 / H1, p2e_ / p3a_, U2.
           [x] pec2_ CT (part B) DONE ~18 min (api_pkgec\pkge_census_ct.md; work\*.pkl 623 MB = delete offer after verdicts):
           B1 hand-over at frame top (check phase 0.002-0.008, create 0.05-0.2); soldier / entity draw block at phase 0.40-0.90
