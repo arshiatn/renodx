@@ -601,6 +601,18 @@ float SurfaceOffset(float depth) {
   return 0.0029994224f + depth * 0.001f;
 }
 
+// Where a path's next ray starts from a surface it met: `off_surface` (the hit moved `offset` off it on the side the ray
+// leaves), then half `offset` back along the leaving `direction`. ours (u1o_, R-593; NVIDIA's offsets guard only the
+// surface left: RTXPT PathTracerHelpers.hlsli ComputeRayOrigin, the self-intersection-avoidance sample's spawn points): a
+// step along the hit surface's own normal keeps a hit at a junction (a wall's foot) as near the other surface as the hit
+// was, inside that surface's hardware intersection error (the furnace's escapes: launches a median 1.8 um above the 120 m
+// ground, its vertices at +-60 m; their leaving ray's t there came out below TMin = 0, a miss, and the path left the closed
+// box). The step back adds offset / 2 x |cos| of clearance from every surface the ray heads into and keeps at least
+// offset / 2 from its own (its cosine <= 1).
+float3 LeavingOrigin(float3 off_surface, float3 direction, float offset) {
+  return off_surface - direction * (0.5f * offset);
+}
+
 // Whether the four neighbours lie on the pixel's surface (`normal`: its plane): not a corner, crack or edge, where the
 // normal from the depth can be wrong.
 bool PlanarOf(float4 position, float3 normal, Neighbours neighbours) {
