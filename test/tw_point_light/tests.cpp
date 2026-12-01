@@ -487,9 +487,7 @@ int main(int argc, char** argv) {
     if (named == ULP_INSTRUCTIONS.end()) return std::pair{false, total.Text() + ", no instruction named"};
     return std::pair{total.max_ulp <= BAR_ULP, total.Text() + ", the instruction: " + named->second};
   };
-  // WARP until R-607 G3 (point light): on the RTX 5090 56 gates fail. W1 fxc: the 12 unshadowed skinlm variants, 8398 - 8564
-  // of 98304 values apart, up to 18126 / 26949 ulp (linear / smooth); model: 12 pairs, 477 - 484 of 9240 apart, up to 935 ulp;
-  // W1 dxc (D3D12): 32 variants, slm 2 ulp with no instruction named, skinlm up to 26949 ulp. Every CONTROL still fails.
+  // WARP until R-626: on the 5090 56 gates fail (fxc skinlm up to 26949 ulp, dxc 32 variants).
   if (FAILED(D3D11CreateDevice(tw_test::Adapter(/*warp=*/true).Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, &device, nullptr, &context))) {
     return setup_failed("no D3D11 device");
   }
@@ -732,8 +730,8 @@ int main(int argc, char** argv) {
     }
     static_assert((size_t(W) * H) % GROUP == 0);
 
-    // D3D12CreateDevice(nullptr) would take the default adapter: no adapter is a setup failure. WARP as the D3D11 device
-    // above (its line: the 5090's numbers).
+    // D3D12CreateDevice(nullptr) would take the default adapter: no adapter is a setup failure.
+    // WARP until R-626: as the D3D11 device above.
     const ComPtr<IDXGIAdapter1> adapter = tw_test::Adapter(/*warp=*/true);
     if (adapter == nullptr) return setup_failed("no D3D12 adapter");
     ComPtr<ID3D12Device> device12;

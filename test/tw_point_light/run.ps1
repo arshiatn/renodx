@@ -1,10 +1,8 @@
 # PT DI step 4a W1 (tests.cpp): src/games/twattila/tw_point_light.hlsli against Attila's 40 point-light shaders' own
-# DXBC on WARP (fxc, D3D11) and on D3D12 WARP (dxc). amd64.
+# DXBC on WARP until R-626 (fxc, D3D11) and on D3D12 WARP (dxc). amd64.
 # -Bin: the folder of dxcompiler.dll and dxil.dll and of cmd_Decompiler-1.3.16 (the repository's bin; a worktree
 # without one: the main checkout's). -Cso: the dump's cso folder (default: Attila's under -Bin).
-# tests.cpp pins WARP (the reason at its device line); the run still holds a shared ticket of tools/tw's GPU lock (-Lock:
-# another lock file; '' = the default gpu_job.lock), which keeps its CPU load off exclusive GPU jobs. -Warp (or
-# RENODX_TW_TEST_WARP=1): no lock. -NoLock: the caller already holds the GPU lock.
+# WARP-only until R-626, so no GPU ticket: -Lock, -Warp and -NoLock are kept for callers and change nothing.
 param([string]$Bin = '', [string]$Cso = '', [string]$Lock = '', [switch]$Warp, [switch]$NoLock)
 $ErrorActionPreference = 'Stop'
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
@@ -21,25 +19,5 @@ New-Item -ItemType Directory -Force -Path $testBuild | Out-Null
 Set-Location -LiteralPath $testBuild
 & 'C:\Program Files\LLVM\bin\clang-cl.exe' --target=x86_64-pc-windows-msvc /nologo /std:c++20 /EHsc /O2 /MT /DNOMINMAX "$testRoot\tests.cpp" /Fe:point_light.exe /link d3d11.lib d3d12.lib dxgi.lib d3dcompiler.lib
 if ($LASTEXITCODE -ne 0) { throw 'point-light test compile failed' }
-$lockModule = Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\lab\GpuLock.psm1'
-$record = $null
-$callerWarp = $env:RENODX_TW_TEST_WARP
-$Warp = $Warp -or $env:RENODX_TW_TEST_WARP -eq '1'
-if ($Warp) {
-  $env:RENODX_TW_TEST_WARP = '1'
-} elseif ($NoLock) {
-  'The GPU run under the caller''s lock (-NoLock).'
-} elseif (Test-Path -LiteralPath $lockModule) {
-  Import-Module $lockModule -Force
-  # -SettleS 0: the settle only re-checks against takers that skip the queue; a shared correctness run need not wait.
-  $record = Enter-GpuLock -Script $PSCommandPath -Note 'tw_point_light (GPU)' -Kind shared -SettleS 0 -Lock $Lock
-} else {
-  "No $lockModule`: the GPU run without the lock."
-}
-try {
-  & (Join-Path $testBuild 'point_light.exe') $repairRoot $Cso $Bin | Tee-Object -FilePath (Join-Path $testBuild 'last_run.txt')
-  if ($LASTEXITCODE -ne 0) { throw 'point-light test failed' }
-} finally {
-  if ($record) { Exit-GpuLock -Record $record -Lock $Lock }
-  $env:RENODX_TW_TEST_WARP = $callerWarp
-}
+& (Join-Path $testBuild 'point_light.exe') $repairRoot $Cso $Bin | Tee-Object -FilePath (Join-Path $testBuild 'last_run.txt')
+if ($LASTEXITCODE -ne 0) { throw 'point-light test failed' }

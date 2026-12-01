@@ -1,7 +1,7 @@
 // The game's other builds of Attila's replaced shaders. The lit particles' pixel shaders (particle_vfx_main
 // ps_main_high_quality and ps_main, every shadow method and shader model: Attila's vfx00 / vfx01 and the builds
 // src/games/twattila/shaders/vfx00<method> / vfx01 replace, made by
-// tools/tw/attila_gaps/atg_vfx_make.py) on WARP against the game's dumped bytes (Attila's; Thrones of Britannia's are the
+// tools/tw/attila_gaps/atg_vfx_make.py) on WARP until R-627 against the game's dumped bytes (Attila's; Thrones of Britannia's are the
 // same). As tools/tw/thrones/par_th_vfx_test, per build:
 // A. t49, b8, b9 unbound, every control at 1, fog off: the replacement equals the game's, bit for bit (discards the same).
 // F. the same with random fog (the fog's sun_direction.y fix): bit for bit.
@@ -1094,9 +1094,7 @@ int main(int argc, char** argv) {
   const std::string mode = argc > 5 ? argv[5] : "";
   const bool all = mode == "builds" || mode == "all";
   D3D_FEATURE_LEVEL level = D3D_FEATURE_LEVEL_11_0;
-  // WARP: on the RTX 5090 the COMPARISON_NEVER sampler (B's "every shadow test failing" for vfx00's gather 5.0 build)
-  // gives the LESS_EQUAL picture (shadow moves 0 values; B 52302 bits apart, its CONTROL 0), so B and C have no reference
-  // there; the other 16 builds pass on the GPU (R-607 G3).
+  // WARP until R-627: on the 5090 the COMPARISON_NEVER sampler gives the LESS_EQUAL picture (vfx00 gather 5.0's B).
   if (FAILED(D3D11CreateDevice(tw_test::Adapter(/*warp=*/true).Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, &level, 1, D3D11_SDK_VERSION, &device, nullptr, &context))) return 1;
   // VFX Brightness and (Attila's two after it: weather, snow) at 1, Fog Strength 1 and Fog & Sky Smoothing off (the float
   // before Fog Strength is its strength, the one before that the smoothing; shared.h): the game's look. Then the others.

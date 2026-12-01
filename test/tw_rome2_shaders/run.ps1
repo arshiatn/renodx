@@ -1,10 +1,12 @@
 # Rome II's replaced shaders on the GPU (tests.cpp): the water's screen-space reflections (waterreflection00) below 100% and
 # Reflection Quality, the HBAO resolve (ssao01) under the rays' AO, the build before the change (-Before: a git revision) against the working tree's, both compiled
 # here with the build's flags. -BuildDir: where the test exe and the csos go (default build\tw_rome2_shaders_test_amd64).
-# amd64 (the shaders are the same bytes as the add-on's).
+# amd64 (the shaders are the same bytes as the add-on's). -Before's default e1fb9b98c^: the build before Rome II parity 2-1's
+# water reflections, whose older code part 2's CONTROLS need (837d9f06b's proof ran with it; at HEAD before = after and
+# they cannot catch).
 # The run holds a shared ticket of tools/tw's GPU lock (-Lock: another lock file; '' = the default gpu_job.lock). -Warp
 # (or RENODX_TW_TEST_WARP=1): on WARP (CPU), no lock. -NoLock: the caller already holds the GPU lock.
-param([string]$Before = 'HEAD', [string]$BuildDir = '', [string]$Lock = '', [switch]$Warp, [switch]$NoLock)
+param([string]$Before = 'e1fb9b98c^', [string]$BuildDir = '', [string]$Lock = '', [switch]$Warp, [switch]$NoLock)
 $ErrorActionPreference = 'Stop'
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 if ($BuildDir -eq '') { $BuildDir = Join-Path $repairRoot 'build\tw_rome2_shaders_test_amd64' }
