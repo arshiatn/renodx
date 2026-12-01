@@ -509,6 +509,8 @@ Output main() {
 })";
 
 int main(int argc, char** argv) {
+  // Unbuffered: a crash keeps every line printed before it (run.ps1 pipes the output: fully buffered otherwise).
+  std::setvbuf(stdout, nullptr, _IONBF, 0);
   const std::string census = (argc > 1) ? argv[1] : R"(C:\Users\arshi\.claude\projects\D--Dev-renodx\tools\nontw\ruse\census\cso)";
   const std::string upscaler = (argc > 2) ? argv[2] : "dlss";
   Devices devices = MakeDevices();
@@ -2127,8 +2129,13 @@ int main(int argc, char** argv) {
       const double m2 = 78.84375;
       const double powered = std::pow(light, m1);
       const double expected_code = std::pow((0.8359375 + (18.8515625 * powered)) / (1.0 + (18.6875 * powered)), m2) * 1023.0;
-      const std::vector<uint8_t> hudless = ReadProxy(devices, helper.fg_hudless.Get(), 4);
-      double worst_code = 0;
+      // No HUD-less texture shared (the helper never took frame generation): its worst code infinite, the bar fails.
+      std::printf("FG: the helper's HUD-less texture shared %d (%d requests, %d presented)\n",
+                  (helper.fg_hudless != nullptr) ? 1 : 0, requests, presented);
+      CHECK(helper.fg_hudless != nullptr);
+      const std::vector<uint8_t> hudless =
+          (helper.fg_hudless != nullptr) ? ReadProxy(devices, helper.fg_hudless.Get(), 4) : std::vector<uint8_t>{};
+      double worst_code = hudless.empty() ? INFINITY : 0;
       for (size_t index = 0; index < hudless.size() / 4; ++index) {
         uint32_t pixel = 0;
         std::memcpy(&pixel, hudless.data() + (index * 4), 4);
