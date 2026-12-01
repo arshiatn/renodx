@@ -27,6 +27,7 @@ constexpr uint32_t OP_CUSTOMDATA = 53;
 constexpr uint32_t OP_DCL_INPUT_PS = 98;
 constexpr uint32_t OP_DCL_OUTPUT = 101;
 constexpr uint32_t OP_DCL_TEMPS = 104;
+constexpr uint32_t OP_DCL_GLOBAL_FLAGS = 106;
 // The in-draw motion's targets (AddMotionTargets): the motion in render pixels, the surface's depth.
 constexpr uint32_t MOTION_TARGET = 6;
 constexpr uint32_t MOTION_DEPTH_TARGET = 7;

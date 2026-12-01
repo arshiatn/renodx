@@ -1,7 +1,8 @@
 // On the GPU: Pharaoh's battle fog below 100% (render scale 33%: "the picture in the top-left of a 3x texture against
 // 100%"), the game's bytes against the add-on's replacements (built from src/games/twpharaohdynasties/shaders):
 // (G) the fog's shadow ranges 99164788 (shader model 5) and 0CB1C821 (its gather 4.1 build): at 100% (cb12 unbound) ours
-//     is the game's; its 5x5 taps spread (range 100): ours at 33% against 100% (the fix), the game's at 33% apart (CONTROL).
+//     is the game's (the sun off the view axis); its 5x5 taps spread (-7 to -42.65 x the step, every tap off a texel
+//     edge): ours at 33% against 100% (the fix), the game's at 33% apart (CONTROL).
 // (H) the fog's sun scan DB53BDDC: at 100% ours is the game's (u0.xyz bit for bit, the fade within 1e-6); at 33% ours
 //     keeps the visibility, the sun's texture uv (x 3) and now the screen-edge fade of 100%; the game's fade at 33% apart
 //     (CONTROL: the sun at the view's uv 0.3, 0.3).
@@ -13,6 +14,7 @@
 #include <d3dcompiler.h>
 #include <wrl/client.h>
 
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstdint>
@@ -23,6 +25,7 @@
 #include <iterator>
 #include <random>
 #include <string>
+#include <tuple>
 #include <vector>
 
 #include "../tw_device.hpp"
@@ -30,7 +33,8 @@
 using Microsoft::WRL::ComPtr;
 using Texel = std::array<float, 4>;
 
-static constexpr UINT W = 64, H = 48, S = 3;
+// 33% of 4K: the view W x H, its 3x texture 3840 x 2160. The scenes in screen fractions of their 64 x 48 grid (SCENE_*).
+static constexpr UINT W = 1280, H = 720, S = 3, SCENE_W = 64, SCENE_H = 48;
 static ComPtr<ID3D11Device> device;
 static ComPtr<ID3D11DeviceContext> context;
 static const std::string PACK = "D:/Dev/renodx/bin/cmd_Decompiler-1.3.16/dump_shader_twpharaohdynasties_pack/cso/";
@@ -112,7 +116,9 @@ static std::vector<float> Draw(ID3D11PixelShader* shader, UINT scale, const std:
   std::vector<float> out(W * H * 4);
   for (UINT y = 0; y < H; ++y) std::memcpy(out.data() + y * W * 4, static_cast<const uint8_t*>(mapped.pData) + y * mapped.RowPitch, W * 16);
   context->Unmap(staging.Get(), 0);
+  // D3D11 destroys released resources only at a flush (as test/tw_d1_post's Draw).
   context->ClearState();
+  context->Flush();
   return out;
 }
 
@@ -177,8 +183,16 @@ int main(int argc, char** argv) {
     return 1;
   }
 
-  // (G) A perspective camera, the sun ahead; t2 .x near / distance (near 0.5: distances 0.1-0.9), .y the range along the
-  // sun (0: the taps within the pixel's texel; 100: ~5 texels apart at 100%).
+  // (G) A perspective camera; t2 .x near / distance (near 0.5: distances 0.1-0.9), .y the range along the sun.
+  // 1. The sun off the view axis (0.2, -0.3, -0.93), every range 100: at 100% (cb12 unbound) ours is the game's bits.
+  // 2. The sun along the view axis: a pixel's tap (i, j) lands at its texel's centre + 0.1 x F x (i, -j) texels,
+  //    F = 1 - range / (distance x the view ray's z) (the sun's x / y cancel, its w adds the range back in the divide).
+  //    The game's floor(uv x size) picks each tap's texel, and 33% and 100% take a pixel's uv through other float steps
+  //    (about 1e-4 texel apart at 4K, R-649b), so every tap must sit 0.01 texel or more off a texel edge (checked
+  //    below). F 1 (range 0): the ordinary small step, the 5 x 5 taps inside the pixel's texel, 0.3 texel or more off
+  //    its edges (the game's 33% takes the same texels there: no CONTROL). Then F -7, -13, -27.35 or -42.65 by
+  //    (x * 7 + y * 3) % 4: the last two's outer taps 0.03 texel inside an edge (2 x 2.735 = 5.47, 2 x 4.265 = 8.53),
+  //    so a step 1% off (0.055 / 0.085 texel there, either way) moves them a texel.
   for (const char* hash : {"0x99164788.ps_5_0", "0x0CB1C821.ps_4_1"}) {
     std::printf("(G) the fog's shadow ranges %s\n", hash);
     const auto pixel = [](const std::vector<uint8_t>& code) {
@@ -200,41 +214,71 @@ int main(int argc, char** argv) {
         {1, {1.f, 0.f, 0.f, 0.f}}, {2, {0.f, 1.f, 0.f, 0.f}}, {3, {0.f, 0.f, 1.f, 0.f}}, {4, {0.f, 0.f, 0.f, 1.f}},
         {5, x_row}, {6, y_row}, {7, z_row}, {8, w_row}, {17, inv_x}, {18, inv_y}, {19, inv_z}, {20, inv_w},
         {25, {0.5f, 2000.f, 0.f, 0.f}}};
-    std::vector<float> lighting(3 * 4, 0.f);
-    lighting[2 * 4] = 0.2f;
-    lighting[2 * 4 + 1] = -0.3f;
-    lighting[2 * 4 + 2] = -0.93f;
-    const auto lighting_buffer = Constants(lighting);
+    // sun_disk_direction: the sun's view direction is its negative.
+    const auto off_axis_sun = Constants({0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.2f, -0.3f, -0.93f, 0.f});
+    const auto view_axis_sun = Constants({0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 1.f, 0.f});
     std::vector<float> fog(11 * 4, 0.f);
     fog[10 * 4 + 3] = 1.f;  // g_fog_resolution
     const auto fog_buffer = Constants(fog);
     std::vector<Texel> distance(W * H);
-    const auto fill = [&](float along) {
+    // `factors`: each pixel's range for its F, factors[(x * 7 + y * 3) % size] (rows 17-20: the view ray (ndc x / 1.2,
+    // ndc y / 1.6, 1), normalized); none: every range 100. Returns the taps' least distance to a texel edge (with F).
+    const auto fill = [&](const std::vector<double>& factors) {
+      const bool along_view = !factors.empty();
+      double least_margin = 0.5;
       for (UINT y = 0; y < H; ++y) {
         for (UINT x = 0; x < W; ++x) {
-          const float value = 0.3f + 0.004f * static_cast<float>(y) + 0.1f * std::sin(0.3f * static_cast<float>(x)) + ((((x / 5) + (y / 4)) % 3 == 0) ? -0.15f : 0.f);
-          distance[y * W + x] = {value, along, 0.f, 0.f};
+          const float scene_x = static_cast<float>(x * SCENE_W) / W, scene_y = static_cast<float>(y * SCENE_H) / H;
+          const UINT cell = (x * SCENE_W / W / 5) + (y * SCENE_H / H / 4);
+          const float value =
+              0.3f + (0.004f * scene_y) + (0.1f * std::sin(0.3f * scene_x)) + ((cell % 3 == 0) ? -0.15f : 0.f);
+          const double ndc_x = ((x + 0.5) / W * 2.0) - 1.0, ndc_y = 1.0 - ((y + 0.5) / H * 2.0);
+          const double ray_x = ndc_x / 1.2, ray_y = ndc_y / 1.6;
+          const double along = (0.5f / value) / std::sqrt((ray_x * ray_x) + (ray_y * ray_y) + 1.0);
+          const float range =
+              along_view ? static_cast<float>((1.0 - factors[((x * 7) + (y * 3)) % factors.size()]) * along) : 100.f;
+          distance[(y * W) + x] = {value, range, 0.f, 0.f};
+          if (!along_view) continue;
+          const double step = 0.1 * (1.0 - (range / along));
+          for (int tap = -2; tap <= 2; ++tap) {
+            for (const double coordinate : {x + 0.5 + (step * tap), y + 0.5 - (step * tap)}) {
+              least_margin = std::min(least_margin, std::fabs(coordinate - std::round(coordinate)));
+            }
+          }
         }
       }
+      return least_margin;
     };
-    const auto run = [&](ID3D11PixelShader* shader, UINT scale, bool share) {
+    const auto run = [&](ID3D11PixelShader* shader, UINT scale, bool share, ID3D11Buffer* lighting_buffer) {
       const auto camera = Constants(Camera(scale, rows));
       const auto t1 = Screen(distance, scale), t2 = Screen(distance, scale);
       return Draw(shader, scale, [&] {
         ID3D11ShaderResourceView* views[] = {nullptr, t1.Get(), t2.Get()};
         context->PSSetShaderResources(0, 3, views);
-        ID3D11Buffer* buffers[] = {camera.Get(), lighting_buffer.Get(), fog_buffer.Get()};
+        ID3D11Buffer* buffers[] = {camera.Get(), lighting_buffer, fog_buffer.Get()};
         context->PSSetConstantBuffers(0, 3, buffers);
         if (share) context->PSSetConstantBuffers(12, 1, share_3d.GetAddressOf());
       });
     };
-    for (const float along : {0.f, 100.f}) {
-      fill(along);
-      std::printf(" range %g\n", along);
-      const auto game100 = run(game.Get(), 1, false);
-      Expect("100%, ours (cb12 unbound) against the game's bytes", game100, run(ours.Get(), 1, false), 0.0, true);
-      Expect("33%, ours against the game's at 100%", game100, run(ours.Get(), S, true), 1e-5, true);
-      if (along > 0.f) Expect("CONTROL 33%, the game's bytes against 100% (taps a third as far)", game100, run(game.Get(), S, true), 1e-5, false);
+    fill({});
+    std::printf(" the sun off the view axis, range 100\n");
+    Expect("100%, ours (cb12 unbound) against the game's bytes", run(game.Get(), 1, false, off_axis_sun.Get()),
+           run(ours.Get(), 1, false, off_axis_sun.Get()), 0.0, true);
+    for (const auto& [name, factors, control] : {std::tuple{"F 1", std::vector{1.0}, false},
+                                                 std::tuple{"F -7 / -13 / -27.35 / -42.65", std::vector{-7.0, -13.0, -27.35, -42.65}, true}}) {
+      const double least_margin = fill(factors);
+      const bool off_edges = least_margin >= 0.01;
+      std::printf(" the sun along the view axis, %s: every tap %.4f texel or more off an edge: %s\n", name, least_margin,
+                  off_edges ? "ok" : "FAIL");
+      failures += off_edges ? 0 : 1;
+      const auto game100 = run(game.Get(), 1, false, view_axis_sun.Get());
+      Expect("100%, ours (cb12 unbound) against the game's bytes", game100,
+             run(ours.Get(), 1, false, view_axis_sun.Get()), 0.0, true);
+      Expect("33%, ours against the game's at 100%", game100, run(ours.Get(), S, true, view_axis_sun.Get()), 1e-5, true);
+      if (control) {
+        Expect("CONTROL 33%, the game's bytes against 100% (taps a third as far)", game100,
+               run(game.Get(), S, true, view_axis_sun.Get()), 1e-5, false);
+      }
     }
   }
 
@@ -265,11 +309,11 @@ int main(int argc, char** argv) {
     const auto fog_buffer = Constants(fog);
     std::vector<Texel> depth(W * H), sky_picture(W * H);
     std::mt19937 rng(7);
-    std::vector<float> blocks((W / 3 + 1) * (H / 3 + 1));
+    std::vector<float> blocks((SCENE_W / 3 + 1) * (SCENE_H / 3 + 1));
     for (float& value : blocks) value = (rng() & 1) ? 1.f : 0.5f;
     for (UINT y = 0; y < H; ++y) {
       for (UINT x = 0; x < W; ++x) {
-        const float value = blocks[(y / 3) * (W / 3 + 1) + x / 3];
+        const float value = blocks[(y * SCENE_H / H / 3) * (SCENE_W / 3 + 1) + (x * SCENE_W / W / 3)];
         depth[y * W + x] = {value, 0.f, value, value};
         for (float& channel : sky_picture[y * W + x]) channel = std::uniform_real_distribution<float>(0.f, 1.f)(rng);
       }

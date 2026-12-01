@@ -55,9 +55,11 @@ static int failures = 0;
     }                                                  \
   } while (false)
 
-// The display at 100%: the reflection target half of it.
-constexpr UINT WIDTH = 128;
-constexpr UINT HEIGHT = 64;
+// The display at 100%: the reflection target half of it. 4096 x 2048, a power of two close to 4K (ATN 12-01, R-649):
+// its texel edges (n / 4096) are exact in float, where 3840's are not and the 50% part's taps then land a texel apart
+// on ties.
+constexpr UINT WIDTH = 4096;
+constexpr UINT HEIGHT = 2048;
 constexpr float NEAR_Z = 1.f;
 constexpr float FAR_Z = 5000.f;
 constexpr float SENTINEL = -7.f;
@@ -256,13 +258,15 @@ static std::vector<std::array<float, 4>> Run(const std::vector<char>& cso, Path 
     for (UINT x = 0; x < cw; ++x) {
       const UINT i = x / scale;
       const UINT j = y / scale;
-      scene[size_t{y} * cw + x] = {i / 64.f, j / 32.f, static_cast<float>((i * 7 + j * 3) % 13) / 13.f, 1.f};
+      scene[size_t{y} * cw + x] = {i / (WIDTH / 2.f), j / (HEIGHT / 2.f), static_cast<float>((i * 7 + j * 3) % 13) / 13.f, 1.f};
     }
   }
   // The rays' reflection at the render size (the same at both scales).
   std::vector<std::array<float, 4>> rays(size_t{WIDTH} * HEIGHT);
   for (UINT y = 0; y < HEIGHT; ++y) {
-    for (UINT x = 0; x < WIDTH; ++x) rays[size_t{y} * WIDTH + x] = {x / 128.f, y / 64.f, 0.5f, ((x + y) % 5) / 4.f};
+    for (UINT x = 0; x < WIDTH; ++x) {
+      rays[size_t{y} * WIDTH + x] = {x / static_cast<float>(WIDTH), y / static_cast<float>(HEIGHT), 0.5f, ((x + y) % 5) / 4.f};
+    }
   }
   const auto depth_view = View(dw, dh, depth);
   const auto scene_view = View(cw, ch, scene);
@@ -501,7 +505,7 @@ int main(int argc, char** argv) {
           "%s CONTROL", name);
   }
   // Reflection Quality: the game's march's hits move by less than a step (the same scene texel at most pixels). The
-  // hierarchical march's step cap (32 at least) is never reached on this 128-pixel view: printed only.
+  // hierarchical march's step cap (32 at least) may be reached on some pixels: its counts printed only.
   for (const Path path : {Path::GAME, Path::HIERARCHICAL}) {
     const auto game = Run(before, path, 1, nullptr, 1.f);
     const int quality_2 = Differ(Run(after, path, 1, nullptr, 2.f), game);

@@ -57,7 +57,10 @@ foreach ($hash in $passes.Keys) {
   if ($addonExit -ne 0) { throw "fxc failed: $($source.Name)" }
   if ($mutantExit -ne 0) { throw "fxc failed: the wrong copy of $($source.Name)" }
   $stage, $check, $own = $passes[$hash] -split ' '
-  $manifest += "$hash $stage $game $addon $mutant $check $(if ($own) { $constants[$own] })".TrimEnd()
+  # The cascade atlas (Shadow, t1) at the game's size: N x 1024 cascades in 2048 x 2048, N x 2048 in 4096 x 4096 (the
+  # shaders' half-texel clamps 1 / 4096 and 1 / 8192).
+  $atlas = if ($source.Name -match 'x2048_') { 4096 } else { 2048 }
+  $manifest += "$hash $stage $game $addon $mutant $check $(if ($own) { $constants[$own] }) t1=$($atlas)x$atlas"
 }
 $manifestPath = Join-Path $testBuild 'manifest.txt'
 Set-Content -LiteralPath $manifestPath -Value $manifest -Encoding ascii

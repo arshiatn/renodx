@@ -87,7 +87,7 @@ struct ShaderInjectData {
       SI.purity_scale, 1.f, 100.f, 1.f, 1.f, 0, SI.cone_response_exponent)
 
 //extra
-#define GODRAYS SI.godrays
+#define GODRAYS (HDR == 1.f ? SI.godrays : 1.f)
 #define SUN_SHADOW_SOFTNESS SI.sun_shadow_softness
 #define LOCAL_LIGHT_INTENSITY (HDR == 1.f ? SI.local_light_intensity : 1.f)
 #define PLAYER_LIGHT_INTENSITY (HDR == 1.f ? SI.player_light_intensity : 1.f)

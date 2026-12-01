@@ -183,7 +183,10 @@ void main(
         r3.z = r4.y;
       }
       r0.w = -r0.y * 0.25 + r3.y;
-      r0.w = r0.w + -r0.y;
+      // r0.z holds the same 1 / width: fxc /O3 folds -0.25p - p into one -1.25p mad (1 ulp off the game's three steps,
+      // SMAA reference SMAASearchXRight's -0.25 / -1 / -2 pixel corrections), which trips the 4x edge-fetch round and
+      // the area texture tap on a few pixels. No `precise` (it unfuses every mad feeding it).
+      r0.w = r0.w + -r0.z;
       r0.w = -r0.y * 2 + r0.w;
       r3.x = r4.x * 0.5 + 0.5;
       r2.w = Base3.SampleLevel(PointSampler_s, r3.xz, 0).x;

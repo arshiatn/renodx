@@ -3,16 +3,22 @@
 // each add-on shader gives the game's own bytes' picture, and a deliberately wrong copy of it (o0.x * 0.99 + 0.004 at its end,
 // written by run.ps1) must not. The light passes (point and spot, plain and shadowed): their Player / Local Light
 // Intensity row at 2 in HDR gives twice the game's light. The tone map has its own test (test/tw_divinity1).
-// Inputs as the game's shader declares them (its reflection, the game's shaders ship it): every texture 64 x 64 of fixed
-// noise (0 - 1 for passes after the tone map, 0 - 4 before it), every constant buffer of fixed values 0 - 1 (a third set 0 - 16), samplers by
+// Inputs as the game's shader declares them (its reflection, the game's shaders ship it): every 2D texture a 3840 x 2160
+// screen buffer, but game data at the game's size (a line's t<slot>=<width>x<height>: SMAA's area / search textures,
+// the PCSS cascade atlas; cube and array shadow maps 64 x 64), all of fixed noise (0 - 1 for passes after the tone map,
+// 0 - 4 before it), every constant buffer of fixed values 0 - 1 (a third set 0 - 16), samplers by
 // name (Point / Wrap / comparison), the interpolants from one vertex shader made from the game's input signature (fixed
 // functions of the position; both shaders get the same). The add-on's shader data at b10: Rendering Mode SDR, every row
 // at its default.
 // Compared: passes after the tone map through saturate (the game's UNORM targets), passes before it as they are
-// (R11G11B10F / RGBA16F targets), relative to max(1, |game|).
-// tests.exe <manifest>: lines "<hash> <pre|post> <game cso> <add-on cso> <mutant cso> [row|soft] [cb<slot>=<file> ...]"; exit
-// code 0 when every check holds. A line's cb<slot> files (floats, whitespace apart, zeros after them) are a fourth input set's
-// constant buffers at those slots: values that reach a pass's branch the noise does not.
+// (R11G11B10F / RGBA16F targets), relative to max(1, |game|). The gate is the shipped bytes, what runs in the game
+// (refactoringAllowed set in the game's and ours, as they ship): a gap there is a real one in our shader (godsrays
+// 0x940951FA's 0.00262 at 4K was our DXBC's float tap counter and multiply position, R-661). Printed only, a
+// diagnostic: both with the flag cleared ("as written", R-649a).
+// tests.exe <manifest>: lines "<hash> <pre|post> <game cso> <add-on cso> <mutant cso> [row|soft] [cb<slot>=<file> ...]
+// [t<slot>=<width>x<height> ...]"; exit code 0 when every check holds. A line's cb<slot> files (floats, whitespace
+// apart, zeros after them) are a fourth input set's constant buffers at those slots: values that reach a pass's branch
+// the noise does not.
 // Built with DIVINITY2 (test/tw_d2_passes/run.ps1): Divinity: Original Sin 2 DE's passes, its shader data (Rendering Mode
 // Off, every row at its default); a "soft" pass (the PCSS sun shadows) at Sun Shadow Softness 2 must change the game's
 // shadow (the inputs reach the scaled light size).
@@ -35,12 +41,16 @@
 #include <functional>
 #include <iterator>
 #include <map>
+#include <span>
 #include <sstream>
 #include <string>
+#include <tuple>
 #include <utility>
 #include <vector>
 
 #include "../tw_device.hpp"
+#include "../tw_tiles.hpp"
+#include "src/games/twattila/dxbc.hpp"
 
 namespace divinity {
 #ifdef DIVINITY2
@@ -55,7 +65,9 @@ using Microsoft::WRL::ComPtr;
 static int failures = 0;
 #define CHECK(x) do { if (!(x)) { std::printf("FAIL line %d: %s\n", __LINE__, #x); ++failures; } } while (false)
 
-constexpr UINT TEXTURE_SIZE = 64;
+using tw_test::SCREEN_HEIGHT;
+using tw_test::SCREEN_WIDTH;
+constexpr UINT SHADOW_MAP_SIZE = 64;
 constexpr float TOLERANCE = 1e-5f;
 constexpr UINT INJECTION_SLOT = 10;
 
@@ -112,6 +124,9 @@ static divinity::ShaderInjectData ChangedInjection() {
 }
 #endif
 
+// A game-data texture's own size by slot (the manifest's t<slot>=<width>x<height>).
+using TextureSizes = std::map<UINT, std::pair<UINT, UINT>>;
+
 // What one pass reads, made from the game's shader's reflection.
 struct Inputs {
   ComPtr<ID3D11VertexShader> vertex_shader;
@@ -133,7 +148,7 @@ static ComPtr<ID3D11Buffer> MakeConstants(const void* data, UINT bytes) {
 
 // `fixed`: constant buffers by slot from the manifest (null: noise in every one).
 static Inputs MakeInputs(const std::vector<char>& game_code, float range, float constant_scale, uint32_t seed,
-                         const std::map<UINT, std::vector<float>>* fixed) {
+                         const std::map<UINT, std::vector<float>>* fixed, const TextureSizes& sizes) {
   Inputs inputs;
   ComPtr<ID3D11ShaderReflection> reflection;
   if (FAILED(D3DReflect(game_code.data(), game_code.size(), IID_PPV_ARGS(&reflection)))) {
@@ -188,13 +203,15 @@ static Inputs MakeInputs(const std::vector<char>& game_code, float range, float 
           return inputs;
         }
         const UINT slices = cube ? 6u : (array ? 4u : 1u);
-        std::vector<float> texels(TEXTURE_SIZE * TEXTURE_SIZE * 4 * slices);
+        auto [width, height] = (cube || array) ? std::pair{SHADOW_MAP_SIZE, SHADOW_MAP_SIZE} : std::pair{SCREEN_WIDTH, SCREEN_HEIGHT};
+        if (const auto size = sizes.find(bind.BindPoint); size != sizes.end()) std::tie(width, height) = size->second;
+        std::vector<float> texels(size_t{width} * height * 4 * slices);
         for (float& texel : texels) texel = Noise(&state) * range;
         std::vector<D3D11_SUBRESOURCE_DATA> init(slices);
         for (UINT slice = 0; slice < slices; ++slice) {
-          init[slice] = {&texels[slice * TEXTURE_SIZE * TEXTURE_SIZE * 4], TEXTURE_SIZE * 4 * sizeof(float), 0};
+          init[slice] = {&texels[size_t{slice} * width * height * 4], static_cast<UINT>(width * 4 * sizeof(float)), 0};
         }
-        const D3D11_TEXTURE2D_DESC desc = {TEXTURE_SIZE, TEXTURE_SIZE, 1, slices, DXGI_FORMAT_R32G32B32A32_FLOAT, {1, 0}, D3D11_USAGE_DEFAULT,
+        const D3D11_TEXTURE2D_DESC desc = {width, height, 1, slices, DXGI_FORMAT_R32G32B32A32_FLOAT, {1, 0}, D3D11_USAGE_DEFAULT,
                                            D3D11_BIND_SHADER_RESOURCE, 0, (cube ? static_cast<UINT>(D3D11_RESOURCE_MISC_TEXTURECUBE) : 0u)};
         ComPtr<ID3D11Texture2D> texture;
         ComPtr<ID3D11ShaderResourceView> view;
@@ -253,7 +270,8 @@ static Inputs MakeInputs(const std::vector<char>& game_code, float range, float 
 static std::vector<std::array<float, 4>> Draw(const std::vector<char>& code, const Inputs& inputs, ID3D11Buffer* injection) {
   ComPtr<ID3D11PixelShader> pixel_shader;
   if (FAILED(device->CreatePixelShader(code.data(), code.size(), nullptr, &pixel_shader))) return {};
-  const D3D11_TEXTURE2D_DESC target_desc = {TEXTURE_SIZE, TEXTURE_SIZE, 1, 1, DXGI_FORMAT_R32G32B32A32_FLOAT, {1, 0}, D3D11_USAGE_DEFAULT, D3D11_BIND_RENDER_TARGET, 0, 0};
+  const D3D11_TEXTURE2D_DESC target_desc = {SCREEN_WIDTH, SCREEN_HEIGHT, 1, 1, DXGI_FORMAT_R32G32B32A32_FLOAT, {1, 0}, D3D11_USAGE_DEFAULT,
+                                            D3D11_BIND_RENDER_TARGET, 0, 0};
   ComPtr<ID3D11Texture2D> target;
   ComPtr<ID3D11RenderTargetView> target_view;
   device->CreateTexture2D(&target_desc, nullptr, &target);
@@ -262,7 +280,7 @@ static std::vector<std::array<float, 4>> Draw(const std::vector<char>& code, con
   const FLOAT clear[4] = {};
   context->ClearRenderTargetView(target_view.Get(), clear);
   context->OMSetRenderTargets(1, target_view.GetAddressOf(), nullptr);
-  const D3D11_VIEWPORT viewport = {0, 0, TEXTURE_SIZE, TEXTURE_SIZE, 0, 1};
+  const D3D11_VIEWPORT viewport = {0, 0, SCREEN_WIDTH, SCREEN_HEIGHT, 0, 1};
   context->RSSetViewports(1, &viewport);
   context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
   context->VSSetShader(inputs.vertex_shader.Get(), nullptr, 0);
@@ -272,17 +290,23 @@ static std::vector<std::array<float, 4>> Draw(const std::vector<char>& code, con
   for (const auto& [slot, buffer] : inputs.constants) context->PSSetConstantBuffers(slot, 1, buffer.GetAddressOf());
   context->PSSetConstantBuffers(INJECTION_SLOT, 1, &injection);
   context->Draw(3, 0);
-  const D3D11_TEXTURE2D_DESC staging_desc = {TEXTURE_SIZE, TEXTURE_SIZE, 1, 1, DXGI_FORMAT_R32G32B32A32_FLOAT, {1, 0}, D3D11_USAGE_STAGING, 0, D3D11_CPU_ACCESS_READ, 0};
+  const D3D11_TEXTURE2D_DESC staging_desc = {SCREEN_WIDTH, SCREEN_HEIGHT, 1, 1, DXGI_FORMAT_R32G32B32A32_FLOAT, {1, 0}, D3D11_USAGE_STAGING, 0,
+                                             D3D11_CPU_ACCESS_READ, 0};
   ComPtr<ID3D11Texture2D> staging;
   device->CreateTexture2D(&staging_desc, nullptr, &staging);
   context->CopyResource(staging.Get(), target.Get());
   D3D11_MAPPED_SUBRESOURCE mapped = {};
   context->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &mapped);
-  std::vector<std::array<float, 4>> texels(TEXTURE_SIZE * TEXTURE_SIZE);
-  for (UINT row = 0; row < TEXTURE_SIZE; ++row) {
-    std::memcpy(&texels[row * TEXTURE_SIZE], static_cast<const uint8_t*>(mapped.pData) + row * mapped.RowPitch, TEXTURE_SIZE * sizeof(texels[0]));
+  std::vector<std::array<float, 4>> texels(size_t{SCREEN_WIDTH} * SCREEN_HEIGHT);
+  for (UINT row = 0; row < SCREEN_HEIGHT; ++row) {
+    std::memcpy(&texels[size_t{row} * SCREEN_WIDTH], static_cast<const uint8_t*>(mapped.pData) + (size_t{row} * mapped.RowPitch),
+                SCREEN_WIDTH * sizeof(texels[0]));
   }
   context->Unmap(staging.Get(), 0);
+  // D3D11 destroys released resources only at a flush: without one each draw's 4K target, staging copy and inputs
+  // stayed alive, and a whole manifest's run ended in a fail-fast (0xC0000409) at five draws a set.
+  context->ClearState();
+  context->Flush();
   return texels;
 }
 
@@ -318,6 +342,16 @@ int main(int argc, char** argv) {
   const ComPtr<ID3D11Buffer> injection = MakeConstants(&vanilla, sizeof(vanilla));
   const auto changed = ChangedInjection();
   const ComPtr<ID3D11Buffer> changed_injection = MakeConstants(&changed, sizeof(changed));
+  // `code` with dcl_globalFlags' refactoringAllowed (D3D10_SB_GLOBAL_FLAG_REFACTORING_ALLOWED, bit 11) cleared, its
+  // checksum again: a diagnostic only (the gate is the shipped bytes, what runs in the game).
+  const auto as_written = [](const std::vector<char>& code) {
+    const std::span bytes(reinterpret_cast<const uint8_t*>(code.data()), code.size());
+    auto program = twattila::dxbc::Read(bytes);
+    if (program.tokens.size() < 3 || (program.tokens[2] & 0x7FF) != twattila::dxbc::OP_DCL_GLOBAL_FLAGS) return code;
+    program.tokens[2] &= ~(uint32_t{1} << 11);
+    const auto written = twattila::dxbc::Write(bytes, program);
+    return std::vector<char>(written.begin(), written.end());
+  };
   std::ifstream manifest(argv[1]);
   int passes = 0;
   for (std::string line; std::getline(manifest, line);) {
@@ -325,12 +359,16 @@ int main(int argc, char** argv) {
     std::string hash, stage, game_path, addon_path, mutant_path, row;
     if (!(fields >> hash >> stage >> game_path >> addon_path >> mutant_path)) continue;
     std::map<UINT, std::vector<float>> fixed;
+    TextureSizes sizes;
     for (std::string token; fields >> token;) {
       if (const size_t equals = token.find('='); token.starts_with("cb") && equals != std::string::npos) {
         std::ifstream values_file(token.substr(equals + 1));
         auto& values = fixed[static_cast<UINT>(std::stoul(token.substr(2, equals - 2)))];
         for (float value = 0.f; values_file >> value;) values.push_back(value);
         CHECK(!values.empty());
+      } else if (const size_t by = token.find('x', equals); token.starts_with("t") && equals != std::string::npos && by != std::string::npos) {
+        sizes[static_cast<UINT>(std::stoul(token.substr(1, equals - 1)))] = {static_cast<UINT>(std::stoul(token.substr(equals + 1, by - equals - 1))),
+                                                                              static_cast<UINT>(std::stoul(token.substr(by + 1)))};
       } else {
         row = token;
       }
@@ -340,7 +378,10 @@ int main(int argc, char** argv) {
     const auto addon_code = ReadFile(addon_path);
     const auto mutant_code = ReadFile(mutant_path);
     CHECK(!game_code.empty() && !addon_code.empty() && !mutant_code.empty());
+    const auto game_as_written = as_written(game_code);
+    const auto addon_as_written = as_written(addon_code);
     float worst = 0.f;
+    float as_written_worst = 0.f;  // printed only: both programs with refactoringAllowed cleared
     float mutant_worst = 0.f;  // caught when any input set shows it (saturate hides it where a set's output is past 1)
     float row_worst = 0.f;     // a light pass at its row's 2 against twice the game's light
     float soft_change = 0.f;   // a soft pass at Sun Shadow Softness 2 against the game's shadow
@@ -357,7 +398,7 @@ int main(int argc, char** argv) {
     if (!fixed.empty()) sets.push_back({0x13579BDu, 1.f, &fixed});
     for (const auto& set : sets) {
       const Inputs inputs = MakeInputs(game_code, (post ? 1.f : 4.f), set.constant_scale,
-                                       set.seed ^ static_cast<uint32_t>(std::hash<std::string>{}(hash)), set.fixed);
+                                       set.seed ^ static_cast<uint32_t>(std::hash<std::string>{}(hash)), set.fixed, sizes);
       if (!inputs.skipped.empty()) {
         skipped = inputs.skipped;
         break;
@@ -367,6 +408,8 @@ int main(int argc, char** argv) {
         if (!game.empty() && texel != game[0]) flat = false;
       }
       worst = std::max(worst, Difference(game, Draw(addon_code, inputs, injection.Get()), post));
+      as_written_worst = std::max(as_written_worst, Difference(Draw(game_as_written, inputs, injection.Get()),
+                                                               Draw(addon_as_written, inputs, injection.Get()), post));
       mutant_worst = std::max(mutant_worst, Difference(game, Draw(mutant_code, inputs, injection.Get()), post));
       if (row == "row") {
         auto twice = game;
@@ -382,7 +425,8 @@ int main(int argc, char** argv) {
       CHECK(skipped.empty());
       continue;
     }
-    std::printf("0x%s (%s): add-on against the game's bytes %.3g, the wrong copy %.3g%s", hash.c_str(), stage.c_str(), worst, mutant_worst,
+    std::printf("0x%s (%s): add-on against the game's bytes %.3g (as written %.3g, printed only), the wrong copy "
+                "%.3g%s", hash.c_str(), stage.c_str(), worst, as_written_worst, mutant_worst,
                 (flat ? " (the game's output one value: one branch only)" : ""));
     if (row == "row") std::printf("; its light row at 2 against twice the game's light %.3g", row_worst);
     if (row == "soft") std::printf("; Sun Shadow Softness 2 against the game's shadow %.3g", soft_change);

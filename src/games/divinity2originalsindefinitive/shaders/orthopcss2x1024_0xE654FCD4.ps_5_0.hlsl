@@ -2,6 +2,8 @@
 // Orthographic/CascadedPCSS_2x1024: the sun's shadow filter at the PCSS shadow setting.
 // tan(LightProperties.x), the sun's size, sets each cascade's blocker search and penumbra; Sun Shadow Softness
 // scales it (1 = the game's).
+// Each blocker-search else reads its average (`1 + avg`, tagged "+0, no blocker"): avg is +0 there (count and
+// sum 0), and reading it keeps the average's div above the if, as in the game's bytes.
 #include "../shared.h"
 
 
@@ -191,7 +193,7 @@ void main(
       r1.x = r1.x + r1.y;
       r1.x = 0.0625 * r1.x;
     } else {
-      r1.x = 1;
+      r1.x = 1 + r3.w;  // +0, no blocker
     }
     r1.x = r1.x * r2.y;
     r1.y = cmp(r2.y < 1);
@@ -323,7 +325,7 @@ void main(
           r1.z = r1.w + r1.z;
           r1.z = 0.0714285746 * r1.z;
         } else {
-          r1.z = 1;
+          r1.z = 1 + r1.w;  // +0, no blocker
         }
         r1.x = r1.y * r1.z + r1.x;
       }
@@ -461,7 +463,7 @@ void main(
         r0.x = r0.x + r0.y;
         r0.x = 0.0714285746 * r0.x;
       } else {
-        r0.x = 1;
+        r0.x = 1 + r1.w;  // +0, no blocker
       }
       r0.x = r0.x * r0.w + -r0.w;
       r1.x = 1 + r0.x;
