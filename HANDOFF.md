@@ -22379,6 +22379,17 @@ heading text are in HANDOFF_ARCHIVE.md)
           k1h7 231 of 2,073,600 furnace texels a hair below exact (e.g. 0.93707 vs 0.9375); k3 / k3_ctl fog region 0 min 0.99825
           not exactly 1 (fits ku0a3_'s MUST 1: fog_ read while COMMON); k2sunh / k2sunh_ctl smoke ok. [ ] judge A-E (k_judge3 /
           k_judge2) + fix F (furnace exactness + MUST 1) -> re-run F only (HELD until the cleanup per ATN).
+          [x] u0f_ DONE (ATN 'Yes, start it'; scratch\u0f_\handback.md): K3 fog = NOT MUST 1: rt_fog point 7 at ((7+j)/8)^2 lands
+          on the ground when jitter j ~ 1 -> its sun ray is blocked (17 texels, CPU-predicted frames, p ~ 1e-50 by chance); also in
+          the SHIPPED helper (~1 fog texel-frame in 1e6 reads ~0.78) -> [ ] R bug fix candidate (picture change tiny; bug fixes
+          always on) after U1. K1 furnace = ~1 path in 2e7 leaves the closed room at vertex 1-3 (deterministic; guess: grazing hit
+          on the 120 m ground) -> [ ] U1 follow-up if the grazing check holds (shipped PathRadiance may leak near big triangles).
+          Commits on u0a1_1201: 51380ef8e (MUST 1 COMMON<->UAV + NITs 1-5, 7), f1a4d28f6 (leak count in blue), 2121a78f4 (grazing
+          mark every hit). Reference helper BE5D3F8C (NEVER install); shipped 106 .h byte-equal to pin 0DD0BB77. Smoke 6184C3F8
+          (pre-registered: furnace R / G exact + blue whole marks <= 1e-6 of paths; fog short texel only where CPU predicts it).
+          COORDINATOR RULING 12-01: escaped paths left out of the furnace mean = accepted (test tooling; counted + bounded).
+          [ ] u0f_ GPU job (group F only, 56 runs, ~16 GPU min, <= 12 GB D:\RenoDX_refs\u0f_) STARTED by the coordinator ->
+          judge with k_judge3.py (+ A-E judging still open).
           [x] g13_ GPU job DONE 09:48 (coordinator, ATN's chat go; lock 0.04 min; D:\RenoDX_refs\g13_\g13_results.tsv): RESULT PASS on
           the 5090 (driver 59579, tiled tier 4, clusters 1). Q1 ANSWERED: cluster builds (CLAS + cluster BLAS + TLAS) into
           RESERVED buffers work: modes C / R / C4 / PB / PC x 3 repeats all BIT_EQUAL (digest 174520968533242e, 8,294,400 hits);
