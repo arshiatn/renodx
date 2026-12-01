@@ -1417,6 +1417,9 @@
           GPU busy 6 % (one seed per start) -> R-605 harness multi-run mode. [ ] delete offer D:\RenoDX_refs\u1o_ (5.5 GB) after
           the round-2 verdict.
         - [ ] PLUGIN combined -Test -Elf build of the p1b_ + t1g_ merges still running; atn-mods push waits for it (R-597).
+        - [ ] GAME BENCH gb1_ STARTED 12-01 12:4x (R-598; ATN: screen on): bf1_ quit logs, bf2_ WH2 fog trace, bf3_ Tales
+          cut-outs + atlas slices, bf5_ look shots for ATN; waits for u1o_'s GPU lock. bf6_ dump_new + dump_base2 (7.7 GB) ->
+          Recycle Bin on ATN's word (dump_base kept: u1o_ uses it).
 ## Working with ATN
 - Very short answers, short code comments. Deliver changed files as a zip in `C:\Users\arshi\Downloads` (game folder
   at the zip root). Never push upstream. ATN tests in game and sends `ReShade.log` (next to `Ryse.exe`).
