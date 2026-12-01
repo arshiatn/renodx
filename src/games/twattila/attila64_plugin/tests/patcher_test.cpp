@@ -1546,6 +1546,11 @@ int wmain(int argc, wchar_t** argv) {
     originals[site.label] = applied.original;
   }
   expect_hook_bodies(&block);
+  // The pass draw hook names the render core's drawing thread before it reads the row's bit (battle_core.hpp).
+  battle_core::state.drawing_tid = 0;
+  block.hooks_wanted.store(0);
+  Expect(draw_once() && battle_core::state.drawing_tid == GetCurrentThreadId(),
+         "draw: bit clear, the drawing thread still named");
 
   // Drain: two game threads (a pack and a measured pass) while the add-on unregisters as plugin_block.h says: store
   // nullptr (the bits stay set here, so the hooks keep entering the guard), then wait for the first 0. On x86 this would

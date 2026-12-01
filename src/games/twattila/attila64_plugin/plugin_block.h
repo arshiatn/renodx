@@ -138,7 +138,7 @@ enum CoreState : uint8_t {
   CORE_OWN_RULE,     // the render part: its thread has a CPU rule of its own
   CORE_OFF_INI,      // the render part: RenderCore=0
   CORE_NO_THREAD,    // the render part: its thread was never found, or it ended
-  CORE_NOT_RENDER,   // the render part: the thread found is not the render thread
+  CORE_NOT_RENDER,   // the render part: the game draws on another thread
   CORE_WITH_BATTLE,  // the render part: ended with the battle part (a shared end or gate)
   CORE_STATE_COUNT
 };

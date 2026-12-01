@@ -1361,7 +1361,7 @@ constexpr std::array<const char*, twattila::attila64_plugin::CORE_STATE_COUNT> C
     "not used: the render thread has its own CPU rule",                  // CORE_OWN_RULE
     "off in ReShade.ini (RenderCore=0)",                                 // CORE_OFF_INI
     "not used: the render thread was not found, or it ended",            // CORE_NO_THREAD
-    "not used: the render thread was not busy enough to need it",        // CORE_NOT_RENDER
+    "not used: the game draws on another thread",                        // CORE_NOT_RENDER
     "stopped with the battle core",                                      // CORE_WITH_BATTLE
 };
 static_assert(std::ranges::find(CORE_STATE_TEXTS, nullptr) == CORE_STATE_TEXTS.end(), "a text for every CoreState");
