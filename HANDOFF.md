@@ -22059,6 +22059,11 @@ heading text are in HANDOFF_ARCHIVE.md)
           Coord advice: plugin-first (our own CPU plugin via attila64_plugin.h, own page / credit, licence allows it
           without asking) + for SOL-DEPENDENT items (lcr list) ask Sol for private-source read access + patches he merges
           with changelog credit (like b1) or plugin hooks; no fork of MIT 1.3.34. -> [ ] ATN talks to Sol (draft given).
+          ATN 12-01: 'what is a CPU plugin?' -> coord: we ALREADY ship renodx_attila64.dll in Sol's plugins folder
+          (src/games/twattila/attila64_plugin: battle core split, battle step pair / contact, scale rows, shadow sizes,
+          game_code stubs, add-on hooks); its loader_api.h is our own declaration (MIT era, header not copied). Suggested:
+          only the CPU plugin goes on Sol's list (own Workshop item, credit RenoDX / ATN, like Caesar); HDR + RT + DLSS
+          package stays on our page. [ ] ATN asks Sol how his list picks up Workshop items.
           nb_ (Opus High) RUNNING: run_pkg for 1.3.40 + 7.7.1, a64_ab arms OLD / NEW / NEW_PFP0 (sha-gated patch, dry runs
           only), 7.7.1 stub-table remap, CPU Set Setter path for ATN.
           q5f2_ DONE (scratch\q5f_\, hand-back in session): a1bd7ed05 on q5f_1201 (pushed, not merged). SHOULD 1-3 + NIT 1-4:
@@ -22082,7 +22087,12 @@ heading text are in HANDOFF_ARCHIVE.md)
           README:306, rt_scene.hpp:1716-1717) [ ] before merge; EmitterBehaviour single-use (inline if census never lands);
           verdict loads q5_verdict.py unpinned; leftover build rt_smoke_census.* in worktree build dir (not shipped).
           [x] job A PASS 12-01 (job_a_run_1201.txt): 20000 identical; 80000 old != old (atomic order), wanted / least identical.
-          [ ] job B RUNNING (night1, GPU lock; log coord_\q5f_jobb_1201.txt).
+          [x] job B PASS 02:36 (2nd try; 1st refused: u0a1_'s self-check helper running; log coord_\q5f_jobb_1201b.txt,
+          run q5f_\job_b_runs\20261201_023228_night1): 12 valid lines, 4 with slice 1 eligible (238 / 320 / 89 / 516), each
+          left out of wanted exactly; ATN's 17 files restored, hashes equal. NIT 1 reflow 6d6a90d8c (comment only).
+          [x] MERGED q5f_1201 -> atn-mods 4bbf747fc (pushed). Shipped add-ons = q5f2_ b2 builds (src unchanged since; the
+          reflow is comment-only). NOT installed yet (next install round). Tell ATN: also drops RT smoke shadows of sparks /
+          rain / blood (told 12-01).
           pfp_ DONE 03:1x (scratch\pfp_\findings.md, written by coord; harness refused the agent's write): 99.9 % of page
           0x7ff00000 = PerfFix's loop-prefetch stubs (0x7ff01000 + 64 i). ms/f LR1 6.50 = soldiers main view stub 0 3.66 +
           animation-texture fill stub 12 2.30 + rigid 0.37 + decal 0.17; LR4 8.54 (stub 12 3.42, stub 0 3.25, soldiers depth
