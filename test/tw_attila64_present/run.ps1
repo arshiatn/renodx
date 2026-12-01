@@ -225,6 +225,20 @@ $table['plugin_tree_refused'] = @{
 # plugin_sprites_refused: the sprites row changed after the plugin (rows 0x203, 0x200 changed): its rows hidden, no bit,
 # no line (the scales stored as the add-on folded them).
 $spriteIni = @('GraphicsSmallSoldiersAsSprites=1', 'GraphicsDeadUnits=0.5')
+# Building Model Detail Distance (slot 24, the grass row's): plugin_grass above also runs the port's settings revision 3,
+# which copies the saved Grass Detail Distance into the row, so slot 24 stays neutral (0x380000). plugin_building_models:
+# the row saved at 1x beside Grass Detail 2x: not copied over, slot 24 = 1 (bit 24 too). plugin_building_copy_once:
+# revision 3 already run, the row not saved: its default 1x, slot 24's bit set.
+foreach ($name in 'plugin_building_models', 'plugin_building_copy_once') {
+  $table[$name] = @{
+    addon = 'current'; args = 'd3d11 fixed upgraded plugin grass_scales'; encoding = 0; plugin = '1 451 0 2 451'
+    ini = $grassIni + @(if ($name -eq 'plugin_building_models') { 'GraphicsBuildingModelDetail=1' })
+    revision = $(if ($name -eq 'plugin_building_copy_once') { 3 } else { 2 })
+    lines = @($identity, $mapped, '[Total War] 64-bit Attila: engine plugin ready, rows offered 0x1c3',
+              '[Total War] 64-bit Attila: engine scales active 0x1380000') + $upgraded
+    forbid = @('engine plugin not installed', 'callbacks registered', 'engine scales active 0x380000', 'engine plugin notices')
+  }
+}
 $table['plugin_sprites'] = @{
   addon = 'current'; args = 'd3d11 fixed upgraded plugin sprite_scales'; encoding = 0; plugin = '1 515 0 2 515'
   ini = $spriteIni
@@ -451,7 +465,7 @@ foreach ($name in $Cases) {
   (@(
     '[ADDON]', 'DisabledAddons=', '[GENERAL]', 'EffectSearchPaths=', 'TextureSearchPaths=', 'PresetPath=.\ReShadePreset.ini',
     '[OVERLAY]', 'TutorialProgress=4', '[renodx]', "SwapChainEncoding=$($case.encoding)"
-  ) + @(if (-not $case.no_revision) { 'Attila64SettingsRevision=2' }) + @(
+  ) + @(if (-not $case.no_revision) { "Attila64SettingsRevision=$(if ($case.revision) { $case.revision } else { 2 })" }) + @(
     '[renodx-preset1]', 'tonemapper=3', 'peak_white_nits=1000', 'diffuse_white_nits=203', 'graphics_white_nits=203', 'gamma_correction=1'
   ) + @($case.ini | Where-Object { $_ })) | Set-Content -LiteralPath (Join-Path $dir 'ReShade.ini') -Encoding ascii
   $env:RENODX_CAPTURE_EVERY = '1'

@@ -1137,6 +1137,10 @@ tw::engine_tweaks::Option grass_density;
 tw::engine_tweaks::Option campaign_plants;
 tw::engine_tweaks::Option campaign_props;
 tw::engine_tweaks::Option building_detail;
+// The port's Building Model Detail Distance: the 64-bit plugin's grass draw for its callers other than the grass cells.
+tw::engine_tweaks::Option building_models;
+// The LOD Caller Trace button: SCALE_CALLER_TRACE for the next present's frame.
+std::atomic_bool lod_caller_trace_asked = false;
 std::vector<twattila::engine_tests::EngineTest> engine_tests;
 // Every engine option above, then the tests' (their addresses fixed once engine_tests is filled).
 std::vector<tw::engine_tweaks::Option*> graphics_options;
@@ -1231,7 +1235,7 @@ struct GameCodeRow {
   PluginRow plugin_row = PluginRow::NONE;
 };
 
-constexpr std::array<GameCodeRow, 42> GAME_CODE_ROWS = {{
+constexpr std::array<GameCodeRow, 44> GAME_CODE_ROWS = {{
     {.match = "GraphicsUnitDetailSmall", .plugin_row = PluginRow::UNIT_LOD},
     {.match = "GraphicsUnitDetailMedium", .plugin_row = PluginRow::UNIT_LOD},
     {.match = "GraphicsUnitDetailLarge", .plugin_row = PluginRow::UNIT_LOD},
@@ -1250,6 +1254,9 @@ constexpr std::array<GameCodeRow, 42> GAME_CODE_ROWS = {{
     // The grass cell row (ROW_GRASS_CELLS) has no row here: it only cuts what the grass row's hooks reach.
     {.match = "GraphicsGrassDistance", .plugin_row = PluginRow::GRASS},
     {.match = "GraphicsGrassDensity", .plugin_row = PluginRow::GRASS},
+    // The port's only: the grass row's draw hook reads both (SCALE_OBJECT_LOD, SCALE_CALLER_TRACE).
+    {.match = "GraphicsBuildingModelDetail", .plugin_row = PluginRow::GRASS},
+    {.match = "lod-caller-trace", .plugin_row = PluginRow::GRASS},
     {.match = "GraphicsShadowMapSize", .plugin_row = PluginRow::SHADOW_MAP},
     // The plugin writes the cascade sites of its shadow map row at the next start (ShadowCascades).
     {.match = "RayTracedShadowCascades", .plugin_row = PluginRow::SHADOW_MAP},
@@ -2443,6 +2450,15 @@ void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchain* swap
       scales[plugin::SCALE_GRASS_RADIUS] = grass_distance.scale;
       scales[plugin::SCALE_GRASS_DENSITY] =
           std::max(grass_density.scale, twattila::graphics_hooks::GRASS_DENSITY_FLOOR);
+      // Building Model Detail Distance (pkgb 4.3 M03: the other callers' LODs x it squared) only while it differs from
+      // Grass Detail Distance: at equal rows the slot stays neutral (it follows the grass scale, today's picture), as
+      // pkgb 4.4 publishes the soldier-part row.
+      if (building_models.scale != grass_distance.scale) {
+        scales[plugin::SCALE_OBJECT_LOD] = building_models.scale * building_models.scale;
+      }
+      if (lod_caller_trace_asked.exchange(false, std::memory_order_relaxed)) {
+        scales[plugin::SCALE_CALLER_TRACE] = 1.f;
+      }
       // The sprite rows as graphics_hooks.hpp's Update takes them: the main view's focal length / Sprite Size while Small
       // Soldiers as Sprites is on and Sprite Size above 0 (0: off, also with no main camera yet), the dead soldiers'
       // distance x Dead Unit Detail.
@@ -2706,6 +2722,7 @@ void ConfigureAddon() {
       {"GraphicsCampaignDetail", 1.f},
       {"GraphicsGrassDistance", 1.f},
       {"GraphicsGrassDensity", 1.f},
+      {"GraphicsBuildingModelDetail", 1.f},
       {"GrassHeightDistance", 1.f},
       {"GraphicsCampaignPlants", 1.f},
       {"GraphicsCampaignProps", 1.f},
@@ -3248,6 +3265,16 @@ void ConfigureAddon() {
       empty_line(),
       empty_line(),
   });
+  if constexpr (ATTILA64) {
+    // pkgb 4.5, one row (B3). Its default is Grass Detail Distance's, today's look: never another one before gate GB8
+    // (R-604, then G5 picks it); 1x at least, as the grass row.
+    settings.insert(
+        std::next(std::ranges::find(settings, "GraphicsBuildingDetail", &renodx::utils::settings::Setting::key)),
+        tw::engine_tweaks::Slider(&building_models, "GraphicsBuildingModelDetail", "Building Model Detail Distance",
+                                  "Buildings, props, siege pieces and ground decals keep their detailed models\n"
+                                  "farther away, in battles and on the campaign map. Higher: heavier.",
+                                  4.f));
+  }
 
   // Appended Settings (Graphics 2 of 2's tests): one section per kind, an empty line after each.
   settings.push_back(new renodx::utils::settings::Setting{
@@ -3292,6 +3319,19 @@ void ConfigureAddon() {
       },
   });
   auto* grass_trace_row = settings.back();
+  if constexpr (ATTILA64) {
+    settings.push_back(new renodx::utils::settings::Setting{
+        .value_type = renodx::utils::settings::SettingValueType::BUTTON,
+        .label = "LOD Caller Trace",
+        .section = twattila::engine_tests::GRASS,
+        .group = "lod-caller-trace",
+        .tooltip = "One frame of LOD callers into attila64_log.txt (in a battle or on the campaign map).",
+        .on_change = [] {
+          lod_caller_trace_asked.store(true, std::memory_order_relaxed);
+          renodx::utils::log::i("[Total War] 64-bit Attila: LOD caller trace asked");
+        },
+    });
+  }
   settings.push_back(new renodx::utils::settings::Setting{
       .value_type = renodx::utils::settings::SettingValueType::BUTTON,
       .label = "Grass Dump",
@@ -4085,6 +4125,26 @@ bool AttachAddon() {
   if constexpr (ATTILA64) {
     twattila::graphics_page::ClearSavedRows(1, {"FewerConstantUploads"}, "Attila64SettingsRevision");
     twattila::graphics_page::ClearSavedRows(2, {"EffectsOnAllCores", "KeepRenderCoreFree"}, "Attila64SettingsRevision");
+    // 3, Building Model Detail Distance (pkgb 4.5, B2): the buildings' LODs followed Grass Detail Distance until now, so
+    // a preset's saved Grass Detail Distance is copied into the new row once (a value saved for the row itself stays):
+    // nobody's picture changes on update.
+    const std::string& global = renodx::utils::settings::global_name;
+    if (int saved = 0; !reshade::get_config_value(nullptr, global.c_str(), "Attila64SettingsRevision", saved) || saved < 3) {
+      for (const char* suffix : {"-preset1", "-preset2", "-preset3"}) {
+        const std::string preset = global + suffix;
+        std::array<char, 32> grass = {};
+        size_t grass_size = grass.size();
+        std::array<char, 32> building = {};
+        size_t building_size = building.size();
+        if (reshade::get_config_value(nullptr, preset.c_str(), "GraphicsGrassDistance", grass.data(), &grass_size)
+            && !reshade::get_config_value(nullptr, preset.c_str(), "GraphicsBuildingModelDetail", building.data(),
+                                          &building_size)) {
+          reshade::set_config_value(nullptr, preset.c_str(), "GraphicsBuildingModelDetail",
+                                    static_cast<const char*>(grass.data()));
+        }
+      }
+      reshade::set_config_value(nullptr, global.c_str(), "Attila64SettingsRevision", 3);
+    }
   }
 
   renodx::utils::settings::Use(DLL_PROCESS_ATTACH, &settings, nullptr);
