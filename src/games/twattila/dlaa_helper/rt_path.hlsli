@@ -728,11 +728,11 @@ static const uint PROBE_FURNACE_REFERENCE = 20u;
 static const uint PROBE_REFERENCE_BOUNCES = 6u;
 // A furnace path that met nothing left the closed box (u0f_ 12-01, ours: u0a1b_'s k0 smoke lost one path in ~2e7, each
 // a whole tail of the closed form, never at its first ray): left out of the texel's mean, counted in its blue (ProbeTexel;
-// the reference's accumulate keeps rgb, its w is the luminance). PROBE_GRAZING: the last hit before the miss was within
-// 0.6 degrees of its surface (the test of where they leave).
+// the reference's accumulate keeps rgb, its w is the luminance). PROBE_GRAZING: a hit of the path before the miss came
+// within 0.6 degrees of its surface (the test of where they leave).
 static const float PROBE_GRAZING = 0.01f;
-static uint probe_left = 0u;        // the furnace path: 0 stayed in the box, 1 left it, 2 left it after a grazing hit
-static float probe_last_cos = 1.f;  // |cos| between the furnace path's last ray and the surface it hit
+static uint probe_left = 0u;       // the furnace path: 0 stayed in the box, 1 left it, 2 left it after a grazing hit
+static bool probe_grazed = false;  // a furnace hit of the path's within PROBE_GRAZING of its surface
 static bool probe_running = false;
 static bool probe_seen = false;  // the first surface's light came by the screen's route
 static float3 probe_emitted = 0.f;
@@ -806,7 +806,7 @@ float3 PathRadiance(float3 origin, float3 direction, float range, float3 sky_cal
     if (!hit) {
 #if defined(PATH_PROBE)
       if (ProbeFurnace()) {
-        probe_left = (vertex > 0u && probe_last_cos < PROBE_GRAZING) ? 2u : 1u;
+        probe_left = probe_grazed ? 2u : 1u;
         break;
       }
 #endif
@@ -878,7 +878,9 @@ float3 PathRadiance(float3 origin, float3 direction, float range, float3 sky_cal
       radiance += throughput * furnace_albedo;
       if (vertex == PATH_BOUNCES) break;
       throughput *= furnace_albedo;
-      probe_last_cos = abs(dot(direction, normal));
+      if (abs(dot(direction, normal)) < PROBE_GRAZING) {
+        probe_grazed = true;
+      }
       origin = surface;
       direction = CosineDirection(normal, Random(uint4(seed, frame, DIM_PATH_DIRECTION + path * 32u + vertex * 2u)),
                                   Random(uint4(seed, frame, DIM_PATH_DIRECTION + path * 32u + vertex * 2u + 1u)));
@@ -1508,6 +1510,7 @@ void ProbeTexel(uint2 id) {
     probe_surfaces = 0.f;
     probe_deeper = 0.f;
     probe_left = 0u;
+    probe_grazed = false;
     float first_distance;
     float3 first_normal;
     if (camera_rays) {
