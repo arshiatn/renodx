@@ -151,17 +151,16 @@ struct StepThread {
 };
 
 // A thread for the render part: it captures itself as the render thread, runs a step or draws (the pass draw hook's
-// call), and waits idle or busy.
+// call), and waits.
 enum RenderCommand : uint8_t { RENDER_NOTHING, RENDER_CAPTURE, RENDER_STEP, RENDER_DRAW };
 struct RenderThread {
   HANDLE go = CreateSemaphoreW(nullptr, 0, 64, nullptr);
   HANDLE done = CreateSemaphoreW(nullptr, 0, 64, nullptr);
   std::atomic<RenderCommand> command = RENDER_NOTHING;
-  std::atomic_bool busy = false;
   std::atomic_bool quit = false;
   std::thread thread{[this] {
     while (!quit.load()) {
-      if (WaitForSingleObject(go, (busy.load() ? 0 : INFINITE)) != WAIT_OBJECT_0) continue;
+      if (WaitForSingleObject(go, INFINITE) != WAIT_OBJECT_0) continue;
       switch (command.load()) {
         case RENDER_CAPTURE: battle_core::SetRenderThread(&shared, api); break;
         case RENDER_STEP:    battle_core::OnStepStart(&shared, api); break;
@@ -1152,8 +1151,7 @@ int wmain() {
 
     // The drawing check: the render core is the drawing thread's, whatever its CPU time. S0's pattern (the re-reserve
     // at a PT battle start: the render thread waits in Present for most of each frame while the steps come about every
-    // 200 ms) for three seconds, first with no draw seen, then with the render thread's own draw, then that thread
-    // busy: the core stays. (e2793f1ef's busy check dropped it here, two seconds after the reserve.)
+    // 200 ms) for three seconds, first with no draw seen, then with the render thread's own draw: the core stays.
     const char* const not_render_line = "render core: not used: the game draws on thread ";
     new_session(1);
     capture_and_step();
@@ -1166,16 +1164,24 @@ int wmain() {
       Sleep(200);
       step(0);
     }
-    render.busy = true;
-    render.Run(RENDER_NOTHING);
-    Sleep(4 * battle_core::watchdog_ms);
-    render.busy = false;
     Expect(battle_core::state.drawing_tid == render_tid && RenderField(CORE_STATE_SHIFT) == CORE_ACTIVE
                && Selected(render_handle) == render_core_ids && ProcessDefault() == kept_both
                && LinesWith(not_render_line) == 0,
-           "drawing: S0's pattern, the render thread waiting with the steps going and then busy, keeps the core");
+           "drawing: S0's pattern, the render thread waiting with the steps going, keeps the core");
+    // The first draw seen after the reserve, on another thread: the render core goes at the watchdog's next tick.
+    new_session(1);
+    capture_and_step();
+    Sleep(2 * battle_core::watchdog_ms);
+    Expect(RenderField(CORE_STATE_SHIFT) == CORE_ACTIVE && battle_core::state.drawing_tid == 0,
+           "drawing: before the first draw, the render core stays");
+    std::thread([] { battle_core::NoteDrawingThread(); }).join();
+    Sleep(2 * battle_core::watchdog_ms);
+    Expect(RenderField(CORE_STATE_SHIFT) == CORE_NOT_RENDER && Selected(render_handle).empty()
+               && ProcessDefault() == kept && StatusField(CORE_STATE_SHIFT) == CORE_ACTIVE
+               && LinesWith(not_render_line) == 1,
+           "drawing: a draw on another thread seen after the reserve drops the render core at the next tick");
     // Another thread draws first (it stays the drawing thread): the render core goes at the watchdog's next tick (its
-    // sets cleared, its CPUs back in the default), the battle core stays, and each reserve's drop has its own line.
+    // sets cleared, its CPUs back in the default), the battle core stays, and the verdict stays for the session.
     new_session(1);
     DWORD drawing_tid = 0;
     std::thread([&drawing_tid] {
@@ -1194,12 +1200,12 @@ int wmain() {
                && LinesWith(not_render_full) == 1 && LinesWith(" ms after the reserve)") == 1,
            "drawing: another thread draws, the render core goes with its line, the battle core stays");
     reserve_again();
-    for (int tries = 0; tries < 300 && LinesWith(not_render_line) < 2; ++tries) {
-      Sleep(10);
-    }
-    Expect(LinesWith(not_render_line) == 2 && RenderField(CORE_STATE_SHIFT) == CORE_NOT_RENDER
+    reserve_again();
+    Sleep(2 * battle_core::watchdog_ms);
+    Expect(LinesWith(not_render_line) == 1 && LinesWith("render core: logical") == 1
+               && RenderField(CORE_STATE_SHIFT) == CORE_NOT_RENDER && StatusField(CORE_STATE_SHIFT) == CORE_ACTIVE
                && Selected(render_handle).empty() && ProcessDefault() == kept,
-           "drawing: looked at again at the next reserve, its drop logged again");
+           "drawing: the verdict stays for the session, later reserves place no render core and log no second line");
 
     // RenderCore=0: off for the process. Nothing is captured, and the bit set later reserves no render core.
     new_session(0);

@@ -48,7 +48,7 @@ inline constexpr uint32_t MIN_CORES = 8;
 // Ours: the render core keeps this many whole cores of its cache below it for the drawing's task threads, which also
 // keeps it off the cache's first cores (the graphics driver's interrupt work). Unmeasured on smaller caches: off there.
 inline constexpr uint32_t RENDER_POOL_CORES = 4;
-inline constexpr uint32_t CHANGE_LINES = 16;  // the reserve / release lines logged per session
+inline constexpr uint32_t CHANGE_LINES = 16;  // the reserve / release lines logged per session (not the render outcomes)
 inline constexpr size_t LINE_CAPACITY = 256;
 inline constexpr DWORD STEP_THREAD_ACCESS = THREAD_QUERY_LIMITED_INFORMATION | THREAD_SET_LIMITED_INFORMATION | SYNCHRONIZE;
 inline constexpr char FAILED_FORMAT[] = "renodx_attila64: battle core: stopped: Windows refused (%s, error %lu)";
@@ -112,7 +112,8 @@ struct State {
   std::array<bool, CORE_STATE_COUNT> render_logged = {};  // each outcome's line, once per session
   bool render_clear_logged = false;
   // The thread the game draws on: the first one through the pass draw hook (NoteDrawingThread), kept for the process
-  // and written once without the lock. 0: no draw seen (the pass draw row off, or nothing drawn yet).
+  // and written once without the lock. 0: no draw seen (the pass draw hook not installed, PassDraw=0 or a refused
+  // site, or nothing drawn yet).
   std::atomic<DWORD> drawing_tid = 0;
   // The count of usable cores for the contact split's helper cap, from the last read of the tables (Picks). 0: not
   // read; the contact pass's hook reads it without the mutex. `cores_counted`: a read was tried since the plugin's
@@ -292,10 +293,11 @@ enum Drift : uint8_t { DRIFT_NONE, DRIFT_AFFINITY, DRIFT_DEFAULT };
 }
 
 // The render states that stay for the session: the reserve then ignores the render part's bit. (CORE_NO_THREAD ends
-// only when the thread is captured, at the game's start.)
+// only when the thread is captured, at the game's start. CORE_NOT_RENDER: the drawing thread and the render thread are
+// both set once per process, so no later reserve can see another verdict.)
 [[nodiscard]] constexpr bool StaysForSession(CoreState render_state) noexcept {
   return render_state == CORE_OFF_INI || render_state == CORE_NO_THREAD || render_state == CORE_YIELDED
-         || render_state == CORE_FAILED;
+         || render_state == CORE_FAILED || render_state == CORE_NOT_RENDER;
 }
 
 // The parts asked for now: the bits this build knows, without a render part that ended for the session.
@@ -355,21 +357,19 @@ static void CapChangeLine(State* state, std::span<char> line) noexcept {
 }
 
 // The render part is not used or stopped: published, and its line goes into `line` for the caller to log after the
-// unlock. Once per session for each outcome; CORE_NOT_RENDER ends one reserve's render core, so its line is the
-// reserve's own (capped with the reserve and release lines) and a later reserve's is never hidden.
+// unlock. Once per session for each outcome, outside the reserve / release lines' cap.
 static void RenderOutcome(State* state, CoreState outcome, DWORD error, std::span<char> line) noexcept {
   PublishRender(state, outcome, 0, 0, error);
+  if (state->render_logged[outcome]) return;
+  state->render_logged[outcome] = true;
   if (outcome == CORE_NOT_RENDER) {
     std::snprintf(line.data(), line.size(),
                   "renodx_attila64: render core: not used: the game draws on thread %lu, not on the render thread %lu "
                   "(%llu ms after the reserve)",
                   state->drawing_tid.load(std::memory_order_relaxed), state->render_tid,
                   GetTickCount64() - state->render_reserved_ms);
-    CapChangeLine(state, line);
     return;
   }
-  if (state->render_logged[outcome]) return;
-  state->render_logged[outcome] = true;
   const char* text = nullptr;
   switch (outcome) {
     case CORE_NO_CORE:   text = "not used: no free core next to the battle core"; break;
@@ -519,10 +519,10 @@ static VOID CALLBACK Watchdog(PTP_CALLBACK_INSTANCE /*instance*/, PVOID context,
         drop(CORE_YIELDED, ERROR_SUCCESS);
       } else if (const DWORD drawing_tid = watched->drawing_tid.load(std::memory_order_relaxed);
                  drawing_tid != 0 && drawing_tid != watched->render_tid) {
-        // The core is for the thread the game draws on; another thread would hold it for nothing. Not it, until the
-        // next reserve looks again. With no draw seen the core stays: nothing says the captured thread is not the
-        // drawing one (on the loader every main-thread hook's first call names it), and its CPU time cannot tell: at a
-        // PT battle start it waits in Present for most of each frame while the steps go on.
+        // The core is for the thread the game draws on; another thread would hold it for nothing. Not it, for the
+        // session: both threads are set once per process. With no draw seen the core stays: nothing says the captured
+        // thread is not the drawing one (on the loader every main-thread hook's first call names it), and its CPU time
+        // cannot tell: at a PT battle start it waits in Present for most of each frame while the steps go on.
         ClearIfOurs(watched->render_thread, watched->render_ids);
         drop(CORE_NOT_RENDER, ERROR_SUCCESS);
       }
