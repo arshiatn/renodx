@@ -22081,7 +22081,11 @@ heading text are in HANDOFF_ARCHIVE.md)
           S08) after PFP0. Bench: batch 1 old pair 53 starts, batch 2 new pair 47 (PFP0 6, install check 1). 18 questions
           Q1-Q18 (picks first) -> ATN.
           [ ] R02 bug fix now (one-line class, jumps the queue): r02_ Opus Medium -> Sonnet High -> merge.
-          [ ] WMI poll: find what of ours polls WMI (WmiPrvSE 3.0-4.5 ms/f) -> wmi_ read-only.
+          [x] WMI poll: wmi_ DONE = our bench runner tools\tw\attila64\ab\a64_ab.ps1 (NOT shipped code; src has no WMI):
+          start loop every 2 s: Win32_Process by ParentProcessId (:2419-2422), $scanHelpers Win32_Process by Name on helper
+          kinds (:2045-2047), Commit-GB Win32_OperatingSystem (:679). WmiPrvSE ~48-70 ms CPU per second (constant in wall
+          time; helper kinds +15-20). Bench-only load on other cores; players don't pay. Fix (psapi GetPerformanceInfo +
+          Get-Process first, WMI once per new pid) -> handed to nb_ (sole a64_ab writer) as its own patch step + dry run.
           [ ] Fable design briefs PKG-A / B / C / E / F (side by side) -> ATN's PowerShell; D = measurement job (GPU lock).
           nb_ (Opus High) RUNNING: run_pkg for 1.3.40 + 7.7.1, a64_ab arms OLD / NEW / NEW_PFP0 (sha-gated patch, dry runs
           only), 7.7.1 stub-table remap, CPU Set Setter path for ATN.
