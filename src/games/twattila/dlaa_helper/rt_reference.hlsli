@@ -478,6 +478,10 @@ float3 RefLights(float3 surface, float3 normal, uint most, bool on_disk, float2 
   return total;
 }
 
+// 128 m: 4 ulps of it (6.1e-5 m) clear the self-intersection-avoidance sample's RTX bound for the harness's 120 m ground
+// (c0 |v0| + c1 x extent: 3.6e-6 + 4.3e-5 m).
+static const float PARTICLE_ERROR_SCALE = 128.f;
+
 // The light arriving at a particle's point `position` (E7-P): every local light's LightArriving with the light's own
 // direction as the normal (N.L 1: a point has no surface; the game's falloff and diffuse scale), x RefLightReaches'
 // visibility when `shadowed`: its ray from a step along the light's direction, aimed from there at the light, so it ends at
@@ -491,9 +495,6 @@ float3 RefLights(float3 surface, float3 normal, uint most, bool on_disk, float2 
 // lit region of e7plift / e7pswap high, z 5-9); along the ray the visibility test is the point's own. src: the
 // design's E7-P reference ("every light's colour x falloff, x V for (ii)"). ours: isotropic, no phase function (the
 // helper's particle shading is NQ5's arm to measure against it).
-// 128 m: 4 ulps of it (6.1e-5 m) clear the self-intersection-avoidance sample's RTX bound for the harness's 120 m ground
-// (c0 |v0| + c1 x extent: 3.6e-6 + 4.3e-5 m).
-static const float PARTICLE_ERROR_SCALE = 128.f;
 float3 RefParticleLight(float3 position, float3 normal, bool shadowed, float2 u, inout uint overflow) {
   float3 total = 0.f;
   [loop]
@@ -503,8 +504,10 @@ float3 RefParticleLight(float3 position, float3 normal, bool shadowed, float2 u,
     const float3 arriving = LightArriving(index, position, normalize(lights[index].xyz - position), direction, light_distance);
     if (all(arriving <= 0.f)) continue;
     if (shadowed) {
-      const float3 origin = position + direction * (max(max(abs(position.x), max(abs(position.y), abs(position.z))), PARTICLE_ERROR_SCALE) * (4.f / 8388608.f)
-                                                    / (any(normal) ? max(abs(dot(normal, direction)), 1.f / 16.f) : 1.f));
+      // ours: the 1/16 cosine floor caps the step at 16x RTXPT's for lights grazing the plane.
+      const float step = max(max(abs(position.x), max(abs(position.y), abs(position.z))), PARTICLE_ERROR_SCALE) * (4.f / 8388608.f)
+                         / (any(normal) ? max(abs(dot(normal, direction)), 1.f / 16.f) : 1.f);
+      const float3 origin = position + direction * step;
       const float3 from_origin = lights[index].xyz - origin;
       const float reach = length(from_origin);
       if (!RefLightReaches(index, origin, from_origin / reach, reach, true, u, overflow)) continue;

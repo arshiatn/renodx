@@ -609,11 +609,9 @@ float SurfaceOffset(float depth) {
 // furnace's escapes: launches a median 1.8 um above the 120 m ground, its vertices at +-60 m; their next ray's t there came
 // out below TMin = 0, a miss, and the path left the closed box). The incoming ray crossed its segment with nothing on it,
 // so backing up along it moves the start away from every surface near the hit without crossing one; backing up along the
-// leaving ray (round 1) crossed the floor behind a wall's foot for rays heading up (furnace escapes 1.2e-4 of paths). CPU
-// emulation of the box's junction (fp32 watertight test, scratch junction_emu.py): escapes 17.8 % of foot hits 1e-8..1e-6 m
-// up as shipped, 0 in every band with this start.
+// leaving ray would cross the floor behind a wall's foot for rays heading up.
 float3 LeavingOrigin(float3 off_surface, float3 incoming, float offset, float hit_distance) {
-  return off_surface - incoming * min(0.5f * offset, 0.5f * hit_distance);
+  return off_surface - incoming * (0.5f * min(offset, hit_distance));
 }
 
 // Whether the four neighbours lie on the pixel's surface (`normal`: its plane): not a corner, crack or edge, where the

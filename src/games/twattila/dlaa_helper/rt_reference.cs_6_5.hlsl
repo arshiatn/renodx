@@ -235,7 +235,7 @@ void main(uint3 id : SV_DispatchThreadID) {
 #if defined(REF_PATHS)
     if (variant == REF_PARTICLE || variant == REF_PARTICLE_SHADOWED) {
       // E7-P: the frozen position is the particle's point (RefParticleLight; no surface to re-trace), its plane from the
-      // positions where they are planar (RefParticleLight's offset along it), else none.
+      // positions where they are planar (RefParticleLight's step clears it), else none.
       const float3 surface_normal = SurfaceNormal(int2(pixel), position);
       normal = Planar(int2(pixel), position, surface_normal) ? surface_normal : 0.f;
       origin = position.xyz;
