@@ -1,5 +1,5 @@
 // twattila/rt_fog.hlsli's upsample of the helper's quarter-size fog texels (bug4_, DEBUG44 (d): a light rim in whole fog
-// texels around cypresses against the sky and the far hills under Torch and Fire Light in Fog). WARP, a probe pixel shader
+// texels around cypresses against the sky and the far hills under Torch and Fire Light in Fog). The GPU, a probe pixel shader
 // with rt_fog.hlsli and the upsample as it was (its RtFogSun / RtFogLights before bug4_), a 64 x 48 render view: the sky
 // at the top, a cypress (50 m) across it and the hills (2000 m) below; the fog texels (16 x 12) as the helper writes them
 // from their centre pixel (4 x + 2), each its own random values (hfix_: the sky's too, its camera ray marched as the hills').
@@ -24,6 +24,8 @@
 #include <random>
 #include <string>
 #include <vector>
+
+#include "../tw_device.hpp"
 
 using Microsoft::WRL::ComPtr;
 
@@ -90,7 +92,7 @@ static ComPtr<ID3D11ShaderResourceView> Texture(const void* data, int width, int
 
 int main(int argc, char** argv) {
   if (argc < 2) return 2;
-  if (FAILED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, &device, nullptr, &context))) return 1;
+  if (FAILED(D3D11CreateDevice(tw_test::Adapter().Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, &device, nullptr, &context))) return 1;
   // Named as if beside rt_fog.hlsli: the standard include handler resolves its own include from there.
   const std::string source_name = std::string(argv[1]) + "/src/games/twattila/fog_probe.hlsl";
   ComPtr<ID3DBlob> ps_blob, vs_blob, errors;

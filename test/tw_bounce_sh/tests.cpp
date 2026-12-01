@@ -1,5 +1,5 @@
 // Directional Light Bounce (S1a: twattila/bitmask_sh.hlsli and the light_bounce_*.hlsli passes): shg_ design section 8's
-// V1, items 1-6, on WARP. Attila's passes built as its _sh entries build them with Directional Light Bounce
+// V1, items 1-6, on the GPU. Attila's passes built as its _sh entries build them with Directional Light Bounce
 // (LIGHT_BOUNCE_DIRECTIONAL: "on" below), drawn as light_bounce.hpp draws them, on a synthetic G-buffer and camera (view
 // space = world space, the camera at the origin looking along +z; depth buffer value 1 / z):
 //   1 row off: every add-on's built Light Bounce shaders against the builds before (their code; dcl_temps before / after
@@ -46,6 +46,7 @@
 #include <utility>
 #include <vector>
 
+#include "../tw_device.hpp"
 #include "../../src/games/twattila/light_bounce.h"
 
 using Microsoft::WRL::ComPtr;
@@ -1739,7 +1740,7 @@ int main(int argc, char** argv) {
   before_root = argv[2];
   const std::string items = (argc > 3) ? argv[3] : "123456";
   const bool timing = (items == "t");
-  if (FAILED(D3D11CreateDevice(nullptr, timing ? D3D_DRIVER_TYPE_HARDWARE : D3D_DRIVER_TYPE_WARP, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION,
+  if (FAILED(D3D11CreateDevice(tw_test::Adapter().Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION,
                                &device, nullptr, &context))) {
     return 3;
   }

@@ -1,4 +1,4 @@
-// twattila/context_hooks.hpp on WARP (WARP runs on the same d3d11.dll runtime bodies as the game's device), a
+// twattila/context_hooks.hpp on the GPU (the same d3d11.dll runtime bodies as the game's device), a
 // single-threaded device as the game's, x86 and amd64:
 // 1. The 17 bodies read from the immediate context's own table: inside d3d11.dll, distinct, none starting with a jump
 //    (each printed: slot, RVA, first bytes). CONTROLS refused: no device / two devices / one multithreaded device in
@@ -33,6 +33,7 @@
 #include <thread>
 #include <vector>
 
+#include "../tw_device.hpp"
 #include "src/games/twattila/context_hooks.hpp"
 #include "src/utils/vtable.hpp"
 
@@ -129,7 +130,7 @@ int main() {
   ComPtr<ID3D11Device> device;
   ComPtr<ID3D11DeviceContext> context;
   const D3D_FEATURE_LEVEL level = D3D_FEATURE_LEVEL_11_0;
-  CHECK(SUCCEEDED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, D3D11_CREATE_DEVICE_SINGLETHREADED, &level, 1, D3D11_SDK_VERSION,
+  CHECK(SUCCEEDED(D3D11CreateDevice(tw_test::Adapter().Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, D3D11_CREATE_DEVICE_SINGLETHREADED, &level, 1, D3D11_SDK_VERSION,
                                     device.GetAddressOf(), nullptr, context.GetAddressOf())));
   ComPtr<ID3D11Device1> device1;
   ComPtr<ID3D11DeviceContext1> context1;
@@ -432,7 +433,7 @@ int main() {
   // them: the control); the multithreaded one's may hold others (counted, said so).
   ComPtr<ID3D11Device> twin_device;
   ComPtr<ID3D11DeviceContext> twin_context;
-  CHECK(SUCCEEDED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, D3D11_CREATE_DEVICE_SINGLETHREADED, &level, 1, D3D11_SDK_VERSION,
+  CHECK(SUCCEEDED(D3D11CreateDevice(tw_test::Adapter().Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, D3D11_CREATE_DEVICE_SINGLETHREADED, &level, 1, D3D11_SDK_VERSION,
                                     twin_device.GetAddressOf(), nullptr, twin_context.GetAddressOf())));
   const auto hooked_slots = [&](ID3D11DeviceContext* other) {
     other->IAGetPrimitiveTopology(&topology);
@@ -446,7 +447,7 @@ int main() {
   CHECK(hooked_slots(twin_context.Get()) == hooks::internal::MEASURE_BODIES);
   ComPtr<ID3D11Device> other_device;
   ComPtr<ID3D11DeviceContext> other_context;
-  CHECK(SUCCEEDED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0, &level, 1, D3D11_SDK_VERSION, other_device.GetAddressOf(), nullptr,
+  CHECK(SUCCEEDED(D3D11CreateDevice(tw_test::Adapter().Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, &level, 1, D3D11_SDK_VERSION, other_device.GetAddressOf(), nullptr,
                                     other_context.GetAddressOf())));
   ComPtr<ID3D11DeviceContext> deferred;
   CHECK(SUCCEEDED(other_device->CreateDeferredContext(0, deferred.GetAddressOf())));

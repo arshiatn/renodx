@@ -1,6 +1,6 @@
 // A compact draw's cluster set (twattila/rt_core.hpp PrepareClusterSet, bridge v16) when the game writes other indices into
 // its index buffer's range: the set is keyed by the buffer and the range, which stay (Rome Remastered's battle resets,
-// suspect 3: every one of its scene draws is dynamic, so compact). On WARP through the addon's own PrepareClusterSet and its
+// suspect 3: every one of its scene draws is dynamic, so compact). On the GPU through the addon's own PrepareClusterSet and its
 // write hooks (ReShade's update_buffer_region, update_buffer_region_command, copy_buffer_region, copy_resource).
 // 1. A mesh's set from its indices (A: a 5 x 5 grid's 32 triangles) is MakeClusterSet's of them.
 // 2. CONTROL (the behaviour before the hooks): the game writes B (other triangles of the grid) into the range and no hook
@@ -57,6 +57,9 @@
 #include <mutex>
 #include <string>
 #include <vector>
+
+#include "../tw_device.hpp"
+
 // rt_core alone (the cluster sets and their hooks): any game's embed folder that builds it serves. Case 8 with R.U.S.E.'s
 // (amd64, run.ps1 defines RENODX_TEST_RUSE_REPLAY): its replay's embeds and rt_core's share one embed\shaders.h.
 #include "src/games/twattila/rt_core.hpp"
@@ -107,7 +110,7 @@ std::vector<uint32_t> GridIndices(bool other) {
 int main() {
   mock::Device device;
   ComPtr<ID3D11DeviceContext> context;
-  if (FAILED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, device.native.GetAddressOf(), nullptr,
+  if (FAILED(D3D11CreateDevice(tw_test::Adapter().Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, device.native.GetAddressOf(), nullptr,
                                context.GetAddressOf()))) {
     return 2;
   }

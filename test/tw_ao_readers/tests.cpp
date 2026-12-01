@@ -1,4 +1,4 @@
-// twattila/ao_readers.hpp on WARP with ReShade's command list mocked: Pharaoh's building pools (its AO_READERS, the four
+// twattila/ao_readers.hpp on the GPU with ReShade's command list mocked: Pharaoh's building pools (its AO_READERS, the four
 // builds' t_ssao slots from their bytes) under Ray-Traced AO.
 // 1. This frame's combine ran from the game's AO now at the pool's slot: the pool's draw reads rt_scene's combined texture
 //    there (the rays' AO in red: a draw of the bound view returns it), the game's view is bound again after the draw and
@@ -25,6 +25,7 @@
 #include <string>
 #include <vector>
 
+#include "../tw_device.hpp"
 #include "src/games/twattila/ao_readers.hpp"
 #include "test/tw_particle_history/mock_reshade.hpp"
 
@@ -83,7 +84,7 @@ int main(int argc, char** argv) {
   }
   ComPtr<ID3D11Device> device;
   ComPtr<ID3D11DeviceContext> immediate;
-  CHECK(SUCCEEDED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, &device, nullptr, &immediate)));
+  CHECK(SUCCEEDED(D3D11CreateDevice(tw_test::Adapter().Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, &device, nullptr, &immediate)));
   mock::Device game_device;
   game_device.native = device;
   mock::CommandList cmd_list;

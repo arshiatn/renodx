@@ -73,6 +73,8 @@
 #include <string>
 #include <utility>
 #include <vector>
+
+#include "../tw_device.hpp"
 #include "src/games/divinity2originalsindefinitive/dlaa.hpp"
 #include "src/games/divinity2originalsindefinitive/ray_tracing.hpp"
 #include "src/games/divinity2originalsindefinitive/screen_space.hpp"
@@ -332,7 +334,9 @@ static WallScene BuildWallScene(const Matrix& to_world, UINT width, UINT height)
 }
 
 int main(int argc, char** argv) {
-  REQUIRE(SUCCEEDED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, device.GetAddressOf(), nullptr,
+  // WARP until R-616: two bars over on the 5090, ATN picks them: the AO (:791) at 0.00053 vs 0.00049, the diffuse
+  // guide (:1453) at 0.0022 vs 0.5/255 + 1e-4 = 0.00206.
+  REQUIRE(SUCCEEDED(D3D11CreateDevice(tw_test::Adapter(/*warp=*/true).Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, device.GetAddressOf(), nullptr,
                                       context.GetAddressOf())));
   mock_device.native = device;
   mock_list.owner = &mock_device;
@@ -825,7 +829,7 @@ int main(int argc, char** argv) {
 
   // 7. The overlays left out of the rays' scene: every OVERLAY_PIXEL_SHADERS hash is a shipped pixel shader whose bytes'
   //    CRC32 it is; the game's surface (RS3_Surface_Source3, 141 of the city's G-buffer draws) and decal shaders made on
-  //    WARP are noted by init_pipeline and let go by destroy_pipeline (CONTROL: Base_GM_PBR's, an opaque wall's, not noted).
+  //    the device are noted by init_pipeline and let go by destroy_pipeline (CONTROL: Base_GM_PBR's, an opaque wall's, not noted).
   {
     const std::string census = std::string(argv[1]).substr(0, std::string(argv[1]).find_last_of("\\/") + 1);
     const auto read = [&](uint32_t hash) {

@@ -1,5 +1,5 @@
 // The map trace (twattila/frame_trace.hpp, env RENODX_TW_MAP_TRACE=<seconds after the first present>[,<frames>[,hash]])
-// on WARP (the hooked device single-threaded, as Attila's) with ReShade's event lists mocked: the test makes the D3D11
+// on the GPU (the hooked device single-threaded, as Attila's) with ReShade's event lists mocked: the test makes the D3D11
 // calls and then calls the registered callbacks as ReShade's D3D11 layer does (a map's after Map returned, an unmap's
 // before Unmap, a copy's before the copy).
 // 1. Off (no variable): nothing registered, no file. Malformed variables (junk after the delay or the frame count, a
@@ -24,7 +24,7 @@
 //    offset) and two waits on this thread, one inside the NO_OVERWRITE map's gap, one between events.
 // 4. The native calls (v2's lines, from v3's context hooks: d3d11.dll's bodies; RENODX_TW_MAP_TRACE=0,1), the game's
 //    order: the add-on's first present comes before any present event (no context: the start waits one present), then
-//    the present event gives the WARP immediate context. The second present starts the frame and puts the hooks in (the
+//    the present event gives the device's immediate context. The second present starts the frame and puts the hooks in (the
 //    table slots unchanged); the test's own "slow driver" (15 ms inside the call for one buffer) goes in below them
 //    through the hooks' trampoline seam. Every Map and Unmap on that context is a native_map / native_unmap line: a
 //    constant buffer's DISCARD (native_ms >= 14: the slow driver's wait, inside the call), a vertex buffer's NO_OVERWRITE
@@ -32,7 +32,7 @@
 //    index buffer's DISCARD, a dynamic texture's DISCARD (its depth pitch), a structured buffer's DISCARD (other), a
 //    staging buffer's READ with DO_NOT_WAIT (its flags and result), an invalid DISCARD of a staging buffer (failed, its
 //    HRESULT), an unmap of a map made before the trace (a native_unmap line, callers=-); each map's class, type, flags,
-//    bytes and unmap; the direct caller and the game's callers in the exe. CONTROLS: a second (multithreaded) WARP
+//    bytes and unmap; the direct caller and the game's callers in the exe. CONTROLS: a second (multithreaded)
 //    device's immediate context and its deferred context map too (through the same hooked bodies when their slots hold
 //    them, else said so), none recorded. The native_frame line's totals (counts, failed, DISCARD bytes, per class).
 //    After the frame: the
@@ -89,6 +89,7 @@
 #include <thread>
 #include <vector>
 
+#include "../tw_device.hpp"
 #include "src/games/twattila/frame_trace.hpp"
 #include "test/tw_particle_history/mock_reshade.hpp"
 
@@ -226,7 +227,7 @@ int main() {
 
   ComPtr<ID3D11Device> device;
   ComPtr<ID3D11DeviceContext> context;
-  CHECK(SUCCEEDED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, D3D11_CREATE_DEVICE_SINGLETHREADED, nullptr, 0, D3D11_SDK_VERSION,
+  CHECK(SUCCEEDED(D3D11CreateDevice(tw_test::Adapter().Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, D3D11_CREATE_DEVICE_SINGLETHREADED, nullptr, 0, D3D11_SDK_VERSION,
                                     device.GetAddressOf(), nullptr,
                                     context.GetAddressOf())));
   // The context hooks go in only while device_loss knows one single-threaded D3D11 device: this one (its init_device in
@@ -489,7 +490,7 @@ int main() {
   // The other contexts: a second device's immediate and deferred ones (the deferred one maps that device's buffer).
   ComPtr<ID3D11Device> other_device;
   ComPtr<ID3D11DeviceContext> other_context;
-  CHECK(SUCCEEDED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, other_device.GetAddressOf(), nullptr,
+  CHECK(SUCCEEDED(D3D11CreateDevice(tw_test::Adapter().Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, other_device.GetAddressOf(), nullptr,
                                     other_context.GetAddressOf())));
   const D3D11_BUFFER_DESC other_desc = {.ByteWidth = 256, .Usage = D3D11_USAGE_DYNAMIC, .BindFlags = D3D11_BIND_CONSTANT_BUFFER,
                                         .CPUAccessFlags = D3D11_CPU_ACCESS_WRITE};

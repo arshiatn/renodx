@@ -1,5 +1,5 @@
 // GT-VBAO on flat ground (A15): a ground GT-VBAO compute shader (argv[1]; by default R.U.S.E.'s ground_vbao.cs_5_0.hlsl
-// over twattila/bitmask.hlsli, fxc /O3) on WARP over a synthetic ground seen from tw_ruse_bridge's trace camera (P00 /
+// over twattila/bitmask.hlsli, fxc /O3) on the GPU over a synthetic ground seen from tw_ruse_bridge's trace camera (P00 /
 // P11 / A / B from its VIEW_PROJECTION, 256 x 144, the ground's centre 20,000 units away, radius 2,000 and thickness
 // 500 as ray_tracing.hpp, noise frame 0 as its test 6 without the helper). Per camera pitch (5 to 90 degrees): a flat
 // plane alone (R32F depth, then quantized to 24 bits as the INTZ that test draws into), then test 6's scene (a plateau
@@ -28,6 +28,8 @@
 #include <cstring>
 #include <string>
 #include <vector>
+
+#include "../tw_device.hpp"
 
 using Microsoft::WRL::ComPtr;
 
@@ -95,9 +97,9 @@ int main(int argc, char** argv) {
   }
   ComPtr<ID3D11Device> device;
   ComPtr<ID3D11DeviceContext> context;
-  if (FAILED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, device.GetAddressOf(), nullptr,
+  if (FAILED(D3D11CreateDevice(tw_test::Adapter().Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, device.GetAddressOf(), nullptr,
                                context.GetAddressOf()))) {
-    std::fprintf(stderr, "no WARP device\n");
+    std::fprintf(stderr, "no device\n");
     return 4;
   }
   ComPtr<ID3D11ComputeShader> shader;
