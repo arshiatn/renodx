@@ -1324,6 +1324,25 @@
         - [ ] DONE-CHECK hand-backs saved as TSVs (scratch\dc_\dc4_ / dc5_ / dc7_.tsv): dc4_ 88 boxes (DONE 2, DUP 26, PARTLY 14,
           UNCLEAR 1), dc5_ 89 (DONE 1, SUPERSEDED 1, DUP 13, PARTLY 11, UNCLEAR 1), dc7_ 78 (DONE 4, SUPERSEDED 1, DUP 6, PARTLY 3,
           UNCLEAR 1). Apply waits for dc1_ / dc2_ / dc3_ / dc6_.
+        - [x] KEYS DONE 12-01 (all 9): kbf1_ bf1_ MERGE WITH NITS (gate: menu quit + battle quit log; SHOULD skip unload on
+          crash exits via device_loss::unhandled_logged + build32; helper exit code is the job's, don't gate on it). ka1c_ a1c_
+          MERGE WITH NITS (merge PC1-PC3a up to f5331f39e after GC4 dis.py; hold PC3b b6dc45b88 until GC9 + GC3; 32-bit clang-cl
+          syntax check 0 errors; FLUSH ORIGIN CORRECTION: 001df2989 Carlos Lopez 2024-12-25 added it for every API, 18c82b4d2
+          only removed it on D3D12 -> the a1c_ box above and b6dc45b88's message are wrong; merge message carries the fix).
+          ka2c_ a2c_ FIX FIRST (MUST 1 census same_index_buffer / animation-map counted on wrong draws; MUST 2 build32 not run).
+          kp1b_ p1b_ MERGE WITH NITS (no run gate; SHOULD lock-log, counter wording, objects_scaled first tail-call test, -Elf
+          + build32; [ ] S2 item = A3 implementer: ROW_GRASS += slots 24 + 31 + building slider min >= 1; A3 must not ship a
+          building default != grass until GB8). kt1g_ t1g_ BUILT (-Test -Elf exit 0, 9 / 9 test exes; dll e9e9c2ec) MERGE WITH
+          NITS, no run gate; p1b_ first then t1g_; P5 brief: 4 test lines + a real SITE_CHECK control; P6 1.3.40 probe = NO
+          sites.h row: LoaderHooked(FETCH_ENTRY) one log line (loader hook / game bytes / other), image_lo / hi computed once.
+          (+ kbf2_ / kbf3_ / kbf5_ / kbf6_ above.) [ ] FIX ROUND next: 5 Opus Medium agents (scratch\dc_\fix_brief.md): p1b_ +
+          t1g_, a2c_ + bf3_, a1c_ + bf1_, bf2_ + bf5_, bf6_ -> Sonnet High finals -> merges (no-gate ones now: p1b_, t1g_, a1c_
+          PC1-PC3a; the rest after tonight's runs).
+        - [x] DONE-CHECK APPLIED 12-01 (r652, backup scratch\dc_\all_plans_before_dc_apply.md): 182 / 182 rows applied, 0
+          skipped (dc1_-dc7_ TSVs + queued edits; DUPLICATE targets all stay open, no cycles). Plan boxes [ ] 711 -> 589,
+          [x] 136 -> 265. New R-599 (V35 other sliders still go black), R-600 (release check 'no memory kept by sets' fails on
+          atn-mods' helper too). UNCLEAR left for the coordinator: R-008 / R-009 / R-010 (in Caesar's 11-24 package?), R-080,
+          R-170, R-198, R-213, R-236 (Attila tooling filed under D1), R-330, R-535.
 ## Working with ATN
 - Very short answers, short code comments. Deliver changed files as a zip in `C:\Users\arshi\Downloads` (game folder
   at the zip root). Never push upstream. ATN tests in game and sends `ReShade.log` (next to `Ryse.exe`).
