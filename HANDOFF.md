@@ -22264,7 +22264,21 @@ heading text are in HANDOFF_ARCHIVE.md)
           it at the hand-over (E). MP flag qword [B+0x64478], replay byte [B+0x64490]. S03: 0x75a350 = local-search swap step,
           order-sensitive -> plan 3 / close unless C6 counts say otherwise. Design corrections: CHECK_ENTRY = 0xcad230 /
           0xce75f0; SYNC_ENTRY refused (loader hook) -> call 0xce7a20; 0xbb4e2a does not call 0xb99870; one site = one row
-          (hand-over + CPU row cannot share 0xbb4e00). 7 cannot-tells in the handback. Sent to ipl_ (plan merge, RUNNING).
+          (hand-over + CPU row cannot share 0xbb4e00). 7 cannot-tells in the handback.
+          [x] ipl_ DONE: ONE plan round_notes\impl_plan_1201.md (35.7 KB): lane 0 read-only beside / after B0 (ku0a3_, ipe3_ static
+          read of 0xa4fdb0's pointers -> E3 addendum, PKG-B / R16 addenda, PKG-D job sheet); wave 0 after B0: H0 merge u0a1_1201
+          -> H1 M01, P1 M04 + M03, A1 PC1-PC3b, A2 PC4 + PC5; then P2 E0, P3 T12 (re-read merged r02c_), H3 F2/F3 probe; T1
+          generator, T2 one a64_ab patch bundle; U2 own lane. Helper: ALL on branch helper_ab_1201 (H0 -> U2 hook -> H1 -> H2
+          F0+F1+F6 = helper a -> unified-PT window -> F2 -> F3 -> F5 = helper b) -> one merge, one re-pin. E6 / E11 / E13 / E14
+          dropped (S06 / S07 / S03 closed); P8 S01 if / then on the pointer question (probe T4 only if static can't tell).
+          Gates ~182-185 starts (~21-22 h) + ~155 GPU-lock min + 2 Nsight; ~185 GB written, ~90 GB peak live; >= 140 GB free
+          before G3b-2. 41 ATN rows (6 new: B10 2nd stub, soldier-part scope, old-pair batch 1 trimmed 21 / skip, release
+          plugin + add-on before helper drop, owner of (f), shared trims to other games). 21 contradictions listed (PKG-B design
+          wrong in 4 places, A vs F on the 42.2 GB peak, 16 vs 13 bridge add-ons). Deviations: PC3b before B S2; F2 after probe +
+          helper a harness gates (coord may refuse); Cand rows + Stage B arm move to the new pair.
+          [x] addon.cpp:1364 CORE_NOT_RENDER text box: DONE in the merged r02 work (closed).
+          [ ] B0 NEW-PAIR BENCH STARTED ~05:5x (nb_bench.ps1 -Rows b2, 34 starts ~4-5 h; log coord_\nb_bench_b2_1201.txt; dry run
+          showed both CPU Set Setter rules CacheAFFINITY; C: 794 GB / D: 652 GB free). Nothing else runs beside it.
           [x] pec2_ CT (part B) DONE ~18 min (api_pkgec\pkge_census_ct.md; work\*.pkl 623 MB = delete offer after verdicts):
           B1 hand-over at frame top (check phase 0.002-0.008, create 0.05-0.2); soldier / entity draw block at phase 0.40-0.90
           on W3P / W3R -> if it reads the sync state the safe point is LATE (E; static A5 decides). B2 span = per-tick display
