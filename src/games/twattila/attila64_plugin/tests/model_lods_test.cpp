@@ -129,10 +129,10 @@ int main() {
       return model_lods::Scale(fake.node.data(), index, model_class, scales, &notices);
     };
     Expect(scale_as(0, model_lods::CLASS_GRASS, {4.f, 2.f, 1.f}) == fake.list[0] && fake.Holds(0, 0, 400.f)
-               && fake.Holds(0, 1, 1600.f) && model_lods::models_of_two_classes.load() == 0,
+               && fake.Holds(0, 1, 1600.f) && model_lods::second_class_joins.load() == 0,
            "classes: grass alone, its own scale (the other class's smaller one is not seen)");
     Expect(scale_as(0, model_lods::CLASS_OBJECT, {4.f, 2.f, 1.f}) == fake.list[0] && fake.Holds(0, 0, 400.f)
-               && fake.Holds(0, 1, 1600.f) && model_lods::models_of_two_classes.load() == 1,
+               && fake.Holds(0, 1, 1600.f) && model_lods::second_class_joins.load() == 1,
            "classes: the other class draws a grass model with a smaller scale, the larger stays");
     Expect(scale_as(0, model_lods::CLASS_OBJECT, {4.f, 8.f, 1.f}) == fake.list[0] && fake.Holds(0, 0, 800.f)
                && fake.Holds(0, 1, 3200.f),
@@ -148,7 +148,7 @@ int main() {
                && fake.Holds(0, 1, 800.f),
            "classes: a value the game set again, the caller's class alone");
     Expect(scale_as(0, model_lods::CLASS_OBJECT, {2.f, 8.f, 1.f}) == fake.list[0] && fake.Holds(0, 0, 400.f)
-               && fake.Holds(0, 1, 3200.f) && model_lods::models_of_two_classes.load() == 2,
+               && fake.Holds(0, 1, 3200.f) && model_lods::second_class_joins.load() == 2,
            "classes: the other class again after the reset, the larger again");
     Expect(scale_as(1, model_lods::CLASS_OBJECT, {4.f, 1.f, 1.f}) == fake.list[1] && fake.Holds(1, 0, 100.f)
                && scale_as(1, model_lods::CLASS_CAMPAIGN_TREE, {4.f, 1.f, 3.f}) == fake.list[1] && fake.Holds(1, 0, 300.f),

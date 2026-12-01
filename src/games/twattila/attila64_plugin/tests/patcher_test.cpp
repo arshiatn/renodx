@@ -1182,6 +1182,12 @@ int wmain(int argc, wchar_t** argv) {
     shared->rows_applied |= RowBit(ROW_GRASS);
     Expect(grass_update_once() && scrub_holds(200, 200.f) && grass_draw_once(1, 50.f, 0.f, true) && lods_are(GAME_LODS),
            "grass: the row applied and neutral again, still the game's calls (the refused calls left nothing switched on)");
+    // Grass Density alone leaves the other class at 1x: its first draw goes on to the game's as a tail call, even past
+    // every LOD (the class is never switched on, so the draw cannot be left out).
+    set_scale(shared, SCALE_GRASS_DENSITY, 4.f);
+    Expect(grass_update_once() && grass_draw_once(1, 50.f, 0.f, true) && lods_are(GAME_LODS),
+           "grass draw: Grass Density alone, the other class's first draw is the game's as it came");
+    set_scale(shared, SCALE_GRASS_DENSITY, 1.f);
 
     // Active: Grass Distance 2x (LOD scale 4, radius scale 2), Grass Density 4x. The radius is 400 m cut to the grass
     // model's reach (200 m + 1), the bias 200 x 2 / 4, the scrub's models' LODs x 4; the tree's stay.

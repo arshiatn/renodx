@@ -129,9 +129,8 @@ inline constexpr uint32_t GRASS_REACH_SCALES = (1u << SCALE_GRASS_LOD) | (1u << 
 // rigid node's vtable, so there is no call site to patch). The grass cell loop (GrassCellEntry's site) holds its one
 // call, `call rbx` at 0x33fd9a2 (census pkgbc D2); every other return address is the "other" class: buildings,
 // props, terrain decals, campaign buildings and props (census D1: 8 call sites in 7 functions).
-inline constexpr uintptr_t GRASS_CELL_LOOP = 0x33fd480;
+inline constexpr uintptr_t GRASS_CELL_LOOP = SITES[LABEL_GRASS_CELL_ENTRY].address;
 inline constexpr uintptr_t GRASS_CELL_LOOP_BYTES = 0x33fd9cc - GRASS_CELL_LOOP;  // its last byte 0x33fd9cb
-static_assert(SITES[LABEL_GRASS_CELL_ENTRY].address == GRASS_CELL_LOOP);
 
 // A scrub's radius and bias as the game set them and as the update hook wrote them, and per slot the radius its
 // records need. Written by the scrub's update hook before the game's update starts the cell loop on its task threads,
@@ -641,7 +640,7 @@ static ATTILA64_GAME_CALL void GrassDrawEntry(const uint8_t* node, const uint32_
   const auto return_address = reinterpret_cast<uintptr_t>(__builtin_return_address(0));
   if (const bool tracing = (block.scales_active.load(std::memory_order_relaxed) & (1u << SCALE_CALLER_TRACE)) != 0;
       tracing || caller_trace_open.load(std::memory_order_relaxed)) {
-    const std::scoped_lock lock(caller_trace.mutex);
+    std::unique_lock lock(caller_trace.mutex);
     if (tracing) {
       caller_trace_open.store(true, std::memory_order_relaxed);
       size_t entry = 0;
@@ -657,29 +656,35 @@ static ATTILA64_GAME_CALL void GrassDrawEntry(const uint8_t* node, const uint32_
       }
     } else if (caller_trace_open.load(std::memory_order_relaxed)) {
       uint64_t grass_calls = 0;
-      uint64_t other_calls = caller_trace.other_calls;
+      const uint64_t past_table_calls = caller_trace.other_calls;
+      uint64_t other_calls = past_table_calls;
       std::array<char, 1024> callers = {};
       size_t written = 0;
       for (size_t entry = 0; entry < TRACED_CALLERS && caller_trace.return_addresses[entry] != 0; ++entry) {
         const uintptr_t traced = caller_trace.return_addresses[entry];
         const uint64_t calls = caller_trace.calls[entry];
         const bool grass = (traced - GRASS_CELL_LOOP) < GRASS_CELL_LOOP_BYTES;
-        grass_calls += (grass ? calls : 0);
-        other_calls += (grass ? 0 : calls);
+        if (grass) {
+          grass_calls += calls;
+        } else {
+          other_calls += calls;
+        }
         const int length = std::snprintf(callers.data() + written, callers.size() - written, ", %#llx %s %llu",
                                          static_cast<unsigned long long>(traced), (grass ? "grass" : "other"),
                                          static_cast<unsigned long long>(calls));
         written = std::min(written + static_cast<size_t>(std::max(length, 0)), callers.size() - 1);
       }
-      loader->log("renodx_attila64: LOD callers, one frame: grass %llu, other %llu (%llu past the table), models of "
-                  "two classes %u%s",
-                  static_cast<unsigned long long>(grass_calls), static_cast<unsigned long long>(other_calls),
-                  static_cast<unsigned long long>(caller_trace.other_calls),
-                  model_lods::models_of_two_classes.load(std::memory_order_relaxed), callers.data());
       caller_trace.return_addresses = {};
       caller_trace.calls = {};
       caller_trace.other_calls = 0;
       caller_trace_open.store(false, std::memory_order_relaxed);
+      // The loader's log writes a file: not under the trace's lock, which the other threads' traced draws wait on.
+      lock.unlock();
+      loader->log("renodx_attila64: LOD callers, one frame: grass %llu, other %llu (%llu past the table), second-class "
+                  "joins since start %u (a model counts again after the game sets it up again)%s",
+                  static_cast<unsigned long long>(grass_calls), static_cast<unsigned long long>(other_calls),
+                  static_cast<unsigned long long>(past_table_calls),
+                  model_lods::second_class_joins.load(std::memory_order_relaxed), callers.data());
     }
   }
   const uint8_t* scaled_model = nullptr;

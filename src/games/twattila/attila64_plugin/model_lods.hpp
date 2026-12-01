@@ -36,8 +36,9 @@ enum ModelClass : uint32_t {
   CLASS_COUNT
 };
 using ClassScales = std::array<float, CLASS_COUNT>;
-// The models a second class reached while their values held (for the LOD caller trace's line).
-static std::atomic<uint32_t> models_of_two_classes = 0;
+// Second-class joins since start, for the LOD caller trace's line: a model counts once a second class reaches it while
+// its values hold, and again after the game sets it up again.
+static std::atomic<uint32_t> second_class_joins = 0;
 
 // A scene node's models, a model's LOD entries (pointers), and an entry's fields, as the game's code reads them.
 inline constexpr size_t NODE_MODEL_COUNT = 0x34;
@@ -199,7 +200,7 @@ static const uint8_t* Scale(const uint8_t* node, uint32_t index, ModelClass mode
   // Values the game set again start with the caller's class alone: the classes before drew the old setup.
   const uint32_t classes = (values_set_again ? class_bit : (slot->classes | class_bit));
   if (std::popcount(slot->classes) == 1 && std::popcount(classes) > 1) {
-    models_of_two_classes.fetch_add(1, std::memory_order_relaxed);
+    second_class_joins.fetch_add(1, std::memory_order_relaxed);
   }
   slot->model = key;
   slot->count = count;
