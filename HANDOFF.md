@@ -22255,7 +22255,16 @@ heading text are in HANDOFF_ARCHIVE.md)
           picks = Fable's): k = 2 first, rows Experimental Off, MP off, Stage B with S01 by bench arm, S05 Sol note, 'Full'
           for ATN's eye yes, close S06 if census says, S07 measure first, one hand-over a frame at 2x / 4x, 68 starts in 4
           blocks, S03 only if order strict / stable, S04 5-helper pair if Stage B On.
-          [ ] census pec1_ (CS: A, C, D) RUNNING.
+          [x] pec1_ CS (A, C, D) DONE 05:45 (api_pkgec\pkge_census_cs.md + handback_cs): sync 0xb9c700 does NOT publish to the
+          display; the span (per-tick controller / view / UI update) is the real publish -> hand-over unit must include the
+          span; S06 closed. S01 open on ONE question: do the views draw's matrix-stack pointers (render instance +0x70, read
+          by the engine draw 0x3107500 until ~phase 0.80) point into per-frame allocator memory (-> points 0x574c3c / 0x574c7f
+          ~phase 0.31 safe = full gain) or display-owned poses the span rewrites (-> only 0x574c8c ~0.95 / frame end 0x57187b,
+          -3..-9 s)? Probe: entry hook 0x34185f0 recording rdx + allocator ranges. Blend factor 0xb99d80 once a frame -> re-run
+          it at the hand-over (E). MP flag qword [B+0x64478], replay byte [B+0x64490]. S03: 0x75a350 = local-search swap step,
+          order-sensitive -> plan 3 / close unless C6 counts say otherwise. Design corrections: CHECK_ENTRY = 0xcad230 /
+          0xce75f0; SYNC_ENTRY refused (loader hook) -> call 0xce7a20; 0xbb4e2a does not call 0xb99870; one site = one row
+          (hand-over + CPU row cannot share 0xbb4e00). 7 cannot-tells in the handback. Sent to ipl_ (plan merge, RUNNING).
           [x] pec2_ CT (part B) DONE ~18 min (api_pkgec\pkge_census_ct.md; work\*.pkl 623 MB = delete offer after verdicts):
           B1 hand-over at frame top (check phase 0.002-0.008, create 0.05-0.2); soldier / entity draw block at phase 0.40-0.90
           on W3P / W3R -> if it reads the sync state the safe point is LATE (E; static A5 decides). B2 span = per-tick display
