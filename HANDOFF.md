@@ -22049,7 +22049,19 @@ heading text are in HANDOFF_ARCHIVE.md)
           8 (must-BOIL control + floor determinism), 10 (judge_c6 + k_table builder), 11 (iq_spatial v2 fresh-seed proof).
           Coordinator rulings -> unified_pt.md addendum 12-01: decision bound = 5.00 SE family-wise (3 SE info); EXACT
           declared from geometry; U0b A/A stills only; day1 / night1 need a w10 recording mode (U2) -> u0a1b_ builds it.
-          [ ] u0a1b_ (Opus High, GPU lock) u0a1_ side on u0a1_1201 RUNNING.
+          u0a1b_ round 1 stopped 04:05 (scratch\u0a1b_\handback.md): its GPU job was DENIED by the permission check -> not
+          retried, nothing on the GPU. Done: 219f8e40a (MUST 1 REF_DIRECT light centres; RefParticleLight via LightArriving);
+          MUST 2 k_judge2.py b70037aa (declared 'k_exact' margin 0.01, 5.00 SE, UNJUDGED, control power); MUST 3 pin
+          k2sun_pin.txt e2af31cf (seeds 8..15) written BEFORE any run; MUST 4 data-side _ctl K files (k1_ctl furnace 0.51,
+          k2sun / k2loc / e7p_ctl HARNESS_K_EDGE_Y=1.51, k4_ctl HARNESS_K_POWER0=1.02; power 26..8659 SE). U1 hypothesis: E7-P
+          probe points on the 120 m ground, shadow rays start 7-10 um above it -> false ground hits; test HARNESS_K_PROBE_LIFT
+          in w10c. Fault switches in w10c scene mode: HARNESS_RR_RESET=1 (DLAA must-BOIL), HARNESS_RR_JITTER_SIGN=-1 (Q).
+          MUST 9: at DLAA content not jittered while RR is told jitter (fits the 676-nit bleed) -> deviation note. U2 not built
+          (4-8 h + 1-2 h). Shas: ref helper 77309142, w10b 5801BBDB, w10c FBE92E12. 5.7 GB K files on C:.
+          [ ] ATN RULE LINE needed (I never write it): "PowerShell(& 'C:\\Users\\arshi\\.claude\\projects\\D--Dev-renodx\\tools\\tw\\testbin\\scratch\\u0a1b_\\u0a1b_job.ps1' *)"
+          (85 runs, ~20 GPU min 4K, <= 7 GB on D:\RenoDX_refs\u0a1b_; takes the GPU lock itself).
+          u0a1b_ RESUMED: CPU-only MUST 4 rest (helper-stream K, K3, K2 sun on helper) into the job, no GPU; U2 scope = coord
+          later. u0a2b_ RESUMED: align k_table.py names (k_exact, _ctl list, fault switches, w10c pin).
           [x] u0a2b_ DONE (~30 min CPU, scratch\u0a2b_\handback.md; u0a2_ unchanged): all 9 items. MUST 11 iq_spatial v2 fresh
           seeds 9000-9007 4K PASS 79 / 79 (pinned b10129fd first; max z 2.36, no RESOLUTION clause needed). MUST 5 domain_check
           w10 replica HOLDS 0 ulp D1 / D2 / D3 on grey + 8 saturated ramps; round-1 replica 10-62 % off (control). MUST 6 one
