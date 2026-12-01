@@ -1440,6 +1440,10 @@
           [ ] bf5_ look shots for ATN's eye.
         - [ ] ATN 12-01 ~13:4x: R-607 Q1-Q4 = all picks. [ ] R-608 GPU lock kinds: exclusive only for timing / Nsight / games,
           shared for correctness jobs = coord's proposal, waits for ATN's yes.
+        - [x] MEMGROW JOB DONE 12-01 13:26 (D:\RenoDX_refs\fx7_ml): R-600 CLOSED (test expectation; T1 settle fixes it, leak
+          control C2 fails as wanted); R-118 fence half = measuring artefact (flat after one Nsight step). [ ] R-609 L1
+          CONFIRMED ~184 MiB per RT + RR set until exit -> ATN picks the route. [ ] fx10_ ports T1 + C3 to the master harness,
+          then R-605 multi-run mode (same file, one writer). [ ] gpu_trace.ps1 comment text = ATN's.
 ## Working with ATN
 - Very short answers, short code comments. Deliver changed files as a zip in `C:\Users\arshi\Downloads` (game folder
   at the zip root). Never push upstream. ATN tests in game and sends `ReShade.log` (next to `Ryse.exe`).
