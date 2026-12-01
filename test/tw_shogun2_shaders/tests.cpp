@@ -1200,7 +1200,8 @@ static void TestWater(const std::string& games, const std::string& folder, const
   // apart bit for bit in ocean01's sky branch (343 of them past `same`), any draw either way, and in the same variant ours
   // is the game's to the bit (R-650's A/A). So each pass of ours is judged against the reference variant it matches;
   // while none does, the reference and that pass are drawn again (8 tries), and only a proven flip (a reference unequal
-  // bit for bit to every variant seen, or the pass unequal to its earlier draw) may try again.
+  // bit for bit to every variant seen, or the pass unequal to its earlier draw) or one variant seen so far may try again
+  // (fx34_ 12-01: a pass stayed in the second variant while one redraw of the reference stayed in the first).
   // A pass in a variant not yet seen is off its reference by the variant gap alone, so a dead setting or ray path could
   // count that gap as a change: a live change must exceed 1 in 1000 of the values it covers (ours: the gaps seen are
   // 157-343 values of 116 million, the live changes millions), and every gap seen must stay 10 times below that floor.
@@ -1238,7 +1239,7 @@ static void TestWater(const std::string& games, const std::string& folder, const
       largest_gap = std::max({largest_gap, reference_gap, pass_gap});
       std::printf("  %ls probes %g: try %d, a new reference variant %d (%zu values off the first), the pass flipped %d (%zu values)\n",
                   water.ours, environment[17], tries + 1, new_variant ? 1 : 0, reference_gap, pass_flipped ? 1 : 0, pass_gap);
-      if (!new_variant && !pass_flipped) return size_t{0};
+      if (!new_variant && !pass_flipped && variants->size() > 1) return size_t{0};
       if (new_variant) variants->push_back(std::move(reference));
       *pass = std::move(again);
     }
