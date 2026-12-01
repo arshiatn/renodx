@@ -1407,7 +1407,7 @@
           937 checks). [ ] fk1_ Sonnet final RUNNING -> merge p1b_ then t1g_ (no run gate).
         - [x] MERGED 12-01 (R-597): p1b_1201 61f7badb1 (fk1_ MERGE: unlock before log, rename safe, S3 test kills the mutant)
           + t1g_1201 738ca6f33 (fk1_ MERGE WITH NITS: SITE_PATCH checks unchanged, CHECK added), patcher_test.cpp auto-merged.
-          [ ] combined plugin -Test -Elf build RUNNING (scratch\fk1_\merged_build.log). A3 item -> R-604 (+ impl_plan A3 row).
+          [x] combined plugin -Test -Elf build PASS 12-01 (15813 checks, 0 failures; all test exes ran) -> atn-mods pushed. A3 item -> R-604 (+ impl_plan A3 row).
         - [x] FABLE memgrow DONE 12-01 (R-603, ATN ran it, $10.68): R-600 = test bounds vs a D3D11 deferred-destruction
           backlog at 4K (no per-set leak); R-118 fence +11.9 GB = start-up + Nsight's 4.3 GB buffer, no growth; lead L1 183 MiB
           unproven. 8 denials (5 Bash outside its allow list, 3 WebSearch: not in the job's tools). [ ] fx7_ implements T1 +
@@ -1416,7 +1416,7 @@
           ray back-up crossed the floor -> back up along the incoming ray); job re-run RUNNING (D:\RenoDX_refs\u1o_r2, ~12 min).
           GPU busy 6 % (one seed per start) -> R-605 harness multi-run mode. [ ] delete offer D:\RenoDX_refs\u1o_ (5.5 GB) after
           the round-2 verdict.
-        - [ ] PLUGIN combined -Test -Elf build of the p1b_ + t1g_ merges still running; atn-mods push waits for it (R-597).
+        - [x] PLUGIN combined -Test -Elf build of the p1b_ + t1g_ merges PASS, atn-mods pushed (R-597).
         - [ ] GAME BENCH gb1_ STARTED 12-01 12:4x (R-598; ATN: screen on): bf1_ quit logs, bf2_ WH2 fog trace, bf3_ Tales
           cut-outs + atlas slices, bf5_ look shots for ATN; waits for u1o_'s GPU lock. bf6_ dump_new + dump_base2 (7.7 GB) ->
           Recycle Bin on ATN's word (dump_base kept: u1o_ uses it).
