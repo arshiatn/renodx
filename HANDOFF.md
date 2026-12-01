@@ -21999,6 +21999,14 @@ heading text are in HANDOFF_ARCHIVE.md)
           spill. [ ] ATN Q1-Q5 (RR preset Default after boil check / Q1 both RR places + RR-of-reference floor / keep X08
           clamp + RTXDI firefly arm until U3 fixes the cause / U0 GPU jobs one at a time + GB line / Own Sky Rays turn IGN).
           upt29_ (Opus xHigh, design only) folding M1-M5 + SHOULDs into v2.9 + U0a / U0b / U0c briefs; ATN's answers fold in.
+          pfp_ DONE 03:1x (scratch\pfp_\findings.md, written by coord; harness refused the agent's write): 99.9 % of page
+          0x7ff00000 = PerfFix's loop-prefetch stubs (0x7ff01000 + 64 i). ms/f LR1 6.50 = soldiers main view stub 0 3.66 +
+          animation-texture fill stub 12 2.30 + rigid 0.37 + decal 0.17; LR4 8.54 (stub 12 3.42, stub 0 3.25, soldiers depth
+          1.22); LR2 2.02; LR3 ~0 (loops off main in stock). ~90 % of stub samples right after prefetcht0. Soldier loop: stall
+          MOVED (engine first read 0.13, net ~0 + 0.1-0.25 overhead). Animation loop: looks ADDED (engine still waits 2.3-3.1
+          on the same field + 1.0-1.1 second hop; stub time on top). Distance OK. [ ] ATN: new bench arm PFP0
+          (render_loop_prefetch=0 vs 1, ABAB 3 + 1 WPR each, expect main -0..-3.5 ms/f) -> then numbers + histograms to Caesar
+          as an offer (+ ask: log the low block's address).
           lr14_ DONE 01:3x (lastride\analysis\lr14_ours_rt_addon.md; ms/f LR1 / LR4 / LR3, LR2 = LR1 +-10 % est.): (1) object
           motion 1.25 / 0.04 / 0.03 (U1 / U1b, gate fired; AA cost, LR4 / LR3 ran AntiAliasing 0 -> LR4->LR1 delta = RT + AA). (2) RT
           capture 1.20 (0.45 us x 2,465 a frame; 41 % in d3d11; NEW fix: short-key lookup before the per-slot GetDesc dynamic test
