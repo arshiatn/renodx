@@ -22080,7 +22080,14 @@ heading text are in HANDOFF_ARCHIVE.md)
           fill + lists, I heap arena; Sol note (R04 / R07, R08, R09, R18, M05-M07, M11, S05) + Caesar note (R03, M13-M15,
           S08) after PFP0. Bench: batch 1 old pair 53 starts, batch 2 new pair 47 (PFP0 6, install check 1). 18 questions
           Q1-Q18 (picks first) -> ATN.
-          [ ] R02 bug fix now (one-line class, jumps the queue): r02_ Opus Medium -> Sonnet High -> merge.
+          [x] r02_ DONE (Opus High): e2793f1ef on r02_1201 (parent a515e3030, pushed, not merged). Root cause battle_core.hpp
+          :523-533: ONE busy window 1 s after reserve; at PT start it fell inside main's 6661 ms first frame (helper first
+          request 3140 ms) -> CORE_NOT_RENDER (S0 log 42.688 reserve, 43.607 'mostly idle', 45.869 second reserve likely
+          dropped silently: once-per-session lines). Fix (always on): windows judged one after another until busy; an idle
+          window counts only if steps kept coming (longest step gap < half window); core goes after RENDER_IDLE_WINDOWS = 2;
+          State render_step_gap_ms + render_idle_windows. +32 / -10. Test: new case FAILS before (2 / 581), PASSES after
+          (581 / 581, 3 reruns). DLL 813dbb91. Bench check: 12 CPU sets in battle, render thread on 12+13, no 'mostly
+          idle' line + CORE_ACTIVE; main ready toward 0.14 ms/f. -> kr02_ (Opus xHigh key) RUNNING -> Sonnet -> merge.
           [x] WMI poll: wmi_ DONE = our bench runner tools\tw\attila64\ab\a64_ab.ps1 (NOT shipped code; src has no WMI):
           start loop every 2 s: Win32_Process by ParentProcessId (:2419-2422), $scanHelpers Win32_Process by Name on helper
           kinds (:2045-2047), Commit-GB Win32_OperatingSystem (:679). WmiPrvSE ~48-70 ms CPU per second (constant in wall
