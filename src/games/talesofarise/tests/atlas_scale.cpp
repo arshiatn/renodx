@@ -5,12 +5,14 @@
  * Ray Tracing in the Helper's masks (twattila/rt_atlas.cs_5_0.hlsl with rt_core AtlasScale) on WARP: a masked prepass
  * draw's opacity mask copied into an atlas slice times the material's opacity factor (its register's component + 1 in
  * the copy's constants) gives the helper's test at 0.3333 the game's verdict (alpha x factor below 0.3333 discarded)
- * on every texel, for factors below and above 1 and at 0. Control: the alpha as it is (no scale, the old copy) gets
- * texels wrong at factors other than 1. Run by test/tw_tales_unit (after the talesofarise target); its argument is the
+ * on every texel, for factors below and above 1 and at 0 (the component copied as rt_core's AtlasSlice does), and no
+ * scale copies the alpha byte for byte. Control: the alpha as it is (no scale, the old copy) gets texels wrong at
+ * factors other than 1. Run by test/tw_tales_unit (after the talesofarise target); its argument is the
  * add-on's source folder.
  */
 
 #include <array>
+#include <cmath>
 #include <cstdint>
 #include <filesystem>
 #include <iostream>
@@ -59,12 +61,16 @@ int main(int argc, char** argv) {
     warp::Check(device->CreateTexture2D(&mask_desc, &mask_data, mask.GetAddressOf()));
     warp::Check(device->CreateShaderResourceView(mask.Get(), nullptr, mask_view.GetAddressOf()));
 
-    // The material register (rt_core copies it from the draw's constant buffer): factors 0.5, 2, 0 and 4 in x - w.
+    // The material register (the draw's constant buffer): factors 0.5, 2, 0 and 4 in x - w. rt_core copies the one
+    // component into its scale buffer's x.
     const std::array<float, 4> factors = {0.5f, 2.f, 0.f, 4.f};
+    const D3D11_BUFFER_DESC material_desc = {.ByteWidth = 16, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_CONSTANT_BUFFER};
+    const D3D11_SUBRESOURCE_DATA material_data = {.pSysMem = factors.data()};
+    ComPtr<ID3D11Buffer> material;
+    warp::Check(device->CreateBuffer(&material_desc, &material_data, material.GetAddressOf()));
     const D3D11_BUFFER_DESC scale_desc = {.ByteWidth = 16, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_SHADER_RESOURCE};
-    const D3D11_SUBRESOURCE_DATA scale_data = {.pSysMem = factors.data()};
     ComPtr<ID3D11Buffer> scale;
-    warp::Check(device->CreateBuffer(&scale_desc, &scale_data, scale.GetAddressOf()));
+    warp::Check(device->CreateBuffer(&scale_desc, nullptr, scale.GetAddressOf()));
     D3D11_SHADER_RESOURCE_VIEW_DESC scale_view_desc = {.Format = DXGI_FORMAT_R32G32B32A32_FLOAT, .ViewDimension = D3D11_SRV_DIMENSION_BUFFER};
     scale_view_desc.Buffer.NumElements = 1;
     ComPtr<ID3D11ShaderResourceView> scale_view;
@@ -95,6 +101,11 @@ int main(int argc, char** argv) {
 
     // The slice rt_atlas writes for `component` (rt_core's AtlasScale::component: the register's component + 1, 0 none).
     const auto copy = [&](uint32_t component) {
+      if (component != 0) {
+        const UINT left = (component - 1) * 4;  // rt_core AtlasSlice's box (the register at offset 0)
+        const D3D11_BOX scale_register = {.left = left, .top = 0, .front = 0, .right = left + 4, .bottom = 1, .back = 1};
+        context->CopySubresourceRegion(scale.Get(), 0, 0, 0, 0, material.Get(), 0, &scale_register);
+      }
       const std::array<uint32_t, 4> values = {SLICE, 0u, MASK_SIZE, component};
       context->UpdateSubresource(constants.Get(), 0, nullptr, values.data(), 0, 0);
       const std::array<ID3D11ShaderResourceView*, 2> views = {mask_view.Get(), scale_view.Get()};
@@ -128,6 +139,11 @@ int main(int argc, char** argv) {
     };
     const std::vector<float> unscaled = copy(0);
     expect(wrong(unscaled, 1.f) == 0, "no scale: the alpha as it is (factor 1)");
+    int unscaled_changed = 0;
+    for (UINT index = 0; index < MASK_SIZE * MASK_SIZE; ++index) {
+      unscaled_changed += (std::lround(unscaled[index] * 255.f) != std::lround(alphas[index] * 255.f)) ? 1 : 0;
+    }
+    expect(unscaled_changed == 0, "no scale: every byte the raw alpha quantised (" + std::to_string(unscaled_changed) + " differ)");
     for (uint32_t component = 0; component < 4; ++component) {
       const int scaled_wrong = wrong(copy(component + 1), factors[component]);
       const int raw_wrong = wrong(unscaled, factors[component]);

@@ -1622,8 +1622,10 @@ inline bool AtlasSlice(ID3D11DeviceContext* native, ID3D11ShaderResourceView* te
   runtime.free_slices.pop_back();
   runtime.atlas_slices.emplace(key, Runtime::AtlasMask{.texture = resource, .scale = scale.buffer, .slice = *slice});
   runtime.slice_used[*slice] = runtime.frame;
+  // Only the register's component, into rt_atlas's alpha_scale.x.
   if (scale.component != 0) {
-    const D3D11_BOX scale_register = {.left = scale.offset, .top = 0, .front = 0, .right = scale.offset + 16, .bottom = 1, .back = 1};
+    const UINT left = scale.offset + ((scale.component - 1) * 4);
+    const D3D11_BOX scale_register = {.left = left, .top = 0, .front = 0, .right = left + 4, .bottom = 1, .back = 1};
     native->CopySubresourceRegion(objects.atlas_scale.Get(), 0, 0, 0, 0, scale.buffer, 0, &scale_register);
   }
   float mip = 0.f;
@@ -2495,9 +2497,13 @@ void Capture(Context& command, const SceneShader& shader) {
       native->PSGetConstantBuffers(slot, 1, buffer.GetAddressOf());
     }
     D3D11_BUFFER_DESC buffer_desc = {};
-    if (buffer) buffer->GetDesc(&buffer_desc);
+    if (buffer) {
+      buffer->GetDesc(&buffer_desc);
+    }
     *offset = (first_constant + constant_register) * 16;
-    if (*offset + 16 > buffer_desc.ByteWidth) buffer.Reset();
+    if (*offset + 16 > buffer_desc.ByteWidth) {
+      buffer.Reset();
+    }
     return buffer;
   };
   // SceneShader::uv_scale_slot: its material register (16 bytes of the bound buffer) copied beside its vertices for rt_vertices.
