@@ -22290,7 +22290,13 @@ heading text are in HANDOFF_ARCHIVE.md)
           probe starts since 11-25 (never 163) -> $PROBE_KNOWN_SKIPS note, any other skip stays a PROBLEM; probe PROBLEM never
           invalidated a start (d1lrrec was P2 only). Re-analysis: steps 2-4 VALID (base, w3lrrec, d1lrrec). Left: d1lrrec 'dump
           base=-1' (D1's W1 4000 < Sol's N 5488; old exe same; report only). Dry run 34 / 34 exit 0.
-          [ ] B0 RESUMED ~06:3x with -From 5 (log coord_\nb_bench_b2_1201b.txt).
+          [x] B0 DONE 09:16 (resumed 06:31 -From 5; coord_\nb_bench_b2_1201b.txt): 34 / 34 steps exit 0, WER 0; 28 valid starts.
+          6 PFP0 starts (w3ppf0 x2, w3rpf0 x3, w3rpf0w) INVALID 'probe collides with PerfFix (perffix64 lines differ from the
+          no-probe reference)' -> likely a runner bug (PFP0 changes PerfFix's own lines); info: ~18-19 fps, med 52-55 ms.
+          w3r arms measured CPU sets 14 (others 12) -> nba_ checks. nb_install_check: clean (PerfFix 7.7.1 'for 64-bit Attila
+          1.3.40', loop prefetch 12 / 12, batch fixes left to the loader's batching patch; probe build id matches; heapfix.ini
+          unchanged; no unticked folders). [ ] nba_ (Opus xHigh) analysis -> scratch\nba_\b0_results.md (baseline vs old pair,
+          arms, PFP0 cause + fix, CPU sets 14, golden re-baseline) RUNNING. Machine free: wave 0 may start beside the analysis.
           [x] pec2_ CT (part B) DONE ~18 min (api_pkgec\pkge_census_ct.md; work\*.pkl 623 MB = delete offer after verdicts):
           B1 hand-over at frame top (check phase 0.002-0.008, create 0.05-0.2); soldier / entity draw block at phase 0.40-0.90
           on W3P / W3R -> if it reads the sync state the safe point is LATE (E; static A5 decides). B2 span = per-tick display
