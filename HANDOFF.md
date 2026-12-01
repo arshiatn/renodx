@@ -22007,6 +22007,19 @@ heading text are in HANDOFF_ARCHIVE.md)
           on the same field + 1.0-1.1 second hop; stub time on top). Distance OK. [ ] ATN: new bench arm PFP0
           (render_loop_prefetch=0 vs 1, ABAB 3 + 1 WPR each, expect main -0..-3.5 ms/f) -> then numbers + histograms to Caesar
           as an offer (+ ask: log the low block's address).
+          lr2a_ DONE 03:3x (scratch\lr2a_\handback.md; '## Addendum 12-01 (lr2a_, LR2 + pass-2 tables)' in all 16 lr files):
+          LR1 / LR4 / LR3 reproduce; changed only T8 PM, T5 heap, LR2 clock. Measurement costs main ETW 3.26 / 3.49 / 1.41 /
+          4.17, probe 1.46 / 2.04 / 0.28 / 0.30. Cap (no ETW / probe): W3 PT on ~4.6 ms/f, LR3 ~5.3-5.7, LR4 ~46, D1 0 (GPU-
+          critical 1194 / 1194). Top-10 main ms/f LR1 / LR4 / LR3 / LR2 -> gain: 1 fill serial half PK3 5.37 / 7.01 / 0 / 1.45
+          -> -4.9 / -6.5; 2 per-view lists N2 4.80 / 7.65 -> -2..-3 / -3..-5; 3 sprite shadows A2 3.52 -> -3.3 (tasks -15.6);
+          4 sort wait PK4-64 1.81 / 5.38 -> -1.1..-1.3 / -3.2..-4.0; 5 wake posts C03-64 ~half; 6 render-core drop N1 <=
+          -1.5..-1.8 (LR1-type); 7 unit render-data bodies; 8 arena lock (tasks -8..-12); 9 effect gate -0.7..-0.95 (pays on
+          stock); 10 add-on per-draw (motion 1.25, RT capture 1.20). Items 1-6 share ONE ~4.6 ms/f W3 PT-on cap. NEW: D1
+          local-lights reader 0.40 main; bridge 0.38 not 0.65. Critic gaps: 65 nvgpucomp64 hard faults (driver compile), System
+          CPU 3.24 vs 0.74, NtMapViewOfSection name artifact.
+          FABLE lcr READY for ATN's PowerShell: run_api_job.ps1 -Jobs lcr (Fable 5.2 xHigh, cap $60, out D:\RenoDX_api\api_lcr;
+          brief tools\tw\api_jobs\briefs\lcr.md = Rev 2 lcr_critic.md + 12-01 paths / facts; runner backup
+          run_api_job.ps1.before_lcr, parse 0 errors, rest identical). After it: Fable designs per its package list.
           lr14_ DONE 01:3x (lastride\analysis\lr14_ours_rt_addon.md; ms/f LR1 / LR4 / LR3, LR2 = LR1 +-10 % est.): (1) object
           motion 1.25 / 0.04 / 0.03 (U1 / U1b, gate fired; AA cost, LR4 / LR3 ran AntiAliasing 0 -> LR4->LR1 delta = RT + AA). (2) RT
           capture 1.20 (0.45 us x 2,465 a frame; 41 % in d3d11; NEW fix: short-key lookup before the per-slot GetDesc dynamic test
