@@ -19,6 +19,7 @@
 #include <format>
 #include <string>
 #include <utility>
+#include <vector>
 
 #include <deps/imgui/imgui.h>
 #include <include/reshade.hpp>
@@ -48,6 +49,7 @@
 #include "../twattila/ao_filter.hpp"
 #include "../twattila/engine_tests.hpp"
 #include "../twattila/feature_settings.hpp"
+#include "../twattila/frame_trace.hpp"
 #include "../twattila/graphics_page.hpp"
 #include "../twattila/credits.hpp"
 #include "../twattila/pass_timing.hpp"
@@ -451,8 +453,8 @@ constexpr UINT ATLAS_SLOT = 1;
 // PsychoV35 at the game's response per map (shared.h WH2_V35_*, hdr_to_screen.hlsli): t00's tone_mapping (b1: the
 // map's brightness and burn) copied on the GPU at t00's draw into c0 of a 32-byte buffer of ours (c1.x
 // WH2_TONE_MAPPING_COPY_TAG), bound at hdr_to_screen's b4 at t01 - t08's draws (the game's b4 bound again after).
-// Only in Rendering Mode PsychoV35; nothing read back. Where the hook can't run (a deferred context, no buffer) b4
-// keeps the game's buffer, which has no tag: the shader gives Musa's own.
+// Only in Rendering Mode PsychoV35; nothing read back, except one traced frame's log check. Where the hook can't run
+// (a deferred context, no buffer) b4 keeps the game's buffer, which has no tag: the shader gives Musa's own.
 struct ToneMappingCopyState {
   std::shared_mutex mutex;
   reshade::api::device* device = nullptr;     // the copy's (kept after a failed creation: not tried again)
@@ -530,11 +532,12 @@ struct ToneMappingCopy {
     if (twattila::frame_trace::Tracing()) {
       Microsoft::WRL::ComPtr<ID3D11Buffer> bound;
       native->PSGetConstantBuffers(COPY_SLOT, 1, bound.GetAddressOf());
-      const std::vector<uint32_t> copied = twattila::frame_trace::ReadBuffer<uint32_t>(native, state.copy.Get(), 0, 8);
-      std::string values = "c0=unread";
-      if (copied.size() == 8) {
-        values = std::format("c0={} {} c1x=0x{:08X}", std::bit_cast<float>(copied[0]), std::bit_cast<float>(copied[1]), copied[4]);
-      }
+      constexpr UINT COPY_WORDS = 8;
+      const std::vector<uint32_t> copied = twattila::frame_trace::ReadBuffer<uint32_t>(native, state.copy.Get(), 0, COPY_WORDS);
+      const std::string values = (copied.size() == COPY_WORDS
+                                      ? std::format("c0={} {} c1x=0x{:08X}", std::bit_cast<float>(copied[0]),
+                                                    std::bit_cast<float>(copied[1]), copied[4])
+                                      : std::string("c0=unread"));
       renodx::utils::log::i(std::format("[Total War] hdr_to_screen b4 bind: ours={} {}",
                                         (bound.Get() == state.copy.Get() ? "yes" : "no"), values));
     }
