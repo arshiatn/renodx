@@ -414,7 +414,7 @@ using FogRays = RaysShader<0x492B87C7, 43>;
 constexpr std::array<twattila::rt_scene::SmokeVertexShader, 1> SMOKE_VERTEX_SHADERS = {{
     // It binds cb0-cb2 only (camera, cb_vfx_shared, cb_vfx; fxc -dumpbin): no emitter constants at cb3 for smoke_map's weather
     // test (Pharaoh's 109B79CE's).
-    {.hash = 0x1FC776EF, .quad_shader = __rt_particle_quads, .indirect = true, .behaviours_at_cb3 = false},
+    {.hash = 0x1FC776EF, .quad_shader = __rt_particle_quads, .indirect = true},
 }};
 // Smoke Shadows without rays (twattila/smoke_map.hpp; Experimental, off): last frame's lit particles from the same stream,
 // splatted into a map seen from the sun, dimming the sun draws' t49 (Bend's, the rays' or none).
