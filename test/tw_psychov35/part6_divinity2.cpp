@@ -937,6 +937,7 @@ static void ReportHue(ID3D11ComputeShader* direct_shader, const std::vector<Floa
 }
 
 int main(int argc, char** argv) {
+  std::setvbuf(stdout, nullptr, _IONBF, 0);  // a crash keeps every line printed before it (R-670)
   REQUIRE(argc >= 4);
   const std::filesystem::path before = argv[1];
   const std::filesystem::path after = argv[2];

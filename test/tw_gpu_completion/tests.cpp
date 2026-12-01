@@ -53,6 +53,7 @@ static const wchar_t* stop_log = nullptr;
 static int unproven_calls = 0;
 static std::string unproven_owner;
 int wmain(int argc, wchar_t** argv) {
+  std::setvbuf(stdout, nullptr, _IONBF, 0);  // a crash keeps every line printed before it (R-670)
   if (argc > 2) {
     // The helper's side of a live device that never finishes: one line with the reason, then the exit, no unwinding.
     stop_log = argv[2];

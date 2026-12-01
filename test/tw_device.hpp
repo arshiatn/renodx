@@ -5,6 +5,7 @@
  * The tests' adapter: the high-performance GPU, WARP only when a test needs it (warp = true, its reason at the call) or
  * when RENODX_TW_TEST_WARP=1 (run.ps1 -Warp). Never a silent WARP fallback: no GPU = no adapter = the test fails.
  * MatchVariant: a draw judged against the compiled variant of its reference it matches (R-650).
+ * Unbuffered stdout for every includer (R-670).
  */
 
 #pragma once
@@ -22,6 +23,12 @@
 #pragma comment(lib, "dxgi.lib")
 
 namespace tw_test {
+
+// Every test that includes this header runs with unbuffered stdout (R-670): piped (run.ps1's Tee-Object, an agent's
+// capture) stdout is fully buffered, and a crash drops every line after the last flush. Set by this variable's
+// initializer, so no main has to: the language may defer it (never odr-used), but clang-cl runs it at CRT start and
+// keeps it under /OPT:REF (checked with the tests' flags on link.exe and lld-link, ktt1_ 12-02).
+inline const int UNBUFFERED_STDOUT = std::setvbuf(stdout, nullptr, _IONBF, 0);
 
 // Null when there is none (a line on stderr): D3D11CreateDevice with it and D3D_DRIVER_TYPE_UNKNOWN then fails;
 // D3D12 callers check it, since D3D12CreateDevice(nullptr) would take the default adapter.

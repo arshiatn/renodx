@@ -58,6 +58,7 @@ static Run Simulate(uint64_t frames, bool path_tracing, const std::function<bool
 }
 
 int main() {
+  std::setvbuf(stdout, nullptr, _IONBF, 0);  // a crash keeps every line printed before it (R-670)
   const auto now = [](uint32_t path_frames, bool path_tracing, uint64_t bounced_frame, uint64_t frame) {
     return core::PathFrames(path_frames, path_tracing, bounced_frame, frame);
   };

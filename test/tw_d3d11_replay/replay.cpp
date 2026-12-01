@@ -2894,7 +2894,6 @@ static bool SelfTest(const fs::path& folder) {
 // ---- Main -------------------------------------------------------------------------------------------------------------
 
 int main(int argc, char** argv) {
-  std::setvbuf(stdout, nullptr, _IONBF, 0);
   std::vector<std::string> arguments(argv + 1, argv + argc);
   const auto option = [&](const char* name) -> std::string {
     const auto found = std::ranges::find(arguments, name);

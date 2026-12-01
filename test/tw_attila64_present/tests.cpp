@@ -20,7 +20,7 @@
 // Then the captures (zz_capture) against the reference of the swap chain proxy.
 // Usage: attila64.exe d3d11 <1320|fixed> <upgraded|plain|broken|no_overlay> [pitch8]
 //        [image_none|image_badmagic|image_table] [plugin [plugin_calls] [grass_scales|grass_scales_tree]
-//        [building_lod] [tree_value_written|tree_value_kept] [sprite_scales] [core_wanted_<bits>]] [perffix] [plain_empty] [gpu]
+//        [building_lod] [tree_value_written|tree_value_kept] [sprite_scales] [core_wanted_<bits>] [soldier_scale_<value>]] [perffix] [plain_empty] [gpu]
 //        attila64.exe d3d12 [gpu]   (C4: frames written; run.ps1 compares them with a run without the add-on)
 //        attila64.exe opengl        (C6: as C4, GPU only)
 
@@ -986,6 +986,17 @@ int main(int argc, char** argv) {
       const std::string_view expected_bits = expected->substr(std::string_view("core_wanted_").size());
       std::cout << std::format("  plugin: core_wanted {}\n", core_wanted);
       if (std::to_string(core_wanted) != expected_bits) Fail(std::format("core_wanted {}, expected {}", core_wanted, expected_bits));
+    }
+    // soldier_scale_<value> (shortest float form, e.g. 0.25 or 0): slot 25, Soldier Part Detail Distance, as the add-on
+    // folded it (1 / s^2 while the row differs from Model Detail Distance, else neutral 0), not only its bit.
+    if (const auto expected = std::ranges::find_if(args, [](std::string_view arg) { return arg.starts_with("soldier_scale_"); });
+        block != nullptr && expected != args.end()) {
+      const float soldier_parts = block->scales[twattila::attila64_plugin::SCALE_SOLDIER_PARTS].load();
+      const std::string_view expected_value = expected->substr(std::string_view("soldier_scale_").size());
+      std::cout << std::format("  plugin: scale 25 {}\n", soldier_parts);
+      if (std::format("{}", soldier_parts) != expected_value) {
+        Fail(std::format("scale 25 {}, expected {}", soldier_parts, expected_value));
+      }
     }
     if (has("tree_value_written") || has("tree_value_kept")) {
       const auto written_export = reinterpret_cast<bool (*)()>(GetProcAddress(plugin, "renodx_f7_tree_lod_written"));

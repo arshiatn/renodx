@@ -458,7 +458,6 @@ static_assert(sizeof(ProbeRecord) == 128);
 }  // namespace
 
 int main(int argc, char** argv) {
-  setvbuf(stdout, nullptr, _IONBF, 0);
   if (argc < 4) {
     std::printf("usage: tests.exe <repository> <the dump's cso folder> <folder of dxcompiler.dll and dxil.dll>\n");
     return 2;

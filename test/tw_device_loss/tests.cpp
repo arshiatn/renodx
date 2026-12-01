@@ -1037,6 +1037,7 @@ static int Parent(const wchar_t* self) {
 }
 
 int wmain(int argc, wchar_t** argv) {
+  std::setvbuf(stdout, nullptr, _IONBF, 0);  // a crash keeps every line printed before it (R-670)
   reshade::internal::get_reshade_module_handle(GetModuleHandleW(nullptr));
   if (argc > 1) return Child(argv[1]);
   return Parent(argv[0]);

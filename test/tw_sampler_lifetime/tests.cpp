@@ -10,6 +10,7 @@ extern "C" __declspec(dllexport) void ReShadeLogMessage(void*, int, const char*)
 
 void Check(bool good, const char* what) { if (!good) { printf("FAIL: %s\n",what); fflush(stdout); ExitProcess(1); } }
 int main() {
+  std::setvbuf(stdout, nullptr, _IONBF, 0);  // a crash keeps every line printed before it (R-670)
   namespace lod=twattila::texture_lod_bias;
   mock::Device first,second;
   mock::CommandList commands,other;

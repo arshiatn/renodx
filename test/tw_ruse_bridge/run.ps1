@@ -3,11 +3,12 @@
 # GPU, against the game's vs_3_0 in tools\nontw\ruse\scripts\ru_replay_check.py's SM3 interpreter). Build
 # renodx-ruse.addon64 first (its shaders in build\ruse.include) and, for H2, the helper (src\games\twattila\dlaa_helper\
 # build.ps1, or -Helper: its folder's exe and DLLs are copied beside the test, NVIDIA's from -Ngx where it has none;
-# without the helper H2 is skipped). Each GPU job waits for tools\tw\gpu_job.lock and lets it go after. -Census: the
-# census cso folder (the ground VS 0xF01502EA); -Upscaler dlss / fsr / xess for H2; -CompileOnly builds the exes alone.
-# -V35: the V35 fit (v35_fit.cpp) alone, on the GPU under a shared ticket of tools/tw's GPU lock (-Lock: another lock
-# file; '' = the default gpu_job.lock ticket). -Warp (or RENODX_TW_TEST_WARP=1): the fit on WARP (CPU), no lock;
-# -NoLock: the caller already holds the GPU lock. The game is 64-bit: amd64 only.
+# without the helper H2 is skipped). Each GPU job holds a ticket of tools/tw's GPU lock (gpu_lock.py): the bridge run
+# the whole lock (its frame generation is paced), H3's GPU replay and -V35 a shared one. -Lock: another lock file ('' =
+# the default gpu_job.lock ticket); -NoLock: the caller already holds the GPU lock (an exclusive ticket for the bridge
+# run: a shared one lets a second GPU job run beside its frame-generation pacing). -Census: the census cso folder (the
+# ground VS 0xF01502EA); -Upscaler dlss / fsr / xess for H2; -CompileOnly builds the exes alone. -V35: the V35 fit
+# (v35_fit.cpp) alone; -Warp (or RENODX_TW_TEST_WARP=1): the fit on WARP (CPU), no lock. The game is 64-bit: amd64 only.
 param(
   [string]$Census = 'C:\Users\arshi\.claude\projects\D--Dev-renodx\tools\nontw\ruse\census\cso',
   [string]$Helper = '',
@@ -17,7 +18,7 @@ param(
   [switch]$CompileOnly,
   # The V35 fit (v35_fit.cpp) alone: no add-on build needed (the post compiled here).
   [switch]$V35,
-  # -V35's GPU lock: -Lock another lock file, -Warp on WARP (no lock), -NoLock under the caller's.
+  # The GPU lock: -Lock another lock file, -NoLock under the caller's; -Warp (-V35 only) on WARP, no lock.
   [string]$Lock = '',
   [switch]$Warp,
   [switch]$NoLock,
@@ -34,6 +35,32 @@ New-Item -ItemType Directory -Force -Path $testBuild | Out-Null
 $vsRoot = & 'C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe' -products '*' -latest -property installationPath
 & (Join-Path $vsRoot 'Common7\Tools\Launch-VsDevShell.ps1') -Arch amd64 -HostArch amd64 -SkipAutomaticLocation | Out-Null
 Set-Location -LiteralPath $testBuild
+# One GPU job under a gpu_lock.py ticket of tools/tw's GPU lock (R-671; -Lock: another lock file, -NoLock: the caller
+# already holds it, gpu_lock.py has no re-entry). Shared for correctness runs (up to 2 holders); exclusive for the
+# bridge run: test 8 paces 300 frame-generation presents at ~60 a second over a topmost window and fails on refused or
+# missing presents (presented >= 280, refused 0), and test 12 times the CPU steps, so a second GPU job must not run
+# beside it. -SettleS 0 only for shared: the settle re-checks against takers that skip the queue. Each job checks its
+# own exit code: after it, Exit-GpuLock's release (python) overwrites $LASTEXITCODE.
+$lockModule = Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\lab\GpuLock.psm1'
+function Invoke-GpuJob([string]$Note, [ValidateSet('exclusive', 'shared')][string]$Kind, [scriptblock]$Job) {
+  $record = $null
+  if ($NoLock) {
+    'The GPU run under the caller''s lock (-NoLock).'
+  } elseif (Test-Path -LiteralPath $lockModule) {
+    Import-Module $lockModule -Force
+    $settle = @{}
+    if ($Kind -eq 'shared') { $settle.SettleS = 0 }
+    $record = Enter-GpuLock -Script $PSCommandPath -Note $Note -Kind $Kind -Lock $Lock @settle
+  } else {
+    "No $lockModule`: the GPU run without the lock."
+  }
+  try {
+    & $Job
+  } finally {
+    if ($record) { Exit-GpuLock -Record $record -Lock $Lock }
+  }
+}
+
 if ($V35) {
   # The final post as ps_5_0 with the build's flags (/Gec takes its D3D9 sampler2D / COLOR syntax), as test/tw_psychov35
   # (its warnings on stderr are no failure: the exit code is).
@@ -45,26 +72,19 @@ if ($V35) {
   & 'C:\Program Files\LLVM\bin\clang-cl.exe' --target=x86_64-pc-windows-msvc /nologo /std:c++20 /EHsc /O2 /MT /DNOMINMAX /DWIN32=1 -Wno-macro-redefined `
       /I $repairRoot (Join-Path $testRoot 'v35_fit.cpp') /Fe:ruse_v35_fit.exe /link /OPT:REF /OPT:ICF d3d11.lib d3dcompiler.lib
   if ($LASTEXITCODE -ne 0) { throw 'R.U.S.E. v35_fit.cpp compile failed' }
-  $lockModule = Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\lab\GpuLock.psm1'
-  $record = $null
-  $callerWarp = $env:RENODX_TW_TEST_WARP
-  $Warp = $Warp -or $env:RENODX_TW_TEST_WARP -eq '1'
-  if ($Warp) {
-    $env:RENODX_TW_TEST_WARP = '1'
-  } elseif ($NoLock) {
-    'The GPU run under the caller''s lock (-NoLock).'
-  } elseif (Test-Path -LiteralPath $lockModule) {
-    Import-Module $lockModule -Force
-    # -SettleS 0: the settle only re-checks against takers that skip the queue; a shared correctness run need not wait.
-    $record = Enter-GpuLock -Script $PSCommandPath -Note 'tw_ruse_bridge V35 (GPU)' -Kind shared -SettleS 0 -Lock $Lock
-  } else {
-    "No $lockModule`: the GPU run without the lock."
-  }
-  try {
+  $fit = {
     & (Join-Path $testBuild 'ruse_v35_fit.exe') $testBuild
     if ($LASTEXITCODE -ne 0) { throw 'R.U.S.E. V35 fit failed' }
+  }
+  $callerWarp = $env:RENODX_TW_TEST_WARP
+  try {
+    if ($Warp -or $env:RENODX_TW_TEST_WARP -eq '1') {
+      $env:RENODX_TW_TEST_WARP = '1'
+      & $fit
+    } else {
+      Invoke-GpuJob 'tw_ruse_bridge V35 (GPU)' shared $fit
+    }
   } finally {
-    if ($record) { Exit-GpuLock -Record $record -Lock $Lock }
     $env:RENODX_TW_TEST_WARP = $callerWarp
   }
   return
@@ -75,27 +95,6 @@ foreach ($test in @(@('tests.cpp', 'ruse_bridge.exe'), @('replay.cpp', 'ruse_rep
 }
 if ($CompileOnly) { return }
 
-# One GPU job under the lock (polled every 2 s: other agents take it between their jobs too).
-function Invoke-GpuJob([scriptblock]$Job) {
-  $lock = 'C:\Users\arshi\.claude\projects\D--Dev-renodx\tools\tw\gpu_job.lock'
-  while ($true) {
-    try {
-      $file = [System.IO.File]::Open($lock, [System.IO.FileMode]::CreateNew, [System.IO.FileAccess]::Write)
-      $bytes = [System.Text.Encoding]::UTF8.GetBytes("tw_ruse_bridge $PID $(Get-Date -Format s)")
-      $file.Write($bytes, 0, $bytes.Length)
-      $file.Close()
-      break
-    } catch {
-      Start-Sleep -Seconds 2
-    }
-  }
-  try {
-    & $Job
-  } finally {
-    Remove-Item -LiteralPath $lock -Force -ErrorAction SilentlyContinue
-  }
-}
-
 if ($Replay) {
   $cases = Join-Path $testBuild 'replay_cases.bin'
   $described = Join-Path $testBuild 'replay_cases.json'
@@ -103,9 +102,13 @@ if ($Replay) {
   if ($LASTEXITCODE -ne 0) { throw 'H3 cases not made' }
   foreach ($driver in 'warp', 'gpu') {
     $positions = Join-Path $testBuild "replay_$driver.bin"
-    $run = { & (Join-Path $testBuild 'ruse_replay.exe') $cases $positions $driver }
-    if ($driver -eq 'gpu') { Invoke-GpuJob $run } else { & $run }
-    if ($LASTEXITCODE -ne 0) { throw "H3 replay on $driver failed" }
+    # An earlier run's positions never pass: the check reads only what this run wrote.
+    Remove-Item -LiteralPath $positions -Force -ErrorAction SilentlyContinue
+    $run = {
+      & (Join-Path $testBuild 'ruse_replay.exe') $cases $positions $driver
+      if ($LASTEXITCODE -ne 0) { throw "H3 replay on $driver failed (exit $LASTEXITCODE)" }
+    }
+    if ($driver -eq 'gpu') { Invoke-GpuJob 'tw_ruse_bridge H3 replay (GPU)' shared $run } else { & $run }
     & py -I (Join-Path $scripts 'ru_replay_check.py') check $described $positions
     if ($LASTEXITCODE -ne 0) { throw "H3 on $driver failed" }
   }
@@ -132,7 +135,7 @@ if (Test-Path -LiteralPath (Join-Path $testBuild 'renodx-tw-dlaa64.exe')) {
     if (-not (Test-Path -LiteralPath (Join-Path $Helper $name))) { Copy-Item -LiteralPath (Join-Path $Ngx $name) -Destination $testBuild -Force }
   }
 }
-Invoke-GpuJob {
+Invoke-GpuJob 'tw_ruse_bridge (GPU, FG paced)' exclusive {
   & (Join-Path $testBuild 'ruse_bridge.exe') $Census $Upscaler
   if ($LASTEXITCODE -ne 0) { throw ('R.U.S.E. bridge test failed (exit 0x{0:X8})' -f $LASTEXITCODE) }
 }

@@ -70,6 +70,7 @@ static std::pair<size_t, const uint8_t*> Matches(const uint8_t* base, std::strin
 }
 
 int main(int argc, char** argv) {
+  std::setvbuf(stdout, nullptr, _IONBF, 0);  // a crash keeps every line printed before it (R-670)
   if (argc < 3) {
     std::printf("usage: shogun2_tweaks.exe <empire.retail.x64.dll> <s2_tweaks_1114.txt>\n");
     return 2;

@@ -606,6 +606,7 @@ static int RunPart(const char* part) {
 }
 
 int main(int argc, char** argv) {
+  std::setvbuf(stdout, nullptr, _IONBF, 0);  // a crash keeps every line printed before it (R-670)
   if (argc >= 3 && std::strcmp(argv[1], "--part") == 0) {
     const int result = RunPart(argv[2]);
     std::fflush(stdout);

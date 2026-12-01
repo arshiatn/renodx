@@ -24,6 +24,7 @@ static int Save(uint32_t preset) {
   return preset == 1 ? PresetWriter::FAILED_SAVE : PresetWriter::SAVED;
 }
 int main() {
+  std::setvbuf(stdout, nullptr, _IONBF, 0);  // a crash keeps every line printed before it (R-670)
   std::thread releaser;
   {
     PresetWriter writer(Save);

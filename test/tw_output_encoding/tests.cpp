@@ -409,6 +409,7 @@ static int RyseConfig() {
 }
 
 int main(int argc, char** argv) {
+  std::setvbuf(stdout, nullptr, _IONBF, 0);  // a crash keeps every line printed before it (R-670)
   control = (argc > 1 && std::strcmp(argv[1], "control") == 0);
   settings::settings = &rows;
   if (control) {
