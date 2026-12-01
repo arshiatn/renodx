@@ -1390,6 +1390,11 @@
         - [x] fx4_ DONE 12-01 (R-200, R-466, R-599): bf2_1201 b88e3a077 NITs, WH2 addon64 7cdee447, tw_psychov35 amd64 + x86
           PASS; bf5_1201 448588773 SHOULD 1 + 2 + NITs (test + hlsli comment), control fails, ours 0, amd64 + x86 PASS; other
           sliders' under-black on edge inputs printed 'open' (12 cases) = R-599. [ ] fk4_ Sonnet final bf2_ + bf5_ RUNNING.
+        - [x] MERGED bf6_1201 53d18dcea 12-01 (R-118): fk5_ MERGE WITH NITS (NGX on the loop, D3D12 releases beside and joined,
+          Lost() RR inline, no double release; phase-2 fps: no per-frame path changed; cap never engaged in F_fg). Merged
+          helper build check in scratch\bf6_\build_merged (running). [ ] Rebuild + stamp from atn-mods at the next install.
+        - [x] fk4_ 12-01 (R-200, R-466): bf2_1201 + bf5_1201 MERGE WITH NITS, merge-tree clean (any order); gates: WH2 run
+          trace (R-200), ATN's eye (R-466). NITs + bf5_ SHOULD (CHECK open <= 12) sent to fx6_ as fixes 3 + 4.
 ## Working with ATN
 - Very short answers, short code comments. Deliver changed files as a zip in `C:\Users\arshi\Downloads` (game folder
   at the zip root). Never push upstream. ATN tests in game and sends `ReShade.log` (next to `Ryse.exe`).
