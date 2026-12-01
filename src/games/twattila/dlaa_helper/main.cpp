@@ -22,6 +22,7 @@
 #include <io.h>
 #include <nsight_graphics_sdk/NGFX_GPUTrace_D3D12.h>
 #include <nsight_graphics_sdk/NGFX_GraphicsCapture_D3D12.h>
+#include <psapi.h>
 #include <shellapi.h>
 #include <wrl/client.h>
 
@@ -492,7 +493,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
   log_memory("the helper's start", false);
 
   talesofarise::dlss::Backend backend;
-  bool super_resolution_ran = false;  // its feature is made (freed while Ray Reconstruction runs)
+  bool super_resolution_ran = false;  // its feature is made (freed when another upscaler takes over)
   bool super_resolution_opened = false;  // this set's textures tried on D3D11
   // Ray Reconstruction (v3 addons with its guides): its D3D12 device and the addon's objects opened there (a new device
   // after a GPU reset removed it).
@@ -1077,33 +1078,67 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     ReShadeLogMessage(nullptr, 0, std::format("{} ({} ms; this process's video memory {} -> {} MB).", what, took, before, video_memory_mb()).c_str());
     log_memory("the idle release", false);
   };
+  // DLSS's D3D11 objects let go (R-648: 1.3-1.9 GB stayed with Ray Reconstruction or FSR after DLAA, until an empty set).
+  // D3D11 defers destroying objects, and what is bound on the immediate context (NGX's evaluation leaves its own bound: the
+  // backend's caller owns the state) is still referenced, so a released feature's resources stayed while no D3D11
+  // evaluation followed. Src: Microsoft's ID3D11DeviceContext::Flush remarks (synchronous destruction: release all
+  // references, ClearState, then Flush) and IDXGIDevice3::Trim (the driver's internal buffers, after ClearState).
+  // `release_feature`: the feature and NGX go first (backend.Reset: NVIDIA's DLSS Programming Guide 5.5 order, no
+  // evaluation still running), else the feature the request just made again (Evaluate let the one before go). The textures
+  // stay with the set: the game's, opened here. Its line: this process's video memory / private bytes at each step.
+  const auto release_super_resolution = [&](std::string_view why, bool release_feature) {
+    const auto private_mb = [] {
+      PROCESS_MEMORY_COUNTERS_EX counters = {.cb = sizeof(counters)};
+      GetProcessMemoryInfo(GetCurrentProcess(), reinterpret_cast<PROCESS_MEMORY_COUNTERS*>(&counters), sizeof(counters));
+      return uint64_t{counters.PrivateUsage >> 20};
+    };
+    const auto started = std::chrono::steady_clock::now();
+    const std::string before = std::format("{} / {} MB", video_memory_mb(), private_mb());
+    std::string feature_released;
+    if (release_feature) {
+      backend.Reset();
+      super_resolution_ran = false;
+      feature_released = std::format(", {} / {} after NGX's release", video_memory_mb(), private_mb());
+    }
+    context->ClearState();
+    context->Flush();
+    if (ComPtr<IDXGIDevice3> dxgi_device; SUCCEEDED(device.As(&dxgi_device))) dxgi_device->Trim();
+    LogWithTime(std::format("[TW DLAA helper] DLSS let go: {} ({} ms; this process's video memory / private bytes {}{}, {} / {} after D3D11's flush).",
+                            why, ms_since(started), before, feature_released, video_memory_mb(), private_mb())
+                    .c_str());
+    log_memory("DLSS let go", false);
+  };
   // Lets go what had no request for IDLE_RELEASE up to `as_of`: a request's start (so nothing it opens or asks for is let
   // go by it, also after an open longer than IDLE_RELEASE), else now.
   const auto release_idle = [&](std::chrono::steady_clock::time_point as_of) {
     // `owner` destroyed on `*release` (the one before joined first), its line logged there.
-    const auto release_beside = [&](std::thread* release, const char* what, auto owner) {
+    const auto release_beside = [&](std::thread* release, std::string what, auto owner) {
       wait_release(release);
-      *release = std::thread([what, owner = std::move(owner), &logged_release]() mutable {
-        logged_release(what, [&] { owner.reset(); });
+      *release = std::thread([what = std::move(what), owner = std::move(owner), &logged_release]() mutable {
+        logged_release(what.c_str(), [&] { owner.reset(); });
       });
+    };
+    // Why it goes: a request of another upscaler cleared its time (R-648), else IDLE_RELEASE without one.
+    const auto off = [](std::chrono::steady_clock::time_point used) {
+      return (used == std::chrono::steady_clock::time_point{}) ? "not asked (another upscaler took over)" : "off for 10 s";
     };
     // Ray Reconstruction first: its NGX shutdown on this thread then runs before the scene's release starts beside it.
     if (reconstruction_live && as_of - rr_used > IDLE_RELEASE) {
       reconstruction_live = false;
+      const std::string released = std::format("[TW DLAA helper] Ray Reconstruction {}: ", off(rr_used));
       if (streamline_used) {
         // NGX stays: its shutdown, also of another device, crashes Streamline's next evaluation (2026-11-03, fg_bridge_test). The
         // feature's memory goes with it (FreeMemOnReleaseFeature).
-        logged_release("[TW DLAA helper] Ray Reconstruction off for 10 s: its feature released", [&] { reconstruction->ReleaseFeature(); });
+        logged_release((released + "its feature released").c_str(), [&] { reconstruction->ReleaseFeature(); });
       } else {
         // NGX's shutdown stays on this thread: its API is not thread safe (DLSS Programming Guide 5.2.4) and DLSS's D3D11
         // evaluations run here. The D3D12 device and its objects go beside the requests.
-        logged_release("[TW DLAA helper] Ray Reconstruction off for 10 s: NVIDIA's runtime shut down", [&] { reconstruction->Shutdown(); });
+        logged_release((released + "NVIDIA's runtime shut down").c_str(), [&] { reconstruction->Shutdown(); });
         if (reconstruction->Lost()) {
           // A removed device still held beside would refuse the next one made (MakeOwnDevice): it goes here, at once.
-          logged_release("[TW DLAA helper] Ray Reconstruction off for 10 s: its removed device released", [&] { reconstruction.reset(); });
+          logged_release((released + "its removed device released").c_str(), [&] { reconstruction.reset(); });
         } else {
-          release_beside(&reconstruction_release, "[TW DLAA helper] Ray Reconstruction off for 10 s: its device released, beside the requests",
-                         std::move(reconstruction));
+          release_beside(&reconstruction_release, released + "its device released, beside the requests", std::move(reconstruction));
         }
         reconstruction = std::make_unique<twattila::dlaa_helper::RayReconstruction12>();
         reconstruction_open = false;
@@ -1129,7 +1164,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
       ++shared->rt_device;
     }
     if (upscaler_live && as_of - upscale_used > IDLE_RELEASE) {
-      logged_release("[TW DLAA helper] FSR / XeSS off for 10 s: their memory released", new_upscaler);
+      logged_release(std::format("[TW DLAA helper] FSR / XeSS {}: their memory released", off(upscale_used)).c_str(), new_upscaler);
       upscaler_tried = false;
       upscaler_open = false;
       upscaler_live = false;
@@ -1318,6 +1353,16 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
       upscaler_open = false;
       reconstruction_open = false;
       first_traced_frame = UINT32_MAX;
+      // R-648: an upscaler this set cannot run (FSR / XeSS in DLSS's set, Ray Reconstruction without its guides or in FSR's
+      // set) is idle now, let go after this answer as after IDLE_RELEASE: a switch held the one before's memory 10 s beside
+      // the new one's (FSR's ~0.5 GB, Ray Reconstruction's device). A set's own requests keep the 10 s (Ray Reconstruction
+      // is asked or not per request).
+      if (!other_upscaler()) {
+        upscale_used = {};
+      }
+      if (!reconstruction_wanted()) {
+        rr_used = {};
+      }
       const bool opens_reconstruction = reconstruction_wanted() && !reconstruction_idle;
       const bool opens_scene = scene_wanted() && !scene_idle;
       // A lost scene replaced first, so its new device is made beside Ray Reconstruction's (r6 H1).
@@ -1348,11 +1393,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
       if (shared->color == 0) {
         // Another anti-aliasing took over (dlaa_bridge::Release): no request follows, so DLSS's feature goes now and the
         // flush lets D3D11 destroy what the closed textures held.
-        backend.Reset();
-        super_resolution_ran = false;
-        context->ClearState();
-        context->Flush();
-        if (ComPtr<IDXGIDevice3> dxgi_device; SUCCEEDED(device.As(&dxgi_device))) dxgi_device->Trim();
+        release_super_resolution("another anti-aliasing (an empty set)", true);
         set_status("DLSS off");
       } else if (FAILED(device5->OpenSharedFence(reinterpret_cast<HANDLE>(shared->fence), IID_PPV_ARGS(fence.GetAddressOf())))) {
         set_status("DLAA helper: the shared textures could not be opened");
@@ -1409,6 +1450,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     }
     bool evaluated = false;
     bool answered = false;
+    bool upscale_changed = false;
     // The upscaler's request when it changes (one line, never a frame's): which one, its preset by NVIDIA's number (11 K, 12 L,
     // 13 M; Ray Reconstruction's own), the sizes. A run's log then says what Auto chose.
     if (fence && shared->color != 0 && !(version >= 5 && shared->fg_request != 0) && !(version >= 4 && shared->rt_request != 0)) {
@@ -1417,6 +1459,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
                                              (reconstructs ? shared->ray_reconstruction_preset : shared->preset),
                                              shared->width, shared->height, shared->output_width, shared->output_height};
       if (asked != upscale_said) {
+        upscale_changed = true;
         upscale_said = asked;
         LogWithTime(std::format("[TW DLAA helper] Upscaling: {}, preset {}, {} x {} to {} x {}.",
                                 (other_upscaler() ? std::format("upscaler {}", asked[0]) : std::string(reconstructs ? "Ray Reconstruction" : "DLSS")),
@@ -1526,7 +1569,9 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
         upscaler_open = upscaler->Initialize(adapter.Get(), folder, shared->upscaler)
                         && upscaler->Open({shared->color, shared->depth, shared->motion, shared->output}, shared->fence);
       }
-      if (std::exchange(super_resolution_ran, false)) backend.Reset();
+      if (super_resolution_ran) {
+        release_super_resolution("FSR / XeSS took over", true);
+      }
       reconstruction->ReleaseFeature();
       twattila::dlaa_helper::Request upscale = {
           .value = shared->value,
@@ -1565,13 +1610,16 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
       };
       std::copy_n(shared->world_to_view, 16, reconstruct.world_to_view.begin());
       std::copy_n(shared->view_to_clip, 16, reconstruct.view_to_clip.begin());
-      if (std::exchange(super_resolution_ran, false)) backend.Reset();
+      if (super_resolution_ran) {
+        release_super_resolution("Ray Reconstruction took over", true);
+      }
       evaluated = reconstruction->Evaluate(reconstruct);
       set_status(reconstruction->Status().c_str());
       if (version >= 25) shared->rr_refused = 0;
     } else if (fence) {
       reconstruction->ReleaseFeature();
-      super_resolution_ran = true;
+      // A changed request (preset, sizes) after one before: Evaluate makes the feature again.
+      const bool made_again = std::exchange(super_resolution_ran, true) && upscale_changed;
       // Asked for Ray Reconstruction that couldn't start: DLSS instead, and the addon told (its rays then denoise without RR).
       if (version >= 25) shared->rr_refused = (shared->ray_reconstruction != 0) ? 1u : 0u;
       const auto open = [&](uint64_t handle, ComPtr<ID3D11Texture2D>* texture) {
@@ -1614,6 +1662,9 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
       }
       context4->Signal(fence.Get(), shared->value + 1);
       context->Flush();
+      if (made_again) {
+        release_super_resolution("its feature made again (the one before)", false);
+      }
     }
     if (!answered) {
       shared->evaluated = (evaluated ? 1 : 0);
