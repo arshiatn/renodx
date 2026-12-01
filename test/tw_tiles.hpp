@@ -84,7 +84,8 @@ inline void ClearToNaN(ID3D11DeviceContext* context, const ScreenTarget& screen)
 
 // Every pixel of a screen-sized view (any 4-channel float format) against its first tile's, bit for bit, on the GPU.
 // One device per test binary: the check's shader and counters are made on the first call. Prints the counts on the
-// first call and on a failure. Leaves the context's compute stage cleared.
+// first call and on a failure. Leaves the context's compute stage cleared (shader, t0, u0 and b0: a caller's next
+// dispatch binds its own constants again).
 inline TileCheck CheckTiles(ID3D11Device* device, ID3D11DeviceContext* context, ID3D11ShaderResourceView* screen,
                             UINT width, UINT height) {
   static ID3D11Device* first_device = nullptr;
@@ -153,8 +154,10 @@ void main(uint2 id : SV_DispatchThreadID, uint index : SV_GroupIndex) {
   context->Dispatch((SCREEN_WIDTH + 15) / 16, (SCREEN_HEIGHT + 15) / 16, 1);
   ID3D11ShaderResourceView* const no_view = nullptr;
   ID3D11UnorderedAccessView* const no_access = nullptr;
+  ID3D11Buffer* const no_constants = nullptr;
   context->CSSetShaderResources(0, 1, &no_view);
   context->CSSetUnorderedAccessViews(0, 1, &no_access, nullptr);
+  context->CSSetConstantBuffers(0, 1, &no_constants);
   context->CSSetShader(nullptr, nullptr, 0);
   context->CopyResource(counts_staging.Get(), counts.Get());
   TileCheck result;

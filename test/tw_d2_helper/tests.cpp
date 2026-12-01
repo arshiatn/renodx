@@ -656,6 +656,9 @@ int main(int argc, char** argv) {
     const auto motion_srv = Srv(motion_out.Get());
     const auto result_uav = Uav(result.Get());
     const std::array<ID3D11ShaderResourceView*, 3> views = {color_srv.Get(), frame_srv.Get(), motion_srv.Get()};
+    // Its own constants, as dlaa.hpp keeps them bound from prepare (the tile check between cleared b0).
+    const std::array<ID3D11Buffer*, 2> constants = {settings_buffer.Get(), taa_buffer.Get()};
+    context->CSSetConstantBuffers(0, 2, constants.data());
     context->CSSetShader(finish.Get(), nullptr, 0);
     context->CSSetShaderResources(0, 3, views.data());
     context->CSSetUnorderedAccessViews(0, 1, result_uav.GetAddressOf(), nullptr);
@@ -667,14 +670,25 @@ int main(int argc, char** argv) {
     const auto back = ReadBack<std::array<uint16_t, 4>>(result.Get(), WIDTH, HEIGHT);
     // Relative to the pixel's brightest channel: the BT.2020 frame between is half floats too, so a dim channel next to a bright
     // one carries the bright one's rounding: three roundings (2^-11 each) through the 2.3x BT.2020 to BT.709 rows, 8 steps.
+    // A NaN error reads as the worst (std::max would drop it).
     double round_trip = 0.;
+    size_t worst_at = 0;
+    int worst_channel = 0;
     for (size_t at = 0; at < back.size(); ++at) {
       const float scale = std::max({Half(frame[at][0]), Half(frame[at][1]), Half(frame[at][2]), 0.1f});
       for (int channel = 0; channel < 4; ++channel) {
-        round_trip = std::max(round_trip, static_cast<double>(std::abs(Half(back[at][channel]) - Half(frame[at][channel])) / (channel == 3 ? 1.f : scale)));
+        const double error = std::abs(Half(back[at][channel]) - Half(frame[at][channel])) / (channel == 3 ? 1.f : scale);
+        if (!(error <= round_trip)) {
+          round_trip = std::isnan(error) ? INFINITY : error;
+          worst_at = at;
+          worst_channel = channel;
+        }
       }
     }
-    std::printf("finish(prepare(frame)): worst %.2e of the pixel's brightest channel off the frame (8 half steps: %.2e)\n", round_trip, 8. / 2048.);
+    std::printf("finish(prepare(frame)): worst %.2e of the pixel's brightest channel off the frame (8 half steps: %.2e) at "
+                "%zu, %zu channel %d: %.6g for %.6g\n",
+                round_trip, 8. / 2048., worst_at % WIDTH, worst_at / WIDTH, worst_channel,
+                Half(back[worst_at][worst_channel]), Half(frame[worst_at][worst_channel]));
     CHECK(round_trip < 8. / 2048.);
   }
   run_prepare(true);
