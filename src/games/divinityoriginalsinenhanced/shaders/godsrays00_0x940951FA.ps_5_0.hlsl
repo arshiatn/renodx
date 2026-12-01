@@ -77,8 +77,8 @@ void main(
   r0.x = exp2(r0.x);
   r0.xyz = r1.xyz * r0.xxx;
   // GODRAYS (1.0 is stock; no hidden HDR doubling) scales RayIntensity: a multiply after the light colour lowers 1 ulp
-  // apart from the game's bytes on most pixels (likely the driver's colour mul + final add fusion).
-  r0.xyz = (RayIntensity * ((HDR == 1.f) ? GODRAYS : 1.f)) * r0.xyz;
+  // apart from the game's bytes on most pixels (the driver's colour mul + final add fusion).
+  r0.xyz = (RayIntensity * GODRAYS) * r0.xyz;
   r1.x = global_LightPropertyMatrix._m20 * r0.x;
   r1.y = global_LightPropertyMatrix._m21 * r0.y;
   r1.z = global_LightPropertyMatrix._m22 * r0.z;
