@@ -1071,6 +1071,10 @@ class RtScene12 {
       reference_.scale = static_cast<float>(number("RENODX_TW_REF_SCALE", 1));
       reference_.direct = number("RENODX_TW_REF_DIRECT", 0) != 0;
       reference_.light_disk = number("RENODX_TW_REF_LIGHT_DISK", 0) != 0;
+      std::array<char, 16> candidate = {};
+      GetEnvironmentVariableA("RENODX_TW_REF_CANDIDATE", candidate.data(), static_cast<DWORD>(candidate.size()));
+      const auto candidate_found = std::ranges::find(REF_CANDIDATES, std::string_view(candidate.data()));
+      reference_.candidate = (candidate_found != REF_CANDIDATES.end()) ? static_cast<uint32_t>(candidate_found - REF_CANDIDATES.begin()) : 0u;
       std::array<char, 32> variant = {};
       GetEnvironmentVariableA("RENODX_TW_REF_VARIANT", variant.data(), static_cast<DWORD>(variant.size()));
       const auto variant_found = std::ranges::find(REF_VARIANTS, std::string_view(variant.data()));
@@ -6005,8 +6009,12 @@ class RtScene12 {
   static constexpr std::array<std::string_view, 6> REF_BREAKS = {"", "nocal", "range_half", "cone2", "onelight", "no_g2g1"};
   static constexpr uint32_t REF_INSIDE_DARK = 1u << 14;  // rt_reference.hlsli's: REF_INSIDE_MODES's "dark"
   static constexpr std::array<std::string_view, 3> REF_INSIDE_MODES = {"", "count", "dark"};
-  static constexpr uint32_t REF_SOURCE_BOUNCE = 0;
   static constexpr uint32_t REF_SOURCE_SPECULAR_OCCLUSION = 2;
+  // RENODX_TW_REF_CANDIDATE (u0a1b_ 12-01, MUST 4's helper streams) = a Light Bounce's candidate read at the grid's own
+  // coordinates (rt_reference.hlsli REF_SOURCE_*: the index here is the source): bounce (unset or unknown), visibility (the
+  // sun's traced visibility: the render pixels with a bounce scale of 1; K2 sun) or fog (rt_fog's: its texels with a
+  // bounce scale of 4; K3).
+  static constexpr std::array<std::string_view, 6> REF_CANDIDATES = {"bounce", "reflection", "specular_occlusion", "visibility", "ambient", "fog"};
   static constexpr uint64_t REF_GROUP_PICTURES_MAX = uint64_t{1920} * 1080;  // grids up to this keep each group's mean (G3)
   static constexpr std::array<std::string_view, 9> REF_VARIANTS = {"full", "same_start", "furnace", "lout", "contact", "same_route", "contact_sky",
                                                                    "particle", "particle_shadowed"};
@@ -6055,6 +6063,7 @@ class RtScene12 {
     float scale = 1.f;
     bool direct = false;  // RENODX_TW_REF_DIRECT: the texel's own direct light of the bounce's lights too (REF_DIRECT)
     bool light_disk = false;  // RENODX_TW_REF_LIGHT_DISK: each light's ray to a point of its disk (REF_LIGHT_DISK)
+    uint32_t candidate = 0;   // RENODX_TW_REF_CANDIDATE: its index in REF_CANDIDATES
     std::array<char, 32> code_break_asked = {};  // RENODX_TW_REF_BREAK
     uint32_t code_break = 0;                     // its index in REF_BREAKS (REF_BREAKS.size(): unknown)
     std::array<char, 16> inside_asked = {};      // RENODX_TW_REF_INSIDE
@@ -6226,14 +6235,14 @@ class RtScene12 {
       uint32_t light_count = 0;
       std::memcpy(&light_count, run.frozen_constants.data() + sizeof(run.frozen_settings) + sizeof(PathConstants) + LIGHT_COUNT_OFFSET, sizeof(light_count));
       std::ofstream(run.folder / "meta.json", std::ios::trunc) << std::format(
-          "{{\n  \"suite\": \"ref1\",\n  \"effect\": \"{}\",\n  \"variant\": \"{}\",\n  \"scale\": {},\n  \"direct\": {},\n  \"light_disk\": {},\n  \"cap_census\": {},\n  \"break\": \"{}\",\n  \"inside\": \"{}\",\n  \"furnace\": [{}, {}],\n"
+          "{{\n  \"suite\": \"ref1\",\n  \"effect\": \"{}\",\n  \"variant\": \"{}\",\n  \"scale\": {},\n  \"direct\": {},\n  \"light_disk\": {},\n  \"candidate\": \"{}\",\n  \"cap_census\": {},\n  \"break\": \"{}\",\n  \"inside\": \"{}\",\n  \"furnace\": [{}, {}],\n"
           "  \"samples\": {{\"slice\": {}, \"total\": {}, \"groups\": {}, \"per_group\": {}}},\n  \"settle\": {},\n  \"frames\": {},\n  \"batch\": {},\n"
           "  \"seed\": {},\n  \"grid\": [{}, {}],\n  \"freeze_frame\": {},\n  \"settings\": [{}],\n"
           "  \"paths\": {{\"flags\": {}, \"bounces\": {}, \"samples\": {}, \"bounce_range\": {}, \"reflection_range\": {}, \"sky_range\": {}, "
           "\"bounce_size\": [{}, {}, {}]}},\n  \"lights\": {},\n"
           "  \"digest\": {{\"frozen\": \"{:08x}{:08x}{:08x}{:08x}\", \"cpu\": \"{:08x}{:08x}\", \"changes_in_window\": {}, \"dropped_slices\": {}, "
           "\"groups_done\": {}, \"group_slices\": [{}]}},\n  \"frozen\": {{{}, \"constants\": \"{:016x}\"}},\n  \"files\": {{{}\n  }},\n  \"written\": [{}]\n}}\n",
-          (run.effect == ReferenceEffect::REFLECT) ? "reflect" : "paths", REF_VARIANTS[run.variant], run.scale, run.direct, run.light_disk, REF_CAP_CENSUS_BUILT, REF_BREAKS[run.code_break], (REF_INSIDE_MODES[run.inside_mode] == "dark") ? "dark" : "count", run.furnace[0], run.furnace[1],
+          (run.effect == ReferenceEffect::REFLECT) ? "reflect" : "paths", REF_VARIANTS[run.variant], run.scale, run.direct, run.light_disk, REF_CANDIDATES[run.candidate], REF_CAP_CENSUS_BUILT, REF_BREAKS[run.code_break], (REF_INSIDE_MODES[run.inside_mode] == "dark") ? "dark" : "count", run.furnace[0], run.furnace[1],
           run.slice_samples, run.total_samples, run.groups, run.total_samples / run.groups, run.settle, run.frames, REF_BATCH, run.seed, run.grid[0],
           run.grid[1], run.freeze_frame, settings, paths.flags, paths.bounces, paths.samples, paths.bounce_range, paths.reflection_range, paths.sky_range,
           paths.bounce_width, paths.bounce_height, paths.bounce_scale, light_count, state[132], state[133], state[134], state[135],
@@ -6341,7 +6350,7 @@ class RtScene12 {
     if (index < run.frames) {
       // The candidate's output into its batch sums; the census of the request's outputs (B1, I10).
       const bool paths_effect = run.effect == ReferenceEffect::PATHS;
-      grid_pass(run.accumulate.Get(), {paths_effect ? REF_SOURCE_BOUNCE : REF_SOURCE_SPECULAR_OCCLUSION, index % REF_BATCH, index / REF_BATCH, 0u, 0u, 0u,
+      grid_pass(run.accumulate.Get(), {paths_effect ? run.candidate : REF_SOURCE_SPECULAR_OCCLUSION, index % REF_BATCH, index / REF_BATCH, 0u, 0u, 0u,
                                        grid[0], grid[1]});
       // rt_reference.hlsli REF_OUT_*: a Light Bounce's bounce, own sky and reservoirs at its texels; reflections' at the pixels.
       const std::array<uint32_t, 5> outputs = paths_effect ? std::array<uint32_t, 5>{0u, 3u, 4u, 5u, 6u} : std::array<uint32_t, 5>{1u, 2u, 1u, 2u, 2u};

@@ -104,6 +104,7 @@ static const uint REF_SOURCE_REFLECTION = 1u;
 static const uint REF_SOURCE_SPECULAR_OCCLUSION = 2u;
 static const uint REF_SOURCE_VISIBILITY = 3u;
 static const uint REF_SOURCE_AMBIENT = 4u;
+static const uint REF_SOURCE_FOG = 5u;  // rt_fog's sun visibility along the camera's ray (K3, u0a1b_)
 static const uint REF_BATCH = 16u;
 
 // A slice's variants (its word's low byte): `full` (the effect's integral, the reference's own start and the game's values),

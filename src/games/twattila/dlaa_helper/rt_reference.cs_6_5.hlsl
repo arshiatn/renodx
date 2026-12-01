@@ -36,6 +36,10 @@ void Count(uint output, uint2 id, float4 value, bool4 signed_ok) {
 }
 #endif
 
+#if defined(REF_ACCUMULATE)
+RWTexture2D<unorm float> ref_fog_output : register(u27);  // rt_fog.cs_6_5.hlsl's fog
+#endif
+
 #if defined(REF_DIGEST)
 [numthreads(64, 1, 1)]
 #else
@@ -57,6 +61,9 @@ void main(uint3 id : SV_DispatchThreadID) {
       break;
     case REF_SOURCE_VISIBILITY:
       value = float4(traced_visibility[id.xy], 0.f, 0.f, 0.f);
+      break;
+    case REF_SOURCE_FOG:
+      value = float4(ref_fog_output[id.xy], 0.f, 0.f, 0.f);
       break;
     default:
       value = float4(ref_ambient_output[id.xy], 0.f, 0.f, 0.f);
