@@ -1,4 +1,4 @@
-# Divinity 2's helper route on WARP (tests.cpp): DLAA's camera hooks and shaders, the game's SMAA / FXAA giving way, the
+# Divinity 2's helper route on the GPU (tests.cpp): DLAA's camera hooks and shaders, the game's SMAA / FXAA giving way, the
 # rays' writes read by the game's own PPApplyAO, with the addon's own shaders (build\divinity2originalsindefinitive.include:
 # build divinity2originalsindefinitive first). The game's PPApplyAO stays out of the repo: -Census names the d2 census's
 # dxbc folder (written from EngineShaders.pak). The game is 64-bit: amd64 only.
