@@ -255,8 +255,8 @@ int main(int argc, char** argv) {
   list->BuildRaytracingAccelerationStructure(&top_build, 0, nullptr);
   CHECK(execute());
 
-  // The floor's pixels: 5 cm apart, the camera 6 m over its middle; the light surface slm everywhere (normal up, gloss
-  // 0.5, a grey albedo, reflectance 0.04, white specular).
+  // The floor's pixels: SPACING (3.2 m / 3840, 0.83 mm) apart, the camera 6 m over its middle; the light surface slm
+  // everywhere (normal up, gloss 0.5, a grey albedo, reflectance 0.04, white specular).
   const float camera[3] = {1.6f, 6.f, 0.9f};
   std::vector<std::array<float, 4>> positions(size_t{WIDTH} * HEIGHT);
   std::vector<std::array<uint32_t, 4>> surface(size_t{WIDTH} * HEIGHT);
@@ -814,11 +814,15 @@ int main(int argc, char** argv) {
               part6 ? "PASS" : "FAIL", carried, GROUP, wrong, gone, carried_identity, gone_identity);
   failures += part6 ? 0 : 1;
 
-  // 7. A light at a pixel's point (d = 0): light 0 at pixel (20, 20)'s position, the others 2 m up. DiLight is 0 there (its
+  // Parts 7 / 8's pixel (1200, 675): a third of the way in, as (20, 20) was on the 64-pixel floor.
+  constexpr uint32_t AT_X = WIDTH * 20 / 64;
+  constexpr uint32_t AT_Y = HEIGHT * 20 / 64;
+  constexpr uint32_t AT = (AT_Y * WIDTH) + AT_X;
+  // 7. A light at a pixel's point (d = 0): light 0 at pixel AT's position, the others 2 m up. DiLight is 0 there (its
   // NaN direction meets max / saturate), so no NaN reaches the target or the reservoirs, with or without the target guard.
   // That pixel never picks light 0 and its slm light is finite and > 0, as every pixel's (light 0 lies in the floor's
   // plane, target 0 elsewhere). DiVisible's LIGHT_RAY_FLOOR is not reached: the ray origin is SurfaceOffset above the point.
-  lights[0] = {positions[(20 * WIDTH) + 20][0], positions[(20 * WIDTH) + 20][1], positions[(20 * WIDTH) + 20][2], 20.f};
+  lights[0] = {positions[AT][0], positions[AT][1], positions[AT][2], 20.f};
   uint32_t at_light_bad = 0;
   uint32_t touched_bad = 0;
   {
@@ -828,7 +832,7 @@ int main(int argc, char** argv) {
     std::vector<uint8_t> skin;
     CHECK(run(false, FRAMES + 4, DI_NO_TEMPORAL, &initial, &shaded, &slm, &skin));
     for (const auto* reservoirs : {&initial, &shaded}) {
-      const RTXDI_PackedDIReservoir& reservoir = (*reservoirs)[place(20, 20)];
+      const RTXDI_PackedDIReservoir& reservoir = (*reservoirs)[place(AT_X, AT_Y)];
       if ((reservoir.lightData & LIGHT_VALID) == 0 || (reservoir.lightData & ~LIGHT_VALID) == 0 || !std::isfinite(reservoir.weight)) ++at_light_bad;
     }
     for (size_t pixel = 0; pixel < size_t{WIDTH} * HEIGHT; ++pixel) {
@@ -842,12 +846,11 @@ int main(int argc, char** argv) {
               part7 ? "PASS" : "FAIL", at_light_bad, touched_bad);
   failures += part7 ? 0 : 1;
 
-  // 8. Light 0 at pixel (20, 20)'s ray origin: its position plus the half-float offset rt_di_initial stored (di_origin at
+  // 8. Light 0 at pixel AT's ray origin: its position plus the half-float offset rt_di_initial stored (di_origin at
   // DiParity 1, the run's path_flags 0), added in f32 as rt_di_initial.hlsl adds it, so DiVisible's distance is 0 (under
   // Ray Reconstruction the disk point is NaN there: normalize(0)); its target is DiLight's at the point, SurfaceOffset
   // below (> 0). The others 2 m up again (part 7 moved light 0), that pixel's tile listing light 0 alone.
   for (uint32_t light = 0; light < LIGHTS; ++light) lights[light] = {1.6f, 2.f, 0.9f, 20.f};
-  constexpr uint32_t AT = (20 * WIDTH) + 20;
   uint32_t origin_bad = 0;
   double origin_light = 0.0;
   {
@@ -858,10 +861,10 @@ int main(int argc, char** argv) {
     CHECK(run(false, FRAMES + 5, DI_NO_TEMPORAL, &initial, &shaded, &slm, &skin));
     const std::vector<uint8_t> origins = read_texture(origin_textures[1].Get(), 8);
     for (uint32_t axis = 0; axis < 3; ++axis) lights[0][axis] = positions[AT][axis] + static_cast<float>(half(origins, (size_t{AT} * 4) + axis));
-    tile_lists[(20 / TILE) * TILES_X + (20 / TILE)] = {0u};
+    tile_lists[(AT_Y / TILE) * TILES_X + (AT_X / TILE)] = {0u};
     CHECK(run(false, FRAMES + 6, DI_NO_TEMPORAL, &initial, &shaded, &slm, &skin));
     for (const auto* reservoirs : {&initial, &shaded}) {
-      const RTXDI_PackedDIReservoir& reservoir = (*reservoirs)[place(20, 20)];
+      const RTXDI_PackedDIReservoir& reservoir = (*reservoirs)[place(AT_X, AT_Y)];
       if (reservoir.lightData != LIGHT_VALID || !(std::isfinite(reservoir.weight) && reservoir.weight > 0.f)) ++origin_bad;
     }
     origin_light = half(slm, size_t{AT} * 4);

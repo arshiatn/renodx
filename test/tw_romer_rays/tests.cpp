@@ -680,9 +680,10 @@ Output main(uint id : SV_VertexID) {
   //    right leaves that shadow lit.
   {
     // Bend's march, Softness and the 3-pixel clearance stay in pixels (the game's kernels are); the scene (the battle
-    // camera, the pillar) is the same in screen fractions; counts x 64 (3840 x 2160 over the 480 x 270 before).
+    // camera, the pillar) is the same in screen fractions; counts x AREA_OVER_BEFORE.
     constexpr UINT SIZE_X = WIDTH;
     constexpr UINT SIZE_Y = HEIGHT;
+    constexpr UINT AREA_OVER_BEFORE = (SIZE_X * SIZE_Y) / (480 * 270);  // 64: 3840 x 2160 over the 480 x 270 before
     dlaa::internal::Camera battle;
     std::copy_n(BATTLE.begin(), 16, battle.view.begin());
     std::copy_n(BATTLE.begin() + 16, 16, battle.projection.begin());
@@ -827,7 +828,7 @@ Output main(uint id : SV_VertexID) {
                 "(%.3f; %.3f), green kept %d; partial pixels %td, Softness 2: %td; CONTROL sun from the right: %.3f of them dark\n",
                 shadow_pixels, shadow_dark, thick_dark, soft_dark, sun_dark, thick_sun_dark, soft_sun_dark, green_kept ? 1 : 0, partial(hard),
                 partial(soft), control_dark);
-    CHECK(shadow_pixels > 50 * 64);
+    CHECK(shadow_pixels > 50 * AREA_OVER_BEFORE);
     CHECK(shadow_dark > 0.3);
     CHECK(thick_dark > shadow_dark + 0.1);
     CHECK(sun_dark < 0.02 && thick_sun_dark < 0.05 && soft_sun_dark < 0.02);
@@ -882,7 +883,7 @@ Output main(uint id : SV_VertexID) {
                 "%.3f, %.2f / %.2f px. 20 degrees: partial pixels %td (hard %td), %.3f dark\n",
                 softer_count, softer_median, softer_near, softer_far, softer_dark, softer_sun_dark, control_count, control_median, control_near,
                 control_far, partial(wide), partial(hard), wide_dark);
-    CHECK(softer_count > 30 * 64 && softer_median > 0.75 && softer_median < 1.25);
+    CHECK(softer_count > 30 * AREA_OVER_BEFORE && softer_median > 0.75 && softer_median < 1.25);
     CHECK(softer_far > 1.5 * softer_near);
     CHECK(std::abs(softer_dark - shadow_dark) < 0.15 && softer_sun_dark < 0.02 && softer_green);
     CHECK(!(control_median > 0.75 && control_median < 1.25 && control_far > 1.5 * control_near));
@@ -920,7 +921,7 @@ Output main(uint id : SV_VertexID) {
                 debug_drawn ? 1 : 0, debug_again ? 1 : 0, debug_worst, red_count(picture), edge_drawn ? 1 : 0, red_count(edge_picture),
                 control_drawn ? 1 : 0, control_kept ? 1 : 0);
     CHECK(debug_drawn && !debug_again && debug_worst < 2e-3 && red_count(picture) == 0);
-    CHECK(edge_drawn && red_count(edge_picture) > 1000 * 64);
+    CHECK(edge_drawn && red_count(edge_picture) > 1000 * AREA_OVER_BEFORE);
     CHECK(!control_drawn && control_kept);
   }
 

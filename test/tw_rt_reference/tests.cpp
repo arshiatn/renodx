@@ -222,7 +222,8 @@ int main(int argc, char** argv) {
     list->SetComputeRoot32BitConstants(0, 8, words.data(), 0);
     list->SetComputeRootShaderResourceView(1, input_buffer->GetGPUVirtualAddress());
     list->SetComputeRootUnorderedAccessView(2, output_buffer->GetGPUVirtualAddress());
-    list->Dispatch((count + 63) / 64, 1, 1);
+    // Rows of 1024 groups of 64 (65536 ids a row): D3D12 takes at most 65535 groups a dimension (part 1 needs 129600).
+    list->Dispatch(1024, (count + 65535) / 65536, 1);
     const D3D12_RESOURCE_BARRIER to_copy = {.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION,
                                             .Transition = {.pResource = output_buffer.Get(),
                                                            .Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES,
@@ -306,7 +307,7 @@ int main(int argc, char** argv) {
       expect((label + ": mean").c_str(), sum / n, 0.5, 4.0 * std::sqrt(1.0 / 12.0 / n));
       expect((label + ": variance").c_str(), squares / n - (sum / n) * (sum / n), 1.0 / 12.0, 4.0 * std::sqrt(1.0 / 180.0 / n));
       const double freedom = RANDOM_BINS - 1.0;
-      expect((label + ": chi-square of 2025 bins (2024 dof)").c_str(), chi, freedom, 4.0 * std::sqrt(2.0 * freedom));
+      expect((label + ": chi-square of " + std::to_string(RANDOM_BINS) + " bins (" + std::to_string(RANDOM_BINS - 1) + " dof)").c_str(), chi, freedom, 4.0 * std::sqrt(2.0 * freedom));
     }
     const double limit = 4.0 / std::sqrt(n);
     expect("dimensions 0 / 1 correlation", correlation([&](size_t i) { return first[i][0]; }, [&](size_t i) { return first[i][1]; }, first.size()), 0.0, limit);
