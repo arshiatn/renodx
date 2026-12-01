@@ -727,8 +727,9 @@ static const uint PROBE_FURNACE = 19u;
 static const uint PROBE_FURNACE_REFERENCE = 20u;
 static const uint PROBE_REFERENCE_BOUNCES = 6u;
 // A furnace path that met nothing left the closed box (u0f_ 12-01, ours: u0a1b_'s k0 smoke lost one path in ~2e7, each
-// a whole tail of the closed form, never at its first ray): left out of the texel's mean, counted in its w (ProbeTexel).
-// PROBE_GRAZING: the last hit before the miss was within 0.6 degrees of its surface (the test of where they leave).
+// a whole tail of the closed form, never at its first ray): left out of the texel's mean, counted in its blue (ProbeTexel;
+// the reference's accumulate keeps rgb, its w is the luminance). PROBE_GRAZING: the last hit before the miss was within
+// 0.6 degrees of its surface (the test of where they leave).
 static const float PROBE_GRAZING = 0.01f;
 static uint probe_left = 0u;        // the furnace path: 0 stayed in the box, 1 left it, 2 left it after a grazing hit
 static float probe_last_cos = 1.f;  // |cos| between the furnace path's last ray and the surface it hit
@@ -1441,7 +1442,7 @@ void PathTraceTexel(uint2 id) {
 // RENODX_TW_PATH_PROBE (its build alone; after PathTraceTexel, whose paths keep the cache and own_sky as without it): the
 // mode's light at each bounce texel into the bounce (rgb; w the share of rays that met the texel's own surface, 5 cm
 // away, and with PROBE_SEEN took the screen's route there: 1 where the mode means what it says). No cache adds.
-// The furnace's w: (paths that stayed in the box + 16 x those that left it after a grazing hit) / rays.
+// The furnace's paths that left the box: out of rgb's mean, blue then less by 1/64 each (2/64 after a grazing hit).
 void ProbeTexel(uint2 id) {
   if (id.x >= bounce_width || id.y >= bounce_height) return;
   float3 normal;
@@ -1498,7 +1499,7 @@ void ProbeTexel(uint2 id) {
   const float first_range = FirstRange();
   float3 sum = 0.f;
   float valid = 0.f;
-  float left_grazing = 0.f;
+  float left_marks = 0.f;
   [loop]
   for (uint ray = 0u; ray < rays; ++ray) {
     probe_seen = false;
@@ -1513,7 +1514,7 @@ void ProbeTexel(uint2 id) {
       const float3 direction = CosineDirection(normal, Random(uint4(id, frame, DIM_PROBE_DIRECTION + ray * 2u)), Random(uint4(id, frame, DIM_PROBE_DIRECTION + ray * 2u + 1u)));
       const float3 arriving = PathRadiance(origin, direction, first_range, sky_calibration, id, 33u + ray, true, first_distance, first_normal);
       if (probe_left != 0u) {
-        left_grazing += (probe_left == 2u) ? 1.f : 0.f;
+        left_marks += (float)probe_left;
         continue;
       }
       sum += arriving * (ProbeFurnace() ? 1.f : ContactShade(first_distance));
@@ -1532,7 +1533,7 @@ void ProbeTexel(uint2 id) {
     sum += value;
   }
   probe_running = false;
-  bounce[id] = float4(sum / max(valid, 1.f), (valid + 16.f * left_grazing) / rays);
+  bounce[id] = float4(sum / max(valid, 1.f) - float3(0.f, 0.f, left_marks / 64.f), valid / rays);
 }
 #endif
 
