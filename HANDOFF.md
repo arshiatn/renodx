@@ -22308,6 +22308,26 @@ heading text are in HANDOFF_ARCHIVE.md)
           WARP info only (M): CreateHeap 64 MiB ~0.16-0.21 ms zeroed / ~0.10 not-zeroed; UpdateTileMappings 1,024 tiles one call
           0.10-0.37 ms vs 1,024 calls 14-26 ms; not-zeroed flag accepted (first heap held old pattern, allowed). Q1 (cluster
           builds into reserved buffers) still UNVERIFIED until the 5090 run.
+          [x] nba_ DONE (scratch\nba_\b0_results.md + runs.tsv / stats.txt / pf_diff.txt). New-pair Ref 3 rounds no WPR, median ms
+          (fps): W3P 50.30 (19.8), W3R 50.59 (19.4), W3S 12.18 (77.5), D1P 49.40 (20.1); noise thresholds 3v3 W3P 0.70 / W3R 1.07 /
+          W3S 0.18 / D1P 0.35 ms. WPR starts +0.4..+1.0 ms (never compare GPU busy WPR vs no-WPR). Old vs new pair (cross-batch, 1
+          start each, 11-30 last-ride rows): W3P WPR 66.18 -> 50.97 (-23 %; old had 14 CPU sets), W3S 14.51 -> 13.05 (-10 %, steps/s
+          9.85 -> 9.63 unexplained), D1P 51.44 -> 49.77 (-3 %); W3R no like-for-like row. Old 11-30 summaries lost frames after
+          23:00 (PresentMon date roll; live runner's PmTime fixed) -> re-analyse 225609 / 230244 / 230809 / 231302 (free). Arms
+          W3R: R04 ph7 -0.90 ms NOT proven (CI holds 0; drift) -> 2 + 2 more starts; R08 twf +0.61 = no gain. PFP0 = RUNNER BUG:
+          PerfFix 7.7.1 STATUS block not excluded by Probe-Check (a64_ab :1975-1979) -> fix (a) drop STATUS + check the arm row
+          reads OFF, re-analyse the 6 pf0 folders. PFP0 info: W3P +1.73 ms, W3R +3.73 ms = prefetch is a net GAIN, keep on. CPU
+          sets 14 = our plugin's render-core hand-back (R02 bug state on W3R), not the CPU Set Setter. W3 determinism = golden
+          (de496970e53dddeb) on all 27 starts -> add one new-pair entry to attila64\p0\golden_stress_log2.json (= GE2 baseline).
+          D1: no reading (probe window 3000..4000 ends before 5488 opening steps; old pair same) -> start D1's window after the
+          clock + D1 golden entry. Still missing: ETL stub tables, GF4 WPR noise, R02 held-vs-dropped arm.
+          [x] a1c_ DONE A1 (PKG-C PC1 + PC2 + PC3a + PC3b), branch a1c_1201 pushed, NOT merged: 3afe69dff texture_lod_bias gate +
+          out-of-line TrackSamplers; 6db3309b5 resource_upgrade gate + UpgradePushDescriptors; f5331f39e swapchain_v2
+          swapchain_proxy_auto_device_flush (default true); b6dc45b88 twattila sets false. Flush origin 18c82b4d2 (Carlos Lopez,
+          2025-02-22). Builds: twattila64 383162a2, twwarhammer3 44d96400, generic 21e767e6; MSVC header compile clean; tests
+          tw_texture_lod_bias + tw_sampler_lifetime 4 / 4 (run.ps1 needs vswhere -> compiled by hand). Deviations:
+          __declspec(noinline) + plain tail return (MSVC C5030 on [[clang::*]]). Open: GC4 dis.py on the LTO add-on; 32-bit
+          Rome II / Thrones pick it up at their next .addon32. [ ] key (Opus xHigh) + Sonnet High final -> merge.
           [x] pec2_ CT (part B) DONE ~18 min (api_pkgec\pkge_census_ct.md; work\*.pkl 623 MB = delete offer after verdicts):
           B1 hand-over at frame top (check phase 0.002-0.008, create 0.05-0.2); soldier / entity draw block at phase 0.40-0.90
           on W3P / W3R -> if it reads the sync state the safe point is LATE (E; static A5 decides). B2 span = per-tick display
