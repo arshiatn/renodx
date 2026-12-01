@@ -125,6 +125,8 @@ static bool force_borderless = true;
 static bool force_screen_tearing = true;
 static bool swapchain_proxy_compatibility_mode = true;
 static bool swapchain_proxy_revert_state = false;
+// Opt-out of the proxy pass's Flush before Present (SwapchainProxyPass::auto_device_flush); true = upstream behaviour.
+static bool swapchain_proxy_auto_device_flush = true;
 static bool& use_device_proxy = utils::device_proxy::use_device_proxy;
 static bool& use_auto_cloning = utils::resource::upgrade::use_auto_cloning;
 static bool prevent_multiple_flip_swapchains_per_window = true;
@@ -1248,6 +1250,7 @@ inline void OnPresent(
         .proxy_format = swap_chain_proxy_format,
         .shader_injection = shader_injection,
         .shader_injection_size = shader_injection_size,
+        .auto_device_flush = swapchain_proxy_auto_device_flush,
     };
     data->swapchain_proxy_passes[back_buffer_handle] = proxy_pass;
   } else {
