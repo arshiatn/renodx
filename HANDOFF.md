@@ -22015,6 +22015,27 @@ heading text are in HANDOFF_ARCHIVE.md)
           Coord pins filled in u0a_brief: tree cf893e33a, branch u0a1_1201, helper = U0a-1 step-0 plain build, harness w9
           src g1v3h_\src_w9 + exe 002EB189, RR 310.9.16 b49435ae (SL 2.14.16 bin\x64) / 310.7.0 f4e97624 (external rel).
           u0a1_ (Opus High) + u0a2_ (Opus Medium) RUNNING side by side (no shared files).
+          [x] ATN 12-01 ~11:0x: (1) 'install them yourself' (Sol 1.3.40 + PerfFix 7.7.1) + a new bench (yes: new baseline);
+          (2) PFP0 arm YES, on the newest versions; (3) ATN sent Caesar EVERYTHING (11-24 package + notes); ATN STARTED the
+          Fable lcr critic (with the version-gap section); c2 timing / Nsight jobs run ALONE (coord suggestion, ATN yes).
+          Install: PerfFix 7.7.1 perffix64.dll from GitHub release v7.7.1 -> testbin\attila64_1124\dl_perffix771\ (657408 B,
+          sha256 9ed953ce..., not signed). Sol: subscribed Workshop 3834958414 ONLY (not the required PerfFix / Sharp 4K items)
+          -> item = installer + LICENSE + AI_NOTICE + READ ME. NEW LICENCE (1.3.35+): play / install / read source / write
+          plugins OK; NO redistribution, NO reuse of his code in other programs, NO other program loading his files, NO
+          rewriting his code from reading it. 1.3.34 and earlier stay MIT (our 1.3.28 build OK). => our CPU / engine work can
+          NOT go into 1.3.35+ code: only as plugins inside 64-bit Attila, or on the MIT <= 1.3.34 base -> [ ] ATN decides.
+          Installer (Steam-started depot 325624 already present) copied files into Total War Attila\attila64 + desktop icon;
+          it waits at 'Make Steam's Play button start 64-bit Attila?' -> answer N (launcher = ATN's hands) -> [ ] ATN types N
+          in terminal tab c1 (tools can't type there).
+          kq5f_ DONE (scratch\kq5f_\review.md): GO WITH CHANGES, no MUST, code correct (G0 re-run, 16 rt_smoke = one DXBC
+          d0811d31, SmokeWeather = vfx00 bit for bit, b3 bracket safe). SHOULD 1: it is 'diffuse slice 1 / 7' (sparks / rain
+          / snow; blood / desert storm / fog), not 'snow / haze': rename + census history out of shader comment + tell ATN
+          the fix also drops RT smoke shadows from sparks / rain / blood; 2: job A atomic-order note (compare at 20000 or run
+          old exe twice); 3: job B keeps census slice form under RT_SMOKE_CENSUS, check lab rt_smoke.h b40c7163.., VOID unless
+          >= 1 line snow_e + haze_e > 0; 4: HANDOFF row: Pharaoh / Troy / WH1 / WH2 rt_smoke still give weather quads. NITs:
+          restore b3 after 2nd smoke_pass, one float4 load, mark the row-511 clamp as deviation, drop 3 redundant
+          '.behaviours_at_cb3 = false'. -> [ ] q5f2_ (Opus Medium) applies -> Sonnet High final -> proofs A + B -> merge.
+          [ ] Weather in Pharaoh / Troy / WH1 / WH2 rt_smoke (owner: q5f follow-up, after Attila proofs).
           pfp_ DONE 03:1x (scratch\pfp_\findings.md, written by coord; harness refused the agent's write): 99.9 % of page
           0x7ff00000 = PerfFix's loop-prefetch stubs (0x7ff01000 + 64 i). ms/f LR1 6.50 = soldiers main view stub 0 3.66 +
           animation-texture fill stub 12 2.30 + rigid 0.37 + decal 0.17; LR4 8.54 (stub 12 3.42, stub 0 3.25, soldiers depth
