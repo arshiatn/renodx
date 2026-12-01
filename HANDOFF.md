@@ -22117,7 +22117,9 @@ heading text are in HANDOFF_ARCHIVE.md)
           dropped + 2nd line on re-reserve; old code FAILS S0 pattern; new 581 / 581 PASS. Gate job
           scratch\r02b_\gate_render_core.ps1 (4d8bb292; one W3P S0-kind start, old pair; PASS = no NOT_RENDER + probe
           cpuset w0 n=12 + 'CPU sets 12' at +300 and +1000 steps; VOID / FAIL rules; on S0's files it says FAIL x3).
-          [ ] gate RUNNING (coord, log coord_\r02b_gate_1201.txt) + kr02b_ (Opus xHigh key) RUNNING -> Sonnet -> merge.
+          [x] gate PASS 03:19 (run scratch\r02b_\runs\20261201_031358_w3p): render thread 3960 = pass draw's first thread
+          (positive); two reserves both 'render core: logical 12 + 13'; probe cpuset w0 + w1 n=12; 'CPU sets 12' at +300 and
+          +1000 steps; no NOT_RENDER line; ATN's 17 files restored, hashes equal. [ ] kr02b_ key RUNNING -> Sonnet -> merge.
           [ ] addon.cpp:1364 CORE_NOT_RENDER status text now wrong -> one-line fix with the merge (kr02b_ gives text).
           ATN 12-01 ~03:3x (going to sleep): ADDED both CPU Set Setter rules (run_rs_pkg_a54886e0201b2a2d +
           run_pkg_a54886e0201b2a2d attila64.exe); reminder: I may add rules myself, then the app must restart (memory
