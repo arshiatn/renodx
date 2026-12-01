@@ -412,7 +412,10 @@ void main(uint3 vThreadID : SV_DispatchThreadID)
       r1.w = r2.w * r1.w;
       r0.xyz = r1.xyz * r0.xxx + -r0.yzw;
       r0.w = rt_reflected ? rt_traced.a : min(1, r1.w);
-      r0.xyz = r0.www * r0.xyz + (rt_occluded - rt_environment);
+      // Ours: the occlusion's change only where t46 takes the cubes' light. Unoccluded, fxc folded (rt_occluded -
+      // rt_environment) into a mad of the AO's product, which NVIDIA fuses to that product's rounding error, not 0.
+      if (rt_occlusion && !rt_reflected) r0.xyz = r0.www * r0.xyz + (rt_occluded - rt_environment);
+      else r0.xyz = r0.www * r0.xyz;
     } else {
       r1.xyz = float3(0,0,0);
       r0.w = 0;
