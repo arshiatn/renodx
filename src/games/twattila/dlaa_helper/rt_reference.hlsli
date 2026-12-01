@@ -245,22 +245,12 @@ float RefVisibleNormalWeight(float view_cosine, float light_cosine, float alpha)
   return (1.f + lambda_view) / (1.f + lambda_view + RefSmithLambda(light_cosine, alpha));
 }
 
-// How far a ray leaves a surface (RefOffset; the paths' LeavingOrigin): src: RTXPT PathTracerHelpers.hlsli ComputeRayOrigin,
-// 4 fp32 ulps of the position's error scale, one step along the normal (RTXPT replaced Waechter and Binder's per-component
-// steps, Ray Tracing Gems ch. 6, which slide the origin sideways where the components' magnitudes differ), its scale
-// max(|position|, the triangle's extent) (PathTracerSurfaceBridgeDonut.hlsli :306-308). ours: REF_ERROR_SCALE stands in for
-// the extent, as the helper binds no vertex positions (rt_scene.hlsli: UVs and normals only). The hardware's intersection
-// error grows with the triangle's vertices, not the hit's coordinates: W&B's fixed 1 / 65536 m near y = 0 (E7-P's probes on
-// the 120 m ground, vertices at +-60 m: 7-10 um along the light's direction, 1-1.4 of RTXPT's ulps of 60 m, where RTXPT
-// measures self-intersection starting) gave E7-P's false self-hits. 128 m (6.1e-5 m) clears the self-intersection-avoidance
-// sample's RTX bound for that triangle (c0 |v0| + c1 x extent: 3.6e-6 + 4.3e-5 m).
-static const float REF_ERROR_SCALE = 128.f;
-float RefOffsetDistance(float3 position) {
-  return max(max(abs(position.x), max(abs(position.y), abs(position.z))), REF_ERROR_SCALE) * (4.f / 8388608.f);
-}
-
+// Waechter and Binder 2019 ("A Fast and Robust Method for Avoiding Self-Intersection", Ray Tracing Gems ch. 6): a point off
+// a surface along its normal by a few units in the last place (a fixed step near the origin).
 float3 RefOffset(float3 position, float3 normal) {
-  return position + normal * RefOffsetDistance(position);
+  const int3 steps = int3(256.f * normal);
+  const float3 stepped = asfloat(asint(position) + select(position < 0.f, -steps, steps));
+  return select(abs(position) < (1.f / 32.f), position + (1.f / 65536.f) * normal, stepped);
 }
 
 // Whether an opaque or alpha-passing surface among `instances` lies along a ray within `range`: every candidate
@@ -490,12 +480,20 @@ float3 RefLights(float3 surface, float3 normal, uint most, bool on_disk, float2 
 
 // The light arriving at a particle's point `position` (E7-P): every local light's LightArriving with the light's own
 // direction as the normal (N.L 1: a point has no surface; the game's falloff and diffuse scale), x RefLightReaches'
-// visibility when `shadowed`: its ray from just off the point (RefOffset along `normal`, the planar surface the point lies
-// on, turned to the light's side; with none (0) along the light's direction) aimed from there at the light, so it ends at
-// the light (ku0a_ NIT: aimed from the point it ended RefOffset's step past it). ours (u1o_, U1 table row 1: a normal
-// offset where planar): along the light's direction a point on the ground leaves it by dir.y x the step only. src: the
+// visibility when `shadowed`: its ray from a step along the light's direction, aimed from there at the light, so it ends at
+// the light (ku0a_ NIT: aimed from the point it ended the step past it). The step: src: RTXPT PathTracerHelpers.hlsli
+// ComputeRayOrigin, 4 fp32 ulps of the error scale max(|position|, the triangle's extent) (PathTracerSurfaceBridgeDonut.hlsli
+// :306-308); ours (u1o_, R-593): PARTICLE_ERROR_SCALE stands in for the extent (the helper binds no vertex positions), and
+// the step runs along the light's ray, divided by its cosine to `normal` (the plane the point lies on; 0: none), so it
+// clears the plane by RTXPT's step. W&B's RefOffset along the light's direction cleared the 120 m ground (vertices at
+// +-60 m) by dir.y / 65536 m only, inside its intersection error: false self-hits (E7-P's lost probes). A step along the
+// plane's normal instead moved the ray's start sideways and showed the light past the occluders' edges (round 1: every
+// lit region of e7plift / e7pswap high, z 5-9); along the ray the visibility test is the point's own. src: the
 // design's E7-P reference ("every light's colour x falloff, x V for (ii)"). ours: isotropic, no phase function (the
 // helper's particle shading is NQ5's arm to measure against it).
+// 128 m: 4 ulps of it (6.1e-5 m) clear the self-intersection-avoidance sample's RTX bound for the harness's 120 m ground
+// (c0 |v0| + c1 x extent: 3.6e-6 + 4.3e-5 m).
+static const float PARTICLE_ERROR_SCALE = 128.f;
 float3 RefParticleLight(float3 position, float3 normal, bool shadowed, float2 u, inout uint overflow) {
   float3 total = 0.f;
   [loop]
@@ -505,7 +503,8 @@ float3 RefParticleLight(float3 position, float3 normal, bool shadowed, float2 u,
     const float3 arriving = LightArriving(index, position, normalize(lights[index].xyz - position), direction, light_distance);
     if (all(arriving <= 0.f)) continue;
     if (shadowed) {
-      const float3 origin = RefOffset(position, any(normal) ? ((dot(normal, direction) < 0.f) ? -normal : normal) : direction);
+      const float3 origin = position + direction * (max(max(abs(position.x), max(abs(position.y), abs(position.z))), PARTICLE_ERROR_SCALE) * (4.f / 8388608.f)
+                                                    / (any(normal) ? max(abs(dot(normal, direction)), 1.f / 16.f) : 1.f));
       const float3 from_origin = lights[index].xyz - origin;
       const float reach = length(from_origin);
       if (!RefLightReaches(index, origin, from_origin / reach, reach, true, u, overflow)) continue;
@@ -592,8 +591,8 @@ float3 RefIncoming(float3 origin, float3 direction, float3 origin_normal, float 
     const float transmittance = furnace ? 0.f : RefTransmittance(record_index);
     const bool through = transmittance > 0.f && RefRandom(texel, sample_index, dimension + 5u) < transmittance;
     leaving_normal = through ? -normal : normal;
+    origin = RefOffset(hit, leaving_normal);
     direction = RefCosineDirection(leaving_normal, float2(RefRandom(texel, sample_index, dimension + 2u), RefRandom(texel, sample_index, dimension + 3u)));
-    origin = LeavingOrigin(RefOffset(hit, leaving_normal), direction, RefOffsetDistance(hit));
   }
   return radiance;
 }
@@ -656,8 +655,8 @@ float3 RefRouteIncoming(float3 origin, float3 direction, float3 origin_normal, f
     throughput *= albedo;
     const bool through = transmittance > 0.f && RefRandom(texel, sample_index, dimension + 5u) < transmittance;
     leaving_normal = through ? -normal : normal;
+    origin = RefOffset(hit, leaving_normal);
     direction = RefCosineDirection(leaving_normal, float2(RefRandom(texel, sample_index, dimension + 2u), RefRandom(texel, sample_index, dimension + 3u)));
-    origin = LeavingOrigin(RefOffset(hit, leaving_normal), direction, RefOffsetDistance(hit));
   }
   return radiance;
 }

@@ -881,9 +881,9 @@ float3 PathRadiance(float3 origin, float3 direction, float range, float3 sky_cal
       if (abs(dot(direction, normal)) < PROBE_GRAZING) {
         probe_grazed = true;
       }
+      origin = LeavingOrigin(surface, direction, offset, query.CommittedRayT());
       direction = CosineDirection(normal, Random(uint4(seed, frame, DIM_PATH_DIRECTION + path * 32u + vertex * 2u)),
                                   Random(uint4(seed, frame, DIM_PATH_DIRECTION + path * 32u + vertex * 2u + 1u)));
-      origin = LeavingOrigin(surface, direction, offset);
       continue;
     }
 #endif
@@ -921,10 +921,10 @@ float3 PathRadiance(float3 origin, float3 direction, float range, float3 sky_cal
     radiance += throughput * emitted;
     throughput *= albedo;
     const bool through = transmittance > 0.f && Random(uint4(seed, frame, DIM_PATH_THROUGH + path * 32u + vertex * 2u)) < transmittance;
+    origin = through ? behind : LeavingOrigin(surface, direction, offset, query.CommittedRayT());
     leaving_normal = through ? -normal : normal;
     direction = CosineDirection(leaving_normal, Random(uint4(seed, frame, DIM_PATH_DIRECTION + path * 32u + vertex * 2u)),
                                 Random(uint4(seed, frame, DIM_PATH_DIRECTION + path * 32u + vertex * 2u + 1u)));
-    origin = LeavingOrigin(through ? behind : surface, direction, offset);
   }
   // The first unseen surface's light feeds the cache once the sun's light is known (the game's, or learned).
 #if defined(REFLECT_ONE_SAMPLE)

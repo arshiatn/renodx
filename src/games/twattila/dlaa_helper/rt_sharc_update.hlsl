@@ -65,8 +65,8 @@ void main(uint3 block : SV_DispatchThreadID) {
                                        uint4(id, frame, DIM_SHARC_LIGHTS + vertex * 2u));
     if (!SharcUpdateHit(sharc, state, sharc_hit, SharcInput(direct), Random(uint4(id, frame, DIM_SHARC_HIT + vertex * 2u)))) break;
     SharcSetThroughput(state, albedo);
+    origin = LeavingOrigin(surface, direction, offset, query.CommittedRayT());
     leaving_normal = hit_normal;
     direction = CosineDirection(hit_normal, Random(uint4(id, frame, DIM_SHARC_DIRECTION + vertex * 2u)), Random(uint4(id, frame, DIM_SHARC_DIRECTION + vertex * 2u + 1u)));
-    origin = LeavingOrigin(surface, direction, offset);
   }
 }
