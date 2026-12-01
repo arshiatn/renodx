@@ -21795,6 +21795,10 @@ heading text are in HANDOFF_ARCHIVE.md)
           only if LR2 shows main waits. B2 known (track C / PK2R): D1 948 rigid G-buffer draws, est. 1.8-2.1 ms/f main PT on.
           B4 siege step logic ~0.74 D1 (OLD-2). B5 zone path / gate check 1.27-1.30 ms a step (-> lr01_). 4 NEW, 1 known.
           Note: delta LR4->LR1 FLAG.txt not written yet (tbl2_run still on LR2).
+          lr10_ UPDATE 02:3x (LR2 tables landed 01:02): B1 on D1 = 1.56 ms/f task + 0.11 main (60 % of the grass hook's 2.58;
+          explains 32-bit D1 grass hook 2.6x W3); hits every player at default Grass Detail Distance 4; D1 GPU-bound so fewer
+          building triangles may be the bigger gain (game run). B3 D1 display task 3.93 / main 0.46. B2 D1 main 15.7 ms/f in d3d,
+          9.9 of it Present blocking (GPU limit). Unattributed block on D1 4.2 % of main (2.0 ms/f), not building load.
           lr06_ DONE 01:1x (lastride\analysis\lr06_locks_waits.md; ms/f LR1 / LR4 / LR3, ETW cost out, LR2 none): (1) main waits
           on one task thread's sort (Sol's fast_sort_range) 1.76 / 5.38 / 0 = PK4-64 reopen rule MET: parallel radix + main
           helps (ips2ra), est. -1.1..-1.3 LR1 / -3.2..-4.0 LR4. (2) main herd wake posts 2.05 / 2.63 / 0.76 (880-1275 wakes/f)
