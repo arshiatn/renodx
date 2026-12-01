@@ -43,6 +43,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <cwchar>
 #include <filesystem>
@@ -51,6 +52,8 @@
 #include <random>
 #include <span>
 #include <string>
+#include <tuple>
+#include <utility>
 #include <vector>
 
 #include "../tw_device.hpp"
@@ -828,7 +831,8 @@ static void TestImposter(const std::string& games, const std::string& folder) {
 //    down: the seabed half (y -3) and the sky's far depth get the plane's depth (the CPU's), the water's guides (normal up,
 //    specular 0.02, roughness 0.03) and mask 1; on the land half (y +2) a band of water plane mesh (y 2.5, nearer: its depth)
 //    is water too, a band under the land (y 1) is not; the rest of the land keeps its depth and guides, mask 0. CONTROL: a
-//    plane over the camera and no meshes mark nothing.
+//    plane over the camera and no meshes mark nothing. On the game's 3840 x 2160 (the 64 x 64's halves, sky quarter and bands
+//    as screen fractions).
 static std::array<std::array<double, 4>, 4> Inverse(std::array<std::array<double, 4>, 4> matrix) {
   std::array<std::array<double, 4>, 4> inverse = {{{1, 0, 0, 0}, {0, 1, 0, 0}, {0, 0, 1, 0}, {0, 0, 0, 1}}};
   for (int column = 0; column < 4; ++column) {
@@ -866,16 +870,18 @@ static ComPtr<ID3D11ShaderResourceView> Srv(ID3D11Resource* resource) {
 
 static void TestWaterPlane(const std::string& games) {
   const auto shader = Compile(games + "/twshogun2completeedition/rt_water_plane.cs_5_0.hlsl");
-  constexpr UINT SIZE = 64;
-  constexpr double HEIGHT = 50.0;
+  constexpr UINT WIDTH = 3840;
+  constexpr UINT HEIGHT = 2160;
+  constexpr double CAMERA_HEIGHT = 50.0;
   constexpr double FOCAL = 1.5;
   const double a = 1000.0 / 999.0;
   const double b = -a;
   // clip = (x, y, z, 1) M: looking down from (0, 50, 0), screen up along +z, depth a + b / (50 - y); its columns at c10-13.
-  const std::array<std::array<double, 4>, 4> matrix = {{{FOCAL, 0, 0, 0}, {0, 0, -a, -1}, {0, FOCAL, 0, 0}, {0, 0, (a * HEIGHT) + b, HEIGHT}}};
+  const std::array<std::array<double, 4>, 4> matrix = {
+      {{FOCAL, 0, 0, 0}, {0, 0, -a, -1}, {0, FOCAL, 0, 0}, {0, 0, (a * CAMERA_HEIGHT) + b, CAMERA_HEIGHT}}};
   const auto inverse = Inverse(matrix);
   std::array<float, 34 * 4> camera = {};
-  camera[1] = static_cast<float>(HEIGHT);
+  camera[1] = static_cast<float>(CAMERA_HEIGHT);
   for (int row = 0; row < 4; ++row) {
     for (int column = 0; column < 4; ++column) {
       camera[((10 + column) * 4) + row] = static_cast<float>(matrix[row][column]);
@@ -883,43 +889,45 @@ static void TestWaterPlane(const std::string& games) {
     }
   }
   const auto camera_buffer = Constants(camera.data(), sizeof(camera));
-  const auto depth_at = [&](double y) { return static_cast<float>(a + (b / (HEIGHT - y))); };
-  std::vector<float> depth(SIZE * SIZE);
-  std::vector<float> meshes(SIZE * SIZE, 1.f);
-  std::vector<float> expected(SIZE * SIZE);  // the water's depth, or 0: land
-  for (UINT y = 0; y < SIZE; ++y) {
-    for (UINT x = 0; x < SIZE; ++x) {
-      const size_t pixel = (y * SIZE) + x;
-      const bool sea = ((x + 0.5) / SIZE * 2.0) - 1.0 < 0.0;
-      const bool sky = 1.0 - ((y + 0.5) / SIZE * 2.0) > 0.75;
+  const auto depth_at = [&](double y) { return static_cast<float>(a + (b / (CAMERA_HEIGHT - y))); };
+  constexpr size_t PIXELS = static_cast<size_t>(WIDTH) * HEIGHT;
+  std::vector<float> depth(PIXELS);
+  std::vector<float> meshes(PIXELS, 1.f);
+  std::vector<float> expected(PIXELS);  // the water's depth, or 0: land
+  for (UINT y = 0; y < HEIGHT; ++y) {
+    for (UINT x = 0; x < WIDTH; ++x) {
+      const size_t pixel = (static_cast<size_t>(y) * WIDTH) + x;
+      const bool sea = ((x + 0.5) / WIDTH * 2.0) - 1.0 < 0.0;
+      const bool sky = 1.0 - ((y + 0.5) / HEIGHT * 2.0) > 0.75;
       depth[pixel] = sky ? 1.f : depth_at(sea ? -3.0 : 2.0);
-      if (!sea && !sky && y >= 20 && y < 32) meshes[pixel] = depth_at((y < 28) ? 2.5 : 1.0);
+      // The mesh bands: rows 20-27 and 28-31 of the 64 before, as fractions of the height.
+      if (!sea && !sky && y >= HEIGHT * 20 / 64 && y < HEIGHT * 32 / 64) meshes[pixel] = depth_at((y < HEIGHT * 28 / 64) ? 2.5 : 1.0);
       expected[pixel] = (sky || sea) ? depth_at(0.0) : ((meshes[pixel] < depth[pixel]) ? meshes[pixel] : 0.f);
     }
   }
-  const auto depth_view = Srv(Texture(SIZE, SIZE, DXGI_FORMAT_R32_FLOAT, depth.data(), SIZE * 4, D3D11_BIND_SHADER_RESOURCE).Get());
-  const auto meshes_view = Srv(Texture(SIZE, SIZE, DXGI_FORMAT_R32_FLOAT, meshes.data(), SIZE * 4, D3D11_BIND_SHADER_RESOURCE).Get());
+  const auto depth_view = Srv(Texture(WIDTH, HEIGHT, DXGI_FORMAT_R32_FLOAT, depth.data(), WIDTH * 4, D3D11_BIND_SHADER_RESOURCE).Get());
+  const auto meshes_view = Srv(Texture(WIDTH, HEIGHT, DXGI_FORMAT_R32_FLOAT, meshes.data(), WIDTH * 4, D3D11_BIND_SHADER_RESOURCE).Get());
   size_t marked = 0, by_mesh = 0, bad = 0, control_marked = 0, soft_bad = 0;
   // The control, then Softer Water Reflections' roughness (0.06: the water's guide 15 / 255, the rest as without it).
   for (const int variant : {0, 1, 2}) {
     const bool control = variant == 1;
     const bool soft = variant == 2;
-    const std::vector<uint8_t> grey(SIZE * SIZE * 4, 0x80);
-    const std::vector<float> nines(SIZE * SIZE * 4, 9.f);
+    const std::vector<uint8_t> grey(PIXELS * 4, 0x80);
+    const std::vector<float> nines(PIXELS * 4, 9.f);
     const std::array<ComPtr<ID3D11Texture2D>, 6> targets = {
-        Texture(SIZE, SIZE, DXGI_FORMAT_R32_FLOAT, nullptr, 0, D3D11_BIND_UNORDERED_ACCESS),
-        Texture(SIZE, SIZE, DXGI_FORMAT_R8G8B8A8_UNORM, grey.data(), SIZE * 4, D3D11_BIND_UNORDERED_ACCESS),
-        Texture(SIZE, SIZE, DXGI_FORMAT_R8G8B8A8_UNORM, grey.data(), SIZE * 4, D3D11_BIND_UNORDERED_ACCESS),
-        Texture(SIZE, SIZE, DXGI_FORMAT_R32G32B32A32_FLOAT, nines.data(), SIZE * 16, D3D11_BIND_UNORDERED_ACCESS),
-        Texture(SIZE, SIZE, DXGI_FORMAT_R8_UNORM, grey.data(), SIZE, D3D11_BIND_UNORDERED_ACCESS),
-        Texture(SIZE, SIZE, DXGI_FORMAT_R8_UNORM, grey.data(), SIZE, D3D11_BIND_UNORDERED_ACCESS)};
+        Texture(WIDTH, HEIGHT, DXGI_FORMAT_R32_FLOAT, nullptr, 0, D3D11_BIND_UNORDERED_ACCESS),
+        Texture(WIDTH, HEIGHT, DXGI_FORMAT_R8G8B8A8_UNORM, grey.data(), WIDTH * 4, D3D11_BIND_UNORDERED_ACCESS),
+        Texture(WIDTH, HEIGHT, DXGI_FORMAT_R8G8B8A8_UNORM, grey.data(), WIDTH * 4, D3D11_BIND_UNORDERED_ACCESS),
+        Texture(WIDTH, HEIGHT, DXGI_FORMAT_R32G32B32A32_FLOAT, nines.data(), WIDTH * 16, D3D11_BIND_UNORDERED_ACCESS),
+        Texture(WIDTH, HEIGHT, DXGI_FORMAT_R8_UNORM, grey.data(), WIDTH, D3D11_BIND_UNORDERED_ACCESS),
+        Texture(WIDTH, HEIGHT, DXGI_FORMAT_R8_UNORM, grey.data(), WIDTH, D3D11_BIND_UNORDERED_ACCESS)};
     std::array<ComPtr<ID3D11UnorderedAccessView>, 6> views;
     std::array<ID3D11UnorderedAccessView*, 6> bound = {};
     for (size_t index = 0; index < views.size(); ++index) {
       views[index] = Uav(targets[index].Get());
       bound[index] = views[index].Get();
     }
-    const std::array<uint32_t, 12> plane = {0u, Bits(1.f), 0u, Bits(control ? -60.f : 0.f), SIZE, SIZE, 1u, control ? 0u : 1u,
+    const std::array<uint32_t, 12> plane = {0u, Bits(1.f), 0u, Bits(control ? -60.f : 0.f), WIDTH, HEIGHT, 1u, control ? 0u : 1u,
                                             Bits(soft ? 0.06f : 0.f)};
     const auto plane_buffer = Constants(plane.data(), sizeof(plane));
     const std::array<ID3D11Buffer*, 2> buffers = {camera_buffer.Get(), plane_buffer.Get()};
@@ -928,7 +936,7 @@ static void TestWaterPlane(const std::string& games) {
     context->CSSetShaderResources(0, 2, inputs.data());
     context->CSSetConstantBuffers(0, 2, buffers.data());
     context->CSSetUnorderedAccessViews(0, 6, bound.data(), nullptr);
-    context->Dispatch(SIZE / 8, SIZE / 8, 1);
+    context->Dispatch((WIDTH + 7) / 8, (HEIGHT + 7) / 8, 1);
     context->ClearState();
     const auto surface = Read(targets[0].Get(), 4);
     const auto specular = Read(targets[2].Get(), 4);
@@ -961,7 +969,7 @@ static void TestWaterPlane(const std::string& games) {
   CHECK(control_marked == 0, "CONTROL: %zu pixels marked under a plane over the camera, no meshes", control_marked);
   CHECK(soft_bad == 0, "Softer Water Reflections: %zu pixels' roughness not 15 on water / kept elsewhere", soft_bad);
   std::printf("rt_water_plane %ux%u: %zu water pixels (%zu the meshes') their depth and guides, the rest kept; 0 in the control; "
-              "Softer Water Reflections' roughness 0.06 on them alone\n", SIZE, SIZE, marked, by_mesh);
+              "Softer Water Reflections' roughness 0.06 on them alone\n", WIDTH, HEIGHT, marked, by_mesh);
 }
 
 // A water pixel shader of the game's and ours (shaders/), what their draw needs: the vertex shader giving their inputs,
@@ -1009,7 +1017,7 @@ class FolderInclude : public ID3DInclude {
 };
 
 // 8-9. shaders/ocean00-03 and waterplane00-01 (the rays' reflection in the water's pixel shaders: every water quality) against
-//      the game's (0x16ADFD60's, 0x6B8954A6's, 0x5487502A's, 0xE73D4A5E's, 0x9B9EC116's, 0x892D56F9's csos) on a 32 x 32 target, same inputs, in the probe and the sky branch: the rays unbound, bound with no
+//      the game's (0x16ADFD60's, 0x6B8954A6's, 0x5487502A's, 0xE73D4A5E's, 0x9B9EC116's, 0x892D56F9's csos) on a 3840 x 2160 target, same inputs, in the probe and the sky branch: the rays unbound, bound with no
 //      hits (share 0), or flagged off (b10 0: CONTROL): the five outputs the game's; the rays' light (share 1, flags 1): the
 //      colour changes where the mask is 1 and nowhere else. waterplane00 / 01's Water Clarity and Caustics (b13): at clarity 1,
 //      caustics 0 the game's outputs; clarity 4 and caustics 1 each change the colour (CONTROL that they reach it).
@@ -1036,7 +1044,8 @@ static void TestWater(const std::string& games, const std::string& folder, const
   device->CreateVertexShader(vertex_code->GetBufferPointer(), vertex_code->GetBufferSize(), nullptr, vertex.GetAddressOf());
   device->CreatePixelShader(game_code.data(), game_code.size(), nullptr, game.GetAddressOf());
   device->CreatePixelShader(ours_code->GetBufferPointer(), ours_code->GetBufferSize(), nullptr, ours.GetAddressOf());
-  constexpr UINT SIZE = 32;
+  constexpr UINT WIDTH = 3840;
+  constexpr UINT HEIGHT = 2160;
   std::mt19937 random(7);
   std::uniform_real_distribution<float> unit(0.05f, 0.95f);
   const auto values = [&](size_t count) {
@@ -1092,8 +1101,10 @@ static void TestWater(const std::string& games, const std::string& folder, const
   camera[1] = 30.f;
   for (int row = 0; row < 4; ++row) camera[((2 + row) * 4) + row] = camera[((10 + row) * 4) + row] = 1.f;
   camera[35 * 4] = 1.5f;  // time_in_sec
-  camera[(37 * 4) + 0] = camera[(37 * 4) + 1] = SIZE;
-  camera[(37 * 4) + 2] = camera[(37 * 4) + 3] = 1.f / SIZE;
+  camera[(37 * 4) + 0] = WIDTH;
+  camera[(37 * 4) + 1] = HEIGHT;
+  camera[(37 * 4) + 2] = 1.f / WIDTH;
+  camera[(37 * 4) + 3] = 1.f / HEIGHT;
   std::array<float, 7 * 4> environment = {0.3f, -0.8f, 0.5f, 0.f, 1.f, 10.f, 0.8f, 0.5f, 1.f, 1.f, 1.f, 1.f, -20.f, -20.f, 20.f, 20.f};
   environment[16] = std::bit_cast<float>(2u);  // g_probe_grid_size
   environment[18] = 0.5f;                      // g_specular_probe_lerp
@@ -1113,18 +1124,18 @@ static void TestWater(const std::string& games, const std::string& folder, const
   const auto ocean_buffer = water.ocean_scalars.empty()
                                 ? ComPtr<ID3D11Buffer>()
                                 : Constants(water.ocean_scalars.data(), static_cast<UINT>(water.ocean_scalars.size() * sizeof(float)));
-  std::vector<float> traced(SIZE * SIZE * 4);
-  std::vector<float> mask(SIZE * SIZE);
+  std::vector<float> traced(static_cast<size_t>(WIDTH) * HEIGHT * 4);
+  std::vector<float> mask(static_cast<size_t>(WIDTH) * HEIGHT);
   for (size_t pixel = 0; pixel < mask.size(); ++pixel) {
     traced[(pixel * 4) + 0] = 3.f;
     traced[(pixel * 4) + 1] = 0.5f;
     traced[(pixel * 4) + 2] = 0.1f;
-    mask[pixel] = ((pixel % SIZE) < SIZE / 2) ? 1.f : 0.f;
+    mask[pixel] = ((pixel % WIDTH) < WIDTH / 2) ? 1.f : 0.f;
   }
-  const auto mask_view = Srv(Texture(SIZE, SIZE, DXGI_FORMAT_R32_FLOAT, mask.data(), SIZE * 4, D3D11_BIND_SHADER_RESOURCE).Get());
+  const auto mask_view = Srv(Texture(WIDTH, HEIGHT, DXGI_FORMAT_R32_FLOAT, mask.data(), WIDTH * 4, D3D11_BIND_SHADER_RESOURCE).Get());
   const auto traced_with = [&](float share) {
     for (size_t pixel = 0; pixel < mask.size(); ++pixel) traced[(pixel * 4) + 3] = share;
-    return Srv(Texture(SIZE, SIZE, DXGI_FORMAT_R32G32B32A32_FLOAT, traced.data(), SIZE * 16, D3D11_BIND_SHADER_RESOURCE).Get());
+    return Srv(Texture(WIDTH, HEIGHT, DXGI_FORMAT_R32G32B32A32_FLOAT, traced.data(), WIDTH * 16, D3D11_BIND_SHADER_RESOURCE).Get());
   };
   const std::array<ComPtr<ID3D11ShaderResourceView>, 2> rays = {traced_with(0.f), traced_with(1.f)};
   const std::array<uint32_t, 4> flags_on = {1u, 0u, 0u, 0u};
@@ -1137,7 +1148,7 @@ static void TestWater(const std::string& games, const std::string& folder, const
     std::array<ComPtr<ID3D11RenderTargetView>, 5> targets;
     std::array<ID3D11RenderTargetView*, 5> bound = {};
     for (size_t index = 0; index < outputs.size(); ++index) {
-      outputs[index] = Texture(SIZE, SIZE, (index < 3) ? DXGI_FORMAT_R32G32B32A32_FLOAT : DXGI_FORMAT_R32_FLOAT, nullptr, 0, D3D11_BIND_RENDER_TARGET);
+      outputs[index] = Texture(WIDTH, HEIGHT, (index < 3) ? DXGI_FORMAT_R32G32B32A32_FLOAT : DXGI_FORMAT_R32_FLOAT, nullptr, 0, D3D11_BIND_RENDER_TARGET);
       device->CreateRenderTargetView(outputs[index].Get(), nullptr, targets[index].GetAddressOf());
       bound[index] = targets[index].Get();
     }
@@ -1145,7 +1156,7 @@ static void TestWater(const std::string& games, const std::string& folder, const
     for (size_t index = 0; index < views.size(); ++index) bound_views[index] = views[index].Get();
     const std::array<ID3D11Buffer*, 5> buffers = {camera_buffer.Get(), environment_buffer, lighting_buffer.Get(), scalars_buffer.Get(),
                                                   ocean_buffer.Get()};
-    const D3D11_VIEWPORT viewport = {.Width = SIZE, .Height = SIZE, .MaxDepth = 1.f};
+    const D3D11_VIEWPORT viewport = {.Width = WIDTH, .Height = HEIGHT, .MaxDepth = 1.f};
     context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
     context->VSSetShader(vertex.Get(), nullptr, 0);
     context->PSSetShader(pixel_shader, nullptr, 0);
@@ -1184,50 +1195,131 @@ static void TestWater(const std::string& games, const std::string& folder, const
     return Constants(registers.data(), sizeof(registers));
   };
   const std::array<ComPtr<ID3D11Buffer>, 3> water_settings = {injection(1.f, 0.f), injection(4.f, 0.f), injection(1.f, 1.f)};
+  // NVIDIA's driver (RTX 5090, 12-01) runs each of these pixel shaders, the game's and ours alike, as one of two compiled
+  // variants at whole draws (their refactoringAllowed; R-641's class): the same inputs come out two ways, 828694 values
+  // apart bit for bit in ocean01's sky branch (343 of them past `same`), any draw either way, and in the same variant ours
+  // is the game's to the bit (R-650's A/A). So each pass of ours is judged against the reference variant it matches;
+  // while none does, the reference and that pass are drawn again (8 tries), and only a proven flip (a reference unequal
+  // bit for bit to every variant seen, or the pass unequal to its earlier draw) or one variant seen so far may try again
+  // (fx34_ 12-01: a pass stayed in the second variant while one redraw of the reference stayed in the first).
+  // A pass in a variant not yet seen is off its reference by the variant gap alone, so a dead setting or ray path could
+  // count that gap as a change: a live change must exceed 1 in 1000 of the values it covers (ours: the gaps seen are
+  // 157-343 values of 116 million, the live changes millions), and every gap seen must stay 10 times below that floor.
+  size_t largest_gap = 0;
+  using Pass = std::array<std::vector<float>, 5>;
+  const auto bit_equal = [](const Pass& a, const Pass& b) {
+    return std::ranges::equal(a, b, [](const std::vector<float>& x, const std::vector<float>& y) {
+      return std::memcmp(x.data(), y.data(), x.size() * sizeof(float)) == 0;
+    });
+  };
+  // The values off `same` that must be the reference's (kept(output, value)).
+  const auto off = [&](const Pass& pass, const Pass& reference, const auto& kept) {
+    size_t count = 0;
+    for (size_t output = 0; output < 5; ++output) {
+      for (size_t value = 0; value < reference[output].size(); ++value) {
+        count += (kept(output, value) && !same(pass[output][value], reference[output][value])) ? 1 : 0;
+      }
+    }
+    return count;
+  };
+  const auto every_value = [](size_t, size_t) { return true; };
+  // The variant `pass` is judged against (its index); the variants and the pass drawn again while none matches.
+  const auto matched = [&](std::vector<Pass>* variants, Pass* pass, const auto& draw_reference, const auto& draw_pass, const auto& kept) {
+    for (int tries = 1;; ++tries) {
+      for (size_t index = 0; index < variants->size(); ++index) {
+        if (off(*pass, (*variants)[index], kept) == 0) return index;
+      }
+      if (tries == 8) return size_t{0};
+      Pass reference = draw_reference();
+      Pass again = draw_pass();
+      const bool new_variant = std::ranges::none_of(*variants, [&](const Pass& variant) { return bit_equal(variant, reference); });
+      const bool pass_flipped = !bit_equal(again, *pass);
+      const size_t reference_gap = new_variant ? off(reference, (*variants)[0], every_value) : 0;
+      const size_t pass_gap = pass_flipped ? off(again, *pass, every_value) : 0;
+      largest_gap = std::max({largest_gap, reference_gap, pass_gap});
+      std::printf("  %ls probes %g: try %d, a new reference variant %d (%zu values off the first), the pass flipped %d (%zu values)\n",
+                  water.ours, environment[17], tries + 1, new_variant ? 1 : 0, reference_gap, pass_flipped ? 1 : 0, pass_gap);
+      if (!new_variant && !pass_flipped && variants->size() > 1) return size_t{0};
+      if (new_variant) variants->push_back(std::move(reference));
+      *pass = std::move(again);
+    }
+  };
   for (const float probes : {1.f, 0.f}) {
     environment[17] = probes;  // g_specular_probes_count
     const auto environment_buffer = Constants(environment.data(), sizeof(environment));
-    const auto reference = run(game.Get(), environment_buffer.Get(), nullptr, nullptr);
-    const auto unbound = run(ours.Get(), environment_buffer.Get(), nullptr, nullptr);
-    const auto no_hits = run(ours.Get(), environment_buffer.Get(), rays[0].Get(), flags[1].Get());
-    const auto control = run(ours.Get(), environment_buffer.Get(), rays[1].Get(), flags[0].Get());
-    const auto hits = run(ours.Get(), environment_buffer.Get(), rays[1].Get(), flags[1].Get());
+    const auto draw_reference = [&] { return run(game.Get(), environment_buffer.Get(), nullptr, nullptr); };
+    std::vector<Pass> variants = {draw_reference()};
+    // The water rows' passes first (each pass about 0.5 GB at 4K: fewer held at once).
     if (water_rows) {
-      const auto neutral = run(ours.Get(), environment_buffer.Get(), nullptr, nullptr, water_settings[0].Get());
-      const auto clear = run(ours.Get(), environment_buffer.Get(), nullptr, nullptr, water_settings[1].Get());
-      const auto rippled = run(ours.Get(), environment_buffer.Get(), nullptr, nullptr, water_settings[2].Get());
-      for (size_t output = 0; output < 5; ++output) {
-        for (size_t value = 0; value < reference[output].size(); ++value) {
-          differs_neutral += same(neutral[output][value], reference[output][value]) ? 0 : 1;
-          clearer += same(clear[output][value], reference[output][value]) ? 0 : 1;
-          caustics += same(rippled[output][value], reference[output][value]) ? 0 : 1;
-        }
+      const auto draw_neutral = [&] { return run(ours.Get(), environment_buffer.Get(), nullptr, nullptr, water_settings[0].Get()); };
+      Pass neutral = draw_neutral();
+      differs_neutral += off(neutral, variants[matched(&variants, &neutral, draw_reference, draw_neutral, every_value)], every_value);
+      // The CONTROLs' changes against every variant seen (a variant alone is no change).
+      for (const auto& [setting, count] : {std::pair{1, &clearer}, std::pair{2, &caustics}}) {
+        const Pass changed_pass = run(ours.Get(), environment_buffer.Get(), nullptr, nullptr, water_settings[setting].Get());
+        size_t fewest = SIZE_MAX;
+        for (const Pass& variant : variants) fewest = std::min(fewest, off(changed_pass, variant, every_value));
+        *count += fewest;
       }
     }
+    const auto draw_unbound = [&] { return run(ours.Get(), environment_buffer.Get(), nullptr, nullptr); };
+    const auto draw_no_hits = [&] { return run(ours.Get(), environment_buffer.Get(), rays[0].Get(), flags[1].Get()); };
+    const auto draw_control = [&] { return run(ours.Get(), environment_buffer.Get(), rays[1].Get(), flags[0].Get()); };
+    const auto draw_hits = [&] { return run(ours.Get(), environment_buffer.Get(), rays[1].Get(), flags[1].Get()); };
+    const auto outside_rays = [&](size_t output, size_t value) { return output != 0 || mask[value / 4] <= 0.5f; };
+    Pass unbound = draw_unbound();
+    Pass no_hits = draw_no_hits();
+    Pass control = draw_control();
+    Pass hits = draw_hits();
+    const size_t unbound_variant = matched(&variants, &unbound, draw_reference, draw_unbound, every_value);
+    const size_t no_hits_variant = matched(&variants, &no_hits, draw_reference, draw_no_hits, every_value);
+    const size_t control_variant = matched(&variants, &control, draw_reference, draw_control, every_value);
+    const size_t hits_variant = matched(&variants, &hits, draw_reference, draw_hits, outside_rays);
     for (size_t output = 0; output < 5; ++output) {
       const size_t channels = (output < 3) ? 4 : 1;
-      for (size_t value = 0; value < reference[output].size(); ++value) {
-        const float expected = reference[output][value];
+      for (size_t value = 0; value < variants[0][output].size(); ++value) {
         const bool masked = mask[value / channels] > 0.5f;
+        const float expected = variants[unbound_variant][output][value];
+        // The first 10 values off the game's (unbound or no hits), as data for R-636's 4K finding: where, both
+        // values, how many float steps apart.
+        for (const auto& [kind, ours_value, reference_value] :
+             {std::tuple{"unbound", unbound[output][value], expected},
+              std::tuple{"no hits", no_hits[output][value], variants[no_hits_variant][output][value]}}) {
+          if (same(ours_value, reference_value) || differs_unbound + differs_kept >= 10) continue;
+          const size_t pixel = value / channels;
+          const long long steps =
+              std::llabs(static_cast<long long>(std::bit_cast<int32_t>(ours_value)) - std::bit_cast<int32_t>(reference_value));
+          std::printf("  %ls %s (probes %g) o%zu.%zu at %zu, %zu (mask %g): game %.9g, ours %.9g, %lld float steps\n",
+                      water.ours, kind, probes, output, value % channels, pixel % WIDTH, pixel / WIDTH, mask[pixel], reference_value,
+                      ours_value, steps);
+        }
         differs_unbound += same(unbound[output][value], expected) ? 0 : 1;
-        differs_kept += same(no_hits[output][value], expected) ? 0 : 1;
-        control_changed += same(control[output][value], expected) ? 0 : 1;
-        changed += (masked && output == 0 && !same(hits[output][value], expected)) ? 1 : 0;
-        changed_outside += ((!masked || output != 0) && !same(hits[output][value], expected)) ? 1 : 0;
+        differs_kept += same(no_hits[output][value], variants[no_hits_variant][output][value]) ? 0 : 1;
+        control_changed += same(control[output][value], variants[control_variant][output][value]) ? 0 : 1;
+        const bool hit_changed = !same(hits[output][value], variants[hits_variant][output][value]);
+        changed += (masked && output == 0 && hit_changed) ? 1 : 0;
+        changed_outside += ((!masked || output != 0) && hit_changed) ? 1 : 0;
       }
     }
+    std::printf("%ls probes %g: %zu reference variant(s) seen\n", water.ours, probes, variants.size());
   }
   const std::string name(water.ours, water.ours + std::wcslen(water.ours));
   CHECK(differs_unbound == 0 && differs_kept == 0, "%s: %zu values differ unbound, %zu with no hits", name.c_str(), differs_unbound, differs_kept);
-  CHECK(changed > 0 && changed_outside == 0, "%s: %zu colour values changed under the mask, %zu elsewhere", name.c_str(), changed, changed_outside);
+  // The floors over both probe settings: output 0's masked half (4 values a pixel), and whole passes (14 values a pixel).
+  const size_t masked_floor = (size_t{2} * WIDTH * HEIGHT * 2) / 1000;
+  const size_t pass_floor = (size_t{2} * WIDTH * HEIGHT * 14) / 1000;
+  CHECK(largest_gap * 10 < masked_floor, "%s: a variant gap of %zu values, past 1/10 of the %zu floor", name.c_str(), largest_gap, masked_floor);
+  CHECK(changed > masked_floor && changed_outside == 0, "%s: %zu colour values changed under the mask (floor %zu), %zu elsewhere", name.c_str(),
+        changed, masked_floor, changed_outside);
   CHECK(control_changed == 0, "CONTROL %s: %zu values changed with the flags off", name.c_str(), control_changed);
   if (water_rows) {
     CHECK(differs_neutral == 0, "%s: %zu values differ at clarity 1, caustics 0", name.c_str(), differs_neutral);
-    CHECK(clearer > 0 && caustics > 0, "CONTROL %s: clarity 4 changed %zu values, caustics 1 %zu", name.c_str(), clearer, caustics);
+    CHECK(clearer > pass_floor && caustics > pass_floor, "CONTROL %s: clarity 4 changed %zu values, caustics 1 %zu (floor %zu)", name.c_str(),
+          clearer, caustics, pass_floor);
     std::printf("%s: clarity 1, caustics 0 the game's; clarity 4 changes %zu values, caustics 1 %zu\n", name.c_str(), clearer, caustics);
   }
-  std::printf("%s 32x32, probe and sky branches: the game's outputs unbound / no hits / flags off; %zu colour values the rays' under the mask\n",
-              name.c_str(), changed);
+  std::printf("%s %ux%u, probe and sky branches: the game's outputs unbound / no hits / flags off; %zu colour values the rays' under the mask\n",
+              name.c_str(), WIDTH, HEIGHT, changed);
 }
 
 static void TestWaters(const std::string& games, const std::string& folder) {
@@ -1982,7 +2074,7 @@ static void TestLeafFade(const std::string& games, const std::string& folder) {
               "keeps %zu of them\n", left_out, FADES.size(), control_differs);
 }
 
-// 13. Coloured Shadows in shaders/sunlight00-03 (RtSunColour: the sun's colour x (1 - t50)) on a 16 x 16 target with random
+// 13. Coloured Shadows in shaders/sunlight00-03 (RtSunColour: the sun's colour x (1 - t50)) on a 3840 x 2160 target with random
 //     G-buffer, depth, shadow, AO, probes and lighting: the filter 1 everywhere (all of the sun's colour taken out) gives what
 //     the sun colour (lighting c1) 0 gives unbound, so every use of the sun's colour is filtered; unbound the sun lights the
 //     picture (it differs from c1 0). CONTROL: a filter of 0.5 differs from both.
@@ -1995,7 +2087,7 @@ struct SunShader {
   UINT constant_buffers;  // b0.. bound
   std::vector<UINT> cube_array_slots;
   std::vector<UINT> harmonics_slots;  // 9 x 9
-  UINT textures;  // t0.. bound (the rest 16 x 16 RGBA)
+  UINT textures;  // t0.. bound (the rest screen-sized RGBA)
   UINT samplers;
   UINT ao_slot;  // t_ssao
   UINT shadow_slot;  // t_shadow (the game's mask)
@@ -2009,7 +2101,9 @@ static void TestSunTint(const std::string& games) {
   D3DCompile(VERTEX, std::strlen(VERTEX), nullptr, nullptr, nullptr, "main", "vs_5_0", 0, 0, vertex_code.GetAddressOf(), errors.GetAddressOf());
   ComPtr<ID3D11VertexShader> vertex;
   device->CreateVertexShader(vertex_code->GetBufferPointer(), vertex_code->GetBufferSize(), nullptr, vertex.GetAddressOf());
-  constexpr UINT SIZE = 16;
+  constexpr UINT WIDTH = 3840;
+  constexpr UINT HEIGHT = 2160;
+  constexpr size_t PIXELS = static_cast<size_t>(WIDTH) * HEIGHT;
   std::mt19937 random(13);
   std::uniform_real_distribution<float> unit(0.05f, 0.95f);
   const auto values = [&](size_t count) {
@@ -2017,10 +2111,10 @@ static void TestSunTint(const std::string& games) {
     for (auto& value : filled) value = unit(random);
     return filled;
   };
-  const auto plain = [&](UINT width, const std::vector<float>& texels) {
-    return Srv(Texture(width, width, DXGI_FORMAT_R32G32B32A32_FLOAT, texels.data(), width * 16, D3D11_BIND_SHADER_RESOURCE).Get());
+  const auto plain = [&](UINT width, UINT height, const std::vector<float>& texels) {
+    return Srv(Texture(width, height, DXGI_FORMAT_R32G32B32A32_FLOAT, texels.data(), width * 16, D3D11_BIND_SHADER_RESOURCE).Get());
   };
-  // The camera: every matrix the identity, near 0.1 and far 1000, the render size 16.
+  // The camera: every matrix the identity, near 0.1 and far 1000, the render size the screen's.
   std::array<float, 44 * 4> camera = {};
   for (int matrix = 0; matrix < 8; ++matrix) {
     for (int row = 0; row < 4; ++row) camera[((2 + (matrix * 4) + row) * 4) + row] = 1.f;
@@ -2029,8 +2123,10 @@ static void TestSunTint(const std::string& games) {
   camera[(34 * 4) + 1] = 1000.f;
   camera[35 * 4] = 1.5f;
   for (const int at : {37, 38, 40}) {
-    camera[(at * 4) + 0] = camera[(at * 4) + 1] = SIZE;
-    camera[(at * 4) + 2] = camera[(at * 4) + 3] = 1.f / SIZE;
+    camera[(at * 4) + 0] = WIDTH;
+    camera[(at * 4) + 1] = HEIGHT;
+    camera[(at * 4) + 2] = 1.f / WIDTH;
+    camera[(at * 4) + 3] = 1.f / HEIGHT;
   }
   std::array<float, 7 * 4> environment = {0.3f, -0.8f, 0.5f, 0.f, 1.f, 10.f, 0.8f, 0.5f, 1.f, 1.f, 1.f, 1.f, -20.f, -20.f, 20.f, 20.f};
   environment[16] = std::bit_cast<float>(2u);  // g_probe_grid_size
@@ -2057,7 +2153,7 @@ static void TestSunTint(const std::string& games) {
   const auto dark_buffer = Constants(dark.data(), sizeof(dark));
   const auto other_values = values(16 * 4);
   const auto other_buffer = Constants(other_values.data(), static_cast<UINT>(other_values.size() * sizeof(float)));
-  const auto filter = [&](float value) { return plain(SIZE, std::vector<float>(SIZE * SIZE * 4, value)); };
+  const auto filter = [&](float value) { return plain(WIDTH, HEIGHT, std::vector<float>(PIXELS * 4, value)); };
   const auto all_filtered = filter(1.f);
   const auto half_filtered = filter(0.5f);
   const D3D11_SAMPLER_DESC sampler_desc = {.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR, .AddressU = D3D11_TEXTURE_ADDRESS_CLAMP,
@@ -2103,9 +2199,10 @@ static void TestSunTint(const std::string& games) {
         const D3D11_SHADER_RESOURCE_VIEW_DESC view = {.Format = desc.Format, .ViewDimension = D3D11_SRV_DIMENSION_TEXTURECUBEARRAY,
                                                       .TextureCubeArray = {.MipLevels = 1, .NumCubes = 4}};
         device->CreateShaderResourceView(cubes.Get(), &view, views[slot].GetAddressOf());
+      } else if (std::ranges::find(shader.harmonics_slots, slot) != shader.harmonics_slots.end()) {
+        views[slot] = plain(9, 9, values(9 * 9 * 4));
       } else {
-        const UINT width = (std::ranges::find(shader.harmonics_slots, slot) != shader.harmonics_slots.end()) ? 9 : SIZE;
-        views[slot] = plain(width, values(static_cast<size_t>(width) * width * 4));
+        views[slot] = plain(WIDTH, HEIGHT, values(PIXELS * 4));
       }
     }
     const std::vector<ID3D11SamplerState*> samplers(shader.samplers, sampler.Get());
@@ -2114,7 +2211,7 @@ static void TestSunTint(const std::string& games) {
     const auto run = [&](ID3D11Buffer* lighting_buffer, ID3D11ShaderResourceView* tint, ID3D11ShaderResourceView* ambient = nullptr,
                          ID3D11ShaderResourceView* ssao = nullptr, ID3D11ShaderResourceView* sun = nullptr,
                          ID3D11ShaderResourceView* alone = nullptr, ID3D11ShaderResourceView* shadow = nullptr) {
-      const auto output = Texture(SIZE, SIZE, DXGI_FORMAT_R32G32B32A32_FLOAT, nullptr, 0, D3D11_BIND_RENDER_TARGET);
+      const auto output = Texture(WIDTH, HEIGHT, DXGI_FORMAT_R32G32B32A32_FLOAT, nullptr, 0, D3D11_BIND_RENDER_TARGET);
       ComPtr<ID3D11RenderTargetView> target;
       device->CreateRenderTargetView(output.Get(), nullptr, target.GetAddressOf());
       std::vector<ID3D11Buffer*> buffers(shader.constant_buffers, other_buffer.Get());
@@ -2125,7 +2222,7 @@ static void TestSunTint(const std::string& games) {
       for (size_t slot = 0; slot < views.size(); ++slot) bound[slot] = views[slot].Get();
       if (ssao != nullptr) bound[shader.ao_slot] = ssao;
       if (shadow != nullptr) bound[shader.shadow_slot] = shadow;
-      const D3D11_VIEWPORT viewport = {.Width = SIZE, .Height = SIZE, .MaxDepth = 1.f};
+      const D3D11_VIEWPORT viewport = {.Width = WIDTH, .Height = HEIGHT, .MaxDepth = 1.f};
       context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
       context->VSSetShader(vertex.Get(), nullptr, 0);
       context->PSSetShader(pixel.Get(), nullptr, 0);
@@ -2202,10 +2299,11 @@ static void TestSunTint(const std::string& games) {
 }
 
 // 14. shaders/autoexposure00 (the game's auto exposure, cs_compute_tone_mapper_brightness 0x8233E11F: the mean luma along four
-//     focal points' crosses) on a 64 x 64 picture of luma 0.2 with a fire (five texels of 400) on the first cross, the last
-//     frame's brightness 1 (a whole second's adaptation, so the result is the target): Modded Auto Exposure off (b13 all 0)
-//     the game's cso's brightness; on (4 stops) brighter than off (the fire weighs less). CONTROL: on without the fire the
-//     same as off.
+//     focal points' crosses) on a 3840 x 2160 picture of luma 0.2 with a fire (400) on the first cross, the last frame's
+//     brightness 1 (a whole second's adaptation, so the result is the target): Modded Auto Exposure off (b13 all 0) the game's
+//     cso's brightness; on (4 stops) brighter than off (the fire weighs less). CONTROL: on without the fire the same as off.
+//     The 64 x 64's pixel sizes scaled by the height (2160 / 64): the cross radius 8 -> 270, the fire's five texels (the
+//     focal point +-2 on its row: +-radius / 4) -> +-67.
 static void TestAutoExposure(const std::string& games, const std::string& folder) {
   std::ifstream file(folder + "/0x8233E11F.cs_5_0.cso", std::ios::binary);
   const std::vector<char> game_code((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
@@ -2225,13 +2323,16 @@ static void TestAutoExposure(const std::string& games, const std::string& folder
   device->CreateComputeShader(ours_code->GetBufferPointer(), ours_code->GetBufferSize(), nullptr, ours.GetAddressOf());
   const std::array<float, 4> tone_mapping = {1.f, 0.f, 0.f, 0.f};
   const auto tone_mapping_buffer = Constants(tone_mapping.data(), sizeof(tone_mapping));
-  // Auto_exposure_cb: 4 points (c0.x), their places (c1-c4.xy), the cross radius 8 (c32.z), target exposure -2 (c32.w),
+  constexpr UINT WIDTH = 3840;
+  constexpr UINT HEIGHT = 2160;
+  constexpr uint32_t RADIUS = 8 * HEIGHT / 64;
+  // Auto_exposure_cb: 4 points (c0.x), their places (c1-c4.xy), the cross radius (c32.z), target exposure -2 (c32.w),
   // adaptation speeds 10 (c33.xy), max correction 10 (c33.z), sensitivity 0 (c33.w), a second's delta time (c34.x).
   std::array<float, 35 * 4> exposure = {};
   exposure[0] = std::bit_cast<float>(4u);
   const std::array<std::array<float, 2>, 4> points = {{{0.25f, 0.25f}, {0.75f, 0.25f}, {0.25f, 0.75f}, {0.75f, 0.75f}}};
   for (size_t point = 0; point < points.size(); ++point) std::ranges::copy(points[point], exposure.begin() + ((1 + point) * 4));
-  exposure[(32 * 4) + 2] = std::bit_cast<float>(8u);
+  exposure[(32 * 4) + 2] = std::bit_cast<float>(RADIUS);
   exposure[(32 * 4) + 3] = -2.f;
   exposure[(33 * 4) + 0] = exposure[(33 * 4) + 1] = 10.f;
   exposure[(33 * 4) + 2] = 10.f;
@@ -2248,11 +2349,14 @@ static void TestAutoExposure(const std::string& games, const std::string& folder
   const std::array<ComPtr<ID3D11Buffer>, 2> protections = {injection(0.f), injection(1.f)};
   // The brightness one dispatch leaves from the last frame's 1.
   const auto run = [&](ID3D11ComputeShader* shader, bool fire, ID3D11Buffer* protection) {
-    std::vector<std::array<float, 4>> picture(64 * 64, {0.2f, 0.2f, 0.2f, 1.f});
+    std::vector<std::array<float, 4>> picture(static_cast<size_t>(WIDTH) * HEIGHT, {0.2f, 0.2f, 0.2f, 1.f});
     if (fire) {
-      for (int x = 14; x <= 18; ++x) picture[(16 * 64) + x] = {400.f, 400.f, 400.f, 1.f};
+      // On the first point's row (0.25, 0.25), as the shader places it: floor(point x size).
+      constexpr UINT FOCAL_X = WIDTH / 4;
+      constexpr UINT FOCAL_Y = HEIGHT / 4;
+      for (UINT x = FOCAL_X - (RADIUS / 4); x <= FOCAL_X + (RADIUS / 4); ++x) picture[(static_cast<size_t>(FOCAL_Y) * WIDTH) + x] = {400.f, 400.f, 400.f, 1.f};
     }
-    const auto picture_view = Srv(Texture(64, 64, DXGI_FORMAT_R32G32B32A32_FLOAT, picture.data(), 64 * 16, D3D11_BIND_SHADER_RESOURCE).Get());
+    const auto picture_view = Srv(Texture(WIDTH, HEIGHT, DXGI_FORMAT_R32G32B32A32_FLOAT, picture.data(), WIDTH * 16, D3D11_BIND_SHADER_RESOURCE).Get());
     const std::array<float, 4> last = {1.f, 0.f, 0.f, 0.f};
     const D3D11_BUFFER_DESC output_desc = {.ByteWidth = 16, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_UNORDERED_ACCESS,
                                            .MiscFlags = D3D11_RESOURCE_MISC_BUFFER_STRUCTURED, .StructureByteStride = 16};
@@ -2407,10 +2511,10 @@ static void TestIndicators(const std::string& games, const std::string& folder) 
   }
 }
 
-// 16. shaders/campaignoverlay00 (the campaign map's terrain overlay, the game's 0xD7E27B35): at 100% (16 x 16) the game's bit for
-//     bit; at 33% (the same depth in the top-left 16 x 16 of a 48 x 48 target, the viewport 16 x 16, the camera's display size
-//     48) the same picture there within 1e-4 (its lookups blend bilinearly, so the map positions' rounding moves it little).
-//     CONTROL: the game's at 33% differs from its 100%.
+// 16. shaders/campaignoverlay00 (the campaign map's terrain overlay, the game's 0xD7E27B35): at 100% on the game's 3840 x 2160
+//     the game's bit for bit; at 33% (a 1280 x 720 render: its depth in the top-left of the 3840 x 2160 target, the viewport
+//     1280 x 720, the camera's display size 3840 x 2160) the same picture there within 1e-4 of 100% at 1280 x 720 (its lookups
+//     blend bilinearly, so the map positions' rounding moves it little). CONTROL: the game's at 33% differs from its 100%.
 static void TestCampaignOverlay(const std::string& games, const std::string& folder) {
   constexpr char VERTEX_SOURCE[] =
       "float4 main(uint id : SV_VertexID) : SV_Position {"
@@ -2435,10 +2539,12 @@ static void TestCampaignOverlay(const std::string& games, const std::string& fol
   ComPtr<ID3D11PixelShader> ours;
   device->CreatePixelShader(game_code.data(), game_code.size(), nullptr, game.GetAddressOf());
   device->CreatePixelShader(ours_code->GetBufferPointer(), ours_code->GetBufferSize(), nullptr, ours.GetAddressOf());
-  constexpr UINT SIZE = 16;
+  constexpr UINT WIDTH = 3840;
+  constexpr UINT HEIGHT = 2160;
   std::mt19937 random(16);
   std::uniform_real_distribution<float> unit(0.f, 1.f);
-  std::vector<float> depth(SIZE * SIZE);
+  // The depth of the whole view; a smaller render takes its top-left part.
+  std::vector<float> depth(static_cast<size_t>(WIDTH) * HEIGHT);
   for (auto& value : depth) value = unit(random);
   std::vector<uint32_t> lookup(64);
   for (auto& value : lookup) value = static_cast<uint32_t>(random() % 8u);
@@ -2451,14 +2557,16 @@ static void TestCampaignOverlay(const std::string& games, const std::string& fol
   const auto shroud_buffer = Constants(shroud.data(), sizeof(shroud));
   const std::array<float, 4> overlay = {0.8f, 0.f, 0.f, 0.f};
   const auto overlay_buffer = Constants(overlay.data(), sizeof(overlay));
-  // One pass at `scale` (1 or 3): the target and textures scale x SIZE, the depth in their top-left, the viewport SIZE.
-  const auto run = [&](ID3D11PixelShader* pixel_shader, UINT scale) {
-    const UINT size = SIZE * scale;
-    std::vector<float> placed(static_cast<size_t>(size) * size);
+  // One pass of a `width` x `height` render at `scale` (1 or 3): the target and textures scale x the render, the depth in
+  // their top-left, the viewport the render; its values.
+  const auto run = [&](ID3D11PixelShader* pixel_shader, UINT width, UINT height, UINT scale) {
+    const UINT target_width = width * scale;
+    const UINT target_height = height * scale;
+    std::vector<float> placed(static_cast<size_t>(target_width) * target_height);
     for (auto& value : placed) value = unit(random);
-    for (UINT y = 0; y < SIZE; ++y) std::copy_n(depth.begin() + (y * SIZE), SIZE, placed.begin() + (y * size));
-    const auto depth_view = Srv(Texture(size, size, DXGI_FORMAT_R32_FLOAT, placed.data(), size * 4, D3D11_BIND_SHADER_RESOURCE).Get());
-    const auto colour_view = Srv(Texture(size, size, DXGI_FORMAT_R32_FLOAT, placed.data(), size * 4, D3D11_BIND_SHADER_RESOURCE).Get());
+    for (UINT y = 0; y < height; ++y) std::copy_n(depth.begin() + (static_cast<size_t>(y) * WIDTH), width, placed.begin() + (static_cast<size_t>(y) * target_width));
+    const auto depth_view = Srv(Texture(target_width, target_height, DXGI_FORMAT_R32_FLOAT, placed.data(), target_width * 4, D3D11_BIND_SHADER_RESOURCE).Get());
+    const auto colour_view = Srv(Texture(target_width, target_height, DXGI_FORMAT_R32_FLOAT, placed.data(), target_width * 4, D3D11_BIND_SHADER_RESOURCE).Get());
     std::array<float, 43 * 4> camera = {};
     camera[(30 * 4) + 0] = 0.5f;
     camera[(30 * 4) + 3] = 0.5f;
@@ -2466,16 +2574,19 @@ static void TestCampaignOverlay(const std::string& games, const std::string& fol
     camera[(32 * 4) + 2] = 0.1f;
     camera[(32 * 4) + 3] = 0.5f;
     camera[(33 * 4) + 3] = 1.f;
-    camera[(37 * 4) + 0] = camera[(37 * 4) + 1] = static_cast<float>(size);
-    camera[(38 * 4) + 0] = camera[(38 * 4) + 1] = static_cast<float>(SIZE);
-    camera[(42 * 4) + 0] = camera[(42 * 4) + 1] = 1.f / static_cast<float>(size - 1);
+    camera[(37 * 4) + 0] = static_cast<float>(target_width);
+    camera[(37 * 4) + 1] = static_cast<float>(target_height);
+    camera[(38 * 4) + 0] = static_cast<float>(width);
+    camera[(38 * 4) + 1] = static_cast<float>(height);
+    camera[(42 * 4) + 0] = 1.f / static_cast<float>(target_width - 1);
+    camera[(42 * 4) + 1] = 1.f / static_cast<float>(target_height - 1);
     const auto camera_buffer = Constants(camera.data(), sizeof(camera));
-    const auto target = Texture(size, size, DXGI_FORMAT_R32G32B32A32_FLOAT, nullptr, 0, D3D11_BIND_RENDER_TARGET);
+    const auto target = Texture(target_width, target_height, DXGI_FORMAT_R32G32B32A32_FLOAT, nullptr, 0, D3D11_BIND_RENDER_TARGET);
     ComPtr<ID3D11RenderTargetView> target_view;
     device->CreateRenderTargetView(target.Get(), nullptr, target_view.GetAddressOf());
     const std::array<ID3D11ShaderResourceView*, 4> views = {colour_view.Get(), depth_view.Get(), lookup_view.Get(), palette_view.Get()};
     const std::array<ID3D11Buffer*, 3> constants = {camera_buffer.Get(), shroud_buffer.Get(), overlay_buffer.Get()};
-    const D3D11_VIEWPORT viewport = {.Width = static_cast<float>(SIZE), .Height = static_cast<float>(SIZE), .MaxDepth = 1.f};
+    const D3D11_VIEWPORT viewport = {.Width = static_cast<float>(width), .Height = static_cast<float>(height), .MaxDepth = 1.f};
     context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
     context->VSSetShader(vertex.Get(), nullptr, 0);
     context->PSSetShader(pixel_shader, nullptr, 0);
@@ -2486,15 +2597,23 @@ static void TestCampaignOverlay(const std::string& games, const std::string& fol
     context->Draw(3, 0);
     context->ClearState();
     const auto bytes = Read(target.Get(), 16);
-    std::vector<float> values(SIZE * SIZE * 4);
-    for (UINT y = 0; y < SIZE; ++y) std::memcpy(values.data() + (y * SIZE * 4), bytes.data() + (static_cast<size_t>(y) * size * 16), SIZE * 16);
+    std::vector<float> values(static_cast<size_t>(width) * height * 4);
+    for (UINT y = 0; y < height; ++y) {
+      std::memcpy(values.data() + (static_cast<size_t>(y) * width * 4), bytes.data() + (static_cast<size_t>(y) * target_width * 16), width * 16);
+    }
     return values;
   };
-  const auto game_full = run(game.Get(), 1);
-  const auto ours_full = run(ours.Get(), 1);
-  const auto game_third = run(game.Get(), 3);
-  const auto ours_third = run(ours.Get(), 3);
-  size_t full_differs = 0, third_differs = 0, control_differs = 0;
+  size_t full_differs = 0;
+  {
+    const auto game_screen = run(game.Get(), WIDTH, HEIGHT, 1);
+    const auto ours_screen = run(ours.Get(), WIDTH, HEIGHT, 1);
+    for (size_t value = 0; value < game_screen.size(); ++value) full_differs += (ours_screen[value] == game_screen[value]) ? 0 : 1;
+  }
+  const auto game_full = run(game.Get(), WIDTH / 3, HEIGHT / 3, 1);
+  const auto ours_full = run(ours.Get(), WIDTH / 3, HEIGHT / 3, 1);
+  const auto game_third = run(game.Get(), WIDTH / 3, HEIGHT / 3, 3);
+  const auto ours_third = run(ours.Get(), WIDTH / 3, HEIGHT / 3, 3);
+  size_t third_differs = 0, control_differs = 0;
   float most_apart = 0.f;
   for (size_t value = 0; value < game_full.size(); ++value) {
     full_differs += (ours_full[value] == game_full[value]) ? 0 : 1;
@@ -2502,11 +2621,11 @@ static void TestCampaignOverlay(const std::string& games, const std::string& fol
     third_differs += (std::fabs(ours_third[value] - ours_full[value]) <= 1e-4f) ? 0 : 1;
     control_differs += (std::fabs(game_third[value] - game_full[value]) <= 1e-4f) ? 0 : 1;
   }
-  CHECK(full_differs == 0, "campaignoverlay00 at 100%%: %zu values differ from the game's", full_differs);
+  CHECK(full_differs == 0, "campaignoverlay00 at 100%% (3840 x 2160 and 1280 x 720): %zu values differ from the game's", full_differs);
   CHECK(third_differs == 0, "campaignoverlay00 at 33%%: %zu values apart from 100%% (at most %g)", third_differs, most_apart);
   CHECK(control_differs > 0, "CONTROL campaignoverlay00: the game's 33%% the same as its 100%%");
-  std::printf("campaignoverlay00: 100%% the game's bit for bit; 33%% within %g of 100%%; the game's 33%% %zu of %zu values apart\n", most_apart,
-              control_differs, game_full.size());
+  std::printf("campaignoverlay00: 100%% the game's bit for bit (3840 x 2160, 1280 x 720); 33%% of 3840 x 2160 within %g of 100%%; the game's "
+              "33%% %zu of %zu values apart\n", most_apart, control_differs, game_full.size());
 }
 
 // 17. rt_particle_quads (Smoke Shadows' records from particle_vertex_30 0xBEA3F2D4's outputs: TEXCOORD5 world, COLOR0, the two
@@ -3035,9 +3154,13 @@ static void TestSoftMask(const std::string& games) {
 //     nearer cloth over the banner's left: by Bend's match (bend_sss_gpu.hlsli ThinCasters) every banner pixel left in view
 //     is a banner's, none the nearer one covers, none in the hole; both vertex shaders the same depth and banners' depth bit
 //     for bit, SV_Position their output 0 (sss_thin's only input). CONTROL (must fail): the replay without the bias and with
-//     less, no banner pixel drawn (the replay's depth is the game's draw's, bit for bit).
+//     less, no banner pixel drawn (the replay's depth is the game's draw's, bit for bit). On the game's 3840 x 2160 (the
+//     camera's x scaled by the aspect: the scene the same angles as on the 64 x 64), the counts' floors (400, 50 and 20
+//     pixels of the 64 x 64) x (2160 / 64)^2, the pixels a 64 x 64 pixel's angle spans now.
 static void TestBannerReplay(const std::string& games, const std::string& folder) {
-  constexpr UINT SIZE = 64;
+  constexpr UINT WIDTH = 3840;
+  constexpr UINT HEIGHT = 2160;
+  constexpr size_t PIXELS_A_PIXEL = (size_t{HEIGHT} * HEIGHT) / (64 * 64);
   constexpr float CLEAR_DEPTH = 0.999f;
   const auto read = [&folder](const char* name) {
     std::ifstream file(folder + "/" + name, std::ios::binary);
@@ -3072,7 +3195,7 @@ static void TestBannerReplay(const std::string& games, const std::string& folder
   const float focal = 1.f / std::tan(30.f * 3.14159265f / 180.f);
   const float near_plane = 0.1f;
   const float far_plane = 1000.f;
-  camera[10 * 4] = focal;
+  camera[10 * 4] = focal * HEIGHT / WIDTH;
   camera[(11 * 4) + 1] = focal;
   camera[(12 * 4) + 2] = far_plane / (far_plane - near_plane);
   camera[(12 * 4) + 3] = -near_plane * far_plane / (far_plane - near_plane);
@@ -3080,10 +3203,10 @@ static void TestBannerReplay(const std::string& games, const std::string& folder
   for (int row = 0; row < 4; ++row) camera[((2 + row) * 4) + row] = 1.f;
   camera[35 * 4] = 1.f;
   for (const UINT at : {37u, 38u, 40u}) {
-    camera[at * 4] = static_cast<float>(SIZE);
-    camera[(at * 4) + 1] = static_cast<float>(SIZE);
-    camera[(at * 4) + 2] = 1.f / static_cast<float>(SIZE);
-    camera[(at * 4) + 3] = 1.f / static_cast<float>(SIZE);
+    camera[at * 4] = static_cast<float>(WIDTH);
+    camera[(at * 4) + 1] = static_cast<float>(HEIGHT);
+    camera[(at * 4) + 2] = 1.f / static_cast<float>(WIDTH);
+    camera[(at * 4) + 3] = 1.f / static_cast<float>(HEIGHT);
   }
   const std::array<float, 16> world = {1.f, 0.f, 0.f, 0.f, 0.f, 1.f, 0.f, 0.f, 0.f, 0.f, 1.f, 0.f, 0.f, 0.f, 0.f, 1.f};
   const std::array<float, 8> colours = {0.8f, 0.1f, 0.1f, 0.f, 0.1f, 0.1f, 0.8f, 0.f};
@@ -3103,14 +3226,14 @@ static void TestBannerReplay(const std::string& games, const std::string& folder
   std::array<ComPtr<ID3D11Texture2D>, 3> gbuffer;
   std::array<ComPtr<ID3D11RenderTargetView>, 3> gbuffer_views;
   for (size_t index = 0; index < gbuffer.size(); ++index) {
-    gbuffer[index] = Texture(SIZE, SIZE, DXGI_FORMAT_R16G16B16A16_FLOAT, nullptr, 0, D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE);
+    gbuffer[index] = Texture(WIDTH, HEIGHT, DXGI_FORMAT_R16G16B16A16_FLOAT, nullptr, 0, D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE);
     device->CreateRenderTargetView(gbuffer[index].Get(), nullptr, gbuffer_views[index].GetAddressOf());
   }
-  const auto depth = Texture(SIZE, SIZE, DXGI_FORMAT_R24G8_TYPELESS, nullptr, 0, D3D11_BIND_DEPTH_STENCIL);
+  const auto depth = Texture(WIDTH, HEIGHT, DXGI_FORMAT_R24G8_TYPELESS, nullptr, 0, D3D11_BIND_DEPTH_STENCIL);
   const D3D11_DEPTH_STENCIL_VIEW_DESC depth_view_desc = {.Format = DXGI_FORMAT_D24_UNORM_S8_UINT, .ViewDimension = D3D11_DSV_DIMENSION_TEXTURE2D};
   ComPtr<ID3D11DepthStencilView> depth_view;
   device->CreateDepthStencilView(depth.Get(), &depth_view_desc, depth_view.GetAddressOf());
-  const auto thin = Texture(SIZE, SIZE, DXGI_FORMAT_R32_FLOAT, nullptr, 0, D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE);
+  const auto thin = Texture(WIDTH, HEIGHT, DXGI_FORMAT_R32_FLOAT, nullptr, 0, D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE);
   ComPtr<ID3D11RenderTargetView> thin_view;
   device->CreateRenderTargetView(thin.Get(), nullptr, thin_view.GetAddressOf());
   // The game's states (two-sided cloth, depth less and written) and the replay's (the module's).
@@ -3158,7 +3281,7 @@ static void TestBannerReplay(const std::string& games, const std::string& folder
       {"TEXCOORD", 1, DXGI_FORMAT_R32G32B32A32_FLOAT, 0, 32, D3D11_INPUT_PER_VERTEX_DATA, 0},
       {"TEXCOORD", 2, DXGI_FORMAT_R32G32B32A32_FLOAT, 0, 48, D3D11_INPUT_PER_VERTEX_DATA, 0},
   };
-  const D3D11_VIEWPORT viewport = {.Width = static_cast<float>(SIZE), .Height = static_cast<float>(SIZE), .MaxDepth = 1.f};
+  const D3D11_VIEWPORT viewport = {.Width = static_cast<float>(WIDTH), .Height = static_cast<float>(HEIGHT), .MaxDepth = 1.f};
 
   struct Result {
     std::vector<uint32_t> after_banner, after_cover;  // the depth (24-bit) after the banner, after the nearer cloth
@@ -3219,7 +3342,7 @@ static void TestBannerReplay(const std::string& games, const std::string& folder
     draw_cloth(cover.Get());
     result.after_cover = read_depth();
     const auto texels = Read(thin.Get(), 4);
-    result.banners.resize(static_cast<size_t>(SIZE) * SIZE);
+    result.banners.resize(static_cast<size_t>(WIDTH) * HEIGHT);
     std::memcpy(result.banners.data(), texels.data(), texels.size());
     context->ClearState();
     return result;
@@ -3259,11 +3382,11 @@ static void TestBannerReplay(const std::string& games, const std::string& folder
   const Counts strict_counts = count(strict);
   CHECK(game.position_first && ours.position_first, "SV_Position not the vertex shaders' output 0 (game %d, ours %d)", game.position_first,
         ours.position_first);
-  CHECK(game_counts.visible > 400 && game_counts.visible_matched == game_counts.visible, "banner replay: %zu of %zu banner pixels matched",
+  CHECK(game_counts.visible > 400 * PIXELS_A_PIXEL && game_counts.visible_matched == game_counts.visible, "banner replay: %zu of %zu banner pixels matched",
         game_counts.visible_matched, game_counts.visible);
-  CHECK(game_counts.covered > 50 && game_counts.covered_matched == 0, "banner replay: %zu of %zu covered pixels matched", game_counts.covered_matched,
+  CHECK(game_counts.covered > 50 * PIXELS_A_PIXEL && game_counts.covered_matched == 0, "banner replay: %zu of %zu covered pixels matched", game_counts.covered_matched,
         game_counts.covered);
-  CHECK(game_counts.hole > 20 && game_counts.hole_matched == 0, "banner replay: %zu of %zu hole pixels matched", game_counts.hole_matched,
+  CHECK(game_counts.hole > 20 * PIXELS_A_PIXEL && game_counts.hole_matched == 0, "banner replay: %zu of %zu hole pixels matched", game_counts.hole_matched,
         game_counts.hole);
   CHECK(ours.after_cover == game.after_cover && ours.banners == game.banners, "banner replay: clothvelocity00 not the game's depth bit for bit");
   CHECK(strict_counts.visible_matched == 0, "CONTROL: the strict replay matched %zu banner pixels", strict_counts.visible_matched);
@@ -3273,7 +3396,7 @@ static void TestBannerReplay(const std::string& games, const std::string& folder
               game_counts.hole, strict_counts.visible_matched);
 }
 
-// 21. shaders/ssrresolve00 (environment_specular_light cs50_resolve) against the game's 0xF87ECE85 on a 16 x 16 render with
+// 21. shaders/ssrresolve00 (environment_specular_light cs50_resolve) against the game's 0xF87ECE85 on a 3840 x 2160 render with
 //     random G-buffer, depth, environment, BRDF and AO (flags 1, 65, 129, 193: lit, with the AO-free 64 and 128 bits):
 //     (a) nothing of ours bound: the game's output; (b) the rays' AO at t41 (0.37) over the random t_ssao: the game's with
 //     t_ssao 0.37; (c) Ray-Traced Specular Occlusion at t46 (0.6) with no confidence (hit 0): the environment the sun light
@@ -3302,7 +3425,9 @@ static void TestResolve(const std::string& games, const std::string& folder) {
   ComPtr<ID3D11ComputeShader> ours;
   device->CreateComputeShader(game_code.data(), game_code.size(), nullptr, game.GetAddressOf());
   device->CreateComputeShader(ours_code->GetBufferPointer(), ours_code->GetBufferSize(), nullptr, ours.GetAddressOf());
-  constexpr UINT SIZE = 16;
+  constexpr UINT WIDTH = 3840;
+  constexpr UINT HEIGHT = 2160;
+  constexpr size_t PIXELS = static_cast<size_t>(WIDTH) * HEIGHT;
   std::mt19937 random(21);
   std::uniform_real_distribution<float> unit(0.05f, 0.95f);
   const auto values = [&](size_t count) {
@@ -3310,18 +3435,19 @@ static void TestResolve(const std::string& games, const std::string& folder) {
     for (auto& value : filled) value = unit(random);
     return filled;
   };
-  const auto plain = [](UINT width, const std::vector<float>& texels) {
-    return Srv(Texture(width, width, DXGI_FORMAT_R32G32B32A32_FLOAT, texels.data(), width * 16, D3D11_BIND_SHADER_RESOURCE).Get());
+  // A screen-sized RGBA32F texture.
+  const auto plain = [](const std::vector<float>& texels) {
+    return Srv(Texture(WIDTH, HEIGHT, DXGI_FORMAT_R32G32B32A32_FLOAT, texels.data(), WIDTH * 16, D3D11_BIND_SHADER_RESOURCE).Get());
   };
   const auto flat = [&](float x, float y) {
-    std::vector<float> texels(SIZE * SIZE * 4);
-    for (size_t texel = 0; texel < SIZE * SIZE; ++texel) {
+    std::vector<float> texels(PIXELS * 4);
+    for (size_t texel = 0; texel < PIXELS; ++texel) {
       texels[texel * 4] = x;
       texels[(texel * 4) + 1] = y;
     }
-    return plain(SIZE, texels);
+    return plain(texels);
   };
-  // The camera: every matrix the identity, near 0.1 and far 1000, the render (screen, viewport, target) 16 x 16.
+  // The camera: every matrix the identity, near 0.1 and far 1000, the render (screen, viewport, target) the screen's.
   std::array<float, 44 * 4> camera = {};
   for (int matrix = 0; matrix < 8; ++matrix) {
     for (int row = 0; row < 4; ++row) camera[((2 + (matrix * 4) + row) * 4) + row] = 1.f;
@@ -3329,8 +3455,10 @@ static void TestResolve(const std::string& games, const std::string& folder) {
   camera[34 * 4] = 0.1f;
   camera[(34 * 4) + 1] = 1000.f;
   for (const int at : {37, 38, 40}) {
-    camera[(at * 4) + 0] = camera[(at * 4) + 1] = SIZE;
-    camera[(at * 4) + 2] = camera[(at * 4) + 3] = 1.f / SIZE;
+    camera[(at * 4) + 0] = WIDTH;
+    camera[(at * 4) + 1] = HEIGHT;
+    camera[(at * 4) + 2] = 1.f / WIDTH;
+    camera[(at * 4) + 3] = 1.f / HEIGHT;
   }
   std::array<float, 7 * 4> environment = {0.3f, -0.8f, 0.5f, 0.f, 1.f, 10.f, 0.8f, 0.5f, 1.f, 1.f, 1.f, 1.f, -20.f, -20.f, 20.f, 20.f};
   environment[16] = std::bit_cast<float>(2u);  // g_probe_grid_size
@@ -3355,17 +3483,20 @@ static void TestResolve(const std::string& games, const std::string& folder) {
                                                   .TextureCubeArray = {.MipLevels = 1, .NumCubes = 4}};
     device->CreateShaderResourceView(cubes.Get(), &view, views[slot].GetAddressOf());
   }
-  for (const UINT slot : {2u, 3u, 4u, 5u, 7u, 9u}) views[slot] = plain(SIZE, values(SIZE * SIZE * 4));
-  auto constants_texels = values(SIZE * SIZE * 4);
+  // t2, the BRDF table, stays 16 x 16 (sampled by its own coordinates, not the screen's).
+  views[2] = Srv(Texture(16, 16, DXGI_FORMAT_R32G32B32A32_FLOAT, values(16 * 16 * 4).data(), 16 * sizeof(float[4]),
+                         D3D11_BIND_SHADER_RESOURCE).Get());
+  for (const UINT slot : {3u, 4u, 5u, 7u, 9u}) views[slot] = plain(values(PIXELS * 4));
+  auto constants_texels = values(PIXELS * 4);
   constexpr std::array<float, 4> FLAGS = {1.f, 65.f, 129.f, 193.f};
-  for (size_t texel = 0; texel < SIZE * SIZE; ++texel) constants_texels[(texel * 4) + 3] = FLAGS[texel % FLAGS.size()] / 255.f;
-  views[6] = plain(SIZE, constants_texels);
+  for (size_t texel = 0; texel < PIXELS; ++texel) constants_texels[(texel * 4) + 3] = FLAGS[texel % FLAGS.size()] / 255.f;
+  views[6] = plain(constants_texels);
   const auto full_confidence = flat(8.f, 32768.f);
   const auto no_confidence = flat(0.f, 32768.f);
-  const auto black = plain(SIZE, std::vector<float>(SIZE * SIZE * 4, 0.f));
-  const auto traced_ambient = plain(SIZE, std::vector<float>(SIZE * SIZE * 4, 0.37f));
-  const auto open = plain(SIZE, std::vector<float>(SIZE * SIZE * 4, 1.f));
-  const auto occlusion = plain(SIZE, std::vector<float>(SIZE * SIZE * 4, 0.6f));
+  const auto black = plain(std::vector<float>(PIXELS * 4, 0.f));
+  const auto traced_ambient = plain(std::vector<float>(PIXELS * 4, 0.37f));
+  const auto open = plain(std::vector<float>(PIXELS * 4, 1.f));
+  const auto occlusion = plain(std::vector<float>(PIXELS * 4, 0.6f));
   const D3D11_SAMPLER_DESC sampler_desc = {.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR, .AddressU = D3D11_TEXTURE_ADDRESS_CLAMP,
                                            .AddressV = D3D11_TEXTURE_ADDRESS_CLAMP, .AddressW = D3D11_TEXTURE_ADDRESS_CLAMP, .MaxLOD = D3D11_FLOAT32_MAX};
   ComPtr<ID3D11SamplerState> sampler;
@@ -3381,7 +3512,7 @@ static void TestResolve(const std::string& games, const std::string& folder) {
     ID3D11ShaderResourceView* water = nullptr;               // t45 (the sea's mask)
   };
   const auto run = [&](ID3D11ComputeShader* shader, const Inputs& inputs) {
-    const auto output = Texture(SIZE, SIZE, DXGI_FORMAT_R32G32B32A32_FLOAT, nullptr, 0, D3D11_BIND_UNORDERED_ACCESS);
+    const auto output = Texture(WIDTH, HEIGHT, DXGI_FORMAT_R32G32B32A32_FLOAT, nullptr, 0, D3D11_BIND_UNORDERED_ACCESS);
     const auto output_view = Uav(output.Get());
     std::array<ID3D11ShaderResourceView*, 10> bound = {};
     for (size_t slot = 0; slot < views.size(); ++slot) bound[slot] = views[slot].Get();
@@ -3398,11 +3529,11 @@ static void TestResolve(const std::string& games, const std::string& folder) {
     context->CSSetShaderResources(47, 1, &inputs.reflection);
     context->CSSetShaderResources(45, 1, &inputs.water);
     context->CSSetUnorderedAccessViews(0, 1, output_view.GetAddressOf(), nullptr);
-    context->Dispatch(1, 1, 1);
+    context->Dispatch((WIDTH + 31) / 32, (HEIGHT + 31) / 32, 1);  // the shader's 32 x 32 groups
     context->ClearState();
     const auto bytes = Read(output.Get(), 16);
-    std::vector<float> result(SIZE * SIZE * 3);
-    for (size_t texel = 0; texel < SIZE * SIZE; ++texel) std::memcpy(&result[texel * 3], bytes.data() + (texel * 16), 12);
+    std::vector<float> result(PIXELS * 3);
+    for (size_t texel = 0; texel < PIXELS; ++texel) std::memcpy(&result[texel * 3], bytes.data() + (texel * 16), 12);
     return result;
   };
   const auto same = [](float x, float y) { return std::fabs(x - y) <= (2e-5f * std::max(std::fabs(x), std::fabs(y))) + 1e-6f; };
@@ -3462,8 +3593,8 @@ static void TestResolve(const std::string& games, const std::string& folder) {
         hit_occluded_apart, hit_shown);
   CHECK(hit_game_apart > 0, "CONTROL: without t46 the random AO left the hit as with AO 1");
   // (e)
-  const auto traced_reflection = plain(SIZE, values(SIZE * SIZE * 4));
-  const auto sea = plain(SIZE, std::vector<float>(SIZE * SIZE * 4, 1.f));
+  const auto traced_reflection = plain(values(PIXELS * 4));
+  const auto sea = plain(std::vector<float>(PIXELS * 4, 1.f));
   size_t radiance_apart = 0;
   for (ID3D11ShaderResourceView* water : {black.Get(), sea.Get()}) {
     const Inputs rays = {.hit = full_confidence.Get(), .reflection = traced_reflection.Get(), .water = water};
