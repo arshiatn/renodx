@@ -1,6 +1,6 @@
 // Smooth Half-Size Particles (twattila/particle_history.hpp and its resolve), Warhammer III's composite
-// (twwarhammer3/vfx_particles.hpp) and Attila's Particles at Half Resolution (twattila/particle_layer.hpp) on the GPU, with
-// the addons' own shaders: built once a game, PARTICLE_TEST_WH3 against build\twwarhammer3.include, else Attila
+// (twwarhammer3/vfx_particles.hpp) and Attila's Particles at Half Resolution (twattila/particle_layer.hpp) on the GPU,
+// with the addons' own shaders: built once a game, PARTICLE_TEST_WH3 against build\twwarhammer3.include, else Attila
 // against build32\twattila.include. tests.exe [<Warhammer III's shader dump folder: 43606BB8's bytes>] [--time]
 // Both games, the resolve on a 64 x 32 layer of a 128 x 64 render (a flat wall 20 m away, the camera looking at it):
 // 1. A spark flipping between two neighbouring texels every frame: both average it (over 8 frames their spread at most 25% of
@@ -123,10 +123,10 @@ static ComPtr<ID3D11PixelShader> PixelShader(const char* source) {
   return shader;
 }
 
-static void MakeDevice(bool warp) {
+static void MakeDevice() {
   device.Reset();
   context.Reset();
-  REQUIRE(SUCCEEDED(D3D11CreateDevice(tw_test::Adapter(warp).Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, device.GetAddressOf(), nullptr,
+  REQUIRE(SUCCEEDED(D3D11CreateDevice(tw_test::Adapter().Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, device.GetAddressOf(), nullptr,
                                       context.GetAddressOf())));
   full_screen_vs = VertexShader(FULL_SCREEN_VS);
   copy_ps = PixelShader(COPY_PS);
@@ -686,7 +686,9 @@ static CompositeRig MakeCompositeRig(const char* dump, UINT width, UINT height) 
 static CompositeInputs RandomInputs(UINT width, UINT height, float distance, uint32_t seed) {
   std::mt19937 random(seed);
   // On a 1/64 lattice: every 2- and 4-texel mean the texture filter takes at a pixel's corner is an exact fp16 value,
-  // so any filter (NVIDIA's rounds bilinear R16G16B16A16_FLOAT results to about fp16) gives the exact mean.
+  // so any filter (NVIDIA's rounds bilinear R16G16B16A16_FLOAT results to about fp16) gives the exact mean. So every
+  // scale below is an integer or a power of 2 (it keeps the values dyadic, the means exact in fp16): UI alpha 0.25,
+  // not 0.3.
   std::uniform_int_distribution<int> steps(0, 64);
   const auto unit = [&steps](std::mt19937& engine) { return static_cast<float>(steps(engine)) / 64.f; };
   const size_t full = static_cast<size_t>(width) * height;
@@ -1358,7 +1360,7 @@ static double Median(std::vector<double> values) {
 }
 
 static void TimePasses(const char* dump) {
-  MakeDevice(/*warp=*/false);
+  MakeDevice();
   GpuTimer timer;
   constexpr int FRAMES = 60;
 #ifdef PARTICLE_TEST_WH3
@@ -1436,12 +1438,11 @@ int main(int argc, char** argv) {
       dump = argv[index];
     }
   }
+  MakeDevice();
 #ifdef PARTICLE_TEST_WH3
-  MakeDevice(/*warp=*/false);
   std::printf("Warhammer III\n");
   REQUIRE(dump != nullptr);
 #else
-  MakeDevice(/*warp=*/false);
   std::printf("Attila\n");
 #endif
   TestResolve();

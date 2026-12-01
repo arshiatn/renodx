@@ -18,19 +18,20 @@ sections 7-8.
 
 - Eqs. 4-6 are picked by r at the seams' r (`VMF_EQ5_MIN_ROUGHNESS` / `VMF_EQ6_MIN_ROUGHNESS`, (1 - e^-alpha)^2 at
   alpha 0.25 / 0.9), not by alpha: alpha's log differs in its last bits between GPUs and the CPU (R-612).
-- WARP vs twin is the same code, so the bar is 1e-4 x max(|twin|, 1) on every output of every record (measured: fxc
-  6e-7, dxc 3.4e-5). Records include the fade ramp (n.v 0.03 / 0.05 / 0.08).
-- WARP's own "finite" check cannot see a NaN inside the lobes: GPU min / max return the non-NaN operand, so the clamp
+- Probe vs twin is the same code, so the bar is 1e-4 x max(|twin|, 1) on every output of every record (measured on
+  the RTX 5090: fxc 1.43e-6, dxc 5.36e-6; on WARP: fxc 6e-7, dxc 3.4e-5). Records include the fade ramp (n.v 0.03 /
+  0.05 / 0.08).
+- The probe's own "finite" check cannot see a NaN inside the lobes: GPU min / max return the non-NaN operand, so the clamp
   turns a NaN into 0 or 4. The proof is the twin's finite check (`std::clamp` keeps a NaN) plus the 1e-4 bar.
 - A slip in `vmf_diffuse.h` moves the twin as well, so the header's numbers have their own references: the beta table
   against S0's check points, and the fade against the design's 0.1 (R = 1 + (n.v / 0.1) (unfaded twin - 1)).
 - vmr1_'s 9 one-line mutations (`designs/vms1_review_work/mutations_s1fix.ps1`, each rebuilt from a copy) all fail:
-  - c303 r^5 -> r^4, c204, the series without x2, fall cubed, the fm ramp of Rev 1 and the erf a5 typo fail WARP vs
+  - c303 r^5 -> r^4, c204, the series without x2, fall cubed, the fm ramp of Rev 1 and the erf a5 typo fail probe vs
     twin;
   - beta[7][3] + 0.001 / + 0.01 fail the beta check (6.7e-4 / 6.7e-3, bar 2e-6);
   - fade 0.08 fails the fade gate (0.20).
 
-## Results (2026-11-24; twin / fxc WARP / dxc WARP)
+## Results (2026-11-24; twin / fxc WARP / dxc WARP; probe vs twin also on the RTX 5090, 2026-12-01)
 
 | Gate | Bar | Result |
 |---|---|---|
@@ -47,7 +48,7 @@ sections 7-8.
 | T4 fade below n.v 0.1 vs the design's 0.1 | <= 1e-4 x max(R, 1) | 7.8e-8 / 5.7e-7 / 3.2e-5 |
 | T4 sigma across the Eq. 4 / 5 and 5 / 6 seams | absolute <= 0.02 | 0.0067 (alpha 0.25), 0.0168 (alpha 0.9) |
 | T4 R across each seam (r x (1 -+ 1e-4)), u >= 0.2, no blend | jump <= 0.03 per seam | Eq. 4 / 5: 0.0190; Eq. 5 / 6: 0.0250 (both at u 0.2, l.v -0.92, base 0.05); u >= 0.1: 0.064 / 0.048 |
-| T4 WARP vs twin, every output | <= 1e-4 x max(\|twin\|, 1) | fxc 6.0e-7, dxc 3.4e-5 |
+| T4 probe vs twin, every output | <= 1e-4 x max(\|twin\|, 1) | RTX 5090: fxc 1.43e-6, dxc 5.36e-6; WARP: fxc 6.0e-7, dxc 3.4e-5 |
 | fast: `VmfLobeFast` vs `VmfLobe` at base 0.5 | weighted rms <= 3 %, max <= 10 % (u >= 0.2) | <= 1.18 % / 4.5 % |
 | static | no warnings; no indexable temp / icb (fxc); no alloca / wave op / half (dxc 6.5 and 6.9) | clean; fxc 848 instruction slots for the probe (2 `VmfLobe` + `VmfLobeFast`); DXIL 16676 / 14704 bytes |
 

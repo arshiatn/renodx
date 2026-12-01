@@ -5,10 +5,10 @@
 
 // vMF diffuse S1 (designs/vmf_diffuse.md section 9, vmf_s0/s0_report.md 7-8): src/games/twattila/vmf_diffuse.hlsli
 // against its CPU twin (below: a float port of vmf_s0.cpp's Model / SigmaEq / Coeffs / FmTerm with the x2 series, the
-// fm ramp, R clamped to [0, 4] over the clamped base, c <= 0.999 and the u_v fade), and the twin against S0's walk and
-// model. Both take their constants and S0's tables from the one src/games/twattila/vmf_diffuse.h. The header runs in
-// vmf_probe.hlsl on the GPU, compiled by fxc (cs_5_0, D3D11) and dxc (cs_6_5, D3D12); dxc's cs_6_9 build is checked
-// statically only.
+// fm ramp, R clamped to [0, 4] over the clamped base, c <= 0.999, the u_v fade, and ours: Eqs. 4-6's branch by r, not
+// alpha, as vmf_diffuse.hlsli does), and the twin against S0's walk and model. Both take their constants and S0's
+// tables from the one src/games/twattila/vmf_diffuse.h. The header runs in vmf_probe.hlsl on the GPU, compiled by fxc
+// (cs_5_0, D3D11) and dxc (cs_6_5, D3D12); dxc's cs_6_9 build is checked statically only.
 // Gates (each PASS / FAIL line):
 //   erf     Abramowitz-Stegun 7.1.26 (the header's VmfErf) against std::erf: |error| <= 1e-6 on [-6, 6]
 //   T0p     the twin against S0's double model at T0's points (r 0.005 / 0.05 / 0.15 / 0.26 / 0.40, c 0.1 / 0.5 / 0.8,
@@ -21,14 +21,16 @@
 //           table at S0's 80 check points (s0_points.h, from beta_check.csv) within 2e-6
 //   T3      r 0, slider 0 and rho 0: exactly 1.0f (VmfLobe and VmfLobeFast) on the twin and on both probe builds
 //   T4      the NaN / Inf sweep (u -0.3 / 0 / 1e-8 / 1e-4 / 0.03 / 0.05 / 0.08 / 0.1 / 1, l.v -1 / 1, r 1e-6 / the
-//           Eq. 4-5 and 5-6 seams / 0.40 and 1e-12 / 1e-30 past them, base 0 / 1e-5 / 0.999 / 1 / 1.5, erf at 0 / 1 /
-//           large / inf): finite, R in [0, 4], R exactly 1 at n.v <= 0 and 0 at n.l <= 0, R = 1 + (n.v / 0.1)
-//           (unfaded twin - 1) for 0 < n.v < 0.1 (the design's 0.1, within 1e-4 max(R, 1)); sigma across each seam
+//           Eq. 4-5 and 5-6 seams and one float under each / 0.40 and 1e-12 / 1e-30 past them, base 0 / 1e-5 / 0.999
+//           / 1 / 1.5, erf at 0 / 1 / large / inf): finite, R in [0, 4], R exactly 1 at n.v <= 0 and 0 at n.l <= 0,
+//           R = 1 + (n.v / 0.1) (unfaded twin - 1) for 0 < n.v < 0.1 (the design's 0.1, within 1e-4 max(R, 1)); sigma across each seam
 //           within 0.02 absolute (s0_report 7.4) and R's jump there <= 0.03 per seam at u >= 0.2 (no blend: the
 //           coordinator's seam rule after pdr2_'s design re-check; the worst record printed); the probe against the
 //           twin within 1e-4 max(|twin|, 1) (the same code: every record and output, the worst record printed). The
 //           probe's own finite check cannot see a NaN inside the lobes (HLSL min / max return the other operand, so
 //           clamp makes it 0 or 4): the twin's finite check (std::clamp keeps NaN) and the 1e-4 bar are the proof.
+//   seams   vmf_diffuse.h's VMF_EQ5_MIN_ROUGHNESS / VMF_EQ6_MIN_ROUGHNESS bit-equal to the float of (1 - e^-alpha)^2
+//           in double at alpha 0.25 / 0.9
 //   fast    VmfLobeFast against VmfLobe at base 0.5 (design 2.3's rule): weighted rms <= 3 %, max <= 10 % (u >= 0.2)
 //   static  fxc and dxc (cs_6_5 and cs_6_9) without warnings; no indexable temp / immediate constant buffer (fxc), no
 //           alloca, wave op or half (dxc)
@@ -108,7 +110,9 @@ Angles AnglesOf(float n_dot_l, float n_dot_v, float l_dot_v) {
           .s = std::clamp(l_dot_v - (u_l * u_v), -sines, sines)};
 }
 
-// The cross section sigma(u) by the paper's alpha branches (Eqs. 4-6), as VmfLobe's float3: the branch by r.
+// The cross section sigma(u) by the paper's alpha branches (Eqs. 4-6), as VmfLobe's float3. Ours (a port departure,
+// as vmf_diffuse.hlsli): the branch by r at the seams' r, since alpha's log differs in its last bits between GPUs and
+// the CPU.
 float Sigma(float u, float alpha, float r) {
   const float a2 = alpha * alpha;
   if (r < VMF_EQ5_MIN_ROUGHNESS) {
@@ -623,10 +627,15 @@ int main(int argc, char** argv) {
   // (Eq. 5 / 6), u in [-1, 1].
   {
     std::string rows;
+    std::string constant_rows;
     bool seams_ok = true;
+    bool constants_ok = true;
     for (const float seam_alpha : {0.25f, 0.9f}) {
       const float seam_r = static_cast<float>(std::pow(1.0 - std::exp(-static_cast<double>(seam_alpha)), 2.0));
-      seams_ok = seams_ok && seam_r == ((seam_alpha == 0.25f) ? VMF_EQ5_MIN_ROUGHNESS : VMF_EQ6_MIN_ROUGHNESS);
+      const float seam_constant = ((seam_alpha == 0.25f) ? VMF_EQ5_MIN_ROUGHNESS : VMF_EQ6_MIN_ROUGHNESS);
+      constants_ok = constants_ok && std::bit_cast<uint32_t>(seam_r) == std::bit_cast<uint32_t>(seam_constant);
+      constant_rows += format(" alpha %.2f 0x%08X / 0x%08X", seam_alpha, std::bit_cast<uint32_t>(seam_r),
+                              std::bit_cast<uint32_t>(seam_constant));
       const float below = std::nextafter(seam_r, 0.f);
       double worst = 0;
       for (int step = -100; step <= 100; ++step) {
@@ -639,6 +648,8 @@ int main(int argc, char** argv) {
     }
     gate("T4 sigma across the Eq. 4 / 5 and 5 / 6 seams, absolute <= 0.02", seams_ok,
          format("max jump:%s", rows.c_str()));
+    gate("seams vmf_diffuse.h's seam r bit-equal to (1 - e^-alpha)^2 at alpha 0.25 / 0.9", constants_ok,
+         format("float of the double, header:%s", constant_rows.c_str()));
   }
 
   // The records: T3 (r 0; slider 0, rho 0, and the slider 50 % control), the T4 sweep (the fade's ramp included), the
@@ -683,7 +694,9 @@ int main(int argc, char** argv) {
   }
   const float seam_45 = static_cast<float>(std::pow(1.0 - std::exp(-0.25), 2.0));  // alpha 0.25: r 0.048929
   const float seam_56 = static_cast<float>(std::pow(1.0 - std::exp(-0.9), 2.0));   // alpha 0.9: r 0.352160
-  for (const float r : {1e-6f, seam_45, seam_56, 0.40f, 1e-12f, 1e-30f}) {
+  // Just under each seam too: the GPU then also proves the header's seam r is not below the twin's.
+  for (const float r : {1e-6f, seam_45, std::nextafter(seam_45, 0.f), seam_56, std::nextafter(seam_56, 0.f), 0.40f,
+                        1e-12f, 1e-30f}) {
     for (const float n_dot_l : sweep_cosines) {
       for (const float n_dot_v : sweep_cosines) {
         for (const float l_dot_v : {-1.f, 1.f}) {
