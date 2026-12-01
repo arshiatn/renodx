@@ -1170,6 +1170,17 @@
           (before loader lock); other threads: one WARN, unchanged. [ ] NEEDS A RUN (one plain start + quit): log line
           '... the add-on unloads here', 'Unregistered add-on' before 'Exiting', no 'still loaded' warning, no hang /
           WER 1000. [ ] key (Opus xHigh) + Sonnet High final -> merge.
+        - [~] bf6_ R-118 on bf6_1201 (pushed, NOT merged; only dlaa_helper main.cpp + rr_d3d12.hpp; helper exe ea3e9294,
+          not byte-reproducible): (a) FIXED 93f75c61c: RR destructor (NGX Shutdown1 + D3D12 device) ran inside the DLSS
+          answer (94-224 ms in logs) -> RayReconstruction12::Shutdown() on the loop (NGX not thread safe, DLSS guide
+          5.2.4), object + device destroyed on a side thread, release_idle after the answer, 2 new timing log lines.
+          (b) queued half FIXED 89f6c5ae4: rt_work.pending unbounded (harness has no Present) -> MAX_PENDING 16, then
+          inline after rt_drain. (b) fence half (+11.9 GB, only under Nsight) NOT found: leads = Nsight bookkeeping of
+          cross-process fence waits, or RR / NGX under Nsight. (c) dim texels: no clear bug -> stays with U0a / ref suite.
+          Tests tw_gpu_completion + tw_helper_lifetime PASS (WARP; neither runs the request loop). [ ] NEEDS GPU RUNS:
+          (1) HARNESS_RELEASE 4K with RR: longest answer < 25 ms (was 52-60) + removal / switching_removal / release_* /
+          leaf_storm / fg_bridge_test; (2) A32 under Nsight 3 arms (default / SERIAL / SERIAL RR off) commit peak + 5 min
+          no Nsight flat private bytes; (3) HARNESS_DUMP 0 / 288 changed vs atn-mods. [ ] key + Sonnet final -> merge.
         - [ ] u0j_ (Opus xHigh) judging U0a groups A-F + furnace-escape lead (read only).
 ## Working with ATN
 - Very short answers, short code comments. Deliver changed files as a zip in `C:\Users\arshi\Downloads` (game folder
