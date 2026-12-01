@@ -494,9 +494,17 @@ static Plugin ExpectPluginDll(const LoaderApi& api, const wchar_t* dll_path, boo
     char applied_line[96];
     std::snprintf(applied_line, sizeof(applied_line), "renodx_attila64: site %s %#x: applied%s", LABEL_WORDS[site.label],
                   site.address, ((site.kind == SITE_PATCH || site.kind == SITE_CHECK) ? " (game's bytes kept)" : ""));
-    char unwritten_line[96];
+    // A hand-made stub's site that is not written says why, in full: its row's install key 0, the builder's own key
+    // not 1, or (the game code row) no stub of its own.
+    const char* unwritten_words = "checked (check only)";
+    if (held_rows_off) {
+      unwritten_words = "skipped (OFF)";
+    } else if (site.label == LABEL_SHADOW_BUILD) {
+      unwritten_words = "checked (SpriteShadowBuild not 1)";
+    }
+    char unwritten_line[112];
     std::snprintf(unwritten_line, sizeof(unwritten_line), "renodx_attila64: site %s %#x: %s", LABEL_WORDS[site.label],
-                  site.address, (held_rows_off ? "skipped (OFF)" : "checked ("));
+                  site.address, unwritten_words);
     if (site.kind == SITE_RAW_STUB && !Logged(applied_line)) {
       Expect(Logged(unwritten_line)
                  && std::memcmp(reinterpret_cast<const void*>(uintptr_t{site.address}), site.window.data() + SITE_MARGIN,

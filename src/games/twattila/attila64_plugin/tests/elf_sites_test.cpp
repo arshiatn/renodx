@@ -172,8 +172,8 @@ int wmain(int argc, wchar_t** argv) {
                       == SITES[LABEL_MODEL_LOD_ENTRY].address
                && RIGID_ADD_PICK_RETURN > prologue.address && RIGID_ADD_PICK_RETURN < 0x33f3d69,
            "soldier parts: the pick's return address follows the rigid add's call of the model LOD site");
-    Expect(std::ranges::all_of(SOLDIER_PART_CALLERS, [&](const std::pair<uint32_t, uint32_t>& function) {
-             return *at(function.first) == 0x55 && *at(function.first + function.second - 1) == 0xc3;
+    Expect(std::ranges::all_of(SOLDIER_PART_CALLERS, [&](const PartFunction& function) {
+             return *at(function.address) == 0x55 && *at(function.address + function.bytes - 1) == 0xc3;
            }),
            "soldier parts: each part function's range starts with its push rbp and ends with its ret");
   }
@@ -181,7 +181,7 @@ int wmain(int argc, wchar_t** argv) {
   // word from two places, each right after its store of the shadow-only argument, the eighth (the second on the stack:
   // [rsp + 8] at the call, [rsp + 0x10] at the entry, where the guard reads it): 0 for a main-view sprite, 1 for a
   // shadow-only one. The builder keeps its state argument, ecx, in ebp and compares it with 3, the shadow pass, right
-  // behind the site and once more; both of its direct callers call the site.
+  // behind the site and once more; its three direct callers call the site.
   {
     uint64_t queue_word = 0;
     std::memcpy(&queue_word, at(0x3c3c190), sizeof(queue_word));
@@ -196,9 +196,10 @@ int wmain(int argc, wchar_t** argv) {
     Expect(*at(0x32d95f1) == 0x89 && *at(0x32d95f2) == 0xcd
                && std::memcmp(at(0x32d95fc), STATE_IS_SHADOW.data(), STATE_IS_SHADOW.size()) == 0
                && std::memcmp(at(0x32d9d0f), STATE_IS_SHADOW.data(), STATE_IS_SHADOW.size()) == 0
-               && *at(0x33739f9) == 0xe8 && 0x33739f9 + 5 + word_at(0x33739f9 + 1) == build
-               && *at(0x3373e19) == 0xe8 && 0x3373e19 + 5 + word_at(0x3373e19 + 1) == build,
-           "sprite shadows: the builder's state is ecx, 3 its shadow pass, and its callers call the site");
+               && std::ranges::all_of(std::array<uint32_t, 3>{0x337396a, 0x33739f9, 0x3373e19}, [&](uint32_t call) {
+                    return *at(call) == 0xe8 && call + 5 + word_at(call + 1) == build;
+                  }),
+           "sprite shadows: the builder's state is ecx, 3 its shadow pass, and its three direct callers call the site");
     Expect(std::ranges::all_of(HELD_RANGES, [](const HeldRange& range) { return HeldRangeUnchanged(range, false); }),
            "every held range of sites.h is the game's");
   }

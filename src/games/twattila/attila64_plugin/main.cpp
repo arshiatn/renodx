@@ -336,8 +336,8 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
         default:                      break;
       }
     }
-    // A hand-made stub's site belongs to its row's step after this loop, which takes its code memory after every other
-    // row's.
+    // A hand-made stub's site belongs to its row's step after this loop, which takes its code memory after this
+    // loop's rows.
     if (check.refusal == REFUSAL_NONE && site.kind == SITE_RAW_STUB) continue;
     if (check.refusal == REFUSAL_NONE && site.kind == SITE_HOOK) {
       check.refusal = ApplySite(*api, site, REPLACEMENTS[site.label], &applied_sites[index]);
@@ -383,8 +383,9 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
     std::memcpy(code.data() + rel32_offset, &displacement, sizeof(displacement));
     return trampoline::InJumpReach(jump, target);
   };
-  // The game code row, after every other row has its code memory: when the loader's page is full, only this row stays
-  // out. All of its stubs go into one piece of code memory, whole before the first site points at it, then the sites
+  // The game code row, after the loop's rows have their code memory and before the sprite shadows row's step: when
+  // the loader's page is full, only these two rows stay out. All of its stubs go into one piece of code memory, whole
+  // before the first site points at it, then the sites
   // one by one; a site that fails ends the row (the loop below takes its earlier sites out again). With the add-on's
   // value key 0 nothing is written and the row is in: its checks passed, and the key is the player's own.
   if ((block.rows_tried & RowBit(ROW_GAME_CODE)) != 0 && (block.rows_refused & RowBit(ROW_GAME_CODE)) == 0) {
@@ -474,10 +475,7 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
   if ((block.rows_tried & RowBit(ROW_SPRITE_SHADOWS)) != 0 && (block.rows_refused & RowBit(ROW_SPRITE_SHADOWS)) == 0) {
     Refusal row_refusal = REFUSAL_NONE;
     uintptr_t guards_address = 0;
-    if ((block.rows_applied & ~block.rows_refused & RowBit(ROW_UNIT_LOD)) == 0) {
-      row_refusal = REFUSAL_ROW;
-      loader->log("renodx_attila64: sprite shadows: the unit lod row is not in, the sprite shadows row stays out");
-    } else {
+    if ((block.rows_applied & ~block.rows_refused & RowBit(ROW_UNIT_LOD)) != 0) {
       auto* memory =
           static_cast<uint8_t*>(api->code_near_game((game_code::BLOCK_ALIGNMENT - 1) + game_code::SHADOW_GUARDS.size()));
       guards_address = (reinterpret_cast<uintptr_t>(memory) + (game_code::BLOCK_ALIGNMENT - 1))
@@ -501,7 +499,13 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
                                    PAGE_EXECUTE_READWRITE, &protection)
                         == FALSE) {
         row_refusal = REFUSAL_WRITE_FAILED;
+      } else if (close_error != 0) {
+        loader->log("renodx_attila64: sprite shadow guards: their code near the game stays writable (error %lu)",
+                    close_error);
       }
+    } else {
+      row_refusal = REFUSAL_ROW;
+      loader->log("renodx_attila64: sprite shadows: the unit lod row is not in, the sprite shadows row stays out");
     }
     const bool build_wanted = values_int(INI_SPRITE_SHADOW_BUILD, 0) == 1;
     for (const game_code::Guard& guard : game_code::GUARDS) {
