@@ -2,8 +2,11 @@
 # test/tw_tales_unit): each compiled with clang-cl as its header says (the add-on's generated headers from
 # build\<Game>.include: configure and build the add-on first) and run with the add-on's source folder (the shader tests
 # read it). -OutDir: where the exes are built and run (ATN's antivirus-excluded test folder, tools\tw\testbin); else
-# build\. -Tests: a subset (file names without .cpp, A,B).
-param([string]$OutDir = '', [string]$Tests = '', [string]$Game = 'expeditionsrome')
+# build\. -Tests: a subset (file names without .cpp, A,B). Each GPU test holds a shared ticket of tools/tw's GPU lock
+# (-Lock: another lock file). -Warp (or RENODX_TW_TEST_WARP=1): on WARP (CPU), no lock. -NoLock: the caller already
+# holds the GPU lock (gpu_lock.py has no re-entry: it would wait on itself).
+param([string]$OutDir = '', [string]$Tests = '', [string]$Game = 'expeditionsrome', [string]$Lock = '', [switch]$Warp,
+      [switch]$NoLock)
 $ErrorActionPreference = 'Stop'
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $source = Join-Path $repairRoot "src\games\$Game"
@@ -24,6 +27,9 @@ if (-not (Test-Path -LiteralPath $detours)) { throw "No ${detours}: build the $G
 $libraries = @('d3d11.lib', 'd3d12.lib', 'dxgi.lib', 'd3dcompiler.lib', 'user32.lib', 'advapi32.lib', 'ole32.lib', 'shell32.lib', $detours)
 $names = Get-ChildItem -LiteralPath (Join-Path $source 'tests') -Filter '*.cpp' | ForEach-Object { $_.BaseName }
 if ($Tests) { $names = $names | Where-Object { ($Tests -split ',') -contains $_ } }
+$lockModule = Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\lab\GpuLock.psm1'
+$callerWarp = $env:RENODX_TW_TEST_WARP
+$Warp = $Warp -or $env:RENODX_TW_TEST_WARP -eq '1'
 $failed = @()
 foreach ($name in $names) {
   $exe = Join-Path $testBuild "$name.exe"
@@ -31,10 +37,26 @@ foreach ($name in $names) {
       /DNOMINMAX /w @includes (Join-Path $source "tests\$name.cpp") "/Fo$testBuild\$name.obj" "/Fe$exe" /link @libraries
   if ($LASTEXITCODE -ne 0) { "COMPILE FAIL $name"; $failed += $name; continue }
   Push-Location -LiteralPath $testBuild
+  $record = $null
+  if ($Warp) {
+    $env:RENODX_TW_TEST_WARP = '1'
+  } elseif ($NoLock) {
+    "The GPU run of $name under the caller's lock (-NoLock)."
+  } elseif (Test-Path -LiteralPath $lockModule) {
+    Import-Module $lockModule -Force
+    # -SettleS 0: the settle only re-checks against takers that skip the queue; a shared correctness run need not wait.
+    $record = Enter-GpuLock -Script $PSCommandPath -Note "tw_${Game}_unit $name (GPU)" -Kind shared -SettleS 0 -Lock $Lock
+  } else {
+    "No $lockModule`: the GPU run without the lock."
+  }
   try {
     & $exe $source
     if ($LASTEXITCODE -ne 0) { "FAIL $name (exit $LASTEXITCODE)"; $failed += $name } else { "PASS $name" }
-  } finally { Pop-Location }
+  } finally {
+    if ($record) { Exit-GpuLock -Record $record -Lock $Lock }
+    $env:RENODX_TW_TEST_WARP = $callerWarp
+    Pop-Location
+  }
 }
 if ($failed) { throw "Failed: $($failed -join ', ')" }
 'All passed.'

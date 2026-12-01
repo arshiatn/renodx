@@ -2,7 +2,7 @@
  * Copyright (C) 2026 ArshiaTN
  * SPDX-License-Identifier: MIT
  *
- * Ray Tracing in the Helper's copies (ray_tracing.hpp Keep) on WARP: a traced texture at the bridge's size (the render
+ * Ray Tracing in the Helper's copies (ray_tracing.hpp Keep) on the GPU: a traced texture at the bridge's size (the render
  * pixels at its top-left) copied to the scene depth's size, then read as the lighting passes read t41 / t43 / t44
  * (rt_ambient.hlsli: by the buffer UV), gives each render pixel its own traced texel; the in-process rays' contract.
  * Control: the bridge's texture read the same way (no copy) misses them. Run by test/tw_tales_unit (after the

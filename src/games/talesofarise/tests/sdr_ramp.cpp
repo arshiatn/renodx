@@ -37,8 +37,7 @@ int wmain(int argc, wchar_t** argv) {
     if (argc < 2) throw std::runtime_error("the add-on's source folder as the first argument");
     const std::filesystem::path source = argv[1];
     ComPtr<ID3D11DeviceContext> context;
-    // WARP: its float -> UNORM conversion rounds to nearest exactly (the 10-bit bar); a GPU may use D3D's looser tolerance.
-    const auto device = warp::Device(&context, true);
+    const auto device = warp::Device(&context, /*warp=*/true);
     const auto vertex_code = warp::Compile(source / "swap_chain_proxy_vertex_shader.vs_5_x.hlsl", "vs_5_0");
     const auto pixel_code = warp::Compile(source / "swap_chain_proxy_pixel_shader.ps_5_x.hlsl", "ps_5_0");
     ComPtr<ID3D11VertexShader> vertex_shader;

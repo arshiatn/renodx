@@ -2,7 +2,7 @@
  * Copyright (C) 2026 ArshiaTN
  * SPDX-License-Identifier: MIT
  *
- * The torch shadows' traced branch on WARP: the add-on's deferred local light shader (shaders/locallight00, ps 0x038D003A,
+ * The torch shadows' traced branch on the GPU: the add-on's deferred local light shader (shaders/locallight00, ps 0x038D003A,
  * compiled from the source folder) lights one G-buffer pixel from a light 1 cm away, with the rays' lit bits at t42 / b9
  * (twattila/rt_local_lights.hlsli) and without them. Where the rays traced the light, the pixel must be exactly the game's
  * own draw at that shadow (lit: its shadow 1, blocked: 0, a ratio r: the game's at sqrt(r)), whatever the game's shadow map
