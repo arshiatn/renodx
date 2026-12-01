@@ -1,4 +1,4 @@
-// NRD's view depth from the helper's NRD inputs (dlaa_helper/rt_nrd_front.hlsl; X19, critic fa4 B1), on WARP: the shader
+// NRD's view depth from the helper's NRD inputs (dlaa_helper/rt_nrd_front.hlsl; X19, critic fa4 B1), on the GPU: the shader
 // compiled from this tree as build.ps1 compiles it, over a 16 x 9 view of a tilted ground plane from a turned camera.
 // 1. NRD_FRONT_AMBIENT (b3's camera): IN_VIEWZ = the view's z (clip.w; NRD.hlsli:20-21 "linear view space Z", NRDDescs.h
 //    IN_VIEWZ), not the camera distance positions.w holds (rt_positions.cs_5_0.hlsl). Sky texels: SKY_VIEW_Z.
@@ -24,6 +24,8 @@
 #include <map>
 #include <string>
 #include <vector>
+
+#include "../tw_device.hpp"
 
 using Microsoft::WRL::ComPtr;
 
@@ -76,12 +78,11 @@ int main(int argc, char** argv) {
   ComPtr<IDxcIncludeHandler> includes;
   CHECK(SUCCEEDED(utils->CreateDefaultIncludeHandler(&includes)));
 
-  ComPtr<IDXGIFactory4> factory;
-  CHECK(SUCCEEDED(CreateDXGIFactory1(IID_PPV_ARGS(&factory))));
-  ComPtr<IDXGIAdapter> warp;
-  CHECK(SUCCEEDED(factory->EnumWarpAdapter(IID_PPV_ARGS(&warp))));
+  // Checked: D3D12CreateDevice(nullptr) would take the default adapter.
+  const ComPtr<IDXGIAdapter1> adapter = tw_test::Adapter();
+  CHECK(adapter != nullptr);
   ComPtr<ID3D12Device> device;
-  CHECK(SUCCEEDED(D3D12CreateDevice(warp.Get(), D3D_FEATURE_LEVEL_12_0, IID_PPV_ARGS(&device))));
+  CHECK(SUCCEEDED(D3D12CreateDevice(adapter.Get(), D3D_FEATURE_LEVEL_12_0, IID_PPV_ARGS(&device))));
   ComPtr<ID3D12CommandQueue> queue;
   const D3D12_COMMAND_QUEUE_DESC queue_desc = {.Type = D3D12_COMMAND_LIST_TYPE_DIRECT};
   CHECK(SUCCEEDED(device->CreateCommandQueue(&queue_desc, IID_PPV_ARGS(&queue))));

@@ -1,5 +1,5 @@
 // The reference build's samplers (reference suite step 1, G1 / M1 / M7: src/games/twattila/dlaa_helper/rt_reference.hlsli)
-// on WARP, through samplers.hlsl: each against its own closed form, computed here in double precision.
+// on the GPU, through samplers.hlsl: each against its own closed form, computed here in double precision.
 // 1. RefRandom (pcg4d): uniform (mean, variance, 64 bins), no correlation between its dimensions, neighbouring texels or
 //    consecutive samples.
 // 2. RefConcentricDisk: the unit disk's moments from a 1024 x 1024 grid of u, equal areas (8 rings x 16 sectors: chi-square)
@@ -32,6 +32,8 @@
 #include <random>
 #include <string>
 #include <vector>
+
+#include "../tw_device.hpp"
 
 using Microsoft::WRL::ComPtr;
 
@@ -153,12 +155,11 @@ int main(int argc, char** argv) {
   ComPtr<IDxcBlob> object;
   result->GetOutput(DXC_OUT_OBJECT, IID_PPV_ARGS(&object), nullptr);
 
-  ComPtr<IDXGIFactory4> factory;
-  CHECK(SUCCEEDED(CreateDXGIFactory1(IID_PPV_ARGS(&factory))));
-  ComPtr<IDXGIAdapter> warp;
-  CHECK(SUCCEEDED(factory->EnumWarpAdapter(IID_PPV_ARGS(&warp))));
+  // Checked: D3D12CreateDevice(nullptr) would take the default adapter.
+  const ComPtr<IDXGIAdapter1> adapter = tw_test::Adapter();
+  CHECK(adapter != nullptr);
   ComPtr<ID3D12Device> device;
-  CHECK(SUCCEEDED(D3D12CreateDevice(warp.Get(), D3D_FEATURE_LEVEL_12_1, IID_PPV_ARGS(&device))));
+  CHECK(SUCCEEDED(D3D12CreateDevice(adapter.Get(), D3D_FEATURE_LEVEL_12_1, IID_PPV_ARGS(&device))));
   ComPtr<ID3D12CommandQueue> queue;
   const D3D12_COMMAND_QUEUE_DESC queue_desc = {.Type = D3D12_COMMAND_LIST_TYPE_DIRECT};
   CHECK(SUCCEEDED(device->CreateCommandQueue(&queue_desc, IID_PPV_ARGS(&queue))));

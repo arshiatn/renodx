@@ -1,4 +1,4 @@
-// Path-Traced Torch Light's RTXDI passes (PT DI step 4c, gate W4) on WARP: the helper's own rt_di_initial, rt_di_temporal,
+// Path-Traced Torch Light's RTXDI passes (PT DI step 4c, gate W4) on the GPU: the helper's own rt_di_initial, rt_di_temporal,
 // rt_di_spatial and rt_di_shade (dlaa_helper, compiled as build.ps1 compiles them: PATH_DI, PATH_REGIR, RTXDI's -I) over a
 // 64 x 64 floor of DI pixels, 8 x 8 tiles each listing its own set of the 40 lights (1 to 32 of them, in the lights'
 // order, as rt_lights' LIGHTS_DI build writes the mask's tile words and the members).
@@ -53,6 +53,8 @@
 #include <random>
 #include <string>
 #include <vector>
+
+#include "../tw_device.hpp"
 
 using Microsoft::WRL::ComPtr;
 
@@ -110,12 +112,11 @@ int main(int argc, char** argv) {
   ComPtr<IDxcIncludeHandler> includes;
   CHECK(SUCCEEDED(utils->CreateDefaultIncludeHandler(&includes)));
 
-  ComPtr<IDXGIFactory4> factory;
-  CHECK(SUCCEEDED(CreateDXGIFactory1(IID_PPV_ARGS(&factory))));
-  ComPtr<IDXGIAdapter> warp;
-  CHECK(SUCCEEDED(factory->EnumWarpAdapter(IID_PPV_ARGS(&warp))));
+  // Checked: D3D12CreateDevice(nullptr) would take the default adapter.
+  const ComPtr<IDXGIAdapter1> adapter = tw_test::Adapter();
+  CHECK(adapter != nullptr);
   ComPtr<ID3D12Device5> device;
-  CHECK(SUCCEEDED(D3D12CreateDevice(warp.Get(), D3D_FEATURE_LEVEL_12_1, IID_PPV_ARGS(&device))));
+  CHECK(SUCCEEDED(D3D12CreateDevice(adapter.Get(), D3D_FEATURE_LEVEL_12_1, IID_PPV_ARGS(&device))));
   D3D12_FEATURE_DATA_D3D12_OPTIONS5 options5 = {};
   CHECK(SUCCEEDED(device->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS5, &options5, sizeof(options5))));
   CHECK(options5.RaytracingTier >= D3D12_RAYTRACING_TIER_1_1);

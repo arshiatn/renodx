@@ -1,4 +1,4 @@
-// Rome Remastered's DLAA host (src/games/twromeremastered/dlaa.hpp) on WARP, through the module's own camera hooks and
+// Rome Remastered's DLAA host (src/games/twromeremastered/dlaa.hpp) on the GPU, through the module's own camera hooks and
 // the shaders the addon embeds (build\twromeremastered.include). The cameras are ATN's 2026-11-14 traces' (VS b5, 192
 // bytes: view rows 0-3, projection 4-7, view-projection 8-11): a battle's and the campaign's (its projection with Feral's
 // constant (-0.5 / 3840, -0.5 / 2160) in row 7).
@@ -32,6 +32,9 @@
 #include <tuple>
 #include <utility>
 #include <vector>
+
+#include "../tw_device.hpp"
+
 #include "src/games/twromeremastered/dlaa.hpp"
 #include "src/games/twromeremastered/swap_chain_format.hpp"
 #include "test/tw_particle_history/mock_reshade.hpp"
@@ -213,7 +216,7 @@ __declspec(noinline) static uint64_t __fastcall TestResize(void*, uint32_t, uint
 }
 
 int main(int argc, char** argv) {
-  REQUIRE(SUCCEEDED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, device.GetAddressOf(), nullptr,
+  REQUIRE(SUCCEEDED(D3D11CreateDevice(tw_test::Adapter().Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, device.GetAddressOf(), nullptr,
                                       context.GetAddressOf())));
   mock_device.native = device;
   auto& state = dlaa::internal::state;

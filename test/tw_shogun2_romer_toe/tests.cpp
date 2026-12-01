@@ -1,4 +1,4 @@
-// PsychoV35's toe against Vanilla below white, through the add-on's built tone mappers on WARP
+// PsychoV35's toe against Vanilla below white, through the add-on's built tone mappers on the GPU
 // (build\<game>.include\embed): Shogun 2's tonemap00 0xEF060C7C (UE4's FilmToneMap with the game's constants, its
 // grading neutral, Gamma 2.0) and Rome Remastered's t00 0xB72063D6 (Feral's Hable on the luminance, the LUT's strength 0,
 // the auto exposure's 1, no vignette, no dither). Recommended (PsychoV35 at its defaults, each game's Hue Clip: Shogun 2
@@ -29,6 +29,8 @@
 #include <string>
 #include <tuple>
 #include <vector>
+
+#include "../tw_device.hpp"
 
 namespace shogun2 {
 #include "src/games/twshogun2completeedition/shared.h"
@@ -389,7 +391,7 @@ int main(int argc, char** argv) {
     std::printf("tests <build folder>\n");
     return 2;
   }
-  if (FAILED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, device.GetAddressOf(), nullptr,
+  if (FAILED(D3D11CreateDevice(tw_test::Adapter().Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, device.GetAddressOf(), nullptr,
                                context.GetAddressOf()))) {
     return 2;
   }

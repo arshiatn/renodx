@@ -1,4 +1,4 @@
-// Rome Remastered's ray tracing host (src/games/twromeremastered/ray_tracing.hpp) on WARP, through the module's own code
+// Rome Remastered's ray tracing host (src/games/twromeremastered/ray_tracing.hpp) on the GPU, through the module's own code
 // and the shaders the addon embeds (build\twromeremastered.include), the game's own forward PBR pixel shader (ps
 // 52170167, the battle's most drawn: its DXBC from the dump, argv[1]) and the cameras and frame constants of ATN's
 // 2026-11-14 traces. tests.exe <0x52170167.ps_5_0.cso>
@@ -51,6 +51,9 @@
 #include <string>
 #include <tuple>
 #include <vector>
+
+#include "../tw_device.hpp"
+
 #include "src/games/twromeremastered/contact_shadows.hpp"
 #include "src/games/twromeremastered/ray_tracing.hpp"
 #include "test/tw_particle_history/mock_reshade.hpp"
@@ -192,7 +195,7 @@ static float Half(uint16_t value) {
 
 int main(int argc, char** argv) {
   REQUIRE(argc >= 2);
-  REQUIRE(SUCCEEDED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, device.GetAddressOf(), nullptr,
+  REQUIRE(SUCCEEDED(D3D11CreateDevice(tw_test::Adapter().Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, device.GetAddressOf(), nullptr,
                                       context.GetAddressOf())));
   mock_device.native = device;
   command_list.owner = &mock_device;

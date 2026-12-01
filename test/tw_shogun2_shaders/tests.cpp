@@ -1,4 +1,4 @@
-// Shogun 2's own ray tracing and helper-upscaler compute shaders (src/games/twshogun2completeedition) on WARP.
+// Shogun 2's own ray tracing and helper-upscaler compute shaders (src/games/twshogun2completeedition) on the GPU.
 // tests <repo root> <DLSS input capture folder>
 // 1. rt_sun (Shogun 2's own) with the 2026-11-14 data run's three sun draws (battle, sea, campaign: lighting_VS_PS,
 //    the camera, environment_PS) and synthetic harmonics against the sun shaders' ambient (TestSun).
@@ -52,6 +52,8 @@
 #include <span>
 #include <string>
 #include <vector>
+
+#include "../tw_device.hpp"
 
 // __rt_outside_view_leaf: the geometry shader rt_core streams Shogun 2's cloth and sprite soldiers out of view through.
 #include "../../src/games/twpharaohdynasties/rt_outside_view_leaf_gs.h"
@@ -3528,7 +3530,7 @@ int main(int argc, char** argv) {
     std::printf("tests <repo root> <capture folder>\n");
     return 2;
   }
-  if (FAILED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, device.GetAddressOf(), nullptr,
+  if (FAILED(D3D11CreateDevice(tw_test::Adapter().Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, device.GetAddressOf(), nullptr,
                                context.GetAddressOf()))) {
     return 2;
   }

@@ -1,4 +1,4 @@
-// The screen-space reflections' hits (twattila/ssr_march.hlsli over ffx_sssr/ffx_sssr.h, X26) on WARP. A camera 1.5 m
+// The screen-space reflections' hits (twattila/ssr_march.hlsli over ffx_sssr/ffx_sssr.h, X26) on the GPU. A camera 1.5 m
 // above a ground plane, a wall 40 m away and a box, ray-traced on the CPU into the depth (its min pyramid, t10) and the
 // normals; every ground pixel's mirror ray marched at a step cap of 8 (and 64, the game's default, for the numbers only).
 // tests.exe <repo root>
@@ -21,6 +21,8 @@
 #include <map>
 #include <string>
 #include <vector>
+
+#include "../tw_device.hpp"
 
 using Microsoft::WRL::ComPtr;
 
@@ -188,9 +190,9 @@ int main(int argc, char** argv) {
   ComPtr<ID3D11Device> device;
   ComPtr<ID3D11DeviceContext> context;
   const D3D_FEATURE_LEVEL level = D3D_FEATURE_LEVEL_11_0;
-  if (FAILED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0, &level, 1, D3D11_SDK_VERSION, device.GetAddressOf(), nullptr,
+  if (FAILED(D3D11CreateDevice(tw_test::Adapter().Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, &level, 1, D3D11_SDK_VERSION, device.GetAddressOf(), nullptr,
                                context.GetAddressOf()))) {
-    std::printf("FAIL: no WARP device\n");
+    std::printf("FAIL: no device\n");
     return 1;
   }
   const std::string root = argv[1];

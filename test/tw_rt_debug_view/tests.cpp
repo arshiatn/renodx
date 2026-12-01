@@ -1,4 +1,4 @@
-// twattila/rt_debug.cs_5_0.hlsl's Point Light Shadows view (6) on the light mask's words (rt_local_lights.hlsli), on WARP:
+// twattila/rt_debug.cs_5_0.hlsl's Point Light Shadows view (6) on the light mask's words (rt_local_lights.hlsli), on the GPU:
 // the shader compiled from the tree given. Torch and Fire Shadows from Path Tracing writes a pixel's word as its shadow ratio
 // (a float, top bit clear) or, where no ratio texel serves it, its own bits with the top bit set; rt_core.hpp's
 // DrawDebugView flags such frames (rt_debug.y bit 8).
@@ -19,6 +19,8 @@
 #include <cstring>
 #include <string>
 #include <vector>
+
+#include "../tw_device.hpp"
 
 using Microsoft::WRL::ComPtr;
 
@@ -51,7 +53,7 @@ int main(int argc, char** argv) {
   const bool old = argc > 2 && std::string(argv[2]) == "old";
   ComPtr<ID3D11Device> device;
   ComPtr<ID3D11DeviceContext> context;
-  if (FAILED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, &device, nullptr, &context))) return 1;
+  if (FAILED(D3D11CreateDevice(tw_test::Adapter().Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, &device, nullptr, &context))) return 1;
   const std::wstring path = std::wstring(argv[1], argv[1] + std::strlen(argv[1])) + L"\\src\\games\\twattila\\rt_debug.cs_5_0.hlsl";
   ComPtr<ID3DBlob> blob, errors;
   if (FAILED(D3DCompileFromFile(path.c_str(), nullptr, D3D_COMPILE_STANDARD_FILE_INCLUDE, "main", "cs_5_0", 0, 0, &blob, &errors))) {

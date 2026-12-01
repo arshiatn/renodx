@@ -1,4 +1,4 @@
-// twattila/rt_core.hpp's scene_draw hosts' masked draws (SceneCoverage; Tales of Arise's prepass), on WARP with the real
+// twattila/rt_core.hpp's scene_draw hosts' masked draws (SceneCoverage; Tales of Arise's prepass), on the GPU with the real
 // rt_core: a masked pixel shader (t0's alpha at a TEXCOORD, discarded below 0.3333, as Tales' masked prepass) bound, its
 // coverage as OnInitPipeline classifies it.
 // 1. Host::leaf_cutoff: a host with 0.333 gives its masked draws that cut-off (SceneShader::alpha_cutoff: their captures
@@ -10,7 +10,7 @@
 //    cb1[1].xy, cb1[11].zz) MASKED with that register and its components; unscaled as before. CONTROLS: a UV scaled and
 //    moved, a UV scaled by a computed value: left out, as before.
 // 3. SceneCoverage: a scaled mask stays out of the scene (as before) unless Host::mask_uv_scales; then in, with its register.
-// 4. rt_vertices on WARP: this add-on's (Tales: RT_VERTICES_UV_SCALES) against the plain build (the include before).
+// 4. rt_vertices on the GPU: this add-on's (Tales: RT_VERTICES_UV_SCALES) against the plain build (the include before).
 // 5. Capture's copy of the register from a dynamic constant buffer (as the game's) into the registers' buffer.
 // 6. With <dump folder> <masked_ps.tsv> (tools/toa/rt_tests: Tales' masked prepass shaders as 3Dmigoto dumped them, and the
 //    scanner's table of their UV registers): each mask's classification against the table.
@@ -28,6 +28,8 @@
 #include <sstream>
 #include <string>
 #include <vector>
+
+#include "../tw_device.hpp"
 
 #include "src/games/twattila/rt_core.hpp"
 
@@ -123,7 +125,7 @@ int main(int argc, char** argv) {
     return 2;
   }
   const std::string repository = argv[1];
-  CHECK(SUCCEEDED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, &device, nullptr, &context)));
+  CHECK(SUCCEEDED(D3D11CreateDevice(tw_test::Adapter().Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, &device, nullptr, &context)));
   core::PixelCoverage coverage;
   const auto masked = Bind(MASKED, &coverage);
   CHECK(masked && coverage.coverage == core::Coverage::MASKED && coverage.uv_semantic == "TEXCOORD" && coverage.uv_index == 0);
@@ -207,7 +209,7 @@ int main(int argc, char** argv) {
   std::printf("part 3: scaled mask: default host left out (as before), Host::mask_uv_scales in at cb%u[%u]; unscaled unchanged\n", in.uv_scale_slot,
               in.uv_scale_register);
 
-  // 4. rt_vertices on WARP, this add-on's (RT_VERTICES_UV_SCALES) against the plain build (the include before): 4096 clip-space
+  // 4. rt_vertices on the GPU, this add-on's (RT_VERTICES_UV_SCALES) against the plain build (the include before): 4096 clip-space
   //    vertices (identity camera), UVs 0.1 .. 1.1; scaled ranges [100, 400) x .xy, [1000, 1003) x .zz, [4000, 4096) x .xw of
   //    their registers. Expected: the plain build's output with those UVs scaled on the CPU (the same float products), bit for
   //    bit. No ranges: the plain build's bits. CONTROL: the plain build with the ranges bound leaves them unscaled.

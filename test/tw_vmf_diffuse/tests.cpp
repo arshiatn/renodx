@@ -7,7 +7,7 @@
 // against its CPU twin (below: a float port of vmf_s0.cpp's Model / SigmaEq / Coeffs / FmTerm with the x2 series, the
 // fm ramp, R clamped to [0, 4] over the clamped base, c <= 0.999 and the u_v fade), and the twin against S0's walk and
 // model. Both take their constants and S0's tables from the one src/games/twattila/vmf_diffuse.h. The header runs in
-// vmf_probe.hlsl on WARP, compiled by fxc (cs_5_0, D3D11) and dxc (cs_6_5, D3D12); dxc's cs_6_9 build is checked
+// vmf_probe.hlsl on the GPU, compiled by fxc (cs_5_0, D3D11) and dxc (cs_6_5, D3D12); dxc's cs_6_9 build is checked
 // statically only.
 // Gates (each PASS / FAIL line):
 //   erf     Abramowitz-Stegun 7.1.26 (the header's VmfErf) against std::erf: |error| <= 1e-6 on [-6, 6]
@@ -19,23 +19,23 @@
 //           0.05-0.95; Eq. 8's denominator >= 0.5 u_l u_v over u in [1e-4, 1]^2, r in (0, 0.40] (the minimum
 //           printed: 0.62); vmf_diffuse.h's beta
 //           table at S0's 80 check points (s0_points.h, from beta_check.csv) within 2e-6
-//   T3      r 0, slider 0 and rho 0: exactly 1.0f (VmfLobe and VmfLobeFast) on the twin and on both WARP builds
+//   T3      r 0, slider 0 and rho 0: exactly 1.0f (VmfLobe and VmfLobeFast) on the twin and on both GPU builds
 //   T4      the NaN / Inf sweep (u -0.3 / 0 / 1e-8 / 1e-4 / 0.03 / 0.05 / 0.08 / 0.1 / 1, l.v -1 / 1, r 1e-6 / the
 //           Eq. 4-5 and 5-6 seams / 0.40 and 1e-12 / 1e-30 past them, base 0 / 1e-5 / 0.999 / 1 / 1.5, erf at 0 / 1 /
 //           large / inf): finite, R in [0, 4], R exactly 1 at n.v <= 0 and 0 at n.l <= 0, R = 1 + (n.v / 0.1)
 //           (unfaded twin - 1) for 0 < n.v < 0.1 (the design's 0.1, within 1e-4 max(R, 1)); sigma across each seam
 //           within 0.02 absolute (s0_report 7.4) and R's jump there <= 0.03 per seam at u >= 0.2 (no blend: the
-//           coordinator's seam rule after pdr2_'s design re-check; the worst record printed); WARP against the twin
+//           coordinator's seam rule after pdr2_'s design re-check; the worst record printed); the GPU against the twin
 //           within
-//           1e-4 max(|twin|, 1) (the same code: every record and output, the worst record printed). WARP's own finite
+//           1e-4 max(|twin|, 1) (the same code: every record and output, the worst record printed). The GPU's own finite
 //           check cannot see a NaN inside the lobes (GPU min / max return the other operand, so clamp makes it 0 or 4):
 //           the twin's finite check (std::clamp keeps NaN) and the 1e-4 bar are the proof.
 //   fast    VmfLobeFast against VmfLobe at base 0.5 (design 2.3's rule): weighted rms <= 3 %, max <= 10 % (u >= 0.2)
 //   static  fxc and dxc (cs_6_5 and cs_6_9) without warnings; no indexable temp / immediate constant buffer (fxc), no
 //           alloca, wave op or half (dxc)
-// Controls (each must FAIL its gate; CONTROL lines): the preprint's series without x2 (T0w; WARP against that twin),
-// the paper's Section 5 remap and beta 0 (T2's bond albedo; WARP against those twins), no fade (T4's n.v <= 0 rule;
-// WARP against that twin), every beta + 0.001 (WARP against that twin: the bar sees a one-digit table slip), slider
+// Controls (each must FAIL its gate; CONTROL lines): the preprint's series without x2 (T0w; the GPU against that twin),
+// the paper's Section 5 remap and beta 0 (T2's bond albedo; the GPU against those twins), no fade (T4's n.v <= 0 rule;
+// the GPU against that twin), every beta + 0.001 (the GPU against that twin: the bar sees a one-digit table slip), slider
 // 50 % (T3), sigma(-u_v) - 0.001 (T2's denominator; the design's R2.2 c).
 // tests.exe <repository> <folder of dxcompiler.dll and dxil.dll>; exit 0 when every gate passes and every control
 // fails.
@@ -63,6 +63,8 @@
 #include <string>
 #include <vector>
 
+#include "../tw_device.hpp"
+
 #include "../../src/games/twattila/vmf_diffuse.h"
 #include "s0_points.h"
 
@@ -72,7 +74,7 @@ namespace {
 
 constexpr uint32_t ONE_BITS = 0x3F800000u;
 constexpr uint32_t GROUP = 64;
-constexpr double SAME_CODE = 1e-4;  // |WARP - twin| <= SAME_CODE max(|twin|, 1)
+constexpr double SAME_CODE = 1e-4;  // |GPU - twin| <= SAME_CODE max(|twin|, 1)
 constexpr double DEGREE = std::numbers::pi / 180.0;
 // The design's fade cosine (vmf_diffuse.md 2 row 8), not the header's: a slip there moves the twin too.
 constexpr float DESIGN_FADE_COSINE = 0.1f;
@@ -766,7 +768,7 @@ int main(int argc, char** argv) {
   const std::vector<ProbeOutput> twin = twin_outputs({});
   const std::vector<ProbeOutput> unfaded = twin_outputs({.fade = false});
 
-  // T3 / T4 / the fade / seams / reciprocity / erf on one build's outputs (the twin's or a WARP build's).
+  // T3 / T4 / the fade / seams / reciprocity / erf on one build's outputs (the twin's or a GPU build's).
   const auto check_build = [&](const std::string& build, const std::vector<ProbeOutput>& outputs) {
     double fade_worst = 0;
     bool t3_ok = true;
@@ -901,7 +903,7 @@ int main(int argc, char** argv) {
                    TwinLobe(u_l, 0.f, LDotV(u_l, 0.f, 0.0), half, 0.4f, {.fade = false})[0],
                    TwinLobe(u_l, 0.f, LDotV(u_l, 0.f, 0.0), half, 0.4f, {})[0]));
   }
-  // WARP against the twin (the same code: 1e-4 x max(|twin|, 1) per output), and against the controls' twins.
+  // the GPU against the twin (the same code: 1e-4 x max(|twin|, 1) per output), and against the controls' twins.
   const std::vector<std::vector<ProbeOutput>> control_twins = {
       twin_outputs({.series = 1.f}), twin_outputs({.match = AlbedoMatch::REMAP}),
       twin_outputs({.match = AlbedoMatch::NONE}), unfaded,
@@ -958,7 +960,7 @@ int main(int argc, char** argv) {
   const std::filesystem::path probe_path =
       std::filesystem::path(repository) / "test" / "tw_vmf_diffuse" / "vmf_probe.hlsl";
 
-  // fxc (cs_5_0, /O3 as the add-ons' CMake) on D3D11 WARP.
+  // fxc (cs_5_0, /O3 as the add-ons' CMake) on D3D11.
   {
     ComPtr<ID3DBlob> code;
     ComPtr<ID3DBlob> messages;
@@ -984,9 +986,12 @@ int main(int argc, char** argv) {
 
     ComPtr<ID3D11Device> device;
     ComPtr<ID3D11DeviceContext> context;
-    if (FAILED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION,
+    // WARP until R-607 wg2_ F2: on the RTX 5090 both builds (fxc / D3D11, dxc / D3D12) miss the twin: T4 against the twin
+    // max 1.01e-01 (record 1232 output 2: 0.01094 vs 0.1122 at n.l 0.03, n.v 0.1, l.v -1, r 0.0489, base 0 1e-05 1,
+    // slider 0.5; WARP 5.96e-07 / 3.40e-05, bar 1e-4) and T4 fade max 8.05e-02 (WARP 5.65e-07 / 3.18e-05).
+    if (FAILED(D3D11CreateDevice(tw_test::Adapter(/*warp=*/true).Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION,
                                  device.GetAddressOf(), nullptr, context.GetAddressOf()))) {
-      return setup_failed("no D3D11 WARP device");
+      return setup_failed("no D3D11 device");
     }
     ComPtr<ID3D11ComputeShader> shader;
     const D3D11_BUFFER_DESC input_desc = {.ByteWidth = static_cast<UINT>(inputs.size() * sizeof(ProbeInput)),
@@ -1041,10 +1046,10 @@ int main(int argc, char** argv) {
     std::vector<ProbeOutput> outputs(inputs.size());
     std::memcpy(outputs.data(), mapped.pData, outputs.size() * sizeof(ProbeOutput));
     context->Unmap(staging.Get(), 0);
-    compare_with_twin("fxc/D3D11 WARP", outputs);
+    compare_with_twin("fxc/D3D11", outputs);
   }
 
-  // dxc (-O3 as the helper's build.ps1) at cs_6_5, run on D3D12 WARP, and at cs_6_9 (the helper's OMM builds), checked
+  // dxc (-O3 as the helper's build.ps1) at cs_6_5, run on D3D12, and at cs_6_9 (the helper's OMM builds), checked
   // statically; dxil.dll first, so dxcompiler.dll signs with the copy beside it.
   {
     if (LoadLibraryA((dxc_folder + "\\dxil.dll").c_str()) == nullptr) return setup_failed("no dxil.dll");
@@ -1104,12 +1109,11 @@ int main(int argc, char** argv) {
     const ComPtr<IDxcBlob> object = compile(L"cs_6_5", "cs_6_5");
     if (object == nullptr) return setup_failed("dxc cs_6_5");
 
-    ComPtr<IDXGIFactory4> factory;
-    ComPtr<IDXGIAdapter> warp;
+    // Checked: D3D12CreateDevice(nullptr) would take the default adapter. WARP until R-607 wg2_ F2 (the D3D11 build's).
+    const ComPtr<IDXGIAdapter1> adapter = tw_test::Adapter(/*warp=*/true);
     ComPtr<ID3D12Device> device;
-    if (FAILED(CreateDXGIFactory1(IID_PPV_ARGS(&factory))) || FAILED(factory->EnumWarpAdapter(IID_PPV_ARGS(&warp)))
-        || FAILED(D3D12CreateDevice(warp.Get(), D3D_FEATURE_LEVEL_12_0, IID_PPV_ARGS(&device)))) {
-      return setup_failed("no D3D12 WARP device");
+    if (adapter == nullptr || FAILED(D3D12CreateDevice(adapter.Get(), D3D_FEATURE_LEVEL_12_0, IID_PPV_ARGS(&device)))) {
+      return setup_failed("no D3D12 device");
     }
     const std::array<D3D12_ROOT_PARAMETER, 2> parameters = {{
         {.ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV, .Descriptor = {.ShaderRegister = 0, .RegisterSpace = 0}},
@@ -1191,14 +1195,14 @@ int main(int argc, char** argv) {
     if (FAILED(queue->Signal(fence.Get(), 1)) || FAILED(fence->SetEventOnCompletion(1, nullptr))) {
       return setup_failed("D3D12 fence wait");
     }
-    if (FAILED(device->GetDeviceRemovedReason())) return setup_failed("D3D12 WARP device removed");
+    if (FAILED(device->GetDeviceRemovedReason())) return setup_failed("D3D12 device removed");
     std::vector<ProbeOutput> outputs(inputs.size());
     const D3D12_RANGE read_range = {.Begin = 0, .End = output_size};
     if (FAILED(readback->Map(0, &read_range, &mapped))) return setup_failed("D3D12 readback map");
     std::memcpy(outputs.data(), mapped, output_size);
     const D3D12_RANGE written = {.Begin = 0, .End = 0};
     readback->Unmap(0, &written);
-    compare_with_twin("dxc/D3D12 WARP", outputs);
+    compare_with_twin("dxc/D3D12", outputs);
   }
 
   const bool all_ok = gates_failed == 0 && controls_passed == 0;

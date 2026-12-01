@@ -1,4 +1,4 @@
-// PsychoV35's V35 FIT for Troy and Pharaoh on WARP, through the add-on's built tone mappers (build\<game>.include\embed):
+// PsychoV35's V35 FIT for Troy and Pharaoh on the GPU, through the add-on's built tone mappers (build\<game>.include\embed):
 // each game's t00 (Troy 0C12E608, Pharaoh 976C1C74: the ACES fit with its lift, black and mid-gray handoff) then its t01
 // hdr_to_screen (Troy 48DBD700, Pharaoh 769869A4: PsychoV35 in Rendering Mode 4), the grade neutral (post-processing
 // bypassed: the tone mapper on the raw handoff), Gamma Correction on (the 2.2 display's decode), 1000 / 203 nits. The
@@ -31,6 +31,8 @@
 #include <tuple>
 #include <utility>
 #include <vector>
+
+#include "../tw_device.hpp"
 
 namespace troy {
 #include "src/games/twtroy/shared.h"
@@ -495,7 +497,7 @@ int main(int argc, char** argv) {
     std::printf("tests <build folder>\n");
     return 2;
   }
-  if (FAILED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, device.GetAddressOf(), nullptr,
+  if (FAILED(D3D11CreateDevice(tw_test::Adapter().Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, device.GetAddressOf(), nullptr,
                                context.GetAddressOf()))) {
     return 2;
   }
