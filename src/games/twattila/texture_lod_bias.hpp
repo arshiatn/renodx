@@ -275,16 +275,14 @@ inline void OnDestroySampler(reshade::api::device* device, reshade::api::sampler
   // Do not acquire a slot lock: clone release can reenter this callback while binding slots.
 }
 
-// After the game's PSSetSamplers: its samplers recorded, and bound again as clones in the main view.
-inline void OnPushDescriptors(reshade::api::command_list* cmd_list, reshade::api::shader_stage stages,
-                              reshade::api::pipeline_layout, uint32_t, const reshade::api::descriptor_table_update& update) {
-  if (internal::tracking_devices.load(std::memory_order_relaxed) == 0u
-      || internal::addon_sampler
-      || stages != reshade::api::shader_stage::pixel
-      || update.type != reshade::api::descriptor_type::sampler || update.count == 0
-      || update.binding >= internal::SLOTS || update.count > internal::SLOTS - update.binding || !internal::Immediate(cmd_list)) {
-    return;
-  }
+namespace internal {
+
+// OnPushDescriptors' body, out of line on purpose (one call site, against docs/CXX_STYLE.md): Win64 has no
+// shrink-wrapping (LLVM ShrinkWrap.cpp, isShrinkWrapEnabled), so the lock, ComPtr array and shared_ptr in the same
+// function make every push_descriptors event pay their frame before the first test (0.22 ms/f W3P, lr14 I5).
+__declspec(noinline) inline void TrackSamplers(reshade::api::command_list* cmd_list,
+                                               const reshade::api::descriptor_table_update& update) {
+  if (!Immediate(cmd_list)) return;
   const auto* game_samplers = static_cast<const reshade::api::sampler*>(update.descriptors);
   auto state = internal::SlotsFor(cmd_list->get_device(), false);
   if (!state) return;
@@ -303,6 +301,22 @@ inline void OnPushDescriptors(reshade::api::command_list* cmd_list, reshade::api
   if (const bool biased = internal::Biased(); biased) {
     internal::BindSlots(cmd_list, update.binding, update.count, biased, state.get());
   }
+}
+
+}  // namespace internal
+
+// After the game's PSSetSamplers: its samplers recorded, and bound again as clones in the main view.
+// Call-free tests only (no frame), most selective first, then a tail call into the body.
+inline void OnPushDescriptors(reshade::api::command_list* cmd_list, reshade::api::shader_stage stages,
+                              reshade::api::pipeline_layout, uint32_t, const reshade::api::descriptor_table_update& update) {
+  if (internal::tracking_devices.load(std::memory_order_relaxed) == 0u
+      || stages != reshade::api::shader_stage::pixel
+      || update.type != reshade::api::descriptor_type::sampler || update.count == 0
+      || update.binding >= internal::SLOTS || update.count > internal::SLOTS - update.binding
+      || internal::addon_sampler) {
+    return;
+  }
+  return internal::TrackSamplers(cmd_list, update);
 }
 
 // After the viewport scaling's: the main view started or ended, every slot bound again (clones or the game's).
