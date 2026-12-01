@@ -22227,7 +22227,18 @@ heading text are in HANDOFF_ARCHIVE.md)
           (overlap check vs u0a1b_ first). M21: W3 battle-start train 2.59 s = ours, cause unproven -> Nsight GA7.
           ATN Q-A1..A8 (coord picks in chat): A1 branch now, ONE helper drop after the gates; A2 all 16 games; A3 load-time
           start later; A4 (f) to PKG-F; A5 (d') out; A6 2 Nsight traces yes; A7 FG-on read in S6; A8 cold-cache open only
-          on ATN's word. [ ] waits for F, then keys / implementers in one plan.
+          on ATN's word. ALL FIVE DONE 05:34 (A ~10 + B ~11 + C ~15 + E ~20 + F ~10 = ~$66) -> [ ] one plan for keys / implementers.
+          [x] PKG-F DONE 05:34 (~$10 of 25; api_pkgf\pkgf_design.md + pkgf_census.md): helper ~14 GB commit on W3P = start 1.3
+          + RR 1.6 + RT open / first request 8.6 + 2.1 - 1.2 + 2.2. 4,447 MiB fixed buffers at every RT open (cluster room 2,386,
+          vertex copy 512, UV / normal pools 416 each, upload heaps 400, templates 128, sets 64). 1,028 MB NRD made at every PT
+          start with RR on, freed 120 frames later (add-on asks NRD until RR's first answer, rt_core.hpp:3739-3741) = the -1.2
+          GB step. Room growth holds old + new room (2.4..~7 GB) -> fits the 42.2 GB peaks (not proven). Commit != RAM: 15.8 of
+          38.3 GB = ATN's other programs. M26 MemCompression ~0; M22 slope = game's own bytes (same with RT off). Picks: 32 GB
+          pass line = load peak <= steady + 0.5 GB, store reads <= 250, free RAM >= 3 GB; F1 no NRD before RR's first answer
+          (-1.0 GB, helper-only bug fix); F2 + F3 reserved (mapped-by-use) pools + cluster room, growth by mapping, start room
+          32,768; M01 may go first (no peak rise); 16 GB = tooltip only. Two helper builds: a = M01 + F0 + F1 + F6, b = F2 + F3 +
+          F5; no wire / add-on change. Gates GF1-GF13; 33 starts ~5 h ~44 GB. ATN Q F1..F8 (coord picks = Fable's; F7 soak
+          replay = ATN names one, else the longest).
           [x] PKG-E DONE 05:13 (~$20 of 60, both parts one session; api_pkge\pkge_design.md, pkge_s04.md, census brief,
           pkge_a64ab_patch.md, pkge_model.py): MAIN FINDING (model on LR1 / LR4 / LR3 probes): the 2nd hand-over point pays only
           at frame phase 0.35-0.65 (W3P / W3R / W3S window: -17.4 / -37.9 / -6.6 s at 0.50; -3.9 / -3.4 / -2.9 at frame end;
