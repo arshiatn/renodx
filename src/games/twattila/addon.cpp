@@ -31,6 +31,7 @@
 #include <string>
 #include <string_view>
 #include <thread>
+#include <tuple>
 #include <unordered_map>
 #include <utility>
 #include <vector>
@@ -1141,6 +1142,8 @@ tw::engine_tweaks::Option campaign_props;
 tw::engine_tweaks::Option building_detail;
 // The port's Building Model Detail Distance: the 64-bit plugin's grass draw for its callers other than the grass cells.
 tw::engine_tweaks::Option building_models;
+// The port's Soldier Part Detail Distance: the 64-bit plugin's model LOD pick for soldiers' and characters' parts.
+tw::engine_tweaks::Option soldier_parts;
 // The LOD Caller Trace button: SCALE_CALLER_TRACE for the next present's frame.
 std::atomic_bool lod_caller_trace_asked = false;
 std::vector<twattila::engine_tests::EngineTest> engine_tests;
@@ -1225,6 +1228,7 @@ enum class PluginRow : uint8_t {
   PARALLEL_EFFECTS = twattila::attila64_plugin::ROW_PARALLEL_EFFECTS,
   BATTLE_STEP = twattila::attila64_plugin::ROW_BATTLE_STEP,
   CONTACT_SPLIT = twattila::attila64_plugin::ROW_CONTACT_SPLIT,
+  SOLDIER_PARTS = twattila::attila64_plugin::ROW_SOLDIER_PARTS,
   TWEAKS = 0xFE,
   NONE = 0xFF,
 };
@@ -1237,7 +1241,7 @@ struct GameCodeRow {
   PluginRow plugin_row = PluginRow::NONE;
 };
 
-constexpr std::array<GameCodeRow, 44> GAME_CODE_ROWS = {{
+constexpr std::array<GameCodeRow, 45> GAME_CODE_ROWS = {{
     {.match = "GraphicsUnitDetailSmall", .plugin_row = PluginRow::UNIT_LOD},
     {.match = "GraphicsUnitDetailMedium", .plugin_row = PluginRow::UNIT_LOD},
     {.match = "GraphicsUnitDetailLarge", .plugin_row = PluginRow::UNIT_LOD},
@@ -1249,6 +1253,8 @@ constexpr std::array<GameCodeRow, 44> GAME_CODE_ROWS = {{
     {.match = "GraphicsUnitVariety", .plugin_row = PluginRow::UNIT_LOD},
     {.match = "GraphicsFootstepEffects", .plugin_row = PluginRow::UNIT_LOD},
     {.match = "GraphicsObjectDetail", .plugin_row = PluginRow::MODEL_DETAIL},
+    // The port's only: the plugin offers it only with the model detail row (its hook applies the scale).
+    {.match = "GraphicsSoldierPartDetail", .plugin_row = PluginRow::SOLDIER_PARTS},
     {.match = "GraphicsBuildingDetail", .plugin_row = PluginRow::TWEAKS},
     {.match = "GraphicsCampaignDetail", .plugin_row = PluginRow::CAMPAIGN_TREES},
     {.match = "GraphicsCampaignPlants", .plugin_row = PluginRow::TWEAKS},
@@ -2441,6 +2447,11 @@ void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchain* swap
       scales[15] = footstep_effects.scale;
       scales[16] = (twattila::rt_scene::CastersSkipped() ? 0.f : 1.f);
       scales[plugin::SCALE_MODEL_DETAIL] = 1.f / (object_detail.scale * object_detail.scale);
+      // Soldier Part Detail Distance (pkgb 4.4: the soldier parts' keys x 1 / it squared) only while it differs from
+      // Model Detail Distance: at equal rows the slot stays neutral (the parts follow Model Detail, today's picture).
+      if (soldier_parts.scale != object_detail.scale) {
+        scales[plugin::SCALE_SOLDIER_PARTS] = 1.f / (soldier_parts.scale * soldier_parts.scale);
+      }
       // Campaign Tree Detail's hook (graphics_hooks.hpp Update: the distances squared) only while its engine value is
       // found and kept too (above): its row shows with both, so nothing applies while the player cannot see it.
       if (OptionValuesFound(campaign_trees)) {
@@ -2720,6 +2731,7 @@ void ConfigureAddon() {
       {"GraphicsSpriteSize", 20.f},
       {"GraphicsShadowMapSize", 0.f},
       {"GraphicsObjectDetail", 1.f},
+      {"GraphicsSoldierPartDetail", 1.f},
       {"GraphicsBuildingDetail", 1.f},
       {"GraphicsCampaignDetail", 1.f},
       {"GraphicsGrassDistance", 1.f},
@@ -3276,6 +3288,14 @@ void ConfigureAddon() {
                                   "Buildings, props, siege pieces and ground decals keep their detailed models\n"
                                   "farther away, in battles and on the campaign map. Higher: heavier.",
                                   4.f));
+    // pkgb 4.5 (B1): its default is Model Detail Distance's, today's look (the parts followed it); lower only after
+    // gate GB13 and ATN's eye.
+    settings.insert(
+        std::next(std::ranges::find(settings, "GraphicsObjectDetail", &renodx::utils::settings::Setting::key)),
+        tw::engine_tweaks::Slider(&soldier_parts, "GraphicsSoldierPartDetail", "Soldier Part Detail Distance",
+                                  "Soldiers' and characters' shields, weapons and helmets keep their detailed\n"
+                                  "versions farther away, in battles and on the campaign map. Higher: heavier.",
+                                  8.f));
   }
 
   // Appended Settings (Graphics 2 of 2's tests): one section per kind, an empty line after each.
@@ -4119,8 +4139,8 @@ bool AttachAddon() {
   // and the rows hidden now (a value saved earlier would stay on unseen). The 64-bit port has its own key,
   // Attila64SettingsRevision (32-bit never reads it): 1, the 64-bit port's first revision, Fewer Constant Uploads, on there
   // by default. 2, the 11-28 batch's defaults: Effects on All Cores Automatic, Keep Render Core Free on. 3, Building
-  // Model Detail Distance's start value copied from Grass Detail Distance (below). A later port default change takes the
-  // next number.
+  // Model Detail Distance's start value copied from Grass Detail Distance (below). 4, Soldier Part Detail Distance's from
+  // Model Detail Distance (below). A later port default change takes the next number.
   twattila::graphics_page::ClearSavedRows(1, {"RayTracingDenoiser", "ScreenSpaceShadowsBannerLight", "ScreenSpaceShadowsColoured"});
   twattila::graphics_page::ClearSavedRows(2, {"DrawRecordingStage", "DrawRecordingDepthA", "DrawRecordingColourA", "DrawRecordingDepthB",
                                               "DrawRecordingColourB", "DrawRecordingFamilies", "AnimationRowsWorkers", "ParallelInstanceFill",
@@ -4130,23 +4150,29 @@ bool AttachAddon() {
     twattila::graphics_page::ClearSavedRows(2, {"EffectsOnAllCores", "KeepRenderCoreFree"}, "Attila64SettingsRevision");
     // 3, Building Model Detail Distance (pkgb 4.5, B2): the buildings' LODs followed Grass Detail Distance until now, so
     // a preset's saved Grass Detail Distance is copied into the new row once (a value saved for the row itself stays):
-    // nobody's picture changes on update.
+    // nobody's picture changes on update. 4, Soldier Part Detail Distance the same way from Model Detail Distance.
     const std::string& global = renodx::utils::settings::global_name;
-    if (int saved = 0;
-        !reshade::get_config_value(nullptr, global.c_str(), "Attila64SettingsRevision", saved) || saved < 3) {
-      for (const char* suffix : {"-preset1", "-preset2", "-preset3"}) {
-        const std::string preset = global + suffix;
-        std::array<char, 32> grass = {};
-        size_t grass_size = grass.size();
-        size_t building_size = 0;
-        if (reshade::get_config_value(nullptr, preset.c_str(), "GraphicsGrassDistance", grass.data(), &grass_size)
-            && !reshade::get_config_value(nullptr, preset.c_str(), "GraphicsBuildingModelDetail", nullptr,
-                                          &building_size)) {
-          reshade::set_config_value(nullptr, preset.c_str(), "GraphicsBuildingModelDetail",
-                                    static_cast<const char*>(grass.data()));
+    // A missing or unreadable key leaves saved at 0 (from_chars writes nothing on failure): every copy runs.
+    int saved = 0;
+    reshade::get_config_value(nullptr, global.c_str(), "Attila64SettingsRevision", saved);
+    if (saved < 4) {
+      for (const auto& [revision, source_key, row_key] : {
+               std::tuple{3, "GraphicsGrassDistance", "GraphicsBuildingModelDetail"},
+               std::tuple{4, "GraphicsObjectDetail", "GraphicsSoldierPartDetail"},
+           }) {
+        if (saved >= revision) continue;
+        for (const char* suffix : {"-preset1", "-preset2", "-preset3"}) {
+          const std::string preset = global + suffix;
+          std::array<char, 32> source = {};
+          size_t source_size = source.size();
+          size_t row_size = 0;
+          if (reshade::get_config_value(nullptr, preset.c_str(), source_key, source.data(), &source_size)
+              && !reshade::get_config_value(nullptr, preset.c_str(), row_key, nullptr, &row_size)) {
+            reshade::set_config_value(nullptr, preset.c_str(), row_key, static_cast<const char*>(source.data()));
+          }
         }
       }
-      reshade::set_config_value(nullptr, global.c_str(), "Attila64SettingsRevision", 3);
+      reshade::set_config_value(nullptr, global.c_str(), "Attila64SettingsRevision", 4);
     }
   }
 
