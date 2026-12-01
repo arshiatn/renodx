@@ -21829,6 +21829,16 @@ heading text are in HANDOFF_ARCHIVE.md)
           4.47 (-> lr14_ / lr11_). (5) NEW present-time Flush in SHARED src\mods\swapchain_v1.hpp:1333-1336 (0.06-0.14) = same
           as lr14_ item 7 -> skipping on D3D11 touches a shared upstream file -> [ ] ATN OK needed. (6) NEW dx_tex_update driver
           copy every frame ~0.2 (-> lr13_). (7) NEW Steam overlay present hook ~0.1 (settings). 6 NEW, 3 known.
+          lr04_ DONE 03:0x (lastridenalysis\lr04_heap.md; LR1 / LR4 / LR3 / LR2): H1 game per-thread arena locked ~4 KB page
+          refill: main ~2.0 / 1.7 / 0 / 1.2 (seen + hidden est.), tasks 19.8 / 16.9 / 0.2 / 10.6 (lock 64 % vs 1 % for the game's
+          large-page family); H2 unlocked entries main 0.5 / 0.6; FCA A / A2 RE-OPENED (64-bit map's MOOT wrong for maxed W3):
+          fix A1-64 bigger arena pages (16 -> 64 KB) plugin patch, main -0.6..-1.4 LR1, tasks -8..-12; risk medium-high (a missed
+          page-size user = corruption). H3 NEW Sol's pthread_getspecific shim (TlsGetValue every call) main 0.27 / 0.51, tasks
+          3.7 / 4.8 -> [ ] ATN: under the ETLS drop or not? H4 mimalloc (PerfFix author note). H5 main mutex sleep 0.89 LR1.
+          TOOLING: tbl2_tables.py:39-40 counts every perffix! frame as heap -> T5 heap ~2x too high (~7x LR2 main) -> [ ] fix +
+          re-run T5 (with pmd_'s T8 re-run). perffix!0x5000 = likely PerfFix's part cull (tasks 19.3, main 1.5; = lr11_ RVA
+          0x5000); perffix!0x7000 = PerfFix's Present hook (LR2 10.1 = GPU-bound wait). LR2 (PT, 12 sets) ready ~0.05 -> LR1's
+          0.83 goes with the 14 sets, not PT. 3 NEW, 2 known.
           lr06_ DONE 01:1x (lastride\analysis\lr06_locks_waits.md; ms/f LR1 / LR4 / LR3, ETW cost out, LR2 none): (1) main waits
           on one task thread's sort (Sol's fast_sort_range) 1.76 / 5.38 / 0 = PK4-64 reopen rule MET: parallel radix + main
           helps (ips2ra), est. -1.1..-1.3 LR1 / -3.2..-4.0 LR4. (2) main herd wake posts 2.05 / 2.63 / 0.76 (880-1275 wakes/f)
