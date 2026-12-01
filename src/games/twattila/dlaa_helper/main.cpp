@@ -1202,8 +1202,8 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     }
   }
   auto refused_tried = std::chrono::steady_clock::now();
-  // PKG-F F1: whether this set had an upscale request yet (DLSS's or Ray Reconstruction's), and NRD's held line said.
-  bool set_upscaled = false;
+  // PKG-F F1: this set's first traced frame (UINT32_MAX: none yet), and NRD's held line said.
+  uint32_t first_traced_frame = UINT32_MAX;
   bool nrd_held_said = false;
   uint32_t exit_code = twattila::dlaa_bridge::HELPER_EXIT_DONE;
   DWORD woken = WAIT_OBJECT_0;
@@ -1306,7 +1306,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
       upscaler_tried = false;
       upscaler_open = false;
       reconstruction_open = false;
-      set_upscaled = false;
+      first_traced_frame = UINT32_MAX;
       nrd_held_said = false;
       const bool opens_reconstruction = reconstruction_wanted() && !reconstruction_idle;
       const bool opens_scene = scene_wanted() && !scene_idle;
@@ -1399,10 +1399,9 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     }
     bool evaluated = false;
     bool answered = false;
-    const bool upscale_request = !(version >= 5 && shared->fg_request != 0) && !(version >= 4 && shared->rt_request != 0);
     // The upscaler's request when it changes (one line, never a frame's): which one, its preset by NVIDIA's number (11 K, 12 L,
     // 13 M; Ray Reconstruction's own), the sizes. A run's log then says what Auto chose.
-    if (fence && shared->color != 0 && upscale_request) {
+    if (fence && shared->color != 0 && !(version >= 5 && shared->fg_request != 0) && !(version >= 4 && shared->rt_request != 0)) {
       const bool reconstructs = shared->ray_reconstruction != 0;
       const std::array<uint32_t, 7> asked = {(version >= 22 ? shared->upscaler : 0u), (reconstructs ? 1u : 0u),
                                              (reconstructs ? shared->ray_reconstruction_preset : shared->preset),
@@ -1454,16 +1453,20 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
       }
       // PKG-F F1, a bug fix (ours: our own flags' timing, pkgf_design F1; rt_core.hpp:3845-3846 asks for NRD while
       // bridge.reconstructing is false, which only Ray Reconstruction's first answer turns true): with Ray Reconstruction
-      // open for this set and no upscale request of the set yet, a request without RT_RECONSTRUCTED makes no NRD (1.0 GB
-      // and ~40 ms at 4K, released unused 120 frames later: pkgf_census T1). Its NRD asks are cleared here, as the paused
-      // options' above, so the built-in ways serve it as NRD refused would, but without rt_nrd_off: NoteNrd sets it only
-      // where NRD was asked and clears it only where NRD ran, so under Ray Reconstruction it would stay set for the set.
+      // open for this set, the set's first traced frame (its trace, Light Bounce and reflections, before the frame's
+      // upscale: Ray Reconstruction's first answer) makes no NRD where it has no RT_RECONSTRUCTED (1.0 GB and ~40 ms at
+      // 4K, released unused 120 frames later: pkgf_census T1). Its NRD asks are cleared here, as the paused options'
+      // above, so the built-in ways serve it as NRD refused would, but without rt_nrd_off: NoteNrd sets it only where NRD
+      // was asked and clears it only where NRD ran, so under Ray Reconstruction it would stay set for the set.
       // DEVIATION from the design's `shared->ray_reconstruction != 0`: the addon writes that with its upscale request only
-      // (dlaa_bridge.hpp Evaluate), after the frame's traces, so a new helper's first traced frame (T1's) reads 0; "no
-      // upscale yet" is used instead. Its cost: a set with Ray Reconstruction's guides but without it (Path Tracing,
-      // reflections or specular occlusion on) and Denoiser NRD has its first traced frame on the built-in ways and NRD made
-      // a frame later. A Ray Reconstruction that did not open leaves reconstruction_open false: NRD as before.
-      if (reconstruction_open && !set_upscaled && (shared->rt_flags & twattila::dlaa_bridge::RT_RECONSTRUCTED) == 0) {
+      // (dlaa_bridge.hpp Evaluate), after the frame's traces, so a new helper's first traced frame (T1's) reads 0; the
+      // set's first traced frame is used instead. Its cost: a set with Ray Reconstruction's guides but without it (Path
+      // Tracing, reflections or specular occlusion on) and Denoiser NRD has that one frame on the built-in ways and NRD
+      // made a frame later. A Ray Reconstruction that did not open leaves reconstruction_open false: NRD as before.
+      if (shared->rt_request == 1 && first_traced_frame == UINT32_MAX) {
+        first_traced_frame = shared->rt_frame;
+      }
+      if (reconstruction_open && shared->rt_frame == first_traced_frame && (shared->rt_flags & twattila::dlaa_bridge::RT_RECONSTRUCTED) == 0) {
         uint32_t held = 0;
         if (shared->rt_request == 1) {
           held = shared->rt_flags & twattila::dlaa_bridge::RT_NRD;
@@ -1473,7 +1476,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
           shared->rt_path_flags &= ~twattila::dlaa_bridge::RT_PATH_NRD;
         }
         if (held != 0 && !std::exchange(nrd_held_said, true)) {
-          LogWithTime("[TW ray tracing] NRD waits for this set's first upscale (Ray Reconstruction may answer it): the built-in ways until then.");
+          LogWithTime("[TW ray tracing] NRD not made for this set's first traced frame (before Ray Reconstruction's first answer): the built-in ways there.");
         }
       }
       bool queued = false;
@@ -1620,9 +1623,6 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
       }
       context4->Signal(fence.Get(), shared->value + 1);
       context->Flush();
-    }
-    if (upscale_request && fence) {
-      set_upscaled = true;
     }
     if (!answered) {
       shared->evaluated = (evaluated ? 1 : 0);
