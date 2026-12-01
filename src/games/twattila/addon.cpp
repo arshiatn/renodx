@@ -3288,8 +3288,8 @@ void ConfigureAddon() {
                                   "Buildings, props, siege pieces and ground decals keep their detailed models\n"
                                   "farther away, in battles and on the campaign map. Higher: heavier.",
                                   4.f));
-    // pkgb 4.5 (B1): its default is Model Detail Distance's, today's look (the parts followed it); lower only after
-    // gate GB13 and ATN's eye.
+    // pkgb 4.5 (B1): its default is Model Detail Distance's, today's look (the parts followed it); it changes only
+    // after gate GB13 and ATN's eye.
     settings.insert(
         std::next(std::ranges::find(settings, "GraphicsObjectDetail", &renodx::utils::settings::Setting::key)),
         tw::engine_tweaks::Slider(&soldier_parts, "GraphicsSoldierPartDetail", "Soldier Part Detail Distance",
@@ -4152,10 +4152,8 @@ bool AttachAddon() {
     // a preset's saved Grass Detail Distance is copied into the new row once (a value saved for the row itself stays):
     // nobody's picture changes on update. 4, Soldier Part Detail Distance the same way from Model Detail Distance.
     const std::string& global = renodx::utils::settings::global_name;
-    // A missing or unreadable key leaves saved at 0 (from_chars writes nothing on failure): every copy runs.
-    int saved = 0;
-    reshade::get_config_value(nullptr, global.c_str(), "Attila64SettingsRevision", saved);
-    if (saved < 4) {
+    if (int saved = 0;
+        !reshade::get_config_value(nullptr, global.c_str(), "Attila64SettingsRevision", saved) || saved < 4) {
       for (const auto& [revision, source_key, row_key] : {
                std::tuple{3, "GraphicsGrassDistance", "GraphicsBuildingModelDetail"},
                std::tuple{4, "GraphicsObjectDetail", "GraphicsSoldierPartDetail"},
