@@ -22284,8 +22284,13 @@ heading text are in HANDOFF_ARCHIVE.md)
           parallel_effects=on or ATTILA_PARALLEL_VFX=1 tries all cores)'; a64_ab $SOL_VFX_OFF :651 exact match) -> P2 INVALID
           on base / w3lrrec / d1lrrec; (2) probe '162 patches applied, 1 skipped: 4bf0268' on a54886e0 vs '163, 0 skipped'.
           Also: golden n/a (new build -> determinism re-baseline, known). Base start 69.6 fps med 13.68 ms (information).
-          [ ] nbf_ (Opus High) sha-gated a64_ab patch (both texts accepted; 4bf0268 finding (a) per-exe count / (b) stop) +
-          re-analysis of steps 2-4 if possible -> resume -From 2 or 5.
+          [x] nbf_ DONE: a64_ab b66e481b -> b8fc051e (backup .bak_nbf_20261201, parse 0 errors): $SOL_VFX_OFF = both texts
+          (whole-line match); plan-time P2 refusal for parallel_effects= in a non-parallel kind's Settings; analyze_d0.py
+          SOL_ONE_BY_ONE tuple (178396f7, backup). 4bf0268 = SDL_SemPost GOT slot, skipped by the probe's N2 rule in ALL 83
+          probe starts since 11-25 (never 163) -> $PROBE_KNOWN_SKIPS note, any other skip stays a PROBLEM; probe PROBLEM never
+          invalidated a start (d1lrrec was P2 only). Re-analysis: steps 2-4 VALID (base, w3lrrec, d1lrrec). Left: d1lrrec 'dump
+          base=-1' (D1's W1 4000 < Sol's N 5488; old exe same; report only). Dry run 34 / 34 exit 0.
+          [ ] B0 RESUMED ~06:3x with -From 5 (log coord_\nb_bench_b2_1201b.txt).
           [x] pec2_ CT (part B) DONE ~18 min (api_pkgec\pkge_census_ct.md; work\*.pkl 623 MB = delete offer after verdicts):
           B1 hand-over at frame top (check phase 0.002-0.008, create 0.05-0.2); soldier / entity draw block at phase 0.40-0.90
           on W3P / W3R -> if it reads the sync state the safe point is LATE (E; static A5 decides). B2 span = per-tick display
