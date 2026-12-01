@@ -22096,6 +22096,18 @@ heading text are in HANDOFF_ARCHIVE.md)
           u0_plan.py pinned + plan.tsv sha checked; metrics after lock release; F_new repeated. Rules shas u0_verdict 8348eb10,
           k_table 63d83724, u0_plan a04c6d09. Self-tests 37 / 11 / 17. Dry runs refuse on harness drift (w10c 5DAC633E on disk vs
           B497EA8C pinned) -> re-pin after u0a1b_'s final shas. Asked u0a1b_ for HARNESS_RR_JITTER_TOLD=0 / snapped (info arms).
+          [x] u0a1b_ round 3 DONE (stopped before U2 as told): 7558185ae on u0a1_1201. MUST A k2sunh RT_EXTRA_TRACE_FLAGS=256
+          in K_SCENES (K files byte-equal); MUST B FP16 expected (k1h_ctl 0.970215, k1h7 ctl 1.03125); MUST C rebuilt + re-pinned;
+          WARP smoke IMPOSSIBLE (10.9 s / request > 5 s fence; test build hits the 20 s bridge wait) -> group F runs each scene's
+          k0 first + smoke_check.py, rest of F skipped if it fails. k_judge3 A796A42C judges every K scene (binding UNJUDGED
+          exit 5, refusals exit 6, selftest 8 / 8). Failed seed = same seed once, then UNJUDGED. 3066da72 recovered. U1
+          outcome table + census cap expectations pre-registered; u1_lost.py; e7pold on 027BAB89 added. Groups C / F use
+          c6 names K_<scene>(_ctl)_k<i>, ctl seeds 100+i. No-fault RR twins. HARNESS_RR_JITTER_TOLD=0 / snapped in w10c.
+          Shas: w10c 190E1688, helper ref + probe E3F0AE0E, cf893e33a ref build B5E41592, kfiles_pin 3D10D130, job
+          AC217976 (151 runs, ~40 GPU min, <= 22 GB on D:; -Groups / -Only / -List). U2 plan in handback (recording_mode.hpp
+          + patch_u2.py; proof via PlayRecording digests; 4-8 h + 1-2 h + ~1 h) -> fresh step AFTER the bench.
+          Delete offers after verdicts: run_ref2\, helper_ref2\, helper_ref3_warp\, run_warp3\, warp_out\s3_*.
+          u0a2b_ RESUMED: re-pin to round 3 shas + wire jitter_told info arms.
           [x] u0a2b_ DONE (~30 min CPU, scratch\u0a2b_\handback.md; u0a2_ unchanged): all 9 items. MUST 11 iq_spatial v2 fresh
           seeds 9000-9007 4K PASS 79 / 79 (pinned b10129fd first; max z 2.36, no RESOLUTION clause needed). MUST 5 domain_check
           w10 replica HOLDS 0 ulp D1 / D2 / D3 on grey + 8 saturated ramps; round-1 replica 10-62 % off (control). MUST 6 one
