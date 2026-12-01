@@ -22159,6 +22159,17 @@ heading text are in HANDOFF_ARCHIVE.md)
           run_pkg_a54886e0201b2a2d attila64.exe); reminder: I may add rules myself, then the app must restart (memory
           updated). ATN STARTED the 5 Fable package jobs (-Jobs pkga,pkgb,pkgc,pkge,pkgf, sequential). Coord: watcher on
           D:\RenoDX_api\api_pkg*\api_final_* -> read + log when all five are done (no 'Fable done' needed from ATN).
+          [x] PKG-A DONE 03:12 (~$10 of 20; D:\RenoDX_api\api_pkga\pkga_design.md + pkga_handback.md): M01 = warm RR + RT at
+          the helper's start, side by side, helper only (no wire bump, no add-on rebuild; all 16 bridge games with the next
+          helper). Expected first-request block W3P 3.17-3.21 s -> <= 0.1 s, D1P 3.09-3.16 -> 0.1-0.7 s, later battles /
+          alt-tab ~3.0 -> ~1.7-2.1 s. Memory: +10.0..11.2 GB commit 1.4-3.3 s earlier, peak not raised (37.6-39.0 GB);
+          'load peak 42.2 GB' = the recorder shot, not the load. Gates GA1-GA11; steps S1 log lines (Medium), S2 main.cpp
+          (High), S4 tests, S5 key, S6 Sonnet, S7 T12 line in battle_core.hpp (after R02 merge = now), S8 runner patch,
+          S9 gate runs (~80 min starts, 25 GPU min, 2 Nsight). Writes dlaa_helper\main.cpp + rr_ / rt_d3d12.hpp log lines
+          (overlap check vs u0a1b_ first). M21: W3 battle-start train 2.59 s = ours, cause unproven -> Nsight GA7.
+          ATN Q-A1..A8 (coord picks in chat): A1 branch now, ONE helper drop after the gates; A2 all 16 games; A3 load-time
+          start later; A4 (f) to PKG-F; A5 (d') out; A6 2 Nsight traces yes; A7 FG-on read in S6; A8 cold-cache open only
+          on ATN's word. [ ] waits for B / C / E / F, then keys / implementers in one plan.
           Clean runs: the new-pair bench (nb_bench.ps1 -Rows b2) starts AFTER the Fable jobs finish (their python table
           queries + CLI share the CPU); pass / fail jobs (R02 gate) may run beside them.
           ATN asks: a Sol-like licence for our work? -> coord answer in chat (MIT parts stay MIT; new ATN-only parts can
