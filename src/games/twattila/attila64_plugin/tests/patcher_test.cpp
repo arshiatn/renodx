@@ -226,6 +226,27 @@ inline constexpr std::array<uint8_t, 46> MODEL_LOD_TAIL = {
     0xc3,                                                  // ret
 };
 
+// The rigid model add, for the soldier parts row, from the game's own bytes (pkgbc_parts.md B6). The first check
+// site's window is its entry: six pushes (the site), sub rsp 0x3d8, mov rbp, r9, mov r14, r8, mov rbx, rcx. The second
+// one's holds mov edi, ebp (its REX byte is in front of the window), movaps xmm0, xmm1, the call of the model LOD
+// pick, mov rdx, rax, test rdx, rdx, je to the epilogue (the site), mov dword [rsp + 0x250], 1.0f, xorps xmm0, xmm0
+// and the first two bytes of a movups. Between the windows the fake jumps from the entry's end to the game's own
+// lea rsi, [rsp + 0x288] in front of the second window; behind it the movups ends as [rsp] and a jump leads to the
+// game's own epilogue. So: the sixth argument is the pick's entry, the second float its distance, the result the pick's.
+inline constexpr uintptr_t RIGID_ADD_PICK_ARGUMENTS = 0x33f2c9f;
+inline constexpr std::array<uint8_t, 9> RIGID_ADD_PICK_ARGUMENT_BYTES = {
+    0x48, 0x8d, 0xb4, 0x24, 0x88, 0x02, 0x00, 0x00,        // lea rsi, [rsp + 0x288]
+    0x48,                                                  // the REX byte of mov rdi, rbp
+};
+inline constexpr uintptr_t RIGID_ADD_EPILOGUE = 0x33f3d69;
+inline constexpr std::array<uint8_t, 18> RIGID_ADD_EPILOGUE_BYTES = {
+    0x48, 0x81, 0xc4, 0xd8, 0x03, 0x00, 0x00,              // add rsp, 0x3d8
+    0x5b, 0x41, 0x5c, 0x41, 0x5d, 0x41, 0x5e, 0x41, 0x5f, 0x5d,  // pop rbx / r12 / r13 / r14 / r15 / rbp
+    0xc3,                                                  // ret
+};
+using RigidAddFn = void* (ATTILA64_GAME_CALL*)(uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t, void* entry,
+                                               float unused, float distance_squared);
+
 // Grass update: push rbp / r15 / r14 (the site), then push r13 / r12 / rbx, sub rsp 0xa8, mov rbx, rdi and the first
 // byte of cmp byte [rbx + 0x28], 0 (the window). The tail stores what the scrub holds when the game's update starts.
 inline constexpr std::array<uint8_t, 68> GRASS_UPDATE_TAIL = {
@@ -429,11 +450,11 @@ inline constexpr uint32_t HOOK_SITE_COUNT = [] {
   }
   return count;
 }();
-// The sites outside the shadow row: the hooks and the mid-function site.
-inline constexpr uint32_t JUMP_SITE_COUNT = [] {
+// The fake game's sites outside the shadow row: the hooks, the mid-function site and the check sites.
+inline constexpr uint32_t REST_SITE_COUNT = [] {
   uint32_t count = 0;
   for (const Site& site : SITES) {
-    count += (site.kind == SITE_HOOK || site.kind == SITE_MID) ? 1 : 0;
+    count += (site.kind == SITE_HOOK || site.kind == SITE_MID || site.kind == SITE_CHECK) ? 1 : 0;
   }
   return count;
 }();
@@ -499,6 +520,20 @@ int wmain(int argc, wchar_t** argv) {
     const Site& model_lod_site = SITES[LABEL_MODEL_LOD_ENTRY];
     std::memcpy(at(model_lod_site.address + model_lod_site.length + SITE_MARGIN), MODEL_LOD_TAIL.data(),
                 MODEL_LOD_TAIL.size());
+    const auto write_jump = [&](uintptr_t address, uintptr_t target) {
+      *at(address) = 0xe9;
+      const auto displacement = static_cast<uint32_t>(target - (address + 5));
+      std::memcpy(at(address + 1), &displacement, sizeof(displacement));
+    };
+    const Site& parts_prologue = SITES[LABEL_PARTS_PROLOGUE];
+    const Site& parts_call = SITES[LABEL_PARTS_CALL];
+    const uintptr_t parts_call_end = parts_call.address + parts_call.length + SITE_MARGIN;
+    write_jump(parts_prologue.address + parts_prologue.length + SITE_MARGIN, RIGID_ADD_PICK_ARGUMENTS);
+    std::memcpy(at(RIGID_ADD_PICK_ARGUMENTS), RIGID_ADD_PICK_ARGUMENT_BYTES.data(), RIGID_ADD_PICK_ARGUMENT_BYTES.size());
+    *at(parts_call_end) = 0x04;  // the movups' ModRM and SIB: [rsp]
+    *at(parts_call_end + 1) = 0x24;
+    write_jump(parts_call_end + 2, RIGID_ADD_EPILOGUE);
+    std::memcpy(at(RIGID_ADD_EPILOGUE), RIGID_ADD_EPILOGUE_BYTES.data(), RIGID_ADD_EPILOGUE_BYTES.size());
     WriteCaller(REST_PACK_RETURN - 5, SITES[LABEL_PACK_ENTRY].address);
     WriteCaller(UNIT_LOD_CALL, unit_lod_site.address);
     WriteCaller(MODEL_LOD_CALL, model_lod_site.address);
@@ -662,10 +697,11 @@ int wmain(int argc, wchar_t** argv) {
       Expect((site.kind == SITE_PATCH) == (site.row == ROW_SHADOW_MAP), "kinds: the shadow row's sites are the patches");
       shadow_sites += (site.row == ROW_SHADOW_MAP) ? 1 : 0;
     }
-    Expect(shadow_sites == 7 && SITES[LABEL_SPRITE_DISTANCE].kind == SITE_MID && JUMP_SITE_COUNT == HOOK_SITE_COUNT + 1
-               && JUMP_SITE_COUNT == FAKE_GAME_SITE_COUNT - shadow_sites,
-           "kinds: the shadow row's 7 immediates, the sprite row's mid-function site, every other site of the fake game "
-           "a hook");
+    Expect(shadow_sites == 7 && SITES[LABEL_SPRITE_DISTANCE].kind == SITE_MID
+               && SITES[LABEL_PARTS_PROLOGUE].kind == SITE_CHECK && SITES[LABEL_PARTS_CALL].kind == SITE_CHECK
+               && REST_SITE_COUNT == HOOK_SITE_COUNT + 3 && REST_SITE_COUNT == FAKE_GAME_SITE_COUNT - shadow_sites,
+           "kinds: the shadow row's 7 immediates, the sprite row's mid-function site, the soldier parts row's 2 check "
+           "sites, every other site of the fake game a hook");
   }
 
   // Site checks on the real sites' windows.
@@ -1178,6 +1214,63 @@ int wmain(int argc, wchar_t** argv) {
     set_scale(shared, SCALE_MODEL_DETAIL, 1.f);
     Expect(model_lod_once(1234.5f) && same_bits(model_lod_record->distance_squared, 1234.5f) && shared->scales_active.load() == 0,
            "model lod: back at 1x");
+
+    // The soldier parts row: the pick called by the fake rigid model add, whose own caller's return address the hook
+    // reads from that function's frame. A caller inside one of the two part functions is the soldier-part class and
+    // takes scale 25 while its bit is set; every other pick, and every pick with the bit clear, follows Model Detail.
+    {
+      constexpr float KEY = 1234.5f;
+      constexpr uintptr_t REST_RETURN = CALLER_THUNKS + 0x600 + CALLER_CALL_OFFSET + 5;
+      // One rigid add from a caller whose call returns to `return_address`; true when the pick got the entry and
+      // `expected` as its distance from the rigid add's own call, and the add's caller its result and registers.
+      const auto rigid_add_from = [&](uintptr_t return_address, float expected) {
+        forget_callee_saved();
+        *model_lod_record = {};
+        next_lod = 0;
+        const void* result =
+            reinterpret_cast<RigidAddFn>(WriteCaller(return_address - 5, SITES[LABEL_PARTS_PROLOGUE].address))(
+                1, 2, 3, 4, 5, lod_entry.data(), 0.f, KEY);
+        return result == lod_entry.data() && callee_saved_kept() && model_lod_record->calls == 1
+               && model_lod_record->entry == reinterpret_cast<uint64_t>(lod_entry.data())
+               && model_lod_record->return_address == RIGID_ADD_PICK_RETURN
+               && same_bits(model_lod_record->distance_squared, expected);
+      };
+      const uint32_t rows_applied_before = shared->rows_applied;
+      shared->rows_applied |= RowBit(ROW_SOLDIER_PARTS);
+      Expect(shared->scales[SCALE_SOLDIER_PARTS].load() == 0.f && rigid_add_from(0x33e66cf, KEY)
+                 && rigid_add_from(REST_RETURN, KEY),
+             "soldier parts: neutral, the game's distance for a part's pick and another's");
+      set_scale(shared, SCALE_MODEL_DETAIL, 0.25f);
+      Expect(rigid_add_from(0x33e66cf, KEY * 0.25f) && rigid_add_from(0x33ed137, KEY * 0.25f)
+                 && rigid_add_from(REST_RETURN, KEY * 0.25f),
+             "soldier parts: bit clear, every pick follows Model Detail");
+      set_scale(shared, SCALE_SOLDIER_PARTS, 0.015625f);
+      Expect(rigid_add_from(0x33e66cf, KEY * 0.015625f) && rigid_add_from(0x33ed137, KEY * 0.015625f),
+             "soldier parts: bit set, a pick under either part function takes scale 25");
+      Expect(rigid_add_from(REST_RETURN, KEY * 0.25f), "soldier parts: another caller's rigid add follows Model Detail");
+      Expect(model_lod_once(KEY) && same_bits(model_lod_record->distance_squared, KEY * 0.25f)
+                 && model_lod_record->return_address == MODEL_LOD_CALL + 5,
+             "soldier parts: a pick that is not the rigid add's follows Model Detail (no frame read), still a tail call");
+      // Each part function's range by its first and last byte.
+      bool edges_ok = true;
+      for (const auto& [first, last] : {std::pair{uintptr_t{0x33e6100}, uintptr_t{0x33e674f}},
+                                        std::pair{uintptr_t{0x33ec790}, uintptr_t{0x33ed144}}}) {
+        edges_ok = edges_ok && rigid_add_from(first, KEY * 0.015625f) && rigid_add_from(last, KEY * 0.015625f)
+                   && rigid_add_from(first - 1, KEY * 0.25f) && rigid_add_from(last + 1, KEY * 0.25f);
+      }
+      Expect(edges_ok, "soldier parts: a return address at a part function's first or last byte is a part, one past is not");
+      set_scale(shared, SCALE_MODEL_DETAIL, 1.f);
+      Expect(rigid_add_from(0x33e66cf, KEY * 0.015625f) && rigid_add_from(REST_RETURN, KEY),
+             "soldier parts: Model Detail neutral, only the parts scaled");
+      shared->rows_changed.fetch_or(RowBit(ROW_SOLDIER_PARTS));
+      Expect(rigid_add_from(0x33e66cf, KEY), "soldier parts: the row changed after init, the frame is not read");
+      shared->rows_changed.fetch_and(~RowBit(ROW_SOLDIER_PARTS));
+      shared->rows_applied &= ~RowBit(ROW_SOLDIER_PARTS);
+      Expect(rigid_add_from(0x33e66cf, KEY), "soldier parts: the row out, the frame is not read");
+      shared->rows_applied = rows_applied_before;
+      set_scale(shared, SCALE_SOLDIER_PARTS, 0.f);
+      Expect(shared->scales_active.load() == 0, "soldier parts: back at neutral");
+    }
 
     // The grass and campaign tree rows on the fake scrub. Neutral: each call goes on as it came (its return address is
     // the caller's, so no frame of ours) and nothing of the game's is written.
@@ -2074,6 +2167,33 @@ int wmain(int argc, wchar_t** argv) {
   }
   set_ini_key_off(nullptr);
 
+  // The soldier parts row's second check site lies 2 bytes behind another party's known 16 bytes at 0x33f2c96 (the
+  // foreign table's row). 18 bytes there still end in front of the site's window; a 19th is the window's first byte,
+  // and the row stays out (the neighbour word: the site's own bytes are the game's), its other site with it.
+  {
+    const Site& parts_call = SITES[LABEL_PARTS_CALL];
+    constexpr uintptr_t OTHER_PARTY = 0x33f2c96;
+    write_game();
+    *at(OTHER_PARTY + 17) ^= 1;
+    Expect(parts_call.address - SITE_MARGIN == OTHER_PARTY + 18 && CheckSite(parts_call, FOREIGN).refusal == REFUSAL_NONE,
+           "soldier parts: 18 changed bytes at the other party's place end in front of the window");
+    *at(OTHER_PARTY + 18) ^= 1;
+    Expect(CheckSite(parts_call, FOREIGN).refusal == REFUSAL_NEIGHBOUR, "soldier parts: a 19th byte refuses the site");
+    const auto [plugin, result] = init_copy(L"parts_neighbour", MODULE_NAME, api);
+    Expect(result == 0 && plugin.block->rows_applied == (ALL_ROWS & ~RowBit(ROW_SOLDIER_PARTS))
+               && plugin.block->rows_refused == (RowBit(ROW_SOLDIER_PARTS) | HELD_ROWS) && plugin.block->rows_tried == ALL_ROWS
+               && Logged("PARTS_CALL 0x33f2cb8: skipped (NEIGHBOUR)") && Logged("PARTS_PROLOGUE 0x33f2690: skipped (ROW)")
+               && Logged("soldier parts off"),
+           "dll: another party's longer extent in front of the second check site keeps the soldier parts row out");
+    write_game();
+    *at(parts_call.address) ^= 1;
+    Expect(CheckSite(parts_call, FOREIGN).refusal == REFUSAL_DIFFERS, "soldier parts: a changed byte of the site itself");
+    const auto [differs_plugin, differs_result] = init_copy(L"parts_differs", MODULE_NAME, api);
+    Expect(differs_result == 0 && differs_plugin.block->rows_refused == (RowBit(ROW_SOLDIER_PARTS) | HELD_ROWS)
+               && Logged("PARTS_CALL 0x33f2cb8: skipped (DIFFERS)"),
+           "dll: a changed check site keeps the soldier parts row out");
+  }
+
   write_game();
   *at(SITES[ROW_BONE_FLUSH].address) ^= 1;
   {
@@ -2100,11 +2220,12 @@ int wmain(int argc, wchar_t** argv) {
   hook_mode = HOOK_NO_MEMORY;
   {
     const auto [plugin, result] = init_copy(L"no_memory", MODULE_NAME, api);
-    Expect(result == 0 && status_of(plugin) == STATUS_READY && plugin.block->rows_applied == RowBit(ROW_SHADOW_MAP)
-               && plugin.block->rows_refused == ((ALL_ROWS & ~RowBit(ROW_SHADOW_MAP)) | HELD_ROWS) && plugin.block->core_status.load() == 0
+    constexpr uint32_t NO_CODE_ROWS = RowBit(ROW_SHADOW_MAP) | RowBit(ROW_SOLDIER_PARTS);
+    Expect(result == 0 && status_of(plugin) == STATUS_READY && plugin.block->rows_applied == NO_CODE_ROWS
+               && plugin.block->rows_refused == ((ALL_ROWS & ~NO_CODE_ROWS) | HELD_ROWS) && plugin.block->core_status.load() == 0
                && Logged("PACK_ENTRY 0x3416d50: skipped (NO_MEMORY)") && Logged("SPRITE_DISTANCE 0xa5049c: skipped (NO_MEMORY)")
                && site_untouched(SITES[LABEL_SPRITE_DISTANCE]),
-           "dll: no memory near the game leaves every hook and stub row out (the patch row needs none)");
+           "dll: no memory near the game leaves every hook and stub row out (the patch row and the check row need none)");
     // An engine row whose site is not in reads no game code: its lane says so without the row's code line.
     Expect(plugin.block->engine_status.load()
                    == ((uint32_t{ENGINE_CODE_DIFFERS} << ENGINE_STEP_SHIFT) | (uint32_t{ENGINE_CODE_DIFFERS} << ENGINE_SPLIT_SHIFT))
@@ -2329,7 +2450,12 @@ int wmain(int argc, wchar_t** argv) {
     Expect(result == 0 && plugin.block->rows_applied == ALL_ROWS && cascades_are(TWO_CASCADES)
                && std::memcmp(at(SITES[LABEL_SHADOW_SIZE_MAX].address), doubled.data(), sizeof(doubled)) == 0
                && Logged("renodx_attila64: shadow cascades 2: patched") && Logged("renodx_attila64: shadow map 4096: patched")
-               && !Logged("(game's bytes kept)"),
+               && std::ranges::none_of(SITES, [](const Site& site) {
+                    char kept_line[96];
+                    std::snprintf(kept_line, sizeof(kept_line), "site %s %#x: applied (game's bytes kept)",
+                                  LABEL_WORDS[site.label], site.address);
+                    return site.row == ROW_SHADOW_MAP && Logged(kept_line);
+                  }),
            "cascades: with ShadowMapSize=1 too all seven sites are written");
   }
   {
@@ -2416,7 +2542,7 @@ int wmain(int argc, wchar_t** argv) {
            "shadow: the site's own refusal, and the row's for its other sites");
     plugin.game_started(&api);
     char hooks_unchanged[64];
-    std::snprintf(hooks_unchanged, sizeof(hooks_unchanged), "game started: %u sites unchanged", JUMP_SITE_COUNT);
+    std::snprintf(hooks_unchanged, sizeof(hooks_unchanged), "game started: %u sites unchanged", REST_SITE_COUNT);
     Expect(plugin.block->rows_changed.load() == 0 && Logged(hooks_unchanged), "shadow: a refused row's sites are not re-checked");
   }
   // The loader refuses the third write: the two sizes already written go back.
@@ -2471,7 +2597,7 @@ int wmain(int argc, wchar_t** argv) {
            "shadow: the put-back's own line names the site");
     plugin.game_started(&api);
     char hooks_unchanged[64];
-    std::snprintf(hooks_unchanged, sizeof(hooks_unchanged), "game started: %u sites unchanged", JUMP_SITE_COUNT);
+    std::snprintf(hooks_unchanged, sizeof(hooks_unchanged), "game started: %u sites unchanged", REST_SITE_COUNT);
     Expect(plugin.block->rows_changed.load() == 0 && Logged(hooks_unchanged),
            "shadow: a site that could not be put back counts as out at the game's start");
   }

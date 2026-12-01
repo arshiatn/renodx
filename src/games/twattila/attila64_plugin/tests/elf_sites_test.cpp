@@ -153,6 +153,30 @@ int wmain(int argc, wchar_t** argv) {
   // The rest pack's return address follows a call of the pack function.
   Expect(*at(REST_PACK_RETURN - 5) == 0xe8 && REST_PACK_RETURN + static_cast<int32_t>(word_at(REST_PACK_RETURN - 4)) == SITES[LABEL_PACK_ENTRY].address,
          "rest pack: its return address is right after a call of the pack site");
+  // The soldier parts row in the game's own code (pkgbc_parts.md B6): the rigid model add's frame is its six pushes
+  // (the first check site) and the locals its sub rsp takes, given back by its epilogue; its call of the model LOD
+  // pick returns to RIGID_ADD_PICK_RETURN, in front of the second check site; each part function starts with a push
+  // and its last byte is a ret.
+  {
+    const Site& prologue = SITES[LABEL_PARTS_PROLOGUE];
+    constexpr std::array<uint8_t, 11> EPILOGUE_POPS = {0x5b, 0x41, 0x5c, 0x41, 0x5d, 0x41, 0x5e, 0x41, 0x5f, 0x5d, 0xc3};
+    const uint32_t after_pushes = prologue.address + prologue.length;
+    Expect(*at(after_pushes) == 0x48 && *at(after_pushes + 1) == 0x81 && *at(after_pushes + 2) == 0xec
+               && RIGID_ADD_FRAME == (6 * sizeof(uintptr_t)) + word_at(after_pushes + 3)
+               && *at(0x33f3d69) == 0x48 && *at(0x33f3d6a) == 0x81 && *at(0x33f3d6b) == 0xc4
+               && word_at(0x33f3d6c) == word_at(after_pushes + 3)
+               && std::memcmp(at(0x33f3d70), EPILOGUE_POPS.data(), EPILOGUE_POPS.size()) == 0,
+           "soldier parts: the rigid add's frame is six pushes and its sub rsp, as its epilogue gives them back");
+    Expect(*at(RIGID_ADD_PICK_RETURN - 5) == 0xe8
+               && RIGID_ADD_PICK_RETURN + static_cast<int32_t>(word_at(RIGID_ADD_PICK_RETURN - 4))
+                      == SITES[LABEL_MODEL_LOD_ENTRY].address
+               && RIGID_ADD_PICK_RETURN > prologue.address && RIGID_ADD_PICK_RETURN < 0x33f3d69,
+           "soldier parts: the pick's return address follows the rigid add's call of the model LOD site");
+    Expect(std::ranges::all_of(SOLDIER_PART_CALLERS, [&](const std::pair<uint32_t, uint32_t>& function) {
+             return *at(function.first) == 0x55 && *at(function.first + function.second - 1) == 0xc3;
+           }),
+           "soldier parts: each part function's range starts with its push rbp and ends with its ret");
+  }
   // The sprite shadows row in the game's own code (pkgbc_r01.md A4 / A8). The queue's entry is called through a table
   // word from two places, each right after its store of the shadow-only argument, the eighth (the second on the stack:
   // [rsp + 8] at the call, [rsp + 0x10] at the entry, where the guard reads it): 0 for a main-view sprite, 1 for a

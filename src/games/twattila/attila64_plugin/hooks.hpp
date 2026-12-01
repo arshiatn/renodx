@@ -6,6 +6,7 @@
 #pragma once
 
 #include <windows.h>
+#include <intrin.h>
 
 #include <algorithm>
 #include <array>
@@ -446,13 +447,56 @@ static ATTILA64_GAME_CALL float* UnitLodEntry(float* distances, void* display, u
   return filled;
 }
 
+// ROW_SOLDIER_PARTS (pkgb_design.md 4.4, pkgb_addendum_s0c.md; the numbers are pkgbc_parts.md's): the pick's caller
+// that returns to RIGID_ADD_PICK_RETURN is the game's rigid model add, whose frame is six pushes and 0x3d8 bytes of
+// locals (the row's first check site and its window), so its own return address lies RIGID_ADD_FRAME above its stack
+// pointer at the call. A rigid add called from one of the two functions that draw a soldier's or character's parts
+// (first byte, size) is the soldier-part class.
+inline constexpr uintptr_t RIGID_ADD_PICK_RETURN = 0x33f2cb2;
+inline constexpr size_t RIGID_ADD_FRAME = 0x408;
+inline constexpr std::array<std::pair<uint32_t, uint32_t>, 2> SOLDIER_PART_CALLERS = {{
+    {0x33e6100, 0x650},
+    {0x33ec790, 0x9b5},
+}};
+static_assert(RIGID_ADD_PICK_RETURN + 6 == SITES[LABEL_PARTS_CALL].address,
+              "the second check site follows the pick's call");
+static_assert([] {
+  // Behind the first check site's six pushes its window holds sub rsp, imm32 (48 81 ec).
+  const auto& window = SITES[LABEL_PARTS_PROLOGUE].window;
+  const size_t sub = SITE_MARGIN + SITES[LABEL_PARTS_PROLOGUE].length;
+  return SITES[LABEL_PARTS_PROLOGUE].length == 10 && window[sub] == 0x48 && window[sub + 1] == 0x81
+         && window[sub + 2] == 0xec
+         && RIGID_ADD_FRAME
+                == (6 * sizeof(uintptr_t))
+                       + (window[sub + 3] | (window[sub + 4] << 8) | (window[sub + 5] << 16) | (window[sub + 6] << 24));
+}(), "the rigid add's frame: six pushes and its locals");
+
 // ROW_MODEL_DETAIL: the LOD pick of trees and other objects (not battle units) compares the camera's distance squared
 // with each LOD's; the add-on's scale is 1 / slider squared, so they keep their detail farther away (the 32-bit
 // add-on's stub at the same function: engine_code.hpp MODEL_DETAIL_STUB). Then the game's pick with its own frame.
+// ROW_SOLDIER_PARTS: a soldier part's pick takes its own scale instead, while that scale's bit is set and the row's
+// two check sites hold; with the bit clear every pick follows Model Detail, as before the row.
 static ATTILA64_GAME_CALL void* ModelLodEntry(void* entry, void* next_lod, float distance_squared) {
   LogFirstCall(LABEL_MODEL_LOD_ENTRY);
-  if ((block.scales_active.load(std::memory_order_relaxed) & (1u << SCALE_MODEL_DETAIL)) != 0) {
-    distance_squared *= block.scales[SCALE_MODEL_DETAIL].load(std::memory_order_relaxed);
+  const uint32_t active = block.scales_active.load(std::memory_order_relaxed);
+  Scale scale = SCALE_MODEL_DETAIL;
+  if ((active & (1u << SCALE_SOLDIER_PARTS)) != 0 && (block.rows_applied & RowBit(ROW_SOLDIER_PARTS)) != 0
+      && (block.rows_changed.load(std::memory_order_relaxed) & RowBit(ROW_SOLDIER_PARTS)) == 0
+      && reinterpret_cast<uintptr_t>(__builtin_return_address(0)) == RIGID_ADD_PICK_RETURN) {
+    // Above this call's return address is the rigid add's stack at its call.
+    // deviation (ours): the design reads it from __builtin_frame_address(0); on a Windows target that is not the
+    // address of the saved rbp (the frame pointer is set after the locals), so the return address's own slot is taken.
+    uintptr_t outer = 0;
+    std::memcpy(&outer, static_cast<const uint8_t*>(_AddressOfReturnAddress()) + sizeof(uintptr_t) + RIGID_ADD_FRAME,
+                sizeof(outer));
+    if (std::ranges::any_of(SOLDIER_PART_CALLERS, [outer](const std::pair<uint32_t, uint32_t>& function) {
+          return (outer - function.first) < function.second;
+        })) {
+      scale = SCALE_SOLDIER_PARTS;
+    }
+  }
+  if ((active & (1u << scale)) != 0) {
+    distance_squared *= block.scales[scale].load(std::memory_order_relaxed);
   }
   [[clang::musttail]] return reinterpret_cast<ModelLodFn>(originals[LABEL_MODEL_LOD_ENTRY])(entry, next_lod,
                                                                                            distance_squared);
