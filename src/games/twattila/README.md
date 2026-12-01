@@ -167,10 +167,11 @@
   Off latched or not) and stays off until the row is turned off and on again (logged, with "Restart the game for full
   speed."). Our own constant buffers are made below ReShade (no
   init_resource): never in the ring. Rome II, Thrones and WH3 compile it without the row.
-- Checked in `test/tw_buffer_pool` (x86, amd64, WARP: pixels, compute output and copies equal with the ring, a full ring,
-  another thread's call and the measure path beside it, seven CONTROLS that must differ; Get / Get1 / Map parity and the
-  references over 3000 random steps; the device's end) and `test/tw_map_replay --plugin ring` (run.ps1 -RingAdapter
-  `test\tw_map_replay\ring_adapter.hpp`: bit-for-bit parity on W3m's v3 trace and the synthetic stream, its controls).
+- Checked in `test/tw_buffer_pool` (x86, amd64, on the GPU, -Warp for WARP: pixels, compute output and copies equal with
+  the ring, a full ring, another thread's call and the measure path beside it, seven CONTROLS that must differ; Get /
+  Get1 / Map parity and the references over 3000 random steps; the device's end) and `test/tw_map_replay --plugin ring`
+  (run.ps1 -RingAdapter `test\tw_map_replay\ring_adapter.hpp`: bit-for-bit parity on W3m's v3 trace and the synthetic
+  stream, its controls).
   Test (bench, Attila): the log line "Fewer Driver Waits: on (8 pieces of 256 KB, up to 32; d3d11.dll ...)" and no
   "pieces still in use" line; a map trace with the row on and off (the CB DISCARD time inside Map).
 - Debug (no row): `RENODX_TW_SET=<seconds>:memory=1` (test_hooks.hpp; several times: `;`) logs once then "Test: memory:
@@ -209,7 +210,7 @@
   when whole. Every TW add-on with the map trace gets it.
 - Checked in `test/tw_context_hooks` (the bodies, the refusals incl. a multithreaded device, every table state, the slot
   hook CONTROL, re-entry, records, other contexts and threads, removal) and `test/tw_map_trace` parts 1-10 (x86, amd64,
-  WARP), plus `tools\tw\map_trace_test.py`. Test (bench, W3m, Attila): the log lines "Map trace
+  on the GPU, -Warp for WARP), plus `tools\tw\map_trace_test.py`. Test (bench, W3m, Attila): the log lines "Map trace
   (RENODX_TW_MAP_TRACE=95,12)" and "Context hooks: 17 d3d11.dll bodies hooked", both files' `native_hook=on` / `hook=on`,
   `first_drop_seq=-`, no WARNING line in the summary; then once with `,hash` for the content ids (its `hash_ms`).
 

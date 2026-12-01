@@ -1,4 +1,4 @@
-// Warhammer III's Shadow Map Size (twwarhammer3/shadow_map_size.hpp and its three pixel shaders) on WARP: the maps made at
+// Warhammer III's Shadow Map Size (twwarhammer3/shadow_map_size.hpp and its three pixel shaders) on the GPU: the maps made at
 // twice their size, the viewport and scissor a draw into them gets, the shared shadow constants' size, and what a reader
 // then finds, at the game's size (1x) and at twice (2x). tests.exe <the built shaders' folder> <the game's shaders' folder>
 // 1. create_resource: only the game's 4096 x 4096 [4] R32 depth arrays grow, only with the row on.
@@ -31,6 +31,7 @@
 #include <random>
 #include <string>
 #include <vector>
+#include "../tw_device.hpp"
 #include "src/games/twwarhammer3/shadow_map_size.hpp"
 #include "src/games/twwarhammer3/shared.h"
 
@@ -165,7 +166,7 @@ constexpr const char* TRIANGLE_UV_VS =
 
 int main(int argc, char** argv) {
   if (argc < 3) return 2;
-  CHECK(SUCCEEDED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, device.GetAddressOf(), nullptr,
+  CHECK(SUCCEEDED(D3D11CreateDevice(tw_test::Adapter().Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, device.GetAddressOf(), nullptr,
                                     immediate.GetAddressOf())));
   constexpr uint32_t GAME = size::GAME_SIZE;
   constexpr uint32_t LARGER = size::GAME_SIZE * 2;

@@ -391,16 +391,23 @@ void main(uint3 vThreadID : SV_DispatchThreadID)
       const float3 rt_environment = r0.yzw;
       // Path-Traced Reflection Occlusion (addon.cpp): under Path-Traced Ambient t46 is traced for these reflections alone and
       // taken at the row's strength, the game's AO keeping the rest of the cubes' and the march's light (SI 0: t46 alone and
-      // the march's light no AO, as Ray-Traced Specular Occlusion's own). Precise: a share of 0 keeps t46's bits.
-      const precise float3 rt_traced_occluded =
-          rt_environment * SI.reflection_game_ao
-          + RtOccludedEnvironment(rt_texel, rt_occlusion ? rt_unoccluded : r0.yzw) * (1.f - SI.reflection_game_ao);
+      // the march's light no AO, as Ray-Traced Specular Occlusion's own).
+      // Ours, a select in place of precise: fxc spreads precise through the whole shader (mul + add for the game's
+      // mads), so drivers that fuse the game's mads (NVIDIA: FFMA) rounded ours apart from it. The select keeps a share
+      // of 0 at t46's own bits.
+      const float3 rt_lobe_occluded = RtOccludedEnvironment(rt_texel, rt_occlusion ? rt_unoccluded : r0.yzw);
+      const float3 rt_traced_occluded = (SI.reflection_game_ao == 0.f)
+                                            ? rt_lobe_occluded
+                                            : (rt_environment * SI.reflection_game_ao
+                                               + rt_lobe_occluded * (1.f - SI.reflection_game_ao));
       if (!rt_reflected) r0.yzw = rt_traced_occluded;
       const float3 rt_occluded = r0.yzw;
       r1.xyz = r9.xyz * r1.xyz;
       r0.x = -1 + r0.x;
       r0.x = r3.z * r0.x + 1;
-      const precise float rt_march_occlusion = r0.x * SI.reflection_game_ao + (1.f - SI.reflection_game_ao);
+      const float rt_march_occlusion = (SI.reflection_game_ao == 0.f)
+                                           ? 1.f
+                                           : (r0.x * SI.reflection_game_ao + (1.f - SI.reflection_game_ao));
       if (rt_reflected || rt_occlusion) r0.x = 1;
       if (rt_occlusion && !rt_reflected) r0.x = rt_march_occlusion;
       r1.w = 16.666666 * r5.w;
@@ -408,7 +415,10 @@ void main(uint3 vThreadID : SV_DispatchThreadID)
       r1.w = r2.w * r1.w;
       r0.xyz = r1.xyz * r0.xxx + -r0.yzw;
       r0.w = rt_reflected ? rt_traced.a : min(1, r1.w);
-      r0.xyz = r0.www * r0.xyz + (rt_occluded - rt_environment);
+      // Ours: the occlusion's change only where t46 takes the cubes' light. Unoccluded, fxc folded (rt_occluded -
+      // rt_environment) into a mad of the AO's product, which NVIDIA fuses to that product's rounding error, not 0.
+      if (rt_occlusion && !rt_reflected) r0.xyz = r0.www * r0.xyz + (rt_occluded - rt_environment);
+      else r0.xyz = r0.www * r0.xyz;
     } else {
       r1.xyz = float3(0,0,0);
       r0.w = 0;
@@ -421,8 +431,11 @@ void main(uint3 vThreadID : SV_DispatchThreadID)
         r1.xyz = r3.xyz * g_environment_weights[(uint)r1.w] + r1.xyz;
         r0.w = 1 + r0.w;
       }
-      const precise float3 rt_water_occluded =
-          r1.xyz * SI.reflection_game_ao + RtOccludedEnvironment(rt_texel, r1.xyz) * (1.f - SI.reflection_game_ao);
+      const float3 rt_water_lobe_occluded = RtOccludedEnvironment(rt_texel, r1.xyz);
+      const float3 rt_water_occluded = (SI.reflection_game_ao == 0.f)
+                                           ? rt_water_lobe_occluded
+                                           : (r1.xyz * SI.reflection_game_ao
+                                              + rt_water_lobe_occluded * (1.f - SI.reflection_game_ao));
       if (!rt_reflected) r1.xyz = rt_water_occluded;
       r0.w = rt_reflected ? rt_traced.a : min(1, r6.y);
       r3.xyz = r9.xyz + -r1.xyz;

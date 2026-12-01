@@ -1,4 +1,4 @@
-// Ryse's videos (Scaleform YUV video00 0x37ABF6CF, YUVA video01 0xC1F889A4) on WARP: Video Highlights (AutoHDR) and
+// Ryse's videos (Scaleform YUV video00 0x37ABF6CF, YUVA video01 0xC1F889A4) on the GPU: Video Highlights (AutoHDR) and
 // Video Dithering saved on, Rendering Mode HDR, on an SDR output (swap chain encoding 2): the add-on's built shaders must
 // draw the game's bytes (no ITM, no dither on SDR). Control: the same on an HDR10 output with Peak = Paper White = UI (the
 // ITM's stretch 1, the encode's scale 1) differs from the game's by the dither, so the test sees it.
@@ -21,6 +21,7 @@
 #include <string>
 #include <vector>
 
+#include "../tw_device.hpp"
 #include "src/games/rysesonofrome/shared.h"
 
 using Microsoft::WRL::ComPtr;
@@ -37,7 +38,9 @@ int failures = 0;
     }                                                          \
   } while (false)
 
-constexpr UINT EDGE = 64;
+// The output's size (R-631: every test at 4K); the video planes the same size, one texel a pixel.
+constexpr UINT WIDTH = 3840;
+constexpr UINT HEIGHT = 2160;
 
 ComPtr<ID3D11Device> device;
 ComPtr<ID3D11DeviceContext> context;
@@ -75,9 +78,9 @@ int main(int argc, char** argv) {
   const std::filesystem::path embed = std::filesystem::path(argv[1]) / "build/rysesonofrome.include/embed";
   const std::filesystem::path dump = argv[2];
   const D3D_FEATURE_LEVEL level = D3D_FEATURE_LEVEL_11_0;
-  if (FAILED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0, &level, 1, D3D11_SDK_VERSION, device.GetAddressOf(), nullptr,
+  if (FAILED(D3D11CreateDevice(tw_test::Adapter().Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, &level, 1, D3D11_SDK_VERSION, device.GetAddressOf(), nullptr,
                                context.GetAddressOf()))) {
-    std::printf("no WARP device\n");
+    std::printf("no device\n");
     return 2;
   }
   ComPtr<ID3DBlob> vertex_blob;
@@ -90,22 +93,22 @@ int main(int argc, char** argv) {
   // Y, U, V, A planes (their alpha read): a ramp of luma up to white, chroma around neutral.
   std::array<ComPtr<ID3D11ShaderResourceView>, 4> planes;
   for (UINT plane = 0; plane < planes.size(); ++plane) {
-    std::vector<uint32_t> texels(EDGE * EDGE);
+    std::vector<uint32_t> texels(WIDTH * HEIGHT);
     for (UINT index = 0; index < texels.size(); ++index) {
-      const UINT x = index % EDGE;
-      const UINT y = index / EDGE;
-      const uint32_t value = (plane == 0) ? (16u + (219u * x / (EDGE - 1))) : (plane == 3) ? 255u : (112u + ((plane * 13u + y) % 32u));
+      const UINT x = index % WIDTH;
+      const UINT y = index / WIDTH;
+      const uint32_t value = (plane == 0) ? (16u + (219u * x / (WIDTH - 1))) : (plane == 3) ? 255u : (112u + ((plane * 13u + y) % 32u));
       texels[index] = value << 24;
     }
-    const D3D11_TEXTURE2D_DESC desc = {.Width = EDGE,
-                                       .Height = EDGE,
+    const D3D11_TEXTURE2D_DESC desc = {.Width = WIDTH,
+                                       .Height = HEIGHT,
                                        .MipLevels = 1,
                                        .ArraySize = 1,
                                        .Format = DXGI_FORMAT_R8G8B8A8_UNORM,
                                        .SampleDesc = {.Count = 1},
                                        .Usage = D3D11_USAGE_DEFAULT,
                                        .BindFlags = D3D11_BIND_SHADER_RESOURCE};
-    const D3D11_SUBRESOURCE_DATA data = {.pSysMem = texels.data(), .SysMemPitch = EDGE * 4};
+    const D3D11_SUBRESOURCE_DATA data = {.pSysMem = texels.data(), .SysMemPitch = WIDTH * 4};
     ComPtr<ID3D11Texture2D> texture;
     device->CreateTexture2D(&desc, &data, texture.GetAddressOf());
     device->CreateShaderResourceView(texture.Get(), nullptr, planes[plane].GetAddressOf());
@@ -140,8 +143,8 @@ int main(int argc, char** argv) {
     static_assert(sizeof(ShaderInjectData) <= sizeof(injection_floats));
     std::memcpy(injection_floats.data(), &injection, sizeof(injection));
     const auto injection_buffer = Constants(injection_floats.data(), sizeof(injection_floats));
-    const D3D11_TEXTURE2D_DESC target_desc = {.Width = EDGE,
-                                              .Height = EDGE,
+    const D3D11_TEXTURE2D_DESC target_desc = {.Width = WIDTH,
+                                              .Height = HEIGHT,
                                               .MipLevels = 1,
                                               .ArraySize = 1,
                                               .Format = DXGI_FORMAT_R32G32B32A32_FLOAT,
@@ -154,7 +157,7 @@ int main(int argc, char** argv) {
     context->ClearState();
     ID3D11RenderTargetView* output = target_view.Get();
     context->OMSetRenderTargets(1, &output, nullptr);
-    const D3D11_VIEWPORT viewport = {.Width = EDGE, .Height = EDGE, .MaxDepth = 1.f};
+    const D3D11_VIEWPORT viewport = {.Width = WIDTH, .Height = HEIGHT, .MaxDepth = 1.f};
     context->RSSetViewports(1, &viewport);
     context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
     context->VSSetShader(vertex.Get(), nullptr, 0);
@@ -177,9 +180,9 @@ int main(int argc, char** argv) {
     context->CopyResource(staging.Get(), target.Get());
     D3D11_MAPPED_SUBRESOURCE mapped = {};
     if (SUCCEEDED(context->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &mapped))) {
-      result.resize(static_cast<size_t>(EDGE) * EDGE * 4);
-      for (UINT row = 0; row < EDGE; ++row) {
-        std::memcpy(&result[static_cast<size_t>(row) * EDGE * 4], static_cast<const uint8_t*>(mapped.pData) + (row * mapped.RowPitch), EDGE * 16);
+      result.resize(static_cast<size_t>(WIDTH) * HEIGHT * 4);
+      for (UINT row = 0; row < HEIGHT; ++row) {
+        std::memcpy(&result[static_cast<size_t>(row) * WIDTH * 4], static_cast<const uint8_t*>(mapped.pData) + (static_cast<size_t>(row) * mapped.RowPitch), WIDTH * 16);
       }
       context->Unmap(staging.Get(), 0);
     }

@@ -668,17 +668,12 @@ inline bool ShadeGround(reshade::api::command_list* cmd_list) {
     camera.relative_inverse[12 + axis] = camera.position[axis];
   }
   camera.relative_inverse[15] = 1.f;
-  // This frame's clip to last frame's (c0-c3 x c4-c7); an offset from this frame's eye to this frame's clip and to last
+  // This frame's clip to last frame's (bridge.hpp); an offset from this frame's eye to this frame's clip and to last
   // frame's (the view-projections with the eye's translation folded in): in doubles (world coordinates near 2e6).
-  std::array<float, 16> to_previous = {};
+  const std::array<float, 16> to_previous = bridge::ClipToPreviousClip(bridge.camera);
   std::array<float, 16> to_clip = {};
   std::array<float, 16> to_previous_clip = {};
   for (size_t row = 0; row < 4; ++row) {
-    for (size_t column = 0; column < 4; ++column) {
-      double value = 0.0;
-      for (size_t k = 0; k < 4; ++k) value += static_cast<double>(bridge.camera[(row * 4) + k]) * static_cast<double>(inverse[(k * 4) + column]);
-      to_previous[(row * 4) + column] = static_cast<float>(value);
-    }
     double now = view_projection[(row * 4) + 3];
     double previous = bridge.camera[(row * 4) + 3];
     for (size_t axis = 0; axis < 3; ++axis) {

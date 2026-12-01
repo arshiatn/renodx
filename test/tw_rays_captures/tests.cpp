@@ -1,4 +1,4 @@
-// The rays' captures of draws the shared capture code needed a new path for (src/games/twattila/rt_core.hpp), on WARP against
+// The rays' captures of draws the shared capture code needed a new path for (src/games/twattila/rt_core.hpp), on the GPU against
 // the games' dumped bytes.
 // The sprite soldiers (SceneShader::capture_geometry_shader): the imposter vertex shader (vs40_main_gs) streamed out through its
 // game's gs_main and through twattila/rt_capture_imposter_gs (the header the add-ons embed), per game:
@@ -80,6 +80,8 @@
 #include <span>
 #include <string>
 #include <vector>
+
+#include "../tw_device.hpp"
 
 #include "../../src/games/twattila/rt_capture_imposter_gs.h"
 
@@ -1250,8 +1252,8 @@ int main(int argc, char** argv) {
   const std::string root = argv[1];
   const std::string build_root = argv[2];
   const std::string build32_root = argv[3];
-  if (FAILED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, &device, nullptr, &context))) {
-    std::printf("no WARP device\n");
+  if (FAILED(D3D11CreateDevice(tw_test::Adapter().Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, &device, nullptr, &context))) {
+    std::printf("no device\n");
     return 2;
   }
   struct Pair {

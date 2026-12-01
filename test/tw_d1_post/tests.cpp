@@ -1,5 +1,5 @@
 // Divinity: Original Sin EE's replaced passes besides the tone map (bloom, god rays, UI, FXAA, SMAA, vignette, fog of
-// war, outlines, fire, candles, lights, the exe's colour shader) on WARP, Vanilla exact: in Rendering Mode SDR (Native)
+// war, outlines, fire, candles, lights, the exe's colour shader) on the GPU, Vanilla exact: in Rendering Mode SDR (Native)
 // each add-on shader gives the game's own bytes' picture, and a deliberately wrong copy of it (o0.x * 0.99 + 0.004 at its end,
 // written by run.ps1) must not. The light passes (point and spot, plain and shadowed): their Player / Local Light
 // Intensity row at 2 in HDR gives twice the game's light. The tone map has its own test (test/tw_divinity1).
@@ -39,6 +39,8 @@
 #include <string>
 #include <utility>
 #include <vector>
+
+#include "../tw_device.hpp"
 
 namespace divinity {
 #ifdef DIVINITY2
@@ -308,8 +310,8 @@ static float Difference(const std::vector<std::array<float, 4>>& game, const std
 }
 
 int main(int argc, char** argv) {
-  if (argc < 2 || FAILED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, &device, nullptr, &context))) {
-    std::printf("FAIL: usage or no WARP device\n");
+  if (argc < 2 || FAILED(D3D11CreateDevice(tw_test::Adapter().Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, &device, nullptr, &context))) {
+    std::printf("FAIL: usage or no device\n");
     return 1;
   }
   const auto vanilla = VanillaInjection();

@@ -1,4 +1,4 @@
-// Ryse's sun shadow mask passes (sunshadow00-04) on WARP with a cascade map that got no casters (Skip the Game's Sun
+// Ryse's sun shadow mask passes (sunshadow00-04) on the GPU with a cascade map that got no casters (Skip the Game's Sun
 // Shadow Maps, rysesonofrome/shadow_skip.hpp): the game's own bytes and the add-on's built replacements (Sun Shadow
 // Softness off and on: PCSS) must write no shadow (mask 0) into a map cleared to 1 as the game clears it, D16 like the
 // game's (R16_TYPELESS). Control: the same map with a caster nearer than the receivers must write full shadow (1), and
@@ -24,6 +24,7 @@
 #include <limits>
 #include <vector>
 
+#include "../tw_device.hpp"
 #include "src/games/rysesonofrome/shared.h"
 
 using Microsoft::WRL::ComPtr;
@@ -65,8 +66,9 @@ Output main(uint id : SV_VertexID) {
 }
 )";
 
-constexpr UINT WIDTH = 64;
-constexpr UINT HEIGHT = 64;
+// The mask's screen (R-631: every test at 4K); the cascade map is shadow-map data, not screen-sized.
+constexpr UINT WIDTH = 3840;
+constexpr UINT HEIGHT = 2160;
 constexpr UINT MAP_SIZE = 256;
 constexpr float RECEIVER_DEPTH = 0.5f;
 
@@ -132,9 +134,9 @@ int main(int argc, char** argv) {
 
   ComPtr<ID3D11Device> device;
   ComPtr<ID3D11DeviceContext> context;
-  if (FAILED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, device.GetAddressOf(), nullptr,
+  if (FAILED(D3D11CreateDevice(tw_test::Adapter().Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, device.GetAddressOf(), nullptr,
                                context.GetAddressOf()))) {
-    std::printf("no WARP device\n");
+    std::printf("no device\n");
     return 2;
   }
   ComPtr<ID3DBlob> vertex_code;

@@ -217,10 +217,16 @@ void main(uint3 vThreadID : SV_DispatchThreadID)
     r0.w = (int)r1.w & 64;
     // Path-Traced Reflection Occlusion (addon.cpp): under Path-Traced Ambient t46 is traced for these reflections alone and
     // taken at the row's strength, the game's AO (the sun draws' share; water none) keeping the rest (SI 0: t46 alone, as
-    // Ray-Traced Specular Occlusion's own). Precise: a share of 0 keeps t46's bits.
+    // Ray-Traced Specular Occlusion's own).
+    // Ours, a select in place of precise: fxc spreads precise through the whole shader (mul + add for the game's
+    // mads), so drivers that fuse the game's mads (NVIDIA: FFMA) rounded ours apart from it. The select keeps a share
+    // of 0 at t46's own bits.
     const float3 rt_game_occluded = (r0.w == 0) ? rt_sun_environment : rt_environment;
-    const precise float3 rt_traced_occluded = rt_game_occluded * SI.reflection_game_ao
-                                              + RtOccludedEnvironment(rt_texel, rt_environment) * (1.f - SI.reflection_game_ao);
+    const float3 rt_lobe_occluded = RtOccludedEnvironment(rt_texel, rt_environment);
+    const float3 rt_traced_occluded = (SI.reflection_game_ao == 0.f)
+                                          ? rt_lobe_occluded
+                                          : (rt_game_occluded * SI.reflection_game_ao
+                                             + rt_lobe_occluded * (1.f - SI.reflection_game_ao));
     if (!rt_reflected) r5.xyz = rt_traced_occluded;
     if (rt_reflected && rt_one_occlusion && r0.w == 0) r5.xyz = rt_sun_environment;
     r2.xw = r0.ww ? float2(1,0) : float2(0,1);

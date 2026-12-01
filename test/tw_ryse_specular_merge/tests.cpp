@@ -1,5 +1,5 @@
 // Ryse's ray-traced specular occlusion merged into the game's screen-space reflections (rt_specular_merge, the add-on's
-// built bytes) on WARP. The tiled lighting (cs 0x897232B5) takes its specular as r7 = r8.w * (r8.xyz - r18) + r18: r8
+// built bytes) on the GPU. The tiled lighting (cs 0x897232B5) takes its specular as r7 = r8.w * (r8.xyz - r18) + r18: r8
 // its t6 sampled at uv = pixel / render size (trilinear), r18 the probes' (its bytes, decompiled). That use is emulated
 // here: with the merged texture bound for t6 the result must be lerp(probes x occlusion, t6.rgb, t6.a), the occluded
 // probes under the game's own reflections. Checked: smooth reflections (ramps) with a constant occlusion (the merge's
@@ -25,6 +25,8 @@
 #include <iterator>
 #include <vector>
 
+#include "../tw_device.hpp"
+
 using Microsoft::WRL::ComPtr;
 
 namespace {
@@ -44,8 +46,9 @@ std::vector<char> ReadFile(const std::filesystem::path& path) {
   return {std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>()};
 }
 
-constexpr UINT WIDTH = 64;
-constexpr UINT HEIGHT = 36;
+// The lighting's size (R-631: every test at 4K); the reflections at half of it.
+constexpr UINT WIDTH = 3840;
+constexpr UINT HEIGHT = 2160;
 
 // The lighting's two instructions with t6 = `merged` (u0.x: ours) and with the game's t6 and the probes occluded (u0.y:
 // the intended), per channel; the third the control merge (no rescale) through the same use (u0.z). b0.x: 1 for the
@@ -171,9 +174,9 @@ int main(int argc, char** argv) {
   const auto built = ReadFile(std::filesystem::path(argv[1]) / "build/rysesonofrome.include/embed/rt_specular_merge.cso");
   ComPtr<ID3D11Device> device;
   ComPtr<ID3D11DeviceContext> context;
-  if (FAILED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, device.GetAddressOf(), nullptr,
+  if (FAILED(D3D11CreateDevice(tw_test::Adapter().Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, device.GetAddressOf(), nullptr,
                                context.GetAddressOf()))) {
-    std::printf("no WARP device\n");
+    std::printf("no device\n");
     return 2;
   }
   ComPtr<ID3D11ComputeShader> merge;

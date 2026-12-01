@@ -1,4 +1,4 @@
-# Rome Remastered's auto exposure (Feral's 6A1D2178) against the add-on's replacement on WARP (tests.cpp): off the game's
+# Rome Remastered's auto exposure (Feral's 6A1D2178) against the add-on's replacement on WARP until R-623 (tests.cpp): off the game's
 # bytes' output to the bit, the walk as read from the assembly, Modded Auto Exposure's capped mean, each with a CONTROL.
 # Build renodx-twromeremastered.addon64 first (its cso: build\twromeremastered.include\embed). -GameCso: the game's shader
 # from the decompiler's pack (only read). -OutDir: where the test exe is built and run (ATN's antivirus-excluded test

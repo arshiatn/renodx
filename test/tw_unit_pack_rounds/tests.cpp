@@ -1,13 +1,14 @@
 // Attila's unit motion when the game packs its soldiers' bones more than once a frame (twattila/object_motion.hpp and
-// motion_unit_records.cs; graphics_hooks.hpp's PackAnimations calls FlushUnitRecords first) on WARP, through the addon's
-// own draw, record and resolve code with its built shaders and the game's weightedcommon vs30_main (0x5F9CD405).
+// motion_unit_records.cs; graphics_hooks.hpp's PackAnimations calls FlushUnitRecords first) on the GPU, through the
+// addon's own draw, record and resolve code with its built shaders and the game's weightedcommon vs30_main
+// (0x5F9CD405).
 // The game's main pass packs soldiers into its animation pages, draws them, and packs again into the same pages until all
 // are drawn (graphics_hooks.hpp). A paused battle: nothing moves, so every soldier's motion must be 0.
 // 1. Two packs on one page, soldier A at row 0, then soldier B (another pose) at row 0: A and B 0 px, with the pack hook
 //    (A's records recorded before the page is written again) and without it (the write leaves A's records without bones).
 // 2. The pack hook on another thread than the draws': nothing recorded there (the write's marking takes over): A and B 0 px.
-// 3. A's pose moves 0.2 m between frames 1 and 2 (B's does not), pack hook on: A's motion that move's (-2.56 px in x) in
-//    frame 2 and 0 in frame 3, B 0 px.
+// 3. A's pose moves 0.2 m (in a 256-wide view: MOVE_SCALE) between frames 1 and 2 (B's does not), pack hook on: A's
+//    motion that move's (-2.56 px in x) in frame 2 and 0 in frame 3, B 0 px.
 // 4. 65 pages in one pack, a soldier at row 0 of each, each with its own pose: all 0 px (bone keys never shared).
 // 5. Case 4 with each soldier drawn 17 times a frame (1105 moving draws, each with other constants than the last: the
 //    motion constants' ring wraps once a frame).
@@ -26,9 +27,9 @@
 // With RENODX_TW_MOTION_DUMP=<file> every read frame's motion targets go into <file> byte for byte (old vs new builds;
 // /DBEFORE_RINGS leaves out the rings' checks for the header before them).
 // Then the fix's cost timed: on the game's thread the texture write check and the pack hook, and a pack round's records on
-// 10 pages on the CPU and the GPU (timestamps: real numbers with `hardware` only).
+// 10 pages on the CPU and the GPU (timestamps: real numbers on the GPU, not with RENODX_TW_TEST_WARP=1).
 // Built with /DGAME_CALLS_ONLY the game's calls alone reach the addon (no write event, no pack hook), as before the fix.
-// tests.exe <the built shaders' folder (motion_unit_*.cso)> <the game's shaders' folder (0x5F9CD405.vs_4_0.cso)> [hardware]
+// tests.exe <the built shaders' folder (motion_unit_*.cso)> <the game's shaders' folder (0x5F9CD405.vs_4_0.cso)>
 #include <windows.h>
 #include <d3d11.h>
 #include <d3dcompiler.h>
@@ -47,7 +48,13 @@
 #include <string>
 #include <thread>
 #include <vector>
+
+#include "../tw_device.hpp"
+
 #include "src/games/twattila/object_motion.hpp"
+
+// Needed through device_loss.hpp -> output_encoding.hpp -> utils/settings.hpp.
+extern "C" __declspec(dllexport) const char* const NAME = "Attila unit pack rounds test";
 
 using Microsoft::WRL::ComPtr;
 namespace om = twattila::object_motion;
@@ -119,7 +126,12 @@ static ComPtr<ID3D11Device> device;
 static ComPtr<ID3D11DeviceContext> context;
 static mock::CommandList cmd_list;
 
-constexpr UINT VIEW_SIZE = 256;
+// The main view (R-631: every test at 4K); the camera maps x and y each over the whole width / height.
+constexpr UINT VIEW_WIDTH = 3840;
+constexpr UINT VIEW_HEIGHT = 2160;
+// The poses' moves scaled to the 256-wide view's motion in pixels (0.2 m at 10 m: -2.56 px): the motion target's half
+// floats hold the 0.02 px bar only below 32 px (0.2 m at 4K: -38.4 px, a half's step 0.031 px).
+constexpr float MOVE_SCALE = 256.f / VIEW_WIDTH;
 constexpr float DEPTH = 10.f;
 constexpr UINT PAGE_WIDTH = 512;
 constexpr UINT PAGE_ROWS = 8;
@@ -133,11 +145,11 @@ static uint64_t current_frame = 0;
 
 static bool MakeView(ID3D11Buffer*, om::View* view) {
   *view = {.frame = current_frame,
-           .width = VIEW_SIZE,
-           .height = VIEW_SIZE,
+           .width = VIEW_WIDTH,
+           .height = VIEW_HEIGHT,
            .constants = {.current = CAMERA_ROWS,
                          .previous = CAMERA_ROWS,
-                         .times = {0.f, 0.f, static_cast<float>(VIEW_SIZE), static_cast<float>(VIEW_SIZE)}}};
+                         .times = {0.f, 0.f, static_cast<float>(VIEW_WIDTH), static_cast<float>(VIEW_HEIGHT)}}};
   return true;
 }
 
@@ -306,7 +318,7 @@ static void DrawSoldier(const Page& page, UINT instance) {
   }
   context->OMSetDepthStencilState(depth_less.Get(), 0);
   context->RSSetState(raster.Get());
-  const D3D11_VIEWPORT viewport = {0.f, 0.f, static_cast<float>(VIEW_SIZE), static_cast<float>(VIEW_SIZE), 0.f, 1.f};
+  const D3D11_VIEWPORT viewport = {0.f, 0.f, static_cast<float>(VIEW_WIDTH), static_cast<float>(VIEW_HEIGHT), 0.f, 1.f};
   context->RSSetViewports(1, &viewport);
   renodx::utils::command_action::CommandContext<renodx::utils::command_action::DrawIndexedArguments> command = {
       .cmd_list = &cmd_list,
@@ -434,12 +446,12 @@ static std::vector<Motion> ReadMotion(const std::vector<std::pair<UINT, Pose>>& 
     const float world_x = placements[instance][0] + pose.x;
     const float world_y = placements[instance][1] + pose.y;
     const float world_z = placements[instance][2];
-    const int center_x = static_cast<int>(((world_x / world_z) * 0.5f + 0.5f) * VIEW_SIZE);
-    const int center_y = static_cast<int>((0.5f - (world_y / world_z) * 0.5f) * VIEW_SIZE);
+    const int center_x = static_cast<int>(((world_x / world_z) * 0.5f + 0.5f) * VIEW_WIDTH);
+    const int center_y = static_cast<int>((0.5f - (world_y / world_z) * 0.5f) * VIEW_HEIGHT);
     Motion motion = {.written = true};
     for (int y = center_y - 1; y <= center_y + 1; ++y) {
       for (int x = center_x - 1; x <= center_x + 1; ++x) {
-        const size_t at = (static_cast<size_t>(y) * VIEW_SIZE) + x;
+        const size_t at = (static_cast<size_t>(y) * VIEW_WIDTH) + x;
         std::array<uint32_t, 2> texel = {};
         if (in_draw_mode) {
           std::memcpy(&texel[0], &drawn_motion[at * 4], 4);
@@ -466,7 +478,7 @@ static void Restart(Hook pack_hook, bool in_draw = false) {
   om::internal::RestoreBindings(context.Get());
   om::internal::state.objects = {};
   om::internal::state.in_draw = {};
-  om::internal::state.uav_overlap = {.loaded = true};  // no NVIDIA UAV overlap on WARP
+  om::internal::state.uav_overlap = {.loaded = true};  // no NVIDIA UAV overlap (no NVAPI here)
   ring_counts = {};
   hook = pack_hook;
   in_draw_mode = in_draw;
@@ -494,7 +506,7 @@ static bool Near(float value, float expected) {
 
 // A move of `metres` in x at `depth` in render pixels (motion: from now to where it was).
 static float MovedPixels(float metres, float depth) {
-  return -metres / depth * 0.5f * VIEW_SIZE;
+  return -metres / depth * 0.5f * VIEW_WIDTH;
 }
 
 // Cases 1-3: two packs on page 0 a frame, A (instance 0) then B (instance 1), both at row 0; A's pose `a_moved` from frame
@@ -505,7 +517,7 @@ static int TwoPacks(const char* name, Hook pack_hook, Pose a_moved, bool in_draw
   const Page page = MakePage();
   const bool a_bones = (pack_hook == Hook::SAME_THREAD);
   constexpr Pose B_POSE = {.x = 0.f, .y = 0.5f};
-  constexpr float STEP = 0.1f;
+  constexpr float STEP = 0.1f * MOVE_SCALE;
   int failures = 0;
   for (int frame = 1; frame <= 4; ++frame) {
     BeginFrame();
@@ -549,7 +561,7 @@ static int SixtyFivePages(const char* name, UINT repeats = 1, bool in_draw = fal
                           bool clear_depth = false) {
   Restart(Hook::SAME_THREAD, in_draw);
   constexpr UINT PAGES = 65;
-  constexpr float STEP = 0.1f;
+  constexpr float STEP = 0.1f * MOVE_SCALE;
   std::vector<Page> pages;
   for (UINT index = 0; index < PAGES; ++index) {
     pages.push_back(MakePage());
@@ -639,17 +651,14 @@ static int PatchedAgain(const char* name) {
 
 int main(int argc, char** argv) {
   if (argc < 3) {
-    std::printf("usage: tests.exe <built shaders folder> <game shaders folder> [hardware]\n");
+    std::printf("usage: tests.exe <built shaders folder> <game shaders folder>\n");
     return 2;
   }
   const std::string built = argv[1];
   const std::string game = argv[2];
-  // "hardware": the same on the GPU's driver, for its CPU timings (WARP's runtime is slower).
-  const bool hardware = (argc > 3 && std::string(argv[3]) == "hardware");
   const D3D_FEATURE_LEVEL level = D3D_FEATURE_LEVEL_11_0;
-  CHECK(SUCCEEDED(D3D11CreateDevice(nullptr, (hardware ? D3D_DRIVER_TYPE_HARDWARE : D3D_DRIVER_TYPE_WARP), nullptr, 0, &level, 1,
-                                    D3D11_SDK_VERSION, device.GetAddressOf(), nullptr, context.GetAddressOf())));
-  std::printf("device: %s\n", (hardware ? "hardware" : "WARP"));
+  CHECK(SUCCEEDED(D3D11CreateDevice(tw_test::Adapter().Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, &level, 1, D3D11_SDK_VERSION,
+                                    device.GetAddressOf(), nullptr, context.GetAddressOf())));
   cmd_list.native = context;
   if (const char* dump_path = std::getenv("RENODX_TW_MOTION_DUMP"); dump_path != nullptr) {
     dump.open(dump_path, std::ios::binary | std::ios::trunc);
@@ -760,11 +769,11 @@ int main(int argc, char** argv) {
   CHECK(constant_buffer(config_values.data(), sizeof(config_values), &config));
   CHECK(constant_buffer(size_values.data(), sizeof(size_values), &animation_size));
   {
-    const D3D11_TEXTURE2D_DESC color_desc = {.Width = VIEW_SIZE, .Height = VIEW_SIZE, .MipLevels = 1, .ArraySize = 1, .Format = DXGI_FORMAT_R8G8B8A8_UNORM,
+    const D3D11_TEXTURE2D_DESC color_desc = {.Width = VIEW_WIDTH, .Height = VIEW_HEIGHT, .MipLevels = 1, .ArraySize = 1, .Format = DXGI_FORMAT_R8G8B8A8_UNORM,
                                              .SampleDesc = {1, 0}, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_RENDER_TARGET};
     CHECK(SUCCEEDED(device->CreateTexture2D(&color_desc, nullptr, color.GetAddressOf())));
     CHECK(SUCCEEDED(device->CreateRenderTargetView(color.Get(), nullptr, color_view.GetAddressOf())));
-    const D3D11_TEXTURE2D_DESC depth_desc = {.Width = VIEW_SIZE, .Height = VIEW_SIZE, .MipLevels = 1, .ArraySize = 1, .Format = DXGI_FORMAT_D24_UNORM_S8_UINT,
+    const D3D11_TEXTURE2D_DESC depth_desc = {.Width = VIEW_WIDTH, .Height = VIEW_HEIGHT, .MipLevels = 1, .ArraySize = 1, .Format = DXGI_FORMAT_D24_UNORM_S8_UINT,
                                              .SampleDesc = {1, 0}, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_DEPTH_STENCIL};
     CHECK(SUCCEEDED(device->CreateTexture2D(&depth_desc, nullptr, depth.GetAddressOf())));
     CHECK(SUCCEEDED(device->CreateDepthStencilView(depth.Get(), nullptr, depth_view.GetAddressOf())));
@@ -778,7 +787,7 @@ int main(int argc, char** argv) {
   failures += TwoPacks("1a two packs, pack hook", Hook::SAME_THREAD, {});
   failures += TwoPacks("1b two packs, no pack hook", Hook::NONE, {});
   failures += TwoPacks("2  two packs, pack hook on another thread", Hook::OTHER_THREAD, {});
-  failures += TwoPacks("3  two packs, A moves 0.2 m", Hook::SAME_THREAD, {.x = 0.2f, .y = 0.f});
+  failures += TwoPacks("3  two packs, A moves 0.2 m", Hook::SAME_THREAD, {.x = 0.2f * MOVE_SCALE, .y = 0.f});
   failures += SixtyFivePages("4  65 pages");
   failures += SixtyFivePages("5  65 pages x 17", 17);
   const auto print_draws = [](const char* kind) {
@@ -791,7 +800,7 @@ int main(int argc, char** argv) {
   };
   print_draws("unit motion draw");
   failures += TwoPacks("6a in-draw two packs, pack hook", Hook::SAME_THREAD, {}, true);
-  failures += TwoPacks("6b in-draw two packs, A moves 0.2 m", Hook::SAME_THREAD, {.x = 0.2f, .y = 0.f}, true);
+  failures += TwoPacks("6b in-draw two packs, A moves 0.2 m", Hook::SAME_THREAD, {.x = 0.2f * MOVE_SCALE, .y = 0.f}, true);
   failures += SixtyFivePages("6c in-draw 65 pages x 17", 17, true);
   print_draws("in-draw unit motion draw");
   // The motion constants' rings: several wraps a frame (a ring back after the frame's read-back, or a new one), and more

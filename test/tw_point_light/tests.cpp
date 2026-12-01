@@ -51,6 +51,8 @@
 #include <string>
 #include <vector>
 
+#include "../tw_device.hpp"
+
 using Microsoft::WRL::ComPtr;
 
 namespace {
@@ -485,8 +487,9 @@ int main(int argc, char** argv) {
     if (named == ULP_INSTRUCTIONS.end()) return std::pair{false, total.Text() + ", no instruction named"};
     return std::pair{total.max_ulp <= BAR_ULP, total.Text() + ", the instruction: " + named->second};
   };
-  if (FAILED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, &device, nullptr, &context))) {
-    return setup_failed("no D3D11 WARP device");
+  // WARP until R-626: on the 5090 56 gates fail (fxc skinlm up to 26949 ulp, dxc 32 variants).
+  if (FAILED(D3D11CreateDevice(tw_test::Adapter(/*warp=*/true).Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, &device, nullptr, &context))) {
+    return setup_failed("no D3D11 device");
   }
   const std::filesystem::path probe_ps = repository / "test" / "tw_point_light" / "point_light_ps.hlsl";
   const std::filesystem::path probe_cs = repository / "test" / "tw_point_light" / "point_light_cs.hlsl";
@@ -727,13 +730,12 @@ int main(int argc, char** argv) {
     }
     static_assert((size_t(W) * H) % GROUP == 0);
 
-    ComPtr<IDXGIFactory4> factory;
-    ComPtr<IDXGIAdapter> warp;
+    // D3D12CreateDevice(nullptr) would take the default adapter: no adapter is a setup failure.
+    // WARP until R-626: as the D3D11 device above.
+    const ComPtr<IDXGIAdapter1> adapter = tw_test::Adapter(/*warp=*/true);
+    if (adapter == nullptr) return setup_failed("no D3D12 adapter");
     ComPtr<ID3D12Device> device12;
-    if (FAILED(CreateDXGIFactory1(IID_PPV_ARGS(&factory))) || FAILED(factory->EnumWarpAdapter(IID_PPV_ARGS(&warp)))
-        || FAILED(D3D12CreateDevice(warp.Get(), D3D_FEATURE_LEVEL_12_0, IID_PPV_ARGS(&device12)))) {
-      return setup_failed("no D3D12 WARP device");
-    }
+    if (FAILED(D3D12CreateDevice(adapter.Get(), D3D_FEATURE_LEVEL_12_0, IID_PPV_ARGS(&device12)))) return setup_failed("no D3D12 device");
     const std::array<D3D12_ROOT_PARAMETER, 2> parameters = {{
         {.ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV, .Descriptor = {.ShaderRegister = 0, .RegisterSpace = 0}},
         {.ParameterType = D3D12_ROOT_PARAMETER_TYPE_UAV, .Descriptor = {.ShaderRegister = 0, .RegisterSpace = 0}},
@@ -794,7 +796,7 @@ int main(int argc, char** argv) {
     ID3D12CommandList* lists[] = {list.Get()};
     queue->ExecuteCommandLists(1, lists);
     if (FAILED(queue->Signal(fence.Get(), 1)) || FAILED(fence->SetEventOnCompletion(1, nullptr))) return setup_failed("D3D12 fence wait");
-    if (FAILED(device12->GetDeviceRemovedReason())) return setup_failed("D3D12 WARP device removed");
+    if (FAILED(device12->GetDeviceRemovedReason())) return setup_failed("D3D12 device removed");
     std::vector<float> lights(records.size() * 4);
     const D3D12_RANGE read_range = {.Begin = 0, .End = output_size};
     if (FAILED(readback->Map(0, &read_range, &mapped))) return setup_failed("D3D12 readback map");
@@ -811,11 +813,11 @@ int main(int argc, char** argv) {
       }
       const auto [within, text] = bar(variant, total);
       dxc_text[variant.index] = text;
-      gate("W1 dxc cs_6_5 (D3D12 WARP, rgb) " + Name(variant), within, text);
+      gate("W1 dxc cs_6_5 (D3D12, rgb) " + Name(variant), within, text);
     }
   }
 
-  std::printf("\n| # | hash | target | variant | W1 fxc (WARP) | dxc cs_6_5 (WARP, rgb) | soft PCF | controls apart |\n|---|---|---|---|---|---|---|---|\n");
+  std::printf("\n| # | hash | target | variant | W1 fxc | dxc cs_6_5 (rgb) | soft PCF | controls apart |\n|---|---|---|---|---|---|---|---|\n");
   for (const Variant& variant : VARIANTS) {
     std::printf("| %02d | 0x%08X | %s | %s | %s | %s | %s | %s |\n", variant.index, variant.hash, variant.target,
                 Label(variant).c_str(), bar(variant, fxc_distances[variant.index]).second.c_str(), dxc_text[variant.index].c_str(),

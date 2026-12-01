@@ -1,4 +1,4 @@
-// Shogun 2's own ray tracing and helper-upscaler compute shaders (src/games/twshogun2completeedition) on WARP.
+// Shogun 2's own ray tracing and helper-upscaler compute shaders (src/games/twshogun2completeedition) on the GPU.
 // tests <repo root> <DLSS input capture folder>
 // 1. rt_sun (Shogun 2's own) with the 2026-11-14 data run's three sun draws (battle, sea, campaign: lighting_VS_PS,
 //    the camera, environment_PS) and synthetic harmonics against the sun shaders' ambient (TestSun).
@@ -52,6 +52,8 @@
 #include <span>
 #include <string>
 #include <vector>
+
+#include "../tw_device.hpp"
 
 // __rt_outside_view_leaf: the geometry shader rt_core streams Shogun 2's cloth and sprite soldiers out of view through.
 #include "../../src/games/twpharaohdynasties/rt_outside_view_leaf_gs.h"
@@ -467,18 +469,19 @@ static std::array<float, 3> MotionColour(float x, float y) {
   return rgb;
 }
 
-// 3. upscale_output from a 1280x720 render to 1920x1080 (synthetic: the result 0.5 everywhere as a square root, the
-//    motion -20..20 pixels by position, the colour input a ramp): view 0 squares the result; the Upscaling Debug View
-//    (1) shows MotionColour of the stretched render texel over the dimmed input. CONTROL: view 0 is not view 1.
+// 3. upscale_output from a 2560x1440 render to 3840x2160 (synthetic: the result 0.5 everywhere as a square root, the
+//    motion -20..20 pixels by position over the render, the colour input a ramp): view 0 squares the result; the Upscaling
+//    Debug View (1) shows MotionColour of the stretched render texel over the dimmed input. CONTROL: view 0 is not view 1.
 static void TestOutput(const std::string& games) {
-  constexpr UINT RENDER_WIDTH = 1280, RENDER_HEIGHT = 720, WIDTH = 1920, HEIGHT = 1080;
+  constexpr UINT RENDER_WIDTH = 2560, RENDER_HEIGHT = 1440, WIDTH = 3840, HEIGHT = 2160;
   const std::vector<std::array<float, 4>> result(static_cast<size_t>(WIDTH) * HEIGHT, {0.5f, 0.5f, 0.5f, 1.f});
   std::vector<std::array<float, 2>> motion(static_cast<size_t>(WIDTH) * HEIGHT);
   std::vector<std::array<float, 4>> input(static_cast<size_t>(WIDTH) * HEIGHT);
   for (UINT y = 0; y < HEIGHT; ++y) {
     for (UINT x = 0; x < WIDTH; ++x) {
       const size_t at = (static_cast<size_t>(y) * WIDTH) + x;
-      motion[at] = {(static_cast<float>(x) - 640.f) / 32.f, (static_cast<float>(y) - 360.f) / 18.f};
+      motion[at] = {(static_cast<float>(x) - (RENDER_WIDTH / 2.f)) / (RENDER_WIDTH / 40.f),
+                    (static_cast<float>(y) - (RENDER_HEIGHT / 2.f)) / (RENDER_HEIGHT / 40.f)};
       const float ramp = static_cast<float>(x) / static_cast<float>(RENDER_WIDTH);  // a square root: the scene ramp^2
       input[at] = {ramp, ramp, ramp, 1.f};
     }
@@ -536,8 +539,8 @@ static void TestOutput(const std::string& games) {
   }
   CHECK(bad_plain == 0 && bad_debug == 0, "view 0 %zu, Debug View %zu of %zu texels' channels", bad_plain, bad_debug, checked * 3);
   CHECK(same * 100 < checked, "CONTROL: %zu of %zu texels the same with the Debug View", same, checked);
-  std::printf("upscale_output %ux%u -> %ux%u: %zu texels checked, Debug View against MotionColour\n", RENDER_WIDTH, RENDER_HEIGHT, WIDTH, HEIGHT,
-              checked);
+  std::printf("upscale_output %ux%u -> %ux%u: %zu texels checked, Debug View against MotionColour; CONTROL %zu the same as view 0\n",
+              RENDER_WIDTH, RENDER_HEIGHT, WIDTH, HEIGHT, checked, same);
 }
 
 // 4. sss_foliage_depth (Light Through Foliage) with the capture's depth (R24G8) and synthetic G-buffer constants whose
@@ -1871,7 +1874,7 @@ static void TestCascadeLeaves(const std::string& games, const std::string& folde
 }
 
 // 12. rt_capture_cascade_tree_leaves (Shadow Casters Out of View's leaves): a dissolved tree's leaves left out (NaN) exactly where the
-//     game's leaf shadow pass (0x5851CA62 + 0xA97EF2E0's csos: a quad over the whole view, the mask's alpha 1 and the dissolve map 0,
+//     game's leaf shadow pass (0x5851CA62 + 0xA97EF2E0's csos: a quad over the whole 3840 x 2160 view, the mask's alpha 1 and the dissolve map 0,
 //     the texels it keeps longest) draws no sample (an occlusion query), for 12 fades from 0 to 1.5. CONTROL: rt_capture_cascade_tree
 //     (the branches' version, no fade) keeps the dissolved ones.
 static void TestLeafFade(const std::string& games, const std::string& folder) {
@@ -1906,7 +1909,7 @@ static void TestLeafFade(const std::string& games, const std::string& folder) {
   ComPtr<ID3D11SamplerState> sampler;
   device->CreateSamplerState(&sampler_desc, sampler.GetAddressOf());
   const std::array<ID3D11SamplerState*, 2> samplers = {sampler.Get(), sampler.Get()};
-  const auto target = Texture(16, 16, DXGI_FORMAT_R8G8B8A8_UNORM, nullptr, 0, D3D11_BIND_RENDER_TARGET);
+  const auto target = Texture(3840, 2160, DXGI_FORMAT_R8G8B8A8_UNORM, nullptr, 0, D3D11_BIND_RENDER_TARGET);
   ComPtr<ID3D11RenderTargetView> target_view;
   device->CreateRenderTargetView(target.Get(), nullptr, target_view.GetAddressOf());
   const D3D11_RASTERIZER_DESC rasterizer_desc = {.FillMode = D3D11_FILL_SOLID, .CullMode = D3D11_CULL_NONE, .DepthClipEnable = TRUE};
@@ -1946,7 +1949,7 @@ static void TestLeafFade(const std::string& games, const std::string& folder) {
     device->CreateBuffer(&vertex_desc, &vertex_data, vertex_buffer.GetAddressOf());
     const UINT stride = sizeof(TreeVertex);
     const UINT offset = 0;
-    const D3D11_VIEWPORT viewport = {.Width = 16.f, .Height = 16.f, .MaxDepth = 1.f};
+    const D3D11_VIEWPORT viewport = {.Width = 3840.f, .Height = 2160.f, .MaxDepth = 1.f};
     context->IASetInputLayout(input.Get());
     context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
     context->IASetVertexBuffers(0, 1, vertex_buffer.GetAddressOf(), &stride, &offset);
@@ -2291,7 +2294,7 @@ static void TestAutoExposure(const std::string& games, const std::string& folder
               off_fire, game_fire, on_fire, on_plain);
 }
 
-// 15. shaders/indicator00-02 (indicator ps30_main, ps30_main_deferred, ps30_main_to_overlay) against the game's csos on a 32 x 32
+// 15. shaders/indicator00-02 (indicator ps30_main, ps30_main_deferred, ps30_main_to_overlay) against the game's csos on a 3840 x 2160
 //     target cleared to -1 (discarded pixels keep it), random textures (indicator colour, G-buffer constants, depth) and
 //     interpolants, a view depth of 40 x the depth texture: in HDR at brightness 1 and in SDR at 2 the game's, bit for bit;
 //     in HDR at 2 the colour twice the game's where it drew, alpha and discards the game's.
@@ -2311,20 +2314,24 @@ static void TestIndicators(const std::string& games, const std::string& folder) 
   device->CreateVertexShader(vertex_code->GetBufferPointer(), vertex_code->GetBufferSize(), nullptr, vertex.GetAddressOf());
   std::mt19937 random(15);
   std::uniform_real_distribution<float> unit(0.f, 1.f);
-  const auto texture = [&](UINT size, DXGI_FORMAT format, UINT channels) {
-    std::vector<float> texels(static_cast<size_t>(size) * size * channels);
+  constexpr UINT WIDTH = 3840, HEIGHT = 2160;
+  const auto texture = [&](UINT width, UINT height, DXGI_FORMAT format, UINT channels) {
+    std::vector<float> texels(static_cast<size_t>(width) * height * channels);
     for (auto& texel : texels) texel = unit(random);
-    return Srv(Texture(size, size, format, texels.data(), size * channels * 4, D3D11_BIND_SHADER_RESOURCE).Get());
+    return Srv(Texture(width, height, format, texels.data(), width * channels * 4, D3D11_BIND_SHADER_RESOURCE).Get());
   };
-  const std::array<ComPtr<ID3D11ShaderResourceView>, 3> views = {texture(8, DXGI_FORMAT_R32G32B32A32_FLOAT, 4),
-                                                                 texture(8, DXGI_FORMAT_R32G32B32A32_FLOAT, 4),
-                                                                 texture(32, DXGI_FORMAT_R32_FLOAT, 1)};
+  // The indicator colour (sampled, wrapping) a small texture; the G-buffer constants and depth (loaded at the screen pixel)
+  // a quarter of the screen each way and the whole screen, as the 8 x 8 and 32 x 32 on the 32 x 32 target before.
+  const std::array<ComPtr<ID3D11ShaderResourceView>, 3> views = {texture(8, 8, DXGI_FORMAT_R32G32B32A32_FLOAT, 4),
+                                                                 texture(WIDTH / 4, HEIGHT / 4, DXGI_FORMAT_R32G32B32A32_FLOAT, 4),
+                                                                 texture(WIDTH, HEIGHT, DXGI_FORMAT_R32_FLOAT, 1)};
   std::array<float, 44 * 4> camera = {};
   camera[1] = 30.f;                    // camera_position.y
   camera[(28 * 4) + 2] = 40.f;         // inv_projection's z column: view depth 40 x the depth
   camera[(29 * 4) + 3] = 1.f;          // its w column
   camera[(35 * 4) + 2] = 0.5f;         // g_texel_offset
-  camera[(37 * 4) + 0] = camera[(37 * 4) + 1] = 32.f;  // screen_size
+  camera[(37 * 4) + 0] = WIDTH;        // screen_size
+  camera[(37 * 4) + 1] = HEIGHT;
   const auto camera_buffer = Constants(camera.data(), sizeof(camera));
   const D3D11_SAMPLER_DESC sampler_desc = {.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR, .AddressU = D3D11_TEXTURE_ADDRESS_WRAP,
                                            .AddressV = D3D11_TEXTURE_ADDRESS_WRAP, .AddressW = D3D11_TEXTURE_ADDRESS_WRAP, .MaxLOD = D3D11_FLOAT32_MAX};
@@ -2358,13 +2365,13 @@ static void TestIndicators(const std::string& games, const std::string& folder) 
     device->CreatePixelShader(game_code.data(), game_code.size(), nullptr, game.GetAddressOf());
     device->CreatePixelShader(ours_code->GetBufferPointer(), ours_code->GetBufferSize(), nullptr, ours.GetAddressOf());
     const auto run = [&](ID3D11PixelShader* pixel_shader, ID3D11Buffer* injected) {
-      const auto target = Texture(32, 32, DXGI_FORMAT_R32G32B32A32_FLOAT, nullptr, 0, D3D11_BIND_RENDER_TARGET);
+      const auto target = Texture(WIDTH, HEIGHT, DXGI_FORMAT_R32G32B32A32_FLOAT, nullptr, 0, D3D11_BIND_RENDER_TARGET);
       ComPtr<ID3D11RenderTargetView> target_view;
       device->CreateRenderTargetView(target.Get(), nullptr, target_view.GetAddressOf());
       const std::array<float, 4> cleared = {-1.f, -1.f, -1.f, -1.f};
       context->ClearRenderTargetView(target_view.Get(), cleared.data());
       std::array<ID3D11ShaderResourceView*, 3> bound = {views[0].Get(), views[1].Get(), views[2].Get()};
-      const D3D11_VIEWPORT viewport = {.Width = 32.f, .Height = 32.f, .MaxDepth = 1.f};
+      const D3D11_VIEWPORT viewport = {.Width = WIDTH, .Height = HEIGHT, .MaxDepth = 1.f};
       context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
       context->VSSetShader(vertex.Get(), nullptr, 0);
       context->PSSetShader(pixel_shader, nullptr, 0);
@@ -2395,8 +2402,8 @@ static void TestIndicators(const std::string& games, const std::string& folder) 
     }
     CHECK(differs == 0 && bad_brighter == 0, "%ls: %zu values differ at 1 / in SDR, %zu not twice the colour at 2", name, differs, bad_brighter);
     CHECK(drawn > 0, "CONTROL %ls: nothing drawn", name);
-    std::printf("%ls: %zu of 1024 pixels drawn (%zu discarded) the game's at 1 and in SDR, twice its colour at 2 in HDR\n", name, drawn,
-                discarded);
+    std::printf("%ls: %zu of %u pixels drawn (%zu discarded) the game's at 1 and in SDR, twice its colour at 2 in HDR\n", name, drawn,
+                WIDTH * HEIGHT, discarded);
   }
 }
 
@@ -2902,27 +2909,29 @@ static void TestPatches(const std::string& games, const std::string& folder) {
 }
 
 // 19. sss_soft_mask (SSS Softness, Softer Away from the Caster and Debug View: Bend's shadows and the cascades put back
-//     together) on a 64 x 64 mask with a 40 x 32 render part, its left half one surface (depth 0.9) and its right another
-//     (0.99): at radius 0 each rendered texel the darker of the cascades (split r) and Bend's (the copy) bit for bit, the rest
-//     untouched; at 3 px Bend's 1 on the left and 0 on the right stay 1 and 0 (no tap across the depth step), random Bend
-//     shadows on one surface come out smoother. CONTROL: with one depth everywhere the left half's texels at the step darken.
-//     Softer Away (64 x 2160 rendered: the most penumbra 32 px): no penumbras the min bit for bit; penumbras of 16 px smooth
-//     random shadows, never across the step.
+//     together) on a 3840 x 2160 mask with a 2400 x 1080 render part (the 40 x 32 of a 64 x 64 before: the same screen
+//     fractions), its left half one surface (depth 0.9) and its right another (0.99): at radius 0 each rendered texel the
+//     darker of the cascades (split r) and Bend's (the copy) bit for bit, the rest untouched; at 3 px Bend's 1 on the left
+//     and 0 on the right stay 1 and 0 (no tap across the depth step), random Bend shadows on one surface come out smoother.
+//     CONTROL: with one depth everywhere the left half's texels at the step darken. Softer Away (the whole 3840 x 2160
+//     rendered: the most penumbra 32 px at 2160 lines): no penumbras the min bit for bit; penumbras of 16 px smooth random
+//     shadows, never across the step. The radii stay in pixels (the game's: g_softness and shared.h's
+//     SSS_MOST_PENUMBRA_2160 are render pixels), so the scene scales with the size.
 static void TestSoftMask(const std::string& games) {
-  constexpr UINT SIZE = 64;
-  constexpr UINT RENDER_WIDTH = 40;
-  constexpr UINT RENDER_HEIGHT = 32;
-  constexpr UINT TALL = 2160;
+  constexpr UINT WIDTH = 3840;
+  constexpr UINT HEIGHT = 2160;
+  constexpr UINT RENDER_WIDTH = WIDTH * 40 / 64;
+  constexpr UINT RENDER_HEIGHT = HEIGHT * 32 / 64;
   const auto shader = Compile(games + "/twshogun2completeedition/sss_soft_mask.cs_5_0.hlsl");
   std::mt19937 random(19);
-  // Runs the pass on a SIZE x `height` mask rendered `render` (R8, 0.5 where it never writes); the mask after it.
-  const auto run = [&](UINT height, std::array<UINT, 2> render, float softness, float most, const std::vector<float>& depth,
-                       const std::vector<uint8_t>& bend, const std::vector<uint32_t>& split) {
-    const auto depth_texture = Texture(SIZE, height, DXGI_FORMAT_R32_FLOAT, depth.data(), SIZE * 4, D3D11_BIND_SHADER_RESOURCE);
-    const auto bend_texture = Texture(SIZE, height, DXGI_FORMAT_R8_UNORM, bend.data(), SIZE, D3D11_BIND_SHADER_RESOURCE);
-    const auto split_texture = Texture(SIZE, height, DXGI_FORMAT_R8G8B8A8_UNORM, split.data(), SIZE * 4, D3D11_BIND_SHADER_RESOURCE);
-    const std::vector<uint8_t> untouched(static_cast<size_t>(SIZE) * height, 128);
-    const auto mask = Texture(SIZE, height, DXGI_FORMAT_R8_UNORM, untouched.data(), SIZE, D3D11_BIND_UNORDERED_ACCESS);
+  // Runs the pass on the WIDTH x HEIGHT mask rendered `render` (R8, 0.5 where it never writes); the mask after it.
+  const auto run = [&](std::array<UINT, 2> render, float softness, float most, const std::vector<float>& depth, const std::vector<uint8_t>& bend,
+                       const std::vector<uint32_t>& split) {
+    const auto depth_texture = Texture(WIDTH, HEIGHT, DXGI_FORMAT_R32_FLOAT, depth.data(), WIDTH * 4, D3D11_BIND_SHADER_RESOURCE);
+    const auto bend_texture = Texture(WIDTH, HEIGHT, DXGI_FORMAT_R8_UNORM, bend.data(), WIDTH, D3D11_BIND_SHADER_RESOURCE);
+    const auto split_texture = Texture(WIDTH, HEIGHT, DXGI_FORMAT_R8G8B8A8_UNORM, split.data(), WIDTH * 4, D3D11_BIND_SHADER_RESOURCE);
+    const std::vector<uint8_t> untouched(static_cast<size_t>(WIDTH) * HEIGHT, 128);
+    const auto mask = Texture(WIDTH, HEIGHT, DXGI_FORMAT_R8_UNORM, untouched.data(), WIDTH, D3D11_BIND_UNORDERED_ACCESS);
     const std::array<float, 4> constants = {static_cast<float>(render[0]), static_cast<float>(render[1]), softness, most};
     const auto constant_buffer = Constants(constants.data(), sizeof(constants));
     const std::array<ComPtr<ID3D11ShaderResourceView>, 3> views = {Srv(depth_texture.Get()), Srv(bend_texture.Get()), Srv(split_texture.Get())};
@@ -2932,22 +2941,22 @@ static void TestSoftMask(const std::string& games) {
     context->CSSetConstantBuffers(0, 1, constant_buffer.GetAddressOf());
     context->CSSetShaderResources(0, 3, sources.data());
     context->CSSetUnorderedAccessViews(0, 1, target.GetAddressOf(), nullptr);
-    context->Dispatch((SIZE + 7) / 8, (height + 7) / 8, 1);
+    context->Dispatch((WIDTH + 7) / 8, (HEIGHT + 7) / 8, 1);
     context->ClearState();
     return Read(mask.Get(), 1);
   };
-  // Inputs for a SIZE x `height` mask: two surfaces (the left half of the render width nearer), one surface, Bend's random,
-  // Bend lit on the left and shadowed on the right, the cascades random (penumbra 0) or lit with a penumbra share.
-  const auto inputs = [&](UINT height, UINT width) {
+  // Inputs for the mask: two surfaces (the left half of the render width nearer), one surface, Bend's random, Bend lit on
+  // the left and shadowed on the right, the cascades random (penumbra 0) or lit with a penumbra share.
+  const auto inputs = [&](UINT width) {
     struct Inputs {
       std::vector<float> two_surfaces, one_surface;
       std::vector<uint8_t> random_bend, step_bend;
       std::vector<uint32_t> random_split;
     } made;
-    const size_t count = static_cast<size_t>(SIZE) * height;
+    const size_t count = static_cast<size_t>(WIDTH) * HEIGHT;
     made.one_surface.assign(count, 0.9f);
     for (size_t texel = 0; texel < count; ++texel) {
-      const bool left = texel % SIZE < width / 2;
+      const bool left = texel % WIDTH < width / 2;
       made.two_surfaces.push_back(left ? 0.9f : 0.99f);
       made.step_bend.push_back(left ? 255 : 0);
       made.random_bend.push_back(static_cast<uint8_t>(random() & 0xFF));
@@ -2955,13 +2964,13 @@ static void TestSoftMask(const std::string& games) {
     }
     return made;
   };
-  const auto lit_split = [](UINT height, uint32_t penumbra) { return std::vector<uint32_t>(static_cast<size_t>(SIZE) * height, 0xFF0000FFu | (penumbra << 8)); };
+  const auto lit_split = [](uint32_t penumbra) { return std::vector<uint32_t>(static_cast<size_t>(WIDTH) * HEIGHT, 0xFF0000FFu | (penumbra << 8)); };
   // Rendered texels unlike `want` (all when `want` empty: those not the min), and written outside the render part.
   const auto compare = [](const std::vector<uint8_t>& mask, std::array<UINT, 2> render, const std::vector<uint8_t>& bend,
                           const std::vector<uint32_t>& split) {
     std::array<size_t, 2> bad = {};
     for (size_t texel = 0; texel < mask.size(); ++texel) {
-      if (texel % SIZE < render[0] && texel / SIZE < render[1]) {
+      if (texel % WIDTH < render[0] && texel / WIDTH < render[1]) {
         bad[0] += (mask[texel] == std::min<uint32_t>(bend[texel], split[texel] & 0xFF)) ? 0 : 1;
       } else {
         bad[1] += (mask[texel] == 128) ? 0 : 1;
@@ -2972,16 +2981,16 @@ static void TestSoftMask(const std::string& games) {
   const auto roughness = [](const std::vector<uint8_t>& mask, std::array<UINT, 2> render) {
     double sum = 0.0;
     for (UINT y = 0; y < render[1]; ++y) {
-      for (UINT x = 1; x < render[0]; ++x) sum += std::abs(static_cast<int>(mask[(y * SIZE) + x]) - static_cast<int>(mask[(y * SIZE) + x - 1]));
+      for (UINT x = 1; x < render[0]; ++x) sum += std::abs(static_cast<int>(mask[(y * WIDTH) + x]) - static_cast<int>(mask[(y * WIDTH) + x - 1]));
     }
-    return sum / (render[1] * (render[0] - 1));
+    return sum / (static_cast<double>(render[1]) * (render[0] - 1));
   };
   // Texels whose value is not Bend's step (none may take shadows across the depth step); left texels darker than lit.
   const auto step_check = [](const std::vector<uint8_t>& mask, std::array<UINT, 2> render, const std::vector<uint8_t>& step) {
     std::array<size_t, 2> counts = {};
     for (UINT y = 0; y < render[1]; ++y) {
       for (UINT x = 0; x < render[0]; ++x) {
-        const UINT texel = (y * SIZE) + x;
+        const UINT texel = (y * WIDTH) + x;
         counts[0] += (mask[texel] == step[texel]) ? 0 : 1;
         counts[1] += (x < render[0] / 2 && mask[texel] < 255) ? 1 : 0;
       }
@@ -2990,35 +2999,33 @@ static void TestSoftMask(const std::string& games) {
   };
 
   constexpr std::array<UINT, 2> RENDER = {RENDER_WIDTH, RENDER_HEIGHT};
-  const auto square = inputs(SIZE, RENDER_WIDTH);
-  const auto exact = compare(run(SIZE, RENDER, 0.f, 0.f, square.two_surfaces, square.random_bend, square.random_split), RENDER, square.random_bend,
-                             square.random_split);
+  const auto part = inputs(RENDER_WIDTH);
+  const auto exact = compare(run(RENDER, 0.f, 0.f, part.two_surfaces, part.random_bend, part.random_split), RENDER, part.random_bend, part.random_split);
   CHECK(exact[0] == 0 && exact[1] == 0, "sss_soft_mask radius 0: %zu texels not the min, %zu outside the render part written", exact[0], exact[1]);
-  const auto apart = step_check(run(SIZE, RENDER, 3.f, 0.f, square.two_surfaces, square.step_bend, lit_split(SIZE, 0)), RENDER, square.step_bend);
-  const auto joined = step_check(run(SIZE, RENDER, 3.f, 0.f, square.one_surface, square.step_bend, lit_split(SIZE, 0)), RENDER, square.step_bend);
+  const auto apart = step_check(run(RENDER, 3.f, 0.f, part.two_surfaces, part.step_bend, lit_split(0)), RENDER, part.step_bend);
+  const auto joined = step_check(run(RENDER, 3.f, 0.f, part.one_surface, part.step_bend, lit_split(0)), RENDER, part.step_bend);
   CHECK(apart[0] == 0, "sss_soft_mask: %zu texels took Bend's shadows across the depth step", apart[0]);
   CHECK(joined[1] > 0, "CONTROL: one surface, no left texel darkened at the step");
-  const double rough = roughness(run(SIZE, RENDER, 0.f, 0.f, square.one_surface, square.random_bend, lit_split(SIZE, 0)), RENDER);
-  const double smooth = roughness(run(SIZE, RENDER, 3.f, 0.f, square.one_surface, square.random_bend, lit_split(SIZE, 0)), RENDER);
+  const double rough = roughness(run(RENDER, 0.f, 0.f, part.one_surface, part.random_bend, lit_split(0)), RENDER);
+  const double smooth = roughness(run(RENDER, 3.f, 0.f, part.one_surface, part.random_bend, lit_split(0)), RENDER);
   CHECK(smooth < 0.5 * rough, "sss_soft_mask: 3 px not smoother (%.1f against %.1f)", smooth, rough);
 
   // Softer Away from the Caster: a share 128 of 255 of the most (32 px at 2160 lines): about 16 px.
-  constexpr std::array<UINT, 2> TALL_RENDER = {SIZE, TALL};
-  const auto tall = inputs(TALL, SIZE);
-  const auto none = compare(run(TALL, TALL_RENDER, 0.f, 32.f, tall.two_surfaces, tall.random_bend, tall.random_split), TALL_RENDER,
-                            tall.random_bend, tall.random_split);
+  constexpr std::array<UINT, 2> WHOLE = {WIDTH, HEIGHT};
+  const auto whole = inputs(WIDTH);
+  const auto none = compare(run(WHOLE, 0.f, 32.f, whole.two_surfaces, whole.random_bend, whole.random_split), WHOLE, whole.random_bend,
+                            whole.random_split);
   CHECK(none[0] == 0 && none[1] == 0, "sss_soft_mask no penumbras: %zu texels not the min, %zu written outside", none[0], none[1]);
-  const double tall_rough = roughness(run(TALL, TALL_RENDER, 0.f, 32.f, tall.one_surface, tall.random_bend, lit_split(TALL, 0)), TALL_RENDER);
-  const double tall_smooth = roughness(run(TALL, TALL_RENDER, 0.f, 32.f, tall.one_surface, tall.random_bend, lit_split(TALL, 128)), TALL_RENDER);
-  const double tall_off = roughness(run(TALL, TALL_RENDER, 0.f, 0.f, tall.one_surface, tall.random_bend, lit_split(TALL, 128)), TALL_RENDER);
-  const auto tall_apart = step_check(run(TALL, TALL_RENDER, 0.f, 32.f, tall.two_surfaces, tall.step_bend, lit_split(TALL, 128)), TALL_RENDER,
-                                     tall.step_bend);
-  CHECK(tall_smooth < 0.5 * tall_rough && tall_apart[0] == 0, "sss_soft_mask penumbras: %.1f against %.1f, %zu across the step",
-        tall_smooth, tall_rough, tall_apart[0]);
-  CHECK(tall_off == tall_rough, "CONTROL: penumbras read with Softer Away off (%.1f against %.1f)", tall_off, tall_rough);
-  std::printf("sss_soft_mask: radius 0 the min bit for bit (%u x %u rendered, the rest untouched); 3 px none across the depth step "
-              "(%zu darken on one surface), neighbour steps %.1f -> %.1f; 16 px penumbras %.1f -> %.1f, none across the step\n",
-              RENDER_WIDTH, RENDER_HEIGHT, joined[1], rough, smooth, tall_rough, tall_smooth);
+  const double whole_rough = roughness(run(WHOLE, 0.f, 32.f, whole.one_surface, whole.random_bend, lit_split(0)), WHOLE);
+  const double whole_smooth = roughness(run(WHOLE, 0.f, 32.f, whole.one_surface, whole.random_bend, lit_split(128)), WHOLE);
+  const double whole_off = roughness(run(WHOLE, 0.f, 0.f, whole.one_surface, whole.random_bend, lit_split(128)), WHOLE);
+  const auto whole_apart = step_check(run(WHOLE, 0.f, 32.f, whole.two_surfaces, whole.step_bend, lit_split(128)), WHOLE, whole.step_bend);
+  CHECK(whole_smooth < 0.5 * whole_rough && whole_apart[0] == 0, "sss_soft_mask penumbras: %.1f against %.1f, %zu across the step",
+        whole_smooth, whole_rough, whole_apart[0]);
+  CHECK(whole_off == whole_rough, "CONTROL: penumbras read with Softer Away off (%.1f against %.1f)", whole_off, whole_rough);
+  std::printf("sss_soft_mask: radius 0 the min bit for bit (%u x %u rendered in %u x %u, the rest untouched); 3 px none across the depth "
+              "step (%zu darken on one surface), neighbour steps %.1f -> %.1f; 16 px penumbras %.1f -> %.1f (off %.1f), none across the step\n",
+              RENDER_WIDTH, RENDER_HEIGHT, WIDTH, HEIGHT, joined[1], rough, smooth, whole_rough, whole_smooth, whole_off);
 }
 
 // 20. Light Through Banners' replay (screen_space_shadows.hpp OnThinDraw) after the game's cloth G-buffer draw: its vertex
@@ -3475,21 +3482,23 @@ static void TestResolve(const std::string& games, const std::string& folder) {
 }
 
 // 22. rt_ambient_into_game (Ray-Traced AO for every reader of the game's SSAO: ray_tracing.hpp CopyAmbient after the frame's
-//     first sun light draw, the line sweep and collect left out and their target cleared open) on a 13 x 11 render in the
-//     game's 16 x 16 R8 target: each render pixel the traced visibility (t41's value, within one 8-bit code), every other
-//     texel the cleared 1. CONTROL: the traced values one pixel to the side are off.
+//     first sun light draw, the line sweep and collect left out and their target cleared open) on a 2557 x 1439 render (odd
+//     both ways, part 8 x 8 groups at its edges) in the game's 3840 x 2160 R8 target: each render pixel the traced
+//     visibility (t41's value, within one 8-bit code), every other texel the cleared 1. CONTROL: the traced values one
+//     pixel to the side are off in more than 50 of every 132 pairs (the 13 x 11 render's bar of 50 of its 132, as a share).
 static void TestAmbientIntoGame(const std::string& games) {
   const auto shader = Compile(games + "/twshogun2completeedition/rt_ambient_into_game.cs_5_0.hlsl");
-  constexpr UINT RENDER_WIDTH = 13;
-  constexpr UINT RENDER_HEIGHT = 11;
-  constexpr UINT TARGET = 16;
+  constexpr UINT RENDER_WIDTH = 2557;
+  constexpr UINT RENDER_HEIGHT = 1439;
+  constexpr UINT TARGET_WIDTH = 3840;
+  constexpr UINT TARGET_HEIGHT = 2160;
   std::mt19937 random(22);
   std::uniform_real_distribution<float> unit(0.f, 1.f);
   std::vector<float> traced(RENDER_WIDTH * RENDER_HEIGHT);
   for (auto& value : traced) value = unit(random);
   const auto ambient = Texture(RENDER_WIDTH, RENDER_HEIGHT, DXGI_FORMAT_R32_FLOAT, traced.data(), RENDER_WIDTH * 4, D3D11_BIND_SHADER_RESOURCE);
-  const std::vector<uint8_t> cleared(TARGET * TARGET, 255);  // ClearUnorderedAccessViewFloat's 1 (OnGameAmbientCollect)
-  const auto target = Texture(TARGET, TARGET, DXGI_FORMAT_R8_UNORM, cleared.data(), TARGET,
+  const std::vector<uint8_t> cleared(static_cast<size_t>(TARGET_WIDTH) * TARGET_HEIGHT, 255);  // ClearUnorderedAccessViewFloat's 1 (OnGameAmbientCollect)
+  const auto target = Texture(TARGET_WIDTH, TARGET_HEIGHT, DXGI_FORMAT_R8_UNORM, cleared.data(), TARGET_WIDTH,
                               D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS);
   const auto ambient_view = Srv(ambient.Get());
   const auto target_view = Uav(target.Get());
@@ -3502,9 +3511,9 @@ static void TestAmbientIntoGame(const std::string& games) {
   size_t render_apart = 0;
   size_t outside_apart = 0;
   size_t shifted_apart = 0;
-  for (UINT y = 0; y < TARGET; ++y) {
-    for (UINT x = 0; x < TARGET; ++x) {
-      const int code = texels[(y * TARGET) + x];
+  for (UINT y = 0; y < TARGET_HEIGHT; ++y) {
+    for (UINT x = 0; x < TARGET_WIDTH; ++x) {
+      const int code = texels[(y * TARGET_WIDTH) + x];
       if (x < RENDER_WIDTH && y < RENDER_HEIGHT) {
         render_apart += (std::abs(code - static_cast<int>(std::lround(traced[(y * RENDER_WIDTH) + x] * 255.f))) > 1) ? 1 : 0;
         if (x + 1 < RENDER_WIDTH) {
@@ -3515,11 +3524,12 @@ static void TestAmbientIntoGame(const std::string& games) {
       }
     }
   }
-  CHECK(render_apart == 0 && outside_apart == 0 && shifted_apart > 50, "ambient into the game's target: %zu render pixels apart, %zu outside not 1, CONTROL shifted %zu",
+  constexpr size_t PAIRS = static_cast<size_t>(RENDER_WIDTH - 1) * RENDER_HEIGHT;
+  CHECK(render_apart == 0 && outside_apart == 0 && shifted_apart * 132 > 50 * PAIRS, "ambient into the game's target: %zu render pixels apart, %zu outside not 1, CONTROL shifted %zu",
         render_apart, outside_apart, shifted_apart);
   std::printf("rt_ambient_into_game: %u render pixels the traced AO (%zu apart), %u others the cleared 1 (%zu apart); CONTROL one pixel to the "
               "side %zu of %u apart\n",
-              RENDER_WIDTH * RENDER_HEIGHT, render_apart, TARGET * TARGET - (RENDER_WIDTH * RENDER_HEIGHT), outside_apart, shifted_apart,
+              RENDER_WIDTH * RENDER_HEIGHT, render_apart, (TARGET_WIDTH * TARGET_HEIGHT) - (RENDER_WIDTH * RENDER_HEIGHT), outside_apart, shifted_apart,
               (RENDER_WIDTH - 1) * RENDER_HEIGHT);
 }
 
@@ -3528,7 +3538,7 @@ int main(int argc, char** argv) {
     std::printf("tests <repo root> <capture folder>\n");
     return 2;
   }
-  if (FAILED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, device.GetAddressOf(), nullptr,
+  if (FAILED(D3D11CreateDevice(tw_test::Adapter().Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, device.GetAddressOf(), nullptr,
                                context.GetAddressOf()))) {
     return 2;
   }

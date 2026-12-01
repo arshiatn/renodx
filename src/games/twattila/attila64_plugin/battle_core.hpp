@@ -48,7 +48,7 @@ inline constexpr uint32_t MIN_CORES = 8;
 // Ours: the render core keeps this many whole cores of its cache below it for the drawing's task threads, which also
 // keeps it off the cache's first cores (the graphics driver's interrupt work). Unmeasured on smaller caches: off there.
 inline constexpr uint32_t RENDER_POOL_CORES = 4;
-inline constexpr uint32_t CHANGE_LINES = 16;  // the reserve / release lines logged per session (not the render outcomes)
+inline constexpr uint32_t CHANGE_LINES = 16;  // the reserve / release lines logged per battle (not the render outcomes)
 inline constexpr size_t LINE_CAPACITY = 256;
 inline constexpr DWORD STEP_THREAD_ACCESS = THREAD_QUERY_LIMITED_INFORMATION | THREAD_SET_LIMITED_INFORMATION | SYNCHRONIZE;
 inline constexpr char FAILED_FORMAT[] = "renodx_attila64: battle core: stopped: Windows refused (%s, error %lu)";
@@ -101,7 +101,7 @@ struct State {
   HANDLE step_thread = nullptr;    // the thread selected onto the core; nullptr: none (or it has its own rule)
   DWORD step_tid = 0;              // the last step's thread
   uint64_t last_step_ms = 0;
-  uint32_t changes_logged = 0;
+  uint32_t changes_logged = 0;     // in this battle: the first step after the steps stopped starts it again
   bool own_rule_logged = false;
   // The render part. The thread is captured once and kept for the process.
   HANDLE render_thread = nullptr;
@@ -343,8 +343,8 @@ static void PublishRender(State* state, CoreState next, uint32_t logical_a, uint
                                           std::memory_order_relaxed);
 }
 
-// A reserve or release line just formatted into `line`: kept for the first CHANGE_LINES, then one line says that the
-// rest is not logged, then none.
+// A reserve or release line just formatted into `line`: kept for a battle's first CHANGE_LINES, then one line says
+// that the rest is not logged, then none.
 static void CapChangeLine(State* state, std::span<char> line) noexcept {
   if (state->changes_logged > CHANGE_LINES) {
     line[0] = '\0';
@@ -353,6 +353,20 @@ static void CapChangeLine(State* state, std::span<char> line) noexcept {
   ++state->changes_logged;
   if (state->changes_logged > CHANGE_LINES) {
     std::snprintf(line.data(), line.size(), "renodx_attila64: further battle core changes not logged");
+  }
+}
+
+// Why the render part holds no core: the text of its state, for the outcome's own line and for every reserve line.
+[[nodiscard]] static const char* RenderReason(const State& state) noexcept {
+  switch (state.render_state) {
+    case CORE_NO_CORE:    return "no free core next to the battle core";
+    case CORE_OWN_RULE:   return "the render thread has its own CPU rule";
+    case CORE_OFF_INI:    return "off in ReShade.ini, RenderCore=0";
+    case CORE_NO_THREAD:  return ((state.render_thread == nullptr) ? "no render thread captured" : "the render thread has ended");
+    case CORE_YIELDED:    return "another program changed the render thread's CPU sets, left as they are";
+    case CORE_FAILED:     return "Windows refused";
+    case CORE_NOT_RENDER: return "the game draws on another thread";
+    default:              return "turned off";  // CORE_WAITING: its bit is not set
   }
 }
 
@@ -370,17 +384,15 @@ static void RenderOutcome(State* state, CoreState outcome, DWORD error, std::spa
                   GetTickCount64() - state->render_reserved_ms);
     return;
   }
-  const char* text = nullptr;
+  const char* kind = nullptr;
   switch (outcome) {
-    case CORE_NO_CORE:   text = "not used: no free core next to the battle core"; break;
-    case CORE_OWN_RULE:  text = "not used: the render thread has its own CPU rule"; break;
-    case CORE_OFF_INI:   text = "off in ReShade.ini, RenderCore=0"; break;
-    case CORE_NO_THREAD: text = "not used: the render thread has ended"; break;
-    case CORE_YIELDED:   text = "stopped: another program changed the render thread's CPU sets, left as they are"; break;
-    default:             text = "stopped: Windows refused"; break;
+    case CORE_OFF_INI: kind = ""; break;
+    case CORE_YIELDED:
+    case CORE_FAILED:  kind = "stopped: "; break;
+    default:           kind = "not used: "; break;
   }
-  std::snprintf(line.data(), line.size(), "renodx_attila64: render core: %s (render thread %lu, error %lu)", text,
-                state->render_tid, error);
+  std::snprintf(line.data(), line.size(), "renodx_attila64: render core: %s%s (render thread %lu, error %lu)", kind,
+                RenderReason(*state), state->render_tid, error);
 }
 
 // A failed read counts as a changed default: with our own list written, the 64-id buffer can only be too small after
@@ -553,6 +565,9 @@ static void OnStepStart(Block* shared, const LoaderApi& api) noexcept {
     // The watchdog's own rule for steps that stopped: this step starts a battle.
     const bool fresh_battle = now_ms - state.last_step_ms >= release_after_ms;
     state.last_step_ms = now_ms;
+    if (fresh_battle) {
+      state.changes_logged = 0;
+    }
     const uint32_t wanted = WantedParts(state, *shared);
     // The CPU tables as every reserve reads them, and the pick for `parts` (0: only the count of usable cores is
     // used). A failed read comes back as the battle part's state, with the call and its error in the two locals.
@@ -705,7 +720,7 @@ static void OnStepStart(Block* shared, const LoaderApi& api) noexcept {
             FILETIME due = {.dwLowDateTime = static_cast<DWORD>(due_100ns),
                             .dwHighDateTime = static_cast<DWORD>(due_100ns >> 32)};
             SetThreadpoolTimer(state.timer, &due, watchdog_ms, 0);
-            // One line for the cores now held: the battle part's, then the render part's.
+            // One line for the reserve: the battle part's core, then the render part's core or why it has none.
             int length = 0;
             if (picks.battle.state == CORE_ACTIVE) {
               Publish(&state, CORE_ACTIVE, picks.battle.logical[0], picks.battle.logical[1], picks.battle.cores,
@@ -716,17 +731,18 @@ static void OnStepStart(Block* shared, const LoaderApi& api) noexcept {
                   picks.battle.logical[0], picks.battle.logical[1], picks.battle.cores, picks.battle.l3_mb,
                   picks.battle.scheduling_class);
             }
+            length += std::snprintf(change_line + length, sizeof(change_line) - length, "%s",
+                                    ((length == 0) ? "renodx_attila64: " : ", "));
             if (state.render_state == CORE_ACTIVE) {
-              length += std::snprintf(change_line + length, sizeof(change_line) - length, "%s",
-                                      ((length == 0) ? "renodx_attila64: " : ", "));
               std::snprintf(change_line + length, sizeof(change_line) - length,
                             "render core: logical %u + %u (render thread %lu), scheduling class %u",
                             picks.render.logical[0], picks.render.logical[1], state.render_tid,
                             picks.render.scheduling_class);
+            } else {
+              std::snprintf(change_line + length, sizeof(change_line) - length, "render core: not used (%s)",
+                            RenderReason(state));
             }
-            if (length != 0) {
-              CapChangeLine(&state, change_line);
-            }
+            CapChangeLine(&state, change_line);
           }
         }
       }

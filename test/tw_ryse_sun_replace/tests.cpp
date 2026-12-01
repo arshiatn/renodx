@@ -1,4 +1,4 @@
-// Ryse's Rays Replace Shadow Maps (rysesonofrome/contact_shadows.hpp) on WARP, with the add-on's built csos: the light
+// Ryse's Rays Replace Shadow Maps (rysesonofrome/contact_shadows.hpp) on the GPU, with the add-on's built csos: the light
 // list's sun found by 0x52C5E001, then contact_shadows::Apply's draws into the shadow mask array (RGBA8, two slices,
 // every channel holding the game's values): rt_sun_keep (x 0 in the sun's channels, x 1 elsewhere) and 0x52C5E003 (the
 // rays' shadow, max) with the contact march off as under the rays. Checked, for the sun in slice 0's G, A, R + B:
@@ -20,6 +20,8 @@
 #include <iterator>
 #include <vector>
 
+#include "../tw_device.hpp"
+
 using Microsoft::WRL::ComPtr;
 
 namespace {
@@ -39,8 +41,12 @@ std::vector<char> ReadFile(const std::filesystem::path& path) {
   return {std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>()};
 }
 
-constexpr UINT EDGE = 64;
-constexpr UINT SKY_ROWS = 8;  // depth 1 there (the sky: 0x52C5E003 and rt_sun_keep leave it)
+// The mask's size (R-631: every test at 4K).
+constexpr UINT WIDTH = 3840;
+constexpr UINT HEIGHT = 2160;
+constexpr UINT TEXELS = WIDTH * HEIGHT;
+constexpr UINT SKY_ROWS = HEIGHT / 8;  // depth 1 there (the sky: 0x52C5E003 and rt_sun_keep leave it)
+constexpr UINT SUN_TEXELS = (HEIGHT - SKY_ROWS) * WIDTH;
 
 uint32_t seed = 4242;
 uint32_t Random() {
@@ -73,9 +79,9 @@ int main(int argc, char** argv) {
   const auto keep_code = ReadFile(embed / "rt_sun_keep.cso");
   ComPtr<ID3D11Device> device;
   ComPtr<ID3D11DeviceContext> context;
-  if (FAILED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, device.GetAddressOf(), nullptr,
+  if (FAILED(D3D11CreateDevice(tw_test::Adapter().Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, device.GetAddressOf(), nullptr,
                                context.GetAddressOf()))) {
-    std::printf("no WARP device\n");
+    std::printf("no device\n");
     return 2;
   }
   ComPtr<ID3D11ComputeShader> find_sun;
@@ -125,21 +131,21 @@ int main(int argc, char** argv) {
   device->CreateRasterizerState(&no_cull_desc, no_cull.GetAddressOf());
 
   // The scene: depth 0.5 below the sky rows; the rays' visibility random, fully lit on the left quarter.
-  std::vector<float> depth(EDGE * EDGE);
-  std::vector<float> visibility(EDGE * EDGE);
-  for (UINT texel = 0; texel < EDGE * EDGE; ++texel) {
-    depth[texel] = (texel / EDGE < SKY_ROWS) ? 1.f : 0.5f;
-    visibility[texel] = (texel % EDGE < EDGE / 4) ? 1.f : static_cast<float>(Random() % 1001) / 1000.f;
+  std::vector<float> depth(TEXELS);
+  std::vector<float> visibility(TEXELS);
+  for (UINT texel = 0; texel < TEXELS; ++texel) {
+    depth[texel] = (texel / WIDTH < SKY_ROWS) ? 1.f : 0.5f;
+    visibility[texel] = (texel % WIDTH < WIDTH / 4) ? 1.f : static_cast<float>(Random() % 1001) / 1000.f;
   }
   const auto float_texture = [&](const std::vector<float>& texels) {
-    const D3D11_TEXTURE2D_DESC desc = {.Width = EDGE,
-                                       .Height = EDGE,
+    const D3D11_TEXTURE2D_DESC desc = {.Width = WIDTH,
+                                       .Height = HEIGHT,
                                        .MipLevels = 1,
                                        .ArraySize = 1,
                                        .Format = DXGI_FORMAT_R32_FLOAT,
                                        .SampleDesc = {.Count = 1},
                                        .BindFlags = D3D11_BIND_SHADER_RESOURCE};
-    const D3D11_SUBRESOURCE_DATA data = {.pSysMem = texels.data(), .SysMemPitch = EDGE * 4};
+    const D3D11_SUBRESOURCE_DATA data = {.pSysMem = texels.data(), .SysMemPitch = WIDTH * 4};
     ComPtr<ID3D11Texture2D> texture;
     ComPtr<ID3D11ShaderResourceView> srv;
     device->CreateTexture2D(&desc, &data, texture.GetAddressOf());
@@ -150,7 +156,7 @@ int main(int argc, char** argv) {
   const auto visibility_srv = float_texture(visibility);
   // PER_BATCH: a camera looking down +z (the march is off; only the sky test and the sun's direction are read).
   const std::array<float, 32> batch = {-1.f, 1.f, 100.f, 0.f, -1.f, -1.f, 100.f, 0.f, 0.f, 0.f, 0.f, 1.f, 0.1f, 100.f, 0.f, 0.f,
-                                       0.3f, 0.8f, 0.2f, 0.f, 1.f, 1.f, 1.f, 0.f, 1.f, 1.f, 100.f, 0.f, EDGE, EDGE, 1.f / EDGE, 1.f / EDGE};
+                                       0.3f, 0.8f, 0.2f, 0.f, 1.f, 1.f, 1.f, 0.f, 1.f, 1.f, 100.f, 0.f, WIDTH, HEIGHT, 1.f / WIDTH, 1.f / HEIGHT};
   const std::array<float, 4> contact = {0.5f, 0.2f, 0.f, 0.f};  // length, thickness, strength 0 (under the rays), frame
   const auto constants = [&](const void* values, UINT bytes) {
     const D3D11_BUFFER_DESC desc = {.ByteWidth = bytes, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_CONSTANT_BUFFER};
@@ -162,7 +168,7 @@ int main(int argc, char** argv) {
   const auto batch_buffer = constants(batch.data(), sizeof(batch));
   const auto contact_buffer = constants(contact.data(), sizeof(contact));
   // The game's mask: random bytes in both slices (Random() has 24 bits: two of them for all four bytes).
-  std::vector<uint32_t> game_mask(EDGE * EDGE * 2);
+  std::vector<uint32_t> game_mask(static_cast<size_t>(TEXELS) * 2);
   for (auto& texel : game_mask) texel = (Random() << 8) ^ Random();
   const D3D11_BUFFER_DESC sun_desc = {.ByteWidth = 8, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS};
   ComPtr<ID3D11Buffer> sun;
@@ -194,16 +200,16 @@ int main(int argc, char** argv) {
     ComPtr<ID3D11ShaderResourceView> list_srv;
     device->CreateBuffer(&list_desc, &list_data, list.GetAddressOf());
     device->CreateShaderResourceView(list.Get(), nullptr, list_srv.GetAddressOf());
-    const D3D11_TEXTURE2D_DESC mask_desc = {.Width = EDGE,
-                                            .Height = EDGE,
+    const D3D11_TEXTURE2D_DESC mask_desc = {.Width = WIDTH,
+                                            .Height = HEIGHT,
                                             .MipLevels = 1,
                                             .ArraySize = 2,
                                             .Format = DXGI_FORMAT_R8G8B8A8_UNORM,
                                             .SampleDesc = {.Count = 1},
                                             .BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET};
     const std::vector<uint32_t> zeros(game_mask.size(), 0u);
-    const std::array<D3D11_SUBRESOURCE_DATA, 2> mask_data = {{{.pSysMem = (cleared ? zeros : game_mask).data(), .SysMemPitch = EDGE * 4},
-                                                              {.pSysMem = (cleared ? zeros : game_mask).data() + (EDGE * EDGE), .SysMemPitch = EDGE * 4}}};
+    const std::array<D3D11_SUBRESOURCE_DATA, 2> mask_data = {{{.pSysMem = (cleared ? zeros : game_mask).data(), .SysMemPitch = WIDTH * 4},
+                                                              {.pSysMem = (cleared ? zeros : game_mask).data() + TEXELS, .SysMemPitch = WIDTH * 4}}};
     ComPtr<ID3D11Texture2D> mask;
     device->CreateTexture2D(&mask_desc, mask_data.data(), mask.GetAddressOf());
     // contact_shadows.hpp's target: slice 0 as a one-slice array.
@@ -221,7 +227,7 @@ int main(int argc, char** argv) {
     context->Dispatch(1, 1, 1);
     ID3D11UnorderedAccessView* no_output = nullptr;
     context->CSSetUnorderedAccessViews(0, 1, &no_output, nullptr);
-    const D3D11_VIEWPORT viewport = {.Width = EDGE, .Height = EDGE, .MaxDepth = 1.f};
+    const D3D11_VIEWPORT viewport = {.Width = WIDTH, .Height = HEIGHT, .MaxDepth = 1.f};
     ID3D11ShaderResourceView* inputs[] = {depth_srv.Get(), sun_srv.Get(), visibility_srv.Get(), nullptr};
     ID3D11Buffer* buffers[] = {batch_buffer.Get(), contact_buffer.Get()};
     ID3D11RenderTargetView* targets[] = {target.Get(), nullptr};
@@ -254,9 +260,9 @@ int main(int argc, char** argv) {
     for (UINT index = 0; index < 2; ++index) {
       D3D11_MAPPED_SUBRESOURCE mapped = {};
       if (FAILED(context->Map(staging.Get(), index, D3D11_MAP_READ, 0, &mapped))) continue;
-      for (UINT y = 0; y < EDGE; ++y) {
-        std::copy_n(reinterpret_cast<const uint32_t*>(static_cast<const uint8_t*>(mapped.pData) + (y * mapped.RowPitch)), EDGE,
-                    texels.begin() + (((index * EDGE) + y) * EDGE));
+      for (UINT y = 0; y < HEIGHT; ++y) {
+        std::copy_n(reinterpret_cast<const uint32_t*>(static_cast<const uint8_t*>(mapped.pData) + (static_cast<size_t>(y) * mapped.RowPitch)), WIDTH,
+                    texels.begin() + (((static_cast<size_t>(index) * HEIGHT) + y) * WIDTH));
       }
       context->Unmap(staging.Get(), index);
     }
@@ -280,7 +286,7 @@ int main(int argc, char** argv) {
     size_t control_differs = 0;
     size_t shadowed = 0;
     for (size_t texel = 0; texel < game_mask.size(); ++texel) {
-      const bool sun_texel = texel < EDGE * EDGE && texel / EDGE >= SKY_ROWS;
+      const bool sun_texel = texel < TEXELS && texel / WIDTH >= SKY_ROWS;
       const uint32_t bits = sun_texel ? sun_case.bits : 0u;
       if ((replaced[texel] & bits) != (rays_alone[texel] & bits)) ++sun_off;
       if ((replaced[texel] & ~bits) != (game_mask[texel] & ~bits)) ++kept_off;
@@ -289,11 +295,12 @@ int main(int argc, char** argv) {
     }
     std::printf("sun in slice 0 %s: the sun's channels %zu of %u texels off the rays' alone (%zu texels shadowed by them), other "
                 "bytes / slice 1 / sky %zu off the game's; CONTROL (max alone) %zu texels keep the game's darker shadow\n",
-                sun_case.name, sun_off, (EDGE - SKY_ROWS) * EDGE, shadowed, kept_off, control_differs);
+                sun_case.name, sun_off, SUN_TEXELS, shadowed, kept_off, control_differs);
     CHECK(sun_off == 0);
     CHECK(kept_off == 0);
-    CHECK(shadowed > 1000);
-    CHECK(control_differs > 1000);
+    // The 64x64 mask's bars (> 1000 of its 56 x 64 sun texels) as the same share of the 4K mask's.
+    CHECK(shadowed * (56 * 64) > 1000ull * SUN_TEXELS);
+    CHECK(control_differs * (56 * 64) > 1000ull * SUN_TEXELS);
   }
   // The sun in slice 1 (its target isn't bound), or no sun: the mask untouched.
   for (const bool with_sun : {true, false}) {

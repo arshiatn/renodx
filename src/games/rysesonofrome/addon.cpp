@@ -1769,6 +1769,9 @@ void OnPresentHotkeys(reshade::api::command_queue* queue, reshade::api::swapchai
     rays.reuse_near = path_tracing && rt_sliders.reuse_near != 0.f;
     rays.nrd = rt_sliders.denoiser != 0.f && rysesonofrome::graphics::requested_mode.load() != rysesonofrome::graphics::AAMode::OFF;
     rays.ao_reblur = rt_sliders.ao_reblur != 0.f;
+    // Ray Reconstruction chosen (no NRD asked before a set's first answer, rt_core.hpp NrdAsked): the last UpdateHelper's
+    // use, DLSS with the RR row on (not FSR in its place where DLSS could not start; Shogun 2's Reconstructing()).
+    rays.ray_reconstruction = rysesonofrome::upscaling::CurrentUse().ray_reconstruction != 0;
     rays.debug_view = static_cast<uint32_t>(rt_sliders.debug_view);
     constexpr std::array<uint32_t, 4> SCENE_TESTS = {0u, 2u, 3u, 4u};  // the row's items as rt_core's scene tests
     rays.scene_test = ((rt_sliders.debug_view != 0.f) ? SCENE_TESTS[static_cast<size_t>(std::clamp(rt_sliders.scene_test, 0.f, 3.f))] : 0u);

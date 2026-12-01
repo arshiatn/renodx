@@ -1,5 +1,5 @@
 // P0.d's map replay (render_mt track A, step S3): the render thread's D3D11 stream of a map trace replayed on one
-// single-threaded FL 11_0 device (WARP or the NVIDIA adapter), every replayed call timed with QPC.
+// single-threaded FL 11_0 device (the GPU, or WARP with --warp), every replayed call timed with QPC.
 //
 // Input: map trace v3 (twattila/frame_trace.hpp: tw_map_trace_v3.txt, the call stream in order, with the resource
 // descriptions of tw_map_trace.txt beside it), or v2 (tw_map_trace.txt alone: the game's maps at their draw positions,
@@ -47,6 +47,7 @@
 #include <utility>
 #include <vector>
 
+#include "../tw_device.hpp"
 #include "./ring_seam.hpp"
 
 namespace tw_map_replay {
@@ -795,7 +796,7 @@ enum class Control : uint8_t {
 enum class Park : uint8_t { NONE, CB, VB, ALL };
 
 struct Options {
-  bool warp = true;  // else the first NVIDIA adapter
+  bool warp = false;  // else the GPU (tw_test::Adapter)
   uint32_t first_frame = 0;
   uint32_t last_frame = UINT32_MAX;
   uint32_t loops = 1;
@@ -883,20 +884,12 @@ inline Result Replay(const Stream& stream, const Options& options) {
 
   ComPtr<IDXGIFactory2> factory;
   check(CreateDXGIFactory1(IID_PPV_ARGS(&factory)), "CreateDXGIFactory1");
-  ComPtr<IDXGIAdapter1> adapter;
-  if (!options.warp) {
-    for (UINT index = 0; factory->EnumAdapters1(index, adapter.ReleaseAndGetAddressOf()) != DXGI_ERROR_NOT_FOUND; ++index) {
-      DXGI_ADAPTER_DESC1 description;
-      adapter->GetDesc1(&description);
-      if (description.VendorId == 0x10DE) break;
-      adapter.Reset();
-    }
-    if (adapter == nullptr) throw std::runtime_error("no NVIDIA adapter");
-  }
+  const auto adapter = tw_test::Adapter(options.warp);
+  if (adapter == nullptr) throw std::runtime_error("no adapter");
   const D3D_FEATURE_LEVEL level = D3D_FEATURE_LEVEL_11_0;
   ComPtr<ID3D11Device> device;
   ComPtr<ID3D11DeviceContext> context;
-  check(D3D11CreateDevice(adapter.Get(), (adapter != nullptr ? D3D_DRIVER_TYPE_UNKNOWN : D3D_DRIVER_TYPE_WARP), nullptr,
+  check(D3D11CreateDevice(adapter.Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr,
                           D3D11_CREATE_DEVICE_SINGLETHREADED, &level, 1, D3D11_SDK_VERSION, &device, nullptr, &context),
         "D3D11CreateDevice");
   ComPtr<ID3D11Device1> device1;
@@ -920,16 +913,20 @@ inline Result Replay(const Stream& stream, const Options& options) {
     throw std::runtime_error("the device lacks constant buffer offsetting or NO_OVERWRITE on constant buffers");
   }
 
-  // The window and its flip-model swap chain (the game presents flip, sync interval 0 here).
+  // The window and its flip-model swap chain at the display's size (the game presents flip, sync interval 0 here). The
+  // timed replay tool (map_replay.cpp) presents at this size too since 12-01 (its present 0.82 -> 1.03 ms): render_mt
+  // baselines from before then were at 320 x 180.
+  constexpr UINT WINDOW_WIDTH = 3840;
+  constexpr UINT WINDOW_HEIGHT = 2160;
   const HINSTANCE instance = GetModuleHandleW(nullptr);
   WNDCLASSW window_class = {.lpfnWndProc = DefWindowProcW, .hInstance = instance, .lpszClassName = L"tw_map_replay"};
   RegisterClassW(&window_class);
   const HWND window = CreateWindowExW(WS_EX_NOACTIVATE, L"tw_map_replay", L"tw_map_replay", WS_POPUP | WS_VISIBLE, 0, 0,
-                                      320, 180, nullptr, nullptr, instance, nullptr);
+                                      WINDOW_WIDTH, WINDOW_HEIGHT, nullptr, nullptr, instance, nullptr);
   if (window == nullptr) throw std::runtime_error("CreateWindowEx failed");
   const auto window_guard = std::unique_ptr<std::remove_pointer_t<HWND>, decltype(&DestroyWindow)>(window, &DestroyWindow);
   ComPtr<IDXGISwapChain1> swapchain;
-  const DXGI_SWAP_CHAIN_DESC1 swapchain_desc = {.Width = 320, .Height = 180, .Format = DXGI_FORMAT_B8G8R8A8_UNORM,
+  const DXGI_SWAP_CHAIN_DESC1 swapchain_desc = {.Width = WINDOW_WIDTH, .Height = WINDOW_HEIGHT, .Format = DXGI_FORMAT_B8G8R8A8_UNORM,
                                                 .SampleDesc = {1, 0}, .BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT,
                                                 .BufferCount = 2, .SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD};
   check(factory->CreateSwapChainForHwnd(device.Get(), window, &swapchain_desc, nullptr, nullptr, &swapchain),

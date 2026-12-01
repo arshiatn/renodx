@@ -1,5 +1,5 @@
 // The rays' capture of a triangle strip (bug4_, DEBUG44 (e): the ships' rigging, rope.hlsl vs30_main_rigid 3926A823, drawn
-// as a strip and left out by rt_core.hpp Capture). What Capture now counts on, on WARP's stream output:
+// as a strip and left out by rt_core.hpp Capture). What Capture now counts on, on the GPU's stream output:
 // 1. A strip of N vertices, I instances, streamed out: I x (N - 2) triangles as a list, 3 x (N - 2) x I vertices (Capture's
 //    vertex_count), each triangle the strip's (k, k + 1, k + 2), every odd one (k, k + 2, k + 1): the strip's winding kept.
 // 2. An indexed strip cut by its strip-cut index (0xFFFF): fewer triangles, those of each piece; the capture's range past
@@ -17,6 +17,8 @@
 #include <cstdio>
 #include <cstring>
 #include <vector>
+
+#include "../tw_device.hpp"
 
 using Microsoft::WRL::ComPtr;
 using Vertex = std::array<float, 4>;
@@ -36,7 +38,7 @@ static void Check(const char* what, bool ok) {
 }
 
 int main() {
-  if (FAILED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, &device, nullptr, &context))) return 1;
+  if (FAILED(D3D11CreateDevice(tw_test::Adapter().Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, &device, nullptr, &context))) return 1;
   ComPtr<ID3DBlob> blob, errors;
   if (FAILED(D3DCompile(PASS, std::strlen(PASS), nullptr, nullptr, nullptr, "main", "vs_5_0", 0, 0, &blob, &errors))) return 1;
   ComPtr<ID3D11VertexShader> vertex_shader;

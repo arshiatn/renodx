@@ -1,4 +1,4 @@
-// Rome Remastered's DLAA host (src/games/twromeremastered/dlaa.hpp) on WARP, through the module's own camera hooks and
+// Rome Remastered's DLAA host (src/games/twromeremastered/dlaa.hpp) on the GPU, through the module's own camera hooks and
 // the shaders the addon embeds (build\twromeremastered.include). The cameras are ATN's 2026-11-14 traces' (VS b5, 192
 // bytes: view rows 0-3, projection 4-7, view-projection 8-11): a battle's and the campaign's (its projection with Feral's
 // constant (-0.5 / 3840, -0.5 / 2160) in row 7).
@@ -32,6 +32,9 @@
 #include <tuple>
 #include <utility>
 #include <vector>
+
+#include "../tw_device.hpp"
+
 #include "src/games/twromeremastered/dlaa.hpp"
 #include "src/games/twromeremastered/swap_chain_format.hpp"
 #include "test/tw_particle_history/mock_reshade.hpp"
@@ -213,12 +216,13 @@ __declspec(noinline) static uint64_t __fastcall TestResize(void*, uint32_t, uint
 }
 
 int main(int argc, char** argv) {
-  REQUIRE(SUCCEEDED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, device.GetAddressOf(), nullptr,
+  REQUIRE(SUCCEEDED(D3D11CreateDevice(tw_test::Adapter().Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, device.GetAddressOf(), nullptr,
                                       context.GetAddressOf())));
   mock_device.native = device;
   auto& state = dlaa::internal::state;
-  constexpr UINT WIDTH = 64;
-  constexpr UINT HEIGHT = 36;
+  // The render at 100% (R-631: every test at 4K); part 6's upscaler is this size too, its render 2 / 3 of it.
+  constexpr UINT WIDTH = 3840;
+  constexpr UINT HEIGHT = 2160;
   state.display = {WIDTH, HEIGHT};
   dlaa::sliders.method = 5.f;
   const std::array<float, 2> jitter = {0.3f, -0.2f};
@@ -404,7 +408,8 @@ int main(int argc, char** argv) {
       const auto now = Transform(world, view_projection);
       const auto before = Transform(world, previous);
       reference[at] = {((before[0] / before[3]) - (now[0] / now[3])) * 0.5 * WIDTH, ((before[1] / before[3]) - (now[1] / now[3])) * -0.5 * HEIGHT};
-      frame[at] = {ToHalf(0.1f + (0.01f * x)), ToHalf(0.5f - (0.01f * y)), ToHalf(0.25f), ToHalf(0.75f)};
+      // The 64 x 36 frame's ramps (0.01 a pixel) over the same share of the screen.
+      frame[at] = {ToHalf(0.1f + (0.64f * x / WIDTH)), ToHalf(0.5f - (0.36f * y / HEIGHT)), ToHalf(0.25f), ToHalf(0.75f)};
     }
   }
   const auto frame_texture = MakeTexture(WIDTH, HEIGHT, DXGI_FORMAT_R16G16B16A16_FLOAT, D3D11_BIND_SHADER_RESOURCE, frame.data(), WIDTH * 8);
@@ -587,8 +592,11 @@ int main(int argc, char** argv) {
     mock::CommandList upscaler_list;
     upscaler_list.owner = &mock_device;
     upscaler_list.native = context;
-    constexpr UINT DISPLAY_WIDTH = WIDTH * 3 / 2;
-    constexpr UINT DISPLAY_HEIGHT = HEIGHT * 3 / 2;
+    constexpr UINT DISPLAY_WIDTH = WIDTH;
+    constexpr UINT DISPLAY_HEIGHT = HEIGHT;
+    constexpr UINT RENDER_WIDTH = WIDTH * 2 / 3;
+    constexpr UINT RENDER_HEIGHT = HEIGHT * 2 / 3;
+    state.display = {RENDER_WIDTH, RENDER_HEIGHT};
     std::vector<std::array<uint16_t, 4>> upscaled(DISPLAY_WIDTH * DISPLAY_HEIGHT);
     for (size_t at = 0; at < upscaled.size(); ++at) upscaled[at] = {ToHalf(0.001f * static_cast<float>(at % 997)), ToHalf(0.5f), ToHalf(0.25f), ToHalf(1.f)};
     dlaa::internal::objects.result = MakeTexture(DISPLAY_WIDTH, DISPLAY_HEIGHT, DXGI_FORMAT_R16G16B16A16_FLOAT,
@@ -619,24 +627,24 @@ int main(int argc, char** argv) {
     {
       const auto kept_frames = std::pair{state.frame, state.upscaler_frame};
       dlaa::rays = true;
-      const std::array<UINT, 2> rays_below = dlaa::internal::OutputSize(WIDTH, HEIGHT);
+      const std::array<UINT, 2> rays_below = dlaa::internal::OutputSize(RENDER_WIDTH, RENDER_HEIGHT);
       dlaa::rays = false;
-      const std::array<UINT, 2> below = dlaa::internal::OutputSize(WIDTH, HEIGHT);
+      const std::array<UINT, 2> below = dlaa::internal::OutputSize(RENDER_WIDTH, RENDER_HEIGHT);
       state.frame = kept_frames.first + 5;
-      const std::array<UINT, 2> full = dlaa::internal::OutputSize(WIDTH, HEIGHT);
+      const std::array<UINT, 2> full = dlaa::internal::OutputSize(RENDER_WIDTH, RENDER_HEIGHT);
       std::tie(state.frame, state.upscaler_frame) = kept_frames;
       std::printf("DLSS's output below 100%%: %ux%u (rays on %ux%u); the upscaler not drawn: %ux%u\n", below[0], below[1], rays_below[0],
                   rays_below[1], full[0], full[1]);
       CHECK(rays_below[0] == DISPLAY_WIDTH && rays_below[1] == DISPLAY_HEIGHT && below == rays_below);
-      CHECK(full[0] == WIDTH && full[1] == HEIGHT);
+      CHECK(full[0] == RENDER_WIDTH && full[1] == RENDER_HEIGHT);
     }
     state.upscaled_frame = state.frame;
     const auto [target, view] = make_target(DISPLAY_WIDTH, DISPLAY_HEIGHT);
     CHECK(upscale(view.Get()));
     CHECK((ReadBack<std::array<uint16_t, 4>>(target.Get(), DISPLAY_WIDTH, DISPLAY_HEIGHT) == upscaled));
-    const auto [small_target, small_view] = make_target(WIDTH, HEIGHT);
+    const auto [small_target, small_view] = make_target(RENDER_WIDTH, RENDER_HEIGHT);
     CHECK(!upscale(small_view.Get()));  // CONTROL: another size
-    CHECK((ReadBack<std::array<uint16_t, 4>>(small_target.Get(), WIDTH, HEIGHT)[5][0] == grey));
+    CHECK((ReadBack<std::array<uint16_t, 4>>(small_target.Get(), RENDER_WIDTH, RENDER_HEIGHT)[5][0] == grey));
     dlaa::sliders.method = 0.f;
     const auto [off_target, off_view] = make_target(DISPLAY_WIDTH, DISPLAY_HEIGHT);
     CHECK(!upscale(off_view.Get()));  // CONTROL: DLAA off

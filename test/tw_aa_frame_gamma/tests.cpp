@@ -1,6 +1,6 @@
 // The anti-aliasing passes in the frame's own curve (twattila aa.hlsli AaFrameGamma22: DLAA's aa_dlaa_prepare /
 // aa_dlaa_finish, CMAA2's aa_cmaa2_prepare / aa_cmaa2_resolve; Attila and Thrones hand them frame_gamma.hlsli's
-// TW_FRAME_GAMMA) on WARP, their built csos against the builds before the change.
+// TW_FRAME_GAMMA) on the GPU, their built csos against the builds before the change.
 // 1. g_aa_frame_gamma 0 (a game that leaves it) and 2 (Gamma Correction off): every output bit the build before's, for
 //    each add-on folder given; SMAA's edges (aa_smaa_edges) at 2.2 too. CONTROL: 2.2 changes the other four (the
 //    constant reaches the passes).
@@ -31,14 +31,16 @@
 #include <string>
 #include <vector>
 
+#include "../tw_device.hpp"
+
 using Microsoft::WRL::ComPtr;
 
 #define CHECK(x) do { if (!(x)) { std::printf("FAIL line %d: %s\n", __LINE__, #x); return 1; } } while (false)
 
 namespace {
 
-constexpr UINT WIDTH = 64;
-constexpr UINT HEIGHT = 48;
+constexpr UINT WIDTH = 3840;
+constexpr UINT HEIGHT = 2160;
 
 ComPtr<ID3D11Device> device;
 ComPtr<ID3D11DeviceContext> context;
@@ -187,7 +189,7 @@ int main(int argc, char** argv) {
     std::printf("usage: tests.exe <before folder> <after folder> [...]\n");
     return 2;
   }
-  CHECK(SUCCEEDED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, &device, nullptr, &context)));
+  CHECK(SUCCEEDED(D3D11CreateDevice(tw_test::Adapter().Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, &device, nullptr, &context)));
 
   // The tone mapper's output: 2.0 encoded, signed (wide colours below 0) up to 1.6 (HDR over Paper White); its depth;
   // NVIDIA's output (BT.2020, linear, positive) and a blended CMAA2 working copy (BT.2020, linear).

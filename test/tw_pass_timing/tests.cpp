@@ -1,5 +1,6 @@
-// Time Each Pass (src/games/twattila/pass_timing.hpp) on WARP, through ReShade API mocks (tw_sampler_lifetime's): its
-// phases from the button to the file, with draws that only reach the add-on's event (no GPU work between the stamps).
+// Time Each Pass (src/games/twattila/pass_timing.hpp) on the GPU, through ReShade API mocks (tw_sampler_lifetime's):
+// its phases from the button to the file, with draws that only reach the add-on's event (no GPU work between the
+// stamps).
 // 1. A first run: one counting frame, the stamps made a chunk a present (commands x 1.25 + 1024, + 1), the timed frame,
 //    the file with every command.
 // 2. A second run: the stamps kept, the timed frame right after the counting frame.
@@ -23,6 +24,8 @@
 #include <string>
 #include <string_view>
 
+#include "../tw_device.hpp"
+
 #include "src/games/twattila/pass_timing.hpp"
 extern "C" __declspec(dllexport) const char* const NAME = "Pass timing test";
 extern "C" __declspec(dllexport) void ReShadeLogMessage(void*, int, const char*) {}
@@ -45,7 +48,7 @@ struct Rig {
 };
 
 static void Make(Rig* rig) {
-  CHECK(SUCCEEDED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, &rig->device.native,
+  CHECK(SUCCEEDED(D3D11CreateDevice(tw_test::Adapter().Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, &rig->device.native,
                                     nullptr, &rig->commands.native)));
   rig->commands.owner = &rig->device;
   rig->queue.commands = &rig->commands;
@@ -153,8 +156,8 @@ static int Body() {
     const int presents = Run(&first, 2500, 2500);
     std::printf("1 first run, 2500 commands: %d presents, %zu stamps, status \"%s\"\n", presents, Stamps(), timing::Status().c_str());
     CHECK(Stamps() == 2500 + 625 + 1024 + 1);
-    // The request, the count + 1000, 3 x 1000, the last 150 + the timed frame's start, its end, then the read (WARP may
-    // take a few presents).
+    // The request, the count + 1000, 3 x 1000, the last 150 + the timed frame's start, its end, then the read (the
+    // device may take a few presents).
     CHECK(presents >= 8 && presents < 8 + 100);
     CHECK(timing::Status().starts_with("Saved: ") && timing::Status().find(", 2500 commands, ") != std::string::npos);
     const auto [lines, header] = FileCommands();

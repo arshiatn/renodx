@@ -1,4 +1,4 @@
-// tw_map_replay's WARP tests (run.ps1): the readers, the replay, the parity check and the wait locator, each with
+// tw_map_replay's GPU tests (run.ps1): the readers, the replay, the parity check and the wait locator, each with
 // controls that must fail.
 // 1. v3 reader: a written v3 stream (S1's writer format: seeds, Map / Unmap, Set, Set1 windows, a vertex buffer, a
 //    staging read, a swap to a private state and back, a ClearState, a dispatch, a failed DO_NOT_WAIT poll, an unmap of
@@ -12,7 +12,7 @@
 //    a map from last=dispatch), the assumed binds (a once-a-frame CB on a dedicated slot from the start, a per-draw one
 //    on a shared slot from its unmap, a vertex buffer at slot 0), the pacing with the ETL waits out, and with the gap
 //    cap. W3m's v2 trace (batch 1, when there): frame 1's draws and maps as its frame line says.
-// 3. The replay on WARP (parity mode): every strip pixel equals a CPU model of D3D11's constant buffer reads (the
+// 3. The replay on the GPU (parity mode): every strip pixel equals a CPU model of D3D11's constant buffer reads (the
 //    written bytes, a NO_OVERWRITE map keeping the bytes, Set1 windows and the zeros past them, a 16 B buffer's zeros past its
 //    end, one buffer at two offsets in two slots, a swap's private state and back, ClearState, the compute rows).
 //    CONTROL: a model that ignores the windows disagrees.
@@ -414,7 +414,7 @@ int main() {
       std::printf("  W3m's v2 trace not found: skipped\n");
     }
 
-    std::printf("3. replay on WARP against the CPU model\n");
+    std::printf("3. replay against the CPU model\n");
     replay::Options options = {.pace = false, .parity = true, .target_size = 256};
     const auto off = replay::Replay(stream, options);
     std::printf("  adapter: %s\n", off.adapter.c_str());

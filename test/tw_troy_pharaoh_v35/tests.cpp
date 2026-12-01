@@ -1,10 +1,11 @@
-// PsychoV35's V35 FIT for Troy and Pharaoh on WARP, through the add-on's built tone mappers (build\<game>.include\embed):
-// each game's t00 (Troy 0C12E608, Pharaoh 976C1C74: the ACES fit with its lift, black and mid-gray handoff) then its t01
-// hdr_to_screen (Troy 48DBD700, Pharaoh 769869A4: PsychoV35 in Rendering Mode 4), the grade neutral (post-processing
-// bypassed: the tone mapper on the raw handoff), Gamma Correction on (the 2.2 display's decode), 1000 / 203 nits. The
-// game's constants: burn 0.2 (every Troy trace that draws t00, ps b1 c0.y; Pharaoh's battle and siege,
-// tools/tw/pharaoh/phase2.md: level A), Pharaoh's post_processing_strength 0 (traced); brightness and exposure cancel (the
-// handoff anchors mid gray: both curves are functions of the exposed scene), in-game gamma 2.0 (the games' default 20).
+// PsychoV35's V35 FIT for Troy and Pharaoh on the GPU, through the add-on's built tone mappers
+// (build\<game>.include\embed): each game's t00 (Troy 0C12E608, Pharaoh 976C1C74: the ACES fit with its lift, black and
+// mid-gray handoff) then its t01 hdr_to_screen (Troy 48DBD700, Pharaoh 769869A4: PsychoV35 in Rendering Mode 4), the
+// grade neutral (post-processing bypassed: the tone mapper on the raw handoff), Gamma Correction on (the 2.2 display's
+// decode), 1000 / 203 nits. The game's constants: burn 0.2 (every Troy trace that draws t00, ps b1 c0.y; Pharaoh's
+// battle and siege, tools/tw/pharaoh/phase2.md: level A), Pharaoh's post_processing_strength 0 (traced); brightness and
+// exposure cancel (the handoff anchors mid gray: both curves are functions of the exposed scene), in-game gamma 2.0
+// (the games' default 20).
 // The recipe: G04's Shogun 2 pilot (test/tw_shogun2_romer_toe, tools\tw\testbin\scratch\g04_\v35_pilot.md): PsychoV35's
 // Contrast, Shadows, Saturation and Highlight Contrast minimax-fitted to the game's SDR below white (grey where SDR is
 // 0.05 - 1 and 1 - 15 nits, OkLab chroma at equal lightness where SDR is 1 - 30 nits), PsychoV35's highlights guarded.
@@ -12,6 +13,8 @@
 // 2026-11-22: Troy's and Pharaoh's fit shipped at 6.6 %), their highlights within GUARD at 1000 / 203
 // (the fit's) and within WIDE_BOUND at 2500 / 275 (reported: guarding both displays breaks the fit, the pilot's rule);
 // controls: Musa's own sliders must fail the 5 %, HDR (Extended) must be the game's grey.
+// At 4K (R-631): the chart tiled over 3840 x 2160 (test/tw_tiles.hpp), every draw's tiles bit-equal to its first, the fit
+// and the bars on that first tile.
 // tests <build folder>
 #include <windows.h>
 #include <d3d11.h>
@@ -32,6 +35,9 @@
 #include <utility>
 #include <vector>
 
+#include "../tw_device.hpp"
+#include "../tw_tiles.hpp"
+
 namespace troy {
 #include "src/games/twtroy/shared.h"
 }  // namespace troy
@@ -44,6 +50,7 @@ using Microsoft::WRL::ComPtr;
 using Float3 = std::array<float, 3>;
 using Float4 = std::array<float, 4>;
 
+// The chart, one tile of the screen.
 constexpr UINT WIDTH = 64;   // grey, then 21 hues x 3 saturations
 constexpr UINT HEIGHT = 96;  // a quarter stop a row
 constexpr float NITS = 203.f;
@@ -77,11 +84,13 @@ static ComPtr<ID3D11Buffer> Constants(const void* data, size_t bytes) {
   return buffer;
 }
 
-static ComPtr<ID3D11ShaderResourceView> Texture(const std::vector<Float4>& texels) {
-  const D3D11_TEXTURE2D_DESC desc = {.Width = WIDTH, .Height = HEIGHT, .MipLevels = 1, .ArraySize = 1,
+// The chart tiled over the screen.
+static ComPtr<ID3D11ShaderResourceView> Texture(const std::vector<Float4>& chart) {
+  const D3D11_TEXTURE2D_DESC desc = {.Width = tw_test::SCREEN_WIDTH, .Height = tw_test::SCREEN_HEIGHT, .MipLevels = 1, .ArraySize = 1,
                                      .Format = DXGI_FORMAT_R32G32B32A32_FLOAT, .SampleDesc = {.Count = 1},
                                      .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_SHADER_RESOURCE};
-  const D3D11_SUBRESOURCE_DATA initial = {.pSysMem = texels.data(), .SysMemPitch = WIDTH * 16};
+  const std::vector<Float4> texels = tw_test::Tiled(chart, WIDTH, HEIGHT);
+  const D3D11_SUBRESOURCE_DATA initial = {.pSysMem = texels.data(), .SysMemPitch = tw_test::SCREEN_WIDTH * 16};
   ComPtr<ID3D11Texture2D> texture;
   device->CreateTexture2D(&desc, &initial, texture.GetAddressOf());
   ComPtr<ID3D11ShaderResourceView> view;
@@ -144,8 +153,8 @@ struct Bindings {
   std::vector<std::pair<UINT, ComPtr<ID3D11Buffer>>> constants;  // slot, buffer
 };
 
-// The shader over a WIDTH x HEIGHT float target: its raw output.
-static std::vector<Float4> Draw(ID3D11PixelShader* shader, const Bindings& bindings) {
+// The shader over the screen into `target`: its raw output's first tile (every tile checked equal to it).
+static std::vector<Float4> Draw(ID3D11PixelShader* shader, const Bindings& bindings, const tw_test::ScreenTarget& target) {
   static ComPtr<ID3D11VertexShader> vertex;
   static ComPtr<ID3D11SamplerState> point;
   if (vertex == nullptr) {
@@ -160,18 +169,11 @@ static std::vector<Float4> Draw(ID3D11PixelShader* shader, const Bindings& bindi
                                      .MaxLOD = D3D11_FLOAT32_MAX};
     device->CreateSamplerState(&desc, point.GetAddressOf());
   }
-  const D3D11_TEXTURE2D_DESC target_desc = {.Width = WIDTH, .Height = HEIGHT, .MipLevels = 1, .ArraySize = 1,
-                                            .Format = DXGI_FORMAT_R32G32B32A32_FLOAT, .SampleDesc = {.Count = 1},
-                                            .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_RENDER_TARGET};
-  ComPtr<ID3D11Texture2D> target;
-  device->CreateTexture2D(&target_desc, nullptr, target.GetAddressOf());
-  ComPtr<ID3D11RenderTargetView> target_view;
-  device->CreateRenderTargetView(target.Get(), nullptr, target_view.GetAddressOf());
   std::vector<ID3D11ShaderResourceView*> views;
   for (const auto& view : bindings.views) views.push_back(view.Get());
   std::array<ID3D11SamplerState*, 16> samplers;
   samplers.fill(point.Get());
-  const D3D11_VIEWPORT viewport = {.Width = WIDTH, .Height = HEIGHT, .MaxDepth = 1.f};
+  const D3D11_VIEWPORT viewport = {.Width = tw_test::SCREEN_WIDTH, .Height = tw_test::SCREEN_HEIGHT, .MaxDepth = 1.f};
   context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
   context->VSSetShader(vertex.Get(), nullptr, 0);
   context->PSSetShader(shader, nullptr, 0);
@@ -179,25 +181,12 @@ static std::vector<Float4> Draw(ID3D11PixelShader* shader, const Bindings& bindi
   context->PSSetSamplers(0, static_cast<UINT>(samplers.size()), samplers.data());
   for (const auto& [slot, buffer] : bindings.constants) context->PSSetConstantBuffers(slot, 1, buffer.GetAddressOf());
   context->RSSetViewports(1, &viewport);
-  context->OMSetRenderTargets(1, target_view.GetAddressOf(), nullptr);
+  context->OMSetRenderTargets(1, target.target.GetAddressOf(), nullptr);
   context->Draw(3, 0);
   context->ClearState();
-  D3D11_TEXTURE2D_DESC staging_desc = target_desc;
-  staging_desc.Usage = D3D11_USAGE_STAGING;
-  staging_desc.BindFlags = 0;
-  staging_desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
-  ComPtr<ID3D11Texture2D> staging;
-  device->CreateTexture2D(&staging_desc, nullptr, staging.GetAddressOf());
-  context->CopyResource(staging.Get(), target.Get());
-  D3D11_MAPPED_SUBRESOURCE mapped = {};
-  context->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &mapped);
-  std::vector<Float4> output(WIDTH * HEIGHT);
-  for (UINT y = 0; y < HEIGHT; ++y) {
-    std::memcpy(output.data() + (y * WIDTH), static_cast<const uint8_t*>(mapped.pData) + (static_cast<size_t>(y) * mapped.RowPitch),
-                WIDTH * 16);
-  }
-  context->Unmap(staging.Get(), 0);
-  return output;
+  tw_test::FirstTile tile = tw_test::ReadFirstTile(device.Get(), context.Get(), target, WIDTH, HEIGHT);
+  CHECK(tile.mismatches == 0 && tile.shifted > 0, "the tile line above");
+  return std::move(tile.texels);
 }
 
 // The add-on's data: Rendering Mode `hdr`, Hue Clip `hue_clip`, PsychoV35's sliders at Musa's defaults, Extended's at
@@ -229,11 +218,15 @@ struct Chain {
   bool pharaoh;  // Pharaoh's cbuffers: exposure 1 / average luminance; t01's frame at t4, its hdr_to_screen at b5
   ComPtr<ID3D11ShaderResourceView> scene;
   ComPtr<ID3D11Buffer> camera, tone_mapping, colorimetry, hdr_to_screen_constants;
+  tw_test::ScreenTarget handoff, output;  // t00's (t01 reads it), t01's
 };
 
 static Chain MakeChain(const char* name, const std::filesystem::path& embed, uint32_t t00, uint32_t t01, bool pharaoh) {
   char file[32];
-  Chain chain = {.name = name, .pharaoh = pharaoh};
+  Chain chain = {.name = name, .pharaoh = pharaoh, .handoff = tw_test::MakeScreenTarget(device.Get()),
+                 .output = tw_test::MakeScreenTarget(device.Get())};
+  // t01 reads the handoff after its tile check: Run clears it to NaN after t01's draw instead.
+  chain.handoff.read_by_next_draw = true;
   std::snprintf(file, sizeof(file), "0x%08X.cso", t00);
   chain.tone_mapper = LoadPixelShader(embed / file);
   std::snprintf(file, sizeof(file), "0x%08X.cso", t01);
@@ -242,10 +235,10 @@ static Chain MakeChain(const char* name, const std::filesystem::path& embed, uin
   chain.scene = Texture(Scene(-16.f, 4.f));
   std::array<float, 53 * 4> camera = {};
   for (const UINT c : {27u, 29u, 31u}) {
-    camera[(c * 4) + 0] = WIDTH;
-    camera[(c * 4) + 1] = HEIGHT;
-    camera[(c * 4) + 2] = 1.f / WIDTH;
-    camera[(c * 4) + 3] = 1.f / HEIGHT;
+    camera[(c * 4) + 0] = tw_test::SCREEN_WIDTH;
+    camera[(c * 4) + 1] = tw_test::SCREEN_HEIGHT;
+    camera[(c * 4) + 2] = 1.f / tw_test::SCREEN_WIDTH;
+    camera[(c * 4) + 3] = 1.f / tw_test::SCREEN_HEIGHT;
   }
   chain.camera = Constants(camera.data(), sizeof(camera));
   // Brightness 1, burn 0.2, adaptation 0 (Troy: exposure 1 / 0.5), average luminance 0.5 (Pharaoh: 1 / 0.5);
@@ -267,14 +260,15 @@ static Chain MakeChain(const char* name, const std::filesystem::path& embed, uin
 template <typename Injection>
 static std::vector<Float3> Run(const Chain& chain, const Injection& si) {
   const auto injection = Constants(&si, sizeof(si));
-  const auto handoff = Draw(chain.tone_mapper.Get(), {.views = {chain.scene},
-                                                      .constants = {{0, chain.camera}, {1, chain.tone_mapping}, {13, injection}}});
+  Draw(chain.tone_mapper.Get(), {.views = {chain.scene}, .constants = {{0, chain.camera}, {1, chain.tone_mapping}, {13, injection}}},
+       chain.handoff);
   Bindings second = {.constants = {{0, chain.colorimetry}, {1, chain.camera}, {chain.pharaoh ? 5u : 4u, chain.hdr_to_screen_constants},
                                    {13, injection}}};
   second.views.resize(chain.pharaoh ? 5 : 3);
-  second.views.back() = Texture(handoff);
+  second.views.back() = chain.handoff.view;
   std::vector<Float3> linear(WIDTH * HEIGHT);
-  const auto output = Draw(chain.hdr_to_screen.Get(), second);
+  const auto output = Draw(chain.hdr_to_screen.Get(), second, chain.output);
+  tw_test::ClearToNaN(context.Get(), chain.handoff);
   for (size_t i = 0; i < output.size(); ++i) {
     for (int c = 0; c < 3; ++c) linear[i][c] = std::copysign(std::pow(std::abs(output[i][c]), 2.2f), output[i][c]);
   }
@@ -495,7 +489,7 @@ int main(int argc, char** argv) {
     std::printf("tests <build folder>\n");
     return 2;
   }
-  if (FAILED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, device.GetAddressOf(), nullptr,
+  if (FAILED(D3D11CreateDevice(tw_test::Adapter().Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, device.GetAddressOf(), nullptr,
                                context.GetAddressOf()))) {
     return 2;
   }

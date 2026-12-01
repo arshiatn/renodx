@@ -1,5 +1,6 @@
-// NRD's view depth from the helper's NRD inputs (dlaa_helper/rt_nrd_front.hlsl; X19, critic fa4 B1), on WARP: the shader
-// compiled from this tree as build.ps1 compiles it, over a 16 x 9 view of a tilted ground plane from a turned camera.
+// NRD's view depth from the helper's NRD inputs (dlaa_helper/rt_nrd_front.hlsl; X19, critic fa4 B1), on the GPU: the
+// shader compiled from this tree as build.ps1 compiles it, over a 3840 x 2160 view of a tilted ground plane from a turned
+// camera (the 16 x 9 view before, each of its texels now a 240 x 240 block: the same scene in screen fractions).
 // 1. NRD_FRONT_AMBIENT (b3's camera): IN_VIEWZ = the view's z (clip.w; NRD.hlsli:20-21 "linear view space Z", NRDDescs.h
 //    IN_VIEWZ), not the camera distance positions.w holds (rt_positions.cs_5_0.hlsl). Sky texels: SKY_VIEW_Z.
 // 2. NRD_FRONT_BOUNCE (b2's camera): the same view z, and REBLUR's normalised hit distance on it,
@@ -25,12 +26,15 @@
 #include <string>
 #include <vector>
 
+#include "../tw_device.hpp"
+
 using Microsoft::WRL::ComPtr;
 
 namespace {
 
-constexpr uint32_t WIDTH = 16;
-constexpr uint32_t HEIGHT = 9;
+constexpr uint32_t WIDTH = 3840;
+constexpr uint32_t HEIGHT = 2160;
+constexpr uint32_t BLOCK = WIDTH / 16;  // the 16 x 9 view's texel (240 = HEIGHT / 9)
 constexpr float SKY_VIEW_Z = 1.0e7f;  // rt_nrd_front.hlsl
 constexpr float HIT = 7.5f;           // metres: the Light Bounce's hit distance at every texel
 
@@ -76,12 +80,11 @@ int main(int argc, char** argv) {
   ComPtr<IDxcIncludeHandler> includes;
   CHECK(SUCCEEDED(utils->CreateDefaultIncludeHandler(&includes)));
 
-  ComPtr<IDXGIFactory4> factory;
-  CHECK(SUCCEEDED(CreateDXGIFactory1(IID_PPV_ARGS(&factory))));
-  ComPtr<IDXGIAdapter> warp;
-  CHECK(SUCCEEDED(factory->EnumWarpAdapter(IID_PPV_ARGS(&warp))));
+  // Checked: D3D12CreateDevice(nullptr) would take the default adapter.
+  const ComPtr<IDXGIAdapter1> adapter = tw_test::Adapter();
+  CHECK(adapter != nullptr);
   ComPtr<ID3D12Device> device;
-  CHECK(SUCCEEDED(D3D12CreateDevice(warp.Get(), D3D_FEATURE_LEVEL_12_0, IID_PPV_ARGS(&device))));
+  CHECK(SUCCEEDED(D3D12CreateDevice(adapter.Get(), D3D_FEATURE_LEVEL_12_0, IID_PPV_ARGS(&device))));
   ComPtr<ID3D12CommandQueue> queue;
   const D3D12_COMMAND_QUEUE_DESC queue_desc = {.Type = D3D12_COMMAND_LIST_TYPE_DIRECT};
   CHECK(SUCCEEDED(device->CreateCommandQueue(&queue_desc, IID_PPV_ARGS(&queue))));
@@ -178,7 +181,8 @@ int main(int argc, char** argv) {
   set_row(1, up, 1.f / tan_y, 0.f);
   set_row(2, forward, depth_scale, -near_z * depth_scale);
   set_row(3, forward, 1.f, 0.f);
-  // Each pixel's ray meets the ground plane y = 0.25 x (tilted); the top row and one pixel are sky (w 0).
+  // Each pixel's ray meets the ground plane y = 0.25 x (tilted); the top block row and one block, the 16 x 9 view's (5, 4),
+  // are sky (w 0).
   std::vector<std::array<float, 4>> positions(WIDTH * HEIGHT);
   std::vector<float> view_z(WIDTH * HEIGHT);
   std::vector<float> distance(WIDTH * HEIGHT);
@@ -190,7 +194,7 @@ int main(int argc, char** argv) {
       const Vec3 direction = Normalize(Add(forward, Add(Scale(right, ndc_x * tan_x), Scale(up, ndc_y * tan_y))));
       const Vec3 plane = {-0.25f, 1.f, 0.f};
       const float t = -Dot(plane, camera) / Dot(plane, direction);
-      if (y == 0 || (x == 5 && y == 4) || t <= 0.f) continue;
+      if (y < BLOCK || (x / BLOCK == 5 && y / BLOCK == 4) || t <= 0.f) continue;
       const Vec3 point = Add(camera, Scale(direction, t));
       positions[index] = {point.x, point.y, point.z, t};
       view_z[index] = Dot(forward, Add(point, Scale(camera, -1.f)));

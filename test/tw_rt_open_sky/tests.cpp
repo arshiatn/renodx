@@ -1,5 +1,5 @@
 // The helper's rays on surfaces nothing stands over and on the sky (reference suite step 0, review I5 and I4; DEBUG44 (d)),
-// on WARP: its own shaders (dlaa_helper/rt_path.cs_6_5.hlsl and rt_fog.cs_6_5.hlsl compiled as build.ps1 compiles them)
+// on the GPU: its own shaders (dlaa_helper/rt_path.cs_6_5.hlsl and rt_fog.cs_6_5.hlsl compiled as build.ps1 compiles them)
 // over planes in a scene of their own.
 // 1. Specular occlusion (ReflectPixel, -D REFLECT, Specular Occlusion without reflections: every roughness) on an open
 //    ground plane, per roughness and view (n.v), with both lobes (ReflectAlpha; PATH_SQUARED_LOBE). Today: the share of
@@ -41,6 +41,8 @@
 #include <map>
 #include <string>
 #include <vector>
+
+#include "../tw_device.hpp"
 
 using Microsoft::WRL::ComPtr;
 
@@ -132,13 +134,11 @@ int main(int argc, char** argv) {
   ComPtr<IDxcIncludeHandler> includes;
   CHECK(SUCCEEDED(utils->CreateDefaultIncludeHandler(&includes)));
 
-  // WARP with inline ray tracing.
-  ComPtr<IDXGIFactory4> factory;
-  CHECK(SUCCEEDED(CreateDXGIFactory1(IID_PPV_ARGS(&factory))));
-  ComPtr<IDXGIAdapter> warp;
-  CHECK(SUCCEEDED(factory->EnumWarpAdapter(IID_PPV_ARGS(&warp))));
+  // The GPU with inline ray tracing. A null adapter fails here: D3D12CreateDevice(nullptr) would take the default one.
+  const ComPtr<IDXGIAdapter1> adapter = tw_test::Adapter();
+  CHECK(adapter != nullptr);
   ComPtr<ID3D12Device5> device;
-  CHECK(SUCCEEDED(D3D12CreateDevice(warp.Get(), D3D_FEATURE_LEVEL_12_1, IID_PPV_ARGS(&device))));
+  CHECK(SUCCEEDED(D3D12CreateDevice(adapter.Get(), D3D_FEATURE_LEVEL_12_1, IID_PPV_ARGS(&device))));
   D3D12_FEATURE_DATA_D3D12_OPTIONS5 options5 = {};
   CHECK(SUCCEEDED(device->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS5, &options5, sizeof(options5))));
   CHECK(options5.RaytracingTier >= D3D12_RAYTRACING_TIER_1_1);
@@ -851,8 +851,9 @@ int main(int argc, char** argv) {
   // FOG_RANGE: the same march). A roof 30 m up over the first 300 m shades part of each march from the sun and the two
   // lights. Today: a sky texel sun 1, no glow. Exact: the wall's values (the same rays), within the storage's rounding.
   {
-    constexpr uint32_t WIDTH = 64;
-    constexpr uint32_t HEIGHT = 32;
+    // The game's 4K view (R-631), the fog a quarter of it each way (960 x 540).
+    constexpr uint32_t WIDTH = 3840;
+    constexpr uint32_t HEIGHT = 2160;
     constexpr uint32_t FOG_FRAMES = 4;
     const uint32_t fog_width = (WIDTH + 3) / 4;
     const uint32_t fog_height = (HEIGHT + 3) / 4;
@@ -982,10 +983,10 @@ int main(int argc, char** argv) {
   // 1.5005 m, so every neighbour's sample lies past this receiver's FirstRange. Fixed: the even texels 0. CONTROL
   // (CONTROL_TARGET_PAST_RANGE): lit by their neighbours'.
   // X11: rt_path.hlsli StoredHalf of k + 0.75 ULP through a typed R16_FLOAT store reads back as the nearest half (k + 1);
-  // CONTROL f32tof16 (toward zero, as the 5090's typed store: pdi5_'s f16store) reads back k. WARP's own typed store of
-  // the float: reported only.
+  // CONTROL f32tof16 (toward zero, as the 5090's typed store: pdi5_'s f16store) reads back k. The device's own typed store
+  // of the float: reported only.
   // X12 (rt_trace's TMin <= TMax, no LeafHit with near >= far) has no case here: its sheet / leaf paths need the trace's
-  // records, leaf instances and Light Through Leaves, and a ray with TMin > TMax is undefined, not a value WARP would
+  // records, leaf instances and Light Through Leaves, and a ray with TMin > TMax is undefined, not a value the device would
   // show. It is an exact-limit guard (the same rays in any frame without a hit past 9,999.99 m): the GPU job list's
   // all_modes_check byte compare covers it.
   {
@@ -1178,7 +1179,7 @@ int main(int argc, char** argv) {
         raw_nearest += (stored == static_cast<uint16_t>(lower[index] + 1u)) ? 1 : 0;
         raw_low += (stored == lower[index]) ? 1 : 0;
       }
-      std::printf("X11 f16 stores of k + 0.75 ULP (%zu values): StoredHalf -> k + 1 at %zu; CONTROL f32tof16 -> k at %zu; WARP's typed store of "
+      std::printf("X11 f16 stores of k + 0.75 ULP (%zu values): StoredHalf -> k + 1 at %zu; CONTROL f32tof16 -> k at %zu; the device's typed store of "
                   "the float (info): k + 1 at %zu, k at %zu\n", values.size(), nearest_ok, truncated_low, raw_nearest, raw_low);
       const bool holds = nearest_ok == values.size();
       const bool control_fails = truncated_low == values.size();

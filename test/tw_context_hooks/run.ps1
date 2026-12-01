@@ -1,8 +1,11 @@
-# twattila/context_hooks.hpp's d3d11.dll body detours on WARP (tests.cpp; S1's gate: the 17 bodies, the table states, the
+# twattila/context_hooks.hpp's d3d11.dll body detours on the GPU (tests.cpp; S1's gate: the 17 bodies, the table states, the
 # seeds, the records, re-entry, other contexts and threads, removal). No game build needed. Run as x86 (Attila, Rome II,
 # Thrones) and amd64. -OutDir: where the test exe goes (default testbin\tw_context_hooks_<arch>, the maintainer's
 # excluded folder).
-param([ValidateSet('x86', 'amd64')][string]$Architecture = 'x86', [string]$OutDir = '')
+# The run holds a shared ticket of tools/tw's GPU lock (-Lock: another lock file; '' = the default gpu_job.lock
+# ticket). -Warp (or RENODX_TW_TEST_WARP=1): on WARP (CPU), no lock. -NoLock: the caller already holds the GPU lock
+# (gpu_lock.py has no re-entry: it would wait on itself).
+param([ValidateSet('x86', 'amd64')][string]$Architecture = 'x86', [string]$OutDir = '', [string]$Lock = '', [switch]$Warp, [switch]$NoLock)
 $ErrorActionPreference = 'Stop'
 $repoRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $testRoot = Join-Path $repoRoot 'test\tw_context_hooks'
@@ -16,5 +19,25 @@ $detoursArch = if ($Architecture -eq 'x86') { 'X86' } else { 'X64' }
 $exe = "context_hooks_$Architecture.exe"
 & 'C:\Program Files\LLVM\bin\clang-cl.exe' "--target=$triple" /nologo /std:c++20 /EHsc /O2 /MT /bigobj /DNOMINMAX /DWIN32=1 -Wno-deprecated-declarations /I $repoRoot /I "$repoRoot\external\reshade" /I "$repoRoot\external\frozen\include" /I "$repoRoot\external\gtl\include" /I "$repoRoot\external\Detours\include" "$testRoot\tests.cpp" /Fe:$exe /link /OPT:REF /OPT:ICF "$repoRoot\external\Detours\lib.$detoursArch\detours.lib" user32.lib advapi32.lib d3d11.lib dxgi.lib dxguid.lib
 if ($LASTEXITCODE -ne 0) { throw 'Context hooks test compile failed' }
-& (Join-Path $testBuild $exe)
-if ($LASTEXITCODE -ne 0) { throw 'Context hooks test failed' }
+$lockModule = Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\lab\GpuLock.psm1'
+$record = $null
+$callerWarp = $env:RENODX_TW_TEST_WARP
+$Warp = $Warp -or $env:RENODX_TW_TEST_WARP -eq '1'
+if ($Warp) {
+  $env:RENODX_TW_TEST_WARP = '1'
+} elseif ($NoLock) {
+  'The GPU run under the caller''s lock (-NoLock).'
+} elseif (Test-Path -LiteralPath $lockModule) {
+  Import-Module $lockModule -Force
+  # -SettleS 0: the settle only re-checks against takers that skip the queue; a shared correctness run need not wait.
+  $record = Enter-GpuLock -Script $PSCommandPath -Note 'tw_context_hooks (GPU)' -Kind 'shared' -SettleS 0 -Lock $Lock
+} else {
+  "No $lockModule`: the GPU run without the lock."
+}
+try {
+  & (Join-Path $testBuild $exe)
+  if ($LASTEXITCODE -ne 0) { throw 'Context hooks test failed' }
+} finally {
+  if ($record) { Exit-GpuLock -Record $record -Lock $Lock }
+  $env:RENODX_TW_TEST_WARP = $callerWarp
+}

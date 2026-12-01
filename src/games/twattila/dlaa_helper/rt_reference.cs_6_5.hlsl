@@ -234,8 +234,10 @@ void main(uint3 id : SV_DispatchThreadID) {
     float3 surface = position.xyz;
 #if defined(REF_PATHS)
     if (variant == REF_PARTICLE || variant == REF_PARTICLE_SHADOWED) {
-      // E7-P: the frozen position is the particle's point (RefParticleLight; no surface to re-trace).
-      normal = 0.f;
+      // E7-P: the frozen position is the particle's point (RefParticleLight; no surface to re-trace), its plane from the
+      // positions where they are planar (RefParticleLight's step clears it), else none.
+      const float3 surface_normal = SurfaceNormal(int2(pixel), position);
+      normal = Planar(int2(pixel), position, surface_normal) ? surface_normal : 0.f;
       origin = position.xyz;
       met = 1u;
     } else if (variant == REF_SAME_START) {
@@ -283,7 +285,7 @@ void main(uint3 id : SV_DispatchThreadID) {
       const float2 u = RefStratified(in_group, ref_d, float2(RefRandom(id.xy, sample_index, 0u), RefRandom(id.xy, sample_index, 1u)));
 #if defined(REF_PATHS)
       if (variant == REF_PARTICLE || variant == REF_PARTICLE_SHADOWED) {
-        sum += float4(RefParticleLight(origin, variant == REF_PARTICLE_SHADOWED, u, overflow), 1.f);
+        sum += float4(RefParticleLight(origin, normal, variant == REF_PARTICLE_SHADOWED, u, overflow), 1.f);
       } else if (variant == REF_LOUT) {
         // The light the screen's surface sends back under the screen route's cut: its base colour x the sun's (a point of
         // its disk) and every local light's, no bounce.

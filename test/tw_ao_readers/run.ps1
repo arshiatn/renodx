@@ -1,8 +1,11 @@
 # twattila/ao_readers.hpp (tests.cpp): Pharaoh's building pools read the rays' AO at their t_ssao slot under Ray-Traced AO,
 # the game's view back after each draw, the controls the game's; the pools' own bytes (the game's dump) sample t_ssao at
-# the listed slots. WARP, amd64 (Pharaoh's). Needs build32\twattila.include (a renodx-twattila.addon32 build: rt_scene.hpp's
-# embedded shaders). Holds tools/tw's GPU job lock while it runs when -Lock names it.
-param([string]$Lock = '', [string]$Dumps = 'D:\Dev\renodx\bin\cmd_Decompiler-1.3.16')
+# the listed slots. On the GPU, amd64 (Pharaoh's). Needs build32\twattila.include (a renodx-twattila.addon32 build: rt_scene.hpp's
+# embedded shaders).
+# The run holds a shared ticket of tools/tw's GPU lock (-Lock: another lock file; '' = the default gpu_job.lock
+# ticket). -Warp (or RENODX_TW_TEST_WARP=1): on WARP (CPU), no lock. -NoLock: the caller already holds the GPU lock
+# (gpu_lock.py has no re-entry: it would wait on itself).
+param([string]$Lock = '', [switch]$Warp, [switch]$NoLock, [string]$Dumps = 'D:\Dev\renodx\bin\cmd_Decompiler-1.3.16')
 $ErrorActionPreference = 'Stop'
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $testRoot = Join-Path $repairRoot 'test\tw_ao_readers'
@@ -15,23 +18,25 @@ New-Item -ItemType Directory -Force -Path $testBuild | Out-Null
 Set-Location -LiteralPath $testBuild
 & 'C:\Program Files\LLVM\bin\clang-cl.exe' --target=x86_64-pc-windows-msvc /nologo /std:c++20 /EHsc /O2 /MT /bigobj /DNOMINMAX /DWIN32=1 -Wno-deprecated-declarations /I $repairRoot /I "$repairRoot\build32\twattila.include" /I "$external\reshade" /I "$external\frozen\include" /I "$external\Detours\include" /I "$external\gtl\include" "$testRoot\tests.cpp" /Fe:ao_readers.exe /link /OPT:REF /OPT:ICF "$external\Detours\lib.X64\detours.lib" user32.lib advapi32.lib d3d11.lib d3d12.lib dxgi.lib d3dcompiler.lib dxguid.lib
 if ($LASTEXITCODE -ne 0) { throw 'AO readers test compile failed' }
-# The lock: made only where none exists (CreateNew), kept only if it still holds this run's line 3 s later, removed only
-# while it is this run's.
-$mine = "tw_ao_readers (WARP) $PID $(Get-Date -Format s)"
-while ($Lock -ne '') {
-  try {
-    $file = [System.IO.File]::Open($Lock, [System.IO.FileMode]::CreateNew, [System.IO.FileAccess]::Write)
-    $bytes = [System.Text.Encoding]::UTF8.GetBytes($mine)
-    $file.Write($bytes, 0, $bytes.Length)
-    $file.Close()
-    Start-Sleep -Seconds 3
-    if ((Get-Content -LiteralPath $Lock -Raw -ErrorAction SilentlyContinue) -eq $mine) { break }
-  } catch {}
-  Start-Sleep -Seconds 30
+$lockModule = Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\lab\GpuLock.psm1'
+$record = $null
+$callerWarp = $env:RENODX_TW_TEST_WARP
+$Warp = $Warp -or $env:RENODX_TW_TEST_WARP -eq '1'
+if ($Warp) {
+  $env:RENODX_TW_TEST_WARP = '1'
+} elseif ($NoLock) {
+  'The GPU run under the caller''s lock (-NoLock).'
+} elseif (Test-Path -LiteralPath $lockModule) {
+  Import-Module $lockModule -Force
+  # -SettleS 0: the settle only re-checks against takers that skip the queue; a shared correctness run need not wait.
+  $record = Enter-GpuLock -Script $PSCommandPath -Note 'tw_ao_readers (GPU)' -Kind 'shared' -SettleS 0 -Lock $Lock
+} else {
+  "No $lockModule`: the GPU run without the lock."
 }
 try {
   & (Join-Path $testBuild 'ao_readers.exe') (Join-Path $Dumps 'dump_shader_twpharaohdynasties_pack\cso')
   if ($LASTEXITCODE -ne 0) { throw 'AO readers test failed' }
 } finally {
-  if ($Lock -ne '' -and (Get-Content -LiteralPath $Lock -Raw -ErrorAction SilentlyContinue) -eq $mine) { Remove-Item -LiteralPath $Lock -Force -Confirm:$false }
+  if ($record) { Exit-GpuLock -Record $record -Lock $Lock }
+  $env:RENODX_TW_TEST_WARP = $callerWarp
 }

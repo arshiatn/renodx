@@ -1,4 +1,4 @@
-// PsychoV35's toe against Vanilla below white, through the add-on's built tone mappers on WARP
+// PsychoV35's toe against Vanilla below white, through the add-on's built tone mappers on the GPU
 // (build\<game>.include\embed): Shogun 2's tonemap00 0xEF060C7C (UE4's FilmToneMap with the game's constants, its
 // grading neutral, Gamma 2.0) and Rome Remastered's t00 0xB72063D6 (Feral's Hable on the luminance, the LUT's strength 0,
 // the auto exposure's 1, no vignette, no dither). Recommended (PsychoV35 at its defaults, each game's Hue Clip: Shogun 2
@@ -10,6 +10,8 @@
 // sit within 5 % and within 0.5 % of the fit's best, keep PsychoV35's highlights within 15 % at 1000 / 203 (the fit's
 // guard) and 20 % at 2500 / 275 (below white there a report); controls: Musa's own sliders must fail the 5 %, HDR
 // (Extended) must be the game's grey. Rome Remastered's fit: a report.
+// At 4K (R-631): the chart tiled over 3840 x 2160 (test/tw_tiles.hpp), every draw's tiles bit-equal to its first, the fits
+// and the bars on that first tile.
 // tests <build folder>
 #include <windows.h>
 #include <d3d11.h>
@@ -30,6 +32,9 @@
 #include <tuple>
 #include <vector>
 
+#include "../tw_device.hpp"
+#include "../tw_tiles.hpp"
+
 namespace shogun2 {
 #include "src/games/twshogun2completeedition/shared.h"
 }  // namespace shogun2
@@ -41,6 +46,7 @@ using Microsoft::WRL::ComPtr;
 using Float3 = std::array<float, 3>;
 using Float4 = std::array<float, 4>;
 
+// The chart, one tile of the screen.
 constexpr UINT WIDTH = 64;   // grey, then 21 hues x 3 saturations
 constexpr UINT HEIGHT = 96;  // a quarter stop a row
 constexpr float NITS = 203.f;
@@ -164,11 +170,13 @@ struct Bindings {
   std::vector<std::pair<UINT, ComPtr<ID3D11Buffer>>> constants;  // slot, buffer
 };
 
-// The shader over a WIDTH x HEIGHT target, its output decoded at 2.2 (Paper White 1).
+// The shader over the screen, its output's first tile (every tile checked equal to it) decoded at 2.2 (Paper White 1).
 static std::vector<Float3> Draw(ID3D11PixelShader* shader, const Bindings& bindings) {
   static ComPtr<ID3D11VertexShader> vertex;
   static ComPtr<ID3D11SamplerState> point;
+  static tw_test::ScreenTarget target;
   if (vertex == nullptr) {
+    target = tw_test::MakeScreenTarget(device.Get());
     constexpr char SOURCE[] =
         "void main(uint id : SV_VertexID, out float4 position : SV_Position, out float2 uv : TEXCOORD0) {"
         "  uv = float2((id << 1) & 2, id & 2); position = float4(uv * float2(2, -2) + float2(-1, 1), 0, 1); }";
@@ -180,19 +188,12 @@ static std::vector<Float3> Draw(ID3D11PixelShader* shader, const Bindings& bindi
                                      .MaxLOD = D3D11_FLOAT32_MAX};
     device->CreateSamplerState(&desc, point.GetAddressOf());
   }
-  const D3D11_TEXTURE2D_DESC target_desc = {.Width = WIDTH, .Height = HEIGHT, .MipLevels = 1, .ArraySize = 1,
-                                            .Format = DXGI_FORMAT_R32G32B32A32_FLOAT, .SampleDesc = {.Count = 1},
-                                            .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_RENDER_TARGET};
-  ComPtr<ID3D11Texture2D> target;
-  device->CreateTexture2D(&target_desc, nullptr, target.GetAddressOf());
-  ComPtr<ID3D11RenderTargetView> target_view;
-  device->CreateRenderTargetView(target.Get(), nullptr, target_view.GetAddressOf());
   std::vector<ID3D11ShaderResourceView*> views;
   for (const auto& view : bindings.views) views.push_back(view.Get());
   const std::array<ID3D11SamplerState*, 16> samplers = {point.Get(), point.Get(), point.Get(), point.Get(), point.Get(), point.Get(),
                                                         point.Get(), point.Get(), point.Get(), point.Get(), point.Get(), point.Get(),
                                                         point.Get(), point.Get(), point.Get(), point.Get()};
-  const D3D11_VIEWPORT viewport = {.Width = WIDTH, .Height = HEIGHT, .MaxDepth = 1.f};
+  const D3D11_VIEWPORT viewport = {.Width = tw_test::SCREEN_WIDTH, .Height = tw_test::SCREEN_HEIGHT, .MaxDepth = 1.f};
   context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
   context->VSSetShader(vertex.Get(), nullptr, 0);
   context->PSSetShader(shader, nullptr, 0);
@@ -200,26 +201,15 @@ static std::vector<Float3> Draw(ID3D11PixelShader* shader, const Bindings& bindi
   context->PSSetSamplers(0, static_cast<UINT>(samplers.size()), samplers.data());
   for (const auto& [slot, buffer] : bindings.constants) context->PSSetConstantBuffers(slot, 1, buffer.GetAddressOf());
   context->RSSetViewports(1, &viewport);
-  context->OMSetRenderTargets(1, target_view.GetAddressOf(), nullptr);
+  context->OMSetRenderTargets(1, target.target.GetAddressOf(), nullptr);
   context->Draw(3, 0);
   context->ClearState();
-  D3D11_TEXTURE2D_DESC staging_desc = target_desc;
-  staging_desc.Usage = D3D11_USAGE_STAGING;
-  staging_desc.BindFlags = 0;
-  staging_desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
-  ComPtr<ID3D11Texture2D> staging;
-  device->CreateTexture2D(&staging_desc, nullptr, staging.GetAddressOf());
-  context->CopyResource(staging.Get(), target.Get());
-  D3D11_MAPPED_SUBRESOURCE mapped = {};
-  context->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &mapped);
+  const tw_test::FirstTile tile = tw_test::ReadFirstTile(device.Get(), context.Get(), target, WIDTH, HEIGHT);
+  CHECK(tile.mismatches == 0 && tile.shifted > 0, "the tile line above");
   std::vector<Float3> linear(WIDTH * HEIGHT);
-  for (UINT y = 0; y < HEIGHT; ++y) {
-    const auto* row = reinterpret_cast<const float*>(static_cast<const uint8_t*>(mapped.pData) + (static_cast<size_t>(y) * mapped.RowPitch));
-    for (UINT x = 0; x < WIDTH; ++x) {
-      for (int i = 0; i < 3; ++i) linear[y * WIDTH + x][i] = std::copysign(std::pow(std::abs(row[x * 4 + i]), 2.2f), row[x * 4 + i]);
-    }
+  for (size_t i = 0; i < linear.size(); ++i) {
+    for (int c = 0; c < 3; ++c) linear[i][c] = std::copysign(std::pow(std::abs(tile.texels[i][c]), 2.2f), tile.texels[i][c]);
   }
-  context->Unmap(staging.Get(), 0);
   return linear;
 }
 
@@ -246,10 +236,10 @@ static Injection Psycho35(float hdr, float hue_clip, float contrast, float roll_
 // (g_inv_gamma_output 0.5), the grading neutral.
 static Bindings Shogun2Scene(float slope, float toe, float shoulder) {
   std::array<float, 38 * 4> camera = {};
-  camera[(37 * 4) + 0] = WIDTH;
-  camera[(37 * 4) + 1] = HEIGHT;
-  camera[(37 * 4) + 2] = 1.f / WIDTH;
-  camera[(37 * 4) + 3] = 1.f / HEIGHT;
+  camera[(37 * 4) + 0] = tw_test::SCREEN_WIDTH;
+  camera[(37 * 4) + 1] = tw_test::SCREEN_HEIGHT;
+  camera[(37 * 4) + 2] = 1.f / tw_test::SCREEN_WIDTH;
+  camera[(37 * 4) + 3] = 1.f / tw_test::SCREEN_HEIGHT;
   const std::array<float, 4> colorimetry = {0.f, 0.f, 0.5f, 0.f};
   std::array<float, 6 * 4> tone_mapping = {};
   tone_mapping[0] = tone_mapping[1] = 1.f;  // brightness, its fade
@@ -265,7 +255,8 @@ static Bindings Shogun2Scene(float slope, float toe, float shoulder) {
   grading[(22 * 4) + 0] = 0.09f;  // cg_shadows_max
   grading[(22 * 4) + 1] = grading[(22 * 4) + 2] = 0.5f;  // cg_mids_max, cg_highlights_max
   grading[(22 * 4) + 3] = 6500.f;  // cg_color_temp
-  return {.views = {Texture(WIDTH, HEIGHT, Scene(-16.f, 1.f)), Texture(WIDTH, HEIGHT, std::vector<Float4>(WIDTH * HEIGHT)),
+  return {.views = {Texture(tw_test::SCREEN_WIDTH, tw_test::SCREEN_HEIGHT, tw_test::Tiled(Scene(-16.f, 1.f), WIDTH, HEIGHT)),
+                    Texture(tw_test::SCREEN_WIDTH, tw_test::SCREEN_HEIGHT, std::vector<Float4>(size_t{tw_test::SCREEN_WIDTH} * tw_test::SCREEN_HEIGHT)),
                     Structured({1.f, 0.f, 0.f, 0.f})},
           .constants = {{0, Constants(camera.data(), sizeof(camera))},
                         {1, Constants(colorimetry.data(), sizeof(colorimetry))},
@@ -281,14 +272,14 @@ static std::vector<Float3> RunShogun2(ID3D11PixelShader* shader, const Bindings&
 
 // Rome Remastered: the scene stored gamma-encoded (t00 decodes it at 2.2), the auto exposure's exposure 1 without its
 // shadow boost (t1 {1, 0, 0, 0}), Hable's white `white`, Gamma 2.2 (in-game 50 %), the LUT's strength 0, the vignette's
-// edge past the screen, the dither's noise 0.5 (none).
-static std::vector<Float3> RunRome(ID3D11PixelShader* shader, const romer::ShaderInjectData& si, float white) {
+// edge past the screen, the dither's noise 0.5 (none: its own 64 x 64 texture).
+static Bindings RomeScene(float white) {
   auto scene = Scene(-20.f, white);
   for (auto& texel : scene) {
     for (int i = 0; i < 3; ++i) texel[i] = std::pow(texel[i], 1.f / 2.2f);
   }
   std::array<float, 5 * 4> cb0 = {};
-  const std::array<uint32_t, 2> size = {WIDTH, HEIGHT};
+  const std::array<uint32_t, 2> size = {tw_test::SCREEN_WIDTH, tw_test::SCREEN_HEIGHT};
   std::memcpy(cb0.data(), size.data(), sizeof(size));
   cb0[3] = 1.f;  // brightness / fade
   cb0[4] = 2.2f;  // gamma
@@ -297,9 +288,15 @@ static std::vector<Float3> RunRome(ID3D11PixelShader* shader, const romer::Shade
   cb0[8] = 1.f;
   cb0[9] = cb0[10] = 1e6f;  // the vignette's edge
   cb0[11] = cb0[12] = cb0[13] = 1.f;
-  return Draw(shader, {.views = {Texture(WIDTH, HEIGHT, scene), Structured({1.f, 0.f, 0.f, 0.f}), Lut(),
-                                 Texture(64, 64, std::vector<Float4>(64 * 64, {0.5f, 0.5f, 0.5f, 0.5f}))},
-                       .constants = {{0, Constants(cb0.data(), sizeof(cb0))}, {13, Constants(&si, sizeof(si))}}});
+  return {.views = {Texture(tw_test::SCREEN_WIDTH, tw_test::SCREEN_HEIGHT, tw_test::Tiled(scene, WIDTH, HEIGHT)), Structured({1.f, 0.f, 0.f, 0.f}),
+                    Lut(), Texture(64, 64, std::vector<Float4>(64 * 64, {0.5f, 0.5f, 0.5f, 0.5f}))},
+          .constants = {{0, Constants(cb0.data(), sizeof(cb0))}}};
+}
+
+static std::vector<Float3> RunRome(ID3D11PixelShader* shader, const Bindings& scene, const romer::ShaderInjectData& si) {
+  Bindings bindings = scene;
+  bindings.constants.emplace_back(13, Constants(&si, sizeof(si)));
+  return Draw(shader, bindings);
 }
 
 struct Range {
@@ -389,7 +386,7 @@ int main(int argc, char** argv) {
     std::printf("tests <build folder>\n");
     return 2;
   }
-  if (FAILED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, device.GetAddressOf(), nullptr,
+  if (FAILED(D3D11CreateDevice(tw_test::Adapter().Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, device.GetAddressOf(), nullptr,
                                context.GetAddressOf()))) {
     return 2;
   }
@@ -592,7 +589,8 @@ int main(int argc, char** argv) {
   }
   // Rome Remastered: the same fit with Exposure (Hable's white 11.2, Uncharted 2's; it follows the auto exposure in game).
   {
-    const auto draw = [&](const RomeData& si) { return RunRome(t00.Get(), si, 11.2f); };
+    const Bindings hable = RomeScene(11.2f);
+    const auto draw = [&](const RomeData& si) { return RunRome(t00.Get(), hable, si); };
     const auto sdr = draw(Psycho35<RomeData>(0.f, 0.8f, 1.f, 1.f));
     const auto own = Psycho35<RomeData>(4.f, 0.8f, 1.f, 1.f);
     std::printf("Rome Remastered V35 fit, Hable white 11.2:\n");
@@ -608,15 +606,16 @@ int main(int argc, char** argv) {
           100.f * shipped_score, 100.f * best.score);
     CHECK(own_score > 0.05f, "control: Musa's own sliders pass in Rome Remastered (%.1f %%)", 100.f * own_score);
     for (const float white : {11.2f, 4.f}) {
+      const Bindings scene = RomeScene(white);
       Report(std::format("Rome Remastered V35 defaults (after the fit), Hable white {}", white).c_str(),
-             RunRome(t00.Get(), Psycho35<RomeData>(0.f, 0.8f, 1.f, 1.f), white), RunRome(t00.Get(), shipped, white));
+             RunRome(t00.Get(), scene, Psycho35<RomeData>(0.f, 0.8f, 1.f, 1.f)), RunRome(t00.Get(), scene, shipped));
     }
   }
   // Before the fit (Musa's own sliders), Hable's white: Uncharted 2's 11.2 and a closer one.
   for (const float white : {11.2f, 4.f}) {
+    const Bindings scene = RomeScene(white);
     Report(std::format("Rome Remastered Musa's own sliders, Hable white {}", white).c_str(),
-           RunRome(t00.Get(), Psycho35<RomeData>(0.f, 0.8f, 1.f, 1.f), white),
-           RunRome(t00.Get(), Psycho35<RomeData>(4.f, 0.8f, 1.f, 1.f), white));
+           RunRome(t00.Get(), scene, Psycho35<RomeData>(0.f, 0.8f, 1.f, 1.f)), RunRome(t00.Get(), scene, Psycho35<RomeData>(4.f, 0.8f, 1.f, 1.f)));
   }
   std::printf(failures == 0 ? "PASS\n" : "FAILED: %d\n", failures);
   return failures == 0 ? 0 : 1;

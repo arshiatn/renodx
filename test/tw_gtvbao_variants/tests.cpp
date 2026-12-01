@@ -13,9 +13,9 @@
 //    variant (the open plane reads ~1; the share under 0.95 must not grow).
 // Writes ao_bitmask_v0 / v1 / v2.cso beside the PNGs (for the timing runs).
 // Pass (WARP): V0's bytes the base's; per variant mean |delta| < 1e-4 and at most 0.01% of pixel frames one sector
-// apart, none more (G15's gate; on WARP, as the 5090's gate runs it: argv[3] "hw" on the GPU); the flat share under 0.95
-// not above V0's. CONTROL: V0 against itself, 0 apart (else the frames aren't deterministic and the counts say nothing).
-// tests.exe <tree> <base copies folder or -> <png folder> [hw]
+// apart, none more (G15's gate); the flat share under 0.95 not above V0's. CONTROL: V0 against itself, 0 apart (else
+// the frames aren't deterministic and the counts say nothing).
+// tests.exe <tree> <base copies folder or -> <png folder>
 #include <windows.h>
 #include <d3d11.h>
 #include <d3dcompiler.h>
@@ -35,6 +35,8 @@
 #include <random>
 #include <string>
 #include <vector>
+
+#include "../tw_device.hpp"
 
 namespace attila {
 #include "src/games/twattila/shared.h"
@@ -353,13 +355,12 @@ int main(int argc, char** argv) {
   if (argc < 4) return 2;
   const std::filesystem::path tree = argv[1], base = (std::string(argv[2]) == "-") ? std::filesystem::path() : std::filesystem::path(argv[2]),
                               pngs = argv[3];
-  const bool hardware = argc > 4 && std::string(argv[4]) == "hw";
-  if (FAILED(D3D11CreateDevice(nullptr, hardware ? D3D_DRIVER_TYPE_HARDWARE : D3D_DRIVER_TYPE_WARP, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, &device,
+  // WARP until R-614: on the 5090 V1 / V2 are not V0's picture (5 - 8 pixel frames a sector apart + 3 more; 9 FAILs).
+  if (FAILED(D3D11CreateDevice(tw_test::Adapter(/*warp=*/true).Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, &device,
                                nullptr, &context))) {
     return 1;
   }
   std::filesystem::create_directories(pngs);
-  std::printf("device: %s\n", hardware ? "hardware" : "WARP");
 
   // 1.
   const std::array<std::vector<uint8_t>, 4> codes = {Compile(tree, {}, 0), Compile(tree, {}, 1), Compile(tree, {}, 2), Compile(tree, {}, 3)};

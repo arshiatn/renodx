@@ -75,6 +75,7 @@
 #include <span>
 #include <string>
 #include <vector>
+#include "../tw_device.hpp"
 #include "src/games/twattila/screen_space_lights.hpp"
 #include "test/tw_particle_history/mock_reshade.hpp"
 // The sites' pass_timing.hpp includes utils/settings.hpp (the add-on's NAME).
@@ -107,11 +108,12 @@ extern "C" __declspec(dllexport) void ReShadeLogMessage(void*, int, const char* 
 static ComPtr<ID3D11Device> device;
 static ComPtr<ID3D11DeviceContext> context;
 
-static void MakeDevice(D3D_DRIVER_TYPE type) {
+// WARP until R-621 (the cases; --time on the GPU): on the 5090 Bend's double-written pixels pick other writers (1-5 apart).
+static void MakeDevice(bool warp = true) {
   sss::internal::runtime.objects = {};
   device.Reset();
   context.Reset();
-  REQUIRE(SUCCEEDED(D3D11CreateDevice(nullptr, type, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, device.GetAddressOf(), nullptr,
+  REQUIRE(SUCCEEDED(D3D11CreateDevice(tw_test::Adapter(warp).Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, device.GetAddressOf(), nullptr,
                                       context.GetAddressOf())));
 }
 
@@ -504,7 +506,7 @@ static void CompareRuns(const char* what, const std::vector<std::vector<uint8_t>
 
 static void TestRowsOff(const std::string& before_folder) {
   std::printf("1. rows off\n");
-  MakeDevice(D3D_DRIVER_TYPE_WARP);
+  MakeDevice();
   const Frame frame = MakeFrame(480, 270, BOX_SCENE, BOX_SUN);
   auto& objects = sss::internal::runtime.objects;
   for (const float softness : {0.f, 2.f}) {
@@ -674,7 +676,7 @@ static void TestRowsOff(const std::string& before_folder) {
 
 static void TestAutoThickness() {
   std::printf("2. Auto Thickness\n");
-  MakeDevice(D3D_DRIVER_TYPE_WARP);
+  MakeDevice();
   // The sun shines past them towards the camera: their shadows fall in front of them.
   const Vector sun = {0.25f, -0.55f, -0.8f};
   struct Case {
@@ -731,7 +733,7 @@ static void TestAutoThickness() {
 
 static void TestBanner() {
   std::printf("3. Light Through Banners, Coloured Shadows\n");
-  MakeDevice(D3D_DRIVER_TYPE_WARP);
+  MakeDevice();
   const Vector sun = {0.2f, -0.6f, -0.77f};
   std::array<Box, 1> boxes = {{{.low = {-1.f, -0.6f, 12.f}, .high = {1.f, 1.4f, 12.05f}, .kind = Kind::THIN, .albedo = {0.8f, 0.1f, 0.1f}}}};
   const Frame frame = MakeFrame(480, 270, boxes, sun);
@@ -851,7 +853,7 @@ static HRESULT STDMETHODCALLTYPE CreateTexture2DFailingPenumbra(ID3D11Device* se
 
 static void TestSofter() {
   std::printf("4. Softer Away from the Caster\n");
-  MakeDevice(D3D_DRIVER_TYPE_WARP);
+  MakeDevice();
   const Vector sun = {0.8f, -0.6f, 0.f};
   const std::array<Box, 1> boxes = {{{.low = {-0.1f, -2.f, 14.9f}, .high = {0.1f, 2.f, 15.1f}}}};
   const UINT w = 960;
@@ -982,7 +984,7 @@ static bool LightFrames(const Frame& frame, std::span<const Instance> instances,
 
 static void TestTorches() {
   std::printf("5. Torch and Fire Shadows\n");
-  MakeDevice(D3D_DRIVER_TYPE_WARP);
+  MakeDevice();
   const std::array<Box, 1> boxes = {{{.low = {-0.5f, -2.f, 9.5f}, .high = {0.5f, -1.f, 10.5f}}}};
   const Frame frame = MakeFrame(480, 270, boxes, BOX_SUN);
   const LightInstance torch = {.colour = {4.f, 2.f, 0.5f, 0.f}, .light = {2.f, -1.2f, 10.f, 6.f}};
@@ -1143,7 +1145,7 @@ static std::vector<LightInstance> BattleLights() {
 // CONTROL: the CPU's pick without the repeat test must differ.
 static void TestBattleLights(const std::string& before) {
   std::printf("9. Torch and Fire Shadows at a battle's light count\n");
-  MakeDevice(D3D_DRIVER_TYPE_WARP);
+  MakeDevice();
   const std::array<Box, 1> boxes = {{{.low = {-0.5f, -2.f, 9.5f}, .high = {0.5f, -1.f, 10.5f}}}};
   const Frame frame = MakeFrame(480, 270, boxes, BOX_SUN);
   const auto battle = BattleLights();
@@ -1237,7 +1239,7 @@ static void TestBattleLights(const std::string& before) {
 
 static void TestReplay() {
   std::printf("6. the banners' replay\n");
-  MakeDevice(D3D_DRIVER_TYPE_WARP);
+  MakeDevice();
   constexpr UINT W = 256;
   constexpr UINT H = 144;
   auto& runtime = sss::internal::runtime;
@@ -1391,7 +1393,7 @@ float4 main(float3 position : POSITION) : SV_Position { return mul(float4(positi
 
 static void TestRowsTurnedOff() {
   std::printf("7. rows turned off\n");
-  MakeDevice(D3D_DRIVER_TYPE_WARP);
+  MakeDevice();
   auto& runtime = sss::internal::runtime;
   auto& objects = runtime.objects;
   const std::array<Box, 2> boxes = {{BOX_SCENE[0], {.low = {-1.f, -0.6f, 12.f}, .high = {1.f, 1.4f, 12.05f}, .kind = Kind::THIN, .albedo = {0.8f, 0.1f, 0.1f}}}};
@@ -1621,7 +1623,7 @@ static ComPtr<ID3D11ComputeShader> LoadCso(const std::string& path) {
 
 static void TestShogun2(const std::string& before_folder) {
   std::printf("8. Shogun 2's sss00-02 at the rows' defaults\n");
-  MakeDevice(D3D_DRIVER_TYPE_WARP);
+  MakeDevice();
   const Frame frame = MakeFrame(480, 270, BOX_SCENE, BOX_SUN);
   const ShogunInputs inputs = MakeShogunInputs(frame, false);
   const Texture output = MakeTexture(frame.camera.width, frame.camera.height, DXGI_FORMAT_R8_UNORM, nullptr, 0, D3D11_BIND_UNORDERED_ACCESS);
@@ -1667,7 +1669,7 @@ static void TestShogun2(const std::string& before_folder) {
 //    filter's target unbound, no filter written.
 static void TestShogun2Banners(const std::string& before_folder) {
   std::printf("10. Shogun 2's Light Through Banners, Coloured Shadows\n");
-  MakeDevice(D3D_DRIVER_TYPE_WARP);
+  MakeDevice();
   const Vector sun = {0.2f, -0.6f, -0.77f};
   const std::array<Box, 1> boxes = {{{.low = {-1.f, -0.6f, 12.f}, .high = {1.f, 1.4f, 12.05f}, .kind = Kind::THIN, .albedo = {0.8f, 0.1f, 0.1f}}}};
   Frame frame = MakeFrame(480, 270, boxes, sun);
@@ -1815,7 +1817,7 @@ static double GpuMilliseconds(Work work) {
 
 static void Time(const std::string& before) {
   std::printf("--time: the hardware GPU at 3840 x 2160\n");
-  MakeDevice(D3D_DRIVER_TYPE_HARDWARE);
+  MakeDevice(/*warp=*/false);
   const std::array<Box, 4> boxes = {{
       {.low = {-2.f, -2.f, 14.f}, .high = {2.f, 1.f, 18.f}},
       {.low = {-6.f, -2.f, 20.f}, .high = {6.f, 0.f, 22.f}},
@@ -2226,7 +2228,7 @@ static void TraceHeight(Frame* frame, Height height) {
 // (clamped to 512: a box at the left edge, the sun low from the left, its shadow across the screen).
 static void TestTiers() {
   std::printf("13. groupshared tiers (S1)\n");
-  MakeDevice(D3D_DRIVER_TYPE_WARP);
+  MakeDevice();
   auto& objects = sss::internal::runtime.objects;
   REQUIRE(sss::internal::Prepare(device.Get(), DISPLAY_W, DISPLAY_H));
   const Vector low_sun = {0.9f, -0.15f, 0.4f};
@@ -2314,7 +2316,7 @@ static void TestTiers() {
 // about a 1% test there) rejects taps on that ground.
 static void TestSameSurface(const std::string& before_folder) {
   std::printf("12. same surface near the far plane (X30)\n");
-  MakeDevice(D3D_DRIVER_TYPE_WARP);
+  MakeDevice();
   const auto code = ReadFile(before_folder + "\\sss_blur_bc423ef9d.cso");
   REQUIRE(!code.empty());
   ComPtr<ID3D11ComputeShader> today;
@@ -2388,7 +2390,7 @@ static void TestSameSurface(const std::string& before_folder) {
 
 static void TestScreenSteps(const std::string& before_folder) {
   std::printf("11. screen steps (O-SS5)\n");
-  MakeDevice(D3D_DRIVER_TYPE_WARP);
+  MakeDevice();
   const auto load = [&](const char* name) {
     const auto code = ReadFile(before_folder + "\\" + name + ".cso");
     REQUIRE(!code.empty());

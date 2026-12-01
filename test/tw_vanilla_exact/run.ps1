@@ -1,5 +1,5 @@
 # R13 (hdr-review-rules.md, "Vanilla exact first"): every replaced tone mapper, hdr_to_screen, bloom and lens flare's
-# Vanilla path against the game's own bytes on WARP (tests.cpp, one driver for every game; the table below names each
+# Vanilla path against the game's own bytes on WARP until R-622 (tests.cpp, one driver for every game; the table below names each
 # game's shaders). The game's bytes stay out of the repository: -Dumps (the cmd_Decompiler pack and in-game dumps) and
 # -Divinity1 / -Divinity2 (their shader dumps), only read. Each add-on shader is compiled here with the build's flags, its reflection
 # kept (the test binds by name; the code is the same as /Qstrip_reflect's). -Games: a subset of the table's keys (A,B).

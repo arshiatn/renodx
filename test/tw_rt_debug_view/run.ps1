@@ -1,7 +1,9 @@
-# twattila/rt_debug.cs_5_0.hlsl's Point Light Shadows view on the light mask's ratio and bit words (tests.cpp), on WARP: the
-# shader compiled from this tree (-Tree another one, e.g. an older commit's export, with -Old for its CONTROL). Holds tools/tw's
-# GPU job lock while it runs when -Lock names it.
-param([string]$Lock = '', [string]$Tree = '', [switch]$Old)
+# twattila/rt_debug.cs_5_0.hlsl's Point Light Shadows view on the light mask's ratio and bit words (tests.cpp), on the GPU: the
+# shader compiled from this tree (-Tree another one, e.g. an older commit's export, with -Old for its CONTROL).
+# The exe run holds a shared ticket of tools/tw's GPU lock (-Lock: another lock file; '' = the default gpu_job.lock
+# ticket, not no lock). -Warp (or RENODX_TW_TEST_WARP=1): on WARP (CPU), no lock. -NoLock: the caller already holds the
+# GPU lock (gpu_lock.py has no re-entry: it would wait on itself).
+param([string]$Lock = '', [string]$Tree = '', [switch]$Old, [switch]$Warp, [switch]$NoLock)
 $ErrorActionPreference = 'Stop'
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $testRoot = Join-Path $repairRoot 'test\tw_rt_debug_view'
@@ -14,25 +16,25 @@ $vsRoot = & 'C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.ex
 Set-Location -LiteralPath $testBuild
 & 'C:\Program Files\LLVM\bin\clang-cl.exe' --target=x86_64-pc-windows-msvc /nologo /std:c++20 /EHsc /O2 /MT /DNOMINMAX /DWIN32=1 "$testRoot\tests.cpp" /Fe:rt_debug_view.exe /link /OPT:REF d3d11.lib d3dcompiler.lib dxguid.lib
 if ($LASTEXITCODE -ne 0) { throw 'rt debug view test compile failed' }
-# The lock: made only where none exists (CreateNew), kept only if it still holds this run's line 3 s later, removed only
-# while it is this run's.
-$mine = "tw_rt_debug_view (WARP) $PID $(Get-Date -Format s)"
-$held = { try { [IO.File]::ReadAllText($Lock) -eq $mine } catch { $false } }
-while ($Lock -ne '') {
-  try {
-    $stream = [IO.File]::Open($Lock, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::Read)
-    $bytes = [Text.Encoding]::ASCII.GetBytes($mine)
-    $stream.Write($bytes, 0, $bytes.Length)
-    $stream.Close()
-    Start-Sleep -Seconds 3
-    if (& $held) { break }
-  } catch {
-  }
-  Start-Sleep -Seconds 30
+$lockModule = Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\lab\GpuLock.psm1'
+$record = $null
+$callerWarp = $env:RENODX_TW_TEST_WARP
+$Warp = $Warp -or $env:RENODX_TW_TEST_WARP -eq '1'
+if ($Warp) {
+  $env:RENODX_TW_TEST_WARP = '1'
+} elseif ($NoLock) {
+  'The GPU run under the caller''s lock (-NoLock).'
+} elseif (Test-Path -LiteralPath $lockModule) {
+  Import-Module $lockModule -Force
+  # -SettleS 0: the settle only re-checks against takers that skip the queue; a shared correctness run need not wait.
+  $record = Enter-GpuLock -Script $PSCommandPath -Note 'tw_rt_debug_view (GPU)' -Kind shared -SettleS 0 -Lock $Lock
+} else {
+  "No $lockModule`: the GPU run without the lock."
 }
 try {
   if ($Old) { & (Join-Path $testBuild 'rt_debug_view.exe') $Tree old } else { & (Join-Path $testBuild 'rt_debug_view.exe') $Tree }
   if ($LASTEXITCODE -ne 0) { throw 'rt debug view test failed' }
 } finally {
-  if ($Lock -ne '' -and (& $held)) { Remove-Item -LiteralPath $Lock -Force -Confirm:$false }
+  if ($record) { Exit-GpuLock -Record $record -Lock $Lock }
+  $env:RENODX_TW_TEST_WARP = $callerWarp
 }

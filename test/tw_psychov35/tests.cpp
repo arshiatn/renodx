@@ -16,7 +16,8 @@
 //    at burn 0.3, this tree alone), an exposure ramp of 64 colours, 2^-8 to 2^12 of the
 //    game's white, at 203 / 1000 and 203 / 400 nits and SDR output, every V35 slider at its ends: finite; BT.2020 within Peak
 //    (SDR: BT.709 within 1) with Gamut Compression 1, luminance within Peak always (Gamut Compression 0: within 1%);
-//    grey's ramp never darker as it rises.
+//    grey's ramp never darker as it rises. WH2's tone-mapping copy at b4: untagged (the game's buffer) Musa's own,
+//    tagged the burn's response.
 // 4. Report: PsychoV35's hue (OkLab) against the game's own SDR picture (the same chain in its SDR mode) where SDR
 //    reaches its clip, for fire, sky blue and 48 hues, Hue Clip 0 to 1 (sky to 2): what the default comes from. Rome II's
 //    own chain too (t00 EE1DA45C -> t01 850AEE44, Rendering Mode 3: its SDR curve is on xyY luminance, then each channel
@@ -69,6 +70,8 @@
 #include <tuple>
 #include <vector>
 
+#include "../tw_tiles.hpp"
+
 namespace attila {
 #include "src/games/twattila/shared.h"
 }  // namespace attila
@@ -112,6 +115,7 @@ static int failures = 0;
 #define CHECK(x) do { if (!(x)) { std::printf("FAIL line %d: %s\n", __LINE__, #x); ++failures; } } while (false)
 #define REQUIRE(x) do { if (!(x)) { std::printf("FAIL line %d: %s\n", __LINE__, #x); std::exit(1); } } while (false)
 
+// The chart's size: this test's targets (WARP); tw_rome2_thrones_v35 tiles it over the 4K screen (Draw's `screen`).
 constexpr UINT WIDTH = 64;
 constexpr UINT HEIGHT = 48;
 
@@ -154,8 +158,8 @@ static ComPtr<ID3D11ShaderResourceView> Texture2D(UINT width, UINT height, const
 }
 
 // A 4-sample texture of one value (the MSAA tone mappers' depth).
-static ComPtr<ID3D11ShaderResourceView> MultisampledTexture(const Float4& value) {
-  const D3D11_TEXTURE2D_DESC desc = {WIDTH, HEIGHT, 1, 1, DXGI_FORMAT_R32G32B32A32_FLOAT, {4, 0}, D3D11_USAGE_DEFAULT,
+static ComPtr<ID3D11ShaderResourceView> MultisampledTexture(UINT width, UINT height, const Float4& value) {
+  const D3D11_TEXTURE2D_DESC desc = {width, height, 1, 1, DXGI_FORMAT_R32G32B32A32_FLOAT, {4, 0}, D3D11_USAGE_DEFAULT,
                                      D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET, 0, 0};
   ComPtr<ID3D11Texture2D> texture;
   REQUIRE(SUCCEEDED(device->CreateTexture2D(&desc, nullptr, &texture)));
@@ -222,7 +226,10 @@ static std::vector<uint8_t> Bytes(const T& value) {
   return bytes;
 }
 
-static std::vector<Float4> Draw(const Shader& shader, const Bindings& bindings, ID3D11VertexShader* vertex_shader = nullptr) {
+// Over a WIDTH x HEIGHT target; with `screen`, over the 3840 x 2160 screen into it (the bindings' screen-sized views
+// the chart tiled), its first tile (every tile checked equal to it).
+static std::vector<Float4> Draw(const Shader& shader, const Bindings& bindings, ID3D11VertexShader* vertex_shader = nullptr,
+                                const tw_test::ScreenTarget* screen = nullptr) {
   context->ClearState();
   D3D11_SHADER_DESC desc = {};
   shader.reflection->GetDesc(&desc);
@@ -266,6 +273,19 @@ static std::vector<Float4> Draw(const Shader& shader, const Bindings& bindings, 
       context->PSSetSamplers(bind.BindPoint, 1, linear_clamp.GetAddressOf());
     }
   }
+  context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+  context->VSSetShader((vertex_shader != nullptr ? vertex_shader : full_screen.Get()), nullptr, 0);
+  context->PSSetShader(shader.pixel.Get(), nullptr, 0);
+  if (screen != nullptr) {
+    const D3D11_VIEWPORT viewport = {0.f, 0.f, static_cast<float>(tw_test::SCREEN_WIDTH), static_cast<float>(tw_test::SCREEN_HEIGHT), 0.f, 1.f};
+    context->RSSetViewports(1, &viewport);
+    context->OMSetRenderTargets(1, screen->target.GetAddressOf(), nullptr);
+    context->Draw(3, 0);
+    context->ClearState();
+    tw_test::FirstTile tile = tw_test::ReadFirstTile(device.Get(), context.Get(), *screen, WIDTH, HEIGHT);
+    CHECK(tile.mismatches == 0 && tile.shifted > 0);
+    return std::move(tile.texels);
+  }
   const D3D11_TEXTURE2D_DESC target_desc = {WIDTH, HEIGHT, 1, 1, DXGI_FORMAT_R32G32B32A32_FLOAT, {1, 0}, D3D11_USAGE_DEFAULT,
                                             D3D11_BIND_RENDER_TARGET, 0, 0};
   ComPtr<ID3D11Texture2D> target;
@@ -275,9 +295,6 @@ static std::vector<Float4> Draw(const Shader& shader, const Bindings& bindings, 
   const D3D11_VIEWPORT viewport = {0.f, 0.f, static_cast<float>(WIDTH), static_cast<float>(HEIGHT), 0.f, 1.f};
   context->RSSetViewports(1, &viewport);
   context->OMSetRenderTargets(1, target_view.GetAddressOf(), nullptr);
-  context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-  context->VSSetShader((vertex_shader != nullptr ? vertex_shader : full_screen.Get()), nullptr, 0);
-  context->PSSetShader(shader.pixel.Get(), nullptr, 0);
   context->Draw(3, 0);
   D3D11_TEXTURE2D_DESC staging_desc = target_desc;
   staging_desc.BindFlags = 0;
@@ -535,7 +552,7 @@ static Bindings AttilaHdrToScreen(const std::vector<Float4>& frame, bool identit
   Bindings b;
   b.views["frame_sampler"] = Texture2D(WIDTH, HEIGHT, frame);
   b.views["gbuffer_channel_4_sampler"] = Texture2D(WIDTH, HEIGHT, std::vector<Float4>(WIDTH * HEIGHT, Float4{0.5f, 0.5f, 0.5f, 1.f}));
-  b.views["gbuffer_channel_4_texture_ms"] = MultisampledTexture({0.5f, 0.5f, 0.5f, 1.f});
+  b.views["gbuffer_channel_4_texture_ms"] = MultisampledTexture(WIDTH, HEIGHT, {0.5f, 0.5f, 0.5f, 1.f});
   b.views["s_fog_of_war_mask"] = Texture2D(1, 1, {Float4{1.f, 1.f, 1.f, 1.f}});
   b.views["distortion_sampler"] = Texture2D(WIDTH, HEIGHT, std::vector<Float4>(WIDTH * HEIGHT, Float4{}));
   b.words["g_screen_size"] = ScreenSize();
@@ -1137,16 +1154,27 @@ static std::vector<Float3> RunWh3(const Chain& chain, const std::vector<Float4>&
   return linear;
 }
 
-// Warhammer's or Warhammer II's t00 (`first`: Wh1ToneMapper / Wh2ToneMapper) -> its t01 (part 7's bindings), decoded as
-// RunAttila's.
+// Warhammer's or Warhammer II's t00 (`first`: Wh1ToneMapper / Wh2ToneMapper) -> its t01 (part 7's bindings, plus `b4`:
+// WH2's tone-mapping copy), t01's raw output.
 template <typename T>
-static std::vector<Float3> RunWarhammer(const Shader& tone_mapper, const Shader& hdr_to_screen, Bindings first, const T& si) {
+static std::vector<Float4> DrawWarhammer(const Shader& tone_mapper, const Shader& hdr_to_screen, Bindings first,
+                                         const T& si, const std::map<std::string, Words>& b4 = {}) {
   first.injection = Bytes(si);
   Bindings second = GammaBindings(Draw(tone_mapper, first));
   second.injection = Bytes(si);
+  second.words.insert(b4.begin(), b4.end());
+  return Draw(hdr_to_screen, second);
+}
+
+// DrawWarhammer decoded as RunAttila's.
+template <typename T>
+static std::vector<Float3> RunWarhammer(const Shader& tone_mapper, const Shader& hdr_to_screen, const Bindings& first,
+                                        const T& si, const std::map<std::string, Words>& b4 = {}) {
   const float frame_gamma = FrameGamma(si.gamma_correction);
   std::vector<Float3> linear;
-  for (const auto& o : Draw(hdr_to_screen, second)) linear.push_back(Decode(o, frame_gamma));
+  for (const auto& o : DrawWarhammer(tone_mapper, hdr_to_screen, first, si, b4)) {
+    linear.push_back(Decode(o, frame_gamma));
+  }
   return linear;
 }
 
@@ -1393,6 +1421,26 @@ static void TestPsychoV35(const Chain& chain) {
     }
   }
   CHECK(failures_in_ramp == 0);
+
+  // WH2's tone-mapping copy at b4 (addon.cpp ToneMappingCopy) at burn 0.1: a b4 of the game's (the battle fog's density
+  // and height at c0, no tag) gives Musa's own bit for bit; the tagged copy gives the burn's response.
+  const Bindings wh2_scene = Wh2ToneMapper(Scene(columns, -8.f, 20.f / 47.f, Wh3White(0.1f)), 0.1f);
+  const auto wh2_si = TwInjection<wh2::ShaderInjectData>(4.f, 1.f, 1.f, 1000.f);
+  const auto musa = DrawWarhammer(*chain.wh2_tone_mapper, *chain.wh2_hdr_to_screen, wh2_scene, wh2_si);
+  const auto fog = DrawWarhammer(*chain.wh2_tone_mapper, *chain.wh2_hdr_to_screen, wh2_scene, wh2_si,
+                                 {{"wh2_copied_brightness", F({0.02f})}, {"wh2_copied_burn", F({0.1f})}});
+  const auto copied = DrawWarhammer(*chain.wh2_tone_mapper, *chain.wh2_hdr_to_screen, wh2_scene, wh2_si,
+                                    {{"wh2_copied_brightness", F({1.f})}, {"wh2_copied_burn", F({0.1f})},
+                                     {"wh2_copy_tag", Words{WH2_TONE_MAPPING_COPY_TAG}}});
+  const auto same_bits = [&musa](const std::vector<Float4>& output) {
+    return output.size() == musa.size() && std::memcmp(output.data(), musa.data(), musa.size() * sizeof(Float4)) == 0;
+  };
+  const bool fog_is_musa = same_bits(fog);
+  const bool copied_is_musa = same_bits(copied);
+  std::printf("3. WH2 tone-mapping copy: untagged b4 %s Musa's own; tagged copy %s\n", fog_is_musa ? "=" : "!=",
+              copied_is_musa ? "= Musa's own" : "moves the picture");
+  CHECK(fog_is_musa);
+  CHECK(!copied_is_musa);
 }
 
 // 4. Hue against the game's SDR ////////////////////////////////////////////////////////////////////////////////////

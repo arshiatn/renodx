@@ -1,4 +1,4 @@
-// Divinity: Original Sin EE's start crash (2026-11-15, R0 18:04:11 and the retry 18:11:18) on WARP: the game recreates
+// Divinity: Original Sin EE's start crash (2026-11-15, R0 18:04:11 and the retry 18:11:18) on the GPU: the game recreates
 // its swap chain on one device and one window (SetFullscreenState FALSE, last Release, CreateSwapChain), 2 - 4 times a
 // start and at every window-mode change. It asks for a blt chain (DISCARD, 1 - 2 buffers); the swapchain mod makes it
 // FLIP_DISCARD with 2 buffers. ReShade logs "Reference count for IDXGISwapChain0 ... is inconsistent (1)" at each
@@ -30,6 +30,8 @@
 
 #include <cstdio>
 
+#include "../tw_device.hpp"
+
 using Microsoft::WRL::ComPtr;
 
 static int failures = 0;
@@ -40,6 +42,9 @@ static ComPtr<ID3D11DeviceContext> context;
 static ComPtr<IDXGIFactory1> factory;
 // A view of the last back buffer that something other than the game still references (a cache of views).
 static ComPtr<ID3D11RenderTargetView> held_view;
+// The game's window and chains: the display's size.
+constexpr UINT WIDTH = 3840;
+constexpr UINT HEIGHT = 2160;
 
 enum class Left { TARGET_BEFORE_PRESENT, TARGET_AFTER_PRESENT, READ_AS_TEXTURE, VIEW_HELD };
 enum class Release { NOTHING, FLUSH, UNBIND_TARGETS_AND_FLUSH, UNBIND_ALL_AND_FLUSH, CLEAR_STATE_AND_FLUSH, DROP_VIEW_AND_FLUSH };
@@ -49,7 +54,7 @@ enum class Release { NOTHING, FLUSH, UNBIND_TARGETS_AND_FLUSH, UNBIND_ALL_AND_FL
 static HRESULT MakeChain(HWND window, DXGI_SWAP_EFFECT effect, IDXGISwapChain** chain, IDXGIFactory* on = nullptr, UINT blt_buffers = 1) {
   const bool flip = effect == DXGI_SWAP_EFFECT_FLIP_DISCARD || effect == DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL;
   DXGI_SWAP_CHAIN_DESC desc = {
-      .BufferDesc = {.Width = 64, .Height = 64, .Format = (flip ? DXGI_FORMAT_R16G16B16A16_FLOAT : DXGI_FORMAT_R8G8B8A8_UNORM)},
+      .BufferDesc = {.Width = WIDTH, .Height = HEIGHT, .Format = (flip ? DXGI_FORMAT_R16G16B16A16_FLOAT : DXGI_FORMAT_R8G8B8A8_UNORM)},
       .SampleDesc = {.Count = 1},
       .BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT | DXGI_USAGE_SHADER_INPUT,
       .BufferCount = (flip ? 2u : blt_buffers),
@@ -131,7 +136,7 @@ static bool LeaveChain(HWND window, DXGI_SWAP_EFFECT effect, Left left, ID3D11Te
 // there, as a fallback would have to), a Flush at the next create_swapchain, then the flip chain the mod asks for.
 // `references_left`: the back buffer's references besides the one taken to read them.
 static HRESULT RecreateWithFix(Left left, ULONG* references_left, const char* name) {
-  HWND window = CreateWindowExW(0, L"STATIC", L"tw_d1_swapchain", WS_OVERLAPPEDWINDOW, 40, 40, 320, 200, nullptr, nullptr, nullptr, nullptr);
+  HWND window = CreateWindowExW(0, L"STATIC", L"tw_d1_swapchain", WS_OVERLAPPEDWINDOW, 40, 40, WIDTH, HEIGHT, nullptr, nullptr, nullptr, nullptr);
   ShowWindow(window, SW_SHOWNOACTIVATE);
   HRESULT result = E_FAIL;
   *references_left = ~0ul;
@@ -183,7 +188,7 @@ static void LetGo(Release release) {
 
 static HRESULT Recreate(DXGI_SWAP_EFFECT first, Left left, Release release, DXGI_SWAP_EFFECT next, const char* name,
                         bool flush_before_release = false) {
-  HWND window = CreateWindowExW(0, L"STATIC", L"tw_d1_swapchain", WS_OVERLAPPEDWINDOW, 40, 40, 320, 200, nullptr, nullptr, nullptr, nullptr);
+  HWND window = CreateWindowExW(0, L"STATIC", L"tw_d1_swapchain", WS_OVERLAPPEDWINDOW, 40, 40, WIDTH, HEIGHT, nullptr, nullptr, nullptr, nullptr);
   ShowWindow(window, SW_SHOWNOACTIVATE);
   HRESULT result = E_FAIL;
   if (LeaveChain(window, first, left, nullptr, flush_before_release)) {
@@ -209,7 +214,7 @@ static HRESULT Recreate(DXGI_SWAP_EFFECT first, Left left, Release release, DXGI
 // request gets once it let go of its view and of the fallback chain (S_OK in both when not asked).
 enum class Gap { NOTHING, BOUND_AGAIN, VIEW_KEPT };
 static HRESULT SwitchWindowMode(Gap gap, bool unbind_at_create, HRESULT* fallback, HRESULT* after, const char* name) {
-  HWND window = CreateWindowExW(0, L"STATIC", L"tw_d1_swapchain", WS_OVERLAPPEDWINDOW, 40, 40, 320, 200, nullptr, nullptr, nullptr, nullptr);
+  HWND window = CreateWindowExW(0, L"STATIC", L"tw_d1_swapchain", WS_OVERLAPPEDWINDOW, 40, 40, WIDTH, HEIGHT, nullptr, nullptr, nullptr, nullptr);
   ShowWindow(window, SW_SHOWNOACTIVATE);
   HRESULT result = E_FAIL;
   *fallback = S_OK;
@@ -267,10 +272,10 @@ static HRESULT SwitchWindowMode(Gap gap, bool unbind_at_create, HRESULT* fallbac
 
 int main() {
   // The game's device: D3D11CreateDevice with SINGLETHREADED (ReShade.log 2026-10-17).
-  if (FAILED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, D3D11_CREATE_DEVICE_SINGLETHREADED, nullptr, 0,
+  if (FAILED(D3D11CreateDevice(tw_test::Adapter().Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, D3D11_CREATE_DEVICE_SINGLETHREADED, nullptr, 0,
                                D3D11_SDK_VERSION, &device, nullptr, &context))
       || FAILED(CreateDXGIFactory1(IID_PPV_ARGS(&factory)))) {
-    std::printf("FAIL: no WARP device\n");
+    std::printf("FAIL: no device\n");
     return 1;
   }
   constexpr auto BLT = DXGI_SWAP_EFFECT_DISCARD;
@@ -302,7 +307,7 @@ int main() {
   {
     const HRESULT early = Recreate(FLIP, Left::TARGET_AFTER_PRESENT, Release::NOTHING, FLIP,
                                    "flip -> flip, target after Present, unbind + Flush before the release only", true);
-    std::printf("  (the create-time Flush is %s)\n", (SUCCEEDED(early) ? "not needed on WARP" : "needed"));
+    std::printf("  (the create-time Flush is %s)\n", (SUCCEEDED(early) ? "not needed here" : "needed"));
   }
   // The fix in ReShade's order (twattila/device_loss.hpp release_flip_chains_before_recreate): unbind and Flush at
   // destroy_swapchain, Flush at the next create_swapchain.
