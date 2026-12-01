@@ -53,6 +53,9 @@ foreach ($hash in $passes.Keys) {
   # The PCSS sun shadows: R1 save T1's traced b0 / b12 (pcss_r1_cb0.txt: its 64 traced floats, then an orthographic
   # projection of the two cascades' widths and far planes, which the trace does not hold).
   if ($hash -eq '8F114E47') { $row += " cb0=$testRoot\pcss_r1_cb0.txt cb12=$testRoot\pcss_r1_cb12.txt" }
+  # SMAA's blend weights: Base2 its area texture (160 x 560) and Base3 its search texture (64 x 16), the game's data at
+  # their own size (the screen buffers 4K).
+  if ($hash -eq '6AF33A9B') { $row += ' t1=160x560 t2=64x16' }
   $manifest += "$hash $($passes[$hash]) $game $addon $mutant$row"
 }
 $manifestPath = Join-Path $testBuild 'manifest.txt'
