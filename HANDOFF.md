@@ -1431,7 +1431,7 @@
           by side, worktrees D:\RenoDX_wt\p4b_ / p23_. R4 addendum pkgb_addendum_s0c.md written. [ ] ATN runs them tonight.
         - [ ] ku1o_ DONE (R-593): u1o_1201 MERGE WITH NITS, no MUST, no run gate. [x] NIT round fx8_ 345f2e078 + coord ed8e9c47e (tested form kept: 106 / 106 headers byte-equal). [x] su1o_ MERGE WITH NITS -> MERGED f75270e45 12-01 (comment-only NITs left for the next writer).
         - [ ] RULE 12-01 (ATN): no WARP when the GPU can do it (memory feedback_fix_tooling_now). Sweep of the ~100 WARP
-          test files = R-607: wgc_ census + plan RUNNING (read only).
+          test files = R-607: wgc_ DONE (scratch\wgc_\report.md, groups G0-G5); G0 wg0_ RUNNING (tw_device.hpp, warp.hpp, GpuLock -Kind shared, pilot tw_ao_upsample). [ ] ATN Q1-Q4.
         - [ ] CPU PLAN WAVE 1 (12-01, ATN at work): a3b_ (Opus Medium) = impl_plan A3 + R-604 on a3b_1201; h1m_ (Opus High) =
           H1 PKG-A M01 helper warm start on helper_ab_1201 (only helper-file holder until H7). Both: GPU tests, never WARP
           (R-607 rule). u1o_ merged helper build OK 7C330C92.
