@@ -1,9 +1,9 @@
-// The environment_specular_light replacements (src/games/twattila/shaders/ssr00-07: the same bytes in Attila and Thrones of
-// Britannia, Thrones' files include Attila's) against the game's own shaders on the GPU (WARP with RENODX_TW_TEST_WARP=1),
-// each with g_buffers_scale 1 and 0.5,
-// on a synthetic scene (a floor, a wall and a back wall in the G-buffer depth and normals, a light buffer pattern, stencil 1
-// but every 16th pixel), the add-on's settings at b13 (SSR Quality 1, Effects at Output Resolution's share 1: the game's
-// look), the rays' textures (t46, t47) and the hierarchical march's (t10) unbound.
+// The environment_specular_light replacements (src/games/twattila/shaders/ssr00-07: the same bytes in Attila and
+// Thrones of Britannia, Thrones' files include Attila's) against the game's own shaders on the GPU (WARP with
+// RENODX_TW_TEST_WARP=1), each with g_buffers_scale 1 and 0.5, on a synthetic scene (a floor, a wall and a back wall in
+// the G-buffer depth and normals, a light buffer pattern, stencil 1 but every 16th pixel), the add-on's settings at b13
+// (SSR Quality 1, Effects at Output Resolution's share 1: the game's look), the rays' textures (t46, t47) and the
+// hierarchical march's (t10) unbound.
 // tests.exe <the game's dumped csos> <the add-on's built csos (build32\<game>.include\embed)> <ssr_quality's float in b13>
 //           <effects_share's float in b13> <rays_sharp_reflections' float in b13> <reflection_occlusion's float in b13>
 //           [<an older build's csos: part F's CONTROL, "-": none>] [<the build before part H's row: its reference, "-": none>]
