@@ -21809,6 +21809,17 @@ heading text are in HANDOFF_ARCHIVE.md)
           all 6 starts INVALID (stale since the RenderCore default changed) -> added to pmd_'s patch h; PK8 Stage B v2's
           KEPT_OUT_THREADS assumption WRONG (soldier prepare = 1 task + 3 own pp_helper threads) -> [ ] Stage B designers must
           know. D1 GPU-bound 100 % of frames. 2 NEW + 2 cross, 4 known.
+          lr08_ DONE 02:4x (lastridenalysis\lr08_memory.md; main ms/f LR1 / LR4 / LR3 / LR2): (1) NEW two parallel unit
+          render-data bodies 0x354ca10 / 0x354cfe0: main copies 1.98 / 3.69 / 0 / 0.89, workers 26 / 44 / 0.1 / 11.5; -45 % LR4 ->
+          LR1 (guess: written once per view, SkipShadowPass removes shadow views); fix: offline byte read first, then write once
+          / in place, est. main -0.9..-1.9 LR1, -1.7..-3.5 LR4. (2) PK3 anim-texture fill 6.3 / 8.8 / 0 / 1.7 (unpark MET). (3)
+          PK5-64 M2 sprite VB copy 1.45 / 0.40 / 1.61 / 0.38 (10.7 % of stock main; only the 6.3 split left). (4) NEW PT on moves
+          main time to the sprite path (+2.04 LR4 -> LR1; cause unknown). (6) RAM pressure with PT on: commit 38.3 GB, helper RT
+          open +8.7 GB in one step, load peak 42 GB, other processes 3,130 hard faults in LR1's window; game steady ~0. (8) leak
+          now +21..31 MB/min (was +78..120 on 11-28). (9) 0x7ff00000 block main-only 6.48 / 8.55 / 0.004 / 2.03, no faults; NOT
+          Sol's near-code pool / cover_frames / Sol's sort by the numbers. 32-bit M3 / M4 / M6 gone on 64-bit. Flags: D1 driver
+          hard faults on nvgpucomp64.dll = shader compiles in battle (-> lr03_); D1 main ZwDelayExecution ~767k calls/s (->
+          lr16_). 3 NEW, 5 known, 17 ruled out.
           lr06_ DONE 01:1x (lastride\analysis\lr06_locks_waits.md; ms/f LR1 / LR4 / LR3, ETW cost out, LR2 none): (1) main waits
           on one task thread's sort (Sol's fast_sort_range) 1.76 / 5.38 / 0 = PK4-64 reopen rule MET: parallel radix + main
           helps (ips2ra), est. -1.1..-1.3 LR1 / -3.2..-4.0 LR4. (2) main herd wake posts 2.05 / 2.63 / 0.76 (880-1275 wakes/f)
