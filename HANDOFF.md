@@ -1281,6 +1281,15 @@
         - [x] ATN 12-01 ~11:4x: if Opus can't fix an issue after a real try -> ask ATN, he runs Fable (memory
           feedback_fable_review_end updated). ATN asked how to stop 'forgetting' done tasks without big cleanups (cleanup cost
           ~15 % weekly) -> coordinator proposal sent; waiting for his yes.
+        - [x] kbf2_ KEY bf2_1201 (be2f7d362) = MERGE WITH NITS, merge only after its run (open gate). MUST none. Lock / device
+          lifetime / tag (WH2T 0x57483254 at c1.x, 16 B copy at offset 0) / untagged = Musa's own bit for bit (WARP control has
+          power, amd64 + x86 PASS) all checked. [ ] SHOULD 1: stronger run check = one-frame trace / Nsight at t01's draw: PS b4
+          = our 32 B buffer, c0.xy = map brightness / burn (not 0), c1.x = tag; game's b4 rebound after; picture differs from
+          Musa's own (+ SDR <-> V35 mid-battle no flash; exit / Alt+Enter / resolution: no crash, no copy warning). [ ] NITs:
+          addon.cpp:484-488 success case first, :485 HRESULT in the warning, :452-453 rewrap < 120 cols, tests.cpp:1404-1412
+          raw-bit compare (optional). Overlap: only bf5_1201 in test/tw_psychov35/tests.cpp, other hunks, merge-tree clean either
+          order. [ ] DELETE OFFER: scratch\bf2_\build_log.txt 3.46 GB (failed first build's log) after the verdict (ATN's word).
+          Plan: NIT fixes + Sonnet final batched after all keys return (merges wait for tonight's runs anyway).
 ## Working with ATN
 - Very short answers, short code comments. Deliver changed files as a zip in `C:\Users\arshi\Downloads` (game folder
   at the zip root). Never push upstream. ATN tests in game and sends `ReShade.log` (next to `Ryse.exe`).
