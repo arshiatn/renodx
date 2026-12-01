@@ -787,12 +787,14 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
                                         "restarts."
                                       : "[TW ray tracing] Off until the game restarts (a second GPU reset).");
   };
-  // Ray tracing's idle release destroys its scene on this thread, off the request loop: the scene's device and its gigabytes
-  // took 70 to 101 ms inside the answer to the DLSS request that found it idle, a frame's hitch in the game (2026-11-16
-  // audit A1g). Joined before a scene is made again and at the end.
+  // An idle release destroys its device on a thread of its own, off the request loop: ray tracing's scene (its device and
+  // gigabytes) took 70 to 101 ms inside the answer to the DLSS request that found it idle, a frame's hitch in the game
+  // (2026-11-16 audit A1g); Ray Reconstruction's release held them 50 to 60 ms (R-118: its device goes beside, NGX's
+  // shutdown stays on the loop). Joined before its owner makes a device again and at the end.
   std::thread scene_release;
-  const auto wait_scene_release = [&] {
-    if (scene_release.joinable()) scene_release.join();
+  std::thread reconstruction_release;
+  const auto wait_release = [](std::thread* release) {
+    if (release->joinable()) release->join();
   };
   const auto ms_since = [](std::chrono::steady_clock::time_point start) {
     return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start).count();
@@ -800,7 +802,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
   // Each open that did its work gets one line with its time (not a replay's): how close a cold shader cache runs to the
   // addon's wait for a set's first answer.
   const auto open_scene = [&] {
-    wait_scene_release();
+    wait_release(&scene_release);
     const bool details = (shared->rt_flags & twattila::dlaa_bridge::RT_DETAILS) != 0;
     scene_live = !scene_off();
     const auto started = std::chrono::steady_clock::now();
@@ -821,6 +823,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
   std::string reconstruction_refusal;
   const auto open_reconstruction = [&] {
     if (replayable) return;
+    wait_release(&reconstruction_release);
     reconstruction_live = true;
     const auto started = std::chrono::steady_clock::now();
     reconstruction_open = reconstruction->Initialize(adapter.Get(), folder)
@@ -955,16 +958,36 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     const auto took = ms_since(started);
     ReShadeLogMessage(nullptr, 0, std::format("{} ({} ms; this process's video memory {} -> {} MB).", what, took, before, video_memory_mb()).c_str());
   };
+  // `owner` destroyed on `*release` (the one before joined first), its line logged there.
+  const auto release_beside = [&](std::thread* release, const char* what, auto owner) {
+    wait_release(release);
+    *release = std::thread([what, owner = std::move(owner), &logged_release]() mutable { logged_release(what, [&] { owner.reset(); }); });
+  };
   // Lets go what had no request for IDLE_RELEASE up to `as_of`: a request's start (so nothing it opens or asks for is let
   // go by it, also after an open longer than IDLE_RELEASE), else now.
   const auto release_idle = [&](std::chrono::steady_clock::time_point as_of) {
+    // Ray Reconstruction first: its NGX shutdown on this thread then runs before the scene's release starts beside it.
+    if (reconstruction_live && as_of - rr_used > IDLE_RELEASE) {
+      reconstruction_live = false;
+      if (streamline_used) {
+        // NGX stays: its shutdown, also of another device, crashes Streamline's next evaluation (2026-11-03, fg_bridge_test). The
+        // feature's memory goes with it (FreeMemOnReleaseFeature).
+        logged_release("[TW DLAA helper] Ray Reconstruction off for 10 s: its feature released", [&] { reconstruction->ReleaseFeature(); });
+      } else {
+        // NGX's shutdown stays on this thread: its API is not thread safe (DLSS Programming Guide 5.2.4) and DLSS's D3D11
+        // evaluations run here. The D3D12 device and its objects go beside the requests.
+        logged_release("[TW DLAA helper] Ray Reconstruction off for 10 s: NVIDIA's runtime shut down", [&] { reconstruction->Shutdown(); });
+        release_beside(&reconstruction_release, "[TW DLAA helper] Ray Reconstruction off for 10 s: its device released, beside the requests",
+                       std::move(reconstruction));
+        reconstruction = std::make_unique<twattila::dlaa_helper::RayReconstruction12>();
+        reconstruction_open = false;
+        reconstruction_idle = true;
+      }
+    }
     if (scene_live && version >= 15 && as_of - rt_used > IDLE_RELEASE) {
       rt_drain();
-      wait_scene_release();
-      scene_release = std::thread([released = std::move(scene), &logged_release]() mutable {
-        logged_release("[TW ray tracing] Off for 10 s: its memory released, beside the requests (it starts again when turned on)",
-                       [&] { released.reset(); });
-      });
+      release_beside(&scene_release, "[TW ray tracing] Off for 10 s: its memory released, beside the requests (it starts again when turned on)",
+                     std::move(scene));
       scene = std::make_unique<twattila::dlaa_helper::RtScene12>();
       scene_open = false;
       scene_live = false;
@@ -974,19 +997,6 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
         rt_work.ran = {};
       }
       ++shared->rt_device;
-    }
-    if (reconstruction_live && as_of - rr_used > IDLE_RELEASE) {
-      reconstruction_live = false;
-      if (streamline_used) {
-        // NGX stays: its shutdown, also of another device, crashes Streamline's next evaluation (2026-11-03, fg_bridge_test). The
-        // feature's memory goes with it (FreeMemOnReleaseFeature).
-        logged_release("[TW DLAA helper] Ray Reconstruction off for 10 s: its feature released", [&] { reconstruction->ReleaseFeature(); });
-      } else {
-        logged_release("[TW DLAA helper] Ray Reconstruction off for 10 s: its memory released",
-                       [&] { reconstruction = std::make_unique<twattila::dlaa_helper::RayReconstruction12>(); });
-        reconstruction_open = false;
-        reconstruction_idle = true;
-      }
     }
     if (upscaler_live && as_of - upscale_used > IDLE_RELEASE) {
       logged_release("[TW DLAA helper] FSR / XeSS off for 10 s: their memory released", new_upscaler);
@@ -1223,7 +1233,6 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
       fg_used = now;
       generation_resources = true;
     }
-    release_idle(last_request);
     bool evaluated = false;
     bool answered = false;
     // The upscaler's request when it changes (one line, never a frame's): which one, its preset by NVIDIA's number (11 K, 12 L,
@@ -1423,6 +1432,9 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     if (log_first_answer) {
       LogWithTime(std::format("[TW DLAA helper] A new set's first request answered in {} ms.", ms_since(last_request)).c_str());
     }
+    // After the answer: what this request uses is not idle (its kind's time set above), and what goes holds up no answer
+    // but the next request's (R-118: Ray Reconstruction's release held the answer to the DLSS request that found it idle).
+    release_idle(last_request);
   }
   // WAIT_OBJECT_0 + 1: the game ended. WAIT_OBJECT_0: left above with its line.
   if (woken != WAIT_OBJECT_0 && woken != WAIT_OBJECT_0 + 1) {
@@ -1435,7 +1447,8 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
   }
   rt_work.changed.notify_all();
   rt_worker.join();
-  wait_scene_release();
+  wait_release(&scene_release);
+  wait_release(&reconstruction_release);
   // The game and its window are gone: nothing to wait for on FSR's or XeSS's swap chain, nor for a parked one's making.
   proxy_generation.release();
   for (auto& parked : parked_upscalers) {
