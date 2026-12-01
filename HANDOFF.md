@@ -1395,6 +1395,10 @@
           helper build check in scratch\bf6_\build_merged (running). [ ] Rebuild + stamp from atn-mods at the next install.
         - [x] fk4_ 12-01 (R-200, R-466): bf2_1201 + bf5_1201 MERGE WITH NITS, merge-tree clean (any order); gates: WH2 run
           trace (R-200), ATN's eye (R-466). NITs + bf5_ SHOULD (CHECK open <= 12) sent to fx6_ as fixes 3 + 4.
+        - [ ] u1o_ GPU JOB 12-01 12:09-12:20 = NOT PASS (R-593): lost samples gone (0 short / 0 lost), dumps P4 PASS, furnace
+          energy EXACT; but e7p seed 0 refused (no outputs), E7-P judge 6 / 13 + lift control 8 / 13 FAIL, furnace marks x2000
+          (counting?), GPU busy line FormatError. u1o_ resumed to diagnose (read only on data) + give the same-seed re-run. Not
+          merged. [ ] delete offer D:\RenoDX_refs\u1o_ (5.6 GB, over its 4 GB plan) after the verdict.
 ## Working with ATN
 - Very short answers, short code comments. Deliver changed files as a zip in `C:\Users\arshi\Downloads` (game folder
   at the zip root). Never push upstream. ATN tests in game and sends `ReShade.log` (next to `Ryse.exe`).
