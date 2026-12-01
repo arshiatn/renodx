@@ -1420,6 +1420,9 @@
         - [ ] GAME BENCH gb1_ STARTED 12-01 12:4x (R-598; ATN: screen on): bf1_ quit logs, bf2_ WH2 fog trace, bf3_ Tales
           cut-outs + atlas slices, bf5_ look shots for ATN; waits for u1o_'s GPU lock. bf6_ dump_new + dump_base2 (7.7 GB) ->
           Recycle Bin on ATN's word (dump_base kept: u1o_ uses it).
+        - [ ] u1o_ ROUND-2 JOB PASS 12-01 12:50 (R-593): P1-P4 PASS (0 lost samples in 16 / 16 seeds, furnace marks 0 / 0,
+          dump A/B none over). Summary bug fixed (u1o_job.ps1:241). [ ] key ku1o_ (Opus xHigh) RUNNING -> Sonnet final ->
+          merge. [ ] delete offer D:\RenoDX_refs\u1o_ (round 1, 5.5 GB) on ATN's word.
 ## Working with ATN
 - Very short answers, short code comments. Deliver changed files as a zip in `C:\Users\arshi\Downloads` (game folder
   at the zip root). Never push upstream. ATN tests in game and sends `ReShade.log` (next to `Ryse.exe`).
