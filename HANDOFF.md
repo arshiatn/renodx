@@ -1162,6 +1162,14 @@
           Not today: R-540 / R-560 (32-bit frozen), R-309 (after U2), R-117 / R-007 (root cause first), R-012 / R-221 /
           R-435 (CHECK only), R-037 (a note move). Next: R-259 D2 SupportTool dump (needs a run), R-061 AO normal fix.
           LOOK-RISK rows (12) = ATN judges in game; numbers / screenshots prepared when their runs come.
+        - [~] bf1_ R-042 DONE c7a045652 on bf1_1201 (pushed, NOT merged; addon64 b0211251, warnings 61 = before): ReShade
+          unloads add-ons only when the last D3D11 device is released; the port never releases it -> 'Add-ons are still
+          loaded!' (ab_runs 20261201_091040_AB nbndlq ReShade.log). Lost: DetachAddon, dlaa_bridge::Shutdown, unregister.
+          Harm none proven (helper ends by its kill-on-close job; E13 clean exit passed). Fix (64-bit only): Detours hook
+          on ExitProcess (tw::native_hooks::Lifetime); on the frame thread runs AddonUninit before the real ExitProcess
+          (before loader lock); other threads: one WARN, unchanged. [ ] NEEDS A RUN (one plain start + quit): log line
+          '... the add-on unloads here', 'Unregistered add-on' before 'Exiting', no 'still loaded' warning, no hang /
+          WER 1000. [ ] key (Opus xHigh) + Sonnet High final -> merge.
         - [ ] u0j_ (Opus xHigh) judging U0a groups A-F + furnace-escape lead (read only).
 ## Working with ATN
 - Very short answers, short code comments. Deliver changed files as a zip in `C:\Users\arshi\Downloads` (game folder
