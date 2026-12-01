@@ -22045,6 +22045,16 @@ heading text are in HANDOFF_ARCHIVE.md)
           LIVE in day1 only (C1 / C2a / C3 at 4K)'. gv2_ (Opus xHigh, read only) reading X19 + G4 -> verdict + next step.
           G1 v3 STARTED 03:0x (first launch from bash failed exit 6: '*>' globbed; relaunched with '> 2>&1'; log
           coord_\gpu_G1v3_1201.txt).
+          gv2_ DONE 03:4x (scratch\gv2_\handback.md): X19 exit 1 = REGISTERED rule 1 ('code reached, effect below the floor'), same
+          as 11-29 G7 on the same pins (still runs fail 3 fixed-pixel self-checks, pan 4: LTL off / compact alpha / smoke pixel; not
+          read by the verdict) -> CLOSE, X19 stays on as a spec fix. G4 CONTROL FAILED TO FAIL = identical to 11-29 (deterministic):
+          the green > red check is a coin flip under ReSTIR GI's 1/2 mixing; 3a is PROVEN by G4b (11-29 17:32, red share 0.466 vs
+          fix 0.079) and still holds (only X48 since, comment-only) -> take g4_job.ps1 out of every queue. COORD SLIP: X19 / G4 / J3
+          hw re-ran already-judged jobs (~12 GPU min; gpuj_'s ready table did not mark them judged; J3 hw overwrote its 11-29 text
+          outputs, numbers match). Tooling [ ]: harness exit codes never logged (PS 5.1 Start-Process -PassThru ExitCode null ->
+          '$null = $p.Handle'); x20_nv9_job.ps1 below the X19 / G4 standard (no helper-log / 4101 evidence, no RAM check, no lock
+          lines); X20 part C pan has no power (lag-1 autocorr 0.95) -> report rows only. NEW [ ] NRD reflections at the screen
+          sides ~15 % darker than builtin (0.854 vs 0.990) and ~5x noisier across seeds -> NRD route owner.
           G6 still DONE 00:14 + G6 pan DONE 00:29 (both exit 0, verdict VALID; scene_\g6\results_still_20261201_000603 /
           results_pan_20261201_001416\verdict.txt): white noise for the turn (AO_TURN_WHITE) is NEVER better than shipped IGN
           after RR: torch / sun same (all |d| <= 3 SE, tiny); AO temporal noise worse with white (+8.9 SE still, +15.7 SE pan),
