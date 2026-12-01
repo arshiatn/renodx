@@ -1408,6 +1408,10 @@
         - [x] MERGED 12-01 (R-597): p1b_1201 61f7badb1 (fk1_ MERGE: unlock before log, rename safe, S3 test kills the mutant)
           + t1g_1201 738ca6f33 (fk1_ MERGE WITH NITS: SITE_PATCH checks unchanged, CHECK added), patcher_test.cpp auto-merged.
           [ ] combined plugin -Test -Elf build RUNNING (scratch\fk1_\merged_build.log). A3 item -> R-604 (+ impl_plan A3 row).
+        - [x] FABLE memgrow DONE 12-01 (R-603, ATN ran it, $10.68): R-600 = test bounds vs a D3D11 deferred-destruction
+          backlog at 4K (no per-set leak); R-118 fence +11.9 GB = start-up + Nsight's 4.3 GB buffer, no growth; lead L1 183 MiB
+          unproven. 8 denials (5 Bash outside its allow list, 3 WebSearch: not in the job's tools). [ ] fx7_ implements T1 +
+          C3 + C2 switch + ns_trace_run.py logging + ml_job.ps1 (R-600, R-118); coordinator runs the job.
 ## Working with ATN
 - Very short answers, short code comments. Deliver changed files as a zip in `C:\Users\arshi\Downloads` (game folder
   at the zip root). Never push upstream. ATN tests in game and sends `ReShade.log` (next to `Ryse.exe`).
