@@ -1225,24 +1225,11 @@ static void TestWater(const std::string& games, const std::string& folder, const
   const auto every_value = [](size_t, size_t) { return true; };
   // The variant `pass` is judged against (its index); the variants and the pass drawn again while none matches.
   const auto matched = [&](std::vector<Pass>* variants, Pass* pass, const auto& draw_reference, const auto& draw_pass, const auto& kept) {
-    for (int tries = 1;; ++tries) {
-      for (size_t index = 0; index < variants->size(); ++index) {
-        if (off(*pass, (*variants)[index], kept) == 0) return index;
-      }
-      if (tries == 8) return size_t{0};
-      Pass reference = draw_reference();
-      Pass again = draw_pass();
-      const bool new_variant = std::ranges::none_of(*variants, [&](const Pass& variant) { return bit_equal(variant, reference); });
-      const bool pass_flipped = !bit_equal(again, *pass);
-      const size_t reference_gap = new_variant ? off(reference, (*variants)[0], every_value) : 0;
-      const size_t pass_gap = pass_flipped ? off(again, *pass, every_value) : 0;
-      largest_gap = std::max({largest_gap, reference_gap, pass_gap});
-      std::printf("  %ls probes %g: try %d, a new reference variant %d (%zu values off the first), the pass flipped %d (%zu values)\n",
-                  water.ours, environment[17], tries + 1, new_variant ? 1 : 0, reference_gap, pass_flipped ? 1 : 0, pass_gap);
-      if (!new_variant && !pass_flipped && variants->size() > 1) return size_t{0};
-      if (new_variant) variants->push_back(std::move(reference));
-      *pass = std::move(again);
-    }
+    char label[128];
+    std::snprintf(label, sizeof(label), "%ls probes %g", water.ours, environment[17]);
+    return tw_test::MatchVariant([&](const Pass& draw, const Pass& reference) { return off(draw, reference, kept); },
+                                 [&](const Pass& a, const Pass& b) { return off(a, b, every_value); }, bit_equal,
+                                 draw_reference, draw_pass, label, variants, pass, &largest_gap);
   };
   for (const float probes : {1.f, 0.f}) {
     environment[17] = probes;  // g_specular_probes_count

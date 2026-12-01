@@ -4,11 +4,16 @@
  *
  * The tests' adapter: the high-performance GPU, WARP only when a test needs it (warp = true, its reason at the call) or
  * when RENODX_TW_TEST_WARP=1 (run.ps1 -Warp). Never a silent WARP fallback: no GPU = no adapter = the test fails.
+ * MatchVariant: a draw judged against the compiled variant of its reference it matches (R-650).
  */
 
 #pragma once
 
+#include <algorithm>
 #include <cstdio>
+#include <string>
+#include <utility>
+#include <vector>
 
 #include <windows.h>
 #include <dxgi1_6.h>
@@ -49,6 +54,51 @@ inline Microsoft::WRL::ComPtr<IDXGIAdapter1> Adapter(bool warp = false) {
   }
   std::printf("tw_test::Adapter: %ls\n", desc.Description);
   return adapter;
+}
+
+// NVIDIA's driver (RTX 5090, 12-01) may run a refactoringAllowed pixel shader, the game's and ours alike, as one of two
+// compiled variants at whole draws (R-641): the same inputs come out two ways, and in the same variant ours is the
+// game's to the bit (R-650's A/A). So `pass` is judged against the variant of its reference it matches (off(pass,
+// variant) == 0). While none does, the reference and the pass are drawn again (8 tries), and only a proven flip (a
+// reference unequal bit for bit to every variant seen, or the pass unequal to its earlier draw) or one variant seen so
+// far may try again. Each new variant's and each flip's gap (gap(a, b): values apart) goes into largest_gap.
+// With `draws` (the pass's first draw in it), every distinct draw of the pass is kept there and must match a variant as
+// well: a pass that flipped into a variant whose reference never showed is not let off by a redraw that matches.
+// Returns the index of the variant `pass` matches, 0 when none does.
+template <typename Pass, typename Off, typename Gap, typename BitEqual, typename DrawReference, typename DrawPass>
+size_t MatchVariant(const Off& off, const Gap& gap, const BitEqual& bit_equal, const DrawReference& draw_reference,
+                    const DrawPass& draw_pass, const std::string& label, std::vector<Pass>* variants, Pass* pass,
+                    size_t* largest_gap, std::vector<Pass>* draws = nullptr) {
+  const auto variant_of = [&](const Pass& draw) {
+    const auto found = std::ranges::find_if(*variants, [&](const Pass& variant) { return off(draw, variant) == 0; });
+    return static_cast<size_t>(found - variants->begin());
+  };
+  for (int tries = 1;; ++tries) {
+    const size_t index = variant_of(*pass);
+    const size_t matched = (index < variants->size()) ? index : 0;
+    const bool every_draw =
+        (draws == nullptr)
+        || std::ranges::all_of(*draws, [&](const Pass& draw) { return variant_of(draw) < variants->size(); });
+    if (index < variants->size() && every_draw) return index;
+    if (tries == 8) return matched;
+    Pass reference = draw_reference();
+    Pass again = draw_pass();
+    const bool new_variant =
+        std::ranges::none_of(*variants, [&](const Pass& variant) { return bit_equal(variant, reference); });
+    const bool pass_flipped = !bit_equal(again, *pass);
+    const size_t reference_gap = new_variant ? gap(reference, (*variants)[0]) : 0;
+    const size_t pass_gap = pass_flipped ? gap(again, *pass) : 0;
+    *largest_gap = std::max({*largest_gap, reference_gap, pass_gap});
+    std::printf(
+        "  %s: try %d, a new reference variant %d (%zu values off the first), the pass flipped %d (%zu values)\n",
+        label.c_str(), tries + 1, new_variant ? 1 : 0, reference_gap, pass_flipped ? 1 : 0, pass_gap);
+    if (!new_variant && !pass_flipped && variants->size() > 1) return matched;
+    if (new_variant) variants->push_back(std::move(reference));
+    if (draws != nullptr && std::ranges::none_of(*draws, [&](const Pass& draw) { return bit_equal(draw, again); })) {
+      draws->push_back(again);
+    }
+    *pass = std::move(again);
+  }
 }
 
 }  // namespace tw_test
