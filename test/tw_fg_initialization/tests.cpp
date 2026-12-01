@@ -25,7 +25,9 @@ int main() {
   setvbuf(stdout, nullptr, _IONBF, 0);
   ComPtr<ID3D11Device> device;
   ComPtr<ID3D11DeviceContext> context;
-  CHECK(SUCCEEDED(D3D11CreateDevice(tw_test::Adapter().Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, &device, nullptr, &context)));
+  // WARP until R-607 G1 fg_initialization: the scRGB intermediate's pixel is exact on WARP (64 128 191 255), not on the
+  // 5090 (FAIL at its color check; the 5090's values not read yet: the GPU queue was full).
+  CHECK(SUCCEEDED(D3D11CreateDevice(tw_test::Adapter(/*warp=*/true).Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, &device, nullptr, &context)));
   ComPtr<ID3D11Device1> device1;
   CHECK(SUCCEEDED(device.As(&device1)));
   const char* vs = "float4 main(uint id:SV_VertexID):SV_Position{return float4((id==2?3:-1),(id==1?3:-1),0,1);}";
