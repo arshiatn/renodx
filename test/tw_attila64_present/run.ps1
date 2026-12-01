@@ -242,13 +242,16 @@ foreach ($name in 'plugin_building_models', 'plugin_building_copy_once') {
 }
 # Soldier Part Detail Distance (slot 25, applied by the model detail row's hook; a v2 block offering the model detail and
 # soldier parts rows, rows 0x8011). a7_soldier_parts: the row at 2x, Model Detail Distance at its 1x: bit 25 (one line)
-# and slot 25 = 1 / 2^2 = 0.25. a7_soldier_copy: settings revision 3 run, Model Detail Distance 2x saved, the row not
+# and slot 25 = 1 / 2^2 = 0.25; a7_soldier_parts4x: the row at 4x, slot 25 = 1 / 4^2 = 0.0625 (at 2x, 1 / (2s) and
+# 1 / (s + s) equal 1 / s^2; at 4x they do not). a7_soldier_copy: settings revision 3 run, Model Detail Distance 2x saved, the row not
 # saved: revision 4 copies it once, so the rows are equal and slot 25 stays neutral 0 (Model Detail's bit 17 only). The
 # exe checks slot 25's value (soldier_scale_<value>). a7_soldier_refused: the soldier parts row tried, not offered (rows
 # 0x11, tried 0x8011), the row at 2x: no bit 25.
 $soldierCases = [ordered]@{
   a7_soldier_parts = @{ plugin = '1 32785 0 2 32785'; ini = @('GraphicsSoldierPartDetail=2'); offered = '0x8011'
                         scales = 'engine scales active 0x2000000'; value = 'soldier_scale_0.25' }
+  a7_soldier_parts4x = @{ plugin = '1 32785 0 2 32785'; ini = @('GraphicsSoldierPartDetail=4'); offered = '0x8011'
+                          scales = 'engine scales active 0x2000000'; value = 'soldier_scale_0.0625' }
   a7_soldier_copy = @{ plugin = '1 32785 0 2 32785'; ini = @('GraphicsObjectDetail=2'); revision = 3; offered = '0x8011'
                        scales = 'engine scales active 0x20000'; value = 'soldier_scale_0' }
   a7_soldier_refused = @{ plugin = '1 17 0 2 32785'; ini = @('GraphicsSoldierPartDetail=2'); offered = '0x11' }

@@ -5,7 +5,8 @@
 # build.ps1, or -Helper: its folder's exe and DLLs are copied beside the test, NVIDIA's from -Ngx where it has none;
 # without the helper H2 is skipped). Each GPU job holds a ticket of tools/tw's GPU lock (gpu_lock.py): the bridge run
 # the whole lock (its frame generation is paced), H3's GPU replay and -V35 a shared one. -Lock: another lock file ('' =
-# the default gpu_job.lock ticket); -NoLock: the caller already holds the GPU lock. -Census: the census cso folder (the
+# the default gpu_job.lock ticket); -NoLock: the caller already holds the GPU lock (an exclusive ticket for the bridge
+# run: a shared one lets a second GPU job run beside its frame-generation pacing). -Census: the census cso folder (the
 # ground VS 0xF01502EA); -Upscaler dlss / fsr / xess for H2; -CompileOnly builds the exes alone. -V35: the V35 fit
 # (v35_fit.cpp) alone; -Warp (or RENODX_TW_TEST_WARP=1): the fit on WARP (CPU), no lock. The game is 64-bit: amd64 only.
 param(
@@ -38,7 +39,8 @@ Set-Location -LiteralPath $testBuild
 # already holds it, gpu_lock.py has no re-entry). Shared for correctness runs (up to 2 holders); exclusive for the
 # bridge run: test 8 paces 300 frame-generation presents at ~60 a second over a topmost window and fails on refused or
 # missing presents (presented >= 280, refused 0), and test 12 times the CPU steps, so a second GPU job must not run
-# beside it. -SettleS 0 only for shared: the settle re-checks against takers that skip the queue.
+# beside it. -SettleS 0 only for shared: the settle re-checks against takers that skip the queue. Each job checks its
+# own exit code: after it, Exit-GpuLock's release (python) overwrites $LASTEXITCODE.
 $lockModule = Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\lab\GpuLock.psm1'
 function Invoke-GpuJob([string]$Note, [ValidateSet('exclusive', 'shared')][string]$Kind, [scriptblock]$Job) {
   $record = $null
@@ -100,9 +102,13 @@ if ($Replay) {
   if ($LASTEXITCODE -ne 0) { throw 'H3 cases not made' }
   foreach ($driver in 'warp', 'gpu') {
     $positions = Join-Path $testBuild "replay_$driver.bin"
-    $run = { & (Join-Path $testBuild 'ruse_replay.exe') $cases $positions $driver }
+    # An earlier run's positions never pass: the check reads only what this run wrote.
+    Remove-Item -LiteralPath $positions -Force -ErrorAction SilentlyContinue
+    $run = {
+      & (Join-Path $testBuild 'ruse_replay.exe') $cases $positions $driver
+      if ($LASTEXITCODE -ne 0) { throw "H3 replay on $driver failed (exit $LASTEXITCODE)" }
+    }
     if ($driver -eq 'gpu') { Invoke-GpuJob 'tw_ruse_bridge H3 replay (GPU)' shared $run } else { & $run }
-    if ($LASTEXITCODE -ne 0) { throw "H3 replay on $driver failed" }
     & py -I (Join-Path $scripts 'ru_replay_check.py') check $described $positions
     if ($LASTEXITCODE -ne 0) { throw "H3 on $driver failed" }
   }

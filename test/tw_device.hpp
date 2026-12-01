@@ -25,8 +25,9 @@
 namespace tw_test {
 
 // Every test that includes this header runs with unbuffered stdout (R-670): piped (run.ps1's Tee-Object, an agent's
-// capture) stdout is fully buffered, and a crash drops every line after the last flush. Set before main by this
-// variable's initializer, so no main has to.
+// capture) stdout is fully buffered, and a crash drops every line after the last flush. Set by this variable's
+// initializer, so no main has to: the language may defer it (never odr-used), but clang-cl runs it at CRT start and
+// keeps it under /OPT:REF (checked with the tests' flags on link.exe and lld-link, ktt1_ 12-02).
 inline const int UNBUFFERED_STDOUT = std::setvbuf(stdout, nullptr, _IONBF, 0);
 
 // Null when there is none (a line on stderr): D3D11CreateDevice with it and D3D_DRIVER_TYPE_UNKNOWN then fails;
