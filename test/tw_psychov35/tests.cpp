@@ -283,10 +283,6 @@ static std::vector<Float4> Draw(const Shader& shader, const Bindings& bindings, 
     context->Draw(3, 0);
     context->ClearState();
     tw_test::FirstTile tile = tw_test::ReadFirstTile(device.Get(), context.Get(), *screen, WIDTH, HEIGHT);
-    if (tile.mismatches != 0 || tile.shifted == 0) {
-      std::printf("%u of the 3840 x 2160 pixels differ from their first tile's (control, a period one texel wider: %u)\n", tile.mismatches,
-                  tile.shifted);
-    }
     CHECK(tile.mismatches == 0 && tile.shifted > 0);
     return std::move(tile.texels);
   }

@@ -4,14 +4,13 @@
 // camera pass's c8 (RenderDt). Shared by the tests that draw from it (tw_ruse_bridge, tw_gtvbao_flat): no D3D types.
 #pragma once
 
-#include <windows.h>
-
 #include <array>
+#include <cstdint>
 
 namespace ruse_trace {
 
-inline constexpr UINT WIDTH = 3840;
-inline constexpr UINT HEIGHT = 2160;
+inline constexpr uint32_t WIDTH = 3840;
+inline constexpr uint32_t HEIGHT = 2160;
 inline constexpr std::array<float, 16> VIEW_PROJECTION = {0.696776032f, 1.16561294f, 1.01178506e-08f, -3488510.f,
                                                           0.487397105f, -0.291354597f, 2.34648299f, 56396.8555f,
                                                           0.834336698f, -0.498746961f, -0.235231012f, 377480.5f,

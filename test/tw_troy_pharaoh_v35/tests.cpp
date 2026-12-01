@@ -185,8 +185,7 @@ static std::vector<Float4> Draw(ID3D11PixelShader* shader, const Bindings& bindi
   context->Draw(3, 0);
   context->ClearState();
   tw_test::FirstTile tile = tw_test::ReadFirstTile(device.Get(), context.Get(), target, WIDTH, HEIGHT);
-  CHECK(tile.mismatches == 0 && tile.shifted > 0, "%u of the 3840 x 2160 pixels differ from their first tile's (control, a period one "
-        "texel wider: %u)", tile.mismatches, tile.shifted);
+  CHECK(tile.mismatches == 0 && tile.shifted > 0, "the tile line above");
   return std::move(tile.texels);
 }
 

@@ -174,8 +174,7 @@ static std::vector<Float3> Draw(const Shader& shader, const Bindings& bindings) 
   context->Draw(3, 0);
   context->ClearState();
   const tw_test::FirstTile tile = tw_test::ReadFirstTile(device.Get(), context.Get(), target, WIDTH, HEIGHT);
-  CHECK(tile.mismatches == 0 && tile.shifted > 0, "%u of the 3840 x 2160 pixels differ from their first tile's (control, a period one "
-        "texel wider: %u)", tile.mismatches, tile.shifted);
+  CHECK(tile.mismatches == 0 && tile.shifted > 0, "the tile line above");
   std::vector<Float3> linear(WIDTH * HEIGHT);
   for (size_t i = 0; i < linear.size(); ++i) {
     for (int c = 0; c < 3; ++c) linear[i][c] = std::copysign(std::pow(std::abs(tile.texels[i][c]), 2.2f), tile.texels[i][c]);
@@ -255,32 +254,7 @@ static ruse::ShaderInjectData Injection(float mode) {
   return si;
 }
 
-// The post's inputs, `scene`: the light the game's SDR picture shows with Gamma = Brightness = 1 (linear BT.709), kept
-// gamma-encoded and divided by HDRParam.x (its highest value) as the game's 10-bit target holds it, tiled over the
-// screen. No motion, bloom, vignette or tint.
-static Bindings SceneBindings(const std::vector<Float4>& scene) {
-  std::vector<Float4> graded;
-  float highest = 1.f;
-  for (const auto& s : scene) {
-    Float4 g = {0.f, 0.f, 0.f, 1.f};
-    for (int c = 0; c < 3; ++c) {
-      g[c] = std::copysign(std::pow(std::abs(s[c]), 1.f / 2.2f), s[c]);
-      highest = std::max(highest, g[c]);
-    }
-    graded.push_back(g);
-  }
-  for (auto& g : graded) {
-    for (int c = 0; c < 3; ++c) g[c] /= highest;
-  }
-  Bindings bindings;
-  bindings.views["PrincipalMap"] = Texture2D(tw_test::SCREEN_WIDTH, tw_test::SCREEN_HEIGHT, tw_test::Tiled(graded, WIDTH, HEIGHT));
-  bindings.views["DownSizeMap"] = Texture2D(1, 1, {Float4{0.f, 0.f, 0.f, 1.f}});
-  bindings.views["ShadowMap"] = Texture2D(1, 1, {Float4{1.f, 128.f / 255.f, 128.f / 255.f, 1.f}});
-  bindings.words["PrincipalMap_HDRParam"] = F({highest, 1.f / highest});
-  return bindings;
-}
-
-// The post over SceneBindings' scene at the map's grade: linear BT.709 out in units of 203 nits (test/tw_psychov35's
+// The post over main's scene bindings at the map's grade: linear BT.709 out in units of 203 nits (test/tw_psychov35's
 // RunRuse).
 static std::vector<Float3> RunRuse(const Shader& post, const Bindings& scene, const RuseGrade& grade, const ruse::ShaderInjectData& si) {
   Bindings bindings = scene;
@@ -395,7 +369,28 @@ int main(int argc, char** argv) {
                                            .MaxAnisotropy = 1, .ComparisonFunc = D3D11_COMPARISON_NEVER, .MaxLOD = D3D11_FLOAT32_MAX};
   REQUIRE(SUCCEEDED(device->CreateSamplerState(&sampler_desc, linear_clamp.GetAddressOf())));
   const Shader post = LoadPixelShader(std::filesystem::path(argv[1]) / "ruse_post.cso");
-  const Bindings scene = SceneBindings(Scene(-16.f, 1.f));
+  // The post's inputs, `scene`: the light the game's SDR picture shows with Gamma = Brightness = 1 (linear BT.709), kept
+  // gamma-encoded and divided by HDRParam.x (its highest value) as the game's 10-bit target holds it, tiled over the
+  // screen. No motion, bloom, vignette or tint.
+  std::vector<Float4> graded;
+  float highest = 1.f;
+  for (const auto& light : Scene(-16.f, 1.f)) {
+    Float4 g = {0.f, 0.f, 0.f, 1.f};
+    for (int c = 0; c < 3; ++c) {
+      g[c] = std::copysign(std::pow(std::abs(light[c]), 1.f / 2.2f), light[c]);
+      highest = std::max(highest, g[c]);
+    }
+    graded.push_back(g);
+  }
+  for (auto& g : graded) {
+    for (int c = 0; c < 3; ++c) g[c] /= highest;
+  }
+  Bindings scene;
+  scene.views["PrincipalMap"] =
+      Texture2D(tw_test::SCREEN_WIDTH, tw_test::SCREEN_HEIGHT, tw_test::Tiled(graded, WIDTH, HEIGHT));
+  scene.views["DownSizeMap"] = Texture2D(1, 1, {Float4{0.f, 0.f, 0.f, 1.f}});
+  scene.views["ShadowMap"] = Texture2D(1, 1, {Float4{1.f, 128.f / 255.f, 128.f / 255.f, 1.f}});
+  scene.words["PrincipalMap_HDRParam"] = F({highest, 1.f / highest});
   const auto draw_at = [&](const RuseGrade& grade) {
     return [&post, &scene, grade](const ruse::ShaderInjectData& si) { return RunRuse(post, scene, grade, si); };
   };

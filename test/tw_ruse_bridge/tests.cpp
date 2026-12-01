@@ -11,9 +11,9 @@
 // 3. 10-bit round trip: every code of the resolved scene (A2R10G10B10 and A2B10G10R10, those that render) through
 //    prepare (pow(code x HDRParam, 2.2) in RGBA16F, relative 2e-3) and writeback (output = colour) back exactly, HDRParam
 //    1 / 2 / 4.
-// 4. Motion: prepare's camera motion from that depth (c4-c7 the inverse view-projection, c0-c3 a previous one with the
-//    camera moved) against the CPU's reprojection of the same depth (worst 0.05 px at 256 wide in parts of the frame,
-//    0.75 px here, or 0.3%); with the game's velocity
+// 4. Motion: prepare's camera motion from that depth (the inverse view-projection and a previous one with the camera
+//    moved, composed into c0-c3 by the add-on's ClipToPreviousClip) against the CPU's reprojection of the same depth
+//    through both matrices in doubles (worst 0.05 px, or 0.3%); with the game's velocity
 //    (s2 .yz, c9.w 1): an object's patch takes its own, the rest the camera's.
 // 5. Jitter: OnDraw on a scene draw (its INTZ depth registered as ReShade's init_resource_view reports it: the bound
 //    level-0 surface, not the texture) writes rows 0 / 1 of c0-c3 + offset x row 3 (read back from the device), the census
@@ -27,16 +27,16 @@
 //    facing the camera), darker on the ground beside the plateau on screen, and the same shader over the same depth and
 //    constants on WARP (the whole 4K frame: 0.25 s) within one sector's share (1 / 128) at 99% of the pixels; released as
 //    at a D3D9 Reset and made again: the same occlusion. Then Bend's screen-space ground shadows (no helper) with a low
-//    sun: open ground lit; the plateau's shadow printed (at 256 x 144 the floating sheet was no caster for its march, 2-3
-//    of 1,294 pixels; at 4K its steps find it: 256,365 of 291,530, RTX 5090 2026-12-01).
+//    sun: open ground lit; the plateau's shadow 80 % shadowed, little beside it (at 256 x 144 the floating sheet was no
+//    caster for its march, 2-3 of 1,294 pixels; at 4K its steps find it: 256,365 of 291,530, RTX 5090 2026-12-01).
 // 6b. The screen-space rows over O1's start depth (and H3's O1 reprojection on the GPU): the pre-pass's depth holds the
 //    ground alone (the game draws units, trees and buildings in the main pass), the plateau is only in the main depth
 //    the bridge's prepare pass writes at the bloom (OnBloom keeps it). The next frame, from a camera moved 500 units:
 //    the start depth holds the plateau where the CPU projects it (95% of its inner pixels nearer its depth than the
 //    ground's: the forward scatter leaves cracks that keep the ground's) and the ground elsewhere (99%); GT-VBAO darker
-//    beside it (Bend's printed: 0 of its shadow before, 255,096 of 274,210 after at 4K). The frame before (the ground's
-//    depth alone, every frame before this change) hasn't: the control. Then the Ground Debug View over a frame-sized
-//    target: the occlusion and the visibility exactly, magenta for the mask (not copied this frame).
+//    beside it, Bend's shadow 85 % shadowed (0 of it before, 255,096 of 274,210 after at 4K). The frame before (the
+//    ground's depth alone, every frame before this change) hasn't: the control. Then the Ground Debug View over a
+//    frame-sized target: the occlusion and the visibility exactly, magenta for the mask (not copied this frame).
 // 6c. Bend over solid casters (BENDBOX_VS: world positions through c0-c3): a building (half the ground's width, 10 m
 //    tall) and a tank (6 x 3 x 3 m) standing on the ground, the low sun over +x. Ground pixels whose way to the sun
 //    crosses a box shrunk by a quarter of its smallest side (1.5 m at most) are its shadow, those missing it grown by
@@ -75,12 +75,13 @@
 //    reference (99%), at least half of the edge pixels between the two colours.
 // 8. Frame generation (argv[2] dlss: the helper's Auto backend, DLSS-G here) over this window (its client area the
 //    frame, over the screen), 300 frames at about 60 a second (the D3D9Ex device presenting under it as the game's
-//    does): the final post's FP16 target into the shared HUD-less texture at the next draw (KeepHudless), the frame ready at the present,
-//    KeepFrame's HUD-less pass through the proxy's swap chain shader (HDR10: its PQ code of the post's grey within 2), the
-//    inputs Evaluate kept (near 5,000 and far 5e7 from the trace camera, its forward axis), and the requests the
-//    proxy's present makes (frame_generation's OnReshadePresent, without ReShade's runtime) all answered once the first
-//    is, frame generation not failed. The frames DLSS-G shows a rendered one are printed, not checked: over the old
-//    256 x 144 window it showed 2 in 7 of 11 runs and 1 ("no generated frames presented yet", no failure) in 4.
+//    does, its back buffer frame-sized): the final post's FP16 target into the shared HUD-less texture at the next draw
+//    (KeepHudless), the frame ready at the present, KeepFrame's HUD-less pass through the proxy's swap chain shader
+//    (HDR10: its PQ code of the post's grey within 2), the inputs Evaluate kept (near 5,000 and far 5e7 from the trace
+//    camera, its forward axis), and the requests the proxy's present makes (frame_generation's OnReshadePresent,
+//    without ReShade's runtime) all answered once the first is, frame generation not failed. The frames DLSS-G shows a
+//    rendered one are printed, not checked: over the old 256 x 144 window it showed 2 in 7 of 11 runs and 1 ("no
+//    generated frames presented yet", no failure) in 4.
 // 12. The rays end to end (ray_tracing.hpp ShadeGround with Ray-Traced Ground Shadows and the helper's ray tracing): the
 //    ground and a plateau floating 1,000 units over its middle (test 6's) drawn by the census ground VS at the trace
 //    camera's world (coordinates near 2e6 world units) and recorded as the replay records scene draws, the next frame's
@@ -290,14 +291,15 @@ static Devices MakeDevices() {
   Devices devices;
   const WNDCLASSW window_class = {.lpfnWndProc = DefWindowProcW, .hInstance = GetModuleHandleW(nullptr), .lpszClassName = L"ruse_bridge_test"};
   RegisterClassW(&window_class);
-  // The devices' bootstrap: no test reads the window or the D3D9 back buffer (the bridge's targets are frame-sized; test 8
-  // sizes the window to the frame for frame generation).
+  // The devices' bootstrap: no test reads the window or the D3D9 back buffer (the bridge's targets are frame-sized);
+  // the back buffer frame-sized as the game's, test 8 sizes the window to the frame for frame generation.
   devices.window = CreateWindowExW(0, window_class.lpszClassName, L"", WS_OVERLAPPEDWINDOW, 0, 0, 64, 64, nullptr, nullptr,
                                    window_class.hInstance, nullptr);
   REQUIRE(devices.window != nullptr);
   REQUIRE(SUCCEEDED(Direct3DCreate9Ex(D3D_SDK_VERSION, devices.d3d9.GetAddressOf())));
-  D3DPRESENT_PARAMETERS parameters = {.BackBufferWidth = 64, .BackBufferHeight = 64, .BackBufferFormat = D3DFMT_A8R8G8B8,
-                                      .BackBufferCount = 1, .SwapEffect = D3DSWAPEFFECT_DISCARD, .hDeviceWindow = devices.window,
+  D3DPRESENT_PARAMETERS parameters = {.BackBufferWidth = WIDTH, .BackBufferHeight = HEIGHT,
+                                      .BackBufferFormat = D3DFMT_A8R8G8B8, .BackBufferCount = 1,
+                                      .SwapEffect = D3DSWAPEFFECT_DISCARD, .hDeviceWindow = devices.window,
                                       .Windowed = TRUE};
   REQUIRE(SUCCEEDED(devices.d3d9->CreateDeviceEx(D3DADAPTER_DEFAULT, D3DDEVTYPE_HAL, devices.window,
                                                  D3DCREATE_HARDWARE_VERTEXPROCESSING | D3DCREATE_MULTITHREADED | D3DCREATE_FPU_PRESERVE,
@@ -506,13 +508,17 @@ Output main() {
   return output;
 })";
 
-// The bridge's per-frame constants as Evaluate lays them out: the camera pass's c0-c8, then the size, HDRParam and
-// whether s2 holds the game's velocity.
-static std::array<float, 40> PrepareConstants(const std::array<float, 16>& previous, const std::array<float, 16>& inverse, float hdr_param,
+// The bridge's per-frame constants as Evaluate lays them out: the camera pass's c0-c8 (`previous`, `inverse`,
+// RenderDt) composed by the add-on's ClipToPreviousClip into c0-c3, c8 RenderDt, then the size, HDRParam and whether
+// s2 holds the game's velocity.
+static std::array<float, 40> PrepareConstants(const std::array<float, 16>& previous,
+                                              const std::array<float, 16>& inverse, float hdr_param,
                                               bool game_velocity) {
+  std::array<float, 36> camera = {};
+  std::ranges::copy(previous, camera.begin());
+  std::ranges::copy(inverse, camera.begin() + 16);
   std::array<float, 40> constants = {};
-  std::ranges::copy(previous, constants.begin());
-  std::ranges::copy(inverse, constants.begin() + 16);
+  std::ranges::copy(bridge::ClipToPreviousClip(camera), constants.begin());
   constants[32] = RENDER_DT;
   constants[36] = static_cast<float>(WIDTH);
   constants[37] = static_cast<float>(HEIGHT);
@@ -679,6 +685,7 @@ int main(int argc, char** argv) {
         const std::vector<uint8_t> motion = ReadProxy(devices, state.motion.proxy.Get(), 4);
         double worst_camera = 0;
         double worst_object = 0;
+        double worst_camera_pixels = 0;
         for (UINT y = 0; y < HEIGHT; ++y) {
           for (UINT x = 0; x < WIDTH; ++x) {
             const size_t index = (y * WIDTH) + x;
@@ -687,22 +694,27 @@ int main(int argc, char** argv) {
             const Vector world = Unproject(inverse, ndc_x, ndc_y, Float(depth, index));
             const Vector last = Transform(previous, world);
             std::array<double, 2> expected = {-(ndc_x - (last[0] / last[3])) * 0.5 * WIDTH, (ndc_y - (last[1] / last[3])) * 0.5 * HEIGHT};
-            const bool object = game_velocity && x >= 100 * SCENE_SCALE && x < 140 * SCENE_SCALE && y >= 40 * SCENE_SCALE && y < 60 * SCENE_SCALE;
+            const bool object = game_velocity && x >= 100 * SCENE_SCALE && x < 140 * SCENE_SCALE && y >= 40 * SCENE_SCALE
+                                && y < 60 * SCENE_SCALE;
             if (object) {
               const double to_velocity = 0.05 / RENDER_DT;
               expected = {-((168 / 255.0) - 0.5019608) / to_velocity * 0.5 * WIDTH, ((104 / 255.0) - 0.5019608) / to_velocity * 0.5 * HEIGHT};
             }
             for (int axis = 0; axis < 2; ++axis) {
               const double error = std::abs(Half(motion, (index * 2) + axis) - expected[axis]);
-              // 0.05 px at 256 wide, in parts of the frame: the shader's float clip math at the trace camera's 2e6 world units
-              // (the CPU's in doubles) is off by a share of the frame, ~0.16 px at 3840.
-              const double allowed = std::max(0.05 * SCENE_SCALE, 3e-3 * std::abs(expected[axis]));
+              // 0.05 px: the add-on composes clip to last frame's clip in doubles (ClipToPreviousClip), so the shader's
+              // float math never holds a world position (2e6 units here: that round trip was ~0.16 px off at 3840).
+              const double allowed = std::max(0.05, 3e-3 * std::abs(expected[axis]));
               double& worst = object ? worst_object : worst_camera;
               worst = std::max(worst, error / allowed);
+              if (!object) {
+                worst_camera_pixels = std::max(worst_camera_pixels, error);
+              }
             }
           }
         }
-        std::printf("motion (game velocity %d): camera worst %.2f of allowed, object %.2f\n", game_velocity ? 1 : 0, worst_camera, worst_object);
+        std::printf("motion (game velocity %d): camera worst %.2f of allowed (%.4f px), object %.2f\n",
+                    game_velocity ? 1 : 0, worst_camera, worst_camera_pixels, worst_object);
         CHECK(worst_camera <= 1.0);
         CHECK(worst_object <= 1.0);
       }
@@ -1078,12 +1090,15 @@ int main(int argc, char** argv) {
       // RTX 5090 2026-11-16 at 256 x 144: 41-43 shadowed, lowest 0; the passes' old order: 0, lowest 1. Of them only 2-3
       // lay in the plateau's shadow (1,294 pixels): the ray passed under the floating sheet between two pixels, past the
       // surface's thickness; the rest single pixels on open ground. At 4K (2026-12-01) its steps find it: 256,365 of
-      // 291,530, 2,239 beside it, 0 near the ground's edge. Printed, not checked: the march running and not darkening the
-      // ground.
-      std::printf("Bend: ground pixels shadowed %zu (%zu of %zu in the plateau's shadow; outside it %zu beside the plateau, %zu near the ground's "
-                  "edge), lit %zu, lowest visibility %.3f\n",
+      // 291,530 (87.9 %), 2,239 beside it (0.77 % of the shadow), 0 near the ground's edge. The bars: 80 % of the
+      // shadow, at most 2 % of it beside, at most 0.01 % of the lit ground near the edge (8 points, 2.6x and ~100
+      // pixels over the 4K numbers).
+      std::printf("Bend: ground pixels shadowed %zu (%zu of %zu in the plateau's shadow; outside it %zu beside the "
+                  "plateau, %zu near the ground's edge), lit %zu, lowest visibility %.3f\n",
                   shadowed, shadowed_in, in_shadow, beside_plateau, near_edge, lit, lowest);
       CHECK(lit > 1000 * SCENE_AREA);
+      CHECK(in_shadow > 1000 * SCENE_AREA && shadowed_in * 100 >= in_shadow * 80);
+      CHECK(beside_plateau * 100 <= in_shadow * 2 && near_edge * 10000 <= lit);
     }
 
     // 6b. The screen-space rows over O1's start depth.
@@ -1259,11 +1274,15 @@ int main(int argc, char** argv) {
                   "start depth; Bend's shadowed ground pixels %zu before (%zu of %zu in the plateau's shadow), %zu after (%zu of %zu)\n",
                   before.beside_mean, before.open_mean, after.beside_mean, after.open_mean, before.shadowed, before.shadowed_in, before.in_shadow,
                   after.shadowed, after.shadowed_in, after.in_shadow);
-      CHECK(kept && plateau_inner > 500 * SCENE_AREA && plateau_right * 100 >= plateau_inner * 95 && ground_right * 100 >= ground_open * 99);
+      CHECK(kept && plateau_inner > 500 * SCENE_AREA && plateau_right * 100 >= plateau_inner * 95
+            && ground_right * 100 >= ground_open * 99);
       // Before (the pre-pass's depth: the terrain alone): no darkening beside it (the control); after: GT-VBAO's. Bend's
-      // printed, as in test 6.
+      // plateau shadow as in test 6: 85 % of it after (4K 2026-12-01: 255,096 of 274,210, 93.0 %; 8 points under), and
+      // the same bar fails before (the control: 0 of 291,530).
       CHECK(before.beside > 100 * SCENE_AREA && after.beside > 100 * SCENE_AREA && after.beside_mean < before.beside_mean - 0.03
             && after.beside_mean < after.open_mean - 0.03);
+      CHECK(after.in_shadow > 1000 * SCENE_AREA && after.shadowed_in * 100 >= after.in_shadow * 85);
+      CHECK(before.in_shadow > 1000 * SCENE_AREA && before.shadowed_in * 100 < before.in_shadow * 85);
 
       // The Ground Debug View over the scene (here a frame-sized RGBA16F target): the occlusion, the visibility, and
       // magenta for the ground mask (not copied this frame).
@@ -1472,12 +1491,16 @@ int main(int argc, char** argv) {
       const BendCount kept = count_case("o1", true);
       // The ground alone: no shadowed pixel (Bend's IgnoreEdgePixels: before it, 46-48 single pixels at 256 x 144, the far
       // rows' depth steps taken as edges). The boxes: the building's shadow nearly whole at the game's window, as much over
-      // O1's start depth (OnBloom's hand-off: without it 0); the tank's in both; at most 1% of the lit ground shadowed.
+      // O1's start depth (OnBloom's hand-off: without it 0); the tank's in both. 4K (RTX 5090 2026-12-01): the
+      // building's 101,927 of 101,927, the tank's 686 of 686 in both, 6 of 861,068 lit ground pixels shadowed. The
+      // bars: the building's 98 % (O1's 99 % of the boxes' case), the tank's 95 % (34 of its pixels), at most 0.01 %
+      // of the lit ground (86 pixels, ~14x the 4K count).
       CHECK(alone.lit_ground > 5000 * SCENE_AREA && alone.stray == 0);
-      CHECK(solid.in_shadow[0] > 300 * SCENE_AREA && solid.shadowed_in[0] * 100 >= solid.in_shadow[0] * 90);
-      CHECK(solid.in_shadow[1] > 0 && solid.shadowed_in[1] * 2 >= solid.in_shadow[1]);
-      CHECK(kept.in_shadow == solid.in_shadow && kept.shadowed_in[0] * 100 >= solid.shadowed_in[0] * 95 && kept.shadowed_in[1] * 2 >= kept.in_shadow[1]);
-      CHECK(solid.stray * 100 <= solid.lit_ground && kept.stray * 100 <= kept.lit_ground);
+      CHECK(solid.in_shadow[0] > 400 * SCENE_AREA && solid.shadowed_in[0] * 100 >= solid.in_shadow[0] * 98);
+      CHECK(solid.in_shadow[1] > 0 && solid.shadowed_in[1] * 100 >= solid.in_shadow[1] * 95);
+      CHECK(kept.in_shadow == solid.in_shadow && kept.shadowed_in[0] * 100 >= solid.shadowed_in[0] * 99
+            && kept.shadowed_in[1] * 100 >= kept.in_shadow[1] * 95);
+      CHECK(solid.stray * 10000 <= solid.lit_ground && kept.stray * 10000 <= kept.lit_ground);
     }
     rays.bend = false;
 

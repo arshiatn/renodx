@@ -10,10 +10,12 @@
 #pragma once
 
 #include <array>
+#include <cassert>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <limits>
 #include <vector>
 
 #include <d3d11.h>
@@ -33,7 +35,9 @@ template <typename Texel>
 std::vector<Texel> Tiled(const std::vector<Texel>& chart, UINT width, UINT height) {
   std::vector<Texel> screen(size_t{SCREEN_WIDTH} * SCREEN_HEIGHT);
   for (UINT y = 0; y < SCREEN_HEIGHT; ++y) {
-    for (UINT x = 0; x < SCREEN_WIDTH; ++x) screen[(size_t{y} * SCREEN_WIDTH) + x] = chart[((y % height) * width) + (x % width)];
+    for (UINT x = 0; x < SCREEN_WIDTH; ++x) {
+      screen[(size_t{y} * SCREEN_WIDTH) + x] = chart[((y % height) * width) + (x % width)];
+    }
   }
   return screen;
 }
@@ -43,6 +47,7 @@ struct ScreenTarget {
   Microsoft::WRL::ComPtr<ID3D11Texture2D> texture;
   Microsoft::WRL::ComPtr<ID3D11RenderTargetView> target;
   Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> view;
+  bool read_by_next_draw = false;  // ReadFirstTile leaves it as drawn (the test clears it after that read)
 };
 
 inline ScreenTarget MakeScreenTarget(ID3D11Device* device) {
@@ -65,14 +70,27 @@ struct FirstTile {
   uint32_t shifted = 0;  // the same against a period one texel wider: the check's control (a chart that varies differs)
 };
 
-// One device per test binary: the check's shader and counters are made on the first call. Leaves the context's compute
+// NaN in every channel: a target cleared to it after its check, so a draw that writes nothing leaves every texel the
+// same and fails the control.
+inline void ClearToNaN(ID3D11DeviceContext* context, const ScreenTarget& screen) {
+  constexpr float NOT_A_NUMBER = std::numeric_limits<float>::quiet_NaN();
+  constexpr std::array<float, 4> CLEAR = {NOT_A_NUMBER, NOT_A_NUMBER, NOT_A_NUMBER, NOT_A_NUMBER};
+  context->ClearRenderTargetView(screen.target.Get(), CLEAR.data());
+}
+
+// One device per test binary: the check's shader and counters are made on the first call. Prints the counts on the
+// first call and on a failure; then clears the target to NaN (unless `read_by_next_draw`). Leaves the context's compute
 // stage cleared.
-inline FirstTile ReadFirstTile(ID3D11Device* device, ID3D11DeviceContext* context, const ScreenTarget& screen, UINT width, UINT height) {
+inline FirstTile ReadFirstTile(ID3D11Device* device, ID3D11DeviceContext* context, const ScreenTarget& screen,
+                               UINT width, UINT height) {
+  static ID3D11Device* first_device = nullptr;
   static Microsoft::WRL::ComPtr<ID3D11ComputeShader> shader;
   static Microsoft::WRL::ComPtr<ID3D11Buffer> counts;
   static Microsoft::WRL::ComPtr<ID3D11UnorderedAccessView> counts_view;
   static Microsoft::WRL::ComPtr<ID3D11Buffer> counts_staging;
-  if (shader == nullptr) {
+  const bool first_call = (shader == nullptr);
+  if (first_call) {
+    first_device = device;
     // A group's counts in groupshared memory, one global add a group per counter.
     constexpr char SOURCE[] = R"(
 Texture2D<float4> screen : register(t0);
@@ -104,10 +122,12 @@ void main(uint2 id : SV_DispatchThreadID, uint index : SV_GroupIndex) {
         || FAILED(device->CreateBuffer(&counts_desc, nullptr, counts.GetAddressOf()))
         || FAILED(device->CreateUnorderedAccessView(counts.Get(), &view_desc, counts_view.GetAddressOf()))
         || FAILED(device->CreateBuffer(&staging_desc, nullptr, counts_staging.GetAddressOf()))) {
-      std::printf("tw_test::ReadFirstTile: no tile check (%s)\n", (errors != nullptr) ? static_cast<const char*>(errors->GetBufferPointer()) : "");
+      std::printf("tw_test::ReadFirstTile: no tile check (%s)\n",
+                  (errors != nullptr) ? static_cast<const char*>(errors->GetBufferPointer()) : "");
       std::exit(2);
     }
   }
+  assert(device == first_device);
   const std::array<UINT, 4> tile_constants = {width, height, SCREEN_WIDTH, SCREEN_HEIGHT};
   const D3D11_BUFFER_DESC constants_desc = {.ByteWidth = sizeof(tile_constants), .Usage = D3D11_USAGE_DEFAULT,
                                             .BindFlags = D3D11_BIND_CONSTANT_BUFFER};
@@ -155,9 +175,17 @@ void main(uint2 id : SV_DispatchThreadID, uint index : SV_GroupIndex) {
     std::exit(2);
   }
   for (UINT y = 0; y < height; ++y) {
-    std::memcpy(result.texels.data() + (size_t{y} * width), static_cast<const uint8_t*>(mapped.pData) + (size_t{y} * mapped.RowPitch), width * 16);
+    std::memcpy(result.texels.data() + (size_t{y} * width),
+                static_cast<const uint8_t*>(mapped.pData) + (size_t{y} * mapped.RowPitch), width * 16);
   }
   context->Unmap(tile.Get(), 0);
+  if (first_call || result.mismatches != 0 || result.shifted == 0) {
+    std::printf("tw_test::ReadFirstTile: %u of %zu differ; control (one texel wider) %u\n", result.mismatches,
+                size_t{SCREEN_WIDTH} * SCREEN_HEIGHT, result.shifted);
+  }
+  if (!screen.read_by_next_draw) {
+    ClearToNaN(context, screen);
+  }
   return result;
 }
 
