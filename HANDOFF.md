@@ -22211,8 +22211,17 @@ heading text are in HANDOFF_ARCHIVE.md)
           parts -> S6 gate runs (14 starts, 96 min, 37 GB ETL / 64 GB with dumps) -> S7 R16 addendum (Fable). ATN Q B1..B9
           (coord picks = Fable's): B1 soldier-part default 8x (today's reach), B2 copy saved values once, B3 one building row,
           B4 Q1 rule < 0.5 ms D1 GPU -> 4x else 1x, B5 no fold, B6 R01 off with RT off, B7 sprite-queue site, B8 R16 study
-          only, B9 shared model takes the larger row. [ ] census pbc1_ (A + D) + pbc2_ (B + C) RUNNING (read only,
-          D:\RenoDX_api\api_pkgbc\).
+          only, B9 shared model takes the larger row.
+          [x] pbc1_ census A + D DONE (~50 min; api_pkgbc\pkgbc_r01.md, pkgbc_callers.md, handback_ad): R01-PICK = (b) at
+          0x32d93a0 as an EARLY RETURN (byte [rsp+0x10] = 'shadow only'; clearing it would ADD a main-view sprite): stub 'our
+          byte on && [rsp+0x10] != 0 -> ret', else run 6 bytes 55 41 56 53 8b 02 + jmp 0x32d93a6; held range free (A9).
+          Generator gap: needs a guard-only entry-range HELD variant (whole-copy raises HELD_POSITION on 5 rip operands the
+          stub never runs). Covers 77 % of shadow sprites (34,557 / 44,640); the other 23 % = sprite soldiers' own shadows in
+          the same entry -> optional 2nd stub at builder 0x32d95e0 (ecx == 3 -> ret) = NEW ATN question B10. Callers: two
+          call rax in 0xa56ad0 (0xa56f69 sprite soldiers, 0xa572ef 3D past entry 16); record rewritten every call (A6).
+          Part D: 9 model-LOD call sites in 8 functions; new: 0x9c6f90 terrain decals, 0x15da9f0 campaign buildings,
+          0x1b622b0 / 0x1b62c80 campaign props; no siege / ship caller. 7 cannot-tells -> GB4 / GB8 / 7.7.1 window check.
+          [ ] pbc2_ (B + C) RUNNING.
           Clean runs: the new-pair bench (nb_bench.ps1 -Rows b2) starts AFTER the Fable jobs finish (their python table
           queries + CLI share the CPU); pass / fail jobs (R02 gate) may run beside them.
           ATN asks: a Sol-like licence for our work? -> coord answer in chat (MIT parts stay MIT; new ATN-only parts can
