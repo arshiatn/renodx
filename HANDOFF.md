@@ -21932,7 +21932,16 @@ heading text are in HANDOFF_ARCHIVE.md)
           date parse in a64_ab.ps1:929 + bench_summary.py:55 drops rows with a 1-digit day / month -> S4's runner 13.40 fps used only
           132 s (full window 12.80 fps / 77.93 ms); S3 / S0b / S2 read 0 frames / NaN but valid = True; every bench 12-01..12-09
           reads EMPTY. pmd_ (Opus High: copy + sha-gated patch h + bench_summary fix + 0-frame start = INVALID + dry run on the 6
-          starts + tbl2_ T8 join check) STARTED 02:0x; [ ] Sonnet -> apply -> LR4 / LR3 T8 re-run. (2) render-core drop: S0 / LR1
+          starts + tbl2_ T8 join check) STARTED 02:0x; [ ] Sonnet -> apply -> LR4 / LR3 T8 re-run.
+          pmd_ DONE 03:3x (scratch\pmd_\handback.md): PresentMon 2.6.0 writes '2026-12-1 0:00:00.013' (unpadded) -> \d{1,2};
+          0-frame window-1 start -> valid False + note; B5 lives in analyze_d0.py (not a64_ab): default RenderCore On ->
+          'not used' after the busy check = FLAG + CPU sets, never INVALID (a64_ab.ps1:512 / :555). Copies: a64_ab_h.ps1 c65fb266,
+          bench_summary_h.py 5aecdbd9, analyze_d0_h.py d2ba5adb; apply_h.py check mode passes. DRY RUN (true numbers now): S0
+          14.68 fps / 65.14 ms, S1 15.04 / 66.18, S4 12.80 / 77.93 (was 13.40 on 1776 of 3137 frames), S3 67.09 / 14.51 (was NaN),
+          S0b 17.74 / 51.85, S2 19.50 / 51.42; B5 all valid (S0 / S1 + FLAG NOT_RENDER, 14 sets). tbl2_ T8 code fixed 00:15 ->
+          LR4 (00:08) + LR3 T8 need a re-run (asked tbl2_, + T5 perffix class fix + deltas / FLAG.txt). Still affected, NOT
+          patched (32-bit / old tools): constantinople_bench.ps1:1283, b3_check.ps1:92, heapfixb.py:36, ab_pf.py:55,
+          cpu_runs\steps.py:49 -> [ ] patch when next used. fpmd_ (Sonnet High) RUNNING -> apply. (2) render-core drop: S0 / LR1
           only; S0 switched to 12 sets at window +67.6 s (mixed window). (3) NEW helper bridge requests each Signal + Flush + driver
           wait 0.376 ms/f LR1: batching -0.15..-0.25 (gate). (4) NEW D1 PT-on is GPU-bound: Present blocks 11-12.5 ms, 63 ms to
           screen; CPU items give no fps on D1; Reflex on by default would cut ~40-50 ms latency -> [ ] ATN decides (rule: Reflex +
