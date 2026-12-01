@@ -6,6 +6,7 @@
 #pragma once
 
 #include <windows.h>
+#include <intrin.h>
 
 #include <algorithm>
 #include <array>
@@ -41,6 +42,9 @@ static Block block;
 static std::array<void*, LABEL_COUNT> originals = {};
 // For the first-call lines; the loader's interface stays valid for the process.
 static const LoaderApi* loader = nullptr;
+// The sprite shadows row's switch byte in its code near the game (game_code.hpp SHADOW_GUARDS), set at init once the
+// row's guards are in; nullptr = the row is out. UnitLodEntry stores it.
+static uint8_t* shadow_guard_switch = nullptr;
 static std::array<std::atomic_bool, LABEL_COUNT> first_call_logged = {};
 
 // The game functions' prototypes, typed noexcept: a C++ exception in game code is unwound by the game's own unwinder,
@@ -85,6 +89,10 @@ inline constexpr size_t VIEW_KIND_SLOT = 0x80 / sizeof(void*);  // the view's pa
 inline constexpr uintptr_t REST_PACK_RETURN = 0x33f6d11;
 inline constexpr uint32_t UNIT_LOD_SCALES = (1u << SCALE_MODEL_DETAIL) - 1u;  // scales_active bits 0-16
 static_assert(SCALE_UNIT_LOD == 0, "the unit LOD scales start at bit 0 and at the table's entry 0");
+// The unit LOD table's entry 16 and its scale: the units' shadow distance, which the add-on scales to 0 while its
+// Shadows Only skips their casters.
+inline constexpr uint32_t UNIT_SHADOW_DISTANCE = 16;
+static_assert(UNIT_SHADOW_DISTANCE < SCALE_MODEL_DETAIL);
 
 // The scrub: the scene node that draws a battle's grass and plants. Each frame it takes the cells of its quadtree
 // within `radius` metres of the camera; a cell's records (18 bytes each: a position, a slot of the scrub's models, a
@@ -421,6 +429,21 @@ static ATTILA64_GAME_CALL float* UnitLodEntry(float* distances, void* display, u
   const auto original = reinterpret_cast<UnitLodFn>(originals[LABEL_UNIT_LOD_ENTRY]);
   LogFirstCall(LABEL_UNIT_LOD_ENTRY);
   const uint32_t active = block.scales_active.load(std::memory_order_relaxed) & UNIT_LOD_SCALES;
+  // The sprite shadows row's switch (pkgb_addendum_s0c.md R01): on while the units' shadow distance is scaled to 0,
+  // which is the add-on's Shadows Only skipping their casters (only with the rays on). Off while the
+  // row is in rows_changed: a guard site or its held code changed after init, so the guards' results are no longer
+  // the game's. Stored on a change only: the guards' code shares its page.
+  if (shadow_guard_switch != nullptr) {
+    const uint8_t casters_skipped =
+        (((active & (1u << UNIT_SHADOW_DISTANCE)) != 0
+          && block.scales[UNIT_SHADOW_DISTANCE].load(std::memory_order_relaxed) == 0.f
+          && (block.rows_changed.load(std::memory_order_relaxed) & RowBit(ROW_SPRITE_SHADOWS)) == 0)
+             ? 1
+             : 0);
+    if (*shadow_guard_switch != casters_skipped) {
+      *shadow_guard_switch = casters_skipped;
+    }
+  }
   if (active == 0) {
     [[clang::musttail]] return original(distances, display, quality, second, third, fourth);
   }
@@ -433,13 +456,62 @@ static ATTILA64_GAME_CALL float* UnitLodEntry(float* distances, void* display, u
   return filled;
 }
 
+// ROW_SOLDIER_PARTS (pkgb_design.md 4.4, pkgb_addendum_s0c.md; the numbers are pkgbc_parts.md's): the pick's caller
+// that returns to RIGID_ADD_PICK_RETURN is the game's rigid model add, whose frame is six pushes and 0x3d8 bytes of
+// locals (the row's first check site and its window), so its own return address lies RIGID_ADD_FRAME above its stack
+// pointer at the call. A rigid add called from one of the two functions that draw a soldier's or character's parts
+// is the soldier-part class.
+inline constexpr uintptr_t RIGID_ADD_PICK_RETURN = 0x33f2cb2;
+inline constexpr size_t RIGID_ADD_FRAME = 0x408;
+struct PartFunction {
+  uint32_t address = 0;  // its first byte
+  uint32_t bytes = 0;
+};
+inline constexpr std::array<PartFunction, 2> SOLDIER_PART_CALLERS = {{
+    {.address = 0x33e6100, .bytes = 0x650},
+    {.address = 0x33ec790, .bytes = 0x9b5},
+}};
+static_assert(RIGID_ADD_PICK_RETURN + 6 == SITES[LABEL_PARTS_CALL].address,
+              "the second check site follows the pick's call");
+static_assert([] {
+  // Behind the first check site's six pushes its window holds sub rsp, imm32 (48 81 ec).
+  const auto& window = SITES[LABEL_PARTS_PROLOGUE].window;
+  const size_t sub = SITE_MARGIN + SITES[LABEL_PARTS_PROLOGUE].length;
+  return SITES[LABEL_PARTS_PROLOGUE].length == 10 && window[sub] == 0x48 && window[sub + 1] == 0x81
+         && window[sub + 2] == 0xec
+         && RIGID_ADD_FRAME
+                == (6 * sizeof(uintptr_t))
+                       + (window[sub + 3] | (window[sub + 4] << 8) | (window[sub + 5] << 16) | (window[sub + 6] << 24));
+}(), "the rigid add's frame: six pushes and its locals");
+
 // ROW_MODEL_DETAIL: the LOD pick of trees and other objects (not battle units) compares the camera's distance squared
 // with each LOD's; the add-on's scale is 1 / slider squared, so they keep their detail farther away (the 32-bit
 // add-on's stub at the same function: engine_code.hpp MODEL_DETAIL_STUB). Then the game's pick with its own frame.
+// ROW_SOLDIER_PARTS: a soldier part's pick takes its own scale instead, while that scale's bit is set and the row's
+// two check sites hold; with the bit clear every pick follows Model Detail, as before the row.
 static ATTILA64_GAME_CALL void* ModelLodEntry(void* entry, void* next_lod, float distance_squared) {
   LogFirstCall(LABEL_MODEL_LOD_ENTRY);
-  if ((block.scales_active.load(std::memory_order_relaxed) & (1u << SCALE_MODEL_DETAIL)) != 0) {
-    distance_squared *= block.scales[SCALE_MODEL_DETAIL].load(std::memory_order_relaxed);
+  const uint32_t active = block.scales_active.load(std::memory_order_relaxed);
+  Scale scale = SCALE_MODEL_DETAIL;
+  // This call's return slot: it holds the return address, and above it is the caller's stack at its call. Both are
+  // read from this one slot.
+  // deviation (ours): the design reads them from __builtin_frame_address(0); on a Windows target that is not the
+  // address of the saved rbp (the frame pointer is set after the locals), so the return address's own slot is taken.
+  const auto* return_slot = static_cast<const uintptr_t*>(_AddressOfReturnAddress());
+  if ((active & (1u << SCALE_SOLDIER_PARTS)) != 0 && (block.rows_applied & RowBit(ROW_SOLDIER_PARTS)) != 0
+      && (block.rows_changed.load(std::memory_order_relaxed) & RowBit(ROW_SOLDIER_PARTS)) == 0
+      && *return_slot == RIGID_ADD_PICK_RETURN) {
+    // The rigid add's own return address, RIGID_ADD_FRAME above its stack pointer at the pick's call.
+    uintptr_t outer = 0;
+    std::memcpy(&outer, reinterpret_cast<const uint8_t*>(return_slot + 1) + RIGID_ADD_FRAME, sizeof(outer));
+    if (std::ranges::any_of(SOLDIER_PART_CALLERS, [outer](const PartFunction& function) {
+          return (outer - function.address) < function.bytes;
+        })) {
+      scale = SCALE_SOLDIER_PARTS;
+    }
+  }
+  if ((active & (1u << scale)) != 0) {
+    distance_squared *= block.scales[scale].load(std::memory_order_relaxed);
   }
   [[clang::musttail]] return reinterpret_cast<ModelLodFn>(originals[LABEL_MODEL_LOD_ENTRY])(entry, next_lod,
                                                                                            distance_squared);

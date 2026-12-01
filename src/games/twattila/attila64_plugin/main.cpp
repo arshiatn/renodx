@@ -50,7 +50,8 @@ inline constexpr size_t ROW_WORD_CAPACITY = 32;  // a longer word does not compi
 inline constexpr std::array<std::array<char, ROW_WORD_CAPACITY>, ROW_COUNT> ROW_WORDS = {{
     {"bone flush"}, {"pass draw"},        {"battle core"}, {"unit lod"},       {"model detail"},
     {"shadow map"}, {"grass"},            {"grass cells"}, {"campaign trees"}, {"sprites"},
-    {"game code"},  {"parallel effects"}, {"battle step"}, {"contact split"}}};
+    {"game code"},  {"parallel effects"}, {"battle step"}, {"contact split"},  {"sprite shadows"},
+    {"soldier parts"}}};
 static_assert(std::ranges::none_of(ROW_WORDS, [](const auto& word) { return word.front() == 0 || word.back() != 0; }),
               "a word for every row, with its zero byte");
 // The rows with a site in this build; the rows line shows the others as "-".
@@ -61,7 +62,7 @@ inline constexpr uint32_t ROWS_WITH_SITES = [] {
   }
   return rows;
 }();
-inline constexpr size_t ROWS_LINE_CAPACITY = 256;
+inline constexpr size_t ROWS_LINE_CAPACITY = 320;
 static_assert([] {
   size_t length = 1;  // the terminating zero
   for (const auto& word : ROW_WORDS) {
@@ -69,6 +70,15 @@ static_assert([] {
   }
   return length <= ROWS_LINE_CAPACITY;
 }(), "the rows line holds every row");
+// The site loop refuses the soldier parts row when the model detail row is not in by then.
+static_assert([] {
+  bool parts_seen = false;
+  for (const Site& site : SITES) {
+    parts_seen = parts_seen || site.row == ROW_SOLDIER_PARTS;
+    if (parts_seen && site.row == ROW_MODEL_DETAIL) return false;
+  }
+  return true;
+}(), "the model detail row's sites come before the soldier parts row's");
 inline constexpr DWORD PATH_CAPACITY = 1024;
 inline constexpr wchar_t INI_FILE[] = L"ReShade.ini";
 // MODULE_NAME for the loader's narrow file names (ASCII).
@@ -301,6 +311,13 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
     const Site& site = SITES[index];
     const auto row = static_cast<Row>(site.row);
     SiteCheck check = site_checks[index];
+    // The soldier parts row's scale is applied by the model detail row's hook (hooks.hpp ModelLodEntry), whose site
+    // comes first in the table: with that row off or refused the soldier parts row stays out, with a line of its own.
+    if (row == ROW_SOLDIER_PARTS && (block.rows_refused & RowBit(ROW_SOLDIER_PARTS)) == 0
+        && (block.rows_applied & ~block.rows_refused & RowBit(ROW_MODEL_DETAIL)) == 0) {
+      block.rows_refused |= RowBit(ROW_SOLDIER_PARTS);
+      loader->log("renodx_attila64: soldier parts: the model detail row is not in, the soldier parts row stays out");
+    }
     if (check.refusal == REFUSAL_NONE && (block.rows_refused & RowBit(row)) != 0) {
       check.refusal = REFUSAL_ROW;
     }
@@ -319,8 +336,8 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
         default:                      break;
       }
     }
-    // A hand-made stub's site belongs to its row's step after this loop, which takes its code memory after every other
-    // row's.
+    // A hand-made stub's site belongs to its row's step after this loop, which takes its code memory after this
+    // loop's rows.
     if (check.refusal == REFUSAL_NONE && site.kind == SITE_RAW_STUB) continue;
     if (check.refusal == REFUSAL_NONE && site.kind == SITE_HOOK) {
       check.refusal = ApplySite(*api, site, REPLACEMENTS[site.label], &applied_sites[index]);
@@ -358,8 +375,17 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
                   REFUSAL_WORDS[check.refusal], (foreign ? " " : ""), (foreign ? OWNER_WORDS[check.owner] : ""));
     }
   }
-  // The game code row, after every other row has its code memory: when the loader's page is full, only this row stays
-  // out. All of its stubs go into one piece of code memory, whole before the first site points at it, then the sites
+  // A hand-made stub's jump back into the game, for where the stub will run: the rel32 at `rel32_offset` of `code`,
+  // which will lie at `code_address`. False: the target is out of a rel32's reach.
+  const auto link_exit = [](std::span<uint8_t> code, size_t rel32_offset, uintptr_t code_address, uintptr_t target) {
+    const uintptr_t jump = code_address + rel32_offset - 1;
+    const auto displacement = static_cast<uint32_t>(target - (jump + trampoline::JUMP_BYTES));
+    std::memcpy(code.data() + rel32_offset, &displacement, sizeof(displacement));
+    return trampoline::InJumpReach(jump, target);
+  };
+  // The game code row, after the loop's rows have their code memory and before the sprite shadows row's step: when
+  // the loader's page is full, only these two rows stay out. All of its stubs go into one piece of code memory, whole
+  // before the first site points at it, then the sites
   // one by one; a site that fails ends the row (the loop below takes its earlier sites out again). With the add-on's
   // value key 0 nothing is written and the row is in: its checks passed, and the key is the player's own.
   if ((block.rows_tried & RowBit(ROW_GAME_CODE)) != 0 && (block.rows_refused & RowBit(ROW_GAME_CODE)) == 0) {
@@ -386,12 +412,10 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
         if (stub.code.empty()) continue;
         const size_t offset = game_code::LAYOUT.offsets[site.label];
         in_reach = in_reach && trampoline::InJumpReach(site.address, stubs_address + offset);
-        // The stub's jumps back into the game, from where it will run.
         for (const game_code::StubExit& stub_exit : stub.exits) {
-          const uintptr_t jump = stubs_address + offset + stub_exit.rel32_offset - 1;
-          in_reach = in_reach && trampoline::InJumpReach(jump, stub_exit.target);
-          const auto displacement = static_cast<uint32_t>(stub_exit.target - (jump + trampoline::JUMP_BYTES));
-          std::memcpy(code.data() + offset + stub_exit.rel32_offset, &displacement, sizeof(displacement));
+          in_reach = link_exit(std::span(code).subspan(offset), stub_exit.rel32_offset, stubs_address + offset,
+                               stub_exit.target)
+                     && in_reach;
         }
       }
       DWORD close_error = 0;
@@ -442,6 +466,75 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
         loader->log("renodx_attila64: game code stubs %#zx..%#zx (%s)", stubs_address,
                     stubs_address + game_code::LAYOUT.bytes, stub_words);
       }
+    }
+  }
+  // The sprite shadows row (pkgb_addendum_s0c.md R01 / B10), after the game code row: its two guards and their switch
+  // byte in one piece of code memory, whole before a site points at it. The switch is UnitLodEntry's to store, so the
+  // row is in only with the unit LOD row. The builder's site is written only with its own key (the add-on's, off until
+  // a game run shows no stale sprite drawn); without it the site and its held code are still watched.
+  if ((block.rows_tried & RowBit(ROW_SPRITE_SHADOWS)) != 0 && (block.rows_refused & RowBit(ROW_SPRITE_SHADOWS)) == 0) {
+    Refusal row_refusal = REFUSAL_NONE;
+    uintptr_t guards_address = 0;
+    if ((block.rows_applied & ~block.rows_refused & RowBit(ROW_UNIT_LOD)) != 0) {
+      auto* memory =
+          static_cast<uint8_t*>(api->code_near_game((game_code::BLOCK_ALIGNMENT - 1) + game_code::SHADOW_GUARDS.size()));
+      guards_address = (reinterpret_cast<uintptr_t>(memory) + (game_code::BLOCK_ALIGNMENT - 1))
+                       & ~uintptr_t{game_code::BLOCK_ALIGNMENT - 1};
+      std::array<uint8_t, game_code::SHADOW_GUARDS.size()> code = game_code::SHADOW_GUARDS;
+      bool in_reach = (memory != nullptr);
+      for (const game_code::Guard& guard : game_code::GUARDS) {
+        const Site& site = SITES[guard.label];
+        in_reach = trampoline::InJumpReach(site.address, guards_address + guard.offset)
+                   && link_exit(std::span(code).subspan(guard.offset), size_t{guard.site_offset} + site.length + 1,
+                                guards_address + guard.offset, uintptr_t{site.address} + site.length)
+                   && in_reach;
+      }
+      DWORD close_error = 0;
+      DWORD protection = 0;
+      if (!in_reach) {
+        row_refusal = REFUSAL_NO_MEMORY;
+      } else if (!WriteNearCode(reinterpret_cast<uint8_t*>(guards_address), code, &close_error)
+                 // The switch stays writable for the game's run (the loader's page is; a no-op there).
+                 || VirtualProtect(reinterpret_cast<void*>(guards_address + game_code::GUARD_SWITCH_OFFSET), 1,
+                                   PAGE_EXECUTE_READWRITE, &protection)
+                        == FALSE) {
+        row_refusal = REFUSAL_WRITE_FAILED;
+      } else if (close_error != 0) {
+        loader->log("renodx_attila64: sprite shadow guards: their code near the game stays writable (error %lu)",
+                    close_error);
+      }
+    } else {
+      row_refusal = REFUSAL_ROW;
+      loader->log("renodx_attila64: sprite shadows: the unit lod row is not in, the sprite shadows row stays out");
+    }
+    const bool build_wanted = values_int(INI_SPRITE_SHADOW_BUILD, 0) == 1;
+    for (const game_code::Guard& guard : game_code::GUARDS) {
+      const Site& site = SITES[guard.label];
+      const bool written = (row_refusal == REFUSAL_NONE && (guard.label != LABEL_SHADOW_BUILD || build_wanted));
+      Refusal refusal = row_refusal;
+      if (written) {
+        refusal = ApplyJump(*api, site, guards_address + guard.offset, &applied_sites[guard.label]);
+      }
+      if (refusal != REFUSAL_NONE) {
+        loader->log("renodx_attila64: site %s %#x: skipped (%s)", LABEL_WORDS[site.label], site.address,
+                    REFUSAL_WORDS[refusal]);
+        // The row's later site is not tried.
+        row_refusal = (written ? REFUSAL_ROW : row_refusal);
+        block.rows_refused |= RowBit(ROW_SPRITE_SHADOWS);
+      } else if (written) {
+        loader->log("renodx_attila64: site %s %#x: applied", LABEL_WORDS[site.label], site.address);
+      } else {
+        loader->log("renodx_attila64: site %s %#x: checked (SpriteShadowBuild not 1)", LABEL_WORDS[site.label],
+                    site.address);
+      }
+    }
+    if (row_refusal == REFUSAL_NONE) {
+      block.rows_applied |= RowBit(ROW_SPRITE_SHADOWS);
+      shadow_guard_switch = reinterpret_cast<uint8_t*>(guards_address + game_code::GUARD_SWITCH_OFFSET);
+      // Where our code is, as the game code row's line says it.
+      loader->log("renodx_attila64: sprite shadow guards %#zx..%#zx (queue%s), switch byte at %#zx", guards_address,
+                  guards_address + game_code::SHADOW_GUARDS.size(), (build_wanted ? ", builder" : ""),
+                  guards_address + game_code::GUARD_SWITCH_OFFSET);
     }
   }
   // A row is on only when all of its sites are. A patch, check or hand-made stub's site that went in before a later

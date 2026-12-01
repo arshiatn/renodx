@@ -80,6 +80,12 @@ enum Row : uint32_t {
   ROW_PARALLEL_EFFECTS,  // Effects on All Cores: the walk over a scene node's effect types (core_wanted CORE_EFFECTS)
   ROW_BATTLE_STEP,     // Faster Battle Step: the battle step's pair resolver (core_wanted CORE_STEP, engine_status)
   ROW_CONTACT_SPLIT,   // Multithreaded Collisions: the battle step's contact pass (core_wanted CORE_SPLIT, engine_status)
+  // No sprites queued for the game's shadow map while the add-on's Shadows Only skips the units' casters (scale 16 at 0
+  // with its bit; needs ROW_UNIT_LOD); with INI_SPRITE_SHADOW_BUILD none built for it either. Restart-only.
+  ROW_SPRITE_SHADOWS,
+  // Soldier and Character Detail Distance (scale 25): the model LOD pick of the models a soldier or character is
+  // made of (also campaign characters, ship damage variants, cinematics and front-end models). Two check sites.
+  ROW_SOLDIER_PARTS,
   ROW_COUNT
 };
 
@@ -203,7 +209,7 @@ struct TweakSlot {
 inline constexpr uint32_t NOTICE_REST_PACK = 1u << 0;         // the game packed the rest of a big battle's animation
 inline constexpr uint32_t NOTICE_MODEL_TABLE_FULL = 1u << 1;  // models past the LOD table keep the game's distances
 
-// One live multiplier each; bit s of scales_active = scales[s] is not NEUTRAL_SCALES[s]. Slots 25-30 are reserved
+// One live multiplier each; bit s of scales_active = scales[s] is not NEUTRAL_SCALES[s]. Slots 26-30 are reserved
 // (neutral, bit clear): a later plugin reads a new scale without a v3, and an older add-on leaves it neutral. The
 // hooks test a scale's bit, never its value against their own neutral table.
 enum Scale : uint32_t {
@@ -218,6 +224,9 @@ enum Scale : uint32_t {
   // s^2 for the grass draw's callers other than the grass cell loop (buildings, props, decals, campaign callers);
   // 0 = follows SCALE_GRASS_LOD (an older add-on keeps today's picture).
   SCALE_OBJECT_LOD = 24,
+  // The key x 1 / s^2 for the model LOD picks of soldier and character parts (ROW_SOLDIER_PARTS); 0 = they follow
+  // SCALE_MODEL_DETAIL (an older add-on keeps today's picture).
+  SCALE_SOLDIER_PARTS = 25,
   // The LOD Caller Trace: not 0 for one frame = the grass draw counts its callers, one log line after it.
   SCALE_CALLER_TRACE = 31,
   SCALE_COUNT = 32
@@ -227,6 +236,7 @@ inline constexpr auto NEUTRAL_SCALES = [] {
   neutral.fill(1.0f);
   neutral[SCALE_SPRITE_DISTANCE] = 0.0f;
   neutral[SCALE_OBJECT_LOD] = 0.0f;
+  neutral[SCALE_SOLDIER_PARTS] = 0.0f;
   neutral[SCALE_CALLER_TRACE] = 0.0f;
   return neutral;
 }();
@@ -283,7 +293,8 @@ inline constexpr int TWEAKS_DEFAULT = 1;
 inline constexpr const wchar_t* ROW_INI_KEYS[ROW_COUNT] = {L"BoneFlush", L"PassDraw",   L"CpuPlacement", L"UnitLod",
                                                            L"ModelDetail", L"ShadowMap", L"Grass",       L"GrassCells",
                                                            L"CampaignTrees", L"Sprites",  L"GameCode",
-                                                           L"ParallelEffects", L"BattleStep", L"ContactSplit"};
+                                                           L"ParallelEffects", L"BattleStep", L"ContactSplit",
+                                                           L"SpriteShadows", L"SoldierParts"};
 inline constexpr int ROW_INSTALL_DEFAULT = 1;
 // The restart-only values the add-on writes and the plugin reads at init.
 inline constexpr wchar_t INI_VALUES_SECTION[] = L"Attila64Plugin.Values";
@@ -303,6 +314,10 @@ inline constexpr int FASTER_GAME_CODE_DEFAULT = 1;
 // numbers (2, 0) over High's and Max's, anything else (0, absent) keeps the game's. The add-on writes 0 or 1 (1 only
 // with its row and the rays' shadows on). Written only on the DirectX 11 route.
 inline constexpr wchar_t INI_SHADOW_CASCADES[] = L"ShadowCascades";
+// The sprite shadows row's second site for the next start, read as a decimal integer: exactly 1 writes the guard at
+// the game's sprite builder too (no shadow-pass build while Shadows Only skips the casters), anything else (0, absent)
+// leaves that site checked only.
+inline constexpr wchar_t INI_SPRITE_SHADOW_BUILD[] = L"SpriteShadowBuild";
 
 static_assert(std::ranges::find(ROW_INI_KEYS, nullptr) == std::end(ROW_INI_KEYS), "an install key for every row");
 static_assert(std::is_standard_layout_v<PassMeasure> && sizeof(PassMeasure) == 16);
