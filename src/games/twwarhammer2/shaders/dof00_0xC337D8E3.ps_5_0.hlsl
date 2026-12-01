@@ -90,7 +90,10 @@ void main(
   r0.x = exp2(r0.x);
   r0.x = 1 + -r0.x;
   r0.y = 0.600000024 * g_coc_blur_kernel_scale;
-  precise float coc = r0.y * r0.x;
-  o0.w = saturate(coc * SI.dof);  // RenoDX: Depth of Field
+  // RenoDX: Depth of Field on the blur's scale. Ours, a select in place of precise (fxc spread it to the game's uv
+  // mad, which NVIDIA fuses: R-617 / R-638); the select also keeps fxc from moving the 0.6 past r0.x: at 1 the game's
+  // mul_sat.
+  r0.y = (SI.dof == 1.f) ? r0.y : (r0.y * SI.dof);
+  o0.w = saturate(r0.y * r0.x);
   return;
 }
