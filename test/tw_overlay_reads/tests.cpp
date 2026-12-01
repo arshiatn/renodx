@@ -6,8 +6,8 @@
 // 2. The patches the runtime puts on top (screen_space_shadows' Patch / PatchAmbient on the sun and forward rows, water_effects'
 //    caustics / absorption / scale line on the water rows) take the new code as they took the old (empty or not alike), and
 //    at 100% (cb12 unbound) the chain on the new code gives the old chain's bits.
-// WARP, a full-screen draw at a W x H viewport at 0, 0 (100%: a W x H target; 33%: 3W x 3H, the picture top-left, edges
-// beyond): the overlays random pictures, the other render-space textures (G-buffer, depth) one texel each (their mapping
+// WARP until R-625, a full-screen draw at a W x H viewport at 0, 0 (100%: a W x H target; 33%: 3W x 3H, the picture
+// top-left, edges beyond): the overlays random pictures, the other render-space textures (G-buffer, depth) one texel each (their mapping
 // view_share's other sites), the rest (maps of their own, whole passes' outputs) the same random picture at both scales.
 // The camera as the game and the render scale set it (g_screen_size and g_render_target_dimensions the target's,
 // g_viewport_dimensions the viewport's), the matrices identity-like with a projective last row.
@@ -45,6 +45,8 @@
 #include <string>
 #include <vector>
 
+#include "../tw_device.hpp"
+
 #include "ambient_patch.h"
 
 using Microsoft::WRL::ComPtr;
@@ -66,12 +68,18 @@ static std::vector<uint8_t> ReadBytes(const std::filesystem::path& path) {
   return {std::istreambuf_iterator<char>(file), {}};
 }
 
-// The text of `name = {{ ... }};` in `text` (empty when not there).
+// The text of `name = {{ ... }};` in `text`, or of twattila's `name = WithTwins<...>(std::array<...>{{ ... }});` (its game
+// rows; the twins WithTwins adds are not in the game's dump), empty when not there.
 static std::string Block(const std::string& text, const std::string& name) {
-  const size_t at = text.find(name + " = {");
+  size_t at = text.find(name + " = {");
+  std::string close = "}};";
+  if (at == std::string::npos) {
+    at = text.find(name + " = WithTwins<");
+    close = "}});";
+  }
   if (at == std::string::npos) return {};
-  const size_t end = text.find("}};", at);
-  return text.substr(at, end - at + 3);
+  const size_t end = text.find(close, at);
+  return text.substr(at, end - at + close.size());
 }
 
 // Each `{<prefix>...}` entry of a block, its braces matched.
@@ -199,7 +207,7 @@ struct Result {
   bool made = false;
 };
 
-// One pixel shader's WARP frame: its bindings and inputs from its reflection.
+// One pixel shader's frame: its bindings and inputs from its reflection.
 struct Frame {
   std::vector<D3D11_SHADER_INPUT_BIND_DESC> binds;
   std::vector<std::string> names;
@@ -428,7 +436,8 @@ struct Chain {
 int main(int argc, char** argv) {
   if (argc < 3) return 2;
   const std::filesystem::path repo = argv[1], dumps = argv[2];
-  if (FAILED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, &device, nullptr, &context))) return 1;
+  // WARP until R-625: on the 5090 117 rows fail OVERLAY MAPPING at 33%; the 6 other games' rows pass on WARP.
+  if (FAILED(D3D11CreateDevice(tw_test::Adapter(/*warp=*/true).Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, &device, nullptr, &context))) return 1;
   D3D11_SAMPLER_DESC sampler_desc = {.Filter = D3D11_FILTER_MIN_MAG_MIP_POINT, .AddressU = D3D11_TEXTURE_ADDRESS_CLAMP,
                                      .AddressV = D3D11_TEXTURE_ADDRESS_CLAMP, .AddressW = D3D11_TEXTURE_ADDRESS_CLAMP, .MaxLOD = D3D11_FLOAT32_MAX};
   device->CreateSamplerState(&sampler_desc, &point_clamp);
@@ -578,7 +587,7 @@ int main(int argc, char** argv) {
           notes += std::format(" CHAIN AT 100% {} values not bit-equal", bits);
         }
       }
-      // 3-6 on WARP: the seed whose one-texel textures reach the overlay.
+      // 3-6: the seed whose one-texel textures reach the overlay.
       uint32_t seed = 0;
       Result at100;
       bool reaches = false;

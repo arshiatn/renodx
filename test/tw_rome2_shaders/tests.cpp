@@ -1,4 +1,4 @@
-// Rome II's replaced shaders (src/games/twrome2/shaders) on WARP.
+// Rome II's replaced shaders (src/games/twrome2/shaders) on the GPU.
 // tests.exe <before .cso> <after .cso> <AO before .cso> <AO after .cso>: the water's screen-space reflections 7C9C8ECF
 // (waterreflection00) and the ambient occlusion's resolve 1ED22F9C (ssao01, part 3), the build
 // before this change and the one after it (run.ps1 compiles both with the build's flags), drawn as the game draws it: a
@@ -34,6 +34,8 @@
 #include <iterator>
 #include <string>
 #include <vector>
+
+#include "../tw_device.hpp"
 
 #include "../../src/games/twrome2/shared.h"
 
@@ -441,7 +443,7 @@ int main(int argc, char** argv) {
   const auto ambient_before = ReadFile(argv[3]);
   const auto ambient_after = ReadFile(argv[4]);
   const D3D_FEATURE_LEVEL level = D3D_FEATURE_LEVEL_11_0;
-  if (FAILED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0, &level, 1, D3D11_SDK_VERSION, &device, nullptr, &context))) return 1;
+  if (FAILED(D3D11CreateDevice(tw_test::Adapter().Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, &level, 1, D3D11_SDK_VERSION, &device, nullptr, &context))) return 1;
   // helper_quad_vs's: TEXCOORD0 the quad's 0 - 1 over the viewport (a full-screen triangle).
   const char* source =
       "struct O { float4 position : SV_Position; float2 uv : TEXCOORD0; };"

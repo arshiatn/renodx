@@ -1,9 +1,10 @@
 # The overlays' readers below 100% (tests.cpp): every overlay RENDER_SCALE_READS row of Attila, Thrones of Britannia, Rome II,
-# Warhammer, Warhammer II, Troy and Pharaoh, the game's bytes from their dumps (only read), on WARP. view_share.hpp's Reflect and
+# Warhammer, Warhammer II, Troy and Pharaoh, the game's bytes from their dumps (only read), on WARP until R-625. view_share.hpp's Reflect and
 # Patch (as view_share_patch), screen_space_shadows.hpp's Patch / PatchAmbient (as ambient_patch) and water_effects.hpp's water
 # patches (as water_patch) are copied out of this tree into the build folder's ambient_patch.h (the add-on's headers need
-# ReShade's). Holds tools/tw's GPU job lock while it runs when -Lock names it.
-param([string]$Lock = '', [string]$Dumps = 'D:\Dev\renodx\bin\cmd_Decompiler-1.3.16')
+# ReShade's).
+# WARP-only until R-625, so no GPU ticket: -Lock, -Warp and -NoLock are kept for callers and change nothing.
+param([string]$Lock = '', [string]$Dumps = 'D:\Dev\renodx\bin\cmd_Decompiler-1.3.16', [switch]$Warp, [switch]$NoLock)
 $ErrorActionPreference = 'Stop'
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $testRoot = Join-Path $repairRoot 'test\tw_overlay_reads'
@@ -43,25 +44,5 @@ $vsRoot = & 'C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.ex
 Set-Location -LiteralPath $testBuild
 & 'C:\Program Files\LLVM\bin\clang-cl.exe' --target=x86_64-pc-windows-msvc /nologo /std:c++20 /EHsc /O2 /MT /DNOMINMAX /DWIN32=1 "/I$testBuild" "$testRoot\tests.cpp" /Fe:overlay_reads.exe /link /OPT:REF /OPT:ICF d3d11.lib dxgi.lib d3dcompiler.lib dxguid.lib
 if ($LASTEXITCODE -ne 0) { throw 'overlay reads test compile failed' }
-# The lock: made only where none exists (CreateNew), kept only if it still holds this run's line 3 s later, removed only
-# while it is this run's.
-$mine = "tw_overlay_reads (WARP) $PID $(Get-Date -Format s)"
-$held = { try { [IO.File]::ReadAllText($Lock) -eq $mine } catch { $false } }
-while ($Lock -ne '') {
-  try {
-    $stream = [IO.File]::Open($Lock, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::Read)
-    $bytes = [Text.Encoding]::ASCII.GetBytes($mine)
-    $stream.Write($bytes, 0, $bytes.Length)
-    $stream.Close()
-    Start-Sleep -Seconds 3
-    if (& $held) { break }
-  } catch {
-  }
-  Start-Sleep -Seconds 30
-}
-try {
-  & (Join-Path $testBuild 'overlay_reads.exe') $repairRoot $Dumps
-  if ($LASTEXITCODE -ne 0) { throw 'overlay reads test failed' }
-} finally {
-  if ($Lock -ne '' -and (& $held)) { Remove-Item -LiteralPath $Lock -Force -Confirm:$false }
-}
+& (Join-Path $testBuild 'overlay_reads.exe') $repairRoot $Dumps
+if ($LASTEXITCODE -ne 0) { throw 'overlay reads test failed' }

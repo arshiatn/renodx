@@ -1,4 +1,4 @@
-// The depth of field blurs of Attila / Thrones / WARHAMMER (twattila/dof_blur_ps.hlsli, dof_blur_cs.hlsli) on WARP
+// The depth of field blurs of Attila / Thrones / WARHAMMER (twattila/dof_blur_ps.hlsli, dof_blur_cs.hlsli) on the GPU
 // against the game's own bytes.
 // tests.exe {<label> <ps_h|ps_v|cs_h|cs_v> <game .cso> <ours .cso> <mutant .cso>}...: per case, on a 300 x 260
 // RGBA16F scene of random colours (-0.5 to 3) and circles of confusion (alpha: 0, 1 or random), with a second mip of
@@ -21,6 +21,8 @@
 #include <iterator>
 #include <string>
 #include <vector>
+
+#include "../tw_device.hpp"
 
 using Microsoft::WRL::ComPtr;
 
@@ -224,9 +226,9 @@ int main(int argc, char** argv) {
     return 2;
   }
   const D3D_FEATURE_LEVEL level = D3D_FEATURE_LEVEL_11_0;
-  if (FAILED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0, &level, 1, D3D11_SDK_VERSION, &device, nullptr,
+  if (FAILED(D3D11CreateDevice(tw_test::Adapter().Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, &level, 1, D3D11_SDK_VERSION, &device, nullptr,
                                &context))) {
-    std::printf("FAIL: no WARP device\n");
+    std::printf("FAIL: no device\n");
     return 1;
   }
   const std::vector<uint16_t> noise = Scene(false);

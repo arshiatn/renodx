@@ -1,4 +1,4 @@
-// WARP: Pharaoh's battle fog below 100% (render scale 33%: "the picture in the top-left of a 3x texture against
+// On the GPU: Pharaoh's battle fog below 100% (render scale 33%: "the picture in the top-left of a 3x texture against
 // 100%"), the game's bytes against the add-on's replacements (built from src/games/twpharaohdynasties/shaders):
 // (G) the fog's shadow ranges 99164788 (shader model 5) and 0CB1C821 (its gather 4.1 build): at 100% (cb12 unbound) ours
 //     is the game's; its 5x5 taps spread (range 100): ours at 33% against 100% (the fix), the game's at 33% apart (CONTROL).
@@ -24,6 +24,8 @@
 #include <random>
 #include <string>
 #include <vector>
+
+#include "../tw_device.hpp"
 
 using Microsoft::WRL::ComPtr;
 using Texel = std::array<float, 4>;
@@ -153,7 +155,7 @@ static std::vector<float> Camera(UINT scale, const std::vector<std::pair<uint32_
 int main(int argc, char** argv) {
   if (argc < 2) return 2;
   const std::string ours_folder = std::string(argv[1]) + "/";
-  if (FAILED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, &device, nullptr, &context))) return 1;
+  if (FAILED(D3D11CreateDevice(tw_test::Adapter().Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, &device, nullptr, &context))) return 1;
   ComPtr<ID3D11SamplerState> point_clamp;
   const D3D11_SAMPLER_DESC sampler_desc = {.Filter = D3D11_FILTER_MIN_MAG_MIP_POINT, .AddressU = D3D11_TEXTURE_ADDRESS_CLAMP,
                                            .AddressV = D3D11_TEXTURE_ADDRESS_CLAMP, .AddressW = D3D11_TEXTURE_ADDRESS_CLAMP,

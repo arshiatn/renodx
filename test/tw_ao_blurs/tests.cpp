@@ -1,5 +1,5 @@
 // The game's AO blurs (ssao.hlsl blur_x, blur_y: Attila's and Thrones' B4026AF2 / 6203C824, Rome II's 41894C1F / 7DDD84A3)
-// on WARP, the game's bytes from its dump, bound by their reflected names: under Path-Traced Ambient the AO pass writes
+// on WARP until R-624, the game's bytes from its dump, bound by their reflected names: under Path-Traced Ambient the AO pass writes
 // white, and rt_scene.hpp's OnAmbientBlurDraw leaves both blurs out and clears blur_y's target to 1 instead. That is the
 // same picture only if the blurs of white give exactly 1 in their R16F targets for every depth: their weights sum the same
 // way above and below the division, the centre tap weighs 1 (no 0 / 0).
@@ -23,6 +23,8 @@
 #include <iterator>
 #include <string>
 #include <vector>
+
+#include "../tw_device.hpp"
 
 using Microsoft::WRL::ComPtr;
 
@@ -248,9 +250,10 @@ int main(int argc, char** argv) {
     return 2;
   }
   const D3D_FEATURE_LEVEL level = D3D_FEATURE_LEVEL_11_0;
-  if (FAILED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0, &level, 1, D3D11_SDK_VERSION, device.GetAddressOf(), nullptr,
+  // WARP until R-624: on the 5090 the game's blurs of white are not exactly 1 (R16F blur_y: 3332 of 8192 texels).
+  if (FAILED(D3D11CreateDevice(tw_test::Adapter(/*warp=*/true).Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, &level, 1, D3D11_SDK_VERSION, device.GetAddressOf(), nullptr,
                                context.GetAddressOf()))) {
-    std::printf("FAIL: no WARP device\n");
+    std::printf("FAIL: no device\n");
     return 1;
   }
   // The depth (non-linear, 0 near): 8 x 8 blocks of far and near surfaces, a sky (1) and texels at the near plane.

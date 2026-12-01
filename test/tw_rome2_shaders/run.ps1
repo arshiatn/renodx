@@ -1,8 +1,12 @@
-# Rome II's replaced shaders on WARP (tests.cpp): the water's screen-space reflections (waterreflection00) below 100% and
+# Rome II's replaced shaders on the GPU (tests.cpp): the water's screen-space reflections (waterreflection00) below 100% and
 # Reflection Quality, the HBAO resolve (ssao01) under the rays' AO, the build before the change (-Before: a git revision) against the working tree's, both compiled
 # here with the build's flags. -BuildDir: where the test exe and the csos go (default build\tw_rome2_shaders_test_amd64).
-# Holds tools/tw's GPU job lock while it runs when -Lock names it. amd64 (the shaders are the same bytes as the add-on's).
-param([string]$Before = 'HEAD', [string]$BuildDir = '', [string]$Lock = '')
+# amd64 (the shaders are the same bytes as the add-on's). -Before's default e1fb9b98c^: the build before Rome II parity 2-1's
+# water reflections, whose older code part 2's CONTROLS need (837d9f06b's proof ran with it; at HEAD before = after and
+# they cannot catch).
+# The run holds a shared ticket of tools/tw's GPU lock (-Lock: another lock file; '' = the default gpu_job.lock). -Warp
+# (or RENODX_TW_TEST_WARP=1): on WARP (CPU), no lock. -NoLock: the caller already holds the GPU lock.
+param([string]$Before = 'e1fb9b98c^', [string]$BuildDir = '', [string]$Lock = '', [switch]$Warp, [switch]$NoLock)
 $ErrorActionPreference = 'Stop'
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 if ($BuildDir -eq '') { $BuildDir = Join-Path $repairRoot 'build\tw_rome2_shaders_test_amd64' }
@@ -33,19 +37,20 @@ foreach ($shader in $shaders) {
     if ($LASTEXITCODE -ne 0) { throw "fxc failed: $($side.Out)" }
   }
 }
-# The lock: made only where none exists (CreateNew), kept only if it still holds this run's line 3 s later (else waited for
-# again, left alone), removed only while it is this run's.
-$mine = "tw_rome2_shaders (WARP) $PID $(Get-Date -Format s)"
-while ($Lock -ne '') {
-  try {
-    $file = [System.IO.File]::Open($Lock, [System.IO.FileMode]::CreateNew, [System.IO.FileAccess]::Write)
-    $bytes = [System.Text.Encoding]::UTF8.GetBytes($mine)
-    $file.Write($bytes, 0, $bytes.Length)
-    $file.Close()
-    Start-Sleep -Seconds 3
-    if ((Get-Content -LiteralPath $Lock -Raw -ErrorAction SilentlyContinue) -eq $mine) { break }
-  } catch {}
-  Start-Sleep -Seconds 30
+$lockModule = Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\lab\GpuLock.psm1'
+$record = $null
+$callerWarp = $env:RENODX_TW_TEST_WARP
+$Warp = $Warp -or $env:RENODX_TW_TEST_WARP -eq '1'
+if ($Warp) {
+  $env:RENODX_TW_TEST_WARP = '1'
+} elseif ($NoLock) {
+  'The GPU run under the caller''s lock (-NoLock).'
+} elseif (Test-Path -LiteralPath $lockModule) {
+  Import-Module $lockModule -Force
+  # -SettleS 0: the settle only re-checks against takers that skip the queue; a shared correctness run need not wait.
+  $record = Enter-GpuLock -Script $PSCommandPath -Note 'tw_rome2_shaders (GPU)' -Kind shared -SettleS 0 -Lock $Lock
+} else {
+  "No $lockModule`: the GPU run without the lock."
 }
 try {
   # Also kept in last_run.txt (a failing run's lines survive a caller's pipeline).
@@ -53,5 +58,6 @@ try {
       (Join-Path $BuildDir 'ambient_before.cso') (Join-Path $BuildDir 'ambient_after.cso') | Tee-Object -FilePath (Join-Path $BuildDir 'last_run.txt')
   if ($LASTEXITCODE -ne 0) { throw 'Rome II shader test failed' }
 } finally {
-  if ($Lock -ne '' -and (Get-Content -LiteralPath $Lock -Raw -ErrorAction SilentlyContinue) -eq $mine) { Remove-Item -LiteralPath $Lock -Force -Confirm:$false }
+  if ($record) { Exit-GpuLock -Record $record -Lock $Lock }
+  $env:RENODX_TW_TEST_WARP = $callerWarp
 }

@@ -1,6 +1,6 @@
 // GT-VBAO's Exact Depth Samples (twattila/bitmask.hlsli BitmaskPlaneDepth: SI.ssao_exact_depth, R.U.S.E.'s options.y,
 // Divinity 2's ao_exact_depth)
-// in every shader that has it, on WARP: the built shaders against the builds before the change.
+// in every shader that has it, on the GPU: the built shaders against the builds before the change.
 // Per shader: its bindings from its source's reflection (compiled as the build compiles it; its code checked against
 // the built one's), every texture a smooth plane (four texels on one plane: the exact path's case; channel 0 the depth),
 // the other constant buffers an invertible pattern (1 on each register's diagonal, 0.25 elsewhere), the injection's
@@ -29,6 +29,8 @@
 #include <string>
 #include <utility>
 #include <vector>
+
+#include "../tw_device.hpp"
 
 using Microsoft::WRL::ComPtr;
 
@@ -547,7 +549,7 @@ int main(int argc, char** argv) {
   }
   const std::string repository = argv[1];
   const std::string before_root = argv[2];
-  if (FAILED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, &device, nullptr, &context))) return 3;
+  if (FAILED(D3D11CreateDevice(tw_test::Adapter().Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, &device, nullptr, &context))) return 3;
   int failures = 0;
   std::printf("%-26s %-22s %6s %9s %9s | %9s %8s %9s %8s\n", "game", "shader", "code", "off diff", "on diff", "before", "<0.999", "on", "<0.999");
   for (const auto& job : JOBS) {

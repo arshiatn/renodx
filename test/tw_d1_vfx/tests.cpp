@@ -4,7 +4,7 @@
 // 1. The program (D3DDisassemble): the game's with every o0 written into one temporary more (o0 -> rT, dcl_temps + 1),
 //    before each ret "mad o0.xyz, rT.xyzx, cb7[0].<row x 4>, rT.xyzx" and "mov o0.w, rT.wwww", and dcl_constantbuffer
 //    CB7[1] before dcl_temps; nothing else.
-// 2. On WARP (both shaders created; every texture, sampler and constant buffer the game's reflection names filled with
+// 2. On the GPU (both shaders created; every texture, sampler and constant buffer the game's reflection names filled with
 //    fixed noise, 0 - 1, a set with constants 0 - 16, and sets of -8 - 8 until one draws; the interpolants fixed
 //    functions of the position): cb7 unbound, both sliders at 1 (cb7 0, 0) and only the other row's slider at 2 the
 //    game's bits wherever the game's colour is finite; its own row's slider alone at 2 its rgb twice the game's, exact in
@@ -33,6 +33,8 @@
 #include <string>
 #include <utility>
 #include <vector>
+
+#include "../tw_device.hpp"
 
 #include "src/games/divinityoriginalsinenhanced/vfx_brightness.hpp"
 
@@ -237,8 +239,8 @@ static std::vector<Texel> Draw(ID3D11PixelShader* shader, const Inputs& inputs, 
 }
 
 int main(int argc, char** argv) {
-  if (argc < 2 || FAILED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, &device, nullptr, &context))) {
-    std::printf("FAIL: usage (tests.exe <census cso folder>) or no WARP device\n");
+  if (argc < 2 || FAILED(D3D11CreateDevice(tw_test::Adapter().Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, &device, nullptr, &context))) {
+    std::printf("FAIL: usage (tests.exe <census cso folder>) or no device\n");
     return 1;
   }
   const std::filesystem::path folder = argv[1];
@@ -289,7 +291,7 @@ int main(int argc, char** argv) {
           name.c_str(), temp.c_str(), (patched_line == after[1].end() ? "(end)" : patched_line->c_str()),
           (expected_line == instructions.end() ? "(end)" : expected_line->c_str()));
 
-    // 2. On WARP.
+    // 2. On the GPU.
     ComPtr<ID3D11PixelShader> game_shader;
     ComPtr<ID3D11PixelShader> patched_shader;
     CHECK(SUCCEEDED(device->CreatePixelShader(game.data(), game.size(), nullptr, &game_shader)), "%s: the game's shader", name.c_str());
