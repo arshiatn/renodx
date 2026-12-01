@@ -22075,7 +22075,13 @@ heading text are in HANDOFF_ARCHIVE.md)
           + scenes k1h (0.9375) / k1h7 / k1h_ctl / k2sunh / k2sunh_ctl / k3 / k3_ctl (fog closed form vs 2e5 brute force
           7.3e-7). k_judge3.py 6f278e3d. Job u0a1b_job.ps1 49ECB2B4: 141 runs, ~35 GPU min, <= 13 GB on D:. C: K files 9.7
           GB. Not covered (ours): specular stream N, SHaRC end, ContactShade, UNORM 0.6 ulp. [ ] still needs ATN's rule line.
-          u0a2b_ RESUMED again: re-pin w10c B497EA8C + helper 88BA4469 + helper-stream scenes in k_table.py.
+          [x] u0a2b_ follow-up 2 DONE: w10c B497EA8C + 7 src pinned; helper_ref2 88BA4469 (arm ref2, RR 310.7.0); k_table.py
+          helper-stream scenes (seeds 0..7, candidate_shift + candidate_mean; EXACT k1h all, k2sunh 0 / 6, k3 0; furnace
+          [albedo, light] check tells k1 / k1_ctl apart). c6: K3 + helper-stream + census cap boundary clear; scene census
+          waits for U2; c6 = 184 runs 9.0 GB ~46 GPU min. Rules shas: k_table 63d83724, u0_verdict 1781c7b6; u0_plan 73b2053d,
+          u0_pins cebed93a, u0_job 405bf830. Self-tests 34 / 11 / 14; 17 kfiles read right, 7 cross reads refused.
+          [ ] ku0a2_ (Opus xHigh) re-key over both sides BEFORE the GPU job's data (incl. truth>0 pixel set, must-BOIL
+          power, U2 scope recommendation) RUNNING.
           [x] u0a2b_ DONE (~30 min CPU, scratch\u0a2b_\handback.md; u0a2_ unchanged): all 9 items. MUST 11 iq_spatial v2 fresh
           seeds 9000-9007 4K PASS 79 / 79 (pinned b10129fd first; max z 2.36, no RESOLUTION clause needed). MUST 5 domain_check
           w10 replica HOLDS 0 ulp D1 / D2 / D3 on grey + 8 saturated ramps; round-1 replica 10-62 % off (control). MUST 6 one
