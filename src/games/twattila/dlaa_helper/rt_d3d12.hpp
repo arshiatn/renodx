@@ -5052,6 +5052,7 @@ class RtScene12 {
   static constexpr uint64_t POOL_TILE_BYTES = D3D12_TILED_RESOURCE_TILE_SIZE_IN_BYTES;
   static constexpr uint32_t POOL_HEAP_TILES = 1024;
   static constexpr uint32_t FIRST_POOL_HEAPS = 5;
+  static constexpr uint64_t POOL_MAP_STEP_BYTES = uint64_t{1} << 20;  // ours: a region grows by 16 tiles at least
   enum PoolRegionIndex : size_t {
     POOL_VERTICES,
     POOL_STATIC_NORMALS,
@@ -5870,12 +5871,15 @@ class RtScene12 {
       PoolRegion& region = pool_regions_[index];
       assert(end <= region.room);
       if (region.buffer == nullptr || end <= region.mapped) continue;
+      // In steps of POOL_MAP_STEP_BYTES: a growing share (units coming into view) maps every few requests, not each one.
+      const uint64_t stepped = std::min(Align(end, POOL_MAP_STEP_BYTES), region.room);
       const uint64_t first = (region.base + region.mapped) / POOL_TILE_BYTES;
-      const uint64_t last = (region.base + end + POOL_TILE_BYTES - 1) / POOL_TILE_BYTES;
+      const uint64_t last = (region.base + stepped + POOL_TILE_BYTES - 1) / POOL_TILE_BYTES;
       runs.push_back({.region = &region, .first = static_cast<uint32_t>(first), .tiles = static_cast<uint32_t>(last - first)});
       tiles += last - first;
     }
     if (runs.empty()) return true;
+    const uint64_t heaps_begun = (pool_tiles_ + POOL_HEAP_TILES - 1) / POOL_HEAP_TILES;
     const auto free_tiles = [&] { return (pool_heaps_.size() * uint64_t{POOL_HEAP_TILES}) - pool_tiles_; };
     const auto take_coming = [&] {
       for (ComPtr<ID3D12Heap>& heap : pool_heaps_coming_.get()) pool_heaps_.push_back(std::move(heap));
@@ -5938,10 +5942,12 @@ class RtScene12 {
     if (!pool_heaps_coming_.valid() && free_tiles() < POOL_HEAP_TILES) {
       pool_heaps_coming_ = std::async(std::launch::async, [this] { return PoolHeaps(1); });
     }
-    // An event line (a growth, like the rooms'; never one a frame once the pools hold their high-water marks).
-    slow_report_ += std::format("{}[TW ray tracing] Pools: {} KB more mapped at request {}, {} MB in {} heaps ({} calls so far).",
-                                slow_report_.empty() ? "" : "\n", (tiles * POOL_TILE_BYTES) >> 10, own_value_ + 1, (pool_tiles_ * POOL_TILE_BYTES) >> 20,
-                                pool_heaps_.size(), pool_map_calls_);
+    // An event line when the tiles reach into a heap not used before (Log Details: every growth); never one a frame.
+    if (details_ || (pool_tiles_ + POOL_HEAP_TILES - 1) / POOL_HEAP_TILES > heaps_begun) {
+      slow_report_ += std::format("{}[TW ray tracing] Pools: {} KB more mapped at request {}, {} MB in {} heaps ({} calls so far).",
+                                  slow_report_.empty() ? "" : "\n", (tiles * POOL_TILE_BYTES) >> 10, own_value_ + 1, (pool_tiles_ * POOL_TILE_BYTES) >> 20,
+                                  pool_heaps_.size(), pool_map_calls_);
+    }
     return true;
   }
 
