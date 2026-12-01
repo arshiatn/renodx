@@ -1387,6 +1387,9 @@
         - [ ] u1o_ FIX BUILT (R-593): cause = triangle-size ray error (details in the plan line); u1o_job.ps1 (74518FCD, 55 runs,
           ~11 min, <= 4 GB D:\RenoDX_refs\u1o_) RUNNING; then key + Sonnet final. Delete offer after the verdict:
           scratch\u1o_\run_warp_* (~600 MB), warp_out, helper_base.
+        - [x] fx4_ DONE 12-01 (R-200, R-466, R-599): bf2_1201 b88e3a077 NITs, WH2 addon64 7cdee447, tw_psychov35 amd64 + x86
+          PASS; bf5_1201 448588773 SHOULD 1 + 2 + NITs (test + hlsli comment), control fails, ours 0, amd64 + x86 PASS; other
+          sliders' under-black on edge inputs printed 'open' (12 cases) = R-599. [ ] fk4_ Sonnet final bf2_ + bf5_ RUNNING.
 ## Working with ATN
 - Very short answers, short code comments. Deliver changed files as a zip in `C:\Users\arshi\Downloads` (game folder
   at the zip root). Never push upstream. ATN tests in game and sends `ReShade.log` (next to `Ryse.exe`).
