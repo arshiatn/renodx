@@ -24,6 +24,8 @@
 #include <string>
 #include <vector>
 
+#include "../tw_device.hpp"
+
 using Microsoft::WRL::ComPtr;
 
 static ComPtr<ID3D11Device> device;
@@ -248,9 +250,12 @@ int main(int argc, char** argv) {
     return 2;
   }
   const D3D_FEATURE_LEVEL level = D3D_FEATURE_LEVEL_11_0;
-  if (FAILED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0, &level, 1, D3D11_SDK_VERSION, device.GetAddressOf(), nullptr,
+  // WARP until R-607 G3 (AO blurs): on the RTX 5090 the game's blurs of white are not exactly 1 in R16F at sharpness 4
+  // (blur_x 763, blur_y 3332 of 8192 texels) and 1000 (826 / 3100), R32F |x - 1| up to 2.4e-7. OnAmbientBlurDraw's
+  // clear to 1 is then not the game's picture there, a real in-game difference.
+  if (FAILED(D3D11CreateDevice(tw_test::Adapter(/*warp=*/true).Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, &level, 1, D3D11_SDK_VERSION, device.GetAddressOf(), nullptr,
                                context.GetAddressOf()))) {
-    std::printf("FAIL: no WARP device\n");
+    std::printf("FAIL: no device\n");
     return 1;
   }
   // The depth (non-linear, 0 near): 8 x 8 blocks of far and near surfaces, a sky (1) and texels at the near plane.

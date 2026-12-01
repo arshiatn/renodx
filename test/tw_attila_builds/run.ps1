@@ -9,10 +9,12 @@
 # -GameShaders: the game's dumped csos (default the game's pack), only read. -Built: the add-on's compiled shaders (default
 # build32\<game>.include\embed after a renodx-<game>.addon32 build). -VfxBrightness / -FogStrength: their floats in b13
 # (default the game's shared.h: Attila 14 / 88, Thrones 89 / 71). -OutDir: where the test exe is built and run (ATN's
-# antivirus-excluded test folder, tools\tw\testbin); else build\. Holds tools/tw's GPU job lock while it runs when -Lock
-# names it. x86.
+# antivirus-excluded test folder, tools\tw\testbin); else build\. x86.
+# tests.cpp pins WARP (the reason at its device line); the run still holds a shared ticket of tools/tw's GPU lock (-Lock:
+# another lock file; '' = the default gpu_job.lock), which keeps its CPU load off exclusive GPU jobs. -Warp (or
+# RENODX_TW_TEST_WARP=1): no lock. -NoLock: the caller already holds the GPU lock.
 param([string]$Game = 'twattila', [string]$GameShaders = '', [string]$Built = '', [int]$VfxBrightness = -1, [int]$FogStrength = -2,
-      [string]$OutDir = '', [string]$Lock = '')
+      [string]$OutDir = '', [string]$Lock = '', [switch]$Warp, [switch]$NoLock)
 $ErrorActionPreference = 'Stop'
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $attila = ($Game -eq 'twattila')
@@ -28,24 +30,26 @@ $vsRoot = & 'C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.ex
 Set-Location -LiteralPath $testBuild
 & 'C:\Program Files\LLVM\bin\clang-cl.exe' --target=i686-pc-windows-msvc /nologo /std:c++20 /EHsc /O2 /MT /DNOMINMAX /DWIN32=1 "$testRoot\tests.cpp" /Fe:attila_builds.exe /link /OPT:REF /OPT:ICF d3d11.lib d3dcompiler.lib dxguid.lib
 if ($LASTEXITCODE -ne 0) { throw 'Attila builds test compile failed' }
-# The lock: made only where none exists (CreateNew), kept only if it still holds this run's line 3 s later (else waited for
-# again, left alone), removed only while it is this run's.
-$mine = "tw_attila_builds (WARP) $PID $(Get-Date -Format s)"
-while ($Lock -ne '') {
-  try {
-    $file = [System.IO.File]::Open($Lock, [System.IO.FileMode]::CreateNew, [System.IO.FileAccess]::Write)
-    $bytes = [System.Text.Encoding]::UTF8.GetBytes($mine)
-    $file.Write($bytes, 0, $bytes.Length)
-    $file.Close()
-    Start-Sleep -Seconds 3
-    if ((Get-Content -LiteralPath $Lock -Raw -ErrorAction SilentlyContinue) -eq $mine) { break }
-  } catch {}
-  Start-Sleep -Seconds 30
+$lockModule = Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\lab\GpuLock.psm1'
+$record = $null
+$callerWarp = $env:RENODX_TW_TEST_WARP
+$Warp = $Warp -or $env:RENODX_TW_TEST_WARP -eq '1'
+if ($Warp) {
+  $env:RENODX_TW_TEST_WARP = '1'
+} elseif ($NoLock) {
+  'The GPU run under the caller''s lock (-NoLock).'
+} elseif (Test-Path -LiteralPath $lockModule) {
+  Import-Module $lockModule -Force
+  # -SettleS 0: the settle only re-checks against takers that skip the queue; a shared correctness run need not wait.
+  $record = Enter-GpuLock -Script $PSCommandPath -Note 'tw_attila_builds (GPU)' -Kind shared -SettleS 0 -Lock $Lock
+} else {
+  "No $lockModule`: the GPU run without the lock."
 }
 try {
   # Also kept in last_run_<game>.txt (a failing run's lines survive a caller's pipeline).
   & (Join-Path $testBuild 'attila_builds.exe') $GameShaders $Built $VfxBrightness $FogStrength all | Tee-Object -FilePath (Join-Path $testBuild "last_run_$Game.txt")
   if ($LASTEXITCODE -ne 0) { throw 'Attila builds test failed' }
 } finally {
-  if ($Lock -ne '' -and (Get-Content -LiteralPath $Lock -Raw -ErrorAction SilentlyContinue) -eq $mine) { Remove-Item -LiteralPath $Lock -Force -Confirm:$false }
+  if ($record) { Exit-GpuLock -Record $record -Lock $Lock }
+  $env:RENODX_TW_TEST_WARP = $callerWarp
 }

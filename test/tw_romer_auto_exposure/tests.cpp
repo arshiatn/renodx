@@ -28,6 +28,8 @@
 #include <random>
 #include <vector>
 
+#include "../tw_device.hpp"
+
 #include "src/games/twromeremastered/shared.h"
 #undef SI
 #undef HDR
@@ -214,7 +216,9 @@ int main(int argc, char** argv) {
   const auto game_bytes = ReadFile(argv[1]);
   const auto addon_bytes = ReadFile(argv[2]);
   REQUIRE(!game_bytes.empty() && !addon_bytes.empty());
-  REQUIRE(SUCCEEDED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, device.GetAddressOf(),
+  // WARP until R-607 G3 (romer exposure): on the RTX 5090 the add-on's 6A1D2178 is not the game's to the bit (off, mode 0,
+  // round 0: x 0.289866209 for the game's 0.289865881, 11 ulp; y 142 ulp, z 10, w 12), a real in-game difference.
+  REQUIRE(SUCCEEDED(D3D11CreateDevice(tw_test::Adapter(/*warp=*/true).Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, device.GetAddressOf(),
                                       nullptr, context.GetAddressOf())));
   ComPtr<ID3D11ComputeShader> game;
   ComPtr<ID3D11ComputeShader> addon;

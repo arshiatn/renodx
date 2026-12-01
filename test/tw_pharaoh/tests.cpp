@@ -47,6 +47,8 @@
 #include <string_view>
 #include <vector>
 
+#include "../tw_device.hpp"
+
 #include "../../src/games/twpharaohdynasties/dead_units.hpp"
 #include "../../src/games/twpharaohdynasties/shadow_map.hpp"
 #include "../../src/games/twtroy/rt_outside_view_colour_world_uv_gs.h"
@@ -815,8 +817,8 @@ int main(int argc, char** argv) {
   TestShadowCascades(exe);
   TestDeadUnits(exe);
   const D3D_FEATURE_LEVEL level = D3D_FEATURE_LEVEL_11_0;
-  if (FAILED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0, &level, 1, D3D11_SDK_VERSION, &device, nullptr, &context))) {
-    std::printf("no WARP device\n");
+  if (FAILED(D3D11CreateDevice(tw_test::Adapter().Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, &level, 1, D3D11_SDK_VERSION, &device, nullptr, &context))) {
+    std::printf("no device\n");
     return 1;
   }
   TestCampaignTrees(argv[1], argv[2]);

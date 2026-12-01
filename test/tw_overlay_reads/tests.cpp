@@ -45,6 +45,8 @@
 #include <string>
 #include <vector>
 
+#include "../tw_device.hpp"
+
 #include "ambient_patch.h"
 
 using Microsoft::WRL::ComPtr;
@@ -199,7 +201,7 @@ struct Result {
   bool made = false;
 };
 
-// One pixel shader's WARP frame: its bindings and inputs from its reflection.
+// One pixel shader's frame: its bindings and inputs from its reflection.
 struct Frame {
   std::vector<D3D11_SHADER_INPUT_BIND_DESC> binds;
   std::vector<std::string> names;
@@ -428,7 +430,10 @@ struct Chain {
 int main(int argc, char** argv) {
   if (argc < 3) return 2;
   const std::filesystem::path repo = argv[1], dumps = argv[2];
-  if (FAILED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, &device, nullptr, &context))) return 1;
+  // WARP until R-607 G3 (overlay reads): on the RTX 5090, 117 of the 6 other games' rows fail OVERLAY MAPPING at 33% against
+  // 100% (point sampler; 171 - 4608 of 6144 / 24576 values apart, largest 0.1 - 17.1 on the one-texel random pictures; each
+  // CONTROL fails as it must), all pass on WARP: a real in-game difference below 100%.
+  if (FAILED(D3D11CreateDevice(tw_test::Adapter(/*warp=*/true).Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, &device, nullptr, &context))) return 1;
   D3D11_SAMPLER_DESC sampler_desc = {.Filter = D3D11_FILTER_MIN_MAG_MIP_POINT, .AddressU = D3D11_TEXTURE_ADDRESS_CLAMP,
                                      .AddressV = D3D11_TEXTURE_ADDRESS_CLAMP, .AddressW = D3D11_TEXTURE_ADDRESS_CLAMP, .MaxLOD = D3D11_FLOAT32_MAX};
   device->CreateSamplerState(&sampler_desc, &point_clamp);
@@ -578,7 +583,7 @@ int main(int argc, char** argv) {
           notes += std::format(" CHAIN AT 100% {} values not bit-equal", bits);
         }
       }
-      // 3-6 on WARP: the seed whose one-texel textures reach the overlay.
+      // 3-6: the seed whose one-texel textures reach the overlay.
       uint32_t seed = 0;
       Result at100;
       bool reaches = false;

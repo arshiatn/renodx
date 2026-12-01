@@ -1,4 +1,4 @@
-// Divinity: Original Sin EE's tone map (0x30A1D40D, PPFilmicToneMappingWithColorCorrection) on WARP: the game's own
+// Divinity: Original Sin EE's tone map (0x30A1D40D, PPFilmicToneMappingWithColorCorrection) on the GPU: the game's own
 // bytes (the shader as the game ships it, read by run.ps1 outside the repo) against the add-on's, compiled by run.ps1
 // with the build's flags.
 // Input: the scene-linear Base the stock loads (64 colours: grey, 48 hues, fire, sky, skin, foliage, black ... x 48
@@ -45,6 +45,8 @@
 #include <numbers>
 #include <string>
 #include <vector>
+
+#include "../tw_device.hpp"
 
 namespace divinity {
 #include "src/games/divinityoriginalsinenhanced/shared.h"
@@ -435,7 +437,7 @@ static void Report(const char* name, const std::vector<Float3>& sdr, const std::
 
 int main(int argc, char** argv) {
   REQUIRE(argc >= 7);
-  REQUIRE(SUCCEEDED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, &device, nullptr, &context)));
+  REQUIRE(SUCCEEDED(D3D11CreateDevice(tw_test::Adapter().Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, &device, nullptr, &context)));
   // A full-screen triangle with the stock's interface (SV_Position, TexCoord0).
   constexpr char VERTEX[] =
       "void main(uint id : SV_VertexID, out float4 position : SV_Position, out float2 uv : TexCoord0) {"
