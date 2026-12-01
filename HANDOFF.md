@@ -1435,6 +1435,11 @@
         - [ ] CPU PLAN WAVE 1 (12-01, ATN at work): a3b_ (Opus Medium) = impl_plan A3 + R-604 on a3b_1201; h1m_ (Opus High) =
           H1 PKG-A M01 helper warm start on helper_ab_1201 (only helper-file holder until H7). Both: GPU tests, never WARP
           (R-607 rule). u1o_ merged helper build OK 7C330C92.
+        - [x] gb1_ GAME BENCH DONE 12-01 (R-598, scratch\gb1_\report.md): bf1_ PASS -> MERGED fe6efc9d3. [ ] bf2_ PARTIAL
+          (trace build with the 3 b4 hashes + one WH2 start). [ ] bf3_ NOT RUN (computer-use for Tales denied: ATN at home).
+          [ ] bf5_ look shots for ATN's eye.
+        - [ ] ATN 12-01 ~13:4x: R-607 Q1-Q4 = all picks. [ ] R-608 GPU lock kinds: exclusive only for timing / Nsight / games,
+          shared for correctness jobs = coord's proposal, waits for ATN's yes.
 ## Working with ATN
 - Very short answers, short code comments. Deliver changed files as a zip in `C:\Users\arshi\Downloads` (game folder
   at the zip root). Never push upstream. ATN tests in game and sends `ReShade.log` (next to `Ryse.exe`).
