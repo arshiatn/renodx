@@ -21911,8 +21911,14 @@ heading text are in HANDOFF_ARCHIVE.md)
           g1f_ DONE 01:3x (scratch\g1f_\handback.md): kg1c_ 2 SHOULD + 3 NIT applied, comment-only (rt_scene.hlsli), commit
           c84bcbcb2 on scene__g1c (pushed, not merged); 116 / 116 headers byte-equal to g1c_\b\fb. G1 cost item [S5] + smoke:
           smoke left in the units' BLAS (mask 1, never passes the alpha test) pays the cap + one culled re-trace per sun ray
-          through >= 65 particles, x8 on banner / Light Through Leaves layers; not measured by T0 / TR. Sonnet High sg1c_
-          RUNNING; merge waits on ATN (TR +5.4 ms).
+          through >= 65 particles, x8 on banner / Light Through Leaves layers; not measured by T0 / TR.
+          sg1c_ (Sonnet High) DONE 01:5x (scratch\sg1c_\review.md): GO WITH CHANGES, 0 MUST; code correct (cap loop, legal
+          re-trace with scene_ray_flags | CULL_NON_OPAQUE, call sites :118 PASSED / :139 :164 :210 REACHING, OMM as keyed);
+          merge-tree vs atn-mods clean (tree 03124ae6). SHOULD: the branch also carries 3 unmerged scene__1129 commits:
+          e8b125c6d (TRACE_NEAREST_PASSED = the G1 v3 'fixed' base), 28a142967 (TRACE_TESTED macro), 3c063119a (sun-spot
+          turn -> white noise under RR = player-visible; G6 said KEEP IGN) -> [ ] at merge: take e8b125c6d + 28a142967 +
+          c8ef196dd + c84bcbcb2, NOT 3c063119a's white-noise default (check its arms / comments separately). NIT: comment lines
+          121-123 chars in rt_scene.hlsli (~:350-375) -> rewrap at merge. Merge waits on ATN (TR +5.4 ms).
           q5c_ DONE 01:3x (scratch\q5c_\handback.md): branch q5c_1201 7bfba1ca2 (from e205655c4), no merge / push. New
           smoke_weather.hlsli (one shared SmokeWeather), census twin rt_smoke_census, rt_core.hpp env read at InstallScene, copy on
           'stream_particles || census', u2 counters, bindings restored, DO_NOT_WAIT read-back, one log line a census. Weight sums =
@@ -21932,7 +21938,7 @@ heading text are in HANDOFF_ARCHIVE.md)
           stress_test_log2 (30489f71, weak: dry ground, distance haze) -> FIX if any valid frame has eligible weather; only if
           both all 0, Q5 CLOSED needs [ ] ATN: snow1.replay (winter, snow falling) + fog1.replay, ~1-2 min each. Dry runs exit 0
           (snow without replay exit 2). ~4.5 GPU min a start, ~60 MB a run on C:. Sonnet High sq5r_ review RUNNING (touches
-          ATN's files) -> then night1 + Tiber.
+          ATN's files; spawned 01:5x) -> then night1 + Tiber.
           lr14_ DONE 01:3x (lastride\analysis\lr14_ours_rt_addon.md; ms/f LR1 / LR4 / LR3, LR2 = LR1 +-10 % est.): (1) object
           motion 1.25 / 0.04 / 0.03 (U1 / U1b, gate fired; AA cost, LR4 / LR3 ran AntiAliasing 0 -> LR4->LR1 delta = RT + AA). (2) RT
           capture 1.20 (0.45 us x 2,465 a frame; 41 % in d3d11; NEW fix: short-key lookup before the per-slot GetDesc dynamic test
