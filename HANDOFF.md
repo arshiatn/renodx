@@ -1259,6 +1259,15 @@
           kbf3_ bf3_1201, kbf5_ bf5_1201, kbf6_ bf6_1201, ka1c_ a1c_1201, ka2c_ a2c_1201, kp1b_ p1b_1201, kt1g_ t1g_1201 (may
           run its one build.ps1 -Test -Elf directly; denied = report). fu0a1_ (Sonnet High) FINAL of u0a1_1201 -> H0 merge.
           After each key: Sonnet High final; merge only after its NEEDS-A-RUN / GPU gate (R-597 / R-598).
+        - [x] fu0a1_ (Sonnet High FINAL of u0a1_1201 2121a78f4) = MERGE: MUST 1 fixed (rt_d3d12.hpp:6368-6390 ambient_ / fog_
+          COMMON -> UAV around the accumulate grid_pass, BOUNCE / REFLECTIONS request only; paths list set has neither; trace list
+          returns both to COMMON :9393-9396). NITs 1-5, 7 done; left (no block): [ ] NIT 6 comment on the probe furnace-albedo
+          byte + rays < 256 (:4487 / :5246), [ ] NIT 8 33 added lines > 120 cols (e.g. rt_path.hlsli:696), NIT 9 optional; new
+          trivial: RENODX_TW_REF_CANDIDATE=\"\" now refuses (only unset = bounce). Shipped helper bit-same (all 73 rt_d3d12.hpp lines
+          inside RENODX_REFERENCE, rt_path.hlsli inside PATH_PROBE; 106 .h of pin 0DD0BB77 byte-equal to helper_ref4). No file
+          shared with bf6_1201 or the other open branches.
+          => MERGED 12-01 6d6db3fb3 (H0; --no-ff; 4 files +239 / -34). [ ] M6 CPU half on 6d6db3fb3 before the next player
+          install (R-498, not a gate). Plan edits queued for the dc_ apply: R-499 DONE 6d6db3fb3; NIT 6 / 8 -> R-597 tail.
 ## Working with ATN
 - Very short answers, short code comments. Deliver changed files as a zip in `C:\Users\arshi\Downloads` (game folder
   at the zip root). Never push upstream. ATN tests in game and sends `ReShade.log` (next to `Ryse.exe`).
