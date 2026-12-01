@@ -5995,6 +5995,12 @@ class RtScene12 {
   static constexpr uint32_t REF_SCALED = 256;
   static constexpr uint32_t REF_DIRECT = 512;
   static constexpr uint32_t REF_LIGHT_DISK = 1u << 15;  // rt_reference.hlsli's
+  // The lab stem REF_CAP_CENSUS (RENODX_TW_CONTROL_DEFINES; rt_reference.hlsli): ref_aux's z and w hold the census.
+#if defined(REF_CAP_CENSUS)
+  static constexpr bool REF_CAP_CENSUS_BUILT = true;
+#else
+  static constexpr bool REF_CAP_CENSUS_BUILT = false;
+#endif
   static constexpr uint32_t REF_BREAK_SHIFT = 10;  // rt_reference.hlsli REF_BREAK_*: their index in REF_BREAKS ("": none)
   static constexpr std::array<std::string_view, 6> REF_BREAKS = {"", "nocal", "range_half", "cone2", "onelight", "no_g2g1"};
   static constexpr uint32_t REF_INSIDE_DARK = 1u << 14;  // rt_reference.hlsli's: REF_INSIDE_MODES's "dark"
@@ -6220,14 +6226,14 @@ class RtScene12 {
       uint32_t light_count = 0;
       std::memcpy(&light_count, run.frozen_constants.data() + sizeof(run.frozen_settings) + sizeof(PathConstants) + LIGHT_COUNT_OFFSET, sizeof(light_count));
       std::ofstream(run.folder / "meta.json", std::ios::trunc) << std::format(
-          "{{\n  \"suite\": \"ref1\",\n  \"effect\": \"{}\",\n  \"variant\": \"{}\",\n  \"scale\": {},\n  \"direct\": {},\n  \"light_disk\": {},\n  \"break\": \"{}\",\n  \"inside\": \"{}\",\n  \"furnace\": [{}, {}],\n"
+          "{{\n  \"suite\": \"ref1\",\n  \"effect\": \"{}\",\n  \"variant\": \"{}\",\n  \"scale\": {},\n  \"direct\": {},\n  \"light_disk\": {},\n  \"cap_census\": {},\n  \"break\": \"{}\",\n  \"inside\": \"{}\",\n  \"furnace\": [{}, {}],\n"
           "  \"samples\": {{\"slice\": {}, \"total\": {}, \"groups\": {}, \"per_group\": {}}},\n  \"settle\": {},\n  \"frames\": {},\n  \"batch\": {},\n"
           "  \"seed\": {},\n  \"grid\": [{}, {}],\n  \"freeze_frame\": {},\n  \"settings\": [{}],\n"
           "  \"paths\": {{\"flags\": {}, \"bounces\": {}, \"samples\": {}, \"bounce_range\": {}, \"reflection_range\": {}, \"sky_range\": {}, "
           "\"bounce_size\": [{}, {}, {}]}},\n  \"lights\": {},\n"
           "  \"digest\": {{\"frozen\": \"{:08x}{:08x}{:08x}{:08x}\", \"cpu\": \"{:08x}{:08x}\", \"changes_in_window\": {}, \"dropped_slices\": {}, "
           "\"groups_done\": {}, \"group_slices\": [{}]}},\n  \"frozen\": {{{}, \"constants\": \"{:016x}\"}},\n  \"files\": {{{}\n  }},\n  \"written\": [{}]\n}}\n",
-          (run.effect == ReferenceEffect::REFLECT) ? "reflect" : "paths", REF_VARIANTS[run.variant], run.scale, run.direct, run.light_disk, REF_BREAKS[run.code_break], (REF_INSIDE_MODES[run.inside_mode] == "dark") ? "dark" : "count", run.furnace[0], run.furnace[1],
+          (run.effect == ReferenceEffect::REFLECT) ? "reflect" : "paths", REF_VARIANTS[run.variant], run.scale, run.direct, run.light_disk, REF_CAP_CENSUS_BUILT, REF_BREAKS[run.code_break], (REF_INSIDE_MODES[run.inside_mode] == "dark") ? "dark" : "count", run.furnace[0], run.furnace[1],
           run.slice_samples, run.total_samples, run.groups, run.total_samples / run.groups, run.settle, run.frames, REF_BATCH, run.seed, run.grid[0],
           run.grid[1], run.freeze_frame, settings, paths.flags, paths.bounces, paths.samples, paths.bounce_range, paths.reflection_range, paths.sky_range,
           paths.bounce_width, paths.bounce_height, paths.bounce_scale, light_count, state[132], state[133], state[134], state[135],

@@ -330,6 +330,10 @@ void main(uint3 id : SV_DispatchThreadID) {
   // The synthetic control (REF_SCALED): the reference x ref_parameters[1].x.
   if ((ref_word & REF_SCALED) != 0u) sum.xyz *= ref_parameters[1].x;
   ref_group_sum[id.xy] = ref_group_sum[id.xy] + sum;
+#if defined(REF_CAP_CENSUS)
+  ref_aux[id.xy] = ref_aux[id.xy] + uint4(met * ref_a, overflow, ref_cap_near_leaks, ref_cap_far_leaks);
+#else
   ref_aux[id.xy] = ref_aux[id.xy] + uint4(met * ref_a, overflow, cut, above_count + inside);
+#endif
 #endif
 }

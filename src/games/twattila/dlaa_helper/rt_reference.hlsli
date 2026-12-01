@@ -328,6 +328,20 @@ float RefSunTransmittance(float3 origin, float3 direction, float range, inout ui
 // must see them (fa9 B1). Facing: src: D3D12 Raytracing spec, D3D12_RAYTRACING_INSTANCE_FLAGS (front = clockwise seen from the ray in
 // object space, unchanged by the instance's transform; the helper sets no FRONT_COUNTERCLOCKWISE) via
 // CommittedTriangleFrontFace, not the pool normal's sign.
+#if defined(REF_CAP_CENSUS)
+// REF_CAP_CENSUS (u0a1_, unified_pt.md A00.7, CAP-U0c; a lab stem, never in build.ps1: built with
+// RENODX_TW_CONTROL_DEFINES as X08's stems, rt_path.hlsli:143-146): RefNearest's rays a texel that the helper's
+// TRACE_SURFACE_TESTED cap would leak, written to ref_aux's z and w in place of the cut paths and the inside / above counts.
+// z: rays with more than MAX_CANDIDATES (64, rt_scene.hlsli) candidates and nothing committed among the first 64 (the
+// helper's cap ends such a ray with nothing: a miss); w: the same past 256 (G1-C's far cap at TRACE_NEAREST_REACHING).
+// ours: "committed" counts an opaque hit met before the cap too (the helper's Abort keeps it). The reference's rays are not
+// the helper's: a census of the scene. Per-thread statics (HLSL static globals: one copy a thread).
+static const uint REF_CAP_NEAR = 64u;
+static const uint REF_CAP_FAR = 256u;
+static uint ref_cap_near_leaks = 0u;
+static uint ref_cap_far_leaks = 0u;
+#endif
+
 bool RefNearest(float3 origin, float3 direction, float range, uint instances, out float hit_distance, out uint record_index, out float3 hit_normal,
                 out bool inside, inout uint overflow) {
   RayDesc ray;
@@ -344,6 +358,15 @@ bool RefNearest(float3 origin, float3 direction, float range, uint instances, ou
       query.Abort();
       break;
     }
+#if defined(REF_CAP_CENSUS)
+    if ((candidates == REF_CAP_NEAR + 1u || candidates == REF_CAP_FAR + 1u) && query.CommittedStatus() != COMMITTED_TRIANGLE_HIT) {
+      if (candidates == REF_CAP_NEAR + 1u) {
+        ++ref_cap_near_leaks;
+      } else {
+        ++ref_cap_far_leaks;
+      }
+    }
+#endif
     if (CANDIDATE_PASSES(query)) query.CommitNonOpaqueTriangleHit();
   }
   hit_distance = 0.f;
