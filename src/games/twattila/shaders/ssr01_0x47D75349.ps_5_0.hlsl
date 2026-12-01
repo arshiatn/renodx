@@ -173,8 +173,13 @@ void main(
   const bool rt_reflected = RtReflectionsBound() && rt_surface;
   // Path-Traced Reflection Occlusion (addon.cpp): under Path-Traced Ambient the game's AO is white, so the occlusion is traced
   // for these reflections alone and taken at the row's strength (SI 1: whole, as Ray-Traced Specular Occlusion's own).
-  // Precise: the compiler's (occlusion x strength - strength) + 1 in its place lost the occlusion's bits at 1.
-  const precise float3 occlusion = RtOccludedEnvironment(rt_pixel, SI.reflection_occlusion) + (1.f - SI.reflection_occlusion);
+  // Ours, a select in place of precise: fxc spreads precise through the whole shader (no refactoringAllowed, mul + add for
+  // the game's mads), so drivers that fuse the game's mads (NVIDIA: FFMA) rounded ours apart from it. Without it the
+  // shader keeps the game's own flags; the select keeps strength 1 at the traced occlusion's own bits (fxc's
+  // (occlusion x strength - strength) + 1 rewrite lost them).
+  const float3 traced_occlusion = RtOccludedEnvironment(rt_pixel, SI.reflection_occlusion);
+  const float3 occlusion = (SI.reflection_occlusion == 1.f) ? traced_occlusion
+                                                            : traced_occlusion + (1.f - SI.reflection_occlusion);
   if (rt_surface) r1.xyz *= occlusion;
   if (rt_reflected) o2 = float2(0.f, -2.f);
   r1.w = dot(r5.xyz, -r3.xyw);

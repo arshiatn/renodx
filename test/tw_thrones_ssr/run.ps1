@@ -1,16 +1,18 @@
 # The environment_specular_light replacements (twattila/shaders/ssr00-07: Shader Model 5, 4 / 4.1 and the game's MSAA;
-# Thrones of Britannia's include them) against the game's shaders on WARP until R-617 (tests.cpp): 100% the game's, 50% bit for bit 100%
+# Thrones of Britannia's include them) against the game's shaders on the GPU (tests.cpp): 100% the game's, 50% bit for bit 100%
 # in the view's part, CONTROLS the game's at 50% and SSR Quality 2; ssr00 / ssr01 with Ray-Traced Specular Occlusion: one
 # occlusion a reflection. -Game: twthronesofbritannia (default) or twattila (the same game bytes, each add-on's build and
 # settings). -GameShaders: the folder of the game's dumped csos, only read; default the game's pack. -Built: the add-on's
 # compiled shaders (default build32\<game>.include\embed after a renodx-<game>.addon32 build). -Older: an older build's
 # compiled shaders, part F's CONTROL (else the game's). -OutDir: where the test exe is built and run (ATN's
-# antivirus-excluded test folder, tools\tw\testbin); else build\. WARP-only until R-617, so no GPU ticket: -Lock is
-# kept for callers and changes nothing. x86 (the games are 32-bit; the shaders are the same either way).
+# antivirus-excluded test folder, tools\tw\testbin); else build\. x86 (the games are 32-bit; the shaders are the same
+# either way).
+# -Lock: a shared ticket of tools/tw's GPU lock while the exe runs (another lock file; '' = the default gpu_job.lock ticket). -Warp
+# (or RENODX_TW_TEST_WARP=1): on WARP (CPU), no lock. -NoLock: the caller already holds the GPU lock.
 # -Reference: the build before Sharp Ray-Traced Reflections (part H: the row off must give its bits). -Today: the build before
 # Path-Traced Reflection Occlusion (part I: its strength 1 must give its bits).
 param([string]$Game = 'twthronesofbritannia', [string]$GameShaders = '', [string]$Built = '', [string]$Older = '', [string]$OutDir = '',
-      [string]$Lock = '', [string]$Reference = '', [string]$Today = '')
+      [string]$Lock = '', [string]$Reference = '', [string]$Today = '', [switch]$Warp, [switch]$NoLock)
 # SSR Quality's, Effects at Output Resolution's, Sharp Ray-Traced Reflections' and the reflections' occlusion floats in b13
 # (the game's shared.h).
 $settings = if ($Game -eq 'twattila') { @(56, 84, 102, 103) } else { @(41, 67, 92, 93) }
@@ -31,5 +33,25 @@ $arguments = @($GameShaders, $Built, $settings[0], $settings[1], $settings[2], $
 $arguments += $(if ($Older -ne '') { $Older } else { '-' })
 $arguments += $(if ($Reference -ne '') { $Reference } else { '-' })
 if ($Today -ne '') { $arguments += $Today }
-& (Join-Path $testBuild 'thrones_ssr.exe') @arguments | Tee-Object -FilePath (Join-Path $testBuild "last_run_$Game.txt")
-if ($LASTEXITCODE -ne 0) { throw 'Thrones SSR test failed' }
+$lockModule = Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\lab\GpuLock.psm1'
+$record = $null
+$callerWarp = $env:RENODX_TW_TEST_WARP
+$Warp = $Warp -or $env:RENODX_TW_TEST_WARP -eq '1'
+if ($Warp) {
+  $env:RENODX_TW_TEST_WARP = '1'
+} elseif ($NoLock) {
+  'The GPU run under the caller''s lock (-NoLock).'
+} elseif (Test-Path -LiteralPath $lockModule) {
+  Import-Module $lockModule -Force
+  # -SettleS 0: the settle only re-checks against takers that skip the queue; a shared correctness run need not wait.
+  $record = Enter-GpuLock -Script $PSCommandPath -Note 'tw_thrones_ssr (GPU)' -Kind shared -SettleS 0 -Lock $Lock
+} else {
+  "No $lockModule`: the GPU run without the lock."
+}
+try {
+  & (Join-Path $testBuild 'thrones_ssr.exe') @arguments | Tee-Object -FilePath (Join-Path $testBuild "last_run_$Game.txt")
+  if ($LASTEXITCODE -ne 0) { throw 'Thrones SSR test failed' }
+} finally {
+  if ($record) { Exit-GpuLock -Record $record -Lock $Lock }
+  $env:RENODX_TW_TEST_WARP = $callerWarp
+}
