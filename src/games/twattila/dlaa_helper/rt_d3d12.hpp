@@ -522,6 +522,7 @@ class RtScene12 {
     const auto pool_buffer = [&](uint64_t bytes, D3D12_RESOURCE_FLAGS flags, D3D12_RESOURCE_STATES state,
                                  std::source_location where = std::source_location::current()) {
       if (!tiled_pools_) return Buffer(bytes, D3D12_HEAP_TYPE_DEFAULT, flags, state, where);
+      assert(state == D3D12_RESOURCE_STATE_COMMON || state == D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE);
       const D3D12_RESOURCE_DESC desc = BufferDesc(bytes, flags);
       ComPtr<ID3D12Resource> buffer;
       if (SUCCEEDED(device_->CreateReservedResource(&desc, state, nullptr, IID_PPV_ARGS(buffer.GetAddressOf())))) {
@@ -3161,9 +3162,8 @@ class RtScene12 {
       }
       const D3D12_HEAP_PROPERTIES heap = {.Type = D3D12_HEAP_TYPE_DEFAULT};
       // A buffer is made in COMMON whatever it is asked (Buffer's note); its copy's write promotes it to COPY_DEST.
-      if (FAILED(device_->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc,
-                                                  ((desc.Dimension == D3D12_RESOURCE_DIMENSION_BUFFER) ? D3D12_RESOURCE_STATE_COMMON : D3D12_RESOURCE_STATE_COPY_DEST), nullptr,
-                                                  IID_PPV_ARGS(resource.copy.GetAddressOf())))) {
+      const D3D12_RESOURCE_STATES state = (desc.Dimension == D3D12_RESOURCE_DIMENSION_BUFFER) ? D3D12_RESOURCE_STATE_COMMON : D3D12_RESOURCE_STATE_COPY_DEST;
+      if (FAILED(device_->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc, state, nullptr, IID_PPV_ARGS(resource.copy.GetAddressOf())))) {
         *why = std::format("no video memory for {}'s copy", resource.name);
         SubmitRecorderList(list);
         return false;
@@ -5888,14 +5888,17 @@ class RtScene12 {
   }
 
   // Named by the line that makes it (DRED's page fault report). `state`: GENERIC_READ on an upload heap, COPY_DEST on a
-  // read-back heap, RAYTRACING_ACCELERATION_STRUCTURE for an acceleration structure (permanently in it), else COMMON: D3D12
-  // creates every other buffer in COMMON whatever it is asked (debug layer WARNING #1328, R-657). A buffer in COMMON is
-  // promoted on its first GPU access to any state but depth, decays back to COMMON after each ExecuteCommandLists, and a
-  // barrier on it may name COMMON or any promotable state as StateBefore, so the barriers' UNORDERED_ACCESS / COPY_DEST /
-  // NON_PIXEL_SHADER_RESOURCE before-states stay right. Src: Microsoft's D3D12 docs (Using Resource Barriers: initial
-  // states, common state promotion, state decay to common), DirectX-Specs Raytracing.md (acceleration structure states).
+  // read-back heap, RAYTRACING_ACCELERATION_STRUCTURE for an acceleration structure, else COMMON: D3D12 creates every
+  // other default-heap buffer in COMMON whatever it is asked (debug layer WARNING #1328).
+  // An acceleration structure is created in its state and stays in it: no barrier or promotion ever moves a buffer into
+  // or out of it. A COMMON buffer is promoted on its first GPU access in a list to any state but depth, and only such a
+  // promoted state decays back to COMMON after ExecuteCommandLists; a state a barrier set is kept. A barrier may name
+  // COMMON or any promotable state as StateBefore, so the UNORDERED_ACCESS / COPY_DEST / NON_PIXEL_SHADER_RESOURCE
+  // before-states stay right. Src: Microsoft's D3D12 docs (Using Resource Barriers: initial states, common state
+  // promotion, state decay to common), DirectX-Specs Raytracing.md (acceleration structure states).
   ComPtr<ID3D12Resource> Buffer(uint64_t bytes, D3D12_HEAP_TYPE heap_type, D3D12_RESOURCE_FLAGS flags, D3D12_RESOURCE_STATES state,
                                 std::source_location where = std::source_location::current()) const {
+    assert(heap_type != D3D12_HEAP_TYPE_DEFAULT || state == D3D12_RESOURCE_STATE_COMMON || state == D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE);
     const D3D12_HEAP_PROPERTIES heap = {.Type = heap_type};
     const D3D12_RESOURCE_DESC desc = BufferDesc(bytes, flags);
     ComPtr<ID3D12Resource> buffer;
@@ -6896,9 +6899,8 @@ class RtScene12 {
         desc.Alignment = 0;
         const D3D12_HEAP_PROPERTIES heap = {.Type = D3D12_HEAP_TYPE_DEFAULT};
         // A buffer is made in COMMON whatever it is asked (Buffer's note); its copy's write promotes it to COPY_DEST.
-        if (FAILED(device_->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc,
-                                                    ((desc.Dimension == D3D12_RESOURCE_DIMENSION_BUFFER) ? D3D12_RESOURCE_STATE_COMMON : D3D12_RESOURCE_STATE_COPY_DEST), nullptr,
-                                                    IID_PPV_ARGS(frozen.copy.GetAddressOf())))) {
+        const D3D12_RESOURCE_STATES state = (desc.Dimension == D3D12_RESOURCE_DIMENSION_BUFFER) ? D3D12_RESOURCE_STATE_COMMON : D3D12_RESOURCE_STATE_COPY_DEST;
+        if (FAILED(device_->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc, state, nullptr, IID_PPV_ARGS(frozen.copy.GetAddressOf())))) {
           run.phase = ReferencePhase::OFF;
           slow_report_ += std::format("\n[TW reference] no memory for its frozen {}: off", frozen.name);
           return;
