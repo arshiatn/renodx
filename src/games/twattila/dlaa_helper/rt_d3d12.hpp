@@ -526,6 +526,9 @@ class RtScene12 {
       ComPtr<ID3D12Resource> buffer;
       if (SUCCEEDED(device_->CreateReservedResource(&desc, state, nullptr, IID_PPV_ARGS(buffer.GetAddressOf())))) {
         buffer->SetName(std::format(L"rt_d3d12.hpp:{}", where.line()).c_str());
+        if (TestBuffers()) {
+          buffers_made_.fetch_add(1, std::memory_order_relaxed);
+        }
       }
       return buffer;
     };
@@ -1308,6 +1311,9 @@ class RtScene12 {
     }
 #endif
     slow_report_ += (tiled_pools_ ? "; pools reserved, mapped by use." : "; pools committed (no tiled resources tier 2).");
+    if (TestPoolHeaps().ignored) {
+      slow_report_ += "\n[TW ray tracing] Test: RENODX_TW_TEST_POOL_HEAPS ignored (not <first>[,<most>] in decimal, first <= 24, most <= 64).";
+    }
     sdk_ = sdk;
 #if defined(RENODX_REFERENCE)
     slow_report_ += reference_.note;
@@ -5847,17 +5853,31 @@ class RtScene12 {
 
   // RENODX_TW_TEST_POOL_HEAPS=<first>[,<most>] (GPU harness): the opening's reserve of <first> heaps (FIRST_POOL_HEAPS
   // when unset), and CreateHeap refused (E_OUTOFMEMORY) once the process asked for <most> pool heaps (no limit when unset).
+  // Only decimal numbers, <first> at most 24 and <most> at most 64 (ours: a typo must not reserve GBs); else the
+  // defaults, `ignored` (one line on the ready report).
   struct TestPoolHeapsValues {
     uint32_t first = FIRST_POOL_HEAPS;
     uint32_t most = UINT32_MAX;
+    bool ignored = false;
   };
   static TestPoolHeapsValues TestPoolHeaps() {
     static const TestPoolHeapsValues values = [] {
       std::array<wchar_t, 32> value = {};
-      if (GetEnvironmentVariableW(L"RENODX_TW_TEST_POOL_HEAPS", value.data(), static_cast<DWORD>(value.size())) == 0) return TestPoolHeapsValues{};
-      const wchar_t* comma = std::wcschr(value.data(), L',');
-      return TestPoolHeapsValues{.first = static_cast<uint32_t>(_wtoi(value.data())),
-                                 .most = ((comma != nullptr) ? static_cast<uint32_t>(_wtoi(comma + 1)) : UINT32_MAX)};
+      const DWORD length = GetEnvironmentVariableW(L"RENODX_TW_TEST_POOL_HEAPS", value.data(), static_cast<DWORD>(value.size()));
+      if (length == 0) return TestPoolHeapsValues{};
+      // 32 or more: the size the value needs, nothing written.
+      if (length >= value.size()) return TestPoolHeapsValues{.ignored = true};
+      wchar_t* rest = nullptr;
+      const unsigned long first = std::wcstoul(value.data(), &rest, 10);
+      if (rest == value.data()) return TestPoolHeapsValues{.ignored = true};
+      unsigned long most = UINT32_MAX;
+      if (*rest == L',') {
+        const wchar_t* most_start = rest + 1;
+        most = std::wcstoul(most_start, &rest, 10);
+        if (rest == most_start || most > 64) return TestPoolHeapsValues{.ignored = true};
+      }
+      if (*rest != L'\0' || first > 24) return TestPoolHeapsValues{.ignored = true};
+      return TestPoolHeapsValues{.first = static_cast<uint32_t>(first), .most = static_cast<uint32_t>(most)};
     }();
     return values;
   }
