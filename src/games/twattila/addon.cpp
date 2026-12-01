@@ -4343,14 +4343,16 @@ extern "C" __declspec(dllexport) void AddonUninit(HMODULE addon_module, HMODULE)
 namespace {
 
 // On the frame thread (or before any frame) the unload runs as ReShade's would on it: no present in flight. Another thread's
-// exit leaves the add-on to Windows (as before).
+// exit, and a crash exit (an unhandled exception, said once by OnUnhandled), leave the add-on to Windows (as before).
 void WINAPI OnExitProcess(UINT exit_code) {
-  const uint32_t frame_thread = twattila::device_loss::present_thread.load(std::memory_order_relaxed);
-  if (frame_thread == 0 || frame_thread == GetCurrentThreadId()) {
-    renodx::utils::log::i(std::format("[Total War] 64-bit Attila: the game exits (code {}) with its D3D11 device: the add-on unloads here.", exit_code));
-    AddonUninit(addon_module_handle, nullptr);
-  } else {
-    renodx::utils::log::w("[Total War] 64-bit Attila: the game exits on another thread than the frame thread: the add-on stays loaded.");
+  if (!twattila::device_loss::unhandled_logged.load()) {
+    const uint32_t frame_thread = twattila::device_loss::present_thread.load(std::memory_order_relaxed);
+    if (frame_thread == 0 || frame_thread == GetCurrentThreadId()) {
+      renodx::utils::log::i(std::format("[Total War] 64-bit Attila: the game exits (code {}) with its D3D11 device: the add-on unloads here.", exit_code));
+      AddonUninit(addon_module_handle, nullptr);
+    } else {
+      renodx::utils::log::w("[Total War] 64-bit Attila: the game exits on another thread than the frame thread: the add-on stays loaded.");
+    }
   }
   exit_process(exit_code);
 }
