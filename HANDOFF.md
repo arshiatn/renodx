@@ -21956,6 +21956,17 @@ heading text are in HANDOFF_ARCHIVE.md)
           both all 0, Q5 CLOSED needs [ ] ATN: snow1.replay (winter, snow falling) + fog1.replay, ~1-2 min each. Dry runs exit 0
           (snow without replay exit 2). ~4.5 GPU min a start, ~60 MB a run on C:. Sonnet High sq5r_ review RUNNING (touches
           ATN's files; spawned 01:5x) -> then night1 + Tiber.
+          sq5r_ (Sonnet High) DONE 02:1x (scratch\sq5r_\review.md): GO WITH CHANGES, 2 MUST (both in the finally): (1) a new
+          folder in ATN's game folder (PerfFix / FrameBridge) -> Get-FileHash throws in the finally -> ATN's restore + lock
+          release skipped (fix: -File snapshot like Snap-Top :985, Move-Item folders like :2840); (2) no finally step isolated
+          under ErrorAction Stop + lock loop outside the try. SHOULD: RAM >= 12 GB check, removal retry + 20 s wait, early game
+          exit = rc 3, no F11 post when GameWindow 0 + own-elevation check, verdict self-check only on 'copied yes' lines.
+          Backup / restore hashes, own-pid kills, replay sha, env scope, F11 target, verdict logic OK. -> q5r_ folding ALL
+          (resumed) -> dry runs -> Sonnet re-check -> night1 + Tiber.
+          lr02_ final (LR2 numbers in): N2 serial render lists D1 3.14; U1 page 2.03 D1, tracks main's animation-texture fill
+          (0.73-0.77 of it in 3 jobs; fits PerfFix's 'loop prefetch (render lists, animation texture)' line, not proof);
+          K1 cheap test: ATTILA_PREPARE_HELPERS 3 -> 5..7 (env var, no code); K5 D1 PT-on fully GPU-bound (main polls 8.0 ms/f
+          in the driver's present, Reflex off) -> no CPU item gives fps on D1 PT on; LR1 can take at most ~9.6 ms/f of main cuts.
           lr14_ DONE 01:3x (lastride\analysis\lr14_ours_rt_addon.md; ms/f LR1 / LR4 / LR3, LR2 = LR1 +-10 % est.): (1) object
           motion 1.25 / 0.04 / 0.03 (U1 / U1b, gate fired; AA cost, LR4 / LR3 ran AntiAliasing 0 -> LR4->LR1 delta = RT + AA). (2) RT
           capture 1.20 (0.45 us x 2,465 a frame; 41 % in d3d11; NEW fix: short-key lookup before the per-slot GetDesc dynamic test
