@@ -2,8 +2,8 @@
  * Copyright (C) 2026 ArshiaTN
  * SPDX-License-Identifier: MIT
  *
- * Ray Tracing in the Helper's inputs (ray_tracing.hpp) on WARP and the CPU: TowardSun on the CPU against
- * sun_direction.hlsli's TowardSun (0x7A1E0D12's, the in-process rays' sun) on WARP over random ScreenToShadow /
+ * Ray Tracing in the Helper's inputs (ray_tracing.hpp) on the GPU and the CPU: TowardSun on the CPU against
+ * sun_direction.hlsli's TowardSun (0x7A1E0D12's, the in-process rays' sun) on the GPU over random ScreenToShadow /
  * ScreenToWorld rows; ViewCamera's metres against TranslatedWorldToClip on (centimetres + PreViewTranslation). Controls:
  * the direction negated (what TowardSun without its sign test gives in about half the cases), the camera without
  * PreViewTranslation, both caught.
@@ -45,7 +45,7 @@ using warp::ComPtr;
 using Rows = std::array<std::array<float, 4>, 3>;
 constexpr UINT CASES = 64;
 
-// sun_direction.hlsli's TowardSun for each case's six rows (ScreenToShadow 0-2, ScreenToWorld 0-2) on WARP.
+// sun_direction.hlsli's TowardSun for each case's six rows (ScreenToShadow 0-2, ScreenToWorld 0-2) on the GPU.
 std::vector<std::array<float, 4>> GpuTowardSun(const std::filesystem::path& folder, const std::vector<std::array<std::array<float, 4>, 6>>& cases) {
   const std::string source =
       "#include \"sun_direction.hlsli\"\n"
@@ -155,7 +155,7 @@ int wmain(int argc, wchar_t** argv) {
       }
     }
     const bool position = std::abs(camera.position[0] - 1234.56f) < 0.01f && std::abs(camera.position[1] + 654.32f) < 0.01f;
-    std::cout << "TowardSun CPU vs WARP: max error " << sun_error << " (limit 0.0001), control " << control_error
+    std::cout << "TowardSun CPU vs GPU: max error " << sun_error << " (limit 0.0001), control " << control_error
               << "; camera relative error " << camera_error << " (limit 0.0001), control " << camera_control << "; position "
               << camera.position[0] << " " << camera.position[1] << " " << camera.position[2] << "\n";
     if (!(sun_error <= 1e-4f) || !(camera_error <= 1e-4f) || !position) throw std::runtime_error("the helper's inputs differ");

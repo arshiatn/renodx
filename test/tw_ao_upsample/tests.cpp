@@ -1,5 +1,5 @@
 // twattila/ao_upsample.hlsli's AoUpsample (the half-resolution AO brought up to the game's size: Attila / Thrones / Rome II
-// bitmask_ssao, WH1 / WH2 / WH3 line sweep, Shogun 2, Pharaoh / Troy ssao01), on WARP: a probe pixel shader with this
+// bitmask_ssao, WH1 / WH2 / WH3 line sweep, Shogun 2, Pharaoh / Troy ssao01), on the GPU: a probe pixel shader with this
 // tree's ao_upsample.hlsli and the upsample as it was (its 3 x 3 around floor(pixel / scale)). Every writer's result texel
 // stands for its block's top-left pixel (texel x scale).
 // 1. A ramp across x (and one across y) at one distance, scale 2 and 4: the upsampled picture's shift against the ramp
@@ -21,6 +21,8 @@
 #include <cstring>
 #include <string>
 #include <vector>
+
+#include "../tw_device.hpp"
 
 using Microsoft::WRL::ComPtr;
 
@@ -85,7 +87,7 @@ static ComPtr<ID3D11ShaderResourceView> Texture(const void* data, int width, int
 
 int main(int argc, char** argv) {
   if (argc < 2) return 2;
-  if (FAILED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, &device, nullptr, &context))) return 1;
+  if (FAILED(D3D11CreateDevice(tw_test::Adapter().Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, &device, nullptr, &context))) return 1;
   // Named as if beside ao_upsample.hlsli: the standard include handler resolves it from there.
   const std::string source_name = std::string(argv[1]) + "/src/games/twattila/ao_probe.hlsl";
   ComPtr<ID3DBlob> ps_blob, vs_blob, errors;
