@@ -817,7 +817,9 @@ int main(int argc, char** argv) {
   TestShadowCascades(exe);
   TestDeadUnits(exe);
   const D3D_FEATURE_LEVEL level = D3D_FEATURE_LEVEL_11_0;
-  if (FAILED(D3D11CreateDevice(tw_test::Adapter().Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, &level, 1, D3D11_SDK_VERSION, &device, nullptr, &context))) {
+  // WARP until the GPU run is proven (R-607 G3): TestDeadUnits has not compiled since dead_units.hpp went through Detours
+  // (255a1db44: no TEST_SIZE / SPRITE_JUMP / BACK_JUMP / WriteJump), so the captures never ran on the RTX 5090.
+  if (FAILED(D3D11CreateDevice(tw_test::Adapter(/*warp=*/true).Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, &level, 1, D3D11_SDK_VERSION, &device, nullptr, &context))) {
     std::printf("no device\n");
     return 1;
   }

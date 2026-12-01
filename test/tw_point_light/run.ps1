@@ -1,9 +1,10 @@
 # PT DI step 4a W1 (tests.cpp): src/games/twattila/tw_point_light.hlsli against Attila's 40 point-light shaders' own
-# DXBC on the GPU (fxc, D3D11) and on D3D12 (dxc). amd64.
+# DXBC on WARP (fxc, D3D11) and on D3D12 WARP (dxc). amd64.
 # -Bin: the folder of dxcompiler.dll and dxil.dll and of cmd_Decompiler-1.3.16 (the repository's bin; a worktree
 # without one: the main checkout's). -Cso: the dump's cso folder (default: Attila's under -Bin).
-# The run holds a shared ticket of tools/tw's GPU lock (-Lock: another lock file; '' = the default gpu_job.lock). -Warp
-# (or RENODX_TW_TEST_WARP=1): on WARP (CPU), no lock. -NoLock: the caller already holds the GPU lock.
+# tests.cpp pins WARP (the reason at its device line); the run still holds a shared ticket of tools/tw's GPU lock (-Lock:
+# another lock file; '' = the default gpu_job.lock), which keeps its CPU load off exclusive GPU jobs. -Warp (or
+# RENODX_TW_TEST_WARP=1): no lock. -NoLock: the caller already holds the GPU lock.
 param([string]$Bin = '', [string]$Cso = '', [string]$Lock = '', [switch]$Warp, [switch]$NoLock)
 $ErrorActionPreference = 'Stop'
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path

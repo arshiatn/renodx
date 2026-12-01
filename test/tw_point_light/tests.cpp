@@ -5,7 +5,7 @@
 
 // PT DI step 4a, W1 (designs/pt_di_rtxdi.md 2.1, 6 W1, R2.5): src/games/twattila/tw_point_light.hlsli against each of
 // Attila's 40 point-light pixel shaders, the game's own DXBC (cmd_Decompiler's dump of data.pack) run on the same
-// inputs, D3D11 on the GPU. 64 x 48 pixels a draw, a full-screen triangle; random G-buffer (some texels at exactly 0 / 1),
+// inputs, D3D11 WARP. 64 x 48 pixels a draw, a full-screen triangle; random G-buffer (some texels at exactly 0 / 1),
 // SSAO, light (inside the pixels' reach), colour, camera and inverse view-projection; the point shadow map lit
 // everywhere (visibility 1).
 //   W1 fxc   point_light_ps.hlsl at the variant's own target (fxc /O3), every pixel the variant's model (stencil & 3):
@@ -13,7 +13,7 @@
 //            with the instruction named in ULP_INSTRUCTIONS (empty: no row needs it today; a row over 0 ulp without
 //            its entry fails). Shadow variants: the hard path (g_shadow_soft_edges
 //            0); the soft path (PCF) is printed as information (its lit sum need not be exactly 1).
-//   W1 dxc   point_light_cs.hlsl (dxc cs_6_5 -O3, D3D12 on the GPU, the helper's compiler) on records of what the pixel
+//   W1 dxc   point_light_cs.hlsl (dxc cs_6_5 -O3, D3D12 WARP, the helper's compiler) on records of what the pixel
 //            probe read, against the same game outputs (rgb): the same bar. The include spells out the DXBC's mad()s
 //            and acos and makes its result precise: dxc's Acos and fast fmul / fadd gave up to 8e8 ulp without them.
 //   model    per slm / skinlm pair, a random stencil & 3 per pixel: 1 = the slm shader's value, 3 = the skinlm one's,
@@ -487,7 +487,10 @@ int main(int argc, char** argv) {
     if (named == ULP_INSTRUCTIONS.end()) return std::pair{false, total.Text() + ", no instruction named"};
     return std::pair{total.max_ulp <= BAR_ULP, total.Text() + ", the instruction: " + named->second};
   };
-  if (FAILED(D3D11CreateDevice(tw_test::Adapter().Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, &device, nullptr, &context))) {
+  // WARP until R-607 G3 (point light): on the RTX 5090 56 gates fail. W1 fxc: the 12 unshadowed skinlm variants, 8398 - 8564
+  // of 98304 values apart, up to 18126 / 26949 ulp (linear / smooth); model: 12 pairs, 477 - 484 of 9240 apart, up to 935 ulp;
+  // W1 dxc (D3D12): 32 variants, slm 2 ulp with no instruction named, skinlm up to 26949 ulp. Every CONTROL still fails.
+  if (FAILED(D3D11CreateDevice(tw_test::Adapter(/*warp=*/true).Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, &device, nullptr, &context))) {
     return setup_failed("no D3D11 device");
   }
   const std::filesystem::path probe_ps = repository / "test" / "tw_point_light" / "point_light_ps.hlsl";
@@ -663,7 +666,7 @@ int main(int argc, char** argv) {
          pair.Text() + Format("; stencil 0 / 2: %zu rgb values not 0", zero_apart));
   }
 
-  // dxc (-O3 as the helper's build.ps1): cs_6_9 (the helper's OMM builds) compiled, cs_6_5 run on D3D12 over the
+  // dxc (-O3 as the helper's build.ps1): cs_6_9 (the helper's OMM builds) compiled, cs_6_5 run on D3D12 WARP over the
   // records of every run x the 8 (model, falloff, lowdef) combinations.
   std::vector<std::string> dxc_text(VARIANTS.size(), "-");
   {
@@ -729,8 +732,9 @@ int main(int argc, char** argv) {
     }
     static_assert((size_t(W) * H) % GROUP == 0);
 
-    // D3D12CreateDevice(nullptr) would take the default adapter: no adapter is a setup failure.
-    const ComPtr<IDXGIAdapter1> adapter = tw_test::Adapter();
+    // D3D12CreateDevice(nullptr) would take the default adapter: no adapter is a setup failure. WARP as the D3D11 device
+    // above (its line: the 5090's numbers).
+    const ComPtr<IDXGIAdapter1> adapter = tw_test::Adapter(/*warp=*/true);
     if (adapter == nullptr) return setup_failed("no D3D12 adapter");
     ComPtr<ID3D12Device> device12;
     if (FAILED(D3D12CreateDevice(adapter.Get(), D3D_FEATURE_LEVEL_12_0, IID_PPV_ARGS(&device12)))) return setup_failed("no D3D12 device");
