@@ -16,7 +16,7 @@
 //    5192C0BA through the outside-view geometry shader with RT_COLOUR (each kept corner its world and UV); CONTROLs.
 // 2d. The sails: the capture (rt_capture_sail) against 18CE6F5A, their shadow pass F4B04EF3 through RT_WORLD; CONTROLs.
 // 3. VFX Brightness (src/games/twtroy/vfx_brightness.hpp's Patch) on the game's particle pixel shaders 563BA3E8 and 9C8987DD:
-//    the patched program is the game's plus dcl_constantbuffer cb7 and one mad (disassembly), WARP takes it, and drawn over a
+//    the patched program is the game's plus dcl_constantbuffer cb7 and one mad (disassembly), the device takes it, and drawn over a
 //    grid of random interpolants, emitters, textures and constants it gives the game's bits with cb7 unbound and with cb7.x 0
 //    (the slider at 1); CONTROL cb7.x 1 (the slider at 2) differs.
 #include <windows.h>

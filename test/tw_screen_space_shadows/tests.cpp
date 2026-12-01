@@ -108,9 +108,7 @@ extern "C" __declspec(dllexport) void ReShadeLogMessage(void*, int, const char* 
 static ComPtr<ID3D11Device> device;
 static ComPtr<ID3D11DeviceContext> context;
 
-// WARP until R-607-F5 (the cases; --time on the GPU): on the 5090 Bend's double-written pixels pick other writers between
-// the tiers' penumbras (case 13: 1-5 pixels apart of 57600-231401, A/A 3 4 5 5 1 1 / 3 4 4 3 1; WARP 0) and against
-// the steps' today's (case 11: 1-2 apart, also 3 once on WARP x86, case 1). A GPU bar needs a same-tier A/A first.
+// WARP until R-621 (the cases; --time on the GPU): on the 5090 Bend's double-written pixels pick other writers (1-5 apart).
 static void MakeDevice(bool warp = true) {
   sss::internal::runtime.objects = {};
   device.Reset();

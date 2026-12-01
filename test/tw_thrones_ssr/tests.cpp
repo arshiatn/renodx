@@ -370,8 +370,7 @@ int main(int argc, char** argv) {
   const std::string reference_folder = (argc > 8 && std::string(argv[8]) != "-") ? argv[8] : "";
   const std::string today_folder = (argc > 9) ? argv[9] : "";
   const D3D_FEATURE_LEVEL level = D3D_FEATURE_LEVEL_11_0;
-  // WARP until R-607-F1: on the 5090 ssr00-05 at 100% are not the game's bits (A: ssr00 1301 / 30720 pixels differ,
-  // ssr01 2867, ssr03 766, ssr02 / 04 / 05 10; half those at g_buffers_scale 0.5); WARP gives 0 (wg4_ 12-01).
+  // WARP until R-617: on the 5090 ssr00-05 at 100% are not the game's bits (ssr00 1301 / 30720 pixels); WARP gives 0.
   if (FAILED(D3D11CreateDevice(tw_test::Adapter(/*warp=*/true).Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, &level, 1, D3D11_SDK_VERSION, device.GetAddressOf(), nullptr,
                                context.GetAddressOf()))) {
     std::printf("FAIL: no device\n");

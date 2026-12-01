@@ -982,10 +982,10 @@ int main(int argc, char** argv) {
   // 1.5005 m, so every neighbour's sample lies past this receiver's FirstRange. Fixed: the even texels 0. CONTROL
   // (CONTROL_TARGET_PAST_RANGE): lit by their neighbours'.
   // X11: rt_path.hlsli StoredHalf of k + 0.75 ULP through a typed R16_FLOAT store reads back as the nearest half (k + 1);
-  // CONTROL f32tof16 (toward zero, as the 5090's typed store: pdi5_'s f16store) reads back k. WARP's own typed store of
-  // the float: reported only.
+  // CONTROL f32tof16 (toward zero, as the 5090's typed store: pdi5_'s f16store) reads back k. The device's own typed store
+  // of the float: reported only.
   // X12 (rt_trace's TMin <= TMax, no LeafHit with near >= far) has no case here: its sheet / leaf paths need the trace's
-  // records, leaf instances and Light Through Leaves, and a ray with TMin > TMax is undefined, not a value WARP would
+  // records, leaf instances and Light Through Leaves, and a ray with TMin > TMax is undefined, not a value the device would
   // show. It is an exact-limit guard (the same rays in any frame without a hit past 9,999.99 m): the GPU job list's
   // all_modes_check byte compare covers it.
   {
@@ -1178,7 +1178,7 @@ int main(int argc, char** argv) {
         raw_nearest += (stored == static_cast<uint16_t>(lower[index] + 1u)) ? 1 : 0;
         raw_low += (stored == lower[index]) ? 1 : 0;
       }
-      std::printf("X11 f16 stores of k + 0.75 ULP (%zu values): StoredHalf -> k + 1 at %zu; CONTROL f32tof16 -> k at %zu; WARP's typed store of "
+      std::printf("X11 f16 stores of k + 0.75 ULP (%zu values): StoredHalf -> k + 1 at %zu; CONTROL f32tof16 -> k at %zu; the device's typed store of "
                   "the float (info): k + 1 at %zu, k at %zu\n", values.size(), nearest_ok, truncated_low, raw_nearest, raw_low);
       const bool holds = nearest_ok == values.size();
       const bool control_fails = truncated_low == values.size();

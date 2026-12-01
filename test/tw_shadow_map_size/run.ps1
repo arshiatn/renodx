@@ -1,11 +1,13 @@
 # Warhammer III's Shadow Map Size on the GPU (tests.cpp). The addon is 64-bit only. Needs the addon built (its three shaders'
 # .cso under build\twwarhammer3.include\embed) and the game's shader dump (bin\cmd_Decompiler-1.3.16\dump_shader_twwarhammer3_pack\cso,
-# not in the repository): without the dump the test cannot compare against the game's bytes and fails.
+# not in the repository; -Dumps: another folder of it): without the dump the test cannot compare against the game's bytes
+# and fails.
 # -Lock: a shared ticket of tools/tw's GPU lock while the exe runs (another lock file; '' = the default gpu_job.lock ticket). -Warp
 # (or RENODX_TW_TEST_WARP=1): on WARP (CPU), no lock. -NoLock: the caller already holds the GPU lock.
-param([string]$Lock = '', [switch]$Warp, [switch]$NoLock)
+param([string]$Lock = '', [switch]$Warp, [switch]$NoLock, [string]$Dumps = '')
 $ErrorActionPreference = 'Stop'
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
+if ($Dumps -eq '') { $Dumps = Join-Path $repairRoot 'bin\cmd_Decompiler-1.3.16\dump_shader_twwarhammer3_pack\cso' }
 $testRoot = Join-Path $repairRoot 'test\tw_shadow_map_size'
 $vsRoot = & 'C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe' -products '*' -latest -property installationPath
 & (Join-Path $vsRoot 'Common7\Tools\Launch-VsDevShell.ps1') -Arch amd64 -HostArch amd64 -SkipAutomaticLocation
@@ -30,7 +32,7 @@ if ($Warp) {
   "No $lockModule`: the GPU run without the lock."
 }
 try {
-  & (Join-Path $testBuild 'shadow_map_size.exe') (Join-Path $repairRoot 'build\twwarhammer3.include\embed') 'D:\Dev\renodx\bin\cmd_Decompiler-1.3.16\dump_shader_twwarhammer3_pack\cso'
+  & (Join-Path $testBuild 'shadow_map_size.exe') (Join-Path $repairRoot 'build\twwarhammer3.include\embed') $Dumps
   if ($LASTEXITCODE -ne 0) { throw 'Shadow map size test failed' }
 } finally {
   if ($record) { Exit-GpuLock -Record $record -Lock $Lock }

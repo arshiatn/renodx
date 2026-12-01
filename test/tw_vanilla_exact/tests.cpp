@@ -1115,9 +1115,7 @@ static std::string Number(double value) {
 
 int main(int argc, char** argv) {
   REQUIRE(argc >= 2);
-  // WARP until R-607-F6: on the 5090 RyseSrgb upscale00_0xCD8548F6 FAILs (0.0011 apart; WARP 1.2e-07, EXACT) and Ryse
-  // video00 / video01's controls are not caught (WARP catches them); the mutants' compiles also took over 6 min for Ryse
-  // dof00_0x910E0E0C alone (2 cores, the GPU idle). wg4_ 12-01.
+  // WARP until R-622: on the 5090 RyseSrgb upscale00_0xCD8548F6 FAILs and Ryse video00 / 01's controls are not caught.
   REQUIRE(SUCCEEDED(D3D11CreateDevice(tw_test::Adapter(/*warp=*/true).Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, &device, nullptr, &context)));
   D3D11_FEATURE_DATA_D3D11_OPTIONS3 options3 = {};
   layer_output = SUCCEEDED(device->CheckFeatureSupport(D3D11_FEATURE_D3D11_OPTIONS3, &options3, sizeof(options3)))

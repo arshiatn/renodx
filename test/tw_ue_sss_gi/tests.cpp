@@ -692,8 +692,7 @@ static void TestContactShadows(const char* dumped_path) {
 #endif
 
 int main(int argc, char** argv) {
-  // WARP until R-607-F4: on the 5090 Bend occludes 110 of 218 shadowed ground pixels (Rome's and Tales' shaders; WARP
-  // 218 of 218): the bar (85%) is not a race's, so the half missing shadow is a finding, not noise (wg4_ 12-01).
+  // WARP until R-620: on the 5090 Bend occludes 110 of 218 shadowed ground pixels (WARP 218; the bar 85%).
   REQUIRE(SUCCEEDED(D3D11CreateDevice(tw_test::Adapter(/*warp=*/true).Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, device.GetAddressOf(), nullptr,
                                       context.GetAddressOf())));
   TestBend();
