@@ -1230,6 +1230,27 @@
           offset puts the origin ~2 um above the ground, ray heads down (58 / 67), misses the ground, leaves (61 / 104 within
           1e-5 m of a seam vs null 1-2 / 60). Same family as E7-P ground self-hits; SHIPPED PathRadiance likely leaks at wall
           feet. Prior art: Ray Tracing Gems ch. 6 (Waechter & Binder, self-intersection offset). -> U1 = RefOffset fix.
+        - [x] hcp_ DONE (P cleanup, python -I verify all checks pass, nothing deleted): P 2234 -> 2010 lines (backup
+          scratch\hca_\consolidated\all_plans_before_hcp.md). 30 skipped rows handled (62 old P lines edited; line 207's false
+          [x] R02 install RE-OPENED, H 22219). New R-568..R-592 (12.1 watchdog read-failure test, PerfFix golden runs; 12.2
+          X10 / X20 / REF_BREAK / P1 FSR metre / ContactShade 4K / O-HANG; 12.7 harness leftovers; 12.12 32-bit H1-H11 + battle
+          clock) + 1 rule line (render_mt ON -> OFF driver trap). 259 lines moved verbatim to round_notes\all_plans_history_1201.md
+          (blocks A-E, 0 open boxes, each with a pointer). 28 / 28 old plan files got the ARCHIVED 12-01 header. Memory:
+          project_render_mt / project_roadmap / project_rome2_batch / project_tw_round -> memory\_archive\ (open items already in
+          P). Verify: R-001..R-592 once each, A-01..A-63 present, id_map 816 / 816 destinations exist. [ ] Not settled: old
+          'DONE 12-01 (proof col.):' prefixes in still-open text (old P 115-118, 156, 228, 560-569, 1164, 1554-1555), line 247
+          'then V1; V2 copies B2' meaning, the D track (D2 -> T1b -> P1 -> G1) has no result line, R-555 per-item -> the
+          done-check round. Delete offers kept: g11_ test, nsr_, g19_, Temp addon-cef401 (~2.2 GB), dis.py readers.
+        - [x] hcq_ DONE (A-01..A-63 vs commits + two answer sheets the audit missed: decisions_for_atn.md 11-22 19:3x and
+          atn_questions_1125.md rows 1-36): DONE 5 (A-03 / 17 / 24 / 32 / 54), ANSWERED 16, PARTLY 22, STILL OPEN 20. Folded
+          into P section 10 (add) lossless (r644: 'Was:' keeps the old text; PARTLY = 'NOW ASK' reworded; ANSWERED rows with a
+          task keep '[ ] task stays'). A-32 = GT-VBAO / GT-VBGI Auto Thickness ON (dfa 10), NOT the SSS one (never, 11-25).
+          Same script: R-042 / R-118 / R-200 / R-383 / R-466 marked FIX BUILT (not merged), R-382 closed NOT A BUG, R-148 closed,
+          R-145 -> R-593; new R-593 U1 RefOffset fix, R-594 rt_fog point 7 fix, R-595 k_stream in NO_MASKS metas, R-596 Tales
+          2nd mask factor, R-597 keys / finals / merges of all unmerged 12-01 branches, R-598 tonight's bench checks.
+        - [~] bf6_ GPU job STARTED 12-01 by the coordinator (bf6_job.ps1 read first: own-folder helpers only, Enter-GpuLock
+          -Busy / finally Exit; 117 runs at 4K, ~55 GPU min, <= 15 GB D:\RenoDX_refs\bf6_; Nsight arms NOT in it) -> read
+          summary.txt: T / A / F all PASSED / DONE, longest answer < 25 ms (base ~52-60), HARNESS_DUMP 0 CHANGED.
 ## Working with ATN
 - Very short answers, short code comments. Deliver changed files as a zip in `C:\Users\arshi\Downloads` (game folder
   at the zip root). Never push upstream. ATN tests in game and sends `ReShade.log` (next to `Ryse.exe`).
