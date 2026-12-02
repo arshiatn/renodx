@@ -114,6 +114,8 @@ using Float3 = std::array<float, 3>;
 using Float4 = std::array<float, 4>;
 
 static int failures = 0;
+// Draws whose tile has no varying row (Draw's control then expects no shifted difference): logged once, at the end.
+static int row_constant_draws = 0;
 #define CHECK(x) do { if (!(x)) { std::printf("FAIL line %d: %s\n", __LINE__, #x); ++failures; } } while (false)
 #define REQUIRE(x) do { if (!(x)) { std::printf("FAIL line %d: %s\n", __LINE__, #x); std::exit(1); } } while (false)
 
@@ -304,14 +306,24 @@ static std::vector<Float4> Draw(const Shader& shader, const Bindings& bindings, 
       view->GetResource(&resource);
       ComPtr<ID3D11Texture2D> chart;
       D3D11_TEXTURE2D_DESC chart_desc = {};
-      if (SUCCEEDED(resource.As(&chart))) chart->GetDesc(&chart_desc);
+      if (SUCCEEDED(resource.As(&chart))) {
+        chart->GetDesc(&chart_desc);
+      }
       if (chart_desc.Width == WIDTH && chart_desc.Height == HEIGHT) {
+        // Another format would drop the copies below and tile the previous chart, uniformly: no tile check sees that.
+        REQUIRE(chart_desc.Format == DXGI_FORMAT_R32G32B32A32_FLOAT);
         const auto [tiled, first_use] = tiled_inputs.try_emplace(view, tiled_inputs.size());
-        if (tiled->second == screen.inputs.size()) screen.inputs.push_back(tw_test::MakeScreenTarget(device.Get()));
+        if (tiled->second == screen.inputs.size()) {
+          screen.inputs.push_back(tw_test::MakeScreenTarget(device.Get()));
+        }
         const tw_test::ScreenTarget& input = screen.inputs[tiled->second];
         if (first_use) {
-          // Bit-exact copies, each between two resources (copies within one texture left a rare draw with 340 pixels off
-          // its first tile, 1 in ~140k): the chart along the strip, then the strip down the input.
+          // Bit-exact copies, each between two resources: D3D11's CopySubresourceRegion needs source and destination
+          // to be different subresources, so the old doubling within one texture was invalid usage (undefined), not a
+          // race. Keep the strip. (A rare draw with ~350 pixels off its first tile is still seen once in a while with
+          // the strip, z5f_ 12-02: its cause is open.) The chart along the strip, then the
+          // strip down the input; whole tiles only (a partial last copy would fall off the screen and be dropped).
+          static_assert(tw_test::SCREEN_WIDTH % WIDTH == 0 && tw_test::SCREEN_HEIGHT % HEIGHT == 0);
           for (UINT x = 0; x < tw_test::SCREEN_WIDTH; x += WIDTH) {
             context->CopySubresourceRegion(screen.strip.Get(), 0, x, 0, 0, chart.Get(), 0, nullptr);
           }
@@ -340,6 +352,9 @@ static std::vector<Float4> Draw(const Shader& shader, const Bindings& bindings, 
     rows_vary = std::memcmp(&tile.texels[i], &tile.texels[i - (i % WIDTH)], sizeof(Float4)) != 0;
   }
   CHECK(tile.check.mismatches == 0 && (tile.check.shifted > 0) == rows_vary);
+  if (!rows_vary) {
+    ++row_constant_draws;
+  }
   return std::move(tile.texels);
 }
 
@@ -587,13 +602,23 @@ static Bindings AttilaHdrToScreen(const std::vector<Float4>& frame, bool identit
   b.views["gbuffer_channel_4_texture_ms"] = screen.grey_multisampled;
   b.views["s_fog_of_war_mask"] = Texture2D(1, 1, {Float4{1.f, 1.f, 1.f, 1.f}});
   // The Distortion-on variants' (t02, t04, t06, t08) zero offset: 127 / 255 is their -0.498039216 to the bit (0 moved the
-  // frame read by 1 % of the screen: at 4K a shift across the tiles).
+  // frame read by 1 % of the screen: at 4K a shift across the tiles). So part 1 no longer tests a non-zero distortion
+  // offset: t02 draws as t01 and t06 as t05, bit for bit.
   b.views["distortion_sampler"] =
       Texture2D(WIDTH, HEIGHT, std::vector<Float4>(WIDTH * HEIGHT, Float4{127.f / 255.f, 127.f / 255.f, 0.f, 0.f}));
   b.words["g_screen_size"] = ScreenSize();
   b.words["g_viewport_dimensions"] = ScreenSize();
   b.words["g_render_target_dimensions"] = ScreenSize();
   b.words["inv_view_projection"] = Identity4x4();
+  // The Depth of Field variants' (t03, t04, t07, t08) blur on the pixel itself: 25 taps at no offset (a 4K tile check
+  // takes no spatial read), the depth finite (unbound, inv_projection made 0 / 0: every pixel black).
+  b.words["inv_projection"] = Identity4x4();
+  Words taps;
+  for (int tap = 0; tap < 25; ++tap) {
+    taps.insert(taps.end(), {0u, 0u, std::bit_cast<uint32_t>(1.f), 0u});
+  }
+  b.words["sample_data_5x5"] = taps;
+  b.words["blur_kernel_scale"] = F({1.f});
   b.words["colour_matrix"] = identity_grade ? Identity4x4() : GradeMatrix();
   b.words["g_brightness"] = F({1.f});
   b.words["g_gamma_output"] = F({2.f});
@@ -783,6 +808,13 @@ struct Pair {
 static int CompareBits(const char* name, const Pair& pair, const Bindings& bindings) {
   const auto a = Draw(pair.before, bindings);
   const auto b = Draw(pair.after, bindings);
+  // Part 1's chart varies along every row: one value everywhere compares nothing (Draw's control accepts it).
+  const bool varies =
+      std::ranges::any_of(a, [&a](const Float4& texel) { return std::memcmp(&texel, &a[0], sizeof(Float4)) != 0; });
+  if (!varies) {
+    std::printf("  %s: one value everywhere (%.9g %.9g %.9g %.9g)\n", name, a[0][0], a[0][1], a[0][2], a[0][3]);
+  }
+  CHECK(varies);
   int different = 0;
   for (size_t i = 0; i < a.size(); ++i) {
     if (std::memcmp(&a[i], &b[i], sizeof(Float4)) != 0) {
@@ -2480,6 +2512,7 @@ int main(int argc, char** argv) {
          Wh3GammaBindings(Scene(PatternColumns(), -6.f, 0.4f, 1.f))},
     });
   }
+  std::printf("row-constant draws (tile control expects none shifted): %d\n", row_constant_draws);
   std::printf(failures == 0 ? "PASS\n" : "FAILED (%d)\n", failures);
   return failures == 0 ? 0 : 1;
 }

@@ -4,7 +4,9 @@
 // Total War: ATTILA and Warhammer III: copy of Musa's customtest35 (2026-11-12), only this include's path changed, the
 // SM3 forms below (RUSE's DX9 shaders: no bit casts, no bitwise operations on bools), pixels at or under black: black,
 // the target fit's room toward black never under 0 (custom_psychotm_test35; Musa's assumes an interior mean) and a cone
-// under 0 kept at 0 by Contrast / Flare as a zero cone is (custom_psycho35_ApplyAnchoredTonalGrading).
+// under 0 kept at 0 by Contrast / Flare as a zero cone is (custom_psycho35_ApplyAnchoredTonalGrading), and Highlight
+// Contrast's 1 + distance * factor in place of graded + distance * (factor - 1) (the same value without the fp32
+// cancellation; R-644's GPU ramp).
 // Needs renodx.hlsl (shared.h).
 
 /*
@@ -116,7 +118,9 @@ float3 custom_psycho35_ApplyAnchoredTonalGrading(
                                    + renodx::math::DivideSafe(2.f * log(2.f) * (1.f + squared) * weighted_inverse, distance, 0.f);
     const float power = 0.5f * (highlight_contrast - 1.f);
     const float3 factor = pow(1.f + flat_distance, power);
-    const float3 adjusted = graded + distance * (factor - 1.f);
+    // graded is 1 + distance to the bit where distance > 0 (graded - 1 is exact): the same value as Musa's
+    // graded + distance * (factor - 1) without its fp32 cancellation (at Highlight Contrast 0, ~1e-4 per cone, a tint).
+    const float3 adjusted = renodx::math::Select(distance > 0.f, 1.f + distance * factor, graded);
     logarithmic_slope *= renodx::math::DivideSafe(graded, adjusted, 1.f)
                          * (factor + distance * factor * power * flat_derivative / (1.f + flat_distance));
     graded = adjusted;
