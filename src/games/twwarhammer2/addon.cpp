@@ -760,14 +760,16 @@ void BuildRuntimeData() {
     }
     return true;
   };
-  // Ours or autoexposure00_meter_fix in its place only with a row on; off, the game's own bytes (R-642).
+  // Ours or autoexposure00_meter_fix in its place only with a row on; off, the game's own bytes (R-642). No `.code`: mods::shader
+  // builds no replacement of its own, so without a shader from LumaStatsPipeline the game's bytes run.
   static constexpr auto luma_stats_code = [] {
     return tw::modded_auto_exposure::LumaStatsCode(IsModdedAutoExposureEnabled(), auto_exposure_meter_fix > 0.50007844f,
                                                    __0xA50883CE, __autoexposure00_meter_fix);
   };
+  custom_shaders[0xA50883CE].code = {};
   custom_shaders[0xA50883CE].on_replace = [](auto*) { return !luma_stats_code().empty(); };
   custom_shaders[0xA50883CE].get_replacement_pipeline = [](auto* cmd_list) {
-    return tw::modded_auto_exposure::LumaStatsPipeline(cmd_list, luma_stats_code());
+    return tw::modded_auto_exposure::LumaStatsPipeline(cmd_list, luma_stats_code(), __autoexposure00_meter_fix);
   };
   custom_shaders[0xA50883CE].on_draw = [](auto* cmd_list) {
     if (IsModdedAutoExposureEnabled()) {

@@ -30,9 +30,10 @@
 // (the luma statistics with a barrier after the groupshared set) in the game's place; a separate shader, since a skipped
 // barrier in ours would change how the race runs.
 // With both rows off the game's own bytes run (R-642): our recompile of them met another minimum far more often on the
-// 5090 (test/tw_warhammer_shaders part 25). So the luma statistics are a runtime replacement (on_replace: LumaStatsCode not
-// empty), served by get_replacement_pipeline (LumaStatsPipeline): the Total War add-ons keep no pipeline subobjects, so
-// mods::shader can't build that replacement from the game's pipeline itself.
+// 5090 (test/tw_warhammer_shaders part 25). mods::shader gives a hash one runtime replacement, but the luma statistics have
+// two codes (ours and the fix), so both come through get_replacement_pipeline (LumaStatsPipeline) as add-on-owned shaders
+// while on_replace (LumaStatsCode not empty) says a row is on. The hash's own `.code` is cleared in BuildRuntimeData, so
+// mods::shader queues no replacement for it: when LumaStatsPipeline has no shader, nothing is bound and the game's bytes run.
 namespace tw::modded_auto_exposure {
 
 namespace internal {
@@ -44,11 +45,15 @@ struct LumaLastSum {
   bool logged = false;
 };
 static LumaLastSum luma_last_sum;
+struct LumaStatsShader {
+  ID3D11Device* device = nullptr;  // compared only
+  const uint8_t* code = nullptr;
+  // Null after a failed create (logged once): LumaStatsPipeline returns no shader, so the game's bytes run.
+  Microsoft::WRL::ComPtr<ID3D11ComputeShader> shader;
+};
 struct LumaStatsShaders {
   std::shared_mutex mutex;
-  ID3D11Device* device = nullptr;  // its shaders' (compared only)
-  // Each bytecode's shader on `device`; a failed create stays null (logged once): the game's bytes run.
-  std::vector<std::pair<const uint8_t*, Microsoft::WRL::ComPtr<ID3D11ComputeShader>>> shaders;
+  std::vector<LumaStatsShader> shaders;
 };
 static LumaStatsShaders luma_stats_shaders;
 }  // namespace internal
@@ -62,27 +67,36 @@ inline std::span<const uint8_t> LumaStatsCode(bool highlight_protection, bool me
   return {};
 }
 
-// get_replacement_pipeline: `code` (LumaStatsCode's) made on the command list's device once, bound by mods::shader in the
-// game's place for the dispatch.
-inline reshade::api::pipeline LumaStatsPipeline(reshade::api::command_list* cmd_list, std::span<const uint8_t> code) {
+// get_replacement_pipeline: `code` (LumaStatsCode's; `meter_fix_code` names it in the log) made on the command list's
+// device once, bound by mods::shader in the game's place for the dispatch. No code (a row turned off since on_replace) or
+// a failed create: no shader, the game's bytes run.
+inline reshade::api::pipeline LumaStatsPipeline(reshade::api::command_list* cmd_list, std::span<const uint8_t> code,
+                                                std::span<const uint8_t> meter_fix_code) {
+  if (code.empty()) return {0u};
   auto* device = reinterpret_cast<ID3D11Device*>(cmd_list->get_device()->get_native());
   auto& state = internal::luma_stats_shaders;
-  const std::unique_lock lock(state.mutex);
-  if (state.device != device) {
-    state.shaders.clear();
-    state.device = device;
+  const auto is_code_on_device = [&](const internal::LumaStatsShader& entry) {
+    return entry.device == device && entry.code == code.data();
+  };
+  {
+    const std::shared_lock lock(state.mutex);
+    if (auto found = std::ranges::find_if(state.shaders, is_code_on_device); found != state.shaders.end()) {
+      return {reinterpret_cast<uintptr_t>(found->shader.Get())};
+    }
   }
-  auto found = std::ranges::find(state.shaders, code.data(), [](const auto& entry) { return entry.first; });
+  const std::unique_lock lock(state.mutex);
+  auto found = std::ranges::find_if(state.shaders, is_code_on_device);
   if (found == state.shaders.end()) {
+    const char* name = (code.data() == meter_fix_code.data() ? "Exposure Meter Fix" : "Modded Auto Exposure");
     Microsoft::WRL::ComPtr<ID3D11ComputeShader> shader;
     if (SUCCEEDED(device->CreateComputeShader(code.data(), code.size(), nullptr, shader.GetAddressOf()))) {
-      renodx::utils::log::i(std::format("[Total War] First run: the luma statistics' {}-byte replacement.", code.size()));
+      renodx::utils::log::i(std::format("[Total War] First run: the luma statistics' {} ({} bytes).", name, code.size()));
     } else {
-      renodx::utils::log::e("[Total War] Luma statistics: CreateComputeShader failed; the game's light meter stays.");
+      renodx::utils::log::e(std::format("[Total War] Luma statistics: CreateComputeShader failed for the {}; the game's light meter stays.", name));
     }
-    found = state.shaders.emplace(state.shaders.end(), code.data(), std::move(shader));
+    found = state.shaders.insert(state.shaders.end(), internal::LumaStatsShader{.device = device, .code = code.data(), .shader = std::move(shader)});
   }
-  return {reinterpret_cast<uintptr_t>(found->second.Get())};
+  return {reinterpret_cast<uintptr_t>(found->shader.Get())};
 }
 
 // At the game's clear (row on): last frame's sum (bytes 8 - 11 of the statistics at u0) copied out.
@@ -151,10 +165,7 @@ inline void OnDestroyDevice(reshade::api::device* device) {
   }
   auto& state = internal::luma_stats_shaders;
   const std::unique_lock lock(state.mutex);
-  if (device == nullptr || state.device == native_device) {
-    state.shaders.clear();
-    state.device = nullptr;
-  }
+  std::erase_if(state.shaders, [&](const internal::LumaStatsShader& entry) { return device == nullptr || entry.device == native_device; });
 }
 
 }  // namespace tw::modded_auto_exposure

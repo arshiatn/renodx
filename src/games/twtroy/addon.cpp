@@ -448,7 +448,7 @@ void BuildRuntimeData() {
       .crc32 = 0xF9B80B32,
       .on_replace = [](auto*) { return !luma_stats_code().empty(); },
       .get_replacement_pipeline = [](auto* cmd_list) {
-        return tw::modded_auto_exposure::LumaStatsPipeline(cmd_list, luma_stats_code());
+        return tw::modded_auto_exposure::LumaStatsPipeline(cmd_list, luma_stats_code(), __autoexposure00_meter_fix);
       },
   };
 
