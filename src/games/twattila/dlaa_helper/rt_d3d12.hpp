@@ -3042,9 +3042,10 @@ class RtScene12 {
 
   // The player's "play" (main.cpp): LoadPlayback, then each request (`before_trace` before each trace) with its inputs as
   // recorded, complete.txt into `dump` (with RENODX_TW_PLAY_OUTPUTS its outputs and each trace's digest too, as the recorder
-  // writes them). False: `report` says why.
+  // writes them). `shift_frames` (RENODX_TW_PLAY_FRAME_OFFSET: main.cpp's, the resident's snapshot and reset, rt_serve.h)
+  // moves the loaded scene's frame fields and the GPU's frame stamps `n` frames later. False: `report` says why.
   bool PlayRecording(const std::filesystem::path& recording, const std::filesystem::path& dump, const std::function<void()>& before_trace,
-                     std::string* report) {
+                     const std::function<bool(uint32_t, std::string*)>& shift_frames, std::string* report) {
     // RENODX_TW_PLAY_MICROMAP_LEVEL / RENODX_TW_PLAY_LEAF_MICROMAP_LEVEL=<level> (tests): grass's / leaves' micromaps baked
     // again at that level from the recorded inputs (MicromapRebake), the rest of the recording as it was.
     const auto level = [](const wchar_t* variable) {
@@ -3056,11 +3057,10 @@ class RtScene12 {
     }
     const std::string loaded_report = *report;
     const auto [first_frame, last_frame] = PlaybackFrames();
-    RecordFrames(dump, first_frame, last_frame, false, true);
     // RENODX_TW_PLAY_OUTPUTS=1 (debug): each request's outputs (the last frame's histories too, ~2.5 GB at 4K) and each
     // trace's digest into `dump`; unset, only complete.txt (no judge reads the others, ~3 GB a play at 4K).
     std::array<wchar_t, 16> outputs_value = {};
-    recording_.outputs = GetEnvironmentVariableW(L"RENODX_TW_PLAY_OUTPUTS", outputs_value.data(), static_cast<DWORD>(outputs_value.size())) != 0
+    const bool outputs = GetEnvironmentVariableW(L"RENODX_TW_PLAY_OUTPUTS", outputs_value.data(), static_cast<DWORD>(outputs_value.size())) != 0
                          && _wtoi(outputs_value.data()) != 0;
     // RENODX_TW_PLAY_TRACE_FLAGS / RENODX_TW_PLAY_PATH_FLAGS=<set>[,<clear>] (tests; 0x for hex): every request's rt_flags /
     // rt_path_flags with `clear`'s bits off, then `set`'s on, as the addon's settings would send them (the helper makes
@@ -3089,7 +3089,52 @@ class RtScene12 {
     std::array<wchar_t, 16> hold_value = {};
     const uint32_t hold = static_cast<uint32_t>(std::max(
         (GetEnvironmentVariableW(L"RENODX_TW_PLAY_HOLD", hold_value.data(), static_cast<DWORD>(hold_value.size())) != 0) ? _wtoi(hold_value.data()) : 0, 0));
+    // RENODX_TW_PLAY_FRAME_OFFSET=<n> (U0b's seeds, h0u_spec.md 2): set (0 too), the loaded scene settled, then its frame
+    // fields and the GPU's frame stamps n frames later (`shift_frames`), every request played n frames later (held ones
+    // too) and its files named by the recorded frames. Without the shift the first played frame would find every history
+    // n frames old: a cold start seed 0 does not have. Unset: the frames as recorded, no shift.
+    std::array<wchar_t, 16> offset_value = {};
+    const bool offset_set =
+        GetEnvironmentVariableW(L"RENODX_TW_PLAY_FRAME_OFFSET", offset_value.data(), static_cast<DWORD>(offset_value.size())) != 0;
+    const uint32_t offset = offset_set ? static_cast<uint32_t>(std::wcstoul(offset_value.data(), nullptr, 10)) : 0u;
+    // RENODX_TW_PLAY_HOLD_OUTPUTS=1 (with RENODX_TW_PLAY_OUTPUTS=1): the held frames dumped too, named by the frame after the
+    // last recorded one (<last + k>), the Light Bounce request's outputs alone and no histories (RecordRequest's filter).
+    std::array<wchar_t, 16> hold_outputs_value = {};
+    const bool hold_outputs =
+        GetEnvironmentVariableW(L"RENODX_TW_PLAY_HOLD_OUTPUTS", hold_outputs_value.data(), static_cast<DWORD>(hold_outputs_value.size())) != 0
+        && _wtoi(hold_outputs_value.data()) != 0;
     const uint32_t pass_frames = last_frame - first_frame + 1;
+    // Loops are Nsight's: a later pass would fall inside the held frames' window under held names.
+    if (hold_outputs && (loops > 1 || !outputs)) {
+      *report = std::format("RENODX_TW_PLAY_HOLD_OUTPUTS=1 needs RENODX_TW_PLAY_OUTPUTS=1 and no RENODX_TW_PLAY_LOOPS above 1 (loops {}, outputs {})", loops,
+                            outputs ? 1 : 0);
+      return false;
+    }
+    // The radiance cache's float stamps are exact only below 2^24 (the resident's BelowFrameLimit).
+    if (offset_set && uint64_t{last_frame} + offset + (uint64_t{loops} * pass_frames) + hold >= (uint64_t{1} << 24)) {
+      *report = std::format("frame offset {}: the last played frame {} + {} x {} + {} reaches 2^24", offset, last_frame, loops, pass_frames, hold);
+      return false;
+    }
+    if (offset_set) {
+      // As the resident before its snapshot, but waiting instead of playing loops (they would move the frames): a bake
+      // landing between the snapshot and the reset would be lost or arrive unshifted.
+      std::string settling;
+      for (uint32_t waits = 0; !Settled(&settling); ++waits) {
+        if (waits == SETTLE_LOOPS || !WaitFor(own_value_)) {
+          *report = std::format("frame offset {}: not settled after the load: {}", offset, settling);
+          return false;
+        }
+      }
+      restored_stamps_.emplace();
+      if (!shift_frames(offset, report)) return false;
+    }
+    if (hold_outputs) {
+      RecordFrames(dump, first_frame + offset, last_frame + offset + hold, false, false, offset);
+    } else {
+      RecordFrames(dump, first_frame + offset, last_frame + offset, false, true, offset);
+    }
+    recording_.outputs = outputs;
+    recording_.bounce_only = hold_outputs;
     const size_t last_frame_request = std::ranges::find(playback_.requests, last_frame, [](const PlaybackRequest& request) { return request.header.frame; })
                                       - playback_.requests.begin();
     uint32_t played = 0;
@@ -3107,7 +3152,7 @@ class RtScene12 {
                                  block->rt_flags, recorded_path_flags, block->rt_path_flags);
           }
         };
-        if (!PlayRequest(index, frame_offset, edit, nullptr, before_trace, report)) {
+        if (!PlayRequest(index, frame_offset + offset, edit, nullptr, before_trace, report)) {
           playback_.held_frames = 0;
           *report += std::format(" (pass {})", loop + 1);
           return false;
@@ -3116,8 +3161,10 @@ class RtScene12 {
       }
     }
     playback_.held_frames = 0;
-    *report = std::format("{}; {} requests played ({} passes{}){}: {}", loaded_report, played, loops,
-                          (hold != 0) ? std::format(", the last frame held {} times", hold) : std::string(), flags, FinishRecording());
+    const std::string held_report =
+        (hold != 0 || hold_outputs) ? std::format(", the last frame held {} times{}", hold, hold_outputs ? " (bounce outputs kept)" : "") : std::string();
+    *report = std::format("{}; {} requests played ({} passes{}){}{}: {}", loaded_report, played, loops, held_report, flags,
+                          offset_set ? std::format("; frame offset {}", offset) : std::string(), FinishRecording());
     // A disk stop fails the play (the player's exit 1; FinishRecording wrote no complete.txt).
     return !disk_stopped_;
   }
@@ -3267,7 +3314,8 @@ class RtScene12 {
       *why = "the reset's copies failed";
       return false;
     }
-    if (shift == 0) return true;
+    // The player's report (restored_stamps_ engaged) reads them back at shift 0 too, and writes nothing back then.
+    if (shift == 0 && !restored_stamps_) return true;
     // The stamped buffers' parts read back: the placed state's first 16 bytes and the kept descs, the cache's two pools.
     struct Stamped {
       const char* name;
@@ -3301,12 +3349,45 @@ class RtScene12 {
       return false;
     }
     const auto body = [](std::vector<uint8_t>* payload) { return std::span(*payload).subspan(sizeof(recording::BufferHeader)); };
+    std::span<uint8_t> kept_descs;
     if (placed) {
       uint32_t cpu_descs = 0;  // rt_place's STATE_CPU
       std::memcpy(&cpu_descs, body(&payloads[0]).data() + 12, sizeof(cpu_descs));
-      ShiftPlacedStamps(body(&payloads[1]).subspan(std::min(uint64_t{cpu_descs} * sizeof(D3D12_RAYTRACING_INSTANCE_DESC), descs)), shift);
+      kept_descs = body(&payloads[1]).subspan(std::min(uint64_t{cpu_descs} * sizeof(D3D12_RAYTRACING_INSTANCE_DESC), descs));
     }
+    // The stamps' ranges as the shifts read them (0: none): the radiance's w, the albedo's y, the kept descs' low 24 bits.
+    const auto ranges = [&] {
+      std::array<std::array<uint32_t, 3>, 3> found = {{{UINT32_MAX, 0, 0}, {UINT32_MAX, 0, 0}, {UINT32_MAX, 0, 0}}};
+      const auto add = [&](size_t kind, uint32_t stamp) {
+        if (stamp == 0) return;
+        found[kind] = {std::min(found[kind][0], stamp), std::max(found[kind][1], stamp), found[kind][2] + 1};
+      };
+      for (size_t pool = 0; cached && pool < 2; ++pool) {
+        const std::span<uint8_t> cells = body(&payloads[payloads.size() - 2 + pool]);
+        for (size_t at = (pool == 0) ? 12 : 4; at + sizeof(uint32_t) <= cells.size(); at += (pool == 0) ? 16 : 8) {
+          uint32_t word = 0;
+          std::memcpy(&word, cells.data() + at, sizeof(word));
+          if (pool == 0) {
+            const float stamp = std::bit_cast<float>(word);
+            add(pool, (stamp > 0.f) ? static_cast<uint32_t>(stamp) : 0u);
+          } else {
+            add(pool, word);
+          }
+        }
+      }
+      for (size_t at = 52; at + sizeof(uint32_t) <= kept_descs.size(); at += sizeof(D3D12_RAYTRACING_INSTANCE_DESC)) {
+        uint32_t word = 0;
+        std::memcpy(&word, kept_descs.data() + at, sizeof(word));
+        add(2, word & 0xFFFFFFu);
+      }
+      return std::format("cache radiance stamps {}..{} ({} cells), cache albedo stamps {}..{} ({} cells), placed stamps {}..{} ({} descs)", found[0][0],
+                         found[0][1], found[0][2], found[1][0], found[1][1], found[1][2], found[2][0], found[2][1], found[2][2]);
+    };
+    if (restored_stamps_) *restored_stamps_ = "before the shift: " + ranges();
+    if (shift == 0) return true;
+    if (placed) ShiftPlacedStamps(kept_descs, shift);
     if (cached) ShiftCacheStamps(body(&payloads[payloads.size() - 2]), body(&payloads.back()), shift);
+    if (restored_stamps_) *restored_stamps_ += "; after: " + ranges();
     list = RecorderList();
     bool written = list != nullptr;
     for (size_t index = placed ? 1 : 0; written && index < stamped.size(); ++index) {
@@ -3410,6 +3491,12 @@ class RtScene12 {
 #endif
   }
 
+  // The frame stamps' ranges RestoreResources read back, before and after its shift (the player's report line; engaged by
+  // PlayRecording with RENODX_TW_PLAY_FRAME_OFFSET).
+  [[nodiscard]] std::string RestoredStamps() const { return restored_stamps_.value_or("not read back"); }
+
+  // The most rounds a scene settles in before a snapshot: the resident's loops, the player's GPU waits (Settled).
+  static constexpr uint32_t SETTLE_LOOPS = 5;
   // True: nothing on its way that a snapshot cannot hold (micromap bakes, instanced rows read back, a room growing); else
   // `why` says what.
   bool Settled(std::string* why) {
@@ -11365,7 +11452,8 @@ class RtScene12 {
     uint64_t bytes = 0;
     std::string failed;
     std::unordered_map<std::string, uint64_t> hashes;
-    uint32_t name_shift = 0;  // the played frames' numbers past the recording's (a resident's dump)
+    uint32_t name_shift = 0;  // the played frames' numbers past the recording's (a resident's dump, the player's offset)
+    bool bounce_only = false;  // only the Light Bounce requests' outputs written (RENODX_TW_PLAY_HOLD_OUTPUTS)
   };
   // The last trace's scene for its digest (Record): its CPU's descs, all its TLAS's, whether rt_place wrote them, the
   // smoke's desc, its slot.
@@ -11982,9 +12070,13 @@ class RtScene12 {
         if (input != nullptr) CopyToReadback(list, name, input, COMMON, &inputs);
       }
     }
+    // RENODX_TW_PLAY_HOLD_OUTPUTS' filter: after the index (the bounce file stays _1_bounce) and the list (still submitted, so
+    // the queue's fence values and the played picture stay as with all outputs); the trace's digest is still written.
+    const bool outputs_kept = !recording_.bounce_only || request == 2;
     std::vector<Readback> outputs;
     for (const RecordedResource& resource : RecordedResources()) {
-      if ((resource.written_by & (1u << request)) != 0 && *resource.member && (resource.output || (recording_.histories && frame == recording_.last))) {
+      if (outputs_kept && (resource.written_by & (1u << request)) != 0 && *resource.member
+          && (resource.output || (recording_.histories && frame == recording_.last))) {
         CopyToReadback(list, resource.name, resource.member->Get(), resource.state, &outputs, resource.offset, resource.bytes);
       }
     }
@@ -12020,10 +12112,10 @@ class RtScene12 {
     }
     const uint64_t value = SubmitRecorderList(list);
     QueueRecordingJob(value, [this, stem, frame = named, request, folder = recording_.folder, header = RecordingHeader(named, request), chunks = std::move(chunks),
-                              inputs = std::move(inputs), outputs = std::move(outputs), digest_reads = std::move(digest_reads), descs = std::move(descs),
-                              blas_names = std::move(blas_names), scene = std::move(scene)]() mutable {
+                              inputs = std::move(inputs), outputs_kept, outputs = std::move(outputs), digest_reads = std::move(digest_reads),
+                              descs = std::move(descs), blas_names = std::move(blas_names), scene = std::move(scene)]() mutable {
       if (!chunks.empty() || !inputs.empty()) WriteRecordingFile(folder / ("request_" + stem + ".bin"), header, chunks, &inputs, true);
-      WriteRecordingFile(folder / ("output_" + stem + ".bin"), header, {}, &outputs, false);
+      if (outputs_kept) WriteRecordingFile(folder / ("output_" + stem + ".bin"), header, {}, &outputs, false);
       if (request != 1 || disk_stopped_) {
         digest_reads.clear();
         return;
@@ -12558,6 +12650,7 @@ class RtScene12 {
   // set at Initialize: the static meshes' vertices, their micromap bakes and the cluster sets', by key.
   bool journal_on_ = false;
   bool player_ = false;            // a play-back's scene (PlayRecording)
+  std::optional<std::string> restored_stamps_;  // RestoredStamps (engaged: RestoreResources reads the stamps back for it)
   uint64_t snapshot_waited_ = 0;   // own_value_ when a snapshot last waited for the bakes in flight (0: none)
 #if defined(RENODX_NRD)
   // A play-back's NRD denoisers as recorded (NrdSignals' order; EnsureNrd's denoiser takes its one): their textures' size,

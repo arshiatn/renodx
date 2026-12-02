@@ -647,7 +647,7 @@ class Resident {
  private:
   static constexpr uint64_t SEED_ROOM = uint64_t{1} << 20;
   static constexpr uint32_t DUMP_FRAMES = 64;  // dump's most frames (M10: a store-skipping stem's dumps over 64 frames)
-  static constexpr uint32_t SETTLE_LOOPS = 5;  // Load's most loops before the snapshot
+  static constexpr uint32_t SETTLE_LOOPS = RtScene12::SETTLE_LOOPS;  // Load's most loops before the snapshot
   static constexpr std::array<std::string_view, 9> COMMANDS = {"config", "run", "dump", "trace", "moments", "seed", "light_anim", "status", "stop"};
   // `wide` as UTF-8 (never throws; unpaired surrogates become U+FFFD).
   static std::string Utf8(std::wstring_view wide) {

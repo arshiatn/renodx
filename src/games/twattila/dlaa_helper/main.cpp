@@ -318,6 +318,35 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
                                                                                                .commandQueue = player->Queue()};
                                                    NGFX_FrameBoundary_D3D12(&boundary);
                                                  },
+                                                 // RENODX_TW_PLAY_FRAME_OFFSET: the resident's shift (a host snapshot, its
+                                                 // fallback, then the reset to it `shift` frames later), one log line of
+                                                 // what moved. A reload or a failed copy right after the load fails the play.
+                                                 [&](uint32_t shift, std::string* why) {
+                                                   namespace serve = twattila::dlaa_helper::serve;
+                                                   serve::Snapshot<twattila::dlaa_helper::RtScene12> snapshot;
+                                                   if (!serve::TakeSnapshot(player.get(), false, &snapshot, why)) {
+                                                     *why = std::format("frame offset {}: no snapshot: {}", shift, *why);
+                                                     return false;
+                                                   }
+                                                   if (serve::ResetTo(player.get(), snapshot, shift, why) != serve::ResetResult::DONE) {
+                                                     *why = std::format("frame offset {}: the reset after the load failed: {}", shift, *why);
+                                                     return false;
+                                                   }
+                                                   std::string fields;
+                                                   for (const auto& [name, bytes] : player->FieldSpans()) {
+                                                     if (!serve::Listed(serve::FRAME_FIELDS, name)) continue;
+                                                     fields += std::format("{}{}=", fields.empty() ? "" : " ", name);
+                                                     for (size_t at = 0; at + sizeof(uint32_t) <= bytes.size(); at += sizeof(uint32_t)) {
+                                                       uint32_t frame = 0;
+                                                       std::memcpy(&frame, bytes.data() + at, sizeof(frame));
+                                                       fields += std::format("{}{}", (at == 0) ? "" : ",", frame);
+                                                     }
+                                                   }
+                                                   LogWithTime(std::format("[TW player] frame offset {}: frame fields {}; {}", shift, fields,
+                                                                           player->RestoredStamps())
+                                                                   .c_str());
+                                                   return true;
+                                                 },
                                                  &report);
     if (!played && report.empty()) report = player->Status();
     if (const std::string reports = player->TakeReports(); !reports.empty()) ReShadeLogMessage(nullptr, 0, reports.c_str());
