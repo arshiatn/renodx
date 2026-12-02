@@ -15,8 +15,8 @@
           [ ] U0b: w10k_ 1B finish (scratch\w10k_\STATE.md, exact next command) -> kerr_ review -> 1C guide step -> u0se_ check_guides
           -> kse_ delta 3 -> coord repins -> truth runs -> dry run 0 -> U0b. Texts final: u0c_decisions.md 68f6702a, unified_pt.md bb182484 (v2.10).
           [ ] Cluster memory: nvcl_design.md 677be685 final, fallback C (ATN), builds after helper_ab_1201 merges.
-          [x] SHaRC plays 12-02: d2, d4nr, d4, remake1_d4, refl_gated all PASS, 0 device losses (R-054); [ ] Nsight cost running, then R-695 (noise compare from Friday).
-          [ ] Game batch: scratch\nb_\nb_bench.ps1 -Rows next (14 steps, T3 READY); G-E1 in it unlocks P8 / P9 (next Fable Medium CPU jobs); P7 needs a ContactSplit=1 start.
+          [x] SHaRC plays 12-02: d2, d4nr, d4, remake1_d4, refl_gated all PASS, 0 device losses; Nsight on 3 recordings: no cost difference (R-054 / R-695); [ ] R-695 noise compare + soak + ATN's look (Friday). U0b 1B timing done (GPU ~3 s vs CPU 42-56 s a run); R-143 XeSS had already run 11-27.
+          [x] Game batch 12-02 (R-696): 14 starts clean (G-E1 RMMR ok); [x] Stage B ABBA ran but the split never turned on (PerfFix 7.7.1 -> R-697 / P7); [x] G0 part + soaks (R-698); P8 / P9 wait for Stage B + P7 + the P branch (T4 probe not staged); [ ] ATN: import the S5 WPR task if he wants those captures.
           [x] s2tw_ Shogun 2 test PASS 3c3c0f1dd on s2tw_1202; [ ] review -> merge. RR before / after tone map (O12): ATN looks at Attila's Denoise Before Tone Mapping row first.
           [x] ATN 12-02: Nsight base clock OK; SHaRC straight to 4.
         - [ ] Last ride: key the 16-edit patch g diff (untested), ATN Q1/Q5/Q8, P1 rehearsal, starts after batch 3 (batch 3 DONE 11-30)
