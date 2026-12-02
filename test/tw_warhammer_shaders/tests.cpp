@@ -150,8 +150,8 @@
 //    without its barrier the game's sum; on the GPU, 48 runs each: the game's sums' spread (the race), the add-on's off
 //    (none: the game's bytes) within the game's bar, the fix one sum in every run within 0.02 % of WARP's. CONTROLS: the
 //    fix outside the off bar; without its barrier more than one sum. Pharaoh's last average (c1.x) 0.3 too, on WARP (the
-//    centring path real frames take): ours off and the fix without its barrier the game's sum, and ours on in SDR (HDR 0)
-//    the game's sum (the row is greyed out there); CONTROL: ours on in HDR a different sum.
+//    centring path real frames take): ours off and the fix without its barrier the game's sum; the fix with Modded Auto
+//    Exposure kept on in SDR (HDR 0, the row greyed out) the fix's own sum; CONTROL: in HDR the fix's sum capped (another).
 //    The add-on's off arm is the game's bytes by construction (LumaStatsCode none), so its A/A against the game's is a noise
 //    floor: it fails only if LumaStatsCode changes. That the add-on binds the game's own object with both rows off (the hash
 //    has no `.code`, so mods::shader has no replacement for it) comes from reading mods::shader and ReShade.log, not from here.
@@ -3153,8 +3153,9 @@ static void TestLumaSum(const std::string& root, const std::string& folder, cons
   uint32_t averaged_expected = 0;
   uint32_t averaged_recompile = 0;
   uint32_t averaged_mutant = 0;
-  uint32_t averaged_sdr_on = 0;
-  uint32_t averaged_hdr_on = 0;
+  uint32_t averaged_fix = 0;
+  uint32_t averaged_fix_sdr_on = 0;
+  uint32_t averaged_fix_hdr_on = 0;
   {
     const auto warp_scene = MakeLumaScene();
     expected = sum_of(game, warp_scene);
@@ -3164,16 +3165,18 @@ static void TestLumaSum(const std::string& root, const std::string& folder, cons
     averaged_expected = sum_of(game, warp_scene, AVERAGE);
     averaged_recompile = has_ours ? sum_of(ours, warp_scene, AVERAGE) : averaged_expected;
     averaged_mutant = sum_of(mutant, warp_scene, AVERAGE);
-    averaged_sdr_on = has_ours ? sum_of(ours, warp_scene, AVERAGE, 1.f, 0.f) : averaged_expected;
-    averaged_hdr_on = has_ours ? sum_of(ours, warp_scene, AVERAGE, 1.f, 1.f) : 0;
+    averaged_fix = sum_of(chosen_fix, warp_scene, AVERAGE);
+    averaged_fix_sdr_on = sum_of(chosen_fix, warp_scene, AVERAGE, 1.f, 0.f);
+    averaged_fix_hdr_on = sum_of(chosen_fix, warp_scene, AVERAGE, 1.f, 1.f);
   }
   CHECK(recompile_warp == expected && mutant_warp == expected, "luma: %s (WARP): the game's sum %08X, ours off %08X, the fix without its barrier %08X",
         game_name, expected, recompile_warp, mutant_warp);
-  CHECK(averaged_recompile == averaged_expected && averaged_mutant == averaged_expected && averaged_sdr_on == averaged_expected
-            && (!has_ours || averaged_hdr_on != averaged_expected),
-        "luma: %s (WARP, last average %.1f): the game's sum %08X, ours off %08X, the fix without its barrier %08X, ours on in SDR %08X; CONTROL "
-        "ours on in HDR %08X",
-        game_name, AVERAGE, averaged_expected, averaged_recompile, averaged_mutant, averaged_sdr_on, averaged_hdr_on);
+  // Only Pharaoh's fix (`has_ours`: built from ours) reads Modded Auto Exposure's row.
+  CHECK(averaged_recompile == averaged_expected && averaged_mutant == averaged_expected && averaged_fix_sdr_on == averaged_fix
+            && (!has_ours || averaged_fix_hdr_on != averaged_fix),
+        "luma: %s (WARP, last average %.1f): the game's sum %08X, ours off %08X, the fix without its barrier %08X; the fix %08X, with Modded "
+        "Auto Exposure in SDR %08X; CONTROL in HDR %08X",
+        game_name, AVERAGE, averaged_expected, averaged_recompile, averaged_mutant, averaged_fix, averaged_fix_sdr_on, averaged_fix_hdr_on);
   constexpr int RUNS = LUMA_GPU_RUNS;
   std::vector<uint32_t> game_sums;
   std::vector<uint32_t> addon_off_sums;
@@ -3236,12 +3239,12 @@ static void TestLumaSum(const std::string& root, const std::string& folder, cons
   std::printf("Luma statistics (%s, WARP): the game's sum %08X; ours off %s, the fix without its barrier %s; the fix %08X\n", game_name, expected,
               has_ours ? ((recompile_warp == expected) ? "the same" : "NOT the same") : "(none)", (mutant_warp == expected) ? "the same" : "NOT the same",
               fixed_warp);
-  std::printf("Luma statistics (%s, WARP, last average %.1f): the game's sum %08X; ours off %s, the fix without its barrier %s, ours on in SDR %s; "
-              "CONTROL ours on in HDR %08X (%s)\n",
+  std::printf("Luma statistics (%s, WARP, last average %.1f): the game's sum %08X; ours off %s, the fix without its barrier %s; the fix %08X, with "
+              "Modded Auto Exposure kept on in SDR %s; CONTROL in HDR %08X (%s)\n",
               game_name, AVERAGE, averaged_expected, has_ours ? ((averaged_recompile == averaged_expected) ? "the same" : "NOT the same") : "(none)",
-              (averaged_mutant == averaged_expected) ? "the same" : "NOT the same",
-              has_ours ? ((averaged_sdr_on == averaged_expected) ? "the same" : "NOT the same") : "(none)", averaged_hdr_on,
-              has_ours ? ((averaged_hdr_on != averaged_expected) ? "differs" : "NOT told apart") : "none");
+              (averaged_mutant == averaged_expected) ? "the same" : "NOT the same", averaged_fix,
+              (averaged_fix_sdr_on == averaged_fix) ? "the same" : "NOT the same", averaged_fix_hdr_on,
+              has_ours ? ((averaged_fix_hdr_on != averaged_fix) ? "capped" : "NOT told apart") : "no row");
   std::printf("R-646 A/A (%s, GPU, %d runs each): the game's sums%s (%d of %d not the first's, spread %.2f %% of the lowest); the add-on's off (the game's "
               "bytes, R-642)%s (%d not the first's, spread %.2f %%, within the bar %s)",
               game_name, RUNS, game_spread.list.c_str(), game_spread.differ, RUNS, percent(game_spread), addon_off_spread.list.c_str(), addon_off_spread.differ,
