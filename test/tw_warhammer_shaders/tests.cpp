@@ -149,7 +149,12 @@
 //    R-646: Pharaoh's BAF987B3 and Troy's F9B80B32 (their dumps, the sum alone at u0): on WARP ours off (Pharaoh) and the fix
 //    without its barrier the game's sum; on the GPU, 48 runs each: the game's sums' spread (the race), the add-on's off
 //    (none: the game's bytes) within the game's bar, the fix one sum in every run within 0.02 % of WARP's. CONTROLS: the
-//    fix outside the off bar; without its barrier more than one sum.
+//    fix outside the off bar; without its barrier more than one sum. Pharaoh's last average (c1.x) 0.3 too, on WARP (the
+//    centring path real frames take): ours off and the fix without its barrier the game's sum, and ours on in SDR (HDR 0)
+//    the game's sum (the row is greyed out there); CONTROL: ours on in HDR a different sum.
+//    The add-on's off arm is the game's bytes by construction (LumaStatsCode none), so its A/A against the game's is a noise
+//    floor: it fails only if LumaStatsCode changes. That the add-on binds the game's own object with both rows off (the hash
+//    has no `.code`, so mods::shader has no replacement for it) comes from reading mods::shader and ReShade.log, not from here.
 // 26. GT-VBAO leaves the game's sweep 0C83DB37 and collect 38F6D9B6 out (reader_census_wh1.txt: sweep -> A, collect A -> B,
 //    blur_x E3DA9A8D (A, from depth t0 and B at t1), blur_y 4C1918DA (B, from depth t0 and A at t1); the sun reads B): on
 //    64 x 48 R8 targets (the traced format), ours in blur_x's place (the build's embed/ao_bitmask_blur.cso, as
@@ -2755,7 +2760,8 @@ static void TestRaycast(const std::string& dump) {
 
 // The luma statistics (compute_luma_stats' u1: minimum, maximum, sum) and its bloom source (u0, the game's 512 x 512) of
 // `code` over `scene` (LUMA_WIDTH x LUMA_HEIGHT: a 4K screen), after the game's clear `clear` on `stats` (16 bytes, raw),
-// Modded Auto Exposure's rows in b13 and `last_sum` at t1 (null: unbound), on `device`.
+// Modded Auto Exposure's rows in b13 and `last_sum` at t1 (null: unbound), on `device`. `average_luma`: Pharaoh's
+// g_avg_luma_scene (c1.x; 0: no last average, its stock path); `hdr`: b13's output mode (Pharaoh's cap acts only in HDR).
 constexpr UINT LUMA_WIDTH = 3840;
 constexpr UINT LUMA_HEIGHT = 2160;
 
@@ -2767,7 +2773,8 @@ struct LumaRun {
 // `bloom_source`: Warhammer's (the source at u0, the statistics at u1); Pharaoh's and Troy's write the statistics alone at u0.
 template <typename Injected>
 static LumaRun RunLuma(std::span<const uint8_t> code, std::span<const uint8_t> clear, ID3D11ShaderResourceView* scene, ID3D11Buffer* stats,
-                       ID3D11ShaderResourceView* last_sum, float protection, float stops, bool bloom_source = true) {
+                       ID3D11ShaderResourceView* last_sum, float protection, float stops, bool bloom_source = true, float average_luma = 0.f,
+                       float hdr = 1.f) {
   ComPtr<ID3D11ComputeShader> shader;
   ComPtr<ID3D11ComputeShader> clear_shader;
   if (FAILED(device->CreateComputeShader(code.data(), code.size(), nullptr, shader.GetAddressOf()))
@@ -2789,9 +2796,10 @@ static LumaRun RunLuma(std::span<const uint8_t> code, std::span<const uint8_t> c
     camera[(reg * 4) + 2] = 1.f / static_cast<float>(LUMA_WIDTH);
     camera[(reg * 4) + 3] = 1.f / static_cast<float>(LUMA_HEIGHT);
   }
-  // luma_stats_buffer: black, -, -, white; Pharaoh's g_avg_luma_scene (c1.x) 0: no last average, its stock path.
-  const std::array<float, 8> limits = {0.001f, 0.5f, 0.05f, 64.f};
+  // luma_stats_buffer: black, -, -, white; Pharaoh's g_avg_luma_scene (c1.x).
+  const std::array<float, 8> limits = {0.001f, 0.5f, 0.05f, 64.f, average_luma};
   Injected injected = {};
+  injected.hdr = hdr;
   injected.auto_exposure_highlight_protection = protection;
   injected.auto_exposure_highlight_headroom_stops = stops;
   std::vector<uint8_t> injected_bytes((sizeof(injected) + 15) & ~size_t{15});
@@ -3133,22 +3141,39 @@ static void TestLumaSum(const std::string& root, const std::string& folder, cons
   const std::span<const uint8_t> addon_off = chosen_off.empty() ? std::span<const uint8_t>(game) : chosen_off;
   // WARP: the race runs the same every time there, so these compare programs: ours with its row off and the fix without its
   // barrier are the game's bits (the fix is the game's code + the barrier).
-  const auto sum_of = [&](std::span<const uint8_t> code, const LumaScene& scene) {
-    return RunLuma<Injected>(code, clear, scene.scene.Get(), scene.stats.Get(), nullptr, 0.f, 2.f, false).stats[2];
+  const auto sum_of = [&](std::span<const uint8_t> code, const LumaScene& scene, float average_luma = 0.f, float protection = 0.f, float hdr = 1.f) {
+    return RunLuma<Injected>(code, clear, scene.scene.Get(), scene.stats.Get(), nullptr, protection, 2.f, false, average_luma, hdr).stats[2];
   };
+  // Last frame's average for the centring path (c1.x > 0); Pharaoh's cap at Sensitivity 2: 1.2, under the specks and the sun.
+  constexpr float AVERAGE = 0.3f;
   uint32_t expected = 0;
   uint32_t recompile_warp = 0;
   uint32_t mutant_warp = 0;
   uint32_t fixed_warp = 0;
+  uint32_t averaged_expected = 0;
+  uint32_t averaged_recompile = 0;
+  uint32_t averaged_mutant = 0;
+  uint32_t averaged_sdr_on = 0;
+  uint32_t averaged_hdr_on = 0;
   {
     const auto warp_scene = MakeLumaScene();
     expected = sum_of(game, warp_scene);
     recompile_warp = has_ours ? sum_of(ours, warp_scene) : expected;
     mutant_warp = sum_of(mutant, warp_scene);
     fixed_warp = sum_of(chosen_fix, warp_scene);
+    averaged_expected = sum_of(game, warp_scene, AVERAGE);
+    averaged_recompile = has_ours ? sum_of(ours, warp_scene, AVERAGE) : averaged_expected;
+    averaged_mutant = sum_of(mutant, warp_scene, AVERAGE);
+    averaged_sdr_on = has_ours ? sum_of(ours, warp_scene, AVERAGE, 1.f, 0.f) : averaged_expected;
+    averaged_hdr_on = has_ours ? sum_of(ours, warp_scene, AVERAGE, 1.f, 1.f) : 0;
   }
   CHECK(recompile_warp == expected && mutant_warp == expected, "luma: %s (WARP): the game's sum %08X, ours off %08X, the fix without its barrier %08X",
         game_name, expected, recompile_warp, mutant_warp);
+  CHECK(averaged_recompile == averaged_expected && averaged_mutant == averaged_expected && averaged_sdr_on == averaged_expected
+            && (!has_ours || averaged_hdr_on != averaged_expected),
+        "luma: %s (WARP, last average %.1f): the game's sum %08X, ours off %08X, the fix without its barrier %08X, ours on in SDR %08X; CONTROL "
+        "ours on in HDR %08X",
+        game_name, AVERAGE, averaged_expected, averaged_recompile, averaged_mutant, averaged_sdr_on, averaged_hdr_on);
   constexpr int RUNS = LUMA_GPU_RUNS;
   std::vector<uint32_t> game_sums;
   std::vector<uint32_t> addon_off_sums;
@@ -3211,6 +3236,12 @@ static void TestLumaSum(const std::string& root, const std::string& folder, cons
   std::printf("Luma statistics (%s, WARP): the game's sum %08X; ours off %s, the fix without its barrier %s; the fix %08X\n", game_name, expected,
               has_ours ? ((recompile_warp == expected) ? "the same" : "NOT the same") : "(none)", (mutant_warp == expected) ? "the same" : "NOT the same",
               fixed_warp);
+  std::printf("Luma statistics (%s, WARP, last average %.1f): the game's sum %08X; ours off %s, the fix without its barrier %s, ours on in SDR %s; "
+              "CONTROL ours on in HDR %08X (%s)\n",
+              game_name, AVERAGE, averaged_expected, has_ours ? ((averaged_recompile == averaged_expected) ? "the same" : "NOT the same") : "(none)",
+              (averaged_mutant == averaged_expected) ? "the same" : "NOT the same",
+              has_ours ? ((averaged_sdr_on == averaged_expected) ? "the same" : "NOT the same") : "(none)", averaged_hdr_on,
+              has_ours ? ((averaged_hdr_on != averaged_expected) ? "differs" : "NOT told apart") : "none");
   std::printf("R-646 A/A (%s, GPU, %d runs each): the game's sums%s (%d of %d not the first's, spread %.2f %% of the lowest); the add-on's off (the game's "
               "bytes, R-642)%s (%d not the first's, spread %.2f %%, within the bar %s)",
               game_name, RUNS, game_spread.list.c_str(), game_spread.differ, RUNS, percent(game_spread), addon_off_spread.list.c_str(), addon_off_spread.differ,
