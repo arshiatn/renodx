@@ -10,9 +10,12 @@
 # subtraction as the game's). -NoLock: the caller already holds the GPU lock. -OutDir: where the test exe is built and
 # run (ATN's antivirus-excluded test folder, tools\tw\testbin); else build\.
 param([Parameter(Mandatory = $true)][string]$Dump, [ValidateSet('x86', 'amd64')][string]$Architecture = 'amd64', [string]$Lock = '',
-      [string]$Before = 'df1aff82', [string]$Wh2Dump = '', [string]$OutDir = '', [switch]$Warp, [switch]$NoLock)
-# Warhammer II's dump (part 25's A50883CE): by default the folder next to $Dump with twwarhammer2 for twwarhammer.
+      [string]$Before = 'df1aff82', [string]$Wh2Dump = '', [string]$PharaohDump = '', [string]$TroyDump = '', [string]$OutDir = '',
+      [switch]$Warp, [switch]$NoLock)
+# Warhammer II's, Pharaoh's and Troy's dumps (part 25's A50883CE, BAF987B3, F9B80B32): by default the folders next to $Dump.
 if ($Wh2Dump -eq '') { $Wh2Dump = $Dump -replace 'twwarhammer_pack', 'twwarhammer2_pack' }
+if ($PharaohDump -eq '') { $PharaohDump = $Dump -replace 'twwarhammer_pack', 'twpharaohdynasties_pack' }
+if ($TroyDump -eq '') { $TroyDump = $Dump -replace 'twwarhammer_pack', 'twtroy_pack' }
 $ErrorActionPreference = 'Stop'
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $testRoot = Join-Path $repairRoot 'test\tw_warhammer_shaders'
@@ -57,6 +60,12 @@ $shareStart = $share.IndexOf('constexpr uint32_t SLOT = 12;')
 $shareEnd = $share.IndexOf("// A shader's region read slots", $shareStart)
 if ($shareStart -lt 0 -or $shareEnd -lt 0) { throw 'view_share.hpp changed: update run.ps1' }
 $header += "namespace view_share_patch {`nusing namespace twattila;`n$($share.Substring($shareStart, $shareEnd - $shareStart))`n}  // namespace view_share_patch`n"
+# modded_auto_exposure.hpp's LumaStatsCode (the add-on's luma statistics choice, R-642; part 25), as luma_select.
+$exposure = [IO.File]::ReadAllText((Join-Path $repairRoot 'src\games\twwarhammer2\modded_auto_exposure.hpp')) -replace "`r`n", "`n"
+$selectStart = $exposure.IndexOf('inline std::span<const uint8_t> LumaStatsCode(')
+$selectEnd = $exposure.IndexOf("`n}`n", $selectStart)
+if ($selectStart -lt 0 -or $selectEnd -lt 0) { throw 'modded_auto_exposure.hpp changed: update run.ps1' }
+$header += "namespace luma_select {`n$($exposure.Substring($selectStart, $selectEnd + 2 - $selectStart))`n}  // namespace luma_select`n"
 [IO.File]::WriteAllText((Join-Path $testBuild 'ambient_patch.h'), $header)
 $vsRoot = & 'C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe' -products '*' -latest -property installationPath
 & (Join-Path $vsRoot 'Common7\Tools\Launch-VsDevShell.ps1') -Arch $Architecture -HostArch amd64 -SkipAutomaticLocation
@@ -80,7 +89,7 @@ if ($Warp) {
   "No $lockModule`: the GPU run without the lock."
 }
 try {
-  & (Join-Path $testBuild 'warhammer_shaders.exe') $repairRoot $Dump $Wh2Dump
+  & (Join-Path $testBuild 'warhammer_shaders.exe') $repairRoot $Dump $Wh2Dump $PharaohDump $TroyDump
   if ($LASTEXITCODE -ne 0) { throw 'WH1 shader test failed' }
 } finally {
   if ($record) { Exit-GpuLock -Record $record -Lock $Lock }
