@@ -111,8 +111,13 @@ void main(
   // the metered sum, so fire or a sun disc cannot drag the whole frame dark.
   // saturate/clamp mean a garbage setting value can never destabilise metering.
   // ---------------------------------------------------------------------------
-  // HDR only: the add-on greys the row out in SDR, where a 1 kept from HDR must not act (in the Exposure Meter Fix too).
+  // HDR only: the row is greyed out in SDR, where a 1 kept from HDR must not act. The add-on selects ours only in HDR;
+  // the Exposure Meter Fix runs in SDR too, so it checks. Ours keeps its bytes: any change moves how the race runs.
+#ifdef AUTO_EXPOSURE_METER_FIX
   if (HDR >= 1.f && AutoExposureHighlightProtection > 0.f && g_avg_luma_scene > 0.f)
+#else
+  if (AutoExposureHighlightProtection > 0.f && g_avg_luma_scene > 0.f)
+#endif
   {
     float protection = saturate(AutoExposureHighlightProtection);
     float headroom_stops = clamp(AutoExposureHighlightHeadroomStops, 0.f, 16.f);
