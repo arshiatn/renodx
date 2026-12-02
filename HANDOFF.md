@@ -12,7 +12,7 @@
 ## Current round (11-30 last ride -> 12-01 new pair, wave 0, cleanup) - verbatim from the old file
 
         - [ ] SAVE STATE (R-054 SHaRC, R-694, R-666 game batch, R-606 Fable CPU) 12-02 ~11:00 (weekly usage 4-5 %; ATN switches accounts). Nothing runs except SHaRC / game benches.
-          [ ] U0b: w10k_ 1B finish (scratch\w10k_\STATE.md, exact next command) -> kerr_ review -> 1C guide step -> u0se_ check_guides
+          [ ] U0b: [x] 1B done + kerr_ review GO WITH CHANGES 12-02 (scratch\kerr_\review_1b.md; build (c) 784B7679); [ ] w10k_ 1C running (scratch\w10k_\STATE.md) + u0c_ text round 12 -> review -> guide step -> truths re-made on that build -> u0se_ check_guides + canary (step 4)
           -> kse_ delta 3 -> coord repins -> truth runs -> dry run 0 -> U0b. Texts final: u0c_decisions.md 68f6702a, unified_pt.md bb182484 (v2.10).
           [ ] Cluster memory: nvcl_design.md 677be685 final, fallback C (ATN), builds after helper_ab_1201 merges.
           [x] SHaRC plays 12-02: d2, d4nr, d4, remake1_d4, refl_gated all PASS, 0 device losses; Nsight on 3 recordings: no cost difference (R-054 / R-695); [ ] R-695 noise compare + soak + ATN's look (Friday). U0b 1B timing done (GPU ~3 s vs CPU 42-56 s a run); R-143 XeSS had already run 11-27.
