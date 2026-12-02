@@ -444,9 +444,11 @@ void BuildRuntimeData() {
   static constexpr auto luma_stats_code = [] {
     return tw::modded_auto_exposure::LumaStatsCode(false, auto_exposure_meter_fix > 0.50005054f, {}, __autoexposure00_meter_fix);
   };
+  // The fix reads no b13: nothing pushed.
   custom_shaders[0xF9B80B32] = {
       .crc32 = 0xF9B80B32,
       .on_replace = [](auto*) { return !luma_stats_code().empty(); },
+      .on_inject = [](auto*) { return false; },
       .get_replacement_pipeline = [](auto* cmd_list) {
         return tw::modded_auto_exposure::LumaStatsPipeline(cmd_list, luma_stats_code(), __autoexposure00_meter_fix);
       },
