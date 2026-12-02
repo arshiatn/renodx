@@ -11,6 +11,14 @@
 
 ## Current round (11-30 last ride -> 12-01 new pair, wave 0, cleanup) - verbatim from the old file
 
+        - [ ] SAVE STATE (R-054 SHaRC, R-694, R-666 game batch, R-606 Fable CPU) 12-02 ~11:00 (weekly usage 4-5 %; ATN switches accounts). Nothing runs except SHaRC / game benches.
+          [ ] U0b: w10k_ 1B finish (scratch\w10k_\STATE.md, exact next command) -> kerr_ review -> 1C guide step -> u0se_ check_guides
+          -> kse_ delta 3 -> coord repins -> truth runs -> dry run 0 -> U0b. Texts final: u0c_decisions.md 68f6702a, unified_pt.md bb182484 (v2.10).
+          [ ] Cluster memory: nvcl_design.md 677be685 final, fallback C (ATN), builds after helper_ab_1201 merges.
+          [ ] SHaRC: scratch\shc_\shc_job.ps1 -Set morning -AtnAwake; d2 + d4nr run 12-02 (result in shc_job_morning.tsv); the rest on ATN's word (-Only, uncrashed session).
+          [ ] Game batch: scratch\nb_\nb_bench.ps1 -Rows next (14 steps, T3 READY); G-E1 in it unlocks P8 / P9 (next Fable Medium CPU jobs); P7 needs a ContactSplit=1 start.
+          [x] s2tw_ Shogun 2 test PASS 3c3c0f1dd on s2tw_1202; [ ] review -> merge. RR before / after tone map (O12): ATN looks at Attila's Denoise Before Tone Mapping row first.
+          [ ] ATN: Nsight clocks (base vs unaltered), SHaRC depth 3 / 4 with resampling.
         - [ ] Last ride: key the 16-edit patch g diff (untested), ATN Q1/Q5/Q8, P1 rehearsal, starts after batch 3 (batch 3 DONE 11-30)
           ATN 11-30 ~16:4x: EVERYTHING non-Fable on the SUBSCRIPTION (analysts too); Fable ONLY on the API credit (~$200):
           lcr critic + Fable designs + Fable Medium implementers. Prep STARTED 16:5x:
