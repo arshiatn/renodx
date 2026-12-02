@@ -69,6 +69,8 @@ As in `game-port-method`. In TW, level A is a pass in a `tw_frame_trace.txt` wit
 
 Every rule in `game-port-method`'s list holds; these are the Total War additions.
 
+- **RT data on the GPU**: game-port-method's "NVIDIA's way first" rule applies to all helper RT / PT work. This covers acceleration structures, OMM bakes, light structures, ReSTIR / SHaRC / NRD / RR setup and the harness's views. Before a design or review hands back, it passes `tools\tw\round_notes\nv_guard.py`.
+
 - **Game runs**: the files a run can write include the replays and saves (WH3: `$WH3_PROTECTED` in `test_scripts/wh3_common.ps1`); the standing rules are `game-port-method`'s Game runs rule; TW's run facts and the data run are in [testing.md](references/testing.md) section 2.
 - **Look**: a new TW game's `HUE_CLIP_DEFAULT` is measured with `test/tw_psychov35` (Hue Clip's default, see [shaders-ui.md](references/shaders-ui.md)).
 - **Not ported** (the maintainer, 2026-11-22; a parity ledger's WON'T GET line names this rule and needs no second look: the maintainer dropped these): UI 4K Mod Compatibility stays Attila's alone (no such mod is known for the other games, which have in-game UI scaling); Troy's and Pharaoh's helper-free TAA and SMAA T2x stay as they are, in their linear frame (`game-port-method`'s No TAA work outside Attila; [render-scale-dlss.md](references/render-scale-dlss.md)). Bug fixes always on and Auto Thickness on are `game-port-method`'s rules.
