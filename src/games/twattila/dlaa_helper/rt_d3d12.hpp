@@ -1448,6 +1448,11 @@ class RtScene12 {
         guide_albedo_.Reset();
         guide_roughness_.Reset();
       }
+#if defined(RENODX_RECORDER)
+      // Ray Reconstruction's specular albedo guide (the addon's guides pass fills it with the diffuse one): opened only to
+      // record it (a recording's request inputs; older recordings have none, their player block's handle 0).
+      if (shared.specular_albedo == 0 || !open(shared.specular_albedo, &guide_specular_albedo_)) guide_specular_albedo_.Reset();
+#endif
       if (shared.rt_reflection != 0 && shared.rt_specular != 0 && open(shared.rt_reflection, &reflection_) && open(shared.rt_specular, &specular_)) {
         Written(reflection_.Get(), DXGI_FORMAT_R16G16B16A16_FLOAT, REFLECTION);
         Written(specular_.Get(), DXGI_FORMAT_R8_UNORM, SPECULAR_OCCLUSION);
@@ -1518,6 +1523,9 @@ class RtScene12 {
     guide_normals_.Reset();
     guide_albedo_.Reset();
     guide_roughness_.Reset();
+#if defined(RENODX_RECORDER)
+    guide_specular_albedo_.Reset();
+#endif
     kept_positions_.Reset();
     trace_positions_slice_ = NO_SLICE;
     water_positions_.Reset();
@@ -11655,7 +11663,7 @@ class RtScene12 {
     std::vector<std::pair<ID3D12Resource*, Staged>> inputs;
   };
   // The block's handles by the shared textures' names (the recorded inputs' and outputs').
-  static constexpr std::array<std::pair<const char*, uint64_t dlaa_bridge::Shared::*>, 19> PLAYER_HANDLES = {{
+  static constexpr std::array<std::pair<const char*, uint64_t dlaa_bridge::Shared::*>, 20> PLAYER_HANDLES = {{
       {"vertices", &dlaa_bridge::Shared::rt_vertices},     {"positions", &dlaa_bridge::Shared::rt_positions},
       {"sun", &dlaa_bridge::Shared::rt_sun},               {"visibility", &dlaa_bridge::Shared::rt_visibility},
       {"ambient", &dlaa_bridge::Shared::rt_ambient},       {"atlas", &dlaa_bridge::Shared::rt_atlas},
@@ -11665,7 +11673,7 @@ class RtScene12 {
       {"color", &dlaa_bridge::Shared::color},              {"normals", &dlaa_bridge::Shared::normals},
       {"albedo", &dlaa_bridge::Shared::diffuse_albedo},    {"roughness", &dlaa_bridge::Shared::roughness},
       {"reflection", &dlaa_bridge::Shared::rt_reflection}, {"specular", &dlaa_bridge::Shared::rt_specular},
-      {"hit_distance", &dlaa_bridge::Shared::rr_hit_distance},
+      {"hit_distance", &dlaa_bridge::Shared::rr_hit_distance}, {"specular_albedo", &dlaa_bridge::Shared::specular_albedo},
   }};
   // The loaded playback: the player's shared textures by name and their handles (PLAYER_HANDLES' order), the requests in
   // frame order, the bridge version, the first and last recorded frames.
@@ -12066,7 +12074,8 @@ class RtScene12 {
       if (request == 1 && atlas_) CopyToReadback(list, "atlas", atlas_.Get(), COMMON, &inputs);
       for (const auto& [name, input] : std::initializer_list<std::pair<const char*, ID3D12Resource*>>{
                {"positions", positions_.Get()}, {"sun", sun_.Get()}, {"light", light_.Get()}, {"color", previous_color_.Get()},
-               {"normals", guide_normals_.Get()}, {"albedo", guide_albedo_.Get()}, {"roughness", guide_roughness_.Get()}}) {
+               {"normals", guide_normals_.Get()}, {"albedo", guide_albedo_.Get()}, {"roughness", guide_roughness_.Get()},
+               {"specular_albedo", guide_specular_albedo_.Get()}}) {
         if (input != nullptr) CopyToReadback(list, name, input, COMMON, &inputs);
       }
     }
@@ -12651,6 +12660,7 @@ class RtScene12 {
   bool journal_on_ = false;
   bool player_ = false;            // a play-back's scene (PlayRecording)
   std::optional<std::string> restored_stamps_;  // RestoredStamps (engaged: RestoreResources reads the stamps back for it)
+  ComPtr<ID3D12Resource> guide_specular_albedo_;  // Ray Reconstruction's specular albedo guide, opened to record it (Open)
   uint64_t snapshot_waited_ = 0;   // own_value_ when a snapshot last waited for the bakes in flight (0: none)
 #if defined(RENODX_NRD)
   // A play-back's NRD denoisers as recorded (NrdSignals' order; EnsureNrd's denoiser takes its one): their textures' size,
