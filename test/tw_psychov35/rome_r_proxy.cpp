@@ -1,5 +1,7 @@
-// Rome Remastered's swap chain proxy (twromeremastered/swap_chain_proxy_pixel_shader.ps_5_x.hlsl) on WARP, compiled by
+// Rome Remastered's swap chain proxy (twromeremastered/swap_chain_proxy_pixel_shader.ps_5_x.hlsl) on the GPU, compiled by
 // rome_r_proxy.ps1 from this tree and from its -Before with the build's flags. rome_r_proxy.exe <before.cso> <after.cso>
+// Every draw covers the 3840 x 2160 screen (R-644): the cases' row tiled (test/tw_tiles.hpp), every tile bit-equal to the
+// first, the case read from that first tile.
 // O-CO16: the 8 other TW proxies' target-gamut negative clamp and Clamp Peak (twattila's :70-81), at HDR10 and scRGB:
 // - Rendering Mode 3 (Peak 1000 nits, UI 203): white at 10x the UI's white leaves at Peak; at 2x, unchanged;
 // - Rendering Mode 0 (SDR): the ceiling is max(Paper White, UI) = 203 nits, so 2x leaves at 203;
@@ -21,6 +23,9 @@
 #include <fstream>
 #include <iterator>
 #include <vector>
+
+#include "../tw_device.hpp"
+#include "../tw_tiles.hpp"
 
 namespace romer {
 #include "src/games/twromeremastered/shared.h"
@@ -82,9 +87,10 @@ static std::vector<Float3> Run(const std::filesystem::path& path, const std::vec
     for (int i = 0; i < 3; ++i) texel[i] = std::copysign(std::pow(std::abs(c.bt709[i]), 1.f / 2.2f), c.bt709[i]);
     frame.push_back(texel);
   }
-  const D3D11_TEXTURE2D_DESC input_desc = {width, 1, 1, 1, DXGI_FORMAT_R32G32B32A32_FLOAT, {1, 0}, D3D11_USAGE_DEFAULT,
-                                           D3D11_BIND_SHADER_RESOURCE, 0, 0};
-  const D3D11_SUBRESOURCE_DATA input_init = {frame.data(), width * 16, 0};
+  const auto screen_frame = tw_test::Tiled(frame, width, 1);
+  const D3D11_TEXTURE2D_DESC input_desc = {tw_test::SCREEN_WIDTH, tw_test::SCREEN_HEIGHT, 1, 1, DXGI_FORMAT_R32G32B32A32_FLOAT, {1, 0},
+                                           D3D11_USAGE_DEFAULT, D3D11_BIND_SHADER_RESOURCE, 0, 0};
+  const D3D11_SUBRESOURCE_DATA input_init = {screen_frame.data(), tw_test::SCREEN_WIDTH * 16, 0};
   ComPtr<ID3D11Texture2D> input;
   REQUIRE(SUCCEEDED(device->CreateTexture2D(&input_desc, &input_init, &input)));
   ComPtr<ID3D11ShaderResourceView> input_view;
@@ -93,18 +99,7 @@ static std::vector<Float3> Run(const std::filesystem::path& path, const std::vec
                                            D3D11_TEXTURE_ADDRESS_CLAMP, 0, 1, D3D11_COMPARISON_NEVER, {}, 0, D3D11_FLOAT32_MAX};
   ComPtr<ID3D11SamplerState> sampler;
   REQUIRE(SUCCEEDED(device->CreateSamplerState(&sampler_desc, &sampler)));
-  D3D11_TEXTURE2D_DESC target_desc = input_desc;
-  target_desc.BindFlags = D3D11_BIND_RENDER_TARGET;
-  ComPtr<ID3D11Texture2D> target;
-  REQUIRE(SUCCEEDED(device->CreateTexture2D(&target_desc, nullptr, &target)));
-  ComPtr<ID3D11RenderTargetView> target_view;
-  REQUIRE(SUCCEEDED(device->CreateRenderTargetView(target.Get(), nullptr, &target_view)));
-  D3D11_TEXTURE2D_DESC staging_desc = input_desc;
-  staging_desc.Usage = D3D11_USAGE_STAGING;
-  staging_desc.BindFlags = 0;
-  staging_desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
-  ComPtr<ID3D11Texture2D> staging;
-  REQUIRE(SUCCEEDED(device->CreateTexture2D(&staging_desc, nullptr, &staging)));
+  const tw_test::ScreenTarget screen = tw_test::MakeScreenTarget(device.Get());
 
   std::vector<Float3> nits;
   // One draw per case: the mode is a constant.
@@ -125,19 +120,17 @@ static std::vector<Float3> Run(const std::filesystem::path& path, const std::vec
     context->PSSetConstantBuffers(13, 1, constants.GetAddressOf());
     context->PSSetShaderResources(0, 1, input_view.GetAddressOf());
     context->PSSetSamplers(0, 1, sampler.GetAddressOf());
-    const D3D11_VIEWPORT viewport = {0.f, 0.f, static_cast<float>(width), 1.f, 0.f, 1.f};
+    const D3D11_VIEWPORT viewport = {0.f, 0.f, static_cast<float>(tw_test::SCREEN_WIDTH), static_cast<float>(tw_test::SCREEN_HEIGHT), 0.f, 1.f};
     context->RSSetViewports(1, &viewport);
-    context->OMSetRenderTargets(1, target_view.GetAddressOf(), nullptr);
+    context->OMSetRenderTargets(1, screen.target.GetAddressOf(), nullptr);
     context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
     context->VSSetShader(vertex.Get(), nullptr, 0);
     context->PSSetShader(pixel.Get(), nullptr, 0);
     context->Draw(3, 0);
-    context->CopyResource(staging.Get(), target.Get());
-    D3D11_MAPPED_SUBRESOURCE mapped = {};
-    REQUIRE(SUCCEEDED(context->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &mapped)));
-    Float4 out;
-    std::memcpy(out.data(), static_cast<const uint8_t*>(mapped.pData) + x * 16, 16);
-    context->Unmap(staging.Get(), 0);
+    context->ClearState();
+    const tw_test::FirstTile tile = tw_test::ReadFirstTile(device.Get(), context.Get(), screen, width, 1);
+    CHECK(tile.check.mismatches == 0 && tile.check.shifted > 0);
+    const Float4& out = tile.texels[x];
     nits.push_back(encoding == 0.f ? Float3{PQToNits(out[0]), PQToNits(out[1]), PQToNits(out[2])}
                                    : Multiply(BT709_TO_BT2020, Float3{out[0] * 80.f, out[1] * 80.f, out[2] * 80.f}));
   }
@@ -162,10 +155,10 @@ static int Errors(const char* name, const std::vector<Case>& cases, const std::v
 }
 
 int main(int argc, char** argv) {
-  std::setvbuf(stdout, nullptr, _IONBF, 0);  // a crash keeps every line printed before it (R-670)
   REQUIRE(argc >= 3);
   const D3D_FEATURE_LEVEL level = D3D_FEATURE_LEVEL_11_0;
-  REQUIRE(SUCCEEDED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0, &level, 1, D3D11_SDK_VERSION, &device, nullptr, &context)));
+  REQUIRE(SUCCEEDED(D3D11CreateDevice(tw_test::Adapter().Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, &level, 1, D3D11_SDK_VERSION, &device,
+                                      nullptr, &context)));
   const auto bt2020_nits = [](const Float3& bt709, float ui_nits) {
     const Float3 c = Multiply(BT709_TO_BT2020, bt709);
     return Float3{c[0] * ui_nits, c[1] * ui_nits, c[2] * ui_nits};
