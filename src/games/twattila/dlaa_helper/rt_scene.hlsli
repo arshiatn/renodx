@@ -34,8 +34,16 @@ cbuffer Settings : register(b0) {
   float light_size;   // the local lights' radius in metres for soft shadows under Ray Reconstruction (v18; 0: hard)
   float grass_shadow_range;  // Grass Shadow Range (v18): rays from pixels farther (view depth, metres) pass grass; 0: none
   uint light_tile_row;       // the light mask's tiles' first row (v31, rt_lights; 0: none)
+#if defined(NOISE_SEED_TERM)
+  uint noise_seed;  // a harness seed (lab builds: rt_d3d12.hpp RENODX_TW_NOISE_SEED; 0: the game's noise): InterleavedGradientNoise's term
+#else
   uint settings_padding;
+#endif
 };
+
+#if defined(NOISE_SEED_TERM)
+static const float NOISE_SEED_SLOPE = 1.f / 128.f;  // a seed's IGN tilt: at most half this many cycles a pixel each way (igs_spec.md)
+#endif
 
 static const uint SUN_SHADOWS = 1u;
 static const uint AMBIENT_OCCLUSION = 2u;
@@ -648,10 +656,29 @@ float3 RayOrigin(float4 position, float3 normal, bool planar) {
 }
 
 // Interleaved gradient noise (Jimenez 2014, "Next Generation Post Processing in Call of Duty: Advanced Warfare"): a value
-// per pixel that is even over every few neighbours, moved each frame.
-float InterleavedGradientNoise(float2 pixel) {
+// per pixel that is even over every few neighbours, moved each frame. `position`: the caller's pixel without its frame
+// terms (the one-argument form passes `pixel`).
+// NOISE_SEED_TERM (lab builds only: build.ps1 RENODX_TW_CONTROL_DEFINES; a player's helper has none): a harness seed
+// (noise_seed; 0: the game's noise) adds its term inside the outer frac: a screen-uniform turn, NVIDIA MathLib's
+// Sequence::Weyl1D(0, seed) (NRD-Sample shifts its blue noise per index so), and a tilt of `position`,
+// (Weyl2D(0.5, seed) - 0.5) x NOISE_SEED_SLOPE cycles a pixel. ours, the tilt: IGN reads the pixel through one dot
+// product, so a toroidal pixel shift is a turn too, and seeds a turn apart stay correlated over the picture; tilted, two
+// seeds differ by a plane wave of turns, which a mean over the picture's pixels averages out (igs_spec.md). Seed 0's
+// term is + 0 (each product 0, Weyl2D(0.5, 0) - 0.5 = 0): x + 0 = x, the game's bits.
+float InterleavedGradientNoise(float2 pixel, float2 position) {
   pixel += 5.588238f * (float)(frame & 63u);
+#if defined(NOISE_SEED_TERM)
+  return frac(52.9829189f * frac(dot(pixel, float2(0.06711056f, 0.00583715f)))
+              + dot(float3(position, 1.f),
+                    float3((frac(0.5f + float2(float(noise_seed * 12664745u), float(noise_seed * 9560333u)) / 16777216.f) - 0.5f) * NOISE_SEED_SLOPE,
+                           frac(float(noise_seed * 10368889u) / 16777216.f))));
+#else
   return frac(52.9829189f * frac(dot(pixel, float2(0.06711056f, 0.00583715f))));
+#endif
+}
+
+float InterleavedGradientNoise(float2 pixel) {
+  return InterleavedGradientNoise(pixel, pixel);
 }
 
 // A point of a disk of `radius` facing `axis` (`u` in 0-1 each: uniform over it), from its centre: the sun's disk (its

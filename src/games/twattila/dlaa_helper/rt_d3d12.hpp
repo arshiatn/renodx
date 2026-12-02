@@ -17,6 +17,7 @@
 #include <atomic>
 #include <bit>
 #include <cassert>
+#include <charconv>
 #include <chrono>
 #include <cmath>
 #include <cstdint>
@@ -30,6 +31,7 @@
 #include <map>
 #include <memory>
 #include <numeric>
+#include <optional>
 #include <source_location>
 #include <span>
 #include <string>
@@ -303,6 +305,32 @@ inline std::string MemoryLine(IDXGIAdapter3* adapter, std::string_view event) {
       static_cast<double>(system.ullTotalPageFile) / GB, static_cast<double>(system.ullAvailPhys) / GB);
 }
 
+// A harness switch that must be a whole number (RENODX_TW_PLAY_FRAME_OFFSET, RENODX_TW_NOISE_SEED): its whole value read
+// as decimal digits below 2^32 (std::from_chars over every character: no sign, space or other text). Unset: true and
+// `*value` empty. Set to anything else (empty, or longer than 15 characters too): false and `*report` names it; the
+// caller fails its start, so a seed run never plays another seed's frames or the game's noise silently.
+[[nodiscard]] inline bool ReadWholeNumber(const char* name, std::optional<uint32_t>* value, std::string* report) {
+  std::array<char, 16> text = {};
+  SetLastError(ERROR_SUCCESS);
+  const DWORD length = GetEnvironmentVariableA(name, text.data(), static_cast<DWORD>(text.size()));
+  if (length == 0 && GetLastError() == ERROR_ENVVAR_NOT_FOUND) {
+    *value = std::nullopt;
+    return true;
+  }
+  // A value longer than the buffer leaves it untouched (the needed size returned).
+  if (length != 0 && length < text.size()) {
+    uint32_t number = 0;
+    const char* end = text.data() + length;
+    if (const auto [stop, error] = std::from_chars(text.data(), end, number); error == std::errc() && stop == end) {
+      *value = number;
+      return true;
+    }
+  }
+  *report = std::format("{} is not a whole number below 2^32 of at most {} decimal digits: {}", name, text.size() - 1,
+                        (length < text.size()) ? std::format("'{}'", std::string_view(text.data(), length)) : std::format("{} characters", length - 1));
+  return false;
+}
+
 class RtScene12 {
  public:
   // X18's control (CONTROL_DXR11_QUERIES_ON_OMM, tests only): rt_cache_fill, rt_probe and the reference's traced passes
@@ -335,6 +363,13 @@ class RtScene12 {
     if (std::array<char, 16> fake = {}; GetEnvironmentVariableA("RENODX_TW_FAKE_VENDOR", fake.data(), static_cast<DWORD>(fake.size())) != 0) {
       adapter_identity.VendorId = std::strtoul(fake.data(), nullptr, 16);
     }
+#if defined(NOISE_SEED_TERM)
+    // RENODX_TW_NOISE_SEED=<n> (lab builds only: the harness's seeds, igs_spec.md): b0's noise_seed, rt_scene.hlsli
+    // InterleavedGradientNoise's term (unset or 0: the game's noise), one a process (the resident's too).
+    std::optional<uint32_t> noise_seed;
+    if (std::string why; !ReadWholeNumber("RENODX_TW_NOISE_SEED", &noise_seed, &why)) return Fail(why);
+    noise_seed_ = noise_seed.value_or(0u);
+#endif
     if (adapter_identity.VendorId != 0x10DE && !any_gpu) {
       status_ = "Ray tracing needs an NVIDIA RTX GPU";
       return false;
@@ -1337,6 +1372,12 @@ class RtScene12 {
     slow_report_ += std::format(" Made in {} ms: the device {} ms, the rooms {} ms, the pipelines {} ms, the micromap bakers {} ms.",
                                 ms(Clock::now() - initialize_started), ms(device_took), ms(rooms_made - device_made), ms(pipelines_made - rooms_made), ms(bakers_took));
     slow_report_ += probe_note;
+#if defined(NOISE_SEED_TERM)
+    // The harness refuses a seeded run whose helper never said so (a helper without the term plays one IGN for all seeds).
+    if (noise_seed_ != 0) {
+      slow_report_ += std::format(" Noise seed {}.", noise_seed_);
+    }
+#endif
     // PKG-F F0 (ours): the rooms' buffers on the ready line (pkgf_census T2: a growth holds the old room beside the new).
     slow_report_ += std::format(" Rooms: {} placed instances ({})", placed_capacity_, PlacedRoomBuffers());
 #if defined(RENODX_NVAPI_CLUSTERS)
@@ -3108,18 +3149,10 @@ class RtScene12 {
     // fields and the GPU's frame stamps n frames later (`shift_frames`), every request played n frames later (held ones
     // too) and its files named by the recorded frames. Without the shift the first played frame would find every history
     // n frames old: a cold start seed 0 does not have. Unset: the frames as recorded, no shift.
-    std::array<wchar_t, 16> offset_value = {};
-    const DWORD offset_length =
-        GetEnvironmentVariableW(L"RENODX_TW_PLAY_FRAME_OFFSET", offset_value.data(), static_cast<DWORD>(offset_value.size()));
-    const bool offset_set = offset_length != 0;
-    // Decimal digits only, all of them read: a value longer than the buffer leaves it untouched (the needed size returned).
-    if (offset_set
-        && (offset_length >= offset_value.size()
-            || !std::ranges::all_of(std::span(offset_value).first(offset_length), [](wchar_t digit) { return digit >= L'0' && digit <= L'9'; }))) {
-      *report = std::format("RENODX_TW_PLAY_FRAME_OFFSET is not a whole number of at most {} digits", offset_value.size() - 1);
-      return false;
-    }
-    const uint32_t offset = (offset_set ? static_cast<uint32_t>(std::wcstoul(offset_value.data(), nullptr, 10)) : 0u);
+    std::optional<uint32_t> offset_switch;
+    if (!ReadWholeNumber("RENODX_TW_PLAY_FRAME_OFFSET", &offset_switch, report)) return false;
+    const bool offset_set = offset_switch.has_value();
+    const uint32_t offset = offset_switch.value_or(0u);
     // RENODX_TW_PLAY_HOLD_OUTPUTS=1 (with RENODX_TW_PLAY_OUTPUTS=1): the held frames dumped too, named by the frame after the
     // last recorded one (<last + k>), the Light Bounce request's outputs alone and no histories (RecordRequest's filter).
     std::array<wchar_t, 16> hold_outputs_value = {};
@@ -3193,8 +3226,15 @@ class RtScene12 {
     playback_.held_frames = 0;
     const std::string held_report =
         ((hold != 0 || hold_outputs) ? std::format(", the last frame held {} times{}", hold, hold_outputs ? " (bounce outputs kept)" : "") : std::string());
-    *report = std::format("{}; {} requests played ({} passes{}){}{}: {}", loaded_report, played, loops, held_report, flags,
-                          offset_set ? std::format("; frame offset {}", offset) : std::string(), FinishRecording());
+    std::string offset_report = (offset_set ? std::format("; frame offset {}", offset) : std::string());
+#if defined(NOISE_SEED_TERM)
+    // The harness refuses a seeded play whose line lacks it (a helper without the term plays one IGN for all seeds).
+    if (noise_seed_ != 0) {
+      offset_report += std::format("; noise seed {}", noise_seed_);
+    }
+#endif
+    *report = std::format("{}; {} requests played ({} passes{}){}{}: {}", loaded_report, played, loops, held_report, flags, offset_report,
+                          FinishRecording());
     // A disk stop fails the play (the player's exit 1; FinishRecording wrote no complete.txt).
     return !disk_stopped_;
   }
@@ -4350,6 +4390,12 @@ class RtScene12 {
           shared.rt_height,
           0u,
           1u,
+#if defined(NOISE_SEED_TERM)
+          0u,
+          0u,
+          0u,
+          noise_seed_,
+#endif
       };
       std::array<uint32_t, 20> bounce = {};
       std::memcpy(bounce.data(), shared.rt_view_projection, sizeof(shared.rt_view_projection));
@@ -9926,6 +9972,9 @@ class RtScene12 {
         std::bit_cast<uint32_t>((version >= 18) ? std::clamp(shared.rt_grass_shadow_range, 0.f, 1.0001666e4f) : 0.f),
         // v31: the light mask's tiles' first row (rt_lights).
         (version >= 31) ? shared.rt_light_tile_row : 0u,
+#if defined(NOISE_SEED_TERM)
+        noise_seed_,  // rt_scene.hlsli noise_seed (lab builds)
+#endif
     };
     list->SetComputeRoot32BitConstants(ROOT_SETTINGS, static_cast<UINT>(settings.size()), settings.data(), 0);
     list->SetComputeRootConstantBufferView(ROOT_LIGHTS, slot->lights->GetGPUVirtualAddress());
@@ -12633,6 +12682,9 @@ class RtScene12 {
   uint32_t light_frame_ = UINT32_MAX;     // the frame the prepared light is from
   uint32_t cache_frame_ = UINT32_MAX;     // the frame the cache was last filled
   uint32_t specular_frame_ = UINT32_MAX;  // the frame of the last reflections
+#if defined(NOISE_SEED_TERM)
+  uint32_t noise_seed_ = 0;  // RENODX_TW_NOISE_SEED (Initialize, lab builds): b0's last word, rt_scene.hlsli noise_seed (0: the game's noise)
+#endif
   uint32_t sun_traced_frame_ = UINT32_MAX;
   bool history_valid_ = false;
   bool cache_filled_ = false;

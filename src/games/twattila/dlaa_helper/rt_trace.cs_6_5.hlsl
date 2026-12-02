@@ -350,8 +350,8 @@ void main(uint3 id : SV_DispatchThreadID) {
         // turn (its guide: SIGMA settles such noise far better than white). src: denoisers R27 (SIGMA's blue-noise ask;
         // NRD_SUN only: RT_NRD is never sent under RR, so X20's white-noise rule does not reach it).
         const float2 disk = ((flags & NRD_SUN) != 0u)
-                                ? float2(InterleavedGradientNoise(float2(id.xy) + 5.588238f * float(frame & 7u) + float(ray) * 17.f),
-                                         InterleavedGradientNoise(float2(id.yx) + 9.f + 7.137f * float(frame & 7u) + float(ray) * 29.f))
+                                ? float2(InterleavedGradientNoise(float2(id.xy) + 5.588238f * float(frame & 7u) + float(ray) * 17.f, float2(id.xy)),
+                                         InterleavedGradientNoise(float2(id.yx) + 9.f + 7.137f * float(frame & 7u) + float(ray) * 29.f, float2(id.yx)))
                                 : float2(Random(uint4(id.xy, frame, DIM_SUN_DISK + ray * 2u)), Random(uint4(id.xy, frame, DIM_SUN_DISK + ray * 2u + 1u)));
         toward = normalize(toward + DiskPoint(toward, sun_cone, disk));
       }
