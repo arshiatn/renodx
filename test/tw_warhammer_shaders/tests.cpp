@@ -147,9 +147,17 @@
 //    is none with both rows off, so the game's own bytes run: that arm and the game's, 48 runs each (A/A), race their
 //    minimum at the same rate (within 3 sigma + 2); CONTROL: our recompile (the old off) told apart from the game's rate.
 //    R-646: Pharaoh's BAF987B3 and Troy's F9B80B32 (their dumps, the sum alone at u0): on WARP ours off (Pharaoh) and the fix
-//    without its barrier the game's sum; on the GPU, 48 runs each: the game's sums' spread (the race), the add-on's off
-//    (none: the game's bytes) within the game's bar, the fix one sum in every run within 0.02 % of WARP's. CONTROLS: the
-//    fix outside the off bar; without its barrier more than one sum. Pharaoh's last average (c1.x) 0.3 too, on WARP (the
+//    without its barrier the game's sum; on the GPU, 48 runs each: the add-on's off is the game's bytes (identity: its
+//    choice none with both rows off, checked above), and its 48 sums against the game's 48 pass a two-sample
+//    Kolmogorov-Smirnov test at alpha 0.001 (ours + why: no cited source fits. The race's sums are heavy-tailed, so a
+//    min / max bar from one arm's range fails between byte-identical programs (ae2f_: 2 of 3 GPU runs); KS compares the
+//    whole distributions, needs no shape, and its false-alarm rate is the stated alpha, 1 in 1000 runs; the asymptotic
+//    p-value of Numerical Recipes' probks with its small-sample correction). Our recompile's KS against the game's is
+//    printed (Pharaoh): by its sums alone it is told apart only some runs (ae2f_: 1 of 4, p 3.7e-12 to 0.22), so a wrong off
+//    arm is caught by the identity check, not by KS: RENODX_TW_TEST_LUMA_OFF_OURS=1 puts ours in the off arm (a wrong
+//    LumaStatsCode) and part 25 FAILs on it.
+//    The fix one sum in every run within 0.02 % of WARP's. CONTROLS: the fix outside the game's bar (its range widened by
+//    that range on each side); without its barrier more than one sum. Pharaoh's last average (c1.x) 0.3 too, on WARP (the
 //    centring path real frames take): ours off and the fix without its barrier the game's sum; the fix with Modded Auto
 //    Exposure kept on in SDR (HDR 0, the row greyed out) the fix's own sum; CONTROL: in HDR the fix's sum capped (another).
 //    The add-on's off arm is the game's bytes by construction (LumaStatsCode none), so its A/A against the game's is a noise
@@ -3138,7 +3146,12 @@ static void TestLumaSum(const std::string& root, const std::string& folder, cons
   const bool choice_right = chosen_off.empty() && chosen_fix.data() == fix.data()
                             && (!has_ours || luma_select::LumaStatsCode(true, false, ours, fix).data() == ours.data());
   CHECK(choice_right, "luma: %s: the add-on's choice: off none %d, the fix the fix %d", game_name, chosen_off.empty(), chosen_fix.data() == fix.data());
-  const std::span<const uint8_t> addon_off = chosen_off.empty() ? std::span<const uint8_t>(game) : chosen_off;
+  // RENODX_TW_TEST_LUMA_OFF_OURS=1: the off choice made ours (Pharaoh), a wrong LumaStatsCode; the identity check above and
+  // the KS test below must fail.
+  const bool off_is_ours = has_ours && GetEnvironmentVariableA("RENODX_TW_TEST_LUMA_OFF_OURS", nullptr, 0) != 0;
+  const std::span<const uint8_t> chosen_or_mutant_off = off_is_ours ? std::span<const uint8_t>(ours) : chosen_off;
+  CHECK(!off_is_ours, "luma: %s: RENODX_TW_TEST_LUMA_OFF_OURS: the off arm runs ours (the identity check fails)", game_name);
+  const std::span<const uint8_t> addon_off = chosen_or_mutant_off.empty() ? std::span<const uint8_t>(game) : chosen_or_mutant_off;
   // WARP: the race runs the same every time there, so these compare programs: ours with its row off and the fix without its
   // barrier are the game's bits (the fix is the game's code + the barrier).
   const auto sum_of = [&](std::span<const uint8_t> code, const LumaScene& scene, float average_luma = 0.f, float protection = 0.f, float hdr = 1.f) {
@@ -3225,12 +3238,48 @@ static void TestLumaSum(const std::string& root, const std::string& folder, cons
   // The off bar as Warhammer's: the game's sums' range widened by that range on each side.
   const int64_t range = static_cast<int64_t>(game_spread.high) - game_spread.low;
   const auto in_off_bar = [&](uint32_t sum) { return sum >= game_spread.low - range && sum <= game_spread.high + range; };
-  const bool addon_off_in_bar = in_off_bar(addon_off_spread.low) && in_off_bar(addon_off_spread.high);
-  const bool off_in_bar = !has_ours || (in_off_bar(off_spread.low) && in_off_bar(off_spread.high));
+  // Two-sample Kolmogorov-Smirnov (the header's why): D the largest gap between the two empirical distributions, p its
+  // asymptotic probability under one distribution (Numerical Recipes 14.3, probks, with (sqrt(ne) + 0.12 + 0.11 / sqrt(ne))).
+  struct KsResult {
+    double d = 0.0;
+    double p = 1.0;
+  };
+  const auto ks = [](std::vector<uint32_t> first, std::vector<uint32_t> second) {
+    KsResult result;
+    if (first.empty() || second.empty()) return result;
+    std::ranges::sort(first);
+    std::ranges::sort(second);
+    size_t i = 0;
+    size_t j = 0;
+    while (i < first.size() && j < second.size()) {
+      const uint32_t value = std::min(first[i], second[j]);
+      while (i < first.size() && first[i] == value) ++i;
+      while (j < second.size() && second[j] == value) ++j;
+      result.d = std::max(result.d, std::fabs((static_cast<double>(i) / first.size()) - (static_cast<double>(j) / second.size())));
+    }
+    const double effective = static_cast<double>(first.size() * second.size()) / static_cast<double>(first.size() + second.size());
+    const double lambda = (std::sqrt(effective) + 0.12 + (0.11 / std::sqrt(effective))) * result.d;
+    if (lambda < 1e-3) return result;
+    double sum = 0.0;
+    double sign = 2.0;
+    for (int k = 1; k <= 100; ++k) {
+      const double term = sign * std::exp(-2.0 * k * k * lambda * lambda);
+      sum += term;
+      if (std::fabs(term) < 1e-12) break;
+      sign = -sign;
+    }
+    result.p = std::clamp(sum, 0.0, 1.0);
+    return result;
+  };
+  constexpr double KS_ALPHA = 0.001;
+  const auto addon_off_ks = ks(addon_off_sums, game_sums);
+  const auto off_ks = ks(off_sums, game_sums);
+  const bool addon_off_same = addon_off_ks.p >= KS_ALPHA;
+  const bool off_told_apart = has_ours && off_ks.p < KS_ALPHA;
   const uint32_t fixed_sum = fixed_sums[0];
   const double fixed_from_warp = std::fabs(static_cast<double>(fixed_sum) - static_cast<double>(fixed_warp)) / static_cast<double>(fixed_warp);
-  CHECK(addon_off_in_bar && off_in_bar, "luma: %s on the GPU: the add-on's off sums [%08X, %08X], ours off [%08X, %08X] outside the game's bar "
-        "(the game's [%08X, %08X])", game_name, addon_off_spread.low, addon_off_spread.high, off_spread.low, off_spread.high, game_spread.low,
+  CHECK(addon_off_same, "luma: %s on the GPU: the add-on's off against the game's: KS D %.3f, p %.2e < %.3f (its sums [%08X, %08X], the game's "
+        "[%08X, %08X])", game_name, addon_off_ks.d, addon_off_ks.p, KS_ALPHA, addon_off_spread.low, addon_off_spread.high, game_spread.low,
         game_spread.high);
   CHECK(fixed_spread.differ == 0 && fixed_from_warp <= 2e-4, "luma: %s on the GPU: Exposure Meter Fix: %d of %d runs not the first's (%s), %.2e from WARP's %08X",
         game_name, fixed_spread.differ, RUNS, fixed_spread.list.c_str(), fixed_from_warp, fixed_warp);
@@ -3246,14 +3295,15 @@ static void TestLumaSum(const std::string& root, const std::string& folder, cons
               (averaged_fix_sdr_on == averaged_fix) ? "the same" : "NOT the same", averaged_fix_hdr_on,
               has_ours ? ((averaged_fix_hdr_on != averaged_fix) ? "capped" : "NOT told apart") : "no row");
   std::printf("R-646 A/A (%s, GPU, %d runs each): the game's sums%s (%d of %d not the first's, spread %.2f %% of the lowest); the add-on's off (the game's "
-              "bytes, R-642)%s (%d not the first's, spread %.2f %%, within the bar %s)",
-              game_name, RUNS, game_spread.list.c_str(), game_spread.differ, RUNS, percent(game_spread), addon_off_spread.list.c_str(), addon_off_spread.differ,
-              percent(addon_off_spread), addon_off_in_bar ? "yes" : "NO");
+              "bytes, R-642%s)%s (%d not the first's, spread %.2f %%, KS against the game's D %.3f p %.2e: the same at alpha %.3f %s)",
+              game_name, RUNS, game_spread.list.c_str(), game_spread.differ, RUNS, percent(game_spread), off_is_ours ? "; MUTANT: ours" : "",
+              addon_off_spread.list.c_str(), addon_off_spread.differ, percent(addon_off_spread), addon_off_ks.d, addon_off_ks.p, KS_ALPHA,
+              addon_off_same ? "yes" : "NO");
   if (has_ours) {
-    std::printf("; our recompile (the old off)%s (%d not the first's, spread %.2f %%, within the bar %s)", off_spread.list.c_str(), off_spread.differ,
-                percent(off_spread), off_in_bar ? "yes" : "NO");
+    std::printf("; our recompile (the old off)%s (%d not the first's, spread %.2f %%, KS against the game's D %.3f p %.2e: told apart %s)",
+                off_spread.list.c_str(), off_spread.differ, percent(off_spread), off_ks.d, off_ks.p, off_told_apart ? "yes" : "no");
   }
-  std::printf("; the fix %08X in every run %s, %.4f %% from WARP's %08X (the game's %.1f - %.1f %% of it); CONTROLS: the fix outside the off bar %s, "
+  std::printf("; the fix %08X in every run %s, %.4f %% from WARP's %08X (the game's %.1f - %.1f %% of it); CONTROLS: the fix outside the game's bar %s, "
               "without its barrier %d of %d differ%s\n",
               fixed_sum, (fixed_spread.differ == 0) ? "yes" : "NO", 100.0 * fixed_from_warp, fixed_warp, 100.0 * static_cast<double>(game_spread.low) / fixed_sum,
               100.0 * static_cast<double>(game_spread.high) / fixed_sum, in_off_bar(fixed_sum) ? "NO" : "yes", mutant_spread.differ, RUNS,
