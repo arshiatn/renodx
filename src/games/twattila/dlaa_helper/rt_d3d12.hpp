@@ -1449,9 +1449,12 @@ class RtScene12 {
         guide_roughness_.Reset();
       }
 #if defined(RENODX_RECORDER)
-      // Ray Reconstruction's specular albedo guide (the addon's guides pass fills it with the diffuse one): opened only to
-      // record it (a recording's request inputs; older recordings have none, their player block's handle 0).
-      if (shared.specular_albedo == 0 || !open(shared.specular_albedo, &guide_specular_albedo_)) guide_specular_albedo_.Reset();
+      // Ray Reconstruction's specular albedo guide (the addon's guides pass writes the split-sum specular albedo,
+      // rr_specular.hlsli): opened only to record it (a recording's request inputs; older recordings have none, their
+      // player block's handle 0).
+      if (shared.specular_albedo == 0 || !open(shared.specular_albedo, &guide_specular_albedo_)) {
+        guide_specular_albedo_.Reset();
+      }
 #endif
       if (shared.rt_reflection != 0 && shared.rt_specular != 0 && open(shared.rt_reflection, &reflection_) && open(shared.rt_specular, &specular_)) {
         Written(reflection_.Get(), DXGI_FORMAT_R16G16B16A16_FLOAT, REFLECTION);
@@ -3051,9 +3054,13 @@ class RtScene12 {
   // The player's "play" (main.cpp): LoadPlayback, then each request (`before_trace` before each trace) with its inputs as
   // recorded, complete.txt into `dump` (with RENODX_TW_PLAY_OUTPUTS its outputs and each trace's digest too, as the recorder
   // writes them). `shift_frames` (RENODX_TW_PLAY_FRAME_OFFSET: main.cpp's, the resident's snapshot and reset, rt_serve.h)
-  // moves the loaded scene's frame fields and the GPU's frame stamps `n` frames later. False: `report` says why.
+  // moves the loaded scene's frame fields and the GPU's frame stamps `n` frames later; it is called whenever the variable
+  // is set, so it must not be empty (main.cpp's only call passes one). False: `report` says why.
   bool PlayRecording(const std::filesystem::path& recording, const std::filesystem::path& dump, const std::function<void()>& before_trace,
                      const std::function<bool(uint32_t, std::string*)>& shift_frames, std::string* report) {
+    // An earlier play's done marker goes first: a play refused before RecordFrames (which removes it too) leaves none.
+    std::error_code marker_removed;
+    std::filesystem::remove(dump / L"complete.txt", marker_removed);
     // RENODX_TW_PLAY_MICROMAP_LEVEL / RENODX_TW_PLAY_LEAF_MICROMAP_LEVEL=<level> (tests): grass's / leaves' micromaps baked
     // again at that level from the recorded inputs (MicromapRebake), the rest of the recording as it was.
     const auto level = [](const wchar_t* variable) {
@@ -3102,9 +3109,17 @@ class RtScene12 {
     // too) and its files named by the recorded frames. Without the shift the first played frame would find every history
     // n frames old: a cold start seed 0 does not have. Unset: the frames as recorded, no shift.
     std::array<wchar_t, 16> offset_value = {};
-    const bool offset_set =
-        GetEnvironmentVariableW(L"RENODX_TW_PLAY_FRAME_OFFSET", offset_value.data(), static_cast<DWORD>(offset_value.size())) != 0;
-    const uint32_t offset = offset_set ? static_cast<uint32_t>(std::wcstoul(offset_value.data(), nullptr, 10)) : 0u;
+    const DWORD offset_length =
+        GetEnvironmentVariableW(L"RENODX_TW_PLAY_FRAME_OFFSET", offset_value.data(), static_cast<DWORD>(offset_value.size()));
+    const bool offset_set = offset_length != 0;
+    // Decimal digits only, all of them read: a value longer than the buffer leaves it untouched (the needed size returned).
+    if (offset_set
+        && (offset_length >= offset_value.size()
+            || !std::ranges::all_of(std::span(offset_value).first(offset_length), [](wchar_t digit) { return digit >= L'0' && digit <= L'9'; }))) {
+      *report = std::format("RENODX_TW_PLAY_FRAME_OFFSET is not a whole number of at most {} digits", offset_value.size() - 1);
+      return false;
+    }
+    const uint32_t offset = (offset_set ? static_cast<uint32_t>(std::wcstoul(offset_value.data(), nullptr, 10)) : 0u);
     // RENODX_TW_PLAY_HOLD_OUTPUTS=1 (with RENODX_TW_PLAY_OUTPUTS=1): the held frames dumped too, named by the frame after the
     // last recorded one (<last + k>), the Light Bounce request's outputs alone and no histories (RecordRequest's filter).
     std::array<wchar_t, 16> hold_outputs_value = {};
@@ -3120,16 +3135,23 @@ class RtScene12 {
     }
     // The radiance cache's float stamps are exact only below 2^24 (the resident's BelowFrameLimit).
     if (offset_set && uint64_t{last_frame} + offset + (uint64_t{loops} * pass_frames) + hold >= (uint64_t{1} << 24)) {
-      *report = std::format("frame offset {}: the last played frame {} + {} x {} + {} reaches 2^24", offset, last_frame, loops, pass_frames, hold);
+      *report = std::format("frame offset {}: the last played frame (last recorded {} + offset {} + {} loops x {} frames + {} held) reaches 2^24", offset,
+                            last_frame, offset, loops, pass_frames, hold);
       return false;
     }
     if (offset_set) {
       // As the resident before its snapshot, but waiting instead of playing loops (they would move the frames): a bake
-      // landing between the snapshot and the reset would be lost or arrive unshifted.
+      // landing between the snapshot and the reset would be lost or arrive unshifted. The waits are GPU waits only: what
+      // needs the CPU to move on (a queued bake, a room growing) does not settle during one, so it refuses after
+      // SETTLE_LOOPS waits rather than settling.
       std::string settling;
       for (uint32_t waits = 0; !Settled(&settling); ++waits) {
-        if (waits == SETTLE_LOOPS || !WaitFor(own_value_)) {
-          *report = std::format("frame offset {}: not settled after the load: {}", offset, settling);
+        if (waits == SETTLE_LOOPS) {
+          *report = std::format("frame offset {}: not settled after the load ({} GPU waits): {}", offset, waits, settling);
+          return false;
+        }
+        if (!WaitFor(own_value_)) {
+          *report = std::format("frame offset {}: the GPU wait failed while the load settled ({})", offset, settling);
           return false;
         }
       }
@@ -3170,7 +3192,7 @@ class RtScene12 {
     }
     playback_.held_frames = 0;
     const std::string held_report =
-        (hold != 0 || hold_outputs) ? std::format(", the last frame held {} times{}", hold, hold_outputs ? " (bounce outputs kept)" : "") : std::string();
+        ((hold != 0 || hold_outputs) ? std::format(", the last frame held {} times{}", hold, hold_outputs ? " (bounce outputs kept)" : "") : std::string());
     *report = std::format("{}; {} requests played ({} passes{}){}{}: {}", loaded_report, played, loops, held_report, flags,
                           offset_set ? std::format("; frame offset {}", offset) : std::string(), FinishRecording());
     // A disk stop fails the play (the player's exit 1; FinishRecording wrote no complete.txt).
@@ -3365,10 +3387,15 @@ class RtScene12 {
     }
     // The stamps' ranges as the shifts read them (0: none): the radiance's w, the albedo's y, the kept descs' low 24 bits.
     const auto ranges = [&] {
-      std::array<std::array<uint32_t, 3>, 3> found = {{{UINT32_MAX, 0, 0}, {UINT32_MAX, 0, 0}, {UINT32_MAX, 0, 0}}};
+      struct StampRange {
+        uint32_t low = UINT32_MAX;
+        uint32_t high = 0;
+        uint32_t count = 0;
+      };
+      std::array<StampRange, 3> found = {};
       const auto add = [&](size_t kind, uint32_t stamp) {
         if (stamp == 0) return;
-        found[kind] = {std::min(found[kind][0], stamp), std::max(found[kind][1], stamp), found[kind][2] + 1};
+        found[kind] = {.low = std::min(found[kind].low, stamp), .high = std::max(found[kind].high, stamp), .count = found[kind].count + 1};
       };
       for (size_t pool = 0; cached && pool < 2; ++pool) {
         const std::span<uint8_t> cells = body(&payloads[payloads.size() - 2 + pool]);
@@ -3388,14 +3415,22 @@ class RtScene12 {
         std::memcpy(&word, kept_descs.data() + at, sizeof(word));
         add(2, word & 0xFFFFFFu);
       }
-      return std::format("cache radiance stamps {}..{} ({} cells), cache albedo stamps {}..{} ({} cells), placed stamps {}..{} ({} descs)", found[0][0],
-                         found[0][1], found[0][2], found[1][0], found[1][1], found[1][2], found[2][0], found[2][1], found[2][2]);
+      return std::format("cache radiance stamps {}..{} ({} cells), cache albedo stamps {}..{} ({} cells), placed stamps {}..{} ({} descs)", found[0].low,
+                         found[0].high, found[0].count, found[1].low, found[1].high, found[1].count, found[2].low, found[2].high, found[2].count);
     };
-    if (restored_stamps_) *restored_stamps_ = "before the shift: " + ranges();
+    if (restored_stamps_) {
+      *restored_stamps_ = "before the shift: " + ranges();
+    }
     if (shift == 0) return true;
-    if (placed) ShiftPlacedStamps(kept_descs, shift);
-    if (cached) ShiftCacheStamps(body(&payloads[payloads.size() - 2]), body(&payloads.back()), shift);
-    if (restored_stamps_) *restored_stamps_ += "; after: " + ranges();
+    if (placed) {
+      ShiftPlacedStamps(kept_descs, shift);
+    }
+    if (cached) {
+      ShiftCacheStamps(body(&payloads[payloads.size() - 2]), body(&payloads.back()), shift);
+    }
+    if (restored_stamps_) {
+      *restored_stamps_ += "; after: " + ranges();
+    }
     list = RecorderList();
     bool written = list != nullptr;
     for (size_t index = placed ? 1 : 0; written && index < stamped.size(); ++index) {
@@ -12123,8 +12158,12 @@ class RtScene12 {
     QueueRecordingJob(value, [this, stem, frame = named, request, folder = recording_.folder, header = RecordingHeader(named, request), chunks = std::move(chunks),
                               inputs = std::move(inputs), outputs_kept, outputs = std::move(outputs), digest_reads = std::move(digest_reads),
                               descs = std::move(descs), blas_names = std::move(blas_names), scene = std::move(scene)]() mutable {
-      if (!chunks.empty() || !inputs.empty()) WriteRecordingFile(folder / ("request_" + stem + ".bin"), header, chunks, &inputs, true);
-      if (outputs_kept) WriteRecordingFile(folder / ("output_" + stem + ".bin"), header, {}, &outputs, false);
+      if (!chunks.empty() || !inputs.empty()) {
+        WriteRecordingFile(folder / ("request_" + stem + ".bin"), header, chunks, &inputs, true);
+      }
+      if (outputs_kept) {
+        WriteRecordingFile(folder / ("output_" + stem + ".bin"), header, {}, &outputs, false);
+      }
       if (request != 1 || disk_stopped_) {
         digest_reads.clear();
         return;
