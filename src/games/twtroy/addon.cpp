@@ -70,6 +70,7 @@
 #include "./rt_particle_quads_gs.h"
 #include "../twrome2/engine_tweaks.hpp"
 #include "../twwarhammer2/line_sweep_ao.hpp"
+#include "../twwarhammer2/modded_auto_exposure.hpp"
 #include "../twattila/psycho35_settings.hpp"
 #include "./shared.h"
 
@@ -118,6 +119,8 @@ const std::vector<std::pair<std::string, float>> V35_GAME_RESPONSE = {
 // bool IsModdedAutoExposureEnabled() {
 //   return shader_injection.auto_exposure_highlight_protection == 1.f;
 // }
+
+float auto_exposure_meter_fix = 0.f;  // Exposure Meter Fix (Experimental): 1 autoexposure00_meter_fix in F9B80B32's place
 
 void ApplyResetPreset() {
   // Reset only controls that are currently active in this addon.
@@ -180,6 +183,7 @@ void ApplyResetPreset() {
       // Active experimental controls
       {"distortion", 1.f},
       {"filmgrain", 1.f},
+      {"auto_exposure_meter_fix", 0.f},
   });
   renodx::utils::settings::UpdateSettings(twattila::psycho35::Defaults(HUE_CLIP_DEFAULT));
   renodx::utils::settings::UpdateSettings(V35_GAME_RESPONSE);
@@ -436,6 +440,17 @@ void BuildRuntimeData() {
   custom_shaders[0xD42C3523].on_draw = [](auto* cmd_list) { return !twattila::ao_readers::ClearInsteadOfGenerate(cmd_list); };
   custom_shaders[0x7F637259].on_draw = [](auto*) { return !twattila::ao_skip::GameSsaoOut(); };
   custom_shaders[0xBFD285BD].on_draw = [](auto*) { return !twattila::ao_skip::GameSsaoOut(); };
+  // The luma statistics F9B80B32: autoexposure00_meter_fix in its place with the Exposure Meter Fix; off, the game's own bytes.
+  static constexpr auto luma_stats_code = [] {
+    return tw::modded_auto_exposure::LumaStatsCode(false, auto_exposure_meter_fix > 0.5f, {}, __autoexposure00_meter_fix);
+  };
+  custom_shaders[0xF9B80B32] = {
+      .crc32 = 0xF9B80B32,
+      .on_replace = [](auto*) { return !luma_stats_code().empty(); },
+      .get_replacement_pipeline = [](auto* cmd_list) {
+        return tw::modded_auto_exposure::LumaStatsPipeline(cmd_list, luma_stats_code());
+      },
+  };
 
   // Settings ////////////////////////////////////////////////////////////////////////////////////////////////////////////////
   // PsychoV31 sliders: 0 - max, 1 = its own.
@@ -1188,6 +1203,18 @@ void BuildRuntimeData() {
         .max = 2.f,
         .format = "%.2f",
         .is_enabled = IsHDRMode,
+    },
+    // Exposure Meter Fix (Experimental, off; Warhammer's, R-646): the luma statistics with a barrier after their groupshared
+    // set (autoexposure00_meter_fix), so the metered sum is the true one, the same every run; off: the game's own bytes.
+    new renodx::utils::settings::Setting{
+        .key = "auto_exposure_meter_fix",
+        .binding = &auto_exposure_meter_fix,
+        .value_type = renodx::utils::settings::SettingValueType::BOOLEAN,
+        .default_value = 0.0f,
+        .label = "Exposure Meter Fix",
+        .section = "Extra (Experimental)",
+        .tooltip = "Fixes the game's light meter on some GPUs. Changes the exposure.",
+        .labels = {"Off", "On"},
     },
     
 
@@ -2533,6 +2560,7 @@ bool AttachAddon() {
   reshade::register_event<reshade::addon_event::destroy_device>(twattila::particle_layer::OnDestroyDevice);
 
   reshade::register_event<reshade::addon_event::destroy_device>(tw::line_sweep_ao::OnDestroyDevice);
+  reshade::register_event<reshade::addon_event::destroy_device>(tw::modded_auto_exposure::OnDestroyDevice);
   twattila::device_loss::InstallLast();
 
   attached = true;
@@ -2543,6 +2571,8 @@ void DetachAddon() {
   if (!attached) return;
 
   twattila::device_loss::Uninstall();
+  reshade::unregister_event<reshade::addon_event::destroy_device>(tw::modded_auto_exposure::OnDestroyDevice);
+  tw::modded_auto_exposure::OnDestroyDevice(nullptr);
   reshade::unregister_event<reshade::addon_event::destroy_device>(tw::line_sweep_ao::OnDestroyDevice);
   reshade::unregister_event<reshade::addon_event::init_device>(OnInitDevice);
   reshade::unregister_event<reshade::addon_event::init_swapchain>(OnInitSwapchain);

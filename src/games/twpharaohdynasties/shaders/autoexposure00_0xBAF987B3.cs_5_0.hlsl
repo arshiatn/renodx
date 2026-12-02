@@ -87,9 +87,16 @@ void main(
   float4 r0;
 
   // store_raw g0.x, l(8), l(0). Stock has NO barrier between this and the atomic_iadd
-  // below - the only sync is after it. That is a latent race in the original; kept as
-  // stock, because adding a barrier here would change metering.
+  // below - the only sync is after it. Where a group runs as two waves (NVIDIA's 2 warps)
+  // a late set wipes the other's adds and the sum changes run to run. Kept as stock;
+  // Exposure Meter Fix (Experimental, off): AUTO_EXPOSURE_METER_FIX, defined by
+  // ../autoexposure00_meter_fix, a separate shader (a barrier in a branch, even skipped,
+  // changes how the race runs). With both rows off the add-on runs the game's own bytes
+  // (R-642, twwarhammer2/modded_auto_exposure.hpp LumaStatsCode).
   g_luma_stats[2] = 0;
+#ifdef AUTO_EXPOSURE_METER_FIX
+  GroupMemoryBarrierWithGroupSync();
+#endif
 
   r0.xy = (float2)vThreadID.xy;
   r0.xy = float2(0.5,0.5) + r0.xy;
