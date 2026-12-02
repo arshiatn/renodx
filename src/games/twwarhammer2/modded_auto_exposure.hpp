@@ -8,10 +8,13 @@
 #include <d3d11.h>
 #include <wrl/client.h>
 
+#include <algorithm>
 #include <cstdint>
+#include <format>
 #include <shared_mutex>
 #include <span>
 #include <utility>
+#include <vector>
 
 #include <include/reshade.hpp>
 
@@ -23,9 +26,13 @@
 // ATN's traces: the clear (166E783A / 242CA153), then compute_luma_stats, the buffer copied out after it; one buffer for every
 // frame of a device). With the row on, the sum it still holds at the clear (last frame's) is copied into `sum` first, and
 // our compute_luma_stats (shaders/autoexposure00) reads it at t1 to cap the metered maximum.
-// Exposure Meter Fix (Experimental, off): the add-on's autoexposure00_meter_fix (ours with a barrier after the groupshared
-// set) bound in our compute_luma_stats' place for its dispatch; a separate shader, since a skipped barrier in ours would
-// change how the game's race runs with the row off.
+// Exposure Meter Fix (Experimental, off; Warhammer, Warhammer II, Pharaoh, Troy): the add-on's autoexposure00_meter_fix
+// (the luma statistics with a barrier after the groupshared set) in the game's place; a separate shader, since a skipped
+// barrier in ours would change how the race runs.
+// With both rows off the game's own bytes run (R-642): our recompile of them met another minimum far more often on the
+// 5090 (test/tw_warhammer_shaders part 25). So the luma statistics are a runtime replacement (on_replace: LumaStatsCode not
+// empty), served by get_replacement_pipeline (LumaStatsPipeline): the Total War add-ons keep no pipeline subobjects, so
+// mods::shader can't build that replacement from the game's pipeline itself.
 namespace tw::modded_auto_exposure {
 
 namespace internal {
@@ -37,15 +44,46 @@ struct LumaLastSum {
   bool logged = false;
 };
 static LumaLastSum luma_last_sum;
-struct MeterFix {
+struct LumaStatsShaders {
   std::shared_mutex mutex;
-  ID3D11Device* device = nullptr;  // its shader's or its failed create's (compared only)
-  Microsoft::WRL::ComPtr<ID3D11ComputeShader> shader;
-  Microsoft::WRL::ComPtr<ID3D11ComputeShader> replaced;  // ours, bound back after the dispatch
-  bool logged = false;
+  ID3D11Device* device = nullptr;  // its shaders' (compared only)
+  // Each bytecode's shader on `device`; a failed create stays null (logged once): the game's bytes run.
+  std::vector<std::pair<const uint8_t*, Microsoft::WRL::ComPtr<ID3D11ComputeShader>>> shaders;
 };
-static MeterFix meter_fix;
+static LumaStatsShaders luma_stats_shaders;
 }  // namespace internal
+
+// The luma statistics' code for the rows (R-642): the Exposure Meter Fix's while it is on, ours (Modded Auto Exposure) while
+// that is, else none: the game's own bytes.
+inline std::span<const uint8_t> LumaStatsCode(bool highlight_protection, bool meter_fix, std::span<const uint8_t> ours,
+                                              std::span<const uint8_t> meter_fix_code) {
+  if (meter_fix) return meter_fix_code;
+  if (highlight_protection) return ours;
+  return {};
+}
+
+// get_replacement_pipeline: `code` (LumaStatsCode's) made on the command list's device once, bound by mods::shader in the
+// game's place for the dispatch.
+inline reshade::api::pipeline LumaStatsPipeline(reshade::api::command_list* cmd_list, std::span<const uint8_t> code) {
+  auto* device = reinterpret_cast<ID3D11Device*>(cmd_list->get_device()->get_native());
+  auto& state = internal::luma_stats_shaders;
+  const std::unique_lock lock(state.mutex);
+  if (state.device != device) {
+    state.shaders.clear();
+    state.device = device;
+  }
+  auto found = std::ranges::find(state.shaders, code.data(), [](const auto& entry) { return entry.first; });
+  if (found == state.shaders.end()) {
+    Microsoft::WRL::ComPtr<ID3D11ComputeShader> shader;
+    if (SUCCEEDED(device->CreateComputeShader(code.data(), code.size(), nullptr, shader.GetAddressOf()))) {
+      renodx::utils::log::i(std::format("[Total War] First run: the luma statistics' {}-byte replacement.", code.size()));
+    } else {
+      renodx::utils::log::e("[Total War] Luma statistics: CreateComputeShader failed; the game's light meter stays.");
+    }
+    found = state.shaders.emplace(state.shaders.end(), code.data(), std::move(shader));
+  }
+  return {reinterpret_cast<uintptr_t>(found->second.Get())};
+}
 
 // At the game's clear (row on): last frame's sum (bytes 8 - 11 of the statistics at u0) copied out.
 inline void OnClear(reshade::api::command_list* cmd_list) {
@@ -98,39 +136,7 @@ inline void BindLastSum(reshade::api::command_list* cmd_list, bool bind) {
   native->CSSetShaderResources(1, 1, &view);  // t1: t_luma_last_sum
 }
 
-// Around our compute_luma_stats (Exposure Meter Fix on): `bytecode` (autoexposure00_meter_fix) made on the context's device
-// and bound in its place before the dispatch (bind); after it (not bind) ours bound back, if it was replaced. A failed
-// create is kept for its device (logged once, nothing bound) until OnDestroyDevice.
-inline void BindMeterFix(reshade::api::command_list* cmd_list, std::span<const uint8_t> bytecode, bool bind) {
-  auto& state = internal::meter_fix;
-  const std::unique_lock lock(state.mutex);
-  if (!bind && !state.replaced) return;
-  auto* native = twattila::rt_scene::internal::NativeContext(cmd_list);
-  if (native == nullptr) return;
-  if (!bind) {
-    native->CSSetShader(state.replaced.Get(), nullptr, 0);
-    state.replaced.Reset();
-    return;
-  }
-  Microsoft::WRL::ComPtr<ID3D11Device> device;
-  native->GetDevice(device.GetAddressOf());
-  if (state.device != device.Get()) {
-    state.shader.Reset();
-    state.device = device.Get();
-    if (FAILED(device->CreateComputeShader(bytecode.data(), bytecode.size(), nullptr, state.shader.GetAddressOf()))) {
-      state.shader.Reset();
-      renodx::utils::log::e("[Total War] Exposure Meter Fix: CreateComputeShader failed; the game's light meter stays.");
-    }
-  }
-  if (!state.shader) return;
-  native->CSGetShader(state.replaced.ReleaseAndGetAddressOf(), nullptr, nullptr);
-  native->CSSetShader(state.shader.Get(), nullptr, 0);
-  if (!std::exchange(state.logged, true)) {
-    renodx::utils::log::i("[Total War] First run: Exposure Meter Fix: compute_luma_stats with its barrier.");
-  }
-}
-
-// Their buffer's and shader's device (nullptr: the addon's end, DetachAddon).
+// Their buffer's and shaders' device (nullptr: the addon's end, DetachAddon).
 inline void OnDestroyDevice(reshade::api::device* device) {
   if (device != nullptr && device->get_api() != reshade::api::device_api::d3d11) return;
   auto* native_device = (device != nullptr) ? reinterpret_cast<ID3D11Device*>(device->get_native()) : nullptr;
@@ -143,11 +149,10 @@ inline void OnDestroyDevice(reshade::api::device* device) {
       state.device = nullptr;
     }
   }
-  auto& state = internal::meter_fix;
+  auto& state = internal::luma_stats_shaders;
   const std::unique_lock lock(state.mutex);
   if (device == nullptr || state.device == native_device) {
-    state.shader.Reset();
-    state.replaced.Reset();
+    state.shaders.clear();
     state.device = nullptr;
   }
 }

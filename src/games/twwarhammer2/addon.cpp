@@ -760,14 +760,18 @@ void BuildRuntimeData() {
     }
     return true;
   };
-  // Exposure Meter Fix: autoexposure00_meter_fix bound in its place for the dispatch, ours back after it (even when the row
-  // went off in between).
+  // Ours or autoexposure00_meter_fix in its place only with a row on; off, the game's own bytes (R-642).
+  static constexpr auto luma_stats_code = [] {
+    return tw::modded_auto_exposure::LumaStatsCode(IsModdedAutoExposureEnabled(), auto_exposure_meter_fix > 0.50007844f,
+                                                   __0xA50883CE, __autoexposure00_meter_fix);
+  };
+  custom_shaders[0xA50883CE].on_replace = [](auto*) { return !luma_stats_code().empty(); };
+  custom_shaders[0xA50883CE].get_replacement_pipeline = [](auto* cmd_list) {
+    return tw::modded_auto_exposure::LumaStatsPipeline(cmd_list, luma_stats_code());
+  };
   custom_shaders[0xA50883CE].on_draw = [](auto* cmd_list) {
     if (IsModdedAutoExposureEnabled()) {
       tw::modded_auto_exposure::BindLastSum(cmd_list, true);
-    }
-    if (auto_exposure_meter_fix > 0.50007844f) {
-      tw::modded_auto_exposure::BindMeterFix(cmd_list, __autoexposure00_meter_fix, true);
     }
     return true;
   };
@@ -775,7 +779,6 @@ void BuildRuntimeData() {
     if (IsModdedAutoExposureEnabled()) {
       tw::modded_auto_exposure::BindLastSum(cmd_list, false);
     }
-    tw::modded_auto_exposure::BindMeterFix(cmd_list, __autoexposure00_meter_fix, false);
   };
   // The point and spot lights' and the fog's shaders: ours only while the rays are bound (RaysShader above).
   PointLightRays::Take(&custom_shaders);
@@ -1537,8 +1540,8 @@ void BuildRuntimeData() {
         .is_enabled = IsModdedAutoExposureEnabled,
     },
     // Exposure Meter Fix (Experimental, off; ATN 2026-12-01; Warhammer's): compute_luma_stats with a barrier after its
-    // groupshared set (autoexposure00_meter_fix), so the metered sum is the true one, the same every run; off: our
-    // recompile of the game's (R-642).
+    // groupshared set (autoexposure00_meter_fix), so the metered sum is the true one, the same every run; off: the game's
+    // own bytes (R-642).
     new renodx::utils::settings::Setting{
         .key = "auto_exposure_meter_fix",
         .binding = &auto_exposure_meter_fix,

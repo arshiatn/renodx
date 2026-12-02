@@ -7,7 +7,8 @@
 // RenoDX, Modded Auto Exposure (Attila's rows): the metered maximum capped at last frame's average luma x 2^Sensitivity, so an
 // isolated highlight (the sun, fire) moves the exposure less; the minimum, the sum and the bloom's source stay the game's. Last
 // frame's sum: the add-on copies it out of u1 before the game's clear (it is the same buffer every frame) and binds it at t1.
-// Off (or nothing at t1): the game's bits (test/tw_warhammer_shaders part 25).
+// Off (or nothing at t1): the game's bits (test/tw_warhammer_shaders part 25); the add-on runs the game's own bytes then
+// (R-642).
 //
 // RenoDX, Exposure Meter Fix (Experimental, off): the game's has no barrier after every thread's set of g_luma_stats, so where
 // a group runs as two waves (NVIDIA's 2 warps) a late set wipes the other's atomics and the sum changes run to run. Ours:
