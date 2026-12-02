@@ -656,8 +656,9 @@ float3 RayOrigin(float4 position, float3 normal, bool planar) {
 }
 
 // Interleaved gradient noise (Jimenez 2014, "Next Generation Post Processing in Call of Duty: Advanced Warfare"): a value
-// per pixel that is even over every few neighbours, moved each frame. `position`: the caller's pixel without its frame
-// terms (the one-argument form passes `pixel`).
+// per pixel that is even over every few neighbours, moved each frame.
+#if defined(NOISE_SEED_TERM)
+// `position`: the caller's pixel without its frame terms (the one-argument form passes `pixel`).
 // NOISE_SEED_TERM (lab builds only: build.ps1 RENODX_TW_CONTROL_DEFINES; a player's helper has none): a harness seed
 // (noise_seed; 0: the game's noise) adds its term inside the outer frac: a screen-uniform turn, NVIDIA MathLib's
 // Sequence::Weyl1D(0, seed) (NRD-Sample shifts its blue noise per index so), and a tilt of `position`,
@@ -667,19 +668,21 @@ float3 RayOrigin(float4 position, float3 normal, bool planar) {
 // term is + 0 (each product 0, Weyl2D(0.5, 0) - 0.5 = 0): x + 0 = x, the game's bits.
 float InterleavedGradientNoise(float2 pixel, float2 position) {
   pixel += 5.588238f * (float)(frame & 63u);
-#if defined(NOISE_SEED_TERM)
   return frac(52.9829189f * frac(dot(pixel, float2(0.06711056f, 0.00583715f)))
               + dot(float3(position, 1.f),
                     float3((frac(0.5f + float2(float(noise_seed * 12664745u), float(noise_seed * 9560333u)) / 16777216.f) - 0.5f) * NOISE_SEED_SLOPE,
                            frac(float(noise_seed * 10368889u) / 16777216.f))));
-#else
-  return frac(52.9829189f * frac(dot(pixel, float2(0.06711056f, 0.00583715f))));
-#endif
 }
 
 float InterleavedGradientNoise(float2 pixel) {
   return InterleavedGradientNoise(pixel, pixel);
 }
+#else
+float InterleavedGradientNoise(float2 pixel) {
+  pixel += 5.588238f * (float)(frame & 63u);
+  return frac(52.9829189f * frac(dot(pixel, float2(0.06711056f, 0.00583715f))));
+}
+#endif
 
 // A point of a disk of `radius` facing `axis` (`u` in 0-1 each: uniform over it), from its centre: the sun's disk (its
 // tan) for a jittered sun ray, a light's for a soft shadow.
