@@ -1,4 +1,5 @@
-# PsychoV35 and Hue Clip (Attila's Rendering Mode 3, WH3's 4) on WARP (tests.cpp) with the tone mappers compiled from this
+# PsychoV35 and Hue Clip (Attila's Rendering Mode 3, WH3's 4) on the GPU (tests.cpp: every draw over the 3840 x 2160 screen,
+# R-644) with the tone mappers compiled from this
 # tree and from -Before with the build's flags: Attila's t00 - t10 and WH3's t00. Every other mode must give the same bits
 # as -Before; Hue Clip and PsychoV35 are checked on their own (tests.cpp's header). -Before is 4b509903 (hdr audit R4:
 # BT.709 on Output SDR in V30 / V31, the newest change those modes were meant to take); against d3d6425b, the commit
@@ -9,9 +10,12 @@
 # replacements are compiled as ps_3_0 with their instruction slots listed. WH1's and WH2's t00 (parts 3, 4, 8, into part
 # 7's t01) too.
 # -OutDir: where the test exe is built and run (ATN's antivirus-excluded test folder, tools\tw\testbin); else build\.
-# Run as x86 and amd64.
+# Run as x86 and amd64. The exe run holds a shared ticket of tools/tw's GPU lock (-Lock: another lock file; '' = the default
+# gpu_job.lock ticket, not no lock). -Warp (or RENODX_TW_TEST_WARP=1): on WARP (CPU, hours at 4K), no lock. -NoLock: the
+# caller already holds the GPU lock (gpu_lock.py has no re-entry: it would wait on itself).
 param([ValidateSet('x86', 'amd64')][string]$Architecture = 'x86', [switch]$AllShaders, [switch]$ReportOnly, [string]$Before = '4b5099035',
-      [string]$OutDir = '', [string]$GammaBefore = '242d6101', [string]$CMakeCache = '')
+      [string]$OutDir = '', [string]$GammaBefore = '242d6101', [string]$CMakeCache = '', [string]$Lock = '', [switch]$Warp,
+      [switch]$NoLock)
 $ErrorActionPreference = 'Stop'
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $testRoot = Join-Path $repairRoot 'test\tw_psychov35'
@@ -87,7 +91,7 @@ foreach ($name in $toneMappers.Keys) {
   $b = (Get-FileHash -Algorithm SHA256 -LiteralPath (Join-Path $afterShaders "$name.stripped.cso")).Hash
   if ($a -ne $b) { $changed += $name }
 }
-Write-Host "Tone mappers whose bytes changed since ${Before}: $($changed -join ', ') (WARP compares their output)"
+Write-Host "Tone mappers whose bytes changed since ${Before}: $($changed -join ', ') (the test compares their output)"
 
 # Part 7 (Gamma Correction in every mode): Rome II's, Warhammer I's / II's, Troy's and Pharaoh's hdr_to_screen t01 and
 # Warhammer III's t00 from this tree and from $GammaBefore (the commit before it acted in their HDR modes).
@@ -180,5 +184,25 @@ $triple = if ($Architecture -eq 'x86') { 'i686-pc-windows-msvc' } else { 'x86_64
 if ($LASTEXITCODE -ne 0) { throw 'PsychoV35 test compile failed' }
 $arguments = @($beforeShaders, $afterShaders)
 if ($ReportOnly) { $arguments += '--report' }
-& (Join-Path $testBuild 'psychov35.exe') @arguments
-if ($LASTEXITCODE -ne 0) { throw 'PsychoV35 test failed' }
+$lockModule = Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\lab\GpuLock.psm1'
+$record = $null
+$callerWarp = $env:RENODX_TW_TEST_WARP
+$Warp = $Warp -or $env:RENODX_TW_TEST_WARP -eq '1'
+if ($Warp) {
+  $env:RENODX_TW_TEST_WARP = '1'
+} elseif ($NoLock) {
+  'The GPU run under the caller''s lock (-NoLock).'
+} elseif (Test-Path -LiteralPath $lockModule) {
+  Import-Module $lockModule -Force
+  # -SettleS 0: the settle only re-checks against takers that skip the queue; a shared correctness run need not wait.
+  $record = Enter-GpuLock -Script $PSCommandPath -Note "tw_psychov35 $Architecture (GPU)" -Kind shared -SettleS 0 -Lock $Lock
+} else {
+  "No $lockModule`: the GPU run without the lock."
+}
+try {
+  & (Join-Path $testBuild 'psychov35.exe') @arguments
+  if ($LASTEXITCODE -ne 0) { throw 'PsychoV35 test failed' }
+} finally {
+  if ($record) { Exit-GpuLock -Record $record -Lock $Lock }
+  $env:RENODX_TW_TEST_WARP = $callerWarp
+}

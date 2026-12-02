@@ -1,5 +1,5 @@
 // Part 6 (Divinity 2): the add-on's LUT builder t00 (PPComputeLUT 0x7016F292, cs_5_0) and LUT pass t01 (PPApplyLUT
-// 0xC5E7DE4B) on WARP, compiled by part6_divinity2.ps1 from this tree and from the commit before PsychoV35 with the
+// 0xC5E7DE4B) on the GPU, compiled by part6_divinity2.ps1 from this tree and from the commit before PsychoV35 with the
 // build's flags, against the game's own bytes of both. part6_divinity2.exe <before_cso> <after_cso> <the game's cso folder>
 // Every LUT is built from t00's constants as the R1b data run traced them (TracedConstants).
 // 1. Every mode that existed before (Off, Vanilla, Tweaked ACES, PsychoV30) on every traced HDR LUT (the city's, the
@@ -35,6 +35,9 @@
 //    1000 / 203 and 2500 / 275. Control that must fail: PsychoV35's own sliders (all 1, before ATN's 2026-11-16 decision).
 // 11. The swap chain proxy at Output scRGB on BT.2020 primaries: bt709::from::BT2020 x nits / 80 (X44). Control that
 //     must fail: -Before's branch.
+// Every pixel-shader pass (t01, the proxy) covers the 3840 x 2160 screen (R-644, ApplyLut): its 64 x 48 input chart tiled
+// (test/tw_tiles.hpp), every tile bit-equal to the first, the parts above judged on that first tile. The LUTs stay the
+// game's 32^3.
 #include <windows.h>
 #include <d3d11.h>
 #include <d3dcompiler.h>
@@ -54,6 +57,9 @@
 #include <string>
 #include <utility>
 #include <vector>
+
+#include "../tw_device.hpp"
+#include "../tw_tiles.hpp"
 
 namespace dos2 {
 #include "src/games/divinity2originalsindefinitive/shared.h"
@@ -79,6 +85,7 @@ static ComPtr<ID3D11Device> device;
 static ComPtr<ID3D11DeviceContext> context;
 static ComPtr<ID3D11VertexShader> full_screen;
 static ComPtr<ID3D11SamplerState> linear_clamp;
+static tw_test::ScreenTarget screen;  // every pass's output (ApplyLut)
 
 static std::vector<char> ReadFile(const std::filesystem::path& path) {
   std::ifstream file(path, std::ios::binary);
@@ -109,6 +116,19 @@ static ComPtr<ID3D11Buffer> Constants(const void* data, size_t size) {
   ComPtr<ID3D11Buffer> buffer;
   REQUIRE(SUCCEEDED(device->CreateBuffer(&desc, &init, &buffer)));
   return buffer;
+}
+
+// A COLOURS x EXPOSURES chart tiled over a screen-sized texture (a pass's input).
+static ComPtr<ID3D11ShaderResourceView> ScreenTexture(const std::vector<Float4>& chart) {
+  const auto texels = tw_test::Tiled(chart, COLOURS, EXPOSURES);
+  const D3D11_TEXTURE2D_DESC desc = {tw_test::SCREEN_WIDTH, tw_test::SCREEN_HEIGHT, 1, 1, DXGI_FORMAT_R32G32B32A32_FLOAT, {1, 0},
+                                     D3D11_USAGE_DEFAULT, D3D11_BIND_SHADER_RESOURCE, 0, 0};
+  const D3D11_SUBRESOURCE_DATA init = {texels.data(), tw_test::SCREEN_WIDTH * 16, 0};
+  ComPtr<ID3D11Texture2D> texture;
+  REQUIRE(SUCCEEDED(device->CreateTexture2D(&desc, &init, &texture)));
+  ComPtr<ID3D11ShaderResourceView> view;
+  REQUIRE(SUCCEEDED(device->CreateShaderResourceView(texture.Get(), nullptr, &view)));
+  return view;
 }
 
 // t00's _Globals (c0 - c32) as the R1b data run traced them (2026-11-16, Arx, the add-on's frame trace): c0
@@ -249,7 +269,8 @@ static Lut BuildLut(ID3D11ComputeShader* shader, DXGI_FORMAT format, const std::
   return lut;
 }
 
-// t01's _Globals: Params = the shaper domain of the LUT's dispatch (t00's c31.w / c32.x), FadeValue.
+// t01's _Globals: Params = the shaper domain of the LUT's dispatch (t00's c31.w / c32.x), FadeValue. Over the screen
+// (`base`: ScreenTexture's), its first tile returned, every tile checked bit-equal to it.
 static std::vector<Float4> ApplyLut(ID3D11PixelShader* shader, const Lut& lut, ID3D11ShaderResourceView* base,
                                     const std::array<Float4, 33>& game, const dos2::ShaderInjectData& injection,
                                     float fade = 0.f) {
@@ -262,34 +283,17 @@ static std::vector<Float4> ApplyLut(ID3D11PixelShader* shader, const Lut& lut, I
   ID3D11ShaderResourceView* views[2] = {base, lut.view.Get()};
   context->PSSetShaderResources(0, 2, views);
   context->PSSetSamplers(0, 1, linear_clamp.GetAddressOf());
-  const D3D11_TEXTURE2D_DESC target_desc = {COLOURS, EXPOSURES, 1, 1, DXGI_FORMAT_R32G32B32A32_FLOAT, {1, 0}, D3D11_USAGE_DEFAULT,
-                                            D3D11_BIND_RENDER_TARGET, 0, 0};
-  ComPtr<ID3D11Texture2D> target;
-  REQUIRE(SUCCEEDED(device->CreateTexture2D(&target_desc, nullptr, &target)));
-  ComPtr<ID3D11RenderTargetView> target_view;
-  REQUIRE(SUCCEEDED(device->CreateRenderTargetView(target.Get(), nullptr, &target_view)));
-  const D3D11_VIEWPORT viewport = {0.f, 0.f, static_cast<float>(COLOURS), static_cast<float>(EXPOSURES), 0.f, 1.f};
+  const D3D11_VIEWPORT viewport = {0.f, 0.f, static_cast<float>(tw_test::SCREEN_WIDTH), static_cast<float>(tw_test::SCREEN_HEIGHT), 0.f, 1.f};
   context->RSSetViewports(1, &viewport);
-  context->OMSetRenderTargets(1, target_view.GetAddressOf(), nullptr);
+  context->OMSetRenderTargets(1, screen.target.GetAddressOf(), nullptr);
   context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
   context->VSSetShader(full_screen.Get(), nullptr, 0);
   context->PSSetShader(shader, nullptr, 0);
   context->Draw(3, 0);
-  D3D11_TEXTURE2D_DESC staging_desc = target_desc;
-  staging_desc.BindFlags = 0;
-  staging_desc.Usage = D3D11_USAGE_STAGING;
-  staging_desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
-  ComPtr<ID3D11Texture2D> staging;
-  REQUIRE(SUCCEEDED(device->CreateTexture2D(&staging_desc, nullptr, &staging)));
-  context->CopyResource(staging.Get(), target.Get());
-  D3D11_MAPPED_SUBRESOURCE mapped = {};
-  REQUIRE(SUCCEEDED(context->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &mapped)));
-  std::vector<Float4> pixels(COLOURS * EXPOSURES);
-  for (UINT y = 0; y < EXPOSURES; ++y) {
-    std::memcpy(&pixels[y * COLOURS], static_cast<const uint8_t*>(mapped.pData) + y * mapped.RowPitch, COLOURS * 16);
-  }
-  context->Unmap(staging.Get(), 0);
-  return pixels;
+  context->ClearState();
+  tw_test::FirstTile tile = tw_test::ReadFirstTile(device.Get(), context.Get(), screen, COLOURS, EXPOSURES);
+  CHECK(tile.check.mismatches == 0 && tile.check.shifted > 0);
+  return std::move(tile.texels);
 }
 
 // part6_divinity2.hlsl: two outputs per input (see its header), with the traced c0.
@@ -874,16 +878,9 @@ static int ProxyScRgbErrors(ID3D11PixelShader* proxy) {
       for (int r = 0; r < 3; ++r) expected[i][r] += BT2020_TO_BT709[r][c] * channel / 80.f;
     }
   }
-  const D3D11_TEXTURE2D_DESC desc = {COLOURS, EXPOSURES, 1, 1, DXGI_FORMAT_R32G32B32A32_FLOAT, {1, 0}, D3D11_USAGE_DEFAULT,
-                                     D3D11_BIND_SHADER_RESOURCE, 0, 0};
-  const D3D11_SUBRESOURCE_DATA init = {inputs.data(), COLOURS * 16, 0};
-  ComPtr<ID3D11Texture2D> texture;
-  REQUIRE(SUCCEEDED(device->CreateTexture2D(&desc, &init, &texture)));
-  ComPtr<ID3D11ShaderResourceView> view;
-  REQUIRE(SUCCEEDED(device->CreateShaderResourceView(texture.Get(), nullptr, &view)));
   auto injection = Injection(0.f);
   injection.swap_chain_encoding = 1.f;
-  const auto output = ApplyLut(proxy, Lut{}, view.Get(), TracedConstants(Frame::NEUTRAL_HDR), injection);
+  const auto output = ApplyLut(proxy, Lut{}, ScreenTexture(inputs).Get(), TracedConstants(Frame::NEUTRAL_HDR), injection);
   int errors = 0;
   for (size_t i = 0; i < output.size(); ++i) {
     const float scale = std::max({std::abs(expected[i][0]), std::abs(expected[i][1]), std::abs(expected[i][2]), 1e-3f});
@@ -937,13 +934,14 @@ static void ReportHue(ID3D11ComputeShader* direct_shader, const std::vector<Floa
 }
 
 int main(int argc, char** argv) {
-  std::setvbuf(stdout, nullptr, _IONBF, 0);  // a crash keeps every line printed before it (R-670)
   REQUIRE(argc >= 4);
   const std::filesystem::path before = argv[1];
   const std::filesystem::path after = argv[2];
   const std::filesystem::path game_shaders = argv[3];
   const D3D_FEATURE_LEVEL level = D3D_FEATURE_LEVEL_11_0;
-  REQUIRE(SUCCEEDED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0, &level, 1, D3D11_SDK_VERSION, &device, nullptr, &context)));
+  REQUIRE(SUCCEEDED(D3D11CreateDevice(tw_test::Adapter().Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, &level, 1, D3D11_SDK_VERSION, &device,
+                                      nullptr, &context)));
+  screen = tw_test::MakeScreenTarget(device.Get());
   const char* vertex_source =
       "struct O { float4 position : SV_Position; float2 uv : TEXCOORD0; };"
       "O main(uint id : SV_VertexID) { O o; o.uv = float2((id << 1) & 2, id & 2);"
@@ -963,13 +961,7 @@ int main(int argc, char** argv) {
   const auto game_t00 = LoadCompute(game_shaders / "0x7016F292.cs_5_0.cso");
   const auto game_t01 = LoadPixel(game_shaders / "0xC5E7DE4B.ps_5_0.cso");
   const auto ramp = Ramp();
-  const D3D11_TEXTURE2D_DESC base_desc = {COLOURS, EXPOSURES, 1, 1, DXGI_FORMAT_R32G32B32A32_FLOAT, {1, 0}, D3D11_USAGE_DEFAULT,
-                                          D3D11_BIND_SHADER_RESOURCE, 0, 0};
-  const D3D11_SUBRESOURCE_DATA base_init = {ramp.data(), COLOURS * 16, 0};
-  ComPtr<ID3D11Texture2D> base_texture;
-  REQUIRE(SUCCEEDED(device->CreateTexture2D(&base_desc, &base_init, &base_texture)));
-  ComPtr<ID3D11ShaderResourceView> base;
-  REQUIRE(SUCCEEDED(device->CreateShaderResourceView(base_texture.Get(), nullptr, &base)));
+  const auto base = ScreenTexture(ramp);
 
   TestBits(t00_before.Get(), t00_after.Get());
   TestPsychoV35(t00_after.Get(), t01_after.Get(), direct_shader.Get(), base.Get(), ramp);

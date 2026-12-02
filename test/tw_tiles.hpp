@@ -83,8 +83,8 @@ inline void ClearToNaN(ID3D11DeviceContext* context, const ScreenTarget& screen)
 
 // Every pixel of a screen-sized view (any 4-channel float format) against its first tile's, bit for bit, on the GPU.
 // One device per test binary: the check's shader and counters are made on the first call. Prints the counts on the
-// first call and on a failure. Leaves the context's compute stage cleared (shader, t0, u0 and b0: a caller's next
-// dispatch binds its own constants again).
+// first call, on a mismatch and on the first screen with no shifted difference. Leaves the context's compute stage
+// cleared (shader, t0, u0 and b0: a caller's next dispatch binds its own constants again).
 inline TileCheck CheckTiles(ID3D11Device* device, ID3D11DeviceContext* context, ID3D11ShaderResourceView* screen,
                             UINT width, UINT height) {
   static ID3D11Device* first_device = nullptr;
@@ -168,9 +168,17 @@ void main(uint2 id : SV_DispatchThreadID, uint index : SV_GroupIndex) {
   std::memcpy(&result.mismatches, mapped.pData, 4);
   std::memcpy(&result.shifted, static_cast<const uint8_t*>(mapped.pData) + 4, 4);
   context->Unmap(counts_staging.Get(), 0);
-  if (first_call || result.mismatches != 0 || result.shifted == 0) {
+  static uint32_t constant_screens = 0;
+  if (result.shifted == 0) {
+    ++constant_screens;
+  }
+  if (first_call || result.mismatches != 0 || (result.shifted == 0 && constant_screens == 1)) {
     std::printf("tw_test::CheckTiles: %u of %zu differ; control (one texel wider) %u\n", result.mismatches,
                 size_t{SCREEN_WIDTH} * SCREEN_HEIGHT, result.shifted);
+  }
+  if (result.shifted == 0 && constant_screens == 1) {
+    std::printf("tw_test::CheckTiles: a screen without a varying row (later ones not printed; a test that draws them "
+                "counts them)\n");
   }
   return result;
 }

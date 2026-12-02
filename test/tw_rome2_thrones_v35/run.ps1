@@ -1,12 +1,13 @@
 # PsychoV35's V35 fit for Rome II and Thrones of Britannia on the GPU (tests.cpp; ~11k candidates a game, two draws each).
 # Compiles both games' tone mappers (t00 -> t01) from this tree with the build's flags, reflection kept (tests.cpp binds
 # by name, through test/tw_psychov35's chains), then builds and runs the test. -OutDir: where the test exe is built and
-# run (ATN's antivirus-excluded test folder, tools\tw\testbin); else build\. Needs a configured build32 or build (fxc).
+# run (ATN's antivirus-excluded test folder, tools\tw\testbin); else build\. Needs a configured build32 or build (fxc);
+# -CMakeCache: another tree's, for a worktree without a build.
 # The exe run holds a shared ticket of tools/tw's GPU lock (-Lock: another lock file; '' = the default gpu_job.lock
 # ticket, not no lock). -Warp (or RENODX_TW_TEST_WARP=1): on WARP (CPU), no lock. -NoLock: the caller already holds the
 # GPU lock (gpu_lock.py has no re-entry: it would wait on itself).
 # -Warp at 3840 x 2160 (R-631: every draw over the 4K screen) takes hours: the GPU run is the one to use.
-param([string]$OutDir = '', [string]$Lock = '', [switch]$Warp, [switch]$NoLock)
+param([string]$OutDir = '', [string]$Lock = '', [switch]$Warp, [switch]$NoLock, [string]$CMakeCache = '')
 $ErrorActionPreference = 'Stop'
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $testRoot = Join-Path $repairRoot 'test\tw_rome2_thrones_v35'
@@ -16,6 +17,7 @@ New-Item -ItemType Directory -Force -Path $shaders | Out-Null
 
 $cache = Join-Path $repairRoot 'build32\CMakeCache.txt'
 if (-not (Test-Path -LiteralPath $cache)) { $cache = Join-Path $repairRoot 'build\CMakeCache.txt' }
+if ($CMakeCache) { $cache = $CMakeCache }
 $fxc = (Select-String -LiteralPath $cache -Pattern '^FXC_BIN:FILEPATH=(.*)$').Matches[0].Groups[1].Value
 $toneMappers = [ordered]@{
   'r_t00' = 'twrome2\shaders\t00_0xEE1DA45C.ps_4_0.hlsl'; 'r_t01' = 'twrome2\shaders\t01_0x850AEE44.ps_4_0.hlsl'
