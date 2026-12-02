@@ -442,7 +442,7 @@ void BuildRuntimeData() {
   custom_shaders[0xBFD285BD].on_draw = [](auto*) { return !twattila::ao_skip::GameSsaoOut(); };
   // The luma statistics F9B80B32: autoexposure00_meter_fix in its place with the Exposure Meter Fix; off, the game's own bytes.
   static constexpr auto luma_stats_code = [] {
-    return tw::modded_auto_exposure::LumaStatsCode(false, auto_exposure_meter_fix > 0.5f, {}, __autoexposure00_meter_fix);
+    return tw::modded_auto_exposure::LumaStatsCode(false, auto_exposure_meter_fix > 0.50005054f, {}, __autoexposure00_meter_fix);
   };
   custom_shaders[0xF9B80B32] = {
       .crc32 = 0xF9B80B32,
