@@ -506,11 +506,11 @@ void BuildRuntimeData() {
   custom_shaders[0xD42C3523].on_draw = [](auto* cmd_list) { return !twattila::ao_readers::ClearInsteadOfGenerate(cmd_list); };
   custom_shaders[0x7F637259].on_draw = [](auto*) { return !twattila::ao_skip::GameSsaoOut(); };
   custom_shaders[0xBFD285BD].on_draw = [](auto*) { return !twattila::ao_skip::GameSsaoOut(); };
-  // The luma statistics: ours (Modded Auto Exposure: the shader reads its row, in SDR too) or autoexposure00_meter_fix in its
-  // place only with a row on; off, the game's own bytes (R-642). No `.code`: mods::shader builds no replacement of its own,
-  // so without a shader from LumaStatsPipeline the game's bytes run.
+  // The luma statistics: ours (Modded Auto Exposure, HDR only: its row is greyed out in SDR, and the shader caps only in HDR)
+  // or autoexposure00_meter_fix in its place only with a row on; off, the game's own bytes (R-642). No `.code`: mods::shader
+  // builds no replacement of its own, so without a shader from LumaStatsPipeline the game's bytes run.
   static constexpr auto luma_stats_code = [] {
-    return tw::modded_auto_exposure::LumaStatsCode(shader_injection.auto_exposure_highlight_protection > 0.f,
+    return tw::modded_auto_exposure::LumaStatsCode(shader_injection.auto_exposure_highlight_protection > 0.f && IsHDRMode(),
                                                    auto_exposure_meter_fix > 0.500137f, __0xBAF987B3, __autoexposure00_meter_fix);
   };
   custom_shaders[0xBAF987B3].code = {};
