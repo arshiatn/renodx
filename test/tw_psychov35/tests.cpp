@@ -157,6 +157,8 @@ static void CreateDevice() {
                                            D3D11_TEXTURE_ADDRESS_CLAMP, 0, 1, D3D11_COMPARISON_NEVER, {}, 0, D3D11_FLOAT32_MAX};
   REQUIRE(SUCCEEDED(device->CreateSamplerState(&sampler_desc, &linear_clamp)));
   screen.output = tw_test::MakeScreenTarget(device.Get());
+  // Draw clears it to NaN after its read (and a mismatch's look at every pixel).
+  screen.output.read_by_next_draw = true;
   const D3D11_TEXTURE2D_DESC strip_desc = {tw_test::SCREEN_WIDTH, HEIGHT, 1, 1, DXGI_FORMAT_R32G32B32A32_FLOAT, {1, 0}, D3D11_USAGE_DEFAULT,
                                            D3D11_BIND_SHADER_RESOURCE, 0, 0};
   REQUIRE(SUCCEEDED(device->CreateTexture2D(&strip_desc, nullptr, &screen.strip)));
@@ -320,9 +322,9 @@ static std::vector<Float4> Draw(const Shader& shader, const Bindings& bindings, 
         if (first_use) {
           // Bit-exact copies, each between two resources: D3D11's CopySubresourceRegion needs source and destination
           // to be different subresources, so the old doubling within one texture was invalid usage (undefined), not a
-          // race. Keep the strip. (A rare draw with ~350 pixels off its first tile is still seen once in a while with
-          // the strip, z5f_ 12-02: its cause is open.) The chart along the strip, then the
-          // strip down the input; whole tiles only (a partial last copy would fall off the screen and be dropped).
+          // race. Keep the strip (z5r_: 146k strip tilings back to back, every input tile-equal). The chart along the
+          // strip, then the strip down the input; whole tiles only (a partial last copy would fall off the screen and
+          // be dropped).
           static_assert(tw_test::SCREEN_WIDTH % WIDTH == 0 && tw_test::SCREEN_HEIGHT % HEIGHT == 0);
           for (UINT x = 0; x < tw_test::SCREEN_WIDTH; x += WIDTH) {
             context->CopySubresourceRegion(screen.strip.Get(), 0, x, 0, 0, chart.Get(), 0, nullptr);
@@ -347,6 +349,51 @@ static std::vector<Float4> Draw(const Shader& shader, const Bindings& bindings, 
   context->Draw(3, 0);
   context->ClearState();
   tw_test::FirstTile tile = tw_test::ReadFirstTile(device.Get(), context.Get(), screen.output, WIDTH, HEIGHT);
+  static int described_mismatches = 0;
+  if (tile.check.mismatches != 0 && described_mismatches++ < 3) {
+    // The rare draw with a few hundred pixels off its first tile (z5r_ 12-02: once in tw_rome2_thrones_v35 after the
+    // strip, never in 4M+ draws of the same chain since): what the first three show, the check's failure unchanged.
+    // Each input's tiles checked again (a copy that did not land) and the bad pixels' places and values (clustered by
+    // tile / warp; NaN = not written, a few ulps = another compile of the shader, other = a read of something else).
+    for (const auto& [chart_view, index] : tiled_inputs) {
+      const tw_test::TileCheck input_check = tw_test::CheckTiles(device.Get(), context.Get(), screen.inputs[index].view.Get(), WIDTH, HEIGHT);
+      std::printf("  input %zu: %u pixels off its first tile\n", index, input_check.mismatches);
+    }
+    D3D11_TEXTURE2D_DESC staging_desc = {};
+    screen.output.texture->GetDesc(&staging_desc);
+    staging_desc.Usage = D3D11_USAGE_STAGING;
+    staging_desc.BindFlags = 0;
+    staging_desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+    ComPtr<ID3D11Texture2D> staging;
+    REQUIRE(SUCCEEDED(device->CreateTexture2D(&staging_desc, nullptr, &staging)));
+    context->CopyResource(staging.Get(), screen.output.texture.Get());
+    D3D11_MAPPED_SUBRESOURCE mapped = {};
+    REQUIRE(SUCCEEDED(context->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &mapped)));
+    const auto texel = [&mapped](UINT x, UINT y) {
+      Float4 value;
+      std::memcpy(&value, static_cast<const uint8_t*>(mapped.pData) + (size_t{y} * mapped.RowPitch) + (size_t{x} * 16), 16);
+      return value;
+    };
+    std::map<std::pair<UINT, UINT>, int> bad_per_tile;
+    int listed = 0;
+    for (UINT y = 0; y < tw_test::SCREEN_HEIGHT; ++y) {
+      for (UINT x = 0; x < tw_test::SCREEN_WIDTH; ++x) {
+        const Float4 drawn = texel(x, y);
+        const Float4 first = texel(x % WIDTH, y % HEIGHT);
+        if (std::memcmp(&drawn, &first, sizeof(Float4)) == 0) continue;
+        ++bad_per_tile[{x / WIDTH, y / HEIGHT}];
+        if (listed++ < 32) {
+          std::printf("  (%u, %u): %.9g %.9g %.9g %.9g, first tile %.9g %.9g %.9g %.9g\n", x, y, drawn[0], drawn[1], drawn[2], drawn[3],
+                      first[0], first[1], first[2], first[3]);
+        }
+      }
+    }
+    context->Unmap(staging.Get(), 0);
+    for (const auto& [tile_place, count] : bad_per_tile) {
+      std::printf("  tile (%u, %u): %d pixels off\n", tile_place.first, tile_place.second, count);
+    }
+  }
+  tw_test::ClearToNaN(context.Get(), screen.output);
   bool rows_vary = false;
   for (UINT i = 0; i < WIDTH * HEIGHT && !rows_vary; ++i) {
     rows_vary = std::memcmp(&tile.texels[i], &tile.texels[i - (i % WIDTH)], sizeof(Float4)) != 0;
