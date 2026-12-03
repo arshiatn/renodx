@@ -129,6 +129,7 @@ struct Sliders {
   float smoke_shadows = 0.f;  // games whose particles InstallSmokeShadows hooks
   float smoke_quality = 1.f;
   float smoke_fast_build = 0.f;  // SmokeFastBuildRow's (every game's graphics page)
+  float tlas_fast_build = 0.f;   // TLAS Build (graphics_page.hpp's row): 0 Fast Trace, 1 Fast Build
   float denoiser = 0.f;  // Ray Tracing Denoiser (Attila's page): Built-in, NRD
   float ao_reblur = 1.f;  // AO under Ray Reconstruction: Light History, REBLUR (games without graphics_page's row keep v34's REBLUR)
   float start_past = 0.f;  // Rays Start Past Hidden Shapes (Bindings::rays_start_past)
@@ -233,6 +234,7 @@ inline Settings SettingsOf(const Sliders& sliders, const feature_settings::AaSli
       .units_range = sliders.units_range,
       .batched_units = sliders.batched_units != 0.f,
       .smoke_fast_build = sliders.smoke_fast_build != 0.f,
+      .tlas_fast_build = sliders.tlas_fast_build != 0.f,
       .path_ser = sliders.path_ser != 0.f,
       .sharc = sliders.sharc != 0.f,
       .reuse_lean = sliders.reuse_lean != 0.f,
