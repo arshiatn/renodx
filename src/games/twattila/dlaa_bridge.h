@@ -345,6 +345,8 @@ constexpr uint32_t RT_SCENE_LIGHT_BITS = 2;
 // Torch Shadow Sampling Gradient (the addon's only under Ray Reconstruction; older helpers ignore it: gradient noise
 // always): rt_lights' soft-shadow threshold and spot turn as interleaved gradient noise, not NVIDIA's white noise.
 constexpr uint32_t RT_SCENE_LIGHT_GRADIENT_NOISE = 4;
+// Lab only (U12c's arm B, set by a lab arm's fields; the addon never sets it): the TLAS built PREFER_FAST_TRACE.
+constexpr uint32_t RT_SCENE_TEST_TLAS_FAST_TRACE = 1u << 31;
 constexpr uint32_t RT_NRD_OFF_AMBIENT = 1;
 constexpr uint32_t RT_NRD_OFF_BOUNCE = 2;
 constexpr uint32_t RT_NRD_OFF_REFLECTIONS = 4;

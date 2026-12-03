@@ -6315,15 +6315,6 @@ class RtScene12 {
   }
   static inline std::atomic<uint32_t> buffers_made_ = 0;
 
-  // RENODX_TW_TEST_TLAS_FAST_TRACE (GPU harness, U12c's arm B): the TLAS sized and built PREFER_FAST_TRACE, both sites
-  // together, else PREFER_FAST_BUILD (today's). NVIDIA: "For TLAS, consider the PREFER_FAST_TRACE flag and perform only
-  // rebuilds" [NV: BP22, su0d_\dl\bp_updated\text.txt:30, :85]. The switch and the losing form leave with the verdict.
-  static D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAGS TlasBuildFlag() {
-    static const bool fast_trace = GetEnvironmentVariableW(L"RENODX_TW_TEST_TLAS_FAST_TRACE", nullptr, 0) != 0;
-    return fast_trace ? D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PREFER_FAST_TRACE
-                      : D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PREFER_FAST_BUILD;
-  }
-
   // RENODX_TW_TEST_ROOM=<count> (GPU harness): no memory for a room over that many placed instances or clusters.
   static uint32_t TestRoomLimit() {
     static const uint32_t limit = [] {
@@ -6348,14 +6339,22 @@ class RtScene12 {
   // Its buffers (any thread). False: no memory for them.
   bool MakePlacedRoom(uint32_t capacity, PlacedRoom* made) const {
     if (capacity > TestRoomLimit()) return false;
-    const D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS inputs = {
-        .Type = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL,
-        .Flags = TlasBuildFlag(),
-        .NumDescs = capacity,
-        .DescsLayout = D3D12_ELEMENTS_LAYOUT_ARRAY,
-    };
+    // U12c's test: the TLAS and its scratch hold either flag's build (the larger prebuild), as a request picks its flag
+    // (Record: "TLAS").
     D3D12_RAYTRACING_ACCELERATION_STRUCTURE_PREBUILD_INFO info = {};
-    device_->GetRaytracingAccelerationStructurePrebuildInfo(&inputs, &info);
+    for (const D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAGS flags :
+         {D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PREFER_FAST_BUILD, D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PREFER_FAST_TRACE}) {
+      const D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS inputs = {
+          .Type = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL,
+          .Flags = flags,
+          .NumDescs = capacity,
+          .DescsLayout = D3D12_ELEMENTS_LAYOUT_ARRAY,
+      };
+      D3D12_RAYTRACING_ACCELERATION_STRUCTURE_PREBUILD_INFO flag_info = {};
+      device_->GetRaytracingAccelerationStructurePrebuildInfo(&inputs, &flag_info);
+      info.ResultDataMaxSizeInBytes = std::max(info.ResultDataMaxSizeInBytes, flag_info.ResultDataMaxSizeInBytes);
+      info.ScratchDataSizeInBytes = std::max(info.ScratchDataSizeInBytes, flag_info.ScratchDataSizeInBytes);
+    }
     made->capacity = capacity;
     for (auto& placed : made->instances) {
       placed = Buffer(uint64_t{capacity} * sizeof(D3D12_RAYTRACING_INSTANCE_DESC), D3D12_HEAP_TYPE_DEFAULT,
@@ -9792,10 +9791,17 @@ class RtScene12 {
                        .placed = instance_descs != slot->instances->GetGPUVirtualAddress(), .smoke = smoke_scene, .slot = slot_index};
 #endif
     if (ptlas_ == nullptr) {
+      // U12c's arm B: the TLAS built PREFER_FAST_TRACE (a lab arm's RT_SCENE_TEST_TLAS_FAST_TRACE, or
+      // RENODX_TW_TEST_TLAS_FAST_TRACE for the harness), else PREFER_FAST_BUILD (today's). NVIDIA: "For TLAS, consider
+      // the PREFER_FAST_TRACE flag and perform only rebuilds" [NV: BP22, su0d_\dl\bp_updated\text.txt:30, :85]. The
+      // switch and the losing form leave with the verdict.
+      const bool tlas_fast_trace = (shared.rt_scene_flags & dlaa_bridge::RT_SCENE_TEST_TLAS_FAST_TRACE) != 0
+                                   || GetEnvironmentVariableW(L"RENODX_TW_TEST_TLAS_FAST_TRACE", nullptr, 0) != 0;
       const D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_DESC top_build = {
           .DestAccelerationStructureData = tlas_->GetGPUVirtualAddress(),
           .Inputs = {.Type = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL,
-                     .Flags = TlasBuildFlag(),
+                     .Flags = (tlas_fast_trace ? D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PREFER_FAST_TRACE
+                                               : D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PREFER_FAST_BUILD),
                      .NumDescs = tlas_instances,
                      .DescsLayout = D3D12_ELEMENTS_LAYOUT_ARRAY,
                      .InstanceDescs = instance_descs},
