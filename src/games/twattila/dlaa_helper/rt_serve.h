@@ -997,10 +997,11 @@ class Resident {
     if (name == "status" || name == "stop") {
       if (!OnlyKeys(args, {}, &why)) return {.status = "REFUSED", .error = why};
       if (name == "stop") return {};
-      // The heartbeat's fields, the RENODX_TW_* environment, Nsight's injection, DRED, the outputs' sizes (v1.1
-      // proposals).
+      // The heartbeat's fields, the RENODX_TW_* environment, Nsight's injection, DRED, the outputs' sizes, the render size
+      // (RENODX_TW_PLAY_RENDER_SCALE's, else the recorded one) (v1.1 proposals).
       nlohmann::json status = Alive();
-      status.update({{"env", env_}, {"nsight", options_.nsight}, {"dred", options_.dred}, {"output_sizes", scene_->OutputSizes()}});
+      const std::array<uint32_t, 4> size = scene_->PlaybackSize();
+      status.update({{"env", env_}, {"nsight", options_.nsight}, {"dred", options_.dred}, {"output_sizes", scene_->OutputSizes()}, {"render_size", {size[2], size[3]}}});
       return {.result = status};
     }
     if (name == "seed") {
@@ -1038,13 +1039,13 @@ class Resident {
     if (name == "run") return Run(args, n);
     if (name == "dump") {
       std::filesystem::path folder;
-      if (!OnlyKeys(args, {"folder", "frames", "histories"}, &why) || !ControlFolder(args.at("folder").get<std::string>(), &folder, &why)) {
+      if (!OnlyKeys(args, {"folder", "frames", "histories", "inputs"}, &why) || !ControlFolder(args.at("folder").get<std::string>(), &folder, &why)) {
         return {.status = "REFUSED", .error = why};
       }
       // `frames` (gtl_'s v1.1 proposal a; 1 without it): the first frames after the reset, up to DUMP_FRAMES over
       // loops, named as recorded plus a loop's span per loop played (their played frames are their offset later; the
       // same names after every reset). `histories` (v1.1; off without it): the last frame's histories too (~2.5 GB at
-      // 4K).
+      // 4K). `inputs` (v1.1; off without it): each request's block as played and every input too (~0.35 GB a request at 4K).
       const auto count = args.value("frames", 1u);
       if (count == 0 || count > DUMP_FRAMES) return {.status = "REFUSED", .error = std::format("dump frames {} is not 1 to {}", count, DUMP_FRAMES)};
       std::string mode;
@@ -1052,8 +1053,8 @@ class Resident {
       const uint32_t offset = span_ * loops_ + seed_;
       const auto recorded = static_cast<uint32_t>(frames_.size());
       scene_->RecordFrames(folder, scene_->PlaybackHeader(frames_.front().front()).frame + offset,
-                           scene_->PlaybackHeader(frames_[(count - 1) % recorded].front()).frame + (span_ * ((count - 1) / recorded)) + offset, false,
-                           args.value("histories", false), offset);
+                           scene_->PlaybackHeader(frames_[(count - 1) % recorded].front()).frame + (span_ * ((count - 1) / recorded)) + offset,
+                           args.value("inputs", false), args.value("histories", false), offset);
       bool played = true;
       for (uint32_t frame = 0; frame < count && played; ++frame) played = Advance(nullptr, &why);
       const std::string summary = scene_->FinishRecording();
@@ -1064,6 +1065,8 @@ class Resident {
       nlohmann::json result = FolderResult(folder);
       result.update(Played(mode));
       result["output_sizes"] = scene_->OutputSizes();
+      const std::array<uint32_t, 4> size = scene_->PlaybackSize();
+      result["render_size"] = {size[2], size[3]};
       return {.result = result};
     }
     if (name == "moments") {
@@ -1275,7 +1278,8 @@ class Resident {
                    {"reset_ms", (mode != "none") ? nlohmann::json(reset_ms) : nlohmann::json(nullptr)},
                    {"tag", args.at("tag")},
                    {"burn_runs", (config_.burn_loops != 0) ? nlohmann::json(scene_->BurnRuns() - burnt) : nlohmann::json(nullptr)},
-                   {"resolution", {size[0], size[1]}}});
+                   {"resolution", {size[0], size[1]}},
+                   {"render_size", {size[2], size[3]}}});
     return {.result = result};
   }
 
