@@ -6315,6 +6315,15 @@ class RtScene12 {
   }
   static inline std::atomic<uint32_t> buffers_made_ = 0;
 
+  // RENODX_TW_TEST_TLAS_FAST_TRACE (GPU harness, U12c's arm B): the TLAS sized and built PREFER_FAST_TRACE, both sites
+  // together, else PREFER_FAST_BUILD (today's). NVIDIA: "For TLAS, consider the PREFER_FAST_TRACE flag and perform only
+  // rebuilds" [NV: BP22, su0d_\dl\bp_updated\text.txt:30, :85]. The switch and the losing form leave with the verdict.
+  static D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAGS TlasBuildFlag() {
+    static const bool fast_trace = GetEnvironmentVariableW(L"RENODX_TW_TEST_TLAS_FAST_TRACE", nullptr, 0) != 0;
+    return fast_trace ? D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PREFER_FAST_TRACE
+                      : D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PREFER_FAST_BUILD;
+  }
+
   // RENODX_TW_TEST_ROOM=<count> (GPU harness): no memory for a room over that many placed instances or clusters.
   static uint32_t TestRoomLimit() {
     static const uint32_t limit = [] {
@@ -6341,7 +6350,7 @@ class RtScene12 {
     if (capacity > TestRoomLimit()) return false;
     const D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS inputs = {
         .Type = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL,
-        .Flags = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PREFER_FAST_BUILD,
+        .Flags = TlasBuildFlag(),
         .NumDescs = capacity,
         .DescsLayout = D3D12_ELEMENTS_LAYOUT_ARRAY,
     };
@@ -9786,7 +9795,7 @@ class RtScene12 {
       const D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_DESC top_build = {
           .DestAccelerationStructureData = tlas_->GetGPUVirtualAddress(),
           .Inputs = {.Type = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL,
-                     .Flags = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PREFER_FAST_BUILD,
+                     .Flags = TlasBuildFlag(),
                      .NumDescs = tlas_instances,
                      .DescsLayout = D3D12_ELEMENTS_LAYOUT_ARRAY,
                      .InstanceDescs = instance_descs},
