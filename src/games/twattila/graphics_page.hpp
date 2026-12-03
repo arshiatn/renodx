@@ -1204,18 +1204,6 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
     page.Take({.match = "RayTracedUnitsRange", .section = section, .shown = more_rays, .label = b.texts->units_range_label,
                .tooltip = b.texts->units_range_tooltip});
     page.Take({.match = "RayTracedBatchedUnits", .section = section, .shown = more_rays});
-    page.Add(new Setting{
-        .key = "RayTracedTlasBuild",
-        .binding = &b.rt->tlas_fast_build,
-        .value_type = SettingValueType::INTEGER,
-        .default_value = 0.f,
-        .label = "TLAS Build",
-        .section = section,
-        .tooltip = "Fast Trace: faster rays, a slightly slower scene build each frame (NVIDIA's advice).\n"
-                   "Fast Build: the opposite; try it if your graphics card is slow at building the scene.",
-        .labels = {"Fast Trace", "Fast Build"},
-        .is_visible = more_rays,
-    });
     page.Add(EmptyLine(section));
   }
 
@@ -1446,6 +1434,18 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
           .is_visible = more_rt_rows,
       });
     }
+    page.Add(new Setting{
+        .key = "RayTracedTlasBuild",
+        .binding = &b.rt->tlas_fast_build,
+        .value_type = SettingValueType::INTEGER,
+        .default_value = 0.f,
+        .label = "TLAS Build",
+        .section = section,
+        .tooltip = "Fast Trace: faster rays, a slightly slower scene build each frame (NVIDIA's advice).\n"
+                   "Fast Build: the opposite; try it if your graphics card is slow at building the scene.",
+        .labels = {"Fast Trace", "Fast Build"},
+        .is_visible = more_rt_rows,
+    });
     page.Take({.match = "RayTracedDebugView", .section = section, .shown = more_rt_rows});
     page.Take({.match = "RayTracedSceneTest", .section = section, .shown = more_rt_rows});
     page.Take({.match = "Record Ray Tracing Profile (30 s)", .section = section, .shown = more_rt_rows});
