@@ -100,6 +100,7 @@ RWTexture2D<float2> u_hit : register(u1);         // the resolve's t1: distance,
 RWTexture2D<float> u_depth : register(u2);        // the resolve's t2
 RWTexture2D<float4> u_truth : register(u3);       // the exact frame: every pixel traced, the jitter's mean, no noise
 RWTexture2D<uint> u_info : register(u4);          // the exact frame's id | INFO_WATER | INFO_TRACED
+RWTexture2D<unorm float4> u_normal : register(u5);  // the world normal x 0.5 + 0.5 (arm C's G-buffer normal)
 
 [numthreads(8, 8, 1)]
 void main(uint2 pixel : SV_DispatchThreadID)
@@ -111,6 +112,7 @@ void main(uint2 pixel : SV_DispatchThreadID)
     u_depth[pixel] = 1.f;
     u_truth[pixel] = 0.f;
     u_info[pixel] = 0u;
+    u_normal[pixel] = float4(0.5f, 0.5f, 0.f, 1.f);
     return;
   }
   const float2 ndc = ((float2(pixel) + 0.5f) / g_view.xy * 2.f - 1.f) * float2(1.f, -1.f);
@@ -128,11 +130,14 @@ void main(uint2 pixel : SV_DispatchThreadID)
     u_hit[pixel] = float2(0.f, -2.f);
     u_depth[pixel] = (id == ID_SKY) ? 1.f : g_depth.x + g_depth.y / (t * dot(direction, g_forward.xyz));
     u_info[pixel] = id;
+    u_normal[pixel] = float4(0.5f, 0.5f, 0.f, 1.f);  // facing the camera (0, 0, -1)
     return;
   }
   const float3 surface = g_camera.xyz + direction * water_t;
   u_depth[pixel] = g_depth.x + g_depth.y / (water_t * dot(direction, g_forward.xyz));
-  const float3 mirror = reflect(direction, WaterNormal(surface.xz));
+  const float3 normal = WaterNormal(surface.xz);
+  u_normal[pixel] = float4(normal * 0.5f + 0.5f, 1.f);
+  const float3 mirror = reflect(direction, normal);
   // The game's ray (ssr00:205-222): the mirror plus t_jitter at pixel mod 64 (x 2 - 1) x (1 - gloss) x 0.05. The game's
   // t_jitter is not read yet (GB-1): a fixed table here (static, [OURS]).
   const float jitter = (1.f - g_objects.z) * 0.05f;

@@ -9,10 +9,17 @@
 // game's), its ray jitter (ssr00:205-222, a fixed t_jitter until GB-1), Half / Quarter taking turns; "+ noise" arms add
 // 10 % white noise on top.
 // Arms: A Off (fill only), B today's On, Bc On with a history reset at the cut (S9's fix: does B trail after a cut?),
-// An / Bn with white noise; at 100 % and 50 % (the view in the textures' top-left) x Every Pixel / Half / Quarter x the
-// three wave brackets. Arm C (AMD's ffx-dnsr path, S5) is not here yet.
-// Controls: A/A (B twice, bit-equal), D (B with the history's weight 1: the rider's trailing must rise over B's), E (no
-// motion, no noise, no jitter: A equal to the exact frame, B within 1e-3), noise / fill / denoiser / cut reset reached.
+// C AMD's FidelityFX denoiser path (B2: the resolve's fill, then ssr_dnsr_reproject.cs and ssr_dnsr_temporal.cs over
+// twattila/ffx_dnsr, AMD's SDK v1.1.4, MIT, (C) 2024 Advanced Micro Devices, Inc.; roughness 0 = AMD's mirror
+// branch), An / Bn / Cn with white noise; at 100 % and 50 % (the view in the textures' top-left) x Every Pixel / Half /
+// Quarter x the three wave brackets. In the controls' group also C2 (roughness 0.09 (1 - gloss)), C3 (water's plane
+// normal for AMD's reprojection) and C's mutants: C-m1 (disocclusion threshold 0: never resets), C-m2 (no history
+// clip), C-m3 (at most 1 sample). Arm C's history choices (hit / surface / rejected surface) per frame are counted.
+// Controls: A/A (B and C twice, bit-equal), D (B with the history's weight 1: the rider's trailing must rise over
+// B's), E (no motion, no noise, no jitter: A equal to the exact frame, B within 1e-3), noise / fill / denoiser / cut
+// reset / arm C reached, C-m1's ship trailing and C-m2's rider trailing above C's, C-m3's flicker above C's (the
+// design's bar, C-m3 within 1e-3 of A, does not hold: AMD's temporal pass still blends 1 / (n + 1) of the 8 x 8
+// average in and clips at 1 sample, so C-m3 is no arm A; its still RMSE against A's is printed).
 // Numbers per case (g3_numbers.tsv; per frame g3_frames.tsv, beside the exe): water RMSE on the still frames
 // (16-31), flicker (the change from the last frame, 16-31), RMSE during the pan (33-51), the rider's trailing (the
 // pixels it left 1-16 frames ago, 16-31), fill RMSE at untraced pixels (16-31), the ship's pixels and those it left
@@ -33,6 +40,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iterator>
+#include <map>
 #include <numbers>
 #include <string>
 #include <vector>
@@ -82,12 +90,47 @@ void Must(HRESULT result, const char* what) {
   std::exit(1);
 }
 
-ComPtr<ID3D11ComputeShader> Compile(ID3D11Device* device, const std::filesystem::path& path, const char* entry) {
+// Includes relative to the file that includes them (D3D_COMPILE_STANDARD_FILE_INCLUDE takes nested ones from the first
+// file's folder: ffx_dnsr's own includes), as tw_sssr_hits does.
+class RelativeInclude final : public ID3DInclude {
+ public:
+  explicit RelativeInclude(std::filesystem::path root) : root_(std::move(root)) {}
+
+  HRESULT __stdcall Open(D3D_INCLUDE_TYPE, LPCSTR name, LPCVOID parent, LPCVOID* data, UINT* bytes) noexcept override {
+    const auto folder = folders_.find(parent);
+    const std::filesystem::path path = ((folder != folders_.end()) ? folder->second : root_) / name;
+    std::ifstream file(path, std::ios::binary);
+    if (!file) return E_FAIL;
+    auto* text = new std::string(std::istreambuf_iterator<char>(file), {});
+    folders_[text->data()] = path.parent_path();
+    *data = text->data();
+    *bytes = static_cast<UINT>(text->size());
+    texts_[text->data()] = text;
+    return S_OK;
+  }
+
+  HRESULT __stdcall Close(LPCVOID data) noexcept override {
+    delete texts_[data];
+    texts_.erase(data);
+    return S_OK;
+  }
+
+ private:
+  std::filesystem::path root_;
+  std::map<LPCVOID, std::filesystem::path> folders_;
+  std::map<LPCVOID, std::string*> texts_;
+};
+
+ComPtr<ID3D11ComputeShader> Compile(ID3D11Device* device, const std::filesystem::path& path, const char* entry,
+                                    const D3D_SHADER_MACRO* macros = nullptr) {
   ComPtr<ID3DBlob> code;
   ComPtr<ID3DBlob> errors;
-  const HRESULT result =
-      D3DCompileFromFile(path.c_str(), nullptr, D3D_COMPILE_STANDARD_FILE_INCLUDE, entry, "cs_5_0",
-                         D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, code.GetAddressOf(), errors.GetAddressOf());
+  std::ifstream file(path, std::ios::binary);
+  const std::string source(std::istreambuf_iterator<char>(file), {});
+  RelativeInclude include(path.parent_path());
+  const HRESULT result = D3DCompile(source.data(), source.size(), path.filename().string().c_str(), macros, &include,
+                                    entry, "cs_5_0", D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, code.GetAddressOf(),
+                                    errors.GetAddressOf());
   if (FAILED(result)) {
     std::printf("FAIL: compile %s: %s\n", path.filename().string().c_str(),
                 (errors != nullptr) ? static_cast<const char*>(errors->GetBufferPointer()) : "no message");
@@ -105,9 +148,11 @@ struct Surface {
   ComPtr<ID3D11UnorderedAccessView> uav;
 };
 
-Surface MakeSurface(ID3D11Device* device, DXGI_FORMAT format) {
+// The screen's size over `divisor` (AMD's 8 x 8 averages: 8).
+Surface MakeSurface(ID3D11Device* device, DXGI_FORMAT format, UINT divisor = 1) {
   const D3D11_TEXTURE2D_DESC desc = {
-      .Width = WIDTH, .Height = HEIGHT, .MipLevels = 1, .ArraySize = 1, .Format = format, .SampleDesc = {.Count = 1},
+      .Width = WIDTH / divisor, .Height = HEIGHT / divisor, .MipLevels = 1, .ArraySize = 1, .Format = format,
+      .SampleDesc = {.Count = 1},
       .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS};
   Surface surface;
   Must(device->CreateTexture2D(&desc, nullptr, surface.texture.GetAddressOf()), "a test texture");
@@ -161,16 +206,16 @@ std::vector<T> Read(ID3D11Device* device, ID3D11DeviceContext* context, ID3D11Re
 
 // One dispatch over the whole textures; everything unbound after, so no resource stays bound as both a view and a UAV.
 void Run(ID3D11DeviceContext* context, ID3D11ComputeShader* shader, const std::array<ID3D11Buffer*, 3>& constants,
-         const std::array<ID3D11ShaderResourceView*, 4>& views, const std::array<ID3D11UnorderedAccessView*, 5>& uavs) {
-  constexpr std::array<ID3D11ShaderResourceView*, 4> NO_VIEWS = {};
-  constexpr std::array<ID3D11UnorderedAccessView*, 5> NO_UAVS = {};
+         const std::array<ID3D11ShaderResourceView*, 9>& views, const std::array<ID3D11UnorderedAccessView*, 6>& uavs) {
+  constexpr std::array<ID3D11ShaderResourceView*, 9> NO_VIEWS = {};
+  constexpr std::array<ID3D11UnorderedAccessView*, 6> NO_UAVS = {};
   context->CSSetShader(shader, nullptr, 0);
   context->CSSetConstantBuffers(0, 3, constants.data());
-  context->CSSetShaderResources(0, 4, views.data());
-  context->CSSetUnorderedAccessViews(0, 5, uavs.data(), nullptr);
+  context->CSSetShaderResources(0, 9, views.data());
+  context->CSSetUnorderedAccessViews(0, 6, uavs.data(), nullptr);
   context->Dispatch((WIDTH + 7) / 8, (HEIGHT + 7) / 8, 1);
-  context->CSSetShaderResources(0, 4, NO_VIEWS.data());
-  context->CSSetUnorderedAccessViews(0, 5, NO_UAVS.data(), nullptr);
+  context->CSSetShaderResources(0, 9, NO_VIEWS.data());
+  context->CSSetUnorderedAccessViews(0, 6, NO_UAVS.data(), nullptr);
 }
 
 using Matrix = std::array<std::array<double, 4>, 4>;
@@ -243,13 +288,31 @@ struct ResolveSettings {
 // camera's copy, c21 its inverse), column major (fxc's default: register base + column holds that column).
 using CameraRegisters = std::array<float, 25 * 4>;
 
-void PutMatrix(CameraRegisters* registers, int base, const Matrix& m) {
+void PutMatrix(float* registers, int base, const Matrix& m) {
   for (int row = 0; row < 4; ++row) {
     for (int column = 0; column < 4; ++column) {
-      (*registers)[((base + column) * 4) + row] = static_cast<float>(m[row][column]);
+      registers[((base + column) * 4) + row] = static_cast<float>(m[row][column]);
     }
   }
 }
+
+// ssr_dnsr_reproject.cs / ssr_dnsr_temporal.cs's cbuffer dnsr (dnsr_shim.hlsli).
+struct DnsrConstants {
+  // Inverse projection, inverse view, the previous view-projection, the inverse view-projection.
+  std::array<float, 64> matrices;
+  std::array<float, 2> render_size;
+  std::array<float, 2> texture_inverse_size;
+  float history_clip;
+  float gloss_roughness;
+  float plane_normal;
+  float max_samples;
+  float gloss;
+  float frame;
+  float first;
+  float padding;
+};
+
+constexpr float STABILITY = 0.7f;  // AMD's sample's temporal stability (history clip weight)
 
 struct Arm {
   const char* name;
@@ -257,6 +320,12 @@ struct Arm {
   float history_weight;
   bool cut_reset;
   float noise;
+  bool amd = false;  // arm C: AMD's passes after the resolve's fill
+  float history_clip = STABILITY;
+  float gloss_roughness = 0.f;
+  float plane_normal = 0.f;
+  float max_samples = 1e9f;
+  int mutant = 0;  // ssr_dnsr_reproject.cs DNSR_MUTANT
 };
 
 constexpr Arm ARM_A = {"A", 0.f, HISTORY_WEIGHT, false, 0.f};
@@ -265,6 +334,13 @@ constexpr Arm ARM_BC = {"Bc", 1.f, HISTORY_WEIGHT, true, 0.f};
 constexpr Arm ARM_AN = {"An", 0.f, HISTORY_WEIGHT, false, NOISE};
 constexpr Arm ARM_BN = {"Bn", 1.f, HISTORY_WEIGHT, false, NOISE};
 constexpr Arm ARM_D = {"D", 1.f, 1.f, false, 0.f};
+constexpr Arm ARM_C = {"C", 0.f, HISTORY_WEIGHT, false, 0.f, true};
+constexpr Arm ARM_CN = {"Cn", 0.f, HISTORY_WEIGHT, false, NOISE, true};
+constexpr Arm ARM_C2 = {"C2", 0.f, HISTORY_WEIGHT, false, 0.f, true, STABILITY, 1.f};
+constexpr Arm ARM_C3 = {"C3", 0.f, HISTORY_WEIGHT, false, 0.f, true, STABILITY, 0.f, 1.f};
+constexpr Arm ARM_CM1 = {"Cm1", 0.f, HISTORY_WEIGHT, false, 0.f, true, STABILITY, 0.f, 0.f, 1e9f, 1};
+constexpr Arm ARM_CM2 = {"Cm2", 0.f, HISTORY_WEIGHT, false, 0.f, true, 1e6f};
+constexpr Arm ARM_CM3 = {"Cm3", 0.f, HISTORY_WEIGHT, false, 0.f, true, STABILITY, 0.f, 0.f, 1.f};
 constexpr std::array<const char*, 3> RAY_NAMES = {"Every", "Half", "Quarter"};
 
 struct Case {
@@ -297,13 +373,32 @@ struct Gpu {
   std::array<Surface, 2> results;
   ComPtr<ID3D11Buffer> counters;
   ComPtr<ID3D11UnorderedAccessView> counters_uav;
+  // Arm C: the shaders (DNSR_MUTANT 0 / 1), the fill, the normals, AMD's per-pixel state and its last frame's.
+  ComPtr<ID3D11ComputeShader> reproject;
+  ComPtr<ID3D11ComputeShader> reproject_m1;
+  ComPtr<ID3D11ComputeShader> temporal;
+  Surface filled;
+  Surface normal;
+  Surface normal_history;
+  Surface depth_history;
+  Surface reprojected;
+  Surface variance;
+  Surface samples;
+  Surface samples_history;
+  Surface average;
+  Surface temporal_variance;
+  Surface variance_history;
+  ComPtr<ID3D11Buffer> history_log;
+  ComPtr<ID3D11UnorderedAccessView> history_log_uav;
+  ComPtr<ID3D11Buffer> dnsr_constants;
   ComPtr<ID3D11Buffer> scene_constants;
   ComPtr<ID3D11Buffer> camera;
   ComPtr<ID3D11Buffer> previous_camera;
   ComPtr<ID3D11Buffer> settings;
 };
 
-// Per frame and quantity (g3.cs metrics) the 64-bit sums; `last` (if given): the last frame's result, packed rows.
+// Per frame and quantity (g3.cs metrics) the 64-bit sums, then per frame arm C's history choices (hit, surface,
+// rejected surface); `last` (if given): the last frame's result, packed rows.
 std::vector<uint64_t> RunCase(Gpu* gpu, const Case& c, int frames, std::vector<uint16_t>* last) {
   const bool still = c.wave_degrees < 0.f;
   const std::array<float, 2> view = {std::floor(WIDTH * c.scale), std::floor(HEIGHT * c.scale)};
@@ -317,7 +412,17 @@ std::vector<uint64_t> RunCase(Gpu* gpu, const Case& c, int frames, std::vector<u
   constexpr std::array<UINT, 4> AGES = {0xFFFFu, 0xFFFFu, 0xFFFFu, 0xFFFFu};
   gpu->context->ClearUnorderedAccessViewUint(gpu->counters_uav.Get(), ZEROS.data());
   gpu->context->ClearUnorderedAccessViewUint(gpu->age.uav.Get(), AGES.data());
+  gpu->context->ClearUnorderedAccessViewUint(gpu->history_log_uav.Get(), ZEROS.data());
+  // Every run starts from the same state (A/A): the results (the radiance history) and arm C's textures.
+  constexpr std::array<float, 4> NOTHING = {};
+  for (const Surface* surface :
+       {&gpu->results[0], &gpu->results[1], &gpu->filled, &gpu->normal_history, &gpu->depth_history, &gpu->reprojected,
+        &gpu->variance, &gpu->samples, &gpu->samples_history, &gpu->average, &gpu->temporal_variance,
+        &gpu->variance_history}) {
+    gpu->context->ClearUnorderedAccessViewFloat(surface->uav.Get(), NOTHING.data());
+  }
   CameraRegisters previous = {};
+  Matrix previous_view_projection = {};
   for (int f = 0; f < frames; ++f) {
     const double yaw = still ? 0. : std::max(f - PAN_FRAME, 0) * PAN_DEGREES * std::numbers::pi / 180.;
     const Vector3 position = {(!still && f >= CUT_FRAME) ? CUT_METRES : 0., CAMERA_HEIGHT, 0.};
@@ -335,10 +440,14 @@ std::vector<uint64_t> RunCase(Gpu* gpu, const Case& c, int frames, std::vector<u
     camera[0] = static_cast<float>(position[0]);
     camera[1] = static_cast<float>(position[1]);
     camera[2] = static_cast<float>(position[2]);
-    PutMatrix(&camera, 5, projection);
-    PutMatrix(&camera, 9, view_projection);
-    PutMatrix(&camera, 21, Inverse(view_projection));
-    if (f == 0) previous = camera;
+    PutMatrix(camera.data(), 5, projection);
+    PutMatrix(camera.data(), 9, view_projection);
+    const Matrix inverse_view_projection = Inverse(view_projection);
+    PutMatrix(camera.data(), 21, inverse_view_projection);
+    if (f == 0) {
+      previous = camera;
+      previous_view_projection = view_projection;
+    }
 
     const auto f_float = static_cast<float>(f);
     const float tilt = still ? 0.f : WAVE_TILT;
@@ -370,15 +479,49 @@ std::vector<uint64_t> RunCase(Gpu* gpu, const Case& c, int frames, std::vector<u
     gpu->context->UpdateSubresource(gpu->previous_camera.Get(), 0, nullptr, previous.data(), 0, 0);
     gpu->context->UpdateSubresource(gpu->settings.Get(), 0, nullptr, &settings, 0, 0);
     previous = camera;
+    if (c.arm.amd) {
+      DnsrConstants dnsr = {.render_size = view,
+                            .texture_inverse_size = {1.f / WIDTH, 1.f / HEIGHT},
+                            .history_clip = c.arm.history_clip,
+                            .gloss_roughness = c.arm.gloss_roughness,
+                            .plane_normal = c.arm.plane_normal,
+                            .max_samples = c.arm.max_samples,
+                            .gloss = still ? 1.f : GLOSS,
+                            .frame = f_float,
+                            .first = (f == 0) ? 1.f : 0.f};
+      PutMatrix(dnsr.matrices.data(), 0, Inverse(projection));
+      PutMatrix(dnsr.matrices.data(), 4, Inverse(view_matrix));
+      PutMatrix(dnsr.matrices.data(), 8, previous_view_projection);
+      PutMatrix(dnsr.matrices.data(), 12, inverse_view_projection);
+      gpu->context->UpdateSubresource(gpu->dnsr_constants.Get(), 0, nullptr, &dnsr, 0, 0);
+    }
+    previous_view_projection = view_projection;
 
     const Surface& result = gpu->results[f & 1];
     const Surface& history = gpu->results[(f & 1) ^ 1];
     Run(gpu->context, gpu->frame.Get(), {gpu->scene_constants.Get()}, {},
         {gpu->reflection.uav.Get(), gpu->hit.uav.Get(), gpu->depth.uav.Get(), gpu->truth.uav.Get(),
-         gpu->info.uav.Get()});
+         gpu->info.uav.Get(), gpu->normal.uav.Get()});
     Run(gpu->context, gpu->resolve.Get(), {gpu->camera.Get(), gpu->previous_camera.Get(), gpu->settings.Get()},
         {gpu->reflection.view.Get(), gpu->hit.view.Get(), gpu->depth.view.Get(), history.view.Get()},
-        {result.uav.Get()});
+        {(c.arm.amd ? gpu->filled : result).uav.Get()});
+    if (c.arm.amd) {
+      Run(gpu->context, (c.arm.mutant == 1) ? gpu->reproject_m1.Get() : gpu->reproject.Get(),
+          {gpu->dnsr_constants.Get()},
+          {gpu->filled.view.Get(), gpu->hit.view.Get(), gpu->depth.view.Get(), gpu->normal.view.Get(),
+           history.view.Get(), gpu->depth_history.view.Get(), gpu->normal_history.view.Get(),
+           gpu->variance_history.view.Get(), gpu->samples_history.view.Get()},
+          {gpu->reprojected.uav.Get(), gpu->variance.uav.Get(), gpu->samples.uav.Get(), gpu->average.uav.Get(),
+           gpu->history_log_uav.Get()});
+      Run(gpu->context, gpu->temporal.Get(), {gpu->dnsr_constants.Get()},
+          {gpu->filled.view.Get(), gpu->hit.view.Get(), nullptr, gpu->reprojected.view.Get(), gpu->variance.view.Get(),
+           gpu->samples.view.Get(), gpu->average.view.Get()},
+          {result.uav.Get(), gpu->temporal_variance.uav.Get()});
+      gpu->context->CopyResource(gpu->depth_history.texture.Get(), gpu->depth.texture.Get());
+      gpu->context->CopyResource(gpu->normal_history.texture.Get(), gpu->normal.texture.Get());
+      gpu->context->CopyResource(gpu->variance_history.texture.Get(), gpu->temporal_variance.texture.Get());
+      gpu->context->CopyResource(gpu->samples_history.texture.Get(), gpu->samples.texture.Get());
+    }
     Run(gpu->context, gpu->metrics.Get(), {gpu->scene_constants.Get()},
         {result.view.Get(), gpu->truth.view.Get(), gpu->info.view.Get(), history.view.Get()},
         {gpu->age.uav.Get(), gpu->counters_uav.Get()});
@@ -392,6 +535,8 @@ std::vector<uint64_t> RunCase(Gpu* gpu, const Case& c, int frames, std::vector<u
   for (size_t index = 0; index < sums.size(); ++index) {
     sums[index] = words[index * 2] | (static_cast<uint64_t>(words[(index * 2) + 1]) << 32);
   }
+  const auto choices = Read<uint32_t>(gpu->device, gpu->context, gpu->history_log.Get(), FRAMES * 3);
+  sums.insert(sums.end(), choices.begin(), choices.end());
   return sums;
 }
 
@@ -443,7 +588,9 @@ int main(int argc, char** argv) {
   const bool smoke = GetEnvironmentVariableA("RENODX_TW_SSR_RESOLVE_SMOKE", smoke_value.data(), 8) == 1
                      && smoke_value[0] == '1';
   const int frames = smoke ? SMOKE_FRAMES : FRAMES;
-  const std::filesystem::path g3 = root / "test\\tw_ssr_resolve\\g3.cs_5_0.hlsl";
+  const std::filesystem::path dnsr = root / "test\\tw_ssr_resolve";
+  const std::filesystem::path g3 = dnsr / "g3.cs_5_0.hlsl";
+  constexpr std::array<D3D_SHADER_MACRO, 2> MUTANT_1 = {{{"DNSR_MUTANT", "1"}, {nullptr, nullptr}}};
   Gpu gpu = {.device = device.Get(),
              .context = context.Get(),
              .frame = Compile(device.Get(), g3, "main"),
@@ -458,6 +605,22 @@ int main(int argc, char** argv) {
              .age = MakeSurface(device.Get(), DXGI_FORMAT_R32_UINT),
              .results = {MakeSurface(device.Get(), DXGI_FORMAT_R16G16B16A16_FLOAT),
                          MakeSurface(device.Get(), DXGI_FORMAT_R16G16B16A16_FLOAT)},
+             .reproject = Compile(device.Get(), dnsr / "ssr_dnsr_reproject.cs_5_0.hlsl", "main"),
+             .reproject_m1 = Compile(device.Get(), dnsr / "ssr_dnsr_reproject.cs_5_0.hlsl", "main", MUTANT_1.data()),
+             .temporal = Compile(device.Get(), dnsr / "ssr_dnsr_temporal.cs_5_0.hlsl", "main"),
+             // The design's formats (d9 5.2 B2), the radiance in the reflection target's.
+             .filled = MakeSurface(device.Get(), DXGI_FORMAT_R16G16B16A16_FLOAT),
+             .normal = MakeSurface(device.Get(), DXGI_FORMAT_R8G8B8A8_UNORM),
+             .normal_history = MakeSurface(device.Get(), DXGI_FORMAT_R8G8B8A8_UNORM),
+             .depth_history = MakeSurface(device.Get(), DXGI_FORMAT_R32_FLOAT),
+             .reprojected = MakeSurface(device.Get(), DXGI_FORMAT_R16G16B16A16_FLOAT),
+             .variance = MakeSurface(device.Get(), DXGI_FORMAT_R16_FLOAT),
+             .samples = MakeSurface(device.Get(), DXGI_FORMAT_R16_FLOAT),
+             .samples_history = MakeSurface(device.Get(), DXGI_FORMAT_R16_FLOAT),
+             .average = MakeSurface(device.Get(), DXGI_FORMAT_R16G16B16A16_FLOAT, 8),
+             .temporal_variance = MakeSurface(device.Get(), DXGI_FORMAT_R16_FLOAT),
+             .variance_history = MakeSurface(device.Get(), DXGI_FORMAT_R16_FLOAT),
+             .dnsr_constants = MakeConstants(device.Get(), sizeof(DnsrConstants)),
              .scene_constants = MakeConstants(device.Get(), sizeof(SceneConstants)),
              .camera = MakeConstants(device.Get(), sizeof(CameraRegisters)),
              .previous_camera = MakeConstants(device.Get(), sizeof(CameraRegisters)),
@@ -471,6 +634,15 @@ int main(int argc, char** argv) {
         .Format = DXGI_FORMAT_R32_TYPELESS, .ViewDimension = D3D11_UAV_DIMENSION_BUFFER,
         .Buffer = {.NumElements = FRAMES * QUANTITIES * 2, .Flags = D3D11_BUFFER_UAV_FLAG_RAW}};
     Must(device->CreateUnorderedAccessView(gpu.counters.Get(), &uav, gpu.counters_uav.GetAddressOf()), "their UAV");
+    const D3D11_BUFFER_DESC log_desc = {.ByteWidth = FRAMES * 3 * 4, .Usage = D3D11_USAGE_DEFAULT,
+                                        .BindFlags = D3D11_BIND_UNORDERED_ACCESS,
+                                        .MiscFlags = D3D11_RESOURCE_MISC_BUFFER_ALLOW_RAW_VIEWS};
+    Must(device->CreateBuffer(&log_desc, nullptr, gpu.history_log.GetAddressOf()), "arm C's history log");
+    const D3D11_UNORDERED_ACCESS_VIEW_DESC log_uav = {
+        .Format = DXGI_FORMAT_R32_TYPELESS, .ViewDimension = D3D11_UAV_DIMENSION_BUFFER,
+        .Buffer = {.NumElements = FRAMES * 3, .Flags = D3D11_BUFFER_UAV_FLAG_RAW}};
+    Must(device->CreateUnorderedAccessView(gpu.history_log.Get(), &log_uav, gpu.history_log_uav.GetAddressOf()),
+         "its UAV");
     const D3D11_SAMPLER_DESC sampler_desc = {
         .Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR, .AddressU = D3D11_TEXTURE_ADDRESS_CLAMP,
         .AddressV = D3D11_TEXTURE_ADDRESS_CLAMP, .AddressW = D3D11_TEXTURE_ADDRESS_CLAMP,
@@ -488,6 +660,8 @@ int main(int argc, char** argv) {
   numbers << "case\tstill_rmse\tflicker\tpan_rmse\trider_trail_rmse\trider_trail_energy\tfill_rmse\tship_rmse"
              "\tship_recovery\tcut_rmse\tcut_recovery\n";
   per_frame << "case\tframe\twater_rmse\trider_left_rmse\tship_rmse\tflicker\n";
+  std::ofstream choices(folder / "g3_history.tsv");
+  choices << "case\tframe\thit\tsurface\trejected_surface\n";
   const int still_last = std::min(31, frames - 1);
   const auto report = [&](const Case& c, const std::vector<uint64_t>& sums, const std::vector<uint64_t>* a) {
     const std::string name = Name(c);
@@ -516,6 +690,24 @@ int main(int argc, char** argv) {
     } else {
       numbers << "\t" << trail << '\t' << trail_energy << '\t' << fill << "\t\t\t\t\n";
     }
+    if (c.arm.amd) {
+      // Arm C's history choices on the water: shares on the still frames and during the pan.
+      for (const auto& [first, last] : {std::pair{16, still_last}, std::pair{33, std::min(51, frames - 1)}}) {
+        if (last < first) continue;
+        std::array<double, 3> kinds = {};
+        for (int f = first; f <= last; ++f) {
+          for (int k = 0; k < 3; ++k) kinds[k] += static_cast<double>(sums[(FRAMES * QUANTITIES) + (f * 3) + k]);
+        }
+        const double total = std::max(kinds[0] + kinds[1] + kinds[2], 1.);
+        std::printf(" history %d-%d hit %.3f surface %.3f rejected %.3f", first, last, kinds[0] / total,
+                    kinds[1] / total, kinds[2] / total);
+      }
+      for (int f = 0; f < frames; ++f) {
+        choices << name << '\t' << f;
+        for (int k = 0; k < 3; ++k) choices << '\t' << sums[(FRAMES * QUANTITIES) + (f * 3) + k];
+        choices << '\n';
+      }
+    }
     std::printf("\n");
     for (int f = 0; f < frames; ++f) {
       per_frame << name << '\t' << f << '\t' << Rms(sums, f, f, 0, 1) << '\t' << Rms(sums, f, f, 3, 4) << '\t'
@@ -527,7 +719,7 @@ int main(int argc, char** argv) {
                        y.begin() + (first * QUANTITIES));
   };
 
-  // The groups: scale x Reflection Rays x the waves' bracket; arms A, B, Bc, An, Bn in each.
+  // The groups: scale x Reflection Rays x the waves' bracket; arms A, B, Bc, C, An, Bn, Cn in each.
   std::vector<std::pair<float, int>> scale_rays;
   for (const float scale : {1.f, 0.5f}) {
     for (int rays = 0; rays < 3; ++rays) {
@@ -538,6 +730,7 @@ int main(int argc, char** argv) {
   std::vector<uint64_t> reference_b;  // 100 %, Every Pixel (smoke: Half), 2 degrees: the controls' group
   std::vector<uint64_t> reference_a;
   std::vector<uint64_t> reference_an;
+  std::vector<uint64_t> reference_c;
   std::vector<uint16_t> reference_last;
   Case reference = {};
   for (const auto& [scale, rays] : scale_rays) {
@@ -554,7 +747,9 @@ int main(int argc, char** argv) {
               Name(a_case) + ": the fill is reached (untraced water pixels, an error there)");
       }
       std::vector<uint64_t> group_b;  // B runs before Bc
-      for (const Arm& arm : smoke ? std::vector<Arm>{ARM_B, ARM_BC} : std::vector<Arm>{ARM_B, ARM_BC, ARM_AN, ARM_BN}) {
+      const std::vector<Arm> arms = smoke ? std::vector<Arm>{ARM_B, ARM_BC, ARM_C}
+                                          : std::vector<Arm>{ARM_B, ARM_BC, ARM_C, ARM_AN, ARM_BN, ARM_CN};
+      for (const Arm& arm : arms) {
         const Case c = {scale, rays, wave, arm};
         const auto sums = RunCase(&gpu, c, frames, (controls && arm.name == ARM_B.name) ? &reference_last : nullptr);
         report(c, sums, &a);
@@ -569,6 +764,11 @@ int main(int argc, char** argv) {
         if (arm.name == ARM_BC.name && frames == FRAMES) {
           Check(differs(sums, group_b, CUT_FRAME), Name(c) + ": CONTROL: the reset at the cut is reached");
         }
+        if (arm.name == ARM_C.name) {
+          Check(differs(sums, a, 1) && differs(sums, group_b, 1),
+                Name(c) + ": CONTROL: AMD's path is reached (C's numbers differ from A's and B's)");
+          if (controls) reference_c = sums;
+        }
         if (arm.name == ARM_AN.name && controls) reference_an = sums;
       }
       if (controls) reference_a = a;
@@ -580,6 +780,30 @@ int main(int argc, char** argv) {
     std::vector<uint16_t> last;
     const auto again = RunCase(&gpu, reference, frames, &last);
     Check(again == reference_b && last == reference_last, "A/A: B twice bit-equal (every number, the last frame)");
+    const Case c = {reference.scale, reference.rays, reference.wave_degrees, ARM_C};
+    Check(RunCase(&gpu, c, frames, nullptr) == reference_c, "A/A: C twice bit-equal (every number)");
+  }
+  // Arm C's options and mutants (C-m1 needs the ship: full runs only).
+  const std::vector<Arm> c_arms = smoke ? std::vector<Arm>{ARM_CM2, ARM_CM3}
+                                        : std::vector<Arm>{ARM_C2, ARM_C3, ARM_CM1, ARM_CM2, ARM_CM3};
+  for (const Arm& arm : c_arms) {
+    const Case c = {reference.scale, reference.rays, reference.wave_degrees, arm};
+    const auto sums = RunCase(&gpu, c, frames, nullptr);
+    report(c, sums, &reference_a);
+    if (arm.name == ARM_CM1.name) {
+      Check(Rms(sums, 41, 51, 7, 8, 9, 10) > Rms(reference_c, 41, 51, 7, 8, 9, 10),
+            "MUTANT C-m1 (never resets): the ship's trailing above C's");
+    } else if (arm.name == ARM_CM2.name) {
+      Check(Rms(sums, 16, still_last, 3, 4) > Rms(reference_c, 16, still_last, 3, 4),
+            "MUTANT C-m2 (no history clip): the rider's trailing above C's");
+    } else if (arm.name == ARM_CM3.name) {
+      const double still = Rms(sums, 16, still_last, 0, 1);
+      const double a_still = Rms(reference_a, 16, still_last, 0, 1);
+      std::printf("   C-m3 still RMSE %.5f, A's %.5f, C's %.5f\n", still, a_still,
+                  Rms(reference_c, 16, still_last, 0, 1));
+      Check(Rms(sums, 16, still_last, 0, 2) > Rms(reference_c, 16, still_last, 0, 2),
+            "MUTANT C-m3 (1 sample): the flicker above C's");
+    }
   }
   {
     const Case d = {reference.scale, reference.rays, reference.wave_degrees, ARM_D};
