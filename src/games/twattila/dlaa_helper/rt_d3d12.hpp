@@ -3897,7 +3897,12 @@ class RtScene12 {
     const D3D12_RESOURCE_DESC desc = resource->GetDesc();
     if (desc.Dimension != D3D12_RESOURCE_DIMENSION_BUFFER) return std::format("texture#{:x}", reinterpret_cast<uintptr_t>(resource));
     std::string name = std::format("buffer#{:x}", reinterpret_cast<uintptr_t>(resource));
-    use_unnamed_.insert_or_assign(resource->GetGPUVirtualAddress(), std::pair{desc.Width, name});
+    const D3D12_GPU_VIRTUAL_ADDRESS address = resource->GetGPUVirtualAddress();
+    // fcr_ R2: a freed range a new unnamed buffer reuses keeps no stale name: drop every entry it overlaps.
+    auto first = use_unnamed_.upper_bound(address);
+    if (first != use_unnamed_.begin() && std::prev(first)->first + std::prev(first)->second.first > address) --first;
+    use_unnamed_.erase(first, use_unnamed_.lower_bound(address + desc.Width));
+    use_unnamed_.emplace(address, std::pair{desc.Width, name});
     return name;
   }
   std::string UseAddress(D3D12_GPU_VIRTUAL_ADDRESS address) {
