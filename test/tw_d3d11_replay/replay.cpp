@@ -59,6 +59,7 @@
 #include <d3dcompiler.h>
 #include <algorithm>
 #include <array>
+#include <charconv>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -70,6 +71,7 @@
 #include <random>
 #include <span>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <vector>
 #include <nlohmann/json.hpp>
@@ -180,7 +182,17 @@ static bool LoadFrame(const fs::path& folder, Frame* frame) {
       }
       if (!blob.empty()) {
         subresource.data = ReadFile(folder / "blobs" / blob);
-        const size_t named = std::stoull(blob.substr(blob.rfind('_') + 1));
+        // pass_dump's "<hash>_<size>.bin": a name without its size refuses the frame (R-076: stoull threw on one).
+        const size_t mark = blob.rfind('_');
+        const std::string_view digits = ((mark == std::string::npos || !blob.ends_with(".bin"))
+                                             ? std::string_view()
+                                             : std::string_view(blob).substr(mark + 1, blob.size() - mark - 1 - 4));
+        size_t named = 0;
+        const auto parsed = std::from_chars(digits.data(), digits.data() + digits.size(), named);
+        if (digits.empty() || parsed.ec != std::errc() || parsed.ptr != digits.data() + digits.size()) {
+          std::printf("%s: blob %s has no size in its name: refused\n", folder.string().c_str(), blob.c_str());
+          return false;
+        }
         if (subresource.data.size() != named || subresource.data.size() != want) {
           std::printf("%s: blob %s is %zu bytes (its name %zu, its rows %zu): refused\n", folder.string().c_str(), blob.c_str(),
                       subresource.data.size(), named, want);
@@ -2886,6 +2898,26 @@ static bool SelfTest(const fs::path& folder) {
     }
     const auto lacking = run({"--exact", frames.front().string(), "--only", "sss.lights"}, last / "only_lacking.txt");
     CHECK(lacking.finished && lacking.printed.find("--only sss.lights: not in this frame") != std::string::npos);
+    // R-076: a copy of the last frame whose first blob's name has no size refuses the frame (stoull threw on one).
+    const fs::path unnamed = folder / "doctored_blob_name";
+    fs::remove_all(unnamed, ignored);
+    fs::create_directories(unnamed);
+    fs::copy(last / "blobs", unnamed / "blobs", fs::copy_options::recursive);
+    fs::copy_file(last / "done.txt", unnamed / "done.txt");
+    json manifest = frame.manifest;
+    for (auto& copy : manifest["copies"]) {
+      if (copy["subresources"].empty()) continue;
+      std::string& blob = copy["subresources"][0]["blob"].get_ref<std::string&>();
+      if (blob.empty()) continue;
+      fs::rename(unnamed / "blobs" / blob, unnamed / "blobs" / "no_size.bin");
+      blob = "no_size.bin";
+      break;
+    }
+    std::ofstream(unnamed / "manifest.json") << manifest.dump();
+    Frame doctored;
+    const bool loaded = LoadFrame(unnamed, &doctored);
+    std::printf("self test: CONTROL a blob name without its size: %s\n", loaded ? "loaded" : "refused");
+    CHECK(!loaded);
   }
   CHECK(all);
   return failures == 0;
