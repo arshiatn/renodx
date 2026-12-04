@@ -1,8 +1,10 @@
 # The D3D11 pass replay (replay.cpp; d3d11_pass_speed.md 3.3) built for x86 or amd64 into the test-exe folder, the Bend
 # race-map csos (sss_bend*.cs_5_0.hlsl with BEND_SSS_RACE_MAP, the add-ons' fxc flags) beside it. Needs the add-on's
 # embedded shaders (build32\twattila.include for x86, build\twattila.include for amd64: build renodx-twattila first).
-#   run.ps1 -Warp                                   builds amd64, then the self test on WARP (its dumps: <out>\amd64\self_test)
-#   run.ps1 -Architecture x86 -Warp                 the same for x86 (the self test's 320 x 180; x86 refuses 4K race maps)
+#   run.ps1                                         builds amd64, then the self test on the GPU (its own 3840 x 2160 frames;
+#                                                   dumps in <out>\amd64\self_test ~17 GB; race map ~3.2 GB VRAM + 3.2 GB RAM)
+#   run.ps1 -Architecture x86 -BuildOnly -Out <dir> x86 is build-only: a 4K race map passes x86's 1 GiB (BindRaceMap
+#                                                   refuses it), so this script refuses its runs
 #   run.ps1 -Arguments '--exact','D:\Dev\d11_dumps\...\frame_000123'
 #   run.ps1 -BuildOnly -Out <folder>                builds the csos and replay.exe there, runs nothing
 # -RaceSlots: the race map's writer slots a pixel (BEND_SSS_RACE_SLOTS, even, 2..20: at 4K more than 20 make each half
@@ -87,6 +89,7 @@ try {
 }
 $exe = Join-Path $build 'replay.exe'
 if ($BuildOnly) { exit 0 }
+if ($Architecture -eq 'x86') { throw 'x86 is build-only (-BuildOnly): a 4K race map passes its 1 GiB' }
 if (-not $Arguments) { $Arguments = @('--self-test', (Join-Path $build 'self_test')) }
 $callerWarp = $env:RENODX_TW_TEST_WARP
 $Warp = $Warp -or $env:RENODX_TW_TEST_WARP -eq '1'
