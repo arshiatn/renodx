@@ -1824,13 +1824,28 @@ static RaceResult SoftReach(const RaceResult& race, const Copy& soft, float radi
   const int width = static_cast<int>(soft.subresources.empty() ? 0 : soft.subresources[0].width);
   const int height = static_cast<int>(soft.subresources.empty() ? 0 : soft.subresources[0].height);
   if (width == 0 || race.count.size() != static_cast<size_t>(width) * static_cast<size_t>(height)) return reach;
+  // Penumbra races only: two writers of one dispatch whose stored penumbra (half) differs, or more writers than the slots
+  // (unknown). Raced() also counts occlusion and tint races, which the soft pass reads from the dump (injected).
   std::vector<bool> raced(race.count.size());
-  for (size_t pixel = 0; pixel < raced.size(); ++pixel) raced[pixel] = race.Raced(pixel);
+  for (size_t pixel = 0; pixel < raced.size(); ++pixel) {
+    const uint32_t writers = race.count[pixel];
+    bool apart = writers > RACE_SLOTS;
+    for (uint32_t a = 0; a < writers && !apart; ++a) {
+      for (uint32_t b = a + 1; b < writers && !apart; ++b) {
+        const RaceTuple& first = race.Tuple(pixel, a);
+        const RaceTuple& second = race.Tuple(pixel, b);
+        apart = first.dispatch == second.dispatch && first.penumbra >= 0.f && second.penumbra >= 0.f
+                && Quantize(first.penumbra, DXGI_FORMAT_R16_FLOAT) != Quantize(second.penumbra, DXGI_FORMAT_R16_FLOAT);
+      }
+    }
+    raced[pixel] = apart;
+  }
+  // HLSL round() rounds half to even (round_ne): std::nearbyint in the default rounding mode.
   std::array<std::array<int, 2>, 17> taps = {};  // [0] the pixel itself
   for (int search = 0; search < 16; ++search) {
     const float angle = (static_cast<float>(search) * (6.28318530f / 8.f)) + ((search >= 8) ? 0.39269908f : 0.f);
     const float distance = radius * ((search >= 8) ? 0.5f : 1.f);
-    taps[search + 1] = {static_cast<int>(std::round(std::cos(angle) * distance)), static_cast<int>(std::round(std::sin(angle) * distance))};
+    taps[search + 1] = {static_cast<int>(std::nearbyint(std::cos(angle) * distance)), static_cast<int>(std::nearbyint(std::sin(angle) * distance))};
   }
   reach.count.assign(race.count.size(), 0);
   for (int y = 0; y < height; ++y) {
@@ -3054,16 +3069,29 @@ static bool SelfTest(const fs::path& folder) {
         race = std::move(racing.race);
       }
       Kept kept;
-      auto first = Snapshot(frame, sss_event, Replay(frame, sss_event, &kept, false));
+      const auto replayed = Replay(frame, sss_event, &kept, false);
+      auto first = Snapshot(frame, sss_event, replayed);
       const auto occlusion = first.find("sss.occlusion");
       const bool flippable = occlusion != first.end() && !occlusion->second.subresources.empty() && !occlusion->second.subresources[0].data.empty();
       CHECK(flippable && race_map.loaded);
       // R8: a byte a pixel.
       size_t byte = 0;
       while (byte < race.count.size() && race.Raced(byte)) ++byte;
+      // sss.soft one byte flipped outside SoftReach's mask too (the frame whose soft read its own penumbra: the mask must
+      // not hide a pixel outside it).
+      std::vector<std::string> expected = {"sss.occlusion"};
+      if (const auto soft = first.find("sss.soft"); soft != first.end() && !soft->second.subresources.empty()) {
+        const RaceResult reach = (replayed.soft_reach_radius > 0.f) ? SoftReach(race, soft->second, replayed.soft_reach_radius) : RaceResult();
+        size_t soft_byte = 0;
+        while (soft_byte < reach.count.size() && reach.Raced(soft_byte)) ++soft_byte;
+        if (soft_byte < soft->second.subresources[0].data.size()) {
+          soft->second.subresources[0].data[soft_byte] ^= 1;
+          expected.emplace_back("sss.soft");
+        }
+      }
       if (flippable && byte < occlusion->second.subresources[0].data.size()) {
         occlusion->second.subresources[0].data[byte] ^= 1;
-        CHECK(ReplayAgain("CONTROL flipped byte", frame, sss_event, race, first, {}) == std::vector<std::string>{"sss.occlusion"});
+        CHECK(ReplayAgain("CONTROL flipped byte", frame, sss_event, race, first, {}) == expected);
       }
     }
   }
