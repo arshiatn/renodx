@@ -120,8 +120,9 @@ $rev3 = $text.IndexOf('"Attila64SettingsRevision", saved) || saved < 4) {', [Str
 $rev3_copy = $text.IndexOf('std::tuple{3, "GraphicsGrassDistance", "GraphicsBuildingModelDetail"},', [StringComparison]::Ordinal)
 $rev4_copy = $text.IndexOf('std::tuple{4, "GraphicsObjectDetail", "GraphicsSoldierPartDetail"},', [StringComparison]::Ordinal)
 $rev3_write = $text.IndexOf('reshade::set_config_value(nullptr, global.c_str(), "Attila64SettingsRevision", 4);', [StringComparison]::Ordinal)
-Check ($rev3 -ge 0 -and $rev3 -lt $rev3_copy -and $rev3_copy -lt $rev4_copy -and $rev4_copy -lt $rev3_write `
-       -and $text.IndexOf('if (saved >= revision) continue;', $rev4_copy, [StringComparison]::Ordinal) -lt $rev3_write `
+# Each revision copied only while the saved key is below it (the skip after both tuples, before the key's write).
+$revision_skip = if ($rev4_copy -ge 0) { $text.IndexOf('if (saved >= revision) continue;', $rev4_copy, [StringComparison]::Ordinal) } else { -1 }
+Check ($rev3 -ge 0 -and $rev3 -lt $rev3_copy -and $rev3_copy -lt $rev4_copy -and $rev4_copy -lt $revision_skip -and $revision_skip -lt $rev3_write `
        -and $rev3_write -lt $text.IndexOf('renodx::utils::settings::Use(DLL_PROCESS_ATTACH', [StringComparison]::Ordinal)) 'Grass / Model Detail Distance copied once (Attila64SettingsRevision 3 / 4) before settings::Use'
 Check ($port_clear -ge 0 -and $port_clear -lt $text.IndexOf('renodx::utils::settings::Use(DLL_PROCESS_ATTACH', [StringComparison]::Ordinal)) 'the port clear before settings::Use'
 Check ($text.Contains('renodx::utils::log::i("[Total War] Fewer Constant Uploads: on.");')) 'Fewer Constant Uploads once-line'
