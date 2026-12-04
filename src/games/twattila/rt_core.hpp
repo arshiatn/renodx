@@ -4722,6 +4722,8 @@ inline void Update(const Settings& settings) {
       } else {
         renodx::utils::log::w("[Total War] Ray tracing: the helper started again (why: renodx-tw-dlaa64.log), the scene is captured again",
                               address_space, ".");
+        // The status line again for the new device: the last one named the old device's (R.U.S.E.'s plan, R-330).
+        runtime.status_log_time = tick + STATUS_LINE_DELAY_MS;
       }
     }
   }
