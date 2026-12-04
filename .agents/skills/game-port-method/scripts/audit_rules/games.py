@@ -282,3 +282,9 @@ GAMES['fixture_tool'] = GAMES['fixture_139'] | {'tools': {
         ('closure', (), {}), ('norun', (), {}), ('edited', (), {}), ('failing', ('--fail',), {}),
         ('slow', ('--sleep', '10'), {'timeout': 2}), ('stale_script', (), {}), ('stale_census', (), {}),
         ('stale_stages', (), {}), ('noheader', (), {}))}}
+# R-235 (rvg_'s step-1 review M14 / M15): fixture_post's pack holds the first post and ui rules (signature only); cso_post
+# adds two compiled VS (one without dataflow facts, M14; a Slate-shaped one drawn before the composite in trace k, M15)
+GAMES['fixture_post'] = GAMES['fixture_screen'] | {
+    'pack': 'fixture_post',
+    'sources': GAMES['fixture_screen']['sources'] + [('R', 'tools', 'audit/fixture/cso_post', '*.cso', 2)],
+    'trace_folders': [FIXTURE + 'traces_screen', FIXTURE + 'traces_post'], 'trace_files': 3}
