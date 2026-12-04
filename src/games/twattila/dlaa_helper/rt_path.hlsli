@@ -1237,10 +1237,15 @@ float Validate(inout Reservoir previous, float3 origin, bool contact) {
     previous.count *= clamp(ratio, 0.03f, 1.f);
     previous.weight *= clamp(ratio * 10.f, 0.01f, 1.f);
   }
+  // Both lab bits mean nothing with TORCH_REGIR (the stored light kept below): RESCALE scales W by a fresh T2 draw's
+  // ratio (its noise, not a change of the light), KEEP_CHROMA's light is dropped (pd3c_ NIT 6).
   if ((REUSE_SUSPECTS & REUSE_TEST_VALIDATE_RESCALE) != 0u) previous.weight *= ratio;
   if ((REUSE_SUSPECTS & REUSE_TEST_VALIDATE_KEEP_CHROMA) != 0u) light_now = previous.light / max(ratio, 1e-8f);
   // With TORCH_REGIR the light now is a fresh T2 draw, not the one the sample's weight came from: it keeps its stored light
-  // (else the history darkens by T2's zero draws: E4 at 128 lights).
+  // (else the history darkens by T2's zero draws: E4 at 128 lights). src: RTXDI-Library GI/TemporalResampling.hlsli:172
+  // and GI/Reservoir.hlsli:229 (RTXDI's GI temporal reuse weighs and keeps the stored radiance, never a re-read). ours:
+  // the cuts above and `change` still read the fresh draw (whether they should: pd3c_ S3's REUSE_TEST_VALIDATE_NO_CUTS
+  // run, an ATN choice with B12C2).
   if ((REUSE_SUSPECTS & REUSE_TEST_VALIDATE_KEEP_LIGHT) == 0u && !TORCH_REGIR) previous.light = light_now;
   if ((REUSE_SUSPECTS & REUSE_TEST_VALIDATE_NO_INVALIDITY) != 0u) return 0.f;
   return smoothstep(0.1f, 0.5f, length(change) / 1.7320508f);
