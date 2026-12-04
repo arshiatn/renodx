@@ -23,9 +23,9 @@
 // intended 2026-11-16, its size reported), FAIL.
 // The manifest's WarpGate "warp" (the 13th field; ATN's one rule, 12-04): a driver-class shader, exact on WARP at 4K
 // but not on a GPU (the hardware's 8-bit filter weights against float math, a texel centre's uv rounded at 4K). WARP is
-// its gate (its bars as every shader's); on a GPU its FAIL is INFO where its smoke bars hold: a finite worst (Compare:
-// no discard apart from the game's, no NaN of ours where the game's value is finite; a game NaN against a finite value
-// of ours counts as that value), its control caught.
+// its gate (its bars as every shader's); on a GPU its FAIL is INFO where its smoke bars hold: a finite worst (Compare's
+// rules, e.g. no discard apart from the game's, no NaN or infinity of ours where the game's value is finite; a game NaN
+// against a finite value of ours counts as that value), its control caught.
 // Control (must fail): the game's bytes with each write to an output reading other components (x <-> y, or the next
 // component) against the game's own. Report: the game's float constants (arithmetic only) x 1.02 one at a time, how many the exact set sees.
 // Gamma Correction (games whose manifest line names their frame's gamma: Attila, Thrones of Britannia, Rome II, Warhammer
@@ -35,14 +35,14 @@
 // mappers then take (Peak^(1 / 1.1) of Paper White) and on at Peak. Where it acts, on decoded at 2.2 must be
 // Paper White x (off decoded at the frame's gamma / Paper White)^1.1 at every texel as the swap chain proxy shows it (in
 // BT.2020, below 0 clipped: a colour the grade or Extended leaves outside BT.2020; GAMMA_TOLERANCE of its brightest
-// channel; not where off itself jumps with its Peak 2e-6 up or down or 1 - 3 of its last bits either side (in its
-// encoded values, or as this measures on), nor near black, under 1e-4 of Paper White: on's Peak^(1 / 1.1) in the
-// shader is not off's to the bit (Troy's grade bridge: 1 bit), and PsychoV30's black cut-off and gamut candidates fall
-// either side for such bits, from one bit to the next, not once: Troy t01's texel 3541198 flips between two greens
-// 2.5e-4 apart over the Peak's bits, 2e-6 either side on off's): a 2.2 display's decode of the game's gamma 2.0
-// picture, Peak landing on Peak; where that is past Peak in BT.2020 (a saturated highlight the power lifted), within
-// Peak at its luminance. Control (must fail): on = off (no 2.2 decode) at the scene's grey texel, its brightest
-// channel.
+// channel; not where off itself jumps with its Peak 2e-6 up or down, nor near black, under 1e-4 of Paper White:
+// PsychoV30's black cut-off and gamut candidates fall either side for such bits): a 2.2 display's decode of the game's
+// gamma 2.0 picture, Peak landing on Peak; where that is past Peak in BT.2020 (a saturated highlight the power lifted),
+// within Peak at its luminance. On's Peak^(1 / 1.1) in the shader is not off's to the bit (Troy's grade bridge: on's
+// peak 1 bit above off's, D1 12-04), and off moves with such bits, from one bit to the next, not once (Troy t01's
+// texel 3541198: two greens 2.5e-4 apart): each draw is checked, every texel, against off at the one of its Peak's
+// bits -3 - +3 (k, printed) whose worst is lowest, a frame-wide constant as on's. Control (must fail): on = off (no 2.2
+// decode) at the scene's grey texel, its brightest channel.
 #include <windows.h>
 #include <psapi.h>
 #include <d3d11.h>
@@ -1590,7 +1590,10 @@ int main(int argc, char** argv) {
     if (exact_difference.valid && !Exact(exact_difference) && exact_difference.clamped <= TOLERANCE) note += " (equal within 0-1: apart above 1 only)";
     if (std::string_view(result) == "EXACT*") note += " (" + std::to_string(full_difference.outliers) + " of " + std::to_string(full_difference.texels) + " texels past the tolerance)";
     if (std::string_view(result) == "accepted") note += " (R6: the bloom smoothing, as intended)";
-    if (std::string_view(result) == "INFO") note += " (WarpGate: driver class, WARP 4K its gate; smoke bars hold)";
+    if (std::string_view(result) == "INFO") {
+      note += " (WarpGate: driver class, WARP 4K its gate; smoke bars hold; " + std::to_string(full_difference.outliers)
+              + " of " + std::to_string(full_difference.texels) + " texels past the tolerance)";
+    }
     if (entry.warp_gate && !warp && std::string_view(result) == "FAIL") note += " (WarpGate: a smoke bar broken)";
     if (again.valid && again.worst != 0.0) note += " A/A " + Number(again.worst);
     if (!caught) note += " CONTROL NOT CAUGHT";
@@ -1618,7 +1621,8 @@ int main(int argc, char** argv) {
       bool control_caught = true;
       double worst = 0.0;
       size_t limited = 0;  // texels past Peak in BT.2020 after the power: checked within Peak at their luminance
-      size_t unstable = 0;  // texels where off jumps with its Peak's last bits: not checked
+      size_t unstable = 0;  // texels where off jumps with its Peak 2e-6 up or down: not checked
+      std::string bits;  // each draw's Peak bit k (mode by mode, Paper White 1x then 2x)
       size_t near_black = 0;  // texels under 1e-4 of Paper White: not checked
       char worst_at[192] = "";
       std::array<double, 3> grey = {};  // PsychoV35, Paper White = UI: off, on, the 2.2 decode of off's value (nits)
@@ -1640,14 +1644,16 @@ int main(int argc, char** argv) {
           const std::vector<uint32_t> off_words = ReadBack(off.targets[0].Get());
           const std::vector<uint32_t> on_words = ReadBack(on.targets[0].Get());
           if (on_words == off_words) continue;
-          std::vector<std::vector<uint32_t>> moved_words = {
+          const std::array<std::vector<uint32_t>, 2> moved_words = {
               ReadBack(draw(0.f, corrected_peak * (1.f + 2e-6f)).targets[0].Get()),
               ReadBack(draw(0.f, corrected_peak * (1.f - 2e-6f)).targets[0].Get())};
-          for (const float direction : {0.f, 2.f * PEAK}) {
-            float moved_peak = corrected_peak;
-            for (int bit = 0; bit < 3; ++bit) {
-              moved_peak = std::nextafter(moved_peak, direction);
-              moved_words.push_back(ReadBack(draw(0.f, moved_peak).targets[0].Get()));
+          // Off at its Peak's bits -3 - +3 (k): the check against each, the one with the lowest worst taken.
+          std::vector<std::pair<int, std::vector<uint32_t>>> bit_words;
+          for (int k = 1; k <= 3; ++k) {
+            for (const int sign : {-1, 1}) {
+              float bit_peak = corrected_peak;
+              for (int bit = 0; bit < k; ++bit) bit_peak = std::nextafter(bit_peak, (sign < 0) ? 0.f : 2.f * PEAK);
+              bit_words.emplace_back(sign * k, ReadBack(draw(0.f, bit_peak).targets[0].Get()));
             }
           }
           acted = true;
@@ -1661,106 +1667,112 @@ int main(int argc, char** argv) {
           };
           const size_t texels = off_words.size() / 4;
           const size_t threads = std::max(1u, std::thread::hardware_concurrency());
-          std::vector<Block> blocks(threads, Block{.worst = worst});
-          {
-            std::vector<std::jthread> workers;
-            for (size_t b = 0; b < threads; ++b) {
-              workers.emplace_back([&, b] {
-                Block& block = blocks[b];
-                for (size_t texel = 4 * (texels * b / threads); texel < 4 * (texels * (b + 1) / threads); texel += 4) {
-                  std::array<double, 3> off_linear = {};
-                  std::array<double, 3> on_linear = {};
-                  std::array<double, 3> expected = {};
-                  bool usable = true;
-                  double off_brightest = 1e-6;
-                  double off_moved = 0.0;
-                  for (size_t c = 0; c < 3; ++c) {
-                    usable = usable && off_words[texel + c] != SENTINEL && on_words[texel + c] != SENTINEL;
-                    const double off_value = std::bit_cast<float>(off_words[texel + c]);
-                    off_brightest = std::max(off_brightest, std::abs(off_value));
-                    for (const auto& other : moved_words) {
-                      off_moved = std::max(off_moved, std::abs(std::bit_cast<float>(other[texel + c]) - off_value));
-                    }
-                    off_linear[c] = sign_pow(std::bit_cast<float>(off_words[texel + c]), entry.frame_gamma);
-                    on_linear[c] = sign_pow(std::bit_cast<float>(on_words[texel + c]), 2.2);
-                    expected[c] = paper_white * sign_pow(off_linear[c] / paper_white, 2.2 / entry.frame_gamma);
-                    usable = usable && std::isfinite(off_linear[c]) && std::isfinite(on_linear[c]);
-                  }
-                  if (!usable) continue;
-                  // As the swap chain proxy shows them: in BT.2020, below 0 clipped (the power keeps a negative
-                  // channel's sign).
-                  const auto shown = [](const std::array<double, 3>& c) {
-                    return std::array<double, 3>{std::max(0.0, 0.6274040 * c[0] + 0.3292820 * c[1] + 0.0433136 * c[2]),
-                                                 std::max(0.0, 0.0690970 * c[0] + 0.9195400 * c[1] + 0.0113612 * c[2]),
-                                                 std::max(0.0, 0.0163916 * c[0] + 0.0880132 * c[1] + 0.8955950 * c[2])};
-                  };
-                  const auto expected_shown = shown(expected);
-                  const double brightest = std::max({1e-6, expected_shown[0], expected_shown[1], expected_shown[2]});
-                  // Off's own jump with its Peak's last bits: in its encoded values, and where it moved at all, as
-                  // the bar measures on (decoded, x^1.1, shown): a jump just under the tolerance encoded is about 2.2
-                  // times past it there (Troy t01's texel 5856463: 0.99e-4 encoded, 2e-4 as the bar measures it).
-                  bool unstable_texel = off_moved > GAMMA_TOLERANCE * off_brightest;
-                  for (size_t m = 0; m < moved_words.size() && off_moved > 0.0 && !unstable_texel; ++m) {
-                    std::array<double, 3> moved_expected = {};
+          const auto check = [&](int k, const std::vector<uint32_t>& base_words) {
+            std::vector<Block> blocks(threads);
+            {
+              std::vector<std::jthread> workers;
+              for (size_t b = 0; b < threads; ++b) {
+                workers.emplace_back([&, b] {
+                  Block& block = blocks[b];
+                  for (size_t texel = 4 * (texels * b / threads); texel < 4 * (texels * (b + 1) / threads); texel += 4) {
+                    std::array<double, 3> off_linear = {};
+                    std::array<double, 3> on_linear = {};
+                    std::array<double, 3> expected = {};
+                    bool usable = true;
+                    double off_brightest = 1e-6;
+                    double off_moved = 0.0;
                     for (size_t c = 0; c < 3; ++c) {
-                      const double moved_linear =
-                          sign_pow(std::bit_cast<float>(moved_words[m][texel + c]), entry.frame_gamma);
-                      moved_expected[c] = paper_white * sign_pow(moved_linear / paper_white, 2.2 / entry.frame_gamma);
+                      usable = usable && base_words[texel + c] != SENTINEL && on_words[texel + c] != SENTINEL;
+                      const double off_value = std::bit_cast<float>(off_words[texel + c]);
+                      off_brightest = std::max(off_brightest, std::abs(off_value));
+                      for (const auto& other : moved_words) {
+                        off_moved = std::max(off_moved, std::abs(std::bit_cast<float>(other[texel + c]) - off_value));
+                      }
+                      off_linear[c] = sign_pow(std::bit_cast<float>(base_words[texel + c]), entry.frame_gamma);
+                      on_linear[c] = sign_pow(std::bit_cast<float>(on_words[texel + c]), 2.2);
+                      expected[c] = paper_white * sign_pow(off_linear[c] / paper_white, 2.2 / entry.frame_gamma);
+                      usable = usable && std::isfinite(off_linear[c]) && std::isfinite(on_linear[c]);
                     }
-                    const auto moved_shown = shown(moved_expected);
+                    if (!usable) continue;
+                    if (off_moved > GAMMA_TOLERANCE * off_brightest) {
+                      ++block.unstable;
+                      continue;
+                    }
+                    // Under 0.02 nits at 203: PsychoV30's black cut-off turns a colour grey at isolated Peak bits
+                    // (Warhammer's t03 texel 80 at 865.0 nits, not at 864 or 866, nor at 2e-6 either side of 865.06),
+                    // so not caught above.
+                    if (std::max({std::abs(off_linear[0]), std::abs(off_linear[1]), std::abs(off_linear[2])}) < 1e-4 * paper_white) {
+                      ++block.near_black;
+                      continue;
+                    }
+                    // Past Peak in BT.2020 (a saturated highlight the power lifted): within Peak at its luminance
+                    // instead.
+                    const auto bt2020_max = [](const std::array<double, 3>& c) {
+                      return std::max({0.6274040 * c[0] + 0.3292820 * c[1] + 0.0433136 * c[2], 0.0690970 * c[0] + 0.9195400 * c[1] + 0.0113612 * c[2],
+                                       0.0163916 * c[0] + 0.0880132 * c[1] + 0.8955950 * c[2]});
+                    };
+                    const auto luminance = [](const std::array<double, 3>& c) { return 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2]; };
+                    const double peak_frame = std::max(PEAK, DIFFUSE) / graphics;
+                    if (bt2020_max(expected) > peak_frame) {
+                      const double error = std::max(bt2020_max(on_linear) / peak_frame - 1.0,
+                                                    std::abs(luminance(on_linear) - std::min(luminance(expected), peak_frame)) / peak_frame);
+                      if (error > block.worst) {
+                        block.worst = error;
+                        std::snprintf(block.worst_at, sizeof(block.worst_at), " (worst: mode %.0f, Paper White %.0fx, Peak bit %+d, texel %zu past Peak: BT.2020 %.6g, Y %.6g of %.6g)",
+                                      mode, paper_white, k, texel / 4, bt2020_max(on_linear), luminance(on_linear), luminance(expected));
+                      }
+                      ++block.limited;
+                      continue;
+                    }
+                    // As the swap chain proxy shows them: in BT.2020, below 0 clipped (the power keeps a negative
+                    // channel's sign).
+                    const auto shown = [](const std::array<double, 3>& c) {
+                      return std::array<double, 3>{std::max(0.0, 0.6274040 * c[0] + 0.3292820 * c[1] + 0.0433136 * c[2]),
+                                                   std::max(0.0, 0.0690970 * c[0] + 0.9195400 * c[1] + 0.0113612 * c[2]),
+                                                   std::max(0.0, 0.0163916 * c[0] + 0.0880132 * c[1] + 0.8955950 * c[2])};
+                    };
+                    const auto on_shown = shown(on_linear);
+                    const auto expected_shown = shown(expected);
+                    const double brightest = std::max({1e-6, expected_shown[0], expected_shown[1], expected_shown[2]});
                     for (size_t c = 0; c < 3; ++c) {
-                      unstable_texel =
-                          unstable_texel || std::abs(moved_shown[c] - expected_shown[c]) / brightest > GAMMA_TOLERANCE;
-                    }
-                  }
-                  if (unstable_texel) {
-                    ++block.unstable;
-                    continue;
-                  }
-                  // Under 0.02 nits at 203: PsychoV30's black cut-off turns a colour grey at isolated Peak bits (Warhammer's t03
-                  // texel 80 at 865.0 nits, not at 864 or 866, nor at 2e-6 either side of 865.06), so not caught above.
-                  if (std::max({std::abs(off_linear[0]), std::abs(off_linear[1]), std::abs(off_linear[2])}) < 1e-4 * paper_white) {
-                    ++block.near_black;
-                    continue;
-                  }
-                  // Past Peak in BT.2020 (a saturated highlight the power lifted): within Peak at its luminance instead.
-                  const auto bt2020_max = [](const std::array<double, 3>& c) {
-                    return std::max({0.6274040 * c[0] + 0.3292820 * c[1] + 0.0433136 * c[2], 0.0690970 * c[0] + 0.9195400 * c[1] + 0.0113612 * c[2],
-                                     0.0163916 * c[0] + 0.0880132 * c[1] + 0.8955950 * c[2]});
-                  };
-                  const auto luminance = [](const std::array<double, 3>& c) { return 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2]; };
-                  const double peak_frame = std::max(PEAK, DIFFUSE) / graphics;
-                  if (bt2020_max(expected) > peak_frame) {
-                    const double error = std::max(bt2020_max(on_linear) / peak_frame - 1.0,
-                                                  std::abs(luminance(on_linear) - std::min(luminance(expected), peak_frame)) / peak_frame);
-                    if (error > block.worst) {
+                      const double error = std::abs(on_shown[c] - expected_shown[c]) / brightest;
+                      if (error <= block.worst) continue;
                       block.worst = error;
-                      std::snprintf(block.worst_at, sizeof(block.worst_at), " (worst: mode %.0f, Paper White %.0fx, texel %zu past Peak: BT.2020 %.6g, Y %.6g of %.6g)",
-                                    mode, paper_white, texel / 4, bt2020_max(on_linear), luminance(on_linear), luminance(expected));
+                      std::snprintf(block.worst_at, sizeof(block.worst_at), " (worst: mode %.0f, Paper White %.0fx, Peak bit %+d, texel %zu BT.2020 %c: on %.6g, expected %.6g)", mode,
+                                    paper_white, k, texel / 4, "rgb"[c], on_shown[c], expected_shown[c]);
                     }
-                    ++block.limited;
-                    continue;
                   }
-                  const auto on_shown = shown(on_linear);
-                  for (size_t c = 0; c < 3; ++c) {
-                    const double error = std::abs(on_shown[c] - expected_shown[c]) / brightest;
-                    if (error <= block.worst) continue;
-                    block.worst = error;
-                    std::snprintf(block.worst_at, sizeof(block.worst_at), " (worst: mode %.0f, Paper White %.0fx, texel %zu BT.2020 %c: on %.6g, expected %.6g)", mode,
-                                  paper_white, texel / 4, "rgb"[c], on_shown[c], expected_shown[c]);
-                  }
-                }
-              });
+                });
+              }
             }
+            Block result;
+            for (const Block& block : blocks) {
+              result.limited += block.limited;
+              result.unstable += block.unstable;
+              result.near_black += block.near_black;
+              if (block.worst > result.worst) {
+                result.worst = block.worst;
+                std::memcpy(result.worst_at, block.worst_at, sizeof(result.worst_at));
+              }
+            }
+            return result;
+          };
+          // Off itself first: a tie keeps the nearer bit.
+          int best_k = 0;
+          Block best = check(0, off_words);
+          for (const auto& [k, words] : bit_words) {
+            Block result = check(k, words);
+            if (result.worst >= best.worst) continue;
+            best = result;
+            best_k = k;
           }
-          for (const Block& block : blocks) {
-            limited += block.limited;
-            unstable += block.unstable;
-            near_black += block.near_black;
-            if (block.worst > worst) {
-              worst = block.worst;
-              std::memcpy(worst_at, block.worst_at, sizeof(worst_at));
-            }
+          bits += (bits.empty() ? "" : ",") + std::to_string(best_k);
+          limited += best.limited;
+          unstable += best.unstable;
+          near_black += best.near_black;
+          if (best.worst > worst) {
+            worst = best.worst;
+            std::memcpy(worst_at, best.worst_at, sizeof(worst_at));
           }
           // The scene's grey (column 0, GREY_ROW: the cell's centre): its green printed, the control on its brightest channel (Pharaoh's lens
           // blood writes red alone).
@@ -1785,10 +1797,10 @@ int main(int argc, char** argv) {
         const bool passed = worst <= GAMMA_TOLERANCE && control_caught;
         ++gamma_checked;
         if (!passed) ++gamma_failed;
-        char line[768];
-        std::snprintf(line, sizeof(line), "%-12s %-34s %-4s worst %-8s grey (Rendering Mode %.0f, %.0f nits): off %.3f, on %.3f nits = 2.2 decode of off's value %.3f; %zu texels limited to Peak, %zu unstable, %zu near black%s%s",
+        char line[896];
+        std::snprintf(line, sizeof(line), "%-12s %-34s %-4s worst %-8s grey (Rendering Mode %.0f, %.0f nits): off %.3f, on %.3f nits = 2.2 decode of off's value %.3f; %zu texels limited to Peak, %zu unstable, %zu near black; Peak bits %s%s%s",
                       entry.game.c_str(), entry.shader.c_str(), passed ? "ok" : "FAIL", Number(worst).c_str(), entry.modes.back(), DIFFUSE, grey[0],
-                      grey[1], grey[2], limited, unstable, near_black, control_caught ? "" : " CONTROL NOT CAUGHT", passed ? "" : worst_at);
+                      grey[1], grey[2], limited, unstable, near_black, bits.c_str(), control_caught ? "" : " CONTROL NOT CAUGHT", passed ? "" : worst_at);
         gamma_lines.emplace_back(line);
       }
     }
@@ -1798,7 +1810,7 @@ int main(int argc, char** argv) {
     for (const auto& line : gamma_lines) std::printf("%s\n", line.c_str());
   }
   std::printf("EXACT %d, accepted (R6: the bloom smoothing) %d, INFO (WarpGate on a GPU) %d, FAIL %d, "
-              "control missed %d; "
-              "Gamma Correction %d checked, %d failed\n", exact, r6, info, failed, blind, gamma_checked, gamma_failed);
+              "control missed %d; Gamma Correction %d checked, %d failed\n",
+              exact, r6, info, failed, blind, gamma_checked, gamma_failed);
   return (failed == 0 && blind == 0 && gamma_failed == 0) ? 0 : 1;
 }
