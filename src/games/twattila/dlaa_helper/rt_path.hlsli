@@ -149,9 +149,9 @@ static const float REUSE_W_CLAMP = 10.f;      // a sample's weight at most this 
 // W3 part 2's lab stems, the same way (each writes the bounce's w alone; one of these trace stems a build):
 // REUSE_HISTORY_TRACE the bounce's w = 1 where SeenLastFrame accepted the texel's history (PATH_REUSE_HISTORY on), 0
 // else (PathTraceTexel; ReuseTexel reads it into the bounce); NRD_HIT_TRACE the bounce's w = REBLUR's input hit
-// distance (nrd_hit_distance, metres, whichever pass wrote it; rt_nrd_finish.hlsl keeps the bounce's w, so the dumped
-// bounce holds the value REBLUR read). REUSE_VALIDATION_PERIOD (Validate every n-th frame) takes a -D (-D
-// REUSE_VALIDATION_PERIOD=1: every frame).
+// distance (nrd_hit_distance, metres, whichever pass wrote it; each ray clamped at REBLUR's normalization, D-25;
+// rt_bounce too; rt_nrd_finish.hlsl keeps the bounce's w, so the dumped bounce holds the value REBLUR read).
+// REUSE_VALIDATION_PERIOD (Validate every n-th frame) takes a -D (-D REUSE_VALIDATION_PERIOD=1: every frame).
 #if (defined(REUSE_CLAMP_TRACE) + defined(REUSE_HISTORY_TRACE) + defined(NRD_HIT_TRACE)) > 1
 #error "REUSE_CLAMP_TRACE, REUSE_HISTORY_TRACE and NRD_HIT_TRACE each write the bounce's w: one a build"
 #endif
@@ -181,7 +181,8 @@ static const float REUSE_W_CLAMP = 10.f;      // a sample's weight at most this 
 // (F-T1, PathTraceTexel), CONTROL_TEMPORAL_REBUILT_START (F-T1K, PathTraceTexel; these three, CONTROL_TEMPORAL_U58,
 // move this frame's origins from u86-u87 to u58 in every stem that writes or reads them: a whole control helper only,
 // never a single-stem lab swap, which would split the writer from its readers), CONTROL_F16_STORE_RAW (X11,
-// StoredHalf; rt_trace.cs_6_5.hlsl's too), CONTROL_NRD_CHOSEN_HIT (X23), CONTROL_N_DOT_V_CLAMP (X48, ViewFacingNormal),
+// StoredHalf; rt_trace.cs_6_5.hlsl's too), CONTROL_NRD_CHOSEN_HIT (X23), CONTROL_NRD_RANGE_HIT (D-25 G2b,
+// PathTraceTexel's REBLUR_PATH_HIT; rt_bounce.cs_6_5.hlsl's too), CONTROL_N_DOT_V_CLAMP (X48, ViewFacingNormal),
 // CONTROL_SURFACE_CUT_OUTS_CULLED (X10, rt_scene.hlsli TraceSurface and PathRadiance's sky test),
 // CONTROL_VISIBILITY_ALPHA_TESTED (X09, rt_scene.hlsli SURFACE_OCCLUDED's callers here), CONTROL_SURFACE_LEAVES_CULLED
 // (rt_scene.hlsli LEAF_MICROMAPS: TRACE_SURFACE / SURFACE_OCCLUDED cull the leaves without their micromaps too),
@@ -1405,6 +1406,21 @@ void PathTraceTexel(uint2 id) {
   float first_distance;
   float3 first_normal;
   float3 sample_light;
+  // REBLUR's hit distance, a ray's part (D-25 G2b, a bug fix): each ray clamped at REBLUR's normalization f, a miss
+  // (1e30) counts as f, open [OFFICIAL: NRD README.md:333-344 and NRD-Sample TraceOpaque.cs.hlsl:732-758, :778: each
+  // path's hitT normalized, then averaged; NRD.hlsli:55-58: "normalized hit distance is AO", an open ray is 1;
+  // NRD-Sample Shared.hlsli:144, a miss's INF saturated to 1]. [OURS: clamped in metres at f and the mean stored, not
+  // the normalized mean: nrd_hit_distance stays metres (R16F) for NRD_HIT_TRACE and the front's one normalization,
+  // equal to NRD's order in real arithmetic, up to R16F's rounding; under Path-Traced AO a ray past the AO range is a
+  // miss, its radiance the sky (ATN 10-30), where NRD-Sample traces to INF.] f at the texel's surface (TexelSurface's
+  // centre pixel, the bounce front's) after the ray, so nothing new is live across its trace; with TEXEL_READ_AGAIN
+  // (one ray, D-2) after the path, from the re-read surface. CONTROL_NRD_RANGE_HIT: today's (a miss counts the range;
+  // hits past f kept).
+#if defined(CONTROL_NRD_RANGE_HIT)
+#define REBLUR_PATH_HIT min(first_distance, first_range)
+#else
+#define REBLUR_PATH_HIT min(first_distance, ReblurHitNormalization(position.xyz, view_projection[3]))
+#endif
   [loop]
   for (uint path = 0u; path < samples; ++path) {
     direction = CosineDirection(normal,
@@ -1416,7 +1432,9 @@ void PathTraceTexel(uint2 id) {
                                 first_normal)
                    * ContactShade(first_distance);
     arriving += sample_light;
-    hit_sum += min(first_distance, first_range);
+#if !defined(TEXEL_READ_AGAIN)
+    hit_sum += REBLUR_PATH_HIT;
+#endif
     if (first_distance >= 1e29f) sky += sample_light;
 #if !defined(TEXEL_READ_AGAIN)
     MergePath(reservoir, origin + direction * min(first_distance, first_range), first_normal, sample_light,
@@ -1433,7 +1451,9 @@ void PathTraceTexel(uint2 id) {
 #else
   position = positions[TexelPixel(id)];
 #endif
+  hit_sum = REBLUR_PATH_HIT;
 #endif
+#undef REBLUR_PATH_HIT
   if (sky_kept) own_sky[sky_set][id] = float4(sky / samples, 1.f);
   // REBLUR's hit distance: this texel's own rays' mean, with ReSTIR GI too (X23), not the reservoir's chosen sample's (a
   // pick by the target, which src: NRD.hlsli:521 says "cannot be simply passed"). CONTROL_NRD_CHOSEN_HIT: today's (the
