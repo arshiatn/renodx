@@ -144,6 +144,17 @@ struct ShaderInjectData {
   float reflection_occlusion;      // ssr00 / ssr01: the specular occlusion's (t46) strength (Path-Traced Reflection Occlusion; 1 whole)
   float ssao_exact_depth;  // GT-VBAO: 1 Exact Depth Samples (twattila/bitmask.hlsli BitmaskPlaneDepth, Experimental)
   float light_bounce_directional;  // Light Bounce: 1 Directional Light Bounce (twattila/bitmask_sh.hlsli, Experimental)
+
+  // One pass with GT-VBAO (twattila/gtvb_unified.hlsli, R-745), appended.
+  float gtvb_ratio;         // the GI's texel over the AO's (>= 1); 0: two passes
+  float gtvb_gi_scale;      // display pixels a GI texel (the Light Bounce's divisor)
+  float gtvb_gi_width;      // the GI's level 0 in texels
+  float gtvb_gi_height;
+  float gtvb_gi_levels;     // the GI's prepared levels past the first (BitmaskSampleLevel's count)
+  float gtvb_record_cap;    // records a slice at most
+  float gtvb_near_min;      // fewer AO steps inside the GI's reach: the GI pass traces that texel itself
+  float gtvb_parity_frame;  // the GI's Checkerboard frame; -1: every block records
+  float gtvb_stamp;         // this frame's stamp (20 bits): a receiver from another frame is no record
 };
 
 #define SI shader_injection
