@@ -11,20 +11,25 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <chrono>
 #include <climits>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <filesystem>
 #include <format>
+#include <fstream>
 #include <memory>
 #include <mutex>
 #include <optional>
 #include <ranges>
 #include <shared_mutex>
 #include <span>
+#include <string>
 #include <type_traits>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 #include <include/reshade.hpp>
@@ -34,6 +39,7 @@
 #include "../../utils/command_action.hpp"
 #include "../../utils/directx.hpp"
 #include "../../utils/log.hpp"
+#include "./camera_cut.hpp"
 #include "./dlaa_bridge.hpp"
 #include "./frame_generation.hpp"
 #include "./frame_history.hpp"
@@ -333,6 +339,10 @@ struct Runtime {
   bool full_depth_copy = false;
   Camera camera;
   Camera previous_camera;
+  // Camera cuts (Apply): the test's rates, the last temporal frame's time, the first cut logged.
+  camera_cut::Tracker cut_tracker;
+  std::chrono::steady_clock::time_point last_apply_time;
+  bool logged_cut = false;
   // The main view's projection _m11 at its last sun light draw, under any method and sample count (MainFocalPixels);
   // apart from `camera`, which stays TAA's (one sample, a temporal method).
   float focal_projection = 0.f;
@@ -1141,8 +1151,66 @@ inline void Apply(ID3D11DeviceContext* native, ID3D11Texture2D* target, bool sca
                                  UpscalerOf(method), runtime.settings.frame_backend)) {
       return;
     }
-    continued = (objects.history_valid || Upscales(method)) && runtime.applied_frame + 1 == runtime.frame
-                && runtime.previous_camera.valid;
+    const bool joined = (objects.history_valid || Upscales(method)) && runtime.applied_frame + 1 == runtime.frame
+                        && runtime.previous_camera.valid;
+    // A joined frame whose camera jumped (camera_cut.hpp: a minimap click, a unit card, a settlement list) starts the
+    // history again as a gap does: TAA's reset, the bridge's reset (DLSS, Ray Reconstruction, FSR, XeSS, frame generation)
+    // and the previous camera all follow `continued`. The clock is read on every temporal frame, joined or not, so a test
+    // never spans a gap (key kd7 SHOULD 1). RENODX_TW_TEST_CAMERA_CUT (test runs; unset as players get it): "off" the old
+    // rule (CUT-G2's control), "log:<file>" one TSV line per temporal frame (CUT-G1's data; tw_camera_cut replays it).
+    static const std::wstring cut_switch = [] {
+      std::array<wchar_t, 1024> value = {};
+      const DWORD length = GetEnvironmentVariableW(L"RENODX_TW_TEST_CAMERA_CUT", value.data(), static_cast<DWORD>(value.size()));
+      return std::wstring(value.data(), (length < value.size() ? length : 0));
+    }();
+    static std::ofstream cut_log = (cut_switch.starts_with(L"log:") ? std::ofstream(std::filesystem::path(cut_switch.substr(4)))
+                                                                     : std::ofstream());
+    const auto now = std::chrono::steady_clock::now();
+    const float seconds = std::chrono::duration<float>(now - std::exchange(runtime.last_apply_time, now)).count();
+    camera_cut::Measure cut = {};
+    camera_cut::Pose previous_pose = {};
+    camera_cut::Pose pose = {};
+    if (!joined) {
+      runtime.cut_tracker = {};
+    } else if (cut_switch != L"off") {
+      // view = inverse projection x view-projection (as Ray Reconstruction's below): its rows 0-2 the camera's axes.
+      const auto pose_of = [](const Camera& camera) {
+        camera_cut::Pose camera_pose = {.position = camera.position};
+        for (size_t row = 0; row < 3; ++row) {
+          for (size_t column = 0; column < 3; ++column) {
+            float sum = 0.f;
+            for (size_t k = 0; k < 4; ++k) sum += camera.inverse_projection[row * 4 + k] * camera.view_projection[k * 4 + column];
+            camera_pose.axes[row][column] = sum;
+          }
+        }
+        return camera_pose;
+      };
+      previous_pose = pose_of(runtime.previous_camera);
+      pose = pose_of(runtime.camera);
+      cut = camera_cut::Test(previous_pose, pose, seconds, camera_cut::MOVE_LIMIT, &runtime.cut_tracker);
+      if (frame_trace::Tracing()) {
+        frame_trace::Mark(std::format("camera: moved {:.3f}, turned {:.3f} degrees, cut {}", cut.move, cut.turn_degrees,
+                                      (cut.cut ? "yes" : "no")));
+      }
+      // The first cut of a session, later ones with Log Details: an event, never a per-frame line.
+      if (cut.cut && (!std::exchange(runtime.logged_cut, true) || dlaa_bridge::bridge.details)) {
+        renodx::utils::log::i(std::format(
+            "[Total War] Anti-aliasing: a camera cut (moved {:.1f} m, turned {:.1f} degrees): the anti-aliasing / upscaler / "
+            "frame generation history starts again there.",
+            cut.move, cut.turn_degrees));
+      }
+    }
+    if (cut_log.is_open()) {
+      // frame, joined, seconds, the previous and this pose (position, right, up, forward), move, turn, cut: shortest
+      // round-trip floats, so the replay recomputes every decision bit for bit.
+      std::string line = std::format("{}\t{}\t{}", runtime.frame, (joined ? 1 : 0), seconds);
+      for (const camera_cut::Pose* logged : {&previous_pose, &pose}) {
+        line += std::format("\t{}\t{}\t{}", logged->position[0], logged->position[1], logged->position[2]);
+        for (const auto& axis : logged->axes) line += std::format("\t{}\t{}\t{}", axis[0], axis[1], axis[2]);
+      }
+      cut_log << line << std::format("\t{}\t{}\t{}\n", cut.move, cut.turn_degrees, (cut.cut ? 1 : 0)) << std::flush;
+    }
+    continued = joined && !cut.cut;
     const TaaConstants taa = {
         .view_projection = runtime.camera.view_projection,
         .inverse_view_projection = runtime.camera.inverse_view_projection,
