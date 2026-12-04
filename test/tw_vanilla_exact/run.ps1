@@ -172,10 +172,13 @@ $table = [ordered]@{
   # came from noise in PS_ScreenSize (the screen size and texel size here).
   'RyseSrgb'    = @{ Folder = 'rysesonofrome'; Dump = 'dump_shader_ryse'; Shaders = '^upscale00_'; Settings = 'screen_uv=1'; Binds = 't0~srgb'
                      Registers = @{ '^upscale00_' = 'PER_BATCH[0]=3840,2160,0,0' } }
-  # Ryse's TAA (R-338): its current frame (t4) and history (t5) through sRGB views as upscale00's t0, the screen's uv at texel centres, its
+  # Ryse's TAA (R-338): its current frame (t4) and history (t5) through sRGB views as upscale00's t0, its object motion
+  # (t3, _tex3) 127/255 everywhere: no motion, the history read at the texel centres (noise motion sent it between texels
+  # and its output to 1e9: 0.33 off on WARP; 0.00095 at the centres), the screen's uv at texel centres, its
   # PS_ScreenSize the screen (zw 0.5 / size, as post's).
   'RyseTaa'     = @{ Folder = 'rysesonofrome'; Dump = 'dump_shader_ryse'; Shaders = '^taa00_'; Settings = 'screen_uv=1'; Binds = 't4~srgb;t5~srgb'
-                     Registers = @{ '^taa00_' = 'PER_BATCH[6]=3840,2160,0.00013020834,0.00023148148' } }
+                     Registers = @{ '^taa00_' = 'PER_BATCH[6]=3840,2160,0.00013020834,0.00023148148' }
+                     Textures = @{ '^taa00_' = '_tex3=0.498039216' } }
   'RysePost'    = @{ Folder = 'rysesonofrome'; Dump = 'dump_shader_ryse'; Shaders = '^post0[013]_'; Settings = 'screen_uv=1'
                      Registers = @{ '^post0[01]_' = 'PER_BATCH[3]=3840,2160,0.00013020834,0.00023148148'
                                     '^post03_' = 'PER_BATCH[2]=3840,2160,0.00013020834,0.00023148148' } }
