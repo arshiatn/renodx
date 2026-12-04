@@ -551,12 +551,25 @@ void ResolveProof(ID3D11Device* device, ID3D11DeviceContext* context, const std:
     const auto base = run(base_shader.Get());
     size_t apart = 0;
     size_t written = 0;
+    // The pixels apart by their hit (not drawn, not traced, traced or a miss) and the largest differences.
+    std::array<size_t, 3> apart_kinds = {};
+    double largest = 0.;
+    double largest_relative = 0.;
     for (size_t pixel = 0; pixel < today.size(); ++pixel) {
-      apart += (std::memcmp(&today[pixel], &base[pixel], 16) != 0) ? 1 : 0;
       written += (today[pixel][1] != -4.f) ? 1 : 0;
+      if (std::memcmp(&today[pixel], &base[pixel], 16) == 0) continue;
+      ++apart;
+      ++apart_kinds[(hits[pixel][1] < -1.5f) ? 0 : (hits[pixel][1] < -0.5f) ? 1 : 2];
+      for (int channel = 0; channel < 3; ++channel) {
+        const double difference = std::abs(static_cast<double>(today[pixel][channel]) - base[pixel][channel]);
+        largest = std::max(largest, difference);
+        largest_relative = std::max(largest_relative, difference / std::max(std::abs(base[pixel][channel]), 1e-6f));
+      }
     }
-    std::printf("   %s: %zu pixels written (the view's %u), %zu apart from the base's\n", test.name, written,
-                test.width * test.height, apart);
+    std::printf("   %s: %zu pixels written (the view's %u), %zu apart from the base's (not drawn %zu, not traced %zu,"
+                " traced %zu; largest %.3g, relative %.3g)\n",
+                test.name, written, test.width * test.height, apart, apart_kinds[0], apart_kinds[1], apart_kinds[2],
+                largest, largest_relative);
     Check(written == static_cast<size_t>(test.width) * test.height && apart == 0,
           (std::string("R3: the resolve writes the view and equals the base tree's to the bit, ") + test.name).c_str());
     // CONTROL: the history reaches pixels (the 4K denoised result apart from the reset's and the denoiser-off one's).
