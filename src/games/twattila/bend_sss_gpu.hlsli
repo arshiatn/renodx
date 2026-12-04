@@ -146,7 +146,7 @@ struct DispatchParameters
 	// (BEND_SSS_FIND's samples cost more and pay it back sooner: FindThin's from 24, FindHit's from 40).
 	int BlockSkipQuads;
 	// RenoDX block skip (not with Auto Thickness, whose runs need every sample; not in the *_steps shaders, whose samples
-	// lie GridStride slots apart: ours, sss_e2's block test reads Bend's own entries only). Test harness only:
+	// lie GridStride slots apart: sss_e2's block test reads Bend's own entries only; src / ours at BlockQuads). Test only:
 	// BEND_SSS_TEST_NO_SKIP compiles both skips out (the same bytes as before them).
 #if !(defined(BEND_SSS_EXTENDED) && defined(BEND_SSS_AUTO_THICKNESS)) && !defined(BEND_SSS_SCREEN_STEPS) && !defined(BEND_SSS_TEST_NO_SKIP)
 	#define BEND_SSS_BLOCK_SKIP
@@ -496,6 +496,9 @@ struct DispatchParameters
 	// ascending order, each once (`next_quad` one past those marched; one over two blocks with the first), keep
 	// FindHit's first and FindThin's earliest; blocks past those built (only with fewer than 2 fade-out samples) are
 	// marched.
+	// src: the min / max empty-space skip of Tevs, Ihrke, Seidel 2008 "Maximum Mipmaps for Fast, Accurate, and Scalable
+	// Dynamic Height Field Rendering" and McGuire & Mara 2014 JCGT "Efficient GPU Screen-Space Ray Tracing" (Hi-Z);
+	// ours: 1D blocks of Bend's LDS entries, a sign-aware two-sided window test, the ulp margin.
 	bool BlockQuads(DispatchParameters inParameters, uint block, int sample_index, float start_depth, float depth_scale, uint next_quad,
 	                out uint quad_begin, out uint quad_end)
 	{

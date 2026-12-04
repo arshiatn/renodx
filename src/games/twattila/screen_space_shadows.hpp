@@ -1313,11 +1313,24 @@ inline void Compute(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth
     ID3D11Buffer* extended_settings;
     const ShaderSettings* uploaded;
   };
-  const March march = low ? March{objects.low.depth.srv.Get(), objects.low.thin.srv.Get(), objects.low.colour.srv.Get(),
-                                  objects.low.occlusion.uav.Get(), objects.low.penumbra.uav.Get(), objects.low.tint.uav.Get(),
-                                  objects.low_settings.Get(), objects.low_extended_settings.Get(), &objects.uploaded_low}
-                          : March{objects.depth_srv.Get(), objects.thin_srv.Get(), colour, objects.occlusion_uav.Get(), objects.penumbra_uav.Get(),
-                                  objects.tint_uav.Get(), objects.settings.Get(), objects.extended_settings.Get(), &objects.uploaded};
+  const March march = (low ? March{.depth = objects.low.depth.srv.Get(),
+                                   .thin = objects.low.thin.srv.Get(),
+                                   .colour = objects.low.colour.srv.Get(),
+                                   .occlusion = objects.low.occlusion.uav.Get(),
+                                   .penumbra = objects.low.penumbra.uav.Get(),
+                                   .tint = objects.low.tint.uav.Get(),
+                                   .settings = objects.low_settings.Get(),
+                                   .extended_settings = objects.low_extended_settings.Get(),
+                                   .uploaded = &objects.uploaded_low}
+                           : March{.depth = objects.depth_srv.Get(),
+                                   .thin = objects.thin_srv.Get(),
+                                   .colour = colour,
+                                   .occlusion = objects.occlusion_uav.Get(),
+                                   .penumbra = objects.penumbra_uav.Get(),
+                                   .tint = objects.tint_uav.Get(),
+                                   .settings = objects.settings.Get(),
+                                   .extended_settings = objects.extended_settings.Get(),
+                                   .uploaded = &objects.uploaded});
 
   // Torch and Fire Shadows (screen_space_lights.hpp): this camera kept for the light draws.
   if (runtime.settings.lights != 0) {
@@ -1397,7 +1410,9 @@ inline void Compute(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth
                        {camera, nullptr, objects.settings.Get(), objects.low_settings.Get(), objects.extended_settings.Get()});
     native->Dispatch((objects.width + 7) / 8, (objects.height + 7) / 8, 1);
     // The Debug View's Screen Edge reads the light's point in render pixels.
-    if (runtime.settings.debug_view >= 2) list_dispatches(objects.settings.Get());
+    if (runtime.settings.debug_view >= 2) {
+      list_dispatches(objects.settings.Get());
+    }
   }
   // Softer Away from the Caster (sss_soft), else Softness (sss_blur); t3 sss_setup's parameters (X30: the depth at infinity,
   // at Resolution below Full the low march's list's, the same depth).
