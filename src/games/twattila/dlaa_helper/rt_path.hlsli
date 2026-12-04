@@ -193,6 +193,9 @@ static const float REUSE_W_CLAMP = 10.f;      // a sample's weight at most this 
 // CONTROL_REFLECT_REUSE_STORED_LIGHT (3a, ReflectPixel), CONTROL_PATH_ONE_UNSEEN_HELD / CONTROL_PATH_ONE_TEXEL_HELD
 // (D-2, UNSEEN_IN_GROUP / TEXEL_READ_AGAIN; both: today's bytes); tests only, D-2's mutants that must change the
 // picture: MUTANT_D2_SLOT (PathRadiance), MUTANT_D2_ORIGIN / MUTANT_D2_POSITION (PathTraceTexel);
+// CONTROL_CACHE_FIRST_EMPTY (D-18: CacheFind's empty-slot exit, CacheClaim without its find, rt_cache_fill.cs_6_5.hlsl's
+// find-then-claim; today's bytes); D-18's lab overrides (control builds only): CACHE_LIFETIME_FRAMES=<n> (CACHE_LIFETIME),
+// CACHE_PROBES=<n> (the window), CACHE_FIND_UNROLLED (CacheFindKey's unrolled select, T4's trial);
 // REUSE_W_CLAMP_OFF / REUSE_CLAMP_TRACE (X08, at REUSE_W_CLAMP). X01's and X06's are bits (rt_reuse_bits.h).
 #if defined(REUSE_NEAR)
 // Near ReSTIR Reuse (only its rt_reuse_near build): three neighbours within half the reach (Lean Reuse's test with these
@@ -212,14 +215,20 @@ static const float REUSE_RADIUS = 12.f;       // bounce texels
 #endif
 
 static const uint CACHE_ENTRIES = 1u << 20;
-static const uint CACHE_PROBES = 8u;
+#if !defined(CACHE_PROBES)
+static const uint CACHE_PROBES = 8u;  // [OURS (existing): SHaRC's window is 16, HashGridTypes.h:14]
+#endif
 static const float CACHE_CELL = 0.25f;
 static const float CACHE_LEVEL_DISTANCE = 10.f;
 static const uint CACHE_LEVELS = 8u;
 static const float CACHE_SCALE = 256.f;
 static const float CACHE_MAX = 1024.f;
 static const float CACHE_BLEND = 0.2f;
+#if defined(CACHE_LIFETIME_FRAMES)
+static const float CACHE_LIFETIME = CACHE_LIFETIME_FRAMES;
+#else
 static const float CACHE_LIFETIME = 1800.f;
+#endif
 static const float CACHE_RELEARN = 0.125f;  // the share of the paths that leaves the cache out (PathRadiance)
 static const float LIGHT_FIT_X = 4096.f;
 static const float LIGHT_FIT_Y = 64.f;
@@ -272,9 +281,39 @@ void CacheCell(float3 world, float3 normal, out uint slot, out uint key) {
   key = CacheHash(value.yzwx + 0x9E3779B9u) | 1u;
 }
 
+#if !defined(CONTROL_CACHE_FIRST_EMPTY)
+// D-18 (plan_1117\designs\d18_pt_determinism.md 3.2): the entry of `key` in its window [slot, slot + CACHE_PROBES):
+// the first match in probe order, read past empty slots, so a slot the resolve freed never hides a key behind it (a
+// hidden key was claimed again: ~0.5 % of the cells lived twice in game states, their places by the exchanges' order).
+// False: entry is the window's last slot (no caller reads it). [OFFICIAL: SHaRC 1.8.3 HashGridCommon.h:289-313, Find:
+// `[loop]`, the first match, HASH_GRID_LIMIT_EMPTY_SLOTS 0 by default, :97-98.] CACHE_FIND_UNROLLED (T4's trial, not
+// shipped): the window's keys loaded at once, downward so the lowest match wins [OURS: one memory latency on a miss
+// for up to 8 live registers; ships only if T4 finds it faster with regs/t not above base].
+bool CacheFindKey(uint slot, uint key, out uint entry) {
+#if defined(CACHE_FIND_UNROLLED)
+  uint match = CACHE_PROBES;
+  [unroll]
+  for (int probe = (int)CACHE_PROBES - 1; probe >= 0; --probe) {
+    if (cache_keys[(slot + (uint)probe) & (CACHE_ENTRIES - 1u)] == key) match = (uint)probe;
+  }
+  entry = (slot + min(match, CACHE_PROBES - 1u)) & (CACHE_ENTRIES - 1u);
+  return match < CACHE_PROBES;
+#else
+  entry = 0u;
+  [loop]
+  for (uint probe = 0u; probe < CACHE_PROBES; ++probe) {
+    entry = (slot + probe) & (CACHE_ENTRIES - 1u);
+    if (cache_keys[entry] == key) return true;
+  }
+  return false;
+#endif
+}
+#endif
+
 bool CacheFind(float3 world, float3 normal, out uint entry) {
   uint slot, key;
   CacheCell(world, normal, slot, key);
+#if defined(CONTROL_CACHE_FIRST_EMPTY)
   entry = 0u;
   [loop]
   for (uint probe = 0u; probe < CACHE_PROBES; ++probe) {
@@ -284,11 +323,21 @@ bool CacheFind(float3 world, float3 normal, out uint entry) {
     if (found == key) return true;
   }
   return false;
+#else
+  return CacheFindKey(slot, key, entry);
+#endif
 }
 
+// A cell's entry, found first [OURS: SHaRC's Insert, HashGridCommon.h:268-287, has no find first; the find makes the
+// claim order-independent across dispatches: a kept key is found before any exchange], else claimed by today's
+// in-order exchanges (0 -> key; within a dispatch slots only go from 0 to a key, so every claimer of a key meets the
+// same first slot).
 bool CacheClaim(float3 world, float3 normal, out uint entry) {
   uint slot, key;
   CacheCell(world, normal, slot, key);
+#if !defined(CONTROL_CACHE_FIRST_EMPTY)
+  if (CacheFindKey(slot, key, entry)) return true;
+#endif
   entry = 0u;
   [loop]
   for (uint probe = 0u; probe < CACHE_PROBES; ++probe) {
