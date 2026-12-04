@@ -21,10 +21,11 @@
 // Each shader: EXACT (the full set within TOLERANCE of the game's output or of its 8-bit target's clamp), accepted (R6:
 // the exact set within, the full set not, a shader that adds or makes bloom: the bloom smoothing, accepted by ATN as
 // intended 2026-11-16, its size reported), FAIL.
-// The manifest's WarpGate "warp" (the 13th field; ATN's one rule, 12-04): a driver-class shader, exact on WARP at 4K but
-// not on a GPU (the hardware's 8-bit filter weights against float math, a texel centre's uv rounded at 4K). WARP is its
-// gate (its bars as every shader's); on a GPU its FAIL is INFO where its smoke bars hold: no NaN or discard apart from the
-// game's (a finite worst), its control caught.
+// The manifest's WarpGate "warp" (the 13th field; ATN's one rule, 12-04): a driver-class shader, exact on WARP at 4K
+// but not on a GPU (the hardware's 8-bit filter weights against float math, a texel centre's uv rounded at 4K). WARP is
+// its gate (its bars as every shader's); on a GPU its FAIL is INFO where its smoke bars hold: a finite worst (Compare:
+// no discard apart from the game's, no NaN of ours where the game's value is finite; a game NaN against a finite value
+// of ours counts as that value), its control caught.
 // Control (must fail): the game's bytes with each write to an output reading other components (x <-> y, or the next
 // component) against the game's own. Report: the game's float constants (arithmetic only) x 1.02 one at a time, how many the exact set sees.
 // Gamma Correction (games whose manifest line names their frame's gamma: Attila, Thrones of Britannia, Rome II, Warhammer
@@ -1366,7 +1367,8 @@ static std::string Number(double value) {
 int main(int argc, char** argv) {
   REQUIRE(argc >= 2);
   const ComPtr<IDXGIAdapter1> adapter = tw_test::Adapter();
-  REQUIRE(SUCCEEDED(D3D11CreateDevice(adapter.Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, &device, nullptr, &context)));
+  REQUIRE(SUCCEEDED(D3D11CreateDevice(adapter.Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION,
+                                      &device, nullptr, &context)));
   DXGI_ADAPTER_DESC1 adapter_desc = {};
   REQUIRE(SUCCEEDED(adapter->GetDesc1(&adapter_desc)));
   const bool warp = (adapter_desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE) != 0;
@@ -1577,14 +1579,15 @@ int main(int argc, char** argv) {
     } else if (Exact(exact_difference) && (exact_setup.bloom || bright_pass)) {
       result = "accepted";
     }
-    const bool smoke_bars = exact_difference.valid && std::isfinite(exact_difference.worst) && std::isfinite(full_difference.worst) && caught;
+    const bool smoke_bars = exact_difference.valid && std::isfinite(exact_difference.worst)
+                            && std::isfinite(full_difference.worst) && caught;
     if (entry.warp_gate && !warp && std::string_view(result) == "FAIL" && smoke_bars) result = "INFO";
     std::string note = exact_setup.note;
     if (!exact_difference.valid) note += " (no comparable output: the add-on's shader or its signature)";
     if (exact_difference.valid && !Exact(exact_difference) && exact_difference.clamped <= TOLERANCE) note += " (equal within 0-1: apart above 1 only)";
     if (std::string_view(result) == "EXACT*") note += " (" + std::to_string(full_difference.outliers) + " of " + std::to_string(full_difference.texels) + " texels past the tolerance)";
     if (std::string_view(result) == "accepted") note += " (R6: the bloom smoothing, as intended)";
-    if (std::string_view(result) == "INFO") note += " (WarpGate: driver class, its gate the WARP 4K run; smoke bars hold)";
+    if (std::string_view(result) == "INFO") note += " (WarpGate: driver class, WARP 4K its gate; smoke bars hold)";
     if (entry.warp_gate && !warp && std::string_view(result) == "FAIL") note += " (WarpGate: a smoke bar broken)";
     if (again.valid && again.worst != 0.0) note += " A/A " + Number(again.worst);
     if (!caught) note += " CONTROL NOT CAUGHT";
@@ -1765,7 +1768,8 @@ int main(int argc, char** argv) {
     std::printf("Gamma Correction: on decoded at 2.2 = Paper White x (off / Paper White)^1.1, every Rendering Mode, Paper White 1x and 2x UI\n");
     for (const auto& line : gamma_lines) std::printf("%s\n", line.c_str());
   }
-  std::printf("EXACT %d, accepted (R6: the bloom smoothing) %d, INFO (WarpGate on a GPU) %d, FAIL %d, control missed %d; Gamma Correction %d checked, %d failed\n",
-              exact, r6, info, failed, blind, gamma_checked, gamma_failed);
+  std::printf("EXACT %d, accepted (R6: the bloom smoothing) %d, INFO (WarpGate on a GPU) %d, FAIL %d, "
+              "control missed %d; "
+              "Gamma Correction %d checked, %d failed\n", exact, r6, info, failed, blind, gamma_checked, gamma_failed);
   return (failed == 0 && blind == 0 && gamma_failed == 0) ? 0 : 1;
 }

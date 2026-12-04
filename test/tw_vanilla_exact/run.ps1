@@ -37,8 +37,9 @@ if (-not $Fxc) {
 # pixel shader's interpolants at given values (tests.cpp VertexShaderFor: "TEXCOORD2=x,y,z,w;..."); Textures (by shader
 # name): textures by their name one value everywhere, the game's and the add-on's ("t_point_light_shadow_map=1;...");
 # Target 'float': the game's target is a float one (the scene colour), so tests.cpp's Compare gives the game's values
-# past 0 - 1 no 8-bit clamp (default: an 8-bit target, which holds them clamped); WarpGate (by shader name): driver-class
-# shaders, exact on WARP at 4K only (ATN's one rule, 12-04: WARP their gate, a GPU's FAIL INFO with its smoke bars, tests.cpp).
+# past 0 - 1 no 8-bit clamp (default: an 8-bit target, which holds them clamped); WarpGate (by shader name):
+# driver-class shaders, exact on WARP at 4K only (ATN's one rule, 12-04: WARP their gate, a GPU's FAIL INFO with its
+# smoke bars, tests.cpp).
 # $screen: tests.cpp's WIDTH x HEIGHT (tw_tiles.hpp's 3840 x 2160) as a constant (size, 1 / size) for the registers (Ryse's
 # post: 0.5 / size, its PS_ScreenSize.zw).
 $screen = '3840,2160,0.00026041668,0.00046296296'
