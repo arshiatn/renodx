@@ -1,6 +1,6 @@
 # Total War: ATTILA (RenoDX HDR, ATN)
 
-## Next release: notes draft (players' text, short)
+## Next release: notes draft
 
 - Tested on one PC (AMD CPU, NVIDIA GPU): untested on other CPUs.
 
@@ -232,17 +232,17 @@
 - Faster: **Faster Game CPU Code** (on by default), Attila and Thrones of Britannia (Rome II has neither site), no new row:
   - **Ready check** (the stub at page +0x280): it ended with `pop ecx`, a 4-byte reload of a slot whose top byte a
     1-byte store had just written, a failed store forward (1.17 ms a frame in the stress WPR). It now builds the same
-    ecx in the register (`rol ecx, 8; mov cl, al; ror ecx, 8`), drops the slot with `lea esp, [esp + 4]` and ends with
-    `cmp ecx, ecx` for the flags; 98 bytes. Harness: no children 4.72 -> 2.15 ns a call, 16 ready children 6.72 ->
-    7.09 (the bench decides). Checked in `test/tw_engine_code` part 6 (timing against the old stub) and the full x86
-    suites; review: a 60,000-case emulation, 0 differences.
+    ecx in the register (`bswap ecx; mov cl, al; bswap ecx`), drops the slot with `lea esp, [esp + 4]` and returns;
+    bswap and lea write no flag, so the equal compare's flags stay; 94 bytes. Checked in `test/tw_engine_code` part 9
+    (this on the stack and at the top of the address space, with a CONTROL), part 6 (timing against the old stub) and
+    the full x86 suites.
   - **Particle reloads** (the particle writer, Attila 0x18960d0, Thrones 0x190b430): it builds two float4s with four
     4-byte stores each and reloads each with one `movups`, which cannot be forwarded (1.77 ms a frame in the stress
     WPR). Two 5-byte sites jump to stubs (page 0xB20 / 0xB50) that load the lanes one by one (`movss` + `insertps`):
     the same 128 bits in xmm0, no flag, no other register, no store. Needs SSE4.1 (without it the game's code runs);
     foreign bytes leave both sites alone. Checked in `test/tw_engine_code` part 14 (8 M random + 262 k special runs per
     lane; 400 k whole-function calls on a fake object graph; 200 switches under 4 threads, a parked thread at each
-    byte), parts 13 and 6. The 11-18 stress analysis: -1.46 ms.
+    byte), parts 13 and 6. Expected in the stress scene: -0.9..-1.6 ms.
 - Debug: the soldier rounding site's stand-down names the Attila CPU Performance Fix's x87 fix when its bytes are there
   (Attila only, log wording).
 
@@ -2080,7 +2080,7 @@ From ATN's first profile (Ctesiphon, 4K, every ray-traced effect on, grass maxed
   Strength (0.5-0.97, 0.9), Sharpening (0.25). Needs the in-game AA off (one sample). ReShade.log: "the main view's
   camera found" (also under Off, SMAA and CMAA2 with Small Soldiers as Sprites on), "the scene's depth ... copied for TAA".
 - WARP (tools\tw\warp_tests\aa\taa_test.cpp, the module itself on a ray-traced moving scene vs 4 x 4 supersampling,
-  RMS x 1000; re-run 2026-11-28 on the current resolve): no AA 83.35; TAA 55.33 moving / 43.09 still / 45.64 with a
+  RMS x 1000; re-run 2026-11-27 on the current resolve): no AA 83.35; TAA 55.33 moving / 43.09 still / 45.64 with a
   moving box; SMAA T2x 54.39 moving / 54.10 still; SMAA 1x 63.11; TAA without the camera's motion 93.86 (the
   reprojection works). Jitter shift and inverses exact to 1e-6. (v60's first run: TAA 61 / 46 / 51, SMAA T2x 60, SMAA
   1x 63, without the camera's motion 97.)
