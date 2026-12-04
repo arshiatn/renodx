@@ -1592,7 +1592,15 @@ inline void OnToneMapperDraw(reshade::api::command_list* cmd_list, UINT scene_sl
   if (!internal::PrepareDevice(device.Get())) return;
   // The target's size and format, as OnTonemapDrawn's call (the storage made once).
   if (!internal::PrepareSize(device.Get(), target_desc.Width, target_desc.Height, target_desc.Format, settings.method)) return;
-  frame_trace::Mark("tone mapper draw: Ray Reconstruction on the scene before it");
+  // The viewport as the game bound it for this draw: the trace's draw line shows it after OnTonemapDrawn put the game's
+  // back (command_action replays the draw first), so only this mark tells the render-size corner from the whole target.
+  if (frame_trace::Tracing()) {
+    D3D11_VIEWPORT viewport = {};
+    UINT viewport_count = 1;
+    native->RSGetViewports(&viewport_count, &viewport);
+    frame_trace::Mark(std::format("tone mapper draw: Ray Reconstruction on the scene before it (vp {}x{} at {},{})",
+                                  viewport.Width, viewport.Height, viewport.TopLeftX, viewport.TopLeftY));
+  }
   internal::Apply(native, scene.Get(), scaled, true);
   if (runtime.upscaled_frame != runtime.frame) return;
   ID3D11ShaderResourceView* result = runtime.objects.result_srv.Get();
