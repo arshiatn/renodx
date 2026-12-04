@@ -107,5 +107,6 @@ Not covered:
 - The 64-bit port's hash census (a changed hash re-runs W1 on it).
 - The 16 MSAA `_ms` variants (for example 0xC5E20F78): the design makes no DI with MSAA.
 - Rome II / Thrones / other hosts' point lights: 4c limits TwPointLight to Attila until each host has its own W1.
-- The stencil func (EQUAL; not in O1's text, 4b's census), lights with reach 0, a zero-length normal.
+- The stencil func (EQUAL; not in O1's text, 4b's census). Lights with reach 0 and a zero-length normal are covered
+  since R-107 (the W1 fxc edge gates and inside W1 dxc).
 - GPUs (bit-exactness is a WARP property, see above); the add-on's light surface and the helper's DI passes (4b / 4c).

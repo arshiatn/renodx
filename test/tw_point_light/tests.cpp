@@ -13,6 +13,8 @@
 //            with the instruction named in ULP_INSTRUCTIONS (empty: no row needs it today; a row over 0 ulp without
 //            its entry fails). Shadow variants: the hard path (g_shadow_soft_edges
 //            0); the soft path (PCF) is printed as information (its lit sum need not be exactly 1).
+//   edge     4 more runs (R-107; HDR on / off): a zero-length normal on every 4th pixel, a light of reach 0; the same
+//            bar on their own gate (W1 fxc edge) and inside W1 dxc; not in the lit share.
 //   W1 dxc   point_light_cs.hlsl (dxc cs_6_5 -O3, D3D12 WARP, the helper's compiler) on records of what the pixel
 //            probe read, against the same game outputs (rgb): the same bar. The include spells out the DXBC's mad()s
 //            and acos and makes its result precise: dxc's Acos and fast fmul / fadd gave up to 8e8 ulp without them.
@@ -533,6 +535,7 @@ int main(int argc, char** argv) {
   struct Run {
     uint32_t seed;
     bool hdr;
+    bool edge = false;
   };
   std::vector<Run> runs;
   for (uint32_t seed = 1; seed <= SEEDS; ++seed) {
@@ -540,9 +543,22 @@ int main(int argc, char** argv) {
       runs.push_back({.seed = seed, .hdr = hdr});
     }
   }
+  // Edge runs (R-107), after the others (the controls and the model test read runs 0 / 1): seed 1 with a zero-length
+  // normal (channel_1.xyz 0.5) on every 4th pixel, seed 2 with a light of reach 0. Their own gate, outside the lit share.
+  for (const bool hdr : {true, false}) {
+    runs.push_back({.seed = 1, .hdr = hdr, .edge = true});
+    runs.push_back({.seed = 2, .hdr = hdr, .edge = true});
+  }
   std::vector<Inputs> run_inputs;
   for (const Run& run : runs) {
-    run_inputs.push_back(MakeInputs(run.seed, run.hdr, false));
+    Inputs inputs = MakeInputs(run.seed, run.hdr, false);
+    if (run.edge && run.seed == 1) {
+      for (size_t pixel = 0; pixel < PIXELS; pixel += 4) {
+        std::fill_n(inputs.channels[0].begin() + ptrdiff_t(pixel * 4), 3, 0.5f);
+      }
+    }
+    if (run.edge && run.seed == 2) inputs.light[3] = 0.f;
+    run_inputs.push_back(inputs);
   }
   // game_outputs[variant][run]: target 0.
   std::vector<std::vector<std::vector<float>>> game_outputs(VARIANTS.size());
@@ -563,12 +579,13 @@ int main(int argc, char** argv) {
     const auto& [probe_code, probe_ps] = probes[variant.target];
     const uint32_t model = variant.skin ? MODEL_SKIN : MODEL_SLM;
     Distance total;
+    Distance edge;
     for (size_t r = 0; r < runs.size(); ++r) {
       const auto game = Draw(game_ps.Get(), game_code.Get(), run_inputs[r]);
       const auto ours = Draw(probe_ps.Get(), probe_code.Get(),
                              probe_constants(run_inputs[r], model, variant.linear_falloff, variant.low_def, false));
       if (game.size() != 1 || ours.size() != 4) return setup_failed("a draw");
-      total.Add(Compare(game[0], ours[0], false));
+      (runs[r].edge ? edge : total).Add(Compare(game[0], ours[0], false));
       game_outputs[variant.index].push_back(game[0]);
       if (read_back[r].empty()) {
         read_back[r] = {ours[1], ours[2], ours[3]};
@@ -578,6 +595,8 @@ int main(int argc, char** argv) {
     const auto [within, text] = bar(variant, total);
     gate("W1 fxc " + Name(variant), within && total.lit > total.values / 16,
          text + Format(", %.0f%% of pixels lit", 100.0 * double(total.lit) / double(total.values / 4)));
+    const auto [edge_within, edge_text] = bar(variant, edge);
+    gate("W1 fxc edge (zero normal, reach 0) " + Name(variant), edge_within, edge_text);
     if (variant.shadow) {
       // The soft path (PCF over the lit map), information only.
       Distance soft;
