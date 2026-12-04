@@ -12,6 +12,9 @@
 # -Reference: the build before Sharp Ray-Traced Reflections (part H: the row off must give its bits; default
 # tools\tw\testbin\tw1_1116\older_<game>, built before 40271c78a). -Today: the build before Path-Traced Reflection
 # Occlusion (part I: its strength 1 must give its bits; default tools\tw\testbin\tw1_1116\today_<game>).
+# Memory (peak private bytes, 12-04): GPU 11.0 GB: RENODX_TW_TEST_MAX_PRIVATE_GB=14, when_ram 15; WARP 12.5 GB (Attila's
+# jumps 10.55 -> 12.52 at the first MSAA pair, Thrones' stayed 10.43): the cap 16 (the default), when_ram 16. Never the
+# 8 GB the other GPU tests run under.
 param([string]$Game = 'twthronesofbritannia', [string]$GameShaders = '', [string]$Built = '', [string]$Older = '', [string]$OutDir = '',
       [string]$Lock = '', [string]$Reference = '', [string]$Today = '', [switch]$Warp, [switch]$NoLock)
 # SSR Quality's, Effects at Output Resolution's, Sharp Ray-Traced Reflections' and the reflections' occlusion floats in b13
