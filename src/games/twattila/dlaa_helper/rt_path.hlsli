@@ -151,9 +151,9 @@ static const float REUSE_W_CLAMP = 10.f;      // a sample's weight at most this 
 // else (PathTraceTexel; ReuseTexel reads it into the bounce); NRD_HIT_TRACE the bounce's w = REBLUR's input hit
 // distance (nrd_hit_distance, metres, whichever pass wrote it; with NRD_HIT_CLAMP each ray clamped at REBLUR's
 // normalization, D-25, rt_bounce's too; rt_nrd_finish.hlsl keeps the bounce's w, so the dumped bounce holds the value
-// REBLUR read). NRD_HIT_CLAMP (D-25 G2b, lab helpers; ATN 12-04: judged by eye in the game batch first):
-// PathTraceTexel's REBLUR_PATH_HIT clamps each ray at REBLUR's normalization (rt_bounce.cs_6_5.hlsl's the same); without
-// it today's line.
+// REBLUR read). NRD_HIT_CLAMP (lab helpers; off by default, ATN 12-04: judged by eye in the game batch first), D-25
+// G2b: PathTraceTexel's REBLUR_PATH_HIT clamps each ray at REBLUR's normalization (rt_bounce.cs_6_5.hlsl's the same);
+// without it (the default) a miss counts the range and hits past the normalization are kept.
 // REUSE_VALIDATION_PERIOD (Validate every n-th frame) takes a -D (-D REUSE_VALIDATION_PERIOD=1: every frame).
 #if (defined(REUSE_CLAMP_TRACE) + defined(REUSE_HISTORY_TRACE) + defined(NRD_HIT_TRACE)) > 1
 #error "REUSE_CLAMP_TRACE, REUSE_HISTORY_TRACE and NRD_HIT_TRACE each write the bounce's w: one a build"
@@ -1443,7 +1443,8 @@ void PathTraceTexel(uint2 id) {
   float3 ray_normal;
   float3 ray_light;
 #endif
-  // REBLUR's hit distance, a ray's part (D-25 G2b, a bug fix): each ray clamped at REBLUR's normalization f, a miss
+  // NRD_HIT_CLAMP (lab helpers; off by default, ATN 12-04: judged by eye in the game batch first), D-25 G2b: REBLUR's
+  // hit distance, a ray's part, each ray clamped at REBLUR's normalization f, a miss
   // (1e30) counts as f, open [OFFICIAL: NRD README.md:333-344 and NRD-Sample TraceOpaque.cs.hlsl:732-758, :778: each
   // path's hitT normalized, then averaged; NRD.hlsli:55-58: "normalized hit distance is AO", an open ray is 1;
   // NRD-Sample Shared.hlsli:144, a miss's INF saturated to 1]. [OURS: clamped in metres at f and the mean stored, not
@@ -1451,9 +1452,8 @@ void PathTraceTexel(uint2 id) {
   // equal to NRD's order in real arithmetic, up to R16F's rounding; under Path-Traced AO a ray past the AO range is a
   // miss, its radiance the sky (ATN 10-30), where NRD-Sample traces to INF.] f at the texel's surface (TexelSurface's
   // centre pixel, the bounce front's) after the ray, so nothing new is live across its trace; with TEXEL_READ_AGAIN
-  // (one ray, D-2) after the path, from the re-read surface. Off by default (ATN 12-04: judged by eye in the game batch
-  // first): NRD_HIT_CLAMP builds it (lab helpers); without it today's line to the byte (a miss counts the range; hits
-  // past f kept), as rt_bounce.cs_6_5.hlsl's.
+  // (one ray, D-2) after the path, from the re-read surface. Without it (the default): a miss counts first_range and
+  // hits past f are kept, as rt_bounce.cs_6_5.hlsl's.
 #if defined(NRD_HIT_CLAMP)
 #define REBLUR_PATH_HIT(distance) min(distance, ReblurHitNormalization(position.xyz, view_projection[3]))
 #else
