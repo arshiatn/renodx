@@ -7,16 +7,19 @@
 # (-Gate). Both run under an exclusive ticket of tools/tw's GPU lock (the gate id, if any, in its note; the WARP cases
 # alone take none). -GpuCases (amd64): the GPU cases alone on the hardware GPU at 4K (case 16, R-621's one writer a pixel;
 # case 14's 4K form) under a shared ticket, with case 16's builds (r621_cso). -NearLight (amd64): case 17 alone (R-689,
-# NearLightShare 0.5 against 0) the same way.
+# NearLightShare 0.5 against 0) the same way; -WritesDiagnosis (amd64): case 14's 4K writes per word on 4 of its cases.
+# -OwnerGpu: R-621's speed gate alone (exclusive, -Gate): df50b413d's Bend forms (base_) against this tree's (own_) and
+# the owned yield without `precise` (owni_). -Folder: a suffix for the build folder (a run beside another one's);
+# -NotAfter HH:mm: no GPU start after then.
 param([ValidateSet('x86', 'amd64')][string]$Architecture = 'x86', [switch]$Time, [switch]$BlockSkipGpu, [switch]$GpuCases, [switch]$NearLight,
-      [string]$Gate = '')
+      [switch]$WritesDiagnosis, [switch]$OwnerGpu, [string]$Gate = '', [string]$Folder = '', [string]$NotAfter = '')
 $ErrorActionPreference = 'Stop'
-if ($BlockSkipGpu -and $Gate -eq '') { throw '-BlockSkipGpu times on the hardware GPU: give its gate id (-Gate)' }
-$gpuTests = $GpuCases -or $NearLight
-if ($gpuTests -and $Architecture -ne 'amd64') { throw '-GpuCases and -NearLight read 4K maps: amd64' }
+if (($BlockSkipGpu -or $OwnerGpu) -and $Gate -eq '') { throw '-BlockSkipGpu and -OwnerGpu time on the hardware GPU: give the gate id (-Gate)' }
+$gpuTests = $GpuCases -or $NearLight -or $WritesDiagnosis
+if ($gpuTests -and $Architecture -ne 'amd64') { throw '-GpuCases, -NearLight and -WritesDiagnosis read 4K maps: amd64' }
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $testRoot = Join-Path $repairRoot 'test\tw_screen_space_shadows'
-$testBuild = Join-Path $repairRoot "build\tw_screen_space_shadows_test_$Architecture"
+$testBuild = Join-Path $repairRoot "build\tw_screen_space_shadows_test_$Architecture$Folder"
 New-Item -ItemType Directory -Force -Path $testBuild | Out-Null
 
 $fxc = (Select-String -LiteralPath (Join-Path $repairRoot 'build32\CMakeCache.txt') -Pattern '^FXC_BIN:FILEPATH=(.*)$').Matches[0].Groups[1].Value
@@ -220,26 +223,44 @@ foreach ($control in @(@{ Shader = 'sss_bend'; Value = 1 }, @{ Shader = 'sss_ben
 # and *_steps) and Shogun 2's sss00-02 with every writer's write (all_: BEND_SSS_ALL_WRITES): cases 1, 8 and 11 compare
 # them with the pinned older shaders (racy writes alike). Case 16 (-GpuCases) adds the 12 forms as this tree ships them
 # (own_: the embedded ones, checked), the imprecise form (imp_: Bend's bytes before R-621), and the dispatch-writes
-# builds (BEND_SSS_TEST_DISPATCH_WRITES) of the owned (dw_), every writer's (dwall_) and the two mutants (dwma_, dwmb_).
+# builds (BEND_SSS_TEST_DISPATCH_WRITES) of the owned (dw_), every writer's (dwall_) and the two mutants (dwma_, dwmb_);
+# numbers for MUST-2's candidate, the owned yield without `precise` (owni_, dwi_: BEND_SSS_TEST_IMPRECISE alone).
 $r621Shaders = Join-Path $testBuild 'r621_cso'
 New-Item -ItemType Directory -Force -Path $r621Shaders | Out-Null
+# df50b413d (the commit before R-621): sss_upsample's byte line and -OwnerGpu's base_.
+$upsampleBefore = Join-Path $testBuild 'before_df50b413d'
+if (Test-Path -LiteralPath $upsampleBefore) { Remove-Item -LiteralPath $upsampleBefore -Recurse -Force -Confirm:$false }
+New-Item -ItemType Directory -Force -Path $upsampleBefore | Out-Null
+& git -C $repairRoot archive --output=$archive df50b413d src/games/twattila src/shaders
+if ($LASTEXITCODE -ne 0) { throw 'git archive failed' }
+& (Join-Path $env:SystemRoot 'System32\tar.exe') -xf $archive -C $upsampleBefore
+if ($LASTEXITCODE -ne 0) { throw 'tar failed' }
 $allWrites = @('/D', 'BEND_SSS_ALL_WRITES')
+$imprecise = @('/D', 'BEND_SSS_TEST_IMPRECISE')
 $r621Builds = @(@{ Prefix = 'all_'; Defines = $allWrites })
 if ($GpuCases) {
   $dispatchWrites = @('/D', 'BEND_SSS_TEST_DISPATCH_WRITES')
   $r621Builds += @(@{ Prefix = 'own_'; Defines = @() }, @{ Prefix = 'imp_'; Defines = $before621 }, @{ Prefix = 'dw_'; Defines = $dispatchWrites },
                    @{ Prefix = 'dwall_'; Defines = $dispatchWrites + $allWrites }, @{ Prefix = 'dwma_'; Defines = $dispatchWrites + @('/D', 'BEND_SSS_OWNER_MUTANT=1') },
-                   @{ Prefix = 'dwmb_'; Defines = $dispatchWrites + @('/D', 'BEND_SSS_OWNER_MUTANT=2') })
+                   @{ Prefix = 'dwmb_'; Defines = $dispatchWrites + @('/D', 'BEND_SSS_OWNER_MUTANT=2') },
+                   @{ Prefix = 'owni_'; Defines = $imprecise }, @{ Prefix = 'dwi_'; Defines = $dispatchWrites + $imprecise })
 }
 if ($NearLight) {
   # Case 17 (R-689): the shipped forms and NearLightShare 0 (near0_).
   $r621Builds += @(@{ Prefix = 'own_'; Defines = @() }, @{ Prefix = 'near0_'; Defines = @('/D', 'BEND_SSS_NEAR_LIGHT_SHARE=0') })
 }
+if ($OwnerGpu) {
+  # The speed gate (D-8's P2 fallback: fxc spreads any `precise` over the march loops, kab2_1204): before R-621, as
+  # shipped, and the owned yield without `precise` (BEND_SSS_TEST_IMPRECISE alone: the march loops df50b413d's).
+  $r621Builds += @(@{ Prefix = 'base_'; Root = $upsampleBefore; Defines = @() }, @{ Prefix = 'own_'; Defines = @() },
+                   @{ Prefix = 'owni_'; Defines = $imprecise })
+}
 foreach ($build in $r621Builds) {
+  $root = if ($build.Root) { $build.Root } else { $repairRoot }
   foreach ($form in @('sss_bend', 'sss_bend_extended', 'sss_bend_extended_find')) {
     foreach ($tier in @('', '_short', '_steps', '_steps_short')) {
       $defines = $build.Defines
-      & $fxc /nologo -T cs_5_0 -E main /O3 /Qstrip_reflect @defines -Fo (Join-Path $r621Shaders "$($build.Prefix)$form$tier.cso") (Join-Path $repairRoot "src\games\twattila\$form$tier.cs_5_0.hlsl") | Out-Null
+      & $fxc /nologo -T cs_5_0 -E main /O3 /Qstrip_reflect @defines -Fo (Join-Path $r621Shaders "$($build.Prefix)$form$tier.cso") (Join-Path $root "src\games\twattila\$form$tier.cs_5_0.hlsl") | Out-Null
       if ($LASTEXITCODE -ne 0) { throw "fxc failed: $($build.Prefix)$form$tier" }
     }
   }
@@ -249,13 +270,6 @@ foreach ($name in @('sss00_0x34ECD06E', 'sss01_0x1B529672', 'sss02_0x78E88E1D'))
   if ($LASTEXITCODE -ne 0) { throw "fxc failed: all_$name" }
 }
 # sss_upsample's R8 occlusion takes R-620's round: without it (BEND_SSS_TEST_UNROUNDED) df50b413d's bytes; with it others.
-$upsampleBefore = Join-Path $testBuild 'before_df50b413d'
-if (Test-Path -LiteralPath $upsampleBefore) { Remove-Item -LiteralPath $upsampleBefore -Recurse -Force -Confirm:$false }
-New-Item -ItemType Directory -Force -Path $upsampleBefore | Out-Null
-& git -C $repairRoot archive --output=$archive df50b413d src/games/twattila src/shaders
-if ($LASTEXITCODE -ne 0) { throw 'git archive failed' }
-& (Join-Path $env:SystemRoot 'System32\tar.exe') -xf $archive -C $upsampleBefore
-if ($LASTEXITCODE -ne 0) { throw 'tar failed' }
 $upsample = @()
 foreach ($side in @(@{ Root = $upsampleBefore; Defines = @() }, @{ Root = $repairRoot; Defines = $unrounded }, @{ Root = $repairRoot; Defines = @() })) {
   $defines = $side.Defines
@@ -295,17 +309,26 @@ if ($Time) { $arguments += '--time-only' }
 if ($BlockSkipGpu) { $arguments += '--block-skip-gpu' }
 if ($GpuCases) { $arguments += '--gpu-cases' }
 if ($NearLight) { $arguments += '--near-light' }
+if ($WritesDiagnosis) { $arguments += '--writes-diagnosis' }
+if ($OwnerGpu) { $arguments += '--owner-gpu' }
 $lockModule = Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\lab\GpuLock.psm1'
 $record = $null
+# -NotAfter: the lock's wait ends then (gpu_lock.py's timeout), so the GPU part never starts later.
+$wait = @{}
+if ($NotAfter -ne '') {
+  $seconds = ([datetime]::ParseExact($NotAfter, 'HH:mm', $null) - (Get-Date)).TotalSeconds
+  if ($seconds -le 0) { throw "Past -NotAfter $NotAfter`: no GPU start" }
+  $wait.TimeoutS = $seconds
+}
 if ($gpuTests) {
   # A test, no timing: a shared ticket.
   Import-Module $lockModule -Force
-  $record = Enter-GpuLock -Script $PSCommandPath -Note "tw_screen_space_shadows $Architecture $($arguments[1]) (GPU, 4K)" -Kind shared
-} elseif (($Time -or $BlockSkipGpu) -and (Test-Path -LiteralPath $lockModule)) {
+  $record = Enter-GpuLock -Script $PSCommandPath -Note "tw_screen_space_shadows $Architecture $($arguments[1]) (GPU, 4K)" -Kind shared @wait
+} elseif (($Time -or $BlockSkipGpu -or $OwnerGpu) -and (Test-Path -LiteralPath $lockModule)) {
   Import-Module $lockModule -Force
   # GPU timing runs alone.
-  $record = Enter-GpuLock -Script $PSCommandPath -Note "tw_screen_space_shadows gate '$Gate' $Architecture $($arguments[1..($arguments.Count - 1)] -join ' ') (GPU)" -Kind exclusive
-} elseif ($Time -or $BlockSkipGpu) {
+  $record = Enter-GpuLock -Script $PSCommandPath -Note "tw_screen_space_shadows gate '$Gate' $Architecture $($arguments[1..($arguments.Count - 1)] -join ' ') (GPU)" -Kind exclusive @wait
+} elseif ($Time -or $BlockSkipGpu -or $OwnerGpu) {
   "No $lockModule`: the GPU timing without the lock."
 }
 try {
