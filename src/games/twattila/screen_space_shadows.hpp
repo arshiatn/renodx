@@ -1289,9 +1289,10 @@ inline void Compute(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth
                    && (!coloured
                        || (low_texture(&objects.low.colour, DXGI_FORMAT_R8G8B8A8_UNORM) && low_texture(&objects.low.tint, DXGI_FORMAT_R8G8B8A8_UNORM)));
   if (low) {
-    // A low pixel spans 1 / (share x resolution) screen pixels: the samples, the thickness and the edge threshold over that,
-    // as a render scale's before O-SS5 (Bend's loops step a low pixel a sample; O-SS5 F1's row thickness holds for screen
-    // steps alone: with it the banner's shadow lost 36-61% at 3/4-1/4, test case 15).
+    // A low pixel spans 1 / (share x resolution) screen pixels: the samples, the thickness and the edge threshold over that
+    // (Bend's loops step a low pixel a sample). Ours: a deviation from the plain 0.005 rule, ATN-approved 12-04 for this
+    // Experimental row (why: one sample a low pixel, full shadow length; with 0.005 the banner's shadow lost 36-61% at
+    // 3/4-1/4, test case 15). Full and every render scale keep 0.005.
     const float low_scale = share * resolution;
     if (!upload("sss.low_shader_settings", objects.low_settings.Get(), march_settings(low_scale, low_scale, low_scale, low_size, low_size),
                 &objects.uploaded_low)) {
