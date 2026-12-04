@@ -41,8 +41,9 @@ static bool use_resource_replace = false;
 // lock (ViewFilterData below). Set before the first Use. RENODX_RESOURCE_MEMO=0 turns the filter off in the process,
 // =1 turns it on in every module that attaches.
 static bool use_view_filter = false;
-// This module asks for the destroyed entries' sizing line at every swap-chain destroy (OnDestroySwapchain, R-430 F7).
-// Set before the first Use. No other module sees a change.
+// This module asks that entries leave the maps once ReShade destroys their objects (ResourceEraseData below), and for
+// the destroyed entries' sizing line at every swap-chain destroy. Set before the first Use. RENODX_RESOURCE_ERASE=0
+// keeps every entry in the process (the A/B base); no switch turns erase on in a process where no module asked.
 static bool use_resource_erase = false;
 
 #define ViewUpgrade(usage, source, destination) \
@@ -489,6 +490,84 @@ inline void TurnOffViewFilter(std::string_view reason) {
   log::w("utils::resource view filter off: ", reason, " (every view lookup takes the lock again).");
 }
 
+// Erase (R-430 F7): an entry leaves its map at the end of its destroy event (EndResourceInfo, OnDestroyResourceView),
+// after the destroy and after-destroy callbacks, once a module asked (WANTED), on D3D9 / D3D10 / D3D11 only (D3D12 views
+// get no destroy event, so its view sets go stale), and only while no pointer can point into the maps: every attached
+// module holds this protocol's token (FindModuleWithoutProtocolToken), no pointer form ran (they turn erase off before
+// their lookup) and no overwrite emptied a view set under live views (their resource_info points at the node). A
+// resource is erased only once its view set is empty, so every live view's resource_info stays a map node. OFF is
+// sticky for the process: entries are then only marked destroyed, as before. Self-made entries (clones, fallbacks,
+// generated views) get no destroy event and keep their tombstones: resource_upgrade's OnAfterDestroy releases on a miss.
+// Own uuid, frozen like ViewFilterData: any change to these fields or to the rules takes a new uuid.
+constexpr size_t RESOURCE_ERASE_MAX_MODULES = 8u;
+constexpr size_t RESOURCE_ERASE_OFF = size_t{1u} << ((sizeof(size_t) * 8u) - 1u);  // sticky
+constexpr size_t RESOURCE_ERASE_WANTED = size_t{1u} << ((sizeof(size_t) * 8u) - 2u);
+
+struct __declspec(uuid("2b357268-9cf1-4496-becd-4cc9cfc5e107")) ResourceEraseData {
+  std::shared_mutex mutex;  // modules, module_count
+  std::array<cross_addon::internal::ModuleToken, RESOURCE_ERASE_MAX_MODULES> modules = {};
+  size_t module_count = 0u;
+  std::atomic_size_t control = 0u;
+  // Written once, by the caller that set OFF, then published by off_reason_set (the attach and sizing lines read it).
+  std::array<char, 192> off_reason = {};
+  std::atomic_bool off_reason_set = false;
+};
+
+static cross_addon::Shared<ResourceEraseData> erase_block;
+
+inline bool EraseOn() {
+  const auto* block = erase_block.data;
+  return block != nullptr && (block->control.load() & (RESOURCE_ERASE_WANTED | RESOURCE_ERASE_OFF)) == RESOURCE_ERASE_WANTED;
+}
+
+inline std::string_view EraseOffReason() {
+  const auto* block = erase_block.data;
+  if (block == nullptr || !block->off_reason_set.load()) return "reason not stored yet";
+  return block->off_reason.data();
+}
+
+// Sticky for the process; a no-op before this module's Use. Logged once, by the caller that set OFF, and only once a
+// module asked for erase (other mods stay quiet; a module asking later logs the reason at its attach). An info line:
+// check_logs.py fails runs on warnings.
+inline void TurnOffErase(std::string_view reason) {
+  auto* block = erase_block.data;
+  if (block == nullptr || (block->control.load() & RESOURCE_ERASE_OFF) != 0u) return;
+  const size_t control = block->control.fetch_or(RESOURCE_ERASE_OFF);
+  if ((control & RESOURCE_ERASE_OFF) != 0u) return;
+  std::copy_n(reason.data(), std::min(reason.size(), block->off_reason.size() - 1u), block->off_reason.data());
+  block->off_reason_set.store(true);
+  if ((control & RESOURCE_ERASE_WANTED) == 0u) return;
+  log::i("utils::resource erase off: ", reason, " (destroyed entries stay in the maps).");
+}
+
+// The erase points' gate, outside the map locks. The API first: D3D12 / Vulkan / OpenGL never walk the tokens. A module
+// attached without the protocol (an add-on built before it) turns erase off, naming its file.
+inline bool EraseAllowed(reshade::api::device* device) {
+  switch (device->get_api()) {
+    case reshade::api::device_api::d3d9:
+    case reshade::api::device_api::d3d10:
+    case reshade::api::device_api::d3d11:
+      break;
+    default:
+      return false;
+  }
+  if (!EraseOn()) return false;
+  if (const auto file = cross_addon::internal::FindModuleWithoutProtocolToken(erase_block.data, *shared.Control()); file.has_value()) {
+    TurnOffErase("a module without the erase protocol: " + *file);
+    return false;
+  }
+  return true;
+}
+
+// After EraseAllowed: a destroyed resource leaves the map once its last view went (D3D9 may destroy a texture before
+// its views). The predicate runs under the submap's exclusive lock and reads OFF again, so a pointer form, which sets
+// OFF before its lookup, either finds the node before the erase or misses it. Swap-chain back buffers keep their flow.
+inline void EndResourceInfo(const reshade::api::resource& resource) {
+  shared.data->resource_infos.erase_if(resource.handle, [](const std::pair<const uint64_t, ResourceInfo>& pair) {
+    return EraseOn() && pair.second.destroyed && !pair.second.is_swap_chain && pair.second.resource_view_handles.empty();
+  });
+}
+
 template <typename Callback>
 inline void AddCallback(cross_addon::vector<Callback>& callbacks, Callback callback) {
   assert(callback != nullptr);
@@ -562,6 +641,7 @@ static void DispatchAfterDestroyCallbacks() {
 
 [[deprecated("Use GetResourceInfo<F>")]] [[nodiscard]]
 inline ResourceInfo* GetResourceInfo(const reshade::api::resource& resource, const bool& create = false) {
+  TurnOffErase("a ResourceInfo pointer left the map (GetResourceInfo(resource, create))");
   if (create) {
     auto [pointer, inserted] = shared.data->resource_infos.try_emplace_p(resource.handle, ResourceInfo({.resource = resource}));
     return &pointer->second;
@@ -580,6 +660,7 @@ inline ResourceInfo* GetResourceInfo(const reshade::api::resource& resource, con
 
 [[deprecated("Use GetResourceInfo<F> or UpdateResourceInfo<F>")]] [[nodiscard]]
 inline ResourceInfo* GetResourceInfoUnsafe(const reshade::api::resource& resource, const bool& create = false) {
+  TurnOffErase("a ResourceInfo pointer left the map (GetResourceInfoUnsafe)");
   if (create) {
     auto [pointer, inserted] = shared.data->resource_infos.try_emplace_p(resource.handle, ResourceInfo({.resource = resource}));
     return &pointer->second;
@@ -646,6 +727,7 @@ inline bool UpsertResourceInfo(const reshade::api::resource& resource, F&& f) {
 
 [[deprecated("Use GetResourceViewInfo<F>")]] [[nodiscard]]
 inline ResourceViewInfo* GetResourceViewInfo(const reshade::api::resource_view& view, const bool& create = false) {
+  TurnOffErase("a ResourceViewInfo pointer left the map (GetResourceViewInfo(view, create))");
   TurnOffViewFilter("a ResourceViewInfo pointer left the map (GetResourceViewInfo(view, create))");
   if (create) {
     auto [pointer, inserted] = shared.data->resource_view_infos.try_emplace_p(view.handle, ResourceViewInfo({.view = view}));
@@ -665,6 +747,7 @@ inline ResourceViewInfo* GetResourceViewInfo(const reshade::api::resource_view& 
 
 [[deprecated("Use GetResourceViewInfo<F>")]] [[nodiscard]]
 inline ResourceViewInfo* GetResourceViewInfoUnsafe(const reshade::api::resource_view& view, const bool& create = false) {
+  TurnOffErase("a ResourceViewInfo pointer left the map (GetResourceViewInfoUnsafe)");
   TurnOffViewFilter("a ResourceViewInfo pointer left the map (GetResourceViewInfoUnsafe)");
   if (create) {
     auto [pointer, inserted] = shared.data->resource_view_infos.try_emplace_p(view.handle, ResourceViewInfo({.view = view}));
@@ -833,6 +916,7 @@ inline std::pair<ResourceViewInfo*, bool> EmplaceResourceViewInfoOrReuse(
     const reshade::api::resource_view& view,
     const ResourceViewInfo& info,
     const bool require_destroyed) {
+  TurnOffErase("a ResourceViewInfo pointer left the map (EmplaceResourceViewInfoOrReuse)");
   TurnOffViewFilter("a ResourceViewInfo written outside the lock (EmplaceResourceViewInfoOrReuse)");
   auto [it, inserted] = shared.data->resource_view_infos.try_emplace_p(view.handle, info);
   if (!inserted) {
@@ -880,6 +964,7 @@ inline void RegisterSwapchainInitialized(reshade::api::swapchain* swapchain, boo
     bool inserted = false;
     bool was_destroyed = false;
     bool should_run_after_destroy_callbacks = false;
+    bool dropped_live_views = false;
     UpsertResourceInfo(resource, [&](ResourceInfo* info, const bool was_inserted) {
       inserted = was_inserted;
       if (!was_inserted) {
@@ -889,11 +974,17 @@ inline void RegisterSwapchainInitialized(reshade::api::swapchain* swapchain, boo
           DispatchCallbacks<ResourceInfo, &SharedData::on_destroy_resource_info_callbacks>(info);
           should_run_after_destroy_callbacks = true;
         }
+        dropped_live_views = !info->resource_view_handles.empty();
       }
 
       *info = new_info;
       DispatchCallbacks<ResourceInfo, &SharedData::on_init_resource_info_callbacks>(info);
     });
+    // The views left on the old node point at this one with an empty view set: erase could free it under them. Off
+    // after the lock (no logging under it); the new node is live until its own destroy event.
+    if (dropped_live_views) {
+      TurnOffErase("a resource re-initialized over its live views (RegisterSwapchainInitialized)");
+    }
     if (should_run_after_destroy_callbacks) {
       DispatchAfterDestroyCallbacks();
     }
@@ -977,7 +1068,8 @@ static void OnInitSwapchain(reshade::api::swapchain* swapchain, bool resize) {
 
 static void OnDestroySwapchain(reshade::api::swapchain* swapchain, bool resize) {
   RegisterSwapchainDestroyed(swapchain, resize);
-  if (!use_resource_erase) return;
+  // Wherever a module asked for erase (this handler may be another module's): a process where none asked walks nothing.
+  if (const auto* block = erase_block.data; block == nullptr || (block->control.load() & RESOURCE_ERASE_WANTED) == 0u) return;
 
   // One line a swap-chain change (resizes, alt-tabs, exit), not a counter: the walk costs ~1 ms at 50,000 entries, at a
   // point that stalls the game anyway. The bytes are a lower bound: the nodes alone, without the view sets they own.
@@ -996,8 +1088,12 @@ static void OnDestroySwapchain(reshade::api::swapchain* swapchain, bool resize) 
   const double destroyed_mb = static_cast<double>((destroyed_resources * sizeof(std::pair<const uint64_t, ResourceInfo>))
                                                   + (destroyed_views * sizeof(std::pair<const uint64_t, ResourceViewInfo>)))
                               / (1024.0 * 1024.0);
-  log::i(std::format("utils::resource: {} resources ({} destroyed), {} views ({} destroyed), destroyed entries >= {:.1f} MB",
-                     resources, destroyed_resources, views, destroyed_views, destroyed_mb));
+  std::string erase_state = "on";
+  if (!EraseAllowed(swapchain->get_device())) {
+    erase_state = (EraseOn() ? std::string("off (not D3D9 / D3D10 / D3D11)") : std::format("off ({})", EraseOffReason()));
+  }
+  log::i(std::format("utils::resource: {} resources ({} destroyed), {} views ({} destroyed), destroyed entries >= {:.1f} MB; erase {}",
+                     resources, destroyed_resources, views, destroyed_views, destroyed_mb, erase_state));
 }
 
 inline bool IsUploadSignatureTrackable(const reshade::api::resource_desc& desc) {
@@ -1100,6 +1196,7 @@ inline void OnInitResource(
   bool inserted = false;
   bool was_destroyed = false;
   bool should_run_after_destroy_callbacks = false;
+  bool dropped_live_views = false;
   ResourceInfo new_data = {
       .device = device,
       .desc = desc,
@@ -1130,11 +1227,16 @@ inline void OnInitResource(
         DispatchCallbacks<ResourceInfo, &SharedData::on_destroy_resource_info_callbacks>(info);
         should_run_after_destroy_callbacks = true;
       }
+      dropped_live_views = !info->resource_view_handles.empty();
     }
     *info = new_data;
 
     DispatchCallbacks<ResourceInfo, &SharedData::on_init_resource_info_callbacks>(info);
   });
+  // Destroyed or live reuse alike: the views left on the old node point at this one with an empty view set.
+  if (dropped_live_views) {
+    TurnOffErase("a resource re-initialized over its live views (OnInitResource)");
+  }
   if (should_run_after_destroy_callbacks) {
     DispatchAfterDestroyCallbacks();
   }
@@ -1253,13 +1355,22 @@ inline void OnDestroyResource(reshade::api::device* device, reshade::api::resour
     should_run_after_destroy_callbacks = true;
   });
   if (!found) {
+    // A second destroy event of an erased entry looks like a handle never seen (no record of erased handles is kept).
+    if (EraseOn()) {
+#ifdef DEBUG_LEVEL_1
+      log::d("utils::resource::OnDestroyResource(Resource not found, erased or never seen: ", log::AsPtr(resource.handle), ")");
+#endif
+      return;
+    }
     log::e("utils::resource::OnDestroyResource(Resource not found for handle: ",
            log::AsPtr(resource.handle), ")");
     assert(found);
     return;
   }
-  if (should_run_after_destroy_callbacks) {
-    DispatchAfterDestroyCallbacks();
+  if (!should_run_after_destroy_callbacks) return;
+  DispatchAfterDestroyCallbacks();
+  if (EraseAllowed(device)) {
+    EndResourceInfo(resource);
   }
 }
 
@@ -1487,6 +1598,13 @@ inline void OnDestroyResourceView(reshade::api::device* device, reshade::api::re
     assert(resource_view_info->view.handle != 0u);
   });
   if (!found) {
+    // A second destroy event of an erased view looks like a handle never seen (no record of erased handles is kept).
+    if (EraseOn()) {
+#ifdef DEBUG_LEVEL_1
+      log::d("utils::resource::OnDestroyResourceView(Resource view not found, erased or never seen: ", log::AsPtr(view.handle), ")");
+#endif
+      return;
+    }
     log::e("utils::resource::OnDestroyResourceView(Resource view not found for handle: ",
            log::AsPtr(view.handle), ")");
     assert(found);
@@ -1497,8 +1615,15 @@ inline void OnDestroyResourceView(reshade::api::device* device, reshade::api::re
       resource_info->resource_view_handles.erase(view.handle);
     });
   }
-  if (should_run_after_destroy_callbacks) {
-    DispatchAfterDestroyCallbacks();
+  if (!should_run_after_destroy_callbacks) return;
+  DispatchAfterDestroyCallbacks();
+  if (!EraseAllowed(device)) return;
+  shared.data->resource_view_infos.erase_if(view.handle, [](const std::pair<const uint64_t, ResourceViewInfo>& pair) {
+    return EraseOn() && pair.second.destroyed;
+  });
+  // Its resource may wait for this view alone (D3D9: the texture destroyed first).
+  if (original_resource.handle != 0u) {
+    EndResourceInfo(original_resource);
   }
 }
 
@@ -1888,6 +2013,11 @@ static void Use(DWORD fdw_reason) {
       if (auto* filter = view_filter.data; filter != nullptr && !cross_addon::internal::AddProtocolToken(filter)) {
         TurnOffViewFilter("all module slots taken");
       }
+      // The erase token the same way (EraseAllowed walks the records against it).
+      erase_block.RegisterModule();
+      if (auto* block = erase_block.data; block != nullptr && !cross_addon::internal::AddProtocolToken(block)) {
+        TurnOffErase("all module slots taken");
+      }
       const bool registered = shared.RegisterModule([](SharedData& data) {
         data.use_resource_replace = data.use_resource_replace || use_resource_replace;
       });
@@ -1903,6 +2033,21 @@ static void Use(DWORD fdw_reason) {
       shared.RegisterEvent<reshade::addon_event::destroy_resource>(OnDestroyResource);
       shared.RegisterEvent<reshade::addon_event::init_resource_view>(OnInitResourceView);
       shared.RegisterEvent<reshade::addon_event::destroy_resource_view>(OnDestroyResourceView);
+
+      // RENODX_RESOURCE_ERASE=0, the A/B base: OFF before this module's WANTED, so only the info line below says it.
+      const bool erase_switched_off = (cross_addon::internal::ProtocolSwitch("RENODX_RESOURCE_ERASE") == '0');
+      if (registered && erase_switched_off) {
+        TurnOffErase("RENODX_RESOURCE_ERASE=0");
+      }
+      if (auto* block = erase_block.data; registered && block != nullptr && use_resource_erase) {
+        // WANTED even when off: the sizing line follows it.
+        const size_t control = block->control.fetch_or(RESOURCE_ERASE_WANTED);
+        if (erase_switched_off) {
+          reshade::log::message(reshade::log::level::info, "utils::resource erase not used (RENODX_RESOURCE_ERASE=0).");
+        } else if ((control & RESOURCE_ERASE_OFF) != 0u) {
+          log::i("utils::resource erase off at attach: ", EraseOffReason(), " (destroyed entries stay in the maps).");
+        }
+      }
 
       auto* filter = view_filter.data;
       if (!registered || filter == nullptr || shared.data == nullptr) break;
@@ -1960,6 +2105,11 @@ static void Use(DWORD fdw_reason) {
         cross_addon::internal::RemoveProtocolToken(filter);
       }
       view_filter.UnregisterModule();
+      // WANTED and OFF stay: the block outlives every module.
+      if (auto* block = erase_block.data; block != nullptr) {
+        cross_addon::internal::RemoveProtocolToken(block);
+      }
+      erase_block.UnregisterModule();
       break;
   }
 }
