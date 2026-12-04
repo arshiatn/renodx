@@ -2404,7 +2404,9 @@ static Synthetic MakeSynthetic(uint32_t seed) {
         const float by = (60.f + 15.f * static_cast<float>(box % 3)) * unit_y;
         if (std::fabs(static_cast<float>(x) - bx) < 12.f * unit_x && static_cast<float>(y) > by
             && static_cast<float>(y) < by + (50.f * unit_y)) {
-          d -= 0.03f;
+          // Raised by 60 rows of the plane, as at 320 x 180: Bend's march (pixels) climbs 1 / unit_y as far a pixel, so a
+          // fixed 0.03 left every 4K pixel unshadowed (12-04 GPU run: occlusion 0 everywhere, the fewer-samples control equal).
+          d -= 0.03f / unit_y;
         }
       }
       depth[(y * s.width) + x] = d;
@@ -2664,9 +2666,23 @@ static bool SelfTest(const fs::path& folder) {
     dump::internal::Arm("3 self");
   }
   const Synthetic synthetic = MakeSynthetic(7);
+  // One frame in the dump's queue at a time: a 4K frame (~2.5 GB) passes pass_dump's 2 GB backlog, which skips the next
+  // frame's start (12-04 GPU run: 2 of 3 frames), and two queued held ~5 GB of RAM.
+  const auto drained = [] {
+    for (int wait = 0; wait < 1200; ++wait) {
+      {
+        const std::unique_lock lock(dump::internal::state.queue_mutex);
+        if (dump::internal::state.queued_bytes == 0) return;
+      }
+      std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    }
+  };
   for (int frame = 1; frame <= 3; ++frame) {
-    dump::internal::Present(context.Get());  // closes the last, starts this one
+    drained();
+    dump::internal::Present(context.Get());  // starts this frame (an empty one the last presents started: dropped)
     RunSynthetic(synthetic, frame);
+    dump::internal::Present(context.Get());  // closes it
+    dump::internal::Present(context.Get());  // reads it into the queue
   }
   for (int present = 0; present < 3; ++present) dump::internal::Present(context.Get());  // closes 3, reads all
   std::vector<fs::path> frames;
