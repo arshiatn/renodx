@@ -3187,11 +3187,25 @@ class RtScene12 {
     const bool hold_outputs =
         GetEnvironmentVariableW(L"RENODX_TW_PLAY_HOLD_OUTPUTS", hold_outputs_value.data(), static_cast<DWORD>(hold_outputs_value.size())) != 0
         && _wtoi(hold_outputs_value.data()) != 0;
+    // RENODX_TW_PLAY_HOLD_LAST=1 (D-18 h6; with RENODX_TW_PLAY_OUTPUTS=1 and RENODX_TW_PLAY_HOLD above 0): only the
+    // last held frame dumped, all its requests' outputs and its histories (the radiance cache's chunks included), named
+    // <last + hold>; the recorded and the other held frames are not.
+    std::array<wchar_t, 16> hold_last_value = {};
+    const bool hold_last = GetEnvironmentVariableW(L"RENODX_TW_PLAY_HOLD_LAST", hold_last_value.data(),
+                                                   static_cast<DWORD>(hold_last_value.size())) != 0
+                           && _wtoi(hold_last_value.data()) != 0;
     const uint32_t pass_frames = last_frame - first_frame + 1;
     // Loops are Nsight's: a later pass would fall inside the held frames' window under held names.
     if (hold_outputs && (loops > 1 || !outputs)) {
       *report = std::format("RENODX_TW_PLAY_HOLD_OUTPUTS=1 needs RENODX_TW_PLAY_OUTPUTS=1 and no RENODX_TW_PLAY_LOOPS above 1 (loops {}, outputs {})", loops,
                             outputs ? 1 : 0);
+      return false;
+    }
+    if (hold_last && (hold_outputs || loops > 1 || hold == 0 || !outputs)) {
+      *report = std::format("RENODX_TW_PLAY_HOLD_LAST=1 needs RENODX_TW_PLAY_OUTPUTS=1, RENODX_TW_PLAY_HOLD above 0, "
+                            "no RENODX_TW_PLAY_HOLD_OUTPUTS and no RENODX_TW_PLAY_LOOPS above 1 (outputs {}, hold {}, "
+                            "hold outputs {}, loops {})",
+                            outputs ? 1 : 0, hold, hold_outputs ? 1 : 0, loops);
       return false;
     }
     // The radiance cache's float stamps are exact only below 2^24 (the resident's BelowFrameLimit).
@@ -3219,7 +3233,9 @@ class RtScene12 {
       restored_stamps_.emplace();
       if (!shift_frames(offset, report)) return false;
     }
-    if (hold_outputs) {
+    if (hold_last) {
+      RecordFrames(dump, last_frame + offset + hold, last_frame + offset + hold, false, true, offset);
+    } else if (hold_outputs) {
       RecordFrames(dump, first_frame + offset, last_frame + offset + hold, false, false, offset);
     } else {
       RecordFrames(dump, first_frame + offset, last_frame + offset, false, true, offset);
@@ -3253,7 +3269,10 @@ class RtScene12 {
     }
     playback_.held_frames = 0;
     const std::string held_report =
-        ((hold != 0 || hold_outputs) ? std::format(", the last frame held {} times{}", hold, hold_outputs ? " (bounce outputs kept)" : "") : std::string());
+        ((hold != 0 || hold_outputs)
+             ? std::format(", the last frame held {} times{}", hold,
+                           hold_outputs ? " (bounce outputs kept)" : (hold_last ? " (the last held one dumped)" : ""))
+             : std::string());
     std::string offset_report = (offset_set ? std::format("; frame offset {}", offset) : std::string());
 #if defined(NOISE_SEED_TERM)
     // The harness refuses a seeded play whose line lacks it (a helper without the term plays one IGN for all seeds).
