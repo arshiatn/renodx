@@ -1330,19 +1330,6 @@ float4 TexelSurface(uint2 id, out float3 normal, out float3 origin) {
   return position;
 }
 
-// A path's sample into the texel's reservoir (PathTraceTexel: in its loop, or after the path with TEXEL_READ_AGAIN).
-// Its arguments in today's order (the hit, then the target, then the random number): the general builds' bytes.
-void MergePath(inout Reservoir reservoir, float3 hit, float3 hit_normal, float3 light, float target, uint2 id,
-               uint path) {
-  Reservoir candidate;
-  candidate.hit = hit;
-  candidate.hit_normal = hit_normal;
-  candidate.light = light;
-  candidate.count = 1.f;
-  candidate.weight = 0.f;
-  Merge(reservoir, candidate, target, Random(uint4(id, frame, DIM_FIRST_MERGE + path * 2u)));
-}
-
 // Path tracing: a bounce texel's arriving light (the Light Bounce's trace output); with ReSTIR GI its paths' reservoir,
 // merged with last frame's at the same surface (ReuseTexel writes the bounce).
 void PathTraceTexel(uint2 id) {
@@ -1447,8 +1434,14 @@ void PathTraceTexel(uint2 id) {
     ray_light = sample_light;
 #else
     // Cosine-weighted rays: the target over their density is pi times the light's luminance.
-    MergePath(reservoir, origin + direction * min(first_distance, first_range), first_normal, sample_light,
-              (first_distance < 1e29f || sky_samples) ? 3.14159265f * Luminance(sample_light) : 0.f, id, path);
+    Reservoir candidate;
+    candidate.hit = origin + direction * min(first_distance, first_range);
+    candidate.hit_normal = first_normal;
+    candidate.light = sample_light;
+    candidate.count = 1.f;
+    candidate.weight = 0.f;
+    Merge(reservoir, candidate, (first_distance < 1e29f || sky_samples) ? 3.14159265f * Luminance(sample_light) : 0.f,
+          Random(uint4(id, frame, DIM_FIRST_MERGE + path * 2u)));
 #endif
   }
 #if defined(TEXEL_READ_AGAIN)
@@ -1493,8 +1486,16 @@ void PathTraceTexel(uint2 id) {
   origin.x = asfloat(asuint(origin.x) + 1u);
 #endif
   normal = surface_normal[id].xyz;
-  MergePath(reservoir, origin + ray_direction * min(ray_distance, first_range), ray_normal, ray_light,
-            (ray_distance < 1e29f || sky_samples) ? 3.14159265f * Luminance(ray_light) : 0.f, id, 0u);
+  // The loop's merge, written once more for the one ray [OURS: a shared function reordered the general builds'
+  // DXIL (D2-H: 48 headers), so the loop keeps today's text].
+  Reservoir candidate;
+  candidate.hit = origin + ray_direction * min(ray_distance, first_range);
+  candidate.hit_normal = ray_normal;
+  candidate.light = ray_light;
+  candidate.count = 1.f;
+  candidate.weight = 0.f;
+  Merge(reservoir, candidate, (ray_distance < 1e29f || sky_samples) ? 3.14159265f * Luminance(ray_light) : 0.f,
+        Random(uint4(id, frame, DIM_FIRST_MERGE)));
 #endif
   uint2 previous_pixel;
   if ((path_flags & PATH_REUSE_HISTORY) != 0u && SeenLastFrame(position.xyz, previous_pixel)) {
