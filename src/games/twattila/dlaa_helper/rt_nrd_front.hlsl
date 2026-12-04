@@ -109,10 +109,13 @@ void main(uint3 id : SV_DispatchThreadID) {
   penumbra[id.xy] = SIGMA_FrontEnd_PackPenumbra(occluder, sun_cone);
   translucency[id.xy] = SIGMA_FrontEnd_PackTranslucency(occluder, ray.x);
 #elif defined(NRD_FRONT_BOUNCE)
-  signal[id.xy] = REBLUR_FrontEnd_PackRadianceAndNormHitDist(bounce[id.xy].rgb, REBLUR_FrontEnd_GetNormHitDist(hit_distance[id.xy], depth, HIT_DISTANCE_PARAMETERS, 1.f), true);
+  // The sky's part rides in it, as NRD-Sample's misses [OFFICIAL: NRD-Sample RaytracingShared.hlsli:337-339,
+  // TraceOpaque.cs.hlsl:265, :354-355, :845].
+  signal[id.xy] =REBLUR_FrontEnd_PackRadianceAndNormHitDist(bounce[id.xy].rgb, REBLUR_FrontEnd_GetNormHitDist(hit_distance[id.xy], depth, HIT_DISTANCE_PARAMETERS, 1.f), true);
 #elif defined(NRD_FRONT_AMBIENT)
   // On purpose (ATN 11-22): the open share, not NRD's mean of min(hit, range) / range, so every blocked ray counts as a
   // contact: the AO NRD shows is the one the built-in denoisers show (NRD's own is lighter near far blockers).
+  // [OURS: deviation from NRD.hlsli:55-58 / README.md:333-344 (ATN 11-22)]
   signal[id.xy] = ambient[id.xy];
 #endif
 }
