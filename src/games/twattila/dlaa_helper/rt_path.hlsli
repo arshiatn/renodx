@@ -189,7 +189,9 @@ static const float REUSE_W_CLAMP = 10.f;      // a sample's weight at most this 
 // candidate as before), CONTROL_SUN_TURN_GRADIENT (X20, rt_trace.cs_6_5.hlsl: the sun spots' turn as gradient noise
 // under RR too); lab arm AO_TURN_WHITE (rt_trace's AO turn as white noise under RR, G6);
 // CONTROL_SER_FIRST_HINT (X13, PathRadiance), CONTROL_LAMP_FLOOR_UNLIT (LAMP 1 MM RULE, ReuseTexel),
-// CONTROL_REFLECT_REUSE_STORED_LIGHT (3a, ReflectPixel);
+// CONTROL_REFLECT_REUSE_STORED_LIGHT (3a, ReflectPixel), CONTROL_PATH_ONE_UNSEEN_HELD / CONTROL_PATH_ONE_TEXEL_HELD
+// (D-2, UNSEEN_IN_GROUP / TEXEL_READ_AGAIN; both: today's bytes); tests only, D-2's mutants that must change the
+// picture: MUTANT_D2_SLOT (PathRadiance), MUTANT_D2_ORIGIN / MUTANT_D2_POSITION (PathTraceTexel);
 // REUSE_W_CLAMP_OFF / REUSE_CLAMP_TRACE (X08, at REUSE_W_CLAMP). X01's and X06's are bits (rt_reuse_bits.h).
 #if defined(REUSE_NEAR)
 // Near ReSTIR Reuse (only its rt_reuse_near build): three neighbours within half the reach (Lean Reuse's test with these
@@ -683,11 +685,33 @@ bool HitLight(float3 hit, float3 hit_normal, out float3 light_there, bool cached
 #endif
 }
 
-#if defined(REFLECT_ONE_SAMPLE)
+// D-2 (plan_1117\designs\d2_path_one_omm_spills.md): the compute builds of one ray a texel (rt_path_one,
+// rt_path_one_omm, rt_path_sharc_one), not the SER library's (rt_path_ser_one: ray generation shaders have no group
+// memory; its bytes stay). rt_path_one_omm ran at 96 registers a thread and spilled ~1 GB of local memory a frame at
+// 4K (nsl_ 11-30 Nsight), its live state across every ray the path's cold values: the first unseen surface's record
+// (UNSEEN_IN_GROUP) and the texel's surface (TEXEL_READ_AGAIN, PathTraceTexel). [OFFICIAL: NVIDIA, "Best Practices
+// for Using NVIDIA RTX Ray Tracing (Updated)", Inline ray tracing: values set before a query and used after it "may
+// consume additional registers"; RTXPT PathTracerSHaRC.hlsli:41-52 / PathState.hlsli:126-127, state out of the live
+// set into a per-thread slot "touched only where it is actually used"]. Same bits; CONTROL_PATH_ONE_UNSEEN_HELD /
+// CONTROL_PATH_ONE_TEXEL_HELD: today's.
+#if defined(PATH_ONE_SAMPLE) && !defined(PATH_REORDER)
+#define PATH_ONE_COMPUTE
+#endif
+#if defined(REFLECT_ONE_SAMPLE) || (defined(PATH_ONE_COMPUTE) && !defined(CONTROL_PATH_ONE_UNSEEN_HELD))
+#define UNSEEN_IN_GROUP
+#endif
+#if defined(PATH_ONE_COMPUTE) && !defined(CONTROL_PATH_ONE_TEXEL_HELD)
+#define TEXEL_READ_AGAIN
+#endif
+
+#if defined(UNSEEN_IN_GROUP)
 // A path's first surface the screen never saw, for its radiance cache add when the path ends (PathRadiance). The
 // reflections of one sample a pixel keep it in group memory, not in registers across every bounce (Nsight GPU Trace at 4K:
-// 29 -> 36% occupancy). A thread's slot by its pixel (`seed` is ReflectPixel's id; groups of 8 x 8, rt_path.cs_6_5.hlsl).
-// The paths' build gained nothing so (gpu2_'s c3: still 128 registers there): theirs stays in registers.
+// 29 -> 36% occupancy), and since D-2 the paths' compute builds of one ray a texel too (at 128 registers they gained
+// nothing, gpu2_'s c3; at 96 they spill); the general build keeps registers. A thread's slot by its pixel (`seed` is
+// ReflectPixel's or PathTraceTexel's id; groups of 8 x 8, rt_path.cs_6_5.hlsl): its own slot, no barrier. [OURS: +3 KB
+// a group (64 x 48 B) beside the driver's ~5 KB; NVIDIA's caution that group memory "can also set limits to the
+// occupancy" stands, D-2's Nsight gate D2-N decides.]
 struct UnseenSurface {
   float3 position;
   float3 normal;
@@ -780,7 +804,7 @@ float3 PathRadiance(float3 origin, float3 direction, float range, float3 sky_cal
   const float4 shade = float4(KeptShade(), light_kept[1].w);  // w: the sun's light known
   float3 leaving_normal = 0.f;  // past the first vertex: the surface the ray left (its sky's SkyCalibration)
   bool unseen = false;
-#if defined(REFLECT_ONE_SAMPLE)
+#if defined(UNSEEN_IN_GROUP)
   const uint unseen_slot = (seed.y & 7u) * 8u + (seed.x & 7u);
 #else
   float3 unseen_position = 0.f;
@@ -930,7 +954,7 @@ float3 PathRadiance(float3 origin, float3 direction, float range, float3 sky_cal
 #endif
     if (!unseen) {
       unseen = true;
-#if defined(REFLECT_ONE_SAMPLE)
+#if defined(UNSEEN_IN_GROUP)
       const UnseenSurface first_unseen = {position, normal, throughput, radiance};
       unseen_surfaces[unseen_slot] = first_unseen;
 #else
@@ -953,9 +977,14 @@ float3 PathRadiance(float3 origin, float3 direction, float range, float3 sky_cal
                                 Random(uint4(seed, frame, DIM_PATH_DIRECTION + path * 32u + vertex * 2u + 1u)));
   }
   // The first unseen surface's light feeds the cache once the sun's light is known (the game's, or learned).
-#if defined(REFLECT_ONE_SAMPLE)
-  if (unseen && shade.w > 0.f) {
+#if defined(UNSEEN_IN_GROUP)
+  if (PROBE_ADDS() && unseen && shade.w > 0.f) {
+    // MUTANT_D2_SLOT (tests only, D-2's D2-C: must change the picture): the next thread's slot.
+#if defined(MUTANT_D2_SLOT)
+    const UnseenSurface unseen_surface = unseen_surfaces[(unseen_slot + 1u) & 63u];
+#else
     const UnseenSurface unseen_surface = unseen_surfaces[unseen_slot];
+#endif
     if (all(unseen_surface.throughput > 1.0000807e-3f)) {
       CacheAdd(unseen_surface.position, unseen_surface.normal, (radiance - unseen_surface.radiance_before) / unseen_surface.throughput);
     }
@@ -1280,9 +1309,14 @@ bool HistoryDepthMatches(float4 held, float3 world) {
   return held.w > 0.f && abs(seen - expected) <= 0.1f * max(seen, expected);
 }
 
+// A bounce texel's centre render pixel.
+uint2 TexelPixel(uint2 texel) {
+  return min(texel * bounce_scale + bounce_scale / 2u, uint2(width, height) - 1u);
+}
+
 // The surface a bounce texel shows: its render pixel, world position (w: depth; 0: the sky), normal, rays' origin.
 float4 TexelSurface(uint2 id, out float3 normal, out float3 origin) {
-  const uint2 pixel = min(id * bounce_scale + bounce_scale / 2u, uint2(width, height) - 1u);
+  const uint2 pixel = TexelPixel(id);
   // Its screen loads at once (LoadNeighbours).
   const float4 position = positions[pixel];
   const float3 guide = GuideNormal(pixel);
@@ -1295,13 +1329,27 @@ float4 TexelSurface(uint2 id, out float3 normal, out float3 origin) {
   return position;
 }
 
+// A path's sample into the texel's reservoir (PathTraceTexel: in its loop, or after the path with TEXEL_READ_AGAIN).
+// Cosine-weighted rays: the target over their density is pi times the light's luminance (`weighed`: else 0).
+void MergePath(inout Reservoir reservoir, float3 hit, float3 hit_normal, float3 light, bool weighed, uint2 id,
+               uint path) {
+  Reservoir candidate;
+  candidate.hit = hit;
+  candidate.hit_normal = hit_normal;
+  candidate.light = light;
+  candidate.count = 1.f;
+  candidate.weight = 0.f;
+  Merge(reservoir, candidate, weighed ? 3.14159265f * Luminance(light) : 0.f,
+        Random(uint4(id, frame, DIM_FIRST_MERGE + path * 2u)));
+}
+
 // Path tracing: a bounce texel's arriving light (the Light Bounce's trace output); with ReSTIR GI its paths' reservoir,
 // merged with last frame's at the same surface (ReuseTexel writes the bounce).
 void PathTraceTexel(uint2 id) {
   if (id.x >= bounce_width || id.y >= bounce_height) return;
   float3 normal;
   float3 origin;
-  const float4 position = TexelSurface(id, normal, origin);
+  float4 position = TexelSurface(id, normal, origin);
   const bool reuse = (path_flags & PATH_REUSE) != 0u;
   if (reuse) {
     THIS_SURFACE_ORIGIN[id] = float4(origin, position.w);
@@ -1321,7 +1369,8 @@ void PathTraceTexel(uint2 id) {
   }
 #if defined(PATH_ONE_SAMPLE)
   // Its build for a request of one ray a texel (rt_path_one): the loop's sums and the reservoir are not kept across the
-  // path (128 registers a thread at 4K, 29% occupancy).
+  // path (then 128 registers a thread at 4K, 29% occupancy; 96 and ~1 GB of spills a frame by 11-30: D-2's
+  // UNSEEN_IN_GROUP and TEXEL_READ_AGAIN).
   const uint samples = 1u;
 #else
   const uint samples = max(path_samples, 1u);
@@ -1352,30 +1401,38 @@ void PathTraceTexel(uint2 id) {
   float3 sky = 0.f;
   float3 arriving = 0.f;
   float hit_sum = 0.f;
+  float3 direction;
+  float first_distance;
+  float3 first_normal;
+  float3 sample_light;
   [loop]
   for (uint path = 0u; path < samples; ++path) {
-    const float3 direction = CosineDirection(normal,
-                                             sky_apart ? ((float)path + band_jitter) / (float)samples
-                                                       : Random(uint4(id, frame, DIM_FIRST_DIRECTION + path * 2u)),
-                                             sky_apart ? frac(turn + (float)path * 0.618034f)
-                                                       : Random(uint4(id, frame, DIM_FIRST_DIRECTION + path * 2u + 1u)));
-    float first_distance;
-    float3 first_normal;
-    const float3 sample_light = PathRadiance(origin, direction, first_range, sky_calibration, id, path, true, first_distance, first_normal)
-                                * ContactShade(first_distance);
+    direction = CosineDirection(normal,
+                                sky_apart ? ((float)path + band_jitter) / (float)samples
+                                          : Random(uint4(id, frame, DIM_FIRST_DIRECTION + path * 2u)),
+                                sky_apart ? frac(turn + (float)path * 0.618034f)
+                                          : Random(uint4(id, frame, DIM_FIRST_DIRECTION + path * 2u + 1u)));
+    sample_light = PathRadiance(origin, direction, first_range, sky_calibration, id, path, true, first_distance,
+                                first_normal)
+                   * ContactShade(first_distance);
     arriving += sample_light;
     hit_sum += min(first_distance, first_range);
     if (first_distance >= 1e29f) sky += sample_light;
-    // Cosine-weighted rays: the target over their density is pi times the light's luminance.
-    Reservoir candidate;
-    candidate.hit = origin + direction * min(first_distance, first_range);
-    candidate.hit_normal = first_normal;
-    candidate.light = sample_light;
-    candidate.count = 1.f;
-    candidate.weight = 0.f;
-    Merge(reservoir, candidate, (first_distance < 1e29f || sky_samples) ? 3.14159265f * Luminance(sample_light) : 0.f,
-          Random(uint4(id, frame, DIM_FIRST_MERGE + path * 2u)));
+#if !defined(TEXEL_READ_AGAIN)
+    MergePath(reservoir, origin + direction * min(first_distance, first_range), first_normal, sample_light,
+              first_distance < 1e29f || sky_samples, id, path);
+#endif
   }
+#if defined(TEXEL_READ_AGAIN)
+  // D-2 P2: the texel's surface read again after its path, not held across its rays: `positions` is this dispatch's
+  // SRV (the same texel, the same bits). Both branches read position.xyz; .w is not read after the path.
+  // MUTANT_D2_POSITION (tests only, D2-C: must change the picture where the !reuse branch runs): one pixel over.
+#if defined(MUTANT_D2_POSITION)
+  position.xyz = positions[min(TexelPixel(id) + uint2(1, 0), uint2(width, height) - 1u)].xyz;
+#else
+  position.xyz = positions[TexelPixel(id)].xyz;
+#endif
+#endif
   if (sky_kept) own_sky[sky_set][id] = float4(sky / samples, 1.f);
   // REBLUR's hit distance: this texel's own rays' mean, with ReSTIR GI too (X23), not the reservoir's chosen sample's (a
   // pick by the target, which src: NRD.hlsli:521 says "cannot be simply passed"). CONTROL_NRD_CHOSEN_HIT: today's (the
@@ -1393,6 +1450,21 @@ void PathTraceTexel(uint2 id) {
 #endif
     return;
   }
+#if defined(TEXEL_READ_AGAIN)
+  // D-2 P2: the rays' origin and the normal as this thread wrote them before the path (THIS_SURFACE_ORIGIN, u59:
+  // both R32G32B32A32_FLOAT, the same bits). A thread's own UAV write read back needs no barrier [OFFICIAL: D3D11.3
+  // Functional Spec 7.14.4: the first cache level is per thread group; only another group's writes need
+  // globallycoherent]; the path's sample merges here, after them (the reservoir is read only in this branch; Merge is
+  // pure, Random a hash).
+  // MUTANT_D2_ORIGIN (tests only, D2-C: must change the picture): the origin one ulp off.
+  origin = THIS_SURFACE_ORIGIN[id].xyz;
+#if defined(MUTANT_D2_ORIGIN)
+  origin.x = asfloat(asuint(origin.x) + 1u);
+#endif
+  normal = surface_normal[id].xyz;
+  MergePath(reservoir, origin + direction * min(first_distance, first_range), first_normal, sample_light,
+            first_distance < 1e29f || sky_samples, id, 0u);
+#endif
   uint2 previous_pixel;
   if ((path_flags & PATH_REUSE_HISTORY) != 0u && SeenLastFrame(position.xyz, previous_pixel)) {
 #if defined(REUSE_HISTORY_TRACE)
@@ -1407,8 +1479,7 @@ void PathTraceTexel(uint2 id) {
     // Last frame's reservoir was made for a surface facing about the same way and at its depth (its texel's centre pixel;
     // CONTROL_HISTORY_NO_DEPTH: the normal alone, today's), else a new history starts.
     if (dot(LoadReceiverNormal(reuse_data[1u - set], previous_texel), normal) < 0.8f) previous.count = 0.f;
-    const float4 held = previous_positions[uint3(min(previous_texel * bounce_scale + bounce_scale / 2u, uint2(width, height) - 1u),
-                                                 previous_positions_slice)];
+    const float4 held = previous_positions[uint3(TexelPixel(previous_texel), previous_positions_slice)];
 #if !defined(CONTROL_HISTORY_NO_DEPTH)
     if (!HistoryDepthMatches(held, position.xyz)) previous.count = 0.f;
 #endif
@@ -1446,7 +1517,7 @@ void PathTraceTexel(uint2 id) {
     float3 held_origin = held.xyz;
     if (previous.count > 0.f && held.w > 0.f) {
       const float3 held_normal = LoadReceiverNormal(reuse_data[1u - set], previous_texel);
-      const uint2 held_pixel = min(previous_texel * bounce_scale + bounce_scale / 2u, uint2(width, height) - 1u);
+      const uint2 held_pixel = TexelPixel(previous_texel);
       const int2 last = int2(width, height) - 1;
       Neighbours around;
       around.left = previous_positions[uint3(clamp(int2(held_pixel) - int2(1, 0), 0, last), previous_positions_slice)];
@@ -1507,7 +1578,7 @@ void ProbeTexel(uint2 id) {
   const uint kind = probe_mode & 0xFFu;
   // At most 94 rays: their path ids (33 + ray) x 32 stay inside Random's 4096 indices a kind.
   const uint rays = clamp((probe_mode >> 8) & 0xFFu, 1u, 94u);
-  const uint2 pixel = min(id * bounce_scale + bounce_scale / 2u, uint2(width, height) - 1u);
+  const uint2 pixel = TexelPixel(id);
   const float3 base = ((path_flags & PATH_GUIDES) != 0u) ? guide_albedo[pixel].rgb : UNSEEN_ALBEDO;
   if (kind >= PROBE_SEEN_SUN && kind < PROBE_FURNACE) {
     const float visibility = ((path_flags & PATH_SUN_TRACED) != 0u) ? traced_visibility[pixel] : -1.f;
@@ -1754,7 +1825,7 @@ int2 ReuseNeighbourTexel(uint2 id, uint neighbour) {
 // bounce.
 void ReuseTexel(uint2 id) {
   if (id.x >= bounce_width || id.y >= bounce_height) return;
-  const float4 position = positions[min(id * bounce_scale + bounce_scale / 2u, uint2(width, height) - 1u)];
+  const float4 position = positions[TexelPixel(id)];
   if (position.w <= 0.f) {
     bounce[id] = 0.f;
 #if defined(TORCHES_IN_BOUNCE)
@@ -1845,7 +1916,7 @@ void ReuseTexel(uint2 id) {
 #if defined(REUSE_LEAN)
     // Lean Reuse (only its rt_reuse_lean build): the neighbour's surface from its position and the normal its reservoir was
     // made for (one fetch besides the reservoir's, not the normal's and planarity's five), its rays' origin that position.
-    const float4 other_position = positions[min(uint2(texel) * bounce_scale + bounce_scale / 2u, uint2(width, height) - 1u)];
+    const float4 other_position = positions[TexelPixel(uint2(texel))];
     if (other_position.w <= 0.f || abs(other_position.w - position.w) > 0.1f * position.w
         || dot(LoadReceiverNormal(reuse_data[set], uint2(texel)), normal) < 0.9f) {
       continue;
@@ -1911,7 +1982,7 @@ void ReuseTexel(uint2 id) {
       if ((merged & (1u << neighbour)) == 0u) continue;
       const uint2 texel = uint2(ReuseNeighbourTexel(id, neighbour));
 #if defined(REUSE_LEAN)
-      const float3 other_origin = positions[min(texel * bounce_scale + bounce_scale / 2u, uint2(width, height) - 1u)].xyz;
+      const float3 other_origin = positions[TexelPixel(texel)].xyz;
       const float3 other_normal = LoadReceiverNormal(reuse_data[set], texel);
 #else
       const float3 other_origin = THIS_SURFACE_ORIGIN[texel].xyz;
