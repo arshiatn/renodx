@@ -10,6 +10,7 @@
 // everywhere (visibility 1). The game's DXBC runs with dcl_globalFlags' refactoringAllowed cleared (R-626): with it a GPU
 // driver may fuse or reorder the game's ops, not ours (precise), so bit-exactness is a property of the game's operations
 // as written, which WARP shows with or without the flag (README). The game's bytes as shipped: an info line (first run).
+// The byte gates (W1 fxc, W1 dxc, model) are WARP's at 4K (run.ps1 -Warp); on the GPU a smoke bar (see byte_gate).
 //   W1 fxc   point_light_ps.hlsl at the variant's own target (fxc /O3), every pixel the variant's model (stencil & 3):
 //            4 seeds x HDR on / off; bit-exact on every rgba value (both NaN counts as equal), else at most 2 ulp
 //            with the instruction named in ULP_INSTRUCTIONS (empty: no row needs it today; a row over 0 ulp without
@@ -507,6 +508,18 @@ int main(int argc, char** argv) {
     std::printf("FAIL setup: %s (device removed reason 0x%08X)\n", what, static_cast<uint32_t>(device->GetDeviceRemovedReason()));
     return 1;
   };
+  // The byte gate is WARP at 4K (run.ps1 -Warp; ATN 12-04, R-626 / R-627 / R-630's one rule): W1 and the model judged
+  // there. On the GPU (the 5090 runs the game's skinlm two ways itself, shipped against written) their bits are
+  // information and the gate a smoke bar: no NaN against a number, stencil 0 / 2 still 0, the lit share, the controls.
+  char warp_text[2] = {};
+  const bool warp = GetEnvironmentVariableA("RENODX_TW_TEST_WARP", warp_text, sizeof(warp_text)) == 1 && warp_text[0] == '1';
+  const auto byte_gate = [&](const std::string& what, bool within, bool smoke, const std::string& detail) {
+    if (warp) {
+      gate(what, within, detail);
+    } else {
+      gate(what + " (GPU smoke)", smoke, detail + (within ? "" : "; the bits information, the byte gate WARP"));
+    }
+  };
   // W1's bar: bit-exact, else <= BAR_ULP with the instruction named; and the gate line's text.
   const auto bar = [](const Variant& variant, const Distance& total) {
     const auto named = ULP_INSTRUCTIONS.find(variant.hash);
@@ -866,8 +879,9 @@ int main(int argc, char** argv) {
   for (const Variant& variant : VARIANTS) {
     const Distance& total = fxc_distances[variant.index];
     const auto [within, text] = bar(variant, total);
-    gate("W1 fxc " + Name(variant), within && total.lit > total.values / 16,
-         text + Format(", %.0f%% of pixels lit", 100.0 * double(total.lit) / double(total.values / 4)));
+    const bool lit = total.lit > total.values / 16;
+    byte_gate("W1 fxc " + Name(variant), within && lit, total.max_ulp != UINT64_MAX && lit,
+              text + Format(", %.0f%% of pixels lit", 100.0 * double(total.lit) / double(total.values / 4)));
     std::printf("INFO the game's bytes as shipped (refactoringAllowed) %s, run 1: %s\n", Name(variant).c_str(),
                 shipped_distances[variant.index].Text().c_str());
     if (variant.shadow) {
@@ -887,14 +901,15 @@ int main(int argc, char** argv) {
   for (const Variant& slm : VARIANTS) {
     if (slm.skin) continue;
     const Distance& pair = pair_distances[slm.index];
-    gate(Format("model stencil & 3 pointlight%02d and its skinlm twin", slm.index), pair.apart == 0 && zero_apart[slm.index] == 0,
-         pair.Text() + Format("; stencil 0 / 2: %zu rgb values not 0", zero_apart[slm.index]));
+    byte_gate(Format("model stencil & 3 pointlight%02d and its skinlm twin", slm.index), pair.apart == 0 && zero_apart[slm.index] == 0,
+              pair.max_ulp != UINT64_MAX && zero_apart[slm.index] == 0,
+              pair.Text() + Format("; stencil 0 / 2: %zu rgb values not 0", zero_apart[slm.index]));
   }
   std::vector<std::string> dxc_text(VARIANTS.size(), "-");
   for (const Variant& variant : VARIANTS) {
     const auto [within, text] = bar(variant, dxc_distances[variant.index]);
     dxc_text[variant.index] = text;
-    gate("W1 dxc cs_6_5 (D3D12, rgb) " + Name(variant), within, text);
+    byte_gate("W1 dxc cs_6_5 (D3D12, rgb) " + Name(variant), within, dxc_distances[variant.index].max_ulp != UINT64_MAX, text);
   }
 
   std::printf("\n| # | hash | target | variant | W1 fxc | dxc cs_6_5 (rgb) | soft PCF | controls apart |\n|---|---|---|---|---|---|---|---|\n");
@@ -905,6 +920,7 @@ int main(int argc, char** argv) {
   }
   const bool all_ok = gates_failed == 0 && controls_passed == 0;
   std::printf("\npeak private bytes %.2f GB\n", PrivateGb(true));
-  std::printf("\n%s: %d gate(s) failed, %d control(s) passed that must fail\n", all_ok ? "ALL OK" : "NOT OK", gates_failed, controls_passed);
+  std::printf("\n%s: %d gate(s) failed, %d control(s) passed that must fail (%s)\n", all_ok ? "ALL OK" : "NOT OK", gates_failed,
+              controls_passed, warp ? "WARP: the byte gate" : "GPU: the smoke bar; the byte gate is WARP");
   return all_ok ? 0 : 1;
 }

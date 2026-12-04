@@ -16,6 +16,7 @@
 //    pixels from W/4 on equal B's failing game draw at that viewport, the rest the game's; CONTROL b8 unbound differs.
 // ps_main builds: D. t49 = 1 ignored (no shadow).
 // X. CONTROL: another build's game shader (another shadow method or path, the same bindings) against the replacement differs.
+// A / F / D's bits are WARP's gate (run.ps1 -Warp); on the GPU a smoke bar (no NaN, no discard missed; see `warp`).
 // The battle fog (battlefog00 A6A0F887 and its MSAA build battlefog01 A538288B, per sample on a 4x multisampled depth), random
 // fog, t43 / t44 / b9 / b12 unbound:
 // A. Fog Strength 1, Fog & Sky Smoothing off: the game's within 1e-4 x the value (fxc orders some adds otherwise: a few
@@ -54,6 +55,13 @@ static const UINT W = 3840, H = 2160;
 static const float SENTINEL = -7.f;  // the target's clear: a discarded pixel keeps it
 static ID3D11Device* device = nullptr;
 static ID3D11DeviceContext* context = nullptr;
+// The byte gates (A, F, D bit for bit) are WARP's at 4K (run.ps1 -Warp; ATN 12-04, R-626 / R-627 / R-630's one rule). On
+// the GPU (the 5090 runs 'high quality, software' 260 values apart, WARP 0) their bits are information and the gate a smoke
+// bar: no NaN against a number, no discard missed; every other bar and control as on WARP.
+static const bool warp = [] {
+  char value[2] = {};
+  return GetEnvironmentVariableA("RENODX_TW_TEST_WARP", value, sizeof(value)) == 1 && value[0] == '1';
+}();
 static std::mt19937 rng(1);
 static ID3D11Buffer* injection = nullptr;  // b13: the add-on's settings, VFX Brightness 1
 static ID3D11Buffer* brighter_2 = nullptr;  // VFX Brightness 2
@@ -174,7 +182,7 @@ struct Tally {
     largest = std::max(largest, difference / std::max(1.0, std::fabs(double(want))));
     if (difference > 1e-4 * std::max(1.0, std::fabs(double(want)))) ++misses;
   }
-  bool Exact() const { return bits == 0 && nans == 0 && discards == 0; }
+  bool Exact() const { return (bits == 0 || !warp) && nans == 0 && discards == 0; }
   bool Same() const { return misses == 0 && nans == 0 && discards == 0; }
   void Print(const char* what) const {
     std::printf("  %s: values %llu, bits differ %llu, misses %llu, discards differ %llu, nan %llu, largest %.2e (relative)\n", what,
@@ -1216,6 +1224,7 @@ int main(int argc, char** argv) {
     passed += CheckParticles(dump) ? 1 : 0;
   }
   std::printf("peak private bytes %.2f GB\n", PrivateGb(true));
-  std::printf("%s: %d of %d\n", passed == checked && checked > 0 ? "PASS" : "FAIL", passed, checked);
+  std::printf("%s: %d of %d (%s)\n", passed == checked && checked > 0 ? "PASS" : "FAIL", passed, checked,
+              warp ? "WARP: the byte gate" : "GPU: the smoke bar; the byte gate is WARP");
   return passed == checked && checked > 0 ? 0 : 1;
 }

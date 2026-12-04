@@ -8,6 +8,10 @@
 // row reaches the shader and its sample path runs on this input). Printed beside: the first output's channel 0, before
 // and on. When off differs: its size, the build before run again, and both with dcl_globalFlags' refactoringAllowed
 // cleared ("as written", R-641's class: the driver may fold a refactoringAllowed program two ways), printed only.
+// The byte gate is WARP at 4K (run.ps1 -Warp; ATN 12-04, R-626 / R-627 / R-630's one rule): off bit for bit the build
+// before's there. On the GPU the off bits are information (the 5090 fuses DXBC mad, which WARP does not, and folds
+// refactoringAllowed programs; Ryse's and R.U.S.E.'s off paths differ that way, r630_G4), and its bar is a smoke bar:
+// the code the same, no NaN in off where the build before has none, and CONTROL on caught.
 // tests.exe <repository> <before root> (the before root: a copy of each add-on's embed folder, <root>\<game>\*.cso)
 #include <windows.h>
 #include <psapi.h>
@@ -655,6 +659,8 @@ int main(int argc, char** argv) {
     return 3;
   }
   int failures = 0;
+  char warp_text[2] = {};
+  const bool warp = GetEnvironmentVariableA("RENODX_TW_TEST_WARP", warp_text, sizeof(warp_text)) == 1 && warp_text[0] == '1';
   char cap_text[16] = {};
   const double cap_gb = GetEnvironmentVariableA("RENODX_TW_TEST_MAX_PRIVATE_GB", cap_text, sizeof(cap_text)) != 0 ? std::atof(cap_text) : 16.0;
   std::printf("%-26s %-22s %6s %9s %9s | %9s %8s %9s %8s\n", "game", "shader", "code", "off diff", "on diff", "before",
@@ -729,10 +735,16 @@ int main(int argc, char** argv) {
     const size_t on_diff = Differing(before, on);
     const auto [before_mean, before_under] = Channel0(before);
     const auto [on_mean, on_under] = Channel0(on);
-    const bool pass = same_code && off_diff == 0 && on_diff > 0;
-    std::printf("%-26s %-22s %6s %9zu %9zu | %9.5f %8.4f %9.5f %8.4f %s\n", job.game, job.cso,
+    const auto nan = [](uint32_t bits) { return (bits & 0x7F800000u) == 0x7F800000u && (bits & 0x007FFFFFu) != 0; };
+    size_t off_nans = 0;
+    for (size_t o = 0; o < before.outputs.size() && o < off.outputs.size(); ++o) {
+      for (size_t i = 0; i < before.outputs[o].size(); ++i) off_nans += nan(off.outputs[o][i]) && !nan(before.outputs[o][i]) ? 1 : 0;
+    }
+    const bool pass = same_code && on_diff > 0 && off_nans == 0 && (!warp || off_diff == 0);
+    std::printf("%-26s %-22s %6s %9zu %9zu | %9.5f %8.4f %9.5f %8.4f %s%s\n", job.game, job.cso,
                 same_code ? "same" : "OTHER", off_diff, on_diff, before_mean, before_under, on_mean, on_under,
-                pass ? "PASS" : (on_diff == 0 ? "FAIL (CONTROL: on the same)" : "FAIL"));
+                pass ? "PASS" : (on_diff == 0 ? "FAIL (CONTROL: on the same)" : "FAIL"),
+                warp ? "" : (off_nans != 0 ? " (GPU smoke: NaN in off)" : (off_diff != 0 ? " (GPU smoke; off bits information)" : "")));
     if (off_diff != 0) {
       PrintMagnitude("off vs before", before, off);
       // Information: the build before against itself, run again (a shader the GPU runs differently each time differs here too).
@@ -760,6 +772,11 @@ int main(int argc, char** argv) {
     }
   }
   std::printf("peak private bytes %.2f GB\n", PeakPrivateGb());
-  std::printf(failures == 0 ? "PASS\n" : "%d FAILED\n", failures);
+  const char* const gate = warp ? " (WARP: the byte gate)" : " (GPU: the smoke bar; the byte gate is WARP)";
+  if (failures == 0) {
+    std::printf("PASS%s\n", gate);
+  } else {
+    std::printf("%d FAILED%s\n", failures, gate);
+  }
   return failures;
 }
