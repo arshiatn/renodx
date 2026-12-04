@@ -914,22 +914,70 @@ static int RunPart(const char* part) {
     return 0;
   }
 
-  if (name == "erase_pointer_form") {
-    // E5. A pointer form turns erase off before its lookup. The race: a thread inits and destroys 4 resources (erased
-    // while erase is on) while this one takes OFF back (test only) and calls the pointer form: every pointer it gets
-    // must still be its handle's node afterwards (compared, never read).
+  if (name == "erase_pointer_form" || name == "erase_view_pointer_form") {
+    // E5 (resources) / E5b (views). A pointer form turns erase off before its lookup. The race: a thread inits and
+    // destroys 4 resources (or 4 views of one live resource), erased while erase is on, while this one takes OFF back
+    // (test only) and calls the pointer form: every pointer it gets must still be its handle's node afterwards, and is
+    // read (its handle): run.ps1 -Asan sees a freed node even when the heap gives the address back to the same handle.
     Attach(true, true);
-    const uint64_t resource_handle = 0x31000000u;
-    InitResource(&first_device, resource_handle);
-    InitView(&first_device, resource_handle, resource_handle + 0x1000u);
-    CHECK(!EraseOff());
-    [[maybe_unused]] auto* resource_info = resource::GetResourceInfoUnsafe(reshade::api::resource{resource_handle});
-    CHECK(EraseOff() && EraseOffReason().find("a ResourceInfo pointer left the map") != std::string::npos);
-    CHECK(CountLog(infos, "utils::resource erase off: a ResourceInfo pointer left the map") == 1u);
-    ClearEraseOff();
     const bool create = true;  // an lvalue: `true` would pick the callback form's template
-    [[maybe_unused]] auto* view_info = resource::GetResourceViewInfo(reshade::api::resource_view{resource_handle + 0x2000u}, create);
-    CHECK(EraseOff() && EraseOffReason().find("a ResourceViewInfo pointer left the map") != std::string::npos);
+    if (name == "erase_pointer_form") {
+      const uint64_t resource_handle = 0x31000000u;
+      InitResource(&first_device, resource_handle);
+      InitView(&first_device, resource_handle, resource_handle + 0x1000u);
+      CHECK(!EraseOff());
+      [[maybe_unused]] auto* resource_info = resource::GetResourceInfoUnsafe(reshade::api::resource{resource_handle});
+      CHECK(EraseOff() && EraseOffReason().find("a ResourceInfo pointer left the map") != std::string::npos);
+      CHECK(CountLog(infos, "utils::resource erase off: a ResourceInfo pointer left the map") == 1u);
+      ClearEraseOff();
+      [[maybe_unused]] auto* view_info = resource::GetResourceViewInfo(reshade::api::resource_view{resource_handle + 0x2000u}, create);
+      CHECK(EraseOff() && EraseOffReason().find("a ResourceViewInfo pointer left the map") != std::string::npos);
+    }
+    const bool views = (name == "erase_view_pointer_form");
+    const uint64_t owner = 0x34000000u;  // the live resource of the raced views
+    if (views) InitResource(&second_device, owner);
+    {
+      // Parked: the destroying thread has read EraseOn() and waits in EraseAllowed's token walk (this thread holds the
+      // erase block's mutex) while the pointer form turns erase off and takes the node: the erase_if predicate must
+      // read OFF again under the map lock and keep it. The node is read before the compare (ASan: a freed node).
+      const uint64_t parked = 0x35000000u;
+      if (views) {
+        InitView(&second_device, owner, parked);
+      } else {
+        InitResource(&second_device, parked);
+      }
+      ClearEraseOff();
+      std::unique_lock walk(resource::erase_block.data->mutex);
+      std::thread destroyer([&] {
+        if (views) {
+          resource::OnDestroyResourceView(&second_device, {parked});
+        } else {
+          resource::OnDestroyResource(&second_device, {parked});
+        }
+      });
+      Sleep(200);  // marked destroyed, callbacks run, EraseOn() read: now in the walk
+      bool read_back = false;
+      bool same = false;
+      if (views) {
+        const auto* pointer = resource::GetResourceViewInfo(reshade::api::resource_view{parked}, create);
+        walk.unlock();
+        destroyer.join();
+        read_back = pointer->destroyed && pointer->view.handle == parked;
+        resource::shared.data->resource_view_infos.if_contains(parked, [&](const std::pair<const uint64_t, resource::ResourceViewInfo>& pair) {
+          same = (&pair.second == pointer);
+        });
+      } else {
+        const auto* pointer = resource::GetResourceInfo(reshade::api::resource{parked}, create);
+        walk.unlock();
+        destroyer.join();
+        read_back = pointer->destroyed && pointer->resource.handle == parked;
+        resource::shared.data->resource_infos.if_contains(parked, [&](const std::pair<const uint64_t, resource::ResourceInfo>& pair) {
+          same = (&pair.second == pointer);
+        });
+      }
+      std::printf("  %s: parked destroy %s the pointer form's node\n", part, (same && read_back) ? "kept" : "ERASED");
+      CHECK(EraseOff() && same && read_back);
+    }
     constexpr std::array<uint64_t, 4> RACED = {0x33000000u, 0x33000010u, 0x33000020u, 0x33000030u};
     std::atomic_bool stop = false;
     std::atomic_uint64_t cycles = 0u;
@@ -937,8 +985,13 @@ static int RunPart(const char* part) {
     std::thread churn([&] {
       while (!stop.load()) {
         for (const uint64_t handle : RACED) {
-          InitResource(&second_device, handle);
-          resource::OnDestroyResource(&second_device, {handle});
+          if (views) {
+            InitView(&second_device, owner, handle);
+            resource::OnDestroyResourceView(&second_device, {handle});
+          } else {
+            InitResource(&second_device, handle);
+            resource::OnDestroyResource(&second_device, {handle});
+          }
         }
         cycles.fetch_add(1u, std::memory_order_relaxed);
       }
@@ -949,20 +1002,47 @@ static int RunPart(const char* part) {
     while (std::chrono::steady_clock::now() < end) {
       const uint64_t handle = RACED[trials % RACED.size()];
       ClearEraseOff();
-      const auto* pointer = resource::GetResourceInfo(reshade::api::resource{handle}, create);
       bool same = false;
-      resource::shared.data->resource_infos.if_contains(handle, [&](const std::pair<const uint64_t, resource::ResourceInfo>& pair) {
-        same = (&pair.second == pointer);
-      });
-      moved += same ? 0u : 1u;
+      bool read_back = false;
+      if (views) {
+        const auto* pointer = resource::GetResourceViewInfo(reshade::api::resource_view{handle}, create);
+        read_back = (pointer->view.handle == handle);
+        resource::shared.data->resource_view_infos.if_contains(handle, [&](const std::pair<const uint64_t, resource::ResourceViewInfo>& pair) {
+          same = (&pair.second == pointer);
+        });
+      } else {
+        const auto* pointer = resource::GetResourceInfo(reshade::api::resource{handle}, create);
+        read_back = (pointer->resource.handle == handle);
+        resource::shared.data->resource_infos.if_contains(handle, [&](const std::pair<const uint64_t, resource::ResourceInfo>& pair) {
+          same = (&pair.second == pointer);
+        });
+      }
+      moved += (same && read_back) ? 0u : 1u;
       ++trials;
     }
     stop.store(true);
     churn.join();
-    std::printf("  erase_pointer_form: %llu pointer-form trials against %llu destroy cycles, %llu pointers no longer their node\n", trials,
+    std::printf("  %s: %llu pointer-form trials against %llu destroy cycles, %llu pointers no longer their node\n", part, trials,
                 cycles.load(), moved);
     CHECK(trials > 100000u && cycles.load() > 10000u);
     CHECK(moved == 0u);
+    return 0;
+  }
+
+  if (name == "erase_swapchain_kept") {
+    // A back buffer's view released after destroy_swapchain (deferred destruction) empties the node's view set while
+    // it is marked destroyed: the node stays (device_proxy keeps proxy handles in it), erase stays on.
+    Attach(true, true);
+    Swapchain swapchain;
+    swapchain.device = &first_device;
+    swapchain.buffers = {0x3F000000u, 0x3F000010u};
+    SwapchainEvent(api_event::init_swapchain, &swapchain, false);
+    InitView(&first_device, swapchain.buffers[0], 0x3F001000u);
+    SwapchainEvent(api_event::destroy_swapchain, &swapchain, false);
+    resource::OnDestroyResourceView(&first_device, {0x3F001000u});
+    CHECK(!HasView(0x3F001000u));
+    CHECK(HasResource(swapchain.buffers[0]) && HasResource(swapchain.buffers[1]));
+    CHECK(!EraseOff() && errors.empty());
     return 0;
   }
 
@@ -1118,6 +1198,10 @@ static int RunPart(const char* part) {
     CHECK(CountLog(infos, "utils::resource: ") == 0u);
     CHECK(CountLog(infos, "utils::resource erase") == 0u && CountLog(warnings, "utils::resource erase") == 0u);
     CHECK((resource::erase_block.data->control.load() & resource::RESOURCE_ERASE_WANTED) == 0u);
+    // Today's diagnostics stay where nobody asked: a destroy of a handle never seen still logs it.
+    resource::OnDestroyResource(&first_device, {0x3E000000u});
+    resource::OnDestroyResourceView(&first_device, {0x3E001000u});
+    CHECK(CountLog(errors, "not found for handle") == 2u);
     Export<void (*)()>(old, "TodayDetach")();
     Export<void (*)()>(partner, "PartnerDetach")();
     return 0;
@@ -1140,7 +1224,7 @@ int main(int argc, char** argv) {
     const char* check;
     const char* erase = nullptr;
   };
-  constexpr std::array<Part, 37> PARTS = {{
+  constexpr std::array<Part, 39> PARTS = {{
       {"random", nullptr, nullptr},
       {"check", nullptr, "1"},
       {"threads_check", nullptr, "1"},
@@ -1169,6 +1253,8 @@ int main(int argc, char** argv) {
       {"erase_old_module", nullptr, nullptr},
       {"erase_today_module", nullptr, nullptr},
       {"erase_pointer_form", nullptr, nullptr},
+      {"erase_view_pointer_form", nullptr, nullptr},
+      {"erase_swapchain_kept", nullptr, nullptr},
       {"erase_callbacks_see", nullptr, nullptr},
       {"erase_self_made", nullptr, nullptr},
       {"erase_cost", nullptr, nullptr},
