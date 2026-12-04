@@ -247,27 +247,35 @@ inline constexpr std::array<Choice, 4> FIX_CULLINGS = {{
 }};
 inline constexpr int FIX_COUNT_MAX = 1024;
 
-// M: the keys of the file the fix wrote in ATN's 32-bit game folder, each fix on with the key missing (a file with only
-// [mod] self_update=0 ran every fix, cull "light" included). E: parallel_sort, battle_ui_cache, sound_crash_guard and
-// [tuning] culling from our 11-24 notes.
-inline constexpr std::array<FixKey, 20> FIX_KEYS = {{
-    {.section = "fixes", .name = "memory_allocator", .label = "Memory Allocator", .default_value = 1},
+// The 64-bit fix 7.7.1's keys, in its file's order (its embedded default ini, nb_ 12-01): sections, defaults; each fix
+// on with the key missing. M: keys of the 32-bit fix's file (ATN's game folder) that 7.7.1 lacks: campaign_rounding,
+// small_memory_copies, file_reading and self_update (7.7.1 has no self-update), kept editable in their 32-bit
+// sections. E: parallel_sort, from our 11-24 notes and not among 7.7.1's keys: section unknown (read-only). Whether
+// these five rows stay is ATN's call.
+inline constexpr std::array<FixKey, 23> FIX_KEYS = {{
+    {.section = "fixes", .name = "x87_rounding", .label = "x87 Rounding", .default_value = 1},
     {.section = "fixes", .name = "small_object_pools", .label = "Small Object Pools", .default_value = 1},
     {.section = "fixes", .name = "render_list_sorts", .label = "Render List Sorts", .default_value = 1},
     {.section = "fixes", .name = "battle_draw_batching", .label = "Battle Draw Batching", .default_value = 1},
     {.section = "fixes", .name = "campaign_rounding", .label = "Campaign Rounding", .default_value = 1},
-    {.section = "fixes", .name = "x87_rounding", .label = "x87 Rounding", .default_value = 1},
     {.section = "fixes", .name = "terrain_height_cache", .label = "Terrain Height Cache", .default_value = 1},
     {.section = "fixes", .name = "small_memory_copies", .label = "Small Memory Copies", .default_value = 1},
     {.section = "fixes", .name = "render_loop_prefetch", .label = "Render Loop Prefetch", .default_value = 1},
+    {.section = "fixes", .name = "fast_string_functions", .label = "Fast String Functions",
+     .tooltip = "The game's text compares on Windows' faster functions.", .default_value = 1},
+    {.section = "fixes", .name = "memory_allocator", .label = "Memory Allocator", .default_value = 1},
     {.section = "fixes", .name = "file_reading", .label = "File Reading", .default_value = 1},
-    {.section = "fixes", .name = "missing_file_cache", .label = "Missing File Cache", .default_value = 1},
     {.section = "fixes", .name = "battle_textures", .label = "Battle Textures", .default_value = 1},
+    {.section = "fixes", .name = "missing_file_cache", .label = "Missing File Cache", .default_value = 1},
     {.section = "fixes", .name = "menu_textures", .label = "Menu Textures", .default_value = 1},
+    {.section = "fixes", .name = "battle_ui_cache", .label = "Battle UI Cache",
+     .tooltip = "Draws the battle unit cards from a cache.", .default_value = 1},
+    {.section = "fixes", .name = "sound_crash_guard", .label = "Sound Crash Guard", .default_value = 1},
+    {.section = "fixes", .name = "texture_guard", .label = "Texture Guard",
+     .tooltip = "Guards against a texture crash.", .default_value = 1},
     {.name = "parallel_sort", .label = "Parallel Sort", .default_value = 1},
-    {.name = "battle_ui_cache", .label = "Battle UI Cache", .tooltip = "Draws the battle unit cards from a cache.",
-     .default_value = 1},
-    {.name = "sound_crash_guard", .label = "Sound Crash Guard", .default_value = 1},
+    {.section = "tuning", .name = "menu_textures_kept", .label = "Menu Textures Kept", .kind = FixValue::COUNT,
+     .default_value = 1024},
     {
         .section = "tuning",
         .name = "culling",
@@ -276,10 +284,11 @@ inline constexpr std::array<FixKey, 20> FIX_KEYS = {{
         .kind = FixValue::CULLING,
         .default_value = 1,
     },
-    {.section = "tuning", .name = "menu_textures_kept", .label = "Menu Textures Kept", .kind = FixValue::COUNT},
+    {.section = "mod", .name = "f8_panel", .label = "F8 Panel", .tooltip = "The fix's own panel on F8.",
+     .default_value = 1},
+    {.section = "mod", .name = "crash_logging", .label = "Crash Logging", .default_value = 1},
     {.section = "mod", .name = "self_update", .label = "Self-Update",
      .tooltip = "Updates the Engine Performance Fix from its Steam Workshop item.", .default_value = 1},
-    {.section = "mod", .name = "crash_logging", .label = "Crash Logging"},
 }};
 
 // heapfix.ini keys never shown: the start window's Waving Flags owns flag_wave (one switch, one owner).
