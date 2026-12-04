@@ -20,7 +20,7 @@ if ($EmbedBase -and $EmbedTree) {
     $baseFolder = Join-Path $EmbedBase "$addon.include\embed"
     $treeFolder = Join-Path $EmbedTree "$addon.include\embed"
     $baseFiles = @(Get-ChildItem -LiteralPath $baseFolder -Filter '*.cso' | Sort-Object Name)
-    $treeFiles = @(Get-ChildItem -LiteralPath $treeFolder -Filter '*.cso' | Where-Object { $_.Name -notlike 'ao_bitmask_gtvb*' } | Sort-Object Name)
+    $treeFiles = @(Get-ChildItem -LiteralPath $treeFolder -Filter '*.cso' | Where-Object { $_.Name -notlike 'ao_bitmask_gtvb*' -and $_.Name -notlike 'ao_bitmask_sky*' } | Sort-Object Name)
     $apart = @(Compare-Object ($baseFiles | ForEach-Object Name) ($treeFiles | ForEach-Object Name))
     foreach ($file in $baseFiles) {
       $other = Join-Path $treeFolder $file.Name
@@ -66,7 +66,7 @@ try {
   # UTF-8 without a BOM (Tee-Object writes UTF-16 in PowerShell 5.1).
   $runLog = Join-Path $testBuild 'last_run.txt'
   [IO.File]::WriteAllText($runLog, '')
-  & (Join-Path $testBuild 'gtvb_unified.exe') $repairRoot $baseCopies 2>&1 | ForEach-Object { "$_"; [IO.File]::AppendAllText($runLog, "$_`r`n") }
+  & (Join-Path $testBuild 'gtvb_unified.exe') $repairRoot $baseCopies (Join-Path $repairRoot 'build\twattila.include\embed') 2>&1 | ForEach-Object { "$_"; [IO.File]::AppendAllText($runLog, "$_`r`n") }
   if ($LASTEXITCODE -ne 0) { $failed++ }
 } finally {
   $ErrorActionPreference = 'Stop'

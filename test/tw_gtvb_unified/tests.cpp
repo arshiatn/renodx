@@ -21,7 +21,11 @@
 //    by 20 bisection steps) on walls, walls under a pitched view, an overhang and flat ground: mean abs <= 0.005, p99
 //    <= 0.02. SK-3 (the GPU): must FAIL SK-2 (the three keep SK-1's identities by construction): +y / -y swapped,
 //    `view` untransposed, the denominator from the sub-arcs' widths. SK-4 (numbers): R - V by V's bucket per scene.
-// tests.exe <tree> <base copies folder>
+// Part 2 is information, not a gate here: the AO's view space meets the game's `view` first in the sky term; the check on a
+// real camera_VS_PS (a C1 dump's) waits for the day1 recapture.
+// Bytes: the test's ao_bitmask / _sky / _gtvb / _gtvb_sky equal the built add-on's embeds (when that folder exists),
+// so every gate here ran on the shipped bytes.
+// tests.exe <tree> <base copies folder> [<the build's twattila.include\embed>]
 #include <windows.h>
 #include <d3d11.h>
 #include <d3dcompiler.h>
@@ -199,7 +203,8 @@ struct Case {
   float parity = 0.f;  // -1 every block
   float directions = 2.f;
   int frames = 8;
-  float view_pitch = 0.f;  // the camera's pitch down in the world (its `view`: Sky Light Through Openings)
+  float view_pitch = 0.f;  // the camera's pitch down and yaw in the world (its `view`: Sky Light Through Openings)
+  float view_yaw = 0.f;
 };
 
 struct Records {
@@ -237,7 +242,7 @@ class Pass {
     ssao[7] = H;
     ssao[8] = 60.f * 3.14159265f / 180.f;
     ssao[9] = 1.f;
-    View(0.f);
+    View(0.f, 0.f);
     buffers_[1] = Constants(ssao.data(), sizeof(ssao));
     const char* vs_source =
         "void main(uint id : SV_VertexID, out float4 p : SV_Position0, out float2 t0 : TEXCOORD0, out float2 t1 : TEXCOORD1) {"
@@ -286,20 +291,24 @@ class Pass {
     }
   }
 
-  // The camera's `view` (column-major, c1-c4): pitched `degrees` down, its columns right, up and forward in the world.
-  void View(float degrees) {
-    const float down = degrees * 3.14159265f / 180.f;
-    const float columns[3][3] = {{1.f, 0.f, 0.f}, {0.f, std::cos(down), std::sin(down)}, {0.f, -std::sin(down), std::cos(down)}};
+  // The camera's `view` (column-major, c1-c4): pitched `pitch` degrees down and turned `yaw` about the world's y, its
+  // columns right, up and forward in the world.
+  void View(float pitch, float yaw) {
+    const float down = pitch * 3.14159265f / 180.f, turn = yaw * 3.14159265f / 180.f;
+    const float columns[3][3] = {{std::cos(turn), 0.f, -std::sin(turn)},
+                                 {std::sin(turn) * std::sin(down), std::cos(down), std::cos(turn) * std::sin(down)},
+                                 {std::sin(turn) * std::cos(down), -std::sin(down), std::cos(turn) * std::cos(down)}};
     for (int column = 0; column < 3; ++column) {
       for (int row = 0; row < 3; ++row) camera_[(1 + column) * 4 + row] = columns[column][row];
     }
     buffers_[0] = Constants(camera_.data(), sizeof(camera_));
-    view_pitch_ = degrees;
+    view_pitch_ = pitch;
+    view_yaw_ = yaw;
   }
 
   // Frame `frame`'s SV_Target0 into `values` (W x H x 2); `records` binds the one pass's UAVs, `sky` the cube at b12.
   void Draw(ID3D11PixelShader* ps, const Case& test, int frame, bool records, std::vector<float>* values, ID3D11Buffer* sky = nullptr) {
-    if (test.view_pitch != view_pitch_) View(test.view_pitch);
+    if (test.view_pitch != view_pitch_ || test.view_yaw != view_yaw_) View(test.view_pitch, test.view_yaw);
     attila::ShaderInjectData injection = {};
     injection.ssao_strength = 1.f;
     injection.ssao_radius = AO_RADIUS;
@@ -419,7 +428,7 @@ class Pass {
   ComPtr<ID3D11RenderTargetView> rtv_;
   std::array<Uav, 3> records_;
   std::array<float, 36 * 4> camera_ = {};
-  float view_pitch_ = 0.f;
+  float view_pitch_ = 0.f, view_yaw_ = 0.f;
   UINT gi_width_ = 0, gi_height_ = 0, slices_ = 0, texels_ = 0;
 };
 
@@ -455,7 +464,7 @@ ComPtr<ID3D11Buffer> SkyCube(const std::array<std::array<float, 3>, 6>& faces) {
 
 int main(int argc, char** argv) {
   if (argc < 3) return 2;
-  const std::filesystem::path tree = argv[1], base = argv[2];
+  const std::filesystem::path tree = argv[1], base = argv[2], embed = (argc > 3) ? argv[3] : "";
   const auto folder = tree / "src/games/twattila";
   char warp_switch[2] = {};
   const bool warp = GetEnvironmentVariableA("RENODX_TW_TEST_WARP", warp_switch, sizeof(warp_switch)) == 1 && warp_switch[0] == '1';
@@ -614,6 +623,18 @@ int main(int argc, char** argv) {
     return 1;
   }
   Check(sky_code != ao_code && gtvb_sky_code != gtvb_code, "3 SK-0 CONTROL the sky builds' bytes differ from today's");
+  if (!embed.empty()) {
+    const std::pair<const char*, const std::vector<uint8_t>*> tested[] = {
+        {"ao_bitmask", &ao_code}, {"ao_bitmask_sky", &sky_code}, {"ao_bitmask_gtvb", &gtvb_code}, {"ao_bitmask_gtvb_sky", &gtvb_sky_code}};
+    int same = 0;
+    for (const auto& [name, code] : tested) {
+      const auto built = ReadAll(embed / (std::string(name) + ".cso"));
+      const bool equal = built.size() == code->size() && std::memcmp(built.data(), code->data(), built.size()) == 0;
+      std::printf("3 bytes %s: the build's %zu B, the test's %zu B, %s\n", name, built.size(), code->size(), equal ? "equal" : "DIFFERENT");
+      same += equal ? 1 : 0;
+    }
+    Check(same == 4, "3 the tested bytes are the build's (ao_bitmask, _sky, _gtvb, _gtvb_sky)");
+  }
   ComPtr<ID3D11PixelShader> sky, gtvb_sky, reference;
   if (FAILED(device->CreatePixelShader(sky_code.data(), sky_code.size(), nullptr, &sky))
       || FAILED(device->CreatePixelShader(gtvb_sky_code.data(), gtvb_sky_code.size(), nullptr, &gtvb_sky))
@@ -627,12 +648,13 @@ int main(int argc, char** argv) {
   const auto game_cube = SkyCube({{{0.30f, 0.33f, 0.38f}, {0.28f, 0.31f, 0.36f}, {0.55f, 0.65f, 0.85f}, {0.12f, 0.10f, 0.08f}, {0.32f, 0.35f, 0.40f},
                                    {0.26f, 0.29f, 0.34f}}});
   std::vector<Case> sky_cases = {
-      {.name = "walls", .ratio = 3.f, .frames = 2},
-      {.name = "walls, view pitched 30", .ratio = 3.f, .frames = 2, .view_pitch = 30.f},
-      {.name = "walls under a roof", .pitch = -1.f, .ratio = 3.f, .frames = 2},
-      {.name = "flat ground 30, exact", .pitch = 30.f, .exact_depth = true, .ratio = 3.f, .frames = 2, .view_pitch = 30.f},
+      {.name = "walls, view 15 down, 25 yaw", .ratio = 3.f, .frames = 2, .view_pitch = 15.f, .view_yaw = 25.f},
+      {.name = "walls, view 30 down, -40 yaw", .ratio = 3.f, .frames = 2, .view_pitch = 30.f, .view_yaw = -40.f},
+      {.name = "walls under a roof, view 10 down, 35 yaw", .pitch = -1.f, .ratio = 3.f, .frames = 2, .view_pitch = 10.f, .view_yaw = 35.f},
+      {.name = "flat ground 30, exact, 20 yaw", .pitch = 30.f, .exact_depth = true, .ratio = 3.f, .frames = 2, .view_pitch = 30.f,
+       .view_yaw = 20.f},
   };
-  if (warp) sky_cases = {{.name = "walls, view pitched 30", .ratio = 3.f, .frames = 1, .view_pitch = 30.f}};
+  if (warp) sky_cases = {{.name = "walls, view 30 down, -40 yaw", .ratio = 3.f, .frames = 1, .view_pitch = 30.f, .view_yaw = -40.f}};
   std::vector<float> sky_values, other;
   for (const auto& test : sky_cases) {
     if (!pass || test.pitch != last_pitch) {
@@ -651,7 +673,10 @@ int main(int argc, char** argv) {
         distance_apart += (std::memcmp(&base_values[at + 1], &sky_values[at + 1], 4) != 0) ? 1 : 0;
       }
       pass->Draw(sky.Get(), test, frame, false, &other, black_cube.Get());
-      const uint64_t black_apart = TexelsApart(base_values, other);
+      uint64_t black_apart = 0;
+      for (size_t at = 0; at < base_values.size(); at += 2) {
+        black_apart += (base_values[at] > 0.f && std::memcmp(&base_values[at], &other[at], 8) != 0) ? 1 : 0;
+      }
       pass->Draw(sky.Get(), test, frame, false, &sky_values, game_cube.Get());
       uint64_t open = 0, open_apart = 0;
       for (size_t at = 0; at < base_values.size(); at += 2) {

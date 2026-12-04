@@ -2282,7 +2282,7 @@ void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchain* swap
       twattila::ao_pass::Update(shader_injection.ssao_mode >= 1.f && shader_injection.rt_ambient_alone == 0.f,
                                 shader_injection.ssao_temporal != 0.f,
                                 shader_injection.ssao_scale, shader_injection.ssao_denoise != 0.f,
-                                ATTILA64 && shader_injection.ssao_sky != 0.f);
+                                shader_injection.ssao_sky != 0.f);
   if constexpr (ATTILA64) {
     // The game's ELF image, mapped by the loader's game thread before the first frame (the probe and test devices never
     // present): its build id and code ranges for the map trace's callers, read inside its first page only.

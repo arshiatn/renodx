@@ -191,7 +191,8 @@ constexpr auto OnAmbientOcclusionDraw = []<typename T, typename Context>(
       return own->shader;
     };
     // Sky Light Through Openings with a copy of the ambient cube from this frame's sun draws or the last's (the AO
-    // draws before them); else today's build.
+    // draws before them); else today's build. At any view's AO draw, not only the main view's (sec. 3.14.4): the cube is
+    // in world space and each view brings its own `view`.
     const bool sky =
         runtime.sky && !draw.sky.empty() && objects.sky_lighting && runtime.frame - runtime.sky_frame <= 1u;
     const ComPtr<ID3D11PixelShader> bitmask = own_shader(sky ? draw.sky : draw.bitmask);
@@ -400,9 +401,10 @@ constexpr auto OnAmbientOcclusionDraw = []<typename T, typename Context>(
   }
 };
 
-// A sun draw (light_bounce::SunDraw): with Sky Light Through Openings, the frame's first standard one of the main view
+// A standard sun draw (light_bounce::SunDraw): with Sky Light Through Openings, the frame's first of the main view
 // copies its lighting_VS_PS (the ambient cube at c2-c7) for the next frame's AO draws (sec. 3.14.4, D5: the AO draws
-// before the sun draws; the cube changes slowly).
+// before the sun draws; the cube changes slowly). Registered for as long as the add-on is installed, not only while the
+// row is on (sec. 3.14.4's wording): off, a lock and a bool a draw.
 constexpr auto OnSunDraw = []<typename T, typename Context>(
                                Context& command) -> renodx::utils::command_action::CallbackResult<Context> {
   using Arguments = typename Context::ArgumentType;
@@ -410,13 +412,12 @@ constexpr auto OnSunDraw = []<typename T, typename Context>(
                 && !std::is_same_v<Arguments, renodx::utils::command_action::DrawIndexedArguments>) {
     return {};
   } else {
-    auto* native = internal::NativeContext(command.cmd_list);
-    if (native == nullptr) return {};
     auto& runtime = internal::runtime;
     const std::unique_lock lock(runtime.mutex);
+    if (!runtime.sky || runtime.sky_frame == runtime.frame) return {};
+    auto* native = internal::NativeContext(command.cmd_list);
+    if (native == nullptr || !frame_history::MainViewport(native)) return {};
     const auto& sun_draw = command.template GetCallbackData<T>();
-    if (!runtime.sky || !sun_draw.standard || runtime.sky_frame == runtime.frame) return {};
-    if (!frame_history::MainViewport(native)) return {};
     // On the AO's device (its objects are made at its draw).
     ComPtr<ID3D11Device> device;
     native->GetDevice(device.GetAddressOf());
@@ -449,7 +450,9 @@ inline float Update(bool bitmask, bool temporal, float scale, bool denoise, bool
   internal::runtime.denoise = bitmask && denoise;
   internal::runtime.sky = bitmask && sky;
   // Off: no copy kept.
-  if (!internal::runtime.sky) internal::runtime.objects.sky_lighting.Reset();
+  if (!internal::runtime.sky) {
+    internal::runtime.objects.sky_lighting.Reset();
+  }
   // Off: its memory and its depth levels' back (made again with its next pass).
   if (!bitmask && internal::runtime.objects.device) {
     internal::runtime.objects = {};
