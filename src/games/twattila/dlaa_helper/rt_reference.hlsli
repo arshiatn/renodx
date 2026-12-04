@@ -253,8 +253,8 @@ float3 RefOffset(float3 position, float3 normal) {
   return select(abs(position) < (1.f / 32.f), position + (1.f / 65536.f) * normal, stepped);
 }
 
-// 128 m: 4 ulps of it (6.1e-5 m) clear the self-intersection-avoidance sample's RTX bound for the harness's 120 m ground
-// (c0 |v0| + c1 x extent: 3.6e-6 + 4.3e-5 m).
+// 128 m: 4 ulps of it (6.1e-5 m) clear the self-intersection-avoidance sample's RTX bound for the harness's 120 m
+// ground (c0 |v0| + c1 x extent: 3.6e-6 + 4.3e-5 m).
 static const float REF_ERROR_SCALE = 128.f;
 
 // A start's step off a surface at `position`: src: NVIDIA, "Solving Self-Intersection Artifacts in DirectX Raytracing"
@@ -265,9 +265,9 @@ float RefErrorStep(float3 position) {
   return max(max(abs(position.x), max(abs(position.y), abs(position.z))), REF_ERROR_SCALE) * (4.f / 8388608.f);
 }
 
-// Where a path's next ray starts from a surface it met (REF_PATHS): RefErrorStep off it along `normal` (the side the ray
-// leaves), then back along the `incoming` ray by half that step as rt_path's LeavingOrigin (rt_scene.hlsli, R-593: the
-// in-tree precedent; its comment has the junction case). W&B's offset_ray (Ray Tracing Gems ch. 6; Falcor's
+// Where a path's next ray starts from a surface it met (REF_PATHS): RefErrorStep off it along `normal` (the side the
+// ray leaves), then back along the `incoming` ray by half that step as rt_path's LeavingOrigin (rt_scene.hlsli, R-593:
+// the in-tree precedent; its comment has the junction case). W&B's offset_ray (Ray Tracing Gems ch. 6; Falcor's
 // computeRayOrigin is the same code; RefOffset here) steps 1 / 65536 m (1.5e-5 m) off a coordinate near 0, inside a
 // large triangle's intersection error (4.7e-5 m for the harness's 120 m ground), and its back step is half that.
 // R-759's J1 census (gc_1204 12-04, 8.5e9 samples, box furnace at 4K): with W&B's step and the back step, the room's
