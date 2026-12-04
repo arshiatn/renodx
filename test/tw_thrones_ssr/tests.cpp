@@ -17,7 +17,9 @@
 //    its viewport the view's, b12 (0.5, 0.5, 0.5, 0.5): its targets in the viewport bit for bit A's.
 //    B's gate is WARP at 4K (RENODX_TW_TEST_WARP=1; ATN's one rule, extended to B 12-04): on the 5090 its display-size
 //    sampling gives other bits (3.59M of 7.78M pixels at g_buffers_scale 1, WARP 0), so there B's count is information and
-//    the gate a smoke bar: every value of the 50% targets finite where 100%'s is.
+//    the gate a smoke bar: every written value of the 50% targets finite where 100%'s is, and the same pixels drawn
+//    (none discarded at one scale alone). CONTROL (GPU): 50% with the stencil t8 unbound (every pixel discarded) is
+//    caught.
 // C. CONTROL: the game's shader the same at 50% differs from A.
 // D. CONTROL: SSR Quality 2 at 100% differs from A (the row reaches the march).
 // The game's MSAA (5724C43A, 1469E169, 42F48C08, 97F6C9FC: the G-buffer, light buffer and stencil multisampled, every sample
@@ -189,9 +191,6 @@ struct Targets {
   std::vector<float> o0, o1;
 };
 
-// One draw of `shader` (a full-screen triangle) into two RGBA float targets of `width` x `height`, its viewport the
-// top-left `view_width` x `view_height`; `textures` t0-t9, b0-b2 the camera / lighting / parameters, b12 `render_scale` or none,
-// b13 the add-on's settings, t46 `specular_occlusion` or none, t47 `reflection` and b10 `reflection_flags` or none.
 // The process's peak private bytes (its commit) in GB.
 static double PeakPrivateGb() {
   PROCESS_MEMORY_COUNTERS_EX counters = {.cb = sizeof(counters)};
@@ -199,6 +198,9 @@ static double PeakPrivateGb() {
   return double(counters.PeakPagefileUsage) / double(1ull << 30);
 }
 
+// One draw of `shader` (a full-screen triangle) into two RGBA float targets of `width` x `height`, its viewport the
+// top-left `view_width` x `view_height`; `textures` t0-t9, b0-b2 the camera / lighting / parameters, b12 `render_scale` or none,
+// b13 the add-on's settings, t46 `specular_occlusion` or none, t47 `reflection` and b10 `reflection_flags` or none.
 static Targets Draw(ID3D11PixelShader* shader, UINT width, UINT height, UINT view_width, UINT view_height,
                     const std::array<ID3D11ShaderResourceView*, 10>& textures, const std::array<ID3D11Buffer*, 3>& buffers,
                     ID3D11Buffer* render_scale, ID3D11Buffer* settings, ID3D11ShaderResourceView* specular_occlusion = nullptr,
@@ -566,6 +568,9 @@ int main(int argc, char** argv) {
     return std::array<ID3D11ShaderResourceView*, 10>{environment.Get(), shared_terrain.Get(), shared_ssao.Get(), view[0].Get(), view[1].Get(),
                                                      view[2].Get(), view[3].Get(), view[4].Get(), view[5].Get(), shared_jitter.Get()};
   };
+  // B's rows on the GPU, and those passed on the smoke bar alone (B's pixels apart).
+  int b_rows = 0;
+  int smoke_only = 0;
   for (const Pair& pair : PAIRS) {
     std::printf("  memory before %s: peak private bytes %.2f GB\n", pair.name, PeakPrivateGb());
     if (pair.multisampled && !ms_100[0]) {
@@ -624,14 +629,35 @@ int main(int argc, char** argv) {
       if (warp) {
         CHECK(b == 0, "%s: 50%% not 100%%'s", pair.name);
       } else {
+        // The written components (o0 xyz, o1 xy) not finite at 50% where 100%'s are; the pixels drawn (o1.x not the clear)
+        // at one scale alone: a discard missed or added.
         UINT not_finite = 0;
-        for (const auto& [at_50_values, at_100_values] : {std::pair{&ours_50.o0, &ours_100.o0}, std::pair{&ours_50.o1, &ours_100.o1}}) {
-          for (size_t i = 0; i < at_50_values->size(); ++i) {
-            not_finite += (!std::isfinite((*at_50_values)[i]) && std::isfinite((*at_100_values)[i])) ? 1u : 0u;
+        for (size_t pixel = 0; pixel < ours_100.o0.size() / 4; ++pixel) {
+          for (size_t c = 0; c < 3; ++c) {
+            const size_t i = pixel * 4 + c;
+            not_finite += (!std::isfinite(ours_50.o0[i]) && std::isfinite(ours_100.o0[i])) ? 1u : 0u;
+            not_finite += (c < 2 && !std::isfinite(ours_50.o1[i]) && std::isfinite(ours_100.o1[i])) ? 1u : 0u;
           }
         }
-        std::printf("  B on the GPU: %u pixels differ (information; the byte gate is WARP), %u values not finite\n", b, not_finite);
+        const auto discards_apart = [&](const Targets& at_50_targets) {
+          UINT count = 0;
+          for (size_t pixel = 0; pixel < ours_100.o1.size() / 4; ++pixel) {
+            count += ((at_50_targets.o1[pixel * 4] == SENTINEL) != (ours_100.o1[pixel * 4] == SENTINEL)) ? 1u : 0u;
+          }
+          return count;
+        };
+        const UINT discards = discards_apart(ours_50);
+        auto unstenciled = bindings(at_50);
+        unstenciled[8] = nullptr;
+        const UINT control_discards = discards_apart(Draw(replacement.Get(), view_w * 2, view_h * 2, view_w, view_h, unstenciled,
+                                                          buffers_50, render_scale.Get(), settings.Get()));
+        std::printf("  B on the GPU: %u pixels differ (information; the byte gate is WARP), %u values not finite, %u pixels "
+                    "drawn at one scale alone; CONTROL t8 unbound: %u\n", b, not_finite, discards, control_discards);
         CHECK(not_finite == 0, "%s: 50%% not finite where 100%% is (GPU smoke)", pair.name);
+        CHECK(discards == 0, "%s: 50%% draws other pixels than 100%% (GPU smoke)", pair.name);
+        CHECK(control_discards > 0, "%s: CONTROL t8 unbound at 50%% draws 100%%'s pixels", pair.name);
+        b_rows += 1;
+        smoke_only += (b != 0 && not_finite == 0 && discards == 0) ? 1 : 0;
       }
       CHECK(c > 0, "%s: control C does not fail", pair.name);
       if (!pair.occlusion) continue;
@@ -837,6 +863,11 @@ int main(int argc, char** argv) {
     }
   }
   std::printf("peak private bytes %.2f GB\n", PeakPrivateGb());
-  std::printf("%s (%s)\n", failures == 0 ? "PASS" : "FAIL", warp ? "WARP: B's byte gate" : "GPU: B a smoke bar; its byte gate is WARP");
+  if (warp) {
+    std::printf("%s (WARP: B's byte gate)\n", failures == 0 ? "PASS" : "FAIL");
+  } else {
+    std::printf("%s (GPU: B a smoke bar, %d of %d rows passed on it alone; its byte gate is WARP)\n", failures == 0 ? "PASS" : "FAIL",
+                smoke_only, b_rows);
+  }
   return failures == 0 ? 0 : 1;
 }
