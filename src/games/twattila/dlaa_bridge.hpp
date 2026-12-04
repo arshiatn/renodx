@@ -1463,9 +1463,12 @@ inline bool TraceReflections(ID3D11DeviceContext* context, const ReflectRequest&
   });
   constexpr uint32_t RAW_REFLECTIONS = RT_REFLECTIONS | RT_REFLECTIONS_RAW;
   bridge.hit_distance_written = traced && (request.flags & RAW_REFLECTIONS) == RAW_REFLECTIONS && bridge.rr_hit_distance.texture;
-  // The helper writes the hit distance on every RAW request, Specular Occlusion alone included (rt_d3d12.hpp PATH_RAW):
-  // the fill is gone then (D-17 G3; P1's G3 mutant removes this line).
-  if (traced && (request.flags & RT_REFLECTIONS_RAW) != 0u) bridge.hit_distance_filled = false;
+  // The helper writes the hit distance on every RAW request, Specular Occlusion alone included (rt_d3d12.hpp PATH_RAW),
+  // also one whose answer did not come (`traced` false after the request went): the fill is gone then (D-17 G3; P1's
+  // G3 mutant removes this block).
+  if ((request.flags & RT_REFLECTIONS_RAW) != 0u) {
+    bridge.hit_distance_filled = false;
+  }
   return traced;
 }
 
@@ -1500,8 +1503,8 @@ inline bool Evaluate(ID3D11DeviceContext* context, UINT input_width, UINT input_
   // D-17 F1: Ray Reconstruction without this frame's reflections gets "infinitely far" (the RT path's own value where
   // no ray met anything), cleared on the game's context after the helper's last reads, before the request's signal
   // (the helper's RR waits for it), only when the texture does not already hold it.
-  const bool fill = ray_reconstruction != nullptr && bridge.guides && bridge.hit_distance_fill
-                    && !bridge.hit_distance_written && bridge.rr_hit_distance.uav;
+  const bool fill = ray_reconstruction != nullptr && bridge.hit_distance_fill && !bridge.hit_distance_written
+                    && bridge.rr_hit_distance.uav;
   if (fill && !bridge.hit_distance_filled) {
     BeforeSharedWrites(context);
     constexpr std::array<float, 4> SKY = {RR_SKY_HIT_DISTANCE, RR_SKY_HIT_DISTANCE, RR_SKY_HIT_DISTANCE,

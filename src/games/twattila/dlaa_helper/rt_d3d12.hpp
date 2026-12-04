@@ -2431,20 +2431,20 @@ class RtScene12 {
     // does not draw, or a failed bake, keeps its recorded bake.
     std::unordered_map<const uint8_t*, std::vector<std::byte>> rebaked;  // by chunk: its bake's bytes (MicromapBytes)
     std::string rebake_report;
+    // A recorded buffer's `bytes` at `offset` (nullptr: not recorded there).
+    const auto buffer_part = [&](const char* name, uint64_t offset, uint64_t bytes) -> const uint8_t* {
+      const auto found = resources.find(name);
+      recording::BufferHeader part = {};
+      if (found == resources.end() || found->second.size() < sizeof(part)) return nullptr;
+      std::memcpy(&part, found->second.data(), sizeof(part));
+      if (offset < part.offset || offset - part.offset + bytes > found->second.size() - sizeof(part)) return nullptr;
+      return found->second.data() + sizeof(part) + (offset - part.offset);
+    };
 #if defined(RENODX_OMM_SDK)
     if (rebake.block != nullptr && list != nullptr && why->empty()) {
       const auto started = std::chrono::steady_clock::now();
       if (rebake.grass_level >= 0) grass_micromap_level_ = rebake.grass_level;
       if (rebake.leaf_level >= 0) leaf_micromap_level_ = rebake.leaf_level;
-      // A recorded buffer's `bytes` at `offset` (nullptr: not recorded there).
-      const auto buffer_part = [&](const char* name, uint64_t offset, uint64_t bytes) -> const uint8_t* {
-        const auto found = resources.find(name);
-        recording::BufferHeader part = {};
-        if (found == resources.end() || found->second.size() < sizeof(part)) return nullptr;
-        std::memcpy(&part, found->second.data(), sizeof(part));
-        if (offset < part.offset || offset - part.offset + bytes > found->second.size() - sizeof(part)) return nullptr;
-        return found->second.data() + sizeof(part) + (offset - part.offset);
-      };
       // Each atlas slice's mask (its first mip) in the first request's bytes.
       constexpr uint64_t MASK_BYTES = uint64_t{dlaa_bridge::RT_ATLAS_SIZE} * dlaa_bridge::RT_ATLAS_SIZE;
       std::vector<const uint8_t*> masks;
@@ -2705,6 +2705,13 @@ class RtScene12 {
               .first_instance = record.first_instance, .placed = (record.flags & MESH_PLACED) != 0, .moved = (record.flags & MESH_MOVED) != 0};
       mesh.transforms.resize(record.transforms);
       std::memcpy(mesh.transforms.data(), chunk.data() + sizeof(record), transforms_bytes);
+      // TRACE_SHEETS from its record's RECORD_THIN (its slice | flags << 16, the third word): a played static sheet is
+      // rebuilt here, never seen in Record's table (khc2_1204 SHOULD 1; a new recorded field would refuse old files).
+      if (const uint8_t* entry = buffer_part("records", uint64_t{record.record} * 16, 16); entry != nullptr) {
+        uint32_t slice_flags = 0;
+        std::memcpy(&slice_flags, entry + 8, sizeof(slice_flags));
+        sheets_met_ = sheets_met_ || ((slice_flags >> 16) & RECORD_THIN) != 0;
+      }
       ComPtr<ID3D12Resource> vertices = Buffer(vertices_bytes, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_GENERIC_READ);
       uint8_t* mapped = nullptr;
       if (!vertices || FAILED(vertices->Map(0, nullptr, reinterpret_cast<void**>(&mapped)))) {
@@ -5215,8 +5222,8 @@ class RtScene12 {
         list->Dispatch((nrd_width + 7) / 8, (nrd_height + 7) / 8, 1);
         list->ResourceBarrier(1, &uav_barrier);
         Mark(list, L"NRD REBLUR");
-        // Its default hitDistanceParameters (NRDSettings.h: 3, 0.1, 20) must equal rt_scene.hlsli's
-        // REBLUR_HIT_DISTANCE_PARAMETERS (D-25 S3c).
+        // Its default hitDistanceParameters (NRDSettings.h: 3, 0.1, 20) must equal the front's (rt_nrd_front.hlsl
+        // HIT_DISTANCE_PARAMETERS; rt_scene.hlsli REBLUR_HIT_DISTANCE_PARAMETERS after D-25 S1a).
         const nrd::ReblurSettings reblur = {};
         nrd_light_ran = nrd_signal->denoiser->Run(list, static_cast<UINT>(slot_index), shared.rt_view_projection, frame, nrd_width, nrd_height, &reblur);
         if (nrd_light_ran) {
@@ -7528,10 +7535,11 @@ class RtScene12 {
       if (restored) made->Restore(recorded->kept);
       // Its first frame here continues the recorded history or restarts it (Nrd12::Run's rule; R-714's check).
       const uint32_t last = recorded->kept.last_frame;
-      const std::string taken = std::format("taken (its last frame {}, this one {}: {})", last, frame,
-                                            (frame == last + 1 || frame == last) ? "continues" : "RESTARTS");
-      slow_report_ += std::format("{}[TW player] {}: the recording's history {}.", slow_report_.empty() ? "" : "\n",
-                                  name, restored ? taken : "NOT taken: " + why);
+      slow_report_ += std::format(
+          "{}[TW player] {}: the recording's history {}.", slow_report_.empty() ? "" : "\n", name,
+          restored ? std::format("taken (its last frame {}, this one {}: {})", last, frame,
+                                 (frame == last + 1 || frame == last) ? "continues" : "RESTARTS")
+                   : "NOT taken: " + why);
       recorded.reset();
     }
 #endif
@@ -8563,14 +8571,13 @@ class RtScene12 {
       const auto sun_alone = [](uint32_t record_flags, uint32_t capture_flags) {
         return (record_flags & RECORD_SMOKE) != 0 || (capture_flags & dlaa_bridge::RT_SUN_ONLY) != 0;
       };
-      const auto sun_alone_unit = [&](uint32_t index) {
-        const dlaa_bridge::RtCapture& capture = shared.rt_captures[index];
-        return (capture.flags & dlaa_bridge::RT_DYNAMIC) != 0 && placements[index].record != UINT32_MAX
-               && sun_alone(RecordFlags(capture, placements[index].masked, version), capture.flags);
-      };
       std::vector<uint32_t> capture_order(capture_count);
       std::iota(capture_order.begin(), capture_order.end(), 0u);
-      std::ranges::stable_partition(capture_order, [&](uint32_t index) { return !sun_alone_unit(index); });
+      std::ranges::stable_partition(capture_order, [&](uint32_t index) {
+        const dlaa_bridge::RtCapture& capture = shared.rt_captures[index];
+        return (capture.flags & dlaa_bridge::RT_DYNAMIC) == 0 || placements[index].record == UINT32_MAX
+               || !sun_alone(RecordFlags(capture, placements[index].masked, version), capture.flags);
+      });
       uint32_t unit_record = STATIC_RECORDS + static_cast<uint32_t>(slot_index) * dlaa_bridge::RT_CAPTURES;
       for (const uint32_t index : capture_order) {
         Placement& placement = placements[index];
@@ -10436,7 +10443,9 @@ class RtScene12 {
     Stamp(list, slot_index * STAMPS + 9);
     Resolve(list, slot_index);
     HRESULT closed = list->Close();
-    if (test_bad_list_) closed = E_INVALIDARG;
+    if (test_bad_list_) {
+      closed = E_INVALIDARG;
+    }
     if (FAILED(closed)) {
       request_failed_ = true;
       status_ = std::format("Ray tracing: a request failed (0x{:08X})", static_cast<uint32_t>(closed));
