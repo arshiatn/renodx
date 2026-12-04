@@ -1037,6 +1037,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
       proxy_generation->FreeResources();
     }
   };
+  std::string generation_refusal;
   const auto open_generation = [&] {
     using namespace twattila::dlaa_bridge;
     const auto started = std::chrono::steady_clock::now();
@@ -1089,7 +1090,11 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
       if (!generation_open) {
         // Sticky inside FSR's or XeSS's object, not a new device refused for a while after GPU resets; Streamline's is its own.
         generation_refused[backend] = backend != FG_BACKEND_DLSS && proxy_generation->Failed();
-        ReShadeLogMessage(nullptr, 0, generation_status());
+        // A refused device is asked again each second: its refusal is said once.
+        if (generation_refusal != generation_status()) {
+          generation_refusal = generation_status();
+          ReShadeLogMessage(nullptr, 0, generation_status());
+        }
       }
     }
     // The other's textures of the last set let go.
@@ -1461,14 +1466,20 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     // A GPU reset removed frame generation's device: a new one on this set (until then requests pass without it).
     if (generation_open && generation_lost()) open_generation();
     const auto now = std::chrono::steady_clock::now();
-    // A device refused while another's removed one is held (frame generation's: MakeOwnDevice): asked again each second,
-    // a next set may not come (until then requests pass without them).
+    // A device refused while another's removed one is held (MakeOwnDevice): asked again each second, a next set may not
+    // come (until then requests pass without them). Frame generation's unless its backend gave up on this GPU or
+    // driver.
     if (now - refused_tried > std::chrono::seconds(1)) {
       refused_tried = now;
       if (other_upscaler()) {
         upscaler_tried = upscaler_tried && upscaler_open;
       } else if (shared->ray_reconstruction != 0 && !reconstruction_open && !reconstruction_idle) {
         open_reconstruction();
+      }
+      if (version >= 5 && shared->fg_frame != 0 && !generation_open
+          && !(generation_backend == twattila::dlaa_bridge::FG_BACKEND_DLSS ? generation->Failed()
+                                                                             : proxy_generation->Failed())) {
+        open_generation();
       }
     }
     // Both let go after IDLE_RELEASE (a later battle, an alt-tab) and asked for again by this request (the Ray Reconstruction
