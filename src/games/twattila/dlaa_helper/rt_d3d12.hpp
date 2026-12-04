@@ -7835,13 +7835,20 @@ class RtScene12 {
     }
   }
 
+  // A profile part's CPU start (RT_PROFILE: the record's parts, each from its mark to the next), also inside a pass.
+  void CpuMark(const wchar_t* part) {
+    if (profiling_) {
+      QueryPerformanceCounter(&cpu_marks_.emplace_back(part, LARGE_INTEGER{}).second);
+    }
+  }
+
   // A pass's name among the list's DRED breadcrumbs, kept with its slot (LostReport: DRED leaves markers unnamed).
   void Mark(ID3D12GraphicsCommandList* list, const wchar_t* pass) {
 #if defined(RENODX_RECORDER)
     ServeMark(list, pass);
 #endif
     if (!details_) return;
-    if (profiling_) QueryPerformanceCounter(&cpu_marks_.emplace_back(pass, LARGE_INTEGER{}).second);
+    CpuMark(pass);
     list->SetMarker(0, pass, static_cast<UINT>((std::wcslen(pass) + 1) * sizeof(wchar_t)));
     for (Slot& slot : slots_) {
       if (slot.list.Get() == list) slot.marks.push_back(pass);
@@ -9544,6 +9551,9 @@ class RtScene12 {
       const auto back = Transition(slot->sizes.Get(), D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
       list->ResourceBarrier(1, &back);
     }
+    // R-681 / R-682's sizes (GC: `clusters` 0.65-0.91 ms a trace held them): the CPU's instance descs, then the BLAS
+    // table and the place jobs, parts of their own in the profile only.
+    CpuMark(L"instance descs");
     // What the frame drew.
     const uint32_t drawn_count = std::min(shared.rt_drawn_count, dlaa_bridge::RT_DRAWN);
     for (uint32_t index = 0; index < drawn_count; ++index) {
@@ -9611,6 +9621,7 @@ class RtScene12 {
       // The records' BLAS addresses (bit 0: drawn moving now, bit 1: grass, bit 2: drawn this frame: from the drawn list
       // when it holds the placed meshes (RT_DRAWN_PLACED) and is not full, else every one; bit 3: all its instances in this
       // request's placements), then the jobs.
+      CpuMark(L"BLAS table");
       auto* record_blas = reinterpret_cast<uint64_t*>(slot->jobs_data);
       std::fill_n(record_blas, STATIC_RECORDS, uint64_t{0});
       const bool drawn_known = (shared.rt_flags & dlaa_bridge::RT_DRAWN_PLACED) != 0 && drawn_count < dlaa_bridge::RT_DRAWN;
@@ -9620,6 +9631,7 @@ class RtScene12 {
                                      | (mesh.solid_cut_out ? 32u : 0u);
         }
       }
+      CpuMark(L"place jobs");
       uint32_t job_count = 0;
       const auto place = [&](const dlaa_bridge::RtPlacement& draw) {
         const auto found = meshes_.find(draw.key);
