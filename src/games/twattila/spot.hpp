@@ -43,8 +43,8 @@ constexpr uint64_t POLL_PRESENTS = 60;
 // The game saves its bookmark on the same press, maybe a frame before this add-on sees it.
 constexpr auto BOOKMARK_SLACK = std::chrono::seconds(2);
 // The camera between the press and the end: still within the restore's tolerance.
-constexpr float STILL_METRES = 0.005f;
-constexpr float STILL_DEGREES = 0.02f;
+constexpr float STILL_METRES = 0.0050002034f;
+constexpr float STILL_DEGREES = 0.019999456f;
 constexpr const wchar_t* SPOT_MARKER = L"renodx_spot_now";
 constexpr const wchar_t* RECORD_MARKER = L"renodx_record_now";
 constexpr const char* IDLE_TEXT = "Pause, then Shift+F9 saves this view.";
