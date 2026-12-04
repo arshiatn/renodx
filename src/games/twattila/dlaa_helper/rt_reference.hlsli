@@ -168,6 +168,7 @@ uint RefBreak() {
 static const float REF_PI = 3.14159265f;
 static const uint REF_MAX_VERTICES = 32u;  // a path's vertex cap (its paths cut there are counted)
 static const uint REF_ROULETTE_FROM = 3u;  // Russian roulette after this many vertices
+static const float REF_SELF_HIT = 0.01f;     // REF_PATHS RefNearest: a back face nearer is the path's own corner (R-759)
 static const uint REF_MAX_CANDIDATES = 4096u;  // a visibility loop's candidates at most (past it counted, and blocked)
 
 // A number in [0, 1) of a texel, a sample (its index over the whole reference: group and place in it), a dimension and the
@@ -364,6 +365,15 @@ bool RefNearest(float3 origin, float3 direction, float range, uint instances, ou
   ray.TMin = 0.f;
   ray.TMax = range;
   SCENE_QUERY(RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES) query;
+#if defined(REF_PATHS)
+  // ours (R-759, gc_1204 12-04): a solid's back face met within REF_SELF_HIT of the origin is the path's own corner, not
+  // an inside: the ray is traced once more from just past it (TMin 256 ulps of that distance past it, W&B's step size).
+  // Why: RefLeavingOrigin's back step (rt_path's LeavingOrigin) left J1 23 such hits of 8.5e9 samples (K4, from 4,713:
+  // a start whose back step along a grazing incoming ray stays within the ray equation's error of the next wall). No
+  // published spawn covers it (W&B's offset_ray, Falcor's computeRayOrigin and pbrt-v4's SpawnRay step along the
+  // surface's own normal only). One retry only: a second back face is a real inside, counted.
+  for (uint retry = 0u; retry < 2u; ++retry) {
+#endif
   query.TraceRayInline(scene, RAY_FLAG_NONE, instances, ray);
   uint candidates = 0u;
   while (query.Proceed()) {
@@ -383,6 +393,14 @@ bool RefNearest(float3 origin, float3 direction, float range, uint instances, ou
 #endif
     if (CANDIDATE_PASSES(query)) query.CommitNonOpaqueTriangleHit();
   }
+#if defined(REF_PATHS)
+    if (retry > 0u || query.CommittedStatus() != COMMITTED_TRIANGLE_HIT || query.CommittedTriangleFrontFace() || query.CommittedRayT() >= REF_SELF_HIT
+        || ((records[query.CommittedInstanceID() + query.CommittedGeometryIndex()].z >> 16) & (RECORD_MASKED | RECORD_THIN)) != 0u) {
+      break;
+    }
+    ray.TMin = asfloat(asuint(query.CommittedRayT()) + 256u);
+  }
+#endif
   hit_distance = 0.f;
   record_index = 0u;
   hit_normal = 0.f;
