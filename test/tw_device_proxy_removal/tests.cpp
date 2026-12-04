@@ -6,6 +6,7 @@
 //   resize  - ResizeBuffers (a resize pending). Control: a live device whose ResizeBuffers fails (a back buffer held)
 //             keeps the old answer (a warning, the resize again next present).
 //   test    - Present TEST (pending after a reset, flags ALLOW_TEARING). Control: a live TEST and tearing present pass.
+//             Without tearing support the proxy's present flags are 0 and it never TESTs: this mode exits 3 (not run).
 //   present - Present (flags 0: no TEST). Control: a live present passes.
 // Then in every mode:
 // 1. The removal: one error line naming the site, the proxy stops (off, no retries, teardown pending).
@@ -246,12 +247,21 @@ static int Run(const std::string& mode) {
   CHECK(SUCCEEDED(D3D11On12CreateDevice(device12.Get(), D3D11_CREATE_DEVICE_SINGLETHREADED, nullptr, 0, queues, 1, 0,
                                         &device11, &context11, nullptr)));
 
-  // The proxy's swap chain as GetDeviceProxy makes it where tearing is supported (flip discard, the target format, the
-  // tearing flag), on the D3D12 queue: D3D11On12 devices make no swap chains.
+  // The proxy's swap chain as GetDeviceProxy makes it (flip discard, the target format, the tearing flag where tearing is
+  // supported), on the D3D12 queue: D3D11On12 devices make no swap chains.
   ComPtr<IDXGIFactory5> factory5;
   BOOL tearing = FALSE;
   CHECK(SUCCEEDED(factory.As(&factory5)));
-  CHECK(SUCCEEDED(factory5->CheckFeatureSupport(DXGI_FEATURE_PRESENT_ALLOW_TEARING, &tearing, sizeof(tearing))) && tearing != FALSE);
+  // RENODX_TW_TEST_NO_TEARING=1: as a PC without it (that path's proof on one with it).
+  if (FAILED(factory5->CheckFeatureSupport(DXGI_FEATURE_PRESENT_ALLOW_TEARING, &tearing, sizeof(tearing)))
+      || GetEnvironmentVariableA("RENODX_TW_TEST_NO_TEARING", nullptr, 0) != 0) {
+    tearing = FALSE;
+  }
+  std::printf("tearing support: %s\n", tearing != FALSE ? "yes" : "no (the proxy's swap chain and presents without the tearing flag)");
+  if (mode == "test" && tearing == FALSE) {
+    std::printf("test: without tearing support the proxy never runs its Present TEST\n");
+    return 3;
+  }
   const DXGI_SWAP_CHAIN_DESC1 chain_desc = {
       .Width = mock::SIZE,
       .Height = mock::SIZE,
@@ -261,7 +271,7 @@ static int Run(const std::string& mode) {
       .BufferCount = 2,
       .Scaling = DXGI_SCALING_STRETCH,
       .SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD,
-      .Flags = DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING,
+      .Flags = (tearing != FALSE) ? static_cast<UINT>(DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING) : 0u,
   };
   ComPtr<IDXGISwapChain1> chain;
   CHECK(SUCCEEDED(factory->CreateSwapChainForHwnd(queue12.Get(), window, &chain_desc, nullptr, nullptr, &chain)));
@@ -289,6 +299,7 @@ static int Run(const std::string& mode) {
   proxy::proxy_device = device11.Get();
   proxy::proxy_device_context = context11.Get();
   proxy::proxy_swap_chain = chain.Detach();
+  proxy::proxy_present_flags = (tearing != FALSE) ? DXGI_PRESENT_ALLOW_TEARING : 0u;
   proxy::proxy_device_reshade = &proxy_reshade;
   const auto make_proxy_resources = [] {
     proxy::proxy_device_resource = {mock::PROXY_RESOURCE};
@@ -396,6 +407,14 @@ static int Run(const std::string& mode) {
   proxy::proxy_device = nullptr;
   proxy::proxy_device_reshade = nullptr;
   DestroyWindow(window);
+  // The removed WARP device's queue and the D3D11On12 device over it are left to the process's end, never released: WARP
+  // destroying a removed device's queue does not wait for its swap chain's colour-convert tasks, which then read freed
+  // memory (2 crash dumps, x86 and amd64, 12-04: the main thread in UMCommandQueue::~UMCommandQueue, a worker in
+  // d3d10warp!Task_ColorConvert; 1 of 30 runs of the base too). Ours, a test-only workaround: the add-on never removes a device.
+  context11.Detach();
+  device11.Detach();
+  queue12.Detach();
+  device12.Detach();
   return 0;
 }
 
@@ -403,7 +422,7 @@ int main(int argc, char** argv) {
   std::setvbuf(stdout, nullptr, _IONBF, 0);  // a crash keeps every line printed before it (R-670)
   try {
     const int result = Run(argc > 1 ? argv[1] : "");
-    std::printf(result == 0 ? "PASS\n" : "FAILED\n");
+    std::printf(result == 0 ? "PASS\n" : (result == 3 ? "NOT RUN\n" : "FAILED\n"));
     return result;
   } catch (const std::exception& error) {
     std::printf("FAIL: %s\n", error.what());
