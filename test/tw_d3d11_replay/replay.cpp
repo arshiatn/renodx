@@ -7,7 +7,8 @@
 //   replay.exe --exact <frame> [--race-map <csos>] [--out <dir>] [--against <dir>] [--skip <event>[,<event>]]
 //              [--only <event>[,<event>]] [--warp]   (--only: these events alone, the others "not asked"; a name that
 //              is no event's exits 2, one the frame lacks is printed)
-//     --race-map <csos>: run.ps1's race-map csos, its race_map_s<N> folder (N: this build's BEND_SSS_RACE_SLOTS; any
+//     --race-map <csos>: run.ps1's race-map csos, its race_map_s<N> or race_map_s<N>_all folder (N: this build's
+//     BEND_SSS_RACE_SLOTS; _all: compiled with BEND_SSS_ALL_WRITES, every thread writes its pixel, run.ps1's choice; any
 //     other folder is refused: another slot count's csos would write past this build's buffers)
 //     Each replayed event ends with one "verdict" line: PASS, or FAIL and the rules it broke (the dump's afters, the
 //     callback's checks, --against, the second replay, the race-map build).
@@ -408,12 +409,13 @@ struct RaceMap {
 };
 static RaceMap race_map;
 
-// Only run.ps1's race_map_s<RACE_SLOTS> folder (NIT b): another slot count's csos write past this build's buffers, and
-// D3D11 drops out-of-bounds UAV writes without a word.
+// Only run.ps1's race_map_s<RACE_SLOTS> or race_map_s<RACE_SLOTS>_all folder (NIT b): another slot count's csos write past
+// this build's buffers, and D3D11 drops out-of-bounds UAV writes without a word.
 static bool LoadRaceMap(const fs::path& folder) {
   const fs::path& named = (folder.has_filename() ? folder : folder.parent_path());
-  if (const auto name = std::format("race_map_s{}", RACE_SLOTS); named.filename() != name) {
-    std::printf("race map: %s is not a %s folder (refused: another -RaceSlots' csos)\n", folder.string().c_str(), name.c_str());
+  if (const auto name = std::format("race_map_s{}", RACE_SLOTS); named.filename() != name && named.filename() != name + "_all") {
+    std::printf("race map: %s is not a %s or %s_all folder (refused: another -RaceSlots' csos)\n", folder.string().c_str(), name.c_str(),
+                name.c_str());
     return false;
   }
   race_map.folder = folder;
