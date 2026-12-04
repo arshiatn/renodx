@@ -4270,10 +4270,10 @@ class RtScene12 {
         slot.request = std::format("trace {}: flags 0x{:X}, sway {} m", own_value_ + 1, shared.rt_flags, (version >= 18) ? shared.rt_sway_range : 0.f);
       }
     }
-    // The GPU harness's RENODX_TW_TEST_BAD_LIST: an invalid call in the third trace's list.
-    if (reset && test_traces == 3 && GetEnvironmentVariableW(L"RENODX_TW_TEST_BAD_LIST", nullptr, 0) != 0) {
-      slot.list->CopyBufferRegion(slot.readback.Get(), 0, slot.sizes.Get(), 0, slot.sizes->GetDesc().Width + sizeof(uint64_t));
-    }
+    // The GPU harness's RENODX_TW_TEST_BAD_LIST: the third trace's list refused at its Close (Record) as an invalid
+    // call makes it. R-721: the invalid call itself (an out-of-bounds copy) was undefined behaviour the driver did not
+    // survive (Record's next call on that list faulted in nvwgf2umx).
+    test_bad_list_ = reset && test_traces == 3 && GetEnvironmentVariableW(L"RENODX_TW_TEST_BAD_LIST", nullptr, 0) != 0;
     const bool recorded = reset && Record(shared, version, cluster_data, slot_index, &slot);
     if (!recorded) slot.capture_keys.clear();
     if (info_queue_) {
@@ -10435,7 +10435,9 @@ class RtScene12 {
 #endif
     Stamp(list, slot_index * STAMPS + 9);
     Resolve(list, slot_index);
-    if (const HRESULT closed = list->Close(); FAILED(closed)) {
+    HRESULT closed = list->Close();
+    if (test_bad_list_) closed = E_INVALIDARG;
+    if (FAILED(closed)) {
       request_failed_ = true;
       status_ = std::format("Ray tracing: a request failed (0x{:08X})", static_cast<uint32_t>(closed));
       // Which passes it held (the one-off E_INVALIDARG of debug32 recorded in 0.01 ms; with RENODX_TW_D3D12_DEBUG the
@@ -12523,6 +12525,7 @@ class RtScene12 {
   // The leaves get their micromaps (the last scene build's: DXR 1.2, the OMM SDK, the addon's RT_MICROMAPS): RT_MICROMAPS
   // in the shaders' settings (rt_scene.hlsli LEAF_MICROMAPS; without it TRACE_SURFACE alpha-tests the leaves).
   bool leaf_micromaps_ = false;
+  bool test_bad_list_ = false;  // RENODX_TW_TEST_BAD_LIST's trace (TraceScene): its Close refused
   // A capture with RT_THIN (RECORD_THIN) seen; sticky: static meshes are captured once (the trace's TRACE_SHEETS).
   bool sheets_met_ = false;
   ComPtr<ID3D12InfoQueue> info_queue_;  // RENODX_TW_D3D12_DEBUG
