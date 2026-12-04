@@ -43,10 +43,8 @@ void main(uint3 id : SV_DispatchThreadID) {
   // averaged; NRD.hlsli:55-58: "normalized hit distance is AO", an open ray is 1]. [OURS: clamped in metres at f and
   // the mean stored, not the normalized mean: nrd_hit_distance stays metres (R16F) for NRD_HIT_TRACE and the front's
   // one normalization, equal to NRD's order in real arithmetic, up to R16F's rounding.] CONTROL_NRD_RANGE_HIT: today's
-  // (a miss counts the range; hits past f kept), as rt_path.hlsli's PathTraceTexel.
-#if defined(CONTROL_NRD_RANGE_HIT)
-  const float hit_range = ambient_range;
-#else
+  // line to the byte (a miss counts the range; hits past f kept), as rt_path.hlsli's PathTraceTexel.
+#if !defined(CONTROL_NRD_RANGE_HIT)
   const float hit_range = ReblurHitNormalization(position.xyz, view_projection[3]);
 #endif
   float3 arriving = 0.f;
@@ -62,7 +60,7 @@ void main(uint3 id : SV_DispatchThreadID) {
     ray.TMax = ambient_range;
     TRACE_SURFACE(query, ray)
 #if defined(CONTROL_NRD_RANGE_HIT)
-    hit_sum += (query.CommittedStatus() == COMMITTED_TRIANGLE_HIT) ? query.CommittedRayT() : hit_range;
+    hit_sum += (query.CommittedStatus() == COMMITTED_TRIANGLE_HIT) ? query.CommittedRayT() : ambient_range;
 #else
     hit_sum += (query.CommittedStatus() == COMMITTED_TRIANGLE_HIT) ? min(query.CommittedRayT(), hit_range) : hit_range;
 #endif
