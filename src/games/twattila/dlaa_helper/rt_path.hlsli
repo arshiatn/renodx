@@ -1310,14 +1310,9 @@ bool HistoryDepthMatches(float4 held, float3 world) {
   return held.w > 0.f && abs(seen - expected) <= 0.1f * max(seen, expected);
 }
 
-// A bounce texel's centre render pixel.
-uint2 TexelPixel(uint2 texel) {
-  return min(texel * bounce_scale + bounce_scale / 2u, uint2(width, height) - 1u);
-}
-
 // The surface a bounce texel shows: its render pixel, world position (w: depth; 0: the sky), normal, rays' origin.
 float4 TexelSurface(uint2 id, out float3 normal, out float3 origin) {
-  const uint2 pixel = TexelPixel(id);
+  const uint2 pixel = min(id * bounce_scale + bounce_scale / 2u, uint2(width, height) - 1u);
   // Its screen loads at once (LoadNeighbours).
   const float4 position = positions[pixel];
   const float3 guide = GuideNormal(pixel);
@@ -1450,9 +1445,10 @@ void PathTraceTexel(uint2 id) {
   // four lanes live across the path (D2-H, dxil_live.py peak 94); .w is not read after the path.
   // MUTANT_D2_POSITION (tests only, D2-C: must change the picture where the !reuse branch runs): one pixel over.
 #if defined(MUTANT_D2_POSITION)
-  position = positions[min(TexelPixel(id) + uint2(1, 0), uint2(width, height) - 1u)];
+  position = positions[min(min(id * bounce_scale + bounce_scale / 2u, uint2(width, height) - 1u) + uint2(1, 0),
+                           uint2(width, height) - 1u)];
 #else
-  position = positions[TexelPixel(id)];
+  position = positions[min(id * bounce_scale + bounce_scale / 2u, uint2(width, height) - 1u)];
 #endif
   hit_sum = REBLUR_PATH_HIT(ray_distance);
 #endif
@@ -1511,7 +1507,8 @@ void PathTraceTexel(uint2 id) {
     // Last frame's reservoir was made for a surface facing about the same way and at its depth (its texel's centre pixel;
     // CONTROL_HISTORY_NO_DEPTH: the normal alone, today's), else a new history starts.
     if (dot(LoadReceiverNormal(reuse_data[1u - set], previous_texel), normal) < 0.8f) previous.count = 0.f;
-    const float4 held = previous_positions[uint3(TexelPixel(previous_texel), previous_positions_slice)];
+    const float4 held = previous_positions[uint3(min(previous_texel * bounce_scale + bounce_scale / 2u, uint2(width, height) - 1u),
+                                                 previous_positions_slice)];
 #if !defined(CONTROL_HISTORY_NO_DEPTH)
     if (!HistoryDepthMatches(held, position.xyz)) previous.count = 0.f;
 #endif
@@ -1549,7 +1546,7 @@ void PathTraceTexel(uint2 id) {
     float3 held_origin = held.xyz;
     if (previous.count > 0.f && held.w > 0.f) {
       const float3 held_normal = LoadReceiverNormal(reuse_data[1u - set], previous_texel);
-      const uint2 held_pixel = TexelPixel(previous_texel);
+      const uint2 held_pixel = min(previous_texel * bounce_scale + bounce_scale / 2u, uint2(width, height) - 1u);
       const int2 last = int2(width, height) - 1;
       Neighbours around;
       around.left = previous_positions[uint3(clamp(int2(held_pixel) - int2(1, 0), 0, last), previous_positions_slice)];
@@ -1610,7 +1607,7 @@ void ProbeTexel(uint2 id) {
   const uint kind = probe_mode & 0xFFu;
   // At most 94 rays: their path ids (33 + ray) x 32 stay inside Random's 4096 indices a kind.
   const uint rays = clamp((probe_mode >> 8) & 0xFFu, 1u, 94u);
-  const uint2 pixel = TexelPixel(id);
+  const uint2 pixel = min(id * bounce_scale + bounce_scale / 2u, uint2(width, height) - 1u);
   const float3 base = ((path_flags & PATH_GUIDES) != 0u) ? guide_albedo[pixel].rgb : UNSEEN_ALBEDO;
   if (kind >= PROBE_SEEN_SUN && kind < PROBE_FURNACE) {
     const float visibility = ((path_flags & PATH_SUN_TRACED) != 0u) ? traced_visibility[pixel] : -1.f;
@@ -1857,7 +1854,7 @@ int2 ReuseNeighbourTexel(uint2 id, uint neighbour) {
 // bounce.
 void ReuseTexel(uint2 id) {
   if (id.x >= bounce_width || id.y >= bounce_height) return;
-  const float4 position = positions[TexelPixel(id)];
+  const float4 position = positions[min(id * bounce_scale + bounce_scale / 2u, uint2(width, height) - 1u)];
   if (position.w <= 0.f) {
     bounce[id] = 0.f;
 #if defined(TORCHES_IN_BOUNCE)
@@ -1948,7 +1945,7 @@ void ReuseTexel(uint2 id) {
 #if defined(REUSE_LEAN)
     // Lean Reuse (only its rt_reuse_lean build): the neighbour's surface from its position and the normal its reservoir was
     // made for (one fetch besides the reservoir's, not the normal's and planarity's five), its rays' origin that position.
-    const float4 other_position = positions[TexelPixel(uint2(texel))];
+    const float4 other_position = positions[min(uint2(texel) * bounce_scale + bounce_scale / 2u, uint2(width, height) - 1u)];
     if (other_position.w <= 0.f || abs(other_position.w - position.w) > 0.1f * position.w
         || dot(LoadReceiverNormal(reuse_data[set], uint2(texel)), normal) < 0.9f) {
       continue;
@@ -2014,7 +2011,7 @@ void ReuseTexel(uint2 id) {
       if ((merged & (1u << neighbour)) == 0u) continue;
       const uint2 texel = uint2(ReuseNeighbourTexel(id, neighbour));
 #if defined(REUSE_LEAN)
-      const float3 other_origin = positions[TexelPixel(texel)].xyz;
+      const float3 other_origin = positions[min(texel * bounce_scale + bounce_scale / 2u, uint2(width, height) - 1u)].xyz;
       const float3 other_normal = LoadReceiverNormal(reuse_data[set], texel);
 #else
       const float3 other_origin = THIS_SURFACE_ORIGIN[texel].xyz;
