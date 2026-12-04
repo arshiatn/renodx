@@ -71,16 +71,19 @@ void main(uint3 id : SV_DispatchThreadID) {
   const float3 camera = sun[uint2(1, 0)].xyz;
   float3 direction;
   float range;
-  // The farthest a point may sit along the camera's ray (metres). The points stand for the fog in front of the surface
-  // ([OFFICIAL: Hillaire 2015, "Physically Based and Unified Volumetric Rendering in Frostbite", SIGGRAPH Advances: the
-  // scattering integral runs over the view ray's segment up to the opaque depth]), but point 7 at ((7 + j) / 8)^2 of the
-  // range is the surface itself at j -> 1: its sun ray started on (or, by the depth's rounding, under) the ground and was
-  // blocked (R-594, u0f_ 12-01: 1 - j < 3.6e-6, the texel 57 / 255 dark that frame). A ray's origin on a surface needs an
-  // offset ([OFFICIAL: Waechter and Binder 2019, "A Fast and Robust Method for Avoiding Self-Intersection", Ray Tracing
-  // Gems ch. 6]); [OURS: the pixel's own SurfaceOffset toward the camera, as RayOrigin's off a non-planar surface: the
-  // camera's ray crossed its segment with nothing on it, so backing up along it leaves every surface near the end without
-  // crossing one, and the depth's error lies along it too. At most half the way; a point nearer than this keeps its place
-  // (bit for bit), its weight stays the stretch it stands for.]
+  // The farthest a point may sit along the camera's ray (metres). The points stand for the fog in front of the
+  // surface ([OFFICIAL: Hillaire 2015, "Physically Based and Unified Volumetric Rendering in Frostbite", SIGGRAPH
+  // Advances: the scattering integral runs over the view ray's segment up to the opaque depth]), but point 7 at
+  // ((7 + j) / 8)^2 of the range is the surface itself at j -> 1: its sun ray started on (or, by the depth's rounding,
+  // under) the ground and was blocked (R-594, u0f_ 12-01: 1 - j < 3.6e-6, the texel 57 / 255 dark that frame). A ray's
+  // origin on a surface needs an offset ([OFFICIAL: Waechter and Binder 2019, "A Fast and Robust Method for Avoiding
+  // Self-Intersection", Ray Tracing Gems ch. 6: along the geometric normal, 6.2.2.4, by integer ULPs of a hit point
+  // from barycentrics; they reject the old ray's direction, 6.2.2.3]). [OURS: back along the camera's ray (the old
+  // ray) by the pixel's SurfaceOffset, as RayOrigin off a non-planar surface, LeavingOrigin and rt_camera.hlsli. A
+  // point must stay on its own camera ray, the integral's segment; the error here is the depth's, which lies along
+  // that ray, not a hit's ULPs; and the ray crossed its segment with nothing on it, so backing up along it leaves
+  // every surface near the end without crossing one. At most half the way; a nearer point keeps its place (bit for
+  // bit), and its weight stays the stretch it stands for.]
   float last = FOG_RANGE;
   if (position.w > 0.f) {
     const float surface_distance = distance(position.xyz, camera);
