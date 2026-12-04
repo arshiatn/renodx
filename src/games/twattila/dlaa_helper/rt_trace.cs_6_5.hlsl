@@ -285,14 +285,18 @@ void main(uint3 id : SV_DispatchThreadID) {
   // start).
   const bool near_grass = grass_shadow_range <= 0.f || position.w <= grass_shadow_range;
   const float4 toward_sun = sun[uint2(0, 0)];
-  float3 normal = SurfaceNormal(int2(id.xy), position);
+  // The depth's normal: the AO's at every pixel (below). R-061: the AO took the triangle's normal where the sun's part
+  // swapped it in (edge-on to the sun), so the AO changed with the sun's direction and the camera's distance (the band
+  // EDGE_ON_PER_METRE widens). ours: one normal source for the AO; the sun keeps the exact one.
+  const float3 depth_normal = SurfaceNormal(int2(id.xy), position);
+  float3 normal = depth_normal;
   const float offset = SurfaceOffset(position.w);
+  const bool sun_part = (flags & SUN_SHADOWS) != 0u && (flags & PART_AMBIENT) == 0u && toward_sun.w != 0.f;
   // By the depth's normal such a surface turned to the sun and away pixel by pixel, frame by frame: whole facets of
   // round towers flickered between lit and shadowed, near and far (ATN's debug33-34). Exact where the depth's normal is
-  // noise: every frame's jitter and the depth's steps turn that by a degree or more.
-  const bool edge_on = (flags & SUN_SHADOWS) != 0u && toward_sun.w != 0.f
-                       && abs(dot(normal, toward_sun.xyz)) < EDGE_ON + (EDGE_ON_PER_METRE * position.w);
-  const bool sun_part = (flags & SUN_SHADOWS) != 0u && (flags & PART_AMBIENT) == 0u && toward_sun.w != 0.f;
+  // noise: every frame's jitter and the depth's steps turn that by a degree or more. The sun's part only (the AO pass,
+  // PART_AMBIENT, traces no shown ray).
+  const bool edge_on = sun_part && abs(dot(normal, toward_sun.xyz)) < EDGE_ON + (EDGE_ON_PER_METRE * position.w);
   // Banners Without Self-Shadows: the cloth or sail the pixel shows, lit from either side as the game lights it: its
   // rays toward the sun from the camera's side, through itself. Without it (A-51, bug4.md (e)) the sheet's pixels
   // turned away from the sun ask too while the scene holds a sheet (sun_side below); those turned to it trace as any
@@ -443,6 +447,8 @@ void main(uint3 id : SV_DispatchThreadID) {
   if (quarter && any(id.xy != (id.xy & ~1u) + uint2(frame & 1u, (frame >> 1) & 1u))) return;
   float ambient_visibility = 1.f;
   if ((flags & AMBIENT_OCCLUSION) != 0u && ambient_rays != 0u) {
+    // The depth's normal and its own start where the sun's part took the triangle's (R-061; elsewhere the same values).
+    const float3 ambient_origin = exact ? StartPast(RayOrigin(position, depth_normal, Planar(int2(id.xy), position, depth_normal)), position) : origin;
     // The rays spread over the hemisphere: each its band of the cosine-weighted disk's radius, the golden angle from
     // the last, the set turned per pixel by interleaved gradient noise and jittered within the bands. Less noise than
     // independent rays (Ray Reconstruction left ~20% of theirs), and what is left settles faster.
@@ -460,11 +466,11 @@ void main(uint3 id : SV_DispatchThreadID) {
     uint escaped = 0u;
     [loop]
     for (uint ray = 0; ray < ambient_rays; ++ray) {
-      const float3 direction = CosineDirection(normal, ((float)ray + band_jitter) / (float)ambient_rays, frac(turn + (float)ray * 0.618034f));
+      const float3 direction = CosineDirection(depth_normal, ((float)ray + band_jitter) / (float)ambient_rays, frac(turn + (float)ray * 0.618034f));
       // Grass only within GRASS_AMBIENT_RANGE: its blades darken what they stand on, farther ones barely, and a ray
       // escaping through a field met every blade within the range.
-      if (!Occluded(origin, direction, ambient_range, NO_GRASS_SMOKE)
-          && !(near_grass && Occluded(origin, direction, min(ambient_range, GRASS_AMBIENT_RANGE), GRASS_STILL))) {
+      if (!Occluded(ambient_origin, direction, ambient_range, NO_GRASS_SMOKE)
+          && !(near_grass && Occluded(ambient_origin, direction, min(ambient_range, GRASS_AMBIENT_RANGE), GRASS_STILL))) {
         ++escaped;
       }
     }
