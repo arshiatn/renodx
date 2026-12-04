@@ -2,7 +2,8 @@
 # race-map csos (sss_bend*.cs_5_0.hlsl with BEND_SSS_RACE_MAP, the add-ons' fxc flags) beside it. Needs the add-on's
 # embedded shaders (build32\twattila.include for x86, build\twattila.include for amd64: build renodx-twattila first).
 #   run.ps1                                         builds amd64, then the self test on the GPU (its own 3840 x 2160 frames;
-#                                                   dumps in <out>\amd64\self_test ~17 GB; race map ~3.2 GB VRAM + 3.2 GB RAM)
+#                                                   dumps in <out>\amd64\self_test ~17 GB; race map ~3.2 GB VRAM; RAM
+#                                                   ~9 GB: a frame's blobs 2.7 + a control's copy 2.7 + race readback 3.2)
 #   run.ps1 -Architecture x86 -BuildOnly -Out <dir> x86 is build-only: a 4K race map passes x86's 1 GiB (BindRaceMap
 #                                                   refuses it), so this script refuses its runs
 #   run.ps1 -Arguments '--exact','D:\Dev\d11_dumps\...\frame_000123'
@@ -18,8 +19,10 @@
 # -Lock: a shared ticket of tools/tw's GPU lock while replay.exe runs (another lock file; '' = the default gpu_job.lock
 # ticket; --time: an exclusive one, GPU timing runs alone); none with -Warp (or RENODX_TW_TEST_WARP=1) or --profile (no
 # device). -NoLock: the caller already holds the GPU lock.
+# -NotAfter 'HH:mm' (PC clock, today): replay.exe never starts past it (exit 3; checked before and after the lock).
+# -RamFloorGB: the lock is asked for only with that much physical RAM free (checked every 30 s until -NotAfter).
 param([ValidateSet('x86', 'amd64')][string]$Architecture = 'amd64', [switch]$Warp, [string[]]$Arguments, [switch]$BuildOnly,
-      [string]$Lock = '', [switch]$NoLock,
+      [string]$Lock = '', [switch]$NoLock, [string]$NotAfter = '', [double]$RamFloorGB = 0,
       [ValidateScript({ $_ -ge 2 -and $_ -le 20 -and $_ % 2 -eq 0 })][int]$RaceSlots = 16,
       [string]$Out = 'C:\Users\arshi\.claude\projects\D--Dev-renodx\tools\tw\testbin\scratch\d11i_\replay')
 $ErrorActionPreference = 'Stop'
@@ -95,6 +98,15 @@ $callerWarp = $env:RENODX_TW_TEST_WARP
 $Warp = $Warp -or $env:RENODX_TW_TEST_WARP -eq '1'
 if ($Warp) { $Arguments += '--warp' }
 if ($Arguments[0] -ne '--profile') { $Arguments += @('--race-map', $csos) }
+# The RAM floor before the lock (a wait for RAM never holds a GPU ticket); -NotAfter checked again once the lock is in.
+$deadline = if ($NotAfter) { [datetime]::ParseExact($NotAfter, 'HH:mm', $null) } else { [datetime]::MaxValue }
+while ($true) {
+  if ((Get-Date) -gt $deadline) { "Past -NotAfter $NotAfter`: replay.exe not started."; exit 3 }
+  $freeGB = (Get-CimInstance Win32_OperatingSystem).FreePhysicalMemory / 1MB
+  if ($freeGB -ge $RamFloorGB) { break }
+  '{0:HH:mm:ss} {1:N1} GB RAM free, under -RamFloorGB {2}: waiting' -f (Get-Date), $freeGB, $RamFloorGB
+  Start-Sleep -Seconds 30
+}
 $lockModule = Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\lab\GpuLock.psm1'
 $record = $null
 if ($Warp) {
@@ -116,6 +128,7 @@ if ($Warp) {
   "No $lockModule`: the GPU run without the lock."
 }
 try {
+  if ((Get-Date) -gt $deadline) { "Past -NotAfter $NotAfter (the lock came late): replay.exe not started."; exit 3 }
   & $exe @Arguments
   $exitCode = $LASTEXITCODE
 } finally {
