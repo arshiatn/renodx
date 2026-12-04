@@ -50,7 +50,9 @@
 // --skip <name>[,<name>] names it; the events listed above as not replayed are listed, not failed. A blob whose size is
 // not the one its name and its rows give refuses the frame. A recording whose bounce constants are not this build's
 // LightBounceConstants size fails its event with "constant buffer size changed" (re-capture it).
-// Downstream of Bend (sss_blur / sss_soft) runs again from the dump's occlusion and penumbra (injection): byte equal.
+// Downstream of Bend (sss_blur / sss_soft) runs again from the dump's occlusion and penumbra (injection): byte equal. A
+// penumbra made in the event (no dump of it) is the replay's own: sss.soft is then byte equal outside the pixels whose
+// taps read a penumbra race pixel (SoftReach: R-621's double-written pixels, empty once one writer a pixel lands).
 // A texture an event makes (the first frame after a setting turns it on) is not one of its inputs: compared from the
 // next frame on.
 // Exit 0: every replayed event equal (and, for --self-test, every check and control as it must be).
@@ -749,6 +751,9 @@ struct Replayed {
   RaceResult race;            // sss.compute with the race map
   bool raced = false;
   bool injected = false;      // sss.soft from the dump's occlusion (and penumbra)
+  // > 0: sss.soft read a penumbra this replay made (made in the event, not in the dump: nothing to inject), its soft
+  // radius in pixels: SoftReach's pixels are not judged by bytes.
+  float soft_reach_radius = 0.f;
   std::vector<std::string> mismatches;  // constant bytes
   // Draw-hosted events: a mock call threw (the device's state unknown: the frame's later events not judged); their own
   // passes' names as run and as their branch expects them; their callbacks' CPU state; outputs compared with a host
@@ -930,10 +935,12 @@ static Replayed ReplaySss(const Frame& frame, const json& event, Kept* kept, boo
   // output compares byte for byte; Bend's own outputs compare from snapshots taken first.
   const bool soft = runtime.settings.sun_disk > 0.f && objects.penumbra_srv;
   if (soft || runtime.settings.softness > 0.f) {
+    bool penumbra_injected = false;
     for (const size_t index : {size_t{3}, size_t{4}}) {
       ID3D11Resource* resource = out.outputs[index].second;
       const Copy* after = Find(frame, event, "after", out.outputs[index].first);
       if (resource == nullptr || after == nullptr) continue;
+      penumbra_injected = penumbra_injected || index == 4;
       ComPtr<ID3D11Texture2D> snapshot;
       D3D11_TEXTURE2D_DESC desc = {};
       static_cast<ID3D11Texture2D*>(resource)->GetDesc(&desc);
@@ -942,13 +949,19 @@ static Replayed ReplaySss(const Frame& frame, const json& event, Kept* kept, boo
       Fill(resource, after);
       out.outputs[index].second = kept->Add(snapshot);
     }
+    // As screen_space_shadows.hpp Compute binds it: t3 sss_setup's parameters (the depth at infinity; 12-04 GPU run: left
+    // out here, 10003 soft pixels apart at 4K).
     const auto& smooth = soft ? objects.soft : objects.blur;
     sss::internal::ComputeState::Bind(context.Get(), smooth.Get(),
-                                      {objects.depth_srv.Get(), objects.occlusion_srv.Get(), soft ? objects.penumbra_srv.Get() : nullptr},
+                                      {objects.depth_srv.Get(), objects.occlusion_srv.Get(), soft ? objects.penumbra_srv.Get() : nullptr,
+                                       objects.parameters_srv.Get()},
                                       {objects.soft_uav.Get()}, {nullptr, nullptr, objects.settings.Get(), nullptr, objects.extended_settings.Get()});
     context->Dispatch((objects.width + 7) / 8, (objects.height + 7) / 8, 1);
     sss::internal::ComputeState::Bind(context.Get(), nullptr, {}, {}, {});
     out.injected = true;
+    if (soft && !penumbra_injected) {
+      out.soft_reach_radius = objects.uploaded_extended.soft_radius;
+    }
   }
   out.replayed = true;
   return out;
@@ -1799,6 +1812,40 @@ static Replayed Replay(const Frame& frame, const json& event, Kept* kept, bool w
   return out;
 }
 
+// sss.soft's pixels that read a penumbra race pixel, for a replay whose soft read its own penumbra (soft_reach_radius):
+// sss_soft.cs_5_0.hlsl reads the penumbra at the pixel and at its 16 search taps (two rings of 8: the soft radius and half
+// of it, clamped to the frame), its occlusion the dump's (injected). Bend's penumbra race pixels (two writers of one
+// dispatch, R-621: double-written pixels until AB's one writer a pixel lands) hold either writer's value, so there alone
+// a soft value may differ run to run; every other pixel stays byte for byte. The mask is exact (the shader's own taps),
+// not a tolerance: once R-621 lands the race set is empty and so is this. As a RaceResult whose marked pixels count as
+// overflowed (Raced: skipped by Compare and PrintDifferences); none without a race map (every byte then judged).
+static RaceResult SoftReach(const RaceResult& race, const Copy& soft, float radius) {
+  RaceResult reach;
+  const int width = static_cast<int>(soft.subresources.empty() ? 0 : soft.subresources[0].width);
+  const int height = static_cast<int>(soft.subresources.empty() ? 0 : soft.subresources[0].height);
+  if (width == 0 || race.count.size() != static_cast<size_t>(width) * static_cast<size_t>(height)) return reach;
+  std::vector<bool> raced(race.count.size());
+  for (size_t pixel = 0; pixel < raced.size(); ++pixel) raced[pixel] = race.Raced(pixel);
+  std::array<std::array<int, 2>, 17> taps = {};  // [0] the pixel itself
+  for (int search = 0; search < 16; ++search) {
+    const float angle = (static_cast<float>(search) * (6.28318530f / 8.f)) + ((search >= 8) ? 0.39269908f : 0.f);
+    const float distance = radius * ((search >= 8) ? 0.5f : 1.f);
+    taps[search + 1] = {static_cast<int>(std::round(std::cos(angle) * distance)), static_cast<int>(std::round(std::sin(angle) * distance))};
+  }
+  reach.count.assign(race.count.size(), 0);
+  for (int y = 0; y < height; ++y) {
+    for (int x = 0; x < width; ++x) {
+      for (const auto& [dx, dy] : taps) {
+        const size_t tap = (static_cast<size_t>(std::clamp(y + dy, 0, height - 1)) * width) + std::clamp(x + dx, 0, width - 1);
+        if (!raced[tap]) continue;
+        reach.count[(static_cast<size_t>(y) * width) + x] = RACE_SLOTS + 1;
+        break;
+      }
+    }
+  }
+  return reach;
+}
+
 // One event's outputs against `want` (the dump's after, or another run's): per output its differing bytes; with
 // `penumbra_reported` (against the race-map build) sss.penumbra's difference is printed, not counted.
 static bool Check(const std::string& label, const Frame& frame, const json& event, const Replayed& replayed,
@@ -1834,6 +1881,21 @@ static bool Check(const std::string& label, const Frame& frame, const json& even
       }
     }
     const auto got = Read(resource, *expected);
+    const bool reached = name == "sss.soft" && replayed.soft_reach_radius > 0.f && race != nullptr;
+    const RaceResult reach = reached ? SoftReach(*race, *expected, replayed.soft_reach_radius) : RaceResult();
+    if (reached) {
+      const auto compared = Compare(got, *expected, &reach);
+      const size_t masked = static_cast<size_t>(std::ranges::count(reach.count, RACE_SLOTS + 1));
+      equal = equal && compared.bytes == 0;
+      std::printf("  %s sss.soft (from its own penumbra): %s outside the %zu pixels whose taps read a penumbra race pixel (R-621)",
+                  label.c_str(), (compared.bytes == 0) ? "equal" : "DIFFERS", masked);
+      if (compared.bytes != 0) {
+        std::printf(", %zu bytes apart (first at byte %zu)", compared.bytes, compared.first);
+        PrintDifferences(got, *expected, &reach);
+      }
+      std::printf("\n");
+      continue;
+    }
     const auto compared = Compare(got, *expected, (channel >= 0) ? race : nullptr, channel, &matching);
     size_t output_no_writer = 0;
     if (race != nullptr && channel >= 0) {
@@ -1946,9 +2008,14 @@ static std::vector<std::string> ReplayAgain(const std::string& label, const Fram
     }
     // Read in the dump's packing: a first snapshot that is short differs.
     const auto got = Read(resource, *Find(frame, event, "after", name));
-    const RaceResult* skipped = ((name == "sss.occlusion" || name == "sss.penumbra" || name == "sss.tint") ? &race : nullptr);
+    const bool reached = name == "sss.soft" && again.soft_reach_radius > 0.f;
+    const RaceResult reach = reached ? SoftReach(race, found->second, again.soft_reach_radius) : RaceResult();
+    const RaceResult* skipped = ((name == "sss.occlusion" || name == "sss.penumbra" || name == "sss.tint") ? &race : (reached ? &reach : nullptr));
     const auto compared = Compare(got, found->second, skipped);
-    std::printf("  %s second real-build replay %s: %s", label.c_str(), name.c_str(), (compared.bytes == 0) ? "equal" : "DIFFERS");
+    std::printf("  %s second real-build replay %s%s: %s", label.c_str(), name.c_str(),
+                reached ? std::format(" (outside the {} pixels whose taps read a penumbra race pixel, R-621)",
+                                      std::ranges::count(reach.count, RACE_SLOTS + 1)).c_str() : "",
+                (compared.bytes == 0) ? "equal" : "DIFFERS");
     if (compared.bytes != 0) {
       std::printf(", %zu bytes apart (first at byte %zu)", compared.bytes, compared.first);
       PrintDifferences(got, found->second, skipped);
