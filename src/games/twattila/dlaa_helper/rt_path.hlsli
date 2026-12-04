@@ -150,7 +150,8 @@ static const float REUSE_W_CLAMP = 10.f;      // a sample's weight at most this 
 // REUSE_HISTORY_TRACE the bounce's w = 1 where SeenLastFrame accepted the texel's history (PATH_REUSE_HISTORY on), 0
 // else (PathTraceTexel; ReuseTexel reads it into the bounce); NRD_HIT_TRACE the bounce's w = REBLUR's input hit
 // distance (nrd_hit_distance, metres, whichever pass wrote it; each ray clamped at REBLUR's normalization, D-25;
-// rt_bounce too; rt_nrd_finish.hlsl keeps the bounce's w, so the dumped bounce holds the value REBLUR read).
+// rt_bounce too once HN's S2b lands; rt_nrd_finish.hlsl keeps the bounce's w, so the dumped bounce holds the value
+// REBLUR read).
 // REUSE_VALIDATION_PERIOD (Validate every n-th frame) takes a -D (-D REUSE_VALIDATION_PERIOD=1: every frame).
 #if (defined(REUSE_CLAMP_TRACE) + defined(REUSE_HISTORY_TRACE) + defined(NRD_HIT_TRACE)) > 1
 #error "REUSE_CLAMP_TRACE, REUSE_HISTORY_TRACE and NRD_HIT_TRACE each write the bounce's w: one a build"
@@ -182,7 +183,8 @@ static const float REUSE_W_CLAMP = 10.f;      // a sample's weight at most this 
 // move this frame's origins from u86-u87 to u58 in every stem that writes or reads them: a whole control helper only,
 // never a single-stem lab swap, which would split the writer from its readers), CONTROL_F16_STORE_RAW (X11,
 // StoredHalf; rt_trace.cs_6_5.hlsl's too), CONTROL_NRD_CHOSEN_HIT (X23), CONTROL_NRD_RANGE_HIT (D-25 G2b,
-// PathTraceTexel's REBLUR_PATH_HIT; rt_bounce.cs_6_5.hlsl's too), CONTROL_N_DOT_V_CLAMP (X48, ViewFacingNormal),
+// PathTraceTexel's REBLUR_PATH_HIT; rt_bounce.cs_6_5.hlsl's too after HN's S2b), CONTROL_N_DOT_V_CLAMP (X48,
+// ViewFacingNormal),
 // CONTROL_SURFACE_CUT_OUTS_CULLED (X10, rt_scene.hlsli TraceSurface and PathRadiance's sky test),
 // CONTROL_VISIBILITY_ALPHA_TESTED (X09, rt_scene.hlsli SURFACE_OCCLUDED's callers here), CONTROL_SURFACE_LEAVES_CULLED
 // (rt_scene.hlsli LEAF_MICROMAPS: TRACE_SURFACE / SURFACE_OCCLUDED cull the leaves without their micromaps too),
@@ -193,9 +195,10 @@ static const float REUSE_W_CLAMP = 10.f;      // a sample's weight at most this 
 // CONTROL_REFLECT_REUSE_STORED_LIGHT (3a, ReflectPixel), CONTROL_PATH_ONE_UNSEEN_HELD / CONTROL_PATH_ONE_TEXEL_HELD
 // (D-2, UNSEEN_IN_GROUP / TEXEL_READ_AGAIN; both: today's bytes); tests only, D-2's mutants that must change the
 // picture: MUTANT_D2_SLOT (PathRadiance), MUTANT_D2_ORIGIN / MUTANT_D2_POSITION (PathTraceTexel);
-// CONTROL_CACHE_FIRST_EMPTY (D-18: CacheFind's empty-slot exit, CacheClaim without its find, rt_cache_fill.cs_6_5.hlsl's
-// find-then-claim; today's bytes); D-18's lab overrides (control builds only): CACHE_LIFETIME_FRAMES=<n> (CACHE_LIFETIME),
-// CACHE_PROBES=<n> (the window), CACHE_FIND_UNROLLED (CacheFindKey's unrolled select, T4's trial);
+// CONTROL_CACHE_FIRST_EMPTY (D-18: CacheFind's empty-slot exit, CacheClaim without its find,
+// rt_cache_fill.cs_6_5.hlsl's find-then-claim; today's bytes); D-18's lab overrides (control builds only):
+// CACHE_LIFETIME_FRAMES=<n> (CACHE_LIFETIME), CACHE_PROBES=<n> (the window), CACHE_FIND_UNROLLED (CacheFindKey's
+// unrolled select, T4's trial);
 // REUSE_W_CLAMP_OFF / REUSE_CLAMP_TRACE (X08, at REUSE_W_CLAMP). X01's and X06's are bits (rt_reuse_bits.h).
 #if defined(REUSE_NEAR)
 // Near ReSTIR Reuse (only its rt_reuse_near build): three neighbours within half the reach (Lean Reuse's test with these
@@ -1521,11 +1524,11 @@ void PathTraceTexel(uint2 id) {
     return;
   }
 #if defined(TEXEL_READ_AGAIN)
-  // D-2 P2: the rays' origin and the normal as this thread wrote them before the path (THIS_SURFACE_ORIGIN, u59:
-  // both R32G32B32A32_FLOAT, the same bits). A thread's own UAV write read back needs no barrier [OFFICIAL: D3D11.3
-  // Functional Spec 7.14.4: the first cache level is per thread group; only another group's writes need
-  // globallycoherent]; the path's sample merges here, after them (the reservoir is read only in this branch; Merge is
-  // pure, Random a hash).
+  // D-2 P2: the rays' origin and the normal as this thread wrote them before the path (THIS_SURFACE_ORIGIN, u86 / u87
+  // or the controls' u58, and surface_normal, u59: all R32G32B32A32_FLOAT, the same bits). A thread's own UAV write
+  // read back needs no barrier [OFFICIAL: D3D11.3 Functional Spec 7.14.4: the first cache level is per thread group;
+  // only another group's writes need globallycoherent]; the path's sample merges here, after them (the reservoir is
+  // read only in this branch; Merge is pure, Random a hash).
   // MUTANT_D2_ORIGIN (tests only, D2-C: must change the picture): the origin one ulp off.
   origin = THIS_SURFACE_ORIGIN[id].xyz;
 #if defined(MUTANT_D2_ORIGIN)
