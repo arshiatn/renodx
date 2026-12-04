@@ -140,11 +140,12 @@ static const float REUSE_W_CLAMP = 10.f;      // a sample's weight at most this 
 // replicate) and +6267 % bounce luminance (0.479 -> 30.52).
 // guard inert: Own ReSTIR's merge clamp (ReflectPixel) is NOT GATED: it cut nothing in the 4K job (reflection A/B
 // +0.000000 +- 0.000049, A/A 0.007; harness only).
-// Builds of their own (never in build.ps1; a lab stem swap): REUSE_W_CLAMP_OFF the clamp off (the history's ClampWeight, PathTraceTexel, and Own
-// ReSTIR's merge ratio, ReflectPixel; the spatial one is off already, REUSE_TEST_SPATIAL_CLAMP's), REUSE_CLAMP_TRACE a
-// one-frame trace of where it cuts: the bounce's w = 1 the history's clamp cut this texel's W, + 2 the spatial one would
-// have (its distance from the camera's place; ReuseTexel), specular_meta's x = 1 where Own ReSTIR clamped a merge (0
-// else; its open share's place). The bounce's other parts and every other output as without it.
+// Builds of their own (never in build.ps1; a lab stem swap): REUSE_W_CLAMP_OFF the clamp off (the history's
+// ClampWeight, PathTraceTexel, and Own ReSTIR's merge ratio, ReflectPixel; the spatial one is off already,
+// REUSE_TEST_SPATIAL_CLAMP's), REUSE_CLAMP_TRACE a one-frame trace of where it cuts: the bounce's w = 1 the history's
+// clamp cut this texel's W, + 2 the spatial one would have (its distance from the camera's place; ReuseTexel),
+// specular_meta's x = 1 where Own ReSTIR clamped a merge (0 else; its open share's place). The bounce's other parts and
+// every other output as without it.
 // W3 part 2's lab stems, the same way (each writes the bounce's w alone; one of these trace stems a build):
 // REUSE_HISTORY_TRACE the bounce's w = 1 where SeenLastFrame accepted the texel's history (PATH_REUSE_HISTORY on), 0
 // else (PathTraceTexel; ReuseTexel reads it into the bounce); NRD_HIT_TRACE the bounce's w = REBLUR's input hit
@@ -183,7 +184,12 @@ static const float REUSE_W_CLAMP = 10.f;      // a sample's weight at most this 
 // StoredHalf; rt_trace.cs_6_5.hlsl's too), CONTROL_NRD_CHOSEN_HIT (X23), CONTROL_N_DOT_V_CLAMP (X48, ViewFacingNormal),
 // CONTROL_SURFACE_CUT_OUTS_CULLED (X10, rt_scene.hlsli TraceSurface and PathRadiance's sky test),
 // CONTROL_VISIBILITY_ALPHA_TESTED (X09, rt_scene.hlsli SURFACE_OCCLUDED's callers here), CONTROL_SURFACE_LEAVES_CULLED
-// (rt_scene.hlsli LEAF_MICROMAPS: TRACE_SURFACE / SURFACE_OCCLUDED cull the leaves without their micromaps too);
+// (rt_scene.hlsli LEAF_MICROMAPS: TRACE_SURFACE / SURFACE_OCCLUDED cull the leaves without their micromaps too),
+// CONTROL_TRACE_NEAREST_65TH (Q5 row 7 (4), rt_scene.hlsli TRACE_NEAREST_PASSED: rt_trace's sun rays commit the 65th
+// candidate as before), CONTROL_SUN_TURN_GRADIENT (X20, rt_trace.cs_6_5.hlsl: the sun spots' turn as gradient noise
+// under RR too); lab arm AO_TURN_WHITE (rt_trace's AO turn as white noise under RR, G6);
+// CONTROL_SER_FIRST_HINT (X13, PathRadiance), CONTROL_LAMP_FLOOR_UNLIT (LAMP 1 MM RULE, ReuseTexel),
+// CONTROL_REFLECT_REUSE_STORED_LIGHT (3a, ReflectPixel);
 // REUSE_W_CLAMP_OFF / REUSE_CLAMP_TRACE (X08, at REUSE_W_CLAMP). X01's and X06's are bits (rt_reuse_bits.h).
 #if defined(REUSE_NEAR)
 // Near ReSTIR Reuse (only its rt_reuse_near build): three neighbours within half the reach (Lean Reuse's test with these
@@ -791,16 +797,36 @@ float3 PathRadiance(float3 origin, float3 direction, float range, float3 sky_cal
     ray.TMax = (vertex == 0u) ? range : bounce_range;
     TRACE_SURFACE(query, ray)
     const bool hit = query.CommittedStatus() == COMMITTED_TRIANGLE_HIT;
-#if defined(PATH_REORDER)
-    // Shader execution reordering (DXR 1.2, rt_path_ser.lib_6_9.hlsl), ours: a 1-bit hint with no HitObject, at a path's
-    // first surface only, before its state grows (RTXPT reorders a HitObject::FromRayQuery hit + hint at every bounce:
-    // PathTracerSample.hlsl:152-154, SERUtils.hlsli:43-52); a miss runs in place. One bit: the surface is off the screen
-    // (the projection alone), so it takes the unseen route (its own sun and lights, the path going on) where an on-screen
-    // hit mostly ends on the screen's light. Every thread keeps its own path: the same light as without it.
+    // Shader execution reordering (DXR 1.2, rt_path_ser.lib_6_9.hlsl) at every surface a path meets (X13): the hit as
+    // a HitObject (HitObject::FromRayQuery of the query that committed it) plus a 1-bit hint; a miss runs in place. The
+    // bit: the surface is off the screen (the projection alone), so it takes the unseen route (its own sun and lights,
+    // the path going on) where an on-screen hit mostly ends on the screen's light. Every thread keeps its own path: the
+    // same light as without it.
+    // src: RTXPT PathTracerSample.hlsl:152-154 (MaybeReorderThread(hit, hint, 1) at every bounce, a miss shaded inline
+    // before it) and SERUtils.hlsli:43-52 (FromRayQuery); hlsl-specs 0027 "HitObject::FromRayQuery",
+    // "MaybeReorderThread with HitObject and coherence hint". No code copied. src: this repo's
+    // talesofarise/rt_path.hlsli:40-48 and :101
+    // (REORDER: FromRayQuery + MaybeReorderThread(hit, hint, 4) at a path's first hit, the hint from its instance).
+    // dev: RTXPT sets the hit group's shader table index (its materials' closest-hit records); ours has no hit group
+    // records, and a HitObject from a RayQuery with none set needs no valid record (0027 "MaybeReorderThread with
+    // HitObject"), so the sort is the hit's own (implementation-defined); the hint is ours, the unseen route's branch.
+    // CONTROL_SER_FIRST_HINT: the hint alone at a path's first surface, no HitObject (before X13).
+#if defined(PATH_REORDER) && defined(CONTROL_SER_FIRST_HINT)
     if (vertex == 0u && hit) {
       const float4 clip = ClipOf(origin + direction * query.CommittedRayT(), view_projection);
       const float2 uv = clip.xy / clip.w * float2(0.5f, -0.5f) + 0.5f;
       dx::MaybeReorderThread((clip.w <= 0.f || any(uv < 0.f) || any(uv >= 1.f)) ? 1u : 0u, 1u);
+    }
+#elif defined(PATH_REORDER)
+    if (hit) {
+      const float4 clip = ClipOf(origin + direction * query.CommittedRayT(), view_projection);
+      const float2 uv = clip.xy / clip.w * float2(0.5f, -0.5f) + 0.5f;
+#if defined(SURFACE_HIT_OBJECT)
+      const dx::HitObject hit_object = query_object;  // rt_scene.hlsli TRACE_SURFACE's (TraceSurface's out)
+#else
+      const dx::HitObject hit_object = dx::HitObject::FromRayQuery(query);  // TRACE_SURFACE's RayQuery itself
+#endif
+      dx::MaybeReorderThread(hit_object, (clip.w <= 0.f || any(uv < 0.f) || any(uv >= 1.f)) ? 1u : 0u, 1u);
     }
 #endif
     if (!hit) {
@@ -1034,11 +1060,21 @@ bool PairwiseMerge(inout Reservoir reservoir, inout float canonical_share, Reser
 // G2's last step after PairwiseMerge's (RTXDI's StreamCanonicalWithPairwiseStep and FinalizeResampling): the canonical
 // sample merged with W x p_c(y_c) (`canonical_target`) x its share (1 with no neighbour streamed), then W = the sum over
 // (the kept sample's target at this receiver x the techniques streamed).
+// REUSE_PAIRWISE_DEFENSIVE (X07, a lab arm, never build.ps1's; G8): the defensive form instead, G22 Eq. 38 as rpgc_
+// corrected it (designs restir_pg_recheck.md "Defensive sum"; Bitterli 2022 thesis 9.1's defensive pairwise MIS):
+// with M = streamed + 1 techniques, a neighbour's weight its pairwise one / M, the canonical sample's (1 + its shares)
+// / M. Both forms' weights sum to 1; the defensive point is that the canonical's share stays >= 1 / M (Eq. 37's can go
+// to 0). Here: ReuseTexel's canonical_share starts at 1 and W divides by streamed + 1. Today's (G22 Eq. 37, RTXDI's) is
+// the control.
 void PairwiseFinish(inout Reservoir combined, Reservoir canonical, float canonical_target, float canonical_share, uint streamed,
                     float random, float3 receiver, float3 receiver_normal) {
   Merge(combined, canonical, canonical_target * canonical.weight * ((streamed > 0u) ? canonical_share : 1.f), random);
   const float target = ReuseTarget(receiver, receiver_normal, combined);
+#if defined(REUSE_PAIRWISE_DEFENSIVE)
+  combined.weight = (target > 0.f) ? combined.weight / (target * (float)(streamed + 1u)) : 0.f;
+#else
   combined.weight = (target > 0.f) ? combined.weight / (target * (float)max(streamed, 1u)) : 0.f;
+#endif
 }
 
 // A shift the spatial merges drop: its Jacobian outside 0.1-10 with `cut`, else outside the finite positive ones (G2's
@@ -1201,10 +1237,15 @@ float Validate(inout Reservoir previous, float3 origin, bool contact) {
     previous.count *= clamp(ratio, 0.03f, 1.f);
     previous.weight *= clamp(ratio * 10.f, 0.01f, 1.f);
   }
+  // Both lab bits mean nothing with TORCH_REGIR (the stored light kept below): RESCALE scales W by a fresh T2 draw's
+  // ratio (its noise, not a change of the light), KEEP_CHROMA's light is dropped (pd3c_ NIT 6).
   if ((REUSE_SUSPECTS & REUSE_TEST_VALIDATE_RESCALE) != 0u) previous.weight *= ratio;
   if ((REUSE_SUSPECTS & REUSE_TEST_VALIDATE_KEEP_CHROMA) != 0u) light_now = previous.light / max(ratio, 1e-8f);
   // With TORCH_REGIR the light now is a fresh T2 draw, not the one the sample's weight came from: it keeps its stored light
-  // (else the history darkens by T2's zero draws: E4 at 128 lights).
+  // (else the history darkens by T2's zero draws: E4 at 128 lights). src: RTXDI-Library GI/TemporalResampling.hlsli:172
+  // and GI/Reservoir.hlsli:229 (RTXDI's GI temporal reuse weighs and keeps the stored radiance, never a re-read). ours:
+  // the cuts above and `change` still read the fresh draw (whether they should: pd3c_ S3's REUSE_TEST_VALIDATE_NO_CUTS
+  // run, an ATN choice with B12C2).
   if ((REUSE_SUSPECTS & REUSE_TEST_VALIDATE_KEEP_LIGHT) == 0u && !TORCH_REGIR) previous.light = light_now;
   if ((REUSE_SUSPECTS & REUSE_TEST_VALIDATE_NO_INVALIDITY) != 0u) return 0.f;
   return smoothstep(0.1f, 0.5f, length(change) / 1.7320508f);
@@ -1294,10 +1335,19 @@ void PathTraceTexel(uint2 id) {
   // AO's, their plain mean (kept in the bounce for ReuseTexel to add).
   const bool sky_apart = (path_flags & PATH_SKY_APART) != 0u;
   const bool sky_samples = (path_flags & PATH_AMBIENT) != 0u && !sky_apart;
-  // ours: the Own Sky Rays turn is interleaved gradient noise by analogy with rt_trace's AO turn (v96: Ray
-  // Reconstruction's residual a third of white noise's; denoisers R25 / R26); unmeasured for these rays (X20's IGN
-  // table).
+  // dev: the Own Sky Rays turn is interleaved gradient noise, a knowing departure from the Ray Reconstruction guide
+  // (3.5, pp. 17-18), by analogy with rt_trace's AO turn (v96: Ray Reconstruction's residual a third of white noise's;
+  // denoisers R25 / R26); unmeasured for these rays (X20's IGN table; G6's numbers to ATN). SKY_TURN_WHITE (a lab
+  // arm, never build.ps1's; G6's numbers in motion): under Ray Reconstruction white noise instead, DIM_BAND_JITTER's
+  // free index 1. dev: the paths' constants carry no RECONSTRUCTED bit (rt_d3d12.hpp's settings word for them:
+  // TRACE_NRD_BOUNCE | RT_MICROMAPS), so PATH_PERMUTE stands for it (rt_d3d12.hpp:4232, RT_PATH_RECONSTRUCTED with
+  // ReSTIR GI, ATN's paths): without ReSTIR GI the arm is today's turn.
+#if defined(SKY_TURN_WHITE)
+  const float turn = ((path_flags & PATH_PERMUTE) != 0u) ? Random(uint4(id, frame, DIM_BAND_JITTER + 1u))
+                                                         : InterleavedGradientNoise(float2(id));
+#else
   const float turn = InterleavedGradientNoise(float2(id));
+#endif
   const float band_jitter = Random(uint4(id, frame, DIM_BAND_JITTER));
   float3 sky = 0.f;
   float3 arriving = 0.f;
@@ -1749,7 +1799,11 @@ void ReuseTexel(uint2 id) {
   const bool jacobian_cut = (REUSE_SUSPECTS & REUSE_TEST_NO_JACOBIAN_CUT) == 0u;
   uint merged = 0u;   // the neighbours merged (bits), for the bias correction's second walk
   uint chosen = ~0u;  // the one whose sample was kept (~0: the texel's own)
+#if defined(REUSE_PAIRWISE_DEFENSIVE)
+  float canonical_share = 1.f;  // X07's defensive arm: its own share first (PairwiseFinish)
+#else
   float canonical_share = 0.f;  // G2: the own sample's shares against the neighbours streamed
+#endif
   uint streamed = 0u;           // G2: the neighbours streamed
   const float own_target = pairwise ? ReuseTarget(origin, normal, own) : 0.f;  // G2: p_c(y_c)
 #if defined(REUSE_COMPATIBLE)
@@ -1924,7 +1978,16 @@ void ReuseTexel(uint2 id) {
         to_lamp += DiskPoint(normalize(to_lamp), light_size, float2(Random(uint4(id, frame, DIM_REUSE_LIGHT + 1u)), Random(uint4(id, frame, DIM_REUSE_LIGHT + 2u))));
       }
       const float lamp_distance = length(to_lamp);
+      // A lamp point within LIGHT_RAY_FLOOR of the origin (or a NaN distance) gets no ray and is lit, the rule of
+      // rt_lights' reach test (rt_lights.cs_6_5.hlsl:85) and DiVisible (rt_di_surface.hlsli); CONTROL_LAMP_FLOOR_UNLIT:
+      // unlit there, as before (LAMP 1 MM RULE).
+#if defined(CONTROL_LAMP_FLOOR_UNLIT)
       lit = lamp_distance > 1e-3f && !Occluded(origin, to_lamp / lamp_distance, lamp_distance - min(LIGHT_CLEARANCE, 0.5f * lamp_distance), NO_GRASS_SMOKE);
+#else
+      lit = !(lamp_distance > LIGHT_RAY_FLOOR)
+            || !Occluded(origin, to_lamp / lamp_distance, lamp_distance - min(LIGHT_CLEARANCE, 0.5f * lamp_distance),
+                         NO_GRASS_SMOKE);
+#endif
       // Its light over its odds (its luminance over the sum).
       if (lit && lights_mode != LIGHTS_RATIO_MODE) arriving += picked_light * (total / Luminance(picked_light));
     }
@@ -2232,7 +2295,25 @@ void ReflectPixel(uint2 id) {
     const float3 to_hit = bounce.hit - origin;
     const float hit_distance = length(to_hit);
     const float3 own = (weights > 0.f) ? gathered / weights : 0.f;
+#if defined(CONTROL_REFLECT_REUSE_STORED_LIGHT)
     const float3 bounce_light = ThroughFog(bounce.light, origin, bounce.hit);
+#else
+    // 3a: with PATH_LIGHT_FINAL this request's light is the game's light buffer, the Light Bounce's (stored with its
+    // sample) the prepared light: the reused sample's light is read again as this request's rays read theirs (HitLight,
+    // the cache as for a ray that long), the stored light where nobody knows it (off the screen: the paths' own unseen
+    // route, the same in both requests). Its W stays: an unbiased contribution weight of the sample's point whatever
+    // the integrand (src: Lin et al. 2022, "Generalized Resampled Importance Sampling", the reused W as 1 / p). The
+    // harness known answer carried the bounce's light (red vs green; HANDOFF "REFLECTION REUSE 'FROM ReSTIR GI' FIX").
+    // CONTROL_REFLECT_REUSE_STORED_LIGHT: the stored light, as before.
+    float3 reused_light = bounce.light;
+    if ((path_flags & PATH_LIGHT_FINAL) != 0u && bounce.weight > 0.f && any(bounce.hit_normal != 0.f)) {
+      float3 light_now;
+      if (HitLight(bounce.hit, bounce.hit_normal, light_now, hit_distance >= CacheCellSize(bounce.hit))) {
+        reused_light = light_now;
+      }
+    }
+    const float3 bounce_light = ThroughFog(reused_light, origin, bounce.hit);
+#endif
     const float bounce_weight = (bounce.weight > 0.f && hit_distance > 1e-3f)
                                     ? Luminance(bounce_light) * LobeDensity(origin, normal, view, alpha, bounce.hit) * bounce.weight
                                     : 0.f;

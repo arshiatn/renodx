@@ -100,8 +100,8 @@ bool DiVisible(float3 origin, float3 light_point) {
   // origin (or a NaN distance) gets no ray and keeps its bit (the game's unshadowed light), so DiVisible reads it
   // visible (it read shadowed before pdf_1127, darker than the bits; W4 part 8). Exact for the light's centre (without
   // Ray Reconstruction); under it the disk point from DI's half-float origin, at most ~0.7 mm off (4K census: 0 such
-  // lights). rt_path.hlsli:1787 (Torch and Fire Light in the Light Bounce) reads such a lamp unlit, the opposite rule:
-  // its own box.
+  // lights). rt_path.hlsli ReuseTexel (Torch and Fire Light in the Light Bounce) reads such a lamp lit too (LAMP 1 MM
+  // RULE; CONTROL_LAMP_FLOOR_UNLIT: unlit, as before).
   if (!(light_distance > LIGHT_RAY_FLOOR)) return true;
 #if defined(DI_CONSERVATIVE)
   // Source: RTXDI RtxdiApplicationBridge.md, RAB_GetConservativeVisibility ("conservative visibility can skip
@@ -124,14 +124,10 @@ bool DiVisible(float3 origin, float3 light_point) {
 #endif
 }
 
-// Light `light`'s place in the last trace's list (b4's light_previous; NO_LIGHT: new).
-// src: spec:rtxdi@fdbd9b3:Doc/RtxdiApplicationBridge.md:139 RAB_TranslateLightIndex's current-to-previous map, from
-// b4's light_previous bytes.
+// Light `light`'s place in the last trace's list (NO_LIGHT: new): rt_light_tiles.hlsli LIGHT_PREVIOUS_WORDS / _BYTE.
 uint LightInLastList(uint light) {
-  // Its byte (selected, not indexed).
-  const uint4 words = light_previous[light >> 4u];
-  const uint lane = (light >> 2u) & 3u;
-  return (((lane == 0u) ? words.x : (lane == 1u) ? words.y : (lane == 2u) ? words.z : words.w) >> ((light & 3u) * 8u)) & 0xFFu;
+  LIGHT_PREVIOUS_WORDS(light)
+  return LIGHT_PREVIOUS_BYTE(light);
 }
 
 // The last trace's lights' places in this one's list (the temporal pass's group builds it: DiCurrentClear, barrier,

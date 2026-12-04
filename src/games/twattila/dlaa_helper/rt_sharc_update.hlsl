@@ -15,6 +15,9 @@
 // handed in through SharcInput (finite, capped). SHaRC stops a path whose voxel it cannot insert (a full bucket).
 // Build (build.ps1, with SHaRC): dxc -T cs_6_9 -D OPACITY_MICROMAPS -D SHARC -D SHARC_UPDATE=1
 // -D SHARC_PROPAGATION_DEPTH=2 -enable-16bit-types -Fh rt_sharc_update.h -Vn RT_SHARC_UPDATE.
+// Its twin with -D PATH_REGIR (rt_sharc_update_regir.h, DXR 1.2) takes T2's torch light as the paths do; without the
+// twin's PSO this plain update runs and keeps LocalLights' (the first 32 lights) while the paths take T2's (up to 128):
+// rt_d3d12.hpp's fallback.
 #include "./rt_path.hlsli"
 
 static const uint SHARC_BLOCK = 5u;   // rt_d3d12.hpp SHARC_BLOCK: 4% of the texels a frame (SHaRC's guide)
