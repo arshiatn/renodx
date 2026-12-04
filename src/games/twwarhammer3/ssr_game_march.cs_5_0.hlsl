@@ -233,7 +233,9 @@ void main(uint3 vThreadID : SV_DispatchThreadID)
     r2.xy = (ssr_one_to_one ? 1.f : 0.5f) * g_screen_size.xy;
     r0.z = r5.z;
     r8.w = r7.z;
-    r3.yzw = r8.yzw + -r0.xyz;
+    // The game rounds the end point's mul (before the if) and this subtraction (inside) apart; fxc moves our mul into the if,
+    // where the driver would fuse the two. K = 1 in both modes but comes from the march-flags cb, so a mad keeps them apart (R-618).
+    r3.yzw = r8.yzw * (ssr_scale * (ssr_one_to_one ? 1.f : 2.f)) + -r0.xyz;
     r0.w = saturate(-inv_view._m21);
     // One literal factor (no ssr_scale * width mul), as the game's width * 0.25: pays for the separate mul below (R-618).
     const float ssr_half_width = (ssr_one_to_one ? 0.5f : 0.25f) * g_viewport_dimensions.x;
