@@ -348,8 +348,17 @@ class RayReconstruction12 {
       create_flags_ = request.create_flags;
       first_frame_ = true;
     }
+    // D-17 F0 (R-684, tests only, no row): RENODX_TW_TEST_RR_NO_HIT_DISTANCE passes no specular hit distance (RR
+    // without a reflection input on any build); RENODX_TW_TEST_RR_SPECULAR_MV passes the colour-before input (RGBA16F)
+    // as the specular motion vectors instead, and no hit distance and no colour before: one form per evaluation
+    // [OFFICIAL: RRG 3.4.9 p14-15, the hit distance "only needed if Specular Motion Vectors are not provided"; RTXPT
+    // Sample.cpp:3768].
+    static const bool test_no_hit_distance =
+        GetEnvironmentVariableW(L"RENODX_TW_TEST_RR_NO_HIT_DISTANCE", nullptr, 0) != 0;
+    static const bool test_specular_mv = GetEnvironmentVariableW(L"RENODX_TW_TEST_RR_SPECULAR_MV", nullptr, 0) != 0;
     // The inputs, then the specular hit distance and the optional inputs when written this frame.
-    ID3D12Resource* hit_distance = request.hit_distance ? hit_distance_.Get() : nullptr;
+    ID3D12Resource* hit_distance =
+        (request.hit_distance && !test_no_hit_distance && !test_specular_mv) ? hit_distance_.Get() : nullptr;
     std::array<ID3D12Resource*, EXTRA_INPUTS> extra = {};
     for (size_t index = 0; index < EXTRA_INPUTS; ++index) {
       if ((request.extra_inputs & (1u << index)) != 0u) extra[index] = extra_[index].Get();
@@ -395,13 +404,14 @@ class RayReconstruction12 {
         .InReset = (request.reset || first_frame_) ? 1 : 0,
         .InMVScaleX = 1.f,
         .InMVScaleY = 1.f,
-        .pInColorBeforeTransparency = extra[COLOR_BEFORE],
+        .pInColorBeforeTransparency = test_specular_mv ? nullptr : extra[COLOR_BEFORE],
         .pInDepthOfFieldGuide = extra[DOF_GUIDE],
         .pInSpecularHitDistance = hit_distance,
         .pInWorldToViewMatrix = world_to_view.data(),
         .pInViewToClipMatrix = view_to_clip.data(),
         .InPreExposure = request.pre_exposure,
         .InExposureScale = 1.f,
+        .pInMotionVectorsReflections = test_specular_mv ? extra[COLOR_BEFORE] : nullptr,
         .pInTransparencyLayer = extra[PARTICLE_LAYER],
     };
     const NVSDK_NGX_Result evaluation = NGX_D3D12_EVALUATE_DLSSD_EXT(list, feature_, parameters_, &parameters);

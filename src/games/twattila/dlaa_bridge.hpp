@@ -278,6 +278,10 @@ struct Bridge {
   Texture rt_specular;
   Texture rr_hit_distance;
   bool hit_distance_written = false;
+  // D-17 F1 (R-684): Prepare's `hit_distance_fill`; the texture holds RR_SKY_HIT_DISTANCE (cleared by Evaluate, until a
+  // reflections request may have written it).
+  bool hit_distance_fill = false;
+  bool hit_distance_filled = false;
   // Ray Reconstruction's optional inputs (v25), the bits of `rr_extra` that asked for them.
   std::array<Texture, RR_EXTRA_INPUTS> rr_extra_textures;
   uint32_t rr_extra = 0;
@@ -882,12 +886,15 @@ inline void PublishEmptySet() {
 // textures when `ray_tracing`, frame generation's in `fg_format` unless unknown, the reflections' with ray tracing when
 // `reflections`, `upscaler` the helper's UPSCALER_*, `fg_backend` its FG_BACKEND_*, `rr_extra` the RR_EXTRA_* inputs asked for:
 // with the guides, or FSR's colour before the particles for its reactive mask; made again when any changes); false: not
-// available.
+// available. `hit_distance_fill` (D-17 F1, R-684; off until P1's G-near or ATN's Q1): with the guides, Ray
+// Reconstruction's specular hit distance is made without the reflections too, and an evaluation without this frame's
+// reflections gets RR_SKY_HIT_DISTANCE everywhere.
 inline bool Prepare(ID3D11Device* native_device, UINT width, UINT height, bool guides = false, bool ray_tracing = false,
                     DXGI_FORMAT fg_format = DXGI_FORMAT_UNKNOWN, bool reflections = false, uint32_t upscaler = UPSCALER_DLSS,
-                    uint32_t fg_backend = FG_BACKEND_DLSS, uint32_t rr_extra = 0u) {
+                    uint32_t fg_backend = FG_BACKEND_DLSS, uint32_t rr_extra = 0u, bool hit_distance_fill = false) {
   if (internal::HelperLost()) return false;
   reflections = reflections && ray_tracing;
+  hit_distance_fill = hit_distance_fill && guides;
   if (!guides) {
     rr_extra &= (upscaler == UPSCALER_FSR) ? (1u << RR_EXTRA_COLOR_BEFORE) : 0u;
   }
@@ -901,7 +908,7 @@ inline bool Prepare(ID3D11Device* native_device, UINT width, UINT height, bool g
   // are made again with a new fence.
   if (bridge.device == device && bridge.width == width && bridge.height == height && bridge.guides == guides
       && bridge.ray_tracing == ray_tracing && bridge.fg_format == fg_format && bridge.reflections == reflections && bridge.upscaler == upscaler
-      && bridge.fg_backend == fg_backend && bridge.rr_extra == rr_extra
+      && bridge.fg_backend == fg_backend && bridge.rr_extra == rr_extra && bridge.hit_distance_fill == hit_distance_fill
       && (!bridge.fence || bridge.fence->GetCompletedValue() != UINT64_MAX)) {
     return true;
   }
@@ -940,6 +947,7 @@ inline bool Prepare(ID3D11Device* native_device, UINT width, UINT height, bool g
     bridge.rr_hit_distance = {};
     bridge.rr_extra_textures = {};
     bridge.hit_distance_written = false;
+    bridge.hit_distance_filled = false;
     bridge.fg_frame.Reset();
     bridge.fg_hudless.Reset();
     bridge.fg_frame_rtv.Reset();
@@ -1097,8 +1105,9 @@ inline bool Prepare(ID3D11Device* native_device, UINT width, UINT height, bool g
                             && share_atlas()))
                     && (!reflections
                         || (make(DXGI_FORMAT_R16G16B16A16_FLOAT, &bridge.rt_reflection, &shared.rt_reflection)
-                            && make(DXGI_FORMAT_R8_UNORM, &bridge.rt_specular, &shared.rt_specular)
-                            && make(DXGI_FORMAT_R16_FLOAT, &bridge.rr_hit_distance, &shared.rr_hit_distance)))
+                            && make(DXGI_FORMAT_R8_UNORM, &bridge.rt_specular, &shared.rt_specular)))
+                    && (!(reflections || hit_distance_fill)
+                        || make(DXGI_FORMAT_R16_FLOAT, &bridge.rr_hit_distance, &shared.rr_hit_distance))
                     && make_extra()
                     && (fg_format == DXGI_FORMAT_UNKNOWN
                         || (make_frame(&bridge.fg_frame, &shared.fg_frame) && make_frame(&bridge.fg_hudless, &shared.fg_hudless)
@@ -1161,6 +1170,7 @@ inline bool Prepare(ID3D11Device* native_device, UINT width, UINT height, bool g
   bridge.ray_tracing = ray_tracing;
   bridge.fg_format = fg_format;
   bridge.reflections = reflections;
+  bridge.hit_distance_fill = hit_distance_fill;
   bridge.upscaler = upscaler;
   bridge.rr_extra = rr_extra;
   bridge.fg_backend = fg_backend;
@@ -1458,6 +1468,12 @@ inline bool TraceReflections(ID3D11DeviceContext* context, const ReflectRequest&
   });
   constexpr uint32_t RAW_REFLECTIONS = RT_REFLECTIONS | RT_REFLECTIONS_RAW;
   bridge.hit_distance_written = traced && (request.flags & RAW_REFLECTIONS) == RAW_REFLECTIONS && bridge.rr_hit_distance.texture;
+  // The helper writes the hit distance on every RAW request, Specular Occlusion alone included (rt_d3d12.hpp PATH_RAW),
+  // also one whose answer did not come (`traced` false after the request went): the fill is gone then (D-17 G3; P1's
+  // G3 mutant removes this block).
+  if ((request.flags & RT_REFLECTIONS_RAW) != 0u) {
+    bridge.hit_distance_filled = false;
+  }
   return traced;
 }
 
@@ -1489,6 +1505,18 @@ inline std::pair<uint32_t, uint64_t> RayTracingLeftOut() {
 inline bool Evaluate(ID3D11DeviceContext* context, UINT input_width, UINT input_height, float jitter_x, float jitter_y,
                      bool reset, uint32_t preset, const RayReconstruction* ray_reconstruction = nullptr,
                      const std::array<float, 16>* view_to_clip = nullptr, const EvaluateOptions& options = {}) {
+  // D-17 F1: Ray Reconstruction without this frame's reflections gets "infinitely far" (the RT path's own value where
+  // no ray met anything), cleared on the game's context after the helper's last reads, before the request's signal
+  // (the helper's RR waits for it), only when the texture does not already hold it.
+  const bool fill = ray_reconstruction != nullptr && bridge.hit_distance_fill && !bridge.hit_distance_written
+                    && bridge.rr_hit_distance.uav;
+  if (fill && !bridge.hit_distance_filled) {
+    BeforeSharedWrites(context);
+    constexpr std::array<float, 4> SKY = {RR_SKY_HIT_DISTANCE, RR_SKY_HIT_DISTANCE, RR_SKY_HIT_DISTANCE,
+                                          RR_SKY_HIT_DISTANCE};
+    context->ClearUnorderedAccessViewFloat(bridge.rr_hit_distance.uav.Get(), SKY.data());
+    bridge.hit_distance_filled = true;
+  }
   const bool evaluated = internal::Request(context, EVALUATE, [&](Shared* shared) {
     shared->fg_request = 0;
     shared->rt_request = 0;
@@ -1507,7 +1535,8 @@ inline bool Evaluate(ID3D11DeviceContext* context, UINT input_width, UINT input_
       std::copy_n(ray_reconstruction->view_to_clip.begin(), 16, shared->view_to_clip);
     }
     if (view_to_clip != nullptr) std::copy_n(view_to_clip->begin(), 16, shared->view_to_clip);
-    shared->rr_hit_distance_written = (shared->ray_reconstruction != 0 && bridge.hit_distance_written) ? 1u : 0u;
+    shared->rr_hit_distance_written =
+        (shared->ray_reconstruction != 0 && (bridge.hit_distance_written || fill)) ? 1u : 0u;
     shared->rr_extra_written = options.extra_written & bridge.rr_extra;
     shared->dlss_exposure = options.exposure;
     shared->fsr_sharpness = options.fsr_sharpness;
@@ -1653,6 +1682,8 @@ inline void Release(bool tell_helper = false) {
   bridge.ray_tracing = false;
   bridge.reflections = false;
   bridge.hit_distance_written = false;
+  bridge.hit_distance_fill = false;
+  bridge.hit_distance_filled = false;
   if (tell_helper) {
     // Also after a failure on this side: a helper still running would keep the last set's textures for the session.
     internal::PublishEmptySet();

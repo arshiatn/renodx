@@ -2431,20 +2431,20 @@ class RtScene12 {
     // does not draw, or a failed bake, keeps its recorded bake.
     std::unordered_map<const uint8_t*, std::vector<std::byte>> rebaked;  // by chunk: its bake's bytes (MicromapBytes)
     std::string rebake_report;
+    // A recorded buffer's `bytes` at `offset` (nullptr: not recorded there).
+    const auto buffer_part = [&](const char* name, uint64_t offset, uint64_t bytes) -> const uint8_t* {
+      const auto found = resources.find(name);
+      recording::BufferHeader part = {};
+      if (found == resources.end() || found->second.size() < sizeof(part)) return nullptr;
+      std::memcpy(&part, found->second.data(), sizeof(part));
+      if (offset < part.offset || offset - part.offset + bytes > found->second.size() - sizeof(part)) return nullptr;
+      return found->second.data() + sizeof(part) + (offset - part.offset);
+    };
 #if defined(RENODX_OMM_SDK)
     if (rebake.block != nullptr && list != nullptr && why->empty()) {
       const auto started = std::chrono::steady_clock::now();
       if (rebake.grass_level >= 0) grass_micromap_level_ = rebake.grass_level;
       if (rebake.leaf_level >= 0) leaf_micromap_level_ = rebake.leaf_level;
-      // A recorded buffer's `bytes` at `offset` (nullptr: not recorded there).
-      const auto buffer_part = [&](const char* name, uint64_t offset, uint64_t bytes) -> const uint8_t* {
-        const auto found = resources.find(name);
-        recording::BufferHeader part = {};
-        if (found == resources.end() || found->second.size() < sizeof(part)) return nullptr;
-        std::memcpy(&part, found->second.data(), sizeof(part));
-        if (offset < part.offset || offset - part.offset + bytes > found->second.size() - sizeof(part)) return nullptr;
-        return found->second.data() + sizeof(part) + (offset - part.offset);
-      };
       // Each atlas slice's mask (its first mip) in the first request's bytes.
       constexpr uint64_t MASK_BYTES = uint64_t{dlaa_bridge::RT_ATLAS_SIZE} * dlaa_bridge::RT_ATLAS_SIZE;
       std::vector<const uint8_t*> masks;
@@ -2705,6 +2705,13 @@ class RtScene12 {
               .first_instance = record.first_instance, .placed = (record.flags & MESH_PLACED) != 0, .moved = (record.flags & MESH_MOVED) != 0};
       mesh.transforms.resize(record.transforms);
       std::memcpy(mesh.transforms.data(), chunk.data() + sizeof(record), transforms_bytes);
+      // TRACE_SHEETS from its record's RECORD_THIN (its slice | flags << 16, the third word): a played static sheet is
+      // rebuilt here, never seen in Record's table (khc2_1204 SHOULD 1; a new recorded field would refuse old files).
+      if (const uint8_t* entry = buffer_part("records", uint64_t{record.record} * 16, 16); entry != nullptr) {
+        uint32_t slice_flags = 0;
+        std::memcpy(&slice_flags, entry + 8, sizeof(slice_flags));
+        sheets_met_ = sheets_met_ || ((slice_flags >> 16) & RECORD_THIN) != 0;
+      }
       ComPtr<ID3D12Resource> vertices = Buffer(vertices_bytes, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_GENERIC_READ);
       uint8_t* mapped = nullptr;
       if (!vertices || FAILED(vertices->Map(0, nullptr, reinterpret_cast<void**>(&mapped)))) {
@@ -3187,11 +3194,25 @@ class RtScene12 {
     const bool hold_outputs =
         GetEnvironmentVariableW(L"RENODX_TW_PLAY_HOLD_OUTPUTS", hold_outputs_value.data(), static_cast<DWORD>(hold_outputs_value.size())) != 0
         && _wtoi(hold_outputs_value.data()) != 0;
+    // RENODX_TW_PLAY_HOLD_LAST=1 (D-18 h6; with RENODX_TW_PLAY_OUTPUTS=1 and RENODX_TW_PLAY_HOLD above 0): only the
+    // last held frame dumped, all its requests' outputs and its histories (the radiance cache's chunks included), named
+    // <last + hold>; the recorded and the other held frames are not.
+    std::array<wchar_t, 16> hold_last_value = {};
+    const bool hold_last = GetEnvironmentVariableW(L"RENODX_TW_PLAY_HOLD_LAST", hold_last_value.data(),
+                                                   static_cast<DWORD>(hold_last_value.size())) != 0
+                           && _wtoi(hold_last_value.data()) != 0;
     const uint32_t pass_frames = last_frame - first_frame + 1;
     // Loops are Nsight's: a later pass would fall inside the held frames' window under held names.
     if (hold_outputs && (loops > 1 || !outputs)) {
       *report = std::format("RENODX_TW_PLAY_HOLD_OUTPUTS=1 needs RENODX_TW_PLAY_OUTPUTS=1 and no RENODX_TW_PLAY_LOOPS above 1 (loops {}, outputs {})", loops,
                             outputs ? 1 : 0);
+      return false;
+    }
+    if (hold_last && (hold_outputs || loops > 1 || hold == 0 || !outputs)) {
+      *report = std::format("RENODX_TW_PLAY_HOLD_LAST=1 needs RENODX_TW_PLAY_OUTPUTS=1, RENODX_TW_PLAY_HOLD above 0, "
+                            "no RENODX_TW_PLAY_HOLD_OUTPUTS and no RENODX_TW_PLAY_LOOPS above 1 (outputs {}, hold {}, "
+                            "hold outputs {}, loops {})",
+                            outputs ? 1 : 0, hold, hold_outputs ? 1 : 0, loops);
       return false;
     }
     // The radiance cache's float stamps are exact only below 2^24 (the resident's BelowFrameLimit).
@@ -3219,7 +3240,9 @@ class RtScene12 {
       restored_stamps_.emplace();
       if (!shift_frames(offset, report)) return false;
     }
-    if (hold_outputs) {
+    if (hold_last) {
+      RecordFrames(dump, last_frame + offset + hold, last_frame + offset + hold, false, true, offset);
+    } else if (hold_outputs) {
       RecordFrames(dump, first_frame + offset, last_frame + offset + hold, false, false, offset);
     } else {
       RecordFrames(dump, first_frame + offset, last_frame + offset, false, true, offset);
@@ -3253,7 +3276,10 @@ class RtScene12 {
     }
     playback_.held_frames = 0;
     const std::string held_report =
-        ((hold != 0 || hold_outputs) ? std::format(", the last frame held {} times{}", hold, hold_outputs ? " (bounce outputs kept)" : "") : std::string());
+        ((hold != 0 || hold_outputs)
+             ? std::format(", the last frame held {} times{}", hold,
+                           hold_outputs ? " (bounce outputs kept)" : (hold_last ? " (the last held one dumped)" : ""))
+             : std::string());
     std::string offset_report = (offset_set ? std::format("; frame offset {}", offset) : std::string());
 #if defined(NOISE_SEED_TERM)
     // The harness refuses a seeded play whose line lacks it (a helper without the term plays one IGN for all seeds).
@@ -3554,6 +3580,8 @@ class RtScene12 {
     uint32_t room_requests = 0;
 #if defined(RENODX_NRD)
     std::array<std::optional<std::pair<Nrd12::Kept, uint32_t>>, 4> nrd;
+    // A play's recorded denoisers not made yet (EnsureNrd takes each at its first request): their last frames.
+    std::array<std::optional<uint32_t>, 4> recorded_nrd;
 #endif
   };
   // Objects of this scene between requests; the last trace's placed instances' counter taken (as SaveRecordingState takes
@@ -3573,6 +3601,7 @@ class RtScene12 {
     for (size_t signal = 0; signal < NrdSignals().size(); ++signal) {
       const NrdSignal& nrd = *NrdSignals()[signal];
       if (nrd.denoiser) objects.nrd[signal] = std::pair{nrd.denoiser->Saved(), nrd.used_frame};
+      if (recorded_nrd_[signal]) objects.recorded_nrd[signal] = recorded_nrd_[signal]->kept.last_frame;
     }
 #endif
     return objects;
@@ -3592,6 +3621,13 @@ class RtScene12 {
     room_requests_ = objects.room_requests;
 #if defined(RENODX_NRD)
     for (size_t signal = 0; signal < NrdSignals().size(); ++signal) {
+      // R-714: a recorded denoiser's last frame moves with the rest (RENODX_TW_PLAY_FRAME_OFFSET's reset comes before
+      // the first request makes it; unshifted, every seeded play restarted NRD on its first frame).
+#if !defined(CONTROL_R714_UNSHIFTED)  // the control play's build (RENODX_TW_CONTROL_DEFINES): the bug back
+      if (recorded_nrd_[signal] && objects.recorded_nrd[signal]) {
+        recorded_nrd_[signal]->kept.last_frame = shifted(*objects.recorded_nrd[signal]);
+      }
+#endif
       NrdSignal& nrd = *NrdSignals()[signal];
       if (!nrd.denoiser || !objects.nrd[signal]) continue;
       Nrd12::Kept kept = objects.nrd[signal]->first;
@@ -4241,10 +4277,10 @@ class RtScene12 {
         slot.request = std::format("trace {}: flags 0x{:X}, sway {} m", own_value_ + 1, shared.rt_flags, (version >= 18) ? shared.rt_sway_range : 0.f);
       }
     }
-    // The GPU harness's RENODX_TW_TEST_BAD_LIST: an invalid call in the third trace's list.
-    if (reset && test_traces == 3 && GetEnvironmentVariableW(L"RENODX_TW_TEST_BAD_LIST", nullptr, 0) != 0) {
-      slot.list->CopyBufferRegion(slot.readback.Get(), 0, slot.sizes.Get(), 0, slot.sizes->GetDesc().Width + sizeof(uint64_t));
-    }
+    // The GPU harness's RENODX_TW_TEST_BAD_LIST: the third trace's list refused at its Close (Record) as an invalid
+    // call makes it. R-721: the invalid call itself (an out-of-bounds copy) was undefined behaviour the driver did not
+    // survive (Record's next call on that list faulted in nvwgf2umx).
+    test_bad_list_ = reset && test_traces == 3 && GetEnvironmentVariableW(L"RENODX_TW_TEST_BAD_LIST", nullptr, 0) != 0;
     const bool recorded = reset && Record(shared, version, cluster_data, slot_index, &slot);
     if (!recorded) slot.capture_keys.clear();
     if (info_queue_) {
@@ -5186,6 +5222,8 @@ class RtScene12 {
         list->Dispatch((nrd_width + 7) / 8, (nrd_height + 7) / 8, 1);
         list->ResourceBarrier(1, &uav_barrier);
         Mark(list, L"NRD REBLUR");
+        // Its default hitDistanceParameters (NRDSettings.h: 3, 0.1, 20) must equal the front's (rt_nrd_front.hlsl
+        // HIT_DISTANCE_PARAMETERS; rt_scene.hlsli REBLUR_HIT_DISTANCE_PARAMETERS after D-25 S1a).
         const nrd::ReblurSettings reblur = {};
         nrd_light_ran = nrd_signal->denoiser->Run(list, static_cast<UINT>(slot_index), shared.rt_view_projection, frame, nrd_width, nrd_height, &reblur);
         if (nrd_light_ran) {
@@ -5426,6 +5464,9 @@ class RtScene12 {
   static constexpr uint32_t RECORD_THIN = 2;
   static constexpr uint32_t RECORD_SMOKE = 4;
   static constexpr uint32_t TRACE_SMOKE = 1u << 18;  // rt_scene.hlsli SMOKE_MET: the smoke's TLAS holds it
+  // rt_trace.cs_6_5.hlsl SHEETS_MET: a capture with RT_THIN seen (ht_1204 MUST 2: hosts without sheets skip its ray).
+  static constexpr uint32_t TRACE_SHEETS = 1u << 25;
+  static_assert(TRACE_SHEETS == dlaa_bridge::RT_START_PAST);  // its bit, masked out of the trace's flags
   static constexpr uint32_t RECORD_GRASS = 8;
   static constexpr uint32_t RECORD_LEAF = 16;
   // TLAS instance masks (rt_scene.hlsli; rt_place.cs_6_5.hlsl for the placed meshes): the smoke in an instance of its
@@ -7492,7 +7533,13 @@ class RtScene12 {
       }
       restored = list != nullptr && WaitFor(SubmitRecorderList(list)) && restored;
       if (restored) made->Restore(recorded->kept);
-      slow_report_ += std::format("{}[TW player] {}: the recording's history {}.", slow_report_.empty() ? "" : "\n", name, restored ? "taken" : "NOT taken: " + why);
+      // Its first frame here continues the recorded history or restarts it (Nrd12::Run's rule; R-714's check).
+      const uint32_t last = recorded->kept.last_frame;
+      slow_report_ += std::format(
+          "{}[TW player] {}: the recording's history {}.", slow_report_.empty() ? "" : "\n", name,
+          restored ? std::format("taken (its last frame {}, this one {}: {})", last, frame,
+                                 (frame == last + 1 || frame == last) ? "continues" : "RESTARTS")
+                   : "NOT taken: " + why);
       recorded.reset();
     }
 #endif
@@ -8366,6 +8413,7 @@ class RtScene12 {
             0u, 0u, 0u,
         };
         std::memcpy(slot->compact_data + (uint64_t{compact_drawn} * 64), entry.data(), sizeof(entry));
+        sheets_met_ = sheets_met_ || (version >= 11 && (draw.flags & dlaa_bridge::RT_THIN) != 0);
         if (masked && set_micromap_room != 0 && !set.micromaps_tried && set.triangles <= MICROMAP_TRIANGLES) {
           set.micromaps_tried = true;
           --set_micromap_room;
@@ -8515,6 +8563,28 @@ class RtScene12 {
         placement.record = free_records_.back();
         free_records_.pop_back();
       }
+      // D-3 O-1 (R-709, a bug fix): the units' sun-alone captures (smoke, RT_SUN_ONLY cards; `sun_alone` below) after
+      // the other units, each part in capture order, so all of them reach the smoke's BLAS (only the units' tail goes
+      // there): smoke captured before another unit had no smoke shading. A hit's record is its instance's plus its
+      // geometry index (rt_scene.hlsli), so the units' records are renumbered in that order and their geometries pushed
+      // in it (`capture_order`); a frame whose sun-alone captures already end the units keeps its order.
+      const auto sun_alone = [](uint32_t record_flags, uint32_t capture_flags) {
+        return (record_flags & RECORD_SMOKE) != 0 || (capture_flags & dlaa_bridge::RT_SUN_ONLY) != 0;
+      };
+      std::vector<uint32_t> capture_order(capture_count);
+      std::iota(capture_order.begin(), capture_order.end(), 0u);
+      std::ranges::stable_partition(capture_order, [&](uint32_t index) {
+        const dlaa_bridge::RtCapture& capture = shared.rt_captures[index];
+        return (capture.flags & dlaa_bridge::RT_DYNAMIC) == 0 || placements[index].record == UINT32_MAX
+               || !sun_alone(RecordFlags(capture, placements[index].masked, version), capture.flags);
+      });
+      uint32_t unit_record = STATIC_RECORDS + static_cast<uint32_t>(slot_index) * dlaa_bridge::RT_CAPTURES;
+      for (const uint32_t index : capture_order) {
+        Placement& placement = placements[index];
+        if ((shared.rt_captures[index].flags & dlaa_bridge::RT_DYNAMIC) != 0 && placement.record != UINT32_MAX) {
+          placement.record = unit_record++;
+        }
+      }
       // Each capture's first triangle in the scene data's count (captures start anywhere: placed draws' rows are four
       // texels an instance, so a capture after them is off the vertex texture's threes; read as threes, the grass's UVs
       // came from the wrong vertices, its alpha test changing every frame).
@@ -8529,6 +8599,7 @@ class RtScene12 {
                                                placement.record, slice | (RecordFlags(capture, placement.masked, version) << 16),
                                                scene_triangles, capture.flags | own_cutoff_flags};
         std::memcpy(slot->table_data + index * 8, entry.data(), sizeof(entry));
+        sheets_met_ = sheets_met_ || (version >= 11 && (capture.flags & dlaa_bridge::RT_THIN) != 0);
         if (placement.record != UINT32_MAX) scene_triangles += capture.vertex_count / 3;
         if (details_) {
           slot->capture_keys[index] = capture.key;
@@ -8781,7 +8852,7 @@ class RtScene12 {
 #if defined(RENODX_RECORDER)
       std::vector<Slot::JournalRead> journal_copies;  // the journal's: the new static meshes (`offset`: their first vertex here)
 #endif
-      for (uint32_t index = 0; index < capture_count; ++index) {
+      for (const uint32_t index : capture_order) {
         const dlaa_bridge::RtCapture& capture = shared.rt_captures[index];
         const auto& placement = placements[index];
         if (placement.record == UINT32_MAX) continue;
@@ -8899,15 +8970,12 @@ class RtScene12 {
       // The smoke (the addon's last capture: rt_smoke's quads) in a BLAS of its own, its instance met only by the rays
       // toward the sun: the ambient's, the local lights' and the paths' rays went through its particles, an alpha test each
       // and their traversal (at 4K through 1000 of them 30-40 ms a frame each). Sprite soldiers and far trees (RT_SUN_ONLY)
-      // right before it with it. Smoke before other dynamic captures (not their tail) stays in the units'. Never Mega
-      // Geometry's clusters: made from the particles in their list's order, each spanned the battlefield and every ray
-      // went into hundreds of them (the trace 3.6 -> 194 ms as an arrow volley's smoke came, ATN's 2026-11-01 stress
-      // battle); the BLAS build sorts them by place.
-      const auto sun_alone = [](const std::array<uint32_t, 7>& source) {
-        return (source[3] & RECORD_SMOKE) != 0 || (source[6] & dlaa_bridge::RT_SUN_ONLY) != 0;
-      };
+      // with it: all of them end the units (`capture_order`, D-3 O-1). Never Mega Geometry's clusters: made from the
+      // particles in their list's order, each spanned the battlefield and every ray went into hundreds of them (the
+      // trace 3.6 -> 194 ms as an arrow volley's smoke came, ATN's 2026-11-01 stress battle); the BLAS build sorts them
+      // by place.
       size_t unit_count = unit_sources.size();
-      while (unit_count != 0 && sun_alone(unit_sources[unit_count - 1])) {
+      while (unit_count != 0 && sun_alone(unit_sources[unit_count - 1][3], unit_sources[unit_count - 1][6])) {
         --unit_count;
       }
       const size_t smoke_count = unit_sources.size() - unit_count;
@@ -9947,7 +10015,8 @@ class RtScene12 {
                              | dlaa_bridge::RT_LIGHT_RATIO | dlaa_bridge::RT_MICROMAPS))
             | (leaf_micromaps_ ? dlaa_bridge::RT_MICROMAPS : 0u)
             | (local_lights ? dlaa_bridge::RT_LOCAL_LIGHTS : 0u) | (lights_in_bounce ? dlaa_bridge::RT_LIGHTS_IN_BOUNCE : 0u) | (light_ratio ? dlaa_bridge::RT_LIGHT_RATIO : 0u)
-            | (smoke_scene ? TRACE_SMOKE : 0u) | (nrd_sun ? dlaa_bridge::RT_NRD : 0u) | (nrd_ambient ? TRACE_NRD_AMBIENT : 0u),
+            | (smoke_scene ? TRACE_SMOKE : 0u) | (sheets_met_ ? TRACE_SHEETS : 0u)
+            | (nrd_sun ? dlaa_bridge::RT_NRD : 0u) | (nrd_ambient ? TRACE_NRD_AMBIENT : 0u),
         std::bit_cast<uint32_t>(std::clamp(shared.rt_ambient_range, 0.1f, 100.02711f)),
         std::clamp(shared.rt_ambient_rays, 1u, 16u),
         shared.rt_width,
@@ -10373,7 +10442,11 @@ class RtScene12 {
 #endif
     Stamp(list, slot_index * STAMPS + 9);
     Resolve(list, slot_index);
-    if (const HRESULT closed = list->Close(); FAILED(closed)) {
+    HRESULT closed = list->Close();
+    if (test_bad_list_) {
+      closed = E_INVALIDARG;
+    }
+    if (FAILED(closed)) {
       request_failed_ = true;
       status_ = std::format("Ray tracing: a request failed (0x{:08X})", static_cast<uint32_t>(closed));
       // Which passes it held (the one-off E_INVALIDARG of debug32 recorded in 0.01 ms; with RENODX_TW_D3D12_DEBUG the
@@ -12461,6 +12534,9 @@ class RtScene12 {
   // The leaves get their micromaps (the last scene build's: DXR 1.2, the OMM SDK, the addon's RT_MICROMAPS): RT_MICROMAPS
   // in the shaders' settings (rt_scene.hlsli LEAF_MICROMAPS; without it TRACE_SURFACE alpha-tests the leaves).
   bool leaf_micromaps_ = false;
+  bool test_bad_list_ = false;  // RENODX_TW_TEST_BAD_LIST's trace (TraceScene): its Close refused
+  // A capture with RT_THIN (RECORD_THIN) seen; sticky: static meshes are captured once (the trace's TRACE_SHEETS).
+  bool sheets_met_ = false;
   ComPtr<ID3D12InfoQueue> info_queue_;  // RENODX_TW_D3D12_DEBUG
   HRESULT debug_result_ = S_FALSE;
   // For the log: the device's start, a slow request's report (GPU over SLOW_MS; at most SLOW_REPORTS), a garbage
