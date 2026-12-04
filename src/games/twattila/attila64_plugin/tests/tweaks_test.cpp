@@ -84,6 +84,23 @@ int wmain(int argc, wchar_t** argv) {
            "key: anything else is refused and leaves the bits");
   }
 
+  // A whole-number key's text as the add-on reads it (ProfileInt) and as Windows' GetPrivateProfileIntW reads it for
+  // the plugin: the same number for each hand edit, the absent default for no text.
+  {
+    const std::wstring ini = std::wstring(exe_dir_wide) + L"\\profile_int_test.ini";
+    for (const char* text : {"1", "0", "-1", "+1", "0x1", "0X1", "0xff", "0xFF", "0b101", "0o17", "010", "1abc", "abc",
+                             "", "0x", "+", "--1", "+ 1", "0x1g", "00x1", "0B1", "1.5", "4294967297", "2147483648",
+                             "0xffffffff", "-0x10", "0b2", "0o8"}) {
+      WritePrivateProfileStringW(L"Values", L"Key", std::wstring(text, text + std::strlen(text)).c_str(), ini.c_str());
+      char what[96];
+      std::snprintf(what, sizeof(what), "profile int: \"%s\" reads as GetPrivateProfileIntW reads it", text);
+      Expect(ProfileInt(text, 7) == static_cast<int>(GetPrivateProfileIntW(L"Values", L"Key", 7, ini.c_str())), what);
+    }
+    Expect(ProfileInt("+1", 0) == 1 && ProfileInt("0X1", 0) == 0 && ProfileInt("", 1) == 1,
+           "profile int: +1 reads 1, 0X1 reads 0, no text the default");
+    DeleteFileW(ini.c_str());
+  }
+
   // Every object as the game builds it.
   WriteTweakObjects();
   {
