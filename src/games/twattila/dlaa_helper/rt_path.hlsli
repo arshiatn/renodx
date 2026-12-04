@@ -149,9 +149,11 @@ static const float REUSE_W_CLAMP = 10.f;      // a sample's weight at most this 
 // W3 part 2's lab stems, the same way (each writes the bounce's w alone; one of these trace stems a build):
 // REUSE_HISTORY_TRACE the bounce's w = 1 where SeenLastFrame accepted the texel's history (PATH_REUSE_HISTORY on), 0
 // else (PathTraceTexel; ReuseTexel reads it into the bounce); NRD_HIT_TRACE the bounce's w = REBLUR's input hit
-// distance (nrd_hit_distance, metres, whichever pass wrote it; each ray clamped at REBLUR's normalization, D-25;
-// rt_bounce too once HN's S2b lands; rt_nrd_finish.hlsl keeps the bounce's w, so the dumped bounce holds the value
-// REBLUR read).
+// distance (nrd_hit_distance, metres, whichever pass wrote it; with NRD_HIT_CLAMP each ray clamped at REBLUR's
+// normalization, D-25, rt_bounce's too; rt_nrd_finish.hlsl keeps the bounce's w, so the dumped bounce holds the value
+// REBLUR read). NRD_HIT_CLAMP (D-25 G2b, lab helpers; ATN 12-04: judged by eye in the game batch first):
+// PathTraceTexel's REBLUR_PATH_HIT clamps each ray at REBLUR's normalization (rt_bounce.cs_6_5.hlsl's the same); without
+// it today's line.
 // REUSE_VALIDATION_PERIOD (Validate every n-th frame) takes a -D (-D REUSE_VALIDATION_PERIOD=1: every frame).
 #if (defined(REUSE_CLAMP_TRACE) + defined(REUSE_HISTORY_TRACE) + defined(NRD_HIT_TRACE)) > 1
 #error "REUSE_CLAMP_TRACE, REUSE_HISTORY_TRACE and NRD_HIT_TRACE each write the bounce's w: one a build"
@@ -182,9 +184,7 @@ static const float REUSE_W_CLAMP = 10.f;      // a sample's weight at most this 
 // (F-T1, PathTraceTexel), CONTROL_TEMPORAL_REBUILT_START (F-T1K, PathTraceTexel; these three, CONTROL_TEMPORAL_U58,
 // move this frame's origins from u86-u87 to u58 in every stem that writes or reads them: a whole control helper only,
 // never a single-stem lab swap, which would split the writer from its readers), CONTROL_F16_STORE_RAW (X11,
-// StoredHalf; rt_trace.cs_6_5.hlsl's too), CONTROL_NRD_CHOSEN_HIT (X23), CONTROL_NRD_RANGE_HIT (D-25 G2b,
-// PathTraceTexel's REBLUR_PATH_HIT; rt_bounce.cs_6_5.hlsl's too after HN's S2b), CONTROL_N_DOT_V_CLAMP (X48,
-// ViewFacingNormal),
+// StoredHalf; rt_trace.cs_6_5.hlsl's too), CONTROL_NRD_CHOSEN_HIT (X23), CONTROL_N_DOT_V_CLAMP (X48, ViewFacingNormal),
 // CONTROL_SURFACE_CUT_OUTS_CULLED (X10, rt_scene.hlsli TraceSurface and PathRadiance's sky test),
 // CONTROL_VISIBILITY_ALPHA_TESTED (X09, rt_scene.hlsli SURFACE_OCCLUDED's callers here), CONTROL_SURFACE_LEAVES_CULLED
 // (rt_scene.hlsli LEAF_MICROMAPS: TRACE_SURFACE / SURFACE_OCCLUDED cull the leaves without their micromaps too),
@@ -1451,12 +1451,13 @@ void PathTraceTexel(uint2 id) {
   // equal to NRD's order in real arithmetic, up to R16F's rounding; under Path-Traced AO a ray past the AO range is a
   // miss, its radiance the sky (ATN 10-30), where NRD-Sample traces to INF.] f at the texel's surface (TexelSurface's
   // centre pixel, the bounce front's) after the ray, so nothing new is live across its trace; with TEXEL_READ_AGAIN
-  // (one ray, D-2) after the path, from the re-read surface. CONTROL_NRD_RANGE_HIT: today's (a miss counts the range;
-  // hits past f kept).
-#if defined(CONTROL_NRD_RANGE_HIT)
-#define REBLUR_PATH_HIT(distance) min(distance, first_range)
-#else
+  // (one ray, D-2) after the path, from the re-read surface. Off by default (ATN 12-04: judged by eye in the game batch
+  // first): NRD_HIT_CLAMP builds it (lab helpers); without it today's line to the byte (a miss counts the range; hits
+  // past f kept), as rt_bounce.cs_6_5.hlsl's.
+#if defined(NRD_HIT_CLAMP)
 #define REBLUR_PATH_HIT(distance) min(distance, ReblurHitNormalization(position.xyz, view_projection[3]))
+#else
+#define REBLUR_PATH_HIT(distance) min(distance, first_range)
 #endif
   [loop]
   for (uint path = 0u; path < samples; ++path) {
