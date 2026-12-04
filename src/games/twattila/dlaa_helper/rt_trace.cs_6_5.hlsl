@@ -55,6 +55,9 @@ static const float AMBIENT_BLEND = 0.2f;
 // The profile's split (RT_PROFILE, rt_d3d12.hpp): this dispatch the sun's part alone, or the ambient's.
 static const uint PART_SUN = 1u << 30;
 static const uint PART_AMBIENT = 1u << 31;
+// The helper: a thin sheet (cloth or a sail, RECORD_THIN) is in the scene (rt_d3d12.hpp TRACE_SHEETS; the bit of
+// RT_START_PAST, which the trace's flags never carry). Without it no pixel asks for its sheet with the row off.
+static const uint SHEETS_MET = 1u << 25;
 // The sun's rays meet grass only while they are within GRASS_SHADOW_HEIGHT of their start's height (no blade is taller:
 // nothing past that can shade the start), at most GRASS_SHADOW_REACH along them (a sun near the horizon), and only past
 // the pixel's own blade: GRASS_SELF_SURFACE_OFFSETS of SurfaceOffset, at most GRASS_SELF_REACH. The swaying copy lies
@@ -292,9 +295,10 @@ void main(uint3 id : SV_DispatchThreadID) {
   const bool sun_part = (flags & SUN_SHADOWS) != 0u && (flags & PART_AMBIENT) == 0u && toward_sun.w != 0.f;
   // Banners Without Self-Shadows: the cloth or sail the pixel shows, lit from either side as the game lights it: its
   // rays toward the sun from the camera's side, through itself. Without it (A-51, bug4.md (e)) the sheet's pixels
-  // turned away from the sun ask too (sun_side below); those turned to it trace as any surface.
+  // turned away from the sun ask too while the scene holds a sheet (sun_side below); those turned to it trace as any
+  // surface.
   const bool unselfed = (flags & SHEETS_UNSELFED) != 0u;
-  const bool sheets = sun_part && (unselfed || dot(normal, toward_sun.xyz) <= 0.f);
+  const bool sheets = sun_part && (unselfed || ((flags & SHEETS_MET) != 0u && dot(normal, toward_sun.xyz) <= 0.f));
   // Both ask the solid triangle the pixel shows (the surface the camera's way meets at it; none there: a leaf or a
   // blade) with one ray: its normal, facing the camera, for an edge-on surface; its record for the sheet.
   bool exact = false;
@@ -325,8 +329,9 @@ void main(uint3 id : SV_DispatchThreadID) {
   const bool turned_to_sun = (unselfed && sheet != NO_SHEET) || dot(normal, toward_sun.xyz) > 0.f;
   // A blade of grass: the game lights it by its G-buffer normal whichever way the blade's card is turned, so its pixels
   // take the sun's rays as those turned to the sun do (ShowsGrass). So does a sheet turned away without Banners Without
-  // Self-Shadows: by OccludedSolid other sails' shadows fell only on its triangles turned to the sun, cut into steps
-  // along its seams (bug4.md (e)); its own sheet still shades it (its folds farther along the ray).
+  // Self-Shadows: by OccludedSolid its triangles turned away took other sails as solids (no light or colour through
+  // them), no grass or smoke, and no blocker distance (no penumbra): steps along its seams (bug4.md (e)). Its own sheet
+  // still shades it (its folds farther along the ray).
   const bool sun_side = !turned_to_sun && (sheet != NO_SHEET || (near_grass && sun_part && ShowsGrass(position)));
   const bool facing = turned_to_sun || sun_side;
   float sun_visibility = 1.f;
@@ -379,12 +384,17 @@ void main(uint3 id : SV_DispatchThreadID) {
       const float3 spot = (rays > 1u && planar) ? PixelSpot(int2(id.xy), SpotOf(ray, turn)) : 0.f;
       // Off along the normal and toward the sun; where not planar toward the camera. Grass apart, over the ray's first
       // stretch only (rays skimming whole fields toward a low sun cost the sun 22-27 ms zoomed into grass, ATN's
-      // debug29). A blade or sheet turned away: from its sun side (its normal's side is the camera's: the ray would
-      // cross the blade or sheet itself).
-      const float3 start = sun_side ? position.xyz + toward * offset
-                                    : ((planar ? origin + toward * offset : origin) + spot);
+      // debug29). A blade turned away: from its sun side (its normal's side is the camera's: the ray would cross the
+      // blade itself). A sheet turned away, as every other surface turned away (OccludedSolid): from `behind`, past
+      // itself toward the sun and, edge-on, off its exact face along the normal, so a grazing ray never meets its own
+      // plane (src: Waechter & Binder 2019, "A Fast and Robust Method for Avoiding Self-Intersection", Ray Tracing Gems
+      // ch. 6: offset along the face normal to the leaving side; along the ray alone the margin goes to 0 at grazing
+      // angles).
+      const float3 behind = position.xyz + spot + (toward - (exact ? normal : 0.f)) * offset;
+      const float3 start = !sun_side ? ((planar ? origin + toward * offset : origin) + spot)
+                           : (sheet != NO_SHEET) ? behind : position.xyz + toward * offset;
       float2 result = facing ? SunRay(start, toward, NO_GRASS_SMOKE, unselfed ? sheet : NO_SHEET)
-                             : float2(OccludedSolid(position.xyz + spot + (toward - (exact ? normal : 0.f)) * offset, toward, 1.0e4f) ? 0.f : 1.f, 0.f);
+                             : float2(OccludedSolid(behind, toward, 1.0e4f) ? 0.f : 1.f, 0.f);
       if (facing && near_grass && result.x > 0.f) {
         RayDesc grass_ray;
         grass_ray.Origin = start;
