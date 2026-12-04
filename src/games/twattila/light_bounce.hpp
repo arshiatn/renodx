@@ -5,6 +5,8 @@
 
 #pragma once
 
+#include <windows.h>
+
 #include <d3d11.h>
 #include <wrl/client.h>
 
@@ -163,9 +165,12 @@ constexpr size_t GBUFFER_VIEW = 2;   // the sun draw's 4 G-buffer channels
 constexpr size_t PREPARED_VIEW = 6;  // the prepared light and geometry
 constexpr size_t FRAMES_VIEW = 8;    // the resolve's last frame counts
 constexpr UINT VIEW_COUNT = 9;
-// Its constant buffers at b10-b12: the last frame's camera, the sun draw's camera, the Light Bounce constants.
-constexpr UINT CONSTANTS_SLOT = 10;
-constexpr UINT CONSTANTS_COUNT = 3;
+// Its constant buffers at b9-b12: the sun draw's lighting constants (the prepare's diffuse bound), the last frame's
+// camera, the sun draw's camera, the Light Bounce constants.
+constexpr UINT CONSTANTS_SLOT = 9;
+constexpr UINT CONSTANTS_COUNT = 4;
+constexpr size_t LIGHTING_CONSTANTS = 0;
+constexpr size_t CAMERA_CONSTANTS = 2;
 constexpr float HISTORY_SHARE = 0.95f;  // at most (about the last 20 frames; fewer where newly seen)
 constexpr UINT PREPARED_LEVELS = 6;     // the prepared textures' own size and 1/2 to 1/32 of it
 // Directional Light Bounce's views at t56-t59: a bounce target's (g, w) and zonal amplitude (t56-t57: the trace's for the
@@ -476,6 +481,7 @@ constexpr auto OnSunDraw = []<typename T, typename Context>(
     auto& objects = runtime.objects;
     const auto& sun_draw = command.template GetCallbackData<T>();
     runtime.settings.diffuse_rule = sun_draw.diffuse_rule;
+    runtime.settings.sun_direction_first = static_cast<float>(sun_draw.sun_direction);
     runtime.settings.texel_centre = objects.texel_centre;
     runtime.settings.directional = (objects.sh_traced ? 1.f : 0.f);
     // `name`: the pass dump's. Unlike the compute sites, this pass does not stop on a mismatch: the game's draw ran
@@ -554,8 +560,9 @@ constexpr auto OnSunDraw = []<typename T, typename Context>(
     std::array<ID3D11ShaderResourceView*, internal::SH_VIEW_COUNT> sh_inputs = {};
     native->PSGetShaderResources(sun_draw.gbuffer_slot, 4, &inputs[internal::GBUFFER_VIEW]);
     std::array<ID3D11Buffer*, internal::CONSTANTS_COUNT> constants = {
-        objects.previous_camera.Get(), nullptr, objects.constants.Get()};
-    native->PSGetConstantBuffers(sun_draw.camera_slot, 1, &constants[1]);
+        nullptr, objects.previous_camera.Get(), nullptr, objects.constants.Get()};
+    native->PSGetConstantBuffers(sun_draw.lighting_slot, 1, &constants[internal::LIGHTING_CONSTANTS]);
+    native->PSGetConstantBuffers(sun_draw.camera_slot, 1, &constants[internal::CAMERA_CONSTANTS]);
     native->PSSetConstantBuffers(internal::CONSTANTS_SLOT, internal::CONSTANTS_COUNT, constants.data());
     // The prepare and the trace, once a frame after the first standard draw, with the addon's full-screen triangle over
     // the game's viewport / scale (no depth / stencil: every texel). The game's vertex stage, input, viewports,
@@ -725,8 +732,9 @@ constexpr auto OnSunDraw = []<typename T, typename Context>(
       }
 
       // This frame's camera for the next trace.
-      if (constants[1] != nullptr) {
-        frame_history::KeepCamera(device.Get(), native, constants[1], std::addressof(objects.previous_camera));
+      if (constants[internal::CAMERA_CONSTANTS] != nullptr) {
+        frame_history::KeepCamera(device.Get(), native, constants[internal::CAMERA_CONSTANTS],
+                                  std::addressof(objects.previous_camera));
       }
 
       native->VSSetShader(game_vertex_shader.Get(), nullptr, 0);
@@ -782,7 +790,9 @@ constexpr auto OnSunDraw = []<typename T, typename Context>(
     for (auto* buffer : game_constants) {
       if (buffer != nullptr) buffer->Release();
     }
-    if (constants[1] != nullptr) constants[1]->Release();
+    for (const size_t index : {internal::LIGHTING_CONSTANTS, internal::CAMERA_CONSTANTS}) {
+      if (constants[index] != nullptr) constants[index]->Release();
+    }
     return {.bypass = true};
   }
 };
@@ -790,8 +800,15 @@ constexpr auto OnSunDraw = []<typename T, typename Context>(
 // Every present: the sliders and the main view's size (the display's; not looked up while it is off).
 inline void Update(reshade::api::swapchain* swapchain, const Sliders& sliders) {
   reshade::api::resource_desc display = {};
+  bool diffuse_light = false;
   if (sliders.strength > 0.f) {
     display = swapchain->get_device()->get_resource_desc(swapchain->get_current_back_buffer());
+    // R-687's diffuse light, for ATN's A/B before any row: RENODX_TW_BOUNCE_DIFFUSE=1, read every present while the
+    // Light Bounce is on, so the test hooks' env.RENODX_TW_BOUNCE_DIFFUSE switches it within one run.
+    std::array<char, 2> diffuse_switch = {};
+    diffuse_light = GetEnvironmentVariableA("RENODX_TW_BOUNCE_DIFFUSE", diffuse_switch.data(),
+                                            static_cast<DWORD>(diffuse_switch.size())) == 1
+                    && diffuse_switch[0] == '1';
   }
   const bool temporal = (sliders.temporal != 0.f);
   const std::unique_lock lock(internal::runtime.mutex);
@@ -810,6 +827,7 @@ inline void Update(reshade::api::swapchain* swapchain, const Sliders& sliders) {
       .backface = ((sliders.backface != 0.f) ? 1.f : 0.f),
       .auto_thickness = ((sliders.auto_thickness != 0.f) ? 1.f : 0.f),
       .transport = internal::DIRECTIONAL_TRANSPORT,
+      .diffuse_light = (diffuse_light ? 1.f : 0.f),
   };
   internal::runtime.display_width = display.texture.width;
   internal::runtime.display_height = display.texture.height;

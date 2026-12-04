@@ -30,6 +30,16 @@ cbuffer previous_camera : register(b10) {
   float4x4 previous_view_projection : packoffset(c9);
 }
 
+// The sun draw's lighting_VS_PS (light_bounce.hpp binds it at b9): what BounceDiffuseBound reads.
+cbuffer bounce_lighting : register(b9) {
+  // Attila's and Thrones' yzw (x: g_apply_environment_specular), Rome II's xyz (LB.sun_direction_first).
+  float4 bounce_sun_direction : packoffset(c0);
+  float3 bounce_sun_colour : packoffset(c1);
+  float3 bounce_ambient_cube[6] : packoffset(c2);  // +x, -x, +y, -y, +z, -z
+  float bounce_hdr_on : packoffset(c11);
+}
+
+#include "./light_bounce.h"
 #include "./light_bounce_gbuffer.hlsli"
 
 BounceGBuffer gbuffer_normal : register(t42);  // channel 1: world normal x 0.5 + 0.5, gloss
@@ -53,8 +63,12 @@ float3 BounceViewPosition(int2 texel) {
   return BounceViewPositionAt(texel, BounceDepth(texel));
 }
 
+float3 BounceWorldNormal(int2 texel) {
+  return normalize(BounceLoad(gbuffer_normal, texel).xyz * 2.f - 1.f);
+}
+
 float3 BounceViewNormal(int2 texel) {
-  const float3 world = normalize(BounceLoad(gbuffer_normal, texel).xyz * 2.f - 1.f);
+  const float3 world = BounceWorldNormal(texel);
   return normalize(float3(dot(world, view._m00_m10_m20), dot(world, view._m01_m11_m21), dot(world, view._m02_m12_m22)));
 }
 
@@ -62,6 +76,27 @@ float3 BounceViewNormal(int2 texel) {
 float3 BounceDiffuseAlbedo(int2 texel) {
   const float4 colour = BounceLoad(gbuffer_colour, texel);
   return colour.rgb * colour.rgb * (1.f - colour.a);
+}
+
+// The most diffuse light the game's sun draw gives the pixel (directionallight.hlsl as tools/tw/sun_attila's
+// sun_B6DA03C5.asm reads: the sun's N.L x albedo^2 x (1 - max(metalness, its Fresnel)) x sun_colour x the shadow, the
+// ambient cube at normalize(n x (1, 4, 1)) by its squares x albedo^2 x (1 - metalness) x the SSAO, with g_hdr_on
+// x 0.004 and the cube x 360; the specular added on top; Thrones the same, Rome II with the sun at c0.xyz): the same
+// without the shadow, the Fresnel share and the SSAO, so the game's diffuse lies below it and its specular above it
+// where the sun reaches (in full shadow the environment cube's reflection stays where it is below).
+// [OURS: an upper bound, the game keeps no diffuse-only light; R-687]
+#define BOUNCE_DIFFUSE_BOUND
+float3 BounceDiffuseBound(int2 texel) {
+  const float3 sun_direction = (LB.sun_direction_first < 0.5f) ? bounce_sun_direction.xyz : bounce_sun_direction.yzw;
+  const float3 normal = BounceWorldNormal(texel);
+  const float3 cube_normal = normalize(normal * float3(1.f, 4.f, 1.f));
+  const float3 weights = cube_normal * cube_normal;
+  const float3 cube = weights.x * bounce_ambient_cube[(cube_normal.x < 0.f) ? 1 : 0]
+                      + weights.y * bounce_ambient_cube[(cube_normal.y < 0.f) ? 3 : 2]
+                      + weights.z * bounce_ambient_cube[(cube_normal.z < 0.f) ? 5 : 4];
+  const float2 scales = (bounce_hdr_on > 0.f) ? float2(0.004f, 1.44f) : float2(1.f, 1.f);
+  return BounceDiffuseAlbedo(texel)
+         * (bounce_sun_colour * (max(dot(normal, -sun_direction), 0.f) * scales.x) + cube * scales.y);
 }
 
 float BouncePixelsPerMetre(float distance) {

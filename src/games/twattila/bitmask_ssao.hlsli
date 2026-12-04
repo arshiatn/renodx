@@ -136,7 +136,9 @@ float4 BitmaskAmbientOcclusion(float4 v0)
 #if BITMASK_VARIANT >= 1
       // Until each side's sectors are covered (bitmask.hlsli BitmaskSideSectors: x the negative side's, y the positive's).
       const uint2 reachable = BitmaskSideSectors(slice_info, slice_jitter);
+#if BITMASK_VARIANT >= 2
       const BitmaskShareTerms share_terms = BitmaskShareTermsOf(slice_info);
+#endif
       [loop]
       for (uint step = 0; step < steps && any((occluded & reachable) != reachable); ++step) {
 #else
@@ -151,14 +153,17 @@ float4 BitmaskAmbientOcclusion(float4 v0)
         const uint level = BitmaskSampleLevel(length(offset * depth_size), levels.count);
         [unroll]
         for (int side = -1; side <= 1; side += 2) {
-#if BITMASK_VARIANT >= 1
-          const uint side_sectors = (side > 0) ? reachable.y : reachable.x;
-          [branch]
-          if ((occluded & side_sectors) == side_sectors) continue;
-#endif
           const float2 sample_uv = uv + side * offset;
+#if BITMASK_VARIANT >= 1
+          // Its side's sectors all covered: nothing more there. One test with the view's edge below: a `continue` of
+          // its own made fxc pick the side at run time and round uv + side x offset twice (R-614 key M3).
+          const uint side_sectors = (side > 0) ? reachable.y : reachable.x;
+          if ((occluded & side_sectors) == side_sectors || any(sample_uv < 0.f)
+              || any(sample_uv * AoViewScale() >= 1.f)) continue;
+#else
           // Past the view's edge (DLSS below 100%: stale texels there): nothing.
           if (any(sample_uv < 0.f) || any(sample_uv * AoViewScale() >= 1.f)) continue;
+#endif
           float3 sample_position;
           [branch]
           if (level == 0u) {
@@ -199,7 +204,7 @@ float4 BitmaskAmbientOcclusion(float4 v0)
           const float3 delta = sample_position - position;
           const float delta_length = length(delta);
           if (!(delta_length > 1e-4f) || delta_length > radius) continue;
-#if BITMASK_VARIANT >= 1
+#if BITMASK_VARIANT >= 2
           // The front's and the back's cosines to the view vector.
           float2 cosines = float2(dot(delta, view) / delta_length, 0.f);
           [branch]
