@@ -5,7 +5,8 @@ param(
   # Frame generation on and off this often beside DLSS, then as often beside Ray Reconstruction (at least 2: the first
   # apart).
   [ValidateRange(2, 50)][int]$Cycles = 6,
-  # Compile fg_bridge_test.exe only (no GPU).
+  # Compile fg_bridge_test.exe only (no GPU; again after a bridge change). A run without it compiles only when there is no
+  # exe yet, so a GPU job can use one built before it.
   [switch]$BuildOnly
 )
 # Frame generation's memory over on / off cycles at 3840 x 2160 (1533, R-609's 11-03 "FG beside DLSS / RR +64 MiB per FG
@@ -19,18 +20,20 @@ $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $fgChild = 'C:\Users\arshi\.claude\projects\D--Dev-renodx\tools\tw\fg_child'
 $build = Join-Path $repairRoot 'build\tw_fg_memory'
 New-Item -ItemType Directory -Force -Path $build | Out-Null
-# Its includes point at D:\Dev\renodx's bridge and a relative rt_harness path: this tree's bridge, the harness's absolute;
-# and the add-on's NAME, which utils/settings.hpp reads (as tests.cpp has it).
-$source = Get-Content -Raw -LiteralPath (Join-Path $fgChild 'fg_bridge_test.cpp')
-$memoryHeader = (Join-Path $fgChild '..\rt_harness\gpu_process_memory.hpp') -replace '\\', '/'
-$source = $source.Replace('"D:/Dev/renodx/src/games/twattila/dlaa_bridge.hpp"', '"src/games/twattila/dlaa_bridge.hpp"').Replace('"../rt_harness/gpu_process_memory.hpp"', "`"$memoryHeader`"")
-$source += "`nextern `"C`" __declspec(dllexport) const char* const NAME = `"TW FG memory test`";`n"
-Set-Content -LiteralPath (Join-Path $build 'fg_bridge_test.cpp') -Value $source -Encoding utf8
-$vsRoot = & 'C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe' -products '*' -latest -property installationPath
-& (Join-Path $vsRoot 'Common7\Tools\Launch-VsDevShell.ps1') -Arch amd64 -HostArch amd64 -SkipAutomaticLocation | Out-Null
-Set-Location -LiteralPath $build
-& 'C:\Program Files\LLVM\bin\clang-cl.exe' --target=x86_64-pc-windows-msvc /nologo /std:c++20 /EHsc /O2 /MT /DWIN32=1 -Wno-deprecated-declarations /I $repairRoot /I "$repairRoot\external\reshade" /I "$repairRoot\external\frozen\include" /I "$repairRoot\external\Detours\include" /I "$repairRoot\external\gtl\include" fg_bridge_test.cpp /Fe:fg_bridge_test.exe /link /OPT:REF /OPT:ICF user32.lib advapi32.lib d3d11.lib dxgi.lib pdh.lib psapi.lib
-if ($LASTEXITCODE -ne 0) { throw 'fg_bridge_test compile failed' }
+if ($BuildOnly -or -not (Test-Path -LiteralPath (Join-Path $build 'fg_bridge_test.exe'))) {
+  # Its includes point at D:\Dev\renodx's bridge and a relative rt_harness path: this tree's bridge, the harness's absolute;
+  # and the add-on's NAME, which utils/settings.hpp reads (as tests.cpp has it).
+  $source = Get-Content -Raw -LiteralPath (Join-Path $fgChild 'fg_bridge_test.cpp')
+  $memoryHeader = (Join-Path $fgChild '..\rt_harness\gpu_process_memory.hpp') -replace '\\', '/'
+  $source = $source.Replace('"D:/Dev/renodx/src/games/twattila/dlaa_bridge.hpp"', '"src/games/twattila/dlaa_bridge.hpp"').Replace('"../rt_harness/gpu_process_memory.hpp"', "`"$memoryHeader`"")
+  $source += "`nextern `"C`" __declspec(dllexport) const char* const NAME = `"TW FG memory test`";`n"
+  Set-Content -LiteralPath (Join-Path $build 'fg_bridge_test.cpp') -Value $source -Encoding utf8
+  $vsRoot = & 'C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe' -products '*' -latest -property installationPath
+  & (Join-Path $vsRoot 'Common7\Tools\Launch-VsDevShell.ps1') -Arch amd64 -HostArch amd64 -SkipAutomaticLocation | Out-Null
+  Set-Location -LiteralPath $build
+  & 'C:\Program Files\LLVM\bin\clang-cl.exe' --target=x86_64-pc-windows-msvc /nologo /std:c++20 /EHsc /O2 /MT /DWIN32=1 -Wno-deprecated-declarations /I $repairRoot /I "$repairRoot\external\reshade" /I "$repairRoot\external\frozen\include" /I "$repairRoot\external\Detours\include" /I "$repairRoot\external\gtl\include" fg_bridge_test.cpp /Fe:fg_bridge_test.exe /link /OPT:REF /OPT:ICF user32.lib advapi32.lib d3d11.lib dxgi.lib pdh.lib psapi.lib
+  if ($LASTEXITCODE -ne 0) { throw 'fg_bridge_test compile failed' }
+}
 if ($BuildOnly) { return }
 
 $realRoot = (Resolve-Path -LiteralPath $RealHelper).Path
