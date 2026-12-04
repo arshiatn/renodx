@@ -6771,7 +6771,7 @@ class RtScene12 {
   static constexpr bool REF_CAP_CENSUS_BUILT = false;
 #endif
   static constexpr uint32_t REF_BREAK_SHIFT = 10;  // rt_reference.hlsli REF_BREAK_*: their index in REF_BREAKS ("": none)
-  static constexpr std::array<std::string_view, 6> REF_BREAKS = {"", "nocal", "range_half", "cone2", "onelight", "no_g2g1"};
+  static constexpr std::array<std::string_view, 7> REF_BREAKS = {"", "nocal", "range_half", "cone2", "onelight", "no_g2g1", "seen_albedo"};
   static constexpr uint32_t REF_INSIDE_DARK = 1u << 14;  // rt_reference.hlsli's: REF_INSIDE_MODES's "dark"
   static constexpr std::array<std::string_view, 3> REF_INSIDE_MODES = {"", "count", "dark"};
   static constexpr uint32_t REF_SOURCE_BOUNCE = 0;
@@ -6895,7 +6895,7 @@ class RtScene12 {
     // A break the shaders do not know would run unbroken and read as a control that failed to fail.
     if (run.code_break >= REF_BREAKS.size() || run.inside_mode >= REF_INSIDE_MODES.size()) {
       run.phase = ReferencePhase::OFF;
-      slow_report_ += std::format("\n[TW reference] RENODX_TW_REF_BREAK '{}' (nocal, range_half, cone2, onelight, no_g2g1) or RENODX_TW_REF_INSIDE '{}' "
+      slow_report_ += std::format("\n[TW reference] RENODX_TW_REF_BREAK '{}' (nocal, range_half, cone2, onelight, no_g2g1, seen_albedo) or RENODX_TW_REF_INSIDE '{}' "
                                   "(count, dark) unknown or too long: off",
                                   run.code_break_asked.data(), run.inside_asked.data());
       return;

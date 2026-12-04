@@ -149,6 +149,8 @@ static const uint REF_BREAK_CONE2 = 3u;       // the sun's disk twice its radius
                                               // lout) twice as wide; in the bounce only at path hits (averages out)
 static const uint REF_BREAK_ONELIGHT = 4u;    // RefLights: the first local light only
 static const uint REF_BREAK_NO_G2G1 = 5u;     // REF_REFLECT: every visible-normal sample above the horizon weighed 1, not G2 / G1
+static const uint REF_BREAK_SEEN_ALBEDO = 6u;  // R-575 A/B (gi_1204, scratch): a hit the screen shows (SeenNow) takes the
+                                              // G-buffer's albedo at that pixel, not HitAlbedo's cache cell
 // The word's bit 14 (RENODX_TW_REF_INSIDE=dark): a hit inside a solid (RefNearest's `inside`) ends its path with no light;
 // without it inside hits are only counted and lit two-sided as the helper's. ours: the dark rule (reference_suite.md 1.1)
 // holds for scenes wound outward (the analytic harness); a game snapshot's winding is unproven (mirrored or two-sided
@@ -577,7 +579,11 @@ float3 RefIncoming(float3 origin, float3 direction, float3 origin_normal, float 
     }
     const float3 hit = origin + direction * hit_distance;
     if (contact && vertex == 0u) throughput *= ContactShade(hit_distance);
-    const float3 albedo = furnace ? ref_parameters[0].xxx : HitAlbedo(hit, normal);
+    float3 albedo = furnace ? ref_parameters[0].xxx : HitAlbedo(hit, normal);
+    uint2 seen_pixel;
+    if (!furnace && RefBreak() == REF_BREAK_SEEN_ALBEDO && (path_flags & PATH_GUIDES) != 0u && SeenNow(hit, normal, seen_pixel)) {
+      albedo = guide_albedo[seen_pixel].rgb;
+    }
     const float2 sun_point = float2(RefRandom(texel, sample_index, dimension), RefRandom(texel, sample_index, dimension + 1u));
     radiance += throughput * RefEmitted(hit, normal, record_index, albedo, furnace, sun_point, overflow);
     throughput *= albedo;
