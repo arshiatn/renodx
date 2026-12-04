@@ -15,11 +15,13 @@
 Texture2D<float> t_ssr_hiz : register(t10);
 
 // A level's texel; one past its last row or column (FidelityFX halves the size without rounding down) is the last.
+// The level's size from level 0's by D3D's mip rule (max(size >> level, 1)): the same for every level the pyramid has
+// (a load past its last level reads 0 either way), and the march's loop no longer asks for it every step.
 float FFX_SSSR_LoadDepth(int2 pixel, int mip)
 {
   uint width, height, levels;
-  t_ssr_hiz.GetDimensions(mip, width, height, levels);
-  const int2 size = int2(width, height);
+  t_ssr_hiz.GetDimensions(0, width, height, levels);
+  const int2 size = int2(max(uint2(width, height) >> mip, 1u));
   if (all(pixel <= size)) pixel = min(pixel, size - 1);
   return t_ssr_hiz.Load(int3(pixel, mip));
 }

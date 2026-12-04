@@ -46,9 +46,29 @@ float Distance(float depth)
   return projection._m32 / (depth - projection._m22);
 }
 
+// The group's 8 x 8 pixels and a texel around them (clamped to the view, as the 3 x 3 below reads them), read once per
+// group: the colour and the distance (rgb, a) and the hit's y (< -0.5: not traced). [OURS: the usual LDS tile of a 3 x
+// 3 filter; the 3 x 3's order is kept, so the result is the same to the bit]
+static const uint TILE = 10;
+groupshared float4 tile_color_distance[TILE * TILE];
+groupshared float tile_traced[TILE * TILE];
+
 [numthreads(8, 8, 1)]
-void main(uint2 pixel : SV_DispatchThreadID)
+void main(uint2 pixel : SV_DispatchThreadID, uint2 group : SV_GroupID, uint2 local : SV_GroupThreadID,
+          uint index : SV_GroupIndex)
 {
+  // A group past the view (DLSS below 100%: the dispatch covers the whole target) does nothing; the same for all its
+  // threads, so before the barrier.
+  if (any(float2(group * 8u) >= g_size)) return;
+  [unroll]
+  for (uint at = index; at < TILE * TILE; at += 64u)
+  {
+    const int2 texel = clamp(int2(group * 8u) - 1 + int2(at % TILE, at / TILE), 0, int2(g_size) - 1);
+    tile_traced[at] = t_hit.Load(int3(texel, 0)).y;
+    tile_color_distance[at] = float4(t_reflection.Load(int3(texel, 0)).rgb, Distance(t_depth.Load(int3(texel, 0))));
+  }
+  GroupMemoryBarrierWithGroupSync();
+
   if (any(float2(pixel) >= g_size)) return;
   const float2 hit = t_hit.Load(int3(pixel, 0));
   float3 current = t_reflection.Load(int3(pixel, 0)).rgb;
@@ -71,11 +91,10 @@ void main(uint2 pixel : SV_DispatchThreadID)
     [unroll]
     for (int x = -1; x <= 1; ++x)
     {
-      const int2 texel = clamp(int2(pixel) + int2(x, y), 0, int2(g_size) - 1);
-      const float2 around = t_hit.Load(int3(texel, 0));
-      if (around.y < -0.5f) continue;
-      const float3 color = t_reflection.Load(int3(texel, 0)).rgb;
-      const float weight = exp(-abs(Distance(t_depth.Load(int3(texel, 0))) - distance) / (0.04998788f * distance + 0.1f));
+      const uint at = (local.y + 1 + y) * TILE + local.x + 1 + x;
+      if (tile_traced[at] < -0.5f) continue;
+      const float3 color = tile_color_distance[at].rgb;
+      const float weight = exp(-abs(tile_color_distance[at].a - distance) / (0.04998788f * distance + 0.1f));
       filled += color * weight;
       filled_weight += weight;
       low = min(low, color);

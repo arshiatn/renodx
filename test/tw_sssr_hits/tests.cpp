@@ -6,6 +6,11 @@
 //   get a confidence > 0 (a mid-air point taken for a hit). The control must show them.
 // - Today's: no ray that ran out of steps has a confidence > 0; every other ray's confidence the control's to the bit.
 // - A ray marked as one that found its hit ends where the same march with 512 steps ends.
+// tests.exe <repo root> <base root>: also the byte proofs of R-088 against another tree (the change's base):
+// - R1: today's march (both caps) equal to the base tree's to the bit.
+// - R3: twattila/ssr_resolve.cs equal to the base tree's to the bit on random 4K inputs (traced, not traced, not drawn;
+//   the history in and off the screen), at the whole size and a DLSS-like view of 2563 x 1441, with the Reflection
+//   Denoiser on, on with a reset, and off.
 #include <windows.h>
 #include <d3d11.h>
 #include <d3dcompiler.h>
@@ -19,6 +24,7 @@
 #include <fstream>
 #include <iterator>
 #include <map>
+#include <random>
 #include <string>
 #include <vector>
 
@@ -176,8 +182,9 @@ ComPtr<ID3D11ComputeShader> Compile(ID3D11Device* device, const std::wstring& pa
   std::ifstream file(std::filesystem::path(path), std::ios::binary);
   const std::string source(std::istreambuf_iterator<char>(file), {});
   RelativeInclude include(std::filesystem::path(path).parent_path());
-  const HRESULT result = D3DCompile(source.data(), source.size(), "sssr_hits.cs_5_0.hlsl", control ? macros.data() : nullptr, &include, "main",
-                                    "cs_5_0", D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, code.GetAddressOf(), errors.GetAddressOf());
+  const std::string name = std::filesystem::path(path).filename().string();
+  const HRESULT result = D3DCompile(source.data(), source.size(), name.c_str(), control ? macros.data() : nullptr, &include, "main", "cs_5_0",
+                                    D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, code.GetAddressOf(), errors.GetAddressOf());
   if (FAILED(result)) {
     std::printf("FAIL: compile: %s\n", (errors != nullptr) ? static_cast<const char*>(errors->GetBufferPointer()) : "no message");
     return nullptr;
@@ -187,11 +194,160 @@ ComPtr<ID3D11ComputeShader> Compile(ID3D11Device* device, const std::wstring& pa
   return shader;
 }
 
+std::wstring Widen(const std::string& text) {
+  return std::wstring(text.begin(), text.end());
+}
+
+// R-088 R3: ssr_resolve.cs from `root` and from `base_root` on the same random 4K inputs, byte for byte.
+void ResolveProof(ID3D11Device* device, ID3D11DeviceContext* context, const std::wstring& root, const std::wstring& base_root) {
+  std::printf("resolve (R-088 R3) vs the base tree\n");
+  const auto shader = Compile(device, root + L"\\src\\games\\twattila\\ssr_resolve.cs_5_0.hlsl", false);
+  const auto base_shader = Compile(device, base_root + L"\\src\\games\\twattila\\ssr_resolve.cs_5_0.hlsl", false);
+  if (shader == nullptr || base_shader == nullptr) {
+    Check(false, "the resolve compiles in both trees");
+    return;
+  }
+  std::mt19937 random(1204);
+  const auto unit = [&] { return static_cast<float>(random() >> 8) / 16777216.f; };
+  // Colours: random halfs from 2^-10 to 4 (the game's light buffer format).
+  const auto half = [&] { return static_cast<uint16_t>(((5u + (random() % 13u)) << 10) | (random() & 0x3FFu)); };
+  std::vector<uint16_t> reflection(static_cast<size_t>(WIDTH) * HEIGHT * 4);
+  std::vector<uint16_t> history(reflection.size());
+  for (auto& value : reflection) value = half();
+  for (auto& value : history) value = half();
+  // Depth: a floor's distances (2 m at the bottom to 400 m at the top) in 13 x 11 blocks a random 0-30% apart, 1% grain.
+  std::vector<float> depth(static_cast<size_t>(WIDTH) * HEIGHT);
+  std::vector<float> block_scale(((WIDTH / 13) + 1) * ((HEIGHT / 11) + 1));
+  for (auto& value : block_scale) value = 1.f + (0.3f * unit());
+  // Hits: 1 / 8 not drawn (y -2), 2 / 8 not traced (-1), 1 / 8 a miss (0), the rest a confidence; x the reflected
+  // length, 0-0.5 (the history's point in and off the screen with the test's matrices).
+  std::vector<std::array<float, 2>> hits(depth.size());
+  for (UINT y = 0; y < HEIGHT; ++y) {
+    for (UINT x = 0; x < WIDTH; ++x) {
+      const float distance = 2.f * std::pow(200.f, 1.f - (static_cast<float>(y) / HEIGHT)) * block_scale[((y / 11) * ((WIDTH / 13) + 1)) + (x / 13)]
+                             * (1.f + (0.01f * unit()));
+      depth[(y * WIDTH) + x] = DEPTH_A + (DEPTH_B / distance);
+      const UINT kind = random() % 8u;
+      hits[(y * WIDTH) + x] = {0.5f * unit(), (kind == 0) ? -2.f : (kind < 3) ? -1.f : (kind == 3) ? 0.f : std::max(unit(), 1e-3f)};
+    }
+  }
+  // camera_VS_PS: camera_position (c0) behind the screen, projection (c5) only its _m22 / _m32 (column major: c7.z / w),
+  // inv_view_projection (c21) the identity. previous_camera: previous_view_projection (c9) the identity moved by a
+  // hundredth of the screen.
+  std::array<float, 25 * 4> camera = {};
+  camera[2] = -1.f;
+  camera[(7 * 4) + 2] = DEPTH_A;
+  camera[(7 * 4) + 3] = DEPTH_B;
+  for (int column = 0; column < 4; ++column) camera[((21 + column) * 4) + column] = 1.f;
+  std::array<float, 13 * 4> previous = {};
+  for (int column = 0; column < 4; ++column) previous[((9 + column) * 4) + column] = 1.f;
+  previous[(9 * 4) + 3] = 0.01f;
+  previous[(10 * 4) + 3] = -0.007f;
+
+  const auto texture = [&](DXGI_FORMAT format, const void* data, UINT pitch, ComPtr<ID3D11ShaderResourceView>* view) {
+    const D3D11_TEXTURE2D_DESC desc = {.Width = WIDTH, .Height = HEIGHT, .MipLevels = 1, .ArraySize = 1, .Format = format, .SampleDesc = {.Count = 1},
+                                       .Usage = D3D11_USAGE_IMMUTABLE, .BindFlags = D3D11_BIND_SHADER_RESOURCE};
+    const D3D11_SUBRESOURCE_DATA initial = {.pSysMem = data, .SysMemPitch = pitch};
+    ComPtr<ID3D11Texture2D> created;
+    return SUCCEEDED(device->CreateTexture2D(&desc, &initial, created.GetAddressOf()))
+           && SUCCEEDED(device->CreateShaderResourceView(created.Get(), nullptr, view->GetAddressOf()));
+  };
+  const auto buffer = [&](const void* data, UINT bytes, ComPtr<ID3D11Buffer>* created) {
+    const D3D11_BUFFER_DESC desc = {.ByteWidth = bytes, .Usage = D3D11_USAGE_IMMUTABLE, .BindFlags = D3D11_BIND_CONSTANT_BUFFER};
+    const D3D11_SUBRESOURCE_DATA initial = {.pSysMem = data};
+    return SUCCEEDED(device->CreateBuffer(&desc, &initial, created->GetAddressOf()));
+  };
+  std::array<ComPtr<ID3D11ShaderResourceView>, 4> views;
+  std::array<ComPtr<ID3D11Buffer>, 3> constants;
+  const D3D11_TEXTURE2D_DESC result_desc = {.Width = WIDTH, .Height = HEIGHT, .MipLevels = 1, .ArraySize = 1, .Format = DXGI_FORMAT_R32G32B32A32_FLOAT,
+                                            .SampleDesc = {.Count = 1}, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_UNORDERED_ACCESS};
+  D3D11_TEXTURE2D_DESC staging_desc = result_desc;
+  staging_desc.Usage = D3D11_USAGE_STAGING;
+  staging_desc.BindFlags = 0;
+  staging_desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+  ComPtr<ID3D11Texture2D> result;
+  ComPtr<ID3D11UnorderedAccessView> result_view;
+  ComPtr<ID3D11Texture2D> staging;
+  const D3D11_SAMPLER_DESC sampler_desc = {.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR, .AddressU = D3D11_TEXTURE_ADDRESS_CLAMP,
+                                           .AddressV = D3D11_TEXTURE_ADDRESS_CLAMP, .AddressW = D3D11_TEXTURE_ADDRESS_CLAMP, .MaxLOD = D3D11_FLOAT32_MAX};
+  ComPtr<ID3D11SamplerState> sampler;
+  if (!texture(DXGI_FORMAT_R16G16B16A16_FLOAT, reflection.data(), WIDTH * 8, &views[0]) || !texture(DXGI_FORMAT_R32G32_FLOAT, hits.data(), WIDTH * 8, &views[1])
+      || !texture(DXGI_FORMAT_R32_FLOAT, depth.data(), WIDTH * 4, &views[2]) || !texture(DXGI_FORMAT_R16G16B16A16_FLOAT, history.data(), WIDTH * 8, &views[3])
+      || !buffer(camera.data(), sizeof(camera), &constants[0]) || !buffer(previous.data(), sizeof(previous), &constants[1])
+      || FAILED(device->CreateTexture2D(&result_desc, nullptr, result.GetAddressOf()))
+      || FAILED(device->CreateUnorderedAccessView(result.Get(), nullptr, result_view.GetAddressOf()))
+      || FAILED(device->CreateTexture2D(&staging_desc, nullptr, staging.GetAddressOf()))
+      || FAILED(device->CreateSamplerState(&sampler_desc, sampler.GetAddressOf()))) {
+    Check(false, "the resolve's resources");
+    return;
+  }
+
+  struct Case {
+    const char* name;
+    UINT width;
+    UINT height;
+    float denoise;
+    float reset;
+  };
+  std::vector<std::array<float, 4>> first;
+  for (const Case& test : {Case{"4K, denoiser on", WIDTH, HEIGHT, 1.f, 0.f}, Case{"2563 x 1441 view, denoiser on", 2563, 1441, 1.f, 0.f},
+                           Case{"4K, denoiser on, reset", WIDTH, HEIGHT, 1.f, 1.f}, Case{"4K, denoiser off", WIDTH, HEIGHT, 0.f, 0.f}}) {
+    const std::array<float, 12> settings = {static_cast<float>(test.width), static_cast<float>(test.height), 1.f / test.width, 1.f / test.height, test.denoise,
+                                            test.reset, 0.9f, 0.f, 1.f / WIDTH, 1.f / HEIGHT, 0.f, 0.f};
+    if (!buffer(settings.data(), sizeof(settings), &constants[2])) {
+      Check(false, "the resolve's settings");
+      return;
+    }
+    const auto run = [&](ID3D11ComputeShader* resolve) {
+      constexpr std::array<float, 4> CLEAR = {0.123f, -4.f, 7.f, 1.f};
+      context->ClearUnorderedAccessViewFloat(result_view.Get(), CLEAR.data());
+      context->CSSetShader(resolve, nullptr, 0);
+      const std::array<ID3D11ShaderResourceView*, 4> raw_views = {views[0].Get(), views[1].Get(), views[2].Get(), views[3].Get()};
+      const std::array<ID3D11Buffer*, 3> raw_constants = {constants[0].Get(), constants[1].Get(), constants[2].Get()};
+      context->CSSetShaderResources(0, 4, raw_views.data());
+      context->CSSetConstantBuffers(0, 3, raw_constants.data());
+      context->CSSetSamplers(0, 1, sampler.GetAddressOf());
+      context->CSSetUnorderedAccessViews(0, 1, result_view.GetAddressOf(), nullptr);
+      context->Dispatch((WIDTH + 7) / 8, (HEIGHT + 7) / 8, 1);
+      context->CopyResource(staging.Get(), result.Get());
+      std::vector<std::array<float, 4>> pixels(static_cast<size_t>(WIDTH) * HEIGHT);
+      D3D11_MAPPED_SUBRESOURCE mapped = {};
+      if (SUCCEEDED(context->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &mapped))) {
+        for (UINT y = 0; y < HEIGHT; ++y) {
+          std::memcpy(&pixels[static_cast<size_t>(y) * WIDTH], static_cast<const char*>(mapped.pData) + (static_cast<size_t>(y) * mapped.RowPitch), WIDTH * 16);
+        }
+        context->Unmap(staging.Get(), 0);
+      }
+      return pixels;
+    };
+    const auto today = run(shader.Get());
+    const auto base = run(base_shader.Get());
+    size_t apart = 0;
+    size_t written = 0;
+    for (size_t pixel = 0; pixel < today.size(); ++pixel) {
+      apart += (std::memcmp(&today[pixel], &base[pixel], 16) != 0) ? 1 : 0;
+      written += (today[pixel][1] != -4.f) ? 1 : 0;
+    }
+    std::printf("   %s: %zu pixels written (the view's %u), %zu apart from the base's\n", test.name, written, test.width * test.height, apart);
+    Check(written == static_cast<size_t>(test.width) * test.height && apart == 0,
+          (std::string("R3: the resolve writes the view and equals the base tree's to the bit, ") + test.name).c_str());
+    // CONTROL: the history reaches pixels (the 4K denoised result apart from the reset's and the denoiser-off one's).
+    if (first.empty()) {
+      first = today;
+    } else if (test.width == WIDTH) {
+      size_t blended = 0;
+      for (size_t pixel = 0; pixel < today.size(); ++pixel) blended += (std::memcmp(&today[pixel], &first[pixel], 16) != 0) ? 1 : 0;
+      std::printf("   %s: %zu pixels apart from the first case's\n", test.name, blended);
+      Check(blended > 0, (std::string("CONTROL: the history blended into the first case's pixels, not into ") + test.name).c_str());
+    }
+  }
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
   if (argc < 2) {
-    std::printf("usage: tests.exe <repo root>\n");
+    std::printf("usage: tests.exe <repo root> [<base root>]\n");
     return 2;
   }
   ComPtr<ID3D11Device> device;
@@ -202,11 +358,17 @@ int main(int argc, char** argv) {
     std::printf("FAIL: no device\n");
     return 1;
   }
-  const std::string root = argv[1];
-  const std::wstring path = std::wstring(root.begin(), root.end()) + L"\\test\\tw_sssr_hits\\sssr_hits.cs_5_0.hlsl";
+  const std::wstring root = Widen(argv[1]);
+  const std::wstring path = root + L"\\test\\tw_sssr_hits\\sssr_hits.cs_5_0.hlsl";
   const auto today = Compile(device.Get(), path, false);
   const auto control = Compile(device.Get(), path, true);
   if (today == nullptr || control == nullptr) return 1;
+  const std::wstring base_root = (argc > 2) ? Widen(argv[2]) : L"";
+  ComPtr<ID3D11ComputeShader> base_today;
+  if (!base_root.empty()) {
+    base_today = Compile(device.Get(), base_root + L"\\test\\tw_sssr_hits\\sssr_hits.cs_5_0.hlsl", false);
+    if (base_today == nullptr) return 1;
+  }
 
   const Scene scene = MakeScene();
   std::array<D3D11_SUBRESOURCE_DATA, LEVELS> level_data = {};
@@ -293,6 +455,10 @@ int main(int argc, char** argv) {
     std::printf("   rays that ran out of steps with confidence > 0: CONTROL (AMD's) %d (%.2f%% of the rays), today's %d\n", amd_taken,
                 100.0 * amd_taken / std::max(traced, 1), fixed_taken);
     std::printf("   the other rays: %d end elsewhere at 512 steps, %d confidences apart from the control's\n", hits_moved, others_apart);
+    if (base_today != nullptr) {
+      const auto base = run(base_today.Get(), cap);
+      Check(std::memcmp(fixed.data(), base.data(), fixed.size() * 16) == 0, "R1: the march equal to the base tree's to the bit");
+    }
     if (cap != 8u) continue;
     Check(traced > 10000 * AREA_OVER_BEFORE, "the ground's rays traced");
     Check(amd_valid == traced, "AMD's valid_hit true for every ray (its check is dead)");
@@ -302,6 +468,7 @@ int main(int argc, char** argv) {
     Check(hits_moved == 0, "a ray that found its hit ends where the 512-step march ends");
     Check(others_apart == 0, "every other ray's confidence the control's to the bit");
   }
+  if (!base_root.empty()) ResolveProof(device.Get(), context.Get(), root, base_root);
   std::printf("%s\n", (failures == 0) ? "ALL OK" : "FAILED");
   return (failures == 0) ? 0 : 1;
 }
