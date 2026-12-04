@@ -18,14 +18,15 @@ static const float BITMASK_PI = 3.14159265f;
 static const uint BITMASK_SECTORS = 32;
 
 // GT-VBAO's per-sample math (G15's A/B, handoff_plan/reports/g15_gtvbao_ab.md): 0 today's; 1 each side's early stop
-// alone (BitmaskSideSectors) on 0's math, the same picture by construction (a skipped sample would have set no sector);
-// 2 that, the cosine domain (BitmaskSectorsOfCosines, BitmaskOccluderBackCosine: no normalized vectors), BitmaskCosineShare's
-// per-slice terms hoisted (BitmaskShareTermsOf) and the depth's view z in 2 terms (bitmask_ssao.hlsli): the same
-// algebra, other roundings, which the RTX 5090 (its driver re-associates refactoringAllowed math) turns into a few sector
-// flips (R-614: 1 had the cosine domain too and failed the same-picture gate there; WARP passes). The default until the
-// 5090's gate and timing pass: 0 (its bytes unchanged). An includer or the build may set it first. 3, a look change (no
-// row: its error past ATN's 10 % over V0's, test/tw_gtvbao_variants): V2 with sectors equal in angle, cosine-weighted
-// at the slice's end (BitmaskOpenShare).
+// alone (BitmaskSideSectors) on 0's math (a skipped sample would have set no sector; fxc's per-sample instructions
+// 0's but for the stop and the skip, its gate every frame bit-equal to 0's on the 5090); 2 that, the cosine domain
+// (BitmaskSectorsOfCosines, BitmaskOccluderBackCosine: no normalized vectors), BitmaskCosineShare's per-slice terms
+// hoisted (BitmaskShareTermsOf) and the depth's view z in 2 terms (bitmask_ssao.hlsli): the same algebra, other
+// roundings, which the RTX 5090 (its driver re-associates refactoringAllowed math) turns into a few sector flips
+// (R-614: 1 had the cosine domain too and failed the same-picture gate there; WARP passes). The default until the
+// 5090's gate and timing pass: 0 (its bytes unchanged). An includer or the build may set it first. 3, a look change
+// (no row: its error past ATN's 10 % over V0's, test/tw_gtvbao_variants): V2 with sectors equal in angle,
+// cosine-weighted at the slice's end (BitmaskOpenShare).
 #ifndef BITMASK_VARIANT
 #define BITMASK_VARIANT 0
 #endif
@@ -194,8 +195,8 @@ float BitmaskCosineShareOf(float x, BitmaskShareTerms terms, bool positive) {
   return ((positive ? terms.constant.y : terms.constant.x) + n1 * (cos(terms.angle - 2.f * phi) + 2.f * phi * terms.sin_angle)) * terms.scale;
 }
 
-// The sectors each side's samples can reach (BITMASK_VARIANT 1 and up: the early stop): x the negative side's (below the view
-// vector's edge), y the positive side's (from it), each a sector wider (the two sides' shares at the pole agree but for
+// The sectors each side's samples can reach (BITMASK_VARIANT 1 and up: the early stop): x the negative side's (below
+// the view vector's edge), y the positive side's (from it), each a sector wider (the two sides' shares at the pole agree but for
 // rounding). A sample on one side covers sectors of its side's alone: once they are all covered, that side's later
 // samples change nothing (exact; beside a wall one side fills long before the other).
 uint2 BitmaskSideSectors(BitmaskSlice slice, float jitter) {

@@ -11,13 +11,14 @@
 //    Auto Thickness off and on: per variant, 32 noise frames: mean AO, mean |error| against a CPU reference (512 cosine
 //    rays marched against the same depth, on every 32nd pixel each way: 8160 of them), mean |delta| against V0, and
 //    over every frame's pixels how many lie one sector apart from V0 (1/(32 x slices)) and how many more; the frames
-//    bit-equal to V0's (V1: all, by construction). PNGs at a quarter size: V0 | variant | |delta| x 8 (each block's
+//    bit-equal to V0's (V1: all, its gate). PNGs at a quarter size: V0 | variant | |delta| x 8 (each block's
 //    largest).
 // 3. Flat ground over a pitch sweep (5-60 degrees, the plane 2 m below): mean, lowest and the share under 0.95 per
 //    variant (the open plane reads ~1; the share under 0.95 must not grow).
 // Writes ao_bitmask_v0 / v1 / v2 / v3.cso beside the PNGs (for the timing runs).
 // Pass: V0's bytes the base's; per variant mean |delta| < 1e-4 and at most 0.01% of pixel frames one sector apart, none
-// more (G15's gate, unchanged); the flat share under 0.95 not above V0's. CONTROL: V0 against itself, 0 apart (else
+// more (G15's gate, unchanged); the flat share under 0.95 not above V0's; V1 (V0's math, R-614 key M3) every frame
+// bit-equal to V0's, in parts 2 and 3. CONTROL: V0 against itself, 0 apart (else
 // the frames aren't deterministic and the counts say nothing).
 // tests.exe <tree> <base copies folder or -> <png folder>
 #include <windows.h>
@@ -460,8 +461,10 @@ int main(int argc, char** argv) {
       error /= references;
       const double share = static_cast<double>(sector[variant]) / (pixels * FRAMES);
       if (variant == 0) error0 = error;
-      // V1 / V2 the same picture; V3 (a look change) listed with its error over V0's, information only.
-      const bool ok = (variant == 0) || (variant == 3) || (delta / pixels < 1e-4 && share <= 1e-4 && more[variant] == 0);
+      // V1 V0's math (every frame bit-equal), V2 the same picture (G15's gate); V3 (a look change) listed with its error
+      // over V0's, information only.
+      const bool same_picture = delta / pixels < 1e-4 && share <= 1e-4 && more[variant] == 0;
+      const bool ok = (variant == 0) || (variant == 3) || (same_picture && (variant != 1 || equal_frames[1] == FRAMES));
       std::printf("  V%d: mean AO %.4f, |error| vs reference %.4f (%.3fx V0's), mean |delta| vs V0 %.2e, pixel frames one sector apart %llu "
                   "(%.4f%%), more %llu, frames bit-equal to V0's %d / %d: %s\n",
                   variant, mean / pixels, error, (variant == 0) ? 1.0 : error / error0, delta / pixels, static_cast<unsigned long long>(sector[variant]),
@@ -518,8 +521,8 @@ int main(int argc, char** argv) {
     }
     std::printf("  %4.1f:", pitch);
     for (int variant = 0; variant < VARIANTS; ++variant) {
-      // V3 listed (a look change: ATN's images).
-      const bool ok = variant == 0 || variant == 3 || under[variant] <= under[0];
+      // V1 every frame bit-equal; V3 listed (a look change: ATN's images).
+      const bool ok = variant == 0 || variant == 3 || (under[variant] <= under[0] && (variant != 1 || equal_frames[1] == FRAMES));
       failures += ok ? 0 : 1;
       std::printf("  V%d %.4f / %.4f / %.6f (%d)%s", variant, mean[variant] / count, lowest[variant], under[variant] / count, equal_frames[variant],
                   ok ? "" : " FAIL");
