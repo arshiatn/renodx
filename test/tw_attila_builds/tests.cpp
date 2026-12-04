@@ -187,7 +187,7 @@ struct Tally {
   }
   bool Exact() const { return bits == 0 && nans == 0 && discards == 0; }
   // Against the game's: Exact on WARP; on the GPU the smoke bar (the bits information).
-  bool ByteGate() const { return warp ? Exact() : nans == 0 && discards == 0; }
+  bool ByteGate() const { return warp ? Exact() : (nans == 0 && discards == 0); }
   bool Same() const { return misses == 0 && nans == 0 && discards == 0; }
   void Print(const char* what) const {
     std::printf("  %s: values %llu, bits differ %llu, misses %llu, discards differ %llu, nan %llu, largest %.2e (relative)\n", what,

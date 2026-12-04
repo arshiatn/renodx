@@ -774,9 +774,9 @@ int main(int argc, char** argv) {
     }
   }
   std::printf("peak private bytes %.2f GB\n", PeakPrivateGb());
-  const std::string gate = warp ? std::string(" (WARP: the byte gate)")
-                                : " (GPU: the smoke bar, " + std::to_string(smoke_only) + " of " + std::to_string(JOBS.size())
-                                      + " passed on it alone; the byte gate is WARP)";
+  const std::string gate = (warp ? std::string(" (WARP: the byte gate)")
+                                 : " (GPU: the smoke bar, " + std::to_string(smoke_only) + " of " + std::to_string(JOBS.size())
+                                       + " passed on it alone; the byte gate is WARP)");
   if (failures == 0) {
     std::printf("PASS%s\n", gate.c_str());
   } else {

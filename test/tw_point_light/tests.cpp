@@ -9,7 +9,8 @@
 // 0 / 1), SSAO, light (inside the pixels' reach), colour, camera and inverse view-projection; the point shadow map lit
 // everywhere (visibility 1). The game's DXBC runs with dcl_globalFlags' refactoringAllowed cleared (R-626): with it a GPU
 // driver may fuse or reorder the game's ops, not ours (precise), so bit-exactness is a property of the game's operations
-// as written, which WARP shows with or without the flag (README). The game's bytes as shipped: an info line (first run).
+// as written, which WARP shows with or without the flag (README). The game's bytes as shipped (first run): a gate on
+// WARP, an info line on the GPU.
 // The byte gates (W1 fxc, W1 dxc, model) are WARP's at 4K (run.ps1 -Warp); on the GPU a smoke bar (see byte_gate).
 //   W1 fxc   point_light_ps.hlsl at the variant's own target (fxc /O3), every pixel the variant's model (stencil & 3):
 //            4 seeds x HDR on / off; bit-exact on every rgba value (both NaN counts as equal), else at most 2 ulp
@@ -556,7 +557,7 @@ int main(int argc, char** argv) {
   }
 
   // The game's 40: as written (dcl_globalFlags' refactoringAllowed, bit 11, cleared; twattila::dxbc::Write gives the
-  // container its checksum again), the gates' reference; and as shipped, the info line's.
+  // container its checksum again), the gates' reference; and as shipped, run 1's (a gate on WARP, info on the GPU).
   struct GameShader {
     ComPtr<ID3DBlob> code;
     ComPtr<ID3D11PixelShader> written;
