@@ -18,3 +18,17 @@ extern "C" __declspec(dllexport) void OldEnable(uint64_t handle) {
     pair.second.clone_enabled = true;
   });
 }
+
+// Today's installed add-ons (the erase parts, E4b / E11): built with the view filter but before the erase protocol: the
+// filter's token and the view map's record, no erase token, and never asking for erase.
+extern "C" __declspec(dllexport) void TodayAttach() {
+  resource::view_filter.RegisterModule();
+  [[maybe_unused]] const bool added = renodx::utils::cross_addon::internal::AddProtocolToken(resource::view_filter.data);
+  resource::shared.RegisterModule();
+}
+
+extern "C" __declspec(dllexport) void TodayDetach() {
+  resource::shared.UnregisterModule();
+  renodx::utils::cross_addon::internal::RemoveProtocolToken(resource::view_filter.data);
+  resource::view_filter.UnregisterModule();
+}

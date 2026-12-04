@@ -38,6 +38,7 @@
 #include <cstdio>
 #include <cstring>
 #include <format>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -68,13 +69,19 @@ static std::array<std::vector<void*>, 512> event_lists;
 static std::mutex log_mutex;
 static std::vector<std::string> warnings;
 static std::vector<std::string> infos;
+static std::vector<std::string> errors;
 extern "C" {
 __declspec(dllexport) bool ReShadeRegisterAddon(void*, uint32_t) { return true; }
 __declspec(dllexport) void ReShadeUnregisterAddon(void*) {}
 __declspec(dllexport) void ReShadeLogMessage(void*, int level, const char* message) {
   const std::unique_lock lock(log_mutex);
-  if (level == static_cast<int>(reshade::log::level::warning)) warnings.emplace_back(message);
-  if (level == static_cast<int>(reshade::log::level::info)) infos.emplace_back(message);
+  // The first 10,000 lines a level (erase_pointer_form's race turns erase off, and logs it, millions of times).
+  const auto keep = [message](std::vector<std::string>* lines) {
+    if (lines->size() < 10000u) lines->emplace_back(message);
+  };
+  if (level == static_cast<int>(reshade::log::level::warning)) keep(&warnings);
+  if (level == static_cast<int>(reshade::log::level::info)) keep(&infos);
+  if (level == static_cast<int>(reshade::log::level::error)) keep(&errors);
 }
 __declspec(dllexport) bool ReShadeGetConfigValue(void*, void*, const char*, const char*, char*, size_t*) { return false; }
 __declspec(dllexport) void ReShadeSetConfigValue(void*, void*, const char*, const char*, const char*) {}
@@ -101,8 +108,9 @@ static void Present() {
   }
 }
 
-static void Attach(bool read) {
+static void Attach(bool read, bool erase = false) {
   resource::use_view_filter = read;
+  resource::use_resource_erase = erase;
   upgrade::Use(DLL_PROCESS_ATTACH);
 }
 
@@ -589,6 +597,174 @@ int RunPushPart(const char* part) {
 
 }  // namespace view_filter_push
 
+// ---- The erase parts (R-430 F7: resource.hpp ResourceEraseData, design d5_r430_f7_f8.md section 4, E1-E11).
+static bool EraseOff() {
+  return (resource::erase_block.data->control.load() & resource::RESOURCE_ERASE_OFF) != 0u;
+}
+
+static std::string EraseOffReason() {
+  const auto* block = resource::erase_block.data;
+  return block->off_reason_set.load() ? std::string(block->off_reason.data()) : std::string();
+}
+
+// Test only: erase_pointer_form's race takes OFF back for every trial.
+static void ClearEraseOff() {
+  resource::erase_block.data->control.fetch_and(~resource::RESOURCE_ERASE_OFF);
+}
+
+static bool HasResource(uint64_t handle) {
+  return resource::GetResourceInfo(reshade::api::resource{handle}, [](const resource::ResourceInfo&) {});
+}
+
+static bool HasView(uint64_t handle) {
+  return resource::GetResourceViewInfo(reshade::api::resource_view{handle}, [](const resource::ResourceViewInfo&) {});
+}
+
+static void InitResource(test::Device* device, uint64_t handle) {
+  resource::OnInitResource(device, device->get_resource_desc({0u}), nullptr, reshade::api::resource_usage::shader_resource, {handle});
+}
+
+static void InitView(test::Device* device, uint64_t resource_handle, uint64_t view_handle) {
+  device->SetView(view_handle, resource_handle);
+  resource::OnInitResourceView(device, {resource_handle}, reshade::api::resource_usage::shader_resource,
+                               reshade::api::resource_view_desc(reshade::api::format::r8g8b8a8_unorm, 0u, 1u, 0u, 1u), {view_handle});
+}
+
+struct MapCounts {
+  size_t resources = 0u;
+  size_t destroyed_resources = 0u;
+  size_t views = 0u;
+  size_t destroyed_views = 0u;
+};
+
+static MapCounts CountMaps() {
+  MapCounts counts;
+  resource::ForEachResourceInfo([&](const resource::ResourceInfo& info) {
+    ++counts.resources;
+    counts.destroyed_resources += info.destroyed ? 1u : 0u;
+  });
+  resource::ForEachResourceViewInfo([&](const resource::ResourceViewInfo& info) {
+    ++counts.views;
+    counts.destroyed_views += info.destroyed ? 1u : 0u;
+  });
+  return counts;
+}
+
+// Live views whose resource_info is not the map's node of their resource: what an erase under a live view leaves
+// (the pointers are compared, never read).
+static size_t DanglingViews() {
+  std::vector<std::pair<uint64_t, const resource::ResourceInfo*>> live;
+  resource::ForEachResourceViewInfo([&](const resource::ResourceViewInfo& info) {
+    if (!info.destroyed && info.resource_info != nullptr) live.emplace_back(info.original_resource.handle, info.resource_info);
+  });
+  size_t dangling = 0u;
+  for (const auto& [handle, pointer] : live) {
+    bool same = false;
+    resource::shared.data->resource_infos.if_contains(handle, [&](const std::pair<const uint64_t, resource::ResourceInfo>& pair) {
+      same = (&pair.second == pointer);
+    });
+    dangling += same ? 0u : 1u;
+  }
+  return dangling;
+}
+
+// E1's workload (T1): create / destroy pairs over 256 reused resource addresses, 1-3 views each, the views destroyed
+// first (D3D11), view handles reused at once. The tombstone sets are the oracle: the handles whose last event was a
+// destroy, i.e. the entries a process without erase keeps.
+struct EraseCycles {
+  test::Device* device = nullptr;
+  std::array<uint64_t, 256> resources = {};
+  std::array<bool, 256> live = {};
+  std::array<std::vector<uint64_t>, 256> views = {};
+  std::vector<uint64_t> free_views;
+  std::set<uint64_t> tombstone_resources;
+  std::set<uint64_t> tombstone_views;
+  std::mt19937 random;
+
+  void Init(test::Device* owner, uint64_t first, uint32_t seed) {
+    device = owner;
+    random.seed(seed);
+    for (size_t index = 0u; index < resources.size(); ++index) resources[index] = first + 0x10000u + (index << 4u);
+    for (size_t index = 0u; index < 1024u; ++index) free_views.push_back(first + 0x100000u + (index << 4u));
+  }
+
+  void Run(int pairs) {
+    for (int done = 0; done < pairs;) {
+      const size_t slot = random() % resources.size();
+      const uint64_t handle = resources[slot];
+      if (live[slot]) {
+        for (const uint64_t view : views[slot]) {
+          resource::OnDestroyResourceView(device, {view});
+          tombstone_views.insert(view);
+          free_views.push_back(view);
+        }
+        views[slot].clear();
+        resource::OnDestroyResource(device, {handle});
+        tombstone_resources.insert(handle);
+        live[slot] = false;
+        ++done;
+        continue;
+      }
+      InitResource(device, handle);
+      tombstone_resources.erase(handle);
+      live[slot] = true;
+      for (uint32_t count = 1u + (random() % 3u); count > 0u; --count) {
+        const uint64_t view = free_views.back();
+        free_views.pop_back();
+        InitView(device, handle, view);
+        tombstone_views.erase(view);
+        views[slot].push_back(view);
+      }
+    }
+  }
+
+  [[nodiscard]] size_t LiveResources() const { return std::ranges::count(live, true); }
+  [[nodiscard]] size_t LiveViews() const {
+    size_t count = 0u;
+    for (const auto& list : views) count += list.size();
+    return count;
+  }
+};
+
+struct Swapchain : reshade::api::swapchain {
+  test::Device* device = nullptr;
+  std::array<uint64_t, 2> buffers = {};
+  uint64_t get_native() const override { return 0u; }
+  void get_private_data(const uint8_t guid[16], uint64_t* data) const override { *data = 0u; }
+  void set_private_data(const uint8_t guid[16], const uint64_t data) override {}
+  reshade::api::device* get_device() override { return device; }
+  void* get_hwnd() const override { return nullptr; }
+  reshade::api::resource get_back_buffer(uint32_t index) override { return {buffers[index]}; }
+  uint32_t get_back_buffer_count() const override { return static_cast<uint32_t>(buffers.size()); }
+  uint32_t get_current_back_buffer_index() const override { return 0u; }
+  bool check_color_space_support(reshade::api::color_space color_space) const override { return false; }
+  reshade::api::color_space get_color_space() const override { return reshade::api::color_space::srgb_nonlinear; }
+};
+
+// The swap-chain events as ReShade calls them: the elected module's handlers.
+static void SwapchainEvent(api_event ev, reshade::api::swapchain* swapchain, bool resize) {
+  const auto list = event_lists[static_cast<size_t>(ev)];
+  for (void* callback : list) reinterpret_cast<void (*)(reshade::api::swapchain*, bool)>(callback)(swapchain, resize);
+}
+
+// Runs `work` on a thread while this thread holds the erase block's lock: a token walk (FindModuleWithoutProtocolToken)
+// waits for it, so work that has not ended in 20 s walked the tokens (E9, E11). False then.
+template <typename F>
+static bool RunWithoutTokenWalk(F&& work) {
+  std::atomic_bool done = false;
+  std::unique_lock lock(resource::erase_block.data->mutex);
+  std::thread worker([&] {
+    work();
+    done.store(true);
+  });
+  const auto end = std::chrono::steady_clock::now() + std::chrono::seconds(20);
+  while (!done.load() && std::chrono::steady_clock::now() < end) Sleep(1);
+  const bool walked = !done.load();
+  lock.unlock();
+  worker.join();
+  return !walked;
+}
+
 static int RunPart(const char* part) {
   test::Device first_device, second_device;
   first_device.base = 0x10000000u;
@@ -1011,6 +1187,352 @@ static int RunPart(const char* part) {
     return 0;
   }
 
+  if (name == "erase_cycles" || name == "erase_cycles_env0" || name == "erase_cycles_flag_off") {
+    // E1. CONTROLS: RENODX_RESOURCE_ERASE=0 and a module that never asks keep every tombstone (the test sees them).
+    const bool asks = (name != "erase_cycles_flag_off");
+    Attach(true, asks);
+    EraseCycles cycles;
+    cycles.Init(&first_device, 0x30000000u, 31u);
+    cycles.Run(50000);
+    const MapCounts counts = CountMaps();
+    std::printf("  %s: %zu resources (%zu destroyed), %zu views (%zu destroyed); %zu live resources, %zu live views, tombstones %zu / %zu\n", part,
+                counts.resources, counts.destroyed_resources, counts.views, counts.destroyed_views, cycles.LiveResources(), cycles.LiveViews(),
+                cycles.tombstone_resources.size(), cycles.tombstone_views.size());
+    if (name == "erase_cycles") {
+      CHECK(counts.destroyed_resources == 0u && counts.destroyed_views == 0u);
+      CHECK(counts.resources == cycles.LiveResources() && counts.views == cycles.LiveViews());
+      CHECK(!EraseOff());
+    } else {
+      CHECK(!cycles.tombstone_resources.empty() && !cycles.tombstone_views.empty());
+      CHECK(counts.destroyed_resources == cycles.tombstone_resources.size() && counts.destroyed_views == cycles.tombstone_views.size());
+      CHECK(counts.resources == cycles.LiveResources() + cycles.tombstone_resources.size());
+    }
+    // The sizing line at a swap-chain change: only where a module asked, with the erase state.
+    Swapchain swapchain;
+    swapchain.device = &first_device;
+    swapchain.buffers = {0x3F000000u, 0x3F000010u};
+    SwapchainEvent(api_event::init_swapchain, &swapchain, false);
+    SwapchainEvent(api_event::destroy_swapchain, &swapchain, true);
+    if (name == "erase_cycles") {
+      CHECK(CountLog(infos, "utils::resource: ") == 1u && CountLog(infos, "; erase on") == 1u);
+      CHECK(CountLog(infos, "utils::resource erase") == 0u);
+    } else if (name == "erase_cycles_env0") {
+      CHECK(CountLog(infos, "utils::resource: ") == 1u && CountLog(infos, "; erase off (RENODX_RESOURCE_ERASE=0)") == 1u);
+      CHECK(CountLog(infos, "utils::resource erase not used (RENODX_RESOURCE_ERASE=0)") == 1u);
+    } else {
+      CHECK(CountLog(infos, "utils::resource: ") == 0u && CountLog(infos, "utils::resource erase") == 0u);
+    }
+    CHECK(CountLog(warnings, "utils::resource erase") == 0u && errors.empty());
+    return 0;
+  }
+
+  if (name == "erase_order") {
+    // E2. D3D9: the resource first (kept while a view lives, erased at its last view's destroy); D3D11: the views first.
+    Attach(true, true);
+    first_device.api = reshade::api::device_api::d3d9;
+    const uint64_t resource_handle = 0x31000000u;
+    InitResource(&first_device, resource_handle);
+    InitView(&first_device, resource_handle, resource_handle + 0x1000u);
+    InitView(&first_device, resource_handle, resource_handle + 0x1010u);
+    resource::OnDestroyResource(&first_device, {resource_handle});
+    CHECK(HasResource(resource_handle) && DanglingViews() == 0u);
+    resource::OnDestroyResourceView(&first_device, {resource_handle + 0x1000u});
+    CHECK(HasResource(resource_handle) && !HasView(resource_handle + 0x1000u) && DanglingViews() == 0u);
+    resource::OnDestroyResourceView(&first_device, {resource_handle + 0x1010u});
+    CHECK(!HasResource(resource_handle) && !HasView(resource_handle + 0x1010u));
+    const uint64_t second_handle = 0x32000000u;
+    InitResource(&second_device, second_handle);
+    InitView(&second_device, second_handle, second_handle + 0x1000u);
+    resource::OnDestroyResourceView(&second_device, {second_handle + 0x1000u});
+    CHECK(HasResource(second_handle) && !HasView(second_handle + 0x1000u));
+    resource::OnDestroyResource(&second_device, {second_handle});
+    CHECK(!HasResource(second_handle));
+    const MapCounts counts = CountMaps();
+    CHECK(counts.resources == 0u && counts.views == 0u);
+    CHECK(!EraseOff() && errors.empty());
+    return 0;
+  }
+
+  if (name == "erase_stale_reuse") {
+    // E3. D3D9: the resource destroyed while its view lives, then its address inited again: the overwrite empties the
+    // view set under the view's resource_info, so erase turns off; nothing a live view points at is erased.
+    Attach(true, true);
+    first_device.api = reshade::api::device_api::d3d9;
+    const uint64_t resource_handle = 0x31000000u;
+    InitResource(&first_device, resource_handle);
+    InitView(&first_device, resource_handle, resource_handle + 0x1000u);
+    resource::OnDestroyResource(&first_device, {resource_handle});
+    CHECK(!EraseOff() && HasResource(resource_handle));
+    InitResource(&first_device, resource_handle);
+    CHECK(EraseOff() && EraseOffReason().find("re-initialized over its live views (OnInitResource)") != std::string::npos);
+    CHECK(CountLog(infos, "utils::resource erase off: a resource re-initialized over its live views") == 1u);
+    resource::OnDestroyResource(&first_device, {resource_handle});
+    CHECK(HasResource(resource_handle) && DanglingViews() == 0u);
+    resource::OnDestroyResourceView(&first_device, {resource_handle + 0x1000u});
+    CHECK(HasResource(resource_handle) && HasView(resource_handle + 0x1000u));
+    return 0;
+  }
+
+  if (name == "erase_live_overwrite_init" || name == "erase_live_overwrite_swapchain") {
+    // E3b. An overwrite of a live node with a live view (no destroy event came): (a) OnInitResource, (b)
+    // RegisterSwapchainInitialized. Erase turns off in both; the old view still points into the map.
+    Attach(true, true);
+    uint64_t resource_handle = 0x31000000u;
+    if (name == "erase_live_overwrite_init") {
+      InitResource(&first_device, resource_handle);
+      InitView(&first_device, resource_handle, resource_handle + 0x1000u);
+      InitResource(&first_device, resource_handle);
+      CHECK(EraseOff() && EraseOffReason().find("(OnInitResource)") != std::string::npos);
+    } else {
+      Swapchain swapchain;
+      swapchain.device = &first_device;
+      swapchain.buffers = {resource_handle, resource_handle + 0x10u};
+      SwapchainEvent(api_event::init_swapchain, &swapchain, false);
+      InitView(&first_device, resource_handle, resource_handle + 0x1000u);
+      SwapchainEvent(api_event::init_swapchain, &swapchain, true);
+      CHECK(EraseOff() && EraseOffReason().find("(RegisterSwapchainInitialized)") != std::string::npos);
+    }
+    CHECK(CountLog(infos, "re-initialized over its live views") == 1u);
+    resource::OnDestroyResource(&first_device, {resource_handle});
+    CHECK(HasResource(resource_handle) && DanglingViews() == 0u);
+    return 0;
+  }
+
+  if (name == "erase_old_module" || name == "erase_today_module") {
+    // E4: an add-on built before the view filter, attached first. E4b: one built with it but before the erase
+    // protocol (today's installed add-ons), attached after. Erase off at the first destroy, the file named; nothing
+    // erased (the counts of a process without erase).
+    HMODULE old = LoadTestDll(L"view_filter_old");
+    CHECK(old != nullptr);
+    if (name == "erase_old_module") {
+      Export<void (*)()>(old, "OldAttach")();
+      Attach(true, true);
+    } else {
+      Attach(true, true);
+      Export<void (*)()>(old, "TodayAttach")();
+    }
+    EraseCycles cycles;
+    cycles.Init(&first_device, 0x30000000u, 37u);
+    cycles.Run(2000);
+    CHECK(EraseOff() && EraseOffReason().find("a module without the erase protocol: ") != std::string::npos);
+    CHECK(EraseOffReason().find("view_filter_old") != std::string::npos);
+    CHECK(CountLog(infos, "utils::resource erase off: a module without the erase protocol") == 1u);
+    const MapCounts counts = CountMaps();
+    CHECK(counts.destroyed_resources == cycles.tombstone_resources.size() && counts.destroyed_views == cycles.tombstone_views.size());
+    Export<void (*)()>(old, (name == "erase_old_module") ? "OldDetach" : "TodayDetach")();
+    FreeLibrary(old);
+    return 0;
+  }
+
+  if (name == "erase_pointer_form") {
+    // E5. A pointer form turns erase off before its lookup. The race: a thread inits and destroys 4 resources (erased
+    // while erase is on) while this one takes OFF back (test only) and calls the pointer form: every pointer it gets
+    // must still be its handle's node afterwards (compared, never read).
+    Attach(true, true);
+    const uint64_t resource_handle = 0x31000000u;
+    InitResource(&first_device, resource_handle);
+    InitView(&first_device, resource_handle, resource_handle + 0x1000u);
+    CHECK(!EraseOff());
+    [[maybe_unused]] auto* resource_info = resource::GetResourceInfoUnsafe(reshade::api::resource{resource_handle});
+    CHECK(EraseOff() && EraseOffReason().find("a ResourceInfo pointer left the map") != std::string::npos);
+    CHECK(CountLog(infos, "utils::resource erase off: a ResourceInfo pointer left the map") == 1u);
+    ClearEraseOff();
+    const bool create = true;  // an lvalue: `true` would pick the callback form's template
+    [[maybe_unused]] auto* view_info = resource::GetResourceViewInfo(reshade::api::resource_view{resource_handle + 0x2000u}, create);
+    CHECK(EraseOff() && EraseOffReason().find("a ResourceViewInfo pointer left the map") != std::string::npos);
+    constexpr std::array<uint64_t, 4> RACED = {0x33000000u, 0x33000010u, 0x33000020u, 0x33000030u};
+    std::atomic_bool stop = false;
+    std::atomic_uint64_t cycles = 0u;
+    ClearEraseOff();
+    std::thread churn([&] {
+      while (!stop.load()) {
+        for (const uint64_t handle : RACED) {
+          InitResource(&second_device, handle);
+          resource::OnDestroyResource(&second_device, {handle});
+        }
+        cycles.fetch_add(1u, std::memory_order_relaxed);
+      }
+    });
+    uint64_t trials = 0u;
+    uint64_t moved = 0u;
+    const auto end = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+    while (std::chrono::steady_clock::now() < end) {
+      const uint64_t handle = RACED[trials % RACED.size()];
+      ClearEraseOff();
+      const auto* pointer = resource::GetResourceInfo(reshade::api::resource{handle}, create);
+      bool same = false;
+      resource::shared.data->resource_infos.if_contains(handle, [&](const std::pair<const uint64_t, resource::ResourceInfo>& pair) {
+        same = (&pair.second == pointer);
+      });
+      moved += same ? 0u : 1u;
+      ++trials;
+    }
+    stop.store(true);
+    churn.join();
+    std::printf("  erase_pointer_form: %llu pointer-form trials against %llu destroy cycles, %llu pointers no longer their node\n", trials,
+                cycles.load(), moved);
+    CHECK(trials > 100000u && cycles.load() > 10000u);
+    CHECK(moved == 0u);
+    return 0;
+  }
+
+  if (name == "erase_callbacks_see") {
+    // E6. The destroy and after-destroy callbacks still find the entry: the erase comes last.
+    Attach(true, true);
+    static uint64_t watched_resource = 0u;
+    static uint64_t watched_view = 0u;
+    static int resource_destroy_calls = 0;
+    static int view_destroy_calls = 0;
+    static int found_after = 0;
+    const auto on_destroy_resource = [](resource::ResourceInfo* info) {
+      if (info->resource.handle == watched_resource) ++resource_destroy_calls;
+    };
+    const auto on_destroy_view = [](resource::ResourceViewInfo* info) {
+      if (info->view.handle == watched_view) ++view_destroy_calls;
+    };
+    const auto on_after_destroy = [] {
+      if (watched_resource != 0u && HasResource(watched_resource)) ++found_after;
+      if (watched_view != 0u && HasView(watched_view)) ++found_after;
+    };
+    resource::RegisterOnDestroyResourceInfoCallback(on_destroy_resource);
+    resource::RegisterOnDestroyResourceViewInfoCallback(on_destroy_view);
+    resource::RegisterOnAfterDestroyCallback(on_after_destroy);
+    const uint64_t resource_handle = 0x31000000u;
+    InitResource(&first_device, resource_handle);
+    InitView(&first_device, resource_handle, resource_handle + 0x1000u);
+    watched_view = resource_handle + 0x1000u;
+    resource::OnDestroyResourceView(&first_device, {watched_view});
+    CHECK(view_destroy_calls == 1 && found_after == 1 && !HasView(watched_view));
+    watched_view = 0u;
+    watched_resource = resource_handle;
+    resource::OnDestroyResource(&first_device, {resource_handle});
+    CHECK(resource_destroy_calls == 1 && found_after == 2 && !HasResource(resource_handle));
+    resource::UnregisterOnDestroyResourceInfoCallback(on_destroy_resource);
+    resource::UnregisterOnDestroyResourceViewInfoCallback(on_destroy_view);
+    resource::UnregisterOnAfterDestroyCallback(on_after_destroy);
+    return 0;
+  }
+
+  if (name == "erase_self_made") {
+    // E7. A clone (self-made: no events) is released once by resource_upgrade's after-destroy pass, its entry kept as
+    // the tombstone that dedupes it; the original erased, destroyed twice, its address reused for 3 rounds.
+    Attach(true, true);
+    const uint64_t resource_handle = 0x31000000u;
+    std::vector<uint64_t> clones;
+    for (int round = 0; round < 3; ++round) {
+      InitResource(&first_device, resource_handle);
+      resource::UpdateResourceInfo({resource_handle}, [&](resource::ResourceInfo* info) { info->clone_target = &first.targets[1]; });
+      const auto clone = upgrade::GetResourceClone({resource_handle}, {.allow_create = true, .activate = true});
+      CHECK(clone.handle != 0u);
+      clones.push_back(clone.handle);
+      resource::OnDestroyResource(&first_device, {resource_handle});
+      resource::OnDestroyResource(&first_device, {resource_handle});
+      CHECK(!HasResource(resource_handle));
+    }
+    for (const uint64_t clone : clones) {
+      CHECK(first_device.releases[clone] == 1);
+    }
+    CHECK(!EraseOff() && errors.empty());
+    return 0;
+  }
+
+  if (name == "erase_cost") {
+    // E8. ns an init + destroy pair, erase on (or RENODX_RESOURCE_ERASE=0): reported, no gate.
+    Attach(true, true);
+    constexpr int PAIRS = 1000000;
+    const auto start = std::chrono::steady_clock::now();
+    for (int pair = 0; pair < PAIRS; ++pair) {
+      const uint64_t handle = 0x40000000u + ((static_cast<uint64_t>(pair) % 4096u) << 4u);
+      InitResource(&first_device, handle);
+      resource::OnDestroyResource(&first_device, {handle});
+    }
+    const double ns = std::chrono::duration<double, std::nano>(std::chrono::steady_clock::now() - start).count() / PAIRS;
+    std::printf("  erase_cost: %.1f ns an init + destroy pair (erase %s), %zu entries left\n", ns, EraseOff() ? "off" : "on", CountMaps().resources);
+    return 0;
+  }
+
+  if (name == "erase_api") {
+    // E9. D3D12: nothing erased (its views get no destroy event), no token walk, no erase line.
+    first_device.api = reshade::api::device_api::d3d12;
+    Attach(true, true);
+    EraseCycles cycles;
+    cycles.Init(&first_device, 0x30000000u, 41u);
+    Swapchain swapchain;
+    swapchain.device = &first_device;
+    swapchain.buffers = {0x3F000000u, 0x3F000010u};
+    MapCounts counts;
+    CHECK(RunWithoutTokenWalk([&] {
+      cycles.Run(3000);
+      counts = CountMaps();
+      SwapchainEvent(api_event::init_swapchain, &swapchain, false);
+      SwapchainEvent(api_event::destroy_swapchain, &swapchain, true);
+    }));
+    CHECK(counts.destroyed_resources == cycles.tombstone_resources.size() && counts.destroyed_views == cycles.tombstone_views.size());
+    CHECK(!cycles.tombstone_resources.empty());
+    CHECK(CountLog(infos, "utils::resource erase") == 0u);
+    CHECK(CountLog(infos, "; erase off (not D3D9 / D3D10 / D3D11)") == 1u);
+    return 0;
+  }
+
+  if (name == "erase_double_destroy" || name == "erase_double_destroy_env0") {
+    // E10. A second destroy event of an erased resource and of an erased view: quiet. CONTROL (=0): the tombstones
+    // answer as before (the view's warning, the resource quiet in release builds).
+    Attach(true, true);
+    const uint64_t resource_handle = 0x31000000u;
+    InitResource(&first_device, resource_handle);
+    resource::OnDestroyResource(&first_device, {resource_handle});
+    resource::OnDestroyResource(&first_device, {resource_handle});
+    InitResource(&first_device, resource_handle + 0x10u);
+    InitView(&first_device, resource_handle + 0x10u, resource_handle + 0x1000u);
+    resource::OnDestroyResourceView(&first_device, {resource_handle + 0x1000u});
+    resource::OnDestroyResourceView(&first_device, {resource_handle + 0x1000u});
+    CHECK(errors.empty());
+    if (name == "erase_double_destroy") {
+      CHECK(!HasResource(resource_handle) && !HasView(resource_handle + 0x1000u));
+      CHECK(CountLog(warnings, "already destroyed") == 0u);
+    } else {
+      CHECK(HasResource(resource_handle) && HasView(resource_handle + 0x1000u));
+      CHECK(CountLog(warnings, "Resource view already destroyed") == 1u);
+    }
+    return 0;
+  }
+
+  if (name == "erase_ports_inert") {
+    // E11. Every module flag-off (this one, a partner built with erase, today's add-on): the counts of a process
+    // without erase, no sizing line at resize or exit, no erase line, no token walk, WANTED never set.
+    Attach(true, false);
+    HMODULE partner = LoadTestDll(L"view_filter_partner");
+    CHECK(partner != nullptr);
+    Export<void (*)(bool)>(partner, "PartnerAttach")(false);
+    HMODULE old = LoadTestDll(L"view_filter_old");
+    CHECK(old != nullptr);
+    Export<void (*)()>(old, "TodayAttach")();
+    // This module attached first, so it is the elected handler: its swap-chain handlers are the ones called (M9).
+    CHECK(!event_lists[static_cast<size_t>(api_event::destroy_swapchain)].empty());
+    EraseCycles cycles;
+    cycles.Init(&first_device, 0x30000000u, 43u);
+    Swapchain swapchain;
+    swapchain.device = &first_device;
+    swapchain.buffers = {0x3F000000u, 0x3F000010u};
+    MapCounts counts;
+    CHECK(RunWithoutTokenWalk([&] {
+      cycles.Run(5000);
+      counts = CountMaps();
+      SwapchainEvent(api_event::init_swapchain, &swapchain, false);
+      SwapchainEvent(api_event::destroy_swapchain, &swapchain, true);
+      SwapchainEvent(api_event::init_swapchain, &swapchain, true);
+      SwapchainEvent(api_event::destroy_swapchain, &swapchain, false);
+    }));
+    CHECK(counts.destroyed_resources == cycles.tombstone_resources.size() && counts.destroyed_views == cycles.tombstone_views.size());
+    CHECK(!cycles.tombstone_resources.empty());
+    CHECK(CountLog(infos, "utils::resource: ") == 0u);
+    CHECK(CountLog(infos, "utils::resource erase") == 0u && CountLog(warnings, "utils::resource erase") == 0u);
+    CHECK((resource::erase_block.data->control.load() & resource::RESOURCE_ERASE_WANTED) == 0u);
+    Export<void (*)()>(old, "TodayDetach")();
+    Export<void (*)()>(partner, "PartnerDetach")();
+    return 0;
+  }
+
   std::printf("unknown part %s\n", part);
   return 1;
 }
@@ -1027,8 +1549,9 @@ int main(int argc, char** argv) {
     const char* name;
     const char* memo;
     const char* check;
+    const char* erase = nullptr;
   };
-  constexpr std::array<Part, 19> PARTS = {{
+  constexpr std::array<Part, 38> PARTS = {{
       {"random", nullptr, nullptr},
       {"check", nullptr, "1"},
       {"threads_check", nullptr, "1"},
@@ -1048,13 +1571,38 @@ int main(int argc, char** argv) {
       {"full", nullptr, nullptr},
       {"cost", nullptr, nullptr},
       {"push", nullptr, nullptr},
+      {"erase_cycles", nullptr, nullptr},
+      {"erase_cycles_env0", nullptr, nullptr, "0"},
+      {"erase_cycles_flag_off", nullptr, nullptr},
+      {"erase_order", nullptr, nullptr},
+      {"erase_stale_reuse", nullptr, nullptr},
+      {"erase_live_overwrite_init", nullptr, nullptr},
+      {"erase_live_overwrite_swapchain", nullptr, nullptr},
+      {"erase_old_module", nullptr, nullptr},
+      {"erase_today_module", nullptr, nullptr},
+      {"erase_pointer_form", nullptr, nullptr},
+      {"erase_callbacks_see", nullptr, nullptr},
+      {"erase_self_made", nullptr, nullptr},
+      {"erase_cost", nullptr, nullptr},
+      {"erase_cost", nullptr, nullptr, "0"},
+      {"erase_cost", nullptr, nullptr},
+      {"erase_api", nullptr, nullptr},
+      {"erase_double_destroy", nullptr, nullptr},
+      {"erase_double_destroy_env0", nullptr, nullptr, "0"},
+      {"erase_ports_inert", nullptr, nullptr},
   }};
+  // --only a,b,c: those parts alone (the mutants' runs).
+  const std::string only = (argc >= 3 && std::strcmp(argv[1], "--only") == 0) ? ("," + std::string(argv[2]) + ",") : std::string();
   std::wstring exe(MAX_PATH, L'\0');
   exe.resize(GetModuleFileNameW(nullptr, exe.data(), MAX_PATH));
   int failed = 0;
+  size_t ran = 0u;
   for (const Part& part : PARTS) {
+    if (!only.empty() && only.find("," + std::string(part.name) + ",") == std::string::npos) continue;
+    ++ran;
     SetEnvironmentVariableA("RENODX_RESOURCE_MEMO", part.memo);
     SetEnvironmentVariableA("RENODX_RESOURCE_MEMO_CHECK", part.check);
+    SetEnvironmentVariableA("RENODX_RESOURCE_ERASE", part.erase);
     std::wstring command = L"\"" + exe + L"\" --part " + std::wstring(part.name, part.name + std::strlen(part.name));
     STARTUPINFOW startup = {.cb = sizeof(STARTUPINFOW)};
     PROCESS_INFORMATION process = {};
@@ -1078,7 +1626,7 @@ int main(int argc, char** argv) {
     failed += (code == 0u) ? 0 : 1;
   }
   if (failed == 0) {
-    std::printf("tw_view_filter: all %zu parts passed\n", PARTS.size());
+    std::printf("tw_view_filter: all %zu parts passed\n", ran);
   } else {
     std::printf("tw_view_filter: %d parts FAILED\n", failed);
   }
