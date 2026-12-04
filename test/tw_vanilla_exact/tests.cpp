@@ -36,6 +36,7 @@
 // Peak in BT.2020 (a saturated highlight the power lifted), within Peak at its luminance. Control (must fail): on = off
 // (no 2.2 decode) at the scene's grey texel, its brightest channel.
 #include <windows.h>
+#include <psapi.h>
 #include <d3d11.h>
 #include <d3d11shader.h>
 #include <d3dcompiler.h>
@@ -902,6 +903,10 @@ static std::vector<uint32_t> ReadBack(ID3D11Texture2D* texture) {
 }
 
 static Output DrawPixel(ID3D11PixelShader* pixel, ID3D11ShaderReflection* game, ID3D11VertexShader* vertex, const Setup& setup) {
+  // The outputs (4K targets, readback copies) released since the last draw go now: D3D11 destroys an object only past
+  // ClearState and Flush (14:32: ~40 GB of private bytes without it).
+  context->ClearState();
+  context->Flush();
   Output output;
   std::array<ID3D11RenderTargetView*, 8> views = {};
   std::vector<ComPtr<ID3D11RenderTargetView>> keep;
@@ -970,6 +975,10 @@ static Output DrawPixel(ID3D11PixelShader* pixel, ID3D11ShaderReflection* game, 
 
 // Vertex shaders: VERTICES points of fixed noise through stream output, every output of the game's signature.
 static Output DrawVertex(const std::vector<uint8_t>& code, const Shader& game, const Setup& setup) {
+  // The outputs released since the last draw go now: D3D11 destroys an object only past
+  // ClearState and Flush (14:32: ~40 GB of private bytes without it).
+  context->ClearState();
+  context->Flush();
   ComPtr<ID3D11VertexShader> vertex;
   if (FAILED(device->CreateVertexShader(code.data(), code.size(), nullptr, &vertex))) return {};
   std::vector<D3D11_INPUT_ELEMENT_DESC> layout;
@@ -1430,6 +1439,24 @@ int main(int argc, char** argv) {
   D3D11_FEATURE_DATA_D3D11_OPTIONS3 options3 = {};
   layer_output = SUCCEEDED(device->CheckFeatureSupport(D3D11_FEATURE_D3D11_OPTIONS3, &options3, sizeof(options3)))
                  && options3.VPAndRTArrayIndexFromAnyShaderFeedingRasterizer;
+  // Private bytes after every row and mutant: past RENODX_TW_TEST_MAX_PRIVATE_GB (16 by default) the run stops ("FAIL
+  // setup") before Windows' commit limit stops it and the shared ticket's other holders with it (14:32).
+  double max_private_gb = 16.0;
+  if (char value[32] = {}; GetEnvironmentVariableA("RENODX_TW_TEST_MAX_PRIVATE_GB", value, sizeof(value)) > 0) {
+    max_private_gb = std::atof(value);
+  }
+  const auto memory_gb = [&](const std::string& at) {
+    PROCESS_MEMORY_COUNTERS_EX counters = {.cb = sizeof(counters)};
+    REQUIRE(GetProcessMemoryInfo(GetCurrentProcess(), reinterpret_cast<PROCESS_MEMORY_COUNTERS*>(&counters),
+                                 sizeof(counters)));
+    const std::array<double, 2> gb = {counters.PrivateUsage / 1073741824.0, counters.PeakPagefileUsage / 1073741824.0};
+    if (gb[0] > max_private_gb) {
+      std::printf("FAIL setup: %s: private %.1f GB past RENODX_TW_TEST_MAX_PRIVATE_GB %.1f\n", at.c_str(), gb[0],
+                  max_private_gb);
+      std::exit(2);
+    }
+    return gb;
+  };
   bool run_mutants = true;
   std::string dump;  // --dump <parts of shader names, comma-separated>: their worst texels
   for (int a = 2; a < argc; ++a) {
@@ -1523,6 +1550,7 @@ int main(int argc, char** argv) {
           output = DrawPixel(pixels[m].Get(), game.reflection.Get(), vertex.Get(), exact_setup);
         }
         if (!Exact(Compare(reference, output, eight_bit))) ++seen;
+        memory_gb(entry.game + " " + entry.shader + " mutant " + std::to_string(m));
       }
       mutant_text = std::to_string(seen) + "/" + std::to_string(constants.size());
     }
@@ -1546,6 +1574,10 @@ int main(int argc, char** argv) {
     if (std::string_view(result) == "accepted") ++r6;
     if (std::string_view(result) == "FAIL") ++failed;
     if (!caught || !binds_acted) ++blind;
+    const std::array<double, 2> memory = memory_gb(entry.game + " " + entry.shader);
+    char memory_text[64];
+    std::snprintf(memory_text, sizeof(memory_text), " | private %.1f GB, peak %.1f GB", memory[0], memory[1]);
+    note += memory_text;
     std::printf("%-12s %-34s %-8s %-9s %-9s %-9s %-9s%s\n", entry.game.c_str(), entry.shader.c_str(), result,
                 Number(exact_difference.worst).c_str(), Number(full_difference.worst).c_str(), caught ? Number(control.worst).c_str() : (swapped.empty() ? "NONE" : ("MISSED" + Number(control.worst)).c_str()),
                 mutant_text.c_str(), note.c_str());
