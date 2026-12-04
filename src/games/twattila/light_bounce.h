@@ -39,7 +39,15 @@ struct LightBounceConstants {
   // BounceDiffuseBound; R-687, ATN's A/B: RENODX_TW_BOUNCE_DIFFUSE=1); 0: the light buffer as the sun left it, its
   // specular toward the camera included.
   float diffuse_light;
+  float sun_direction_first;  // SunDraw::sun_direction: where lighting_VS_PS' sun direction starts (0 c0.x, 1 c0.y)
+  // To a multiple of 16 bytes (D3D11 refuses other constant buffer sizes); plain floats (an HLSL array pads each one).
+  float padding0;
+  float padding1;
 };
+
+#ifdef __cplusplus
+static_assert(sizeof(LightBounceConstants) % 16 == 0);
+#endif
 
 
 #ifndef __cplusplus
