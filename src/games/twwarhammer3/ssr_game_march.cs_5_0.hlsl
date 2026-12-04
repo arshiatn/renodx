@@ -233,17 +233,21 @@ void main(uint3 vThreadID : SV_DispatchThreadID)
     r2.xy = (ssr_one_to_one ? 1.f : 0.5f) * g_screen_size.xy;
     r0.z = r5.z;
     r8.w = r7.z;
-    // The game rounds the end point's mul (before the if) and this subtraction (inside) apart; fxc moves our mul into the if,
-    // where the driver would fuse the two. K = 1 in both modes but comes from the march-flags cb, so a mad keeps them apart (R-618).
+    // The game rounds the end point's mul (before the if) and this subtraction (inside) apart; fxc moves our mul
+    // into the if, where the driver would fuse the two. ssr_scale * (ssr_one_to_one ? 1 : 2) is 1 in both modes and
+    // comes from the march-flags cbuffer: the driver can't fold it (it doesn't know the cbuffer value), so the mad
+    // keeps the two roundings. A compiler could fold the two flag selects; fxc doesn't (R-618).
     r3.yzw = r8.yzw * (ssr_scale * (ssr_one_to_one ? 1.f : 2.f)) + -r0.xyz;
     r0.w = saturate(-inv_view._m21);
-    // One literal factor (no ssr_scale * width mul), as the game's width * 0.25: pays for the separate mul below (R-618).
+    // One literal factor (no ssr_scale * width mul), as the game's width * 0.25: pays for the separate mul below
+    // (R-618).
     const float ssr_half_width = (ssr_one_to_one ? 0.5f : 0.25f) * g_viewport_dimensions.x;
     r2.z = ssr_half_width;
     r0.w = 1 + -r0.w;
     r2.w = r2.z * r0.w;
     r4.x = -ssr_half_width + r1.x;
-    // abs (r2.w >= +0, same bits) keeps fxc from fusing the mul above into this subtraction: rounded on its own, as the game's mul + mad (R-618).
+    // abs (r2.w >= +0, same bits) keeps fxc from fusing the mul above into this subtraction: rounded on its own, as
+    // the game's mul + mad (R-618).
     r2.w = ssr_half_width + -abs(r2.w);
     r0.w = -r2.z * r0.w + abs(r4.x);
     r2.z = 1 / r2.w;
