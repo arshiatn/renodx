@@ -32,7 +32,7 @@ inline std::vector<std::pair<size_t, size_t>> Instructions(const std::vector<uin
 // The game's bytes with every write to an output or a UAV reading other components (whichever branch runs), in its
 // first register source that allows it: a swizzle of two components or more has slot x swapped with the first slot
 // holding another component (r0.xyzx -> r0.yxzx, r0.xxxw -> r0.wxxx); one component selected or replicated (r0.x,
-// r0.xxxx) becomes another component of the same register that the instruction reads, or for a temp one written
+// r0.xxxx) becomes the next component of the same register that the instruction reads, or for a temp one written
 // before it outside any branch, loop or subroutine (mul o0.xyz, r0.xxxx, r0.yyyy -> r0.yyyy, r0.yyyy). Never a
 // component that may be unwritten: undefined (R-622: WARP reads 0, the RTX 5090 the same picture as the game's in
 // Ryse's video00 / 01). Empty: no such write.
@@ -82,7 +82,9 @@ inline std::vector<uint8_t> SwapOutputSwizzle(const std::vector<uint8_t>& code) 
         }
         defined &= ~(1u << first);
         if (defined == 0) continue;
-        select = static_cast<uint32_t>(std::countr_zero(defined)) * (source.mode == 1 ? 0x55u : 1u);
+        uint32_t other = (first + 1) & 3;  // the next defined one after it (z after y, as the old rotation where defined)
+        while (((defined >> other) & 1) == 0) other = (other + 1) & 3;
+        select = other * (source.mode == 1 ? 0x55u : 1u);
       }
       program.tokens[source.at] = (program.tokens[source.at] & ~(0xFFu << 4)) | (select << 4);
       changed = true;
