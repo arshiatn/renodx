@@ -1331,8 +1331,8 @@ float4 TexelSurface(uint2 id, out float3 normal, out float3 origin) {
 }
 
 // A path's sample into the texel's reservoir (PathTraceTexel: in its loop, or after the path with TEXEL_READ_AGAIN).
-// Cosine-weighted rays: the target over their density is pi times the light's luminance (`weighed`: else 0).
-void MergePath(inout Reservoir reservoir, float3 hit, float3 hit_normal, float3 light, bool weighed, uint2 id,
+// Its arguments in today's order (the hit, then the target, then the random number): the general builds' bytes.
+void MergePath(inout Reservoir reservoir, float3 hit, float3 hit_normal, float3 light, float target, uint2 id,
                uint path) {
   Reservoir candidate;
   candidate.hit = hit;
@@ -1340,8 +1340,7 @@ void MergePath(inout Reservoir reservoir, float3 hit, float3 hit_normal, float3 
   candidate.light = light;
   candidate.count = 1.f;
   candidate.weight = 0.f;
-  Merge(reservoir, candidate, weighed ? 3.14159265f * Luminance(light) : 0.f,
-        Random(uint4(id, frame, DIM_FIRST_MERGE + path * 2u)));
+  Merge(reservoir, candidate, target, Random(uint4(id, frame, DIM_FIRST_MERGE + path * 2u)));
 }
 
 // Path tracing: a bounce texel's arriving light (the Light Bounce's trace output); with ReSTIR GI its paths' reservoir,
@@ -1402,10 +1401,13 @@ void PathTraceTexel(uint2 id) {
   float3 sky = 0.f;
   float3 arriving = 0.f;
   float hit_sum = 0.f;
-  float3 direction;
-  float first_distance;
-  float3 first_normal;
-  float3 sample_light;
+#if defined(TEXEL_READ_AGAIN)
+  // D-2 P2: the one ray's values the reuse merges after the path (samples is 1: copies, no new live state).
+  float3 ray_direction;
+  float ray_distance;
+  float3 ray_normal;
+  float3 ray_light;
+#endif
   // REBLUR's hit distance, a ray's part (D-25 G2b, a bug fix): each ray clamped at REBLUR's normalization f, a miss
   // (1e30) counts as f, open [OFFICIAL: NRD README.md:333-344 and NRD-Sample TraceOpaque.cs.hlsl:732-758, :778: each
   // path's hitT normalized, then averaged; NRD.hlsli:55-58: "normalized hit distance is AO", an open ray is 1;
@@ -1417,28 +1419,36 @@ void PathTraceTexel(uint2 id) {
   // (one ray, D-2) after the path, from the re-read surface. CONTROL_NRD_RANGE_HIT: today's (a miss counts the range;
   // hits past f kept).
 #if defined(CONTROL_NRD_RANGE_HIT)
-#define REBLUR_PATH_HIT min(first_distance, first_range)
+#define REBLUR_PATH_HIT(distance) min(distance, first_range)
 #else
-#define REBLUR_PATH_HIT min(first_distance, ReblurHitNormalization(position.xyz, view_projection[3]))
+#define REBLUR_PATH_HIT(distance) min(distance, ReblurHitNormalization(position.xyz, view_projection[3]))
 #endif
   [loop]
   for (uint path = 0u; path < samples; ++path) {
-    direction = CosineDirection(normal,
-                                sky_apart ? ((float)path + band_jitter) / (float)samples
-                                          : Random(uint4(id, frame, DIM_FIRST_DIRECTION + path * 2u)),
-                                sky_apart ? frac(turn + (float)path * 0.618034f)
-                                          : Random(uint4(id, frame, DIM_FIRST_DIRECTION + path * 2u + 1u)));
-    sample_light = PathRadiance(origin, direction, first_range, sky_calibration, id, path, true, first_distance,
-                                first_normal)
-                   * ContactShade(first_distance);
+    const float3 direction = CosineDirection(normal,
+                                             sky_apart ? ((float)path + band_jitter) / (float)samples
+                                                       : Random(uint4(id, frame, DIM_FIRST_DIRECTION + path * 2u)),
+                                             sky_apart ? frac(turn + (float)path * 0.618034f)
+                                                       : Random(uint4(id, frame, DIM_FIRST_DIRECTION + path * 2u + 1u)));
+    float first_distance;
+    float3 first_normal;
+    const float3 sample_light = PathRadiance(origin, direction, first_range, sky_calibration, id, path, true,
+                                             first_distance, first_normal)
+                                * ContactShade(first_distance);
     arriving += sample_light;
 #if !defined(TEXEL_READ_AGAIN)
-    hit_sum += REBLUR_PATH_HIT;
+    hit_sum += REBLUR_PATH_HIT(first_distance);
 #endif
     if (first_distance >= 1e29f) sky += sample_light;
-#if !defined(TEXEL_READ_AGAIN)
+#if defined(TEXEL_READ_AGAIN)
+    ray_direction = direction;
+    ray_distance = first_distance;
+    ray_normal = first_normal;
+    ray_light = sample_light;
+#else
+    // Cosine-weighted rays: the target over their density is pi times the light's luminance.
     MergePath(reservoir, origin + direction * min(first_distance, first_range), first_normal, sample_light,
-              first_distance < 1e29f || sky_samples, id, path);
+              (first_distance < 1e29f || sky_samples) ? 3.14159265f * Luminance(sample_light) : 0.f, id, path);
 #endif
   }
 #if defined(TEXEL_READ_AGAIN)
@@ -1451,7 +1461,7 @@ void PathTraceTexel(uint2 id) {
 #else
   position = positions[TexelPixel(id)];
 #endif
-  hit_sum = REBLUR_PATH_HIT;
+  hit_sum = REBLUR_PATH_HIT(ray_distance);
 #endif
 #undef REBLUR_PATH_HIT
   if (sky_kept) own_sky[sky_set][id] = float4(sky / samples, 1.f);
@@ -1483,8 +1493,8 @@ void PathTraceTexel(uint2 id) {
   origin.x = asfloat(asuint(origin.x) + 1u);
 #endif
   normal = surface_normal[id].xyz;
-  MergePath(reservoir, origin + direction * min(first_distance, first_range), first_normal, sample_light,
-            first_distance < 1e29f || sky_samples, id, 0u);
+  MergePath(reservoir, origin + ray_direction * min(ray_distance, first_range), ray_normal, ray_light,
+            (ray_distance < 1e29f || sky_samples) ? 3.14159265f * Luminance(ray_light) : 0.f, id, 0u);
 #endif
   uint2 previous_pixel;
   if ((path_flags & PATH_REUSE_HISTORY) != 0u && SeenLastFrame(position.xyz, previous_pixel)) {
