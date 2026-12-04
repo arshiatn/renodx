@@ -11,19 +11,18 @@
 #include <cmath>
 #include <numbers>
 
-// Camera cuts (R-685, design plan_1117\designs\d7_camera_cut_reset.md): a frame whose camera jumped from the last frame's,
-// so the anti-aliasing / upscaler / Ray Reconstruction / frame generation history no longer belongs to it. The games
-// give no cut flag, so the cut is told from the two cameras' poses, on the host, before the frame's requests: every
-// vendor wants it set on the first frame after the jump [NV: DLSS Programming Guide 310.9.16 3.13 Scene Transitions;
-// DLSS-RR Integration Guide 3.8; DLSS-FG NVSDK_NGX_DLSSG_Parameter_Reset; Streamline ProgrammingGuide.md:1207-1208
-// Constants::reset] [REF: FidelityFX SDK 2.4.0 super-resolution-upscaler.md:279-283, frame-interpolation-api.md:346;
-// XeSS-SR developer guide :360-362; XeSS-FG developer guide :883-893]. Plain C++ (no D3D): the add-on's Apply and
-// test/tw_camera_cut both call Test.
+// Camera cuts: a frame whose camera jumped from the last frame's, so the anti-aliasing / upscaler / Ray
+// Reconstruction / frame generation history no longer belongs to it. The games give no cut flag, so the cut is told
+// from the two cameras' poses, on the host, before the frame's requests: every vendor wants it set on the first frame
+// after the jump [NV: DLSS Programming Guide 310.9.16 3.13 Scene Transitions; DLSS-RR Integration Guide 3.8; DLSS-FG
+// NVSDK_NGX_DLSSG_Parameter_Reset; Streamline ProgrammingGuide.md:1207-1208 Constants::reset] [REF: FidelityFX SDK
+// 2.4.0 super-resolution-upscaler.md:279-283, frame-interpolation-api.md:346; XeSS-SR developer guide :360-362; XeSS-FG
+// developer guide :883-893]. Plain C++ (no D3D): the add-on's Apply and test/tw_camera_cut both call Test.
 namespace twattila::camera_cut {
 
 // World units the camera may move in one frame before it can be a cut: battle metres and the campaign map's units alike
-// (no campaign scale until CUT-G3 measures one, ATN Q3) [OURS: particle_history's 25 m reused; NVIDIA RTX Remix uses 300
-// game units (RtCamera::isCameraCut, rtx.uniqueObjectDistance), UE 100 m (CameraTranslationThreshold); ATN Q1].
+// (no separate campaign scale) [OURS: particle_history's 25 m reused; NVIDIA RTX Remix uses 300 game units
+// (RtCamera::isCameraCut, rtx.uniqueObjectDistance), UE 100 m (CameraTranslationThreshold)].
 constexpr float MOVE_LIMIT = 25.f;
 // Any of the camera's axes (right, up, forward) turned more than 45 degrees in one frame [REF, adapted: UE
 // IsLargeCameraMovement, BaseEngine.ini CameraRotationThreshold=45, which UE applies to occlusion queries; RTX Remix
@@ -55,11 +54,11 @@ struct Measure {
   bool cut = false;
 };
 
-// Whether `current` is a cut from `previous`, `seconds` (> 0) after the last test. The translation test's form is RTX
-// Remix's (the camera origin's distance against a limit [NV: RTX Remix rtx_camera.cpp RtCamera::isCameraCut, MIT; no code
-// taken]); the rotation test UE's [REF: UE IsLargeCameraMovement]; the guard ours (above). The rates are kept on every
-// call, the cut frame's too, so a held fast motion is one cut, not one a frame (key kd7 MUST 1). The span is the longer
-// of this and the last test's seconds: the game's camera step may use the frame before's time, so a hitch frame (more
+// Whether `current` is a cut from `previous`, `seconds` (> 0) after the last test. The translation test's form is
+// RTX Remix's (the camera origin's distance against a limit [NV: RTX Remix rtx_camera.cpp RtCamera::isCameraCut, MIT;
+// no code taken]); the rotation test UE's [REF: UE IsLargeCameraMovement]; the guard ours (above). The rates are kept
+// on every call, the cut frame's too, so a held fast motion is one cut, not one a frame. The span is the longer of
+// this and the last test's seconds: the game's camera step may use the frame before's time, so a hitch frame (more
 // distance in a longer frame) does not look like a jump.
 [[nodiscard]] inline Measure Test(const Pose& previous, const Pose& current, float seconds, float move_limit,
                                   Tracker* tracker) {

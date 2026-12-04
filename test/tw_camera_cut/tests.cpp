@@ -1,8 +1,9 @@
-// CUT-T1 (d7_camera_cut_reset.md section 4): camera_cut::Test on synthetic camera paths C1-C13, the mutants M1-M9 (each
-// must fail a case), the unchanged copy (must pass and equal the header bit for bit), an A/A run, ns per call.
-// `tw_camera_cut.exe replay <camera_cut.tsv> [move_limit]`: recomputes every decision of a RENODX_TW_TEST_CAMERA_CUT=log:
-// file (must equal the add-on's bit for bit at the header's limit) and prints the move / turn distributions per fps band.
-// CPU only: the header has no D3D and no picture.
+// CUT-T1 (d7_camera_cut_reset.md section 4): camera_cut::Test on synthetic camera paths C1-C13, the mutants M1-M9
+// (each must fail a case), the unchanged copy (must pass and equal the header bit for bit), an A/A run, ns per call;
+// and anti_aliasing.hpp Apply's view_of against the three view products it replaced (same floats, bit for bit).
+// `tw_camera_cut.exe replay <camera_cut.tsv> [move_limit]`: recomputes every decision of a
+// RENODX_TW_TEST_CAMERA_CUT=log: file (must equal the add-on's bit for bit at the header's limit) and prints the move /
+// turn distributions per fps band. CPU only: the header has no D3D and no picture.
 #include <algorithm>
 #include <array>
 #include <bit>
@@ -16,6 +17,7 @@
 #include <functional>
 #include <numbers>
 #include <optional>
+#include <random>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -36,7 +38,8 @@ struct Frame {
   bool joined = true;   // false: a gap (the tracker starts from rest)
 };
 
-// A camera at `position` turned by yaw (about up), pitch (about right) and roll (about forward), degrees; its axes scaled.
+// A camera at `position` turned by yaw (about up), pitch (about right) and roll (about forward), degrees; its axes
+// scaled.
 Pose At(std::array<double, 3> position, double yaw = 0., double pitch = 0., double roll = 0., double scale = 1.) {
   const double radians = std::numbers::pi / 180.;
   const double cy = std::cos(yaw * radians), sy = std::sin(yaw * radians);
@@ -48,7 +51,8 @@ Pose At(std::array<double, 3> position, double yaw = 0., double pitch = 0., doub
       {cp * sr, cp * cr, -sp},
       {-sy * cr + cy * sp * sr, sy * sr + cy * sp * cr, cy * cp},
   }};
-  Pose pose = {.position = {static_cast<float>(position[0]), static_cast<float>(position[1]), static_cast<float>(position[2])}};
+  Pose pose = {
+      .position = {static_cast<float>(position[0]), static_cast<float>(position[1]), static_cast<float>(position[2])}};
   for (size_t axis = 0; axis < 3; ++axis) {
     for (size_t component = 0; component < 3; ++component) {
       pose.axes[axis][component] = static_cast<float>(rotation[component][axis] * scale);
@@ -59,8 +63,8 @@ Pose At(std::array<double, 3> position, double yaw = 0., double pitch = 0., doub
 
 using TestFunction = std::function<Measure(const Pose&, const Pose&, float, float, Tracker*)>;
 
-// The add-on's Apply on a path: frame 0 and gaps start from rest; `stamp_every_frame` false = M9 (the clock read on tested
-// frames only, so a gap's seconds add to the next tested frame's).
+// The add-on's Apply on a path: frame 0 and gaps start from rest; `stamp_every_frame` false = M9 (the clock read on
+// tested frames only, so a gap's seconds add to the next tested frame's).
 std::vector<Measure> RunPath(const std::vector<Frame>& path, float move_limit, const TestFunction& test,
                              bool stamp_every_frame = true) {
   std::vector<Measure> measures(path.size());
@@ -110,6 +114,9 @@ std::vector<Case> Cases() {
   const auto steady = [](double move, double fps, size_t frames) {
     return Pan(std::vector<double>(frames, move), std::vector<double>(frames, 1. / fps));
   };
+  const auto every = [](const std::vector<double>& moves, double seconds) {
+    return Pan(moves, std::vector<double>(moves.size(), seconds));
+  };
   // C1: still.
   cases.push_back({"C1", "still 600 frames", steady(0., 60., 600), std::vector<size_t>{}});
   // C2: constant pans; only the first tested frame (from rest) may cut, where it moves more than the limit.
@@ -117,8 +124,8 @@ std::vector<Case> Cases() {
     for (const double fps : {10., 20., 60., 144., 240.}) {
       std::vector<size_t> expected;
       if (speed / fps > MOVE_LIMIT) expected.push_back(1);
-      cases.push_back({"C2", std::format("pan {} m/s at {} fps", speed, fps), steady(speed / fps, fps, static_cast<size_t>(5. * fps)),
-                       expected});
+      cases.push_back({"C2", std::format("pan {} m/s at {} fps", speed, fps),
+                       steady(speed / fps, fps, static_cast<size_t>(5. * fps)), expected});
     }
   }
   // C3: 200 m/s at 20 fps, one hitch frame; the game's move from the frame before's time (lag) or the same frame's.
@@ -130,7 +137,9 @@ std::vector<Case> Cases() {
       for (size_t index = 0; index < seconds.size(); ++index) {
         moves[index] = 200. * (lag ? (index == 0 ? 0.05 : seconds[index - 1]) : seconds[index]);
       }
-      cases.push_back({"C3", std::format("hitch x{} ({})", hitch, (lag ? "move by the frame before's time" : "same frame's time")),
+      cases.push_back({"C3",
+                       std::format("hitch x{} ({})", hitch,
+                                   (lag ? "move by the frame before's time" : "same frame's time")),
                        Pan(moves, seconds), std::vector<size_t>{}});
     }
   }
@@ -148,7 +157,7 @@ std::vector<Case> Cases() {
     moves.resize(moves.size() + static_cast<size_t>(fps), 0.);
     std::optional<std::vector<size_t>> expected;
     if (fps != 10.) expected = std::vector<size_t>{};
-    cases.push_back({"C4", std::format("fly-to at {} fps", fps), Pan(moves, std::vector<double>(moves.size(), 1. / fps)), expected});
+    cases.push_back({"C4", std::format("fly-to at {} fps", fps), every(moves, 1. / fps), expected});
   }
   // C5: teleports from rest.
   for (const double jump : {20., 30., 100., 1000.}) {
@@ -156,7 +165,7 @@ std::vector<Case> Cases() {
     moves[30] = jump;
     std::vector<size_t> expected;
     if (jump > MOVE_LIMIT) expected.push_back(31);
-    cases.push_back({"C5", std::format("teleport {} m from rest", jump), Pan(moves, std::vector<double>(moves.size(), 1. / 60.)), expected});
+    cases.push_back({"C5", std::format("teleport {} m from rest", jump), every(moves, 1. / 60.), expected});
   }
   // C6: during a 200 m/s pan at 20 fps, a 300 m teleport (cut) and a 20 m hop (30 m that frame: the guard's miss).
   for (const double hop : {300., 20.}) {
@@ -164,7 +173,7 @@ std::vector<Case> Cases() {
     moves[30] += hop;
     std::vector<size_t> expected;
     if (hop == 300.) expected.push_back(31);
-    cases.push_back({"C6", std::format("{} m during a 200 m/s pan", hop), Pan(moves, std::vector<double>(moves.size(), 0.05)), expected});
+    cases.push_back({"C6", std::format("{} m during a 200 m/s pan", hop), every(moves, 0.05), expected});
   }
   // C7 (and C11 scaled by 2): turns.
   const auto turn = [](double yaw, double pitch, double roll, double scale) {
@@ -185,9 +194,12 @@ std::vector<Case> Cases() {
       }
       cases.push_back({id, "yaw flick 20 degrees a frame", flick, std::vector<size_t>{}});
     }
-    cases.push_back({id, std::format("yaw 50 from rest (scale {})", scale), turn(50., 0., 0., scale), std::vector<size_t>{31}});
-    cases.push_back({id, std::format("yaw 40 from rest (scale {})", scale), turn(40., 0., 0., scale), std::vector<size_t>{}});
-    cases.push_back({id, std::format("roll 50 from rest (scale {})", scale), turn(0., 0., 50., scale), std::vector<size_t>{31}});
+    cases.push_back(
+        {id, std::format("yaw 50 from rest (scale {})", scale), turn(50., 0., 0., scale), std::vector<size_t>{31}});
+    cases.push_back(
+        {id, std::format("yaw 40 from rest (scale {})", scale), turn(40., 0., 0., scale), std::vector<size_t>{}});
+    cases.push_back(
+        {id, std::format("roll 50 from rest (scale {})", scale), turn(0., 0., 50., scale), std::vector<size_t>{31}});
     if (scale == 1.) {
       cases.push_back({id, "pitch 50 from rest", turn(0., 50., 0., scale), std::vector<size_t>{31}});
     }
@@ -197,7 +209,7 @@ std::vector<Case> Cases() {
     std::vector<double> moves(60, 0.);
     moves[30] = 500.;
     moves[31] = 500.;
-    cases.push_back({"C8", "A -> B -> C, 500 m each", Pan(moves, std::vector<double>(moves.size(), 1. / 60.)), std::vector<size_t>{31}});
+    cases.push_back({"C8", "A -> B -> C, 500 m each", every(moves, 1. / 60.), std::vector<size_t>{31}});
   }
   // C9: a gap, then a 30 m jump (from rest: cut).
   {
@@ -213,13 +225,13 @@ std::vector<Case> Cases() {
     moves[30] = jump;
     std::vector<size_t> expected;
     if (jump > MOVE_LIMIT) expected.push_back(31);
-    cases.push_back({"C10", std::format("{} units from rest", jump), Pan(moves, std::vector<double>(moves.size(), 1. / 60.)), expected});
+    cases.push_back({"C10", std::format("{} units from rest", jump), every(moves, 1. / 60.), expected});
   }
   // C12: 5 m a frame for 1 s, then 30 m a frame held 2 s, 20 fps: one cut (the step's first frame).
   {
     std::vector<double> moves(20, 5.);
     moves.resize(60, 30.);
-    cases.push_back({"C12", "5 -> 30 m a frame held 2 s", Pan(moves, std::vector<double>(moves.size(), 0.05)), std::vector<size_t>{21}});
+    cases.push_back({"C12", "5 -> 30 m a frame held 2 s", every(moves, 0.05), std::vector<size_t>{21}});
   }
   // C13: still at 20 fps, the method off 3 s (a gap frame 3 s after the last), then 600 m/s at 20 fps for 2 s.
   {
@@ -279,7 +291,8 @@ int Replay(const char* file, float move_limit) {
     std::vector<float> speed = {};
     std::vector<float> turn = {};
   };
-  std::array<Band, 4> bands = {{{.name = "< 30 fps"}, {.name = "30-60 fps"}, {.name = "60-120 fps"}, {.name = ">= 120 fps"}}};
+  std::array<Band, 4> bands = {
+      {{.name = "< 30 fps"}, {.name = "30-60 fps"}, {.name = "60-120 fps"}, {.name = ">= 120 fps"}}};
   std::string line;
   while (std::getline(input, line)) {
     std::vector<float> values;
@@ -307,7 +320,9 @@ int Replay(const char* file, float move_limit) {
     const Measure measure = twattila::camera_cut::Test(pose(3), pose(15), seconds, move_limit, &tracker);
     ++tested;
     cuts += measure.cut ? 1 : 0;
-    if (compare && !Same(measure, {.move = values[27], .turn_degrees = values[28], .cut = values[29] != 0.f})) ++mismatches;
+    if (compare && !Same(measure, {.move = values[27], .turn_degrees = values[28], .cut = values[29] != 0.f})) {
+      ++mismatches;
+    }
     const float fps = 1.f / seconds;
     Band& band = bands[(fps < 30.f) ? 0 : (fps < 60.f) ? 1 : (fps < 120.f) ? 2 : 3];
     band.move.push_back(measure.move);
@@ -320,13 +335,14 @@ int Replay(const char* file, float move_limit) {
   const auto stats = [](std::vector<float> values) {
     if (values.empty()) return std::string("-");
     std::ranges::sort(values);
-    const size_t p999 = std::min(values.size() - 1, static_cast<size_t>(std::ceil(0.999 * static_cast<double>(values.size()))) - 1);
+    const size_t p999 =
+        std::min(values.size() - 1, static_cast<size_t>(std::ceil(0.999 * static_cast<double>(values.size()))) - 1);
     return std::format("max {:.3f} p99.9 {:.3f}", values.back(), values[p999]);
   };
   for (const Band& band : bands) {
     if (band.move.empty()) continue;
-    std::printf("  %-10s %6zu frames: move / frame %s; move / s %s; turn degrees / frame %s\n", band.name, band.move.size(),
-                stats(band.move).c_str(), stats(band.speed).c_str(), stats(band.turn).c_str());
+    std::printf("  %-10s %6zu frames: move / frame %s; move / s %s; turn degrees / frame %s\n", band.name,
+                band.move.size(), stats(band.move).c_str(), stats(band.speed).c_str(), stats(band.turn).c_str());
   }
   return (compare && mismatches != 0) ? 1 : 0;
 }
@@ -338,7 +354,8 @@ int main(int argc, char** argv) {
     return Replay(argv[2], (argc >= 4 ? std::stof(argv[3]) : MOVE_LIMIT));
   }
   const std::vector<Case> cases = Cases();
-  const TestFunction header = [](const Pose& previous, const Pose& current, float seconds, float move_limit, Tracker* tracker) {
+  const TestFunction header = [](const Pose& previous, const Pose& current, float seconds, float move_limit,
+                                 Tracker* tracker) {
     return twattila::camera_cut::Test(previous, current, seconds, move_limit, tracker);
   };
   bool ok = true;
@@ -349,7 +366,8 @@ int main(int argc, char** argv) {
   std::vector<Measure> second;
   RunCases(cases, header, MOVE_LIMIT, true, false, &second);
   const bool same_twice = std::ranges::equal(first, second, Same);
-  std::printf("%s A/A: two runs of the table %s\n", (same_twice ? "PASS" : "FAIL"), (same_twice ? "identical" : "DIFFER"));
+  std::printf("%s A/A: two runs of the table %s\n", (same_twice ? "PASS" : "FAIL"),
+              (same_twice ? "identical" : "DIFFER"));
   ok = ok && same_twice;
   // Control: the unchanged copy passes every case and equals the header bit for bit.
   std::vector<Measure> control;
@@ -358,10 +376,12 @@ int main(int argc, char** argv) {
       return mutants::Test(mutant, previous, current, seconds, move_limit, tracker);
     };
   };
-  const bool control_passes = RunCases(cases, copy_of(mutants::Mutant::NONE), MOVE_LIMIT, true, false, &control).empty();
+  const bool control_passes =
+      RunCases(cases, copy_of(mutants::Mutant::NONE), MOVE_LIMIT, true, false, &control).empty();
   const bool control_equal = std::ranges::equal(first, control, Same);
-  std::printf("%s control: the unchanged copy %s every case, %s the header\n", (control_passes && control_equal ? "PASS" : "FAIL"),
-              (control_passes ? "passes" : "FAILS"), (control_equal ? "bit-equal to" : "DIFFERS from"));
+  std::printf("%s control: the unchanged copy %s every case, %s the header\n",
+              (control_passes && control_equal ? "PASS" : "FAIL"), (control_passes ? "passes" : "FAILS"),
+              (control_equal ? "bit-equal to" : "DIFFERS from"));
   ok = ok && control_passes && control_equal;
   // Mutants: each must fail, at least its design case (section 4 M1-M9).
   struct MutantRun {
@@ -384,7 +404,8 @@ int main(int argc, char** argv) {
       {"M9", "clock read on tested frames only", mutants::Mutant::NONE, MOVE_LIMIT, false, "C13"},
   }};
   for (const MutantRun& run : runs) {
-    const std::vector<std::string> failed = RunCases(cases, copy_of(run.mutant), run.move_limit, run.stamp_every_frame, false);
+    const std::vector<std::string> failed =
+        RunCases(cases, copy_of(run.mutant), run.move_limit, run.stamp_every_frame, false);
     std::string list;
     for (const std::string& id : failed) list += " " + id;
     const bool caught = std::ranges::find(failed, run.must_fail) != failed.end();
@@ -400,10 +421,88 @@ int main(int argc, char** argv) {
   int cut_count = 0;
   const auto start = std::chrono::steady_clock::now();
   for (int call = 0; call < CALLS; ++call) {
-    cut_count += twattila::camera_cut::Test((call & 1) != 0 ? a : b, (call & 1) != 0 ? b : a, 1.f / 60.f, MOVE_LIMIT, &tracker).cut ? 1 : 0;
+    const bool odd = (call & 1) != 0;
+    if (twattila::camera_cut::Test(odd ? a : b, odd ? b : a, 1.f / 60.f, MOVE_LIMIT, &tracker).cut) ++cut_count;
   }
-  const double nanoseconds = std::chrono::duration<double, std::nano>(std::chrono::steady_clock::now() - start).count() / CALLS;
+  const double nanoseconds =
+      std::chrono::duration<double, std::nano>(std::chrono::steady_clock::now() - start).count() / CALLS;
   std::printf("INFO %.1f ns per call (%d cuts)\n", nanoseconds, cut_count);
+  // anti_aliasing.hpp Apply's view_of (one lambda) against the three products it replaced (the camera cut's pose_of:
+  // a `sum` per row 0-2 / column 0-2; Ray Reconstruction's: a `sum` per element, transposed into world_to_view; frame
+  // generation's: `+=` into a zeroed array): copied verbatim, every element bit-equal over random cameras whose values
+  // span 2^-20..2^20 with both signs.
+  {
+    struct Camera {
+      std::array<float, 16> inverse_projection;
+      std::array<float, 16> view_projection;
+    };
+    const auto view_of = [](const Camera& camera) {
+      std::array<float, 16> view = {};
+      for (size_t row = 0; row < 4; ++row) {
+        for (size_t column = 0; column < 4; ++column) {
+          for (size_t k = 0; k < 4; ++k) {
+            view[row * 4 + column] += camera.inverse_projection[row * 4 + k] * camera.view_projection[k * 4 + column];
+          }
+        }
+      }
+      return view;
+    };
+    std::mt19937 random(1204);
+    std::uniform_real_distribution<float> mantissa(-1.f, 1.f);
+    std::uniform_int_distribution<int> exponent(-20, 20);
+    constexpr size_t CAMERAS = 200000;
+    size_t differ = 0;
+    size_t reversed_differ = 0;
+    for (size_t index = 0; index < CAMERAS; ++index) {
+      Camera camera = {};
+      for (float& value : camera.inverse_projection) value = std::ldexp(mantissa(random), exponent(random));
+      for (float& value : camera.view_projection) value = std::ldexp(mantissa(random), exponent(random));
+      const std::array<float, 16> view = view_of(camera);
+      std::array<float, 16> world_to_view = {};
+      std::array<float, 16> frame_view = {};
+      for (size_t row = 0; row < 4; ++row) {
+        for (size_t column = 0; column < 4; ++column) {
+          float sum = 0.f;
+          for (size_t k = 0; k < 4; ++k) {
+            sum += camera.inverse_projection[row * 4 + k] * camera.view_projection[k * 4 + column];
+          }
+          world_to_view[column * 4 + row] = sum;
+          // The check's own sensitivity: the same sum in the other order (k = 3..0) must differ somewhere.
+          float reversed = 0.f;
+          for (size_t k = 4; k-- > 0;) {
+            reversed += camera.inverse_projection[row * 4 + k] * camera.view_projection[k * 4 + column];
+          }
+          if (std::bit_cast<uint32_t>(reversed) != std::bit_cast<uint32_t>(sum)) ++reversed_differ;
+          for (size_t k = 0; k < 4; ++k) {
+            frame_view[row * 4 + column] +=
+                camera.inverse_projection[row * 4 + k] * camera.view_projection[k * 4 + column];
+          }
+        }
+      }
+      for (size_t row = 0; row < 4; ++row) {
+        for (size_t column = 0; column < 4; ++column) {
+          const uint32_t bits = std::bit_cast<uint32_t>(view[row * 4 + column]);
+          if (std::bit_cast<uint32_t>(world_to_view[column * 4 + row]) != bits
+              || std::bit_cast<uint32_t>(frame_view[row * 4 + column]) != bits) {
+            ++differ;
+          }
+        }
+      }
+      for (size_t row = 0; row < 3; ++row) {
+        for (size_t column = 0; column < 3; ++column) {
+          float sum = 0.f;
+          for (size_t k = 0; k < 4; ++k) {
+            sum += camera.inverse_projection[row * 4 + k] * camera.view_projection[k * 4 + column];
+          }
+          if (std::bit_cast<uint32_t>(sum) != std::bit_cast<uint32_t>(view[row * 4 + column])) ++differ;
+        }
+      }
+    }
+    std::printf("%s view_of: %zu cameras, %zu elements differ from the three replaced products (the sum in reverse"
+                " order: %zu differ, must be > 0)\n",
+                (differ == 0 && reversed_differ > 0 ? "PASS" : "FAIL"), CAMERAS, differ, reversed_differ);
+    ok = ok && differ == 0 && reversed_differ > 0;
+  }
   std::printf("%s\n", (ok ? "ALL PASS" : "FAILED"));
   return ok ? 0 : 1;
 }

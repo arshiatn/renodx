@@ -316,8 +316,10 @@ inline bool DrawHudless(ID3D11DeviceContext* context, ID3D11Texture2D* target) {
   // The fallbacks that went on without a word (G23 2i-5): each says once per process what it gave up and the failed
   // call's HRESULT (the state's lock held: plain flags); no per-frame lines.
   const auto say_fallback = [](bool* said, std::string_view what, HRESULT result) {
-    if (std::exchange(*said, true)) return;
-    renodx::utils::log::w(std::format("[Total War] Frame generation: {} (HRESULT 0x{:08X}).", what, static_cast<uint32_t>(result)));
+    if (*said) return;
+    *said = true;
+    renodx::utils::log::w(
+        std::format("[Total War] Frame generation: {} (HRESULT 0x{:08X}).", what, static_cast<uint32_t>(result)));
   };
   ComPtr<ID3D11Device> device;
   context->GetDevice(device.GetAddressOf());
@@ -443,7 +445,8 @@ inline bool DrawHudless(ID3D11DeviceContext* context, ID3D11Texture2D* target) {
     objects.scrgb = {};
     HRESULT result = device1->CreateTexture2D(&scrgb_desc, nullptr, objects.scrgb.texture.GetAddressOf());
     if (SUCCEEDED(result)) {
-      result = device1->CreateShaderResourceView(objects.scrgb.texture.Get(), nullptr, objects.scrgb.srv.GetAddressOf());
+      result =
+          device1->CreateShaderResourceView(objects.scrgb.texture.Get(), nullptr, objects.scrgb.srv.GetAddressOf());
     }
     if (SUCCEEDED(result)) {
       result = device1->CreateRenderTargetView(objects.scrgb.texture.Get(), nullptr, objects.scrgb.rtv.GetAddressOf());

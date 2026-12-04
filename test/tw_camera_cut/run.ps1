@@ -5,13 +5,15 @@ param([ValidateSet('x86', 'amd64')][string]$Architecture = 'amd64', [string]$Rep
 $ErrorActionPreference = 'Stop'
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $testRoot = Join-Path $repairRoot 'test\tw_camera_cut'
-$vsRoot = & 'C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe' -products '*' -latest -property installationPath
+$vswhere = 'C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe'
+$vsRoot = & $vswhere -products '*' -latest -property installationPath
 & (Join-Path $vsRoot 'Common7\Tools\Launch-VsDevShell.ps1') -Arch $Architecture -HostArch amd64 -SkipAutomaticLocation
 $testBuild = Join-Path $repairRoot "build\tw_camera_cut_test_$Architecture"
 New-Item -ItemType Directory -Force -Path $testBuild | Out-Null
 Set-Location -LiteralPath $testBuild
 $triple = if ($Architecture -eq 'x86') { 'i686-pc-windows-msvc' } else { 'x86_64-pc-windows-msvc' }
-& 'C:\Program Files\LLVM\bin\clang-cl.exe' "--target=$triple" /nologo /std:c++20 /EHsc /O2 /MT /DNOMINMAX /W4 /I $repairRoot "$testRoot\tests.cpp" /Fe:tw_camera_cut.exe
+$flags = @("--target=$triple", '/nologo', '/std:c++20', '/EHsc', '/O2', '/MT', '/DNOMINMAX', '/W4', '/I', $repairRoot)
+& 'C:\Program Files\LLVM\bin\clang-cl.exe' @flags "$testRoot\tests.cpp" /Fe:tw_camera_cut.exe
 if ($LASTEXITCODE -ne 0) { throw 'Camera cut test compile failed' }
 $exe = Join-Path $testBuild 'tw_camera_cut.exe'
 if ($Replay) {

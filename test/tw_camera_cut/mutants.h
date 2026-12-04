@@ -40,8 +40,9 @@ inline twattila::camera_cut::Measure Test(Mutant mutant, const twattila::camera_
   for (size_t axis = (mutant == Mutant::FORWARD_ONLY ? 2 : 0); axis < 3; ++axis) {
     const auto& before = previous.axes[axis];
     const auto& now = current.axes[axis];
-    const float cosine = (mutant == Mutant::NOT_NORMALISED ? dot(before, now)
-                                                           : dot(before, now) / std::sqrt(dot(before, before) * dot(now, now)));
+    const float cosine = (mutant == Mutant::NOT_NORMALISED
+                              ? dot(before, now)
+                              : dot(before, now) / std::sqrt(dot(before, before) * dot(now, now)));
     least_cosine = std::min(least_cosine, cosine);
   }
   const float turn_degrees = std::acos(std::clamp(least_cosine, -1.f, 1.f)) * (180.f / std::numbers::pi_v<float>);

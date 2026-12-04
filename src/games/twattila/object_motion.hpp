@@ -300,7 +300,9 @@ inline HRESULT MakeMotionRing(ID3D11Device* device, MotionRing* ring) {
   const D3D11_BUFFER_DESC desc = {.ByteWidth = MOTION_RING_SLOTS * MOTION_RING_SLOT_BYTES, .Usage = D3D11_USAGE_DYNAMIC,
                                   .BindFlags = D3D11_BIND_CONSTANT_BUFFER, .CPUAccessFlags = D3D11_CPU_ACCESS_WRITE};
   const D3D11_QUERY_DESC query_desc = {.Query = D3D11_QUERY_EVENT};
-  if (const HRESULT result = device->CreateBuffer(&desc, nullptr, ring->buffer.GetAddressOf()); FAILED(result)) return result;
+  if (const HRESULT result = device->CreateBuffer(&desc, nullptr, ring->buffer.GetAddressOf()); FAILED(result)) {
+    return result;
+  }
   return device->CreateQuery(&query_desc, ring->read_done.GetAddressOf());
 }
 
@@ -312,7 +314,8 @@ static std::atomic<uint32_t> fallbacks_said = 0;
 inline void SayFallback(Fallback fallback, std::string_view what, HRESULT result) {
   const uint32_t bit = 1u << static_cast<uint32_t>(fallback);
   if ((fallbacks_said.fetch_or(bit, std::memory_order_relaxed) & bit) != 0u) return;
-  renodx::utils::log::w(std::format("[Total War] Object motion: {} (HRESULT 0x{:08X}).", what, static_cast<uint32_t>(result)));
+  renodx::utils::log::w(
+      std::format("[Total War] Object motion: {} (HRESULT 0x{:08X}).", what, static_cast<uint32_t>(result)));
 }
 
 // The immediate context under ReShade's command list (looked up again when that changes).
@@ -1035,7 +1038,8 @@ bool DrawObjectMotion(Context& command, bool* draw_again) {
         uav_desc.Buffer.NumElements = elements;
         ComPtr<ID3D11Buffer> buffer;
         return succeeded(device->CreateBuffer(&desc, nullptr, buffer.GetAddressOf()))
-               && (srv == nullptr || succeeded(device->CreateShaderResourceView(buffer.Get(), &srv_desc, srv->GetAddressOf())))
+               && (srv == nullptr
+                   || succeeded(device->CreateShaderResourceView(buffer.Get(), &srv_desc, srv->GetAddressOf())))
                && succeeded(device->CreateUnorderedAccessView(buffer.Get(), &uav_desc, uav->GetAddressOf()));
       };
       // The units' bone pool only when the addon has units; full floats (half ones moved a still horse's armour by ~1 mm:
@@ -1336,7 +1340,8 @@ bool DrawObjectMotion(Context& command, bool* draw_again) {
     });
     if (rasterizer == objects.motion_rasterizer_states.end()) {
       ComPtr<ID3D11RasterizerState> rasterizer_state;
-      if (const HRESULT result = device->CreateRasterizerState(&rasterizer_desc, rasterizer_state.GetAddressOf()); FAILED(result)) {
+      if (const HRESULT result = device->CreateRasterizerState(&rasterizer_desc, rasterizer_state.GetAddressOf());
+          FAILED(result)) {
         SayFallback(Fallback::RASTERIZER, "a rasterizer state could not be made, those draws without motion", result);
         release_targets();
         return false;
