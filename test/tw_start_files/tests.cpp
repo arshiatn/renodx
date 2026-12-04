@@ -279,7 +279,7 @@ int main() {
     CHECK(Find(rows, "sound_crash_guard")->value == 1 && Find(rows, "sound_crash_guard")->editable
           && Find(rows, "sound_crash_guard")->section == "fixes");
     CHECK(Find(rows, "texture_guard")->value == 1 && Find(rows, "texture_guard")->editable
-          && Find(rows, "texture_guard")->tooltip == "(default)");
+          && Find(rows, "texture_guard")->tooltip == "Guards against a texture crash.\n(default)");
     // Not known: the section (not among 7.7.1's keys).
     CHECK(Find(rows, "parallel_sort")->value == 1 && !Find(rows, "parallel_sort")->editable
           && Find(rows, "parallel_sort")->section.empty());
