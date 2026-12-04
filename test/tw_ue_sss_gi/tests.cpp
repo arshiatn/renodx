@@ -1,5 +1,5 @@
 // Bend's screen-space shadows and GT-VBGI on the Unreal games (talesofarise_dlss/ue_screen_space_shadows.hpp,
-// ue_light_bounce.hpp) on the hardware GPU (UE_SSS_WARP=1: WARP), through their Compute and Apply with a game's embedded shaders (run.ps1 builds this
+// ue_light_bounce.hpp) on WARP (the byte gate) and the hardware GPU (info + smoke bars), through their Compute and Apply with a game's embedded shaders (run.ps1 builds this
 // twice): build\expeditionsrome.include with -DUE_GAME_ROME (UE 4.23: View rows 8+ moved by 4, the sun from the
 // light's FDeferredLightUniformStruct, GT-VBGI added into a target x the diffuse colour) or build\talesofarise.include
 // (UE 4.21: the sun from Bandai's ScreenToShadow, GT-VBGI as the light arriving for its lighting pass).
@@ -66,6 +66,8 @@ constexpr uint32_t SHIFT = 0;
 // The view's size: 384 x 216; UE_SSS_4K=1 (R-620's GPU proof): 3840 x 2160, Bend's case alone (main sets it first).
 static UINT WIDTH = 384;
 static UINT HEIGHT = 216;
+// UE_SSS_WARP=1: WARP, the byte gate (ATN 12-04, the ONE RULE); else the hardware GPU, info + smoke bars.
+static bool warp = false;
 constexpr float NEAR_CM = 10.f;
 constexpr float NEAR_M = 0.1f;
 constexpr float GROUND_Z = -2.f;
@@ -382,7 +384,8 @@ static void TestBend() {
   // The frame's pixels at code 128, R-620's tie code: Bend's exact 0.5 (127.5) is stored there (round to nearest even;
   // the 5090 stored 127 before R-620: 110 of these 218 shadowed pixels found).
   const auto at_tie = std::ranges::count(occlusion, 128.f / 255.f);
-  std::printf("Bend: %d pixels at code 128, %d at 127\n", static_cast<int>(at_tie), static_cast<int>(std::ranges::count(occlusion, 127.f / 255.f)));
+  const auto at_127 = std::ranges::count(occlusion, 127.f / 255.f);
+  std::printf("Bend: %d pixels at code 128, %d at 127\n", static_cast<int>(at_tie), static_cast<int>(at_127));
   if (const char* path = std::getenv("UE_SSS_DUMP"); path != nullptr) {  // the occlusion as floats (a per-pixel diff)
     std::ofstream(path, std::ios::binary).write(reinterpret_cast<const char*>(occlusion.data()), static_cast<std::streamsize>(occlusion.size() * sizeof(float)));
   }
@@ -402,6 +405,15 @@ static void TestBend() {
   CHECK(found >= shadowed * 85 / 100);
   CHECK(wrong <= lit * 2 / 100);
   CHECK(at_tie > 0);  // the scene holds ties (R-620's control: the 5090 unrounded stores them at 127)
+  CHECK(std::ranges::none_of(occlusion, [](float value) { return std::isnan(value); }));  // smoke: no NaN
+  // The ONE RULE (ATN 12-04): WARP at 4K is the byte gate, R-620's exact counts (WARP's lit count moves run to run: R-621's
+  // two writers a pixel). The GPU is INFO + the smoke bars above: its R8 store puts ~636 pixels one code apart (no
+  // driver-exact chase; R-620's per-pixel proof: none stored low).
+  if (HEIGHT == 2160) {
+    const bool exact = found == 227975 && shadowed == 227975 && at_tie == 606 && at_127 == 562;
+    std::printf("R-620 %s: %s\n", warp ? "gate (WARP 4K exact)" : "INFO (GPU, smoke bars only)", warp ? (exact ? "PASS" : "FAIL") : (exact ? "as WARP" : "apart from WARP (info)"));
+    if (warp) CHECK(exact);
+  }
 
   const auto unshadowed = run(false, settings);
   CHECK(!unshadowed.empty() && std::ranges::all_of(unshadowed, [](float value) { return value == 0.f; }));
@@ -721,15 +733,16 @@ static void TestContactShadows(const char* dumped_path) {
 #endif
 
 int main(int argc, char** argv) {
-  // The hardware GPU (ATN: no WARP where the GPU can; UE_SSS_WARP=1: WARP). Before R-620 the 5090 occluded 110 of the 218
+  // The hardware GPU by default (info + smoke bars); UE_SSS_WARP=1: WARP (the byte gate at 4K). Before R-620 the 5090 occluded 110 of the 218
   // shadowed ground pixels (exact 0.5 ties stored as 127; R-620 writes the nearest code): 218 now, as WARP. UE_SSS_4K=1:
   // 3840 x 2160, the sun lowered for ties (scratch\ab_1204\r620_gpu.ps1: none stored low; unrounded 106).
+  warp = std::getenv("UE_SSS_WARP") != nullptr;
   if (std::getenv("UE_SSS_4K") != nullptr) {
     WIDTH = 3840;
     HEIGHT = 2160;
     TOWARD_SUN = Normalize({0.f, 1.f, 0.25f});
   }
-  REQUIRE(SUCCEEDED(D3D11CreateDevice(tw_test::Adapter(/*warp=*/std::getenv("UE_SSS_WARP") != nullptr).Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, nullptr, 0,
+  REQUIRE(SUCCEEDED(D3D11CreateDevice(tw_test::Adapter(warp).Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, nullptr, 0,
                                       D3D11_SDK_VERSION, device.GetAddressOf(), nullptr, context.GetAddressOf())));
   TestBend();
   if (WIDTH != 384) {
