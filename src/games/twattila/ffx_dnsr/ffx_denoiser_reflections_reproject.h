@@ -22,6 +22,10 @@
 
 // Modified for RenoDX (Total War: Attila, 2026-12-04, R-690 S5): a test-only hook, FFX_DNSR_REFLECTIONS_LOG_HISTORY(kind),
 // in the float (not FFX_HALF) path's history choice (0 hit, 1 surface, 2 disoccluded); empty unless defined first.
+// Modified for RenoDX (2026-12-04, R-690 S5 A/A): a barrier before the 8x8 downsample's first groupshared store, in
+// both paths. Without it a 32-wide wave (NVIDIA, AMD wave32) could overwrite tile rows 4-7 while the group's other
+// wave still read them in EstimateLocalNeighborhoodInGroup (radius 4): non-deterministic output on the RTX 5090. One
+// 64-wide wave per group (AMD wave64) runs in lockstep and never races.
 
 #ifndef FFX_DNSR_REFLECTIONS_REPROJECT
 #define FFX_DNSR_REFLECTIONS_REPROJECT
@@ -347,6 +351,7 @@ void FFX_DNSR_Reflections_Reproject(FfxInt32x2 dispatch_thread_id, FfxInt32x2 gr
     }
 
     group_thread_id -= 4; // Center threads in FFX_GROUPSHARED memory
+    FFX_GROUP_MEMORY_BARRIER;  // RenoDX: the neighbourhood reads are done (see the note at the top)
 
     FFX_DNSR_Reflections_StoreInGroupSharedMemory(group_thread_id, FfxFloat16x4(radiance.xyz, weight));
     FFX_GROUP_MEMORY_BARRIER;
@@ -689,6 +694,7 @@ void FFX_DNSR_Reflections_Reproject(FfxInt32x2 dispatch_thread_id, FfxInt32x2 gr
     }
 
     group_thread_id -= 4; // Center threads in FFX_GROUPSHARED memory
+    FFX_GROUP_MEMORY_BARRIER;  // RenoDX: the neighbourhood reads are done (see the note at the top)
 
     FFX_DNSR_Reflections_StoreInGroupSharedMemory(group_thread_id, FfxFloat32x4(radiance.xyz, weight));
     FFX_GROUP_MEMORY_BARRIER;

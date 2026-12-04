@@ -541,7 +541,7 @@ std::vector<uint64_t> RunCase(Gpu* gpu, const Case& c, int frames, std::vector<u
 }
 
 // The root mean square over frames [first, last] of the error sums `error` over the pixel counts `pixels`, adding
-// `error2` / `pixels2` when given (>= 0). NaN: no pixels.
+// `error2` / `pixels2` when given (>= 0). NaN: no pixels (fails every check's comparison, printed n/a).
 double Rms(const std::vector<uint64_t>& sums, int first, int last, int pixels, int error, int pixels2 = -1,
            int error2 = -1) {
   double total = 0.;
@@ -557,13 +557,21 @@ double Rms(const std::vector<uint64_t>& sums, int first, int last, int pixels, i
   return (count > 0.) ? std::sqrt(total / ERROR_SCALE / count) : std::nan("");
 }
 
+// A number for the console and the .tsv files: n/a for NaN (no pixels).
+std::string Shown(double value, const char* format = "%.5f") {
+  if (std::isnan(value)) return "n/a";
+  std::array<char, 32> text = {};
+  std::snprintf(text.data(), text.size(), format, value);
+  return text.data();
+}
+
 // Frames from `event` until the arm's RMSE (water, or the ship's pixels and those it left) is within 5 % of arm A's;
 // `limit` + 1: not within the frames left.
 int Recovery(const std::vector<uint64_t>& arm, const std::vector<uint64_t>& a, int event, int limit, bool ship) {
   for (int f = event; f <= event + limit; ++f) {
     const double rms = ship ? Rms(arm, f, f, 7, 8, 9, 10) : Rms(arm, f, f, 0, 1);
     const double reference = ship ? Rms(a, f, f, 7, 8, 9, 10) : Rms(a, f, f, 0, 1);
-    if (!(rms > reference * 1.05)) return f - event;
+    if (rms <= reference * 1.05) return f - event;
   }
   return limit + 1;
 }
@@ -663,6 +671,7 @@ int main(int argc, char** argv) {
   std::ofstream choices(folder / "g3_history.tsv");
   choices << "case\tframe\thit\tsurface\trejected_surface\n";
   const int still_last = std::min(31, frames - 1);
+  constexpr const char* TSV = "%.9g";
   const auto report = [&](const Case& c, const std::vector<uint64_t>& sums, const std::vector<uint64_t>* a) {
     const std::string name = Name(c);
     const double still = Rms(sums, 16, still_last, 0, 1);
@@ -674,21 +683,22 @@ int main(int argc, char** argv) {
     }
     trail_energy /= (still_last - 15);
     const double fill = Rms(sums, 16, still_last, 5, 6);
-    std::printf("   %-26s still %.5f flicker %.5f trail %.5f (%.1f a frame) fill %.5f", name.c_str(), still, flicker,
-                trail, trail_energy, fill);
-    numbers << name << '\t' << still << '\t' << flicker << '\t';
+    std::printf("   %-26s still %s flicker %s trail %s (%.1f a frame) fill %s", name.c_str(), Shown(still).c_str(),
+                Shown(flicker).c_str(), Shown(trail).c_str(), trail_energy, Shown(fill).c_str());
+    numbers << name << '\t' << Shown(still, TSV) << '\t' << Shown(flicker, TSV) << '\t';
     if (frames == FRAMES) {
       const double pan = Rms(sums, 33, 51, 0, 1);
       const double ship = Rms(sums, 41, 51, 7, 8, 9, 10);
       const double cut = Rms(sums, CUT_FRAME, CUT_FRAME + 3, 0, 1);
       const int ship_recovery = (a != nullptr) ? Recovery(sums, *a, SHIP_STOP, CUT_FRAME - 1 - SHIP_STOP, true) : -1;
       const int cut_recovery = (a != nullptr) ? Recovery(sums, *a, CUT_FRAME, FRAMES - 1 - CUT_FRAME, false) : -1;
-      std::printf(" pan %.5f ship %.5f (back in %d) cut %.5f (back in %d)", pan, ship, ship_recovery, cut,
-                  cut_recovery);
-      numbers << pan << '\t' << trail << '\t' << trail_energy << '\t' << fill << '\t' << ship << '\t' << ship_recovery
-              << '\t' << cut << '\t' << cut_recovery << '\n';
+      std::printf(" pan %s ship %s (back in %d) cut %s (back in %d)", Shown(pan).c_str(), Shown(ship).c_str(),
+                  ship_recovery, Shown(cut).c_str(), cut_recovery);
+      numbers << Shown(pan, TSV) << '\t' << Shown(trail, TSV) << '\t' << trail_energy << '\t' << Shown(fill, TSV)
+              << '\t' << Shown(ship, TSV) << '\t' << ship_recovery << '\t' << Shown(cut, TSV) << '\t' << cut_recovery
+              << '\n';
     } else {
-      numbers << "\t" << trail << '\t' << trail_energy << '\t' << fill << "\t\t\t\t\n";
+      numbers << "\t" << Shown(trail, TSV) << '\t' << trail_energy << '\t' << Shown(fill, TSV) << "\t\t\t\t\n";
     }
     if (c.arm.amd) {
       // Arm C's history choices on the water: shares on the still frames and during the pan.
@@ -710,8 +720,9 @@ int main(int argc, char** argv) {
     }
     std::printf("\n");
     for (int f = 0; f < frames; ++f) {
-      per_frame << name << '\t' << f << '\t' << Rms(sums, f, f, 0, 1) << '\t' << Rms(sums, f, f, 3, 4) << '\t'
-                << Rms(sums, f, f, 7, 8, 9, 10) << '\t' << ((f > 0) ? Rms(sums, f, f, 0, 2) : std::nan("")) << '\n';
+      per_frame << name << '\t' << f << '\t' << Shown(Rms(sums, f, f, 0, 1), TSV) << '\t'
+                << Shown(Rms(sums, f, f, 3, 4), TSV) << '\t' << Shown(Rms(sums, f, f, 7, 8, 9, 10), TSV) << '\t'
+                << ((f > 0) ? Shown(Rms(sums, f, f, 0, 2), TSV) : "n/a") << '\n';
     }
   };
   const auto differs = [&](const std::vector<uint64_t>& x, const std::vector<uint64_t>& y, int first) {
@@ -740,8 +751,9 @@ int main(int argc, char** argv) {
       const auto a = RunCase(&gpu, a_case, frames, nullptr);
       report(a_case, a, nullptr);
       if (rays == 0) {
-        Check(std::isnan(Rms(a, 0, frames - 1, 5, 6)),
-              Name(a_case) + ": Every Pixel leaves no pixel untraced");
+        bool untraced = false;
+        for (int f = 0; f < frames; ++f) untraced = untraced || a[(f * QUANTITIES) + 5] != 0;
+        Check(!untraced, Name(a_case) + ": Every Pixel leaves no pixel untraced");
       } else {
         Check(a[(16 * QUANTITIES) + 5] > 0 && Rms(a, 16, still_last, 5, 6) > 0.,
               Name(a_case) + ": the fill is reached (untraced water pixels, an error there)");
