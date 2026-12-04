@@ -69,11 +69,16 @@ std::vector<char> ReadAll(const std::filesystem::path& path) {
   return {std::istreambuf_iterator<char>(file), {}};
 }
 
+// Strict bit equality (a float compare takes -0 for +0).
+bool BitEqual(const std::vector<float>& a, const std::vector<float>& b) {
+  return a.size() == b.size() && std::memcmp(a.data(), b.data(), a.size() * sizeof(float)) == 0;
+}
+
 // The tree's includes, with bitmask.hlsli / bitmask_ssao.hlsli from `base` when set.
 class Includes : public ID3DInclude {
  public:
   Includes(std::filesystem::path root, std::filesystem::path base) : root_(std::move(root)), base_(std::move(base)) {}
-  HRESULT __stdcall Open(D3D_INCLUDE_TYPE, LPCSTR name, LPCVOID parent, LPCVOID* data, UINT* bytes) override {
+  HRESULT __stdcall Open(D3D_INCLUDE_TYPE, LPCSTR name, LPCVOID parent, LPCVOID* data, UINT* bytes) noexcept override {
     const auto from = (parent != nullptr && folders_.contains(parent)) ? folders_[parent] : root_;
     auto path = (from / name).lexically_normal();
     const auto file = path.filename().string();
@@ -86,7 +91,7 @@ class Includes : public ID3DInclude {
     texts_.push_back(std::move(text));
     return S_OK;
   }
-  HRESULT __stdcall Close(LPCVOID) override { return S_OK; }
+  HRESULT __stdcall Close(LPCVOID) noexcept override { return S_OK; }
 
  private:
   std::filesystem::path root_, base_;
@@ -402,6 +407,10 @@ int main(int argc, char** argv) {
     std::printf("1 V0 bytes = the base's: %s (%zu bytes; V1 %zu, V2 %zu)\n", same ? "ok" : "FAIL", codes[0].size(), codes[1].size(), codes[2].size());
     failures += same ? 0 : 1;
   }
+  // CONTROL: BITMASK_VARIANT reaches the shader (V1-V3's bytes differ from V0's, or V1's gates pass trivially).
+  const bool apart = std::all_of(codes.begin() + 1, codes.end(), [&](const auto& code) { return code != codes[0]; });
+  std::printf("1 CONTROL V1-V3 bytes differ from V0's: %s\n", apart ? "ok" : "FAIL");
+  failures += apart ? 0 : 1;
 
   // 2.
   const Scene scene = MakeScene(0.f);
@@ -425,9 +434,9 @@ int main(int argc, char** argv) {
     for (int frame = 1; frame <= FRAMES; ++frame) {
       for (int variant = 0; variant < VARIANTS; ++variant) pass.Draw(shaders[variant].Get(), frame, auto_thickness, &drawn[variant]);
       pass.Draw(shaders[0].Get(), frame, auto_thickness, &again);
-      deterministic = deterministic && again == drawn[0];
+      deterministic = deterministic && BitEqual(again, drawn[0]);
       for (int variant = 0; variant < VARIANTS; ++variant) {
-        equal_frames[variant] += (drawn[variant] == drawn[0]) ? 1 : 0;
+        equal_frames[variant] += BitEqual(drawn[variant], drawn[0]) ? 1 : 0;
         for (size_t at = 0; at < size; ++at) {
           if (scene.depth[at] <= 0.f) continue;
           const float apart = std::fabs(drawn[variant][at] - drawn[0][at]);
@@ -463,13 +472,16 @@ int main(int argc, char** argv) {
       if (variant == 0) error0 = error;
       // V1 V0's math (every frame bit-equal), V2 the same picture (G15's gate); V3 (a look change) listed with its error
       // over V0's, information only.
+      // CONTROL: V3's frames differ from V0's (the counter sees a difference).
       const bool same_picture = delta / pixels < 1e-4 && share <= 1e-4 && more[variant] == 0;
-      const bool ok = (variant == 0) || (variant == 3) || (same_picture && (variant != 1 || equal_frames[1] == FRAMES));
+      const bool ok = (variant == 0) || ((variant == 3) ? equal_frames[3] < FRAMES
+                                                        : same_picture && (variant != 1 || equal_frames[1] == FRAMES));
       std::printf("  V%d: mean AO %.4f, |error| vs reference %.4f (%.3fx V0's), mean |delta| vs V0 %.2e, pixel frames one sector apart %llu "
                   "(%.4f%%), more %llu, frames bit-equal to V0's %d / %d: %s\n",
                   variant, mean / pixels, error, (variant == 0) ? 1.0 : error / error0, delta / pixels, static_cast<unsigned long long>(sector[variant]),
                   100.0 * share, static_cast<unsigned long long>(more[variant]), equal_frames[variant], FRAMES,
-                  (variant == 0) ? "(V0)" : ((variant == 3) ? "(information)" : (ok ? "ok" : "FAIL")));
+                  (variant == 0) ? "(V0)" : ((variant == 3) ? (ok ? "(information; CONTROL differs: ok)" : "(CONTROL differs: FAIL)")
+                                                  : (ok ? "ok" : "FAIL")));
       failures += ok ? 0 : 1;
       if (variant == 0) continue;
       // A quarter size: each block's mean AO (V0 | variant) and its largest |delta| x 8.
@@ -508,7 +520,7 @@ int main(int argc, char** argv) {
     for (int frame = 1; frame <= FRAMES; ++frame) {
       for (int variant = 0; variant < VARIANTS; ++variant) ground_pass.Draw(shaders[variant].Get(), frame, true, &drawn[variant]);
       for (int variant = 0; variant < VARIANTS; ++variant) {
-        equal_frames[variant] += (drawn[variant] == drawn[0]) ? 1 : 0;
+        equal_frames[variant] += BitEqual(drawn[variant], drawn[0]) ? 1 : 0;
         for (size_t at = 0; at < size; ++at) {
           if (ground.depth[at] <= 0.f) continue;
           const float value = drawn[variant][at];
@@ -522,7 +534,8 @@ int main(int argc, char** argv) {
     std::printf("  %4.1f:", pitch);
     for (int variant = 0; variant < VARIANTS; ++variant) {
       // V1 every frame bit-equal; V3 listed (a look change: ATN's images).
-      const bool ok = variant == 0 || variant == 3 || (under[variant] <= under[0] && (variant != 1 || equal_frames[1] == FRAMES));
+      const bool ok = variant == 0 || variant == 3
+                      || (under[variant] <= under[0] && (variant != 1 || equal_frames[1] == FRAMES));
       failures += ok ? 0 : 1;
       std::printf("  V%d %.4f / %.4f / %.6f (%d)%s", variant, mean[variant] / count, lowest[variant], under[variant] / count, equal_frames[variant],
                   ok ? "" : " FAIL");

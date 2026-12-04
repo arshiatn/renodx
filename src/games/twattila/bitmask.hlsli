@@ -196,9 +196,9 @@ float BitmaskCosineShareOf(float x, BitmaskShareTerms terms, bool positive) {
 }
 
 // The sectors each side's samples can reach (BITMASK_VARIANT 1 and up: the early stop): x the negative side's (below
-// the view vector's edge), y the positive side's (from it), each a sector wider (the two sides' shares at the pole agree but for
-// rounding). A sample on one side covers sectors of its side's alone: once they are all covered, that side's later
-// samples change nothing (exact; beside a wall one side fills long before the other).
+// the view vector's edge), y the positive side's (from it), each a sector wider (the two sides' shares at the pole
+// agree but for rounding). A sample on one side covers sectors of its side's alone: once they are all covered, that
+// side's later samples change nothing (exact; beside a wall one side fills long before the other).
 uint2 BitmaskSideSectors(BitmaskSlice slice, float jitter) {
   const float pole = saturate((-slice.normal_angle + 0.5f * BITMASK_PI) / BITMASK_PI);
 #if BITMASK_VARIANT >= 3

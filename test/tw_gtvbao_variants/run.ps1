@@ -22,8 +22,14 @@ $env:PATH = "C:\Program Files (x86)\Microsoft Visual Studio\Installer;$env:PATH"
 $vsRoot = & 'C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe' -products '*' -latest -property installationPath
 & (Join-Path $vsRoot 'Common7\Tools\Launch-VsDevShell.ps1') -Arch amd64 -HostArch amd64 -SkipAutomaticLocation
 Set-Location -LiteralPath $testBuild
-& 'C:\Program Files\LLVM\bin\clang-cl.exe' --target=x86_64-pc-windows-msvc /nologo /std:c++20 /EHsc /O2 /MT /DNOMINMAX /DWIN32=1 "/I$repairRoot" "$testRoot\tests.cpp" /Fe:gtvbao_variants.exe /link /OPT:REF /OPT:ICF d3d11.lib d3dcompiler.lib dxguid.lib
+# PowerShell 5.1 turns a native tool's stderr (clang-cl's warnings, the test's messages) into errors under 'Stop':
+# judge clang-cl and the test by their exit codes alone.
+$ErrorActionPreference = 'Continue'
+& 'C:\Program Files\LLVM\bin\clang-cl.exe' --target=x86_64-pc-windows-msvc /nologo /std:c++20 /EHsc /O2 /MT `
+  /DNOMINMAX /DWIN32=1 "/I$repairRoot" "$testRoot\tests.cpp" /Fe:gtvbao_variants.exe `
+  /link /OPT:REF /OPT:ICF d3d11.lib d3dcompiler.lib dxguid.lib 2>&1 | ForEach-Object { "$_" }
 if ($LASTEXITCODE -ne 0) { throw 'GT-VBAO variants test compile failed' }
+$ErrorActionPreference = 'Stop'
 $lockModule = Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\lab\GpuLock.psm1'
 $record = $null
 $callerWarp = $env:RENODX_TW_TEST_WARP
@@ -40,9 +46,12 @@ if ($Warp) {
   "No $lockModule`: the GPU run without the lock."
 }
 try {
-  & (Join-Path $testBuild 'gtvbao_variants.exe') $repairRoot $baseCopies $Png | Tee-Object -FilePath (Join-Path $testBuild 'last_run.txt')
+  $ErrorActionPreference = 'Continue'
+  & (Join-Path $testBuild 'gtvbao_variants.exe') $repairRoot $baseCopies $Png 2>&1 | ForEach-Object { "$_" } |
+    Tee-Object -FilePath (Join-Path $testBuild 'last_run.txt')
   if ($LASTEXITCODE -ne 0) { throw 'GT-VBAO variants test failed' }
 } finally {
+  $ErrorActionPreference = 'Stop'
   if ($record) { Exit-GpuLock -Record $record -Lock $Lock }
   $env:RENODX_TW_TEST_WARP = $callerWarp
 }
