@@ -4323,8 +4323,10 @@ class RtScene12 {
       queue_->Signal(fence_.Get(), shared.value + 1);
     }
     queue_->Signal(own_fence_.Get(), ++own_value_);
-    // Replayable (no shared fence, Open): main.cpp signals the addon's next value once this returns.
-    if (!fence_) {
+    // Replayable (no shared fence, Open): main.cpp signals the addon's next value once this returns. WARP (R-754):
+    // answered once done, as its D3D11 waits for our fence may not hold the harness's next writes (a trace runs ~60 s
+    // at 4K).
+    if (!fence_ || warp_) {
       WaitFor(own_value_);
     }
     slot.value = own_value_;
@@ -5266,8 +5268,10 @@ class RtScene12 {
       queue_->Signal(fence_.Get(), shared.value + 1);
     }
     queue_->Signal(own_fence_.Get(), ++own_value_);
-    // Replayable (no shared fence, Open): main.cpp signals the addon's next value once this returns.
-    if (!fence_) {
+    // Replayable (no shared fence, Open): main.cpp signals the addon's next value once this returns. WARP (R-754):
+    // answered once done, as its D3D11 waits for our fence may not hold the harness's next writes (a trace runs ~60 s
+    // at 4K).
+    if (!fence_ || warp_) {
       WaitFor(own_value_);
     }
     slot.value = own_value_;
