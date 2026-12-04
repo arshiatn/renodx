@@ -1780,6 +1780,13 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
   }
   rt_work.changed.notify_all();
   rt_worker.join();
+#if defined(RENODX_RECORDER)
+  // Only a trace past its last frame closes a recording; a game (the harness) that ends on that frame sends none, so it
+  // is closed here (R-754: frames 0 to 1 of a 2-frame run were never complete).
+  if (scene != nullptr && recorder.scene == scene.get()) {
+    say(std::format("[TW recorder] {} (the game ended).", scene->FinishRecording()));
+  }
+#endif
   wait_release(&scene_release);
   wait_release(&reconstruction_release);
   // The game and its window are gone: nothing to wait for on FSR's or XeSS's swap chain, nor for a parked one's making.
