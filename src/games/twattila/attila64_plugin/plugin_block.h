@@ -13,6 +13,7 @@
 #include <iterator>
 #include <string_view>
 #include <type_traits>
+#include <utility>
 
 // The block the 64-bit Attila plugin (renodx_attila64.dll, a loader plugin that hooks game code) shares with the
 // Attila add-on in the same process: what the plugin applied, which hooks the add-on wants, and the add-on's callbacks.
@@ -248,6 +249,24 @@ inline constexpr auto NEUTRAL_SCALES = [] {
   neutral[SCALE_CALLER_TRACE] = 0.0f;
   return neutral;
 }();
+// The scales_active bits of each scale row: the add-on sets a row's bits only while the row is offered (a refused
+// row's hook may stay in, main.cpp); its hooks test them.
+inline constexpr uint32_t UNIT_LOD_SCALES = (1u << SCALE_MODEL_DETAIL) - (1u << SCALE_UNIT_LOD);  // bits 0-16
+inline constexpr uint32_t GRASS_SCALES =
+    (1u << SCALE_GRASS_LOD) | (1u << SCALE_GRASS_RADIUS) | (1u << SCALE_GRASS_DENSITY);
+inline constexpr uint32_t SPRITE_SCALES = (1u << SCALE_SPRITE_DISTANCE) | (1u << SCALE_DEAD_UNITS);
+inline constexpr std::array<std::pair<Row, uint32_t>, 6> ROW_SCALES = {{
+    {ROW_UNIT_LOD, UNIT_LOD_SCALES},
+    {ROW_MODEL_DETAIL, 1u << SCALE_MODEL_DETAIL},
+    // Applied by the model detail row's hook; the plugin offers this row only with that one.
+    {ROW_SOLDIER_PARTS, 1u << SCALE_SOLDIER_PARTS},
+    // ROW_GRASS_CELLS reads 19 and 20 as well, but cuts only what ROW_GRASS's hooks reached: no bits of its own (a
+    // refused grass row leaves its cell hook without work). The grass draw hook reads the other callers' LOD scale and
+    // the LOD Caller Trace too.
+    {ROW_GRASS, GRASS_SCALES | (1u << SCALE_OBJECT_LOD) | (1u << SCALE_CALLER_TRACE)},
+    {ROW_CAMPAIGN_TREES, 1u << SCALE_CAMPAIGN_TREES},
+    {ROW_SPRITES, SPRITE_SCALES},
+}};
 
 struct Block {
   uint32_t version = VERSION;

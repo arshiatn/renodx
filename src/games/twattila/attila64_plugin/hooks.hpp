@@ -93,7 +93,6 @@ inline constexpr size_t VIEW_KIND_SLOT = 0x80 / sizeof(void*);  // the view's pa
 // Where the game's pack returns to from its second call per pass, which runs only with items left over after the
 // frame's first pack (a big battle's rest).
 inline constexpr uintptr_t REST_PACK_RETURN = 0x33f6d11;
-inline constexpr uint32_t UNIT_LOD_SCALES = (1u << SCALE_MODEL_DETAIL) - 1u;  // scales_active bits 0-16
 static_assert(SCALE_UNIT_LOD == 0, "the unit LOD scales start at bit 0 and at the table's entry 0");
 // The unit LOD table's entry 16 and its scale: the units' shadow distance, which the add-on scales to 0 while its
 // Shadows Only skips their casters.
@@ -135,8 +134,6 @@ inline constexpr std::array<uint8_t, 8> GET_SCENE_CAMERA_CODE = {0x48, 0x83, 0xe
 inline constexpr std::array<uint8_t, 33> GET_CAMERA_POSITION_CODE = {
     0xf3, 0x0f, 0x10, 0x46, 0x10, 0xf3, 0x0f, 0x11, 0x07, 0xf3, 0x0f, 0x10, 0x46, 0x14, 0xf3, 0x0f, 0x11,
     0x47, 0x04, 0xf3, 0x0f, 0x10, 0x46, 0x18, 0xf3, 0x0f, 0x11, 0x47, 0x08, 0x48, 0x89, 0xf8, 0xc3};
-inline constexpr uint32_t GRASS_SCALES =
-    (1u << SCALE_GRASS_LOD) | (1u << SCALE_GRASS_RADIUS) | (1u << SCALE_GRASS_DENSITY);
 // The scales that move where grass can be drawn at all: only these cut a cell's radius, or the scrub's.
 inline constexpr uint32_t GRASS_REACH_SCALES = (1u << SCALE_GRASS_LOD) | (1u << SCALE_GRASS_RADIUS);
 // The grass draw's class is the function its return address lies in (ours, pkgb 4.1: every caller calls through the
@@ -195,6 +192,8 @@ static ScrubStates scrub_states;
 static_assert(std::is_trivially_destructible_v<ScrubStates>);
 static_assert(SCRUB_BIAS == SCRUB_RADIUS + sizeof(int32_t), "the take rule reads both in one read");
 static std::atomic_bool scrub_refused_logged = false;
+// The game's grass reach, logged from the first grass area's update: what backs the add-on's "the game: 200 m".
+static std::atomic_bool grass_reach_logged = false;
 // The first state of a scrub's window.
 static size_t ScrubHome(const uint8_t* scrub) noexcept {
   return static_cast<size_t>((reinterpret_cast<uintptr_t>(scrub) * 0x9e3779b97f4a7c15ull) >> (64 - SCRUB_STATE_BITS));
@@ -258,7 +257,6 @@ inline constexpr size_t DISPLAY_SPRITE_DISTANCES = 0x370;
 // A soldier's height by its size, metres: the 32-bit add-on's estimates (graphics_hooks.hpp SOLDIER_HEIGHTS: a foot
 // soldier, a rider, an elephant, a gun with its crew).
 inline constexpr std::array<float, 4> SOLDIER_HEIGHTS = {1.8f, 2.6f, 4.f, 3.f};
-inline constexpr uint32_t SPRITE_SCALES = (1u << SCALE_SPRITE_DISTANCE) | (1u << SCALE_DEAD_UNITS);
 
 // The add-on's unregister stores nullptr into `callbacks`, then waits (bounded) until `calls_in_flight` is 0
 // (plugin_block.h has its rules): with this increment-then-load (seq_cst on both sides) no callback starts after that
@@ -587,6 +585,15 @@ static bool GrassRowRuns() noexcept {
 // game's update with its own frame.
 static ATTILA64_GAME_CALL void GrassUpdateEntry(uint8_t* scrub) {
   LogFirstCall(LABEL_GRASS_UPDATE_ENTRY);
+  // Nothing of ours is written into a scrub before its first update: the radius and bias read here are the game's.
+  if (!grass_reach_logged.load(std::memory_order_relaxed) && !grass_reach_logged.exchange(true)) {
+    int32_t game_radius = 0;
+    float game_bias = 0.f;
+    std::memcpy(&game_radius, scrub + SCRUB_RADIUS, sizeof(game_radius));
+    std::memcpy(&game_bias, scrub + SCRUB_BIAS, sizeof(game_bias));
+    loader->log("renodx_attila64: grass: the game's radius %d m, bias %.1f m (the first grass area)", game_radius,
+                game_bias);
+  }
   if (GrassRowRuns()) {
     camera_getters_read.store(
         std::memcmp(reinterpret_cast<const void*>(GET_SCENE_CAMERA), GET_SCENE_CAMERA_CODE.data(),

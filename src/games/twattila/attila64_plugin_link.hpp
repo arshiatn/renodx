@@ -120,22 +120,6 @@ inline constexpr auto SOL_FRAME_CAP_KEY = Narrow(plugin::INI_SOL_FRAME_CAP);
 inline constexpr auto SHADOW_MAP_SIZE_KEY = Narrow(plugin::INI_SHADOW_MAP_SIZE);
 inline constexpr auto SHADOW_CASCADES_KEY = Narrow(plugin::INI_SHADOW_CASCADES);
 inline constexpr auto FASTER_GAME_CODE_KEY = Narrow(plugin::INI_FASTER_GAME_CODE);
-// The scales_active bits of each scale row's hooks: set only while the row is offered (a refused row's hook may stay
-// in, the plugin's main.cpp).
-inline constexpr std::array<std::pair<plugin::Row, uint32_t>, 6> ROW_SCALES = {{
-    {plugin::ROW_UNIT_LOD, (1u << plugin::SCALE_MODEL_DETAIL) - (1u << plugin::SCALE_UNIT_LOD)},
-    {plugin::ROW_MODEL_DETAIL, 1u << plugin::SCALE_MODEL_DETAIL},
-    // Applied by the model detail row's hook; the plugin offers this row only with that one.
-    {plugin::ROW_SOLDIER_PARTS, 1u << plugin::SCALE_SOLDIER_PARTS},
-    // ROW_GRASS_CELLS reads 19 and 20 as well, but cuts only what ROW_GRASS's hooks reached: no bits of its own (a
-    // refused grass row leaves its cell hook without work). The grass draw hook reads the other callers' LOD scale and
-    // the LOD Caller Trace too.
-    {plugin::ROW_GRASS,
-     (1u << plugin::SCALE_GRASS_LOD) | (1u << plugin::SCALE_GRASS_RADIUS) | (1u << plugin::SCALE_GRASS_DENSITY)
-         | (1u << plugin::SCALE_OBJECT_LOD) | (1u << plugin::SCALE_CALLER_TRACE)},
-    {plugin::ROW_CAMPAIGN_TREES, 1u << plugin::SCALE_CAMPAIGN_TREES},
-    {plugin::ROW_SPRITES, (1u << plugin::SCALE_SPRITE_DISTANCE) | (1u << plugin::SCALE_DEAD_UNITS)},
-}};
 
 // A restart-only engine value a row writes, by its slot's index: the row's Tweak points `value` at `bits`, where
 // engine_tweaks' Apply writes the slider's bits; the restart mirror copies them, clamped, into ReShade.ini.
@@ -865,7 +849,7 @@ inline void PublishScales(const std::array<float, internal::plugin::SCALE_COUNT>
   const std::unique_lock lock(internal::mutex);
   if (internal::found.load(std::memory_order_relaxed) != Found::READY || !BlockV2()) return;
   uint32_t rows_scales = 0;
-  for (const auto& [row, bits] : internal::ROW_SCALES) {
+  for (const auto& [row, bits] : plugin::ROW_SCALES) {
     if ((RowsOffered() & plugin::RowBit(row)) != 0) {
       rows_scales |= bits;
     }
