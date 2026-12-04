@@ -1909,6 +1909,8 @@ renodx::utils::resource::ResourceUpgradeInfo devkit_texture_file_clone_target = 
 };
 
 [[nodiscard]] renodx::utils::resource::ResourceInfo* TryGetTrackedResourceInfo(const reshade::api::resource& resource) {
+  // The pointer leaves the map's lock: erase off first, as the pointer forms do (resource.hpp ResourceEraseData).
+  renodx::utils::resource::TurnOffErase("a ResourceInfo pointer left the map (DevKit TryGetTrackedResourceInfo)");
   if (resource.handle == 0u) return nullptr;
 
   renodx::utils::resource::ResourceInfo* info = nullptr;
