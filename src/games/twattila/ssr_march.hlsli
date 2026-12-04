@@ -68,6 +68,8 @@ float SsrTrace(float3 origin, float3 direction, float3 direction_world, uint max
   const float texel = length(1.f / screen_size) / max(length(direction.xy), 1e-6f);
   float before = max(along - texel, 0.f);
   float after = along;
+  // SSR_NO_REFINEMENT (test only, R-690's G2): no halvings, the hit at `along` with today's rounding.
+#ifndef SSR_NO_REFINEMENT
   [unroll]
   for (int halving = 0; halving < 4; ++halving)
   {
@@ -77,6 +79,7 @@ float SsrTrace(float3 origin, float3 direction, float3 direction_world, uint max
     after = behind ? middle : after;
     before = behind ? before : middle;
   }
+#endif
   hit = origin + direction * after;
   return FFX_SSSR_ValidateHit(
       hit, origin.xy, direction_world, screen_size,

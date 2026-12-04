@@ -1,0 +1,143 @@
+/*
+ * Copyright (C) 2026 ArshiaTN
+ * SPDX-License-Identifier: MIT
+ */
+
+// test/tw_sssr_hits, R-690's G1 / G2 (d9_sssr_vs_ffx.md 5.1 A2): the shipped march (twattila/ssr_march.hlsli's
+// SsrTrace, as ssr_hiz.hlsli calls it) on every reflecting pixel, compiled per candidate (SSR_HIT_THICKNESS,
+// FFX_SSSR_VALIDATE_AT_MIP0, SSR_NO_REFINEMENT), judged against g1_scene.cs's reference.
+// main: per pixel (u0) the march's hit (view pixels), its confidence and the hit pixel's id; the counters (u1, below).
+// compare: two main outputs (t0, t1): the pixels apart, those whose confidence differs, the largest hit move in texels.
+#include "./g1_scene.hlsli"
+
+struct TestSettings
+{
+  float ssr_hierarchical;
+};
+static const TestSettings SI = {1.f};
+
+Texture2D<float4> t_normal : register(t0);  // view space (g1_scene.cs main)
+Texture2D<uint> t_id : register(t1);
+Texture2D<float4> t_reference : register(t2);
+Texture2D<uint> t_reference_id : register(t3);
+
+float3 FFX_SSSR_LoadWorldSpaceNormal(int2 pixel)
+{
+  return t_normal.Load(int3(pixel, 0)).xyz;
+}
+
+float3 FFX_SSSR_ScreenSpaceToViewSpace(float3 screen_position)
+{
+  const float z = g_projection.w / (screen_position.z - g_projection.z);
+  return ViewRay(screen_position.xy) * z;
+}
+
+#define SSR_VIEW_SIZE g_view_size
+// The candidate's thickness, G1_FORM = n for Tn (tests.cpp's Candidates; none: T0, the shipped default). Here, not in
+// tests.cpp: a D3D_SHADER_MACRO cannot define a function-like macro (the 12-04 WARP smoke ran T4 / T5 as T0).
+#if G1_FORM == 1
+#define SSR_HIT_THICKNESS(d, s) (0.25f)
+#elif G1_FORM == 2
+#define SSR_HIT_THICKNESS(d, s) (0.02f * (d))
+#elif G1_FORM == 3
+#define SSR_HIT_THICKNESS(d, s) (0.005f * (d))
+#elif G1_FORM == 4
+#define SSR_HIT_THICKNESS(d, s) (0.015f)
+#elif G1_FORM == 5
+#define SSR_HIT_THICKNESS(d, s) (1e6f)
+#elif G1_FORM == 6
+#define SSR_HIT_THICKNESS(d, s) (0.25f + 2.f * (s))
+#elif G1_FORM == 7
+#define SSR_HIT_THICKNESS(d, s) (0.01f * (d))
+#endif
+#include "../../src/games/twattila/ssr_march.hlsli"
+
+// Counters (u1), uint each, masses in 1/256: [band 4][truth class 6][quantity 7]. Band by the truth's distance from the
+// camera (0-30, 30-100, 100-300, 300+ m; a sky truth: the march hit's, else the water point's). Truth class: ground
+// / hill, building, soldier, pole, ship, sky. Quantities: pixels, visible truths, correct, found mass (c), hole mass,
+// hole mass on even truth rows (A3's row-parity split), streak mass.
+// correct = visible truth, c > 0, the march's hit pixel within 2 texels of the truth's, the same id: found += c,
+// hole += 1 - c. A visible truth otherwise: hole += 1 (and streak += c when c > 0). A hidden truth or the sky:
+// streak += c.
+static const uint QUANTITIES = 7;
+static const uint CLASSES = 6;
+RWStructuredBuffer<float4> u_out : register(u0);
+RWByteAddressBuffer u_counters : register(u1);
+
+void Count(uint band, uint truth_class, uint quantity, uint value)
+{
+  if (value != 0u) u_counters.InterlockedAdd(((band * CLASSES + truth_class) * QUANTITIES + quantity) * 4u, value);
+}
+
+uint Band(float distance)
+{
+  return (distance < 30.f) ? 0u : (distance < 100.f) ? 1u : (distance < 300.f) ? 2u : 3u;
+}
+
+[numthreads(8, 8, 1)]
+void main(uint2 pixel : SV_DispatchThreadID)
+{
+  if (any(float2(pixel) >= g_view_size)) return;
+  const uint index = pixel.y * uint(g_view_size.x) + pixel.x;
+  const uint truth_id = t_reference_id.Load(int3(pixel, 0));
+  if ((truth_id & 0x200u) == 0u)
+  {
+    u_out[index] = float4(-1.f, -1.f, 0.f, 0.f);
+    return;
+  }
+  // As ssr_hiz.hlsli's SsrHierarchical: the view-space reflection of the view ray, its end in front of the near plane.
+  const float3 origin = float3((float2(pixel) + 0.5f) / g_view_size, t_ssr_hiz.Load(int3(pixel, 0)));
+  const float3 start_view = FFX_SSSR_ScreenSpaceToViewSpace(origin);
+  const float3 direction_view = reflect(normalize(start_view), t_normal.Load(int3(pixel, 0)).xyz);
+  float ray_length = 10000.f;
+  const float near_plane = -g_projection.w / g_projection.z;
+  if (direction_view.z < 0.f) ray_length = min(ray_length, (start_view.z - near_plane * 1.01f) / -direction_view.z);
+  float3 hit;
+  const float c = SsrTrace(origin, ViewToScreen(start_view + direction_view * ray_length) - origin, direction_view,
+                           g_cap, 0.f, hit);
+  const float2 hit_pixel = hit.xy * g_view_size;
+  const uint hit_id = (c > 0.f) ? t_id.Load(int3(hit_pixel, 0)) : ID_SKY;
+  u_out[index] = float4(hit_pixel, c, float(hit_id));
+
+  const float4 truth = t_reference.Load(int3(pixel, 0));
+  const uint id = truth_id & 0xFFu;
+  const bool visible = (truth_id & 0x100u) != 0u;
+  const uint truth_class = (id == ID_SKY) ? 5u : (id == ID_GROUND) ? 0u : (id == ID_BUILDING) ? 1u
+                         : (id == ID_SOLDIER) ? 2u : (id == ID_POLE) ? 3u : 4u;
+  const uint band = Band((id != ID_SKY) ? truth.z
+                         : (c > 0.f) ? length(FFX_SSSR_ScreenSpaceToViewSpace(hit)) : length(start_view));
+  const uint mass = uint(c * 256.f + 0.5f);
+  Count(band, truth_class, 0u, 1u);
+  if (visible)
+  {
+    const bool even = (uint(truth.y) & 1u) == 0u;
+    const bool correct = c > 0.f && hit_id == id && all(abs(hit_pixel - truth.xy) <= 2.f);
+    const uint hole = correct ? 256u - mass : 256u;
+    Count(band, truth_class, 1u, 1u);
+    Count(band, truth_class, 2u, correct ? 1u : 0u);
+    Count(band, truth_class, 3u, correct ? mass : 0u);
+    Count(band, truth_class, 4u, hole);
+    Count(band, truth_class, 5u, even ? hole : 0u);
+    Count(band, truth_class, 6u, correct ? 0u : mass);
+  }
+  else
+  {
+    Count(band, truth_class, 6u, mass);
+  }
+}
+
+StructuredBuffer<float4> t_a : register(t0);
+StructuredBuffer<float4> t_b : register(t1);
+
+// u1: [0] pixels apart, [1] pixels whose confidence differs, [2] the largest hit move in texels (float bits).
+[numthreads(64, 1, 1)]
+void compare(uint index : SV_DispatchThreadID)
+{
+  if (index >= uint(g_view_size.x) * uint(g_view_size.y)) return;
+  const float4 a = t_a[index];
+  const float4 b = t_b[index];
+  if (all(asuint(a) == asuint(b))) return;
+  u_counters.InterlockedAdd(0u, 1u);
+  if (asuint(a.z) != asuint(b.z)) u_counters.InterlockedAdd(4u, 1u);
+  u_counters.InterlockedMax(8u, asuint(length(a.xy - b.xy)));
+}
