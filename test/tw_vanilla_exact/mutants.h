@@ -7,6 +7,7 @@
 #include <bit>
 #include <cmath>
 #include <cstdint>
+#include <map>
 #include <utility>
 #include <vector>
 
@@ -28,40 +29,60 @@ inline std::vector<std::pair<size_t, size_t>> Instructions(const std::vector<uin
   return list;
 }
 
-// The game's bytes with every write to an output or a UAV reading other components (whichever branch runs): its first
-// register source's x and y swapped (a swizzle whose x and y differ), else every component the next one (one component
-// selected, or a swizzle partly replicated). A replicated swizzle (r2.xxxx) is passed over for the next source: its
-// next component may be one the program never writes, undefined (R-622: WARP reads 0, the RTX 5090 the same picture as
-// the game's in Ryse's video00 / 01). Empty: no such write.
+// The game's bytes with every write to an output or a UAV reading other components (whichever branch runs), in its
+// first register source that allows it: a swizzle of two components or more has slot x swapped with the first slot
+// holding another component (r0.xyzx -> r0.yxzx, r0.xxxw -> r0.wxxx); one component selected or replicated (r0.x,
+// r0.xxxx) becomes another component of the same register that the instruction reads, or for a temp one written
+// before it outside any branch, loop or subroutine (mul o0.xyz, r0.xxxx, r0.yyyy -> r0.yyyy, r0.yyyy). Never a
+// component that may be unwritten: undefined (R-622: WARP reads 0, the RTX 5090 the same picture as the game's in
+// Ryse's video00 / 01). Empty: no such write.
 inline std::vector<uint8_t> SwapOutputSwizzle(const std::vector<uint8_t>& code) {
+  constexpr uint32_t TEMP = 0;
   constexpr uint32_t OUTPUT = 2;
   constexpr uint32_t UAV = 30;
   twattila::dxbc::Program program = twattila::dxbc::Read(code);
   if (program.tokens.empty()) return {};
   bool changed = false;
+  std::map<uint32_t, uint32_t> written;  // a temp's components every run has written so far
+  int depth = 0;                         // if / loop / switch nesting; past a label (subroutines) never 0 again
   for (const auto [at, length] : Instructions(program.tokens)) {
+    const uint32_t opcode = program.tokens[at] & 0x7FF;
+    // D3D10_SB_OPCODE_IF, LOOP, SWITCH, ENDIF, ENDLOOP, ENDSWITCH, LABEL
+    if (opcode == 31 || opcode == 48 || opcode == 76) ++depth;
+    if (opcode >= 21 && opcode <= 23) --depth;
+    if (opcode == 44) depth = 1 << 20;
     const size_t end = at + length;
     size_t next = twattila::dxbc::internal::FirstOperand(program.tokens, at);
     twattila::dxbc::Operand destination;
     if (twattila::dxbc::ParseOperand(program.tokens, next, end, &destination) == 0) continue;
+    if (destination.type == TEMP && destination.mode == 0 && !destination.relative && depth == 0) {
+      written[destination.index[0]] |= destination.select & 0xF;
+    }
     if (destination.type != OUTPUT && destination.type != UAV) continue;
     next += destination.length;
-    while (next < end) {
-      twattila::dxbc::Operand source;
+    std::vector<twattila::dxbc::Operand> sources;
+    for (twattila::dxbc::Operand source; next < end; next += source.length) {
       if (twattila::dxbc::ParseOperand(program.tokens, next, end, &source) == 0) break;
-      next += source.length;
-      if (source.type == twattila::dxbc::OPERAND_IMMEDIATE || (source.mode != 1 && source.mode != 2)) continue;
-      if (source.mode == 1 && source.select == (source.select & 3u) * 0x55u) continue;
-      uint32_t select = source.select;
-      const uint32_t first = select & 3;
-      const uint32_t second = (select >> 2) & 3;
-      if (source.mode == 2) {
-        select = (select & ~3u) | ((first + 1) & 3);
-      } else if (first != second) {
-        select = (select & ~0xFu) | second | (first << 2);
+      if (source.type == twattila::dxbc::OPERAND_IMMEDIATE || source.relative) continue;
+      if (source.mode == 1 || source.mode == 2) sources.push_back(source);
+    }
+    for (const twattila::dxbc::Operand& source : sources) {
+      const uint32_t first = source.select & 3;
+      uint32_t slot = 1;
+      while (source.mode == 1 && slot < 4 && ((source.select >> (2 * slot)) & 3) == first) ++slot;
+      uint32_t select = 0;
+      if (source.mode == 1 && slot < 4) {
+        const uint32_t other = (source.select >> (2 * slot)) & 3;
+        select = (source.select & ~(3u | (3u << (2 * slot)))) | other | (first << (2 * slot));
       } else {
-        select = 0;
-        for (uint32_t c = 0; c < 4; ++c) select |= (((source.select >> (2 * c)) + 1) & 3) << (2 * c);
+        uint32_t defined = (source.type == TEMP) ? written[source.index[0]] : 0u;
+        for (const twattila::dxbc::Operand& same : sources) {
+          if (same.type != source.type || same.index != source.index) continue;
+          for (uint32_t c = 0; c < (same.mode == 1 ? 4u : 1u); ++c) defined |= 1u << ((same.select >> (2 * c)) & 3);
+        }
+        defined &= ~(1u << first);
+        if (defined == 0) continue;
+        select = static_cast<uint32_t>(std::countr_zero(defined)) * (source.mode == 1 ? 0x55u : 1u);
       }
       program.tokens[source.at] = (program.tokens[source.at] & ~(0xFFu << 4)) | (select << 4);
       changed = true;
