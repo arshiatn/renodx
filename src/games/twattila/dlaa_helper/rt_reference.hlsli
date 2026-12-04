@@ -168,7 +168,6 @@ uint RefBreak() {
 static const float REF_PI = 3.14159265f;
 static const uint REF_MAX_VERTICES = 32u;  // a path's vertex cap (its paths cut there are counted)
 static const uint REF_ROULETTE_FROM = 3u;  // Russian roulette after this many vertices
-static const float REF_SELF_HIT = 0.01f;     // REF_PATHS RefNearest: a back face nearer is the path's own corner (R-759)
 static const uint REF_MAX_CANDIDATES = 4096u;  // a visibility loop's candidates at most (past it counted, and blocked)
 
 // A number in [0, 1) of a texel, a sample (its index over the whole reference: group and place in it), a dimension and the
@@ -254,17 +253,31 @@ float3 RefOffset(float3 position, float3 normal) {
   return select(abs(position) < (1.f / 32.f), position + (1.f / 65536.f) * normal, stepped);
 }
 
-// Where a path's next ray starts from a surface it met (REF_PATHS): RefOffset's point off it on the side the ray leaves,
-// then back along the `incoming` ray as rt_path's LeavingOrigin (rt_scene.hlsli, R-593: the in-tree precedent; RTXPT's
-// ComputeRayOrigin, W&B's offset_ray, Falcor's computeRayOrigin and pbrt-v4's SpawnRay all step along the surface's own
-// normal only). The back step pulls a vertex at a concave corner off the NEXT wall: the ray equation's hit there can round
-// behind that wall's plane, and a normal-only start then meets its back face within micrometres (R-759, HS's J1 census:
-// 3,485 of 4,713 inside hits within 1 cm of the ray's start; rt_path's spawn: none in 796 M paths). Deviation from
-// LeavingOrigin: its `offset` is W&B's step (RefOffset's, 256 ulps or 1 / 65536 m), not SurfaceOffset's 3 mm + 0.1 % of
-// the depth, so the reference's starts stay within a few hundred ulps of the surface.
+// 128 m: 4 ulps of it (6.1e-5 m) clear the self-intersection-avoidance sample's RTX bound for the harness's 120 m ground
+// (c0 |v0| + c1 x extent: 3.6e-6 + 4.3e-5 m).
+static const float REF_ERROR_SCALE = 128.f;
+
+// A start's step off a surface at `position`: src: NVIDIA, "Solving Self-Intersection Artifacts in DirectX Raytracing"
+// (the self-intersection-avoidance sample's c0 |v0| + c1 x extent) as RTXPT PathTracerHelpers.hlsli ComputeRayOrigin
+// takes it, 4 fp32 ulps of the error scale max(|position|, the triangle's extent) (PathTracerSurfaceBridgeDonut.hlsli
+// :306-308); ours (u1o_, R-593): REF_ERROR_SCALE stands in for the extent (the helper binds no vertex positions).
+float RefErrorStep(float3 position) {
+  return max(max(abs(position.x), max(abs(position.y), abs(position.z))), REF_ERROR_SCALE) * (4.f / 8388608.f);
+}
+
+// Where a path's next ray starts from a surface it met (REF_PATHS): RefErrorStep off it along `normal` (the side the ray
+// leaves), then back along the `incoming` ray by half that step as rt_path's LeavingOrigin (rt_scene.hlsli, R-593: the
+// in-tree precedent; its comment has the junction case). W&B's offset_ray (Ray Tracing Gems ch. 6; Falcor's
+// computeRayOrigin is the same code; RefOffset here) steps 1 / 65536 m (1.5e-5 m) off a coordinate near 0, inside a
+// large triangle's intersection error (4.7e-5 m for the harness's 120 m ground), and its back step is half that.
+// R-759's J1 census (gc_1204 12-04, 8.5e9 samples, box furnace at 4K): with W&B's step and the back step, the room's
+// floor closed (no 120 m ground under the walls' feet) left 1 inside hit: a floor vertex at a wall's foot that started
+// on the wall's plane (t 2e-12); this step: 0 (14537d493's normal-only W&B step: 122). Deviation from LeavingOrigin:
+// its `offset` is RefErrorStep (6.1e-5 m in the harness), not SurfaceOffset's 3 mm + 0.1 % of the depth (too far: it
+// leaks, as NVIDIA's post warns).
 float3 RefLeavingOrigin(float3 hit, float3 normal, float3 incoming, float hit_distance) {
-  const float3 off_surface = RefOffset(hit, normal);
-  return LeavingOrigin(off_surface, incoming, distance(off_surface, hit), hit_distance);
+  const float step = RefErrorStep(hit);
+  return LeavingOrigin(hit + normal * step, incoming, step, hit_distance);
 }
 
 // Whether an opaque or alpha-passing surface among `instances` lies along a ray within `range`: every candidate
@@ -365,15 +378,6 @@ bool RefNearest(float3 origin, float3 direction, float range, uint instances, ou
   ray.TMin = 0.f;
   ray.TMax = range;
   SCENE_QUERY(RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES) query;
-#if defined(REF_PATHS)
-  // ours (R-759, gc_1204 12-04): a solid's back face met within REF_SELF_HIT of the origin is the path's own corner, not
-  // an inside: the ray is traced once more from just past it (TMin 256 ulps of that distance past it, W&B's step size).
-  // Why: RefLeavingOrigin's back step (rt_path's LeavingOrigin) left J1 23 such hits of 8.5e9 samples (K4, from 4,713:
-  // a start whose back step along a grazing incoming ray stays within the ray equation's error of the next wall). No
-  // published spawn covers it (W&B's offset_ray, Falcor's computeRayOrigin and pbrt-v4's SpawnRay step along the
-  // surface's own normal only). One retry only: a second back face is a real inside, counted.
-  for (uint retry = 0u; retry < 2u; ++retry) {
-#endif
   query.TraceRayInline(scene, RAY_FLAG_NONE, instances, ray);
   uint candidates = 0u;
   while (query.Proceed()) {
@@ -393,14 +397,6 @@ bool RefNearest(float3 origin, float3 direction, float range, uint instances, ou
 #endif
     if (CANDIDATE_PASSES(query)) query.CommitNonOpaqueTriangleHit();
   }
-#if defined(REF_PATHS)
-    if (retry > 0u || query.CommittedStatus() != COMMITTED_TRIANGLE_HIT || query.CommittedTriangleFrontFace() || query.CommittedRayT() >= REF_SELF_HIT
-        || ((records[query.CommittedInstanceID() + query.CommittedGeometryIndex()].z >> 16) & (RECORD_MASKED | RECORD_THIN)) != 0u) {
-      break;
-    }
-    ray.TMin = asfloat(asuint(query.CommittedRayT()) + 256u);
-  }
-#endif
   hit_distance = 0.f;
   record_index = 0u;
   hit_normal = 0.f;
@@ -509,16 +505,10 @@ float3 RefLights(float3 surface, float3 normal, uint most, bool on_disk, float2 
   return total;
 }
 
-// 128 m: 4 ulps of it (6.1e-5 m) clear the self-intersection-avoidance sample's RTX bound for the harness's 120 m ground
-// (c0 |v0| + c1 x extent: 3.6e-6 + 4.3e-5 m).
-static const float PARTICLE_ERROR_SCALE = 128.f;
-
 // The light arriving at a particle's point `position` (E7-P): every local light's LightArriving with the light's own
 // direction as the normal (N.L 1: a point has no surface; the game's falloff and diffuse scale), x RefLightReaches'
 // visibility when `shadowed`: its ray from a step along the light's direction, aimed from there at the light, so it ends at
-// the light (ku0a_ NIT: aimed from the point it ended the step past it). The step: src: RTXPT PathTracerHelpers.hlsli
-// ComputeRayOrigin, 4 fp32 ulps of the error scale max(|position|, the triangle's extent) (PathTracerSurfaceBridgeDonut.hlsli
-// :306-308); ours (u1o_, R-593): PARTICLE_ERROR_SCALE stands in for the extent (the helper binds no vertex positions), and
+// the light (ku0a_ NIT: aimed from the point it ended the step past it). The step: RefErrorStep's, and
 // the step runs along the light's ray, divided by its cosine to `normal` (the plane the point lies on; 0: none), so it
 // clears the plane by RTXPT's step. W&B's RefOffset along the light's direction cleared the 120 m ground (vertices at
 // +-60 m) by dir.y / 65536 m only, inside its intersection error: false self-hits (E7-P's lost probes). A step along the
@@ -536,8 +526,7 @@ float3 RefParticleLight(float3 position, float3 normal, bool shadowed, float2 u,
     if (all(arriving <= 0.f)) continue;
     if (shadowed) {
       // ours: the 1/16 cosine floor caps the step at 16x RTXPT's for lights grazing the plane.
-      const float step = max(max(abs(position.x), max(abs(position.y), abs(position.z))), PARTICLE_ERROR_SCALE) * (4.f / 8388608.f)
-                         / (any(normal) ? max(abs(dot(normal, direction)), 1.f / 16.f) : 1.f);
+      const float step = RefErrorStep(position) / (any(normal) ? max(abs(dot(normal, direction)), 1.f / 16.f) : 1.f);
       const float3 origin = position + direction * step;
       const float3 from_origin = lights[index].xyz - origin;
       const float reach = length(from_origin);
