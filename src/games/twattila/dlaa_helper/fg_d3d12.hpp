@@ -190,8 +190,8 @@ class FrameGeneration12 {
   bool Initialize(IDXGIAdapter1* adapter, const std::wstring& folder) {
     if (failed_) return false;
     if (device_) return true;
-    // Streamline once; a device that could not be made is tried again at the next set (no new device is made in this
-    // process while anything holds a removed one: MakeOwnDevice).
+    // Streamline once; a device that could not be made is tried again each second and at the next set (no new device is
+    // made in this process while anything holds a removed one: MakeOwnDevice).
     if (!initialized_) {
       const std::wstring interposer = folder + L"\\sl.interposer.dll";
       if (GetFileAttributesW(interposer.c_str()) == INVALID_FILE_ATTRIBUTES) return Fail("sl.interposer.dll is not next to the helper");
@@ -236,8 +236,9 @@ class FrameGeneration12 {
     const D3D12_COMMAND_QUEUE_DESC queue_desc = {.Type = D3D12_COMMAND_LIST_TYPE_DIRECT};
     // A device of its own, not D3D12CreateDevice's process singleton: ray tracing without the Agility SDK takes that one
     // (rt_d3d12.hpp), so its GPU fault removed frame generation's device too, and a removed singleton it still held could
-    // come back here. One handed back removed (MakeOwnDevice's D3D12CreateDevice fallback, Windows without
-    // ID3D12DeviceFactory) never reaches Streamline, which does not let go of it: tried again at the next set.
+    // come back here. One handed back removed (MakeOwnDevice's D3D12CreateDevice fallback: no ID3D12DeviceFactory, or
+    // the factory refused while a removed device is held) never reaches Streamline, which does not let go of it: tried
+    // again later.
     if (const HRESULT made = MakeOwnDevice(adapter, &device_); FAILED(made)) {
       status_ = std::format("Frame generation: no D3D12 device on the game's GPU (0x{:08X})", static_cast<uint32_t>(made));
       return false;
@@ -424,6 +425,8 @@ class FrameGeneration12 {
       sl::ReflexOptions reflex = {};
       reflex.mode = (reflex_boost_ != 0 ? sl::ReflexMode::eLowLatencyWithBoost : sl::ReflexMode::eLowLatency);
       reflex.frameLimitUs = (frame_limit_ != 0 ? 1000000u / std::min(frame_limit_, 1000u) : 0u);
+      // sl.reflex passes its idThread on to PC Latency's ping (PrepareWindow).
+      reflex.idThread = GetThreadId(window_.thread.native_handle());
       set_reflex_(reflex);
     }
     const uint32_t frame = shared->fg_frame_index;
@@ -431,8 +434,9 @@ class FrameGeneration12 {
     uint32_t frame_index = frame;
     frame_token_(token, &frame_index);
     // The game's frame (its simulation and its own submission, no hook in its loop to split them) ran since its
-    // simulation start at the last answer; the helper's submission of it starts now. [OURS: only true times, osa_ RF7;
-    // sent back to back at the answer they gave simulation 0 ms.]
+    // simulation start at the last answer; the helper's submission of it starts now. [OFFICIAL: nvapi.h
+    // NV_LATENCY_MARKER_TYPE: RENDERSUBMIT_START before the frame's D3D calls; ProgrammingGuideReflex.md: every span non-zero
+    // (back to back at the answer they gave simulation 0 ms, osa_ RF7).]
     Marker(sl::PCLMarker::eSimulationEnd, token);
     Marker(sl::PCLMarker::eRenderSubmitStart, token);
 
@@ -585,8 +589,10 @@ class FrameGeneration12 {
     sl::FrameToken* next = nullptr;
     if (frame_token_(next, &next_index) == sl::Result::eOk && next != nullptr) {
       sleep_(*next);
+      // Taken before the simulation starts: a ping landing after it counts for the frame after.
+      const bool pinged = window_.pinged.exchange(false);
       Marker(sl::PCLMarker::eSimulationStart, next);
-      if (window_.pinged.exchange(false)) {
+      if (pinged) {
         Marker(sl::PCLMarker::ePCLatencyPing, next);
       }
     }
@@ -603,6 +609,10 @@ class FrameGeneration12 {
     presents_after_resize_ = 2;
     if (free_resources_ != nullptr) free_resources_(sl::kFeatureDLSS_G, VIEWPORT);
     chain_.Reset();
+    // The ping's thread ends with the window: not posted to its id meanwhile (Windows reuses ids).
+    if (set_pcl_options_ != nullptr) {
+      set_pcl_options_(sl::PCLOptions{});
+    }
     window_.Close();
   }
 
@@ -790,7 +800,8 @@ class FrameGeneration12 {
       if (!window_.Make(game_window)) return Fail("its window over the game's could not be made");
       // [OFFICIAL: Streamline sl.pcl pclstats.h PCLStatsPingThreadProc: without an id thread the ping goes only to a
       // foreground window of this process; the game's window is another process's, so no ping came. The thread is
-      // overwritable: each new window's.]
+      // overwritable: each new window's; every slReflexSetOptions passes its idThread on too (sl.reflex reflexEntry.cpp
+      // slSetData), so Present's Reflex options carry it.]
       sl::PCLOptions pcl = {};
       pcl.idThread = GetThreadId(window_.thread.native_handle());
       Report(set_pcl_options_(pcl), "PC Latency's ping");
