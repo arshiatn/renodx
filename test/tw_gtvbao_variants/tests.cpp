@@ -511,11 +511,14 @@ int main(int argc, char** argv) {
   }
 
   // 3.
-  std::printf("3 flat ground (Auto Thickness on): pitch: per variant mean / lowest / share under 0.95 (frames bit-equal to V0's)\n");
+  // G15's flat-ground bar: no more pixel frames under 0.95 than V0 (a false occlusion on open ground), exact counts.
+  std::printf("3 flat ground (Auto Thickness on): pitch: per variant mean / lowest / share under 0.95 (frames bit-equal "
+              "to V0's; pixel frames under 0.95 against V0's; pixel frames not equal to V0's)\n");
   for (const float pitch : {5.f, 13.6f, 20.f, 30.f, 45.f, 60.f}) {
     const Scene ground = MakeScene(pitch);
     Pass ground_pass(ground);
     std::array<double, VARIANTS> mean = {}, lowest = {1.0, 1.0, 1.0, 1.0}, under = {};
+    std::array<uint64_t, VARIANTS> unequal = {};
     std::array<int, VARIANTS> equal_frames = {};
     uint64_t count = 0;
     for (int frame = 1; frame <= FRAMES; ++frame) {
@@ -528,6 +531,7 @@ int main(int argc, char** argv) {
           mean[variant] += value;
           lowest[variant] = std::min<double>(lowest[variant], value);
           under[variant] += (value < 0.95f) ? 1.0 : 0.0;
+          unequal[variant] += (value != drawn[0][at]) ? 1 : 0;
           count += (variant == 0) ? 1 : 0;
         }
       }
@@ -538,8 +542,9 @@ int main(int argc, char** argv) {
       const bool ok = variant == 0 || variant == 3
                       || (under[variant] <= under[0] && (variant != 1 || equal_frames[1] == FRAMES));
       failures += ok ? 0 : 1;
-      std::printf("  V%d %.4f / %.4f / %.6f (%d)%s", variant, mean[variant] / count, lowest[variant], under[variant] / count, equal_frames[variant],
-                  ok ? "" : " FAIL");
+      std::printf("  V%d %.4f / %.4f / %.6f (%d; %+lld; %llu)%s", variant, mean[variant] / count, lowest[variant],
+                  under[variant] / count, equal_frames[variant], static_cast<long long>(under[variant] - under[0]),
+                  static_cast<unsigned long long>(unequal[variant]), ok ? "" : " FAIL");
     }
     std::printf("\n");
   }
