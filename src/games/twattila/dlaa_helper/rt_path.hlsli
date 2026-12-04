@@ -149,9 +149,10 @@ static const float REUSE_W_CLAMP = 10.f;      // a sample's weight at most this 
 // W3 part 2's lab stems, the same way (each writes the bounce's w alone; one of these trace stems a build):
 // REUSE_HISTORY_TRACE the bounce's w = 1 where SeenLastFrame accepted the texel's history (PATH_REUSE_HISTORY on), 0
 // else (PathTraceTexel; ReuseTexel reads it into the bounce); NRD_HIT_TRACE the bounce's w = REBLUR's input hit
-// distance (nrd_hit_distance, metres, whichever pass wrote it; rt_nrd_finish.hlsl keeps the bounce's w, so the dumped
-// bounce holds the value REBLUR read). REUSE_VALIDATION_PERIOD (Validate every n-th frame) takes a -D (-D
-// REUSE_VALIDATION_PERIOD=1: every frame).
+// distance (nrd_hit_distance, metres, whichever pass wrote it; each ray clamped at REBLUR's normalization, D-25;
+// rt_bounce too once HN's S2b lands; rt_nrd_finish.hlsl keeps the bounce's w, so the dumped bounce holds the value
+// REBLUR read).
+// REUSE_VALIDATION_PERIOD (Validate every n-th frame) takes a -D (-D REUSE_VALIDATION_PERIOD=1: every frame).
 #if (defined(REUSE_CLAMP_TRACE) + defined(REUSE_HISTORY_TRACE) + defined(NRD_HIT_TRACE)) > 1
 #error "REUSE_CLAMP_TRACE, REUSE_HISTORY_TRACE and NRD_HIT_TRACE each write the bounce's w: one a build"
 #endif
@@ -181,7 +182,9 @@ static const float REUSE_W_CLAMP = 10.f;      // a sample's weight at most this 
 // (F-T1, PathTraceTexel), CONTROL_TEMPORAL_REBUILT_START (F-T1K, PathTraceTexel; these three, CONTROL_TEMPORAL_U58,
 // move this frame's origins from u86-u87 to u58 in every stem that writes or reads them: a whole control helper only,
 // never a single-stem lab swap, which would split the writer from its readers), CONTROL_F16_STORE_RAW (X11,
-// StoredHalf; rt_trace.cs_6_5.hlsl's too), CONTROL_NRD_CHOSEN_HIT (X23), CONTROL_N_DOT_V_CLAMP (X48, ViewFacingNormal),
+// StoredHalf; rt_trace.cs_6_5.hlsl's too), CONTROL_NRD_CHOSEN_HIT (X23), CONTROL_NRD_RANGE_HIT (D-25 G2b,
+// PathTraceTexel's REBLUR_PATH_HIT; rt_bounce.cs_6_5.hlsl's too after HN's S2b), CONTROL_N_DOT_V_CLAMP (X48,
+// ViewFacingNormal),
 // CONTROL_SURFACE_CUT_OUTS_CULLED (X10, rt_scene.hlsli TraceSurface and PathRadiance's sky test),
 // CONTROL_VISIBILITY_ALPHA_TESTED (X09, rt_scene.hlsli SURFACE_OCCLUDED's callers here), CONTROL_SURFACE_LEAVES_CULLED
 // (rt_scene.hlsli LEAF_MICROMAPS: TRACE_SURFACE / SURFACE_OCCLUDED cull the leaves without their micromaps too),
@@ -189,7 +192,13 @@ static const float REUSE_W_CLAMP = 10.f;      // a sample's weight at most this 
 // candidate as before), CONTROL_SUN_TURN_GRADIENT (X20, rt_trace.cs_6_5.hlsl: the sun spots' turn as gradient noise
 // under RR too); lab arm AO_TURN_WHITE (rt_trace's AO turn as white noise under RR, G6);
 // CONTROL_SER_FIRST_HINT (X13, PathRadiance), CONTROL_LAMP_FLOOR_UNLIT (LAMP 1 MM RULE, ReuseTexel),
-// CONTROL_REFLECT_REUSE_STORED_LIGHT (3a, ReflectPixel);
+// CONTROL_REFLECT_REUSE_STORED_LIGHT (3a, ReflectPixel), CONTROL_PATH_ONE_UNSEEN_HELD / CONTROL_PATH_ONE_TEXEL_HELD
+// (D-2, UNSEEN_IN_GROUP / TEXEL_READ_AGAIN; both: today's bytes); tests only, D-2's mutants that must change the
+// picture: MUTANT_D2_SLOT (PathRadiance), MUTANT_D2_ORIGIN / MUTANT_D2_POSITION (PathTraceTexel);
+// CONTROL_CACHE_FIRST_EMPTY (D-18: CacheFind's empty-slot exit, CacheClaim without its find,
+// rt_cache_fill.cs_6_5.hlsl's find-then-claim; today's bytes); D-18's lab overrides (control builds only):
+// CACHE_LIFETIME_FRAMES=<n> (CACHE_LIFETIME), CACHE_PROBES=<n> (the window), CACHE_FIND_UNROLLED (CacheFindKey's
+// unrolled select, T4's trial);
 // REUSE_W_CLAMP_OFF / REUSE_CLAMP_TRACE (X08, at REUSE_W_CLAMP). X01's and X06's are bits (rt_reuse_bits.h).
 #if defined(REUSE_NEAR)
 // Near ReSTIR Reuse (only its rt_reuse_near build): three neighbours within half the reach (Lean Reuse's test with these
@@ -209,14 +218,20 @@ static const float REUSE_RADIUS = 12.f;       // bounce texels
 #endif
 
 static const uint CACHE_ENTRIES = 1u << 20;
-static const uint CACHE_PROBES = 8u;
+#if !defined(CACHE_PROBES)
+static const uint CACHE_PROBES = 8u;  // [OURS (existing): SHaRC's window is 16, HashGridTypes.h:14]
+#endif
 static const float CACHE_CELL = 0.25f;
 static const float CACHE_LEVEL_DISTANCE = 10.f;
 static const uint CACHE_LEVELS = 8u;
 static const float CACHE_SCALE = 256.f;
 static const float CACHE_MAX = 1024.f;
 static const float CACHE_BLEND = 0.2f;
+#if defined(CACHE_LIFETIME_FRAMES)
+static const float CACHE_LIFETIME = CACHE_LIFETIME_FRAMES;
+#else
 static const float CACHE_LIFETIME = 1800.f;
+#endif
 static const float CACHE_RELEARN = 0.125f;  // the share of the paths that leaves the cache out (PathRadiance)
 static const float LIGHT_FIT_X = 4096.f;
 static const float LIGHT_FIT_Y = 64.f;
@@ -269,9 +284,39 @@ void CacheCell(float3 world, float3 normal, out uint slot, out uint key) {
   key = CacheHash(value.yzwx + 0x9E3779B9u) | 1u;
 }
 
+#if !defined(CONTROL_CACHE_FIRST_EMPTY)
+// D-18 (plan_1117\designs\d18_pt_determinism.md 3.2): the entry of `key` in its window [slot, slot + CACHE_PROBES):
+// the first match in probe order, read past empty slots, so a slot the resolve freed never hides a key behind it (a
+// hidden key was claimed again: ~0.5 % of the cells lived twice in game states, their places by the exchanges' order).
+// False: entry is the window's last slot (no caller reads it). [OFFICIAL: SHaRC 1.8.3 HashGridCommon.h:289-313, Find:
+// `[loop]`, the first match, HASH_GRID_LIMIT_EMPTY_SLOTS 0 by default, :97-98.] CACHE_FIND_UNROLLED (T4's trial, not
+// shipped): the window's keys loaded at once, downward so the lowest match wins [OURS: one memory latency on a miss
+// for up to 8 live registers; ships only if T4 finds it faster with regs/t not above base].
+bool CacheFindKey(uint slot, uint key, out uint entry) {
+#if defined(CACHE_FIND_UNROLLED)
+  uint match = CACHE_PROBES;
+  [unroll]
+  for (int probe = (int)CACHE_PROBES - 1; probe >= 0; --probe) {
+    if (cache_keys[(slot + (uint)probe) & (CACHE_ENTRIES - 1u)] == key) match = (uint)probe;
+  }
+  entry = (slot + min(match, CACHE_PROBES - 1u)) & (CACHE_ENTRIES - 1u);
+  return match < CACHE_PROBES;
+#else
+  entry = 0u;
+  [loop]
+  for (uint probe = 0u; probe < CACHE_PROBES; ++probe) {
+    entry = (slot + probe) & (CACHE_ENTRIES - 1u);
+    if (cache_keys[entry] == key) return true;
+  }
+  return false;
+#endif
+}
+#endif
+
 bool CacheFind(float3 world, float3 normal, out uint entry) {
   uint slot, key;
   CacheCell(world, normal, slot, key);
+#if defined(CONTROL_CACHE_FIRST_EMPTY)
   entry = 0u;
   [loop]
   for (uint probe = 0u; probe < CACHE_PROBES; ++probe) {
@@ -281,11 +326,21 @@ bool CacheFind(float3 world, float3 normal, out uint entry) {
     if (found == key) return true;
   }
   return false;
+#else
+  return CacheFindKey(slot, key, entry);
+#endif
 }
 
+// A cell's entry, found first [OURS: SHaRC's Insert, HashGridCommon.h:268-287, has no find first; the find makes the
+// claim order-independent across dispatches: a kept key is found before any exchange], else claimed by today's
+// in-order exchanges (0 -> key; within a dispatch slots only go from 0 to a key, so every claimer of a key meets the
+// same first slot).
 bool CacheClaim(float3 world, float3 normal, out uint entry) {
   uint slot, key;
   CacheCell(world, normal, slot, key);
+#if !defined(CONTROL_CACHE_FIRST_EMPTY)
+  if (CacheFindKey(slot, key, entry)) return true;
+#endif
   entry = 0u;
   [loop]
   for (uint probe = 0u; probe < CACHE_PROBES; ++probe) {
@@ -683,11 +738,33 @@ bool HitLight(float3 hit, float3 hit_normal, out float3 light_there, bool cached
 #endif
 }
 
-#if defined(REFLECT_ONE_SAMPLE)
+// D-2 (plan_1117\designs\d2_path_one_omm_spills.md): the compute builds of one ray a texel (rt_path_one,
+// rt_path_one_omm, rt_path_sharc_one), not the SER library's (rt_path_ser_one: ray generation shaders have no group
+// memory; its bytes stay). rt_path_one_omm ran at 96 registers a thread and spilled ~1 GB of local memory a frame at
+// 4K (nsl_ 11-30 Nsight), its live state across every ray the path's cold values: the first unseen surface's record
+// (UNSEEN_IN_GROUP) and the texel's surface (TEXEL_READ_AGAIN, PathTraceTexel). [OFFICIAL: NVIDIA, "Best Practices
+// for Using NVIDIA RTX Ray Tracing (Updated)", Inline ray tracing: values set before a query and used after it "may
+// consume additional registers"; RTXPT PathTracerSHaRC.hlsli:41-52 / PathState.hlsli:126-127, state out of the live
+// set into a per-thread slot "touched only where it is actually used"]. Same bits; CONTROL_PATH_ONE_UNSEEN_HELD /
+// CONTROL_PATH_ONE_TEXEL_HELD: today's.
+#if defined(PATH_ONE_SAMPLE) && !defined(PATH_REORDER)
+#define PATH_ONE_COMPUTE
+#endif
+#if defined(REFLECT_ONE_SAMPLE) || (defined(PATH_ONE_COMPUTE) && !defined(CONTROL_PATH_ONE_UNSEEN_HELD))
+#define UNSEEN_IN_GROUP
+#endif
+#if defined(PATH_ONE_COMPUTE) && !defined(CONTROL_PATH_ONE_TEXEL_HELD)
+#define TEXEL_READ_AGAIN
+#endif
+
+#if defined(UNSEEN_IN_GROUP)
 // A path's first surface the screen never saw, for its radiance cache add when the path ends (PathRadiance). The
 // reflections of one sample a pixel keep it in group memory, not in registers across every bounce (Nsight GPU Trace at 4K:
-// 29 -> 36% occupancy). A thread's slot by its pixel (`seed` is ReflectPixel's id; groups of 8 x 8, rt_path.cs_6_5.hlsl).
-// The paths' build gained nothing so (gpu2_'s c3: still 128 registers there): theirs stays in registers.
+// 29 -> 36% occupancy), and since D-2 the paths' compute builds of one ray a texel too (at 128 registers they gained
+// nothing, gpu2_'s c3; at 96 they spill); the general build keeps registers. A thread's slot by its pixel (`seed` is
+// ReflectPixel's or PathTraceTexel's id; groups of 8 x 8, rt_path.cs_6_5.hlsl): its own slot, no barrier. [OURS: +3 KB
+// a group (64 x 48 B) beside the driver's ~5 KB; NVIDIA's caution that group memory "can also set limits to the
+// occupancy" stands, D-2's Nsight gate D2-N decides.]
 struct UnseenSurface {
   float3 position;
   float3 normal;
@@ -780,7 +857,7 @@ float3 PathRadiance(float3 origin, float3 direction, float range, float3 sky_cal
   const float4 shade = float4(KeptShade(), light_kept[1].w);  // w: the sun's light known
   float3 leaving_normal = 0.f;  // past the first vertex: the surface the ray left (its sky's SkyCalibration)
   bool unseen = false;
-#if defined(REFLECT_ONE_SAMPLE)
+#if defined(UNSEEN_IN_GROUP)
   const uint unseen_slot = (seed.y & 7u) * 8u + (seed.x & 7u);
 #else
   float3 unseen_position = 0.f;
@@ -805,8 +882,8 @@ float3 PathRadiance(float3 origin, float3 direction, float range, float3 sky_cal
     // src: RTXPT PathTracerSample.hlsl:152-154 (MaybeReorderThread(hit, hint, 1) at every bounce, a miss shaded inline
     // before it) and SERUtils.hlsli:43-52 (FromRayQuery); hlsl-specs 0027 "HitObject::FromRayQuery",
     // "MaybeReorderThread with HitObject and coherence hint". No code copied. src: this repo's
-    // talesofarise/rt_path.hlsli:40-48 and :101
-    // (REORDER: FromRayQuery + MaybeReorderThread(hit, hint, 4) at a path's first hit, the hint from its instance).
+    // talesofarise/rt_path.hlsli:40-48 and :101 (REORDER: FromRayQuery + MaybeReorderThread(hit, hint, 4) at a
+    // path's first hit, the hint from its instance).
     // dev: RTXPT sets the hit group's shader table index (its materials' closest-hit records); ours has no hit group
     // records, and a HitObject from a RayQuery with none set needs no valid record (0027 "MaybeReorderThread with
     // HitObject"), so the sort is the hit's own (implementation-defined); the hint is ours, the unseen route's branch.
@@ -930,7 +1007,7 @@ float3 PathRadiance(float3 origin, float3 direction, float range, float3 sky_cal
 #endif
     if (!unseen) {
       unseen = true;
-#if defined(REFLECT_ONE_SAMPLE)
+#if defined(UNSEEN_IN_GROUP)
       const UnseenSurface first_unseen = {position, normal, throughput, radiance};
       unseen_surfaces[unseen_slot] = first_unseen;
 #else
@@ -953,9 +1030,15 @@ float3 PathRadiance(float3 origin, float3 direction, float range, float3 sky_cal
                                 Random(uint4(seed, frame, DIM_PATH_DIRECTION + path * 32u + vertex * 2u + 1u)));
   }
   // The first unseen surface's light feeds the cache once the sun's light is known (the game's, or learned).
-#if defined(REFLECT_ONE_SAMPLE)
-  if (unseen && shade.w > 0.f) {
+#if defined(UNSEEN_IN_GROUP)
+  if (PROBE_ADDS() && unseen && shade.w > 0.f) {
+    // MUTANT_D2_SLOT (tests only, D-2's D2-C: must change the picture): the next thread's slot, in the one-ray-a-texel
+    // builds only (P1's; the reflections' group array predates D-2).
+#if defined(MUTANT_D2_SLOT) && defined(PATH_ONE_COMPUTE)
+    const UnseenSurface unseen_surface = unseen_surfaces[(unseen_slot + 1u) & 63u];
+#else
     const UnseenSurface unseen_surface = unseen_surfaces[unseen_slot];
+#endif
     if (all(unseen_surface.throughput > 1.0000807e-3f)) {
       CacheAdd(unseen_surface.position, unseen_surface.normal, (radiance - unseen_surface.radiance_before) / unseen_surface.throughput);
     }
@@ -1301,7 +1384,7 @@ void PathTraceTexel(uint2 id) {
   if (id.x >= bounce_width || id.y >= bounce_height) return;
   float3 normal;
   float3 origin;
-  const float4 position = TexelSurface(id, normal, origin);
+  float4 position = TexelSurface(id, normal, origin);
   const bool reuse = (path_flags & PATH_REUSE) != 0u;
   if (reuse) {
     THIS_SURFACE_ORIGIN[id] = float4(origin, position.w);
@@ -1321,7 +1404,8 @@ void PathTraceTexel(uint2 id) {
   }
 #if defined(PATH_ONE_SAMPLE)
   // Its build for a request of one ray a texel (rt_path_one): the loop's sums and the reservoir are not kept across the
-  // path (128 registers a thread at 4K, 29% occupancy).
+  // path (then 128 registers a thread at 4K, 29% occupancy; 96 and ~1 GB of spills a frame by 11-30: D-2's
+  // UNSEEN_IN_GROUP and TEXEL_READ_AGAIN).
   const uint samples = 1u;
 #else
   const uint samples = max(path_samples, 1u);
@@ -1340,8 +1424,8 @@ void PathTraceTexel(uint2 id) {
   // denoisers R25 / R26); unmeasured for these rays (X20's IGN table; G6's numbers to ATN). SKY_TURN_WHITE (a lab
   // arm, never build.ps1's; G6's numbers in motion): under Ray Reconstruction white noise instead, DIM_BAND_JITTER's
   // free index 1. dev: the paths' constants carry no RECONSTRUCTED bit (rt_d3d12.hpp's settings word for them:
-  // TRACE_NRD_BOUNCE | RT_MICROMAPS), so PATH_PERMUTE stands for it (rt_d3d12.hpp:4232, RT_PATH_RECONSTRUCTED with
-  // ReSTIR GI, ATN's paths): without ReSTIR GI the arm is today's turn.
+  // TRACE_NRD_BOUNCE | RT_MICROMAPS), so PATH_PERMUTE stands for it (rt_d3d12.hpp's RT_PATH_RECONSTRUCTED ->
+  // PATH_PERMUTE with ReSTIR GI, ATN's paths): without ReSTIR GI the arm is today's turn.
 #if defined(SKY_TURN_WHITE)
   const float turn = ((path_flags & PATH_PERMUTE) != 0u) ? Random(uint4(id, frame, DIM_BAND_JITTER + 1u))
                                                          : InterleavedGradientNoise(float2(id));
@@ -1352,6 +1436,28 @@ void PathTraceTexel(uint2 id) {
   float3 sky = 0.f;
   float3 arriving = 0.f;
   float hit_sum = 0.f;
+#if defined(TEXEL_READ_AGAIN)
+  // D-2 P2: the one ray's values the reuse merges after the path (samples is 1: copies, no new live state).
+  float3 ray_direction;
+  float ray_distance;
+  float3 ray_normal;
+  float3 ray_light;
+#endif
+  // REBLUR's hit distance, a ray's part (D-25 G2b, a bug fix): each ray clamped at REBLUR's normalization f, a miss
+  // (1e30) counts as f, open [OFFICIAL: NRD README.md:333-344 and NRD-Sample TraceOpaque.cs.hlsl:732-758, :778: each
+  // path's hitT normalized, then averaged; NRD.hlsli:55-58: "normalized hit distance is AO", an open ray is 1;
+  // NRD-Sample Shared.hlsli:144, a miss's INF saturated to 1]. [OURS: clamped in metres at f and the mean stored, not
+  // the normalized mean: nrd_hit_distance stays metres (R16F) for NRD_HIT_TRACE and the front's one normalization,
+  // equal to NRD's order in real arithmetic, up to R16F's rounding; under Path-Traced AO a ray past the AO range is a
+  // miss, its radiance the sky (ATN 10-30), where NRD-Sample traces to INF.] f at the texel's surface (TexelSurface's
+  // centre pixel, the bounce front's) after the ray, so nothing new is live across its trace; with TEXEL_READ_AGAIN
+  // (one ray, D-2) after the path, from the re-read surface. CONTROL_NRD_RANGE_HIT: today's (a miss counts the range;
+  // hits past f kept).
+#if defined(CONTROL_NRD_RANGE_HIT)
+#define REBLUR_PATH_HIT(distance) min(distance, first_range)
+#else
+#define REBLUR_PATH_HIT(distance) min(distance, ReblurHitNormalization(position.xyz, view_projection[3]))
+#endif
   [loop]
   for (uint path = 0u; path < samples; ++path) {
     const float3 direction = CosineDirection(normal,
@@ -1361,11 +1467,20 @@ void PathTraceTexel(uint2 id) {
                                                        : Random(uint4(id, frame, DIM_FIRST_DIRECTION + path * 2u + 1u)));
     float first_distance;
     float3 first_normal;
-    const float3 sample_light = PathRadiance(origin, direction, first_range, sky_calibration, id, path, true, first_distance, first_normal)
+    const float3 sample_light = PathRadiance(origin, direction, first_range, sky_calibration, id, path, true,
+                                             first_distance, first_normal)
                                 * ContactShade(first_distance);
     arriving += sample_light;
-    hit_sum += min(first_distance, first_range);
+#if !defined(TEXEL_READ_AGAIN)
+    hit_sum += REBLUR_PATH_HIT(first_distance);
+#endif
     if (first_distance >= 1e29f) sky += sample_light;
+#if defined(TEXEL_READ_AGAIN)
+    ray_direction = direction;
+    ray_distance = first_distance;
+    ray_normal = first_normal;
+    ray_light = sample_light;
+#else
     // Cosine-weighted rays: the target over their density is pi times the light's luminance.
     Reservoir candidate;
     candidate.hit = origin + direction * min(first_distance, first_range);
@@ -1375,7 +1490,22 @@ void PathTraceTexel(uint2 id) {
     candidate.weight = 0.f;
     Merge(reservoir, candidate, (first_distance < 1e29f || sky_samples) ? 3.14159265f * Luminance(sample_light) : 0.f,
           Random(uint4(id, frame, DIM_FIRST_MERGE + path * 2u)));
+#endif
   }
+#if defined(TEXEL_READ_AGAIN)
+  // D-2 P2: the texel's surface read again after its path, not held across its rays: `positions` is this dispatch's
+  // SRV (the same texel, the same bits). The whole texel, not .xyz into the held vector: that kept the first load's
+  // four lanes live across the path (D2-H, dxil_live.py peak 94); .w is not read after the path.
+  // MUTANT_D2_POSITION (tests only, D2-C: must change the picture where the !reuse branch runs): one pixel over.
+#if defined(MUTANT_D2_POSITION)
+  position = positions[min(min(id * bounce_scale + bounce_scale / 2u, uint2(width, height) - 1u) + uint2(1, 0),
+                           uint2(width, height) - 1u)];
+#else
+  position = positions[min(id * bounce_scale + bounce_scale / 2u, uint2(width, height) - 1u)];
+#endif
+  hit_sum = REBLUR_PATH_HIT(ray_distance);
+#endif
+#undef REBLUR_PATH_HIT
   if (sky_kept) own_sky[sky_set][id] = float4(sky / samples, 1.f);
   // REBLUR's hit distance: this texel's own rays' mean, with ReSTIR GI too (X23), not the reservoir's chosen sample's (a
   // pick by the target, which src: NRD.hlsli:521 says "cannot be simply passed"). CONTROL_NRD_CHOSEN_HIT: today's (the
@@ -1393,6 +1523,29 @@ void PathTraceTexel(uint2 id) {
 #endif
     return;
   }
+#if defined(TEXEL_READ_AGAIN)
+  // D-2 P2: the rays' origin and the normal as this thread wrote them before the path (THIS_SURFACE_ORIGIN, u86 / u87
+  // or the controls' u58, and surface_normal, u59: all R32G32B32A32_FLOAT, the same bits). A thread's own UAV write
+  // read back needs no barrier [OFFICIAL: D3D11.3 Functional Spec 7.14.4: the first cache level is per thread group;
+  // only another group's writes need globallycoherent]; the path's sample merges here, after them (the reservoir is
+  // read only in this branch; Merge is pure, Random a hash).
+  // MUTANT_D2_ORIGIN (tests only, D2-C: must change the picture): the origin one ulp off.
+  origin = THIS_SURFACE_ORIGIN[id].xyz;
+#if defined(MUTANT_D2_ORIGIN)
+  origin.x = asfloat(asuint(origin.x) + 1u);
+#endif
+  normal = surface_normal[id].xyz;
+  // The loop's merge, written once more for the one ray [OURS: a shared function reordered the general builds'
+  // DXIL (D2-H: 48 headers), so the loop keeps today's text].
+  Reservoir candidate;
+  candidate.hit = origin + ray_direction * min(ray_distance, first_range);
+  candidate.hit_normal = ray_normal;
+  candidate.light = ray_light;
+  candidate.count = 1.f;
+  candidate.weight = 0.f;
+  Merge(reservoir, candidate, (ray_distance < 1e29f || sky_samples) ? 3.14159265f * Luminance(ray_light) : 0.f,
+        Random(uint4(id, frame, DIM_FIRST_MERGE)));
+#endif
   uint2 previous_pixel;
   if ((path_flags & PATH_REUSE_HISTORY) != 0u && SeenLastFrame(position.xyz, previous_pixel)) {
 #if defined(REUSE_HISTORY_TRACE)
@@ -2303,6 +2456,8 @@ void ReflectPixel(uint2 id) {
     // the cache as for a ray that long), the stored light where nobody knows it (off the screen: the paths' own unseen
     // route, the same in both requests). Its W stays: an unbiased contribution weight of the sample's point whatever
     // the integrand (src: Lin et al. 2022, "Generalized Resampled Importance Sampling", the reused W as 1 / p). The
+    // re-read is ours [OURS: the two requests' lights are in different domains (the prepared light vs the game's light
+    // buffer); RTXDI's GI keeps the stored radiance, GI/Reservoir.hlsli:229, for one request]. The
     // harness known answer carried the bounce's light (red vs green; HANDOFF "REFLECTION REUSE 'FROM ReSTIR GI' FIX").
     // CONTROL_REFLECT_REUSE_STORED_LIGHT: the stored light, as before.
     float3 reused_light = bounce.light;
