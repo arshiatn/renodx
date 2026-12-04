@@ -163,6 +163,10 @@ $table = [ordered]@{
   # came from noise in PS_ScreenSize (the screen size and texel size here).
   'RyseSrgb'    = @{ Folder = 'rysesonofrome'; Dump = 'dump_shader_ryse'; Shaders = '^upscale00_'; Settings = 'screen_uv=1'; Binds = 't0~srgb'
                      Registers = @{ '^upscale00_' = 'PER_BATCH[0]=3840,2160,0,0' } }
+  # Ryse's TAA (R-338): its history (t5) through an sRGB view as upscale00's t0, the screen's uv at texel centres, its
+  # PS_ScreenSize the screen (zw 0.5 / size, as post's).
+  'RyseTaa'     = @{ Folder = 'rysesonofrome'; Dump = 'dump_shader_ryse'; Shaders = '^taa00_'; Settings = 'screen_uv=1'; Binds = 't5~srgb'
+                     Registers = @{ '^taa00_' = 'PER_BATCH[6]=3840,2160,0.00013020834,0.00023148148' } }
   'RysePost'    = @{ Folder = 'rysesonofrome'; Dump = 'dump_shader_ryse'; Shaders = '^post0[013]_'; Settings = 'screen_uv=1'
                      Registers = @{ '^post0[01]_' = 'PER_BATCH[3]=3840,2160,0.00013020834,0.00023148148'
                                     '^post03_' = 'PER_BATCH[2]=3840,2160,0.00013020834,0.00023148148' } }
