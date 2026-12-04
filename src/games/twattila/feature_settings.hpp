@@ -45,6 +45,7 @@ struct SssSliders {
   float torches = 0.f;
   float torch_range = 0.f;
   float resolution = 0.f;  // Full, 3/4, 1/2, 1/4
+  float precise = 0.f;
 };
 
 struct AaSliders {
@@ -95,6 +96,7 @@ inline screen_space_shadows::Settings SssSettings(const SssSliders& sliders) {
       .lights = std::array<uint32_t, 5>{0u, 4u, 8u, 16u, 32u}[std::clamp(static_cast<int>(sliders.torches), 0, 4)],
       .light_range = sliders.torch_range,
       .resolution = std::array<float, 4>{1.f, 0.75f, 0.5f, 0.25f}[std::clamp(static_cast<int>(sliders.resolution), 0, 3)],
+      .precise = (sliders.precise != 0.f),
   };
 }
 
@@ -356,6 +358,18 @@ inline void AppendSss(std::vector<renodx::utils::settings::Setting*>* settings, 
                                         sss_toggle("ScreenSpaceShadowsMirrorEdges", &sliders->mirror_edges, "Mirror Screen Edges",
                                                    "Near the screen's edges, shadows from what lies past them are guessed from what is just\n"
                                                    "inside (the grass goes on). Off: no shadows there when they would come from off screen."),
+                                        new renodx::utils::settings::Setting{
+                                            .key = "ScreenSpaceShadowsPrecise",
+                                            .binding = &sliders->precise,
+                                            .value_type = renodx::utils::settings::SettingValueType::BOOLEAN,
+                                            .default_value = 0.f,
+                                            .label = "Precise",
+                                            .section = SSS_SECTION,
+                                            .tooltip = "Matches the GPU's rounding more closely. A little slower.",
+                                            .labels = {"Off", "On"},
+                                            .is_enabled = sss_enabled,
+                                            .is_visible = [] { return screen_space_shadows::PRECISE_FORMS; },
+                                        },
                                         new renodx::utils::settings::Setting{
                                             .key = "ScreenSpaceShadowsDebugView",
                                             .binding = &sliders->debug_view,

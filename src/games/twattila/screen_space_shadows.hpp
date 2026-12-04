@@ -87,7 +87,17 @@ struct Settings {
   // Resolution (Experimental): the sun's march over this share of the render pixels across and down (1 Full; 0.75, 0.5,
   // 0.25: a centre pick of them, brought up to the render pixels after). The torches' march stays at Full.
   float resolution = 1.f;
+  // Precise Shadows (R-621): Bend's march with its positions `precise` (the *_precise forms: the GPU's rounding by the
+  // spec's rule; +0.23 ms on average at 4K, kab2_1204). Off: the same march as before R-621 (ATN 12-04: the default).
+  bool precise = false;
 };
+
+// Precise Shadows' row is shown where the host embeds the *_precise forms (Attila's; the other hosts: off, until ported).
+#if __has_include(<embed/sss_bend_precise.h>)
+constexpr bool PRECISE_FORMS = true;
+#else
+constexpr bool PRECISE_FORMS = false;
+#endif
 
 // A vertex shader whose main-view G-buffer draws are banners, flags, tents or sails (InstallThin; `row`: only while it is on).
 struct ThinShader {
@@ -767,6 +777,10 @@ struct DeviceObjects {
   std::array<ComPtr<ID3D11ComputeShader>, 4> bend_extended_steps;
   std::array<ComPtr<ID3D11ComputeShader>, 4> bend_extended_short;
   std::array<ComPtr<ID3D11ComputeShader>, 4> bend_extended_steps_short;
+  // Precise Shadows' forms (Settings::precise) by tier: bend, bend_steps, bend_short, bend_steps_short; the extended
+  // arrays' in that order.
+  std::array<ComPtr<ID3D11ComputeShader>, 4> precise_plain;
+  std::array<std::array<ComPtr<ID3D11ComputeShader>, 4>, 4> precise_extended;
   ComPtr<ID3D11ComputeShader> soft;
   ComPtr<ID3D11PixelShader> thin_pixel_shader;
   ComPtr<ID3D11Buffer> extended_settings;
@@ -876,6 +890,11 @@ inline ID3D11ComputeShader* BendShader(const DeviceObjects& objects, bool extend
     }
     const uint32_t last_base = ((((WAVE_SIZE - 1) * grid_v) + (grid_u / 2)) / grid_u) + grid_p;
     short_tier = last_base + ((count - 1) * grid_p) + 4 <= SHORT_SLOTS;
+  }
+  if (runtime.settings.precise) {
+    const size_t tier = (short_tier ? 2 : 0) + (steps ? 1 : 0);
+    if (extended) return objects.precise_extended[tier][variant].Get();
+    return objects.precise_plain[tier].Get();
   }
   if (extended) {
     const auto& extended_tier = (short_tier ? (steps ? objects.bend_extended_steps_short : objects.bend_extended_short)
@@ -990,6 +1009,31 @@ inline bool Prepare(ID3D11Device* device, UINT width, UINT height) {
     objects.bend_steps_short = objects.bend_steps;
     objects.bend_extended_short = objects.bend_extended;
     objects.bend_extended_steps_short = objects.bend_extended_steps;
+#endif
+#if __has_include(<embed/sss_bend_precise.h>)
+    made = made && compute(__sss_bend_precise, &objects.precise_plain[0]) && compute(__sss_bend_steps_precise, &objects.precise_plain[1])
+           && compute(__sss_bend_short_precise, &objects.precise_plain[2])
+           && compute(__sss_bend_steps_short_precise, &objects.precise_plain[3])
+           && compute(__sss_bend_extended_precise, &objects.precise_extended[0][0])
+           && compute(__sss_bend_extended_auto_precise, &objects.precise_extended[0][1])
+           && compute(__sss_bend_extended_find_precise, &objects.precise_extended[0][2])
+           && compute(__sss_bend_extended_auto_find_precise, &objects.precise_extended[0][3])
+           && compute(__sss_bend_extended_steps_precise, &objects.precise_extended[1][0])
+           && compute(__sss_bend_extended_auto_steps_precise, &objects.precise_extended[1][1])
+           && compute(__sss_bend_extended_find_steps_precise, &objects.precise_extended[1][2])
+           && compute(__sss_bend_extended_auto_find_steps_precise, &objects.precise_extended[1][3])
+           && compute(__sss_bend_extended_short_precise, &objects.precise_extended[2][0])
+           && compute(__sss_bend_extended_auto_short_precise, &objects.precise_extended[2][1])
+           && compute(__sss_bend_extended_find_short_precise, &objects.precise_extended[2][2])
+           && compute(__sss_bend_extended_auto_find_short_precise, &objects.precise_extended[2][3])
+           && compute(__sss_bend_extended_steps_short_precise, &objects.precise_extended[3][0])
+           && compute(__sss_bend_extended_auto_steps_short_precise, &objects.precise_extended[3][1])
+           && compute(__sss_bend_extended_find_steps_short_precise, &objects.precise_extended[3][2])
+           && compute(__sss_bend_extended_auto_find_steps_short_precise, &objects.precise_extended[3][3]);
+#else
+    // A host without the *_precise forms (its row hidden): the default ones.
+    objects.precise_plain = {objects.bend, objects.bend_steps, objects.bend_short, objects.bend_steps_short};
+    objects.precise_extended = {objects.bend_extended, objects.bend_extended_steps, objects.bend_extended_short, objects.bend_extended_steps_short};
 #endif
     // sss_bend's b3: which of the list's dispatches it is.
     for (UINT index = 0; made && index < DISPATCH_COUNT; ++index) {

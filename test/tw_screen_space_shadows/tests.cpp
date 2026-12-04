@@ -67,7 +67,7 @@
 //     one dispatch but within 137 px of the light's point, no holes against Bend's every-writer build, the outputs the
 //     same in 8 runs; CONTROLS (must fail): every writer's build, two mutants (TestOneWriter). The pinned comparisons of
 //     cases 1-15 hold the old shaders' race where Bend's waves wrote a pixel twice (case 14: BEND_SSS_ALL_WRITES's
-//     writes builds); run.ps1's byte checks take BEND_SSS_ALL_WRITES + BEND_SSS_TEST_IMPRECISE (Bend's bytes).
+//     writes builds); run.ps1's byte checks take BEND_SSS_ALL_WRITES (Bend's bytes). Both forms: the default and Precise.
 // --time: on the hardware GPU at 3840 x 2160, each row's GPU time (median of 30 frames; Resolution 3/4, 1/2 and 1/4 of
 // rows off, Coloured Shadows and Softer too), sss_bend at 100% to 33% render scale (O-SS5's A' against C, gate G1),
 // torches near and far, the CPU time of a later light draw, and a battle's light draws with today's sss_lights and
@@ -77,7 +77,8 @@
 // pixel twice a frame). --block-skip: case 14 alone on WARP. --block-skip-gpu: the block skip's times on the hardware GPU at 3840 x 2160 (this
 // tree's Bend passes with both skips compiled out, R-620's round in, against them as shipped; case 14's 480 x 270 frames
 // stay on WARP: GPU tests run at 4K); --block-skip-time-warp: those rows' code on WARP at 480 x 270 (a smoke run).
-// --owner-gpu: R-621's speed gate on the hardware GPU at 3840 x 2160 (TimeOwner).
+// --owner-gpu: R-621's speed gate on the hardware GPU at 3840 x 2160 (TimeOwner). --block-skip-4k: case 14's 4K forms
+// alone (Attila's and Shogun 2's).
 #include <windows.h>
 #include <d3d11.h>
 #include <d3dcompiler.h>
@@ -103,6 +104,7 @@
 #include <ranges>
 #include <span>
 #include <string>
+#include <tuple>
 #include <type_traits>
 #include <utility>
 #include <vector>
@@ -2113,20 +2115,37 @@ static SkipCounts CountSkips(const CounterBuffer& counters, Work work) {
 // The writes builds' sums (BEND_SSS_TEST_WRITES: each pixel's count of writes, the shadow terms' sum, least and most bits,
 // the hits and the banner samples WriteExtended reads, the same in any order; the sun's march's and the light mode's
 // apart) of `ours` against `theirs` over `frames` frames of the same march: every word the same (`same` false: some
-// differ). Each pixel flagged where the sun's march wrote it more than once a frame.
+// differ). `terms_exact` false (a hardware GPU; ATN 12-04, R-621's writes bar): the shadow terms' words (their sum,
+// least and most bits) numbers only, the driver rounds a build's term in its last bits (the writes diagnosis: counts
+// and hits equal, terms 6.1e-05 at most); the counts, hits and banner samples exact. WARP (the byte gate): every word.
+// Each pixel flagged where the sun's march wrote it more than once a frame.
 static std::vector<uint8_t> CompareWrites(const std::string& what, const std::vector<uint32_t>& ours, const std::vector<uint32_t>& theirs,
-                                          bool same = true, uint32_t frames = 1) {
+                                          bool same = true, uint32_t frames = 1, bool terms_exact = true) {
   size_t differ = 0;
+  size_t terms_differ = 0;
   std::array<size_t, 2> written = {};
   std::vector<uint8_t> twice(test_pixels);
   for (size_t slot = 0; slot < 2 * test_pixels; ++slot) {
     const size_t first = 16 + (WRITE_WORDS * slot);
-    differ += std::equal(ours.begin() + first, ours.begin() + first + WRITE_WORDS, theirs.begin() + first) ? 0 : 1;
+    bool exact_same = true;
+    bool terms_same = true;
+    for (size_t word = 0; word < WRITE_WORDS; ++word) {
+      const bool equal = ours[first + word] == theirs[first + word];
+      if (word == 1 || word >= 4) {
+        terms_same = terms_same && equal;
+      } else {
+        exact_same = exact_same && equal;
+      }
+    }
+    differ += (exact_same && (terms_same || !terms_exact)) ? 0 : 1;
+    terms_differ += terms_same ? 0 : 1;
     written[slot / test_pixels] += ours[first];
     if (slot < test_pixels) twice[slot] = (ours[first] > frames) ? 1 : 0;
   }
-  std::printf("   %s: %zu writes (and %zu of the light mode), %td pixels written more than once a frame, %zu pixels' sums differ\n", what.c_str(),
-              written[0], written[1], std::ranges::count(twice, 1), differ);
+  std::printf("   %s: %zu writes (and %zu of the light mode), %td pixels written more than once a frame, %zu pixels' sums differ%s; "
+              "the terms' words in %zu\n",
+              what.c_str(), written[0], written[1], std::ranges::count(twice, 1), differ, terms_exact ? "" : " (counts, hits, banner samples)",
+              terms_differ);
   CHECK(written[0] > 0);
   CHECK(same == (differ == 0));
   return twice;
@@ -2451,8 +2470,8 @@ static void TestBlockSkip(const std::string& before_folder, D3D_DRIVER_TYPE driv
       continue;
     }
     const std::vector<uint32_t> reference = writes(skip_case, written_before);
-    const auto twice = CompareWrites(skip_case.name + ", writes " + against, writes(skip_case, written), reference, true, frames);
-    CompareWrites(skip_case.name + ", writes (BlockSkipQuads) " + against, writes(skip_case, written_shipped), reference, true, frames);
+    const auto twice = CompareWrites(skip_case.name + ", writes " + against, writes(skip_case, written), reference, true, frames, driver == D3D_DRIVER_TYPE_WARP);
+    CompareWrites(skip_case.name + ", writes (BlockSkipQuads) " + against, writes(skip_case, written_shipped), reference, true, frames, driver == D3D_DRIVER_TYPE_WARP);
     CompareSkipCase(skip_case, fresh, old, against.c_str(), true, warp ? WrittenTwice(writes(skip_case, written_all), frames) : twice);
     const SkipCounts counts = CountSkips(counters, [&] { RunSkipCase(skip_case, counted); });
     PrintCounts(skip_case.name, counts);
@@ -2630,8 +2649,8 @@ static void TestBlockSkipShogun2(const std::string& before_folder, D3D_DRIVER_TY
         };
       };
       const std::vector<uint32_t> reference = TestWords(counters, bound(written_before.Get()));
-      const auto owned_twice = CompareWrites(name + ", writes " + against, TestWords(counters, bound(written.Get())), reference);
-      CompareWrites(name + ", writes (BlockSkipQuads) " + against, TestWords(counters, bound(written_shipped.Get())), reference);
+      const auto owned_twice = CompareWrites(name + ", writes " + against, TestWords(counters, bound(written.Get())), reference, true, 1, driver == D3D_DRIVER_TYPE_WARP);
+      CompareWrites(name + ", writes (BlockSkipQuads) " + against, TestWords(counters, bound(written_shipped.Get())), reference, true, 1, driver == D3D_DRIVER_TYPE_WARP);
       const auto twice = warp ? WrittenTwice(TestWords(counters, bound(written_all.Get()))) : owned_twice;
       CompareRuns((name + ", mask " + against).c_str(), masks[0], masks[1], true, uint8_t{127}, 100, twice);
       if (pass.distance) {
@@ -2951,36 +2970,50 @@ static void TestResolution(const std::string& before_folder) {
 // varying between runs; mutant A (BEND_SSS_OWNER_MUTANT 1: yield two waves back) > 1000 such pixels; mutant B (2: also
 // yield to the in-block successor, a 2-cycle) holes. (d) D8-G5, case 13's rule at 4K: where the pick is the 512 tier, the
 // owned outputs those of the 1920 tier forced outside (a)'s rest (CONTROL, sun in view: every writer's apart; and some
-// config on the 512 tier). `precise`'s side effect (every writer's build against its imprecise form, Bend's bytes before
-// R-621), kab2's SHOULD-2 bar, numbers for ATN where missed: race-free occlusion at most a code apart, in no more pixels
-// than every writer varies in. MUST-2's candidate (owni_ / dwi_: the owned yield without `precise`): numbers against
-// (a)-(c).
+// config on the 512 tier). (a)-(d) for both forms players choose: the default and Precise (every writer's build of the
+// same precision). `precise`'s side effect (Precise's every writer against Bend's bytes), kab2's SHOULD-2 bar, numbers
+// for ATN where missed: race-free occlusion at most a code apart, in no more pixels than every writer varies in.
 static void TestOneWriter(const std::string& before_folder) {
   std::printf("16. one writer a pixel (R-621) on the hardware GPU at 3840 x 2160\n");
   REQUIRE(sizeof(void*) == 8);  // the writes maps (133 MB a run) and RUNS 4K outputs a side: amd64
   MakeDevice(false);
   const auto folder = std::filesystem::path(before_folder).parent_path() / "r621_cso";
   const auto load = [&](const std::string& prefix) { return LoadBendForms(before_folder, prefix); };
-  // own_: this tree's as the module embeds them (checked).
-  const std::array<std::pair<std::span<const uint8_t>, const char*>, 12> EMBEDDED = {{
-      {__sss_bend, "sss_bend"}, {__sss_bend_short, "sss_bend_short"}, {__sss_bend_steps, "sss_bend_steps"},
-      {__sss_bend_steps_short, "sss_bend_steps_short"}, {__sss_bend_extended, "sss_bend_extended"},
-      {__sss_bend_extended_short, "sss_bend_extended_short"}, {__sss_bend_extended_steps, "sss_bend_extended_steps"},
-      {__sss_bend_extended_steps_short, "sss_bend_extended_steps_short"}, {__sss_bend_extended_find, "sss_bend_extended_find"},
-      {__sss_bend_extended_find_short, "sss_bend_extended_find_short"}, {__sss_bend_extended_find_steps, "sss_bend_extended_find_steps"},
-      {__sss_bend_extended_find_steps_short, "sss_bend_extended_find_steps_short"}}};
+  // own_ / prc_: this tree's as the module embeds them, the default and Precise's (checked).
+  const std::array<std::tuple<std::span<const uint8_t>, std::span<const uint8_t>, const char*>, 12> EMBEDDED = {{
+      {__sss_bend, __sss_bend_precise, "sss_bend"},
+      {__sss_bend_short, __sss_bend_short_precise, "sss_bend_short"},
+      {__sss_bend_steps, __sss_bend_steps_precise, "sss_bend_steps"},
+      {__sss_bend_steps_short, __sss_bend_steps_short_precise, "sss_bend_steps_short"},
+      {__sss_bend_extended, __sss_bend_extended_precise, "sss_bend_extended"},
+      {__sss_bend_extended_short, __sss_bend_extended_short_precise, "sss_bend_extended_short"},
+      {__sss_bend_extended_steps, __sss_bend_extended_steps_precise, "sss_bend_extended_steps"},
+      {__sss_bend_extended_steps_short, __sss_bend_extended_steps_short_precise, "sss_bend_extended_steps_short"},
+      {__sss_bend_extended_find, __sss_bend_extended_find_precise, "sss_bend_extended_find"},
+      {__sss_bend_extended_find_short, __sss_bend_extended_find_short_precise, "sss_bend_extended_find_short"},
+      {__sss_bend_extended_find_steps, __sss_bend_extended_find_steps_precise, "sss_bend_extended_find_steps"},
+      {__sss_bend_extended_find_steps_short, __sss_bend_extended_find_steps_short_precise, "sss_bend_extended_find_steps_short"}}};
   const bool embeds = std::ranges::all_of(EMBEDDED, [&](const auto& embedded) {
-    return std::ranges::equal(embedded.first, ReadFile((folder / (std::string("own_") + embedded.second + ".cso")).string()));
+    const auto& [plain, precise, name] = embedded;
+    return std::ranges::equal(plain, ReadFile((folder / (std::string("own_") + name + ".cso")).string()))
+           && std::ranges::equal(precise, ReadFile((folder / (std::string("prc_") + name + ".cso")).string()));
   });
-  std::printf("   the module's embedded Bend forms this tree's (own_): %s\n", embeds ? "yes" : "NO (rebuild twattila-shaders)");
+  std::printf("   the module's embedded Bend forms this tree's (own_, prc_): %s\n", embeds ? "yes" : "NO (rebuild twattila-shaders)");
   CHECK(embeds);
-  const BendForms owned = load("own_");
-  const BendForms every_writer = load("all_");
-  const BendForms imprecise = load("imp_");
-  const BendForms owned_counted = load("dw_");
-  const BendForms every_writer_counted = load("dwall_");
-  const BendForms candidate = load("owni_");
-  const BendForms candidate_counted = load("dwi_");
+  // The two forms players choose (Precise off, the default; on): each owned build, its dispatch-writes build, and every
+  // writer's (Bend's writes) the same way.
+  struct Shipped {
+    const char* name;
+    bool precise;
+    BendForms owned;
+    BendForms counted;
+    BendForms every_writer;
+    BendForms every_writer_counted;
+  };
+  const std::array<Shipped, 2> SHIPPED = {{
+      {.name = "default", .precise = false, .owned = load("own_"), .counted = load("dw_"), .every_writer = load("all_"), .every_writer_counted = load("dwall_")},
+      {.name = "Precise", .precise = true, .owned = load("prc_"), .counted = load("dwp_"), .every_writer = load("allp_"), .every_writer_counted = load("dwallp_")},
+  }};
   const BendForms mutant_a = load("dwma_");
   const BendForms mutant_b = load("dwmb_");
 
@@ -3083,7 +3116,6 @@ static void TestOneWriter(const std::string& before_folder) {
     return forced;
   };
   size_t most_rest = 0;
-  size_t candidate_bad = 0;
   size_t precise_misses = 0;
   int short_picks = 0;
   for (const Share& share : SHARES) {
@@ -3098,107 +3130,95 @@ static void TestOneWriter(const std::string& before_folder) {
           settings.thin_light = form.thin ? 0.35f : 0.f;
           settings.sun_disk = form.sun_disk;
           settings.coloured = form.coloured;
-          const Writers owned_writers = count_writers(frame, share, settings, form.thin, owned_counted);
-          const auto parameters = ReadBuffer<float>(objects.parameters.Get());
-          const int light_x = static_cast<int>(std::floor(parameters[0]));
-          const int light_y = static_cast<int>(std::floor(parameters[1]));
-          const auto beyond_reach = [&](size_t pixel) {
-            const int x = static_cast<int>(pixel % WIDTH);
-            const int y = static_cast<int>(pixel / WIDTH);
-            return std::max(std::abs(x - light_x), std::abs(y - light_y)) > REACH;
-          };
-          const Writers all_writers = count_writers(frame, share, settings, form.thin, every_writer_counted);
-          size_t owned_far = 0;
-          size_t owned_rest = 0;
-          size_t all_far = 0;
-          size_t holes = 0;
-          size_t extra = 0;
-          std::vector<uint8_t> rest(PIXELS);
-          for (size_t pixel = 0; pixel < PIXELS; ++pixel) {
-            const bool twice = owned_writers.most[pixel] > 1;
-            rest[pixel] = twice ? 1 : 0;
-            owned_far += (twice && beyond_reach(pixel)) ? 1 : 0;
-            owned_rest += (twice && !beyond_reach(pixel)) ? 1 : 0;
-            all_far += (all_writers.most[pixel] > 1 && beyond_reach(pixel)) ? 1 : 0;
-            holes += (all_writers.total[pixel] > 0 && owned_writers.total[pixel] == 0) ? 1 : 0;
-            extra += (all_writers.total[pixel] == 0 && owned_writers.total[pixel] > 0) ? 1 : 0;
+          for (const Shipped& shipped : SHIPPED) {
+            const Writers owned_writers = count_writers(frame, share, settings, form.thin, shipped.counted);
+            const auto parameters = ReadBuffer<float>(objects.parameters.Get());
+            const int light_x = static_cast<int>(std::floor(parameters[0]));
+            const int light_y = static_cast<int>(std::floor(parameters[1]));
+            const auto beyond_reach = [&](size_t pixel) {
+              const int x = static_cast<int>(pixel % WIDTH);
+              const int y = static_cast<int>(pixel / WIDTH);
+              return std::max(std::abs(x - light_x), std::abs(y - light_y)) > REACH;
+            };
+            const Writers all_writers = count_writers(frame, share, settings, form.thin, shipped.every_writer_counted);
+            size_t owned_far = 0;
+            size_t owned_rest = 0;
+            size_t all_far = 0;
+            size_t holes = 0;
+            size_t extra = 0;
+            std::vector<uint8_t> rest(PIXELS);
+            for (size_t pixel = 0; pixel < PIXELS; ++pixel) {
+              const bool twice = owned_writers.most[pixel] > 1;
+              rest[pixel] = twice ? 1 : 0;
+              owned_far += (twice && beyond_reach(pixel)) ? 1 : 0;
+              owned_rest += (twice && !beyond_reach(pixel)) ? 1 : 0;
+              all_far += (all_writers.most[pixel] > 1 && beyond_reach(pixel)) ? 1 : 0;
+              holes += (all_writers.total[pixel] > 0 && owned_writers.total[pixel] == 0) ? 1 : 0;
+              extra += (all_writers.total[pixel] == 0 && owned_writers.total[pixel] > 0) ? 1 : 0;
+            }
+            const auto [owned_first, owned_varied] = repeat(frame, share, settings, form.thin, shipped.owned);
+            const auto [all_first, all_varied] = repeat(frame, share, settings, form.thin, shipped.every_writer);
+            size_t owned_varying = 0;
+            for (size_t pixel = 0; pixel < PIXELS; ++pixel) owned_varying += (owned_varied[pixel] != 0 && rest[pixel] == 0) ? 1 : 0;
+            const auto all_varying = static_cast<size_t>(std::ranges::count(all_varied, uint8_t{1}));
+            control_varying += all_varying;
+            const auto race_free = [&](size_t pixel) { return all_writers.most[pixel] <= 1 && all_varied[pixel] == 0; };
+            const size_t picture_apart = apart(owned_first, all_first, race_free);
+            // SHOULD-2's bar on Precise (kab2_1204, D-8's FLIP bar in a cheaper form): against Bend's bytes (every writer without
+            // `precise`), no race-free occlusion more than a code apart, and no more pixels apart than every writer's own
+            // run-to-run varying; else numbers for ATN.
+            size_t precise_apart = 0;
+            int precise_most = 0;
+            if (shipped.precise) {
+              const SkipOutputs bend_outputs = run(frame, share, settings, form.thin, SHIPPED[0].every_writer);
+              precise_apart = apart(all_first, bend_outputs, race_free);
+              for (size_t pixel = 0; pixel < PIXELS; ++pixel) {
+                if (race_free(pixel)) precise_most = std::max(precise_most, std::abs(int{all_first.occlusion[pixel]} - int{bend_outputs.occlusion[pixel]}));
+              }
+            }
+            const bool precise_bar = precise_most <= 1 && precise_apart <= all_varying;
+            precise_misses += precise_bar ? 0 : 1;
+            // D8-G5 (case 13's rule at 4K): the pick's tier against the 1920 tier forced, outside the owned rest.
+            const bool extended = form.thin || form.sun_disk > 0.f;
+            const size_t variant = (form.sun_disk > 0.f) ? 2 : 0;
+            const ID3D11ComputeShader* picked = sss::internal::BendShader(objects, extended, variant);
+            const bool short_pick = picked == (extended ? objects.bend_extended_short[variant] : objects.bend_short).Get()
+                                    || picked == (extended ? objects.bend_extended_steps_short[variant] : objects.bend_steps_short).Get();
+            const size_t tiers_apart = apart(owned_first, run(frame, share, settings, form.thin, long_tier(shipped.owned)), [&](size_t pixel) { return rest[pixel] == 0; });
+            short_picks += short_pick ? 1 : 0;
+            std::printf("   %s, %ux%u, %s, %s, Length %d: light (%d, %d); one dispatch twice: owned %zu far + %zu within %d px (all writers' %zu far); "
+                        "holes %zu, extra %zu; varying in %d runs: owned %zu outside the rest (every writer %zu); race-free pixels apart: owned vs "
+                        "every writer %zu, precise vs Bend's bytes %zu (most %d codes: SHOULD-2 bar %s); %s tier vs the 1920 tier forced %zu apart "
+                        "outside the rest\n",
+                        shipped.name, share.width, share.height, scene.name, form.name, static_cast<int>(samples), light_x, light_y, owned_far, owned_rest,
+                        REACH, all_far, holes, extra, RUNS, owned_varying, all_varying, picture_apart, precise_apart, precise_most,
+                        precise_bar ? "met" : "MISSED", short_pick ? "512" : "1920", tiers_apart);
+            CHECK(!short_pick || tiers_apart == 0);
+            CHECK(owned_far == 0 && owned_rest <= 130);
+            CHECK(holes == 0 && extra == 0);
+            CHECK(owned_varying == 0);
+            CHECK(picture_apart == 0);
+            most_rest = std::max(most_rest, owned_rest);
+            if (scene.in_view) CHECK(all_far > 1000);  // CONTROL
+            if (shipped.precise || form.thin || samples != 240.f) continue;
+            // CONTROLS: the mutants on the plain form.
+            const Writers a_writers = count_writers(frame, share, settings, false, mutant_a);
+            const Writers b_writers = count_writers(frame, share, settings, false, mutant_b);
+            size_t a_far = 0;
+            size_t b_holes = 0;
+            for (size_t pixel = 0; pixel < PIXELS; ++pixel) {
+              a_far += (a_writers.most[pixel] > 1 && beyond_reach(pixel)) ? 1 : 0;
+              b_holes += (all_writers.total[pixel] > 0 && b_writers.total[pixel] == 0) ? 1 : 0;
+            }
+            const size_t all_tiers_apart = apart(all_first, run(frame, share, settings, false, long_tier(shipped.every_writer)), [](size_t) { return true; });
+            std::printf("   %ux%u, %s, CONTROLS: mutant A one dispatch twice %zu far, mutant B holes %zu; every writer's tier vs the 1920 tier "
+                        "forced %zu apart\n",
+                        share.width, share.height, scene.name, a_far, b_holes, all_tiers_apart);
+            if (scene.in_view) CHECK(a_far > 1000 && b_holes > 0 && all_tiers_apart > 0);
           }
-          const auto [owned_first, owned_varied] = repeat(frame, share, settings, form.thin, owned);
-          const auto [all_first, all_varied] = repeat(frame, share, settings, form.thin, every_writer);
-          size_t owned_varying = 0;
-          for (size_t pixel = 0; pixel < PIXELS; ++pixel) owned_varying += (owned_varied[pixel] != 0 && rest[pixel] == 0) ? 1 : 0;
-          const auto all_varying = static_cast<size_t>(std::ranges::count(all_varied, uint8_t{1}));
-          control_varying += all_varying;
-          const auto race_free = [&](size_t pixel) { return all_writers.most[pixel] <= 1 && all_varied[pixel] == 0; };
-          const size_t picture_apart = apart(owned_first, all_first, race_free);
-          const SkipOutputs imprecise_outputs = run(frame, share, settings, form.thin, imprecise);
-          const size_t precise_apart = apart(all_first, imprecise_outputs, race_free);
-          int precise_most = 0;
-          for (size_t pixel = 0; pixel < PIXELS; ++pixel) {
-            if (race_free(pixel)) precise_most = std::max(precise_most, std::abs(int{all_first.occlusion[pixel]} - int{imprecise_outputs.occlusion[pixel]}));
-          }
-          // SHOULD-2's bar (kab2_1204, D-8's FLIP bar in a cheaper form): no race-free occlusion more than a code apart, and
-          // no more pixels apart than every writer's own run-to-run varying; else numbers for ATN.
-          const bool precise_bar = precise_most <= 1 && precise_apart <= all_varying;
-          precise_misses += precise_bar ? 0 : 1;
-          // D8-G5 (case 13's rule at 4K): the pick's tier against the 1920 tier forced, outside the owned rest.
-          const bool extended = form.thin || form.sun_disk > 0.f;
-          const size_t variant = (form.sun_disk > 0.f) ? 2 : 0;
-          const ID3D11ComputeShader* picked = sss::internal::BendShader(objects, extended, variant);
-          const bool short_pick = picked == (extended ? objects.bend_extended_short[variant] : objects.bend_short).Get()
-                                  || picked == (extended ? objects.bend_extended_steps_short[variant] : objects.bend_steps_short).Get();
-          const size_t tiers_apart = apart(owned_first, run(frame, share, settings, form.thin, long_tier(owned)), [&](size_t pixel) { return rest[pixel] == 0; });
-          short_picks += short_pick ? 1 : 0;
-          std::printf("   %ux%u, %s, %s, Length %d: light (%d, %d); one dispatch twice: owned %zu far + %zu within %d px (all writers' %zu far); "
-                      "holes %zu, extra %zu; varying in %d runs: owned %zu outside the rest (every writer %zu); race-free pixels apart: owned vs "
-                      "every writer %zu, precise vs imprecise %zu (most %d codes: SHOULD-2 bar %s); %s tier vs the 1920 tier forced %zu apart "
-                      "outside the rest\n",
-                      share.width, share.height, scene.name, form.name, static_cast<int>(samples), light_x, light_y, owned_far, owned_rest, REACH,
-                      all_far, holes, extra, RUNS, owned_varying, all_varying, picture_apart, precise_apart, precise_most, precise_bar ? "met" : "MISSED",
-                      short_pick ? "512" : "1920", tiers_apart);
-          CHECK(!short_pick || tiers_apart == 0);
-          CHECK(owned_far == 0 && owned_rest <= 130);
-          CHECK(holes == 0 && extra == 0);
-          CHECK(owned_varying == 0);
-          CHECK(picture_apart == 0);
-          most_rest = std::max(most_rest, owned_rest);
-          // MUST-2's candidate (kab2_1204: the owned yield without `precise`, owni_ / dwi_), numbers against owned's bars.
-          const Writers candidate_writers = count_writers(frame, share, settings, form.thin, candidate_counted);
-          size_t candidate_far = 0;
-          size_t candidate_rest = 0;
-          size_t candidate_holes = 0;
-          size_t candidate_extra = 0;
-          for (size_t pixel = 0; pixel < PIXELS; ++pixel) {
-            const bool twice = candidate_writers.most[pixel] > 1;
-            candidate_far += (twice && beyond_reach(pixel)) ? 1 : 0;
-            candidate_rest += (twice && !beyond_reach(pixel)) ? 1 : 0;
-            candidate_holes += (all_writers.total[pixel] > 0 && candidate_writers.total[pixel] == 0) ? 1 : 0;
-            candidate_extra += (all_writers.total[pixel] == 0 && candidate_writers.total[pixel] > 0) ? 1 : 0;
-          }
-          const size_t candidate_apart = apart(run(frame, share, settings, form.thin, imprecise), run(frame, share, settings, form.thin, candidate), race_free);
-          std::printf("      CANDIDATE no precise: one dispatch twice %zu far + %zu within; holes %zu, extra %zu; race-free pixels apart from "
-                      "Bend's bytes (imp_) %zu\n",
-                      candidate_far, candidate_rest, candidate_holes, candidate_extra, candidate_apart);
-          candidate_bad += (candidate_far != 0 || candidate_rest > 130 || candidate_holes != 0 || candidate_extra != 0 || candidate_apart != 0) ? 1 : 0;
-          if (scene.in_view) CHECK(all_far > 1000);  // CONTROL
-          if (form.thin || samples != 240.f) continue;
-          // CONTROLS: the mutants on the plain form.
-          const Writers a_writers = count_writers(frame, share, settings, false, mutant_a);
-          const Writers b_writers = count_writers(frame, share, settings, false, mutant_b);
-          size_t a_far = 0;
-          size_t b_holes = 0;
-          for (size_t pixel = 0; pixel < PIXELS; ++pixel) {
-            a_far += (a_writers.most[pixel] > 1 && beyond_reach(pixel)) ? 1 : 0;
-            b_holes += (all_writers.total[pixel] > 0 && b_writers.total[pixel] == 0) ? 1 : 0;
-          }
-          const size_t all_tiers_apart = apart(all_first, run(frame, share, settings, false, long_tier(every_writer)), [](size_t) { return true; });
-          std::printf("   %ux%u, %s, CONTROLS: mutant A one dispatch twice %zu far, mutant B holes %zu; every writer's tier vs the 1920 tier "
-                      "forced %zu apart\n",
-                      share.width, share.height, scene.name, a_far, b_holes, all_tiers_apart);
-          if (scene.in_view) CHECK(a_far > 1000 && b_holes > 0 && all_tiers_apart > 0);
         }
       }
-      std::printf("   %ux%u, %s: every writer's outputs varying in %zu pixels over its 6 forms (CONTROL%s)\n", share.width, share.height, scene.name,
+      std::printf("   %ux%u, %s: every writer's outputs varying in %zu pixels over its 12 forms (CONTROL%s)\n", share.width, share.height, scene.name,
                   control_varying, scene.in_view ? ", must be > 0" : ": numbers");
       if (scene.in_view) CHECK(control_varying > 0);
     }
@@ -3207,9 +3227,6 @@ static void TestOneWriter(const std::string& before_folder) {
               "precise bar missed in %zu configs (numbers for ATN)\n",
               most_rest, short_picks, precise_misses);
   CHECK(short_picks > 0);
-  std::printf("   CANDIDATE no precise (numbers, not checked): %zu of the configs miss owned's bars (far 0, rest <= 130, holes 0, extra 0, "
-              "apart 0)\n",
-              candidate_bad);
   // The module's own passes back.
   runtime.objects = {};
 }
@@ -4623,19 +4640,19 @@ static void TimeBlockSkip(const std::string& before_folder, D3D_DRIVER_TYPE driv
 }
 
 // --owner-gpu (R-621's speed gate, kab2_1204 MUST-2; run.ps1 -OwnerGpu, exclusive): the module's 12 Bend forms as
-// df50b413d had them (base_: before R-621) against this tree's (own_: as shipped, `precise`) and the owned yield
-// without `precise` (owni_: BEND_SSS_TEST_IMPRECISE, the march loops df50b413d's), on the hardware GPU at 3840 x 2160,
+// df50b413d had them (base_: before R-621) against this tree's default (own_: the owned yield, the march loops
+// df50b413d's) and Precise's (prc_: BEND_SSS_PRECISE_POSITIONS), on the hardware GPU at 3840 x 2160,
 // TimeBlockSkip's way (TimeRow: the median of 30 frames, in turns). Rows: plain, the shipped default (Banners 0.35 +
 // Coloured), extended_find (Softer), the light mode with 32 torches; Length 240 (the default), 960 and 1920; 100%, 58%
 // and 50% render scale; the box scene with the sun off screen and in view (no light rows).
 static void TimeOwner(const std::string& before_folder) {
   constexpr UINT WIDTH = 3840;
   constexpr UINT HEIGHT = 2160;
-  std::printf("--owner-gpu: df50b413d's Bend forms against this tree's (precise) and the owned yield without precise at %u x %u\n", WIDTH, HEIGHT);
+  std::printf("--owner-gpu: df50b413d's Bend forms against this tree's default and Precise at %u x %u\n", WIDTH, HEIGHT);
   MakeDevice(false);
   const BendForms base = LoadBendForms(before_folder, "base_");
-  const std::array<std::pair<BendForms, const char*>, 2> trees = {{{LoadBendForms(before_folder, "own_"), "tree"},
-                                                                   {LoadBendForms(before_folder, "owni_"), "no precise"}}};
+  const std::array<std::pair<BendForms, const char*>, 2> trees = {{{LoadBendForms(before_folder, "own_"), "default"},
+                                                                   {LoadBendForms(before_folder, "prc_"), "Precise"}}};
   const std::vector<LightInstance> torches = SkipTorches();
   const auto buffer = MakeBuffer(static_cast<UINT>(torches.size() * sizeof(LightInstance)), D3D11_BIND_VERTEX_BUFFER, torches.data());
   const lights::Instances drawn = {.buffer = buffer.Get(), .first = 0, .count = static_cast<UINT>(torches.size()), .stride = sizeof(LightInstance),
@@ -4730,6 +4747,12 @@ int main(int argc, char** argv) {
   }
   if (mode == "--gpu-cases") {
     TestOneWriter(argv[1]);
+    TestBlockSkip(argv[1], D3D_DRIVER_TYPE_HARDWARE);
+    TestBlockSkipShogun2(argv[1], D3D_DRIVER_TYPE_HARDWARE);
+    std::printf(failures == 0 ? "PASS\n" : "%d FAILED\n", failures);
+    return failures == 0 ? 0 : 1;
+  }
+  if (mode == "--block-skip-4k") {
     TestBlockSkip(argv[1], D3D_DRIVER_TYPE_HARDWARE);
     TestBlockSkipShogun2(argv[1], D3D_DRIVER_TYPE_HARDWARE);
     std::printf(failures == 0 ? "PASS\n" : "%d FAILED\n", failures);

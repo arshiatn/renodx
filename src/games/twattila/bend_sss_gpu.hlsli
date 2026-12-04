@@ -299,18 +299,20 @@ struct DispatchParameters
 		return all(abs(uv - 0.5) < 0.5) ? uv * (inParameters.RenderSize / inParameters.FullSize) : uv;
 	}
 
-	// RenoDX (R-621): the position math `precise` (BEND_SSS_TEST_IMPRECISE, test only, with BEND_SSS_ALL_WRITES: Bend's
-	// bytes as before R-621). fxc's default lets the driver refactor arithmetic (fuse a mul and an add, or not: the RTX
-	// 5090 fuses fxc's mad, R-617); a precise instruction keeps the spec's order and rounding (D3D11.3 functional spec
-	// 22.3.2 REFACTORING_ALLOWED, 3.1.3), so the two copies of a position WriteScreenSpaceShadow compares (its own and
-	// its ring predecessor's) are the same bits on one device. fxc does not keep it to the position: any `precise` in the
-	// shader marks most of it precise, Bend's march loops included (their mads split into mul + add: sss_bend's loop
-	// mads 9 -> 4, extended_find's 13 -> 1; kab2_1204), even a precise copy used for the write pixel alone (D-8's P2
-	// form, tried: the same spread, a dead copy too).
-#ifdef BEND_SSS_TEST_IMPRECISE
-	#define BEND_SSS_PRECISE
-#else
+	// RenoDX (R-621): the position math `precise` in the *_precise forms (BEND_SSS_PRECISE_POSITIONS: Precise Shadows,
+	// screen_space_shadows.hpp; off by default, ATN 12-04). fxc's default lets the driver refactor arithmetic (fuse a mul
+	// and an add, or not: the RTX 5090 fuses fxc's mad, R-617); a precise instruction keeps the spec's order and rounding
+	// (D3D11.3 functional spec 22.3.2 REFACTORING_ALLOWED, 3.1.3), so the two copies of a position WriteScreenSpaceShadow
+	// compares (its own and its ring predecessor's) are the same bits on one device by rule. fxc does not keep it to the
+	// position: any `precise` in the shader marks most of it precise, Bend's march loops included (their mads split into
+	// mul + add: sss_bend's loop mads 9 -> 4, extended_find's 13 -> 1; kab2_1204: +0.23 ms on average at 4K), even a
+	// precise copy used for the write pixel alone (D-8's P2 form, tried: the same spread, a dead copy too). Without it the
+	// two copies compile alike (one function, inlined twice) and the 5090 kept one writer a pixel in every case 16 config;
+	// with BEND_SSS_ALL_WRITES these are Bend's bytes as before R-621.
+#ifdef BEND_SSS_PRECISE_POSITIONS
 	#define BEND_SSS_PRECISE precise
+#else
+	#define BEND_SSS_PRECISE
 #endif
 	// The plain march's NearLightShare (the extended forms': DispatchParameters' field): 0.5 shipped; tests set it
 	// (tw_screen_space_shadows case 17: 0, Bend's own).

@@ -7,16 +7,17 @@
 # (-Gate). Both run under an exclusive ticket of tools/tw's GPU lock (the gate id, if any, in its note; the WARP cases
 # alone take none). -GpuCases (amd64): the GPU cases alone on the hardware GPU at 4K (case 16, R-621's one writer a pixel;
 # case 14's 4K form) under a shared ticket, with case 16's builds (r621_cso). -NearLight (amd64): case 17 alone (R-689,
-# NearLightShare 0.5 against 0) the same way; -WritesDiagnosis (amd64): case 14's 4K writes per word on 4 of its cases.
-# -OwnerGpu: R-621's speed gate alone (exclusive, -Gate): df50b413d's Bend forms (base_) against this tree's (own_) and
-# the owned yield without `precise` (owni_). -Folder: a suffix for the build folder (a run beside another one's);
+# NearLightShare 0.5 against 0) the same way; -WritesDiagnosis (amd64): case 14's 4K writes per word on 4 of its cases;
+# -BlockSkip4K (amd64): case 14's 4K forms alone, the same way.
+# -OwnerGpu: R-621's speed gate alone (exclusive, -Gate): df50b413d's Bend forms (base_) against this tree's default
+# (own_) and Precise (prc_). -Folder: a suffix for the build folder (a run beside another one's);
 # -NotAfter HH:mm: no GPU start after then.
 param([ValidateSet('x86', 'amd64')][string]$Architecture = 'x86', [switch]$Time, [switch]$BlockSkipGpu, [switch]$GpuCases, [switch]$NearLight,
-      [switch]$WritesDiagnosis, [switch]$OwnerGpu, [string]$Gate = '', [string]$Folder = '', [string]$NotAfter = '')
+      [switch]$WritesDiagnosis, [switch]$BlockSkip4K, [switch]$OwnerGpu, [string]$Gate = '', [string]$Folder = '', [string]$NotAfter = '')
 $ErrorActionPreference = 'Stop'
 if (($BlockSkipGpu -or $OwnerGpu) -and $Gate -eq '') { throw '-BlockSkipGpu and -OwnerGpu time on the hardware GPU: give the gate id (-Gate)' }
-$gpuTests = $GpuCases -or $NearLight -or $WritesDiagnosis
-if ($gpuTests -and $Architecture -ne 'amd64') { throw '-GpuCases, -NearLight and -WritesDiagnosis read 4K maps: amd64' }
+$gpuTests = $GpuCases -or $NearLight -or $WritesDiagnosis -or $BlockSkip4K
+if ($gpuTests -and $Architecture -ne 'amd64') { throw '-GpuCases, -NearLight, -WritesDiagnosis and -BlockSkip4K read 4K maps: amd64' }
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $testRoot = Join-Path $repairRoot 'test\tw_screen_space_shadows'
 $testBuild = Join-Path $repairRoot "build\tw_screen_space_shadows_test_$Architecture$Folder"
@@ -97,9 +98,9 @@ $counters = @('/D', 'BEND_SSS_TEST_COUNTERS')
 # R-620's round to the mask's nearest code (bend_sss_gpu.hlsli) left out: 50ba8be34's bytes.
 $unrounded = @('/D', 'BEND_SSS_TEST_UNROUNDED')
 $noSkip = @('/D', 'BEND_SSS_TEST_NO_SKIP') + $unrounded
-# R-621's one writer a pixel (the yield) and its precise positions left out: Bend's writes as before it, the bytes the
-# checks below hold against the older commits.
-$before621 = @('/D', 'BEND_SSS_ALL_WRITES', '/D', 'BEND_SSS_TEST_IMPRECISE')
+# R-621's one writer a pixel (the yield) left out (the default forms have no `precise`): Bend's writes as before it, the
+# bytes the checks below hold against the older commits.
+$before621 = @('/D', 'BEND_SSS_ALL_WRITES')
 $writes = @('/D', 'BEND_SSS_TEST_WRITES')
 $everyRay = @('/D', 'BEND_SSS_TEST_SKIP_QUADS=0')
 $builds = @(
@@ -221,10 +222,10 @@ foreach ($control in @(@{ Shader = 'sss_bend'; Value = 1 }, @{ Shader = 'sss_ben
 }
 # R-621: the module's 12 Bend forms (sss_bend, sss_bend_extended, sss_bend_extended_find; the 1920 and 512 tiers; 100%
 # and *_steps) and Shogun 2's sss00-02 with every writer's write (all_: BEND_SSS_ALL_WRITES): cases 1, 8 and 11 compare
-# them with the pinned older shaders (racy writes alike). Case 16 (-GpuCases) adds the 12 forms as this tree ships them
-# (own_: the embedded ones, checked), the imprecise form (imp_: Bend's bytes before R-621), and the dispatch-writes
-# builds (BEND_SSS_TEST_DISPATCH_WRITES) of the owned (dw_), every writer's (dwall_) and the two mutants (dwma_, dwmb_);
-# numbers for MUST-2's candidate, the owned yield without `precise` (owni_, dwi_: BEND_SSS_TEST_IMPRECISE alone).
+# them with the pinned older shaders (racy writes alike). Case 16 (-GpuCases) adds the 12 forms as this tree ships them,
+# the default (own_) and Precise (prc_: BEND_SSS_PRECISE_POSITIONS; both the embedded ones, checked), every writer's
+# Precise (allp_), and the dispatch-writes builds (BEND_SSS_TEST_DISPATCH_WRITES) of each (dw_, dwp_, dwall_, dwallp_)
+# and the two mutants (dwma_, dwmb_).
 $r621Shaders = Join-Path $testBuild 'r621_cso'
 New-Item -ItemType Directory -Force -Path $r621Shaders | Out-Null
 # df50b413d (the commit before R-621): sss_upsample's byte line and -OwnerGpu's base_.
@@ -236,24 +237,25 @@ if ($LASTEXITCODE -ne 0) { throw 'git archive failed' }
 & (Join-Path $env:SystemRoot 'System32\tar.exe') -xf $archive -C $upsampleBefore
 if ($LASTEXITCODE -ne 0) { throw 'tar failed' }
 $allWrites = @('/D', 'BEND_SSS_ALL_WRITES')
-$imprecise = @('/D', 'BEND_SSS_TEST_IMPRECISE')
+$precise = @('/D', 'BEND_SSS_PRECISE_POSITIONS')
 $r621Builds = @(@{ Prefix = 'all_'; Defines = $allWrites })
 if ($GpuCases) {
   $dispatchWrites = @('/D', 'BEND_SSS_TEST_DISPATCH_WRITES')
-  $r621Builds += @(@{ Prefix = 'own_'; Defines = @() }, @{ Prefix = 'imp_'; Defines = $before621 }, @{ Prefix = 'dw_'; Defines = $dispatchWrites },
-                   @{ Prefix = 'dwall_'; Defines = $dispatchWrites + $allWrites }, @{ Prefix = 'dwma_'; Defines = $dispatchWrites + @('/D', 'BEND_SSS_OWNER_MUTANT=1') },
-                   @{ Prefix = 'dwmb_'; Defines = $dispatchWrites + @('/D', 'BEND_SSS_OWNER_MUTANT=2') },
-                   @{ Prefix = 'owni_'; Defines = $imprecise }, @{ Prefix = 'dwi_'; Defines = $dispatchWrites + $imprecise })
+  $r621Builds += @(@{ Prefix = 'own_'; Defines = @() }, @{ Prefix = 'prc_'; Defines = $precise }, @{ Prefix = 'allp_'; Defines = $allWrites + $precise },
+                   @{ Prefix = 'dw_'; Defines = $dispatchWrites }, @{ Prefix = 'dwp_'; Defines = $dispatchWrites + $precise },
+                   @{ Prefix = 'dwall_'; Defines = $dispatchWrites + $allWrites }, @{ Prefix = 'dwallp_'; Defines = $dispatchWrites + $allWrites + $precise },
+                   @{ Prefix = 'dwma_'; Defines = $dispatchWrites + @('/D', 'BEND_SSS_OWNER_MUTANT=1') },
+                   @{ Prefix = 'dwmb_'; Defines = $dispatchWrites + @('/D', 'BEND_SSS_OWNER_MUTANT=2') })
 }
 if ($NearLight) {
   # Case 17 (R-689): the shipped forms and NearLightShare 0 (near0_).
   $r621Builds += @(@{ Prefix = 'own_'; Defines = @() }, @{ Prefix = 'near0_'; Defines = @('/D', 'BEND_SSS_NEAR_LIGHT_SHARE=0') })
 }
 if ($OwnerGpu) {
-  # The speed gate (D-8's P2 fallback: fxc spreads any `precise` over the march loops, kab2_1204): before R-621, as
-  # shipped, and the owned yield without `precise` (BEND_SSS_TEST_IMPRECISE alone: the march loops df50b413d's).
+  # The speed gate (fxc spreads any `precise` over the march loops, kab2_1204): before R-621, the default (the march
+  # loops df50b413d's) and Precise.
   $r621Builds += @(@{ Prefix = 'base_'; Root = $upsampleBefore; Defines = @() }, @{ Prefix = 'own_'; Defines = @() },
-                   @{ Prefix = 'owni_'; Defines = $imprecise })
+                   @{ Prefix = 'prc_'; Defines = $precise })
 }
 foreach ($build in $r621Builds) {
   $root = if ($build.Root) { $build.Root } else { $repairRoot }
@@ -310,6 +312,7 @@ if ($BlockSkipGpu) { $arguments += '--block-skip-gpu' }
 if ($GpuCases) { $arguments += '--gpu-cases' }
 if ($NearLight) { $arguments += '--near-light' }
 if ($WritesDiagnosis) { $arguments += '--writes-diagnosis' }
+if ($BlockSkip4K) { $arguments += '--block-skip-4k' }
 if ($OwnerGpu) { $arguments += '--owner-gpu' }
 $lockModule = Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\lab\GpuLock.psm1'
 $record = $null
