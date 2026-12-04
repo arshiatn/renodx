@@ -660,7 +660,6 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
   struct Work {
     std::unique_ptr<twattila::dlaa_bridge::Shared> shared;
     std::vector<uint8_t> sets;
-    bool hold_sun_nrd = false;  // RtScene12::Trace's
   };
   struct RtWork {
     std::mutex mutex;
@@ -771,7 +770,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     say(std::format("[TW recorder] Recording frames {} to {} into {} ({}).", frame, recorder.last, into.string(), why));
   };
 #endif
-  const auto run = [&](const twattila::dlaa_bridge::Shared& from, std::span<const uint8_t> sets, bool hold_sun_nrd) {
+  const auto run = [&](const twattila::dlaa_bridge::Shared& from, std::span<const uint8_t> sets) {
     if (version >= 7 && from.rt_request >= 2) return scene->Paths(from, version, from.rt_request == 3);
 #if defined(RENODX_RECORDER)
     record(from);
@@ -780,7 +779,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     // frame boundary (the helper never presents, its default delimiter).
     NGFX_FrameBoundary_D3D12_Params boundary = {.version = NGFX_FrameBoundary_D3D12_Params_VER, .commandQueue = scene->Queue()};
     NGFX_FrameBoundary_D3D12(&boundary);
-    return scene->Trace(from, version, sets, hold_sun_nrd);
+    return scene->Trace(from, version, sets);
   };
   const auto kind = [&](const twattila::dlaa_bridge::Shared& from) {
     return std::min<uint32_t>(version >= 7 ? from.rt_request : 1u, 3u) - 1;
@@ -811,7 +810,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
       rt_work.pending.pop_front();
       rt_work.busy = true;
       lock.unlock();
-      const bool ran = run(*work.shared, work.sets, work.hold_sun_nrd);
+      const bool ran = run(*work.shared, work.sets);
       publish();
       lock.lock();
       rt_work.ran[kind(*work.shared)] = ran;
@@ -1299,8 +1298,6 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     }
   }
   auto refused_tried = std::chrono::steady_clock::now();
-  // PKG-F F1: this set's first traced frame (UINT32_MAX: none yet).
-  uint32_t first_traced_frame = UINT32_MAX;
   uint32_t exit_code = twattila::dlaa_bridge::HELPER_EXIT_DONE;
   DWORD woken = WAIT_OBJECT_0;
   while ((woken = next_request()) == WAIT_OBJECT_0) {
@@ -1402,7 +1399,6 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
       upscaler_tried = false;
       upscaler_open = false;
       reconstruction_open = false;
-      first_traced_frame = UINT32_MAX;
       // R-648: an upscaler this set cannot run (FSR / XeSS in DLSS's set, Ray Reconstruction without its guides or in FSR's
       // set) is idle now, let go after this answer as after IDLE_RELEASE: a switch held the one before's memory 10 s beside
       // the new one's (FSR's ~0.5 GB, Ray Reconstruction's device). A set's own requests keep the 10 s (Ray Reconstruction
@@ -1555,15 +1551,8 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
         if (version >= 18) shared->rt_sway_range = 0.f;
         if (version >= 31) shared->rt_grass_range = 0.f;
       }
-      // PKG-F F1, a bug fix (pkgf_design F1; the narrative in the plan, R-610): with Ray Reconstruction open for this set,
-      // its first traced frame comes before Ray Reconstruction's first answer (no RT_RECONSTRUCTED yet), so NRD SIGMA made
-      // there would never run again: that trace holds it (the built-in soft-shadow filter instead). Only SIGMA: for a frame
-      // that asks NRD the addon skips its own AO, Light Bounce and reflection filters, so those denoisers run as asked.
-      if (shared->rt_request == 1 && first_traced_frame == UINT32_MAX) {
-        first_traced_frame = shared->rt_frame;
-      }
-      const bool hold_sun_nrd = reconstruction_open && shared->rt_request == 1 && shared->rt_frame == first_traced_frame
-                                && (shared->rt_flags & twattila::dlaa_bridge::RT_RECONSTRUCTED) == 0;
+      // No F1 hold here any more (R-639): under Ray Reconstruction the add-on asks no NRD at a set's first traced frame
+      // (rt_core NrdAsked, bridge v33 add-ons from ba63ef4ad on; Ryse 1e9996587), so no NRD SIGMA is made there.
       bool queued = false;
       bool pending_full = false;
       if (scene_open) {
@@ -1573,7 +1562,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
           auto copy = std::make_unique<twattila::dlaa_bridge::Shared>();
           std::memcpy(copy.get(), shared, twattila::dlaa_bridge::SharedBytes(version));
           const auto sets = new_sets(*shared);
-          rt_work.pending.push_back({.shared = std::move(copy), .sets = {sets.begin(), sets.end()}, .hold_sun_nrd = hold_sun_nrd});
+          rt_work.pending.push_back({.shared = std::move(copy), .sets = {sets.begin(), sets.end()}});
           queued = true;
         }
       }
@@ -1597,7 +1586,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
         if (replayable && scene_open) {
           twattila::dlaa_helper::WaitForGpu(fence.Get(), replay_wait, shared->value, 5000);
         }
-        evaluated = scene_open && run(*shared, new_sets(*shared), hold_sun_nrd);
+        evaluated = scene_open && run(*shared, new_sets(*shared));
         if (scene_open) {
           const std::unique_lock lock(rt_work.mutex);
           rt_work.ran[kind(*shared)] = evaluated;

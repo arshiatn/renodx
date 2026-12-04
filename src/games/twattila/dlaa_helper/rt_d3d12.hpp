@@ -4088,9 +4088,8 @@ class RtScene12 {
 
   // One request: the frame's captures into BLASes, the TLAS of what it drew, the trace; the queue waits for the addon's
   // fence value and signals the next (also when nothing ran). `cluster_data`: its new cluster sets' data (v16, the
-  // second mapping's start). `hold_sun_nrd` (main.cpp, PKG-F F1): no NRD SIGMA made or run for it, the built-in
-  // soft-shadow filter instead. False: nothing traced.
-  bool Trace(const dlaa_bridge::Shared& shared, uint32_t version, std::span<const uint8_t> cluster_data, bool hold_sun_nrd = false) {
+  // second mapping's start). False: nothing traced.
+  bool Trace(const dlaa_bridge::Shared& shared, uint32_t version, std::span<const uint8_t> cluster_data) {
     di_ok_ = 0;  // a trace skipped or failed before its DI: none ran
     if (!visibility_) return false;
     // The GPU harness's RENODX_TW_TEST_REMOVAL: the device removed at the process's third trace, as a GPU hang removes it
@@ -4242,7 +4241,7 @@ class RtScene12 {
     if (reset && test_traces == 3 && GetEnvironmentVariableW(L"RENODX_TW_TEST_BAD_LIST", nullptr, 0) != 0) {
       slot.list->CopyBufferRegion(slot.readback.Get(), 0, slot.sizes.Get(), 0, slot.sizes->GetDesc().Width + sizeof(uint64_t));
     }
-    const bool recorded = reset && Record(shared, version, cluster_data, slot_index, &slot, hold_sun_nrd);
+    const bool recorded = reset && Record(shared, version, cluster_data, slot_index, &slot);
     if (!recorded) slot.capture_keys.clear();
     if (info_queue_) {
       for (UINT64 index = 0; index < std::min<UINT64>(info_queue_->GetNumStoredMessages(), 20); ++index) {
@@ -7812,9 +7811,9 @@ class RtScene12 {
     };
   }
 
-  // The request's commands into the slot's list (closed); false: nothing usable recorded. `hold_sun_nrd`: Trace's.
-  bool Record(const dlaa_bridge::Shared& shared, uint32_t version, std::span<const uint8_t> cluster_data, size_t slot_index, Slot* slot,
-              bool hold_sun_nrd) {
+  // The request's commands into the slot's list (closed); false: nothing usable recorded.
+  bool Record(const dlaa_bridge::Shared& shared, uint32_t version, std::span<const uint8_t> cluster_data,
+              size_t slot_index, Slot* slot) {
     auto* list = slot->list.Get();
     // A request that cannot be recorded: its list closed, a new scene next (Lost; unlike Fail: ATN's debug32, one bad request
     // then left ray tracing off once the textures were made again).
@@ -9916,22 +9915,14 @@ class RtScene12 {
           {nrd::ResourceType::IN_DIFF_HITDIST, DXGI_FORMAT_R8_UNORM, NRD_AMBIENT_SIGNAL},
           {nrd::ResourceType::OUT_DIFF_HITDIST, DXGI_FORMAT_R8_UNORM, 0},
       }};
-      nrd_sun = !reconstructed && soft && !hold_sun_nrd && EnsureNrd(&nrd_sun_, nrd::Denoiser::SIGMA_SHADOW_TRANSLUCENCY, "NRD SIGMA", {RT_NRD_FRONT_SUN, sizeof(RT_NRD_FRONT_SUN)},
-                                  {RT_NRD_FINISH_SUN, sizeof(RT_NRD_FINISH_SUN)}, nrd_width, nrd_height, SUN_TEXTURES, frame);
+      nrd_sun = !reconstructed && soft
+                && EnsureNrd(&nrd_sun_, nrd::Denoiser::SIGMA_SHADOW_TRANSLUCENCY, "NRD SIGMA",
+                             {RT_NRD_FRONT_SUN, sizeof(RT_NRD_FRONT_SUN)},
+                             {RT_NRD_FINISH_SUN, sizeof(RT_NRD_FINISH_SUN)}, nrd_width, nrd_height, SUN_TEXTURES,
+                             frame);
       nrd_ambient = (shared.rt_flags & dlaa_bridge::RT_AMBIENT_OCCLUSION) != 0
                     && EnsureNrd(&nrd_ambient_, nrd::Denoiser::REBLUR_DIFFUSE_OCCLUSION, "NRD REBLUR (AO)", {RT_NRD_FRONT_AMBIENT, sizeof(RT_NRD_FRONT_AMBIENT)},
                                  {RT_NRD_FINISH_AMBIENT, sizeof(RT_NRD_FINISH_AMBIENT)}, nrd_width, nrd_height, AMBIENT_TEXTURES, frame);
-      if (hold_sun_nrd && soft && !reconstructed) {
-        slow_report_ += std::format("{}[TW ray tracing] NRD SIGMA held at the set's first traced frame (before Ray Reconstruction's first answer): "
-                                    "the built-in soft-shadow filter there.",
-                                    slow_report_.empty() ? "" : "\n");
-#if defined(RENODX_RECORDER)
-        // The hold is main.cpp's and not recorded: a play traces this frame with NRD SIGMA.
-        if (recording_.on) {
-          recording_.notes += "NRD SIGMA held at the set's first traced frame during the recording; ";
-        }
-#endif
-      }
     }
 #endif
     // Torch and Fire Light in the Light Bounce (helper111): the paths take the first 32 lights; rt_lights leaves them dark
