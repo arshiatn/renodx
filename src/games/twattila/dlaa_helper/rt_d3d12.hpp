@@ -5864,8 +5864,9 @@ class RtScene12 {
     bool foliage = false;
     bool grass = false;  // RT_GRASS: its instances GRASS_INSTANCE
     bool solid_cut_out = false;  // RT_SOLID_CUT_OUT: alpha-tested in its own group (CUT_OUT_INSTANCE), no light through it
-    // Instanced (RT_INSTANCED): each instance's transform from the first one's space (its BLAS's), read back from its
-    // capture; their places (instance indices, the partitioned TLAS's) from first_instance on.
+    // Instanced (RT_INSTANCED, add-ons v10-13): each instance's transform from the first one's space (its BLAS's),
+    // their places from first_instance on. Always empty since OLDEST_VERSION 20 (R-683: no read-back, free_instances_
+    // never taken); kept for the snapshot format (RecordingLayout).
     std::vector<std::array<float, 12>> transforms;
     uint32_t first_instance = 0;
     // Placed (v14, RT_INSTANCED): in the scene only where its draws put its instances (rt_place), its build rows kept by
@@ -12602,7 +12603,7 @@ class RtScene12 {
   UINT descriptor_size_ = 0;
   Ranges free_triangles_;
   Ranges free_uvs_;
-  Ranges free_instances_;  // the instanced meshes' places, STATIC_RECORDS to MAX_INSTANCES
+  Ranges free_instances_;  // the instanced meshes' places, STATIC_RECORDS on; never taken now (Mesh::transforms)
   std::vector<uint32_t> free_records_;
   std::vector<PendingFree> pending_frees_;
   // The addon's.
