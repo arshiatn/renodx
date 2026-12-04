@@ -13,6 +13,7 @@
 #include <cassert>
 #include <cstddef>
 #include <cstdint>
+#include <format>
 #include <mutex>
 #include <optional>
 #include <ranges>
@@ -40,6 +41,9 @@ static bool use_resource_replace = false;
 // lock (ViewFilterData below). Set before the first Use. RENODX_RESOURCE_MEMO=0 turns the filter off in the process,
 // =1 turns it on in every module that attaches.
 static bool use_view_filter = false;
+// This module asks for the destroyed entries' sizing line at every swap-chain destroy (OnDestroySwapchain, R-430 F7).
+// Set before the first Use. No other module sees a change.
+static bool use_resource_erase = false;
 
 #define ViewUpgrade(usage, source, destination) \
   {{reshade::api::resource_usage::usage, reshade::api::format::source}, reshade::api::format::destination}
@@ -946,6 +950,27 @@ static void OnInitSwapchain(reshade::api::swapchain* swapchain, bool resize) {
 
 static void OnDestroySwapchain(reshade::api::swapchain* swapchain, bool resize) {
   RegisterSwapchainDestroyed(swapchain, resize);
+  if (!use_resource_erase) return;
+
+  // One line a swap-chain change (resizes, alt-tabs, exit), not a counter: the walk costs ~1 ms at 50,000 entries, at a
+  // point that stalls the game anyway. The bytes are a lower bound: the nodes alone, without the view sets they own.
+  size_t resources = 0u;
+  size_t destroyed_resources = 0u;
+  ForEachResourceInfo([&](const ResourceInfo& info) {
+    ++resources;
+    destroyed_resources += info.destroyed ? 1u : 0u;
+  });
+  size_t views = 0u;
+  size_t destroyed_views = 0u;
+  ForEachResourceViewInfo([&](const ResourceViewInfo& info) {
+    ++views;
+    destroyed_views += info.destroyed ? 1u : 0u;
+  });
+  const double destroyed_mb = static_cast<double>((destroyed_resources * sizeof(std::pair<const uint64_t, ResourceInfo>))
+                                                  + (destroyed_views * sizeof(std::pair<const uint64_t, ResourceViewInfo>)))
+                              / (1024.0 * 1024.0);
+  log::i(std::format("utils::resource: {} resources ({} destroyed), {} views ({} destroyed), destroyed entries >= {:.1f} MB",
+                     resources, destroyed_resources, views, destroyed_views, destroyed_mb));
 }
 
 inline bool IsUploadSignatureTrackable(const reshade::api::resource_desc& desc) {
