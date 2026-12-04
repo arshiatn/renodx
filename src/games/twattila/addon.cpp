@@ -3580,38 +3580,6 @@ void ConfigureAddon() {
                                  && twattila::attila64_plugin_link::ShadowMapSizePending();
                         },
                     });
-    // Loader Frame Cap beside Frame Rate Limit, with its restart note (a v2 plugin reads it at the next start).
-    const auto loader_frame_cap_shown = [] {
-      return PLUGIN_READY_FORCED
-             || (twattila::attila64_plugin_link::Result() == twattila::attila64_plugin_link::Found::READY
-                 && twattila::attila64_plugin_link::BlockV2());
-    };
-    const auto frame_limit = std::ranges::find(settings, "FrameGenerationFrameLimit", &renodx::utils::settings::Setting::key);
-    const std::string frame_limit_section = (*frame_limit)->section;
-    settings.insert(std::next(frame_limit),
-                    {
-                        new renodx::utils::settings::Setting{
-                            .key = "LoaderFrameCap",
-                            .binding = &loader_frame_cap_row,
-                            .value_type = renodx::utils::settings::SettingValueType::BOOLEAN,
-                            .default_value = 0.f,
-                            .label = "Loader Frame Cap (restart)",
-                            .section = frame_limit_section,
-                            .tooltip = "The 64-bit loader's own 240 fps cap. Off: no loader cap; use V-Sync or a\n"
-                                       "frame limit instead. Applies after a restart.",
-                            .labels = {"Off", "On"},
-                            .is_visible = loader_frame_cap_shown,
-                        },
-                        new renodx::utils::settings::Setting{
-                            .value_type = renodx::utils::settings::SettingValueType::TEXT,
-                            .label = RESTART_NOW,
-                            .section = frame_limit_section,
-                            .tint = RESTART_TINT,
-                            .is_visible = [loader_frame_cap_shown] {
-                              return loader_frame_cap_shown() && twattila::attila64_plugin_link::SolFrameCapPending();
-                            },
-                        },
-                    });
     // The plugin's note in graphics_status's place (the engine values it reports are the 32-bit game's): one row per
     // lookup result, at most one shown.
     auto note_at = std::ranges::find(settings, graphics_status);
@@ -3898,6 +3866,37 @@ void ConfigureAddon() {
                             .tint = RESTART_TINT,
                             .is_visible = [row = game_code_row] {
                               return row->is_visible() && twattila::attila64_plugin_link::GameCodePending();
+                            },
+                        },
+                    });
+    // Loader Frame Cap (restart-only: a v2 plugin reads it at the next start) and its restart note, after the game code
+    // row (ATN 12-01: on the CPU page, no longer beside Frame Rate Limit).
+    const auto loader_frame_cap_shown = [] {
+      return PLUGIN_READY_FORCED
+             || (twattila::attila64_plugin_link::Result() == twattila::attila64_plugin_link::Found::READY
+                 && twattila::attila64_plugin_link::BlockV2());
+    };
+    cpu_rows.insert(cpu_rows.end(),
+                    {
+                        new renodx::utils::settings::Setting{
+                            .key = "LoaderFrameCap",
+                            .binding = &loader_frame_cap_row,
+                            .value_type = renodx::utils::settings::SettingValueType::BOOLEAN,
+                            .default_value = 0.f,
+                            .label = "Loader Frame Cap (restart)",
+                            .section = CPU_SECTION,
+                            .tooltip = "The 64-bit loader's own 240 fps cap. Off: no loader cap; use V-Sync or a\n"
+                                       "frame limit instead. Applies after a restart.",
+                            .labels = {"Off", "On"},
+                            .is_visible = loader_frame_cap_shown,
+                        },
+                        new renodx::utils::settings::Setting{
+                            .value_type = renodx::utils::settings::SettingValueType::TEXT,
+                            .label = RESTART_NOW,
+                            .section = CPU_SECTION,
+                            .tint = RESTART_TINT,
+                            .is_visible = [loader_frame_cap_shown] {
+                              return loader_frame_cap_shown() && twattila::attila64_plugin_link::SolFrameCapPending();
                             },
                         },
                     });
