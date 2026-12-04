@@ -248,9 +248,12 @@ inline constexpr std::array<Choice, 4> FIX_CULLINGS = {{
 inline constexpr int FIX_COUNT_MAX = 1024;
 
 // M: the keys of the file the fix wrote in ATN's 32-bit game folder, each fix on with the key missing (a file with only
-// [mod] self_update=0 ran every fix, cull "light" included). E: parallel_sort, battle_ui_cache, sound_crash_guard and
-// [tuning] culling from our 11-24 notes.
-inline constexpr std::array<FixKey, 20> FIX_KEYS = {{
+// [mod] self_update=0 ran every fix, cull "light" included). E: parallel_sort and [tuning] culling from our 11-24
+// notes. R-004: the sections and defaults of battle_ui_cache, sound_crash_guard, menu_textures_kept and crash_logging,
+// and the keys from fast_string_functions on, from the 64-bit fix 7.7.1's default file (its keys written out,
+// testbin\scratch\nb_\heapfix_base_1340.ini; ATN's 32-bit file agrees on menu_textures_kept and crash_logging).
+// parallel_sort is not among 7.7.1's keys: its section stays unknown (read-only).
+inline constexpr std::array<FixKey, 23> FIX_KEYS = {{
     {.section = "fixes", .name = "memory_allocator", .label = "Memory Allocator", .default_value = 1},
     {.section = "fixes", .name = "small_object_pools", .label = "Small Object Pools", .default_value = 1},
     {.section = "fixes", .name = "render_list_sorts", .label = "Render List Sorts", .default_value = 1},
@@ -265,9 +268,9 @@ inline constexpr std::array<FixKey, 20> FIX_KEYS = {{
     {.section = "fixes", .name = "battle_textures", .label = "Battle Textures", .default_value = 1},
     {.section = "fixes", .name = "menu_textures", .label = "Menu Textures", .default_value = 1},
     {.name = "parallel_sort", .label = "Parallel Sort", .default_value = 1},
-    {.name = "battle_ui_cache", .label = "Battle UI Cache", .tooltip = "Draws the battle unit cards from a cache.",
-     .default_value = 1},
-    {.name = "sound_crash_guard", .label = "Sound Crash Guard", .default_value = 1},
+    {.section = "fixes", .name = "battle_ui_cache", .label = "Battle UI Cache",
+     .tooltip = "Draws the battle unit cards from a cache.", .default_value = 1},
+    {.section = "fixes", .name = "sound_crash_guard", .label = "Sound Crash Guard", .default_value = 1},
     {
         .section = "tuning",
         .name = "culling",
@@ -276,10 +279,14 @@ inline constexpr std::array<FixKey, 20> FIX_KEYS = {{
         .kind = FixValue::CULLING,
         .default_value = 1,
     },
-    {.section = "tuning", .name = "menu_textures_kept", .label = "Menu Textures Kept", .kind = FixValue::COUNT},
+    {.section = "tuning", .name = "menu_textures_kept", .label = "Menu Textures Kept", .kind = FixValue::COUNT,
+     .default_value = 1024},
     {.section = "mod", .name = "self_update", .label = "Self-Update",
      .tooltip = "Updates the Engine Performance Fix from its Steam Workshop item.", .default_value = 1},
-    {.section = "mod", .name = "crash_logging", .label = "Crash Logging"},
+    {.section = "mod", .name = "crash_logging", .label = "Crash Logging", .default_value = 1},
+    {.section = "fixes", .name = "fast_string_functions", .label = "Fast String Functions", .default_value = 1},
+    {.section = "fixes", .name = "texture_guard", .label = "Texture Guard", .default_value = 1},
+    {.section = "mod", .name = "f8_panel", .label = "F8 Panel", .default_value = 1},
 }};
 
 // heapfix.ini keys never shown: the start window's Waving Flags owns flag_wave (one switch, one owner).

@@ -273,8 +273,14 @@ int main() {
           && Find(rows, "culling")->section == "tuning");
     CHECK(Find(rows, "menu_textures_kept")->value == 64 && Find(rows, "menu_textures_kept")->choices.empty());
     CHECK(Find(rows, "self_update")->value == 0 && Find(rows, "self_update")->section == "mod");
-    // Not known: the default, or the section.
-    CHECK(Find(rows, "crash_logging")->value == -1 && !Find(rows, "crash_logging")->editable);
+    // R-004: 7.7.1's sections and defaults (missing keys: the default, added to their section on a write).
+    CHECK(Find(rows, "crash_logging")->value == 1 && Find(rows, "crash_logging")->editable
+          && Find(rows, "crash_logging")->section == "mod");
+    CHECK(Find(rows, "sound_crash_guard")->value == 1 && Find(rows, "sound_crash_guard")->editable
+          && Find(rows, "sound_crash_guard")->section == "fixes");
+    CHECK(Find(rows, "texture_guard")->value == 1 && Find(rows, "texture_guard")->editable
+          && Find(rows, "texture_guard")->tooltip == "(default)");
+    // Not known: the section (not among 7.7.1's keys).
     CHECK(Find(rows, "parallel_sort")->value == 1 && !Find(rows, "parallel_sort")->editable
           && Find(rows, "parallel_sort")->section.empty());
     // A table key in another section: the file's.
