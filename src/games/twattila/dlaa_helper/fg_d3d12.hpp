@@ -68,6 +68,10 @@ struct FgWindow {
   std::thread thread;
   int width = 0;
   int height = 0;
+  // PC Latency Stats' ping (sl::PCLState::statsWindowMessage; 0: none), posted to this window's thread
+  // (sl::PCLOptions::idThread): set before Make; `pinged` is taken at the next simulation start.
+  UINT ping_message = 0;
+  std::atomic_bool pinged = false;
 
   // No window, or not over `game_window`: the swap chain goes first (Close), then Make.
   [[nodiscard]] bool Stale(HWND game_window) const { return window == nullptr || !IsWindow(window) || parent != game_window; }
@@ -84,7 +88,7 @@ struct FgWindow {
     std::atomic_bool ready = false;
     // Its own thread keeps its messages flowing: the game's window thread sends to its child (and their input
     // queues are attached), so the helper's waits must never hold them up.
-    thread = std::thread([game_window, &made, &ready] {
+    thread = std::thread([this, game_window, ping = ping_message, &made, &ready] {
       const WNDCLASSW window_class = {.lpfnWndProc = WindowProcedure, .hInstance = GetModuleHandleW(nullptr), .lpszClassName = L"RenoDX_TW_FG"};
       RegisterClassW(&window_class);
       RECT client = {};
@@ -97,6 +101,10 @@ struct FgWindow {
       if (created == nullptr) return;
       MSG message;
       while (GetMessageW(&message, nullptr, 0, 0) > 0) {
+        if (ping != 0 && message.message == ping) {
+          pinged.store(true);
+          continue;
+        }
         DispatchMessageW(&message);
       }
     });
@@ -234,8 +242,14 @@ class FrameGeneration12 {
     }
     if (!Resolve(sl::kFeatureDLSS_G, &set_options_, "slDLSSGSetOptions") || !Resolve(sl::kFeatureDLSS_G, &get_state_, "slDLSSGGetState")
         || !Resolve(sl::kFeatureReflex, &set_reflex_, "slReflexSetOptions") || !Resolve(sl::kFeatureReflex, &sleep_, "slReflexSleep")
-        || !Resolve(sl::kFeaturePCL, &set_marker_, "slPCLSetMarker")) {
+        || !Resolve(sl::kFeaturePCL, &set_marker_, "slPCLSetMarker") || !Resolve(sl::kFeaturePCL, &get_pcl_state_, "slPCLGetState")
+        || !Resolve(sl::kFeaturePCL, &set_pcl_options_, "slPCLSetOptions")) {
       return Fail("Streamline lacks frame generation, Reflex or PC Latency");
+    }
+    // PC Latency Stats' ping message, for the window's thread ([OFFICIAL: Streamline 2.14.16 ProgrammingGuidePCL.md :15-17,
+    // ProgrammingGuideReflex.md :22: the ping marker is PCL Stats' key marker]).
+    if (sl::PCLState pcl; get_pcl_state_(pcl) == sl::Result::eOk) {
+      window_.ping_message = pcl.statsWindowMessage;
     }
     sl::ReflexOptions reflex = {};
     reflex.mode = sl::ReflexMode::eLowLatency;
@@ -405,6 +419,11 @@ class FrameGeneration12 {
     sl::FrameToken* token = nullptr;
     uint32_t frame_index = frame;
     frame_token_(token, &frame_index);
+    // The game's frame (its simulation and its own submission, no hook in its loop to split them) ran since its
+    // simulation start at the last answer; the helper's submission of it starts now. [OURS: only true times, osa_ RF7;
+    // sent back to back at the answer they gave simulation 0 ms.]
+    Marker(sl::PCLMarker::eSimulationEnd, token);
+    Marker(sl::PCLMarker::eRenderSubmitStart, token);
 
     // The copy into the swap chain's back buffer and Streamline's copies of the inputs, after the addon's value.
     Slot& slot = slots_[next_slot_];
@@ -548,14 +567,17 @@ class FrameGeneration12 {
       // Not a GPU reset (main.cpp replaces the device): the game's own image, not a frozen window over it.
       Fail(std::format("Present keeps failing (0x{:08X})", static_cast<uint32_t>(presented)));
     }
-    // The next frame's Reflex sleep, simulation and submission start (the game waits for this answer).
+    // The next frame's Reflex sleep and simulation start (the game waits for this answer), and a PC Latency ping since the
+    // last one: that frame's simulation picks up the input ([OFFICIAL: ProgrammingGuidePCL.md: "set a flag for the next
+    // simulation to send the ping marker"]).
     uint32_t next_index = frame + 1;
     sl::FrameToken* next = nullptr;
     if (frame_token_(next, &next_index) == sl::Result::eOk && next != nullptr) {
       sleep_(*next);
       Marker(sl::PCLMarker::eSimulationStart, next);
-      Marker(sl::PCLMarker::eSimulationEnd, next);
-      Marker(sl::PCLMarker::eRenderSubmitStart, next);
+      if (window_.pinged.exchange(false)) {
+        Marker(sl::PCLMarker::ePCLatencyPing, next);
+      }
     }
     return SUCCEEDED(presented);
   }
@@ -755,6 +777,12 @@ class FrameGeneration12 {
       chain_.Reset();
       window_.Close();
       if (!window_.Make(game_window)) return Fail("its window over the game's could not be made");
+      // [OFFICIAL: Streamline sl.pcl pclstats.h PCLStatsPingThreadProc: without an id thread the ping goes only to a
+      // foreground window of this process; the game's window is another process's, so no ping came. The thread is
+      // overwritable: each new window's.]
+      sl::PCLOptions pcl = {};
+      pcl.idThread = GetThreadId(window_.thread.native_handle());
+      Report(set_pcl_options_(pcl), "PC Latency's ping");
     }
     window_.Fit();
     // SDR and HDR can use the same R10 format. Apply both directions even when
@@ -949,6 +977,8 @@ class FrameGeneration12 {
   PFun_slReflexSetOptions* set_reflex_ = nullptr;
   PFun_slReflexSleep* sleep_ = nullptr;
   PFun_slPCLSetMarker* set_marker_ = nullptr;
+  PFun_slPCLGetState* get_pcl_state_ = nullptr;
+  PFun_slPCLSetOptions* set_pcl_options_ = nullptr;
   bool initialized_ = false;
   bool failed_ = false;
   uint32_t failed_presents_ = 0;  // in a row
