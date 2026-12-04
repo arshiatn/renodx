@@ -6,7 +6,8 @@
 // depth), the other constant buffers an invertible pattern (1 on each register's diagonal, 0.25 elsewhere), the
 // injection's GT-VBAO on. Off (0): every output bit the build before's. CONTROL on (1): its outputs must differ (the
 // row reaches the shader and its sample path runs on this input). Printed beside: the first output's channel 0, before
-// and on.
+// and on. When off differs: its size, the build before run again, and both with dcl_globalFlags' refactoringAllowed
+// cleared ("as written", R-641's class: the driver may fold a refactoringAllowed program two ways), printed only.
 // tests.exe <repository> <before root> (the before root: a copy of each add-on's embed folder, <root>\<game>\*.cso)
 #include <windows.h>
 #include <psapi.h>
@@ -27,12 +28,14 @@
 #include <iterator>
 #include <memory>
 #include <optional>
+#include <span>
 #include <sstream>
 #include <string>
 #include <utility>
 #include <vector>
 
 #include "../tw_device.hpp"
+#include "src/games/twattila/dxbc.hpp"
 
 using Microsoft::WRL::ComPtr;
 
@@ -736,6 +739,19 @@ int main(int argc, char** argv) {
       const Result again = Run(before_code, compute, reflection.Get(), buffers, *toggle, 0.f);
       std::printf("    before run again: %zu values differ\n", Differing(before, again));
       PrintMagnitude("before run again", before, again);
+      const auto as_written = [](const std::vector<char>& code) {
+        const std::span bytes(reinterpret_cast<const uint8_t*>(code.data()), code.size());
+        auto program = twattila::dxbc::Read(bytes);
+        if (program.tokens.size() < 3 || (program.tokens[2] & 0x7FF) != twattila::dxbc::OP_DCL_GLOBAL_FLAGS) return code;
+        program.tokens[2] &= ~(uint32_t{1} << 11);
+        const auto written = twattila::dxbc::Write(bytes, program);
+        return std::vector<char>(written.begin(), written.end());
+      };
+      const Result before_written = Run(as_written(before_code), compute, reflection.Get(), buffers, *toggle, 0.f);
+      const Result off_written = Run(as_written(after_code), compute, reflection.Get(), buffers, *toggle, 0.f);
+      std::printf("    as written (refactoringAllowed cleared), off vs before: %zu values differ\n",
+                  Differing(before_written, off_written));
+      PrintMagnitude("as written, off vs before", before_written, off_written);
     }
     failures += pass ? 0 : 1;
     if (PeakPrivateGb() > cap_gb) {
