@@ -24,11 +24,14 @@ using namespace reshade::api;
 
 // D3D11 (handles are pointers: 16-byte aligned, as the filter's hash expects). Resources and views made by
 // create_resource / create_resource_view (the clones) get fresh handles; get_resource_from_view answers from `views`.
+// `api`: the erase parts' D3D9 / D3D12 devices; `releases`: destroy_resource calls a handle (E7, self-made entries).
 struct Device : device {
   uint64_t base = 0u;
+  device_api api = device_api::d3d11;
   std::atomic_uint64_t next = 0u;
   mutable std::mutex mutex;
   std::unordered_map<uint64_t, uint64_t> views;  // view -> resource
+  std::unordered_map<uint64_t, int> releases;
 
   uint64_t Fresh() { return base + 0x100000u + ((next.fetch_add(1u) + 1u) << 4u); }
   void SetView(uint64_t view, uint64_t resource) {
@@ -36,7 +39,7 @@ struct Device : device {
     views[view] = resource;
   }
   uint64_t get_native() const override { return base; }
-  device_api get_api() const override { return device_api::d3d11; }
+  device_api get_api() const override { return api; }
   void get_private_data(const uint8_t guid[16], uint64_t* data) const override { *data = 0u; }
   void set_private_data(const uint8_t guid[16], const uint64_t data) override {}
   bool check_capability(device_caps capability) const override { throw std::runtime_error("unexpected device call: check_capability"); }
@@ -47,7 +50,10 @@ struct Device : device {
     out_resource->handle = Fresh();
     return true;
   }
-  void destroy_resource(resource resource) override {}
+  void destroy_resource(resource resource) override {
+    const std::unique_lock lock(mutex);
+    ++releases[resource.handle];
+  }
   resource_desc get_resource_desc(resource resource) const override { return resource_desc(64u, 64u, 1u, 1u, format::r8g8b8a8_unorm, 1u, memory_heap::gpu_only, resource_usage::shader_resource | resource_usage::render_target); }
   bool create_resource_view(resource resource, resource_usage usage_type, const resource_view_desc& desc, resource_view* out_view) override {
     out_view->handle = Fresh();
