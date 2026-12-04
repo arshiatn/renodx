@@ -15,8 +15,6 @@
 #include "NRD.hlsli"
 
 static const float SKY_VIEW_Z = 1.0e7f;  // metres: past NRD's range (nrd_d3d12.hpp)
-// As nrd::ReblurHitDistanceParameters' (the bounce and the reflections keep its defaults).
-static const float3 HIT_DISTANCE_PARAMETERS = float3(3.f, 0.1f, 20.f);
 
 #if !defined(NRD_FRONT_BOUNCE)
 // view_projection (b3: the trace's, or the reflections' request's: the camera NRD's Run takes apart); path_flags
@@ -97,7 +95,8 @@ void main(uint3 id : SV_DispatchThreadID) {
   const float gbuffer_roughness = saturate(guide_roughness[pixel]);
   const float roughness = (gbuffer_roughness < MIRROR_ROUGHNESS) ? 0.f : sqrt(ReflectAlpha(gbuffer_roughness));
   const float4 traced = signal[id.xy];
-  signal[id.xy] = REBLUR_FrontEnd_PackRadianceAndNormHitDist(traced.rgb, REBLUR_FrontEnd_GetNormHitDist(traced.a, depth, HIT_DISTANCE_PARAMETERS, roughness), true);
+  const float reflect_hit = REBLUR_FrontEnd_GetNormHitDist(traced.a, depth, REBLUR_HIT_DISTANCE_PARAMETERS, roughness);
+  signal[id.xy] = REBLUR_FrontEnd_PackRadianceAndNormHitDist(traced.rgb, reflect_hit, true);
 #else
   const float3 normal = SurfaceNormal(pixel, position);
   const float roughness = 1.f;
@@ -111,7 +110,9 @@ void main(uint3 id : SV_DispatchThreadID) {
 #elif defined(NRD_FRONT_BOUNCE)
   // The sky's part rides in it, as NRD-Sample's misses [OFFICIAL: NRD-Sample RaytracingShared.hlsli:337-339,
   // TraceOpaque.cs.hlsl:265, :354-355, :845].
-  signal[id.xy] = REBLUR_FrontEnd_PackRadianceAndNormHitDist(bounce[id.xy].rgb, REBLUR_FrontEnd_GetNormHitDist(hit_distance[id.xy], depth, HIT_DISTANCE_PARAMETERS, 1.f), true);
+  const float bounce_hit =
+      REBLUR_FrontEnd_GetNormHitDist(hit_distance[id.xy], depth, REBLUR_HIT_DISTANCE_PARAMETERS, 1.f);
+  signal[id.xy] = REBLUR_FrontEnd_PackRadianceAndNormHitDist(bounce[id.xy].rgb, bounce_hit, true);
 #elif defined(NRD_FRONT_AMBIENT)
   // On purpose (ATN 11-22): the open share, not NRD's mean of min(hit, range) / range, so every blocked ray counts as a
   // contact: the AO NRD shows is the one the built-in denoisers show (NRD's own is lighter near far blockers).
