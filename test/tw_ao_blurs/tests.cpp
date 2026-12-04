@@ -3,11 +3,12 @@
 // pass writes white, and rt_scene.hpp's OnAmbientBlurDraw leaves both blurs out and clears blur_y's target to 1 instead. The
 // blurs of white are exactly 1 in exact arithmetic (B-truth: their weights sum the same way above and below the division, the
 // centre tap weighs 1, no 0 / 0), so the clear to 1 is the true value. On the RTX 5090 the ratio of sums lands 1 - 2 ulp
-// below 1 (FFMA and the approximate divide) and each R16F write may round that toward zero, one fp16 step below its
-// inputs' value: rounding D3D11 allows for float-to-float16 conversion (R-624, gpu5_ 12-01 group B; WARP rounds to 1).
+// below 1 (FFMA and the approximate divide) and each R16F write rounds that toward zero, one fp16 step below its inputs'
+// value: the rounding D3D11 requires for float-to-float16 conversion (R-624, gpu5_ 12-01 group B; WARP's ratio is 1).
 // The bar: one fp16 step per pass (R-624, ATN 12-04), each pass against what it read. blur_x reads white (1): 1.0 (0x3C00)
 // or one step below (0x3BFF). blur_y reads blur_x's R16F texels: 1 down to one step below the lowest code blur_x wrote
-// (0x3BFF when blur_x wrote only 1; 0x3BFE when it wrote 0x3BFF).
+// (0x3BFF when blur_x wrote only 1; 0x3BFE when it wrote 0x3BFF). The floor is per pass (blur_x's lowest code over the
+// whole target), not per texel's own taps.
 // A. white in: every texel of blur_x's and blur_y's R16F results within that range, for blur sharpness 0, 4 and 1000 and a
 //    depth with edges, sky (1) and near texels; the texels per code below 1 and the R32F results' largest distance from 1
 //    printed.
