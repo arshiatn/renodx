@@ -1,4 +1,4 @@
-// Warhammer III's shaders against the game's on WARP (src/games/twwarhammer3).
+// Warhammer III's shaders against the game's on the GPU at 3840 x 2160 (src/games/twwarhammer3; R-618, R-631).
 // tests.exe <the game's dumped csos (dump_shader_twwarhammer3_pack\cso)> <the add-on's built csos (build\twwarhammer3.include\embed)>
 // 1. Casters the rays take as dynamic (rt_scene streams the game's vertex shader out and makes world positions of its
 //    SV_Position with the frame's camera, RT_HOST.camera: the camera buffer's c10-c13 and its inverse): 03298FD5 (campaign
@@ -8,18 +8,19 @@
 //    cb2 random (wind, pushes): world from SV_Position within 1 cm of rows x vertex (or the shader's world output). CONTROL:
 //    another camera's inverse misses by metres. Without the game's t1 / t2, 1C3500F0's push is 0 here.
 // 2. Reflection Quality: the water march EF6B7767 (the game's bytes) against ssr_game_march (ours, swapped in off 1) on a
-//    512 x 256 scene: a camera 10 m over water looking 12 degrees down, posts and a far wall, the G-buffer's water flag and
+//    3840 x 2160 scene (the march at half size): a camera 10 m over water looking 12 degrees down, posts and a far wall, the G-buffer's water flag and
 //    8 levels of hierarchical depth. With b1 unbound, steps 0 and steps 100 ours gives the game's bits; 25 steps fewer hits,
 //    400 at least as many. Again with every other texel of the hierarchical depth above the water near the camera (the march
 //    steps texel by texel there): 100 steps end rays, 400 more hits. CONTROL: 25 steps differ from the game's.
-// 3. Modded Auto Exposure: the game's auto exposure 1E448816 against ours (shaders/autoexposure00) on a 256 x 128 light of
+// 3. Modded Auto Exposure: the game's auto exposure 1E448816 against ours (shaders/autoexposure00) on a 3840 x 2160 light of
 //    random luma with 16 focal points, from a last brightness of 0.8 and of 0 (its first frame: 1): with the row off ours gives
 //    the game's bits; with a fire (luma 500) on one focal point's cross the game's brightness falls, ours with the row on
 //    (2 stops) stays within 5% of the frame without the fire. CONTROL: ours with the row on differs from the game's.
 // 4. Bend / the rays over the kept maps: the sun mask E6BCBA8A's contact march off through the add-on's sss copy (flag 0 at
 //    byte 28) = the game's with the flag 0. CONTROL: the game's flag 1 shadows pixels.
 // 5. Torch shadows under the rays: the 4 light PS that read the game's point shadow map keep the map for a light the rays don't
-//    trace and take the rays' shadow in place of it for one they do. CONTROL: their unshadowed twin differs from the map's light.
+//    trace and take the rays' shadow in place of it for one they do (judged against the game's shadowed PS with a lit map; its
+//    unshadowed twin is another program, an info line). CONTROL: the twin differs from the map's light.
 // 6. Ray-Traced Specular Occlusion (a third argument: an older build's csos): reflection00's cubes dimmed by t46 alone, not
 //    by the AO too. CONTROL: the older build's take the AO.
 // 7. Skip the Game's Reflection Passes: under the rays everywhere reflection00 reads neither the hits nor the light's mips 1-7.
@@ -327,8 +328,8 @@ static void TestCaster(const std::string& pack, const std::string& spec) {
 }
 
 // --------------------------------------------------------------------------------------------------------- the march
-constexpr UINT MARCH_WIDTH = 512;
-constexpr UINT MARCH_HEIGHT = 256;
+constexpr UINT MARCH_WIDTH = 3840;
+constexpr UINT MARCH_HEIGHT = 2160;
 constexpr UINT DEPTH_LEVELS = 8;
 constexpr float NEAR_TEXEL = 0.0005f;
 
@@ -526,7 +527,7 @@ static std::vector<float> RunMarch(const std::vector<uint8_t>& code, const March
   context->CSSetUnorderedAccessViews(0, 1, hit_view.GetAddressOf(), nullptr);
   const std::array<ID3D11Buffer*, 2> buffers = {camera.Get(), steps ? flags_buffer.Get() : nullptr};
   context->CSSetConstantBuffers(0, 2, buffers.data());
-  context->Dispatch(MARCH_WIDTH / 2 / 16, MARCH_HEIGHT / 2 / 16, 1);
+  context->Dispatch((MARCH_WIDTH / 2 + 15) / 16, (MARCH_HEIGHT / 2 + 15) / 16, 1);
   std::array<ID3D11ShaderResourceView*, 5> no_views = {};
   ID3D11UnorderedAccessView* no_output = nullptr;
   context->CSSetShaderResources(0, 5, no_views.data());
@@ -604,8 +605,8 @@ static void TestMarch(const std::string& pack, const std::string& built) {
 }
 
 // ----------------------------------------------------------------------------------------------------- auto exposure
-constexpr UINT LIGHT_WIDTH = 256;
-constexpr UINT LIGHT_HEIGHT = 128;
+constexpr UINT LIGHT_WIDTH = 3840;
+constexpr UINT LIGHT_HEIGHT = 2160;
 
 // The brightness the auto exposure writes, from `previous`, over `light` (rgba), with the add-on's settings at b10.
 static float RunExposure(const std::vector<uint8_t>& code, const std::vector<float>& light, float previous, float protection) {
@@ -690,11 +691,13 @@ static void TestAutoExposure(const std::string& pack, const std::string& built) 
     std::printf("auto exposure from %.2f: the game's %.8f, ours off %.8f\n", previous, game_brightness, ours_brightness);
   }
   CHECK(same == runs, "auto exposure off: %d of %d not the game's bits", runs - same, runs);
-  // A fire on the second focal point's cross (its row: x 88..104 at y 16).
+  // A fire on the second focal point's cross (uv 0.375, 0.125; its row: radius 8 texels either side).
   const float calm_game = RunExposure(game, light, 0.8f, 0.f);
   std::vector<float> fire = light;
-  for (UINT x = 88; x <= 104; ++x) {
-    for (int c = 0; c < 3; ++c) fire[(static_cast<size_t>(16) * LIGHT_WIDTH + x) * 4 + c] = 500.f;
+  constexpr UINT FIRE_X = LIGHT_WIDTH * 3 / 8;
+  constexpr UINT FIRE_Y = LIGHT_HEIGHT / 8;
+  for (UINT x = FIRE_X - 8; x <= FIRE_X + 8; ++x) {
+    for (int c = 0; c < 3; ++c) fire[(static_cast<size_t>(FIRE_Y) * LIGHT_WIDTH + x) * 4 + c] = 500.f;
   }
   const float fire_game = RunExposure(game, fire, 0.8f, 0.f);
   const float fire_ours = RunExposure(ours, fire, 0.8f, 1.f);
@@ -707,8 +710,8 @@ static void TestAutoExposure(const std::string& pack, const std::string& built) 
 }
 
 // ------------------------------------------------------------------------------------- full-screen pixel shader passes
-constexpr UINT PASS_WIDTH = 160;
-constexpr UINT PASS_HEIGHT = 96;
+constexpr UINT PASS_WIDTH = 3840;
+constexpr UINT PASS_HEIGHT = 2160;
 
 // A camera 3 m over flat ground looking 20 degrees down, posts ahead (x, z, width, height) and a wall at z 40: the device depth of
 // each pixel (1 where nothing is hit) and the camera buffer.
@@ -942,12 +945,13 @@ static void TestSunMaskMarch(const std::string& pack) {
 // 5. The light PS that read the game's point shadow map under the rays (twwarhammer3/addon.cpp traced_lights, their copies through
 //    rt_local_lights.hlsli RtLocalLightTraced): the scene of BuildPassScene, a light 4 m ahead at 1.5 m, reach 9 m, G-buffer
 //    channels 1 - 3 (and the aux one) fixed noise, the depth the scene's, a 32 x 32 x 6 map of random depths; soft edges 0 and 1
-//    (the two branches). The game's shadowed PS with its whole map lit (a 1 x 1 x 6 map at FLT_MAX: every compare passed) = the
-//    game's unshadowed twin bit for bit. Ours (within 1e-5 of the value): nothing at t42, or the rays tracing only a light 1 m away
+//    (the two branches). The game's shadowed PS with its whole map lit (a 1 x 1 x 6 map at FLT_MAX: every compare passed) is the
+//    light the rays' shadow scales. Ours (within 1e-5 of the value): nothing at t42, or the rays tracing only a light 1 m away
 //    = the game's shadowed PS with its map (an untraced light keeps the game's shadow); the rays tracing this light, reached = the
-//    game's twin (the rays' shadow in place of the map's), blocked = no light, a shadow ratio of 0.5 (Torch and Fire Shadows from
-//    the Light Bounce) = half the twin's. Our unshadowed twins within 1e-5 of the game's. CONTROL: the twin (what the 11-16 route
-//    ran for every light under the rays) differs from the game's shadowed PS with its map.
+//    game's shadowed PS with its map lit (the rays' shadow in place of the map's), blocked = no light, a shadow ratio of 0.5 (Torch
+//    and Fire Shadows from the Light Bounce) = half of it. Our unshadowed twins within 1e-5 of the game's. Info: the game's lit
+//    map against its twin (another program, fused differently on the 5090: R-618; 0 apart on WARP). CONTROL: the twin (what the
+//    11-16 route ran for every light under the rays) differs from the game's shadowed PS with its map.
 static void TestPointShadowTwins(const std::string& pack, const std::string& built) {
   struct Twin {
     const char* shadowed;
@@ -1072,23 +1076,40 @@ static void TestPointShadowTwins(const std::string& pack, const std::string& bui
         blocked_lit += (ours_blocked[i * 4] != 0.f || ours_blocked[i * 4 + 1] != 0.f || ours_blocked[i * 4 + 2] != 0.f || ours_blocked[i * 4 + 3] != 1.f) ? 1 : 0;
       }
       const float untraced_apart = apart(ours_untraced, shadowed_light, 1.f);
+      // Where ours untraced leaves the game's with its map (the bar's 1e-5 of the value): how many values, the worst.
+      size_t untraced_over = 0;
+      size_t worst = 0;
+      float worst_apart = 0.f;
+      for (size_t i = 0; i < ours_untraced.size(); ++i) {
+        const float value_apart = std::abs(ours_untraced[i] - shadowed_light[i]) / std::max(std::abs(shadowed_light[i]), 1e-3f);
+        untraced_over += (value_apart >= 1e-5f) ? 1 : 0;
+        if (value_apart > worst_apart) {
+          worst_apart = value_apart;
+          worst = i;
+        }
+      }
+      if (untraced_over > 0) {
+        std::printf("point shadows %s, soft edges %.0f: ours untraced %zu values 1e-5 or more apart; the worst at pixel (%zu, %zu) "
+                    "channel %zu: the game's %.9g, ours %.9g\n",
+                    twin.shadowed, soft_edges, untraced_over, (worst / 4) % PASS_WIDTH, (worst / 4) / PASS_WIDTH, worst % 4,
+                    shadowed_light[worst], ours_untraced[worst]);
+      }
       const float other_apart = apart(ours_other, shadowed_light, 1.f);
-      const float reached_apart = apart(ours_reached, twin_light, 1.f);
-      const float half_apart = apart(ours_half, twin_light, 0.5f);
+      const float reached_apart = apart(ours_reached, lit_light, 1.f);
+      const float half_apart = apart(ours_half, lit_light, 0.5f);
       const float twin_apart = apart(ours_twin_light, twin_light, 1.f);
       std::printf("point shadows %s (twin %s), soft edges %.0f: %d of %zu pixels lit by the twin, %d darker with the game's map; the game's with "
-                  "its map lit %d values apart from the twin; ours (largest apart of the value): untraced %.2g and another light traced %.2g "
-                  "from the game's with its map, traced reached %.2g from the twin, blocked %d pixels lit, ratio 0.5 %.2g from half the twin; "
-                  "our twin %.2g; CONTROL the twin under the rays: %d values apart from the game's with its map\n",
+                  "its map lit %d values apart from the twin (info); ours (largest apart of the value): untraced %.2g and another light traced "
+                  "%.2g from the game's with its map, traced reached %.2g from the game's with its map lit, blocked %d pixels lit, ratio 0.5 %.2g "
+                  "from half of it; our twin %.2g; CONTROL the twin under the rays: %d values apart from the game's with its map\n",
                   twin.shadowed, twin.twin, soft_edges, lighted, pixels, shadowed_pixels, DifferentValues(twin_light, lit_light), untraced_apart,
                   other_apart, reached_apart, blocked_lit, half_apart, twin_apart, DifferentValues(twin_light, shadowed_light));
       CHECK(lighted > 0, "point shadows %s: the light reaches nothing", twin.shadowed);
-      CHECK(DifferentValues(twin_light, lit_light) == 0, "point shadows %s: lit map not the twin", twin.shadowed);
       CHECK(untraced_apart < 1e-5f, "point shadows %s: ours untraced not the game's map", twin.shadowed);
       CHECK(other_apart < 1e-5f, "point shadows %s: ours with another light traced not the game's map", twin.shadowed);
-      CHECK(reached_apart < 1e-5f, "point shadows %s: ours traced and reached not the twin", twin.shadowed);
+      CHECK(reached_apart < 1e-5f, "point shadows %s: ours traced and reached not the game's with its map lit", twin.shadowed);
       CHECK(blocked_lit == 0, "point shadows %s: ours traced and blocked still lit", twin.shadowed);
-      CHECK(half_apart < 1e-5f, "point shadows %s: ours at ratio 0.5 not half the twin", twin.shadowed);
+      CHECK(half_apart < 1e-5f, "point shadows %s: ours at ratio 0.5 not half the game's with its map lit", twin.shadowed);
       CHECK(twin_apart < 1e-5f, "point shadows %s: our twin not the game's", twin.twin);
       CHECK(shadowed_pixels > 0 && DifferentValues(twin_light, shadowed_light) > 0, "point shadows %s: CONTROL the twin is the game's with its map",
             twin.shadowed);
@@ -1345,8 +1366,7 @@ int main(int argc, char** argv) {
     std::printf("usage: tests <the game's csos> <the add-on's built csos> [<the older build's csos>]\n");
     return 2;
   }
-  // WARP until R-618: on the 5090 the game's point shadow shaders with a lit map are not their twins' bits; WARP gives 0.
-  if (FAILED(D3D11CreateDevice(tw_test::Adapter(/*warp=*/true).Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, &device, nullptr, &context))) {
+  if (FAILED(D3D11CreateDevice(tw_test::Adapter().Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, &device, nullptr, &context))) {
     std::printf("no device\n");
     return 2;
   }
