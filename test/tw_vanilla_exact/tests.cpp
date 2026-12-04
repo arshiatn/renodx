@@ -21,6 +21,10 @@
 // Each shader: EXACT (the full set within TOLERANCE of the game's output or of its 8-bit target's clamp), accepted (R6:
 // the exact set within, the full set not, a shader that adds or makes bloom: the bloom smoothing, accepted by ATN as
 // intended 2026-11-16, its size reported), FAIL.
+// The manifest's WarpGate "warp" (the 13th field; ATN's one rule, 12-04): a driver-class shader, exact on WARP at 4K but
+// not on a GPU (the hardware's 8-bit filter weights against float math, a texel centre's uv rounded at 4K). WARP is its
+// gate (its bars as every shader's); on a GPU its FAIL is INFO where its smoke bars hold: no NaN or discard apart from the
+// game's (a finite worst), its control caught.
 // Control (must fail): the game's bytes with each write to an output reading other components (x <-> y, or the next
 // component) against the game's own. Report: the game's float constants (arithmetic only) x 1.02 one at a time, how many the exact set sees.
 // Gamma Correction (games whose manifest line names their frame's gamma: Attila, Thrones of Britannia, Rome II, Warhammer
@@ -1257,6 +1261,7 @@ struct Case {
   std::string inputs;        // VertexShaderFor's given interpolants (none: every one generated)
   std::string textures;      // MakeView's textures of one value (none: each by its kind)
   bool float_target = false;  // the manifest's Target "float": the game's target holds values past 0 - 1 (Compare)
+  bool warp_gate = false;     // the manifest's WarpGate "warp" (the header): WARP its gate, a GPU's FAIL INFO
 };
 
 static std::vector<Case> ReadManifest(const std::filesystem::path& path) {
@@ -1292,6 +1297,7 @@ static std::vector<Case> ReadManifest(const std::filesystem::path& path) {
     if (fields.size() >= 10) entry.inputs = fields[9];
     if (fields.size() >= 11) entry.textures = fields[10];
     if (fields.size() >= 12) entry.float_target = fields[11] == "float";
+    if (fields.size() >= 13) entry.warp_gate = fields[12] == "warp";
     cases.push_back(entry);
   }
   return cases;
@@ -1359,7 +1365,11 @@ static std::string Number(double value) {
 
 int main(int argc, char** argv) {
   REQUIRE(argc >= 2);
-  REQUIRE(SUCCEEDED(D3D11CreateDevice(tw_test::Adapter().Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, &device, nullptr, &context)));
+  const ComPtr<IDXGIAdapter1> adapter = tw_test::Adapter();
+  REQUIRE(SUCCEEDED(D3D11CreateDevice(adapter.Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, &device, nullptr, &context)));
+  DXGI_ADAPTER_DESC1 adapter_desc = {};
+  REQUIRE(SUCCEEDED(adapter->GetDesc1(&adapter_desc)));
+  const bool warp = (adapter_desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE) != 0;
   // Compare's doubles (ddiv).
   D3D11_FEATURE_DATA_D3D11_OPTIONS options = {};
   REQUIRE(SUCCEEDED(device->CheckFeatureSupport(D3D11_FEATURE_D3D11_OPTIONS, &options, sizeof(options))) && options.ExtendedDoublesShaderInstructions);
@@ -1468,7 +1478,7 @@ int main(int argc, char** argv) {
     if (std::string_view(argv[a]) == "--no-mutants") run_mutants = false;
     if (std::string_view(argv[a]) == "--dump" && a + 1 < argc) dump = argv[++a];
   }
-  int exact = 0, r6 = 0, failed = 0, blind = 0, gamma_checked = 0, gamma_failed = 0;
+  int exact = 0, r6 = 0, info = 0, failed = 0, blind = 0, gamma_checked = 0, gamma_failed = 0;
   std::vector<std::string> gamma_lines;
   std::printf("%-12s %-34s %-8s %-9s %-9s %-9s %-9s %s\n", "game", "shader", "result", "exact", "full", "control", "mutants", "notes");
   for (const Case& entry : ReadManifest(argv[1])) {
@@ -1567,16 +1577,21 @@ int main(int argc, char** argv) {
     } else if (Exact(exact_difference) && (exact_setup.bloom || bright_pass)) {
       result = "accepted";
     }
+    const bool smoke_bars = exact_difference.valid && std::isfinite(exact_difference.worst) && std::isfinite(full_difference.worst) && caught;
+    if (entry.warp_gate && !warp && std::string_view(result) == "FAIL" && smoke_bars) result = "INFO";
     std::string note = exact_setup.note;
     if (!exact_difference.valid) note += " (no comparable output: the add-on's shader or its signature)";
     if (exact_difference.valid && !Exact(exact_difference) && exact_difference.clamped <= TOLERANCE) note += " (equal within 0-1: apart above 1 only)";
     if (std::string_view(result) == "EXACT*") note += " (" + std::to_string(full_difference.outliers) + " of " + std::to_string(full_difference.texels) + " texels past the tolerance)";
     if (std::string_view(result) == "accepted") note += " (R6: the bloom smoothing, as intended)";
+    if (std::string_view(result) == "INFO") note += " (WarpGate: driver class, its gate the WARP 4K run; smoke bars hold)";
+    if (entry.warp_gate && !warp && std::string_view(result) == "FAIL") note += " (WarpGate: a smoke bar broken)";
     if (again.valid && again.worst != 0.0) note += " A/A " + Number(again.worst);
     if (!caught) note += " CONTROL NOT CAUGHT";
     if (!binds.addon.empty()) note += binds_acted ? " (binds acted)" : " BINDS DID NOTHING";
     if (std::string_view(result).starts_with("EXACT")) ++exact;
     if (std::string_view(result) == "accepted") ++r6;
+    if (std::string_view(result) == "INFO") ++info;
     if (std::string_view(result) == "FAIL") ++failed;
     if (!caught || !binds_acted) ++blind;
     const std::array<double, 2> memory = memory_gb(entry.game + " " + entry.shader);
@@ -1750,7 +1765,7 @@ int main(int argc, char** argv) {
     std::printf("Gamma Correction: on decoded at 2.2 = Paper White x (off / Paper White)^1.1, every Rendering Mode, Paper White 1x and 2x UI\n");
     for (const auto& line : gamma_lines) std::printf("%s\n", line.c_str());
   }
-  std::printf("EXACT %d, accepted (R6: the bloom smoothing) %d, FAIL %d, control missed %d; Gamma Correction %d checked, %d failed\n", exact, r6,
-              failed, blind, gamma_checked, gamma_failed);
+  std::printf("EXACT %d, accepted (R6: the bloom smoothing) %d, INFO (WarpGate on a GPU) %d, FAIL %d, control missed %d; Gamma Correction %d checked, %d failed\n",
+              exact, r6, info, failed, blind, gamma_checked, gamma_failed);
   return (failed == 0 && blind == 0 && gamma_failed == 0) ? 0 : 1;
 }

@@ -37,7 +37,8 @@ if (-not $Fxc) {
 # pixel shader's interpolants at given values (tests.cpp VertexShaderFor: "TEXCOORD2=x,y,z,w;..."); Textures (by shader
 # name): textures by their name one value everywhere, the game's and the add-on's ("t_point_light_shadow_map=1;...");
 # Target 'float': the game's target is a float one (the scene colour), so tests.cpp's Compare gives the game's values
-# past 0 - 1 no 8-bit clamp (default: an 8-bit target, which holds them clamped).
+# past 0 - 1 no 8-bit clamp (default: an 8-bit target, which holds them clamped); WarpGate (by shader name): driver-class
+# shaders, exact on WARP at 4K only (ATN's one rule, 12-04: WARP their gate, a GPU's FAIL INFO with its smoke bars, tests.cpp).
 # $screen: tests.cpp's WIDTH x HEIGHT (tw_tiles.hpp's 3840 x 2160) as a constant (size, 1 / size) for the registers (Ryse's
 # post: 0.5 / size, its PS_ScreenSize.zw).
 $screen = '3840,2160,0.00026041668,0.00046296296'
@@ -100,7 +101,8 @@ $table = [ordered]@{
   'RomeII'      = @{ Folder = 'twrome2'; Dump = 'dump_shader_twrome2_pack\cso'; FrameGamma = '2'
                      Shaders = '^(t|bloom|lensflare|artillaryfire|artillarysmoke|autoexposure|battlefog|cloudunits|dof0[0345]|explosionsmoke|firearrow|highlightindicator|normalarrow|pagetouch|rain|sandstorm|sky|video|vignette|waterreflection)\d+v?\d*_'
                      Settings = 'vfxfirebrightness=1,vfxbloodsplash=1,vfxrain=1,vfxsnow=1,vfxfogbrightness=1,sky_smooth_strength=1,ssr_quality=1'
-                     ShaderSettings = @{ '^video\d+_' = 'gamma_correction=1' }; NoGamma = '^video\d+_' }
+                     ShaderSettings = @{ '^video\d+_' = 'gamma_correction=1' }; NoGamma = '^video\d+_'
+                     WarpGate = '^(t13|waterreflection00)_' }
   'Thrones'     = $attilaShaders + @{ Folder = 'twthronesofbritannia'; Dump = 'dump_shader_twthronesofbritannia_pack\cso'
                                       Shaders = '^((t|bloom|lensflare|sky|markersbattle|cutscenes|vignette|autoexposure|ssao)\d+|ssr0[01]|grass02)_' }
   # Warhammer I / II: also the sky and the vignette (WH2: the legacy battle fog 04 - 06); their other shaders in
@@ -171,7 +173,7 @@ $table = [ordered]@{
   # vParams the screen size (noise there read between texels). post00 / 01 / 03 read no sRGB view: their old 0.29 - 0.63
   # came from noise in PS_ScreenSize (the screen size and texel size here).
   'RyseSrgb'    = @{ Folder = 'rysesonofrome'; Dump = 'dump_shader_ryse'; Shaders = '^upscale00_'; Settings = 'screen_uv=1'; Binds = 't0~srgb'
-                     Registers = @{ '^upscale00_' = 'PER_BATCH[0]=3840,2160,0,0' } }
+                     Registers = @{ '^upscale00_' = 'PER_BATCH[0]=3840,2160,0,0' }; WarpGate = '^upscale00_' }
   # Ryse's TAA (R-338): its current frame (t4) and history (t5) through sRGB views as upscale00's t0, its object motion
   # (t3, _tex3) 127/255 everywhere: no motion, the history read at the texel centres (noise motion sent it between texels
   # and its output to 1e9: 0.33 off on WARP; 0.00095 at the centres), the screen's uv at texel centres, its
@@ -296,7 +298,8 @@ foreach ($game in $table.Keys) {
     $frameGamma = if ($entry.NoGamma -and $file.Name -match $entry.NoGamma) { '' } else { $entry.FrameGamma }
     $inputs = if ($entry.Inputs) { ($entry.Inputs.Keys | Where-Object { $file.Name -match $_ } | ForEach-Object { $entry.Inputs[$_] }) -join ';' } else { '' }
     $textures = if ($entry.Textures) { ($entry.Textures.Keys | Where-Object { $file.Name -match $_ } | ForEach-Object { $entry.Textures[$_] }) -join ';' } else { '' }
-    $manifest += "$game`t$($file.BaseName -replace '\.\w+_\d_\d$', '')`t$gameCso`t$addonCso`t$(($settings | Where-Object { $_ }) -join ',')`t$registers`t$frameGamma`t$($entry.Modes)`t$($entry.Binds)`t$inputs`t$textures`t$($entry.Target)"
+    $warpGate = if ($entry.WarpGate -and $file.Name -match $entry.WarpGate) { 'warp' } else { '' }
+    $manifest += "$game`t$($file.BaseName -replace '\.\w+_\d_\d$', '')`t$gameCso`t$addonCso`t$(($settings | Where-Object { $_ }) -join ',')`t$registers`t$frameGamma`t$($entry.Modes)`t$($entry.Binds)`t$inputs`t$textures`t$($entry.Target)`t$warpGate"
   }
 }
 $manifestPath = Join-Path $testBuild 'manifest.tsv'
