@@ -410,7 +410,9 @@ static int Run(const std::string& mode) {
   // The removed WARP device's queue and the D3D11On12 device over it are left to the process's end, never released: WARP
   // destroying a removed device's queue does not wait for its swap chain's colour-convert tasks, which then read freed
   // memory (2 crash dumps, x86 and amd64, 12-04: the main thread in UMCommandQueue::~UMCommandQueue, a worker in
-  // d3d10warp!Task_ColorConvert; 1 of 30 runs of the base too). Ours, a test-only workaround: the add-on never removes a device.
+  // d3d10warp!Task_ColorConvert; 1 of 30 runs of the base too). Ours, a test-only workaround: these are the test's own
+  // stand-in objects (a WARP D3D12 device removed by RemoveDevice, its queue, D3D11On12 over it); the add-on's proxy
+  // device runs on the GPU's driver, not WARP.
   context11.Detach();
   device11.Detach();
   queue12.Detach();
