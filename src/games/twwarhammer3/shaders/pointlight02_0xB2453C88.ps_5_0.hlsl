@@ -278,7 +278,9 @@ void main(
     r7.zw = cmp(abs(r5.yx) < abs(r5.zz));
     r0.w = r7.w ? r7.z : 0;
     r11.x = 4;
-    r11.zw = float2(1,-1) * r5.xy;
+    // Copies, not a (1,-1) mul: keeps fxc from packing the lookup vector as z,y,x,y, so the dp3 above sums x, y, z as the game does (R-618).
+    r11.z = r5.x;
+    r11.w = -r5.y;
     r6.x = 5;
     r6.xzw = r8.zzz ? r11.xzw : r6.xzw;
     r6.y = abs(r5.z);

@@ -235,12 +235,14 @@ void main(uint3 vThreadID : SV_DispatchThreadID)
     r8.w = r7.z;
     r3.yzw = r8.yzw + -r0.xyz;
     r0.w = saturate(-inv_view._m21);
-    const float ssr_half_width = 0.5f * ssr_scale * g_viewport_dimensions.x;
+    // One literal factor (no ssr_scale * width mul), as the game's width * 0.25: pays for the separate mul below (R-618).
+    const float ssr_half_width = (ssr_one_to_one ? 0.5f : 0.25f) * g_viewport_dimensions.x;
     r2.z = ssr_half_width;
     r0.w = 1 + -r0.w;
     r2.w = r2.z * r0.w;
     r4.x = -ssr_half_width + r1.x;
-    r2.w = ssr_half_width + -r2.w;
+    // abs (r2.w >= +0, same bits) keeps fxc from fusing the mul above into this subtraction: rounded on its own, as the game's mul + mad (R-618).
+    r2.w = ssr_half_width + -abs(r2.w);
     r0.w = -r2.z * r0.w + abs(r4.x);
     r2.z = 1 / r2.w;
     r0.w = saturate(r2.z * r0.w);
