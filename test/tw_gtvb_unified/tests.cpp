@@ -24,10 +24,14 @@
 // 4. Step 1b, G-2 (the decomposition): the GI pass's gather (light_bounce_trace_gtvb: the records' light + each slice's
 //    tail, gtvb_tail.hlsli) against the reference (bitmask_ssao.hlsli GTVB_UNIFIED 2, built here only: the same march
 //    reading the prepared light inline and running the tail at each slice's end) at every receiver the records path
-//    takes (stamp, marched, not near, no overflow), synthetic prepared light / geometry (5 levels) at r = 2, 3, 4. Bar:
-//    WARP bit for bit; the GPU G15's (mean |relative| < 1e-4, <= 0.01 % texels above 1e-3). Must FAIL: record level - 1,
-//    the AO's level (S10), last record dropped, the tail one step early, parity flipped, occluders reset at the tail.
-//    CONTROL: the gather differs from today's trace (the path ran). G-3 (information on these scenes; the cap's choice
+//    takes (stamp, marched, not near, no overflow), synthetic prepared light / geometry (5 levels) at r = 2, 3, 4, every
+//    case on WARP too (one frame each there). Bar: WARP bit for bit; the GPU G15's (mean |relative| < 1e-4, <= 0.01 %
+//    texels above 1e-3). Must FAIL: record level - 1, level 0 (the AO's own level here: no depth levels bound), display
+//    pixels for GI texels (S10), last record dropped, the tail one step early, parity flipped, occluders reset at the
+//    tail. CONTROL: the gather differs from today's trace (the path ran). Tail identity: today's slice (its frame at the
+//    GI texel, mask 0, occluders at the receiver, reach 0) through GtvbTail equals light_bounce_trace bit for bit at one
+//    slice (Back-Face / Directional off; the G-2 reference shares GtvbTail, so this checks the tail itself); 4 slices:
+//    the sums' order differs, max |relative| reported. G-3 (information on these scenes; the cap's choice
 //    waits for C1 / C2a / C3 dumps): the records path's share of marched receivers, near / overflow shares, the records
 //    a slice at cap 32 (p50 / p99 / max) and the slices past 8 / 12 / 16 / 24.
 // Part 2 is information, not a gate here: the AO's view space meets the game's `view` first in the sky term; the check on a
@@ -483,6 +487,9 @@ class Pass {
     context->PSSetShaderResources(60, 3, records);
     const D3D11_VIEWPORT viewport = {.Width = static_cast<float>(gi_width_), .Height = static_cast<float>(gi_height_), .MaxDepth = 1.f};
     context->RSSetViewports(1, &viewport);
+    // A NaN start: a texel the pass leaves alone never equals a reference.
+    const float unset[4] = {NAN, NAN, NAN, NAN};
+    context->ClearRenderTargetView(gi_rtv_.Get(), unset);
     context->OMSetRenderTargets(1, gi_rtv_.GetAddressOf(), nullptr);
     context->Draw(3, 0);
     context->OMSetRenderTargets(0, nullptr, nullptr);
@@ -800,7 +807,9 @@ int main(int argc, char** argv) {
       || FAILED(device->CreatePixelShader(reference_code.data(), reference_code.size(), nullptr, &reference))) {
     return 1;
   }
-  for (auto& mutant : mutants) device->CreatePixelShader(mutant.code.data(), mutant.code.size(), nullptr, &mutant.shader);
+  for (auto& mutant : mutants) {
+    if (FAILED(device->CreatePixelShader(mutant.code.data(), mutant.code.size(), nullptr, &mutant.shader))) return 1;
+  }
   // A game-like cube: the sky above brighter and bluer, the ground below dark.
   const auto uniform_cube = SkyCube({{{0.4f, 0.4f, 0.4f}, {0.4f, 0.4f, 0.4f}, {0.4f, 0.4f, 0.4f}, {0.4f, 0.4f, 0.4f}, {0.4f, 0.4f, 0.4f}, {0.4f, 0.4f, 0.4f}}});
   const auto black_cube = SkyCube({});
@@ -908,7 +917,10 @@ int main(int argc, char** argv) {
   std::vector<GatherMutant> gather_mutants = {
       {.name = "record level - 1", .file = "bitmask_ssao.hlsli", .replace = level_line,
        .with = "const uint gi_level = max(BitmaskSampleLevel(screen / SI.gtvb_gi_scale, (uint)SI.gtvb_gi_levels), 1u) - 1u;"},
-      {.name = "the AO's level (S10)", .file = "bitmask_ssao.hlsli", .replace = level_line, .with = "const uint gi_level = level;"},
+      {.name = "level 0 (the AO's own level here: no depth levels bound)", .file = "bitmask_ssao.hlsli", .replace = level_line,
+       .with = "const uint gi_level = level;"},
+      {.name = "display pixels for GI texels (S10)", .file = "bitmask_ssao.hlsli", .replace = level_line,
+       .with = "const uint gi_level = BitmaskSampleLevel(screen, (uint)SI.gtvb_gi_levels);"},
       {.name = "last record dropped", .file = "light_bounce_trace.hlsli", .replace = "for (uint n = 0; n < state.count; ++n)",
        .with = "for (uint n = 0; n + 1u < state.count; ++n)"},
       {.name = "the tail one step early", .file = "gtvb_tail.hlsli", .replace = "if (length(offset) <= reach) continue;",
@@ -942,7 +954,9 @@ int main(int argc, char** argv) {
       || FAILED(device->CreatePixelShader(truth_code.data(), truth_code.size(), nullptr, &truth))) {
     return 1;
   }
-  for (auto& mutant : gather_mutants) device->CreatePixelShader(mutant.code.data(), mutant.code.size(), nullptr, &mutant.shader);
+  for (auto& mutant : gather_mutants) {
+    if (FAILED(device->CreatePixelShader(mutant.code.data(), mutant.code.size(), nullptr, &mutant.shader))) return 1;
+  }
   std::vector<Case> gather_cases = {
       {.name = "walls, auto, r 3, parity 0", .ratio = 3.f, .parity = 0.f, .frames = 4},
       {.name = "walls, auto, r 3, parity 1", .ratio = 3.f, .parity = 1.f, .frames = 2},
@@ -951,9 +965,7 @@ int main(int argc, char** argv) {
       {.name = "G-3 walls, auto, r 3, parity 0, cap 32", .ratio = 3.f, .parity = 0.f, .frames = 1, .cap = 32},
   };
   if (warp) {
-    gather_cases = {{.name = "walls, auto, r 3, parity 0", .ratio = 3.f, .parity = 0.f, .frames = 1},
-                    {.name = "walls under a roof, no auto, r 2, every block", .pitch = -1.f, .auto_thickness = false, .ratio = 2.f, .parity = -1.f,
-                     .frames = 1}};
+    for (auto& test : gather_cases) test.frames = 1;
   }
   // Against the reference at every receiver the records path takes: texels compared, not bit-equal, mean |relative|,
   // the share above 1e-3; G15's bar on the GPU, 0 apart on WARP.
@@ -1058,6 +1070,62 @@ int main(int argc, char** argv) {
     }
   }
   Check(mutants_run, "4 the G-2 mutants ran");
+
+  // Tail identity: the gather built with today's slice in place of the records (GtvbTail from the trace's own frame).
+  const auto identity_code = Compile(folder / "light_bounce_trace_gtvb.ps_5_0.hlsl", {}, "    const uint receiver_index = GtvbTexelIndex(uint2(v0.xy));",
+                                     R"(    [branch]
+    if (!directional && LB.backface == 0.f) {
+      [loop]
+      for (uint slice = 0; slice < slices; ++slice) {
+        const BitmaskSlice slice_info = BitmaskSliceAt((slice + noise) / slices, normal, view_direction, center.position);
+        GtvbSlice state;
+        state.screen_direction = slice_info.screen_direction;
+        state.normal_angle = slice_info.normal_angle;
+        state.cos_normal = slice_info.cos_normal;
+        state.jitter = frac(jitter + 0.618034f * slice);
+        state.gi_occluded = 0u;
+        state.count = 0u;
+        state.occluder_minus_start = center.position;
+        state.occluder_minus_previous = center.position;
+        state.occluder_plus_start = center.position;
+        state.occluder_plus_previous = center.position;
+        bounce += GtvbTail(state, slice, 0.f, v0.xy, center.position);
+      }
+      bounce /= slices;)",
+                                     "      bounce /= receiver_slices;", "light_bounce_trace.hlsli");
+  ComPtr<ID3D11PixelShader> identity;
+  if (identity_code.empty() || FAILED(device->CreatePixelShader(identity_code.data(), identity_code.size(), nullptr, &identity))) return 1;
+  for (const float directions : {0.f, 2.f}) {
+    const Case test = {.name = "tail identity, walls, auto, r 3", .ratio = 3.f, .parity = 0.f, .directions = directions, .frames = 1};
+    if (!pass || test.pitch != last_pitch) {
+      pass = std::make_unique<Pass>(MakeDepth(test.pitch));
+      last_pitch = test.pitch;
+    }
+    pass->MakeRecords(test);
+    pass->MakeGiInputs(test);
+    const auto bounce = pass->BounceConstants(test, 1);
+    pass->Gather(trace.Get(), test, 1, bounce.Get(), &again);
+    pass->Gather(identity.Get(), test, 1, bounce.Get(), &gathered);
+    uint64_t texels = 0, apart = 0;
+    double worst = 0.0;
+    for (size_t at = 0; at < again.size(); at += 4) {
+      if (!(again[at + 3] > 0.f)) continue;
+      ++texels;
+      if (std::memcmp(&again[at], &gathered[at], 12) == 0) continue;
+      ++apart;
+      for (int channel = 0; channel < 3; ++channel) {
+        worst = std::max(worst, std::abs(static_cast<double>(gathered[at + channel]) - again[at + channel]) / std::max(std::abs(again[at + channel]), 1e-6f));
+      }
+    }
+    const UINT slices = 1u << static_cast<UINT>(directions);
+    std::printf("4 tail identity, %u slice%s: %llu of %llu traced texels not bit-equal to light_bounce_trace, max |relative| %.2e\n", slices,
+                (slices == 1) ? "" : "s", static_cast<unsigned long long>(apart), static_cast<unsigned long long>(texels), worst);
+    if (slices == 1) {
+      Check(texels > 0 && apart == 0, "  tail identity bit for bit (1 slice)");
+    } else {
+      Check(texels > 0 && worst <= 1e-5, "  tail identity within 1e-5 relative (the sums' order)");
+    }
+  }
 
   std::printf(failures == 0 ? "GTVB UNIFIED 1A + S + 1B ALL PASSED\n" : "GTVB UNIFIED 1A + S + 1B: %d FAILED\n", failures);
   return failures == 0 ? 0 : 1;
