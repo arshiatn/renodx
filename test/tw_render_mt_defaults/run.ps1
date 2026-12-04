@@ -113,11 +113,16 @@ Check ($text -match 'if constexpr \(ATTILA64\) \{\s*twattila::graphics_page::Cle
 $port_clear = $text.IndexOf('ClearSavedRows(1, {"FewerConstantUploads"}, "Attila64SettingsRevision");', [StringComparison]::Ordinal)
 # The port's revision 2 (the 11-28 batch's defaults): every 64-bit preset saved 0 for both rows, right after revision 1.
 Check ($text -match 'ClearSavedRows\(1, \{"FewerConstantUploads"\}, "Attila64SettingsRevision"\);\s*twattila::graphics_page::ClearSavedRows\(2, \{"EffectsOnAllCores", "KeepRenderCoreFree"\}, "Attila64SettingsRevision"\);') 'EffectsOnAllCores + KeepRenderCoreFree cleared once on the port (Attila64SettingsRevision 2)'
-# The port's revision 3 (Building Model Detail Distance): Grass Detail Distance copied into the new row while the key is
-# not saved yet, then the key written, all before settings::Use.
-$rev3 = $text.IndexOf('"Attila64SettingsRevision", saved) || saved < 3) {', [StringComparison]::Ordinal)
-$rev3_write = $text.IndexOf('reshade::set_config_value(nullptr, global.c_str(), "Attila64SettingsRevision", 3);', [StringComparison]::Ordinal)
-Check ($rev3 -ge 0 -and $rev3 -lt $rev3_write -and $rev3_write -lt $text.IndexOf('renodx::utils::settings::Use(DLL_PROCESS_ATTACH', [StringComparison]::Ordinal)) 'Grass Detail Distance copied once (Attila64SettingsRevision 3) before settings::Use'
+# The port's revisions 3 (Building Model Detail Distance from Grass Detail Distance) and 4 (Soldier Part Detail Distance
+# from Model Detail Distance): each source copied into its new row while the key is below it and the row not saved yet,
+# then the key written (4), all before settings::Use.
+$rev3 = $text.IndexOf('"Attila64SettingsRevision", saved) || saved < 4) {', [StringComparison]::Ordinal)
+$rev3_copy = $text.IndexOf('std::tuple{3, "GraphicsGrassDistance", "GraphicsBuildingModelDetail"},', [StringComparison]::Ordinal)
+$rev4_copy = $text.IndexOf('std::tuple{4, "GraphicsObjectDetail", "GraphicsSoldierPartDetail"},', [StringComparison]::Ordinal)
+$rev3_write = $text.IndexOf('reshade::set_config_value(nullptr, global.c_str(), "Attila64SettingsRevision", 4);', [StringComparison]::Ordinal)
+Check ($rev3 -ge 0 -and $rev3 -lt $rev3_copy -and $rev3_copy -lt $rev4_copy -and $rev4_copy -lt $rev3_write `
+       -and $text.IndexOf('if (saved >= revision) continue;', $rev4_copy, [StringComparison]::Ordinal) -lt $rev3_write `
+       -and $rev3_write -lt $text.IndexOf('renodx::utils::settings::Use(DLL_PROCESS_ATTACH', [StringComparison]::Ordinal)) 'Grass / Model Detail Distance copied once (Attila64SettingsRevision 3 / 4) before settings::Use'
 Check ($port_clear -ge 0 -and $port_clear -lt $text.IndexOf('renodx::utils::settings::Use(DLL_PROCESS_ATTACH', [StringComparison]::Ordinal)) 'the port clear before settings::Use'
 Check ($text.Contains('renodx::utils::log::i("[Total War] Fewer Constant Uploads: on.");')) 'Fewer Constant Uploads once-line'
 Check ($text.Contains("`n    fewer_constant_uploads_logged = false;`n")) 'Fewer Constant Uploads once-flag reset at detach'
@@ -170,6 +175,17 @@ $effect = Read-Source 'effect_update.hpp'
 Check ($effect.Contains('constexpr UnitRule SHIPPED_UNIT_RULE = {MIN_ROUND_UNITS, 20000, 16000};') -and $effect -match 'constexpr uint32_t MIN_ROUND_UNITS = 256;' `
        -and $effect.Contains('static UnitRule unit_rule = SHIPPED_UNIT_RULE;')) 'L1 rule 256 / 20000 / 16000'
 Check ($text.Contains('twattila::effect_update::Update(effect_update_on, effect_spawns_row != 0.f, env_generation);')) 'L1 gets the env generation'
+# PK3 S1 (R-496): clang-cl reads `_mm_prefetch`'s hint as a locality (the SDK's _MM_HINT_T0 = prefetcht2), so PrefetchRead's
+# clang branch names the level itself and no file that includes prefetch.hpp calls `_mm_prefetch` or names an _MM_HINT_T.
+# tw_engine_code's 23zi checks PrefetchRead's bytes only.
+Check ((Read-Source 'prefetch.hpp').Replace("`r`n", "`n") -match '#if defined\(__clang__\)\n  __builtin_prefetch\(address, 0, 3\);\n#else') 'PrefetchRead''s clang branch: __builtin_prefetch(address, 0, 3)'
+$prefetchUsers = Get-ChildItem -LiteralPath (Join-Path $repairRoot 'src\games\twattila') -Recurse -File -Include '*.hpp', '*.cpp', '*.h', '*.inc' |
+  Where-Object { [System.IO.File]::ReadAllText($_.FullName) -match '#include "[./]*prefetch\.hpp"' }
+Check (($prefetchUsers | ForEach-Object Name) -contains 'animation_rows.hpp') 'animation_rows.hpp includes prefetch.hpp'
+foreach ($user in $prefetchUsers) {
+  $userText = [System.IO.File]::ReadAllText($user.FullName)
+  Check (-not ($userText.Contains('_mm_prefetch(') -or $userText.Contains('_MM_HINT_T'))) "$($user.Name) (includes prefetch.hpp): no _mm_prefetch( / _MM_HINT_T"
+}
 
 if ($failures.Count -ne 0) { throw "render_mt defaults: $($failures.Count) mismatch(es)" }
 'render_mt defaults: all match'
