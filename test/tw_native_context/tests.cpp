@@ -72,6 +72,7 @@
 #include <cstdio>
 #include <cstring>
 #include <limits>
+#include <memory>
 #include <random>
 #include <string>
 #include <thread>
@@ -1471,7 +1472,8 @@ int main() {
     bridge.width = 64;
     bridge.height = 32;
     bridge.ray_tracing = true;
-    std::atomic<bool> helper_stop = false;
+    static std::atomic<bool> helper_stop;  // static: the joining deleter below captures nothing
+    helper_stop = false;
     std::atomic<size_t> answered = 0;
     std::thread helper([&] {
       while (WaitForSingleObject(bridge.request, INFINITE) == WAIT_OBJECT_0 && !helper_stop.load()) {
@@ -1481,6 +1483,13 @@ int main() {
         SetEvent(bridge.done);
       }
     });
+    // Stopped and joined on every way out of part 7 (a failing CHECK returns from inside the loop: a joinable thread's
+    // destructor would end the process instead of the FAIL line).
+    std::unique_ptr<std::thread, decltype([](std::thread* thread) {
+      helper_stop.store(true);
+      SetEvent(twattila::dlaa_bridge::bridge.request);
+      thread->join();
+    })> helper_joined(&helper);
     std::mt19937 random(1119);
     std::uniform_int_distribution<int> roll(0, 99);
     const auto replaced_now = [&] {
@@ -1555,9 +1564,7 @@ int main() {
       ++compared;
     }
     const auto loop_lines = published_lines();
-    helper_stop.store(true);
-    SetEvent(bridge.request);
-    helper.join();
+    helper_joined.reset();
     // CONTROL: traced_frame written without its publish: the lock-free answer stays the old one, the state check logs it.
     core::Settings ambient = {.ambient_occlusion = true};
     core::Update(ambient);
@@ -1575,8 +1582,8 @@ int main() {
                 "CONTROL traced_frame without its publish differs %d, logged once %d\n",
                 compared, answers[1], answers[0], long_untraced, static_cast<unsigned long long>(core::internal::AMBIENT_REPLACED_FRAMES),
                 static_cast<size_t>(loop_lines), taken, answered.load(), mismatches, control_before && control_differs, control_logged);
-    CHECK(answers[0] > 1000 && answers[1] > 1000 && long_untraced > 1000);
     CHECK(taken > 100 && mismatches == 0 && !bridge.watchdog.failed.load());
+    CHECK(answers[0] > 1000 && answers[1] > 1000 && long_untraced > 1000);
     CHECK(control_before && control_differs && control_logged);
     {
       const std::unique_lock lock(runtime.mutex);
