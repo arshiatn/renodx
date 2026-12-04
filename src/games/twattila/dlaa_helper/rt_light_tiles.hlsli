@@ -41,13 +41,15 @@ uint ListLight(uint slot) {
 // Light `light`'s place in the last trace's list (b4's light_previous; NO_LIGHT: new), for rt_lights' kept shadows and
 // DI's light translation (rt_di_surface.hlsli).
 // src: spec:rtxdi@fdbd9b3:Doc/RtxdiApplicationBridge.md:139 RAB_TranslateLightIndex's current-to-previous map, from
-// b4's light_previous bytes.
-uint LightInLastList(uint light) {
-  // Its byte (selected, not indexed).
-  const uint4 words = light_previous[light >> 4u];
-  const uint lane = (light >> 2u) & 3u;
-  return (((lane == 0u) ? words.x : (lane == 1u) ? words.y : (lane == 2u) ? words.z : words.w) >> ((light & 3u) * 8u)) & 0xFFu;
-}
+// b4's light_previous bytes. Declares `previous`, its byte (selected, not indexed). ours: a statement macro, not a
+// function, so rt_lights' loop expands it where its inline copy sat and its DXIL stays byte-equal (as a function here it
+// reordered two rt_lights builds' dx.op declarations, hs_1204).
+#define LIGHT_IN_LAST_LIST(previous, light)                                                                           \
+  const uint4 previous##_words = light_previous[(light) >> 4u];                                                     \
+  const uint previous##_lane = ((light) >> 2u) & 3u;                                                                \
+  const uint previous = (((previous##_lane == 0u) ? previous##_words.x : (previous##_lane == 1u) ? previous##_words.y \
+                          : (previous##_lane == 2u) ? previous##_words.z : previous##_words.w)                        \
+                         >> (((light) & 3u) * 8u)) & 0xFFu;
 
 // Word `word` of tile `tile`'s list in the mask and the history.
 uint2 TileWord(uint2 tile, uint word) {

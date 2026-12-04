@@ -124,6 +124,12 @@ bool DiVisible(float3 origin, float3 light_point) {
 #endif
 }
 
+// Light `light`'s place in the last trace's list (NO_LIGHT: new): rt_light_tiles.hlsli LIGHT_IN_LAST_LIST.
+uint LightInLastList(uint light) {
+  LIGHT_IN_LAST_LIST(previous, light)
+  return previous;
+}
+
 // The last trace's lights' places in this one's list (the temporal pass's group builds it: DiCurrentClear, barrier,
 // DiCurrentBuild, barrier); 0xFFFFFFFF: gone. Two lights at one place (equal position and reach) keep the first.
 // src: spec:rtxdi@fdbd9b3:Doc/RtxdiApplicationBridge.md:139 RAB_TranslateLightIndex's previous-to-current map, built by

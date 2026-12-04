@@ -286,7 +286,8 @@ void main(uint3 id : SV_DispatchThreadID, uint3 group : SV_GroupID, uint index :
     uint kept_dark = 0u;  // the others the last trace found blocked
     [loop]
     for (uint slot = 0u; slot < size; ++slot) {
-      const uint previous = LightInLastList(ListLight(slot));
+      const uint light = ListLight(slot);
+      LIGHT_IN_LAST_LIST(previous, light)
       if (previous == NO_LIGHT || SetBit(known, previous) == 0u || (!importance && (slot < LIGHT_RAYS_ALWAYS || (slot + phase) % turns == 0u))) {
         chosen |= 1u << slot;
       } else if (((chosen >> slot) & 1u) == 0u && SetBit(dark, previous) != 0u) {
