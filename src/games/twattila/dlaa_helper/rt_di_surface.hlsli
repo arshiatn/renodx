@@ -124,16 +124,6 @@ bool DiVisible(float3 origin, float3 light_point) {
 #endif
 }
 
-// Light `light`'s place in the last trace's list (b4's light_previous; NO_LIGHT: new).
-// src: spec:rtxdi@fdbd9b3:Doc/RtxdiApplicationBridge.md:139 RAB_TranslateLightIndex's current-to-previous map, from
-// b4's light_previous bytes.
-uint LightInLastList(uint light) {
-  // Its byte (selected, not indexed).
-  const uint4 words = light_previous[light >> 4u];
-  const uint lane = (light >> 2u) & 3u;
-  return (((lane == 0u) ? words.x : (lane == 1u) ? words.y : (lane == 2u) ? words.z : words.w) >> ((light & 3u) * 8u)) & 0xFFu;
-}
-
 // The last trace's lights' places in this one's list (the temporal pass's group builds it: DiCurrentClear, barrier,
 // DiCurrentBuild, barrier); 0xFFFFFFFF: gone. Two lights at one place (equal position and reach) keep the first.
 // src: spec:rtxdi@fdbd9b3:Doc/RtxdiApplicationBridge.md:139 RAB_TranslateLightIndex's previous-to-current map, built by

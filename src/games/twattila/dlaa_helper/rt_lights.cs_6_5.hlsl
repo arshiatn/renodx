@@ -286,11 +286,7 @@ void main(uint3 id : SV_DispatchThreadID, uint3 group : SV_GroupID, uint index :
     uint kept_dark = 0u;  // the others the last trace found blocked
     [loop]
     for (uint slot = 0u; slot < size; ++slot) {
-      // Its byte (selected, not indexed).
-      const uint light = ListLight(slot);
-      const uint4 words = light_previous[light >> 4u];
-      const uint lane = (light >> 2u) & 3u;
-      const uint previous = (((lane == 0u) ? words.x : (lane == 1u) ? words.y : (lane == 2u) ? words.z : words.w) >> ((light & 3u) * 8u)) & 0xFFu;
+      const uint previous = LightInLastList(ListLight(slot));
       if (previous == NO_LIGHT || SetBit(known, previous) == 0u || (!importance && (slot < LIGHT_RAYS_ALWAYS || (slot + phase) % turns == 0u))) {
         chosen |= 1u << slot;
       } else if (((chosen >> slot) & 1u) == 0u && SetBit(dark, previous) != 0u) {
