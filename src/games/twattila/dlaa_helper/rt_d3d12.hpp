@@ -5186,6 +5186,8 @@ class RtScene12 {
         list->Dispatch((nrd_width + 7) / 8, (nrd_height + 7) / 8, 1);
         list->ResourceBarrier(1, &uav_barrier);
         Mark(list, L"NRD REBLUR");
+        // Its default hitDistanceParameters (NRDSettings.h: 3, 0.1, 20) must equal rt_scene.hlsli's
+        // REBLUR_HIT_DISTANCE_PARAMETERS (D-25 S3c).
         const nrd::ReblurSettings reblur = {};
         nrd_light_ran = nrd_signal->denoiser->Run(list, static_cast<UINT>(slot_index), shared.rt_view_projection, frame, nrd_width, nrd_height, &reblur);
         if (nrd_light_ran) {
