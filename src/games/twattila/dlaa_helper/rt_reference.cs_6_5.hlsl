@@ -342,6 +342,9 @@ void main(uint3 id : SV_DispatchThreadID) {
   ref_group_sum[id.xy] = ref_group_sum[id.xy] + sum;
 #if defined(REF_CAP_CENSUS)
   ref_aux[id.xy] = ref_aux[id.xy] + uint4(met * ref_a, overflow, ref_cap_near_leaks, ref_cap_far_leaks);
+#elif defined(REF_INSIDE_CENSUS)
+  ref_aux[id.xy] = ref_aux[id.xy] + uint4(met * ref_a, overflow + (ref_inside_origin_out << 16), ref_inside_hit_off + (ref_inside_short << 16),
+                                          above_count + inside);
 #else
   ref_aux[id.xy] = ref_aux[id.xy] + uint4(met * ref_a, overflow, cut, above_count + inside);
 #endif

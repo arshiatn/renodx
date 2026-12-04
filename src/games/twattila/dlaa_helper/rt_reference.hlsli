@@ -342,6 +342,18 @@ static const uint REF_CAP_FAR = 256u;
 static uint ref_cap_near_leaks = 0u;
 static uint ref_cap_far_leaks = 0u;
 #endif
+#if defined(REF_INSIDE_CENSUS)
+// REF_INSIDE_CENSUS (hs2_1204, R-759; a lab stem as REF_CAP_CENSUS, never in build.ps1, the furnace's box scene only:
+// tools/tw/reference/harness/reference_mode.hpp ROOM, its open inside (-4..4, 0..4, -4..4)): RefIncoming's inside hits
+// sorted, written to ref_aux's y high half and z (in place of the cut paths). y >> 16: the hit's origin is
+// outside the room's open inside (it left a surface into a slab or below the ground: a seam); z & 0xFFFF: the hit point
+// lies off the room's inner faces by more than 1 mm (a face part another slab covers: a seam); z >> 16: inside hits
+// within 1 cm of their origin. A winding fault shows as inside hits with neither (an origin in the room, a hit on an
+// inner face, far away). ours. Per-thread statics.
+static uint ref_inside_origin_out = 0u;
+static uint ref_inside_hit_off = 0u;
+static uint ref_inside_short = 0u;
+#endif
 
 bool RefNearest(float3 origin, float3 direction, float range, uint instances, out float hit_distance, out uint record_index, out float3 hit_normal,
                 out bool inside, inout uint overflow) {
@@ -573,6 +585,12 @@ float3 RefIncoming(float3 origin, float3 direction, float3 origin_normal, float 
     }
     if (solid_inside) {
       ++inside;
+#if defined(REF_INSIDE_CENSUS)
+      const float3 met_at = origin + direction * hit_distance;
+      ref_inside_origin_out += (any(abs(origin.xz) >= 4.f) || origin.y <= 0.f || origin.y >= 4.f) ? 1u : 0u;
+      ref_inside_hit_off += (any(abs(met_at.xz) > 4.001f) || met_at.y < -0.001f || met_at.y > 4.001f) ? 1u : 0u;
+      ref_inside_short += (hit_distance < 0.01f) ? 1u : 0u;
+#endif
       if ((ref_word & REF_INSIDE_DARK) != 0u) break;
     }
     const float3 hit = origin + direction * hit_distance;
