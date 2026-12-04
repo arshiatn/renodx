@@ -59,6 +59,7 @@ static const uint MODE_CLEAR = 0u;
 static const uint MODE_CLAIM = 1u;
 static const uint MODE_COUNT = 2u;
 static const uint MODE_WRITE = 3u;
+static const uint MODE_FILL = 4u;  // WARP only (rt_d3d12.hpp warp_): after the write
 static const uint MODE_MASK = 15u;
 static const uint PLACE_WITH_KEPT = 16u;  // in `mode`: the kept items follow the drawn ones
 static const uint PLACE_FOLIAGE = 1u;  // alpha-tested: not forced opaque
@@ -356,6 +357,21 @@ void main(uint3 id : SV_DispatchThreadID) {
         instances_written.Store4(index * 64u + part, uint4(0u, 0u, 0u, 0u));
       }
     }
+    return;
+  }
+  // MODE_FILL: the descs past the written ones as mask-0 copies of the first (no ray meets them). The null BLAS of the
+  // clear is legal and inactive (DirectX-Specs Raytracing.md "Inactive primitives and instances"), but WARP
+  // 10.0.26100.9818 reads every desc's BLAS box with no null test (LoadInstancesImpl -> BVHReadBoundingBox: C0000005 at
+  // d3d10warp+0x3036BC; scratch\warp_\handback.md, R-578 / R-708). Ours, WARP only: on GPUs the copies would stay in
+  // the BVH.
+  if ((mode & MODE_MASK) == MODE_FILL) {
+    const uint written = state.Load(STATE_WRITTEN);
+    if (written == 0u || index < written || index >= max_instances) return;
+    instances_written.Store4(index * 64u, instances_written.Load4(0u));
+    instances_written.Store4(index * 64u + 16u, instances_written.Load4(16u));
+    instances_written.Store4(index * 64u + 32u, instances_written.Load4(32u));
+    const uint4 tail = instances_written.Load4(48u);
+    instances_written.Store4(index * 64u + 48u, uint4(tail.x & 0x00FFFFFFu, tail.yzw));
     return;
   }
   // The rows of 65535 groups end past the items in whole groups (the count pass's syncs: none returns alone before them).

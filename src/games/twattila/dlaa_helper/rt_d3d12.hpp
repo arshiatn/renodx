@@ -360,6 +360,7 @@ class RtScene12 {
 #endif
     DXGI_ADAPTER_DESC1 adapter_identity = {};
     adapter->GetDesc1(&adapter_identity);
+    warp_ = (adapter_identity.Flags & DXGI_ADAPTER_FLAG_SOFTWARE) != 0;
     if (std::array<char, 16> fake = {}; GetEnvironmentVariableA("RENODX_TW_FAKE_VENDOR", fake.data(), static_cast<DWORD>(fake.size())) != 0) {
       adapter_identity.VendorId = std::strtoul(fake.data(), nullptr, 16);
     }
@@ -9670,8 +9671,9 @@ class RtScene12 {
       list->SetComputeRootUnorderedAccessView(ROOT_MICROMAP_DESCS, placed_state_->GetGPUVirtualAddress());
       list->SetComputeRootUnorderedAccessView(ROOT_SCRATCH, placed_scratch_->GetGPUVirtualAddress());
       // The camera (b2: grass outside the view stays out) and the sway's flags and range, then clear, claim, count, write
-      // (rt_place's modes). Grass keeps its alpha tests (v108 took its micromaps as 2-state: a micro-triangle part blade, part gap went
-      // solid, fields black in ATN's debug31; Fast Leaf Shadows still does that for every ray).
+      // (rt_place's modes; on WARP then fill). Grass keeps its alpha tests (v108 took its micromaps as 2-state: a
+      // micro-triangle part blade, part gap went solid, fields black in ATN's debug31; Fast Leaf Shadows still does
+      // that for every ray).
       // rt_place's PLACE_ONE_AT_A_PLACE beside the sway's, then Grass Ray Tracing Range (grass past it stays out too).
       const std::array<uint32_t, 4> place_sway = {sway_flags | (((shared.rt_flags & dlaa_bridge::RT_ONE_AT_A_PLACE) != 0) ? 4u : 0u),
                                                   std::bit_cast<uint32_t>(shared.rt_sway_range), placed_capacity_ * 2,
@@ -9681,7 +9683,9 @@ class RtScene12 {
       // The items: this request's drawn instances, then (PLACE_WITH_KEPT) the last dispatch's descs (rt_place ItemCount).
       const bool with_kept = (shared.rt_flags & dlaa_bridge::RT_NO_KEPT) == 0;
       const auto items = static_cast<uint32_t>(std::min<uint64_t>(uint64_t{placed_drawn} + (with_kept ? place_end : 0u), uint64_t{placed_capacity_} * 2));
-      for (const auto& [mode, threads] : {std::pair{0u, std::max(place_end, placed_capacity_ / 2)}, std::pair{1u, items}, std::pair{2u, items}, std::pair{3u, items}}) {
+      for (const auto& [mode, threads] :
+           {std::pair{0u, std::max(place_end, placed_capacity_ / 2)}, std::pair{1u, items}, std::pair{2u, items},
+            std::pair{3u, items}, std::pair{4u, (warp_ ? place_end : 0u)}}) {
         // Clearing also takes the dedupe table and its owners, four entries a thread.
         if (threads == 0) continue;
         const std::array<uint32_t, 8> place_dispatch = {mode | (with_kept ? 16u : 0u), job_count, placed_drawn, instance_count, scene_frame, place_end,
@@ -12473,6 +12477,7 @@ class RtScene12 {
 
   ComPtr<ID3D12Device5> device_;
   bool dxr12_ = false;
+  bool warp_ = false;  // WARP (the harness's CPU runs): rt_place's MODE_FILL after the write
   std::string sdk_;
   ComPtr<ID3D12CommandQueue> queue_;
   std::array<Slot, SLOTS> slots_;
