@@ -605,9 +605,14 @@ class Resident {
         if (scene_) scene_->StopMoments();
         reply = Failed(std::format("{} failed: {}", name, failed.what()));
       }
-      // A log a thrown command left on: off (its hooks out of the lists, its rows written).
+      // A log a thrown command left on: off (its hooks out of the lists, its rows written). Then the scene's reports
+      // (the ready line, slow requests, the D3D12 debug layer's messages) into this log, as the helper's (gc_1204: a
+      // debug-layer run is judged from resident.log, no debugger).
       if (scene_) {
         scene_->StopUses();
+        if (const std::string reports = scene_->TakeReports(); !reports.empty()) {
+          options_.log(reports);
+        }
       }
       if (stuck_) {
         Answer(n, name, started, {.status = "FAILED", .error = "the GPU did not finish a scene's work (the device not removed), STOP", .lost = false});

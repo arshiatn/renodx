@@ -385,6 +385,15 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
   // first does, the shared fence kept: RENODX_TW_REPLAYABLE's one-at-a-time half alone (which half kept the helper's commit
   // bounded under Nsight's injection).
   const bool serial_requests = GetEnvironmentVariableW(L"RENODX_TW_SERIAL_REQUESTS", nullptr, 0) != 0;
+  // RENODX_TW_FENCE_WAIT_MS (a test switch, R-708 F1, gpu_completion.hpp): here, after the play and resident modes
+  // returned above (neither reads it).
+  if (std::array<wchar_t, 16> value = {};
+      GetEnvironmentVariableW(L"RENODX_TW_FENCE_WAIT_MS", value.data(), static_cast<DWORD>(value.size())) != 0) {
+    twattila::dlaa_helper::test_fence_wait_ms = std::wcstoul(value.data(), nullptr, 10);
+    LogWithTime(std::format("[TW DLAA helper] Test: GPU waits last at least {} ms (RENODX_TW_FENCE_WAIT_MS).",
+                            twattila::dlaa_helper::test_fence_wait_ms)
+                    .c_str());
+  }
   HANDLE replay_wait = nullptr;
   if (replayable) {
     replay_wait = CreateEventW(nullptr, FALSE, FALSE, nullptr);
@@ -485,11 +494,12 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
       return static_cast<int>(twattila::dlaa_bridge::HELPER_EXIT_NO_D3D11);
     }
   }
-  // Only requests are answered through `done` (the addon reads `ready` before its first one).
+  // Only requests are answered through `done` (the addon reads `ready` before its first one): a harness's from here
+  // on, the game's after the warm-ahead below (READY_WARMED).
   if (log_file != nullptr) {
     set_status("DLAA helper ready");
   }
-  shared->ready = 1;
+  std::atomic_ref(shared->ready).store(twattila::dlaa_bridge::READY_WARMING, std::memory_order_release);
   // How long the game's first requests had to pass without the helper (PKG-A S1): from this process's start, its D3D11
   // device's part apart.
   {
@@ -1300,9 +1310,23 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
       if (!set_read && WaitForSingleObject(game, 5) != WAIT_TIMEOUT) break;
     }
     if (set_read && set_has_color) {
+      // RENODX_TW_TEST_WARM_DELAY_MS=<ms> (a test switch, tw_helper_lifetime P4): a cold driver's long warm-ahead on
+      // demand (the game's requests skipped meanwhile, READY_WARMING); unset (players): none.
+      if (std::array<wchar_t, 16> value = {};
+          GetEnvironmentVariableW(L"RENODX_TW_TEST_WARM_DELAY_MS", value.data(),
+                                  static_cast<DWORD>(value.size())) != 0) {
+        const DWORD delay_ms = std::wcstoul(value.data(), nullptr, 10);
+        LogWithTime(
+            std::format("[TW DLAA helper] Test: the warm-ahead {} ms later (RENODX_TW_TEST_WARM_DELAY_MS).", delay_ms)
+                .c_str());
+        WaitForSingleObject(game, delay_ms);
+      }
       make_side_by_side(reconstruction_asked, scene_asked, "Warmed ahead (the helper's start)");
     }
   }
+  // The game's requests from here on (dlaa_bridge.h READY_WARMED: a cold driver's warm-ahead had turned DLSS and ray
+  // tracing off for good).
+  std::atomic_ref(shared->ready).store(twattila::dlaa_bridge::READY_WARMED, std::memory_order_release);
   auto refused_tried = std::chrono::steady_clock::now();
   uint32_t exit_code = twattila::dlaa_bridge::HELPER_EXIT_DONE;
   DWORD woken = WAIT_OBJECT_0;
