@@ -8517,6 +8517,29 @@ class RtScene12 {
         placement.record = free_records_.back();
         free_records_.pop_back();
       }
+      // D-3 O-1 (R-709, a bug fix): the units' sun-alone captures (smoke, RT_SUN_ONLY cards; `sun_alone` below) after
+      // the other units, each part in capture order, so all of them reach the smoke's BLAS (only the units' tail goes
+      // there): smoke captured before another unit had no smoke shading. A hit's record is its instance's plus its
+      // geometry index (rt_scene.hlsli), so the units' records are renumbered in that order and their geometries pushed
+      // in it (`capture_order`); a frame whose sun-alone captures already end the units keeps its order.
+      const auto sun_alone = [](uint32_t record_flags, uint32_t capture_flags) {
+        return (record_flags & RECORD_SMOKE) != 0 || (capture_flags & dlaa_bridge::RT_SUN_ONLY) != 0;
+      };
+      const auto sun_alone_unit = [&](uint32_t index) {
+        const dlaa_bridge::RtCapture& capture = shared.rt_captures[index];
+        return (capture.flags & dlaa_bridge::RT_DYNAMIC) != 0 && placements[index].record != UINT32_MAX
+               && sun_alone(RecordFlags(capture, placements[index].masked, version), capture.flags);
+      };
+      std::vector<uint32_t> capture_order(capture_count);
+      std::iota(capture_order.begin(), capture_order.end(), 0u);
+      std::ranges::stable_partition(capture_order, [&](uint32_t index) { return !sun_alone_unit(index); });
+      uint32_t unit_record = STATIC_RECORDS + static_cast<uint32_t>(slot_index) * dlaa_bridge::RT_CAPTURES;
+      for (const uint32_t index : capture_order) {
+        Placement& placement = placements[index];
+        if ((shared.rt_captures[index].flags & dlaa_bridge::RT_DYNAMIC) != 0 && placement.record != UINT32_MAX) {
+          placement.record = unit_record++;
+        }
+      }
       // Each capture's first triangle in the scene data's count (captures start anywhere: placed draws' rows are four
       // texels an instance, so a capture after them is off the vertex texture's threes; read as threes, the grass's UVs
       // came from the wrong vertices, its alpha test changing every frame).
@@ -8783,7 +8806,7 @@ class RtScene12 {
 #if defined(RENODX_RECORDER)
       std::vector<Slot::JournalRead> journal_copies;  // the journal's: the new static meshes (`offset`: their first vertex here)
 #endif
-      for (uint32_t index = 0; index < capture_count; ++index) {
+      for (const uint32_t index : capture_order) {
         const dlaa_bridge::RtCapture& capture = shared.rt_captures[index];
         const auto& placement = placements[index];
         if (placement.record == UINT32_MAX) continue;
@@ -8901,15 +8924,12 @@ class RtScene12 {
       // The smoke (the addon's last capture: rt_smoke's quads) in a BLAS of its own, its instance met only by the rays
       // toward the sun: the ambient's, the local lights' and the paths' rays went through its particles, an alpha test each
       // and their traversal (at 4K through 1000 of them 30-40 ms a frame each). Sprite soldiers and far trees (RT_SUN_ONLY)
-      // right before it with it. Smoke before other dynamic captures (not their tail) stays in the units'. Never Mega
-      // Geometry's clusters: made from the particles in their list's order, each spanned the battlefield and every ray
-      // went into hundreds of them (the trace 3.6 -> 194 ms as an arrow volley's smoke came, ATN's 2026-11-01 stress
-      // battle); the BLAS build sorts them by place.
-      const auto sun_alone = [](const std::array<uint32_t, 7>& source) {
-        return (source[3] & RECORD_SMOKE) != 0 || (source[6] & dlaa_bridge::RT_SUN_ONLY) != 0;
-      };
+      // with it: all of them end the units (`capture_order`, D-3 O-1). Never Mega Geometry's clusters: made from the
+      // particles in their list's order, each spanned the battlefield and every ray went into hundreds of them (the
+      // trace 3.6 -> 194 ms as an arrow volley's smoke came, ATN's 2026-11-01 stress battle); the BLAS build sorts them
+      // by place.
       size_t unit_count = unit_sources.size();
-      while (unit_count != 0 && sun_alone(unit_sources[unit_count - 1])) {
+      while (unit_count != 0 && sun_alone(unit_sources[unit_count - 1][3], unit_sources[unit_count - 1][6])) {
         --unit_count;
       }
       const size_t smoke_count = unit_sources.size() - unit_count;
