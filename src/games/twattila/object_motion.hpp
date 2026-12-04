@@ -22,6 +22,7 @@
 #include <shared_mutex>
 #include <span>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <type_traits>
 #include <unordered_map>
@@ -295,12 +296,26 @@ struct MotionRing {
   bool ended = false;
 };
 
-inline bool MakeMotionRing(ID3D11Device* device, MotionRing* ring) {
+inline HRESULT MakeMotionRing(ID3D11Device* device, MotionRing* ring) {
   const D3D11_BUFFER_DESC desc = {.ByteWidth = MOTION_RING_SLOTS * MOTION_RING_SLOT_BYTES, .Usage = D3D11_USAGE_DYNAMIC,
                                   .BindFlags = D3D11_BIND_CONSTANT_BUFFER, .CPUAccessFlags = D3D11_CPU_ACCESS_WRITE};
   const D3D11_QUERY_DESC query_desc = {.Query = D3D11_QUERY_EVENT};
-  return SUCCEEDED(device->CreateBuffer(&desc, nullptr, ring->buffer.GetAddressOf()))
-         && SUCCEEDED(device->CreateQuery(&query_desc, ring->read_done.GetAddressOf()));
+  if (const HRESULT result = device->CreateBuffer(&desc, nullptr, ring->buffer.GetAddressOf()); FAILED(result)) {
+    return result;
+  }
+  return device->CreateQuery(&query_desc, ring->read_done.GetAddressOf());
+}
+
+// The fallbacks that went on without a word (G23 2i-5): each says once per process what it gave up and the failed
+// creation's HRESULT; no per-frame lines.
+enum class Fallback : uint32_t { RING, RING_GROWN, TARGETS, TABLES, HISTORY, DEPTH_STATE, RASTERIZER, BLEND };
+static std::atomic<uint32_t> fallbacks_said = 0;
+
+inline void SayFallback(Fallback fallback, std::string_view what, HRESULT result) {
+  const uint32_t bit = 1u << static_cast<uint32_t>(fallback);
+  if ((fallbacks_said.fetch_or(bit, std::memory_order_relaxed) & bit) != 0u) return;
+  renodx::utils::log::w(
+      std::format("[Total War] Object motion: {} (HRESULT 0x{:08X}).", what, static_cast<uint32_t>(result)));
 }
 
 // The immediate context under ReShade's command list (looked up again when that changes).
@@ -591,7 +606,8 @@ inline bool PrepareDevice(ID3D11Device* device) {
   D3D11_FEATURE_DATA_D3D11_OPTIONS options = {};
   if (SUCCEEDED(device->CheckFeatureSupport(D3D11_FEATURE_D3D11_OPTIONS, &options, sizeof(options)))
       && options.ConstantBufferOffsetting && options.MapNoOverwriteOnDynamicConstantBuffer) {
-    if (!MakeMotionRing(device, &objects.motion_rings.emplace_back())) {
+    if (const HRESULT result = MakeMotionRing(device, &objects.motion_rings.emplace_back()); FAILED(result)) {
+      SayFallback(Fallback::RING, "its constants' ring could not be made, the moving draws' constants in one buffer", result);
       objects.motion_rings.clear();
     }
   }
@@ -944,6 +960,12 @@ bool DrawObjectMotion(Context& command, bool* draw_again) {
     objects.motion_rtv.Reset();
     objects.motion_srv.Reset();
   }
+  // The last failed creation's result below, for its fallback's line (SayFallback).
+  HRESULT failure = S_OK;
+  const auto succeeded = [&failure](HRESULT result) {
+    if (FAILED(result)) failure = result;
+    return SUCCEEDED(result);
+  };
   // The motion target, and the in-draw ones where the addon has in-draw shaders.
   const auto make_target = [&](DXGI_FORMAT format, ComPtr<ID3D11Texture2D>* texture, ComPtr<ID3D11RenderTargetView>* rtv,
                                ComPtr<ID3D11ShaderResourceView>* srv) {
@@ -957,9 +979,9 @@ bool DrawObjectMotion(Context& command, bool* draw_again) {
         .Usage = D3D11_USAGE_DEFAULT,
         .BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE,
     };
-    return SUCCEEDED(device->CreateTexture2D(&desc, nullptr, texture->GetAddressOf()))
-           && SUCCEEDED(device->CreateRenderTargetView(texture->Get(), nullptr, rtv->GetAddressOf()))
-           && SUCCEEDED(device->CreateShaderResourceView(texture->Get(), nullptr, srv->GetAddressOf()));
+    return succeeded(device->CreateTexture2D(&desc, nullptr, texture->GetAddressOf()))
+           && succeeded(device->CreateRenderTargetView(texture->Get(), nullptr, rtv->GetAddressOf()))
+           && succeeded(device->CreateShaderResourceView(texture->Get(), nullptr, srv->GetAddressOf()));
   };
   if (!objects.motion) {
     const bool has_in_draw = std::ranges::any_of(objects.draw_shaders, [](const auto& draw_shader) { return draw_shader != nullptr; });
@@ -973,6 +995,7 @@ bool DrawObjectMotion(Context& command, bool* draw_again) {
         || (has_in_draw
             && (!make_target(DXGI_FORMAT_R16G16_FLOAT, &objects.drawn_motion, &objects.drawn_motion_rtv, &objects.drawn_motion_srv)
                 || !make_target(DXGI_FORMAT_R32_FLOAT, &objects.drawn_depth, &objects.drawn_depth_rtv, &objects.drawn_depth_srv)))) {
+      SayFallback(Fallback::TARGETS, "its targets could not be made, no motion for what moves on its own", failure);
       objects.motion.Reset();
       objects.motion_rtv.Reset();
       objects.motion_srv.Reset();
@@ -1014,9 +1037,10 @@ bool DrawObjectMotion(Context& command, bool* draw_again) {
         D3D11_UNORDERED_ACCESS_VIEW_DESC uav_desc = {.Format = format, .ViewDimension = D3D11_UAV_DIMENSION_BUFFER};
         uav_desc.Buffer.NumElements = elements;
         ComPtr<ID3D11Buffer> buffer;
-        return SUCCEEDED(device->CreateBuffer(&desc, nullptr, buffer.GetAddressOf()))
-               && (srv == nullptr || SUCCEEDED(device->CreateShaderResourceView(buffer.Get(), &srv_desc, srv->GetAddressOf())))
-               && SUCCEEDED(device->CreateUnorderedAccessView(buffer.Get(), &uav_desc, uav->GetAddressOf()));
+        return succeeded(device->CreateBuffer(&desc, nullptr, buffer.GetAddressOf()))
+               && (srv == nullptr
+                   || succeeded(device->CreateShaderResourceView(buffer.Get(), &srv_desc, srv->GetAddressOf())))
+               && succeeded(device->CreateUnorderedAccessView(buffer.Get(), &uav_desc, uav->GetAddressOf()));
       };
       // The units' bone pool only when the addon has units; full floats (half ones moved a still horse's armour by ~1 mm:
       // DLSS shifted it every frame).
@@ -1045,8 +1069,8 @@ bool DrawObjectMotion(Context& command, bool* draw_again) {
         D3D11_SHADER_RESOURCE_VIEW_DESC records_view = {.Format = DXGI_FORMAT_R32G32B32A32_FLOAT,
                                                         .ViewDimension = D3D11_SRV_DIMENSION_BUFFER};
         records_view.Buffer.NumElements = UNIT_RECORDS * UNIT_RECORD_BYTES / 16;
-        made = SUCCEEDED(device->CreateBuffer(&records_desc, nullptr, objects.unit_records.GetAddressOf()))
-               && SUCCEEDED(device->CreateShaderResourceView(objects.unit_records.Get(), &records_view,
+        made = succeeded(device->CreateBuffer(&records_desc, nullptr, objects.unit_records.GetAddressOf()))
+               && succeeded(device->CreateShaderResourceView(objects.unit_records.Get(), &records_view,
                                                              objects.unit_records_srv.GetAddressOf()));
       }
       if (made && objects.rigid_compute) {
@@ -1057,15 +1081,16 @@ bool DrawObjectMotion(Context& command, bool* draw_again) {
         records_view.Buffer.NumElements = RIGID_RECORDS * RIGID_RECORD_BYTES / 16;
         const D3D11_BUFFER_DESC readback_desc = {.ByteWidth = RIGID_DRAWS * 4, .Usage = D3D11_USAGE_STAGING,
                                                  .CPUAccessFlags = D3D11_CPU_ACCESS_READ};
-        made = SUCCEEDED(device->CreateBuffer(&records_desc, nullptr, objects.rigid_records.GetAddressOf()))
-               && SUCCEEDED(device->CreateShaderResourceView(objects.rigid_records.Get(), &records_view,
+        made = succeeded(device->CreateBuffer(&records_desc, nullptr, objects.rigid_records.GetAddressOf()))
+               && succeeded(device->CreateShaderResourceView(objects.rigid_records.Get(), &records_view,
                                                              objects.rigid_records_srv.GetAddressOf()))
                && make(DXGI_FORMAT_R32_UINT, RIGID_DRAWS, 4, nullptr, &objects.rigid_flags_uav)
                && std::ranges::all_of(objects.rigid_readbacks, [&](RigidReadback& readback) {
-                    return SUCCEEDED(device->CreateBuffer(&readback_desc, nullptr, readback.flags.GetAddressOf()));
+                    return succeeded(device->CreateBuffer(&readback_desc, nullptr, readback.flags.GetAddressOf()));
                   });
       }
       if (!made) {
+        SayFallback(Fallback::TABLES, "its placement tables could not be made, no motion for units and objects", failure);
         objects.placement_key_srvs = {};
         objects.placement_key_uavs = {};
         objects.placement_srvs = {};
@@ -1188,9 +1213,10 @@ bool DrawObjectMotion(Context& command, bool* draw_again) {
           D3D11_SHADER_RESOURCE_VIEW_DESC view_desc = {};
           texture_view->GetDesc(&view_desc);
           for (size_t copy = 0; copy < 2; ++copy) {
-            if (FAILED(device->CreateTexture2D(&desc, nullptr, history.copies[copy].GetAddressOf()))
-                || FAILED(device->CreateShaderResourceView(history.copies[copy].Get(), &view_desc,
-                                                           history.views[copy].GetAddressOf()))) {
+            if (!succeeded(device->CreateTexture2D(&desc, nullptr, history.copies[copy].GetAddressOf()))
+                || !succeeded(device->CreateShaderResourceView(history.copies[copy].Get(), &view_desc,
+                                                               history.views[copy].GetAddressOf()))) {
+              SayFallback(Fallback::HISTORY, "the ocean's displacement copies could not be made, its motion without them", failure);
               history = {};
               break;
             }
@@ -1232,11 +1258,16 @@ bool DrawObjectMotion(Context& command, bool* draw_again) {
           map_type = D3D11_MAP_WRITE_DISCARD;
         } else if (native->GetData(rings[next].read_done.Get(), nullptr, 0, D3D11_ASYNC_GETDATA_DONOTFLUSH) != S_OK) {
           map_type = D3D11_MAP_WRITE_DISCARD;
-          if (MotionRing grown; rings.size() < MOTION_RINGS && MakeMotionRing(device, &grown)) {
-            next = objects.current_ring + 1;
-            rings.insert(rings.begin() + static_cast<std::ptrdiff_t>(next), std::move(grown));
-            renodx::utils::log::i("[Total War] Object motion: the moving draws' constants in ", rings.size(),
-                                  " rings (the GPU still reads the others).");
+          if (rings.size() < MOTION_RINGS) {
+            MotionRing grown;
+            if (const HRESULT result = MakeMotionRing(device, &grown); SUCCEEDED(result)) {
+              next = objects.current_ring + 1;
+              rings.insert(rings.begin() + static_cast<std::ptrdiff_t>(next), std::move(grown));
+              renodx::utils::log::i("[Total War] Object motion: the moving draws' constants in ", rings.size(),
+                                    " rings (the GPU still reads the others).");
+            } else {
+              SayFallback(Fallback::RING_GROWN, "one more constants ring could not be made, the next one discarded instead", result);
+            }
           }
         }
       }
@@ -1291,7 +1322,8 @@ bool DrawObjectMotion(Context& command, bool* draw_again) {
     auto& depth_state = objects.motion_depth_states[std::clamp(static_cast<int>(comparison), 0, 8)];
     if (!depth_state) {
       const D3D11_DEPTH_STENCIL_DESC desc = {.DepthEnable = TRUE, .DepthWriteMask = D3D11_DEPTH_WRITE_MASK_ZERO, .DepthFunc = comparison};
-      if (FAILED(device->CreateDepthStencilState(&desc, depth_state.GetAddressOf()))) {
+      if (const HRESULT result = device->CreateDepthStencilState(&desc, depth_state.GetAddressOf()); FAILED(result)) {
+        SayFallback(Fallback::DEPTH_STATE, "a depth state could not be made, those draws without motion", result);
         release_targets();
         return false;
       }
@@ -1308,7 +1340,9 @@ bool DrawObjectMotion(Context& command, bool* draw_again) {
     });
     if (rasterizer == objects.motion_rasterizer_states.end()) {
       ComPtr<ID3D11RasterizerState> rasterizer_state;
-      if (FAILED(device->CreateRasterizerState(&rasterizer_desc, rasterizer_state.GetAddressOf()))) {
+      if (const HRESULT result = device->CreateRasterizerState(&rasterizer_desc, rasterizer_state.GetAddressOf());
+          FAILED(result)) {
+        SayFallback(Fallback::RASTERIZER, "a rasterizer state could not be made, those draws without motion", result);
         release_targets();
         return false;
       }
@@ -1572,7 +1606,8 @@ bool DrawObjectMotion(Context& command, bool* draw_again) {
                                      .RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_ALL};
       }
       ComPtr<ID3D11BlendState> blend_state;
-      if (FAILED(device->CreateBlendState(&desc, blend_state.GetAddressOf()))) {
+      if (const HRESULT result = device->CreateBlendState(&desc, blend_state.GetAddressOf()); FAILED(result)) {
+        SayFallback(Fallback::BLEND, "an in-draw blend state could not be made, those draws with the game's", result);
         blend_state = game_blend;
       }
       if (objects.drawn_blend_states.size() >= 256) {
