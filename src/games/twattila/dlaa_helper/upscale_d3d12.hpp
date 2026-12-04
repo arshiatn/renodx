@@ -20,10 +20,13 @@
 #include <cstdlib>
 #include <format>
 #include <limits>
+#include <numeric>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <type_traits>
 #include <utility>
+#include <vector>
 
 #include "../dlaa_bridge.h"
 #include "./gpu_completion.hpp"
@@ -108,16 +111,26 @@ class Upscaler12 {
           || !load(&xess_.optimal, "xessGetOptimalInputResolution") || !load(&xess_.version, "xessGetVersion")) {
         return Fail("XeSS-SR: libxess.dll is not the expected one");
       }
-      // A test path, off by default (xae_ 11-27): RENODX_TW_XESS_EXPOSURE, read here (auto exposure is an init flag: no live
-      // toggle). A number s > 0: no auto exposure, exposureScale s (Intel's SR guide :321-332: auto exposure is for colour
-      // not yet adjusted for the exposure; t00 is after the tone mapper). Anything else ("auto"): XESS_FLAGS as they are.
-      // Either way XeSS's GPU time is stamped beside its dispatch and its mean goes into the status.
+      // A test path, off by default (xae_ 11-27, hx_ 12-04): RENODX_TW_XESS_EXPOSURE, read here (auto exposure and the LDR
+      // flag are init flags: no live toggle). [OFFICIAL: XeSS SDK 3.0.2 xess_sr_developer_guide_english.md:299-332] the
+      // colour is scRGB (1.0 = 80 nits), else exposureScale scales it there; auto exposure only without an exposure ("a
+      // measurable performance impact"); LDR colour gets XESS_INIT_FLAG_LDR_INPUT_COLOR, exposure 1, no auto exposure.
+      // "auto": XESS_FLAGS as they are. A number s > 0: no auto exposure, exposureScale s (our 1.0 = Paper White, so
+      // scRGB's is Paper White nits / 80). "ldr": the LDR flag, exposure 1, no auto exposure. Each stamps XeSS's GPU time
+      // beside its dispatch into the status.
       if (std::array<char, 32> asked = {};
           GetEnvironmentVariableA("RENODX_TW_XESS_EXPOSURE", asked.data(), static_cast<DWORD>(asked.size())) != 0) {
         const float scale = std::strtof(asked.data(), nullptr);
-        if (scale > 0.f) {
-          xess_flags_ = XESS_FLAGS & ~static_cast<uint32_t>(XESS_INIT_FLAG_ENABLE_AUTOEXPOSURE);
+        const uint32_t fixed_flags = XESS_FLAGS & ~static_cast<uint32_t>(XESS_INIT_FLAG_ENABLE_AUTOEXPOSURE);
+        if (std::string_view(asked.data()) == "ldr") {
+          xess_flags_ = fixed_flags | XESS_INIT_FLAG_LDR_INPUT_COLOR;
+          xess_timing_.mode = "LDR input, exposure 1";
+        } else if (scale > 0.f) {
+          xess_flags_ = fixed_flags;
           xess_exposure_scale_ = scale;
+          xess_timing_.mode = std::format("fixed exposure {:.4f}", scale);
+        } else {
+          xess_timing_.mode = "auto exposure";
         }
         const D3D12_QUERY_HEAP_DESC heap_desc = {.Type = D3D12_QUERY_HEAP_TYPE_TIMESTAMP, .Count = static_cast<UINT>(SLOTS * 2)};
         const D3D12_HEAP_PROPERTIES readback_heap = {.Type = D3D12_HEAP_TYPE_READBACK};
@@ -130,7 +143,6 @@ class Upscaler12 {
             || FAILED(queue_->GetTimestampFrequency(&xess_timing_.ticks_per_second))) {
           return Fail("XeSS-SR: no GPU timestamps for RENODX_TW_XESS_EXPOSURE");
         }
-        xess_timing_.mode = ((scale > 0.f) ? std::format("fixed exposure {:.3f}", scale) : std::string("auto exposure"));
       }
 #else
       return Fail("XeSS-SR is not in this helper's build");
@@ -196,14 +208,20 @@ class Upscaler12 {
           const double ms = 1000.0 * static_cast<double>(ticks[1] - ticks[0]) / static_cast<double>(xess_timing_.ticks_per_second);
           const D3D12_RANGE written = {};
           xess_timing_.readback->Unmap(0, &written);
-          // The first dispatches after an init (its kernels' first runs) are left out.
-          if (++xess_timing_.dispatches > XESS_TIMING_WARM_UP) {
-            const uint32_t counted = xess_timing_.dispatches - XESS_TIMING_WARM_UP;
-            xess_timing_.sum_ms += ms;
-            xess_timing_.least_ms = ((counted == 1) ? ms : std::min(xess_timing_.least_ms, ms));
-            xess_timing_.most_ms = ((counted == 1) ? ms : std::max(xess_timing_.most_ms, ms));
-            status_ = std::format("{} | XeSS GPU ms {:.4f} mean of {} (min {:.4f}, max {:.4f}), {}", xess_timing_.active_status,
-                                  xess_timing_.sum_ms / counted, counted, xess_timing_.least_ms, xess_timing_.most_ms, xess_timing_.mode);
+          // The first dispatches after an init (its kernels' first runs) are left out. The median leads: the stamps also
+          // span this queue's waits behind other work (11-27: min 1.10 ms, max 26-40 ms, means 0.5 ms apart A/A).
+          // Up to XESS_TIMING_SAMPLES (a harness run's ~950; the status then stays).
+          if (++xess_timing_.dispatches > XESS_TIMING_WARM_UP && xess_timing_.measured_ms.size() < XESS_TIMING_SAMPLES) {
+            xess_timing_.measured_ms.push_back(ms);
+            std::vector<double> sorted = xess_timing_.measured_ms;
+            std::ranges::sort(sorted);
+            const auto percentile = [&](double fraction) {
+              return sorted[static_cast<size_t>(std::lround(fraction * static_cast<double>(sorted.size() - 1)))];
+            };
+            status_ = std::format("{} | XeSS GPU ms median {:.4f} of {} (p10 {:.4f}, p90 {:.4f}, mean {:.4f}, min {:.4f}, max {:.4f}), {}",
+                                  xess_timing_.active_status, percentile(0.5), sorted.size(), percentile(0.1), percentile(0.9),
+                                  std::accumulate(sorted.begin(), sorted.end(), 0.0) / static_cast<double>(sorted.size()),
+                                  sorted.front(), sorted.back(), xess_timing_.mode);
           }
         }
       }
@@ -314,7 +332,7 @@ class Upscaler12 {
             if (xess_timing_.stamps) {
               xess_timing_.active_status = status_;
               xess_timing_.dispatches = 0;
-              xess_timing_.sum_ms = 0.0;
+              xess_timing_.measured_ms.clear();
             }
           }
         }
@@ -510,16 +528,15 @@ class Upscaler12 {
   uint32_t xess_flags_ = XESS_FLAGS;
   float xess_exposure_scale_ = 1.f;
   static constexpr uint32_t XESS_TIMING_WARM_UP = 8;
+  static constexpr size_t XESS_TIMING_SAMPLES = 4096;
   struct {
     ComPtr<ID3D12QueryHeap> stamps;  // two a slot: before and after XeSS's dispatch
     ComPtr<ID3D12Resource> readback;
     uint64_t ticks_per_second = 0;
-    std::string mode;           // "auto exposure" / "fixed exposure <s>"
+    std::string mode;           // "auto exposure" / "fixed exposure <s>" / "LDR input, exposure 1"
     std::string active_status;  // the status at its last init
     uint32_t dispatches = 0;    // read since that init
-    double sum_ms = 0.0;
-    double least_ms = 0.0;
-    double most_ms = 0.0;
+    std::vector<double> measured_ms;  // each dispatch after the warm-up ones
   } xess_timing_;
 #endif
   // The context's maker: it writes the context, make_error_ and make_seconds_; read after the join.
