@@ -68,8 +68,19 @@
 //   done.txt, then the log line "pass_dump: frame <present> done" (no Uninstall needed: the port's AddonUninit never
 //   runs). Without done.txt a folder is void.
 // - While enabled, every 30 presents: "pass_dump: camera yaw <deg> pitch <deg> pos <x> <y> <z>" from the camera
-//   constants a site passes (Camera), for the capture script's camera turn.
+//   constants a site passes (Camera), for the capture script's camera turn; the last one kept for LastCamera.
+// - spot.hpp (a saved spot) arms in-process (ArmNow: no marker, no 30-present wait) and writes SettingsJson into its
+//   spot.json.
 namespace twattila::pass_dump {
+
+// The camera constants as the camera line read them (camera_VS_PS: c0 .. c16), decoded as the line prints them.
+struct CameraSnapshot {
+  uint64_t present = 0;  // 0: none read yet
+  std::array<float, 17 * 4> constants = {};
+  float yaw = 0.f;
+  float pitch = 0.f;
+  std::array<float, 3> position = {};
+};
 
 namespace internal {
 
@@ -154,9 +165,10 @@ struct State {
   // The last draw / dispatch event's arguments (JSON).
   std::string draw = "null";
   bool logged_deferred = false;
-  // Camera line: the staging copy waiting to be read.
+  // Camera line: the staging copy waiting to be read, the last one read.
   ComPtr<ID3D11Buffer> camera_staging;
   bool camera_pending = false;
+  CameraSnapshot last_camera;
   // Replay checks (test/tw_d3d11_replay): the constant bytes Bytes must see, and what it didn't.
   std::unordered_map<std::string, std::vector<uint8_t>> expected;
   std::vector<std::string> mismatches;
@@ -214,6 +226,17 @@ inline uint64_t Hash(std::span<const uint8_t> bytes) {
 }
 
 inline void Log(const std::string& text) { renodx::utils::log::i(std::format("[Total War] pass_dump: {}", text)); }
+
+// Every setting's key and value as JSON members (a manifest's "settings", spot.json's), on the render thread.
+inline std::string SettingsJson() {
+  std::string json;
+  if (renodx::utils::settings::settings == nullptr) return json;
+  for (const auto* setting : *renodx::utils::settings::settings) {
+    if (setting->key.empty()) continue;
+    json += std::format("{}{}:{}", (json.empty() ? "" : ","), Quoted(setting->key), setting->GetValue());
+  }
+  return json;
+}
 
 // `copy`'s staging read: its subresources' rows packed into their data; the staging back to the free pool.
 inline bool Read(ID3D11DeviceContext* native, Copy* copy) {
@@ -910,12 +933,7 @@ inline void Present(ID3D11DeviceContext* native) {
   if (state.frame) {
     CloseEvent(native);
     if (recording.load() && state.frame->event_count != 0) {
-      if (renodx::utils::settings::settings != nullptr) {
-        for (const auto* setting : *renodx::utils::settings::settings) {
-          if (setting->key.empty()) continue;
-          state.frame->settings += std::format("{}{}:{}", (state.frame->settings.empty() ? "" : ","), Quoted(setting->key), setting->GetValue());
-        }
-      }
+      state.frame->settings = SettingsJson();
       state.finishing = state.frame;
       --state.armed;
     } else {
@@ -952,6 +970,8 @@ inline void Present(ID3D11DeviceContext* native) {
       const float yaw = std::atan2(forward[0], forward[2]) * DEGREES;
       const float pitch = (length > 0.f ? std::asin(std::clamp(forward[1] / length, -1.f, 1.f)) * DEGREES : 0.f);
       Log(std::format("camera yaw {:.2f} pitch {:.2f} pos {:.3f} {:.3f} {:.3f}", yaw, pitch, position[0], position[1], position[2]));
+      state.last_camera = {.present = state.presents, .yaw = yaw, .pitch = pitch, .position = {position[0], position[1], position[2]}};
+      std::memcpy(state.last_camera.constants.data(), constants, sizeof(state.last_camera.constants));
       native->Unmap(state.camera_staging.Get(), 0);
       state.camera_pending = false;
     }
@@ -1110,6 +1130,23 @@ inline bool Stop(int wait_ms) {
 }  // namespace internal
 
 inline bool Recording() { return internal::recording.load(std::memory_order_relaxed); }
+
+// RENODX_TW_PASS_DUMP was set at Install (a frame folder can be asked for).
+inline bool Enabled() { return internal::enabled.load(); }
+
+// The next frames armed now, as the marker's text would ("<n>[ <label>]").
+inline void ArmNow(std::string_view text) {
+  const std::unique_lock lock(internal::state.mutex);
+  internal::Arm(text);
+}
+
+// The last camera the camera line read (false: none yet since the dump was enabled).
+inline bool LastCamera(CameraSnapshot* camera) {
+  const std::shared_lock lock(internal::state.mutex);
+  if (internal::state.last_camera.present == 0) return false;
+  *camera = internal::state.last_camera;
+  return true;
+}
 
 // An event at a pass site (its name "<module>.<pass>"), until End or the next Begin / present: the game state bound
 // on `native` now with every resource it names, copied.

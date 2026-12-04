@@ -76,6 +76,7 @@
 #include "./rt_scene.hpp"
 #include "./screen_space_shadows.hpp"
 #include "./shadow_pass.hpp"
+#include "./spot.hpp"
 #include "./start_files.hpp"
 // RENODX_TW_SET's key "memory": the constant buffer ring's own reservations beside the address space.
 #define RENODX_TEST_HOOKS_MEMORY twattila::buffer_pool::Reserved
@@ -3508,6 +3509,8 @@ void ConfigureAddon() {
                                              .engine_code = &engine_code_row, .rr_inputs = rr_inputs,
                                              .lights_in_bounce = &rt_sliders.lights_in_bounce,
                                              .light_ratio = &rt_sliders.light_ratio});
+  // A test session's Spot row (hidden unless spot::Install turns it on).
+  settings.insert(std::ranges::find(settings, "About", &renodx::utils::settings::Setting::section), twattila::spot::Row());
   if constexpr (ATTILA64) {
     namespace plugin = twattila::attila64_plugin;
     // The game-code rows wait for the 64-bit engine plugin: wrapped (never replaced) before AssignPages wraps them in
@@ -4124,6 +4127,9 @@ bool AttachAddon() {
   twattila::test_hooks::Install(&settings, true, "[Total War]",
                                 {.env_changed = [] { return worker_env_generation.fetch_add(1, std::memory_order_relaxed) + 1; },
                                  .arm_trace = twattila::worker_pool::ArmTrace});
+  twattila::spot::Install([] {
+    return twattila::dlaa_bridge::bridge.process != nullptr && WaitForSingleObject(twattila::dlaa_bridge::bridge.process, 0) == WAIT_TIMEOUT;
+  });
   reshade::register_event<reshade::addon_event::destroy_device>(twattila::light_bounce::OnDestroyDevice);
   reshade::register_event<reshade::addon_event::destroy_device>(twattila::screen_space_shadows::OnDestroyDevice);
   reshade::register_event<reshade::addon_event::destroy_device>(twattila::smoke_map::OnDestroyDevice);
@@ -4321,6 +4327,7 @@ void DetachAddon() {
     twattila::attila64_plugin_link::Uninstall();
   }
   twattila::cpu_sets::Stop();
+  twattila::spot::Uninstall();
   twattila::test_hooks::Uninstall();
   twattila::pass_timing::Uninstall();
   reshade::unregister_event<reshade::addon_event::destroy_device>(twattila::light_bounce::OnDestroyDevice);
