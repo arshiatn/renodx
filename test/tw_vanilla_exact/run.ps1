@@ -1,16 +1,19 @@
 # R13 (hdr-review-rules.md, "Vanilla exact first"): every replaced tone mapper, hdr_to_screen, bloom and lens flare's
-# Vanilla path against the game's own bytes on WARP until R-622 (tests.cpp, one driver for every game; the table below names each
-# game's shaders). The game's bytes stay out of the repository: -Dumps (the cmd_Decompiler pack and in-game dumps) and
+# Vanilla path against the game's own bytes on the GPU at 3840 x 2160 (tests.cpp, one driver for every game; the table below
+# names each game's shaders). The game's bytes stay out of the repository: -Dumps (the cmd_Decompiler pack and in-game dumps) and
 # -Divinity1 / -Divinity2 (their shader dumps), only read. Each add-on shader is compiled here with the build's flags, its reflection
 # kept (the test binds by name; the code is the same as /Qstrip_reflect's). -Games: a subset of the table's keys (A,B).
 # -OutDir: where the test exe is built and run (ATN's antivirus-excluded test folder, tools\tw\testbin); else build\.
 # -NoMutants: skip the constant mutants' report. -Dump <part of a name>: that shader's worst texels. -Architecture: the
-# test exe's (x86: the 32-bit WARP the 32-bit games' add-ons run beside).
+# test exe's (x86: the 32-bit games' add-ons' architecture).
+# -Lock: a shared ticket of tools/tw's GPU lock while the exe runs (another lock file; '' = the default gpu_job.lock ticket).
+# -Warp (or RENODX_TW_TEST_WARP=1): on WARP (CPU), no lock: at 4K it takes hours. -NoLock: the caller holds the GPU lock.
 param([ValidateSet('x86', 'amd64')][string]$Architecture = 'amd64',
       [string]$Dumps = 'D:\Dev\renodx\bin\cmd_Decompiler-1.3.16',
       [string]$Divinity1 = (Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\nontw\divinity1\census\cso'),
       [string]$Divinity2 = (Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\nontw\divinity2\shader_dump\dxbc'),
-      [string]$Games = '', [string]$Fxc = '', [string]$OutDir = '', [switch]$NoMutants, [string]$Dump = '')
+      [string]$Games = '', [string]$Fxc = '', [string]$OutDir = '', [switch]$NoMutants, [string]$Dump = '',
+      [string]$Lock = '', [switch]$Warp, [switch]$NoLock)
 $ErrorActionPreference = 'Stop'
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $testRoot = Join-Path $repairRoot 'test\tw_vanilla_exact'
@@ -31,7 +34,11 @@ if (-not $Fxc) {
 # Correction gives in every Rendering Mode (tests.cpp's Gamma Correction check), none for NoGamma's shaders; Modes: those
 # Rendering Modes where not 0 - 3; Binds: the add-on's own inputs bound (tests.cpp MakeBinds: t<slot>=<value> a switch,
 # t<add-on slot>>t<game slot> read in place of the game's input, which the game then reads); Inputs (by shader name): a
-# pixel shader's interpolants at given values (tests.cpp VertexShaderFor: "TEXCOORD2=x,y,z,w;...").
+# pixel shader's interpolants at given values (tests.cpp VertexShaderFor: "TEXCOORD2=x,y,z,w;..."); Textures (by shader
+# name): textures by their name one value everywhere, the game's and the add-on's ("t_point_light_shadow_map=1;...").
+# $screen: tests.cpp's WIDTH x HEIGHT (tw_tiles.hpp's 3840 x 2160) as a constant (size, 1 / size) for the registers (Ryse's
+# post: 0.5 / size, its PS_ScreenSize.zw).
+$screen = '3840,2160,0.00026041668,0.00046296296'
 # Attila and Thrones (the same table): every replaced shader the generic inputs exercise; ssr02-07 have tw_thrones_ssr,
 # vfx and battlefog tw_attila_builds, dof tw_dof_blurs; the point lights and UI sprites with their own inputs: AttilaPS.
 # Left out: grass00 / grass01 (their stream output is not made here: no comparable output). The videos (cutscene00) are
@@ -67,11 +74,13 @@ $table = [ordered]@{
   # point lights with their light's colour (POSITION1) and a reach past every texel (POSITION2.w: the generated inputs lit
   # none), the UI sprites with their clip rectangle (TEXCOORD2: left, top, right, bottom) around the whole screen, uiMap02
   # (vertex colour made for a 2.2 screen) with Gamma Correction on. The point lights' shadow builds (12 / 13 / 20 / 21 /
-  # 28 / 29 / 36 / 37) EXACT with their control not caught (their shadow map leaves 1e-4 of the light here; their WARP
-  # proof: tools/tw/testbin/g4_point_shadows); grass00 / 01 not comparable here (stream output), kept as the reminder.
+  # 28 / 29 / 36 / 37) with their shadow map at 1 everywhere (Textures, R-622: the generated one left 1e-4 of the light,
+  # their control not caught; their WARP proof: tools/tw/testbin/g4_point_shadows); grass00 / 01 not comparable here
+  # (stream output), kept as the reminder.
   'AttilaPS'    = @{ Folder = 'twattila'; Dump = 'dump_shader_twattila_pack\cso'; Settings = $attilaShaders.Settings
                      Shaders = '^(pointlight\d+|uiMap0[02]|uiMenuText00)_'; ShaderSettings = @{ '^uiMap02_' = 'gamma_correction=1' }
-                     Inputs = @{ '^pointlight\d+_' = 'POSITION1=0.9,0.5,0.2,1;POSITION2=0.5,0.5,0.5,1000000'; '^ui' = 'TEXCOORD2=-1000000,1000000,1000000,-1000000' } }
+                     Inputs = @{ '^pointlight\d+_' = 'POSITION1=0.9,0.5,0.2,1;POSITION2=0.5,0.5,0.5,1000000'; '^ui' = 'TEXCOORD2=-1000000,1000000,1000000,-1000000' }
+                     Textures = @{ '^pointlight\d+_' = 't_point_light_shadow_map=1' } }
   # Rome II (fix round 11-16): the tone mappers, bloom and lens flares and each family this driver sees, its VFX rows at 1.
   # Left out: the point lights (drawn only with the rays: tools/tw/rome2/lights_r3 on the game's bytes); bloodsplash00 (its
   # cso in no dump); dof01 / dof02 (compute, UAV output: nothing to compare); morefire00 (x 0.2 at VFX Fire Brightness 1 in
@@ -133,7 +142,7 @@ $table = [ordered]@{
   # strength), the bright pass (threshold, scale, cap; texel size; its source is a 0 - 1 mask here: no names), the flare
   # (alpha scale, discard below).
   'RomeR'       = @{ Folder = 'twromeremastered'; Dump = 'dump_shader_twromeremastered_pack\cso'; Shaders = '^(t|bloom|lensflare)\d+_'
-                     Registers = @{ '^t\d+_' = 'cb0[0]=u64,u48,0,1;cb0[1]=2.2,1,1,0.2;cb0[2]=11,0.9,1.2,2;cb0[3]=0.5,0.6,0,1;cb0[4]=1,1,1,0.8'
+                     Registers = @{ '^t\d+_' = 'cb0[0]=u3840,u2160,0,1;cb0[1]=2.2,1,1,0.2;cb0[2]=11,0.9,1.2,2;cb0[3]=0.5,0.6,0,1;cb0[4]=1,1,1,0.8'
                                     '^bloom01_' = 'cb0[0]=0.35,1,8,0;cb0[1]=0.015625,0.0208333,0,0'; '^lensflare00_' = 'cb7[4]=1,0.05,0,0' } }
   # Rome Remastered's other replaced pixel shaders (cutscene, distortion, FXAA, SMAA's last pass).
   'RomeRPS'     = @{ Folder = 'twromeremastered'; Dump = 'dump_shader_twromeremastered_pack\cso'; Shaders = '^(cutscene|distortion|fxaa|smaa)\d+_' }
@@ -151,9 +160,10 @@ $table = [ordered]@{
   # vParams the screen size (noise there read between texels). post00 / 01 / 03 read no sRGB view: their old 0.29 - 0.63
   # came from noise in PS_ScreenSize (the screen size and texel size here).
   'RyseSrgb'    = @{ Folder = 'rysesonofrome'; Dump = 'dump_shader_ryse'; Shaders = '^upscale00_'; Settings = 'screen_uv=1'; Binds = 't0~srgb'
-                     Registers = @{ '^upscale00_' = 'PER_BATCH[0]=64,48,0,0' } }
+                     Registers = @{ '^upscale00_' = 'PER_BATCH[0]=3840,2160,0,0' } }
   'RysePost'    = @{ Folder = 'rysesonofrome'; Dump = 'dump_shader_ryse'; Shaders = '^post0[013]_'; Settings = 'screen_uv=1'
-                     Registers = @{ '^post0[01]_' = 'PER_BATCH[3]=64,48,0.0078125,0.010416667'; '^post03_' = 'PER_BATCH[2]=64,48,0.0078125,0.010416667' } }
+                     Registers = @{ '^post0[01]_' = 'PER_BATCH[3]=3840,2160,0.00013020834,0.00023148148'
+                                    '^post03_' = 'PER_BATCH[2]=3840,2160,0.00013020834,0.00023148148' } }
   # Divinity 1: the tone map (tw_divinity1's), bloom, god rays, UI, FXAA, SMAA, vignette.
   'Divinity1'   = @{ Folder = 'divinityoriginalsinenhanced'; Dump = $Divinity1
                      Shaders = '^(bloom|godsrays\d+|ui\d+)_|^0x(30A1D40D|35F39F1D|6AF33A9B|B7FC46C3|FB839D33|DDBCD866)\.' }
@@ -189,7 +199,7 @@ $table = [ordered]@{
   'TalesToonRays' = @{ Folder = 'talesofarise'; Dump = 'dump_shaders_tales_of_arise'; Shaders = '^toon\d+_'; Binds = 't41>t6' }
   # Bandai's deferred local lights (locallight00): the helper's torch shadows unbound (t42 / b9), the game's bytes.
   'TalesLocalLight' = @{ Folder = 'talesofarise'; Dump = 'dump_shaders_tales_of_arise'; Shaders = '^locallight\d+_'
-                         Registers = @{ '^locallight\d+_' = 'cb1[0]=0,0,0,0.000001;cb1[1]=1,0.8,0.6,0;cb1[2]=0,0,1,0;cb1[4]=-2,1,1,0;cb0[123]=64,48,0.015625,0.020833334' } }
+                         Registers = @{ '^locallight\d+_' = "cb1[0]=0,0,0,0.000001;cb1[1]=1,0.8,0.6,0;cb1[2]=0,0,1,0;cb1[4]=-2,1,1,0;cb0[123]=$screen" } }
   'Expeditions' = @{ Folder = 'expeditionsrome'; Dump = 'dump_shaders_Expeditions_rome'; Shaders = '^(t|lut)\d+_' }
   # The four newer SDR presets (Reset, Rendering Mode SDR, Output SDR: the button, and a first start without Windows HDR):
   # the tone mappers on the scene ramp at Output SDR (Peak, Paper White and UI white 100 nits) with Gamma Correction as
@@ -199,7 +209,7 @@ $table = [ordered]@{
                      Settings = 'swap_chain_encoding=2,gamma_correction=1' }
   'RomeRSdr'    = @{ Folder = 'twromeremastered'; Dump = 'dump_shader_twromeremastered_pack\cso'; Shaders = '^t\d+_'
                      Settings = 'swap_chain_encoding=2,gamma_correction=1'
-                     Registers = @{ '^t\d+_' = 'cb0[0]=u64,u48,0,1;cb0[1]=2.2,1,1,0.2;cb0[2]=11,0.9,1.2,2;cb0[3]=0.5,0.6,0,1;cb0[4]=1,1,1,0.8' } }
+                     Registers = @{ '^t\d+_' = 'cb0[0]=u3840,u2160,0,1;cb0[1]=2.2,1,1,0.2;cb0[2]=11,0.9,1.2,2;cb0[3]=0.5,0.6,0,1;cb0[4]=1,1,1,0.8' } }
   'Shogun2Sdr'  = @{ Folder = 'twshogun2completeedition'; Dump = 'dump_shader_shogun2_pack\cso'; Shaders = '^tonemap\d+_'; Settings = 'swap_chain_encoding=2' }
   # The UE games' SDR encode (g10_ 11-22: Output SDR, Peak, Paper White and UI unused): the tone mappers and LUT builders
   # against the game's bytes.
@@ -208,12 +218,12 @@ $table = [ordered]@{
   # Expeditions' sky light passes (skylight00-02): Path-Traced Ambient's switch (t120) unbound, the game's bytes. The View's
   # BufferSizeAndInvSize (cb1[127]) the test's frame: skylight00's distance field AO upsample divides by its half (noise: NaN).
   'ExpeditionsSky' = @{ Folder = 'expeditionsrome'; Dump = 'dump_shaders_Expeditions_rome'; Shaders = '^skylight\d+_'
-                        Registers = @{ '^skylight\d+_' = 'cb1[127]=64,48,0.015625,0.020833334' } }
+                        Registers = @{ '^skylight\d+_' = "cb1[127]=$screen" } }
   # The switch bound: against the game's bytes with its diffuse sky light at 0 (SkyIrradianceEnvironmentMap c163-c169 and
   # the occlusion tint cb0[1].xyz 0 in both): everything else (specular, subsurface sky) the game's. Binds' check: with
   # the game's own sky the switch changes the output (the diffuse sky light goes).
   'ExpeditionsSkyPaths' = @{ Folder = 'expeditionsrome'; Dump = 'dump_shaders_Expeditions_rome'; Shaders = '^skylight\d+_'; Binds = 't120=1'
-                             Registers = @{ '^skylight\d+_' = 'cb1[163]=0,0,0,0;cb1[164]=0,0,0,0;cb1[165]=0,0,0,0;cb1[166]=0,0,0,0;cb1[167]=0,0,0,0;cb1[168]=0,0,0,0;cb1[169]=0,0,0,0;cb0[1]=0,0,0,0.5;cb1[127]=64,48,0.015625,0.020833334' } }
+                             Registers = @{ '^skylight\d+_' = "cb1[163]=0,0,0,0;cb1[164]=0,0,0,0;cb1[165]=0,0,0,0;cb1[166]=0,0,0,0;cb1[167]=0,0,0,0;cb1[168]=0,0,0,0;cb1[169]=0,0,0,0;cb0[1]=0,0,0,0.5;cb1[127]=$screen" } }
 }
 
 # The build's flags (CMakeLists.txt): fxc with the target's major / minor, NDEBUG, /Gec, /O3.
@@ -253,7 +263,8 @@ foreach ($game in $table.Keys) {
     $settings = @($entry.Settings) + @(if ($entry.ShaderSettings) { $entry.ShaderSettings.Keys | Where-Object { $file.Name -match $_ } | ForEach-Object { $entry.ShaderSettings[$_] } })
     $frameGamma = if ($entry.NoGamma -and $file.Name -match $entry.NoGamma) { '' } else { $entry.FrameGamma }
     $inputs = if ($entry.Inputs) { ($entry.Inputs.Keys | Where-Object { $file.Name -match $_ } | ForEach-Object { $entry.Inputs[$_] }) -join ';' } else { '' }
-    $manifest += "$game`t$($file.BaseName -replace '\.\w+_\d_\d$', '')`t$gameCso`t$addonCso`t$(($settings | Where-Object { $_ }) -join ',')`t$registers`t$frameGamma`t$($entry.Modes)`t$($entry.Binds)`t$inputs"
+    $textures = if ($entry.Textures) { ($entry.Textures.Keys | Where-Object { $file.Name -match $_ } | ForEach-Object { $entry.Textures[$_] }) -join ';' } else { '' }
+    $manifest += "$game`t$($file.BaseName -replace '\.\w+_\d_\d$', '')`t$gameCso`t$addonCso`t$(($settings | Where-Object { $_ }) -join ',')`t$registers`t$frameGamma`t$($entry.Modes)`t$($entry.Binds)`t$inputs`t$textures"
   }
 }
 $manifestPath = Join-Path $testBuild 'manifest.tsv'
@@ -265,10 +276,30 @@ $vsRoot = & 'C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.ex
 Set-Location -LiteralPath $testBuild
 $triple = if ($Architecture -eq 'x86') { 'i686-pc-windows-msvc' } else { 'x86_64-pc-windows-msvc' }
 & 'C:\Program Files\LLVM\bin\clang-cl.exe' --target=$triple /nologo /std:c++20 /EHsc /O2 /MT /DNOMINMAX /DWIN32=1 `
-    /I $repairRoot "$testRoot\tests.cpp" /Fe:vanilla_exact.exe /link /OPT:REF /OPT:ICF d3d11.lib d3dcompiler.lib dxguid.lib
+    /I $repairRoot "$testRoot\tests.cpp" /Fe:vanilla_exact.exe /link /OPT:REF /OPT:ICF d3d11.lib d3dcompiler.lib dxguid.lib dxgi.lib
 if ($LASTEXITCODE -ne 0) { throw 'Vanilla-exact test compile failed' }
 $arguments = @($manifestPath)
 if ($NoMutants) { $arguments += '--no-mutants' }
 if ($Dump) { $arguments += @('--dump', $Dump) }
-& (Join-Path $testBuild 'vanilla_exact.exe') @arguments
-if ($LASTEXITCODE -ne 0) { throw 'Vanilla-exact test failed' }
+$lockModule = Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\lab\GpuLock.psm1'
+$record = $null
+$callerWarp = $env:RENODX_TW_TEST_WARP
+$Warp = $Warp -or $env:RENODX_TW_TEST_WARP -eq '1'
+if ($Warp) {
+  $env:RENODX_TW_TEST_WARP = '1'
+} elseif ($NoLock) {
+  'The GPU run under the caller''s lock (-NoLock).'
+} elseif (Test-Path -LiteralPath $lockModule) {
+  Import-Module $lockModule -Force
+  # -SettleS 0: the settle only re-checks against takers that skip the queue; a shared correctness run need not wait.
+  $record = Enter-GpuLock -Script $PSCommandPath -Note 'tw_vanilla_exact (GPU)' -Kind shared -SettleS 0 -Lock $Lock
+} else {
+  "No $lockModule`: the GPU run without the lock."
+}
+try {
+  & (Join-Path $testBuild 'vanilla_exact.exe') @arguments
+  if ($LASTEXITCODE -ne 0) { throw 'Vanilla-exact test failed' }
+} finally {
+  if ($record) { Exit-GpuLock -Record $record -Lock $Lock }
+  $env:RENODX_TW_TEST_WARP = $callerWarp
+}

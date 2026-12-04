@@ -29,8 +29,10 @@ inline std::vector<std::pair<size_t, size_t>> Instructions(const std::vector<uin
 }
 
 // The game's bytes with every write to an output or a UAV reading other components (whichever branch runs): its first
-// register source's x and y swapped (a swizzle whose x and y differ), else every component the next one (a replicated
-// swizzle, or one component selected). Empty: no such write.
+// register source's x and y swapped (a swizzle whose x and y differ), else every component the next one (one component
+// selected, or a swizzle partly replicated). A replicated swizzle (r2.xxxx) is passed over for the next source: its
+// next component may be one the program never writes, undefined (R-622: WARP reads 0, the RTX 5090 the same picture as
+// the game's in Ryse's video00 / 01). Empty: no such write.
 inline std::vector<uint8_t> SwapOutputSwizzle(const std::vector<uint8_t>& code) {
   constexpr uint32_t OUTPUT = 2;
   constexpr uint32_t UAV = 30;
@@ -49,6 +51,7 @@ inline std::vector<uint8_t> SwapOutputSwizzle(const std::vector<uint8_t>& code) 
       if (twattila::dxbc::ParseOperand(program.tokens, next, end, &source) == 0) break;
       next += source.length;
       if (source.type == twattila::dxbc::OPERAND_IMMEDIATE || (source.mode != 1 && source.mode != 2)) continue;
+      if (source.mode == 1 && source.select == (source.select & 3u) * 0x55u) continue;
       uint32_t select = source.select;
       const uint32_t first = select & 3;
       const uint32_t second = (select >> 2) & 3;
