@@ -1582,8 +1582,8 @@ inline void OnToneMapperDraw(reshade::api::command_list* cmd_list, UINT scene_sl
   D3D11_TEXTURE2D_DESC target_desc = {};
   ComPtr<ID3D11Texture2D> scene;
   D3D11_TEXTURE2D_DESC scene_desc = {};
-  if (!main_view_texture(target_view.Get(), /*scene=*/false, &target, &target_desc)
-      || !main_view_texture(scene_view.Get(), /*scene=*/true, &scene, &scene_desc)) {
+  if (!main_view_texture(target_view.Get(), /*scene=*/false, std::addressof(target), &target_desc)
+      || !main_view_texture(scene_view.Get(), /*scene=*/true, std::addressof(scene), &scene_desc)) {
     return;
   }
   ComPtr<ID3D11Device> device;
