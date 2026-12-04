@@ -203,6 +203,9 @@ $table = [ordered]@{
   'TalesLocalLight' = @{ Folder = 'talesofarise'; Dump = 'dump_shaders_tales_of_arise'; Shaders = '^locallight\d+_'
                          Registers = @{ '^locallight\d+_' = "cb1[0]=0,0,0,0.000001;cb1[1]=1,0.8,0.6,0;cb1[2]=0,0,1,0;cb1[4]=-2,1,1,0;cb0[123]=$screen" } }
   'Expeditions' = @{ Folder = 'expeditionsrome'; Dump = 'dump_shaders_Expeditions_rome'; Shaders = '^(t|lut)\d+_' }
+  # Expeditions' other replaced pixel shaders (R-290, skill audit expeditions.md: the table had the tone mappers and LUT
+  # builders only): the outlines, sharpening, the cutscene, god rays, the fog and the AO passes.
+  'ExpeditionsPS' = @{ Folder = 'expeditionsrome'; Dump = 'dump_shaders_Expeditions_rome'; Shaders = '^(outline|sharpen|cutscene|godrays|fog|ao)\d+_' }
   # The four newer SDR presets (Reset, Rendering Mode SDR, Output SDR: the button, and a first start without Windows HDR):
   # the tone mappers on the scene ramp at Output SDR (Peak, Paper White and UI white 100 nits) with Gamma Correction as
   # Reset leaves it, against the game's bytes.
