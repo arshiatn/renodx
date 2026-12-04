@@ -253,6 +253,19 @@ float3 RefOffset(float3 position, float3 normal) {
   return select(abs(position) < (1.f / 32.f), position + (1.f / 65536.f) * normal, stepped);
 }
 
+// Where a path's next ray starts from a surface it met (REF_PATHS): RefOffset's point off it on the side the ray leaves,
+// then back along the `incoming` ray as rt_path's LeavingOrigin (rt_scene.hlsli, R-593: the in-tree precedent; RTXPT's
+// ComputeRayOrigin, W&B's offset_ray, Falcor's computeRayOrigin and pbrt-v4's SpawnRay all step along the surface's own
+// normal only). The back step pulls a vertex at a concave corner off the NEXT wall: the ray equation's hit there can round
+// behind that wall's plane, and a normal-only start then meets its back face within micrometres (R-759, HS's J1 census:
+// 3,485 of 4,713 inside hits within 1 cm of the ray's start; rt_path's spawn: none in 796 M paths). Deviation from
+// LeavingOrigin: its `offset` is W&B's step (RefOffset's, 256 ulps or 1 / 65536 m), not SurfaceOffset's 3 mm + 0.1 % of
+// the depth, so the reference's starts stay within a few hundred ulps of the surface.
+float3 RefLeavingOrigin(float3 hit, float3 normal, float3 incoming, float hit_distance) {
+  const float3 off_surface = RefOffset(hit, normal);
+  return LeavingOrigin(off_surface, incoming, distance(off_surface, hit), hit_distance);
+}
+
 // Whether an opaque or alpha-passing surface among `instances` lies along a ray within `range`: every candidate
 // alpha-tested, no cap but REF_MAX_CANDIDATES (past it blocked and counted in `overflow`). Its queries and the ones below
 // are SCENE_QUERY's: in the DXR 1.2 build (rt_reference_*_omm) on the micromapped TLAS the micromaps' known states answer
@@ -594,7 +607,7 @@ float3 RefIncoming(float3 origin, float3 direction, float3 origin_normal, float 
     const float transmittance = furnace ? 0.f : RefTransmittance(record_index);
     const bool through = transmittance > 0.f && RefRandom(texel, sample_index, dimension + 5u) < transmittance;
     leaving_normal = through ? -normal : normal;
-    origin = RefOffset(hit, leaving_normal);
+    origin = through ? RefOffset(hit, leaving_normal) : RefLeavingOrigin(hit, normal, direction, hit_distance);
     direction = RefCosineDirection(leaving_normal, float2(RefRandom(texel, sample_index, dimension + 2u), RefRandom(texel, sample_index, dimension + 3u)));
   }
   return radiance;
@@ -658,7 +671,7 @@ float3 RefRouteIncoming(float3 origin, float3 direction, float3 origin_normal, f
     throughput *= albedo;
     const bool through = transmittance > 0.f && RefRandom(texel, sample_index, dimension + 5u) < transmittance;
     leaving_normal = through ? -normal : normal;
-    origin = RefOffset(hit, leaving_normal);
+    origin = through ? RefOffset(hit, leaving_normal) : RefLeavingOrigin(hit, normal, direction, hit_distance);
     direction = RefCosineDirection(leaving_normal, float2(RefRandom(texel, sample_index, dimension + 2u), RefRandom(texel, sample_index, dimension + 3u)));
   }
   return radiance;

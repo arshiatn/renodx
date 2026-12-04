@@ -245,7 +245,7 @@ void main(uint3 id : SV_DispatchThreadID) {
       met = 1u;
     } else {
       met = RefPrimary(pixel, position, surface, normal, inside_start, overflow) ? 1u : 0u;
-      origin = RefOffset(surface, normal);
+      origin = RefLeavingOrigin(surface, normal, normalize(surface - Camera()), distance(surface, Camera()));
     }
 #else
     if (variant == REF_SAME_START) {
