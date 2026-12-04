@@ -935,8 +935,8 @@ inline bool Fail(const std::string& reason) {
 }
 
 // The D3D12 queue stopped (a wait, reset or signal failed): with the device's removed reason, read here at the failure
-// (the device may have been removed after a check before the waits), else the failed call's own code (an out-of-memory
-// Signal on a healthy device).
+// (the device may have been removed after a check before the waits), else a failed Signal's own code (an out-of-memory
+// on a healthy device; a failed wait or reset passes none).
 inline bool QueueStopped(HRESULT failed_call = S_OK) {
   const HRESULT removed = state.gpu.device12->GetDeviceRemovedReason();
   const HRESULT shown = FAILED(removed) ? removed : failed_call;

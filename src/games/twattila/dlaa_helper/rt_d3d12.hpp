@@ -5657,7 +5657,8 @@ class RtScene12 {
   static constexpr uint32_t LIGHTS_IN_PATHS = 128;  // rt_camera.hlsli (PathConstants::lights_in_bounce)
   static constexpr uint32_t LIGHTS_RATIO_BITS = 256;  // rt_camera.hlsli: a trace's, the addon reads flagged bits (RT_SCENE_LIGHT_BITS)
   static constexpr uint32_t LIGHTS_REGIR = 512;  // rt_camera.hlsli: a paths request's ReGIR cells built
-  // rt_camera.hlsli, a paths request's: rt_lights wrote this frame's torch light (torch_irradiance), read at hits
+  // rt_camera.hlsli, a paths request's: rt_lights wrote this frame's torch light (torch_irradiance), read at
+  // screen hits
   static constexpr uint32_t LIGHTS_TORCH_IRRADIANCE = 1024;
   static constexpr UINT LIGHT_KEPT_TEXELS = 5;  // rt_path.hlsli light_kept
   static constexpr UINT CACHE_ENTRIES = 1u << 20;

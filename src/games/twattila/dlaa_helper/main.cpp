@@ -507,8 +507,9 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
   }
   DXGI_ADAPTER_DESC1 adapter_description = {};
   adapter->GetDesc1(&adapter_description);
-  // G23 2i-2 (R-153): the GPU and its user-mode driver (DXGI's UMD version: IDXGIDevice is the interface that answers
-  // it).
+  // G23 2i-2 (R-153): the GPU and its user-mode driver. The UMD version from CheckInterfaceSupport(IDXGIDevice):
+  // Microsoft documents it for D3D10.x interfaces only (DXGI_ERROR_UNSUPPORTED for D3D11 on), IDXGIDevice is the common
+  // probe (Chromium's gpu_info_collector_win.cc).
   {
     std::array<char, 512> gpu_name = {};
     WideCharToMultiByte(CP_UTF8, 0, adapter_description.Description, -1, gpu_name.data(),
@@ -1551,8 +1552,9 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
         if (version >= 18) shared->rt_sway_range = 0.f;
         if (version >= 31) shared->rt_grass_range = 0.f;
       }
-      // No F1 hold here any more (R-639): under Ray Reconstruction the add-on asks no NRD at a set's first traced frame
-      // (rt_core NrdAsked, bridge v33 add-ons from ba63ef4ad on; Ryse 1e9996587), so no NRD SIGMA is made there.
+      // Under Ray Reconstruction the add-on asks no NRD before a set's first answer (rt_core NrdAsked, add-ons from
+      // ba63ef4ad on; Ryse 1e9996587); an older add-on's first RR frame makes NRD SIGMA once (released after
+      // NRD_RELEASE_FRAMES).
       bool queued = false;
       bool pending_full = false;
       if (scene_open) {
