@@ -2057,8 +2057,10 @@ From ATN's first profile (Ctesiphon, 4K, every ray-traced effect on, grass maxed
   Strength (0.5-0.97, 0.9), Sharpening (0.25). Needs the in-game AA off (one sample). ReShade.log: "the main view's
   camera found" (also under Off, SMAA and CMAA2 with Small Soldiers as Sprites on), "the scene's depth ... copied for TAA".
 - WARP (tools\tw\warp_tests\aa\taa_test.cpp, the module itself on a ray-traced moving scene vs 4 x 4 supersampling,
-  RMS x 1000): no AA 83; TAA 61 moving / 46 still / 51 with a moving box; SMAA T2x 60; SMAA 1x 63; TAA without the
-  camera's motion 97 (the reprojection works). Jitter shift and inverses exact to 1e-6.
+  RMS x 1000; re-run 2026-11-28 on the current resolve): no AA 83.35; TAA 55.33 moving / 43.09 still / 45.64 with a
+  moving box; SMAA T2x 54.39 moving / 54.10 still; SMAA 1x 63.11; TAA without the camera's motion 93.86 (the
+  reprojection works). Jitter shift and inverses exact to 1e-6. (v60's first run: TAA 61 / 46 / 51, SMAA T2x 60, SMAA
+  1x 63, without the camera's motion 97.)
 - frame_history::DepthFormats shared by the screen-space shadows and the AA.
 
 ## v59 (2026-10-26, untested)
