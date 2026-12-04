@@ -975,7 +975,9 @@ static ATTILA64_GAME_CALL void SpriteDistanceHandler(trampoline::MidContext* con
 }
 
 // The plugin's [Attila64Plugin] EffectsMode key at init, before READY (an A/B without the add-on): absent (-1) no
-// change, 0 Off, 1 Automatic, 2 On; another value changes nothing. Then the mode's line.
+// change, 0 Off, 1 Automatic, 2 On; another value changes nothing. Then the mode's line; where the key set none, it
+// says that the add-on's row sets the mode (the add-on owns the bits from its first frame, link.hpp), so a start
+// with the add-on at Automatic does not read as Off.
 static void ApplyEffectsModeKey(Block* shared, int key) noexcept {
   if (key == 0) {
     shared->core_wanted.fetch_and(~(CORE_EFFECTS | CORE_EFFECTS_AUTO), std::memory_order_relaxed);
@@ -987,8 +989,9 @@ static void ApplyEffectsModeKey(Block* shared, int key) noexcept {
   } else if (key != -1) {
     loader->log("renodx_attila64: parallel effects: EffectsMode=%d is not 0, 1 or 2 (no change)", key);
   }
-  loader->log("renodx_attila64: parallel effects mode %s (ini EffectsMode)",
-              EFFECTS_MODE_WORDS[EffectsModeOf(shared->core_wanted.load(std::memory_order_relaxed))]);
+  loader->log("renodx_attila64: parallel effects mode %s (ini EffectsMode)%s",
+              EFFECTS_MODE_WORDS[EffectsModeOf(shared->core_wanted.load(std::memory_order_relaxed))],
+              ((key >= 0 && key <= 2) ? "" : " until the add-on's Effects on All Cores sets it"));
 }
 
 // ROW_PARALLEL_EFFECTS: the walk over a scene node's effect types, once per node and frame on the game's main thread
