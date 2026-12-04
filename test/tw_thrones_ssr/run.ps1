@@ -5,8 +5,8 @@
 # add-on's build and settings). -GameShaders: the folder of the game's dumped csos, only read; default the game's pack.
 # -Built: the add-on's compiled shaders (default build32\<game>.include\embed after a renodx-<game>.addon32 build).
 # -Older: an older build's compiled shaders, part F's CONTROL (else the game's). -OutDir: where the test exe is built
-# and run (ATN's antivirus-excluded test folder, tools\tw\testbin); else build\. x86 (the games are 32-bit; the shaders
-# are the same either way).
+# and run (ATN's antivirus-excluded test folder, tools\tw\testbin); else build\. amd64 at 3840 x 2160 (R-631; the games are
+# 32-bit, the shaders the same either way).
 # -Lock: a shared ticket of tools/tw's GPU lock while the exe runs (another lock file; '' = the default gpu_job.lock ticket). -Warp
 # (or RENODX_TW_TEST_WARP=1): on WARP (CPU), no lock. -NoLock: the caller already holds the GPU lock.
 # -Reference: the build before Sharp Ray-Traced Reflections (part H: the row off must give its bits; default
@@ -25,12 +25,12 @@ $twTools = Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw'
 if ($Reference -eq '') { $Reference = Join-Path $twTools "testbin\tw1_1116\older_$Game" }
 if ($Today -eq '') { $Today = Join-Path $twTools "testbin\tw1_1116\today_$Game" }
 $testRoot = Join-Path $repairRoot 'test\tw_thrones_ssr'
-$testBuild = Join-Path $(if ($OutDir) { $OutDir } else { Join-Path $repairRoot 'build' }) 'tw_thrones_ssr_test_x86'
+$testBuild = Join-Path $(if ($OutDir) { $OutDir } else { Join-Path $repairRoot 'build' }) 'tw_thrones_ssr_test_amd64'
 New-Item -ItemType Directory -Force -Path $testBuild | Out-Null
 $vsRoot = & 'C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe' -products '*' -latest -property installationPath
-& (Join-Path $vsRoot 'Common7\Tools\Launch-VsDevShell.ps1') -Arch x86 -HostArch amd64 -SkipAutomaticLocation
+& (Join-Path $vsRoot 'Common7\Tools\Launch-VsDevShell.ps1') -Arch amd64 -HostArch amd64 -SkipAutomaticLocation
 Set-Location -LiteralPath $testBuild
-& 'C:\Program Files\LLVM\bin\clang-cl.exe' --target=i686-pc-windows-msvc /nologo /std:c++20 /EHsc /O2 /MT /DNOMINMAX /DWIN32=1 "$testRoot\tests.cpp" /Fe:thrones_ssr.exe /link /OPT:REF /OPT:ICF d3d11.lib dxgi.lib d3dcompiler.lib
+& 'C:\Program Files\LLVM\bin\clang-cl.exe' --target=x86_64-pc-windows-msvc /nologo /std:c++20 /EHsc /O2 /MT /DNOMINMAX /DWIN32=1 "$testRoot\tests.cpp" /Fe:thrones_ssr.exe /link /OPT:REF /OPT:ICF d3d11.lib dxgi.lib d3dcompiler.lib
 if ($LASTEXITCODE -ne 0) { throw 'Thrones SSR test compile failed' }
 # Also kept in last_run.txt (a failing run's lines survive a caller's pipeline).
 $arguments = @($GameShaders, $Built, $settings[0], $settings[1], $settings[2], $settings[3])
