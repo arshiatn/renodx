@@ -42,9 +42,10 @@ void main(uint3 id : SV_DispatchThreadID) {
   // [OFFICIAL: NRD README.md:333-344 + NRD-Sample TraceOpaque.cs.hlsl:743-778: each path's hitT normalized, then
   // averaged; NRD.hlsli:55-58: "normalized hit distance is AO", an open ray is 1]. [OURS: clamped in metres at f and
   // the mean stored, not the normalized mean: nrd_hit_distance stays metres (R16F) for NRD_HIT_TRACE and the front's
-  // one normalization, equal to NRD's order in real arithmetic, up to R16F's rounding.] CONTROL_NRD_RANGE_HIT: today's
-  // line to the byte (a miss counts the range; hits past f kept), as rt_path.hlsli's PathTraceTexel.
-#if !defined(CONTROL_NRD_RANGE_HIT)
+  // one normalization, equal to NRD's order in real arithmetic, up to R16F's rounding.] Off by default (ATN 12-04:
+  // judged by eye in the game batch first): NRD_HIT_CLAMP builds it (lab helpers); without it today's line to the byte
+  // (a miss counts the range; hits past f kept).
+#if defined(NRD_HIT_CLAMP)
   const float hit_range = ReblurHitNormalization(position.xyz, view_projection[3]);
 #endif
   float3 arriving = 0.f;
@@ -59,10 +60,10 @@ void main(uint3 id : SV_DispatchThreadID) {
     ray.TMin = 0.f;
     ray.TMax = ambient_range;
     TRACE_SURFACE(query, ray)
-#if defined(CONTROL_NRD_RANGE_HIT)
-    hit_sum += (query.CommittedStatus() == COMMITTED_TRIANGLE_HIT) ? query.CommittedRayT() : ambient_range;
-#else
+#if defined(NRD_HIT_CLAMP)
     hit_sum += (query.CommittedStatus() == COMMITTED_TRIANGLE_HIT) ? min(query.CommittedRayT(), hit_range) : hit_range;
+#else
+    hit_sum += (query.CommittedStatus() == COMMITTED_TRIANGLE_HIT) ? query.CommittedRayT() : ambient_range;
 #endif
     if (query.CommittedStatus() != COMMITTED_TRIANGLE_HIT) continue;
     const float4 hit = float4(origin + direction * query.CommittedRayT(), 1.f);
@@ -77,7 +78,8 @@ void main(uint3 id : SV_DispatchThreadID) {
     arriving += light[min(hit_pixel / bounce_scale, uint2(bounce_width, bounce_height) - 1u)];
   }
 #if defined(NRD_HIT_TRACE)
-  // Lab only (as rt_path.hlsli's): the bounce's w = REBLUR's input hit distance (each ray clamped at f), for T1.
+  // Lab only (as rt_path.hlsli's): the bounce's w = REBLUR's input hit distance (with NRD_HIT_CLAMP each ray clamped at
+  // f), for T1.
   bounce[id.xy] = float4(arriving / rays, hit_sum / rays);
 #else
   bounce[id.xy] = float4(arriving / rays, distance(position.xyz, sun[uint2(1, 0)].xyz));
