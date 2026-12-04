@@ -124,10 +124,10 @@ bool DiVisible(float3 origin, float3 light_point) {
 #endif
 }
 
-// Light `light`'s place in the last trace's list (NO_LIGHT: new): rt_light_tiles.hlsli LIGHT_IN_LAST_LIST.
+// Light `light`'s place in the last trace's list (NO_LIGHT: new): rt_light_tiles.hlsli LIGHT_PREVIOUS_WORDS / _BYTE.
 uint LightInLastList(uint light) {
-  LIGHT_IN_LAST_LIST(previous, light)
-  return previous;
+  LIGHT_PREVIOUS_WORDS(light)
+  return LIGHT_PREVIOUS_BYTE(light);
 }
 
 // The last trace's lights' places in this one's list (the temporal pass's group builds it: DiCurrentClear, barrier,
