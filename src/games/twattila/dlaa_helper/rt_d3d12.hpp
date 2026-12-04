@@ -414,8 +414,8 @@ class RtScene12 {
     }
 #if defined(RENODX_OMM_SDK)
     const Clock::time_point bakers_started = Clock::now();
-    // Opacity micromaps for new leaves, baked by NVIDIA's OMM SDK (its omm-lib.dll next to the helper): its CPU baker by
-    // default (the first GPU bake stopped ATN's GPU three times, 2026-10-28), its GPU baker with GPU Micromap Baking.
+    // Opacity micromaps for new leaves, baked by NVIDIA's OMM SDK (its omm-lib.dll next to the helper): its GPU baker
+    // with GPU Micromap Baking (the add-on's default), its CPU baker without it.
     if (HMODULE library = (omm_.library == nullptr) ? LoadLibraryW((folder / L"omm-lib.dll").c_str()) : nullptr; library != nullptr) {
       const auto load = [library](auto* function, const char* name) {
         *function = reinterpret_cast<std::remove_pointer_t<decltype(function)>>(GetProcAddress(library, name));
@@ -519,12 +519,11 @@ class RtScene12 {
                           D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON);
       slot.readback = Buffer(uint64_t{COMPACTIONS} * sizeof(uint64_t), D3D12_HEAP_TYPE_READBACK, D3D12_RESOURCE_FLAG_NONE,
                              D3D12_RESOURCE_STATE_COPY_DEST);
-      slot.rows_readback = Buffer(uint64_t{ROWS_READBACK} * 64, D3D12_HEAP_TYPE_READBACK, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_COPY_DEST);
       slot.jobs = Buffer(PLACE_TABLE_BYTES + uint64_t{PLACE_JOBS} * 32, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_FLAG_NONE,
                          D3D12_RESOURCE_STATE_GENERIC_READ);
       slot.left_out = Buffer(LEFT_OUT_BYTES, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON);
       slot.left_out_readback = Buffer(LEFT_OUT_BYTES + sizeof(uint32_t), D3D12_HEAP_TYPE_READBACK, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_COPY_DEST);
-      if (!slot.instances || !slot.table || !slot.sizes || !slot.readback || !slot.rows_readback || !slot.jobs || !slot.left_out
+      if (!slot.instances || !slot.table || !slot.sizes || !slot.readback || !slot.jobs || !slot.left_out
           || !slot.left_out_readback) {
         return Fail("Ray tracing: no memory for its slots' buffers");
       }
@@ -3585,19 +3584,17 @@ class RtScene12 {
 
   // The most rounds a scene settles in before a snapshot: the resident's loops, the player's GPU waits (Settled).
   static constexpr uint32_t SETTLE_LOOPS = 5;
-  // True: nothing on its way that a snapshot cannot hold (micromap bakes, instanced rows read back, a room growing); else
-  // `why` says what.
+  // True: nothing on its way that a snapshot cannot hold (micromap bakes, a room growing); else `why` says what.
   bool Settled(std::string* why) {
     for (Slot& slot : slots_) TakeJournalReads(&slot);
     const size_t bakes = micromap_reads_.size() + micromap_queue_.size() + MicromapsBaking() + micromaps_baked_.size();
-    const auto row_reads = std::ranges::count_if(slots_, [](const Slot& slot) { return !slot.row_reads.empty(); });
 #if defined(RENODX_NVAPI_CLUSTERS)
     const bool growing = placed_growing_.valid() || cluster_growing_.valid();
 #else
     const bool growing = placed_growing_.valid();
 #endif
-    if (bakes != 0 || row_reads != 0 || growing) {
-      *why = std::format("waiting for {} micromap bakes, {} slots' instanced rows{} (no new bakes meanwhile)", bakes, row_reads, growing ? ", a room growing" : "");
+    if (bakes != 0 || growing) {
+      *why = std::format("waiting for {} micromap bakes{} (no new bakes meanwhile)", bakes, growing ? ", a room growing" : "");
       return false;
     }
     return true;
@@ -5379,8 +5376,6 @@ class RtScene12 {
   // Records (InstanceID + geometry index): static meshes first, then each slot's units in turn, then each slot's
   // clusters; the pools: a normal per triangle, a UV per leaf vertex (static meshes first, then each slot's units).
   static constexpr UINT STATIC_RECORDS = 16384;
-  // Instanced meshes' rows read back: a slot's request at most this many instances.
-  static constexpr UINT ROWS_READBACK = 32768;
   // Placed meshes (rt_place.cs_6_5.hlsl): a request's jobs at most (its new captures', its placements'), after the
   // records' BLAS addresses in its upload buffer; the dedupe table's keys.
   static constexpr UINT PLACE_JOBS = dlaa_bridge::RT_CAPTURES + dlaa_bridge::RT_PLACEMENTS;
@@ -5769,15 +5764,6 @@ class RtScene12 {
     uint8_t* paths_data = nullptr;
     std::string profile_parts;  // the profile line's last field (a trace's record by pass)
     ComPtr<ID3D12Resource> lights;  // its trace's local lights (b4: rt_trace.cs_6_5.hlsl)
-    // Instanced captures' rows copied for the CPU (read when the slot comes round): mesh key, its build, where, how many.
-    ComPtr<ID3D12Resource> rows_readback;
-    struct RowRead {
-      uint64_t key = 0;
-      uint64_t build = 0;
-      uint32_t offset = 0;
-      uint32_t count = 0;
-    };
-    std::vector<RowRead> row_reads;
     // The scene data pass's garbage left out (far off, stretched parts, stretched others, the first such capture's
     // index), read when the slot comes round, with that request's capture keys.
     ComPtr<ID3D12Resource> left_out;
@@ -7912,52 +7898,6 @@ class RtScene12 {
       }
       slot->probe_frame = UINT32_MAX;
     }
-    // Instanced meshes captured at this slot's last trace: each instance's transform from the first one's space
-    // (rows_k times the inverse of rows_0; degenerate rows: the first instance only).
-    if (!slot->row_reads.empty()) {
-      const D3D12_RANGE read = {.Begin = 0, .End = uint64_t{ROWS_READBACK} * 64};
-      void* mapped = nullptr;
-      if (SUCCEEDED(slot->rows_readback->Map(0, &read, &mapped))) {
-        const auto* rows = static_cast<const std::array<float, 16>*>(mapped);
-        for (const auto& row_read : slot->row_reads) {
-          const auto mesh = meshes_.find(row_read.key);
-          if (mesh == meshes_.end() || mesh->second.build != row_read.build) continue;
-          const auto& first = rows[row_read.offset];
-          // The first instance's 3 x 4 (rows acting on (position, 1)) inverted.
-          const float a = first[0], b = first[1], c = first[2], d = first[4], e = first[5], f = first[6], g = first[8], h = first[9],
-                      i = first[10];
-          const float determinant = a * (e * i - f * h) - b * (d * i - f * g) + c * (d * h - e * g);
-          if (!(std::abs(determinant) > 1.000023e-12f)) continue;
-          const std::array<float, 9> inverse = {(e * i - f * h) / determinant, (c * h - b * i) / determinant, (b * f - c * e) / determinant,
-                                                (f * g - d * i) / determinant, (a * i - c * g) / determinant, (c * d - a * f) / determinant,
-                                                (d * h - e * g) / determinant, (b * g - a * h) / determinant, (a * e - b * d) / determinant};
-          const std::array<float, 3> moved = {first[3], first[7], first[11]};
-          std::vector<std::array<float, 12>> transforms(row_read.count);
-          bool finite = true;
-          for (uint32_t instance = 0; instance < row_read.count; ++instance) {
-            const auto& row = rows[row_read.offset + instance];
-            auto& transform = transforms[instance];
-            for (int r = 0; r < 3; ++r) {
-              float translation = row[r * 4 + 3];
-              for (int column = 0; column < 3; ++column) {
-                const float value = row[r * 4] * inverse[column] + row[r * 4 + 1] * inverse[3 + column] + row[r * 4 + 2] * inverse[6 + column];
-                transform[r * 4 + column] = value;
-                translation -= value * moved[column];
-              }
-              transform[r * 4 + 3] = translation;
-            }
-            finite = finite && std::ranges::all_of(transform, [](float value) { return std::isfinite(value); });
-          }
-          uint32_t first_instance = 0;
-          if (!finite || !free_instances_.Take(row_read.count, &first_instance)) continue;
-          mesh->second.transforms = std::move(transforms);
-          mesh->second.first_instance = first_instance;
-        }
-        const D3D12_RANGE written = {};
-        slot->rows_readback->Unmap(0, &written);
-      }
-      slot->row_reads.clear();
-    }
     // Compactions: the BLASes built at this slot's last trace (done) copied into places their compacted size (the
     // kept pool).
     if (!slot->compactions.empty()) {
@@ -8805,10 +8745,6 @@ class RtScene12 {
 #if defined(RENODX_RECORDER)
       if (SnapshotWaiting()) micromap_room = 0;
 #endif
-      // Instanced captures' rows to read back (their first texel in the vertex buffer).
-      std::vector<Slot::RowRead> row_copies;
-      std::vector<uint32_t> row_sources;
-      uint32_t rows_used = 0;
 #if defined(RENODX_RECORDER)
       std::vector<Slot::JournalRead> journal_copies;  // the journal's: the new static meshes (`offset`: their first vertex here)
 #endif
@@ -8858,11 +8794,6 @@ class RtScene12 {
         if (version >= 14 && (capture.flags & dlaa_bridge::RT_INSTANCED) != 0) {
           mesh.placed = true;
           built_placed.push_back({.key = capture.key, .first_vertex = capture.first_vertex + capture.vertex_count, .instances = capture.instances});
-        } else if (version >= 10 && (capture.flags & dlaa_bridge::RT_INSTANCED) != 0 && capture.instances > 1
-                   && rows_used + capture.instances <= ROWS_READBACK) {
-          row_copies.push_back({.key = capture.key, .build = mesh.build, .offset = rows_used, .count = capture.instances});
-          row_sources.push_back(capture.first_vertex + capture.vertex_count);
-          rows_used += capture.instances;
         }
         if (placement.masked && micromap_room != 0 && mesh.triangles <= MICROMAP_TRIANGLES) {
           micromap_reads.push_back({.key = capture.key, .build = mesh.build, .first_vertex = capture.first_vertex, .triangles = mesh.triangles,
@@ -9334,10 +9265,9 @@ class RtScene12 {
       list->ResourceBarrier(1, &uav_barrier);
       units_record_ = units_record;
       units_masked_ = units_masked || compact_masked;
-      // The new placed meshes' build rows (their first instance's) by record (v14); older addons' instanced captures' rows
-      // into the slot's readback (four texels an instance), the CPU's once it comes round; the new leaves' micromap
-      // inputs (their positions kept, their UVs and mask slice read back: a slice once a request).
-      if (!row_copies.empty() || !built_placed.empty() || !micromap_reads.empty()) {
+      // The new placed meshes' build rows (their first instance's) by record (v14); the new leaves' micromap inputs (their
+      // positions kept, their UVs and mask slice read back: a slice once a request).
+      if (!built_placed.empty() || !micromap_reads.empty()) {
         std::vector<D3D12_RESOURCE_BARRIER> to_source = {
             Transition(vertex_buffer_.Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COPY_SOURCE),
         };
@@ -9349,10 +9279,6 @@ class RtScene12 {
           to_source.push_back(Transition(atlas_.Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COPY_SOURCE));
         }
         list->ResourceBarrier(static_cast<UINT>(to_source.size()), to_source.data());
-        for (size_t index = 0; index < row_copies.size(); ++index) {
-          list->CopyBufferRegion(slot->rows_readback.Get(), uint64_t{row_copies[index].offset} * 64, vertex_buffer_.Get(),
-                                 uint64_t{row_sources[index]} * 16, uint64_t{row_copies[index].count} * 64);
-        }
         for (const auto& built_rows : built_placed) {
           list->CopyBufferRegion(build_rows_.Get(), uint64_t{meshes_[built_rows.key].record} * 48, vertex_buffer_.Get(),
                                  uint64_t{built_rows.first_vertex} * 16, 48);
@@ -9481,7 +9407,6 @@ class RtScene12 {
         for (auto& barrier : to_source) std::swap(barrier.Transition.StateBefore, barrier.Transition.StateAfter);
         to_source.insert(to_source.end(), positions_copied.begin(), positions_copied.end());
         list->ResourceBarrier(static_cast<UINT>(to_source.size()), to_source.data());
-        slot->row_reads = std::move(row_copies);
       }
 #if defined(RENODX_RECORDER)
       // The journal (RENODX_TW_RECORD): the new static meshes' vertices as their builds read them, the CPU's once the slot
