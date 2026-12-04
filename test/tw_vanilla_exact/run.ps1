@@ -145,7 +145,7 @@ $table = [ordered]@{
   # (alpha scale, discard below).
   'RomeR'       = @{ Folder = 'twromeremastered'; Dump = 'dump_shader_twromeremastered_pack\cso'; Shaders = '^(t|bloom|lensflare)\d+_'
                      Registers = @{ '^t\d+_' = 'cb0[0]=u3840,u2160,0,1;cb0[1]=2.2,1,1,0.2;cb0[2]=11,0.9,1.2,2;cb0[3]=0.5,0.6,0,1;cb0[4]=1,1,1,0.8'
-                                    '^bloom01_' = 'cb0[0]=0.35,1,8,0;cb0[1]=0.015625,0.0208333,0,0'; '^lensflare00_' = 'cb7[4]=1,0.05,0,0' } }
+                                    '^bloom01_' = 'cb0[0]=0.35,1,8,0;cb0[1]=0.00026041668,0.00046296296,0,0'; '^lensflare00_' = 'cb7[4]=1,0.05,0,0' } }
   # Rome Remastered's other replaced pixel shaders (cutscene, distortion, FXAA, SMAA's last pass).
   'RomeRPS'     = @{ Folder = 'twromeremastered'; Dump = 'dump_shader_twromeremastered_pack\cso'; Shaders = '^(cutscene|distortion|fxaa|smaa)\d+_' }
   # Ryse (rys2_ 11-16): every replaced shader exact here with its control caught; post00 / 01 / 03 and upscale00 with
