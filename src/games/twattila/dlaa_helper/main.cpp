@@ -595,6 +595,17 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
   // too, once its set has no textures of it: turned off in the settings, not ReShade's menu open (1.5 GB stayed; ~0.6 GB of
   // it, Streamline and its device, still does: FreeResources).
   constexpr auto IDLE_RELEASE = std::chrono::seconds(10);
+  // RENODX_TW_TEST_IDLE_RELEASE_S=<s> (a test switch, R-754): a longer one. A 4K WARP trace outlasts 10 s, so the
+  // harness (which captures its static meshes once) lost them to a release between two frames; unset (players):
+  // IDLE_RELEASE.
+  std::chrono::seconds idle_release = IDLE_RELEASE;
+  if (std::array<wchar_t, 16> value = {};
+      GetEnvironmentVariableW(L"RENODX_TW_TEST_IDLE_RELEASE_S", value.data(), static_cast<DWORD>(value.size())) != 0) {
+    idle_release = std::chrono::seconds(std::wcstoul(value.data(), nullptr, 10));
+    LogWithTime(std::format("[TW DLAA helper] Test: idle release after {} s (RENODX_TW_TEST_IDLE_RELEASE_S).",
+                            idle_release.count())
+                    .c_str());
+  }
   auto rt_used = std::chrono::steady_clock::now();
   auto rr_used = rt_used;
   auto fg_used = rt_used;
@@ -1188,7 +1199,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
       return (used == std::chrono::steady_clock::time_point{}) ? "not asked by this set (another upscaler took over)" : "off for 10 s";
     };
     // Ray Reconstruction first: its NGX shutdown on this thread then runs before the scene's release starts beside it.
-    if (reconstruction_live && as_of - rr_used > IDLE_RELEASE) {
+    if (reconstruction_live && as_of - rr_used > idle_release) {
       reconstruction_live = false;
       const std::string released = std::format("[TW DLAA helper] Ray Reconstruction {}: ", release_reason(rr_used));
       if (streamline_used) {
@@ -1210,7 +1221,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
         reconstruction_idle = true;
       }
     }
-    if (scene_live && version >= 15 && as_of - rt_used > IDLE_RELEASE) {
+    if (scene_live && version >= 15 && as_of - rt_used > idle_release) {
       rt_drain();
       // Its pools' high-water marks at the end (PKG-F F0: a battle's peak), its memory line with the release's.
       if (const std::string pools = scene->PoolsLine("the idle release"); !pools.empty()) {
@@ -1228,7 +1239,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
       }
       ++shared->rt_device;
     }
-    if (upscaler_live && as_of - upscale_used > IDLE_RELEASE) {
+    if (upscaler_live && as_of - upscale_used > idle_release) {
       logged_release(std::format("[TW DLAA helper] FSR / XeSS {}: their memory released", release_reason(upscale_used)).c_str(), new_upscaler);
       upscaler_tried = false;
       upscaler_open = false;
@@ -1236,7 +1247,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     }
     // FSR's or XeSS's chain still being made: let go at a later wake, once made (FreeResources would wait for it here).
     const bool generation_making = generation_backend != twattila::dlaa_bridge::FG_BACKEND_DLSS && proxy_generation->Making();
-    if (generation_resources && as_of - fg_used > IDLE_RELEASE && !generation_making) {
+    if (generation_resources && as_of - fg_used > idle_release && !generation_making) {
       logged_release("[TW DLAA helper] Frame generation off for 10 s: its memory released", free_generation);
       generation_resources = false;
     }
