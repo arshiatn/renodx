@@ -10,9 +10,13 @@
 # there by design: no scan; and the cross-build compare: the base tree's oracle and gate logs equal the tree's, so run the
 # tree with the push part) and the mutants MU-F2a..h of the tree's resource_upgrade.hpp (each must fail the part with a
 # non-zero T-F2a or T-F2b line; MU-F2a / b / c / g in Release only).
+# -Asan (amd64 Release): the two pointer-form race parts under AddressSanitizer, process-heap allocations hooked (the
+# shared maps' ProcessAllocator): a pointer form reading an erased node fails even when the heap hands its address back
+# to the same handle.
 param([ValidateSet('x86', 'amd64')][string]$Architecture = 'x86', [string]$OutDir = '', [ValidateSet('Release', 'Debug')][string]$Configuration = 'Release',
-  [string]$Root = '', [string]$Part = '', [switch]$Mutants, [string]$Base = '')
+  [string]$Root = '', [string]$Part = '', [switch]$Mutants, [string]$Base = '', [switch]$Asan)
 $ErrorActionPreference = 'Stop'
+if ($Asan -and ($Architecture -ne 'amd64' -or $Configuration -ne 'Release')) { throw '-Asan: amd64 Release only' }
 $repoRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $testRoot = Join-Path $repoRoot 'test\tw_view_filter'
 $vsRoot = & 'C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe' -products '*' -latest -property installationPath
@@ -31,6 +35,11 @@ function Build-Test([string]$folder, [string]$first) {
   New-Item -ItemType Directory -Force -Path $folder | Out-Null
   $compile = @("--target=$triple", '/nologo', '/std:c++20', '/EHsc') + $configFlags + @('/bigobj', '/DNOMINMAX', '/DWIN32=1', '-Wno-deprecated-declarations')
   $compile += if ($first) { @('/I', $first) + $includes } else { $includes }
+  if ($Asan) {
+    # The dynamic runtime is the one LLVM ships for clang-cl; it needs /MD and its DLL beside the exe.
+    $compile = @($compile | ForEach-Object { if ($_ -eq '/MT') { '/MD' } else { $_ } }) + @('-fsanitize=address', '/Zi')
+    Copy-Item -Force -Path 'C:\Program Files\LLVM\lib\clang\*\lib\windows\clang_rt.asan_dynamic-x86_64.dll' -Destination $folder
+  }
   foreach ($module in @('partner', 'old')) {
     & 'C:\Program Files\LLVM\bin\clang-cl.exe' @compile /LD "$testRoot\$module.cpp" "/Fe:$folder\view_filter_${module}_$Architecture.dll" "/Fo:$folder\${module}.obj" /link /OPT:REF /OPT:ICF @libraries
     if ($LASTEXITCODE -ne 0) { throw "View filter $module compile failed ($folder)" }
@@ -40,6 +49,15 @@ function Build-Test([string]$folder, [string]$first) {
 }
 Build-Test $testBuild $Root
 $exe = Join-Path $testBuild "view_filter_$Architecture.exe"
+if ($Asan) {
+  # Each part run directly: with RtlAllocateHeap hooked, the parent's CreateProcessW fails.
+  $env:ASAN_OPTIONS = 'windows_hook_rtl_allocators=1:halt_on_error=1'
+  foreach ($part in @('erase_pointer_form', 'erase_view_pointer_form')) {
+    & $exe --part $part
+    if ($LASTEXITCODE -ne 0) { throw "View filter ASan part $part failed" }
+  }
+  return
+}
 # The tree's push logs from an earlier run never reach the cross-build compare below.
 Remove-Item -LiteralPath (Join-Path $testBuild 'push_oracle.log'), (Join-Path $testBuild 'push_candidate.log') -ErrorAction SilentlyContinue
 if ($Part) {
