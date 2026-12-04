@@ -289,9 +289,12 @@ void main(uint3 id : SV_DispatchThreadID) {
   // noise: every frame's jitter and the depth's steps turn that by a degree or more.
   const bool edge_on = (flags & SUN_SHADOWS) != 0u && toward_sun.w != 0.f
                        && abs(dot(normal, toward_sun.xyz)) < EDGE_ON + (EDGE_ON_PER_METRE * position.w);
+  const bool sun_part = (flags & SUN_SHADOWS) != 0u && (flags & PART_AMBIENT) == 0u && toward_sun.w != 0.f;
   // Banners Without Self-Shadows: the cloth or sail the pixel shows, lit from either side as the game lights it: its
-  // rays toward the sun from the camera's side, through itself.
-  const bool sheets = (flags & SHEETS_UNSELFED) != 0u && (flags & SUN_SHADOWS) != 0u && (flags & PART_AMBIENT) == 0u && toward_sun.w != 0.f;
+  // rays toward the sun from the camera's side, through itself. Without it (A-51, bug4.md (e)) the sheet's pixels
+  // turned away from the sun ask too (sun_side below); those turned to it trace as any surface.
+  const bool unselfed = (flags & SHEETS_UNSELFED) != 0u;
+  const bool sheets = sun_part && (unselfed || dot(normal, toward_sun.xyz) <= 0.f);
   // Both ask the solid triangle the pixel shows (the surface the camera's way meets at it; none there: a leaf or a
   // blade) with one ray: its normal, facing the camera, for an edge-on surface; its record for the sheet.
   bool exact = false;
@@ -310,17 +313,22 @@ void main(uint3 id : SV_DispatchThreadID) {
         exact = true;
         normal = HitNormal(record, query.CommittedPrimitiveIndex(), shown.Direction, query.CommittedObjectToWorld3x4());
       }
-      if (sheets && ((records[record].z >> 16) & (RECORD_GRASS | RECORD_MASKED | RECORD_THIN)) == RECORD_THIN) sheet = record;
+      // Every sheet this ray meets while the sun's part runs (without the row an edge-on one too: its exact normal may
+      // turn it away).
+      if (sun_part && ((records[record].z >> 16) & (RECORD_GRASS | RECORD_MASKED | RECORD_THIN)) == RECORD_THIN) {
+        sheet = record;
+      }
     }
   }
   const bool planar = Planar(int2(id.xy), position, normal);
   const float3 origin = StartPast(RayOrigin(position, normal, planar), position);
-  const bool turned_to_sun = sheet != NO_SHEET || dot(normal, toward_sun.xyz) > 0.f;
+  const bool turned_to_sun = (unselfed && sheet != NO_SHEET) || dot(normal, toward_sun.xyz) > 0.f;
   // A blade of grass: the game lights it by its G-buffer normal whichever way the blade's card is turned, so its pixels
-  // take the sun's rays as those turned to the sun do (ShowsGrass).
-  const bool blade = !turned_to_sun && near_grass && (flags & SUN_SHADOWS) != 0u && (flags & PART_AMBIENT) == 0u && toward_sun.w != 0.f
-                     && ShowsGrass(position);
-  const bool facing = turned_to_sun || blade;
+  // take the sun's rays as those turned to the sun do (ShowsGrass). So does a sheet turned away without Banners Without
+  // Self-Shadows: by OccludedSolid other sails' shadows fell only on its triangles turned to the sun, cut into steps
+  // along its seams (bug4.md (e)); its own sheet still shades it (its folds farther along the ray).
+  const bool sun_side = !turned_to_sun && (sheet != NO_SHEET || (near_grass && sun_part && ShowsGrass(position)));
+  const bool facing = turned_to_sun || sun_side;
   float sun_visibility = 1.f;
   float blocker_distance = 0.f;
   float3 tint_out = 0.f;  // Coloured Shadows: 1 - the colour of the light that came through (0: none)
@@ -331,7 +339,7 @@ void main(uint3 id : SV_DispatchThreadID) {
   // to darken them: grass shades with its own normal and normal-mapped walls light texels at grazing angles, both lit
   // in other objects' shadows (grass behind a city wall, a tower's edge, ATN 2026-10-29). Corners, cracks and edges
   // (normal from the depth wrong: the sun into the cracks where wall parts meet) start toward the camera.
-  if ((flags & SUN_SHADOWS) != 0u && (flags & PART_AMBIENT) == 0u && toward_sun.w != 0.f) {
+  if (sun_part) {
     // With several rays a pixel (Ray Tracing at Output Resolution) each from its own spot of a planar pixel, averaged.
     // NRD's SIGMA one: it takes a ray's blocker distance and what came through blockers (their mean counted the lit
     // rays' distances as 0 and passed the lit share as translucency).
@@ -371,10 +379,11 @@ void main(uint3 id : SV_DispatchThreadID) {
       const float3 spot = (rays > 1u && planar) ? PixelSpot(int2(id.xy), SpotOf(ray, turn)) : 0.f;
       // Off along the normal and toward the sun; where not planar toward the camera. Grass apart, over the ray's first
       // stretch only (rays skimming whole fields toward a low sun cost the sun 22-27 ms zoomed into grass, ATN's
-      // debug29). A blade turned away: from its sun side (its normal's side is the camera's: the ray would cross the
-      // blade itself).
-      const float3 start = blade ? position.xyz + toward * offset : ((planar ? origin + toward * offset : origin) + spot);
-      float2 result = facing ? SunRay(start, toward, NO_GRASS_SMOKE, sheet)
+      // debug29). A blade or sheet turned away: from its sun side (its normal's side is the camera's: the ray would
+      // cross the blade or sheet itself).
+      const float3 start = sun_side ? position.xyz + toward * offset
+                                    : ((planar ? origin + toward * offset : origin) + spot);
+      float2 result = facing ? SunRay(start, toward, NO_GRASS_SMOKE, unselfed ? sheet : NO_SHEET)
                              : float2(OccludedSolid(position.xyz + spot + (toward - (exact ? normal : 0.f)) * offset, toward, 1.0e4f) ? 0.f : 1.f, 0.f);
       if (facing && near_grass && result.x > 0.f) {
         RayDesc grass_ray;
