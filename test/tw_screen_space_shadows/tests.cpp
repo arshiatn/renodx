@@ -84,6 +84,7 @@
 #include <d3dcompiler.h>
 #include <wrl/client.h>
 #include <algorithm>
+#include <optional>
 #include <array>
 #include <bit>
 #include <chrono>
@@ -2117,12 +2118,13 @@ static SkipCounts CountSkips(const CounterBuffer& counters, Work work) {
 // The writes builds' sums (BEND_SSS_TEST_WRITES: each pixel's count of writes, the shadow terms' sum, least and most bits,
 // the hits and the banner samples WriteExtended reads, the same in any order; the sun's march's and the light mode's
 // apart) of `ours` against `theirs` over `frames` frames of the same march: every word the same (`same` false: some
-// differ). `terms_exact` false (a hardware GPU; ATN 12-04, R-621's writes bar): the shadow terms' words (their sum,
-// least and most bits) numbers only, the driver rounds a build's term in its last bits (the writes diagnosis: counts
-// and hits equal, terms 6.1e-05 at most); the counts, hits and banner samples exact. WARP (the byte gate): every word.
+// differ; none: numbers only, INFO). `terms_exact` false (a hardware GPU; ATN 12-04, R-621's writes bar): the shadow
+// terms' words (their sum, least and most bits) numbers only, the driver rounds a build's term in its last bits (the
+// writes diagnosis: counts and hits equal, terms 6.1e-05 at most); the counts, hits and banner samples exact. WARP (the
+// byte gate): every word.
 // Each pixel flagged where the sun's march wrote it more than once a frame.
 static std::vector<uint8_t> CompareWrites(const std::string& what, const std::vector<uint32_t>& ours, const std::vector<uint32_t>& theirs,
-                                          bool same = true, uint32_t frames = 1, bool terms_exact = true) {
+                                          std::optional<bool> same = true, uint32_t frames = 1, bool terms_exact = true) {
   size_t differ = 0;
   size_t terms_differ = 0;
   std::array<size_t, 2> written = {};
@@ -2149,7 +2151,7 @@ static std::vector<uint8_t> CompareWrites(const std::string& what, const std::ve
               what.c_str(), written[0], written[1], std::ranges::count(twice, 1), differ, terms_exact ? "" : " (counts, hits, banner samples)",
               terms_differ);
   CHECK(written[0] > 0);
-  CHECK(same == (differ == 0));
+  if (same) CHECK(*same == (differ == 0));
   return twice;
 }
 
@@ -2221,7 +2223,8 @@ static std::vector<LightInstance> SkipTorches() {
 // pass's lanes all in Bend's loop or none, as the case says (a quad below and at each K: plain and Light Through Banners
 // 64, Coloured Shadows 24, Softer 40, the light mode 128). CONTROLS (must fail, every ray skipping):
 // margin -1e-3 (false skips on the boundary frames: the sun along a wall), margin -0.25 (the writes builds' sums differ at
-// Contrast 1), every block skipped (the occlusion apart; the sums differ). OBSERVATION (not a control): Rev 0's
+// Contrast 1; WARP alone, INFO on the GPU), every block skipped (the occlusion apart; the sums differ). OBSERVATION
+// (not a control): Rev 0's
 // sign-blind block test on the sun-in-view and torches' frames can misjudge only samples within the window in lanes with
 // depth_scale <= 0, counted: false skips unless there are none (those lanes sit within a pixel of the light's screen
 // point; every sample of theirs lies past it, stored 1e10).
@@ -2525,8 +2528,10 @@ static void TestBlockSkip(const std::string& before_folder, D3D_DRIVER_TYPE driv
   PrintCounts("CONTROL margin -1e-3, boundary, Softer", margin_find_counts);
   CHECK(margin_counts.false_skips > 0 && margin_find_counts.false_skips > 0);
   const SkipCase& margin_case = cases[find_case("low sun, Contrast 1")];
-  CompareWrites(margin_case.name + ", writes CONTROL margin -0.25 " + against, writes(margin_case, LoadBendPasses(folder, "wmargin25_")),
-                writes(margin_case, written_before), false, 1, warp);
+  // ONE RULE (ATN 12-04): the terms' words are exact on WARP alone; margin -0.25 differs in them alone: GPU INFO.
+  CompareWrites(margin_case.name + (warp ? ", writes CONTROL margin -0.25 " : ", writes INFO margin -0.25 (its terms' words GPU-invisible) ") + against,
+                writes(margin_case, LoadBendPasses(folder, "wmargin25_")), writes(margin_case, written_before),
+                warp ? std::optional<bool>(false) : std::nullopt, 1, warp);
   CompareSkipCase(cases[find_case("box, Length 240")], LoadBendPasses(folder, "skipall_"), old, ("CONTROL every block skipped " + against).c_str(), false);
   const SkipCase& skip_all_case = cases[find_case("box, Banners + Coloured + Softer")];
   CompareWrites(skip_all_case.name + ", writes CONTROL every block skipped " + against, writes(skip_all_case, LoadBendPasses(folder, "wskipall_")),
