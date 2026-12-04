@@ -48,8 +48,10 @@ $list = @(
   @('the still camera without the pitch', ' && std::abs(end_camera.pitch - spot.camera.pitch) <= STILL_DEGREES;', ';'),
   @('the still camera without the yaw wrap', 'std::min(yaw_change, 360.f - yaw_change) <= STILL_DEGREES', 'yaw_change <= STILL_DEGREES'),
   @('the still limit exclusive', 'std::abs(end_camera.position[0] - spot.camera.position[0]) <= STILL_METRES', 'std::abs(end_camera.position[0] - spot.camera.position[0]) < STILL_METRES'),
-  @('the bookmark not copied at the end', 'folder / "bookmark" / bookmark_path.filename()', 'folder / "bookmark" / "other"'),
-  @('the tick from a short v3 block', 'header[0] < 3 || header[1] < BLOCK_V3_BYTES', 'header[0] < 3')
+  @('the bookmark not copied at the end', 'folder / "bookmark" / spot.bookmark_path.filename()', 'folder / "bookmark" / "other"'),
+  @('the tick from a short v3 block', 'header[0] < 3 || header[1] < BLOCK_V3_BYTES', 'header[0] < 3'),
+  @('the speed of the last moving window', 'if (state.speed_moved[0] && state.speed_moved[1] && moved) state.ticks_per_second = state.speed_rate;', 'if (moved) state.ticks_per_second = (*tick - state.speed_tick) * 1000. / static_cast<double>(now_ms - state.speed_ms);'),
+  @('the render size as the percent', '.render_size = {(render_width == 0 ? width : render_width), (render_height == 0 ? height : render_height)},', '.render_size = {width, height},')
 )
 $killed = 0
 try {

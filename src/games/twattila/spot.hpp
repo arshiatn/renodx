@@ -27,6 +27,7 @@
 
 #include "../../utils/log.hpp"
 #include "../../utils/settings.hpp"
+#include "./frame_history.hpp"
 #include "./module_version.hpp"
 #include "./pass_dump.hpp"
 
@@ -83,11 +84,15 @@ struct Saving {
   uint64_t pressed_present = 0;
   uint32_t width = 0;
   uint32_t height = 0;
+  std::array<uint32_t, 2> render_size = {};  // the 3D image's (DLSS below the display: its render size; the jitter's pixels)
   pass_dump::CameraSnapshot camera;
   std::optional<uint32_t> tick;  // the count at the press (paused: the count at the pause)
+  double speed = 0.;             // ticks a second / 10 at the press (0: not known)
   std::string pass_dump;
   std::string helper;
   std::string helper_recording;
+  std::string bookmark;  // the bookmark half: copied at the first poll BOOKMARK_SLACK after the press (or at the end)
+  std::filesystem::path bookmark_path;
 };
 
 // reshade_present and the overlay that draws the row run on one thread (ReShade's runtime::on_present): no lock.
@@ -104,9 +109,12 @@ struct State {
   bool (*helper_running)() = nullptr;
   const uint8_t* (*plugin_block)() = nullptr;
   uint64_t presents = 0;
-  // The speed: ticks a second over the last poll window the count moved in (0: not known).
+  // The speed: ticks a second over the last poll window whose neighbours moved too (a window holding a pause or its end
+  // is partial; 0: not known). The last two windows: moved, and the later one's rate.
   uint32_t speed_tick = 0;
   uint64_t speed_ms = 0;
+  std::array<bool, 2> speed_moved = {};
+  double speed_rate = 0.;
   double ticks_per_second = 0.;
   std::array<std::string, 4> slots;  // the spot each key slot saved
   bool saving = false;
@@ -179,6 +187,8 @@ inline void OnReshadePresent(reshade::api::effect_runtime* runtime) {
     uint32_t width = 0;
     uint32_t height = 0;
     runtime->get_screenshot_width_and_height(&width, &height);
+    const uint32_t render_width = frame_history::render_width.load();
+    const uint32_t render_height = frame_history::render_height.load();
     state.spot = {
         .name = name,
         .slot = slot,
@@ -188,8 +198,10 @@ inline void OnReshadePresent(reshade::api::effect_runtime* runtime) {
         .pressed_present = state.presents,
         .width = width,
         .height = height,
+        .render_size = {(render_width == 0 ? width : render_width), (render_height == 0 ? height : render_height)},
         .camera = camera,
         .tick = BlockTick(state.plugin_block()),
+        .speed = state.ticks_per_second / 10.,
         .helper = helper,
     };
     if (key_slot >= 0) {
@@ -206,9 +218,11 @@ inline void OnReshadePresent(reshade::api::effect_runtime* runtime) {
   if (state.presents % POLL_PRESENTS != 0) return;
   if (const auto tick = BlockTick(state.plugin_block()); tick) {
     const uint64_t now_ms = GetTickCount64();
-    if (*tick != state.speed_tick && state.speed_tick != 0 && now_ms > state.speed_ms) {
-      state.ticks_per_second = (*tick - state.speed_tick) * 1000. / static_cast<double>(now_ms - state.speed_ms);
-    }
+    // A count that went back (a new battle) is no window.
+    const bool moved = state.speed_tick != 0 && *tick > state.speed_tick && now_ms > state.speed_ms;
+    if (state.speed_moved[0] && state.speed_moved[1] && moved) state.ticks_per_second = state.speed_rate;
+    state.speed_moved = {state.speed_moved[1], moved};
+    state.speed_rate = (moved ? (*tick - state.speed_tick) * 1000. / static_cast<double>(now_ms - state.speed_ms) : 0.);
     state.speed_tick = *tick;
     state.speed_ms = now_ms;
   }
@@ -252,30 +266,35 @@ inline void OnReshadePresent(reshade::api::effect_runtime* runtime) {
       spot.helper = std::format("no recording in {} s{}", state.wait_ms / 1000, (removed ? " (renodx_record_now deleted)" : ""));
     }
   }
-  if (spot.pass_dump.empty() || spot.helper.empty()) return;
-
-  // The game's bookmark file written at the press (the newest), copied now: a later press overwrites it.
-  std::string bookmark = "no bookmark file written after the press";
-  std::filesystem::path bookmark_path;
-  if (spot.slot == "r") {
-    bookmark = NO_KEY;
-  } else if (state.bookmarks.empty()) {
-    bookmark = "ATTILA_TEST_HOME is not set";
-  } else {
-    std::filesystem::file_time_type newest = spot.pressed_file_time - BOOKMARK_SLACK;
-    each_entry(state.bookmarks, [&](const std::filesystem::directory_entry& entry) {
-      if (const auto written = entry.last_write_time(error); entry.is_regular_file(error) && written >= newest) {
-        newest = written;
-        bookmark_path = entry.path();
+  // The game's bookmark file written at the press (the newest), copied at the first poll BOOKMARK_SLACK after it (or at
+  // the end): any later press, a refused one too, overwrites the game's file.
+  const bool ending = !spot.pass_dump.empty() && !spot.helper.empty();
+  if (spot.bookmark.empty() && (ending || std::filesystem::file_time_type::clock::now() >= spot.pressed_file_time + BOOKMARK_SLACK)) {
+    if (spot.slot == "r") {
+      spot.bookmark = NO_KEY;
+    } else if (state.bookmarks.empty()) {
+      spot.bookmark = "ATTILA_TEST_HOME is not set";
+    } else {
+      std::filesystem::file_time_type newest = spot.pressed_file_time - BOOKMARK_SLACK;
+      each_entry(state.bookmarks, [&](const std::filesystem::directory_entry& entry) {
+        if (const auto written = entry.last_write_time(error); entry.is_regular_file(error) && written >= newest) {
+          newest = written;
+          spot.bookmark_path = entry.path();
+        }
+      });
+      if (!spot.bookmark_path.empty()) {
+        std::error_code copy_error;
+        std::filesystem::create_directories(folder / "bookmark", copy_error);
+        std::filesystem::copy_file(spot.bookmark_path, folder / "bookmark" / spot.bookmark_path.filename(),
+                                   std::filesystem::copy_options::overwrite_existing, copy_error);
+        spot.bookmark = (copy_error ? std::format("not copied ({})", copy_error.message()) : std::string("ok"));
+      } else if (ending) {
+        spot.bookmark = "no bookmark file written after the press";
       }
-    });
-    if (!bookmark_path.empty()) {
-      std::error_code copy_error;
-      std::filesystem::create_directories(folder / "bookmark", copy_error);
-      std::filesystem::copy_file(bookmark_path, folder / "bookmark" / bookmark_path.filename(), std::filesystem::copy_options::overwrite_existing, copy_error);
-      bookmark = (copy_error ? std::format("not copied ({})", copy_error.message()) : std::string("ok"));
     }
   }
+  if (!ending) return;
+  const std::string& bookmark = spot.bookmark;
   pass_dump::CameraSnapshot end_camera;
   pass_dump::LastCamera(&end_camera);
   const float yaw_change = std::abs(end_camera.yaw - spot.camera.yaw);
@@ -313,17 +332,17 @@ inline void OnReshadePresent(reshade::api::effect_runtime* runtime) {
   const std::string json = std::format(
       "{{\"version\":1,\"name\":{},\"slot\":{},\"tag\":{},\"local_time\":{},\"pressed_present\":{},\n"
       "\"addon\":{{\"file_version\":{},\"written_utc\":\"{}-{:02}-{:02} {:02}:{:02}:{:02}\",\"bytes\":{}}},\n"
-      "\"resolution\":[{},{}],\"render_scale\":{},\n\"settings\":{{{}}},\n\"camera\":{{\"press\":{},\n\"end\":{}}},\n\"tick\":{},\"speed\":{},\n"
+      "\"resolution\":[{},{}],\"render_size\":[{},{}],\"render_scale\":{},\n\"settings\":{{{}}},\n\"camera\":{{\"press\":{},\n\"end\":{}}},\n\"tick\":{},\"speed\":{},\n"
       "\"session\":{{\"nrd_fixed_ms\":{},\"pass_dump_events\":true}},\n"
       "\"halves\":{{\"pass_dump\":{},\"helper\":{},\"bookmark\":{},\"camera\":{}}},\"helper_recording\":{},\"bookmark_file\":{}}}\n",
       Quoted(spot.name), Quoted(spot.slot), Quoted(state.tag), Quoted(spot.local_time), spot.pressed_present,
       (version ? std::format("\"{}.{}.{}.{}\"", (*version)[0], (*version)[1], (*version)[2], (*version)[3]) : std::string("null")),
       addon_written.wYear, addon_written.wMonth, addon_written.wDay, addon_written.wHour, addon_written.wMinute, addon_written.wSecond,
-      (uint64_t{addon_file.nFileSizeHigh} << 32) | addon_file.nFileSizeLow, spot.width, spot.height, render_scale,
+      (uint64_t{addon_file.nFileSizeHigh} << 32) | addon_file.nFileSizeLow, spot.width, spot.height, spot.render_size[0], spot.render_size[1], render_scale,
       pass_dump::SettingsJson(), camera_json(spot.camera), camera_json(end_camera), (spot.tick ? std::format("{}", *spot.tick) : std::string("null")),
-      (state.ticks_per_second > 0. ? std::format("{:.2f}", state.ticks_per_second / 10.) : std::string("null")),
+      (spot.speed > 0. ? std::format("{:.2f}", spot.speed) : std::string("null")),
       (state.record_root.empty() ? "null" : "16.66"), Quoted(spot.pass_dump), Quoted(spot.helper), Quoted(bookmark), Quoted(camera_half),
-      quoted_or_null(spot.helper_recording), quoted_or_null(Utf8(bookmark_path.filename())));
+      quoted_or_null(spot.helper_recording), quoted_or_null(Utf8(spot.bookmark_path.filename())));
   error.clear();
   std::filesystem::create_directories(folder, error);
   const bool written = static_cast<bool>(std::ofstream(folder / "spot.json.tmp", std::ios::binary | std::ios::trunc) << json);

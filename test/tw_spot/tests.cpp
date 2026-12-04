@@ -157,10 +157,10 @@ namespace spot = twattila::spot;
 namespace pass_dump = twattila::pass_dump;
 
 static float bloom = 0.5f;
-static float render_scale = 0.75f;
+static float render_scale = 75.f;  // a percent, as the add-on's row (feature_settings.hpp)
 static renodx::utils::settings::Settings rows = {
     new renodx::utils::settings::Setting{.key = "bloom", .binding = &bloom, .default_value = 1.f, .max = 2.f},
-    new renodx::utils::settings::Setting{.key = "AntiAliasingRenderScale", .binding = &render_scale, .default_value = 1.f, .max = 1.f},
+    new renodx::utils::settings::Setting{.key = "AntiAliasingRenderScale", .binding = &render_scale, .default_value = 50.f, .max = 100.f},
 };
 static bool helper_alive = true;
 // The plugin's block as spot.hpp reads it: version, bytes, ..., battle_tick at byte 216 (a v2 one until set).
@@ -203,7 +203,7 @@ int main() {
   fs::create_directories(bookmarks);
   renodx::utils::settings::settings = &rows;
   rows[0]->Set(0.5f);
-  rows[1]->Set(0.75f);
+  rows[1]->Set(75.f);
   for (const char* name : {"RENODX_TW_SPOT", "RENODX_TW_PASS_DUMP", "RENODX_TW_RECORD", "ATTILA_TEST_HOME", "RENODX_TW_SPOT_TAG"}) {
     SetEnvironmentVariableA(name, nullptr);
   }
@@ -270,7 +270,9 @@ int main() {
   CHECK(row->label == "Not saved: no own screen-space pass ran (Screen-Space Shadows, AO or Reflections must be on).");
   CHECK(spot::internal::state.slots[0].empty());
 
-  // A full spot (slot 0).
+  // A full spot (slot 0), DLSS drawing at 75 % (frame_history's render size).
+  twattila::frame_history::render_width = 2880;
+  twattila::frame_history::render_height = 1620;
   pass_dump::CameraSnapshot camera = {.present = 30, .yaw = 12.5f, .pitch = -38.f, .position = {1.f, 85.25f, -3.f}};
   for (size_t index = 0; index < camera.constants.size(); ++index) camera.constants[index] = static_cast<float>(index);
   camera.constants[0] = 1.f;
@@ -305,7 +307,9 @@ int main() {
     // Not const: a missing member reads as null (a failed CHECK), not an assertion.
     auto json = nlohmann::json::parse(std::string((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>()));
     CHECK(json["version"] == 1 && json["name"] == first && json["slot"] == "0" && json["tag"] == "night1_replay");
-    CHECK(json["settings"]["bloom"] == 0.5 && json["settings"]["AntiAliasingRenderScale"] == 0.75 && json["render_scale"] == 0.75);
+    CHECK(json["settings"]["bloom"] == 0.5 && json["settings"]["AntiAliasingRenderScale"] == 75 && json["render_scale"] == 75);
+    // The jitter's pixels: DLSS's render size (frame_history), not the percent.
+    CHECK(json["render_size"][0] == 2880 && json["render_size"][1] == 1620);
     CHECK(json["resolution"][0] == 3840 && json["resolution"][1] == 2160);
     CHECK(json["camera"]["press"]["words"].size() == 68 && json["camera"]["press"]["words"][0] == "3f800000");
     CHECK(json["camera"]["press"]["yaw"] == 12.5 && json["camera"]["end"]["present"] == 30);
@@ -368,6 +372,29 @@ int main() {
   poll();
   CHECK(row->label == std::format("Saved {} without helper recording: not running.", fifth));
 
+  // S-A: the bookmark copied at the first poll 2 s after the press; the game's overwrite on a press while busy (the same
+  // slot) leaves the copy. The render size not scaled: the screenshot's.
+  twattila::frame_history::render_width = 0;
+  twattila::frame_history::render_height = 0;
+  press(3);
+  const std::string sixth = spot::internal::state.spot.name;
+  Touch(bookmarks / "battle_3.bookmarks", "a");
+  Sleep(2100);
+  poll();
+  CHECK(spot::internal::state.saving && Text(root / sixth / "bookmark" / "battle_3.bookmarks") == "a");
+  Touch(bookmarks / "battle_3.bookmarks", "b");
+  press(3);
+  CHECK(row->label == std::format("Busy: {} is saving.", sixth));
+  frames(sixth, 2);
+  poll();
+  CHECK(row->label == std::format("Saved {} without helper recording: not running.", sixth));
+  CHECK(Text(root / sixth / "bookmark" / "battle_3.bookmarks") == "a");
+  {
+    std::ifstream file(root / sixth / "spot.json", std::ios::binary);
+    auto json = nlohmann::json::parse(std::string((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>()));
+    CHECK(json["bookmark_file"] == "battle_3.bookmarks" && json["render_size"][0] == 3840 && json["render_size"][1] == 2160);
+  }
+
   // The still-camera limits (slot r spots, one a second): the camera at the press, then at the end.
   const auto still = [&](const pass_dump::CameraSnapshot& at_press, const pass_dump::CameraSnapshot& at_end) {
     Sleep(1100);
@@ -412,12 +439,16 @@ int main() {
   CHECK(!spot::internal::BlockTick(block.data()));
   SetBlock(3, 224, 7);
   CHECK(spot::internal::BlockTick(block.data()) == 7u);
-  // spot.json's tick (the count at the press) and speed (5 ticks in 0.5 s = 1.0).
+  // spot.json's tick (the count at the press) and speed: 1 s windows of +10, +10, +4 (paused in it), +0: 1.0 (the
+  // window whose neighbours moved too), not the paused window's 0.4.
   SetBlock(3, 224, 100);
   Sleep(1100);
   poll();
-  Sleep(500);
-  SetBlock(3, 224, 105);
+  for (const uint32_t tick : {110u, 120u, 124u, 124u}) {
+    Sleep(1000);
+    SetBlock(3, 224, tick);
+    poll();
+  }
   Touch(exe_folder / L"renodx_spot_now");
   poll();
   {
@@ -426,8 +457,8 @@ int main() {
     poll();
     std::ifstream file(root / name / "spot.json", std::ios::binary);
     auto json = nlohmann::json::parse(std::string((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>()));
-    CHECK(json["tick"] == 105);
-    CHECK(json["speed"].is_number() && json["speed"] > 0.8 && json["speed"] < 1.1);
+    CHECK(json["tick"] == 124);
+    CHECK(json["speed"].is_number() && json["speed"] > 0.9 && json["speed"] < 1.1);
   }
   SetBlock(2, 216, 0);
 
