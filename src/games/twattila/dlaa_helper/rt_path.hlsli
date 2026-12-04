@@ -879,8 +879,8 @@ float3 PathRadiance(float3 origin, float3 direction, float range, float3 sky_cal
     // src: RTXPT PathTracerSample.hlsl:152-154 (MaybeReorderThread(hit, hint, 1) at every bounce, a miss shaded inline
     // before it) and SERUtils.hlsli:43-52 (FromRayQuery); hlsl-specs 0027 "HitObject::FromRayQuery",
     // "MaybeReorderThread with HitObject and coherence hint". No code copied. src: this repo's
-    // talesofarise/rt_path.hlsli:40-48 and :101
-    // (REORDER: FromRayQuery + MaybeReorderThread(hit, hint, 4) at a path's first hit, the hint from its instance).
+    // talesofarise/rt_path.hlsli:40-48 and :101 (REORDER: FromRayQuery + MaybeReorderThread(hit, hint, 4) at a
+    // path's first hit, the hint from its instance).
     // dev: RTXPT sets the hit group's shader table index (its materials' closest-hit records); ours has no hit group
     // records, and a HitObject from a RayQuery with none set needs no valid record (0027 "MaybeReorderThread with
     // HitObject"), so the sort is the hit's own (implementation-defined); the hint is ours, the unseen route's branch.
@@ -1421,8 +1421,8 @@ void PathTraceTexel(uint2 id) {
   // denoisers R25 / R26); unmeasured for these rays (X20's IGN table; G6's numbers to ATN). SKY_TURN_WHITE (a lab
   // arm, never build.ps1's; G6's numbers in motion): under Ray Reconstruction white noise instead, DIM_BAND_JITTER's
   // free index 1. dev: the paths' constants carry no RECONSTRUCTED bit (rt_d3d12.hpp's settings word for them:
-  // TRACE_NRD_BOUNCE | RT_MICROMAPS), so PATH_PERMUTE stands for it (rt_d3d12.hpp:4232, RT_PATH_RECONSTRUCTED with
-  // ReSTIR GI, ATN's paths): without ReSTIR GI the arm is today's turn.
+  // TRACE_NRD_BOUNCE | RT_MICROMAPS), so PATH_PERMUTE stands for it (rt_d3d12.hpp's RT_PATH_RECONSTRUCTED ->
+  // PATH_PERMUTE with ReSTIR GI, ATN's paths): without ReSTIR GI the arm is today's turn.
 #if defined(SKY_TURN_WHITE)
   const float turn = ((path_flags & PATH_PERMUTE) != 0u) ? Random(uint4(id, frame, DIM_BAND_JITTER + 1u))
                                                          : InterleavedGradientNoise(float2(id));
@@ -2453,6 +2453,8 @@ void ReflectPixel(uint2 id) {
     // the cache as for a ray that long), the stored light where nobody knows it (off the screen: the paths' own unseen
     // route, the same in both requests). Its W stays: an unbiased contribution weight of the sample's point whatever
     // the integrand (src: Lin et al. 2022, "Generalized Resampled Importance Sampling", the reused W as 1 / p). The
+    // re-read is ours [OURS: the two requests' lights are in different domains (the prepared light vs the game's light
+    // buffer); RTXDI's GI keeps the stored radiance, GI/Reservoir.hlsli:229, for one request]. The
     // harness known answer carried the bounce's light (red vs green; HANDOFF "REFLECTION REUSE 'FROM ReSTIR GI' FIX").
     // CONTROL_REFLECT_REUSE_STORED_LIGHT: the stored light, as before.
     float3 reused_light = bounce.light;
