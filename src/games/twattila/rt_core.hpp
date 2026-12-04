@@ -434,7 +434,7 @@ struct Host {
   bool (*capture_camera)(ID3D11DeviceContext* native, Camera* camera) = nullptr;
   bool (*scene_draw)(ID3D11DeviceContext* native, SceneShader* shader) = nullptr;
   // The alpha test's cut-off of the masked draws SceneCoverage finds (their SceneShader::alpha_cutoff, the bridge's
-  // rt_leaf_cutoff; Tales of Arise: 0.333). 0: the helper's 0.5.
+  // rt_leaf_cutoff; Tales of Arise: 0.3333). 0: the helper's 0.5.
   float leaf_cutoff = 0.f;
   // SceneCoverage also takes masks read at the UV times a material register (Tales' masked prepass): the register copied at
   // each draw, its UVs scaled in rt_vertices (the add-on's rt_vertices built with RT_VERTICES_UV_SCALES). False: such draws
