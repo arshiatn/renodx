@@ -18,6 +18,9 @@ namespace twattila::dlaa_helper::recording {
 constexpr uint32_t MAGIC = 0x43525754;  // "TWRC"
 // The files' own layout; the snapshot's fields are checked one by one by their names and sizes (FileHeader::layout).
 constexpr uint32_t FORMAT = 1;
+// The oldest recorded block an edit may lift to a newer field's version (rt_serve.h ApplyField; the player refuses
+// older): every Shared field past v31's block reads its absent value as its default initializer, v31's own fields not.
+constexpr uint32_t OLDEST_LIFTED_VERSION = 31;
 
 struct FileHeader {
   uint32_t magic = MAGIC;
@@ -25,7 +28,8 @@ struct FileHeader {
   // dlaa_bridge::VERSION of the helper that wrote it; a player of a later bridge plays it as it answers an older addon
   // (OLDEST_VERSION on: all requests at the first one's block version, the fields past that version's block absent;
   // a request whose block a newer field's edit changed plays at that field's version, rt_serve.h ApplyField, the newer
-  // fields it did not edit at their default initializers (their absent values).
+  // fields it did not edit at their default initializers (their absent values; only from OLDEST_LIFTED_VERSION on).
+  // Every request's block is at least the first one's version's size (the player refuses a shorter one).
   uint32_t bridge_version = 0;
   uint32_t shared_bytes = 0;    // the writing helper's sizeof(dlaa_bridge::Shared), not a request's CHUNK_BLOCK bytes
   uint64_t layout = 0;          // a hash of the snapshot's field names and sizes (state.bin)

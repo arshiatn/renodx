@@ -2994,6 +2994,12 @@ class RtScene12 {
       PlaybackFile file;
       const std::filesystem::path& path = std::get<2>(requests[index]);
       if (!ReadPlaybackFile(path, &file, report)) return false;
+      // A shorter block would keep Shared's default version (this helper's) and lift itself (PlayRequest).
+      if (file.block.size() < dlaa_bridge::SharedBytes(playback_.version)) {
+        *report = std::format("{}: its block ({} bytes) is shorter than v{}'s ({} bytes)", path.filename().string(),
+                              file.block.size(), playback_.version, dlaa_bridge::SharedBytes(playback_.version));
+        return false;
+      }
       ID3D12GraphicsCommandList4* list = RecorderList();
       std::vector<ComPtr<ID3D12Resource>> uploads;
       PlaybackRequest& request = playback_.requests[index];
@@ -3065,7 +3071,14 @@ class RtScene12 {
     }
     const std::unique_ptr<dlaa_bridge::Shared> block = PlaybackBlock(request, frame_offset);
     edit(block.get());
-    // An edited newer field lifted the block's version (rt_serve.h's SHARED_FIELDS): read as that version.
+    // An edited newer field lifted the block's version (rt_serve.h's SHARED_FIELDS): read as that version, only from
+    // recording::OLDEST_LIFTED_VERSION on (an older block's fields in between would read as zeros).
+    if (block->version > playback_.version && playback_.version < recording::OLDEST_LIFTED_VERSION) {
+      *report = std::format("{}: an edit lifts its v{} block to v{} (only from v{} on)",
+                            request.path.filename().string(), playback_.version, block->version,
+                            recording::OLDEST_LIFTED_VERSION);
+      return false;
+    }
     const uint32_t version = std::max(playback_.version, block->version);
     if (request.header.request == 1) {
       before_trace();
