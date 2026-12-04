@@ -108,6 +108,8 @@ bool IsModdedAutoExposureEnabled() {
   return shader_injection.auto_exposure_highlight_protection == 1.f;
 }
 
+float auto_exposure_meter_fix = 0.f;  // Exposure Meter Fix (Experimental): 1 autoexposure00_meter_fix in 96BCFCBB's place
+
 void ApplyHDRPreset(
     float exposure,
     float highlights,
@@ -153,6 +155,7 @@ void ApplyHDRPreset(
       {"some_indicators", some_indicators},
       {"auto_exposure_highlight_protection", auto_exposure_highlight_protection},
       {"auto_exposure_highlight_headroom_stops", auto_exposure_highlight_headroom_stops},
+      {"auto_exposure_meter_fix", 0.f},
       {"vfx_fire_brightness", vfx_fire_brightness},
       {"vfx_blood_splash_brightness", vfx_blood_splash_brightness},
       {"vfx_fog_brightness", vfx_fog_brightness},
@@ -491,6 +494,17 @@ void BuildRuntimeData() {
       tw::modded_auto_exposure::OnClear(cmd_list);
     }
     return true;
+  };
+  // Ours or autoexposure00_meter_fix in its place only with a row on; off, the game's own bytes (R-642). No `.code`: mods::shader
+  // builds no replacement of its own, so without a shader from LumaStatsPipeline the game's bytes run.
+  static constexpr auto luma_stats_code = [] {
+    return tw::modded_auto_exposure::LumaStatsCode(IsModdedAutoExposureEnabled(), auto_exposure_meter_fix > 0.50000787f,
+                                                   __0x96BCFCBB, __autoexposure00_meter_fix);
+  };
+  custom_shaders[0x96BCFCBB].code = {};
+  custom_shaders[0x96BCFCBB].on_replace = [](auto*) { return !luma_stats_code().empty(); };
+  custom_shaders[0x96BCFCBB].get_replacement_pipeline = [](auto* cmd_list) {
+    return tw::modded_auto_exposure::LumaStatsPipeline(cmd_list, luma_stats_code(), __autoexposure00_meter_fix);
   };
   custom_shaders[0x96BCFCBB].on_draw = [](auto* cmd_list) {
     if (IsModdedAutoExposureEnabled()) {
@@ -1202,6 +1216,19 @@ void BuildRuntimeData() {
         .max = 8.0f,
         .format = "%.0f",
         .is_enabled = IsModdedAutoExposureEnabled,
+    },
+    // Exposure Meter Fix (Experimental, off; ATN 2026-12-01): compute_luma_stats with a barrier after its groupshared set
+    // (autoexposure00_meter_fix), so the metered sum is the true one, the same every run; off: the game's own bytes
+    // (R-642).
+    new renodx::utils::settings::Setting{
+        .key = "auto_exposure_meter_fix",
+        .binding = &auto_exposure_meter_fix,
+        .value_type = renodx::utils::settings::SettingValueType::BOOLEAN,
+        .default_value = 0.0f,
+        .label = "Exposure Meter Fix",
+        .section = "Extra (Experimental)",
+        .tooltip = "Fixes the game's light meter on some GPUs. Changes the exposure.",
+        .labels = {"Off", "On"},
     },
     // VFX //////////////////////////////////////////////////////////////////////////////////////
     // new renodx::utils::settings::Setting{

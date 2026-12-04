@@ -1,7 +1,7 @@
-// Path-Traced Torch Light's RTXDI passes (PT DI step 4c, gate W4) on WARP: the helper's own rt_di_initial, rt_di_temporal,
-// rt_di_spatial and rt_di_shade (dlaa_helper, compiled as build.ps1 compiles them: PATH_DI, PATH_REGIR, RTXDI's -I) over a
-// 64 x 64 floor of DI pixels, 8 x 8 tiles each listing its own set of the 40 lights (1 to 32 of them, in the lights'
-// order, as rt_lights' LIGHTS_DI build writes the mask's tile words and the members).
+// Path-Traced Torch Light's RTXDI passes (PT DI step 4c, gate W4) on the GPU: the helper's own rt_di_initial,
+// rt_di_temporal, rt_di_spatial and rt_di_shade (dlaa_helper, compiled as build.ps1 compiles them: PATH_DI, PATH_REGIR,
+// RTXDI's -I) over a 3840 x 2160 floor of DI pixels, 8 x 8 tiles each listing its own set of the 40 lights (1 to 32 of
+// them, in the lights' order, as rt_lights' LIGHTS_DI build writes the mask's tile words and the members).
 // 1. Initial sampling: every pick is a listed light; with every light at one place (the same target for each) the picks
 //    are uniform over the tile's list (chi-square over 16 frames, |z| <= 4) and each reservoir's weight W is the list's
 //    size (RIS with uniform candidates: W = sum of target x n / M over target = n).
@@ -54,17 +54,25 @@
 #include <string>
 #include <vector>
 
+#include "../tw_device.hpp"
+
 using Microsoft::WRL::ComPtr;
 
 namespace {
 
-constexpr uint32_t SIDE = 64;  // the floor's pixels a side
+// The floor's pixels: the game's 4K view (R-631), 480 x 270 tiles of the game's 8 x 8 pixels (rt_light_tiles.hlsli).
+constexpr uint32_t WIDTH = 3840;
+constexpr uint32_t HEIGHT = 2160;
 constexpr uint32_t TILE = 8;
-constexpr uint32_t TILES = SIDE / TILE;
+constexpr uint32_t TILES_X = WIDTH / TILE;
+constexpr uint32_t TILES_Y = HEIGHT / TILE;
+// The floor the same 3.2 m wide as the 64-pixel floor at 5 cm before (its pixels square, 1.8 m deep): every pixel within
+// the lights' reach (20 m) as then.
+constexpr float SPACING = 3.2f / WIDTH;
 constexpr uint32_t LIGHTS = 40;
 constexpr uint32_t FRAMES = 16;
 constexpr uint32_t OFFSETS = 1024;
-constexpr uint32_t MASK_ROWS = SIDE + (SIDE / TILE) * 2;  // the pixels, then the tiles' lists (dlaa_bridge.h LightTileRows)
+constexpr uint32_t MASK_ROWS = HEIGHT + TILES_Y * 2;  // the pixels, then the tiles' lists (dlaa_bridge.h LightTileRows)
 constexpr uint32_t RECONSTRUCTED = 256u;
 constexpr uint32_t DI_HISTORY = 1u;
 constexpr uint32_t DI_BIAS_SHIFT = 1u;
@@ -110,12 +118,11 @@ int main(int argc, char** argv) {
   ComPtr<IDxcIncludeHandler> includes;
   CHECK(SUCCEEDED(utils->CreateDefaultIncludeHandler(&includes)));
 
-  ComPtr<IDXGIFactory4> factory;
-  CHECK(SUCCEEDED(CreateDXGIFactory1(IID_PPV_ARGS(&factory))));
-  ComPtr<IDXGIAdapter> warp;
-  CHECK(SUCCEEDED(factory->EnumWarpAdapter(IID_PPV_ARGS(&warp))));
+  // Checked: D3D12CreateDevice(nullptr) would take the default adapter.
+  const ComPtr<IDXGIAdapter1> adapter = tw_test::Adapter();
+  CHECK(adapter != nullptr);
   ComPtr<ID3D12Device5> device;
-  CHECK(SUCCEEDED(D3D12CreateDevice(warp.Get(), D3D_FEATURE_LEVEL_12_1, IID_PPV_ARGS(&device))));
+  CHECK(SUCCEEDED(D3D12CreateDevice(adapter.Get(), D3D_FEATURE_LEVEL_12_1, IID_PPV_ARGS(&device))));
   D3D12_FEATURE_DATA_D3D12_OPTIONS5 options5 = {};
   CHECK(SUCCEEDED(device->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS5, &options5, sizeof(options5))));
   CHECK(options5.RaytracingTier >= D3D12_RAYTRACING_TIER_1_1);
@@ -199,10 +206,10 @@ int main(int argc, char** argv) {
     readback->Unmap(0, nullptr);
     return texels;
   };
-  const auto read_buffer = [&](ID3D12Resource* source) {
-    const uint64_t size = source->GetDesc().Width;
+  // `size` bytes of a buffer from `offset` (one reservoir array of the two: 265 MB at 4K).
+  const auto read_buffer = [&](ID3D12Resource* source, uint64_t offset, uint64_t size) {
     ComPtr<ID3D12Resource> readback = buffer(size, D3D12_HEAP_TYPE_READBACK, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_FLAG_NONE);
-    list->CopyBufferRegion(readback.Get(), 0, source, 0, size);
+    list->CopyBufferRegion(readback.Get(), 0, source, offset, size);
     std::vector<uint8_t> bytes(size);
     if (!execute()) return bytes;
     void* mapped = nullptr;
@@ -248,17 +255,17 @@ int main(int argc, char** argv) {
   list->BuildRaytracingAccelerationStructure(&top_build, 0, nullptr);
   CHECK(execute());
 
-  // The floor's pixels: 5 cm apart, the camera 6 m over its middle; the light surface slm everywhere (normal up, gloss
-  // 0.5, a grey albedo, reflectance 0.04, white specular).
-  const float camera[3] = {1.6f, 6.f, 1.6f};
-  std::vector<std::array<float, 4>> positions(SIDE * SIDE);
-  std::vector<std::array<uint32_t, 4>> surface(SIDE * SIDE);
-  for (uint32_t y = 0; y < SIDE; ++y) {
-    for (uint32_t x = 0; x < SIDE; ++x) {
-      const float world[3] = {(x + 0.5f) * 0.05f, 0.f, (y + 0.5f) * 0.05f};
+  // The floor's pixels: SPACING (3.2 m / 3840, 0.83 mm) apart, the camera 6 m over its middle; the light surface slm
+  // everywhere (normal up, gloss 0.5, a grey albedo, reflectance 0.04, white specular).
+  const float camera[3] = {1.6f, 6.f, 0.9f};
+  std::vector<std::array<float, 4>> positions(size_t{WIDTH} * HEIGHT);
+  std::vector<std::array<uint32_t, 4>> surface(size_t{WIDTH} * HEIGHT);
+  for (uint32_t y = 0; y < HEIGHT; ++y) {
+    for (uint32_t x = 0; x < WIDTH; ++x) {
+      const float world[3] = {(x + 0.5f) * SPACING, 0.f, (y + 0.5f) * SPACING};
       const float depth = std::sqrt((world[0] - camera[0]) * (world[0] - camera[0]) + camera[1] * camera[1] + (world[2] - camera[2]) * (world[2] - camera[2]));
-      positions[y * SIDE + x] = {world[0], world[1], world[2], depth};
-      surface[y * SIDE + x] = {128u | (255u << 8) | (128u << 16) | (128u << 24), 180u | (180u << 8) | (180u << 16) | (10u << 24), 0x00FFFFFFu, 1u};
+      positions[size_t{y} * WIDTH + x] = {world[0], world[1], world[2], depth};
+      surface[size_t{y} * WIDTH + x] = {128u | (255u << 8) | (128u << 16) | (128u << 24), 180u | (180u << 8) | (180u << 16) | (10u << 24), 0x00FFFFFFu, 1u};
     }
   }
   std::vector<std::array<float, 4>> sun(16, {0.f, 0.f, 0.f, 0.f});
@@ -266,7 +273,7 @@ int main(int argc, char** argv) {
   sun[2] = {1.f, 1.f, 1.f, 0.004f};  // the game's HDR diffuse scale
   // Each tile's list: 1 to 32 of the lights, drawn without repeats, in the lights' order.
   std::mt19937 random(1117);
-  std::vector<std::vector<uint32_t>> tile_lists(TILES * TILES);
+  std::vector<std::vector<uint32_t>> tile_lists(TILES_X * TILES_Y);
   for (auto& tile_list : tile_lists) {
     std::vector<uint32_t> all(LIGHTS);
     for (uint32_t light = 0; light < LIGHTS; ++light) all[light] = light;
@@ -277,39 +284,40 @@ int main(int argc, char** argv) {
   }
   // The mask: the pixels' words 0 (DI pixels), each tile's 8 words of bytes below them; the members (128 bits a tile).
   const auto mask_and_members = [&](bool members_off, std::vector<uint32_t>* mask, std::vector<std::array<uint32_t, 4>>* members) {
-    mask->assign(size_t{SIDE} * MASK_ROWS, 0u);
-    members->assign(TILES * TILES, {0u, 0u, 0u, 0u});
-    for (uint32_t ty = 0; ty < TILES; ++ty) {
-      for (uint32_t tx = 0; tx < TILES; ++tx) {
-        const auto& tile_list = tile_lists[ty * TILES + tx];
+    mask->assign(size_t{WIDTH} * MASK_ROWS, 0u);
+    members->assign(TILES_X * TILES_Y, {0u, 0u, 0u, 0u});
+    for (uint32_t ty = 0; ty < TILES_Y; ++ty) {
+      for (uint32_t tx = 0; tx < TILES_X; ++tx) {
+        const auto& tile_list = tile_lists[ty * TILES_X + tx];
         for (uint32_t word = 0; word < 8; ++word) {
           uint32_t bytes = 0xFFFFFFFFu;
           for (uint32_t byte = 0; byte < 4; ++byte) {
             const uint32_t slot = word * 4 + byte;
             if (slot < tile_list.size()) bytes = (bytes & ~(0xFFu << (byte * 8))) | (tile_list[slot] << (byte * 8));
           }
-          (*mask)[size_t{SIDE + ty * 2 + (word >> 2)} * SIDE + tx * 4 + (word & 3)] = bytes;
+          (*mask)[size_t{HEIGHT + ty * 2 + (word >> 2)} * WIDTH + tx * 4 + (word & 3)] = bytes;
         }
-        for (const uint32_t light : tile_list) (*members)[ty * TILES + tx][light >> 5] |= 1u << (light & 31);
-        if (members_off) (*members)[ty * TILES + tx] = {0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu};
+        for (const uint32_t light : tile_list) (*members)[ty * TILES_X + tx][light >> 5] |= 1u << (light & 31);
+        if (members_off) (*members)[ty * TILES_X + tx] = {0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu};
       }
     }
   };
 
-  ComPtr<ID3D12Resource> positions_texture = texture(SIDE, SIDE, DXGI_FORMAT_R32G32B32A32_FLOAT);
-  ComPtr<ID3D12Resource> last_positions_texture = texture(SIDE, SIDE, DXGI_FORMAT_R32G32B32A32_FLOAT);
+  ComPtr<ID3D12Resource> positions_texture = texture(WIDTH, HEIGHT, DXGI_FORMAT_R32G32B32A32_FLOAT);
+  ComPtr<ID3D12Resource> last_positions_texture = texture(WIDTH, HEIGHT, DXGI_FORMAT_R32G32B32A32_FLOAT);
   ComPtr<ID3D12Resource> sun_texture = texture(16, 1, DXGI_FORMAT_R32G32B32A32_FLOAT);
-  ComPtr<ID3D12Resource> surface_texture = texture(SIDE, SIDE, DXGI_FORMAT_R32G32B32A32_UINT);
-  ComPtr<ID3D12Resource> previous_surface_texture = texture(SIDE, SIDE, DXGI_FORMAT_R32G32B32A32_UINT);
-  ComPtr<ID3D12Resource> mask_texture = texture(SIDE, MASK_ROWS, DXGI_FORMAT_R32_UINT);
-  std::array<ComPtr<ID3D12Resource>, 2> history_textures = {texture(SIDE, MASK_ROWS, DXGI_FORMAT_R32_UINT), texture(SIDE, MASK_ROWS, DXGI_FORMAT_R32_UINT)};
-  ComPtr<ID3D12Resource> members_texture = texture(TILES, TILES, DXGI_FORMAT_R32G32B32A32_UINT);
-  std::array<ComPtr<ID3D12Resource>, 2> light_textures = {texture(SIDE, SIDE, DXGI_FORMAT_R16G16B16A16_FLOAT), texture(SIDE, SIDE, DXGI_FORMAT_R16G16B16A16_FLOAT)};
+  ComPtr<ID3D12Resource> surface_texture = texture(WIDTH, HEIGHT, DXGI_FORMAT_R32G32B32A32_UINT);
+  ComPtr<ID3D12Resource> previous_surface_texture = texture(WIDTH, HEIGHT, DXGI_FORMAT_R32G32B32A32_UINT);
+  ComPtr<ID3D12Resource> mask_texture = texture(WIDTH, MASK_ROWS, DXGI_FORMAT_R32_UINT);
+  std::array<ComPtr<ID3D12Resource>, 2> history_textures = {texture(WIDTH, MASK_ROWS, DXGI_FORMAT_R32_UINT), texture(WIDTH, MASK_ROWS, DXGI_FORMAT_R32_UINT)};
+  ComPtr<ID3D12Resource> members_texture = texture(TILES_X, TILES_Y, DXGI_FORMAT_R32G32B32A32_UINT);
+  std::array<ComPtr<ID3D12Resource>, 2> light_textures = {texture(WIDTH, HEIGHT, DXGI_FORMAT_R16G16B16A16_FLOAT), texture(WIDTH, HEIGHT, DXGI_FORMAT_R16G16B16A16_FLOAT)};
   // Each DI pixel's ray origin (rt_rtxdi_bridge.hlsli di_origin: rt_di_initial writes this trace's, by parity).
-  std::array<ComPtr<ID3D12Resource>, 2> origin_textures = {texture(SIDE, SIDE, DXGI_FORMAT_R16G16B16A16_FLOAT), texture(SIDE, SIDE, DXGI_FORMAT_R16G16B16A16_FLOAT)};
-  const RTXDI_ReservoirBufferParameters layout = rtxdi::CalculateReservoirBufferParameters(SIDE, SIDE, rtxdi::CheckerboardMode::Off);
+  std::array<ComPtr<ID3D12Resource>, 2> origin_textures = {texture(WIDTH, HEIGHT, DXGI_FORMAT_R16G16B16A16_FLOAT), texture(WIDTH, HEIGHT, DXGI_FORMAT_R16G16B16A16_FLOAT)};
+  const RTXDI_ReservoirBufferParameters layout = rtxdi::CalculateReservoirBufferParameters(WIDTH, HEIGHT, rtxdi::CheckerboardMode::Off);
+  const uint64_t array_bytes = uint64_t{layout.reservoirArrayPitch} * sizeof(RTXDI_PackedDIReservoir);
   // The reservoirs' two arrays (rt_di_surface.hlsli DI_*_ARRAY): the initial and temporal passes', the shading's.
-  ComPtr<ID3D12Resource> reservoirs = buffer(uint64_t{layout.reservoirArrayPitch} * 2 * sizeof(RTXDI_PackedDIReservoir), D3D12_HEAP_TYPE_DEFAULT,
+  ComPtr<ID3D12Resource> reservoirs = buffer(array_bytes * 2, D3D12_HEAP_TYPE_DEFAULT,
                                              D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
   std::array<uint8_t, OFFSETS * 2> offset_bytes = {};
   rtxdi::FillNeighborOffsetBuffer(offset_bytes.data(), OFFSETS, ReSTIRDI_SpatialSamplingMode::StratifiedLowDiscrepancy);
@@ -322,7 +330,7 @@ int main(int argc, char** argv) {
                                                 .Transition = {.pResource = offsets.Get(), .Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES,
                                                                .StateBefore = D3D12_RESOURCE_STATE_COPY_DEST, .StateAfter = D3D12_RESOURCE_STATE_UNORDERED_ACCESS}};
   list->ResourceBarrier(1, &offsets_ready);
-  const std::vector<uint32_t> zero_history(size_t{SIDE} * MASK_ROWS, 0u);
+  const std::vector<uint32_t> zero_history(size_t{WIDTH} * MASK_ROWS, 0u);
   fill(positions_texture.Get(), positions.data(), 16);
   std::vector<std::array<float, 4>> last_positions = positions;
   for (auto& last : last_positions) {
@@ -492,7 +500,7 @@ int main(int argc, char** argv) {
     list->SetComputeRootSignature(pass->root.Get());
     list->SetPipelineState(pass->pipeline.Get());
     list->SetComputeRootDescriptorTable(0, pass->heap->GetGPUDescriptorHandleForHeapStart());
-    list->Dispatch(SIDE / 8, SIDE / 8, 1);
+    list->Dispatch(WIDTH / 8, HEIGHT / 8, 1);
     return execute();
   };
 
@@ -513,7 +521,7 @@ int main(int argc, char** argv) {
   std::array<std::array<float, 4>, 128> lights = {};
   std::array<std::array<float, 4>, 128> colours = {};
   for (uint32_t light = 0; light < LIGHTS; ++light) {
-    lights[light] = {1.6f, 2.f, 1.6f, 20.f};
+    lights[light] = {1.6f, 2.f, 0.9f, 20.f};
     colours[light] = {1.f, 1.f, 1.f, 1.f};
   }
   std::array<uint32_t, 32> previous = {};
@@ -526,6 +534,7 @@ int main(int argc, char** argv) {
     fill(mask_texture.Get(), mask.data(), 4);
     fill(members_texture.Get(), members.data(), 16);
     if (!execute()) return false;
+    staging.clear();  // the uploads copied (41 MB a run at 4K)
     const std::map<std::string, Bound> bound = {
         {"positions", {positions_texture.Get()}},
         {"ambient_positions", {last_positions_texture.Get(), DXGI_FORMAT_R32G32B32A32_FLOAT}},
@@ -547,11 +556,11 @@ int main(int argc, char** argv) {
       bind_pass(&pass, bound);
       set_uint(&pass, "Settings", "frame", frame);
       set_uint(&pass, "Settings", "flags", RECONSTRUCTED);
-      set_uint(&pass, "Settings", "width", SIDE);
-      set_uint(&pass, "Settings", "height", SIDE);
+      set_uint(&pass, "Settings", "width", WIDTH);
+      set_uint(&pass, "Settings", "height", HEIGHT);
       const float light_size = 0.1f;
       set_bytes(&pass, "Settings", "light_size", &light_size, 4);
-      set_uint(&pass, "Settings", "light_tile_row", SIDE);
+      set_uint(&pass, "Settings", "light_tile_row", HEIGHT);
       set_bytes(&pass, "Lights", "lights", lights.data(), sizeof(lights));
       set_uint(&pass, "Lights", "light_count", LIGHTS);
       set_bytes(&pass, "Lights", "light_colours", colours.data(), sizeof(colours));
@@ -565,15 +574,14 @@ int main(int argc, char** argv) {
     for (size_t pass = 0; pass < passes.size(); ++pass) {
       if (!dispatch(&passes[pass])) return false;
       if (pass == 0) {
-        const std::vector<uint8_t> bytes = read_buffer(reservoirs.Get());
+        const std::vector<uint8_t> bytes = read_buffer(reservoirs.Get(), 0, array_bytes);
         initial->resize(layout.reservoirArrayPitch);
-        std::memcpy(initial->data(), bytes.data(), initial->size() * sizeof(RTXDI_PackedDIReservoir));
+        std::memcpy(initial->data(), bytes.data(), array_bytes);
       }
     }
-    const std::vector<uint8_t> bytes = read_buffer(reservoirs.Get());
+    const std::vector<uint8_t> bytes = read_buffer(reservoirs.Get(), array_bytes, array_bytes);
     shaded->resize(layout.reservoirArrayPitch);
-    std::memcpy(shaded->data(), bytes.data() + uint64_t{layout.reservoirArrayPitch} * sizeof(RTXDI_PackedDIReservoir),
-                shaded->size() * sizeof(RTXDI_PackedDIReservoir));
+    std::memcpy(shaded->data(), bytes.data(), array_bytes);
     *slm = read_texture(light_textures[0].Get(), 8);
     *skin = read_texture(light_textures[1].Get(), 8);
     return true;
@@ -582,9 +590,13 @@ int main(int argc, char** argv) {
   const auto place = [&](uint32_t x, uint32_t y) {
     return (y / 16) * layout.reservoirBlockRowPitch + (x / 16) * 256 + (y % 16) * 16 + (x % 16);
   };
+  // Parts 1-2's lists as 128-bit sets (a find over a list a pixel, 2 x 16 x 8.3M times, was the CPU's time).
+  std::vector<std::array<uint32_t, 4>> listed_bits(tile_lists.size(), {0u, 0u, 0u, 0u});
+  for (size_t tile = 0; tile < tile_lists.size(); ++tile) {
+    for (const uint32_t light : tile_lists[tile]) listed_bits[tile][light >> 5] |= 1u << (light & 31);
+  }
   const auto listed = [&](uint32_t x, uint32_t y, uint32_t light) {
-    const auto& tile_list = tile_lists[(y / TILE) * TILES + (x / TILE)];
-    return std::find(tile_list.begin(), tile_list.end(), light) != tile_list.end();
+    return light < 128 && (listed_bits[(y / TILE) * TILES_X + (x / TILE)][light >> 5] & (1u << (light & 31))) != 0;
   };
   const auto half = [](const std::vector<uint8_t>& texels, size_t index) {
     uint16_t value;
@@ -593,7 +605,7 @@ int main(int argc, char** argv) {
   };
 
   // Parts 1-3 with the members as rt_lights writes them; part 2's CONTROL with them off.
-  std::vector<std::vector<uint32_t>> picks(TILES * TILES, std::vector<uint32_t>(LIGHTS, 0u));
+  std::vector<std::vector<uint32_t>> picks(TILES_X * TILES_Y, std::vector<uint32_t>(LIGHTS, 0u));
   uint32_t unlisted_initial = 0;
   uint32_t invalid_initial = 0;
   uint32_t weight_off = 0;
@@ -608,8 +620,8 @@ int main(int argc, char** argv) {
       std::vector<uint8_t> slm;
       std::vector<uint8_t> skin;
       CHECK(run(members_off, frame, DI_NO_TEMPORAL, &initial, &shaded, &slm, &skin));
-      for (uint32_t y = 0; y < SIDE; ++y) {
-        for (uint32_t x = 0; x < SIDE; ++x) {
+      for (uint32_t y = 0; y < HEIGHT; ++y) {
+        for (uint32_t x = 0; x < WIDTH; ++x) {
           const RTXDI_PackedDIReservoir& first = initial[place(x, y)];
           const RTXDI_PackedDIReservoir& last = shaded[place(x, y)];
           const uint32_t first_light = first.lightData & 0x7FFFFFFFu;
@@ -619,15 +631,15 @@ int main(int argc, char** argv) {
               ++invalid_initial;
             } else {
               if (!listed(x, y, first_light)) ++unlisted_initial;
-              if (first_light < LIGHTS) ++picks[(y / TILE) * TILES + (x / TILE)][first_light];
-              const double expected = static_cast<double>(tile_lists[(y / TILE) * TILES + (x / TILE)].size());
+              if (first_light < LIGHTS) ++picks[(y / TILE) * TILES_X + (x / TILE)][first_light];
+              const double expected = static_cast<double>(tile_lists[(y / TILE) * TILES_X + (x / TILE)].size());
               const double error = std::abs(first.weight - expected) / expected;
               max_weight_error = std::max(max_weight_error, error);
               if (error > 1e-4) ++weight_off;
             }
             if ((last.lightData & 0x80000000u) != 0 && !listed(x, y, last_light)) ++unlisted_spatial;
-            const double light = half(slm, (size_t{y} * SIDE + x) * 4);
-            const double skin_light = half(skin, (size_t{y} * SIDE + x) * 4);
+            const double light = half(slm, (size_t{y} * WIDTH + x) * 4);
+            const double skin_light = half(skin, (size_t{y} * WIDTH + x) * 4);
             if (!(std::isfinite(light) && light > 0.0) || skin_light != 0.0) ++shade_bad;
           } else if ((last.lightData & 0x80000000u) != 0 && !listed(x, y, last_light)) {
             ++unlisted_spatial_off;
@@ -639,7 +651,7 @@ int main(int argc, char** argv) {
   // Chi-square of the picks against uniform over each tile's list.
   double chi_square = 0.0;
   double freedom = 0.0;
-  for (uint32_t tile = 0; tile < TILES * TILES; ++tile) {
+  for (uint32_t tile = 0; tile < TILES_X * TILES_Y; ++tile) {
     const auto& tile_list = tile_lists[tile];
     uint32_t total = 0;
     for (const uint32_t light : tile_list) total += picks[tile][light];
@@ -691,8 +703,8 @@ int main(int argc, char** argv) {
     std::vector<uint8_t> skin;
     if (!run(false, FRAMES + 1, di_flags | DI_NO_SPATIAL, &initial, &shaded, &slm, &skin)) return false;
     double sum = 0.0;
-    for (size_t pixel = 0; pixel < size_t{SIDE} * SIDE; ++pixel) sum += half(slm, pixel * 4);
-    *mean = sum / (SIDE * SIDE);
+    for (size_t pixel = 0; pixel < size_t{WIDTH} * HEIGHT; ++pixel) sum += half(slm, pixel * 4);
+    *mean = sum / (double{WIDTH} * HEIGHT);
     return true;
   };
   double reference = 0.0;
@@ -719,7 +731,7 @@ int main(int argc, char** argv) {
     std::vector<uint8_t> slm;
     std::vector<uint8_t> skin;
     CHECK(run(false, FRAMES + 2, DI_NO_TEMPORAL, &initial, &shaded, &slm, &skin));
-    for (size_t pixel = 0; pixel < size_t{SIDE} * SIDE; ++pixel) {
+    for (size_t pixel = 0; pixel < size_t{WIDTH} * HEIGHT; ++pixel) {
       const double red = half(slm, pixel * 4);
       const double green = half(slm, pixel * 4 + 1);
       if (!(std::isfinite(red) && red > 0.0) || green != 0.0) ++tinted_bad;
@@ -731,7 +743,7 @@ int main(int argc, char** argv) {
 
   // 6. Light translation: this trace's light k was the last trace's (k + 5) % LIGHTS, light 1 new (255), so the last
   // trace's light 6 is gone; every tile lists lights 0-32 but 5. The history (M 20, W 1000, uv (0, 1): its picks marked)
-  // holds the last trace's light 5 (this trace's 0) at x < SIDE / 2, the gone light 6 at the others.
+  // holds the last trace's light 5 (this trace's 0) at x < WIDTH / 2, the gone light 6 at the others.
   for (auto& tile_list : tile_lists) {
     tile_list.clear();
     for (uint32_t light = 0; light <= 32; ++light) {
@@ -742,10 +754,10 @@ int main(int argc, char** argv) {
   constexpr uint32_t HISTORY_UV = 0xFFFF0000u;
   constexpr uint32_t LIGHT_VALID = 0x80000000u;
   std::vector<RTXDI_PackedDIReservoir> translated(size_t{layout.reservoirArrayPitch} * 2, RTXDI_PackedDIReservoir{});
-  for (uint32_t y = 0; y < SIDE; ++y) {
-    for (uint32_t x = 0; x < SIDE; ++x) {
+  for (uint32_t y = 0; y < HEIGHT; ++y) {
+    for (uint32_t x = 0; x < WIDTH; ++x) {
       for (const uint32_t array : {0u, 1u}) {
-        translated[(size_t{array} * layout.reservoirArrayPitch) + place(x, y)] = {.lightData = LIGHT_VALID | ((x < SIDE / 2) ? 5u : 6u),
+        translated[(size_t{array} * layout.reservoirArrayPitch) + place(x, y)] = {.lightData = LIGHT_VALID | ((x < WIDTH / 2) ? 5u : 6u),
                                                                                   .uvData = HISTORY_UV,
                                                                                   .mVisibility = 20u << 18,
                                                                                   .targetPdf = 1.f,
@@ -770,8 +782,8 @@ int main(int argc, char** argv) {
     *carried = 0;
     *wrong = 0;
     *gone = 0;
-    for (uint32_t y = 0; y < SIDE; ++y) {
-      for (uint32_t x = 0; x < SIDE; ++x) {
+    for (uint32_t y = 0; y < HEIGHT; ++y) {
+      for (uint32_t x = 0; x < WIDTH; ++x) {
         const RTXDI_PackedDIReservoir& output = shaded[place(x, y)];
         if (output.uvData != HISTORY_UV || (output.lightData & LIGHT_VALID) == 0) continue;
         const uint32_t light = output.lightData & ~LIGHT_VALID;
@@ -794,7 +806,7 @@ int main(int argc, char** argv) {
   uint32_t gone_identity = 0;
   CHECK(history_picks(true, &carried, &wrong, &gone));
   CHECK(history_picks(false, &carried_identity, &wrong_identity, &gone_identity));
-  constexpr uint32_t GROUP = SIDE / 2 * SIDE;
+  constexpr uint32_t GROUP = WIDTH / 2 * HEIGHT;
   const bool part6 = carried >= GROUP * 9 / 10 && wrong == 0 && gone == 0 && carried_identity == 0 && gone_identity > 0;
   std::printf("%s 6 light translation: the last trace's light 5 carried as light 0 at %u pixels (>= 90 %% of its %u), %u history picks as "
               "another light, the gone light's history picked at %u (must be 0); CONTROL light_previous each its own place: carried %u (must be "
@@ -802,11 +814,15 @@ int main(int argc, char** argv) {
               part6 ? "PASS" : "FAIL", carried, GROUP, wrong, gone, carried_identity, gone_identity);
   failures += part6 ? 0 : 1;
 
-  // 7. A light at a pixel's point (d = 0): light 0 at pixel (20, 20)'s position, the others 2 m up. DiLight is 0 there (its
+  // Parts 7 / 8's pixel (1200, 675): a third of the way in, as (20, 20) was on the 64-pixel floor.
+  constexpr uint32_t AT_X = WIDTH * 20 / 64;
+  constexpr uint32_t AT_Y = HEIGHT * 20 / 64;
+  constexpr uint32_t AT = (AT_Y * WIDTH) + AT_X;
+  // 7. A light at a pixel's point (d = 0): light 0 at pixel AT's position, the others 2 m up. DiLight is 0 there (its
   // NaN direction meets max / saturate), so no NaN reaches the target or the reservoirs, with or without the target guard.
   // That pixel never picks light 0 and its slm light is finite and > 0, as every pixel's (light 0 lies in the floor's
   // plane, target 0 elsewhere). DiVisible's LIGHT_RAY_FLOOR is not reached: the ray origin is SurfaceOffset above the point.
-  lights[0] = {positions[(20 * SIDE) + 20][0], positions[(20 * SIDE) + 20][1], positions[(20 * SIDE) + 20][2], 20.f};
+  lights[0] = {positions[AT][0], positions[AT][1], positions[AT][2], 20.f};
   uint32_t at_light_bad = 0;
   uint32_t touched_bad = 0;
   {
@@ -816,10 +832,10 @@ int main(int argc, char** argv) {
     std::vector<uint8_t> skin;
     CHECK(run(false, FRAMES + 4, DI_NO_TEMPORAL, &initial, &shaded, &slm, &skin));
     for (const auto* reservoirs : {&initial, &shaded}) {
-      const RTXDI_PackedDIReservoir& reservoir = (*reservoirs)[place(20, 20)];
+      const RTXDI_PackedDIReservoir& reservoir = (*reservoirs)[place(AT_X, AT_Y)];
       if ((reservoir.lightData & LIGHT_VALID) == 0 || (reservoir.lightData & ~LIGHT_VALID) == 0 || !std::isfinite(reservoir.weight)) ++at_light_bad;
     }
-    for (size_t pixel = 0; pixel < size_t{SIDE} * SIDE; ++pixel) {
+    for (size_t pixel = 0; pixel < size_t{WIDTH} * HEIGHT; ++pixel) {
       const double light = half(slm, pixel * 4);
       if (!(std::isfinite(light) && light > 0.0)) ++touched_bad;
     }
@@ -830,12 +846,11 @@ int main(int argc, char** argv) {
               part7 ? "PASS" : "FAIL", at_light_bad, touched_bad);
   failures += part7 ? 0 : 1;
 
-  // 8. Light 0 at pixel (20, 20)'s ray origin: its position plus the half-float offset rt_di_initial stored (di_origin at
+  // 8. Light 0 at pixel AT's ray origin: its position plus the half-float offset rt_di_initial stored (di_origin at
   // DiParity 1, the run's path_flags 0), added in f32 as rt_di_initial.hlsl adds it, so DiVisible's distance is 0 (under
   // Ray Reconstruction the disk point is NaN there: normalize(0)); its target is DiLight's at the point, SurfaceOffset
   // below (> 0). The others 2 m up again (part 7 moved light 0), that pixel's tile listing light 0 alone.
-  for (uint32_t light = 0; light < LIGHTS; ++light) lights[light] = {1.6f, 2.f, 1.6f, 20.f};
-  constexpr uint32_t AT = (20 * SIDE) + 20;
+  for (uint32_t light = 0; light < LIGHTS; ++light) lights[light] = {1.6f, 2.f, 0.9f, 20.f};
   uint32_t origin_bad = 0;
   double origin_light = 0.0;
   {
@@ -846,10 +861,10 @@ int main(int argc, char** argv) {
     CHECK(run(false, FRAMES + 5, DI_NO_TEMPORAL, &initial, &shaded, &slm, &skin));
     const std::vector<uint8_t> origins = read_texture(origin_textures[1].Get(), 8);
     for (uint32_t axis = 0; axis < 3; ++axis) lights[0][axis] = positions[AT][axis] + static_cast<float>(half(origins, (size_t{AT} * 4) + axis));
-    tile_lists[(20 / TILE) * TILES + (20 / TILE)] = {0u};
+    tile_lists[(AT_Y / TILE) * TILES_X + (AT_X / TILE)] = {0u};
     CHECK(run(false, FRAMES + 6, DI_NO_TEMPORAL, &initial, &shaded, &slm, &skin));
     for (const auto* reservoirs : {&initial, &shaded}) {
-      const RTXDI_PackedDIReservoir& reservoir = (*reservoirs)[place(20, 20)];
+      const RTXDI_PackedDIReservoir& reservoir = (*reservoirs)[place(AT_X, AT_Y)];
       if (reservoir.lightData != LIGHT_VALID || !(std::isfinite(reservoir.weight) && reservoir.weight > 0.f)) ++origin_bad;
     }
     origin_light = half(slm, size_t{AT} * 4);

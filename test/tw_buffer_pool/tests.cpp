@@ -1,5 +1,5 @@
 // twattila/buffer_pool.hpp (Fewer Driver Waits: the game's dynamic constant buffers through one ring of NO_OVERWRITE
-// pieces) on WARP (the same d3d11.dll runtime bodies as the game's device), a single-threaded device as the game's, x86
+// pieces) on the GPU (the same d3d11.dll runtime bodies as the game's device), a single-threaded device as the game's, x86
 // and amd64:
 // 1. The ring's 35 bodies (the three copies' versions after a Flush among them): inside d3d11.dll, distinct, none
 //    starting with a jump. Refused (logged, nothing hooked): two devices known, a multithreaded one. The row's Off
@@ -53,6 +53,7 @@
 #include <utility>
 #include <vector>
 
+#include "../tw_device.hpp"
 #include "src/games/twattila/buffer_pool.hpp"
 
 using Microsoft::WRL::ComPtr;
@@ -227,7 +228,7 @@ struct Device {
 static Device MakeDevice(UINT flags = D3D11_CREATE_DEVICE_SINGLETHREADED) {
   Device made;
   const D3D_FEATURE_LEVEL level = D3D_FEATURE_LEVEL_11_0;
-  D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, flags, &level, 1, D3D11_SDK_VERSION, made.device.GetAddressOf(), nullptr,
+  D3D11CreateDevice(tw_test::Adapter().Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, flags, &level, 1, D3D11_SDK_VERSION, made.device.GetAddressOf(), nullptr,
                     made.context.GetAddressOf());
   made.device.As(&made.device1);
   made.context.As(&made.context1);
@@ -676,7 +677,6 @@ static size_t Differences(const std::vector<uint32_t>& left, const std::vector<u
 }
 
 int main() {
-  setvbuf(stdout, nullptr, _IONBF, 0);
   CHECK(Compile());
   // The removals below take the ring out at the row's Off (part 1 latches it on purpose).
   bp::internal::latch_off = false;

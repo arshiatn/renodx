@@ -66,6 +66,7 @@ const start_files::FileRow* Find(const std::vector<start_files::FileRow>& rows, 
 }  // namespace
 
 int main() {
+  std::setvbuf(stdout, nullptr, _IONBF, 0);  // a crash keeps every line printed before it (R-670)
   const std::filesystem::path root =
       std::filesystem::temp_directory_path() / std::format("renodx_tw_start_files_{}", GetCurrentProcessId());
   std::filesystem::remove_all(root);

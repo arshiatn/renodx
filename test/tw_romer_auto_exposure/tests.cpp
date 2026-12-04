@@ -1,5 +1,5 @@
 // Rome Remastered's auto exposure (Feral's 6A1D2178, one thread over the 64-bin histogram of log luminance) against the
-// add-on's replacement (src/games/twromeremastered/shaders/autoexposure00_0x6A1D2178.cs_5_0.hlsl) on WARP.
+// add-on's replacement (src/games/twromeremastered/shaders/autoexposure00_0x6A1D2178.cs_5_0.hlsl) on WARP until R-623.
 // 1. Off (Modded Auto Exposure 0, every Rendering Mode) and SDR with it on: the add-on's u2 equals the game's to the bit
 //    on random histograms (summing to the pixels the game counts), three constant sets and a first frame (u2.z 0) as well
 //    as a running one. CONTROL: a tenth of the middle bin's pixels a bin up changes the game's output.
@@ -27,6 +27,8 @@
 #include <iterator>
 #include <random>
 #include <vector>
+
+#include "../tw_device.hpp"
 
 #include "src/games/twromeremastered/shared.h"
 #undef SI
@@ -214,7 +216,8 @@ int main(int argc, char** argv) {
   const auto game_bytes = ReadFile(argv[1]);
   const auto addon_bytes = ReadFile(argv[2]);
   REQUIRE(!game_bytes.empty() && !addon_bytes.empty());
-  REQUIRE(SUCCEEDED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, device.GetAddressOf(),
+  // WARP until R-623: on the 5090 the add-on's 6A1D2178 is not the game's to the bit (off, mode 0: x 11 ulp, y 142).
+  REQUIRE(SUCCEEDED(D3D11CreateDevice(tw_test::Adapter(/*warp=*/true).Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, device.GetAddressOf(),
                                       nullptr, context.GetAddressOf())));
   ComPtr<ID3D11ComputeShader> game;
   ComPtr<ID3D11ComputeShader> addon;

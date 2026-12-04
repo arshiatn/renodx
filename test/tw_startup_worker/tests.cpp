@@ -39,6 +39,7 @@ extern "C" __declspec(dllexport) void ReShadeLogMessage(void*, int, const char*)
 }
 
 int main() {
+  std::setvbuf(stdout, nullptr, _IONBF, 0);  // a crash keeps every line printed before it (R-670)
   namespace worker = twattila::engine_tests;
   reshade::internal::get_reshade_module_handle(GetModuleHandleW(nullptr));
   std::atomic<bool> done = false;

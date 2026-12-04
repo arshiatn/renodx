@@ -39,6 +39,7 @@ struct GameDevice : mock::Device {
 };
 
 int main(int argc, char** argv) {
+  std::setvbuf(stdout, nullptr, _IONBF, 0);  // a crash keeps every line printed before it (R-670)
   if (argc < 4) {
     std::printf("usage: ruse_replay.exe <cases.bin> <positions.bin> warp|gpu\n");
     return 2;

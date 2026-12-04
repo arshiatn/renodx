@@ -1,6 +1,6 @@
 # F7: the 64-bit Attila loader's present path (tests.cpp as attila64.exe) under ReShade (dxgi.dll) with the add-on and
-# zz_capture.addon64 (capture.cpp), one folder per case under testbin\attila64_present\run, on the hardware device
-# (only inside a GPU window: testbin\attila64_present\f7_gpu.sh; -Gpu is accepted and is the default). -Warp stops:
+# zz_capture.addon64 (capture.cpp), one folder per case under testbin\attila64_present\run, on the GPU (the exe's
+# default; only inside a GPU window: testbin\attila64_present\f7_gpu.sh; -Gpu is accepted, changes nothing). -Warp stops:
 # ReShade leaves Microsoft Basic Render Driver devices alone, so no add-on would load. Each case: the exe's own result
 # (image-freed asserts, captures against the swap chain proxy's reference), then ReShade.log (load order, the add-on's
 # lines, the output color space per runtime, unloads without warnings). -Addon: the add-on under test (default: this
@@ -12,7 +12,7 @@
 # test folder; the controls stay in the default one).
 param([string]$Addon = '', [string[]]$Cases = @(), [switch]$Gpu, [switch]$Warp, [switch]$NoBuild, [switch]$BuildOnly, [string]$Stage = '')
 $ErrorActionPreference = 'Stop'
-if ($Warp) { throw 'F7 on WARP loads no add-on (ReShade skips Microsoft Basic Render Driver devices): run it on the GPU (f7_gpu.sh)' }
+if ($Warp -or $env:RENODX_TW_TEST_WARP -eq '1') { throw 'F7 on WARP loads no add-on (ReShade skips Microsoft Basic Render Driver devices): run it on the GPU (f7_gpu.sh)' }
 $repoRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $testRoot = Join-Path $repoRoot 'test\tw_attila64_present'
 $tools = Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw'
@@ -225,6 +225,49 @@ $table['plugin_tree_refused'] = @{
 # plugin_sprites_refused: the sprites row changed after the plugin (rows 0x203, 0x200 changed): its rows hidden, no bit,
 # no line (the scales stored as the add-on folded them).
 $spriteIni = @('GraphicsSmallSoldiersAsSprites=1', 'GraphicsDeadUnits=0.5')
+# Building Model Detail Distance (slot 24, the grass row's): plugin_grass above also runs the port's settings revision 3,
+# which copies the saved Grass Detail Distance into the row, so slot 24 stays neutral (0x380000). plugin_building_models:
+# the row saved at 1x beside Grass Detail 2x: not copied over, slot 24 = 1 (bit 24 too). plugin_building_copy_once:
+# revision 3 already run, the row not saved: its default 1x, slot 24 = 1 and its bit (the exe checks slot 24's value:
+# building_lod; the grass cases above check it neutral).
+foreach ($name in 'plugin_building_models', 'plugin_building_copy_once') {
+  $table[$name] = @{
+    addon = 'current'; args = 'd3d11 fixed upgraded plugin grass_scales building_lod'; encoding = 0; plugin = '1 451 0 2 451'
+    ini = $grassIni + @(if ($name -eq 'plugin_building_models') { 'GraphicsBuildingModelDetail=1' })
+    revision = $(if ($name -eq 'plugin_building_copy_once') { 3 } else { 2 })
+    lines = @($identity, $mapped, '[Total War] 64-bit Attila: engine plugin ready, rows offered 0x1c3',
+              '[Total War] 64-bit Attila: engine scales active 0x1380000') + $upgraded
+    forbid = @('engine plugin not installed', 'callbacks registered', 'engine scales active 0x380000', 'engine plugin notices')
+  }
+}
+# Soldier Part Detail Distance (slot 25, applied by the model detail row's hook; a v2 block offering the model detail and
+# soldier parts rows, rows 0x8011). a7_soldier_parts: the row at 2x, Model Detail Distance at its 1x: bit 25 (one line)
+# and slot 25 = 1 / 2^2 = 0.25; a7_soldier_parts4x: the row at 4x, slot 25 = 1 / 4^2 = 0.0625 (at 2x, 1 / (2s) and
+# 1 / (s + s) equal 1 / s^2; at 4x they do not). a7_soldier_copy: settings revision 3 run, Model Detail Distance 2x saved, the row not
+# saved: revision 4 copies it once, so the rows are equal and slot 25 stays neutral 0 (Model Detail's bit 17 only). The
+# exe checks slot 25's value (soldier_scale_<value>). a7_soldier_refused: the soldier parts row tried, not offered (rows
+# 0x11, tried 0x8011), the row at 2x: no bit 25.
+$soldierCases = [ordered]@{
+  a7_soldier_parts = @{ plugin = '1 32785 0 2 32785'; ini = @('GraphicsSoldierPartDetail=2'); offered = '0x8011'
+                        scales = 'engine scales active 0x2000000'; value = 'soldier_scale_0.25' }
+  a7_soldier_parts4x = @{ plugin = '1 32785 0 2 32785'; ini = @('GraphicsSoldierPartDetail=4'); offered = '0x8011'
+                          scales = 'engine scales active 0x2000000'; value = 'soldier_scale_0.0625' }
+  a7_soldier_copy = @{ plugin = '1 32785 0 2 32785'; ini = @('GraphicsObjectDetail=2'); revision = 3; offered = '0x8011'
+                       scales = 'engine scales active 0x20000'; value = 'soldier_scale_0' }
+  a7_soldier_refused = @{ plugin = '1 17 0 2 32785'; ini = @('GraphicsSoldierPartDetail=2'); offered = '0x11' }
+}
+foreach ($name in $soldierCases.Keys) {
+  $soldier = $soldierCases[$name]
+  $table[$name] = @{
+    addon = 'current'; args = "d3d11 fixed upgraded plugin $($soldier.value)".TrimEnd(); encoding = 0; plugin = $soldier.plugin
+    ini = $soldier.ini; revision = $soldier.revision
+    lines = @($identity, $mapped, "[Total War] 64-bit Attila: engine plugin ready, rows offered $($soldier.offered)",
+              '[Total War] 64-bit Attila: engine plugin rows tried 0x8011') +
+            @($soldier.scales | Where-Object { $_ } | ForEach-Object { "[Total War] 64-bit Attila: $_" }) + $upgraded
+    forbid = @('engine plugin not installed', 'callbacks registered', 'engine plugin notices') +
+             @(if ($soldier.scales) { 'engine scales active 0x2020000' } else { 'engine scales active' })
+  }
+}
 $table['plugin_sprites'] = @{
   addon = 'current'; args = 'd3d11 fixed upgraded plugin sprite_scales'; encoding = 0; plugin = '1 515 0 2 515'
   ini = $spriteIni
@@ -451,12 +494,11 @@ foreach ($name in $Cases) {
   (@(
     '[ADDON]', 'DisabledAddons=', '[GENERAL]', 'EffectSearchPaths=', 'TextureSearchPaths=', 'PresetPath=.\ReShadePreset.ini',
     '[OVERLAY]', 'TutorialProgress=4', '[renodx]', "SwapChainEncoding=$($case.encoding)"
-  ) + @(if (-not $case.no_revision) { 'Attila64SettingsRevision=2' }) + @(
+  ) + @(if (-not $case.no_revision) { "Attila64SettingsRevision=$(if ($case.revision) { $case.revision } else { 2 })" }) + @(
     '[renodx-preset1]', 'tonemapper=3', 'peak_white_nits=1000', 'diffuse_white_nits=203', 'graphics_white_nits=203', 'gamma_correction=1'
   ) + @($case.ini | Where-Object { $_ })) | Set-Content -LiteralPath (Join-Path $dir 'ReShade.ini') -Encoding ascii
   $env:RENODX_CAPTURE_EVERY = '1'
-  $exeArgs = $case.args + ' gpu'
-  $process = Start-Process -FilePath (Join-Path $dir 'attila64.exe') -ArgumentList $exeArgs -WorkingDirectory $dir -PassThru -NoNewWindow `
+  $process = Start-Process -FilePath (Join-Path $dir 'attila64.exe') -ArgumentList $case.args -WorkingDirectory $dir -PassThru -NoNewWindow `
     -RedirectStandardOutput (Join-Path $dir 'stdout.txt')
   $null = $process.Handle  # keeps the exit code readable after the exit
   if (-not $process.WaitForExit(240000)) { $process.Kill(); "FAIL: ${name}: timed out"; $failed += $name; continue }

@@ -255,6 +255,7 @@ inline Settings SettingsOf(const Sliders& sliders, const feature_settings::AaSli
       .smoke_quality = static_cast<uint32_t>(sliders.smoke_quality),
       .nrd = sliders.denoiser != 0.f,
       .ao_reblur = sliders.ao_reblur != 0.f,
+      .ray_reconstruction = feature_settings::AaSettings(aa).ray_reconstruction,
       .start_past = sliders.start_past != 0.f,
       .sheets_unselfed = sliders.sheets_unselfed != 0.f,
       .shadows_only = sliders.sun_shadows != 0.f && dlaa,

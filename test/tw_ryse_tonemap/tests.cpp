@@ -1,10 +1,12 @@
-// Ryse's tonemap00 (HDRFinalPass, 0xB9B672AA) on WARP: Rendering Mode SDR (the add-on's built shader, hdr 0) against the
+// Ryse's tonemap00 (HDRFinalPass, 0xB9B672AA) on the GPU: Rendering Mode SDR (the add-on's built shader, hdr 0) against the
 // game's own bytes over an exposure ramp of grey and coloured rows, with the same constants and textures: the SDR encode
 // (Hable, sRGB, the sun shafts' screen, the 16^3 colour chart) must be the game's. Control: HDR (Extended) on the same
 // inputs must differ (else the test could not see a change). Then PsychoV35 against the game below white (grey, chroma):
 // Ryse's slider defaults within 5 % and the minimax fit's best, Musa's own must fail (Extended must match the game
-// there). Arguments: the repository (its
-// build's embedded csos) and the game's dumped 0xB9B672AA.ps_5_0.cso; both only read.
+// there). At 4K (R-631): the exposure ramp tiled over 3840 x 2160 (test/tw_tiles.hpp), every draw's tiles bit-equal to
+// its first, the comparisons and the fit on that first tile; the 16^3 colour chart keeps its 256 x 16 (the game's LUT
+// layout). Arguments: the repository (its build's embedded csos) and the game's dumped 0xB9B672AA.ps_5_0.cso; both only
+// read.
 #include <windows.h>
 
 #include <d3d11.h>
@@ -22,6 +24,8 @@
 #include <iterator>
 #include <vector>
 
+#include "../tw_device.hpp"
+#include "../tw_tiles.hpp"
 #include "src/games/rysesonofrome/shared.h"
 
 using Microsoft::WRL::ComPtr;
@@ -63,6 +67,7 @@ Output main(uint id : SV_VertexID) {
 }
 )";
 
+// The exposure ramp, one tile of the screen.
 constexpr UINT WIDTH = 256;
 constexpr UINT HEIGHT = 4;
 
@@ -125,9 +130,9 @@ int main(int argc, char** argv) {
 
   ComPtr<ID3D11Device> device;
   ComPtr<ID3D11DeviceContext> context;
-  if (FAILED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, device.GetAddressOf(), nullptr,
+  if (FAILED(D3D11CreateDevice(tw_test::Adapter().Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, device.GetAddressOf(), nullptr,
                                context.GetAddressOf()))) {
-    std::printf("no WARP device\n");
+    std::printf("no device\n");
     return 2;
   }
   ComPtr<ID3DBlob> vertex_code;
@@ -149,14 +154,15 @@ int main(int argc, char** argv) {
 
   // The scene: 256 steps from 2^-10 to 2^8 per row, rows grey, warm (fire), cold (sky), green.
   constexpr std::array<std::array<float, 3>, HEIGHT> HUES = {{{1.f, 1.f, 1.f}, {1.f, 0.35f, 0.08f}, {0.12f, 0.3f, 1.f}, {0.2f, 1.f, 0.3f}}};
-  std::vector<float> scene(WIDTH * HEIGHT * 4);
+  std::vector<std::array<float, 4>> scene(WIDTH * HEIGHT);
   for (UINT y = 0; y < HEIGHT; ++y) {
     for (UINT x = 0; x < WIDTH; ++x) {
       const float level = std::exp2(-10.f + (18.f * static_cast<float>(x) / static_cast<float>(WIDTH - 1)));
-      for (UINT channel = 0; channel < 3; ++channel) scene[((y * WIDTH + x) * 4) + channel] = level * HUES[y][channel];
-      scene[((y * WIDTH + x) * 4) + 3] = 1.f;
+      for (UINT channel = 0; channel < 3; ++channel) scene[(y * WIDTH) + x][channel] = level * HUES[y][channel];
+      scene[(y * WIDTH) + x][3] = 1.f;
     }
   }
+  const std::vector<std::array<float, 4>> screen_scene = tw_test::Tiled(scene, WIDTH, HEIGHT);
   // The colour chart: 16^3 unwrapped into 256 x 16 (red across a slice, green down, blue by slice), a slight grade on it
   // (the chart's sampling, not identity, is what is compared).
   std::vector<uint8_t> chart(256 * 16 * 4);
@@ -176,7 +182,7 @@ int main(int argc, char** argv) {
   const std::array<float, 4> vignette = {0.9f, 0.9f, 0.9f, 1.f};
   const std::array<float, 4> shafts = {0.2f, 0.18f, 0.12f, 1.f};
   std::array<ComPtr<ID3D11ShaderResourceView>, 10> views = {
-      Texture(device.Get(), WIDTH, HEIGHT, DXGI_FORMAT_R32G32B32A32_FLOAT, scene.data(), WIDTH * 16),
+      Texture(device.Get(), tw_test::SCREEN_WIDTH, tw_test::SCREEN_HEIGHT, DXGI_FORMAT_R32G32B32A32_FLOAT, screen_scene.data(), tw_test::SCREEN_WIDTH * 16),
       Texture(device.Get(), 1, 1, DXGI_FORMAT_R32G32B32A32_FLOAT, luminance.data(), 16),
       Texture(device.Get(), 1, 1, DXGI_FORMAT_R32G32B32A32_FLOAT, bloom.data(), 16),
       Texture(device.Get(), 1, 1, DXGI_FORMAT_R32G32B32A32_FLOAT, alpha.data(), 16),
@@ -197,7 +203,8 @@ int main(int argc, char** argv) {
       .hdr_params0 = {1.f, 0.f, 0.f, 0.f},
       .bloom_colour = {0.15f, 0.15f, 0.15f, 0.f},
       .hdr_params2 = {0.f, 1.f, 1.f, 0.f},
-      .screen_size = {static_cast<float>(WIDTH), static_cast<float>(HEIGHT), 1.f / WIDTH, 1.f / HEIGHT},
+      .screen_size = {static_cast<float>(tw_test::SCREEN_WIDTH), static_cast<float>(tw_test::SCREEN_HEIGHT), 1.f / tw_test::SCREEN_WIDTH,
+                      1.f / tw_test::SCREEN_HEIGHT},
   };
   const auto batch_buffer = Constants(device.Get(), &per_batch, sizeof(per_batch));
 
@@ -208,25 +215,10 @@ int main(int argc, char** argv) {
                                            .MaxLOD = D3D11_FLOAT32_MAX};
   ComPtr<ID3D11SamplerState> sampler;
   device->CreateSamplerState(&sampler_desc, sampler.GetAddressOf());
-  const D3D11_TEXTURE2D_DESC target_desc = {.Width = WIDTH,
-                                            .Height = HEIGHT,
-                                            .MipLevels = 1,
-                                            .ArraySize = 1,
-                                            .Format = DXGI_FORMAT_R32G32B32A32_FLOAT,
-                                            .SampleDesc = {.Count = 1},
-                                            .BindFlags = D3D11_BIND_RENDER_TARGET};
-  D3D11_TEXTURE2D_DESC staging_desc = target_desc;
-  staging_desc.Usage = D3D11_USAGE_STAGING;
-  staging_desc.BindFlags = 0;
-  staging_desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
-  ComPtr<ID3D11Texture2D> target;
-  ComPtr<ID3D11Texture2D> staging;
-  ComPtr<ID3D11RenderTargetView> target_view;
-  device->CreateTexture2D(&target_desc, nullptr, target.GetAddressOf());
-  device->CreateTexture2D(&staging_desc, nullptr, staging.GetAddressOf());
-  device->CreateRenderTargetView(target.Get(), nullptr, target_view.GetAddressOf());
+  const tw_test::ScreenTarget target = tw_test::MakeScreenTarget(device.Get());
 
-  // One draw of `shader` with the add-on's settings `injection` at b13 (the game's shader ignores it): its RGBA out.
+  // One draw of `shader` with the add-on's settings `injection` at b13 (the game's shader ignores it): its RGBA out, the
+  // first tile (every tile checked equal to it).
   const auto draw = [&](ID3D11PixelShader* shader, const ShaderInjectData& injection) {
     const auto injection_buffer = Constants(device.Get(), &injection, sizeof(injection));
     std::array<ID3D11ShaderResourceView*, 10> bound = {};
@@ -243,18 +235,16 @@ int main(int argc, char** argv) {
     context->PSSetConstantBuffers(0, 1, &batch);
     context->PSSetConstantBuffers(13, 1, &settings);
     context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-    const D3D11_VIEWPORT viewport = {.Width = static_cast<float>(WIDTH), .Height = static_cast<float>(HEIGHT), .MaxDepth = 1.f};
+    const D3D11_VIEWPORT viewport = {.Width = static_cast<float>(tw_test::SCREEN_WIDTH), .Height = static_cast<float>(tw_test::SCREEN_HEIGHT),
+                                     .MaxDepth = 1.f};
     context->RSSetViewports(1, &viewport);
-    ID3D11RenderTargetView* targets[] = {target_view.Get()};
-    context->OMSetRenderTargets(1, targets, nullptr);
+    context->OMSetRenderTargets(1, target.target.GetAddressOf(), nullptr);
     context->Draw(3, 0);
-    context->CopyResource(staging.Get(), target.Get());
-    D3D11_MAPPED_SUBRESOURCE mapped = {};
+    context->ClearState();
+    const tw_test::FirstTile tile = tw_test::ReadFirstTile(device.Get(), context.Get(), target, WIDTH, HEIGHT);
+    CHECK(tile.check.mismatches == 0 && tile.check.shifted > 0);
     std::vector<float> pixels(WIDTH * HEIGHT * 4);
-    if (SUCCEEDED(context->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &mapped))) {
-      for (UINT y = 0; y < HEIGHT; ++y) std::memcpy(&pixels[y * WIDTH * 4], static_cast<const uint8_t*>(mapped.pData) + (y * mapped.RowPitch), WIDTH * 16);
-      context->Unmap(staging.Get(), 0);
-    }
+    std::memcpy(pixels.data(), tile.texels.data(), pixels.size() * sizeof(float));
     return pixels;
   };
   // The page's defaults; Rendering Mode and Output per run.

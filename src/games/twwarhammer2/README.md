@@ -25,7 +25,8 @@
   burn 0 - 0.83; 0.05 in 78, 0.1 in 89, 0.5 in 16). The add-on copies t00's tone_mapping on the GPU to hdr_to_screen
   (b4, PsychoV35 only, nothing read back), which interpolates shared.h's per-burn table (11 burns) and multiplies
   Contrast / Shadows / Saturation / Highlight Contrast by it; the rows are back at 1 (= the game's response; Musa's own
-  where no copy is bound). No map list, no trace. WARP fit per burn (the V35 recipe, its highlight guard ladder) against
+  where no copy is bound: the copy carries a tag, so a b4 of the game's, e.g. the battle fog's, is never read as one).
+  No map list, no trace. WARP fit per burn (the V35 recipe, its highlight guard ladder) against
   Rendering Mode SDR through t00 2333E142 -> t01 187C9C6D, 1000 / 203 nits, worst error below white (Musa's own before):
   - burn 0 - 0.15: 3.9 - 4.8 % (110 - 165 %); burn 0.3 - 0.6: 2.9 - 4.3 % (25 - 58 %); burn 0.5 is Musa's own (0.3 %);
   - burn 0.16 - 0.25 (20 files, around the 0.2 knot: its best 5.7 %, no slider set nearer): 5.4 - 8.5 % (75 - 106 %);

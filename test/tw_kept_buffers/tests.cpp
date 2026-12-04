@@ -43,6 +43,7 @@ static std::vector<uint8_t> Read(ID3D11Buffer* buffer) {
 }
 
 int main() {
+  std::setvbuf(stdout, nullptr, _IONBF, 0);  // a crash keeps every line printed before it (R-670)
   if (FAILED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, &device, nullptr, &context))) {
     std::printf("FAIL: no WARP device\n");
     return 1;

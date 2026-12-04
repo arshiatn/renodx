@@ -184,6 +184,7 @@ int Check(const char* path, cascades::Game game) {
 }  // namespace
 
 int main(int argc, char** argv) {
+  std::setvbuf(stdout, nullptr, _IONBF, 0);  // a crash keeps every line printed before it (R-670)
   if (argc < 3) {
     std::printf("usage: shadow_cascades.exe <warhammer.exe> <Warhammer2.exe>\n");
     return 2;

@@ -1,8 +1,11 @@
-# Divinity: Original Sin EE's replaced passes besides the tone map, Vanilla exact on WARP (tests.cpp): each add-on shader
+# Divinity: Original Sin EE's replaced passes besides the tone map, Vanilla exact on the GPU (tests.cpp): each add-on shader
 # compiled with the build's flags against the game's own bytes, and a wrong copy of it that must fail. The game's bytes
 # stay out of the repo: -Census names the d1_ census's cso folder (written from Data\EngineShaders.pak, Materials.pak
 # and the exe's run-time HLSL). amd64 (the game is 64-bit).
-param([string]$Census = (Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\nontw\divinity1\census\cso'))
+# The run holds a shared ticket of tools/tw's GPU lock (-Lock: another lock file; '' = the default gpu_job.lock). -Warp
+# (or RENODX_TW_TEST_WARP=1): on WARP (CPU), no lock. -NoLock: the caller already holds the GPU lock.
+param([string]$Census = (Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\nontw\divinity1\census\cso'),
+      [string]$Lock = '', [switch]$Warp, [switch]$NoLock)
 $ErrorActionPreference = 'Stop'
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $testRoot = Join-Path $repairRoot 'test\tw_d1_post'
@@ -48,8 +51,13 @@ foreach ($hash in $passes.Keys) {
   # The light passes: Player / Local Light Intensity at 2 must double the game's light.
   $row = if ($lightRows -contains $hash) { ' row' } else { '' }
   # The PCSS sun shadows: R1 save T1's traced b0 / b12 (pcss_r1_cb0.txt: its 64 traced floats, then an orthographic
-  # projection of the two cascades' widths and far planes, which the trace does not hold).
-  if ($hash -eq '8F114E47') { $row += " cb0=$testRoot\pcss_r1_cb0.txt cb12=$testRoot\pcss_r1_cb12.txt" }
+  # projection of the two cascades' widths and far planes, which the trace does not hold); the cascade atlas (Shadow,
+  # t1) at its traced size (b0's ShadowProperties 1, 2, 0, 2048).
+  if ($hash -eq '8F114E47') { $row += " cb0=$testRoot\pcss_r1_cb0.txt cb12=$testRoot\pcss_r1_cb12.txt t1=2048x2048" }
+  # SMAA's blend weights, plain and light volumes: Base2 its area texture and Base3 its search texture at the game's
+  # size (EngineShaders.pak's SMAA_AreaTex.dds 160 x 560, SMAA_SearchTex.dds 66 x 33: SMAA before 2.8, point sampled
+  # at e.r x 0.5 + 0 / 0.5), the screen buffers 4K.
+  if ($hash -eq '6AF33A9B' -or $hash -eq 'AD516F39') { $row += ' t1=160x560 t2=66x33' }
   $manifest += "$hash $($passes[$hash]) $game $addon $mutant$row"
 }
 $manifestPath = Join-Path $testBuild 'manifest.txt'
@@ -60,5 +68,25 @@ $vsRoot = & 'C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.ex
 Set-Location -LiteralPath $testBuild
 & 'C:\Program Files\LLVM\bin\clang-cl.exe' --target=x86_64-pc-windows-msvc /nologo /std:c++20 /EHsc /O2 /MT /DNOMINMAX /DWIN32=1 /I $repairRoot "$testRoot\tests.cpp" /Fe:d1_post.exe /link /OPT:REF /OPT:ICF d3d11.lib d3dcompiler.lib dxguid.lib
 if ($LASTEXITCODE -ne 0) { throw 'Divinity 1 post passes test compile failed' }
-& (Join-Path $testBuild 'd1_post.exe') $manifestPath
-if ($LASTEXITCODE -ne 0) { throw 'Divinity 1 post passes test failed' }
+$lockModule = Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\lab\GpuLock.psm1'
+$record = $null
+$callerWarp = $env:RENODX_TW_TEST_WARP
+$Warp = $Warp -or $env:RENODX_TW_TEST_WARP -eq '1'
+if ($Warp) {
+  $env:RENODX_TW_TEST_WARP = '1'
+} elseif ($NoLock) {
+  'The GPU run under the caller''s lock (-NoLock).'
+} elseif (Test-Path -LiteralPath $lockModule) {
+  Import-Module $lockModule -Force
+  # -SettleS 0: the settle only re-checks against takers that skip the queue; a shared correctness run need not wait.
+  $record = Enter-GpuLock -Script $PSCommandPath -Note 'tw_d1_post (GPU)' -Kind shared -SettleS 0 -Lock $Lock
+} else {
+  "No $lockModule`: the GPU run without the lock."
+}
+try {
+  & (Join-Path $testBuild 'd1_post.exe') $manifestPath
+  if ($LASTEXITCODE -ne 0) { throw 'Divinity 1 post passes test failed' }
+} finally {
+  if ($record) { Exit-GpuLock -Record $record -Lock $Lock }
+  $env:RENODX_TW_TEST_WARP = $callerWarp
+}

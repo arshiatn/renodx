@@ -68,6 +68,7 @@ int32_t BakeTriangle(ommBaker baker, uint8_t texel, float cutoff) {
 }  // namespace
 
 int main(int argc, char** argv) {
+  std::setvbuf(stdout, nullptr, _IONBF, 0);  // a crash keeps every line printed before it (R-670)
   if (argc < 2) {
     std::printf("usage: tests.exe <repository>\n");
     return 2;

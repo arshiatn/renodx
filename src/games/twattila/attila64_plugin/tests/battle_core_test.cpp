@@ -637,6 +637,8 @@ int wmain() {
                && shared.render_core_status.load() == 0,
            "reserve: the status has the core's logical CPUs and the cores; the render word is untouched");
     Expect(LinesWith("renodx_attila64: battle core: logical ") == 1 && LinesWith("allowed cores") == 1, "reserve: its line");
+    const char* const not_captured_piece = ", render core: not used (no render thread captured)";
+    Expect(LinesWith(not_captured_piece) == 1, "reserve: its line ends with the render part's state");
 
     // The step moves between threads: the previous one is cleared first.
     last_error_kept = threads[1].Step() && last_error_kept;
@@ -725,6 +727,24 @@ int wmain() {
     Expect(LinesWith("battle core: logical") + LinesWith("battle core: released") == static_cast<int>(battle_core::CHANGE_LINES)
                && LinesWith("further battle core changes not logged") == 1,
            "log: 16 change lines, then one that says so");
+    // The cap is a battle's: the first step after the steps stopped starts it again. The step is aged by the release
+    // threshold (nothing is reserved here, so no watchdog runs).
+    {
+      const std::scoped_lock lock(battle_core::state.mutex);
+      battle_core::state.last_step_ms -= battle_core::release_after_ms;
+    }
+    last_error_kept = threads[0].Step() && last_error_kept;
+    for (int cycle = 0; cycle < 9; ++cycle) {
+      last_error_kept = threads[0].Step() && last_error_kept;
+      shared.core_wanted.fetch_and(~CORE_BATTLE);
+      last_error_kept = threads[0].Step() && last_error_kept;
+      shared.core_wanted.store(CORE_BATTLE);
+    }
+    Expect(LinesWith("battle core: logical") + LinesWith("battle core: released") == 2 * static_cast<int>(battle_core::CHANGE_LINES)
+               && LinesWith("further battle core changes not logged") == 2,
+           "log: the next battle's first 16 change lines are logged again, then one that says so");
+    Expect(LinesWith(not_captured_piece) == LinesWith("battle core: logical"),
+           "log: every reserve line ends with the render part's state");
 
     // Another program changes the default: it is kept, the feature stops for the session.
     last_error_kept = threads[0].Step() && last_error_kept;
@@ -828,6 +848,8 @@ int wmain() {
     const char* const yield_line =
         "render core: stopped: another program changed the render thread's CPU sets, left as they are";
     const char* const refused_line = "render core: stopped: Windows refused";
+    const char* const refused_piece = ", render core: not used (Windows refused)";
+    const char* const ended_piece = ", render core: not used (the render thread has ended)";
     const char* const kept_line = " keeps the CPU sets it has";
     const char* const ended_line = "render core: not used: the render thread has ended";
     const char* const refused_write_line = "battle core: stopped: Windows refused (the CPU set write, error 5)";
@@ -897,8 +919,9 @@ int wmain() {
            "bits: the render part turned off, both released");
     step(0);
     Expect(StatusField(CORE_STATE_SHIFT) == CORE_ACTIVE && RenderField(CORE_STATE_SHIFT) == CORE_WAITING
-               && Selected(render_handle).empty() && ProcessDefault() == kept && holders(core) == 1,
-           "bits: the step after reserves the battle core alone");
+               && Selected(render_handle).empty() && ProcessDefault() == kept && holders(core) == 1
+               && LinesWith(", render core: not used (turned off)") == 1,
+           "bits: the step after reserves the battle core alone, its line says the render part is turned off");
     shared.core_wanted.fetch_or(CORE_RENDER);
     step(0);
     Expect(StatusField(CORE_STATE_SHIFT) == CORE_WAITING && ProcessDefault() == every_id
@@ -962,8 +985,9 @@ int wmain() {
            "yield: the render part alone ends, the battle core stays");
     reserve_again();
     Expect(StatusField(CORE_STATE_SHIFT) == CORE_ACTIVE && RenderField(CORE_STATE_SHIFT) == CORE_YIELDED
-               && Selected(render_handle) == own_rule && ProcessDefault() == kept && LinesWith(yield_line) == 1,
-           "yield: stays over a new reserve, the thread is not selected again");
+               && Selected(render_handle) == own_rule && ProcessDefault() == kept && LinesWith(yield_line) == 1
+               && LinesWith(", render core: not used (another program changed the render thread's CPU sets, left as they are)") == 1,
+           "yield: stays over a new reserve, the thread is not selected again, the reserve line says why");
 
     // Windows refuses the select (a handle without the right): the render part fails alone with its own error, and
     // is not tried again.
@@ -972,12 +996,13 @@ int wmain() {
     capture_and_step();
     Expect(StatusField(CORE_STATE_SHIFT) == CORE_ACTIVE && RenderField(CORE_STATE_SHIFT) == CORE_FAILED
                && RenderField(RENDER_ERROR_SHIFT) == ERROR_ACCESS_DENIED && Selected(render_handle).empty()
-               && ProcessDefault() == kept && holders(core) == 1 && LinesWith(refused_line) == 1 && LinesWith(", error 5)") == 1,
+               && ProcessDefault() == kept && holders(core) == 1 && LinesWith(refused_line) == 1 && LinesWith(", error 5)") == 1
+               && LinesWith(refused_piece) == 1,
            "refused: the render part fails with its own error, the battle core is reserved");
     reserve_again();
     Expect(StatusField(CORE_STATE_SHIFT) == CORE_ACTIVE && RenderField(CORE_STATE_SHIFT) == CORE_FAILED && ProcessDefault() == kept
-               && LinesWith(refused_line) == 1,
-           "refused: stays, no second select");
+               && LinesWith(refused_line) == 1 && LinesWith(refused_piece) == 2,
+           "refused: stays, no second select, every reserve line says so");
     battle_core::render_handle_access = battle_core::STEP_THREAD_ACCESS;
     {
       const std::scoped_lock lock(battle_core::state.mutex);
@@ -1068,6 +1093,67 @@ int wmain() {
              "release: a render thread that ended is recorded as ended, with no line about its sets");
     }
 
+    // The watchdog's own read of the render thread's sets fails while both cores are held (the handle swapped for one
+    // without that right): the render part alone ends, as failed while the thread runs, as ended when it has ended.
+    // Control: with the full handle the watchdog's ticks before the swap leave the render core.
+    new_session(1);
+    capture_and_step();
+    Sleep(4 * battle_core::watchdog_ms);
+    const bool held_before_refusal = RenderField(CORE_STATE_SHIFT) == CORE_ACTIVE && ProcessDefault() == kept_both
+                                     && LinesWith(refused_line) == 0;
+    {
+      HANDLE unreadable = nullptr;
+      Expect(DuplicateHandle(GetCurrentProcess(), render_handle, GetCurrentProcess(), &unreadable,
+                             THREAD_SET_LIMITED_INFORMATION | SYNCHRONIZE, FALSE, 0)
+                 != FALSE,
+             "render: the render thread's handle is duplicated without the right to read it");
+      Expect(unreadable != nullptr, "render: the duplicate of the render thread's handle is a handle");
+      const std::scoped_lock lock(battle_core::state.mutex);
+      CloseHandle(battle_core::state.render_thread);
+      battle_core::state.render_thread = unreadable;
+    }
+    Expect(held_before_refusal && WaitForLine(refused_line) && RenderField(CORE_STATE_SHIFT) == CORE_FAILED
+               && RenderField(RENDER_ERROR_SHIFT) == ERROR_ACCESS_DENIED && StatusField(CORE_STATE_SHIFT) == CORE_ACTIVE
+               && Reserved() && ProcessDefault() == kept && holders(core) == 1 && LinesWith(refused_line) == 1
+               && LinesWith(", error 5)") == 1 && LinesWith(yield_line) == 0 && LinesWith(ended_line) == 0
+               && LinesWith("released") == 0,
+           "watchdog: a refused read of the render thread's sets ends the render part alone, as failed with the error");
+    reserve_again();
+    Expect(StatusField(CORE_STATE_SHIFT) == CORE_ACTIVE && RenderField(CORE_STATE_SHIFT) == CORE_FAILED && ProcessDefault() == kept
+               && LinesWith(refused_line) == 1 && LinesWith(refused_piece) == 1,
+           "watchdog: the failed read stays for the session, the next reserve line says so");
+    new_session(1);
+    {
+      RenderThread ended;
+      ended.Run(RENDER_CAPTURE);
+      step(0);
+      Sleep(4 * battle_core::watchdog_ms);
+      const bool held_before_end = RenderField(CORE_STATE_SHIFT) == CORE_ACTIVE && ProcessDefault() == kept_both
+                                   && LinesWith(ended_line) == 0;
+      {
+        HANDLE unreadable = nullptr;
+        Expect(DuplicateHandle(GetCurrentProcess(), ended.thread.native_handle(), GetCurrentProcess(), &unreadable,
+                               THREAD_SET_LIMITED_INFORMATION | SYNCHRONIZE, FALSE, 0)
+                   != FALSE,
+               "render: the ended thread's handle is duplicated without the right to read it");
+        Expect(unreadable != nullptr, "render: the duplicate of the ended thread's handle is a handle");
+        // Under the lock: the watchdog sees the ended thread only through the handle it cannot read.
+        const std::scoped_lock lock(battle_core::state.mutex);
+        CloseHandle(battle_core::state.render_thread);
+        battle_core::state.render_thread = unreadable;
+        end_thread(&ended);
+      }
+      Expect(held_before_end && WaitForLine(ended_line) && RenderField(CORE_STATE_SHIFT) == CORE_NO_THREAD
+                 && RenderField(RENDER_ERROR_SHIFT) == 0 && StatusField(CORE_STATE_SHIFT) == CORE_ACTIVE && Reserved()
+                 && ProcessDefault() == kept && holders(core) == 1 && LinesWith(ended_line) == 1 && LinesWith(refused_line) == 0
+                 && LinesWith(yield_line) == 0 && LinesWith("released") == 0,
+             "watchdog: a refused read on a render thread that ended ends the render part alone, as ended");
+      reserve_again();
+      Expect(StatusField(CORE_STATE_SHIFT) == CORE_ACTIVE && RenderField(CORE_STATE_SHIFT) == CORE_NO_THREAD
+                 && ProcessDefault() == kept && LinesWith(ended_line) == 1 && LinesWith(ended_piece) == 1,
+             "watchdog: the ended thread stays for the session, the next reserve line says so");
+    }
+
     if (write_swapped) {
       // A step whose reserve is to reach the armed write; true when it was refused there. Disarmed either way: a
       // reserve that missed the write would have the next case's reset refused.
@@ -1119,35 +1205,50 @@ int wmain() {
     new_session(1);
     step(0);
     Expect(StatusField(CORE_STATE_SHIFT) == CORE_ACTIVE && RenderField(CORE_STATE_SHIFT) == CORE_NO_THREAD && ProcessDefault() == kept
-               && holders(core) == 1 && LinesWith("render") == 0,
-           "no thread: nothing captured, the battle core alone");
+               && holders(core) == 1 && LinesWith("render") == 1 && LinesWith(not_captured_piece) == 1,
+           "no thread: nothing captured, the battle core alone, the reserve line says so");
     new_session(1);
     std::thread([] { battle_core::SetRenderThread(&shared, api); }).join();
     step(0);
     Expect(StatusField(CORE_STATE_SHIFT) == CORE_ACTIVE && RenderField(CORE_STATE_SHIFT) == CORE_NO_THREAD && ProcessDefault() == kept
-               && LinesWith("render core: not used: the render thread has ended") == 1,
-           "no thread: a render thread that ended, the battle core alone");
+               && LinesWith(ended_line) == 1 && LinesWith(ended_piece) == 1,
+           "no thread: a render thread that ended, the battle core alone, the reserve line says so");
 
     // A render thread with a rule of its own (selected sets, then an affinity): left alone, and looked at again at
     // the next reserve.
+    const char* const own_rule_piece = ", render core: not used (the render thread has its own CPU rule)";
     new_session(1);
     render.Run(RENDER_CAPTURE);
     SetThreadSelectedCpuSets(render_handle, own_rule.data(), 1);
     step(0);
     Expect(StatusField(CORE_STATE_SHIFT) == CORE_ACTIVE && RenderField(CORE_STATE_SHIFT) == CORE_OWN_RULE
                && Selected(render_handle) == own_rule && ProcessDefault() == kept
-               && LinesWith("render core: not used: the render thread has its own CPU rule") == 1,
+               && LinesWith("render core: not used: the render thread has its own CPU rule") == 1
+               && LinesWith(own_rule_piece) == 1,
            "own rule: the render thread's sets stay, the default keeps the render core's CPUs");
     SetThreadSelectedCpuSets(render_handle, nullptr, 0);
     SetThreadAffinityMask(render_handle, found_affinity & (~found_affinity + 1));
     reserve_again();
     Expect(RenderField(CORE_STATE_SHIFT) == CORE_OWN_RULE && Selected(render_handle).empty() && ProcessDefault() == kept
-               && LinesWith("has its own CPU rule") == 1,
-           "own rule: an affinity of its own (logged once)");
+               && LinesWith("render core: not used: the render thread has its own CPU rule") == 1
+               && LinesWith(own_rule_piece) == 2,
+           "own rule: an affinity of its own (its line once, the second reserve's line says it again)");
     SetThreadAffinityMask(render_handle, found_affinity);
     reserve_again();
-    Expect(RenderField(CORE_STATE_SHIFT) == CORE_ACTIVE && Selected(render_handle) == render_core_ids && ProcessDefault() == kept_both,
+    Expect(RenderField(CORE_STATE_SHIFT) == CORE_ACTIVE && Selected(render_handle) == render_core_ids && ProcessDefault() == kept_both
+               && LinesWith(own_rule_piece) == 2 && LinesWith(render_piece) == 1,
            "own rule: gone at the next reserve, the render core is used");
+    // The render part alone with a rule on its thread: the reserve holds no core, and its line says why.
+    new_session(-1);
+    shared.core_wanted.store(CORE_RENDER);
+    render.Run(RENDER_CAPTURE);
+    SetThreadSelectedCpuSets(render_handle, own_rule.data(), 1);
+    step(0);
+    Expect(Reserved() && StatusField(CORE_STATE_SHIFT) == CORE_WAITING && RenderField(CORE_STATE_SHIFT) == CORE_OWN_RULE
+               && ProcessDefault() == every_id && LinesWith("battle core: logical") == 0
+               && LinesWith("renodx_attila64: render core: not used (the render thread has its own CPU rule)") == 1,
+           "render alone: a reserve that holds no core has its line too");
+    SetThreadSelectedCpuSets(render_handle, nullptr, 0);
 
     // The drawing check: the render core is the drawing thread's, whatever its CPU time. S0's pattern (the re-reserve
     // at a PT battle start: the render thread waits in Present for most of each frame while the steps come about every
@@ -1203,9 +1304,10 @@ int wmain() {
     reserve_again();
     Sleep(2 * battle_core::watchdog_ms);
     Expect(LinesWith(not_render_line) == 1 && LinesWith("render core: logical") == 1
+               && LinesWith(", render core: not used (the game draws on another thread)") == 2
                && RenderField(CORE_STATE_SHIFT) == CORE_NOT_RENDER && StatusField(CORE_STATE_SHIFT) == CORE_ACTIVE
                && Selected(render_handle).empty() && ProcessDefault() == kept,
-           "drawing: the verdict stays for the session, later reserves place no render core and log no second line");
+           "drawing: the verdict stays for the session, later reserves place no render core, log no second line and say why");
 
     // RenderCore=0: off for the process. Nothing is captured, and the bit set later reserves no render core.
     new_session(0);
@@ -1216,7 +1318,8 @@ int wmain() {
     step(0);
     Expect(RenderField(CORE_STATE_SHIFT) == CORE_OFF_INI && battle_core::state.render_thread == nullptr
                && LinesWith("renodx_attila64: render thread ") == 0
-               && LinesWith("render core: off in ReShade.ini, RenderCore=0 (render thread 0, error 0)") == 1 && StatusField(CORE_STATE_SHIFT) == CORE_ACTIVE
+               && LinesWith("render core: off in ReShade.ini, RenderCore=0 (render thread 0, error 0)") == 1
+               && LinesWith(", render core: not used (off in ReShade.ini, RenderCore=0)") == 1 && StatusField(CORE_STATE_SHIFT) == CORE_ACTIVE
                && ProcessDefault() == kept && Selected(render_handle).empty(),
            "key: 0 captures nothing and never places, even with the bit set later");
 

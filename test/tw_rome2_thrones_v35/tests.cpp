@@ -1,4 +1,4 @@
-// PsychoV35's V35 FIT for Rome II and Thrones of Britannia on WARP (the recipe: Shogun 2's test/tw_shogun2_romer_toe,
+// PsychoV35's V35 FIT for Rome II and Thrones of Britannia on the GPU (the recipe: Shogun 2's test/tw_shogun2_romer_toe,
 // tools\tw\testbin\scratch\g04_\v35_pilot.md), through test/tw_psychov35's chains (its tests.cpp included, its main
 // renamed): Rome II's t00 EE1DA45C -> t01 850AEE44 (black 10^-4, white 1, the identity curve), Thrones' t00 8BF6B657 ->
 // t01 D0FAF089 (the identity S-curve), both decoded in the frame's gamma (Gamma Correction on: 2.2). PsychoV35 at each
@@ -16,6 +16,9 @@
 // fit's best) within 5 % and within 0.5 % of that fit's best, its guard at 1000 / 203, 2500 / 275 within 20 %; CONTROL
 // that must fail 5 %: Contrast and Saturation 1.2; the grey ramps rise, SDR reaches 100 nits, the measured bands are not
 // empty. Report: Rome II on the S-shaped curve (a scene the fit did not see), before and after.
+// At 4K (R-631, R-644): the chains are test/tw_psychov35's RunRome2 and RunThrones, every draw over the 3840 x 2160 screen
+// (its Draw: the fit's scene tiled, every tile bit-equal to the first), the fits and the bars on that first tile. The
+// chains' 1 x 1 bloom, black and white points and fog-of-war mask and the 256 x 1 S-curve stay the game's sizes.
 // tests <cso folder> (run.ps1: r_t00, r_t01, th_t00, th_t01 with the build's flags, reflection kept).
 #include <chrono>
 
@@ -35,43 +38,6 @@ static std::vector<Float4> FitScene() {
     for (const float s : {0.4f, 0.8f, 0.95f}) columns.push_back(Hue(h * 360.f / 21.f, s));
   }
   return Scene(columns, -14.f, 0.45f, 1.f);
-}
-
-// Rome II's chain with the add-on's data (RunRome2's bindings; its sliders are fixed at Musa's own).
-static rome2::ShaderInjectData Rome2Injection(float mode, float hue_clip) {
-  rome2::ShaderInjectData si = {};
-  si.peak_white_nits = PEAK;
-  si.diffuse_white_nits = NITS;
-  si.graphics_white_nits = NITS;
-  si.gamma_correction = 1.f;
-  si.swap_chain_encoding = 1.f;
-  si.hdr = mode;
-  si.bloom = 1.f;
-  si.vignette = 1.f;
-  si.godrays = 1.f;
-  si.v35_exposure = si.v35_highlights = si.v35_shadows = si.v35_contrast = 1.f;
-  si.v35_highlight_contrast = si.v35_shadow_contrast = 1.f;
-  si.v35_saturation = si.v35_highlight_saturation = 1.f;
-  si.v35_roll_off = 1.f;
-  si.v35_gamut_compression = 1.f;
-  si.hue_clip = hue_clip;
-  return si;
-}
-
-static std::vector<Float3> RunRome2(const Chain& chain, const std::vector<Float4>& scene, const rome2::ShaderInjectData& si,
-                                    bool identity_curve = true) {
-  Bindings first = AttilaToneMapper(scene, identity_curve);
-  first.views["g_black_and_white_points_sampler"] = Texture2D(1, 1, {Float4{-4.f, 1e-4f, 0.f, 1.f}});
-  first.injection = Bytes(si);
-  const auto handoff = Draw(chain.rome2_tone_mapper->after, first);
-  Bindings second = AttilaHdrToScreen(handoff, true);
-  second.views["god_rays_sampler"] = Texture2D(WIDTH, HEIGHT, std::vector<Float4>(WIDTH * HEIGHT, Float4{}));
-  second.words["g_gamma_output"] = F({2.2f});
-  second.words["g_inv_gamma_output"] = F({1.f / 2.2f});
-  second.injection = Bytes(si);
-  std::vector<Float3> linear;
-  for (const auto& o : Draw(chain.rome2_hdr_to_screen->after, second)) linear.push_back(Decode(o, 2.2f));
-  return linear;
 }
 
 template <typename Injection>
@@ -292,18 +258,7 @@ static void FitGame(const char* name, const DrawFn& draw, const Injection& sdr_s
 int main(int argc, char** argv) {
   REQUIRE(argc >= 2);
   const std::filesystem::path folder = argv[1];
-  const D3D_FEATURE_LEVEL level = D3D_FEATURE_LEVEL_11_0;
-  REQUIRE(SUCCEEDED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0, &level, 1, D3D11_SDK_VERSION, &device, nullptr, &context)));
-  const char* vertex_source =
-      "struct O { float4 position : SV_Position; float2 uv : TEXCOORD0; };"
-      "O main(uint id : SV_VertexID) { O o; o.uv = float2((id << 1) & 2, id & 2);"
-      "o.position = float4(o.uv * float2(2, -2) + float2(-1, 1), 0, 1); return o; }";
-  ComPtr<ID3DBlob> vertex_code;
-  REQUIRE(SUCCEEDED(D3DCompile(vertex_source, std::strlen(vertex_source), nullptr, nullptr, nullptr, "main", "vs_4_0", 0, 0, &vertex_code, nullptr)));
-  REQUIRE(SUCCEEDED(device->CreateVertexShader(vertex_code->GetBufferPointer(), vertex_code->GetBufferSize(), nullptr, &full_screen)));
-  const D3D11_SAMPLER_DESC sampler_desc = {D3D11_FILTER_MIN_MAG_MIP_LINEAR, D3D11_TEXTURE_ADDRESS_CLAMP, D3D11_TEXTURE_ADDRESS_CLAMP,
-                                           D3D11_TEXTURE_ADDRESS_CLAMP, 0, 1, D3D11_COMPARISON_NEVER, {}, 0, D3D11_FLOAT32_MAX};
-  REQUIRE(SUCCEEDED(device->CreateSamplerState(&sampler_desc, &linear_clamp)));
+  CreateDevice();
   std::map<std::string, Pair> shaders;
   for (const char* name : {"r_t00", "r_t01", "th_t00", "th_t01"}) {
     const Shader shader = LoadPixelShader(folder / (std::string(name) + ".cso"));
@@ -315,7 +270,6 @@ int main(int argc, char** argv) {
   chain.thrones_tone_mapper = &shaders["th_t00"];
   chain.thrones_hdr_to_screen = &shaders["th_t01"];
   const auto scene = FitScene();
-
   // Rome II: Recommended's Hue Clip 0.8 (HUE_CLIP_DEFAULT 80), SDR without it (ReportToe's).
   FitGame(
       "Rome II", [&](const rome2::ShaderInjectData& si) { return RunRome2(chain, scene, si); }, Rome2Injection(0.f, 0.f),

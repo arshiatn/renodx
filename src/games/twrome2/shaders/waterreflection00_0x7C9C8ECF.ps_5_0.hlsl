@@ -125,10 +125,12 @@ void main(
     float ray_length = 10000.f;
     if (z_step < 0.f) ray_length = min(ray_length, 0.99015796f * start_z / -z_step);
     const float3 origin = WaterProject(r1.xyz);
+    // Reflection Quality: x the most steps over the whole slider (0.25x - 16x: 32 - 2048), as Attila's ssr_hiz.hlsli
+    // (64 x, 16 - 1024). Ours: AMD gives no upper bound (FidelityFX SSSR sample: "1..?", most rays end within ~20).
     float3 hit;
     const float confidence =
         SsrTrace(origin, WaterProject(r1.xyz + water_ray_direction * ray_length) - origin, water_ray_direction,
-                 (uint)clamp(128.f * quality, 32.f, 512.f), camera_position_and_reflection_height.xyz, hit);
+                 (uint)clamp(128.f * quality, 32.f, 2048.f), camera_position_and_reflection_height.xyz, hit);
     o0.xyz = confidence > 0.f ? scene_tex.SampleLevel(scene_sam_s, hit.xy, 0).xyz : 0.f;
     o0.w = confidence * saturate(0.01f * (250.f - r0.y));
     return;

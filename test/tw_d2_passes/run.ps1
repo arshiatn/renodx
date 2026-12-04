@@ -1,8 +1,11 @@
-# Divinity: Original Sin 2 DE's replaced passes, Vanilla exact on WARP: test/tw_d1_post/tests.cpp built with DIVINITY2.
+# Divinity: Original Sin 2 DE's replaced passes, Vanilla exact on the GPU: test/tw_d1_post/tests.cpp built with DIVINITY2.
 # Each add-on shader compiled with the build's flags against the game's own bytes, and a wrong copy of it that must fail.
 # The game's bytes stay out of the repo: -Census names the d2 census's dxbc folder (written from EngineShaders.pak).
 # amd64 (the game is 64-bit).
-param([string]$Census = (Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\nontw\divinity2\shader_dump\dxbc'))
+# The run holds a shared ticket of tools/tw's GPU lock (-Lock: another lock file; '' = the default gpu_job.lock). -Warp
+# (or RENODX_TW_TEST_WARP=1): on WARP (CPU), no lock. -NoLock: the caller already holds the GPU lock.
+param([string]$Census = (Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\nontw\divinity2\shader_dump\dxbc'),
+      [string]$Lock = '', [switch]$Warp, [switch]$NoLock)
 $ErrorActionPreference = 'Stop'
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $harness = Join-Path $repairRoot 'test\tw_d1_post\tests.cpp'
@@ -54,7 +57,10 @@ foreach ($hash in $passes.Keys) {
   if ($addonExit -ne 0) { throw "fxc failed: $($source.Name)" }
   if ($mutantExit -ne 0) { throw "fxc failed: the wrong copy of $($source.Name)" }
   $stage, $check, $own = $passes[$hash] -split ' '
-  $manifest += "$hash $stage $game $addon $mutant $check $(if ($own) { $constants[$own] })".TrimEnd()
+  # The cascade atlas (Shadow, t1) at the game's size: N x 1024 cascades in 2048 x 2048, N x 2048 in 4096 x 4096 (the
+  # shaders' half-texel clamps 1 / 4096 and 1 / 8192).
+  $atlas = if ($source.Name -match 'x2048_') { 4096 } else { 2048 }
+  $manifest += "$hash $stage $game $addon $mutant $check $(if ($own) { $constants[$own] }) t1=$($atlas)x$atlas"
 }
 $manifestPath = Join-Path $testBuild 'manifest.txt'
 Set-Content -LiteralPath $manifestPath -Value $manifest -Encoding ascii
@@ -64,5 +70,25 @@ $vsRoot = & 'C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.ex
 Set-Location -LiteralPath $testBuild
 & 'C:\Program Files\LLVM\bin\clang-cl.exe' --target=x86_64-pc-windows-msvc /nologo /std:c++20 /EHsc /O2 /MT /DNOMINMAX /DWIN32=1 /DDIVINITY2 /I $repairRoot $harness /Fe:d2_passes.exe /link /OPT:REF /OPT:ICF d3d11.lib d3dcompiler.lib dxguid.lib
 if ($LASTEXITCODE -ne 0) { throw 'Divinity 2 passes test compile failed' }
-& (Join-Path $testBuild 'd2_passes.exe') $manifestPath
-if ($LASTEXITCODE -ne 0) { throw 'Divinity 2 passes test failed' }
+$lockModule = Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\lab\GpuLock.psm1'
+$record = $null
+$callerWarp = $env:RENODX_TW_TEST_WARP
+$Warp = $Warp -or $env:RENODX_TW_TEST_WARP -eq '1'
+if ($Warp) {
+  $env:RENODX_TW_TEST_WARP = '1'
+} elseif ($NoLock) {
+  'The GPU run under the caller''s lock (-NoLock).'
+} elseif (Test-Path -LiteralPath $lockModule) {
+  Import-Module $lockModule -Force
+  # -SettleS 0: the settle only re-checks against takers that skip the queue; a shared correctness run need not wait.
+  $record = Enter-GpuLock -Script $PSCommandPath -Note 'tw_d2_passes (GPU)' -Kind shared -SettleS 0 -Lock $Lock
+} else {
+  "No $lockModule`: the GPU run without the lock."
+}
+try {
+  & (Join-Path $testBuild 'd2_passes.exe') $manifestPath
+  if ($LASTEXITCODE -ne 0) { throw 'Divinity 2 passes test failed' }
+} finally {
+  if ($record) { Exit-GpuLock -Record $record -Lock $Lock }
+  $env:RENODX_TW_TEST_WARP = $callerWarp
+}

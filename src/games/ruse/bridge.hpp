@@ -346,6 +346,39 @@ inline bool CurrentCamera(std::array<double, 16>* view_projection, std::array<do
   return true;
 }
 
+// This frame's clip to last frame's from the camera pass's registers (rows acting on column vectors): its previous
+// view-projection (c0-c3) x its inverse view-projection (c4-c7), composed in doubles, so no float position passes
+// through the world (near 2e6 units: a float round trip there moved the prepare pass's motion up to 0.16 px at 3840
+// wide, tw_ruse_bridge 4). UE4's ClipToPrevClip (SceneView.cpp, FSceneView::SetupCommonViewUniformBufferParameters:
+// InvViewProj x PrevViewProj, row vectors, both without the jitter as these registers are).
+inline std::array<float, 16> ClipToPreviousClip(const std::array<float, 36>& camera) {
+  std::array<float, 16> clip_to_previous_clip = {};
+  for (size_t row = 0; row < 4; ++row) {
+    for (size_t column = 0; column < 4; ++column) {
+      double value = 0.0;
+      for (size_t k = 0; k < 4; ++k) {
+        value += static_cast<double>(camera[(row * 4) + k]) * static_cast<double>(camera[16 + (k * 4) + column]);
+      }
+      clip_to_previous_clip[(row * 4) + column] = static_cast<float>(value);
+    }
+  }
+  return clip_to_previous_clip;
+}
+
+// The prepare pass's constants from the camera pass's registers (c0-c8): c0-c3 this frame's clip to last frame's, c8
+// RenderDt; c9 (prepare's and writeback's) the size, HDRParam and whether s2 holds the game's velocity.
+inline std::array<float, 40> PrepareConstants(const std::array<float, 36>& camera, uint32_t width, uint32_t height,
+                                              float hdr_param, bool game_velocity) {
+  std::array<float, 40> constants = {};
+  std::ranges::copy(ClipToPreviousClip(camera), constants.begin());
+  std::ranges::copy(std::span(camera).subspan<32, 4>(), constants.begin() + 32);
+  constants[36] = static_cast<float>(width);
+  constants[37] = static_cast<float>(height);
+  constants[38] = hdr_param;
+  constants[39] = (game_velocity ? 1.f : 0.f);
+  return constants;
+}
+
 // The D3D9 passes' shaders and the shared textures, once (the ground's ambient occlusion without rays uses them without the
 // helper: ray_tracing.hpp).
 inline bool MakeObjects(IDirect3DDevice9* host, std::span<const uint8_t> quad, std::span<const uint8_t> prepare,
@@ -439,11 +472,9 @@ inline void Evaluate(reshade::api::command_list* cmd_list, std::span<const uint8
     state.reset = true;
     return;
   }
-  std::array<float, 40> constants = {};
-  std::memcpy(constants.data(), state.camera.data(), sizeof(state.camera));
-  constants[36] = static_cast<float>(state.width);
-  constants[37] = static_cast<float>(state.height);
-  constants[38] = state.hdr_param;
+  // No game velocity bound (s2): the camera's motion alone.
+  const std::array<float, 40> constants =
+      PrepareConstants(state.camera, state.width, state.height, state.hdr_param, false);
   const std::array<IDirect3DSurface9*, 3> inputs = {state.color.host_surface.Get(), state.depth.host_surface.Get(),
                                                     state.motion.host_surface.Get()};
   const std::array<IDirect3DBaseTexture9*, 2> sources = {scene, depth.Get()};

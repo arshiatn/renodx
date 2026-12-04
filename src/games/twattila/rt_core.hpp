@@ -216,6 +216,7 @@ struct Settings {
   uint32_t smoke_quality = 1;
   bool nrd = false;            // Ray Tracing Denoiser: NRD without Ray Reconstruction (dlaa_bridge.h RT_NRD)
   bool ao_reblur = false;      // AO under Ray Reconstruction: REBLUR, not the history (dlaa_bridge.h RT_AO_REBLUR)
+  bool ray_reconstruction = false;  // Ray Reconstruction is the chosen upscaler (NrdAsked before a set's first answer)
   bool start_past = false;     // dlaa_bridge.h RT_START_PAST
   bool sheets_unselfed = false;  // dlaa_bridge.h RT_SHEETS_UNSELFED
   // The lit particles streamed out with no ray tracing (smoke_map.hpp: any GPU, no helper).
@@ -1283,6 +1284,15 @@ inline bool CheapFogAlone(const Settings& settings) {
   return settings.cheap_fog_alone && settings.fog_shadows
          && !(settings.sun_shadows || settings.ambient_occlusion || settings.light_bounce || settings.reflections || settings.specular_occlusion
               || settings.local_lights);
+}
+
+// The Denoiser at NRD is asked (RT_NRD) while Ray Reconstruction denoises nothing. Until an evaluation since the set was
+// made (Release / Prepare) answers, the choice of it stands for it (as Configure: not with the fog's shadows alone): a
+// set's first traced frame under RR asks no NRD, the addon's own filters take that frame.
+inline bool NrdAsked(const Settings& settings) {
+  const bool reconstructs = (dlaa_bridge::bridge.reconstruction_answered ? dlaa_bridge::bridge.reconstructing
+                                                                         : (settings.ray_reconstruction && !CheapFogAlone(settings)));
+  return settings.nrd && !reconstructs;
 }
 
 // Whether any ray this frame meets grass (the helper's GRASS and GRASS_STILL instance masks: the sun's rays, the AO's and Path-Traced
@@ -3845,7 +3855,7 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
                | (runtime.settings.light_steady ? dlaa_bridge::RT_LIGHT_STEADY : 0u)
                | ((lights && lights_in_bounce) ? dlaa_bridge::RT_LIGHTS_IN_BOUNCE : 0u) | ((lights && light_ratio) ? dlaa_bridge::RT_LIGHT_RATIO : 0u)
                | (dlaa_bridge::bridge.reconstructing ? dlaa_bridge::RT_RECONSTRUCTED : 0u)
-               | ((runtime.settings.nrd && !dlaa_bridge::bridge.reconstructing) ? dlaa_bridge::RT_NRD : 0u)
+               | (NrdAsked(runtime.settings) ? dlaa_bridge::RT_NRD : 0u)
                | ((runtime.settings.ao_reblur && dlaa_bridge::bridge.reconstructing) ? dlaa_bridge::RT_AO_REBLUR : 0u)
                | (runtime.settings.start_past ? dlaa_bridge::RT_START_PAST : 0u)
                | (runtime.settings.sheets_unselfed ? dlaa_bridge::RT_SHEETS_UNSELFED : 0u)
@@ -4611,7 +4621,7 @@ inline void Update(const Settings& settings) {
   constexpr uint64_t STATUS_LINE_DELAY_MS = 3000;
   if (!(runtime.settings == settings)) runtime.status_log_time = GetTickCount64() + STATUS_LINE_DELAY_MS;
   runtime.settings = settings;
-  const bool nrd = settings.nrd && !dlaa_bridge::bridge.reconstructing;
+  const bool nrd = internal::NrdAsked(settings);
   // Path-Traced AO is the Light Bounce's light: with AO under Ray Reconstruction at REBLUR it cleans that too, as RTAO.
   const bool nrd_path_ambient = settings.ao_reblur && dlaa_bridge::bridge.reconstructing && settings.path_tracing && settings.path_ambient;
   dlaa_bridge::bridge.nrd_ask_bounce = (nrd || nrd_path_ambient) && settings.light_bounce;

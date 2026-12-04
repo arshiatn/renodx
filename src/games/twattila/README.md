@@ -1,5 +1,9 @@
 # Total War: ATTILA (RenoDX HDR, ATN)
 
+## Next release: notes draft
+
+- Tested on one PC (AMD CPU, NVIDIA GPU): untested on other CPUs.
+
 ## Dev, torch shadows under Ray Reconstruction (2026-11-28; built only, not stamped, not installed, not run in game)
 
 - Fixed: **torch and fire shadows under DLSS Ray Reconstruction with more than 1 ray a pixel** (Rays a Pixel) use
@@ -18,6 +22,15 @@
 ## Dev, Denoise Before Tone Mapping on the game's scene (2026-11-28; built only, not stamped, not installed, not run in game)
 
 - Fixed: Denoise Before Tone Mapping (Experimental) did nothing in game; it now works at every render scale.
+
+## Dev, Fewer Constant Uploads on the 64-bit port (2026-11-27; built only, not stamped, not installed, not run in game)
+
+- New (64-bit): **Fewer Constant Uploads (Experimental, restart)** is on by default on the port (a saved Off is cleared
+  once); ReShade.log once `[Total War] Fewer Constant Uploads: on.`. Fewer Driver Waits is hidden and off on the port.
+  32-bit unchanged.
+- Measured on NVIDIA only (RTX 5090; `test/tw_injection_buffers` case 8, 540 draws at 3840x2160, median us a frame):
+  the row with 4 uploads a frame 172.6 / 165.8 against ReShade's own push 215.4 (F / R 0.801); with an upload at every
+  one of the 540 draws 392.5 (F(540) / R 1.822). Not measured on AMD or Intel GPUs.
 
 ## Dev, anti-aliasing on the linear picture in HDR (2026-11-26, 11-27; built only, not stamped, not installed, not run in game)
 
@@ -167,10 +180,11 @@
   Off latched or not) and stays off until the row is turned off and on again (logged, with "Restart the game for full
   speed."). Our own constant buffers are made below ReShade (no
   init_resource): never in the ring. Rome II, Thrones and WH3 compile it without the row.
-- Checked in `test/tw_buffer_pool` (x86, amd64, WARP: pixels, compute output and copies equal with the ring, a full ring,
-  another thread's call and the measure path beside it, seven CONTROLS that must differ; Get / Get1 / Map parity and the
-  references over 3000 random steps; the device's end) and `test/tw_map_replay --plugin ring` (run.ps1 -RingAdapter
-  `test\tw_map_replay\ring_adapter.hpp`: bit-for-bit parity on W3m's v3 trace and the synthetic stream, its controls).
+- Checked in `test/tw_buffer_pool` (x86, amd64, on the GPU, -Warp for WARP: pixels, compute output and copies equal with
+  the ring, a full ring, another thread's call and the measure path beside it, seven CONTROLS that must differ; Get /
+  Get1 / Map parity and the references over 3000 random steps; the device's end) and `test/tw_map_replay --plugin ring`
+  (run.ps1 -RingAdapter `test\tw_map_replay\ring_adapter.hpp`: bit-for-bit parity on W3m's v3 trace and the synthetic
+  stream, its controls).
   Test (bench, Attila): the log line "Fewer Driver Waits: on (8 pieces of 256 KB, up to 32; d3d11.dll ...)" and no
   "pieces still in use" line; a map trace with the row on and off (the CB DISCARD time inside Map).
 - Debug (no row): `RENODX_TW_SET=<seconds>:memory=1` (test_hooks.hpp; several times: `;`) logs once then "Test: memory:
@@ -209,9 +223,28 @@
   when whole. Every TW add-on with the map trace gets it.
 - Checked in `test/tw_context_hooks` (the bodies, the refusals incl. a multithreaded device, every table state, the slot
   hook CONTROL, re-entry, records, other contexts and threads, removal) and `test/tw_map_trace` parts 1-10 (x86, amd64,
-  WARP), plus `tools\tw\map_trace_test.py`. Test (bench, W3m, Attila): the log lines "Map trace
+  on the GPU, -Warp for WARP), plus `tools\tw\map_trace_test.py`. Test (bench, W3m, Attila): the log lines "Map trace
   (RENODX_TW_MAP_TRACE=95,12)" and "Context hooks: 17 d3d11.dll bodies hooked", both files' `native_hook=on` / `hook=on`,
   `first_drop_seq=-`, no WARNING line in the summary; then once with `,hash` for the content ids (its `hash_ms`).
+
+## Dev, Faster Game CPU Code: ready check and particle reloads (2026-11-18; built only, not stamped, not installed, not run in game)
+
+- Faster: **Faster Game CPU Code** (on by default), Attila and Thrones of Britannia (Rome II has neither site), no new row:
+  - **Ready check** (the stub at page +0x280): it ended with `pop ecx`, a 4-byte reload of a slot whose top byte a
+    1-byte store had just written, a failed store forward (1.17 ms a frame in the stress WPR). It now builds the same
+    ecx in the register (`bswap ecx; mov cl, al; bswap ecx`), drops the slot with `lea esp, [esp + 4]` and returns;
+    bswap and lea write no flag, so the equal compare's flags stay; 94 bytes. Checked in `test/tw_engine_code` part 9
+    (this on the stack and at the top of the address space, with a CONTROL), part 6 (timing against the old stub) and
+    the full x86 suites.
+  - **Particle reloads** (the particle writer, Attila 0x18960d0, Thrones 0x190b430): it builds two float4s with four
+    4-byte stores each and reloads each with one `movups`, which cannot be forwarded (1.77 ms a frame in the stress
+    WPR). Two 5-byte sites jump to stubs (page 0xB20 / 0xB50) that load the lanes one by one (`movss` + `insertps`):
+    the same 128 bits in xmm0, no flag, no other register, no store. Needs SSE4.1 (without it the game's code runs);
+    foreign bytes leave both sites alone. Checked in `test/tw_engine_code` part 14 (8 M random + 262 k special runs per
+    lane; 400 k whole-function calls on a fake object graph; 200 switches under 4 threads, a parked thread at each
+    byte), parts 13 and 6. Expected in the stress scene: -0.9..-1.6 ms.
+- Debug: the soldier rounding site's stand-down names the Attila CPU Performance Fix's x87 fix when its bytes are there
+  (Attila only, log wording).
 
 ## Dev, Model Detail Distance at any time (2026-11-18; built only, not stamped, not installed, not run in game)
 
@@ -2047,8 +2080,10 @@ From ATN's first profile (Ctesiphon, 4K, every ray-traced effect on, grass maxed
   Strength (0.5-0.97, 0.9), Sharpening (0.25). Needs the in-game AA off (one sample). ReShade.log: "the main view's
   camera found" (also under Off, SMAA and CMAA2 with Small Soldiers as Sprites on), "the scene's depth ... copied for TAA".
 - WARP (tools\tw\warp_tests\aa\taa_test.cpp, the module itself on a ray-traced moving scene vs 4 x 4 supersampling,
-  RMS x 1000): no AA 83; TAA 61 moving / 46 still / 51 with a moving box; SMAA T2x 60; SMAA 1x 63; TAA without the
-  camera's motion 97 (the reprojection works). Jitter shift and inverses exact to 1e-6.
+  RMS x 1000; re-run 2026-11-27 on the current resolve): no AA 83.35; TAA 55.33 moving / 43.09 still / 45.64 with a
+  moving box; SMAA T2x 54.39 moving / 54.10 still; SMAA 1x 63.11; TAA without the camera's motion 93.86 (the
+  reprojection works). Jitter shift and inverses exact to 1e-6. (v60's first run: TAA 61 / 46 / 51, SMAA T2x 60, SMAA
+  1x 63, without the camera's motion 97.)
 - frame_history::DepthFormats shared by the screen-space shadows and the AA.
 
 ## v59 (2026-10-26, untested)

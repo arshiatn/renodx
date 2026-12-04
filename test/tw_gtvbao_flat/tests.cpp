@@ -1,13 +1,16 @@
 // GT-VBAO on flat ground (A15): a ground GT-VBAO compute shader (argv[1]; by default R.U.S.E.'s ground_vbao.cs_5_0.hlsl
-// over twattila/bitmask.hlsli, fxc /O3) on WARP over a synthetic ground seen from tw_ruse_bridge's trace camera (P00 /
-// P11 / A / B from its VIEW_PROJECTION, 256 x 144, the ground's centre 20,000 units away, radius 2,000 and thickness
-// 500 as ray_tracing.hpp, noise frame 0 as its test 6 without the helper). Per camera pitch (5 to 90 degrees): a flat
-// plane alone (R32F depth, then quantized to 24 bits as the INTZ that test draws into), then test 6's scene (a plateau
-// 1,000 units over the middle, half its size) with test 6's "open" (more than 24 pixels from the plateau on screen) and a
-// 3D open (no plateau point within the radius, so no sample of it can count). Prints mean / lowest / share under 0.95 of
-// the shaded ground; flat ground should read 1. Control: the plateau must darken the ground beside it (else the dispatch
-// did nothing and flat ground would read 1 for the wrong reason); thickness 0 (no sample covers a sector) printed beside.
-// 2026-11-16, ground_vbao as shipped: flat 0.9638 at 13.6 degrees (25% of pixels under 0.95, lowest 0.80), 0.9965 at 90;
+// over twattila/bitmask.hlsli, fxc /O3) on the GPU over a synthetic ground seen from tw_ruse_bridge's trace camera (P00 /
+// P11 / A / B from its VIEW_PROJECTION, 16:9, here at 3840 x 2160; the ground's centre 20,000 units away, radius 2,000
+// and thickness 500 as ray_tracing.hpp, noise frame 0 as its test 6 without the helper). Per camera pitch (5 to 90
+// degrees): a flat plane alone (R32F depth, then quantized to 24 bits as the INTZ that test draws into), then test 6's
+// scene (a plateau 1,000 units over the middle, half its size) with test 6's "open" (more than 24 pixels of its 256 x 144
+// from the plateau on screen: 360 here) and a 3D open (no plateau point within the radius, so no sample of it can count).
+// Prints mean / lowest / share under 0.95 of the shaded ground; flat ground should read 1. Control: the plateau must
+// darken the ground beside it (within 3 pixels of 256 x 144: 45 here) (else the dispatch did nothing and flat ground
+// would read 1 for the wrong reason); thickness 0 (no sample covers a sector) printed beside. The shader's kernel is in
+// world units (its radius on screen and its steps' share of it scale with the size; the 1-pixel least step and the
+// rounded texel stay pixels), so the test's screen rings and the control's count scale with the size.
+// 2026-11-16 at 256 x 144, ground_vbao as shipped: flat 0.9638 at 13.6 degrees (25% of pixels under 0.95, lowest 0.80), 0.9965 at 90;
 // 24-bit depth the same. The 1-pixel step's rounded texel (int2(sample_pixel)) leaves the slice's line by up to ~26
 // degrees on screen; on ground seen at a grazing angle that ground direction reads far above the slice's horizon (its
 // front 0.3-0.9 across the hemisphere instead of 1) and, with the thickness, covers sectors: 87% of the first covering
@@ -29,23 +32,28 @@
 #include <string>
 #include <vector>
 
+#include "../tw_device.hpp"
+#include "../tw_ruse_bridge/trace_camera.h"
+
 using Microsoft::WRL::ComPtr;
 
 namespace {
 
-constexpr UINT WIDTH = 256;
-constexpr UINT HEIGHT = 144;
-constexpr std::array<double, 16> VIEW_PROJECTION = {0.696776032, 1.16561294, 1.01178506e-08, -3488510.,
-                                                    0.487397105, -0.291354597, 2.34648299, 56396.8555,
-                                                    0.834336698, -0.498746961, -0.235231012, 377480.5,
-                                                    0.834253252, -0.498697072, -0.235207483, 382442.75};
+// The game's camera (its exact floats), read in doubles below.
+using ruse_trace::HEIGHT;
+using ruse_trace::VIEW_PROJECTION;
+using ruse_trace::WIDTH;
+// The test's screen distances, set on tw_ruse_bridge's 256 x 144 camera, in pixels of this size (the same lens).
+constexpr int SCALE = HEIGHT / 144;
+constexpr int OPEN_PIXELS = 24 * SCALE;
+constexpr int BESIDE_PIXELS = 3 * SCALE;
 constexpr double DISTANCE = 20000;
 constexpr float RADIUS = 2000.f;
 constexpr float THICKNESS = 500.f;
 
 double RowLength(int row) {
-  const double* v = VIEW_PROJECTION.data() + (row * 4);
-  return std::sqrt((v[0] * v[0]) + (v[1] * v[1]) + (v[2] * v[2]));
+  const float* v = VIEW_PROJECTION.data() + (row * 4);
+  return std::sqrt((double{v[0]} * v[0]) + (double{v[1]} * v[1]) + (double{v[2]} * v[2]));
 }
 
 struct Scene {
@@ -59,9 +67,9 @@ struct Result {
   double mean = 0;
   double lowest = 1;
   double under = 0;  // share under 0.95
-  size_t open24 = 0;
-  double open24_mean = 0;
-  double open24_lowest = 1;
+  size_t open_screen = 0;
+  double open_screen_mean = 0;
+  double open_screen_lowest = 1;
   size_t open3d = 0;
   double open3d_mean = 0;
   double open3d_lowest = 1;
@@ -95,9 +103,9 @@ int main(int argc, char** argv) {
   }
   ComPtr<ID3D11Device> device;
   ComPtr<ID3D11DeviceContext> context;
-  if (FAILED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, device.GetAddressOf(), nullptr,
+  if (FAILED(D3D11CreateDevice(tw_test::Adapter().Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, device.GetAddressOf(), nullptr,
                                context.GetAddressOf()))) {
-    std::fprintf(stderr, "no WARP device\n");
+    std::fprintf(stderr, "no device\n");
     return 4;
   }
   ComPtr<ID3D11ComputeShader> shader;
@@ -161,6 +169,23 @@ int main(int argc, char** argv) {
         depth[index] = static_cast<float>(value);
       }
     }
+    // The plateau's pixels summed over the screen's top-left rectangles: a square's count in four reads.
+    std::vector<uint32_t> plateau_sum((static_cast<size_t>(WIDTH) + 1) * (HEIGHT + 1), 0);
+    for (UINT y = 0; y < HEIGHT; ++y) {
+      for (UINT x = 0; x < WIDTH; ++x) {
+        const size_t at = ((static_cast<size_t>(y) + 1) * (WIDTH + 1)) + x + 1;
+        plateau_sum[at] = on_plateau[(static_cast<size_t>(y) * WIDTH) + x] + plateau_sum[at - 1] + plateau_sum[at - (WIDTH + 1)] - plateau_sum[at - (WIDTH + 1) - 1];
+      }
+    }
+    // A plateau pixel within `reach` pixels of (x, y) on each axis.
+    const auto plateau_within = [&](int x, int y, int reach) {
+      const size_t left = std::max(x - reach, 0);
+      const size_t top = std::max(y - reach, 0);
+      const size_t right = std::min(x + reach + 1, static_cast<int>(WIDTH));
+      const size_t bottom = std::min(y + reach + 1, static_cast<int>(HEIGHT));
+      const auto sum = [&](size_t column, size_t row) { return plateau_sum[(row * (WIDTH + 1)) + column]; };
+      return sum(right, bottom) - sum(left, bottom) - sum(right, top) + sum(left, top) > 0;
+    };
     D3D11_TEXTURE2D_DESC depth_desc = {.Width = WIDTH, .Height = HEIGHT, .MipLevels = 1, .ArraySize = 1, .Format = DXGI_FORMAT_R32_FLOAT,
                                        .SampleDesc = {1, 0}, .Usage = D3D11_USAGE_IMMUTABLE, .BindFlags = D3D11_BIND_SHADER_RESOURCE};
     const D3D11_SUBRESOURCE_DATA data = {.pSysMem = depth.data(), .SysMemPitch = WIDTH * 4};
@@ -208,20 +233,11 @@ int main(int argc, char** argv) {
         result.lowest = std::min(result.lowest, v);
         under += (v < 0.95) ? 1 : 0;
         if (scene.plateau == 0) continue;
-        int nearest = 1 << 20;
-        for (int dy = -24; dy <= 24; ++dy) {
-          for (int dx = -24; dx <= 24; ++dx) {
-            const int sx = x + dx;
-            const int sy = y + dy;
-            if (sx < 0 || sy < 0 || sx >= static_cast<int>(WIDTH) || sy >= static_cast<int>(HEIGHT)) continue;
-            if (on_plateau[(static_cast<size_t>(sy) * WIDTH) + sx] != 0) nearest = std::min(nearest, std::max(std::abs(dx), std::abs(dy)));
-          }
-        }
-        if (nearest > 24) {
-          ++result.open24;
-          result.open24_mean += v;
-          result.open24_lowest = std::min(result.open24_lowest, v);
-        } else if (nearest <= 3) {
+        if (!plateau_within(x, y, OPEN_PIXELS)) {
+          ++result.open_screen;
+          result.open_screen_mean += v;
+          result.open_screen_lowest = std::min(result.open_screen_lowest, v);
+        } else if (plateau_within(x, y, BESIDE_PIXELS)) {
           ++result.beside;
           result.beside_mean += v;
         }
@@ -239,31 +255,32 @@ int main(int argc, char** argv) {
     }
     result.mean /= std::max<size_t>(result.shaded, 1);
     result.under = static_cast<double>(under) / std::max<size_t>(result.shaded, 1);
-    result.open24_mean /= std::max<size_t>(result.open24, 1);
+    result.open_screen_mean /= std::max<size_t>(result.open_screen, 1);
     result.open3d_mean /= std::max<size_t>(result.open3d, 1);
     result.beside_mean /= std::max<size_t>(result.beside, 1);
     return result;
   };
 
   int failures = 0;
-  std::printf("%-6s %-5s %-8s %7s %8s %8s %7s | %-28s | %-28s | %s\n", "pitch", "depth", "plateau", "shaded", "mean", "lowest", "<0.95", "open 24 px (n mean lowest)",
+  std::printf("%-6s %-5s %-8s %7s %8s %8s %7s | %-28s | %-28s | %s\n", "pitch", "depth", "plateau", "shaded", "mean", "lowest", "<0.95", ("open " + std::to_string(OPEN_PIXELS) + " px (n mean lowest)").c_str(),
               "open 3D (n mean lowest)", "beside (n mean)");
   for (const double pitch : {5., 8., 13.6, 20., 30., 45., 60., 75., 90.}) {
     for (const bool quantize : {false, true}) {
       for (const double plateau : {0., 1000.}) {
         const Result r = run({.pitch_degrees = pitch, .quantize = quantize, .plateau = plateau}, RADIUS, THICKNESS);
         std::printf("%-6.1f %-5s %-8.0f %7zu %8.4f %8.4f %7.4f | %6zu %8.4f %8.4f    | %6zu %8.4f %8.4f    | %zu %.4f\n", pitch, quantize ? "d24" : "f32", plateau,
-                    r.shaded, r.mean, r.lowest, r.under, r.open24, r.open24_mean, r.open24_lowest, r.open3d, r.open3d_mean, r.open3d_lowest, r.beside,
+                    r.shaded, r.mean, r.lowest, r.under, r.open_screen, r.open_screen_mean, r.open_screen_lowest, r.open3d, r.open3d_mean, r.open3d_lowest, r.beside,
                     r.beside_mean);
       }
     }
   }
-  // Control: the plateau must darken the ground beside it (else the dispatch did nothing); thickness 0 beside.
+  // Control: the plateau must darken the ground beside it (else the dispatch did nothing); thickness 0 beside. Its pixels
+  // counted at least 100 at 256 x 144: SCALE x SCALE as many here.
   const Result thin = run({.pitch_degrees = 13.6}, RADIUS, 0.f);
   const Result beside = run({.pitch_degrees = 13.6, .plateau = 1000.}, RADIUS, THICKNESS);
-  std::printf("thickness 0, flat 13.6: mean %.4f lowest %.4f; control: plateau beside mean %.4f, open 3D %.4f\n", thin.mean, thin.lowest,
-              beside.beside_mean, beside.open3d_mean);
-  if (!(beside.beside > 100 && beside.beside_mean < beside.open3d_mean - 0.03)) {
+  std::printf("thickness 0, flat 13.6: mean %.4f lowest %.4f; control: plateau beside (%zu pixels, > %d) mean %.4f, open 3D %.4f\n", thin.mean,
+              thin.lowest, beside.beside, 100 * SCALE * SCALE, beside.beside_mean, beside.open3d_mean);
+  if (!(beside.beside > 100 * SCALE * SCALE && beside.beside_mean < beside.open3d_mean - 0.03)) {
     std::printf("CONTROL FAILED: the plateau doesn't darken its side\n");
     ++failures;
   }

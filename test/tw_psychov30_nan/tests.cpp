@@ -1,4 +1,4 @@
-// PsychoV30's NaN / infinity guards (twattila/psycho_test30.hlsli) on WARP, compiled with the build's flags (/Gec, no
+// PsychoV30's NaN / infinity guards (twattila/psycho_test30.hlsli) on the GPU, compiled with the build's flags (/Gec, no
 // /Gis). fxc warns X3577 ("value cannot be NaN, isnan() may not be necessary") at some of them: there it has proven the
 // value finite (a constant argument, a clamped one) and drops the test; elsewhere it keeps isnan as `ne x, x` and isinf
 // as a bit test. v30.hlsl as shipped against the control: the same file with every isnan / isinf false (NO_GUARDS).
@@ -24,6 +24,8 @@
 #include <limits>
 #include <utility>
 #include <vector>
+
+#include "../tw_device.hpp"
 
 using Microsoft::WRL::ComPtr;
 using Float4 = std::array<float, 4>;
@@ -89,7 +91,7 @@ static bool Finite(const Float4& value) {
 
 int main(int argc, char** argv) {
   REQUIRE(argc >= 5);
-  REQUIRE(SUCCEEDED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, &device, nullptr, &context)));
+  REQUIRE(SUCCEEDED(D3D11CreateDevice(tw_test::Adapter().Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, &device, nullptr, &context)));
 
   // Colours: grey 2^-14 - 2^14, 48 hues at three levels, fire, out-of-gamut, black, the float range's ends.
   std::vector<std::array<float, 3>> colours;

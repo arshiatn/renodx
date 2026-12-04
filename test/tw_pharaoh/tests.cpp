@@ -25,9 +25,11 @@
 //    under 1/256) the capture (rt_capture_unit_8_bones) is the game's TEXCOORD0 and the motion shader's
 //    (motion_unit_weightedcommon_f818) SV_Position the game's; CONTROL the game's with every bone byte 0 differs.
 // 7. Dead Unit Detail (dead_units.hpp) over Pharaoh.exe as it ships (read from disk): its pattern once, in a code section;
-//    at TEST_OFFSET the game's comiss xmm0, xmm10 and jb (the 6 bytes the patch takes); the stub's jnz, mulss and jb land
-//    where its offsets say; the patch on a copy (jmp to the stub, nop) changes those 6 bytes alone; CONTROL: the same bytes
-//    with the comiss made a ucomiss: the pattern finds none.
+//    at TEST_OFFSET the game's comiss xmm0, xmm10 and jb (the 6 bytes Detours takes); the stub's jnz, mulss and slot jump
+//    land where its offsets say. amd64: the Detours path on a copy of the code around the match in executable memory:
+//    Install changes those 6 bytes alone, its jump reaches the stub, the stub's slot holds a trampoline of the game's
+//    comiss, its jb to the sprite path and a jump back after the jb; the slider's scale lands in the stub; Uninstall puts
+//    the bytes back. CONTROL: the comiss made a ucomiss: the pattern finds none in the file, Install patches nothing.
 #include <windows.h>
 #include <d3d11.h>
 #include <d3dcompiler.h>
@@ -46,6 +48,8 @@
 #include <string>
 #include <string_view>
 #include <vector>
+
+#include "../tw_device.hpp"
 
 #include "../../src/games/twpharaohdynasties/dead_units.hpp"
 #include "../../src/games/twpharaohdynasties/shadow_map.hpp"
@@ -393,44 +397,117 @@ static void TestDeadUnits(const std::string& exe_path) {
   const uint8_t* game_test = base + offset;
   constexpr std::array<uint8_t, 5> COMPARE = {0x41, 0x0F, 0x2F, 0xC2, 0x72};  // comiss xmm0, xmm10; jb rel8
   CHECK(std::memcmp(game_test, COMPARE.data(), COMPARE.size()) == 0, "dead units: comiss xmm0, xmm10; jb at TEST_OFFSET");
-  const int sprite = static_cast<int8_t>(game_test[dead::TEST_SIZE - 1]);
-  // The stub: jnz (from 10) to its comiss at 18; mulss's rip-relative scale (from 18) at SCALE_OFFSET, after the code; jb
-  // (from 24) to the sprite jump; both jumps' opcodes where Install fills them.
+  constexpr size_t TEST_SIZE = 6;  // comiss xmm0, xmm10 (4) + jb rel8 (2): the bytes Detours' jump takes
+  const int sprite = static_cast<int8_t>(game_test[TEST_SIZE - 1]);
+  // The stub: jnz (from 10) past the mulss to its tail jmp qword ptr [rip] at 18, whose slot is TRAMPOLINE_OFFSET; mulss's
+  // rip-relative scale (from 18) at SCALE_OFFSET, after the slot.
   int32_t scale_displacement = 0;
   std::memcpy(&scale_displacement, &dead::STUB[14], sizeof(scale_displacement));
-  CHECK(10 + dead::STUB[9] == 18 && dead::STUB[18] == 0x41 && dead::STUB[20] == 0x2F, "dead units: the stub's jnz lands on its comiss");
-  CHECK(18 + scale_displacement == static_cast<int32_t>(dead::SCALE_OFFSET) && dead::SCALE_OFFSET >= dead::STUB.size(),
-        "dead units: the stub's mulss reads the scale after its code (%d)", 18 + scale_displacement);
-  CHECK(24 + dead::STUB[23] == static_cast<int>(dead::SPRITE_JUMP) && dead::STUB[dead::BACK_JUMP] == 0xE9
-            && dead::STUB[dead::SPRITE_JUMP] == 0xE9,
-        "dead units: the stub's jb lands on the sprite jump");
-  // The patch on a copy: Install's jmp (to a stub 64 KiB on) and nop over the 6 bytes, nothing else.
-  std::string patched = file;
-  auto* copy = reinterpret_cast<uint8_t*>(patched.data()) + offset;
-  std::array<uint8_t, dead::TEST_SIZE> jump = {};
-  dead::WriteJump(jump.data(), copy, copy + 0x10000);
-  jump[5] = 0x90;
-  std::memcpy(copy, jump.data(), jump.size());
-  int32_t jump_displacement = 0;
-  std::memcpy(&jump_displacement, copy + 1, sizeof(jump_displacement));
-  size_t changed = 0;
-  size_t outside = 0;
-  for (size_t index = 0; index < file.size(); ++index) {
-    if (patched[index] == file[index]) continue;
-    ++changed;
-    if (index < offset || index >= offset + dead::TEST_SIZE) ++outside;
-  }
-  CHECK(outside == 0 && changed > 0 && copy[0] == 0xE9 && jump_displacement == 0x10000 - 5 && copy[5] == 0x90,
-        "dead units: the patch: %zu bytes changed, %zu outside the 6", changed, outside);
+  int32_t slot_displacement = 0;
+  std::memcpy(&slot_displacement, &dead::STUB[20], sizeof(slot_displacement));
+  CHECK(10 + dead::STUB[9] == 18 && dead::STUB[18] == 0xFF && dead::STUB[19] == 0x25
+            && 24 + slot_displacement == static_cast<int32_t>(dead::TRAMPOLINE_OFFSET) && dead::TRAMPOLINE_OFFSET == dead::STUB.size(),
+        "dead units: the stub's jnz lands on its jmp through the trampoline slot");
+  CHECK(18 + scale_displacement == static_cast<int32_t>(dead::SCALE_OFFSET) && dead::SCALE_OFFSET >= dead::TRAMPOLINE_OFFSET + 8,
+        "dead units: the stub's mulss reads the scale after its slot (%d)", 18 + scale_displacement);
   // CONTROL: the comiss made a ucomiss.
   std::string control = file;
   control[offset + 2] = static_cast<char>(0x2E);
   const bool control_found = tw::engine_tweaks::FindPattern({control}, dead::PATTERN) != nullptr;
   CHECK(!control_found, "dead units: CONTROL the comiss made a ucomiss: the pattern still found");
   std::printf("7 dead units: the pattern once in Pharaoh.exe (the comiss at +%#x, a code section; jb %+d to +%#x); the stub's jnz, "
-              "mulss (scale at %zu) and jb where its offsets say; the patch %zu bytes, all in the 6; CONTROL a ucomiss: %s\n",
-              rva, sprite, rva + static_cast<uint32_t>(dead::TEST_SIZE + sprite), dead::SCALE_OFFSET, changed,
-              control_found ? "FOUND" : "none found");
+              "mulss (scale at %zu) and slot jump where its offsets say; CONTROL a ucomiss: %s\n",
+              rva, sprite, rva + static_cast<uint32_t>(TEST_SIZE + sprite), dead::SCALE_OFFSET, control_found ? "FOUND" : "none found");
+#if defined(_M_X64)
+  // The Detours path (255a1db44) on a copy of the game's code around the match in executable memory of ours: Install as the
+  // add-on runs it (its pattern, the stub within jump bounds, renodx::utils::detour's transaction), then Uninstall.
+  constexpr size_t WINDOW = 0x1000;
+  const size_t window_start = (offset > WINDOW) ? offset - WINDOW : 0;
+  const size_t window_size = std::min<size_t>(file.size() - window_start, 2 * WINDOW);
+  const std::string_view original(file.data() + window_start, window_size);
+  auto* code_copy = static_cast<uint8_t*>(VirtualAlloc(nullptr, window_size, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE));
+  CHECK(code_copy != nullptr, "dead units: no executable memory for the code copy");
+  if (code_copy == nullptr) return;
+  const tw::engine_tweaks::Sections sections = {.code = {std::string_view(reinterpret_cast<const char*>(code_copy), window_size)}};
+  uint8_t* target = code_copy + (offset - window_start);
+  // A jmp rel32 or jmp qword ptr [rip + disp32]'s destination (Detours' jumps on x64), nullptr for anything else.
+  const auto destination = [](const uint8_t* jump) -> const uint8_t* {
+    int32_t displacement = 0;
+    if (jump[0] == 0xE9) {
+      std::memcpy(&displacement, jump + 1, sizeof(displacement));
+      return jump + 5 + displacement;
+    }
+    if (jump[0] != 0xFF || jump[1] != 0x25) return nullptr;
+    std::memcpy(&displacement, jump + 2, sizeof(displacement));
+    const uint8_t* slot_value = nullptr;
+    std::memcpy(&slot_value, jump + 6 + displacement, sizeof(slot_value));
+    return slot_value;
+  };
+
+  std::memcpy(code_copy, original.data(), window_size);
+  const std::string result = dead::Install(sections);
+  CHECK(result == "dead units patched" && dead::stub != nullptr && dead::scale != nullptr, "dead units: Install: %s", result.c_str());
+  if (dead::stub == nullptr) {
+    VirtualFree(code_copy, 0, MEM_RELEASE);
+    return;
+  }
+  size_t changed = 0;
+  size_t outside = 0;
+  for (size_t index = 0; index < window_size; ++index) {
+    if (code_copy[index] == static_cast<uint8_t>(original[index])) continue;
+    ++changed;
+    if (code_copy + index < target || code_copy + index >= target + TEST_SIZE) ++outside;
+  }
+  // The game's jump to the stub: E9 straight there or through Detours' jmp [rip] beside the trampoline.
+  bool reaches_stub = false;
+  const uint8_t* hop_target = target;
+  for (int hop = 0; hop < 3 && hop_target != nullptr && !reaches_stub; ++hop) {
+    hop_target = destination(hop_target);
+    reaches_stub = (hop_target == dead::stub);
+  }
+  CHECK(changed > 0 && outside == 0 && target[0] == 0xE9 && reaches_stub,
+        "dead units: Detours' jump to the stub: %zu bytes changed, %zu outside the 6", changed, outside);
+  // The trampoline (the stub's slot after the commit): the game's comiss, its jb to the sprite path, a jump back after the jb.
+  const uint8_t* trampoline = nullptr;
+  std::memcpy(&trampoline, dead::stub + dead::TRAMPOLINE_OFFSET, sizeof(trampoline));
+  CHECK(trampoline != nullptr && trampoline != target, "dead units: the stub's slot not moved to a trampoline");
+  if (trampoline == nullptr || trampoline == target) {
+    twpharaohdynasties::dead_units::Uninstall();
+    VirtualFree(code_copy, 0, MEM_RELEASE);
+    return;
+  }
+  const bool trampoline_comiss = std::memcmp(trampoline, COMPARE.data(), 4) == 0;
+  PVOID jb_target = nullptr;
+  const auto* jb = static_cast<const uint8_t*>(DetourCopyInstruction(nullptr, nullptr, const_cast<uint8_t*>(trampoline), nullptr, nullptr));
+  const auto* back = static_cast<const uint8_t*>(DetourCopyInstruction(nullptr, nullptr, const_cast<uint8_t*>(jb), &jb_target, nullptr));
+  CHECK(trampoline_comiss && jb_target == target + TEST_SIZE + sprite && destination(back) == target + TEST_SIZE,
+        "dead units: the trampoline: comiss %d, jb to %+lld (game %+d), back to %+lld (game +6)", trampoline_comiss,
+        static_cast<long long>(static_cast<const uint8_t*>(jb_target) - target), static_cast<int>(TEST_SIZE) + sprite,
+        static_cast<long long>(destination(back) - target));
+  dead::scale->store(2.5f, std::memory_order_relaxed);
+  float stub_scale = 0.f;
+  std::memcpy(&stub_scale, dead::stub + dead::SCALE_OFFSET, sizeof(stub_scale));
+  CHECK(stub_scale == 2.5f, "dead units: the slider's scale in the stub's mulss operand (%g)", stub_scale);
+  twpharaohdynasties::dead_units::Uninstall();
+  const bool restored = std::memcmp(code_copy, original.data(), window_size) == 0;
+  CHECK(restored && dead::stub == nullptr, "dead units: Uninstall put the game's bytes back");
+  // CONTROL: the copy with the comiss made a ucomiss: Install finds nothing and patches nothing.
+  std::string control_original(original);
+  control_original[offset - window_start + 2] = static_cast<char>(0x2E);
+  std::memcpy(code_copy, control_original.data(), window_size);
+  const std::string control_result = dead::Install(sections);
+  const bool control_untouched = std::memcmp(code_copy, control_original.data(), window_size) == 0;
+  CHECK(control_result == "dead units: the game's code was not found" && dead::stub == nullptr && control_untouched,
+        "dead units: CONTROL a ucomiss through Install: %s (code %s)", control_result.c_str(),
+        control_untouched ? "untouched" : "CHANGED");
+  VirtualFree(code_copy, 0, MEM_RELEASE);
+  std::printf("7 dead units, the Detours path on a copy: %zu bytes changed, all in the 6, the jump reaches the stub; the trampoline's "
+              "comiss, jb %+lld and jump back after the jb; scale 2.5 in the stub; Uninstall %s; CONTROL a ucomiss: %s\n",
+              changed, static_cast<long long>(static_cast<const uint8_t*>(jb_target) - target), restored ? "restored" : "NOT restored",
+              control_result.c_str());
+#else
+  std::printf("7 dead units: the Detours path only on amd64 (Pharaoh.exe's code is x64)\n");
+#endif
 }
 
 // The campaign's trees: the capture against the game's 16D14106 from random instanced vertices, their shadow pass 81696642
@@ -815,8 +892,8 @@ int main(int argc, char** argv) {
   TestShadowCascades(exe);
   TestDeadUnits(exe);
   const D3D_FEATURE_LEVEL level = D3D_FEATURE_LEVEL_11_0;
-  if (FAILED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0, &level, 1, D3D11_SDK_VERSION, &device, nullptr, &context))) {
-    std::printf("no WARP device\n");
+  if (FAILED(D3D11CreateDevice(tw_test::Adapter().Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, &level, 1, D3D11_SDK_VERSION, &device, nullptr, &context))) {
+    std::printf("no device\n");
     return 1;
   }
   TestCampaignTrees(argv[1], argv[2]);

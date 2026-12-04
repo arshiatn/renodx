@@ -15,9 +15,11 @@
 #include <cmath>
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <format>
 #include <string>
 #include <utility>
+#include <vector>
 
 #include <deps/imgui/imgui.h>
 #include <include/reshade.hpp>
@@ -47,6 +49,7 @@
 #include "../twattila/ao_filter.hpp"
 #include "../twattila/engine_tests.hpp"
 #include "../twattila/feature_settings.hpp"
+#include "../twattila/frame_trace.hpp"
 #include "../twattila/graphics_page.hpp"
 #include "../twattila/credits.hpp"
 #include "../twattila/pass_timing.hpp"
@@ -114,6 +117,8 @@ bool IsModdedAutoExposureEnabled() {
   return shader_injection.auto_exposure_highlight_protection == 1.f;
 }
 
+float auto_exposure_meter_fix = 0.f;  // Exposure Meter Fix (Experimental): 1 autoexposure00_meter_fix in A50883CE's place
+
 void ApplyResetPreset() {
   // Reset only controls that are currently active in this addon.
   // Peak / Paper White / UI brightness, Settings Mode, and output settings
@@ -125,6 +130,7 @@ void ApplyResetPreset() {
       {"lensflare", 1.f},
       {"auto_exposure_highlight_protection", 0.f},
       {"auto_exposure_highlight_headroom_stops", 4.f},
+      {"auto_exposure_meter_fix", 0.f},
       // PsychoV31
       {"v31_exposure", 1.f},
       {"v31_highlights", 1.f},
@@ -448,35 +454,59 @@ constexpr std::array<uint32_t, 18> ATLAS_SAMPLED_SUN_SHADERS = {
 constexpr UINT ATLAS_SLOT = 1;
 
 // PsychoV35 at the game's response per map (shared.h WH2_V35_*, hdr_to_screen.hlsli): t00's tone_mapping (b1: the
-// map's brightness and burn) copied on the GPU at t00's draw into a 16-byte buffer of ours, bound at hdr_to_screen's b4
-// at t01 - t08's draws (the game's b4 bound again after). Only in Rendering Mode PsychoV35; nothing read back.
+// map's brightness and burn) copied on the GPU at t00's draw into c0 of a 32-byte buffer of ours (c1.x
+// WH2_TONE_MAPPING_COPY_TAG), bound at hdr_to_screen's b4 at t01 - t08's draws (the game's b4 bound again after).
+// Only in Rendering Mode PsychoV35; nothing read back, except one traced frame's log check. Where the hook can't run
+// (a deferred context, no buffer) b4 keeps the game's buffer, which has no tag: the shader gives Musa's own.
+struct ToneMappingCopyState {
+  std::shared_mutex mutex;
+  reshade::api::device* device = nullptr;     // the copy's (kept after a failed creation: not tried again)
+  Microsoft::WRL::ComPtr<ID3D11Buffer> copy;  // c0 zeros until t00's first copy (brightness 0: Musa's own)
+  Microsoft::WRL::ComPtr<ID3D11Buffer> game_b4;
+};
 struct ToneMappingCopy {
   static constexpr uint32_t TONE_MAPPER = 0x2333E142;
   static constexpr std::array<uint32_t, 8> HDR_TO_SCREEN = {0x187C9C6D, 0x4B738F1E, 0xF4B4EBD5, 0x76357B37,
                                                             0x6122F5DA, 0x0B975FC2, 0xACA23A57, 0x100DB7F6};
   static constexpr UINT GAME_SLOT = 1;
   static constexpr UINT COPY_SLOT = 4;
-  static inline Microsoft::WRL::ComPtr<ID3D11Buffer> copy;  // zeros until t00's first copy (brightness 0: Musa's own)
-  static inline Microsoft::WRL::ComPtr<ID3D11Buffer> game_b4;
+  static inline ToneMappingCopyState state;
 
+  // The immediate context in PsychoV35 with the copy made on its device, else nullptr. The caller holds state.mutex.
   static ID3D11DeviceContext* Native(reshade::api::command_list* cmd_list) {
-    if (!IsPsychoV35Mode() || cmd_list->get_device()->get_api() != reshade::api::device_api::d3d11) return nullptr;
+    auto* device = cmd_list->get_device();
+    if (!IsPsychoV35Mode() || device->get_api() != reshade::api::device_api::d3d11) return nullptr;
     auto* native = reinterpret_cast<ID3D11DeviceContext*>(cmd_list->get_native());
     renodx::utils::directx::TryNativeFromReShadeProxy(&native);
     if (native == nullptr || native->GetType() != D3D11_DEVICE_CONTEXT_IMMEDIATE) return nullptr;
-    if (!copy) {
-      Microsoft::WRL::ComPtr<ID3D11Device> device;
-      native->GetDevice(device.GetAddressOf());
-      const std::array<float, 4> zeros = {};
-      const D3D11_BUFFER_DESC desc = {.ByteWidth = sizeof(zeros), .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_CONSTANT_BUFFER};
-      const D3D11_SUBRESOURCE_DATA data = {.pSysMem = zeros.data()};
-      if (FAILED(device->CreateBuffer(&desc, &data, copy.GetAddressOf()))) return nullptr;
-      renodx::utils::log::i("[Total War] First run: PsychoV35 at the map's tone mapping (t00's burn copied to hdr_to_screen).");
+    if (state.device != device) {
+      state.device = device;
+      state.game_b4.Reset();
+      Microsoft::WRL::ComPtr<ID3D11Device> native_device;
+      native->GetDevice(native_device.GetAddressOf());
+      const std::array<uint32_t, 8> initial = {0, 0, 0, 0, WH2_TONE_MAPPING_COPY_TAG};
+      const D3D11_BUFFER_DESC desc = {
+          .ByteWidth = sizeof(initial),
+          .Usage = D3D11_USAGE_DEFAULT,
+          .BindFlags = D3D11_BIND_CONSTANT_BUFFER,
+      };
+      const D3D11_SUBRESOURCE_DATA data = {.pSysMem = initial.data()};
+      const HRESULT created = native_device->CreateBuffer(&desc, &data, state.copy.ReleaseAndGetAddressOf());
+      if (SUCCEEDED(created)) {
+        renodx::utils::log::i(
+            "[Total War] First run: PsychoV35 at the map's tone mapping (t00's burn copied to hdr_to_screen).");
+      } else {
+        renodx::utils::log::w(std::format(
+            "[Total War] PsychoV35 at the map's tone mapping: could not create the copy (0x{:08X}; Musa's own stays).",
+            static_cast<uint32_t>(created)));
+      }
     }
+    if (!state.copy) return nullptr;
     return native;
   }
 
   static constexpr auto OnToneMapper = []<typename Context>(Context& command) -> renodx::utils::command_action::CallbackResult<Context> {
+    const std::unique_lock lock(state.mutex);
     auto* native = Native(command.cmd_list);
     if (native == nullptr) return {};
     // The game's b1 and where it starts (a D3D11.1 offset binding, else 0).
@@ -491,20 +521,43 @@ struct ToneMappingCopy {
     }
     if (!game) return {};
     const D3D11_BOX box = {.left = first * 16, .top = 0, .front = 0, .right = (first * 16) + 16, .bottom = 1, .back = 1};
-    native->CopySubresourceRegion(copy.Get(), 0, 0, 0, 0, game.Get(), 0, &box);
+    native->CopySubresourceRegion(state.copy.Get(), 0, 0, 0, 0, game.Get(), 0, &box);
     return {};
   };
 
   static constexpr auto OnHdrToScreen = []<typename Context>(Context& command) -> renodx::utils::command_action::CallbackResult<Context> {
+    const std::unique_lock lock(state.mutex);
     auto* native = Native(command.cmd_list);
     if (native == nullptr) return {};
-    native->PSGetConstantBuffers(COPY_SLOT, 1, game_b4.ReleaseAndGetAddressOf());
-    native->PSSetConstantBuffers(COPY_SLOT, 1, copy.GetAddressOf());
+    native->PSGetConstantBuffers(COPY_SLOT, 1, state.game_b4.ReleaseAndGetAddressOf());
+    native->PSSetConstantBuffers(COPY_SLOT, 1, state.copy.GetAddressOf());
+    // The traced frame only (frame_trace's own draw line reads b4 before this bind): what the draw gets, read back.
+    if (twattila::frame_trace::Tracing()) {
+      Microsoft::WRL::ComPtr<ID3D11Buffer> bound;
+      native->PSGetConstantBuffers(COPY_SLOT, 1, bound.GetAddressOf());
+      constexpr UINT COPY_WORDS = 8;
+      const std::vector<uint32_t> copied = twattila::frame_trace::ReadBuffer<uint32_t>(native, state.copy.Get(), 0, COPY_WORDS);
+      const std::string values = (copied.size() == COPY_WORDS
+                                      ? std::format("c0={} {} c1x=0x{:08X}", std::bit_cast<float>(copied[0]),
+                                                    std::bit_cast<float>(copied[1]), copied[4])
+                                      : std::string("c0=unread"));
+      renodx::utils::log::i(std::format("[Total War] hdr_to_screen b4 bind: ours={} {}",
+                                        (bound.Get() == state.copy.Get() ? "yes" : "no"), values));
+    }
     return {.finalize_callback = [](Context& drawn, const void*) {
       auto* drawn_native = reinterpret_cast<ID3D11DeviceContext*>(drawn.cmd_list->get_native());
       renodx::utils::directx::TryNativeFromReShadeProxy(&drawn_native);
-      if (drawn_native != nullptr) drawn_native->PSSetConstantBuffers(COPY_SLOT, 1, game_b4.GetAddressOf());
-      game_b4.Reset();
+      const std::unique_lock drawn_lock(state.mutex);
+      if (drawn_native != nullptr) {
+        drawn_native->PSSetConstantBuffers(COPY_SLOT, 1, state.game_b4.GetAddressOf());
+        if (twattila::frame_trace::Tracing()) {
+          Microsoft::WRL::ComPtr<ID3D11Buffer> bound;
+          drawn_native->PSGetConstantBuffers(COPY_SLOT, 1, bound.GetAddressOf());
+          renodx::utils::log::i(std::format("[Total War] hdr_to_screen b4 after: game's={}",
+                                            ((bound.Get() == state.game_b4.Get() && bound.Get() != state.copy.Get()) ? "yes" : "no")));
+        }
+      }
+      state.game_b4.Reset();
     }};
   };
 
@@ -523,9 +576,13 @@ struct ToneMappingCopy {
     OnDestroyDevice(nullptr);
   }
 
-  static void OnDestroyDevice(reshade::api::device*) {
-    copy.Reset();
-    game_b4.Reset();
+  // Only the copy's device (nullptr: the addon's end, Uninstall).
+  static void OnDestroyDevice(reshade::api::device* device) {
+    const std::unique_lock lock(state.mutex);
+    if (device != nullptr && device != state.device) return;
+    state.copy.Reset();
+    state.game_b4.Reset();
+    state.device = nullptr;
   }
 };
 constexpr float RAYS_REPLACE_MAPS = 1.f;  // sun_replace_maps' row, always on
@@ -702,6 +759,17 @@ void BuildRuntimeData() {
       tw::modded_auto_exposure::OnClear(cmd_list);
     }
     return true;
+  };
+  // Ours or autoexposure00_meter_fix in its place only with a row on; off, the game's own bytes (R-642). No `.code`: mods::shader
+  // builds no replacement of its own, so without a shader from LumaStatsPipeline the game's bytes run.
+  static constexpr auto luma_stats_code = [] {
+    return tw::modded_auto_exposure::LumaStatsCode(IsModdedAutoExposureEnabled(), auto_exposure_meter_fix > 0.50007844f,
+                                                   __0xA50883CE, __autoexposure00_meter_fix);
+  };
+  custom_shaders[0xA50883CE].code = {};
+  custom_shaders[0xA50883CE].on_replace = [](auto*) { return !luma_stats_code().empty(); };
+  custom_shaders[0xA50883CE].get_replacement_pipeline = [](auto* cmd_list) {
+    return tw::modded_auto_exposure::LumaStatsPipeline(cmd_list, luma_stats_code(), __autoexposure00_meter_fix);
   };
   custom_shaders[0xA50883CE].on_draw = [](auto* cmd_list) {
     if (IsModdedAutoExposureEnabled()) {
@@ -1472,6 +1540,19 @@ void BuildRuntimeData() {
         .max = 8.0f,
         .format = "%.0f",
         .is_enabled = IsModdedAutoExposureEnabled,
+    },
+    // Exposure Meter Fix (Experimental, off; ATN 2026-12-01; Warhammer's): compute_luma_stats with a barrier after its
+    // groupshared set (autoexposure00_meter_fix), so the metered sum is the true one, the same every run; off: the game's
+    // own bytes (R-642).
+    new renodx::utils::settings::Setting{
+        .key = "auto_exposure_meter_fix",
+        .binding = &auto_exposure_meter_fix,
+        .value_type = renodx::utils::settings::SettingValueType::BOOLEAN,
+        .default_value = 0.0f,
+        .label = "Exposure Meter Fix",
+        .section = "Extra (Experimental)",
+        .tooltip = "Fixes the game's light meter on some GPUs. Changes the exposure.",
+        .labels = {"Off", "On"},
     },
     // VFX //////////////////////////////////////////////////////////////////////////////////////
     // new renodx::utils::settings::Setting{
@@ -2884,7 +2965,7 @@ bool AttachAddon() {
   // Constants once each: the 11 single-sampled sun PS (directionallight slm / skinlm), the tone mapper (reinhard 2333E142), the
   // point and spot lights' VS (D2A0FF23, 5E0BC81E), the battle fog (inscattering 492B87C7, extinction 16AB86F4), the battle water
   // and river (31AB3DFB, A5294D06), the lit particles (F32116B4, DDABB799; their blend and 687378DB's) and their VS's buffers
-  // (C3300B96, 1FC776EF); the lights' instances with FrameTraceReads (trace_reads.hpp).
+  // (C3300B96, 1FC776EF), hdr_to_screen t01 - t03 (ToneMappingCopy's b4); the lights' instances with FrameTraceReads (trace_reads.hpp).
   // The game maps some uvs to its viewport itself (uv x (c29.zw x c31.xy): the MSAA SSR resolve 4CFEBDF1, the particle
   // collision 537C77D0; tools\tw\wh2\scale_census_wh2_base.txt): view_share leaves them.
   twattila::view_share::SetViewportChains(true);
@@ -2897,7 +2978,8 @@ bool AttachAddon() {
                                    {
                                        .value_hashes = {0x1AB80044, 0x2DCA8E30, 0xA03688A3, 0xC960A275, 0xE091B8C4, 0xF2484739, 0x1494188B,
                                                         0x1579598F, 0x3115B6D3, 0x37237EC7, 0xDF7EA1A3, 0x2333E142, 0xD2A0FF23, 0x5E0BC81E,
-                                                        0x492B87C7, 0x16AB86F4, 0x31AB3DFB, 0xA5294D06, 0xF32116B4, 0xDDABB799},
+                                                        0x492B87C7, 0x16AB86F4, 0x31AB3DFB, 0xA5294D06, 0xF32116B4, 0xDDABB799,
+                                                        0x187C9C6D, 0x4B738F1E, 0xF4B4EBD5},
                                        .value_slots = 6,
                                        .value_floats = 256,
                                        .on_demand = true,

@@ -940,6 +940,7 @@ static void Control() {
 }
 
 int main() {
+  std::setvbuf(stdout, nullptr, _IONBF, 0);  // a crash keeps every line printed before it (R-670)
   Synthetic();
   LiveCount();
   Live();

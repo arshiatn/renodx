@@ -1,8 +1,10 @@
 // twattila/rt_fog.hlsli's upsample of the helper's quarter-size fog texels (bug4_, DEBUG44 (d): a light rim in whole fog
-// texels around cypresses against the sky and the far hills under Torch and Fire Light in Fog). WARP, a probe pixel shader
-// with rt_fog.hlsli and the upsample as it was (its RtFogSun / RtFogLights before bug4_), a 64 x 48 render view: the sky
-// at the top, a cypress (50 m) across it and the hills (2000 m) below; the fog texels (16 x 12) as the helper writes them
-// from their centre pixel (4 x + 2), each its own random values (hfix_: the sky's too, its camera ray marched as the hills').
+// texels around cypresses against the sky and the far hills under Torch and Fire Light in Fog). The GPU, a probe pixel shader
+// with rt_fog.hlsli and the upsample as it was (its RtFogSun / RtFogLights before bug4_), a 3840 x 2160 render view: the
+// sky at the top, a cypress (50 m) across it and the hills (2000 m) below; the fog texels (960 x 540) as the helper writes
+// them from their centre pixel (4 x + 2), each its own random values (hfix_: the sky's too, its camera ray marched as the
+// hills'). The upsample's kernel is in render pixels (a fog texel 4 x 4 of them, as the helper's), so the scene scales
+// with the view: the 64 x 48 one's cypress (x 24-32) and sky (y < 16) in the same screen fractions.
 // 1. A sky pixel: its sky corners alone, renormalized (1e-5 to the CPU's weighting). CONTROL: the old upsample gives sky
 //    pixels the tree's glow (the rim), and bug4_'s constants (sun 1, glow 0) are not the sky texels' values.
 // 2. A surface pixel: its corners of its kind (within a factor of 2 of its distance) alone, renormalized, else all four as
@@ -25,9 +27,11 @@
 #include <string>
 #include <vector>
 
+#include "../tw_device.hpp"
+
 using Microsoft::WRL::ComPtr;
 
-constexpr int W = 64, H = 48, FW = W / 4, FH = H / 4;
+constexpr int W = 3840, H = 2160, FW = W / 4, FH = H / 4;
 static ComPtr<ID3D11Device> device;
 static ComPtr<ID3D11DeviceContext> context;
 
@@ -71,10 +75,11 @@ float4 main(uint id : SV_VertexID) : SV_Position {
 }
 )";
 
-// The scene's distance at a render pixel: the cypress (x 24..31) 50 m, the sky above y 16, the hills 2000 m below.
+// The scene's distance at a render pixel: the cypress (x 3 / 8 to 1 / 2 of the width: 1440..1919) 50 m, the sky above a
+// third of the height (y 720), the hills 2000 m below. Its edges on fog texel edges, as at 64 x 48.
 static float Distance(int x, int y) {
-  if (x >= 24 && x < 32) return 50.f;
-  return (y < 16) ? 0.f : 2000.f;
+  if (x >= W * 3 / 8 && x < W / 2) return 50.f;
+  return (y < H / 3) ? 0.f : 2000.f;
 }
 
 static ComPtr<ID3D11ShaderResourceView> Texture(const void* data, int width, int height, DXGI_FORMAT format, UINT pixel_bytes) {
@@ -90,7 +95,7 @@ static ComPtr<ID3D11ShaderResourceView> Texture(const void* data, int width, int
 
 int main(int argc, char** argv) {
   if (argc < 2) return 2;
-  if (FAILED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, &device, nullptr, &context))) return 1;
+  if (FAILED(D3D11CreateDevice(tw_test::Adapter().Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, &device, nullptr, &context))) return 1;
   // Named as if beside rt_fog.hlsli: the standard include handler resolves its own include from there.
   const std::string source_name = std::string(argv[1]) + "/src/games/twattila/fog_probe.hlsl";
   ComPtr<ID3DBlob> ps_blob, vs_blob, errors;

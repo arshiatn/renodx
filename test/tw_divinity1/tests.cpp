@@ -1,10 +1,12 @@
-// Divinity: Original Sin EE's tone map (0x30A1D40D, PPFilmicToneMappingWithColorCorrection) on WARP: the game's own
+// Divinity: Original Sin EE's tone map (0x30A1D40D, PPFilmicToneMappingWithColorCorrection) on the GPU: the game's own
 // bytes (the shader as the game ships it, read by run.ps1 outside the repo) against the add-on's, compiled by run.ps1
 // with the build's flags.
 // Input: the scene-linear Base the stock loads (64 colours: grey, 48 hues, fire, sky, skin, foliage, black ... x 48
-// exposure steps, 2^-8 to 2^10.8 of the colour, grey 0.18 at row 20). Params from the game's atmospheres (the six most
-// common Hable A / B / D and the extremes of mid gray 0.036 and 0.230); ColorMatrix identity and a saturation 1.97 one
-// (the engine's own construction is unknown: level C); Source / Target colours none, and Black Cove's.
+// exposure steps, 2^-8 to 2^10.8 of the colour, grey 0.18 at row 20), the chart tiled 60 x 45 over 3840 x 2160: every
+// draw's tiles bit-equal to the first (on the GPU), the checks on the first. The V35 fit (7) on its own one-tile chart.
+// Params from the game's atmospheres (the six most common Hable A / B / D and the extremes of mid gray 0.036 and
+// 0.230); ColorMatrix identity and a saturation 1.97 one (the engine's own construction is unknown: level C); Source /
+// Target colours none, and Black Cove's.
 // 1. SDR (Native): the add-on's mode 0 = saturate(the game's bytes) within 1e-6 (the UNORM target's clamp).
 // 2. Extended (3) and PsychoV35 (4) run once on the scene: grey 0.18 lands on the game's own mid gray (Hable(0.18) /
 //    Hable(W) for the live A / B / D) within 1%; the grey ramp never gets darker; finite; BT.2020 within Peak.
@@ -13,19 +15,19 @@
 //    Peak under Paper White (2c, 400 / 500): every HDR mode as at Peak = Paper White.
 // 3. Extended: equal to the game's Hable below its pivot (within 1e-3); fire (1, 0.4, 0.1) turns yellow / white above 1
 //    (G / R rises toward 1 as SDR's clip does), the per-channel shoulder.
-// 4. The grade alone (grade.hlsl, GradeAfterCurve) with Smooth Grade Shoulder (Experimental) on: the stock's grade below
-//    the shoulder's start 0.8 (ColorMatrix identity, saturation 1.97 and 0.34, Black Cove's colours) within 1e-4, its
-//    slope continuous through the shoulder; control (must fail): the hard knee at 1. The change against it by brightness
-//    band (report: the row's look change). The row off (its default) equals the knee at 1 bit for bit.
+// 4. The grade alone (grade.hlsl, GradeAfterCurve) with Smooth Grade Shoulder (Experimental) on: the stock's grade
+//    below the shoulder's start 0.8 (ColorMatrix identity, saturation 1.97 and 0.34, Black Cove's colours) within 1e-4,
+//    its slope continuous through the shoulder; control (must fail): the hard knee at 1. The change against it by
+//    brightness band (report: the row's look change). The row off (its default) equals the knee at 1 bit for bit.
 // 5. Report: luminance falls along the ramps against the game's own, OkLab distance to the game's SDR picture below its
 //    clip, and fire / sky hue at Hue Clip 0 - 1 for both modes (the defaults come from it).
-// 6. Smooth Grade Shoulder off = the add-on's tone map before the shoulder (a6762afab^, built by run.ps1) bit for bit in
-//    SDR (Native), Extended and PsychoV35 (every atmosphere, grade, fade, Hue Clip 0 / 0.7, Output HDR10 / SDR); control
-//    (must fail): the row on differs.
-// 7. V35 FIT: PsychoV35's Contrast, Shadows, Saturation, Highlight Contrast and Shadow Contrast minimax-fitted to the game's SDR below
-//    white with R1's traced save constants; shared.h DIVINITY_V35_* within 5 % and within 0.5 % of the fit's best,
-//    PsychoV35's highlights within 15 % at 1000 / 203 (the guard) and 20 % at 2500 / 275; controls: Musa's own sliders must fail the 5 %, HDR
-//    (Extended) must be the game's grey. The menu's constants: a report.
+// 6. Smooth Grade Shoulder off = the add-on's tone map before the shoulder (a6762afab^, built by run.ps1) bit for bit
+//    in SDR (Native), Extended and PsychoV35 (every atmosphere, grade, fade, Hue Clip 0 / 0.7, Output HDR10 / SDR);
+//    control (must fail): the row on differs.
+// 7. V35 FIT: PsychoV35's Contrast, Shadows, Saturation, Highlight Contrast and Shadow Contrast minimax-fitted to the
+//    game's SDR below white with R1's traced save constants; shared.h DIVINITY_V35_* within 5 % and within 0.5 % of the
+//    fit's best, PsychoV35's highlights within 15 % at 1000 / 203 (the guard) and 20 % at 2500 / 275; controls: Musa's
+//    own sliders must fail the 5 %, HDR (Extended) must be the game's grey. The menu's constants: a report.
 // tests.exe <game cso> <add-on cso> <grade cso> <grade control cso> <grade off cso> <add-on before the shoulder cso>.
 #include <windows.h>
 #include <d3d11.h>
@@ -36,6 +38,7 @@
 #include <array>
 #include <chrono>
 #include <cmath>
+#include <cstdint>
 #include <cstdlib>
 #include <cstring>
 #include <cstdio>
@@ -45,6 +48,9 @@
 #include <numbers>
 #include <string>
 #include <vector>
+
+#include "../tw_device.hpp"
+#include "../tw_tiles.hpp"
 
 namespace divinity {
 #include "src/games/divinityoriginalsinenhanced/shared.h"
@@ -58,8 +64,11 @@ static int failures = 0;
 #define CHECK(x) do { if (!(x)) { std::printf("FAIL line %d: %s\n", __LINE__, #x); ++failures; } } while (false)
 #define REQUIRE(x) do { if (!(x)) { std::printf("FAIL line %d: %s\n", __LINE__, #x); std::exit(1); } } while (false)
 
-constexpr UINT WIDTH = 64;
+constexpr UINT WIDTH = 64;  // the chart: one tile
 constexpr UINT HEIGHT = 48;
+using tw_test::SCREEN_HEIGHT;
+using tw_test::SCREEN_WIDTH;
+static_assert(SCREEN_WIDTH % WIDTH == 0 && SCREEN_HEIGHT % HEIGHT == 0);
 constexpr UINT GREY = 0;
 constexpr UINT FIRE = 49;
 constexpr UINT SKY = 51;
@@ -91,7 +100,9 @@ static double HableRaw(double x, const Atmosphere& atmosphere) {
   const double a = atmosphere.a, b = atmosphere.b, c = 0.1, d = atmosphere.d, e = 0.01, f = 0.3;
   return (x * (a * x + c * b) + d * e) / (x * (a * x + b) + d * f) - e / f;
 }
-static double Hable(double x, const Atmosphere& atmosphere) { return HableRaw(x, atmosphere) / HableRaw(11.2, atmosphere); }
+static double Hable(double x, const Atmosphere& atmosphere) {
+  return HableRaw(x, atmosphere) / HableRaw(11.2, atmosphere);
+}
 
 static std::vector<char> ReadFile(const std::filesystem::path& path) {
   std::ifstream file(path, std::ios::binary);
@@ -149,21 +160,31 @@ static ComPtr<ID3D11Buffer> ConstantBuffer(const T& data) {
 }
 
 static ComPtr<ID3D11ShaderResourceView> scene;
+// The tiles check (tw_tiles.hpp): texels whose bits differ from their first tile's, and draws whose control (the period
+// one texel wider) found nothing apart (a check that compares nothing, or a draw that wrote nothing).
+static uint64_t tile_texels_apart = 0;
+static uint64_t silent_controls = 0;
+static uint64_t tiled_draws = 0;
 
-// `input`: the Base the stock loads, WIDTH wide (the target as tall as it).
-static std::vector<Float4> Draw(ID3D11PixelShader* shader, const Globals& globals, const divinity::ShaderInjectData& injection,
+// `input`: the Base the stock loads, the target its size: the tiled chart (its first tile returned, every tile checked
+// against it) or one tile WIDTH wide (returned whole).
+static std::vector<Float4> Draw(ID3D11PixelShader* shader, const Globals& globals,
+                                const divinity::ShaderInjectData& injection,
                                 ID3D11ShaderResourceView* input = scene.Get()) {
   ComPtr<ID3D11Resource> input_resource;
   input->GetResource(&input_resource);
   D3D11_TEXTURE2D_DESC input_desc = {};
   static_cast<ID3D11Texture2D*>(input_resource.Get())->GetDesc(&input_desc);
-  const UINT height = input_desc.Height;
-  const D3D11_TEXTURE2D_DESC target_desc = {WIDTH, height, 1, 1, DXGI_FORMAT_R32G32B32A32_FLOAT, {1, 0}, D3D11_USAGE_DEFAULT,
-                                            D3D11_BIND_RENDER_TARGET, 0, 0};
-  ComPtr<ID3D11Texture2D> target;
-  REQUIRE(SUCCEEDED(device->CreateTexture2D(&target_desc, nullptr, &target)));
-  ComPtr<ID3D11RenderTargetView> target_view;
-  REQUIRE(SUCCEEDED(device->CreateRenderTargetView(target.Get(), nullptr, &target_view)));
+  const bool tiled = (input_desc.Width > WIDTH);
+  tw_test::ScreenTarget drawn;
+  if (tiled) {
+    drawn = tw_test::MakeScreenTarget(device.Get());
+  } else {
+    const D3D11_TEXTURE2D_DESC target_desc = {input_desc.Width, input_desc.Height, 1, 1, DXGI_FORMAT_R32G32B32A32_FLOAT,
+                                              {1, 0}, D3D11_USAGE_DEFAULT, D3D11_BIND_RENDER_TARGET, 0, 0};
+    REQUIRE(SUCCEEDED(device->CreateTexture2D(&target_desc, nullptr, &drawn.texture)));
+    REQUIRE(SUCCEEDED(device->CreateRenderTargetView(drawn.texture.Get(), nullptr, &drawn.target)));
+  }
   const auto globals_buffer = ConstantBuffer(globals);
   const auto injection_buffer = ConstantBuffer(injection);
   context->ClearState();
@@ -173,22 +194,36 @@ static std::vector<Float4> Draw(ID3D11PixelShader* shader, const Globals& global
   context->PSSetConstantBuffers(0, 1, globals_buffer.GetAddressOf());
   context->PSSetConstantBuffers(10, 1, injection_buffer.GetAddressOf());
   context->PSSetShaderResources(0, 1, &input);
-  const D3D11_VIEWPORT viewport = {0.f, 0.f, WIDTH, static_cast<float>(height), 0.f, 1.f};
+  const D3D11_VIEWPORT viewport = {0.f, 0.f, static_cast<float>(input_desc.Width), static_cast<float>(input_desc.Height),
+                                   0.f, 1.f};
   context->RSSetViewports(1, &viewport);
-  context->OMSetRenderTargets(1, target_view.GetAddressOf(), nullptr);
+  context->OMSetRenderTargets(1, drawn.target.GetAddressOf(), nullptr);
   context->Draw(3, 0);
-  D3D11_TEXTURE2D_DESC staging_desc = target_desc;
+  context->OMSetRenderTargets(0, nullptr, nullptr);
+  if (tiled) {
+    const tw_test::FirstTile first_tile = tw_test::ReadFirstTile(device.Get(), context.Get(), drawn, WIDTH, HEIGHT);
+    tile_texels_apart += first_tile.check.mismatches;
+    if (first_tile.check.shifted == 0) {
+      ++silent_controls;
+    }
+    ++tiled_draws;
+    return first_tile.texels;
+  }
+  D3D11_TEXTURE2D_DESC staging_desc = {};
+  drawn.texture->GetDesc(&staging_desc);
   staging_desc.Usage = D3D11_USAGE_STAGING;
   staging_desc.BindFlags = 0;
   staging_desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
   ComPtr<ID3D11Texture2D> staging;
   REQUIRE(SUCCEEDED(device->CreateTexture2D(&staging_desc, nullptr, &staging)));
-  context->CopyResource(staging.Get(), target.Get());
+  context->CopyResource(staging.Get(), drawn.texture.Get());
   D3D11_MAPPED_SUBRESOURCE mapped = {};
   REQUIRE(SUCCEEDED(context->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &mapped)));
+  const UINT height = input_desc.Height;
   std::vector<Float4> texels(WIDTH * height);
   for (UINT row = 0; row < height; ++row) {
-    std::memcpy(&texels[row * WIDTH], static_cast<const char*>(mapped.pData) + row * mapped.RowPitch, WIDTH * sizeof(Float4));
+    std::memcpy(&texels[row * WIDTH], static_cast<const char*>(mapped.pData) + row * mapped.RowPitch,
+                WIDTH * sizeof(Float4));
   }
   context->Unmap(staging.Get(), 0);
   return texels;
@@ -212,10 +247,14 @@ static Float3 BT2020(const Float3& color) {
 }
 
 static Float3 OkLab(const Float3& color) {
-  const float l = std::cbrt(std::max(0.4122214708f * color[0] + 0.5363325363f * color[1] + 0.0514459929f * color[2], 0.f));
-  const float m = std::cbrt(std::max(0.2119034982f * color[0] + 0.6806995451f * color[1] + 0.1073969566f * color[2], 0.f));
-  const float s = std::cbrt(std::max(0.0883024619f * color[0] + 0.2817188376f * color[1] + 0.6299787005f * color[2], 0.f));
-  return {0.2104542553f * l + 0.7936177850f * m - 0.0040720468f * s, 1.9779984951f * l - 2.4285922050f * m + 0.4505937099f * s,
+  const float l =
+      std::cbrt(std::max(0.4122214708f * color[0] + 0.5363325363f * color[1] + 0.0514459929f * color[2], 0.f));
+  const float m =
+      std::cbrt(std::max(0.2119034982f * color[0] + 0.6806995451f * color[1] + 0.1073969566f * color[2], 0.f));
+  const float s =
+      std::cbrt(std::max(0.0883024619f * color[0] + 0.2817188376f * color[1] + 0.6299787005f * color[2], 0.f));
+  return {0.2104542553f * l + 0.7936177850f * m - 0.0040720468f * s,
+          1.9779984951f * l - 2.4285922050f * m + 0.4505937099f * s,
           0.0259040371f * l + 0.7827717662f * m - 0.8086757660f * s};
 }
 
@@ -233,7 +272,8 @@ static Globals MakeGlobals(const Atmosphere& atmosphere, float saturation, bool 
       globals.color_matrix[r][c] = (1.f - saturation) * weight + (r == c ? saturation : 0.f);
     }
   }
-  globals.color_matrix[3] = {0.299f, 0.587f, 0.114f, 0.f};  // alpha: a luma (FXAA's), the stock writes the matrix's last row
+  // alpha: a luma (FXAA's), the stock writes the matrix's last row
+  globals.color_matrix[3] = {0.299f, 0.587f, 0.114f, 0.f};
   if (black_cove) {
     globals.source_color = {0.654902f, 0.654902f, 0.654902f, 0.f};
     globals.target_color = {0.415686f, 0.725490f, 0.192157f, 0.f};
@@ -244,15 +284,43 @@ static Globals MakeGlobals(const Atmosphere& atmosphere, float saturation, bool 
 // Output: 0 HDR10 (the proxy's HDR path), 2 SDR.
 static divinity::ShaderInjectData Injection(float mode, float peak_nits, float hue_clip, float output = 0.f) {
   return {
-      .peak_white_nits = peak_nits, .diffuse_white_nits = 203.f, .graphics_white_nits = 203.f, .swap_chain_encoding = output,
-      .tonemap_type = mode, .vignette = 1.f, .bloom = 1.f, .godrays = 1.f, .ui = 1.f, .firehighlightmultiplier = 0.5f,
-      .candlehighlightmultiplier = 1.f, .candlehighlightmultiplierpsycho = 1.f, .player_light_intensity = 1.f,
-      .local_light_intensity = 1.f, .exposure = 1.f, .highlights = 1.f, .shadows = 1.f, .cone_response_exponent = 1.f,
-      .contrast = 1.f, .purity_scale = 1.f, .brazier_boost_enabled = 0.f, .hue_clip = hue_clip, .v35_exposure = 1.f,
-      .v35_highlights = 1.f, .v35_shadows = 1.f, .v35_contrast = 1.f, .v35_highlight_contrast = 1.f,
-      .v35_shadow_contrast = 1.f, .v35_flare = 0.f, .v35_saturation = 1.f, .v35_dechroma = 0.f,
-      .v35_highlight_saturation = 1.f, .v35_roll_off = 1.f, .v35_gamut_compression = 1.f, .ext_hue_clip = hue_clip,
-      .sun_shadow_softness = 1.f, .grade_shoulder = 0.f,
+      .peak_white_nits = peak_nits,
+      .diffuse_white_nits = 203.f,
+      .graphics_white_nits = 203.f,
+      .swap_chain_encoding = output,
+      .tonemap_type = mode,
+      .vignette = 1.f,
+      .bloom = 1.f,
+      .godrays = 1.f,
+      .ui = 1.f,
+      .firehighlightmultiplier = 0.5f,
+      .candlehighlightmultiplier = 1.f,
+      .candlehighlightmultiplierpsycho = 1.f,
+      .player_light_intensity = 1.f,
+      .local_light_intensity = 1.f,
+      .exposure = 1.f,
+      .highlights = 1.f,
+      .shadows = 1.f,
+      .cone_response_exponent = 1.f,
+      .contrast = 1.f,
+      .purity_scale = 1.f,
+      .brazier_boost_enabled = 0.f,
+      .hue_clip = hue_clip,
+      .v35_exposure = 1.f,
+      .v35_highlights = 1.f,
+      .v35_shadows = 1.f,
+      .v35_contrast = 1.f,
+      .v35_highlight_contrast = 1.f,
+      .v35_shadow_contrast = 1.f,
+      .v35_flare = 0.f,
+      .v35_saturation = 1.f,
+      .v35_dechroma = 0.f,
+      .v35_highlight_saturation = 1.f,
+      .v35_roll_off = 1.f,
+      .v35_gamut_compression = 1.f,
+      .ext_hue_clip = hue_clip,
+      .sun_shadow_softness = 1.f,
+      .grade_shoulder = 0.f,
   };
 }
 
@@ -270,15 +338,17 @@ static std::vector<Float4> RunGrade(const std::filesystem::path& path, const std
   ComPtr<ID3D11ComputeShader> shader;
   REQUIRE(SUCCEEDED(device->CreateComputeShader(code.data(), code.size(), nullptr, &shader)));
   const auto count = static_cast<UINT>(cases.size());
-  const D3D11_BUFFER_DESC input_desc = {static_cast<UINT>(count * sizeof(GradeCase)), D3D11_USAGE_DEFAULT, D3D11_BIND_SHADER_RESOURCE, 0,
-                                        D3D11_RESOURCE_MISC_BUFFER_STRUCTURED, sizeof(GradeCase)};
+  const D3D11_BUFFER_DESC input_desc = {
+      static_cast<UINT>(count * sizeof(GradeCase)), D3D11_USAGE_DEFAULT, D3D11_BIND_SHADER_RESOURCE, 0,
+      D3D11_RESOURCE_MISC_BUFFER_STRUCTURED,        sizeof(GradeCase)};
   const D3D11_SUBRESOURCE_DATA input_init = {cases.data(), 0, 0};
   ComPtr<ID3D11Buffer> input;
   REQUIRE(SUCCEEDED(device->CreateBuffer(&input_desc, &input_init, &input)));
   ComPtr<ID3D11ShaderResourceView> input_view;
   REQUIRE(SUCCEEDED(device->CreateShaderResourceView(input.Get(), nullptr, &input_view)));
-  const D3D11_BUFFER_DESC output_desc = {static_cast<UINT>(count * sizeof(Float4)), D3D11_USAGE_DEFAULT, D3D11_BIND_UNORDERED_ACCESS, 0,
-                                         D3D11_RESOURCE_MISC_BUFFER_STRUCTURED, sizeof(Float4)};
+  const D3D11_BUFFER_DESC output_desc = {
+      static_cast<UINT>(count * sizeof(Float4)), D3D11_USAGE_DEFAULT, D3D11_BIND_UNORDERED_ACCESS, 0,
+      D3D11_RESOURCE_MISC_BUFFER_STRUCTURED,     sizeof(Float4)};
   ComPtr<ID3D11Buffer> output;
   REQUIRE(SUCCEEDED(device->CreateBuffer(&output_desc, nullptr, &output)));
   ComPtr<ID3D11UnorderedAccessView> output_view;
@@ -288,7 +358,8 @@ static std::vector<Float4> RunGrade(const std::filesystem::path& path, const std
   context->CSSetShaderResources(0, 1, input_view.GetAddressOf());
   context->CSSetUnorderedAccessViews(0, 1, output_view.GetAddressOf(), nullptr);
   context->Dispatch((count + 63) / 64, 1, 1);
-  const D3D11_BUFFER_DESC staging_desc = {static_cast<UINT>(count * sizeof(Float4)), D3D11_USAGE_STAGING, 0, D3D11_CPU_ACCESS_READ, 0, 0};
+  const D3D11_BUFFER_DESC staging_desc = {
+      static_cast<UINT>(count * sizeof(Float4)), D3D11_USAGE_STAGING, 0, D3D11_CPU_ACCESS_READ, 0, 0};
   ComPtr<ID3D11Buffer> staging;
   REQUIRE(SUCCEEDED(device->CreateBuffer(&staging_desc, nullptr, &staging)));
   context->CopyResource(staging.Get(), output.Get());
@@ -300,10 +371,11 @@ static std::vector<Float4> RunGrade(const std::filesystem::path& path, const std
   return results;
 }
 
-// The stock's grade on a colour within 0 - 1 (linear in, linear out), as its shader runs it after the curve, without its
-// UNORM target's clip at 1 (a grade that brightens a channel past 1 keeps it in HDR).
+// The stock's grade on a colour within 0 - 1 (linear in, linear out), as its shader runs it after the curve, without
+// its UNORM target's clip at 1 (a grade that brightens a channel past 1 keeps it in HDR).
 static Float3 StockGrade(const Float3& color, const Globals& globals) {
-  std::array<float, 4> encoded = {std::pow(color[0], 1.f / 2.2f), std::pow(color[1], 1.f / 2.2f), std::pow(color[2], 1.f / 2.2f), 1.f};
+  std::array<float, 4> encoded = {std::pow(color[0], 1.f / 2.2f), std::pow(color[1], 1.f / 2.2f),
+                                  std::pow(color[2], 1.f / 2.2f), 1.f};
   Float3 graded = {};
   for (int r = 0; r < 3; ++r) {
     for (int c = 0; c < 4; ++c) graded[r] += globals.color_matrix[r][c] * encoded[c];
@@ -331,7 +403,10 @@ static OnSceneResult CheckOnScene(ID3D11PixelShader* shader, float mode, float p
     const double mid_gray = Hable(0.18, atmosphere);
     const float grey = Luminance(Linear(At(texels, GREY, GREY_ROW)));
     if (!(std::abs(grey - mid_gray) <= 0.01 * mid_gray)) {
-      if (result.mid_gray) std::printf("  mode %.0f A %.2f B %.2f D %.2f: grey 0.18 -> %.5f, Hable's mid gray %.5f\n", mode, atmosphere.a, atmosphere.b, atmosphere.d, grey, mid_gray);
+      if (result.mid_gray) {
+        std::printf("  mode %.0f A %.2f B %.2f D %.2f: grey 0.18 -> %.5f, Hable's mid gray %.5f\n", mode, atmosphere.a,
+                    atmosphere.b, atmosphere.d, grey, mid_gray);
+      }
       result.mid_gray = false;
     }
     // Below the pivot (UC2 Extended's: the scene where Hable's third derivative is 0; 0.27 - 1 here): up to 0.25.
@@ -348,7 +423,10 @@ static OnSceneResult CheckOnScene(ID3D11PixelShader* shader, float mode, float p
     }
     const float peak = peak_nits / 203.f;
     for (const Float4& texel : texels) {
-      if (!std::isfinite(texel[0]) || !std::isfinite(texel[1]) || !std::isfinite(texel[2]) || !std::isfinite(texel[3])) result.finite = false;
+      if (!std::isfinite(texel[0]) || !std::isfinite(texel[1]) || !std::isfinite(texel[2])
+          || !std::isfinite(texel[3])) {
+        result.finite = false;
+      }
       const Float3 bt2020 = BT2020(Linear(texel));
       if (std::max({bt2020[0], bt2020[1], bt2020[2]}) > peak * 1.002f) result.within_peak = false;
     }
@@ -378,7 +456,10 @@ static Comparison Compare(const std::vector<Float3>& sdr, const std::vector<Floa
   for (UINT y = 0; y < rows; ++y) {
     const float sdr_nits = Luminance(sdr[y * WIDTH]) * NITS;
     const float ratio = Luminance(v35[y * WIDTH]) / std::max(Luminance(sdr[y * WIDTH]), 1e-9f);
-    const int band = (sdr_nits >= 0.05f && sdr_nits <= 1.f) ? 0 : ((sdr_nits > 1.f && sdr_nits <= 15.f) ? 1 : ((sdr_nits > 15.f && sdr_nits <= 100.f) ? 2 : -1));
+    const int band =
+        (sdr_nits >= 0.05f && sdr_nits <= 1.f)
+            ? 0
+            : ((sdr_nits > 1.f && sdr_nits <= 15.f) ? 1 : ((sdr_nits > 15.f && sdr_nits <= 100.f) ? 2 : -1));
     if (band < 0) continue;
     grey[band].low = std::min(grey[band].low, ratio);
     grey[band].high = std::max(grey[band].high, ratio);
@@ -426,27 +507,32 @@ static Comparison Compare(const std::vector<Float3>& sdr, const std::vector<Floa
 
 static void Report(const char* name, const std::vector<Float3>& sdr, const std::vector<Float3>& v35) {
   const Comparison c = Compare(sdr, v35);
-  std::printf("   %s: PsychoV35 over SDR (Native) below white, 1000 / 203 nits\n"
-              "     grey where SDR is 0.05 - 1 nits x%.3f..x%.3f, 1 - 15 nits x%.3f..x%.3f, 15 - 100 nits x%.3f..x%.3f\n"
-              "     colour at equal lightness, SDR 1 - 30 nits x%.3f (per colour x%.2f..x%.2f), 30 - 150 nits x%.3f (x%.2f..x%.2f)\n",
-              name, c.grey[0].low, c.grey[0].high, c.grey[1].low, c.grey[1].high, c.grey[2].low, c.grey[2].high, c.chroma[0],
-              c.per_colour[0].low, c.per_colour[0].high, c.chroma[1], c.per_colour[1].low, c.per_colour[1].high);
+  std::printf(
+      "   %s: PsychoV35 over SDR (Native) below white, 1000 / 203 nits\n"
+      "     grey where SDR is 0.05 - 1 nits x%.3f..x%.3f, 1 - 15 nits x%.3f..x%.3f, 15 - 100 nits x%.3f..x%.3f\n"
+      "     colour at equal lightness, SDR 1 - 30 nits x%.3f (per colour x%.2f..x%.2f), 30 - 150 nits x%.3f "
+      "(x%.2f..x%.2f)\n",
+      name, c.grey[0].low, c.grey[0].high, c.grey[1].low, c.grey[1].high, c.grey[2].low, c.grey[2].high, c.chroma[0],
+      c.per_colour[0].low, c.per_colour[0].high, c.chroma[1], c.per_colour[1].low, c.per_colour[1].high);
 }
 
 int main(int argc, char** argv) {
   REQUIRE(argc >= 7);
-  REQUIRE(SUCCEEDED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, &device, nullptr, &context)));
+  REQUIRE(SUCCEEDED(D3D11CreateDevice(tw_test::Adapter().Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, nullptr, 0,
+                                      D3D11_SDK_VERSION, &device, nullptr, &context)));
   // A full-screen triangle with the stock's interface (SV_Position, TexCoord0).
   constexpr char VERTEX[] =
       "void main(uint id : SV_VertexID, out float4 position : SV_Position, out float2 uv : TexCoord0) {"
       "  uv = float2((id << 1) & 2, id & 2); position = float4(uv * float2(2, -2) + float2(-1, 1), 0, 1); }";
   ComPtr<ID3DBlob> vertex_code;
-  REQUIRE(SUCCEEDED(D3DCompile(VERTEX, sizeof(VERTEX) - 1, nullptr, nullptr, nullptr, "main", "vs_5_0", 0, 0, &vertex_code, nullptr)));
-  REQUIRE(SUCCEEDED(device->CreateVertexShader(vertex_code->GetBufferPointer(), vertex_code->GetBufferSize(), nullptr, &full_screen)));
-  const auto texels = SceneColours();
-  const D3D11_TEXTURE2D_DESC scene_desc = {WIDTH, HEIGHT, 1, 1, DXGI_FORMAT_R32G32B32A32_FLOAT, {1, 0}, D3D11_USAGE_DEFAULT,
-                                           D3D11_BIND_SHADER_RESOURCE, 0, 0};
-  const D3D11_SUBRESOURCE_DATA scene_init = {texels.data(), WIDTH * sizeof(Float4), 0};
+  REQUIRE(SUCCEEDED(D3DCompile(VERTEX, sizeof(VERTEX) - 1, nullptr, nullptr, nullptr, "main", "vs_5_0", 0, 0,
+                               &vertex_code, nullptr)));
+  REQUIRE(SUCCEEDED(device->CreateVertexShader(vertex_code->GetBufferPointer(), vertex_code->GetBufferSize(), nullptr,
+                                               &full_screen)));
+  const std::vector<Float4> texels = tw_test::Tiled(SceneColours(), WIDTH, HEIGHT);
+  const D3D11_TEXTURE2D_DESC scene_desc = {SCREEN_WIDTH, SCREEN_HEIGHT, 1, 1, DXGI_FORMAT_R32G32B32A32_FLOAT, {1, 0},
+                                           D3D11_USAGE_DEFAULT, D3D11_BIND_SHADER_RESOURCE, 0, 0};
+  const D3D11_SUBRESOURCE_DATA scene_init = {texels.data(), SCREEN_WIDTH * sizeof(Float4), 0};
   ComPtr<ID3D11Texture2D> scene_texture;
   REQUIRE(SUCCEEDED(device->CreateTexture2D(&scene_desc, &scene_init, &scene_texture)));
   REQUIRE(SUCCEEDED(device->CreateShaderResourceView(scene_texture.Get(), nullptr, &scene)));
@@ -465,7 +551,9 @@ int main(int argc, char** argv) {
             const auto game = Draw(stock.Get(), globals, Injection(0.f, 1000.f, 0.f));
             const auto ours = Draw(addon.Get(), globals, Injection(0.f, 1000.f, 0.f));
             for (size_t i = 0; i < game.size(); ++i) {
-              for (int c = 0; c < 4; ++c) worst = std::max(worst, std::abs(std::clamp(game[i][c], 0.f, 1.f) - ours[i][c]));
+              for (int c = 0; c < 4; ++c) {
+                worst = std::max(worst, std::abs(std::clamp(game[i][c], 0.f, 1.f) - ours[i][c]));
+              }
             }
           }
         }
@@ -480,13 +568,15 @@ int main(int argc, char** argv) {
     const OnSceneResult extended = CheckOnScene(addon.Get(), 3.f, peak_nits);
     const OnSceneResult psycho35 = CheckOnScene(addon.Get(), 4.f, peak_nits);
     const OnSceneResult control = CheckOnScene(addon.Get(), 1.f, peak_nits);
-    std::printf("2. Peak %.0f: Extended mid gray %d monotonic %d finite %d within Peak %d Hable below pivot %d\n", peak_nits,
-                extended.mid_gray, extended.monotonic, extended.finite, extended.within_peak, extended.hable_below_pivot);
-    std::printf("   PsychoV35 mid gray %d monotonic %d finite %d within Peak %d\n", psycho35.mid_gray, psycho35.monotonic,
-                psycho35.finite, psycho35.within_peak);
+    std::printf("2. Peak %.0f: Extended mid gray %d monotonic %d finite %d within Peak %d Hable below pivot %d\n",
+                peak_nits, extended.mid_gray, extended.monotonic, extended.finite, extended.within_peak,
+                extended.hable_below_pivot);
+    std::printf("   PsychoV35 mid gray %d monotonic %d finite %d within Peak %d\n", psycho35.mid_gray,
+                psycho35.monotonic, psycho35.finite, psycho35.within_peak);
     std::printf("   control (mode 1, UC2 Extended + UpgradeToneMap + PsychoV30) mid gray %d Hable below pivot %d\n",
                 control.mid_gray, control.hable_below_pivot);
-    CHECK(extended.mid_gray && extended.monotonic && extended.finite && extended.within_peak && extended.hable_below_pivot);
+    CHECK(extended.mid_gray && extended.monotonic && extended.finite && extended.within_peak
+          && extended.hable_below_pivot);
     CHECK(psycho35.mid_gray && psycho35.monotonic && psycho35.finite && psycho35.within_peak);
     CHECK(!(control.mid_gray && control.hable_below_pivot));
   }
@@ -496,8 +586,8 @@ int main(int argc, char** argv) {
     bool inside = true;
     bool mid_gray = true;
     for (const Atmosphere& atmosphere : ATMOSPHERES) {
-      // The game's grade itself can leave BT.709 (a saturation matrix past 1: the stock's UNORM target, here the proxy's
-      // SDR encode, clips it): the curves alone are checked.
+      // The game's grade itself can leave BT.709 (a saturation matrix past 1: the stock's UNORM target, here the
+      // proxy's SDR encode, clips it): the curves alone are checked.
       const auto plain = Draw(addon.Get(), MakeGlobals(atmosphere, 1.f, false), Injection(mode, 1000.f, 0.7f, 2.f));
       for (const Float4& texel : plain) {
         const Float3 linear = Linear(texel);
@@ -512,8 +602,8 @@ int main(int argc, char** argv) {
     CHECK(inside && mid_gray);
   }
 
-  // 2c. Peak under Paper White (the sliders allow 400 with 500): every HDR mode as at Peak = Paper White (Peak over Paper
-  //     White never under 1; before, PsychoV30 and Pragmap got 0.8).
+  // 2c. Peak under Paper White (the sliders allow 400 with 500): every HDR mode as at Peak = Paper White (Peak over
+  //     Paper White never under 1; before, PsychoV30 and Pragmap got 0.8).
   for (const float mode : {1.f, 2.f, 3.f, 4.f}) {
     auto under = Injection(mode, 400.f, 0.7f);
     under.diffuse_white_nits = 500.f;
@@ -538,8 +628,9 @@ int main(int argc, char** argv) {
     float first_over = -1.f;
     float top = 0.f;
     for (UINT row = 24; row < HEIGHT; row += 4) {
-      const Float3 sdr = Linear({std::clamp(game[row * WIDTH + FIRE][0], 0.f, 1.f), std::clamp(game[row * WIDTH + FIRE][1], 0.f, 1.f),
-                                 std::clamp(game[row * WIDTH + FIRE][2], 0.f, 1.f), 1.f});
+      const Float3 sdr =
+          Linear({std::clamp(game[row * WIDTH + FIRE][0], 0.f, 1.f), std::clamp(game[row * WIDTH + FIRE][1], 0.f, 1.f),
+                  std::clamp(game[row * WIDTH + FIRE][2], 0.f, 1.f), 1.f});
       const Float3 ours = Linear(At(extended, FIRE, row));
       std::printf(" %u: %.2f, %.2f;", row, sdr[1] / sdr[0], ours[1] / ours[0]);
       if (first_over < 0.f && ours[0] > 1.f) first_over = ours[1] / ours[0];
@@ -582,8 +673,10 @@ int main(int argc, char** argv) {
         const float colour_max = std::max({colour[0], colour[1], colour[2]});
         for (const float level : levels) {
           const float scale = level / colour_max;
-          cases.push_back({.color = {colour[0] * scale, colour[1] * scale, colour[2] * scale, 0.f}, .color_matrix = globals.color_matrix,
-                           .source_color = globals.source_color, .target_color = globals.target_color});
+          cases.push_back({.color = {colour[0] * scale, colour[1] * scale, colour[2] * scale, 0.f},
+                           .color_matrix = globals.color_matrix,
+                           .source_color = globals.source_color,
+                           .target_color = globals.target_color});
         }
       }
     }
@@ -592,10 +685,14 @@ int main(int argc, char** argv) {
     const auto off = RunGrade(argv[5], cases);
     // The row off: the knee at 1 itself, every case bit for bit.
     size_t off_unequal = 0;
-    for (size_t i = 0; i < cases.size(); ++i) off_unequal += (std::memcmp(&off[i], &control[i], sizeof(Float4)) != 0) ? 1 : 0;
-    std::printf("4. grade, Smooth Grade Shoulder off against the knee at 1: %zu of %zu cases not bit-equal\n", off_unequal, cases.size());
+    for (size_t i = 0; i < cases.size(); ++i) {
+      off_unequal += (std::memcmp(&off[i], &control[i], sizeof(Float4)) != 0) ? 1 : 0;
+    }
+    std::printf("4. grade, Smooth Grade Shoulder off against the knee at 1: %zu of %zu cases not bit-equal\n",
+                off_unequal, cases.size());
     CHECK(off_unequal == 0);
-    // The slope's change at one point: (y(+2) - y(+1)) - (y(-1) - y(-2)) over one step, relative to the brightest channel.
+    // The slope's change at one point: (y(+2) - y(+1)) - (y(-1) - y(-2)) over one step, relative to the brightest
+    // channel.
     const auto slope_change = [&](const std::vector<Float4>& out, size_t first) {
       float brightest = 1e-3f;
       for (int c = 0; c < 3; ++c) brightest = std::max(brightest, std::abs(out[first + 2][c]));
@@ -620,7 +717,9 @@ int main(int argc, char** argv) {
       for (size_t level = 0; level < 2; ++level) {
         const Float3 colour = {cases[i + level].color[0], cases[i + level].color[1], cases[i + level].color[2]};
         const Float3 stock_grade = StockGrade(colour, globals);
-        for (int c = 0; c < 3; ++c) worst_stock = std::max(worst_stock, std::abs(stock_grade[c] - results[i + level][c]));
+        for (int c = 0; c < 3; ++c) {
+          worst_stock = std::max(worst_stock, std::abs(stock_grade[c] - results[i + level][c]));
+        }
       }
       for (size_t point = 0; point < SLOPE_POINTS.size(); ++point) {
         slope_addon[point] = std::max(slope_addon[point], slope_change(results, i + SLOPE_FIRST + point * 5));
@@ -631,49 +730,57 @@ int main(int argc, char** argv) {
         const Float4& before = control[i + level];
         const size_t band = std::ranges::lower_bound(BAND_TOPS, levels[level]) - BAND_TOPS.begin();
         if (levels[level] < SHOULDER_START) {
-          for (int c = 0; c < 4; ++c) below_start = std::max(below_start, std::abs(ours[c] - before[c]) / std::max(1.f, std::abs(before[c])));
+          for (int c = 0; c < 4; ++c) {
+            below_start = std::max(below_start, std::abs(ours[c] - before[c]) / std::max(1.f, std::abs(before[c])));
+          }
         }
         const Float3 a = OkLab({ours[0], ours[1], ours[2]});
         const Float3 b = OkLab({before[0], before[1], before[2]});
-        const float distance = std::sqrt((a[0] - b[0]) * (a[0] - b[0]) + (a[1] - b[1]) * (a[1] - b[1]) + (a[2] - b[2]) * (a[2] - b[2]));
+        const float distance =
+            std::sqrt((a[0] - b[0]) * (a[0] - b[0]) + (a[1] - b[1]) * (a[1] - b[1]) + (a[2] - b[2]) * (a[2] - b[2]));
         band_distance[band] = std::max(band_distance[band], distance / std::max(b[0], 1e-3f));
         band_alpha[band] = std::max(band_alpha[band], std::abs(ours[3] - before[3]));
       }
     }
-    std::printf("4. grade: largest difference to the stock's below the shoulder's start %.3g (%zu cases)\n", worst_stock, cases.size());
+    std::printf("4. grade: largest difference to the stock's below the shoulder's start %.3g (%zu cases)\n",
+                worst_stock, cases.size());
     std::printf("   slope change across 2 x %.0e of brightness at 0.8 / 0.9 / 1 / 1.25 / 2: add-on", STEP);
     for (const float change : slope_addon) std::printf(" %.4f", change);
     std::printf("; control (hard knee at 1)");
     for (const float change : slope_control) std::printf(" %.4f", change);
-    std::printf("\n   against the control: below 0.8 largest difference %.3g; OkLab distance over lightness (alpha) 0.8 - 1 %.4f (%.4f),"
-                " 1 - 2 %.4f (%.4f), 2 - 4 %.4f (%.4f), 4 - 16 %.4f (%.4f)\n",
-                below_start, band_distance[1], band_alpha[1], band_distance[2], band_alpha[2], band_distance[3], band_alpha[3],
-                band_distance[4], band_alpha[4]);
+    std::printf(
+        "\n   against the control: below 0.8 largest difference %.3g; OkLab distance over lightness (alpha) 0.8 - 1 "
+        "%.4f (%.4f), 1 - 2 %.4f (%.4f), 2 - 4 %.4f (%.4f), 4 - 16 %.4f (%.4f)\n",
+        below_start, band_distance[1], band_alpha[1], band_distance[2], band_alpha[2], band_distance[3], band_alpha[3],
+        band_distance[4], band_alpha[4]);
     CHECK(worst_stock <= 1e-4f);
     CHECK(*std::ranges::max_element(slope_addon) <= 0.05f);
     CHECK(slope_control[2] > 0.05f);
     CHECK(below_start <= 1e-6f);
   }
 
-  // Report: luminance falls along the exposure ramps, ours against the game's SDR picture (the selective colour can dim a
-  // colour as it passes Source on its own).
+  // Report: luminance falls along the exposure ramps, ours against the game's SDR picture (the selective colour can dim
+  // a colour as it passes Source on its own).
   for (const float mode : {0.f, 3.f, 4.f}) {
     int falls = 0;
     for (const Atmosphere& atmosphere : {ATMOSPHERES[0], ATMOSPHERES[7]}) {
-      const auto ours = Draw(mode == 0.f ? stock.Get() : addon.Get(), MakeGlobals(atmosphere, 1.97f, true), Injection(mode, 1000.f, 0.8f));
+      const auto ours = Draw(mode == 0.f ? stock.Get() : addon.Get(), MakeGlobals(atmosphere, 1.97f, true),
+                             Injection(mode, 1000.f, 0.8f));
       for (UINT column = 0; column < BLACK; ++column) {
         float last = -1.f;
         for (UINT row = 0; row < HEIGHT; ++row) {
           const Float4 encoded = At(ours, column, row);
-          const float y = Luminance(Linear(mode == 0.f ? Float4{std::clamp(encoded[0], 0.f, 1.f), std::clamp(encoded[1], 0.f, 1.f),
-                                                                  std::clamp(encoded[2], 0.f, 1.f), 1.f}
-                                                         : encoded));
+          const float y =
+              Luminance(Linear(mode == 0.f ? Float4{std::clamp(encoded[0], 0.f, 1.f), std::clamp(encoded[1], 0.f, 1.f),
+                                                    std::clamp(encoded[2], 0.f, 1.f), 1.f}
+                                           : encoded));
           if (y < last * 0.995f - 1e-5f) ++falls;
           last = std::max(last, y);
         }
       }
     }
-    std::printf("   %s, saturation 1.97 + Black Cove's colours: %d falls along the ramps\n", mode == 0.f ? "the game's SDR" : (mode == 3.f ? "Extended" : "PsychoV35"), falls);
+    std::printf("   %s, saturation 1.97 + Black Cove's colours: %d falls along the ramps\n",
+                mode == 0.f ? "the game's SDR" : (mode == 3.f ? "Extended" : "PsychoV35"), falls);
   }
 
   // 5. Report.
@@ -690,15 +797,17 @@ int main(int argc, char** argv) {
           if (std::max({encoded[0], encoded[1], encoded[2]}) >= 0.98f) continue;
           const Float3 a = OkLab(Linear(encoded));
           const Float3 b = OkLab(Linear(At(ours, column, row)));
-          distance += std::sqrt((a[0] - b[0]) * (a[0] - b[0]) + (a[1] - b[1]) * (a[1] - b[1]) + (a[2] - b[2]) * (a[2] - b[2]));
+          distance +=
+              std::sqrt((a[0] - b[0]) * (a[0] - b[0]) + (a[1] - b[1]) * (a[1] - b[1]) + (a[2] - b[2]) * (a[2] - b[2]));
           ++count;
         }
       }
-      std::printf("5. mode %.0f: mean OkLab distance to the game's SDR picture below its clip %.4f (%d colours)\n", mode, distance / count, count);
+      std::printf("5. mode %.0f: mean OkLab distance to the game's SDR picture below its clip %.4f (%d colours)\n",
+                  mode, distance / count, count);
     }
     const UINT bright = 34;
-    std::printf("   hue (OkLab degrees) at row %u: SDR fire %.1f sky %.1f\n", bright, HueDegrees(Linear(At(game, FIRE, bright))),
-                HueDegrees(Linear(At(game, SKY, bright))));
+    std::printf("   hue (OkLab degrees) at row %u: SDR fire %.1f sky %.1f\n", bright,
+                HueDegrees(Linear(At(game, FIRE, bright))), HueDegrees(Linear(At(game, SKY, bright))));
     for (const float mode : {4.f, 3.f}) {
       for (int step = 0; step <= 10; ++step) {
         const float hue_clip = step * 0.1f;
@@ -733,7 +842,9 @@ int main(int argc, char** argv) {
                   for (size_t i = 0; i < old.size(); ++i) {
                     ++texels_off;
                     unequal_off += (std::memcmp(&old[i], &ours[i], sizeof(Float4)) != 0) ? 1 : 0;
-                    for (int c = 0; c < 4; ++c) worst_on[mode] = std::max(worst_on[mode], std::abs(old[i][c] - shoulder[i][c]));
+                    for (int c = 0; c < 4; ++c) {
+                      worst_on[mode] = std::max(worst_on[mode], std::abs(old[i][c] - shoulder[i][c]));
+                    }
                   }
                 }
               }
@@ -742,24 +853,26 @@ int main(int argc, char** argv) {
         }
       }
     }
-    std::printf("6. Smooth Grade Shoulder off against the tone map before it (a6762afab^): %zu of %zu texels not bit-equal\n",
-                unequal_off, texels_off);
-    std::printf("   control, the row on: largest difference SDR (Native) %.3g, Extended %.3g, PsychoV35 %.3g\n", worst_on[0], worst_on[1],
-                worst_on[2]);
+    std::printf(
+        "6. Smooth Grade Shoulder off against the tone map before it (a6762afab^): %zu of %zu texels not bit-equal\n",
+        unequal_off, texels_off);
+    std::printf("   control, the row on: largest difference SDR (Native) %.3g, Extended %.3g, PsychoV35 %.3g\n",
+                worst_on[0], worst_on[1], worst_on[2]);
     CHECK(unequal_off == 0);
     CHECK(worst_on[0] == 0.f);
     CHECK(worst_on[1] > 1e-3f && worst_on[2] > 1e-3f);
   }
 
-  // 7. V35 FIT (handle-sdr-tonemap-lut: the defaults match the vanilla look; tools\tw\testbin\scratch\g04_\v35_pilot.md).
-  //    PsychoV35's Contrast, Shadows, Saturation and Highlight Contrast fitted to the game's SDR below white, a minimax: the
-  //    worst of grey |V35 / SDR - 1| where SDR is 0.05 - 1 and 1 - 15 nits and |chroma - 1| (OkLab at equal lightness, the
-  //    geometric mean) where SDR is 1 - 30 nits. A candidate counts only if it keeps PsychoV35's highlights: grey within
-  //    15 % of Musa's own at 1000 / 203 where Musa's own is 100 nits up to 95 % of Peak. Coarse to fine: every 0.1 over the ranges, then
-  //    0.05 and 0.01 steps around the best. Hue Clip 70 (the add-on's default), 1000 / 203 nits, Output HDR10. The game's
-  //    constants as R1 traced them in the save (ThePrisonGardenOfStoneKing Sunny: A 0.22, B 0.18, D 0.2, saturation 1.1,
-  //    Source / Target white, the matrix's alpha row 0 0 0 1); the menu's (Menuscreen_Cyseal) a report. The scene: grey and
-  //    21 hues x saturation 0.4 / 0.8 / 0.95 at one luminance a row, a quarter stop a row from 2^-16 (96 rows).
+  // 7. V35 FIT (handle-sdr-tonemap-lut: the defaults match the vanilla look;
+  //    tools\tw\testbin\scratch\g04_\v35_pilot.md). PsychoV35's Contrast, Shadows, Saturation and Highlight Contrast
+  //    fitted to the game's SDR below white, a minimax: the worst of grey |V35 / SDR - 1| where SDR is 0.05 - 1 and 1 -
+  //    15 nits and |chroma - 1| (OkLab at equal lightness, the geometric mean) where SDR is 1 - 30 nits. A candidate
+  //    counts only if it keeps PsychoV35's highlights: grey within 15 % of Musa's own at 1000 / 203 where Musa's own is
+  //    100 nits up to 95 % of Peak. Coarse to fine: every 0.1 over the ranges, then 0.05 and 0.01 steps around the
+  //    best. Hue Clip 70 (the add-on's default), 1000 / 203 nits, Output HDR10. The game's constants as R1 traced them
+  //    in the save (ThePrisonGardenOfStoneKing Sunny: A 0.22, B 0.18, D 0.2, saturation 1.1, Source / Target white, the
+  //    matrix's alpha row 0 0 0 1); the menu's (Menuscreen_Cyseal) a report. The scene: grey and 21 hues x saturation
+  //    0.4 / 0.8 / 0.95 at one luminance a row, a quarter stop a row from 2^-16 (96 rows).
   {
     constexpr UINT FIT_HEIGHT = 96;
     std::vector<Float3> columns = {{1.f, 1.f, 1.f}};
@@ -778,8 +891,8 @@ int main(int argc, char** argv) {
         fit_texels.push_back({colour[0] * scale, colour[1] * scale, colour[2] * scale, 1.f});
       }
     }
-    const D3D11_TEXTURE2D_DESC fit_desc = {WIDTH, FIT_HEIGHT, 1, 1, DXGI_FORMAT_R32G32B32A32_FLOAT, {1, 0}, D3D11_USAGE_DEFAULT,
-                                           D3D11_BIND_SHADER_RESOURCE, 0, 0};
+    const D3D11_TEXTURE2D_DESC fit_desc = {WIDTH, FIT_HEIGHT, 1, 1, DXGI_FORMAT_R32G32B32A32_FLOAT, {1, 0},
+                                           D3D11_USAGE_DEFAULT, D3D11_BIND_SHADER_RESOURCE, 0, 0};
     const D3D11_SUBRESOURCE_DATA fit_init = {fit_texels.data(), WIDTH * sizeof(Float4), 0};
     ComPtr<ID3D11Texture2D> fit_texture;
     REQUIRE(SUCCEEDED(device->CreateTexture2D(&fit_desc, &fit_init, &fit_texture)));
@@ -798,7 +911,8 @@ int main(int argc, char** argv) {
     const auto decoded = [](const std::vector<Float4>& texels, bool clip) {
       std::vector<Float3> linear;
       for (const Float4& texel : texels) {
-        linear.push_back(Linear(clip ? Float4{std::clamp(texel[0], 0.f, 1.f), std::clamp(texel[1], 0.f, 1.f), std::clamp(texel[2], 0.f, 1.f), 1.f}
+        linear.push_back(Linear(clip ? Float4{std::clamp(texel[0], 0.f, 1.f), std::clamp(texel[1], 0.f, 1.f),
+                                              std::clamp(texel[2], 0.f, 1.f), 1.f}
                                      : texel));
       }
       return linear;
@@ -816,8 +930,11 @@ int main(int argc, char** argv) {
     };
     // The fifth, Shadow Contrast (coord's OK 2026-11-22): only below mid gray (its weight is 0 from mid gray up), the
     // shape of the toe, where the four-slider fit's worst sits (grey 0.05 - 1 nits x0.80..x1.21).
-    constexpr std::array<Slider, 5> SLIDERS = {{{"Contrast", 0.8f, 2.f}, {"Shadows", 0.3f, 1.5f}, {"Saturation", 0.7f, 1.3f},
-                                                {"Highlight Contrast", 0.6f, 1.2f}, {"Shadow Contrast", 0.5f, 2.f}}};
+    constexpr std::array<Slider, 5> SLIDERS = {{{"Contrast", 0.8f, 2.f},
+                                                {"Shadows", 0.3f, 1.5f},
+                                                {"Saturation", 0.7f, 1.3f},
+                                                {"Highlight Contrast", 0.6f, 1.2f},
+                                                {"Shadow Contrast", 0.5f, 2.f}}};
     using Values = std::array<float, 5>;
     const auto with = [](divinity::ShaderInjectData si, const Values& values) {
       si.v35_contrast = values[0];
@@ -832,7 +949,8 @@ int main(int argc, char** argv) {
                        std::abs(c.grey[1].high - 1.f)});
     };
     const auto below_white = [&](const Comparison& c) { return std::max(grey_error(c), std::abs(c.chroma[0] - 1.f)); };
-    const auto highlights = [](const std::vector<Float3>& fitted, const std::vector<Float3>& own, float paper_white, float peak) {
+    const auto highlights = [](const std::vector<Float3>& fitted, const std::vector<Float3>& own, float paper_white,
+                               float peak) {
       float worst = 0.f;
       for (UINT y = 0; y < FIT_HEIGHT; ++y) {
         const float own_nits = Luminance(own[y * WIDTH]) * paper_white;
@@ -859,16 +977,17 @@ int main(int argc, char** argv) {
       float score = 1e9f;
       float highlights = 0.f;
     };
-    // `seed` null: the first 4 sliders (Shadow Contrast at 1, the pilot's passes). Else all 5 from the four-slider fit's
-    // best at the same guard (so five never do worse than four), Shadow Contrast's first pass twice as wide.
+    // `seed` null: the first 4 sliders (Shadow Contrast at 1, the pilot's passes). Else all 5 from the four-slider
+    // fit's best at the same guard (so five never do worse than four), Shadow Contrast's first pass twice as wide.
     const auto fit = [&](float highlight_tolerance, const Fit* seed) {
       const size_t sliders = (seed == nullptr ? 4 : 5);
       Fit best = (seed == nullptr ? Fit{} : *seed);
       int candidates = 0;
       const auto start = std::chrono::steady_clock::now();
       bool first_pass = true;
-      const auto passes = (seed == nullptr ? std::vector<std::pair<float, int>>{{0.1f, 6}, {0.05f, 2}, {0.01f, 3}}
-                                           : std::vector<std::pair<float, int>>{{0.1f, 3}, {0.05f, 2}, {0.02f, 2}, {0.01f, 1}});
+      const auto passes =
+          (seed == nullptr ? std::vector<std::pair<float, int>>{{0.1f, 6}, {0.05f, 2}, {0.01f, 3}}
+                           : std::vector<std::pair<float, int>>{{0.1f, 3}, {0.05f, 2}, {0.02f, 2}, {0.01f, 1}});
       for (const auto& [step, reach] : passes) {
         const Values centre = (first_pass && seed == nullptr ? Values{1.4f, 0.9f, 1.f, 0.9f, 1.f} : best.values);
         const int shadow_contrast_reach = (first_pass ? 2 * reach : reach);
@@ -904,15 +1023,16 @@ int main(int argc, char** argv) {
           }
         }
       }
-      std::printf("   minimax fit, %zu sliders, highlights within %.0f %%: %.2f / %.2f / %.2f / %.2f / %.2f, worst %.1f %% below white, "
-                  "highlights %.1f %% (%d candidates, %.0f s)\n",
-                  sliders, 100.f * highlight_tolerance, best.values[0], best.values[1], best.values[2], best.values[3], best.values[4],
-                  100.f * best.score, 100.f * best.highlights, candidates,
-                  std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count());
+      std::printf(
+          "   minimax fit, %zu sliders, highlights within %.0f %%: %.2f / %.2f / %.2f / %.2f / %.2f, worst %.1f %% "
+          "below white, highlights %.1f %% (%d candidates, %.0f s)\n",
+          sliders, 100.f * highlight_tolerance, best.values[0], best.values[1], best.values[2], best.values[3],
+          best.values[4], 100.f * best.score, 100.f * best.highlights, candidates,
+          std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count());
       return best;
     };
-    std::printf("7. V35 fit, R1's save (A 0.22, B 0.18, D 0.2, saturation 1.1); sliders %s, %s, %s, %s, %s:\n", SLIDERS[0].name,
-                SLIDERS[1].name, SLIDERS[2].name, SLIDERS[3].name, SLIDERS[4].name);
+    std::printf("7. V35 fit, R1's save (A 0.22, B 0.18, D 0.2, saturation 1.1); sliders %s, %s, %s, %s, %s:\n",
+                SLIDERS[0].name, SLIDERS[1].name, SLIDERS[2].name, SLIDERS[3].name, SLIDERS[4].name);
     for (const auto& slider : SLIDERS) std::printf("   %s %.1f - %.1f\n", slider.name, slider.low, slider.high);
     const Fit four = fit(HIGHLIGHT_TOLERANCE[0], nullptr);
     const Fit best = fit(HIGHLIGHT_TOLERANCE[0], &four);
@@ -920,15 +1040,18 @@ int main(int argc, char** argv) {
       const Fit four_at = fit(tolerance, nullptr);
       fit(tolerance, &four_at);
     }
-    const auto shipped = with(own, {DIVINITY_V35_CONTRAST, DIVINITY_V35_SHADOWS, DIVINITY_V35_SATURATION, DIVINITY_V35_HIGHLIGHT_CONTRAST,
-                                    DIVINITY_V35_SHADOW_CONTRAST});
+    const auto shipped = with(own, {DIVINITY_V35_CONTRAST, DIVINITY_V35_SHADOWS, DIVINITY_V35_SATURATION,
+                                    DIVINITY_V35_HIGHLIGHT_CONTRAST, DIVINITY_V35_SHADOW_CONTRAST});
     const auto shipped_ramp = ours(save, shipped);
     const float shipped_score = below_white(Compare(sdr, shipped_ramp));
     const float own_score = below_white(Compare(sdr, own_ramp));
-    std::printf("   shared.h DIVINITY_V35_* (%.2f / %.2f / %.2f / %.2f / %.2f): worst %.1f %%; Musa's own (control, must fail 5 %%): %.1f %%\n",
-                DIVINITY_V35_CONTRAST, DIVINITY_V35_SHADOWS, DIVINITY_V35_SATURATION, DIVINITY_V35_HIGHLIGHT_CONTRAST,
-                DIVINITY_V35_SHADOW_CONTRAST, 100.f * shipped_score, 100.f * own_score);
-    // A five-slider fit within 5 % ships (the defaults its result); none: the defaults stay Musa's own (the pilot's rule).
+    std::printf(
+        "   shared.h DIVINITY_V35_* (%.2f / %.2f / %.2f / %.2f / %.2f): worst %.1f %%; Musa's own (control, must fail "
+        "5 %%): %.1f %%\n",
+        DIVINITY_V35_CONTRAST, DIVINITY_V35_SHADOWS, DIVINITY_V35_SATURATION, DIVINITY_V35_HIGHLIGHT_CONTRAST,
+        DIVINITY_V35_SHADOW_CONTRAST, 100.f * shipped_score, 100.f * own_score);
+    // A five-slider fit within 5 % ships (the defaults its result); none: the defaults stay Musa's own (the pilot's
+    // rule).
     if (best.score < 0.05f) {
       CHECK(shipped_score < 0.05f);
       CHECK(shipped_score <= best.score + 0.005f);
@@ -939,26 +1062,37 @@ int main(int argc, char** argv) {
     CHECK(own_score > 0.05f);
     Report("Musa's own sliders, the save", sdr, own_ramp);
     Report("the four-slider 15 % fit's best, the save", sdr, ours(save, with(own, four.values)));
-    Report("the five-slider 15 % fit's best, the save (not shipped unless within 5 %)", sdr, ours(save, with(own, best.values)));
+    Report("the five-slider 15 % fit's best, the save (not shipped unless within 5 %)", sdr,
+           ours(save, with(own, best.values)));
     Report("the V35 defaults (shared.h), the save", sdr, shipped_ramp);
     for (size_t i = 0; i < DISPLAYS.size(); ++i) {
       const auto& [peak, paper_white] = DISPLAYS[i];
-      const float worst = highlights(ours(save, on_display(shipped, DISPLAYS[i])), ours(save, on_display(own, DISPLAYS[i])), paper_white, peak);
-      std::printf("   highlights, Peak %.0f / Paper White %.0f: grey within %.1f %% of Musa's own (100 nits - 95 %% of Peak; bound %.0f %%)\n",
-                  peak, paper_white, 100.f * worst, 100.f * HIGHLIGHT_TOLERANCE[i]);
+      const float worst = highlights(ours(save, on_display(shipped, DISPLAYS[i])),
+                                     ours(save, on_display(own, DISPLAYS[i])), paper_white, peak);
+      std::printf(
+          "   highlights, Peak %.0f / Paper White %.0f: grey within %.1f %% of Musa's own (100 nits - 95 %% of Peak; "
+          "bound %.0f %%)\n",
+          peak, paper_white, 100.f * worst, 100.f * HIGHLIGHT_TOLERANCE[i]);
       CHECK(worst <= HIGHLIGHT_TOLERANCE[i] + 0.001f);
     }
     // The measure's own check: HDR (Extended) is the game's Hable below its pivot (every grey band here), so a wrong
     // decode, white or binding would show.
     const Comparison extended = Compare(sdr, ours(save, Injection(3.f, 1000.f, 0.7f)));
-    std::printf("   control, HDR (Extended): grey %.2f %% off, chroma x%.3f (must be the game's grey)\n", 100.f * grey_error(extended),
-                extended.chroma[0]);
+    std::printf("   control, HDR (Extended): grey %.2f %% off, chroma x%.3f (must be the game's grey)\n",
+                100.f * grey_error(extended), extended.chroma[0]);
     CHECK(grey_error(extended) < 0.005f);
     const auto menu_sdr = game_sdr(menu);
     Report("Musa's own sliders, the menu (A 0.48, B 0.14, D 0.62, saturation 1.14)", menu_sdr, ours(menu, own));
     Report("the V35 defaults (shared.h), the menu", menu_sdr, ours(menu, shipped));
   }
 
+  // The tiles: every draw of the tiled chart gave each tile the first one's bits.
+  // Control (must fire on every draw): the period one texel wider finds texels apart.
+  std::printf("tiles: %llu draws of the chart tiled over %u x %u, %llu texels apart from their first tile; control "
+              "(one texel wider) silent on %llu draws\n",
+              static_cast<unsigned long long>(tiled_draws), SCREEN_WIDTH, SCREEN_HEIGHT,
+              static_cast<unsigned long long>(tile_texels_apart), static_cast<unsigned long long>(silent_controls));
+  CHECK(tiled_draws > 0 && tile_texels_apart == 0 && silent_controls == 0);
   std::printf(failures == 0 ? "tw_divinity1: all checks passed\n" : "tw_divinity1: %d checks failed\n", failures);
   return failures == 0 ? 0 : 1;
 }

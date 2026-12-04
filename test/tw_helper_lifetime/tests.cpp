@@ -860,8 +860,15 @@ int main(int argc, char** argv) {
   Check(bridge.shared->generation == 2 && bridge.shared->rt_positions == 0 && bridge.shared->diffuse_albedo == 0
         && bridge.shared->rt_reflection == 0 && bridge.shared->fg_frame == 0 && bridge.shared->color != 0,
         "a set without guides, ray tracing and frames clears their handles");
+  // DLSS without Ray Reconstruction answered, then RR chosen (the guides): the new set's first traced frame goes by the
+  // choice again (rt_core.hpp NrdAsked), not by the old set's "no RR".
+  bridge.reconstruction_answered = true;
+  bridge.reconstructing = false;
+  Check(bridge_api::Prepare(device, 32, 32, true), "a set with the guides");
+  Check(bridge.shared->generation == 3 && !bridge.reconstruction_answered && !bridge.reconstructing,
+        "a new set has no answer on Ray Reconstruction yet");
   bridge_api::Release(true);
-  Check(bridge.shared->generation == 3 && bridge.shared->color == 0 && bridge.shared->fence == 0 && bridge.watchdog.recovery == nullptr,
+  Check(bridge.shared->generation == 4 && bridge.shared->color == 0 && bridge.shared->fence == 0 && bridge.watchdog.recovery == nullptr,
         "another anti-aliasing: an empty set");
   bridge_api::Shutdown();
   CheckClosed();

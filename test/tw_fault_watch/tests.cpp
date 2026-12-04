@@ -118,6 +118,7 @@ static DWORD WINAPI WaitingFrameThread(void*) {
 }
 
 int main() {
+  std::setvbuf(stdout, nullptr, _IONBF, 0);  // a crash keeps every line printed before it (R-670)
   reshade::internal::get_reshade_module_handle(GetModuleHandleW(nullptr));
   wchar_t exe_path[MAX_PATH] = {};
   GetModuleFileNameW(nullptr, exe_path, MAX_PATH);

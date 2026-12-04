@@ -148,6 +148,7 @@ static void __fastcall StandInRenderRome2(uint8_t* self, void* unused_edx, uint8
 }
 
 int main(int argc, char** argv) {
+  std::setvbuf(stdout, nullptr, _IONBF, 0);  // a crash keeps every line printed before it (R-670)
   hooks::internal::original_unit_distances = &GameUnitDistances;
   hooks::internal::hooks_active = true;
   bool installed = true;  // Update only takes the scales (no module to hook)

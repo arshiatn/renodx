@@ -35,6 +35,7 @@ extern "C" __declspec(dllexport) const char* const NAME = "Troy tweak test";
 extern "C" __declspec(dllexport) void ReShadeLogMessage(void*, int, const char* message) { std::printf("  log: %s\n", message); }
 
 int main(int argc, char** argv) {
+  std::setvbuf(stdout, nullptr, _IONBF, 0);  // a crash keeps every line printed before it (R-670)
   if (argc < 3) {
     std::printf("usage: troy_tweaks.exe <troy.exe.memory.bin> <par_t_troy_tweaks.txt>\n");
     return 2;

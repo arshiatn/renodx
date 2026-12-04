@@ -1,8 +1,9 @@
-// The environment_specular_light replacements (src/games/twattila/shaders/ssr00-07: the same bytes in Attila and Thrones of
-// Britannia, Thrones' files include Attila's) against the game's own shaders on WARP, each with g_buffers_scale 1 and 0.5,
-// on a synthetic scene (a floor, a wall and a back wall in the G-buffer depth and normals, a light buffer pattern, stencil 1
-// but every 16th pixel), the add-on's settings at b13 (SSR Quality 1, Effects at Output Resolution's share 1: the game's
-// look), the rays' textures (t46, t47) and the hierarchical march's (t10) unbound.
+// The environment_specular_light replacements (src/games/twattila/shaders/ssr00-07: the same bytes in Attila and
+// Thrones of Britannia, Thrones' files include Attila's) against the game's own shaders on the GPU (WARP with
+// RENODX_TW_TEST_WARP=1), each with g_buffers_scale 1 and 0.5, on a synthetic scene (a floor, a wall and a back wall in
+// the G-buffer depth and normals, a light buffer pattern, stencil 1 but every 16th pixel), the add-on's settings at b13
+// (SSR Quality 1, Effects at Output Resolution's share 1: the game's look), the rays' textures (t46, t47) and the
+// hierarchical march's (t10) unbound.
 // tests.exe <the game's dumped csos> <the add-on's built csos (build32\<game>.include\embed)> <ssr_quality's float in b13>
 //           <effects_share's float in b13> <rays_sharp_reflections' float in b13> <reflection_occlusion's float in b13>
 //           [<an older build's csos: part F's CONTROL, "-": none>] [<the build before part H's row: its reference, "-": none>]
@@ -57,6 +58,8 @@
 #include <string>
 #include <utility>
 #include <vector>
+
+#include "../tw_device.hpp"
 
 using Microsoft::WRL::ComPtr;
 
@@ -368,9 +371,9 @@ int main(int argc, char** argv) {
   const std::string reference_folder = (argc > 8 && std::string(argv[8]) != "-") ? argv[8] : "";
   const std::string today_folder = (argc > 9) ? argv[9] : "";
   const D3D_FEATURE_LEVEL level = D3D_FEATURE_LEVEL_11_0;
-  if (FAILED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0, &level, 1, D3D11_SDK_VERSION, device.GetAddressOf(), nullptr,
+  if (FAILED(D3D11CreateDevice(tw_test::Adapter().Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, &level, 1, D3D11_SDK_VERSION, device.GetAddressOf(), nullptr,
                                context.GetAddressOf()))) {
-    std::printf("FAIL: no WARP device\n");
+    std::printf("FAIL: no device\n");
     return 1;
   }
 

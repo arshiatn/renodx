@@ -1,4 +1,4 @@
-# Bend's screen-space shadows and GT-VBGI on the Unreal games (tests.cpp) on WARP, once with Expeditions: Rome's embedded
+# Bend's screen-space shadows and GT-VBGI on the Unreal games (tests.cpp) on WARP until R-620, once with Expeditions: Rome's embedded
 # shaders (build\expeditionsrome.include) and once with Tales of Arise's (build\talesofarise.include, with Bandai's
 # dumped contact shadows: bin\cmd_Decompiler-1.3.16\dump_shaders_tales_of_arise\0x95802ADA.ps_5_0.cso). Build both
 # addons (amd64) first. The test programs go to -Out (the agents' excluded test folder).

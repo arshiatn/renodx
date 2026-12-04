@@ -2464,7 +2464,7 @@ void RunContactCases() {
                 "the pool's edge: 1449 objects in one cell stop");
   }
   {
-    // With helpers (the scene's 10 task threads queue 6 helper tasks: 7 participants with the step thread) each may
+    // With helpers (the scene's 9 task threads queue 6 helper tasks: 7 participants with the step thread) each may
     // leave up to 1023 nodes of its last block unused: 1446 x 1445 + 7 x 1023 = 2,096,631 <= 2,097,152 fit.
     crowded_scene(1446);
     const ContactOutcome alone = ExpectContactSame("the pool's edge with helpers: 1446 objects in one cell");
@@ -2672,7 +2672,7 @@ void RunContactCases() {
            "gate: with no task manager the getter is not called (none is built)");
     *reinterpret_cast<void**>(TASK_MANAGER_POINTER) = scene.task_manager;
     row([] { At<uint32_t>(scene.task_manager, TASK_MANAGER_THREADS) = MIN_TASK_THREADS - 1; }, ENGINE_PARTLY,
-        "renodx_attila64: contact split: partly (too few task threads)", "gate: five task threads");
+        "renodx_attila64: contact split: partly (too few task threads)", "gate: four task threads");
     row([] { At<uint32_t>(scene.manager, CONTACT_OBJECT_COUNT) = MIN_OBJECTS - 1; }, ENGINE_NOT_USED_YET, nullptr, "gate: a short list");
     row([] { At<uint32_t>(scene.manager, CONTACT_OBJECT_COUNT) = OBJECT_LIMIT + 1; }, ENGINE_NOT_USED_YET, nullptr,
         "gate: more objects than ids");
@@ -2681,13 +2681,13 @@ void RunContactCases() {
     Expect(contact.busy.load(), "gate: the entry that found the row busy leaves `busy` set");
     contact.busy.store(false);
 
-    // The boundaries are the row's: six task threads, the shortest list, and a stale period of another battle.
+    // The boundaries are the row's: five task threads, the shortest list, and a stale period of another battle.
     FreshContact();
     RestoreContactWorld();
     At<uint32_t>(scene.task_manager, TASK_MANAGER_THREADS) = MIN_TASK_THREADS;
     KeepContactWorld();
     Expect(RunContact(true).handled && LinesWith("helpers 2, cores 20, radius addition 0)") == 1,
-           "gate: six task threads are enough, two helpers");
+           "gate: five task threads are enough, two helpers");
     KeepTick(250);
     contact.skip_period = 1;
     Expect(RunContact(true, 0, false).handled, "skip latch: a stale period skips only its own number");
@@ -2753,13 +2753,21 @@ void RunContactCases() {
              {11, 0, 0, 0, "too few cores"},
              {15, 6, 0, 0, "too few cores"},
              {15, 7, 0, 2, "cores 7,"},
-             {5, 16, 0, 0, "too few task threads"},
-             {6, 16, 0, 2, "cores 16,"},
-             {8, 16, 0, 4, "cores 16,"},
+             {5, 16, 0, 2, "cores 16,"},
+             {6, 16, 0, 3, "cores 16,"},
+             {8, 16, 0, 5, "cores 16,"},
              {HELPER_COUNT + KEPT_OUT_THREADS, 20, 0, 15, "cores 20,"},
              {15, 8, 16, 11, "cores 16 (test key),"},
              {15, 8, 10, 5, "cores 10 (test key),"},
              {15, 16, 6, 0, "too few cores"},
+             {4, 16, 0, 0, "too few task threads"},
+             // The thread term binds from 18 usable cores on.
+             {15, 20, 0, 12, "cores 20,"},
+             {15, 18, 0, 12, "cores 18,"},
+             {15, 17, 0, 12, "cores 17,"},
+             // 6 cores with one logical CPU each: the threads pass, the cores do not. Then 8 such cores.
+             {5, 6, 0, 0, "too few cores"},
+             {7, 8, 0, 3, "cores 8,"},
          }) {
       base_scene();
       At<uint32_t>(scene.task_manager, TASK_MANAGER_THREADS) = row.task_threads;
@@ -3314,7 +3322,7 @@ void RunContactTableChecks() {
   Expect((CORE_WANTED_DEFAULT & CORE_SPLIT) == 0, "the contact split's bit is not in the build's default");
   // The row's place in the block and in the site table: appended after the battle step's, its key as the batch tool
   // writes it, its one site the contact pass's first bytes, which the code check's range of the pass leaves out.
-  Expect(ROW_BATTLE_STEP == 12 && ROW_CONTACT_SPLIT == 13 && ROW_COUNT == 14
+  Expect(ROW_BATTLE_STEP == 12 && ROW_CONTACT_SPLIT == 13 && ROW_COUNT == 17
              && std::wstring_view(ROW_INI_KEYS[ROW_CONTACT_SPLIT]) == L"ContactSplit" && CORE_SPLIT == 1u << 3
              && ENGINE_SPLIT_SHIFT == 8,
          "the contact split's row, key, bit and lane");

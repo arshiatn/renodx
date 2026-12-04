@@ -51,6 +51,7 @@ static std::vector<size_t> Matches(const std::string& code, const std::vector<in
 }
 
 int main(int argc, char** argv) {
+  std::setvbuf(stdout, nullptr, _IONBF, 0);  // a crash keeps every line printed before it (R-670)
   const std::vector<std::pair<const char*, std::string_view>> attila = {
       {"units", hooks::UNIT_DISTANCES},
       {"dead units' call", hooks::IMPOSTER_DISTANCE_CALL},
