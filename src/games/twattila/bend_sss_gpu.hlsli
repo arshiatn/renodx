@@ -7,7 +7,9 @@
 // same shadow length on screen as at full size), read the depth in the rendered part and write each rendered pixel
 // once. At full size the same as the game's. The block skip (BEND_SSS_BLOCK_SKIP) and the FarFade skip: the main loop
 // leaves out blocks of samples that cannot reach the shadow window (rays of BlockSkipQuads quads and more), and pixels
-// FarFade fades fully leave out the loops, with Bend's result to the bit. Modified (O-SS5 11-26, grid 11-26): built with BEND_SSS_SCREEN_STEPS (the
+// FarFade fades fully leave out the loops, with Bend's result to the bit. One writer a pixel in a dispatch (R-621,
+// UniqueWrites): a pixel two converging waves of one dispatch wrote in any order on a GPU is its ring's first writer's.
+// Modified (O-SS5 11-26, grid 11-26): built with BEND_SSS_SCREEN_STEPS (the
 // *_steps shaders, the hosts' below 100% render scale) and ScreenStep below 1, the samples are screen pixels between the
 // rendered depth's texels (GridValue), so the shadows match 100%'s at every render scale; the group works out each
 // sample position along its ray once into groupshared (the grid pass) and Bend's loops read those slots (apd_ O2,
@@ -145,6 +147,9 @@ struct DispatchParameters
 	// RenoDX block skip: the fewest quads (the main loop's 4 samples) a ray takes it from; shorter rays run Bend's loop
 	// (BEND_SSS_FIND's samples cost more and pay it back sooner: FindThin's from 24, FindHit's from 40).
 	int BlockSkipQuads;
+	// RenoDX (R-621, a bug fix: on in every host): one writer a pixel in a dispatch (WriteScreenSpaceShadow's yield); off
+	// where the writes do not depend on their order (the light mode's InterlockedAnd of its bits).
+	bool UniqueWrites;
 	// RenoDX block skip (not with Auto Thickness, whose runs need every sample; not in the *_steps shaders, whose samples
 	// lie GridStride slots apart: sss_e2's block test reads Bend's own entries only; src / ours at BlockQuads). Test only:
 	// BEND_SSS_TEST_NO_SKIP compiles both skips out (the same bytes as before them).
@@ -196,6 +201,7 @@ struct DispatchParameters
 		FarFade						= float2(0, 0);
 		ScreenStep					= 1;
 		BlockSkipQuads				= 64;
+		UniqueWrites				= true;
 #ifdef BEND_SSS_EXTENDED
 		AutoThicknessScale			= 0;
 		ThinCasters					= false;
@@ -293,9 +299,22 @@ struct DispatchParameters
 		return all(abs(uv - 0.5) < 0.5) ? uv * (inParameters.RenderSize / inParameters.FullSize) : uv;
 	}
 
+	// RenoDX (R-621): the position math `precise` (BEND_SSS_TEST_IMPRECISE, test only, with BEND_SSS_ALL_WRITES: Bend's
+	// bytes as before R-621). fxc's default lets the driver refactor arithmetic (fuse a mul and an add, or not: the RTX
+	// 5090 fuses fxc's mad, R-617); a precise instruction keeps the spec's order and rounding (D3D11.3 functional spec
+	// 22.3.2 REFACTORING_ALLOWED, 3.1.3), so the two copies of a position WriteScreenSpaceShadow compares (its own and
+	// its ring predecessor's) are the same bits on one device.
+#ifdef BEND_SSS_TEST_IMPRECISE
+	#define BEND_SSS_PRECISE
+#else
+	#define BEND_SSS_PRECISE precise
+#endif
+
 	// Gets the start pixel coordinates for the pixels in the wavefront
 	// Also returns the delta to get to the next pixel after WAVE_COUNT pixels along the ray
-	static void ComputeWavefrontExtents(DispatchParameters inParameters, int3 inGroupID, uint inGroupThreadID, out float2 outDeltaXY, out float2 outPixelXY, out float outPixelDistance, out bool outMajorAxisX)
+	// RenoDX (R-621): and the group before this one on its ring (`outPreviousGroup`, w 1 where it is in the dispatch).
+	static void ComputeWavefrontExtents(DispatchParameters inParameters, int3 inGroupID, uint inGroupThreadID, out float2 outDeltaXY, out float2 outPixelXY, out float outPixelDistance, out bool outMajorAxisX,
+	                                    out int4 outPreviousGroup)
 	{
 		int2 xy = inGroupID.yz * WAVE_SIZE + inParameters.WaveOffset.xy;
 
@@ -310,6 +329,27 @@ struct DispatchParameters
 		int2 axis;
 		axis.x = horizontal ? (+sign_xy.y) : (0);
 		axis.y = horizontal ? (0) : (-sign_xy.x);
+
+		// RenoDX (R-621, ours: round_notes plan_1117 designs\d8_bend_tile_ownership.md 3.1, rule 1): the ring
+		// predecessor, the wave whose start lies one pixel back along the block's spread line (towards the lower block
+		// index); past the block's first wave the block before's last. Its block index below 0: none in the dispatch.
+		// The upper bounds hold by construction (the dispatch list unchanged).
+		{
+			const int along = horizontal ? sign_xy.y : -sign_xy.x;
+#if BEND_SSS_OWNER_MUTANT == 1
+			// Test only (tw_screen_space_shadows case 16, mutant A's CONTROL: must leave double writes): two waves back.
+			const int previous_step = 2;
+#else
+			const int previous_step = 1;
+#endif
+			int3 previous = int3(inGroupID.x + ((along > 0) ? -previous_step : previous_step), inGroupID.yz);
+			if (previous.x < 0 || previous.x >= WAVE_SIZE)
+			{
+				previous.x = (along > 0) ? WAVE_SIZE - 1 : 0;
+				previous.yz -= horizontal ? int2(1, 0) : int2(0, 1);
+			}
+			outPreviousGroup = int4(previous, all(previous.yz >= 0) ? 1 : 0);
+		}
 
 		// Apply wave offset
 		xy = axis * (int)inGroupID.x + xy;
@@ -337,7 +377,7 @@ struct DispatchParameters
 		// Inverse the read order when reverse direction is true
 		float thread_step = (float)(inGroupThreadID ^ (reverse_direction ? 0 : (WAVE_SIZE - 1)));
 
-		float2 pixel_xy = lerp(start_xy, end_xy, thread_step / (float)WAVE_SIZE);
+		BEND_SSS_PRECISE float2 pixel_xy = lerp(start_xy, end_xy, thread_step / (float)WAVE_SIZE);
 		float pixel_distance = major_axis_start - thread_step + ma_light_frac;
 
 		outPixelXY = pixel_xy;
@@ -377,10 +417,14 @@ struct DispatchParameters
 	groupshared float BlockLow[READ_COUNT * WAVE_SIZE / BEND_SSS_BLOCK];
 	groupshared float BlockHigh[READ_COUNT * WAVE_SIZE / BEND_SSS_BLOCK];
 #endif
-#if defined(BEND_SSS_TEST_COUNTERS) || defined(BEND_SSS_TEST_WRITES)
-	// Test harness only (test/tw_screen_space_shadows' block skip case), never in an add-on: the block skip's counts,
-	// each pixel's writes.
+#if defined(BEND_SSS_TEST_COUNTERS) || defined(BEND_SSS_TEST_WRITES) || defined(BEND_SSS_TEST_DISPATCH_WRITES)
+	// Test harness only (test/tw_screen_space_shadows' block skip case, case 16), never in an add-on: the block skip's
+	// counts, each pixel's writes.
 	RWByteAddressBuffer BendTestCounters : register(u7);
+#endif
+#ifdef BEND_SSS_TEST_DISPATCH_WRITES
+	// The dispatch whose writes these are (the caller's, 0-7: each pixel's writes counted per dispatch).
+	static uint BendTestDispatch = 0;
 #endif
 #ifdef BEND_SSS_TEST_WRITES
 	// The pass whose writes these are (the caller's: 1 its light mode), each pass's pixels apart.
@@ -775,8 +819,9 @@ struct DispatchParameters
 		float2 pixel_xy;
 		float pixel_distance;
 		bool x_axis_major;	// major axis is x axis? abs(xy_delta.x) > abs(xy_delta.y).
+		int4 previous_group;
 
-		ComputeWavefrontExtents(inParameters, (int3)inGroupID, inGroupThreadID.x, xy_delta, pixel_xy, pixel_distance, x_axis_major);
+		ComputeWavefrontExtents(inParameters, (int3)inGroupID, inGroupThreadID.x, xy_delta, pixel_xy, pixel_distance, x_axis_major, previous_group);
 
 		// Read in the depth values (RenoDX: the first read's, the pixel's own, kept for the shadow)
 		float first_sampling_depth = 0;
@@ -790,6 +835,45 @@ struct DispatchParameters
 		bool is_edge = false;
 		bool skip_pixel = false;
 		float2 write_xy = floor(pixel_xy);
+#ifndef BEND_SSS_ALL_WRITES
+		// RenoDX (R-621, ours: round_notes plan_1117 designs\d8_bend_tile_ownership.md; Bend writes floor(pixel_xy) with no
+		// owner, bend_sss_gpu.h :267 / :481): a ring's waves start a pixel apart and converge towards the light, so two
+		// groups of one dispatch can land on one pixel, and a GPU runs a dispatch's groups in any order: the pixel's
+		// value (and occlusion from one writer, penumbra from the other) changed run to run. The thread yields where its
+		// ring predecessor (same thread id) writes the same pixel; yields run strictly back along the ring, so the first
+		// writer of each chain writes. Every return before the write depends on the pixel alone (the sky, the NaN
+		// distance, the bounds), so a pixel's writers agree on writing it; but with BilinearSamplingOffsetMode a writer
+		// reads its neighbour texel on the side of its own fraction, and a NaN there returns that writer alone (no surface
+		// the game draws: accepted). A per-thread skip added later must count here. Test only: BEND_SSS_ALL_WRITES (every
+		// writer, Bend's), BEND_SSS_OWNER_MUTANT (tw_screen_space_shadows case 16's CONTROLS).
+		[branch] if (inParameters.UniqueWrites && previous_group.w != 0)
+		{
+			float2 previous_delta;
+			float2 previous_xy;
+			float previous_distance;
+			bool previous_major;
+			int4 previous_previous;
+			ComputeWavefrontExtents(inParameters, previous_group.xyz, inGroupThreadID.x, previous_delta, previous_xy, previous_distance, previous_major, previous_previous);
+			skip_pixel = all(floor(previous_xy) == write_xy);
+		}
+#if BEND_SSS_OWNER_MUTANT == 2
+		// Test only (case 16, mutant B's CONTROL: must leave holes): also yield to the in-block successor (a 2-cycle).
+		{
+			const int towards_previous = all(previous_group.yz == inGroupID.yz) ? previous_group.x - inGroupID.x : ((inGroupID.x == 0) ? -1 : 1);
+			const int next_x = inGroupID.x - towards_previous;
+			[branch] if (inParameters.UniqueWrites && next_x >= 0 && next_x < WAVE_SIZE)
+			{
+				float2 next_delta;
+				float2 next_xy;
+				float next_distance;
+				bool next_major;
+				int4 next_previous;
+				ComputeWavefrontExtents(inParameters, int3(next_x, inGroupID.yz), inGroupThreadID.x, next_delta, next_xy, next_distance, next_major, next_previous);
+				skip_pixel = skip_pixel || all(floor(next_xy) == write_xy);
+			}
+		}
+#endif
+#endif
 #ifdef BEND_SSS_EXTENDED
 		// The groupshared samples' order runs along the ray: index thread + 1 + n lies n + 1 of these steps from the pixel.
 		const float2 own_xy = pixel_xy;
@@ -1277,6 +1361,15 @@ struct DispatchParameters
 				BendTestCounters.InterlockedAdd(slot + 12, (thin_hit >= 0 && thin_weight > 0) ? (uint)(thin_hit + 2) * 0x9E3779B1u + asuint(thin_weight) : 0,
 				                                written);
 #endif
+			}
+#endif
+#ifdef BEND_SSS_TEST_DISPATCH_WRITES
+			{
+				// Test harness only (case 16): each pixel's writes in each dispatch (BendTestDispatch), 16 bits each, 4
+				// words a pixel past the counters.
+				uint written;
+				BendTestCounters.InterlockedAdd(64 + 16 * ((uint)write_xy.y * (uint)inParameters.FullSize.x + (uint)write_xy.x) + 4 * (BendTestDispatch >> 1),
+				                                1u << (16 * (BendTestDispatch & 1)), written);
 			}
 #endif
 #ifdef BEND_SSS_OCCLUSION

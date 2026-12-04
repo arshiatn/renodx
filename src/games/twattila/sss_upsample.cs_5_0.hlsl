@@ -94,6 +94,11 @@ void main(uint2 id : SV_DispatchThreadID)
     }
     tint += weights[tap] * t_sss_low_tint[taps[tap]];
   }
+#ifndef BEND_SSS_TEST_UNROUNDED
+  // R-620, as Bend's write: the nearest code of the R8_UNORM occlusion (a tie's float-to-unorm conversion may round
+  // either way: D3D11 allows 0.6 ULP), the same on every GPU. Test harness only: BEND_SSS_TEST_UNROUNDED leaves it out.
+  occlusion = round(occlusion * 255) / 255;
+#endif
   t_rw_occlusion[pixel] = occlusion;
   [branch] if (g_sss_sun_tangent > 0.f) t_rw_penumbra[pixel] = (penumbra_weight > 0.f) ? penumbra / penumbra_weight * (g_sss_render_size.y / g_sss_low_size.y) : 0.f;
   [branch] if (g_sss_coloured != 0.f) t_rw_tint[pixel] = tint;

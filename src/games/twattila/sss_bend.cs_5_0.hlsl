@@ -256,6 +256,8 @@ void main(int3 group_id : SV_GroupID, int thread_id : SV_GroupThreadID)
     dp.LightCoordinate = t_sss_light_coordinates[dispatch.w];
     dp.WaveOffset = t_sss_light_dispatches[2 + 2 * low].xy;
     dp.FarFade = 0.f;
+    // R-621's one writer a pixel off: InterlockedAnd's bits do not depend on the writers' order (the look as before).
+    dp.UniqueWrites = false;
     dp.NearLightShare = 0.f;
     dp.FindHit = false;
     dp.FindThin = false;
@@ -276,5 +278,8 @@ void main(int3 group_id : SV_GroupID, int thread_id : SV_GroupThreadID)
   const int sample_count = ((int)g_sss_samples + 3) & ~3;
 #endif
   dp.FadeOutSamples = max(min(dp.FadeOutSamples, sample_count - dp.HardShadowSamples) & ~3, 4);
+#ifdef BEND_SSS_TEST_DISPATCH_WRITES
+  BendTestDispatch = g_sss_dispatch;  // test harness only (test/tw_screen_space_shadows case 16)
+#endif
   WriteScreenSpaceShadow(dp, group_id, thread_id, sample_count);
 }

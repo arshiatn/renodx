@@ -10,7 +10,8 @@
 //    pixels of the box), at least 85% occluded (> 0.5); of those it finds lit, at most 2%. (Bend takes each pixel as
 //    thin: a sun from the side, its rays entering the box through a face the camera does not see, leaves most of that
 //    shadow out, as on the Total War games.) The sun without shadows (Rome: ShadowedBits 0; Tales: no ScreenToShadow)
-//    occludes nothing; off: no pass (null). The frame holds pixels at code 128, R-620's tie (0.5 rounded). UE_SSS_MAP=1
+//    occludes nothing; off: no pass (null). The frame holds pixels at code 128, R-620's tie (0.5 rounded). 8 runs the
+//    same to the byte (R-621: one writer a pixel; before it ~1500 pixels apart at 4K on the RTX 5090). UE_SSS_MAP=1
 //    prints the box's surroundings (# box, S / s shadowed found / missed, x lit but occluded); UE_SSS_DUMP=<file> writes
 //    the occlusion (floats).
 // 2. GT-VBGI: a red-lit wall beside black ground, 16 frames: the ground near the wall gets red light (its mean over 0.05,
@@ -324,6 +325,18 @@ static void TestBend() {
 
   const auto occlusion = run(true, settings);
   REQUIRE(!occlusion.empty());
+  // R-621: Bend's waves of one dispatch wrote some pixels twice, in any order on a GPU (a ring's converging rays,
+  // round_notes plan_1117 designs\d8_bend_tile_ownership.md); one writer a pixel now (the sun's screen point far off
+  // these views): 7 more runs the same as the first to the byte.
+  std::vector<uint8_t> apart(occlusion.size());
+  for (int again = 0; again < 7; ++again) {
+    const auto repeated = run(true, settings);
+    REQUIRE(repeated.size() == occlusion.size());
+    for (size_t pixel = 0; pixel < occlusion.size(); ++pixel) apart[pixel] |= (repeated[pixel] != occlusion[pixel]) ? 1 : 0;
+  }
+  const auto apart_pixels = std::ranges::count(apart, uint8_t{1});
+  std::printf("Bend: %td pixels apart between 8 runs\n", apart_pixels);
+  CHECK(apart_pixels == 0);
   // The box's pixels' bounds, 60 pixels at 216 lines around them (the same ground at 4K).
   const UINT around = 60 * HEIGHT / 216;
   UINT left = WIDTH, right = 0, top = HEIGHT, bottom = 0;
