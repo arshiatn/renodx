@@ -40,6 +40,7 @@
 #include "../dlaa_bridge.h"
 #include "./gpu_completion.hpp"
 #include "./preset_writer.hpp"
+#include "./rr_d3d12.hpp"
 #include "fg_ui.h"  // dxc -Fh (build.ps1)
 
 // The DLAA helper's frame generation (bridge v5): NVIDIA's DLSS Frame Generation through Streamline (sl.interposer.dll,
@@ -189,8 +190,8 @@ class FrameGeneration12 {
   bool Initialize(IDXGIAdapter1* adapter, const std::wstring& folder) {
     if (failed_) return false;
     if (device_) return true;
-    // Streamline once; a device that could not be made is tried again at the next set (Windows refuses a process new
-    // devices for a while after GPU resets).
+    // Streamline once; a device that could not be made is tried again at the next set (no new device is made in this
+    // process while anything holds a removed one: MakeOwnDevice).
     if (!initialized_) {
       const std::wstring interposer = folder + L"\\sl.interposer.dll";
       if (GetFileAttributesW(interposer.c_str()) == INVALID_FILE_ATTRIBUTES) return Fail("sl.interposer.dll is not next to the helper");
@@ -233,8 +234,18 @@ class FrameGeneration12 {
       }
     }
     const D3D12_COMMAND_QUEUE_DESC queue_desc = {.Type = D3D12_COMMAND_LIST_TYPE_DIRECT};
-    if (const HRESULT made = D3D12CreateDevice(adapter, D3D_FEATURE_LEVEL_12_0, IID_PPV_ARGS(device_.GetAddressOf())); FAILED(made)) {
+    // A device of its own, not D3D12CreateDevice's process singleton: ray tracing without the Agility SDK takes that one
+    // (rt_d3d12.hpp), so its GPU fault removed frame generation's device too, and a removed singleton it still held could
+    // come back here. One handed back removed (MakeOwnDevice's D3D12CreateDevice fallback, Windows without
+    // ID3D12DeviceFactory) never reaches Streamline, which does not let go of it: tried again at the next set.
+    if (const HRESULT made = MakeOwnDevice(adapter, &device_); FAILED(made)) {
       status_ = std::format("Frame generation: no D3D12 device on the game's GPU (0x{:08X})", static_cast<uint32_t>(made));
+      return false;
+    }
+    if (const HRESULT removed = device_->GetDeviceRemovedReason(); FAILED(removed)) {
+      device_.Reset();
+      status_ = std::format("Frame generation: the D3D12 device made on the game's GPU was already removed (0x{:08X})",
+                            static_cast<uint32_t>(removed));
       return false;
     }
     if (const sl::Result set = set_device_(device_.Get()); set != sl::Result::eOk) {
