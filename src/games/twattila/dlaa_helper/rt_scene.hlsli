@@ -80,8 +80,9 @@ static const uint NRD_AMBIENT = 8388608u;  // rt_trace: the ambient as traced fo
 // split the writers' clamp from REBLUR's decode (D-25).
 static const float3 REBLUR_HIT_DISTANCE_PARAMETERS = float3(3.f, 0.1f, 20.f);
 // REBLUR's hit distance normalization at roughness 1 (A + |viewZ| B; C drops out there) [OFFICIAL: NRD
-// NRD.hlsli:588-602], at `position` seen through `view_row` (the caller's camera row 3: viewZ).
-float ReblurHitNormalization(float3 position, float4 view_row) {
+// NRD.hlsli:588-602], at `position` seen through `view_row` (the caller's camera row 3: viewZ). Static: a library
+// (rt_path_ser.lib_6_9) emits its external functions unused too, which moved its bytes in builds without the clamp.
+static float ReblurHitNormalization(float3 position, float4 view_row) {
   return REBLUR_HIT_DISTANCE_PARAMETERS.x
          + abs(dot(float4(position, 1.f), view_row)) * REBLUR_HIT_DISTANCE_PARAMETERS.y;
 }
