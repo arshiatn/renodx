@@ -47,8 +47,10 @@ float Distance(float depth)
 }
 
 // The group's 8 x 8 pixels and a texel around them (clamped to the view, as the 3 x 3 below reads them), read once per
-// group: the colour and the distance (rgb, a) and the hit's y (< -0.5: not traced). [OURS: the usual LDS tile of a 3 x
-// 3 filter; the 3 x 3's order is kept, so the result is the same to the bit]
+// group: the colour and the distance (rgb, a) and the hit's y (< -0.5: not traced). [OFFICIAL: Microsoft
+// DirectX-Graphics-Samples MiniEngine BlurCS.hlsl (MIT): an 8 x 8 group caches its texels plus a border in groupshared
+// memory before filtering] [OURS: 8 x 8 + a 1-texel border for the 3 x 3, its order kept, so the result is the same to
+// the bit]
 static const uint TILE = 10;
 groupshared float4 tile_color_distance[TILE * TILE];
 groupshared float tile_traced[TILE * TILE];
@@ -71,7 +73,7 @@ void main(uint2 pixel : SV_DispatchThreadID, uint2 group : SV_GroupID, uint2 loc
 
   if (any(float2(pixel) >= g_size)) return;
   const float2 hit = t_hit.Load(int3(pixel, 0));
-  float3 current = t_reflection.Load(int3(pixel, 0)).rgb;
+  float3 current = tile_color_distance[(local.y + 1) * TILE + local.x + 1].rgb;
   if (hit.y < -1.5f)
   {
     t_rw_result[pixel] = float4(current, 1.f);
