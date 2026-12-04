@@ -1216,14 +1216,14 @@ enum Census : uint8_t {
 static std::array<std::atomic_uint32_t, CENSUS_COUNT> census = {};
 // The sun's shadow map bound alone for drawing (OnBindTargets, in a traced frame or a map-trace window's frame).
 static std::atomic_bool census_sun_map = false;
-// Ray-Traced Shadows Only: the draws now go to the sun's shadow map and are skipped (rt_scene OnBindTargets' last bind;
-// the render thread's).
+// Ray-Traced Shadows Only: the draws now go to the sun's shadow map and are skipped (rt_scene OnBindTargets' last
+// bind; the render thread's). One flag, not one per command list: TW games draw on the immediate context alone.
 static std::atomic_bool skipping_casters = false;
-// PKG-B's gate GB4 (Ray-Traced Shadows Only off and on in one battle: no frame may draw the sun's map with no soldier in
-// it): in each frame of a map-trace window (frame_trace RENODX_TW_MAP_TRACE) the sun map's binds by OnBindTargets'
-// answer, and its draws of Attila's sprite soldiers' shadow cards and of its 3D soldiers' and horses' shadow shaders (the
-// soldier shadow lists as the add-on sees them: their draws), one '[Total War] GB4 frame:' line each at Update (the
-// runner's $GB4_LINE, a64_ab.ps1). Other games draw none of these shaders.
+// PKG-B's gate GB4 (Ray-Traced Shadows Only off and on in one battle: no frame may draw the sun's map with no soldier
+// in it): in each frame of a map-trace window (frame_trace RENODX_TW_MAP_TRACE) the sun map's binds by
+// OnBindTargets' answer, and its draws of Attila's sprite soldiers' shadow cards and of its 3D soldiers' and horses'
+// shadow shaders (the soldier shadow lists as the add-on sees them: their draws), one '[Total War] GB4 frame:' line
+// each at Update (the runner's $GB4_LINE, a64_ab.ps1). Other games draw none of these shaders.
 enum SunMapFrame : uint8_t {
   SUN_MAP_DRAWN_BINDS,
   SUN_MAP_SKIPPED_BINDS,
@@ -1233,7 +1233,8 @@ enum SunMapFrame : uint8_t {
 };
 static std::array<std::atomic_uint32_t, SUN_MAP_FRAME_COUNT> sun_map_frame = {};
 // imposter vs30_depth; weightedcommon vs30_shadow (+ _dismember) and vs30_shadow_4_bones (+ _dismember): the shader
-// pack's casters (tools\tw\round_notes\caster_dump_attila.txt), the 64-bit port's too (the same pack).
+// pack's casters (tools\tw\round_notes\caster_dump_attila.txt), the 64-bit port's too (the same pack). The GB4
+// line spells the first as a literal: the runner's $GB4_FORMAT is that format string, byte for byte.
 constexpr uint32_t SPRITE_SHADOW_VERTEX_SHADER = 0x3C1B54CE;
 constexpr std::array<uint32_t, 2> UNIT_SHADOW_VERTEX_SHADERS = {0x81DBC4C2, 0x7C5773BF};
 
@@ -1908,8 +1909,9 @@ inline void FlushBatch(ID3D11DeviceContext* native) {
 }
 
 // After a scene draw of the main view: a draw not yet in the scene is drawn once more into the stream-output buffer.
-// A cascade's draw before it (OnSceneDraw), and a host's (host.scene_draw: OnAnyDraw): it needs nothing the draw does, and
-// a later callback's skip of that draw would drop a post callback.
+// A cascade's draw before it (OnSceneDraw), any scene draw while Ray-Traced Shadows Only skips the sun map
+// (OnSceneDraw) and a host's (host.scene_draw: OnAnyDraw): it needs nothing the draw does, and a later callback's skip
+// of that draw would drop a post callback.
 template <typename Context>
 void Capture(Context& command, const SceneShader& shader) {
   const bool traced = frame_trace::Tracing();
@@ -4483,6 +4485,11 @@ constexpr auto OnSceneDraw = []<typename T, typename Context>(Context& command) 
   using Arguments = typename Context::ArgumentType;
   if constexpr (std::is_same_v<Arguments, renodx::utils::command_action::IndirectArguments>) {
     if (!internal::active.load(std::memory_order_relaxed) || !dlaa_bridge::bridge.ray_tracing) return {};
+    // Before the draw while Ray-Traced Shadows Only skips it, as below (no such host has indirect scene shaders yet).
+    if (internal::skipping_casters.load(std::memory_order_relaxed)) {
+      internal::CaptureIndirect<Context>(command, nullptr);
+      return {};
+    }
     return {.post_callback = internal::CaptureIndirect<Context>};
   } else if constexpr (!std::is_same_v<Arguments, renodx::utils::command_action::DrawArguments>
                        && !std::is_same_v<Arguments, renodx::utils::command_action::DrawIndexedArguments>) {
@@ -4490,9 +4497,10 @@ constexpr auto OnSceneDraw = []<typename T, typename Context>(Context& command) 
   } else {
     // Nothing without the bridge's ray tracing textures (menus: the helper not started; ATN's debug28 menu at 140 fps).
     if (!internal::active.load(std::memory_order_relaxed) || !dlaa_bridge::bridge.ray_tracing) return {};
-    // Before the draw too while Ray-Traced Shadows Only skips it (rt_scene OnCasterDraw, a raw draw event after
-    // command_action's): a post callback has command_action draw it itself first, into the skipped sun map (Thrones'
-    // terrain shaders BFD9331A / 0BF40414: 678 such draws in a data-run frame, ATN_multi_thrones_032007 trace_02).
+    // Before the draw too while Ray-Traced Shadows Only skips it (rt_scene OnCasterDraw, a raw draw event: its skip
+    // cannot stop command_action's own replay): a post callback has command_action draw it itself, into the skipped
+    // sun map (Thrones' terrain shaders BFD9331A / 0BF40414: 678 such draws in a data-run frame,
+    // ATN_multi_thrones_032007 trace_02).
     if (!command.template GetCallbackData<SceneShader>().cascade_keep.empty()
         || internal::skipping_casters.load(std::memory_order_relaxed)) {
       internal::CaptureDraw<Context>(command, nullptr);
@@ -4692,8 +4700,9 @@ inline void Update(const Settings& settings) {
         counts[CENSUS_SUN_QUADRANT_3], counts[CENSUS_SUN_SKIPPED], counts[CENSUS_SUN_KEPT], counts[CENSUS_SUN_CUT_OUT]));
   }
   // GB4's line for the map-trace window's frame this present ends, cleared. Before frame_trace::OnPresent moves the
-  // window on (addon.cpp's present: this Update, then anti_aliasing::Update's): the frame's index is the map trace's
-  // 'frame index=', its window the one whose seconds begin the trace's 'setting='.
+  // window on (the shadows-only hosts' present, Attila's first: this Update, then anti_aliasing::Update's; Divinity 1's
+  // OnPresent comes first, a frame late): the frame's index is the map trace's 'frame index=', its window the one whose
+  // seconds begin the trace's 'setting='.
   if (internal::MapTracing()) {
     using namespace internal;
     std::array<uint32_t, SUN_MAP_FRAME_COUNT> counts = {};
@@ -4701,14 +4710,20 @@ inline void Update(const Settings& settings) {
       counts[field] = sun_map_frame[field].exchange(0, std::memory_order_relaxed);
     }
     census_sun_map.store(false, std::memory_order_relaxed);
-    const char* sun_map = (counts[SUN_MAP_DRAWN_BINDS] != 0 ? "drawn" : (counts[SUN_MAP_SKIPPED_BINDS] != 0 ? "skipped" : "not bound"));
+    const char* sun_map = (counts[SUN_MAP_DRAWN_BINDS] != 0
+                               ? "drawn"
+                               : (counts[SUN_MAP_SKIPPED_BINDS] != 0 ? "skipped" : "not bound"));
     const uint32_t units = counts[SUN_MAP_UNIT_DRAWS];
     auto& trace = frame_trace::internal::map_trace;
-    const std::shared_lock trace_lock(trace.mutex);
-    renodx::utils::log::i(std::format("[Total War] GB4 frame: map trace {} frame {}: sun map {}, {:08X} draws {}, soldier shadow lists {}",
-                                      trace.windows[trace.window].delay_seconds, trace.presents.size() - 1, sun_map,
-                                      SPRITE_SHADOW_VERTEX_SHADER, counts[SUN_MAP_SPRITE_SHADOW_DRAWS],
-                                      (units == 0 ? std::string("empty") : std::format("{} entries", units))));
+    std::string line;
+    {
+      const std::shared_lock trace_lock(trace.mutex);
+      line = std::format("[Total War] GB4 frame: map trace {} frame {}: sun map {}, 3C1B54CE draws {}, soldier shadow lists {}",
+                         trace.windows[trace.window].delay_seconds, trace.presents.size() - 1, sun_map,
+                         counts[SUN_MAP_SPRITE_SHADOW_DRAWS],
+                         (units == 0 ? std::string("empty") : std::format("{} entries", units)));
+    }
+    renodx::utils::log::i(line);
   }
   // The push_descriptors census listens from the present before a traced frame (FrameTrace) to that frame's end.
   if (const bool listen = frame_trace::Wanted(); listen != internal::census_listening) {
