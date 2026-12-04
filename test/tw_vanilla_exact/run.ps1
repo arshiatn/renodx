@@ -56,7 +56,9 @@ $table = [ordered]@{
   # with their control caught. highlight00 / ssrcopy00 (render scale: read at the pixel, the game at its quad's texcoord)
   # with that texcoord the screen's uv and screen-size textures, as the game's quad at 100% (screen_uv); ribbon00 (the
   # viewport from the camera, the game's from g_viewport_offset_scale: the whole screen at 100%, tests.cpp's
-  # GameConstants). pointlight00 / 01 with their light's colour and a reach past every texel (point_light_PS c1: noise put
+  # GameConstants; its scene depth one value (Textures): at 3840 x 2160 the two formulas' texel picks part by one at
+  # rounding edges, 1.4 % of the values, where the generated depth differs). pointlight00 / 01 with their light's
+  # colour and a reach past every texel (point_light_PS c1: noise put
   # every texel out of reach, a black output the output-swap control can't see). sunlight00-03 (the four sun light draws;
   # the rays' t40 / t41 / t50 / t51 unbound, as without rays) with Foliage Sun Glints at the game's 1. particlelight00 and
   # vfxglow00 with their particle's depth in front of the scene's (Inputs: the generated TEXCOORDs put every particle
@@ -69,7 +71,8 @@ $table = [ordered]@{
                      Shaders = '^(fog|vignette|video|uiresolve|uifigure|sun|sunlight|projectiletrail|glowmesh|vfxoverlay|dissolve|campaignwater|highlight|ssrcopy|ribbon|pointlight)\d+_|^(vfxglow0[01]|particlelight00)_'
                      ShaderSettings = @{ '^(highlight|ssrcopy)\d+_' = 'screen_uv=1'; '^sunlight\d+_' = 'foliage_glints=1' }
                      Registers = @{ '^pointlight\d+_' = 'point_light_PS[1]=0.9,0.5,0.2,1000000'; '^(particlelight00|vfxglow00)_' = 'shroud_PS[0]=0,0,0,0' }
-                     Inputs = @{ '^particlelight00_' = 'TEXCOORD0=1000000,0.5,0.5,1;TEXCOORD2=0.3,0.6,0,1'; '^vfxglow00_' = 'TEXCOORD3=0.3,0.6,-1000000,0.5;TEXCOORD4=0.5,0.3,4,-0.5' } }
+                     Inputs = @{ '^particlelight00_' = 'TEXCOORD0=1000000,0.5,0.5,1;TEXCOORD2=0.3,0.6,0,1'; '^vfxglow00_' = 'TEXCOORD3=0.3,0.6,-1000000,0.5;TEXCOORD4=0.5,0.3,4,-0.5' }
+                     Textures = @{ '^ribbon00_' = 'gbuffer_readable_depth_texture=0.5' } }
   'Attila'      = $attilaShaders + @{ Folder = 'twattila'; Dump = 'dump_shader_twattila_pack\cso'
                                       Shaders = '^((t|bloom|lensflare|sky|markersbattle|cutscene|vignette|autoexposure|ssao)\d+|ssr0[01]|grass02)_' }
   # Attila's per-input cases (g10_ 11-22), none in the tone mapper's place (no Gamma Correction check), all EXACT: the
