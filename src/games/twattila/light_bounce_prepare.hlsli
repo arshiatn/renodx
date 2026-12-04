@@ -15,6 +15,8 @@
 //   float3 BounceViewNormal(int2 texel)     the view-space normal there
 //   float3 BounceDiffuseAlbedo(int2 texel)  its diffuse colour
 //   float3 BouncePrevious(float3 position)  that position in the last frame (light_bounce_trace.hlsli)
+// and, where it defines BOUNCE_DIFFUSE_BOUND (LB.diffuse_light's light):
+//   float3 BounceDiffuseBound(int2 texel)   the most diffuse light the game's sun draw gives that pixel
 // Directional Light Bounce: the normal the mean of the block's on the top-left's surface (bitmask_sh.hlsli
 // BitmaskShBlockNormal), so the texel's light is traced where its pixels face on average.
 // Only where the host builds it (light_bounce.h): included in every host, it moved Expeditions: Rome's prepare code.
@@ -38,7 +40,16 @@ void main(float4 v0 : SV_Position0, out float4 o0 : SV_Target0, out uint2 o1 : S
   for (int y = 0; y < scale; ++y) {
     [loop]
     for (int x = 0; x < scale; ++x) {
-      light += t_light.Load(int3(min(texel + int2(x, y), light_last), 0)).rgb;
+      const int2 pixel = min(texel + int2(x, y), light_last);
+      float3 pixel_light = t_light.Load(int3(pixel, 0)).rgb;
+#if defined(BOUNCE_DIFFUSE_BOUND)
+      // The light a surface sends every way (Therrien, Levesque and Gilet 2023, 4.3: the light buffer of the direct
+      // lighting); the game's holds the specular toward the camera too, not toward the texels it lights [OURS: no
+      // diffuse-only buffer to read, so each pixel's light at most its diffuse's bound: R-687].
+      [branch]
+      if (LB.diffuse_light > 0.f) pixel_light = min(pixel_light, BounceDiffuseBound(pixel));
+#endif
+      light += pixel_light;
     }
   }
   light /= scale * scale;

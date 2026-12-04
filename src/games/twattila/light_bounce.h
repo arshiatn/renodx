@@ -35,6 +35,10 @@ struct LightBounceConstants {
   float directional;
   float directional_form;  // 0: ZH3 with the memo's step; 1: ZH3 alone (S2's A/B)
   float transport;         // the denoiser's half transport (0-1): each tap's light moved that far toward the texel's normal
+  // 1: the prepare's light each pixel's diffuse alone, at most what the game's sun and ambient give it (its includer's
+  // BounceDiffuseBound; R-687, ATN's A/B: RENODX_TW_BOUNCE_DIFFUSE=1); 0: the light buffer as the sun left it, its
+  // specular toward the camera included.
+  float diffuse_light;
 };
 
 
