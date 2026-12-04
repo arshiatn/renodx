@@ -1054,13 +1054,15 @@ static void TestPointShadowTwins(const std::string& pack, const std::string& bui
   const auto reached_mask = mask_view(1u);
   const auto blocked_mask = mask_view(0u);
   const auto half_mask = mask_view(std::bit_cast<uint32_t>(0.5f));
-  // Our copies are decompiles: a few values round in the last bits. The largest difference, relative to the value.
+  // Our copies are decompiles: a few values round in the last bits. The largest difference, relative to the value (a NaN:
+  // infinity).
   const auto apart = [](const std::vector<float>& a, const std::vector<float>& b, float scale) {
     if (a.size() != b.size()) return std::numeric_limits<float>::infinity();
     float largest = 0.f;
     for (size_t i = 0; i < a.size(); ++i) {
       const float expected = ((i % 4) == 3) ? b[i] : (b[i] * scale);
-      largest = std::max(largest, std::abs(a[i] - expected) / std::max(std::abs(expected), 1e-3f));
+      const float relative = std::abs(a[i] - expected) / std::max(std::abs(expected), 1e-3f);
+      largest = std::isnan(relative) ? std::numeric_limits<float>::infinity() : std::max(largest, relative);
     }
     return largest;
   };
@@ -1104,9 +1106,9 @@ static void TestPointShadowTwins(const std::string& pack, const std::string& bui
       int shadowed_pixels = 0;
       int blocked_lit = 0;
       for (size_t i = 0; i < pixels; ++i) {
-        const bool twin_lit = twin_light[i * 4] > 0.f || twin_light[i * 4 + 1] > 0.f || twin_light[i * 4 + 2] > 0.f;
-        lighted += twin_lit ? 1 : 0;
-        shadowed_pixels += (twin_lit && shadowed_light[i * 4] < twin_light[i * 4]) ? 1 : 0;
+        const bool map_lit = lit_light[i * 4] > 0.f || lit_light[i * 4 + 1] > 0.f || lit_light[i * 4 + 2] > 0.f;
+        lighted += map_lit ? 1 : 0;
+        shadowed_pixels += (map_lit && shadowed_light[i * 4] < lit_light[i * 4]) ? 1 : 0;
         blocked_lit += (ours_blocked[i * 4] != 0.f || ours_blocked[i * 4 + 1] != 0.f || ours_blocked[i * 4 + 2] != 0.f || ours_blocked[i * 4 + 3] != 1.f) ? 1 : 0;
       }
       const float untraced_apart = apart(ours_untraced, shadowed_light, 1.f);
@@ -1132,7 +1134,7 @@ static void TestPointShadowTwins(const std::string& pack, const std::string& bui
       const float reached_apart = apart(ours_reached, lit_light, 1.f);
       const float half_apart = apart(ours_half, lit_light, 0.5f);
       const float twin_apart = apart(ours_twin_light, twin_light, 1.f);
-      std::printf("point shadows %s (twin %s), soft edges %.0f: %d of %zu pixels lit by the twin, %d darker with the game's map; the game's with "
+      std::printf("point shadows %s (twin %s), soft edges %.0f: %d of %zu pixels lit with the map lit, %d darker with the game's map; the game's with "
                   "its map lit %d values apart from the twin (info); ours (largest apart of the value): untraced %.2g and another light traced "
                   "%.2g from the game's with its map, traced reached %.2g from the game's with its map lit, blocked %d pixels lit, ratio 0.5 %.2g "
                   "from half of it; our twin %.2g; CONTROL the twin under the rays: %d values apart from the game's with its map\n",
@@ -1420,6 +1422,7 @@ int main(int argc, char** argv) {
   TestSunMaskMarch(argv[1]);
   TestPointShadowTwins(argv[1], argv[2]);
   TestReflectionResolve(argv[2], (argc > 3) ? argv[3] : "");
-  std::printf("%s (%d failures)\n", failures == 0 ? "PASS" : "FAIL", failures);
+  std::printf("%s (%d failures; %s)\n", failures == 0 ? "PASS" : "FAIL", failures,
+              warp ? "WARP: the byte gate" : "GPU: a smoke bar; the byte gate is WARP");
   return failures == 0 ? 0 : 1;
 }
