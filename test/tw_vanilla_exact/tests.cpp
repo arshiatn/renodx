@@ -463,6 +463,7 @@ static ComPtr<ID3D11ShaderResourceView> MakeView(const D3D11_SHADER_INPUT_BIND_D
   const std::string entry = ";" + std::string(bind.Name) + "=";
   if (const size_t given = (";" + std::string(textures)).find(entry); given != std::string::npos) {
     const size_t start = given + entry.size() - 1;  // in `textures`
+    *note += std::string(" value:") + bind.Name;
     return UploadTexture(bind, Kind::VALUE, width, height, depth, note,
                          std::stof(std::string(textures.substr(start, textures.find(';', start) - start))));
   }
@@ -649,6 +650,7 @@ static Setup MakeSetup(const Shader& game, const Shader& addon, const Settings& 
       } else if (bind.Type == D3D_SIT_UAV_RWTYPED && bind.Dimension == D3D_SRV_DIMENSION_TEXTURE2D) {
         // A pixel shader's RWTexture2D (R-210: Pharaoh's DOF composite reads the frame there and writes it back): its texels
         // by its name as a texture's, each draw on a copy, that copy one of the draw's outputs.
+        REQUIRE(bind.ReturnType == D3D_RETURN_TYPE_FLOAT);  // DrawPixel's view and Compare: float values
         D3D11_SHADER_INPUT_BIND_DESC texture_bind = bind;
         texture_bind.Type = D3D_SIT_TEXTURE;
         ComPtr<ID3D11Resource> texels;
@@ -1038,8 +1040,9 @@ static Output DrawVertex(const std::vector<uint8_t>& code, const Shader& game, c
   return output;
 }
 
-// The worst difference of `test` from `reference` (the game's): each float relative above 1, the better of the game's
-// own value and its 8-bit target's clamp; `clamped`: with both clamped to 0 - 1 (equal there, apart above 1 only).
+// The worst difference of `test` from `reference` (the game's): each float relative above 1, on an 8-bit target the
+// better of the game's own value and its clamp; `clamped`: with both clamped to 0 - 1 (equal there, apart above 1
+// only).
 struct Difference {
   double worst = 0.0;
   double clamped = 0.0;
@@ -1057,11 +1060,13 @@ static bool Exact(const Difference& difference) {
 
 // Difference on the GPU (a 4K target's 33 million values a draw, every constant mutant's): each value in doubles as the
 // CPU compared them before (R-622; tests at 64 x 48 on WARP gave the same report): equal bits 0; an integer, a SENTINEL
-// or the game's value against NaN its own rules; else min(|ours - game| / max(1, |game|), |ours - clamp(game, 0, 1)|)
-// (std::min's / std::max's operand order: a NaN error, an infinity's, is no worst). A texel is an outlier where a value
-// is past TOLERANCE and no earlier value of it is past TOLERANCE by its relative difference alone. Each group of 16 x 16
-// texels writes its worst and clamped (their doubles' bits), the largest of them read here.
-static Difference Compare(const Output& reference, const Output& test) {
+// or the game's value against NaN its own rules; else the relative |ours - game| / max(1, |game|), on an 8-bit target
+// (`eight_bit`: it holds the game's value clamped) the smaller of it and |ours - clamp(game, 0, 1)|. A NaN relative
+// (the game's +-infinity) takes the clamp term, on a float target infinite (ktv_1204 SHOULD-1 / 2: before, no worst).
+// A texel is an outlier where a value is past TOLERANCE and no earlier value of it is past TOLERANCE by its relative
+// difference alone. Each group of 16 x 16 texels writes its worst and clamped (their doubles' bits), the largest of
+// them read here. main checks these rules on crafted texels first.
+static Difference Compare(const Output& reference, const Output& test, bool eight_bit) {
   Difference difference;
   if (reference.targets.empty() || reference.targets.size() != test.targets.size()) return difference;
   static ComPtr<ID3D11ComputeShader> shader;
@@ -1078,11 +1083,12 @@ Texture2DArray<uint4> reference : register(t0);
 Texture2DArray<uint4> test : register(t1);
 RWByteAddressBuffer outliers : register(u0);
 RWStructuredBuffer<uint4> worst_of_group : register(u1);
-cbuffer Target : register(b0) { uint2 size; uint2 groups; uint first_group; uint integer; uint2 tolerance_bits; };
+cbuffer Target : register(b0) {
+  uint2 size; uint2 groups; uint first_group; uint integer; uint2 tolerance_bits; uint eight_bit;
+};
 static const uint SENTINEL = 0xC0DEDBADu;
 groupshared uint4 group_worst[256];
 groupshared uint group_outliers;
-double Min(double a, double b) { return (b < a) ? b : a; }
 double Max(double a, double b) { return (a < b) ? b : a; }
 double Clamp01(double v) { return (v < 0.0L) ? 0.0L : ((1.0L < v) ? 1.0L : v); }
 double Abs(double v) { return (v < 0.0L) ? -v : v; }
@@ -1118,7 +1124,8 @@ void main(uint3 id : SV_DispatchThreadID, uint3 group : SV_GroupID, uint index :
         if (IsNaN(a[c]) == IsNaN(b[c])) error = clamped = 0.0L;
         if (IsNaN(a[c]) && !IsNaN(b[c])) error = clamped = Abs(ours);
       } else {
-        error = Min(relative, Abs(ours - Clamp01(game)));
+        const double clamp_term = (eight_bit != 0) ? Abs(ours - Clamp01(game)) : INFINITE;
+        error = (relative <= clamp_term) ? relative : clamp_term;
         clamped = Abs(Clamp01(ours) - Clamp01(game));
       }
       if (error > TOLERANCE && !earlier_past) ++texel_outliers;
@@ -1144,7 +1151,8 @@ void main(uint3 id : SV_DispatchThreadID, uint3 group : SV_GroupID, uint index :
     outliers.InterlockedAdd(0, group_outliers);
   }
 })";
-    // IEEE strictness: fxc keeps the comparisons' NaN order (no min / max, no !(a <= b) -> a > b).
+    // IEEE strictness keeps the comparisons' NaN order (no !(a <= b) -> a > b); where fxc emits dmax, it returns the
+    // non-NaN operand (D3D11.3 22.14.2): the ternary's value.
     ComPtr<ID3DBlob> code;
     ComPtr<ID3DBlob> errors;
     const HRESULT compiled = D3DCompile(SOURCE, sizeof(SOURCE) - 1, "compare", nullptr, nullptr, "main", "cs_5_0",
@@ -1164,6 +1172,8 @@ void main(uint3 id : SV_DispatchThreadID, uint3 group : SV_GroupID, uint index :
     std::array<UINT, 2> size, groups;
     UINT first_group = 0, integer = 0;
     std::array<uint32_t, 2> tolerance_bits = std::bit_cast<std::array<uint32_t, 2>>(TOLERANCE);
+    UINT eight_bit = 0;
+    std::array<UINT, 3> padding = {};  // a constant buffer: whole 16 bytes
   };
   std::vector<TargetConstants> targets;
   UINT groups = 0;
@@ -1174,7 +1184,8 @@ void main(uint3 id : SV_DispatchThreadID, uint3 group : SV_GroupID, uint index :
     test.targets[t]->GetDesc(&test_desc);
     if (desc.Width != test_desc.Width || desc.Height != test_desc.Height || desc.ArraySize != test_desc.ArraySize) return {.valid = false};
     const std::array<UINT, 2> target_groups = {(desc.Width + 15) / 16, (desc.Height + 15) / 16};
-    targets.push_back({.size = {desc.Width, desc.Height}, .groups = target_groups, .first_group = groups, .integer = reference.integer[t] ? 1u : 0u});
+    targets.push_back({.size = {desc.Width, desc.Height}, .groups = target_groups, .first_group = groups,
+                       .integer = reference.integer[t] ? 1u : 0u, .eight_bit = eight_bit ? 1u : 0u});
     groups += target_groups[0] * target_groups[1] * desc.ArraySize;
     difference.texels += size_t{desc.Width} * desc.Height * desc.ArraySize;
   }
@@ -1236,6 +1247,7 @@ struct Case {
   std::string binds;         // MakeBinds' (none: the add-on's own inputs unbound)
   std::string inputs;        // VertexShaderFor's given interpolants (none: every one generated)
   std::string textures;      // MakeView's textures of one value (none: each by its kind)
+  bool float_target = false;  // the manifest's Target "float": the game's target holds values past 0 - 1 (Compare)
 };
 
 static std::vector<Case> ReadManifest(const std::filesystem::path& path) {
@@ -1270,6 +1282,7 @@ static std::vector<Case> ReadManifest(const std::filesystem::path& path) {
     if (fields.size() >= 9) entry.binds = fields[8];
     if (fields.size() >= 10) entry.inputs = fields[9];
     if (fields.size() >= 11) entry.textures = fields[10];
+    if (fields.size() >= 12) entry.float_target = fields[11] == "float";
     cases.push_back(entry);
   }
   return cases;
@@ -1336,6 +1349,84 @@ int main(int argc, char** argv) {
   // Compare's doubles (ddiv).
   D3D11_FEATURE_DATA_D3D11_OPTIONS options = {};
   REQUIRE(SUCCEEDED(device->CheckFeatureSupport(D3D11_FEATURE_D3D11_OPTIONS, &options, sizeof(options))) && options.ExtendedDoublesShaderInstructions);
+  // Compare's rules on crafted texels (ktv_1204 SHOULD-5), on the run's own device (the 5090's doubles): two WIDTH x
+  // HEIGHT targets of 0 but a case's texels (at the corners and the middle: other groups), its worst, clamped and
+  // outliers by hand. Silent when they hold; the run stops when one does not.
+  {
+    constexpr uint32_t INF = 0x7F800000u;
+    constexpr uint32_t NEGATIVE_INF = 0xFF800000u;
+    constexpr uint32_t NAN_BITS = 0x7FC00000u;
+    constexpr auto F = [](float value) { return std::bit_cast<uint32_t>(value); };
+    struct Crafted {
+      const char* name;
+      bool integer, eight_bit;
+      std::vector<std::array<uint32_t, 8>> texels;  // the game's 4 values, then ours
+      double worst, clamped;
+      size_t outliers;
+      double slack = 0.0;  // a float32 denormal: ftod may flush it (D3D11.3 22.17.2)
+    };
+    const Crafted cases[] = {
+        {"equal bits (NaN, SENTINEL)", false, true,
+         {{NAN_BITS, F(2.f), SENTINEL, F(-1.f), NAN_BITS, F(2.f), SENTINEL, F(-1.f)}}, 0.0, 0.0, 0},
+        {"+0 / -0", false, true, {{0u, 0u, 0u, 0u, 0x80000000u, 0x80000000u, 0x80000000u, 0x80000000u}}, 0.0, 0.0, 0},
+        {"a denormal", false, true, {{1u, 0u, 0u, 0u, 0u, 0u, 0u, 0u}}, 0.0, 0.0, 0, 1.5e-45},
+        {"NaN both", false, true, {{NAN_BITS, 0u, 0u, 0u, 0xFFC00001u, 0u, 0u, 0u}}, 0.0, 0.0, 0},
+        {"the game's NaN", false, true, {{NAN_BITS, 0u, 0u, 0u, F(0.5f), 0u, 0u, 0u}}, 0.5, 0.5, 1},
+        {"our NaN", false, true, {{F(0.5f), 0u, 0u, 0u, NAN_BITS, 0u, 0u, 0u}}, INFINITY, INFINITY, 1},
+        {"SENTINEL", false, true, {{SENTINEL, 0u, 0u, 0u, 0u, 0u, 0u, 0u}}, INFINITY, INFINITY, 1},
+        {"an integer target", true, true, {{1u, 0u, 0u, 0u, 2u, 0u, 0u, 0u}}, INFINITY, INFINITY, 1},
+        {"the game's +inf, 8-bit", false, true,
+         {{INF, 0u, 0u, 0u, F(1.f), 0u, 0u, 0u}, {0u, INF, 0u, 0u, 0u, F(0.25f), 0u, 0u}}, 0.75, 0.75, 1},
+        {"the game's -inf, float", false, false, {{0u, 0u, NEGATIVE_INF, 0u, 0u, 0u, F(-1e30f), 0u}}, INFINITY, 0.0, 1},
+        {"past 1, 8-bit", false, true, {{F(1.5f), 0u, 0u, 0u, F(1.f), 0u, 0u, 0u}}, 0.0, 0.0, 0},
+        {"past 1, float", false, false, {{F(1.5f), 0u, 0u, 0u, F(1.f), 0u, 0u, 0u}}, 0.5 / 1.5, 0.0, 1},
+        {"below 0, float", false, false, {{F(-5.f), 0u, 0u, 0u, 0u, 0u, 0u, 0u}}, 1.0, 0.0, 1},
+        // An earlier value past TOLERANCE by its relative difference: the texel no outlier for its later one.
+        {"the outlier rule", false, true,
+         {{F(1.5f), F(0.5f), 0u, 0u, F(1.f), F(0.75f), 0u, 0u}, {0u, F(0.5f), 0u, 0u, 0u, F(0.75f), 0u, 0u}},
+         0.25, 0.25, 1},
+        {"the worst of the groups", false, true,
+         {{F(0.25f), 0u, 0u, 0u, F(0.5f), 0u, 0u, 0u}, {0u, 0u, 0u, F(0.f), 0u, 0u, 0u, F(0.75f)},
+          {0u, 0u, F(0.5f), 0u, 0u, 0u, F(0.5001f), 0u}},
+         0.75, 0.75, 2},
+    };
+    static constexpr std::array<std::array<UINT, 2>, 3> AT = {
+        {{0, 0}, {WIDTH - 1, HEIGHT - 1}, {WIDTH / 2 + 7, HEIGHT / 2 + 9}}};
+    const std::vector<uint32_t> zero(size_t{WIDTH} * HEIGHT * 4);
+    const D3D11_TEXTURE2D_DESC desc = {.Width = WIDTH, .Height = HEIGHT, .MipLevels = 1, .ArraySize = 1,
+                                       .Format = OUTPUT_FORMAT, .SampleDesc = {.Count = 1},
+                                       .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_SHADER_RESOURCE};
+    const D3D11_SUBRESOURCE_DATA init = {.pSysMem = zero.data(), .SysMemPitch = WIDTH * 16};
+    std::array<ComPtr<ID3D11Texture2D>, 2> sides;  // the game's, ours
+    for (auto& side : sides) REQUIRE(SUCCEEDED(device->CreateTexture2D(&desc, &init, &side)));
+    const auto write = [](ID3D11Texture2D* texture, size_t t, const uint32_t* texel) {
+      const D3D11_BOX box = {.left = AT[t][0], .top = AT[t][1], .front = 0,
+                             .right = AT[t][0] + 1, .bottom = AT[t][1] + 1, .back = 1};
+      context->UpdateSubresource(texture, 0, &box, texel, 16, 16);
+    };
+    for (const Crafted& crafted : cases) {
+      for (size_t side = 0; side < 2; ++side) {
+        for (size_t t = 0; t < crafted.texels.size(); ++t) {
+          write(sides[side].Get(), t, crafted.texels[t].data() + 4 * side);
+        }
+      }
+      const Difference difference = Compare({.targets = {sides[0]}, .integer = {crafted.integer}},
+                                            {.targets = {sides[1]}, .integer = {crafted.integer}}, crafted.eight_bit);
+      const auto matches = [&](double value, double expected) {
+        return value == expected || std::abs(value - expected) <= crafted.slack;
+      };
+      const bool held = difference.valid && matches(difference.worst, crafted.worst)
+                        && matches(difference.clamped, crafted.clamped) && difference.outliers == crafted.outliers;
+      if (!held) {
+        std::printf("Compare's check '%s': worst %.17g clamped %.17g outliers %zu\n", crafted.name, difference.worst,
+                    difference.clamped, difference.outliers);
+      }
+      REQUIRE(held);
+      for (const auto& side : sides) {
+        for (size_t t = 0; t < crafted.texels.size(); ++t) write(side.Get(), t, zero.data());
+      }
+    }
+  }
   D3D11_FEATURE_DATA_D3D11_OPTIONS3 options3 = {};
   layer_output = SUCCEEDED(device->CheckFeatureSupport(D3D11_FEATURE_D3D11_OPTIONS3, &options3, sizeof(options3)))
                  && options3.VPAndRTArrayIndexFromAnyShaderFeedingRasterizer;
@@ -1368,15 +1459,19 @@ int main(int argc, char** argv) {
       return DrawPixel(pixel.Get(), game.reflection.Get(), vertex.Get(), setup);
     };
     const Binds binds = MakeBinds(entry.binds);
+    const bool eight_bit = !entry.float_target;
     const Setup exact_setup = WithBinds(MakeSetup(game, addon, entry.settings, entry.registers, entry.textures, false, bright_pass), binds, true);
     const Output reference = run(game.code, exact_setup);
     const Output exact_output = run(addon.code, WithBinds(MakeSetup(game, addon, entry.settings, entry.registers, entry.textures, false, bright_pass), binds, false));
-    const Difference exact_difference = Compare(reference, exact_output);
+    const Difference exact_difference = Compare(reference, exact_output, eight_bit);
+    // A / A: the game's bytes drawn again (R-641: a driver may compile a draw's shader in variants). Not 0: noted; not
+    // exact: the control's catch may be that, so the control counts as missed.
+    const Difference again = Compare(reference, run(game.code, exact_setup), eight_bit);
     // The binds' check: on the game's own constants (no registers) the add-on with its binds differs from it without them.
     bool binds_acted = true;
     if (!binds.addon.empty()) {
       const Setup plain = MakeSetup(game, addon, entry.settings, "", entry.textures, false, bright_pass);
-      binds_acted = !Exact(Compare(run(addon.code, plain), run(addon.code, WithBinds(plain, binds, false))));
+      binds_acted = !Exact(Compare(run(addon.code, plain), run(addon.code, WithBinds(plain, binds, false)), eight_bit));
     }
     bool dumping = false;
     std::stringstream parts(dump);
@@ -1387,15 +1482,15 @@ int main(int argc, char** argv) {
       const Setup full_setup = MakeSetup(game, addon, entry.settings, entry.registers, entry.textures, true, bright_pass);
       const Output full_reference = run(game.code, full_setup);
       const Output full_output = run(addon.code, full_setup);
-      full_difference = Compare(full_reference, full_output);
+      full_difference = Compare(full_reference, full_output, eight_bit);
       if (dumping) DumpWorst("full set", full_reference, full_output);
     }
     // The control and the mutants: the game's bytes changed, against the game's own (the exact set).
     const auto swapped = mutants::SwapOutputSwizzle(game.code);
     const Output control_output = swapped.empty() ? Output{} : run(swapped, exact_setup);
-    const Difference control = Compare(reference, control_output);
+    const Difference control = Compare(reference, control_output, eight_bit);
     if (dumping) DumpWorst("control", reference, control_output);
-    const bool caught = control.valid && !Exact(control);
+    const bool caught = control.valid && !Exact(control) && Exact(again);
     std::string mutant_text = "-";
     if (run_mutants) {
       twattila::dxbc::Program program = twattila::dxbc::Read(game.code);
@@ -1427,7 +1522,7 @@ int main(int argc, char** argv) {
         } else if (pixels[m]) {
           output = DrawPixel(pixels[m].Get(), game.reflection.Get(), vertex.Get(), exact_setup);
         }
-        if (!Exact(Compare(reference, output))) ++seen;
+        if (!Exact(Compare(reference, output, eight_bit))) ++seen;
       }
       mutant_text = std::to_string(seen) + "/" + std::to_string(constants.size());
     }
@@ -1444,6 +1539,7 @@ int main(int argc, char** argv) {
     if (exact_difference.valid && !Exact(exact_difference) && exact_difference.clamped <= TOLERANCE) note += " (equal within 0-1: apart above 1 only)";
     if (std::string_view(result) == "EXACT*") note += " (" + std::to_string(full_difference.outliers) + " of " + std::to_string(full_difference.texels) + " texels past the tolerance)";
     if (std::string_view(result) == "accepted") note += " (R6: the bloom smoothing, as intended)";
+    if (again.valid && again.worst != 0.0) note += " A/A " + Number(again.worst);
     if (!caught) note += " CONTROL NOT CAUGHT";
     if (!binds.addon.empty()) note += binds_acted ? " (binds acted)" : " BINDS DID NOTHING";
     if (std::string_view(result).starts_with("EXACT")) ++exact;

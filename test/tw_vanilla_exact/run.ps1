@@ -35,7 +35,9 @@ if (-not $Fxc) {
 # Rendering Modes where not 0 - 3; Binds: the add-on's own inputs bound (tests.cpp MakeBinds: t<slot>=<value> a switch,
 # t<add-on slot>>t<game slot> read in place of the game's input, which the game then reads); Inputs (by shader name): a
 # pixel shader's interpolants at given values (tests.cpp VertexShaderFor: "TEXCOORD2=x,y,z,w;..."); Textures (by shader
-# name): textures by their name one value everywhere, the game's and the add-on's ("t_point_light_shadow_map=1;...").
+# name): textures by their name one value everywhere, the game's and the add-on's ("t_point_light_shadow_map=1;...");
+# Target 'float': the game's target is a float one (the scene colour), so tests.cpp's Compare gives the game's values
+# past 0 - 1 no 8-bit clamp (default: an 8-bit target, which holds them clamped).
 # $screen: tests.cpp's WIDTH x HEIGHT (tw_tiles.hpp's 3840 x 2160) as a constant (size, 1 / size) for the registers (Ryse's
 # post: 0.5 / size, its PS_ScreenSize.zw).
 $screen = '3840,2160,0.00026041668,0.00046296296'
@@ -182,29 +184,31 @@ $table = [ordered]@{
   # lands on the non-finite guard (any infinity or NaN <-> a NaN in rgb), which only an infinity tells apart.
   'Divinity2AE' = @{ Folder = 'divinity2originalsindefinitive'; Dump = $Divinity2; Shaders = '^autoexposure00_'; Binds = 't0~scene_inf' }
   'Tales'       = @{ Folder = 'talesofarise'; Dump = 'dump_shaders_tales_of_arise'; Shaders = '^(tonemap|lut)\d+_' }
+  # Tales' lighting passes and Expeditions' sky light write the scene colour: Target 'float'.
   # Tales' deferred sun lighting (lighting00-05) with its Extra rows at the game's 1 (filter scale, sun shadow distance,
   # shadow edge colour, sun haze), Smooth Volumetric Light off, the rays unbound, our GI off.
-  'TalesLighting' = @{ Folder = 'talesofarise'; Dump = 'dump_shaders_tales_of_arise'; Shaders = '^lighting\d+_'
+  'TalesLighting' = @{ Folder = 'talesofarise'; Dump = 'dump_shaders_tales_of_arise'; Shaders = '^lighting\d+_'; Target = 'float'
                        Settings = 'filter_scale=1,sun_shadow_distance=1,shadow_edge_color=1,sun_haze=1' }
   # The same under our GI (SI.gtvbgi 1: GT-VBGI, the rays' bounce light or path tracing, t42 unbound here) against the
   # game's bytes with Bandai's GI strength (cb0[69].y) 0: only Bandai's GI add goes, its colour on the fill light stays.
-  'TalesGI'     = @{ Folder = 'talesofarise'; Dump = 'dump_shaders_tales_of_arise'; Shaders = '^lighting\d+_'
+  'TalesGI'     = @{ Folder = 'talesofarise'; Dump = 'dump_shaders_tales_of_arise'; Shaders = '^lighting\d+_'; Target = 'float'
                      Settings = 'filter_scale=1,sun_shadow_distance=1,shadow_edge_color=1,sun_haze=1,gtvbgi=1'
                      Registers = @{ '^lighting\d+_' = 'cb0[69]=0.55,0,0.65,0.45' } }
   # With Game's GI Under the Open Sky (SI.gtvbgi 2): the game's bytes as they are, Bandai's add x the AO without its 0.3
   # floor (these inputs' AO stays above 0.3: the floor itself is not exercised here).
-  'TalesGIOpenSky' = @{ Folder = 'talesofarise'; Dump = 'dump_shaders_tales_of_arise'; Shaders = '^lighting\d+_'
+  'TalesGIOpenSky' = @{ Folder = 'talesofarise'; Dump = 'dump_shaders_tales_of_arise'; Shaders = '^lighting\d+_'; Target = 'float'
                         Settings = 'filter_scale=1,sun_shadow_distance=1,shadow_edge_color=1,sun_haze=1,gtvbgi=2' }
   # The rays' AO and Path-Traced Ambient (t41: one texture read in place of Bandai's AO, t5) against the game's bytes
   # reading that texture as its AO: Bandai's AO input replaced, nothing else.
-  'TalesLightingRays' = @{ Folder = 'talesofarise'; Dump = 'dump_shaders_tales_of_arise'; Shaders = '^lighting\d+_'; Binds = 't41>t5'
+  'TalesLightingRays' = @{ Folder = 'talesofarise'; Dump = 'dump_shaders_tales_of_arise'; Shaders = '^lighting\d+_'; Binds = 't41>t5'; Target = 'float'
                            Settings = 'filter_scale=1,sun_shadow_distance=1,shadow_edge_color=1,sun_haze=1' }
   # Bandai's ten toon lighting passes (toon00-09): our GI off and our AO unbound, the game's bytes; with t41 in place of
   # Bandai's AO (t6), the game's bytes reading that texture as its AO.
-  'TalesToon'   = @{ Folder = 'talesofarise'; Dump = 'dump_shaders_tales_of_arise'; Shaders = '^toon\d+_' }
-  'TalesToonRays' = @{ Folder = 'talesofarise'; Dump = 'dump_shaders_tales_of_arise'; Shaders = '^toon\d+_'; Binds = 't41>t6' }
+  'TalesToon'   = @{ Folder = 'talesofarise'; Dump = 'dump_shaders_tales_of_arise'; Shaders = '^toon\d+_'; Target = 'float' }
+  'TalesToonRays' = @{ Folder = 'talesofarise'; Dump = 'dump_shaders_tales_of_arise'; Shaders = '^toon\d+_'; Binds = 't41>t6'
+                       Target = 'float' }
   # Bandai's deferred local lights (locallight00): the helper's torch shadows unbound (t42 / b9), the game's bytes.
-  'TalesLocalLight' = @{ Folder = 'talesofarise'; Dump = 'dump_shaders_tales_of_arise'; Shaders = '^locallight\d+_'
+  'TalesLocalLight' = @{ Folder = 'talesofarise'; Dump = 'dump_shaders_tales_of_arise'; Shaders = '^locallight\d+_'; Target = 'float'
                          Registers = @{ '^locallight\d+_' = "cb1[0]=0,0,0,0.000001;cb1[1]=1,0.8,0.6,0;cb1[2]=0,0,1,0;cb1[4]=-2,1,1,0;cb0[123]=$screen" } }
   'Expeditions' = @{ Folder = 'expeditionsrome'; Dump = 'dump_shaders_Expeditions_rome'; Shaders = '^(t|lut)\d+_' }
   # Expeditions' other replaced pixel shaders (R-290, skill audit expeditions.md: the table had the tone mappers and LUT
@@ -226,12 +230,13 @@ $table = [ordered]@{
   'ExpeditionsSdr' = @{ Folder = 'expeditionsrome'; Dump = 'dump_shaders_Expeditions_rome'; Shaders = '^(t|lut)\d+_'; Settings = 'swap_chain_encoding=2' }
   # Expeditions' sky light passes (skylight00-02): Path-Traced Ambient's switch (t120) unbound, the game's bytes. The View's
   # BufferSizeAndInvSize (cb1[127]) the test's frame: skylight00's distance field AO upsample divides by its half (noise: NaN).
-  'ExpeditionsSky' = @{ Folder = 'expeditionsrome'; Dump = 'dump_shaders_Expeditions_rome'; Shaders = '^skylight\d+_'
+  'ExpeditionsSky' = @{ Folder = 'expeditionsrome'; Dump = 'dump_shaders_Expeditions_rome'; Shaders = '^skylight\d+_'; Target = 'float'
                         Registers = @{ '^skylight\d+_' = "cb1[127]=$screen" } }
   # The switch bound: against the game's bytes with its diffuse sky light at 0 (SkyIrradianceEnvironmentMap c163-c169 and
   # the occlusion tint cb0[1].xyz 0 in both): everything else (specular, subsurface sky) the game's. Binds' check: with
   # the game's own sky the switch changes the output (the diffuse sky light goes).
   'ExpeditionsSkyPaths' = @{ Folder = 'expeditionsrome'; Dump = 'dump_shaders_Expeditions_rome'; Shaders = '^skylight\d+_'; Binds = 't120=1'
+                             Target = 'float'
                              Registers = @{ '^skylight\d+_' = "cb1[163]=0,0,0,0;cb1[164]=0,0,0,0;cb1[165]=0,0,0,0;cb1[166]=0,0,0,0;cb1[167]=0,0,0,0;cb1[168]=0,0,0,0;cb1[169]=0,0,0,0;cb0[1]=0,0,0,0.5;cb1[127]=$screen" } }
 }
 
@@ -273,7 +278,7 @@ foreach ($game in $table.Keys) {
     $frameGamma = if ($entry.NoGamma -and $file.Name -match $entry.NoGamma) { '' } else { $entry.FrameGamma }
     $inputs = if ($entry.Inputs) { ($entry.Inputs.Keys | Where-Object { $file.Name -match $_ } | ForEach-Object { $entry.Inputs[$_] }) -join ';' } else { '' }
     $textures = if ($entry.Textures) { ($entry.Textures.Keys | Where-Object { $file.Name -match $_ } | ForEach-Object { $entry.Textures[$_] }) -join ';' } else { '' }
-    $manifest += "$game`t$($file.BaseName -replace '\.\w+_\d_\d$', '')`t$gameCso`t$addonCso`t$(($settings | Where-Object { $_ }) -join ',')`t$registers`t$frameGamma`t$($entry.Modes)`t$($entry.Binds)`t$inputs`t$textures"
+    $manifest += "$game`t$($file.BaseName -replace '\.\w+_\d_\d$', '')`t$gameCso`t$addonCso`t$(($settings | Where-Object { $_ }) -join ',')`t$registers`t$frameGamma`t$($entry.Modes)`t$($entry.Binds)`t$inputs`t$textures`t$($entry.Target)"
   }
 }
 $manifestPath = Join-Path $testBuild 'manifest.tsv'
