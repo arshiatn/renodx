@@ -28,7 +28,8 @@
 // state-at-a-call JSON as apitrace's, MIT). Each is replayed twice (byte equal, the same passes), with its own passes'
 // names (OwnPass), its callback's CPU state and whether each output the dump's frame changed changed here too: one "draw"
 // line each. Their befores go up once into GPU-resident initial copies, CopyResource'd into the live resources before
-// each run (RenderDoc's initial states; 3.4): the host's resources and the modules' own objects are kept across runs.
+// each run (RenderDoc's initial states; 3.4): the host's resources, its shaders / views / states / layout (R-090: the
+// second replay makes none) and the modules' own objects are kept across runs.
 // Every DIFFERS line has its decoded differences: pixels apart, the largest (and its steps: unorm / uint steps, a
 // float's ulps) and per channel a |delta| histogram (0 / <= 1 step / <= 4 / <= 16 / <= 2^-10 relative / more).
 // Listed, not replayed: smoke.map (its list's order differs run to run: an input).
@@ -69,6 +70,7 @@
 #include <fstream>
 #include <functional>
 #include <map>
+#include <memory>
 #include <random>
 #include <span>
 #include <string>
@@ -155,7 +157,13 @@ struct Frame {
   json manifest;
   std::vector<Copy> copies;
   mutable std::map<size_t, Resident> resident;  // by copy index
+  // A draw-hosted event's host shaders, views, states and input layout by "<event> <site> <what made it>" (BindHost):
+  // made on its first run and kept, as the game keeps them across frames (R-090).
+  mutable std::map<std::string, ComPtr<ID3D11DeviceChild>> host_objects;
 };
+
+// BindHost's creates of host objects (R-090: a second run of an event makes none).
+static size_t host_objects_made = 0;
 
 static std::vector<uint8_t> ReadFile(const fs::path& path) {
   std::ifstream file(path, std::ios::binary);
@@ -782,7 +790,6 @@ static void ApplySettings(sss::Settings* settings) {
 struct Kept {
   std::vector<ComPtr<ID3D11Resource>> resources;
   std::vector<ComPtr<ID3D11ShaderResourceView>> views;
-  std::vector<ComPtr<ID3D11DeviceChild>> children;  // a host state's views, states, shaders and layout
   ID3D11Resource* Add(ComPtr<ID3D11Resource> resource) {
     resources.push_back(std::move(resource));
     return resources.back().Get();
@@ -1113,7 +1120,11 @@ using HostResources = std::map<std::string, std::pair<ID3D11Resource*, const Cop
 // view and state from its dumped desc words, each stage's shader from its dumped bytes, the input layout from its dumped
 // elements with the vertex shader's bytes. OM before the views: the dumped state is past D3D11's hazard rules, so this
 // order keeps it (a read-only depth view beside its own SRV). Empty: bound; else why the event is not judged.
-static std::string BindHost(const Frame& frame, const json& event, Kept* kept, HostResources* resources) {
+// The shaders, views, states and layout are made on the event's first run and kept in the frame (R-090, 3.4; rd1_ SHOULD
+// 7): the game keeps them across frames, so a later run (the second replay, D2's timed runs) creates nothing, no first-use
+// shader compile inside a timed window, and D2's create hooks (3.6, S6) see each create once. Keyed by what made each one
+// too (its bytes' CRC, its resource, its desc words): a self-test control's changed copy of the frame makes its own.
+static std::string BindHost(const Frame& frame, const json& event, HostResources* resources) {
   const json& host = event["host"];
   context->ClearState();
   ComPtr<ID3D11DeviceContext1> context1;
@@ -1124,6 +1135,20 @@ static std::string BindHost(const Frame& frame, const json& event, Kept* kept, H
       refused = std::move(why);
     }
   };
+  const std::string event_label = std::format("{}#{}", event["name"].get<std::string>(), event["index"].get<int>());
+  const auto keep = [&]<typename T>(const std::string& site, const std::string& made_from, ComPtr<T>* object, const auto& create) {
+    auto& kept = frame.host_objects[std::format("{} {} {}", event_label, site, made_from)];
+    if (!kept) {
+      if (FAILED(create(object->ReleaseAndGetAddressOf()))) return false;
+      kept = *object;
+      ++host_objects_made;
+    }
+    return SUCCEEDED(kept.As(object));
+  };
+  const auto code_of = [](const std::vector<uint8_t>& code) {
+    return std::format("{} {:08x}", code.size(), renodx::utils::hash::ComputeCRC32(code.data(), code.size()));
+  };
+  const auto view_of = [](ID3D11Resource* viewed, const json& words) { return std::format("{} {}", static_cast<void*>(viewed), words.dump()); };
   const auto from_words = [](const json& words, auto* desc) {
     if (!words.is_array() || words.size() * 4 != sizeof(*desc)) return false;
     const auto raw = words.get<std::vector<uint32_t>>();
@@ -1161,22 +1186,23 @@ static std::string BindHost(const Frame& frame, const json& event, Kept* kept, H
       refuse(std::format("the {} stage's shader is not in the dump", key));
     } else if (index >= 0) {
       const auto& code = frame.copies[static_cast<size_t>(index)].subresources[0].data;
-      if (FAILED((device.Get()->*create)(code.data(), code.size(), nullptr, shader.GetAddressOf()))) {
+      if (!keep(std::format("{} shader", key), code_of(code), std::addressof(shader),
+                [&](auto** made) { return (device.Get()->*create)(code.data(), code.size(), nullptr, made); })) {
         refuse(std::format("the {} shader failed", key));
       }
       (context.Get()->*set_shader)(shader.Get(), nullptr, 0);
-      kept->children.push_back(shader);
     }
     for (const auto& item : state["srv"]) {
       D3D11_SHADER_RESOURCE_VIEW_DESC desc = {};
       ID3D11Resource* viewed = resource(item[1]);
       ComPtr<ID3D11ShaderResourceView> view;
-      if (viewed == nullptr || !from_words(item[2], &desc) || FAILED(device->CreateShaderResourceView(viewed, &desc, view.GetAddressOf()))) {
+      if (viewed == nullptr || !from_words(item[2], &desc)
+          || !keep(std::format("{} t{}", key, item[0].get<UINT>()), view_of(viewed, item[2]), std::addressof(view),
+                   [&](ID3D11ShaderResourceView** made) { return device->CreateShaderResourceView(viewed, &desc, made); })) {
         refuse(std::format("{} t{}: no view", key, item[0].get<UINT>()));
         continue;
       }
       (context.Get()->*set_views)(item[0].get<UINT>(), 1, view.GetAddressOf());
-      kept->children.push_back(view);
     }
     for (const auto& item : state["cb"]) {
       auto* buffer = static_cast<ID3D11Buffer*>(resource(item[1]));
@@ -1192,12 +1218,13 @@ static std::string BindHost(const Frame& frame, const json& event, Kept* kept, H
     for (const auto& item : state["sampler"]) {
       D3D11_SAMPLER_DESC desc = {};
       ComPtr<ID3D11SamplerState> sampler;
-      if (!from_words(item[1], &desc) || FAILED(device->CreateSamplerState(&desc, sampler.GetAddressOf()))) {
+      if (!from_words(item[1], &desc)
+          || !keep(std::format("{} s{}", key, item[0].get<UINT>()), item[1].dump(), std::addressof(sampler),
+                   [&](ID3D11SamplerState** made) { return device->CreateSamplerState(&desc, made); })) {
         refuse(std::format("{} s{}: no sampler", key, item[0].get<UINT>()));
         continue;
       }
       (context.Get()->*set_samplers)(item[0].get<UINT>(), 1, sampler.GetAddressOf());
-      kept->children.push_back(sampler);
     }
   };
 
@@ -1211,37 +1238,43 @@ static std::string BindHost(const Frame& frame, const json& event, Kept* kept, H
     D3D11_RENDER_TARGET_VIEW_DESC desc = {};
     ID3D11Resource* viewed = resource(item[1]);
     ComPtr<ID3D11RenderTargetView> view;
-    if (viewed == nullptr || !from_words(item[2], &desc) || FAILED(device->CreateRenderTargetView(viewed, &desc, view.GetAddressOf()))) {
+    if (viewed == nullptr || !from_words(item[2], &desc)
+        || !keep(std::format("rtv{}", item[0].get<UINT>()), view_of(viewed, item[2]), std::addressof(view),
+                 [&](ID3D11RenderTargetView** made) { return device->CreateRenderTargetView(viewed, &desc, made); })) {
       refuse(std::format("rtv{}: no view", item[0].get<UINT>()));
       continue;
     }
     targets[item[0].get<size_t>()] = view.Get();
-    kept->children.push_back(view);
   }
   ComPtr<ID3D11DepthStencilView> depth_view;
   if (!om["dsv"].is_null()) {
     D3D11_DEPTH_STENCIL_VIEW_DESC desc = {};
     ID3D11Resource* viewed = resource(om["dsv"][0]);
-    if (viewed == nullptr || !from_words(om["dsv"][1], &desc) || FAILED(device->CreateDepthStencilView(viewed, &desc, depth_view.GetAddressOf()))) {
+    if (viewed == nullptr || !from_words(om["dsv"][1], &desc)
+        || !keep("dsv", view_of(viewed, om["dsv"][1]), std::addressof(depth_view),
+                 [&](ID3D11DepthStencilView** made) { return device->CreateDepthStencilView(viewed, &desc, made); })) {
       refuse("dsv: no view");
     }
   }
   context->OMSetRenderTargets(static_cast<UINT>(targets.size()), targets.data(), depth_view.Get());
   ComPtr<ID3D11BlendState> blend;
-  if (D3D11_BLEND_DESC desc = {}; !om["blend"].is_null() && (!from_words(om["blend"], &desc) || FAILED(device->CreateBlendState(&desc, blend.GetAddressOf())))) {
+  if (D3D11_BLEND_DESC desc = {};
+      !om["blend"].is_null()
+      && (!from_words(om["blend"], &desc)
+          || !keep("blend", om["blend"].dump(), std::addressof(blend), [&](ID3D11BlendState** made) { return device->CreateBlendState(&desc, made); }))) {
     refuse("no blend state");
   }
   const auto blend_factor = om["blend_factor"].get<std::array<FLOAT, 4>>();
   context->OMSetBlendState(blend.Get(), blend_factor.data(), om["sample_mask"].get<UINT>());
   ComPtr<ID3D11DepthStencilState> depth_state;
   if (D3D11_DEPTH_STENCIL_DESC desc = {};
-      !om["depth_stencil"].is_null() && (!from_words(om["depth_stencil"], &desc) || FAILED(device->CreateDepthStencilState(&desc, depth_state.GetAddressOf())))) {
+      !om["depth_stencil"].is_null()
+      && (!from_words(om["depth_stencil"], &desc)
+          || !keep("depth_stencil", om["depth_stencil"].dump(), std::addressof(depth_state),
+                   [&](ID3D11DepthStencilState** made) { return device->CreateDepthStencilState(&desc, made); }))) {
     refuse("no depth-stencil state");
   }
   context->OMSetDepthStencilState(depth_state.Get(), om["stencil_ref"].get<UINT>());
-  kept->children.push_back(depth_view);
-  kept->children.push_back(blend);
-  kept->children.push_back(depth_state);
 
   // Every stage: its shader, views, constant buffers (with their D3D11.1 ranges) and samplers; the compute stage's UAVs.
   stage("vs", &ID3D11Device::CreateVertexShader, &ID3D11DeviceContext::VSSetShader, ComPtr<ID3D11VertexShader>(), &ID3D11DeviceContext::VSSetShaderResources,
@@ -1261,12 +1294,13 @@ static std::string BindHost(const Frame& frame, const json& event, Kept* kept, H
     D3D11_UNORDERED_ACCESS_VIEW_DESC desc = {};
     ID3D11Resource* viewed = resource(item[1]);
     ComPtr<ID3D11UnorderedAccessView> view;
-    if (viewed == nullptr || !from_words(item[2], &desc) || FAILED(device->CreateUnorderedAccessView(viewed, &desc, view.GetAddressOf()))) {
+    if (viewed == nullptr || !from_words(item[2], &desc)
+        || !keep(std::format("cs u{}", item[0].get<UINT>()), view_of(viewed, item[2]), std::addressof(view),
+                 [&](ID3D11UnorderedAccessView** made) { return device->CreateUnorderedAccessView(viewed, &desc, made); })) {
       refuse(std::format("cs u{}: no view", item[0].get<UINT>()));
       continue;
     }
     context->CSSetUnorderedAccessViews(item[0].get<UINT>(), 1, view.GetAddressOf(), nullptr);
-    kept->children.push_back(view);
   }
 
   // RS.
@@ -1280,11 +1314,13 @@ static std::string BindHost(const Frame& frame, const json& event, Kept* kept, H
   for (const auto& item : rs["scissors"]) scissors.push_back({.left = item[0], .top = item[1], .right = item[2], .bottom = item[3]});
   context->RSSetScissorRects(static_cast<UINT>(scissors.size()), scissors.data());
   ComPtr<ID3D11RasterizerState> rasterizer;
-  if (D3D11_RASTERIZER_DESC desc = {}; !rs["state"].is_null() && (!from_words(rs["state"], &desc) || FAILED(device->CreateRasterizerState(&desc, rasterizer.GetAddressOf())))) {
+  if (D3D11_RASTERIZER_DESC desc = {};
+      !rs["state"].is_null()
+      && (!from_words(rs["state"], &desc)
+          || !keep("rasterizer", rs["state"].dump(), std::addressof(rasterizer), [&](ID3D11RasterizerState** made) { return device->CreateRasterizerState(&desc, made); }))) {
     refuse("no rasterizer state");
   }
   context->RSSetState(rasterizer.Get());
-  kept->children.push_back(rasterizer);
 
   // IA: the layout's elements as ReShade's D3D11 conversion makes them (a step rate: per instance).
   const json& ia = host["ia"];
@@ -1305,11 +1341,12 @@ static std::string BindHost(const Frame& frame, const json& event, Kept* kept, H
     }
     const auto& code = frame.copies[host["vs"]["shader"].get<size_t>()].subresources[0].data;
     ComPtr<ID3D11InputLayout> layout;
-    if (FAILED(device->CreateInputLayout(elements.data(), static_cast<UINT>(elements.size()), code.data(), code.size(), layout.GetAddressOf()))) {
+    if (!keep("layout", std::format("{} {}", code_of(code), ia["layout"].dump()), std::addressof(layout), [&](ID3D11InputLayout** made) {
+          return device->CreateInputLayout(elements.data(), static_cast<UINT>(elements.size()), code.data(), code.size(), made);
+        })) {
       refuse("its input layout could not be made");
     }
     context->IASetInputLayout(layout.Get());
-    kept->children.push_back(layout);
   }
   context->IASetPrimitiveTopology(static_cast<D3D11_PRIMITIVE_TOPOLOGY>(ia["topology"].get<int>()));
   for (const auto& item : ia["vb"]) {
@@ -1396,7 +1433,7 @@ static ao::AmbientOcclusionDraw ao_draw = {.shader_hash = 0xBD389EF1, .bitmask =
 // ao.draw (3.3): the runtime from the event's values, its injection from its ao.settings bytes; its targets at the
 // callback's own size (ao_pass.hpp:200-209: kept, not made again) on this device (else it drops them), kept across runs
 // and restored (a target without a before dropped: the callback makes it as the dump's frame did).
-static Replayed ReplayAoDraw(const Frame& frame, const json& event, Kept* kept) {
+static Replayed ReplayAoDraw(const Frame& frame, const json& event, Kept*) {
   const json& host = event["host"];
   const int game_shader = host["ps"]["shader"];
   if (game_shader < 0) return {.why = "no host pixel shader"};
@@ -1410,7 +1447,7 @@ static Replayed ReplayAoDraw(const Frame& frame, const json& event, Kept* kept) 
   const auto settings = Bytes(frame, event, "ao.settings");
   if (settings.size() != sizeof(ShaderInjectData)) return {.why = std::format("ao.settings is {} bytes, ShaderInjectData {}", settings.size(), sizeof(ShaderInjectData))};
   HostResources resources;
-  if (auto why = BindHost(frame, event, kept, &resources); !why.empty()) return {.why = std::move(why)};
+  if (auto why = BindHost(frame, event, &resources); !why.empty()) return {.why = std::move(why)};
   std::string why;
   ID3D11Resource* target = HostOutput(frame, event, "ao.target", resources, &why);
   if (target == nullptr) return {.why = why};
@@ -1507,7 +1544,7 @@ static Replayed ReplayAoDraw(const Frame& frame, const json& event, Kept* kept) 
 // bounce.sun_draw (3.3): its runtime from bounce.constants' bytes and the event's values, its objects from the
 // callback's own Prepare (the arguments it passes, light_bounce.hpp:475) and filled; the frame's render size from its
 // sss.compute values (MainViewport reads them).
-static Replayed ReplayBounce(const Frame& frame, const json& event, Kept* kept) {
+static Replayed ReplayBounce(const Frame& frame, const json& event, Kept*) {
   const auto constants = Bytes(frame, event, "bounce.constants");
   if (constants.size() != sizeof(LightBounceConstants)) {
     return {.why = std::format("bounce.constants are {} bytes, LightBounceConstants {}", constants.size(), sizeof(LightBounceConstants))};
@@ -1528,7 +1565,7 @@ static Replayed ReplayBounce(const Frame& frame, const json& event, Kept* kept) 
   const json& rtv = event["host"]["om"]["rtv"];
   if (rtv.empty() || rtv[0][0] != 0) return {.why = "no host render target 0"};
   HostResources resources;
-  if (auto why = BindHost(frame, event, kept, &resources); !why.empty()) return {.why = std::move(why)};
+  if (auto why = BindHost(frame, event, &resources); !why.empty()) return {.why = std::move(why)};
   std::string why;
   ID3D11Resource* light = HostOutput(frame, event, "bounce.light", resources, &why);
   if (light == nullptr) return {.why = why};
@@ -1840,6 +1877,9 @@ static std::vector<std::string> only_events;
 // The self test's flipped-byte control (5.3): this output's first-replay snapshot gets one byte flipped, so the second
 // replay must differ and the event's verdict read FAIL.
 static std::string flipped_output;
+// The self test's kept-objects control (R-090): the frame's host objects dropped before the second replay, which must then
+// make them again and read FAIL.
+static bool drop_host_objects = false;
 
 // A replay's outputs read back, shaped as the dump's afters: only what was read (a failed or short readback stays short,
 // and Compare counts it).
@@ -1859,16 +1899,22 @@ static std::map<std::string, Copy> Snapshot(const Frame& frame, const json& even
 
 // The real build again: byte equal to `first` (the first replay's Snapshot) outside the race pixels (Bend's outputs)
 // and everywhere else; its constant bytes checked as the first's, its own passes the first's (`first_passes`, M2).
-// What differed (empty: nothing): an output's name, "passes", "constant bytes", or "not replayed".
+// A draw-hosted event's second run makes no host object (R-090: BindHost kept the first run's).
+// What differed (empty: nothing): an output's name, "passes", "constant bytes", "host objects", or "not replayed".
 static std::vector<std::string> ReplayAgain(const std::string& label, const Frame& frame, const json& event, const RaceResult& race,
                                             const std::map<std::string, Copy>& first, const std::vector<std::string>& first_passes) {
   Kept kept;
+  const size_t made_before = host_objects_made;
   const auto again = Replay(frame, event, &kept, false);
   if (!again.replayed) {
     std::printf("  %s second real-build replay: %s\n", label.c_str(), again.why.c_str());
     return {"not replayed"};
   }
   std::vector<std::string> differs;
+  if (host_objects_made != made_before) {
+    std::printf("  %s second real-build replay: %zu host objects made again\n", label.c_str(), host_objects_made - made_before);
+    differs.emplace_back("host objects");
+  }
   if (again.passes != first_passes) {
     std::printf("  %s second real-build replay: its passes differ (%zu, the first's %zu)\n", label.c_str(), again.passes.size(), first_passes.size());
     differs.emplace_back("passes");
@@ -2033,6 +2079,9 @@ static bool Exact(const Frame& frame, const fs::path& out, const fs::path& again
     if (const auto flipped = first_outputs.find(flipped_output);
         flipped != first_outputs.end() && !flipped->second.subresources.empty() && !flipped->second.subresources[0].data.empty()) {
       flipped->second.subresources[0].data[0] ^= 1;
+    }
+    if (drop_host_objects) {
+      frame.host_objects.clear();
     }
     if (!out.empty()) {
       const fs::path folder = out / label;
@@ -2726,6 +2775,13 @@ static bool SelfTest(const fs::path& folder) {
       const auto broken = verdict_of(frame, {});
       flipped_output.clear();
       CHECK(broken == std::vector<std::string>{"the second replay: ao.raw"});
+    }
+    {
+      std::printf("self test: CONTROL the host objects dropped before the second replay (R-090)\n");
+      drop_host_objects = true;
+      const auto broken = verdict_of(frame, {});
+      drop_host_objects = false;
+      CHECK(broken == std::vector<std::string>{"the second replay: host objects"});
     }
     {
       std::printf("self test: CONTROL ao.raw's dumped after one byte off (the dump compare)\n");
