@@ -5428,6 +5428,9 @@ class RtScene12 {
   static constexpr uint32_t RECORD_THIN = 2;
   static constexpr uint32_t RECORD_SMOKE = 4;
   static constexpr uint32_t TRACE_SMOKE = 1u << 18;  // rt_scene.hlsli SMOKE_MET: the smoke's TLAS holds it
+  // rt_trace.cs_6_5.hlsl SHEETS_MET: a capture with RT_THIN seen (ht_1204 MUST 2: hosts without sheets skip its ray).
+  static constexpr uint32_t TRACE_SHEETS = 1u << 25;
+  static_assert(TRACE_SHEETS == dlaa_bridge::RT_START_PAST);  // its bit, masked out of the trace's flags
   static constexpr uint32_t RECORD_GRASS = 8;
   static constexpr uint32_t RECORD_LEAF = 16;
   // TLAS instance masks (rt_scene.hlsli; rt_place.cs_6_5.hlsl for the placed meshes): the smoke in an instance of its
@@ -8368,6 +8371,7 @@ class RtScene12 {
             0u, 0u, 0u,
         };
         std::memcpy(slot->compact_data + (uint64_t{compact_drawn} * 64), entry.data(), sizeof(entry));
+        sheets_met_ = sheets_met_ || (version >= 11 && (draw.flags & dlaa_bridge::RT_THIN) != 0);
         if (masked && set_micromap_room != 0 && !set.micromaps_tried && set.triangles <= MICROMAP_TRIANGLES) {
           set.micromaps_tried = true;
           --set_micromap_room;
@@ -8554,6 +8558,7 @@ class RtScene12 {
                                                placement.record, slice | (RecordFlags(capture, placement.masked, version) << 16),
                                                scene_triangles, capture.flags | own_cutoff_flags};
         std::memcpy(slot->table_data + index * 8, entry.data(), sizeof(entry));
+        sheets_met_ = sheets_met_ || (version >= 11 && (capture.flags & dlaa_bridge::RT_THIN) != 0);
         if (placement.record != UINT32_MAX) scene_triangles += capture.vertex_count / 3;
         if (details_) {
           slot->capture_keys[index] = capture.key;
@@ -9969,7 +9974,8 @@ class RtScene12 {
                              | dlaa_bridge::RT_LIGHT_RATIO | dlaa_bridge::RT_MICROMAPS))
             | (leaf_micromaps_ ? dlaa_bridge::RT_MICROMAPS : 0u)
             | (local_lights ? dlaa_bridge::RT_LOCAL_LIGHTS : 0u) | (lights_in_bounce ? dlaa_bridge::RT_LIGHTS_IN_BOUNCE : 0u) | (light_ratio ? dlaa_bridge::RT_LIGHT_RATIO : 0u)
-            | (smoke_scene ? TRACE_SMOKE : 0u) | (nrd_sun ? dlaa_bridge::RT_NRD : 0u) | (nrd_ambient ? TRACE_NRD_AMBIENT : 0u),
+            | (smoke_scene ? TRACE_SMOKE : 0u) | (sheets_met_ ? TRACE_SHEETS : 0u)
+            | (nrd_sun ? dlaa_bridge::RT_NRD : 0u) | (nrd_ambient ? TRACE_NRD_AMBIENT : 0u),
         std::bit_cast<uint32_t>(std::clamp(shared.rt_ambient_range, 0.1f, 100.02711f)),
         std::clamp(shared.rt_ambient_rays, 1u, 16u),
         shared.rt_width,
@@ -12483,6 +12489,8 @@ class RtScene12 {
   // The leaves get their micromaps (the last scene build's: DXR 1.2, the OMM SDK, the addon's RT_MICROMAPS): RT_MICROMAPS
   // in the shaders' settings (rt_scene.hlsli LEAF_MICROMAPS; without it TRACE_SURFACE alpha-tests the leaves).
   bool leaf_micromaps_ = false;
+  // A capture with RT_THIN (RECORD_THIN) seen; sticky: static meshes are captured once (the trace's TRACE_SHEETS).
+  bool sheets_met_ = false;
   ComPtr<ID3D12InfoQueue> info_queue_;  // RENODX_TW_D3D12_DEBUG
   HRESULT debug_result_ = S_FALSE;
   // For the log: the device's start, a slow request's report (GPU over SLOW_MS; at most SLOW_REPORTS), a garbage
