@@ -200,7 +200,8 @@ class Nrd12 {
     // legal history reset, NRDSettings.h frameIndex "may be restarted"; continuing would accumulate the frame twice].
 #if defined(CONTROL_NRD_SAME_FRAME_CONTINUES)
     // CONTROL (tests only, hn_proof.ps1): the rule before R-126, a second call in one frame continued.
-    const bool continued = !first && (frame == last_frame_ + 1 || frame == last_frame_) && width == last_width_ && height == last_height_;
+    const bool continued = !first && (frame == last_frame_ + 1 || frame == last_frame_) && width == last_width_
+                           && height == last_height_;
 #else
     const bool continued = !first && frame == last_frame_ + 1 && width == last_width_ && height == last_height_;
 #endif
