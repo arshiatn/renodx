@@ -1,9 +1,9 @@
-# The one pass with GT-VBAO (tests.cpp), Step 1a: G-0 (shader bytes against -Base's bitmask.hlsli / bitmask_ssao.hlsli /
-# shared.h, git copies) and G-1 (ao_bitmask_gtvb's AO against ao_bitmask's) on the GPU at 3840 x 2160 under a shared
+# The one pass with GT-VBAO (tests.cpp), Steps 1a, S and 1b: G-0 (shader bytes against -Base's bitmask.hlsli / bitmask_ssao.hlsli /
+# shared.h / light_bounce_trace.hlsli, git copies), G-1 (ao_bitmask_gtvb's AO against ao_bitmask's) on the GPU at 3840 x 2160 under a shared
 # ticket of tools/tw's GPU lock; -Warp (or RENODX_TW_TEST_WARP=1): WARP, a quick subset, no lock. -NoLock: the caller
 # holds the lock. -NotAfter 'HH:mm' (PC clock, today): the test never starts past it (exit 3; checked before and after
 # the lock). -EmbedBase / -EmbedTree <build folder>: G-0's built bytes besides: every .cso of Attila, Thrones, Rome II
-# and Ryse (their <add-on>.include\embed) equal, the tree's new ones (ao_bitmask_gtvb*) aside.
+# and Ryse (their <add-on>.include\embed) equal, the tree's new ones (ao_bitmask_gtvb*, ao_bitmask_sky*, light_bounce_trace_gtvb*) aside.
 param([string]$Base = 'atn-mods', [string]$Lock = '', [switch]$Warp, [switch]$NoLock, [string]$NotAfter = '',
       [string]$EmbedBase = '', [string]$EmbedTree = '')
 $ErrorActionPreference = 'Stop'
@@ -20,7 +20,7 @@ if ($EmbedBase -and $EmbedTree) {
     $baseFolder = Join-Path $EmbedBase "$addon.include\embed"
     $treeFolder = Join-Path $EmbedTree "$addon.include\embed"
     $baseFiles = @(Get-ChildItem -LiteralPath $baseFolder -Filter '*.cso' | Sort-Object Name)
-    $treeFiles = @(Get-ChildItem -LiteralPath $treeFolder -Filter '*.cso' | Where-Object { $_.Name -notlike 'ao_bitmask_gtvb*' -and $_.Name -notlike 'ao_bitmask_sky*' } | Sort-Object Name)
+    $treeFiles = @(Get-ChildItem -LiteralPath $treeFolder -Filter '*.cso' | Where-Object { $_.Name -notlike 'ao_bitmask_gtvb*' -and $_.Name -notlike 'ao_bitmask_sky*' -and $_.Name -notlike 'light_bounce_trace_gtvb*' } | Sort-Object Name)
     $apart = @(Compare-Object ($baseFiles | ForEach-Object Name) ($treeFiles | ForEach-Object Name))
     foreach ($file in $baseFiles) {
       $other = Join-Path $treeFolder $file.Name
@@ -31,7 +31,7 @@ if ($EmbedBase -and $EmbedTree) {
   }
 }
 Set-Location -LiteralPath $repairRoot
-foreach ($file in @('bitmask.hlsli', 'bitmask_ssao.hlsli', 'shared.h')) {
+foreach ($file in @('bitmask.hlsli', 'bitmask_ssao.hlsli', 'shared.h', 'light_bounce_trace.hlsli')) {
   # cmd's redirect keeps git's bytes (PowerShell 5.1's would re-encode them).
   & cmd /c "git show ${Base}:src/games/twattila/$file > `"$(Join-Path $baseCopies $file)`""
   if ($LASTEXITCODE -ne 0) { throw "git show $Base $file failed" }

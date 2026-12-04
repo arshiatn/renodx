@@ -17,6 +17,21 @@ uint GtvbPackRecord(uint2 texel, uint level, uint sectors) {
   return (texel.x & 0xFFFu) | ((texel.y & 0xFFFu) << 12) | ((level & 7u) << 24) | ((sectors - 1u) << 27);
 }
 
+// GtvbPackRecord's fields back.
+struct GtvbRecord {
+  uint2 texel;
+  uint level;
+  uint sectors;
+};
+
+GtvbRecord GtvbUnpackRecord(uint packed) {
+  GtvbRecord record;
+  record.texel = uint2(packed & 0xFFFu, (packed >> 12) & 0xFFFu);
+  record.level = (packed >> 24) & 7u;
+  record.sectors = (packed >> 27) + 1u;
+  return record;
+}
+
 // The receiver's bits: the frame stamp (SI.gtvb_stamp, 20 bits), then the flags, then the slices less one.
 static const uint GTVB_STAMP_MASK = 0xFFFFFu;
 static const uint GTVB_MARCHED = 1u << 20;   // the AO marched here (not the sky, its reach at least one AO pixel)

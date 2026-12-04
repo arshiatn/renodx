@@ -21,9 +21,18 @@
 //    by 20 bisection steps) on walls, walls under a pitched view, an overhang and flat ground: mean abs <= 0.005, p99
 //    <= 0.02. SK-3 (the GPU): must FAIL SK-2 (the three keep SK-1's identities by construction): +y / -y swapped,
 //    `view` untransposed, the denominator from the sub-arcs' widths. SK-4 (numbers): R - V by V's bucket per scene.
+// 4. Step 1b, G-2 (the decomposition): the GI pass's gather (light_bounce_trace_gtvb: the records' light + each slice's
+//    tail, gtvb_tail.hlsli) against the reference (bitmask_ssao.hlsli GTVB_UNIFIED 2, built here only: the same march
+//    reading the prepared light inline and running the tail at each slice's end) at every receiver the records path
+//    takes (stamp, marched, not near, no overflow), synthetic prepared light / geometry (5 levels) at r = 2, 3, 4. Bar:
+//    WARP bit for bit; the GPU G15's (mean |relative| < 1e-4, <= 0.01 % texels above 1e-3). Must FAIL: record level - 1,
+//    the AO's level (S10), last record dropped, the tail one step early, parity flipped, occluders reset at the tail.
+//    CONTROL: the gather differs from today's trace (the path ran). G-3 (information on these scenes; the cap's choice
+//    waits for C1 / C2a / C3 dumps): the records path's share of marched receivers, near / overflow shares, the records
+//    a slice at cap 32 (p50 / p99 / max) and the slices past 8 / 12 / 16 / 24.
 // Part 2 is information, not a gate here: the AO's view space meets the game's `view` first in the sky term; the check on a
 // real camera_VS_PS (a C1 dump's) waits for the day1 recapture.
-// Bytes: the test's ao_bitmask / _sky / _gtvb / _gtvb_sky equal the built add-on's embeds (when that folder exists),
+// Bytes: the test's ao_bitmask / _sky / _gtvb / _gtvb_sky / light_bounce_trace_gtvb equal the built add-on's embeds (when that folder exists),
 // so every gate here ran on the shipped bytes.
 // tests.exe <tree> <base copies folder> [<the build's twattila.include\embed>]
 #include <windows.h>
@@ -49,6 +58,7 @@
 
 namespace attila {
 #include "src/games/twattila/shared.h"
+#include "src/games/twattila/light_bounce.h"
 }
 
 using Microsoft::WRL::ComPtr;
@@ -86,18 +96,20 @@ void Check(bool ok, const char* what) {
 class Includes : public ID3DInclude {
  public:
   // `block_end`: `replace` through the first `block_end` after it replaced.
-  Includes(std::filesystem::path root, std::filesystem::path base, std::string replace, std::string with, std::string block_end)
-      : root_(std::move(root)), base_(std::move(base)), replace_(std::move(replace)), with_(std::move(with)), block_end_(std::move(block_end)) {}
+  Includes(std::filesystem::path root, std::filesystem::path base, std::string replace, std::string with, std::string block_end,
+           std::string replace_file)
+      : root_(std::move(root)), base_(std::move(base)), replace_(std::move(replace)), with_(std::move(with)), block_end_(std::move(block_end)),
+        replace_file_(std::move(replace_file)) {}
   HRESULT __stdcall Open(D3D_INCLUDE_TYPE, LPCSTR name, LPCVOID parent, LPCVOID* data, UINT* bytes) noexcept override {
     const auto from = (parent != nullptr && folders_.contains(parent)) ? folders_[parent] : root_;
     auto path = (from / name).lexically_normal();
     const auto file = path.filename().string();
-    const bool served = file == "bitmask.hlsli" || file == "bitmask_ssao.hlsli"
+    const bool served = file == "bitmask.hlsli" || file == "bitmask_ssao.hlsli" || file == "light_bounce_trace.hlsli"
                         || (file == "shared.h" && path.parent_path().filename() == "twattila");
     if (!base_.empty() && served) path = base_ / file;
     auto text = std::make_unique<std::vector<char>>(ReadAll(path));
     if (text->empty()) return E_FAIL;
-    if (!replace_.empty() && file == "bitmask_ssao.hlsli") {
+    if (!replace_.empty() && file == replace_file_) {
       std::string source(text->begin(), text->end());
       const auto at = source.find(replace_);
       if (at == std::string::npos) return E_FAIL;
@@ -120,20 +132,22 @@ class Includes : public ID3DInclude {
 
  private:
   std::filesystem::path root_, base_;
-  std::string replace_, with_, block_end_;
+  std::string replace_, with_, block_end_, replace_file_;
   std::map<LPCVOID, std::filesystem::path> folders_;
   std::vector<std::unique_ptr<std::vector<char>>> texts_;
 };
 
 // As CMakeLists.txt's fxc line (ps / vs / cs _5_0, /O3); empty on a compile error.
+// `text`: the source in place of `shader`'s (its name and folder still name the target and the includes' root).
 std::vector<uint8_t> Compile(const std::filesystem::path& shader, const std::filesystem::path& base, const std::string& replace = {},
-                             const std::string& with = {}, const std::string& block_end = {}) {
-  const auto source = ReadAll(shader);
+                             const std::string& with = {}, const std::string& block_end = {},
+                             const std::string& replace_file = "bitmask_ssao.hlsli", const std::string& text = {}) {
+  const auto source = text.empty() ? ReadAll(shader) : std::vector<char>(text.begin(), text.end());
   const auto name = shader.filename().string();
   const auto dot = name.find('.');
   const std::string target = name.substr(dot + 1, name.find('.', dot + 1) - dot - 1);
   const D3D_SHADER_MACRO defines[] = {{"__SHADER_TARGET_MAJOR", "5"}, {"__SHADER_TARGET_MINOR", "0"}, {"NDEBUG", "1"}, {nullptr, nullptr}};
-  Includes includes(shader.parent_path(), base, replace, with, block_end);
+  Includes includes(shader.parent_path(), base, replace, with, block_end, replace_file);
   ComPtr<ID3DBlob> code, errors;
   if (FAILED(D3DCompile(source.data(), source.size(), shader.string().c_str(), defines, &includes, "main", target.c_str(),
                         D3DCOMPILE_OPTIMIZATION_LEVEL3 | D3DCOMPILE_ENABLE_BACKWARDS_COMPATIBILITY, 0, &code, &errors))) {
@@ -205,6 +219,7 @@ struct Case {
   int frames = 8;
   float view_pitch = 0.f;  // the camera's pitch down and yaw in the world (its `view`: Sky Light Through Openings)
   float view_yaw = 0.f;
+  UINT cap = RECORD_CAP;
 };
 
 struct Records {
@@ -216,7 +231,7 @@ struct Records {
 // records' UAVs bound for the one pass.
 class Pass {
  public:
-  explicit Pass(const std::vector<float>& depth) {
+  explicit Pass(const std::vector<float>& depth) : depth_(depth) {
     const D3D11_TEXTURE2D_DESC depth_desc = {.Width = W, .Height = H, .MipLevels = 1, .ArraySize = 1, .Format = DXGI_FORMAT_R32_FLOAT,
                                              .SampleDesc = {1, 0}, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_SHADER_RESOURCE};
     const D3D11_SUBRESOURCE_DATA depth_data = {.pSysMem = depth.data(), .SysMemPitch = W * 4};
@@ -230,6 +245,9 @@ class Pass {
     camera[6 * 4 + 1] = 1.f / std::tan(0.5f * 60.f * 3.14159265f / 180.f);
     camera[19 * 4 + 3] = 0.1f;
     camera[20 * 4 + 2] = 1.f;
+    // Its x / y (the GI's BounceViewPositionAt; the AO reads tan_half_fov): x = ndc.x tan_half_x z.
+    camera[17 * 4 + 0] = 0.1f * std::tan(0.5f * 60.f * 3.14159265f / 180.f) * W / H;
+    camera[18 * 4 + 1] = 0.1f * std::tan(0.5f * 60.f * 3.14159265f / 180.f);
     for (const int reg : {27, 29}) {
       camera[reg * 4 + 0] = W;
       camera[reg * 4 + 1] = H;
@@ -272,20 +290,27 @@ class Pass {
     slices_ = 1u << static_cast<UINT>(test.directions);
     texels_ = (test.parity < 0.f) ? (gi_width_ * gi_height_) : (((gi_width_ + 15u) / 16u + 1u) / 2u * ((gi_height_ + 15u) / 16u) * 256u);
     records_ = {};
-    for (int buffer = 0; buffer < 3; ++buffer) {
-      const UINT stride = (buffer == 0) ? 4u : ((buffer == 1) ? SLICE_BYTES : RECEIVER_BYTES);
-      const UINT count = (buffer == 0) ? (texels_ * slices_ * RECORD_CAP) : ((buffer == 1) ? (texels_ * slices_) : texels_);
-      const D3D11_BUFFER_DESC desc = {.ByteWidth = stride * count, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_UNORDERED_ACCESS,
-                                      .MiscFlags = (buffer == 0) ? 0u : static_cast<UINT>(D3D11_RESOURCE_MISC_BUFFER_STRUCTURED),
-                                      .StructureByteStride = (buffer == 0) ? 0u : stride};
+    // u1-u3 (t60-t62 for the GI pass), u4 the reference's (float4 a receiver).
+    for (int buffer = 0; buffer < 4; ++buffer) {
+      const bool typed = buffer == 0 || buffer == 3;
+      const UINT stride = (buffer == 0) ? 4u : ((buffer == 1) ? SLICE_BYTES : ((buffer == 2) ? RECEIVER_BYTES : 16u));
+      const UINT count = (buffer == 0) ? (texels_ * slices_ * test.cap) : ((buffer == 1) ? (texels_ * slices_) : texels_);
+      const DXGI_FORMAT format = (buffer == 0) ? DXGI_FORMAT_R32_UINT : ((buffer == 3) ? DXGI_FORMAT_R32G32B32A32_FLOAT : DXGI_FORMAT_UNKNOWN);
+      const D3D11_BUFFER_DESC desc = {.ByteWidth = stride * count, .Usage = D3D11_USAGE_DEFAULT,
+                                      .BindFlags = D3D11_BIND_UNORDERED_ACCESS | D3D11_BIND_SHADER_RESOURCE,
+                                      .MiscFlags = typed ? 0u : static_cast<UINT>(D3D11_RESOURCE_MISC_BUFFER_STRUCTURED),
+                                      .StructureByteStride = typed ? 0u : stride};
       if (FAILED(device->CreateBuffer(&desc, nullptr, &records_[buffer].buffer))) {
         std::printf("records buffer %d (%u bytes) not made\n", buffer, desc.ByteWidth);
         ++failures;
         return;
       }
-      const D3D11_UNORDERED_ACCESS_VIEW_DESC view = {.Format = (buffer == 0) ? DXGI_FORMAT_R32_UINT : DXGI_FORMAT_UNKNOWN,
-                                                     .ViewDimension = D3D11_UAV_DIMENSION_BUFFER, .Buffer = {.FirstElement = 0, .NumElements = count}};
+      const D3D11_UNORDERED_ACCESS_VIEW_DESC view = {.Format = format, .ViewDimension = D3D11_UAV_DIMENSION_BUFFER,
+                                                     .Buffer = {.FirstElement = 0, .NumElements = count}};
       device->CreateUnorderedAccessView(records_[buffer].buffer.Get(), &view, &records_[buffer].view);
+      const D3D11_SHADER_RESOURCE_VIEW_DESC read = {.Format = format, .ViewDimension = D3D11_SRV_DIMENSION_BUFFER,
+                                                    .Buffer = {.FirstElement = 0, .NumElements = count}};
+      device->CreateShaderResourceView(records_[buffer].buffer.Get(), &read, &records_[buffer].read);
       const UINT zero[4] = {};
       context->ClearUnorderedAccessViewUint(records_[buffer].view.Get(), zero);
     }
@@ -309,6 +334,39 @@ class Pass {
   // Frame `frame`'s SV_Target0 into `values` (W x H x 2); `records` binds the one pass's UAVs, `sky` the cube at b12.
   void Draw(ID3D11PixelShader* ps, const Case& test, int frame, bool records, std::vector<float>* values, ID3D11Buffer* sky = nullptr) {
     if (test.view_pitch != view_pitch_ || test.view_yaw != view_yaw_) View(test.view_pitch, test.view_yaw);
+    const auto injection = Injection(test, frame);
+    const auto injection_buffer = Constants(&injection, sizeof(injection));
+    context->VSSetShader(vs_.Get(), nullptr, 0);
+    context->PSSetShader(ps, nullptr, 0);
+    context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    ID3D11Buffer* raw[2] = {buffers_[0].Get(), buffers_[1].Get()};
+    context->PSSetConstantBuffers(0, 2, raw);
+    context->PSSetConstantBuffers(13, 1, injection_buffer.GetAddressOf());
+    context->PSSetConstantBuffers(12, 1, &sky);
+    context->PSSetShaderResources(0, 1, depth_view_.GetAddressOf());
+    context->PSSetSamplers(0, 1, sampler_.GetAddressOf());
+    const D3D11_VIEWPORT viewport = {.Width = static_cast<float>(W), .Height = static_cast<float>(H), .MaxDepth = 1.f};
+    context->RSSetViewports(1, &viewport);
+    if (records) {
+      ID3D11UnorderedAccessView* views[4] = {records_[0].view.Get(), records_[1].view.Get(), records_[2].view.Get(), records_[3].view.Get()};
+      context->OMSetRenderTargetsAndUnorderedAccessViews(1, rtv_.GetAddressOf(), nullptr, 1, bind_reference ? 4 : 3, views, nullptr);
+    } else {
+      context->OMSetRenderTargets(1, rtv_.GetAddressOf(), nullptr);
+    }
+    context->Draw(3, 0);
+    context->OMSetRenderTargets(0, nullptr, nullptr);
+    context->CopyResource(staging_.Get(), target_.Get());
+    D3D11_MAPPED_SUBRESOURCE mapped = {};
+    context->Map(staging_.Get(), 0, D3D11_MAP_READ, 0, &mapped);
+    values->resize(size_t{W} * H * 2);
+    for (UINT y = 0; y < H; ++y) {
+      std::memcpy(values->data() + size_t{y} * W * 2, static_cast<const uint8_t*>(mapped.pData) + size_t{y} * mapped.RowPitch, W * 8);
+    }
+    context->Unmap(staging_.Get(), 0);
+  }
+
+  // Draw's and Gather's shader_injection (b13) for `test`'s frame `frame`.
+  attila::ShaderInjectData Injection(const Case& test, int frame) const {
     attila::ShaderInjectData injection = {};
     injection.ssao_strength = 1.f;
     injection.ssao_radius = AO_RADIUS;
@@ -325,73 +383,167 @@ class Pass {
     injection.gtvb_gi_width = static_cast<float>(gi_width_);
     injection.gtvb_gi_height = static_cast<float>(gi_height_);
     injection.gtvb_gi_levels = GI_LEVELS;
-    injection.gtvb_record_cap = RECORD_CAP;
+    injection.gtvb_record_cap = static_cast<float>(test.cap);
     injection.gtvb_near_min = 16.f;
     injection.gtvb_parity_frame = test.parity;
     injection.gtvb_stamp = static_cast<float>(STAMP);
+    return injection;
+  }
+
+  // The Light Bounce's constants (b12) for `test`'s frame `frame`: its radius 2 m, Auto Thickness as the AO's, its
+  // steps and slices the AO's (the one pass's eligibility), the GI texel `test.ratio` display pixels.
+  ComPtr<ID3D11Buffer> BounceConstants(const Case& test, int frame) const {
+    attila::LightBounceConstants constants = {};
+    constants.strength = 1.f;
+    constants.radius = GI_RADIUS;
+    constants.thickness = THICKNESS;
+    constants.steps = 32.f;
+    constants.slices = static_cast<float>(1u << static_cast<UINT>(test.directions));
+    constants.scale = test.ratio;
+    constants.frame = static_cast<float>(frame);
+    constants.auto_thickness = test.auto_thickness ? 1.f : 0.f;
+    constants.level0_width = static_cast<float>(gi_width_);
+    return Constants(&constants, sizeof(constants));
+  }
+
+  // The prepared geometry and light for `test`'s GI size, GI_LEVELS + 1 levels: each texel's pixel as
+  // light_bounce_levels takes it (LoadGeometry's walk), its depth from the scene, the normal toward the camera; the
+  // light a hash of the texel and its level (every level its own).
+  void MakeGiInputs(const Case& test) {
+    const auto scale = static_cast<UINT>(test.ratio);
+    std::array<std::vector<uint32_t>, GI_LEVELS + 1> geometry;
+    std::array<std::vector<float>, GI_LEVELS + 1> light;
+    std::array<D3D11_SUBRESOURCE_DATA, GI_LEVELS + 1> geometry_data = {}, light_data = {};
+    for (UINT level = 0; level <= GI_LEVELS; ++level) {
+      const UINT width = std::max(gi_width_ >> level, 1u), height = std::max(gi_height_ >> level, 1u);
+      geometry[level].resize(size_t{width} * height * 2);
+      light[level].resize(size_t{width} * height * 4);
+      for (UINT y = 0; y < height; ++y) {
+        for (UINT x = 0; x < width; ++x) {
+          UINT px = x, py = y;
+          for (UINT above = level; above > 0; --above) {
+            const UINT last_x = std::max(gi_width_ >> (above - 1), 1u) - 1u, last_y = std::max(gi_height_ >> (above - 1), 1u) - 1u;
+            const UINT next_x = std::min(px * 2u + (py & 1u), last_x), next_y = std::min(py * 2u + (px & 1u), last_y);
+            px = next_x;
+            py = next_y;
+          }
+          const float depth = depth_[size_t{std::min(py * scale, H - 1)} * W + std::min(px * scale, W - 1)];
+          const size_t at = size_t{y} * width + x;
+          std::memcpy(&geometry[level][at * 2], &depth, 4);
+          geometry[level][at * 2 + 1] = 0x80008000u;
+          uint32_t hash = (x * 73856093u) ^ (y * 19349663u) ^ ((level + 1u) * 83492791u);
+          for (int channel = 0; channel < 3; ++channel) {
+            hash = hash * 1664525u + 1013904223u;
+            light[level][at * 4 + channel] = 0.05f + static_cast<float>(hash >> 8) / 16777216.f;
+          }
+          light[level][at * 4 + 3] = 1.f;
+        }
+      }
+      geometry_data[level] = {.pSysMem = geometry[level].data(), .SysMemPitch = width * 8};
+      light_data[level] = {.pSysMem = light[level].data(), .SysMemPitch = width * 16};
+    }
+    D3D11_TEXTURE2D_DESC desc = {.Width = gi_width_, .Height = gi_height_, .MipLevels = GI_LEVELS + 1, .ArraySize = 1,
+                                 .Format = DXGI_FORMAT_R32G32_UINT, .SampleDesc = {1, 0}, .Usage = D3D11_USAGE_DEFAULT,
+                                 .BindFlags = D3D11_BIND_SHADER_RESOURCE};
+    ComPtr<ID3D11Texture2D> geometry_texture, light_texture;
+    device->CreateTexture2D(&desc, geometry_data.data(), &geometry_texture);
+    device->CreateShaderResourceView(geometry_texture.Get(), nullptr, &geometry_view_);
+    desc.Format = DXGI_FORMAT_R32G32B32A32_FLOAT;
+    device->CreateTexture2D(&desc, light_data.data(), &light_texture);
+    device->CreateShaderResourceView(light_texture.Get(), nullptr, &light_view_);
+    desc.MipLevels = 1;
+    desc.BindFlags = D3D11_BIND_RENDER_TARGET;
+    device->CreateTexture2D(&desc, nullptr, &gi_target_);
+    device->CreateRenderTargetView(gi_target_.Get(), nullptr, &gi_rtv_);
+    desc.Usage = D3D11_USAGE_STAGING;
+    desc.BindFlags = 0;
+    desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+    device->CreateTexture2D(&desc, nullptr, &gi_staging_);
+  }
+
+  // The prepared textures at t46 / t47 (the reference AO pass reads them; Gather binds them itself).
+  void BindGiInputs() {
+    ID3D11ShaderResourceView* views[2] = {light_view_.Get(), geometry_view_.Get()};
+    context->PSSetShaderResources(46, 2, views);
+  }
+
+  // The GI pass `ps` (a light_bounce_trace build) at the GI size into `values` (gi_width x gi_height x 4): the camera
+  // at b11, `bounce` at b12, the injection at b13, the prepared textures at t46 / t47, the records at t60-t62.
+  void Gather(ID3D11PixelShader* ps, const Case& test, int frame, ID3D11Buffer* bounce, std::vector<float>* values) {
+    const auto injection = Injection(test, frame);
     const auto injection_buffer = Constants(&injection, sizeof(injection));
     context->VSSetShader(vs_.Get(), nullptr, 0);
     context->PSSetShader(ps, nullptr, 0);
     context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-    ID3D11Buffer* raw[2] = {buffers_[0].Get(), buffers_[1].Get()};
-    context->PSSetConstantBuffers(0, 2, raw);
+    context->PSSetConstantBuffers(11, 1, buffers_[0].GetAddressOf());
+    context->PSSetConstantBuffers(12, 1, &bounce);
     context->PSSetConstantBuffers(13, 1, injection_buffer.GetAddressOf());
-    context->PSSetConstantBuffers(12, 1, &sky);
-    context->PSSetShaderResources(0, 1, depth_view_.GetAddressOf());
-    context->PSSetSamplers(0, 1, sampler_.GetAddressOf());
-    const D3D11_VIEWPORT viewport = {.Width = static_cast<float>(W), .Height = static_cast<float>(H), .MaxDepth = 1.f};
+    BindGiInputs();
+    ID3D11ShaderResourceView* records[3] = {records_[0].read.Get(), records_[1].read.Get(), records_[2].read.Get()};
+    context->PSSetShaderResources(60, 3, records);
+    const D3D11_VIEWPORT viewport = {.Width = static_cast<float>(gi_width_), .Height = static_cast<float>(gi_height_), .MaxDepth = 1.f};
     context->RSSetViewports(1, &viewport);
-    if (records) {
-      ID3D11UnorderedAccessView* views[3] = {records_[0].view.Get(), records_[1].view.Get(), records_[2].view.Get()};
-      context->OMSetRenderTargetsAndUnorderedAccessViews(1, rtv_.GetAddressOf(), nullptr, 1, 3, views, nullptr);
-    } else {
-      context->OMSetRenderTargets(1, rtv_.GetAddressOf(), nullptr);
-    }
+    context->OMSetRenderTargets(1, gi_rtv_.GetAddressOf(), nullptr);
     context->Draw(3, 0);
     context->OMSetRenderTargets(0, nullptr, nullptr);
-    context->CopyResource(staging_.Get(), target_.Get());
+    ID3D11ShaderResourceView* none[3] = {};
+    context->PSSetShaderResources(60, 3, none);
+    context->CopyResource(gi_staging_.Get(), gi_target_.Get());
     D3D11_MAPPED_SUBRESOURCE mapped = {};
-    context->Map(staging_.Get(), 0, D3D11_MAP_READ, 0, &mapped);
-    values->resize(size_t{W} * H * 2);
-    for (UINT y = 0; y < H; ++y) {
-      std::memcpy(values->data() + size_t{y} * W * 2, static_cast<const uint8_t*>(mapped.pData) + size_t{y} * mapped.RowPitch, W * 8);
+    context->Map(gi_staging_.Get(), 0, D3D11_MAP_READ, 0, &mapped);
+    values->resize(size_t{gi_width_} * gi_height_ * 4);
+    for (UINT y = 0; y < gi_height_; ++y) {
+      std::memcpy(values->data() + size_t{y} * gi_width_ * 4, static_cast<const uint8_t*>(mapped.pData) + size_t{y} * mapped.RowPitch,
+                  gi_width_ * 16);
     }
-    context->Unmap(staging_.Get(), 0);
+    context->Unmap(gi_staging_.Get(), 0);
   }
+
+  // Buffer `buffer` (u1-u4) as written, in words.
+  std::vector<uint32_t> ReadWords(int buffer) {
+    D3D11_BUFFER_DESC desc = {};
+    records_[buffer].buffer->GetDesc(&desc);
+    desc.Usage = D3D11_USAGE_STAGING;
+    desc.BindFlags = 0;
+    desc.MiscFlags = 0;
+    desc.StructureByteStride = 0;
+    desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+    ComPtr<ID3D11Buffer> staging;
+    device->CreateBuffer(&desc, nullptr, &staging);
+    context->CopyResource(staging.Get(), records_[buffer].buffer.Get());
+    D3D11_MAPPED_SUBRESOURCE mapped = {};
+    context->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &mapped);
+    std::vector<uint32_t> words(desc.ByteWidth / 4);
+    std::memcpy(words.data(), mapped.pData, desc.ByteWidth);
+    context->Unmap(staging.Get(), 0);
+    return words;
+  }
+
+  // GI texel (x, y)'s receiver index when it is a receiver lane of `test` (the lattice and parity rule), else -1.
+  int64_t ReceiverIndex(const Case& test, UINT x, UINT y) const {
+    const auto ao_x = static_cast<UINT>(std::nearbyint(x * test.ratio)), ao_y = static_cast<UINT>(std::nearbyint(y * test.ratio));
+    const bool lattice = ao_x < W && ao_y < H && static_cast<UINT>(std::nearbyint(ao_x / test.ratio)) == x
+                         && static_cast<UINT>(std::nearbyint(ao_y / test.ratio)) == y;
+    const bool parity = test.parity < 0.f || ((x / 16u + y / 16u + static_cast<UINT>(test.parity)) & 1u) == 0u;
+    if (!lattice || !parity) return -1;
+    if (test.parity < 0.f) return int64_t{y} * gi_width_ + x;
+    return (((y / 16u) * (((gi_width_ + 15u) / 16u + 1u) / 2u) + (x / 16u) / 2u) * 16u + y % 16u) * 16u + x % 16u;
+  }
+
+  UINT GiWidth() const { return gi_width_; }
+  UINT GiHeight() const { return gi_height_; }
+  bool bind_reference = false;  // Draw with records binds u4 too (the reference build)
 
   // The receivers and slices as written; every receiver lane checked against the lattice and parity rule.
   Records ReadRecords(const Case& test) {
-    const auto read = [&](int buffer) {
-      D3D11_BUFFER_DESC desc = {};
-      records_[buffer].buffer->GetDesc(&desc);
-      desc.Usage = D3D11_USAGE_STAGING;
-      desc.BindFlags = 0;
-      desc.MiscFlags = 0;
-      desc.StructureByteStride = 0;
-      desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
-      ComPtr<ID3D11Buffer> staging;
-      device->CreateBuffer(&desc, nullptr, &staging);
-      context->CopyResource(staging.Get(), records_[buffer].buffer.Get());
-      D3D11_MAPPED_SUBRESOURCE mapped = {};
-      context->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &mapped);
-      std::vector<uint32_t> words(desc.ByteWidth / 4);
-      std::memcpy(words.data(), mapped.pData, desc.ByteWidth);
-      context->Unmap(staging.Get(), 0);
-      return words;
-    };
-    const auto slices = read(1);
-    const auto receivers = read(2);
+    const auto slices = ReadWords(1);
+    const auto receivers = ReadWords(2);
     Records result;
     std::vector<uint8_t> lane(texels_, 0);
     for (UINT y = 0; y < gi_height_; ++y) {
       for (UINT x = 0; x < gi_width_; ++x) {
-        const auto ao_x = static_cast<UINT>(std::nearbyint(x * test.ratio)), ao_y = static_cast<UINT>(std::nearbyint(y * test.ratio));
-        const bool lattice = ao_x < W && ao_y < H && static_cast<UINT>(std::nearbyint(ao_x / test.ratio)) == x
-                             && static_cast<UINT>(std::nearbyint(ao_y / test.ratio)) == y;
-        const bool parity = test.parity < 0.f || ((x / 16u + y / 16u + static_cast<UINT>(test.parity)) & 1u) == 0u;
-        if (!lattice || !parity) continue;
-        UINT index = y * gi_width_ + x;
-        if (test.parity >= 0.f) index = (((y / 16u) * (((gi_width_ + 15u) / 16u + 1u) / 2u) + (x / 16u) / 2u) * 16u + y % 16u) * 16u + x % 16u;
+        const int64_t index = ReceiverIndex(test, x, y);
+        if (index < 0) continue;
         lane[index] = 1;
         ++result.expected;
       }
@@ -419,14 +571,18 @@ class Pass {
   struct Uav {
     ComPtr<ID3D11Buffer> buffer;
     ComPtr<ID3D11UnorderedAccessView> view;
+    ComPtr<ID3D11ShaderResourceView> read;
   };
-  ComPtr<ID3D11ShaderResourceView> depth_view_;
+  std::vector<float> depth_;
+  ComPtr<ID3D11ShaderResourceView> depth_view_, geometry_view_, light_view_;
+  ComPtr<ID3D11Texture2D> gi_target_, gi_staging_;
+  ComPtr<ID3D11RenderTargetView> gi_rtv_;
   std::array<ComPtr<ID3D11Buffer>, 2> buffers_;
   ComPtr<ID3D11VertexShader> vs_;
   ComPtr<ID3D11SamplerState> sampler_;
   ComPtr<ID3D11Texture2D> target_, staging_;
   ComPtr<ID3D11RenderTargetView> rtv_;
-  std::array<Uav, 3> records_;
+  std::array<Uav, 4> records_;
   std::array<float, 36 * 4> camera_ = {};
   float view_pitch_ = 0.f, view_yaw_ = 0.f;
   UINT gi_width_ = 0, gi_height_ = 0, slices_ = 0, texels_ = 0;
@@ -477,7 +633,10 @@ int main(int argc, char** argv) {
   int compared = 0, differ = 0;
   for (const auto& entry : std::filesystem::directory_iterator(folder)) {
     const auto name = entry.path().filename().string();
-    if (!name.ends_with("_5_0.hlsl") || name.starts_with("ao_bitmask_gtvb") || name.starts_with("ao_bitmask_sky")) continue;
+    if (!name.ends_with("_5_0.hlsl") || name.starts_with("ao_bitmask_gtvb") || name.starts_with("ao_bitmask_sky")
+        || name.starts_with("light_bounce_trace_gtvb")) {
+      continue;
+    }
     const auto tree_code = Compile(entry.path(), {});
     const auto base_code = Compile(entry.path(), base);
     ++compared;
@@ -547,7 +706,7 @@ int main(int argc, char** argv) {
                     test.name, test.pitch, static_cast<unsigned long long>(records.receivers), static_cast<unsigned long long>(records.expected),
                     static_cast<unsigned long long>(records.wrong), static_cast<unsigned long long>(records.marched),
                     static_cast<unsigned long long>(records.near_field), static_cast<unsigned long long>(records.overflow), at(0.5), at(0.99),
-                    counts.empty() ? 0u : counts.back(), RECORD_CAP);
+                    counts.empty() ? 0u : counts.back(), test.cap);
         const bool vacuity = records.wrong == 0 && records.receivers == records.expected && records.expected > 0
                              && (test.pitch > 0.f || std::ranges::any_of(counts, [](uint32_t count) { return count > 0; }));
         Check(vacuity, "  vacuity: every receiver lane written, nothing else, records written");
@@ -731,6 +890,175 @@ int main(int argc, char** argv) {
     Check(mutant.failed, "  SK-3");
   }
 
-  std::printf(failures == 0 ? "GTVB UNIFIED 1A + S ALL PASSED\n" : "GTVB UNIFIED 1A + S: %d FAILED\n", failures);
+  // 4. G-2 / G-3 (Step 1b).
+  const auto gather_code = Compile(folder / "light_bounce_trace_gtvb.ps_5_0.hlsl", {});
+  const auto trace_code = Compile(folder / "light_bounce_trace.ps_5_0.hlsl", {});
+  // The reference: bitmask_ssao.hlsli GTVB_UNIFIED 2 (test only, never embedded).
+  const auto truth_code = Compile(folder / "ao_bitmask_gtvb_reference.ps_5_0.hlsl", {}, {}, {}, {}, "bitmask_ssao.hlsli",
+                                  "#define AO_BITMASK\n#define GTVB_UNIFIED 2\n#include \"./shaders/ssao00_0xBD389EF1.ps_5_0.hlsl\"\n");
+  struct GatherMutant {
+    const char* name;
+    const char* file;  // bitmask_ssao.hlsli: the AO pass mutated; else the GI pass
+    std::string replace, with, block_end;
+    std::vector<uint8_t> code;
+    ComPtr<ID3D11PixelShader> shader;
+    bool failed = false;
+  };
+  const std::string level_line = "const uint gi_level = BitmaskSampleLevel(screen / SI.gtvb_gi_scale, (uint)SI.gtvb_gi_levels);";
+  std::vector<GatherMutant> gather_mutants = {
+      {.name = "record level - 1", .file = "bitmask_ssao.hlsli", .replace = level_line,
+       .with = "const uint gi_level = max(BitmaskSampleLevel(screen / SI.gtvb_gi_scale, (uint)SI.gtvb_gi_levels), 1u) - 1u;"},
+      {.name = "the AO's level (S10)", .file = "bitmask_ssao.hlsli", .replace = level_line, .with = "const uint gi_level = level;"},
+      {.name = "last record dropped", .file = "light_bounce_trace.hlsli", .replace = "for (uint n = 0; n < state.count; ++n)",
+       .with = "for (uint n = 0; n + 1u < state.count; ++n)"},
+      {.name = "the tail one step early", .file = "gtvb_tail.hlsli", .replace = "if (length(offset) <= reach) continue;",
+       .with = "if (step + 1u < steps && length(step_texels * max(pow((step + 1u + frac(noises.y + 0.618034f * (step + 1u + slice * steps))) / steps, "
+               "2.f), 1.f / radius_texels)) <= reach) continue;"},
+      {.name = "parity flipped", .file = "light_bounce_trace.hlsli", .replace = "(uint)SI.gtvb_parity_frame) & 1u) == 0u)",
+       .with = "(uint)SI.gtvb_parity_frame) & 1u) != 0u)"},
+      {.name = "occluders reset at the tail", .file = "gtvb_tail.hlsli", .replace = "BitmaskOccluder occluder_minus = {state.",
+       .with = "BitmaskOccluder occluder_minus = {position, position};\n  BitmaskOccluder occluder_plus = {position, position};",
+       .block_end = "state.occluder_plus_previous};"},
+  };
+  for (auto& mutant : gather_mutants) {
+    const bool ao_side = std::string(mutant.file) == "bitmask_ssao.hlsli";
+    mutant.code = Compile(folder / (ao_side ? "ao_bitmask_gtvb.ps_5_0.hlsl" : "light_bounce_trace_gtvb.ps_5_0.hlsl"), {}, mutant.replace, mutant.with,
+                          mutant.block_end, mutant.file);
+  }
+  if (gather_code.empty() || trace_code.empty() || truth_code.empty()
+      || std::ranges::any_of(gather_mutants, [](const GatherMutant& mutant) { return mutant.code.empty(); })) {
+    return 1;
+  }
+  if (!embed.empty()) {
+    const auto built = ReadAll(embed / "light_bounce_trace_gtvb.cso");
+    const bool equal = built.size() == gather_code.size() && std::memcmp(built.data(), gather_code.data(), built.size()) == 0;
+    std::printf("4 bytes light_bounce_trace_gtvb: the build's %zu B, the test's %zu B, %s\n", built.size(), gather_code.size(),
+                equal ? "equal" : "DIFFERENT");
+    Check(equal, "4 the tested gather bytes are the build's");
+  }
+  ComPtr<ID3D11PixelShader> gather, trace, truth;
+  if (FAILED(device->CreatePixelShader(gather_code.data(), gather_code.size(), nullptr, &gather))
+      || FAILED(device->CreatePixelShader(trace_code.data(), trace_code.size(), nullptr, &trace))
+      || FAILED(device->CreatePixelShader(truth_code.data(), truth_code.size(), nullptr, &truth))) {
+    return 1;
+  }
+  for (auto& mutant : gather_mutants) device->CreatePixelShader(mutant.code.data(), mutant.code.size(), nullptr, &mutant.shader);
+  std::vector<Case> gather_cases = {
+      {.name = "walls, auto, r 3, parity 0", .ratio = 3.f, .parity = 0.f, .frames = 4},
+      {.name = "walls, auto, r 3, parity 1", .ratio = 3.f, .parity = 1.f, .frames = 2},
+      {.name = "walls under a roof, no auto, r 2, every block", .pitch = -1.f, .auto_thickness = false, .ratio = 2.f, .parity = -1.f, .frames = 2},
+      {.name = "flat ground 20, auto, exact, r 4, parity 0", .pitch = 20.f, .exact_depth = true, .ratio = 4.f, .parity = 0.f, .frames = 2},
+      {.name = "G-3 walls, auto, r 3, parity 0, cap 32", .ratio = 3.f, .parity = 0.f, .frames = 1, .cap = 32},
+  };
+  if (warp) {
+    gather_cases = {{.name = "walls, auto, r 3, parity 0", .ratio = 3.f, .parity = 0.f, .frames = 1},
+                    {.name = "walls under a roof, no auto, r 2, every block", .pitch = -1.f, .auto_thickness = false, .ratio = 2.f, .parity = -1.f,
+                     .frames = 1}};
+  }
+  // Against the reference at every receiver the records path takes: texels compared, not bit-equal, mean |relative|,
+  // the share above 1e-3; G15's bar on the GPU, 0 apart on WARP.
+  struct Apart {
+    uint64_t compared = 0, apart = 0, large = 0, marched = 0, near_field = 0, overflow = 0;
+    double relative = 0.0;
+    bool Passes(bool exact) const {
+      return compared > 0 && (exact ? apart == 0 : (relative / compared < 1e-4 && large * 1e4 <= compared));
+    }
+  };
+  std::vector<float> gathered;
+  bool mutants_run = false;
+  for (const auto& test : gather_cases) {
+    if (!pass || test.pitch != last_pitch) {
+      pass = std::make_unique<Pass>(MakeDepth(test.pitch));
+      last_pitch = test.pitch;
+    }
+    pass->MakeRecords(test);
+    pass->MakeGiInputs(test);
+    for (int frame = 1; frame <= test.frames; ++frame) {
+      const auto bounce = pass->BounceConstants(test, frame);
+      pass->BindGiInputs();
+      pass->bind_reference = true;
+      pass->Draw(truth.Get(), test, frame, true, &values, bounce.Get());
+      pass->bind_reference = false;
+      const auto truth_words = pass->ReadWords(3);
+      const auto compare = [&](const std::vector<float>& out) {
+        const auto receivers = pass->ReadWords(2);
+        Apart result;
+        for (UINT y = 0; y < pass->GiHeight(); ++y) {
+          for (UINT x = 0; x < pass->GiWidth(); ++x) {
+            const int64_t index = pass->ReceiverIndex(test, x, y);
+            if (index < 0) continue;
+            const uint32_t bits = receivers[size_t(index) * (RECEIVER_BYTES / 4)];
+            if ((bits & (STAMP_MASK | MARCHED)) != (STAMP | MARCHED)) continue;
+            ++result.marched;
+            result.near_field += ((bits & NEAR_BIT) != 0u) ? 1 : 0;
+            result.overflow += ((bits & OVERFLOW_BIT) != 0u) ? 1 : 0;
+            if ((bits & (NEAR_BIT | OVERFLOW_BIT)) != 0u) continue;
+            float expected[4];
+            std::memcpy(expected, &truth_words[size_t(index) * 4], 16);
+            if (expected[3] != 1.f) continue;
+            const float* got = &out[(size_t{y} * pass->GiWidth() + x) * 4];
+            ++result.compared;
+            if (std::memcmp(got, expected, 12) == 0) continue;
+            ++result.apart;
+            double worst = 0.0;
+            for (int channel = 0; channel < 3; ++channel) {
+              worst = std::max(worst, std::abs(static_cast<double>(got[channel]) - expected[channel]) / std::max(std::abs(expected[channel]), 1e-6f));
+            }
+            result.relative += worst;
+            result.large += (worst > 1e-3) ? 1 : 0;
+          }
+        }
+        return result;
+      };
+      pass->Draw(gtvb.Get(), test, frame, true, &values);
+      pass->Gather(gather.Get(), test, frame, bounce.Get(), &gathered);
+      const Apart result = compare(gathered);
+      std::printf("4 G-2 %s, frame %d: %llu receivers compared of %llu marched (near %llu, overflow %llu), %llu not bit-equal, mean |relative| "
+                  "%.2e, %llu above 1e-3\n",
+                  test.name, frame, static_cast<unsigned long long>(result.compared), static_cast<unsigned long long>(result.marched),
+                  static_cast<unsigned long long>(result.near_field), static_cast<unsigned long long>(result.overflow),
+                  static_cast<unsigned long long>(result.apart), result.compared ? result.relative / result.compared : 0.0,
+                  static_cast<unsigned long long>(result.large));
+      Check(result.Passes(warp), warp ? "  G-2 bit-equal (WARP)" : "  G-2 G15's bar (the GPU)");
+      if (frame == 1) {
+        std::printf("4 G-3 %s: records path %.1f %% of marched receivers (near %.1f %%, overflow %.1f %% at cap %u)\n", test.name,
+                    result.marched ? 100.0 * result.compared / result.marched : 0.0, result.marched ? 100.0 * result.near_field / result.marched : 0.0,
+                    result.marched ? 100.0 * result.overflow / result.marched : 0.0, test.cap);
+        if (test.cap == 32) {
+          auto counts = pass->ReadRecords(test).counts;
+          std::ranges::sort(counts);
+          const auto at = [&](double share) { return counts.empty() ? 0u : counts[std::min(counts.size() - 1, static_cast<size_t>(share * counts.size()))]; };
+          std::printf("  G-3 records a slice p50 %u p99 %u max %u; slices past", at(0.5), at(0.99), counts.empty() ? 0u : counts.back());
+          for (const uint32_t cap : {8u, 12u, 16u, 24u}) {
+            const auto past = std::ranges::count_if(counts, [&](uint32_t count) { return count > cap; });
+            std::printf(" %u: %.2f %%", cap, counts.empty() ? 0.0 : 100.0 * past / counts.size());
+          }
+          std::printf("\n");
+        }
+        // CONTROL: the gather is not today's trace (the records path ran).
+        pass->Gather(trace.Get(), test, frame, bounce.Get(), &again);
+        const Apart today = compare(again);
+        std::printf("  CONTROL today's trace against the reference: %llu of %llu not bit-equal\n", static_cast<unsigned long long>(today.apart),
+                    static_cast<unsigned long long>(today.compared));
+        Check(today.apart * 2 > today.compared, "  CONTROL the gather path ran (today's trace differs at most receivers)");
+      }
+      if (frame != 1 || mutants_run || test.pitch != 0.f) continue;
+      mutants_run = true;
+      for (auto& mutant : gather_mutants) {
+        const bool ao_side = std::string(mutant.file) == "bitmask_ssao.hlsli";
+        pass->Draw(ao_side ? mutant.shader.Get() : gtvb.Get(), test, frame, true, &values);
+        pass->Gather(ao_side ? gather.Get() : mutant.shader.Get(), test, frame, bounce.Get(), &again);
+        const Apart mutated = compare(again);
+        mutant.failed = !mutated.Passes(warp);
+        std::printf("4 G-2 must-FAIL %s: %llu of %llu not bit-equal, mean |relative| %.2e: %s\n", mutant.name,
+                    static_cast<unsigned long long>(mutated.apart), static_cast<unsigned long long>(mutated.compared),
+                    mutated.compared ? mutated.relative / mutated.compared : 0.0, mutant.failed ? "fails (ok)" : "PASSES");
+        Check(mutant.failed, "  G-2 mutant");
+      }
+    }
+  }
+  Check(mutants_run, "4 the G-2 mutants ran");
+
+  std::printf(failures == 0 ? "GTVB UNIFIED 1A + S + 1B ALL PASSED\n" : "GTVB UNIFIED 1A + S + 1B: %d FAILED\n", failures);
   return failures == 0 ? 0 : 1;
 }

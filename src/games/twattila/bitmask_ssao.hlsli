@@ -32,6 +32,33 @@
 RWBuffer<uint> u_gtvb_records : register(u1);
 RWStructuredBuffer<GtvbSlice> u_gtvb_slices : register(u2);
 RWStructuredBuffer<GtvbReceiver> u_gtvb_receivers : register(u3);
+#if GTVB_UNIFIED == 2
+#if defined(AO_SKY)
+#error "The reference reads the Light Bounce's constants at b12, the sky's cube register."
+#endif
+// The reference (test builds only, sec. 3.4): the same march reads the prepared light inline and runs the tail at each
+// slice's end, the one-shader truth the GI pass's gather is held to (G-2), into u4 per receiver. light_bounce.hlsli's
+// camera functions here on this pass's camera_VS_PS (b0; the sun draw's b11 holds the same frame's camera), their
+// expressions as there.
+#include "./light_bounce.h"
+float3 BounceViewPositionAt(int2 texel, float depth) {
+  const float2 uv = (float2(texel) + 0.5f + g_vpos_texel_offset) * g_viewport_dimensions.zw;
+  const float4 ndc = float4(uv * float2(2.f, -2.f) + float2(-1.f, 1.f), depth, 1.f);
+  const float4 position = float4(dot(ndc, inv_projection._m00_m10_m20_m30), dot(ndc, inv_projection._m01_m11_m21_m31),
+                                 dot(ndc, inv_projection._m02_m12_m22_m32), dot(ndc, inv_projection._m03_m13_m23_m33));
+  return position.xyz / position.w;
+}
+float BouncePixelsPerMetre(float distance) {
+  return 0.5f * g_viewport_dimensions.y * projection._m11 / distance;
+}
+float2 BounceViewportSize() {
+  return g_viewport_dimensions.xy;
+}
+#include "./light_bounce_geometry.hlsli"
+Texture2D<float4> t_prepared_light : register(t46);
+#include "./gtvb_tail.hlsli"
+RWBuffer<float4> u_gtvb_reference : register(u4);
+#endif
 #endif
 #if defined(AO_SKY)
 #if BITMASK_VARIANT >= 3
@@ -183,6 +210,13 @@ float4 BitmaskAmbientOcclusion(float4 v0)
     receiver_reach = ao_reach / SI.gtvb_gi_scale;
     record_lane = receiver_lane && !near_field;
 #endif
+#if GTVB_UNIFIED == 2
+    float3 reference_bounce = 0.f;
+    uint2 prepared_size;
+    uint prepared_levels;
+    t_prepared_geometry.GetDimensions(0, prepared_size.x, prepared_size.y, prepared_levels);
+    const float3 gi_position = LoadGeometry(int2(gi_texel), 0u, 0u).position;
+#endif
 
     // The slices drawn in proportion to the projected normal: each counts the same.
     float visibility = 0.f;
@@ -328,6 +362,15 @@ float4 BitmaskAmbientOcclusion(float4 v0)
                 const uint gi_level = BitmaskSampleLevel(screen / SI.gtvb_gi_scale, (uint)SI.gtvb_gi_levels);
                 u_gtvb_records[record_base + records] = GtvbPackRecord(uint2(gi_point), gi_level, countbits(fresh));
               }
+#if GTVB_UNIFIED == 2
+              {
+                // As the GI pass reads the record (every one: the cap's overflow is not compared).
+                const uint2 gi_source = uint2(max(sample_uv * depth_size - g_vpos_texel_offset, 0.f) / SI.gtvb_gi_scale);
+                const uint gi_source_level = BitmaskSampleLevel(screen / SI.gtvb_gi_scale, (uint)SI.gtvb_gi_levels);
+                const uint2 texel = min(gi_source >> gi_source_level, BounceRegionLast(gi_source_level, max(prepared_size >> gi_source_level, 1u)));
+                reference_bounce += t_prepared_light.Load(int3(texel, gi_source_level)).rgb * (countbits(fresh) / (float)BITMASK_SECTORS);
+              }
+#endif
               ++records;
             }
           }
@@ -348,6 +391,9 @@ float4 BitmaskAmbientOcclusion(float4 v0)
                                  gi_occluded, min(records, cap), occluder_minus.start, occluder_minus.previous,
                                  occluder_plus.start, occluder_plus.previous};
         u_gtvb_slices[receiver_index * slices + slice] = state;
+#if GTVB_UNIFIED == 2
+        reference_bounce += GtvbTail(state, slice, receiver_reach, float2(gi_texel) + 0.5f, gi_position);
+#endif
       }
 #endif
 #if defined(AO_SKY)
@@ -393,6 +439,9 @@ float4 BitmaskAmbientOcclusion(float4 v0)
     value = exp2(log2(max(sky_open, 1.0001493e-4f)) * SI.ssao_strength);
 #else
     value = exp2(log2(max(visibility / slices, 1e-4f)) * SI.ssao_strength);
+#endif
+#if GTVB_UNIFIED == 2
+    if (record_lane) u_gtvb_reference[receiver_index] = float4(reference_bounce / slices, 1.f);
 #endif
   }
 #if defined(GTVB_UNIFIED)
