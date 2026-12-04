@@ -85,7 +85,8 @@ float4x4 PrevViewProjection()
   return g_previous_view_projection;
 }
 
-// [OURS] the FidelityFX SSSR sample's default threshold; water and the game's mirror pixels are far below it.
+// [OFFICIAL: FidelityFX SDK v1.1.4 samples/sssr/sssrrendermodule.h:76, m_RoughnessThreshold = 0.2f, the SSSR
+// sample's default] water and the game's mirror pixels are far below it.
 float RoughnessThreshold()
 {
   return 0.2f;

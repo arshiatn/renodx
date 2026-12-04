@@ -42,8 +42,11 @@
 #include <vector>
 
 #include "../tw_device.hpp"
+#include "../tw_ssr_shared.hpp"
 
 using Microsoft::WRL::ComPtr;
+using tw_ssr_test::Must;
+using tw_ssr_test::RelativeInclude;
 
 namespace {
 
@@ -113,38 +116,6 @@ View MakeView(const char* name, UINT width, UINT height, float scale, UINT kind,
                         .camera = {0.f, camera_height, 0.f, pitch_degrees * std::numbers::pi_v<float> / 180.f}}};
 }
 
-// Includes relative to the file that includes them (D3D_COMPILE_STANDARD_FILE_INCLUDE takes nested ones from the first
-// file's folder).
-class RelativeInclude final : public ID3DInclude {
- public:
-  explicit RelativeInclude(std::filesystem::path root) : root_(std::move(root)) {}
-
-  HRESULT __stdcall Open(D3D_INCLUDE_TYPE, LPCSTR name, LPCVOID parent, LPCVOID* data, UINT* bytes) noexcept override {
-    const auto folder = folders_.find(parent);
-    const std::filesystem::path path = ((folder != folders_.end()) ? folder->second : root_) / name;
-    std::ifstream file(path, std::ios::binary);
-    if (!file) return E_FAIL;
-    auto* text = new std::string(std::istreambuf_iterator<char>(file), {});
-    folders_[text->data()] = path.parent_path();
-    *data = text->data();
-    *bytes = static_cast<UINT>(text->size());
-    texts_[text->data()] = text;
-    return S_OK;
-  }
-
-  HRESULT __stdcall Close(LPCVOID data) noexcept override {
-    delete texts_[data];
-    texts_.erase(data);
-    return S_OK;
-  }
-
- private:
-  std::filesystem::path root_;
-  std::map<LPCVOID, std::filesystem::path> folders_;
-  std::map<LPCVOID, std::string*> texts_;
-};
-
-
 ComPtr<ID3D11ComputeShader> Compile(ID3D11Device* device, const std::filesystem::path& path, const char* entry,
                                     std::vector<D3D_SHADER_MACRO> macros) {
   macros.push_back({nullptr, nullptr});
@@ -167,13 +138,6 @@ ComPtr<ID3D11ComputeShader> Compile(ID3D11Device* device, const std::filesystem:
     return nullptr;
   }
   return shader;
-}
-
-// Exits the test when a resource cannot be made (nothing after it could run).
-void Must(HRESULT result, const char* what) {
-  if (SUCCEEDED(result)) return;
-  std::printf("FAIL: %s (0x%08lX)\n", what, static_cast<unsigned long>(result));
-  std::exit(1);
 }
 
 // The compute stage for one dispatch: `views` by slot (t0..t10), `uavs` by slot; everything unbound after, so no
@@ -412,7 +376,13 @@ std::pair<UINT, double> MirrorDouble(const SceneConstants& constants, UINT x, UI
 // R-088 R3: ssr_resolve.cs from `root` and from `base_root` on the same random 4K inputs, byte for byte.
 void ResolveProof(ID3D11Device* device, ID3D11DeviceContext* context, const std::filesystem::path& root,
                   const std::filesystem::path& base_root) {
-  std::printf("resolve (R-088 R3) vs the base tree\n");
+  std::printf("resolve (R-088 R3) vs the base tree\n   tree %s\n   base %s\n", root.string().c_str(),
+              base_root.string().c_str());
+  const auto source = [](const std::filesystem::path& tree) {
+    std::ifstream file(tree / "src\\games\\twattila\\ssr_resolve.cs_5_0.hlsl", std::ios::binary);
+    return std::string(std::istreambuf_iterator<char>(file), {});
+  };
+  Check(source(root) != source(base_root), "R3: the base's ssr_resolve.cs source differs from the tree's (a real base)");
   const auto shader = Compile(device, root / "src\\games\\twattila\\ssr_resolve.cs_5_0.hlsl", "main", {});
   const auto base_shader = Compile(device, base_root / "src\\games\\twattila\\ssr_resolve.cs_5_0.hlsl", "main", {});
   if (shader == nullptr || base_shader == nullptr) {

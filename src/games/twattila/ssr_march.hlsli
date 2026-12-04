@@ -83,9 +83,10 @@ float SsrTrace(float3 origin, float3 direction, float3 direction_world, uint max
   hit = origin + direction * after;
   return FFX_SSSR_ValidateHit(
       hit, origin.xy, direction_world, screen_size,
-      SSR_HIT_THICKNESS(length(FFX_SSSR_ScreenSpaceToViewSpace(hit) - camera),
-                        abs(length(FFX_SSSR_ScreenSpaceToViewSpace(hit) - camera)
-                            - length(FFX_SSSR_ScreenSpaceToViewSpace(origin + direction * max(along - texel, 0.f)) - camera))));
+      SSR_HIT_THICKNESS(
+          length(FFX_SSSR_ScreenSpaceToViewSpace(hit) - camera),
+          abs(length(FFX_SSSR_ScreenSpaceToViewSpace(hit) - camera)
+              - length(FFX_SSSR_ScreenSpaceToViewSpace(origin + direction * max(along - texel, 0.f)) - camera))));
 }
 
 #endif  // SRC_GAMES_TWATTILA_SSR_MARCH_HLSLI_

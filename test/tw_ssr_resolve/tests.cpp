@@ -45,14 +45,16 @@
 #include <filesystem>
 #include <fstream>
 #include <iterator>
-#include <map>
 #include <numbers>
 #include <string>
 #include <vector>
 
 #include "../tw_device.hpp"
+#include "../tw_ssr_shared.hpp"
 
 using Microsoft::WRL::ComPtr;
+using tw_ssr_test::Must;
+using tw_ssr_test::RelativeInclude;
 
 namespace {
 
@@ -87,44 +89,6 @@ void Check(bool condition, const std::string& what) {
   std::printf("   %s: %s\n", condition ? "ok" : "FAIL", what.c_str());
   failures += condition ? 0 : 1;
 }
-
-// Exits the test when a resource cannot be made (nothing after it could run).
-void Must(HRESULT result, const char* what) {
-  if (SUCCEEDED(result)) return;
-  std::printf("FAIL: %s (0x%08lX)\n", what, static_cast<unsigned long>(result));
-  std::exit(1);
-}
-
-// Includes relative to the file that includes them (D3D_COMPILE_STANDARD_FILE_INCLUDE takes nested ones from the first
-// file's folder: ffx_dnsr's own includes), as tw_sssr_hits does.
-class RelativeInclude final : public ID3DInclude {
- public:
-  explicit RelativeInclude(std::filesystem::path root) : root_(std::move(root)) {}
-
-  HRESULT __stdcall Open(D3D_INCLUDE_TYPE, LPCSTR name, LPCVOID parent, LPCVOID* data, UINT* bytes) noexcept override {
-    const auto folder = folders_.find(parent);
-    const std::filesystem::path path = ((folder != folders_.end()) ? folder->second : root_) / name;
-    std::ifstream file(path, std::ios::binary);
-    if (!file) return E_FAIL;
-    auto* text = new std::string(std::istreambuf_iterator<char>(file), {});
-    folders_[text->data()] = path.parent_path();
-    *data = text->data();
-    *bytes = static_cast<UINT>(text->size());
-    texts_[text->data()] = text;
-    return S_OK;
-  }
-
-  HRESULT __stdcall Close(LPCVOID data) noexcept override {
-    delete texts_[data];
-    texts_.erase(data);
-    return S_OK;
-  }
-
- private:
-  std::filesystem::path root_;
-  std::map<LPCVOID, std::filesystem::path> folders_;
-  std::map<LPCVOID, std::string*> texts_;
-};
 
 ComPtr<ID3D11ComputeShader> Compile(ID3D11Device* device, const std::filesystem::path& path, const char* entry,
                                     const D3D_SHADER_MACRO* macros = nullptr) {
@@ -317,7 +281,7 @@ struct DnsrConstants {
   float identity;
 };
 
-constexpr float STABILITY = 0.7f;  // AMD's sample's temporal stability (history clip weight)
+constexpr float STABILITY = 0.7f;  // [OFFICIAL: SDK v1.1.4 samples/sssr/sssrrendermodule.h:77] history clip weight
 
 struct Arm {
   const char* name;
