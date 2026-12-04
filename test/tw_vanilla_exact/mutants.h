@@ -29,8 +29,9 @@ inline std::vector<std::pair<size_t, size_t>> Instructions(const std::vector<uin
   return list;
 }
 
-// The game's bytes with every write to an output or a UAV reading other components (whichever branch runs), in its
-// first register source that allows it: a swizzle of two components or more has slot x swapped with the first slot
+// The game's bytes with every write to an output or a UAV reading other components (whichever branch runs), in each
+// of its register sources that allows it (one alone can be a no-op: a grey colour's x <-> y, a condition true in both
+// components; Expeditions' godrays01, Ryse's taa00 at 4K): a swizzle of two components or more has slot x swapped with the first slot
 // holding another component (r0.xyzx -> r0.yxzx, r0.xxxw -> r0.wxxx); one component selected or replicated (r0.x,
 // r0.xxxx) becomes the next component of the same register that the instruction reads, for a temp one written
 // before it outside any branch, loop or subroutine, for a constant buffer any (mul o0.xyz, r0.xxxx, r0.yyyy ->
@@ -91,7 +92,6 @@ inline std::vector<uint8_t> SwapOutputSwizzle(const std::vector<uint8_t>& code) 
       }
       program.tokens[source.at] = (program.tokens[source.at] & ~(0xFFu << 4)) | (select << 4);
       changed = true;
-      break;
     }
   }
   return changed ? twattila::dxbc::Write(code, program) : std::vector<uint8_t>{};
