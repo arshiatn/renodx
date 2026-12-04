@@ -15,11 +15,15 @@
 // Quarter x the three wave brackets. In the controls' group also C2 (roughness 0.09 (1 - gloss)), C3 (water's plane
 // normal for AMD's reprojection) and C's mutants: C-m1 (disocclusion threshold 0: never resets), C-m2 (no history
 // clip), C-m3 (at most 1 sample). Arm C's history choices (hit / surface / rejected surface) per frame are counted.
-// Controls: A/A (B and C twice, bit-equal), D (B with the history's weight 1: the rider's trailing must rise over
-// B's), E (no motion, no noise, no jitter: A equal to the exact frame, B within 1e-3), noise / fill / denoiser / cut
-// reset / arm C reached, C-m1's ship trailing and C-m2's rider trailing above C's, C-m3's flicker above C's (the
-// design's bar, C-m3 within 1e-3 of A, does not hold: AMD's temporal pass still blends 1 / (n + 1) of the 8 x 8
-// average in and clips at 1 sample, so C-m3 is no arm A; its still RMSE against A's is printed).
+// Controls: A/A (B twice, C three times, bit-equal), D (B with the history's weight 1: the rider's trailing must rise
+// over B's), E (no motion, no noise, no jitter: A equal to the exact frame, B within 1e-3), noise / fill / denoiser /
+// cut reset / arm C reached, C-m1's ship trailing and C-m2's rider trailing above C's, and the identity C-id
+// (pre-registered 12-04, d9's as_1204 r3 note): AMD's passes a pass-through by callbacks only (sample count 1,
+// average = the pixel's own radiance, history clip 1e6); its last frame equals A's to the bit (rgb) wherever A's rgb
+// sum >= 1e-4 (AMD's RADIANCE_THRESHOLD writes 0 below it). C-m3's flicker above C's: a post-hoc mutant check,
+// replacing "C-m3 within 1e-3 of A" after the 12-04 WARP smoke (at 1 sample AMD's temporal pass still blends
+// 1 / (n + 1) of the 8 x 8 average in and clips, and that average carries 30 % of the reprojected history,
+// reproject.h:678, so C-m3 is neither arm A nor history-free; its still RMSE against A's is printed).
 // Numbers per case (g3_numbers.tsv; per frame g3_frames.tsv, beside the exe): water RMSE on the still frames
 // (16-31), flicker (the change from the last frame, 16-31), RMSE during the pan (33-51), the rider's trailing (the
 // pixels it left 1-16 frames ago, 16-31), fill RMSE at untraced pixels (16-31), the ship's pixels and those it left
@@ -29,6 +33,7 @@
 #include <windows.h>
 #include <d3d11.h>
 #include <d3dcompiler.h>
+#include <DirectXPackedVector.h>
 #include <wrl/client.h>
 #include <algorithm>
 #include <array>
@@ -309,7 +314,7 @@ struct DnsrConstants {
   float gloss;
   float frame;
   float first;
-  float padding;
+  float identity;
 };
 
 constexpr float STABILITY = 0.7f;  // AMD's sample's temporal stability (history clip weight)
@@ -326,6 +331,7 @@ struct Arm {
   float plane_normal = 0.f;
   float max_samples = 1e9f;
   int mutant = 0;  // ssr_dnsr_reproject.cs DNSR_MUTANT
+  float identity = 0.f;  // 1: control C-id (AMD's passes a pass-through by callbacks)
 };
 
 constexpr Arm ARM_A = {"A", 0.f, HISTORY_WEIGHT, false, 0.f};
@@ -341,6 +347,7 @@ constexpr Arm ARM_C3 = {"C3", 0.f, HISTORY_WEIGHT, false, 0.f, true, STABILITY, 
 constexpr Arm ARM_CM1 = {"Cm1", 0.f, HISTORY_WEIGHT, false, 0.f, true, STABILITY, 0.f, 0.f, 1e9f, 1};
 constexpr Arm ARM_CM2 = {"Cm2", 0.f, HISTORY_WEIGHT, false, 0.f, true, 1e6f};
 constexpr Arm ARM_CM3 = {"Cm3", 0.f, HISTORY_WEIGHT, false, 0.f, true, STABILITY, 0.f, 0.f, 1.f};
+constexpr Arm ARM_CID = {"Cid", 0.f, HISTORY_WEIGHT, false, 0.f, true, 1e6f, 0.f, 0.f, 1e9f, 0, 1.f};
 constexpr std::array<const char*, 3> RAY_NAMES = {"Every", "Half", "Quarter"};
 
 struct Case {
@@ -488,7 +495,8 @@ std::vector<uint64_t> RunCase(Gpu* gpu, const Case& c, int frames, std::vector<u
                             .max_samples = c.arm.max_samples,
                             .gloss = still ? 1.f : GLOSS,
                             .frame = f_float,
-                            .first = (f == 0) ? 1.f : 0.f};
+                            .first = (f == 0) ? 1.f : 0.f,
+                            .identity = c.arm.identity};
       PutMatrix(dnsr.matrices.data(), 0, Inverse(projection));
       PutMatrix(dnsr.matrices.data(), 4, Inverse(view_matrix));
       PutMatrix(dnsr.matrices.data(), 8, previous_view_projection);
@@ -706,7 +714,9 @@ int main(int argc, char** argv) {
         if (last < first) continue;
         std::array<double, 3> kinds = {};
         for (int f = first; f <= last; ++f) {
-          for (int k = 0; k < 3; ++k) kinds[k] += static_cast<double>(sums[(FRAMES * QUANTITIES) + (f * 3) + k]);
+          for (int k = 0; k < 3; ++k) {
+            kinds[k] += static_cast<double>(sums[(FRAMES * QUANTITIES) + (f * 3) + k]);
+          }
         }
         const double total = std::max(kinds[0] + kinds[1] + kinds[2], 1.);
         std::printf(" history %d-%d hit %.3f surface %.3f rejected %.3f", first, last, kinds[0] / total,
@@ -714,7 +724,9 @@ int main(int argc, char** argv) {
       }
       for (int f = 0; f < frames; ++f) {
         choices << name << '\t' << f;
-        for (int k = 0; k < 3; ++k) choices << '\t' << sums[(FRAMES * QUANTITIES) + (f * 3) + k];
+        for (int k = 0; k < 3; ++k) {
+          choices << '\t' << sums[(FRAMES * QUANTITIES) + (f * 3) + k];
+        }
         choices << '\n';
       }
     }
@@ -752,7 +764,9 @@ int main(int argc, char** argv) {
       report(a_case, a, nullptr);
       if (rays == 0) {
         bool untraced = false;
-        for (int f = 0; f < frames; ++f) untraced = untraced || a[(f * QUANTITIES) + 5] != 0;
+        for (int f = 0; f < frames; ++f) {
+          untraced = untraced || a[(f * QUANTITIES) + 5] != 0;
+        }
         Check(!untraced, Name(a_case) + ": Every Pixel leaves no pixel untraced");
       } else {
         Check(a[(16 * QUANTITIES) + 5] > 0 && Rms(a, 16, still_last, 5, 6) > 0.,
@@ -793,7 +807,45 @@ int main(int argc, char** argv) {
     const auto again = RunCase(&gpu, reference, frames, &last);
     Check(again == reference_b && last == reference_last, "A/A: B twice bit-equal (every number, the last frame)");
     const Case c = {reference.scale, reference.rays, reference.wave_degrees, ARM_C};
-    Check(RunCase(&gpu, c, frames, nullptr) == reference_c, "A/A: C twice bit-equal (every number)");
+    for (const char* run : {"2", "3"}) {
+      Check(RunCase(&gpu, c, frames, nullptr) == reference_c,
+            std::string("A/A: C run ") + run + " of 3 bit-equal to the first (every number)");
+    }
+  }
+  {
+    // C-id (pre-registered 12-04): AMD's passes a pass-through by callbacks only; its last frame must equal arm A's
+    // to the bit (rgb) wherever A's rgb sum >= 1e-4 (AMD's RADIANCE_THRESHOLD early-out writes 0 below it).
+    std::vector<uint16_t> a_last;
+    std::vector<uint16_t> id_last;
+    RunCase(&gpu, {reference.scale, reference.rays, reference.wave_degrees, ARM_A}, frames, &a_last);
+    const Case id = {reference.scale, reference.rays, reference.wave_degrees, ARM_CID};
+    report(id, RunCase(&gpu, id, frames, &id_last), &reference_a);
+    const auto value = [](uint16_t half) { return DirectX::PackedVector::XMConvertHalfToFloat(half); };
+    size_t compared = 0;
+    size_t below = 0;
+    size_t apart = 0;
+    float largest = 0.f;
+    const auto width = static_cast<size_t>(WIDTH * reference.scale);
+    const auto height = static_cast<size_t>(HEIGHT * reference.scale);
+    for (size_t y = 0; y < height; ++y) {
+      for (size_t x = 0; x < width; ++x) {
+        const size_t at = ((y * WIDTH) + x) * 4;
+        if (value(a_last[at]) + value(a_last[at + 1]) + value(a_last[at + 2]) < 1e-4f) {
+          ++below;
+          continue;
+        }
+        ++compared;
+        if (!std::equal(a_last.begin() + at, a_last.begin() + at + 3, id_last.begin() + at)) {
+          ++apart;
+          for (size_t k = 0; k < 3; ++k) {
+            largest = std::max(largest, std::abs(value(a_last[at + k]) - value(id_last[at + k])));
+          }
+        }
+      }
+    }
+    std::printf("   C-id: %zu pixels compared, %zu below AMD's threshold, %zu apart (largest %.6g)\n", compared, below,
+                apart, largest);
+    Check(compared > 0 && apart == 0, "IDENTITY C-id: the last frame equals arm A's to the bit (rgb sum >= 1e-4)");
   }
   // Arm C's options and mutants (C-m1 needs the ship: full runs only).
   const std::vector<Arm> c_arms = smoke ? std::vector<Arm>{ARM_CM2, ARM_CM3}
@@ -814,7 +866,7 @@ int main(int argc, char** argv) {
       std::printf("   C-m3 still RMSE %.5f, A's %.5f, C's %.5f\n", still, a_still,
                   Rms(reference_c, 16, still_last, 0, 1));
       Check(Rms(sums, 16, still_last, 0, 2) > Rms(reference_c, 16, still_last, 0, 2),
-            "MUTANT C-m3 (1 sample): the flicker above C's");
+            "MUTANT C-m3 (1 sample): the flicker above C's (post-hoc, replaced after the 12-04 WARP smoke)");
     }
   }
   {

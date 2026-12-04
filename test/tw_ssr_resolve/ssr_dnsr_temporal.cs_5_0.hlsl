@@ -33,8 +33,10 @@ float FFX_DNSR_Reflections_LoadVariance(int2 pixel)
   return t_variance.Load(int3(Clamped(pixel), 0));
 }
 
+// C-id: 1 (the history's weight 0).
 float FFX_DNSR_Reflections_LoadNumSamples(int2 pixel)
 {
+  if (g_identity != 0.f) return 1.f;
   return t_samples.Load(int3(Clamped(pixel), 0));
 }
 
@@ -44,6 +46,8 @@ float3 FFX_DNSR_Reflections_SampleAverageRadiance(float2 uv8)
 {
   const uint2 size = RenderSize();
   const uint2 rounded = ((size & ~7u) == size) ? size : size + 8u;
+  // C-id: the pixel's own radiance (the average's lerp an identity).
+  if (g_identity != 0.f) return FFX_DNSR_Reflections_LoadRadiance(int2(uv8 * float2(rounded)));
   return t_average.SampleLevel(s_linear, uv8 * float2(rounded) * g_texture_inverse_size, 0).rgb;
 }
 

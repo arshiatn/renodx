@@ -52,7 +52,7 @@ cbuffer dnsr : register(b0)
   float g_gloss;
   float g_frame;
   float g_first;                   // 1: no history (the first frame)
-  float g_padding;
+  float g_identity;                // 1: control C-id (sample count 1, average = the pixel's own radiance)
 }
 
 float2 InverseRenderSize()

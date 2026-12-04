@@ -20,12 +20,13 @@
 // OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 // THE SOFTWARE.
 
-// Modified for RenoDX (Total War: Attila, 2026-12-04, R-690 S5): a test-only hook, FFX_DNSR_REFLECTIONS_LOG_HISTORY(kind),
-// in the float (not FFX_HALF) path's history choice (0 hit, 1 surface, 2 disoccluded); empty unless defined first.
+// Modified for RenoDX (Total War: Attila, 2026-12-04, R-690 S5): a test-only hook,
+// FFX_DNSR_REFLECTIONS_LOG_HISTORY(kind), in the float (not FFX_HALF) path's history choice (0 hit, 1 surface,
+// 2 disoccluded); empty unless defined first.
 // Modified for RenoDX (2026-12-04, R-690 S5 A/A): a barrier before the 8x8 downsample's first groupshared store, in
 // both paths. Without it a 32-wide wave (NVIDIA, AMD wave32) could overwrite tile rows 4-7 while the group's other
 // wave still read them in EstimateLocalNeighborhoodInGroup (radius 4): non-deterministic output on the RTX 5090. One
-// 64-wide wave per group (AMD wave64) runs in lockstep and never races.
+// 64-wide wave per group (AMD wave64) did not race in practice; HLSL needs the barrier for any wave size.
 
 #ifndef FFX_DNSR_REFLECTIONS_REPROJECT
 #define FFX_DNSR_REFLECTIONS_REPROJECT
