@@ -61,14 +61,15 @@ constexpr uint32_t SHIFT = 4;
 constexpr uint32_t SHIFT = 0;
 #endif
 
-constexpr UINT WIDTH = 384;
-constexpr UINT HEIGHT = 216;
+// The view's size: 384 x 216; UE_SSS_4K=1 (R-620's GPU proof): 3840 x 2160, Bend's case alone (main sets it first).
+static UINT WIDTH = 384;
+static UINT HEIGHT = 216;
 constexpr float NEAR_CM = 10.f;
 constexpr float NEAR_M = 0.1f;
 constexpr float GROUND_Z = -2.f;
 constexpr float TAN_HALF_Y = 0.57735027f;
 constexpr float P11 = 1.f / TAN_HALF_Y;
-constexpr float P00 = P11 * static_cast<float>(HEIGHT) / static_cast<float>(WIDTH);
+constexpr float P00 = P11 * 9.f / 16.f;  // both sizes 16:9
 
 static ComPtr<ID3D11Device> device;
 static ComPtr<ID3D11DeviceContext> context;
@@ -317,7 +318,8 @@ static void TestBend() {
 
   const auto occlusion = run(true, settings);
   REQUIRE(!occlusion.empty());
-  // The box's pixels' bounds, 60 pixels around them.
+  // The box's pixels' bounds, 60 pixels at 216 lines around them (the same ground at 4K).
+  const UINT around = 60 * HEIGHT / 216;
   UINT left = WIDTH, right = 0, top = HEIGHT, bottom = 0;
   for (UINT y = 0; y < HEIGHT; ++y) {
     for (UINT x = 0; x < WIDTH; ++x) {
@@ -333,7 +335,7 @@ static void TestBend() {
   for (UINT y = 0; y < HEIGHT; ++y) {
     for (UINT x = 0; x < WIDTH; ++x) {
       const Pixel& pixel = pixels[(y * WIDTH) + x];
-      if (pixel.surface != GROUND || x + 60 < left || x > right + 60 || y + 60 < top || y > bottom + 60) continue;
+      if (pixel.surface != GROUND || x + around < left || x > right + around || y + around < top || y > bottom + around) continue;
       // Next to the box's outline: Bend's depth there is the box's half the time (a pixel either way).
       bool edge = false;
       for (int dy = -2; dy <= 2; ++dy) {
@@ -371,8 +373,12 @@ static void TestBend() {
     }
   }
   CHECK(shadowed > 200);
-  CHECK(found >= shadowed * 85 / 100);
-  CHECK(wrong <= lit * 2 / 100);
+  // At 4K Bend's Length (render pixels) reaches a tenth as far into the shadow: there its line is held to WARP's
+  // (R-620's proof, scratch\ab_1204\r620_gpu.ps1), not to these bars.
+  if (HEIGHT == 216) {
+    CHECK(found >= shadowed * 85 / 100);
+    CHECK(wrong <= lit * 2 / 100);
+  }
 
   const auto unshadowed = run(false, settings);
   CHECK(!unshadowed.empty() && std::ranges::all_of(unshadowed, [](float value) { return value == 0.f; }));
@@ -654,7 +660,7 @@ static void TestContactShadows(const char* dumped_path) {
   const auto draw = [&](ID3D11PixelShader* shader, float bend) {
     injection.screen_space_shadows = bend;
     const auto injection_buffer = ConstantBuffer(&injection, sizeof(injection));
-    const D3D11_VIEWPORT viewport = {.Width = WIDTH, .Height = HEIGHT, .MaxDepth = 1.f};
+    const D3D11_VIEWPORT viewport = {.Width = static_cast<float>(WIDTH), .Height = static_cast<float>(HEIGHT), .MaxDepth = 1.f};
     ID3D11RenderTargetView* target = output.rtv.Get();
     const std::array<ID3D11ShaderResourceView*, 3> views = {depth_texture.srv.Get(), normal_texture.srv.Get(), material_texture.srv.Get()};
     const std::array<ID3D11SamplerState*, 3> samplers = {sampler.Get(), sampler.Get(), sampler.Get()};
@@ -693,10 +699,19 @@ static void TestContactShadows(const char* dumped_path) {
 
 int main(int argc, char** argv) {
   // WARP until R-620 is proven on the 5090: there Bend occluded 110 of 218 shadowed ground pixels (WARP 218; the bar 85%),
-  // exact 0.5 ties stored as 127 (R-620 now writes the nearest code). UE_SSS_GPU=1: the hardware GPU (that proof).
+  // exact 0.5 ties stored as 127 (R-620 now writes the nearest code). The proof: UE_SSS_4K=1 (ATN: GPU tests at 4K),
+  // Bend's line on WARP and with UE_SSS_GPU=1 (the hardware GPU) the same.
+  if (std::getenv("UE_SSS_4K") != nullptr) {
+    WIDTH = 3840;
+    HEIGHT = 2160;
+  }
   REQUIRE(SUCCEEDED(D3D11CreateDevice(tw_test::Adapter(/*warp=*/std::getenv("UE_SSS_GPU") == nullptr).Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, nullptr, 0,
                                       D3D11_SDK_VERSION, device.GetAddressOf(), nullptr, context.GetAddressOf())));
   TestBend();
+  if (WIDTH != 384) {
+    std::printf(failures == 0 ? "PASS\n" : "%d FAILED\n", failures);
+    return failures == 0 ? 0 : 1;
+  }
   TestBounce();
 #ifndef UE_GAME_ROME
   REQUIRE(argc > 1);

@@ -67,8 +67,9 @@
 // rows off, Coloured Shadows and Softer too), sss_bend at 100% to 33% render scale (O-SS5's A' against C, gate G1),
 // torches near and far, the CPU time of a later light draw, and a battle's light draws with today's sss_lights and
 // f6408aa1's. --time-only: that alone.
-// --block-skip: case 14 alone on WARP. --block-skip-gpu: case 14 on the hardware GPU and its times (50ba8be34's Bend
-// passes against this tree's) at 3840 x 2160; --block-skip-time-warp: those rows' code on WARP at 480 x 270 (a smoke run).
+// --block-skip: case 14 alone on WARP. --block-skip-gpu: the block skip's times on the hardware GPU at 3840 x 2160 (this
+// tree's Bend passes with both skips compiled out, R-620's round in, against them as shipped; case 14's 480 x 270 frames
+// stay on WARP: GPU tests run at 4K); --block-skip-time-warp: those rows' code on WARP at 480 x 270 (a smoke run).
 #include <windows.h>
 #include <d3d11.h>
 #include <d3dcompiler.h>
@@ -4002,10 +4003,11 @@ static void TestScreenSteps(const std::string& before_folder) {
   sss::internal::runtime.objects = {};
 }
 
-// --block-skip-gpu's times: 50ba8be34's Bend passes against this tree's on the hardware GPU at 3840 x 2160 (or `width` x
+// --block-skip-gpu's times: this tree's Bend passes without the skips (run.ps1's ref_: BEND_SSS_TEST_NO_SKIP, R-620's
+// round in, so the rows time the skips alone) against them as shipped on the hardware GPU at 3840 x 2160 (or `width` x
 // `height`; WARP: --block-skip-time-warp, a smoke run whose times mean nothing), each the median of 30 frames of the
-// module (the light mode's: its frame's first light draw, the pick and the march), in turns 50ba8be34's, this tree's,
-// 50ba8be34's, this tree's: each row their means, the difference and the noise (A/A: 50ba8be34's two, B/B: this tree's),
+// module (the light mode's: its frame's first light draw, the pick and the march), in turns without, with, without,
+// with: each row their means, the difference and the noise (A/A: the two without, B/B: the two with),
 // SLOWER where this tree's is slower by more than both. Rows: plain (Banners 0), the shipped default (sss_bend_extended:
 // Light Through Banners 0.35 + Coloured Shadows, the banners' depth this frame), extended_find (Softer), Banners 0.35
 // alone (the sun on the light mode's pass: sss_bend_extended without Find), the light mode with 8 and 32 torches
@@ -4015,11 +4017,11 @@ static void TestScreenSteps(const std::string& before_folder) {
 // and sss01 (groupshared 15,872 -> 17,856 bytes: 6 -> 5 groups an SM on an RTX 5090) at its default 120 samples, 240,
 // 480 and 3840 (its rows 0, 1, 2 and 5: 24, 54, 114 and 954 quads), the box scene.
 static void TimeBlockSkip(const std::string& before_folder, D3D_DRIVER_TYPE driver, UINT width, UINT height) {
-  std::printf("--block-skip-gpu: 50ba8be34's Bend passes against this tree's at %u x %u\n", width, height);
+  std::printf("--block-skip-gpu: this tree's Bend passes without the skips against them as shipped at %u x %u\n", width, height);
   MakeDevice(driver == D3D_DRIVER_TYPE_WARP);
   const auto folder = std::filesystem::path(before_folder).parent_path() / "e2_cso";
   const BendPasses fresh = LoadBendPasses(folder, "new_");
-  const BendPasses old = LoadBendPasses(folder, "old_");
+  const BendPasses old = LoadBendPasses(folder, "ref_");
   const std::vector<LightInstance> torches = SkipTorches();
   const auto buffer = MakeBuffer(static_cast<UINT>(torches.size() * sizeof(LightInstance)), D3D11_BIND_VERTEX_BUFFER, torches.data());
   const lights::Instances drawn = {.buffer = buffer.Get(), .first = 0, .count = static_cast<UINT>(torches.size()), .stride = sizeof(LightInstance),
@@ -4035,7 +4037,7 @@ static void TimeBlockSkip(const std::string& before_folder, D3D_DRIVER_TYPE driv
     const double after = (milliseconds[1] + milliseconds[3]) / 2.0;
     const double noise_before = std::abs(milliseconds[2] - milliseconds[0]);
     const double noise_after = std::abs(milliseconds[3] - milliseconds[1]);
-    std::printf("   %-78s 50ba8be34 %.3f ms, this tree %.3f ms (%+.3f; A/A %.3f, B/B %.3f)%s\n", name.c_str(), before, after, after - before, noise_before,
+    std::printf("   %-78s no skips %.3f ms, skips %.3f ms (%+.3f; A/A %.3f, B/B %.3f)%s\n", name.c_str(), before, after, after - before, noise_before,
                 noise_after, (after - before > std::max(noise_before, noise_after)) ? " SLOWER" : "");
   };
   struct Row {
@@ -4100,7 +4102,7 @@ static void TimeBlockSkip(const std::string& before_folder, D3D_DRIVER_TYPE driv
   ComPtr<ID3D11UnorderedAccessView> output_uav;
   REQUIRE(SUCCEEDED(device->CreateUnorderedAccessView(output.texture.Get(), nullptr, output_uav.GetAddressOf())));
   for (const std::string pass : {"s2_sss00", "s2_sss01"}) {
-    const auto before = LoadCso((folder / ("old_" + pass + ".cso")).string());
+    const auto before = LoadCso((folder / ("ref_" + pass + ".cso")).string());
     const auto after = LoadCso((folder / ("new_" + pass + ".cso")).string());
     for (const float samples_row : {0.f, 1.f, 2.f, 5.f}) {
       const auto settings = ShogunInjection({{offsetof(shogun2::ShaderInjectData, sss_samples), samples_row}});
@@ -4134,8 +4136,6 @@ int main(int argc, char** argv) {
   return file.good() ? 0 : 1;
 #else
   if (mode == "--block-skip-gpu") {
-    TestBlockSkip(argv[1], D3D_DRIVER_TYPE_HARDWARE);
-    TestBlockSkipShogun2(argv[1], D3D_DRIVER_TYPE_HARDWARE);
     TimeBlockSkip(argv[1], D3D_DRIVER_TYPE_HARDWARE, 3840, 2160);
     std::printf(failures == 0 ? "PASS\n" : "%d FAILED\n", failures);
     return failures == 0 ? 0 : 1;

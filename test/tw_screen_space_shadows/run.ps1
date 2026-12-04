@@ -2,8 +2,8 @@
 # renodx-twattila.addon32 first). First the shader bytes: the plain passes and Shogun 2's own Bend passes compiled from
 # this tree and from fc24dbce (the last commit before round v42's phase D) with the build's flags must be the same, but
 # sss_setup (its dispatch list moved into sss_dispatch.hlsli), whose output case 1 compares on WARP with fc24dbce's.
-# Run as x86 and amd64; -Time also times the rows on the hardware GPU at 4K. -BlockSkipGpu: case 14 (the block skip) on
-# the hardware GPU alone (50ba8be34's Bend passes against this tree's) and their times at 4K; it needs the gate id
+# Run as x86 and amd64; -Time times the rows on the hardware GPU at 4K instead of the WARP cases (--time-only). -BlockSkipGpu: the block skip's times alone
+# on the hardware GPU at 4K (this tree's Bend passes without the skips against them as shipped); it needs the gate id
 # (-Gate). Both run under an exclusive ticket of tools/tw's GPU lock (the gate id, if any, in its note; the WARP cases
 # alone take none).
 param([ValidateSet('x86', 'amd64')][string]$Architecture = 'x86', [switch]$Time, [switch]$BlockSkipGpu, [string]$Gate = '')
@@ -96,6 +96,8 @@ $builds = @(
   @{ Prefix = 'new_'; Root = $repairRoot; Names = $bend.Keys; Defines = @() },
   @{ Prefix = 'noskip_'; Root = $repairRoot; Names = $bend.Keys; Defines = $noSkip },
   @{ Prefix = 'unround_'; Root = $repairRoot; Names = @('sss_bend_extended_auto', 'sss_bend_extended_auto_find'); Defines = $unrounded },
+  # --block-skip-gpu's reference: both skips out, R-620's round in (the skips' times alone).
+  @{ Prefix = 'ref_'; Root = $repairRoot; Names = $bend.Keys; Defines = @('/D', 'BEND_SSS_TEST_NO_SKIP') },
   @{ Prefix = 'wnew_'; Root = $repairRoot; Names = $skipping; Defines = $writes + $everyRay },
   @{ Prefix = 'wk_'; Root = $repairRoot; Names = $skipping; Defines = $writes },
   @{ Prefix = 'wref_'; Root = $repairRoot; Names = $skipping; Defines = $writes + $noSkip },
@@ -227,7 +229,8 @@ foreach ($build in @(@{ Exe = 'screen_space_shadows_row_before.exe'; Extra = @('
 & (Join-Path $testBuild 'screen_space_shadows_row_before.exe') $beforeShaders --resolution-dump
 if ($LASTEXITCODE -ne 0) { throw "50ba8be34's Full outputs (case 15) not written" }
 $arguments = @($beforeShaders)
-if ($Time) { $arguments += '--time' }
+# The timing alone under the GPU lock (the WARP cases: a run without -Time).
+if ($Time) { $arguments += '--time-only' }
 if ($BlockSkipGpu) { $arguments += '--block-skip-gpu' }
 $lockModule = Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\lab\GpuLock.psm1'
 $record = $null
