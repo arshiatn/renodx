@@ -20,6 +20,7 @@
 #include <shared_mutex>
 #include <span>
 #include <type_traits>
+#include <xmmintrin.h>
 
 #include "loader_api.h"
 #include "plugin_block.h"
@@ -2756,11 +2757,23 @@ enum ContactReason : uint8_t {
   CONTACT_REASON_TABLE,        // the game table a walk reads is not built: off until the game ends
   CONTACT_REASON_OTHER_WORLD,  // an object of another environment than the manager's
   CONTACT_REASON_CORES,        // fewer usable cores than RESERVED_CORES + MIN_HELPERS
+  CONTACT_REASON_FP_STATE,     // another mod's checked windows, and a floating-point state they were not checked in
   CONTACT_REASON_COUNT
 };
 inline constexpr std::array<const char*, CONTACT_REASON_COUNT> CONTACT_REASON_WORDS = {
     "too few task threads", "ships", "list pool", "id set", "queue lock", "unknown class", "nested",
-    "game table not loaded", "environment differs", "too few cores"};
+    "game table not loaded", "environment differs", "too few cores", "floating-point state"};
+// The floating-point states another mod's checked windows give the game's integers in: a tick's MXCSR and x87 control
+// word, each under its mask, must be the wanted value.
+// E (d10 3.4 item 4); replaced from x87pin_verdict.md before the merge (S3).
+// MXCSR (Intel SDM Vol. 1, 10.2.3): the six exception masks (bits 7-12) set, denormals-are-zero (bit 6) off; the
+// rounding control, flush-to-zero and the sticky flags are free.
+inline constexpr uint32_t FP_MXCSR_MASK = 0x1fc0;
+inline constexpr uint32_t FP_MXCSR_WANTED = 0x1f80;
+// x87 control word (Intel SDM Vol. 1, 8.1.5): the six exception masks (bits 0-5) set, precision control (bits 8-9)
+// 53-bit, rounding control (bits 10-11) nearest or down.
+inline constexpr uint32_t FP_X87_MASK = 0x0b3f;
+inline constexpr uint32_t FP_X87_WANTED = 0x023f;
 // A region that ends with one of these set leaves its tick to the game's loop.
 inline constexpr uint32_t STOP_OTHER_WORLD = 1u << 0;
 inline constexpr uint32_t STOP_NAVAL = 1u << 1;
@@ -2819,10 +2832,14 @@ struct ContactState {
   std::atomic<uint32_t> original_ticks = 0;    // the ticks a reason or the skip latch left to the game's loop
   std::atomic<uint32_t> cores_key = 0;         // the ContactCores test key, written at init; 0: no key
   bool code_line_logged = false;
+  bool foreign_line_logged = false;            // the line of the first tick with `foreign_windows`; never cleared
   bool other_mod = false;                      // the last code check's only misses were pinned masks
   bool foreign_windows = false;  // the last code check passed with another mod's checked bytes in a window
   bool table_off = false;                      // never cleared
   uint32_t skip_period = NO_PERIOD;            // tick / RESORT_PERIOD of a region that ended with a stop bit
+  // The two control words of the last tick CONTACT_REASON_FP_STATE left to the game's loop, for its line.
+  uint32_t refused_mxcsr = 0;
+  uint32_t refused_x87 = 0;
   // The summary lines' sums over the handled ticks.
   uint32_t handled_ticks = 0;
   uint32_t fence_ticks = 0;
@@ -3319,6 +3336,10 @@ inline constexpr HelperTable HELPER_TABLE;
                      std::min(contact.next_chunk.load(std::memory_order_relaxed), contact.chunk_count),
                      contact.chunk_count);
           break;
+        case CONTACT_REASON_FP_STATE:
+          loader.log("renodx_attila64: contact split: partly (floating-point state: mxcsr 0x%x, x87 0x%x)",
+                     contact.refused_mxcsr, contact.refused_x87);
+          break;
         default:
           loader.log("renodx_attila64: contact split: partly (%s)", CONTACT_REASON_WORDS[reason]);
           break;
@@ -3364,6 +3385,28 @@ inline constexpr HelperTable HELPER_TABLE;
   if (tick / RESORT_PERIOD == contact.skip_period) {
     contact.original_ticks.fetch_add(1, std::memory_order_relaxed);
     return false;
+  }
+  // Ours (d10 3.4 item 4): another mod's checked windows are the game's block only in the floating-point states they
+  // were checked in (FP_MXCSR_MASK, FP_X87_MASK), and the game's closure runs them inside the apply; a tick in any
+  // other state is the game's. Behind the tests above, whose ticks are the game's by their own state: this reads no
+  // game memory.
+  if (contact.foreign_windows) {
+    const uint32_t mxcsr = _mm_getcsr();
+    uint16_t x87_control = 0;
+    __asm__ volatile("fnstcw %0" : "=m"(x87_control));
+    if ((mxcsr & FP_MXCSR_MASK) != FP_MXCSR_WANTED || (x87_control & FP_X87_MASK) != FP_X87_WANTED) {
+      contact.refused_mxcsr = mxcsr;
+      contact.refused_x87 = x87_control;
+      return original(CONTACT_REASON_FP_STATE);
+    }
+    if (!contact.foreign_line_logged) {
+      contact.foreign_line_logged = true;
+      // The status word for this line only: the checked state's sticky flags are read from the log (d10 3.2).
+      uint16_t x87_status = 0;
+      __asm__ volatile("fnstsw %0" : "=m"(x87_status));
+      loader.log("renodx_attila64: contact split: another mod's checked windows in use (mxcsr 0x%x, x87 0x%x, sw 0x%x)",
+                 mxcsr, uint32_t{x87_control}, uint32_t{x87_status});
+    }
   }
   if (contact.busy.exchange(true, std::memory_order_acquire)) return original(CONTACT_REASON_NESTED);
   // Every false from here on frees the row for the next tick.
