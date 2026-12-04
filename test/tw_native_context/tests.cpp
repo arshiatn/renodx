@@ -47,10 +47,11 @@
 //    its own order, ties flipped (>=). Cost (printed): the old pick against now's at 300-8192 lights, 32-128 picked.
 // 7. rt_scene::AmbientReplaced (lock-free: what its writers published) against AmbientReplacedNow (under the lock) after
 //    each of 20000 writes of what it reads: Update with random rows (the rays' AO and Path-Traced Ambient among them) or
-//    the same rows (a new frame), a trace taken (traced_frame set as Trace's taken path sets it, with its publish), a trace
-//    not taken (Trace: nothing written); runs of frames past AMBIENT_REPLACED_FRAMES untraced; the state check's own
-//    comparison logs nothing. CONTROL: traced_frame written without its publish differs, the state check logs it once. Not
-//    Trace's real taken branch: its request needs the helper (the shared block, the fence it signals, its answer event).
+//    the same rows (a new frame), a trace taken (Trace's own taken branch: a stand-in helper thread answers its request
+//    through the shared block and the answer event, the game's own fence value the one waited on), a trace not taken
+//    (Trace stops at its request: nothing written); runs of frames past AMBIENT_REPLACED_FRAMES untraced; the state check's
+//    own comparison logs nothing. Every request the stand-in answered is a trace taken (traced_frame this frame). CONTROL:
+//    traced_frame written without its publish differs, the state check logs it once.
 //    Cost (printed): the lock's read against the lock-free load, uncontended.
 // 8. Ray-Traced Specular Occlusion counts as on only with another ray-traced row (rt_scene.hpp SettingsOf,
 //    rt_core.hpp RaysBesideSpecularOcclusion): alone (and beside a Light Bounce row with the Global Illumination at 0) its
@@ -73,6 +74,7 @@
 #include <limits>
 #include <random>
 #include <string>
+#include <thread>
 #include <vector>
 #include "src/games/twattila/rt_scene.hpp"
 #include "test/tw_particle_history/mock_reshade.hpp"
@@ -1455,17 +1457,54 @@ int main() {
   {
     auto& bridge = twattila::dlaa_bridge::bridge;
     bridge.failed = true;  // Trace stops at its request: not taken
+    // The stand-in helper (dlaa_bridge internal::Request / Answer): each request answered as run (evaluated) with the game's
+    // value as its done value, so not steady (each waited for) and the game's GPU waits only on the value it signalled
+    // itself. `process` an event never set: a helper that never ends.
+    static twattila::dlaa_bridge::Shared shared;
+    ComPtr<ID3D11Device5> device5;
+    CHECK(SUCCEEDED(device.As(&device5)) && SUCCEEDED(device5->CreateFence(0, D3D11_FENCE_FLAG_NONE, IID_PPV_ARGS(bridge.fence.ReleaseAndGetAddressOf()))));
+    bridge.shared = &shared;
+    shared.ready = 1;
+    bridge.request = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+    bridge.done = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    bridge.process = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    bridge.width = 64;
+    bridge.height = 32;
+    bridge.ray_tracing = true;
+    std::atomic<bool> helper_stop = false;
+    std::atomic<size_t> answered = 0;
+    std::thread helper([&] {
+      while (WaitForSingleObject(bridge.request, INFINITE) == WAIT_OBJECT_0 && !helper_stop.load()) {
+        shared.evaluated = 1;
+        shared.done_value = shared.value;
+        ++answered;
+        SetEvent(bridge.done);
+      }
+    });
     std::mt19937 random(1119);
     std::uniform_int_distribution<int> roll(0, 99);
     const auto replaced_now = [&] {
       const std::unique_lock lock(runtime.mutex);
       return core::internal::AmbientReplacedNow();
     };
-    // A trace the helper took: traced_frame as Trace's taken path sets it, with its publish.
+    // A trace the stand-in helper takes (Trace's taken branch; a frame already traced or without a ray row asks nothing).
+    // A trace taken: this frame traced by this call (it was not before); a request answered in a call without one, or one
+    // taken without a request, is a mismatch.
+    size_t taken = 0;
+    size_t mismatches = 0;
     const auto trace_taken = [&] {
+      const bool traced_before = [&] {
+        const std::unique_lock lock(runtime.mutex);
+        return runtime.traced_frame == runtime.frame;
+      }();
+      const size_t answered_before = answered.load();
+      bridge.failed = false;
+      core::Trace(immediate.Get(), nullptr, core::Camera{});
+      bridge.failed = true;
       const std::unique_lock lock(runtime.mutex);
-      runtime.traced_frame = runtime.frame;
-      core::internal::PublishAmbientReplaced();
+      const bool newly = !traced_before && runtime.traced_frame == runtime.frame;
+      taken += newly ? 1 : 0;
+      mismatches += (newly != (answered.load() > answered_before)) ? 1 : 0;
     };
     const auto random_settings = [&] {
       core::Settings settings;
@@ -1516,6 +1555,9 @@ int main() {
       ++compared;
     }
     const auto loop_lines = published_lines();
+    helper_stop.store(true);
+    SetEvent(bridge.request);
+    helper.join();
     // CONTROL: traced_frame written without its publish: the lock-free answer stays the old one, the state check logs it.
     core::Settings ambient = {.ambient_occlusion = true};
     core::Update(ambient);
@@ -1529,10 +1571,12 @@ int main() {
     const bool control_logged = loop_lines == 0 && published_lines() == 1;
     std::printf("7 AmbientReplaced lock-free against AmbientReplacedNow under the lock: %zu writes (Update with random rows and frames, "
                 "traces taken and not), the same each time (%zu replaced, %zu not, %zu past %llu frames untraced), state check lines %zu; "
+                "traces taken %zu, requests the stand-in helper answered %zu, calls where they differ %zu; "
                 "CONTROL traced_frame without its publish differs %d, logged once %d\n",
                 compared, answers[1], answers[0], long_untraced, static_cast<unsigned long long>(core::internal::AMBIENT_REPLACED_FRAMES),
-                static_cast<size_t>(loop_lines), control_before && control_differs, control_logged);
+                static_cast<size_t>(loop_lines), taken, answered.load(), mismatches, control_before && control_differs, control_logged);
     CHECK(answers[0] > 1000 && answers[1] > 1000 && long_untraced > 1000);
+    CHECK(taken > 100 && mismatches == 0 && !bridge.watchdog.failed.load());
     CHECK(control_before && control_differs && control_logged);
     {
       const std::unique_lock lock(runtime.mutex);
@@ -1549,6 +1593,15 @@ int main() {
     time_7("AmbientReplaced, the lock (before)", [&] { replaced_sink = replaced_now(); });
     // Its load as off the state check (on here: AmbientReplaced itself takes the lock).
     time_7("AmbientReplaced, lock-free (now)", [&] { replaced_sink = core::internal::ambient_replaced.load(std::memory_order_acquire); });
+    for (HANDLE* handle : {&bridge.request, &bridge.done, &bridge.process}) {
+      CloseHandle(std::exchange(*handle, nullptr));
+    }
+    bridge.fence.Reset();
+    bridge.shared = nullptr;
+    bridge.width = 0;
+    bridge.height = 0;
+    bridge.value = 0;
+    bridge.ray_tracing = false;
     bridge.failed = false;
   }
 
