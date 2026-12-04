@@ -223,6 +223,25 @@
   (RENODX_TW_MAP_TRACE=95,12)" and "Context hooks: 17 d3d11.dll bodies hooked", both files' `native_hook=on` / `hook=on`,
   `first_drop_seq=-`, no WARNING line in the summary; then once with `,hash` for the content ids (its `hash_ms`).
 
+## Dev, Faster Game CPU Code: ready check and particle reloads (2026-11-18; built only, not stamped, not installed, not run in game)
+
+- Faster: **Faster Game CPU Code** (on by default), Attila and Thrones of Britannia (Rome II has neither site), no new row:
+  - **Ready check** (the stub at page +0x280): it ended with `pop ecx`, a 4-byte reload of a slot whose top byte a
+    1-byte store had just written, a failed store forward (1.17 ms a frame in the stress WPR). It now builds the same
+    ecx in the register (`rol ecx, 8; mov cl, al; ror ecx, 8`), drops the slot with `lea esp, [esp + 4]` and ends with
+    `cmp ecx, ecx` for the flags; 98 bytes. Harness: no children 4.72 -> 2.15 ns a call, 16 ready children 6.72 ->
+    7.09 (the bench decides). Checked in `test/tw_engine_code` part 6 (timing against the old stub) and the full x86
+    suites; review: a 60,000-case emulation, 0 differences.
+  - **Particle reloads** (the particle writer, Attila 0x18960d0, Thrones 0x190b430): it builds two float4s with four
+    4-byte stores each and reloads each with one `movups`, which cannot be forwarded (1.77 ms a frame in the stress
+    WPR). Two 5-byte sites jump to stubs (page 0xB20 / 0xB50) that load the lanes one by one (`movss` + `insertps`):
+    the same 128 bits in xmm0, no flag, no other register, no store. Needs SSE4.1 (without it the game's code runs);
+    foreign bytes leave both sites alone. Checked in `test/tw_engine_code` part 14 (8 M random + 262 k special runs per
+    lane; 400 k whole-function calls on a fake object graph; 200 switches under 4 threads, a parked thread at each
+    byte), parts 13 and 6. The 11-18 stress analysis: -1.46 ms.
+- Debug: the soldier rounding site's stand-down names the Attila CPU Performance Fix's x87 fix when its bytes are there
+  (Attila only, log wording).
+
 ## Dev, Model Detail Distance at any time (2026-11-18; built only, not stamped, not installed, not run in game)
 
 - Faster: at **Model Detail Distance 1x** (the default) the game runs its own LOD code: the add-on's hook cost 0.3-0.9 ms
