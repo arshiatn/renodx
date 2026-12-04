@@ -1356,6 +1356,12 @@ class RtScene12 {
                           std::string(path_ser_ ? ", shader execution reordering" : "") + (sharc_path_pipeline_ ? ", SHaRC" : (sharc_failed_.empty() ? "" : ", no SHaRC: its " + sharc_failed_ + " failed"))
                               + (reuse_balanced_pipelines_[0] ? (reuse_balanced_raytraced_pipelines_[0] ? "" : ", no Balanced ReSTIR Light Raytraced: its reuse builds failed")
                                                               : ", no Balanced ReSTIR Light: its reuse builds failed")
+#if defined(RENODX_REGIR) && defined(RENODX_SHARC)
+                              // pd3c_ Nit 2: the paths then take T2's lights while the SHaRC update takes LocalLights'.
+                              + ((sharc_path_pipeline_ && regir_pipeline_ && !sharc_update_regir_pipeline_)
+                                     ? ", SHaRC update without ReGIR (its first 32 torch lights): its twin failed"
+                                     : "")
+#endif
 #if defined(RENODX_REUSE_COMPATIBLE)
                               + (reuse_compatible_pipeline_ ? "" : ", no Matched ReSTIR Neighbours: its reuse builds failed")
 #endif
@@ -4705,7 +4711,8 @@ class RtScene12 {
         // ReSTIR Light's, with its REUSE_BALANCED reuse builds), so that switch alone changes a player build's paths too.
         // Without a log line: in any other build the usual shaders run;
         // with SHaRC its paths do (the reuse is the tests'), with Torch and Fire Light in the Light Bounce its reuse does
-        // (the paths are the tests').
+        // (the paths are the tests'). _VALIDATE_RESCALE and _VALIDATE_KEEP_CHROMA mean nothing under TORCH_REGIR (the
+        // light now is a fresh T2 draw, not the sample's own: rt_path.hlsli Validate; pd3c_ Nit 6).
         static const uint32_t reuse_tests = [] {
           uint32_t tests = 0;
           for (const auto& [name, bit] : {std::pair{L"RENODX_TW_REUSE_NO_SPATIAL", REUSE_TEST_NO_SPATIAL}, std::pair{L"RENODX_TW_REUSE_NO_VALIDATE", REUSE_TEST_NO_VALIDATE},
@@ -5626,8 +5633,9 @@ class RtScene12 {
   static constexpr UINT RTXDI_OFFSET_COUNT = 1024;   // rt_path.hlsli RTXDI_NEIGHBOUR_OFFSETS
   static constexpr uint32_t LIGHTS_IN_PATHS = 128;  // rt_camera.hlsli (PathConstants::lights_in_bounce)
   static constexpr uint32_t LIGHTS_RATIO_BITS = 256;  // rt_camera.hlsli: a trace's, the addon reads flagged bits (RT_SCENE_LIGHT_BITS)
-  static constexpr uint32_t LIGHTS_REGIR = 512;              // rt_scene.hlsli: a paths request's ReGIR cells built
-  static constexpr uint32_t LIGHTS_TORCH_IRRADIANCE = 1024;  // rt_scene.hlsli: rt_lights' torch light (a trace's: written)
+  static constexpr uint32_t LIGHTS_REGIR = 512;  // rt_camera.hlsli: a paths request's ReGIR cells built
+  // rt_camera.hlsli, a paths request's: rt_lights wrote this frame's torch light (torch_irradiance), read at screen hits
+  static constexpr uint32_t LIGHTS_TORCH_IRRADIANCE = 1024;
   static constexpr UINT LIGHT_KEPT_TEXELS = 5;  // rt_path.hlsli light_kept
   static constexpr UINT CACHE_ENTRIES = 1u << 20;
   // rt_path.hlsli's b3.
