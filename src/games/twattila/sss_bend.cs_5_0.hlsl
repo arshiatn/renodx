@@ -243,12 +243,17 @@ void main(int3 group_id : SV_GroupID, int thread_id : SV_GroupThreadID)
     const uint waves_y = (uint)dispatch.y;
     group_id = int3(local % WAVE_SIZE, (local / WAVE_SIZE) % waves_y, local / (WAVE_SIZE * waves_y));
     light_index = (uint)dispatch.w;
+#ifdef BEND_SSS_TEST_WRITES
+    BendTestPass = 1u;  // test harness only (test/tw_screen_space_shadows case 14)
+#endif
     dp.LightCoordinate = t_sss_light_coordinates[dispatch.w];
     dp.WaveOffset = t_sss_light_dispatches[2 + 2 * low].xy;
     dp.FarFade = 0.f;
     dp.NearLightShare = 0.f;
     dp.FindHit = false;
     dp.FindThin = false;
+    // Its block skip from 128 quads (Length 524 at 100%): an RTX 5090 at 4K was slower with it at 117, faster at 276.
+    dp.BlockSkipQuads = 128;
   }
 #endif
   // Bend's loops take four samples at a time (Hard Shadow Samples are fours, its fade lanes i & 3): the count rounded up

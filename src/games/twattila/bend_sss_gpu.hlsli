@@ -1,11 +1,13 @@
 #ifndef BEND_SSS_GPU_H
 #define BEND_SSS_GPU_H
 
-// Bend Studio's screen-space shadows as shipped in Total War: SHOGUN 2's shaders.pack (bend_sss_gpu.h), with the
-// RenoDX render scale (search "RenoDX"): the game builds the light coordinate and the dispatches for the full-size
+// Bend Studio's screen-space shadows as shipped in Total War: SHOGUN 2's shaders.pack (bend_sss_gpu.h), Modified by
+// RenoDX (search "RenoDX"). The render scale: the game builds the light coordinate and the dispatches for the full-size
 // screen, the DLSS addon draws the depth into its top-left render scale part. The rays stay in full-size pixels (the
 // same shadow length on screen as at full size), read the depth in the rendered part and write each rendered pixel
-// once. At full size the same as the game's. Modified (O-SS5 11-26, grid 11-26): built with BEND_SSS_SCREEN_STEPS (the
+// once. At full size the same as the game's. The block skip (BEND_SSS_BLOCK_SKIP) and the FarFade skip: the main loop
+// leaves out blocks of samples that cannot reach the shadow window (rays of BlockSkipQuads quads and more), and pixels
+// FarFade fades fully leave out the loops, with Bend's result to the bit. Modified (O-SS5 11-26, grid 11-26): built with BEND_SSS_SCREEN_STEPS (the
 // *_steps shaders, the hosts' below 100% render scale) and ScreenStep below 1, the samples are screen pixels between the
 // rendered depth's texels (GridValue), so the shadows match 100%'s at every render scale; the group works out each
 // sample position along its ray once into groupshared (the grid pass) and Bend's loops read those slots (apd_ O2,
@@ -140,6 +142,20 @@ struct DispatchParameters
 	// RenoDX render scale (apd_ O2): the groupshared slots a sample apart (WriteScreenSpaceShadow sets it).
 	int GridStride;
 #endif
+	// RenoDX block skip: the fewest quads (the main loop's 4 samples) a ray takes it from; shorter rays run Bend's loop
+	// (BEND_SSS_FIND's samples cost more and pay it back sooner: FindThin's from 24, FindHit's from 40).
+	int BlockSkipQuads;
+	// RenoDX block skip (not with Auto Thickness, whose runs need every sample; not in the *_steps shaders, whose samples
+	// lie GridStride slots apart: ours, sss_e2's block test reads Bend's own entries only). Test harness only:
+	// BEND_SSS_TEST_NO_SKIP compiles both skips out (the same bytes as before them).
+#if !(defined(BEND_SSS_EXTENDED) && defined(BEND_SSS_AUTO_THICKNESS)) && !defined(BEND_SSS_SCREEN_STEPS) && !defined(BEND_SSS_TEST_NO_SKIP)
+	#define BEND_SSS_BLOCK_SKIP
+	// What WriteScreenSpaceShadow sets for the main loops: the blocks' log2 size (16 where this ray runs Bend's loop: one
+	// block past any ray's, never skipped), the blocks built (0: none), the main range's quads.
+	uint BlockShift;
+	uint BlockCount;
+	uint MainQuads;
+#endif
 #ifdef BEND_SSS_LIGHT_CASTERS
 	// RenoDX (Attila's Light Through Foliage): what a depth marked negative shadows keeps this share of the light.
 	float CasterLight;
@@ -179,6 +195,7 @@ struct DispatchParameters
 		MirrorEdges					= false;
 		FarFade						= float2(0, 0);
 		ScreenStep					= 1;
+		BlockSkipQuads				= 64;
 #ifdef BEND_SSS_EXTENDED
 		AutoThicknessScale			= 0;
 		ThinCasters					= false;
@@ -345,6 +362,39 @@ struct DispatchParameters
 #endif
 	groupshared bool LdsEarlyOut;
 
+#ifdef BEND_SSS_BLOCK_SKIP
+	// RenoDX block skip: the least and the most stored depth of each BEND_SSS_BLOCK DepthData entries, which the main loop
+	// tests before reading them. Blocks of 16; of 32 where the bounds of 16 would not fit SM 5's 32 KB of groupshared
+	// (Shogun 2's light caster passes at 3840 samples). BEND_SSS_TEST_SKIP_QUADS (test only) sets the fewest quads the
+	// block skip runs from (0: every ray).
+	#if (READ_COUNT * WAVE_SIZE * (1 + defined(BEND_SSS_LIGHT_CASTERS)) + READ_COUNT * WAVE_SIZE / 8) * 4 > 32768
+		#define BEND_SSS_BLOCK 32
+		#define BEND_SSS_BLOCK_SHIFT 5
+	#else
+		#define BEND_SSS_BLOCK 16
+		#define BEND_SSS_BLOCK_SHIFT 4
+	#endif
+	groupshared float BlockLow[READ_COUNT * WAVE_SIZE / BEND_SSS_BLOCK];
+	groupshared float BlockHigh[READ_COUNT * WAVE_SIZE / BEND_SSS_BLOCK];
+#endif
+#if defined(BEND_SSS_TEST_COUNTERS) || defined(BEND_SSS_TEST_WRITES)
+	// Test harness only (test/tw_screen_space_shadows' block skip case), never in an add-on: the block skip's counts,
+	// each pixel's writes.
+	RWByteAddressBuffer BendTestCounters : register(u7);
+#endif
+#ifdef BEND_SSS_TEST_WRITES
+	// The pass whose writes these are (the caller's: 1 its light mode), each pass's pixels apart.
+	static uint BendTestPass = 0;
+#endif
+#ifdef BEND_SSS_TEST_COUNTERS
+	// The lane's counts (WriteScreenSpaceShadow adds them up): x its blocks, y those skipped, z samples within the window
+	// in skipped blocks, w quads marched; samples in skipped blocks within 1e-3 past the window's edge; samples within the
+	// window with depth_scale <= 0.
+	static uint4 BendTestCounts = 0;
+	static uint BendTestNear = 0;
+	static uint BendTestFlippedInside = 0;
+#endif
+
 	// Sample `n` of the march from groupshared: x its parallel-space depth (Bend's stored depth), y its light casters'
 	// least delta (0 without BEND_SSS_LIGHT_CASTERS). Without BEND_SSS_SCREEN_STEPS entry `sample_index` + n itself
 	// (Bend's loops' reads); with it the grid slot GridStride x n past the lane's first (`sample_index`), GridValue's
@@ -433,6 +483,74 @@ struct DispatchParameters
 	}
 #endif
 
+#ifdef BEND_SSS_BLOCK_SKIP
+	// RenoDX block skip, both marches' main loops (BendLoops', the extended one): the quads of `block` the lane at
+	// `sample_index` marches, [quad_begin, quad_end); false where none. Bend's quads (sample H + 4q + k into lane k,
+	// q < MainQuads: up to 3 samples past N - F where N - F - H is no multiple of 4, as Bend's loop reads them), only
+	// those touching a block that may hold a sample within the shadow window. A sample counts only through a minimum
+	// with the 1 the lanes start from (which the contrast keeps 1), so one whose offset is at least 1 away changes
+	// nothing. A block is skipped when the offsets (start_depth - depth x depth_scale, the samples' own form) of its
+	// least and its most depth both lie past +window or both past -window: every sample's lies between them, for
+	// depth_scale of either sign (negative at the light's screen point). The margin, 1e-5 x (|start_depth| + 1) of the
+	// start_depth scaled, covers an ulp between the test's and a sample's instruction forms; NaN never skips. Quads in
+	// ascending order, each once (`next_quad` one past those marched; one over two blocks with the first), keep
+	// FindHit's first and FindThin's earliest; blocks past those built (only with fewer than 2 fade-out samples) are
+	// marched.
+	bool BlockQuads(DispatchParameters inParameters, uint block, int sample_index, float start_depth, float depth_scale, uint next_quad,
+	                out uint quad_begin, out uint quad_end)
+	{
+		quad_begin = 0;
+		quad_end = 0;
+		const uint first_entry = (uint)(sample_index + inParameters.HardShadowSamples);
+		const uint block_first = max(block << inParameters.BlockShift, first_entry);
+		const uint block_end = min((block + 1) << inParameters.BlockShift, first_entry + 4 * inParameters.MainQuads);
+		if (block_first >= block_end)
+			return false;
+#ifdef BEND_SSS_TEST_MARGIN
+		const float window = 1 + BEND_SSS_TEST_MARGIN;
+#else
+		const float window = 1 + 1e-5 * (abs(start_depth) + 1);
+#endif
+		const float low_offset = start_depth - BlockLow[block] * depth_scale;
+		const float high_offset = start_depth - BlockHigh[block] * depth_scale;
+#if defined(BEND_SSS_TEST_SKIP_ALL)
+		const bool skip = inParameters.BlockShift == BEND_SSS_BLOCK_SHIFT;
+#elif defined(BEND_SSS_TEST_SIGNED)
+		// Rev 0's test: depth_scale > 0 taken for granted (low_offset the interval's lower end).
+		const bool skip = block < inParameters.BlockCount && !(low_offset > -window && high_offset < window);
+#else
+		const bool skip = block < inParameters.BlockCount
+		                  && ((low_offset >= window && high_offset >= window) || (low_offset <= -window && high_offset <= -window));
+#endif
+		quad_begin = max(next_quad, (block_first - first_entry) >> 2);
+		// One past the last quad touching the block (the main range's last at most).
+		quad_end = (block_end - first_entry + 3) >> 2;
+#ifdef BEND_SSS_TEST_COUNTERS
+		BendTestCounts.x += 1;
+		if (skip)
+		{
+			BendTestCounts.y += 1;
+			[loop] for (uint entry = block_first; entry < block_end; entry++)
+			{
+				const float offset = abs(start_depth - DepthData[entry] * depth_scale);
+				BendTestCounts.z += (offset < 1) ? 1 : 0;
+				BendTestNear += (offset < 1.001) ? 1 : 0;
+			}
+		}
+		else
+		{
+			BendTestCounts.w += quad_end - quad_begin;
+		}
+		if (depth_scale <= 0)
+		{
+			[loop] for (uint entry = block_first; entry < block_end; entry++)
+				BendTestFlippedInside += (abs(start_depth - DepthData[entry] * depth_scale) < 1) ? 1 : 0;
+		}
+#endif
+		return !skip;
+	}
+#endif
+
 #ifdef BEND_SSS_EXTENDED
 	// RenoDX extended: what the loops carry between samples. Auto Thickness's run (its first sample, the depth and step of
 	// the sample before); the first shadowing sample (FindHit), the banner sample shadowing most and by how much (FindThin):
@@ -509,7 +627,7 @@ struct DispatchParameters
 	// `hard_shadow`, the main and fade-out samples into the 4 lanes of `shadow_value`. `with_light` false (a literal: the
 	// light casters' reads compiled out of that copy) leaves the light casters' deltas out (apd_ O2d, below). `i` the
 	// caller's loop counter (ours: a counter of its own moved the plain shaders' registers, their fxc output no longer
-	// the bit-identical one).
+	// the bit-identical one). With BEND_SSS_BLOCK_SKIP the main loop marches BlockQuads' quads alone.
 	void BendLoops(DispatchParameters inParameters, int sample_index, int inSampleCount, float start_depth, float depth_scale, bool with_light, inout int i,
 	               inout float hard_shadow, inout float4 shadow_value)
 	{
@@ -532,8 +650,24 @@ struct DispatchParameters
 		// The main shadow samples, averaged in to a set of 4 shadow values
 		// RenoDX: 4 per iteration, sample i into component i & 3 as Bend's (HARD_SHADOW_SAMPLES, FADE_OUT_SAMPLES and
 		// the sample counts are multiples of 4).
+#ifdef BEND_SSS_BLOCK_SKIP
+		// RenoDX block skip: every lane's blocks in one loop (its bounds broadcasts), each lane marching its own quads
+		// (BlockQuads).
+		uint next_quad = 0;
+		[loop] for (uint block = (1 + (uint)inParameters.HardShadowSamples) >> inParameters.BlockShift;
+		            (block << inParameters.BlockShift) < WAVE_SIZE + (uint)inParameters.HardShadowSamples + 4 * inParameters.MainQuads; block++)
+		{
+			uint quad_begin;
+			uint quad_end;
+			if (!BlockQuads(inParameters, block, sample_index, start_depth, depth_scale, next_quad, quad_begin, quad_end))
+				continue;
+			[loop] for (uint quad = quad_begin; quad < quad_end; quad++)
+			{
+				i = inParameters.HardShadowSamples + 4 * (int)quad;
+#else
 		[loop] for (i = inParameters.HardShadowSamples; i < inSampleCount - inParameters.FadeOutSamples; i += 4)
 		{
+#endif
 			const float2 main_samples[4] = {ScreenSample(inParameters, sample_index, i),
 			                                ScreenSample(inParameters, sample_index, i + 1),
 			                                ScreenSample(inParameters, sample_index, i + 2),
@@ -547,6 +681,10 @@ struct DispatchParameters
 			// Do the same as the hard_shadow code above, but this will accumulate to 4 separate values.
 			// By using 4 values, the average shadow can be taken, which can help soften single-pixel shadows.
 			shadow_value = min(shadow_value, depth_delta);
+#ifdef BEND_SSS_BLOCK_SKIP
+			}
+			next_quad = quad_end;
+#endif
 		}
 
 		// Final fade out samples (RenoDX: counted from the first, fade; Bend's i is inSampleCount - FADE_OUT_SAMPLES + fade)
@@ -872,9 +1010,60 @@ struct DispatchParameters
 		}
 #endif
 
+#ifdef BEND_SSS_BLOCK_SKIP
+		// RenoDX block skip: each block's bounds, built by every thread by its index (before any return). A thread reads its
+		// block in a skewed order: a warp's lanes 2p + q read banks 16q + ((k + p) & 15) (blocks of 32: (k + lane) & 31),
+		// no bank conflicts. A block holding a non-finite depth gets -inf..+inf and is always marched (a minimum or maximum
+		// would drop a NaN, which shadows today: max(NaN, light) is the light). Only for rays of BlockSkipQuads quads or more
+		// (the main range's, the same in every lane of a dispatch: its sample counts): shorter rays run Bend's loop, without
+		// the bounds and the barrier after them. RTX 5090 at 4K against Bend's loop (gate sse_e2_r2_a, 11-24, before S1's
+		// tiers): plain slower at 57 quads, not at 67; FindThin (Coloured Shadows) at 15, not at 27; FindHit (Softer) at 32,
+		// not at 57; the light mode (its pass with neither) at 117, not at 276 (its lanes march as few blocks as the sun's,
+		// and their warps as few, on WARP).
+		inParameters.MainQuads = (uint)max(inSampleCount - inParameters.FadeOutSamples - inParameters.HardShadowSamples + 3, 0) >> 2;
+#if defined(BEND_SSS_TEST_SKIP_QUADS)
+		const bool block_skip = inParameters.MainQuads >= BEND_SSS_TEST_SKIP_QUADS;
+#elif defined(BEND_SSS_FIND)
+		const bool block_skip = inParameters.MainQuads >= (uint)(inParameters.FindThin ? 24 : (inParameters.FindHit ? 40 : inParameters.BlockSkipQuads));
+#else
+		const bool block_skip = inParameters.MainQuads >= (uint)inParameters.BlockSkipQuads;
+#endif
+		// Without the block skip one block of 2^16 entries (past any ray's), never skipped: Bend's quads in Bend's order
+		// (its bounds slot read, not built this dispatch, is left unused).
+		inParameters.BlockShift = block_skip ? BEND_SSS_BLOCK_SHIFT : 16;
+		inParameters.BlockCount = block_skip ? (uint)read_count * (WAVE_SIZE / BEND_SSS_BLOCK) : 0;
+		[branch] if (block_skip)
+		{
+			[loop] for (uint block = (uint)inGroupThreadID; block < inParameters.BlockCount; block += WAVE_SIZE)
+			{
+				float low = asfloat(0x7f800000);
+				float high = asfloat(0xff800000);
+				bool finite = true;
+				[unroll] for (uint k = 0; k < BEND_SSS_BLOCK; k++)
+				{
+					const float depth = DepthData[block * BEND_SSS_BLOCK + ((k + block * BEND_SSS_BLOCK / 32) & (BEND_SSS_BLOCK - 1))];
+					low = min(low, depth);
+					high = max(high, depth);
+					finite = finite && (asuint(depth) & 0x7f800000) != 0x7f800000;
+				}
+				BlockLow[block] = finite ? low : asfloat(0xff800000);
+				BlockHigh[block] = finite ? high : asfloat(0x7f800000);
+			}
+			GroupMemoryBarrierWithGroupSync();
+		}
+
+		// RenoDX: the sky and the pixels off the rendered part (render scale: writes there were out of bounds) return after
+		// both barriers (the latter returned after the loops before the block skip). So does a NaN distance to the far
+		// plane, as before: fxc compiled the sky's compare as "march where it is >= 1e-7" (a NaN fails it), and folds
+		// negated compares, so the exponent's bits.
+		if (skip_pixel || (asuint(inParameters.FarDepthValue - first_sampling_depth) & 0x7fffffff) > 0x7f800000
+		    || any(int2(write_xy) < 0) || any(int2(write_xy) >= int2(inParameters.RenderSize)))
+			return;
+#else
 		// If the starting depth isn't in depth bounds, then we don't need a shadow
 		if (skip_pixel)
 			return;
+#endif
 
 		float start_depth = first_sampling_depth;
 
@@ -915,6 +1104,26 @@ struct DispatchParameters
 
 		start_depth = start_depth * depth_scale - z_sign;
 
+#ifdef BEND_SSS_BLOCK_SKIP
+		// RenoDX FarFade (below, the same expression), known before the loops: where it is 1 they are skipped. The result
+		// is then exactly 1 whatever they find (lerp(x, 1, 1) for x in [0, 1]) and the banners' weight 0, as with them.
+		float far_fade = 0;
+		if (inParameters.FarFade.y > inParameters.FarFade.x && inParameters.LightCoordinate.z > 1)
+			far_fade = smoothstep(inParameters.FarFade.x, inParameters.FarFade.y,
+			                      (inParameters.LightCoordinate.z - 1) / (inParameters.LightCoordinate.z - first_sampling_depth));
+#endif
+#ifdef BEND_SSS_TEST_COUNTERS
+		// 0 lanes marched, 1 of them with depth_scale <= 0, 2 their blocks, 3 those skipped, 4 samples within the window in
+		// skipped blocks (false skips; 8 of them in lanes with depth_scale <= 0), 5 quads marched of 6 in the main ranges, 7
+		// lanes FarFade skipped, 9 samples in skipped blocks within 1e-3 past the window's edge (|offset| < 1.001, the false
+		// skips too), 10 samples within the window in lanes with depth_scale <= 0 (in any block: what a sign-blind block
+		// test could misjudge), 11 lanes marched by Bend's loop (fewer quads than BlockSkipQuads: one block each, none
+		// skipped).
+		uint ignored;
+		if (far_fade >= 1)
+			BendTestCounters.InterlockedAdd(28, 1, ignored);
+#endif
+
 #ifdef BEND_SSS_EXTENDED
 		// RenoDX extended: Bend's three loops 4 samples at a time (the caller's counts multiples of 4, twattila's sss_bend
 		// rounds them: the same minimums into the same lanes), each sample's delta from ExtendedDeltas.
@@ -929,36 +1138,78 @@ struct DispatchParameters
 		state.hit = -1;
 		state.thin = -1;
 		state.thin_weight = 0;
-		[loop] for (i = 0; i < inParameters.HardShadowSamples; i += 4)
+#endif
+#ifdef BEND_SSS_BLOCK_SKIP
+		[branch] if (far_fade < 1)
+#endif
 		{
-			const float4 depth_delta = ExtendedDeltas(inParameters, state, i, sample_index, start_depth, depth_scale, z_sign);
-			hard_shadow = min(hard_shadow, min(min(depth_delta.x, depth_delta.y), min(depth_delta.z, depth_delta.w)));
+#ifdef BEND_SSS_EXTENDED
+			[loop] for (i = 0; i < inParameters.HardShadowSamples; i += 4)
+			{
+				const float4 depth_delta = ExtendedDeltas(inParameters, state, i, sample_index, start_depth, depth_scale, z_sign);
+				hard_shadow = min(hard_shadow, min(min(depth_delta.x, depth_delta.y), min(depth_delta.z, depth_delta.w)));
+			}
+#ifdef BEND_SSS_BLOCK_SKIP
+			// RenoDX block skip: as BendLoops' main loop.
+			uint next_quad = 0;
+			[loop] for (uint block = (1 + (uint)inParameters.HardShadowSamples) >> inParameters.BlockShift;
+			            (block << inParameters.BlockShift) < WAVE_SIZE + (uint)inParameters.HardShadowSamples + 4 * inParameters.MainQuads; block++)
+			{
+				uint quad_begin;
+				uint quad_end;
+				if (!BlockQuads(inParameters, block, sample_index, start_depth, depth_scale, next_quad, quad_begin, quad_end))
+					continue;
+				[loop] for (uint quad = quad_begin; quad < quad_end; quad++)
+				{
+					i = inParameters.HardShadowSamples + 4 * (int)quad;
+					shadow_value = min(shadow_value, ExtendedDeltas(inParameters, state, i, sample_index, start_depth, depth_scale, z_sign));
+				}
+				next_quad = quad_end;
+			}
+#else
+			// Bend's loop: Auto Thickness's runs need every sample (and BEND_SSS_TEST_NO_SKIP's builds are the old code).
+			[loop] for (i = inParameters.HardShadowSamples; i < inSampleCount - inParameters.FadeOutSamples; i += 4)
+			{
+				shadow_value = min(shadow_value, ExtendedDeltas(inParameters, state, i, sample_index, start_depth, depth_scale, z_sign));
+			}
+#endif
+			[loop] for (int fade = 0; fade < inParameters.FadeOutSamples; fade += 4)
+			{
+				const float4 fade_out = (float4)(fade + int4(1, 2, 3, 4)) / (float)(inParameters.FadeOutSamples + 1) * 0.75;
+				const float4 depth_delta = ExtendedDeltas(inParameters, state, inSampleCount - inParameters.FadeOutSamples + fade, sample_index,
+				                                          start_depth, depth_scale, z_sign);
+				shadow_value = min(shadow_value, depth_delta + fade_out);
+			}
+#else
+#if defined(BEND_SSS_SCREEN_STEPS) && defined(BEND_SSS_LIGHT_CASTERS)
+			// apd_ O2d (designs\sss_aprime_cheaper.md 2, rank (3); ours): Light Through Foliage 0 (CasterLight, the host's
+			// g_sss_foliage_light) means sss_depth marks no depth negative (its g_sss_foliage_light > 0 test; Tales' host its own
+			// depth, none negative), so every LightData entry is 0 and its max() changes no delta: Bend's loops without the light
+			// reads then (a uniform branch, exact).
+			[branch] if (!(inParameters.CasterLight > 0))
+				BendLoops(inParameters, sample_index, inSampleCount, start_depth, depth_scale, false, i, hard_shadow, shadow_value);
+			else
+#endif
+				BendLoops(inParameters, sample_index, inSampleCount, start_depth, depth_scale, true, i, hard_shadow, shadow_value);
+#endif
+#ifdef BEND_SSS_TEST_COUNTERS
+			BendTestCounters.InterlockedAdd(0, 1, ignored);
+			BendTestCounters.InterlockedAdd(4, (depth_scale <= 0) ? 1 : 0, ignored);
+			BendTestCounters.InterlockedAdd(8, BendTestCounts.x, ignored);
+			BendTestCounters.InterlockedAdd(12, BendTestCounts.y, ignored);
+			BendTestCounters.InterlockedAdd(16, BendTestCounts.z, ignored);
+			BendTestCounters.InterlockedAdd(20, BendTestCounts.w, ignored);
+			BendTestCounters.InterlockedAdd(24, inParameters.MainQuads, ignored);
+			BendTestCounters.InterlockedAdd(32, (depth_scale <= 0) ? BendTestCounts.z : 0, ignored);
+			BendTestCounters.InterlockedAdd(36, BendTestNear, ignored);
+			BendTestCounters.InterlockedAdd(40, BendTestFlippedInside, ignored);
+			BendTestCounters.InterlockedAdd(44, block_skip ? 0 : 1, ignored);
+#endif
 		}
-		[loop] for (i = inParameters.HardShadowSamples; i < inSampleCount - inParameters.FadeOutSamples; i += 4)
-		{
-			shadow_value = min(shadow_value, ExtendedDeltas(inParameters, state, i, sample_index, start_depth, depth_scale, z_sign));
-		}
-		[loop] for (int fade = 0; fade < inParameters.FadeOutSamples; fade += 4)
-		{
-			const float4 fade_out = (float4)(fade + int4(1, 2, 3, 4)) / (float)(inParameters.FadeOutSamples + 1) * 0.75;
-			const float4 depth_delta = ExtendedDeltas(inParameters, state, inSampleCount - inParameters.FadeOutSamples + fade, sample_index,
-			                                          start_depth, depth_scale, z_sign);
-			shadow_value = min(shadow_value, depth_delta + fade_out);
-		}
+#ifdef BEND_SSS_EXTENDED
 		const int hit = state.hit;
 		const int thin_hit = state.thin;
 		float thin_weight = state.thin_weight;
-#else
-#if defined(BEND_SSS_SCREEN_STEPS) && defined(BEND_SSS_LIGHT_CASTERS)
-		// apd_ O2d (designs\sss_aprime_cheaper.md 2, rank (3); ours): Light Through Foliage 0 (CasterLight, the host's
-		// g_sss_foliage_light) means sss_depth marks no depth negative (its g_sss_foliage_light > 0 test; Tales' host its own
-		// depth, none negative), so every LightData entry is 0 and its max() changes no delta: Bend's loops without the light
-		// reads then (a uniform branch, exact).
-		[branch] if (!(inParameters.CasterLight > 0))
-			BendLoops(inParameters, sample_index, inSampleCount, start_depth, depth_scale, false, i, hard_shadow, shadow_value);
-		else
-#endif
-			BendLoops(inParameters, sample_index, inSampleCount, start_depth, depth_scale, true, i, hard_shadow, shadow_value);
 #endif
 
 		// Apply the contrast value.
@@ -975,8 +1226,10 @@ struct DispatchParameters
 		// If the first samples are always producing a hard shadow, then compute this value separately.
 		result = min(hard_shadow, result);
 
+#ifndef BEND_SSS_BLOCK_SKIP
 		// RenoDX render scale: off-screen pixels are skipped (writes there were out of bounds).
 		if (any(int2(write_xy) < 0) || any(int2(write_xy) >= int2(inParameters.RenderSize))) return;
+#endif
 
 		// RenoDX FarFade: the pixel's distance as a share of the far plane's, (depth_inf - 1) / (depth_inf - depth) with
 		// depth_inf the projection's depth at infinity (the light's z). Far away a screen-space shadow resolves nothing, and Attila's
@@ -1002,6 +1255,27 @@ struct DispatchParameters
 				result = (inGroupThreadID / (float)WAVE_SIZE);
 			if (inParameters.DebugOutputWaveIndex)
 				result = frac(inGroupID.x / (float)WAVE_SIZE);
+#ifdef BEND_SSS_TEST_WRITES
+			{
+				// Test harness only (the block skip case): each pass's pixel's writes past the counters, 6 words the same in
+				// any order (waves can write a pixel twice): their count, the sum and the largest of the shadow term's bits
+				// and of their complement (its least: the term is never negative); extended, the sums of what WriteExtended
+				// reads: the first shadowing sample where the term is under 1, the banner sample and its weight where it
+				// counts.
+				const uint slot = 64 + 24 * ((BendTestPass * (uint)inParameters.FullSize.y + (uint)write_xy.y) * (uint)inParameters.FullSize.x
+				                             + (uint)write_xy.x);
+				uint written;
+				BendTestCounters.InterlockedAdd(slot, 1, written);
+				BendTestCounters.InterlockedAdd(slot + 4, asuint(result), written);
+				BendTestCounters.InterlockedMax(slot + 16, asuint(result), written);
+				BendTestCounters.InterlockedMax(slot + 20, ~asuint(result), written);
+#ifdef BEND_SSS_EXTENDED
+				BendTestCounters.InterlockedAdd(slot + 8, (result < 1) ? (uint)(hit + 2) * 0x9E3779B1u : 0, written);
+				BendTestCounters.InterlockedAdd(slot + 12, (thin_hit >= 0 && thin_weight > 0) ? (uint)(thin_hit + 2) * 0x9E3779B1u + asuint(thin_weight) : 0,
+				                                written);
+#endif
+			}
+#endif
 #ifdef BEND_SSS_OCCLUSION
 			// RenoDX (Attila, twattila/screen_space_shadows.hpp): the occlusion, 1 - the shadow term, so the texture's
 			// unwritten (cleared) or unbound value 0 leaves the light as it was.
