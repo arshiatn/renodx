@@ -1857,15 +1857,28 @@ inline void OnBindTargets(reshade::api::command_list* cmd_list, uint32_t count, 
     skip = CastersSkipped();
   }
   internal::skipping_casters.store(skip, std::memory_order_relaxed);
-  if (frame_trace::Tracing()) {
+  const bool map_tracing = internal::MapTracing();
+  if (frame_trace::Tracing() || map_tracing) {
     internal::census_sun_map.store(sun_map, std::memory_order_relaxed);
+  }
+  if (sun_map && map_tracing) {
+    internal::sun_map_frame[skip ? internal::SUN_MAP_SKIPPED_BINDS : internal::SUN_MAP_DRAWN_BINDS].fetch_add(1, std::memory_order_relaxed);
   }
 }
 
 // The sun map census (a traced frame's draws while the sun's shadow map is bound alone): its draws by the quadrant of the
-// atlas their viewport starts in, and those skipped here.
+// atlas their viewport starts in, and those skipped here. In a map-trace window's frame GB4's draws (skipped or not).
 inline void CountSunMapDraw(reshade::api::command_list* cmd_list) {
-  if (!frame_trace::Tracing() || !internal::census_sun_map.load(std::memory_order_relaxed)) return;
+  if (!internal::census_sun_map.load(std::memory_order_relaxed)) return;
+  if (internal::MapTracing()) {
+    const uint32_t vertex_shader = renodx::utils::state::GetCurrentShaderHash(cmd_list, reshade::api::pipeline_stage::vertex_shader);
+    if (vertex_shader == internal::SPRITE_SHADOW_VERTEX_SHADER) {
+      internal::sun_map_frame[internal::SUN_MAP_SPRITE_SHADOW_DRAWS].fetch_add(1, std::memory_order_relaxed);
+    } else if (std::ranges::find(internal::UNIT_SHADOW_VERTEX_SHADERS, vertex_shader) != internal::UNIT_SHADOW_VERTEX_SHADERS.end()) {
+      internal::sun_map_frame[internal::SUN_MAP_UNIT_DRAWS].fetch_add(1, std::memory_order_relaxed);
+    }
+  }
+  if (!frame_trace::Tracing()) return;
   internal::Count(internal::CENSUS_SUN_DRAWS);
   if (internal::skipping_casters.load(std::memory_order_relaxed)) {
     internal::Count(internal::CENSUS_SUN_SKIPPED);
