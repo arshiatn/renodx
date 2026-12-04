@@ -19,6 +19,15 @@
 
 - Fixed: Denoise Before Tone Mapping (Experimental) did nothing in game; it now works at every render scale.
 
+## Dev, Fewer Constant Uploads on the 64-bit port (2026-11-27; built only, not stamped, not installed, not run in game)
+
+- New (64-bit): **Fewer Constant Uploads (Experimental, restart)** is on by default on the port (a saved Off is cleared
+  once); ReShade.log once `[Total War] Fewer Constant Uploads: on.`. Fewer Driver Waits is hidden and off on the port.
+  32-bit unchanged.
+- Measured on NVIDIA only (RTX 5090; `test/tw_injection_buffers` case 8, 540 draws at 3840x2160, median us a frame):
+  the row with 4 uploads a frame 172.6 / 165.8 against ReShade's own push 215.4 (F / R 0.801); with an upload at every
+  one of the 540 draws 392.5 (F(540) / R 1.822). Not measured on AMD or Intel GPUs.
+
 ## Dev, anti-aliasing on the linear picture in HDR (2026-11-26, 11-27; built only, not stamped, not installed, not run in game)
 
 - Fixed: in the HDR modes, DLAA / DLSS, SMAA, CMAA2, FSR and XeSS take the tone mapper's picture as it is (linear), as
