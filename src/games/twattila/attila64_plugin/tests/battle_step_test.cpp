@@ -3237,9 +3237,10 @@ void RunContactCases() {
 
 inline constexpr char CODE_DIFFERS_LINE[] = "renodx_attila64: contact split: off (game code differs at 0x%llx+0x%x)";
 inline constexpr char OTHER_MOD_LINE[] =
-    "renodx_attila64: contact split: off (another mod changed the game code at 0x%llx: hash 0x%016llx is not the game's or PerfFix 7.5's)";
-// The other mod's windows: the pinned masks, the list's first 18.
+    "renodx_attila64: contact split: off (another mod changed the game code at 0x%llx: hash 0x%016llx is not one this plugin checked (the game's, PerfFix 7.5's or 7.7.1's))";
+// The other mod's windows: the pinned masks, the list's first 18, each with this many allowed values.
 inline constexpr size_t WINDOW_COUNT = 18;
+inline constexpr size_t PIN_VALUES = 3;
 // One call of the row's code check as init makes its first: whether it held, and its line.
 struct CodeCheck {
   bool held = false;
@@ -3303,13 +3304,13 @@ void RunContactTableChecks() {
     }
   }
   ranges_in_order = ranges_in_order && mask_index == CONTACT_MASKS.size();
-  // The pin's shape: the 18 windows hold two allowed values each, the task-thread loop's mask none; the check's
+  // The pin's shape: the 18 windows hold three allowed values each, the task-thread loop's mask none; the check's
   // copy is the table.
-  Expect(std::ranges::all_of(std::span(CONTACT_MASKS).first(WINDOW_COUNT), [](const ContactMask& mask) { return mask.value_count == 2; })
+  Expect(std::ranges::all_of(std::span(CONTACT_MASKS).first(WINDOW_COUNT), [](const ContactMask& mask) { return mask.value_count == PIN_VALUES; })
              && CONTACT_MASKS.size() == WINDOW_COUNT + 1 && CONTACT_MASKS.back().value_count == 0
-             && CONTACT_MASK_VALUES.size() == 2 * WINDOW_COUNT && contact.mask_values == CONTACT_MASK_VALUES
+             && CONTACT_MASK_VALUES.size() == PIN_VALUES * WINDOW_COUNT && contact.mask_values == CONTACT_MASK_VALUES
              && ENGINE_OTHER_MOD == ENGINE_CODE_DIFFERS + 1 && ENGINE_OTHER_MOD <= ENGINE_LANE_MASK,
-         "pin: 18 windows with two allowed values each, the task-thread loop's mask without; the new lane state is appended");
+         "pin: 18 windows with three allowed values each, the task-thread loop's mask without; the new lane state is appended");
   bool entries_in_order = true;
   for (size_t index = 1; index < CONTACT_ENTRIES.size(); ++index) {
     const battle_step::ContactEntry& before = CONTACT_ENTRIES[index - 1];
@@ -3500,16 +3501,26 @@ void RunContactByteChecks() {
     };
     bool game_values = true;
     bool other_mod_values = true;
+    // The windows whose allowed value at `slot` is `value`.
+    const auto windows_with = [](size_t slot, uint64_t value) {
+      size_t count = 0;
+      for (size_t index = 0; index < WINDOW_COUNT; ++index) {
+        count += ((CONTACT_MASK_VALUES[PIN_VALUES * index + slot] == value) ? 1 : 0);
+      }
+      return count;
+    };
     size_t function_window = 0;
     for (const MaskedFunction& function : MASKED_FUNCTIONS) {
-      // Within a function every window has the function's first window's two values, and no other function has them.
+      // Within a function every window has the function's first window's first two values, and no other function has
+      // them.
       for (size_t index = function_window; index < function_window + function.mask_count; ++index) {
-        other_mod_values = other_mod_values && CONTACT_MASK_VALUES[2 * index] == CONTACT_MASK_VALUES[2 * function_window]
-                           && CONTACT_MASK_VALUES[2 * index + 1] == CONTACT_MASK_VALUES[2 * function_window + 1];
+        other_mod_values = other_mod_values && CONTACT_MASK_VALUES[PIN_VALUES * index] == CONTACT_MASK_VALUES[PIN_VALUES * function_window]
+                           && CONTACT_MASK_VALUES[PIN_VALUES * index + 1] == CONTACT_MASK_VALUES[PIN_VALUES * function_window + 1];
       }
-      other_mod_values = other_mod_values
-                         && std::ranges::count(CONTACT_MASK_VALUES, CONTACT_MASK_VALUES[2 * function_window]) == function.mask_count
-                         && std::ranges::count(CONTACT_MASK_VALUES, CONTACT_MASK_VALUES[2 * function_window + 1]) == function.mask_count;
+      other_mod_values = other_mod_values && windows_with(0, CONTACT_MASK_VALUES[PIN_VALUES * function_window]) == function.mask_count
+                         && windows_with(1, CONTACT_MASK_VALUES[PIN_VALUES * function_window + 1]) == function.mask_count
+                         && windows_with(1, CONTACT_MASK_VALUES[PIN_VALUES * function_window]) == 0
+                         && windows_with(0, CONTACT_MASK_VALUES[PIN_VALUES * function_window + 1]) == 0;
       function_window += function.mask_count;
     }
     for (size_t index = 0; index < WINDOW_COUNT; ++index) {
@@ -3518,11 +3529,11 @@ void RunContactByteChecks() {
       for (uint32_t byte = 0; byte < mask.size; ++byte) {
         hash = (hash ^ *at(mask.start + byte)) * 0x100000001b3;
       }
-      if (hash != CONTACT_MASK_VALUES[2 * index]) {
+      if (hash != CONTACT_MASK_VALUES[PIN_VALUES * index]) {
         std::printf("  contact mask %#x+%u: its first allowed value is not the game file's\n", mask.start, mask.size);
         game_values = false;
       }
-      if (CONTACT_MASK_VALUES[2 * index + 1] != OTHER_MOD_VALUES[index] || CONTACT_MASK_VALUES[2 * index + 1] == hash) {
+      if (CONTACT_MASK_VALUES[PIN_VALUES * index + 1] != OTHER_MOD_VALUES[index] || CONTACT_MASK_VALUES[PIN_VALUES * index + 1] == hash) {
         std::printf("  contact mask %#x+%u: its second allowed value is not the other mod's\n", mask.start, mask.size);
         other_mod_values = false;
       }
@@ -3622,7 +3633,7 @@ void RunContactByteChecks() {
   const auto names_windows = [&](const CodeCheck& check, std::span<const ContactMask> windows) {
     if (check.held || contact.code_read.load() || check.lines.size() != windows.size()) return false;
     for (size_t index = 0; index < windows.size(); ++index) {
-      char line[160];
+      char line[256];
       std::snprintf(line, sizeof(line), OTHER_MOD_LINE, uint64_t{windows[index].start},
                     Fnv1a<uint64_t>(at(windows[index].start), windows[index].size));
       if (check.lines[index] != line) return false;
@@ -3698,16 +3709,16 @@ void RunContactByteChecks() {
       const uint64_t value = Fnv1a<uint64_t>(at(mask.start), mask.size);
       for (size_t other = 0; other < WINDOW_COUNT; ++other) {
         if (other != window) {
-          contact.mask_values[2 * other + 1] = value;
+          contact.mask_values[PIN_VALUES * other + 1] = value;
         }
       }
       other_slots_refuse = other_slots_refuse && names_windows(CheckCode(), std::span(&mask, 1));
       contact.mask_values = CONTACT_MASK_VALUES;
-      contact.mask_values[2 * window + 1] = value;
+      contact.mask_values[PIN_VALUES * window + 1] = value;
       const CodeCheck check = CheckCode();
       second_passes = second_passes && check.held && check.lines.empty() && !contact.other_mod;
       contact.mask_values = CONTACT_MASK_VALUES;
-      contact.mask_values[2 * window] = value;
+      contact.mask_values[PIN_VALUES * window] = value;
       first_passes = first_passes && CheckCode().held;
       contact.mask_values = CONTACT_MASK_VALUES;
       *at(mask.start + 4 + window) ^= 0x5a;
