@@ -596,7 +596,6 @@ static bool shadows_only_installed = false;
 // The Debug View: shown once the addon's tone mapper hook draws it (OnTonemapDrawn).
 static std::atomic_bool debug_view_drawn = false;
 static std::atomic<uint64_t> shadow_map = 0;
-static std::atomic_bool skipping_casters = false;
 
 }  // namespace internal
 

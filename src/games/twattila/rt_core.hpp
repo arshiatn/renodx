@@ -1216,6 +1216,9 @@ enum Census : uint8_t {
 static std::array<std::atomic_uint32_t, CENSUS_COUNT> census = {};
 // The sun's shadow map bound alone for drawing (OnBindTargets, in a traced frame or a map-trace window's frame).
 static std::atomic_bool census_sun_map = false;
+// Ray-Traced Shadows Only: the draws now go to the sun's shadow map and are skipped (rt_scene OnBindTargets' last bind;
+// the render thread's).
+static std::atomic_bool skipping_casters = false;
 // PKG-B's gate GB4 (Ray-Traced Shadows Only off and on in one battle: no frame may draw the sun's map with no soldier in
 // it): in each frame of a map-trace window (frame_trace RENODX_TW_MAP_TRACE) the sun map's binds by OnBindTargets'
 // answer, and its draws of Attila's sprite soldiers' shadow cards and of its 3D soldiers' and horses' shadow shaders (the
@@ -4487,7 +4490,11 @@ constexpr auto OnSceneDraw = []<typename T, typename Context>(Context& command) 
   } else {
     // Nothing without the bridge's ray tracing textures (menus: the helper not started; ATN's debug28 menu at 140 fps).
     if (!internal::active.load(std::memory_order_relaxed) || !dlaa_bridge::bridge.ray_tracing) return {};
-    if (!command.template GetCallbackData<SceneShader>().cascade_keep.empty()) {
+    // Before the draw too while Ray-Traced Shadows Only skips it (rt_scene OnCasterDraw, a raw draw event after
+    // command_action's): a post callback has command_action draw it itself first, into the skipped sun map (Thrones'
+    // terrain shaders BFD9331A / 0BF40414: 678 such draws in a data-run frame, ATN_multi_thrones_032007 trace_02).
+    if (!command.template GetCallbackData<SceneShader>().cascade_keep.empty()
+        || internal::skipping_casters.load(std::memory_order_relaxed)) {
       internal::CaptureDraw<Context>(command, nullptr);
       return {};
     }
