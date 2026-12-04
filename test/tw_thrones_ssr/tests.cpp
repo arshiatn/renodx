@@ -18,8 +18,9 @@
 //    B's gate is WARP at 4K (RENODX_TW_TEST_WARP=1; ATN's one rule, extended to B 12-04): on the 5090 its display-size
 //    sampling gives other bits (3.59M of 7.78M pixels at g_buffers_scale 1, WARP 0), so there B's count is information and
 //    the gate a smoke bar: every written value of the 50% targets finite where 100%'s is, and the same pixels drawn
-//    (none discarded at one scale alone). CONTROL (GPU): 50% with the stencil t8 unbound (every pixel discarded) is
-//    caught.
+//    (none discarded at one scale alone). CONTROLS (GPU): 50% with the stencil t8 unbound (every pixel discarded)
+//    is caught at exactly the pixels 100% draws, and with a view-size stencil of all 1 (no pixel discarded) at exactly
+//    those 100% discards (every 16th: 518400 / 259200 missed discards).
 // C. CONTROL: the game's shader the same at 50% differs from A.
 // D. CONTROL: SSR Quality 2 at 100% differs from A (the row reaches the march).
 // The game's MSAA (5724C43A, 1469E169, 42F48C08, 97F6C9FC: the G-buffer, light buffer and stencil multisampled, every sample
@@ -568,6 +569,14 @@ int main(int argc, char** argv) {
     return std::array<ID3D11ShaderResourceView*, 10>{environment.Get(), shared_terrain.Get(), shared_ssao.Get(), view[0].Get(), view[1].Get(),
                                                      view[2].Get(), view[3].Get(), view[4].Get(), view[5].Get(), shared_jitter.Get()};
   };
+  // B's GPU control of missed discards: a view-size stencil of all 1 (nothing discarded; the Load stays in the view at
+  // both scales).
+  ComPtr<ID3D11ShaderResourceView> all_drawn_stencil;
+  if (!warp) {
+    std::vector<uint32_t> ones(WIDTH * HEIGHT * 4, 0u);
+    for (size_t texel = 0; texel < WIDTH * HEIGHT; ++texel) ones[texel * 4 + 1] = 1u;
+    all_drawn_stencil = Texture(WIDTH, HEIGHT, UINTS, ones.data());
+  }
   // B's rows on the GPU, and those passed on the smoke bar alone (B's pixels apart).
   int b_rows = 0;
   int smoke_only = 0;
@@ -633,10 +642,10 @@ int main(int argc, char** argv) {
         // at one scale alone: a discard missed or added.
         UINT not_finite = 0;
         for (size_t pixel = 0; pixel < ours_100.o0.size() / 4; ++pixel) {
-          for (size_t c = 0; c < 3; ++c) {
-            const size_t i = pixel * 4 + c;
+          for (size_t channel = 0; channel < 3; ++channel) {
+            const size_t i = pixel * 4 + channel;
             not_finite += (!std::isfinite(ours_50.o0[i]) && std::isfinite(ours_100.o0[i])) ? 1u : 0u;
-            not_finite += (c < 2 && !std::isfinite(ours_50.o1[i]) && std::isfinite(ours_100.o1[i])) ? 1u : 0u;
+            not_finite += (channel < 2 && !std::isfinite(ours_50.o1[i]) && std::isfinite(ours_100.o1[i])) ? 1u : 0u;
           }
         }
         const auto discards_apart = [&](const Targets& at_50_targets) {
@@ -647,15 +656,23 @@ int main(int argc, char** argv) {
           return count;
         };
         const UINT discards = discards_apart(ours_50);
-        auto unstenciled = bindings(at_50);
-        unstenciled[8] = nullptr;
-        const UINT control_discards = discards_apart(Draw(replacement.Get(), view_w * 2, view_h * 2, view_w, view_h, unstenciled,
-                                                          buffers_50, render_scale.Get(), settings.Get()));
+        // CONTROLS: ours at 50% with the stencil t8 unbound (every pixel discarded) and all 1 (none discarded).
+        const auto with_stencil = [&](ID3D11ShaderResourceView* stencil) {
+          auto textures = bindings(at_50);
+          textures[8] = stencil;
+          return discards_apart(Draw(replacement.Get(), view_w * 2, view_h * 2, view_w, view_h, textures, buffers_50,
+                                     render_scale.Get(), settings.Get()));
+        };
+        const UINT unbound_discards = with_stencil(nullptr);
+        const UINT missed_discards = with_stencil(all_drawn_stencil.Get());
         std::printf("  B on the GPU: %u pixels differ (information; the byte gate is WARP), %u values not finite, %u pixels "
-                    "drawn at one scale alone; CONTROL t8 unbound: %u\n", b, not_finite, discards, control_discards);
+                    "drawn at one scale alone; CONTROLS t8 unbound: %u (%u drawn at 100%%), t8 all 1: %u (%u discarded)\n", b,
+                    not_finite, discards, unbound_discards, written, missed_discards, view_w * view_h - written);
         CHECK(not_finite == 0, "%s: 50%% not finite where 100%% is (GPU smoke)", pair.name);
         CHECK(discards == 0, "%s: 50%% draws other pixels than 100%% (GPU smoke)", pair.name);
-        CHECK(control_discards > 0, "%s: CONTROL t8 unbound at 50%% draws 100%%'s pixels", pair.name);
+        CHECK(unbound_discards == written, "%s: CONTROL t8 unbound at 50%% not caught at the pixels 100%% draws", pair.name);
+        CHECK(missed_discards == view_w * view_h - written, "%s: CONTROL t8 all 1 at 50%% not caught at the pixels 100%% "
+              "discards", pair.name);
         b_rows += 1;
         smoke_only += (b != 0 && not_finite == 0 && discards == 0) ? 1 : 0;
       }
