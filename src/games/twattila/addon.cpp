@@ -3869,8 +3869,8 @@ void ConfigureAddon() {
                             },
                         },
                     });
-    // Loader Frame Cap (restart-only: a v2 plugin reads it at the next start) and its restart note, after the game code
-    // row (ATN 12-01: on the CPU page, no longer beside Frame Rate Limit).
+    // Loader Frame Cap and its restart note, after the game code row (restart-only: a v2 plugin reads it at the next
+    // start).
     const auto loader_frame_cap_shown = [] {
       return PLUGIN_READY_FORCED
              || (twattila::attila64_plugin_link::Result() == twattila::attila64_plugin_link::Found::READY
@@ -3885,8 +3885,8 @@ void ConfigureAddon() {
                             .default_value = 0.f,
                             .label = "Loader Frame Cap (restart)",
                             .section = CPU_SECTION,
-                            .tooltip = "The 64-bit loader's own 240 fps cap. Off: no loader cap; use V-Sync or a\n"
-                                       "frame limit instead. Applies after a restart.",
+                            .tooltip = "The 64-bit loader's own 240 fps cap. Off: no loader cap; use V-Sync or\n"
+                                       "Frame Rate Limit (Graphics 1 of 2) instead. Applies after a restart.",
                             .labels = {"Off", "On"},
                             .is_visible = loader_frame_cap_shown,
                         },
