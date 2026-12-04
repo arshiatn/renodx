@@ -55,7 +55,9 @@ void main(
       }
     }
   }
-  frame_tex += heat_haze * 0.01f * offset + half_pixel;
+  // The game's add order, (uv + offset) + half pixel: another order moves the uv by its last bit, onto another filter
+  // weight at the scene's edges.
+  frame_tex = (frame_tex + heat_haze * 0.01f * offset) + half_pixel;
 
   float3 colour = g_hdr_rgb_texture.SampleLevel(g_hdr_rgb_texture_sampler_s, frame_tex, 0).rgb;
   float3 bloom = hdr_output_texture.SampleLevel(hdr_output_sampler_s, frame_tex, 0).rgb;
