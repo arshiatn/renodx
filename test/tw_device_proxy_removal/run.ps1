@@ -1,6 +1,7 @@
 # utils/device_proxy.hpp's removed-device path on WARP (tests.cpp: a D3D11On12 proxy device over a WARP D3D12 device,
 # removed by ID3D12Device5::RemoveDevice), attached through mods::swapchain v2. One process per removal site (resize,
-# test, present). No GPU, no game build. Run as x86 and amd64.
+# test, present; test not run without tearing support, RENODX_TW_TEST_NO_TEARING=1 runs as such a PC). No GPU, no game
+# build. Run as x86 and amd64.
 param([ValidateSet('x86', 'amd64')][string]$Architecture = 'amd64')
 $ErrorActionPreference = 'Stop'
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
@@ -19,5 +20,7 @@ if ($LASTEXITCODE -ne 0) { throw 'Device proxy removal test compile failed' }
 foreach ($mode in 'resize', 'test', 'present') {
   Write-Output "== $mode"
   & (Join-Path $testBuild 'device_proxy_removal.exe') $mode
+  # 3: test not run (no tearing support: the proxy never TESTs there).
+  if ($LASTEXITCODE -eq 3 -and $mode -eq 'test') { continue }
   if ($LASTEXITCODE -ne 0) { throw "Device proxy removal test failed ($mode)" }
 }
