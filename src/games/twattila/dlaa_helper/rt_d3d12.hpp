@@ -3616,9 +3616,11 @@ class RtScene12 {
     for (size_t signal = 0; signal < NrdSignals().size(); ++signal) {
       // R-714: a recorded denoiser's last frame moves with the rest (RENODX_TW_PLAY_FRAME_OFFSET's reset comes before
       // the first request makes it; unshifted, every seeded play restarted NRD on its first frame).
+#if !defined(CONTROL_R714_UNSHIFTED)  // the control play's build (RENODX_TW_CONTROL_DEFINES): the bug back
       if (recorded_nrd_[signal] && objects.recorded_nrd[signal]) {
         recorded_nrd_[signal]->kept.last_frame = shifted(*objects.recorded_nrd[signal]);
       }
+#endif
       NrdSignal& nrd = *NrdSignals()[signal];
       if (!nrd.denoiser || !objects.nrd[signal]) continue;
       Nrd12::Kept kept = objects.nrd[signal]->first;
