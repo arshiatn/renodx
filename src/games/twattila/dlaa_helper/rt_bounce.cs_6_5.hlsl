@@ -37,6 +37,18 @@ void main(uint3 id : SV_DispatchThreadID) {
   const float3 normal = SurfaceNormal(pixel, position);
   const float3 origin = RayOrigin(position, normal, Planar(pixel, position, normal));
   const uint rays = max(ambient_rays, 1u);
+  // NRD's hit distance (NRD_BOUNCE), D-25 G2b: each ray clamped at f, a miss counts f, f = REBLUR's normalization at
+  // roughness 1 at this texel's surface (rt_scene.hlsli ReblurHitNormalization; the front's decode, rt_nrd_front.hlsl)
+  // [OFFICIAL: NRD README.md:333-344 + NRD-Sample TraceOpaque.cs.hlsl:743-778: each path's hitT normalized, then
+  // averaged; NRD.hlsli:55-58: "normalized hit distance is AO", an open ray is 1]. [OURS: clamped in metres at f and
+  // the mean stored, not the normalized mean: nrd_hit_distance stays metres (R16F) for NRD_HIT_TRACE and the front's
+  // one normalization, equal to NRD's order in real arithmetic, up to R16F's rounding.] CONTROL_NRD_RANGE_HIT: today's
+  // (a miss counts the range; hits past f kept), as rt_path.hlsli's PathTraceTexel.
+#if defined(CONTROL_NRD_RANGE_HIT)
+  const float hit_range = ambient_range;
+#else
+  const float hit_range = ReblurHitNormalization(position.xyz, view_projection[3]);
+#endif
   float3 arriving = 0.f;
   float hit_sum = 0.f;
   [loop]
@@ -49,7 +61,11 @@ void main(uint3 id : SV_DispatchThreadID) {
     ray.TMin = 0.f;
     ray.TMax = ambient_range;
     TRACE_SURFACE(query, ray)
-    hit_sum += (query.CommittedStatus() == COMMITTED_TRIANGLE_HIT) ? query.CommittedRayT() : ambient_range;
+#if defined(CONTROL_NRD_RANGE_HIT)
+    hit_sum += (query.CommittedStatus() == COMMITTED_TRIANGLE_HIT) ? query.CommittedRayT() : hit_range;
+#else
+    hit_sum += (query.CommittedStatus() == COMMITTED_TRIANGLE_HIT) ? min(query.CommittedRayT(), hit_range) : hit_range;
+#endif
     if (query.CommittedStatus() != COMMITTED_TRIANGLE_HIT) continue;
     const float4 hit = float4(origin + direction * query.CommittedRayT(), 1.f);
     const float4 clip = float4(dot(hit, view_projection[0]), dot(hit, view_projection[1]), dot(hit, view_projection[2]),
@@ -62,6 +78,11 @@ void main(uint3 id : SV_DispatchThreadID) {
     if (seen.w <= 0.f || distance(seen.xyz, hit.xyz) > 0.05f + 0.020004122f * seen.w) continue;
     arriving += light[min(hit_pixel / bounce_scale, uint2(bounce_width, bounce_height) - 1u)];
   }
+#if defined(NRD_HIT_TRACE)
+  // Lab only (as rt_path.hlsli's): the bounce's w = REBLUR's input hit distance (each ray clamped at f), for T1.
+  bounce[id.xy] = float4(arriving / rays, hit_sum / rays);
+#else
   bounce[id.xy] = float4(arriving / rays, distance(position.xyz, sun[uint2(1, 0)].xyz));
+#endif
   if ((flags & NRD_BOUNCE) != 0u) nrd_hit_distance[id.xy] = hit_sum / rays;
 }
