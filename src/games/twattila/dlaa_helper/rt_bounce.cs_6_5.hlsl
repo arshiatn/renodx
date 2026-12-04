@@ -37,14 +37,14 @@ void main(uint3 id : SV_DispatchThreadID) {
   const float3 normal = SurfaceNormal(pixel, position);
   const float3 origin = RayOrigin(position, normal, Planar(pixel, position, normal));
   const uint rays = max(ambient_rays, 1u);
-  // NRD's hit distance (NRD_BOUNCE), D-25 G2b: each ray clamped at f, a miss counts f, f = REBLUR's normalization at
-  // roughness 1 at this texel's surface (rt_scene.hlsli ReblurHitNormalization; the front's decode, rt_nrd_front.hlsl)
+  // NRD_HIT_CLAMP (lab helpers; off by default, ATN 12-04: judged by eye in the game batch first), D-25 G2b: NRD's hit
+  // distance (NRD_BOUNCE) with each ray clamped at f and a miss counted as f, f = REBLUR's normalization at roughness 1
+  // at this texel's surface (rt_scene.hlsli ReblurHitNormalization; the front's decode, rt_nrd_front.hlsl)
   // [OFFICIAL: NRD README.md:333-344 + NRD-Sample TraceOpaque.cs.hlsl:743-778: each path's hitT normalized, then
   // averaged; NRD.hlsli:55-58: "normalized hit distance is AO", an open ray is 1]. [OURS: clamped in metres at f and
   // the mean stored, not the normalized mean: nrd_hit_distance stays metres (R16F) for NRD_HIT_TRACE and the front's
-  // one normalization, equal to NRD's order in real arithmetic, up to R16F's rounding.] Off by default (ATN 12-04:
-  // judged by eye in the game batch first): NRD_HIT_CLAMP builds it (lab helpers); without it today's line to the byte
-  // (a miss counts the range; hits past f kept).
+  // one normalization, equal to NRD's order in real arithmetic, up to R16F's rounding.] Without it (the default): a
+  // miss counts ambient_range and hits past f are kept.
 #if defined(NRD_HIT_CLAMP)
   const float hit_range = ReblurHitNormalization(position.xyz, view_projection[3]);
 #endif
