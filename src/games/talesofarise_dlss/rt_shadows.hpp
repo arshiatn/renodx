@@ -934,10 +934,14 @@ inline bool Fail(const std::string& reason) {
   return false;
 }
 
-// The D3D12 queue stopped (a wait, reset or signal failed): with the device's removed reason when it was removed.
-inline bool QueueStopped(HRESULT removed) {
-  return Fail(FAILED(removed) ? std::format("the D3D12 queue stopped (0x{:08X}).", static_cast<uint32_t>(removed))
-                              : std::string("the D3D12 queue stopped."));
+// The D3D12 queue stopped (a wait, reset or signal failed): with the device's removed reason, read here at the failure
+// (the device may have been removed after a check before the waits), else a failed Signal's own code (an out-of-memory
+// on a healthy device; a failed wait or reset passes none).
+inline bool QueueStopped(HRESULT failed_call = S_OK) {
+  const HRESULT removed = state.gpu.device12->GetDeviceRemovedReason();
+  const HRESULT shown = FAILED(removed) ? removed : failed_call;
+  return Fail(FAILED(shown) ? std::format("the D3D12 queue stopped (0x{:08X}).", static_cast<uint32_t>(shown))
+                            : std::string("the D3D12 queue stopped."));
 }
 
 // The D3D11 and D3D12 objects, made on first use (false and the status say why when the GPU or driver cannot).
@@ -1722,10 +1726,10 @@ inline bool Trace(ID3D11DeviceContext* context) {
   const size_t ring = state.frame % internal::FRAMES_IN_FLIGHT;
   // The frame FRAMES_IN_FLIGHT back is done: its characters' records and pool ranges are free, its compacted sizes
   // readable. A removed device passes the waits (its fences read all ones) and the resets: its removed reason says it.
-  const HRESULT removed = gpu.device12->GetDeviceRemovedReason();
-  if (FAILED(removed) || !internal::WaitFor(gpu.allocator_values[slot]) || !internal::WaitFor(gpu.frame_fences[ring])
-      || FAILED(gpu.allocators[slot]->Reset()) || FAILED(gpu.list->Reset(gpu.allocators[slot].Get(), nullptr))) {
-    return internal::QueueStopped(removed);
+  if (FAILED(gpu.device12->GetDeviceRemovedReason()) || !internal::WaitFor(gpu.allocator_values[slot])
+      || !internal::WaitFor(gpu.frame_fences[ring]) || FAILED(gpu.allocators[slot]->Reset())
+      || FAILED(gpu.list->Reset(gpu.allocators[slot].Get(), nullptr))) {
+    return internal::QueueStopped();
   }
   auto* list = gpu.list.Get();
   const auto uav_barrier = internal::UavBarrier();
@@ -2307,8 +2311,8 @@ inline bool Trace(ID3D11DeviceContext* context) {
   ID3D12CommandList* lists[] = {list};
   gpu.queue->Wait(gpu.fence12.Get(), inputs_ready);
   gpu.queue->ExecuteCommandLists(1, lists);
-  if (FAILED(gpu.queue->Signal(gpu.fence12.Get(), ++gpu.fence_value))) {
-    return internal::QueueStopped(gpu.device12->GetDeviceRemovedReason());
+  if (const HRESULT signalled = gpu.queue->Signal(gpu.fence12.Get(), ++gpu.fence_value); FAILED(signalled)) {
+    return internal::QueueStopped(signalled);
   }
   gpu.allocator_values[slot] = gpu.fence_value;
   gpu.frame_fences[ring] = gpu.fence_value;
@@ -2446,10 +2450,9 @@ inline LightingResult TraceLighting(ID3D11DeviceContext* context, const std::arr
   context->Flush();
 
   const uint32_t slot = gpu.submissions % internal::FRAMES_IN_FLIGHT;
-  const HRESULT removed = gpu.device12->GetDeviceRemovedReason();
-  if (FAILED(removed) || !internal::WaitFor(gpu.allocator_values[slot]) || FAILED(gpu.allocators[slot]->Reset())
-      || FAILED(gpu.list->Reset(gpu.allocators[slot].Get(), nullptr))) {
-    internal::QueueStopped(removed);
+  if (FAILED(gpu.device12->GetDeviceRemovedReason()) || !internal::WaitFor(gpu.allocator_values[slot])
+      || FAILED(gpu.allocators[slot]->Reset()) || FAILED(gpu.list->Reset(gpu.allocators[slot].Get(), nullptr))) {
+    internal::QueueStopped();
     return {};
   }
   auto* list = gpu.list.Get();
@@ -2532,8 +2535,8 @@ inline LightingResult TraceLighting(ID3D11DeviceContext* context, const std::arr
   ID3D12CommandList* lists[] = {list};
   gpu.queue->Wait(gpu.fence12.Get(), inputs_ready);
   gpu.queue->ExecuteCommandLists(1, lists);
-  if (FAILED(gpu.queue->Signal(gpu.fence12.Get(), ++gpu.fence_value))) {
-    internal::QueueStopped(gpu.device12->GetDeviceRemovedReason());
+  if (const HRESULT signalled = gpu.queue->Signal(gpu.fence12.Get(), ++gpu.fence_value); FAILED(signalled)) {
+    internal::QueueStopped(signalled);
     return {};
   }
   gpu.allocator_values[slot] = gpu.fence_value;

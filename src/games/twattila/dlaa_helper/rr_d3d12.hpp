@@ -55,11 +55,12 @@ enum ExtraInput : size_t { PARTICLE_LAYER, COLOR_BEFORE, DOF_GUIDE, EXTRA_INPUTS
 // Requests in flight: each with its own command allocator and list.
 constexpr size_t SLOTS = 3;
 
-// A D3D12 device on the game's GPU of its own, apart from D3D12CreateDevice's one of the process that Streamline holds. While
-// anything holds a device a GPU reset removed no new device can be made in this process (D3D12CreateDevice and the factories
-// answer with the removal), and Streamline does not let go (ATN 2026-11-03: Ray Reconstruction's hang took Streamline's device
-// with it, off by then: no Ray Reconstruction, FSR or XeSS until the game ended). RENODX_TW_D3D12_DEBUG (tests; D3D12's debug
-// layer): its messages in a debugger's output.
+// A D3D12 device on the game's GPU of its own, apart from D3D12CreateDevice's one of the process (ray tracing's without
+// the Agility SDK). While anything holds a device a GPU reset removed no new device can be made in this process
+// (D3D12CreateDevice and the factories answer with the removal), and Streamline does not let go of the device it was
+// given (ATN 2026-11-03: Ray Reconstruction's hang took Streamline's device with it, off by then: no Ray
+// Reconstruction, FSR or XeSS until the game ended). RENODX_TW_D3D12_DEBUG (tests; D3D12's debug layer): its messages
+// in a debugger's output.
 inline HRESULT MakeOwnDevice(IDXGIAdapter1* adapter, ComPtr<ID3D12Device>* device) {
   constexpr GUID DEVICE_FACTORY = {0x114863bf, 0xc386, 0x4aee, {0xb3, 0x9d, 0x8f, 0x0b, 0xbb, 0x06, 0x29, 0x55}};  // CLSID_D3D12DeviceFactory
   constexpr GUID DEBUG_LAYER = {0xf2352aeb, 0xdd84, 0x49fe, {0xb9, 0x7b, 0xa9, 0xdc, 0xfd, 0xcc, 0x1b, 0x4f}};      // CLSID_D3D12Debug

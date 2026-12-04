@@ -414,8 +414,8 @@ class RtScene12 {
     }
 #if defined(RENODX_OMM_SDK)
     const Clock::time_point bakers_started = Clock::now();
-    // Opacity micromaps for new leaves, baked by NVIDIA's OMM SDK (its omm-lib.dll next to the helper): its CPU baker by
-    // default (the first GPU bake stopped ATN's GPU three times, 2026-10-28), its GPU baker with GPU Micromap Baking.
+    // Opacity micromaps for new leaves, baked by NVIDIA's OMM SDK (its omm-lib.dll next to the helper): its GPU baker
+    // with GPU Micromap Baking (the add-on's default), its CPU baker without it.
     if (HMODULE library = (omm_.library == nullptr) ? LoadLibraryW((folder / L"omm-lib.dll").c_str()) : nullptr; library != nullptr) {
       const auto load = [library](auto* function, const char* name) {
         *function = reinterpret_cast<std::remove_pointer_t<decltype(function)>>(GetProcAddress(library, name));
@@ -519,12 +519,11 @@ class RtScene12 {
                           D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON);
       slot.readback = Buffer(uint64_t{COMPACTIONS} * sizeof(uint64_t), D3D12_HEAP_TYPE_READBACK, D3D12_RESOURCE_FLAG_NONE,
                              D3D12_RESOURCE_STATE_COPY_DEST);
-      slot.rows_readback = Buffer(uint64_t{ROWS_READBACK} * 64, D3D12_HEAP_TYPE_READBACK, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_COPY_DEST);
       slot.jobs = Buffer(PLACE_TABLE_BYTES + uint64_t{PLACE_JOBS} * 32, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_FLAG_NONE,
                          D3D12_RESOURCE_STATE_GENERIC_READ);
       slot.left_out = Buffer(LEFT_OUT_BYTES, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON);
       slot.left_out_readback = Buffer(LEFT_OUT_BYTES + sizeof(uint32_t), D3D12_HEAP_TYPE_READBACK, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_COPY_DEST);
-      if (!slot.instances || !slot.table || !slot.sizes || !slot.readback || !slot.rows_readback || !slot.jobs || !slot.left_out
+      if (!slot.instances || !slot.table || !slot.sizes || !slot.readback || !slot.jobs || !slot.left_out
           || !slot.left_out_readback) {
         return Fail("Ray tracing: no memory for its slots' buffers");
       }
@@ -1123,10 +1122,12 @@ class RtScene12 {
         {.code = RT_DI_SHADE, .code_omm = RT_DI_SHADE_OMM, .state = &di_shade_pipeline_},
     }};
     bool di_made = true;
+    const Clock::time_point di_started = Clock::now();  // the init line's (pdi4c_ N7: made with the row off too)
     for (const DiBuild& build : di_builds) {
       const std::span<const unsigned char> code = (dxr12_ ? build.code_omm : build.code);
       di_made = di_made && MakePso(code.data(), code.size(), build.state);
     }
+    const Clock::duration di_took = Clock::now() - di_started;
     if (!di_made) {
       for (const DiBuild& build : di_builds) {
         build.state->Reset();
@@ -1226,14 +1227,17 @@ class RtScene12 {
       std::array<char, 32> variant = {};
       GetEnvironmentVariableA("RENODX_TW_REF_VARIANT", variant.data(), static_cast<DWORD>(variant.size()));
       const auto variant_found = std::ranges::find(REF_VARIANTS, std::string_view(variant.data()));
-      reference_.variant = (variant_found != REF_VARIANTS.end()) ? static_cast<uint32_t>(variant_found - REF_VARIANTS.begin()) : 0u;
-      // A value longer than its buffer (GetEnvironmentVariableA returns the size it needs, the buffer's bytes undefined:
-      // its last one zeroed for the refusal's line) or not in its table reads as unknown (the table's size): no run
-      // (ReferenceRequest).
+      reference_.variant = (variant_found != REF_VARIANTS.end())
+                               ? static_cast<uint32_t>(variant_found - REF_VARIANTS.begin())
+                               : 0u;
+      // A value longer than its buffer (GetEnvironmentVariableA returns the size it needs, the buffer's bytes
+      // undefined: its last one zeroed for the refusal's line) or not in its table reads as unknown (the table's
+      // size): no run (ReferenceRequest).
       const auto asked_index = [](const char* name, std::span<char> asked, std::span<const std::string_view> table) {
         const bool fits = GetEnvironmentVariableA(name, asked.data(), static_cast<DWORD>(asked.size())) < asked.size();
         asked.back() = '\0';
-        return fits ? static_cast<uint32_t>(std::ranges::find(table, std::string_view(asked.data())) - table.begin()) : static_cast<uint32_t>(table.size());
+        return fits ? static_cast<uint32_t>(std::ranges::find(table, std::string_view(asked.data())) - table.begin())
+                    : static_cast<uint32_t>(table.size());
       };
       reference_.code_break = asked_index("RENODX_TW_REF_BREAK", reference_.code_break_asked, REF_BREAKS);
       reference_.inside_mode = asked_index("RENODX_TW_REF_INSIDE", reference_.inside_asked, REF_INSIDE_MODES);
@@ -1285,10 +1289,12 @@ class RtScene12 {
       }};
       const bool made = std::ranges::all_of(passes, [&](const auto& pass) { return MakePso(pass.first.data(), pass.first.size(), pass.second); });
       reference_.phase = made ? ReferencePhase::SETTLE : ReferencePhase::OFF;
-      reference_.note = std::format("\n[TW reference] {} {} {} {} samples ({} a frame), settle {}, window {}, {} groups, seed {}{}", made ? "on:" : "its shaders failed:",
-                                  (reference_.effect == ReferenceEffect::REFLECT) ? "reflect" : "paths", REF_VARIANTS[reference_.variant],
-                                  reference_.total_samples, reference_.slice_samples, reference_.settle, reference_.frames, reference_.groups, reference_.seed,
-                                  (reference_.scale != 1.f) ? std::format(", x{:.3f}", reference_.scale) : std::string());
+      reference_.note = std::format(
+          "\n[TW reference] {} {} {} {} samples ({} a frame), settle {}, window {}, {} groups, seed {}{}",
+          made ? "on:" : "its shaders failed:",
+          (reference_.effect == ReferenceEffect::REFLECT) ? "reflect" : "paths", REF_VARIANTS[reference_.variant],
+          reference_.total_samples, reference_.slice_samples, reference_.settle, reference_.frames, reference_.groups,
+          reference_.seed, (reference_.scale != 1.f) ? std::format(", x{:.3f}", reference_.scale) : std::string());
     }
 #endif
 #if defined(RENODX_SHARC)
@@ -1352,6 +1358,12 @@ class RtScene12 {
                           std::string(path_ser_ ? ", shader execution reordering" : "") + (sharc_path_pipeline_ ? ", SHaRC" : (sharc_failed_.empty() ? "" : ", no SHaRC: its " + sharc_failed_ + " failed"))
                               + (reuse_balanced_pipelines_[0] ? (reuse_balanced_raytraced_pipelines_[0] ? "" : ", no Balanced ReSTIR Light Raytraced: its reuse builds failed")
                                                               : ", no Balanced ReSTIR Light: its reuse builds failed")
+#if defined(RENODX_REGIR) && defined(RENODX_SHARC)
+                              // pd3c_ Nit 2: the paths then take T2's lights while the SHaRC update takes LocalLights'.
+                              + ((sharc_path_pipeline_ && regir_pipeline_ && !sharc_update_regir_pipeline_)
+                                     ? ", SHaRC update without ReGIR (its first 32 torch lights): its twin failed"
+                                     : "")
+#endif
 #if defined(RENODX_REUSE_COMPATIBLE)
                               + (reuse_compatible_pipeline_ ? "" : ", no Matched ReSTIR Neighbours: its reuse builds failed")
 #endif
@@ -1371,6 +1383,10 @@ class RtScene12 {
     const auto ms = [](Clock::duration took) { return std::chrono::duration_cast<std::chrono::milliseconds>(took).count(); };
     slow_report_ += std::format(" Made in {} ms: the device {} ms, the rooms {} ms, the pipelines {} ms, the micromap bakers {} ms.",
                                 ms(Clock::now() - initialize_started), ms(device_took), ms(rooms_made - device_made), ms(pipelines_made - rooms_made), ms(bakers_took));
+#if defined(RENODX_RTXDI_DI)
+    slow_report_ += std::format(" Path-Traced Torch Light's {} builds: {} ms of the pipelines'.", di_builds.size(),
+                                ms(di_took));
+#endif
     slow_report_ += probe_note;
 #if defined(NOISE_SEED_TERM)
     // The harness refuses a seeded run whose helper never said so (a helper without the term plays one IGN for all seeds).
@@ -2984,6 +3000,11 @@ class RtScene12 {
       PlaybackFile file;
       const std::filesystem::path& path = std::get<2>(requests[index]);
       if (!ReadPlaybackFile(path, &file, report)) return false;
+      if (uint32_t block_version = 0; !recording::BlockFitsItsVersion(file.block, &block_version)) {
+        *report = std::format("{}: its block ({} bytes) is shorter than v{}'s ({} bytes)", path.filename().string(),
+                              file.block.size(), block_version, dlaa_bridge::SharedBytes(block_version));
+        return false;
+      }
       ID3D12GraphicsCommandList4* list = RecorderList();
       std::vector<ComPtr<ID3D12Resource>> uploads;
       PlaybackRequest& request = playback_.requests[index];
@@ -3055,7 +3076,14 @@ class RtScene12 {
     }
     const std::unique_ptr<dlaa_bridge::Shared> block = PlaybackBlock(request, frame_offset);
     edit(block.get());
-    // An edited newer field lifted the block's version (rt_serve.h's SHARED_FIELDS): read as that version.
+    // An edited newer field lifted the block's version (rt_serve.h's SHARED_FIELDS): read as that version, only from
+    // recording::OLDEST_LIFTED_VERSION on (an older block's fields in between would read as zeros).
+    if (block->version > playback_.version && playback_.version < recording::OLDEST_LIFTED_VERSION) {
+      *report = std::format("{}: an edit lifts its v{} block to v{} (only from v{} on)",
+                            request.path.filename().string(), playback_.version, block->version,
+                            recording::OLDEST_LIFTED_VERSION);
+      return false;
+    }
     const uint32_t version = std::max(playback_.version, block->version);
     if (request.header.request == 1) {
       before_trace();
@@ -3580,19 +3608,18 @@ class RtScene12 {
 
   // The most rounds a scene settles in before a snapshot: the resident's loops, the player's GPU waits (Settled).
   static constexpr uint32_t SETTLE_LOOPS = 5;
-  // True: nothing on its way that a snapshot cannot hold (micromap bakes, instanced rows read back, a room growing); else
-  // `why` says what.
+  // True: nothing on its way that a snapshot cannot hold (micromap bakes, a room growing); else `why` says what.
   bool Settled(std::string* why) {
     for (Slot& slot : slots_) TakeJournalReads(&slot);
     const size_t bakes = micromap_reads_.size() + micromap_queue_.size() + MicromapsBaking() + micromaps_baked_.size();
-    const auto row_reads = std::ranges::count_if(slots_, [](const Slot& slot) { return !slot.row_reads.empty(); });
 #if defined(RENODX_NVAPI_CLUSTERS)
     const bool growing = placed_growing_.valid() || cluster_growing_.valid();
 #else
     const bool growing = placed_growing_.valid();
 #endif
-    if (bakes != 0 || row_reads != 0 || growing) {
-      *why = std::format("waiting for {} micromap bakes, {} slots' instanced rows{} (no new bakes meanwhile)", bakes, row_reads, growing ? ", a room growing" : "");
+    if (bakes != 0 || growing) {
+      *why = std::format("waiting for {} micromap bakes{} (no new bakes meanwhile)", bakes,
+                         growing ? ", a room growing" : "");
       return false;
     }
     return true;
@@ -3869,7 +3896,12 @@ class RtScene12 {
     const D3D12_RESOURCE_DESC desc = resource->GetDesc();
     if (desc.Dimension != D3D12_RESOURCE_DIMENSION_BUFFER) return std::format("texture#{:x}", reinterpret_cast<uintptr_t>(resource));
     std::string name = std::format("buffer#{:x}", reinterpret_cast<uintptr_t>(resource));
-    use_unnamed_.insert_or_assign(resource->GetGPUVirtualAddress(), std::pair{desc.Width, name});
+    const D3D12_GPU_VIRTUAL_ADDRESS address = resource->GetGPUVirtualAddress();
+    // fcr_ R2: a freed range a new unnamed buffer reuses keeps no stale name: drop every entry it overlaps.
+    auto first = use_unnamed_.upper_bound(address);
+    if (first != use_unnamed_.begin() && std::prev(first)->first + std::prev(first)->second.first > address) --first;
+    use_unnamed_.erase(first, use_unnamed_.lower_bound(address + desc.Width));
+    use_unnamed_.emplace(address, std::pair{desc.Width, name});
     return name;
   }
   std::string UseAddress(D3D12_GPU_VIRTUAL_ADDRESS address) {
@@ -4060,9 +4092,8 @@ class RtScene12 {
 
   // One request: the frame's captures into BLASes, the TLAS of what it drew, the trace; the queue waits for the addon's
   // fence value and signals the next (also when nothing ran). `cluster_data`: its new cluster sets' data (v16, the
-  // second mapping's start). `hold_sun_nrd` (main.cpp, PKG-F F1): no NRD SIGMA made or run for it, the built-in
-  // soft-shadow filter instead. False: nothing traced.
-  bool Trace(const dlaa_bridge::Shared& shared, uint32_t version, std::span<const uint8_t> cluster_data, bool hold_sun_nrd = false) {
+  // second mapping's start). False: nothing traced.
+  bool Trace(const dlaa_bridge::Shared& shared, uint32_t version, std::span<const uint8_t> cluster_data) {
     di_ok_ = 0;  // a trace skipped or failed before its DI: none ran
     if (!visibility_) return false;
     // The GPU harness's RENODX_TW_TEST_REMOVAL: the device removed at the process's third trace, as a GPU hang removes it
@@ -4214,7 +4245,7 @@ class RtScene12 {
     if (reset && test_traces == 3 && GetEnvironmentVariableW(L"RENODX_TW_TEST_BAD_LIST", nullptr, 0) != 0) {
       slot.list->CopyBufferRegion(slot.readback.Get(), 0, slot.sizes.Get(), 0, slot.sizes->GetDesc().Width + sizeof(uint64_t));
     }
-    const bool recorded = reset && Record(shared, version, cluster_data, slot_index, &slot, hold_sun_nrd);
+    const bool recorded = reset && Record(shared, version, cluster_data, slot_index, &slot);
     if (!recorded) slot.capture_keys.clear();
     if (info_queue_) {
       for (UINT64 index = 0; index < std::min<UINT64>(info_queue_->GetNumStoredMessages(), 20); ++index) {
@@ -4703,7 +4734,8 @@ class RtScene12 {
         // ReSTIR Light's, with its REUSE_BALANCED reuse builds), so that switch alone changes a player build's paths too.
         // Without a log line: in any other build the usual shaders run;
         // with SHaRC its paths do (the reuse is the tests'), with Torch and Fire Light in the Light Bounce its reuse does
-        // (the paths are the tests').
+        // (the paths are the tests'). _VALIDATE_RESCALE and _VALIDATE_KEEP_CHROMA mean nothing under TORCH_REGIR (the
+        // light now is a fresh T2 draw, not the sample's own: rt_path.hlsli Validate; pd3c_ Nit 6).
         static const uint32_t reuse_tests = [] {
           uint32_t tests = 0;
           for (const auto& [name, bit] : {std::pair{L"RENODX_TW_REUSE_NO_SPATIAL", REUSE_TEST_NO_SPATIAL}, std::pair{L"RENODX_TW_REUSE_NO_VALIDATE", REUSE_TEST_NO_VALIDATE},
@@ -4839,13 +4871,17 @@ class RtScene12 {
         std::copy_n(shared.rt_view_projection, 16, constants.view_projection.begin());
         std::copy_n(previous_view_projection_.begin(), 16, constants.previous_view_projection.begin());
 #if defined(RENODX_PATH_PROBE)
-        // RENODX_TW_PATH_PROBE=<mode>[,<rays a texel>] (tests): the paths' probe build at the bounce texels (rt_path.hlsli ProbeTexel).
+        // RENODX_TW_PATH_PROBE=<mode>[,<rays a texel>] (tests): the paths' probe build at the bounce texels
+        // (rt_path.hlsli ProbeTexel). <mode>'s bits 0-7 = the kind, bits 16-23 = PROBE_FURNACE's albedo code
+        // (a = code / 200, 0: 0.5; rt_path.hlsli's "furnace's albedo" note); the rays go into bits 8-15, capped at 255
+        // here so they never spill into the albedo byte (ProbeTexel clamps them to 1..94).
         static const uint32_t probe_mode = [] {
           std::array<wchar_t, 32> value = {};
           if (GetEnvironmentVariableW(L"RENODX_TW_PATH_PROBE", value.data(), static_cast<DWORD>(value.size())) == 0) return 0u;
           wchar_t* rays = nullptr;
           const auto mode = static_cast<uint32_t>(std::wcstoul(value.data(), &rays, 10));
-          return mode | (static_cast<uint32_t>((*rays == L',') ? std::wcstoul(rays + 1, nullptr, 10) : 64u) << 8);
+          const unsigned long rays_asked = (*rays == L',') ? std::wcstoul(rays + 1, nullptr, 10) : 64ul;
+          return mode | (static_cast<uint32_t>(std::min(rays_asked, 255ul)) << 8);
         }();
         constants.probe_mode = path_probe_pipeline_ ? probe_mode : 0u;
 #endif
@@ -5370,8 +5406,6 @@ class RtScene12 {
   // Records (InstanceID + geometry index): static meshes first, then each slot's units in turn, then each slot's
   // clusters; the pools: a normal per triangle, a UV per leaf vertex (static meshes first, then each slot's units).
   static constexpr UINT STATIC_RECORDS = 16384;
-  // Instanced meshes' rows read back: a slot's request at most this many instances.
-  static constexpr UINT ROWS_READBACK = 32768;
   // Placed meshes (rt_place.cs_6_5.hlsl): a request's jobs at most (its new captures', its placements'), after the
   // records' BLAS addresses in its upload buffer; the dedupe table's keys.
   static constexpr UINT PLACE_JOBS = dlaa_bridge::RT_CAPTURES + dlaa_bridge::RT_PLACEMENTS;
@@ -5622,8 +5656,10 @@ class RtScene12 {
   static constexpr UINT RTXDI_OFFSET_COUNT = 1024;   // rt_path.hlsli RTXDI_NEIGHBOUR_OFFSETS
   static constexpr uint32_t LIGHTS_IN_PATHS = 128;  // rt_camera.hlsli (PathConstants::lights_in_bounce)
   static constexpr uint32_t LIGHTS_RATIO_BITS = 256;  // rt_camera.hlsli: a trace's, the addon reads flagged bits (RT_SCENE_LIGHT_BITS)
-  static constexpr uint32_t LIGHTS_REGIR = 512;              // rt_scene.hlsli: a paths request's ReGIR cells built
-  static constexpr uint32_t LIGHTS_TORCH_IRRADIANCE = 1024;  // rt_scene.hlsli: rt_lights' torch light (a trace's: written)
+  static constexpr uint32_t LIGHTS_REGIR = 512;  // rt_camera.hlsli: a paths request's ReGIR cells built
+  // rt_camera.hlsli, a paths request's: rt_lights wrote this frame's torch light (torch_irradiance), read at
+  // screen hits
+  static constexpr uint32_t LIGHTS_TORCH_IRRADIANCE = 1024;
   static constexpr UINT LIGHT_KEPT_TEXELS = 5;  // rt_path.hlsli light_kept
   static constexpr UINT CACHE_ENTRIES = 1u << 20;
   // rt_path.hlsli's b3.
@@ -5644,7 +5680,7 @@ class RtScene12 {
     uint32_t lights_in_bounce = 0;  // rt_camera.hlsli LIGHTS_*: the mode (RT_PATH_LIGHTS_IN_BOUNCE 1, with RT_PATH_LIGHT_RATIO 3), the ratio's set and validity
     uint32_t reuse_tests = 0;  // REUSE_TEST_* (tests, and RT_PATH_REUSE_BALANCED's kept light; 0: none)
 #if defined(RENODX_PATH_PROBE)
-    uint32_t probe_mode = 0;  // RENODX_TW_PATH_PROBE: rt_path.hlsli ProbeTexel's mode | its rays a texel << 8
+    uint32_t probe_mode = 0;  // RENODX_TW_PATH_PROBE: ProbeTexel's kind | rays a texel << 8 | furnace albedo << 16
 #endif
   };
   // Torch and Fire Light in the Light Bounce for the harness without an addon asking (RENODX_TW_LIGHTS_IN_BOUNCE: 1 as asked,
@@ -5760,15 +5796,6 @@ class RtScene12 {
     uint8_t* paths_data = nullptr;
     std::string profile_parts;  // the profile line's last field (a trace's record by pass)
     ComPtr<ID3D12Resource> lights;  // its trace's local lights (b4: rt_trace.cs_6_5.hlsl)
-    // Instanced captures' rows copied for the CPU (read when the slot comes round): mesh key, its build, where, how many.
-    ComPtr<ID3D12Resource> rows_readback;
-    struct RowRead {
-      uint64_t key = 0;
-      uint64_t build = 0;
-      uint32_t offset = 0;
-      uint32_t count = 0;
-    };
-    std::vector<RowRead> row_reads;
     // The scene data pass's garbage left out (far off, stretched parts, stretched others, the first such capture's
     // index), read when the slot comes round, with that request's capture keys.
     ComPtr<ID3D12Resource> left_out;
@@ -5838,8 +5865,9 @@ class RtScene12 {
     bool foliage = false;
     bool grass = false;  // RT_GRASS: its instances GRASS_INSTANCE
     bool solid_cut_out = false;  // RT_SOLID_CUT_OUT: alpha-tested in its own group (CUT_OUT_INSTANCE), no light through it
-    // Instanced (RT_INSTANCED): each instance's transform from the first one's space (its BLAS's), read back from its
-    // capture; their places (instance indices, the partitioned TLAS's) from first_instance on.
+    // Instanced (RT_INSTANCED, add-ons v10-13): each instance's transform from the first one's space (its BLAS's),
+    // their places from first_instance on. Always empty since OLDEST_VERSION 20 (R-683: no read-back, free_instances_
+    // never taken); kept for the snapshot format (RecordingLayout).
     std::vector<std::array<float, 12>> transforms;
     uint32_t first_instance = 0;
     // Placed (v14, RT_INSTANCED): in the scene only where its draws put its instances (rt_place), its build rows kept by
@@ -6674,11 +6702,12 @@ class RtScene12 {
   // request (a slice on a frame whose digest is not the freeze frame's is dropped and counted); then every sum, the frozen
   // inputs (their hashes) and the state into `folder`: meta.json, census.json, a .bin a texture (rows packed).
   // RENODX_TW_REF_SETTLE (S, 150), _FRAMES (K, 384, a multiple of 16), _GROUPS (G, 8), _SEED, _VARIANT (full, same_start,
-  // furnace, lout, contact, same_route, contact_sky, particle, particle_shadowed: rt_reference.hlsli REF_*), _SCALE (the synthetic control: the reference
-  // x it), _BREAK (the code-break control: the reference wrong in one known way, REF_BREAKS; a name not there: no run),
-  // _INSIDE (count, the default: hits inside a solid counted; dark: they end their paths too, REF_INSIDE_DARK; else no run),
-  // _FURNACE (<albedo>,<light>), _LIGHT_DISK (1: each local light's ray to a point of its disk, REF_LIGHT_DISK), _DUMP (the
-  // folder), _FILES (the .bin files written: REF_JUDGED_FILES unset, all, or names).
+  // furnace, lout, contact, same_route, contact_sky, particle, particle_shadowed: rt_reference.hlsli REF_*), _SCALE
+  // (the synthetic control: the reference x it), _BREAK (the code-break control: the reference wrong in one known way,
+  // REF_BREAKS; a name not there: no run), _INSIDE (count, the default: hits inside a solid counted; dark: they end
+  // their paths too, REF_INSIDE_DARK; else no run), _FURNACE (<albedo>,<light>), _LIGHT_DISK (1: each local light's ray
+  // to a point of its disk, REF_LIGHT_DISK), _DUMP (the folder), _FILES (the .bin files written: REF_JUDGED_FILES
+  // unset, all, or names).
   enum class ReferenceEffect : uint32_t { PATHS, REFLECT };
   enum class ReferencePhase : uint32_t { OFF, SETTLE, WINDOW, SLICES, DUMPING, DONE };
   enum class ReferenceKind : uint32_t { TRACE, BOUNCE, REFLECTIONS };
@@ -6710,14 +6739,15 @@ class RtScene12 {
   static constexpr uint32_t REF_SOURCE_AMBIENT = 4;
   static constexpr uint32_t REF_SOURCE_FOG = 5;
   // RENODX_TW_REF_CANDIDATE (u0a1b_ 12-01, MUST 4's helper streams) = a Light Bounce's candidate read at the grid's own
-  // coordinates (rt_reference.hlsli REF_SOURCE_*: the index here is the source): bounce (unset), visibility (the sun's
-  // traced visibility: the render pixels with a bounce scale of 1; K2 sun), ambient (rt_trace's, the same pixels) or fog
-  // (rt_fog's: its texels with a bounce scale of 4; K3). Refused (no run): an unknown name, and reflection /
+  // coordinates (rt_reference.hlsli REF_SOURCE_*: the index here is the source): bounce (unset), visibility (the
+  // sun's traced visibility: the render pixels with a bounce scale of 1; K2 sun), ambient (rt_trace's, the same pixels)
+  // or fog (rt_fog's: its texels with a bounce scale of 4; K3). Refused (no run): an unknown name, and reflection /
   // specular_occlusion (the reflections' render-pixel outputs, not a Light Bounce's request's: ku0a3_ NIT 4).
-  static constexpr std::array<std::string_view, 6> REF_CANDIDATES = {"bounce", "reflection", "specular_occlusion", "visibility", "ambient", "fog"};
+  static constexpr std::array<std::string_view, 6> REF_CANDIDATES = {
+      "bounce", "reflection", "specular_occlusion", "visibility", "ambient", "fog"};
   static constexpr uint64_t REF_GROUP_PICTURES_MAX = uint64_t{1920} * 1080;  // grids up to this keep each group's mean (G3)
-  static constexpr std::array<std::string_view, 9> REF_VARIANTS = {"full", "same_start", "furnace", "lout", "contact", "same_route", "contact_sky",
-                                                                   "particle", "particle_shadowed"};
+  static constexpr std::array<std::string_view, 9> REF_VARIANTS = {
+      "full", "same_start", "furnace", "lout", "contact", "same_route", "contact_sky", "particle", "particle_shadowed"};
   // REF_CENSUS's outputs (rt_reference.hlsli REF_OUT_*).
   static constexpr std::array<std::string_view, 12> REF_OUTPUTS = {"bounce", "reflection", "specular", "own_sky_0", "own_sky_1", "reuse_0", "reuse_1",
                                                                   "fog_lights", "ref_mean", "candidate_mean", "ref_m2", "candidate_m2"};
@@ -6829,14 +6859,14 @@ class RtScene12 {
                                   run.code_break_asked.data(), run.inside_asked.data());
       return;
     }
-    // A candidate the accumulate cannot read at the grid's coordinates would judge another texture's texels (ku0a3_ NITs
-    // 2 and 4): unknown, the reflections' outputs, fog without rt_fog's texture.
-    const bool candidate_read = run.candidate == REF_SOURCE_BOUNCE || run.candidate == REF_SOURCE_VISIBILITY || run.candidate == REF_SOURCE_AMBIENT
-                                || (run.candidate == REF_SOURCE_FOG && fog_);
+    // A candidate the accumulate cannot read at the grid's coordinates would judge another texture's texels (ku0a3_
+    // NITs 2 and 4): unknown, the reflections' outputs, fog without rt_fog's texture.
+    const bool candidate_read = run.candidate == REF_SOURCE_BOUNCE || run.candidate == REF_SOURCE_VISIBILITY
+                                || run.candidate == REF_SOURCE_AMBIENT || (run.candidate == REF_SOURCE_FOG && fog_);
     if (!candidate_read) {
       run.phase = ReferencePhase::OFF;
-      slow_report_ += std::format("\n[TW reference] RENODX_TW_REF_CANDIDATE '{}' (bounce, visibility, ambient, fog with Fog Shadows) unknown, too long "
-                                  "or not a Light Bounce's: off",
+      slow_report_ += std::format("\n[TW reference] RENODX_TW_REF_CANDIDATE '{}' (bounce, visibility, ambient, fog "
+                                  "with Fog Shadows) unknown, too long or not a Light Bounce's: off",
                                   run.candidate_asked.data());
       return;
     }
@@ -6947,20 +6977,28 @@ class RtScene12 {
       uint32_t light_count = 0;
       std::memcpy(&light_count, run.frozen_constants.data() + sizeof(run.frozen_settings) + sizeof(PathConstants) + LIGHT_COUNT_OFFSET, sizeof(light_count));
       std::ofstream(run.folder / "meta.json", std::ios::trunc) << std::format(
-          "{{\n  \"suite\": \"ref1\",\n  \"effect\": \"{}\",\n  \"variant\": \"{}\",\n  \"scale\": {},\n  \"direct\": {},\n  \"light_disk\": {},\n  \"candidate\": \"{}\",\n  \"cap_census\": {},\n  \"break\": \"{}\",\n  \"inside\": \"{}\",\n  \"furnace\": [{}, {}],\n"
-          "  \"samples\": {{\"slice\": {}, \"total\": {}, \"groups\": {}, \"per_group\": {}}},\n  \"settle\": {},\n  \"frames\": {},\n  \"batch\": {},\n"
+          "{{\n  \"suite\": \"ref1\",\n  \"effect\": \"{}\",\n  \"variant\": \"{}\",\n  \"scale\": {},\n"
+          "  \"direct\": {},\n  \"light_disk\": {},\n  \"candidate\": \"{}\",\n  \"cap_census\": {},\n"
+          "  \"break\": \"{}\",\n  \"inside\": \"{}\",\n  \"furnace\": [{}, {}],\n"
+          "  \"samples\": {{\"slice\": {}, \"total\": {}, \"groups\": {}, \"per_group\": {}}},\n"
+          "  \"settle\": {},\n  \"frames\": {},\n  \"batch\": {},\n"
           "  \"seed\": {},\n  \"grid\": [{}, {}],\n  \"freeze_frame\": {},\n  \"settings\": [{}],\n"
-          "  \"paths\": {{\"flags\": {}, \"bounces\": {}, \"samples\": {}, \"bounce_range\": {}, \"reflection_range\": {}, \"sky_range\": {}, "
-          "\"bounce_size\": [{}, {}, {}]}},\n  \"lights\": {},\n"
-          "  \"digest\": {{\"frozen\": \"{:08x}{:08x}{:08x}{:08x}\", \"cpu\": \"{:08x}{:08x}\", \"changes_in_window\": {}, \"dropped_slices\": {}, "
-          "\"groups_done\": {}, \"group_slices\": [{}]}},\n  \"frozen\": {{{}, \"constants\": \"{:016x}\"}},\n  \"files\": {{{}\n  }},\n  \"written\": [{}]\n}}\n",
-          (run.effect == ReferenceEffect::REFLECT) ? "reflect" : "paths", REF_VARIANTS[run.variant], run.scale, run.direct, run.light_disk,
-          REF_CANDIDATES[(run.effect == ReferenceEffect::PATHS) ? run.candidate : REF_SOURCE_SPECULAR_OCCLUSION], REF_CAP_CENSUS_BUILT, REF_BREAKS[run.code_break], (REF_INSIDE_MODES[run.inside_mode] == "dark") ? "dark" : "count", run.furnace[0], run.furnace[1],
-          run.slice_samples, run.total_samples, run.groups, run.total_samples / run.groups, run.settle, run.frames, REF_BATCH, run.seed, run.grid[0],
-          run.grid[1], run.freeze_frame, settings, paths.flags, paths.bounces, paths.samples, paths.bounce_range, paths.reflection_range, paths.sky_range,
-          paths.bounce_width, paths.bounce_height, paths.bounce_scale, light_count, state[132], state[133], state[134], state[135],
-          run.frozen_mesh_hash[0], run.frozen_mesh_hash[1], state[141], state[143], state[208], group_slices, hashes, hash_bytes(run.frozen_constants),
-          files, written_names);
+          "  \"paths\": {{\"flags\": {}, \"bounces\": {}, \"samples\": {}, \"bounce_range\": {}, "
+          "\"reflection_range\": {}, \"sky_range\": {}, \"bounce_size\": [{}, {}, {}]}},\n  \"lights\": {},\n"
+          "  \"digest\": {{\"frozen\": \"{:08x}{:08x}{:08x}{:08x}\", \"cpu\": \"{:08x}{:08x}\", "
+          "\"changes_in_window\": {}, \"dropped_slices\": {}, \"groups_done\": {}, \"group_slices\": [{}]}},\n"
+          "  \"frozen\": {{{}, \"constants\": \"{:016x}\"}},\n  \"files\": {{{}\n  }},\n  \"written\": [{}]\n}}\n",
+          (run.effect == ReferenceEffect::REFLECT) ? "reflect" : "paths", REF_VARIANTS[run.variant], run.scale,
+          run.direct, run.light_disk,
+          REF_CANDIDATES[(run.effect == ReferenceEffect::PATHS) ? run.candidate : REF_SOURCE_SPECULAR_OCCLUSION],
+          REF_CAP_CENSUS_BUILT, REF_BREAKS[run.code_break],
+          (REF_INSIDE_MODES[run.inside_mode] == "dark") ? "dark" : "count", run.furnace[0], run.furnace[1],
+          run.slice_samples, run.total_samples, run.groups, run.total_samples / run.groups, run.settle, run.frames,
+          REF_BATCH, run.seed, run.grid[0], run.grid[1], run.freeze_frame, settings, paths.flags,
+          paths.bounces, paths.samples, paths.bounce_range, paths.reflection_range, paths.sky_range, paths.bounce_width,
+          paths.bounce_height, paths.bounce_scale, light_count, state[132], state[133], state[134], state[135],
+          run.frozen_mesh_hash[0], run.frozen_mesh_hash[1], state[141], state[143], state[208], group_slices, hashes,
+          hash_bytes(run.frozen_constants), files, written_names);
       // A RENODX_TW_REF_FILES name that matches no read (a typo) writes nothing: said here, not only by a judge later.
       std::string unmatched;
       for (const std::string& name : run.file_names) {
@@ -7074,13 +7112,15 @@ class RtScene12 {
         trace_output = fog_.Get();
       }
       if (trace_output != nullptr) {
-        const D3D12_RESOURCE_BARRIER to_read = Transition(trace_output, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+        const D3D12_RESOURCE_BARRIER to_read =
+            Transition(trace_output, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
         list->ResourceBarrier(1, &to_read);
       }
-      grid_pass(run.accumulate.Get(), {paths_effect ? run.candidate : REF_SOURCE_SPECULAR_OCCLUSION, index % REF_BATCH, index / REF_BATCH, 0u, 0u, 0u,
-                                       grid[0], grid[1]});
+      grid_pass(run.accumulate.Get(), {paths_effect ? run.candidate : REF_SOURCE_SPECULAR_OCCLUSION, index % REF_BATCH,
+                                       index / REF_BATCH, 0u, 0u, 0u, grid[0], grid[1]});
       if (trace_output != nullptr) {
-        const D3D12_RESOURCE_BARRIER to_common = Transition(trace_output, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON);
+        const D3D12_RESOURCE_BARRIER to_common =
+            Transition(trace_output, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON);
         list->ResourceBarrier(1, &to_common);
       }
       // rt_reference.hlsli REF_OUT_*: a Light Bounce's bounce, own sky and reservoirs at its texels; reflections' at the pixels.
@@ -7259,7 +7299,8 @@ class RtScene12 {
     const std::array<float, 20> parameters = {run.furnace[0], run.furnace[1], 0.f, 0.f, run.scale};
     list->SetComputeRoot32BitConstants(ROOT_BOUNCE, static_cast<UINT>(parameters.size()), parameters.data(), 0);
     grid_pass(((run.effect == ReferenceEffect::PATHS) ? run.paths : run.reflect).Get(),
-              {run.variant | ((run.scale != 1.f) ? REF_SCALED : 0u) | (run.direct ? REF_DIRECT : 0u) | (run.light_disk ? REF_LIGHT_DISK : 0u) | (run.code_break << REF_BREAK_SHIFT)
+              {run.variant | ((run.scale != 1.f) ? REF_SCALED : 0u) | (run.direct ? REF_DIRECT : 0u)
+                   | (run.light_disk ? REF_LIGHT_DISK : 0u) | (run.code_break << REF_BREAK_SHIFT)
                    | ((REF_INSIDE_MODES[run.inside_mode] == "dark") ? REF_INSIDE_DARK : 0u),
                samples, first, group,
                per_group, run.seed, grid[0], grid[1]});
@@ -7776,9 +7817,9 @@ class RtScene12 {
     };
   }
 
-  // The request's commands into the slot's list (closed); false: nothing usable recorded. `hold_sun_nrd`: Trace's.
-  bool Record(const dlaa_bridge::Shared& shared, uint32_t version, std::span<const uint8_t> cluster_data, size_t slot_index, Slot* slot,
-              bool hold_sun_nrd) {
+  // The request's commands into the slot's list (closed); false: nothing usable recorded.
+  bool Record(const dlaa_bridge::Shared& shared, uint32_t version, std::span<const uint8_t> cluster_data,
+              size_t slot_index, Slot* slot) {
     auto* list = slot->list.Get();
     // A request that cannot be recorded: its list closed, a new scene next (Lost; unlike Fail: ATN's debug32, one bad request
     // then left ray tracing off once the textures were made again).
@@ -7889,52 +7930,6 @@ class RtScene12 {
         slot->probe_readback->Unmap(0, &written);
       }
       slot->probe_frame = UINT32_MAX;
-    }
-    // Instanced meshes captured at this slot's last trace: each instance's transform from the first one's space
-    // (rows_k times the inverse of rows_0; degenerate rows: the first instance only).
-    if (!slot->row_reads.empty()) {
-      const D3D12_RANGE read = {.Begin = 0, .End = uint64_t{ROWS_READBACK} * 64};
-      void* mapped = nullptr;
-      if (SUCCEEDED(slot->rows_readback->Map(0, &read, &mapped))) {
-        const auto* rows = static_cast<const std::array<float, 16>*>(mapped);
-        for (const auto& row_read : slot->row_reads) {
-          const auto mesh = meshes_.find(row_read.key);
-          if (mesh == meshes_.end() || mesh->second.build != row_read.build) continue;
-          const auto& first = rows[row_read.offset];
-          // The first instance's 3 x 4 (rows acting on (position, 1)) inverted.
-          const float a = first[0], b = first[1], c = first[2], d = first[4], e = first[5], f = first[6], g = first[8], h = first[9],
-                      i = first[10];
-          const float determinant = a * (e * i - f * h) - b * (d * i - f * g) + c * (d * h - e * g);
-          if (!(std::abs(determinant) > 1.000023e-12f)) continue;
-          const std::array<float, 9> inverse = {(e * i - f * h) / determinant, (c * h - b * i) / determinant, (b * f - c * e) / determinant,
-                                                (f * g - d * i) / determinant, (a * i - c * g) / determinant, (c * d - a * f) / determinant,
-                                                (d * h - e * g) / determinant, (b * g - a * h) / determinant, (a * e - b * d) / determinant};
-          const std::array<float, 3> moved = {first[3], first[7], first[11]};
-          std::vector<std::array<float, 12>> transforms(row_read.count);
-          bool finite = true;
-          for (uint32_t instance = 0; instance < row_read.count; ++instance) {
-            const auto& row = rows[row_read.offset + instance];
-            auto& transform = transforms[instance];
-            for (int r = 0; r < 3; ++r) {
-              float translation = row[r * 4 + 3];
-              for (int column = 0; column < 3; ++column) {
-                const float value = row[r * 4] * inverse[column] + row[r * 4 + 1] * inverse[3 + column] + row[r * 4 + 2] * inverse[6 + column];
-                transform[r * 4 + column] = value;
-                translation -= value * moved[column];
-              }
-              transform[r * 4 + 3] = translation;
-            }
-            finite = finite && std::ranges::all_of(transform, [](float value) { return std::isfinite(value); });
-          }
-          uint32_t first_instance = 0;
-          if (!finite || !free_instances_.Take(row_read.count, &first_instance)) continue;
-          mesh->second.transforms = std::move(transforms);
-          mesh->second.first_instance = first_instance;
-        }
-        const D3D12_RANGE written = {};
-        slot->rows_readback->Unmap(0, &written);
-      }
-      slot->row_reads.clear();
     }
     // Compactions: the BLASes built at this slot's last trace (done) copied into places their compacted size (the
     // kept pool).
@@ -8783,10 +8778,6 @@ class RtScene12 {
 #if defined(RENODX_RECORDER)
       if (SnapshotWaiting()) micromap_room = 0;
 #endif
-      // Instanced captures' rows to read back (their first texel in the vertex buffer).
-      std::vector<Slot::RowRead> row_copies;
-      std::vector<uint32_t> row_sources;
-      uint32_t rows_used = 0;
 #if defined(RENODX_RECORDER)
       std::vector<Slot::JournalRead> journal_copies;  // the journal's: the new static meshes (`offset`: their first vertex here)
 #endif
@@ -8836,11 +8827,6 @@ class RtScene12 {
         if (version >= 14 && (capture.flags & dlaa_bridge::RT_INSTANCED) != 0) {
           mesh.placed = true;
           built_placed.push_back({.key = capture.key, .first_vertex = capture.first_vertex + capture.vertex_count, .instances = capture.instances});
-        } else if (version >= 10 && (capture.flags & dlaa_bridge::RT_INSTANCED) != 0 && capture.instances > 1
-                   && rows_used + capture.instances <= ROWS_READBACK) {
-          row_copies.push_back({.key = capture.key, .build = mesh.build, .offset = rows_used, .count = capture.instances});
-          row_sources.push_back(capture.first_vertex + capture.vertex_count);
-          rows_used += capture.instances;
         }
         if (placement.masked && micromap_room != 0 && mesh.triangles <= MICROMAP_TRIANGLES) {
           micromap_reads.push_back({.key = capture.key, .build = mesh.build, .first_vertex = capture.first_vertex, .triangles = mesh.triangles,
@@ -9312,10 +9298,9 @@ class RtScene12 {
       list->ResourceBarrier(1, &uav_barrier);
       units_record_ = units_record;
       units_masked_ = units_masked || compact_masked;
-      // The new placed meshes' build rows (their first instance's) by record (v14); older addons' instanced captures' rows
-      // into the slot's readback (four texels an instance), the CPU's once it comes round; the new leaves' micromap
-      // inputs (their positions kept, their UVs and mask slice read back: a slice once a request).
-      if (!row_copies.empty() || !built_placed.empty() || !micromap_reads.empty()) {
+      // The new placed meshes' build rows (their first instance's) by record (v14); the new leaves' micromap inputs
+      // (their positions kept, their UVs and mask slice read back: a slice once a request).
+      if (!built_placed.empty() || !micromap_reads.empty()) {
         std::vector<D3D12_RESOURCE_BARRIER> to_source = {
             Transition(vertex_buffer_.Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COPY_SOURCE),
         };
@@ -9327,10 +9312,6 @@ class RtScene12 {
           to_source.push_back(Transition(atlas_.Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COPY_SOURCE));
         }
         list->ResourceBarrier(static_cast<UINT>(to_source.size()), to_source.data());
-        for (size_t index = 0; index < row_copies.size(); ++index) {
-          list->CopyBufferRegion(slot->rows_readback.Get(), uint64_t{row_copies[index].offset} * 64, vertex_buffer_.Get(),
-                                 uint64_t{row_sources[index]} * 16, uint64_t{row_copies[index].count} * 64);
-        }
         for (const auto& built_rows : built_placed) {
           list->CopyBufferRegion(build_rows_.Get(), uint64_t{meshes_[built_rows.key].record} * 48, vertex_buffer_.Get(),
                                  uint64_t{built_rows.first_vertex} * 16, 48);
@@ -9459,7 +9440,6 @@ class RtScene12 {
         for (auto& barrier : to_source) std::swap(barrier.Transition.StateBefore, barrier.Transition.StateAfter);
         to_source.insert(to_source.end(), positions_copied.begin(), positions_copied.end());
         list->ResourceBarrier(static_cast<UINT>(to_source.size()), to_source.data());
-        slot->row_reads = std::move(row_copies);
       }
 #if defined(RENODX_RECORDER)
       // The journal (RENODX_TW_RECORD): the new static meshes' vertices as their builds read them, the CPU's once the slot
@@ -9941,22 +9921,14 @@ class RtScene12 {
           {nrd::ResourceType::IN_DIFF_HITDIST, DXGI_FORMAT_R8_UNORM, NRD_AMBIENT_SIGNAL},
           {nrd::ResourceType::OUT_DIFF_HITDIST, DXGI_FORMAT_R8_UNORM, 0},
       }};
-      nrd_sun = !reconstructed && soft && !hold_sun_nrd && EnsureNrd(&nrd_sun_, nrd::Denoiser::SIGMA_SHADOW_TRANSLUCENCY, "NRD SIGMA", {RT_NRD_FRONT_SUN, sizeof(RT_NRD_FRONT_SUN)},
-                                  {RT_NRD_FINISH_SUN, sizeof(RT_NRD_FINISH_SUN)}, nrd_width, nrd_height, SUN_TEXTURES, frame);
+      nrd_sun = !reconstructed && soft
+                && EnsureNrd(&nrd_sun_, nrd::Denoiser::SIGMA_SHADOW_TRANSLUCENCY, "NRD SIGMA",
+                             {RT_NRD_FRONT_SUN, sizeof(RT_NRD_FRONT_SUN)},
+                             {RT_NRD_FINISH_SUN, sizeof(RT_NRD_FINISH_SUN)}, nrd_width, nrd_height, SUN_TEXTURES,
+                             frame);
       nrd_ambient = (shared.rt_flags & dlaa_bridge::RT_AMBIENT_OCCLUSION) != 0
                     && EnsureNrd(&nrd_ambient_, nrd::Denoiser::REBLUR_DIFFUSE_OCCLUSION, "NRD REBLUR (AO)", {RT_NRD_FRONT_AMBIENT, sizeof(RT_NRD_FRONT_AMBIENT)},
                                  {RT_NRD_FINISH_AMBIENT, sizeof(RT_NRD_FINISH_AMBIENT)}, nrd_width, nrd_height, AMBIENT_TEXTURES, frame);
-      if (hold_sun_nrd && soft && !reconstructed) {
-        slow_report_ += std::format("{}[TW ray tracing] NRD SIGMA held at the set's first traced frame (before Ray Reconstruction's first answer): "
-                                    "the built-in soft-shadow filter there.",
-                                    slow_report_.empty() ? "" : "\n");
-#if defined(RENODX_RECORDER)
-        // The hold is main.cpp's and not recorded: a play traces this frame with NRD SIGMA.
-        if (recording_.on) {
-          recording_.notes += "NRD SIGMA held at the set's first traced frame during the recording; ";
-        }
-#endif
-      }
     }
 #endif
     // Torch and Fire Light in the Light Bounce (helper111): the paths take the first 32 lights; rt_lights leaves them dark
@@ -12632,7 +12604,7 @@ class RtScene12 {
   UINT descriptor_size_ = 0;
   Ranges free_triangles_;
   Ranges free_uvs_;
-  Ranges free_instances_;  // the instanced meshes' places, STATIC_RECORDS to MAX_INSTANCES
+  Ranges free_instances_;  // the instanced meshes' places, STATIC_RECORDS on; never taken now (Mesh::transforms)
   std::vector<uint32_t> free_records_;
   std::vector<PendingFree> pending_frees_;
   // The addon's.

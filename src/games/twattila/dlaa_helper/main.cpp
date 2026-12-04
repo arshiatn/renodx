@@ -505,6 +505,27 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
                             std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - device_started).count())
                     .c_str());
   }
+  DXGI_ADAPTER_DESC1 adapter_description = {};
+  adapter->GetDesc1(&adapter_description);
+  // G23 2i-2 (R-153): the GPU and its user-mode driver. The UMD version from CheckInterfaceSupport(IDXGIDevice):
+  // Microsoft documents it for D3D10.x interfaces only (DXGI_ERROR_UNSUPPORTED for D3D11 on), IDXGIDevice is the common
+  // probe (Chromium's gpu_info_collector_win.cc).
+  {
+    std::array<char, 512> gpu_name = {};
+    WideCharToMultiByte(CP_UTF8, 0, adapter_description.Description, -1, gpu_name.data(),
+                        static_cast<int>(gpu_name.size()), nullptr, nullptr);
+    LARGE_INTEGER umd = {};
+    const HRESULT umd_read = adapter->CheckInterfaceSupport(__uuidof(IDXGIDevice), &umd);
+    const auto umd_word = [&umd](int index) {
+      return (static_cast<uint64_t>(umd.QuadPart) >> (48 - (16 * index))) & 0xFFFFu;
+    };
+    const std::string driver = SUCCEEDED(umd_read)
+                                   ? std::format("{}.{}.{}.{}", umd_word(0), umd_word(1), umd_word(2), umd_word(3))
+                                   : std::format("unknown (0x{:08X})", static_cast<uint32_t>(umd_read));
+    LogWithTime(std::format("[TW DLAA helper] GPU {} (vendor 0x{:04X}, device 0x{:04X}), driver {}.", gpu_name.data(),
+                            adapter_description.VendorId, adapter_description.DeviceId, driver)
+                    .c_str());
+  }
   // This process's video memory (the release lines) and PKG-F F0's memory lines at its events (rt_d3d12.hpp MemoryLine:
   // the helper's start, the opens, the first answer, the idle releases; the scene's own in its reports). `open`: an open's
   // line, then a line of its own under 2 GB of commit left (no behaviour change: pkgf_design Q-F4).
@@ -617,8 +638,6 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     }
     proxy_generation = std::make_unique<twattila::dlaa_helper::ProxyFrameGeneration12>();
   };
-  DXGI_ADAPTER_DESC1 adapter_description = {};
-  adapter->GetDesc1(&adapter_description);
   // RENODX_TW_FAKE_VENDOR (tests): another's GPU, as in the addon.
   if (std::array<wchar_t, 16> fake = {}; GetEnvironmentVariableW(L"RENODX_TW_FAKE_VENDOR", fake.data(), static_cast<DWORD>(fake.size())) != 0) {
     adapter_description.VendorId = std::wcstoul(fake.data(), nullptr, 16);
@@ -642,7 +661,6 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
   struct Work {
     std::unique_ptr<twattila::dlaa_bridge::Shared> shared;
     std::vector<uint8_t> sets;
-    bool hold_sun_nrd = false;  // RtScene12::Trace's
   };
   struct RtWork {
     std::mutex mutex;
@@ -753,7 +771,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     say(std::format("[TW recorder] Recording frames {} to {} into {} ({}).", frame, recorder.last, into.string(), why));
   };
 #endif
-  const auto run = [&](const twattila::dlaa_bridge::Shared& from, std::span<const uint8_t> sets, bool hold_sun_nrd) {
+  const auto run = [&](const twattila::dlaa_bridge::Shared& from, std::span<const uint8_t> sets) {
     if (version >= 7 && from.rt_request >= 2) return scene->Paths(from, version, from.rt_request == 3);
 #if defined(RENODX_RECORDER)
     record(from);
@@ -762,7 +780,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     // frame boundary (the helper never presents, its default delimiter).
     NGFX_FrameBoundary_D3D12_Params boundary = {.version = NGFX_FrameBoundary_D3D12_Params_VER, .commandQueue = scene->Queue()};
     NGFX_FrameBoundary_D3D12(&boundary);
-    return scene->Trace(from, version, sets, hold_sun_nrd);
+    return scene->Trace(from, version, sets);
   };
   const auto kind = [&](const twattila::dlaa_bridge::Shared& from) {
     return std::min<uint32_t>(version >= 7 ? from.rt_request : 1u, 3u) - 1;
@@ -793,7 +811,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
       rt_work.pending.pop_front();
       rt_work.busy = true;
       lock.unlock();
-      const bool ran = run(*work.shared, work.sets, work.hold_sun_nrd);
+      const bool ran = run(*work.shared, work.sets);
       publish();
       lock.lock();
       rt_work.ran[kind(*work.shared)] = ran;
@@ -1019,6 +1037,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
       proxy_generation->FreeResources();
     }
   };
+  std::string generation_refusal;
   const auto open_generation = [&] {
     using namespace twattila::dlaa_bridge;
     const auto started = std::chrono::steady_clock::now();
@@ -1071,7 +1090,11 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
       if (!generation_open) {
         // Sticky inside FSR's or XeSS's object, not a new device refused for a while after GPU resets; Streamline's is its own.
         generation_refused[backend] = backend != FG_BACKEND_DLSS && proxy_generation->Failed();
-        ReShadeLogMessage(nullptr, 0, generation_status());
+        // A refused device is asked again each second: its refusal is said once.
+        if (generation_refusal != generation_status()) {
+          generation_refusal = generation_status();
+          ReShadeLogMessage(nullptr, 0, generation_status());
+        }
       }
     }
     // The other's textures of the last set let go.
@@ -1281,8 +1304,6 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     }
   }
   auto refused_tried = std::chrono::steady_clock::now();
-  // PKG-F F1: this set's first traced frame (UINT32_MAX: none yet).
-  uint32_t first_traced_frame = UINT32_MAX;
   uint32_t exit_code = twattila::dlaa_bridge::HELPER_EXIT_DONE;
   DWORD woken = WAIT_OBJECT_0;
   while ((woken = next_request()) == WAIT_OBJECT_0) {
@@ -1384,7 +1405,6 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
       upscaler_tried = false;
       upscaler_open = false;
       reconstruction_open = false;
-      first_traced_frame = UINT32_MAX;
       // R-648: an upscaler this set cannot run (FSR / XeSS in DLSS's set, Ray Reconstruction without its guides or in FSR's
       // set) is idle now, let go after this answer as after IDLE_RELEASE: a switch held the one before's memory 10 s beside
       // the new one's (FSR's ~0.5 GB, Ray Reconstruction's device). A set's own requests keep the 10 s (Ray Reconstruction
@@ -1446,14 +1466,20 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     // A GPU reset removed frame generation's device: a new one on this set (until then requests pass without it).
     if (generation_open && generation_lost()) open_generation();
     const auto now = std::chrono::steady_clock::now();
-    // A device refused while another's removed one is held (frame generation's: MakeOwnDevice): asked again each second,
-    // a next set may not come (until then requests pass without them).
+    // A device refused while another's removed one is held (MakeOwnDevice): asked again each second, a next set may not
+    // come (until then requests pass without them). Frame generation's unless its backend gave up on this GPU or
+    // driver.
     if (now - refused_tried > std::chrono::seconds(1)) {
       refused_tried = now;
       if (other_upscaler()) {
         upscaler_tried = upscaler_tried && upscaler_open;
       } else if (shared->ray_reconstruction != 0 && !reconstruction_open && !reconstruction_idle) {
         open_reconstruction();
+      }
+      if (version >= 5 && shared->fg_frame != 0 && !generation_open
+          && !(generation_backend == twattila::dlaa_bridge::FG_BACKEND_DLSS ? generation->Failed()
+                                                                             : proxy_generation->Failed())) {
+        open_generation();
       }
     }
     // Both let go after IDLE_RELEASE (a later battle, an alt-tab) and asked for again by this request (the Ray Reconstruction
@@ -1537,15 +1563,9 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
         if (version >= 18) shared->rt_sway_range = 0.f;
         if (version >= 31) shared->rt_grass_range = 0.f;
       }
-      // PKG-F F1, a bug fix (pkgf_design F1; the narrative in the plan, R-610): with Ray Reconstruction open for this set,
-      // its first traced frame comes before Ray Reconstruction's first answer (no RT_RECONSTRUCTED yet), so NRD SIGMA made
-      // there would never run again: that trace holds it (the built-in soft-shadow filter instead). Only SIGMA: for a frame
-      // that asks NRD the addon skips its own AO, Light Bounce and reflection filters, so those denoisers run as asked.
-      if (shared->rt_request == 1 && first_traced_frame == UINT32_MAX) {
-        first_traced_frame = shared->rt_frame;
-      }
-      const bool hold_sun_nrd = reconstruction_open && shared->rt_request == 1 && shared->rt_frame == first_traced_frame
-                                && (shared->rt_flags & twattila::dlaa_bridge::RT_RECONSTRUCTED) == 0;
+      // Under Ray Reconstruction the add-on asks no NRD before a set's first answer (rt_core NrdAsked, add-ons from
+      // ba63ef4ad on; Ryse 1e9996587); an older add-on's first RR frame makes NRD SIGMA once (released after
+      // NRD_RELEASE_FRAMES).
       bool queued = false;
       bool pending_full = false;
       if (scene_open) {
@@ -1555,7 +1575,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
           auto copy = std::make_unique<twattila::dlaa_bridge::Shared>();
           std::memcpy(copy.get(), shared, twattila::dlaa_bridge::SharedBytes(version));
           const auto sets = new_sets(*shared);
-          rt_work.pending.push_back({.shared = std::move(copy), .sets = {sets.begin(), sets.end()}, .hold_sun_nrd = hold_sun_nrd});
+          rt_work.pending.push_back({.shared = std::move(copy), .sets = {sets.begin(), sets.end()}});
           queued = true;
         }
       }
@@ -1579,7 +1599,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
         if (replayable && scene_open) {
           twattila::dlaa_helper::WaitForGpu(fence.Get(), replay_wait, shared->value, 5000);
         }
-        evaluated = scene_open && run(*shared, new_sets(*shared), hold_sun_nrd);
+        evaluated = scene_open && run(*shared, new_sets(*shared));
         if (scene_open) {
           const std::unique_lock lock(rt_work.mutex);
           rt_work.ran[kind(*shared)] = evaluated;

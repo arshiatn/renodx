@@ -405,7 +405,7 @@ inline void ApplyLights(const LightFrame& frame, dlaa_bridge::Shared* block) {
 // the helper reads it; 0: older than any recording). The lift is sound while a field's absent value is its default
 // initializer (dlaa_bridge.h Shared): the fields past an old block keep those (rt_d3d12.hpp PlaybackBlock), so every
 // field a lift reaches but no edit sets reads as an older addon's. A field whose absent value is not its initializer
-// breaks that.
+// breaks that: the player lifts only from recording::OLDEST_LIFTED_VERSION on (PlayRequest refuses an older block).
 using SharedMember = std::variant<uint32_t dlaa_bridge::Shared::*, float dlaa_bridge::Shared::*>;
 struct SharedField {
   std::string_view name;

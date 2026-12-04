@@ -982,7 +982,8 @@ inline bool Prepare(ID3D11Device* native_device, UINT width, UINT height, bool g
     }
     return remote;
   };
-  const auto make = [&](DXGI_FORMAT format, Texture* texture, uint64_t* shared_handle, UINT texture_width = 0, UINT texture_height = 0) {
+  const auto make = [&](DXGI_FORMAT format, Texture* texture, uint64_t* shared_handle, UINT texture_width = 0,
+                        UINT texture_height = 0, const D3D11_SUBRESOURCE_DATA* initial_data = nullptr) {
     const D3D11_TEXTURE2D_DESC desc = {
         .Width = (texture_width != 0 ? texture_width : width),
         .Height = (texture_height != 0 ? texture_height : height),
@@ -996,7 +997,7 @@ inline bool Prepare(ID3D11Device* native_device, UINT width, UINT height, bool g
     };
     ComPtr<IDXGIResource1> resource;
     HANDLE handle = nullptr;
-    const bool made = SUCCEEDED(device->CreateTexture2D(&desc, nullptr, texture->texture.GetAddressOf()))
+    const bool made = SUCCEEDED(device->CreateTexture2D(&desc, initial_data, texture->texture.GetAddressOf()))
                       && SUCCEEDED(device->CreateShaderResourceView(texture->texture.Get(), nullptr, texture->srv.GetAddressOf()))
                       && SUCCEEDED(device->CreateUnorderedAccessView(texture->texture.Get(), nullptr, texture->uav.GetAddressOf()))
                       && SUCCEEDED(texture->texture.As(&resource))
@@ -1067,6 +1068,11 @@ inline bool Prepare(ID3D11Device* native_device, UINT width, UINT height, bool g
     return true;
   };
   HANDLE fence_handle = nullptr;
+  // rt_sun made zeroed (d18 3.3, a bug fix): a texel neither the game's rt_sun.cs nor the harness writes (texel 2's
+  // "0: not written yet", rt_light_tiles.hlsli; texels 3-8 without HARNESS_SKY) reads 0, not undefined memory
+  // [OFFICIAL: sdk-api nf-d3d11-id3d11device-createtexture2d.md:70: no initial data, undefined contents].
+  static constexpr std::array<float, 16 * 4> SUN_ZEROS = {};
+  const D3D11_SUBRESOURCE_DATA sun_zeros = {.pSysMem = SUN_ZEROS.data(), .SysMemPitch = sizeof(SUN_ZEROS)};
   const bool made = make(DXGI_FORMAT_R16G16B16A16_FLOAT, &bridge.color, &shared.color)
                     && make(DXGI_FORMAT_R32_FLOAT, &bridge.depth, &shared.depth)
                     && make(DXGI_FORMAT_R16G16_FLOAT, &bridge.motion, &shared.motion)
@@ -1079,7 +1085,7 @@ inline bool Prepare(ID3D11Device* native_device, UINT width, UINT height, bool g
                     && (!ray_tracing
                         || (make(DXGI_FORMAT_R32G32B32A32_FLOAT, &bridge.rt_vertices, &shared.rt_vertices, RT_TRANSFER_WIDTH, RT_TRANSFER_HEIGHT)
                             && make(DXGI_FORMAT_R32G32B32A32_FLOAT, &bridge.rt_positions, &shared.rt_positions)
-                            && make(DXGI_FORMAT_R32G32B32A32_FLOAT, &bridge.rt_sun, &shared.rt_sun, 16, 1)
+                            && make(DXGI_FORMAT_R32G32B32A32_FLOAT, &bridge.rt_sun, &shared.rt_sun, 16, 1, &sun_zeros)
                             && make(DXGI_FORMAT_R8_UNORM, &bridge.rt_visibility, &shared.rt_visibility)
                             && make(DXGI_FORMAT_R8_UNORM, &bridge.rt_ambient, &shared.rt_ambient)
                             && make(DXGI_FORMAT_R11G11B10_FLOAT, &bridge.rt_light, &shared.rt_light)
