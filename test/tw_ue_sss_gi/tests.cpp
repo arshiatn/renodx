@@ -1,5 +1,5 @@
 // Bend's screen-space shadows and GT-VBGI on the Unreal games (talesofarise_dlss/ue_screen_space_shadows.hpp,
-// ue_light_bounce.hpp) on WARP, through their Compute and Apply with a game's embedded shaders (run.ps1 builds this
+// ue_light_bounce.hpp) on the hardware GPU (UE_SSS_WARP=1: WARP), through their Compute and Apply with a game's embedded shaders (run.ps1 builds this
 // twice): build\expeditionsrome.include with -DUE_GAME_ROME (UE 4.23: View rows 8+ moved by 4, the sun from the
 // light's FDeferredLightUniformStruct, GT-VBGI added into a target x the diffuse colour) or build\talesofarise.include
 // (UE 4.21: the sun from Bandai's ScreenToShadow, GT-VBGI as the light arriving for its lighting pass).
@@ -276,7 +276,7 @@ static Texture DepthTexture(const std::vector<Pixel>& pixels) {
 // ---- 1. Bend ---------------------------------------------------------------------------------------------------------
 
 // UE_SSS_4K: main lowers it to 14 degrees, still beyond the box. With this one at 4K, 0.005's depth window spans many
-// pixels of each ray, so all four of Bend's sample lanes agree: no pixel at R-620's tie code at any Length 24-2400.
+// pixels of each ray, so all four of Bend's sample lanes agree: no pixel at R-620's tie code at any Length 24-1920.
 static Vector TOWARD_SUN = Normalize({0.f, 0.55f, 0.6f});
 
 // The sun's constants as the game binds them at the pass (Rome: the light's FDeferredLightUniformStruct, 160 bytes;
@@ -308,9 +308,10 @@ static void TestBend() {
   const Texture depth = DepthTexture(pixels);
   const auto view_rows = ViewRows();
   const auto view = ConstantBuffer(view_rows.data(), static_cast<UINT>(view_rows.size() * sizeof(Row)));
-  // Bend's Length (render pixels) x the height's share of 216 lines: at 4K the march covers the 384 x 216 scene's ground.
+  // Bend's Length (render pixels) x the height's share of 216 lines (the 384 x 216 scene's reach), within the Length row's
+  // 1920 (the long tier's groupshared: past it reads are undefined, the 5090 and WARP 0.2 M pixels apart at 2400).
   const twattila::screen_space_shadows::Settings settings = {
-      .enabled = true, .samples = twattila::screen_space_shadows::Settings{}.samples * static_cast<float>(HEIGHT) / 216.f};
+      .enabled = true, .samples = std::min(twattila::screen_space_shadows::Settings{}.samples * static_cast<float>(HEIGHT) / 216.f, 1920.f)};
   const auto run = [&](bool shadowed, const twattila::screen_space_shadows::Settings& with) -> std::vector<float> {
     const talesofarise::ue_screen_space_shadows::Inputs inputs = {
         .depth = depth.srv.Get(), .sun = {.buffer = SunConstants(shadowed)}, .view = {.buffer = view}, .render_share = 1.f};
@@ -707,15 +708,15 @@ static void TestContactShadows(const char* dumped_path) {
 #endif
 
 int main(int argc, char** argv) {
-  // WARP until R-620 is proven on the 5090: there Bend occluded 110 of 218 shadowed ground pixels (WARP 218; the bar 85%),
-  // exact 0.5 ties stored as 127 (R-620 now writes the nearest code). The proof: UE_SSS_4K=1 (ATN: GPU tests at 4K, the
-  // sun lowered for ties), with UE_SSS_GPU=1 (the hardware GPU) the tie line as WARP's (scratch\ab_1204\r620_gpu.ps1).
+  // The hardware GPU (ATN: no WARP where the GPU can; UE_SSS_WARP=1: WARP). Before R-620 the 5090 occluded 110 of the 218
+  // shadowed ground pixels (exact 0.5 ties stored as 127; R-620 writes the nearest code): 218 now, as WARP. UE_SSS_4K=1:
+  // 3840 x 2160, the sun lowered for ties (scratch\ab_1204\r620_gpu.ps1: none stored low; unrounded 106).
   if (std::getenv("UE_SSS_4K") != nullptr) {
     WIDTH = 3840;
     HEIGHT = 2160;
     TOWARD_SUN = Normalize({0.f, 1.f, 0.25f});
   }
-  REQUIRE(SUCCEEDED(D3D11CreateDevice(tw_test::Adapter(/*warp=*/std::getenv("UE_SSS_GPU") == nullptr).Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, nullptr, 0,
+  REQUIRE(SUCCEEDED(D3D11CreateDevice(tw_test::Adapter(/*warp=*/std::getenv("UE_SSS_WARP") != nullptr).Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, nullptr, 0,
                                       D3D11_SDK_VERSION, device.GetAddressOf(), nullptr, context.GetAddressOf())));
   TestBend();
   if (WIDTH != 384) {
