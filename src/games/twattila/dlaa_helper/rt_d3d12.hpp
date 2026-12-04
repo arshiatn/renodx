@@ -7846,6 +7846,12 @@ class RtScene12 {
   void Mark(ID3D12GraphicsCommandList* list, const wchar_t* pass) {
 #if defined(RENODX_RECORDER)
     ServeMark(list, pass);
+    // RENODX_TW_TEST_PASS_BARRIERS (R-754, recorder build): a UAV barrier on every resource before each pass, so no pass
+    // can overlap an earlier one's writes (WARP's set X: a missing barrier, or not).
+    if (pass_barriers_) {
+      const D3D12_RESOURCE_BARRIER every = {.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV};
+      list->ResourceBarrier(1, &every);
+    }
 #endif
     if (!details_) return;
     CpuMark(pass);
@@ -12591,6 +12597,9 @@ class RtScene12 {
   // The driver refused the cluster BLASes' batched build: one call each (RENODX_TW_TEST_CLUSTER_BLASES_APART: from the
   // start, the GPU harness's check of that path).
   bool cluster_blases_apart_ = GetEnvironmentVariableW(L"RENODX_TW_TEST_CLUSTER_BLASES_APART", nullptr, 0) != 0;
+#if defined(RENODX_RECORDER)
+  const bool pass_barriers_ = GetEnvironmentVariableW(L"RENODX_TW_TEST_PASS_BARRIERS", nullptr, 0) != 0;  // Mark
+#endif
   // Record's refused Mega Geometry calls already in the log: templates 1, CLAS instantiate 2, CLAS build 4, a BLAS 8.
   uint32_t cluster_refusals_said_ = 0;
   uint64_t templated_wanted_ = 0;          // and the clusters its runs wanted (fitting or not)
