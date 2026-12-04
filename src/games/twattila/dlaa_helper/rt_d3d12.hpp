@@ -3573,6 +3573,8 @@ class RtScene12 {
     uint32_t room_requests = 0;
 #if defined(RENODX_NRD)
     std::array<std::optional<std::pair<Nrd12::Kept, uint32_t>>, 4> nrd;
+    // A play's recorded denoisers not made yet (EnsureNrd takes each at its first request): their last frames.
+    std::array<std::optional<uint32_t>, 4> recorded_nrd;
 #endif
   };
   // Objects of this scene between requests; the last trace's placed instances' counter taken (as SaveRecordingState takes
@@ -3592,6 +3594,7 @@ class RtScene12 {
     for (size_t signal = 0; signal < NrdSignals().size(); ++signal) {
       const NrdSignal& nrd = *NrdSignals()[signal];
       if (nrd.denoiser) objects.nrd[signal] = std::pair{nrd.denoiser->Saved(), nrd.used_frame};
+      if (recorded_nrd_[signal]) objects.recorded_nrd[signal] = recorded_nrd_[signal]->kept.last_frame;
     }
 #endif
     return objects;
@@ -3611,6 +3614,11 @@ class RtScene12 {
     room_requests_ = objects.room_requests;
 #if defined(RENODX_NRD)
     for (size_t signal = 0; signal < NrdSignals().size(); ++signal) {
+      // R-714: a recorded denoiser's last frame moves with the rest (RENODX_TW_PLAY_FRAME_OFFSET's reset comes before
+      // the first request makes it; unshifted, every seeded play restarted NRD on its first frame).
+      if (recorded_nrd_[signal] && objects.recorded_nrd[signal]) {
+        recorded_nrd_[signal]->kept.last_frame = shifted(*objects.recorded_nrd[signal]);
+      }
       NrdSignal& nrd = *NrdSignals()[signal];
       if (!nrd.denoiser || !objects.nrd[signal]) continue;
       Nrd12::Kept kept = objects.nrd[signal]->first;
@@ -7516,7 +7524,12 @@ class RtScene12 {
       }
       restored = list != nullptr && WaitFor(SubmitRecorderList(list)) && restored;
       if (restored) made->Restore(recorded->kept);
-      slow_report_ += std::format("{}[TW player] {}: the recording's history {}.", slow_report_.empty() ? "" : "\n", name, restored ? "taken" : "NOT taken: " + why);
+      // Its first frame here continues the recorded history or restarts it (Nrd12::Run's rule; R-714's check).
+      const uint32_t last = recorded->kept.last_frame;
+      const std::string taken = std::format("taken (its last frame {}, this one {}: {})", last, frame,
+                                            (frame == last + 1 || frame == last) ? "continues" : "RESTARTS");
+      slow_report_ += std::format("{}[TW player] {}: the recording's history {}.", slow_report_.empty() ? "" : "\n",
+                                  name, restored ? taken : "NOT taken: " + why);
       recorded.reset();
     }
 #endif
