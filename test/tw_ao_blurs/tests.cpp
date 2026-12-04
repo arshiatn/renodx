@@ -1,11 +1,16 @@
 // The game's AO blurs (ssao.hlsl blur_x, blur_y: Attila's and Thrones' B4026AF2 / 6203C824, Rome II's 41894C1F / 7DDD84A3)
-// on WARP until R-624, the game's bytes from its dump, bound by their reflected names: under Path-Traced Ambient the AO pass writes
-// white, and rt_scene.hpp's OnAmbientBlurDraw leaves both blurs out and clears blur_y's target to 1 instead. That is the
-// same picture only if the blurs of white give exactly 1 in their R16F targets for every depth: their weights sum the same
-// way above and below the division, the centre tap weighs 1 (no 0 / 0).
-// A. white in: blur_x's and blur_y's R16F results exactly 1.0 (0x3C00) at every texel, for blur sharpness 0, 4 and 1000 and
-//    a depth with edges, sky (1) and near texels; their R32F results' largest distance from 1 printed.
-// B. CONTROL: an AO with shading in: blur_y's R16F result is not 1 everywhere (the blurs ran on it).
+// on the GPU at 3840 x 2160, the game's bytes from its dump, bound by their reflected names: under Path-Traced Ambient the AO
+// pass writes white, and rt_scene.hpp's OnAmbientBlurDraw leaves both blurs out and clears blur_y's target to 1 instead. The
+// blurs of white are exactly 1 in exact arithmetic (B-truth: their weights sum the same way above and below the division, the
+// centre tap weighs 1, no 0 / 0), so the clear to 1 is the true value. On the RTX 5090 the ratio of sums lands 1 - 2 ulp
+// below 1 (FFMA and the approximate divide) and each R16F write may round that toward zero, one fp16 step below its
+// inputs' value: rounding D3D11 allows for float-to-float16 conversion (R-624, gpu5_ 12-01 group B; WARP rounds to 1).
+// blur_x reads white (1): 1.0 (0x3C00) or one step below (0x3BFF). blur_y reads blur_x's R16F texels (1 or 0x3BFF): 1 down
+// to one step below 0x3BFF (0x3BFE).
+// A. white in: every texel of blur_x's and blur_y's R16F results within that range, for blur sharpness 0, 4 and 1000 and a
+//    depth with edges, sky (1) and near texels; the texels per code below 1 and the R32F results' largest distance from 1
+//    printed.
+// B. CONTROL: an AO with shading in: blur_y's R16F result is outside blur_y's range (the blurs ran on it).
 // tests.exe <game csos folder> <blur_x hash> <blur_y hash> [<another folder> <blur_x> <blur_y> ...]
 #include <windows.h>
 #include <d3d11.h>
@@ -19,9 +24,12 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <format>
 #include <fstream>
 #include <iterator>
+#include <map>
 #include <string>
+#include <tuple>
 #include <vector>
 
 #include "../tw_device.hpp"
@@ -250,8 +258,7 @@ int main(int argc, char** argv) {
     return 2;
   }
   const D3D_FEATURE_LEVEL level = D3D_FEATURE_LEVEL_11_0;
-  // WARP until R-624: on the 5090 the game's blurs of white are not exactly 1 (R16F blur_y: 3332 of 8192 texels at 128 x 64).
-  if (FAILED(D3D11CreateDevice(tw_test::Adapter(/*warp=*/true).Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, &level, 1, D3D11_SDK_VERSION, device.GetAddressOf(), nullptr,
+  if (FAILED(D3D11CreateDevice(tw_test::Adapter().Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, &level, 1, D3D11_SDK_VERSION, device.GetAddressOf(), nullptr,
                                context.GetAddressOf()))) {
     std::printf("FAIL: no device\n");
     return 1;
@@ -273,6 +280,10 @@ int main(int argc, char** argv) {
   const auto white_view = FloatTexture(WIDTH, HEIGHT, white);
   const auto shaded_view = FloatTexture(WIDTH, HEIGHT, shaded);
   constexpr uint16_t HALF_ONE = 0x3C00;
+  // The lowest R16F code each blur may write for white in (see A above).
+  constexpr uint16_t BLUR_X_LOWEST = 0x3BFF;
+  constexpr uint16_t BLUR_Y_LOWEST = 0x3BFE;
+  const auto outside = [](uint16_t value, uint16_t lowest) { return value < lowest || value > HALF_ONE; };
   for (int argument = 1; argument + 2 < argc; argument += 3) {
     const std::string folder = argv[argument];
     Blur blur_x;
@@ -287,6 +298,8 @@ int main(int argc, char** argv) {
     for (const float sharpness : {0.f, 4.f, 1000.f}) {
       UINT not_one_x = 0;
       UINT not_one_y = 0;
+      std::map<uint16_t, UINT> below_x;
+      std::map<uint16_t, UINT> below_y;
       float worst = 0.f;
       for (const DXGI_FORMAT format : {DXGI_FORMAT_R16_FLOAT, DXGI_FORMAT_R32_FLOAT}) {
         const Target x_target = MakeTarget(format);
@@ -294,12 +307,14 @@ int main(int argc, char** argv) {
         Draw(blur_x, white_view.Get(), depth_view.Get(), sharpness, x_target);
         Draw(blur_y, x_target.srv.Get(), depth_view.Get(), sharpness, y_target);
         if (format == DXGI_FORMAT_R16_FLOAT) {
-          for (const auto& [target, count] : {std::pair{&x_target, &not_one_x}, std::pair{&y_target, &not_one_y}}) {
+          for (const auto& [target, lowest, count, below] : {std::tuple{&x_target, BLUR_X_LOWEST, &not_one_x, &below_x},
+                                                             std::tuple{&y_target, BLUR_Y_LOWEST, &not_one_y, &below_y}}) {
             const auto bytes = ReadBack(*target, 2);
             for (size_t texel = 0; texel < bytes.size() / 2; ++texel) {
               uint16_t value = 0;
               std::memcpy(&value, &bytes[texel * 2], 2);
-              *count += (value != HALF_ONE) ? 1u : 0u;
+              *count += outside(value, lowest) ? 1u : 0u;
+              if (value != HALF_ONE) ++(*below)[value];
             }
           }
         } else {
@@ -313,9 +328,16 @@ int main(int argc, char** argv) {
           }
         }
       }
-      std::printf("%s %s / %s, sharpness %g: A white in, R16F texels not 1: blur_x %u, blur_y %u of %u; R32F largest |x - 1| %g\n",
-                  folder.c_str(), argv[argument + 1], argv[argument + 2], sharpness, not_one_x, not_one_y, WIDTH / 2 * HEIGHT / 2, worst);
-      CHECK(not_one_x == 0 && not_one_y == 0, "the blurs of white are not exactly 1 in R16F");
+      const auto codes = [](const std::map<uint16_t, UINT>& below) {
+        std::string text;
+        for (const auto& [code, texels] : below) text += " " + std::to_string(texels) + " x 0x" + std::format("{:04X}", code);
+        return text.empty() ? std::string(" none") : text;
+      };
+      std::printf("%s %s / %s, sharpness %g: A white in, R16F texels outside the range: blur_x %u, blur_y %u of %u; below 1: "
+                  "blur_x%s, blur_y%s; R32F largest |x - 1| %g\n",
+                  folder.c_str(), argv[argument + 1], argv[argument + 2], sharpness, not_one_x, not_one_y, WIDTH / 2 * HEIGHT / 2,
+                  codes(below_x).c_str(), codes(below_y).c_str(), worst);
+      CHECK(not_one_x == 0 && not_one_y == 0, "the blurs of white are below their inputs' fp16 step in R16F");
       const Target x_target = MakeTarget(DXGI_FORMAT_R16_FLOAT);
       const Target y_target = MakeTarget(DXGI_FORMAT_R16_FLOAT);
       Draw(blur_x, shaded_view.Get(), depth_view.Get(), sharpness, x_target);
@@ -325,9 +347,9 @@ int main(int argc, char** argv) {
       for (size_t texel = 0; texel < bytes.size() / 2; ++texel) {
         uint16_t value = 0;
         std::memcpy(&value, &bytes[texel * 2], 2);
-        control += (value != HALF_ONE) ? 1u : 0u;
+        control += outside(value, BLUR_Y_LOWEST) ? 1u : 0u;
       }
-      std::printf("  B CONTROL shaded in: blur_y texels not 1: %u\n", control);
+      std::printf("  B CONTROL shaded in: blur_y texels outside blur_y's range: %u\n", control);
       CHECK(control > 0, "control B does not fail");
     }
   }
