@@ -29,6 +29,15 @@ float FFX_SSSR_LoadDepth(int2 pixel, int mip)
 #define FFX_SSSR_NO_WAVE_OPS
 #include "./ffx_sssr/ffx_sssr.h"
 
+// The thickness a hit may lie behind the surface it lands on (FFX_SSSR_ValidateHit's depth_buffer_thickness), from the
+// hit's distance from the camera and `ray_step` (how far the ray's distance from the camera grows over the pixel
+// diagonal before its hit: about 1.41 texels on axis-aligned rays). [OURS: 0.25 m + 2 % of the hit's distance; AMD
+// keeps a constant (ffx_sssr.h "Add constant in linear space ..."); R-690's G1 sweep (test/tw_sssr_hits) measures it
+// against other forms.] Test builds define their own; the default ignores `ray_step`.
+#ifndef SSR_HIT_THICKNESS
+#define SSR_HIT_THICKNESS(hit_distance, ray_step) (0.25f + 0.02f * (hit_distance))
+#endif
+
 // The pyramid is there (built this frame) and the setting is on.
 bool SsrHierarchicalReady()
 {
@@ -69,8 +78,11 @@ float SsrTrace(float3 origin, float3 direction, float3 direction_world, uint max
     before = behind ? before : middle;
   }
   hit = origin + direction * after;
-  const float thickness = 0.25f + 0.02f * length(FFX_SSSR_ScreenSpaceToViewSpace(hit) - camera);
-  return FFX_SSSR_ValidateHit(hit, origin.xy, direction_world, screen_size, thickness);
+  return FFX_SSSR_ValidateHit(
+      hit, origin.xy, direction_world, screen_size,
+      SSR_HIT_THICKNESS(length(FFX_SSSR_ScreenSpaceToViewSpace(hit) - camera),
+                        abs(length(FFX_SSSR_ScreenSpaceToViewSpace(hit) - camera)
+                            - length(FFX_SSSR_ScreenSpaceToViewSpace(origin + direction * max(along - texel, 0.f)) - camera))));
 }
 
 #endif  // SRC_GAMES_TWATTILA_SSR_MARCH_HLSLI_
