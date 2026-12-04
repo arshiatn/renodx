@@ -3000,10 +3000,9 @@ class RtScene12 {
       PlaybackFile file;
       const std::filesystem::path& path = std::get<2>(requests[index]);
       if (!ReadPlaybackFile(path, &file, report)) return false;
-      // A shorter block would keep Shared's default version (this helper's) and lift itself (PlayRequest).
-      if (file.block.size() < dlaa_bridge::SharedBytes(playback_.version)) {
+      if (uint32_t block_version = 0; !recording::BlockFitsItsVersion(file.block, &block_version)) {
         *report = std::format("{}: its block ({} bytes) is shorter than v{}'s ({} bytes)", path.filename().string(),
-                              file.block.size(), playback_.version, dlaa_bridge::SharedBytes(playback_.version));
+                              file.block.size(), block_version, dlaa_bridge::SharedBytes(block_version));
         return false;
       }
       ID3D12GraphicsCommandList4* list = RecorderList();

@@ -6,6 +6,10 @@
 #pragma once
 
 #include <cstdint>
+#include <cstring>
+#include <span>
+
+#include "../dlaa_bridge.h"
 
 // The bridge recorder's files (tests only: the recorder build's rt_d3d12.hpp writes them, the GPU harness's player reads
 // the requests back into its shared textures). A recording's folder holds state.bin (the helper's scene, histories and
@@ -19,8 +23,24 @@ constexpr uint32_t MAGIC = 0x43525754;  // "TWRC"
 // The files' own layout; the snapshot's fields are checked one by one by their names and sizes (FileHeader::layout).
 constexpr uint32_t FORMAT = 1;
 // The oldest recorded block an edit may lift to a newer field's version (rt_serve.h ApplyField; the player refuses
-// older): every Shared field past v31's block reads its absent value as its default initializer, v31's own fields not.
+// older): every Shared field past v31's block reads its absent value as its default initializer. A conservative floor
+// (the lab recordings' version): no v31 field is known to break a lift from v30 either (rt_light_tile_row and
+// rt_grass_range read 0 below v31, their initializers; rt_lights_more / rt_light_colours_more hold lights past
+// RT_MAX_LIGHTS, which a v30 block cannot count).
 constexpr uint32_t OLDEST_LIFTED_VERSION = 31;
+
+// A request's recorded block is playable when it holds its own version's bytes (`version`: its first word; under 4
+// bytes v0, refused). Its own, not the first request's: a dump's kind-scoped newer-field edit (rt_serve.h ParseField,
+// e.g. "rt_restir_flags@bounce") records that kind's blocks at the lifted version and the others at the recording's.
+// A block without its version field would keep Shared's default (this helper's) and lift itself (PlayRequest); one
+// shorter than its own version's would read the rest as default initializers.
+inline bool BlockFitsItsVersion(std::span<const uint8_t> block, uint32_t* version) {
+  *version = 0;
+  if (block.size() >= sizeof(*version)) {
+    std::memcpy(version, block.data(), sizeof(*version));
+  }
+  return block.size() >= dlaa_bridge::SharedBytes(*version);
+}
 
 struct FileHeader {
   uint32_t magic = MAGIC;
@@ -29,7 +49,7 @@ struct FileHeader {
   // (OLDEST_VERSION on: all requests at the first one's block version, the fields past that version's block absent;
   // a request whose block a newer field's edit changed plays at that field's version, rt_serve.h ApplyField, the newer
   // fields it did not edit at their default initializers (their absent values; only from OLDEST_LIFTED_VERSION on).
-  // Every request's block is at least the first one's version's size (the player refuses a shorter one).
+  // Every request's block is at least its own version's size (the player refuses a shorter one).
   uint32_t bridge_version = 0;
   uint32_t shared_bytes = 0;    // the writing helper's sizeof(dlaa_bridge::Shared), not a request's CHUNK_BLOCK bytes
   uint64_t layout = 0;          // a hash of the snapshot's field names and sizes (state.bin)
