@@ -757,6 +757,15 @@ int wmain() {
     last_error_kept = threads[1].Step() && last_error_kept;
     Expect(StatusField(CORE_STATE_SHIFT) == CORE_YIELDED && ProcessDefault() == foreign_default && holders(core) == 0,
            "yield: stays for the session");
+    // Turned off and on again at the steps after the yield: still no pick, and another program's default stays.
+    const int reserve_lines = LinesWith("battle core: logical");
+    shared.core_wanted.fetch_and(~CORE_BATTLE);
+    last_error_kept = threads[1].Step() && last_error_kept;
+    shared.core_wanted.fetch_or(CORE_BATTLE);
+    last_error_kept = threads[0].Step() && last_error_kept;
+    Expect(StatusField(CORE_STATE_SHIFT) == CORE_YIELDED && ProcessDefault() == foreign_default && holders(core) == 0
+               && LinesWith("battle core: logical") == reserve_lines,
+           "yield: off and on again, no second pick");
     BackToWaiting();
     SetProcessDefault(every_id);
 
