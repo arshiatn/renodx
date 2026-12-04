@@ -196,18 +196,23 @@ $table = [ordered]@{
   'Tales'       = @{ Folder = 'talesofarise'; Dump = 'dump_shaders_tales_of_arise'; Shaders = '^(tonemap|lut)\d+_' }
   # Tales' lighting passes and Expeditions' sky light write the scene colour: Target 'float'.
   # Tales' deferred sun lighting (lighting00-05) with its Extra rows at the game's 1 (filter scale, sun shadow distance,
-  # shadow edge colour, sun haze), Smooth Volumetric Light off, the rays unbound, our GI off.
+  # shadow edge colour, sun haze), Smooth Volumetric Light off, the rays unbound, our GI off. Its view depth positive
+  # (cb1[57], UE's device Z to depth: 1 / (0.1 z + 0.001), 10 - 1000): noise made it negative, the haze visibility's
+  # lerps then ran outside 0 - 1 and its tint below 0, where Sun Haze's pow(max(tint, 0)) parts from the game's multiply
+  # (0.41 off). With a depth past the near plane the visibility is a lerp of t6's 8-bit values: the tint stays >= 0.
   'TalesLighting' = @{ Folder = 'talesofarise'; Dump = 'dump_shaders_tales_of_arise'; Shaders = '^lighting\d+_'; Target = 'float'
-                       Settings = 'filter_scale=1,sun_shadow_distance=1,shadow_edge_color=1,sun_haze=1' }
+                       Settings = 'filter_scale=1,sun_shadow_distance=1,shadow_edge_color=1,sun_haze=1'
+                       Registers = @{ '^lighting\d+_' = 'cb1[57]=0,0,0.1,-0.001' } }
   # The same under our GI (SI.gtvbgi 1: GT-VBGI, the rays' bounce light or path tracing, t42 unbound here) against the
   # game's bytes with Bandai's GI strength (cb0[69].y) 0: only Bandai's GI add goes, its colour on the fill light stays.
   'TalesGI'     = @{ Folder = 'talesofarise'; Dump = 'dump_shaders_tales_of_arise'; Shaders = '^lighting\d+_'; Target = 'float'
                      Settings = 'filter_scale=1,sun_shadow_distance=1,shadow_edge_color=1,sun_haze=1,gtvbgi=1'
-                     Registers = @{ '^lighting\d+_' = 'cb0[69]=0.55,0,0.65,0.45' } }
+                     Registers = @{ '^lighting\d+_' = 'cb0[69]=0.55,0,0.65,0.45;cb1[57]=0,0,0.1,-0.001' } }
   # With Game's GI Under the Open Sky (SI.gtvbgi 2): the game's bytes as they are, Bandai's add x the AO without its 0.3
   # floor (these inputs' AO stays above 0.3: the floor itself is not exercised here).
   'TalesGIOpenSky' = @{ Folder = 'talesofarise'; Dump = 'dump_shaders_tales_of_arise'; Shaders = '^lighting\d+_'; Target = 'float'
-                        Settings = 'filter_scale=1,sun_shadow_distance=1,shadow_edge_color=1,sun_haze=1,gtvbgi=2' }
+                        Settings = 'filter_scale=1,sun_shadow_distance=1,shadow_edge_color=1,sun_haze=1,gtvbgi=2'
+                        Registers = @{ '^lighting\d+_' = 'cb1[57]=0,0,0.1,-0.001' } }
   # The rays' AO and Path-Traced Ambient (t41: one texture read in place of Bandai's AO, t5) against the game's bytes
   # reading that texture as its AO: Bandai's AO input replaced, nothing else.
   'TalesLightingRays' = @{ Folder = 'talesofarise'; Dump = 'dump_shaders_tales_of_arise'; Shaders = '^lighting\d+_'; Binds = 't41>t5'; Target = 'float'
