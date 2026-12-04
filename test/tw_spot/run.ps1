@@ -1,5 +1,5 @@
 # twattila/spot.hpp's test (tests.cpp): one process, every case. -Mutants: each of the design's A mutants (d_spot_capture_1204.md
-# section 4) put into spot.hpp in turn, the test built and run again: each must fail; spot.hpp is put back after each (its
+# section 4, KSPOI's S7 / M2 and the tick guard) put into spot.hpp in turn, the test built and run again: each must fail; spot.hpp is put back after each (its
 # sha256 checked) and at the end, also on a failure.
 param([ValidateSet('x86', 'amd64')][string]$Architecture = 'amd64', [switch]$Mutants)
 $ErrorActionPreference = 'Stop'
@@ -40,11 +40,16 @@ $sha = (Get-FileHash -LiteralPath $spot).Hash
 $list = @(
   @('register the present without RENODX_TW_SPOT', 'if (GetEnvironmentVariableW(L"RENODX_TW_SPOT", nullptr, 0) <= 1) return;', 'if (false) return;'),
   @('ArmNow without the label', 'pass_dump::ArmNow(std::format("2 {}", name));', 'pass_dump::ArmNow("2");'),
-  @('spot.json without settings', 'pass_dump::internal::SettingsJson(), camera_json', 'std::string(), camera_json'),
+  @('spot.json without settings', 'pass_dump::SettingsJson(), camera_json', 'std::string(), camera_json'),
   @('the hotkey without Shift', 'runtime->is_key_pressed(VK_F9 + key_slot) && runtime->is_key_down(VK_SHIFT)', 'runtime->is_key_pressed(VK_F9 + key_slot)'),
   @('"Saved" without complete.txt', 'entry.path() / "complete.txt"', 'entry.path()'),
   @('"Saved" without done.txt', 'entry.path() / "done.txt"', 'entry.path()'),
-  @('a second press on a used slot accepted', 'key_slot >= 0 && !state.slots[key_slot].empty()', 'false')
+  @('a second press on a used slot accepted', 'key_slot >= 0 && !state.slots[key_slot].empty()', 'false'),
+  @('the still camera without the pitch', ' && std::abs(end_camera.pitch - spot.camera.pitch) <= STILL_DEGREES;', ';'),
+  @('the still camera without the yaw wrap', 'std::min(yaw_change, 360.f - yaw_change) <= STILL_DEGREES', 'yaw_change <= STILL_DEGREES'),
+  @('the still limit exclusive', 'std::abs(end_camera.position[0] - spot.camera.position[0]) <= STILL_METRES', 'std::abs(end_camera.position[0] - spot.camera.position[0]) < STILL_METRES'),
+  @('the bookmark not copied at the end', 'folder / "bookmark" / bookmark_path.filename()', 'folder / "bookmark" / "other"'),
+  @('the tick from a short v3 block', 'header[0] < 3 || header[1] < BLOCK_V3_BYTES', 'header[0] < 3')
 )
 $killed = 0
 try {

@@ -4127,9 +4127,11 @@ bool AttachAddon() {
   twattila::test_hooks::Install(&settings, true, "[Total War]",
                                 {.env_changed = [] { return worker_env_generation.fetch_add(1, std::memory_order_relaxed) + 1; },
                                  .arm_trace = twattila::worker_pool::ArmTrace});
-  twattila::spot::Install([] {
-    return twattila::dlaa_bridge::bridge.process != nullptr && WaitForSingleObject(twattila::dlaa_bridge::bridge.process, 0) == WAIT_TIMEOUT;
-  });
+  twattila::spot::Install(
+      [] {
+        return twattila::dlaa_bridge::bridge.process != nullptr && WaitForSingleObject(twattila::dlaa_bridge::bridge.process, 0) == WAIT_TIMEOUT;
+      },
+      [] { return reinterpret_cast<const uint8_t*>(twattila::attila64_plugin_link::ReadyBlock()); });
   reshade::register_event<reshade::addon_event::destroy_device>(twattila::light_bounce::OnDestroyDevice);
   reshade::register_event<reshade::addon_event::destroy_device>(twattila::screen_space_shadows::OnDestroyDevice);
   reshade::register_event<reshade::addon_event::destroy_device>(twattila::smoke_map::OnDestroyDevice);

@@ -6,11 +6,17 @@
 // - the end, every 60 presents: both frames' done.txt, a complete.txt newer than the press, a bookmark file written after
 //   it, the camera still; spot.json parses with its settings, camera words and halves; the row's words for each case:
 //   saved, saved without a half (an unfinished recording, an old bookmark, a moved camera, no helper), not saved (one
-//   of two frames: the slot free again), busy, a used slot; renodx_spot_now's spot (slot r, no bookmark asked).
+//   of two frames: the slot free again), busy, a used slot; renodx_spot_now's spot (slot r, no bookmark asked);
+// - the bookmark file copied into the spot at its end: the game's overwrite on a refused press leaves the copy;
+// - the still-camera limits (at the limits still, past them moved, the yaw across 180 still);
+// - A2's decode: a camera buffer through pass_dump's Camera and Present (D3D11): LastCamera holds its bits and decode.
 // Each of the design's A mutants fails here (run.ps1 -Mutants).
 #include <windows.h>
 
+#include <array>
+#include <cmath>
 #include <cstdint>
+#include <cstring>
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
@@ -157,6 +163,13 @@ static renodx::utils::settings::Settings rows = {
     new renodx::utils::settings::Setting{.key = "AntiAliasingRenderScale", .binding = &render_scale, .default_value = 1.f, .max = 1.f},
 };
 static bool helper_alive = true;
+// The plugin's block as spot.hpp reads it: version, bytes, ..., battle_tick at byte 216 (a v2 one until set).
+alignas(8) static std::array<uint8_t, 232> block = {};
+static void SetBlock(uint32_t version, uint32_t bytes, uint32_t tick) {
+  std::memcpy(block.data(), &version, 4);
+  std::memcpy(block.data() + 4, &bytes, 4);
+  std::memcpy(block.data() + spot::internal::BATTLE_TICK_OFFSET, &tick, 4);
+}
 
 static std::vector<std::string> Files(const fs::path& folder) {
   std::vector<std::string> names;
@@ -164,9 +177,14 @@ static std::vector<std::string> Files(const fs::path& folder) {
   return names;
 }
 
-static void Touch(const fs::path& path) {
+static void Touch(const fs::path& path, const char* text = "x") {
   fs::create_directories(path.parent_path());
-  std::ofstream(path, std::ios::binary | std::ios::trunc) << "x";
+  std::ofstream(path, std::ios::binary | std::ios::trunc) << text;
+}
+
+static std::string Text(const fs::path& path) {
+  std::ifstream file(path, std::ios::binary);
+  return {std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>()};
 }
 
 int main() {
@@ -219,7 +237,7 @@ int main() {
 
   // RENODX_TW_SPOT set, pass_dump off: nothing.
   SetEnvironmentVariableA("RENODX_TW_SPOT", "1");
-  spot::Install([] { return helper_alive; });
+  spot::Install([] { return helper_alive; }, []() -> const uint8_t* { return block.data(); });
   CHECK(present_registrations == 0);
   CHECK(!row->is_visible());
   CHECK(!logged.empty() && logged.back().find("pass_dump is off") != std::string::npos);
@@ -231,13 +249,13 @@ int main() {
   SetEnvironmentVariableA("RENODX_TW_SPOT_TAG", "night1.replay");
   pass_dump::internal::Start(root);
   const auto before = Files(exe_folder);
-  spot::Install([] { return helper_alive; });
+  spot::Install([] { return helper_alive; }, []() -> const uint8_t* { return block.data(); });
   CHECK(present_registrations == 0);
   CHECK(!row->is_visible());
   CHECK(Files(exe_folder) == before);
   // On: one registration.
   SetEnvironmentVariableA("RENODX_TW_SPOT", "1");
-  spot::Install([] { return helper_alive; });
+  spot::Install([] { return helper_alive; }, []() -> const uint8_t* { return block.data(); });
   CHECK(present_registrations == 1);
   CHECK(row->is_visible());
   CHECK(row->label == "Pause, then Shift+F9 saves this view.");
@@ -293,12 +311,15 @@ int main() {
     CHECK(json["camera"]["press"]["yaw"] == 12.5 && json["camera"]["end"]["present"] == 30);
     CHECK(json["halves"]["pass_dump"] == "ok" && json["halves"]["helper"] == "ok" && json["halves"]["bookmark"] == "ok" && json["halves"]["camera"] == "ok");
     CHECK(json["helper_recording"] == "frame_500" && json["bookmark_file"] == "battle_1.bookmarks");
-    CHECK(json["tick"].is_null() && json["session"]["nrd_fixed_ms"] == 16.66 && json["session"]["pass_dump_events"] == true);
+    CHECK(json["tick"].is_null() && json["speed"].is_null() && json["session"]["nrd_fixed_ms"] == 16.66 && json["session"]["pass_dump_events"] == true);
   }
-  // The slot is used now.
+  CHECK(Text(root / first / "bookmark" / "battle_1.bookmarks") == "x");
+  // The slot is used now. The game overwrites its bookmark on the refused press: the spot's copy stays.
+  Touch(bookmarks / "battle_1.bookmarks", "y");
   press(0);
   CHECK(row->label == std::format("Slot F9 is used by {}: use another of Shift+F9 to F12.", first));
   CHECK(runtime.screenshots.size() == 1);
+  CHECK(Text(root / first / "bookmark" / "battle_1.bookmarks") == "x");
 
   // Slot 1: an unfinished recording (no complete.txt) and an old bookmark file: saved without both; the marker deleted.
   Touch(bookmarks / "battle_1.bookmarks");
@@ -346,6 +367,105 @@ int main() {
   frames(fifth, 2);
   poll();
   CHECK(row->label == std::format("Saved {} without helper recording: not running.", fifth));
+
+  // The still-camera limits (slot r spots, one a second): the camera at the press, then at the end.
+  const auto still = [&](const pass_dump::CameraSnapshot& at_press, const pass_dump::CameraSnapshot& at_end) {
+    Sleep(1100);
+    pass_dump::internal::state.last_camera = at_press;
+    Touch(exe_folder / L"renodx_spot_now");
+    poll();
+    const std::string name = spot::internal::state.spot.name;
+    pass_dump::internal::state.last_camera = at_end;
+    frames(name, 2);
+    poll();
+    return row->label == std::format("Saved {} without helper recording: not running.", name);
+  };
+  pass_dump::CameraSnapshot origin = camera;
+  origin.position = {0.f, 0.f, 0.f};
+  origin.pitch = 0.f;
+  auto moved = origin;
+  moved.position[0] = spot::internal::STILL_METRES;
+  CHECK(still(origin, moved));
+  moved.position[0] = 0.006f;
+  CHECK(!still(origin, moved));
+  moved = camera;
+  moved.position[1] += 0.004f;
+  CHECK(still(camera, moved));
+  moved = origin;
+  moved.pitch = spot::internal::STILL_DEGREES;
+  CHECK(still(origin, moved));
+  moved.pitch = 0.03f;
+  CHECK(!still(origin, moved));
+  moved = origin;
+  origin.yaw = 179.995f;
+  moved.yaw = -179.995f;
+  CHECK(still(origin, moved));
+  moved.yaw = 179.96f;
+  CHECK(!still(origin, moved));
+
+  // The tick: only from a v3 block of 224 bytes or more (a v2 one, a short v3 one: none), 0 = none yet.
+  SetBlock(2, 216, 7);
+  CHECK(!spot::internal::BlockTick(block.data()) && !spot::internal::BlockTick(nullptr));
+  SetBlock(3, 216, 7);
+  CHECK(!spot::internal::BlockTick(block.data()));
+  SetBlock(3, 224, 0);
+  CHECK(!spot::internal::BlockTick(block.data()));
+  SetBlock(3, 224, 7);
+  CHECK(spot::internal::BlockTick(block.data()) == 7u);
+  // spot.json's tick (the count at the press) and speed (5 ticks in 0.5 s = 1.0).
+  SetBlock(3, 224, 100);
+  Sleep(1100);
+  poll();
+  Sleep(500);
+  SetBlock(3, 224, 105);
+  Touch(exe_folder / L"renodx_spot_now");
+  poll();
+  {
+    const std::string name = spot::internal::state.spot.name;
+    frames(name, 2);
+    poll();
+    std::ifstream file(root / name / "spot.json", std::ios::binary);
+    auto json = nlohmann::json::parse(std::string((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>()));
+    CHECK(json["tick"] == 105);
+    CHECK(json["speed"].is_number() && json["speed"] > 0.8 && json["speed"] < 1.1);
+  }
+  SetBlock(2, 216, 0);
+
+  // A2's decode: c0 the position, c13-c16 inv_view in rows (c16 the translation, c15 forward = yaw 35.26, pitch -30).
+  {
+    pass_dump::internal::state.armed = 0;
+    pass_dump::internal::state.last_camera = {};
+    Microsoft::WRL::ComPtr<ID3D11Device> device;
+    Microsoft::WRL::ComPtr<ID3D11DeviceContext> context;
+    CHECK(SUCCEEDED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, device.GetAddressOf(), nullptr,
+                                      context.GetAddressOf())));
+    std::array<float, 68> source = {};
+    for (size_t index = 0; index < source.size(); ++index) source[index] = (static_cast<float>(index) * 0.25f) + 0.125f;
+    const std::array<float, 3> position = {2.f, 90.5f, -7.f};
+    for (int axis = 0; axis < 3; ++axis) {
+      source[axis] = position[axis];
+      source[(16 * 4) + axis] = position[axis];
+    }
+    source[(15 * 4) + 0] = 0.5f;
+    source[(15 * 4) + 1] = -0.5f;
+    source[(15 * 4) + 2] = 0.70710678f;
+    const D3D11_BUFFER_DESC desc = {.ByteWidth = sizeof(source), .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_CONSTANT_BUFFER};
+    const D3D11_SUBRESOURCE_DATA data = {.pSysMem = source.data()};
+    Microsoft::WRL::ComPtr<ID3D11Buffer> buffer;
+    CHECK(SUCCEEDED(device->CreateBuffer(&desc, &data, buffer.GetAddressOf())));
+    pass_dump::internal::camera_due.store(true);
+    pass_dump::Camera(context.Get(), buffer.Get());
+    pass_dump::CameraSnapshot read;
+    for (int tries = 0; tries < 1000 && !pass_dump::LastCamera(&read); ++tries) {
+      context->Flush();
+      pass_dump::internal::Present(context.Get());
+      Sleep(1);
+    }
+    CHECK(read.present != 0);
+    CHECK(std::memcmp(read.constants.data(), source.data(), sizeof(source)) == 0);
+    CHECK(read.position == position);
+    CHECK(std::abs(read.yaw - 35.2644f) < 1e-3f && std::abs(read.pitch + 30.f) < 1e-3f);
+  }
 
   spot::Uninstall();
   CHECK(present_registrations == 0 && !row->is_visible());

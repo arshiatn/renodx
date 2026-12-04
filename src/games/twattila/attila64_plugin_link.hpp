@@ -272,6 +272,11 @@ inline uint32_t RowsOffered() {
   return internal::block->rows_applied & ~internal::block->rows_changed.load(std::memory_order_relaxed);
 }
 
+// With Result() READY: the block itself (spot.hpp reads v3's tick behind its own version guard); else nullptr.
+inline const internal::plugin::Block* ReadyBlock() {
+  return (Result() == Found::READY ? internal::block : nullptr);
+}
+
 // With Result() READY: the block has v2's fields. A v1 block (an older plugin) offers its v1 rows only.
 inline bool BlockV2() {
   return internal::block->version >= 2 && internal::block->bytes >= internal::plugin::BlockBytes(2);

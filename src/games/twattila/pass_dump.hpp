@@ -69,8 +69,8 @@
 //   runs). Without done.txt a folder is void.
 // - While enabled, every 30 presents: "pass_dump: camera yaw <deg> pitch <deg> pos <x> <y> <z>" from the camera
 //   constants a site passes (Camera), for the capture script's camera turn; the last one kept for LastCamera.
-// - spot.hpp (a saved spot) arms in-process (ArmNow: no marker, no 30-present wait) and writes SettingsJson into its
-//   spot.json.
+// - spot.hpp (a saved spot) arms in-process (ArmNow: no marker, no 30-present wait), takes its folder from Root and
+//   writes SettingsJson into its spot.json.
 namespace twattila::pass_dump {
 
 // The camera constants as the camera line read them (camera_VS_PS: c0 .. c16), decoded as the line prints them.
@@ -82,6 +82,41 @@ struct CameraSnapshot {
   std::array<float, 3> position = {};
 };
 
+// No frame is started with less free on the dump folder's disk.
+constexpr uint64_t FREE_DISK_BYTES = uint64_t{150} << 30;
+
+// A label's characters (a folder name): anything else keeps the last label.
+inline bool IsPlain(char character) {
+  return (character >= 'a' && character <= 'z') || (character >= 'A' && character <= 'Z') || (character >= '0' && character <= '9')
+         || character == '_' || character == '-';
+}
+
+inline std::string Quoted(std::string_view text) {
+  std::string quoted = "\"";
+  for (const char character : text) {
+    if (character == '"' || character == '\\') {
+      quoted += '\\';
+    }
+    if (static_cast<unsigned char>(character) < 0x20) {
+      quoted += std::format("\\u{:04x}", static_cast<int>(character));
+      continue;
+    }
+    quoted += character;
+  }
+  return quoted + "\"";
+}
+
+// Every setting's key and value as JSON members (a manifest's "settings", spot.json's), on the render thread.
+inline std::string SettingsJson() {
+  std::string json;
+  if (renodx::utils::settings::settings == nullptr) return json;
+  for (const auto* setting : *renodx::utils::settings::settings) {
+    if (setting->key.empty()) continue;
+    json += std::format("{}{}:{}", (json.empty() ? "" : ","), Quoted(setting->key), setting->GetValue());
+  }
+  return json;
+}
+
 namespace internal {
 
 using Microsoft::WRL::ComPtr;
@@ -90,7 +125,6 @@ constexpr uint32_t POLL_PRESENTS = 30;
 constexpr size_t POOL_BYTES = size_t{512} << 20;
 constexpr size_t STRIP_BYTES = size_t{16} << 20;
 constexpr size_t BACKLOG_BYTES = size_t{2} << 30;
-constexpr uint64_t FREE_DISK_BYTES = uint64_t{150} << 30;
 constexpr uint64_t VIDEO_MEMORY_MARGIN = uint64_t{2} << 30;
 constexpr const wchar_t* MARKER = L"renodx_pass_dump_now";
 
@@ -197,21 +231,6 @@ std::string Words(const T& value) {
   return text + "]";
 }
 
-inline std::string Quoted(std::string_view text) {
-  std::string quoted = "\"";
-  for (const char character : text) {
-    if (character == '"' || character == '\\') {
-      quoted += '\\';
-    }
-    if (static_cast<unsigned char>(character) < 0x20) {
-      quoted += std::format("\\u{:04x}", static_cast<int>(character));
-      continue;
-    }
-    quoted += character;
-  }
-  return quoted + "\"";
-}
-
 inline uint64_t Hash(std::span<const uint8_t> bytes) {
   uint64_t hash = 0xCBF29CE484222325ull;
   size_t at = 0;
@@ -226,17 +245,6 @@ inline uint64_t Hash(std::span<const uint8_t> bytes) {
 }
 
 inline void Log(const std::string& text) { renodx::utils::log::i(std::format("[Total War] pass_dump: {}", text)); }
-
-// Every setting's key and value as JSON members (a manifest's "settings", spot.json's), on the render thread.
-inline std::string SettingsJson() {
-  std::string json;
-  if (renodx::utils::settings::settings == nullptr) return json;
-  for (const auto* setting : *renodx::utils::settings::settings) {
-    if (setting->key.empty()) continue;
-    json += std::format("{}{}:{}", (json.empty() ? "" : ","), Quoted(setting->key), setting->GetValue());
-  }
-  return json;
-}
 
 // `copy`'s staging read: its subresources' rows packed into their data; the staging back to the free pool.
 inline bool Read(ID3D11DeviceContext* native, Copy* copy) {
@@ -892,10 +900,7 @@ inline void Arm(std::string_view text) {
   std::string label(text.substr(std::min(at, text.size())));
   label.erase(0, label.find_first_not_of(" \t"));
   while (!label.empty() && (label.back() == '\r' || label.back() == '\n' || label.back() == ' ')) label.pop_back();
-  const bool plain = std::ranges::all_of(label, [](char character) {
-    return (character >= 'a' && character <= 'z') || (character >= 'A' && character <= 'Z') || (character >= '0' && character <= '9')
-           || character == '_' || character == '-';
-  });
+  const bool plain = std::ranges::all_of(label, IsPlain);
   if (!label.empty() && plain) {
     state.label = label;
   }
@@ -1131,8 +1136,8 @@ inline bool Stop(int wait_ms) {
 
 inline bool Recording() { return internal::recording.load(std::memory_order_relaxed); }
 
-// RENODX_TW_PASS_DUMP was set at Install (a frame folder can be asked for).
-inline bool Enabled() { return internal::enabled.load(); }
+// The dump folder (RENODX_TW_PASS_DUMP at Install, or the test's Start); empty while off.
+inline std::filesystem::path Root() { return (internal::enabled.load() ? internal::state.root : std::filesystem::path()); }
 
 // The next frames armed now, as the marker's text would ("<n>[ <label>]").
 inline void ArmNow(std::string_view text) {
