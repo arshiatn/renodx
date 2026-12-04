@@ -6,11 +6,14 @@
 # on the hardware GPU at 4K (this tree's Bend passes without the skips against them as shipped); it needs the gate id
 # (-Gate). Both run under an exclusive ticket of tools/tw's GPU lock (the gate id, if any, in its note; the WARP cases
 # alone take none). -GpuCases (amd64): the GPU cases alone on the hardware GPU at 4K (case 16, R-621's one writer a pixel;
-# case 14's 4K form) under a shared ticket, with case 16's builds (r621_cso).
-param([ValidateSet('x86', 'amd64')][string]$Architecture = 'x86', [switch]$Time, [switch]$BlockSkipGpu, [switch]$GpuCases, [string]$Gate = '')
+# case 14's 4K form) under a shared ticket, with case 16's builds (r621_cso). -NearLight (amd64): case 17 alone (R-689,
+# NearLightShare 0.5 against 0) the same way.
+param([ValidateSet('x86', 'amd64')][string]$Architecture = 'x86', [switch]$Time, [switch]$BlockSkipGpu, [switch]$GpuCases, [switch]$NearLight,
+      [string]$Gate = '')
 $ErrorActionPreference = 'Stop'
 if ($BlockSkipGpu -and $Gate -eq '') { throw '-BlockSkipGpu times on the hardware GPU: give its gate id (-Gate)' }
-if ($GpuCases -and $Architecture -ne 'amd64') { throw '-GpuCases reads 4K writes maps: amd64' }
+$gpuTests = $GpuCases -or $NearLight
+if ($gpuTests -and $Architecture -ne 'amd64') { throw '-GpuCases and -NearLight read 4K maps: amd64' }
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $testRoot = Join-Path $repairRoot 'test\tw_screen_space_shadows'
 $testBuild = Join-Path $repairRoot "build\tw_screen_space_shadows_test_$Architecture"
@@ -228,6 +231,10 @@ if ($GpuCases) {
                    @{ Prefix = 'dwall_'; Defines = $dispatchWrites + $allWrites }, @{ Prefix = 'dwma_'; Defines = $dispatchWrites + @('/D', 'BEND_SSS_OWNER_MUTANT=1') },
                    @{ Prefix = 'dwmb_'; Defines = $dispatchWrites + @('/D', 'BEND_SSS_OWNER_MUTANT=2') })
 }
+if ($NearLight) {
+  # Case 17 (R-689): the shipped forms and NearLightShare 0 (near0_).
+  $r621Builds += @(@{ Prefix = 'own_'; Defines = @() }, @{ Prefix = 'near0_'; Defines = @('/D', 'BEND_SSS_NEAR_LIGHT_SHARE=0') })
+}
 foreach ($build in $r621Builds) {
   foreach ($form in @('sss_bend', 'sss_bend_extended', 'sss_bend_extended_find')) {
     foreach ($tier in @('', '_short', '_steps', '_steps_short')) {
@@ -287,12 +294,13 @@ $arguments = @($beforeShaders)
 if ($Time) { $arguments += '--time-only' }
 if ($BlockSkipGpu) { $arguments += '--block-skip-gpu' }
 if ($GpuCases) { $arguments += '--gpu-cases' }
+if ($NearLight) { $arguments += '--near-light' }
 $lockModule = Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\lab\GpuLock.psm1'
 $record = $null
-if ($GpuCases) {
+if ($gpuTests) {
   # A test, no timing: a shared ticket.
   Import-Module $lockModule -Force
-  $record = Enter-GpuLock -Script $PSCommandPath -Note "tw_screen_space_shadows $Architecture --gpu-cases (GPU, 4K)" -Kind shared
+  $record = Enter-GpuLock -Script $PSCommandPath -Note "tw_screen_space_shadows $Architecture $($arguments[1]) (GPU, 4K)" -Kind shared
 } elseif (($Time -or $BlockSkipGpu) -and (Test-Path -LiteralPath $lockModule)) {
   Import-Module $lockModule -Force
   # GPU timing runs alone.

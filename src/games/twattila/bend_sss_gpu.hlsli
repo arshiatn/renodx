@@ -985,7 +985,10 @@ struct DispatchParameters
 #ifdef BEND_SSS_EXTENDED
 					stored_depth = sample_distance > inParameters.NearLightShare * first_sample_distance ? stored_depth : 1e10;
 #else
-					stored_depth = sample_distance > 0.5 * first_sample_distance ? stored_depth : 1e10;
+#ifndef BEND_SSS_NEAR_LIGHT_SHARE
+	#define BEND_SSS_NEAR_LIGHT_SHARE 0.5  // test harness only: tw_screen_space_shadows case 17 (R-689) builds 0, Bend's own
+#endif
+					stored_depth = sample_distance > BEND_SSS_NEAR_LIGHT_SHARE * first_sample_distance ? stored_depth : 1e10;
 #endif
 				}
 

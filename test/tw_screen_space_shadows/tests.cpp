@@ -3099,6 +3099,85 @@ static void TestOneWriter(const std::string& before_folder) {
   // The module's own passes back.
   runtime.objects = {};
 }
+
+// 17. NearLightShare (R-689, osa_ RF9; numbers for ATN) on the hardware GPU at 3840 x 2160, 100%: Bend's sun march leaves
+// out samples nearer the light's screen point than 0.5 of the pixel's own distance (bend_sss_gpu.hlsli: the divide by
+// the distance magnifies the depth's error there; ATN's stripes along the 64-pixel rings, Attila). The module's plain
+// passes (own_) against the same with 0 (near0_: BEND_SSS_NEAR_LIGHT_SHARE=0, Bend's own) on case 14's box scene, the
+// sun behind the camera (its point on the ground) and in front (in the sky), Length 240 and 960: within 2 x Length
+// screen pixels of the point (where the cut can reach), the surface pixels whose shadow (over half) differs from the
+// CPU's ray-traced one, as shadows the truth lacks and shadows missed, and the pixels the two forms write apart.
+// CONTROL (must differ): the two forms apart in some pixels.
+static void TestNearLight(const std::string& before_folder) {
+  std::printf("17. NearLightShare 0.5 against 0 (R-689) on the hardware GPU at 3840 x 2160\n");
+  REQUIRE(sizeof(void*) == 8);
+  MakeDevice(false);
+  constexpr UINT WIDTH = 3840;
+  constexpr UINT HEIGHT = 2160;
+  const auto folder = std::filesystem::path(before_folder).parent_path() / "r621_cso";
+  const auto load = [&](const std::string& name) { return LoadCso((folder / name).string()); };
+  const std::array<std::array<ComPtr<ID3D11ComputeShader>, 2>, 2> forms = {{{load("own_sss_bend.cso"), load("own_sss_bend_short.cso")},
+                                                                            {load("near0_sss_bend.cso"), load("near0_sss_bend_short.cso")}}};
+  auto& objects = sss::internal::runtime.objects;
+  const std::vector<Box> boxes = SkipBoxScene();
+  const Camera camera = MakeCamera(WIDTH, HEIGHT);
+  struct Scene {
+    const char* name;
+    Vector sun;
+  };
+  const std::array<Scene, 2> scenes = {{{"sun behind (its point on the ground)", SunAt(camera, 0.1f, -0.3f, true)}, {"sun in view", SunAt(camera, 0.1f, 0.3f, false)}}};
+  size_t control = 0;
+  for (const Scene& scene : scenes) {
+    const Frame frame = MakeFrame(WIDTH, HEIGHT, boxes, scene.sun);
+    const Vector to_sun = {-frame.sun[0], -frame.sun[1], -frame.sun[2]};
+    std::vector<uint8_t> truth(frame.picture.hit.size());
+    for (size_t pixel = 0; pixel < truth.size(); ++pixel) {
+      float distance = 0.f;
+      truth[pixel] = (frame.picture.hit[pixel] != -2 && Occluder(boxes, frame.picture.position[pixel], to_sun, 1e30f, &distance) >= 0) ? 1 : 0;
+    }
+    for (const float samples : {240.f, 960.f}) {
+      sss::Settings settings = Defaults();
+      settings.samples = samples;
+      std::array<std::vector<uint8_t>, 2> occlusion;
+      std::array<float, 2> light = {};
+      for (size_t form = 0; form < forms.size(); ++form) {
+        REQUIRE(sss::internal::Prepare(device.Get(), WIDTH, HEIGHT));
+        objects.bend = forms[form][0];
+        objects.bend_short = forms[form][1];
+        RunFrame(frame, settings);
+        occlusion[form] = ReadView<uint8_t>(objects.occlusion_srv.Get());
+        const auto parameters = ReadBuffer<float>(objects.parameters.Get());
+        light = {parameters[0], parameters[1]};
+      }
+      const float reach = 2.f * samples;
+      size_t surface = 0;
+      std::array<size_t, 2> false_shadows = {};
+      std::array<size_t, 2> missed = {};
+      size_t apart = 0;
+      for (UINT y = 0; y < HEIGHT; ++y) {
+        for (UINT x = 0; x < WIDTH; ++x) {
+          const size_t pixel = (static_cast<size_t>(y) * WIDTH) + x;
+          const float dx = static_cast<float>(x) + 0.5f - light[0];
+          const float dy = static_cast<float>(y) + 0.5f - light[1];
+          if (frame.picture.hit[pixel] == -2 || ((dx * dx) + (dy * dy)) > reach * reach) continue;
+          ++surface;
+          for (size_t form = 0; form < forms.size(); ++form) {
+            const bool shadowed = occlusion[form][pixel] > 127;
+            false_shadows[form] += (shadowed && truth[pixel] == 0) ? 1 : 0;
+            missed[form] += (!shadowed && truth[pixel] != 0) ? 1 : 0;
+          }
+          apart += (occlusion[0][pixel] != occlusion[1][pixel]) ? 1 : 0;
+        }
+      }
+      control += apart;
+      std::printf("   %s, Length %.0f: light at (%.0f, %.0f); of %zu surface pixels within %.0f px, against the CPU's shadow: 0.5 (shipped) %zu shadows the truth lacks, %zu missed; 0 %zu, %zu; the two apart in %zu\n",
+                  scene.name, samples, light[0], light[1], surface, reach, false_shadows[0], missed[0], false_shadows[1], missed[1], apart);
+    }
+  }
+  std::printf("   CONTROL the two forms apart in %zu pixels (must be > 0)\n", control);
+  CHECK(control > 0);
+  objects = {};
+}
 #endif
 
 // ---- --time -----------------------------------------------------------------------------------------------------------
@@ -4444,6 +4523,11 @@ int main(int argc, char** argv) {
     TestOneWriter(argv[1]);
     TestBlockSkip(argv[1], D3D_DRIVER_TYPE_HARDWARE);
     TestBlockSkipShogun2(argv[1], D3D_DRIVER_TYPE_HARDWARE);
+    std::printf(failures == 0 ? "PASS\n" : "%d FAILED\n", failures);
+    return failures == 0 ? 0 : 1;
+  }
+  if (mode == "--near-light") {
+    TestNearLight(argv[1]);
     std::printf(failures == 0 ? "PASS\n" : "%d FAILED\n", failures);
     return failures == 0 ? 0 : 1;
   }
