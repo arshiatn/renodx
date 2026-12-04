@@ -155,6 +155,14 @@ static const float REUSE_W_CLAMP = 10.f;      // a sample's weight at most this 
 #if (defined(REUSE_CLAMP_TRACE) + defined(REUSE_HISTORY_TRACE) + defined(NRD_HIT_TRACE)) > 1
 #error "REUSE_CLAMP_TRACE, REUSE_HISTORY_TRACE and NRD_HIT_TRACE each write the bounce's w: one a build"
 #endif
+#if defined(PATH_INSIDE_CENSUS)
+// PATH_INSIDE_CENSUS (hs2_1204, R-759; a lab stem, never in build.ps1, built through RENODX_TW_CONTROL_DEFINES): the
+// paths' (PathRadiance's) hits on a solid's back face (no RECORD_MASKED or RECORD_THIN; the face
+// CommittedTriangleFrontFace calls back, as rt_reference.hlsli RefNearest's `inside`): the bounce written without reuse
+// (PathTraceTexel) holds x those within 1 cm of the first ray's start (RayOrigin + StartPast), y those within 1 cm of a
+// later ray's (LeavingOrigin), z every back-face hit, w the paths; the light is not written. Per-thread statics. ours.
+static float3 path_inside_census = 0.f;
+#endif
 #if !defined(REUSE_VALIDATION_PERIOD)
 #define REUSE_VALIDATION_PERIOD 3u
 #endif
@@ -861,6 +869,13 @@ float3 PathRadiance(float3 origin, float3 direction, float range, float3 sky_cal
     const float3 position = origin + direction * query.CommittedRayT();
     if (vertex == 0u) first_distance = query.CommittedRayT();
     const uint record_index = query.CommittedInstanceID() + query.CommittedGeometryIndex();
+#if defined(PATH_INSIDE_CENSUS)
+    if (!query.CommittedTriangleFrontFace()
+        && ((records[record_index].z >> 16) & (RECORD_MASKED | RECORD_THIN)) == 0u) {
+      const float near_start = (query.CommittedRayT() < 0.01f) ? 1.f : 0.f;
+      path_inside_census += float3((vertex == 0u) ? near_start : 0.f, (vertex == 0u) ? 0.f : near_start, 1.f);
+    }
+#endif
     const float3 normal = HitNormal(record_index, query.CommittedPrimitiveIndex(), direction, query.CommittedObjectToWorld3x4());
     float3 light_there;
     // CACHE_RELEARN of the paths leave the radiance cache out and go on: a cell nobody sees took its first frame's paths and
@@ -1389,7 +1404,11 @@ void PathTraceTexel(uint2 id) {
 #if defined(NRD_HIT_TRACE)
     bounce[id] = float4(arriving / samples, hit_sum / samples);
 #else
+#if defined(PATH_INSIDE_CENSUS)
+    bounce[id] = float4(path_inside_census, samples);
+#else
     bounce[id] = float4(arriving / samples, distance(position.xyz, Camera()));
+#endif
 #endif
     return;
   }
