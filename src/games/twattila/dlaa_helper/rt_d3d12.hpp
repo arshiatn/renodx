@@ -3600,7 +3600,8 @@ class RtScene12 {
     const bool growing = placed_growing_.valid();
 #endif
     if (bakes != 0 || growing) {
-      *why = std::format("waiting for {} micromap bakes{} (no new bakes meanwhile)", bakes, growing ? ", a room growing" : "");
+      *why = std::format("waiting for {} micromap bakes{} (no new bakes meanwhile)", bakes,
+                         growing ? ", a room growing" : "");
       return false;
     }
     return true;
@@ -5634,7 +5635,7 @@ class RtScene12 {
   static constexpr uint32_t LIGHTS_IN_PATHS = 128;  // rt_camera.hlsli (PathConstants::lights_in_bounce)
   static constexpr uint32_t LIGHTS_RATIO_BITS = 256;  // rt_camera.hlsli: a trace's, the addon reads flagged bits (RT_SCENE_LIGHT_BITS)
   static constexpr uint32_t LIGHTS_REGIR = 512;  // rt_camera.hlsli: a paths request's ReGIR cells built
-  // rt_camera.hlsli, a paths request's: rt_lights wrote this frame's torch light (torch_irradiance), read at screen hits
+  // rt_camera.hlsli, a paths request's: rt_lights wrote this frame's torch light (torch_irradiance), read at hits
   static constexpr uint32_t LIGHTS_TORCH_IRRADIANCE = 1024;
   static constexpr UINT LIGHT_KEPT_TEXELS = 5;  // rt_path.hlsli light_kept
   static constexpr UINT CACHE_ENTRIES = 1u << 20;
@@ -9273,8 +9274,8 @@ class RtScene12 {
       list->ResourceBarrier(1, &uav_barrier);
       units_record_ = units_record;
       units_masked_ = units_masked || compact_masked;
-      // The new placed meshes' build rows (their first instance's) by record (v14); the new leaves' micromap inputs (their
-      // positions kept, their UVs and mask slice read back: a slice once a request).
+      // The new placed meshes' build rows (their first instance's) by record (v14); the new leaves' micromap inputs
+      // (their positions kept, their UVs and mask slice read back: a slice once a request).
       if (!built_placed.empty() || !micromap_reads.empty()) {
         std::vector<D3D12_RESOURCE_BARRIER> to_source = {
             Transition(vertex_buffer_.Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COPY_SOURCE),
