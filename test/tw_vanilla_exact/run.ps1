@@ -58,7 +58,8 @@ $table = [ordered]@{
   # viewport from the camera, the game's from g_viewport_offset_scale: the whole screen at 100%, tests.cpp's
   # GameConstants; its scene depth one value (Textures) and inv_projection the identity (Registers): at 3840 x 2160 the
   # two formulas' screen uv part in the last bits, which picked depth texels one apart and moved the noise matrix's
-  # view depth across the particle's, 1.4 % of the values discarded on one side only). pointlight00 / 01 with their light's
+  # view depth across the particle's, 1.4 % of the values discarded on one side only; its particle's view depth (TEXCOORD3.z
+  # 0.2) in front of that 0.5: the generated one put it behind, every pixel discarded). pointlight00 / 01 with their light's
   # colour and a reach past every texel (point_light_PS c1: noise put
   # every texel out of reach, a black output the output-swap control can't see). sunlight00-03 (the four sun light draws;
   # the rays' t40 / t41 / t50 / t51 unbound, as without rays) with Foliage Sun Glints at the game's 1. particlelight00 and
@@ -73,7 +74,8 @@ $table = [ordered]@{
                      ShaderSettings = @{ '^(highlight|ssrcopy)\d+_' = 'screen_uv=1'; '^sunlight\d+_' = 'foliage_glints=1' }
                      Registers = @{ '^pointlight\d+_' = 'point_light_PS[1]=0.9,0.5,0.2,1000000'; '^(particlelight00|vfxglow00)_' = 'shroud_PS[0]=0,0,0,0'
                                     '^ribbon00_' = 'camera_VS_PS[26]=1,0,0,0;camera_VS_PS[27]=0,1,0,0;camera_VS_PS[28]=0,0,1,0;camera_VS_PS[29]=0,0,0,1' }
-                     Inputs = @{ '^particlelight00_' = 'TEXCOORD0=1000000,0.5,0.5,1;TEXCOORD2=0.3,0.6,0,1'; '^vfxglow00_' = 'TEXCOORD3=0.3,0.6,-1000000,0.5;TEXCOORD4=0.5,0.3,4,-0.5' }
+                     Inputs = @{ '^particlelight00_' = 'TEXCOORD0=1000000,0.5,0.5,1;TEXCOORD2=0.3,0.6,0,1'; '^vfxglow00_' = 'TEXCOORD3=0.3,0.6,-1000000,0.5;TEXCOORD4=0.5,0.3,4,-0.5'
+                                 '^ribbon00_' = 'TEXCOORD3=0.3,0.6,0.2,1' }
                      Textures = @{ '^ribbon00_' = 'gbuffer_readable_depth_texture=0.5' } }
   'Attila'      = $attilaShaders + @{ Folder = 'twattila'; Dump = 'dump_shader_twattila_pack\cso'
                                       Shaders = '^((t|bloom|lensflare|sky|markersbattle|cutscene|vignette|autoexposure|ssao)\d+|ssr0[01]|grass02)_' }
@@ -170,9 +172,9 @@ $table = [ordered]@{
   # came from noise in PS_ScreenSize (the screen size and texel size here).
   'RyseSrgb'    = @{ Folder = 'rysesonofrome'; Dump = 'dump_shader_ryse'; Shaders = '^upscale00_'; Settings = 'screen_uv=1'; Binds = 't0~srgb'
                      Registers = @{ '^upscale00_' = 'PER_BATCH[0]=3840,2160,0,0' } }
-  # Ryse's TAA (R-338): its history (t5) through an sRGB view as upscale00's t0, the screen's uv at texel centres, its
+  # Ryse's TAA (R-338): its current frame (t4) and history (t5) through sRGB views as upscale00's t0, the screen's uv at texel centres, its
   # PS_ScreenSize the screen (zw 0.5 / size, as post's).
-  'RyseTaa'     = @{ Folder = 'rysesonofrome'; Dump = 'dump_shader_ryse'; Shaders = '^taa00_'; Settings = 'screen_uv=1'; Binds = 't5~srgb'
+  'RyseTaa'     = @{ Folder = 'rysesonofrome'; Dump = 'dump_shader_ryse'; Shaders = '^taa00_'; Settings = 'screen_uv=1'; Binds = 't4~srgb;t5~srgb'
                      Registers = @{ '^taa00_' = 'PER_BATCH[6]=3840,2160,0.00013020834,0.00023148148' } }
   'RysePost'    = @{ Folder = 'rysesonofrome'; Dump = 'dump_shader_ryse'; Shaders = '^post0[013]_'; Settings = 'screen_uv=1'
                      Registers = @{ '^post0[01]_' = 'PER_BATCH[3]=3840,2160,0.00013020834,0.00023148148'
@@ -218,7 +220,10 @@ $table = [ordered]@{
   'Expeditions' = @{ Folder = 'expeditionsrome'; Dump = 'dump_shaders_Expeditions_rome'; Shaders = '^(t|lut)\d+_' }
   # Expeditions' other replaced pixel shaders (R-290, skill audit expeditions.md: the table had the tone mappers and LUT
   # builders only): the outlines, sharpening, the cutscene, god rays, the fog and the AO passes.
-  'ExpeditionsPS' = @{ Folder = 'expeditionsrome'; Dump = 'dump_shaders_Expeditions_rome'; Shaders = '^(outline|sharpen|cutscene|godrays|fog|ao)\d+_' }
+  # godrays01 lit (Registers: noise left its bright pass, depth mask or fades at 0, a black output the control can't see):
+  # threshold 0, tint 1 / 0.8 / 0.6, the depth mask 1, the edge fade over the screen, the sun at its centre.
+  'ExpeditionsPS' = @{ Folder = 'expeditionsrome'; Dump = 'dump_shaders_Expeditions_rome'; Shaders = '^(outline|sharpen|cutscene|godrays|fog|ao)\d+_'
+                       Registers = @{ '^godrays01_' = 'cb0[0]=0.5,0.5,0,0;cb0[5]=0,0,1,1;cb0[6]=0,0,1,1;cb0[7]=1,1,0,0;cb0[8]=1,0.8,0.6,0;cb1[61]=0,1,0,-1' } }
   # The four newer SDR presets (Reset, Rendering Mode SDR, Output SDR: the button, and a first start without Windows HDR):
   # the tone mappers on the scene ramp at Output SDR (Peak, Paper White and UI white 100 nits) with Gamma Correction as
   # Reset leaves it, against the game's bytes.

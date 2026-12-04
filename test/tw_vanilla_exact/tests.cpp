@@ -1297,8 +1297,10 @@ static std::vector<Case> ReadManifest(const std::filesystem::path& path) {
   return cases;
 }
 
-// --dump: the worst texels of `test` against `reference` (target, x, y, layer, channel: the game's, the add-on's), read back.
-static void DumpWorst(const char* label, const Output& reference, const Output& test) {
+// --dump: the worst texels of `test` against `reference` (target, x, y, layer, channel: the game's, the add-on's), read back,
+// by Compare's measure: the relative difference, on an 8-bit target at most |ours - clamp(game, 0, 1)|, a discard or a NaN
+// on one side infinite.
+static void DumpWorst(const char* label, const Output& reference, const Output& test, bool eight_bit) {
   using Worst = std::tuple<double, size_t, size_t>;  // error, target, value
   std::vector<Worst> worst;
   const auto keep_eight = [&worst] {
@@ -1312,9 +1314,12 @@ static void DumpWorst(const char* label, const Output& reference, const Output& 
     game_words.push_back(ReadBack(reference.targets[t].Get()));
     test_words.push_back(ReadBack(test.targets[t].Get()));
     for (size_t i = 0; i < game_words[t].size() && i < test_words[t].size(); ++i) {
+      if (game_words[t][i] == test_words[t][i]) continue;
       const double a = std::bit_cast<float>(game_words[t][i]);
       const double b = std::bit_cast<float>(test_words[t][i]);
-      const double error = (std::isnan(a) != std::isnan(b)) ? INFINITY : std::abs(a - b);
+      double error = std::abs(a - b) / std::max(1.0, std::abs(a));
+      if (eight_bit) error = std::min(error, std::abs(b - std::clamp(a, 0.0, 1.0)));
+      if (std::isnan(a) != std::isnan(b) || game_words[t][i] == SENTINEL || test_words[t][i] == SENTINEL) error = INFINITY;
       if (!(error > 0.0)) continue;
       ++differ;
       worst.emplace_back(error, t, i);
@@ -1503,20 +1508,20 @@ int main(int argc, char** argv) {
     bool dumping = false;
     std::stringstream parts(dump);
     for (std::string part; std::getline(parts, part, ',');) dumping = dumping || (!part.empty() && Has(entry.game + " " + entry.shader, part));
-    if (dumping) DumpWorst("exact set", reference, exact_output);
+    if (dumping) DumpWorst("exact set", reference, exact_output, eight_bit);
     Difference full_difference = exact_difference;
     if (exact_setup.bloom || bright_pass) {
       const Setup full_setup = MakeSetup(game, addon, entry.settings, entry.registers, entry.textures, true, bright_pass);
       const Output full_reference = run(game.code, full_setup);
       const Output full_output = run(addon.code, full_setup);
       full_difference = Compare(full_reference, full_output, eight_bit);
-      if (dumping) DumpWorst("full set", full_reference, full_output);
+      if (dumping) DumpWorst("full set", full_reference, full_output, eight_bit);
     }
     // The control and the mutants: the game's bytes changed, against the game's own (the exact set).
     const auto swapped = mutants::SwapOutputSwizzle(game.code);
     const Output control_output = swapped.empty() ? Output{} : run(swapped, exact_setup);
     const Difference control = Compare(reference, control_output, eight_bit);
-    if (dumping) DumpWorst("control", reference, control_output);
+    if (dumping) DumpWorst("control", reference, control_output, eight_bit);
     const bool caught = control.valid && !Exact(control) && Exact(again);
     std::string mutant_text = "-";
     if (run_mutants) {
