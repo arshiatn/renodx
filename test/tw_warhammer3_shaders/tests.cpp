@@ -20,7 +20,10 @@
 //    byte 28) = the game's with the flag 0. CONTROL: the game's flag 1 shadows pixels.
 // 5. Torch shadows under the rays: the 4 light PS that read the game's point shadow map keep the map for a light the rays don't
 //    trace and take the rays' shadow in place of it for one they do (judged against the game's shadowed PS with a lit map; its
-//    unshadowed twin is another program, an info line). CONTROL: the twin differs from the map's light.
+//    unshadowed twin is another program: on WARP that lit-map light is the twin's bit for bit, on the GPU an info line).
+//    CONTROL: the twin is more than 1e-5 of the value from the map's light.
+// The comparisons with the game's (or an older build's) values are WARP's gates at 4K (run.ps1 -Warp; ATN's one rule,
+// 12-04): on the GPU information and a smoke bar (no NaN where the reference has a number); see BYTE_GATE.
 // 6. Ray-Traced Specular Occlusion (a third argument: an older build's csos): reflection00's cubes dimmed by t46 alone, not
 //    by the AO too. CONTROL: the older build's take the AO.
 // 7. Skip the Game's Reflection Passes: under the rays everywhere reflection00 reads neither the hits nor the light's mips 1-7.
@@ -65,6 +68,34 @@ static int failures = 0;
       ++failures;                                      \
     }                                                  \
   } while (false)
+
+// A comparison with the game's (or an older build's) values: WARP at 4K is its gate, the bar unchanged (run.ps1 -Warp; ATN's
+// one rule, 12-04). On the GPU (the driver may fuse DXBC mad and fold refactoringAllowed programs) its result is
+// information and the gate a smoke bar, `smoke`: no NaN where the reference has a number. Controls are gates on both.
+static const bool warp = [] {
+  char value[2] = {};
+  return GetEnvironmentVariableA("RENODX_TW_TEST_WARP", value, sizeof(value)) == 1 && value[0] == '1';
+}();
+#define BYTE_GATE(exact, smoke, ...)                                                                  \
+  do {                                                                                                \
+    if (warp) {                                                                                       \
+      CHECK(exact, __VA_ARGS__);                                                                      \
+    } else {                                                                                          \
+      CHECK(smoke, __VA_ARGS__);                                                                      \
+      if (!(exact)) {                                                                                 \
+        std::printf("INFO (GPU) line %d: %s: ", __LINE__, #exact);                                    \
+        std::printf(__VA_ARGS__);                                                                     \
+        std::printf(" (the GPU's values information; the byte gate is WARP)\n");                      \
+      }                                                                                               \
+    }                                                                                                 \
+  } while (false)
+
+// Values NaN in `ours` where `reference` has a number (the GPU's smoke bar).
+static int NewNans(const std::vector<float>& ours, const std::vector<float>& reference) {
+  int values = 0;
+  for (size_t i = 0; i < std::min(ours.size(), reference.size()); ++i) values += (std::isnan(ours[i]) && !std::isnan(reference[i])) ? 1 : 0;
+  return values;
+}
 
 static std::vector<uint8_t> ReadFile(const std::string& path) {
   std::ifstream file(path, std::ios::binary);
@@ -596,7 +627,8 @@ static void TestMarch(const std::string& pack, const std::string& built) {
                 name, water, (MARCH_WIDTH / 2) * (MARCH_HEIGHT / 2), Hits(game_hit), Differ(game_hit, unbound), Differ(game_hit, zero),
                 Differ(game_hit, hundred), Hits(quarter), Hits(hundred), Hits(four), Hits(endless), Differ(game_hit, quarter));
     CHECK(Hits(game_hit) > 0, "march %s: no hit at all", name);
-    CHECK(Differ(game_hit, unbound) == 0 && Differ(game_hit, zero) == 0 && Differ(game_hit, hundred) == 0, "march %s: not the game's bits", name);
+    BYTE_GATE(Differ(game_hit, unbound) == 0 && Differ(game_hit, zero) == 0 && Differ(game_hit, hundred) == 0,
+              NewNans(unbound, game_hit) == 0 && NewNans(zero, game_hit) == 0 && NewNans(hundred, game_hit) == 0, "march %s: not the game's bits", name);
     CHECK(Hits(quarter) < Hits(hundred), "march %s: 25 steps not fewer hits", name);
     CHECK(Differ(game_hit, quarter) > 0, "march %s: CONTROL 25 steps the game's", name);
     CHECK(Hits(four) >= Hits(hundred), "march %s: 400 steps fewer hits", name);
@@ -683,14 +715,16 @@ static void TestAutoExposure(const std::string& pack, const std::string& built) 
   for (float& value : light) value = luma(random);
   int same = 0;
   int runs = 0;
+  int new_nans = 0;
   for (const float previous : {0.8f, 0.f, 1.3f}) {
     ++runs;
     const float game_brightness = RunExposure(game, light, previous, 0.f);
     const float ours_brightness = RunExposure(ours, light, previous, 0.f);
     same += std::memcmp(&game_brightness, &ours_brightness, 4) == 0 ? 1 : 0;
+    new_nans += (std::isnan(ours_brightness) && !std::isnan(game_brightness)) ? 1 : 0;
     std::printf("auto exposure from %.2f: the game's %.8f, ours off %.8f\n", previous, game_brightness, ours_brightness);
   }
-  CHECK(same == runs, "auto exposure off: %d of %d not the game's bits", runs - same, runs);
+  BYTE_GATE(same == runs, new_nans == 0, "auto exposure off: %d of %d not the game's bits", runs - same, runs);
   // A fire on the second focal point's cross (uv 0.375, 0.125; its row: radius 8 texels either side).
   const float calm_game = RunExposure(game, light, 0.8f, 0.f);
   std::vector<float> fire = light;
@@ -938,7 +972,7 @@ static void TestSunMaskMarch(const std::string& pack) {
   std::printf("sun mask: march off through the add-on's copy against the game's with the flag 0: %d values apart; the game's flag 0 lit at %d of %zu "
               "pixels; CONTROL the game's march on: %d pixels shadowed, %d values apart\n",
               DifferentValues(reference, ours), lit, pixels, shadowed, DifferentValues(reference, game_march));
-  CHECK(DifferentValues(reference, ours) == 0, "sun mask: the copy's march off is not the game's flag 0");
+  BYTE_GATE(DifferentValues(reference, ours) == 0, NewNans(ours, reference) == 0, "sun mask: the copy's march off is not the game's flag 0");
   CHECK(shadowed > 0 && DifferentValues(reference, game_march) > 0, "sun mask: CONTROL the march shadows nothing");
 }
 
@@ -1105,13 +1139,21 @@ static void TestPointShadowTwins(const std::string& pack, const std::string& bui
                   twin.shadowed, twin.twin, soft_edges, lighted, pixels, shadowed_pixels, DifferentValues(twin_light, lit_light), untraced_apart,
                   other_apart, reached_apart, blocked_lit, half_apart, twin_apart, DifferentValues(twin_light, shadowed_light));
       CHECK(lighted > 0, "point shadows %s: the light reaches nothing", twin.shadowed);
-      CHECK(untraced_apart < 1e-5f, "point shadows %s: ours untraced not the game's map", twin.shadowed);
-      CHECK(other_apart < 1e-5f, "point shadows %s: ours with another light traced not the game's map", twin.shadowed);
-      CHECK(reached_apart < 1e-5f, "point shadows %s: ours traced and reached not the game's with its map lit", twin.shadowed);
+      BYTE_GATE(untraced_apart < 1e-5f, NewNans(ours_untraced, shadowed_light) == 0, "point shadows %s: ours untraced not the game's map", twin.shadowed);
+      BYTE_GATE(other_apart < 1e-5f, NewNans(ours_other, shadowed_light) == 0, "point shadows %s: ours with another light traced not the game's map",
+                twin.shadowed);
+      BYTE_GATE(reached_apart < 1e-5f, NewNans(ours_reached, lit_light) == 0, "point shadows %s: ours traced and reached not the game's with its map lit",
+                twin.shadowed);
       CHECK(blocked_lit == 0, "point shadows %s: ours traced and blocked still lit", twin.shadowed);
-      CHECK(half_apart < 1e-5f, "point shadows %s: ours at ratio 0.5 not half the game's with its map lit", twin.shadowed);
-      CHECK(twin_apart < 1e-5f, "point shadows %s: our twin not the game's", twin.twin);
-      CHECK(shadowed_pixels > 0 && DifferentValues(twin_light, shadowed_light) > 0, "point shadows %s: CONTROL the twin is the game's with its map",
+      BYTE_GATE(half_apart < 1e-5f, NewNans(ours_half, lit_light) == 0, "point shadows %s: ours at ratio 0.5 not half the game's with its map lit",
+                twin.shadowed);
+      BYTE_GATE(twin_apart < 1e-5f, NewNans(ours_twin_light, twin_light) == 0, "point shadows %s: our twin not the game's", twin.twin);
+      // WARP only: the game's shadowed PS with its map lit is its twin bit for bit (the judge's premise; the GPU runs the two
+      // programs two ways, an info line above).
+      if (warp) CHECK(DifferentValues(twin_light, lit_light) == 0, "point shadows %s: the game's with its map lit not its twin", twin.shadowed);
+      // The control at the gates' bar: the twin is more than 1e-5 of the value from the game's with its map (bits alone the
+      // GPU's two ways could give).
+      CHECK(shadowed_pixels > 0 && apart(twin_light, shadowed_light, 1.f) >= 1e-5f, "point shadows %s: CONTROL the twin is the game's with its map",
             twin.shadowed);
     }
   }
@@ -1260,13 +1302,13 @@ static void TestReflectionResolve(const std::string& built, const std::string& o
     for (size_t i = 0; i < cubes.size(); ++i) cubes[i] -= closed[i];
     return cubes;
   };
-  // The largest difference of a against b relative to b, and the values more than 1e-3 apart.
+  // The largest difference of a against b relative to b (a NaN: infinity), and the values more than 1e-3 apart.
   const auto apart = [](const std::vector<float>& a, const std::vector<float>& b) {
     float largest = 0.f;
     int values = 0;
     for (size_t i = 0; i < a.size(); ++i) {
       const float relative = std::abs(a[i] - b[i]) / std::max(std::abs(b[i]), 1e-3f);
-      largest = std::max(largest, relative);
+      largest = std::isnan(relative) ? std::numeric_limits<float>::infinity() : std::max(largest, relative);
       values += (relative > 1e-3f) ? 1 : 0;
     }
     return std::pair{largest, values};
@@ -1278,7 +1320,9 @@ static void TestReflectionResolve(const std::string& built, const std::string& o
     return count;
   };
   if (!before.empty()) {
-    const int unbound_apart = DifferentValues(run(ours, views_with(random_ao.Get(), nullptr)), run(before, views_with(random_ao.Get(), nullptr)));
+    const auto ours_unbound = run(ours, views_with(random_ao.Get(), nullptr));
+    const auto before_unbound = run(before, views_with(random_ao.Get(), nullptr));
+    const int unbound_apart = DifferentValues(ours_unbound, before_unbound);
     const auto ours_white = shown(ours, white_ao.Get());
     const auto [one_largest, one_values] = apart(shown(ours, random_ao.Get()), ours_white);
     const auto [white_largest, white_values] = apart(ours_white, shown(before, white_ao.Get()));
@@ -1289,9 +1333,9 @@ static void TestReflectionResolve(const std::string& built, const std::string& o
                 "CONTROL the older build's random AO against its white %.2g (%d values over 1e-3)\n",
                 reached, pixels, unbound_apart, one_largest, one_values, white_largest, white_values, control_largest, control_values);
     CHECK(reached > static_cast<int>(pixels) / 2, "reflection occlusion: the cubes reach %d pixels", reached);
-    CHECK(unbound_apart == 0, "reflection occlusion: A without t46 not the older build");
-    CHECK(one_largest < 1e-5f, "reflection occlusion: B the AO still dims the cubes t46 dims");
-    CHECK(white_largest < 1e-5f, "reflection occlusion: C the white AO not the older build's");
+    BYTE_GATE(unbound_apart == 0, NewNans(ours_unbound, before_unbound) == 0, "reflection occlusion: A without t46 not the older build");
+    BYTE_GATE(one_largest < 1e-5f, std::isfinite(one_largest), "reflection occlusion: B the AO still dims the cubes t46 dims");
+    BYTE_GATE(white_largest < 1e-5f, std::isfinite(white_largest), "reflection occlusion: C the white AO not the older build's");
     CHECK(control_values > 0, "reflection occlusion: CONTROL the older build's AO dims nothing");
   }
 
