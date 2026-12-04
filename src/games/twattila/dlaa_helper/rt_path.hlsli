@@ -1425,12 +1425,13 @@ void PathTraceTexel(uint2 id) {
   }
 #if defined(TEXEL_READ_AGAIN)
   // D-2 P2: the texel's surface read again after its path, not held across its rays: `positions` is this dispatch's
-  // SRV (the same texel, the same bits). Both branches read position.xyz; .w is not read after the path.
+  // SRV (the same texel, the same bits). The whole texel, not .xyz into the held vector: that kept the first load's
+  // four lanes live across the path (D2-H, dxil_live.py peak 94); .w is not read after the path.
   // MUTANT_D2_POSITION (tests only, D2-C: must change the picture where the !reuse branch runs): one pixel over.
 #if defined(MUTANT_D2_POSITION)
-  position.xyz = positions[min(TexelPixel(id) + uint2(1, 0), uint2(width, height) - 1u)].xyz;
+  position = positions[min(TexelPixel(id) + uint2(1, 0), uint2(width, height) - 1u)];
 #else
-  position.xyz = positions[TexelPixel(id)].xyz;
+  position = positions[TexelPixel(id)];
 #endif
 #endif
   if (sky_kept) own_sky[sky_set][id] = float4(sky / samples, 1.f);
