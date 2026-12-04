@@ -136,7 +136,9 @@ float4 BitmaskAmbientOcclusion(float4 v0)
 #if BITMASK_VARIANT >= 1
       // Until each side's sectors are covered (bitmask.hlsli BitmaskSideSectors: x the negative side's, y the positive's).
       const uint2 reachable = BitmaskSideSectors(slice_info, slice_jitter);
+#if BITMASK_VARIANT >= 2
       const BitmaskShareTerms share_terms = BitmaskShareTermsOf(slice_info);
+#endif
       [loop]
       for (uint step = 0; step < steps && any((occluded & reachable) != reachable); ++step) {
 #else
@@ -199,7 +201,7 @@ float4 BitmaskAmbientOcclusion(float4 v0)
           const float3 delta = sample_position - position;
           const float delta_length = length(delta);
           if (!(delta_length > 1e-4f) || delta_length > radius) continue;
-#if BITMASK_VARIANT >= 1
+#if BITMASK_VARIANT >= 2
           // The front's and the back's cosines to the view vector.
           float2 cosines = float2(dot(delta, view) / delta_length, 0.f);
           [branch]

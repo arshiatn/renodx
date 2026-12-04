@@ -1,19 +1,23 @@
 // GT-VBAO's per-sample math variants (twattila/bitmask.hlsli BITMASK_VARIANT; G15's A/B, g15_gtvbao_ab.md): Attila's AO
 // pass (ao_bitmask.ps_5_0.hlsl over bitmask_ssao.hlsli, compiled here as the build does: ps_5_0, /O3) at V0 (today), V1
-// (the cosine domain, each side's early stop) and V2 (V1, the cosine shares' per-slice terms, z in 2 terms), the same
-// picture; V3 (V2, sectors equal in angle weighted at the slice's end, a look change: no row, its error past ATN's 10 %
-// over V0's) listed with its error over V0's, information only.
+// (each side's early stop alone, on V0's math) and V2 (V1, the cosine domain, the cosine shares' per-slice terms, z in
+// 2 terms), the same picture; V3 (V2, sectors equal in angle weighted at the slice's end, a look change: no row, its
+// error past ATN's 10 % over V0's) listed with its error over V0's, information only.
+// On the GPU at 3840 x 2160 (R-631; R-614: the RTX 5090 is the gate, WARP passed what the 5090 did not), each frame's
+// pictures compared as they are drawn (no frame kept: a 4K frame is 33 MB).
 // 1. V0 unchanged: the tree's V0 bytes = the base's (run.ps1 -Base: its bitmask.hlsli / bitmask_ssao.hlsli served in
 //    place of the tree's).
-// 2. Walls, box and poles (warp_tests/ao/gtvbao_test.cpp's scene, 192 x 108, radius 1 m, thickness 0.15, Quality 2,
-//    Directions 2), Auto Thickness off and on: per variant, 32 noise frames: mean AO, mean |error| against a CPU
-//    reference (512 cosine rays marched against the same depth), mean |delta| against V0, and over every frame's pixels
-//    how many lie one sector apart from V0 (1/(32 x slices)) and how many more. PNGs: V0 | variant | |delta| x 8.
+// 2. Walls, box and poles (warp_tests/ao/gtvbao_test.cpp's scene, radius 1 m, thickness 0.15, Quality 2, Directions 2),
+//    Auto Thickness off and on: per variant, 32 noise frames: mean AO, mean |error| against a CPU reference (512 cosine
+//    rays marched against the same depth, on every 32nd pixel each way: 8160 of them), mean |delta| against V0, and
+//    over every frame's pixels how many lie one sector apart from V0 (1/(32 x slices)) and how many more; the frames
+//    bit-equal to V0's (V1: all, by construction). PNGs at a quarter size: V0 | variant | |delta| x 8 (each block's
+//    largest).
 // 3. Flat ground over a pitch sweep (5-60 degrees, the plane 2 m below): mean, lowest and the share under 0.95 per
 //    variant (the open plane reads ~1; the share under 0.95 must not grow).
-// Writes ao_bitmask_v0 / v1 / v2.cso beside the PNGs (for the timing runs).
-// Pass (WARP): V0's bytes the base's; per variant mean |delta| < 1e-4 and at most 0.01% of pixel frames one sector
-// apart, none more (G15's gate); the flat share under 0.95 not above V0's. CONTROL: V0 against itself, 0 apart (else
+// Writes ao_bitmask_v0 / v1 / v2 / v3.cso beside the PNGs (for the timing runs).
+// Pass: V0's bytes the base's; per variant mean |delta| < 1e-4 and at most 0.01% of pixel frames one sector apart, none
+// more (G15's gate, unchanged); the flat share under 0.95 not above V0's. CONTROL: V0 against itself, 0 apart (else
 // the frames aren't deterministic and the counts say nothing).
 // tests.exe <tree> <base copies folder or -> <png folder>
 #include <windows.h>
@@ -34,6 +38,7 @@
 #include <memory>
 #include <random>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "../tw_device.hpp"
@@ -46,9 +51,14 @@ using Microsoft::WRL::ComPtr;
 
 namespace {
 
-constexpr UINT W = 192, H = 108;
+constexpr UINT W = 3840, H = 2160;
 constexpr float THICKNESS = 0.15f;
 constexpr int FRAMES = 32;
+constexpr int VARIANTS = 4;
+// The CPU reference's pixels: every 32nd each way (at 4K a pixel's 512 rays take ~800 steps each).
+constexpr UINT REFERENCE_STRIDE = 32;
+// The PNGs' blocks (a quarter of the size each way).
+constexpr UINT PNG_BLOCK = 4;
 ComPtr<ID3D11Device> device;
 ComPtr<ID3D11DeviceContext> context;
 int failures = 0;
@@ -164,108 +174,115 @@ Scene MakeScene(float pitch) {
   return scene;
 }
 
-// gtvbao_test.cpp's CPU reference: 512 cosine-weighted rays per pixel, marched to the radius against the depth.
+bool IsReferencePixel(UINT x, UINT y) { return x % REFERENCE_STRIDE == REFERENCE_STRIDE / 2 && y % REFERENCE_STRIDE == REFERENCE_STRIDE / 2; }
+
+// gtvbao_test.cpp's CPU reference: 512 cosine-weighted rays per pixel, marched to the radius against the depth, on the
+// reference pixels (IsReferencePixel; each pixel's own random sequence, so the threads' order does not matter).
 std::vector<double> Reference(const Scene& scene) {
-  std::mt19937 rng(7);
-  std::uniform_real_distribution<float> uniform(0.f, 1.f);
   std::vector<double> reference(static_cast<size_t>(W) * H, 1.0);
-  for (UINT y = 0; y < H; ++y) {
-    for (UINT x = 0; x < W; ++x) {
-      const float z = scene.SurfaceZ(x, y);
-      if (z <= 0.f) continue;
-      const V3 p = scene.Position(x + 0.5f, y + 0.5f, z);
-      const auto at = [&](int px, int py) {
-        const float sz = scene.SurfaceZ(px, py);
-        return scene.Position(px + 0.5f, py + 0.5f, (sz > 0.f) ? sz : 1e6f);
-      };
-      const V3 r = at(x + 1, y), l = at(x - 1, y), d = at(x, y + 1), u = at(x, y - 1);
-      const V3 tx = (std::fabs(r.z - p.z) < std::fabs(p.z - l.z)) ? (r - p) : (p - l);
-      const V3 ty = (std::fabs(d.z - p.z) < std::fabs(p.z - u.z)) ? (d - p) : (p - u);
-      V3 n = Normalize(Cross(tx, ty));
-      if (Dot(n, Normalize(p * -1.f)) < 0.f) n = n * -1.f;
-      const V3 a = (std::fabs(n.x) < 0.9f) ? V3{1, 0, 0} : V3{0, 1, 0};
-      const V3 t = Normalize(Cross(a, n));
-      const V3 b = Cross(n, t);
-      const float pixel_size = 2.f * z * scene.tan_half_y / H;
-      int hits = 0;
-      constexpr int RAYS = 512;
-      for (int ray = 0; ray < RAYS; ++ray) {
-        const float r1 = uniform(rng), r2 = uniform(rng);
-        const float sr = std::sqrt(r1);
-        const V3 dir = Normalize(t * (sr * std::cos(6.2831853f * r2)) + b * (sr * std::sin(6.2831853f * r2)) + n * std::sqrt(1.f - r1));
-        bool hit = false;
-        for (float s = 1.5f * pixel_size; s <= 1.f && !hit; s += 0.5f * pixel_size) {
-          const V3 q = p + dir * s;
-          if (q.z <= 0.f) break;
-          const float px = (q.x / (q.z * scene.tan_half_x) * 0.5f + 0.5f) * W;
-          const float py = (0.5f - q.y / (q.z * scene.tan_half_y) * 0.5f) * H;
-          const float sz = scene.SurfaceZ(static_cast<int>(px), static_cast<int>(py));
-          if (sz <= 0.f) continue;
-          const float sthick = THICKNESS * (1.f + 0.02f * sz);
-          const V3 sp = scene.Position(std::floor(px) + 0.5f, std::floor(py) + 0.5f, sz);
-          if (q.z > sz && q.z < sz + sthick && Dot(sp - p, sp - p) <= 1.f) hit = true;
+  const auto rows = [&](UINT first, UINT step) {
+    std::uniform_real_distribution<float> uniform(0.f, 1.f);
+    for (UINT y = first; y < H; y += step) {
+      for (UINT x = REFERENCE_STRIDE / 2; x < W; x += REFERENCE_STRIDE) {
+        const float z = scene.SurfaceZ(x, y);
+        if (z <= 0.f) continue;
+        std::mt19937 rng(7u + y * W + x);
+        const V3 p = scene.Position(x + 0.5f, y + 0.5f, z);
+        const auto at = [&](int px, int py) {
+          const float sz = scene.SurfaceZ(px, py);
+          return scene.Position(px + 0.5f, py + 0.5f, (sz > 0.f) ? sz : 1e6f);
+        };
+        const V3 r = at(x + 1, y), l = at(x - 1, y), d = at(x, y + 1), u = at(x, y - 1);
+        const V3 tx = (std::fabs(r.z - p.z) < std::fabs(p.z - l.z)) ? (r - p) : (p - l);
+        const V3 ty = (std::fabs(d.z - p.z) < std::fabs(p.z - u.z)) ? (d - p) : (p - u);
+        V3 n = Normalize(Cross(tx, ty));
+        if (Dot(n, Normalize(p * -1.f)) < 0.f) n = n * -1.f;
+        const V3 a = (std::fabs(n.x) < 0.9f) ? V3{1, 0, 0} : V3{0, 1, 0};
+        const V3 t = Normalize(Cross(a, n));
+        const V3 b = Cross(n, t);
+        const float pixel_size = 2.f * z * scene.tan_half_y / H;
+        int hits = 0;
+        constexpr int RAYS = 512;
+        for (int ray = 0; ray < RAYS; ++ray) {
+          const float r1 = uniform(rng), r2 = uniform(rng);
+          const float sr = std::sqrt(r1);
+          const V3 dir = Normalize(t * (sr * std::cos(6.2831853f * r2)) + b * (sr * std::sin(6.2831853f * r2)) + n * std::sqrt(1.f - r1));
+          bool hit = false;
+          for (float s = 1.5f * pixel_size; s <= 1.f && !hit; s += 0.5f * pixel_size) {
+            const V3 q = p + dir * s;
+            if (q.z <= 0.f) break;
+            const float px = (q.x / (q.z * scene.tan_half_x) * 0.5f + 0.5f) * W;
+            const float py = (0.5f - q.y / (q.z * scene.tan_half_y) * 0.5f) * H;
+            const float sz = scene.SurfaceZ(static_cast<int>(px), static_cast<int>(py));
+            if (sz <= 0.f) continue;
+            const float sthick = THICKNESS * (1.f + 0.02f * sz);
+            const V3 sp = scene.Position(std::floor(px) + 0.5f, std::floor(py) + 0.5f, sz);
+            if (q.z > sz && q.z < sz + sthick && Dot(sp - p, sp - p) <= 1.f) hit = true;
+          }
+          hits += hit ? 1 : 0;
         }
-        hits += hit ? 1 : 0;
+        reference[static_cast<size_t>(y) * W + x] = 1.0 - static_cast<double>(hits) / RAYS;
       }
-      reference[static_cast<size_t>(y) * W + x] = 1.0 - static_cast<double>(hits) / RAYS;
     }
-  }
+  };
+  // 8 threads (ATN's 16 V-cache threads: half of them), each every 8th reference row.
+  constexpr UINT THREADS = 8;
+  std::vector<std::thread> threads;
+  for (UINT thread = 0; thread < THREADS; ++thread) threads.emplace_back(rows, REFERENCE_STRIDE / 2 + thread * REFERENCE_STRIDE, THREADS * REFERENCE_STRIDE);
+  for (auto& thread : threads) thread.join();
   return reference;
 }
 
-// `frames` frames of the shader over the scene: each frame's AO (frame-major).
-std::vector<float> Draw(const std::vector<uint8_t>& code, const Scene& scene, bool auto_thickness) {
-  ComPtr<ID3D11PixelShader> ps;
-  if (FAILED(device->CreatePixelShader(code.data(), code.size(), nullptr, &ps))) return {};
-  const D3D11_TEXTURE2D_DESC depth_desc = {.Width = W, .Height = H, .MipLevels = 1, .ArraySize = 1, .Format = DXGI_FORMAT_R32_FLOAT,
-                                           .SampleDesc = {1, 0}, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_SHADER_RESOURCE};
-  const D3D11_SUBRESOURCE_DATA depth_data = {.pSysMem = scene.depth.data(), .SysMemPitch = W * 4};
-  ComPtr<ID3D11Texture2D> depth_texture;
-  device->CreateTexture2D(&depth_desc, &depth_data, &depth_texture);
-  ComPtr<ID3D11ShaderResourceView> depth_view;
-  device->CreateShaderResourceView(depth_texture.Get(), nullptr, &depth_view);
-  // camera_VS_PS: inv_projection (c17-c20) z = 1 / (0.1 x depth), g_screen_size, g_viewport_dimensions.
-  std::array<float, 36 * 4> camera = {};
-  camera[19 * 4 + 3] = 0.1f;
-  camera[20 * 4 + 2] = 1.f;
-  for (const int reg : {27, 29}) {
-    camera[reg * 4 + 0] = W;
-    camera[reg * 4 + 1] = H;
-    camera[reg * 4 + 2] = 1.f / W;
-    camera[reg * 4 + 3] = 1.f / H;
+// A scene's depth, constants and target on the device: Draw gives one frame's AO.
+class Pass {
+ public:
+  explicit Pass(const Scene& scene) {
+    const D3D11_TEXTURE2D_DESC depth_desc = {.Width = W, .Height = H, .MipLevels = 1, .ArraySize = 1, .Format = DXGI_FORMAT_R32_FLOAT,
+                                             .SampleDesc = {1, 0}, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_SHADER_RESOURCE};
+    const D3D11_SUBRESOURCE_DATA depth_data = {.pSysMem = scene.depth.data(), .SysMemPitch = W * 4};
+    ComPtr<ID3D11Texture2D> depth_texture;
+    device->CreateTexture2D(&depth_desc, &depth_data, &depth_texture);
+    device->CreateShaderResourceView(depth_texture.Get(), nullptr, &depth_view_);
+    // camera_VS_PS: inv_projection (c17-c20) z = 1 / (0.1 x depth), g_screen_size, g_viewport_dimensions.
+    std::array<float, 36 * 4> camera = {};
+    camera[19 * 4 + 3] = 0.1f;
+    camera[20 * 4 + 2] = 1.f;
+    for (const int reg : {27, 29}) {
+      camera[reg * 4 + 0] = W;
+      camera[reg * 4 + 1] = H;
+      camera[reg * 4 + 2] = 1.f / W;
+      camera[reg * 4 + 3] = 1.f / H;
+    }
+    std::array<float, 12> ssao = {};
+    ssao[2] = 1.f;
+    ssao[6] = W;
+    ssao[7] = H;
+    ssao[8] = 60.f * 3.14159265f / 180.f;
+    ssao[9] = 1.f;
+    buffers_ = {Constants(camera.data(), sizeof(camera)), Constants(ssao.data(), sizeof(ssao))};
+    const char* vs_source =
+        "void main(uint id : SV_VertexID, out float4 p : SV_Position0, out float2 t0 : TEXCOORD0, out float2 t1 : TEXCOORD1) {"
+        "  float2 uv = float2((id << 1) & 2, id & 2); p = float4(uv * float2(2, -2) + float2(-1, 1), 0, 1); t0 = uv; t1 = uv; }";
+    ComPtr<ID3DBlob> vs_blob;
+    D3DCompile(vs_source, std::strlen(vs_source), nullptr, nullptr, nullptr, "main", "vs_5_0", 0, 0, &vs_blob, nullptr);
+    device->CreateVertexShader(vs_blob->GetBufferPointer(), vs_blob->GetBufferSize(), nullptr, &vs_);
+    const D3D11_SAMPLER_DESC sampler_desc = {.Filter = D3D11_FILTER_MIN_MAG_MIP_POINT, .AddressU = D3D11_TEXTURE_ADDRESS_CLAMP,
+                                             .AddressV = D3D11_TEXTURE_ADDRESS_CLAMP, .AddressW = D3D11_TEXTURE_ADDRESS_CLAMP,
+                                             .MaxAnisotropy = 1, .ComparisonFunc = D3D11_COMPARISON_NEVER, .MaxLOD = D3D11_FLOAT32_MAX};
+    device->CreateSamplerState(&sampler_desc, &sampler_);
+    // The pass returns its value in .x (no addon target at full size without Temporal Smoothing or the Denoiser).
+    D3D11_TEXTURE2D_DESC target_desc = {.Width = W, .Height = H, .MipLevels = 1, .ArraySize = 1, .Format = DXGI_FORMAT_R32_FLOAT,
+                                        .SampleDesc = {1, 0}, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_RENDER_TARGET};
+    device->CreateTexture2D(&target_desc, nullptr, &target_);
+    device->CreateRenderTargetView(target_.Get(), nullptr, &rtv_);
+    target_desc.Usage = D3D11_USAGE_STAGING;
+    target_desc.BindFlags = 0;
+    target_desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+    device->CreateTexture2D(&target_desc, nullptr, &staging_);
   }
-  std::array<float, 12> ssao = {};
-  ssao[2] = 1.f;
-  ssao[6] = W;
-  ssao[7] = H;
-  ssao[8] = 60.f * 3.14159265f / 180.f;
-  ssao[9] = 1.f;
-  const std::array<ComPtr<ID3D11Buffer>, 2> buffers = {Constants(camera.data(), sizeof(camera)), Constants(ssao.data(), sizeof(ssao))};
-  const char* vs_source =
-      "void main(uint id : SV_VertexID, out float4 p : SV_Position0, out float2 t0 : TEXCOORD0, out float2 t1 : TEXCOORD1) {"
-      "  float2 uv = float2((id << 1) & 2, id & 2); p = float4(uv * float2(2, -2) + float2(-1, 1), 0, 1); t0 = uv; t1 = uv; }";
-  ComPtr<ID3DBlob> vs_blob;
-  D3DCompile(vs_source, std::strlen(vs_source), nullptr, nullptr, nullptr, "main", "vs_5_0", 0, 0, &vs_blob, nullptr);
-  ComPtr<ID3D11VertexShader> vs;
-  device->CreateVertexShader(vs_blob->GetBufferPointer(), vs_blob->GetBufferSize(), nullptr, &vs);
-  const D3D11_SAMPLER_DESC sampler_desc = {.Filter = D3D11_FILTER_MIN_MAG_MIP_POINT, .AddressU = D3D11_TEXTURE_ADDRESS_CLAMP,
-                                           .AddressV = D3D11_TEXTURE_ADDRESS_CLAMP, .AddressW = D3D11_TEXTURE_ADDRESS_CLAMP,
-                                           .MaxAnisotropy = 1, .ComparisonFunc = D3D11_COMPARISON_NEVER, .MaxLOD = D3D11_FLOAT32_MAX};
-  ComPtr<ID3D11SamplerState> sampler;
-  device->CreateSamplerState(&sampler_desc, &sampler);
-  D3D11_TEXTURE2D_DESC target_desc = {.Width = W, .Height = H, .MipLevels = 1, .ArraySize = 1, .Format = DXGI_FORMAT_R32G32B32A32_FLOAT,
-                                      .SampleDesc = {1, 0}, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_RENDER_TARGET};
-  ComPtr<ID3D11Texture2D> target;
-  device->CreateTexture2D(&target_desc, nullptr, &target);
-  ComPtr<ID3D11RenderTargetView> rtv;
-  device->CreateRenderTargetView(target.Get(), nullptr, &rtv);
-  target_desc.Usage = D3D11_USAGE_STAGING;
-  target_desc.BindFlags = 0;
-  target_desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
-  ComPtr<ID3D11Texture2D> staging;
-  device->CreateTexture2D(&target_desc, nullptr, &staging);
-  std::vector<float> values;
-  for (int frame = 1; frame <= FRAMES; ++frame) {
+
+  // Frame `frame`'s AO into `values` (W x H).
+  void Draw(ID3D11PixelShader* ps, int frame, bool auto_thickness, std::vector<float>* values) {
     attila::ShaderInjectData injection = {};
     injection.ssao_strength = 1.f;
     injection.ssao_radius = 1.f;
@@ -275,29 +292,36 @@ std::vector<float> Draw(const std::vector<uint8_t>& code, const Scene& scene, bo
     injection.ssao_auto_thickness = auto_thickness ? 1.f : 0.f;
     injection.ssao_frame = static_cast<float>(frame);
     const auto injection_buffer = Constants(&injection, sizeof(injection));
-    context->VSSetShader(vs.Get(), nullptr, 0);
-    context->PSSetShader(ps.Get(), nullptr, 0);
+    context->VSSetShader(vs_.Get(), nullptr, 0);
+    context->PSSetShader(ps, nullptr, 0);
     context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-    ID3D11Buffer* raw[2] = {buffers[0].Get(), buffers[1].Get()};
+    ID3D11Buffer* raw[2] = {buffers_[0].Get(), buffers_[1].Get()};
     context->PSSetConstantBuffers(0, 2, raw);
     context->PSSetConstantBuffers(13, 1, injection_buffer.GetAddressOf());
-    context->PSSetShaderResources(0, 1, depth_view.GetAddressOf());
-    context->PSSetSamplers(0, 1, sampler.GetAddressOf());
+    context->PSSetShaderResources(0, 1, depth_view_.GetAddressOf());
+    context->PSSetSamplers(0, 1, sampler_.GetAddressOf());
     const D3D11_VIEWPORT viewport = {.Width = static_cast<float>(W), .Height = static_cast<float>(H), .MaxDepth = 1.f};
     context->RSSetViewports(1, &viewport);
-    context->OMSetRenderTargets(1, rtv.GetAddressOf(), nullptr);
+    context->OMSetRenderTargets(1, rtv_.GetAddressOf(), nullptr);
     context->Draw(3, 0);
-    context->CopyResource(staging.Get(), target.Get());
+    context->CopyResource(staging_.Get(), target_.Get());
     D3D11_MAPPED_SUBRESOURCE mapped = {};
-    context->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &mapped);
+    context->Map(staging_.Get(), 0, D3D11_MAP_READ, 0, &mapped);
+    values->resize(size_t{W} * H);
     for (UINT y = 0; y < H; ++y) {
-      const float* row = reinterpret_cast<const float*>(static_cast<const uint8_t*>(mapped.pData) + size_t{y} * mapped.RowPitch);
-      for (UINT x = 0; x < W; ++x) values.push_back(row[x * 4]);
+      std::memcpy(values->data() + size_t{y} * W, static_cast<const uint8_t*>(mapped.pData) + size_t{y} * mapped.RowPitch, W * sizeof(float));
     }
-    context->Unmap(staging.Get(), 0);
+    context->Unmap(staging_.Get(), 0);
   }
-  return values;
-}
+
+ private:
+  ComPtr<ID3D11ShaderResourceView> depth_view_;
+  std::array<ComPtr<ID3D11Buffer>, 2> buffers_;
+  ComPtr<ID3D11VertexShader> vs_;
+  ComPtr<ID3D11SamplerState> sampler_;
+  ComPtr<ID3D11Texture2D> target_, staging_;
+  ComPtr<ID3D11RenderTargetView> rtv_;
+};
 
 // An 8-bit grey PNG (stored deflate blocks).
 void WritePng(const std::filesystem::path& path, const std::vector<uint8_t>& grey, UINT width, UINT height) {
@@ -355,18 +379,19 @@ int main(int argc, char** argv) {
   if (argc < 4) return 2;
   const std::filesystem::path tree = argv[1], base = (std::string(argv[2]) == "-") ? std::filesystem::path() : std::filesystem::path(argv[2]),
                               pngs = argv[3];
-  // WARP until R-614: on the 5090 V1 / V2 are not V0's picture (5 - 8 pixel frames a sector apart + 3 more; 9 FAILs).
-  if (FAILED(D3D11CreateDevice(tw_test::Adapter(/*warp=*/true).Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, &device,
-                               nullptr, &context))) {
+  if (FAILED(D3D11CreateDevice(tw_test::Adapter().Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, &device, nullptr,
+                               &context))) {
     return 1;
   }
   std::filesystem::create_directories(pngs);
 
   // 1.
-  const std::array<std::vector<uint8_t>, 4> codes = {Compile(tree, {}, 0), Compile(tree, {}, 1), Compile(tree, {}, 2), Compile(tree, {}, 3)};
+  const std::array<std::vector<uint8_t>, VARIANTS> codes = {Compile(tree, {}, 0), Compile(tree, {}, 1), Compile(tree, {}, 2), Compile(tree, {}, 3)};
   if (std::ranges::any_of(codes, [](const auto& code) { return code.empty(); })) return 1;
-  // The variants' bytes beside the PNGs (the timing harness's input).
-  for (int variant = 0; variant < 4; ++variant) {
+  std::array<ComPtr<ID3D11PixelShader>, VARIANTS> shaders;
+  for (int variant = 0; variant < VARIANTS; ++variant) {
+    if (FAILED(device->CreatePixelShader(codes[variant].data(), codes[variant].size(), nullptr, &shaders[variant]))) return 1;
+    // The variants' bytes beside the PNGs (the timing harness's input).
     std::ofstream(pngs / ("ao_bitmask_v" + std::to_string(variant) + ".cso"), std::ios::binary)
         .write(reinterpret_cast<const char*>(codes[variant].data()), static_cast<std::streamsize>(codes[variant].size()));
   }
@@ -380,89 +405,124 @@ int main(int argc, char** argv) {
   // 2.
   const Scene scene = MakeScene(0.f);
   const auto reference = Reference(scene);
+  Pass pass(scene);
   // One sector of one slice (Directions 2: 4 slices) moves the result by 1 / 128.
   constexpr float SECTOR = 1.f / (32.f * 4.f);
+  const size_t size = size_t{W} * H;
+  std::array<std::vector<float>, VARIANTS> drawn;
+  std::vector<float> again;
   for (const bool auto_thickness : {false, true}) {
-    std::array<std::vector<float>, 4> drawn;
-    for (int variant = 0; variant < 4; ++variant) drawn[variant] = Draw(codes[variant], scene, auto_thickness);
-    const auto again = Draw(codes[0], scene, auto_thickness);
-    const bool deterministic = again == drawn[0];
+    // Per variant and pixel: the frames' sum, and their |delta| against V0's.
+    std::array<std::vector<float>, VARIANTS> sums, deltas;
+    std::array<uint64_t, VARIANTS> sector = {}, more = {};
+    std::array<int, VARIANTS> equal_frames = {};
+    bool deterministic = true;
+    for (int variant = 0; variant < VARIANTS; ++variant) {
+      sums[variant].assign(size, 0.f);
+      deltas[variant].assign(size, 0.f);
+    }
+    for (int frame = 1; frame <= FRAMES; ++frame) {
+      for (int variant = 0; variant < VARIANTS; ++variant) pass.Draw(shaders[variant].Get(), frame, auto_thickness, &drawn[variant]);
+      pass.Draw(shaders[0].Get(), frame, auto_thickness, &again);
+      deterministic = deterministic && again == drawn[0];
+      for (int variant = 0; variant < VARIANTS; ++variant) {
+        equal_frames[variant] += (drawn[variant] == drawn[0]) ? 1 : 0;
+        for (size_t at = 0; at < size; ++at) {
+          if (scene.depth[at] <= 0.f) continue;
+          const float apart = std::fabs(drawn[variant][at] - drawn[0][at]);
+          sums[variant][at] += drawn[variant][at];
+          deltas[variant][at] += apart;
+          if (apart > 0.5f * SECTOR && apart <= 1.5f * SECTOR) ++sector[variant];
+          if (apart > 1.5f * SECTOR) ++more[variant];
+        }
+      }
+    }
     std::printf("2 scene, Auto Thickness %s: CONTROL V0 twice bit-equal: %s\n", auto_thickness ? "on" : "off", deterministic ? "ok" : "FAIL");
     failures += deterministic ? 0 : 1;
     double error0 = 0.0;
-    for (int variant = 0; variant < 4; ++variant) {
+    for (int variant = 0; variant < VARIANTS; ++variant) {
       double error = 0.0, mean = 0.0, delta = 0.0;
-      uint64_t pixels = 0, sector = 0, more = 0, frames_pixels = 0;
-      std::vector<uint8_t> image(size_t{W} * 3 * H, 0);
+      uint64_t pixels = 0, references = 0;
       for (UINT y = 0; y < H; ++y) {
         for (UINT x = 0; x < W; ++x) {
           const size_t at = size_t{y} * W + x;
           if (scene.depth[at] <= 0.f) continue;
-          double average = 0.0, average0 = 0.0, frame_delta = 0.0;
-          for (int frame = 0; frame < FRAMES; ++frame) {
-            const size_t index = size_t{static_cast<size_t>(frame)} * W * H + at;
-            const float apart = std::fabs(drawn[variant][index] - drawn[0][index]);
-            average += drawn[variant][index];
-            average0 += drawn[0][index];
-            frame_delta += apart;
-            ++frames_pixels;
-            if (apart > 0.5f * SECTOR && apart <= 1.5f * SECTOR) ++sector;
-            if (apart > 1.5f * SECTOR) ++more;
-          }
-          average /= FRAMES;
-          average0 /= FRAMES;
-          error += std::fabs(average - reference[at]);
+          const double average = sums[variant][at] / FRAMES;
           mean += average;
-          delta += frame_delta / FRAMES;
+          delta += deltas[variant][at] / FRAMES;
           ++pixels;
-          image[size_t{y} * W * 3 + x] = static_cast<uint8_t>(std::clamp(average0, 0.0, 1.0) * 255.0 + 0.5);
-          image[size_t{y} * W * 3 + W + x] = static_cast<uint8_t>(std::clamp(average, 0.0, 1.0) * 255.0 + 0.5);
-          image[size_t{y} * W * 3 + 2 * W + x] = static_cast<uint8_t>(std::clamp(8.0 * frame_delta / FRAMES, 0.0, 1.0) * 255.0 + 0.5);
+          if (IsReferencePixel(x, y)) {
+            error += std::fabs(average - reference[at]);
+            ++references;
+          }
         }
       }
-      const double share = static_cast<double>(sector) / frames_pixels;
-      if (variant == 0) error0 = error / pixels;
+      error /= references;
+      const double share = static_cast<double>(sector[variant]) / (pixels * FRAMES);
+      if (variant == 0) error0 = error;
       // V1 / V2 the same picture; V3 (a look change) listed with its error over V0's, information only.
-      const bool ok = (variant == 0) || (variant == 3) || (delta / pixels < 1e-4 && share <= 1e-4 && more == 0);
+      const bool ok = (variant == 0) || (variant == 3) || (delta / pixels < 1e-4 && share <= 1e-4 && more[variant] == 0);
       std::printf("  V%d: mean AO %.4f, |error| vs reference %.4f (%.3fx V0's), mean |delta| vs V0 %.2e, pixel frames one sector apart %llu "
-                  "(%.4f%%), more %llu: %s\n",
-                  variant, mean / pixels, error / pixels, (variant == 0) ? 1.0 : error / pixels / error0, delta / pixels,
-                  static_cast<unsigned long long>(sector), 100.0 * share, static_cast<unsigned long long>(more),
+                  "(%.4f%%), more %llu, frames bit-equal to V0's %d / %d: %s\n",
+                  variant, mean / pixels, error, (variant == 0) ? 1.0 : error / error0, delta / pixels, static_cast<unsigned long long>(sector[variant]),
+                  100.0 * share, static_cast<unsigned long long>(more[variant]), equal_frames[variant], FRAMES,
                   (variant == 0) ? "(V0)" : ((variant == 3) ? "(information)" : (ok ? "ok" : "FAIL")));
       failures += ok ? 0 : 1;
-      if (variant != 0) {
-        WritePng(pngs / ("scene_v" + std::to_string(variant) + (auto_thickness ? "_auto" : "") + ".png"), image, W * 3, H);
+      if (variant == 0) continue;
+      // A quarter size: each block's mean AO (V0 | variant) and its largest |delta| x 8.
+      constexpr UINT PW = W / PNG_BLOCK, PH = H / PNG_BLOCK;
+      std::vector<uint8_t> image(size_t{PW} * 3 * PH, 0);
+      for (UINT y = 0; y < PH; ++y) {
+        for (UINT x = 0; x < PW; ++x) {
+          double average0 = 0.0, average = 0.0, largest = 0.0;
+          for (UINT by = 0; by < PNG_BLOCK; ++by) {
+            for (UINT bx = 0; bx < PNG_BLOCK; ++bx) {
+              const size_t at = size_t{y * PNG_BLOCK + by} * W + x * PNG_BLOCK + bx;
+              if (scene.depth[at] <= 0.f) continue;
+              average0 += sums[0][at] / FRAMES;
+              average += sums[variant][at] / FRAMES;
+              largest = std::max<double>(largest, deltas[variant][at] / FRAMES);
+            }
+          }
+          const auto grey = [](double value) { return static_cast<uint8_t>(std::clamp(value, 0.0, 1.0) * 255.0 + 0.5); };
+          image[size_t{y} * PW * 3 + x] = grey(average0 / (PNG_BLOCK * PNG_BLOCK));
+          image[size_t{y} * PW * 3 + PW + x] = grey(average / (PNG_BLOCK * PNG_BLOCK));
+          image[size_t{y} * PW * 3 + 2 * PW + x] = grey(8.0 * largest);
+        }
       }
+      WritePng(pngs / ("scene_v" + std::to_string(variant) + (auto_thickness ? "_auto" : "") + ".png"), image, PW * 3, PH);
     }
   }
 
   // 3.
-  std::printf("3 flat ground (Auto Thickness on): pitch: per variant mean / lowest / share under 0.95\n");
+  std::printf("3 flat ground (Auto Thickness on): pitch: per variant mean / lowest / share under 0.95 (frames bit-equal to V0's)\n");
   for (const float pitch : {5.f, 13.6f, 20.f, 30.f, 45.f, 60.f}) {
     const Scene ground = MakeScene(pitch);
-    std::printf("  %4.1f:", pitch);
-    double under0 = 0.0;
-    for (int variant = 0; variant < 4; ++variant) {
-      const auto values = Draw(codes[variant], ground, true);
-      double mean = 0.0, lowest = 1.0, under = 0.0;
-      uint64_t count = 0;
-      for (int frame = 0; frame < FRAMES; ++frame) {
-        for (size_t at = 0; at < size_t{W} * H; ++at) {
+    Pass ground_pass(ground);
+    std::array<double, VARIANTS> mean = {}, lowest = {1.0, 1.0, 1.0, 1.0}, under = {};
+    std::array<int, VARIANTS> equal_frames = {};
+    uint64_t count = 0;
+    for (int frame = 1; frame <= FRAMES; ++frame) {
+      for (int variant = 0; variant < VARIANTS; ++variant) ground_pass.Draw(shaders[variant].Get(), frame, true, &drawn[variant]);
+      for (int variant = 0; variant < VARIANTS; ++variant) {
+        equal_frames[variant] += (drawn[variant] == drawn[0]) ? 1 : 0;
+        for (size_t at = 0; at < size; ++at) {
           if (ground.depth[at] <= 0.f) continue;
-          const float value = values[size_t{static_cast<size_t>(frame)} * W * H + at];
-          mean += value;
-          lowest = std::min<double>(lowest, value);
-          under += (value < 0.95f) ? 1.0 : 0.0;
-          ++count;
+          const float value = drawn[variant][at];
+          mean[variant] += value;
+          lowest[variant] = std::min<double>(lowest[variant], value);
+          under[variant] += (value < 0.95f) ? 1.0 : 0.0;
+          count += (variant == 0) ? 1 : 0;
         }
       }
-      mean /= count;
-      under /= count;
-      if (variant == 0) under0 = under;
+    }
+    std::printf("  %4.1f:", pitch);
+    for (int variant = 0; variant < VARIANTS; ++variant) {
       // V3 listed (a look change: ATN's images).
-      const bool ok = variant == 0 || variant == 3 || under <= under0;
+      const bool ok = variant == 0 || variant == 3 || under[variant] <= under[0];
       failures += ok ? 0 : 1;
-      std::printf("  V%d %.4f / %.4f / %.4f%s", variant, mean, lowest, under, ok ? "" : " FAIL");
+      std::printf("  V%d %.4f / %.4f / %.6f (%d)%s", variant, mean[variant] / count, lowest[variant], under[variant] / count, equal_frames[variant],
+                  ok ? "" : " FAIL");
     }
     std::printf("\n");
   }
