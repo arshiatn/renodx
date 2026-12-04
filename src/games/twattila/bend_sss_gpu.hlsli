@@ -305,7 +305,7 @@ struct DispatchParameters
 	// (D3D11.3 functional spec 22.3.2 REFACTORING_ALLOWED, 3.1.3), so the two copies of a position WriteScreenSpaceShadow
 	// compares (its own and its ring predecessor's) are the same bits on one device by rule. fxc does not keep it to the
 	// position: any `precise` in the shader marks most of it precise, Bend's march loops included (their mads split into
-	// mul + add: sss_bend's loop mads 9 -> 4, extended_find's 13 -> 1; kab2_1204: +0.23 ms on average at 4K), even a
+	// mul + add: sss_bend's loop mads 9 -> 4, extended_find's 13 -> 1; R621-G6: +0.23 ms on average at 4K), even a
 	// precise copy used for the write pixel alone (D-8's P2 form, tried: the same spread, a dead copy too). Without it the
 	// two copies compile alike (one function, inlined twice) and the 5090 kept one writer a pixel in every case 16 config;
 	// with BEND_SSS_ALL_WRITES these are Bend's bytes as before R-621.

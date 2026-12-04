@@ -8,16 +8,17 @@
 # alone take none). -GpuCases (amd64): the GPU cases alone on the hardware GPU at 4K (case 16, R-621's one writer a pixel;
 # case 14's 4K form) under a shared ticket, with case 16's builds (r621_cso). -NearLight (amd64): case 17 alone (R-689,
 # NearLightShare 0.5 against 0) the same way; -WritesDiagnosis (amd64): case 14's 4K writes per word on 4 of its cases;
-# -BlockSkip4K (amd64): case 14's 4K forms alone, the same way.
+# -BlockSkip4K (amd64): case 14's 4K forms alone, the same way. -BlockSkipWarp4K (amd64): case 14 alone on WARP
+# at 4K (no ticket).
 # -OwnerGpu: R-621's speed gate alone (exclusive, -Gate): df50b413d's Bend forms (base_) against this tree's default
 # (own_) and Precise (prc_). -Folder: a suffix for the build folder (a run beside another one's);
 # -NotAfter HH:mm: no GPU start after then.
 param([ValidateSet('x86', 'amd64')][string]$Architecture = 'x86', [switch]$Time, [switch]$BlockSkipGpu, [switch]$GpuCases, [switch]$NearLight,
-      [switch]$WritesDiagnosis, [switch]$BlockSkip4K, [switch]$OwnerGpu, [string]$Gate = '', [string]$Folder = '', [string]$NotAfter = '')
+      [switch]$WritesDiagnosis, [switch]$BlockSkip4K, [switch]$BlockSkipWarp4K, [switch]$OwnerGpu, [string]$Gate = '', [string]$Folder = '', [string]$NotAfter = '')
 $ErrorActionPreference = 'Stop'
 if (($BlockSkipGpu -or $OwnerGpu) -and $Gate -eq '') { throw '-BlockSkipGpu and -OwnerGpu time on the hardware GPU: give the gate id (-Gate)' }
 $gpuTests = $GpuCases -or $NearLight -or $WritesDiagnosis -or $BlockSkip4K
-if ($gpuTests -and $Architecture -ne 'amd64') { throw '-GpuCases, -NearLight, -WritesDiagnosis and -BlockSkip4K read 4K maps: amd64' }
+if (($gpuTests -or $BlockSkipWarp4K) -and $Architecture -ne 'amd64') { throw '-GpuCases, -NearLight, -WritesDiagnosis, -BlockSkip4K and -BlockSkipWarp4K read 4K maps: amd64' }
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $testRoot = Join-Path $repairRoot 'test\tw_screen_space_shadows'
 $testBuild = Join-Path $repairRoot "build\tw_screen_space_shadows_test_$Architecture$Folder"
@@ -313,6 +314,8 @@ if ($GpuCases) { $arguments += '--gpu-cases' }
 if ($NearLight) { $arguments += '--near-light' }
 if ($WritesDiagnosis) { $arguments += '--writes-diagnosis' }
 if ($BlockSkip4K) { $arguments += '--block-skip-4k' }
+# Case 14 on WARP at 4K (the CPU, no GPU ticket): every word of the writes builds exact.
+if ($BlockSkipWarp4K) { $arguments += '--block-skip-warp-4k' }
 if ($OwnerGpu) { $arguments += '--owner-gpu' }
 $lockModule = Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\lab\GpuLock.psm1'
 $record = $null

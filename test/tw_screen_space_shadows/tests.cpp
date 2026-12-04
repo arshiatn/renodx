@@ -78,7 +78,7 @@
 // tree's Bend passes with both skips compiled out, R-620's round in, against them as shipped; case 14's 480 x 270 frames
 // stay on WARP: GPU tests run at 4K); --block-skip-time-warp: those rows' code on WARP at 480 x 270 (a smoke run).
 // --owner-gpu: R-621's speed gate on the hardware GPU at 3840 x 2160 (TimeOwner). --block-skip-4k: case 14's 4K forms
-// alone (Attila's and Shogun 2's).
+// alone (Attila's and Shogun 2's). --block-skip-warp-4k: case 14 alone on WARP at 3840 x 2160 (every word exact).
 #include <windows.h>
 #include <d3d11.h>
 #include <d3dcompiler.h>
@@ -2077,6 +2077,8 @@ static size_t test_pixels = 480 * 270;
 constexpr UINT WRITE_WORDS = 6;
 // --writes-diagnosis: TestBlockSkip's GPU writes per word on 4 of its cases, nothing else (SHOULD-1's 4K writes miss).
 static bool writes_diagnosis = false;
+// --block-skip-warp-4k: case 14 on WARP at 3840 x 2160 (the every-word gate, ATN 12-04) instead of 480 x 270.
+static bool warp_4k = false;
 struct CounterBuffer {
   ComPtr<ID3D11Buffer> buffer;
   ComPtr<ID3D11UnorderedAccessView> uav;
@@ -2225,8 +2227,9 @@ static std::vector<LightInstance> SkipTorches() {
 // point; every sample of theirs lies past it, stored 1e10).
 static void TestBlockSkip(const std::string& before_folder, D3D_DRIVER_TYPE driver) {
   const bool warp = driver == D3D_DRIVER_TYPE_WARP;
-  const UINT width = warp ? 480 : 3840;
-  const UINT height = warp ? 270 : 2160;
+  const bool low_res = warp && !warp_4k;
+  const UINT width = low_res ? 480 : 3840;
+  const UINT height = low_res ? 270 : 2160;
   std::printf("14. the block skip and the FarFade skip on %s at %u x %u\n", warp ? "WARP" : "the hardware GPU", width, height);
   MakeDevice(warp);
   test_pixels = static_cast<size_t>(width) * height;
@@ -2298,7 +2301,7 @@ static void TestBlockSkip(const std::string& before_folder, D3D_DRIVER_TYPE driv
   };
   constexpr std::array<Scale, 5> WARP_SCALES = {{{"77%", 370, 208}, {"67%", 322, 181}, {"58%", 278, 157}, {"50%", 240, 135}, {"33%", 158, 89}}};
   constexpr std::array<Scale, 5> GPU_SCALES = {{{"77%", 2957, 1663}, {"67%", 2561, 1441}, {"58%", 2227, 1253}, {"50%", 1920, 1080}, {"33%", 1279, 719}}};
-  const std::array<Scale, 5>& SCALES = (warp ? WARP_SCALES : GPU_SCALES);
+  const std::array<Scale, 5>& SCALES = (low_res ? WARP_SCALES : GPU_SCALES);
   std::vector<const Frame*> scaled;
   for (const auto& scale : SCALES) scaled.push_back(frame(ScaledFrame(width, height, scale.width, scale.height, box_scene, BOX_SUN)));
   const Frame* corner_58 = frame(ScaledFrame(width, height, SCALES[2].width, SCALES[2].height, box_scene, SunAt(camera, -0.95f, 0.95f, false)));
@@ -2523,7 +2526,7 @@ static void TestBlockSkip(const std::string& before_folder, D3D_DRIVER_TYPE driv
   CHECK(margin_counts.false_skips > 0 && margin_find_counts.false_skips > 0);
   const SkipCase& margin_case = cases[find_case("low sun, Contrast 1")];
   CompareWrites(margin_case.name + ", writes CONTROL margin -0.25 " + against, writes(margin_case, LoadBendPasses(folder, "wmargin25_")),
-                writes(margin_case, written_before), false);
+                writes(margin_case, written_before), false, 1, warp);
   CompareSkipCase(cases[find_case("box, Length 240")], LoadBendPasses(folder, "skipall_"), old, ("CONTROL every block skipped " + against).c_str(), false);
   const SkipCase& skip_all_case = cases[find_case("box, Banners + Coloured + Softer")];
   CompareWrites(skip_all_case.name + ", writes CONTROL every block skipped " + against, writes(skip_all_case, LoadBendPasses(folder, "wskipall_")),
@@ -2540,8 +2543,9 @@ static void TestBlockSkip(const std::string& before_folder, D3D_DRIVER_TYPE driv
 // counter builds: no false skip, with BlockSkipQuads every lane in Bend's loop below it and none from it.
 static void TestBlockSkipShogun2(const std::string& before_folder, D3D_DRIVER_TYPE driver) {
   const bool warp = driver == D3D_DRIVER_TYPE_WARP;
-  const UINT width = warp ? 480 : 3840;
-  const UINT height = warp ? 270 : 2160;
+  const bool low_res = warp && !warp_4k;
+  const UINT width = low_res ? 480 : 3840;
+  const UINT height = low_res ? 270 : 2160;
   std::printf("14. the block skip on Shogun 2's passes on %s at %u x %u\n", warp ? "WARP" : "the hardware GPU", width, height);
   MakeDevice(warp);
   test_pixels = static_cast<size_t>(width) * height;
@@ -2972,7 +2976,9 @@ static void TestResolution(const std::string& before_folder) {
 // owned outputs those of the 1920 tier forced outside (a)'s rest (CONTROL, sun in view: every writer's apart; and some
 // config on the 512 tier). (a)-(d) for both forms players choose: the default and Precise (every writer's build of the
 // same precision). `precise`'s side effect (Precise's every writer against Bend's bytes), kab2's SHOULD-2 bar, numbers
-// for ATN where missed: race-free occlusion at most a code apart, in no more pixels than every writer varies in.
+// for ATN where missed: race-free occlusion at most a code apart, in no more pixels than every writer varies in. The
+// default's one writer a pixel is proven on the RTX 5090 alone (its two inlined copies of a position compile alike, but
+// another driver may round them apart); Precise's holds on any GPU by the spec's rounding.
 static void TestOneWriter(const std::string& before_folder) {
   std::printf("16. one writer a pixel (R-621) on the hardware GPU at 3840 x 2160\n");
   REQUIRE(sizeof(void*) == 8);  // the writes maps (133 MB a run) and RUNS 4K outputs a side: amd64
@@ -4755,6 +4761,13 @@ int main(int argc, char** argv) {
   if (mode == "--block-skip-4k") {
     TestBlockSkip(argv[1], D3D_DRIVER_TYPE_HARDWARE);
     TestBlockSkipShogun2(argv[1], D3D_DRIVER_TYPE_HARDWARE);
+    std::printf(failures == 0 ? "PASS\n" : "%d FAILED\n", failures);
+    return failures == 0 ? 0 : 1;
+  }
+  if (mode == "--block-skip-warp-4k") {
+    warp_4k = true;
+    TestBlockSkip(argv[1], D3D_DRIVER_TYPE_WARP);
+    TestBlockSkipShogun2(argv[1], D3D_DRIVER_TYPE_WARP);
     std::printf(failures == 0 ? "PASS\n" : "%d FAILED\n", failures);
     return failures == 0 ? 0 : 1;
   }

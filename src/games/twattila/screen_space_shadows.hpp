@@ -88,11 +88,12 @@ struct Settings {
   // 0.25: a centre pick of them, brought up to the render pixels after). The torches' march stays at Full.
   float resolution = 1.f;
   // Precise Shadows (R-621): Bend's march with its positions `precise` (the *_precise forms: the GPU's rounding by the
-  // spec's rule; +0.23 ms on average at 4K, kab2_1204). Off: the same march as before R-621 (ATN 12-04: the default).
+  // spec's rule; +0.23 ms on average at 4K, R621-G6). Off: the same march as before R-621 (ATN 12-04: the default).
   bool precise = false;
 };
 
-// Precise Shadows' row is shown where the host embeds the *_precise forms (Attila's; the other hosts: off, until ported).
+// Precise Shadows' row is shown where the host embeds the *_precise forms (Attila's; the other hosts: off until
+// ported).
 #if __has_include(<embed/sss_bend_precise.h>)
 constexpr bool PRECISE_FORMS = true;
 #else
