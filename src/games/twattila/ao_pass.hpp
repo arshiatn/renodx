@@ -25,6 +25,7 @@
 #include "../../utils/directx.hpp"
 #include "./depth_levels.hpp"
 #include "./frame_history.hpp"
+#include "./light_bounce.hpp"
 #include "./pass_timing.hpp"
 
 // The visibility bitmask ambient occlusion in place of a game's AO pixel shader draw (Attila's, Thrones of Britannia's
@@ -41,6 +42,9 @@
 //   the camera of the last frame at b10, a copy of its b0 made after the draw), the denoiser (into the denoised
 //   target), and the game's draw at its size with the upsample (ao_upsample.hlsli at Half resolution) into the game's
 //   target; the game's blur after it as before.
+// - Sky Light Through Openings (bitmask_ssao.hlsli AO_SKY, d_gtvb_unified_build_1204.md sec. 3.14): the frame's
+//   first standard sun draw of the main view copies its lighting_VS_PS (the game's ambient cube); the next AO draws
+//   with a copy from this frame or the last are the sky build, the copy at b12.
 // The game's bindings are put back after it. D3D11, no MSAA.
 namespace twattila::ao_pass {
 
@@ -50,6 +54,7 @@ using Microsoft::WRL::ComPtr;
 struct AmbientOcclusionDraw {
   uint32_t shader_hash = 0u;
   std::span<const uint8_t> bitmask;
+  std::span<const uint8_t> sky;       // Sky Light Through Openings (none: not offered)
   std::span<const uint8_t> upsample;  // into the game's target from the addon's (none: no Half resolution)
   std::span<const uint8_t> resolve;   // Temporal Smoothing (none: not offered)
   std::span<const uint8_t> denoise;   // the Denoiser (none: not offered)
@@ -68,6 +73,7 @@ constexpr UINT INPUT_SLOT = 40;
 constexpr UINT HISTORY_SLOT = 42;
 constexpr UINT PREVIOUS_CAMERA_SLOT = 10;
 constexpr UINT CAMERA_SLOT = 0;
+constexpr UINT SKY_SLOT = 12;
 
 // The addon's shader made from a pass's bytecode.
 struct OwnShader {
@@ -88,6 +94,7 @@ struct DeviceObjects {
   frame_history::Target denoised;
   size_t history_index = 0;  // the one the last resolve wrote
   ComPtr<ID3D11Buffer> previous_camera;
+  ComPtr<ID3D11Buffer> sky_lighting;  // a sun draw's lighting_VS_PS (Sky Light Through Openings)
 };
 
 struct Runtime {
@@ -97,7 +104,9 @@ struct Runtime {
   bool temporal = false;
   float scale = 1.f;  // the game's size over the ambient occlusion's
   bool denoise = false;
+  bool sky = false;
   uint64_t frame = 0;
+  uint64_t sky_frame = 0;  // objects.sky_lighting's
   uint64_t drawn_frame = UINT64_MAX;
   // The addon's shader settings (Install).
   const void* settings = nullptr;
@@ -115,6 +124,8 @@ struct Runtime {
   ComPtr<ID3D11ShaderResourceView> game_history_view;
   ComPtr<ID3D11ShaderResourceView> game_levels_view;
   ComPtr<ID3D11Buffer> game_constants;
+  bool sky_drawn = false;
+  ComPtr<ID3D11Buffer> game_sky;
 };
 
 static Runtime runtime;
@@ -179,7 +190,11 @@ constexpr auto OnAmbientOcclusionDraw = []<typename T, typename Context>(
       }
       return own->shader;
     };
-    const ComPtr<ID3D11PixelShader> bitmask = own_shader(draw.bitmask);
+    // Sky Light Through Openings with a copy of the ambient cube from this frame's sun draws or the last's (the AO
+    // draws before them); else today's build.
+    const bool sky =
+        runtime.sky && !draw.sky.empty() && objects.sky_lighting && runtime.frame - runtime.sky_frame <= 1u;
+    const ComPtr<ID3D11PixelShader> bitmask = own_shader(sky ? draw.sky : draw.bitmask);
     const bool own_targets = runtime.scale > 1.f || runtime.temporal || runtime.denoise;
     const ComPtr<ID3D11PixelShader> upsample = (own_targets ? own_shader(draw.upsample) : nullptr);
     const ComPtr<ID3D11PixelShader> resolve = (runtime.temporal ? own_shader(draw.resolve) : nullptr);
@@ -235,6 +250,8 @@ constexpr auto OnAmbientOcclusionDraw = []<typename T, typename Context>(
       pass_dump::Value("ao.temporal", runtime.temporal);
       pass_dump::Value("ao.denoise", runtime.denoise);
       pass_dump::Value("ao.scale", runtime.scale);
+      pass_dump::Value("ao.sky", sky);
+      pass_dump::Resource(native, "ao.sky_lighting", objects.sky_lighting.Get());
       pass_dump::Value("ao.history_index", objects.history_index);
       pass_dump::Value("frame_history.effect_share", frame_history::effect_share.load());
       pass_dump::Resource(native, "ao.target", target_resource.Get());
@@ -254,6 +271,11 @@ constexpr auto OnAmbientOcclusionDraw = []<typename T, typename Context>(
     native->UpdateSubresource(objects.settings.Get(), 0, nullptr, runtime.settings, 0, 0);
     native->PSSetShader(bitmask.Get(), nullptr, 0);
     native->PSSetConstantBuffers(internal::SETTINGS_SLOT, 1, objects.settings.GetAddressOf());
+    runtime.sky_drawn = sky;
+    if (sky) {
+      native->PSGetConstantBuffers(internal::SKY_SLOT, 1, runtime.game_sky.ReleaseAndGetAddressOf());
+      native->PSSetConstantBuffers(internal::SKY_SLOT, 1, objects.sky_lighting.GetAddressOf());
+    }
 
     runtime.game_targets = game_targets;
     runtime.game_depth = game_depth;
@@ -302,7 +324,7 @@ constexpr auto OnAmbientOcclusionDraw = []<typename T, typename Context>(
         native->PSSetShader(shader, nullptr, 0);
         frame_history::DrawAgain(native, command.arguments);
       };
-      pass("ao_bitmask", objects.raw, bitmask.Get(), nullptr);
+      pass(sky ? "ao_bitmask_sky" : "ao_bitmask", objects.raw, bitmask.Get(), nullptr);
       ID3D11ShaderResourceView* current = objects.raw.srv.Get();
       if (runtime.temporal && runtime.drawn_frame != runtime.frame) {
         const size_t previous_index = objects.history_index;
@@ -360,6 +382,10 @@ constexpr auto OnAmbientOcclusionDraw = []<typename T, typename Context>(
           post_native->PSSetShaderResources(depth_levels::SLOT, 1, post_runtime.game_levels_view.GetAddressOf());
           post_native->PSSetConstantBuffers(internal::PREVIOUS_CAMERA_SLOT, 1,
                                             post_runtime.game_constants.GetAddressOf());
+          if (post_runtime.sky_drawn) {
+            post_native->PSSetConstantBuffers(internal::SKY_SLOT, 1, post_runtime.game_sky.GetAddressOf());
+            post_runtime.game_sky.Reset();
+          }
           post_runtime.game_targets = {};
           post_runtime.game_depth.Reset();
           post_runtime.game_blend.Reset();
@@ -374,6 +400,35 @@ constexpr auto OnAmbientOcclusionDraw = []<typename T, typename Context>(
   }
 };
 
+// A sun draw (light_bounce::SunDraw): with Sky Light Through Openings, the frame's first standard one of the main view
+// copies its lighting_VS_PS (the ambient cube at c2-c7) for the next frame's AO draws (sec. 3.14.4, D5: the AO draws
+// before the sun draws; the cube changes slowly).
+constexpr auto OnSunDraw = []<typename T, typename Context>(
+                               Context& command) -> renodx::utils::command_action::CallbackResult<Context> {
+  using Arguments = typename Context::ArgumentType;
+  if constexpr (!std::is_same_v<Arguments, renodx::utils::command_action::DrawArguments>
+                && !std::is_same_v<Arguments, renodx::utils::command_action::DrawIndexedArguments>) {
+    return {};
+  } else {
+    auto* native = internal::NativeContext(command.cmd_list);
+    if (native == nullptr) return {};
+    auto& runtime = internal::runtime;
+    const std::unique_lock lock(runtime.mutex);
+    const auto& sun_draw = command.template GetCallbackData<T>();
+    if (!runtime.sky || !sun_draw.standard || runtime.sky_frame == runtime.frame) return {};
+    if (!frame_history::MainViewport(native)) return {};
+    // On the AO's device (its objects are made at its draw).
+    ComPtr<ID3D11Device> device;
+    native->GetDevice(device.GetAddressOf());
+    ComPtr<ID3D11Buffer> lighting;
+    native->PSGetConstantBuffers(sun_draw.lighting_slot, 1, lighting.GetAddressOf());
+    if (device != runtime.objects.device || !lighting) return {};
+    frame_history::KeepCamera(device.Get(), native, lighting.Get(), std::addressof(runtime.objects.sky_lighting));
+    runtime.sky_frame = runtime.frame;
+    return {};
+  }
+};
+
 // The Resolution setting's item (Full, 3/4, Half, 1/4) as the game's size over the ambient occlusion's; with Effects at
 // Output Resolution x the render share (at least full), the detail of 100%.
 inline float ResolutionScale(float resolution) {
@@ -384,14 +439,17 @@ inline float ResolutionScale(float resolution) {
 }
 
 // Every present: the visibility bitmask ambient occlusion on or off, its Temporal Smoothing, its resolution (`scale`: the
-// game's size over its own, 1 full) and Denoiser (the shaders read them from the settings too); returns the noise's frame
-// for the shader (0-63; 0 without Temporal Smoothing: the noise stands still).
-inline float Update(bool bitmask, bool temporal, float scale, bool denoise) {
+// game's size over its own, 1 full), Denoiser (the shaders read them from the settings too) and Sky Light Through
+// Openings; returns the noise's frame for the shader (0-63; 0 without Temporal Smoothing: the noise stands still).
+inline float Update(bool bitmask, bool temporal, float scale, bool denoise, bool sky = false) {
   const std::unique_lock lock(internal::runtime.mutex);
   internal::runtime.bitmask = bitmask;
   internal::runtime.temporal = bitmask && temporal;
   internal::runtime.scale = std::max(scale, 1.f);
   internal::runtime.denoise = bitmask && denoise;
+  internal::runtime.sky = bitmask && sky;
+  // Off: no copy kept.
+  if (!internal::runtime.sky) internal::runtime.objects.sky_lighting.Reset();
   // Off: its memory and its depth levels' back (made again with its next pass).
   if (!bitmask && internal::runtime.objects.device) {
     internal::runtime.objects = {};
@@ -402,10 +460,12 @@ inline float Update(bool bitmask, bool temporal, float scale, bool denoise) {
   return internal::runtime.temporal ? static_cast<float>(internal::runtime.frame % 64) : 0.f;
 }
 
-// The game's AO passes (`draws`: the addon's, kept for as long as it is installed) and the addon's shader settings
-// (`settings`, `settings_size` bytes: its shader_injection, for its own shaders). After renodx::mods::shader::Use: the
-// replacements' own callbacks (their injection) first.
-inline void Install(std::span<const AmbientOcclusionDraw> draws, const void* settings, UINT settings_size) {
+// The game's AO passes (`draws`: the addon's, kept for as long as it is installed), the addon's shader settings
+// (`settings`, `settings_size` bytes: its shader_injection, for its own shaders) and the game's sun draws, at whose
+// standard ones Sky Light Through Openings copies the ambient cube (`sun_draws`, kept as long; none: no sky). After
+// renodx::mods::shader::Use: the replacements' own callbacks (their injection) first.
+inline void Install(std::span<const AmbientOcclusionDraw> draws, const void* settings, UINT settings_size,
+                    std::span<const light_bounce::SunDraw> sun_draws = {}) {
   {
     const std::unique_lock lock(internal::runtime.mutex);
     internal::runtime.settings = settings;
@@ -414,6 +474,13 @@ inline void Install(std::span<const AmbientOcclusionDraw> draws, const void* set
   for (const AmbientOcclusionDraw& draw : draws) {
     renodx::utils::command_action::Register(
         OnAmbientOcclusionDraw,
+        {.shader_hash = draw.shader_hash, .command_types = renodx::utils::command_action::COMMAND_TYPE_DIRECT_DRAW},
+        &draw);
+  }
+  for (const light_bounce::SunDraw& draw : sun_draws) {
+    if (!draw.standard) continue;
+    renodx::utils::command_action::Register(
+        OnSunDraw,
         {.shader_hash = draw.shader_hash, .command_types = renodx::utils::command_action::COMMAND_TYPE_DIRECT_DRAW},
         &draw);
   }
@@ -433,6 +500,7 @@ inline void OnDestroyDevice(reshade::api::device* device) {
 
 inline void Uninstall() {
   renodx::utils::command_action::Unregister(OnAmbientOcclusionDraw);
+  renodx::utils::command_action::Unregister(OnSunDraw);
   auto& runtime = internal::runtime;
   const std::unique_lock lock(runtime.mutex);
   runtime.objects = {};

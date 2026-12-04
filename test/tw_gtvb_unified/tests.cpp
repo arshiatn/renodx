@@ -14,6 +14,13 @@
 //    written (their count per slice: p50 / p99 / max, overflow and near shares: information).
 // 2. The view-space convention at one pixel: the AO's position (AoViewPositionOf: tan_half_fov x z) against the GI's
 //    (BounceViewPositionAt: the whole inverse projection) on a CPU copy of both, with and without a projection jitter.
+// 3. Sky Light Through Openings (ao_bitmask_sky / ao_bitmask_gtvb_sky, sec. 3.14), a game-like ambient cube at b12:
+//    SK-0 CONTROL the sky builds' bytes differ from today's (today's own bytes: part 0). SK-1 (WARP and the GPU): a
+//    one-colour cube gives V within 1e-6, a black cube V bit for bit, every sector open 1.0 exactly; _gtvb_sky equals
+//    _sky bit for bit. SK-2 (the GPU): against a reference (each sector its own direction, its centre's share inverted
+//    by 20 bisection steps) on walls, walls under a pitched view, an overhang and flat ground: mean abs <= 0.005, p99
+//    <= 0.02. SK-3 (the GPU): must FAIL SK-2 (the three keep SK-1's identities by construction): +y / -y swapped,
+//    `view` untransposed, the denominator from the sub-arcs' widths. SK-4 (numbers): R - V by V's bucket per scene.
 // tests.exe <tree> <base copies folder>
 #include <windows.h>
 #include <d3d11.h>
@@ -74,8 +81,9 @@ void Check(bool ok, const char* what) {
 // `replace` by `with` when set (a mutant).
 class Includes : public ID3DInclude {
  public:
-  Includes(std::filesystem::path root, std::filesystem::path base, std::string replace, std::string with)
-      : root_(std::move(root)), base_(std::move(base)), replace_(std::move(replace)), with_(std::move(with)) {}
+  // `block_end`: `replace` through the first `block_end` after it replaced.
+  Includes(std::filesystem::path root, std::filesystem::path base, std::string replace, std::string with, std::string block_end)
+      : root_(std::move(root)), base_(std::move(base)), replace_(std::move(replace)), with_(std::move(with)), block_end_(std::move(block_end)) {}
   HRESULT __stdcall Open(D3D_INCLUDE_TYPE, LPCSTR name, LPCVOID parent, LPCVOID* data, UINT* bytes) noexcept override {
     const auto from = (parent != nullptr && folders_.contains(parent)) ? folders_[parent] : root_;
     auto path = (from / name).lexically_normal();
@@ -89,7 +97,13 @@ class Includes : public ID3DInclude {
       std::string source(text->begin(), text->end());
       const auto at = source.find(replace_);
       if (at == std::string::npos) return E_FAIL;
-      source.replace(at, replace_.size(), with_);
+      size_t size = replace_.size();
+      if (!block_end_.empty()) {
+        const auto end = source.find(block_end_, at);
+        if (end == std::string::npos) return E_FAIL;
+        size = end + block_end_.size() - at;
+      }
+      source.replace(at, size, with_);
       text->assign(source.begin(), source.end());
     }
     *data = text->data();
@@ -102,20 +116,20 @@ class Includes : public ID3DInclude {
 
  private:
   std::filesystem::path root_, base_;
-  std::string replace_, with_;
+  std::string replace_, with_, block_end_;
   std::map<LPCVOID, std::filesystem::path> folders_;
   std::vector<std::unique_ptr<std::vector<char>>> texts_;
 };
 
 // As CMakeLists.txt's fxc line (ps / vs / cs _5_0, /O3); empty on a compile error.
 std::vector<uint8_t> Compile(const std::filesystem::path& shader, const std::filesystem::path& base, const std::string& replace = {},
-                             const std::string& with = {}) {
+                             const std::string& with = {}, const std::string& block_end = {}) {
   const auto source = ReadAll(shader);
   const auto name = shader.filename().string();
   const auto dot = name.find('.');
   const std::string target = name.substr(dot + 1, name.find('.', dot + 1) - dot - 1);
   const D3D_SHADER_MACRO defines[] = {{"__SHADER_TARGET_MAJOR", "5"}, {"__SHADER_TARGET_MINOR", "0"}, {"NDEBUG", "1"}, {nullptr, nullptr}};
-  Includes includes(shader.parent_path(), base, replace, with);
+  Includes includes(shader.parent_path(), base, replace, with, block_end);
   ComPtr<ID3DBlob> code, errors;
   if (FAILED(D3DCompile(source.data(), source.size(), shader.string().c_str(), defines, &includes, "main", target.c_str(),
                         D3DCOMPILE_OPTIMIZATION_LEVEL3 | D3DCOMPILE_ENABLE_BACKWARDS_COMPATIBILITY, 0, &code, &errors))) {
@@ -140,8 +154,9 @@ ComPtr<ID3D11Buffer> Constants(const void* data, UINT size) {
   return buffer;
 }
 
-// tw_gtvbao_variants' scene: the ground 2 below, a wall, a box's front, three thin poles; or (pitch > 0) the ground
-// alone seen `pitch` degrees down. Depth 0.1 / z, 0 the sky.
+// tw_gtvbao_variants' scene: the ground 2 below, a wall, a box's front, three thin poles (pitch < 0: under a roof 1
+// above, 6-14 m away, 5 m wide, besides); or (pitch > 0) the ground alone seen `pitch` degrees down. Depth 0.1 / z, 0
+// the sky.
 std::vector<float> MakeDepth(float pitch) {
   const float tan_half_y = std::tan(0.5f * 60.f * 3.14159265f / 180.f);
   const float tan_half_x = tan_half_y * W / H;
@@ -164,6 +179,10 @@ std::vector<float> MakeDepth(float pitch) {
           const float px = -0.6f + 0.5f * p;
           if (dx * 5.f >= px && dx * 5.f <= px + 0.05f && dy * 5.f >= -2.f && dy * 5.f <= 0.5f && 5.f < z) z = 5.f;
         }
+        if (pitch < 0.f && dy > 0.f) {
+          const float roof = 1.f / dy;
+          if (roof >= 6.f && roof <= 14.f && std::abs(dx * roof) <= 2.5f && roof < z) z = roof;
+        }
       }
       depth[size_t{y} * W + x] = (z < 1e8f) ? (0.1f / z) : 0.f;
     }
@@ -180,6 +199,7 @@ struct Case {
   float parity = 0.f;  // -1 every block
   float directions = 2.f;
   int frames = 8;
+  float view_pitch = 0.f;  // the camera's pitch down in the world (its `view`: Sky Light Through Openings)
 };
 
 struct Records {
@@ -200,7 +220,8 @@ class Pass {
     device->CreateShaderResourceView(depth_texture.Get(), nullptr, &depth_view_);
     // camera_VS_PS (column-major): projection's _m11 (c6.y), inv_projection z = 1 / (0.1 x depth) (c19.w, c20.z),
     // g_screen_size and g_viewport_dimensions.
-    std::array<float, 36 * 4> camera = {};
+    camera_[4 * 4 + 3] = 1.f;
+    auto& camera = camera_;
     camera[6 * 4 + 1] = 1.f / std::tan(0.5f * 60.f * 3.14159265f / 180.f);
     camera[19 * 4 + 3] = 0.1f;
     camera[20 * 4 + 2] = 1.f;
@@ -216,7 +237,8 @@ class Pass {
     ssao[7] = H;
     ssao[8] = 60.f * 3.14159265f / 180.f;
     ssao[9] = 1.f;
-    buffers_ = {Constants(camera.data(), sizeof(camera)), Constants(ssao.data(), sizeof(ssao))};
+    View(0.f);
+    buffers_[1] = Constants(ssao.data(), sizeof(ssao));
     const char* vs_source =
         "void main(uint id : SV_VertexID, out float4 p : SV_Position0, out float2 t0 : TEXCOORD0, out float2 t1 : TEXCOORD1) {"
         "  float2 uv = float2((id << 1) & 2, id & 2); p = float4(uv * float2(2, -2) + float2(-1, 1), 0, 1); t0 = uv; t1 = uv; }";
@@ -264,8 +286,20 @@ class Pass {
     }
   }
 
-  // Frame `frame`'s SV_Target0 into `values` (W x H x 2); `records` binds the one pass's UAVs.
-  void Draw(ID3D11PixelShader* ps, const Case& test, int frame, bool records, std::vector<float>* values) {
+  // The camera's `view` (column-major, c1-c4): pitched `degrees` down, its columns right, up and forward in the world.
+  void View(float degrees) {
+    const float down = degrees * 3.14159265f / 180.f;
+    const float columns[3][3] = {{1.f, 0.f, 0.f}, {0.f, std::cos(down), std::sin(down)}, {0.f, -std::sin(down), std::cos(down)}};
+    for (int column = 0; column < 3; ++column) {
+      for (int row = 0; row < 3; ++row) camera_[(1 + column) * 4 + row] = columns[column][row];
+    }
+    buffers_[0] = Constants(camera_.data(), sizeof(camera_));
+    view_pitch_ = degrees;
+  }
+
+  // Frame `frame`'s SV_Target0 into `values` (W x H x 2); `records` binds the one pass's UAVs, `sky` the cube at b12.
+  void Draw(ID3D11PixelShader* ps, const Case& test, int frame, bool records, std::vector<float>* values, ID3D11Buffer* sky = nullptr) {
+    if (test.view_pitch != view_pitch_) View(test.view_pitch);
     attila::ShaderInjectData injection = {};
     injection.ssao_strength = 1.f;
     injection.ssao_radius = AO_RADIUS;
@@ -293,6 +327,7 @@ class Pass {
     ID3D11Buffer* raw[2] = {buffers_[0].Get(), buffers_[1].Get()};
     context->PSSetConstantBuffers(0, 2, raw);
     context->PSSetConstantBuffers(13, 1, injection_buffer.GetAddressOf());
+    context->PSSetConstantBuffers(12, 1, &sky);
     context->PSSetShaderResources(0, 1, depth_view_.GetAddressOf());
     context->PSSetSamplers(0, 1, sampler_.GetAddressOf());
     const D3D11_VIEWPORT viewport = {.Width = static_cast<float>(W), .Height = static_cast<float>(H), .MaxDepth = 1.f};
@@ -383,6 +418,8 @@ class Pass {
   ComPtr<ID3D11Texture2D> target_, staging_;
   ComPtr<ID3D11RenderTargetView> rtv_;
   std::array<Uav, 3> records_;
+  std::array<float, 36 * 4> camera_ = {};
+  float view_pitch_ = 0.f;
   UINT gi_width_ = 0, gi_height_ = 0, slices_ = 0, texels_ = 0;
 };
 
@@ -390,6 +427,28 @@ uint64_t TexelsApart(const std::vector<float>& a, const std::vector<float>& b) {
   uint64_t apart = 0;
   for (size_t at = 0; at < a.size(); at += 2) apart += (std::memcmp(&a[at], &b[at], 8) != 0) ? 1 : 0;
   return apart;
+}
+
+// The values' abs differences where something is there (distance > 0): mean, p99, max.
+std::array<double, 3> ValueError(const std::vector<float>& a, const std::vector<float>& b) {
+  std::vector<float> errors;
+  errors.reserve(a.size() / 2);
+  double sum = 0.0;
+  for (size_t at = 0; at < a.size(); at += 2) {
+    if (!(a[at + 1] > 0.f)) continue;
+    errors.push_back(std::abs(a[at] - b[at]));
+    sum += errors.back();
+  }
+  if (errors.empty()) return {};
+  std::ranges::sort(errors);
+  return {sum / errors.size(), errors[std::min(errors.size() - 1, errors.size() * 99 / 100)], errors.back()};
+}
+
+// The cube at b12 (lighting_VS_PS c2-c7: +x, -x, +y, -y, +z, -z), one register each.
+ComPtr<ID3D11Buffer> SkyCube(const std::array<std::array<float, 3>, 6>& faces) {
+  std::array<float, 8 * 4> registers = {};
+  for (size_t face = 0; face < 6; ++face) std::memcpy(&registers[(2 + face) * 4], faces[face].data(), 12);
+  return Constants(registers.data(), sizeof(registers));
 }
 
 }  // namespace
@@ -511,6 +570,142 @@ int main(int argc, char** argv) {
                 (jitter > 0.f) ? "0.3 / -0.2 px" : "none", ao_x, ao_y, gi_x, gi_y, std::hypot(ao_x - gi_x, ao_y - gi_y),
                 (ao_x * gi_x > 0.f && ao_y * gi_y > 0.f) ? "yes" : "NO");
   }
-  std::printf(failures == 0 ? "GTVB UNIFIED 1A ALL PASSED\n" : "GTVB UNIFIED 1A: %d FAILED\n", failures);
+  // 3. Sky Light Through Openings.
+  const auto sky_code = Compile(folder / "ao_bitmask_sky.ps_5_0.hlsl", {});
+  const auto gtvb_sky_code = Compile(folder / "ao_bitmask_gtvb_sky.ps_5_0.hlsl", {});
+  // The reference: each sector its own direction (its centre's share inverted by bisection), in place of the sub-arcs:
+  // from their pole through their direction's step, the sub-arcs' loop's own closing brace then closing the sectors'.
+  const std::string reference_block = R"(const float sky_pole = saturate((-slice_info.normal_angle + 0.5f * BITMASK_PI) / BITMASK_PI);
+      [loop]
+      for (uint sector = 0u; sector < 32u; ++sector) {
+        const float centre = (sector + 0.5f - slice_jitter) / 32.f;
+        float low = 0.f;
+        float high = 1.f;
+        [loop]
+        for (int bisection = 0; bisection < 20; ++bisection) {
+          const float middle = 0.5f * (low + high);
+          if (BitmaskCosineShare(middle, slice_info.normal_angle, slice_info.cos_normal, middle > sky_pole) < centre) {
+            low = middle;
+          } else {
+            high = middle;
+          }
+        }
+        const float angle = (0.5f * (low + high) - 0.5f) * BITMASK_PI + slice_info.normal_angle;
+        const float luminance = AoSkyLuminance(cos(angle) * view + sin(angle) * slice_info.direction);
+        sky_closed += ((occluded >> sector) & 1u) * luminance;
+        sky_all += luminance;)";
+  const auto reference_code = Compile(folder / "ao_bitmask_sky.ps_5_0.hlsl", {}, "const float sky_pole = ", reference_block,
+                                      "* 0.70710678f;");
+  struct Mutant {
+    const char* name;
+    std::string replace, with;
+    std::vector<uint8_t> code;
+    ComPtr<ID3D11PixelShader> shader;
+    bool failed = false;
+  };
+  std::vector<Mutant> mutants = {
+      {.name = "+y / -y swapped", .replace = "ao_sky_cube[(world.y < 0.f) ? 3 : 2]", .with = "ao_sky_cube[(world.y < 0.f) ? 2 : 3]"},
+      {.name = "view untransposed", .replace = "mul((float3x3)view, direction)", .with = "mul(direction, (float3x3)view)"},
+      {.name = "denominator from the sub-arcs' widths", .replace = "sky_all += countbits(sectors) * luminance;", .with = "sky_all += 8.f * luminance;"},
+  };
+  for (auto& mutant : mutants) mutant.code = Compile(folder / "ao_bitmask_sky.ps_5_0.hlsl", {}, mutant.replace, mutant.with);
+  if (sky_code.empty() || gtvb_sky_code.empty() || reference_code.empty()
+      || std::ranges::any_of(mutants, [](const Mutant& mutant) { return mutant.code.empty(); })) {
+    return 1;
+  }
+  Check(sky_code != ao_code && gtvb_sky_code != gtvb_code, "3 SK-0 CONTROL the sky builds' bytes differ from today's");
+  ComPtr<ID3D11PixelShader> sky, gtvb_sky, reference;
+  if (FAILED(device->CreatePixelShader(sky_code.data(), sky_code.size(), nullptr, &sky))
+      || FAILED(device->CreatePixelShader(gtvb_sky_code.data(), gtvb_sky_code.size(), nullptr, &gtvb_sky))
+      || FAILED(device->CreatePixelShader(reference_code.data(), reference_code.size(), nullptr, &reference))) {
+    return 1;
+  }
+  for (auto& mutant : mutants) device->CreatePixelShader(mutant.code.data(), mutant.code.size(), nullptr, &mutant.shader);
+  // A game-like cube: the sky above brighter and bluer, the ground below dark.
+  const auto uniform_cube = SkyCube({{{0.4f, 0.4f, 0.4f}, {0.4f, 0.4f, 0.4f}, {0.4f, 0.4f, 0.4f}, {0.4f, 0.4f, 0.4f}, {0.4f, 0.4f, 0.4f}, {0.4f, 0.4f, 0.4f}}});
+  const auto black_cube = SkyCube({});
+  const auto game_cube = SkyCube({{{0.30f, 0.33f, 0.38f}, {0.28f, 0.31f, 0.36f}, {0.55f, 0.65f, 0.85f}, {0.12f, 0.10f, 0.08f}, {0.32f, 0.35f, 0.40f},
+                                   {0.26f, 0.29f, 0.34f}}});
+  std::vector<Case> sky_cases = {
+      {.name = "walls", .ratio = 3.f, .frames = 2},
+      {.name = "walls, view pitched 30", .ratio = 3.f, .frames = 2, .view_pitch = 30.f},
+      {.name = "walls under a roof", .pitch = -1.f, .ratio = 3.f, .frames = 2},
+      {.name = "flat ground 30, exact", .pitch = 30.f, .exact_depth = true, .ratio = 3.f, .frames = 2, .view_pitch = 30.f},
+  };
+  if (warp) sky_cases = {{.name = "walls, view pitched 30", .ratio = 3.f, .frames = 1, .view_pitch = 30.f}};
+  std::vector<float> sky_values, other;
+  for (const auto& test : sky_cases) {
+    if (!pass || test.pitch != last_pitch) {
+      pass = std::make_unique<Pass>(MakeDepth(test.pitch));
+      last_pitch = test.pitch;
+    }
+    pass->MakeRecords(test);
+    for (int frame = 1; frame <= test.frames; ++frame) {
+      // SK-1.
+      pass->Draw(ao.Get(), test, frame, false, &base_values);
+      pass->Draw(sky.Get(), test, frame, false, &sky_values, uniform_cube.Get());
+      double uniform_apart = 0.0;
+      uint64_t distance_apart = 0;
+      for (size_t at = 0; at < base_values.size(); at += 2) {
+        uniform_apart = std::max(uniform_apart, static_cast<double>(std::abs(base_values[at] - sky_values[at])));
+        distance_apart += (std::memcmp(&base_values[at + 1], &sky_values[at + 1], 4) != 0) ? 1 : 0;
+      }
+      pass->Draw(sky.Get(), test, frame, false, &other, black_cube.Get());
+      const uint64_t black_apart = TexelsApart(base_values, other);
+      pass->Draw(sky.Get(), test, frame, false, &sky_values, game_cube.Get());
+      uint64_t open = 0, open_apart = 0;
+      for (size_t at = 0; at < base_values.size(); at += 2) {
+        if (!(base_values[at + 1] > 0.f) || base_values[at] != 1.f) continue;
+        ++open;
+        open_apart += (sky_values[at] != 1.f) ? 1 : 0;
+      }
+      pass->Draw(gtvb_sky.Get(), test, frame, true, &other, game_cube.Get());
+      const uint64_t gtvb_apart = TexelsApart(sky_values, other);
+      std::printf("3 SK-1 %s, frame %d: one colour max |R - V| %.2e (distance apart %llu); black cube %llu texels apart; every sector open "
+                  "%llu texels, %llu not 1.0; _gtvb_sky vs _sky %llu apart\n",
+                  test.name, frame, uniform_apart, static_cast<unsigned long long>(distance_apart), static_cast<unsigned long long>(black_apart),
+                  static_cast<unsigned long long>(open), static_cast<unsigned long long>(open_apart), static_cast<unsigned long long>(gtvb_apart));
+      Check(uniform_apart <= 1e-6 && distance_apart == 0 && black_apart == 0 && open > 0 && open_apart == 0 && gtvb_apart == 0, "  SK-1");
+      if (warp) continue;
+      // SK-2, SK-3, SK-4 (the GPU: the reference's 32 x 20 shares a slice are hours on WARP at 4K).
+      pass->Draw(reference.Get(), test, frame, false, &other, game_cube.Get());
+      const auto error = ValueError(sky_values, other);
+      const auto weighted = ValueError(base_values, other);
+      std::printf("3 SK-2 %s, frame %d: |R - R_ref| mean %.5f p99 %.5f max %.5f (|V - R_ref| mean %.5f p99 %.5f: what the sky changes)\n",
+                  test.name, frame, error[0], error[1], error[2], weighted[0], weighted[1]);
+      Check(error[0] <= 0.005 && error[1] <= 0.02, "  SK-2 mean <= 0.005, p99 <= 0.02");
+      for (auto& mutant : mutants) {
+        pass->Draw(mutant.shader.Get(), test, frame, false, &again, game_cube.Get());
+        const auto mutant_error = ValueError(again, other);
+        std::printf("  SK-3 mutant %s: mean %.5f p99 %.5f\n", mutant.name, mutant_error[0], mutant_error[1]);
+        mutant.failed = mutant.failed || mutant_error[0] > 0.005 || mutant_error[1] > 0.02;
+      }
+      if (frame != 1) continue;
+      // SK-4: R - V by V's bucket.
+      constexpr std::array<float, 5> EDGES = {0.f, 0.6f, 0.9f, 0.999f, 1.0001f};
+      for (size_t bucket = 0; bucket + 1 < EDGES.size(); ++bucket) {
+        double sum = 0.0;
+        uint64_t count = 0;
+        float low = 1.f, high = -1.f;
+        for (size_t at = 0; at < base_values.size(); at += 2) {
+          if (!(base_values[at + 1] > 0.f) || base_values[at] < EDGES[bucket] || base_values[at] >= EDGES[bucket + 1]) continue;
+          const float change = sky_values[at] - base_values[at];
+          sum += change;
+          low = std::min(low, change);
+          high = std::max(high, change);
+          ++count;
+        }
+        std::printf("  SK-4 V %.3f-%.3f: %llu texels, R - V mean %+.4f (min %+.4f, max %+.4f)\n", EDGES[bucket], std::min(EDGES[bucket + 1], 1.f),
+                    static_cast<unsigned long long>(count), count ? sum / count : 0.0, count ? low : 0.f, count ? high : 0.f);
+      }
+    }
+  }
+  for (const auto& mutant : mutants) {
+    if (warp) break;
+    std::printf("3 SK-3 must-FAIL %s: %s\n", mutant.name, mutant.failed ? "fails (ok)" : "PASSES");
+    Check(mutant.failed, "  SK-3");
+  }
+
+  std::printf(failures == 0 ? "GTVB UNIFIED 1A + S ALL PASSED\n" : "GTVB UNIFIED 1A + S: %d FAILED\n", failures);
   return failures == 0 ? 0 : 1;
 }

@@ -1419,8 +1419,8 @@ static_assert(std::ranges::find(CONTACT_SPLIT_TEXTS, nullptr) == CONTACT_SPLIT_T
 // Ambient Occlusion Visibility Bitmask (twattila/ao_pass.hpp): the addon's own shader in place of the game's AO
 // pass (whose replacement is the game's code only).
 constexpr std::array<twattila::ao_pass::AmbientOcclusionDraw, 1> AO_DRAWS = {{
-    {.shader_hash = 0xBD389EF1, .bitmask = __ao_bitmask, .upsample = __ao_upsample, .resolve = __ao_resolve,
-     .denoise = __ao_denoise, .blurs = {0xB4026AF2, 0x6203C824}},  // ssao00, its blur_x and blur_y
+    {.shader_hash = 0xBD389EF1, .bitmask = __ao_bitmask, .sky = __ao_bitmask_sky, .upsample = __ao_upsample,
+     .resolve = __ao_resolve, .denoise = __ao_denoise, .blurs = {0xB4026AF2, 0x6203C824}},  // ssao00, blur_x, blur_y
 }};
 
 // The Dawnless Days (TDD 1.1.x: its shader pack tdd_pack1_main v1.1.0) rebuilds these game shaders. Ours apply to its
@@ -2281,7 +2281,8 @@ void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchain* swap
   shader_injection.ssao_frame =
       twattila::ao_pass::Update(shader_injection.ssao_mode >= 1.f && shader_injection.rt_ambient_alone == 0.f,
                                 shader_injection.ssao_temporal != 0.f,
-                                shader_injection.ssao_scale, shader_injection.ssao_denoise != 0.f);
+                                shader_injection.ssao_scale, shader_injection.ssao_denoise != 0.f,
+                                ATTILA64 && shader_injection.ssao_sky != 0.f);
   if constexpr (ATTILA64) {
     // The game's ELF image, mapped by the loader's game thread before the first frame (the probe and test devices never
     // present): its build id and code ranges for the map trace's callers, read inside its first page only.
@@ -4240,7 +4241,9 @@ bool AttachAddon() {
   twattila::grass_fade::Install(GRASS_FADE_SHADERS);
   // The AO pass before the ray tracing (its multiply after the pass's own output), both before the Light Bounce (it
   // draws the sun draws itself: no callback after it runs).
-  twattila::ao_pass::Install(AO_DRAWS, &shader_injection, sizeof(shader_injection));
+  // Sky Light Through Openings (64-bit) copies the ambient cube at the sun draws.
+  twattila::ao_pass::Install(AO_DRAWS, &shader_injection, sizeof(shader_injection),
+                             std::span(LIGHT_BOUNCE_DRAWS).first(ATTILA64 ? LIGHT_BOUNCE_DRAWS.size() : 0));
   // Batched Unit Capture's corners are made before each bone pack: graphics_hooks.hpp OnPackAnimations where it is
   // hooked; on the port the engine plugin's BeforePack (its BONE_FLUSH row, wanted in OnPresent while the batch is),
   // the row shown while the plugin offers the flush.

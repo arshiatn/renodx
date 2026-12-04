@@ -155,6 +155,8 @@ struct ShaderInjectData {
   float gtvb_near_min;      // fewer AO steps inside the GI's reach: the GI pass traces that texel itself
   float gtvb_parity_frame;  // the GI's Checkerboard frame; -1: every block records
   float gtvb_stamp;         // this frame's stamp (20 bits): a receiver from another frame is no record
+
+  float ssao_sky;  // GT-VBAO: 1 Sky Light Through Openings (bitmask_ssao.hlsli AO_SKY, 64-bit, Experimental)
 };
 
 #define SI shader_injection

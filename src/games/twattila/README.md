@@ -4,6 +4,12 @@
 
 - Tested on one PC (AMD CPU, NVIDIA GPU): untested on other CPUs.
 
+## Dev, Sky Light Through Openings (2026-12-04; built only, not stamped, not installed, not run in game)
+
+- New (64-bit): **Sky Light Through Openings (Experimental, off)**, under GT-VBAO after Auto Thickness: openings toward
+  the bright sky let in more ambient light than openings toward the ground (GT-VBAO's open sectors weighted by the
+  game's own ambient light in their direction; everything open: the game's ambient as before). Off: as before.
+
 ## Dev, torch shadows under Ray Reconstruction (2026-11-28; built only, not stamped, not installed, not run in game)
 
 - Fixed: **torch and fire shadows under DLSS Ray Reconstruction with more than 1 ray a pixel** (Rays a Pixel) use

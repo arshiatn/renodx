@@ -33,6 +33,34 @@ RWBuffer<uint> u_gtvb_records : register(u1);
 RWStructuredBuffer<GtvbSlice> u_gtvb_slices : register(u2);
 RWStructuredBuffer<GtvbReceiver> u_gtvb_receivers : register(u3);
 #endif
+#if defined(AO_SKY)
+#if BITMASK_VARIANT >= 3
+#error "Sky Light Through Openings reads the sectors as equal in cosine-weighted share (V0-V2)."
+#endif
+// Sky Light Through Openings (d_gtvb_unified_build_1204.md sec. 3.14): the game's ambient cube, its sun draws'
+// lighting_VS_PS c2-c7 (+x, -x, +y, -y, +z, -z in world space, y up), the last frame's (ao_pass.hpp copies it).
+cbuffer ao_sky_lighting : register(b12)
+{
+  float3 ao_sky_cube[6] : packoffset(c2);
+}
+
+// The cube's luminance toward view-space direction `direction` (unit): to world by the transpose of the camera's view
+// rotation (BounceViewNormal's inverse, light_bounce.hlsli; here, as `view` is the view vector inside
+// BitmaskAmbientOcclusion), the faces by its squares as the paths' sky (dlaa_helper/rt_path.hlsli AmbientCube, OURS D4:
+// the game keeps no sky radiance), without the game's (1, 4, 1) normal stretch. OURS (D2): its luminance only (the AO
+// texture holds one value).
+float AoSkyLuminance(float3 direction)
+{
+  const float3 world = mul((float3x3)view, direction);
+  // Over its length: the slice's direction is unit only to ~1e-3 (BitmaskSliceAt's approximations), which would weigh
+  // the sub-arcs of a one-colour cube unevenly.
+  const float3 weights = world * world / dot(world, world);
+  const float3 cube = weights.x * ao_sky_cube[(world.x < 0.f) ? 1 : 0]
+                      + weights.y * ao_sky_cube[(world.y < 0.f) ? 3 : 2]
+                      + weights.z * ao_sky_cube[(world.z < 0.f) ? 5 : 4];
+  return dot(cube, float3(0.2126f, 0.7152f, 0.0722f));
+}
+#endif
 
 // The input of the addon's later passes (the result before them, its distance from the camera; 0: nothing there), and
 // for the resolve the last frame's history (as the input, its distance from the camera then, how many frames it holds)
@@ -158,6 +186,11 @@ float4 BitmaskAmbientOcclusion(float4 v0)
 
     // The slices drawn in proportion to the projected normal: each counts the same.
     float visibility = 0.f;
+#if defined(AO_SKY)
+    // The closed sectors' and all sectors' sums, each sector x the sky's luminance toward it.
+    float sky_closed = 0.f;
+    float sky_all = 0.f;
+#endif
     [loop]
     for (uint slice = 0; slice < slices; ++slice) {
       const BitmaskSlice slice_info = BitmaskSliceAt((slice + noise) / slices, normal, view, position);
@@ -317,13 +350,50 @@ float4 BitmaskAmbientOcclusion(float4 v0)
         u_gtvb_slices[receiver_index * slices + slice] = state;
       }
 #endif
+#if defined(AO_SKY)
+      // Sky Light Through Openings: the paper's sec. 3.2 (the ambient of each sub-region x its open share) as SSRT3's
+      // SSRTCS.compute (fixed sub-arcs, one direction each). 4 sub-arcs equal in angle across the hemisphere around
+      // the projected normal; a sector belongs to the one holding its centre's share ((j + 0.5 - jitter) / 32:
+      // BitmaskSectors' edges), so the 4 masks split the 32 sectors. OURS (D3): equal in angle, not SSRT3's equal
+      // sector groups (its direction formula is for sectors uniform in cosine; ours are equal in share with the view
+      // vector as the pole).
+      const float sky_pole = saturate((-slice_info.normal_angle + 0.5f * BITMASK_PI) / BITMASK_PI);
+      uint sky_below = 0u;
+      // Sub-arc 0's middle, pi x (0.5 / 4 - 0.5) from the projected normal, then pi / 4 further each.
+      float2 sky_arc;
+      sincos(-0.375f * BITMASK_PI + slice_info.normal_angle, sky_arc.y, sky_arc.x);
+      [unroll]
+      for (uint sky_index = 0u; sky_index < 4u; ++sky_index) {
+        uint sky_upto = 0xFFFFFFFFu;
+        if (sky_index < 3u) {
+          const float x = (sky_index + 1.f) * 0.25f;
+          const float share = BitmaskCosineShare(x, slice_info.normal_angle, slice_info.cos_normal, x > sky_pole);
+          const uint count = (uint)clamp(ceil(share * BITMASK_SECTORS + slice_jitter - 0.5f), 0.f, 32.f);
+          sky_upto = (count < BITMASK_SECTORS) ? ((1u << count) - 1u) : 0xFFFFFFFFu;
+        }
+        const uint sectors = sky_upto & ~sky_below;
+        sky_below = sky_upto;
+        const float luminance = AoSkyLuminance(sky_arc.x * view + sky_arc.y * slice_info.direction);
+        sky_closed += countbits(occluded & sectors) * luminance;
+        sky_all += countbits(sectors) * luminance;
+        sky_arc = float2(sky_arc.x - sky_arc.y, sky_arc.y + sky_arc.x) * 0.70710678f;
+      }
+#endif
 #if BITMASK_VARIANT >= 3
       visibility += BitmaskOpenShare(occluded, slice_info, slice_jitter);
 #else
       visibility += 1.f - countbits(occluded) / (float)BITMASK_SECTORS;
 #endif
     }
+#if defined(AO_SKY)
+    // OURS (D1, D6): the open sectors' share weighted by the sky's luminance toward each, a ratio of sums over the
+    // slices in place of V (the game's ambient where everything is open; one colour: V). 1 - closed / all, not open /
+    // all: the same in exact arithmetic, and all open is 1 exactly (a GPU's x / x need not be). A black cube: V.
+    const float sky_open = (sky_all > 0.f) ? (1.f - sky_closed / sky_all) : (visibility / slices);
+    value = exp2(log2(max(sky_open, 1.0001493e-4f)) * SI.ssao_strength);
+#else
     value = exp2(log2(max(visibility / slices, 1e-4f)) * SI.ssao_strength);
+#endif
   }
 #if defined(GTVB_UNIFIED)
   // Every receiver lane, also the sky's (bits without GTVB_MARCHED: the GI pass traces it itself).
