@@ -1122,10 +1122,12 @@ class RtScene12 {
         {.code = RT_DI_SHADE, .code_omm = RT_DI_SHADE_OMM, .state = &di_shade_pipeline_},
     }};
     bool di_made = true;
+    const Clock::time_point di_started = Clock::now();  // the init line's (pdi4c_ N7: made with the row off too)
     for (const DiBuild& build : di_builds) {
       const std::span<const unsigned char> code = (dxr12_ ? build.code_omm : build.code);
       di_made = di_made && MakePso(code.data(), code.size(), build.state);
     }
+    const Clock::duration di_took = Clock::now() - di_started;
     if (!di_made) {
       for (const DiBuild& build : di_builds) {
         build.state->Reset();
@@ -1381,6 +1383,10 @@ class RtScene12 {
     const auto ms = [](Clock::duration took) { return std::chrono::duration_cast<std::chrono::milliseconds>(took).count(); };
     slow_report_ += std::format(" Made in {} ms: the device {} ms, the rooms {} ms, the pipelines {} ms, the micromap bakers {} ms.",
                                 ms(Clock::now() - initialize_started), ms(device_took), ms(rooms_made - device_made), ms(pipelines_made - rooms_made), ms(bakers_took));
+#if defined(RENODX_RTXDI_DI)
+    slow_report_ += std::format(" Path-Traced Torch Light's {} builds: {} ms of the pipelines'.", di_builds.size(),
+                                ms(di_took));
+#endif
     slow_report_ += probe_note;
 #if defined(NOISE_SEED_TERM)
     // The harness refuses a seeded run whose helper never said so (a helper without the term plays one IGN for all seeds).

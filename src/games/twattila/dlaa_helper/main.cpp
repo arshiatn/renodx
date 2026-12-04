@@ -505,6 +505,26 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
                             std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - device_started).count())
                     .c_str());
   }
+  DXGI_ADAPTER_DESC1 adapter_description = {};
+  adapter->GetDesc1(&adapter_description);
+  // G23 2i-2 (R-153): the GPU and its user-mode driver (DXGI's UMD version: IDXGIDevice is the interface that answers
+  // it).
+  {
+    std::array<char, 512> gpu_name = {};
+    WideCharToMultiByte(CP_UTF8, 0, adapter_description.Description, -1, gpu_name.data(),
+                        static_cast<int>(gpu_name.size()), nullptr, nullptr);
+    LARGE_INTEGER umd = {};
+    const HRESULT umd_read = adapter->CheckInterfaceSupport(__uuidof(IDXGIDevice), &umd);
+    const auto umd_word = [&umd](int index) {
+      return (static_cast<uint64_t>(umd.QuadPart) >> (48 - (16 * index))) & 0xFFFFu;
+    };
+    const std::string driver = SUCCEEDED(umd_read)
+                                   ? std::format("{}.{}.{}.{}", umd_word(0), umd_word(1), umd_word(2), umd_word(3))
+                                   : std::format("unknown (0x{:08X})", static_cast<uint32_t>(umd_read));
+    LogWithTime(std::format("[TW DLAA helper] GPU {} (vendor 0x{:04X}, device 0x{:04X}), driver {}.", gpu_name.data(),
+                            adapter_description.VendorId, adapter_description.DeviceId, driver)
+                    .c_str());
+  }
   // This process's video memory (the release lines) and PKG-F F0's memory lines at its events (rt_d3d12.hpp MemoryLine:
   // the helper's start, the opens, the first answer, the idle releases; the scene's own in its reports). `open`: an open's
   // line, then a line of its own under 2 GB of commit left (no behaviour change: pkgf_design Q-F4).
@@ -617,8 +637,6 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     }
     proxy_generation = std::make_unique<twattila::dlaa_helper::ProxyFrameGeneration12>();
   };
-  DXGI_ADAPTER_DESC1 adapter_description = {};
-  adapter->GetDesc1(&adapter_description);
   // RENODX_TW_FAKE_VENDOR (tests): another's GPU, as in the addon.
   if (std::array<wchar_t, 16> fake = {}; GetEnvironmentVariableW(L"RENODX_TW_FAKE_VENDOR", fake.data(), static_cast<DWORD>(fake.size())) != 0) {
     adapter_description.VendorId = std::wcstoul(fake.data(), nullptr, 16);
