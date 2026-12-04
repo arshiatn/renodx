@@ -1719,8 +1719,10 @@ inline void Update(reshade::api::swapchain* swapchain, const Settings& settings)
   if (settings.method == Method::OFF && runtime.objects.width != 0) {
     internal::ReleaseStorage();
   }
-  // Another anti-aliasing took over and frame generation's window is hidden: the shared set and the helper's DLSS back.
-  if (auto& bridge = dlaa_bridge::bridge; !Upscales(settings.method) && bridge.width != 0 && bridge.shared != nullptr && bridge.shared->ready != 0
+  // Another anti-aliasing took over and frame generation's window is hidden: the shared set and the helper's DLSS back,
+  // once it is ready and warmed ahead (READY_WARMING: its answer would wait for the warm-ahead, 20 s on a cold driver).
+  if (auto& bridge = dlaa_bridge::bridge; !Upscales(settings.method) && bridge.width != 0 && bridge.shared != nullptr
+      && bridge.shared->ready != 0 && bridge.shared->ready != dlaa_bridge::READY_WARMING
       && frame_generation::Format() == DXGI_FORMAT_UNKNOWN) {
     dlaa_bridge::Release(true);
   }

@@ -492,11 +492,12 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
       return static_cast<int>(twattila::dlaa_bridge::HELPER_EXIT_NO_D3D11);
     }
   }
-  // Only requests are answered through `done` (the addon reads `ready` before its first one).
+  // Only requests are answered through `done` (the addon reads `ready` before its first one): a harness's from here
+  // on, the game's after the warm-ahead below (READY_WARMED).
   if (log_file != nullptr) {
     set_status("DLAA helper ready");
   }
-  shared->ready = 1;
+  std::atomic_ref(shared->ready).store(twattila::dlaa_bridge::READY_WARMING, std::memory_order_release);
   // How long the game's first requests had to pass without the helper (PKG-A S1): from this process's start, its D3D11
   // device's part apart.
   {
@@ -1310,6 +1311,9 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
       make_side_by_side(reconstruction_asked, scene_asked, "Warmed ahead (the helper's start)");
     }
   }
+  // The game's requests from here on (dlaa_bridge.h READY_WARMED: a cold driver's warm-ahead had turned DLSS and ray
+  // tracing off for good).
+  std::atomic_ref(shared->ready).store(twattila::dlaa_bridge::READY_WARMED, std::memory_order_release);
   auto refused_tried = std::chrono::steady_clock::now();
   uint32_t exit_code = twattila::dlaa_bridge::HELPER_EXIT_DONE;
   DWORD woken = WAIT_OBJECT_0;
