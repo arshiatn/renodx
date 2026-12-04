@@ -71,10 +71,22 @@ void main(uint3 id : SV_DispatchThreadID) {
   const float3 camera = sun[uint2(1, 0)].xyz;
   float3 direction;
   float range;
+  // The farthest a point may sit along the camera's ray (metres). The points stand for the fog in front of the surface
+  // ([OFFICIAL: Hillaire 2015, "Physically Based and Unified Volumetric Rendering in Frostbite", SIGGRAPH Advances: the
+  // scattering integral runs over the view ray's segment up to the opaque depth]), but point 7 at ((7 + j) / 8)^2 of the
+  // range is the surface itself at j -> 1: its sun ray started on (or, by the depth's rounding, under) the ground and was
+  // blocked (R-594, u0f_ 12-01: 1 - j < 3.6e-6, the texel 57 / 255 dark that frame). A ray's origin on a surface needs an
+  // offset ([OFFICIAL: Waechter and Binder 2019, "A Fast and Robust Method for Avoiding Self-Intersection", Ray Tracing
+  // Gems ch. 6]); [OURS: the pixel's own SurfaceOffset toward the camera, as RayOrigin's off a non-planar surface: the
+  // camera's ray crossed its segment with nothing on it, so backing up along it leaves every surface near the end without
+  // crossing one, and the depth's error lies along it too. At most half the way; a point nearer than this keeps its place
+  // (bit for bit), its weight stays the stretch it stands for.]
+  float last = FOG_RANGE;
   if (position.w > 0.f) {
     const float surface_distance = distance(position.xyz, camera);
     direction = (position.xyz - camera) / max(surface_distance, 1.0003276e-3f);
     range = min(surface_distance, FOG_RANGE);
+    last = surface_distance - min(SurfaceOffset(surface_distance), 0.5f * surface_distance);
   } else {
     // The sky's camera ray through the texel's pixel: the line through the camera where its clip planes (x = ndc.x w,
     // y = ndc.y w) meet, toward w > 0. Sky texels got no glow and no shafts while the hills a km away beside them got the
@@ -99,7 +111,7 @@ void main(uint3 id : SV_DispatchThreadID) {
   for (uint index = 0u; index < FOG_SAMPLES; ++index) {
     // Squared spacing: a point at `along` stands for a stretch in proportion to it.
     const float along = (index + jitter) / FOG_SAMPLES;
-    const float3 at = camera + direction * (along * along * range);
+    const float3 at = camera + direction * min(along * along * range, last);
     if (toward_sun.w != 0.f && !Occluded(at, toward_sun.xyz, FOG_SUN_RANGE, NO_GRASS_SMOKE)) {
       lit += along * SmokeTransmittance(at, toward_sun.xyz, FOG_SUN_RANGE, 2u);
     }
