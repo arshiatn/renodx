@@ -32,13 +32,15 @@ inline std::vector<std::pair<size_t, size_t>> Instructions(const std::vector<uin
 // The game's bytes with every write to an output or a UAV reading other components (whichever branch runs), in its
 // first register source that allows it: a swizzle of two components or more has slot x swapped with the first slot
 // holding another component (r0.xyzx -> r0.yxzx, r0.xxxw -> r0.wxxx); one component selected or replicated (r0.x,
-// r0.xxxx) becomes the next component of the same register that the instruction reads, or for a temp one written
-// before it outside any branch, loop or subroutine (mul o0.xyz, r0.xxxx, r0.yyyy -> r0.yyyy, r0.yyyy). Never a
+// r0.xxxx) becomes the next component of the same register that the instruction reads, for a temp one written
+// before it outside any branch, loop or subroutine, for a constant buffer any (mul o0.xyz, r0.xxxx, r0.yyyy ->
+// r0.yyyy, r0.yyyy; mov o0.w, cb3[3].x -> cb3[3].y). Never a
 // component that may be unwritten: undefined (R-622: WARP reads 0, the RTX 5090 the same picture as the game's in
 // Ryse's video00 / 01). Empty: no such write.
 inline std::vector<uint8_t> SwapOutputSwizzle(const std::vector<uint8_t>& code) {
   constexpr uint32_t TEMP = 0;
   constexpr uint32_t OUTPUT = 2;
+  constexpr uint32_t CONSTANT_BUFFER = 8;
   constexpr uint32_t UAV = 30;
   twattila::dxbc::Program program = twattila::dxbc::Read(code);
   if (program.tokens.empty()) return {};
@@ -76,6 +78,7 @@ inline std::vector<uint8_t> SwapOutputSwizzle(const std::vector<uint8_t>& code) 
         select = (source.select & ~(3u | (3u << (2 * slot)))) | other | (first << (2 * slot));
       } else {
         uint32_t defined = (source.type == TEMP) ? written[source.index[0]] : 0u;
+        if (source.type == CONSTANT_BUFFER) defined = 0xF;  // memory: every component holds a value
         for (const twattila::dxbc::Operand& same : sources) {
           if (same.type != source.type || same.index != source.index) continue;
           for (uint32_t c = 0; c < (same.mode == 1 ? 4u : 1u); ++c) defined |= 1u << ((same.select >> (2 * c)) & 3);
