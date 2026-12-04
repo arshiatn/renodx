@@ -1979,7 +1979,9 @@ void ReuseTexel(uint2 id) {
 #if defined(CONTROL_LAMP_FLOOR_UNLIT)
       lit = lamp_distance > 1e-3f && !Occluded(origin, to_lamp / lamp_distance, lamp_distance - min(LIGHT_CLEARANCE, 0.5f * lamp_distance), NO_GRASS_SMOKE);
 #else
-      lit = !(lamp_distance > LIGHT_RAY_FLOOR) || !Occluded(origin, to_lamp / lamp_distance, lamp_distance - min(LIGHT_CLEARANCE, 0.5f * lamp_distance), NO_GRASS_SMOKE);
+      lit = !(lamp_distance > LIGHT_RAY_FLOOR)
+            || !Occluded(origin, to_lamp / lamp_distance, lamp_distance - min(LIGHT_CLEARANCE, 0.5f * lamp_distance),
+                         NO_GRASS_SMOKE);
 #endif
       // Its light over its odds (its luminance over the sum).
       if (lit && lights_mode != LIGHTS_RATIO_MODE) arriving += picked_light * (total / Luminance(picked_light));
@@ -2301,7 +2303,9 @@ void ReflectPixel(uint2 id) {
     float3 reused_light = bounce.light;
     if ((path_flags & PATH_LIGHT_FINAL) != 0u && bounce.weight > 0.f && any(bounce.hit_normal != 0.f)) {
       float3 light_now;
-      if (HitLight(bounce.hit, bounce.hit_normal, light_now, hit_distance >= CacheCellSize(bounce.hit))) reused_light = light_now;
+      if (HitLight(bounce.hit, bounce.hit_normal, light_now, hit_distance >= CacheCellSize(bounce.hit))) {
+        reused_light = light_now;
+      }
     }
     const float3 bounce_light = ThroughFog(reused_light, origin, bounce.hit);
 #endif
