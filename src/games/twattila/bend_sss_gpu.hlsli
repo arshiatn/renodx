@@ -1303,6 +1303,13 @@ struct DispatchParameters
 			extended.depth = first_sampling_depth;
 			WriteExtended(inParameters, (int2)write_xy, result, extended);
 #else
+#if defined(BEND_SSS_OCCLUSION) && !defined(BEND_SSS_TEST_UNROUNDED)
+			// RenoDX (R-620): the hosts' masks are R8_UNORM, and Bend's 4-tap average can land exactly between two codes
+			// (0.5: 127.5), where the float-to-unorm conversion may round either way (D3D11 allows 0.6 ULP: the RTX 5090
+			// wrote 127, WARP 128). Written as the nearest code (round: to even at a tie), the same on every GPU. Test
+			// harness only: BEND_SSS_TEST_UNROUNDED leaves it out (test/tw_screen_space_shadows run.ps1's byte checks).
+			result = round(result * 255) / 255;
+#endif
 			inParameters.OutputTexture[(int2)write_xy] = result;
 #ifdef BEND_SSS_RACE_MAP
 			RaceRecord((int2)write_xy, result, -1, -1);

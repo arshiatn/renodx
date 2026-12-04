@@ -59,8 +59,9 @@ foreach ($shader in @('sss_distance.cs_5_0', 'sss_distance_cascades.cs_5_0')) {
 $allowed = @('sss_setup', 'sss_depth', 'sss_depth_ms', 'sss_bend', 'sss_blur', 'sss_soft', 'sss00_0x34ECD06E', 'sss01_0x1B529672', 'sss02_0x78E88E1D')
 if (($changed | Where-Object { $_ -notin $allowed }).Count -ne 0) { throw "Plain shader bytes changed: $($changed -join ', ')" }
 # Case 14 (the block skip and the FarFade skip; sss_e2's case 11, rebased): the Bend passes as 50ba8be34 (the atn-mods
-# tip it was rebased on) had them (old_) and from this tree (new_), Auto Thickness's the same bytes (both skips compiled
-# out there); this tree's with both skips compiled out (noskip_: BEND_SSS_TEST_NO_SKIP) 50ba8be34's bytes, every pass;
+# tip it was rebased on) had them (old_) and from this tree (new_), Auto Thickness's without R-620's round the same bytes
+# (both skips compiled out there; unround_: BEND_SSS_TEST_UNROUNDED); this tree's with both skips and the round compiled
+# out (noskip_: BEND_SSS_TEST_NO_SKIP + UNROUNDED) 50ba8be34's bytes, every pass;
 # this tree's test builds: each pixel's writes summed with the skips (wnew_: BEND_SSS_TEST_WRITES, u7) and without
 # (wref_), the skips counted (count_: BEND_SSS_TEST_COUNTERS), Rev 0's sign-blind block test (signed_), margins -1e-3
 # (margin3_) and -0.25 (wmargin25_), every block skipped (skipall_, wskipall_), all with the block skip on every ray
@@ -85,13 +86,16 @@ $bend = [ordered]@{
 $skipping = @($bend.Keys | Where-Object { $_ -notlike '*_auto*' })
 $attila = @('sss_bend', 'sss_bend_extended', 'sss_bend_extended_find')
 $counters = @('/D', 'BEND_SSS_TEST_COUNTERS')
-$noSkip = @('/D', 'BEND_SSS_TEST_NO_SKIP')
+# R-620's round to the mask's nearest code (bend_sss_gpu.hlsli) left out: 50ba8be34's bytes.
+$unrounded = @('/D', 'BEND_SSS_TEST_UNROUNDED')
+$noSkip = @('/D', 'BEND_SSS_TEST_NO_SKIP') + $unrounded
 $writes = @('/D', 'BEND_SSS_TEST_WRITES')
 $everyRay = @('/D', 'BEND_SSS_TEST_SKIP_QUADS=0')
 $builds = @(
   @{ Prefix = 'old_'; Root = $e2Before; Names = $bend.Keys; Defines = @() },
   @{ Prefix = 'new_'; Root = $repairRoot; Names = $bend.Keys; Defines = @() },
   @{ Prefix = 'noskip_'; Root = $repairRoot; Names = $bend.Keys; Defines = $noSkip },
+  @{ Prefix = 'unround_'; Root = $repairRoot; Names = @('sss_bend_extended_auto', 'sss_bend_extended_auto_find'); Defines = $unrounded },
   @{ Prefix = 'wnew_'; Root = $repairRoot; Names = $skipping; Defines = $writes + $everyRay },
   @{ Prefix = 'wk_'; Root = $repairRoot; Names = $skipping; Defines = $writes },
   @{ Prefix = 'wref_'; Root = $repairRoot; Names = $skipping; Defines = $writes + $noSkip },
@@ -112,18 +116,18 @@ foreach ($build in $builds) {
 }
 $sameBytes = { param($prefix, $name) (Get-FileHash -Algorithm SHA256 -LiteralPath (Join-Path $e2Shaders "old_$name.cso")).Hash -eq (Get-FileHash -Algorithm SHA256 -LiteralPath (Join-Path $e2Shaders "$prefix$name.cso")).Hash }
 foreach ($name in @('sss_bend_extended_auto', 'sss_bend_extended_auto_find')) {
-  if (-not (& $sameBytes 'new_' $name)) { throw "Auto Thickness's bytes changed since 50ba8be34: $name" }
+  if (-not (& $sameBytes 'unround_' $name)) { throw "Auto Thickness's bytes changed since 50ba8be34: $name" }
 }
-Write-Host 'Auto Thickness passes the same bytes as 50ba8be34'
+Write-Host 'Auto Thickness passes without the round (BEND_SSS_TEST_UNROUNDED) the same bytes as 50ba8be34'
 foreach ($name in $bend.Keys) {
   if (-not (& $sameBytes 'noskip_' $name)) { throw "This tree's $name without the skips is not 50ba8be34's" }
 }
 Write-Host "Every Bend pass without the skips (BEND_SSS_TEST_NO_SKIP) the same bytes as 50ba8be34 ($($bend.Count))"
 # S1's *_short tier (512 samples): without the skips 50ba8be34's bytes; the *_steps shaders of both tiers take neither
-# skip: 50ba8be34's bytes as built.
+# skip: 50ba8be34's bytes without the round.
 $tierShaders = @()
 foreach ($name in @('sss_bend', 'sss_bend_extended', 'sss_bend_extended_auto', 'sss_bend_extended_find', 'sss_bend_extended_auto_find')) {
-  $tierShaders += @(@{ Name = "${name}_short"; Defines = $noSkip }, @{ Name = "${name}_steps"; Defines = @() }, @{ Name = "${name}_steps_short"; Defines = @() })
+  $tierShaders += @(@{ Name = "${name}_short"; Defines = $noSkip }, @{ Name = "${name}_steps"; Defines = $unrounded }, @{ Name = "${name}_steps_short"; Defines = $unrounded })
 }
 foreach ($shader in $tierShaders) {
   $outputs = @()
@@ -136,7 +140,7 @@ foreach ($shader in $tierShaders) {
   }
   if ($outputs[0] -ne $outputs[1]) { throw "This tree's $($shader.Name) is not 50ba8be34's" }
 }
-Write-Host "The *_short passes without the skips and every *_steps pass the same bytes as 50ba8be34 ($($tierShaders.Count))"
+Write-Host "The *_short passes without the skips and every *_steps pass without the round the same bytes as 50ba8be34 ($($tierShaders.Count))"
 # sss_lights as f6408aa1 had it (before its repeat test read a light's position only where the scores match): case 9
 # compares its output with today's on WARP, --time both on the hardware GPU.
 $lightsBefore = Join-Path $testBuild 'before_f6408aa1'

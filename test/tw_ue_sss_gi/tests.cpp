@@ -692,9 +692,10 @@ static void TestContactShadows(const char* dumped_path) {
 #endif
 
 int main(int argc, char** argv) {
-  // WARP until R-620: on the 5090 Bend occludes 110 of 218 shadowed ground pixels (WARP 218; the bar 85%).
-  REQUIRE(SUCCEEDED(D3D11CreateDevice(tw_test::Adapter(/*warp=*/true).Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, device.GetAddressOf(), nullptr,
-                                      context.GetAddressOf())));
+  // WARP until R-620 is proven on the 5090: there Bend occluded 110 of 218 shadowed ground pixels (WARP 218; the bar 85%),
+  // exact 0.5 ties stored as 127 (R-620 now writes the nearest code). UE_SSS_GPU=1: the hardware GPU (that proof).
+  REQUIRE(SUCCEEDED(D3D11CreateDevice(tw_test::Adapter(/*warp=*/std::getenv("UE_SSS_GPU") == nullptr).Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, nullptr, 0,
+                                      D3D11_SDK_VERSION, device.GetAddressOf(), nullptr, context.GetAddressOf())));
   TestBend();
   TestBounce();
 #ifndef UE_GAME_ROME

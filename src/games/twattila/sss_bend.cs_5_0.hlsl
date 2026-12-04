@@ -127,7 +127,14 @@ void WriteExtended(DispatchParameters dp, int2 xy, float result, ExtendedResult 
     if (result > 0.5f) InterlockedAnd(t_rw_light_mask[xy], ~(1u << light_index));
     return;
   }
-  dp.OutputTexture[xy] = result;
+  // R-620 (as bend_sss_gpu.hlsli's plain write, BEND_SSS_TEST_UNROUNDED too): the nearest code of the R8_UNORM mask,
+  // the same on every GPU; the penumbra below still from the term as marched.
+#ifdef BEND_SSS_TEST_UNROUNDED
+  const float written = result;
+#else
+  const float written = round(result * 255.f) / 255.f;
+#endif
+  dp.OutputTexture[xy] = written;
 #ifdef BEND_SSS_RACE_MAP
   float race_penumbra = -1.f;
   float3 race_tint = -1.f;
@@ -164,7 +171,7 @@ void WriteExtended(DispatchParameters dp, int2 xy, float result, ExtendedResult 
 #endif
   }
 #ifdef BEND_SSS_RACE_MAP
-  RaceRecord(xy, result, race_penumbra, race_tint);
+  RaceRecord(xy, written, race_penumbra, race_tint);
 #endif
 }
 #endif
