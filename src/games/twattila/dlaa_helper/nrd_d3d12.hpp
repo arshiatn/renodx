@@ -12,6 +12,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cassert>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
@@ -154,7 +155,7 @@ class Nrd12 {
     return Make(format, downsample, &texture) ? texture.resource.Get() : nullptr;
   }
 
-  // This frame's dispatches on `list` (they take its descriptor heap and root signature: the caller sets its own again).
+  // This frame's dispatches on `list`, once a frame (they take its descriptor heap and root signature: the caller sets its own again).
   // `view_projection`: the camera's registers (clip = dot(position, row)); `settings`: the denoiser's. `Add`ed inputs
   // hold this frame's data, in UAV or SRV state as this object last left them (all textures here start as UAVs).
   bool Run(ID3D12GraphicsCommandList* list, UINT slot, const float* view_projection, uint32_t frame, uint32_t width, uint32_t height, const void* settings) {
@@ -193,8 +194,11 @@ class Nrd12 {
                                                 0.f, 0.f, depth_scale, 1.f,  //
                                                 0.f, 0.f, depth_row[3] - depth_scale * forward[3], 0.f};
     const bool first = frame_index_ == 0;
-    // (A second request in a frame continues too.)
-    const bool continued = !first && (frame == last_frame_ + 1 || frame == last_frame_) && width == last_width_ && height == last_height_;
+    // Once a frame [OFFICIAL: NRDSettings.h CommonSettings::frameIndex, "incremented by 1 on each frame, not on each
+    // SetCommonSettings call"]: each denoiser here serves one request kind, which the addon sends once a frame. A second
+    // call for a frame would accumulate it twice against this frame's camera as the previous one: it restarts instead.
+    assert(first || frame != last_frame_);
+    const bool continued = !first && frame == last_frame_ + 1 && width == last_width_ && height == last_height_;
     std::memcpy(common.viewToClipMatrix, view_to_clip.data(), sizeof(common.viewToClipMatrix));
     std::memcpy(common.worldToViewMatrix, world_to_view.data(), sizeof(common.worldToViewMatrix));
     std::memcpy(common.viewToClipMatrixPrev, (first ? view_to_clip : last_view_to_clip_).data(), sizeof(common.viewToClipMatrixPrev));
