@@ -11831,7 +11831,8 @@ class RtScene12 {
   // request's per-pixel inputs are point-sampled into that render size (StageRequestInput) and its block says it
   // (PlaybackBlock). Unset or from 0.9989469 (anti_aliasing.hpp: DLAA): as recorded, nothing checked. False: `report` says
   // why (the value not a number from 0.01 to 1, the addon's bounds; the recording already scaled; a Light Bounce light at
-  // more than one render pixel a texel).
+  // more than one render pixel a texel). A member here, not inline in LoadPlayback: no release line-constant site may move
+  // (lab_render_scale.md section 3).
   bool PlayAtScale(const dlaa_bridge::Shared& first_block, std::string* report) {
     std::array<char, 16> text = {};
     SetLastError(ERROR_SUCCESS);
@@ -11883,6 +11884,14 @@ class RtScene12 {
     }
     // The addon's quarter rule: ambient_quarter needs EffectSteps() < 1 at one ray (Effects at Output Resolution, default on).
     playback_.clear_ambient_quarter = std::round(std::log2(1.f / scale)) >= 1.f;
+    // RENODX_TW_PLAY_TRACE_FLAGS (PlayRecording's edit runs after PlaybackBlock) must not set the bit this scale clears.
+    std::array<wchar_t, 64> trace_flags = {};
+    const DWORD trace_flags_length = GetEnvironmentVariableW(L"RENODX_TW_PLAY_TRACE_FLAGS", trace_flags.data(), static_cast<DWORD>(trace_flags.size()));
+    if (playback_.clear_ambient_quarter && trace_flags_length != 0
+        && (std::wcstoul(trace_flags.data(), nullptr, 0) & dlaa_bridge::RT_AMBIENT_QUARTER) != 0) {
+      *report = std::format("render scale {}: RENODX_TW_PLAY_TRACE_FLAGS sets RT_AMBIENT_QUARTER, which the addon clears below 0.7071", value);
+      return false;
+    }
     playback_.scale_line = std::format("Render scale {}: {} x {} of {} x {}, Light Bounce {} x {} at scale 1, RT_AMBIENT_QUARTER {}", value, playback_.render_size[0],
                                        playback_.render_size[1], width, height, playback_.render_size[0], playback_.render_size[1],
                                        playback_.clear_ambient_quarter ? "cleared" : "as recorded");
@@ -11992,6 +12001,7 @@ class RtScene12 {
   // HARNESS_RR_INPUT rule with jitter 0 (tw_rt_harness.cpp, "point, not bilinear"). Refused: such an input at another size
   // or not whole (rows left out, more than one subresource), another input at that size. The load's report gets the log
   // line. Snapshot and reset restores (UploadRecorded) stay StageRecorded's: their state is at the recorded size by design.
+  // A member here, not inline in LoadPlayback: no release line-constant site may move (lab_render_scale.md section 3).
   bool StageRequestInput(std::string_view name, ID3D12Resource* target, std::span<const uint8_t> bytes, Staged* staged, std::string* why) {
     if (playback_.scale_line.empty()) return StageRecorded(name, target, bytes, staged, why);
     if (playback_.report_bytes == 0) playback_.report_bytes = why->size();
