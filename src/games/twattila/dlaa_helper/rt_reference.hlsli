@@ -257,22 +257,30 @@ float3 RefOffset(float3 position, float3 normal) {
 // ground (c0 |v0| + c1 x extent: 3.6e-6 + 4.3e-5 m).
 static const float REF_ERROR_SCALE = 128.f;
 
-// A start's step off a surface at `position`: src: NVIDIA, "Solving Self-Intersection Artifacts in DirectX Raytracing"
-// (the self-intersection-avoidance sample's c0 |v0| + c1 x extent) as RTXPT PathTracerHelpers.hlsli ComputeRayOrigin
-// takes it, 4 fp32 ulps of the error scale max(|position|, the triangle's extent) (PathTracerSurfaceBridgeDonut.hlsli
-// :306-308); ours (u1o_, R-593): REF_ERROR_SCALE stands in for the extent (the helper binds no vertex positions).
+// A start's step off a surface at `position`: src: RTXPT PathTracerHelpers.hlsli ComputeRayOrigin, 4 fp32 ulps of the
+// error scale max(|position|, the triangle's extent) (PathTracerSurfaceBridgeDonut.hlsli:306-308); its 4 ulps are at
+// least NVIDIA's bound ("Solving Self-Intersection Artifacts in DirectX Raytracing": c0 |v0| + c1 x extent, at most 2
+// ulps of max(|v0|, extent)) for barycentric hit points, which RTXPT, NVIDIA and Falcor all assume. ours (u1o_, R-593):
+// REF_ERROR_SCALE stands in for the extent, and the hit is the ray equation's origin + direction x t (the helper binds
+// no vertex positions); RefLeavingOrigin's back step along the incoming ray takes up part of t's error. Shadow,
+// light, transmission and REF_REFLECT starts keep RefOffset (W&B): at harness scale none lost a hit (K4 lout,
+// reference_mode.hpp:91-94); one start rule for all is a plan item.
 float RefErrorStep(float3 position) {
   return max(max(abs(position.x), max(abs(position.y), abs(position.z))), REF_ERROR_SCALE) * (4.f / 8388608.f);
 }
 
 // Where a path's next ray starts from a surface it met (REF_PATHS): RefErrorStep off it along `normal` (the side the
 // ray leaves), then back along the `incoming` ray by half that step as rt_path's LeavingOrigin (rt_scene.hlsli, R-593:
-// the in-tree precedent; its comment has the junction case). W&B's offset_ray (Ray Tracing Gems ch. 6; Falcor's
-// computeRayOrigin is the same code; RefOffset here) steps 1 / 65536 m (1.5e-5 m) off a coordinate near 0, inside a
-// large triangle's intersection error (4.7e-5 m for the harness's 120 m ground), and its back step is half that.
-// R-759's J1 census (gc_1204 12-04, 8.5e9 samples, box furnace at 4K): with W&B's step and the back step, the room's
-// floor closed (no 120 m ground under the walls' feet) left 1 inside hit: a floor vertex at a wall's foot that started
-// on the wall's plane (t 2e-12); this step: 0 (14537d493's normal-only W&B step: 122). Deviation from LeavingOrigin:
+// the in-tree precedent; its comment has the junction case). W&B's offset_ray (Ray Tracing Gems ch. 6; RefOffset here;
+// Falcor's computeRayOrigin is W&B's at 3x the constants) steps 1 / 65536 m (1.5e-5 m) off a coordinate near 0, inside
+// a large triangle's intersection error (4.7e-5 m for the harness's 120 m ground), and its back step is half that.
+// R-759's J1 census (gc_1204 12-04, 8.5e9 samples, box furnace at 4K): the step guards only the surface left. With
+// this step and the back step, the 120 m ground still under the room's walls kept 22 inside hits, all its back face
+// at the walls' feet (K7 / K8); the room's own closed floor removed them, not the step. On that floor W&B's step left
+// 1 (a floor vertex started on a wall's plane, t 2e-12); this step's larger back step (3.05e-5 m against 7.6e-6 m,
+// ours) cleared it: 0 (14537d493's normal-only W&B step: 122). In game snapshots walls on large terrain triangles
+// still make such junction inside hits (counted, lit two-sided unless REF_INSIDE_DARK): aux.w there is not only the
+// mirrored / single-sided share. Deviation from LeavingOrigin:
 // its `offset` is RefErrorStep (6.1e-5 m in the harness), not SurfaceOffset's 3 mm + 0.1 % of the depth (too far: it
 // leaks, as NVIDIA's post warns).
 float3 RefLeavingOrigin(float3 hit, float3 normal, float3 incoming, float hit_distance) {
