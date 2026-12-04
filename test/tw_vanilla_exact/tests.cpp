@@ -43,6 +43,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <bit>
 #include <cctype>
 #include <cmath>
@@ -898,9 +899,7 @@ static std::vector<uint32_t> ReadBack(ID3D11Texture2D* texture) {
   return words;
 }
 
-static Output DrawPixel(const std::vector<uint8_t>& code, ID3D11ShaderReflection* game, ID3D11VertexShader* vertex, const Setup& setup) {
-  ComPtr<ID3D11PixelShader> pixel;
-  if (FAILED(device->CreatePixelShader(code.data(), code.size(), nullptr, &pixel))) return {};
+static Output DrawPixel(ID3D11PixelShader* pixel, ID3D11ShaderReflection* game, ID3D11VertexShader* vertex, const Setup& setup) {
   Output output;
   std::array<ID3D11RenderTargetView*, 8> views = {};
   std::vector<ComPtr<ID3D11RenderTargetView>> keep;
@@ -953,7 +952,7 @@ static Output DrawPixel(const std::vector<uint8_t>& code, ID3D11ShaderReflection
   }
   context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
   context->VSSetShader(vertex, nullptr, 0);
-  context->PSSetShader(pixel.Get(), nullptr, 0);
+  context->PSSetShader(pixel, nullptr, 0);
   Bind(setup, false);
   const D3D11_VIEWPORT viewport = {0.f, 0.f, static_cast<float>(setup.frame.target_width), static_cast<float>(setup.frame.target_height), 0.f, 1.f};
   context->RSSetViewports(1, &viewport);
@@ -1364,7 +1363,9 @@ int main(int argc, char** argv) {
         game.vertex ? ComPtr<ID3D11VertexShader>() : VertexShaderFor(game.reflection.Get(), screen_uv, entry.inputs);
     const auto run = [&](const std::vector<uint8_t>& code, const Setup& setup) {
       if (game.vertex) return DrawVertex(code, game, setup);
-      return vertex ? DrawPixel(code, game.reflection.Get(), vertex.Get(), setup) : Output{};
+      ComPtr<ID3D11PixelShader> pixel;
+      if (!vertex || FAILED(device->CreatePixelShader(code.data(), code.size(), nullptr, &pixel))) return Output{};
+      return DrawPixel(pixel.Get(), game.reflection.Get(), vertex.Get(), setup);
     };
     const Binds binds = MakeBinds(entry.binds);
     const Setup exact_setup = WithBinds(MakeSetup(game, addon, entry.settings, entry.registers, entry.textures, false, bright_pass), binds, true);
@@ -1399,13 +1400,34 @@ int main(int argc, char** argv) {
     if (run_mutants) {
       twattila::dxbc::Program program = twattila::dxbc::Read(game.code);
       const auto constants = mutants::FloatConstants(program.tokens);
-      int seen = 0;
+      std::vector<std::vector<uint8_t>> codes;
       for (const size_t token : constants) {
         const uint32_t kept = program.tokens[token];
         program.tokens[token] = std::bit_cast<uint32_t>(std::bit_cast<float>(kept) * 1.02f);
-        const Difference mutant = Compare(reference, run(twattila::dxbc::Write(game.code, program), exact_setup));
-        if (!Exact(mutant)) ++seen;
+        codes.push_back(twattila::dxbc::Write(game.code, program));
         program.tokens[token] = kept;
+      }
+      // Their pixel shaders made on every thread first: the driver compiles each at its creation (one after another,
+      // Ryse's dof00's took over 6 minutes on the 5090: R-622, 12-01).
+      std::vector<ComPtr<ID3D11PixelShader>> pixels(codes.size());
+      if (!game.vertex && vertex) {
+        std::atomic<size_t> next = 0;
+        std::vector<std::jthread> workers;
+        for (unsigned w = 0; w < std::max(1u, std::thread::hardware_concurrency()); ++w) {
+          workers.emplace_back([&] {
+            for (size_t m = next++; m < codes.size(); m = next++) device->CreatePixelShader(codes[m].data(), codes[m].size(), nullptr, &pixels[m]);
+          });
+        }
+      }
+      int seen = 0;
+      for (size_t m = 0; m < codes.size(); ++m) {
+        Output output;
+        if (game.vertex) {
+          output = DrawVertex(codes[m], game, exact_setup);
+        } else if (pixels[m]) {
+          output = DrawPixel(pixels[m].Get(), game.reflection.Get(), vertex.Get(), exact_setup);
+        }
+        if (!Exact(Compare(reference, output))) ++seen;
       }
       mutant_text = std::to_string(seen) + "/" + std::to_string(constants.size());
     }
