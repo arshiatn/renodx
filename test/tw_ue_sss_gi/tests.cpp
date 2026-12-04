@@ -386,8 +386,22 @@ static void TestBend() {
   const auto at_tie = std::ranges::count(occlusion, 128.f / 255.f);
   const auto at_127 = std::ranges::count(occlusion, 127.f / 255.f);
   std::printf("Bend: %d pixels at code 128, %d at 127\n", static_cast<int>(at_tie), static_cast<int>(at_127));
+  const auto bytes = static_cast<std::streamsize>(occlusion.size() * sizeof(float));
   if (const char* path = std::getenv("UE_SSS_DUMP"); path != nullptr) {  // the occlusion as floats (a per-pixel diff)
-    std::ofstream(path, std::ios::binary).write(reinterpret_cast<const char*>(occlusion.data()), static_cast<std::streamsize>(occlusion.size() * sizeof(float)));
+    std::ofstream(path, std::ios::binary).write(reinterpret_cast<const char*>(occlusion.data()), bytes);
+  }
+  // Against WARP's occlusion (UE_SSS_REFERENCE: run.ps1's WARP dump of the same size): no pixel WARP stores at code 128
+  // stored at 127 (R-620's control, unrounded on the 5090, is caught at 4K too: 106 of them).
+  int stored_low = 0;
+  if (const char* path = std::getenv("UE_SSS_REFERENCE"); path != nullptr) {
+    std::vector<float> reference(occlusion.size());
+    std::ifstream file(path, std::ios::binary);
+    file.read(reinterpret_cast<char*>(reference.data()), bytes);
+    REQUIRE(file.gcount() == bytes);
+    for (size_t index = 0; index < occlusion.size(); ++index) {
+      stored_low += (reference[index] == 128.f / 255.f && occlusion[index] == 127.f / 255.f) ? 1 : 0;
+    }
+    std::printf("Bend: %d of WARP's code-128 pixels stored at 127\n", stored_low);
   }
   if (std::getenv("UE_SSS_MAP") != nullptr) {
     for (UINT y = (top > 10 ? top - 10 : 0); y < std::min(HEIGHT, bottom + 30); ++y) {
@@ -402,17 +416,20 @@ static void TestBend() {
     }
   }
   CHECK(shadowed > 200);
+  // A NaN is stored as 0 in the R8_UNORM mask: this bar counts it as not found.
   CHECK(found >= shadowed * 85 / 100);
   CHECK(wrong <= lit * 2 / 100);
   CHECK(at_tie > 0);  // the scene holds ties (R-620's control: the 5090 unrounded stores them at 127)
-  CHECK(std::ranges::none_of(occlusion, [](float value) { return std::isnan(value); }));  // smoke: no NaN
-  // The ONE RULE (ATN 12-04): WARP at 4K is the byte gate, R-620's exact counts (WARP's lit count moves run to run: R-621's
-  // two writers a pixel). The GPU is INFO + the smoke bars above: its R8 store puts ~636 pixels one code apart (no
-  // driver-exact chase; R-620's per-pixel proof: none stored low).
+  CHECK(stored_low == 0);
+  // The ONE RULE (ATN 12-04): WARP at 4K is the byte gate, R-620's exact counts (the lit count is no part of it). The GPU
+  // is INFO + the smoke bars above: its R8 store puts ~636 pixels one code apart (no driver-exact chase).
   if (HEIGHT == 2160) {
     const bool exact = found == 227975 && shadowed == 227975 && at_tie == 606 && at_127 == 562;
-    std::printf("R-620 %s: %s\n", warp ? "gate (WARP 4K exact)" : "INFO (GPU, smoke bars only)", warp ? (exact ? "PASS" : "FAIL") : (exact ? "as WARP" : "apart from WARP (info)"));
-    if (warp) CHECK(exact);
+    const char* verdict = warp ? (exact ? "PASS" : "FAIL") : (exact ? "as WARP" : "apart from WARP (info)");
+    std::printf("R-620 %s: %s\n", warp ? "gate (WARP 4K exact)" : "INFO (GPU, smoke bars only)", verdict);
+    if (warp) {
+      CHECK(exact);
+    }
   }
 
   const auto unshadowed = run(false, settings);

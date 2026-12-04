@@ -28,12 +28,14 @@ $env:UE_SSS_WARP = '1'
 foreach ($game in $games) {
   foreach ($size in '384 x 216', '3840 x 2160') {
     if ($size -eq '3840 x 2160') { $env:UE_SSS_4K = '1' } else { Remove-Item Env:\UE_SSS_4K -ErrorAction SilentlyContinue }
+    # WARP's 4K occlusion (33 MB a game) for the GPU run's code-128 bar, deleted at the end.
+    $env:UE_SSS_DUMP = if ($size -eq '3840 x 2160') { Join-Path $Out "$($game.Name)_warp_4k.f32" } else { '' }
     Write-Host "== $($game.Name) $size, WARP (gate)"
     & (Join-Path $Out "ue_sss_gi_$($game.Name).exe") @($game.Arguments)
     if ($LASTEXITCODE -ne 0) { $failed = $true }
   }
 }
-Remove-Item Env:\UE_SSS_4K, Env:\UE_SSS_WARP -ErrorAction SilentlyContinue
+Remove-Item Env:\UE_SSS_4K, Env:\UE_SSS_WARP, Env:\UE_SSS_DUMP -ErrorAction SilentlyContinue
 if (-not $Warp) {
   Import-Module (Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\lab\GpuLock.psm1') -Force
   $record = Enter-GpuLock -Script $PSCommandPath -Note 'tw_ue_sss_gi tests' -Kind shared
@@ -42,13 +44,15 @@ try {
   foreach ($game in $(if ($Warp) { @() } else { $games })) {
     foreach ($size in '384 x 216', '3840 x 2160') {
       if ($size -eq '3840 x 2160') { $env:UE_SSS_4K = '1' } else { Remove-Item Env:\UE_SSS_4K -ErrorAction SilentlyContinue }
+      $env:UE_SSS_REFERENCE = if ($size -eq '3840 x 2160') { Join-Path $Out "$($game.Name)_warp_4k.f32" } else { '' }
       Write-Host "== $($game.Name) $size, GPU (info + smoke)"
       & (Join-Path $Out "ue_sss_gi_$($game.Name).exe") @($game.Arguments)
       if ($LASTEXITCODE -ne 0) { $failed = $true }
     }
   }
 } finally {
-  Remove-Item Env:\UE_SSS_4K, Env:\UE_SSS_WARP -ErrorAction SilentlyContinue
+  Remove-Item Env:\UE_SSS_4K, Env:\UE_SSS_WARP, Env:\UE_SSS_REFERENCE -ErrorAction SilentlyContinue
+  Remove-Item (Join-Path $Out '*_warp_4k.f32') -ErrorAction SilentlyContinue
   if (-not $Warp) { Exit-GpuLock -Record $record }
 }
 if ($failed) { throw 'UE screen-space shadows / GT-VBGI tests failed' }
