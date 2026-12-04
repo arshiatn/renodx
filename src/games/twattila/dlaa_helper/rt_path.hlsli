@@ -1029,8 +1029,9 @@ float3 PathRadiance(float3 origin, float3 direction, float range, float3 sky_cal
   // The first unseen surface's light feeds the cache once the sun's light is known (the game's, or learned).
 #if defined(UNSEEN_IN_GROUP)
   if (PROBE_ADDS() && unseen && shade.w > 0.f) {
-    // MUTANT_D2_SLOT (tests only, D-2's D2-C: must change the picture): the next thread's slot.
-#if defined(MUTANT_D2_SLOT)
+    // MUTANT_D2_SLOT (tests only, D-2's D2-C: must change the picture): the next thread's slot, in the one-ray-a-texel
+    // builds only (P1's; the reflections' group array predates D-2).
+#if defined(MUTANT_D2_SLOT) && defined(PATH_ONE_COMPUTE)
     const UnseenSurface unseen_surface = unseen_surfaces[(unseen_slot + 1u) & 63u];
 #else
     const UnseenSurface unseen_surface = unseen_surfaces[unseen_slot];
