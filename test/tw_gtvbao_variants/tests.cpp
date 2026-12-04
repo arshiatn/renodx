@@ -480,8 +480,9 @@ int main(int argc, char** argv) {
                   "(%.4f%%), more %llu, frames bit-equal to V0's %d / %d: %s\n",
                   variant, mean / pixels, error, (variant == 0) ? 1.0 : error / error0, delta / pixels, static_cast<unsigned long long>(sector[variant]),
                   100.0 * share, static_cast<unsigned long long>(more[variant]), equal_frames[variant], FRAMES,
-                  (variant == 0) ? "(V0)" : ((variant == 3) ? (ok ? "(information; CONTROL differs: ok)" : "(CONTROL differs: FAIL)")
-                                                  : (ok ? "ok" : "FAIL")));
+                  (variant == 0)   ? "(V0)"
+                  : (variant == 3) ? (ok ? "(information; CONTROL differs: ok)" : "(CONTROL differs: FAIL)")
+                                   : (ok ? "ok" : "FAIL"));
       failures += ok ? 0 : 1;
       if (variant == 0) continue;
       // A quarter size: each block's mean AO (V0 | variant) and its largest |delta| x 8.
