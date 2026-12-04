@@ -44,7 +44,7 @@ inline constexpr DWORD GPU_WAIT_TIMEOUT = 5000;
 
 // RENODX_TW_FENCE_WAIT_MS (a test switch, R-708 F1; main.cpp sets it in the helper exe): the least time any wait below
 // gives its fence, in ms: WARP at 3840x2160 needs far longer than a GPU. 0 (unset, every player): each owner's own.
-inline DWORD test_fence_wait = 0;
+inline DWORD test_fence_wait_ms = 0;
 
 // True: nothing submitted up to `value` can still run. The fence passed it, or its device was removed (the fence then
 // reads all ones: a GPU reset, and the owner makes a new device), or there is no fence (nothing was ever submitted).
@@ -58,7 +58,7 @@ bool WaitForGpu(Fence* fence, HANDLE event, uint64_t value, DWORD timeout) {
 #endif
   if (fence == nullptr || fence->GetCompletedValue() >= value) return true;
   if (event == nullptr) return false;
-  timeout = std::max(timeout, test_fence_wait);
+  timeout = std::max(timeout, test_fence_wait_ms);
   const ULONGLONG started = GetTickCount64();
   // A removal between the read above and here fails the registration.
   if (FAILED(fence->SetEventOnCompletion(value, event))) return fence->GetCompletedValue() >= value;

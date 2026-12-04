@@ -359,9 +359,9 @@ inline void ReadGpuVendor(ID3D11Device* device) {
   }
 }
 
-// A harness's wait for a set's first answer, in ms (0, the game's: the answers' own). Its requests also go while the
-// helper warms ahead (READY_WARMING), the game's not: the harness's first answer waits for that warm-ahead (20.1-20.7 s
-// on a cold driver, hs2_1204 T2, past the answers' 20 s); harnesses set 65000.
+// A harness's wait for the first answer since the addon started the helper, in ms (0, the game's: the answers' own).
+// Its requests also go while the helper warms ahead (READY_WARMING), the game's not: the harness's first answer waits
+// for that warm-ahead (20.1-20.7 s on a cold driver, hs2_1204 T2, past the answers' 20 s); harnesses set 65000.
 inline DWORD first_answer_ms = 0;
 
 namespace internal {
@@ -870,7 +870,9 @@ inline void Publish(const SharedSet& set, std::span<const uint64_t> transferred 
 }
 
 // An empty set for the helper, read at once: the last set's handles and what it opened of them go there (DLSS's feature
-// too, the rest with its idle release). Nothing when the last set was empty or the helper is gone.
+// too, the rest with its idle release). Nothing when the last set was empty or the helper is gone. While the helper
+// warms ahead, the game's goes unanswered: no request of the game's came yet (Request), so the helper opened nothing of
+// any set, and its answer would wait for the warm (an AA switch, a failed Prepare: 20 s, then off, on a cold driver).
 inline void PublishEmptySet() {
   if (bridge.shared == nullptr || bridge.shared->color == 0 || bridge.watchdog.failed.load()
       || WaitForSingleObject(bridge.process, 0) == WAIT_OBJECT_0) {
@@ -883,6 +885,7 @@ inline void PublishEmptySet() {
   shared.value = 0;
   bridge.value = 0;
   Publish({});
+  if (std::atomic_ref(shared.ready).load(std::memory_order_acquire) == READY_WARMING && first_answer_ms == 0) return;
   ResetEvent(bridge.done);
   SetEvent(bridge.request);
   Answer(20000);

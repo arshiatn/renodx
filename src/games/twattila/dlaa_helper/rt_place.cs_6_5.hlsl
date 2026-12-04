@@ -361,9 +361,10 @@ void main(uint3 id : SV_DispatchThreadID) {
   }
   // MODE_FILL: the descs past the written ones as mask-0 copies of the first (no ray meets them). The null BLAS of the
   // clear is legal and inactive (DirectX-Specs Raytracing.md "Inactive primitives and instances"), but WARP
-  // 10.0.26100.9818 reads every desc's BLAS box with no null test (LoadInstancesImpl -> BVHReadBoundingBox: C0000005 at
-  // d3d10warp+0x3036BC; scratch\warp_\handback.md, R-578 / R-708). Ours, WARP only: on GPUs the copies would stay in
-  // the BVH.
+  // 10.0.26100.9818 and NuGet 1.0.23.0 read every desc's BLAS box with no null test (LoadInstancesImpl ->
+  // BVHReadBoundingBox: C0000005 at d3d10warp+0x3036BC; scratch\warp_\handback.md, R-578 / R-708). Ours, WARP only: on
+  // GPUs the copies would stay in the BVH. No desc written (no CPU desc, no placed one): the tail stays null and WARP
+  // still faults there.
   if ((mode & MODE_MASK) == MODE_FILL) {
     const uint written = state.Load(STATE_WRITTEN);
     if (written == 0u || index < written || index >= max_instances) return;

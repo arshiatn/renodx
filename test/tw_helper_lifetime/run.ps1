@@ -3,7 +3,9 @@ param(
   # A folder with build.ps1's renodx-tw-dlaa64.exe and its runtime DLLs: the test runs there with --real instead.
   [string]$RealHelper = '',
   [int]$Cold = 2,
-  [int]$Warm = 2
+  [int]$Warm = 2,
+  # With -RealHelper: the three late warm-ahead starts alone (RENODX_TW_TEST_WARM_DELAY_MS 25000, khc4 P4).
+  [switch]$DelayedWarm
 )
 $ErrorActionPreference = 'Stop'
 # renodx-tw-dlaa64.exe is 64-bit: --real is measured from a 64-bit test.
@@ -26,7 +28,9 @@ if ($RealHelper -ne '') {
   if (-not (Test-Path -LiteralPath (Join-Path $realRoot 'renodx-tw-dlaa64.exe'))) { throw "No renodx-tw-dlaa64.exe in $realRoot" }
   Copy-Item -LiteralPath (Join-Path $testBuild 'helper_lifetime.exe') -Destination $realRoot -Force
   Set-Location -LiteralPath $realRoot
-  & (Join-Path $realRoot 'helper_lifetime.exe') --real $Cold $Warm
+  $delayed = @()
+  if ($DelayedWarm) { $delayed = @('delayed') }
+  & (Join-Path $realRoot 'helper_lifetime.exe') --real $Cold $Warm @delayed
   if ($LASTEXITCODE -ne 0) { throw 'Real helper regression failed' }
   return
 }
