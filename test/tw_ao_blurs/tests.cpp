@@ -5,8 +5,9 @@
 // centre tap weighs 1, no 0 / 0), so the clear to 1 is the true value. On the RTX 5090 the ratio of sums lands 1 - 2 ulp
 // below 1 (FFMA and the approximate divide) and each R16F write may round that toward zero, one fp16 step below its
 // inputs' value: rounding D3D11 allows for float-to-float16 conversion (R-624, gpu5_ 12-01 group B; WARP rounds to 1).
-// blur_x reads white (1): 1.0 (0x3C00) or one step below (0x3BFF). blur_y reads blur_x's R16F texels (1 or 0x3BFF): 1 down
-// to one step below 0x3BFF (0x3BFE).
+// The bar: one fp16 step per pass (R-624, ATN 12-04), each pass against what it read. blur_x reads white (1): 1.0 (0x3C00)
+// or one step below (0x3BFF). blur_y reads blur_x's R16F texels: 1 down to one step below the lowest code blur_x wrote
+// (0x3BFF when blur_x wrote only 1; 0x3BFE when it wrote 0x3BFF).
 // A. white in: every texel of blur_x's and blur_y's R16F results within that range, for blur sharpness 0, 4 and 1000 and a
 //    depth with edges, sky (1) and near texels; the texels per code below 1 and the R32F results' largest distance from 1
 //    printed.
@@ -280,9 +281,8 @@ int main(int argc, char** argv) {
   const auto white_view = FloatTexture(WIDTH, HEIGHT, white);
   const auto shaded_view = FloatTexture(WIDTH, HEIGHT, shaded);
   constexpr uint16_t HALF_ONE = 0x3C00;
-  // The lowest R16F code each blur may write for white in (see A above).
+  // The lowest R16F code blur_x may write for white in (see A above); blur_y's: one step below blur_x's lowest.
   constexpr uint16_t BLUR_X_LOWEST = 0x3BFF;
-  constexpr uint16_t BLUR_Y_LOWEST = 0x3BFE;
   const auto outside = [](uint16_t value, uint16_t lowest) { return value < lowest || value > HALF_ONE; };
   for (int argument = 1; argument + 2 < argc; argument += 3) {
     const std::string folder = argv[argument];
@@ -296,6 +296,7 @@ int main(int argc, char** argv) {
       continue;
     }
     for (const float sharpness : {0.f, 4.f, 1000.f}) {
+      uint16_t blur_y_lowest = BLUR_X_LOWEST - 1;
       UINT not_one_x = 0;
       UINT not_one_y = 0;
       std::map<uint16_t, UINT> below_x;
@@ -307,16 +308,21 @@ int main(int argc, char** argv) {
         Draw(blur_x, white_view.Get(), depth_view.Get(), sharpness, x_target);
         Draw(blur_y, x_target.srv.Get(), depth_view.Get(), sharpness, y_target);
         if (format == DXGI_FORMAT_R16_FLOAT) {
-          for (const auto& [target, lowest, count, below] : {std::tuple{&x_target, BLUR_X_LOWEST, &not_one_x, &below_x},
-                                                             std::tuple{&y_target, BLUR_Y_LOWEST, &not_one_y, &below_y}}) {
-            const auto bytes = ReadBack(*target, 2);
+          // Counts the texels outside [lowest, 1] and the codes below 1; returns the lowest code written.
+          const auto check = [&](const Target& target, uint16_t lowest, UINT* count, std::map<uint16_t, UINT>* below) {
+            const auto bytes = ReadBack(target, 2);
+            uint16_t written_lowest = HALF_ONE;
             for (size_t texel = 0; texel < bytes.size() / 2; ++texel) {
               uint16_t value = 0;
               std::memcpy(&value, &bytes[texel * 2], 2);
               *count += outside(value, lowest) ? 1u : 0u;
+              written_lowest = std::min(written_lowest, value);
               if (value != HALF_ONE) ++(*below)[value];
             }
-          }
+            return written_lowest;
+          };
+          blur_y_lowest = check(x_target, BLUR_X_LOWEST, &not_one_x, &below_x) - 1;
+          check(y_target, blur_y_lowest, &not_one_y, &below_y);
         } else {
           for (const Target* target : {&x_target, &y_target}) {
             const auto bytes = ReadBack(*target, 4);
@@ -333,9 +339,9 @@ int main(int argc, char** argv) {
         for (const auto& [code, texels] : below) text += " " + std::to_string(texels) + " x 0x" + std::format("{:04X}", code);
         return text.empty() ? std::string(" none") : text;
       };
-      std::printf("%s %s / %s, sharpness %g: A white in, R16F texels outside the range: blur_x %u, blur_y %u of %u; below 1: "
-                  "blur_x%s, blur_y%s; R32F largest |x - 1| %g\n",
-                  folder.c_str(), argv[argument + 1], argv[argument + 2], sharpness, not_one_x, not_one_y, WIDTH / 2 * HEIGHT / 2,
+      std::printf("%s %s / %s, sharpness %g: A white in, R16F texels outside the range (blur_y from 0x%04X): blur_x %u, blur_y %u "
+                  "of %u; below 1: blur_x%s, blur_y%s; R32F largest |x - 1| %g\n",
+                  folder.c_str(), argv[argument + 1], argv[argument + 2], sharpness, blur_y_lowest, not_one_x, not_one_y, WIDTH / 2 * HEIGHT / 2,
                   codes(below_x).c_str(), codes(below_y).c_str(), worst);
       CHECK(not_one_x == 0 && not_one_y == 0, "the blurs of white are below their inputs' fp16 step in R16F");
       const Target x_target = MakeTarget(DXGI_FORMAT_R16_FLOAT);
@@ -347,7 +353,7 @@ int main(int argc, char** argv) {
       for (size_t texel = 0; texel < bytes.size() / 2; ++texel) {
         uint16_t value = 0;
         std::memcpy(&value, &bytes[texel * 2], 2);
-        control += outside(value, BLUR_Y_LOWEST) ? 1u : 0u;
+        control += outside(value, blur_y_lowest) ? 1u : 0u;
       }
       std::printf("  B CONTROL shaded in: blur_y texels outside blur_y's range: %u\n", control);
       CHECK(control > 0, "control B does not fail");
