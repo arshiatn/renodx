@@ -659,6 +659,7 @@ int main(int argc, char** argv) {
     return 3;
   }
   int failures = 0;
+  int smoke_only = 0;  // GPU: jobs that pass with off on the smoke bar alone (its bits off the build before's)
   char warp_text[2] = {};
   const bool warp = GetEnvironmentVariableA("RENODX_TW_TEST_WARP", warp_text, sizeof(warp_text)) == 1 && warp_text[0] == '1';
   char cap_text[16] = {};
@@ -766,17 +767,20 @@ int main(int argc, char** argv) {
       PrintMagnitude("as written, off vs before", before_written, off_written);
     }
     failures += pass ? 0 : 1;
+    smoke_only += (pass && off_diff != 0) ? 1 : 0;
     if (PeakPrivateGb() > cap_gb) {
       std::printf("FAIL setup: private bytes past RENODX_TW_TEST_MAX_PRIVATE_GB (%.1f GB)\n", cap_gb);
       return 1;
     }
   }
   std::printf("peak private bytes %.2f GB\n", PeakPrivateGb());
-  const char* const gate = warp ? " (WARP: the byte gate)" : " (GPU: the smoke bar; the byte gate is WARP)";
+  const std::string gate = warp ? std::string(" (WARP: the byte gate)")
+                                : " (GPU: the smoke bar, " + std::to_string(smoke_only) + " of " + std::to_string(JOBS.size())
+                                      + " passed on it alone; the byte gate is WARP)";
   if (failures == 0) {
-    std::printf("PASS%s\n", gate);
+    std::printf("PASS%s\n", gate.c_str());
   } else {
-    std::printf("%d FAILED%s\n", failures, gate);
+    std::printf("%d FAILED%s\n", failures, gate.c_str());
   }
   return failures;
 }

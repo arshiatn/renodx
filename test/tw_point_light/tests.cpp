@@ -265,7 +265,7 @@ Inputs MakeInputs(uint32_t seed, bool hdr, bool soft_shadows) {
 // `inputs`' ones); one rgba32f vector per render target the shader writes.
 std::vector<std::vector<float>> Draw(ID3D11PixelShader* ps, ID3DBlob* code, const Inputs& inputs, const Constants& probe = {}) {
   ComPtr<ID3D11ShaderReflection> reflection;
-  if (FAILED(D3DReflect(code->GetBufferPointer(), code->GetBufferSize(), IID_PPV_ARGS(reflection.GetAddressOf())))) { std::printf("  Draw: line %d failed\n", __LINE__); return {}; }
+  if (FAILED(D3DReflect(code->GetBufferPointer(), code->GetBufferSize(), IID_PPV_ARGS(reflection.GetAddressOf())))) return {};
   D3D11_SHADER_DESC shader_desc = {};
   reflection->GetDesc(&shader_desc);
   // A vertex shader feeding the pixel shader's own inputs: POSITION2 the light, POSITION1 its colour (flat), else 0.
@@ -296,11 +296,11 @@ std::vector<std::vector<float>> Draw(ID3D11PixelShader* ps, ID3DBlob* code, cons
   ComPtr<ID3DBlob> errors;
   if (FAILED(D3DCompile(source.c_str(), source.size(), nullptr, nullptr, nullptr, "main", "vs_5_0", 0, 0, &vs_code, &errors))) {
     std::printf("FAIL setup: vertex shader %s\n", errors ? static_cast<const char*>(errors->GetBufferPointer()) : "?");
-    { std::printf("  Draw: line %d failed\n", __LINE__); return {}; }
+    return {};
   }
   // Every Create* below that fails returns {} (the callers' "FAIL setup: a draw").
   ComPtr<ID3D11VertexShader> vs;
-  if (FAILED(device->CreateVertexShader(vs_code->GetBufferPointer(), vs_code->GetBufferSize(), nullptr, &vs))) { std::printf("  Draw: line %d failed\n", __LINE__); return {}; }
+  if (FAILED(device->CreateVertexShader(vs_code->GetBufferPointer(), vs_code->GetBufferSize(), nullptr, &vs))) return {};
   context->ClearState();
   std::vector<ComPtr<ID3D11Buffer>> buffers;
   std::vector<ComPtr<ID3D11SamplerState>> samplers;
@@ -326,7 +326,7 @@ std::vector<std::vector<float>> Draw(ID3D11PixelShader* ps, ID3DBlob* code, cons
       const D3D11_BUFFER_DESC buffer_desc = {.ByteWidth = desc.Size, .Usage = D3D11_USAGE_DEFAULT,
                                              .BindFlags = D3D11_BIND_CONSTANT_BUFFER};
       const D3D11_SUBRESOURCE_DATA initial = {.pSysMem = data.data()};
-      if (FAILED(device->CreateBuffer(&buffer_desc, &initial, buffers.emplace_back().GetAddressOf()))) { std::printf("  Draw: line %d failed\n", __LINE__); return {}; }
+      if (FAILED(device->CreateBuffer(&buffer_desc, &initial, buffers.emplace_back().GetAddressOf()))) return {};
       context->PSSetConstantBuffers(bind.BindPoint, 1, buffers.back().GetAddressOf());
     } else if (bind.Type == D3D_SIT_SAMPLER) {
       D3D11_SAMPLER_DESC desc = {.Filter = D3D11_FILTER_MIN_MAG_MIP_POINT, .AddressU = D3D11_TEXTURE_ADDRESS_CLAMP,
@@ -336,7 +336,7 @@ std::vector<std::vector<float>> Draw(ID3D11PixelShader* ps, ID3DBlob* code, cons
         desc.Filter = D3D11_FILTER_COMPARISON_MIN_MAG_MIP_POINT;
         desc.ComparisonFunc = D3D11_COMPARISON_LESS_EQUAL;
       }
-      if (FAILED(device->CreateSamplerState(&desc, samplers.emplace_back().GetAddressOf()))) { std::printf("  Draw: line %d failed\n", __LINE__); return {}; }
+      if (FAILED(device->CreateSamplerState(&desc, samplers.emplace_back().GetAddressOf()))) return {};
       context->PSSetSamplers(bind.BindPoint, 1, samplers.back().GetAddressOf());
     } else if (bind.Type == D3D_SIT_TEXTURE) {
       std::string key;
@@ -355,7 +355,7 @@ std::vector<std::vector<float>> Draw(ID3D11PixelShader* ps, ID3DBlob* code, cons
       ID3D11ShaderResourceView* view = (found != inputs.views.end()) ? found->second.Get() : nullptr;
       if (view == nullptr) {
         std::printf("FAIL setup: no texture for %s\n", name.c_str());
-        { std::printf("  Draw: line %d failed\n", __LINE__); return {}; }
+        return {};
       }
       context->PSSetShaderResources(bind.BindPoint, 1, &view);
     }
@@ -370,19 +370,19 @@ std::vector<std::vector<float>> Draw(ID3D11PixelShader* ps, ID3DBlob* code, cons
   static std::array<ComPtr<ID3D11Texture2D>, MAX_TARGETS> targets;
   static std::array<ComPtr<ID3D11RenderTargetView>, MAX_TARGETS> target_views;
   static ComPtr<ID3D11Texture2D> staging;
-  if (target_count > MAX_TARGETS) { std::printf("  Draw: line %d failed\n", __LINE__); return {}; }
+  if (target_count > MAX_TARGETS) return {};
   D3D11_TEXTURE2D_DESC read_desc = target_desc;
   read_desc.Usage = D3D11_USAGE_STAGING;
   read_desc.BindFlags = 0;
   read_desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
-  if (staging == nullptr && FAILED(device->CreateTexture2D(&read_desc, nullptr, &staging))) { std::printf("  Draw: line %d failed\n", __LINE__); return {}; }
+  if (staging == nullptr && FAILED(device->CreateTexture2D(&read_desc, nullptr, &staging))) return {};
   std::vector<ID3D11RenderTargetView*> bound(target_count);
   const float clear[4] = {-7.f, -7.f, -7.f, -7.f};
   for (UINT t = 0; t < target_count; ++t) {
     if (targets[t] == nullptr
         && (FAILED(device->CreateTexture2D(&target_desc, nullptr, &targets[t]))
             || FAILED(device->CreateRenderTargetView(targets[t].Get(), nullptr, &target_views[t])))) {
-      { std::printf("  Draw: line %d failed\n", __LINE__); return {}; }
+      return {};
     }
     context->ClearRenderTargetView(target_views[t].Get(), clear);
     bound[t] = target_views[t].Get();
@@ -399,7 +399,7 @@ std::vector<std::vector<float>> Draw(ID3D11PixelShader* ps, ID3DBlob* code, cons
   for (UINT t = 0; t < target_count; ++t) {
     context->CopyResource(staging.Get(), targets[t].Get());
     D3D11_MAPPED_SUBRESOURCE mapped = {};
-    if (FAILED(context->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &mapped))) { std::printf("  Draw: line %d failed\n", __LINE__); return {}; }
+    if (FAILED(context->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &mapped))) return {};
     results[t].resize(PIXELS * 4);
     for (UINT y = 0; y < H; ++y) {
       std::memcpy(results[t].data() + size_t(y) * W * 4, static_cast<uint8_t*>(mapped.pData) + size_t(y) * mapped.RowPitch, W * 16);
@@ -513,10 +513,14 @@ int main(int argc, char** argv) {
   // information and the gate a smoke bar: no NaN against a number, stencil 0 / 2 still 0, the lit share, the controls.
   char warp_text[2] = {};
   const bool warp = GetEnvironmentVariableA("RENODX_TW_TEST_WARP", warp_text, sizeof(warp_text)) == 1 && warp_text[0] == '1';
+  int byte_gates = 0;
+  int smoke_only = 0;  // GPU: byte gates that pass on the smoke bar alone (their bits off WARP's bar)
   const auto byte_gate = [&](const std::string& what, bool within, bool smoke, const std::string& detail) {
+    ++byte_gates;
     if (warp) {
       gate(what, within, detail);
     } else {
+      smoke_only += (smoke && !within) ? 1 : 0;
       gate(what + " (GPU smoke)", smoke, detail + (within ? "" : "; the bits information, the byte gate WARP"));
     }
   };
@@ -882,8 +886,15 @@ int main(int argc, char** argv) {
     const bool lit = total.lit > total.values / 16;
     byte_gate("W1 fxc " + Name(variant), within && lit, total.max_ulp != UINT64_MAX && lit,
               text + Format(", %.0f%% of pixels lit", 100.0 * double(total.lit) / double(total.values / 4)));
-    std::printf("INFO the game's bytes as shipped (refactoringAllowed) %s, run 1: %s\n", Name(variant).c_str(),
-                shipped_distances[variant.index].Text().c_str());
+    // The game's bytes as shipped (refactoringAllowed): W1's bar on WARP (the flag changes nothing there), information on
+    // the GPU (its driver may fold them).
+    if (warp) {
+      const auto [shipped_within, shipped_text] = bar(variant, shipped_distances[variant.index]);
+      gate("W1 fxc, the game's bytes as shipped, run 1 " + Name(variant), shipped_within, shipped_text);
+    } else {
+      std::printf("INFO the game's bytes as shipped (refactoringAllowed) %s, run 1: %s\n", Name(variant).c_str(),
+                  shipped_distances[variant.index].Text().c_str());
+    }
     if (variant.shadow) {
       std::printf("INFO soft shadows (PCF, lit map) %s: %s\n", Name(variant).c_str(), soft_distances[variant.index].Text().c_str());
     }
@@ -921,6 +932,8 @@ int main(int argc, char** argv) {
   const bool all_ok = gates_failed == 0 && controls_passed == 0;
   std::printf("\npeak private bytes %.2f GB\n", PrivateGb(true));
   std::printf("\n%s: %d gate(s) failed, %d control(s) passed that must fail (%s)\n", all_ok ? "ALL OK" : "NOT OK", gates_failed,
-              controls_passed, warp ? "WARP: the byte gate" : "GPU: the smoke bar; the byte gate is WARP");
+              controls_passed,
+              warp ? "WARP: the byte gate"
+                   : Format("GPU: the smoke bar, %d of %d byte gates passed on it alone; the byte gate is WARP", smoke_only, byte_gates).c_str());
   return all_ok ? 0 : 1;
 }

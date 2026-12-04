@@ -16,7 +16,8 @@
 //    pixels from W/4 on equal B's failing game draw at that viewport, the rest the game's; CONTROL b8 unbound differs.
 // ps_main builds: D. t49 = 1 ignored (no shadow).
 // X. CONTROL: another build's game shader (another shadow method or path, the same bindings) against the replacement differs.
-// A / F / D's bits are WARP's gate (run.ps1 -Warp); on the GPU a smoke bar (no NaN, no discard missed; see `warp`).
+// A / F's bits are WARP's gate (run.ps1 -Warp); on the GPU a smoke bar (no NaN, no discard missed; see `warp`). D stays bit
+// for bit on both.
 // The battle fog (battlefog00 A6A0F887 and its MSAA build battlefog01 A538288B, per sample on a 4x multisampled depth), random
 // fog, t43 / t44 / b9 / b12 unbound:
 // A. Fog Strength 1, Fog & Sky Smoothing off: the game's within 1e-4 x the value (fxc orders some adds otherwise: a few
@@ -55,13 +56,15 @@ static const UINT W = 3840, H = 2160;
 static const float SENTINEL = -7.f;  // the target's clear: a discarded pixel keeps it
 static ID3D11Device* device = nullptr;
 static ID3D11DeviceContext* context = nullptr;
-// The byte gates (A, F, D bit for bit) are WARP's at 4K (run.ps1 -Warp; ATN 12-04, R-626 / R-627 / R-630's one rule). On
-// the GPU (the 5090 runs 'high quality, software' 260 values apart, WARP 0) their bits are information and the gate a smoke
-// bar: no NaN against a number, no discard missed; every other bar and control as on WARP.
+// The byte gates against the game's (A, F bit for bit) are WARP's at 4K (run.ps1 -Warp; ATN 12-04, R-626 / R-627 / R-630's
+// one rule). On the GPU (the 5090 runs 'high quality, software' 260 values apart, WARP 0) their bits are information and
+// the gate a smoke bar: no NaN against a number, no discard missed. D (ours against ours) and every other bar and control
+// as on WARP.
 static const bool warp = [] {
   char value[2] = {};
   return GetEnvironmentVariableA("RENODX_TW_TEST_WARP", value, sizeof(value)) == 1 && value[0] == '1';
 }();
+static int smoke_only_builds = 0;  // GPU: builds that pass with A / F on the smoke bar alone
 static std::mt19937 rng(1);
 static ID3D11Buffer* injection = nullptr;  // b13: the add-on's settings, VFX Brightness 1
 static ID3D11Buffer* brighter_2 = nullptr;  // VFX Brightness 2
@@ -182,7 +185,9 @@ struct Tally {
     largest = std::max(largest, difference / std::max(1.0, std::fabs(double(want))));
     if (difference > 1e-4 * std::max(1.0, std::fabs(double(want)))) ++misses;
   }
-  bool Exact() const { return (bits == 0 || !warp) && nans == 0 && discards == 0; }
+  bool Exact() const { return bits == 0 && nans == 0 && discards == 0; }
+  // Against the game's: Exact on WARP; on the GPU the smoke bar (the bits information).
+  bool ByteGate() const { return warp ? Exact() : nans == 0 && discards == 0; }
   bool Same() const { return misses == 0 && nans == 0 && discards == 0; }
   void Print(const char* what) const {
     std::printf("  %s: values %llu, bits differ %llu, misses %llu, discards differ %llu, nan %llu, largest %.2e (relative)\n", what,
@@ -193,9 +198,6 @@ struct Tally {
 
 enum class Kind { COMPARISON_SAMPLER, SHADOW_TEXTURE, NO_SHADOW_MAP, PS_MAIN };
 
-// The game's shader's inputs (a full-screen triangle: each input an affine function of the viewport's uv), target, samplers,
-// constants (b0-b7 random but shadowmap_PS in reach, every emitter receiving the sun, fog_VS_PS zero unless `fog`) and
-// textures (the shadow map at -1e30 when `failing_map`).
 // The process's private bytes (its commit) in GB, now or its peak. Past RENODX_TW_TEST_MAX_PRIVATE_GB (default 16) the
 // run stops: this test and another 4K one beside it once took the PC's whole commit (12-04).
 static double PrivateGb(bool peak) {
@@ -214,6 +216,9 @@ static void MemoryLine(const char* name) {
   }
 }
 
+// The game's shader's inputs (a full-screen triangle: each input an affine function of the viewport's uv), target, samplers,
+// constants (b0-b7 random but shadowmap_PS in reach, every emitter receiving the sun, fog_VS_PS zero unless `fog`) and
+// textures (the shadow map at -1e30 when `failing_map`).
 struct Fixture {
   ID3D11ShaderReflection* reflection = nullptr;
   D3D11_SHADER_DESC desc = {};
@@ -512,7 +517,8 @@ static bool Check(const Build& build, const std::string& dump, const std::string
   f.Print("F fog on vs the game's");
   std::printf("  E VFX Brightness 1 / 2 / 3: pixels moved %llu (CONTROL > 0); not affine, alpha or discards changed %llu\n",
               (unsigned long long)e_moved, (unsigned long long)e_misses);
-  bool ok = a.Exact() && f.Exact() && written > 0 && fog_moves > 0 && e_moved > 0 && e_misses == 0;
+  bool ok = a.ByteGate() && f.ByteGate() && written > 0 && fog_moves > 0 && e_moved > 0 && e_misses == 0;
+  const bool smoke_alone = !(a.Exact() && f.Exact());
   if (shadowed) {
     std::printf("  shadow moves %llu values; in the layer's shadowed half %llu\n", (unsigned long long)shadow_moves, (unsigned long long)layer_shadowed);
     b.Print("B t49 = 1 vs every shadow test failing");
@@ -528,7 +534,8 @@ static bool Check(const Build& build, const std::string& dump, const std::string
     x.Print((std::string("X CONTROL the game's ") + build.control + " (misses > 0)").c_str());
     ok = ok && x.misses > 0;
   }
-  std::printf("  %s\n", ok ? "PASSED" : "FAILED");
+  smoke_only_builds += (ok && smoke_alone) ? 1 : 0;
+  std::printf("  %s%s\n", ok ? "PASSED" : "FAILED", ok && smoke_alone ? " (GPU: A / F on the smoke bar alone)" : "");
   return ok;
 }
 
@@ -1224,7 +1231,8 @@ int main(int argc, char** argv) {
     passed += CheckParticles(dump) ? 1 : 0;
   }
   std::printf("peak private bytes %.2f GB\n", PrivateGb(true));
-  std::printf("%s: %d of %d (%s)\n", passed == checked && checked > 0 ? "PASS" : "FAIL", passed, checked,
-              warp ? "WARP: the byte gate" : "GPU: the smoke bar; the byte gate is WARP");
+  std::printf("%s: %d of %d (%s%s%s)\n", passed == checked && checked > 0 ? "PASS" : "FAIL", passed, checked,
+              warp ? "WARP: the byte gate" : ("GPU: the smoke bar, " + std::to_string(smoke_only_builds) + " passed on it alone; the byte gate is WARP").c_str(),
+              only.empty() ? "" : "; RENODX_TW_TEST_ONLY=", only.c_str());
   return passed == checked && checked > 0 ? 0 : 1;
 }
