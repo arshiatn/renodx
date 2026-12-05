@@ -781,6 +781,27 @@ class RtScene12 {
     // The resource-use log's registers (UseTable, UseRootSlot; the table parameter's ranges pointer is not used).
     use_ranges_ = ranges;
     use_parameters_ = parameters;
+    // The player's pipelines of its last play made ahead (UsePipelineList), when the list is this exe's.
+    if (!pipeline_list_path_.empty()) {
+      const auto* image = reinterpret_cast<const uint8_t*>(GetModuleHandleW(nullptr));
+      const auto* headers = reinterpret_cast<const IMAGE_NT_HEADERS*>(image + reinterpret_cast<const IMAGE_DOS_HEADER*>(image)->e_lfanew);
+      pipeline_list_exe_ = std::format("{} {}", headers->FileHeader.TimeDateStamp, headers->OptionalHeader.SizeOfImage);
+      std::ifstream list(pipeline_list_path_);
+      std::string exe;
+      std::getline(list, exe);
+      uint64_t offset = 0;
+      uint64_t bytes = 0;
+      while (exe == pipeline_list_exe_ && list >> offset >> bytes && offset + bytes <= headers->OptionalHeader.SizeOfImage) {
+        pipeline_list_read_.emplace_back(offset, bytes);
+        const uint8_t* code = image + offset;
+        pipelines_ahead_.try_emplace(code, bytes, std::async(std::launch::async, [this, code, bytes] {
+          const D3D12_COMPUTE_PIPELINE_STATE_DESC desc = {.pRootSignature = root_signature_.Get(), .CS = {.pShaderBytecode = code, .BytecodeLength = bytes}};
+          ComPtr<ID3D12PipelineState> made;  // none when it fails: MakePso then makes it itself
+          device_->CreateComputePipelineState(&desc, IID_PPV_ARGS(made.GetAddressOf()));
+          return made;
+        }));
+      }
+    }
 #endif
     // DXR 1.2: the ray queries that use the micromaps; else (or when they fail) DXR 1.1.
     dxr12_ = dxr12_ && MakePso(RT_TRACE_OMM, sizeof(RT_TRACE_OMM), &trace_pipeline_)
@@ -1231,6 +1252,20 @@ class RtScene12 {
     slow_report_ += reference_.note;
 #endif
 #if defined(RENODX_RECORDER)
+    // The list written again when this play's MakePso built other code (beside it first, then over it); the pipelines made
+    // ahead that it did not take waited for and let go.
+    if (!pipeline_list_path_.empty() && pipeline_list_made_ != pipeline_list_read_) {
+      const std::filesystem::path written = pipeline_list_path_.wstring() + L".new";
+      std::ofstream list(written);
+      list << pipeline_list_exe_ << "\n";
+      for (const auto& [offset, bytes] : pipeline_list_made_) list << offset << " " << bytes << "\n";
+      list.close();
+      if (list) {
+        MoveFileExW(written.c_str(), pipeline_list_path_.c_str(), MOVEFILE_REPLACE_EXISTING);
+      }
+    }
+    pipelines_ahead_.clear();
+    pipeline_list_open_ = false;
     PlayStamp("initialized");
 #endif
     return true;
@@ -2922,6 +2957,13 @@ class RtScene12 {
     play_stamps_ += std::format("{}{} {:.1f}", (play_stamps_.empty() ? "" : ", "), step, static_cast<double>(ticks(now) - ticks(created)) / 1e4);
   }
   [[nodiscard]] std::string TakePlayStamps() { return std::exchange(play_stamps_, {}); }
+  // The player's pipelines made ahead on threads of their own (main.cpp, before Initialize; d_trim_t_1205 C1, ours: its ~70
+  // compute pipelines made one by one took 1.3-1.9 s of each play's start-up with the driver's cache warm, and an
+  // ID3D12PipelineLibrary loaded them no faster). `path` lists the code Initialize's MakePso built in this exe's last play
+  // (each one's offset in the exe's image and its size, after the exe's time stamp and image size): Initialize makes those
+  // as soon as its root signature is there, MakePso takes each one made from the same code, and the list is written again
+  // when it changed. The same code and root signature: the same pipelines and GPU work.
+  void UsePipelineList(const std::filesystem::path& path) { pipeline_list_path_ = path; }
   [[nodiscard]] const recording::FileHeader& PlaybackHeader(size_t index) const { return playback_.requests[index].header; }
   [[nodiscard]] std::array<uint32_t, 4> PlaybackSize() const {
     const auto color = playback_.textures.find("color");
@@ -10539,6 +10581,23 @@ class RtScene12 {
   // RECORDER build keeps its DXIL.
   bool MakePso(const void* code, size_t bytes, ComPtr<ID3D12PipelineState>* state) {
     const D3D12_COMPUTE_PIPELINE_STATE_DESC desc = {.pRootSignature = root_signature_.Get(), .CS = {.pShaderBytecode = code, .BytecodeLength = bytes}};
+#if defined(RENODX_RECORDER)
+    // Initialize's builds in the player's list (UsePipelineList): each one's code noted, the one made ahead from the same
+    // code taken (once).
+    if (!pipeline_list_path_.empty() && pipeline_list_open_) {
+      const auto offset = static_cast<uint64_t>(reinterpret_cast<uintptr_t>(code) - reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr)));
+      pipeline_list_made_.emplace_back(offset, bytes);
+      if (const auto ahead = pipelines_ahead_.find(code); ahead != pipelines_ahead_.end() && ahead->second.first == bytes) {
+        std::future<ComPtr<ID3D12PipelineState>> made = std::move(ahead->second.second);
+        pipelines_ahead_.erase(ahead);
+        *state = made.get();
+        if (*state) {
+          KeepCode(state->Get(), code, bytes);
+          return true;
+        }
+      }
+    }
+#endif
     const bool made = SUCCEEDED(device_->CreateComputePipelineState(&desc, IID_PPV_ARGS(state->GetAddressOf())));
 #if defined(RENODX_RECORDER)
     if (made) {
@@ -11935,6 +11994,14 @@ class RtScene12 {
   bool player_ = false;            // a play-back's scene (PlayRecording)
   bool play_stamps_on_ = GetEnvironmentVariableW(L"RENODX_TW_PLAY_STAMPS", nullptr, 0) != 0;
   std::string play_stamps_;        // PlayStamp's since the last TakePlayStamps
+  // UsePipelineList's: its file, this exe's line, the code read from it and built this time (offset in the image, size),
+  // the pipelines made ahead by code (its size, the pipeline), whether Initialize's MakePso still uses them.
+  std::filesystem::path pipeline_list_path_;
+  std::string pipeline_list_exe_;
+  std::vector<std::pair<uint64_t, uint64_t>> pipeline_list_read_;
+  std::vector<std::pair<uint64_t, uint64_t>> pipeline_list_made_;
+  std::unordered_map<const void*, std::pair<uint64_t, std::future<ComPtr<ID3D12PipelineState>>>> pipelines_ahead_;
+  bool pipeline_list_open_ = true;
   uint64_t snapshot_waited_ = 0;   // own_value_ when a snapshot last waited for the bakes in flight (0: none)
 #if defined(RENODX_NRD)
   // A play-back's NRD denoisers as recorded (NrdSignals' order; EnsureNrd's denoiser takes its one): their textures' size,

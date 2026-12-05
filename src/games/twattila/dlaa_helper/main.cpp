@@ -308,6 +308,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     ComPtr<IDXGIAdapter1> play_adapter;
     auto player = std::make_unique<twattila::dlaa_helper::RtScene12>();
     player->ReadAhead(recording);
+    player->UsePipelineList(folder + L"\\renodx-tw-player-pipelines.txt");
     std::string report;
     // any_gpu (tests): a fake vendor reaches ray tracing as a real AMD / Intel player does with FSR / XeSS.
     const bool played = SUCCEEDED(CreateDXGIFactory1(IID_PPV_ARGS(play_factory.GetAddressOf())))
