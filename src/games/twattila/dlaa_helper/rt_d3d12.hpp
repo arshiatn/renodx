@@ -29,6 +29,7 @@
 #include <map>
 #include <memory>
 #include <numeric>
+#include <shared_mutex>
 #include <source_location>
 #include <span>
 #include <string>
@@ -197,6 +198,11 @@
 #include "rt_path_probe.h"
 #include "rt_path_probe_omm.h"
 #define RENODX_PATH_PROBE 1
+#endif
+// The unified mode's CONTROL build (tests only: build.ps1 compiles it with UNIFIED_PT_CONTROL in RENODX_TW_CONTROL_DEFINES):
+// UNIFIED_KERNELS' test route.
+#if defined(UNIFIED_PT_CONTROL)
+#include "rt_unified_control.h"
 #endif
 // RENODX_TW_REFERENCE (tests only: build.ps1 compiles these with RENODX_TW_REFERENCE_BUILD set): rt_reference.hlsli's passes.
 #if __has_include("rt_reference_paths.h")
@@ -1431,7 +1437,7 @@ class RtScene12 {
 
   // The signals asked for NRD that it did not run on (dlaa_bridge.h rt_nrd_off).
   [[nodiscard]] uint32_t NrdOff() const { return nrd_off_.load(); }
-  // Whether the last trace request ran Path-Traced Torch Light (dlaa_bridge.h rt_di_ok: 1, else 0).
+  // rt_di_ok after this frame's last request (dlaa_bridge.h RT_DI_OK_*: what its trace request ran, the other requests' ORed in).
   [[nodiscard]] uint32_t DiOk() const { return di_ok_.load(); }
 
   [[nodiscard]] std::string Status() const {
@@ -3469,8 +3475,9 @@ class RtScene12 {
   // .<digest>; others dxil.<digest>, the DXIL container's digest; unknown_pipeline: not made here), its DXIL written once.
   bool UseOwnRoot(ID3D12RootSignature* root) const { return root != nullptr && root == root_signature_.Get(); }
   std::string UseStem(ID3D12PipelineState* pipeline) {
-    const auto found = use_code_.find(pipeline);
-    if (found == use_code_.end() || found->second.size() < 20) return "unknown_pipeline";
+    const std::shared_lock lock(use_code_.mutex);
+    const auto found = use_code_.code.find(pipeline);
+    if (found == use_code_.code.end() || found->second.size() < 20) return "unknown_pipeline";
     const std::vector<uint8_t>& code = found->second;
     std::string digest;
     for (size_t at = 4; at < 10; ++at) digest += std::format("{:02x}", code[at]);
@@ -3713,11 +3720,62 @@ class RtScene12 {
   }
 #endif
 
+  // The unified path tracing mode's kernels (unified_pt.md U1, A10.3): stem and DXIL, a pipeline each in this order
+  // (unified_pipelines_). A player's U1 helper has none (no mode kernel yet: no route can run, RT_DI_OK_UNIFIED is never
+  // set); each later step adds its stems (cs_6_5 and its cs_6_9 _omm twin where it traces, build.ps1). The CONTROL build
+  // (UNIFIED_PT_CONTROL, tests only) has one test route, an existing cheap kernel built with -D UNIFIED_PT, so the worker, the
+  // ran bits, the events and a device removal with a worker can be tested.
+  struct UnifiedKernel {
+    std::string_view stem;
+    std::span<const uint8_t> code;
+  };
+#if defined(UNIFIED_PT_CONTROL)
+  static constexpr std::array<UnifiedKernel, 1> UNIFIED_KERNELS = {{{.stem = "rt_unified_control", .code = RT_UNIFIED_CONTROL}}};
+  // The test route's Light Bounce request ORs this into rt_di_ok (dlaa_bridge.h: a CONTROL helper's test bit).
+  static constexpr uint32_t UNIFIED_CONTROL_BOUNCE = 1u << 31;
+#else
+  static constexpr std::array<UnifiedKernel, 0> UNIFIED_KERNELS = {};
+#endif
+  // The trace request's bits that make its route (A9.2): the mode, its denoiser route, the features sent back to the hybrid.
+  static constexpr uint32_t UNIFIED_ROUTE_BITS = dlaa_bridge::RT_DI_UNIFIED | dlaa_bridge::RT_DI_UNIFIED_RR | dlaa_bridge::RT_DI_UNIFIED_FRR
+                                                 | dlaa_bridge::RT_DI_UNIFIED_HYBRID_PRIMARY | dlaa_bridge::RT_DI_UNIFIED_HYBRID_DI
+                                                 | dlaa_bridge::RT_DI_UNIFIED_HYBRID_FOG;
+  // A trace request's rt_flags that are stream rows (A10.1: a stream's count, range or reuse row) and scene rows (the visibility
+  // function: micromaps, Fast Leaf Shadows, the kept casters, smoke quality).
+  static constexpr uint32_t UNIFIED_STREAM_FLAGS = dlaa_bridge::RT_SUN_SHADOWS | dlaa_bridge::RT_AMBIENT_OCCLUSION | dlaa_bridge::RT_AMBIENT_QUARTER
+                                                   | dlaa_bridge::RT_LOCAL_LIGHTS | dlaa_bridge::RT_FOG_SHADOWS | dlaa_bridge::RT_FOG_LIGHTS
+                                                   | dlaa_bridge::RT_LIGHTS_IN_BOUNCE | dlaa_bridge::RT_LIGHT_RATIO;
+  static constexpr uint32_t UNIFIED_SCENE_FLAGS = dlaa_bridge::RT_MICROMAPS | dlaa_bridge::RT_GPU_MICROMAPS | dlaa_bridge::RT_FAST_LEAVES
+                                                  | dlaa_bridge::RT_NO_KEPT | (3u << dlaa_bridge::RT_SMOKE_QUALITY_SHIFT);
+  // The frame's reset events (unified_events_; A10.1's rows). 256, 512 and 1024 are kept for the RT reflections step's rows
+  // (its water lane's history pair, its surfaces request appearing or not, the kept reflection light after a cut), which
+  // are not on this base.
+  static constexpr uint32_t UNIFIED_EVENT_CUT = 1;        // RT_DI_RESET: a camera cut, a load's end, a replay jump
+  static constexpr uint32_t UNIFIED_EVENT_SIZE = 2;       // the render size (or scale) changed
+  static constexpr uint32_t UNIFIED_EVENT_MODE = 4;       // the mode on or off
+  static constexpr uint32_t UNIFIED_EVENT_ROUTE = 8;      // the route changed (unified_route_)
+  static constexpr uint32_t UNIFIED_EVENT_STREAM = 16;    // a stream's count, range or reuse row (any request's)
+  static constexpr uint32_t UNIFIED_EVENT_SCENE = 32;     // micromaps, Fast Leaf Shadows, kept casters, smoke rows
+  static constexpr uint32_t UNIFIED_EVENT_GAP = 64;       // a frame gap (rt_frame not the last trace's + 1)
+  static constexpr uint32_t UNIFIED_EVENT_NEW_SCENE = 128;  // the scene's first trace: the helper's start or a device loss
+  static constexpr std::array<std::pair<uint32_t, std::string_view>, 8> UNIFIED_EVENT_NAMES = {{
+      {UNIFIED_EVENT_CUT, "cut"},
+      {UNIFIED_EVENT_SIZE, "size"},
+      {UNIFIED_EVENT_MODE, "mode"},
+      {UNIFIED_EVENT_ROUTE, "route"},
+      {UNIFIED_EVENT_STREAM, "stream"},
+      {UNIFIED_EVENT_SCENE, "scene"},
+      {UNIFIED_EVENT_GAP, "gap"},
+      {UNIFIED_EVENT_NEW_SCENE, "new_scene"},
+  }};
+
   // One request: the frame's captures into BLASes, the TLAS of what it drew, the trace; the queue waits for the addon's
   // fence value and signals the next (also when nothing ran). `cluster_data`: its new cluster sets' data (v16, the
   // second mapping's start). False: nothing traced.
   bool Trace(const dlaa_bridge::Shared& shared, uint32_t version, std::span<const uint8_t> cluster_data) {
-    di_ok_ = 0;  // a trace skipped or failed before its DI: none ran
+    // rt_di_ok's one clear, the frame's first request's (a trace skipped or failed before its DI: none ran); the Light Bounce
+    // and reflections requests (Paths) only OR their values in.
+    di_ok_ = 0;
     if (!visibility_) return false;
     // The GPU harness's RENODX_TW_TEST_REMOVAL: the device removed at the process's third trace, as a GPU hang removes it
     // (main.cpp starts a new one).
@@ -3736,6 +3794,79 @@ class RtScene12 {
     }
     profiling_ = profiling;
     details_ = profiling || (shared.rt_flags & dlaa_bridge::RT_DETAILS) != 0;
+    // The unified mode (unified_pt.md A10.3): its pipelines (UNIFIED_KERNELS) made on a worker from the first trace request
+    // that asks for the mode, through MakePso as every other pipeline (the driver's shader cache; the helper has none of its
+    // own), adopted here once done. No request waits for them: until then the hybrid runs and RT_DI_OK_UNIFIED stays clear.
+    // [RTXPT SampleCommon\PTPipelineBaker.h :29-104, .cpp :571 EnqueueShaderPermutation, :725-740 m_threadPool.AddTask:
+    // variants by macro set, made off the frame's thread, used once ready.] Ours: embedded DXIL and std::async with the
+    // request thread polling the future (the rooms' pattern below), as the helper compiles no shader at run time.
+    const uint32_t di_flags = ((version >= 32) ? shared.rt_di_flags : 0u);
+    const bool unified_asked = (di_flags & dlaa_bridge::RT_DI_UNIFIED) != 0;
+#if defined(RENODX_RECORDER)
+    if (Lockstep() && unified_making_.valid()) unified_making_.wait();
+#endif
+    if (unified_making_.valid() && unified_making_.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
+      unified_pipelines_ = unified_making_.get();
+      slow_report_ += std::format("{}[TW ray tracing] The unified mode's {} pipelines {}.", (slow_report_.empty() ? "" : "\n"), UNIFIED_KERNELS.size(),
+                                  (unified_pipelines_.empty() ? "could not be made: the hybrid runs" : "are ready"));
+    }
+    if (unified_asked && !unified_started_ && !UNIFIED_KERNELS.empty()) {
+      unified_started_ = true;
+      // All or none: a route runs only with every pipeline of it.
+      unified_making_ = std::async(std::launch::async, [this]() -> std::vector<ComPtr<ID3D12PipelineState>> {
+        std::vector<ComPtr<ID3D12PipelineState>> made(UNIFIED_KERNELS.size());
+        for (size_t index = 0; index < UNIFIED_KERNELS.size(); ++index) {
+          if (!MakePso(UNIFIED_KERNELS[index].code.data(), UNIFIED_KERNELS[index].code.size(), &made[index])) return {};
+        }
+        return made;
+      });
+    }
+    // The frame's route (A9.2): the mode's word as it runs (its denoiser route and fallback bits); 0 where the hybrid runs (not
+    // asked, or its pipelines not ready: U1 ships none, so always 0 in a player's helper).
+    const uint32_t unified_route = ((unified_asked && !unified_pipelines_.empty()) ? (di_flags & UNIFIED_ROUTE_BITS) : 0u);
+    // The frame's reset events (A10.1, UNIFIED_EVENT_*): built once, at its trace request (a repeated request of the frame
+    // keeps them), from what the requests carry against the last frame's; its Light Bounce and reflections requests add their
+    // own rows' changes (Paths). Each later step drops its history by its row; U1 adds no history.
+    if (shared.rt_frame != unified_last_.frame) {
+      // A new scene (the helper's start, or a device loss: main.cpp makes a new one) has nothing to compare with.
+      const bool first = (unified_last_.frame == UINT32_MAX);
+      // The trace request's stream rows (its rays, counts and ranges) and its scene rows (micromaps, Fast Leaf Shadows, the
+      // kept casters, smoke quality and its BLAS build); Whole Battle Scene's row is not on this base: it joins `scene`.
+      // Each field read behind the version that brought it (a serial request reads the addon's mapping, its version's size).
+      const std::array<uint32_t, 9> stream = {
+          shared.rt_flags & UNIFIED_STREAM_FLAGS,
+          di_flags & dlaa_bridge::RT_DI_LIGHTS,
+          shared.rt_ambient_rays,
+          std::bit_cast<uint32_t>(shared.rt_ambient_range),
+          ((version >= 18) ? shared.rt_shadow_rays : 0u),
+          ((version >= 18) ? std::bit_cast<uint32_t>(shared.rt_sway_range) : 0u),
+          ((version >= 18) ? std::bit_cast<uint32_t>(shared.rt_grass_shadow_range) : 0u),
+          ((version >= 31) ? std::bit_cast<uint32_t>(shared.rt_grass_range) : 0u),
+          ((version >= 31) ? std::bit_cast<uint32_t>(shared.rt_units_range) : 0u),
+      };
+      const std::array<uint32_t, 3> scene = {shared.rt_flags & UNIFIED_SCENE_FLAGS, ((version >= 24) ? shared.rt_kept_frames : 0u),
+                                             shared.rt_scene_flags & dlaa_bridge::RT_SCENE_SMOKE_FAST_BUILD};
+      const bool resized = (shared.rt_width != unified_last_.width || shared.rt_height != unified_last_.height);
+      unified_events_ = (((di_flags & dlaa_bridge::RT_DI_RESET) != 0) ? UNIFIED_EVENT_CUT : 0u) | (first ? UNIFIED_EVENT_NEW_SCENE : 0u)
+                        | ((!first && resized) ? UNIFIED_EVENT_SIZE : 0u) | ((unified_asked != unified_last_.asked) ? UNIFIED_EVENT_MODE : 0u)
+                        | ((unified_route != unified_last_.route) ? UNIFIED_EVENT_ROUTE : 0u)
+                        | ((!first && stream != unified_last_.stream) ? UNIFIED_EVENT_STREAM : 0u)
+                        | ((!first && scene != unified_last_.scene) ? UNIFIED_EVENT_SCENE : 0u)
+                        | ((!first && shared.rt_frame != unified_last_.frame + 1) ? UNIFIED_EVENT_GAP : 0u);
+      // Log Details names the frame's events while the mode is asked (or was last frame): a mode-off log stays as it was.
+      if (details_ && unified_events_ != 0 && (unified_asked || unified_last_.asked)) {
+        slow_report_ += std::format("{}[TW ray tracing] Unified mode events at frame {}:", (slow_report_.empty() ? "" : "\n"), shared.rt_frame);
+        for (const auto& [event, name] : UNIFIED_EVENT_NAMES) {
+          if ((unified_events_ & event) != 0) {
+            slow_report_ += std::format(" {}", name);
+          }
+        }
+        slow_report_ += ".";
+      }
+      unified_last_ = {.frame = shared.rt_frame, .width = shared.rt_width, .height = shared.rt_height, .asked = unified_asked,
+                       .route = unified_route, .stream = stream, .scene = scene};
+    }
+    unified_route_ = unified_route;
     const size_t slot_index = next_slot_;
     Slot& slot = slots_[slot_index];
     next_slot_ = (next_slot_ + 1) % SLOTS;
@@ -3957,6 +4088,27 @@ class RtScene12 {
     slot_reflected_[slot_index] = reflections;
     const uint32_t frame = shared.rt_frame;
     const uint32_t requested = (version >= 8) ? shared.rt_path_flags : 0u;
+    // The unified mode's reset events (A10.1): this request's stream rows against its kind's last request's, into this frame's
+    // events (its trace request built them; a trace request carries the other requests' rows only as they were last frame).
+    // Each field read behind the version that brought it (a reflections request is v8's).
+    const uint32_t restir_flags = ((version >= 32) ? shared.rt_restir_flags : 0u);
+    const uint32_t reflection_flags = ((version >= 33) ? shared.rt_reflection_flags : 0u);
+    const std::array<uint32_t, 6> path_rows = {
+        requested,
+        (reflections ? reflection_flags : restir_flags),
+        shared.rt_bounce_rays,
+        ((version >= 8) ? shared.rt_path_bounces : 0u),
+        ((version >= 8) ? shared.rt_path_samples : 0u),
+        std::bit_cast<uint32_t>(reflections ? shared.rt_reflection_range : shared.rt_bounce_range),
+    };
+    if (std::array<uint32_t, 6>& last_rows = unified_path_rows_[reflections ? 1 : 0]; path_rows != last_rows) {
+      if (details_ && (unified_events_ & UNIFIED_EVENT_STREAM) == 0 && unified_last_.asked) {
+        slow_report_ += std::format("{}[TW ray tracing] Unified mode events at frame {}: stream ({}).", (slow_report_.empty() ? "" : "\n"), frame,
+                                    (reflections ? "reflections" : "Light Bounce"));
+      }
+      unified_events_ |= UNIFIED_EVENT_STREAM;
+      last_rows = path_rows;
+    }
     const bool path_traced = !reflections && (requested & dlaa_bridge::RT_PATH_TRACING) != 0;
     const bool wanted = reflections ? (reflection_ && (requested & (dlaa_bridge::RT_REFLECTIONS | dlaa_bridge::RT_SPECULAR_OCCLUSION)) != 0)
                                     : (light_ && bounce_);
@@ -4807,6 +4959,19 @@ class RtScene12 {
       if ((requested & dlaa_bridge::RT_PATH_NRD) != 0) {
         NoteNrd(reflections ? dlaa_bridge::RT_NRD_OFF_REFLECTIONS : dlaa_bridge::RT_NRD_OFF_BOUNCE, nrd_light_ran);
       }
+#if defined(UNIFIED_PT_CONTROL)
+      // The CONTROL build's test route (tests only): a Light Bounce request in the mode (its own bit, not sent back to the
+      // hybrid, this frame's route running) ORs its value in after the trace request's, as the mode's bounce values will.
+      // UNIFIED_PT_CONTROL_STORE: a plain store in its place, which the harness's rt_di_ok check must catch.
+      const uint32_t restir_mode = restir_flags & (dlaa_bridge::RT_RESTIR_UNIFIED | dlaa_bridge::RT_RESTIR_UNIFIED_HYBRID);
+      if (!reflections && restir_mode == dlaa_bridge::RT_RESTIR_UNIFIED && unified_route_ != 0 && unified_last_.frame == frame) {
+#if defined(UNIFIED_PT_CONTROL_STORE)
+        di_ok_ = UNIFIED_CONTROL_BOUNCE;
+#else
+        di_ok_.fetch_or(UNIFIED_CONTROL_BOUNCE);
+#endif
+      }
+#endif
       barriers.clear();
       for (const auto& [resource, used] : textures) barriers.push_back(Transition(resource, used, D3D12_RESOURCE_STATE_COMMON));
       list->ResourceBarrier(static_cast<UINT>(barriers.size()), barriers.data());
@@ -4863,6 +5028,9 @@ class RtScene12 {
 #if defined(RENODX_NVAPI_CLUSTERS)
     if (cluster_growing_.valid()) cluster_growing_.wait();
 #endif
+    // The unified mode's pipeline worker uses the device: done before the scene's device goes (a removed device held by a
+    // running worker would block the next scene's, A10.2).
+    if (unified_making_.valid()) unified_making_.wait();
 #if defined(RENODX_OMM_SDK)
     for (const ommBaker baker : omm_.bakers) {
       if (baker != nullptr) omm_.destroy_baker(baker);
@@ -9315,9 +9483,14 @@ class RtScene12 {
       di_trace_size_ = {shared.rt_width, shared.rt_height};
     }
 #endif
-    // Before the list is closed and submitted: a failed submit is fatal to the device (rendering stops), so no stale 1
-    // reaches a working frame.
-    di_ok_ = (di ? 1u : 0u);
+    // The trace request's own rt_di_ok values (the word cleared at Trace's start), before the list is closed and submitted: a
+    // failed submit is fatal to the device (rendering stops), so no stale bit reaches a working frame.
+    if (di) {
+      di_ok_.fetch_or(dlaa_bridge::RT_DI_OK_LIGHTS);
+    }
+    if (unified_route_ != 0) {
+      di_ok_.fetch_or(dlaa_bridge::RT_DI_OK_UNIFIED);
+    }
     if (ambient_kept) {
       // This trace's positions for the next one (copy_kept: in the slices' turn, as the paths' first request's copy).
       std::swap(history_read.Transition.StateBefore, history_read.Transition.StateAfter);
@@ -10467,8 +10640,8 @@ class RtScene12 {
     }
   }
 
-  // A compute pipeline of the scene's root signature (init's and Grazing-Angle Reflections' twins on first use); the
-  // RECORDER build keeps its DXIL.
+  // A compute pipeline of the scene's root signature (init's and Grazing-Angle Reflections' twins on first use; the unified
+  // mode's on its worker, so it writes nothing but `state` and the locked use_code_); the RECORDER build keeps its DXIL.
   bool MakePso(const void* code, size_t bytes, ComPtr<ID3D12PipelineState>* state) {
     const D3D12_COMPUTE_PIPELINE_STATE_DESC desc = {.pRootSignature = root_signature_.Get(), .CS = {.pShaderBytecode = code, .BytecodeLength = bytes}};
     const bool made = SUCCEEDED(device_->CreateComputePipelineState(&desc, IID_PPV_ARGS(state->GetAddressOf())));
@@ -10609,7 +10782,9 @@ class RtScene12 {
   // A pipeline's DXIL for the resource-use log (UseStem): every pipeline of the scene's root signature.
   void KeepCode(ID3D12PipelineState* pipeline, const void* code, size_t bytes) {
     const auto* first = static_cast<const uint8_t*>(code);
-    use_code_.insert_or_assign(pipeline, std::vector<uint8_t>(first, first + bytes));
+    std::vector<uint8_t> kept(first, first + bytes);
+    const std::unique_lock lock(use_code_.mutex);
+    use_code_.code.insert_or_assign(pipeline, std::move(kept));
   }
   // A resource's bytes on their way to the CPU (CopyToReadback): a buffer's part, or a texture's rows from the top (each
   // subresource's footprint in the read-back).
@@ -11783,7 +11958,28 @@ class RtScene12 {
   }
 
   std::atomic<uint32_t> nrd_off_ = 0;  // published from the helper's worker, read beside it
-  std::atomic<uint32_t> di_ok_ = 0;    // the last trace request's rt_di_ok (1: it ran Path-Traced Torch Light), as nrd_off_
+  std::atomic<uint32_t> di_ok_ = 0;    // rt_di_ok (dlaa_bridge.h RT_DI_OK_*: the trace request's, the others' ORed in), as nrd_off_
+  // The unified mode's pipelines (UNIFIED_KERNELS' order): made by unified_making_ (a worker, from the first trace request that
+  // asks for the mode; once: a failure leaves the hybrid), adopted by the request thread (empty: none, the hybrid runs).
+  // Joined in the destructor, before the device goes.
+  std::future<std::vector<ComPtr<ID3D12PipelineState>>> unified_making_;
+  std::vector<ComPtr<ID3D12PipelineState>> unified_pipelines_;
+  bool unified_started_ = false;
+  uint32_t unified_route_ = 0;   // this frame's (its trace request's), 0: the hybrid
+  uint32_t unified_events_ = 0;  // this frame's reset events (UNIFIED_EVENT_*)
+  // What the frame's events compare with: the last trace request's (frame UINT32_MAX: none yet, a new scene).
+  struct UnifiedLast {
+    uint32_t frame = UINT32_MAX;
+    uint32_t width = 0;
+    uint32_t height = 0;
+    bool asked = false;
+    uint32_t route = 0;
+    std::array<uint32_t, 9> stream = {};
+    std::array<uint32_t, 3> scene = {};
+  };
+  UnifiedLast unified_last_;
+  // The Light Bounce's and the reflections' last request's rows (Paths), against which a stream row change is an event.
+  std::array<std::array<uint32_t, 6>, 2> unified_path_rows_ = {};
   std::string status_ = "Ray tracing off";
   // The last trace's times: the GPU's (after the status's label), the CPU's and the submit's (at its end).
   std::string gpu_timings_;
@@ -11843,7 +12039,12 @@ class RtScene12 {
   // log, its folder, file and the stems' DXIL written there.
   std::array<D3D12_DESCRIPTOR_RANGE, 6> use_ranges_ = {};
   std::array<D3D12_ROOT_PARAMETER, 13> use_parameters_ = {};
-  std::unordered_map<ID3D12PipelineState*, std::vector<uint8_t>> use_code_;
+  // Locked: the unified mode's pipeline worker writes it too (MakePso), beside the request thread.
+  struct UseCode {
+    std::shared_mutex mutex;
+    std::unordered_map<ID3D12PipelineState*, std::vector<uint8_t>> code;
+  };
+  UseCode use_code_;
   std::unique_ptr<uses::Log<RtScene12>> uses_;
   std::filesystem::path use_folder_;
   std::ofstream use_file_;
