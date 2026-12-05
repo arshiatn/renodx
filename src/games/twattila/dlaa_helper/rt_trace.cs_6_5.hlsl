@@ -453,7 +453,13 @@ void main(uint3 id : SV_DispatchThreadID) {
       const float3 direction = CosineDirection(depth_normal, ((float)ray + band_jitter) / (float)ambient_rays, frac(turn + (float)ray * 0.618034f));
       // Grass only within GRASS_AMBIENT_RANGE: its blades darken what they stand on, farther ones barely, and a ray
       // escaping through a field met every blade within the range.
-      if (!Occluded(ambient_origin, direction, ambient_range, NO_GRASS_SMOKE)
+      RayDesc ao_ray;
+      ao_ray.Origin = ambient_origin;
+      ao_ray.Direction = direction;
+      ao_ray.TMin = 0.f;
+      ao_ray.TMax = ambient_range;
+      OCCLUDED_REACHING(ao_query, ao_ray, NO_GRASS_SMOKE)
+      if (ao_query.CommittedStatus() != COMMITTED_TRIANGLE_HIT
           && !(near_grass && Occluded(ambient_origin, direction, min(ambient_range, GRASS_AMBIENT_RANGE), GRASS_STILL))) {
         ++escaped;
       }
