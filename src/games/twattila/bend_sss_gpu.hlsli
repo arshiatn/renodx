@@ -181,6 +181,14 @@ struct DispatchParameters
 	bool FindHit;
 	bool FindThin;
 #endif
+#ifdef BEND_SSS_LIGHT_FORM
+	// RenoDX (R-817, sss_bend_lights*: the torches' own forms): the light's cull sphere (its list position and
+	// sss_lights_reach's R_j, +inf none) and the camera's inverse view projection (b0 c21), which give a written pixel's
+	// world point as the light draws' shaders compute theirs.
+	float3 LightCullCenter;
+	float LightCullRadius;
+	float4x4 LightCullInvViewProjection;
+#endif
 
 	// Set sensible starting tuning values
 	void SetDefaults()
@@ -320,6 +328,31 @@ struct DispatchParameters
 #ifndef BEND_SSS_NEAR_LIGHT_SHARE
 	#define BEND_SSS_NEAR_LIGHT_SHARE 0.5
 #endif
+	// RenoDX (R-817 L2): WriteScreenSpaceShadow's read count, which the light forms cut where the reads past the light's
+	// screen point hold only samples that change nothing.
+#ifdef BEND_SSS_LIGHT_FORM
+	#define BEND_SSS_READ_COUNT_CONST
+#else
+	#define BEND_SSS_READ_COUNT_CONST const
+#endif
+
+#ifdef BEND_SSS_LIGHT_FORM
+	// R-817 L1's slack (ours, round_notes plan_1117 designs\d_sssl_1205.md 2.2): a light draw takes the bit of the listed
+	// light nearest it within RT_LIGHT_MATCH_DISTANCE (0.25 m, rt_local_lights.hlsli), plus 1 cm; and its shader's world
+	// point (`precise` dp4s) may lie this many depth ulps along the ray from ours (the w term's one rounding, cancelling at
+	// far depth: 2 at least, 4 twice that; test only: other counts).
+	#define LIGHT_CULL_SLACK_M 0.26
+	#ifndef LIGHT_CULL_DEPTH_ULPS
+		#define LIGHT_CULL_DEPTH_ULPS 4
+	#endif
+
+	// A render pixel's world point at `ndc` and its depth, as the light draws' shaders compute it (their c21).
+	float3 LightFormWorld(DispatchParameters inParameters, float2 ndc, float depth)
+	{
+		const float4 world = mul(float4(ndc, depth, 1), inParameters.LightCullInvViewProjection);
+		return world.xyz / world.w;
+	}
+#endif
 
 	// Gets the start pixel coordinates for the pixels in the wavefront
 	// Also returns the delta to get to the next pixel after WAVE_COUNT pixels along the ray
@@ -412,6 +445,10 @@ struct DispatchParameters
 	groupshared float LightData[READ_COUNT * WAVE_SIZE];
 #endif
 	groupshared bool LdsEarlyOut;
+#ifdef BEND_SSS_LIGHT_FORM
+	// RenoDX (R-817 L1): the group's vote, 1 where a lane is in the light's reach.
+	groupshared uint LightCullVote;
+#endif
 
 #ifdef BEND_SSS_BLOCK_SKIP
 	// RenoDX block skip: the least and the most stored depth of each BEND_SSS_BLOCK DepthData entries, which the main loop
@@ -820,11 +857,11 @@ struct DispatchParameters
 		inParameters.GridStride = (int)grid_p;
 		const uint grid_count = last_base + (uint)(inSampleCount - 1) * grid_p + 1;
 		// The reads cover the entries the grid reads: up to the last point's entry + 2.
-		const int read_count = (int)(((grid_count - 1) * grid_u / grid_v + 3 + WAVE_SIZE - 1) / WAVE_SIZE);
+		BEND_SSS_READ_COUNT_CONST int read_count = (int)(((grid_count - 1) * grid_u / grid_v + 3 + WAVE_SIZE - 1) / WAVE_SIZE);
 		// Auto Thickness's first previous depth (Bend's DepthData[sample_index - 1]: the grid overwrites that slot).
 		float own_stored = 0;
 #else
-		const int read_count = inSampleCount / WAVE_SIZE + 2;
+		BEND_SSS_READ_COUNT_CONST int read_count = inSampleCount / WAVE_SIZE + 2;
 #endif
 		float2 xy_delta;
 		float2 pixel_xy;
@@ -884,6 +921,111 @@ struct DispatchParameters
 			}
 		}
 #endif
+#endif
+#if defined(BEND_SSS_LIGHT_FORM) && !defined(BEND_SSS_TEST_NO_CULL)
+		// R-817 L1 (src: Bend's UseEarlyOut / EarlyOutPixel and its LDS early-out, bend_sss_gpu.h, in-tree :123-126, :274 and
+		// :1027-1063 inside #if 0, Apache 2.0, made SM 5 with a groupshared vote, no wave ops; the per-light range test before the
+		// march: Wicked Engine's screenspaceshadowCS, MIT, idea only; ours: the sphere test at the pixel this lane writes,
+		// R_j over the light draws' match window, the slack; d_sssl_1205.md 2.2): a lane whose written pixel lies beyond
+		// the light's reach for every light draw that reads its bit writes nothing (its bit stays lit, which those draws
+		// multiply by a falloff of 0), and a group with no lane in reach returns before its reads. A non-finite pixel, a NaN
+		// or infinite distance or radius keep the lane (today's path).
+		bool in_reach = any((asuint(write_xy) & 0x7f800000) == 0x7f800000);
+		[branch] if (!in_reach && all(write_xy >= 0) && all(write_xy < inParameters.RenderSize))
+		{
+			const float depth = abs(inParameters.DepthTexture.Load(int3(write_xy, 0)));
+			// The sky (the skip below, in Bend's default sampling mode): these lanes never write.
+			[branch] if (inParameters.BilinearSamplingOffsetMode || abs(inParameters.FarDepthValue - depth) >= 1e-7)
+			{
+				const float2 ndc = (write_xy + 0.5) / inParameters.RenderSize * float2(2, -2) + float2(-1, 1);
+				const float3 world = LightFormWorld(inParameters, ndc, depth);
+	#ifdef BEND_SSS_TEST_REACH_MARGIN
+				// Test only (the CONTROL: must fail the lit-output check): the reach moved by the margin, no slack.
+				in_reach = !(distance(world, inParameters.LightCullCenter) > inParameters.LightCullRadius + BEND_SSS_TEST_REACH_MARGIN);
+	#else
+				const float depth_step = LIGHT_CULL_DEPTH_ULPS * 5.9604645e-8;
+				const float slack = LIGHT_CULL_SLACK_M + 1e-6 * (length(world) + length(inParameters.LightCullCenter))
+				                    + max(distance(LightFormWorld(inParameters, ndc, depth + depth_step), world),
+				                          distance(LightFormWorld(inParameters, ndc, depth - depth_step), world));
+				in_reach = !(distance(world, inParameters.LightCullCenter) - slack > inParameters.LightCullRadius);
+	#endif
+			}
+		}
+		// Its reads stay (other lanes sample them); no loop, no write.
+		skip_pixel = skip_pixel || !in_reach;
+		// The vote: Bend's LDS early-out with an atomic OR in place of its bool's same-value stores (fxc X3584).
+		if (inGroupThreadID == 0)
+			LightCullVote = 0;
+		GroupMemoryBarrierWithGroupSync();
+	#if BEND_SSS_LIGHT_MUTANT == 1
+		// Test only (M1: must fail): the group culled when ANY lane is out.
+		if (!in_reach)
+			InterlockedOr(LightCullVote, 1u);
+		GroupMemoryBarrierWithGroupSync();
+		const bool group_culled = LightCullVote != 0;
+	#else
+		if (in_reach)
+			InterlockedOr(LightCullVote, 1u);
+		GroupMemoryBarrierWithGroupSync();
+		const bool group_culled = LightCullVote == 0;
+	#endif
+	#ifdef BEND_SSS_LIGHT_CULL_NO_RETURN
+		// F3's fallback (d_sssl_1205_final.md): no return before the later barriers; the culled group reads nothing and
+		// every lane returns after them (skip_pixel).
+		read_count = group_culled ? 0 : read_count;
+	#else
+		[branch] if (group_culled)
+			return;
+	#endif
+#endif
+#ifdef BEND_SSS_LIGHT_FORM
+		// R-817 L2 (ours; Bend's own comment calls the samples past the light coordinate overshoot to ignore, below):
+		// with NearLightShare 0 every entry from live_entries on is stored as 1e10 (its sample distance D0 - k <= 0, D0
+		// lane 0's pixel distance, the same bits in every lane), and a 1e10 sample never lowers a minimum (its delta is at
+		// least 31 against the shadow window's 1, Auto Thickness's 2 (m - 1) <= 30), nor changes an earlier sample's
+		// (Auto Thickness's run carries forward only). Only lights in front of the camera (w > 0) march towards it.
+		int live_entries = read_count * WAVE_SIZE;
+	#if BEND_SSS_LIGHT_MUTANT == 4
+		// Test only (M4: must fail on a torch behind the camera): the bound for w <= 0 too (w is +-1).
+		[branch] if (inParameters.LightCoordinate.w != 0)
+	#else
+		[branch] if (inParameters.LightCoordinate.w > 0)
+	#endif
+		{
+			float2 ring_delta;
+			float2 ring_xy;
+			float ring_distance;
+			bool ring_major;
+			int4 ring_previous;
+			ComputeWavefrontExtents(inParameters, (int3)inGroupID, 0u, ring_delta, ring_xy, ring_distance, ring_major, ring_previous);
+			// Only a finite D0 below 2^22, where its error stays below 1 (ftoi of NaN is 0): else today's reads.
+			[branch] if (ring_distance >= 0 && ring_distance < 4194304)
+				live_entries = clamp((int)floor(ring_distance) + 2, WAVE_SIZE, live_entries);
+		}
+	#if BEND_SSS_LIGHT_MUTANT == 2
+		// Test only (M2: must fail word equality): a row too few.
+		live_entries -= WAVE_SIZE;
+	#endif
+	#ifdef BEND_SSS_SCREEN_STEPS
+		// Grid point j reads entries floor(j u / v) - 1 to + 2; from j_live on its entry is inert (1e10 fails one_surface,
+		// the nearer entry is taken). Every lane's last point is at most j_live + 3 grid_p - 1, whose entry + 1 the rows
+		// hold. In int: grid_base is a uint.
+		const int j_live = (int)(((uint)live_entries * grid_v + grid_u - 1) / grid_u);
+		#if BEND_SSS_LIGHT_MUTANT == 20
+		// Test only (M2b: must fail after the LDS poison): the rows an entry short.
+		read_count = min(read_count, (int)((((uint)j_live + 3 * grid_p - 1) * grid_u / grid_v + WAVE_SIZE) / WAVE_SIZE));
+		#else
+		read_count = min(read_count, (int)((((uint)j_live + 3 * grid_p - 1) * grid_u / grid_v + 1 + WAVE_SIZE) / WAVE_SIZE));
+		#endif
+	#else
+		// The loops read whole quads up to entry live_entries + 2: the rows hold every entry up to it.
+		#if BEND_SSS_LIGHT_MUTANT == 20
+		// Test only (M2b: must fail after the LDS poison): the rows an entry short.
+		read_count = min(read_count, (int)((uint)(live_entries + WAVE_SIZE + 1) / WAVE_SIZE));
+		#else
+		read_count = min(read_count, (int)((uint)(live_entries + WAVE_SIZE + 2) / WAVE_SIZE));
+		#endif
+	#endif
 #endif
 #ifdef BEND_SSS_EXTENDED
 		// The groupshared samples' order runs along the ray: index thread + 1 + n lies n + 1 of these steps from the pixel.
@@ -1067,6 +1209,23 @@ struct DispatchParameters
 		// far plane) is 0, which divides into garbage below: dark streaks in the sky (ATN). It keeps no shadow.
 		skip_pixel = skip_pixel || (abs(inParameters.FarDepthValue - first_sampling_depth) < 1e-7);
 
+#if defined(BEND_SSS_LIGHT_FORM) && defined(BEND_SSS_TEST_LDS_POISON)
+		// Test only (R-817's LDS poison, d_sssl_1205_final.md N-1: stronger than a pre-dispatch's 0.0): every entry past the
+		// rows read holds the thread's row 1 entry (a real depth of the ray, as a stale group's would be) and a solid
+		// caster, so a loop reading past the rows (M2b) shadows where today's 1e10 does not.
+		[branch] if (read_count > 0)
+		{
+			const int poison_entry = min(1, read_count - 1) * WAVE_SIZE + inGroupThreadID.x;
+			const float poison = DepthData[poison_entry];
+			[loop] for (int poison_row = read_count; poison_row < READ_COUNT; poison_row++)
+			{
+				DepthData[poison_row * WAVE_SIZE + inGroupThreadID.x] = poison;
+	#ifdef BEND_SSS_LIGHT_CASTERS
+				LightData[poison_row * WAVE_SIZE + inGroupThreadID.x] = 0;
+	#endif
+			}
+		}
+#endif
 		// Sync wavefronts now groupshared DepthData is written
 		GroupMemoryBarrierWithGroupSync();
 
@@ -1180,6 +1339,20 @@ struct DispatchParameters
 #else
 		int sample_index = inGroupThreadID.x + 1;
 #endif
+#ifdef BEND_SSS_LIGHT_FORM
+		// R-817 L2: the lane's samples up to the first inert one, rounded up to the loops' fours (all inert past it).
+	#ifdef BEND_SSS_SCREEN_STEPS
+		// Its points before j_live (none where its first is past it; grid_base is a uint).
+		const int live_points = (j_live > (int)grid_base) ? (int)(((uint)j_live - grid_base + grid_p - 1) / grid_p) : 0;
+		const int live_samples = clamp((live_points + 3) & ~3, 0, inSampleCount);
+	#else
+		const int live_samples = clamp((live_entries - sample_index + 3) & ~3, 0, inSampleCount);
+	#endif
+	#ifdef BEND_SSS_BLOCK_SKIP
+		// The block loop and BlockQuads clip by the lane's main quads (block_skip and BlockCount above, uniform).
+		inParameters.MainQuads = min(inParameters.MainQuads, (uint)max(live_samples - inParameters.HardShadowSamples + 3, 0) >> 2);
+	#endif
+#endif
 
 		float4 shadow_value = 1;
 		float hard_shadow = 1;
@@ -1242,7 +1415,11 @@ struct DispatchParameters
 #endif
 		{
 #ifdef BEND_SSS_EXTENDED
+	#ifdef BEND_SSS_LIGHT_FORM
+			[loop] for (i = 0; i < min(inParameters.HardShadowSamples, live_samples); i += 4)
+	#else
 			[loop] for (i = 0; i < inParameters.HardShadowSamples; i += 4)
+	#endif
 			{
 				const float4 depth_delta = ExtendedDeltas(inParameters, state, i, sample_index, start_depth, depth_scale, z_sign);
 				hard_shadow = min(hard_shadow, min(min(depth_delta.x, depth_delta.y), min(depth_delta.z, depth_delta.w)));
@@ -1266,12 +1443,21 @@ struct DispatchParameters
 			}
 #else
 			// Bend's loop: Auto Thickness's runs need every sample (and BEND_SSS_NO_SKIP's builds are the old code).
+	#ifdef BEND_SSS_LIGHT_FORM
+			[loop] for (i = inParameters.HardShadowSamples; i < min(inSampleCount - inParameters.FadeOutSamples, live_samples); i += 4)
+	#else
 			[loop] for (i = inParameters.HardShadowSamples; i < inSampleCount - inParameters.FadeOutSamples; i += 4)
+	#endif
 			{
 				shadow_value = min(shadow_value, ExtendedDeltas(inParameters, state, i, sample_index, start_depth, depth_scale, z_sign));
 			}
 #endif
+	#ifdef BEND_SSS_LIGHT_FORM
+			// The fade weights keep their places.
+			[loop] for (int fade = 0; fade < min(inParameters.FadeOutSamples, live_samples - (inSampleCount - inParameters.FadeOutSamples)); fade += 4)
+	#else
 			[loop] for (int fade = 0; fade < inParameters.FadeOutSamples; fade += 4)
+	#endif
 			{
 				const float4 fade_out = (float4)(fade + int4(1, 2, 3, 4)) / (float)(inParameters.FadeOutSamples + 1) * 0.75;
 				const float4 depth_delta = ExtendedDeltas(inParameters, state, inSampleCount - inParameters.FadeOutSamples + fade, sample_index,
