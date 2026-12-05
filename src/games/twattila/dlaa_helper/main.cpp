@@ -320,6 +320,9 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     if (!played && report.empty()) report = player->Status();
     if (const std::string reports = player->TakeReports(); !reports.empty()) ReShadeLogMessage(nullptr, 0, reports.c_str());
     LogWithTime(std::format("[TW player] {}: {}", played ? "Played" : "FAILED", report).c_str());
+    if (const std::string stamps = player->TakePlayStamps(); !stamps.empty()) {
+      LogWithTime(std::format("[TW player] Stamps (RENODX_TW_PLAY_STAMPS, ms since the process started): {}", stamps).c_str());
+    }
     return played ? 0 : 1;
   }
   if (serve) {
