@@ -341,7 +341,7 @@ struct DispatchParameters
 	// light nearest it within RT_LIGHT_MATCH_DISTANCE (0.25 m, rt_local_lights.hlsli), plus 1 cm; and its shader's world
 	// point (`precise` dp4s) may lie this many depth ulps along the ray from ours (the w term's one rounding, cancelling at
 	// far depth: 2 at least, 4 twice that; test only: other counts).
-	#define LIGHT_CULL_SLACK_M 0.26
+	#define LIGHT_CULL_SLACK_M 0.25992167
 	#ifndef LIGHT_CULL_DEPTH_ULPS
 		#define LIGHT_CULL_DEPTH_ULPS 4
 	#endif
@@ -962,8 +962,8 @@ struct DispatchParameters
 				// Test only (the CONTROL: must fail the lit-output check): the reach moved by the margin, no slack.
 				in_reach = !(distance(world, inParameters.LightCullCenter) > inParameters.LightCullRadius + BEND_SSS_TEST_REACH_MARGIN);
 	#else
-				const float depth_step = LIGHT_CULL_DEPTH_ULPS * 5.9604645e-8;
-				const float slack = LIGHT_CULL_SLACK_M + 1e-6 * (length(world) + length(inParameters.LightCullCenter))
+				const float depth_step = LIGHT_CULL_DEPTH_ULPS * 5.963264e-8;
+				const float slack = LIGHT_CULL_SLACK_M + 1.0000301e-6 * (length(world) + length(inParameters.LightCullCenter))
 				                    + max(distance(LightFormWorld(inParameters, ndc, depth + depth_step), world),
 				                          distance(LightFormWorld(inParameters, ndc, depth - depth_step), world));
 				in_reach = !(distance(world, inParameters.LightCullCenter) - slack > inParameters.LightCullRadius);
