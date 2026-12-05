@@ -2185,6 +2185,8 @@ class RtScene12 {
       list = (done && more) ? RecorderList() : nullptr;
       return done && (!more || list != nullptr);
     };
+    std::vector<StageJob> resource_jobs;
+    std::vector<D3D12_RESOURCE_STATES> resource_states;
     for (const RecordedResource& resource : RecordedResources()) {
       const auto found = resources.find(resource.name);
       if (found == resources.end() || !*resource.member || list == nullptr) continue;
@@ -2194,9 +2196,18 @@ class RtScene12 {
         std::memcpy(&recorded, found->second.data(), sizeof(recorded));
         if (recorded.format != static_cast<uint32_t>((*resource.member)->GetDesc().Format)) continue;
       }
-      if (!UploadRecorded(list, resource.name, resource.member->Get(), resource.state, found->second, &uploads, why)) break;
-      batch_bytes += found->second.size();
-      if (batch_bytes > (512ull << 20) && !flush()) break;
+      resource_jobs.push_back({.name = resource.name, .target = resource.member->Get(), .bytes = found->second});
+      resource_states.push_back(resource.state);
+    }
+    // Staged at once (StageAll), then copied in their order, a list each ~512 MB as before.
+    if (StageAll(&resource_jobs, why)) {
+      for (size_t index = 0; index < resource_jobs.size(); ++index) {
+        StageJob& job = resource_jobs[index];
+        CopyStaged(list, job.staged, job.target, resource_states[index]);
+        uploads.push_back(std::move(job.staged.buffer));
+        batch_bytes += job.bytes.size();
+        if (batch_bytes > (512ull << 20) && !flush()) break;
+      }
     }
     PlayStamp("resources queued");
     // MicromapRebake's kinds baked again as a live bake bakes them (the recording's baker, BakeMicromapsOnGpu or
@@ -2786,19 +2797,22 @@ class RtScene12 {
       std::vector<ComPtr<ID3D12Resource>> uploads;
       PlaybackRequest& request = playback_.requests[index];
       request = {.path = path, .header = file.header};
+      std::vector<StageJob> input_jobs;
       for (const auto& [name, bytes] : file.resources) {
         const auto texture = playback_.textures.find(name);
         if (texture == playback_.textures.end() || list == nullptr) continue;
-        Staged staged;
-        if (!StageRecorded(name, texture->second.Get(), bytes, &staged, report)) return false;
-        ComPtr<ID3D12Resource> kept = Buffer(staged.buffer->GetDesc().Width, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_COMMON);
+        input_jobs.push_back({.name = name, .target = texture->second.Get(), .bytes = bytes});
+      }
+      if (!StageAll(&input_jobs, report)) return false;
+      for (StageJob& job : input_jobs) {
+        ComPtr<ID3D12Resource> kept = Buffer(job.staged.buffer->GetDesc().Width, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_COMMON);
         if (!kept) {
-          *report = std::format("{}: its {} has no room in video memory", path.filename().string(), name);
+          *report = std::format("{}: its {} has no room in video memory", path.filename().string(), job.name);
           return false;
         }
-        list->CopyResource(kept.Get(), staged.buffer.Get());
-        uploads.push_back(std::exchange(staged.buffer, kept));
-        request.inputs.emplace_back(texture->second.Get(), std::move(staged));
+        list->CopyResource(kept.Get(), job.staged.buffer.Get());
+        uploads.push_back(std::exchange(job.staged.buffer, kept));
+        request.inputs.emplace_back(job.target, std::move(job.staged));
       }
       if (list == nullptr || !WaitFor(SubmitRecorderList(list))) {
         *report = std::format("{}: its inputs could not be uploaded", path.filename().string());
@@ -11103,6 +11117,34 @@ class RtScene12 {
     }
     staged->buffer->Unmap(0, nullptr);
     return true;
+  }
+
+  // A recorded resource to stage (StageAll): its name, the resource it is for, its recorded bytes; its staged upload.
+  struct StageJob {
+    std::string_view name;
+    ID3D12Resource* target = nullptr;
+    std::span<const uint8_t> bytes;
+    Staged staged;
+  };
+  // `jobs` staged at once, each on a thread of its own (StageRecorded; d_trim_t_1205 C1: the player staged its state's
+  // ~2 GB and each request's inputs one by one, on its start-up's critical path; the same bytes in the same uploads).
+  // False: `why` says the first that did not fit.
+  bool StageAll(std::vector<StageJob>* jobs, std::string* why) {
+    std::vector<std::string> reasons(jobs->size());
+    std::vector<std::future<bool>> staging;
+    for (size_t index = 0; index < jobs->size(); ++index) {
+      staging.push_back(std::async(std::launch::async, [this, job = &(*jobs)[index], reason = &reasons[index]] {
+        return StageRecorded(job->name, job->target, job->bytes, &job->staged, reason);
+      }));
+    }
+    bool staged = true;
+    for (size_t index = 0; index < staging.size(); ++index) {
+      if (!staging[index].get() && staged) {
+        *why = reasons[index];
+        staged = false;
+      }
+    }
+    return staged;
   }
 
   // `staged` (StageRecorded's for `target`) copied on `list` into `target`, resting in `state`.
