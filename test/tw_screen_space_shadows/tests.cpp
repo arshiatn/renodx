@@ -4605,6 +4605,18 @@ static void TimeBlockSkip(const std::string& before_folder, D3D_DRIVER_TYPE driv
   const std::array<Scene, 3> scenes = {{{"box", SkipBoxScene(), BOX_SUN, true},
                                         {"dense", SkipDenseScene(), BOX_SUN, true},
                                         {"box, sun in view", SkipBoxScene(), SKIP_SUN_IN_VIEW, false}}};
+  // One frame of `row` with the passes in the module's slots (UseBendPasses' way) at 100% or 58% render scale.
+  const auto measure = [&](const Row& row, const sss::Settings& settings, const Frame& frame, bool full) {
+    twattila::frame_history::render_width = full ? 0 : render_width;
+    twattila::frame_history::render_height = full ? 0 : render_height;
+    if (row.lights == 0) return GpuMilliseconds([&] { RunFrame(frame, settings, row.thin_light > 0.f); });
+    REQUIRE(LightFrames(frame, std::span(torches), row.lights, 0.f, 0, settings));
+    return GpuMilliseconds([&] {
+      ++runtime.frame;
+      runtime.computed_frame = runtime.frame;
+      lights::OnLightDraw(context.Get(), drawn);
+    });
+  };
   for (const auto& scene : scenes) {
     for (const bool full : {true, false}) {
       const Frame frame = full ? MakeFrame(width, height, scene.boxes, scene.sun)
@@ -4617,7 +4629,6 @@ static void TimeBlockSkip(const std::string& before_folder, D3D_DRIVER_TYPE driv
           settings.thin_light = row.thin_light;
           settings.coloured = row.coloured;
           settings.sun_disk = row.sun_disk;
-          const bool thin = row.thin_light > 0.f;
           char name[160];
           std::snprintf(name, sizeof(name), "%s %s, Length %4.0f, %s", scene.name, full ? "100%" : " 58%", samples, row.name);
           time_row(name, [&](bool fresh_side) {
@@ -4626,15 +4637,47 @@ static void TimeBlockSkip(const std::string& before_folder, D3D_DRIVER_TYPE driv
             } else {
               UseBendPasses(old);
             }
-            twattila::frame_history::render_width = full ? 0 : render_width;
-            twattila::frame_history::render_height = full ? 0 : render_height;
-            if (row.lights == 0) return GpuMilliseconds([&] { RunFrame(frame, settings, thin); });
-            REQUIRE(LightFrames(frame, std::span(torches), row.lights, 0.f, 0, settings));
-            return GpuMilliseconds([&] {
-              ++runtime.frame;
-              runtime.computed_frame = runtime.frame;
-              lights::OnLightDraw(context.Get(), drawn);
-            });
+            return measure(row, settings, frame, full);
+          });
+        }
+      }
+    }
+  }
+  // Resolution below Full (the add-on's 3/4, 1/2 and 1/4; its low march over a smaller texture, fewer samples): BendShader
+  // takes the twins there at every Length until this is timed. Each form at its cut Length and the next one up, 100% and
+  // 58% render scale, the box scene: "shipped" (ref_ against the pick: the twins, ref_'s bytes; within noise) and "skip
+  // forced" (ref_ against new_ in every slot, the twins off: numbers for a later cut, nothing ships them).
+  constexpr std::array<float, ROWS.size()> CUT_LENGTHS = {480.f, 240.f, 240.f, 960.f, 960.f, 960.f};  // ROWS' order
+  const std::array<Frame, 2> box_frames = {MakeFrame(width, height, SkipBoxScene(), BOX_SUN),
+                                           ScaledFrame(width, height, render_width, render_height, SkipBoxScene(), BOX_SUN)};
+  for (const float resolution : {0.75f, 0.5f, 0.25f}) {
+    for (const bool full : {true, false}) {
+      for (size_t index = 0; index < ROWS.size(); ++index) {
+        const Row& row = ROWS[index];
+        for (const float samples : {CUT_LENGTHS[index], CUT_LENGTHS[index] * 2.f}) {
+          sss::Settings settings = Defaults();
+          settings.samples = samples;
+          settings.thin_light = row.thin_light;
+          settings.coloured = row.coloured;
+          settings.sun_disk = row.sun_disk;
+          settings.resolution = resolution;
+          char name[160];
+          std::snprintf(name, sizeof(name), "box %s, Resolution %.2f, Length %4.0f, %s", full ? "100%" : " 58%", resolution, samples, row.name);
+          const Frame& frame = box_frames[full ? 0 : 1];
+          time_row(std::string(name) + ", shipped", [&](bool fresh_side) {
+            if (fresh_side) {
+              UseBendPasses(fresh, &old);
+            } else {
+              UseBendPasses(old);
+            }
+            return measure(row, settings, frame, full);
+          });
+          time_row(std::string(name) + ", skip forced (numbers)", [&](bool fresh_side) {
+            sss::internal::use_skip_twins = !fresh_side;
+            UseBendPasses(fresh_side ? fresh : old);
+            const double milliseconds = measure(row, settings, frame, full);
+            sss::internal::use_skip_twins = true;
+            return milliseconds;
           });
         }
       }

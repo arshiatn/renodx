@@ -903,12 +903,13 @@ inline ID3D11ComputeShader* BendShader(const DeviceObjects& objects, bool extend
   // (tw_screen_space_shadows --block-skip-gpu: 100% and 58%, box / dense pillars / sun in view, 8 and 32 torches): the
   // extended march with Find (Coloured Shadows, Softer) from 240, plain from 480, the extended one without Find (Light
   // Through Banners alone, the torch light mode's pass) from 960. Below it the twin without the skip: the skip's code
-  // costs +0.03 to +0.38 ms where it skips no block.
+  // costs +0.03 to +0.38 ms where it skips no block. Resolution below Full (its low march: fewer samples, a smaller
+  // texture) was not timed: the twin at every Length until it is (--block-skip-gpu's Resolution rows).
   const bool auto_thickness = extended && (variant & 1) != 0;
   if (use_skip_twins && !steps && !auto_thickness) {
     const bool find = extended && (variant & 2) != 0;
     const float skip_length = (find ? 240.f : (extended ? 960.f : 480.f));
-    if (runtime.settings.samples < skip_length) {
+    if (runtime.settings.samples < skip_length || runtime.settings.resolution < 1.f) {
       const auto& twins = (runtime.settings.precise ? objects.precise_noskip : objects.noskip);
       return twins[short_tier ? 1 : 0][extended ? (find ? 2 : 1) : 0].Get();
     }
