@@ -508,6 +508,7 @@ inline void TraceDraw(reshade::api::command_list* cmd_list, std::string_view kin
   if (state.options.instances_apart && draw.instances > 1) details += std::format(" | instanced {} x {}", draw.count, draw.instances);
   // ours (S8-0b): the output merger's UAVs (all D3D11.1 slots, as pass_dump.hpp reads them), at the line's end and only
   // when one is bound, so the lines without them keep their tokens for the trace's parsers.
+  // Deliberate deviation from d_s8_1205 8 (8 slots at FL 11_0): 64 at every level, as pass_dump.hpp:669; the debug layer may warn on 11_0.
   std::array<ID3D11UnorderedAccessView*, D3D11_1_UAV_SLOT_COUNT> output_uavs = {};
   context->OMGetRenderTargetsAndUnorderedAccessViews(0, nullptr, nullptr, 0, static_cast<UINT>(output_uavs.size()), output_uavs.data());
   std::string output_uav_text;
