@@ -135,8 +135,9 @@ struct Draw {
 
 // Install's.
 struct Options {
-  // The camera's g_screen_size and g_viewport_dimensions registers (Attila's camera_VS_PS).
+  // The camera's g_screen_size, g_vpos_texel_offset and g_viewport_dimensions registers (Attila's camera_VS_PS).
   uint32_t camera_screen_register = 27;
+  uint32_t camera_offset_register = 28;
   uint32_t camera_viewport_register = 29;
   std::vector<uint32_t> value_hashes;  // a draw of these shaders, once each in a trace, its constants too:
   uint32_t value_slots = 4;            // VS and PS b0 to b(value_slots - 1),
@@ -253,9 +254,12 @@ inline std::string DescribeCamera(ID3D11DeviceContext* context, ID3D11Buffer* bu
   if (desc.ByteWidth > 4096) return "";
   const UINT screen = state.options.camera_screen_register * 4;
   const UINT viewport = state.options.camera_viewport_register * 4;
-  const auto c = ReadBuffer<float>(context, buffer, 0, std::max(screen, viewport) + 4);
+  const UINT offset = state.options.camera_offset_register * 4;
+  const auto c = ReadBuffer<float>(context, buffer, 0, std::max({screen, viewport, offset}) + 4);
   if (c.empty()) return "";
-  return std::format(" | camera screen {}x{} viewport {}x{}", c[screen], c[screen + 1], c[viewport], c[viewport + 1]);
+  // ours (S8-0): the texel offset after the earlier fields, so their tokens keep their places for the trace's parsers.
+  return std::format(" | camera screen {}x{} viewport {}x{} offset {}", c[screen], c[screen + 1], c[viewport],
+                     c[viewport + 1], c[offset]);
 }
 
 template <typename GetViews>
@@ -380,6 +384,17 @@ inline std::string DescribeDrawState(reshade::api::command_list* cmd_list, ID3D1
     D3D11_SHADER_RESOURCE_VIEW_DESC view_desc = {};
     shader_views[slot]->GetDesc(&view_desc);
     views += std::format(" t{} v{}", slot, static_cast<int>(view_desc.Format));
+    // ours (S8-0): the mips a texture view reads (a SampleLevel fetch equals a Load only on one mip).
+    switch (view_desc.ViewDimension) {
+      case D3D11_SRV_DIMENSION_TEXTURE2D:
+        views += std::format(" mips {}", view_desc.Texture2D.MipLevels);
+        break;
+      case D3D11_SRV_DIMENSION_TEXTURE2DARRAY:
+        views += std::format(" mips {}", view_desc.Texture2DArray.MipLevels);
+        break;
+      default:
+        break;
+    }
     shader_views[slot]->Release();
   }
   if (!views.empty()) {
