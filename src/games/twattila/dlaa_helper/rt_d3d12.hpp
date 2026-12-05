@@ -295,6 +295,7 @@ class RtScene12 {
     if (device_) return true;
     folder_ = folder;
 #if defined(RENODX_RECORDER)
+    PlayStamp("initialize");
     journal_on_ = GetEnvironmentVariableW(L"RENODX_TW_RECORD", nullptr, 0) != 0;
 #endif
     DXGI_ADAPTER_DESC1 adapter_identity = {};
@@ -390,6 +391,9 @@ class RtScene12 {
       status_ = std::format("Ray tracing: no D3D12 device on the game's GPU (0x{:08X})", static_cast<uint32_t>(made));
       return false;
     }
+#if defined(RENODX_RECORDER)
+    PlayStamp("device");
+#endif
     D3D12_FEATURE_DATA_D3D12_OPTIONS5 options5 = {};
     if (FAILED(device_->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS5, &options5, sizeof(options5)))
         || options5.RaytracingTier < D3D12_RAYTRACING_TIER_1_1) {
@@ -712,6 +716,9 @@ class RtScene12 {
       }
     }
 #endif
+#if defined(RENODX_RECORDER)
+    PlayStamp("buffers");
+#endif
     free_triangles_.free = {{0, STATIC_TRIANGLES}};
     free_instances_.free = {{STATIC_RECORDS, MAX_INSTANCES - STATIC_RECORDS}};
     free_uvs_.free = {{0, STATIC_UVS}};
@@ -774,6 +781,31 @@ class RtScene12 {
     // The resource-use log's registers (UseTable, UseRootSlot; the table parameter's ranges pointer is not used).
     use_ranges_ = ranges;
     use_parameters_ = parameters;
+    // The player's pipelines of its last play made ahead (UsePipelineList), when the list is this exe's.
+    if (!pipeline_list_path_.empty()) {
+      const auto* image = reinterpret_cast<const uint8_t*>(GetModuleHandleW(nullptr));
+      const auto* headers = reinterpret_cast<const IMAGE_NT_HEADERS*>(image + reinterpret_cast<const IMAGE_DOS_HEADER*>(image)->e_lfanew);
+      pipeline_list_exe_ = std::format("{} {}", headers->FileHeader.TimeDateStamp, headers->OptionalHeader.SizeOfImage);
+      std::ifstream list(pipeline_list_path_);
+      std::string exe;
+      std::getline(list, exe);
+      const uint64_t image_bytes = headers->OptionalHeader.SizeOfImage;
+      uint64_t offset = 0;
+      uint64_t bytes = 0;
+      // A corrupt or truncated list stops where it leaves the image (no sum that can wrap).
+      while (exe == pipeline_list_exe_ && list >> offset >> bytes && offset <= image_bytes && bytes <= image_bytes - offset) {
+        pipeline_list_read_.emplace_back(offset, bytes);
+        const uint8_t* code = image + offset;
+        // find first: a duplicate's try_emplace would wait for its own compile (the temporary future's join).
+        if (pipelines_ahead_.contains(code)) continue;
+        pipelines_ahead_.try_emplace(code, bytes, std::async(std::launch::async, [this, code, bytes] {
+          const D3D12_COMPUTE_PIPELINE_STATE_DESC desc = {.pRootSignature = root_signature_.Get(), .CS = {.pShaderBytecode = code, .BytecodeLength = bytes}};
+          ComPtr<ID3D12PipelineState> made;  // none when it fails: MakePso then makes it itself
+          device_->CreateComputePipelineState(&desc, IID_PPV_ARGS(made.GetAddressOf()));
+          return made;
+        }));
+      }
+    }
 #endif
     // DXR 1.2: the ray queries that use the micromaps; else (or when they fail) DXR 1.1.
     dxr12_ = dxr12_ && MakePso(RT_TRACE_OMM, sizeof(RT_TRACE_OMM), &trace_pipeline_)
@@ -1158,6 +1190,9 @@ class RtScene12 {
       }
     }
 #endif
+#if defined(RENODX_RECORDER)
+    PlayStamp("pipelines");
+#endif
     std::string gpu_baker = "no micromaps";
 #if defined(RENODX_OMM_SDK)
     if (dxr12_ && bake_micromaps_) gpu_baker = MakePso(RT_OMM_UVS, sizeof(RT_OMM_UVS), &omm_gpu_.clamp) ? std::string() : "rt_omm_uvs";
@@ -1219,6 +1254,27 @@ class RtScene12 {
     sdk_ = sdk;
 #if defined(RENODX_REFERENCE)
     slow_report_ += reference_.note;
+#endif
+#if defined(RENODX_RECORDER)
+    // The list written again when this play's MakePso built other code (beside it first, under this process's id: two players
+    // may start at once, then over it); the pipelines made ahead that it did not take waited for and let go.
+    if (!pipeline_list_path_.empty() && pipeline_list_made_ != pipeline_list_read_) {
+      const std::filesystem::path written = pipeline_list_path_.wstring() + std::format(L".{}.new", GetCurrentProcessId());
+      std::ofstream list(written);
+      list << pipeline_list_exe_ << "\n";
+      for (const auto& [offset, bytes] : pipeline_list_made_) list << offset << " " << bytes << "\n";
+      list.close();
+      const bool replaced = list && MoveFileExW(written.c_str(), pipeline_list_path_.c_str(), MOVEFILE_REPLACE_EXISTING);
+      if (!replaced) {
+        std::error_code error;
+        std::filesystem::remove(written, error);
+      }
+      slow_report_ += std::format("{}[TW player] Pipeline list {}: {} pipelines ({} listed before).", (slow_report_.empty() ? "" : "\n"),
+                                  (replaced ? "written" : "NOT written"), pipeline_list_made_.size(), pipeline_list_read_.size());
+    }
+    pipelines_ahead_.clear();
+    pipeline_list_open_ = false;
+    PlayStamp("initialized");
 #endif
     return true;
   }
@@ -1970,21 +2026,14 @@ class RtScene12 {
     std::span<const uint8_t> vertices;
     std::span<const uint8_t> atlas;
   };
-  // `folder`/state.bin into this scene before its first request (a scene the harness's player opened at the recording's
-  // textures' size), `*first_frame` the recording's first frame. False: refused (`why`: another layout or bridge version,
-  // a truncated file, a device or texture size the recording does not fit); the scene stays as it was. `rebake`: the
-  // micromaps baked again (MicromapRebake; `why` says how many and whether their bytes are the recorded ones).
-  bool LoadRecordingState(const std::filesystem::path& folder, const MicromapRebake& rebake, uint32_t* first_frame, std::string* why) {
+  // A recording's state.bin (`data`, its bytes as LoadPlayback read them once) into this scene before its first request (a
+  // scene the harness's player opened at the recording's textures' size), `*first_frame` the recording's first frame.
+  // False: refused (`why`: another layout or bridge version, a truncated file, a device or texture size the recording does
+  // not fit); the scene stays as it was. `rebake`: the micromaps baked again (MicromapRebake; `why` says how many and
+  // whether their bytes are the recorded ones).
+  bool LoadRecordingState(std::span<const uint8_t> data, const MicromapRebake& rebake, uint32_t* first_frame, std::string* why) {
     if (!device_ || !visibility_ || meshes_.size() != 0) {
       *why = "no new ray tracing scene to load it into";
-      return false;
-    }
-    std::error_code error;
-    const std::filesystem::path path = folder / L"state.bin";
-    const uint64_t size = std::filesystem::file_size(path, error);
-    std::vector<uint8_t> data(error ? 0u : size);
-    if (std::ifstream file(path, std::ios::binary); error || !file.read(reinterpret_cast<char*>(data.data()), static_cast<std::streamsize>(data.size()))) {
-      *why = std::format("{} could not be read", path.string());
       return false;
     }
     recording::FileHeader header = {};
@@ -2179,6 +2228,8 @@ class RtScene12 {
       list = (done && more) ? RecorderList() : nullptr;
       return done && (!more || list != nullptr);
     };
+    std::vector<StageJob> resource_jobs;
+    std::vector<D3D12_RESOURCE_STATES> resource_states;
     for (const RecordedResource& resource : RecordedResources()) {
       const auto found = resources.find(resource.name);
       if (found == resources.end() || !*resource.member || list == nullptr) continue;
@@ -2188,10 +2239,26 @@ class RtScene12 {
         std::memcpy(&recorded, found->second.data(), sizeof(recorded));
         if (recorded.format != static_cast<uint32_t>((*resource.member)->GetDesc().Format)) continue;
       }
-      if (!UploadRecorded(list, resource.name, resource.member->Get(), resource.state, found->second, &uploads, why)) break;
-      batch_bytes += found->second.size();
+      resource_jobs.push_back({.name = resource.name, .target = resource.member->Get(), .bytes = found->second});
+      resource_states.push_back(resource.state);
+    }
+    // Each list's ~512 MB (as before) staged at once (StageAll), then copied in their order: the uploads held never past one
+    // list's (all of them at once held ~2 GB more at 4K).
+    for (size_t begin = 0; begin < resource_jobs.size() && list != nullptr;) {
+      size_t end = begin;
+      for (uint64_t list_bytes = batch_bytes; end < resource_jobs.size() && list_bytes <= (512ull << 20); ++end) {
+        list_bytes += resource_jobs[end].bytes.size();
+      }
+      if (!StageAll(std::span(resource_jobs).subspan(begin, end - begin), why)) break;
+      for (; begin < end; ++begin) {
+        StageJob& job = resource_jobs[begin];
+        CopyStaged(list, job.staged, job.target, resource_states[begin]);
+        uploads.push_back(std::move(job.staged.buffer));
+        batch_bytes += job.bytes.size();
+      }
       if (batch_bytes > (512ull << 20) && !flush()) break;
     }
+    PlayStamp("resources queued");
     // MicromapRebake's kinds baked again as a live bake bakes them (the recording's baker, BakeMicromapsOnGpu or
     // BakeMicromaps, at the given level) from their recorded inputs: a mesh's UVs and record (atlas slice, cut-off) in the
     // pools; a cluster set's first instance in the first request (its draw's first vertex, slice and flags, its corners'
@@ -2531,6 +2598,7 @@ class RtScene12 {
       batch_bytes += vertices_bytes + info.ScratchDataSizeInBytes;
       if (batch_bytes > (512ull << 20) && !flush()) break;
     }
+    PlayStamp("meshes queued");
     // A set's bytes: its record, its clusters' descs, then its micromaps' (MicromapBytes).
     for (const std::span<const uint8_t> chunk : set_chunks) {
       if (list == nullptr || !why->empty()) break;
@@ -2621,6 +2689,7 @@ class RtScene12 {
       if (template_builds != 0 && why->empty()) build_templates();
     }
 #endif
+    PlayStamp("sets queued");
     const bool loaded = why->empty() && list != nullptr && flush(false);
     if (!loaded) {
       if (why->empty()) *why = "the player's GPU work failed";
@@ -2684,17 +2753,20 @@ class RtScene12 {
   // says why.
   bool LoadPlayback(const std::filesystem::path& recording, std::array<int, 2> micromap_levels, const std::function<void(uint32_t)>& progress,
                     std::string* report) {
+    PlayStamp("load");
     player_ = true;
     playback_ = {};
     std::error_code error;
-    std::vector<std::tuple<uint32_t, uint32_t, std::filesystem::path>> requests;
-    for (const auto& entry : std::filesystem::directory_iterator(recording, error)) {
-      const std::string name = entry.path().filename().string();
-      uint32_t frame = 0;
-      uint32_t index = 0;
-      if (name.starts_with("request_") && sscanf_s(name.c_str(), "request_%u_%u_", &frame, &index) == 2) requests.emplace_back(frame, index, entry.path());
-    }
-    std::ranges::sort(requests);
+    const std::vector<std::tuple<uint32_t, uint32_t, std::filesystem::path>> requests = RecordingRequests(recording);
+    // A file ReadAhead read, else read here.
+    const auto read = [&](const std::filesystem::path& path, PlaybackFile* file) {
+      const auto ahead = std::ranges::find(read_ahead_, path, [](const std::unique_ptr<ReadAheadFile>& entry) { return entry->path; });
+      if (ahead == read_ahead_.end()) return ReadPlaybackFile(path, file, report);
+      const bool read_ahead = (*ahead)->read.get();
+      *file = std::move((*ahead)->file);
+      if (!read_ahead) *report = (*ahead)->report;
+      return read_ahead;
+    };
     if (requests.empty()) {
       *report = std::format("no requests in {}", recording.string());
       return false;
@@ -2706,7 +2778,8 @@ class RtScene12 {
     // The shared textures: the inputs as the first request has them (every input then), the outputs as the state has them.
     PlaybackFile first;
     PlaybackFile state;
-    if (!ReadPlaybackFile(std::get<2>(requests.front()), &first, report) || !ReadPlaybackFile(recording / L"state.bin", &state, report)) return false;
+    if (!read(std::get<2>(requests.front()), &first) || !read(recording / L"state.bin", &state)) return false;
+    PlayStamp("files read");
     if (first.block.size() < offsetof(dlaa_bridge::Shared, generation)) {
       *report = "the first request has no block";
       return false;
@@ -2736,6 +2809,7 @@ class RtScene12 {
         playback_.handles[handle - PLAYER_HANDLES.begin()] = reinterpret_cast<uint64_t>(shared_handle);
       }
     }
+    PlayStamp("textures");
     playback_.requests.resize(requests.size());
     playback_.requests.front() = {.path = std::get<2>(requests.front()), .header = first.header, .data = {first.block.begin(), first.block.end()},
                                   .block_bytes = first.block.size()};
@@ -2748,43 +2822,49 @@ class RtScene12 {
         if (name == "vertices") rebake.vertices = bytes;
         if (name == "atlas") rebake.atlas = bytes;
       }
-    } else {
-      // The textures made: the first request's bytes let go (the player's memory: WH3's 8 frames are ~10 GB).
-      first = {};
     }
+    // state.bin read once (LoadRecordingState read its 2.35 GB again at 4K before).
+    const bool loaded = opened_scene && LoadRecordingState(state.data, rebake, &playback_.first_frame, report);
     state = {};
-    const bool loaded = opened_scene && LoadRecordingState(recording, rebake, &playback_.first_frame, report);
-    first = {};
     for (const HANDLE handle : opened) CloseHandle(handle);
     if (!loaded) {
       if (!opened_scene) *report = "the player's textures could not be opened";
       return false;
     }
+    PlayStamp("state loaded");
     playback_.last_frame = std::get<0>(requests.back());
     // Each request's inputs staged once in video memory (an upload's copy there), copied on the GPU into the shared textures
     // before it: a played frame holds the helper's work and a copy (the inputs' uploads took ~200 ms a request at 4K, the
     // GPU idle: Nsight's frames were long and its trace's events ran out).
     for (size_t index = 0; index < requests.size(); ++index) {
+      // The first request's file read once (held through the state's load).
       PlaybackFile file;
       const std::filesystem::path& path = std::get<2>(requests[index]);
-      if (!ReadPlaybackFile(path, &file, report)) return false;
+      if (index == 0) {
+        file = std::move(first);
+      } else if (!read(path, &file)) {
+        return false;
+      }
       ID3D12GraphicsCommandList4* list = RecorderList();
       std::vector<ComPtr<ID3D12Resource>> uploads;
       PlaybackRequest& request = playback_.requests[index];
       request = {.path = path, .header = file.header};
+      std::vector<StageJob> input_jobs;
       for (const auto& [name, bytes] : file.resources) {
         const auto texture = playback_.textures.find(name);
         if (texture == playback_.textures.end() || list == nullptr) continue;
-        Staged staged;
-        if (!StageRecorded(name, texture->second.Get(), bytes, &staged, report)) return false;
-        ComPtr<ID3D12Resource> kept = Buffer(staged.buffer->GetDesc().Width, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_COMMON);
+        input_jobs.push_back({.name = name, .target = texture->second.Get(), .bytes = bytes});
+      }
+      if (!StageAll(input_jobs, report)) return false;
+      for (StageJob& job : input_jobs) {
+        ComPtr<ID3D12Resource> kept = Buffer(job.staged.buffer->GetDesc().Width, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_COMMON);
         if (!kept) {
-          *report = std::format("{}: its {} has no room in video memory", path.filename().string(), name);
+          *report = std::format("{}: its {} has no room in video memory", path.filename().string(), job.name);
           return false;
         }
-        list->CopyResource(kept.Get(), staged.buffer.Get());
-        uploads.push_back(std::exchange(staged.buffer, kept));
-        request.inputs.emplace_back(texture->second.Get(), std::move(staged));
+        list->CopyResource(kept.Get(), job.staged.buffer.Get());
+        uploads.push_back(std::exchange(job.staged.buffer, kept));
+        request.inputs.emplace_back(job.target, std::move(job.staged));
       }
       if (list == nullptr || !WaitFor(SubmitRecorderList(list))) {
         *report = std::format("{}: its inputs could not be uploaded", path.filename().string());
@@ -2796,7 +2876,32 @@ class RtScene12 {
       request.block_bytes = file.block.size();
       progress(static_cast<uint32_t>((index + 1) * 100 / requests.size()));
     }
+    read_ahead_.clear();
+    PlayStamp("inputs staged");
     return true;
+  }
+
+  // The player's recording read ahead (main.cpp, before Initialize: beside the device's and pipelines' start): its first
+  // request's file, state.bin, then its other requests' (LoadPlayback's order), each on a
+  // thread of its own while their sum stays within READ_AHEAD_BYTES and half the free RAM; LoadPlayback takes them and reads
+  // the rest itself. None for a recording LoadPlayback refuses (no complete.txt).
+  void ReadAhead(const std::filesystem::path& recording) {
+    std::error_code error;
+    if (!std::filesystem::exists(recording / L"complete.txt", error)) return;
+    const std::vector<std::tuple<uint32_t, uint32_t, std::filesystem::path>> requests = RecordingRequests(recording);
+    if (requests.empty()) return;
+    std::vector<std::filesystem::path> paths = {std::get<2>(requests.front()), recording / L"state.bin"};
+    for (size_t index = 1; index < requests.size(); ++index) paths.push_back(std::get<2>(requests[index]));
+    MEMORYSTATUSEX memory = {.dwLength = sizeof(memory)};
+    const uint64_t budget = GlobalMemoryStatusEx(&memory) ? std::min(READ_AHEAD_BYTES, memory.ullAvailPhys / 2) : 0;
+    uint64_t bytes = 0;
+    for (const std::filesystem::path& path : paths) {
+      bytes += std::filesystem::file_size(path, error);
+      if (error || bytes > budget) break;
+      ReadAheadFile& ahead = *read_ahead_.emplace_back(std::make_unique<ReadAheadFile>());
+      ahead.path = path;
+      ahead.read = std::async(std::launch::async, [file = &ahead] { return ReadPlaybackFile(file->path, &file->file, &file->report); });
+    }
   }
 
   // The loaded playback's request `index` (LoadPlayback): its inputs copied into the shared textures (`sun`: the sun
@@ -2858,6 +2963,27 @@ class RtScene12 {
   // its colour texture's size and the last request's active size (its block's rt_width x rt_height).
   [[nodiscard]] std::array<uint32_t, 2> PlaybackFrames() const { return {playback_.first_frame, playback_.last_frame}; }
   [[nodiscard]] size_t PlaybackRequests() const { return playback_.requests.size(); }
+  // RENODX_TW_PLAY_STAMPS (tests: d_trim_t_1205 4.2, the player's start-up split): `step`'s ms since the process started,
+  // kept for the player's log (TakePlayStamps).
+  void PlayStamp(const char* step) {
+    if (!play_stamps_on_) return;
+    FILETIME created = {};
+    FILETIME exited = {};
+    FILETIME kernel = {};
+    FILETIME user = {};
+    FILETIME now = {};
+    GetProcessTimes(GetCurrentProcess(), &created, &exited, &kernel, &user);
+    GetSystemTimePreciseAsFileTime(&now);
+    const auto ticks = [](FILETIME time) { return (uint64_t{time.dwHighDateTime} << 32) | time.dwLowDateTime; };
+    play_stamps_ += std::format("{}{} {:.1f}", (play_stamps_.empty() ? "" : ", "), step, static_cast<double>(ticks(now) - ticks(created)) / 1e4);
+  }
+  [[nodiscard]] std::string TakePlayStamps() { return std::exchange(play_stamps_, {}); }
+  // The player's pipelines made ahead on threads of their own (ours: ~70 made one by one took 1.3-1.9 s of each play's
+  // start-up with the driver's cache warm). `path` lists the code Initialize's MakePso built in this exe's last play
+  // (each one's offset in the exe's image and its size, after the exe's time stamp and image size): Initialize makes those
+  // as soon as its root signature is there, MakePso takes each one made from the same code, and the list is written again
+  // when it changed. The same code and root signature: the same pipelines and GPU work.
+  void UsePipelineList(const std::filesystem::path& path) { pipeline_list_path_ = path; }
   [[nodiscard]] const recording::FileHeader& PlaybackHeader(size_t index) const { return playback_.requests[index].header; }
   [[nodiscard]] std::array<uint32_t, 4> PlaybackSize() const {
     const auto color = playback_.textures.find("color");
@@ -2948,12 +3074,15 @@ class RtScene12 {
           *report += std::format(" (pass {})", loop + 1);
           return false;
         }
+        if (played == 0) PlayStamp("first request");
         ++played;
       }
     }
+    PlayStamp("last request");
     playback_.held_frames = 0;
     *report = std::format("{}; {} requests played ({} passes{}){}: {}", loaded_report, played, loops,
                           (hold != 0) ? std::format(", the last frame held {} times", hold) : std::string(), flags, FinishRecording());
+    PlayStamp("finished");
     // A disk stop fails the play (the player's exit 1; FinishRecording wrote no complete.txt).
     return !disk_stopped_;
   }
@@ -10472,6 +10601,23 @@ class RtScene12 {
   // RECORDER build keeps its DXIL.
   bool MakePso(const void* code, size_t bytes, ComPtr<ID3D12PipelineState>* state) {
     const D3D12_COMPUTE_PIPELINE_STATE_DESC desc = {.pRootSignature = root_signature_.Get(), .CS = {.pShaderBytecode = code, .BytecodeLength = bytes}};
+#if defined(RENODX_RECORDER)
+    // Initialize's builds in the player's list (UsePipelineList): each one's code noted, the one made ahead from the same
+    // code taken (once).
+    if (!pipeline_list_path_.empty() && pipeline_list_open_) {
+      const auto offset = static_cast<uint64_t>(reinterpret_cast<uintptr_t>(code) - reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr)));
+      pipeline_list_made_.emplace_back(offset, bytes);
+      if (const auto ahead = pipelines_ahead_.find(code); ahead != pipelines_ahead_.end() && ahead->second.first == bytes) {
+        std::future<ComPtr<ID3D12PipelineState>> made = std::move(ahead->second.second);
+        pipelines_ahead_.erase(ahead);
+        *state = made.get();
+        if (*state) {
+          KeepCode(state->Get(), code, bytes);
+          return true;
+        }
+      }
+    }
+#endif
     const bool made = SUCCEEDED(device_->CreateComputePipelineState(&desc, IID_PPV_ARGS(state->GetAddressOf())));
 #if defined(RENODX_RECORDER)
     if (made) {
@@ -10805,8 +10951,20 @@ class RtScene12 {
     std::error_code error;
     const uint64_t size = std::filesystem::file_size(path, error);
     file->data.resize(error ? 0u : size);
-    if (std::ifstream in(path, std::ios::binary); error || file->data.size() < sizeof(file->header)
-                                                   || !in.read(reinterpret_cast<char*>(file->data.data()), static_cast<std::streamsize>(file->data.size()))) {
+    // In parts of 256 MB or more, each on a thread of its own (one stream read ~1.2 GB/s).
+    constexpr uint64_t PART_BYTES = uint64_t{256} << 20;
+    const uint64_t parts = std::max<uint64_t>(file->data.size() / PART_BYTES, 1);
+    std::vector<std::future<bool>> reads;
+    for (uint64_t part = 0; part < parts; ++part) {
+      const uint64_t begin = part * file->data.size() / parts;
+      const uint64_t end = (part + 1) * file->data.size() / parts;
+      reads.push_back(std::async(std::launch::async, [&path, at = file->data.data() + begin, begin, end] {
+        std::ifstream in(path, std::ios::binary);
+        return in.seekg(static_cast<std::streamoff>(begin)) && in.read(reinterpret_cast<char*>(at), static_cast<std::streamsize>(end - begin));
+      }));
+    }
+    const bool read = std::ranges::count_if(reads, [](std::future<bool>& part) { return !part.get(); }) == 0;
+    if (error || file->data.size() < sizeof(file->header) || !read) {
       *report = std::format("{} could not be read", path.string());
       return false;
     }
@@ -10833,6 +10991,28 @@ class RtScene12 {
     }
     *report = std::format("{} is truncated", path.string());
     return false;
+  }
+  // A file ReadAhead reads for LoadPlayback: its path, its bytes (ReadPlaybackFile's), its report, whether it was read.
+  struct ReadAheadFile {
+    std::filesystem::path path;
+    PlaybackFile file;
+    std::string report;
+    std::future<bool> read;
+  };
+  // ReadAhead's cap (with half the free RAM): an Attila 4K recording's state.bin (2.35 GB) and its first requests.
+  static constexpr uint64_t READ_AHEAD_BYTES = uint64_t{4} << 30;
+  // A recording's request files by frame and kind (LoadPlayback's order).
+  static std::vector<std::tuple<uint32_t, uint32_t, std::filesystem::path>> RecordingRequests(const std::filesystem::path& recording) {
+    std::error_code error;
+    std::vector<std::tuple<uint32_t, uint32_t, std::filesystem::path>> requests;
+    for (const auto& entry : std::filesystem::directory_iterator(recording, error)) {
+      const std::string name = entry.path().filename().string();
+      uint32_t frame = 0;
+      uint32_t index = 0;
+      if (name.starts_with("request_") && sscanf_s(name.c_str(), "request_%u_%u_", &frame, &index) == 2) requests.emplace_back(frame, index, entry.path());
+    }
+    std::ranges::sort(requests);
+    return requests;
   }
   // A loaded request (LoadPlayback): its file, header, block's and cluster sets' bytes (the block's `block_bytes` first), its
   // inputs staged in video memory for their shared textures.
@@ -11029,6 +11209,33 @@ class RtScene12 {
     }
     staged->buffer->Unmap(0, nullptr);
     return true;
+  }
+
+  // A recorded resource to stage (StageAll): its name, the resource it is for, its recorded bytes; its staged upload.
+  struct StageJob {
+    std::string_view name;
+    ID3D12Resource* target = nullptr;
+    std::span<const uint8_t> bytes;
+    Staged staged;
+  };
+  // `jobs` staged at once, each on a thread of its own (StageRecorded only: it touches no shared state; the same bytes in the
+  // same uploads). False: `why` says the first that did not fit.
+  bool StageAll(std::span<StageJob> jobs, std::string* why) {
+    std::vector<std::string> reasons(jobs.size());
+    std::vector<std::future<bool>> staging;
+    for (size_t index = 0; index < jobs.size(); ++index) {
+      staging.push_back(std::async(std::launch::async, [this, job = &jobs[index], reason = &reasons[index]] {
+        return StageRecorded(job->name, job->target, job->bytes, &job->staged, reason);
+      }));
+    }
+    bool staged = true;
+    for (size_t index = 0; index < staging.size(); ++index) {
+      if (!staging[index].get() && staged) {
+        *why = reasons[index];
+        staged = false;
+      }
+    }
+    return staged;
   }
 
   // `staged` (StageRecorded's for `target`) copied on `list` into `target`, resting in `state`.
@@ -11804,6 +12011,16 @@ class RtScene12 {
   // set at Initialize: the static meshes' vertices, their micromap bakes and the cluster sets', by key.
   bool journal_on_ = false;
   bool player_ = false;            // a play-back's scene (PlayRecording)
+  bool play_stamps_on_ = GetEnvironmentVariableW(L"RENODX_TW_PLAY_STAMPS", nullptr, 0) != 0;
+  std::string play_stamps_;        // PlayStamp's since the last TakePlayStamps
+  // UsePipelineList's: its file, this exe's line, the code read from it and built this time (offset in the image, size),
+  // the pipelines made ahead by code (its size, the pipeline), whether Initialize's MakePso still uses them.
+  std::filesystem::path pipeline_list_path_;
+  std::string pipeline_list_exe_;
+  std::vector<std::pair<uint64_t, uint64_t>> pipeline_list_read_;
+  std::vector<std::pair<uint64_t, uint64_t>> pipeline_list_made_;
+  std::unordered_map<const void*, std::pair<uint64_t, std::future<ComPtr<ID3D12PipelineState>>>> pipelines_ahead_;
+  bool pipeline_list_open_ = true;
   uint64_t snapshot_waited_ = 0;   // own_value_ when a snapshot last waited for the bakes in flight (0: none)
 #if defined(RENODX_NRD)
   // A play-back's NRD denoisers as recorded (NrdSignals' order; EnsureNrd's denoiser takes its one): their textures' size,
@@ -11826,6 +12043,7 @@ class RtScene12 {
   uint32_t recorded_vertex_end_ = 0;    // the last trace's vertices (Record)
   RecordedScene recorded_scene_;
   Playback playback_;  // the player's loaded recording (LoadPlayback)
+  std::vector<std::unique_ptr<ReadAheadFile>> read_ahead_;  // ReadAhead's files until LoadPlayback takes them
   // The resident's (rt_serve.h): its timestamps (ServeTiming), the list they are in and its first, the burn (SetBurn), the
   // base build's pipelines of swapped stems (SwapStem), the moments (StartMoments).
   ServeTimingMode serve_timing_ = SERVE_TIMING_OFF;
