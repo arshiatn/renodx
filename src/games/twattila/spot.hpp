@@ -33,10 +33,11 @@
 
 // Save this spot (test sessions only, the Attila add-on's): with RENODX_TW_SPOT set when the game starts (and pass_dump
 // on), Shift+F9..F12, the game's own camera bookmark keys, save the view as the game saves its bookmark: a ReShade
-// screenshot "spot_<name>", the battle's tick count (the plugin's block v3), the next 2 pass_dump frames into <pass_dump::Root()>\<name>\ (ArmNow), a helper recording
-// (renodx_record_now next to the add-on: the recorder build's marker, only while the helper runs) and, once those ended,
-// the game's bookmark file copied into <name>\bookmark\ and <name>\spot.json. renodx_spot_now next to the exe (a restore
-// runner's, read every 60 presents) saves one without a key (slot r). <name> = <RENODX_TW_SPOT_TAG>_s<slot>_<HHMMSS>.
+// screenshot "spot_<name>", the battle's tick count (the plugin's block v3), the next 2 pass_dump frames into
+// <pass_dump::Root()>\<name>\ (ArmNow), a helper recording (renodx_record_now next to the add-on: the recorder build's
+// marker, only while the helper runs), the game's bookmark file copied into <name>\bookmark\ 2 s after the press and,
+// once the frames and the recording ended, <name>\spot.json. renodx_spot_now next to the exe (a restore runner's, read
+// every 60 presents) saves one without a key (slot r). <name> = <RENODX_TW_SPOT_TAG>_s<slot>_<HHMMSS>.
 // One spot at a time; a key slot once per session (the game overwrites its bookmark on every press, also a refused one:
 // the spot keeps its own copy). Unset: Install registers nothing and the row stays hidden.
 namespace twattila::spot {
@@ -44,6 +45,8 @@ namespace twattila::spot {
 namespace internal {
 
 constexpr uint64_t POLL_PRESENTS = 60;
+// The speed's shortest window: at 200 fps 60 presents are 0.3 s (3 ticks), where one tick off is 33 %.
+constexpr uint64_t SPEED_WINDOW_MS = 1000;
 // The game saves its bookmark on the same press, maybe a frame before this add-on sees it.
 constexpr auto BOOKMARK_SLACK = std::chrono::seconds(2);
 // The camera between the press and the end: still within the restore's tolerance.
@@ -69,7 +72,8 @@ inline std::optional<uint32_t> BlockTick(const uint8_t* block) {
   std::array<uint32_t, 2> header = {};  // version, bytes
   std::memcpy(header.data(), block, sizeof(header));
   if (header[0] < 3 || header[1] < BLOCK_V3_BYTES) return std::nullopt;
-  const uint32_t tick = reinterpret_cast<const std::atomic<uint32_t>*>(block + BATTLE_TICK_OFFSET)->load(std::memory_order_relaxed);
+  const uint32_t tick =
+      reinterpret_cast<const std::atomic<uint32_t>*>(block + BATTLE_TICK_OFFSET)->load(std::memory_order_relaxed);
   if (tick == 0) return std::nullopt;
   return tick;
 }
@@ -84,7 +88,8 @@ struct Saving {
   uint64_t pressed_present = 0;
   uint32_t width = 0;
   uint32_t height = 0;
-  std::array<uint32_t, 2> render_size = {};  // the 3D image's (DLSS below the display: its render size; the jitter's pixels)
+  // The 3D image's (DLSS below the display: its render size; the jitter's pixels).
+  std::array<uint32_t, 2> render_size = {};
   pass_dump::CameraSnapshot camera;
   std::optional<uint32_t> tick;  // the count at the press (paused: the count at the pause)
   double speed = 0.;             // ticks a second / 10 at the press (0: not known)
@@ -109,8 +114,8 @@ struct State {
   bool (*helper_running)() = nullptr;
   const uint8_t* (*plugin_block)() = nullptr;
   uint64_t presents = 0;
-  // The speed: ticks a second over the last poll window whose neighbours moved too (a window holding a pause or its end
-  // is partial; 0: not known). The last two windows: moved, and the later one's rate.
+  // The speed: ticks a second over the last window (polls SPEED_WINDOW_MS or more apart) whose neighbours moved too (a
+  // window holding a pause or its end is partial; 0: not known). The last two windows: moved, and the later one's rate.
   uint32_t speed_tick = 0;
   uint64_t speed_ms = 0;
   std::array<bool, 2> speed_moved = {};
@@ -139,7 +144,8 @@ inline void OnReshadePresent(reshade::api::effect_runtime* runtime) {
   // Each entry of `folder`, without exceptions (a ReShade callback).
   const auto each_entry = [](const std::filesystem::path& folder, const auto& visit) {
     std::error_code walk_error;
-    for (std::filesystem::directory_iterator entry(folder, walk_error), end; !walk_error && entry != end; entry.increment(walk_error)) {
+    for (std::filesystem::directory_iterator entry(folder, walk_error), end; !walk_error && entry != end;
+         entry.increment(walk_error)) {
       visit(*entry);
     }
   };
@@ -152,7 +158,8 @@ inline void OnReshadePresent(reshade::api::effect_runtime* runtime) {
       return;
     }
     if (key_slot >= 0 && !state.slots[key_slot].empty()) {
-      show(std::format("Slot F{} is used by {}: use another of Shift+F9 to F12.", 9 + key_slot, state.slots[key_slot]));
+      show(std::format("Slot F{} is used by {}: use another of Shift+F9 to F12.", 9 + key_slot,
+                       state.slots[key_slot]));
       return;
     }
     pass_dump::CameraSnapshot camera;
@@ -163,12 +170,14 @@ inline void OnReshadePresent(reshade::api::effect_runtime* runtime) {
     std::error_code space_error;
     const auto space = std::filesystem::space(state.root, space_error);
     if (space_error || space.available < pass_dump::FREE_DISK_BYTES + SPOT_BYTES) {
-      show(std::format("Not saved: {} GB free (needs {}).", (space_error ? uintmax_t{0} : (space.available >> 30)), (pass_dump::FREE_DISK_BYTES + SPOT_BYTES) >> 30));
+      show(std::format("Not saved: {} GB free (needs {}).", (space_error ? uintmax_t{0} : (space.available >> 30)),
+                       (pass_dump::FREE_DISK_BYTES + SPOT_BYTES) >> 30));
       return;
     }
     SYSTEMTIME now = {};
     GetLocalTime(&now);
-    const std::string name = std::format("{}_s{}_{:02}{:02}{:02}", state.tag, slot, now.wHour, now.wMinute, now.wSecond);
+    const std::string name =
+        std::format("{}_s{}_{:02}{:02}{:02}", state.tag, slot, now.wHour, now.wMinute, now.wSecond);
     // Another day's spot of that name: its frames would count.
     if (std::error_code exists_error; std::filesystem::exists(state.root / name, exists_error)) {
       show(std::format("Not saved: {} is there already.", name));
@@ -192,7 +201,8 @@ inline void OnReshadePresent(reshade::api::effect_runtime* runtime) {
     state.spot = {
         .name = name,
         .slot = slot,
-        .local_time = std::format("{}-{:02}-{:02} {:02}:{:02}:{:02}", now.wYear, now.wMonth, now.wDay, now.wHour, now.wMinute, now.wSecond),
+        .local_time = std::format("{}-{:02}-{:02} {:02}:{:02}:{:02}", now.wYear, now.wMonth, now.wDay, now.wHour,
+                                  now.wMinute, now.wSecond),
         .pressed_ms = GetTickCount64(),
         .pressed_file_time = std::filesystem::file_time_type::clock::now(),
         .pressed_present = state.presents,
@@ -216,13 +226,17 @@ inline void OnReshadePresent(reshade::api::effect_runtime* runtime) {
     }
   }
   if (state.presents % POLL_PRESENTS != 0) return;
-  if (const auto tick = BlockTick(state.plugin_block()); tick) {
-    const uint64_t now_ms = GetTickCount64();
+  const uint64_t now_ms = GetTickCount64();
+  // A poll before SPEED_WINDOW_MS keeps the window open.
+  if (const auto tick = BlockTick(state.plugin_block()); tick && now_ms - state.speed_ms >= SPEED_WINDOW_MS) {
     // A count that went back (a new battle) is no window.
-    const bool moved = state.speed_tick != 0 && *tick > state.speed_tick && now_ms > state.speed_ms;
-    if (state.speed_moved[0] && state.speed_moved[1] && moved) state.ticks_per_second = state.speed_rate;
+    const bool moved = state.speed_tick != 0 && *tick > state.speed_tick;
+    if (state.speed_moved[0] && state.speed_moved[1] && moved) {
+      state.ticks_per_second = state.speed_rate;
+    }
     state.speed_moved = {state.speed_moved[1], moved};
-    state.speed_rate = (moved ? (*tick - state.speed_tick) * 1000. / static_cast<double>(now_ms - state.speed_ms) : 0.);
+    state.speed_rate =
+        (moved ? (*tick - state.speed_tick) * 1000. / static_cast<double>(now_ms - state.speed_ms) : 0.);
     state.speed_tick = *tick;
     state.speed_ms = now_ms;
   }
@@ -236,7 +250,7 @@ inline void OnReshadePresent(reshade::api::effect_runtime* runtime) {
   // present: only the wait ends it.
   auto& spot = state.spot;
   const std::filesystem::path folder = state.root / spot.name;
-  const bool late = GetTickCount64() - spot.pressed_ms >= state.wait_ms;
+  const bool late = now_ms - spot.pressed_ms >= state.wait_ms;
   if (spot.pass_dump.empty()) {
     int done = 0;
     each_entry(folder, [&](const std::filesystem::directory_entry& entry) {
@@ -247,14 +261,16 @@ inline void OnReshadePresent(reshade::api::effect_runtime* runtime) {
     if (done >= 2) {
       spot.pass_dump = "ok";
     } else if (late) {
-      spot.pass_dump = std::format("{} of 2 frames written in {} s (ReShade.log's pass_dump lines say why)", done, state.wait_ms / 1000);
+      spot.pass_dump = std::format("{} of 2 frames written in {} s (ReShade.log's pass_dump lines say why)", done,
+                                   state.wait_ms / 1000);
     }
   }
   if (spot.helper.empty()) {
     // The newest recording completed after the press.
     std::filesystem::file_time_type newest = spot.pressed_file_time;
     each_entry(state.record_root, [&](const std::filesystem::directory_entry& entry) {
-      if (const auto written = std::filesystem::last_write_time(entry.path() / "complete.txt", error); !error && written >= newest) {
+      if (const auto written = std::filesystem::last_write_time(entry.path() / "complete.txt", error);
+          !error && written >= newest) {
         newest = written;
         spot.helper = "ok";
         spot.helper_recording = Utf8(entry.path().filename());
@@ -263,13 +279,15 @@ inline void OnReshadePresent(reshade::api::effect_runtime* runtime) {
     if (spot.helper.empty() && late) {
       // A marker the helper never took would record during the next load.
       const bool removed = std::filesystem::remove(state.addon_path.parent_path() / RECORD_MARKER, error);
-      spot.helper = std::format("no recording in {} s{}", state.wait_ms / 1000, (removed ? " (renodx_record_now deleted)" : ""));
+      spot.helper =
+          std::format("no recording in {} s{}", state.wait_ms / 1000, (removed ? " (renodx_record_now deleted)" : ""));
     }
   }
   // The game's bookmark file written at the press (the newest), copied at the first poll BOOKMARK_SLACK after it (or at
   // the end): any later press, a refused one too, overwrites the game's file.
   const bool ending = !spot.pass_dump.empty() && !spot.helper.empty();
-  if (spot.bookmark.empty() && (ending || std::filesystem::file_time_type::clock::now() >= spot.pressed_file_time + BOOKMARK_SLACK)) {
+  if (spot.bookmark.empty()
+      && (ending || std::filesystem::file_time_type::clock::now() >= spot.pressed_file_time + BOOKMARK_SLACK)) {
     if (spot.slot == "r") {
       spot.bookmark = NO_KEY;
     } else if (state.bookmarks.empty()) {
@@ -294,7 +312,6 @@ inline void OnReshadePresent(reshade::api::effect_runtime* runtime) {
     }
   }
   if (!ending) return;
-  const std::string& bookmark = spot.bookmark;
   pass_dump::CameraSnapshot end_camera;
   pass_dump::LastCamera(&end_camera);
   const float yaw_change = std::abs(end_camera.yaw - spot.camera.yaw);
@@ -311,10 +328,12 @@ inline void OnReshadePresent(reshade::api::effect_runtime* runtime) {
     for (const float constant : camera.constants) {
       words += std::format("{}\"{:08x}\"", (words.empty() ? "" : ","), std::bit_cast<uint32_t>(constant));
     }
-    return std::format(R"({{"present":{},"yaw":{},"pitch":{},"position":[{},{},{}],"words":[{}]}})", camera.present, camera.yaw, camera.pitch,
-                       camera.position[0], camera.position[1], camera.position[2], words);
+    return std::format(R"({{"present":{},"yaw":{},"pitch":{},"position":[{},{},{}],"words":[{}]}})", camera.present,
+                       camera.yaw, camera.pitch, camera.position[0], camera.position[1], camera.position[2], words);
   };
-  const auto quoted_or_null = [](const std::string& text) { return (text.empty() ? std::string("null") : Quoted(text)); };
+  const auto quoted_or_null = [](const std::string& text) {
+    return (text.empty() ? std::string("null") : Quoted(text));
+  };
   std::string render_scale = "null";
   if (renodx::utils::settings::settings != nullptr) {
     for (const auto* setting : *renodx::utils::settings::settings) {
@@ -332,25 +351,33 @@ inline void OnReshadePresent(reshade::api::effect_runtime* runtime) {
   const std::string json = std::format(
       "{{\"version\":1,\"name\":{},\"slot\":{},\"tag\":{},\"local_time\":{},\"pressed_present\":{},\n"
       "\"addon\":{{\"file_version\":{},\"written_utc\":\"{}-{:02}-{:02} {:02}:{:02}:{:02}\",\"bytes\":{}}},\n"
-      "\"resolution\":[{},{}],\"render_size\":[{},{}],\"render_scale\":{},\n\"settings\":{{{}}},\n\"camera\":{{\"press\":{},\n\"end\":{}}},\n\"tick\":{},\"speed\":{},\n"
+      "\"resolution\":[{},{}],\"render_size\":[{},{}],\"render_scale\":{},\n\"settings\":{{{}}},\n"
+      "\"camera\":{{\"press\":{},\n\"end\":{}}},\n\"tick\":{},\"speed\":{},\n"
       "\"session\":{{\"nrd_fixed_ms\":{},\"pass_dump_events\":true}},\n"
-      "\"halves\":{{\"pass_dump\":{},\"helper\":{},\"bookmark\":{},\"camera\":{}}},\"helper_recording\":{},\"bookmark_file\":{}}}\n",
+      "\"halves\":{{\"pass_dump\":{},\"helper\":{},\"bookmark\":{},\"camera\":{}}},"
+      "\"helper_recording\":{},\"bookmark_file\":{}}}\n",
       Quoted(spot.name), Quoted(spot.slot), Quoted(state.tag), Quoted(spot.local_time), spot.pressed_present,
-      (version ? std::format("\"{}.{}.{}.{}\"", (*version)[0], (*version)[1], (*version)[2], (*version)[3]) : std::string("null")),
-      addon_written.wYear, addon_written.wMonth, addon_written.wDay, addon_written.wHour, addon_written.wMinute, addon_written.wSecond,
-      (uint64_t{addon_file.nFileSizeHigh} << 32) | addon_file.nFileSizeLow, spot.width, spot.height, spot.render_size[0], spot.render_size[1], render_scale,
-      pass_dump::SettingsJson(), camera_json(spot.camera), camera_json(end_camera), (spot.tick ? std::format("{}", *spot.tick) : std::string("null")),
+      (version ? std::format("\"{}.{}.{}.{}\"", (*version)[0], (*version)[1], (*version)[2], (*version)[3])
+               : std::string("null")),
+      addon_written.wYear, addon_written.wMonth, addon_written.wDay, addon_written.wHour, addon_written.wMinute,
+      addon_written.wSecond, (uint64_t{addon_file.nFileSizeHigh} << 32) | addon_file.nFileSizeLow,
+      spot.width, spot.height, spot.render_size[0], spot.render_size[1], render_scale,
+      pass_dump::SettingsJson(), camera_json(spot.camera), camera_json(end_camera),
+      (spot.tick ? std::format("{}", *spot.tick) : std::string("null")),
       (spot.speed > 0. ? std::format("{:.2f}", spot.speed) : std::string("null")),
-      (state.record_root.empty() ? "null" : "16.66"), Quoted(spot.pass_dump), Quoted(spot.helper), Quoted(bookmark), Quoted(camera_half),
-      quoted_or_null(spot.helper_recording), quoted_or_null(Utf8(spot.bookmark_path.filename())));
+      (state.record_root.empty() ? "null" : "16.66"), Quoted(spot.pass_dump), Quoted(spot.helper),
+      Quoted(spot.bookmark), Quoted(camera_half), quoted_or_null(spot.helper_recording),
+      quoted_or_null(Utf8(spot.bookmark_path.filename())));
   error.clear();
   std::filesystem::create_directories(folder, error);
-  const bool written = static_cast<bool>(std::ofstream(folder / "spot.json.tmp", std::ios::binary | std::ios::trunc) << json);
+  const bool written =
+      static_cast<bool>(std::ofstream(folder / "spot.json.tmp", std::ios::binary | std::ios::trunc) << json);
   std::filesystem::rename(folder / "spot.json.tmp", folder / "spot.json", error);
   state.saving = false;
 
   std::string missing;
-  for (const auto& [half, answer] : {std::pair<const char*, std::string>{"helper recording", spot.helper}, std::pair<const char*, std::string>{"bookmark", bookmark},
+  for (const auto& [half, answer] : {std::pair<const char*, std::string>{"helper recording", spot.helper},
+                                     std::pair<const char*, std::string>{"bookmark", spot.bookmark},
                                      std::pair<const char*, std::string>{"still camera", camera_half}}) {
     if (answer != "ok" && answer != NO_KEY) {
       missing += std::format("{}{}: {}", (missing.empty() ? "" : "; "), half, answer);
@@ -391,11 +418,13 @@ inline void Install(bool (*helper_running)(), const uint8_t* (*plugin_block)()) 
   if (GetEnvironmentVariableW(L"RENODX_TW_SPOT", nullptr, 0) <= 1) return;
   state.root = pass_dump::Root();
   if (state.root.empty()) {
-    renodx::utils::log::w("[Total War] spot: RENODX_TW_SPOT is set, but pass_dump is off (RENODX_TW_PASS_DUMP must be set when the game starts): no spots.");
+    renodx::utils::log::w(
+        "[Total War] spot: RENODX_TW_SPOT is set, but pass_dump is off (RENODX_TW_PASS_DUMP must be set when the game "
+        "starts): no spots.");
     return;
   }
-  if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, reinterpret_cast<LPCWSTR>(&state),
-                          &state.addon)) {
+  if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                          reinterpret_cast<LPCWSTR>(&state), &state.addon)) {
     renodx::utils::log::w("[Total War] spot: the add-on's own module not found: no spots.");
     return;
   }
@@ -429,9 +458,10 @@ inline void Install(bool (*helper_running)(), const uint8_t* (*plugin_block)()) 
   std::filesystem::remove(state.exe_folder / internal::SPOT_MARKER, ignored);
   state.on = true;
   reshade::register_event<reshade::addon_event::reshade_present>(internal::OnReshadePresent);
-  renodx::utils::log::i(std::format("[Total War] spot: on (tag {}): spots into {}, recordings {}, bookmarks {}", state.tag, internal::Utf8(state.root),
-                                    (state.record_root.empty() ? std::string("off") : internal::Utf8(state.record_root)),
-                                    (state.bookmarks.empty() ? std::string("not checked") : internal::Utf8(state.bookmarks))));
+  renodx::utils::log::i(std::format(
+      "[Total War] spot: on (tag {}): spots into {}, recordings {}, bookmarks {}", state.tag, internal::Utf8(state.root),
+      (state.record_root.empty() ? std::string("off") : internal::Utf8(state.record_root)),
+      (state.bookmarks.empty() ? std::string("not checked") : internal::Utf8(state.bookmarks))));
 }
 
 inline void Uninstall() {

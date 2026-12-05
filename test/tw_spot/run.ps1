@@ -1,5 +1,5 @@
 # twattila/spot.hpp's test (tests.cpp): one process, every case. -Mutants: each of the design's A mutants (d_spot_capture_1204.md
-# section 4, KSPOI's S7 / M2 and the tick guard) put into spot.hpp in turn, the test built and run again: each must fail; spot.hpp is put back after each (its
+# section 4, KSPOI's S7 / M2, the tick guard, KSPOI2 / KSPOI3's speed, render size and bookmark) put into spot.hpp in turn, the test built and run again: each must fail; spot.hpp is put back after each (its
 # sha256 checked) and at the end, also on a failure.
 param([ValidateSet('x86', 'amd64')][string]$Architecture = 'amd64', [switch]$Mutants)
 $ErrorActionPreference = 'Stop'
@@ -48,10 +48,14 @@ $list = @(
   @('the still camera without the pitch', ' && std::abs(end_camera.pitch - spot.camera.pitch) <= STILL_DEGREES;', ';'),
   @('the still camera without the yaw wrap', 'std::min(yaw_change, 360.f - yaw_change) <= STILL_DEGREES', 'yaw_change <= STILL_DEGREES'),
   @('the still limit exclusive', 'std::abs(end_camera.position[0] - spot.camera.position[0]) <= STILL_METRES', 'std::abs(end_camera.position[0] - spot.camera.position[0]) < STILL_METRES'),
-  @('the bookmark not copied at the end', 'folder / "bookmark" / spot.bookmark_path.filename()', 'folder / "bookmark" / "other"'),
+  @('the bookmark copied under another name', 'folder / "bookmark" / spot.bookmark_path.filename()', 'folder / "bookmark" / "other"'),
   @('the tick from a short v3 block', 'header[0] < 3 || header[1] < BLOCK_V3_BYTES', 'header[0] < 3'),
-  @('the speed of the last moving window', 'if (state.speed_moved[0] && state.speed_moved[1] && moved) state.ticks_per_second = state.speed_rate;', 'if (moved) state.ticks_per_second = (*tick - state.speed_tick) * 1000. / static_cast<double>(now_ms - state.speed_ms);'),
-  @('the render size as the percent', '.render_size = {(render_width == 0 ? width : render_width), (render_height == 0 ? height : render_height)},', '.render_size = {width, height},')
+  @('the speed of the last moving window', 'if (state.speed_moved[0] && state.speed_moved[1] && moved) {', 'if (moved) { state.speed_rate = (*tick - state.speed_tick) * 1000. / static_cast<double>(now_ms - state.speed_ms);'),
+  @('the speed without the window before', 'state.speed_moved[0] && state.speed_moved[1] && moved', 'state.speed_moved[1] && moved'),
+  @('the speed over every poll (no 1 s window)', 'tick && now_ms - state.speed_ms >= SPEED_WINDOW_MS', 'tick'),
+  @('the render size not from frame_history', '.render_size = {(render_width == 0 ? width : render_width), (render_height == 0 ? height : render_height)},', '.render_size = {width, height},'),
+  @('the render size without the 0 fallback', '(render_width == 0 ? width : render_width)', 'render_width'),
+  @('the bookmark copied only at the end', '(ending || std::filesystem::file_time_type::clock::now() >= spot.pressed_file_time + BOOKMARK_SLACK)', '(ending)')
 )
 $killed = 0
 try {

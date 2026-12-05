@@ -7,7 +7,8 @@
 //   it, the camera still; spot.json parses with its settings, camera words and halves; the row's words for each case:
 //   saved, saved without a half (an unfinished recording, an old bookmark, a moved camera, no helper), not saved (one
 //   of two frames: the slot free again), busy, a used slot; renodx_spot_now's spot (slot r, no bookmark asked);
-// - the bookmark file copied into the spot at its end: the game's overwrite on a refused press leaves the copy;
+// - the bookmark file copied into the spot 2 s after the press: the game's overwrite on a refused press leaves the copy;
+// - spot.json's speed: windows of 1 s or more, the last one whose neighbours both moved;
 // - the still-camera limits (at the limits still, past them moved, the yaw across 180 still);
 // - A2's decode: a camera buffer through pass_dump's Camera and Present (D3D11): LastCamera holds its bits and decode.
 // Each of the design's A mutants fails here (run.ps1 -Mutants).
@@ -24,6 +25,7 @@
 #include <set>
 #include <stdexcept>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include <nlohmann/json.hpp>
@@ -439,13 +441,17 @@ int main() {
   CHECK(!spot::internal::BlockTick(block.data()));
   SetBlock(3, 224, 7);
   CHECK(spot::internal::BlockTick(block.data()) == 7u);
-  // spot.json's tick (the count at the press) and speed: 1 s windows of +10, +10, +4 (paused in it), +0: 1.0 (the
-  // window whose neighbours moved too), not the paused window's 0.4.
+  // spot.json's tick (the count at the press) and speed (speed 1: 11 ticks in 1.1 s): windows of +11, +11, +11, +4
+  // (paused in it), +0, +4, +4, +0: 1.0 (the last window whose neighbours both moved), not the paused windows' 0.36.
+  // A poll 0.3 s into the third window (+6: high fps, 60 presents in 0.3 s) keeps it open: closed there, its two
+  // halves read 2.0 and 0.625.
   SetBlock(3, 224, 100);
   Sleep(1100);
   poll();
-  for (const uint32_t tick : {110u, 120u, 124u, 124u}) {
-    Sleep(1000);
+  for (const auto [sleep_ms, tick] : std::to_array<std::pair<DWORD, uint32_t>>({{1100, 111}, {1100, 122}, {300, 128},
+                                                                                 {800, 133}, {1100, 137}, {1100, 137},
+                                                                                 {1100, 141}, {1100, 145}, {1100, 145}})) {
+    Sleep(sleep_ms);
     SetBlock(3, 224, tick);
     poll();
   }
@@ -457,7 +463,7 @@ int main() {
     poll();
     std::ifstream file(root / name / "spot.json", std::ios::binary);
     auto json = nlohmann::json::parse(std::string((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>()));
-    CHECK(json["tick"] == 124);
+    CHECK(json["tick"] == 145);
     CHECK(json["speed"].is_number() && json["speed"] > 0.9 && json["speed"] < 1.1);
   }
   SetBlock(2, 216, 0);
