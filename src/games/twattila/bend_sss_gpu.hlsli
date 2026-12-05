@@ -715,6 +715,25 @@ struct DispatchParameters
 #endif
 		return max(depth_delta, abs(light_data));
 	}
+
+	#if defined(BEND_SSS_LIGHT_FORM) && defined(BEND_SSS_LIGHT_FIRST_HIT)
+		// R-817 L3 (src: McGuire & Mara 2014 JCGT "Efficient GPU Screen-Space Ray Tracing", first-hit termination, BSD-2, idea
+		// only; ours: the threshold for Bend's min / 4-lane average / contrast): the light mode clears the bit where the
+		// shadow term min(hard, average of the 4 lanes) after the contrast is below 0.5; every sample only lowers hard and
+		// the lanes, and each step is monotone, so a term already below it stays below. The margin covers a driver
+		// rounding this test and the final result apart (R-617: fused or not); lanes between march on.
+		#if BEND_SSS_LIGHT_MUTANT == 6
+			#define LIGHT_FIRST_HIT_TERM 0.5	// Test only (M6, information): no margin.
+		#else
+			#define LIGHT_FIRST_HIT_TERM 0.4999
+		#endif
+		bool LightFirstHit(DispatchParameters inParameters, float hard_shadow, float4 shadow_value)
+		{
+			const float4 lanes = saturate(shadow_value * inParameters.ShadowContrast + (1 - inParameters.ShadowContrast));
+			const float hard = saturate(hard_shadow * inParameters.ShadowContrast + (1 - inParameters.ShadowContrast));
+			return min(hard, dot(lanes, 0.25)) < LIGHT_FIRST_HIT_TERM;
+		}
+	#endif
 #endif
 
 #ifndef BEND_SSS_EXTENDED
@@ -1424,6 +1443,10 @@ struct DispatchParameters
 				const float4 depth_delta = ExtendedDeltas(inParameters, state, i, sample_index, start_depth, depth_scale, z_sign);
 				hard_shadow = min(hard_shadow, min(min(depth_delta.x, depth_delta.y), min(depth_delta.z, depth_delta.w)));
 			}
+	#ifdef BEND_SSS_LIGHT_FORM
+			// R-817 L3 (the fh_ test twin, BEND_SSS_LIGHT_FIRST_HIT): set where the lane's bit is decided and the loops left.
+			bool light_decided = false;
+	#endif
 #ifdef BEND_SSS_BLOCK_SKIP
 			// RenoDX block skip: as BendLoops' main loop.
 			uint next_quad = 0;
@@ -1440,6 +1463,14 @@ struct DispatchParameters
 					shadow_value = min(shadow_value, ExtendedDeltas(inParameters, state, i, sample_index, start_depth, depth_scale, z_sign));
 				}
 				next_quad = quad_end;
+	#if defined(BEND_SSS_LIGHT_FORM) && defined(BEND_SSS_LIGHT_FIRST_HIT)
+				// R-817 L3: after each block marched.
+				[branch] if (LightFirstHit(inParameters, hard_shadow, shadow_value))
+				{
+					light_decided = true;
+					break;
+				}
+	#endif
 			}
 #else
 			// Bend's loop: Auto Thickness's runs need every sample (and BEND_SSS_NO_SKIP's builds are the old code).
@@ -1450,11 +1481,19 @@ struct DispatchParameters
 	#endif
 			{
 				shadow_value = min(shadow_value, ExtendedDeltas(inParameters, state, i, sample_index, start_depth, depth_scale, z_sign));
+	#if defined(BEND_SSS_LIGHT_FORM) && defined(BEND_SSS_LIGHT_FIRST_HIT)
+				// R-817 L3: every 8 quads.
+				[branch] if ((((i - inParameters.HardShadowSamples) >> 2) & 7) == 7 && LightFirstHit(inParameters, hard_shadow, shadow_value))
+				{
+					light_decided = true;
+					break;
+				}
+	#endif
 			}
 #endif
 	#ifdef BEND_SSS_LIGHT_FORM
-			// The fade weights keep their places.
-			[loop] for (int fade = 0; fade < min(inParameters.FadeOutSamples, live_samples - (inSampleCount - inParameters.FadeOutSamples)); fade += 4)
+			// The fade weights keep their places; none once L3 decided the lane.
+			[loop] for (int fade = 0; fade < (light_decided ? 0 : min(inParameters.FadeOutSamples, live_samples - (inSampleCount - inParameters.FadeOutSamples))); fade += 4)
 	#else
 			[loop] for (int fade = 0; fade < inParameters.FadeOutSamples; fade += 4)
 	#endif
