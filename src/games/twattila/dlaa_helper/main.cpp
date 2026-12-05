@@ -310,6 +310,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     ComPtr<IDXGIAdapter1> play_adapter;
     auto player = std::make_unique<twattila::dlaa_helper::RtScene12>();
     player->ReadAhead(recording);
+    player->UsePipelineLibrary(folder + L"\\renodx-tw-player.psolib");
     std::string report;
     const bool played = SUCCEEDED(CreateDXGIFactory1(IID_PPV_ARGS(play_factory.GetAddressOf())))
                         && SUCCEEDED(play_factory->EnumAdapters1(0, play_adapter.GetAddressOf())) && player->Initialize(play_adapter.Get(), folder, dred)

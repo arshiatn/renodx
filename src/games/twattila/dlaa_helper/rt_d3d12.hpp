@@ -780,6 +780,23 @@ class RtScene12 {
     // The resource-use log's registers (UseTable, UseRootSlot; the table parameter's ranges pointer is not used).
     use_ranges_ = ranges;
     use_parameters_ = parameters;
+    // The player's pipeline library (UsePipelineLibrary): its stored bytes (alive as long as the library, LibraryBlob), else
+    // a new one (none yet, another driver or GPU).
+    if (ComPtr<ID3D12Device1> device1; !pipeline_library_path_.empty() && SUCCEEDED(device_.As(&device1))) {
+      ComPtr<LibraryBlob> blob;
+      blob.Attach(new LibraryBlob());
+      std::error_code error;
+      const uintmax_t size = std::filesystem::file_size(pipeline_library_path_, error);
+      blob->bytes.resize(error ? 0u : size);
+      std::ifstream stored(pipeline_library_path_, std::ios::binary);
+      const bool loaded_library = !blob->bytes.empty() && stored.read(reinterpret_cast<char*>(blob->bytes.data()), static_cast<std::streamsize>(size))
+                                  && SUCCEEDED(device1->CreatePipelineLibrary(blob->bytes.data(), blob->bytes.size(),
+                                                                              IID_PPV_ARGS(pipeline_library_.ReleaseAndGetAddressOf())))
+                                  && SUCCEEDED(pipeline_library_->SetPrivateDataInterface(LIBRARY_BLOB, blob.Get()));
+      if (!loaded_library && FAILED(device1->CreatePipelineLibrary(nullptr, 0, IID_PPV_ARGS(pipeline_library_.ReleaseAndGetAddressOf())))) {
+        pipeline_library_.Reset();
+      }
+    }
 #endif
     // DXR 1.2: the ray queries that use the micromaps; else (or when they fail) DXR 1.1.
     dxr12_ = dxr12_ && MakePso(RT_TRACE_OMM, sizeof(RT_TRACE_OMM), &trace_pipeline_)
@@ -1230,6 +1247,17 @@ class RtScene12 {
     slow_report_ += reference_.note;
 #endif
 #if defined(RENODX_RECORDER)
+    // The pipeline library written back when it grew (beside it first, then over it), and closed: MakePso's later builds
+    // (first use) as before.
+    if (pipeline_library_ && pipeline_library_grew_) {
+      std::vector<uint8_t> serialized(pipeline_library_->GetSerializedSize());
+      const std::filesystem::path written = pipeline_library_path_.wstring() + L".new";
+      if (SUCCEEDED(pipeline_library_->Serialize(serialized.data(), serialized.size()))
+          && std::ofstream(written, std::ios::binary).write(reinterpret_cast<const char*>(serialized.data()), static_cast<std::streamsize>(serialized.size()))) {
+        MoveFileExW(written.c_str(), pipeline_library_path_.c_str(), MOVEFILE_REPLACE_EXISTING);
+      }
+    }
+    pipeline_library_open_ = false;
     PlayStamp("initialized");
 #endif
     return true;
@@ -2918,6 +2946,12 @@ class RtScene12 {
     play_stamps_ += std::format("{}{} {:.1f}", (play_stamps_.empty() ? "" : ", "), step, static_cast<double>(ticks(now) - ticks(created)) / 1e4);
   }
   [[nodiscard]] std::string TakePlayStamps() { return std::exchange(play_stamps_, {}); }
+  // The player's pipelines through an ID3D12PipelineLibrary at `path` (main.cpp, before Initialize; d_trim_t_1205 C1: ~70
+  // compute pipelines made one by one took 1.4-1.9 s of each play's start-up with the driver's cache warm). As Microsoft's
+  // D3D12PipelineStateCache sample (DirectX-Graphics-Samples, MIT) uses one: Initialize's MakePso loads each pipeline
+  // stored there and stores the rest, the library written back at Initialize's end when it grew. The driver's own
+  // compiled pipelines: the same GPU work.
+  void UsePipelineLibrary(const std::filesystem::path& path) { pipeline_library_path_ = path; }
   [[nodiscard]] const recording::FileHeader& PlaybackHeader(size_t index) const { return playback_.requests[index].header; }
   [[nodiscard]] std::array<uint32_t, 4> PlaybackSize() const {
     const auto color = playback_.textures.find("color");
@@ -10537,10 +10571,22 @@ class RtScene12 {
   // RECORDER build keeps its DXIL.
   bool MakePso(const void* code, size_t bytes, ComPtr<ID3D12PipelineState>* state) {
     const D3D12_COMPUTE_PIPELINE_STATE_DESC desc = {.pRootSignature = root_signature_.Get(), .CS = {.pShaderBytecode = code, .BytecodeLength = bytes}};
+#if defined(RENODX_RECORDER)
+    // Initialize's builds through the player's pipeline library (UsePipelineLibrary), named by their code's hash and size:
+    // loaded from it, else made and stored in it.
+    const std::wstring stored_name = (pipeline_library_ && pipeline_library_open_)
+                                         ? std::format(L"{:016x}_{}", HashBytes({static_cast<const std::byte*>(code), bytes}), bytes)
+                                         : std::wstring();
+    if (!stored_name.empty() && SUCCEEDED(pipeline_library_->LoadComputePipeline(stored_name.c_str(), &desc, IID_PPV_ARGS(state->ReleaseAndGetAddressOf())))) {
+      KeepCode(state->Get(), code, bytes);
+      return true;
+    }
+#endif
     const bool made = SUCCEEDED(device_->CreateComputePipelineState(&desc, IID_PPV_ARGS(state->GetAddressOf())));
 #if defined(RENODX_RECORDER)
     if (made) {
       KeepCode(state->Get(), code, bytes);
+      if (!stored_name.empty() && SUCCEEDED(pipeline_library_->StorePipeline(stored_name.c_str(), state->Get()))) pipeline_library_grew_ = true;
     }
 #endif
     return made;
@@ -10899,6 +10945,25 @@ class RtScene12 {
     *report = std::format("{} is truncated", path.string());
     return false;
   }
+  // A stored pipeline library's bytes, freed at the library's last reference: CreatePipelineLibrary keeps their pointer for
+  // the library's lifetime (Microsoft's remark there: an IUnknown given to SetPrivateDataInterface).
+  struct LibraryBlob final : IUnknown {
+    std::vector<uint8_t> bytes;
+    std::atomic<ULONG> references = 1;
+    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID id, void** object) override {
+      if (id != __uuidof(IUnknown)) return E_NOINTERFACE;
+      AddRef();
+      *object = this;
+      return S_OK;
+    }
+    ULONG STDMETHODCALLTYPE AddRef() override { return ++references; }
+    ULONG STDMETHODCALLTYPE Release() override {
+      const ULONG left = --references;
+      if (left == 0) delete this;
+      return left;
+    }
+  };
+  static constexpr GUID LIBRARY_BLOB = {0x5d1e7c3a, 0x8b42, 0x4f6e, {0x9a, 0x17, 0x2c, 0x63, 0xd8, 0x0f, 0xb4, 0x91}};
   // A file ReadAhead reads for LoadPlayback: its path, its bytes (ReadPlaybackFile's), its report, whether it was read.
   struct ReadAheadFile {
     std::filesystem::path path;
@@ -12085,6 +12150,11 @@ class RtScene12 {
   bool player_ = false;            // a play-back's scene (PlayRecording)
   bool play_stamps_on_ = GetEnvironmentVariableW(L"RENODX_TW_PLAY_STAMPS", nullptr, 0) != 0;
   std::string play_stamps_;        // PlayStamp's since the last TakePlayStamps
+  // UsePipelineLibrary's: its file, the library, whether Initialize's MakePso still uses it and whether it stored a pipeline.
+  std::filesystem::path pipeline_library_path_;
+  ComPtr<ID3D12PipelineLibrary> pipeline_library_;
+  bool pipeline_library_open_ = true;
+  bool pipeline_library_grew_ = false;
   uint64_t snapshot_waited_ = 0;   // own_value_ when a snapshot last waited for the bakes in flight (0: none)
 #if defined(RENODX_NRD)
   // A play-back's NRD denoisers as recorded (NrdSignals' order; EnsureNrd's denoiser takes its one): their textures' size,
