@@ -308,8 +308,9 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     ComPtr<IDXGIAdapter1> play_adapter;
     auto player = std::make_unique<twattila::dlaa_helper::RtScene12>();
     std::string report;
+    // any_gpu (tests): a fake vendor reaches ray tracing as a real AMD / Intel player does with FSR / XeSS.
     const bool played = SUCCEEDED(CreateDXGIFactory1(IID_PPV_ARGS(play_factory.GetAddressOf())))
-                        && SUCCEEDED(play_factory->EnumAdapters1(0, play_adapter.GetAddressOf())) && player->Initialize(play_adapter.Get(), folder, dred)
+                        && SUCCEEDED(play_factory->EnumAdapters1(0, play_adapter.GetAddressOf())) && player->Initialize(play_adapter.Get(), folder, dred, true)
                         && player->PlayRecording(recording, dump,
                                                  [&] {
                                                    NGFX_FrameBoundary_D3D12_Params boundary = {.version = NGFX_FrameBoundary_D3D12_Params_VER,
