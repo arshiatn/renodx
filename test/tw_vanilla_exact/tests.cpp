@@ -1,11 +1,12 @@
 // R13 (hdr-review-rules.md, "Vanilla exact first"): every replaced shader's Vanilla path (Rendering Mode SDR; Off where
-// a mod's Vanilla is its own) on WARP against the game's own bytes, on the same inputs.
+// a mod's Vanilla is its own) on the GPU against the game's own bytes, on the same inputs, every draw over the 3840 x 2160
+// screen (R-631; R-622: WARP only by RENODX_TW_TEST_WARP=1). Every comparison runs on the GPU (Compare).
 // vanilla_exact.exe <manifest> [--no-mutants] [--dump <part of a name>]: one shader a line, tab-separated: game, shader,
 // the game's cso, the add-on's cso (the build's flags, its reflection kept), settings (name=value,...: the add-on's
 // shader_injection members on top of BASE_SETTINGS), constant registers (GameConstants). run.ps1 writes it from its table
 // of games.
-// Inputs from the game's reflection: each texture by its name (the scene: 64 colours x 48 exposures, tw_divinity1's;
-// bloom; depth; the auto exposure's black / white points; an S-curve; masks), each constant by its name (screen size,
+// Inputs from the game's reflection: each texture by its name (the scene: 64 colours x 48 exposures over the screen,
+// tw_divinity1's; bloom; depth; the auto exposure's black / white points; an S-curve; masks), each constant by its name (screen size,
 // gamma 2.0, a near-identity colour matrix, debug and editor switches off; the rest fixed noise), 4 samples where a
 // texture is multisampled; pixel shaders on a full-screen triangle whose outputs are their inputs, vertex shaders on
 // points through stream output. The add-on's own bindings: shader_injection from the settings, the rest unbound (its
@@ -20,6 +21,11 @@
 // Each shader: EXACT (the full set within TOLERANCE of the game's output or of its 8-bit target's clamp), accepted (R6:
 // the exact set within, the full set not, a shader that adds or makes bloom: the bloom smoothing, accepted by ATN as
 // intended 2026-11-16, its size reported), FAIL.
+// The manifest's WarpGate "warp" (the 13th field; ATN's one rule, 12-04): a driver-class shader, exact on WARP at 4K
+// but not on a GPU (the hardware's 8-bit filter weights against float math, a texel centre's uv rounded at 4K). WARP is
+// its gate (its bars as every shader's); on a GPU its FAIL is INFO where its smoke bars hold: a finite worst (Compare's
+// rules, e.g. no discard apart from the game's, no NaN or infinity of ours where the game's value is finite; a game NaN
+// against a finite value of ours counts as that value), its control caught.
 // Control (must fail): the game's bytes with each write to an output reading other components (x <-> y, or the next
 // component) against the game's own. Report: the game's float constants (arithmetic only) x 1.02 one at a time, how many the exact set sees.
 // Gamma Correction (games whose manifest line names their frame's gamma: Attila, Thrones of Britannia, Rome II, Warhammer
@@ -29,12 +35,17 @@
 // mappers then take (Peak^(1 / 1.1) of Paper White) and on at Peak. Where it acts, on decoded at 2.2 must be
 // Paper White x (off decoded at the frame's gamma / Paper White)^1.1 at every texel as the swap chain proxy shows it (in
 // BT.2020, below 0 clipped: a colour the grade or Extended leaves outside BT.2020; GAMMA_TOLERANCE of its brightest
-// channel; not where off itself jumps with its Peak 2e-6 up or down, nor near black, under 1e-4 of Paper White: on's
-// Peak^(1 / 1.1) in the shader is not off's to the bit, and PsychoV30's black cut-off and gamut candidates fall either
-// side for such bits): a 2.2 display's decode of the game's gamma 2.0 picture, Peak landing on Peak; where that is past
-// Peak in BT.2020 (a saturated highlight the power lifted), within Peak at its luminance. Control (must fail): on = off
-// (no 2.2 decode) at the scene's grey texel, its brightest channel.
+// channel; not where off itself jumps with its Peak 2e-6 up or down, nor near black, under 1e-4 of Paper White:
+// PsychoV30's black cut-off and gamut candidates fall either side for such bits): a 2.2 display's decode of the game's
+// gamma 2.0 picture, Peak landing on Peak; where that is past Peak in BT.2020 (a saturated highlight the power lifted),
+// within Peak at its luminance. On's Peak^(1 / 1.1) in the shader is not off's to the bit (Troy's grade bridge: on's
+// peak 1 bit above off's, D1 12-04), and off moves with such bits, from one bit to the next, not once (Troy t01's
+// texel 3541198: two greens 2.5e-4 apart): each draw is checked, every texel by its measure from off itself, against
+// off at one of its Peak's bits 0, +1, +2 (k, bits of the Peak in nits, printed; the first within the bar, else the
+// lowest), a frame-wide constant as on's. Control (must fail): on = off (no 2.2 decode) at the scene's grey texel, its
+// brightest channel.
 #include <windows.h>
+#include <psapi.h>
 #include <d3d11.h>
 #include <d3d11shader.h>
 #include <d3dcompiler.h>
@@ -42,6 +53,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <bit>
 #include <cctype>
 #include <cmath>
@@ -51,15 +63,20 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <iterator>
+#include <map>
 #include <optional>
 #include <sstream>
 #include <string>
 #include <string_view>
+#include <thread>
+#include <tuple>
 #include <utility>
 #include <vector>
 
 #include "../tw_device.hpp"
+#include "../tw_tiles.hpp"
 #include "test/tw_vanilla_exact/mutants.h"
 
 using Microsoft::WRL::ComPtr;
@@ -67,8 +84,10 @@ using Float4 = std::array<float, 4>;
 
 #define REQUIRE(x) do { if (!(x)) { std::printf("FAIL line %d: %s\n", __LINE__, #x); std::exit(2); } } while (false)
 
-constexpr UINT WIDTH = 64;
-constexpr UINT HEIGHT = 48;
+constexpr UINT WIDTH = tw_test::SCREEN_WIDTH;  // run.ps1's screen constants (its $screen) are these
+constexpr UINT HEIGHT = tw_test::SCREEN_HEIGHT;
+constexpr UINT COLUMNS = 64;    // the scene's colours across the screen
+constexpr UINT ROWS = 48;       // its exposures down the screen
 constexpr UINT GREY_ROW = 20;   // the scene's 0.18
 constexpr UINT SAMPLES = 4;
 constexpr UINT BLOOM_SCALE = 4;  // bloom textures and the full set's bright-pass targets: a quarter of the screen
@@ -152,8 +171,8 @@ static std::array<float, 3> SceneColour(UINT column) {
   return {0.f, 0.f, 0.f};
 }
 
-// What a texture holds, by its name (volume textures: a colour LUT).
-enum class Kind { SCENE, BLOOM, FLAT, MASK, DEPTH, POINTS, CURVE, EXPOSURE, LUT };
+// What a texture holds, by its name (volume textures: a colour LUT; VALUE: one value everywhere, the manifest's Textures).
+enum class Kind { SCENE, BLOOM, FLAT, MASK, DEPTH, POINTS, CURVE, EXPOSURE, LUT, VALUE };
 
 static Kind KindOf(std::string_view name, bool full) {
   const std::string lower = Lower(name);
@@ -175,9 +194,9 @@ static Float4 Texel(Kind kind, UINT x, UINT y, UINT z, UINT width, UINT height) 
   switch (kind) {
     case Kind::SCENE:
     case Kind::BLOOM: {
-      const UINT column = x * WIDTH / width;
-      const UINT row = y * HEIGHT / height;
-      const auto colour = SceneColour((column + 7 * z) % WIDTH);
+      const UINT column = x * COLUMNS / width;
+      const UINT row = y * ROWS / height;
+      const auto colour = SceneColour((column + 7 * z) % COLUMNS);
       float scale = 0.18f * std::exp2((static_cast<float>(row) - GREY_ROW) * 0.4f);
       if (kind == Kind::BLOOM) scale *= 0.1f + 0.4f * Noise(x, y, z, 11);
       // Alpha: the luminance (Warscape's bright passes read the scene's as such), x 0.5 - 1.5.
@@ -286,20 +305,31 @@ static std::vector<std::pair<int, UINT>> DeclaredSlots(const std::vector<uint8_t
 struct Frame {
   UINT screen_width = WIDTH, screen_height = HEIGHT, target_width = WIDTH, target_height = HEIGHT, samples = 1;
   bool full = false;
-  bool screen_uv = false;  // the manifest's screen_uv=1 (ScreenUv): every 2D texture the screen's size
 };
 
+// `value`: Kind::VALUE's. Each texture made once a run (at 4K its texels take a CPU ~0.3 s; every draw of a shader binds
+// the same ones).
 static ComPtr<ID3D11ShaderResourceView> UploadTexture(const D3D11_SHADER_INPUT_BIND_DESC& bind, Kind kind, UINT width, UINT height,
-                                                      UINT depth, std::string* note) {
+                                                      UINT depth, std::string* note, float value = 0.f) {
+  if (bind.Dimension != D3D_SRV_DIMENSION_TEXTURE1D && bind.Dimension != D3D_SRV_DIMENSION_TEXTURE2D
+      && bind.Dimension != D3D_SRV_DIMENSION_TEXTURE2DARRAY && bind.Dimension != D3D_SRV_DIMENSION_TEXTURECUBE
+      && bind.Dimension != D3D_SRV_DIMENSION_TEXTURE3D) {
+    *note += std::string(" unbound:") + bind.Name;
+    return {};
+  }
   const bool integer = bind.ReturnType == D3D_RETURN_TYPE_UINT || bind.ReturnType == D3D_RETURN_TYPE_SINT;
   const DXGI_FORMAT format = (bind.ReturnType == D3D_RETURN_TYPE_UINT)   ? DXGI_FORMAT_R32G32B32A32_UINT
                              : (bind.ReturnType == D3D_RETURN_TYPE_SINT) ? DXGI_FORMAT_R32G32B32A32_SINT
                                                                          : DXGI_FORMAT_R32G32B32A32_FLOAT;
+  static std::map<std::tuple<Kind, UINT, UINT, UINT, D3D_SRV_DIMENSION, DXGI_FORMAT, float>, ComPtr<ID3D11ShaderResourceView>> made;
+  const auto key = std::tuple(kind, width, height, depth, bind.Dimension, format, value);
+  if (const auto found = made.find(key); found != made.end()) return found->second;
   std::vector<uint32_t> words;
+  words.reserve(size_t{width} * height * depth * 4);
   for (UINT z = 0; z < depth; ++z) {
     for (UINT y = 0; y < height; ++y) {
       for (UINT x = 0; x < width; ++x) {
-        const Float4 texel = Texel(kind, x, y, z, width, height);
+        const Float4 texel = (kind == Kind::VALUE) ? Float4{value, value, value, value} : Texel(kind, x, y, z, width, height);
         for (UINT c = 0; c < 4; ++c) words.push_back(integer ? static_cast<uint32_t>(Noise(x, y, z, c) * 256.f) : std::bit_cast<uint32_t>(texel[c]));
       }
     }
@@ -339,13 +369,17 @@ static ComPtr<ID3D11ShaderResourceView> UploadTexture(const D3D11_SHADER_INPUT_B
       break;
     }
     default:
-      *note += std::string(" unbound:") + bind.Name;
+      break;
   }
+  made.emplace(key, view);
   return view;
 }
 
 // A multisampled texture: its samples drawn from a texture array of one slice a sample.
+// Each kind made once a run, as UploadTexture's.
 static ComPtr<ID3D11ShaderResourceView> MultisampledTexture(const D3D11_SHADER_INPUT_BIND_DESC& bind, Kind kind) {
+  static std::map<Kind, ComPtr<ID3D11ShaderResourceView>> made;
+  if (const auto found = made.find(kind); found != made.end()) return found->second;
   std::string unused;
   D3D11_SHADER_INPUT_BIND_DESC array_bind = bind;
   array_bind.Dimension = D3D_SRV_DIMENSION_TEXTURE2DARRAY;
@@ -386,6 +420,7 @@ static ComPtr<ID3D11ShaderResourceView> MultisampledTexture(const D3D11_SHADER_I
   context->ClearState();
   ComPtr<ID3D11ShaderResourceView> view;
   REQUIRE(SUCCEEDED(device->CreateShaderResourceView(texture.Get(), nullptr, &view)));
+  made.emplace(kind, view);
   return view;
 }
 
@@ -420,12 +455,14 @@ static ComPtr<ID3D11ShaderResourceView> MakeBuffer(const D3D11_SHADER_INPUT_BIND
   return view;
 }
 
-static ComPtr<ID3D11ShaderResourceView> MakeView(const D3D11_SHADER_INPUT_BIND_DESC& bind, const Frame& frame, std::string* note) {
+// `textures` (the manifest's "<name>=<value>;..."): those textures one value everywhere, at the size their kind by name gives.
+static ComPtr<ID3D11ShaderResourceView> MakeView(const D3D11_SHADER_INPUT_BIND_DESC& bind, const Frame& frame, std::string_view textures,
+                                                 std::string* note) {
   const Kind kind = (bind.Dimension == D3D_SRV_DIMENSION_TEXTURE3D) ? Kind::LUT : KindOf(bind.Name, frame.full);
   if (bind.Type != D3D_SIT_TEXTURE || bind.Dimension == D3D_SRV_DIMENSION_BUFFER) return MakeBuffer(bind, kind);
   if (bind.Dimension == D3D_SRV_DIMENSION_TEXTURE2DMS) return MultisampledTexture(bind, kind);
-  // Masks and noise 64 x 64 (Rome Remastered's dither wraps its coordinates at 64); a screen_uv pass's the screen's size.
-  UINT width = WIDTH, height = (kind == Kind::MASK && !frame.screen_uv) ? 64 : HEIGHT, depth = 1;
+  // Masks and noise at the screen's size, as the scene (Rome Remastered's dither wraps its coordinates at 64: inside it).
+  UINT width = WIDTH, height = HEIGHT, depth = 1;
   if (kind == Kind::POINTS || kind == Kind::EXPOSURE) width = height = 1;
   if (kind == Kind::CURVE) width = 256, height = 1;
   if (kind == Kind::BLOOM || kind == Kind::FLAT) width /= BLOOM_SCALE, height /= BLOOM_SCALE;
@@ -433,6 +470,13 @@ static ComPtr<ID3D11ShaderResourceView> MakeView(const D3D11_SHADER_INPUT_BIND_D
   if (bind.Dimension == D3D_SRV_DIMENSION_TEXTURECUBE) width = height = 16, depth = 6;
   if (bind.Dimension == D3D_SRV_DIMENSION_TEXTURE3D) width = height = depth = 16;
   if (bind.Dimension == D3D_SRV_DIMENSION_TEXTURE1D && kind != Kind::CURVE) width = 64;
+  const std::string entry = ";" + std::string(bind.Name) + "=";
+  if (const size_t given = (";" + std::string(textures)).find(entry); given != std::string::npos) {
+    const size_t start = given + entry.size() - 1;  // in `textures`
+    *note += std::string(" value:") + bind.Name;
+    return UploadTexture(bind, Kind::VALUE, width, height, depth, note,
+                         std::stof(std::string(textures.substr(start, textures.find(';', start) - start))));
+  }
   return UploadTexture(bind, kind, width, height, depth, note);
 }
 
@@ -541,12 +585,6 @@ static std::vector<uint32_t> GameConstants(ID3D11ShaderReflection* reflection, c
 
 using Settings = std::vector<std::pair<std::string, float>>;
 
-// The manifest's screen_uv=1: a full-screen pass whose texcoord addresses the screen and its textures (the game's quad at
-// 100%): VertexShaderFor gives the screen's uv, MakeView screen-size textures.
-static bool ScreenUv(const Settings& settings) {
-  return std::ranges::any_of(settings, [](const auto& setting) { return setting.first == "screen_uv" && setting.second != 0.f; });
-}
-
 // The add-on's shader_injection: every member by name from `settings`, the rest 0.
 static std::vector<uint32_t> InjectionConstants(ID3D11ShaderReflection* reflection, const char* name, const Settings& settings) {
   ID3D11ShaderReflectionConstantBuffer* buffer = reflection->GetConstantBufferByName(name);
@@ -577,15 +615,15 @@ struct Setup {
   std::vector<std::pair<UINT, ComPtr<ID3D11ShaderResourceView>>> views;
   std::vector<std::pair<UINT, ComPtr<ID3D11Buffer>>> constants;
   std::vector<std::pair<UINT, ComPtr<ID3D11SamplerState>>> samplers;
+  std::vector<std::pair<UINT, ComPtr<ID3D11Texture2D>>> uavs;  // RWTexture2D's texels before the draw (DrawPixel: a copy each)
   std::string note;
   bool bloom = false;  // a texture of the bloom (or glow) bound
 };
 
-static Setup MakeSetup(const Shader& game, const Shader& addon, const Settings& settings, std::string_view registers, bool full,
-                       bool bright_pass) {
+static Setup MakeSetup(const Shader& game, const Shader& addon, const Settings& settings, std::string_view registers,
+                       std::string_view textures, bool full, bool bright_pass) {
   Setup setup;
   setup.frame.full = full;
-  setup.frame.screen_uv = ScreenUv(settings);
   // The game's bindings: its reflection's, else the add-on's at the slots the game's program declares (with that
   // reflection's names and layouts).
   std::vector<std::pair<D3D11_SHADER_INPUT_BIND_DESC, ID3D11ShaderReflection*>> game_bindings;
@@ -608,7 +646,7 @@ static Setup MakeSetup(const Shader& game, const Shader& addon, const Settings& 
       if (IsConstant(bind.Type)) {
         setup.constants.emplace_back(slot, ConstantBuffer(GameConstants(reflection, bind.Name, slot, setup.frame, registers)));
       } else if (IsView(bind.Type)) {
-        setup.views.emplace_back(slot, MakeView(bind, setup.frame, &setup.note));
+        setup.views.emplace_back(slot, MakeView(bind, setup.frame, textures, &setup.note));
       } else if (bind.Type == D3D_SIT_SAMPLER) {
         const bool compare = (bind.uFlags & D3D_SIF_COMPARISON_SAMPLER) != 0;
         const bool point = Has(Lower(bind.Name), "point");
@@ -619,6 +657,17 @@ static Setup MakeSetup(const Shader& game, const Shader& addon, const Settings& 
         ComPtr<ID3D11SamplerState> sampler;
         REQUIRE(SUCCEEDED(device->CreateSamplerState(&desc, &sampler)));
         setup.samplers.emplace_back(slot, sampler);
+      } else if (bind.Type == D3D_SIT_UAV_RWTYPED && bind.Dimension == D3D_SRV_DIMENSION_TEXTURE2D) {
+        // A pixel shader's RWTexture2D (R-210: Pharaoh's DOF composite reads the frame there and writes it back): its texels
+        // by its name as a texture's, each draw on a copy, that copy one of the draw's outputs.
+        REQUIRE(bind.ReturnType == D3D_RETURN_TYPE_FLOAT);  // DrawPixel's view and Compare: float values
+        D3D11_SHADER_INPUT_BIND_DESC texture_bind = bind;
+        texture_bind.Type = D3D_SIT_TEXTURE;
+        ComPtr<ID3D11Resource> texels;
+        MakeView(texture_bind, setup.frame, textures, &setup.note)->GetResource(&texels);
+        ComPtr<ID3D11Texture2D> texture;
+        REQUIRE(SUCCEEDED(texels.As(&texture)));
+        setup.uavs.emplace_back(slot, texture);
       } else {
         setup.note += std::string(" unbound:") + bind.Name;
       }
@@ -830,50 +879,44 @@ static ComPtr<ID3D11VertexShader> VertexShaderFor(ID3D11ShaderReflection* pixel,
   return shader;
 }
 
-// A draw's outputs: every target's texels (or the stream output's values), each a float unless `integer`.
+// A draw's outputs on the GPU: every target (its slices) or the stream output's values (one row of texels, 4 values
+// each), as R32G32B32A32 bits; each a float unless `integer`.
 struct Output {
-  std::vector<std::vector<uint32_t>> words;
+  std::vector<ComPtr<ID3D11Texture2D>> targets;
   std::vector<bool> integer;
 };
 
-// A target's texels (every slice) or a buffer's `rows`.
-static std::vector<uint32_t> ReadBack(ID3D11Resource* resource, UINT row_bytes, UINT rows) {
-  ComPtr<ID3D11Resource> staging;
-  ComPtr<ID3D11Texture2D> texture;
-  UINT slices = 1;
-  if (SUCCEEDED(resource->QueryInterface(IID_PPV_ARGS(&texture)))) {
-    D3D11_TEXTURE2D_DESC desc = {};
-    texture->GetDesc(&desc);
-    slices = desc.ArraySize;
-    desc.Usage = D3D11_USAGE_STAGING, desc.BindFlags = 0, desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ, desc.MiscFlags = 0;
-    ComPtr<ID3D11Texture2D> copy;
-    REQUIRE(SUCCEEDED(device->CreateTexture2D(&desc, nullptr, &copy)));
-    staging = copy;
-  } else {
-    const D3D11_BUFFER_DESC desc = {row_bytes * rows, D3D11_USAGE_STAGING, 0, D3D11_CPU_ACCESS_READ, 0, 0};
-    ComPtr<ID3D11Buffer> copy;
-    REQUIRE(SUCCEEDED(device->CreateBuffer(&desc, nullptr, &copy)));
-    staging = copy;
-  }
-  context->CopyResource(staging.Get(), resource);
-  std::vector<uint32_t> words(row_bytes / 4 * rows * slices);
+constexpr DXGI_FORMAT OUTPUT_FORMAT = DXGI_FORMAT_R32G32B32A32_TYPELESS;  // read as its bits (UINT) by Compare
+
+// A target's texels, every slice (the Gamma Correction check, --dump).
+static std::vector<uint32_t> ReadBack(ID3D11Texture2D* texture) {
+  D3D11_TEXTURE2D_DESC desc = {};
+  texture->GetDesc(&desc);
+  const UINT slices = desc.ArraySize;
+  const size_t row_words = size_t{desc.Width} * 4;
+  desc.Usage = D3D11_USAGE_STAGING, desc.BindFlags = 0, desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ, desc.MiscFlags = 0;
+  ComPtr<ID3D11Texture2D> staging;
+  REQUIRE(SUCCEEDED(device->CreateTexture2D(&desc, nullptr, &staging)));
+  context->CopyResource(staging.Get(), texture);
+  std::vector<uint32_t> words(row_words * desc.Height * slices);
   for (UINT slice = 0; slice < slices; ++slice) {
     D3D11_MAPPED_SUBRESOURCE mapped = {};
     REQUIRE(SUCCEEDED(context->Map(staging.Get(), slice, D3D11_MAP_READ, 0, &mapped)));
-    for (UINT row = 0; row < rows; ++row) {
-      std::memcpy(words.data() + row_bytes / 4 * (rows * slice + row),
-                  static_cast<const uint8_t*>(mapped.pData) + size_t{row} * (texture ? mapped.RowPitch : row_bytes), row_bytes);
+    for (UINT row = 0; row < desc.Height; ++row) {
+      std::memcpy(words.data() + row_words * (size_t{desc.Height} * slice + row),
+                  static_cast<const uint8_t*>(mapped.pData) + size_t{row} * mapped.RowPitch, row_words * 4);
     }
     context->Unmap(staging.Get(), slice);
   }
   return words;
 }
 
-static Output DrawPixel(const std::vector<uint8_t>& code, ID3D11ShaderReflection* game, ID3D11VertexShader* vertex, const Setup& setup) {
-  ComPtr<ID3D11PixelShader> pixel;
-  if (FAILED(device->CreatePixelShader(code.data(), code.size(), nullptr, &pixel))) return {};
+static Output DrawPixel(ID3D11PixelShader* pixel, ID3D11ShaderReflection* game, ID3D11VertexShader* vertex, const Setup& setup) {
+  // The outputs (4K targets, readback copies) released since the last draw go now: D3D11 destroys an object only past
+  // ClearState and Flush (14:32: ~40 GB of private bytes without it).
+  context->ClearState();
+  context->Flush();
   Output output;
-  std::vector<ComPtr<ID3D11Texture2D>> textures;
   std::array<ID3D11RenderTargetView*, 8> views = {};
   std::vector<ComPtr<ID3D11RenderTargetView>> keep;
   UINT count = 0;
@@ -883,37 +926,68 @@ static Output DrawPixel(const std::vector<uint8_t>& code, ID3D11ShaderReflection
     const DXGI_FORMAT format = (element.ComponentType == D3D_REGISTER_COMPONENT_UINT32)   ? DXGI_FORMAT_R32G32B32A32_UINT
                                : (element.ComponentType == D3D_REGISTER_COMPONENT_SINT32) ? DXGI_FORMAT_R32G32B32A32_SINT
                                                                                           : DXGI_FORMAT_R32G32B32A32_FLOAT;
-    const D3D11_TEXTURE2D_DESC desc = {setup.frame.target_width, setup.frame.target_height, 1, Layers(game), format, {1, 0}, D3D11_USAGE_DEFAULT,
-                                       D3D11_BIND_RENDER_TARGET, 0, 0};
+    const D3D11_TEXTURE2D_DESC desc = {setup.frame.target_width, setup.frame.target_height, 1, Layers(game), OUTPUT_FORMAT, {1, 0},
+                                       D3D11_USAGE_DEFAULT, D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE, 0, 0};
     ComPtr<ID3D11Texture2D> texture;
     REQUIRE(SUCCEEDED(device->CreateTexture2D(&desc, nullptr, &texture)));
+    D3D11_RENDER_TARGET_VIEW_DESC view_desc = {format, D3D11_RTV_DIMENSION_TEXTURE2DARRAY};
+    view_desc.Texture2DArray = {0, 0, desc.ArraySize};
     ComPtr<ID3D11RenderTargetView> view;
-    REQUIRE(SUCCEEDED(device->CreateRenderTargetView(texture.Get(), nullptr, &view)));
+    REQUIRE(SUCCEEDED(device->CreateRenderTargetView(texture.Get(), &view_desc, &view)));
     // Float targets start at SENTINEL's bits (a discarded pixel keeps them), integer ones at 0.
     const float clear = integer ? 0.f : std::bit_cast<float>(SENTINEL);
     const std::array<float, 4> colour = {clear, clear, clear, clear};
     context->ClearRenderTargetView(view.Get(), colour.data());
     views[element.SemanticIndex] = view.Get();
     count = std::max(count, element.SemanticIndex + 1);
-    textures.push_back(texture);
+    output.targets.push_back(texture);
     keep.push_back(view);
     output.integer.push_back(integer);
   }
+  // The RWTexture2Ds after the targets (D3D11: UAV slots start past the render targets'), each a copy of its texels.
+  std::array<ID3D11UnorderedAccessView*, D3D11_1_UAV_SLOT_COUNT> access = {};
+  std::vector<ComPtr<ID3D11UnorderedAccessView>> keep_access;
+  UINT access_count = 0;
+  for (const auto& [slot, texels] : setup.uavs) {
+    REQUIRE(slot >= count && slot < access.size());
+    D3D11_TEXTURE2D_DESC desc = {};
+    texels->GetDesc(&desc);
+    desc.Format = OUTPUT_FORMAT;
+    desc.BindFlags = D3D11_BIND_UNORDERED_ACCESS | D3D11_BIND_SHADER_RESOURCE;
+    ComPtr<ID3D11Texture2D> texture;
+    REQUIRE(SUCCEEDED(device->CreateTexture2D(&desc, nullptr, &texture)));
+    context->CopyResource(texture.Get(), texels.Get());
+    D3D11_UNORDERED_ACCESS_VIEW_DESC view_desc = {DXGI_FORMAT_R32G32B32A32_FLOAT, D3D11_UAV_DIMENSION_TEXTURE2D};
+    ComPtr<ID3D11UnorderedAccessView> view;
+    REQUIRE(SUCCEEDED(device->CreateUnorderedAccessView(texture.Get(), &view_desc, &view)));
+    access[slot] = view.Get();
+    access_count = std::max(access_count, slot + 1);
+    keep_access.push_back(view);
+    output.targets.push_back(texture);
+    output.integer.push_back(false);
+  }
   context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
   context->VSSetShader(vertex, nullptr, 0);
-  context->PSSetShader(pixel.Get(), nullptr, 0);
+  context->PSSetShader(pixel, nullptr, 0);
   Bind(setup, false);
   const D3D11_VIEWPORT viewport = {0.f, 0.f, static_cast<float>(setup.frame.target_width), static_cast<float>(setup.frame.target_height), 0.f, 1.f};
   context->RSSetViewports(1, &viewport);
-  context->OMSetRenderTargets(count, views.data(), nullptr);
+  if (access_count == 0) {
+    context->OMSetRenderTargets(count, views.data(), nullptr);
+  } else {
+    context->OMSetRenderTargetsAndUnorderedAccessViews(count, views.data(), nullptr, count, access_count - count, access.data() + count, nullptr);
+  }
   context->DrawInstanced(3, Layers(game), 0, 0);
   context->ClearState();
-  for (const auto& texture : textures) output.words.push_back(ReadBack(texture.Get(), setup.frame.target_width * 16, setup.frame.target_height));
   return output;
 }
 
 // Vertex shaders: VERTICES points of fixed noise through stream output, every output of the game's signature.
 static Output DrawVertex(const std::vector<uint8_t>& code, const Shader& game, const Setup& setup) {
+  // The outputs released since the last draw go now: D3D11 destroys an object only past
+  // ClearState and Flush (14:32: ~40 GB of private bytes without it).
+  context->ClearState();
+  context->Flush();
   ComPtr<ID3D11VertexShader> vertex;
   if (FAILED(device->CreateVertexShader(code.data(), code.size(), nullptr, &vertex))) return {};
   std::vector<D3D11_INPUT_ELEMENT_DESC> layout;
@@ -964,14 +1038,29 @@ static Output DrawVertex(const std::vector<uint8_t>& code, const Shader& game, c
   context->SOSetTargets(1, out_buffer.GetAddressOf(), &offset);
   context->Draw(VERTICES, 0);
   context->ClearState();
+  const D3D11_BUFFER_DESC staging_desc = {out_stride * VERTICES, D3D11_USAGE_STAGING, 0, D3D11_CPU_ACCESS_READ, 0, 0};
+  ComPtr<ID3D11Buffer> staging;
+  REQUIRE(SUCCEEDED(device->CreateBuffer(&staging_desc, nullptr, &staging)));
+  context->CopyResource(staging.Get(), out_buffer.Get());
+  D3D11_MAPPED_SUBRESOURCE mapped = {};
+  REQUIRE(SUCCEEDED(context->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &mapped)));
+  // The values as texels of 4 (the last one's missing values 0 in every draw alike), for Compare.
+  std::vector<uint32_t> words((sentinel.size() + 3) / 4 * 4);
+  std::memcpy(words.data(), mapped.pData, sentinel.size() * 4);
+  context->Unmap(staging.Get(), 0);
+  const D3D11_TEXTURE2D_DESC texels_desc = {static_cast<UINT>(words.size() / 4), 1, 1, 1, OUTPUT_FORMAT, {1, 0}, D3D11_USAGE_DEFAULT,
+                                            D3D11_BIND_SHADER_RESOURCE, 0, 0};
+  const D3D11_SUBRESOURCE_DATA texels_init = {words.data(), static_cast<UINT>(words.size() * 4), 0};
   Output output;
-  output.words.push_back(ReadBack(out_buffer.Get(), out_stride, VERTICES));
+  output.targets.emplace_back();
+  REQUIRE(SUCCEEDED(device->CreateTexture2D(&texels_desc, &texels_init, &output.targets.back())));
   output.integer.push_back(false);
   return output;
 }
 
-// The worst difference of `test` from `reference` (the game's): each float relative above 1, the better of the game's
-// own value and its 8-bit target's clamp; `clamped`: with both clamped to 0 - 1 (equal there, apart above 1 only).
+// The worst difference of `test` from `reference` (the game's): each float relative above 1, on an 8-bit target the
+// better of the game's own value and its clamp; `clamped`: with both clamped to 0 - 1 (equal there, apart above 1
+// only).
 struct Difference {
   double worst = 0.0;
   double clamped = 0.0;
@@ -987,44 +1076,183 @@ static bool Exact(const Difference& difference) {
          && (difference.worst <= TOLERANCE || (difference.outliers <= std::max<size_t>(2, difference.texels / 500) && difference.worst <= 1.0 / 255.0));
 }
 
-static Difference Compare(const Output& reference, const Output& test) {
+// Difference on the GPU (a 4K target's 33 million values a draw, every constant mutant's): each value in doubles as the
+// CPU compared them before (R-622; tests at 64 x 48 on WARP gave the same report): equal bits 0; an integer, a SENTINEL
+// or the game's value against NaN its own rules; else the relative |ours - game| / max(1, |game|), on an 8-bit target
+// (`eight_bit`: it holds the game's value clamped) the smaller of it and |ours - clamp(game, 0, 1)|. A NaN relative
+// (the game's +-infinity) takes the clamp term, on a float target infinite (ktv_1204 SHOULD-1 / 2: before, no worst).
+// A texel is an outlier where a value is past TOLERANCE and no earlier value of it is past TOLERANCE by its relative
+// difference alone. Each group of 16 x 16 texels writes its worst and clamped (their doubles' bits), the largest of
+// them read here. main checks these rules on crafted texels first.
+static Difference Compare(const Output& reference, const Output& test, bool eight_bit) {
   Difference difference;
-  if (reference.words.empty() || reference.words.size() != test.words.size()) return difference;
-  difference.valid = true;
-  for (size_t t = 0; t < reference.words.size(); ++t) {
-    if (reference.words[t].size() != test.words[t].size()) return {.valid = false};
-    for (size_t i = 0; i < reference.words[t].size(); ++i) {
-      if (i % 4 == 0) ++difference.texels;
-      const uint32_t a = reference.words[t][i];
-      const uint32_t b = test.words[t][i];
-      if (a == b) continue;
-      double error = INFINITY;
-      double clamped = INFINITY;
-      const double game = std::bit_cast<float>(a);
-      const double ours = std::bit_cast<float>(b);
-      if (reference.integer[t] || a == SENTINEL || b == SENTINEL) {
-      } else if (std::isnan(game) || std::isnan(ours)) {
-        // Both NaN; or the game's NaN, which its 8-bit target stores as 0.
-        if (std::isnan(game) == std::isnan(ours)) error = clamped = 0.0;
-        if (std::isnan(game) && !std::isnan(ours)) error = clamped = std::abs(ours);
+  if (reference.targets.empty() || reference.targets.size() != test.targets.size()) return difference;
+  static ComPtr<ID3D11ComputeShader> shader;
+  static ComPtr<ID3D11Buffer> outliers;
+  static ComPtr<ID3D11UnorderedAccessView> outliers_view;
+  static ComPtr<ID3D11Buffer> outliers_staging;
+  static ComPtr<ID3D11Buffer> worst;  // a uint4 a group
+  static ComPtr<ID3D11UnorderedAccessView> worst_view;
+  static ComPtr<ID3D11Buffer> worst_staging;
+  static UINT worst_groups = 0;
+  if (!shader) {
+    constexpr char SOURCE[] = R"(
+Texture2DArray<uint4> reference : register(t0);
+Texture2DArray<uint4> test : register(t1);
+RWByteAddressBuffer outliers : register(u0);
+RWStructuredBuffer<uint4> worst_of_group : register(u1);
+cbuffer Target : register(b0) {
+  uint2 size; uint2 groups; uint first_group; uint integer; uint2 tolerance_bits; uint eight_bit;
+};
+static const uint SENTINEL = 0xC0DEDBADu;
+groupshared uint4 group_worst[256];
+groupshared uint group_outliers;
+double Max(double a, double b) { return (a < b) ? b : a; }
+double Clamp01(double v) { return (v < 0.0L) ? 0.0L : ((1.0L < v) ? 1.0L : v); }
+double Abs(double v) { return (v < 0.0L) ? -v : v; }
+bool IsNaN(uint bits) { return (bits & 0x7FFFFFFFu) > 0x7F800000u; }
+uint4 Bits(double worst, double clamped) {
+  uint4 bits;
+  asuint(worst, bits.x, bits.y);
+  asuint(clamped, bits.z, bits.w);
+  return bits;
+}
+[numthreads(16, 16, 1)]
+void main(uint3 id : SV_DispatchThreadID, uint3 group : SV_GroupID, uint index : SV_GroupIndex) {
+  if (index == 0) group_outliers = 0;
+  GroupMemoryBarrierWithGroupSync();
+  const double TOLERANCE = asdouble(tolerance_bits.x, tolerance_bits.y);
+  const double INFINITE = asdouble(0u, 0x7FF00000u);
+  double worst = 0.0L;
+  double clamped_worst = 0.0L;
+  if (all(id.xy < size)) {
+    const uint4 a = reference.Load(int4(id, 0));
+    const uint4 b = test.Load(int4(id, 0));
+    bool earlier_past = false;
+    uint texel_outliers = 0;
+    [unroll] for (uint c = 0; c < 4; ++c) {
+      if (a[c] == b[c]) continue;
+      const double game = asfloat(a[c]);
+      const double ours = asfloat(b[c]);
+      const double relative = Abs(ours - game) / Max(1.0L, Abs(game));
+      double error = INFINITE;
+      double clamped = INFINITE;
+      if (integer != 0 || a[c] == SENTINEL || b[c] == SENTINEL) {
+      } else if (IsNaN(a[c]) || IsNaN(b[c])) {
+        if (IsNaN(a[c]) == IsNaN(b[c])) error = clamped = 0.0L;
+        if (IsNaN(a[c]) && !IsNaN(b[c])) error = clamped = Abs(ours);
       } else {
-        error = std::min(std::abs(ours - game) / std::max(1.0, std::abs(game)), std::abs(ours - std::clamp(game, 0.0, 1.0)));
-        clamped = std::abs(std::clamp(ours, 0.0, 1.0) - std::clamp(game, 0.0, 1.0));
+        const double clamp_term = (eight_bit != 0) ? Abs(ours - Clamp01(game)) : INFINITE;
+        error = (relative <= clamp_term) ? relative : clamp_term;
+        clamped = Abs(Clamp01(ours) - Clamp01(game));
       }
-      // One outlier a texel: the first of its values past TOLERANCE.
-      const bool texel_counted = [&] {
-        for (size_t j = i - i % 4; j < i; ++j) {
-          const double g = std::bit_cast<float>(reference.words[t][j]);
-          const double o = std::bit_cast<float>(test.words[t][j]);
-          if (reference.words[t][j] != test.words[t][j] && !(std::abs(o - g) / std::max(1.0, std::abs(g)) <= TOLERANCE)) return true;
-        }
-        return false;
-      }();
-      if (error > TOLERANCE && !texel_counted) ++difference.outliers;
-      difference.worst = std::max(difference.worst, error);
-      difference.clamped = std::max(difference.clamped, clamped);
+      if (error > TOLERANCE && !earlier_past) ++texel_outliers;
+      earlier_past = earlier_past || !(relative <= TOLERANCE);
+      worst = Max(worst, error);
+      clamped_worst = Max(clamped_worst, clamped);
     }
+    if (texel_outliers != 0) InterlockedAdd(group_outliers, texel_outliers);
   }
+  group_worst[index] = Bits(worst, clamped_worst);
+  GroupMemoryBarrierWithGroupSync();
+  [unroll] for (uint step = 128; step > 0; step >>= 1) {
+    if (index < step) {
+      const uint4 mine = group_worst[index];
+      const uint4 other = group_worst[index + step];
+      group_worst[index] = Bits(Max(asdouble(mine.x, mine.y), asdouble(other.x, other.y)),
+                                Max(asdouble(mine.z, mine.w), asdouble(other.z, other.w)));
+    }
+    GroupMemoryBarrierWithGroupSync();
+  }
+  if (index == 0) {
+    worst_of_group[first_group + group.x + groups.x * (group.y + groups.y * group.z)] = group_worst[0];
+    outliers.InterlockedAdd(0, group_outliers);
+  }
+})";
+    // IEEE strictness keeps the comparisons' NaN order (no !(a <= b) -> a > b); where fxc emits dmax, it returns the
+    // non-NaN operand (D3D11.3 22.14.2): the ternary's value.
+    ComPtr<ID3DBlob> code;
+    ComPtr<ID3DBlob> errors;
+    const HRESULT compiled = D3DCompile(SOURCE, sizeof(SOURCE) - 1, "compare", nullptr, nullptr, "main", "cs_5_0",
+                                        D3DCOMPILE_OPTIMIZATION_LEVEL3 | D3DCOMPILE_IEEE_STRICTNESS, 0, &code, &errors);
+    if (FAILED(compiled)) std::printf("compare shader: %s\n", errors ? static_cast<const char*>(errors->GetBufferPointer()) : "");
+    REQUIRE(SUCCEEDED(compiled));
+    REQUIRE(SUCCEEDED(device->CreateComputeShader(code->GetBufferPointer(), code->GetBufferSize(), nullptr, &shader)));
+    const D3D11_BUFFER_DESC outliers_desc = {16, D3D11_USAGE_DEFAULT, D3D11_BIND_UNORDERED_ACCESS, 0, D3D11_RESOURCE_MISC_BUFFER_ALLOW_RAW_VIEWS, 0};
+    REQUIRE(SUCCEEDED(device->CreateBuffer(&outliers_desc, nullptr, &outliers)));
+    D3D11_UNORDERED_ACCESS_VIEW_DESC outliers_view_desc = {DXGI_FORMAT_R32_TYPELESS, D3D11_UAV_DIMENSION_BUFFER};
+    outliers_view_desc.Buffer = {0, 4, D3D11_BUFFER_UAV_FLAG_RAW};
+    REQUIRE(SUCCEEDED(device->CreateUnorderedAccessView(outliers.Get(), &outliers_view_desc, &outliers_view)));
+    const D3D11_BUFFER_DESC staging_desc = {16, D3D11_USAGE_STAGING, 0, D3D11_CPU_ACCESS_READ, 0, 0};
+    REQUIRE(SUCCEEDED(device->CreateBuffer(&staging_desc, nullptr, &outliers_staging)));
+  }
+  struct TargetConstants {
+    std::array<UINT, 2> size, groups;
+    UINT first_group = 0, integer = 0;
+    std::array<uint32_t, 2> tolerance_bits = std::bit_cast<std::array<uint32_t, 2>>(TOLERANCE);
+    UINT eight_bit = 0;
+    std::array<UINT, 3> padding = {};  // a constant buffer: whole 16 bytes
+  };
+  std::vector<TargetConstants> targets;
+  UINT groups = 0;
+  for (size_t t = 0; t < reference.targets.size(); ++t) {
+    D3D11_TEXTURE2D_DESC desc = {};
+    D3D11_TEXTURE2D_DESC test_desc = {};
+    reference.targets[t]->GetDesc(&desc);
+    test.targets[t]->GetDesc(&test_desc);
+    if (desc.Width != test_desc.Width || desc.Height != test_desc.Height || desc.ArraySize != test_desc.ArraySize) return {.valid = false};
+    const std::array<UINT, 2> target_groups = {(desc.Width + 15) / 16, (desc.Height + 15) / 16};
+    targets.push_back({.size = {desc.Width, desc.Height}, .groups = target_groups, .first_group = groups,
+                       .integer = reference.integer[t] ? 1u : 0u, .eight_bit = eight_bit ? 1u : 0u});
+    groups += target_groups[0] * target_groups[1] * desc.ArraySize;
+    difference.texels += size_t{desc.Width} * desc.Height * desc.ArraySize;
+  }
+  if (groups > worst_groups) {
+    worst_groups = groups;
+    const D3D11_BUFFER_DESC worst_desc = {groups * 16, D3D11_USAGE_DEFAULT, D3D11_BIND_UNORDERED_ACCESS, 0,
+                                          D3D11_RESOURCE_MISC_BUFFER_STRUCTURED, 16};
+    REQUIRE(SUCCEEDED(device->CreateBuffer(&worst_desc, nullptr, &worst)));
+    REQUIRE(SUCCEEDED(device->CreateUnorderedAccessView(worst.Get(), nullptr, &worst_view)));
+    const D3D11_BUFFER_DESC staging_desc = {groups * 16, D3D11_USAGE_STAGING, 0, D3D11_CPU_ACCESS_READ, 0, 0};
+    REQUIRE(SUCCEEDED(device->CreateBuffer(&staging_desc, nullptr, &worst_staging)));
+  }
+  constexpr std::array<UINT, 4> ZERO = {};
+  context->ClearUnorderedAccessViewUint(outliers_view.Get(), ZERO.data());
+  context->CSSetShader(shader.Get(), nullptr, 0);
+  const std::array<ID3D11UnorderedAccessView*, 2> access = {outliers_view.Get(), worst_view.Get()};
+  context->CSSetUnorderedAccessViews(0, 2, access.data(), nullptr);
+  for (size_t t = 0; t < targets.size(); ++t) {
+    D3D11_TEXTURE2D_DESC desc = {};
+    reference.targets[t]->GetDesc(&desc);
+    D3D11_SHADER_RESOURCE_VIEW_DESC view_desc = {DXGI_FORMAT_R32G32B32A32_UINT, D3D11_SRV_DIMENSION_TEXTURE2DARRAY};
+    view_desc.Texture2DArray = {0, 1, 0, desc.ArraySize};
+    std::array<ComPtr<ID3D11ShaderResourceView>, 2> views;
+    REQUIRE(SUCCEEDED(device->CreateShaderResourceView(reference.targets[t].Get(), &view_desc, &views[0])));
+    REQUIRE(SUCCEEDED(device->CreateShaderResourceView(test.targets[t].Get(), &view_desc, &views[1])));
+    const std::array<ID3D11ShaderResourceView*, 2> bound = {views[0].Get(), views[1].Get()};
+    const D3D11_BUFFER_DESC constants_desc = {sizeof(TargetConstants), D3D11_USAGE_DEFAULT, D3D11_BIND_CONSTANT_BUFFER, 0, 0, 0};
+    const D3D11_SUBRESOURCE_DATA constants_init = {&targets[t], 0, 0};
+    ComPtr<ID3D11Buffer> constants;
+    REQUIRE(SUCCEEDED(device->CreateBuffer(&constants_desc, &constants_init, &constants)));
+    context->CSSetShaderResources(0, 2, bound.data());
+    context->CSSetConstantBuffers(0, 1, constants.GetAddressOf());
+    context->Dispatch(targets[t].groups[0], targets[t].groups[1], desc.ArraySize);
+  }
+  context->ClearState();
+  context->CopyResource(outliers_staging.Get(), outliers.Get());
+  context->CopyResource(worst_staging.Get(), worst.Get());
+  D3D11_MAPPED_SUBRESOURCE mapped = {};
+  REQUIRE(SUCCEEDED(context->Map(outliers_staging.Get(), 0, D3D11_MAP_READ, 0, &mapped)));
+  difference.outliers = *static_cast<const uint32_t*>(mapped.pData);
+  context->Unmap(outliers_staging.Get(), 0);
+  REQUIRE(SUCCEEDED(context->Map(worst_staging.Get(), 0, D3D11_MAP_READ, 0, &mapped)));
+  const auto* group_worst = static_cast<const std::array<double, 2>*>(mapped.pData);
+  for (UINT g = 0; g < groups; ++g) {
+    difference.worst = std::max(difference.worst, group_worst[g][0]);
+    difference.clamped = std::max(difference.clamped, group_worst[g][1]);
+  }
+  context->Unmap(worst_staging.Get(), 0);
+  difference.valid = true;
   return difference;
 }
 
@@ -1036,6 +1264,9 @@ struct Case {
   std::vector<float> modes = {0.f, 1.f, 2.f, 3.f};  // its Rendering Modes, PsychoV35 last
   std::string binds;         // MakeBinds' (none: the add-on's own inputs unbound)
   std::string inputs;        // VertexShaderFor's given interpolants (none: every one generated)
+  std::string textures;      // MakeView's textures of one value (none: each by its kind)
+  bool float_target = false;  // the manifest's Target "float": the game's target holds values past 0 - 1 (Compare)
+  bool warp_gate = false;     // the manifest's WarpGate "warp" (the header): WARP its gate, a GPU's FAIL INFO
 };
 
 static std::vector<Case> ReadManifest(const std::filesystem::path& path) {
@@ -1069,39 +1300,63 @@ static std::vector<Case> ReadManifest(const std::filesystem::path& path) {
     }
     if (fields.size() >= 9) entry.binds = fields[8];
     if (fields.size() >= 10) entry.inputs = fields[9];
+    if (fields.size() >= 11) entry.textures = fields[10];
+    if (fields.size() >= 12) entry.float_target = fields[11] == "float";
+    if (fields.size() >= 13) entry.warp_gate = fields[12] == "warp";
     cases.push_back(entry);
   }
   return cases;
 }
 
-// --dump: the worst texels of `test` against `reference` (target, x, y, channel: the game's, the add-on's).
-static void DumpWorst(const char* label, const Output& reference, const Output& test, UINT width) {
-  std::vector<std::pair<double, size_t>> errors;
-  for (size_t t = 0; t < reference.words.size() && t < test.words.size(); ++t) {
-    for (size_t i = 0; i < reference.words[t].size() && i < test.words[t].size(); ++i) {
-      const double a = std::bit_cast<float>(reference.words[t][i]);
-      const double b = std::bit_cast<float>(test.words[t][i]);
-      const double error = (std::isnan(a) != std::isnan(b)) ? INFINITY : std::abs(a - b);
-      if (error > 0.0) errors.emplace_back(error, t * 100000000 + i);
+// --dump: the worst texels of `test` against `reference` (target, x, y, layer, channel: the game's, the add-on's), read back,
+// by Compare's measure: the relative difference, on an 8-bit target at most |ours - clamp(game, 0, 1)|, a discard or a NaN
+// on one side infinite.
+static void DumpWorst(const char* label, const Output& reference, const Output& test, bool eight_bit) {
+  using Worst = std::tuple<double, size_t, size_t>;  // error, target, value
+  std::vector<Worst> worst;
+  const auto keep_eight = [&worst] {
+    std::partial_sort(worst.begin(), worst.begin() + std::min<size_t>(worst.size(), 8), worst.end(), std::greater<>());
+    worst.resize(std::min<size_t>(worst.size(), 8));
+  };
+  std::vector<std::vector<uint32_t>> game_words;
+  std::vector<std::vector<uint32_t>> test_words;
+  size_t differ = 0;
+  for (size_t t = 0; t < reference.targets.size() && t < test.targets.size(); ++t) {
+    game_words.push_back(ReadBack(reference.targets[t].Get()));
+    test_words.push_back(ReadBack(test.targets[t].Get()));
+    for (size_t i = 0; i < game_words[t].size() && i < test_words[t].size(); ++i) {
+      if (game_words[t][i] == test_words[t][i]) continue;
+      const double a = std::bit_cast<float>(game_words[t][i]);
+      const double b = std::bit_cast<float>(test_words[t][i]);
+      double error = std::abs(a - b) / std::max(1.0, std::abs(a));
+      if (eight_bit) error = std::min(error, std::abs(b - std::clamp(a, 0.0, 1.0)));
+      if (std::isnan(a) != std::isnan(b) || game_words[t][i] == SENTINEL || test_words[t][i] == SENTINEL) error = INFINITY;
+      if (!(error > 0.0)) continue;
+      ++differ;
+      worst.emplace_back(error, t, i);
+      if (worst.size() >= 4096) keep_eight();
     }
   }
-  std::sort(errors.rbegin(), errors.rend());
-  std::printf("   %s: %zu values differ", label, errors.size());
-  if (!reference.words.empty() && reference.words[0].size() >= 4 * (width * 24 + 33)) {
-    const size_t at = 4 * (width * 24 + 32);
-    std::printf(" (the game's texel 32, 24: %.6g %.6g %.6g %.6g)", std::bit_cast<float>(reference.words[0][at]),
-                std::bit_cast<float>(reference.words[0][at + 1]), std::bit_cast<float>(reference.words[0][at + 2]),
-                std::bit_cast<float>(reference.words[0][at + 3]));
+  keep_eight();
+  D3D11_TEXTURE2D_DESC desc = {};
+  if (!reference.targets.empty()) reference.targets[0]->GetDesc(&desc);
+  std::printf("   %s: %zu values differ", label, differ);
+  if (!game_words.empty() && desc.Height > 1) {
+    const size_t at = 4 * (size_t{desc.Width} * (desc.Height / 2) + desc.Width / 2);
+    std::printf(" (the game's texel %u, %u: %.6g %.6g %.6g %.6g)", desc.Width / 2, desc.Height / 2, std::bit_cast<float>(game_words[0][at]),
+                std::bit_cast<float>(game_words[0][at + 1]), std::bit_cast<float>(game_words[0][at + 2]), std::bit_cast<float>(game_words[0][at + 3]));
   }
   std::printf("\n");
-  for (size_t k = 0; k < std::min<size_t>(errors.size(), 8); ++k) {
-    const size_t t = errors[k].second / 100000000;
-    const size_t i = errors[k].second % 100000000;
+  for (const auto& [error, t, i] : worst) {
+    D3D11_TEXTURE2D_DESC target_desc = {};
+    reference.targets[t]->GetDesc(&target_desc);
+    const size_t width = target_desc.Width;
     const size_t texel = i / 4;
-    const auto value = [&](const Output& output, size_t c) { return std::bit_cast<float>(output.words[t][texel * 4 + c]); };
+    const auto value = [&](const std::vector<std::vector<uint32_t>>& words, size_t c) { return std::bit_cast<float>(words[t][texel * 4 + c]); };
     std::printf("     target %zu x %zu y %zu layer %zu .%c: game (%.6g %.6g %.6g %.6g), test (%.6g %.6g %.6g %.6g)\n", t, texel % width,
-                (texel / width) % HEIGHT, texel / (width * HEIGHT), "xyzw"[i % 4], value(reference, 0), value(reference, 1),
-                value(reference, 2), value(reference, 3), value(test, 0), value(test, 1), value(test, 2), value(test, 3));
+                (texel / width) % target_desc.Height, texel / (width * target_desc.Height), "xyzw"[i % 4], value(game_words, 0),
+                value(game_words, 1), value(game_words, 2), value(game_words, 3), value(test_words, 0), value(test_words, 1),
+                value(test_words, 2), value(test_words, 3));
   }
 }
 
@@ -1115,18 +1370,121 @@ static std::string Number(double value) {
 
 int main(int argc, char** argv) {
   REQUIRE(argc >= 2);
-  // WARP until R-622: on the 5090 RyseSrgb upscale00_0xCD8548F6 FAILs and Ryse video00 / 01's controls are not caught.
-  REQUIRE(SUCCEEDED(D3D11CreateDevice(tw_test::Adapter(/*warp=*/true).Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, &device, nullptr, &context)));
+  const ComPtr<IDXGIAdapter1> adapter = tw_test::Adapter();
+  REQUIRE(SUCCEEDED(D3D11CreateDevice(adapter.Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION,
+                                      &device, nullptr, &context)));
+  DXGI_ADAPTER_DESC1 adapter_desc = {};
+  REQUIRE(SUCCEEDED(adapter->GetDesc1(&adapter_desc)));
+  const bool warp = (adapter_desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE) != 0;
+  // Compare's doubles (ddiv).
+  D3D11_FEATURE_DATA_D3D11_OPTIONS options = {};
+  REQUIRE(SUCCEEDED(device->CheckFeatureSupport(D3D11_FEATURE_D3D11_OPTIONS, &options, sizeof(options))) && options.ExtendedDoublesShaderInstructions);
+  // Compare's rules on crafted texels (ktv_1204 SHOULD-5), on the run's own device (the 5090's doubles): two WIDTH x
+  // HEIGHT targets of 0 but a case's texels (at the corners and the middle: other groups), its worst, clamped and
+  // outliers by hand. Silent when they hold; the run stops when one does not.
+  {
+    constexpr uint32_t INF = 0x7F800000u;
+    constexpr uint32_t NEGATIVE_INF = 0xFF800000u;
+    constexpr uint32_t NAN_BITS = 0x7FC00000u;
+    constexpr auto F = [](float value) { return std::bit_cast<uint32_t>(value); };
+    struct Crafted {
+      const char* name;
+      bool integer, eight_bit;
+      std::vector<std::array<uint32_t, 8>> texels;  // the game's 4 values, then ours
+      double worst, clamped;
+      size_t outliers;
+      double slack = 0.0;  // a float32 denormal: ftod may flush it (D3D11.3 22.17.2)
+    };
+    const Crafted cases[] = {
+        {"equal bits (NaN, SENTINEL)", false, true,
+         {{NAN_BITS, F(2.f), SENTINEL, F(-1.f), NAN_BITS, F(2.f), SENTINEL, F(-1.f)}}, 0.0, 0.0, 0},
+        {"+0 / -0", false, true, {{0u, 0u, 0u, 0u, 0x80000000u, 0x80000000u, 0x80000000u, 0x80000000u}}, 0.0, 0.0, 0},
+        {"a denormal", false, true, {{1u, 0u, 0u, 0u, 0u, 0u, 0u, 0u}}, 0.0, 0.0, 0, 1.5e-45},
+        {"NaN both", false, true, {{NAN_BITS, 0u, 0u, 0u, 0xFFC00001u, 0u, 0u, 0u}}, 0.0, 0.0, 0},
+        {"the game's NaN", false, true, {{NAN_BITS, 0u, 0u, 0u, F(0.5f), 0u, 0u, 0u}}, 0.5, 0.5, 1},
+        {"our NaN", false, true, {{F(0.5f), 0u, 0u, 0u, NAN_BITS, 0u, 0u, 0u}}, INFINITY, INFINITY, 1},
+        {"SENTINEL", false, true, {{SENTINEL, 0u, 0u, 0u, 0u, 0u, 0u, 0u}}, INFINITY, INFINITY, 1},
+        {"an integer target", true, true, {{1u, 0u, 0u, 0u, 2u, 0u, 0u, 0u}}, INFINITY, INFINITY, 1},
+        {"the game's +inf, 8-bit", false, true,
+         {{INF, 0u, 0u, 0u, F(1.f), 0u, 0u, 0u}, {0u, INF, 0u, 0u, 0u, F(0.25f), 0u, 0u}}, 0.75, 0.75, 1},
+        {"the game's -inf, float", false, false, {{0u, 0u, NEGATIVE_INF, 0u, 0u, 0u, F(-1e30f), 0u}}, INFINITY, 0.0, 1},
+        {"past 1, 8-bit", false, true, {{F(1.5f), 0u, 0u, 0u, F(1.f), 0u, 0u, 0u}}, 0.0, 0.0, 0},
+        {"past 1, float", false, false, {{F(1.5f), 0u, 0u, 0u, F(1.f), 0u, 0u, 0u}}, 0.5 / 1.5, 0.0, 1},
+        {"below 0, float", false, false, {{F(-5.f), 0u, 0u, 0u, 0u, 0u, 0u, 0u}}, 1.0, 0.0, 1},
+        // An earlier value past TOLERANCE by its relative difference: the texel no outlier for its later one.
+        {"the outlier rule", false, true,
+         {{F(1.5f), F(0.5f), 0u, 0u, F(1.f), F(0.75f), 0u, 0u}, {0u, F(0.5f), 0u, 0u, 0u, F(0.75f), 0u, 0u}},
+         0.25, 0.25, 1},
+        {"the worst of the groups", false, true,
+         {{F(0.25f), 0u, 0u, 0u, F(0.5f), 0u, 0u, 0u}, {0u, 0u, 0u, F(0.f), 0u, 0u, 0u, F(0.75f)},
+          {0u, 0u, F(0.5f), 0u, 0u, 0u, F(0.5001f), 0u}},
+         0.75, 0.75, 2},
+    };
+    static constexpr std::array<std::array<UINT, 2>, 3> AT = {
+        {{0, 0}, {WIDTH - 1, HEIGHT - 1}, {WIDTH / 2 + 7, HEIGHT / 2 + 9}}};
+    const std::vector<uint32_t> zero(size_t{WIDTH} * HEIGHT * 4);
+    const D3D11_TEXTURE2D_DESC desc = {.Width = WIDTH, .Height = HEIGHT, .MipLevels = 1, .ArraySize = 1,
+                                       .Format = OUTPUT_FORMAT, .SampleDesc = {.Count = 1},
+                                       .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_SHADER_RESOURCE};
+    const D3D11_SUBRESOURCE_DATA init = {.pSysMem = zero.data(), .SysMemPitch = WIDTH * 16};
+    std::array<ComPtr<ID3D11Texture2D>, 2> sides;  // the game's, ours
+    for (auto& side : sides) REQUIRE(SUCCEEDED(device->CreateTexture2D(&desc, &init, &side)));
+    const auto write = [](ID3D11Texture2D* texture, size_t t, const uint32_t* texel) {
+      const D3D11_BOX box = {.left = AT[t][0], .top = AT[t][1], .front = 0,
+                             .right = AT[t][0] + 1, .bottom = AT[t][1] + 1, .back = 1};
+      context->UpdateSubresource(texture, 0, &box, texel, 16, 16);
+    };
+    for (const Crafted& crafted : cases) {
+      for (size_t side = 0; side < 2; ++side) {
+        for (size_t t = 0; t < crafted.texels.size(); ++t) {
+          write(sides[side].Get(), t, crafted.texels[t].data() + 4 * side);
+        }
+      }
+      const Difference difference = Compare({.targets = {sides[0]}, .integer = {crafted.integer}},
+                                            {.targets = {sides[1]}, .integer = {crafted.integer}}, crafted.eight_bit);
+      const auto matches = [&](double value, double expected) {
+        return value == expected || std::abs(value - expected) <= crafted.slack;
+      };
+      const bool held = difference.valid && matches(difference.worst, crafted.worst)
+                        && matches(difference.clamped, crafted.clamped) && difference.outliers == crafted.outliers;
+      if (!held) {
+        std::printf("Compare's check '%s': worst %.17g clamped %.17g outliers %zu\n", crafted.name, difference.worst,
+                    difference.clamped, difference.outliers);
+      }
+      REQUIRE(held);
+      for (const auto& side : sides) {
+        for (size_t t = 0; t < crafted.texels.size(); ++t) write(side.Get(), t, zero.data());
+      }
+    }
+  }
   D3D11_FEATURE_DATA_D3D11_OPTIONS3 options3 = {};
   layer_output = SUCCEEDED(device->CheckFeatureSupport(D3D11_FEATURE_D3D11_OPTIONS3, &options3, sizeof(options3)))
                  && options3.VPAndRTArrayIndexFromAnyShaderFeedingRasterizer;
+  // Private bytes after every row and mutant: past RENODX_TW_TEST_MAX_PRIVATE_GB (16 by default) the run stops ("FAIL
+  // setup") before Windows' commit limit stops it and the shared ticket's other holders with it (14:32).
+  double max_private_gb = 16.0;
+  if (char value[32] = {}; GetEnvironmentVariableA("RENODX_TW_TEST_MAX_PRIVATE_GB", value, sizeof(value)) > 0) {
+    max_private_gb = std::atof(value);
+  }
+  const auto memory_gb = [&](const std::string& at) {
+    PROCESS_MEMORY_COUNTERS_EX counters = {.cb = sizeof(counters)};
+    REQUIRE(GetProcessMemoryInfo(GetCurrentProcess(), reinterpret_cast<PROCESS_MEMORY_COUNTERS*>(&counters),
+                                 sizeof(counters)));
+    const std::array<double, 2> gb = {counters.PrivateUsage / 1073741824.0, counters.PeakPagefileUsage / 1073741824.0};
+    if (gb[0] > max_private_gb) {
+      std::printf("FAIL setup: %s: private %.1f GB past RENODX_TW_TEST_MAX_PRIVATE_GB %.1f\n", at.c_str(), gb[0],
+                  max_private_gb);
+      std::exit(2);
+    }
+    return gb;
+  };
   bool run_mutants = true;
   std::string dump;  // --dump <parts of shader names, comma-separated>: their worst texels
   for (int a = 2; a < argc; ++a) {
     if (std::string_view(argv[a]) == "--no-mutants") run_mutants = false;
     if (std::string_view(argv[a]) == "--dump" && a + 1 < argc) dump = argv[++a];
   }
-  int exact = 0, r6 = 0, failed = 0, blind = 0, gamma_checked = 0, gamma_failed = 0;
+  int exact = 0, r6 = 0, info = 0, failed = 0, blind = 0, gamma_checked = 0, gamma_failed = 0;
   std::vector<std::string> gamma_lines;
   std::printf("%-12s %-34s %-8s %-9s %-9s %-9s %-9s %s\n", "game", "shader", "result", "exact", "full", "control", "mutants", "notes");
   for (const Case& entry : ReadManifest(argv[1])) {
@@ -1138,74 +1496,118 @@ int main(int argc, char** argv) {
       continue;
     }
     const bool bright_pass = Lower(entry.shader).starts_with("bloom");
+    // The manifest's screen_uv=1: a full-screen pass whose texcoord addresses the screen (the game's quad at 100%).
+    const bool screen_uv = std::ranges::any_of(entry.settings, [](const auto& setting) { return setting.first == "screen_uv" && setting.second != 0.f; });
     const ComPtr<ID3D11VertexShader> vertex =
-        game.vertex ? ComPtr<ID3D11VertexShader>() : VertexShaderFor(game.reflection.Get(), ScreenUv(entry.settings), entry.inputs);
+        game.vertex ? ComPtr<ID3D11VertexShader>() : VertexShaderFor(game.reflection.Get(), screen_uv, entry.inputs);
     const auto run = [&](const std::vector<uint8_t>& code, const Setup& setup) {
       if (game.vertex) return DrawVertex(code, game, setup);
-      return vertex ? DrawPixel(code, game.reflection.Get(), vertex.Get(), setup) : Output{};
+      ComPtr<ID3D11PixelShader> pixel;
+      if (!vertex || FAILED(device->CreatePixelShader(code.data(), code.size(), nullptr, &pixel))) return Output{};
+      return DrawPixel(pixel.Get(), game.reflection.Get(), vertex.Get(), setup);
     };
     const Binds binds = MakeBinds(entry.binds);
-    const Setup exact_setup = WithBinds(MakeSetup(game, addon, entry.settings, entry.registers, false, bright_pass), binds, true);
+    const bool eight_bit = !entry.float_target;
+    const Setup exact_setup = WithBinds(MakeSetup(game, addon, entry.settings, entry.registers, entry.textures, false, bright_pass), binds, true);
     const Output reference = run(game.code, exact_setup);
-    const Output exact_output = run(addon.code, WithBinds(MakeSetup(game, addon, entry.settings, entry.registers, false, bright_pass), binds, false));
-    const Difference exact_difference = Compare(reference, exact_output);
+    const Output exact_output = run(addon.code, WithBinds(MakeSetup(game, addon, entry.settings, entry.registers, entry.textures, false, bright_pass), binds, false));
+    const Difference exact_difference = Compare(reference, exact_output, eight_bit);
+    // A / A: the game's bytes drawn again (R-641: a driver may compile a draw's shader in variants). Not 0: noted; not
+    // exact: the control's catch may be that, so the control counts as missed.
+    const Difference again = Compare(reference, run(game.code, exact_setup), eight_bit);
     // The binds' check: on the game's own constants (no registers) the add-on with its binds differs from it without them.
     bool binds_acted = true;
     if (!binds.addon.empty()) {
-      const Setup plain = MakeSetup(game, addon, entry.settings, "", false, bright_pass);
-      binds_acted = !Exact(Compare(run(addon.code, plain), run(addon.code, WithBinds(plain, binds, false))));
+      const Setup plain = MakeSetup(game, addon, entry.settings, "", entry.textures, false, bright_pass);
+      binds_acted = !Exact(Compare(run(addon.code, plain), run(addon.code, WithBinds(plain, binds, false)), eight_bit));
     }
     bool dumping = false;
     std::stringstream parts(dump);
     for (std::string part; std::getline(parts, part, ',');) dumping = dumping || (!part.empty() && Has(entry.game + " " + entry.shader, part));
-    if (dumping) DumpWorst("exact set", reference, exact_output, exact_setup.frame.target_width);
+    if (dumping) DumpWorst("exact set", reference, exact_output, eight_bit);
     Difference full_difference = exact_difference;
     if (exact_setup.bloom || bright_pass) {
-      const Setup full_setup = MakeSetup(game, addon, entry.settings, entry.registers, true, bright_pass);
+      const Setup full_setup = MakeSetup(game, addon, entry.settings, entry.registers, entry.textures, true, bright_pass);
       const Output full_reference = run(game.code, full_setup);
       const Output full_output = run(addon.code, full_setup);
-      full_difference = Compare(full_reference, full_output);
-      if (dumping) DumpWorst("full set", full_reference, full_output, full_setup.frame.target_width);
+      full_difference = Compare(full_reference, full_output, eight_bit);
+      if (dumping) DumpWorst("full set", full_reference, full_output, eight_bit);
     }
     // The control and the mutants: the game's bytes changed, against the game's own (the exact set).
     const auto swapped = mutants::SwapOutputSwizzle(game.code);
     const Output control_output = swapped.empty() ? Output{} : run(swapped, exact_setup);
-    const Difference control = Compare(reference, control_output);
-    if (dumping) DumpWorst("control", reference, control_output, exact_setup.frame.target_width);
-    const bool caught = control.valid && !Exact(control);
+    const Difference control = Compare(reference, control_output, eight_bit);
+    if (dumping) DumpWorst("control", reference, control_output, eight_bit);
+    const bool caught = control.valid && !Exact(control) && Exact(again);
     std::string mutant_text = "-";
     if (run_mutants) {
       twattila::dxbc::Program program = twattila::dxbc::Read(game.code);
       const auto constants = mutants::FloatConstants(program.tokens);
-      int seen = 0;
+      std::vector<std::vector<uint8_t>> codes;
       for (const size_t token : constants) {
         const uint32_t kept = program.tokens[token];
         program.tokens[token] = std::bit_cast<uint32_t>(std::bit_cast<float>(kept) * 1.02f);
-        const Difference mutant = Compare(reference, run(twattila::dxbc::Write(game.code, program), exact_setup));
-        if (!Exact(mutant)) ++seen;
+        codes.push_back(twattila::dxbc::Write(game.code, program));
         program.tokens[token] = kept;
+      }
+      // Their pixel shaders made on every thread first: the driver compiles each at its creation (one after another,
+      // Ryse's dof00's took over 6 minutes on the 5090: R-622, 12-01).
+      std::vector<ComPtr<ID3D11PixelShader>> pixels(codes.size());
+      if (!game.vertex && vertex) {
+        std::atomic<size_t> next = 0;
+        std::vector<std::jthread> workers;
+        for (unsigned w = 0; w < std::max(1u, std::thread::hardware_concurrency()); ++w) {
+          workers.emplace_back([&] {
+            for (size_t m = next++; m < codes.size(); m = next++) device->CreatePixelShader(codes[m].data(), codes[m].size(), nullptr, &pixels[m]);
+          });
+        }
+      }
+      int seen = 0;
+      for (size_t m = 0; m < codes.size(); ++m) {
+        Output output;
+        if (game.vertex) {
+          output = DrawVertex(codes[m], game, exact_setup);
+        } else if (pixels[m]) {
+          output = DrawPixel(pixels[m].Get(), game.reflection.Get(), vertex.Get(), exact_setup);
+        }
+        if (!Exact(Compare(reference, output, eight_bit))) ++seen;
+        memory_gb(entry.game + " " + entry.shader + " mutant " + std::to_string(m));
       }
       mutant_text = std::to_string(seen) + "/" + std::to_string(constants.size());
     }
     const char* result = "FAIL";
-    if (!exact_difference.valid || !reference.words.size()) {
+    if (!exact_difference.valid || reference.targets.empty()) {
       result = "FAIL";
     } else if (Exact(full_difference)) {
       result = (full_difference.worst <= TOLERANCE) ? "EXACT" : "EXACT*";
     } else if (Exact(exact_difference) && (exact_setup.bloom || bright_pass)) {
       result = "accepted";
     }
+    const bool smoke_bars = exact_difference.valid && std::isfinite(exact_difference.worst)
+                            && std::isfinite(full_difference.worst) && caught;
+    if (entry.warp_gate && !warp && std::string_view(result) == "FAIL" && smoke_bars) result = "INFO";
     std::string note = exact_setup.note;
     if (!exact_difference.valid) note += " (no comparable output: the add-on's shader or its signature)";
     if (exact_difference.valid && !Exact(exact_difference) && exact_difference.clamped <= TOLERANCE) note += " (equal within 0-1: apart above 1 only)";
     if (std::string_view(result) == "EXACT*") note += " (" + std::to_string(full_difference.outliers) + " of " + std::to_string(full_difference.texels) + " texels past the tolerance)";
     if (std::string_view(result) == "accepted") note += " (R6: the bloom smoothing, as intended)";
+    if (std::string_view(result) == "INFO") {
+      note += " (WarpGate: driver class, WARP 4K its gate; smoke bars hold; " + std::to_string(full_difference.outliers)
+              + " of " + std::to_string(full_difference.texels) + " texels past the tolerance)";
+    }
+    if (entry.warp_gate && !warp && std::string_view(result) == "FAIL") note += " (WarpGate: a smoke bar broken)";
+    if (again.valid && again.worst != 0.0) note += " A/A " + Number(again.worst);
     if (!caught) note += " CONTROL NOT CAUGHT";
     if (!binds.addon.empty()) note += binds_acted ? " (binds acted)" : " BINDS DID NOTHING";
     if (std::string_view(result).starts_with("EXACT")) ++exact;
     if (std::string_view(result) == "accepted") ++r6;
+    if (std::string_view(result) == "INFO") ++info;
     if (std::string_view(result) == "FAIL") ++failed;
     if (!caught || !binds_acted) ++blind;
+    const std::array<double, 2> memory = memory_gb(entry.game + " " + entry.shader);
+    char memory_text[64];
+    std::snprintf(memory_text, sizeof(memory_text), " | private %.1f GB, peak %.1f GB", memory[0], memory[1]);
+    note += memory_text;
     std::printf("%-12s %-34s %-8s %-9s %-9s %-9s %-9s%s\n", entry.game.c_str(), entry.shader.c_str(), result,
                 Number(exact_difference.worst).c_str(), Number(full_difference.worst).c_str(), caught ? Number(control.worst).c_str() : (swapped.empty() ? "NONE" : ("MISSED" + Number(control.worst)).c_str()),
                 mutant_text.c_str(), note.c_str());
@@ -1220,7 +1622,8 @@ int main(int argc, char** argv) {
       bool control_caught = true;
       double worst = 0.0;
       size_t limited = 0;  // texels past Peak in BT.2020 after the power: checked within Peak at their luminance
-      size_t unstable = 0;  // texels where off jumps with its Peak's last bits: not checked
+      size_t unstable = 0;  // texels where off jumps with its Peak 2e-6 up or down: not checked
+      std::string bits;  // each draw's Peak bit k (mode by mode, Paper White 1x then 2x)
       size_t near_black = 0;  // texels under 1e-4 of Paper White: not checked
       char worst_at[192] = "";
       std::array<double, 3> grey = {};  // PsychoV35, Paper White = UI: off, on, the 2.2 decode of off's value (nits)
@@ -1234,86 +1637,226 @@ int main(int argc, char** argv) {
             settings.emplace_back("gamma_correction", correction);
             settings.emplace_back("graphics_white_nits", graphics);
             settings.emplace_back("peak_white_nits", peak);
-            return run(addon.code, MakeSetup(game, addon, settings, entry.registers, false, bright_pass));
+            return run(addon.code, MakeSetup(game, addon, settings, entry.registers, entry.textures, false, bright_pass));
           };
           const Output off = draw(0.f, corrected_peak);
           const Output on = draw(1.f, PEAK);
-          if (off.words.empty() || on.words.size() != off.words.size() || on.words[0] == off.words[0]) continue;
-          const Output off_up = draw(0.f, corrected_peak * (1.f + 2e-6f));
-          const Output off_down = draw(0.f, corrected_peak * (1.f - 2e-6f));
+          if (off.targets.empty() || on.targets.size() != off.targets.size()) continue;
+          const std::vector<uint32_t> off_words = ReadBack(off.targets[0].Get());
+          const std::vector<uint32_t> on_words = ReadBack(on.targets[0].Get());
+          if (on_words == off_words) continue;
+          const std::array<std::vector<uint32_t>, 2> moved_words = {
+              ReadBack(draw(0.f, corrected_peak * (1.f + 2e-6f)).targets[0].Get()),
+              ReadBack(draw(0.f, corrected_peak * (1.f - 2e-6f)).targets[0].Get())};
           acted = true;
-          const auto& off_words = off.words[0];
-          const auto& on_words = on.words[0];
-          // Each texel's colour against its brightest channel: a gamut-compressed highlight's smallest channel moves with
-          // the Peaks' last bit.
-          for (size_t texel = 0; texel + 3 < off_words.size(); texel += 4) {
-            std::array<double, 3> off_linear = {};
-            std::array<double, 3> on_linear = {};
+          const size_t texels = off_words.size() / 4;
+          const size_t threads = std::max(1u, std::thread::hardware_concurrency());
+          const double peak_frame = std::max(PEAK, DIFFUSE) / graphics;
+          const auto bt2020_max = [](const std::array<double, 3>& c) {
+            return std::max({0.6274040 * c[0] + 0.3292820 * c[1] + 0.0433136 * c[2],
+                             0.0690970 * c[0] + 0.9195400 * c[1] + 0.0113612 * c[2],
+                             0.0163916 * c[0] + 0.0880132 * c[1] + 0.8955950 * c[2]});
+          };
+          const auto luminance = [](const std::array<double, 3>& c) {
+            return 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
+          };
+          // As the swap chain proxy shows them: in BT.2020, below 0 clipped (the power keeps a negative channel's
+          // sign).
+          const auto shown = [](const std::array<double, 3>& c) {
+            return std::array<double, 3>{std::max(0.0, 0.6274040 * c[0] + 0.3292820 * c[1] + 0.0433136 * c[2]),
+                                         std::max(0.0, 0.0690970 * c[0] + 0.9195400 * c[1] + 0.0113612 * c[2]),
+                                         std::max(0.0, 0.0163916 * c[0] + 0.0880132 * c[1] + 0.8955950 * c[2])};
+          };
+          // The reference at a texel: off's value decoded at the frame's gamma, x^1.1 at Paper White.
+          const auto expected_of = [&](const std::vector<uint32_t>& words, size_t texel) {
             std::array<double, 3> expected = {};
-            bool usable = true;
-            double off_brightest = 1e-6;
-            double off_moved = 0.0;
             for (size_t c = 0; c < 3; ++c) {
-              usable = usable && off_words[texel + c] != SENTINEL && on_words[texel + c] != SENTINEL;
-              const double off_value = std::bit_cast<float>(off_words[texel + c]);
-              off_brightest = std::max(off_brightest, std::abs(off_value));
-              for (const Output* other : {&off_up, &off_down}) {
-                off_moved = std::max(off_moved, std::abs(std::bit_cast<float>(other->words[0][texel + c]) - off_value));
-              }
-              off_linear[c] = sign_pow(std::bit_cast<float>(off_words[texel + c]), entry.frame_gamma);
-              on_linear[c] = sign_pow(std::bit_cast<float>(on_words[texel + c]), 2.2);
-              expected[c] = paper_white * sign_pow(off_linear[c] / paper_white, 2.2 / entry.frame_gamma);
-              usable = usable && std::isfinite(off_linear[c]) && std::isfinite(on_linear[c]);
+              const double off_linear = sign_pow(std::bit_cast<float>(words[texel + c]), entry.frame_gamma);
+              expected[c] = paper_white * sign_pow(off_linear / paper_white, 2.2 / entry.frame_gamma);
             }
-            if (!usable) continue;
-            if (off_moved > GAMMA_TOLERANCE * off_brightest) {
-              ++unstable;
-              continue;
-            }
-            // Under 0.02 nits at 203: PsychoV30's black cut-off turns a colour grey at isolated Peak bits (Warhammer's t03
-            // texel 80 at 865.0 nits, not at 864 or 866, nor at 2e-6 either side of 865.06), so not caught above.
-            if (std::max({std::abs(off_linear[0]), std::abs(off_linear[1]), std::abs(off_linear[2])}) < 1e-4 * paper_white) {
-              ++near_black;
-              continue;
-            }
-            // Past Peak in BT.2020 (a saturated highlight the power lifted): within Peak at its luminance instead.
-            const auto bt2020_max = [](const std::array<double, 3>& c) {
-              return std::max({0.6274040 * c[0] + 0.3292820 * c[1] + 0.0433136 * c[2], 0.0690970 * c[0] + 0.9195400 * c[1] + 0.0113612 * c[2],
-                               0.0163916 * c[0] + 0.0880132 * c[1] + 0.8955950 * c[2]});
-            };
-            const auto luminance = [](const std::array<double, 3>& c) { return 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2]; };
-            const double peak_frame = std::max(PEAK, DIFFUSE) / graphics;
-            if (bt2020_max(expected) > peak_frame) {
-              const double error = std::max(bt2020_max(on_linear) / peak_frame - 1.0,
-                                            std::abs(luminance(on_linear) - std::min(luminance(expected), peak_frame)) / peak_frame);
-              if (error > worst) {
-                worst = error;
-                std::snprintf(worst_at, sizeof(worst_at), " (worst: mode %.0f, Paper White %.0fx, texel %zu past Peak: BT.2020 %.6g, Y %.6g of %.6g)",
-                              mode, paper_white, texel / 4, bt2020_max(on_linear), luminance(on_linear), luminance(expected));
-              }
-              ++limited;
-              continue;
-            }
-            // As the swap chain proxy shows them: in BT.2020, below 0 clipped (the power keeps a negative channel's sign).
-            const auto shown = [](const std::array<double, 3>& c) {
-              return std::array<double, 3>{std::max(0.0, 0.6274040 * c[0] + 0.3292820 * c[1] + 0.0433136 * c[2]),
-                                           std::max(0.0, 0.0690970 * c[0] + 0.9195400 * c[1] + 0.0113612 * c[2]),
-                                           std::max(0.0, 0.0163916 * c[0] + 0.0880132 * c[1] + 0.8955950 * c[2])};
-            };
-            const auto on_shown = shown(on_linear);
-            const auto expected_shown = shown(expected);
-            const double brightest = std::max({1e-6, expected_shown[0], expected_shown[1], expected_shown[2]});
-            for (size_t c = 0; c < 3; ++c) {
-              const double error = std::abs(on_shown[c] - expected_shown[c]) / brightest;
-              if (error <= worst) continue;
-              worst = error;
-              std::snprintf(worst_at, sizeof(worst_at), " (worst: mode %.0f, Paper White %.0fx, texel %zu BT.2020 %c: on %.6g, expected %.6g)", mode,
-                            paper_white, texel / 4, "rgb"[c], on_shown[c], expected_shown[c]);
+            return expected;
+          };
+          const auto on_of = [&](size_t texel) {
+            std::array<double, 3> on_linear = {};
+            for (size_t c = 0; c < 3; ++c) on_linear[c] = sign_pow(std::bit_cast<float>(on_words[texel + c]), 2.2);
+            return on_linear;
+          };
+          // Each texel's measure from off itself (k 0), whatever k: not checked (off not usable, off jumps with its
+          // Peak 2e-6 up or down, near black), failed (on not written or not finite where off is usable), past Peak
+          // (within Peak at its luminance) or shown (each channel against the brightest).
+          enum : uint8_t { SKIPPED, UNSTABLE, NEAR_BLACK, ON_UNUSABLE, LIMITED, SHOWN };
+          std::vector<uint8_t> measure(texels, SKIPPED);
+          {
+            std::vector<std::jthread> workers;
+            for (size_t b = 0; b < threads; ++b) {
+              workers.emplace_back([&, b] {
+                for (size_t t = texels * b / threads; t < texels * (b + 1) / threads; ++t) {
+                  const size_t texel = 4 * t;
+                  bool off_usable = true;
+                  bool on_usable = true;
+                  double off_brightest = 1e-6;
+                  double off_moved = 0.0;
+                  const std::array<double, 3> on_linear = on_of(texel);
+                  std::array<double, 3> off_linear = {};
+                  for (size_t c = 0; c < 3; ++c) {
+                    const double off_value = std::bit_cast<float>(off_words[texel + c]);
+                    off_linear[c] = sign_pow(off_value, entry.frame_gamma);
+                    off_usable = off_usable && off_words[texel + c] != SENTINEL && std::isfinite(off_linear[c]);
+                    on_usable = on_usable && on_words[texel + c] != SENTINEL && std::isfinite(on_linear[c]);
+                    off_brightest = std::max(off_brightest, std::abs(off_value));
+                    for (const auto& other : moved_words) {
+                      off_moved = std::max(off_moved, std::abs(std::bit_cast<float>(other[texel + c]) - off_value));
+                    }
+                  }
+                  if (!off_usable) continue;
+                  if (!on_usable) {
+                    measure[t] = ON_UNUSABLE;
+                    continue;
+                  }
+                  if (off_moved > GAMMA_TOLERANCE * off_brightest) {
+                    measure[t] = UNSTABLE;
+                    continue;
+                  }
+                  // Under 0.02 nits at 203: PsychoV30's black cut-off turns a colour grey at isolated Peak bits
+                  // (Warhammer's t03 texel 80 at 865.0 nits, not at 864 or 866, nor at 2e-6 either side of
+                  // 865.06), so not caught above.
+                  if (std::max({std::abs(off_linear[0]), std::abs(off_linear[1]), std::abs(off_linear[2])})
+                      < 1e-4 * paper_white) {
+                    measure[t] = NEAR_BLACK;
+                    continue;
+                  }
+                  // Past Peak in BT.2020 (a saturated highlight the power lifted): within Peak at its luminance
+                  // instead.
+                  if (bt2020_max(expected_of(off_words, texel)) > peak_frame) {
+                    measure[t] = LIMITED;
+                    continue;
+                  }
+                  measure[t] = SHOWN;
+                }
+              });
             }
           }
-          // The scene's grey (column 0, GREY_ROW): its green printed, the control on its brightest channel (Pharaoh's lens
+          limited += std::ranges::count(measure, LIMITED);
+          unstable += std::ranges::count(measure, UNSTABLE);
+          near_black += std::ranges::count(measure, NEAR_BLACK);
+          // Each texel's colour against its brightest channel: a gamut-compressed highlight's smallest channel moves
+          // with the Peaks' last bit. The texels in one block a thread (at 4K 8 million, 9 pows in doubles each: no GPU
+          // has a double pow), the blocks' results taken in texel order: the worst texel one pass in order finds. Only
+          // the reference comes from off at Peak bit k.
+          struct Block {
+            double worst = 0.0;
+            char worst_at[192] = "";
+          };
+          const auto check = [&](int k, const std::vector<uint32_t>& base_words) {
+            std::vector<Block> blocks(threads);
+            {
+              std::vector<std::jthread> workers;
+              for (size_t b = 0; b < threads; ++b) {
+                workers.emplace_back([&, b] {
+                  Block& block = blocks[b];
+                  for (size_t t = texels * b / threads; t < texels * (b + 1) / threads; ++t) {
+                    if (measure[t] == ON_UNUSABLE) {
+                      if (block.worst < INFINITY) {
+                        block.worst = INFINITY;
+                        std::snprintf(block.worst_at, sizeof(block.worst_at),
+                                      " (worst: mode %.0f, Paper White %.0fx, Peak bit %+d, texel %zu: on not written"
+                                      " or not finite where off is usable)",
+                                      mode, paper_white, k, t);
+                      }
+                      continue;
+                    }
+                    if (measure[t] != LIMITED && measure[t] != SHOWN) continue;
+                    const size_t texel = 4 * t;
+                    const std::array<double, 3> on_linear = on_of(texel);
+                    const std::array<double, 3> expected = expected_of(base_words, texel);
+                    if (measure[t] == LIMITED) {
+                      double error = std::max(bt2020_max(on_linear) / peak_frame - 1.0,
+                                              std::abs(luminance(on_linear) - std::min(luminance(expected), peak_frame))
+                                                  / peak_frame);
+                      // std::max drops a NaN reference's luminance arm: off at k may be NaN where off at k 0 is not.
+                      if (!std::isfinite(error) || !std::isfinite(luminance(expected))) {
+                        error = INFINITY;
+                      }
+                      if (error > block.worst) {
+                        block.worst = error;
+                        std::snprintf(block.worst_at, sizeof(block.worst_at),
+                                      " (worst: mode %.0f, Paper White %.0fx, Peak bit %+d, texel %zu past Peak:"
+                                      " BT.2020 %.6g, Y %.6g of %.6g)",
+                                      mode, paper_white, k, t, bt2020_max(on_linear), luminance(on_linear),
+                                      luminance(expected));
+                      }
+                      continue;
+                    }
+                    const auto on_shown = shown(on_linear);
+                    const auto expected_shown = shown(expected);
+                    const double brightest = std::max({1e-6, expected_shown[0], expected_shown[1], expected_shown[2]});
+                    for (size_t c = 0; c < 3; ++c) {
+                      double error = std::abs(on_shown[c] - expected_shown[c]) / brightest;
+                      if (!std::isfinite(error)) {
+                        error = INFINITY;
+                      }
+                      if (error <= block.worst) continue;
+                      block.worst = error;
+                      std::snprintf(block.worst_at, sizeof(block.worst_at),
+                                    " (worst: mode %.0f, Paper White %.0fx, Peak bit %+d, texel %zu BT.2020 %c:"
+                                    " on %.6g, expected %.6g)",
+                                    mode, paper_white, k, t, "rgb"[c], on_shown[c], expected_shown[c]);
+                    }
+                  }
+                });
+              }
+            }
+            Block result;
+            for (const Block& block : blocks) {
+              if (block.worst > result.worst) {
+                result = block;
+              }
+            }
+            return result;
+          };
+          // Off at its Peak's bits 0, +1, +2 (k, of the Peak in nits: 0.63 of a bit of HDR_PEAK = Peak / 203, so +1
+          // and +2 can land on one HDR_PEAK; never past HDR_PEAK +1): on's grade bridge peak is 1 HDR_PEAK bit above
+          // off's (D1 12-04). k 0 or +1 was within the bar in all 1,324 draws; +2 never drawn (12-04, WARP + 5090 at
+          // 4K). Drawn in this order while no k is within the bar, a picture equal to an earlier one skipped: the first
+          // k within the bar taken, else the lowest.
+          std::vector<std::vector<uint32_t>> bit_words;
+          int best_k = 0;
+          Block best = check(0, off_words);
+          double plus_one_worst = -1.0;
+          float bit_peak = corrected_peak;
+          for (const int k : {1, 2}) {
+            if (best.worst <= GAMMA_TOLERANCE) break;
+            bit_peak = std::nextafter(bit_peak, 2.f * PEAK);
+            if (std::bit_cast<uint32_t>(bit_peak / DIFFUSE) - std::bit_cast<uint32_t>(corrected_peak / DIFFUSE) > 1) {
+              break;
+            }
+            std::vector<uint32_t> words = ReadBack(draw(0.f, bit_peak).targets[0].Get());
+            if (words == off_words || std::ranges::find(bit_words, words) != bit_words.end()) {
+              if (k == 1) {
+                plus_one_worst = best.worst;  // +1 draws off itself
+              }
+              continue;
+            }
+            const Block result = check(k, words);
+            bit_words.push_back(std::move(words));
+            if (k == 1) {
+              plus_one_worst = result.worst;
+            }
+            if (result.worst >= best.worst) continue;
+            best = result;
+            best_k = k;
+          }
+          bits += (bits.empty() ? "" : ",") + std::to_string(best_k);
+          if (best_k == 2) {
+            bits += "(+1 " + Number(plus_one_worst) + ")";
+          }
+          if (best.worst > worst) {
+            worst = best.worst;
+            std::memcpy(worst_at, best.worst_at, sizeof(worst_at));
+          }
+          // The scene's grey (column 0, GREY_ROW: the cell's centre): its green printed, the control on its brightest channel (Pharaoh's lens
           // blood writes red alone).
-          const size_t at = 4 * size_t{GREY_ROW} * WIDTH + 1;
+          const size_t at = 4 * ((size_t{GREY_ROW} * HEIGHT + HEIGHT / 2) / ROWS * WIDTH + WIDTH / COLUMNS / 2) + 1;
           const double off_grey = sign_pow(std::bit_cast<float>(off_words[at]), entry.frame_gamma);
           const double on_grey = sign_pow(std::bit_cast<float>(on_words[at]), 2.2);
           size_t control_at = at;
@@ -1334,10 +1877,10 @@ int main(int argc, char** argv) {
         const bool passed = worst <= GAMMA_TOLERANCE && control_caught;
         ++gamma_checked;
         if (!passed) ++gamma_failed;
-        char line[768];
-        std::snprintf(line, sizeof(line), "%-12s %-34s %-4s worst %-8s grey (Rendering Mode %.0f, %.0f nits): off %.3f, on %.3f nits = 2.2 decode of off's value %.3f; %zu texels limited to Peak, %zu unstable, %zu near black%s%s",
+        char line[1024];
+        std::snprintf(line, sizeof(line), "%-12s %-34s %-4s worst %-8s grey (Rendering Mode %.0f, %.0f nits): off %.3f, on %.3f nits = 2.2 decode of off's value %.3f; %zu texels limited to Peak, %zu unstable, %zu near black; Peak bits %s%s%s",
                       entry.game.c_str(), entry.shader.c_str(), passed ? "ok" : "FAIL", Number(worst).c_str(), entry.modes.back(), DIFFUSE, grey[0],
-                      grey[1], grey[2], limited, unstable, near_black, control_caught ? "" : " CONTROL NOT CAUGHT", passed ? "" : worst_at);
+                      grey[1], grey[2], limited, unstable, near_black, bits.c_str(), control_caught ? "" : " CONTROL NOT CAUGHT", passed ? "" : worst_at);
         gamma_lines.emplace_back(line);
       }
     }
@@ -1346,7 +1889,8 @@ int main(int argc, char** argv) {
     std::printf("Gamma Correction: on decoded at 2.2 = Paper White x (off / Paper White)^1.1, every Rendering Mode, Paper White 1x and 2x UI\n");
     for (const auto& line : gamma_lines) std::printf("%s\n", line.c_str());
   }
-  std::printf("EXACT %d, accepted (R6: the bloom smoothing) %d, FAIL %d, control missed %d; Gamma Correction %d checked, %d failed\n", exact, r6,
-              failed, blind, gamma_checked, gamma_failed);
+  std::printf("EXACT %d, accepted (R6: the bloom smoothing) %d, INFO (WarpGate on a GPU) %d, FAIL %d, "
+              "control missed %d; Gamma Correction %d checked, %d failed\n",
+              exact, r6, info, failed, blind, gamma_checked, gamma_failed);
   return (failed == 0 && blind == 0 && gamma_failed == 0) ? 0 : 1;
 }
