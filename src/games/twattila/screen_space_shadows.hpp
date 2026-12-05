@@ -713,6 +713,7 @@ struct LightObjects {
   // plain ones with the block skip; their twins without it by precise x 2 + short.
   std::array<ComPtr<ID3D11ComputeShader>, 16> forms;
   std::array<ComPtr<ID3D11ComputeShader>, 4> noskip_forms;
+  ComPtr<ID3D11ComputeShader> noreach_shader;  // with the forms: sss_lights below LIGHT_FORMS_LENGTH (`shader`: the reach one)
   std::array<bool, 2> complete = {};  // each copy: every light draw's instances in it (none dropped, cut or unreadable)
   bool msaa = false;                  // the sun draw's depth multisampled (Compute's)
 };

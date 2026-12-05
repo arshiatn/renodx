@@ -151,8 +151,10 @@ static void MakeDevice(bool warp = true) {
   sss::internal::runtime.objects = {};
   use_light_forms = nullptr;
 #ifndef SSS_ROW_BEFORE
-  // The cases test their passes at every Length (--block-skip-gpu times BendShader's twins: it turns them on).
+  // The cases test their passes at every Length (--block-skip-gpu times BendShader's twins: it turns them on; case 18
+  // tests LIGHT_FORMS_LENGTH's cut on its own).
   sss::internal::use_skip_twins = false;
+  lights::internal::light_forms_cut = false;
   lights::internal::light_cull_test = false;
   lights::internal::light_reach_floor = true;
 #endif
@@ -3322,13 +3324,15 @@ static void TestOneWriter(const std::string& before_folder) {
 // its mirrored point at the screen's centre), a cluster (two lights 0.1 m apart, Torches 1: the bright one picked, reach
 // 1 m; the dim one reach 3 m) and an unscored neighbour (a light past the Range 0.1 m from a listed one, reach 4 m
 // against 1 m), both by the box's pillar; render scale 100% and (F2) 58% (the fallback
-// grid), 67%, 50%, 75%, 33% (the exact grids; the dense scene 100% and 58%); Length 60, 480, 1920 (both tiers); Auto
+// grid), 67%, 50%, 75%, 33% (the exact grids; the dense scene 100% and 58%); Length 60 (the forms by MakeDevice's
+// light_forms_cut false: the add-on takes them from LIGHT_FORMS_LENGTH), 480, 1920 (both tiers); Auto
 // Thickness and Precise off / on. Each: np_'s whole mask word-equal to the march before; the shipped forms with
 // L1 off (light_cull 0) word-equal to np_ and every R_j +inf; at 100% with L1 on: light_cull 1, every R_j finite and at
 // least its light's reach x 1.1, each listed light's bit the same at every pixel a drawn light matched to it reaches
 // (margin 0: what the 40 light shaders read) and nowhere 1 -> 0; below 100% L1 stays off (F1: light_cull 0, word-equal
 // to np_). The cull field off for each of its conditions (S0c not passed, a truncated copy, an unreadable draw, a
-// multisampled depth, below 100%), the candidate rule's R_j +inf past 4096 candidates. CONTROLS (must fail): margin -0.5
+// multisampled depth, below 100%), the candidate rule's R_j +inf past 4096 candidates. The shipped cut (light_forms_cut
+// true): Length 60, 240, 400 sss_lights and the march before, 480 and 1920 the forms. CONTROLS (must fail): margin -0.5
 // (BEND_SSS_TEST_REACH_MARGIN), M1 (the vote culls when any lane is out), M3 (the next light's sphere) on the box; M2 (a
 // row short) word-equal; M5 (no match window) on the cluster; M7 (scored instances only) on the unscored neighbour.
 // INFO: M4 (L2 for w <= 0: the shipped forms keep today's reads there) on the torch behind, npf_ (L3: not exact with
@@ -3683,6 +3687,28 @@ static void TestLightFormsGpu(const std::string& before_folder) {
   };
   field("an unreadable draw", [&] { by_hand(true, false); });
   field("a multisampled depth", [&] { by_hand(false, true); });
+
+  // The shipped cut (LIGHT_FORMS_LENGTH, 12-06) on the box with L1 asked for: below it (400: between timed Lengths)
+  // sss_lights (every R_j word 0) and the march before (word-equal to it); from it sss_lights_reach and the light forms
+  // (light_cull 1, every R_j finite).
+  int cut_wrong = 0;
+  for (const float length : {60.f, 240.f, 400.f, 480.f, 1920.f}) {
+    settings.samples = length;
+    lights::internal::light_forms_cut = true;
+    const LightRun shipped = run(box, scenes[0], settings, full, true, UseLightForms(&own, reach));
+    lights::internal::light_forms_cut = false;
+    bool good = shipped.dispatches[0][0] > 0;
+    if (length >= lights::internal::LIGHT_FORMS_LENGTH) {
+      good = good && shipped.cull == 1 && wrong_radii(shipped, false) == 0;
+    } else {
+      for (int32_t entry = 0; entry < shipped.dispatches[0][0]; ++entry) good = good && shipped.dispatches[2 + (2 * entry)][2] == 0;
+      good = good && equal(shipped.mask, run(box, scenes[0], settings, full, false, UseLightForms(nullptr, reach)).mask);
+    }
+    cut_wrong += good ? 0 : 1;
+    std::printf("   the shipped cut, L%.0f: %s\n", length,
+                good ? (length >= lights::internal::LIGHT_FORMS_LENGTH ? "the light forms" : "the march before") : "WRONG");
+  }
+  CHECK(cut_wrong == 0);
   lights::internal::light_cull_test = false;
   lights::internal::light_reach_floor = true;
 }
@@ -5375,7 +5401,8 @@ static void TimeBlockSkip(const std::string& before_folder, D3D_DRIVER_TYPE driv
 // light forms' noskip twins against the block-skip ones, L1 on: LIGHT_SKIP_LENGTH's cut). Rows: case 18's box, dense,
 // far lights and all in reach; 8 and 32 torches; 100% and 58%; Length 60, 240, 480, 960, 1920 (skip: 480, 960, 1920);
 // Auto Thickness on: box, 32 torches, Length 240 and 1920; Precise on: box, 32 torches, Length 240 and 1920 (A, A-off);
-// sentinels at 67% (DLSS Quality, F2): box and dense, 32 torches, Length 240 and 960 (A, A-off).
+// sentinels at 67% (DLSS Quality, F2): box and dense, 32 torches, Length 240 and 960 (A, A-off). MakeDevice turns
+// LIGHT_FORMS_LENGTH's cut off: every form at every Length.
 static void TimeLightForms(const std::string& before_folder) {
   std::printf("R-817 Step A: the torch light forms' times on the hardware GPU at 3840 x 2160 (K = 8)\n");
   MakeDevice(false);

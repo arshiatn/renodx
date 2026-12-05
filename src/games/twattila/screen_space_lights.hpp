@@ -56,6 +56,14 @@ static bool light_cull_test = GetEnvironmentVariableW(L"RENODX_TW_TEST_LIGHT_CUL
 // The light forms' block skip from this Length (BendShader's 960 for the extended march without Find, night 12-04's T2)
 // until its own timing pairing re-cuts it; no Resolution term: the torches march at Full.
 constexpr float LIGHT_SKIP_LENGTH = 960.f;
+// R-817 Step A's forms (sss_lights_reach + the light forms) only from this Length: night 12-06's stage 6
+// (--light-forms-time, RTX 5090 at 4K, K 8; sa6_verdict_1206.txt) had A and A-off faster in every row at 480, 960 and
+// 1920, slower rows at 60 (A 10 / 16, A-off 16 / 16, up to +0.043 ms) and 240 (2 / 22 each, the 67% sentinels, +0.014
+// ms). Below it sss_lights and the march before them; a Length between timed ones takes the cut below it. L3 (fh_) was
+// slower at every Length: test builds only.
+constexpr float LIGHT_FORMS_LENGTH = 480.f;
+// Test only (the add-on keeps true; the cases set false: Step A's forms at every Length): LIGHT_FORMS_LENGTH's cut.
+static bool light_forms_cut = true;
 // Test only (the add-on keeps true): R-817 Q3 (a), every R_j at least the session's largest reach.
 static bool light_reach_floor = true;
 
@@ -141,12 +149,13 @@ inline bool OnLightDraw(ID3D11DeviceContext* native, const Instances& instances)
              && SUCCEEDED(device->CreateShaderResourceView(lights.instances[index].Get(), &instances_view, lights.instances_srv[index].GetAddressOf()));
     }
 #if __has_include(<embed/sss_bend_lights.h>)
-    // R-817's light forms (LightObjects::forms' order) and the list cleared once: its header's z holds the session's
-    // largest reach (sss_lights_reach), from 0.
+    // R-817's light forms (LightObjects::forms' order), sss_lights for below LIGHT_FORMS_LENGTH and the list cleared
+    // once: its header's z holds the session's largest reach (sss_lights_reach), from 0.
     const auto compute = [&](const auto& code, ComPtr<ID3D11ComputeShader>* shader) {
       return SUCCEEDED(device->CreateComputeShader(code.data(), code.size(), nullptr, shader->GetAddressOf()));
     };
-    made = made && compute(__sss_bend_lights, &lights.forms[0])
+    made = made && compute(__sss_lights, &lights.noreach_shader)
+           && compute(__sss_bend_lights, &lights.forms[0])
            && compute(__sss_bend_lights_auto, &lights.forms[1])
            && compute(__sss_bend_lights_steps, &lights.forms[2])
            && compute(__sss_bend_lights_auto_steps, &lights.forms[3])
@@ -237,6 +246,11 @@ inline bool OnLightDraw(ID3D11DeviceContext* native, const Instances& instances)
       const bool proven = internal::LIGHT_CULL_PROVEN || internal::light_cull_test;
       settings.light_cull = ((proven && light_cull_scale && !lights.msaa && lights.complete[last]) ? 1u : 0u);
       settings.light_reach_floor = (internal::light_reach_floor ? 1u : 0u);
+      // Below LIGHT_FORMS_LENGTH sss_lights (it zeroes the list header's z: the session's largest reach restarts there).
+      const bool light_forms = !internal::light_forms_cut || runtime.settings.samples >= internal::LIGHT_FORMS_LENGTH;
+      const auto& pick = (light_forms ? lights.shader : lights.noreach_shader);
+#else
+      const auto& pick = lights.shader;
 #endif
       if (!pass_dump::Bytes("sss.lights_settings", &settings, sizeof(settings))) return false;
       if (std::memcmp(&settings, &lights.uploaded_settings, sizeof(settings)) != 0) {
@@ -246,7 +260,7 @@ inline bool OnLightDraw(ID3D11DeviceContext* native, const Instances& instances)
       const ComputeState game_state(native);
       {
         const pass_timing::OwnPass mark(native, "sss_lights", pass_timing::Stage::COMPUTE);
-        ComputeState::Bind(native, lights.shader.Get(), {lights.instances_srv[last].Get(), lights.draws_srv.Get()},
+        ComputeState::Bind(native, pick.Get(), {lights.instances_srv[last].Get(), lights.draws_srv.Get()},
                            {lights.dispatches_uav.Get(), lights.coordinates_uav.Get(), lights.arguments_uav.Get(), lights.list_uav.Get()},
                            {lights.camera.Get(), nullptr, objects.settings.Get(), nullptr, lights.settings.Get()});
         native->Dispatch(1, 1, 1);
@@ -264,15 +278,22 @@ inline bool OnLightDraw(ID3D11DeviceContext* native, const Instances& instances)
       // The sun's render share and sample count (screen_space_shadows' Compute): the march's steps and its tier.
 #if __has_include(<embed/sss_bend_lights.h>)
       // R-817's light forms (b1: the lights' positions, L1's sphere centres): the block skip from LIGHT_SKIP_LENGTH,
-      // else its twin (the *_steps and Auto Thickness forms have no skip).
-      const bool precise = runtime.settings.precise;
-      const bool auto_thickness = runtime.settings.auto_thickness;
-      const size_t tier = (precise ? 2 : 0) + (short_tier ? 1 : 0);
-      const bool noskip = !steps && !auto_thickness && screen_space_shadows::internal::use_skip_twins
-                          && runtime.settings.samples < internal::LIGHT_SKIP_LENGTH;
-      const size_t form = (((tier * 2) + (steps ? 1 : 0)) * 2) + (auto_thickness ? 1 : 0);
-      const auto& march = (noskip ? lights.noskip_forms[tier] : lights.forms[form]);
-      ComputeState::Bind(native, march.Get(),
+      // else its twin (the *_steps and Auto Thickness forms have no skip). Below LIGHT_FORMS_LENGTH the march before them
+      // (they read no b1).
+      ID3D11ComputeShader* march = nullptr;
+      if (light_forms) {
+        const bool precise = runtime.settings.precise;
+        const bool auto_thickness = runtime.settings.auto_thickness;
+        const size_t tier = (precise ? 2 : 0) + (short_tier ? 1 : 0);
+        const bool noskip = !steps && !auto_thickness && screen_space_shadows::internal::use_skip_twins
+                            && runtime.settings.samples < internal::LIGHT_SKIP_LENGTH;
+        const size_t form = (((tier * 2) + (steps ? 1 : 0)) * 2) + (auto_thickness ? 1 : 0);
+        const auto& form_shader = (noskip ? lights.noskip_forms[tier] : lights.forms[form]);
+        march = form_shader.Get();
+      } else {
+        march = screen_space_shadows::internal::BendShader(objects, true, variant);
+      }
+      ComputeState::Bind(native, march,
                          {objects.depth_srv.Get(), objects.parameters_srv.Get(), thin, nullptr, lights.dispatches_srv.Get(), lights.coordinates_srv.Get()},
                          {nullptr, nullptr, nullptr, lights.mask_uav.Get()},
                          {lights.camera.Get(), lights.constants.Get(), objects.settings.Get(), lights.mode.Get(), lights.settings.Get()});
