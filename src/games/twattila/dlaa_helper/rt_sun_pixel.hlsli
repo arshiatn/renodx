@@ -184,3 +184,13 @@
       visibility[id.xy] = sun_visibility;
     }
   }
+#if defined(PT_ORIGIN_DUMP)
+  // Lab (U2 3.3; a control build's define, never a player's): an 8-bit hash of the rays' origin and the normal written
+  // over visibility, so the dumps of both callers (rt_trace, rt_pt_primary) compare them. Ours: no new UAV (the VRAM row
+  // stays 0); a pixel whose origin or normal differs keeps its byte with odds 1 in 256, so a control's FAIL counts pixels.
+  uint origin_hash = asuint(origin.x) * 0x9E3779B1u ^ asuint(origin.y) * 0x85EBCA77u ^ asuint(origin.z) * 0xC2B2AE3Du
+                     ^ asuint(normal.x) * 0x27D4EB2Fu ^ asuint(normal.y) * 0x165667B1u ^ asuint(normal.z) * 0xD3A2646Bu;
+  origin_hash ^= origin_hash >> 16;
+  origin_hash ^= origin_hash >> 8;
+  visibility[id.xy] = float(origin_hash & 0xFFu) / 255.f;
+#endif
