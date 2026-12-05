@@ -7,6 +7,7 @@
 
 #include <d3d11_4.h>
 #include <wrl/client.h>
+#include <xmmintrin.h>
 
 #include <algorithm>
 #include <array>
@@ -27,6 +28,7 @@
 #include <shared_mutex>
 #include <span>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <type_traits>
 #include <unordered_map>
@@ -52,6 +54,7 @@
 #include "./frame_history.hpp"
 #include "./frame_trace.hpp"
 #include "./nvapi.hpp"
+#include "./pass_dump.hpp"
 
 // Ray tracing through the DLAA helper, the part any D3D11 game can use (rt_scene.hpp adds the Total War games' passes and
 // settings; Ryse, Expeditions and Shogun 2 use this alone): DXR runs in the 64-bit helper (dlaa_bridge.h v4-v8,
@@ -747,6 +750,11 @@ struct Costs {
   int64_t capture_ticks = 0;
   int64_t trace_ticks = 0;
   int64_t terrain_wait_ticks = 0;  // of trace_ticks: waiting for the GPU to count the terrain's triangles
+  // The local lights on the game's thread (D-16's measure): the light draws' read-back (rt_scene.hpp OnPointLightDraw's
+  // Map, sort and AddLocalLights) and the trace's pick (of trace_ticks); the light draws' copies for the read-back.
+  int64_t light_read_ticks = 0;
+  int64_t light_pick_ticks = 0;
+  uint64_t light_copies = 0;
   uint32_t frames = 0;
   double passes_ms = 0.0;
   double waiting_ms = 0.0;
@@ -788,8 +796,11 @@ struct Profile {
   // The frame's trace's (Trace empties its lists): captures, compact draws, placements, new sets, texels captured, lights.
   std::array<uint64_t, 6> counts = {};
   // The frame's light read-back (rt_scene.hpp OnPointLightDraw): 0 none, 1 the last sorted frame's order taken (the same
-  // places), 2 sorted again.
+  // places), 2 sorted again; the light draws' copies it read (those of the light-drawing frame three before).
   uint32_t light_order = 0;
+  uint32_t light_copies = 0;
+  int64_t light_read_ticks = 0;
+  int64_t light_pick_ticks = 0;
 };
 // The shares a dynamic draw needs room in (Capture): all dynamic draws' texels, the helper's triangles and clusters, the
 // grass's corners, the units' three quarters of those.
@@ -814,6 +825,20 @@ class CpuTime {
   int64_t* ticks_;
   LARGE_INTEGER start_ = {};
 };
+
+// D-16's pass dump lines (test only, test\tw_light_list\README): only in a dump whose RENODX_TW_PASS_DUMP_SITES lists
+// rt.lights. Their events (pass_dump::Begin) close an open one: in a dump of every site they would cut ao_pass's event at
+// the game's AO draw short (Trace runs at that draw).
+inline bool DumpLights() {
+  static const bool listed = [] {
+    std::array<char, 256> sites = {};
+    const DWORD size = GetEnvironmentVariableA("RENODX_TW_PASS_DUMP_SITES", sites.data(), static_cast<DWORD>(sites.size()));
+    if (size == 0 || size >= sites.size()) return false;
+    return std::ranges::any_of(std::views::split(std::string_view(sites.data(), size), ','),
+                               [](const auto site) { return std::string_view(site.begin(), site.end()) == "rt.lights"; });
+  }();
+  return listed && pass_dump::Recording();
+}
 
 // Path-Traced Ambient: the paths' frames with the game's ambient before it goes (the helper learns its sky's scale). 30 kept a battle's very first
 // frames: 30 % darker than the same paused view 60 s later (R1's log); what's wrong in them isn't known.
@@ -3758,7 +3783,23 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
   runtime.lights.clear();
   runtime.light_colours.clear();
   runtime.light_kinds.clear();
+  const bool dump_lights = DumpLights();
+  if (dump_lights) {
+    pass_dump::Begin(native, "rt.lights.pick");
+    pass_dump::Value("rt.lights.frame", runtime.frame);
+    pass_dump::Value("rt.lights.mxcsr", _mm_getcsr());
+    pass_dump::Keep("rt.lights.camera", camera.position.data(), sizeof(camera.position));
+    pass_dump::Value("rt.lights.local_lights", uint32_t{runtime.settings.local_lights});
+    pass_dump::Value("rt.lights.candidates", runtime.lights_last.size());
+    pass_dump::Keep("rt.lights.range", &runtime.settings.light_range, sizeof(runtime.settings.light_range));
+    pass_dump::Value("rt.lights.light_count", runtime.settings.light_count);
+    pass_dump::Keep("rt.lights.glow", &runtime.settings.light_glow, sizeof(runtime.settings.light_glow));
+    pass_dump::Value("rt.lights.in_bounce", uint32_t{lights_in_bounce});
+    pass_dump::Value("rt.lights.ratio", uint32_t{light_ratio});
+    pass_dump::Value("rt.lights.tile_row", dlaa_bridge::bridge.rt_light_tile_row);
+  }
   if (runtime.settings.local_lights && !runtime.lights_last.empty()) {
+    const CpuTime picked(runtime.timed ? &runtime.costs.light_pick_ticks : nullptr);
     const auto distance_squared = [&](const LocalLight& light) {
       const float x = light.light[0] - camera.position[0];
       const float y = light.light[1] - camera.position[1];
@@ -3812,6 +3853,17 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
     constants[dlaa_bridge::RT_ALL_LIGHTS] = {std::bit_cast<float>(static_cast<uint32_t>(count)), runtime.settings.light_glow,
                                              std::bit_cast<float>(dlaa_bridge::bridge.rt_light_tile_row), std::bit_cast<float>(light_ratio ? 1u : 0u)};
     native->UpdateSubresource(objects.light_constants.Get(), 0, nullptr, constants.data(), 0, 0);
+    if (dump_lights) {
+      pass_dump::Value("rt.lights.squared_falloff", uint32_t{squared_falloff});
+      pass_dump::Value("rt.lights.count", count);
+      pass_dump::Keep("rt.lights.picked", runtime.lights.data(), runtime.lights.size() * sizeof(runtime.lights[0]));
+      pass_dump::Keep("rt.lights.colours", runtime.light_colours.data(), runtime.light_colours.size() * sizeof(runtime.light_colours[0]));
+      pass_dump::Keep("rt.lights.kinds", runtime.light_kinds.data(), runtime.light_kinds.size() * sizeof(runtime.light_kinds[0]));
+      pass_dump::Keep("rt.lights.b9", constants.data(), sizeof(constants));
+    }
+  }
+  if (dump_lights) {
+    pass_dump::End(native);
   }
   const bool lights = !runtime.lights.empty();
   // v16: the cluster sets this frame's compact draws need that the helper lacks.
@@ -3907,6 +3959,11 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
     ++objects.timing_next;
   }
   if (!traced) NotTraced("the helper did not trace: " + dlaa_bridge::TraceStatus());
+  if (dump_lights) {
+    pass_dump::Begin(native, "rt.lights.trace");
+    pass_dump::Value("rt.lights.traced", uint32_t{traced});
+    pass_dump::End(native);
+  }
   // Not taken: lights_last in the pick's whole order, as partial_sort of the lights themselves left it before (a trace
   // again this frame starts from there). Taken: left filtered, not reordered, which is exact only because nothing reads
   // it before Update swaps in the next frame's lights (both Trace overloads return once traced_frame is this frame).
@@ -4794,7 +4851,7 @@ inline void Update(const Settings& settings) {
     QueryPerformanceFrequency(&frequency);
     const auto ms = [&](int64_t ticks) { return static_cast<double>(ticks) * 1000.0 / static_cast<double>(frequency.QuadPart); };
     const int64_t set_ticks = runtime.set_ticks.load();
-    profile.file << std::format("{},{:.2f},{:.3f},{:.3f},{:.3f},{:.3f},{:.3f},{},{},{},{},{},{:.3f},{:.3f},{:.3f},{:.3f},{},{},{},{:.3f},{:.3f},{:.3f},{:.3f},{:.3f},{:.3f},{:.3f},{}\n",
+    profile.file << std::format("{},{:.2f},{:.3f},{:.3f},{:.3f},{:.3f},{:.3f},{},{},{},{},{},{:.3f},{:.3f},{:.3f},{:.3f},{},{},{},{:.3f},{:.3f},{:.3f},{:.3f},{:.3f},{:.3f},{:.3f},{},{:.4f},{:.4f},{}\n",
                                 runtime.frame - 1, ms(now.QuadPart - profile.started.QuadPart), ms(now.QuadPart - profile.presented.QuadPart),
                                 ms(costs.capture_ticks - profile.capture_ticks), ms(costs.trace_ticks - profile.trace_ticks),
                                 ms(dlaa_bridge::bridge.answer_ticks - profile.answer_ticks), ms(set_ticks - profile.set_ticks), runtime.set_builds,
@@ -4803,9 +4860,14 @@ inline void Update(const Settings& settings) {
                                 static_cast<double>(costs.no_room - profile.no_room) / 1.0e6, profile.counts[5],
                                 (runtime.traced_frame + 1 == runtime.frame) ? 1 : 0, profile.gpu_frame, profile.passes_ms, profile.waiting_ms,
                                 ms(dlaa_bridge::bridge.present_answer_ticks - profile.present_answer_ticks), profile.part_ms[0],
-                                profile.part_ms[1], profile.part_ms[2], profile.part_ms[3], profile.light_order);
+                                profile.part_ms[1], profile.part_ms[2], profile.part_ms[3], profile.light_order,
+                                ms(costs.light_read_ticks - profile.light_read_ticks), ms(costs.light_pick_ticks - profile.light_pick_ticks),
+                                profile.light_copies);
     profile.counts = {};
     profile.light_order = 0;
+    profile.light_copies = 0;
+    profile.light_read_ticks = costs.light_read_ticks;
+    profile.light_pick_ticks = costs.light_pick_ticks;
     profile.presented = now;
     profile.capture_ticks = costs.capture_ticks;
     profile.trace_ticks = costs.trace_ticks;
@@ -4913,11 +4975,14 @@ inline void Update(const Settings& settings) {
       for (size_t part = 0; part < internal::TRACE_PARTS.size(); ++part) {
         parts += std::format("{}{} {:.2f}", (part == 0 ? "" : ", "), internal::TRACE_PARTS[part], (costs.timed != 0 ? costs.part_ms[part] / costs.timed : 0.0));
       }
-      renodx::utils::log::i(std::format("[Total War] Ray tracing's own cost a frame: CPU {:.2f} ms capturing, {:.2f} ms tracing ({:.2f} of it the terrain's count); GPU "
+      renodx::utils::log::i(std::format("[Total War] Ray tracing's own cost a frame: CPU {:.2f} ms capturing, {:.2f} ms tracing ({:.2f} of it the terrain's count, {:.3f} the local lights' "
+                                        "pick), {:.3f} ms reading the local lights back ({:.1f} light copies); GPU "
                                         "{:.2f} ms its passes ({}), {:.2f} ms waiting for the helper; every frame {:.2f} M vertices captured "
                                         "({:.0f} compact draws; {} cluster sets, {} unsorted), {:.2f} M left out (their share full), {:.2f} M "
                                         "without room (captures or vertex texture full).",
                                         costs.capture_ticks * frame_ms, costs.trace_ticks * frame_ms, costs.terrain_wait_ticks * frame_ms,
+                                        costs.light_pick_ticks * frame_ms, costs.light_read_ticks * frame_ms,
+                                        static_cast<double>(costs.light_copies) / costs.frames,
                                         (costs.timed != 0 ? costs.passes_ms / costs.timed : 0.0), parts,
                                         (costs.timed != 0 ? costs.waiting_ms / costs.timed : 0.0),
                                         static_cast<double>(costs.dynamic_vertices) / 1.0e6 / costs.frames,
@@ -4948,6 +5013,8 @@ inline void Update(const Settings& settings) {
     costs = {};
     runtime.profile.capture_ticks = 0;
     runtime.profile.trace_ticks = 0;
+    runtime.profile.light_read_ticks = 0;
+    runtime.profile.light_pick_ticks = 0;
     runtime.profile.left_out = 0;
     runtime.profile.no_room = 0;
     runtime.new_static_time = now;
@@ -5103,12 +5170,14 @@ inline void StartProfile() {
   }
   profile.file << "frame,time_ms,frame_ms,capture_ms,trace_ms,answer_wait_ms,set_worker_ms,sets_started,captures,compact_draws,placements,"
                   "new_sets,captured_mtexels,dynamic_mtexels,left_out_mtexels,no_room_mtexels,lights,traced,gpu_frame,gpu_passes_ms,"
-                  "gpu_helper_wait_ms,present_pacing_ms,gpu_vertices_ms,gpu_smoke_ms,gpu_positions_ms,gpu_lights_ms,light_order\n";
+                  "gpu_helper_wait_ms,present_pacing_ms,gpu_vertices_ms,gpu_smoke_ms,gpu_positions_ms,gpu_lights_ms,light_order,light_read_ms,light_pick_ms,light_copies\n";
   profile.end_time = GetTickCount64() + internal::PROFILE_MS;
   QueryPerformanceCounter(&profile.started);
   profile.presented = profile.started;
   profile.capture_ticks = runtime.costs.capture_ticks;
   profile.trace_ticks = runtime.costs.trace_ticks;
+  profile.light_read_ticks = runtime.costs.light_read_ticks;
+  profile.light_pick_ticks = runtime.costs.light_pick_ticks;
   profile.answer_ticks = dlaa_bridge::bridge.answer_ticks;
   profile.present_answer_ticks = dlaa_bridge::bridge.present_answer_ticks;
   profile.set_ticks = runtime.set_ticks.load();
@@ -5200,11 +5269,17 @@ inline void AddLocalLight(const LocalLight& light) {
 }
 
 // Many at once (an instanced light draw's: each once); light_order: the profile's (1 the last sorted frame's order taken,
-// 2 sorted again).
-inline void AddLocalLights(std::span<const LocalLight> lights, uint32_t light_order) {
+// 2 sorted again); read_ticks: the read-back's before this (its Map and sort), light_copies: the light draws' copies read.
+inline void AddLocalLights(std::span<const LocalLight> lights, uint32_t light_order, int64_t read_ticks, uint32_t light_copies) {
   auto& runtime = internal::runtime;
   const std::unique_lock lock(runtime.mutex);
+  const internal::CpuTime added(runtime.timed ? &runtime.costs.light_read_ticks : nullptr);
+  if (runtime.timed) {
+    runtime.costs.light_read_ticks += read_ticks;
+  }
+  runtime.costs.light_copies += light_copies;
   runtime.profile.light_order = light_order;
+  runtime.profile.light_copies = light_copies;
   if (!runtime.settings.local_lights) return;
   for (const LocalLight& light : lights) {
     if (runtime.lights_drawn.size() >= internal::MAX_LOCAL_LIGHTS) break;

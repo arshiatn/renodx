@@ -7,6 +7,7 @@
 
 #include <d3d11_4.h>
 #include <wrl/client.h>
+#include <xmmintrin.h>
 
 #include <algorithm>
 #include <array>
@@ -44,6 +45,7 @@
 #include "./feature_settings.hpp"
 #include "./object_motion.hpp"
 #include "./light_bounce.hpp"
+#include "./pass_dump.hpp"
 #include "./screen_space_lights.hpp"
 #include "./ssr_hiz.hpp"
 
@@ -1000,6 +1002,7 @@ struct PointLightReadback {
   std::array<UINT, 3> used = {};
   uint64_t frame = UINT64_MAX;  // the frame the current buffer fills in
   size_t current = 0;
+  uint64_t drawn_frames = 0;  // the ring's steps (light-drawing frames): D-16's pass dump key
   // LightInstances::stream_shader's (made at its first draw on the device; one family streamed).
   ComPtr<ID3D11GeometryShader> stream_output;
   ComPtr<ID3D11Buffer> streamed;
@@ -1249,12 +1252,35 @@ constexpr auto OnPointLightDraw = []<typename Context>(Context& command) -> reno
   }
   // A new frame: the buffer filled three frames ago read (each light once) into this frame's lights, then filled again.
   if (traced && readback.frame != frame) {
+    // The read-back's time on the game's thread (the profile's light_read_ms; AddLocalLights adds its own): not a CpuTime,
+    // it ends before AddLocalLights takes the runtime's lock.
+    LARGE_INTEGER read_start;
+    QueryPerformanceCounter(&read_start);
     readback.frame = frame;
     readback.current = (readback.current + 1) % readback.staging.size();
+    ++readback.drawn_frames;
     auto& buffer = readback.staging[readback.current];
     auto& copies = readback.copies[readback.current];
     if (D3D11_MAPPED_SUBRESOURCE mapped = {}; !copies.empty() && SUCCEEDED(native->Map(buffer.Get(), 0, D3D11_MAP_READ, 0, &mapped))) {
       const auto* records = static_cast<const std::byte*>(mapped.pData);
+      // Pass dump (test only, D-16's host replay: test\tw_light_list\README): the slot's records as mapped, its copies.
+      const bool dump_lights = internal::DumpLights();
+      if (dump_lights) {
+        pass_dump::Begin(native, "rt.lights.read");
+        pass_dump::Value("rt.lights.frame", frame);
+        pass_dump::Value("rt.lights.drawn_frames", readback.drawn_frames);
+        pass_dump::Value("rt.lights.ring", readback.current);
+        pass_dump::Value("rt.lights.mxcsr", _mm_getcsr());
+        pass_dump::Value("rt.lights.full_reads", readback.full_reads);
+        pass_dump::Keep("rt.lights.scale", &internal::host.local_light_scale, sizeof(internal::host.local_light_scale));
+        pass_dump::Keep("rt.lights.records", records, readback.used[readback.current]);
+        std::vector<uint32_t> table;
+        for (const internal::PointLightCopy& copy : copies) {
+          table.insert(table.end(), {copy.offset, copy.count, copy.stride, copy.layout.slot, copy.layout.colour, copy.layout.position,
+                                     uint32_t{copy.shadows_only} | (uint32_t{copy.streamed} << 1), copy.falloff});
+        }
+        pass_dump::Keep("rt.lights.copies", table.data(), table.size() * sizeof(table[0]));
+      }
       auto& lights = readback.lights;
       // The frame's lights in read order. `twins_left_out`: without a copy whose records are, byte for byte, the first records
       // of an earlier copy's (the game draws every light twice, a stencil variant each: night1's 9,593 twice, cut at the
@@ -1381,11 +1407,19 @@ constexpr auto OnPointLightDraw = []<typename Context>(Context& command) -> reno
         for (const uint32_t index : readback.order) sorted.push_back(lights[index]);
         std::swap(lights, sorted);
       }
+      if (dump_lights) {
+        pass_dump::Value("rt.lights.order", light_order);
+        pass_dump::Value("rt.lights.left_out", left_out);
+        pass_dump::Keep("rt.lights.read", lights.data(), lights.size() * sizeof(lights[0]));
+        pass_dump::End(native);
+      }
       native->Unmap(buffer.Get(), 0);
       if (!lights.empty() && !std::exchange(internal::point_lights_read, true)) {
         renodx::utils::log::i(std::format("[Total War] Local lights: first {} read from the light draws.", lights.size()));
       }
-      AddLocalLights(lights, light_order);
+      LARGE_INTEGER read_end;
+      QueryPerformanceCounter(&read_end);
+      AddLocalLights(lights, light_order, read_end.QuadPart - read_start.QuadPart, static_cast<uint32_t>(copies.size()));
     }
     copies.clear();
     readback.used[readback.current] = 0;
