@@ -3005,6 +3005,8 @@ class RtScene12 {
     playback_.held_frames = 0;
     *report = std::format("{}; {} requests played ({} passes{}){}: {}", loaded_report, played, loops,
                           (hold != 0) ? std::format(", the last frame held {} times", hold) : std::string(), flags, FinishRecording());
+    // The profile complete (no trace after the play's last): closed here, as the destructor would, for main.cpp's fast exit.
+    profile_.close();
     PlayStamp("finished");
     // A disk stop fails the play (the player's exit 1; FinishRecording wrote no complete.txt).
     return !disk_stopped_;

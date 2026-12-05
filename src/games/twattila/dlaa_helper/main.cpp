@@ -267,7 +267,9 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
   // Nsight Graphics' GPU Trace or Graphics Capture in this process (started by it, or by a game it started): its frame
   // boundaries (`run`, below) reach it once its activity is initialized here. Without Nsight Graphics nothing is injected
   // and they do nothing.
-  if (NGFX_ActivityType injected = NGFX_ActivityType_COUNT; NGFX_GetInjectedActivity(&injected) == NGFX_Result_Success) {
+  // NGFX_ActivityType_COUNT: none injected (the player's fast exit, below).
+  NGFX_ActivityType injected = NGFX_ActivityType_COUNT;
+  if (NGFX_GetInjectedActivity(&injected) == NGFX_Result_Success) {
     NGFX_Result initialized = NGFX_Result_NotImplemented;
     switch (injected) {
       case NGFX_ActivityType_GraphicsCapture: {
@@ -323,6 +325,13 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     LogWithTime(std::format("[TW player] {}: {}", played ? "Played" : "FAILED", report).c_str());
     if (const std::string stamps = player->TakePlayStamps(); !stamps.empty()) {
       LogWithTime(std::format("[TW player] Stamps (RENODX_TW_PLAY_STAMPS, ms since the process started): {}", stamps).c_str());
+    }
+    // A played recording exits without the scene's teardown (d_trim_t_1205 C5: ~0.25 s of a timing play's exit): the log's
+    // lines are flushed, PlayRecording closed the profile and waited for the dump's files, each request waited for its GPU
+    // work; Windows and the driver free the rest. Not under Nsight Graphics (its activity ends with the device's release),
+    // nor after a failure (the destructor's waits, DRED's report).
+    if (played && injected == NGFX_ActivityType_COUNT) {
+      ExitProcess(0);
     }
     return played ? 0 : 1;
   }
