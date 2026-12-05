@@ -789,11 +789,15 @@ class RtScene12 {
       std::ifstream list(pipeline_list_path_);
       std::string exe;
       std::getline(list, exe);
+      const uint64_t image_bytes = headers->OptionalHeader.SizeOfImage;
       uint64_t offset = 0;
       uint64_t bytes = 0;
-      while (exe == pipeline_list_exe_ && list >> offset >> bytes && offset + bytes <= headers->OptionalHeader.SizeOfImage) {
+      // A corrupt or truncated list stops where it leaves the image (no sum that can wrap).
+      while (exe == pipeline_list_exe_ && list >> offset >> bytes && offset <= image_bytes && bytes <= image_bytes - offset) {
         pipeline_list_read_.emplace_back(offset, bytes);
         const uint8_t* code = image + offset;
+        // find first: a duplicate's try_emplace would wait for its own compile (the temporary future's join).
+        if (pipelines_ahead_.contains(code)) continue;
         pipelines_ahead_.try_emplace(code, bytes, std::async(std::launch::async, [this, code, bytes] {
           const D3D12_COMPUTE_PIPELINE_STATE_DESC desc = {.pRootSignature = root_signature_.Get(), .CS = {.pShaderBytecode = code, .BytecodeLength = bytes}};
           ComPtr<ID3D12PipelineState> made;  // none when it fails: MakePso then makes it itself
@@ -1252,17 +1256,21 @@ class RtScene12 {
     slow_report_ += reference_.note;
 #endif
 #if defined(RENODX_RECORDER)
-    // The list written again when this play's MakePso built other code (beside it first, then over it); the pipelines made
-    // ahead that it did not take waited for and let go.
+    // The list written again when this play's MakePso built other code (beside it first, under this process's id: two players
+    // may start at once, then over it); the pipelines made ahead that it did not take waited for and let go.
     if (!pipeline_list_path_.empty() && pipeline_list_made_ != pipeline_list_read_) {
-      const std::filesystem::path written = pipeline_list_path_.wstring() + L".new";
+      const std::filesystem::path written = pipeline_list_path_.wstring() + std::format(L".{}.new", GetCurrentProcessId());
       std::ofstream list(written);
       list << pipeline_list_exe_ << "\n";
       for (const auto& [offset, bytes] : pipeline_list_made_) list << offset << " " << bytes << "\n";
       list.close();
-      if (list) {
-        MoveFileExW(written.c_str(), pipeline_list_path_.c_str(), MOVEFILE_REPLACE_EXISTING);
+      const bool replaced = list && MoveFileExW(written.c_str(), pipeline_list_path_.c_str(), MOVEFILE_REPLACE_EXISTING);
+      if (!replaced) {
+        std::error_code error;
+        std::filesystem::remove(written, error);
       }
+      slow_report_ += std::format("{}[TW player] Pipeline list {}: {} pipelines ({} listed before).", (slow_report_.empty() ? "" : "\n"),
+                                  (replaced ? "written" : "NOT written"), pipeline_list_made_.size(), pipeline_list_read_.size());
     }
     pipelines_ahead_.clear();
     pipeline_list_open_ = false;
@@ -2234,15 +2242,21 @@ class RtScene12 {
       resource_jobs.push_back({.name = resource.name, .target = resource.member->Get(), .bytes = found->second});
       resource_states.push_back(resource.state);
     }
-    // Staged at once (StageAll), then copied in their order, a list each ~512 MB as before.
-    if (StageAll(&resource_jobs, why)) {
-      for (size_t index = 0; index < resource_jobs.size(); ++index) {
-        StageJob& job = resource_jobs[index];
-        CopyStaged(list, job.staged, job.target, resource_states[index]);
+    // Each list's ~512 MB (as before) staged at once (StageAll), then copied in their order: the uploads held never past one
+    // list's (all of them at once held ~2 GB more at 4K).
+    for (size_t begin = 0; begin < resource_jobs.size() && list != nullptr;) {
+      size_t end = begin;
+      for (uint64_t list_bytes = batch_bytes; end < resource_jobs.size() && list_bytes <= (512ull << 20); ++end) {
+        list_bytes += resource_jobs[end].bytes.size();
+      }
+      if (!StageAll(std::span(resource_jobs).subspan(begin, end - begin), why)) break;
+      for (; begin < end; ++begin) {
+        StageJob& job = resource_jobs[begin];
+        CopyStaged(list, job.staged, job.target, resource_states[begin]);
         uploads.push_back(std::move(job.staged.buffer));
         batch_bytes += job.bytes.size();
-        if (batch_bytes > (512ull << 20) && !flush()) break;
       }
+      if (batch_bytes > (512ull << 20) && !flush()) break;
     }
     PlayStamp("resources queued");
     // MicromapRebake's kinds baked again as a live bake bakes them (the recording's baker, BakeMicromapsOnGpu or
@@ -2809,7 +2823,7 @@ class RtScene12 {
         if (name == "atlas") rebake.atlas = bytes;
       }
     }
-    // state.bin read once (d_trim_t_1205 C1: LoadRecordingState read its 2.35 GB again at 4K; the same bytes).
+    // state.bin read once (LoadRecordingState read its 2.35 GB again at 4K before).
     const bool loaded = opened_scene && LoadRecordingState(state.data, rebake, &playback_.first_frame, report);
     state = {};
     for (const HANDLE handle : opened) CloseHandle(handle);
@@ -2823,11 +2837,14 @@ class RtScene12 {
     // before it: a played frame holds the helper's work and a copy (the inputs' uploads took ~200 ms a request at 4K, the
     // GPU idle: Nsight's frames were long and its trace's events ran out).
     for (size_t index = 0; index < requests.size(); ++index) {
-      // The first request's file read once (d_trim_t_1205 C1: read again here before; the same bytes, held through the
-      // state's load).
-      PlaybackFile file = (index == 0) ? std::move(first) : PlaybackFile{};
+      // The first request's file read once (held through the state's load).
+      PlaybackFile file;
       const std::filesystem::path& path = std::get<2>(requests[index]);
-      if (index != 0 && !read(path, &file)) return false;
+      if (index == 0) {
+        file = std::move(first);
+      } else if (!read(path, &file)) {
+        return false;
+      }
       ID3D12GraphicsCommandList4* list = RecorderList();
       std::vector<ComPtr<ID3D12Resource>> uploads;
       PlaybackRequest& request = playback_.requests[index];
@@ -2838,7 +2855,7 @@ class RtScene12 {
         if (texture == playback_.textures.end() || list == nullptr) continue;
         input_jobs.push_back({.name = name, .target = texture->second.Get(), .bytes = bytes});
       }
-      if (!StageAll(&input_jobs, report)) return false;
+      if (!StageAll(input_jobs, report)) return false;
       for (StageJob& job : input_jobs) {
         ComPtr<ID3D12Resource> kept = Buffer(job.staged.buffer->GetDesc().Width, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_COMMON);
         if (!kept) {
@@ -2864,19 +2881,23 @@ class RtScene12 {
     return true;
   }
 
-  // The player's recording read ahead (main.cpp, before Initialize: d_trim_t_1205 C1, the reads beside the device's and
-  // pipelines' start): its first request's file, state.bin, then its other requests' (LoadPlayback's order), each on a
-  // thread of its own while their sum stays within READ_AHEAD_BYTES; LoadPlayback takes them and reads the rest itself.
+  // The player's recording read ahead (main.cpp, before Initialize: beside the device's and pipelines' start): its first
+  // request's file, state.bin, then its other requests' (LoadPlayback's order), each on a
+  // thread of its own while their sum stays within READ_AHEAD_BYTES and half the free RAM; LoadPlayback takes them and reads
+  // the rest itself. None for a recording LoadPlayback refuses (no complete.txt).
   void ReadAhead(const std::filesystem::path& recording) {
+    std::error_code error;
+    if (!std::filesystem::exists(recording / L"complete.txt", error)) return;
     const std::vector<std::tuple<uint32_t, uint32_t, std::filesystem::path>> requests = RecordingRequests(recording);
     if (requests.empty()) return;
     std::vector<std::filesystem::path> paths = {std::get<2>(requests.front()), recording / L"state.bin"};
     for (size_t index = 1; index < requests.size(); ++index) paths.push_back(std::get<2>(requests[index]));
+    MEMORYSTATUSEX memory = {.dwLength = sizeof(memory)};
+    const uint64_t budget = GlobalMemoryStatusEx(&memory) ? std::min(READ_AHEAD_BYTES, memory.ullAvailPhys / 2) : 0;
     uint64_t bytes = 0;
     for (const std::filesystem::path& path : paths) {
-      std::error_code error;
       bytes += std::filesystem::file_size(path, error);
-      if (error || bytes > READ_AHEAD_BYTES) break;
+      if (error || bytes > budget) break;
       ReadAheadFile& ahead = *read_ahead_.emplace_back(std::make_unique<ReadAheadFile>());
       ahead.path = path;
       ahead.read = std::async(std::launch::async, [file = &ahead] { return ReadPlaybackFile(file->path, &file->file, &file->report); });
@@ -2957,9 +2978,8 @@ class RtScene12 {
     play_stamps_ += std::format("{}{} {:.1f}", (play_stamps_.empty() ? "" : ", "), step, static_cast<double>(ticks(now) - ticks(created)) / 1e4);
   }
   [[nodiscard]] std::string TakePlayStamps() { return std::exchange(play_stamps_, {}); }
-  // The player's pipelines made ahead on threads of their own (main.cpp, before Initialize; d_trim_t_1205 C1, ours: its ~70
-  // compute pipelines made one by one took 1.3-1.9 s of each play's start-up with the driver's cache warm, and an
-  // ID3D12PipelineLibrary loaded them no faster). `path` lists the code Initialize's MakePso built in this exe's last play
+  // The player's pipelines made ahead on threads of their own (ours: ~70 made one by one took 1.3-1.9 s of each play's
+  // start-up with the driver's cache warm). `path` lists the code Initialize's MakePso built in this exe's last play
   // (each one's offset in the exe's image and its size, after the exe's time stamp and image size): Initialize makes those
   // as soon as its root signature is there, MakePso takes each one made from the same code, and the list is written again
   // when it changed. The same code and root signature: the same pipelines and GPU work.
@@ -10931,8 +10951,7 @@ class RtScene12 {
     std::error_code error;
     const uint64_t size = std::filesystem::file_size(path, error);
     file->data.resize(error ? 0u : size);
-    // In parts of 256 MB or more, each on a thread of its own (d_trim_t_1205 C1: one stream read a 4K state.bin's 2.35 GB
-    // at ~1.2 GB/s on the player's start-up).
+    // In parts of 256 MB or more, each on a thread of its own (one stream read ~1.2 GB/s).
     constexpr uint64_t PART_BYTES = uint64_t{256} << 20;
     const uint64_t parts = std::max<uint64_t>(file->data.size() / PART_BYTES, 1);
     std::vector<std::future<bool>> reads;
@@ -10980,7 +10999,8 @@ class RtScene12 {
     std::string report;
     std::future<bool> read;
   };
-  static constexpr uint64_t READ_AHEAD_BYTES = uint64_t{8} << 30;  // ~2x an Attila 4K recording's (state.bin 2.35 GB, requests ~2 GB)
+  // ReadAhead's cap (with half the free RAM): an Attila 4K recording's state.bin (2.35 GB) and its first requests.
+  static constexpr uint64_t READ_AHEAD_BYTES = uint64_t{4} << 30;
   // A recording's request files by frame and kind (LoadPlayback's order).
   static std::vector<std::tuple<uint32_t, uint32_t, std::filesystem::path>> RecordingRequests(const std::filesystem::path& recording) {
     std::error_code error;
@@ -11198,14 +11218,13 @@ class RtScene12 {
     std::span<const uint8_t> bytes;
     Staged staged;
   };
-  // `jobs` staged at once, each on a thread of its own (StageRecorded; d_trim_t_1205 C1: the player staged its state's
-  // ~2 GB and each request's inputs one by one, on its start-up's critical path; the same bytes in the same uploads).
-  // False: `why` says the first that did not fit.
-  bool StageAll(std::vector<StageJob>* jobs, std::string* why) {
-    std::vector<std::string> reasons(jobs->size());
+  // `jobs` staged at once, each on a thread of its own (StageRecorded only: it touches no shared state; the same bytes in the
+  // same uploads). False: `why` says the first that did not fit.
+  bool StageAll(std::span<StageJob> jobs, std::string* why) {
+    std::vector<std::string> reasons(jobs.size());
     std::vector<std::future<bool>> staging;
-    for (size_t index = 0; index < jobs->size(); ++index) {
-      staging.push_back(std::async(std::launch::async, [this, job = &(*jobs)[index], reason = &reasons[index]] {
+    for (size_t index = 0; index < jobs.size(); ++index) {
+      staging.push_back(std::async(std::launch::async, [this, job = &jobs[index], reason = &reasons[index]] {
         return StageRecorded(job->name, job->target, job->bytes, &job->staged, reason);
       }));
     }
