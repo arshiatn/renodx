@@ -46,6 +46,22 @@ groupshared uint repeated;
 groupshared DispatchData light_dispatches[MAX_LIGHTS][8];
 groupshared int light_dispatch_counts[MAX_LIGHTS];
 
+#ifdef SSS_LIGHTS_REACH
+// R-817 L1's cull spheres (sss_lights_reach, Attila; ours, round_notes plan_1117 designs\d_sssl_1205.md 2.2): a light draw
+// takes the bit of the listed light nearest it within rt_local_lights.hlsli's RT_LIGHT_MATCH_DISTANCE (0.25 m), so
+// listed light j's bit is read out to R_j, the largest reach x (1 + LIGHT_REACH_GROWTH) of every copied instance within
+// that distance plus LIGHT_REACH_MOVE (one frame's move) of it, whatever its score; a reach not in (0, 3.4e38] gives +inf.
+// The whole copy, not sss_lights' 4096 scored candidates (ours: day1 C3's 9822 / 11610 candidates would have switched
+// the cull off in every battle frame; the whole copy keeps 7.3 % of its groups). u4 keeps the session's largest reach.
+RWByteAddressBuffer t_rw_reach_seen : register(u4);
+static const float LIGHT_REACH_GROWTH = 0.1f;
+static const float LIGHT_REACH_WINDOW = 0.25f + 1.f;  // RT_LIGHT_MATCH_DISTANCE + LIGHT_REACH_MOVE
+static const uint INFINITE_REACH = 0x7F800000u;
+groupshared float3 reach_centres[MAX_LIGHTS];
+groupshared uint light_reach[MAX_LIGHTS];  // R_j's bits (positive floats order as their bits)
+groupshared uint frame_reach;
+#endif
+
 // The order of the pick: the higher score first, of equal ones the earlier candidate.
 bool PickedBefore(float score, uint candidate, float other_score, uint other)
 {
@@ -171,6 +187,9 @@ void main(uint thread : SV_GroupThreadID)
         const uint at = InstanceByte(best, draw);
         t_rw_lights[done] = asfloat(t_instances.Load4(at + (draw.w & 0xFFFFu)));
         t_rw_lights[LIST_LIGHTS + 1u + done] = float4(asfloat(t_instances.Load3(at + (draw.w >> 16))), 0.f);
+#ifdef SSS_LIGHTS_REACH
+        reach_centres[done] = asfloat(t_instances.Load3(at + (draw.w & 0xFFFFu)));
+#endif
         picked = done + 1u;
       }
     }
@@ -212,11 +231,59 @@ void main(uint thread : SV_GroupThreadID)
   }
   GroupMemoryBarrierWithGroupSync();
 
+#ifdef SSS_LIGHTS_REACH
+  // Each instance once a thread, against every listed light (the binary search a load, not a light).
+  if (thread < MAX_LIGHTS) light_reach[thread] = 0u;
+  if (thread == 0u) frame_reach = 0u;
+  GroupMemoryBarrierWithGroupSync();
+  const uint copied = (draws == 0u) ? 0u : draw_starts[draws];
+  for (uint instance = thread; instance < copied; instance += THREADS)
+  {
+#if SSS_LIGHTS_REACH_MUTANT == 7
+    // Test only (M7: must fail on an unscored neighbour): the scored candidates alone.
+    if (instance >= candidates || !(scores[instance] >= 0.f)) continue;
+#endif
+    uint4 draw;
+    const uint at = InstanceByte(instance, draw);
+    const float4 light = asfloat(t_instances.Load4(at + (draw.w & 0xFFFFu)));
+    const bool finite_reach = light.w > 0.f && light.w <= 3.4e38f;
+    if (finite_reach) InterlockedMax(frame_reach, asuint(light.w));
+    const uint grown = finite_reach ? asuint(light.w * (1.f + LIGHT_REACH_GROWTH)) : INFINITE_REACH;
+    for (uint listed = 0u; listed < count; ++listed)
+    {
+#if SSS_LIGHTS_REACH_MUTANT == 5
+      // Test only (M5: must fail on a cluster): the listed light's own reach, no match window.
+      const bool in_window = all(light.xyz == reach_centres[listed]);
+#else
+      const bool in_window = distance(light.xyz, reach_centres[listed]) < LIGHT_REACH_WINDOW;
+#endif
+      if (in_window) InterlockedMax(light_reach[listed], grown);
+    }
+  }
+  GroupMemoryBarrierWithGroupSync();
+#endif
+
   // At most two screens' marching in all (a group a wave of 64 pixels): the brightest first, a light past it left lit
   // (near the camera each light's reach covers most of the screen, 0.9 ms at 4K on an RTX 5090).
   if (thread == 0u)
   {
     const int budget = 2 * viewport_size.x * viewport_size.y / WAVE_SIZE;
+#ifdef SSS_LIGHTS_REACH
+    // Q3 (a), a switch: no first-drawn light up to the session's largest reach loses its outer ring.
+    float reach_floor = 0.f;
+    if (g_sss_light_reach_floor != 0u)
+    {
+      const uint seen = max(t_rw_reach_seen.Load(0u), frame_reach);
+      t_rw_reach_seen.Store(0u, seen);
+      reach_floor = asfloat(seen) * (1.f + LIGHT_REACH_GROWTH);
+    }
+#ifdef SSS_LIGHTS_TEST_CANDIDATE_RULE
+    // Test only (the design's first rule): no cull past sss_lights' 4096 candidates.
+    const bool cull = g_sss_light_cull != 0u && copied <= MAX_CANDIDATES;
+#else
+    const bool cull = g_sss_light_cull != 0u;
+#endif
+#endif
     int entries = 0;
     int groups = 0;
     for (uint light = 0u; light < count; ++light)
@@ -232,7 +299,13 @@ void main(uint thread : SV_GroupThreadID)
       {
         const DispatchData data = light_dispatches[light][dispatch];
         t_rw_dispatches[1 + 2 * entries] = int4(groups, data.wave_count.y, data.wave_count.z, (int)light);
+#ifdef SSS_LIGHTS_REACH
+        // R_j in the spare z (the light forms' LightCullRadius).
+        const float radius = cull ? max(asfloat(light_reach[light]), reach_floor) : asfloat(INFINITE_REACH);
+        t_rw_dispatches[2 + 2 * entries] = int4(data.wave_offset * WAVE_SIZE, asint(radius), 0);
+#else
         t_rw_dispatches[2 + 2 * entries] = int4(data.wave_offset * WAVE_SIZE, 0, 0);
+#endif
         groups += data.wave_count.x * data.wave_count.y * data.wave_count.z;
         ++entries;
       }
