@@ -151,9 +151,10 @@ struct DispatchParameters
 	// where the writes do not depend on their order (the light mode's InterlockedAnd of its bits).
 	bool UniqueWrites;
 	// RenoDX block skip (not with Auto Thickness, whose runs need every sample; not in the *_steps shaders, whose samples
-	// lie GridStride slots apart: sss_e2's block test reads Bend's own entries only; src / ours at BlockQuads). Test only:
-	// BEND_SSS_TEST_NO_SKIP compiles both skips out (the same bytes as before them).
-#if !(defined(BEND_SSS_EXTENDED) && defined(BEND_SSS_AUTO_THICKNESS)) && !defined(BEND_SSS_SCREEN_STEPS) && !defined(BEND_SSS_TEST_NO_SKIP)
+	// lie GridStride slots apart: sss_e2's block test reads Bend's own entries only; src / ours at BlockQuads).
+	// BEND_SSS_NO_SKIP compiles both skips out (the same bytes as before them): the *_noskip twins (their code costs
+	// time where no block is skipped: screen_space_shadows.hpp's BendShader picks) and Shogun 2's passes.
+#if !(defined(BEND_SSS_EXTENDED) && defined(BEND_SSS_AUTO_THICKNESS)) && !defined(BEND_SSS_SCREEN_STEPS) && !defined(BEND_SSS_NO_SKIP)
 	#define BEND_SSS_BLOCK_SKIP
 	// What WriteScreenSpaceShadow sets for the main loops: the blocks' log2 size (16 where this ray runs Bend's loop: one
 	// block past any ray's, never skipped), the blocks built (0: none), the main range's quads.
@@ -1264,7 +1265,7 @@ struct DispatchParameters
 				next_quad = quad_end;
 			}
 #else
-			// Bend's loop: Auto Thickness's runs need every sample (and BEND_SSS_TEST_NO_SKIP's builds are the old code).
+			// Bend's loop: Auto Thickness's runs need every sample (and BEND_SSS_NO_SKIP's builds are the old code).
 			[loop] for (i = inParameters.HardShadowSamples; i < inSampleCount - inParameters.FadeOutSamples; i += 4)
 			{
 				shadow_value = min(shadow_value, ExtendedDeltas(inParameters, state, i, sample_index, start_depth, depth_scale, z_sign));

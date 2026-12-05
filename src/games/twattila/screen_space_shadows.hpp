@@ -187,6 +187,9 @@ struct ScaleControl {
   bool edge_threshold_by_share = true;
 };
 static ScaleControl scale_control;
+// Test only (test/tw_screen_space_shadows: its cases put their passes in the forms' slots and test them at every Length;
+// --block-skip-gpu turns it back on; the add-on keeps true): BendShader's block-skip twins below each form's Length.
+static bool use_skip_twins = true;
 
 // A shadowed sun light shader with the screen-space shadow, its shadow x (1 - t49 at the pixel), rT = 1 - t49 from
 //   ftou rT.xy, vP.xyxx / mov rT.zw, l(0) / ld rT.x, rT.xyzw, t49.xyzw / mad rT.x, rT.x, l(-1), l(1)
@@ -782,6 +785,10 @@ struct DeviceObjects {
   // arrays' in that order.
   std::array<ComPtr<ID3D11ComputeShader>, 4> precise_plain;
   std::array<std::array<ComPtr<ID3D11ComputeShader>, 4>, 4> precise_extended;
+  // The block skip's twins without it (the *_noskip shaders, BendShader's below the skip's Length) by tier (the 1920,
+  // the 512) and form (plain, extended, extended_find; the *_steps and Auto Thickness forms have no skip); Precise's.
+  std::array<std::array<ComPtr<ID3D11ComputeShader>, 3>, 2> noskip;
+  std::array<std::array<ComPtr<ID3D11ComputeShader>, 3>, 2> precise_noskip;
   ComPtr<ID3D11ComputeShader> soft;
   ComPtr<ID3D11PixelShader> thin_pixel_shader;
   ComPtr<ID3D11Buffer> extended_settings;
@@ -891,6 +898,20 @@ inline ID3D11ComputeShader* BendShader(const DeviceObjects& objects, bool extend
     }
     const uint32_t last_base = ((((WAVE_SIZE - 1) * grid_v) + (grid_u / 2)) / grid_u) + grid_p;
     short_tier = last_base + ((count - 1) * grid_p) + 4 <= SHORT_SLOTS;
+  }
+  // The block skip only from the Length where an RTX 5090 at 4K was faster with it in every row of night 12-04's T2
+  // (tw_screen_space_shadows --block-skip-gpu: 100% and 58%, box / dense pillars / sun in view, 8 and 32 torches): the
+  // extended march with Find (Coloured Shadows, Softer) from 240, plain from 480, the extended one without Find (Light
+  // Through Banners alone, the torch light mode's pass) from 960. Below it the twin without the skip: the skip's code
+  // costs +0.03 to +0.38 ms where it skips no block.
+  const bool auto_thickness = extended && (variant & 1) != 0;
+  if (use_skip_twins && !steps && !auto_thickness) {
+    const bool find = extended && (variant & 2) != 0;
+    const float skip_length = (find ? 240.f : (extended ? 960.f : 480.f));
+    if (runtime.settings.samples < skip_length) {
+      const auto& twins = (runtime.settings.precise ? objects.precise_noskip : objects.noskip);
+      return twins[short_tier ? 1 : 0][extended ? (find ? 2 : 1) : 0].Get();
+    }
   }
   if (runtime.settings.precise) {
     const size_t tier = (short_tier ? 2 : 0) + (steps ? 1 : 0);
@@ -1035,6 +1056,32 @@ inline bool Prepare(ID3D11Device* device, UINT width, UINT height) {
     // A host without the *_precise forms (its row hidden): the default ones.
     objects.precise_plain = {objects.bend, objects.bend_steps, objects.bend_short, objects.bend_steps_short};
     objects.precise_extended = {objects.bend_extended, objects.bend_extended_steps, objects.bend_extended_short, objects.bend_extended_steps_short};
+#endif
+#if __has_include(<embed/sss_bend_noskip.h>)
+    made = made && compute(__sss_bend_noskip, &objects.noskip[0][0]) && compute(__sss_bend_extended_noskip, &objects.noskip[0][1])
+           && compute(__sss_bend_extended_find_noskip, &objects.noskip[0][2]);
+#else
+    // A host without the twins: the forms with the skip.
+    objects.noskip[0] = {objects.bend, objects.bend_extended[0], objects.bend_extended[2]};
+#endif
+#if __has_include(<embed/sss_bend_short_noskip.h>)
+    made = made && compute(__sss_bend_short_noskip, &objects.noskip[1][0])
+           && compute(__sss_bend_extended_short_noskip, &objects.noskip[1][1])
+           && compute(__sss_bend_extended_find_short_noskip, &objects.noskip[1][2]);
+#else
+    // A host without the *_short shaders: both tiers the 1920-sample twins (as bend_short).
+    objects.noskip[1] = objects.noskip[0];
+#endif
+#if __has_include(<embed/sss_bend_precise_noskip.h>)
+    made = made && compute(__sss_bend_precise_noskip, &objects.precise_noskip[0][0])
+           && compute(__sss_bend_extended_precise_noskip, &objects.precise_noskip[0][1])
+           && compute(__sss_bend_extended_find_precise_noskip, &objects.precise_noskip[0][2])
+           && compute(__sss_bend_short_precise_noskip, &objects.precise_noskip[1][0])
+           && compute(__sss_bend_extended_short_precise_noskip, &objects.precise_noskip[1][1])
+           && compute(__sss_bend_extended_find_short_precise_noskip, &objects.precise_noskip[1][2]);
+#else
+    // A host without the *_precise forms: the default ones' twins (as precise_plain).
+    objects.precise_noskip = objects.noskip;
 #endif
     // sss_bend's b3: which of the list's dispatches it is.
     for (UINT index = 0; made && index < DISPATCH_COUNT; ++index) {

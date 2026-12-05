@@ -145,6 +145,8 @@ static ComPtr<ID3D11DeviceContext> context;
 // WARP: the cases' byte proofs against older shaders (--time and case 16 on the GPU).
 static void MakeDevice(bool warp = true) {
   sss::internal::runtime.objects = {};
+  // The cases test their passes at every Length (--block-skip-gpu times BendShader's twins: it turns them on).
+  sss::internal::use_skip_twins = false;
   device.Reset();
   context.Reset();
   REQUIRE(SUCCEEDED(D3D11CreateDevice(tw_test::Adapter(warp).Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, device.GetAddressOf(), nullptr,
@@ -1912,8 +1914,10 @@ static BendPasses LoadBendPasses(const std::filesystem::path& folder, const std:
           .find = LoadCso((folder / (prefix + "sss_bend_extended_find.cso")).string())};
 }
 // In the module's place (its device's objects, made first: they keep them until the device changes), in both of S1's
-// tiers and below 100% render scale too (the 1920 tier holds every count, case 13; the *_steps shaders take neither skip).
-static void UseBendPasses(const BendPasses& passes) {
+// tiers and below 100% render scale too (the 1920 tier holds every count, case 13; the *_steps shaders take neither skip),
+// and in the block skip's twins' slots (BendShader's below each form's skip Length): `twins` there (--block-skip-gpu's
+// shipped side: the passes without the skips), else `passes` (the cases test the passes at every Length).
+static void UseBendPasses(const BendPasses& passes, const BendPasses* twins = nullptr) {
   auto& objects = sss::internal::runtime.objects;
   REQUIRE(sss::internal::Prepare(device.Get(), std::max(objects.width, 1u), std::max(objects.height, 1u)));
   for (auto* plain : {std::addressof(objects.bend), std::addressof(objects.bend_short), std::addressof(objects.bend_steps), std::addressof(objects.bend_steps_short)}) {
@@ -1922,6 +1926,10 @@ static void UseBendPasses(const BendPasses& passes) {
   for (auto* extended : {&objects.bend_extended, &objects.bend_extended_short, &objects.bend_extended_steps, &objects.bend_extended_steps_short}) {
     (*extended)[0] = passes.extended;
     (*extended)[2] = passes.find;
+  }
+  const BendPasses& below = (twins != nullptr ? *twins : passes);
+  for (auto* tier : {&objects.noskip[0], &objects.noskip[1]}) {
+    *tier = {below.plain, below.extended, below.find};
   }
 }
 
@@ -4546,8 +4554,9 @@ static void TimeRow(const std::string& name, const char* before_name, const char
               noise_before, noise_after, (after - before > std::max(noise_before, noise_after)) ? " SLOWER" : "");
 }
 
-// --block-skip-gpu's times: this tree's Bend passes without the skips (run.ps1's ref_: BEND_SSS_TEST_NO_SKIP, R-620's
-// round in, so the rows time the skips alone) against them as shipped on the hardware GPU at 3840 x 2160 (or `width` x
+// --block-skip-gpu's times: this tree's Bend passes without the skips (run.ps1's ref_: BEND_SSS_NO_SKIP, R-620's
+// round in, so the rows time the skips alone) against them as shipped (BendShader's pick: below each form's skip Length
+// its *_noskip twin, ref_'s bytes; Shogun 2's passes without the skips) on the hardware GPU at 3840 x 2160 (or `width` x
 // `height`; WARP: --block-skip-time-warp, a smoke run whose times mean nothing), each the median of 30 frames of the
 // module (the light mode's: its frame's first light draw, the pick and the march), in turns without, with, without,
 // with: each row their means, the difference and the noise (A/A: the two without, B/B: the two with),
@@ -4562,6 +4571,7 @@ static void TimeRow(const std::string& name, const char* before_name, const char
 static void TimeBlockSkip(const std::string& before_folder, D3D_DRIVER_TYPE driver, UINT width, UINT height) {
   std::printf("--block-skip-gpu: this tree's Bend passes without the skips against them as shipped at %u x %u\n", width, height);
   MakeDevice(driver == D3D_DRIVER_TYPE_WARP);
+  sss::internal::use_skip_twins = true;
   const auto folder = std::filesystem::path(before_folder).parent_path() / "e2_cso";
   const BendPasses fresh = LoadBendPasses(folder, "new_");
   const BendPasses old = LoadBendPasses(folder, "ref_");
@@ -4611,7 +4621,11 @@ static void TimeBlockSkip(const std::string& before_folder, D3D_DRIVER_TYPE driv
           char name[160];
           std::snprintf(name, sizeof(name), "%s %s, Length %4.0f, %s", scene.name, full ? "100%" : " 58%", samples, row.name);
           time_row(name, [&](bool fresh_side) {
-            UseBendPasses(fresh_side ? fresh : old);
+            if (fresh_side) {
+              UseBendPasses(fresh, &old);
+            } else {
+              UseBendPasses(old);
+            }
             twattila::frame_history::render_width = full ? 0 : render_width;
             twattila::frame_history::render_height = full ? 0 : render_height;
             if (row.lights == 0) return GpuMilliseconds([&] { RunFrame(frame, settings, thin); });

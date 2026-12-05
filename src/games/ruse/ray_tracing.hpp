@@ -231,6 +231,7 @@ struct State {
   // dispatches (b3 each one's index) into the occlusion, ground_bend's minimum into the visibility.
   struct Bend {
     ComPtr<ID3D11ComputeShader> setup;
+    // sss_bend without the block skip (not timed in this game; Attila's BendShader takes it only where measured faster).
     ComPtr<ID3D11ComputeShader> march;
     ComPtr<ID3D11ComputeShader> combine;
     ComPtr<ID3D11Buffer> camera;
@@ -487,7 +488,7 @@ inline bool ShadeGround(reshade::api::command_list* cmd_list) {
           .BorderColor = {1.f, 1.f, 1.f, 1.f},
           .MaxLOD = D3D11_FLOAT32_MAX,
       };
-      made = compute(__sss_setup, &bend.setup) && compute(__sss_bend, &bend.march) && compute(__ground_bend, &bend.combine)
+      made = compute(__sss_setup, &bend.setup) && compute(__sss_bend_noskip, &bend.march) && compute(__ground_bend, &bend.combine)
              && constants(13 * 16, &bend.camera) && constants(4 * 16, &bend.lighting) && constants(sizeof(BendSettings), &bend.settings)
              && SUCCEEDED(proxy->CreateBuffer(&arguments_desc, nullptr, bend.arguments.ReleaseAndGetAddressOf()))
              && SUCCEEDED(proxy->CreateUnorderedAccessView(bend.arguments.Get(), &arguments_view, bend.arguments_uav.ReleaseAndGetAddressOf()))

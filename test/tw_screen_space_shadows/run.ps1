@@ -71,7 +71,7 @@ if (($changed | Where-Object { $_ -notin $allowed }).Count -ne 0) { throw "Plain
 # Case 14 (the block skip and the FarFade skip; sss_e2's case 11, rebased): the Bend passes as 50ba8be34 (the atn-mods
 # tip it was rebased on) had them (old_) and from this tree (new_), Auto Thickness's without R-620's round the same bytes
 # (both skips compiled out there; unround_: BEND_SSS_TEST_UNROUNDED); this tree's with both skips and the round compiled
-# out (noskip_: BEND_SSS_TEST_NO_SKIP + UNROUNDED) 50ba8be34's bytes, every pass;
+# out (noskip_: BEND_SSS_NO_SKIP + UNROUNDED) 50ba8be34's bytes, every pass;
 # this tree's test builds: each pixel's writes summed with the skips (wnew_: BEND_SSS_TEST_WRITES, u7) and without
 # (wref_), the skips counted (count_: BEND_SSS_TEST_COUNTERS), Rev 0's sign-blind block test (signed_), margins -1e-3
 # (margin3_) and -0.25 (wmargin25_), every block skipped (skipall_, wskipall_), all with the block skip on every ray
@@ -98,27 +98,29 @@ $attila = @('sss_bend', 'sss_bend_extended', 'sss_bend_extended_find')
 $counters = @('/D', 'BEND_SSS_TEST_COUNTERS')
 # R-620's round to the mask's nearest code (bend_sss_gpu.hlsli) left out: 50ba8be34's bytes.
 $unrounded = @('/D', 'BEND_SSS_TEST_UNROUNDED')
-$noSkip = @('/D', 'BEND_SSS_TEST_NO_SKIP') + $unrounded
+$noSkip = @('/D', 'BEND_SSS_NO_SKIP') + $unrounded
 # R-621's one writer a pixel (the yield) left out (the default forms have no `precise`): Bend's writes as before it, the
 # bytes the checks below hold against the older commits.
 $before621 = @('/D', 'BEND_SSS_ALL_WRITES')
 $writes = @('/D', 'BEND_SSS_TEST_WRITES')
 $everyRay = @('/D', 'BEND_SSS_TEST_SKIP_QUADS=0')
+# Shogun 2 ships without the block skip (its sss.hlsli); the skip-logic builds below put it back in its passes.
+$shogunSkip = @('/D', 'BEND_SSS_TEST_SHOGUN2_SKIP')
 $builds = @(
   @{ Prefix = 'old_'; Root = $e2Before; Names = $bend.Keys; Defines = @() },
   @{ Prefix = 'new_'; Root = $repairRoot; Names = $bend.Keys; Defines = @() },
   @{ Prefix = 'noskip_'; Root = $repairRoot; Names = $bend.Keys; Defines = $noSkip + $before621 },
   @{ Prefix = 'unround_'; Root = $repairRoot; Names = @('sss_bend_extended_auto', 'sss_bend_extended_auto_find'); Defines = $unrounded + $before621 },
   # --block-skip-gpu's reference: both skips out, R-620's round in (the skips' times alone).
-  @{ Prefix = 'ref_'; Root = $repairRoot; Names = $bend.Keys; Defines = @('/D', 'BEND_SSS_TEST_NO_SKIP') },
-  @{ Prefix = 'wnew_'; Root = $repairRoot; Names = $skipping; Defines = $writes + $everyRay },
-  @{ Prefix = 'wk_'; Root = $repairRoot; Names = $skipping; Defines = $writes },
+  @{ Prefix = 'ref_'; Root = $repairRoot; Names = $bend.Keys; Defines = @('/D', 'BEND_SSS_NO_SKIP') },
+  @{ Prefix = 'wnew_'; Root = $repairRoot; Names = $skipping; Defines = $writes + $everyRay + $shogunSkip },
+  @{ Prefix = 'wk_'; Root = $repairRoot; Names = $skipping; Defines = $writes + $shogunSkip },
   @{ Prefix = 'wref_'; Root = $repairRoot; Names = $skipping; Defines = $writes + $noSkip },
   # R-621: every writer's (the pixels the old passes' waves wrote twice: where they may vary run to run).
-  @{ Prefix = 'wall_'; Root = $repairRoot; Names = $skipping; Defines = $writes + @('/D', 'BEND_SSS_ALL_WRITES') },
+  @{ Prefix = 'wall_'; Root = $repairRoot; Names = $skipping; Defines = $writes + @('/D', 'BEND_SSS_ALL_WRITES') + $shogunSkip },
   @{ Prefix = 'wskipall_'; Root = $repairRoot; Names = $attila; Defines = $writes + $everyRay + @('/D', 'BEND_SSS_TEST_SKIP_ALL') },
-  @{ Prefix = 'count_'; Root = $repairRoot; Names = $skipping; Defines = $counters + $everyRay },
-  @{ Prefix = 'countk_'; Root = $repairRoot; Names = $skipping; Defines = $counters },
+  @{ Prefix = 'count_'; Root = $repairRoot; Names = $skipping; Defines = $counters + $everyRay + $shogunSkip },
+  @{ Prefix = 'countk_'; Root = $repairRoot; Names = $skipping; Defines = $counters + $shogunSkip },
   @{ Prefix = 'signed_'; Root = $repairRoot; Names = $attila; Defines = $counters + $everyRay + @('/D', 'BEND_SSS_TEST_SIGNED') },
   @{ Prefix = 'margin3_'; Root = $repairRoot; Names = $attila; Defines = $counters + $everyRay + @('/D', 'BEND_SSS_TEST_MARGIN=-1e-3') },
   @{ Prefix = 'wmargin25_'; Root = $repairRoot; Names = $attila; Defines = $writes + $everyRay + @('/D', 'BEND_SSS_TEST_MARGIN=-0.25') },
@@ -139,7 +141,7 @@ Write-Host 'Auto Thickness passes without the round (BEND_SSS_TEST_UNROUNDED) th
 foreach ($name in $bend.Keys) {
   if (-not (& $sameBytes 'noskip_' $name)) { throw "This tree's $name without the skips is not 50ba8be34's" }
 }
-Write-Host "Every Bend pass without the skips (BEND_SSS_TEST_NO_SKIP) the same bytes as 50ba8be34 ($($bend.Count))"
+Write-Host "Every Bend pass without the skips (BEND_SSS_NO_SKIP) the same bytes as 50ba8be34 ($($bend.Count))"
 # S1's *_short tier (512 samples): without the skips 50ba8be34's bytes; the *_steps shaders of both tiers take neither
 # skip: 50ba8be34's bytes without the round.
 $tierShaders = @()
@@ -159,6 +161,30 @@ foreach ($shader in $tierShaders) {
   if ($outputs[0] -ne $outputs[1]) { throw "This tree's $($shader.Name) is not 50ba8be34's" }
 }
 Write-Host "The *_short passes without the skips and every *_steps pass without the round the same bytes as 50ba8be34 ($($tierShaders.Count))"
+# The block skip's twins (*_noskip: BendShader's pick below each form's Length, screen_space_shadows.hpp) to the bit the
+# forms they twin without the skips (BEND_SSS_NO_SKIP), every tier and Precise's; Shogun 2's passes (no skip, its
+# sss.hlsli) as shipped (new_) ref_'s bytes.
+$twins = @()
+foreach ($name in @('sss_bend', 'sss_bend_extended', 'sss_bend_extended_find')) {
+  $twins += @($name, "${name}_short", "${name}_precise", "${name}_short_precise")
+}
+foreach ($twin in $twins) {
+  $outputs = @()
+  foreach ($side in @(@{ Name = "${twin}_noskip"; Defines = @() }, @{ Name = $twin; Defines = @('/D', 'BEND_SSS_NO_SKIP') })) {
+    $defines = $side.Defines
+    $out = Join-Path $e2Shaders "twin_$($side.Name).cso"
+    & $fxc /nologo -T cs_5_0 -E main /O3 /Qstrip_reflect @defines -Fo $out (Join-Path $repairRoot "src\games\twattila\$($side.Name).cs_5_0.hlsl") | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw "fxc failed: twin $($side.Name)" }
+    $outputs += (Get-FileHash -Algorithm SHA256 -LiteralPath $out).Hash
+  }
+  if ($outputs[0] -ne $outputs[1]) { throw "${twin}_noskip is not $twin without the skips" }
+}
+foreach ($name in @($bend.Keys | Where-Object { $_ -like 's2_*' })) {
+  if ((Get-FileHash -Algorithm SHA256 -LiteralPath (Join-Path $e2Shaders "new_$name.cso")).Hash -ne (Get-FileHash -Algorithm SHA256 -LiteralPath (Join-Path $e2Shaders "ref_$name.cso")).Hash) {
+    throw "Shogun 2's $name as shipped is not without the skips"
+  }
+}
+Write-Host "The block skip's twins (*_noskip) their forms without the skips ($($twins.Count)); Shogun 2's passes as shipped without them"
 # sss_lights as f6408aa1 had it (before its repeat test read a light's position only where the scores match): case 9
 # compares its output with today's on WARP, --time both on the hardware GPU.
 $lightsBefore = Join-Path $testBuild 'before_f6408aa1'
@@ -185,7 +211,7 @@ foreach ($shader in @('sss_bend', 'sss_bend_extended_find', 'sss_blur')) {
   if ($LASTEXITCODE -ne 0) { throw "fxc failed: bc423ef9d $shader" }
 }
 # apd_ O2 (round_notes designs\sss_aprime_cheaper.md, one shared screen grid): the 5 plain sss_bend* and Shogun 2's sss00-02
-# must be 5c2c5042f's (today's A' merge) to the bit, this tree's without the skips (BEND_SSS_TEST_NO_SKIP: case 14 holds
+# must be 5c2c5042f's (today's A' merge) to the bit, this tree's without the skips (BEND_SSS_NO_SKIP: case 14 holds
 # them); its 5 *_steps (today's A', every lane its own samples) go to case 11 (W12, W2-W8's today's A' numbers) and --time
 # as *_steps_5c2c5042f.
 $aprimeBefore = Join-Path $testBuild 'before_5c2c5042f'
