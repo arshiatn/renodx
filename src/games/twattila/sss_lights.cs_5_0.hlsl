@@ -52,8 +52,8 @@ groupshared int light_dispatch_counts[MAX_LIGHTS];
 // listed light j's bit is read out to R_j, the largest reach x (1 + LIGHT_REACH_GROWTH) of every copied instance within
 // that distance plus LIGHT_REACH_MOVE (one frame's move) of it, whatever its score; a reach not in (0, 3.4e38] gives +inf.
 // The whole copy, not sss_lights' 4096 scored candidates (ours: day1 C3's 9822 / 11610 candidates would have switched
-// the cull off in every battle frame; the whole copy keeps 7.3 % of its groups). u4 keeps the session's largest reach.
-RWByteAddressBuffer t_rw_reach_seen : register(u4);
+// the cull off in every battle frame; the whole copy keeps 7.3 % of its groups). The list header's spare z keeps the
+// session's largest reach (the host clears the list once when it makes it).
 static const float LIGHT_REACH_GROWTH = 0.1f;
 static const float LIGHT_REACH_WINDOW = 0.25f + 1.f;  // RT_LIGHT_MATCH_DISTANCE + LIGHT_REACH_MOVE
 static const uint INFINITE_REACH = 0x7F800000u;
@@ -270,11 +270,11 @@ void main(uint thread : SV_GroupThreadID)
     const int budget = 2 * viewport_size.x * viewport_size.y / WAVE_SIZE;
 #ifdef SSS_LIGHTS_REACH
     // Q3 (a), a switch: no first-drawn light up to the session's largest reach loses its outer ring.
+    uint seen = 0u;
     float reach_floor = 0.f;
     if (g_sss_light_reach_floor != 0u)
     {
-      const uint seen = max(t_rw_reach_seen.Load(0u), frame_reach);
-      t_rw_reach_seen.Store(0u, seen);
+      seen = max((uint)t_rw_dispatches[0].z, frame_reach);
       reach_floor = asfloat(seen) * (1.f + LIGHT_REACH_GROWTH);
     }
 #ifdef SSS_LIGHTS_TEST_CANDIDATE_RULE
@@ -310,7 +310,11 @@ void main(uint thread : SV_GroupThreadID)
         ++entries;
       }
     }
+#ifdef SSS_LIGHTS_REACH
+    t_rw_dispatches[0] = int4(entries, groups, (int)seen, 0);
+#else
     t_rw_dispatches[0] = int4(entries, groups, 0, 0);
+#endif
     const uint rows = (uint)(groups + MAX_GROUPS_X - 1) / (uint)MAX_GROUPS_X;
     t_rw_arguments.Store3(0, uint3((uint)min(groups, MAX_GROUPS_X), max(rows, 1u), (groups > 0) ? 1u : 0u));
     t_rw_lights[LIST_LIGHTS] = float4(asfloat(count), 0.f, 0.f, 0.f);
