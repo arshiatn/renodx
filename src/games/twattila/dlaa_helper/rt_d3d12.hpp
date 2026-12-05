@@ -10916,8 +10916,21 @@ class RtScene12 {
     std::error_code error;
     const uint64_t size = std::filesystem::file_size(path, error);
     file->data.resize(error ? 0u : size);
-    if (std::ifstream in(path, std::ios::binary); error || file->data.size() < sizeof(file->header)
-                                                   || !in.read(reinterpret_cast<char*>(file->data.data()), static_cast<std::streamsize>(file->data.size()))) {
+    // In parts of 256 MB or more, each on a thread of its own (d_trim_t_1205 C1: one stream read a 4K state.bin's 2.35 GB
+    // at ~1.2 GB/s on the player's start-up).
+    constexpr uint64_t PART_BYTES = uint64_t{256} << 20;
+    const uint64_t parts = std::max<uint64_t>(file->data.size() / PART_BYTES, 1);
+    std::vector<std::future<bool>> reads;
+    for (uint64_t part = 0; part < parts; ++part) {
+      const uint64_t begin = part * file->data.size() / parts;
+      const uint64_t end = (part + 1) * file->data.size() / parts;
+      reads.push_back(std::async(std::launch::async, [&path, at = file->data.data() + begin, begin, end] {
+        std::ifstream in(path, std::ios::binary);
+        return in.seekg(static_cast<std::streamoff>(begin)) && in.read(reinterpret_cast<char*>(at), static_cast<std::streamsize>(end - begin));
+      }));
+    }
+    const bool read = std::ranges::count_if(reads, [](std::future<bool>& part) { return !part.get(); }) == 0;
+    if (error || file->data.size() < sizeof(file->header) || !read) {
       *report = std::format("{} could not be read", path.string());
       return false;
     }
