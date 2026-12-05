@@ -2758,13 +2758,13 @@ class RtScene12 {
     playback_ = {};
     std::error_code error;
     const std::vector<std::tuple<uint32_t, uint32_t, std::filesystem::path>> requests = RecordingRequests(recording);
-    // A file ReadAhead read, else read here.
-    const auto read = [&](const std::filesystem::path& path, PlaybackFile* file) {
+    // A file ReadAhead read, else read here (`why`: this thread's report).
+    const auto read = [&](const std::filesystem::path& path, PlaybackFile* file, std::string* why) {
       const auto ahead = std::ranges::find(read_ahead_, path, [](const std::unique_ptr<ReadAheadFile>& entry) { return entry->path; });
-      if (ahead == read_ahead_.end()) return ReadPlaybackFile(path, file, report);
+      if (ahead == read_ahead_.end()) return ReadPlaybackFile(path, file, why);
       const bool read_ahead = (*ahead)->read.get();
       *file = std::move((*ahead)->file);
-      if (!read_ahead) *report = (*ahead)->report;
+      if (!read_ahead) *why = (*ahead)->report;
       return read_ahead;
     };
     if (requests.empty()) {
@@ -2776,9 +2776,10 @@ class RtScene12 {
       return false;
     }
     // The shared textures: the inputs as the first request has them (every input then), the outputs as the state has them.
-    PlaybackFile first;
+    std::vector<PlaybackFile> files(requests.size());
+    PlaybackFile& first = files.front();
     PlaybackFile state;
-    if (!read(std::get<2>(requests.front()), &first) || !read(recording / L"state.bin", &state)) return false;
+    if (!read(std::get<2>(requests.front()), &first, report) || !read(recording / L"state.bin", &state, report)) return false;
     PlayStamp("files read");
     if (first.block.size() < offsetof(dlaa_bridge::Shared, generation)) {
       *report = "the first request has no block";
@@ -2810,6 +2811,24 @@ class RtScene12 {
       }
     }
     PlayStamp("textures");
+    // Each request's file read and its inputs staged in upload buffers beside the state's load (I6b: after it, they took ~1 s
+    // of each play's start-up at 4K; every request's uploads now held through the state's load). Their copies into video
+    // memory still follow the state's, in the requests' order, one list each. `files` and `input_jobs` are this thread's
+    // again once `staging` is done.
+    std::vector<std::vector<StageJob>> input_jobs(requests.size());
+    std::string staging_report;
+    std::future<bool> staging = std::async(std::launch::async, [&] {
+      for (size_t index = 0; index < requests.size(); ++index) {
+        if (index != 0 && !read(std::get<2>(requests[index]), &files[index], &staging_report)) return false;
+        for (const auto& [name, bytes] : files[index].resources) {
+          const auto texture = playback_.textures.find(name);
+          if (texture == playback_.textures.end()) continue;
+          input_jobs[index].push_back({.name = name, .target = texture->second.Get(), .bytes = bytes});
+        }
+        if (!StageAll(input_jobs[index], &staging_report)) return false;
+      }
+      return true;
+    });
     playback_.requests.resize(requests.size());
     playback_.requests.front() = {.path = std::get<2>(requests.front()), .header = first.header, .data = {first.block.begin(), first.block.end()},
                                   .block_bytes = first.block.size()};
@@ -2833,30 +2852,25 @@ class RtScene12 {
     }
     PlayStamp("state loaded");
     playback_.last_frame = std::get<0>(requests.back());
+    if (!staging.get()) {
+      *report = staging_report;
+      return false;
+    }
     // Each request's inputs staged once in video memory (an upload's copy there), copied on the GPU into the shared textures
     // before it: a played frame holds the helper's work and a copy (the inputs' uploads took ~200 ms a request at 4K, the
     // GPU idle: Nsight's frames were long and its trace's events ran out).
     for (size_t index = 0; index < requests.size(); ++index) {
-      // The first request's file read once (held through the state's load).
-      PlaybackFile file;
+      PlaybackFile& file = files[index];
       const std::filesystem::path& path = std::get<2>(requests[index]);
-      if (index == 0) {
-        file = std::move(first);
-      } else if (!read(path, &file)) {
+      ID3D12GraphicsCommandList4* list = RecorderList();
+      if (list == nullptr) {
+        *report = std::format("{}: no command list for its inputs", path.filename().string());
         return false;
       }
-      ID3D12GraphicsCommandList4* list = RecorderList();
       std::vector<ComPtr<ID3D12Resource>> uploads;
       PlaybackRequest& request = playback_.requests[index];
       request = {.path = path, .header = file.header};
-      std::vector<StageJob> input_jobs;
-      for (const auto& [name, bytes] : file.resources) {
-        const auto texture = playback_.textures.find(name);
-        if (texture == playback_.textures.end() || list == nullptr) continue;
-        input_jobs.push_back({.name = name, .target = texture->second.Get(), .bytes = bytes});
-      }
-      if (!StageAll(input_jobs, report)) return false;
-      for (StageJob& job : input_jobs) {
+      for (StageJob& job : input_jobs[index]) {
         ComPtr<ID3D12Resource> kept = Buffer(job.staged.buffer->GetDesc().Width, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_COMMON);
         if (!kept) {
           *report = std::format("{}: its {} has no room in video memory", path.filename().string(), job.name);
@@ -2866,7 +2880,7 @@ class RtScene12 {
         uploads.push_back(std::exchange(job.staged.buffer, kept));
         request.inputs.emplace_back(job.target, std::move(job.staged));
       }
-      if (list == nullptr || !WaitFor(SubmitRecorderList(list))) {
+      if (!WaitFor(SubmitRecorderList(list))) {
         *report = std::format("{}: its inputs could not be uploaded", path.filename().string());
         return false;
       }
@@ -2874,6 +2888,7 @@ class RtScene12 {
       request.data.assign(file.block.begin(), file.block.end());
       request.data.insert(request.data.end(), file.sets.begin(), file.sets.end());
       request.block_bytes = file.block.size();
+      file = {};
       progress(static_cast<uint32_t>((index + 1) * 100 / requests.size()));
     }
     read_ahead_.clear();
