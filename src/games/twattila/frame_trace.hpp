@@ -258,8 +258,9 @@ inline std::string DescribeCamera(ID3D11DeviceContext* context, ID3D11Buffer* bu
   const auto c = ReadBuffer<float>(context, buffer, 0, std::max({screen, viewport, offset}) + 4);
   if (c.empty()) return "";
   // ours (S8-0): the texel offset after the earlier fields, so their tokens keep their places for the trace's parsers.
-  return std::format(" | camera screen {}x{} viewport {}x{} offset {}", c[screen], c[screen + 1], c[viewport],
-                     c[viewport + 1], c[offset]);
+  // ours (S8-0b): then c0, the camera's position (camera_VS_PS; y up), for the census' camera height.
+  return std::format(" | camera screen {}x{} viewport {}x{} offset {} pos {} {} {}", c[screen], c[screen + 1], c[viewport],
+                     c[viewport + 1], c[offset], c[0], c[1], c[2]);
 }
 
 template <typename GetViews>
@@ -505,6 +506,19 @@ inline void TraceDraw(reshade::api::command_list* cmd_list, std::string_view kin
   // After the line's state, in this order: the instances apart, then lines of their own: the constants, the blend, the inputs.
   std::string details;
   if (state.options.instances_apart && draw.instances > 1) details += std::format(" | instanced {} x {}", draw.count, draw.instances);
+  // ours (S8-0b): the output merger's UAVs (all D3D11.1 slots, as pass_dump.hpp reads them), at the line's end and only
+  // when one is bound, so the lines without them keep their tokens for the trace's parsers.
+  std::array<ID3D11UnorderedAccessView*, D3D11_1_UAV_SLOT_COUNT> output_uavs = {};
+  context->OMGetRenderTargetsAndUnorderedAccessViews(0, nullptr, nullptr, 0, static_cast<UINT>(output_uavs.size()), output_uavs.data());
+  std::string output_uav_text;
+  for (uint32_t slot = 0; slot < output_uavs.size(); ++slot) {
+    if (output_uavs[slot] == nullptr) continue;
+    output_uav_text += std::format(" u{} {}", slot, DescribeView(output_uavs[slot]));
+    output_uavs[slot]->Release();
+  }
+  if (!output_uav_text.empty()) {
+    details += " | om_uav" + output_uav_text;
+  }
   if (values) details += DescribeConstants(context);
   if (blend) {
     ComPtr<ID3D11BlendState> blend_state;
@@ -637,6 +651,32 @@ inline bool OnClearRenderTargetView(reshade::api::command_list*, reshade::api::r
   return false;
 }
 
+// ours (S8-0b): the depth-stencil, UAV and texture writes the census needs ('-': that plane not cleared).
+inline bool OnClearDepthStencilView(reshade::api::command_list*, reshade::api::resource_view view, const float* depth,
+                                    const uint8_t* stencil, uint32_t, const reshade::api::rect*) {
+  if (!state.tracing.load(std::memory_order_relaxed)) return false;
+  Append(std::format("clear ds {} depth {} stencil {}", DescribeView(reinterpret_cast<ID3D11DepthStencilView*>(view.handle)),
+                     (depth != nullptr ? std::format("{}", *depth) : std::string("-")),
+                     (stencil != nullptr ? std::format("{}", static_cast<int>(*stencil)) : std::string("-"))));
+  return false;
+}
+
+template <typename Value>
+bool OnClearUnorderedAccessView(reshade::api::command_list*, reshade::api::resource_view view, const Value values[4], uint32_t,
+                                const reshade::api::rect*) {
+  if (!state.tracing.load(std::memory_order_relaxed)) return false;
+  Append(std::format("clear uav {} ({}, {}, {}, {})", DescribeView(reinterpret_cast<ID3D11UnorderedAccessView*>(view.handle)),
+                     values[0], values[1], values[2], values[3]));
+  return false;
+}
+
+inline bool OnUpdateTextureRegion(reshade::api::device*, const reshade::api::subresource_data&, reshade::api::resource dest,
+                                  uint32_t dest_subresource, const reshade::api::subresource_box*) {
+  if (!state.tracing.load(std::memory_order_relaxed)) return false;
+  Append(std::format("update {} sub {}", DescribeResource(reinterpret_cast<ID3D11Resource*>(dest.handle)), dest_subresource));
+  return false;
+}
+
 inline bool OnCopyResource(reshade::api::command_list*, reshade::api::resource source, reshade::api::resource dest) {
   if (!state.tracing.load(std::memory_order_relaxed)) return false;
   Append(std::format("copy {} -> {}", DescribeResource(reinterpret_cast<ID3D11Resource*>(source.handle)),
@@ -669,6 +709,10 @@ inline void UseEvents(bool use) {
     reshade::register_event<reshade::addon_event::dispatch>(OnDispatch);
     reshade::register_event<reshade::addon_event::draw_or_dispatch_indirect>(OnDrawOrDispatchIndirect);
     reshade::register_event<reshade::addon_event::clear_render_target_view>(OnClearRenderTargetView);
+    reshade::register_event<reshade::addon_event::clear_depth_stencil_view>(OnClearDepthStencilView);
+    reshade::register_event<reshade::addon_event::clear_unordered_access_view_uint>(OnClearUnorderedAccessView<uint32_t>);
+    reshade::register_event<reshade::addon_event::clear_unordered_access_view_float>(OnClearUnorderedAccessView<float>);
+    reshade::register_event<reshade::addon_event::update_texture_region>(OnUpdateTextureRegion);
     reshade::register_event<reshade::addon_event::copy_resource>(OnCopyResource);
     reshade::register_event<reshade::addon_event::copy_texture_region>(OnCopyTextureRegion);
     reshade::register_event<reshade::addon_event::resolve_texture_region>(OnResolveTextureRegion);
@@ -678,6 +722,10 @@ inline void UseEvents(bool use) {
     reshade::unregister_event<reshade::addon_event::dispatch>(OnDispatch);
     reshade::unregister_event<reshade::addon_event::draw_or_dispatch_indirect>(OnDrawOrDispatchIndirect);
     reshade::unregister_event<reshade::addon_event::clear_render_target_view>(OnClearRenderTargetView);
+    reshade::unregister_event<reshade::addon_event::clear_depth_stencil_view>(OnClearDepthStencilView);
+    reshade::unregister_event<reshade::addon_event::clear_unordered_access_view_uint>(OnClearUnorderedAccessView<uint32_t>);
+    reshade::unregister_event<reshade::addon_event::clear_unordered_access_view_float>(OnClearUnorderedAccessView<float>);
+    reshade::unregister_event<reshade::addon_event::update_texture_region>(OnUpdateTextureRegion);
     reshade::unregister_event<reshade::addon_event::copy_resource>(OnCopyResource);
     reshade::unregister_event<reshade::addon_event::copy_texture_region>(OnCopyTextureRegion);
     reshade::unregister_event<reshade::addon_event::resolve_texture_region>(OnResolveTextureRegion);
