@@ -69,12 +69,19 @@ constexpr uint32_t RT_DI_LIGHTS = 1;
 // route's pipelines are ready (rt_di_ok RT_DI_OK_UNIFIED); until then, and with no route, the hybrid runs.
 // - RT_DI_UNIFIED: the mode, this frame (the trace request).
 // - RT_DI_RESET: a camera cut, a load's end or a replay jump this frame (A10.1's first row; the upscale request's `reset` is
-//   the last upscale's when a trace request is read, so the trace request carries its own).
-// - RT_DI_UNIFIED_RR / RT_DI_UNIFIED_FRR: the denoiser route (A9.2): Ray Reconstruction, or FSR Ray Regeneration; neither
-//   (or both): NRD. A route that cannot run falls back to NRD, NRD to the hybrid (Rollback): the addon clears its bit.
+//   the last upscale's when a trace request is read, so the trace request carries its own). [DLSS Programming Guide 3.13
+//   "Scene Transitions" (the DLSS-RR Integration Guide 3.8 sends there): the reset on the first frame after a major
+//   transition only; wrong resets show as temporal flicker.] A row the helper cannot tell from the frame's content (Torch
+//   and Fire Light in the Light Bounce on or off) is the addon's to signal, as this one.
+// - RT_DI_UNIFIED_RR / RT_DI_UNIFIED_FRR: the denoiser route (A9.2): Ray Reconstruction, or FSR Ray Regeneration; neither:
+//   NRD; both: never sent (NRD). RT_DI_UNIFIED_RR only with RT_RECONSTRUCTED; RT_RECONSTRUCTED without it: Ray
+//   Reconstruction upscales the NRD route's frame (the RR -> NRD fallback). A route that cannot run falls back to NRD, NRD
+//   to the hybrid (Rollback): the addon clears its bit. A route change between two frames that both ran the mode is a route
+//   event (the denoiser's history reset, the reservoirs kept).
 // - RT_DI_UNIFIED_HYBRID_*: that feature alone back to the hybrid (the trace request's: the primary rays and the sun, the
-//   torch DI, the fog), the others stay in the mode.
-// Values proposed by U1 (ours: the design names the meanings, not the numbers); 256 and up free.
+//   torch DI, the fog), the others stay in the mode; a change is that feature's mode event (on or off), not a route's.
+// Values proposed by U1 (ours: the design names the meanings, not the numbers); 256 kept for U6p's smoke fallback, 512 and
+// up free.
 constexpr uint32_t RT_DI_UNIFIED = 2;
 constexpr uint32_t RT_DI_RESET = 4;
 constexpr uint32_t RT_DI_UNIFIED_RR = 8;
