@@ -1187,6 +1187,9 @@ static std::atomic_bool active = false;
 // The light draws' view of the frame, one value set by Update: (runtime.frame << 1) | whether the rays trace the local
 // lights (settings.local_lights; `active` with it). 0 before the first Update.
 static std::atomic_uint64_t light_frame = 0;
+// runtime.timed for the light draws' read-back (rt_scene.hpp OnPointLightDraw, without the runtime's lock): set by
+// Update with it; off, the read-back reads no clock.
+static std::atomic_bool lights_timed = false;
 // A cluster mesh holds one of the game's index buffers (runtime.index_buffer_sets not empty): else OnIndexWrite returns.
 static std::atomic_bool index_buffers_held = false;
 // Log Details on and no index buffer's Map logged yet (Update): else OnMapIndices returns (a Map a draw in some games).
@@ -4809,6 +4812,7 @@ inline void Update(const Settings& settings) {
   }
   const bool timed = runtime.timed;
   runtime.timed = settings.debug_log || runtime.profile.file.is_open();
+  internal::lights_timed.store(runtime.timed, std::memory_order_relaxed);
   if (auto& objects = runtime.objects; timed && objects.device) {
     ComPtr<ID3D11DeviceContext> context;
     objects.device->GetImmediateContext(context.GetAddressOf());
@@ -5269,17 +5273,18 @@ inline void AddLocalLight(const LocalLight& light) {
 }
 
 // Many at once (an instanced light draw's: each once); light_order: the profile's (1 the last sorted frame's order taken,
-// 2 sorted again); read_ticks: the read-back's before this (its Map and sort), light_copies: the light draws' copies read.
+// 2 sorted again); read_ticks: the read-back's before this (its Map and sort; 0 untimed), light_copies: the light draws'
+// copies read. Both counted only while timed (Log Details, a profile).
 inline void AddLocalLights(std::span<const LocalLight> lights, uint32_t light_order, int64_t read_ticks, uint32_t light_copies) {
   auto& runtime = internal::runtime;
   const std::unique_lock lock(runtime.mutex);
   const internal::CpuTime added(runtime.timed ? &runtime.costs.light_read_ticks : nullptr);
   if (runtime.timed) {
     runtime.costs.light_read_ticks += read_ticks;
+    runtime.costs.light_copies += light_copies;
+    runtime.profile.light_copies = light_copies;
   }
-  runtime.costs.light_copies += light_copies;
   runtime.profile.light_order = light_order;
-  runtime.profile.light_copies = light_copies;
   if (!runtime.settings.local_lights) return;
   for (const LocalLight& light : lights) {
     if (runtime.lights_drawn.size() >= internal::MAX_LOCAL_LIGHTS) break;

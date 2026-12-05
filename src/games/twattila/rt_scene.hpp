@@ -1002,7 +1002,7 @@ struct PointLightReadback {
   std::array<UINT, 3> used = {};
   uint64_t frame = UINT64_MAX;  // the frame the current buffer fills in
   size_t current = 0;
-  uint64_t drawn_frames = 0;  // the ring's steps (light-drawing frames): D-16's pass dump key
+  uint64_t drawn_frames = 0;  // the ring's steps while D-16's pass dump records (its key; counted only then)
   // LightInstances::stream_shader's (made at its first draw on the device; one family streamed).
   ComPtr<ID3D11GeometryShader> stream_output;
   ComPtr<ID3D11Buffer> streamed;
@@ -1252,13 +1252,18 @@ constexpr auto OnPointLightDraw = []<typename Context>(Context& command) -> reno
   }
   // A new frame: the buffer filled three frames ago read (each light once) into this frame's lights, then filled again.
   if (traced && readback.frame != frame) {
-    // The read-back's time on the game's thread (the profile's light_read_ms; AddLocalLights adds its own): not a CpuTime,
-    // it ends before AddLocalLights takes the runtime's lock.
-    LARGE_INTEGER read_start;
-    QueryPerformanceCounter(&read_start);
+    // The read-back's time on the game's thread while timed (the profile's light_read_ms; AddLocalLights adds its own):
+    // not a CpuTime, it ends before AddLocalLights takes the runtime's lock. Untimed: no clock read.
+    const bool timed = internal::lights_timed.load(std::memory_order_relaxed);
+    LARGE_INTEGER read_start = {};
+    if (timed) {
+      QueryPerformanceCounter(&read_start);
+    }
     readback.frame = frame;
     readback.current = (readback.current + 1) % readback.staging.size();
-    ++readback.drawn_frames;
+    if (internal::DumpLights()) {
+      ++readback.drawn_frames;
+    }
     auto& buffer = readback.staging[readback.current];
     auto& copies = readback.copies[readback.current];
     if (D3D11_MAPPED_SUBRESOURCE mapped = {}; !copies.empty() && SUCCEEDED(native->Map(buffer.Get(), 0, D3D11_MAP_READ, 0, &mapped))) {
@@ -1417,8 +1422,10 @@ constexpr auto OnPointLightDraw = []<typename Context>(Context& command) -> reno
       if (!lights.empty() && !std::exchange(internal::point_lights_read, true)) {
         renodx::utils::log::i(std::format("[Total War] Local lights: first {} read from the light draws.", lights.size()));
       }
-      LARGE_INTEGER read_end;
-      QueryPerformanceCounter(&read_end);
+      LARGE_INTEGER read_end = read_start;
+      if (timed) {
+        QueryPerformanceCounter(&read_end);
+      }
       AddLocalLights(lights, light_order, read_end.QuadPart - read_start.QuadPart, static_cast<uint32_t>(copies.size()));
     }
     copies.clear();
