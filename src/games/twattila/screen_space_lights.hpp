@@ -50,17 +50,14 @@ constexpr UINT LIGHT_CONSTANTS_SLOT = 9;
 static bool logged_order = false;
 // R-817 L1 (designs\d_sssl_1205.md 2.5, MUST-5): S0c's proof of the light shaders' six inputs; true by the commit that
 // records its pass. Test only (the add-on reads it once): RENODX_TW_TEST_LIGHT_CULL, or the GPU check, turns L1 on
-// before it (the timing and GPU checks' arms).
+// before it (the timing and GPU checks' arms). Frames below LIGHT_FORMS_LENGTH run sss_lights, which zeroes the list
+// header's z: Q3 (a)'s session-largest reach restarts after a Length change (matters once L1 is on).
 constexpr bool LIGHT_CULL_PROVEN = false;
 static bool light_cull_test = GetEnvironmentVariableW(L"RENODX_TW_TEST_LIGHT_CULL", nullptr, 0) != 0;
 // The light forms' block skip from this Length (BendShader's 960 for the extended march without Find, night 12-04's T2)
 // until its own timing pairing re-cuts it; no Resolution term: the torches march at Full.
 constexpr float LIGHT_SKIP_LENGTH = 960.f;
-// R-817 Step A's forms (sss_lights_reach + the light forms) only from this Length: night 12-06's stage 6
-// (--light-forms-time, RTX 5090 at 4K, K 8; sa6_verdict_1206.txt) had A and A-off faster in every row at 480, 960 and
-// 1920, slower rows at 60 (A 10 / 16, A-off 16 / 16, up to +0.043 ms) and 240 (2 / 22 each, the 67% sentinels, +0.014
-// ms). Below it sss_lights and the march before them; a Length between timed ones takes the cut below it. L3 (fh_) was
-// slower at every Length: test builds only.
+// From 480: Step A's forms (A / A-off) were faster in every timed row, slower or within noise below (stage 6, 12-06).
 constexpr float LIGHT_FORMS_LENGTH = 480.f;
 // Test only (the add-on keeps true; the cases set false: Step A's forms at every Length): LIGHT_FORMS_LENGTH's cut.
 static bool light_forms_cut = true;
@@ -152,7 +149,7 @@ inline bool OnLightDraw(ID3D11DeviceContext* native, const Instances& instances)
     // R-817's light forms (LightObjects::forms' order), sss_lights for below LIGHT_FORMS_LENGTH and the list cleared
     // once: its header's z holds the session's largest reach (sss_lights_reach), from 0.
     const auto compute = [&](const auto& code, ComPtr<ID3D11ComputeShader>* shader) {
-      return SUCCEEDED(device->CreateComputeShader(code.data(), code.size(), nullptr, shader->GetAddressOf()));
+      return SUCCEEDED(device->CreateComputeShader(code.data(), code.size(), nullptr, shader->ReleaseAndGetAddressOf()));
     };
     made = made && compute(__sss_lights, &lights.noreach_shader)
            && compute(__sss_bend_lights, &lights.forms[0])

@@ -3698,7 +3698,8 @@ static void TestLightFormsGpu(const std::string& before_folder) {
     const LightRun shipped = run(box, scenes[0], settings, full, true, UseLightForms(&own, reach));
     lights::internal::light_forms_cut = false;
     bool good = shipped.dispatches[0][0] > 0;
-    if (length >= lights::internal::LIGHT_FORMS_LENGTH) {
+    // The rule's 480 (d_sssl_1205_final F4, sa6_verdict_1206), not the constant: a moved constant fails L240 / L400.
+    if (length >= 480.f) {
       good = good && shipped.cull == 1 && wrong_radii(shipped, false) == 0;
     } else {
       for (int32_t entry = 0; entry < shipped.dispatches[0][0]; ++entry) good = good && shipped.dispatches[2 + (2 * entry)][2] == 0;
@@ -3706,7 +3707,7 @@ static void TestLightFormsGpu(const std::string& before_folder) {
     }
     cut_wrong += good ? 0 : 1;
     std::printf("   the shipped cut, L%.0f: %s\n", length,
-                good ? (length >= lights::internal::LIGHT_FORMS_LENGTH ? "the light forms" : "the march before") : "WRONG");
+                good ? (length >= 480.f ? "the light forms" : "the march before") : "WRONG");
   }
   CHECK(cut_wrong == 0);
   lights::internal::light_cull_test = false;
