@@ -141,12 +141,21 @@ extern "C" __declspec(dllexport) void ReShadeLogMessage(void*, int, const char* 
 
 static ComPtr<ID3D11Device> device;
 static ComPtr<ID3D11DeviceContext> context;
+// R-817: run after LightFrames' first frame (the light objects made), before the march: the torch march's forms (and
+// pick) in place of Attila's embedded light forms. UseBendPasses sets UseTodayLightForms (the cases' passes in the
+// slots the march took before R-817); MakeDevice clears it.
+static std::function<void()> use_light_forms;
 
 // WARP: the cases' byte proofs against older shaders (--time and case 16 on the GPU).
 static void MakeDevice(bool warp = true) {
   sss::internal::runtime.objects = {};
+  use_light_forms = nullptr;
+#ifndef SSS_ROW_BEFORE
   // The cases test their passes at every Length (--block-skip-gpu times BendShader's twins: it turns them on).
   sss::internal::use_skip_twins = false;
+  lights::internal::light_cull_test = false;
+  lights::internal::light_reach_floor = true;
+#endif
   device.Reset();
   context.Reset();
   REQUIRE(SUCCEEDED(D3D11CreateDevice(tw_test::Adapter(warp).Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, device.GetAddressOf(), nullptr,
@@ -1089,6 +1098,9 @@ static bool LightFrames(const Frame& frame, std::span<const Instance> instances,
   bool bound = false;
   for (int repeat = 0; repeat < 2; ++repeat) {
     RunFrame(frame, settings);
+    // Both frames' marches (the first's on the list a frame before) with the forms asked for, once the module made its
+    // light objects (a pick set before keeps it from making them).
+    if (use_light_forms && sss::internal::runtime.objects.lights.shader) use_light_forms();
     for (size_t first = 0; first < instances.size(); first += step) {
       const bool drawn = lights::OnLightDraw(context.Get(), {.buffer = buffer.Get(),
                                                              .first = static_cast<UINT>(first * sizeof(Instance)),
@@ -1098,8 +1110,34 @@ static bool LightFrames(const Frame& frame, std::span<const Instance> instances,
                                                              .colour = offsetof(Instance, colour)});
       if (first == 0) bound = drawn;
     }
+    if (repeat == 0 && use_light_forms) use_light_forms();
   }
   return bound;
+}
+
+// The torch march in the slots it took before R-817 (BendShader's for the extended march without Find: the module's
+// objects, the cases' passes where UseBendPasses put them), by LightObjects::forms' order (they read no R_j: any pick).
+// The same pick as BendShader's where use_skip_twins is false or Resolution is Full (the light forms' has no Resolution
+// term).
+static void UseTodayLightForms() {
+#ifndef SSS_ROW_BEFORE
+  auto& objects = sss::internal::runtime.objects;
+  for (size_t index = 0; index < objects.lights.forms.size(); ++index) {
+    const size_t variant = index & 1;
+    const bool steps = (index & 2) != 0;
+    const bool short_tier = (index & 4) != 0;
+    if ((index & 8) != 0) {
+      objects.lights.forms[index] = objects.precise_extended[(short_tier ? 2 : 0) + (steps ? 1 : 0)][variant];
+    } else {
+      const auto& tier = (short_tier ? (steps ? objects.bend_extended_steps_short : objects.bend_extended_short)
+                                     : (steps ? objects.bend_extended_steps : objects.bend_extended));
+      objects.lights.forms[index] = tier[variant];
+    }
+  }
+  for (size_t index = 0; index < objects.lights.noskip_forms.size(); ++index) {
+    objects.lights.noskip_forms[index] = (((index & 2) != 0) ? objects.precise_noskip : objects.noskip)[index & 1][1];
+  }
+#endif
 }
 
 static void TestTorches() {
@@ -1271,6 +1309,8 @@ static void TestBattleLights(const std::string& before) {
   const auto battle = BattleLights();
   constexpr uint32_t WANTED = 32;
   auto& objects = sss::internal::runtime.objects;
+  // R-817: the march read no R_j before (f6408aa1's pick writes none): the march as it was, both sides.
+  use_light_forms = UseTodayLightForms;
   struct Outputs {
     std::vector<std::array<float, 4>> list;
     std::vector<std::array<int32_t, 4>> dispatches;
@@ -1286,7 +1326,10 @@ static void TestBattleLights(const std::string& before) {
                    .arguments = ReadBuffer<uint32_t>(objects.lights.arguments.Get()),
                    .mask = ReadView<uint32_t>(objects.lights.mask_uav.Get())};
   };
-  const Outputs now = run();
+  Outputs now = run();
+  // R-817: the pick is sss_lights_reach (Attila's embedded light forms read its R_j): the z of the header (the session's
+  // largest reach) and of each dispatch's second entry (its R_j) is f6408aa1's 0.
+  for (size_t index = 0; index < now.dispatches.size(); index += 2) now.dispatches[index][2] = 0;
   const auto old_bytes = ReadFile(before + "\\sss_lights_f6408aa1.cso");
   REQUIRE(!old_bytes.empty());
   REQUIRE(SUCCEEDED(device->CreateComputeShader(old_bytes.data(), old_bytes.size(), nullptr, objects.lights.shader.ReleaseAndGetAddressOf())));
@@ -1301,6 +1344,23 @@ static void TestBattleLights(const std::string& before) {
                     && bytes_equal(now.arguments, then.arguments);
   std::printf("   %zu instances in %zu draws: list, dispatches, coordinates, arguments %s f6408aa1's; lit bits %zu of %zu pixels apart\n",
               battle.size(), battle.size() / 40, same ? "the same as" : "NOT AS", mask_apart, now.mask.size());
+  // Which output and where (the first word apart).
+  const auto first_apart = [](const char* name, const auto& a, const auto& b) {
+    const auto* x = reinterpret_cast<const uint32_t*>(a.data());
+    const auto* y = reinterpret_cast<const uint32_t*>(b.data());
+    const size_t words = std::min(a.size() * sizeof(a[0]), b.size() * sizeof(b[0])) / 4;
+    for (size_t word = 0; word < words; ++word) {
+      if (x[word] != y[word]) {
+        std::printf("   %s: word %zu of %zu apart: 0x%08X against f6408aa1's 0x%08X\n", name, word, words, x[word], y[word]);
+        return;
+      }
+    }
+    if (a.size() != b.size()) std::printf("   %s: sizes %zu and %zu\n", name, a.size(), b.size());
+  };
+  first_apart("list", now.list, then.list);
+  first_apart("dispatches", now.dispatches, then.dispatches);
+  first_apart("coordinates", now.coordinates, then.coordinates);
+  first_apart("arguments", now.arguments, then.arguments);
   CHECK(same);
   CHECK(mask_apart * 500 < now.mask.size());
   // The CPU's pick of the first 4096: a light once (its first), the best WANTED by score, ties in order.
@@ -1927,10 +1987,13 @@ static void UseBendPasses(const BendPasses& passes, const BendPasses* twins = nu
     (*extended)[0] = passes.extended;
     (*extended)[2] = passes.find;
   }
+#ifndef SSS_ROW_BEFORE
   const BendPasses& below = (twins != nullptr ? *twins : passes);
   for (auto* tier : {&objects.noskip[0], &objects.noskip[1]}) {
     *tier = {below.plain, below.extended, below.find};
   }
+#endif
+  use_light_forms = UseTodayLightForms;
 }
 
 // The sun's travel direction whose screen point (the light coordinate) is `ndc_x`, `ndc_y` (y up) of `camera`: in front of
@@ -3250,59 +3313,596 @@ static void TestOneWriter(const std::string& before_folder) {
   runtime.objects = {};
 }
 
-// 18 (R-817 stage 4's GPU check; case 18's proofs and mutants are stage 5's): the torch light mode through OnLightDraw
-// with Attila's light forms on the hardware GPU at 3840 x 2160, 100%: case 14's box scene, its 32 torches and one 6 m
-// torch, L1 off and on (lights::internal::light_cull_test). Off: every dispatch's R_j +inf. On: every R_j finite and at
-// least its light's reach x 1.1 (sss_lights_reach's growth). Each light's bit the same at every surface pixel within its
-// reach, on and off; the bits apart outside the reaches counted (L1's cut there, INFO).
-static void TestLightFormsGpu() {
-  std::printf("18. Torch light forms (R-817 L1 + L2) on the hardware GPU at 3840 x 2160: L1 off against on\n");
-  MakeDevice(false);
-  const auto boxes = SkipBoxScene();
-  const Frame frame = MakeFrame(3840, 2160, boxes, BOX_SUN);
-  auto torches = SkipTorches();
-  torches.push_back({.colour = {4.f, 2.f, 0.5f, 0.f}, .light = {2.f, -1.2f, 10.f, 6.f}});
-  auto& objects = sss::internal::runtime.objects;
-  std::array<std::vector<uint32_t>, 2> masks;
+// 18. R-817 Step A (round_notes plan_1117 designs\d_sssl_1205.md 3.2 X0a) on the hardware GPU at 3840 x 2160: the torch
+// light mode through OnLightDraw with Attila's light forms (L1: the cull spheres; L2: the live rows) against the march
+// before them (UseTodayLightForms, sss_lights' pick). run.ps1's light_cso: own_ (the shipped forms' bytes), np_
+// (BEND_SSS_TEST_NO_CULL + BEND_SSS_TEST_LDS_POISON: groupshared past the rows read poisoned), npf_ (np_ + L3's first-hit
+// exit), the mutants. Scenes: case 14's box (32 and 8 torches) and dense pillars, the far lights (32 at 300-900 m, reach
+// 80 m: day1's), all in reach (32 torches, reach 20 m, around the camera), a torch behind the camera (w < 0, reach 40 m:
+// its mirrored point at the screen's centre), a cluster (two lights 0.1 m apart, Torches 1: the bright one picked, reach
+// 1 m; the dim one reach 3 m) and an unscored neighbour (a light past the Range 0.1 m from a listed one, reach 4 m
+// against 1 m), both by the box's pillar; render scale 100% and (F2) 58% (the fallback
+// grid), 67%, 50%, 75%, 33% (the exact grids; the dense scene 100% and 58%); Length 60, 480, 1920 (both tiers); Auto
+// Thickness and Precise off / on. Each: np_'s whole mask word-equal to the march before; the shipped forms with
+// L1 off (light_cull 0) word-equal to np_ and every R_j +inf; at 100% with L1 on: light_cull 1, every R_j finite and at
+// least its light's reach x 1.1, each listed light's bit the same at every pixel a drawn light matched to it reaches
+// (margin 0: what the 40 light shaders read) and nowhere 1 -> 0; below 100% L1 stays off (F1: light_cull 0, word-equal
+// to np_). The cull field off for each of its conditions (S0c not passed, a truncated copy, an unreadable draw, a
+// multisampled depth, below 100%), the candidate rule's R_j +inf past 4096 candidates. CONTROLS (must fail): margin -0.5
+// (BEND_SSS_TEST_REACH_MARGIN), M1 (the vote culls when any lane is out), M3 (the next light's sphere) on the box; M2 (a
+// row short) word-equal; M5 (no match window) on the cluster; M7 (scored instances only) on the unscored neighbour.
+// INFO: M4 (L2 for w <= 0: the shipped forms keep today's reads there) on the torch behind, npf_ (L3: not exact with
+// Precise on, so not shipped), M2b (the read clamp an entry short, poisoned: a row only when floor(D0) + 4 is a multiple
+// of 64), M6 (L3's margin 0), M8 (no depth ulps).
+// Not here: the counters at write_xy (false culls; the in-reach masks cover them on these scenes). The lit output: the
+// next test.
+struct LightScene {
+  const char* name;
+  const std::vector<Box>* boxes;
+  std::vector<LightInstance> lights;
+  uint32_t wanted = 32;
+  float range = 0.f;
+  bool scaled = true;  // also below 100%
+};
+struct LightForms {
+  std::array<ComPtr<ID3D11ComputeShader>, 16> forms;
+  std::array<ComPtr<ID3D11ComputeShader>, 4> noskip;
+};
+struct LightRun {
+  std::vector<uint32_t> mask;
+  std::vector<std::array<int32_t, 4>> dispatches;
   std::vector<std::array<float, 4>> list;
-  for (int cull = 0; cull < 2; ++cull) {
-    lights::internal::light_cull_test = (cull != 0);
-    REQUIRE(LightFrames(frame, std::span<const LightInstance>(torches), 32));
-    masks[cull] = ReadView<uint32_t>(objects.lights.mask_uav.Get());
-    list = ReadBuffer<std::array<float, 4>>(objects.lights.list.Get());
-    const auto dispatches = ReadBuffer<std::array<int32_t, 4>>(objects.lights.dispatches.Get());
-    int bad = 0;
-    for (int32_t entry = 0; entry < dispatches[0][0]; ++entry) {
-      const auto light = static_cast<size_t>(dispatches[1 + (2 * entry)][3]);
-      const float radius = std::bit_cast<float>(dispatches[2 + (2 * entry)][2]);
-      const bool good = (cull == 0) ? std::isinf(radius) : (std::isfinite(radius) && radius >= list[light][3] * 1.1f * (1.f - 1e-6f));
-      bad += good ? 0 : 1;
-    }
-    std::printf("   L1 %s: %d dispatches, %d with a wrong R_j\n", (cull != 0) ? "on" : "off", dispatches[0][0], bad);
-    CHECK(dispatches[0][0] > 0 && bad == 0);
+  uint32_t cull = 0;
+};
+constexpr std::array<const char*, 16> LIGHT_FORM_NAMES = {
+    "sss_bend_lights", "sss_bend_lights_auto", "sss_bend_lights_steps", "sss_bend_lights_auto_steps", "sss_bend_lights_short",
+    "sss_bend_lights_auto_short", "sss_bend_lights_steps_short", "sss_bend_lights_auto_steps_short", "sss_bend_lights_precise",
+    "sss_bend_lights_auto_precise", "sss_bend_lights_steps_precise", "sss_bend_lights_auto_steps_precise", "sss_bend_lights_short_precise",
+    "sss_bend_lights_auto_short_precise", "sss_bend_lights_steps_short_precise", "sss_bend_lights_auto_steps_short_precise"};
+constexpr std::array<const char*, 4> LIGHT_NOSKIP_NAMES = {"sss_bend_lights_noskip", "sss_bend_lights_short_noskip", "sss_bend_lights_precise_noskip",
+                                                           "sss_bend_lights_short_precise_noskip"};
+
+// A light_cso build's forms by prefix; `all` false: the mutants' four (the plain block-skip ones, both tiers, 100% and
+// *_steps).
+static LightForms LoadLightForms(const std::filesystem::path& folder, const std::string& prefix, bool all = true) {
+  LightForms forms;
+  for (size_t index = 0; index < forms.forms.size(); ++index) {
+    if (all || (index & 9) == 0) forms.forms[index] = LoadCso((folder / (prefix + LIGHT_FORM_NAMES[index] + ".cso")).string());
   }
-  lights::internal::light_cull_test = false;
-  uint32_t count = 0;
-  std::memcpy(&count, &list[lights::internal::LIST_LIGHTS][0], sizeof(count));
-  size_t inside = 0;
-  size_t inside_apart = 0;
-  size_t outside_apart = 0;
-  for (size_t pixel = 0; pixel < masks[0].size(); ++pixel) {
-    if (frame.picture.hit[pixel] == -2) continue;
-    for (uint32_t light = 0; light < count; ++light) {
-      const bool apart = (((masks[0][pixel] ^ masks[1][pixel]) >> light) & 1u) != 0;
-      const Vector centre = {list[light][0], list[light][1], list[light][2]};
-      if (Distance(frame.picture.position[pixel], centre) <= list[light][3]) {
-        ++inside;
-        inside_apart += apart ? 1 : 0;
-      } else {
-        outside_apart += apart ? 1 : 0;
+  for (size_t index = 0; all && index < forms.noskip.size(); ++index) {
+    forms.noskip[index] = LoadCso((folder / (prefix + LIGHT_NOSKIP_NAMES[index] + ".cso")).string());
+  }
+  return forms;
+}
+
+// LightFrames' use_light_forms: `forms` (null: the march before, UseTodayLightForms) with the pick `pick`.
+static std::function<void()> UseLightForms(const LightForms* forms, ComPtr<ID3D11ComputeShader> pick) {
+  return [forms, pick] {
+    auto& lights = sss::internal::runtime.objects.lights;
+    if (forms == nullptr) {
+      UseTodayLightForms();
+    } else {
+      lights.forms = forms->forms;
+      lights.noskip_forms = forms->noskip;
+    }
+    lights.shader = pick;
+  };
+}
+
+// Case 18's light scenes beside SkipTorches: 32 lights 300-900 m away, reach 80 m (day1's); 32 torches around the
+// camera, reach 20 m (all in reach); two lights 0.1 m apart 1.5 m from the box's pillar, the bright one reach 1 m, the
+// dim one 3 m (a cluster); there a listed light at 10.21 m (reach 1 m) and one 0.1 m past it beyond a 10.25 m Range
+// (reach 4 m: an unscored neighbour).
+static std::vector<LightInstance> DistantLights() {
+  std::vector<LightInstance> lights;
+  for (int index = 0; index < 32; ++index) {
+    const auto at = static_cast<float>(index);
+    lights.push_back({.colour = {3.f, 1.5f, 0.4f, 0.f}, .light = {-150.f + (9.5f * at), -1.f, 300.f + (19.f * at), 80.f}});
+  }
+  return lights;
+}
+static std::vector<LightInstance> AroundLights() {
+  std::vector<LightInstance> lights;
+  for (int index = 0; index < 32; ++index) {
+    const auto at = static_cast<float>(index);
+    lights.push_back({.colour = {3.f, 1.5f, 0.4f, 0.f}, .light = {-8.f + (0.5f * at), -1.4f, 2.f + (0.3f * at), 20.f}});
+  }
+  return lights;
+}
+static std::vector<LightInstance> ClusterLights() {
+  return {{.colour = {8.f, 4.f, 1.f, 0.f}, .light = {1.5f, -1.4f, 10.f, 1.f}}, {.colour = {0.5f, 0.25f, 0.1f, 0.f}, .light = {1.6f, -1.4f, 10.f, 3.f}}};
+}
+static std::vector<LightInstance> NeighbourLights() {
+  return {{.colour = {4.f, 2.f, 0.5f, 0.f}, .light = {1.5f, -1.4f, 10.f, 1.f}}, {.colour = {4.f, 2.f, 0.5f, 0.f}, .light = {1.5f, -1.4f, 10.1f, 4.f}}};
+}
+
+static void TestLightFormsGpu(const std::string& before_folder) {
+  std::printf("18. Torch light forms (R-817 L1 + L2) on the hardware GPU at 3840 x 2160\n");
+  MakeDevice(false);
+  auto& objects = sss::internal::runtime.objects;
+  const auto folder = std::filesystem::path(before_folder).parent_path() / "light_cso";
+  const LightForms own = LoadLightForms(folder, "own_");
+  const LightForms poisoned = LoadLightForms(folder, "np_");
+  const LightForms poisoned_first_hit = LoadLightForms(folder, "npf_");
+  ComPtr<ID3D11ComputeShader> reach;
+  REQUIRE(SUCCEEDED(device->CreateComputeShader(__sss_lights_reach.data(), __sss_lights_reach.size(), nullptr, reach.GetAddressOf())));
+
+  const auto box_scene = SkipBoxScene();
+  const auto dense_scene = SkipDenseScene();
+  std::vector<LightScene> scenes;
+  scenes.push_back({.name = "box, 32 torches", .boxes = &box_scene, .lights = SkipTorches()});
+  scenes.push_back({.name = "box, 8 torches", .boxes = &box_scene, .lights = SkipTorches(), .wanted = 8});
+  scenes.push_back({.name = "dense, 32 torches", .boxes = &dense_scene, .lights = SkipTorches(), .scaled = false});
+  scenes.push_back({.name = "far lights", .boxes = &box_scene, .lights = DistantLights()});
+  scenes.push_back({.name = "all in reach", .boxes = &box_scene, .lights = AroundLights()});
+  scenes.push_back({.name = "a torch behind the camera",
+                    .boxes = &box_scene,
+                    .lights = {{.colour = {4.f, 2.f, 0.5f, 0.f}, .light = {0.3f, 0.85f, -1.8f, 40.f}}, {.colour = {3.f, 1.5f, 0.4f, 0.f}, .light = {-1.f, -1.4f, 7.f, 2.f}}},
+                    .wanted = 4});
+  scenes.push_back({.name = "a cluster", .boxes = &box_scene, .lights = ClusterLights(), .wanted = 1});
+  scenes.push_back({.name = "an unscored neighbour", .boxes = &box_scene, .lights = NeighbourLights(), .wanted = 4, .range = 10.25f});
+
+  struct Scale {
+    const char* name;
+    UINT width;
+    UINT height;
+  };
+  constexpr std::array<Scale, 6> SCALES = {{{"100%", 3840, 2160}, {"58%", 2227, 1253}, {"67%", 2560, 1440}, {"50%", 1920, 1080}, {"75%", 2880, 1620}, {"33%", 1280, 720}}};
+  constexpr std::array<float, 3> LENGTHS = {60.f, 480.f, 1920.f};
+  const auto run = [&](const Frame& frame, const LightScene& scene, const sss::Settings& settings, const Scale& scale, bool cull,
+                       const std::function<void()>& forms) {
+    lights::internal::light_cull_test = cull;
+    use_light_forms = forms;
+    twattila::frame_history::render_width = (scale.width == 3840 ? 0 : scale.width);
+    twattila::frame_history::render_height = (scale.width == 3840 ? 0 : scale.height);
+    REQUIRE(LightFrames(frame, std::span<const LightInstance>(scene.lights), scene.wanted, scene.range, 0, settings));
+    twattila::frame_history::render_width = 0;
+    twattila::frame_history::render_height = 0;
+    return LightRun{.mask = ReadView<uint32_t>(objects.lights.mask_uav.Get()),
+                    .dispatches = ReadBuffer<std::array<int32_t, 4>>(objects.lights.dispatches.Get()),
+                    .list = ReadBuffer<std::array<float, 4>>(objects.lights.list.Get()),
+                    .cull = objects.lights.uploaded_settings.light_cull};
+  };
+  // Each dispatch's R_j: +inf (`infinite`), else finite and at least its light's reach x 1.1. The count of wrong ones.
+  const auto wrong_radii = [](const LightRun& result, bool infinite) {
+    int wrong = 0;
+    for (int32_t entry = 0; entry < result.dispatches[0][0]; ++entry) {
+      const auto light = static_cast<size_t>(result.dispatches[1 + (2 * entry)][3]);
+      const float radius = std::bit_cast<float>(result.dispatches[2 + (2 * entry)][2]);
+      wrong += (infinite ? std::isinf(radius) : (std::isfinite(radius) && radius >= result.list[light][3] * 1.1f * (1.f - 1e-6f))) ? 0 : 1;
+    }
+    return wrong;
+  };
+  const auto equal = [](const std::vector<uint32_t>& a, const std::vector<uint32_t>& b) { return a == b; };
+  // `ours` against the march before (`before`) at 100%: bits apart where a drawn light matched to the listed one (its
+  // nearest within RT_LIGHT_MATCH_DISTANCE, 0.25 m) reaches, and bits 1 -> 0 anywhere.
+  struct Apart {
+    size_t in_reach = 0;
+    size_t cleared = 0;
+    size_t outside = 0;
+  };
+  const auto apart = [](const Frame& frame, const LightScene& scene, const LightRun& before, const LightRun& ours) {
+    uint32_t count = 0;
+    std::memcpy(&count, &ours.list[lights::internal::LIST_LIGHTS][0], sizeof(count));
+    std::vector<int> matched(scene.lights.size(), -1);
+    for (size_t index = 0; index < scene.lights.size(); ++index) {
+      const auto& l = scene.lights[index].light;
+      float nearest = 0.25f;
+      for (uint32_t listed = 0; listed < count; ++listed) {
+        const float d = Distance({l[0], l[1], l[2]}, {ours.list[listed][0], ours.list[listed][1], ours.list[listed][2]});
+        if (d < nearest) {
+          nearest = d;
+          matched[index] = static_cast<int>(listed);
+        }
+      }
+    }
+    Apart result;
+    for (size_t pixel = 0; pixel < ours.mask.size(); ++pixel) {
+      const uint32_t differ = before.mask[pixel] ^ ours.mask[pixel];
+      result.cleared += std::popcount(differ & before.mask[pixel]);
+      if (differ == 0 || frame.picture.hit[pixel] == -2) {
+        result.outside += std::popcount(differ);
+        continue;
+      }
+      uint32_t reached = 0;
+      for (size_t index = 0; index < scene.lights.size(); ++index) {
+        const auto& l = scene.lights[index].light;
+        if (matched[index] >= 0 && Distance(frame.picture.position[pixel], {l[0], l[1], l[2]}) <= l[3]) reached |= 1u << matched[index];
+      }
+      result.in_reach += std::popcount(differ & reached);
+      result.outside += std::popcount(differ & ~reached);
+    }
+    return result;
+  };
+
+  int configs = 0;
+  int before_apart = 0;   // np_ not word-equal to the march before
+  std::array<int, 2> first_hit_apart = {};  // INFO: npf_ not word-equal to the march before, by Precise
+  int off_apart = 0;      // the shipped forms with L1 off not word-equal to np_, or an R_j not +inf, or light_cull 1
+  int on_wrong = 0;       // at 100% with L1 on: light_cull 0, a wrong R_j, a bit apart in reach or 1 -> 0
+  size_t on_outside = 0;  // bits 0 -> 1 outside the reaches (L1's cut)
+  std::optional<Frame> box_full;
+  for (const LightScene& scene : scenes) {
+    for (const Scale& scale : SCALES) {
+      if (!scene.scaled && scale.width != 3840 && scale.width != 2227) continue;
+      const Frame frame = (scale.width == 3840 ? MakeFrame(3840, 2160, *scene.boxes, BOX_SUN)
+                                               : ScaledFrame(3840, 2160, scale.width, scale.height, *scene.boxes, BOX_SUN));
+      for (const float length : LENGTHS) {
+        for (int variant = 0; variant < 4; ++variant) {
+          sss::Settings settings = Defaults();
+          settings.samples = length;
+          settings.auto_thickness = (variant & 1) != 0;
+          settings.precise = (variant & 2) != 0;
+          const LightRun before = run(frame, scene, settings, scale, false, UseTodayLightForms);
+          const LightRun nocull = run(frame, scene, settings, scale, false, UseLightForms(&poisoned, reach));
+          const LightRun first_hit = run(frame, scene, settings, scale, false, UseLightForms(&poisoned_first_hit, reach));
+          const bool full = (scale.width == 3840);
+          // Below 100% the shipped forms run with L1 asked for: F1 keeps it off.
+          const LightRun off = run(frame, scene, settings, scale, !full, UseLightForms(&own, reach));
+          ++configs;
+          const bool before_same = equal(nocull.mask, before.mask);
+          first_hit_apart[variant >> 1] += equal(first_hit.mask, before.mask) ? 0 : 1;
+          const bool off_same = equal(off.mask, nocull.mask) && wrong_radii(off, true) == 0 && off.cull == 0;
+          before_apart += before_same ? 0 : 1;
+          off_apart += off_same ? 0 : 1;
+          if (!before_same || !off_same) {
+            std::printf("   %s %s L%.0f auto %d precise %d: np_ %s the march before; L1 off %s np_ (R_j wrong %d, light_cull %u)\n", scene.name,
+                        scale.name, length, variant & 1, variant >> 1, before_same ? "=" : "NOT =", equal(off.mask, nocull.mask) ? "=" : "NOT =",
+                        wrong_radii(off, true), off.cull);
+          }
+          if (!full) continue;
+          const LightRun on = run(frame, scene, settings, scale, true, UseLightForms(&own, reach));
+          const Apart found = apart(frame, scene, before, on);
+          const bool on_good = on.cull == 1 && wrong_radii(on, false) == 0 && found.in_reach == 0 && found.cleared == 0;
+          on_wrong += on_good ? 0 : 1;
+          on_outside += found.outside;
+          if (!on_good) {
+            std::printf("   %s L%.0f auto %d precise %d, L1 on: light_cull %u, R_j wrong %d, %zu bits apart in reach, %zu 1 -> 0\n", scene.name, length,
+                        variant & 1, variant >> 1, on.cull, wrong_radii(on, false), found.in_reach, found.cleared);
+          }
+        }
       }
     }
   }
-  std::printf("   %u lights: %zu (pixel, light) pairs in reach, %zu bits apart there; %zu apart outside the reaches (INFO)\n", count, inside,
-              inside_apart, outside_apart);
-  CHECK(count > 0 && inside > 100000 && inside_apart == 0);
+  std::printf("   %d configurations: np_ apart from the march before in %d; L1 off apart from np_ in %d; at 100%% L1 on wrong in %d "
+              "(%zu bits 0 -> 1 outside the reaches)\n", configs, before_apart, off_apart, on_wrong, on_outside);
+  std::printf("   INFO npf_ (L3) apart from the march before in %d with Precise off, %d with Precise on\n", first_hit_apart[0], first_hit_apart[1]);
+  CHECK(configs > 300 && before_apart == 0 && off_apart == 0 && on_wrong == 0 && on_outside > 0);
+
+  // The mutants (no session floor: it would lift every R_j to the largest reach seen).
+  lights::internal::light_reach_floor = false;
+  const Scale& full = SCALES[0];
+  const auto scene_frame = [&](size_t index) { return MakeFrame(3840, 2160, *scenes[index].boxes, BOX_SUN); };
+  const Frame box = scene_frame(0);
+  sss::Settings settings = Defaults();
+  const auto in_reach = [&](const Frame& frame, const LightScene& scene, const sss::Settings& at, const std::function<void()>& forms) {
+    const LightRun before = run(frame, scene, at, full, false, UseTodayLightForms);
+    return apart(frame, scene, before, run(frame, scene, at, full, true, forms)).in_reach;
+  };
+  for (const char* prefix : {"control_", "m1_", "m3_", "m8_"}) {
+    const LightForms mutant = LoadLightForms(folder, prefix, false);
+    const size_t found = in_reach(box, scenes[0], settings, UseLightForms(&mutant, reach));
+    const bool information = std::string(prefix) == "m8_";
+    std::printf("   %s%s on the box, L1 on: %zu bits apart in reach (%s)\n", information ? "INFO " : "CONTROL ", prefix, found,
+                information ? "may pass" : (found > 0 ? "fails, as it must" : "PASSES"));
+    if (!information) CHECK(found > 0);
+  }
+  for (const char* prefix : {"m2_", "m2b_"}) {
+    const bool information = std::string(prefix) == "m2b_";
+    const LightForms mutant = LoadLightForms(folder, prefix, false);
+    bool differs = false;
+    for (const float length : {960.f, 1920.f}) {
+      settings.samples = length;
+      differs = differs || !equal(run(box, scenes[0], settings, full, false, UseLightForms(&mutant, reach)).mask, run(box, scenes[0], settings, full, false, UseTodayLightForms).mask);
+    }
+    std::printf("   %s%s on the box, L960 / L1920: %s the march before\n", information ? "INFO " : "CONTROL ", prefix,
+                differs ? "apart from" : (information ? "the same as" : "THE SAME AS"));
+    if (!information) CHECK(differs);
+  }
+  settings.samples = 480.f;
+  {
+    // INFO: the shipped L2 keeps today's reads for w <= 0 (the safe side); M4 shows whether these scenes reach past it.
+    const LightForms mutant = LoadLightForms(folder, "m4_", false);
+    const Frame behind = scene_frame(5);
+    bool differs = false;
+    size_t shadowed = 0;  // the march before's pixels the torch behind (the list's first: the best score) shadows
+    for (const float length : {480.f, 1920.f}) {
+      settings.samples = length;
+      const LightRun before = run(behind, scenes[5], settings, full, false, UseTodayLightForms);
+      for (const uint32_t bits : before.mask) shadowed += ((bits & 1u) == 0) ? 1 : 0;
+      differs = differs || !equal(run(behind, scenes[5], settings, full, false, UseLightForms(&mutant, reach)).mask, before.mask);
+    }
+    std::printf("   INFO m4_ (L2 for w <= 0) on the torch behind the camera, L480 / L1920: %s the march before (%zu pixels it shadows)\n",
+                differs ? "apart from" : "the same as", shadowed);
+  }
+  settings.samples = 480.f;
+  for (const auto& [prefix, index] : {std::pair<const char*, size_t>{"m5_", 6}, std::pair<const char*, size_t>{"m7_", 7}}) {
+    const auto pick = LoadCso((folder / (std::string(prefix) + "sss_lights_reach.cso")).string());
+    const Frame frame = scene_frame(index);
+    const size_t shipped = in_reach(frame, scenes[index], settings, UseLightForms(&own, reach));
+    const size_t found = in_reach(frame, scenes[index], settings, UseLightForms(&own, pick));
+    std::printf("   CONTROL %s on %s, L1 on: %zu bits apart in reach (the shipped pick %zu): %s\n", prefix, scenes[index].name, found, shipped,
+                found > 0 ? "fails, as it must" : "PASSES");
+    CHECK(found > 0 && shipped == 0);
+  }
+  {
+    const LightForms mutant = LoadLightForms(folder, "m6_", false);
+    const bool same = equal(run(box, scenes[0], settings, full, false, UseLightForms(&mutant, reach)).mask, run(box, scenes[0], settings, full, false, UseTodayLightForms).mask);
+    std::printf("   INFO m6_ (L3's margin 0) on the box, L480: %s the march before\n", same ? "the same as" : "apart from");
+  }
+
+  // The cull field. A battle's 5120 instances (128 draws of 40): R_j finite with the shipped pick, +inf with the
+  // candidate rule's (no cull past sss_lights' 4096 candidates).
+  const auto battle = BattleLights();
+  const LightScene battle_scene = {.name = "battle", .boxes = &box_scene, .lights = battle};
+  const auto battle_run = [&](ComPtr<ID3D11ComputeShader> pick) {
+    lights::internal::light_cull_test = true;
+    use_light_forms = UseLightForms(&own, pick);
+    REQUIRE(LightFrames(box, std::span<const LightInstance>(battle), 32, 0.f, 40, settings));
+    return LightRun{.dispatches = ReadBuffer<std::array<int32_t, 4>>(objects.lights.dispatches.Get()),
+                    .list = ReadBuffer<std::array<float, 4>>(objects.lights.list.Get()),
+                    .cull = objects.lights.uploaded_settings.light_cull};
+  };
+  const LightRun battle_shipped = battle_run(reach);
+  const LightRun battle_rule = battle_run(LoadCso((folder / "rule_sss_lights_reach.cso").string()));
+  std::printf("   battle (%zu instances): R_j wrong %d with the shipped pick; the candidate rule's every R_j +inf: %s\n", battle_scene.lights.size(),
+              wrong_radii(battle_shipped, false), wrong_radii(battle_rule, true) == 0 ? "yes" : "NO");
+  CHECK(battle_shipped.cull == 1 && wrong_radii(battle_shipped, false) == 0 && wrong_radii(battle_rule, true) == 0);
+  // Each condition alone, with L1 asked for: light_cull 0 and every R_j +inf.
+  const auto field = [&](const char* what, auto&& frames) {
+    lights::internal::light_cull_test = true;
+    use_light_forms = UseLightForms(&own, reach);
+    frames();
+    const LightRun result = {.dispatches = ReadBuffer<std::array<int32_t, 4>>(objects.lights.dispatches.Get()),
+                             .list = ReadBuffer<std::array<float, 4>>(objects.lights.list.Get()),
+                             .cull = objects.lights.uploaded_settings.light_cull};
+    const bool off = result.cull == 0 && result.dispatches[0][0] > 0 && wrong_radii(result, true) == 0;
+    std::printf("   cull field, %s: light_cull %u, %s\n", what, result.cull, off ? "every R_j +inf" : "NOT OFF");
+    CHECK(off);
+  };
+  field("S0c not passed", [&] {
+    lights::internal::light_cull_test = false;
+    REQUIRE(LightFrames(box, std::span<const LightInstance>(scenes[0].lights), 32, 0.f, 0, settings));
+  });
+  std::vector<LightInstance> many(lights::internal::MAX_DRAWS + 1, scenes[0].lights[0]);
+  for (size_t index = 0; index < many.size(); ++index) many[index].light[0] += 0.001f * static_cast<float>(index);
+  field("257 draws (a truncated copy)", [&] { REQUIRE(LightFrames(box, std::span<const LightInstance>(many), 32, 0.f, 1, settings)); });
+  // An unreadable draw (rt_scene.hpp's buffer null) and a multisampled depth (Compute's msaa): each frame by hand.
+  const auto by_hand = [&](bool unreadable, bool msaa) {
+    const auto buffer = MakeBuffer(static_cast<UINT>(scenes[0].lights.size() * sizeof(LightInstance)), D3D11_BIND_VERTEX_BUFFER, scenes[0].lights.data());
+    sss::Settings at = settings;
+    at.lights = 32;
+    for (int repeat = 0; repeat < 2; ++repeat) {
+      RunFrame(box, at);
+      objects.lights.msaa = msaa;
+      lights::OnLightDraw(context.Get(), {.buffer = buffer.Get(), .count = static_cast<UINT>(scenes[0].lights.size()), .stride = sizeof(LightInstance),
+                                          .position = offsetof(LightInstance, light), .colour = offsetof(LightInstance, colour)});
+      if (unreadable) lights::OnLightDraw(context.Get(), {.count = 1, .stride = sizeof(LightInstance)});
+      if (repeat == 0) use_light_forms();
+    }
+  };
+  field("an unreadable draw", [&] { by_hand(true, false); });
+  field("a multisampled depth", [&] { by_hand(false, true); });
+  lights::internal::light_cull_test = false;
+  lights::internal::light_reach_floor = true;
+}
+
+// 18, the lit output (design 3.2): each of the 40 point light shaders (run.ps1's light_cso\pointlights.txt: the add-on's
+// bytes, the slots of their SSAO, point shadow map and comparison sampler) as a full-screen draw at 3840 x 2160 for each
+// drawn light (POSITION1 its colour, POSITION2 its position and reach), the G-buffer the scene's depth (channel 4) and
+// fixed noise (channels 1-3), SSAO 1, the point shadow map lit (FLT_MAX) and its comparison ALWAYS (the add-on's binding
+// with the rays' lights), HDR on, b9 the pick's list, t42 the march before's lit bits against the shipped forms' with L1
+// on: every bit of RGBA32F the same in every pixel. Scenes: case 18's box (32 torches), all in reach, a cluster, an
+// unscored neighbour (100%, Length 480). CONTROL (must fail): margin -0.5's bits on the box.
+static void TestLitOutput(const std::string& before_folder) {
+  std::printf("18. The lit output: the 40 point light shaders with the march before's bits against the light forms' (L1 on)\n");
+  MakeDevice(false);
+  auto& objects = sss::internal::runtime.objects;
+  const auto folder = std::filesystem::path(before_folder).parent_path() / "light_cso";
+  struct LightShader {
+    std::string name;
+    ComPtr<ID3D11PixelShader> shader;
+    int ssao = -1;        // its SSAO's slot (a Texture2D)
+    int shadow_map = -1;  // its point shadow map's (a Texture2DArray)
+    int comparison = -1;  // its comparison sampler's
+  };
+  std::vector<LightShader> shaders;
+  {
+    std::ifstream list(folder / "pointlights.txt");
+    std::string line;
+    while (std::getline(list, line)) {
+      std::istringstream fields(line);
+      LightShader entry;
+      fields >> entry.name >> entry.ssao >> entry.shadow_map >> entry.comparison;
+      const auto code = ReadFile((folder / (entry.name + ".cso")).string());
+      REQUIRE(!code.empty());
+      REQUIRE(SUCCEEDED(device->CreatePixelShader(code.data(), code.size(), nullptr, entry.shader.GetAddressOf())));
+      shaders.push_back(std::move(entry));
+    }
+  }
+  REQUIRE(shaders.size() == 40);
+  constexpr UINT W = 3840;
+  constexpr UINT H = 2160;
+  const auto vertex_code = Compile(
+      "cbuffer draw : register(b0) { float4 colour; float4 light; };\n"
+      "void main(uint id : SV_VertexID, out float4 position : SV_Position, out float4 t : TEXCOORD0, out float4 c : POSITION1,\n"
+      "          out float4 l : POSITION2) {\n"
+      "  const float2 uv = float2((id << 1) & 2, id & 2);\n"
+      "  position = float4((uv * float2(2, -2)) + float2(-1, 1), 0, 1);\n"
+      "  t = 0; c = colour; l = light;\n"
+      "}\n",
+      "vs_5_0");
+  ComPtr<ID3D11VertexShader> vertex_shader;
+  REQUIRE(SUCCEEDED(device->CreateVertexShader(vertex_code->GetBufferPointer(), vertex_code->GetBufferSize(), nullptr, vertex_shader.GetAddressOf())));
+  // The two outputs' words apart (u0[0]) and the pixels the first lit (finite, some colour not 0: u0[1]).
+  const auto compare_code = Compile(
+      "Texture2D<float4> a : register(t0);\n"
+      "Texture2D<float4> b : register(t1);\n"
+      "RWByteAddressBuffer counts : register(u0);\n"
+      "[numthreads(8, 8, 1)] void main(uint3 id : SV_DispatchThreadID) {\n"
+      "  const float4 x = a[id.xy];\n"
+      "  const float4 y = b[id.xy];\n"
+      "  const uint4 apart = asuint(x) != asuint(y);\n"
+      "  const uint words = apart.x + apart.y + apart.z + apart.w;\n"
+      "  if (words != 0) counts.InterlockedAdd(0, words);\n"
+      "  if (all(isfinite(x)) && any(x.rgb != 0)) counts.InterlockedAdd(4, 1);\n"
+      "}\n",
+      "cs_5_0");
+  ComPtr<ID3D11ComputeShader> compare;
+  REQUIRE(SUCCEEDED(device->CreateComputeShader(compare_code->GetBufferPointer(), compare_code->GetBufferSize(), nullptr, compare.GetAddressOf())));
+  const auto counts = MakeBuffer(8, D3D11_BIND_UNORDERED_ACCESS, nullptr, D3D11_RESOURCE_MISC_BUFFER_ALLOW_RAW_VIEWS);
+  const D3D11_UNORDERED_ACCESS_VIEW_DESC counts_view = {.Format = DXGI_FORMAT_R32_TYPELESS, .ViewDimension = D3D11_UAV_DIMENSION_BUFFER,
+                                                        .Buffer = {.FirstElement = 0, .NumElements = 2, .Flags = D3D11_BUFFER_UAV_FLAG_RAW}};
+  ComPtr<ID3D11UnorderedAccessView> counts_uav;
+  REQUIRE(SUCCEEDED(device->CreateUnorderedAccessView(counts.Get(), &counts_view, counts_uav.GetAddressOf())));
+  std::array<Texture, 2> outputs;
+  std::array<ComPtr<ID3D11RenderTargetView>, 2> targets;
+  for (size_t side = 0; side < 2; ++side) {
+    outputs[side] = MakeTexture(W, H, DXGI_FORMAT_R32G32B32A32_FLOAT, nullptr, 0, D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE);
+    REQUIRE(SUCCEEDED(device->CreateRenderTargetView(outputs[side].texture.Get(), nullptr, targets[side].GetAddressOf())));
+  }
+  // The G-buffer's channels 1-3: fixed noise (normal and gloss, colour and specular, channel 3's y).
+  std::vector<uint32_t> noise(W * H);
+  std::mt19937 random(18);
+  std::array<Texture, 3> channels;
+  for (Texture& channel : channels) {
+    for (uint32_t& texel : noise) texel = random();
+    channel = MakeTexture(W, H, DXGI_FORMAT_R8G8B8A8_UNORM, noise.data(), W * 4);
+  }
+  const std::vector<float> ones(W * H, 1.f);
+  const Texture ssao = MakeTexture(W, H, DXGI_FORMAT_R32_FLOAT, ones.data(), W * 4);
+  ComPtr<ID3D11Texture2D> lit_map;
+  ComPtr<ID3D11ShaderResourceView> lit_map_srv;
+  {
+    const float lit = FLT_MAX;
+    const D3D11_TEXTURE2D_DESC desc = {1, 1, 1, 1, DXGI_FORMAT_R32_FLOAT, {1, 0}, D3D11_USAGE_DEFAULT, D3D11_BIND_SHADER_RESOURCE, 0, 0};
+    const D3D11_SUBRESOURCE_DATA initial = {&lit, 4, 0};
+    REQUIRE(SUCCEEDED(device->CreateTexture2D(&desc, &initial, lit_map.GetAddressOf())));
+    D3D11_SHADER_RESOURCE_VIEW_DESC view = {.Format = DXGI_FORMAT_R32_FLOAT, .ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2DARRAY};
+    view.Texture2DArray = {.MostDetailedMip = 0, .MipLevels = 1, .FirstArraySlice = 0, .ArraySize = 1};
+    REQUIRE(SUCCEEDED(device->CreateShaderResourceView(lit_map.Get(), &view, lit_map_srv.GetAddressOf())));
+  }
+  ComPtr<ID3D11SamplerState> point;
+  ComPtr<ID3D11SamplerState> always;
+  {
+    D3D11_SAMPLER_DESC desc = {.Filter = D3D11_FILTER_MIN_MAG_MIP_POINT, .AddressU = D3D11_TEXTURE_ADDRESS_CLAMP, .AddressV = D3D11_TEXTURE_ADDRESS_CLAMP,
+                               .AddressW = D3D11_TEXTURE_ADDRESS_CLAMP, .ComparisonFunc = D3D11_COMPARISON_NEVER, .MaxLOD = D3D11_FLOAT32_MAX};
+    REQUIRE(SUCCEEDED(device->CreateSamplerState(&desc, point.GetAddressOf())));
+    desc.Filter = D3D11_FILTER_COMPARISON_MIN_MAG_MIP_POINT;
+    desc.ComparisonFunc = D3D11_COMPARISON_ALWAYS;
+    REQUIRE(SUCCEEDED(device->CreateSamplerState(&desc, always.GetAddressOf())));
+  }
+  std::vector<float> lighting_registers(12 * 4, 0.f);
+  lighting_registers[11 * 4] = 1.f;  // g_hdr_on
+  const auto lighting_constants = MakeBuffer(static_cast<UINT>(lighting_registers.size() * 4), D3D11_BIND_CONSTANT_BUFFER, lighting_registers.data());
+  constexpr std::array<float, 4> VIEWPORT = {0.f, 0.f, 1.f, 1.f};  // g_viewport_offset_scale
+  const auto point_constants = MakeBuffer(16, D3D11_BIND_CONSTANT_BUFFER, VIEWPORT.data());
+  const auto draw_constants = MakeBuffer(32, D3D11_BIND_CONSTANT_BUFFER, nullptr);
+  const LightForms own = LoadLightForms(folder, "own_");
+  const LightForms control = LoadLightForms(folder, "control_", false);
+  ComPtr<ID3D11ComputeShader> reach;
+  REQUIRE(SUCCEEDED(device->CreateComputeShader(__sss_lights_reach.data(), __sss_lights_reach.size(), nullptr, reach.GetAddressOf())));
+  const auto box_scene = SkipBoxScene();
+  struct Scene {
+    const char* name;
+    std::vector<LightInstance> lights;
+    uint32_t wanted;
+    float range;
+  };
+  const std::array<Scene, 4> scenes = {{{"box, 32 torches", SkipTorches(), 32, 0.f},
+                                        {"all in reach", AroundLights(), 32, 0.f},
+                                        {"a cluster", ClusterLights(), 1, 0.f},
+                                        {"an unscored neighbour", NeighbourLights(), 4, 10.25f}}};
+  const Frame frame = MakeFrame(W, H, box_scene, BOX_SUN);
+  // The camera's constants (c0-c35): the frame's, g_screen_size, g_render_target_dimensions.
+  std::vector<float> camera = ReadBuffer<float>(frame.camera_constants.Get());
+  camera.resize(36 * 4, 0.f);
+  for (const UINT base : {27u, 30u}) {
+    camera[(base * 4) + 0] = static_cast<float>(W);
+    camera[(base * 4) + 1] = static_cast<float>(H);
+    camera[(base * 4) + 2] = 1.f / static_cast<float>(W);
+    camera[(base * 4) + 3] = 1.f / static_cast<float>(H);
+  }
+  const auto camera_constants = MakeBuffer(static_cast<UINT>(camera.size() * 4), D3D11_BIND_CONSTANT_BUFFER, camera.data());
+  sss::Settings settings = Defaults();
+  settings.samples = 480.f;
+  lights::internal::light_reach_floor = false;
+  const auto lit_bits = [&](const Scene& scene, const std::function<void()>& forms, bool cull) {
+    lights::internal::light_cull_test = cull;
+    use_light_forms = forms;
+    REQUIRE(LightFrames(frame, std::span<const LightInstance>(scene.lights), scene.wanted, scene.range, 0, settings));
+    return ReadView<uint32_t>(objects.lights.mask_uav.Get());
+  };
+  // Every shader and drawn light with `before` against `after` at t42: the words apart and the lit pixels.
+  const auto lit_apart = [&](const Scene& scene, const std::vector<uint32_t>& before, const std::vector<uint32_t>& after, size_t* lit) {
+    const std::array<Texture, 2> masks = {MakeTexture(W, H, DXGI_FORMAT_R32_UINT, before.data(), W * 4), MakeTexture(W, H, DXGI_FORMAT_R32_UINT, after.data(), W * 4)};
+    const auto buffer = MakeBuffer(static_cast<UINT>(scene.lights.size() * sizeof(LightInstance)), D3D11_BIND_VERTEX_BUFFER, scene.lights.data());
+    size_t apart_words = 0;
+    *lit = 0;
+    const D3D11_VIEWPORT viewport = {0.f, 0.f, static_cast<float>(W), static_cast<float>(H), 0.f, 1.f};
+    for (const LightShader& shader : shaders) {
+      for (const LightInstance& light : scene.lights) {
+        std::array<float, 8> draw = {};
+        std::copy(light.colour.begin(), light.colour.end(), draw.begin());
+        std::copy(light.light.begin(), light.light.end(), draw.begin() + 4);
+        context->UpdateSubresource(draw_constants.Get(), 0, nullptr, draw.data(), 0, 0);
+        for (size_t side = 0; side < 2; ++side) {
+          context->ClearState();
+          context->OMSetRenderTargets(1, targets[side].GetAddressOf(), nullptr);
+          context->RSSetViewports(1, &viewport);
+          context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+          context->VSSetShader(vertex_shader.Get(), nullptr, 0);
+          context->VSSetConstantBuffers(0, 1, draw_constants.GetAddressOf());
+          context->PSSetShader(shader.shader.Get(), nullptr, 0);
+          const std::array<ID3D11ShaderResourceView*, 4> gbuffer = {channels[0].srv.Get(), channels[1].srv.Get(), channels[2].srv.Get(), frame.depth.srv.Get()};
+          context->PSSetShaderResources(0, 4, gbuffer.data());
+          if (shader.ssao >= 0) context->PSSetShaderResources(static_cast<UINT>(shader.ssao), 1, ssao.srv.GetAddressOf());
+          if (shader.shadow_map >= 0) context->PSSetShaderResources(static_cast<UINT>(shader.shadow_map), 1, lit_map_srv.GetAddressOf());
+          context->PSSetShaderResources(lights::internal::LIGHT_MASK_SLOT, 1, masks[side].srv.GetAddressOf());
+          const std::array<ID3D11Buffer*, 3> constants = {camera_constants.Get(), lighting_constants.Get(), point_constants.Get()};
+          context->PSSetConstantBuffers(0, 3, constants.data());
+          context->PSSetConstantBuffers(lights::internal::LIGHT_CONSTANTS_SLOT, 1, objects.lights.constants.GetAddressOf());
+          for (UINT slot = 0; slot < 7; ++slot) context->PSSetSamplers(slot, 1, point.GetAddressOf());
+          if (shader.comparison >= 0) context->PSSetSamplers(static_cast<UINT>(shader.comparison), 1, always.GetAddressOf());
+          context->Draw(3, 0);
+        }
+        context->ClearState();
+        constexpr std::array<UINT, 4> ZERO = {};
+        context->ClearUnorderedAccessViewUint(counts_uav.Get(), ZERO.data());
+        context->CSSetShader(compare.Get(), nullptr, 0);
+        const std::array<ID3D11ShaderResourceView*, 2> both = {outputs[0].srv.Get(), outputs[1].srv.Get()};
+        context->CSSetShaderResources(0, 2, both.data());
+        context->CSSetUnorderedAccessViews(0, 1, counts_uav.GetAddressOf(), nullptr);
+        context->Dispatch(W / 8, H / 8, 1);
+        context->ClearState();
+        const auto result = ReadBuffer<uint32_t>(counts.Get());
+        apart_words += result[0];
+        *lit += result[1];
+      }
+    }
+    return apart_words;
+  };
+  for (const Scene& scene : scenes) {
+    const auto before = lit_bits(scene, UseLightForms(nullptr, reach), false);
+    const auto after = lit_bits(scene, UseLightForms(&own, reach), true);
+    size_t lit = 0;
+    const size_t apart = lit_apart(scene, before, after, &lit);
+    size_t bits_apart = 0;
+    for (size_t pixel = 0; pixel < before.size(); ++pixel) bits_apart += std::popcount(before[pixel] ^ after[pixel]);
+    std::printf("   %s: %zu shaders x %zu lights, %zu lit pixels; %zu lit bits apart, %zu output words apart\n", scene.name, shaders.size(),
+                scene.lights.size(), lit, bits_apart, apart);
+    CHECK(lit > 0 && apart == 0);
+  }
+  {
+    const auto before = lit_bits(scenes[0], UseLightForms(nullptr, reach), false);
+    const auto after = lit_bits(scenes[0], UseLightForms(&control, reach), true);
+    size_t lit = 0;
+    const size_t apart = lit_apart(scenes[0], before, after, &lit);
+    std::printf("   CONTROL margin -0.5 on the box: %zu output words apart (%s)\n", apart, apart > 0 ? "fails, as it must" : "PASSES");
+    CHECK(apart > 0);
+  }
+  lights::internal::light_cull_test = false;
+  lights::internal::light_reach_floor = true;
 }
 
 // 17. NearLightShare (R-689, osa_ RF9; numbers for ATN) on the hardware GPU at 3840 x 2160, 100%: Bend's sun march leaves
@@ -4596,15 +5196,17 @@ static void TestScreenSteps(const std::string& before_folder) {
   sss::internal::runtime.objects = {};
 }
 
-// `measure(after)`'s GPU times in turns (before, after, before, after), said as a row: their means, the difference and
-// the noise (A/A: the two before, B/B: the two after), SLOWER where after is slower by more than both.
-static void TimeRow(const std::string& name, const char* before_name, const char* after_name, const std::function<double(bool)>& measure) {
-  std::array<double, 4> milliseconds = {};
-  for (size_t turn = 0; turn < milliseconds.size(); ++turn) milliseconds[turn] = measure((turn % 2) == 1);
-  const double before = (milliseconds[0] + milliseconds[2]) / 2.0;
-  const double after = (milliseconds[1] + milliseconds[3]) / 2.0;
-  const double noise_before = std::abs(milliseconds[2] - milliseconds[0]);
-  const double noise_after = std::abs(milliseconds[3] - milliseconds[1]);
+// `measure(after)`'s GPU times in `turns` turns (before, after, before, after, ...), said as a row: each side's mean, the
+// difference and the noise (A/A: the before turns' range, B/B: the after turns'), SLOWER where after is slower by more
+// than both.
+static void TimeRow(const std::string& name, const char* before_name, const char* after_name, const std::function<double(bool)>& measure,
+                    size_t turns = 4) {
+  std::array<std::vector<double>, 2> sides;
+  for (size_t turn = 0; turn < turns; ++turn) sides[turn % 2].push_back(measure((turn % 2) == 1));
+  const double before = std::accumulate(sides[0].begin(), sides[0].end(), 0.0) / static_cast<double>(sides[0].size());
+  const double after = std::accumulate(sides[1].begin(), sides[1].end(), 0.0) / static_cast<double>(sides[1].size());
+  const double noise_before = std::ranges::max(sides[0]) - std::ranges::min(sides[0]);
+  const double noise_after = std::ranges::max(sides[1]) - std::ranges::min(sides[1]);
   std::printf("   %-78s %s %.3f ms, %s %.3f ms (%+.3f; A/A %.3f, B/B %.3f)%s\n", name.c_str(), before_name, before, after_name, after, after - before,
               noise_before, noise_after, (after - before > std::max(noise_before, noise_after)) ? " SLOWER" : "");
 }
@@ -4624,6 +5226,7 @@ static void TimeRow(const std::string& name, const char* before_name, const char
 // and sss01 (groupshared 15,872 -> 17,856 bytes: 6 -> 5 groups an SM on an RTX 5090) at its default 120 samples, 240,
 // 480 and 3840 (its rows 0, 1, 2 and 5: 24, 54, 114 and 954 quads), the box scene.
 static void TimeBlockSkip(const std::string& before_folder, D3D_DRIVER_TYPE driver, UINT width, UINT height) {
+#ifndef SSS_ROW_BEFORE
   std::printf("--block-skip-gpu: this tree's Bend passes without the skips against them as shipped at %u x %u\n", width, height);
   MakeDevice(driver == D3D_DRIVER_TYPE_WARP);
   sss::internal::use_skip_twins = true;
@@ -4760,7 +5363,116 @@ static void TimeBlockSkip(const std::string& before_folder, D3D_DRIVER_TYPE driv
     }
   }
   sss::internal::runtime.objects = {};
+#endif
 }
+
+#ifndef SSS_ROW_BEFORE
+// --light-forms-time (R-817 Step A's timing, run.ps1 -LightFormsTime, exclusive ticket): case 18's builds against the march
+// before them on the hardware GPU at 3840 x 2160, each the median of 30 frames of the light mode's first light draw (the
+// pick and the march), K = 8 turns (A B A' B' x 2: TimeRow). Pairings: A (the march before and sss_lights against the
+// shipped forms and sss_lights_reach, L1 on: what ships once S0c passes), A-off (the same with light_cull 0: the shipped
+// path until then, in L1-off frames and with MSAA), L3 (the shipped forms against their first-hit twin, fh_), skip (the
+// light forms' noskip twins against the block-skip ones, L1 on: LIGHT_SKIP_LENGTH's cut). Rows: case 18's box, dense,
+// far lights and all in reach; 8 and 32 torches; 100% and 58%; Length 60, 240, 480, 960, 1920 (skip: 480, 960, 1920);
+// Auto Thickness on: box, 32 torches, Length 240 and 1920; Precise on: box, 32 torches, Length 240 and 1920 (A, A-off);
+// sentinels at 67% (DLSS Quality, F2): box and dense, 32 torches, Length 240 and 960 (A, A-off).
+static void TimeLightForms(const std::string& before_folder) {
+  std::printf("R-817 Step A: the torch light forms' times on the hardware GPU at 3840 x 2160 (K = 8)\n");
+  MakeDevice(false);
+  auto& runtime = sss::internal::runtime;
+  auto& objects = runtime.objects;
+  sss::internal::use_skip_twins = true;
+  const auto folder = std::filesystem::path(before_folder).parent_path() / "light_cso";
+  const LightForms own = LoadLightForms(folder, "own_");
+  const LightForms first_hit = LoadLightForms(folder, "fh_");
+  // The noskip twins in the block-skip forms' slots (100%, Auto off): the twin at every Length.
+  LightForms noskip = own;
+  for (size_t index = 0; index < noskip.forms.size(); ++index) {
+    if ((index & 3) == 0) noskip.forms[index] = own.noskip[index >> 2];
+  }
+  ComPtr<ID3D11ComputeShader> reach;
+  ComPtr<ID3D11ComputeShader> plain;
+  REQUIRE(SUCCEEDED(device->CreateComputeShader(__sss_lights_reach.data(), __sss_lights_reach.size(), nullptr, reach.GetAddressOf())));
+  REQUIRE(SUCCEEDED(device->CreateComputeShader(__sss_lights.data(), __sss_lights.size(), nullptr, plain.GetAddressOf())));
+  const auto box_scene = SkipBoxScene();
+  const auto dense_scene = SkipDenseScene();
+  const auto distant = DistantLights();
+  const auto around = AroundLights();
+  const auto torches = SkipTorches();
+  struct Scene {
+    const char* name;
+    const std::vector<Box>* boxes;
+    const std::vector<LightInstance>* lights;
+  };
+  const std::array<Scene, 4> scenes = {{{"box", &box_scene, &torches}, {"dense", &dense_scene, &torches}, {"far lights", &box_scene, &distant},
+                                        {"all in reach", &box_scene, &around}}};
+  struct Pairing {
+    const char* name;
+    std::function<void()> before;
+    std::function<void()> after;
+    bool cull;
+  };
+  const Pairing a = {"A", UseLightForms(nullptr, plain), UseLightForms(&own, reach), true};
+  const Pairing a_off = {"A-off", UseLightForms(nullptr, plain), UseLightForms(&own, reach), false};
+  const Pairing l3 = {"L3", UseLightForms(&own, reach), UseLightForms(&first_hit, reach), true};
+  const Pairing skip = {"skip", UseLightForms(&noskip, reach), UseLightForms(&own, reach), true};
+  const auto time = [&](const Scene& scene, const Frame& frame, UINT render_width, UINT render_height, const char* scale, uint32_t wanted,
+                        const sss::Settings& settings, const Pairing& pairing) {
+    const auto buffer = MakeBuffer(static_cast<UINT>(scene.lights->size() * sizeof(LightInstance)), D3D11_BIND_VERTEX_BUFFER, scene.lights->data());
+    const lights::Instances drawn = {.buffer = buffer.Get(), .count = static_cast<UINT>(scene.lights->size()), .stride = sizeof(LightInstance),
+                                     .position = offsetof(LightInstance, light), .colour = offsetof(LightInstance, colour)};
+    char name[160];
+    std::snprintf(name, sizeof(name), "%-5s %s %s, %2u torches, Length %4.0f%s%s", pairing.name, scene.name, scale, wanted, settings.samples,
+                  settings.auto_thickness ? ", Auto" : "", settings.precise ? ", Precise" : "");
+    TimeRow(name, "before", "after", [&](bool after_side) {
+      lights::internal::light_cull_test = pairing.cull;
+      use_light_forms = (after_side ? pairing.after : pairing.before);
+      twattila::frame_history::render_width = render_width;
+      twattila::frame_history::render_height = render_height;
+      REQUIRE(LightFrames(frame, std::span<const LightInstance>(*scene.lights), wanted, 0.f, 0, settings));
+      const double milliseconds = GpuMilliseconds([&] {
+        ++runtime.frame;
+        runtime.computed_frame = runtime.frame;
+        lights::OnLightDraw(context.Get(), drawn);
+      });
+      twattila::frame_history::render_width = 0;
+      twattila::frame_history::render_height = 0;
+      return milliseconds;
+    }, 8);
+  };
+  for (const Scene& scene : scenes) {
+    for (const bool full : {true, false}) {
+      const Frame frame = (full ? MakeFrame(3840, 2160, *scene.boxes, BOX_SUN) : ScaledFrame(3840, 2160, 2227, 1253, *scene.boxes, BOX_SUN));
+      const UINT render_width = (full ? 0 : 2227);
+      const UINT render_height = (full ? 0 : 1253);
+      const char* scale = (full ? "100%" : " 58%");
+      for (const uint32_t wanted : {8u, 32u}) {
+        for (const float length : {60.f, 240.f, 480.f, 960.f, 1920.f}) {
+          sss::Settings settings = Defaults();
+          settings.samples = length;
+          for (const Pairing* pairing : {&a, &a_off, &l3}) time(scene, frame, render_width, render_height, scale, wanted, settings, *pairing);
+          if (full && length >= 480.f) time(scene, frame, render_width, render_height, scale, wanted, settings, skip);
+          if (std::string(scene.name) != "box" || wanted != 32 || (length != 240.f && length != 1920.f)) continue;
+          settings.auto_thickness = true;
+          for (const Pairing* pairing : {&a, &a_off}) time(scene, frame, render_width, render_height, scale, wanted, settings, *pairing);
+          settings.auto_thickness = false;
+          settings.precise = true;
+          for (const Pairing* pairing : {&a, &a_off}) time(scene, frame, render_width, render_height, scale, wanted, settings, *pairing);
+        }
+      }
+    }
+    if (scene.lights != &torches) continue;
+    const Frame sentinel = ScaledFrame(3840, 2160, 2560, 1440, *scene.boxes, BOX_SUN);
+    for (const float length : {240.f, 960.f}) {
+      sss::Settings settings = Defaults();
+      settings.samples = length;
+      for (const Pairing* pairing : {&a, &a_off}) time(scene, sentinel, 2560, 1440, " 67%", 32, settings, *pairing);
+    }
+  }
+  lights::internal::light_cull_test = false;
+  sss::internal::use_skip_twins = false;
+}
+#endif
 
 // --owner-gpu (R-621's speed gate, kab2_1204 MUST-2; run.ps1 -OwnerGpu, exclusive): the module's 12 Bend forms as
 // df50b413d had them (base_: before R-621) against this tree's default (own_: the owned yield, the march loops
@@ -4904,8 +5616,14 @@ int main(int argc, char** argv) {
     std::printf(failures == 0 ? "PASS\n" : "%d FAILED\n", failures);
     return failures == 0 ? 0 : 1;
   }
+  if (mode == "--light-forms-time") {
+    TimeLightForms(argv[1]);
+    std::printf(failures == 0 ? "PASS\n" : "%d FAILED\n", failures);
+    return failures == 0 ? 0 : 1;
+  }
   if (mode == "--light-forms-gpu") {
-    TestLightFormsGpu();
+    TestLightFormsGpu(argv[1]);
+    TestLitOutput(argv[1]);
     std::printf(failures == 0 ? "PASS\n" : "%d FAILED\n", failures);
     return failures == 0 ? 0 : 1;
   }
