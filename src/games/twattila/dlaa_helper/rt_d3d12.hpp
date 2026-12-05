@@ -1983,24 +1983,16 @@ class RtScene12 {
     std::span<const uint8_t> vertices;
     std::span<const uint8_t> atlas;
   };
-  // `folder`/state.bin into this scene before its first request (a scene the harness's player opened at the recording's
-  // textures' size), `*first_frame` the recording's first frame. False: refused (`why`: another layout or bridge version,
-  // a truncated file, a device or texture size the recording does not fit); the scene stays as it was. `rebake`: the
-  // micromaps baked again (MicromapRebake; `why` says how many and whether their bytes are the recorded ones).
-  bool LoadRecordingState(const std::filesystem::path& folder, const MicromapRebake& rebake, uint32_t* first_frame, std::string* why) {
+  // A recording's state.bin (`data`, its bytes as LoadPlayback read them once) into this scene before its first request (a
+  // scene the harness's player opened at the recording's textures' size), `*first_frame` the recording's first frame.
+  // False: refused (`why`: another layout or bridge version, a truncated file, a device or texture size the recording does
+  // not fit); the scene stays as it was. `rebake`: the micromaps baked again (MicromapRebake; `why` says how many and
+  // whether their bytes are the recorded ones).
+  bool LoadRecordingState(std::span<const uint8_t> data, const MicromapRebake& rebake, uint32_t* first_frame, std::string* why) {
     if (!device_ || !visibility_ || meshes_.size() != 0) {
       *why = "no new ray tracing scene to load it into";
       return false;
     }
-    std::error_code error;
-    const std::filesystem::path path = folder / L"state.bin";
-    const uint64_t size = std::filesystem::file_size(path, error);
-    std::vector<uint8_t> data(error ? 0u : size);
-    if (std::ifstream file(path, std::ios::binary); error || !file.read(reinterpret_cast<char*>(data.data()), static_cast<std::streamsize>(data.size()))) {
-      *why = std::format("{} could not be read", path.string());
-      return false;
-    }
-    PlayStamp("state read");
     recording::FileHeader header = {};
     if (data.size() < sizeof(header)) {
       *why = "state.bin is truncated (no header)";
@@ -2705,14 +2697,16 @@ class RtScene12 {
     player_ = true;
     playback_ = {};
     std::error_code error;
-    std::vector<std::tuple<uint32_t, uint32_t, std::filesystem::path>> requests;
-    for (const auto& entry : std::filesystem::directory_iterator(recording, error)) {
-      const std::string name = entry.path().filename().string();
-      uint32_t frame = 0;
-      uint32_t index = 0;
-      if (name.starts_with("request_") && sscanf_s(name.c_str(), "request_%u_%u_", &frame, &index) == 2) requests.emplace_back(frame, index, entry.path());
-    }
-    std::ranges::sort(requests);
+    const std::vector<std::tuple<uint32_t, uint32_t, std::filesystem::path>> requests = RecordingRequests(recording);
+    // A file ReadAhead read, else read here.
+    const auto read = [&](const std::filesystem::path& path, PlaybackFile* file) {
+      const auto ahead = std::ranges::find(read_ahead_, path, [](const std::unique_ptr<ReadAheadFile>& entry) { return entry->path; });
+      if (ahead == read_ahead_.end()) return ReadPlaybackFile(path, file, report);
+      const bool read_ahead = (*ahead)->read.get();
+      *file = std::move((*ahead)->file);
+      if (!read_ahead) *report = (*ahead)->report;
+      return read_ahead;
+    };
     if (requests.empty()) {
       *report = std::format("no requests in {}", recording.string());
       return false;
@@ -2724,7 +2718,8 @@ class RtScene12 {
     // The shared textures: the inputs as the first request has them (every input then), the outputs as the state has them.
     PlaybackFile first;
     PlaybackFile state;
-    if (!ReadPlaybackFile(std::get<2>(requests.front()), &first, report) || !ReadPlaybackFile(recording / L"state.bin", &state, report)) return false;
+    if (!read(std::get<2>(requests.front()), &first) || !read(recording / L"state.bin", &state)) return false;
+    PlayStamp("files read");
     if (first.block.size() < offsetof(dlaa_bridge::Shared, generation)) {
       *report = "the first request has no block";
       return false;
@@ -2767,13 +2762,10 @@ class RtScene12 {
         if (name == "vertices") rebake.vertices = bytes;
         if (name == "atlas") rebake.atlas = bytes;
       }
-    } else {
-      // The textures made: the first request's bytes let go (the player's memory: WH3's 8 frames are ~10 GB).
-      first = {};
     }
+    // state.bin read once (d_trim_t_1205 C1: LoadRecordingState read its 2.35 GB again at 4K; the same bytes).
+    const bool loaded = opened_scene && LoadRecordingState(state.data, rebake, &playback_.first_frame, report);
     state = {};
-    const bool loaded = opened_scene && LoadRecordingState(recording, rebake, &playback_.first_frame, report);
-    first = {};
     for (const HANDLE handle : opened) CloseHandle(handle);
     if (!loaded) {
       if (!opened_scene) *report = "the player's textures could not be opened";
@@ -2785,9 +2777,11 @@ class RtScene12 {
     // before it: a played frame holds the helper's work and a copy (the inputs' uploads took ~200 ms a request at 4K, the
     // GPU idle: Nsight's frames were long and its trace's events ran out).
     for (size_t index = 0; index < requests.size(); ++index) {
-      PlaybackFile file;
+      // The first request's file read once (d_trim_t_1205 C1: read again here before; the same bytes, held through the
+      // state's load).
+      PlaybackFile file = (index == 0) ? std::move(first) : PlaybackFile{};
       const std::filesystem::path& path = std::get<2>(requests[index]);
-      if (!ReadPlaybackFile(path, &file, report)) return false;
+      if (index != 0 && !read(path, &file)) return false;
       ID3D12GraphicsCommandList4* list = RecorderList();
       std::vector<ComPtr<ID3D12Resource>> uploads;
       PlaybackRequest& request = playback_.requests[index];
@@ -2816,8 +2810,28 @@ class RtScene12 {
       request.block_bytes = file.block.size();
       progress(static_cast<uint32_t>((index + 1) * 100 / requests.size()));
     }
+    read_ahead_.clear();
     PlayStamp("inputs staged");
     return true;
+  }
+
+  // The player's recording read ahead (main.cpp, before Initialize: d_trim_t_1205 C1, the reads beside the device's and
+  // pipelines' start): its first request's file, state.bin, then its other requests' (LoadPlayback's order), each on a
+  // thread of its own while their sum stays within READ_AHEAD_BYTES; LoadPlayback takes them and reads the rest itself.
+  void ReadAhead(const std::filesystem::path& recording) {
+    const std::vector<std::tuple<uint32_t, uint32_t, std::filesystem::path>> requests = RecordingRequests(recording);
+    if (requests.empty()) return;
+    std::vector<std::filesystem::path> paths = {std::get<2>(requests.front()), recording / L"state.bin"};
+    for (size_t index = 1; index < requests.size(); ++index) paths.push_back(std::get<2>(requests[index]));
+    uint64_t bytes = 0;
+    for (const std::filesystem::path& path : paths) {
+      std::error_code error;
+      bytes += std::filesystem::file_size(path, error);
+      if (error || bytes > READ_AHEAD_BYTES) break;
+      ReadAheadFile& ahead = *read_ahead_.emplace_back(std::make_unique<ReadAheadFile>());
+      ahead.path = path;
+      ahead.read = std::async(std::launch::async, [file = &ahead] { return ReadPlaybackFile(file->path, &file->file, &file->report); });
+    }
   }
 
   // The loaded playback's request `index` (LoadPlayback): its inputs copied into the shared textures (`sun`: the sun
@@ -10873,6 +10887,27 @@ class RtScene12 {
     *report = std::format("{} is truncated", path.string());
     return false;
   }
+  // A file ReadAhead reads for LoadPlayback: its path, its bytes (ReadPlaybackFile's), its report, whether it was read.
+  struct ReadAheadFile {
+    std::filesystem::path path;
+    PlaybackFile file;
+    std::string report;
+    std::future<bool> read;
+  };
+  static constexpr uint64_t READ_AHEAD_BYTES = uint64_t{8} << 30;  // ~2x an Attila 4K recording's (state.bin 2.35 GB, requests ~2 GB)
+  // A recording's request files by frame and kind (LoadPlayback's order).
+  static std::vector<std::tuple<uint32_t, uint32_t, std::filesystem::path>> RecordingRequests(const std::filesystem::path& recording) {
+    std::error_code error;
+    std::vector<std::tuple<uint32_t, uint32_t, std::filesystem::path>> requests;
+    for (const auto& entry : std::filesystem::directory_iterator(recording, error)) {
+      const std::string name = entry.path().filename().string();
+      uint32_t frame = 0;
+      uint32_t index = 0;
+      if (name.starts_with("request_") && sscanf_s(name.c_str(), "request_%u_%u_", &frame, &index) == 2) requests.emplace_back(frame, index, entry.path());
+    }
+    std::ranges::sort(requests);
+    return requests;
+  }
   // A loaded request (LoadPlayback): its file, header, block's and cluster sets' bytes (the block's `block_bytes` first), its
   // inputs staged in video memory for their shared textures.
   struct PlaybackRequest {
@@ -11867,6 +11902,7 @@ class RtScene12 {
   uint32_t recorded_vertex_end_ = 0;    // the last trace's vertices (Record)
   RecordedScene recorded_scene_;
   Playback playback_;  // the player's loaded recording (LoadPlayback)
+  std::vector<std::unique_ptr<ReadAheadFile>> read_ahead_;  // ReadAhead's files until LoadPlayback takes them
   // The resident's (rt_serve.h): its timestamps (ServeTiming), the list they are in and its first, the burn (SetBurn), the
   // base build's pipelines of swapped stems (SwapStem), the moments (StartMoments).
   ServeTimingMode serve_timing_ = SERVE_TIMING_OFF;
