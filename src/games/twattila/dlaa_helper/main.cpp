@@ -491,12 +491,19 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
   // behind would have its scene made and captured again without end).
   std::unique_ptr<twattila::dlaa_helper::RtScene12> stalled_scene;
   constexpr auto STALL_MEMORY = std::chrono::minutes(10);
-  // Ray tracing's and Ray Reconstruction's devices let go after IDLE_RELEASE without a request of theirs (gigabytes of the
+  // Ray tracing's and Ray Reconstruction's devices let go after idle_release without a request of theirs (gigabytes of the
   // GPU's memory: 15 GB stayed after RT/PT was turned off, 7.5 GB with it never on, ATN 2026-11-01), opened again with
   // their next one (the addon then captures its scene again: rt_device). FSR's and XeSS's too. Frame generation's resources, swap chain and window
   // too, once its set has no textures of it: turned off in the settings, not ReShade's menu open (1.5 GB stayed; ~0.6 GB of
   // it, Streamline and its device, still does: FreeResources).
-  constexpr auto IDLE_RELEASE = std::chrono::seconds(10);
+  // Lab only (never merged): RENODX_TW_IDLE_RELEASE_MS sets it. A WARP 4K frame with the harness's per-frame reads takes
+  // over 10 s, so every frame let ray tracing go and made a new scene (U2's rehearsal, 12-05); unset: 10 s.
+  std::chrono::milliseconds idle_release = std::chrono::seconds(10);
+  if (std::array<wchar_t, 16> value = {};
+      GetEnvironmentVariableW(L"RENODX_TW_IDLE_RELEASE_MS", value.data(), static_cast<DWORD>(value.size())) != 0) {
+    idle_release = std::chrono::milliseconds(std::wcstoul(value.data(), nullptr, 10));
+    LogWithTime(std::format("[TW DLAA helper] Test: idle release after {} ms (RENODX_TW_IDLE_RELEASE_MS).", idle_release.count()).c_str());
+  }
   auto rt_used = std::chrono::steady_clock::now();
   auto rr_used = rt_used;
   auto fg_used = rt_used;
@@ -966,8 +973,8 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     const auto took = ms_since(started);
     ReShadeLogMessage(nullptr, 0, std::format("{} ({} ms; this process's video memory {} -> {} MB).", what, took, before, video_memory_mb()).c_str());
   };
-  // Lets go what had no request for IDLE_RELEASE up to `as_of`: a request's start (so nothing it opens or asks for is let
-  // go by it, also after an open longer than IDLE_RELEASE), else now.
+  // Lets go what had no request for idle_release up to `as_of`: a request's start (so nothing it opens or asks for is let
+  // go by it, also after an open longer than idle_release), else now.
   const auto release_idle = [&](std::chrono::steady_clock::time_point as_of) {
     // `owner` destroyed on `*release` (the one before joined first), its line logged there.
     const auto release_beside = [&](std::thread* release, const char* what, auto owner) {
@@ -977,7 +984,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
       });
     };
     // Ray Reconstruction first: its NGX shutdown on this thread then runs before the scene's release starts beside it.
-    if (reconstruction_live && as_of - rr_used > IDLE_RELEASE) {
+    if (reconstruction_live && as_of - rr_used > idle_release) {
       reconstruction_live = false;
       if (streamline_used) {
         // NGX stays: its shutdown, also of another device, crashes Streamline's next evaluation (2026-11-03, fg_bridge_test). The
@@ -999,7 +1006,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
         reconstruction_idle = true;
       }
     }
-    if (scene_live && version >= 15 && as_of - rt_used > IDLE_RELEASE) {
+    if (scene_live && version >= 15 && as_of - rt_used > idle_release) {
       rt_drain();
       release_beside(&scene_release, "[TW ray tracing] Off for 10 s: its memory released, beside the requests (it starts again when turned on)",
                      std::move(scene));
@@ -1013,7 +1020,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
       }
       ++shared->rt_device;
     }
-    if (upscaler_live && as_of - upscale_used > IDLE_RELEASE) {
+    if (upscaler_live && as_of - upscale_used > idle_release) {
       logged_release("[TW DLAA helper] FSR / XeSS off for 10 s: their memory released", new_upscaler);
       upscaler_tried = false;
       upscaler_open = false;
@@ -1021,7 +1028,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     }
     // FSR's or XeSS's chain still being made: let go at a later wake, once made (FreeResources would wait for it here).
     const bool generation_making = generation_backend != twattila::dlaa_bridge::FG_BACKEND_DLSS && proxy_generation->Making();
-    if (generation_resources && as_of - fg_used > IDLE_RELEASE && !generation_making) {
+    if (generation_resources && as_of - fg_used > idle_release && !generation_making) {
       logged_release("[TW DLAA helper] Frame generation off for 10 s: its memory released", free_generation);
       generation_resources = false;
     }
