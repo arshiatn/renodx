@@ -1,0 +1,142 @@
+/*
+ * Copyright (C) 2026 ArshiaTN
+ * SPDX-License-Identifier: MIT
+ */
+
+// The sun's part of a surface pixel (rt_trace.cs_6_5.hlsl main's block as it stood): text its includers put in their
+// main's body after their sky branch and SceneRayFlags(), with `id`, `position`, `near_grass`, `filtered` and `on_disk`
+// in scope; it writes the pixel's tint and visibility (or sun_rays) and declares `normal` (the depth's, or the
+// triangle's where edge-on) and `origin` (the rays' start past it) there, which rt_trace's ambient rays take. Includers:
+// rt_trace (the hybrid) and rt_pt_primary (the unified path tracing mode). Not a function: DXC 1.9.2609 optimises a
+// function before inlining it, which put the hybrid's loops in another block order (its rt_trace.h bytes changed); text
+// in main's body keeps them (W0). The declarations it uses are rt_sun.hlsli's.
+
+  const float4 toward_sun = sun[uint2(0, 0)];
+  float3 normal = SurfaceNormal(int2(id.xy), position);
+  const float offset = SurfaceOffset(position.w);
+  // By the depth's normal such a surface turned to the sun and away pixel by pixel, frame by frame: whole facets of round
+  // towers flickered between lit and shadowed, near and far (ATN's debug33-34). Exact where the depth's normal is noise:
+  // every frame's jitter and the depth's steps turn that by a degree or more.
+  const bool edge_on = (flags & SUN_SHADOWS) != 0u && toward_sun.w != 0.f
+                       && abs(dot(normal, toward_sun.xyz)) < EDGE_ON + (EDGE_ON_PER_METRE * position.w);
+  // Banners Without Self-Shadows: the cloth or sail the pixel shows, lit from either side as the game lights it: its rays
+  // toward the sun from the camera's side, through itself.
+  const bool sheets = (flags & SHEETS_UNSELFED) != 0u && (flags & SUN_SHADOWS) != 0u && (flags & PART_AMBIENT) == 0u && toward_sun.w != 0.f;
+  // Both ask the solid triangle the pixel shows (the surface the camera's way meets at it; none there: a leaf or a blade)
+  // with one ray: its normal, facing the camera, for an edge-on surface; its record for the sheet.
+  bool exact = false;
+  uint sheet = NO_SHEET;
+  if (edge_on || sheets) {
+    const float3 to_camera = normalize(sun[uint2(1, 0)].xyz - position.xyz);
+    RayDesc shown;
+    shown.Origin = position.xyz + to_camera * (2.f * offset);
+    shown.Direction = -to_camera;
+    shown.TMin = 0.f;
+    shown.TMax = 4.f * offset;
+    TRACE_SURFACE(query, shown)
+    if (query.CommittedStatus() == COMMITTED_TRIANGLE_HIT) {
+      const uint record = query.CommittedInstanceID() + query.CommittedGeometryIndex();
+      if (edge_on) {
+        exact = true;
+        normal = HitNormal(record, query.CommittedPrimitiveIndex(), shown.Direction, query.CommittedObjectToWorld3x4());
+      }
+      if (sheets && ((records[record].z >> 16) & (RECORD_GRASS | RECORD_MASKED | RECORD_THIN)) == RECORD_THIN) sheet = record;
+    }
+  }
+  const bool planar = Planar(int2(id.xy), position, normal);
+  const float3 origin = StartPast(RayOrigin(position, normal, planar), position);
+  const bool turned_to_sun = sheet != NO_SHEET || dot(normal, toward_sun.xyz) > 0.f;
+  // A blade of grass: the game lights it by its G-buffer normal whichever way the blade's card is turned, so its pixels
+  // take the sun's rays as those turned to the sun do (ShowsGrass).
+  const bool blade = !turned_to_sun && near_grass && (flags & SUN_SHADOWS) != 0u && (flags & PART_AMBIENT) == 0u && toward_sun.w != 0.f
+                     && ShowsGrass(position);
+  const bool facing = turned_to_sun || blade;
+  float sun_visibility = 1.f;
+  float blocker_distance = 0.f;
+  float3 tint_out = 0.f;  // Coloured Shadows: 1 - the colour of the light that came through (0: none)
+  // Every surface: facing the sun (by the depth's normal) with the sun's rays; facing away against solid surfaces only,
+  // from past itself (a thick one meets itself, as its back faces in a shadow map; through a leaf or blade what stands
+  // beyond: a leaf lit from behind stays lit), an edge-on one's start behind it (in front a ray at its tiny angle left the
+  // facet before it crossed its plane: lit). Planar ones facing away kept 1 before, their shading's angle trusted to
+  // darken them: grass shades with its own normal and normal-mapped walls light texels at grazing angles, both lit in
+  // other objects' shadows (grass behind a city wall, a tower's edge, ATN 2026-10-29). Corners, cracks and edges (normal
+  // from the depth wrong: the sun into the cracks where wall parts meet) start toward the camera.
+  if ((flags & SUN_SHADOWS) != 0u && (flags & PART_AMBIENT) == 0u && toward_sun.w != 0.f) {
+    // With several rays a pixel (Ray Tracing at Output Resolution) each from its own spot of a planar pixel, averaged.
+    // NRD's SIGMA one: it takes a ray's blocker distance and what came through blockers (their mean counted the lit rays'
+    // distances as 0 and passed the lit share as translucency).
+    const uint rays = ((flags & NRD_SUN) != 0u) ? 1u : clamp(shadow_rays, 1u, 8u);
+    // The spots' turn (rays > 1 on planar pixels only): under RR white noise, new each frame, as rt_lights' X20 turn
+    // (its src: the DLSS-RR Integration Guide 3.5, printed p17-18); its index past the disk's ray x 2 + 0 / 1 < 16.
+    // Without RR the interleaved gradient noise as before. CONTROL_SUN_TURN_GRADIENT: the gradient noise under RR too.
+#if defined(CONTROL_SUN_TURN_GRADIENT)
+    const float turn = InterleavedGradientNoise(float2(id.xy) + 37.f);
+#else
+    const float turn = ((flags & RECONSTRUCTED) != 0u) ? Random(uint4(id.xy, frame, DIM_SUN_DISK + 2048u))
+                                                       : InterleavedGradientNoise(float2(id.xy) + 37.f);
+#endif
+    float2 sum = 0.f;
+    float3 tint_sum = 0.f;
+    [loop]
+    for (uint ray = 0u; ray < rays; ++ray) {
+      sun_tint = 1.f;
+      float3 toward = toward_sun.xyz;
+      if (on_disk) {
+        // Uniform over the sun's disk (sun_cone: the tan of its angular radius). For NRD gradient noise, 8 patterns in
+        // turn (its guide: SIGMA settles such noise far better than white). src: denoisers R27 (SIGMA's blue-noise ask;
+        // NRD_SUN only: RT_NRD is never sent under RR, so X20's white-noise rule does not reach it).
+        const float2 disk = ((flags & NRD_SUN) != 0u)
+                                ? float2(InterleavedGradientNoise(float2(id.xy) + 5.588238f * float(frame & 7u) + float(ray) * 17.f),
+                                         InterleavedGradientNoise(float2(id.yx) + 9.f + 7.137f * float(frame & 7u) + float(ray) * 29.f))
+                                : float2(Random(uint4(id.xy, frame, DIM_SUN_DISK + ray * 2u)), Random(uint4(id.xy, frame, DIM_SUN_DISK + ray * 2u + 1u)));
+        toward = normalize(toward + DiskPoint(toward, sun_cone, disk));
+      }
+      const float3 spot = (rays > 1u && planar) ? PixelSpot(int2(id.xy), SpotOf(ray, turn)) : 0.f;
+      // Off along the normal and toward the sun; where not planar toward the camera. Grass apart, over the ray's first
+      // stretch only (rays skimming whole fields toward a low sun cost the sun 22-27 ms zoomed into grass, ATN's debug29).
+      // A blade turned away: from its sun side (its normal's side is the camera's: the ray would cross the blade itself).
+      const float3 start = blade ? position.xyz + toward * offset : ((planar ? origin + toward * offset : origin) + spot);
+      float2 result = facing ? SunRay(start, toward, NO_GRASS_SMOKE, sheet)
+                             : float2(OccludedSolid(position.xyz + spot + (toward - (exact ? normal : 0.f)) * offset, toward, 1.0e4f) ? 0.f : 1.f, 0.f);
+      if (facing && near_grass && result.x > 0.f) {
+        RayDesc grass_ray;
+        grass_ray.Origin = start;
+        grass_ray.Direction = toward;
+        grass_ray.TMin = min(GRASS_SELF_SURFACE_OFFSETS * offset, GRASS_SELF_REACH);
+        grass_ray.TMax = min(GRASS_SHADOW_HEIGHT / max(toward.y, 1.0001413e-3f), GRASS_SHADOW_REACH);
+        SCENE_QUERY(RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES) grass;
+        grass.TraceRayInline(scene, scene_ray_flags, GRASS, grass_ray);
+        // Past MAX_CANDIDATES blades the grass counts as letting the sun through: grass whose micromaps are still on their
+        // way (its set's corners, bake and templates: 1-2 s) makes every blade a candidate, and counted as blocked it went
+        // black after each camera move until they came (ATN's debug29-30).
+        uint candidates = 0u;
+        while (grass.Proceed()) {
+          if (++candidates > MAX_CANDIDATES) {
+            grass.Abort();
+          } else if (CANDIDATE_PASSES(grass)) {
+            grass.CommitNonOpaqueTriangleHit();
+          }
+        }
+        // Under NRD the nearest blade (from the grass ray's start: not the pixel's own blade), not the first one met.
+        if (grass.CommittedStatus() == COMMITTED_TRIANGLE_HIT) {
+          result = float2(0.f, NearestBlocker(start, toward, GRASS, grass_ray.TMin, grass.CommittedRayT()));
+        }
+      }
+      // The smoke apart where the sun still comes through: Smoke Shadow Quality's particles that dim it (8, 16, 32 or
+      // 64: 8u << its 2 bits).
+      if (facing && result.x > 0.f) result.x *= SmokeTransmittance(start, toward, 1.0e4f, 8u << ((flags >> SMOKE_QUALITY_SHIFT) & 3u));
+      sum += result;
+      tint_sum += result.x * sun_tint;
+    }
+    sun_visibility = sum.x / rays;
+    if (sum.x > 0.f) tint_out = 1.f - tint_sum / sum.x;
+    blocker_distance = sum.y / rays;
+  }
+  if ((flags & PART_AMBIENT) == 0u) {
+    if ((path_flags & PATH_TINT) != 0u) tint[id.xy] = float4(tint_out, 0.f);
+    if (filtered) {
+      sun_rays[id.xy] = float2(sun_visibility, blocker_distance);
+    } else {
+      visibility[id.xy] = sun_visibility;
+    }
+  }
