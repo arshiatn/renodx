@@ -295,6 +295,7 @@ class RtScene12 {
     if (device_) return true;
     folder_ = folder;
 #if defined(RENODX_RECORDER)
+    PlayStamp("initialize");
     journal_on_ = GetEnvironmentVariableW(L"RENODX_TW_RECORD", nullptr, 0) != 0;
 #endif
     DXGI_ADAPTER_DESC1 adapter_identity = {};
@@ -390,6 +391,9 @@ class RtScene12 {
       status_ = std::format("Ray tracing: no D3D12 device on the game's GPU (0x{:08X})", static_cast<uint32_t>(made));
       return false;
     }
+#if defined(RENODX_RECORDER)
+    PlayStamp("device");
+#endif
     D3D12_FEATURE_DATA_D3D12_OPTIONS5 options5 = {};
     if (FAILED(device_->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS5, &options5, sizeof(options5)))
         || options5.RaytracingTier < D3D12_RAYTRACING_TIER_1_1) {
@@ -711,6 +715,9 @@ class RtScene12 {
         ptlas_wanted_.assign(PTLAS_INSTANCES, {});
       }
     }
+#endif
+#if defined(RENODX_RECORDER)
+    PlayStamp("buffers");
 #endif
     free_triangles_.free = {{0, STATIC_TRIANGLES}};
     free_instances_.free = {{STATIC_RECORDS, MAX_INSTANCES - STATIC_RECORDS}};
@@ -1158,6 +1165,9 @@ class RtScene12 {
       }
     }
 #endif
+#if defined(RENODX_RECORDER)
+    PlayStamp("pipelines");
+#endif
     std::string gpu_baker = "no micromaps";
 #if defined(RENODX_OMM_SDK)
     if (dxr12_ && bake_micromaps_) gpu_baker = MakePso(RT_OMM_UVS, sizeof(RT_OMM_UVS), &omm_gpu_.clamp) ? std::string() : "rt_omm_uvs";
@@ -1219,6 +1229,9 @@ class RtScene12 {
     sdk_ = sdk;
 #if defined(RENODX_REFERENCE)
     slow_report_ += reference_.note;
+#endif
+#if defined(RENODX_RECORDER)
+    PlayStamp("initialized");
 #endif
     return true;
   }
@@ -1987,6 +2000,7 @@ class RtScene12 {
       *why = std::format("{} could not be read", path.string());
       return false;
     }
+    PlayStamp("state read");
     recording::FileHeader header = {};
     if (data.size() < sizeof(header)) {
       *why = "state.bin is truncated (no header)";
@@ -2192,6 +2206,7 @@ class RtScene12 {
       batch_bytes += found->second.size();
       if (batch_bytes > (512ull << 20) && !flush()) break;
     }
+    PlayStamp("resources queued");
     // MicromapRebake's kinds baked again as a live bake bakes them (the recording's baker, BakeMicromapsOnGpu or
     // BakeMicromaps, at the given level) from their recorded inputs: a mesh's UVs and record (atlas slice, cut-off) in the
     // pools; a cluster set's first instance in the first request (its draw's first vertex, slice and flags, its corners'
@@ -2531,6 +2546,7 @@ class RtScene12 {
       batch_bytes += vertices_bytes + info.ScratchDataSizeInBytes;
       if (batch_bytes > (512ull << 20) && !flush()) break;
     }
+    PlayStamp("meshes queued");
     // A set's bytes: its record, its clusters' descs, then its micromaps' (MicromapBytes).
     for (const std::span<const uint8_t> chunk : set_chunks) {
       if (list == nullptr || !why->empty()) break;
@@ -2621,6 +2637,7 @@ class RtScene12 {
       if (template_builds != 0 && why->empty()) build_templates();
     }
 #endif
+    PlayStamp("sets queued");
     const bool loaded = why->empty() && list != nullptr && flush(false);
     if (!loaded) {
       if (why->empty()) *why = "the player's GPU work failed";
@@ -2684,6 +2701,7 @@ class RtScene12 {
   // says why.
   bool LoadPlayback(const std::filesystem::path& recording, std::array<int, 2> micromap_levels, const std::function<void(uint32_t)>& progress,
                     std::string* report) {
+    PlayStamp("load");
     player_ = true;
     playback_ = {};
     std::error_code error;
@@ -2736,6 +2754,7 @@ class RtScene12 {
         playback_.handles[handle - PLAYER_HANDLES.begin()] = reinterpret_cast<uint64_t>(shared_handle);
       }
     }
+    PlayStamp("textures");
     playback_.requests.resize(requests.size());
     playback_.requests.front() = {.path = std::get<2>(requests.front()), .header = first.header, .data = {first.block.begin(), first.block.end()},
                                   .block_bytes = first.block.size()};
@@ -2760,6 +2779,7 @@ class RtScene12 {
       if (!opened_scene) *report = "the player's textures could not be opened";
       return false;
     }
+    PlayStamp("state loaded");
     playback_.last_frame = std::get<0>(requests.back());
     // Each request's inputs staged once in video memory (an upload's copy there), copied on the GPU into the shared textures
     // before it: a played frame holds the helper's work and a copy (the inputs' uploads took ~200 ms a request at 4K, the
@@ -2796,6 +2816,7 @@ class RtScene12 {
       request.block_bytes = file.block.size();
       progress(static_cast<uint32_t>((index + 1) * 100 / requests.size()));
     }
+    PlayStamp("inputs staged");
     return true;
   }
 
@@ -2858,6 +2879,21 @@ class RtScene12 {
   // its colour texture's size and the last request's active size (its block's rt_width x rt_height).
   [[nodiscard]] std::array<uint32_t, 2> PlaybackFrames() const { return {playback_.first_frame, playback_.last_frame}; }
   [[nodiscard]] size_t PlaybackRequests() const { return playback_.requests.size(); }
+  // RENODX_TW_PLAY_STAMPS (tests: d_trim_t_1205 4.2, the player's start-up split): `step`'s ms since the process started,
+  // kept for the player's log (TakePlayStamps).
+  void PlayStamp(const char* step) {
+    if (!play_stamps_on_) return;
+    FILETIME created = {};
+    FILETIME exited = {};
+    FILETIME kernel = {};
+    FILETIME user = {};
+    FILETIME now = {};
+    GetProcessTimes(GetCurrentProcess(), &created, &exited, &kernel, &user);
+    GetSystemTimePreciseAsFileTime(&now);
+    const auto ticks = [](FILETIME time) { return (uint64_t{time.dwHighDateTime} << 32) | time.dwLowDateTime; };
+    play_stamps_ += std::format("{}{} {:.1f}", (play_stamps_.empty() ? "" : ", "), step, static_cast<double>(ticks(now) - ticks(created)) / 1e4);
+  }
+  [[nodiscard]] std::string TakePlayStamps() { return std::exchange(play_stamps_, {}); }
   [[nodiscard]] const recording::FileHeader& PlaybackHeader(size_t index) const { return playback_.requests[index].header; }
   [[nodiscard]] std::array<uint32_t, 4> PlaybackSize() const {
     const auto color = playback_.textures.find("color");
@@ -2948,12 +2984,15 @@ class RtScene12 {
           *report += std::format(" (pass {})", loop + 1);
           return false;
         }
+        if (played == 0) PlayStamp("first request");
         ++played;
       }
     }
+    PlayStamp("last request");
     playback_.held_frames = 0;
     *report = std::format("{}; {} requests played ({} passes{}){}: {}", loaded_report, played, loops,
                           (hold != 0) ? std::format(", the last frame held {} times", hold) : std::string(), flags, FinishRecording());
+    PlayStamp("finished");
     // A disk stop fails the play (the player's exit 1; FinishRecording wrote no complete.txt).
     return !disk_stopped_;
   }
@@ -11804,6 +11843,8 @@ class RtScene12 {
   // set at Initialize: the static meshes' vertices, their micromap bakes and the cluster sets', by key.
   bool journal_on_ = false;
   bool player_ = false;            // a play-back's scene (PlayRecording)
+  bool play_stamps_on_ = GetEnvironmentVariableW(L"RENODX_TW_PLAY_STAMPS", nullptr, 0) != 0;
+  std::string play_stamps_;        // PlayStamp's since the last TakePlayStamps
   uint64_t snapshot_waited_ = 0;   // own_value_ when a snapshot last waited for the bakes in flight (0: none)
 #if defined(RENODX_NRD)
   // A play-back's NRD denoisers as recorded (NrdSignals' order; EnsureNrd's denoiser takes its one): their textures' size,
