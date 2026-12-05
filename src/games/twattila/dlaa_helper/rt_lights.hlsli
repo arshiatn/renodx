@@ -8,6 +8,8 @@
 // rt_scene.hlsli, rt_camera.hlsli and rt_light_tiles.hlsli; rt_lights_pixel.hlsli is main's body that uses them.
 // Deviation (U2, ours + why): new files, not in the design's list (A13.3): rt_light_tiles.hlsli is included by the DI
 // passes, so resources declared there would enter their DXIL; these keep every DI header's bytes.
+// Included where rt_lights declared them (after rt_light_tiles.hlsli): DXC numbers the UAV ranges in declaration order,
+// so their place keeps the hybrid's bytes (W0).
 
 RWTexture2D<uint> light_mask : register(u22);
 RWTexture2D<uint> light_history[2] : register(u32);  // the bits kept over frames

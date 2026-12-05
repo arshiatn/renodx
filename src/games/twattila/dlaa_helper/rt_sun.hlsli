@@ -9,8 +9,9 @@
 // ours: the hybrid's sun block, moved unchanged (G1-C included). Plain Monte Carlo over the sun's disk; leaf factors and
 // tint are ATN's look values. No resampling: [V21 section 3.3], one light.
 // rt_sun_pixel.hlsli is the block itself (text in main's body: W0). Its includer has rt_scene.hlsli and rt_camera.hlsli
-// first. The trace's UAVs are all declared here, the ambient's too (rt_trace's AO; the mode writes ambient 1): DXC
-// numbers the UAV ranges in declaration order, so the hybrid's bytes stay.
+// first. The trace's UAVs are all declared here, the ambient's too (rt_trace's AO; the mode writes ambient 1), in
+// rt_trace's old order: DXC numbers the UAV ranges in declaration order, so that order keeps the hybrid's bytes (W0;
+// ambient u1 declared in rt_trace instead renumbered U2..U5).
 
 RWTexture2D<unorm float> visibility : register(u0);
 RWTexture2D<unorm float> ambient : register(u1);

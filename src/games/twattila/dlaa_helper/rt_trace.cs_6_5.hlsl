@@ -63,7 +63,9 @@ void main(uint3 id : SV_DispatchThreadID) {
   // Grass Shadow Range: pixels past it trace without grass (its shadows short, a field's blades around every ray's
   // start).
   const bool near_grass = grass_shadow_range <= 0.f || position.w <= grass_shadow_range;
+#define RT_SUN_PIXEL_BODY
 #include "./rt_sun_pixel.hlsli"
+#undef RT_SUN_PIXEL_BODY
   if ((flags & PART_SUN) != 0u) return;
   // At a quarter rate the block's other pixels leave their ambient to the one tracing this frame.
   const bool quarter = (flags & AMBIENT_QUARTER) != 0u;

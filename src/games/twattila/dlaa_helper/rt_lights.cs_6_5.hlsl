@@ -35,5 +35,7 @@
 
 [numthreads(8, 8, 1)]
 void main(uint3 id : SV_DispatchThreadID, uint3 group : SV_GroupID, uint index : SV_GroupIndex) {
+#define RT_LIGHTS_PIXEL_BODY
 #include "./rt_lights_pixel.hlsli"
+#undef RT_LIGHTS_PIXEL_BODY
 }
