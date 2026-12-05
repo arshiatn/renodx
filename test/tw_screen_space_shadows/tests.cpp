@@ -146,7 +146,9 @@ static ComPtr<ID3D11DeviceContext> context;
 static void MakeDevice(bool warp = true) {
   sss::internal::runtime.objects = {};
   // The cases test their passes at every Length (--block-skip-gpu times BendShader's twins: it turns them on).
+#ifndef SSS_ROW_BEFORE  // 50ba8be34's header (run.ps1's row-before build) has no skip twins
   sss::internal::use_skip_twins = false;
+#endif
   device.Reset();
   context.Reset();
   REQUIRE(SUCCEEDED(D3D11CreateDevice(tw_test::Adapter(warp).Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, device.GetAddressOf(), nullptr,
@@ -1927,10 +1929,12 @@ static void UseBendPasses(const BendPasses& passes, const BendPasses* twins = nu
     (*extended)[0] = passes.extended;
     (*extended)[2] = passes.find;
   }
+#ifndef SSS_ROW_BEFORE  // no noskip tiers in 50ba8be34's header
   const BendPasses& below = (twins != nullptr ? *twins : passes);
   for (auto* tier : {&objects.noskip[0], &objects.noskip[1]}) {
     *tier = {below.plain, below.extended, below.find};
   }
+#endif
 }
 
 // The sun's travel direction whose screen point (the light coordinate) is `ndc_x`, `ndc_y` (y up) of `camera`: in front of
@@ -4568,6 +4572,7 @@ static void TimeRow(const std::string& name, const char* before_name, const char
 // pillars (the skip's worst case) and the box with the sun in view (no light rows). Then Shogun 2's sss00 (the cascades)
 // and sss01 (groupshared 15,872 -> 17,856 bytes: 6 -> 5 groups an SM on an RTX 5090) at its default 120 samples, 240,
 // 480 and 3840 (its rows 0, 1, 2 and 5: 24, 54, 114 and 954 quads), the box scene.
+#ifndef SSS_ROW_BEFORE  // skip twins + Settings::resolution: not in 50ba8be34's header; main calls it only outside SSS_ROW_BEFORE
 static void TimeBlockSkip(const std::string& before_folder, D3D_DRIVER_TYPE driver, UINT width, UINT height) {
   std::printf("--block-skip-gpu: this tree's Bend passes without the skips against them as shipped at %u x %u\n", width, height);
   MakeDevice(driver == D3D_DRIVER_TYPE_WARP);
@@ -4706,6 +4711,7 @@ static void TimeBlockSkip(const std::string& before_folder, D3D_DRIVER_TYPE driv
   }
   sss::internal::runtime.objects = {};
 }
+#endif
 
 // --owner-gpu (R-621's speed gate, kab2_1204 MUST-2; run.ps1 -OwnerGpu, exclusive): the module's 12 Bend forms as
 // df50b413d had them (base_: before R-621) against this tree's default (own_: the owned yield, the march loops
