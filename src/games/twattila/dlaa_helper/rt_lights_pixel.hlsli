@@ -46,12 +46,48 @@
       const float light_distance = length(to_light);
       if (light_distance < lights[light].w && light_distance > LIGHT_RAY_FLOOR && (!planar || dot(to_light, normal) > 0.f)) reached = WithBit(reached, light);
     }
+#if !defined(PT_TILES_SPLIT) || defined(TORCH_IRRADIANCE)
     TileReach(reached);
+#endif
   }
   GroupMemoryBarrierWithGroupSync();
+#if defined(PT_TILES_SPLIT)
+  // The unified mode's split arms (rt_pt_primary): the tile's list as its tiles pass wrote it (PT_TILES_ONLY: the tile
+  // words, the members), into groupshared as TileList leaves it, its size the listed slots (light indices < 128 are never
+  // NO_LIGHT); without tiles TileList's own list (the lights' order: no reach read). TileReach above only for
+  // TORCH_IRRADIANCE's count of the lights reaching the tile (below: no buffer holds it).
+  if (tiled) {
+    if (index < 8u) tile_list[index] = light_mask[TileWord(group.xy, index)];
+    if (index == 0u) {
+      uint listed = 0u;
+      [unroll]
+      for (uint word = 0u; word < 8u; ++word) {
+        const uint bytes = light_mask[TileWord(group.xy, word)];
+        [unroll]
+        for (uint byte = 0u; byte < 4u; ++byte) {
+          if (((bytes >> (byte * 8u)) & 0xFFu) != NO_LIGHT) ++listed;
+        }
+      }
+      tile_size = listed;
+    }
+  } else {
+    TileList(index, count, false);
+  }
+  GroupMemoryBarrierWithGroupSync();
+#else
   TileList(index, count, tiled);
   GroupMemoryBarrierWithGroupSync();
+#if defined(PT_PRIMARY) && defined(CONTROL_PT_TILE)
+  // Test (M3, a control build's mode kernels): the list's first two slots swapped where it has two.
+  if (index == 0u && tile_size >= 2u) {
+    const uint first = tile_list[0];
+    tile_list[0] = (first & 0xFFFF0000u) | ((first & 0xFFu) << 8u) | ((first >> 8u) & 0xFFu);
+  }
+  GroupMemoryBarrierWithGroupSync();
+#endif
+#endif
   const uint parity_written = (path_flags & PATH_AMBIENT_PARITY) != 0u ? 0u : 1u;
+#if !defined(PT_TILES_SPLIT)
   if (tiled && index < 8u) {
     light_mask[TileWord(group.xy, index)] = tile_list[index];
     light_history[parity_written][TileWord(group.xy, index)] = tile_list[index];
@@ -60,6 +96,16 @@
   // The listed lights (after TileList's barrier): tile_reach with only its first TILE_LIGHTS set bits (without tiles the
   // first TILE_LIGHTS lights).
   if (index == 0u) di_members[group.xy] = uint4(tile_members[0], tile_members[1], tile_members[2], tile_members[3]);
+#endif
+#endif
+#if defined(PT_TILES_ONLY)
+  // The split arms' tiles pass ends here: the primary reads its words and members after a UAV barrier.
+  return;
+#endif
+#if defined(PT_DI_FUSED) && !defined(PT_TILES_SPLIT)
+  // Arm F: the fused DI initial below reads this group's tile words (DiInitialSample) and members (RAB_GetGBufferSurface)
+  // written above by threads 0-7: made visible to the group first (every thread reaches this).
+  DeviceMemoryBarrierWithGroupSync();
 #endif
   if (!inside) return;
   if (!surface) {
@@ -92,6 +138,25 @@
     // ours: a DI pixel's torch light 0 (alpha 0: not listed), so the paths' hits there take T2 (pd4r_ S6), never a
     // stale T1 value.
     torch_irradiance[id.xy] = 0.f;
+#endif
+#if defined(PT_DI_FUSED)
+    // The unified mode's fused arms (rt_pt_primary): the DI pixel's initial reservoir here, as rt_di_initial.hlsl's pass
+    // (its surface, its origin kept as a half-float offset in di_origin, its sampler, the store). The origin is this
+    // pixel's light_origin: rt_di_initial's own StartPast(RayOrigin(...)) from the same position, normal and planar.
+    RAB_Surface di_surface = RAB_GetGBufferSurface(int2(id.xy), false);
+    if (RAB_IsSurfaceValid(di_surface)) {
+      const float3 di_offset = f16tof32(f32tof16(light_origin - position.xyz));
+      di_origin[DiParity()][id.xy] = float4(di_offset, 0.f);
+      di_surface.origin = position.xyz + di_offset;
+#if defined(CONTROL_PT_DI_SEED)
+      // Test (M2, a control build's fused arms): another seed.
+      RTXDI_RandomSamplerState rng = RabSampler(uint4(id.xy, frame, DIM_DI_INITIAL + 1u));
+#else
+      RTXDI_RandomSamplerState rng = RabSampler(uint4(id.xy, frame, DIM_DI_INITIAL));
+#endif
+      RAB_LightSample picked;
+      RTXDI_StoreDIReservoir(DiInitialSample(id.xy, di_surface, rng, picked), DiReservoirParameters(), id.xy, DI_INITIAL_ARRAY);
+    }
 #endif
     return;
   }

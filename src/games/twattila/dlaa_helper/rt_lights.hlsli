@@ -11,8 +11,11 @@
 // Included where rt_lights declared them (after rt_light_tiles.hlsli): DXC numbers the UAV ranges in declaration order,
 // so their place keeps the hybrid's bytes (W0).
 
+// (The unified mode's fused arms include rt_di_surface.hlsli, PATH_DI, which declares both: once, there.)
+#if !defined(PATH_DI)
 RWTexture2D<uint> light_mask : register(u22);
 RWTexture2D<uint> light_history[2] : register(u32);  // the bits kept over frames
+#endif
 
 static const uint LIGHT_RAYS_ALWAYS = 4u;  // the list's first, traced every frame
 static const uint LIGHT_RAYS_TURNS = 4u;   // and the others' a frame
