@@ -3250,6 +3250,61 @@ static void TestOneWriter(const std::string& before_folder) {
   runtime.objects = {};
 }
 
+// 18 (R-817 stage 4's GPU check; case 18's proofs and mutants are stage 5's): the torch light mode through OnLightDraw
+// with Attila's light forms on the hardware GPU at 3840 x 2160, 100%: case 14's box scene, its 32 torches and one 6 m
+// torch, L1 off and on (lights::internal::light_cull_test). Off: every dispatch's R_j +inf. On: every R_j finite and at
+// least its light's reach x 1.1 (sss_lights_reach's growth). Each light's bit the same at every surface pixel within its
+// reach, on and off; the bits apart outside the reaches counted (L1's cut there, INFO).
+static void TestLightFormsGpu() {
+  std::printf("18. Torch light forms (R-817 L1 + L2) on the hardware GPU at 3840 x 2160: L1 off against on\n");
+  MakeDevice(false);
+  const auto boxes = SkipBoxScene();
+  const Frame frame = MakeFrame(3840, 2160, boxes, BOX_SUN);
+  auto torches = SkipTorches();
+  torches.push_back({.colour = {4.f, 2.f, 0.5f, 0.f}, .light = {2.f, -1.2f, 10.f, 6.f}});
+  auto& objects = sss::internal::runtime.objects;
+  std::array<std::vector<uint32_t>, 2> masks;
+  std::vector<std::array<float, 4>> list;
+  for (int cull = 0; cull < 2; ++cull) {
+    lights::internal::light_cull_test = (cull != 0);
+    REQUIRE(LightFrames(frame, std::span<const LightInstance>(torches), 32));
+    masks[cull] = ReadView<uint32_t>(objects.lights.mask_uav.Get());
+    list = ReadBuffer<std::array<float, 4>>(objects.lights.list.Get());
+    const auto dispatches = ReadBuffer<std::array<int32_t, 4>>(objects.lights.dispatches.Get());
+    int bad = 0;
+    for (int32_t entry = 0; entry < dispatches[0][0]; ++entry) {
+      const auto light = static_cast<size_t>(dispatches[1 + (2 * entry)][3]);
+      const float radius = std::bit_cast<float>(dispatches[2 + (2 * entry)][2]);
+      const bool good = (cull == 0) ? std::isinf(radius) : (std::isfinite(radius) && radius >= list[light][3] * 1.1f * (1.f - 1e-6f));
+      bad += good ? 0 : 1;
+    }
+    std::printf("   L1 %s: %d dispatches, %d with a wrong R_j\n", (cull != 0) ? "on" : "off", dispatches[0][0], bad);
+    CHECK(dispatches[0][0] > 0 && bad == 0);
+  }
+  lights::internal::light_cull_test = false;
+  uint32_t count = 0;
+  std::memcpy(&count, &list[lights::internal::LIST_LIGHTS][0], sizeof(count));
+  size_t inside = 0;
+  size_t inside_apart = 0;
+  size_t outside_apart = 0;
+  for (size_t pixel = 0; pixel < masks[0].size(); ++pixel) {
+    if (frame.picture.hit[pixel] == -2) continue;
+    for (uint32_t light = 0; light < count; ++light) {
+      const bool apart = (((masks[0][pixel] ^ masks[1][pixel]) >> light) & 1u) != 0;
+      const Vector centre = {list[light][0], list[light][1], list[light][2]};
+      if (Distance(frame.picture.position[pixel], centre) <= list[light][3]) {
+        ++inside;
+        inside_apart += apart ? 1 : 0;
+      } else {
+        outside_apart += apart ? 1 : 0;
+      }
+    }
+  }
+  std::printf("   %u lights: %zu (pixel, light) pairs in reach, %zu bits apart there; %zu apart outside the reaches (INFO)\n", count, inside,
+              inside_apart, outside_apart);
+  CHECK(count > 0 && inside > 100000 && inside_apart == 0);
+}
+
 // 17. NearLightShare (R-689, osa_ RF9; numbers for ATN) on the hardware GPU at 3840 x 2160, 100%: Bend's sun march leaves
 // out samples nearer the light's screen point than 0.5 of the pixel's own distance (bend_sss_gpu.hlsli: the divide by
 // the distance magnifies the depth's error there; ATN's stripes along the 64-pixel rings, Attila). The module's plain
@@ -4846,6 +4901,11 @@ int main(int argc, char** argv) {
   }
   if (mode == "--near-light") {
     TestNearLight(argv[1]);
+    std::printf(failures == 0 ? "PASS\n" : "%d FAILED\n", failures);
+    return failures == 0 ? 0 : 1;
+  }
+  if (mode == "--light-forms-gpu") {
+    TestLightFormsGpu();
     std::printf(failures == 0 ? "PASS\n" : "%d FAILED\n", failures);
     return failures == 0 ? 0 : 1;
   }

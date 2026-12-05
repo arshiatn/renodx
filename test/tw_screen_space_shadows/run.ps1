@@ -12,12 +12,13 @@
 # at 4K (no ticket).
 # -OwnerGpu: R-621's speed gate alone (exclusive, -Gate): df50b413d's Bend forms (base_) against this tree's default
 # (own_) and Precise (prc_). -Folder: a suffix for the build folder (a run beside another one's);
-# -NotAfter HH:mm: no GPU start after then.
+# -NotAfter HH:mm: no GPU start after then. -LightForms (amd64): case 18 alone (R-817 stage 4's GPU check: the torch light
+# forms through OnLightDraw, L1 off against on) the same way as -GpuCases.
 param([ValidateSet('x86', 'amd64')][string]$Architecture = 'x86', [switch]$Time, [switch]$BlockSkipGpu, [switch]$GpuCases, [switch]$NearLight,
-      [switch]$WritesDiagnosis, [switch]$BlockSkip4K, [switch]$BlockSkipWarp4K, [switch]$OwnerGpu, [string]$Gate = '', [string]$Folder = '', [string]$NotAfter = '')
+      [switch]$WritesDiagnosis, [switch]$BlockSkip4K, [switch]$LightForms, [switch]$BlockSkipWarp4K, [switch]$OwnerGpu, [string]$Gate = '', [string]$Folder = '', [string]$NotAfter = '')
 $ErrorActionPreference = 'Stop'
 if (($BlockSkipGpu -or $OwnerGpu) -and $Gate -eq '') { throw '-BlockSkipGpu and -OwnerGpu time on the hardware GPU: give the gate id (-Gate)' }
-$gpuTests = $GpuCases -or $NearLight -or $WritesDiagnosis -or $BlockSkip4K
+$gpuTests = $GpuCases -or $NearLight -or $WritesDiagnosis -or $BlockSkip4K -or $LightForms
 if (($gpuTests -or $BlockSkipWarp4K) -and $Architecture -ne 'amd64') { throw '-GpuCases, -NearLight, -WritesDiagnosis, -BlockSkip4K and -BlockSkipWarp4K read 4K maps: amd64' }
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $testRoot = Join-Path $repairRoot 'test\tw_screen_space_shadows'
@@ -338,6 +339,7 @@ if ($Time) { $arguments += '--time-only' }
 if ($BlockSkipGpu) { $arguments += '--block-skip-gpu' }
 if ($GpuCases) { $arguments += '--gpu-cases' }
 if ($NearLight) { $arguments += '--near-light' }
+if ($LightForms) { $arguments += '--light-forms-gpu' }
 if ($WritesDiagnosis) { $arguments += '--writes-diagnosis' }
 if ($BlockSkip4K) { $arguments += '--block-skip-4k' }
 # Case 14 on WARP at 4K (the CPU, no GPU ticket): every word of the writes builds exact.
