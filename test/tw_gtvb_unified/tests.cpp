@@ -1014,7 +1014,10 @@ int main(int argc, char** argv) {
             ++result.apart;
             double worst = 0.0;
             for (int channel = 0; channel < 3; ++channel) {
-              worst = std::max(worst, std::abs(static_cast<double>(got[channel]) - expected[channel]) / std::max(std::abs(expected[channel]), 1e-6f));
+              const double relative =
+                  std::abs(static_cast<double>(got[channel]) - expected[channel]) / std::max(std::abs(expected[channel]), 1e-6f);
+              // std::max drops a NaN: a NaN texel is infinitely apart.
+              worst = (std::isnan(relative) ? INFINITY : std::max(worst, relative));
             }
             result.relative += worst;
             result.large += (worst > 1e-3) ? 1 : 0;
@@ -1114,7 +1117,9 @@ int main(int argc, char** argv) {
       if (std::memcmp(&again[at], &gathered[at], 12) == 0) continue;
       ++apart;
       for (int channel = 0; channel < 3; ++channel) {
-        worst = std::max(worst, std::abs(static_cast<double>(gathered[at + channel]) - again[at + channel]) / std::max(std::abs(again[at + channel]), 1e-6f));
+        const double relative =
+            std::abs(static_cast<double>(gathered[at + channel]) - again[at + channel]) / std::max(std::abs(again[at + channel]), 1e-6f);
+        worst = (std::isnan(relative) ? INFINITY : std::max(worst, relative));
       }
     }
     const UINT slices = 1u << static_cast<UINT>(directions);

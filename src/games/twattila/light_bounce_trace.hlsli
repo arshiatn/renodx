@@ -101,7 +101,9 @@ void main(float4 v0 : SV_Position0, out float4 o0 : SV_Target0
     // OURS (R-745 sec. 3.5): where the AO's march recorded for this texel this frame (its stamp, marched, not near,
     // no slice past the cap, on the parity it recorded, its receiver this texel's surface within 2%), the bounce is
     // the records' light (this frame's, at the GI's level the AO chose) x their fresh share (the paper's Algorithm 1 /
-    // Salm's GT-VBGI, split in two passes) and each slice's tail (gtvb_tail.hlsli); else today's trace.
+    // Salm's GT-VBGI, split in two passes) and each slice's tail (gtvb_tail.hlsli); else today's trace. Deviations inside
+    // the AO's reach (the records): the AO's noise, step spacing, slice count, thickness and full-resolution occluders,
+    // not this trace's; past it, this trace's steps on the AO slice's frame (gtvb_tail.hlsli).
     const uint receiver_index = GtvbTexelIndex(uint2(v0.xy));
     const GtvbReceiver receiver = t_gtvb_receivers[receiver_index];
     const uint receiver_slices = ((receiver.bits >> GTVB_SLICES_SHIFT) & 7u) + 1u;
