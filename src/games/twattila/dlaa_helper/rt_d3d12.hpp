@@ -205,6 +205,45 @@
 #if defined(UNIFIED_PT_CONTROL)
 #include "rt_unified_control.h"
 #endif
+// U2's arms (lab until the verdict commit: build.ps1 compiles them with UNIFIED_PT_ARMS in RENODX_TW_CONTROL_DEFINES, RTXDI
+// builds): rt_pt_primary's four arms in the lights' four permutations and the split arms' tiles pass, each with its OMM twin.
+#if defined(UNIFIED_PT_ARMS) && defined(RENODX_RTXDI_DI)
+#include "rt_pt_primary_a.h"
+#include "rt_pt_primary_a_bounce.h"
+#include "rt_pt_primary_a_bounce_omm.h"
+#include "rt_pt_primary_a_bounce_torch.h"
+#include "rt_pt_primary_a_bounce_torch_omm.h"
+#include "rt_pt_primary_a_omm.h"
+#include "rt_pt_primary_a_torch.h"
+#include "rt_pt_primary_a_torch_omm.h"
+#include "rt_pt_primary_b.h"
+#include "rt_pt_primary_b_bounce.h"
+#include "rt_pt_primary_b_bounce_omm.h"
+#include "rt_pt_primary_b_bounce_torch.h"
+#include "rt_pt_primary_b_bounce_torch_omm.h"
+#include "rt_pt_primary_b_omm.h"
+#include "rt_pt_primary_b_torch.h"
+#include "rt_pt_primary_b_torch_omm.h"
+#include "rt_pt_primary_c.h"
+#include "rt_pt_primary_c_bounce.h"
+#include "rt_pt_primary_c_bounce_omm.h"
+#include "rt_pt_primary_c_bounce_torch.h"
+#include "rt_pt_primary_c_bounce_torch_omm.h"
+#include "rt_pt_primary_c_omm.h"
+#include "rt_pt_primary_c_torch.h"
+#include "rt_pt_primary_c_torch_omm.h"
+#include "rt_pt_primary_f.h"
+#include "rt_pt_primary_f_bounce.h"
+#include "rt_pt_primary_f_bounce_omm.h"
+#include "rt_pt_primary_f_bounce_torch.h"
+#include "rt_pt_primary_f_bounce_torch_omm.h"
+#include "rt_pt_primary_f_omm.h"
+#include "rt_pt_primary_f_torch.h"
+#include "rt_pt_primary_f_torch_omm.h"
+#include "rt_pt_tiles.h"
+#include "rt_pt_tiles_omm.h"
+#define RENODX_UNIFIED_PT_ARMS 1
+#endif
 // RENODX_TW_REFERENCE (tests only: build.ps1 compiles these with RENODX_TW_REFERENCE_BUILD set): rt_reference.hlsli's passes.
 #if __has_include("rt_reference_paths.h")
 #include "rt_reference_accumulate.h"
@@ -3726,16 +3765,51 @@ class RtScene12 {
   // set); each later step adds its stems (cs_6_5 and its cs_6_9 _omm twin where it traces, build.ps1). The CONTROL build
   // (UNIFIED_PT_CONTROL, tests only) has one test route, an existing cheap kernel built with -D UNIFIED_PT, so the worker, the
   // ran bits, the events and a device removal with a worker can be tested.
+  // `code_omm`: its DXR 1.2 twin where it traces (made where Dxr12(), as the hybrid's twins); empty: none.
   struct UnifiedKernel {
     std::string_view stem;
     std::span<const uint8_t> code;
+    std::span<const uint8_t> code_omm;
   };
-#if defined(UNIFIED_PT_CONTROL)
+  // U2's arms (lab, until the verdict commit keeps the winner): the tile build folded into the primary or its own pass
+  // (UNIFIED_ARM_SPLIT), the DI initial fused into it or rt_di_initial's pass (UNIFIED_ARM_APART): F 0, C split, A apart,
+  // B both (rt_pt_primary.cs_6_5.hlsl). RENODX_TW_UNIFIED_ARM=F|A|C|B picks one (F unset); the worker makes its run of
+  // UNIFIED_KERNELS alone (unified_kernels_): the primary in the lights' permutations at (light_ratio ? 2 : 0) +
+  // (torch_written ? 1 : 0), as rt_lights_di's, then a split arm's tiles pass.
+  static constexpr uint32_t UNIFIED_ARM_SPLIT = 1;
+  static constexpr uint32_t UNIFIED_ARM_APART = 2;
+  static constexpr uint32_t UNIFIED_TILES_KERNEL = 4;
+#if defined(RENODX_UNIFIED_PT_ARMS)
+  static constexpr std::array<UnifiedKernel, 18> UNIFIED_KERNELS = {{
+      {.stem = "rt_pt_primary_f", .code = RT_PT_PRIMARY_F, .code_omm = RT_PT_PRIMARY_F_OMM},
+      {.stem = "rt_pt_primary_f_torch", .code = RT_PT_PRIMARY_F_TORCH, .code_omm = RT_PT_PRIMARY_F_TORCH_OMM},
+      {.stem = "rt_pt_primary_f_bounce", .code = RT_PT_PRIMARY_F_BOUNCE, .code_omm = RT_PT_PRIMARY_F_BOUNCE_OMM},
+      {.stem = "rt_pt_primary_f_bounce_torch", .code = RT_PT_PRIMARY_F_BOUNCE_TORCH, .code_omm = RT_PT_PRIMARY_F_BOUNCE_TORCH_OMM},
+      {.stem = "rt_pt_primary_a", .code = RT_PT_PRIMARY_A, .code_omm = RT_PT_PRIMARY_A_OMM},
+      {.stem = "rt_pt_primary_a_torch", .code = RT_PT_PRIMARY_A_TORCH, .code_omm = RT_PT_PRIMARY_A_TORCH_OMM},
+      {.stem = "rt_pt_primary_a_bounce", .code = RT_PT_PRIMARY_A_BOUNCE, .code_omm = RT_PT_PRIMARY_A_BOUNCE_OMM},
+      {.stem = "rt_pt_primary_a_bounce_torch", .code = RT_PT_PRIMARY_A_BOUNCE_TORCH, .code_omm = RT_PT_PRIMARY_A_BOUNCE_TORCH_OMM},
+      {.stem = "rt_pt_primary_c", .code = RT_PT_PRIMARY_C, .code_omm = RT_PT_PRIMARY_C_OMM},
+      {.stem = "rt_pt_primary_c_torch", .code = RT_PT_PRIMARY_C_TORCH, .code_omm = RT_PT_PRIMARY_C_TORCH_OMM},
+      {.stem = "rt_pt_primary_c_bounce", .code = RT_PT_PRIMARY_C_BOUNCE, .code_omm = RT_PT_PRIMARY_C_BOUNCE_OMM},
+      {.stem = "rt_pt_primary_c_bounce_torch", .code = RT_PT_PRIMARY_C_BOUNCE_TORCH, .code_omm = RT_PT_PRIMARY_C_BOUNCE_TORCH_OMM},
+      {.stem = "rt_pt_tiles", .code = RT_PT_TILES, .code_omm = RT_PT_TILES_OMM},
+      {.stem = "rt_pt_primary_b", .code = RT_PT_PRIMARY_B, .code_omm = RT_PT_PRIMARY_B_OMM},
+      {.stem = "rt_pt_primary_b_torch", .code = RT_PT_PRIMARY_B_TORCH, .code_omm = RT_PT_PRIMARY_B_TORCH_OMM},
+      {.stem = "rt_pt_primary_b_bounce", .code = RT_PT_PRIMARY_B_BOUNCE, .code_omm = RT_PT_PRIMARY_B_BOUNCE_OMM},
+      {.stem = "rt_pt_primary_b_bounce_torch", .code = RT_PT_PRIMARY_B_BOUNCE_TORCH, .code_omm = RT_PT_PRIMARY_B_BOUNCE_TORCH_OMM},
+      {.stem = "rt_pt_tiles", .code = RT_PT_TILES, .code_omm = RT_PT_TILES_OMM},
+  }};
+  // Each arm's run of UNIFIED_KERNELS (first, count), indexed by its UNIFIED_ARM_* bits.
+  static constexpr std::array<std::pair<size_t, size_t>, 4> UNIFIED_ARM_RUNS = {{{0, 4}, {8, 5}, {4, 4}, {13, 5}}};
+#elif defined(UNIFIED_PT_CONTROL)
   static constexpr std::array<UnifiedKernel, 1> UNIFIED_KERNELS = {{{.stem = "rt_unified_control", .code = RT_UNIFIED_CONTROL}}};
-  // The test route's Light Bounce request ORs this into rt_di_ok (dlaa_bridge.h: a CONTROL helper's test bit).
-  static constexpr uint32_t UNIFIED_CONTROL_BOUNCE = 1u << 31;
 #else
   static constexpr std::array<UnifiedKernel, 0> UNIFIED_KERNELS = {};
+#endif
+#if defined(UNIFIED_PT_CONTROL)
+  // The test route's Light Bounce request ORs this into rt_di_ok (dlaa_bridge.h: a CONTROL helper's test bit).
+  static constexpr uint32_t UNIFIED_CONTROL_BOUNCE = 1u << 31;
 #endif
   // The trace request's bits that make its route (A9.2): the mode, its denoiser route, the features sent back to the hybrid
   // (a hybrid bit's change is that feature's mode event, a denoiser bit's a route event: A10.1).
@@ -3846,16 +3920,33 @@ class RtScene12 {
                                         unified_pipelines_.size());
           } else {
             slow_report_ += std::format("{}[TW ray tracing] The unified mode's pipeline {} could not be made: the hybrid runs.",
-                                        (slow_report_.empty() ? "" : "\n"), UNIFIED_KERNELS[failed - unified_pipelines_.begin()].stem);
+                                        (slow_report_.empty() ? "" : "\n"), unified_kernels_[failed - unified_pipelines_.begin()].stem);
             unified_pipelines_.clear();
           }
         }
         if (unified_asked && !unified_started_) {
           unified_started_ = true;
-          unified_making_ = std::async(std::launch::async, [this]() -> std::vector<ComPtr<ID3D12PipelineState>> {
-            std::vector<ComPtr<ID3D12PipelineState>> made(UNIFIED_KERNELS.size());
-            for (size_t index = 0; index < UNIFIED_KERNELS.size(); ++index) {
-              if (!MakePso(UNIFIED_KERNELS[index].code.data(), UNIFIED_KERNELS[index].code.size(), &made[index])) break;
+#if defined(RENODX_UNIFIED_PT_ARMS)
+          // RENODX_TW_UNIFIED_ARM (lab): the arm whose pipelines the worker makes (F unset or unknown).
+          if (std::array<wchar_t, 4> arm = {}; GetEnvironmentVariableW(L"RENODX_TW_UNIFIED_ARM", arm.data(), static_cast<DWORD>(arm.size())) != 0) {
+            switch (arm[0]) {
+              case L'A': unified_arm_ = UNIFIED_ARM_APART; break;
+              case L'C': unified_arm_ = UNIFIED_ARM_SPLIT; break;
+              case L'B': unified_arm_ = UNIFIED_ARM_SPLIT | UNIFIED_ARM_APART; break;
+              default:   unified_arm_ = 0; break;
+            }
+          }
+          const auto [arm_first, arm_count] = UNIFIED_ARM_RUNS[unified_arm_];
+          unified_kernels_ = std::span<const UnifiedKernel>(UNIFIED_KERNELS).subspan(arm_first, arm_count);
+          slow_report_ += std::format("{}[TW ray tracing] Test: the unified mode's arm {} ({} pipelines).", (slow_report_.empty() ? "" : "\n"),
+                                      "FCAB"[unified_arm_], arm_count);
+#endif
+          unified_making_ = std::async(std::launch::async, [this, kernels = unified_kernels_]() -> std::vector<ComPtr<ID3D12PipelineState>> {
+            std::vector<ComPtr<ID3D12PipelineState>> made(kernels.size());
+            const bool traced_twins = dxr12_ && QUERY_TWINS;
+            for (size_t index = 0; index < kernels.size(); ++index) {
+              const std::span<const uint8_t> code = ((traced_twins && !kernels[index].code_omm.empty()) ? kernels[index].code_omm : kernels[index].code);
+              if (!MakePso(code.data(), code.size(), &made[index])) break;
             }
             return made;
           });
@@ -9404,6 +9495,18 @@ class RtScene12 {
 #else
     constexpr bool di = false;
 #endif
+    // The unified mode's primary kernel this frame (U2; unified_pt.md route table): the mode asked with its pipelines ready
+    // (unified_route_ != 0), its primary and DI routes not sent back to the hybrid (they route together, Q3), DI running
+    // (the primary's lights are rt_lights_di's) and RT AO off (the mode traces no AO). Else every pass is the hybrid's.
+    // Fused: the arm's DI initial inside the primary (U2's arms; the verdict keeps one).
+#if defined(RENODX_UNIFIED_PT_ARMS)
+    const bool unified_primary = unified_route_ != 0
+                                 && (unified_route_ & (dlaa_bridge::RT_DI_UNIFIED_HYBRID_PRIMARY | dlaa_bridge::RT_DI_UNIFIED_HYBRID_DI)) == 0 && di
+                                 && (shared.rt_flags & dlaa_bridge::RT_AMBIENT_OCCLUSION) == 0;
+#else
+    constexpr bool unified_primary = false;
+#endif
+    const bool unified_fused = unified_primary && (unified_arm_ & UNIFIED_ARM_APART) == 0;
     // Ours (design 2.9a): Torch and Fire Light in the Light Bounce leaves its lights dark for this frame's bounce only
     // without DI (under DI the settings' RT_LIGHTS_IN_BOUNCE bit is unread: rt_lights_di has no TORCHES_IN_BOUNCE code).
     const bool lights_dark = lights_in_bounce && !light_ratio && !di;
@@ -9433,8 +9536,16 @@ class RtScene12 {
       // The DI passes' history: the last trace ran them with these lights' kept bits (their mode and places), at this
       // render size (its reservoirs and surfaces are at its pixels).
 #if defined(RENODX_RTXDI_DI)
+      // A10.1's DI row (U2): none on a cut (RT_DI_RESET; the hybrid too) nor on the mode's entry, the primary's first frame
+      // (any start: the mode's event, or RT AO or DI turned off / on). CONTROL_PT_NO_RESET (tests): the entry keeps it.
+#if defined(CONTROL_PT_NO_RESET)
+      constexpr bool unified_entry = false;
+#else
+      const bool unified_entry = unified_primary && (unified_primary_frame_ == UINT32_MAX || unified_primary_frame_ + 1 != frame);
+#endif
       di_history = di && (constants.flags & PATH_LIGHT_HISTORY) != 0 && di_frame_ != UINT32_MAX && di_frame_ + 1 == frame
-                   && di_trace_size_ == std::array{shared.rt_width, shared.rt_height};
+                   && di_trace_size_ == std::array{shared.rt_width, shared.rt_height} && (unified_events_ & UNIFIED_EVENT_CUT) == 0
+                   && !unified_entry;
 #endif
     }
     // The last trace's positions for the trace's and the local lights' dispatches.
@@ -9444,49 +9555,10 @@ class RtScene12 {
       history_read.Transition.Subresource = trace_positions_slice_;
     }
     if (ambient_kept) list->ResourceBarrier(1, &history_read);
-    Mark(list, L"trace");
-    list->SetPipelineState(trace_pipeline_.Get());
-    if (profiling_) {
-      // The profile's split: the sun's part, then the ambient's (rt_trace's PART_*), timed apart.
-      list->SetComputeRoot32BitConstant(ROOT_SETTINGS, settings[1] | TRACE_PART_SUN, 1);
-      list->Dispatch((shared.rt_width + 7) / 8, (shared.rt_height + 7) / 8, 1);
-      ProfileStamp(list, slot_index, 0);
-      list->SetComputeRoot32BitConstant(ROOT_SETTINGS, settings[1] | TRACE_PART_AMBIENT, 1);
-      list->Dispatch((shared.rt_width + 7) / 8, (shared.rt_height + 7) / 8, 1);
-      ProfileStamp(list, slot_index, 1);
-      list->SetComputeRoot32BitConstant(ROOT_SETTINGS, settings[1], 1);
-    } else {
-      list->Dispatch((shared.rt_width + 7) / 8, (shared.rt_height + 7) / 8, 1);
-    }
-    // The local lights' shadows (rt_lights: their own registers; before this trace's positions become the history), its
-    // twin with T1 while torch_written.
-    if (local_lights) {
-      Mark(list, L"local lights");
+    // Torch light DI's states and pass constants (b2: rt_di_surface.hlsli DiPass): before its first pass, rt_di_initial's
+    // or the mode's fused primary.
+    [[maybe_unused]] const auto di_preamble = [&]() {
 #if defined(RENODX_RTXDI_DI)
-      const ComPtr<ID3D12PipelineState>& lights_state =
-          (di ? lights_di_pipelines_[(light_ratio ? 2 : 0) + (torch_written ? 1 : 0)]
-              : (lights_in_bounce ? (torch_written ? lights_torch_pipelines_[1] : lights_bounce_pipeline_)
-                                  : (torch_written ? lights_torch_pipelines_[0] : lights_pipeline_)));
-#else
-      const ComPtr<ID3D12PipelineState>& lights_state = (torch_written ? lights_torch_pipelines_[lights_in_bounce ? 1 : 0]
-                                                                       : (lights_in_bounce ? lights_bounce_pipeline_ : lights_pipeline_));
-#endif
-      list->SetPipelineState(lights_state.Get());
-      // Torch Shadow Sampling Gradient (bridge RT_SCENE_LIGHT_GRADIENT_NOISE, the addon's only under Ray Reconstruction).
-      const bool gradient_noise = (shared.rt_scene_flags & dlaa_bridge::RT_SCENE_LIGHT_GRADIENT_NOISE) != 0;
-      if (gradient_noise) {
-        list->SetComputeRoot32BitConstant(ROOT_SETTINGS, settings[1] | LIGHTS_GRADIENT_NOISE, 1);
-      }
-      list->Dispatch((shared.rt_width + 7) / 8, (shared.rt_height + 7) / 8, 1);
-      if (gradient_noise) {
-        list->SetComputeRoot32BitConstant(ROOT_SETTINGS, settings[1], 1);
-      }
-      if (lights_dark) {
-        lights_dark_frame_ = frame;
-      }
-    }
-#if defined(RENODX_RTXDI_DI)
-    if (di) {
       // RENODX_TW_DI_TEST (tests): rt_di_surface.hlsli's test switches (the bias correction, no temporal or spatial pass).
       static const uint32_t di_test = [] {
         std::array<wchar_t, 16> value = {};
@@ -9509,7 +9581,90 @@ class RtScene12 {
       const std::array<uint32_t, 5> di_constants = {di_layout.reservoirBlockRowPitch, di_layout.reservoirArrayPitch, (di_history ? 1u : 0u) | di_test | di_formats,
                                                     rtxdi::JenkinsHash(frame), DI_OFFSET_COUNT - 1};
       list->SetComputeRoot32BitConstants(ROOT_BOUNCE, static_cast<UINT>(di_constants.size()), di_constants.data(), 0);
-      for (ID3D12PipelineState* pass : {di_initial_pipeline_.Get(), di_temporal_pipeline_.Get(), di_spatial_pipeline_.Get(), di_shade_pipeline_.Get()}) {
+#endif
+    };
+    // Torch Shadow Sampling Gradient (bridge RT_SCENE_LIGHT_GRADIENT_NOISE, the addon's only under Ray Reconstruction): the
+    // lights' dispatch (rt_lights, or the mode's primary) with LIGHTS_GRADIENT_NOISE.
+    const bool gradient_noise = (shared.rt_scene_flags & dlaa_bridge::RT_SCENE_LIGHT_GRADIENT_NOISE) != 0;
+    if (unified_primary) {
+      // The unified mode's primary (U2, rt_pt_primary): the sun's part, the lights' tiles, bits and DI marks, in fused arms
+      // each DI pixel's initial reservoir; a split arm's tiles pass first (its words and members read after a UAV barrier).
+      // The profile's sun slot times it all, the ambient slot 0 (no AO in the mode).
+      if (unified_fused) {
+        di_preamble();
+      }
+      Mark(list, L"unified primary");
+      if ((unified_arm_ & UNIFIED_ARM_SPLIT) != 0) {
+        list->SetPipelineState(unified_pipelines_[UNIFIED_TILES_KERNEL].Get());
+        list->Dispatch((shared.rt_width + 7) / 8, (shared.rt_height + 7) / 8, 1);
+        list->ResourceBarrier(1, &uav_barrier);
+      }
+      list->SetPipelineState(unified_pipelines_[(light_ratio ? 2 : 0) + (torch_written ? 1 : 0)].Get());
+      if (gradient_noise) {
+        list->SetComputeRoot32BitConstant(ROOT_SETTINGS, settings[1] | LIGHTS_GRADIENT_NOISE, 1);
+      }
+      list->Dispatch((shared.rt_width + 7) / 8, (shared.rt_height + 7) / 8, 1);
+      if (gradient_noise) {
+        list->SetComputeRoot32BitConstant(ROOT_SETTINGS, settings[1], 1);
+      }
+      if (profiling_) {
+        ProfileStamp(list, slot_index, 0);
+        ProfileStamp(list, slot_index, 1);
+      }
+      // The DI passes' next reads the fused initial reservoirs (rt_di_initial's pass had its own barrier after it).
+      if (unified_fused) {
+        list->ResourceBarrier(1, &uav_barrier);
+      }
+      unified_primary_frame_ = frame;
+    } else {
+      Mark(list, L"trace");
+      list->SetPipelineState(trace_pipeline_.Get());
+      if (profiling_) {
+        // The profile's split: the sun's part, then the ambient's (rt_trace's PART_*), timed apart.
+        list->SetComputeRoot32BitConstant(ROOT_SETTINGS, settings[1] | TRACE_PART_SUN, 1);
+        list->Dispatch((shared.rt_width + 7) / 8, (shared.rt_height + 7) / 8, 1);
+        ProfileStamp(list, slot_index, 0);
+        list->SetComputeRoot32BitConstant(ROOT_SETTINGS, settings[1] | TRACE_PART_AMBIENT, 1);
+        list->Dispatch((shared.rt_width + 7) / 8, (shared.rt_height + 7) / 8, 1);
+        ProfileStamp(list, slot_index, 1);
+        list->SetComputeRoot32BitConstant(ROOT_SETTINGS, settings[1], 1);
+      } else {
+        list->Dispatch((shared.rt_width + 7) / 8, (shared.rt_height + 7) / 8, 1);
+      }
+    }
+    // The local lights' shadows (rt_lights: their own registers; before this trace's positions become the history), its
+    // twin with T1 while torch_written.
+    if (local_lights && !unified_primary) {
+      Mark(list, L"local lights");
+#if defined(RENODX_RTXDI_DI)
+      const ComPtr<ID3D12PipelineState>& lights_state =
+          (di ? lights_di_pipelines_[(light_ratio ? 2 : 0) + (torch_written ? 1 : 0)]
+              : (lights_in_bounce ? (torch_written ? lights_torch_pipelines_[1] : lights_bounce_pipeline_)
+                                  : (torch_written ? lights_torch_pipelines_[0] : lights_pipeline_)));
+#else
+      const ComPtr<ID3D12PipelineState>& lights_state = (torch_written ? lights_torch_pipelines_[lights_in_bounce ? 1 : 0]
+                                                                       : (lights_in_bounce ? lights_bounce_pipeline_ : lights_pipeline_));
+#endif
+      list->SetPipelineState(lights_state.Get());
+      if (gradient_noise) {
+        list->SetComputeRoot32BitConstant(ROOT_SETTINGS, settings[1] | LIGHTS_GRADIENT_NOISE, 1);
+      }
+      list->Dispatch((shared.rt_width + 7) / 8, (shared.rt_height + 7) / 8, 1);
+      if (gradient_noise) {
+        list->SetComputeRoot32BitConstant(ROOT_SETTINGS, settings[1], 1);
+      }
+      if (lights_dark) {
+        lights_dark_frame_ = frame;
+      }
+    }
+#if defined(RENODX_RTXDI_DI)
+    if (di) {
+      if (!unified_fused) {
+        di_preamble();
+      }
+      const std::array<ID3D12PipelineState*, 4> di_passes = {di_initial_pipeline_.Get(), di_temporal_pipeline_.Get(), di_spatial_pipeline_.Get(),
+                                                             di_shade_pipeline_.Get()};
+      for (ID3D12PipelineState* pass : std::span(di_passes).subspan(unified_fused ? 1 : 0)) {
         list->SetPipelineState(pass);
         list->Dispatch((shared.rt_width + 7) / 8, (shared.rt_height + 7) / 8, 1);
         list->ResourceBarrier(1, &uav_barrier);
@@ -9537,7 +9692,11 @@ class RtScene12 {
     if (di) {
       di_ok_.fetch_or(dlaa_bridge::RT_DI_OK_LIGHTS);
     }
+#if defined(CONTROL_PT_OK)
     if (unified_route_ != 0) {
+#else
+    if (unified_primary) {
+#endif
       di_ok_.fetch_or(dlaa_bridge::RT_DI_OK_UNIFIED);
     }
     if (ambient_kept) {
@@ -12015,6 +12174,11 @@ class RtScene12 {
   std::vector<ComPtr<ID3D12PipelineState>> unified_pipelines_;
   bool unified_started_ = false;
   uint32_t unified_route_ = 0;   // this frame's (its trace request's), 0: the hybrid
+  // The kernels the worker makes (UNIFIED_KERNELS; under U2's arms the picked arm's run) and that arm (UNIFIED_ARM_*).
+  std::span<const UnifiedKernel> unified_kernels_ = UNIFIED_KERNELS;
+  uint32_t unified_arm_ = 0;
+  // The last frame the mode's primary kernel ran (UINT32_MAX: none): its first frame drops the DI history (A10.1).
+  uint32_t unified_primary_frame_ = UINT32_MAX;
   uint32_t unified_events_ = 0;  // this frame's reset events (UNIFIED_EVENT_*)
   // What the frame's events compare with: the last trace request's (frame UINT32_MAX: none yet, a new scene).
   struct UnifiedLast {
