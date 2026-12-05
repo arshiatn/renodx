@@ -4367,7 +4367,7 @@ class RtScene12 {
   // are not on this base.
   static constexpr uint32_t UNIFIED_EVENT_CUT = 1;        // RT_DI_RESET: a camera cut, a load's end, a replay jump
   static constexpr uint32_t UNIFIED_EVENT_SIZE = 2;       // the render size (or scale) changed
-  static constexpr uint32_t UNIFIED_EVENT_MODE = 4;       // the mode, or one feature of it, on or off (running, not asked alone)
+  static constexpr uint32_t UNIFIED_EVENT_MODE = 4;       // the mode asked, or running, or a feature's hybrid bit changed
   static constexpr uint32_t UNIFIED_EVENT_ROUTE = 8;      // the denoiser route or its feed changed, the mode running on both frames
   static constexpr uint32_t UNIFIED_EVENT_STREAM = 16;    // a stream's count, range or reuse row (any request's)
   static constexpr uint32_t UNIFIED_EVENT_SCENE = 32;     // micromaps, Fast Leaf Shadows, kept casters, smoke rows
