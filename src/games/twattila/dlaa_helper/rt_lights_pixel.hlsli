@@ -3,11 +3,22 @@
  * SPDX-License-Identifier: MIT
  */
 
-// The local lights' part of a pixel (rt_lights.cs_6_5.hlsl main's body as it stood): text its includers put as their
-// main's body (`id`, `group`, `index` in scope), each thread of the group through it (the tile build's barriers), with
-// rt_lights.hlsli's declarations. Includers: rt_lights (the hybrid) and rt_pt_primary (the unified path tracing mode).
-// Not a function: DXC 1.9.2609 optimises a function before inlining it, other bytes than main's own text (W0,
-// rt_sun_pixel.hlsli).
+// The local lights' part of a pixel (rt_lights.cs_6_5.hlsl main's body as it stood). Included INSIDE a kernel's main
+// body, as its last statements (never at file scope: the includer defines RT_LIGHTS_PIXEL_BODY around the #include);
+// every thread of the group reaches it (the tile build's group barriers). Interface:
+//   reads   `id` (uint3, SV_DispatchThreadID), `group` (uint3, SV_GroupID), `index` (uint, SV_GroupIndex),
+//           rt_scene / rt_camera / rt_light_tiles / rt_lights.hlsli's declarations;
+//   writes  light_mask and light_history (the tile words, the pixel's word), di_members (LIGHTS_DI), torch_irradiance
+//           (TORCH_IRRADIANCE); the group's tile_* groupshared;
+//   declares in the includer's scope its locals (inside, position, surface, count, tiled, normal, planar,
+//           light_origin, reached, parity_written, size, reached_slots, ...): nothing of the includer's may share them;
+//   returns from main early (out of the frame, sky, a DI pixel, the bounce's ratio word).
+// Includers: rt_lights (the hybrid) and rt_pt_primary (the unified path tracing mode).
+// Deviation (U2, ours + why): text, not a function: DXC 1.9.2609 reorders an inlined function's blocks and dx.op
+// declarations, other bytes than main's own text (W0; rt_sun_pixel.hlsli).
+#if !defined(RT_LIGHTS_PIXEL_BODY)
+#error rt_lights_pixel.hlsli is a kernel main's body: define RT_LIGHTS_PIXEL_BODY around its #include there
+#endif
 // ours: each pixel's local-light bits; the tile build in rt_light_tiles.hlsli (commit:2841222cf), and with LIGHTS_DI the
 // tiles' members and the DI pixels (PT DI step 4c).
 

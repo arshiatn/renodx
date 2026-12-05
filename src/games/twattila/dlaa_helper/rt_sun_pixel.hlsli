@@ -3,13 +3,23 @@
  * SPDX-License-Identifier: MIT
  */
 
-// The sun's part of a surface pixel (rt_trace.cs_6_5.hlsl main's block as it stood): text its includers put in their
-// main's body after their sky branch and SceneRayFlags(), with `id`, `position`, `near_grass`, `filtered` and `on_disk`
-// in scope; it writes the pixel's tint and visibility (or sun_rays) and declares `normal` (the depth's, or the
-// triangle's where edge-on) and `origin` (the rays' start past it) there, which rt_trace's ambient rays take. Includers:
-// rt_trace (the hybrid) and rt_pt_primary (the unified path tracing mode). Not a function: DXC 1.9.2609 optimises a
-// function before inlining it, which put the hybrid's loops in another block order (its rt_trace.h bytes changed); text
-// in main's body keeps them (W0). The declarations it uses are rt_sun.hlsli's.
+// The sun's part of a surface pixel (rt_trace.cs_6_5.hlsl main's block as it stood). Included INSIDE a kernel's main
+// body (never at file scope: the includer defines RT_SUN_PIXEL_BODY around the #include), after its sky branch and
+// SceneRayFlags(). Interface:
+//   reads   `id` (uint3, SV_DispatchThreadID), `position` (float4, the pixel's; w > 0), `near_grass`, `filtered`,
+//           `on_disk` (bool), rt_sun.hlsli's declarations;
+//   writes  tint, and visibility or sun_rays, at id.xy; sun_tint;
+//   declares in the includer's scope `normal` (float3: the depth's, or the triangle's where edge-on) and `origin`
+//           (float3: the rays' start past the surface), which rt_trace's ambient rays take; and its own locals
+//           (toward_sun, offset, edge_on, sheets, exact, sheet, planar, turned_to_sun, blade, facing, sun_visibility,
+//           blocker_distance, tint_out): a second body in the same scope needs braces around one of them.
+// Includers: rt_trace (the hybrid) and rt_pt_primary (the unified path tracing mode).
+// Deviation (U2, ours + why): text, not the design's function with two callers: DXC 1.9.2609 optimises a function
+// before inlining it and reorders blocks and dx.op declarations, so every function form changed rt_trace.h (W0); the
+// text form keeps it byte-equal.
+#if !defined(RT_SUN_PIXEL_BODY)
+#error rt_sun_pixel.hlsli is a kernel main's body: define RT_SUN_PIXEL_BODY around its #include there
+#endif
 
   const float4 toward_sun = sun[uint2(0, 0)];
   float3 normal = SurfaceNormal(int2(id.xy), position);
