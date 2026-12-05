@@ -2752,7 +2752,7 @@ class RtScene12 {
       first = {};
     }
     state = {};
-    const bool loaded = opened_scene && LoadRecordingState(recording, rebake, &playback_.first_frame, report);
+    const bool loaded = opened_scene && PlayAtScale(*first_block, report) && LoadRecordingState(recording, rebake, &playback_.first_frame, report);
     first = {};
     for (const HANDLE handle : opened) CloseHandle(handle);
     if (!loaded) {
@@ -2775,7 +2775,7 @@ class RtScene12 {
         const auto texture = playback_.textures.find(name);
         if (texture == playback_.textures.end() || list == nullptr) continue;
         Staged staged;
-        if (!StageRecorded(name, texture->second.Get(), bytes, &staged, report)) return false;
+        if (!StageRequestInput(name, texture->second.Get(), bytes, &staged, report)) return false;
         ComPtr<ID3D12Resource> kept = Buffer(staged.buffer->GetDesc().Width, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_COMMON);
         if (!kept) {
           *report = std::format("{}: its {} has no room in video memory", path.filename().string(), name);
@@ -10865,6 +10865,16 @@ class RtScene12 {
     uint32_t first_frame = 0;
     uint32_t last_frame = 0;
     uint32_t held_frames = 0;  // RENODX_TW_PLAY_HOLD's: the playing request's frames past the held frame (0: not held)
+    // RENODX_TW_PLAY_RENDER_SCALE's (PlayAtScale): the render size (0 x 0: as recorded), RT_AMBIENT_QUARTER cleared in the
+    // traces' blocks, its log line (empty: the variable unset), the load report's length before that line, the inputs
+    // remapped (StageRequestInput), the requests they came in and the requests staged at the last one.
+    std::array<uint32_t, 2> render_size = {};
+    bool clear_ambient_quarter = false;
+    std::string scale_line;
+    size_t report_bytes = 0;
+    uint32_t remapped_inputs = 0;
+    uint32_t remapped_requests = 0;
+    size_t remapped_through = 0;
   };
   // A request's block (~1 MB: off the stack) as recorded, the player's handles in it, its frame `frame_offset` later.
   [[nodiscard]] std::unique_ptr<dlaa_bridge::Shared> PlaybackBlock(const PlaybackRequest& request, uint32_t frame_offset) const {
@@ -10878,7 +10888,96 @@ class RtScene12 {
     block->rt_di_light[0] = 0;
     block->rt_di_light[1] = 0;
     block->rt_frame += frame_offset;
+    // At a render scale (PlayAtScale) the sizes the addon publishes there: every kind's active size, the Light Bounce's at
+    // scale 1 (light_bounce.hpp: PowerOfTwo(resolution - EffectSteps(), 3), clamped at 2^0), and the trace's
+    // RT_AMBIENT_QUARTER off from one effect step down (rt_scene.hpp's ambient_quarter). The rest as recorded: no RT pass
+    // reads width / height / jitter / output_*, and Rays a Pixel stays the recorded count.
+    if (playback_.render_size[0] != 0) {
+      block->rt_width = playback_.render_size[0];
+      block->rt_height = playback_.render_size[1];
+      if (request.header.request == 2) {
+        block->rt_bounce_width = playback_.render_size[0];
+        block->rt_bounce_height = playback_.render_size[1];
+        block->rt_bounce_scale = 1;
+      }
+      if (request.header.request == 1 && playback_.clear_ambient_quarter) {
+        block->rt_flags &= ~dlaa_bridge::RT_AMBIENT_QUARTER;
+      }
+    }
     return block;
+  }
+
+  // RENODX_TW_PLAY_RENDER_SCALE=<s> (tests: the lab's `render_scale`, a U0c row's {render_scale}): the recording played as
+  // at that DLSS render scale, read once a load (LoadPlayback, before any staging; `first_block` as recorded). The shared
+  // textures stay at the recorded size with the picture top-left, as in game (DLSS PG InRenderSubrectDimensions); each
+  // request's per-pixel inputs are point-sampled into that render size (StageRequestInput) and its block says it
+  // (PlaybackBlock). Unset or from 0.9989469 (anti_aliasing.hpp: DLAA): as recorded, nothing checked. False: `report` says
+  // why (the value not a number from 0.01 to 1, the addon's bounds; the recording already scaled; a Light Bounce light at
+  // more than one render pixel a texel). A member here, not inline in LoadPlayback: no release line-constant site may move
+  // (lab_render_scale.md section 3).
+  bool PlayAtScale(const dlaa_bridge::Shared& first_block, std::string* report) {
+    std::array<char, 16> text = {};
+    SetLastError(ERROR_SUCCESS);
+    const DWORD length = GetEnvironmentVariableA("RENODX_TW_PLAY_RENDER_SCALE", text.data(), static_cast<DWORD>(text.size()));
+    if (length == 0 && GetLastError() == ERROR_ENVVAR_NOT_FOUND) return true;
+    // The whole value, as ReadWholeNumber reads one: std::from_chars over every character (no sign, space or other text).
+    const std::string_view value(text.data(), (length < text.size()) ? length : 0);
+    float scale = 0.f;
+    bool read = length != 0 && length < text.size();
+    if (read) {
+      const auto [stop, error] = std::from_chars(value.data(), value.data() + value.size(), scale);
+      read = error == std::errc() && stop == value.data() + value.size() && std::isfinite(scale) && scale >= 0.01f && scale <= 1.f;
+    }
+    if (!read) {
+      *report = std::format("RENODX_TW_PLAY_RENDER_SCALE is not a number from 0.01 to 1 of at most {} characters: {}", text.size() - 1,
+                            (length < text.size()) ? std::format("'{}'", value) : std::format("{} characters", length - 1));
+      return false;
+    }
+    if (scale >= 0.9989469f) {
+      playback_.scale_line = std::format("Render scale {}: as recorded (DLAA from 0.9989469)", value);
+      return true;
+    }
+    const auto positions = playback_.textures.find("positions");
+    if (positions == playback_.textures.end()) {
+      *report = std::format("render scale {}: the recording has no positions (the render size's source)", value);
+      return false;
+    }
+    const auto width = static_cast<uint32_t>(positions->second->GetDesc().Width);
+    const uint32_t height = positions->second->GetDesc().Height;
+    if (first_block.rt_width != width || first_block.rt_height != height) {
+      *report = std::format("render scale {}: the recording is already scaled (its first block's {} x {} of {} x {} textures), never scaled again", value,
+                            first_block.rt_width, first_block.rt_height, width, height);
+      return false;
+    }
+    if (first_block.rt_bounce_scale > 1 && playback_.textures.contains("light")) {
+      *report = std::format("render scale {}: the recorded Light Bounce light has a texel for {} x {} render pixels (only 1 is scaled)", value,
+                            first_block.rt_bounce_scale, first_block.rt_bounce_scale);
+      return false;
+    }
+    // frame_history.hpp's AspectSize, copied (that header pulls ReShade into the helper): a whole number of the display's
+    // aspect units, each length rounded on displays without fine units (gcd below 40).
+    const uint32_t units = std::gcd(width, height);
+    if (units < 40) {
+      playback_.render_size = {std::max(1u, static_cast<uint32_t>(std::lround(static_cast<float>(width) * scale))),
+                               std::max(1u, static_cast<uint32_t>(std::lround(static_cast<float>(height) * scale)))};
+    } else {
+      const uint32_t count = std::clamp(static_cast<uint32_t>(std::lround(static_cast<float>(units) * scale)), 1u, units);
+      playback_.render_size = {width / units * count, height / units * count};
+    }
+    // The addon's quarter rule: ambient_quarter needs EffectSteps() < 1 at one ray (Effects at Output Resolution, default on).
+    playback_.clear_ambient_quarter = std::round(std::log2(1.f / scale)) >= 1.f;
+    // RENODX_TW_PLAY_TRACE_FLAGS (PlayRecording's edit runs after PlaybackBlock) must not set the bit this scale clears.
+    std::array<wchar_t, 64> trace_flags = {};
+    const DWORD trace_flags_length = GetEnvironmentVariableW(L"RENODX_TW_PLAY_TRACE_FLAGS", trace_flags.data(), static_cast<DWORD>(trace_flags.size()));
+    if (playback_.clear_ambient_quarter && trace_flags_length != 0
+        && (std::wcstoul(trace_flags.data(), nullptr, 0) & dlaa_bridge::RT_AMBIENT_QUARTER) != 0) {
+      *report = std::format("render scale {}: RENODX_TW_PLAY_TRACE_FLAGS sets RT_AMBIENT_QUARTER, which the addon clears below 0.7071", value);
+      return false;
+    }
+    playback_.scale_line = std::format("Render scale {}: {} x {} of {} x {}, Light Bounce {} x {} at scale 1, RT_AMBIENT_QUARTER {}", value, playback_.render_size[0],
+                                       playback_.render_size[1], width, height, playback_.render_size[0], playback_.render_size[1],
+                                       playback_.clear_ambient_quarter ? "cleared" : "as recorded");
+    return true;
   }
 
   // A read-back's bytes as a recording's chunk holds them (a buffer's BufferHeader and part, a texture's TextureHeader and
@@ -10975,6 +11074,72 @@ class RtScene12 {
     CopyStaged(list, staged, target, state);
     uploads->push_back(std::move(staged.buffer));
     return true;
+  }
+
+  // A request's recorded input staged for `target` (LoadPlayback; StageRecorded's parameters) at the playback's render
+  // scale (PlayAtScale): a per-pixel input at the shared positions' size point-sampled into the top-left render size, zero
+  // past it (positions.w 0: the sky, no ray). One map for all of them, so a render pixel's position, normal, albedo,
+  // roughness and colour are one recorded texel (a coherent G-buffer; never min / max or a filter): the harness's
+  // HARNESS_RR_INPUT rule with jitter 0 (tw_rt_harness.cpp, "point, not bilinear"). Refused: such an input at another size
+  // or not whole (rows left out, more than one subresource), another input at that size. The load's report gets the log
+  // line. Snapshot and reset restores (UploadRecorded) stay StageRecorded's: their state is at the recorded size by design.
+  // A member here, not inline in LoadPlayback: no release line-constant site may move (lab_render_scale.md section 3).
+  bool StageRequestInput(std::string_view name, ID3D12Resource* target, std::span<const uint8_t> bytes, Staged* staged, std::string* why) {
+    if (playback_.scale_line.empty()) return StageRecorded(name, target, bytes, staged, why);
+    if (playback_.report_bytes == 0) playback_.report_bytes = why->size();
+    std::vector<uint8_t> remapped;
+    if (playback_.render_size[0] != 0) {
+      constexpr std::array<std::string_view, 7> PER_PIXEL = {"positions", "normals", "albedo", "roughness", "specular_albedo", "color", "light"};
+      const D3D12_RESOURCE_DESC positions = playback_.textures.at("positions")->GetDesc();
+      recording::TextureHeader texture = {};
+      if (bytes.size() >= sizeof(texture)) std::memcpy(&texture, bytes.data(), sizeof(texture));
+      const bool listed = std::ranges::find(PER_PIXEL, name) != PER_PIXEL.end();
+      const bool full_size = texture.width == positions.Width && texture.height == positions.Height;
+      if (listed != full_size) {
+        *why = std::format("render scale: the input {} is {} x {}, the positions {} x {}: {}", name, texture.width, texture.height, positions.Width,
+                           positions.Height, listed ? "a per-pixel input at another size" : "not a per-pixel input the player scales");
+        return false;
+      }
+      if (listed) {
+        const size_t packed = size_t{texture.rows} * texture.row_bytes;
+        if (texture.first_row != 0 || texture.rows != texture.height || texture.slices != 1 || texture.row_bytes % texture.width != 0
+            || bytes.size() < sizeof(texture) + packed) {
+          *why = std::format("render scale: the input {} holds rows {} to {} of {} ({} subresources): only whole inputs are scaled", name, texture.first_row,
+                             texture.first_row + texture.rows, texture.height, texture.slices);
+          return false;
+        }
+        const uint32_t texel_bytes = texture.row_bytes / texture.width;
+        const auto [render_width, render_height] = playback_.render_size;
+        // Render pixel p's texel: floor((p + 0.5) / share), share = render / texture size, in whole numbers (exact).
+        const auto source = [](uint32_t pixel, uint32_t render, uint32_t size) {
+          return std::min(static_cast<uint32_t>((((uint64_t{pixel} * 2) + 1) * size) / (uint64_t{render} * 2)), size - 1);
+        };
+        remapped.assign(bytes.begin(), bytes.begin() + sizeof(texture));
+        remapped.resize(sizeof(texture) + packed);
+        const uint8_t* rows = bytes.data() + sizeof(texture);
+        for (uint32_t y = 0; y < render_height; ++y) {
+          const uint8_t* from = rows + (size_t{source(y, render_height, texture.height)} * texture.row_bytes);
+          uint8_t* to = remapped.data() + sizeof(texture) + (size_t{y} * texture.row_bytes);
+          for (uint32_t x = 0; x < render_width; ++x) {
+            std::memcpy(to + (size_t{x} * texel_bytes), from + (size_t{source(x, render_width, texture.width)} * texel_bytes), texel_bytes);
+          }
+        }
+        // The requests staged so far (LoadPlayback names each before its inputs): a new one counts once.
+        const auto staged_requests = static_cast<size_t>(
+            std::ranges::find_if(playback_.requests, [](const PlaybackRequest& request) { return request.path.empty(); }) - playback_.requests.begin());
+        if (staged_requests != playback_.remapped_through) {
+          ++playback_.remapped_requests;
+          playback_.remapped_through = staged_requests;
+        }
+        ++playback_.remapped_inputs;
+      }
+    }
+    why->resize(playback_.report_bytes);
+    *why += std::format("\n[TW player] {}{}.", playback_.scale_line,
+                        (playback_.render_size[0] != 0)
+                            ? std::format(", {} inputs in {} requests remapped", playback_.remapped_inputs, playback_.remapped_requests)
+                            : std::string());
+    return StageRecorded(name, target, remapped.empty() ? bytes : std::span<const uint8_t>(remapped), staged, why);
   }
 
   // A recorded resource's bytes in a new upload buffer laid out for `target`: a buffer's part at its offset (the recorded
