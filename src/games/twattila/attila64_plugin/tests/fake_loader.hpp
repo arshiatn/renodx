@@ -49,6 +49,8 @@ static uint32_t failing_patch_calls = 0;
 static uint32_t failing_hook_calls = 0;
 // The same for FakeCodeNearGame's calls for more than no bytes.
 static uint32_t failing_code_calls = 0;
+// Every address FakePatch or FakeHook was asked for, refused or not; cleared with the log at a test's init.
+static std::vector<uintptr_t> loader_sites;
 
 static void Expect(bool ok, const char* what) {
   ++checks;
@@ -99,6 +101,7 @@ static void* FakeCodeNearGame(size_t n) noexcept {
 }
 
 static int FakePatch(uintptr_t at, const uint8_t* expect, const uint8_t* bytes, size_t len) noexcept {
+  loader_sites.push_back(at);
   const bool refused = (failing_patch_calls & 1u) != 0;
   failing_patch_calls >>= 1;
   if (refused) return 0;
@@ -110,6 +113,7 @@ static int FakePatch(uintptr_t at, const uint8_t* expect, const uint8_t* bytes, 
 // 32 bytes near the game: [0, len) the copied bytes, then jmp rel32 to at + len; at 16 the way in to fn. The site gets
 // a jmp rel32 to the way in. Lengths 12..15 would overlap the way in, so this stand-in refuses them.
 static void* FakeHook(uintptr_t at, const uint8_t* expect, int len, void* fn) noexcept {
+  loader_sites.push_back(at);
   auto* site = reinterpret_cast<uint8_t*>(at);
   const bool refused = (failing_hook_calls & 1u) != 0;
   failing_hook_calls >>= 1;

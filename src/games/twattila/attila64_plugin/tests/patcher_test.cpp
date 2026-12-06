@@ -1957,6 +1957,7 @@ int wmain(int argc, wchar_t** argv) {
       std::exit(failures);
     }
     log_lines.clear();
+    loader_sites.clear();
     return std::pair{plugin, (plugin.init != nullptr) ? plugin.init(&case_api) : -1};
   };
   const auto status_of = [](const Plugin& plugin) {
@@ -2778,6 +2779,10 @@ int wmain(int argc, wchar_t** argv) {
       std::memcpy(&pages, at(pages_site.address), sizeof(pages));
       return pages;
     };
+    // The store is ours, never the loader's: its patch or hook may refuse a data page in the game.
+    const auto loader_left_pages_alone = [&] {
+      return !loader_sites.empty() && std::ranges::find(loader_sites, pages_site.address) == loader_sites.end();
+    };
     const auto pages_case = [&](const wchar_t* folder, const wchar_t* key_text, bool dx11, uint32_t value_before = 0,
                                 bool install_key_off = false) {
       SetEnvironmentVariableA(tweaks::ROUTE_VARIABLE, (dx11 ? "1" : nullptr));
@@ -2796,7 +2801,7 @@ int wmain(int argc, wchar_t** argv) {
     {
       const auto [plugin, result] = pages_case(L"pages_16", L"16", true);
       Expect(result == 0 && plugin.block->rows_applied == ALL_ROWS && pages_stored() == 16 && Logged(SITE_STORED)
-                 && !Logged(SITE_KEPT) && Logged("renodx_attila64: animation pages 16: written")
+                 && loader_left_pages_alone() && !Logged(SITE_KEPT) && Logged("renodx_attila64: animation pages 16: written")
                  && !Logged("animation pages: game's count") && Logged(", animation pages on"),
              "pages: AnimationPages=16 is stored at init, the row is in");
       plugin.game_started(&api);
@@ -2822,7 +2827,7 @@ int wmain(int argc, wchar_t** argv) {
       char written[64];
       std::snprintf(written, sizeof(written), "renodx_attila64: animation pages %u: written", pages);
       Expect(result == 0 && plugin.block->rows_applied == ALL_ROWS && pages_stored() == pages && Logged(SITE_STORED)
-                 && !Logged(SITE_KEPT) && Logged(written),
+                 && loader_left_pages_alone() && !Logged(SITE_KEPT) && Logged(written),
              "pages: both ends of the range are stored");
     }
     for (const auto& [folder, key_text] : {std::pair<const wchar_t*, const wchar_t*>{L"pages_0", L"0"},

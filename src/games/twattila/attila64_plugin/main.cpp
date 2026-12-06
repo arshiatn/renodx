@@ -319,6 +319,7 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
   const bool animation_pages_in_range =
       (animation_pages >= ANIMATION_PAGES_MIN && animation_pages <= ANIMATION_PAGES_MAX);
   const bool animation_pages_written = (animation_pages_in_range && dx11_route);
+  const auto animation_pages_bits = static_cast<uint32_t>(animation_pages);  // the bytes the data site gets
   for (size_t index = 0; index < SITES.size(); ++index) {
     const Site& site = SITES[index];
     const auto row = static_cast<Row>(site.row);
@@ -357,8 +358,7 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
       check.refusal = ApplyMidSite(*api, site, reinterpret_cast<trampoline::MidHandler>(REPLACEMENTS[site.label]),
                                    &block.scales_active, MID_SITE_SCALES[site.label], &applied_sites[index]);
     } else if (check.refusal == REFUSAL_NONE && site.kind == SITE_DATA) {
-      const auto pages = static_cast<uint32_t>(animation_pages);
-      ApplyData(site, (animation_pages_written ? reinterpret_cast<const uint8_t*>(&pages) : nullptr),
+      ApplyData(site, (animation_pages_written ? reinterpret_cast<const uint8_t*>(&animation_pages_bits) : nullptr),
                 &applied_sites[index]);
     } else if (check.refusal == REFUSAL_NONE) {
       std::array<uint8_t, PATCH_SITE_LONGEST> written = {};
@@ -379,9 +379,8 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
       block.rows_applied |= RowBit(row);
       // A patch site that was only checked is in too (the game-start count is the sites in), with its own words; a
       // check site is only ever checked. A data site with nothing to store the same.
-      const bool code_kept =
-          (site.kind == SITE_PATCH || site.kind == SITE_CHECK) && !size_rewritten && cascade_number == nullptr;
-      if (code_kept || (site.kind == SITE_DATA && !animation_pages_written)) {
+      if (((site.kind == SITE_PATCH || site.kind == SITE_CHECK) && !size_rewritten && cascade_number == nullptr)
+          || (site.kind == SITE_DATA && !animation_pages_written)) {
         loader->log("renodx_attila64: site %s %#x: applied (game's bytes kept)", LABEL_WORDS[site.label], site.address);
       } else {
         loader->log("renodx_attila64: site %s %#x: applied", LABEL_WORDS[site.label], site.address);
