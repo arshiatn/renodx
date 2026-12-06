@@ -507,13 +507,16 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
       }
     }
   }
-  // The sprite shadows row (pkgb_addendum_s0c.md R01 / B10), after the game code row: its two guards and their switch
-  // byte in one piece of code memory, whole before a site points at it. The switch is UnitLodEntry's to store, so the
-  // row is in only with the unit LOD row. The builder's site is written only with its own key (the add-on's, off until
+  // The sprite shadows row (pkgb_addendum_s0c.md R01 / B10), after the game code row: its two guards in one piece of
+  // code memory, whole before a site points at it, each with the address of the switch they read (a byte of the
+  // plugin's own: hooks.hpp shadow_switch). The switch is UnitLodEntry's to store, so the row is in only with the unit
+  // LOD row. The builder's site is written only with its own key (the add-on's, off until
   // a game run shows no stale sprite drawn); without it the site and its held code are still watched.
   if ((block.rows_tried & RowBit(ROW_SPRITE_SHADOWS)) != 0 && (block.rows_refused & RowBit(ROW_SPRITE_SHADOWS)) == 0) {
     Refusal row_refusal = REFUSAL_NONE;
     uintptr_t guards_address = 0;
+    // Taken once: the guards' code, the hook's pointer and the log line below all hold this one value.
+    const auto switch_address = reinterpret_cast<uintptr_t>(&shadow_switch.casters_skipped);
     if ((block.rows_applied & ~block.rows_refused & RowBit(ROW_UNIT_LOD)) != 0) {
       auto* memory =
           static_cast<uint8_t*>(api->code_near_game((game_code::BLOCK_ALIGNMENT - 1) + game_code::SHADOW_GUARDS.size()));
@@ -523,20 +526,17 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
       bool in_reach = (memory != nullptr);
       for (const game_code::Guard& guard : game_code::GUARDS) {
         const Site& site = SITES[guard.label];
+        std::memcpy(code.data() + guard.offset + game_code::GUARD_SWITCH_ADDRESS_OFFSET, &switch_address,
+                    sizeof(switch_address));
         in_reach = trampoline::InJumpReach(site.address, guards_address + guard.offset)
                    && link_exit(std::span(code).subspan(guard.offset), size_t{guard.site_offset} + site.length + 1,
                                 guards_address + guard.offset, uintptr_t{site.address} + site.length)
                    && in_reach;
       }
       DWORD close_error = 0;
-      DWORD protection = 0;
       if (!in_reach) {
         row_refusal = REFUSAL_NO_MEMORY;
-      } else if (!WriteNearCode(reinterpret_cast<uint8_t*>(guards_address), code, &close_error)
-                 // The switch stays writable for the game's run (the loader's page is; a no-op there).
-                 || VirtualProtect(reinterpret_cast<void*>(guards_address + game_code::GUARD_SWITCH_OFFSET), 1,
-                                   PAGE_EXECUTE_READWRITE, &protection)
-                        == FALSE) {
+      } else if (!WriteNearCode(reinterpret_cast<uint8_t*>(guards_address), code, &close_error)) {
         row_refusal = REFUSAL_WRITE_FAILED;
       } else if (close_error != 0) {
         loader->log("renodx_attila64: sprite shadow guards: their code near the game stays writable (error %lu)",
@@ -569,11 +569,11 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
     }
     if (row_refusal == REFUSAL_NONE) {
       block.rows_applied |= RowBit(ROW_SPRITE_SHADOWS);
-      shadow_guard_switch = reinterpret_cast<uint8_t*>(guards_address + game_code::GUARD_SWITCH_OFFSET);
-      // Where our code is, as the game code row's line says it.
+      shadow_guard_switch = reinterpret_cast<uint8_t*>(switch_address);
+      // Where our code is, as the game code row's line says it, and the switch in the plugin's own data.
       loader->log("renodx_attila64: sprite shadow guards %#zx..%#zx (queue%s), switch byte at %#zx", guards_address,
                   guards_address + game_code::SHADOW_GUARDS.size(), (build_wanted ? ", builder" : ""),
-                  guards_address + game_code::GUARD_SWITCH_OFFSET);
+                  switch_address);
     }
   }
   // A row is on only when all of its sites are. A patch, check or hand-made stub's site that went in before a later
