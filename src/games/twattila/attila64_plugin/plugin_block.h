@@ -88,8 +88,8 @@ enum Row : uint32_t {
   // Soldier Part Detail Distance (scale 25): the model LOD pick of the models a soldier or character is
   // made of (also campaign characters, ship damage variants, cinematics and front-end models). Two check sites.
   ROW_SOLDIER_PARTS,
-  // Battle Hand-over (Experimental): the tick function's and the model update's entry hooks; P6 measures only, the
-  // point comes with P8. Install key HandOver, default: only with HandOverMeasure=1.
+  // Battle Hand-over (Experimental): the tick function's and the model update's entry hooks and the point inside the
+  // frame's draw (core_wanted CORE_HAND_OVER_POINT, engine_status). Install key HandOver.
   ROW_HAND_OVER,
   // The big battle fix: how many pages the game's animation cache has, a value in the game's data stored at init
   // (INI_ANIMATION_PAGES). One data site, restart-only.
@@ -133,7 +133,7 @@ inline constexpr uint32_t CORE_SPLIT = 1u << 3;   // Multithreaded Collisions (t
 // reader sees a stop that was not chosen.
 inline constexpr uint32_t CORE_EFFECTS = 1u << 4;       // Effects on All Cores
 inline constexpr uint32_t CORE_EFFECTS_AUTO = 1u << 5;  // ... only in big battles (Automatic)
-// The hand-over row's point (P8); nothing reads it in P6. Off by default.
+// The hand-over row's point, live: its site's stub and the model update's hook read it at every call. Off by default.
 inline constexpr uint32_t CORE_HAND_OVER_POINT = 1u << 6;
 // The parts on by default are a release step (this constant), not a layout change: the battle core, the render
 // core (PK2P S-C, 11-28), the battle step and the contact split (ATN 12-06, after the batch's G-E1).
@@ -178,7 +178,7 @@ inline constexpr uint32_t RENDER_ERROR_LARGE = 0xff;
 // 24-31 are free (neutral 0).
 inline constexpr uint32_t ENGINE_STEP_SHIFT = 0;   // the battle step row
 inline constexpr uint32_t ENGINE_SPLIT_SHIFT = 8;  // the contact split row
-// The hand-over row. P6 leaves the lane 0 (not built), so the add-on hides the row; P8 writes it.
+// The hand-over row.
 inline constexpr uint32_t ENGINE_HAND_OVER_SHIFT = 16;
 inline constexpr uint32_t ENGINE_LANE_MASK = 0xff;
 enum EngineState : uint8_t {
@@ -191,6 +191,8 @@ enum EngineState : uint8_t {
   // Ours (ATN 11-27), appended: the row's code is the game's but for a spot another mod is known to change, and what
   // stands there now is neither the game's nor that mod's known bytes (an update of that mod).
   ENGINE_OTHER_MOD,
+  // Ours (P8, pkge_design.md 8.3 R6): the hand-over row, while the battle is a multiplayer one: off there.
+  ENGINE_MULTIPLAYER,
 };
 
 enum TweaksStatus : uint32_t {
@@ -314,8 +316,8 @@ inline constexpr wchar_t INI_ENABLED[] = L"Enabled";
 inline constexpr wchar_t INI_RENDER_CORE[] = L"RenderCore";
 // A test key, 1 or more: the count of usable cores the contact split's helper cap uses in place of the CPU's.
 inline constexpr wchar_t INI_CONTACT_CORES[] = L"ContactCores";
-// A test key: 1 puts the hand-over row's sites in (unless HandOver=0) and prints its 1000-tick line, with no behaviour
-// change (the bench's measure-only kind, pkge_design.md 12.4).
+// A test key: 1 prints the hand-over row's 1000-tick line, and its trace lines while the row's switch is on (the
+// bench's kinds, pkge_design.md 12.4); it changes nothing else.
 inline constexpr wchar_t INI_HAND_OVER_MEASURE[] = L"HandOverMeasure";
 inline constexpr wchar_t INI_TWEAKS[] = L"Tweaks";  // check and publish the engine values at all
 // Absent: no change (Off); 0 Off, 1 Automatic, 2 On: sets CORE_EFFECTS / CORE_EFFECTS_AUTO at init (an A/B without the
@@ -330,8 +332,8 @@ inline constexpr const wchar_t* ROW_INI_KEYS[ROW_COUNT] = {L"BoneFlush", L"PassD
                                                            L"ParallelEffects", L"BattleStep", L"ContactSplit",
                                                            L"SpriteShadows", L"SoldierParts", L"HandOver",
                                                            L"AnimPages"};
-// ROW_HAND_OVER's default is HandOverMeasure (main.cpp).
 inline constexpr int ROW_INSTALL_DEFAULT = 1;
+
 // The restart-only values the add-on writes and the plugin reads at init.
 inline constexpr wchar_t INI_VALUES_SECTION[] = L"Attila64Plugin.Values";
 

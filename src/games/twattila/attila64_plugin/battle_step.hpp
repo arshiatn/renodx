@@ -246,22 +246,27 @@ static void SetLane(Block* block, EngineState lane, uint32_t shift = ENGINE_STEP
       status, (status & ~(ENGINE_LANE_MASK << shift)) | (uint32_t{lane} << shift), std::memory_order_relaxed));
 }
 
-// Whether the game's code and tables in memory are the ones read; the first that is not gets the row's one line.
-[[nodiscard]] static bool CheckGameCode(const LoaderApi& loader) noexcept {
-  for (const CodeRange& range : CODE_RANGES) {
+// Whether the game's code and tables in memory are the ones read; the first that is not gets the row's one line,
+// `line` with its address and length (this row's and the hand-over row's, hand_over.hpp; each row's line is one whole
+// string in the DLL file, which the batch tool looks for).
+[[nodiscard]] static bool CheckCodeRanges(std::span<const CodeRange> ranges, std::span<const TableWord> words,
+                                          const char* line, const LoaderApi& loader) noexcept {
+  for (const CodeRange& range : ranges) {
     if (Fnv1a<uint64_t>(reinterpret_cast<const uint8_t*>(uintptr_t{range.address}), range.length) != range.hash) {
-      loader.log("renodx_attila64: battle step: game code differs (%#x+%#x)", range.address, range.length);
+      loader.log(line, range.address, range.length);
       return false;
     }
   }
-  for (const TableWord& word : TABLE_WORDS) {
+  for (const TableWord& word : words) {
     if (*reinterpret_cast<const uint64_t*>(uintptr_t{word.address}) != word.value) {
-      loader.log("renodx_attila64: battle step: game code differs (%#x+%#x)", word.address,
-                 static_cast<uint32_t>(sizeof(uint64_t)));
+      loader.log(line, word.address, static_cast<uint32_t>(sizeof(uint64_t)));
       return false;
     }
   }
   return true;
+}
+[[nodiscard]] static bool CheckGameCode(const LoaderApi& loader) noexcept {
+  return CheckCodeRanges(CODE_RANGES, TABLE_WORDS, "renodx_attila64: battle step: game code differs (%#x+%#x)", loader);
 }
 
 // The pair resolver for `manager`: true = done here with the game's results, false = the caller runs the game's
