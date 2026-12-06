@@ -3457,7 +3457,7 @@ void RunContactTableChecks() {
   Expect(ranges_in_order && CONTACT_RANGES.size() == 184 && CONTACT_RANGE_CHECKS.size() == 2441 && entries_in_order
              && CONTACT_ENTRIES.size() == 1415 && CONTACT_ENTRY_CHAIN == 0x43d70ccc80a103b8,
          "code tables: 184 ranges in address order without overlap, each range's masks inside it, in list order, none left over; 1415 entries in order");
-  Expect((CORE_WANTED_DEFAULT & CORE_SPLIT) == 0, "the contact split's bit is not in the build's default");
+  Expect((CORE_WANTED_DEFAULT & CORE_SPLIT) != 0, "the contact split's bit is in the build's default (ATN 12-06)");
   // The row's place in the block and in the site table: appended after the battle step's, its key as the batch tool
   // writes it, its one site the contact pass's first bytes, which the code check's range of the pass leaves out.
   Expect(ROW_BATTLE_STEP == 12 && ROW_CONTACT_SPLIT == 13 && ROW_COUNT == 18

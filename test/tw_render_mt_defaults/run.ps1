@@ -156,7 +156,7 @@ Check ($text.Contains('&& twattila::attila64_plugin_link::AnimationPagesPending(
 Check ($text.Contains('constexpr float KEEP_RENDER_CORE_DEFAULT = ((ATTILA64 && twattila::attila64_plugin_link::RENDER_CORE_DEFAULT) ? 1.f : 0.f);')) 'KeepRenderCoreFree default: the plugin''s CORE_RENDER bit on the port, 0 on 32-bit'
 Check ((Read-Source 'attila64_plugin_link.hpp') -match '(?s)inline constexpr bool RENDER_CORE_DEFAULT =\s+\(attila64_plugin::CORE_WANTED_DEFAULT & attila64_plugin::CORE_RENDER\) != 0;') 'RENDER_CORE_DEFAULT from CORE_WANTED_DEFAULT & CORE_RENDER'
 Check ($text -match '(?m)^constexpr bool RENDER_CORE_ROW_MEASURED = true;') 'RENDER_CORE_ROW_MEASURED true (the port row shown since its A/B)'
-Check ((Read-Source 'attila64_plugin\plugin_block.h').Contains('inline constexpr uint32_t CORE_WANTED_DEFAULT = CORE_BATTLE | CORE_RENDER | CORE_STEP;')) 'CORE_WANTED_DEFAULT: battle core, render core, battle step'
+Check ((Read-Source 'attila64_plugin\plugin_block.h').Contains('inline constexpr uint32_t CORE_WANTED_DEFAULT = CORE_BATTLE | CORE_RENDER | CORE_STEP | CORE_SPLIT;')) 'CORE_WANTED_DEFAULT: battle core, render core, battle step, contact split'
 Check ($text.Contains('{.match = "KeepRenderCoreFree", .plugin_row = PluginRow::CPU_PLACEMENT},')) 'KeepRenderCoreFree in GAME_CODE_ROWS with PluginRow::CPU_PLACEMENT'
 $rc = Block 'const auto render_core = std::ranges::find(settings, "KeepRenderCoreFree", &renodx::utils::settings::Setting::key);' "`n        });"
 Check ($rc.Contains('render_core_row->label = "Keep Render Core Free";') -and $rc.Contains('render_core_row->section = CPU_SECTION;') `
@@ -174,9 +174,9 @@ Check ($text -match '(?m)^constexpr float EFFECTS_ON_ALL_CORES_DEFAULT = 1\.f;' 
 $eac = Block '.key = "EffectsOnAllCores",' "`n    });"
 Check ($eac.Contains('.binding = &effects_on_all_cores_row,') -and $eac.Contains('.default_value = EFFECTS_ON_ALL_CORES_DEFAULT,') `
        -and $eac.Contains('.label = "Effects on All Cores (Experimental)",')) 'EffectsOnAllCores default EFFECTS_ON_ALL_CORES_DEFAULT, label (Experimental)'
-# Multithreaded Collisions (PK8 Stage B 14): default Off, hidden until measured, and no CORE_SPLIT write while hidden.
-Check ($text -match '(?m)^constexpr bool CONTACT_SPLIT_ROW_MEASURED = false;' -and $text -match '(?m)^float multithreaded_collisions_row = 0\.f;') 'MultithreadedCollisions hidden, starts at 0'
-Check ($text -match '(?s)\.key = "MultithreadedCollisions",.{0,200}?\.default_value = 0\.f,') 'MultithreadedCollisions default 0'
+# Multithreaded Collisions (PK8 Stage B 14): shown since the 12-06 batch (G-E1), its default the plugin's (On, ATN 12-06); no CORE_SPLIT write while hidden.
+Check ($text -match '(?m)^constexpr bool CONTACT_SPLIT_ROW_MEASURED = true;' -and $text.Contains('constexpr float MULTITHREADED_COLLISIONS_DEFAULT = (twattila::attila64_plugin_link::CONTACT_SPLIT_DEFAULT ? 1.f : 0.f);') -and $text -match '(?m)^float multithreaded_collisions_row = MULTITHREADED_COLLISIONS_DEFAULT;') 'MultithreadedCollisions shown, starts at the plugin default'
+Check ($text -match '(?s)\.key = "MultithreadedCollisions",.{0,200}?\.default_value = MULTITHREADED_COLLISIONS_DEFAULT,') 'MultithreadedCollisions default the plugin''s'
 Check ($text.Contains('(CONTACT_SPLIT_ROW_MEASURED ? std::optional<bool>(multithreaded_collisions_row != 0.f) : std::nullopt));')) 'MultithreadedCollisions written to the plugin (link Update) only once measured'
 Check ((Read-Source 'addon.cpp') -match '(?s)\.key = "KeepRenderCoreFree",.{0,300}?\.label = "Keep Render Core Free \(Experimental\)",\s+\.section = "Graphics \(Experimental\)",') 'KeepRenderCoreFree 32-bit label and section unchanged'
 Check ((Read-Source 'worker_pool.hpp') -match 'constexpr uint32_t MIN_GAME_CPUS = 8;') 'MIN_GAME_CPUS 8'

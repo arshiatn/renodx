@@ -1777,13 +1777,15 @@ float faster_battle_step_row = FASTER_BATTLE_STEP_DEFAULT;
 // until then: the row and its status line show only once S-C measured it (true since the 11-28 batch), and the
 // add-on writes the plugin's default until then.
 constexpr bool BATTLE_STEP_ROW_MEASURED = true;
-// Multithreaded Collisions (the port only, Experimental, Off: PK8 Stage B 14): the 64-bit engine plugin's contact
-// split, its CORE_SPLIT core_wanted bit (attila64_plugin_link::Update).
-float multithreaded_collisions_row = 0.f;
+// Multithreaded Collisions (the port only, Experimental): the 64-bit engine plugin's contact split, its CORE_SPLIT
+// core_wanted bit (attila64_plugin_link::Update). Its default is the plugin's: On (ATN 12-06 after the batch's G-E1,
+// +7 % battle steps for about 2 % fps; PK8 Stage B 14 had Off).
+constexpr float MULTITHREADED_COLLISIONS_DEFAULT = (twattila::attila64_plugin_link::CONTACT_SPLIT_DEFAULT ? 1.f : 0.f);
+float multithreaded_collisions_row = MULTITHREADED_COLLISIONS_DEFAULT;
 // deviation: from PK8 Stage B 14, which gives no state before the batch, because PK2P P1a's form hides the row (as
-// BATTLE_STEP_ROW_MEASURED does): the row and its status line show only once the batch measured it (true: a release
-// step, ATN decides the default), and while hidden the add-on writes no CORE_SPLIT (rp1a_ S1).
-constexpr bool CONTACT_SPLIT_ROW_MEASURED = false;
+// BATTLE_STEP_ROW_MEASURED does): the row and its status line show only once the batch measured it (true since the
+// 12-06 batch's G-E1), and while hidden the add-on writes no CORE_SPLIT (rp1a_ S1).
+constexpr bool CONTACT_SPLIT_ROW_MEASURED = true;
 // Loader Frame Cap (the port only, off: ATN 11-26): the 64-bit loader's 240 fps cap at the next start, through the
 // engine plugin (attila64_plugin_link::MirrorRestartValues).
 float loader_frame_cap_row = 0.f;
@@ -3877,11 +3879,11 @@ void ConfigureAddon() {
         .status_prefix = "Battle step",
         .measured = BATTLE_STEP_ROW_MEASURED,
     });
-    // src: PK8 Stage B 14 (name, tooltip, default Off; the texts in CONTACT_SPLIT_TEXTS).
+    // src: PK8 Stage B 14 (name, tooltip; the texts in CONTACT_SPLIT_TEXTS); the default the plugin's (On, ATN 12-06).
     add_engine_row({
         .key = "MultithreadedCollisions",
         .binding = &multithreaded_collisions_row,
-        .default_value = 0.f,
+        .default_value = MULTITHREADED_COLLISIONS_DEFAULT,
         .label = "Multithreaded Collisions (Experimental)",
         .tooltip = "Checks soldier collisions on more CPU threads. Same battle results.",
         .plugin_row = PluginRow::CONTACT_SPLIT,

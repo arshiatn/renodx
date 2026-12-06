@@ -57,14 +57,16 @@ enum class Found : uint8_t {
   NOT_LOADED,     // in <exe dir>\plugins\ but not loaded (the loader's log says why)
 };
 
-// Keep Battle Core Free's, Keep Render Core Free's and Faster Battle Step's defaults: the plugin's initial core_wanted
-// bits.
+// Keep Battle Core Free's, Keep Render Core Free's, Faster Battle Step's and Multithreaded Collisions' defaults: the
+// plugin's initial core_wanted bits.
 inline constexpr bool BATTLE_CORE_DEFAULT =
     (attila64_plugin::CORE_WANTED_DEFAULT & attila64_plugin::CORE_BATTLE) != 0;
 inline constexpr bool RENDER_CORE_DEFAULT =
     (attila64_plugin::CORE_WANTED_DEFAULT & attila64_plugin::CORE_RENDER) != 0;
 inline constexpr bool BATTLE_STEP_DEFAULT =
     (attila64_plugin::CORE_WANTED_DEFAULT & attila64_plugin::CORE_STEP) != 0;
+inline constexpr bool CONTACT_SPLIT_DEFAULT =
+    (attila64_plugin::CORE_WANTED_DEFAULT & attila64_plugin::CORE_SPLIT) != 0;
 
 namespace internal {
 

@@ -427,7 +427,7 @@ inline constexpr uint32_t DEFAULT_OFF_ROWS = RowBit(ROW_HAND_OVER);
 // game code those rows stand on): every other row with a site but the DEFAULT_OFF_ROWS goes in, and no patch site has
 // other bytes to write. A hand-made stub's site is in with our jump, or only checked (its stub not built).
 // `step_lane` and `split_lane`: what the battle step row's and the contact split row's checks of the game's code must
-// find on this image (the contact split's bit is not in the build's default: OFF on the game's code).
+// find on this image (both rows' bits are in the build's default: NOT_USED_YET on the game's code).
 static Plugin ExpectPluginDll(const LoaderApi& api, const wchar_t* dll_path, bool held_rows_off,
                               EngineState step_lane, EngineState split_lane) {
   const Plugin plugin = LoadPlugin(dll_path);

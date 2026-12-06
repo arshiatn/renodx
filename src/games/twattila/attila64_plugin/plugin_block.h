@@ -127,7 +127,7 @@ struct Callbacks {
 inline constexpr uint32_t CORE_BATTLE = 1u << 0;  // Keep Battle Core Free
 inline constexpr uint32_t CORE_RENDER = 1u << 1;  // Keep Render Core Free
 inline constexpr uint32_t CORE_STEP = 1u << 2;    // Faster Battle Step
-inline constexpr uint32_t CORE_SPLIT = 1u << 3;   // Multithreaded Collisions (the contact split row); off by default
+inline constexpr uint32_t CORE_SPLIT = 1u << 3;   // Multithreaded Collisions (the contact split row); on by default
 // Off = neither bit, Automatic = both, On = CORE_EFFECTS alone. CORE_EFFECTS_AUTO without CORE_EFFECTS reads as Off:
 // CORE_EFFECTS is the wanted bit, AUTO only qualifies it. Each change of stop is one fetch_or or fetch_and, so no
 // reader sees a stop that was not chosen.
@@ -136,8 +136,8 @@ inline constexpr uint32_t CORE_EFFECTS_AUTO = 1u << 5;  // ... only in big battl
 // The hand-over row's point (P8); nothing reads it in P6. Off by default.
 inline constexpr uint32_t CORE_HAND_OVER_POINT = 1u << 6;
 // The parts on by default are a release step (this constant), not a layout change: the battle core, the render
-// core (PK2P S-C, 11-28) and the battle step.
-inline constexpr uint32_t CORE_WANTED_DEFAULT = CORE_BATTLE | CORE_RENDER | CORE_STEP;
+// core (PK2P S-C, 11-28), the battle step and the contact split (ATN 12-06, after the batch's G-E1).
+inline constexpr uint32_t CORE_WANTED_DEFAULT = CORE_BATTLE | CORE_RENDER | CORE_STEP | CORE_SPLIT;
 
 // One state list for both core status words; 0 = not built. The render part has its own state and error. A render
 // failure or yield never ends the battle part. A shared (process-level) end or gate ends both, and the render word then

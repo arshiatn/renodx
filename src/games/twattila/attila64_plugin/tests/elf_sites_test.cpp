@@ -400,13 +400,13 @@ int wmain(int argc, wchar_t** argv) {
   WriteLoaderGuards();
   const size_t near_code_before = near_code_used;
   // The battle step row reads the game's own code here: as it expects, with no line. The contact split row too, at
-  // init and again at the game's start, with every site of ours in; its bit is not in the build's default, so its
-  // lane says off.
-  const Plugin plugin = ExpectPluginDll(api, argv[1], false, ENGINE_NOT_USED_YET, ENGINE_OFF);
+  // init and again at the game's start, with every site of ours in; its bit is in the build's default, so its lane
+  // waits for the first tick.
+  const Plugin plugin = ExpectPluginDll(api, argv[1], false, ENGINE_NOT_USED_YET, ENGINE_NOT_USED_YET);
   Expect(!Logged("battle step: "), "battle step: init finds the code that was read");
   Expect(!Logged("contact split: ") && plugin.block != nullptr
              && plugin.block->engine_status.load()
-                    == ((uint32_t{ENGINE_NOT_USED_YET} << ENGINE_STEP_SHIFT) | (uint32_t{ENGINE_OFF} << ENGINE_SPLIT_SHIFT)),
+                    == ((uint32_t{ENGINE_NOT_USED_YET} << ENGINE_STEP_SHIFT) | (uint32_t{ENGINE_NOT_USED_YET} << ENGINE_SPLIT_SHIFT)),
          "contact split: init and the game's start find the code that was read");
   std::printf("  code near the game: %#zx bytes\n", near_code_used - near_code_before);
   Expect(near_code_used - near_code_before <= LOADER_NEAR_CODE_BYTES - LOADER_OWN_NEAR_CODE_BYTES,
@@ -570,9 +570,9 @@ int wmain(int argc, wchar_t** argv) {
                           | (uint32_t{ENGINE_NOT_USED_YET} << ENGINE_SPLIT_SHIFT)),
            "battle step, contact split: a second copy's init on the game file mapped again");
     DeleteFileW(ini_path.c_str());
-    Expect(second.block != nullptr && second.block->core_wanted.load() == (CORE_WANTED_DEFAULT | CORE_SPLIT)
+    Expect(second.block != nullptr && second.block->core_wanted.load() == CORE_WANTED_DEFAULT
                && !Logged("contact split: "),
-           "contact split: its install key 1 sets the row's bit, and only that");
+           "contact split: its install key 1 keeps the row's bit (the build's default holds it), and nothing else");
     if (second.init != nullptr) {
       {
         const std::scoped_lock lock(log_mutex);
@@ -637,7 +637,7 @@ int wmain(int argc, wchar_t** argv) {
     }
     Expect(pinned.init != nullptr && pinned.init(&api) == 0
                && pinned.block->engine_status.load()
-                      == ((uint32_t{ENGINE_NOT_USED_YET} << ENGINE_STEP_SHIFT) | (uint32_t{(before_init ? ENGINE_OTHER_MOD : ENGINE_OFF)} << ENGINE_SPLIT_SHIFT)),
+                      == ((uint32_t{ENGINE_NOT_USED_YET} << ENGINE_STEP_SHIFT) | (uint32_t{(before_init ? ENGINE_OTHER_MOD : ENGINE_NOT_USED_YET)} << ENGINE_SPLIT_SHIFT)),
            "pin: a copy's init, the contact split's lane 'another mod' with a window changed before it");
     if (pinned.init != nullptr) {
       if (!before_init) {
