@@ -66,7 +66,7 @@ enum Status : uint32_t {
 };
 
 // One per feature; bit (1 << row) in rows_applied, rows_refused, rows_changed, rows_tried and hooks_wanted. Append only.
-// Reserved, no value yet: Big Battle Fix, Cached Particle Count and Exit Job Drain (parked).
+// Reserved, no value yet: Cached Particle Count and Exit Job Drain (parked).
 enum Row : uint32_t {
   ROW_BONE_FLUSH,      // before the game packs its animation textures: the add-on flushes its unit records
   ROW_PASS_DRAW,       // each scene node's draw into a view: the add-on may skip the game's shadow-map work
@@ -91,6 +91,9 @@ enum Row : uint32_t {
   // Battle Hand-over (Experimental): the tick function's and the model update's entry hooks; P6 measures only, the
   // point comes with P8. Install key HandOver, default: only with HandOverMeasure=1.
   ROW_HAND_OVER,
+  // The big battle fix: how many pages the game's animation cache has, a value in the game's data stored at init
+  // (INI_ANIMATION_PAGES). One data site, restart-only.
+  ROW_ANIM_PAGES,
   ROW_COUNT
 };
 
@@ -325,7 +328,8 @@ inline constexpr const wchar_t* ROW_INI_KEYS[ROW_COUNT] = {L"BoneFlush", L"PassD
                                                            L"ModelDetail", L"ShadowMap", L"Grass",       L"GrassCells",
                                                            L"CampaignTrees", L"Sprites",  L"GameCode",
                                                            L"ParallelEffects", L"BattleStep", L"ContactSplit",
-                                                           L"SpriteShadows", L"SoldierParts", L"HandOver"};
+                                                           L"SpriteShadows", L"SoldierParts", L"HandOver",
+                                                           L"AnimPages"};
 // ROW_HAND_OVER's default is HandOverMeasure (main.cpp).
 inline constexpr int ROW_INSTALL_DEFAULT = 1;
 // The restart-only values the add-on writes and the plugin reads at init.
@@ -386,6 +390,12 @@ inline constexpr wchar_t INI_SHADOW_CASCADES[] = L"ShadowCascades";
 // the game's sprite builder too (no shadow-pass build while Shadows Only skips the casters), anything else (0, absent)
 // leaves that site checked only.
 inline constexpr wchar_t INI_SPRITE_SHADOW_BUILD[] = L"SpriteShadowBuild";
+// The animation cache's page count for the next start, a whole number (ProfileInt): 0 (or absent) keeps the game's own
+// count, ANIMATION_PAGES_MIN..ANIMATION_PAGES_MAX makes it that many pages (battle and campaign map alike), anything
+// else is out of range and keeps the game's. The add-on writes 0, 16, 32 or 64. Written only on the DirectX 11 route.
+inline constexpr wchar_t INI_ANIMATION_PAGES[] = L"AnimationPages";
+inline constexpr int ANIMATION_PAGES_MIN = 11;  // one more than the game's largest own count
+inline constexpr int ANIMATION_PAGES_MAX = 64;
 
 static_assert(std::ranges::find(ROW_INI_KEYS, nullptr) == std::end(ROW_INI_KEYS), "an install key for every row");
 static_assert(std::is_standard_layout_v<PassMeasure> && sizeof(PassMeasure) == 16);

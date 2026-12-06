@@ -76,11 +76,25 @@ int wmain(int argc, wchar_t** argv) {
       Expect(CheckSite(site, FOREIGN).refusal != REFUSAL_NONE, "control: one byte changed in the window");
       *at(address) ^= 1;
     }
-    Site moved = site;
-    ++moved.address;
-    Expect(CheckSite(moved, FOREIGN).refusal != REFUSAL_NONE, "control: the site moved by one");
+    // Not for a data site: its window is all zero, the same one byte on. Its address is proven below, by the game's
+    // two instructions that name it.
+    if (site.kind != SITE_DATA) {
+      Site moved = site;
+      ++moved.address;
+      Expect(CheckSite(moved, FOREIGN).refusal != REFUSAL_NONE, "control: the site moved by one");
+    }
 
     AppliedSite applied;
+    if (site.kind == SITE_DATA) {
+      const uint32_t value = 16;
+      ApplyData(site, reinterpret_cast<const uint8_t*>(&value), &applied);
+      Expect(applied.applied && word_at(site.address) == value && SiteUnchanged(site, applied),
+             "the data site's value is stored directly, snapshot matches");
+      std::memset(at(site.address), 0, site.length);
+      Expect(!SiteUnchanged(site, applied) && CheckSite(site, FOREIGN).refusal == REFUSAL_NONE,
+             "the data site back at zero");
+      continue;
+    }
     if (site.kind == SITE_PATCH) {
       // Any other bytes do for the write and its way back.
       std::array<uint8_t, SITE_MAX_LENGTH> other = {};
@@ -118,6 +132,23 @@ int wmain(int argc, wchar_t** argv) {
     Expect(*at(site.address) == 0xe9 && SiteUnchanged(site, applied), "the site jumps to ours, snapshot matches");
     std::memcpy(at(site.address), site.window.data() + SITE_MARGIN, site.length);
     Expect(CheckSite(site, FOREIGN).refusal == REFUSAL_NONE, "the site restored");
+  }
+
+  // The animation pages' value in the game's own code: its one read, mov eax, [rip + rel32] then test eax, eax, and
+  // the handler that takes its address, mov esi, imm32 then a jump.
+  {
+    constexpr uintptr_t PAGES_READ = 0x33f0316;
+    constexpr uintptr_t PAGES_HANDLER = 0x3400b90;
+    const Site& pages = SITES[LABEL_ANIM_PAGES];
+    Expect(*at(PAGES_READ) == 0x8b && *at(PAGES_READ + 1) == 0x05
+               && PAGES_READ + 6 + static_cast<int32_t>(word_at(PAGES_READ + 2)) == pages.address
+               && *at(PAGES_READ + 6) == 0x85 && *at(PAGES_READ + 7) == 0xc0,
+           "animation pages: the game's read of the value names the site's address");
+    Expect(*at(PAGES_HANDLER) == 0xbe && word_at(PAGES_HANDLER + 1) == pages.address && *at(PAGES_HANDLER + 5) == 0xe9,
+           "animation pages: the handler that stores the value takes the site's address");
+    Expect(pages.kind == SITE_DATA && pages.row == ROW_ANIM_PAGES && pages.address + pages.length <= image.end
+               && pages.address >= image.writable_lo && pages.address + pages.length <= image.writable_hi,
+           "animation pages: the site lies in the game's writable data");
   }
 
   // The shadow row in the game's own code: each size is the immediate of a mov rax, imm64 that holds one float twice

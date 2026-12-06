@@ -59,6 +59,7 @@ enum SiteLabel : uint8_t {
   LABEL_PARTS_CALL,
   LABEL_CHECK_ENTRY,
   LABEL_TICK_ENTRY,
+  LABEL_ANIM_PAGES,
   LABEL_COUNT
 };
 inline constexpr std::array<const char*, LABEL_COUNT> LABEL_WORDS = {
@@ -69,6 +70,7 @@ inline constexpr std::array<const char*, LABEL_COUNT> LABEL_WORDS = {
     "SPRITE_DISTANCE", "HALF_ENTRY", "SPRITE_ROWS", "EFFECT_WALK_ENTRY",
     "PAIRS_ENTRY", "CONTACT_ENTRY", "SPRITE_SHADOWS", "SHADOW_BUILD",
     "PARTS_PROLOGUE", "PARTS_CALL", "CHECK_ENTRY", "TICK_ENTRY",
+    "ANIM_PAGES",
 };
 
 // HOOK: a function's first whole instructions, replaced by the loader's entry hook. PATCH: one instruction's
@@ -76,8 +78,10 @@ inline constexpr std::array<const char*, LABEL_COUNT> LABEL_WORDS = {
 // MID: whole instructions inside a function, replaced by a jump to the plugin's own stub (trampoline.hpp), whose
 // trampoline runs them. RAW_STUB: whole instructions replaced by a jump to hand-made bytes in code near the game
 // (game_code.hpp), not a C++ function; the game code they stand on is a HELD range. CHECK: whole instructions
-// compared only, nothing written (a branch or a RIP-relative operand among them is no matter).
-enum SiteKind : uint8_t { SITE_HOOK, SITE_PATCH, SITE_MID, SITE_RAW_STUB, SITE_CHECK };
+// compared only, nothing written (a branch or a RIP-relative operand among them is no matter). DATA: a 4-byte value
+// in the game's zero-filled data: checked like a site's bytes, zero at the plugin's init, and stored directly, not
+// through the loader.
+enum SiteKind : uint8_t { SITE_HOOK, SITE_PATCH, SITE_MID, SITE_RAW_STUB, SITE_CHECK, SITE_DATA };
 
 // One replaced range. window = memory [address - SITE_MARGIN, address + length + SITE_MARGIN), the rest zero.
 struct Site {
@@ -89,7 +93,7 @@ struct Site {
   std::array<uint8_t, (2 * SITE_MARGIN) + SITE_MAX_LENGTH> window = {};
 };
 
-inline constexpr std::array<Site, 28> SITES = {{
+inline constexpr std::array<Site, 29> SITES = {{
     {
         .address = 0x3416d50,
         .length = 5,
@@ -424,6 +428,18 @@ inline constexpr std::array<Site, 28> SITES = {{
             0x83, 0xc4, 0x08, 0x5b, 0x41, 0x5e, 0xc3, 0x66, 0x0f, 0x1f, 0x84, 0x00, 0x00, 0x00, 0x00, 0x00,
             0x41, 0x57, 0x41, 0x56, 0x41, 0x54, 0x53, 0x50, 0x49, 0x89, 0xf6, 0x49, 0x89, 0xfc, 0x41, 0x80,
             0xbc, 0x24, 0xe8, 0x45, 0x06, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        },
+    },
+    {
+        .address = 0x526e79c,
+        .length = 4,
+        .row = ROW_ANIM_PAGES,
+        .label = LABEL_ANIM_PAGES,
+        .kind = SITE_DATA,
+        .window = {
+            0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+            0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+            0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
         },
     },
 }};

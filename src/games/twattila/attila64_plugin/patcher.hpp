@@ -22,7 +22,8 @@
 // The plugin's checks on the game in memory and its writes there: the game build, each site's bytes and neighbours,
 // the foreign table, the hook, the patch or the mid-function stub through the loader, a patch's way back, and the
 // re-check of what was written. Everything is read at the game's fixed addresses; game code is written only through the
-// loader, and a mid-function stub or a hand-made one goes into code memory the loader hands out.
+// loader, and a mid-function stub or a hand-made one goes into code memory the loader hands out. A data site's value
+// (the game's own writable data, not code) is stored directly.
 namespace twattila::attila64_plugin {
 
 enum Refusal : uint8_t {
@@ -48,7 +49,7 @@ struct SiteCheck {
 // The loader's entry hook copies the first bytes into 32 bytes near the game, the jump back right after them and its
 // way in at +16: lengths 12..15 would overlap that (a sites.h row of that length needs the plugin's own trampoline).
 // A patch is one instruction's immediate. A mid-function site holds the plugin's own jump, a hand-made stub's site too.
-// A check site is only compared, so its window bounds it.
+// A check site is only compared, so its window bounds it. A data site is one 32-bit value.
 // SITES is indexed by label (main.cpp's applied sites too).
 static_assert([] {
   for (size_t index = 0; index < SITES.size(); ++index) {
@@ -58,22 +59,32 @@ static_assert([] {
 }());
 inline constexpr uint8_t PATCH_SITE_LONGEST = 8;
 inline constexpr uint8_t RAW_STUB_SITE_LONGEST = 8;
+inline constexpr uint8_t DATA_SITE_BYTES = sizeof(uint32_t);
 static_assert([] {
   for (const Site& site : SITES) {
-    const uint8_t shortest = ((site.kind == SITE_PATCH || site.kind == SITE_CHECK) ? 1 : trampoline::JUMP_BYTES);
+    uint8_t shortest = ((site.kind == SITE_PATCH || site.kind == SITE_CHECK) ? 1 : trampoline::JUMP_BYTES);
     uint8_t longest = 11;
     switch (site.kind) {
       case SITE_PATCH:    longest = PATCH_SITE_LONGEST; break;
       case SITE_MID:
       case SITE_CHECK:    longest = SITE_MAX_LENGTH; break;
       case SITE_RAW_STUB: longest = RAW_STUB_SITE_LONGEST; break;
+      case SITE_DATA:
+        shortest = DATA_SITE_BYTES;
+        longest = DATA_SITE_BYTES;
+        break;
       default:            break;
     }
     if (site.length < shortest || site.length > longest) return false;
   }
   return true;
 }(), "a hook site is 5..11 bytes, what the loader's entry hook can take; a patch site 1..8; a mid-function site 5..15; "
-     "a hand-made stub's site 5..8; a check site 1..15");
+     "a hand-made stub's site 5..8; a check site 1..15; a data site exactly 4");
+// A stored data value is never put back (main.cpp's withdraw loop skips the kind): nothing else of its row can fail
+// after it.
+static_assert(std::ranges::all_of(SITES, [](const Site& data) {
+  return data.kind != SITE_DATA || std::ranges::count(SITES, data.row, &Site::row) == 1;
+}), "a data site's row has no other site");
 // A held range is its own site's: the site inside it, on the same row.
 static_assert(std::ranges::all_of(HELD_RANGES, [](const HeldRange& range) {
   const Site& site = SITES[range.label];
@@ -254,6 +265,17 @@ static_assert(MEDIUM_EXTRA_OFFSET + sizeof(uint32_t) <= MEDIUM_CASCADES.size()
   std::memcpy(applied->bytes.data(), reinterpret_cast<const void*>(site.address), site.length);
   applied->applied = true;
   return REFUSAL_NONE;
+}
+
+// A data site CheckSite accepted (its value zero, as the game's zero-filled data starts): the 4 `bytes` stored
+// directly, as tweaks.hpp stores a restart-only engine value; the loader's patch and hook are for code. With nullptr
+// nothing is stored and the site is in with the game's zero.
+inline void ApplyData(const Site& site, const uint8_t* bytes, AppliedSite* applied) {
+  if (bytes != nullptr) {
+    std::memcpy(reinterpret_cast<void*>(uintptr_t{site.address}), bytes, site.length);
+  }
+  std::memcpy(applied->bytes.data(), reinterpret_cast<const void*>(uintptr_t{site.address}), site.length);
+  applied->applied = true;
 }
 
 // An applied patch site, check site (nothing to put back) or hand-made stub's site out again (a later site of its row
