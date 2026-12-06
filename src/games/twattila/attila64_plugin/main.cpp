@@ -9,8 +9,9 @@
 // of them inside a function, through the plugin's own trampoline: trampoline.hpp), and the battle step's pair
 // resolver and contact pass (battle_step.hpp; they work without the add-on too). It also checks the game's engine
 // values for the add-on, writes the restart-only ones, sets the loader's frame cap (tweaks.hpp), writes the shadow map
-// sizes and cascade counts the add-on's keys ask for into the game's shadow setup, and puts hand-made stubs in front
-// of game code (game_code.hpp: the same results, faster). The loader loads it from its plugins folder, after its own
+// sizes and cascade counts the add-on's keys ask for into the game's shadow setup, stores the animation cache's page
+// count the add-on's key asks for into the game's data, and puts hand-made stubs in front of game code
+// (game_code.hpp: the same results, faster). The loader loads it from its plugins folder, after its own
 // patches and before any game code runs; the add-on finds its block once ReShade loads it. Built by build.ps1.
 
 #include <windows.h>
@@ -51,7 +52,7 @@ inline constexpr std::array<std::array<char, ROW_WORD_CAPACITY>, ROW_COUNT> ROW_
     {"bone flush"}, {"pass draw"},        {"battle core"}, {"unit lod"},       {"model detail"},
     {"shadow map"}, {"grass"},            {"grass cells"}, {"campaign trees"}, {"sprites"},
     {"game code"},  {"parallel effects"}, {"battle step"}, {"contact split"},  {"sprite shadows"},
-    {"soldier parts"}, {"hand over"}}};
+    {"soldier parts"}, {"hand over"}, {"animation pages"}}};
 static_assert(std::ranges::none_of(ROW_WORDS, [](const auto& word) { return word.front() == 0 || word.back() != 0; }),
               "a word for every row, with its zero byte");
 // The rows with a site in this build; the rows line shows the others as "-".
@@ -79,6 +80,22 @@ static_assert([] {
   }
   return true;
 }(), "the model detail row's sites come before the soldier parts row's");
+// The two blocks this file writes into code near the game (patcher.hpp WriteNearCode).
+static_assert(game_code::LAYOUT.bytes <= PAGE_BYTES && game_code::SHADOW_GUARDS.size() <= PAGE_BYTES,
+              "the game code row's stubs and the sprite shadows row's guards are each no bigger than a page");
+// The install loop skips every accepted hand-made stub's site: only these two rows' steps write theirs. Another row's
+// would never be written, yet its row would turn on.
+static_assert(std::ranges::all_of(SITES, [](const Site& site) {
+  return site.kind != SITE_RAW_STUB || site.row == ROW_GAME_CODE || site.row == ROW_SPRITE_SHADOWS;
+}), "a hand-made stub's site belongs to the game code row or the sprite shadows row");
+// The sprite shadows row's step loops over the guards, not over the row's sites: a hand-made stub's site of the row
+// without a guard would be checked, never written and never logged (game_code.hpp's assert: each guard is such a site).
+static_assert(static_cast<size_t>(std::ranges::count_if(SITES, [](const Site& site) {
+  return site.kind == SITE_RAW_STUB && site.row == ROW_SPRITE_SHADOWS;
+})) == game_code::GUARDS.size(), "the sprite shadows row's hand-made stub sites are the guards' and no more");
+static_assert(std::ranges::all_of(SITES, [](const Site& site) {
+  return (site.kind == SITE_DATA) == (site.label == LABEL_ANIM_PAGES);
+}), "the one data site is the animation pages': the site loop stores the page count at every data site");
 inline constexpr DWORD PATH_CAPACITY = 1024;
 inline constexpr wchar_t INI_FILE[] = L"ReShade.ini";
 // MODULE_NAME for the loader's narrow file names (ASCII).
@@ -153,10 +170,16 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
     return refuse(STATUS_WRONG_LOADER, "the plugin's module could not be pinned");
   }
 
-  switch (CheckIdentity(*api)) {
-    case STATUS_WRONG_LOADER: return refuse(STATUS_WRONG_LOADER, "loader interface or game range not as written for");
-    case STATUS_WRONG_GAME:   return refuse(STATUS_WRONG_GAME, "another game build");
-    default:                  break;
+  // The loader and the game build the sites were made for. The loader's range first, and no byte of the game is read
+  // before it holds: with another game range nothing has to be mapped at our game start (an access fault in the
+  // loader's process).
+  if (api->api_version < LOADER_API_VERSION || api->game_lo != GAME_LO || api->game_hi < GAME_HI_MIN) {
+    return refuse(STATUS_WRONG_LOADER, "loader interface or game range not as written for");
+  }
+  if (std::memcmp(reinterpret_cast<const void*>(GAME_LO), ELF_MAGIC.data(), ELF_MAGIC.size()) != 0
+      || std::memcmp(reinterpret_cast<const void*>(BUILD_ID_NOTE_ADDRESS), BUILD_ID_NOTE.data(), BUILD_ID_NOTE.size())
+             != 0) {
+    return refuse(STATUS_WRONG_GAME, "another game build");
   }
   // The loader loads plugins in file-name order and another plugin may check the game's code at its own init: a renamed
   // file would come before it and change bytes it expects.
@@ -309,6 +332,13 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
   // Two Shadow Cascades Under Rays, the same way: the add-on's key is 1 while its row and the rays' shadows are on.
   const int shadow_cascades = values_int(INI_SHADOW_CASCADES, 0);
   const bool shadow_cascades_written = (shadow_cascades == 1 && dx11_route);
+  // The animation cache's page count, the same way. The game reads it only when it makes the cache's pages (its scene
+  // start, an options change), so the one store below at init holds for the whole run.
+  const int animation_pages = values_int(INI_ANIMATION_PAGES, 0);
+  const bool animation_pages_in_range =
+      (animation_pages >= ANIMATION_PAGES_MIN && animation_pages <= ANIMATION_PAGES_MAX);
+  const bool animation_pages_written = (animation_pages_in_range && dx11_route);
+  const auto animation_pages_bits = static_cast<uint32_t>(animation_pages);  // the bytes the data site gets
   for (size_t index = 0; index < SITES.size(); ++index) {
     const Site& site = SITES[index];
     const auto row = static_cast<Row>(site.row);
@@ -342,10 +372,29 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
     // loop's rows.
     if (check.refusal == REFUSAL_NONE && site.kind == SITE_RAW_STUB) continue;
     if (check.refusal == REFUSAL_NONE && site.kind == SITE_HOOK) {
-      check.refusal = ApplySite(*api, site, REPLACEMENTS[site.label], &applied_sites[index]);
+      // The loader's entry hook. Without an original: no code memory while the site still holds the game's bytes, else
+      // a write that failed under us. With one the site must no longer hold the game's bytes (the loader's jump is its
+      // own, so that is all there is to compare): a "hooked" from the loader is not taken on trust.
+      const uint8_t* expect = site.window.data() + SITE_MARGIN;
+      void* original = api->hook(site.address, expect, site.length, REPLACEMENTS[site.label]);
+      const bool unchanged =
+          std::memcmp(reinterpret_cast<const void*>(uintptr_t{site.address}), expect, site.length) == 0;
+      if (original == nullptr) {
+        check.refusal = (unchanged ? REFUSAL_NO_MEMORY : REFUSAL_WRITE_FAILED);
+      } else if (unchanged) {
+        check.refusal = REFUSAL_WRITE_FAILED;
+      } else {
+        applied_sites[index].original = original;
+        std::memcpy(applied_sites[index].bytes.data(), reinterpret_cast<const void*>(uintptr_t{site.address}),
+                    site.length);
+        applied_sites[index].applied = true;
+      }
     } else if (check.refusal == REFUSAL_NONE && site.kind == SITE_MID) {
       check.refusal = ApplyMidSite(*api, site, reinterpret_cast<trampoline::MidHandler>(REPLACEMENTS[site.label]),
                                    &block.scales_active, MID_SITE_SCALES[site.label], &applied_sites[index]);
+    } else if (check.refusal == REFUSAL_NONE && site.kind == SITE_DATA) {
+      ApplyData(site, (animation_pages_written ? reinterpret_cast<const uint8_t*>(&animation_pages_bits) : nullptr),
+                &applied_sites[index]);
     } else if (check.refusal == REFUSAL_NONE) {
       std::array<uint8_t, PATCH_SITE_LONGEST> written = {};
       if (size_rewritten) {
@@ -364,8 +413,9 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
       originals[site.label] = applied_sites[index].original;
       block.rows_applied |= RowBit(row);
       // A patch site that was only checked is in too (the game-start count is the sites in), with its own words; a
-      // check site is only ever checked.
-      if ((site.kind == SITE_PATCH || site.kind == SITE_CHECK) && !size_rewritten && cascade_number == nullptr) {
+      // check site is only ever checked. A data site with nothing to store the same.
+      if (((site.kind == SITE_PATCH || site.kind == SITE_CHECK) && !size_rewritten && cascade_number == nullptr)
+          || (site.kind == SITE_DATA && !animation_pages_written)) {
         loader->log("renodx_attila64: site %s %#x: applied (game's bytes kept)", LABEL_WORDS[site.label], site.address);
       } else {
         loader->log("renodx_attila64: site %s %#x: applied", LABEL_WORDS[site.label], site.address);
@@ -472,13 +522,16 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
       }
     }
   }
-  // The sprite shadows row (pkgb_addendum_s0c.md R01 / B10), after the game code row: its two guards and their switch
-  // byte in one piece of code memory, whole before a site points at it. The switch is UnitLodEntry's to store, so the
-  // row is in only with the unit LOD row. The builder's site is written only with its own key (the add-on's, off until
+  // The sprite shadows row (pkgb_addendum_s0c.md R01 / B10), after the game code row: its two guards in one piece of
+  // code memory, whole before a site points at it, each with the address of the switch they read (a byte of the
+  // plugin's own: hooks.hpp shadow_switch). The switch is UnitLodEntry's to store, so the row is in only with the unit
+  // LOD row. The builder's site is written only with its own key (the add-on's, off until
   // a game run shows no stale sprite drawn); without it the site and its held code are still watched.
   if ((block.rows_tried & RowBit(ROW_SPRITE_SHADOWS)) != 0 && (block.rows_refused & RowBit(ROW_SPRITE_SHADOWS)) == 0) {
     Refusal row_refusal = REFUSAL_NONE;
     uintptr_t guards_address = 0;
+    // Taken once: the guards' code, the hook's pointer and the log line below all hold this one value.
+    const auto switch_address = reinterpret_cast<uintptr_t>(&shadow_switch.casters_skipped);
     if ((block.rows_applied & ~block.rows_refused & RowBit(ROW_UNIT_LOD)) != 0) {
       auto* memory =
           static_cast<uint8_t*>(api->code_near_game((game_code::BLOCK_ALIGNMENT - 1) + game_code::SHADOW_GUARDS.size()));
@@ -488,20 +541,17 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
       bool in_reach = (memory != nullptr);
       for (const game_code::Guard& guard : game_code::GUARDS) {
         const Site& site = SITES[guard.label];
+        std::memcpy(code.data() + guard.offset + game_code::GUARD_SWITCH_ADDRESS_OFFSET, &switch_address,
+                    sizeof(switch_address));
         in_reach = trampoline::InJumpReach(site.address, guards_address + guard.offset)
                    && link_exit(std::span(code).subspan(guard.offset), size_t{guard.site_offset} + site.length + 1,
                                 guards_address + guard.offset, uintptr_t{site.address} + site.length)
                    && in_reach;
       }
       DWORD close_error = 0;
-      DWORD protection = 0;
       if (!in_reach) {
         row_refusal = REFUSAL_NO_MEMORY;
-      } else if (!WriteNearCode(reinterpret_cast<uint8_t*>(guards_address), code, &close_error)
-                 // The switch stays writable for the game's run (the loader's page is; a no-op there).
-                 || VirtualProtect(reinterpret_cast<void*>(guards_address + game_code::GUARD_SWITCH_OFFSET), 1,
-                                   PAGE_EXECUTE_READWRITE, &protection)
-                        == FALSE) {
+      } else if (!WriteNearCode(reinterpret_cast<uint8_t*>(guards_address), code, &close_error)) {
         row_refusal = REFUSAL_WRITE_FAILED;
       } else if (close_error != 0) {
         loader->log("renodx_attila64: sprite shadow guards: their code near the game stays writable (error %lu)",
@@ -534,20 +584,22 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
     }
     if (row_refusal == REFUSAL_NONE) {
       block.rows_applied |= RowBit(ROW_SPRITE_SHADOWS);
-      shadow_guard_switch = reinterpret_cast<uint8_t*>(guards_address + game_code::GUARD_SWITCH_OFFSET);
-      // Where our code is, as the game code row's line says it.
+      shadow_guard_switch = reinterpret_cast<uint8_t*>(switch_address);
+      // Where our code is, as the game code row's line says it, and the switch in the plugin's own data.
       loader->log("renodx_attila64: sprite shadow guards %#zx..%#zx (queue%s), switch byte at %#zx", guards_address,
                   guards_address + game_code::SHADOW_GUARDS.size(), (build_wanted ? ", builder" : ""),
-                  guards_address + game_code::GUARD_SWITCH_OFFSET);
+                  switch_address);
     }
   }
   // A row is on only when all of its sites are. A patch, check or hand-made stub's site that went in before a later
   // site of its row failed comes out again (the stub's code stays, unused; the loader has no call to give it back); when
-  // the loader cannot put its bytes back, the row stays refused and its log line names the site.
+  // the loader cannot put its bytes back, the row stays refused and its log line names the site. A data site never
+  // comes out: its row has no other site (patcher.hpp).
   // A hook cannot come out (a mid-function site is left in like one; no row has one beside another site): a refused
   // row's hook stays in and the game keeps calling it, with the row's bit clear in rows_applied. So the add-on sets a
-  // row's scales_active bits only while the row is in rows_applied, and the one row with two hooks (the grass row)
-  // tests its bit in rows_applied itself (hooks.hpp GrassRowRuns), final from here on.
+  // row's scales_active bits only while the row is in rows_applied, final from here on. Two rows have two hooks: the
+  // grass row tests its bit in rows_applied itself (hooks.hpp GrassRowRuns), and the hand-over row's hooks both pass
+  // their calls on while the row is out (hooks.hpp ModelUpdateEntry, TickEntry).
   block.rows_applied &= ~block.rows_refused;
   for (size_t index = 0; index < SITES.size(); ++index) {
     const Site& site = SITES[index];
@@ -585,6 +637,18 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
       loader->log("renodx_attila64: shadow cascades: game's counts (ShadowCascades=%d out of range)", shadow_cascades);
     }
   }
+  if ((block.rows_applied & RowBit(ROW_ANIM_PAGES)) != 0) {
+    if (animation_pages_written) {
+      loader->log("renodx_attila64: animation pages %u: written", static_cast<uint32_t>(animation_pages));
+    } else if (animation_pages == 0) {
+      loader->log("renodx_attila64: animation pages: game's count");
+    } else if (animation_pages_in_range) {
+      loader->log("renodx_attila64: animation pages: game's count (AnimationPages=%d not written: not DX11)",
+                  animation_pages);
+    } else {
+      loader->log("renodx_attila64: animation pages: game's count (AnimationPages=%d out of range)", animation_pages);
+    }
+  }
   if ((block.rows_applied & RowBit(ROW_GRASS)) != 0 && !grass_draw_code_read.load(std::memory_order_relaxed)) {
     loader->log(GRASS_DRAW_CODE_LINE);
   }
@@ -599,8 +663,8 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
   }
   // The engine rows: each one's lane of engine_status from here on (not 0: the add-on shows the row), and its switch.
   // Its install key 0 left the site out above, 1 sets the row's bit for a start without the add-on, anything else
-  // keeps the build's default (the battle step's default holds its bit, so its key 1 changes nothing and no test can
-  // tell it from no key; the contact split's does not). A row runs only with its site in and the game's code as read
+  // keeps the build's default (both rows' defaults hold their bits, so key 1 changes nothing and no test can tell it
+  // from no key). A row runs only with its site in and the game's code as read
   // (checked again at the game's start); with the key 0 nothing is read and no line is written.
   for (const EngineRow& engine : ENGINE_ROWS) {
     const int install_key = ini_int(ROW_INI_KEYS[engine.row], -1);

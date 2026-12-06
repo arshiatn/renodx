@@ -452,11 +452,11 @@ inline constexpr uint32_t HOOK_SITE_COUNT = [] {
   }
   return count;
 }();
-// The fake game's sites outside the shadow row: the hooks, the mid-function site and the check sites.
+// The fake game's sites outside the shadow row: the hooks, the mid-function site, the check sites and the data site.
 inline constexpr uint32_t REST_SITE_COUNT = [] {
   uint32_t count = 0;
   for (const Site& site : SITES) {
-    count += ((site.kind == SITE_HOOK || site.kind == SITE_MID || site.kind == SITE_CHECK)
+    count += ((site.kind == SITE_HOOK || site.kind == SITE_MID || site.kind == SITE_CHECK || site.kind == SITE_DATA)
               && (ALL_ROWS & RowBit(static_cast<Row>(site.row))) != 0)
                  ? 1
                  : 0;
@@ -661,30 +661,6 @@ int wmain(int argc, wchar_t** argv) {
   WriteTweakObjects();
   WriteLoaderGuards();
 
-  // Identity.
-  Expect(CheckIdentity(api) == STATUS_READY, "identity: accepted");
-  {
-    LoaderApi other = api;
-    other.api_version = 0;
-    Expect(CheckIdentity(other) == STATUS_WRONG_LOADER, "identity: api version 0");
-    other = api;
-    other.game_lo = 0x10000;
-    Expect(CheckIdentity(other) == STATUS_WRONG_LOADER, "identity: another game start");
-    other = api;
-    other.game_hi = GAME_HI_MIN - 1;
-    Expect(CheckIdentity(other) == STATUS_WRONG_LOADER, "identity: game range too short");
-    other = api;
-    other.api_version = 2;
-    other.game_hi = GAME_HI_MIN + 0x1000;
-    Expect(CheckIdentity(other) == STATUS_READY, "identity: a newer api and a longer range");
-  }
-  *at(BUILD_ID_NOTE_ADDRESS + 35) ^= 1;
-  Expect(CheckIdentity(api) == STATUS_WRONG_GAME, "identity: another build id");
-  *at(BUILD_ID_NOTE_ADDRESS + 35) ^= 1;
-  *at(GAME_LO + 1) ^= 1;
-  Expect(CheckIdentity(api) == STATUS_WRONG_GAME, "identity: no ELF magic");
-  *at(GAME_LO + 1) ^= 1;
-
   // Block v2's size, and the per-site tables: one label per site, each label with its own hook (a swapped pair would
   // put a hook with another signature at a game site).
   Expect(VERSION == 2 && BlockBytes(0) == 0 && BlockBytes(1) == 40 && BlockBytes(2) == 216 && sizeof(Block) == 216,
@@ -735,9 +711,10 @@ int wmain(int argc, wchar_t** argv) {
     }
     Expect(shadow_sites == 7 && SITES[LABEL_SPRITE_DISTANCE].kind == SITE_MID
                && SITES[LABEL_PARTS_PROLOGUE].kind == SITE_CHECK && SITES[LABEL_PARTS_CALL].kind == SITE_CHECK
-               && REST_SITE_COUNT == HOOK_SITE_COUNT + 3 && REST_SITE_COUNT == FAKE_GAME_SITE_COUNT - shadow_sites,
+               && SITES[LABEL_ANIM_PAGES].kind == SITE_DATA && SITES[LABEL_ANIM_PAGES].row == ROW_ANIM_PAGES
+               && REST_SITE_COUNT == HOOK_SITE_COUNT + 4 && REST_SITE_COUNT == FAKE_GAME_SITE_COUNT - shadow_sites,
            "kinds: the shadow row's 7 immediates, the sprite row's mid-function site, the soldier parts row's 2 check "
-           "sites, every other site of the fake game a hook");
+           "sites, the animation pages row's data site, every other site of the fake game a hook");
   }
 
   // Site checks on the real sites' windows.
@@ -751,9 +728,13 @@ int wmain(int argc, wchar_t** argv) {
     *at(site.address + site.length - 1) ^= 0x5a;
     Expect(CheckSite(site, {}).refusal == REFUSAL_DIFFERS, "site: its own byte changed");
     *at(site.address + site.length - 1) ^= 0x5a;
-    Site moved = site;
-    ++moved.address;
-    Expect(CheckSite(moved, {}).refusal != REFUSAL_NONE, "site: moved by one");
+    // Not for a data site: its window is all zero, the same one byte on (tests\elf_sites_test.cpp proves its address
+    // by the game's instructions that name it).
+    if (site.kind != SITE_DATA) {
+      Site moved = site;
+      ++moved.address;
+      Expect(CheckSite(moved, {}).refusal != REFUSAL_NONE, "site: moved by one");
+    }
 
     const auto foreign_at = [&](uint32_t address, uint8_t length, ForeignKind kind) {
       const std::array<Foreign, 1> entry = {{{.address = address, .length = length, .owner = OWNER_OTHER, .kind = kind}}};
@@ -769,22 +750,13 @@ int wmain(int argc, wchar_t** argv) {
     Expect(foreign_at(site.address + site.length, 0, FOREIGN_TARGET).refusal == REFUSAL_NONE, "foreign: a target after");
   }
 
-  // Apply, snapshot, re-check; the loader's two failures.
+  // A hooked site: a second check sees the loader's jump. (The plugin's own hook step, its snapshot and the loader's
+  // failures run through the DLL's init below.)
   {
     const Site& site = SITES[ROW_BONE_FLUSH];
-    AppliedSite applied;
-    hook_mode = HOOK_NO_MEMORY;
-    Expect(ApplySite(api, site, REPLACEMENTS[site.label], &applied) == REFUSAL_NO_MEMORY, "apply: no memory");
-    hook_mode = HOOK_WRITE_FAILS;
-    Expect(ApplySite(api, site, REPLACEMENTS[site.label], &applied) == REFUSAL_WRITE_FAILED, "apply: write failed");
-    hook_mode = HOOK_NORMAL;
-    write_game();
-    Expect(ApplySite(api, site, REPLACEMENTS[site.label], &applied) == REFUSAL_NONE && applied.original != nullptr,
-           "apply: hooked");
-    Expect(applied.bytes[0] == 0xe9 && SiteUnchanged(site, applied), "apply: snapshot of the jump");
-    Expect(CheckSite(site, {}).refusal == REFUSAL_DIFFERS, "apply: a second check sees our bytes");
-    *at(site.address + 4) ^= 1;
-    Expect(!SiteUnchanged(site, applied), "apply: a later change is seen");
+    Expect(api.hook(site.address, site.window.data() + SITE_MARGIN, site.length, REPLACEMENTS[site.label]) != nullptr
+               && CheckSite(site, {}).refusal == REFUSAL_DIFFERS,
+           "apply: a second check sees our bytes");
   }
 
   // The patch kind: nothing to write, a write, the loader's refusal, and the way back.
@@ -803,6 +775,10 @@ int wmain(int argc, wchar_t** argv) {
     applied = {};
     Expect(ApplyPatch(api, site, doubled_bytes, &applied) == REFUSAL_WRITE_FAILED && !applied.applied && site_untouched(site),
            "patch: the loader's refusal leaves the game's bytes");
+    lying_patch_calls = 1u << 0;
+    Expect(ApplyPatch(api, site, doubled_bytes, &applied) == REFUSAL_WRITE_FAILED && !applied.applied
+               && site_untouched(site) && lying_patch_calls == 0,
+           "patch: a loader that says written and wrote nothing is a failed write");
     Expect(ApplyPatch(api, site, doubled_bytes, &applied) == REFUSAL_NONE && applied.applied
                && std::memcmp(at(site.address), doubled_bytes, site.length) == 0 && SiteUnchanged(site, applied),
            "patch: written, snapshot of the new bytes");
@@ -816,9 +792,40 @@ int wmain(int argc, wchar_t** argv) {
                && std::memcmp(at(site.address), expect, site.length) == 0,
            "patch: the way back puts the game's bytes in again");
     Expect(ApplyPatch(api, site, doubled_bytes, &applied) == REFUSAL_NONE, "patch: written again");
+    lying_patch_calls = 1u << 0;
+    Expect(!RevertPatch(api, site, &applied) && !applied.applied && lying_patch_calls == 0
+               && std::memcmp(at(site.address), doubled_bytes, site.length) == 0,
+           "patch: a way back the loader says it wrote and did not is reported, the site keeps our bytes");
     failing_patch_calls = 1u << 0;
     Expect(!RevertPatch(api, site, &applied) && !applied.applied && !site_untouched(site),
            "patch: a refused way back is reported, the site counts as out");
+  }
+
+  // The data kind: nothing to store, and a value stored directly (no call of the loader's).
+  {
+    write_game();
+    const Site& site = SITES[LABEL_ANIM_PAGES];
+    const uint32_t pages = 32;
+    AppliedSite applied;
+    ApplyData(site, nullptr, &applied);
+    Expect(applied.applied && applied.original == nullptr && site_untouched(site) && SiteUnchanged(site, applied),
+           "data: nothing to store, the site is in with the game's zero");
+    applied = {};
+    // Both of the loader's writes would refuse their next call: a data value does not go through them.
+    failing_patch_calls = 1u << 0;
+    failing_hook_calls = 1u << 0;
+    ApplyData(site, reinterpret_cast<const uint8_t*>(&pages), &applied);
+    Expect(applied.applied && std::memcmp(at(site.address), &pages, sizeof(pages)) == 0 && SiteUnchanged(site, applied)
+               && failing_patch_calls == 1u << 0 && failing_hook_calls == 1u << 0,
+           "data: stored directly, snapshot of the value");
+    failing_patch_calls = 0;
+    failing_hook_calls = 0;
+    Expect(CheckSite(site, {}).refusal == REFUSAL_DIFFERS, "data: a second check sees the stored value");
+    *at(site.address) ^= 1;
+    Expect(!SiteUnchanged(site, applied), "data: a later change is seen");
+    write_game();
+    *at(site.address - 1) = 1;
+    Expect(CheckSite(site, {}).refusal == REFUSAL_NEIGHBOUR, "data: a neighbour that is not zero refuses");
   }
 
   // The check kind: compared like any site, then in with the game's bytes; nothing is written.
@@ -1819,15 +1826,19 @@ int wmain(int argc, wchar_t** argv) {
   std::printf("  hooks: the test's copy\n");
   write_game();
   for (const Site& site : SITES) {
-    if (site.kind == SITE_PATCH || site.kind == SITE_CHECK) continue;
-    AppliedSite applied;
-    const Refusal refusal =
-        ((site.kind == SITE_MID)
-             ? ApplyMidSite(api, site, reinterpret_cast<trampoline::MidHandler>(REPLACEMENTS[site.label]),
-                            &block.scales_active, MID_SITE_SCALES[site.label], &applied)
-             : ApplySite(api, site, REPLACEMENTS[site.label], &applied));
-    Expect(refusal == REFUSAL_NONE, "hooks: site hooked");
-    originals[site.label] = applied.original;
+    if (site.kind == SITE_PATCH || site.kind == SITE_CHECK || site.kind == SITE_DATA) continue;
+    if (site.kind == SITE_MID) {
+      AppliedSite applied;
+      Expect(ApplyMidSite(api, site, reinterpret_cast<trampoline::MidHandler>(REPLACEMENTS[site.label]),
+                          &block.scales_active, MID_SITE_SCALES[site.label], &applied)
+                 == REFUSAL_NONE,
+             "hooks: site hooked");
+      originals[site.label] = applied.original;
+    } else {
+      originals[site.label] =
+          api.hook(site.address, site.window.data() + SITE_MARGIN, site.length, REPLACEMENTS[site.label]);
+      Expect(originals[site.label] != nullptr, "hooks: site hooked");
+    }
   }
   expect_hook_bodies(&block);
   // The pass draw hook names the render core's drawing thread before it reads the row's bit (battle_core.hpp).
@@ -1925,6 +1936,7 @@ int wmain(int argc, wchar_t** argv) {
       std::exit(failures);
     }
     log_lines.clear();
+    loader_sites.clear();
     return std::pair{plugin, (plugin.init != nullptr) ? plugin.init(&case_api) : -1};
   };
   const auto status_of = [](const Plugin& plugin) {
@@ -1950,6 +1962,15 @@ int wmain(int argc, wchar_t** argv) {
                && dll_bytes.find("\0renodx_attila64: shadow map %u: patched\0"sv) != std::string::npos
                && dll_bytes.find("\0renodx_attila64: shadow map: game's size\0"sv) != std::string::npos,
            "dll: the file holds the two applied lines and the shadow row's two lines as whole strings");
+    // The animation pages row: its word and its four value lines, for the batch tool's arms.
+    Expect(dll_bytes.find("\0animation pages\0"sv) != std::string::npos
+               && dll_bytes.find("\0renodx_attila64: animation pages %u: written\0"sv) != std::string::npos
+               && dll_bytes.find("\0renodx_attila64: animation pages: game's count\0"sv) != std::string::npos
+               && dll_bytes.find("\0renodx_attila64: animation pages: game's count (AnimationPages=%d not written: not DX11)\0"sv)
+                      != std::string::npos
+               && dll_bytes.find("\0renodx_attila64: animation pages: game's count (AnimationPages=%d out of range)\0"sv)
+                      != std::string::npos,
+           "dll: the file holds the animation pages row's word and its four value lines as whole strings");
     // The contact split's test key: its line as a whole string (the batch tool's check of a ContactCores arm), and
     // the key's name (a wide string).
     const std::wstring_view cores_key(INI_CONTACT_CORES);
@@ -2403,14 +2424,15 @@ int wmain(int argc, wchar_t** argv) {
     // The soldier parts row needs the model detail row, whose hook applies its scale.
     const uint32_t dependents = ((row == ROW_MODEL_DETAIL) ? RowBit(ROW_SOLDIER_PARTS) : 0);
     const uint32_t others = ALL_ROWS & ~RowBit(row) & ~dependents;
-    // A patch or check site keeps the game's bytes without a key, in or out.
+    // A patch, check or data site keeps the game's bytes without a key, in or out.
     bool only_its_site_untouched = true;
     for (const Site& site : SITES) {
       only_its_site_untouched = only_its_site_untouched
                                 && site_untouched(site)
                                        == (site.row == row || (OFF_ROWS & RowBit(static_cast<Row>(site.row))) != 0
                                            || site.kind == SITE_PATCH
-                                           || site.kind == SITE_CHECK);
+                                           || site.kind == SITE_CHECK
+                                           || site.kind == SITE_DATA);
     }
     Expect(result == 0 && status_of(plugin) == STATUS_READY && plugin.block->rows_applied == others
                && plugin.block->rows_refused == (RowBit(row) | dependents | OFF_ROWS)
@@ -2536,14 +2558,14 @@ int wmain(int argc, wchar_t** argv) {
   hook_mode = HOOK_NO_MEMORY;
   {
     const auto [plugin, result] = init_copy(L"no_memory", MODULE_NAME, api);
-    constexpr uint32_t NO_CODE_ROWS = RowBit(ROW_SHADOW_MAP);
+    constexpr uint32_t NO_CODE_ROWS = RowBit(ROW_SHADOW_MAP) | RowBit(ROW_ANIM_PAGES);
     Expect(result == 0 && status_of(plugin) == STATUS_READY && plugin.block->rows_applied == NO_CODE_ROWS
                && plugin.block->rows_refused == ((ALL_ROWS & ~NO_CODE_ROWS) | OFF_ROWS) && plugin.block->core_status.load() == 0
                && Logged("PACK_ENTRY 0x3416d50: skipped (NO_MEMORY)") && Logged("SPRITE_DISTANCE 0xa5049c: skipped (NO_MEMORY)")
                && site_untouched(SITES[LABEL_SPRITE_DISTANCE]) && soldier_parts_lines() == 1
                && Logged("PARTS_CALL 0x33f2cb8: skipped (ROW)"),
-           "dll: no memory near the game leaves every hook and stub row out (the patch row needs none; the check row "
-           "needs none either, but is out with the model detail row's hook)");
+           "dll: no memory near the game leaves every hook and stub row out (the patch row and the data row need none; "
+           "the check row needs none either, but is out with the model detail row's hook)");
     // An engine row whose site is not in reads no game code: its lane says so without the row's code line.
     Expect(plugin.block->engine_status.load()
                    == ((uint32_t{ENGINE_CODE_DIFFERS} << ENGINE_STEP_SHIFT) | (uint32_t{ENGINE_CODE_DIFFERS} << ENGINE_SPLIT_SHIFT))
@@ -2551,6 +2573,53 @@ int wmain(int argc, wchar_t** argv) {
            "dll: an engine row without its site is off, with no code line");
   }
   hook_mode = HOOK_NORMAL;
+
+  // Every hook call fails with the site's first byte changed under it (the fake loader's stand-in for another
+  // party's write in between): a row's first hook site says WRITE_FAILED and holds that byte, its later one is skipped
+  // for the row; the rows without a hook go in, but for the soldier parts row, out with the model detail row's hook.
+  write_game();
+  hook_mode = HOOK_WRITE_FAILS;
+  {
+    const auto [plugin, result] = init_copy(L"hook_write_fails", MODULE_NAME, api);
+    hook_mode = HOOK_NORMAL;
+    constexpr uint32_t NO_HOOK_ROWS = RowBit(ROW_SHADOW_MAP) | RowBit(ROW_SPRITES) | RowBit(ROW_ANIM_PAGES);
+    Expect(result == 0 && status_of(plugin) == STATUS_READY && plugin.block->rows_applied == NO_HOOK_ROWS
+               && plugin.block->rows_refused == ((ALL_ROWS & ~NO_HOOK_ROWS) | OFF_ROWS)
+               && Logged("site PACK_ENTRY 0x3416d50: skipped (WRITE_FAILED)") && !Logged("skipped (NO_MEMORY)")
+               && Logged("PARTS_CALL 0x33f2cb8: skipped (ROW)"),
+           "dll: a hook whose bytes changed under the loader's write leaves every hook row out (WRITE_FAILED)");
+    uint32_t rows_seen = 0;
+    bool hook_lines = true;
+    for (const Site& site : SITES) {
+      const uint32_t row = RowBit(static_cast<Row>(site.row));
+      if (site.kind != SITE_HOOK || (ALL_ROWS & row) == 0) continue;
+      char line[96];
+      std::snprintf(line, sizeof(line), "renodx_attila64: site %s %#x: skipped (%s)", LABEL_WORDS[site.label], site.address,
+                    (((rows_seen & row) == 0) ? "WRITE_FAILED" : "ROW"));
+      const uint8_t first_byte = site.window[SITE_MARGIN] ^ (((rows_seen & row) == 0) ? 0xff : 0);
+      hook_lines = hook_lines && Logged(line) && *at(site.address) == first_byte;
+      rows_seen |= row;
+    }
+    Expect(hook_lines && rows_seen == (ALL_ROWS & ~NO_HOOK_ROWS & ~RowBit(ROW_SOLDIER_PARTS)),
+           "dll: each row's first hook site has its WRITE_FAILED line, a later one its row's");
+  }
+
+  // The loader says it hooked the first site (the bone flush row's) and left the game's bytes there: a failed write,
+  // that row is out and the other rows go in.
+  write_game();
+  lying_hook_calls = 1;
+  {
+    const auto [plugin, result] = init_copy(L"hook_lies", MODULE_NAME, api);
+    Expect(result == 0 && lying_hook_calls == 0 && plugin.block->rows_applied == (ALL_ROWS & ~RowBit(ROW_BONE_FLUSH))
+               && plugin.block->rows_refused == (RowBit(ROW_BONE_FLUSH) | OFF_ROWS) && plugin.block->rows_tried == ALL_ROWS
+               && Logged("site PACK_ENTRY 0x3416d50: skipped (WRITE_FAILED)") && !Logged("PACK_ENTRY 0x3416d50: applied")
+               && site_untouched(SITES[LABEL_PACK_ENTRY]) && Logged("rows: bone flush off, pass draw on"),
+           "dll: a hook the loader only claims is a failed write, its row out and the other rows in");
+    plugin.game_started(&api);
+    char sites_in[64];
+    std::snprintf(sites_in, sizeof(sites_in), "game started: %zu sites unchanged", FAKE_GAME_SITE_COUNT - 1);
+    Expect(plugin.block->rows_changed.load() == 0 && Logged(sites_in), "dll: the claimed hook's site is not re-checked");
+  }
 
   // The loader refuses the sprite site's jump (the only write of this init: the shadow sizes stay the game's): the
   // site keeps the game's bytes, its row is out and the other rows go in.
@@ -2721,6 +2790,125 @@ int wmain(int argc, wchar_t** argv) {
     Expect(result == 0 && plugin.block->rows_applied == ALL_ROWS && shadow_sizes(2048.f, 1024.f)
                && Logged("renodx_attila64: shadow map: game's size (ShadowMapSize=") && Logged(" out of range)"),
            "shadow: a key outside 0..2 writes nothing");
+  }
+  // Animation pages: the AnimationPages key of [Attila64Plugin.Values] on the DirectX 11 route. A count in
+  // ANIMATION_PAGES_MIN..ANIMATION_PAGES_MAX is stored at the data site, at init only; anything else stores nothing.
+  // `value_before`: what the game's value holds before the init (the game's own: 0).
+  {
+    const Site& pages_site = SITES[LABEL_ANIM_PAGES];
+    constexpr uint32_t PAGES_ROW = RowBit(ROW_ANIM_PAGES);
+    constexpr const char* SITE_STORED = "renodx_attila64: site ANIM_PAGES 0x526e79c: applied";
+    constexpr const char* SITE_KEPT = "renodx_attila64: site ANIM_PAGES 0x526e79c: applied (game's bytes kept)";
+    constexpr const char* VALUE_LINES = "renodx_attila64: animation pages";
+    const auto pages_stored = [&] {
+      uint32_t pages = 0;
+      std::memcpy(&pages, at(pages_site.address), sizeof(pages));
+      return pages;
+    };
+    // The store is ours, never the loader's: its patch or hook may refuse a data page in the game.
+    const auto loader_left_pages_alone = [&] {
+      return !loader_sites.empty() && std::ranges::find(loader_sites, pages_site.address) == loader_sites.end();
+    };
+    const auto pages_case = [&](const wchar_t* folder, const wchar_t* key_text, bool dx11, uint32_t value_before = 0,
+                                bool install_key_off = false) {
+      SetEnvironmentVariableA(tweaks::ROUTE_VARIABLE, (dx11 ? "1" : nullptr));
+      set_ini_key_off(install_key_off ? ROW_INI_KEYS[ROW_ANIM_PAGES] : nullptr);
+      if (key_text != nullptr) {
+        WritePrivateProfileStringW(INI_VALUES_SECTION, INI_ANIMATION_PAGES, key_text, ini_path.c_str());
+      }
+      write_game();
+      std::memcpy(at(pages_site.address), &value_before, sizeof(value_before));
+      return init_copy(folder, MODULE_NAME, api);
+    };
+    Expect(pages_site.kind == SITE_DATA && pages_site.address == 0x526e79c && ANIMATION_PAGES_MIN == 11
+               && ANIMATION_PAGES_MAX == 64 && std::wstring_view(ROW_INI_KEYS[ROW_ANIM_PAGES]) == L"AnimPages"
+               && std::wstring_view(INI_ANIMATION_PAGES) == L"AnimationPages" && ROW_ANIM_PAGES == 17,
+           "pages: the row's site, keys and bounds");
+    {
+      const auto [plugin, result] = pages_case(L"pages_16", L"16", true);
+      Expect(result == 0 && plugin.block->rows_applied == ALL_ROWS && pages_stored() == 16 && Logged(SITE_STORED)
+                 && loader_left_pages_alone() && !Logged(SITE_KEPT) && Logged("renodx_attila64: animation pages 16: written")
+                 && !Logged("animation pages: game's count") && Logged(", animation pages on"),
+             "pages: AnimationPages=16 is stored at init, the row is in");
+      plugin.game_started(&api);
+      Expect(plugin.block->rows_changed.load() == 0 && Logged(every_site_unchanged),
+             "pages: game start counts the stored value's site as unchanged");
+      // Restart-only: a key written after the init changes nothing in this run.
+      WritePrivateProfileStringW(INI_VALUES_SECTION, INI_ANIMATION_PAGES, L"32", ini_path.c_str());
+      log_lines.clear();
+      plugin.game_started(&api);
+      Expect(pages_stored() == 16 && plugin.block->rows_changed.load() == 0 && Logged(every_site_unchanged),
+             "pages: a key rewritten after the init is not read again, the value stays");
+      // The game's own handler (a typed console command) storing after our init: seen, never rewritten.
+      const uint32_t typed = 20;
+      std::memcpy(at(pages_site.address), &typed, sizeof(typed));
+      plugin.game_started(&api);
+      Expect(pages_stored() == typed && plugin.block->rows_changed.load() == PAGES_ROW
+                 && Logged("renodx_attila64: site ANIM_PAGES changed after we patched it"),
+             "pages: a value changed after the init is seen and left alone");
+    }
+    for (const auto& [folder, key_text, pages] :
+         {std::tuple{L"pages_11", L"11", 11u}, std::tuple{L"pages_64", L"64", 64u}}) {
+      const auto [plugin, result] = pages_case(folder, key_text, true);
+      char written[64];
+      std::snprintf(written, sizeof(written), "renodx_attila64: animation pages %u: written", pages);
+      Expect(result == 0 && plugin.block->rows_applied == ALL_ROWS && pages_stored() == pages && Logged(SITE_STORED)
+                 && loader_left_pages_alone() && !Logged(SITE_KEPT) && Logged(written),
+             "pages: both ends of the range are stored");
+    }
+    for (const auto& [folder, key_text] : {std::pair<const wchar_t*, const wchar_t*>{L"pages_0", L"0"},
+                                           std::pair<const wchar_t*, const wchar_t*>{L"pages_no_key", nullptr}}) {
+      const auto [plugin, result] = pages_case(folder, key_text, true);
+      Expect(result == 0 && plugin.block->rows_applied == ALL_ROWS && pages_stored() == 0 && Logged(SITE_KEPT)
+                 && Logged("renodx_attila64: animation pages: game's count")
+                 && !Logged("animation pages: game's count (")
+                 && Logged(", animation pages on"),
+             "pages: 0 or no key stores nothing, the row is in");
+      plugin.game_started(&api);
+      Expect(plugin.block->rows_changed.load() == 0 && Logged(every_site_unchanged),
+             "pages: game start counts the kept value's site as unchanged");
+    }
+    for (const auto& [folder, key_text, line] :
+         {std::tuple{L"pages_10", L"10", "renodx_attila64: animation pages: game's count (AnimationPages=10 out of range)"},
+          std::tuple{L"pages_65", L"65", "renodx_attila64: animation pages: game's count (AnimationPages=65 out of range)"},
+          std::tuple{L"pages_minus_1", L"-1",
+                     "renodx_attila64: animation pages: game's count (AnimationPages=-1 out of range)"}}) {
+      const auto [plugin, result] = pages_case(folder, key_text, true);
+      Expect(result == 0 && plugin.block->rows_applied == ALL_ROWS && pages_stored() == 0 && Logged(SITE_KEPT)
+                 && Logged(line) && !Logged(": written"),
+             "pages: a count outside 11..64 stores nothing and says so");
+    }
+    {
+      const auto [plugin, result] = pages_case(L"pages_not_dx11", L"16", false);
+      Expect(result == 0 && plugin.block->rows_applied == ALL_ROWS && pages_stored() == 0 && Logged(SITE_KEPT)
+                 && Logged("renodx_attila64: animation pages: game's count (AnimationPages=16 not written: not DX11)")
+                 && !Logged(": written"),
+             "pages: nothing is stored off the DirectX 11 route");
+    }
+    {
+      // Someone set the value before us: the row is refused and the value is theirs.
+      const auto [plugin, result] = pages_case(L"pages_differs", L"16", true, 5);
+      Expect(result == 0 && plugin.block->rows_applied == (ALL_ROWS & ~PAGES_ROW)
+                 && plugin.block->rows_refused == (OFF_ROWS | PAGES_ROW) && (plugin.block->rows_tried & PAGES_ROW) != 0
+                 && pages_stored() == 5 && Logged("renodx_attila64: site ANIM_PAGES 0x526e79c: skipped (DIFFERS)")
+                 && !Logged(SITE_STORED) && !Logged(VALUE_LINES) && Logged(", animation pages off"),
+             "pages: a value that is not 0 before the init refuses the row, nothing is stored");
+      plugin.game_started(&api);
+      char without_pages[64];
+      std::snprintf(without_pages, sizeof(without_pages), "game started: %zu sites unchanged", FAKE_GAME_SITE_COUNT - 1);
+      Expect(plugin.block->rows_changed.load() == 0 && Logged(without_pages),
+             "pages: a refused value's site is not counted at the game's start");
+    }
+    {
+      const auto [plugin, result] = pages_case(L"pages_off", L"16", true, 0, true);
+      Expect(result == 0 && plugin.block->rows_applied == (ALL_ROWS & ~PAGES_ROW)
+                 && plugin.block->rows_refused == (OFF_ROWS | PAGES_ROW) && (plugin.block->rows_tried & PAGES_ROW) == 0
+                 && pages_stored() == 0 && Logged("renodx_attila64: site ANIM_PAGES 0x526e79c: skipped (OFF)")
+                 && !Logged(SITE_STORED) && !Logged(VALUE_LINES) && Logged(", animation pages off"),
+             "pages: AnimPages=0 leaves the row out, nothing is stored");
+    }
+    SetEnvironmentVariableA(tweaks::ROUTE_VARIABLE, nullptr);
+    set_ini_key_off(nullptr);
   }
   // Two Shadow Cascades Under Rays: the ShadowCascades key of the same section on the DirectX 11 route. 1 writes
   // Medium's numbers (2 cascades, 0) over High's (3, 1) and Max's (4, 2); the sizes follow their own key.
@@ -2910,6 +3098,23 @@ int wmain(int argc, wchar_t** argv) {
                && !Logged("could not be put back"),
            "shadow: after a refused write the row's later sites are skipped for the row, only the earlier ones withdrawn");
   }
+  // The loader says it wrote the second size and wrote nothing: the same as a refused write, the game's bytes
+  // everywhere and no size reported as patched.
+  write_game();
+  lying_patch_calls = 1u << 1;
+  {
+    const auto [plugin, result] = init_copy(L"shadow_second_write_lies", MODULE_NAME, api);
+    Expect(result == 0 && lying_patch_calls == 0 && plugin.block->rows_applied == (ALL_ROWS & ~RowBit(ROW_SHADOW_MAP))
+               && plugin.block->rows_refused == (RowBit(ROW_SHADOW_MAP) | OFF_ROWS) && shadow_sizes(2048.f, 1024.f)
+               && !Logged("renodx_attila64: shadow map"),
+           "shadow: a second write the loader only claims leaves the row out and the game's bytes everywhere");
+    Expect(Logged("site SHADOW_SIZE_MAX 0x30e46eb: skipped (WRITE_FAILED)") && Logged("site SHADOW_COUNT_MAX 0x30e470c: skipped (ROW)")
+               && Logged("site SHADOW_EXTRA_MAX 0x30e4717: skipped (ROW)") && Logged("site SHADOW_SIZE_MEDIUM 0x30e4737: skipped (ROW)")
+               && Logged("site SHADOW_SIZE_HIGH 0x30e46b7: withdrawn") && Logged("site SHADOW_COUNT_HIGH 0x30e46d8: withdrawn")
+               && Logged("site SHADOW_EXTRA_HIGH 0x30e46e3: withdrawn") && !Logged("_MAX 0x30e46eb: withdrawn")
+               && !Logged("could not be put back"),
+           "shadow: after a claimed write the row's later sites are skipped for the row, the earlier ones withdrawn");
+  }
   // The loader refuses the third write and then the first put-back (the sprite site's write comes between them): that
   // size keeps our bytes, its line says so, the row stays out and none of its sites is re-checked at the game's start.
   write_game();
@@ -2941,8 +3146,28 @@ int wmain(int argc, wchar_t** argv) {
   *at(BUILD_ID_NOTE_ADDRESS + 20) ^= 1;
   {
     const auto [plugin, result] = init_copy(L"wrong_game", MODULE_NAME, api);
-    Expect(result == 1 && status_of(plugin) == STATUS_WRONG_GAME && every_site_untouched() && !Logged("loader frame cap"),
+    Expect(result == 1 && status_of(plugin) == STATUS_WRONG_GAME && every_site_untouched() && !Logged("loader frame cap")
+               && Logged("renodx_attila64: not used: another game build"),
            "dll: another game build refuses and writes nothing");
+  }
+  // write_game puts the fake game's header back after each of these cases.
+  write_game();
+  *at(GAME_LO + 1) ^= 1;
+  {
+    const auto [plugin, result] = init_copy(L"no_elf_magic", MODULE_NAME, api);
+    Expect(result == 1 && status_of(plugin) == STATUS_WRONG_GAME && every_site_untouched()
+               && Logged("renodx_attila64: not used: another game build"),
+           "dll: no ELF magic at the game's start refuses and writes nothing");
+  }
+  // The loader's range is checked first and alone decides: with another game start nothing of the game is read.
+  {
+    LoaderApi other_start = api;
+    other_start.game_lo = 0x10000;
+    const auto [plugin, result] = init_copy(L"wrong_start_no_magic", MODULE_NAME, other_start);
+    Expect(result == 1 && status_of(plugin) == STATUS_WRONG_LOADER && every_site_untouched()
+               && Logged("renodx_attila64: not used: loader interface or game range not as written for")
+               && !Logged("another game build"),
+           "dll: another game start and no ELF magic: the loader's line (the range is checked before the game is read)");
   }
 
   write_game();
@@ -2950,9 +3175,33 @@ int wmain(int argc, wchar_t** argv) {
     LoaderApi short_range = api;
     short_range.game_hi = GAME_HI_MIN - 1;
     const auto [plugin, result] = init_copy(L"wrong_loader", MODULE_NAME, short_range);
-    Expect(result == 1 && status_of(plugin) == STATUS_WRONG_LOADER && site_untouched(SITES[0]) && !Logged("loader frame cap"),
+    Expect(result == 1 && status_of(plugin) == STATUS_WRONG_LOADER && every_site_untouched() && !Logged("loader frame cap")
+               && Logged("renodx_attila64: not used: loader interface or game range not as written for"),
            "dll: a short game range refuses");
   }
+  for (const auto& [folder, api_version, game_lo, what] :
+       {std::tuple{L"wrong_api", uint32_t{0}, uintptr_t{GAME_LO}, "dll: api version 0 refuses and writes nothing"},
+        std::tuple{L"wrong_start", uint32_t{LOADER_API_VERSION}, uintptr_t{0x10000},
+                   "dll: another game start refuses and writes nothing"}}) {
+    LoaderApi other = api;
+    other.api_version = api_version;
+    other.game_lo = game_lo;
+    const auto [plugin, result] = init_copy(folder, MODULE_NAME, other);
+    Expect(result == 1 && status_of(plugin) == STATUS_WRONG_LOADER && every_site_untouched() && !Logged("loader frame cap")
+               && Logged("renodx_attila64: not used: loader interface or game range not as written for"),
+           what);
+  }
+  {
+    LoaderApi newer = api;
+    newer.api_version = LOADER_API_VERSION + 1;
+    newer.game_hi = GAME_HI_MIN + 0x1000;
+    const auto [plugin, result] = init_copy(L"newer_loader", MODULE_NAME, newer);
+    Expect(result == 0 && status_of(plugin) == STATUS_READY && plugin.block->rows_applied == ALL_ROWS
+               && plugin.block->rows_refused == OFF_ROWS && *at(SITES[LABEL_PACK_ENTRY].address) == 0xe9
+               && Logged("PACK_ENTRY 0x3416d50: applied") && !Logged("not used:"),
+           "dll: a newer api and a longer game range are accepted, the sites go in");
+  }
+  write_game();
   {
     const auto [plugin, result] = init_copy(L"renamed", L"renodx_attila64_old.dll", api);
     Expect(result == 1 && status_of(plugin) == STATUS_WRONG_LOADER && Logged("renamed") && every_site_untouched()

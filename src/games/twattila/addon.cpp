@@ -1115,6 +1115,17 @@ void BuildRuntimeData() {
 // (graphics_hooks.hpp) and engine tweaks (filled in ConfigureAddon).
 std::array<tw::engine_tweaks::Option, 4> unit_detail;  // foot soldiers, cavalry, elephants, artillery
 float big_battle_fix = 0.f;
+// The port's big battle fix: the choice of ANIMATION_PAGE_COUNTS, the animation cache's pages at the next start (the
+// engine plugin's animation pages row; 0 = the game's own count).
+float animation_pages_row = 0.f;
+constexpr std::array<int, 4> ANIMATION_PAGE_COUNTS = {0, 16, 32, 64};
+// A count outside the plugin's range would be written, stored by nobody, and keep the restart note up for good.
+static_assert(std::ranges::all_of(ANIMATION_PAGE_COUNTS, [](int pages) {
+                return pages == 0
+                       || (pages >= twattila::attila64_plugin::ANIMATION_PAGES_MIN
+                           && pages <= twattila::attila64_plugin::ANIMATION_PAGES_MAX);
+              }),
+              "every Big Battle Animation Room choice is 0 or a count the engine plugin stores");
 float small_soldiers_as_sprites = 0.f;
 float sprite_size = 20.f;  // pixels on screen
 float ssr_denoiser = 1.f;  // ssr_hiz.hpp: the resolve's history
@@ -1229,6 +1240,7 @@ enum class PluginRow : uint8_t {
   BATTLE_STEP = twattila::attila64_plugin::ROW_BATTLE_STEP,
   CONTACT_SPLIT = twattila::attila64_plugin::ROW_CONTACT_SPLIT,
   SOLDIER_PARTS = twattila::attila64_plugin::ROW_SOLDIER_PARTS,
+  ANIM_PAGES = twattila::attila64_plugin::ROW_ANIM_PAGES,
   TWEAKS = 0xFE,
   NONE = 0xFF,
 };
@@ -1241,7 +1253,7 @@ struct GameCodeRow {
   PluginRow plugin_row = PluginRow::NONE;
 };
 
-constexpr std::array<GameCodeRow, 45> GAME_CODE_ROWS = {{
+constexpr std::array<GameCodeRow, 46> GAME_CODE_ROWS = {{
     {.match = "GraphicsUnitDetailSmall", .plugin_row = PluginRow::UNIT_LOD},
     {.match = "GraphicsUnitDetailMedium", .plugin_row = PluginRow::UNIT_LOD},
     {.match = "GraphicsUnitDetailLarge", .plugin_row = PluginRow::UNIT_LOD},
@@ -1269,6 +1281,7 @@ constexpr std::array<GameCodeRow, 45> GAME_CODE_ROWS = {{
     // The plugin writes the cascade sites of its shadow map row at the next start (ShadowCascades).
     {.match = "RayTracedShadowCascades", .plugin_row = PluginRow::SHADOW_MAP},
     {.match = "GraphicsBigBattleFix"},
+    {.match = "GraphicsAnimationPages", .plugin_row = PluginRow::ANIM_PAGES},
     {.match = "GraphicsSmallSoldiersAsSprites", .plugin_row = PluginRow::SPRITES},
     {.match = "GraphicsSpriteSize", .plugin_row = PluginRow::SPRITES},
     {.match = "RayTracedSkipShadowPass", .plugin_row = PluginRow::PASS_DRAW},
@@ -1764,13 +1777,15 @@ float faster_battle_step_row = FASTER_BATTLE_STEP_DEFAULT;
 // until then: the row and its status line show only once S-C measured it (true since the 11-28 batch), and the
 // add-on writes the plugin's default until then.
 constexpr bool BATTLE_STEP_ROW_MEASURED = true;
-// Multithreaded Collisions (the port only, Experimental, Off: PK8 Stage B 14): the 64-bit engine plugin's contact
-// split, its CORE_SPLIT core_wanted bit (attila64_plugin_link::Update).
-float multithreaded_collisions_row = 0.f;
+// Multithreaded Collisions (the port only, Experimental): the 64-bit engine plugin's contact split, its CORE_SPLIT
+// core_wanted bit (attila64_plugin_link::Update). Its default is the plugin's: On (ATN 12-06 after the batch's G-E1,
+// +7 % battle steps for about 2 % fps; PK8 Stage B 14 had Off).
+constexpr float MULTITHREADED_COLLISIONS_DEFAULT = (twattila::attila64_plugin_link::CONTACT_SPLIT_DEFAULT ? 1.f : 0.f);
+float multithreaded_collisions_row = MULTITHREADED_COLLISIONS_DEFAULT;
 // deviation: from PK8 Stage B 14, which gives no state before the batch, because PK2P P1a's form hides the row (as
-// BATTLE_STEP_ROW_MEASURED does): the row and its status line show only once the batch measured it (true: a release
-// step, ATN decides the default), and while hidden the add-on writes no CORE_SPLIT (rp1a_ S1).
-constexpr bool CONTACT_SPLIT_ROW_MEASURED = false;
+// BATTLE_STEP_ROW_MEASURED does): the row and its status line show only once the batch measured it (true since the
+// 12-06 batch's G-E1), and while hidden the add-on writes no CORE_SPLIT (rp1a_ S1).
+constexpr bool CONTACT_SPLIT_ROW_MEASURED = true;
 // Loader Frame Cap (the port only, off: ATN 11-26): the 64-bit loader's 240 fps cap at the next start, through the
 // engine plugin (attila64_plugin_link::MirrorRestartValues).
 float loader_frame_cap_row = 0.f;
@@ -2434,6 +2449,10 @@ void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchain* swap
                                                           engine_code_row != 0.f);
       // src: the 32-bit shadow_map::Set call below (the row on and the rays' shadows on).
       twattila::attila64_plugin_link::MirrorShadowCascades(shadow_cascades_row != 0.f && rt_settings.shadows_only);
+      // A hand-edited ReShade.ini may hold any choice: the nearest one of the table.
+      const int animation_pages_choice =
+          std::clamp(static_cast<int>(animation_pages_row), 0, static_cast<int>(ANIMATION_PAGE_COUNTS.size()) - 1);
+      twattila::attila64_plugin_link::MirrorAnimationPages(ANIMATION_PAGE_COUNTS[animation_pages_choice]);
       // The scale rows' hooks, folded as the 32-bit hooks fold them (graphics_hooks.hpp OnUnitDistances, its battle
       // budget 1 until Big Battle Fix; engine_code.hpp's 1 / Model Detail squared); the other scales neutral.
       std::array<float, plugin::SCALE_COUNT> scales = plugin::NEUTRAL_SCALES;
@@ -2727,6 +2746,7 @@ void ConfigureAddon() {
       {"GraphicsUnitVariety", 1.f},
       {"GraphicsFootstepEffects", 1.f},
       {"GraphicsBigBattleFix", 0.f},
+      {"GraphicsAnimationPages", 0.f},
       {"GraphicsSmallSoldiersAsSprites", 0.f},
       {"GraphicsSpriteSize", 20.f},
       {"GraphicsShadowMapSize", 0.f},
@@ -3280,6 +3300,22 @@ void ConfigureAddon() {
       empty_line(),
   });
   if constexpr (ATTILA64) {
+    // The port's big battle fix, right after the 32-bit row (hidden here): more pages for the game's animation cache,
+    // stored by the engine plugin at the next start. A key of its own: the 32-bit row's saved 0 / 1 is no choice of
+    // these. Its choices are ANIMATION_PAGE_COUNTS.
+    settings.insert(
+        std::next(std::ranges::find(settings, "GraphicsBigBattleFix", &renodx::utils::settings::Setting::key)),
+        new renodx::utils::settings::Setting{
+            .key = "GraphicsAnimationPages",
+            .binding = &animation_pages_row,
+            .value_type = renodx::utils::settings::SettingValueType::INTEGER,
+            .default_value = 0.f,
+            .label = "Big Battle Animation Room",
+            .section = "Graphics (Experimental)",
+            .tooltip = "In huge fights the game runs out of room to animate every soldier: some soldiers and their\n"
+                       "shadows stretch and jump around. More room fixes it. More video memory. Applies after a restart.",
+            .labels = {"Game's", "16", "32", "64"},
+        });
     // pkgb 4.5, one row (B3). Its default is Grass Detail Distance's, today's look: never another one before gate GB8
     // (R-604, then G5 picks it); 1x at least, as the grass row.
     settings.insert(
@@ -3580,6 +3616,20 @@ void ConfigureAddon() {
                                  && twattila::attila64_plugin_link::ShadowMapSizePending();
                         },
                     });
+    // The animation pages row's restart note the same way (the plugin stores the count at the next start).
+    const auto animation_pages_setting =
+        std::ranges::find(settings, "GraphicsAnimationPages", &renodx::utils::settings::Setting::key);
+    settings.insert(std::next(animation_pages_setting),
+                    new renodx::utils::settings::Setting{
+                        .value_type = renodx::utils::settings::SettingValueType::TEXT,
+                        .label = RESTART_NOW,
+                        .section = (*animation_pages_setting)->section,
+                        .tint = RESTART_TINT,
+                        .is_visible = [row = *animation_pages_setting] {
+                          return (row->is_visible == nullptr || row->is_visible())
+                                 && twattila::attila64_plugin_link::AnimationPagesPending();
+                        },
+                    });
     // The plugin's note in graphics_status's place (the engine values it reports are the 32-bit game's): one row per
     // lookup result, at most one shown.
     auto note_at = std::ranges::find(settings, graphics_status);
@@ -3829,11 +3879,11 @@ void ConfigureAddon() {
         .status_prefix = "Battle step",
         .measured = BATTLE_STEP_ROW_MEASURED,
     });
-    // src: PK8 Stage B 14 (name, tooltip, default Off; the texts in CONTACT_SPLIT_TEXTS).
+    // src: PK8 Stage B 14 (name, tooltip; the texts in CONTACT_SPLIT_TEXTS); the default the plugin's (On, ATN 12-06).
     add_engine_row({
         .key = "MultithreadedCollisions",
         .binding = &multithreaded_collisions_row,
-        .default_value = 0.f,
+        .default_value = MULTITHREADED_COLLISIONS_DEFAULT,
         .label = "Multithreaded Collisions (Experimental)",
         .tooltip = "Checks soldier collisions on more CPU threads. Same battle results.",
         .plugin_row = PluginRow::CONTACT_SPLIT,

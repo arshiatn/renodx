@@ -56,11 +56,9 @@ int wmain(int argc, wchar_t** argv) {
   loader = &api;
   const auto at = [](uintptr_t address) { return reinterpret_cast<uint8_t*>(address); };
 
+  // The build itself is the DLL's to check: its init on this file below accepts it, and a last copy refuses the
+  // file with one byte of its build id changed.
   Expect(image.end == GAME_HI_MIN, "the last load segment ends where sites.h says");
-  Expect(CheckIdentity(api) == STATUS_READY, "the game file is the build sites.h was made for");
-  *at(BUILD_ID_NOTE_ADDRESS + 16) ^= 1;
-  Expect(CheckIdentity(api) == STATUS_WRONG_GAME, "control: a wrong build id");
-  *at(BUILD_ID_NOTE_ADDRESS + 16) ^= 1;
 
   const auto word_at = [&](uintptr_t address) {
     uint32_t word = 0;
@@ -76,11 +74,25 @@ int wmain(int argc, wchar_t** argv) {
       Expect(CheckSite(site, FOREIGN).refusal != REFUSAL_NONE, "control: one byte changed in the window");
       *at(address) ^= 1;
     }
-    Site moved = site;
-    ++moved.address;
-    Expect(CheckSite(moved, FOREIGN).refusal != REFUSAL_NONE, "control: the site moved by one");
+    // Not for a data site: its window is all zero, the same one byte on. Its address is proven below, by the game's
+    // two instructions that name it.
+    if (site.kind != SITE_DATA) {
+      Site moved = site;
+      ++moved.address;
+      Expect(CheckSite(moved, FOREIGN).refusal != REFUSAL_NONE, "control: the site moved by one");
+    }
 
     AppliedSite applied;
+    if (site.kind == SITE_DATA) {
+      const uint32_t value = 16;
+      ApplyData(site, reinterpret_cast<const uint8_t*>(&value), &applied);
+      Expect(applied.applied && word_at(site.address) == value && SiteUnchanged(site, applied),
+             "the data site's value is stored directly, snapshot matches");
+      std::memset(at(site.address), 0, site.length);
+      Expect(!SiteUnchanged(site, applied) && CheckSite(site, FOREIGN).refusal == REFUSAL_NONE,
+             "the data site back at zero");
+      continue;
+    }
     if (site.kind == SITE_PATCH) {
       // Any other bytes do for the write and its way back.
       std::array<uint8_t, SITE_MAX_LENGTH> other = {};
@@ -113,11 +125,30 @@ int wmain(int argc, wchar_t** argv) {
       Expect(std::all_of(at(site.address + 5), at(site.address + site.length), [](uint8_t byte) { return byte == 0xcc; }),
              "the site's bytes after the jump are int3");
     } else {
-      Expect(ApplySite(api, site, REPLACEMENTS[site.label], &applied) == REFUSAL_NONE, "the fake loader hooks the site");
+      Expect(api.hook(site.address, site.window.data() + SITE_MARGIN, site.length, REPLACEMENTS[site.label]) != nullptr,
+             "the fake loader hooks the site");
     }
-    Expect(*at(site.address) == 0xe9 && SiteUnchanged(site, applied), "the site jumps to ours, snapshot matches");
+    Expect(*at(site.address) == 0xe9 && (site.kind != SITE_MID || SiteUnchanged(site, applied)),
+           "the site jumps to ours (the mid-function site: its snapshot matches)");
     std::memcpy(at(site.address), site.window.data() + SITE_MARGIN, site.length);
     Expect(CheckSite(site, FOREIGN).refusal == REFUSAL_NONE, "the site restored");
+  }
+
+  // The animation pages' value in the game's own code: its one read, mov eax, [rip + rel32] then test eax, eax, and
+  // the handler that takes its address, mov esi, imm32 then a jump.
+  {
+    constexpr uintptr_t PAGES_READ = 0x33f0316;
+    constexpr uintptr_t PAGES_HANDLER = 0x3400b90;
+    const Site& pages = SITES[LABEL_ANIM_PAGES];
+    Expect(*at(PAGES_READ) == 0x8b && *at(PAGES_READ + 1) == 0x05
+               && PAGES_READ + 6 + static_cast<int32_t>(word_at(PAGES_READ + 2)) == pages.address
+               && *at(PAGES_READ + 6) == 0x85 && *at(PAGES_READ + 7) == 0xc0,
+           "animation pages: the game's read of the value names the site's address");
+    Expect(*at(PAGES_HANDLER) == 0xbe && word_at(PAGES_HANDLER + 1) == pages.address && *at(PAGES_HANDLER + 5) == 0xe9,
+           "animation pages: the handler that stores the value takes the site's address");
+    Expect(pages.kind == SITE_DATA && pages.row == ROW_ANIM_PAGES && pages.address + pages.length <= image.end
+               && pages.address >= image.writable_lo && pages.address + pages.length <= image.writable_hi,
+           "animation pages: the site lies in the game's writable data");
   }
 
   // The shadow row in the game's own code: each size is the immediate of a mov rax, imm64 that holds one float twice
@@ -369,13 +400,13 @@ int wmain(int argc, wchar_t** argv) {
   WriteLoaderGuards();
   const size_t near_code_before = near_code_used;
   // The battle step row reads the game's own code here: as it expects, with no line. The contact split row too, at
-  // init and again at the game's start, with every site of ours in; its bit is not in the build's default, so its
-  // lane says off.
-  const Plugin plugin = ExpectPluginDll(api, argv[1], false, ENGINE_NOT_USED_YET, ENGINE_OFF);
+  // init and again at the game's start, with every site of ours in; its bit is in the build's default, so its lane
+  // waits for the first tick.
+  const Plugin plugin = ExpectPluginDll(api, argv[1], false, ENGINE_NOT_USED_YET, ENGINE_NOT_USED_YET);
   Expect(!Logged("battle step: "), "battle step: init finds the code that was read");
   Expect(!Logged("contact split: ") && plugin.block != nullptr
              && plugin.block->engine_status.load()
-                    == ((uint32_t{ENGINE_NOT_USED_YET} << ENGINE_STEP_SHIFT) | (uint32_t{ENGINE_OFF} << ENGINE_SPLIT_SHIFT)),
+                    == ((uint32_t{ENGINE_NOT_USED_YET} << ENGINE_STEP_SHIFT) | (uint32_t{ENGINE_NOT_USED_YET} << ENGINE_SPLIT_SHIFT)),
          "contact split: init and the game's start find the code that was read");
   std::printf("  code near the game: %#zx bytes\n", near_code_used - near_code_before);
   Expect(near_code_used - near_code_before <= LOADER_NEAR_CODE_BYTES - LOADER_OWN_NEAR_CODE_BYTES,
@@ -539,9 +570,9 @@ int wmain(int argc, wchar_t** argv) {
                           | (uint32_t{ENGINE_NOT_USED_YET} << ENGINE_SPLIT_SHIFT)),
            "battle step, contact split: a second copy's init on the game file mapped again");
     DeleteFileW(ini_path.c_str());
-    Expect(second.block != nullptr && second.block->core_wanted.load() == (CORE_WANTED_DEFAULT | CORE_SPLIT)
+    Expect(second.block != nullptr && second.block->core_wanted.load() == CORE_WANTED_DEFAULT
                && !Logged("contact split: "),
-           "contact split: its install key 1 sets the row's bit, and only that");
+           "contact split: its install key 1 keeps the row's bit (the build's default holds it), and nothing else");
     if (second.init != nullptr) {
       {
         const std::scoped_lock lock(log_mutex);
@@ -606,7 +637,7 @@ int wmain(int argc, wchar_t** argv) {
     }
     Expect(pinned.init != nullptr && pinned.init(&api) == 0
                && pinned.block->engine_status.load()
-                      == ((uint32_t{ENGINE_NOT_USED_YET} << ENGINE_STEP_SHIFT) | (uint32_t{(before_init ? ENGINE_OTHER_MOD : ENGINE_OFF)} << ENGINE_SPLIT_SHIFT)),
+                      == ((uint32_t{ENGINE_NOT_USED_YET} << ENGINE_STEP_SHIFT) | (uint32_t{(before_init ? ENGINE_OTHER_MOD : ENGINE_NOT_USED_YET)} << ENGINE_SPLIT_SHIFT)),
            "pin: a copy's init, the contact split's lane 'another mod' with a window changed before it");
     if (pinned.init != nullptr) {
       if (!before_init) {
@@ -617,7 +648,7 @@ int wmain(int argc, wchar_t** argv) {
                      == ((uint32_t{ENGINE_NOT_USED_YET} << ENGINE_STEP_SHIFT) | (uint32_t{ENGINE_OTHER_MOD} << ENGINE_SPLIT_SHIFT))
                  && Logged("renodx_attila64: contact split: off (another mod changed the game code at 0x773ba6: hash 0x")
                  && Logged("renodx_attila64: contact split: off (another mod changed the game code at 0x78c91d: hash 0x")
-                 && Logged("is not the game's or PerfFix 7.5's)") && !Logged("game code differs"),
+                 && Logged("is not one this plugin checked (the game's, PerfFix 7.5's or 7.7.1's))") && !Logged("game code differs"),
              "pin: a changed window gives the lane 'another mod' and each window's line, at init and at the game's start");
       std::array<uint8_t, 0x20> dummy_manager = {};
       pinned.block->core_wanted.fetch_or(CORE_SPLIT);
@@ -712,6 +743,24 @@ int wmain(int argc, wchar_t** argv) {
                  && Logged("renodx_attila64: hand-over: task fetch 0x6e88f0: the game's bytes"),
              "hand-over on the game file: the task fetch holds the bytes that were read");
     }
+  }
+
+  // The build check on the game file: one byte of the build id changed, and a copy's init refuses the game and
+  // writes nothing (the first init above is the control: the same file accepted).
+  {
+    const Plugin copy = copy_on_the_game_again(L"wrong_build");
+    {
+      const std::scoped_lock lock(log_mutex);
+      log_lines.clear();
+    }
+    *at(BUILD_ID_NOTE_ADDRESS + 16) ^= 1;
+    Expect(copy.init != nullptr && copy.init(&api) == 1 && copy.block->status.load() == STATUS_WRONG_GAME
+               && Logged("renodx_attila64: not used: another game build")
+               && std::ranges::all_of(SITES, [&](const Site& site) {
+                    return std::memcmp(at(site.address), site.window.data() + SITE_MARGIN, site.length) == 0;
+                  }),
+           "the game file with another build id is refused, no site written");
+    *at(BUILD_ID_NOTE_ADDRESS + 16) ^= 1;
   }
 
   std::printf("%s: %d checks, %d failure(s)\n", ((failures == 0) ? "PASS" : "FAIL"), checks, failures);

@@ -26,6 +26,7 @@
 // part did not run.
 
 #include <windows.h>
+#include <xmmintrin.h>
 
 #include <algorithm>
 #include <array>
@@ -1642,6 +1643,7 @@ void FreshContact() {
   contact.original_ticks.store(0);
   contact.busy.store(false);
   contact.table_off = false;
+  contact.foreign_line_logged = false;
   contact.skip_period = NO_PERIOD;
   contact.handled_ticks = 0;
   contact.fence_ticks = 0;
@@ -1667,6 +1669,23 @@ void FreshContact() {
   block.engine_status.store(uint32_t{ENGINE_NOT_USED_YET} << ENGINE_SPLIT_SHIFT);
 }
 bool LaneIs(EngineState lane) { return block.engine_status.load() == (uint32_t{lane} << ENGINE_SPLIT_SHIFT); }
+// The test thread's MXCSR and x87 control word for a scope; at its end the two it found are back. The x87 status word
+// is cleared before each load: a control word that unmasks an exception must find none pending.
+struct FpWords {
+  FpWords(uint32_t mxcsr, uint16_t x87_control) {
+    __asm__ volatile("fnstcw %0" : "=m"(x87_before));
+    _mm_setcsr(mxcsr);
+    __asm__ volatile("fnclex\n\tfldcw %0" : : "m"(x87_control));
+  }
+  FpWords(const FpWords&) = delete;
+  FpWords& operator=(const FpWords&) = delete;
+  ~FpWords() {
+    _mm_setcsr(mxcsr_before);
+    __asm__ volatile("fnclex\n\tfldcw %0" : : "m"(x87_before));
+  }
+  uint32_t mxcsr_before = _mm_getcsr();
+  uint16_t x87_before = 0;
+};
 // The nodes detect dropped in the handled ticks since the row's state was fresh, over every test.
 uint64_t DropSum() { return std::accumulate(contact.drops.begin(), contact.drops.end(), uint64_t{0}); }
 
@@ -2735,6 +2754,124 @@ void RunContactCases() {
     Expect(std::ranges::all_of(step_lines, [](const std::string& line) { return line.size() < 1024; }),
            "contact lines: each under 1 KB");
   }
+
+  // The floating-point test (d10 3.4 item 4): with another mod's checked windows in use, a tick whose MXCSR or x87
+  // control word is outside the checked states is the game's, with one line; a tick inside them is the row's, the
+  // first with the windows' line. Without such windows no tick is tested.
+  {
+    base_scene();
+    KeepContactWorld();
+    // A member of the checked states: every sticky MXCSR flag set, so the value the row reads is the one set here;
+    // the x87 control word with its reserved bit 6 as the CPU keeps it. Outside them: denormals-are-zero, and the x87
+    // rounding up.
+    constexpr uint32_t MXCSR_INSIDE = FP_MXCSR_WANTED | 0x3f;
+    constexpr uint16_t X87_INSIDE = FP_X87_WANTED | 0x40;
+    constexpr uint32_t MXCSR_DAZ = MXCSR_INSIDE | 0x40;
+    constexpr uint16_t X87_UP = X87_INSIDE | 0x0800;
+    constexpr char FP_LINE[] = "renodx_attila64: contact split: partly (floating-point state: mxcsr 0x%x, x87 0x%x)";
+    constexpr std::string_view FP_WORDS = "floating-point state";
+    constexpr std::string_view IN_USE_WORDS = "checked windows in use";
+    char in_use[128];
+    std::snprintf(in_use, sizeof(in_use), "renodx_attila64: contact split: another mod's checked windows in use (mxcsr 0x%x, x87 0x%x, sw 0x",
+                  MXCSR_INSIDE, uint32_t{X87_INSIDE});
+    Expect((MXCSR_INSIDE & FP_MXCSR_MASK) == FP_MXCSR_WANTED && (X87_INSIDE & FP_X87_MASK) == FP_X87_WANTED
+               && (MXCSR_DAZ & FP_MXCSR_MASK) != FP_MXCSR_WANTED && (X87_UP & FP_X87_MASK) != FP_X87_WANTED
+               && CONTACT_REASON_FP_STATE + 1 == CONTACT_REASON_COUNT && CONTACT_REASON_WORDS[CONTACT_REASON_FP_STATE] == FP_WORDS,
+           "fp state: the test's two states are inside and outside the checked ones; the reason is the list's last");
+    // One tick of the kept world with the thread's two words set, the row's state fresh or as the tick before left it.
+    const auto tick_in = [](uint32_t mxcsr, uint16_t x87_control, bool fresh) {
+      const FpWords words(mxcsr, x87_control);
+      return RunContact(true, 0, fresh).handled;
+    };
+    // The same tick refused before the row touched anything: the game's, with the reason's one line for these words.
+    const auto refused_in = [&](uint32_t mxcsr, uint16_t x87_control) {
+      char line[128];
+      std::snprintf(line, sizeof(line), FP_LINE, mxcsr, uint32_t{x87_control});
+      FreshContact();
+      const FpWords words(mxcsr, x87_control);
+      return Refused() && LaneIs(ENGINE_PARTLY) && step_lines.size() == 1 && step_lines[0] == line && !contact.busy.load()
+             && contact.original_ticks.load() == 1 && contact.reasons_logged.load() == 1u << CONTACT_REASON_FP_STATE
+             && contact.refused_mxcsr == mxcsr && contact.refused_x87 == x87_control;
+    };
+
+    contact.foreign_windows = false;
+    Expect(tick_in(MXCSR_DAZ, X87_UP, true) && LaneIs(ENGINE_ACTIVE) && step_lines.size() == 1 && LinesWith(FP_WORDS) == 0
+               && LinesWith(IN_USE_WORDS) == 0 && contact.original_ticks.load() == 0,
+           "fp state: with the game's own windows a tick outside the checked states is the row's, without a line");
+
+    contact.foreign_windows = true;
+    Expect(tick_in(MXCSR_INSIDE, X87_INSIDE, true) && LaneIs(ENGINE_ACTIVE) && step_lines.size() == 2 && LinesWith(in_use) == 1
+               && step_lines[0].starts_with(in_use) && LinesWith(FP_WORDS) == 0 && contact.original_ticks.load() == 0
+               && contact.reasons_logged.load() == 0,
+           "fp state: another mod's windows, a checked state: the row's tick, the windows' line with the two words and the status word, the lane active");
+    Expect(tick_in(MXCSR_INSIDE, X87_INSIDE, false) && step_lines.size() == 2 && LaneIs(ENGINE_ACTIVE),
+           "fp state: the windows' line once, the next tick logs nothing");
+
+    Expect(refused_in(MXCSR_DAZ, X87_INSIDE), "fp state: denormals-are-zero set: the game's tick, the line with both words, partly");
+    Expect(refused_in(MXCSR_INSIDE, X87_UP), "fp state: the x87 rounding up: the game's tick, the line with both words, partly");
+    Expect(refused_in(MXCSR_DAZ, X87_UP), "fp state: both words outside: the game's tick, one line");
+    // From that tick on: a checked state again is the row's tick and writes the windows' line, its first passing
+    // tick; the lane stays partly; a second tick outside counts and logs nothing more.
+    Expect(tick_in(MXCSR_INSIDE, X87_INSIDE, false) && LaneIs(ENGINE_PARTLY) && LinesWith(in_use) == 1 && LinesWith(FP_WORDS) == 1
+               && step_lines.size() == 3,
+           "fp state: the next tick in a checked state is the row's, with the windows' line; partly stays");
+    {
+      const FpWords words(MXCSR_INSIDE, X87_UP);
+      Expect(Refused() && contact.original_ticks.load() == 2 && step_lines.size() == 3 && !contact.busy.load(),
+             "fp state: a second tick outside the checked states is the game's and logs nothing more");
+    }
+    Expect(tick_in(MXCSR_INSIDE, X87_INSIDE, false) && step_lines.size() == 3, "fp state: the windows' line once a run");
+
+    // Every bit of the two words, one at a time, from the member above: the tick is the row's exactly when the word
+    // under its mask is still the wanted value. The x87 word's reserved bits and its infinity bit are left out.
+    bool bits_hold = true;
+    for (uint32_t bit = 0; bit < 16; ++bit) {
+      const uint32_t mxcsr = MXCSR_INSIDE ^ (1u << bit);
+      const bool row_tick = (mxcsr & FP_MXCSR_MASK) == FP_MXCSR_WANTED;
+      if (row_tick ? !(tick_in(mxcsr, X87_INSIDE, true) && LinesWith(FP_WORDS) == 0 && LinesWith(IN_USE_WORDS) == 1)
+                   : !refused_in(mxcsr, X87_INSIDE)) {
+        std::printf("  fp state: mxcsr %#x is not %s\n", mxcsr, (row_tick ? "the row's tick" : "refused with its line"));
+        bits_hold = false;
+      }
+    }
+    for (const uint32_t bit : {0u, 1u, 2u, 3u, 4u, 5u, 8u, 9u, 10u, 11u}) {
+      const uint16_t x87_control = static_cast<uint16_t>(X87_INSIDE ^ (1u << bit));
+      const bool row_tick = (x87_control & FP_X87_MASK) == FP_X87_WANTED;
+      if (row_tick ? !(tick_in(MXCSR_INSIDE, x87_control, true) && LinesWith(FP_WORDS) == 0 && LinesWith(IN_USE_WORDS) == 1)
+                   : !refused_in(MXCSR_INSIDE, x87_control)) {
+        std::printf("  fp state: x87 control word %#x is not %s\n", x87_control, (row_tick ? "the row's tick" : "refused with its line"));
+        bits_hold = false;
+      }
+    }
+    Expect(bits_hold, "fp state: each bit of MXCSR and of the x87 control word changed alone: the row's tick or the game's, by the two masks");
+
+    // The ticks that are the game's by their own state stay so outside the checked states: no line, and none of them
+    // counted for this reason (the skip latch's tick counts as before).
+    const auto game_tick = [&](const std::function<void()>& set, uint32_t original_ticks, const char* what) {
+      FreshContact();
+      RestoreContactWorld();
+      set();
+      const std::vector<uint8_t> kept_world = world;
+      const std::vector<uint8_t> kept_id_set = id_set_world;
+      KeepContactWorld();
+      {
+        const FpWords words(MXCSR_DAZ, X87_UP);
+        Expect(Refused() && LaneIs(ENGINE_NOT_USED_YET) && step_lines.empty() && contact.reasons_logged.load() == 0
+                   && contact.original_ticks.load() == original_ticks,
+               what);
+      }
+      world = kept_world;
+      id_set_world = kept_id_set;
+    };
+    game_tick([] { At<uint8_t>(id_set_memory, ID_SET_GUARD) = 0; }, 0, "fp state: the pass's first call outside the checked states: no line, not counted");
+    game_tick([] { At<uint8_t>(scene.manager, CONTACT_RESORT) = 1; }, 0, "fp state: a re-sort asked for outside the checked states: no line, not counted");
+    game_tick([] { At<uint32_t>(scene.model, MODEL_TICK) = 300; }, 0, "fp state: a re-sort tick outside the checked states: no line, not counted");
+    game_tick([] { At<uint32_t>(scene.manager, CONTACT_OBJECT_COUNT) = MIN_OBJECTS - 1; }, 0,
+              "fp state: a short list outside the checked states: no line, not counted");
+    game_tick([] { contact.skip_period = 1; }, 1, "fp state: the skip latch's period outside the checked states: its own count, no line");
+    contact.foreign_windows = false;
+    FreshContact();
+  }
   {
     // The helper cap: the game's task threads, the battle core's count of usable cores (0: not read) and the
     // ContactCores test key (0: none) give the helpers a region queues (the tick's helpers are left in the queue and
@@ -3237,9 +3374,10 @@ void RunContactCases() {
 
 inline constexpr char CODE_DIFFERS_LINE[] = "renodx_attila64: contact split: off (game code differs at 0x%llx+0x%x)";
 inline constexpr char OTHER_MOD_LINE[] =
-    "renodx_attila64: contact split: off (another mod changed the game code at 0x%llx: hash 0x%016llx is not the game's or PerfFix 7.5's)";
-// The other mod's windows: the pinned masks, the list's first 18.
+    "renodx_attila64: contact split: off (another mod changed the game code at 0x%llx: hash 0x%016llx is not one this plugin checked (the game's, PerfFix 7.5's or 7.7.1's))";
+// The other mod's windows: the pinned masks, the list's first 18, each with this many allowed values.
 inline constexpr size_t WINDOW_COUNT = 18;
+inline constexpr size_t PIN_VALUES = 3;
 // One call of the row's code check as init makes its first: whether it held, and its line.
 struct CodeCheck {
   bool held = false;
@@ -3303,13 +3441,13 @@ void RunContactTableChecks() {
     }
   }
   ranges_in_order = ranges_in_order && mask_index == CONTACT_MASKS.size();
-  // The pin's shape: the 18 windows hold two allowed values each, the task-thread loop's mask none; the check's
+  // The pin's shape: the 18 windows hold three allowed values each, the task-thread loop's mask none; the check's
   // copy is the table.
-  Expect(std::ranges::all_of(std::span(CONTACT_MASKS).first(WINDOW_COUNT), [](const ContactMask& mask) { return mask.value_count == 2; })
+  Expect(std::ranges::all_of(std::span(CONTACT_MASKS).first(WINDOW_COUNT), [](const ContactMask& mask) { return mask.value_count == PIN_VALUES; })
              && CONTACT_MASKS.size() == WINDOW_COUNT + 1 && CONTACT_MASKS.back().value_count == 0
-             && CONTACT_MASK_VALUES.size() == 2 * WINDOW_COUNT && contact.mask_values == CONTACT_MASK_VALUES
+             && CONTACT_MASK_VALUES.size() == PIN_VALUES * WINDOW_COUNT && contact.mask_values == CONTACT_MASK_VALUES
              && ENGINE_OTHER_MOD == ENGINE_CODE_DIFFERS + 1 && ENGINE_OTHER_MOD <= ENGINE_LANE_MASK,
-         "pin: 18 windows with two allowed values each, the task-thread loop's mask without; the new lane state is appended");
+         "pin: 18 windows with three allowed values each, the task-thread loop's mask without; the new lane state is appended");
   bool entries_in_order = true;
   for (size_t index = 1; index < CONTACT_ENTRIES.size(); ++index) {
     const battle_step::ContactEntry& before = CONTACT_ENTRIES[index - 1];
@@ -3319,10 +3457,10 @@ void RunContactTableChecks() {
   Expect(ranges_in_order && CONTACT_RANGES.size() == 184 && CONTACT_RANGE_CHECKS.size() == 2441 && entries_in_order
              && CONTACT_ENTRIES.size() == 1415 && CONTACT_ENTRY_CHAIN == 0x43d70ccc80a103b8,
          "code tables: 184 ranges in address order without overlap, each range's masks inside it, in list order, none left over; 1415 entries in order");
-  Expect((CORE_WANTED_DEFAULT & CORE_SPLIT) == 0, "the contact split's bit is not in the build's default");
+  Expect((CORE_WANTED_DEFAULT & CORE_SPLIT) != 0, "the contact split's bit is in the build's default (ATN 12-06)");
   // The row's place in the block and in the site table: appended after the battle step's, its key as the batch tool
   // writes it, its one site the contact pass's first bytes, which the code check's range of the pass leaves out.
-  Expect(ROW_BATTLE_STEP == 12 && ROW_CONTACT_SPLIT == 13 && ROW_COUNT == 17
+  Expect(ROW_BATTLE_STEP == 12 && ROW_CONTACT_SPLIT == 13 && ROW_COUNT == 18
              && std::wstring_view(ROW_INI_KEYS[ROW_CONTACT_SPLIT]) == L"ContactSplit" && CORE_SPLIT == 1u << 3
              && ENGINE_SPLIT_SHIFT == 8,
          "the contact split's row, key, bit and lane");
@@ -3498,18 +3636,38 @@ void RunContactByteChecks() {
         0x4cf40bd417e02f03, 0x4cf40bd417e02f03, 0xfde0bad51b629e90, 0xfde0bad51b629e90, 0xfde0bad51b629e90, 0xfde0bad51b629e90,
         0xfaa4fd17198eaa23, 0xfaa4fd17198eaa23, 0xfaa4fd17198eaa23, 0xfaa4fd17198eaa23, 0x5ed4575eb83eea53, 0x5ed4575eb83eea53,
     };
+    // Its third is PerfFix 7.7.1's, the same way (the lines of four starts with that mod agree): one value per
+    // function for 17 windows. The window at LEFT_WINDOW had no line in any of them (that mod leaves the game's block
+    // there): its third slot repeats the game's value.
+    constexpr uint32_t LEFT_WINDOW = 0x796d4b;
+    constexpr std::array<uint64_t, WINDOW_COUNT> NEWER_MOD_VALUES = {
+        0x55dff2e69dd956f2, 0x55dff2e69dd956f2, 0x1ea276eb07d8500a, 0x1ea276eb07d8500a, 0x58a39bf65ddc5932, 0x58a39bf65ddc5932,
+        0x58a39bf65ddc5932, 0x58a39bf65ddc5932, 0x7628203e49485f06, 0x6b0d2025cb862f06, 0x7628203e49485f06, 0x7628203e49485f06,
+        0x699d3e4d5d5c6ef2, 0x699d3e4d5d5c6ef2, 0x699d3e4d5d5c6ef2, 0x699d3e4d5d5c6ef2, 0x7fa9f42079bc39b2, 0x7fa9f42079bc39b2,
+    };
     bool game_values = true;
     bool other_mod_values = true;
+    bool newer_mod_values = true;
+    // The windows whose allowed value at `slot` is `value`.
+    const auto windows_with = [](size_t slot, uint64_t value) {
+      size_t count = 0;
+      for (size_t index = 0; index < WINDOW_COUNT; ++index) {
+        count += ((CONTACT_MASK_VALUES[PIN_VALUES * index + slot] == value) ? 1 : 0);
+      }
+      return count;
+    };
     size_t function_window = 0;
     for (const MaskedFunction& function : MASKED_FUNCTIONS) {
-      // Within a function every window has the function's first window's two values, and no other function has them.
+      // Within a function every window has the function's first window's first two values, and no other function has
+      // them.
       for (size_t index = function_window; index < function_window + function.mask_count; ++index) {
-        other_mod_values = other_mod_values && CONTACT_MASK_VALUES[2 * index] == CONTACT_MASK_VALUES[2 * function_window]
-                           && CONTACT_MASK_VALUES[2 * index + 1] == CONTACT_MASK_VALUES[2 * function_window + 1];
+        other_mod_values = other_mod_values && CONTACT_MASK_VALUES[PIN_VALUES * index] == CONTACT_MASK_VALUES[PIN_VALUES * function_window]
+                           && CONTACT_MASK_VALUES[PIN_VALUES * index + 1] == CONTACT_MASK_VALUES[PIN_VALUES * function_window + 1];
       }
-      other_mod_values = other_mod_values
-                         && std::ranges::count(CONTACT_MASK_VALUES, CONTACT_MASK_VALUES[2 * function_window]) == function.mask_count
-                         && std::ranges::count(CONTACT_MASK_VALUES, CONTACT_MASK_VALUES[2 * function_window + 1]) == function.mask_count;
+      other_mod_values = other_mod_values && windows_with(0, CONTACT_MASK_VALUES[PIN_VALUES * function_window]) == function.mask_count
+                         && windows_with(1, CONTACT_MASK_VALUES[PIN_VALUES * function_window + 1]) == function.mask_count
+                         && windows_with(1, CONTACT_MASK_VALUES[PIN_VALUES * function_window]) == 0
+                         && windows_with(0, CONTACT_MASK_VALUES[PIN_VALUES * function_window + 1]) == 0;
       function_window += function.mask_count;
     }
     for (size_t index = 0; index < WINDOW_COUNT; ++index) {
@@ -3518,18 +3676,26 @@ void RunContactByteChecks() {
       for (uint32_t byte = 0; byte < mask.size; ++byte) {
         hash = (hash ^ *at(mask.start + byte)) * 0x100000001b3;
       }
-      if (hash != CONTACT_MASK_VALUES[2 * index]) {
+      if (hash != CONTACT_MASK_VALUES[PIN_VALUES * index]) {
         std::printf("  contact mask %#x+%u: its first allowed value is not the game file's\n", mask.start, mask.size);
         game_values = false;
       }
-      if (CONTACT_MASK_VALUES[2 * index + 1] != OTHER_MOD_VALUES[index] || CONTACT_MASK_VALUES[2 * index + 1] == hash) {
+      if (CONTACT_MASK_VALUES[PIN_VALUES * index + 1] != OTHER_MOD_VALUES[index] || CONTACT_MASK_VALUES[PIN_VALUES * index + 1] == hash) {
         std::printf("  contact mask %#x+%u: its second allowed value is not the other mod's\n", mask.start, mask.size);
         other_mod_values = false;
+      }
+      const uint64_t third = CONTACT_MASK_VALUES[PIN_VALUES * index + 2];
+      if (third != NEWER_MOD_VALUES[index] || (third == hash) != (mask.start == LEFT_WINDOW) || third == OTHER_MOD_VALUES[index]
+          || windows_with(0, third) != ((mask.start == LEFT_WINDOW) ? 4u : 0u) || windows_with(1, third) != 0) {
+        std::printf("  contact mask %#x+%u: its third allowed value is not the newer mod's\n", mask.start, mask.size);
+        newer_mod_values = false;
       }
     }
     Expect(game_values, "pin: each window's first allowed value is the game file's, re-computed from its bytes");
     Expect(other_mod_values && function_window == WINDOW_COUNT,
            "pin: each window's second allowed value is PerfFix 7.5's from the run, not the game's; one pair of values per function");
+    Expect(newer_mod_values && std::ranges::count(std::span(CONTACT_MASKS).first(WINDOW_COUNT), LEFT_WINDOW, &ContactMask::start) == 1,
+           "pin: each window's third allowed value is PerfFix 7.7.1's from the runs, in 17 windows neither the game's nor 7.5's; the window that mod leaves holds the game's");
   }
   Expect(!shifted_decode && !is_control_word_block(CONTACT_MASKS.back().start, CONTACT_MASKS.back().size),
          "contact code: a window one byte off, one byte shorter or longer, or the task-thread loop's mask is no such block");
@@ -3622,7 +3788,7 @@ void RunContactByteChecks() {
   const auto names_windows = [&](const CodeCheck& check, std::span<const ContactMask> windows) {
     if (check.held || contact.code_read.load() || check.lines.size() != windows.size()) return false;
     for (size_t index = 0; index < windows.size(); ++index) {
-      char line[160];
+      char line[256];
       std::snprintf(line, sizeof(line), OTHER_MOD_LINE, uint64_t{windows[index].start},
                     Fnv1a<uint64_t>(at(windows[index].start), windows[index].size));
       if (check.lines[index] != line) return false;
@@ -3632,7 +3798,8 @@ void RunContactByteChecks() {
   // The check itself: it holds without a line, also with a hook's jump in the pass's first five bytes.
   {
     const CodeCheck game = CheckCode();
-    Expect(game.held && game.lines.empty() && !contact.other_mod, "code check: the game file passes, without a line");
+    Expect(game.held && game.lines.empty() && !contact.other_mod && !contact.foreign_windows,
+           "code check: the game file passes, without a line and without another mod's windows");
     std::array<uint8_t, HOOK_BYTES> game_bytes = {};
     std::memcpy(game_bytes.data(), at(CONTACT_LOOP), HOOK_BYTES);
     const std::array<uint8_t, HOOK_BYTES> jump = {0xe9, 0x12, 0x34, 0x56, 0x00};
@@ -3686,35 +3853,53 @@ void RunContactByteChecks() {
     Expect(windows_named, "pin: a changed byte inside a window is refused with the other mod's line naming the window, for every byte of the 18");
     Expect(beside_named, "code check: the byte before and the byte behind each mask are checked, the line names their block");
   }
-  // The pin's second value: bytes that are not the game's pass in a window once their value stands in that window's
-  // second slot (or, the control of the list's first place, in its first), and in no other window's.
+  // The pin's later values: bytes that are not the game's pass in a window once their value stands in that window's
+  // second or third slot, as another mod's checked bytes (or, the control of the list's first place, in its first,
+  // as the game's), and in no other window's.
   {
-    bool second_passes = true;
+    bool later_pass = true;
     bool first_passes = true;
     bool other_slots_refuse = true;
     for (size_t window = 0; window < WINDOW_COUNT; ++window) {
       const ContactMask& mask = CONTACT_MASKS[window];
       *at(mask.start + 4 + window) ^= 0x5a;
       const uint64_t value = Fnv1a<uint64_t>(at(mask.start), mask.size);
-      for (size_t other = 0; other < WINDOW_COUNT; ++other) {
-        if (other != window) {
-          contact.mask_values[2 * other + 1] = value;
+      for (size_t slot = 1; slot < PIN_VALUES; ++slot) {
+        for (size_t other = 0; other < WINDOW_COUNT; ++other) {
+          if (other != window) {
+            contact.mask_values[PIN_VALUES * other + slot] = value;
+          }
         }
+        other_slots_refuse = other_slots_refuse && names_windows(CheckCode(), std::span(&mask, 1)) && !contact.foreign_windows;
+        contact.mask_values = CONTACT_MASK_VALUES;
+        contact.mask_values[PIN_VALUES * window + slot] = value;
+        const CodeCheck check = CheckCode();
+        if (!(check.held && check.lines.empty() && !contact.other_mod && contact.foreign_windows)) {
+          std::printf("  contact mask %#x+%u: its allowed value %zu does not pass as another mod's\n", mask.start, mask.size, slot + 1);
+          later_pass = false;
+        }
+        contact.mask_values = CONTACT_MASK_VALUES;
       }
-      other_slots_refuse = other_slots_refuse && names_windows(CheckCode(), std::span(&mask, 1));
+      contact.mask_values[PIN_VALUES * window] = value;
+      first_passes = first_passes && CheckCode().held && !contact.foreign_windows;
       contact.mask_values = CONTACT_MASK_VALUES;
-      contact.mask_values[2 * window + 1] = value;
-      const CodeCheck check = CheckCode();
-      second_passes = second_passes && check.held && check.lines.empty() && !contact.other_mod;
-      contact.mask_values = CONTACT_MASK_VALUES;
-      contact.mask_values[2 * window] = value;
-      first_passes = first_passes && CheckCode().held;
+      // Another mod's checked bytes here, and a window with bytes nobody checked: refused for that one, and the row
+      // has no checked windows of another mod to run with.
+      const ContactMask& unchecked = CONTACT_MASKS[(window + 1) % WINDOW_COUNT];
+      contact.mask_values[PIN_VALUES * window + PIN_VALUES - 1] = value;
+      *at(unchecked.start + 2) ^= 0x11;
+      other_slots_refuse = other_slots_refuse && names_windows(CheckCode(), std::span(&unchecked, 1)) && contact.other_mod
+                           && !contact.foreign_windows;
+      *at(unchecked.start + 2) ^= 0x11;
       contact.mask_values = CONTACT_MASK_VALUES;
       *at(mask.start + 4 + window) ^= 0x5a;
     }
-    Expect(second_passes, "pin: a window's second allowed value passes, without a line");
-    Expect(first_passes, "pin: the same value in the window's first place passes");
-    Expect(other_slots_refuse, "pin: a value that is allowed in every other window is refused in this one");
+    Expect(later_pass, "pin: a window's second and its third allowed value pass, without a line, as another mod's checked windows");
+    Expect(first_passes, "pin: the same value in the window's first place passes, as the game's");
+    Expect(other_slots_refuse,
+           "pin: a value that is allowed in every other window's same slot is refused in this one; a refused check has no other mod's checked windows");
+    const CodeCheck game = CheckCode();
+    Expect(game.held && !contact.foreign_windows, "pin: the game's bytes back, no other mod's windows");
   }
   // Every refused window gets its line, in address order, in one check; a second check logs nothing. With a byte of
   // the game's code changed as well, that range's line comes too and the row is off for the game's code.
@@ -3868,6 +4053,11 @@ int wmain(int argc, wchar_t** argv) {
     Expect(dll_bytes.find(std::string(1, '\0') + CODE_DIFFERS_LINE + std::string(1, '\0')) != std::string::npos
                && dll_bytes.find("\0renodx_attila64: contact split: partly (%s)\0"sv) != std::string::npos,
            "dll: the file holds the contact split row's lines as whole strings");
+    Expect(dll_bytes.find(std::string(1, '\0') + OTHER_MOD_LINE + std::string(1, '\0')) != std::string::npos
+               && dll_bytes.find("\0renodx_attila64: contact split: partly (floating-point state: mxcsr 0x%x, x87 0x%x)\0"sv) != std::string::npos
+               && dll_bytes.find("\0renodx_attila64: contact split: another mod's checked windows in use (mxcsr 0x%x, x87 0x%x, sw 0x%x)\0"sv)
+                      != std::string::npos,
+           "dll: the file holds the other mod's line and the two floating-point lines as whole strings");
   }
 
   manager_table[MANAGER_CREATE_SLOT] = reinterpret_cast<void*>(&FakeCreate);

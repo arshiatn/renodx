@@ -43,8 +43,16 @@ static Block block;
 static std::array<void*, LABEL_COUNT> originals = {};
 // For the first-call lines; the loader's interface stays valid for the process.
 static const LoaderApi* loader = nullptr;
-// The sprite shadows row's switch byte in its code near the game (game_code.hpp SHADOW_GUARDS), set at init once the
-// row's guards are in; nullptr = the row is out. UnitLodEntry stores it.
+// The sprite shadows row's switch: one byte with a cache line to itself (the type's size is the line's, so the linker
+// can put nothing beside it). The row's guards (game_code.hpp SHADOW_GUARDS) read it on the game's threads at every
+// call, through its address in their code; no plugin data that is written shares their line.
+struct alignas(64) ShadowSwitch {
+  uint8_t casters_skipped = 0;
+};
+static ShadowSwitch shadow_switch;
+// That byte once the row's guards are in (set at init); nullptr = the row is out. UnitLodEntry stores the byte only
+// through this pointer: while the row is out the byte stays 0, so a guard that a refused put-back left in its site
+// passes every call on.
 static uint8_t* shadow_guard_switch = nullptr;
 static std::array<std::atomic_bool, LABEL_COUNT> first_call_logged = {};
 
@@ -196,7 +204,7 @@ static std::atomic_bool scrub_refused_logged = false;
 static std::atomic_bool grass_reach_logged = false;
 // The first state of a scrub's window.
 static size_t ScrubHome(const uint8_t* scrub) noexcept {
-  return static_cast<size_t>((reinterpret_cast<uintptr_t>(scrub) * 0x9e3779b97f4a7c15ull) >> (64 - SCRUB_STATE_BITS));
+  return static_cast<size_t>((reinterpret_cast<uintptr_t>(scrub) * 0x9e3779b97f4a7307ull) >> (64 - SCRUB_STATE_BITS));
 }
 // The scrub's state, or SCRUB_STATES with none (the caller holds the lock).
 static size_t FindScrubState(const uint8_t* scrub) noexcept {
@@ -462,7 +470,7 @@ static ATTILA64_GAME_CALL float* UnitLodEntry(float* distances, void* display, u
   // The sprite shadows row's switch (pkgb_addendum_s0c.md R01): on while the units' shadow distance is scaled to 0,
   // which is the add-on's Shadows Only skipping their casters (only with the rays on). Off while the row is in
   // rows_changed: a guard site or its held code changed after init, so the guards' results are no longer the game's.
-  // Stored on a change only: the guards' code shares its page.
+  // Stored on a change only: the guards read the byte's cache line on the game's threads at every call.
   if (shadow_guard_switch != nullptr) {
     const uint8_t casters_skipped =
         (((active & (1u << UNIT_SHADOW_DISTANCE)) != 0

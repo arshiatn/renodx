@@ -139,6 +139,16 @@ Check ($gc.Contains('game_code_row->label = "Faster Game CPU Code (restart)";') 
 Check ($gc.Contains("game_code_row->tooltip = `"Faster versions of some of the game's own CPU code (sprite soldiers), same results.`";")) 'FasterGameCpuCode port tooltip (one sentence)'
 Check ($text -match 'MirrorRestartValues\(loader_frame_cap_row != 0\.f, static_cast<int>\(shadow_map_size\),\s+engine_code_row != 0\.f\);') 'FasterGameCpuCode mirrored for the next start'
 Check ((Read-Source 'graphics_page.hpp') -match '(?s)\.key = "FasterGameCpuCode",.{0,300}?\.label = "Faster Game CPU Code",') 'FasterGameCpuCode 32-bit label unchanged'
+# R-038 (the 64-bit port only): the big battle fix is the engine plugin's animation pages row, a row and key of its own
+# after the 32-bit row (which stays hidden on the port), its count mirrored for the next start, its restart note
+# after it.
+Check ($text.Contains('ANIM_PAGES = twattila::attila64_plugin::ROW_ANIM_PAGES,')) 'PluginRow::ANIM_PAGES = ROW_ANIM_PAGES'
+Check ($text.Contains('{.match = "GraphicsAnimationPages", .plugin_row = PluginRow::ANIM_PAGES},') `
+       -and $text.Contains("{.match = `"GraphicsBigBattleFix`"},`n")) 'GraphicsAnimationPages in GAME_CODE_ROWS with PluginRow::ANIM_PAGES, GraphicsBigBattleFix still hidden on the port'
+Check ($text -match '(?s)animation_pages_choice =\s+std::clamp\(static_cast<int>\(animation_pages_row\), 0,.{0,120}?MirrorAnimationPages\(ANIMATION_PAGE_COUNTS\[animation_pages_choice\]\);') 'the animation pages row''s count mirrored for the next start'
+Check ($text.Contains('constexpr std::array<int, 4> ANIMATION_PAGE_COUNTS = {0, 16, 32, 64};') `
+       -and $text.Contains('.labels = {"Game''s", "16", "32", "64"},') -and $text.Contains('{"GraphicsAnimationPages", 0.f},')) 'GraphicsAnimationPages: Game''s / 16 / 32 / 64, default Game''s, in the Graphics defaults'
+Check ($text.Contains('&& twattila::attila64_plugin_link::AnimationPagesPending();')) 'GraphicsAnimationPages restart note'
 # PK2P P1a (the 64-bit port only): Keep Render Core Free is the engine plugin's render core, its default the plugin's
 # CORE_RENDER bit (32-bit: 0, off; the port: on, PK2P W5), moved to the CPU page after Keep Battle Core Free, shown
 # since its A/B measured it (RENDER_CORE_ROW_MEASURED true, the 11-28 batch), hidden while the plugin built no render
@@ -146,7 +156,7 @@ Check ((Read-Source 'graphics_page.hpp') -match '(?s)\.key = "FasterGameCpuCode"
 Check ($text.Contains('constexpr float KEEP_RENDER_CORE_DEFAULT = ((ATTILA64 && twattila::attila64_plugin_link::RENDER_CORE_DEFAULT) ? 1.f : 0.f);')) 'KeepRenderCoreFree default: the plugin''s CORE_RENDER bit on the port, 0 on 32-bit'
 Check ((Read-Source 'attila64_plugin_link.hpp') -match '(?s)inline constexpr bool RENDER_CORE_DEFAULT =\s+\(attila64_plugin::CORE_WANTED_DEFAULT & attila64_plugin::CORE_RENDER\) != 0;') 'RENDER_CORE_DEFAULT from CORE_WANTED_DEFAULT & CORE_RENDER'
 Check ($text -match '(?m)^constexpr bool RENDER_CORE_ROW_MEASURED = true;') 'RENDER_CORE_ROW_MEASURED true (the port row shown since its A/B)'
-Check ((Read-Source 'attila64_plugin\plugin_block.h').Contains('inline constexpr uint32_t CORE_WANTED_DEFAULT = CORE_BATTLE | CORE_RENDER | CORE_STEP;')) 'CORE_WANTED_DEFAULT: battle core, render core, battle step'
+Check ((Read-Source 'attila64_plugin\plugin_block.h').Contains('inline constexpr uint32_t CORE_WANTED_DEFAULT = CORE_BATTLE | CORE_RENDER | CORE_STEP | CORE_SPLIT;')) 'CORE_WANTED_DEFAULT: battle core, render core, battle step, contact split'
 Check ($text.Contains('{.match = "KeepRenderCoreFree", .plugin_row = PluginRow::CPU_PLACEMENT},')) 'KeepRenderCoreFree in GAME_CODE_ROWS with PluginRow::CPU_PLACEMENT'
 $rc = Block 'const auto render_core = std::ranges::find(settings, "KeepRenderCoreFree", &renodx::utils::settings::Setting::key);' "`n        });"
 Check ($rc.Contains('render_core_row->label = "Keep Render Core Free";') -and $rc.Contains('render_core_row->section = CPU_SECTION;') `
@@ -164,9 +174,9 @@ Check ($text -match '(?m)^constexpr float EFFECTS_ON_ALL_CORES_DEFAULT = 1\.f;' 
 $eac = Block '.key = "EffectsOnAllCores",' "`n    });"
 Check ($eac.Contains('.binding = &effects_on_all_cores_row,') -and $eac.Contains('.default_value = EFFECTS_ON_ALL_CORES_DEFAULT,') `
        -and $eac.Contains('.label = "Effects on All Cores (Experimental)",')) 'EffectsOnAllCores default EFFECTS_ON_ALL_CORES_DEFAULT, label (Experimental)'
-# Multithreaded Collisions (PK8 Stage B 14): default Off, hidden until measured, and no CORE_SPLIT write while hidden.
-Check ($text -match '(?m)^constexpr bool CONTACT_SPLIT_ROW_MEASURED = false;' -and $text -match '(?m)^float multithreaded_collisions_row = 0\.f;') 'MultithreadedCollisions hidden, starts at 0'
-Check ($text -match '(?s)\.key = "MultithreadedCollisions",.{0,200}?\.default_value = 0\.f,') 'MultithreadedCollisions default 0'
+# Multithreaded Collisions (PK8 Stage B 14): shown since the 12-06 batch (G-E1), its default the plugin's (On, ATN 12-06); no CORE_SPLIT write while hidden.
+Check ($text -match '(?m)^constexpr bool CONTACT_SPLIT_ROW_MEASURED = true;' -and $text.Contains('constexpr float MULTITHREADED_COLLISIONS_DEFAULT = (twattila::attila64_plugin_link::CONTACT_SPLIT_DEFAULT ? 1.f : 0.f);') -and $text -match '(?m)^float multithreaded_collisions_row = MULTITHREADED_COLLISIONS_DEFAULT;') 'MultithreadedCollisions shown, starts at the plugin default'
+Check ($text -match '(?s)\.key = "MultithreadedCollisions",.{0,200}?\.default_value = MULTITHREADED_COLLISIONS_DEFAULT,') 'MultithreadedCollisions default the plugin''s'
 Check ($text.Contains('(CONTACT_SPLIT_ROW_MEASURED ? std::optional<bool>(multithreaded_collisions_row != 0.f) : std::nullopt));')) 'MultithreadedCollisions written to the plugin (link Update) only once measured'
 Check ((Read-Source 'addon.cpp') -match '(?s)\.key = "KeepRenderCoreFree",.{0,300}?\.label = "Keep Render Core Free \(Experimental\)",\s+\.section = "Graphics \(Experimental\)",') 'KeepRenderCoreFree 32-bit label and section unchanged'
 Check ((Read-Source 'worker_pool.hpp') -match 'constexpr uint32_t MIN_GAME_CPUS = 8;') 'MIN_GAME_CPUS 8'

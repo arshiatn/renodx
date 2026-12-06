@@ -142,8 +142,8 @@ enum Drift : uint8_t { DRIFT_NONE, DRIFT_AFFINITY, DRIFT_DEFAULT };
 // - Class: the highest EfficiencyClass allowed, so never an efficiency core. Where every CPU reports one class, the
 //   two-CPU rule below still leaves the one-CPU efficiency cores out.
 // - Cache (ours: AMD reports one class on every core): the last-level cache with the biggest level-3 size, the 3D
-//   V-Cache half of a two-cache CPU; then the one with more whole cores, then the lower index. Without sizes they
-//   count as equal.
+//   V-Cache half of a two-cache CPU; then the one with more whole cores that are not parked; a cache with none is
+//   not picked; then the lower index. Without sizes they count as equal.
 // - Core: in that cache, the highest core whose two logical CPUs are both allowed and not parked. The highest, because
 //   the graphics driver's interrupt work sits on the first cores (measured on the test PC).
 // A core counts only as two logical CPUs: the gain measured is the step's idle sibling.
@@ -169,9 +169,11 @@ enum Drift : uint8_t { DRIFT_NONE, DRIFT_AFFINITY, DRIFT_DEFAULT };
     allowed |= bit;
     top_class = std::max(top_class, entry.CpuSet.EfficiencyClass);
   }
-  // Each entry's core, and the CPUs of the whole cores: two logical CPUs, both allowed, of the top class.
+  // Each entry's core, the CPUs of the whole cores (two logical CPUs, both allowed, of the top class), and of those
+  // the CPUs of the free cores: neither CPU parked. A core can be reserved only when it is free.
   std::array<uint64_t, MAX_CPUS> core_cpus = {};
   uint64_t whole = 0;
+  uint64_t free_cpus = 0;
   for (size_t index = 0; index < system.size(); ++index) {
     for (const SYSTEM_CPU_SET_INFORMATION& other : system) {
       if (other.CpuSet.CoreIndex == system[index].CpuSet.CoreIndex) {
@@ -181,6 +183,9 @@ enum Drift : uint8_t { DRIFT_NONE, DRIFT_AFFINITY, DRIFT_DEFAULT };
     if (std::popcount(core_cpus[index]) == 2 && (core_cpus[index] & ~allowed) == 0
         && system[index].CpuSet.EfficiencyClass == top_class) {
       whole |= core_cpus[index];
+      if ((core_cpus[index] & parked) == 0) {
+        free_cpus |= core_cpus[index];
+      }
     }
   }
   // For the contact split's helper cap: the cores with an allowed CPU that is not parked, of any class. Each core is
@@ -193,7 +198,8 @@ enum Drift : uint8_t { DRIFT_NONE, DRIFT_AFFINITY, DRIFT_DEFAULT };
     }
   }
 
-  // (level-3 bytes, whole-core CPUs, lower index first) of the best cache so far.
+  // (level-3 bytes, free-core CPUs, lower index first) of the best cache so far. A cache without a free core is not
+  // ranked: it could give no core, and the biggest one parked whole would win on its bytes.
   int cache_index = -1;
   std::tuple<DWORD, int, int> cache_rank = {};
   for (const SYSTEM_CPU_SET_INFORMATION& entry : system) {
@@ -206,23 +212,23 @@ enum Drift : uint8_t { DRIFT_NONE, DRIFT_AFFINITY, DRIFT_DEFAULT };
         bytes = cache.bytes;
       }
     }
-    uint64_t whole_here = 0;
+    uint64_t free_here = 0;
     for (const SYSTEM_CPU_SET_INFORMATION& other : system) {
       if (other.CpuSet.LastLevelCacheIndex == entry.CpuSet.LastLevelCacheIndex) {
-        whole_here |= whole & (1ull << other.CpuSet.LogicalProcessorIndex);
+        free_here |= free_cpus & (1ull << other.CpuSet.LogicalProcessorIndex);
       }
     }
-    const std::tuple<DWORD, int, int> rank = {bytes, std::popcount(whole_here), -int{entry.CpuSet.LastLevelCacheIndex}};
+    if (free_here == 0) continue;
+    const std::tuple<DWORD, int, int> rank = {bytes, std::popcount(free_here), -int{entry.CpuSet.LastLevelCacheIndex}};
     if (cache_index < 0 || rank > cache_rank) {
       cache_index = entry.CpuSet.LastLevelCacheIndex;
       cache_rank = rank;
     }
   }
 
-  // The picked cache's whole cores that are not parked (by entry index), and the highest of them outside `taken`.
+  // The picked cache's free cores (by entry index), and the highest of them outside `taken`.
   const auto free_core = [&](size_t index) {
-    return system[index].CpuSet.LastLevelCacheIndex == cache_index && (core_cpus[index] & ~whole) == 0
-           && (core_cpus[index] & parked) == 0;
+    return system[index].CpuSet.LastLevelCacheIndex == cache_index && (core_cpus[index] & ~free_cpus) == 0;
   };
   const auto highest_core = [&](uint64_t taken) {
     int best = -1;

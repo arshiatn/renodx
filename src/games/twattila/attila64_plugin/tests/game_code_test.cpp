@@ -852,15 +852,26 @@ int wmain(int argc, wchar_t** argv) {
       std::memcpy(&displacement, at(site.address + 1), sizeof(displacement));
       return static_cast<uintptr_t>(site.address + 5 + displacement);
     };
-    // The guards as the row places them at `guards`: game_code.hpp's bytes, each guard's jump leading behind its site;
-    // the queue's site a jump to its guard with int3 after it, the builder's a jump to its own or the game's bytes.
-    const auto guards_are_in = [&](uintptr_t guards, bool build_written) {
+    // The switch's address as the queue's guard at `guards` holds it: the one value every check of the switch starts
+    // from (the builder's guard is compared with it, the line's last value, the byte the runs flip and the hook
+    // stores).
+    const auto switch_in_queue_guard = [&](uintptr_t guards) {
+      uintptr_t address = 0;
+      std::memcpy(&address, at(guards + game_code::GUARD_SWITCH_ADDRESS_OFFSET), sizeof(address));
+      return address;
+    };
+    // The guards as the row places them at `guards`: game_code.hpp's bytes, `switch_address` in both guards and each
+    // guard's jump leading behind its site; the queue's site a jump to its guard with int3 after it, the builder's a
+    // jump to its own or the game's bytes.
+    const auto guards_are_in = [&](uintptr_t guards, uintptr_t switch_address, bool build_written) {
       auto code = game_code::SHADOW_GUARDS;
-      for (const auto& [rel32_offset, target] : std::initializer_list<std::pair<size_t, uint32_t>>{
-               {0x18, queue_site.address + queue_site.length},
-               {game_code::GUARD_BUILD_OFFSET + 0x15, build_site.address + build_site.length}}) {
-        const auto back = static_cast<uint32_t>(target - (guards + rel32_offset + 4));
+      for (const game_code::Guard& guard : game_code::GUARDS) {
+        const Site& site = SITES[guard.label];
+        const size_t rel32_offset = size_t{guard.offset} + guard.site_offset + site.length + 1;
+        const auto back = static_cast<uint32_t>(site.address + site.length - (guards + rel32_offset + 4));
         std::memcpy(code.data() + rel32_offset, &back, sizeof(back));
+        std::memcpy(code.data() + guard.offset + game_code::GUARD_SWITCH_ADDRESS_OFFSET, &switch_address,
+                    sizeof(switch_address));
       }
       return guards % game_code::BLOCK_ALIGNMENT == 0 && std::memcmp(at(guards), code.data(), code.size()) == 0
              && *at(queue_site.address) == 0xe9 && *at(queue_site.address + 5) == 0xcc
@@ -868,10 +879,18 @@ int wmain(int argc, wchar_t** argv) {
                                   && jump_target(build_site) == guards + game_code::GUARD_BUILD_OFFSET)
                                : holds_game_bytes(build_site));
     };
-    const auto guards_line = [](uintptr_t guards, const char* words) {
+    // The switch is a byte of the copy's own image (where its block is), with a cache line to itself.
+    const auto switch_in_plugin_data = [&](uintptr_t switch_address, const Plugin& plugin) {
+      MEMORY_BASIC_INFORMATION switch_memory = {};
+      MEMORY_BASIC_INFORMATION block_memory = {};
+      return VirtualQuery(at(switch_address), &switch_memory, sizeof(switch_memory)) != 0
+             && VirtualQuery(plugin.block, &block_memory, sizeof(block_memory)) != 0 && switch_memory.Type == MEM_IMAGE
+             && switch_memory.AllocationBase == block_memory.AllocationBase && switch_address % 64 == 0;
+    };
+    const auto guards_line = [](uintptr_t guards, const char* words, uintptr_t switch_address) {
       char line[160];
       std::snprintf(line, sizeof(line), "renodx_attila64: sprite shadow guards %#zx..%#zx (%s), switch byte at %#zx",
-                    guards, guards + game_code::SHADOW_GUARDS.size(), words, guards + game_code::GUARD_SWITCH_OFFSET);
+                    guards, guards + game_code::SHADOW_GUARDS.size(), words, switch_address);
       return std::string(line);
     };
     // One call of the unit LOD site as the game calls it, through the DLL's hook. The game's function behind the fake
@@ -923,18 +942,24 @@ int wmain(int argc, wchar_t** argv) {
       entry.after = arena;
       return entry;
     };
-    // The guard returned at once: every register as it came but rsp past the return address, the memory untouched.
-    const auto returned = [&](const EntryRun& entry) {
+    // The entry returned at once: every register as it came but rsp past the return address, the memory untouched.
+    // `through_guard`: but for the 8 bytes below the entry's rsp (the callee's; the thunk's flags lay there), which
+    // hold the entry's rax: the guard's push, so its push and pop ran. Without it (the game's bytes) nothing changed.
+    const auto returned = [&](const EntryRun& entry, bool through_guard) {
       CpuState expected = entry.in;
       expected.gpr[RSP] += 8;
-      return difference(expected, entry.out, 0) == nullptr && entry.after == entry.before;
+      Arena memory = entry.before;
+      if (through_guard) {
+        std::memcpy(memory.bytes.data() + ARENA_RSP - 8, &entry.in.gpr[0], sizeof(entry.in.gpr[0]));
+      }
+      return difference(expected, entry.out, 0) == nullptr && entry.after == memory;
     };
     // The same run through the guard and through the game's own bytes: the same state (the flags apart, which the
     // guard's compares set and an entry does not keep) and memory. The game's entry pushes, so it never "returned".
     const auto as_the_game = [&](const Site& site, uint64_t seed, uint8_t shadow_only, uint64_t state) {
       const EntryRun ours = entry_run(site, true, seed, shadow_only, state);
       const EntryRun game = entry_run(site, false, seed, shadow_only, state);
-      return difference(ours.out, game.out, 0) == nullptr && ours.after == game.after && !returned(game)
+      return difference(ours.out, game.out, 0) == nullptr && ours.after == game.after && !returned(game, false)
              && game.out.gpr[RSP] < game.in.gpr[RSP];
     };
     // The code behind each site ends the run; the game's bytes come back with the next case.
@@ -946,18 +971,22 @@ int wmain(int argc, wchar_t** argv) {
       const size_t used_before = near_code_used;
       const auto [plugin, result] = shadows_case(L"shadows_default", true, false, 0);
       const uintptr_t guards = jump_target(queue_site);
-      auto* guard_switch = at(guards + game_code::GUARD_SWITCH_OFFSET);
+      const uintptr_t switch_address = switch_in_queue_guard(guards);
+      auto* guard_switch = at(switch_address);
       Expect(result == 0 && plugin.block != nullptr && plugin.block->rows_applied == (UNIT_LOD | SHADOWS)
                  && (plugin.block->rows_refused & (UNIT_LOD | SHADOWS)) == 0
                  && plugin.block->rows_tried == (UNIT_LOD | SHADOWS)
                  && logged_line(site_line(queue_site, "applied"))
                  && logged_line(site_line(build_site, "checked (SpriteShadowBuild not 1)"))
-                 && logged_line(guards_line(guards, "queue")) && Logged("contact split off, sprite shadows on"),
+                 && logged_line(guards_line(guards, "queue", switch_address))
+                 && Logged("contact split off, sprite shadows on"),
              "shadows: in by default with the unit lod row, the queue's site applied, the builder's only checked");
-      Expect(guards_are_in(guards, false) && *guard_switch == 0
+      Expect(guards_are_in(guards, switch_address, false) && *guard_switch == 0
                  && near_code_used - used_before == HOOK_BYTES + GUARDS_BYTES,
              "shadows: the guards on a cache line of their own, each jump behind its site, the switch 0, the builder's "
              "site the game's");
+      Expect(plugin.block != nullptr && switch_in_plugin_data(switch_address, plugin),
+             "shadows: both guards read one switch, a byte of the plugin's own data on a cache line of its own");
       if (plugin.game_started != nullptr && plugin.block != nullptr) {
         plugin.game_started(&api);
         Expect(plugin.block->rows_changed.load() == 0 && Logged("game started: 2 sites unchanged")
@@ -1012,14 +1041,15 @@ int wmain(int argc, wchar_t** argv) {
           if (shadow_only == 0) {
             passes = passes && as_the_game(queue_site, seed, shadow_only, seed);
           } else {
-            returns = returns && returned(entry_run(queue_site, true, seed, shadow_only, seed));
+            returns = returns && returned(entry_run(queue_site, true, seed, shadow_only, seed), true);
             // Without the guard (the game's bytes at the site) the same call goes on into the queue.
-            control = control && !returned(entry_run(queue_site, false, seed, shadow_only, seed));
+            control = control && !returned(entry_run(queue_site, false, seed, shadow_only, seed), false);
           }
         }
         *guard_switch = 0;
         Expect(passes, "queue guard: switch off, or a main-view sprite (byte 0): the game's entry, state and memory");
-        Expect(returns, "queue guard: switch on and a shadow-only sprite: returned, every register and the memory kept");
+        Expect(returns, "queue guard: switch on and a shadow-only sprite: returned, every register and the memory kept "
+                        "(below the entry's rsp: the guard's pushed rax)");
         Expect(control, "control: with the game's bytes at the site the shadow-only sprite is queued");
       }
     }
@@ -1027,13 +1057,15 @@ int wmain(int argc, wchar_t** argv) {
       const size_t used_before = near_code_used;
       const auto [plugin, result] = shadows_case(L"shadows_build", true, true, 0);
       const uintptr_t guards = jump_target(queue_site);
-      auto* guard_switch = at(guards + game_code::GUARD_SWITCH_OFFSET);
+      const uintptr_t switch_address = switch_in_queue_guard(guards);
+      auto* guard_switch = at(switch_address);
       Expect(result == 0 && plugin.block != nullptr && plugin.block->rows_applied == (UNIT_LOD | SHADOWS)
                  && (plugin.block->rows_refused & (UNIT_LOD | SHADOWS)) == 0
                  && logged_line(site_line(queue_site, "applied"))
-                 && logged_line(site_line(build_site, "applied")) && logged_line(guards_line(guards, "queue, builder"))
-                 && guards_are_in(guards, true) && *guard_switch == 0
-                 && near_code_used - used_before == HOOK_BYTES + GUARDS_BYTES,
+                 && logged_line(site_line(build_site, "applied"))
+                 && logged_line(guards_line(guards, "queue, builder", switch_address))
+                 && guards_are_in(guards, switch_address, true) && switch_in_plugin_data(switch_address, plugin)
+                 && *guard_switch == 0 && near_code_used - used_before == HOOK_BYTES + GUARDS_BYTES,
              "shadows: with SpriteShadowBuild=1 the builder's site is written too");
       if (plugin.game_started != nullptr && plugin.block != nullptr) {
         plugin.game_started(&api);
@@ -1052,19 +1084,48 @@ int wmain(int argc, wchar_t** argv) {
           passes = passes && as_the_game(build_site, seed, 0, state);
           *guard_switch = 1;
           if (shadow_pass) {
-            returns = returns && returned(entry_run(build_site, true, seed, 0, state));
-            control = control && !returned(entry_run(build_site, false, seed, 0, state));
+            returns = returns && returned(entry_run(build_site, true, seed, 0, state), true);
+            control = control && !returned(entry_run(build_site, false, seed, 0, state), false);
           } else {
             passes = passes && as_the_game(build_site, seed, 0, state);
           }
           // The queue's guard beside it reads the same switch.
-          returns = returns && returned(entry_run(queue_site, true, seed, 1, state));
+          returns = returns && returned(entry_run(queue_site, true, seed, 1, state), true);
         }
         *guard_switch = 0;
         Expect(passes, "builder guard: switch off, or a state other than 3: the game's entry, state and memory");
         Expect(returns, "builder guard: switch on and state 3 (ecx, the low half): returned, everything kept");
         Expect(control, "control: with the game's bytes at the site the shadow pass builds");
       }
+    }
+    {
+      // Code memory the loader mapped without write access: the guards are opened for the copy and closed again, and
+      // nothing of the row needs them writable afterwards (their switch is plugin data). The unit LOD hook's 32 bytes
+      // end a page (the fake loader writes them itself), so the guards start the next one, read-only here.
+      constexpr size_t PAGE = 0x1000;
+      api.code_near_game((PAGE - HOOK_BYTES - (next_code() % PAGE)) % PAGE);
+      const uintptr_t guards = next_code() + HOOK_BYTES;
+      DWORD before = 0;
+      VirtualProtect(at(guards), GUARDS_BYTES, PAGE_EXECUTE_READ, &before);
+      const auto [plugin, result] = shadows_case(L"shadows_read_only", true, false, 0);
+      const uintptr_t switch_address = switch_in_queue_guard(guards);
+      MEMORY_BASIC_INFORMATION page = {};
+      const bool row_in = result == 0 && plugin.block != nullptr && plugin.block->rows_applied == (UNIT_LOD | SHADOWS)
+                          && guards % PAGE == 0 && jump_target(queue_site) == guards;
+      Expect(row_in && guards_are_in(guards, switch_address, false)
+                 && VirtualQuery(at(guards), &page, sizeof(page)) != 0 && page.Protect == PAGE_EXECUTE_READ
+                 && !Logged("stays writable"),
+             "shadows: code memory without write access: the guards are in, the access as it was");
+      if (row_in) {
+        end_behind(queue_site);
+        Expect(unit_lod_call(plugin.block, true, 0.f) && *at(switch_address) == 1
+                   && returned(entry_run(queue_site, true, 1, 0x01, 1), true)
+                   && VirtualQuery(at(guards), &page, sizeof(page)) != 0 && page.Protect == PAGE_EXECUTE_READ,
+               "shadows: with the guards read-only the hook stores the switch and the queue's guard reads it");
+        *at(switch_address) = 0;
+      }
+      // The fake loader's next hook writes its code into this page.
+      VirtualProtect(at(guards), GUARDS_BYTES, before, &before);
     }
     // Refusals: both sites' words, the row refused and still tried, nothing written, `code_bytes` of code memory.
     const auto shadows_refused = [&](const wchar_t* folder, bool unit_lod, bool build_wanted, uintptr_t changed,
