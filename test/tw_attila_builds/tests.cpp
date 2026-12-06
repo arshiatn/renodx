@@ -1,19 +1,23 @@
 // The game's other builds of Attila's replaced shaders. The lit particles' pixel shaders (particle_vfx_main
 // ps_main_high_quality and ps_main, every shadow method and shader model: Attila's vfx00 / vfx01 and the builds
 // src/games/twattila/shaders/vfx00<method> / vfx01 replace, made by
-// tools/tw/attila_gaps/atg_vfx_make.py) on WARP until R-627 against the game's dumped bytes (Attila's; Thrones of Britannia's are the
-// same). As tools/tw/thrones/par_th_vfx_test, per build:
+// tools/tw/attila_gaps/atg_vfx_make.py) on the GPU at 3840 x 2160 against the game's dumped bytes (Attila's; Thrones of Britannia's
+// are the same). As tools/tw/thrones/par_th_vfx_test, per build:
 // A. t49, b8, b9 unbound, every control at 1, fog off: the replacement equals the game's, bit for bit (discards the same).
 // F. the same with random fog (the fog's sun_direction.y fix): bit for bit.
 // E. VFX Brightness 1, 2, 3: every rgb affine in it, alpha and discards unchanged; CONTROL: some pixels move.
 // High quality builds (the sun received through the game's shadow map, or none):
-// B. t49 = 1 (the rays' sun fully occluded) equals the game's with every shadow test failing (comparison sampler NEVER; the
-//    shadow map at -1e30 where the shader compares itself; no shadow map: ps_receive_shadows_high_quality_params.x 0);
+// B. t49 = 1 (the rays' sun fully occluded) equals the game's with every shadow test failing (the shadow map at -1e30, with
+//    the LESS_EQUAL comparison sampler or where the shader compares itself; no shadow map: ps_receive_shadows_high_quality_params.x
+//    0). A comparison-sampled map is R32_FLOAT (SampleCmp / GatherCmp are defined on it, not on RGBA32F). Not a NEVER sampler:
+//    on the RTX 5090 it gave the LESS_EQUAL picture over the RGBA32F map (R-627).
 //    CONTROL the game's with t49 = 1 differs.
 // C. in a half-size layer (viewport W/2 x H/2, b8 layer_scale 2) with t49 = 1 on the right half of a full-size map: its
 //    pixels from W/4 on equal B's failing game draw at that viewport, the rest the game's; CONTROL b8 unbound differs.
 // ps_main builds: D. t49 = 1 ignored (no shadow).
 // X. CONTROL: another build's game shader (another shadow method or path, the same bindings) against the replacement differs.
+// A / F's bits are WARP's gate (run.ps1 -Warp); on the GPU a smoke bar (no NaN, no discard missed; see `warp`). D stays bit
+// for bit on both.
 // The battle fog (battlefog00 A6A0F887 and its MSAA build battlefog01 A538288B, per sample on a 4x multisampled depth), random
 // fog, t43 / t44 / b9 / b12 unbound:
 // A. Fog Strength 1, Fog & Sky Smoothing off: the game's within 1e-4 x the value (fxc orders some adds otherwise: a few
@@ -24,6 +28,8 @@
 // (CheckCaptures): the tessellated rigid 9AEE504E as triangles (T1-T4), the ropes 8D0D26B9 (R) and 3926A823 (Q).
 // tests.exe <the game's dumped csos> <the add-on's built csos (build32\<game>.include\embed)> <VFX Brightness's float in b13>
 //           <Fog Strength's float in b13 (-1: no fog builds)> [builds: every build's replacement must be there; all: and the captures]
+#include <windows.h>
+#include <psapi.h>
 #include <d3d11.h>
 #include <d3d11shader.h>
 #include <d3dcompiler.h>
@@ -40,15 +46,25 @@
 #include <initializer_list>
 #include <iterator>
 #include <random>
+#include <set>
 #include <string>
 #include <vector>
 
 #include "../tw_device.hpp"
 
-static const UINT W = 64, H = 64;
+static const UINT W = 3840, H = 2160;
 static const float SENTINEL = -7.f;  // the target's clear: a discarded pixel keeps it
 static ID3D11Device* device = nullptr;
 static ID3D11DeviceContext* context = nullptr;
+// The byte gates against the game's (A, F bit for bit) are WARP's at 4K (run.ps1 -Warp; ATN 12-04, R-626 / R-627 / R-630's
+// one rule). On the GPU (the 5090 runs 'high quality, software' 260 values apart, WARP 0) their bits are information and
+// the gate a smoke bar: no NaN against a number, no discard missed. D (ours against ours) and every other bar and control
+// as on WARP.
+static const bool warp = [] {
+  char value[2] = {};
+  return GetEnvironmentVariableA("RENODX_TW_TEST_WARP", value, sizeof(value)) == 1 && value[0] == '1';
+}();
+static int smoke_only_builds = 0;  // GPU: builds that pass with A / F on the smoke bar alone
 static std::mt19937 rng(1);
 static ID3D11Buffer* injection = nullptr;  // b13: the add-on's settings, VFX Brightness 1
 static ID3D11Buffer* brighter_2 = nullptr;  // VFX Brightness 2
@@ -103,8 +119,10 @@ static ID3D11ShaderResourceView* MakeMultisampled(uint32_t seed) {
   return view;
 }
 
-// A W x H (cube: 16 x 16) RGBA32F texture: random texels, all `uniform` when not NaN, or 1 from column `from_column` on.
-static ID3D11ShaderResourceView* MakeTexture(D3D_SRV_DIMENSION dimension, uint32_t seed, float uniform = NAN, int from_column = -1) {
+// A W x H (cube: 16 x 16) RGBA32F texture (R32_FLOAT when `single_channel`): random texels, all `uniform` when not NaN, or 1 from
+// column `from_column` on.
+static ID3D11ShaderResourceView* MakeTexture(D3D_SRV_DIMENSION dimension, uint32_t seed, float uniform = NAN, int from_column = -1,
+                                             bool single_channel = false) {
   if (dimension == D3D_SRV_DIMENSION_TEXTURE2DMS) return MakeMultisampled(seed);
   std::mt19937 own(seed);
   std::uniform_real_distribution<float> unit(0.f, 1.f);
@@ -112,18 +130,19 @@ static ID3D11ShaderResourceView* MakeTexture(D3D_SRV_DIMENSION dimension, uint32
   const UINT width = cube ? 16 : W;
   const UINT height = cube ? 16 : H;
   const UINT slices = cube ? 6 : 1;
-  std::vector<float> data(size_t(width) * height * 4 * slices);
+  const UINT channels = single_channel ? 1 : 4;
+  std::vector<float> data(size_t(width) * height * channels * slices);
   for (size_t i = 0; i < data.size(); ++i) {
     const float value = unit(own);
     if (from_column >= 0) {
-      data[i] = int((i / 4) % width) >= from_column ? 1.f : 0.f;
+      data[i] = int((i / channels) % width) >= from_column ? 1.f : 0.f;
     } else {
       data[i] = std::isnan(uniform) ? value : uniform;
     }
   }
   std::vector<D3D11_SUBRESOURCE_DATA> init(slices);
-  for (UINT slice = 0; slice < slices; ++slice) init[slice] = {data.data() + size_t(slice) * width * height * 4, width * 16, 0};
-  const D3D11_TEXTURE2D_DESC desc = {width, height, 1, slices, DXGI_FORMAT_R32G32B32A32_FLOAT, {1, 0}, D3D11_USAGE_DEFAULT, D3D11_BIND_SHADER_RESOURCE, 0,
+  for (UINT slice = 0; slice < slices; ++slice) init[slice] = {data.data() + size_t(slice) * width * height * channels, width * channels * 4, 0};
+  const D3D11_TEXTURE2D_DESC desc = {width, height, 1, slices, single_channel ? DXGI_FORMAT_R32_FLOAT : DXGI_FORMAT_R32G32B32A32_FLOAT, {1, 0}, D3D11_USAGE_DEFAULT, D3D11_BIND_SHADER_RESOURCE, 0,
                                      cube ? UINT(D3D11_RESOURCE_MISC_TEXTURECUBE) : 0u};
   ID3D11Texture2D* texture = nullptr;
   device->CreateTexture2D(&desc, init.data(), &texture);
@@ -167,6 +186,8 @@ struct Tally {
     if (difference > 1e-4 * std::max(1.0, std::fabs(double(want)))) ++misses;
   }
   bool Exact() const { return bits == 0 && nans == 0 && discards == 0; }
+  // Against the game's: Exact on WARP; on the GPU the smoke bar (the bits information).
+  bool ByteGate() const { return warp ? Exact() : (nans == 0 && discards == 0); }
   bool Same() const { return misses == 0 && nans == 0 && discards == 0; }
   void Print(const char* what) const {
     std::printf("  %s: values %llu, bits differ %llu, misses %llu, discards differ %llu, nan %llu, largest %.2e (relative)\n", what,
@@ -176,6 +197,24 @@ struct Tally {
 };
 
 enum class Kind { COMPARISON_SAMPLER, SHADOW_TEXTURE, NO_SHADOW_MAP, PS_MAIN };
+
+// The process's private bytes (its commit) in GB, now or its peak. Past RENODX_TW_TEST_MAX_PRIVATE_GB (default 16) the
+// run stops: this test and another 4K one beside it once took the PC's whole commit (12-04).
+static double PrivateGb(bool peak) {
+  PROCESS_MEMORY_COUNTERS_EX counters = {.cb = sizeof(counters)};
+  GetProcessMemoryInfo(GetCurrentProcess(), reinterpret_cast<PROCESS_MEMORY_COUNTERS*>(&counters), sizeof(counters));
+  return double(peak ? counters.PeakPagefileUsage : counters.PrivateUsage) / double(1ull << 30);
+}
+
+static void MemoryLine(const char* name) {
+  std::printf("  memory after %s: private bytes %.2f GB, peak %.2f GB\n", name, PrivateGb(false), PrivateGb(true));
+  char cap_text[16] = {};
+  const double cap_gb = GetEnvironmentVariableA("RENODX_TW_TEST_MAX_PRIVATE_GB", cap_text, sizeof(cap_text)) != 0 ? std::atof(cap_text) : 16.0;
+  if (PrivateGb(true) > cap_gb) {
+    std::printf("FAIL setup: private bytes past RENODX_TW_TEST_MAX_PRIVATE_GB (%.1f GB)\n", cap_gb);
+    std::exit(1);
+  }
+}
 
 // The game's shader's inputs (a full-screen triangle: each input an affine function of the viewport's uv), target, samplers,
 // constants (b0-b7 random but shadowmap_PS in reach, every emitter receiving the sun, fog_VS_PS zero unless `fog`) and
@@ -188,7 +227,22 @@ struct Fixture {
   ID3D11Texture2D* staging = nullptr;
   ID3D11RenderTargetView* rtv = nullptr;
   std::array<ID3D11SamplerState*, 16> samplers = {};
-  std::array<ID3D11SamplerState*, 16> never = {};
+  bool comparison_sampled = false;  // the shadow map is read through a comparison sampler (R32_FLOAT then)
+
+  Fixture() = default;
+  Fixture(const Fixture&) = delete;
+  Fixture& operator=(const Fixture&) = delete;
+  // Its 4K target and staging texture go with it (made per build, they were kept to the end).
+  ~Fixture() {
+    for (IUnknown* object : {static_cast<IUnknown*>(reflection), static_cast<IUnknown*>(vs), static_cast<IUnknown*>(target),
+                             static_cast<IUnknown*>(staging), static_cast<IUnknown*>(rtv)}) {
+      if (object != nullptr) object->Release();
+    }
+    for (ID3D11SamplerState* sampler : std::set<ID3D11SamplerState*>(samplers.begin(), samplers.end())) {
+      if (sampler != nullptr) sampler->Release();
+    }
+    context->Flush();
+  }
 
   bool Make(const std::vector<uint8_t>& game_code) {
     if (FAILED(D3DReflect(game_code.data(), game_code.size(), IID_PPV_ARGS(&reflection)))) return false;
@@ -238,17 +292,13 @@ struct Fixture {
     sampler_desc.ComparisonFunc = D3D11_COMPARISON_LESS_EQUAL;
     ID3D11SamplerState* comparison = nullptr;
     device->CreateSamplerState(&sampler_desc, &comparison);
-    sampler_desc.ComparisonFunc = D3D11_COMPARISON_NEVER;
-    ID3D11SamplerState* failing = nullptr;
-    device->CreateSamplerState(&sampler_desc, &failing);
     samplers.fill(plain);
-    never.fill(plain);
     for (UINT i = 0; i < desc.BoundResources; ++i) {
       D3D11_SHADER_INPUT_BIND_DESC bind = {};
       reflection->GetResourceBindingDesc(i, &bind);
       if (bind.Type == D3D_SIT_SAMPLER && (bind.uFlags & D3D_SIF_COMPARISON_SAMPLER) != 0) {
         samplers[bind.BindPoint] = comparison;
-        never[bind.BindPoint] = failing;
+        comparison_sampled = true;
       }
     }
     return true;
@@ -308,12 +358,13 @@ struct Fixture {
       reflection->GetResourceBindingDesc(i, &bind);
       if (bind.Type != D3D_SIT_TEXTURE) continue;
       const bool shadow_map = std::string(bind.Name).find("ShadowBuffer") != std::string::npos;
-      (*views)[bind.BindPoint] = MakeTexture(bind.Dimension, 9000 + run * 32 + bind.BindPoint, (shadow_map && failing_map) ? -1e30f : NAN);
+      (*views)[bind.BindPoint] = MakeTexture(bind.Dimension, 9000 + run * 32 + bind.BindPoint, (shadow_map && failing_map) ? -1e30f : NAN, -1,
+                                             shadow_map && comparison_sampled);
     }
   }
 
   std::vector<float> Draw(ID3D11PixelShader* shader, const std::array<ID3D11Buffer*, 8>& buffers, const std::array<ID3D11ShaderResourceView*, 24>& views,
-                          ID3D11ShaderResourceView* occlusion, ID3D11Buffer* layer, bool failing_sampler, UINT width = W, UINT height = H,
+                          ID3D11ShaderResourceView* occlusion, ID3D11Buffer* layer, UINT width = W, UINT height = H,
                           ID3D11Buffer* settings = nullptr) const {
     ID3D11Buffer* lights = nullptr;
     context->PSSetConstantBuffers(0, 8, buffers.data());
@@ -322,7 +373,7 @@ struct Fixture {
     ID3D11Buffer* injected = settings != nullptr ? settings : injection;
     context->PSSetConstantBuffers(13, 1, &injected);
     context->VSSetConstantBuffers(0, 1, buffers.data());
-    context->PSSetSamplers(0, 16, (failing_sampler ? never : samplers).data());
+    context->PSSetSamplers(0, 16, samplers.data());
     context->PSSetShaderResources(0, 24, views.data());
     context->PSSetShaderResources(49, 1, &occlusion);
     const float clear[4] = {SENTINEL, SENTINEL, SENTINEL, SENTINEL};
@@ -391,22 +442,22 @@ static bool Check(const Build& build, const std::string& dump, const std::string
     std::array<ID3D11ShaderResourceView*, 24> views = {}, fog_views = {}, failing_views = {};
     fixture.Inputs(run, false, 1.f, false, &buffers, &views);
     fixture.Inputs(run, true, 1.f, false, &fog_buffers, &fog_views);
-    fixture.Inputs(run, false, build.kind == Kind::NO_SHADOW_MAP ? 0.f : 1.f, build.kind == Kind::SHADOW_TEXTURE, &failing_buffers, &failing_views);
-    const bool failing_sampler = build.kind == Kind::COMPARISON_SAMPLER;
-    const auto game_out = fixture.Draw(game, buffers, views, nullptr, nullptr, false);
-    const auto replacement_out = fixture.Draw(replacement, buffers, views, nullptr, nullptr, false);
+    fixture.Inputs(run, false, build.kind == Kind::NO_SHADOW_MAP ? 0.f : 1.f,
+                   build.kind == Kind::SHADOW_TEXTURE || build.kind == Kind::COMPARISON_SAMPLER, &failing_buffers, &failing_views);
+    const auto game_out = fixture.Draw(game, buffers, views, nullptr, nullptr);
+    const auto replacement_out = fixture.Draw(replacement, buffers, views, nullptr, nullptr);
     for (size_t i = 0; i < game_out.size(); ++i) {
       a.Add(replacement_out[i], game_out[i]);
       if (game_out[i] != SENTINEL) ++written;
     }
-    const auto game_fog = fixture.Draw(game, fog_buffers, fog_views, nullptr, nullptr, false);
-    const auto replacement_fog = fixture.Draw(replacement, fog_buffers, fog_views, nullptr, nullptr, false);
+    const auto game_fog = fixture.Draw(game, fog_buffers, fog_views, nullptr, nullptr);
+    const auto replacement_fog = fixture.Draw(replacement, fog_buffers, fog_views, nullptr, nullptr);
     for (size_t i = 0; i < game_fog.size(); ++i) {
       f.Add(replacement_fog[i], game_fog[i]);
       if (game_fog[i] != game_out[i]) ++fog_moves;
     }
-    const auto out_2 = fixture.Draw(replacement, buffers, views, nullptr, nullptr, false, W, H, brighter_2);
-    const auto out_3 = fixture.Draw(replacement, buffers, views, nullptr, nullptr, false, W, H, brighter_3);
+    const auto out_2 = fixture.Draw(replacement, buffers, views, nullptr, nullptr, W, H, brighter_2);
+    const auto out_3 = fixture.Draw(replacement, buffers, views, nullptr, nullptr, W, H, brighter_3);
     for (size_t i = 0; i + 3 < game_out.size(); i += 4) {
       if ((replacement_out[i] == SENTINEL) != (out_3[i] == SENTINEL)) {
         ++e_misses;
@@ -423,22 +474,22 @@ static bool Check(const Build& build, const std::string& dump, const std::string
       if (!affine || out_3[i + 3] != replacement_out[i + 3] || std::isnan(out_3[i])) ++e_misses;
     }
     if (control != nullptr) {
-      const auto control_out = fixture.Draw(control, buffers, views, nullptr, nullptr, false);
+      const auto control_out = fixture.Draw(control, buffers, views, nullptr, nullptr);
       for (size_t i = 0; i < game_out.size(); ++i) x.Add(replacement_out[i], control_out[i]);
     }
     if (shadowed) {
-      const auto failing_out = fixture.Draw(game, failing_buffers, failing_views, nullptr, nullptr, failing_sampler);
-      const auto occluded_out = fixture.Draw(replacement, buffers, views, full, nullptr, false);
-      const auto game_occluded = fixture.Draw(game, buffers, views, full, nullptr, false);
+      const auto failing_out = fixture.Draw(game, failing_buffers, failing_views, nullptr, nullptr);
+      const auto occluded_out = fixture.Draw(replacement, buffers, views, full, nullptr);
+      const auto game_occluded = fixture.Draw(game, buffers, views, full, nullptr);
       for (size_t i = 0; i < game_out.size(); ++i) {
         b.Add(occluded_out[i], failing_out[i]);
         b_control.Add(game_occluded[i], failing_out[i]);
         if (failing_out[i] != game_out[i]) ++shadow_moves;
       }
-      const auto small_game = fixture.Draw(game, buffers, views, nullptr, nullptr, false, W / 2, H / 2);
-      const auto small_failing = fixture.Draw(game, failing_buffers, failing_views, nullptr, nullptr, failing_sampler, W / 2, H / 2);
-      const auto small_layer = fixture.Draw(replacement, buffers, views, right_half, layer, false, W / 2, H / 2);
-      const auto small_unscaled = fixture.Draw(replacement, buffers, views, right_half, nullptr, false, W / 2, H / 2);
+      const auto small_game = fixture.Draw(game, buffers, views, nullptr, nullptr, W / 2, H / 2);
+      const auto small_failing = fixture.Draw(game, failing_buffers, failing_views, nullptr, nullptr, W / 2, H / 2);
+      const auto small_layer = fixture.Draw(replacement, buffers, views, right_half, layer, W / 2, H / 2);
+      const auto small_unscaled = fixture.Draw(replacement, buffers, views, right_half, nullptr, W / 2, H / 2);
       for (size_t i = 0; i < small_game.size(); ++i) {
         const UINT column = UINT((i / 4) % W);
         const float want = column >= W / 4 ? small_failing[i] : small_game[i];
@@ -447,20 +498,27 @@ static bool Check(const Build& build, const std::string& dump, const std::string
         if (column >= W / 4 && column < W / 2 && small_failing[i] != small_game[i]) ++layer_shadowed;
       }
     } else {
-      const auto ignored_out = fixture.Draw(replacement, buffers, views, full, nullptr, false);
+      const auto ignored_out = fixture.Draw(replacement, buffers, views, full, nullptr);
       for (size_t i = 0; i < game_out.size(); ++i) d.Add(ignored_out[i], replacement_out[i]);
     }
     Release(&buffers, &views);
     Release(&fog_buffers, &fog_views);
     Release(&failing_buffers, &failing_views);
+    context->Flush();  // this run's released 4K textures go before the next run's
   }
+  for (IUnknown* object : {static_cast<IUnknown*>(full), static_cast<IUnknown*>(right_half), static_cast<IUnknown*>(layer),
+                           static_cast<IUnknown*>(game), static_cast<IUnknown*>(replacement), static_cast<IUnknown*>(control)}) {
+    if (object != nullptr) object->Release();
+  }
+  MemoryLine(build.name);
   std::printf("%s: %s / %s (written %llu of %llu values)\n", build.name, build.game, build.built, (unsigned long long)written, (unsigned long long)a.values);
   a.Print("A unbound vs the game's");
   std::printf("  (fog moves %llu values)\n", (unsigned long long)fog_moves);
   f.Print("F fog on vs the game's");
   std::printf("  E VFX Brightness 1 / 2 / 3: pixels moved %llu (CONTROL > 0); not affine, alpha or discards changed %llu\n",
               (unsigned long long)e_moved, (unsigned long long)e_misses);
-  bool ok = a.Exact() && f.Exact() && written > 0 && fog_moves > 0 && e_moved > 0 && e_misses == 0;
+  bool ok = a.ByteGate() && f.ByteGate() && written > 0 && fog_moves > 0 && e_moved > 0 && e_misses == 0;
+  const bool smoke_alone = !(a.Exact() && f.Exact());
   if (shadowed) {
     std::printf("  shadow moves %llu values; in the layer's shadowed half %llu\n", (unsigned long long)shadow_moves, (unsigned long long)layer_shadowed);
     b.Print("B t49 = 1 vs every shadow test failing");
@@ -476,7 +534,8 @@ static bool Check(const Build& build, const std::string& dump, const std::string
     x.Print((std::string("X CONTROL the game's ") + build.control + " (misses > 0)").c_str());
     ok = ok && x.misses > 0;
   }
-  std::printf("  %s\n", ok ? "PASSED" : "FAILED");
+  smoke_only_builds += (ok && smoke_alone) ? 1 : 0;
+  std::printf("  %s%s\n", ok ? "PASSED" : "FAILED", ok && smoke_alone ? " (GPU: A / F on the smoke bar alone)" : "");
   return ok;
 }
 
@@ -496,10 +555,10 @@ static bool CheckFog(const Build& build, const std::string& dump, const std::str
     std::array<ID3D11Buffer*, 8> buffers = {};
     std::array<ID3D11ShaderResourceView*, 24> views = {};
     fixture.Inputs(run, true, 1.f, false, &buffers, &views);
-    const auto game_out = fixture.Draw(game, buffers, views, nullptr, nullptr, false);
-    const auto replacement_out = fixture.Draw(replacement, buffers, views, nullptr, nullptr, false);
-    const auto half_out = fixture.Draw(replacement, buffers, views, nullptr, nullptr, false, W, H, fog_half);
-    const auto smooth_out = fixture.Draw(replacement, buffers, views, nullptr, nullptr, false, W, H, sky_smooth);
+    const auto game_out = fixture.Draw(game, buffers, views, nullptr, nullptr);
+    const auto replacement_out = fixture.Draw(replacement, buffers, views, nullptr, nullptr);
+    const auto half_out = fixture.Draw(replacement, buffers, views, nullptr, nullptr, W, H, fog_half);
+    const auto smooth_out = fixture.Draw(replacement, buffers, views, nullptr, nullptr, W, H, sky_smooth);
     for (size_t i = 0; i < game_out.size(); ++i) {
       a.Add(replacement_out[i], game_out[i]);
       if (game_out[i] != SENTINEL && game_out[i] != 0.f) ++written;
@@ -512,7 +571,9 @@ static bool CheckFog(const Build& build, const std::string& dump, const std::str
       }
     }
     Release(&buffers, &views);
+    context->Flush();
   }
+  MemoryLine(build.name);
   std::printf("%s: %s / %s (written %llu of %llu values)\n", build.name, build.game, build.built, (unsigned long long)written, (unsigned long long)a.values);
   a.Print("A rows at the game's vs the game's");
   std::printf("  G Fog Strength 0.5: rgb moved %llu (0), alpha moved %llu (CONTROL > 0), alpha above A's %llu (0)\n", (unsigned long long)rgb_moved,
@@ -1094,8 +1155,7 @@ int main(int argc, char** argv) {
   const std::string mode = argc > 5 ? argv[5] : "";
   const bool all = mode == "builds" || mode == "all";
   D3D_FEATURE_LEVEL level = D3D_FEATURE_LEVEL_11_0;
-  // WARP until R-627: on the 5090 the COMPARISON_NEVER sampler gives the LESS_EQUAL picture (vfx00 gather 5.0's B).
-  if (FAILED(D3D11CreateDevice(tw_test::Adapter(/*warp=*/true).Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, &level, 1, D3D11_SDK_VERSION, &device, nullptr, &context))) return 1;
+  if (FAILED(D3D11CreateDevice(tw_test::Adapter().Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, &level, 1, D3D11_SDK_VERSION, &device, nullptr, &context))) return 1;
   // VFX Brightness and (Attila's two after it: weather, snow) at 1, Fog Strength 1 and Fog & Sky Smoothing off (the float
   // before Fog Strength is its strength, the one before that the smoothing; shared.h): the game's look. Then the others.
   std::vector<float> settings(256 * 4, 0.f);
@@ -1132,7 +1192,12 @@ int main(int argc, char** argv) {
       {"ps_main, gather 4.1, sm_4_1", "0x6DCB7DA0.ps_4_1.cso", "0x6DCB7DA0.cso", Kind::PS_MAIN, ""},
   }};
   int passed = 0, checked = 0;
+  // RENODX_TW_TEST_ONLY=<text>: only the builds whose name holds it (the fog builds, captures and particles skipped), for a
+  // look at a few (a WARP run of them at 4K).
+  char only_text[64] = {};
+  const std::string only = GetEnvironmentVariableA("RENODX_TW_TEST_ONLY", only_text, sizeof(only_text)) != 0 ? only_text : "";
   for (const Build& build : BUILDS) {
+    if (!only.empty() && std::string(build.name).find(only) == std::string::npos) continue;
     if (!all && !std::ifstream(built + "/" + build.built).good()) {
       std::printf("%s: not in this add-on (skipped)\n", build.name);
       continue;
@@ -1145,7 +1210,7 @@ int main(int argc, char** argv) {
       {"battlefog01 MSAA, sm_4_1", "0xA538288B.ps_4_1.cso", "0xA538288B.cso", Kind::PS_MAIN, ""},
   }};
   for (const Build& build : FOG_BUILDS) {
-    if (fog_strength < 2) break;
+    if (fog_strength < 2 || !only.empty()) break;
     if (!all && !std::ifstream(built + "/" + build.built).good()) {
       std::printf("%s: not in this add-on (skipped)\n", build.name);
       continue;
@@ -1153,14 +1218,21 @@ int main(int argc, char** argv) {
     ++checked;
     passed += CheckFog(build, dump, built) ? 1 : 0;
   }
-  if (mode == "all" || std::ifstream(built + "/rt_capture_rope_sm3.cso").good()) {
-    ++checked;
-    passed += CheckCaptures(dump, built) ? 1 : 0;
+  if (!only.empty()) {
+    std::printf("RENODX_TW_TEST_ONLY=%s: fog builds, captures and particles skipped\n", only.c_str());
   } else {
-    std::printf("captures: not in this add-on (skipped)\n");
+    if (mode == "all" || std::ifstream(built + "/rt_capture_rope_sm3.cso").good()) {
+      ++checked;
+      passed += CheckCaptures(dump, built) ? 1 : 0;
+    } else {
+      std::printf("captures: not in this add-on (skipped)\n");
+    }
+    ++checked;
+    passed += CheckParticles(dump) ? 1 : 0;
   }
-  ++checked;
-  passed += CheckParticles(dump) ? 1 : 0;
-  std::printf("%s: %d of %d\n", passed == checked && checked > 0 ? "PASS" : "FAIL", passed, checked);
+  std::printf("peak private bytes %.2f GB\n", PrivateGb(true));
+  std::printf("%s: %d of %d (%s%s%s)\n", passed == checked && checked > 0 ? "PASS" : "FAIL", passed, checked,
+              warp ? "WARP: the byte gate" : ("GPU: the smoke bar, " + std::to_string(smoke_only_builds) + " passed on it alone; the byte gate is WARP").c_str(),
+              only.empty() ? "" : "; RENODX_TW_TEST_ONLY=", only.c_str());
   return passed == checked && checked > 0 ? 0 : 1;
 }

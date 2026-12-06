@@ -5,15 +5,19 @@
 
 // PT DI step 4a, W1 (designs/pt_di_rtxdi.md 2.1, 6 W1, R2.5): src/games/twattila/tw_point_light.hlsli against each of
 // Attila's 40 point-light pixel shaders, the game's own DXBC (cmd_Decompiler's dump of data.pack) run on the same
-// inputs, D3D11 WARP. 64 x 48 pixels a draw, a full-screen triangle; random G-buffer (some texels at exactly 0 / 1),
-// SSAO, light (inside the pixels' reach), colour, camera and inverse view-projection; the point shadow map lit
-// everywhere (visibility 1).
+// inputs, D3D11 on the GPU. 3840 x 2160 pixels a draw, a full-screen triangle; random G-buffer (some texels at exactly
+// 0 / 1), SSAO, light (inside the pixels' reach), colour, camera and inverse view-projection; the point shadow map lit
+// everywhere (visibility 1). The game's DXBC runs with dcl_globalFlags' refactoringAllowed cleared (R-626): with it a GPU
+// driver may fuse or reorder the game's ops, not ours (precise), so bit-exactness is a property of the game's operations
+// as written, which WARP shows with or without the flag (README). The game's bytes as shipped (first run): a gate on
+// WARP, an info line on the GPU.
+// The byte gates (W1 fxc, W1 dxc, model) are WARP's at 4K (run.ps1 -Warp); on the GPU a smoke bar (see byte_gate).
 //   W1 fxc   point_light_ps.hlsl at the variant's own target (fxc /O3), every pixel the variant's model (stencil & 3):
 //            4 seeds x HDR on / off; bit-exact on every rgba value (both NaN counts as equal), else at most 2 ulp
 //            with the instruction named in ULP_INSTRUCTIONS (empty: no row needs it today; a row over 0 ulp without
 //            its entry fails). Shadow variants: the hard path (g_shadow_soft_edges
 //            0); the soft path (PCF) is printed as information (its lit sum need not be exactly 1).
-//   W1 dxc   point_light_cs.hlsl (dxc cs_6_5 -O3, D3D12 WARP, the helper's compiler) on records of what the pixel
+//   W1 dxc   point_light_cs.hlsl (dxc cs_6_5 -O3, D3D12 on the GPU, the helper's compiler) on records of what the pixel
 //            probe read, against the same game outputs (rgb): the same bar. The include spells out the DXBC's mad()s
 //            and acos and makes its result precise: dxc's Acos and fast fmul / fadd gave up to 8e8 ulp without them.
 //   model    per slm / skinlm pair, a random stencil & 3 per pixel: 1 = the slm shader's value, 3 = the skinlm one's,
@@ -27,6 +31,7 @@
 // tests.exe <repository> <the dump's cso folder> <folder of dxcompiler.dll and dxil.dll>; exit 0 when every gate passes
 // and every control fails.
 #include <windows.h>
+#include <psapi.h>
 #include <d3d11.h>
 #include <d3d11shader.h>
 #include <d3d12.h>
@@ -41,24 +46,27 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
 #include <map>
 #include <random>
+#include <span>
 #include <sstream>
 #include <string>
 #include <vector>
 
 #include "../tw_device.hpp"
+#include "src/games/twattila/dxbc.hpp"
 
 using Microsoft::WRL::ComPtr;
 
 namespace {
 
-constexpr UINT W = 64;
-constexpr UINT H = 48;
+constexpr UINT W = 3840;
+constexpr UINT H = 2160;
 constexpr size_t PIXELS = size_t(W) * H;
 constexpr uint32_t SEEDS = 4;
 constexpr uint32_t GROUP = 64;
@@ -135,14 +143,28 @@ std::string Name(const Variant& variant) {
   return text + Label(variant);
 }
 
-// One draw's inputs: textures (rgba32f, W x H), the light, and every constant by its reflected name (32-bit words).
+ComPtr<ID3D11Device> device;
+ComPtr<ID3D11DeviceContext> context;
+
+// The process's private bytes (its commit) in GB, now or its peak: the run's memory line and its stop.
+static double PrivateGb(bool peak) {
+  PROCESS_MEMORY_COUNTERS_EX counters = {.cb = sizeof(counters)};
+  GetProcessMemoryInfo(GetCurrentProcess(), reinterpret_cast<PROCESS_MEMORY_COUNTERS*>(&counters), sizeof(counters));
+  return double(peak ? counters.PeakPagefileUsage : counters.PrivateUsage) / double(1ull << 30);
+}
+
+using Constants = std::map<std::string, std::vector<uint32_t>>;
+
+// One draw's inputs: textures (rgba32f, W x H; on the device once, `views`, bound by name), the light, and every
+// constant by its reflected name (32-bit words).
 struct Inputs {
   std::array<std::vector<float>, 4> channels;
   std::vector<float> ssao;
   std::vector<uint32_t> models;
   std::array<float, 4> light = {};
   std::array<float, 4> colour = {};
-  std::map<std::string, std::vector<uint32_t>> constants;
+  Constants constants;
+  std::map<std::string, ComPtr<ID3D11ShaderResourceView>> views;  // empty: a texture failed (a setup failure)
 };
 
 Inputs MakeInputs(uint32_t seed, bool hdr, bool soft_shadows) {
@@ -206,15 +228,43 @@ Inputs MakeInputs(uint32_t seed, bool hdr, bool soft_shadows) {
   inputs.constants["g_point_light_shadow_map_sample_bias"] = bits({0.001f});
   // The probe's: the sun texture's texel 2 w (rt_sun.cs_5_0.hlsl: 0.004 with g_hdr_on, else 1).
   inputs.constants["probe_diffuse_scale"] = bits({hdr ? 0.004f : 1.f});
+  const auto texture = [&](const char* name, DXGI_FORMAT format, UINT width, UINT height, UINT layers, const void* data,
+                           UINT pitch, bool array) {
+    std::vector<D3D11_SUBRESOURCE_DATA> initial(layers);
+    for (UINT l = 0; l < layers; ++l) {
+      initial[l] = {.pSysMem = static_cast<const uint8_t*>(data) + (size_t(pitch) * height * l), .SysMemPitch = pitch};
+    }
+    const D3D11_TEXTURE2D_DESC desc = {.Width = width, .Height = height, .MipLevels = 1, .ArraySize = layers,
+                                       .Format = format, .SampleDesc = {.Count = 1}, .Usage = D3D11_USAGE_DEFAULT,
+                                       .BindFlags = D3D11_BIND_SHADER_RESOURCE};
+    ComPtr<ID3D11Texture2D> made;
+    D3D11_SHADER_RESOURCE_VIEW_DESC view_desc = {.Format = format};
+    if (array) {
+      view_desc.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2DARRAY;
+      view_desc.Texture2DArray = {.MostDetailedMip = 0, .MipLevels = 1, .FirstArraySlice = 0, .ArraySize = layers};
+    } else {
+      view_desc.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
+      view_desc.Texture2D = {.MostDetailedMip = 0, .MipLevels = 1};
+    }
+    return SUCCEEDED(device->CreateTexture2D(&desc, initial.data(), &made))
+           && SUCCEEDED(device->CreateShaderResourceView(made.Get(), &view_desc, inputs.views[name].GetAddressOf()));
+  };
+  // The point shadow map: 32 x 32 x 6, lit everywhere (the depth far past every pixel's).
+  const std::vector<float> lit(32 * 32 * 6, 3.4e38f);
+  bool made = texture("shadow_map", DXGI_FORMAT_R32_FLOAT, 32, 32, 6, lit.data(), 32 * 4, true)
+              && texture("probe_models", DXGI_FORMAT_R32_UINT, W, H, 1, inputs.models.data(), W * 4, false)
+              && texture("ssao", DXGI_FORMAT_R32G32B32A32_FLOAT, W, H, 1, inputs.ssao.data(), W * 16, false);
+  for (int channel = 0; channel < 4 && made; ++channel) {
+    made = texture(("channel_" + std::to_string(channel + 1)).c_str(), DXGI_FORMAT_R32G32B32A32_FLOAT, W, H, 1,
+                   inputs.channels[channel].data(), W * 16, false);
+  }
+  if (!made) inputs.views.clear();
   return inputs;
 }
 
-ComPtr<ID3D11Device> device;
-ComPtr<ID3D11DeviceContext> context;
-
-// Draws `ps` (its reflection `code`) over the W x H target(s) with `inputs` bound by name; one rgba32f vector per
-// render target the shader writes.
-std::vector<std::vector<float>> Draw(ID3D11PixelShader* ps, ID3DBlob* code, const Inputs& inputs) {
+// Draws `ps` (its reflection `code`) over the W x H target(s) with `inputs` bound by name (`probe`'s constants over
+// `inputs`' ones); one rgba32f vector per render target the shader writes.
+std::vector<std::vector<float>> Draw(ID3D11PixelShader* ps, ID3DBlob* code, const Inputs& inputs, const Constants& probe = {}) {
   ComPtr<ID3D11ShaderReflection> reflection;
   if (FAILED(D3DReflect(code->GetBufferPointer(), code->GetBufferSize(), IID_PPV_ARGS(reflection.GetAddressOf())))) return {};
   D3D11_SHADER_DESC shader_desc = {};
@@ -254,34 +304,7 @@ std::vector<std::vector<float>> Draw(ID3D11PixelShader* ps, ID3DBlob* code, cons
   if (FAILED(device->CreateVertexShader(vs_code->GetBufferPointer(), vs_code->GetBufferSize(), nullptr, &vs))) return {};
   context->ClearState();
   std::vector<ComPtr<ID3D11Buffer>> buffers;
-  std::vector<ComPtr<ID3D11ShaderResourceView>> views;
   std::vector<ComPtr<ID3D11SamplerState>> samplers;
-  const auto texture = [&](DXGI_FORMAT format, UINT width, UINT height, UINT layers, const void* data, UINT pitch,
-                           bool array) {
-    std::vector<D3D11_SUBRESOURCE_DATA> initial(layers);
-    for (UINT l = 0; l < layers; ++l) {
-      initial[l] = {.pSysMem = static_cast<const uint8_t*>(data) + (size_t(pitch) * height * l), .SysMemPitch = pitch};
-    }
-    const D3D11_TEXTURE2D_DESC desc = {.Width = width, .Height = height, .MipLevels = 1, .ArraySize = layers,
-                                       .Format = format, .SampleDesc = {.Count = 1}, .Usage = D3D11_USAGE_DEFAULT,
-                                       .BindFlags = D3D11_BIND_SHADER_RESOURCE};
-    ComPtr<ID3D11Texture2D> made;
-    if (FAILED(device->CreateTexture2D(&desc, initial.data(), &made))) return static_cast<ID3D11ShaderResourceView*>(nullptr);
-    D3D11_SHADER_RESOURCE_VIEW_DESC view_desc = {.Format = format};
-    if (array) {
-      view_desc.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2DARRAY;
-      view_desc.Texture2DArray = {.MostDetailedMip = 0, .MipLevels = 1, .FirstArraySlice = 0, .ArraySize = layers};
-    } else {
-      view_desc.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
-      view_desc.Texture2D = {.MostDetailedMip = 0, .MipLevels = 1};
-    }
-    if (FAILED(device->CreateShaderResourceView(made.Get(), &view_desc, views.emplace_back().GetAddressOf()))) {
-      return static_cast<ID3D11ShaderResourceView*>(nullptr);
-    }
-    return views.back().Get();
-  };
-  // The point shadow map: 32 x 32 x 6, lit everywhere (the depth far past every pixel's).
-  const std::vector<float> lit(32 * 32 * 6, 3.4e38f);
   for (UINT index = 0; index < shader_desc.BoundResources; ++index) {
     D3D11_SHADER_INPUT_BIND_DESC bind = {};
     reflection->GetResourceBindingDesc(index, &bind);
@@ -295,7 +318,8 @@ std::vector<std::vector<float>> Draw(ID3D11PixelShader* ps, ID3DBlob* code, cons
         ID3D11ShaderReflectionVariable* variable = buffer->GetVariableByIndex(v);
         D3D11_SHADER_VARIABLE_DESC variable_desc = {};
         variable->GetDesc(&variable_desc);
-        if (const auto found = inputs.constants.find(variable_desc.Name); found != inputs.constants.end()) {
+        const Constants& source = (probe.contains(variable_desc.Name) ? probe : inputs.constants);
+        if (const auto found = source.find(variable_desc.Name); found != source.end()) {
           std::copy_n(found->second.begin(), std::min(found->second.size(), size_t(variable_desc.Size / 4)),
                       data.begin() + variable_desc.StartOffset / 4);
         }
@@ -316,19 +340,20 @@ std::vector<std::vector<float>> Draw(ID3D11PixelShader* ps, ID3DBlob* code, cons
       if (FAILED(device->CreateSamplerState(&desc, samplers.emplace_back().GetAddressOf()))) return {};
       context->PSSetSamplers(bind.BindPoint, 1, samplers.back().GetAddressOf());
     } else if (bind.Type == D3D_SIT_TEXTURE) {
-      ID3D11ShaderResourceView* view = nullptr;
+      std::string key;
       if (name.find("shadow_map") != std::string::npos) {
-        view = texture(DXGI_FORMAT_R32_FLOAT, 32, 32, 6, lit.data(), 32 * 4, true);
+        key = "shadow_map";
       } else if (name == "probe_models") {
-        view = texture(DXGI_FORMAT_R32_UINT, W, H, 1, inputs.models.data(), W * 4, false);
+        key = name;
       } else if (name.find("ssao") != std::string::npos) {
-        view = texture(DXGI_FORMAT_R32G32B32A32_FLOAT, W, H, 1, inputs.ssao.data(), W * 16, false);
+        key = "ssao";
       } else {
         for (int channel = 0; channel < 4; ++channel) {
-          if (name.find("channel_" + std::to_string(channel + 1)) == std::string::npos) continue;
-          view = texture(DXGI_FORMAT_R32G32B32A32_FLOAT, W, H, 1, inputs.channels[channel].data(), W * 16, false);
+          if (name.find("channel_" + std::to_string(channel + 1)) != std::string::npos) key = "channel_" + std::to_string(channel + 1);
         }
       }
+      const auto found = inputs.views.find(key);
+      ID3D11ShaderResourceView* view = (found != inputs.views.end()) ? found->second.Get() : nullptr;
       if (view == nullptr) {
         std::printf("FAIL setup: no texture for %s\n", name.c_str());
         return {};
@@ -340,13 +365,24 @@ std::vector<std::vector<float>> Draw(ID3D11PixelShader* ps, ID3DBlob* code, cons
   const D3D11_TEXTURE2D_DESC target_desc = {.Width = W, .Height = H, .MipLevels = 1, .ArraySize = 1,
                                             .Format = DXGI_FORMAT_R32G32B32A32_FLOAT, .SampleDesc = {.Count = 1},
                                             .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_RENDER_TARGET};
-  std::vector<ComPtr<ID3D11Texture2D>> targets(target_count);
-  std::vector<ComPtr<ID3D11RenderTargetView>> target_views(target_count);
+  // The targets and the staging texture made once and reused: 4K RGBA32F ones made per draw piled up in the driver
+  // (53-61 GB private bytes, 12-04).
+  constexpr UINT MAX_TARGETS = 4;
+  static std::array<ComPtr<ID3D11Texture2D>, MAX_TARGETS> targets;
+  static std::array<ComPtr<ID3D11RenderTargetView>, MAX_TARGETS> target_views;
+  static ComPtr<ID3D11Texture2D> staging;
+  if (target_count > MAX_TARGETS) return {};
+  D3D11_TEXTURE2D_DESC read_desc = target_desc;
+  read_desc.Usage = D3D11_USAGE_STAGING;
+  read_desc.BindFlags = 0;
+  read_desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+  if (staging == nullptr && FAILED(device->CreateTexture2D(&read_desc, nullptr, &staging))) return {};
   std::vector<ID3D11RenderTargetView*> bound(target_count);
   const float clear[4] = {-7.f, -7.f, -7.f, -7.f};
   for (UINT t = 0; t < target_count; ++t) {
-    if (FAILED(device->CreateTexture2D(&target_desc, nullptr, &targets[t]))
-        || FAILED(device->CreateRenderTargetView(targets[t].Get(), nullptr, &target_views[t]))) {
+    if (targets[t] == nullptr
+        && (FAILED(device->CreateTexture2D(&target_desc, nullptr, &targets[t]))
+            || FAILED(device->CreateRenderTargetView(targets[t].Get(), nullptr, &target_views[t])))) {
       return {};
     }
     context->ClearRenderTargetView(target_views[t].Get(), clear);
@@ -361,13 +397,7 @@ std::vector<std::vector<float>> Draw(ID3D11PixelShader* ps, ID3DBlob* code, cons
   context->Draw(3, 0);
   context->OMSetRenderTargets(0, nullptr, nullptr);
   std::vector<std::vector<float>> results(target_count);
-  D3D11_TEXTURE2D_DESC read_desc = target_desc;
-  read_desc.Usage = D3D11_USAGE_STAGING;
-  read_desc.BindFlags = 0;
-  read_desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
   for (UINT t = 0; t < target_count; ++t) {
-    ComPtr<ID3D11Texture2D> staging;
-    if (FAILED(device->CreateTexture2D(&read_desc, nullptr, &staging))) return {};
     context->CopyResource(staging.Get(), targets[t].Get());
     D3D11_MAPPED_SUBRESOURCE mapped = {};
     if (FAILED(context->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &mapped))) return {};
@@ -476,8 +506,24 @@ int main(int argc, char** argv) {
     controls_passed += failed ? 0 : 1;
   };
   const auto setup_failed = [&](const char* what) {
-    std::printf("FAIL setup: %s\n", what);
+    std::printf("FAIL setup: %s (device removed reason 0x%08X)\n", what, static_cast<uint32_t>(device->GetDeviceRemovedReason()));
     return 1;
+  };
+  // The byte gate is WARP at 4K (run.ps1 -Warp; ATN 12-04, R-626 / R-627 / R-630's one rule): W1 and the model judged
+  // there. On the GPU (the 5090 runs the game's skinlm two ways itself, shipped against written) their bits are
+  // information and the gate a smoke bar: no NaN against a number, stencil 0 / 2 still 0, the lit share, the controls.
+  char warp_text[2] = {};
+  const bool warp = GetEnvironmentVariableA("RENODX_TW_TEST_WARP", warp_text, sizeof(warp_text)) == 1 && warp_text[0] == '1';
+  int byte_gates = 0;
+  int smoke_only = 0;  // GPU: byte gates that pass on the smoke bar alone (their bits off WARP's bar)
+  const auto byte_gate = [&](const std::string& what, bool within, bool smoke, const std::string& detail) {
+    ++byte_gates;
+    if (warp) {
+      gate(what, within, detail);
+    } else {
+      smoke_only += (smoke && !within) ? 1 : 0;
+      gate(what + " (GPU smoke)", smoke, detail + (within ? "" : "; the bits information, the byte gate WARP"));
+    }
   };
   // W1's bar: bit-exact, else <= BAR_ULP with the instruction named; and the gate line's text.
   const auto bar = [](const Variant& variant, const Distance& total) {
@@ -486,8 +532,7 @@ int main(int argc, char** argv) {
     if (named == ULP_INSTRUCTIONS.end()) return std::pair{false, total.Text() + ", no instruction named"};
     return std::pair{total.max_ulp <= BAR_ULP, total.Text() + ", the instruction: " + named->second};
   };
-  // WARP until R-626: on the 5090 56 gates fail (fxc skinlm up to 26949 ulp, dxc 32 variants).
-  if (FAILED(D3D11CreateDevice(tw_test::Adapter(/*warp=*/true).Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, &device, nullptr, &context))) {
+  if (FAILED(D3D11CreateDevice(tw_test::Adapter().Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, &device, nullptr, &context))) {
     return setup_failed("no D3D11 device");
   }
   const std::filesystem::path probe_ps = repository / "test" / "tw_point_light" / "point_light_ps.hlsl";
@@ -511,25 +556,136 @@ int main(int argc, char** argv) {
     probes[target] = {code, ps};
   }
 
-  // The game's 40.
-  std::vector<std::pair<ComPtr<ID3DBlob>, ComPtr<ID3D11PixelShader>>> games(VARIANTS.size());
+  // The game's 40: as written (dcl_globalFlags' refactoringAllowed, bit 11, cleared; twattila::dxbc::Write gives the
+  // container its checksum again), the gates' reference; and as shipped, run 1's (a gate on WARP, info on the GPU).
+  struct GameShader {
+    ComPtr<ID3DBlob> code;
+    ComPtr<ID3D11PixelShader> written;
+    ComPtr<ID3D11PixelShader> shipped;
+  };
+  std::vector<GameShader> games(VARIANTS.size());
+  size_t refactoring_cleared = 0;
   for (const Variant& variant : VARIANTS) {
     std::ifstream file(cso_folder / Format("0x%08X.%s.cso", variant.hash, variant.target), std::ios::binary);
     const std::vector<uint8_t> bytes = {std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>()};
-    ComPtr<ID3DBlob> code;
-    ComPtr<ID3D11PixelShader> ps;
-    if (bytes.empty() || FAILED(D3DCreateBlob(bytes.size(), &code))) return setup_failed("a game shader's DXBC");
-    std::memcpy(code->GetBufferPointer(), bytes.data(), bytes.size());
-    if (FAILED(device->CreatePixelShader(bytes.data(), bytes.size(), nullptr, &ps))) return setup_failed("a game pixel shader");
+    if (bytes.empty()) return setup_failed("a game shader's DXBC");
+    twattila::dxbc::Program program = twattila::dxbc::Read(bytes);
+    const bool refactoring = program.tokens.size() >= 3 && (program.tokens[2] & 0x7FF) == twattila::dxbc::OP_DCL_GLOBAL_FLAGS
+                             && (program.tokens[2] & (uint32_t{1} << 11)) != 0;
+    if (refactoring) {
+      program.tokens[2] &= ~(uint32_t{1} << 11);
+      ++refactoring_cleared;
+    }
+    const std::vector<uint8_t> written = refactoring ? twattila::dxbc::Write(bytes, program) : bytes;
+    GameShader& game = games[variant.index];
+    if (FAILED(D3DCreateBlob(bytes.size(), &game.code))) return setup_failed("a game shader's DXBC");
+    std::memcpy(game.code->GetBufferPointer(), bytes.data(), bytes.size());
+    if (FAILED(device->CreatePixelShader(written.data(), written.size(), nullptr, &game.written))
+        || FAILED(device->CreatePixelShader(bytes.data(), bytes.size(), nullptr, &game.shipped))) {
+      return setup_failed("a game pixel shader");
+    }
     ComPtr<ID3D11ShaderReflection> reflection;
     D3DReflect(bytes.data(), bytes.size(), IID_PPV_ARGS(&reflection));
     D3D11_SHADER_INPUT_BIND_DESC ssao = {};
     const bool binds_ssao = reflection != nullptr && SUCCEEDED(reflection->GetResourceBindingDescByName("s_ssao", &ssao));
     gate("table " + Name(variant), binds_ssao == !variant.skin, binds_ssao ? "binds s_ssao (slm)" : "no s_ssao (skinlm)");
-    games[variant.index] = {code, ps};
   }
+  std::printf("INFO refactoringAllowed cleared in %zu of %zu game shaders\n", refactoring_cleared, VARIANTS.size());
 
-  // W1 fxc, its controls, and the dxc records.
+  // dxc (-O3 as the helper's build.ps1): cs_6_9 (the helper's OMM builds) compiled, cs_6_5 run on D3D12 over the records
+  // of every run x the 8 (model, falloff, lowdef) combinations, one combination at a time.
+  if (LoadLibraryA((dxc_folder + "\\dxil.dll").c_str()) == nullptr) return setup_failed("no dxil.dll");
+  const HMODULE dxc_module = LoadLibraryA((dxc_folder + "\\dxcompiler.dll").c_str());
+  if (dxc_module == nullptr) return setup_failed("no dxcompiler.dll");
+  const auto dxc_create = reinterpret_cast<DxcCreateInstanceProc>(GetProcAddress(dxc_module, "DxcCreateInstance"));
+  if (dxc_create == nullptr) return setup_failed("no DxcCreateInstance");
+  ComPtr<IDxcUtils> utils;
+  ComPtr<IDxcCompiler3> compiler;
+  ComPtr<IDxcIncludeHandler> includes;
+  ComPtr<IDxcBlobEncoding> source;
+  if (FAILED(dxc_create(CLSID_DxcUtils, IID_PPV_ARGS(&utils))) || FAILED(dxc_create(CLSID_DxcCompiler, IID_PPV_ARGS(&compiler)))
+      || FAILED(utils->CreateDefaultIncludeHandler(&includes))) {
+    return setup_failed("dxc instances");
+  }
+  if (FAILED(utils->LoadFile(probe_cs.c_str(), nullptr, &source))) return setup_failed("dxc probe source");
+  const DxcBuffer source_buffer = {.Ptr = source->GetBufferPointer(), .Size = source->GetBufferSize(), .Encoding = DXC_CP_ACP};
+  const auto compile = [&](const wchar_t* target, const char* name) {
+    std::vector<LPCWSTR> arguments = {probe_cs.c_str(), L"-T", target, L"-E", L"main", L"-O3"};
+    ComPtr<IDxcResult> result;
+    HRESULT status = E_FAIL;
+    ComPtr<IDxcBlob> object;
+    if (FAILED(compiler->Compile(&source_buffer, arguments.data(), static_cast<UINT32>(arguments.size()), includes.Get(), IID_PPV_ARGS(&result)))
+        || FAILED(result->GetStatus(&status))) {
+      std::printf("FAIL setup: dxc %s compile call\n", name);
+      return object;
+    }
+    ComPtr<IDxcBlobUtf8> errors;
+    result->GetOutput(DXC_OUT_ERRORS, IID_PPV_ARGS(&errors), nullptr);
+    const std::string error_text = (errors != nullptr && errors->GetStringLength() > 0) ? errors->GetStringPointer() : "";
+    gate(std::string("static dxc ") + name + " -O3 compiles without warnings", SUCCEEDED(status) && error_text.empty(),
+         error_text.empty() ? "clean" : error_text);
+    if (SUCCEEDED(status)) result->GetOutput(DXC_OUT_OBJECT, IID_PPV_ARGS(&object), nullptr);
+    return object;
+  };
+  if (compile(L"cs_6_9", "cs_6_9") == nullptr) return setup_failed("dxc cs_6_9");
+  const ComPtr<IDxcBlob> object = compile(L"cs_6_5", "cs_6_5");
+  if (object == nullptr) return setup_failed("dxc cs_6_5");
+  // D3D12CreateDevice(nullptr) would take the default adapter: no adapter is a setup failure.
+  const ComPtr<IDXGIAdapter1> adapter = tw_test::Adapter();
+  if (adapter == nullptr) return setup_failed("no D3D12 adapter");
+  ComPtr<ID3D12Device> device12;
+  if (FAILED(D3D12CreateDevice(adapter.Get(), D3D_FEATURE_LEVEL_12_0, IID_PPV_ARGS(&device12)))) return setup_failed("no D3D12 device");
+  const std::array<D3D12_ROOT_PARAMETER, 2> parameters = {{
+      {.ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV, .Descriptor = {.ShaderRegister = 0, .RegisterSpace = 0}},
+      {.ParameterType = D3D12_ROOT_PARAMETER_TYPE_UAV, .Descriptor = {.ShaderRegister = 0, .RegisterSpace = 0}},
+  }};
+  const D3D12_ROOT_SIGNATURE_DESC root_desc = {.NumParameters = static_cast<UINT>(parameters.size()), .pParameters = parameters.data()};
+  ComPtr<ID3DBlob> serialized;
+  ComPtr<ID3DBlob> root_errors;
+  ComPtr<ID3D12RootSignature> root;
+  ComPtr<ID3D12PipelineState> pipeline;
+  if (FAILED(D3D12SerializeRootSignature(&root_desc, D3D_ROOT_SIGNATURE_VERSION_1, &serialized, &root_errors))
+      || FAILED(device12->CreateRootSignature(0, serialized->GetBufferPointer(), serialized->GetBufferSize(), IID_PPV_ARGS(&root)))) {
+    return setup_failed("D3D12 root signature");
+  }
+  const D3D12_COMPUTE_PIPELINE_STATE_DESC pipeline_desc = {
+      .pRootSignature = root.Get(), .CS = {.pShaderBytecode = object->GetBufferPointer(), .BytecodeLength = object->GetBufferSize()}};
+  if (FAILED(device12->CreateComputePipelineState(&pipeline_desc, IID_PPV_ARGS(&pipeline)))) return setup_failed("D3D12 pipeline");
+  const auto buffer = [&](size_t size, D3D12_HEAP_TYPE heap, D3D12_RESOURCE_STATES state, D3D12_RESOURCE_FLAGS flags) {
+    const D3D12_HEAP_PROPERTIES heap_properties = {.Type = heap};
+    const D3D12_RESOURCE_DESC desc = {.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER, .Width = size, .Height = 1, .DepthOrArraySize = 1,
+                                      .MipLevels = 1, .SampleDesc = {.Count = 1}, .Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR, .Flags = flags};
+    ComPtr<ID3D12Resource> resource;
+    device12->CreateCommittedResource(&heap_properties, D3D12_HEAP_FLAG_NONE, &desc, state, nullptr, IID_PPV_ARGS(&resource));
+    return resource;
+  };
+  // One combination's records: pixel p at p.
+  std::vector<ProbeRecord> records(PIXELS);
+  const size_t input_size = records.size() * sizeof(ProbeRecord);
+  const size_t output_size = records.size() * 16;
+  const ComPtr<ID3D12Resource> upload = buffer(input_size, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_STATE_GENERIC_READ, D3D12_RESOURCE_FLAG_NONE);
+  const ComPtr<ID3D12Resource> output = buffer(output_size, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
+                                               D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
+  const ComPtr<ID3D12Resource> readback = buffer(output_size, D3D12_HEAP_TYPE_READBACK, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_FLAG_NONE);
+  if (upload == nullptr || output == nullptr || readback == nullptr) return setup_failed("D3D12 buffers");
+  ComPtr<ID3D12CommandQueue> queue;
+  const D3D12_COMMAND_QUEUE_DESC queue_desc = {.Type = D3D12_COMMAND_LIST_TYPE_DIRECT};
+  ComPtr<ID3D12CommandAllocator> allocator;
+  ComPtr<ID3D12GraphicsCommandList> list;
+  ComPtr<ID3D12Fence> fence;
+  if (FAILED(device12->CreateCommandQueue(&queue_desc, IID_PPV_ARGS(&queue)))
+      || FAILED(device12->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&allocator)))
+      || FAILED(device12->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, allocator.Get(), pipeline.Get(), IID_PPV_ARGS(&list)))
+      || FAILED(list->Close()) || FAILED(device12->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&fence)))) {
+    return setup_failed("D3D12 queue, allocator, list or fence");
+  }
+  static_assert((size_t(W) * H) % GROUP == 0);
+  // At most D3D12_CS_DISPATCH_MAX_THREAD_GROUPS_PER_DIMENSION groups a Dispatch: the records in slices, each bound at its
+  // offset.
+  constexpr size_t SLICE_GROUPS = 32768;
+  uint64_t fence_value = 0;
+
+  // W1 fxc, its controls, the model and W1 dxc, run by run (one run's textures on the device at a time).
   struct Run {
     uint32_t seed;
     bool hdr;
@@ -540,289 +696,245 @@ int main(int argc, char** argv) {
       runs.push_back({.seed = seed, .hdr = hdr});
     }
   }
-  std::vector<Inputs> run_inputs;
-  for (const Run& run : runs) {
-    run_inputs.push_back(MakeInputs(run.seed, run.hdr, false));
-  }
-  // game_outputs[variant][run]: target 0.
-  std::vector<std::vector<std::vector<float>>> game_outputs(VARIANTS.size());
-  // The dxc records' position / SSAO, light and colour per run (the probe's targets 1-3).
-  std::vector<std::vector<std::vector<float>>> read_back(runs.size());
-  std::vector<Distance> fxc_distances(VARIANTS.size());
-  std::vector<std::string> soft_text(VARIANTS.size());
-  std::vector<std::string> control_text(VARIANTS.size());
-  const auto probe_constants = [](Inputs inputs, uint32_t model, bool linear_falloff, bool low_def, bool squared_albedo) {
-    inputs.constants["probe_model"] = {model};
-    inputs.constants["probe_linear"] = {linear_falloff ? 1u : 0u};
-    inputs.constants["probe_low_def"] = {low_def ? 1u : 0u};
-    inputs.constants["probe_squared_albedo"] = {squared_albedo ? 1u : 0u};
-    return inputs;
+  const auto probe_constants = [](uint32_t model, bool linear_falloff, bool low_def, bool squared_albedo) {
+    return Constants{{"probe_model", {model}}, {"probe_linear", {linear_falloff ? 1u : 0u}}, {"probe_low_def", {low_def ? 1u : 0u}},
+                     {"probe_squared_albedo", {squared_albedo ? 1u : 0u}}};
   };
-  for (const Variant& variant : VARIANTS) {
-    const auto& [game_code, game_ps] = games[variant.index];
-    const auto& [probe_code, probe_ps] = probes[variant.target];
-    const uint32_t model = variant.skin ? MODEL_SKIN : MODEL_SLM;
-    Distance total;
-    for (size_t r = 0; r < runs.size(); ++r) {
-      const auto game = Draw(game_ps.Get(), game_code.Get(), run_inputs[r]);
-      const auto ours = Draw(probe_ps.Get(), probe_code.Get(),
-                             probe_constants(run_inputs[r], model, variant.linear_falloff, variant.low_def, false));
+  struct Controls {
+    Distance kind;
+    Distance model;
+    Distance low_def;
+    Distance squared;
+  };
+  std::vector<Distance> fxc_distances(VARIANTS.size());
+  std::vector<Distance> shipped_distances(VARIANTS.size());
+  std::vector<Distance> dxc_distances(VARIANTS.size());
+  std::vector<Distance> pair_distances(VARIANTS.size());
+  std::vector<size_t> zero_apart(VARIANTS.size(), 0);
+  std::vector<Controls> controls(VARIANTS.size());
+  // Past RENODX_TW_TEST_MAX_PRIVATE_GB (default 16) private bytes the run stops (a setup failure): two 4K tests beside
+  // each other once took the PC's whole commit (12-04).
+  char cap_text[16] = {};
+  const double cap_gb = GetEnvironmentVariableA("RENODX_TW_TEST_MAX_PRIVATE_GB", cap_text, sizeof(cap_text)) != 0 ? std::atof(cap_text) : 16.0;
+  for (size_t r = 0; r < runs.size(); ++r) {
+    context->Flush();  // the last run's released textures go
+    const Inputs inputs = MakeInputs(runs[r].seed, runs[r].hdr, false);
+    if (inputs.views.empty()) return setup_failed("the inputs' textures");
+    // Lowdef swapped on run 1's (SDR) inputs with the colour x 16, so that the light goes above 1 (the random lights
+    // seldom do).
+    Inputs bright;
+    if (r == 1) {
+      bright = MakeInputs(runs[r].seed, runs[r].hdr, false);
+      if (bright.views.empty()) return setup_failed("the inputs' textures");
+      for (int i = 0; i < 3; ++i) {
+        bright.colour[i] *= 16.f;
+      }
+    }
+    // The probe's targets 1-3 (position / SSAO, light, colour): what the dxc records read.
+    std::vector<std::vector<float>> read_back;
+    for (const Variant& variant : VARIANTS) {
+      const GameShader& game_shader = games[variant.index];
+      const auto& [probe_code, probe_ps] = probes[variant.target];
+      const uint32_t model = variant.skin ? MODEL_SKIN : MODEL_SLM;
+      const auto game = Draw(game_shader.written.Get(), game_shader.code.Get(), inputs);
+      auto ours = Draw(probe_ps.Get(), probe_code.Get(), inputs, probe_constants(model, variant.linear_falloff, variant.low_def, false));
       if (game.size() != 1 || ours.size() != 4) return setup_failed("a draw");
-      total.Add(Compare(game[0], ours[0], false));
-      game_outputs[variant.index].push_back(game[0]);
-      if (read_back[r].empty()) {
-        read_back[r] = {ours[1], ours[2], ours[3]};
+      fxc_distances[variant.index].Add(Compare(game[0], ours[0], false));
+      // Controls (rgb), on run 0's inputs and lowdef on run 1's bright ones. A draw that fails is a setup failure, not a
+      // control that fails.
+      const auto control_draw = [&](const Inputs& control_inputs, const std::vector<float>& reference, uint32_t control_model,
+                                    bool linear_falloff, bool low_def, bool squared_albedo) {
+        const auto drawn = Draw(probe_ps.Get(), probe_code.Get(), control_inputs,
+                                probe_constants(control_model, linear_falloff, low_def, squared_albedo));
+        if (drawn.size() != 4) return std::pair{false, Distance{}};
+        return std::pair{true, Compare(reference, drawn[0], true)};
+      };
+      if (r == 0) {
+        const auto shipped = Draw(game_shader.shipped.Get(), game_shader.code.Get(), inputs);
+        if (shipped.size() != 1) return setup_failed("a draw");
+        shipped_distances[variant.index] = Compare(shipped[0], ours[0], false);
+        const auto [kind_drawn, kind] = control_draw(inputs, game[0], model, !variant.linear_falloff, variant.low_def, false);
+        const auto [model_drawn, swapped_model] = control_draw(inputs, game[0], variant.skin ? MODEL_SLM : MODEL_SKIN,
+                                                               variant.linear_falloff, variant.low_def, false);
+        if (!kind_drawn || !model_drawn) return setup_failed("a control draw");
+        controls[variant.index].kind = kind;
+        controls[variant.index].model = swapped_model;
+        if (variant.skin) {
+          const auto [squared_drawn, squared] = control_draw(inputs, game[0], model, variant.linear_falloff, variant.low_def, true);
+          if (!squared_drawn) return setup_failed("a control draw");
+          controls[variant.index].squared = squared;
+        }
+      }
+      if (r == 1) {
+        const auto bright_game = Draw(game_shader.written.Get(), game_shader.code.Get(), bright);
+        if (bright_game.size() != 1) return setup_failed("a control draw");
+        const auto [low_def_drawn, low_def] = control_draw(bright, bright_game[0], model, variant.linear_falloff, !variant.low_def, false);
+        if (!low_def_drawn) return setup_failed("a control draw");
+        controls[variant.index].low_def = low_def;
+      }
+      // The model (runs 0 and 1): one draw of ours with stencil & 3 at random per pixel against the slm / skinlm pair.
+      if (r < 2 && !variant.skin) {
+        const auto twin = std::find_if(VARIANTS.begin(), VARIANTS.end(), [&](const Variant& other) {
+          return other.skin && other.linear_falloff == variant.linear_falloff && other.low_def == variant.low_def
+                 && other.shadow == variant.shadow && std::string(other.target) == variant.target;
+        });
+        if (twin == VARIANTS.end()) return setup_failed("an slm variant's skinlm twin");
+        const auto twin_game = Draw(games[twin->index].written.Get(), games[twin->index].code.Get(), inputs);
+        const auto mixed = Draw(probe_ps.Get(), probe_code.Get(), inputs, probe_constants(0u, variant.linear_falloff, variant.low_def, false));
+        if (twin_game.size() != 1 || mixed.size() != 4) return setup_failed("a draw");
+        for (size_t pixel = 0; pixel < PIXELS; ++pixel) {
+          const uint32_t pixel_model = inputs.models[pixel];
+          for (int channel = 0; channel < 3; ++channel) {
+            const float value = mixed[0][pixel * 4 + channel];
+            if (pixel_model == MODEL_SLM) {
+              pair_distances[variant.index].Add(game[0][pixel * 4 + channel], value);
+            } else if (pixel_model == MODEL_SKIN) {
+              pair_distances[variant.index].Add(twin_game[0][pixel * 4 + channel], value);
+            } else {
+              zero_apart[variant.index] += std::bit_cast<uint32_t>(value) != 0u ? 1 : 0;
+            }
+          }
+        }
+      }
+      if (read_back.empty()) read_back = {std::move(ours[1]), std::move(ours[2]), std::move(ours[3])};
+    }
+
+    // W1 dxc: this run's records, combination c (bit 0 skinlm, bit 1 linear, bit 2 lowdef) at a time.
+    for (uint32_t c = 0; c < 8; ++c) {
+      for (size_t p = 0; p < PIXELS; ++p) {
+        ProbeRecord& record = records[p];
+        std::memcpy(record.channel_1.data(), &inputs.channels[0][p * 4], 16);
+        std::memcpy(record.channel_2.data(), &inputs.channels[1][p * 4], 16);
+        std::memcpy(record.channel_3.data(), &inputs.channels[2][p * 4], 16);
+        std::memcpy(record.position_ssao.data(), &read_back[0][p * 4], 16);
+        std::memcpy(record.light.data(), &read_back[1][p * 4], 16);
+        std::memcpy(record.colour_scale.data(), &read_back[2][p * 4], 16);
+        record.colour_scale[3] = std::bit_cast<float>(inputs.constants.at("probe_diffuse_scale")[0]);
+        for (int i = 0; i < 3; ++i) {
+          record.camera_position[i] = std::bit_cast<float>(inputs.constants.at("camera_position")[i]);
+        }
+        record.model = ((c & 1u) != 0) ? MODEL_SKIN : MODEL_SLM;
+        record.linear_falloff = (c >> 1) & 1u;
+        record.low_def = (c >> 2) & 1u;
+      }
+      void* mapped = nullptr;
+      if (FAILED(upload->Map(0, nullptr, &mapped))) return setup_failed("D3D12 upload map");
+      std::memcpy(mapped, records.data(), input_size);
+      upload->Unmap(0, nullptr);
+      if (FAILED(allocator->Reset()) || FAILED(list->Reset(allocator.Get(), pipeline.Get()))) return setup_failed("D3D12 list reset");
+      list->SetComputeRootSignature(root.Get());
+      for (size_t first = 0; first < records.size(); first += SLICE_GROUPS * GROUP) {
+        const size_t count = std::min(SLICE_GROUPS * GROUP, records.size() - first);
+        list->SetComputeRootShaderResourceView(0, upload->GetGPUVirtualAddress() + first * sizeof(ProbeRecord));
+        list->SetComputeRootUnorderedAccessView(1, output->GetGPUVirtualAddress() + first * 16);
+        list->Dispatch(static_cast<UINT>(count / GROUP), 1, 1);
+      }
+      const auto transition = [&](D3D12_RESOURCE_STATES before, D3D12_RESOURCE_STATES after) {
+        const D3D12_RESOURCE_BARRIER barrier = {.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION,
+                                                .Transition = {.pResource = output.Get(), .Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES,
+                                                               .StateBefore = before, .StateAfter = after}};
+        list->ResourceBarrier(1, &barrier);
+      };
+      transition(D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_SOURCE);
+      list->CopyResource(readback.Get(), output.Get());
+      transition(D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+      if (FAILED(list->Close())) return setup_failed("D3D12 list close");
+      ID3D12CommandList* lists[] = {list.Get()};
+      queue->ExecuteCommandLists(1, lists);
+      ++fence_value;
+      if (FAILED(queue->Signal(fence.Get(), fence_value)) || FAILED(fence->SetEventOnCompletion(fence_value, nullptr))) {
+        return setup_failed("D3D12 fence wait");
+      }
+      if (FAILED(device12->GetDeviceRemovedReason())) return setup_failed("D3D12 device removed");
+      std::vector<float> lights(records.size() * 4);
+      const D3D12_RANGE read_range = {.Begin = 0, .End = output_size};
+      if (FAILED(readback->Map(0, &read_range, &mapped))) return setup_failed("D3D12 readback map");
+      std::memcpy(lights.data(), mapped, output_size);
+      const D3D12_RANGE written = {.Begin = 0, .End = 0};
+      readback->Unmap(0, &written);
+      for (const Variant& variant : VARIANTS) {
+        if (c != ((variant.skin ? 1u : 0u) | (variant.linear_falloff ? 2u : 0u) | (variant.low_def ? 4u : 0u))) continue;
+        const auto game = Draw(games[variant.index].written.Get(), games[variant.index].code.Get(), inputs);
+        if (game.size() != 1) return setup_failed("a draw");
+        dxc_distances[variant.index].Add(Compare(game[0], lights, true));
       }
     }
-    fxc_distances[variant.index] = total;
-    const auto [within, text] = bar(variant, total);
-    gate("W1 fxc " + Name(variant), within && total.lit > total.values / 16,
-         text + Format(", %.0f%% of pixels lit", 100.0 * double(total.lit) / double(total.values / 4)));
-    if (variant.shadow) {
-      // The soft path (PCF over the lit map), information only.
-      Distance soft;
-      for (uint32_t seed = 1; seed <= 2; ++seed) {
-        const Inputs inputs = MakeInputs(seed, true, true);
-        const auto game = Draw(game_ps.Get(), game_code.Get(), inputs);
-        const auto ours = Draw(probe_ps.Get(), probe_code.Get(),
-                               probe_constants(inputs, model, variant.linear_falloff, variant.low_def, false));
-        if (game.size() != 1 || ours.size() != 4) return setup_failed("a draw");
-        soft.Add(Compare(game[0], ours[0], false));
-      }
-      soft_text[variant.index] = soft.Text();
-      std::printf("INFO soft shadows (PCF, lit map) %s: %s\n", Name(variant).c_str(), soft.Text().c_str());
-    }
-    // Controls (rgb) on run 0's inputs; lowdef swapped on run 1's (SDR) with the colour x 16, so that the light goes
-    // above 1 (the random lights seldom do). A draw that fails is a setup failure, not a control that fails.
-    Inputs bright = run_inputs[1];
-    for (int i = 0; i < 3; ++i) {
-      bright.colour[i] *= 16.f;
-    }
-    const auto bright_game = Draw(game_ps.Get(), game_code.Get(), bright);
-    if (bright_game.size() != 1) return setup_failed("a control draw");
-    bool control_draw_failed = false;
-    const auto control_draw = [&](const Inputs& inputs, const std::vector<float>& game, uint32_t control_model,
-                                  bool linear_falloff, bool low_def, bool squared_albedo) {
-      const auto ours = Draw(probe_ps.Get(), probe_code.Get(),
-                             probe_constants(inputs, control_model, linear_falloff, low_def, squared_albedo));
-      if (ours.size() != 4) {
-        control_draw_failed = true;
-        return Distance{};
-      }
-      return Compare(game, ours[0], true);
-    };
-    const auto& game = game_outputs[variant.index][0];
-    const Distance swapped_kind = control_draw(run_inputs[0], game, model, !variant.linear_falloff, variant.low_def, false);
-    const Distance swapped_model = control_draw(run_inputs[0], game, variant.skin ? MODEL_SLM : MODEL_SKIN,
-                                                variant.linear_falloff, variant.low_def, false);
-    const Distance swapped_low_def =
-        control_draw(bright, bright_game[0], model, variant.linear_falloff, !variant.low_def, false);
-    const Distance squared =
-        variant.skin ? control_draw(run_inputs[0], game, model, variant.linear_falloff, variant.low_def, true) : Distance{};
-    if (control_draw_failed) return setup_failed("a control draw");
-    control("kind swapped " + Name(variant), swapped_kind.apart > 0, swapped_kind.Text());
-    control("model swapped " + Name(variant), swapped_model.apart > 0, swapped_model.Text());
-    control("lowdef swapped " + Name(variant), swapped_low_def.apart > 0, swapped_low_def.Text());
-    control_text[variant.index] =
-        Format("kind %zu, model %zu, lowdef %zu", swapped_kind.apart, swapped_model.apart, swapped_low_def.apart);
-    if (variant.skin) {
-      control("albedo squared on skinlm " + Name(variant), squared.apart > 0, squared.Text());
-      control_text[variant.index] += Format(", squared albedo %zu", squared.apart);
+    std::printf("run %zu of %zu (seed %u, HDR %s) done; private bytes %.2f GB, peak %.2f GB\n", r + 1, runs.size(), runs[r].seed,
+                runs[r].hdr ? "on" : "off", PrivateGb(false), PrivateGb(true));
+    if (PrivateGb(true) > cap_gb) return setup_failed("private bytes past RENODX_TW_TEST_MAX_PRIVATE_GB");
+  }
+
+  // The soft path (PCF over the lit map) of the shadow variants, information only.
+  std::vector<Distance> soft_distances(VARIANTS.size());
+  for (uint32_t seed = 1; seed <= 2; ++seed) {
+    const Inputs inputs = MakeInputs(seed, true, true);
+    if (inputs.views.empty()) return setup_failed("the inputs' textures");
+    for (const Variant& variant : VARIANTS) {
+      if (!variant.shadow) continue;
+      const auto& [probe_code, probe_ps] = probes[variant.target];
+      const auto game = Draw(games[variant.index].written.Get(), games[variant.index].code.Get(), inputs);
+      const auto ours = Draw(probe_ps.Get(), probe_code.Get(), inputs,
+                             probe_constants(variant.skin ? MODEL_SKIN : MODEL_SLM, variant.linear_falloff, variant.low_def, false));
+      if (game.size() != 1 || ours.size() != 4) return setup_failed("a draw");
+      soft_distances[variant.index].Add(Compare(game[0], ours[0], false));
     }
   }
 
-  // The model: one draw of ours with stencil & 3 at random per pixel against the slm / skinlm pair.
+  std::vector<std::string> control_text(VARIANTS.size());
+  for (const Variant& variant : VARIANTS) {
+    const Distance& total = fxc_distances[variant.index];
+    const auto [within, text] = bar(variant, total);
+    const bool lit = total.lit > total.values / 16;
+    byte_gate("W1 fxc " + Name(variant), within && lit, total.max_ulp != UINT64_MAX && lit,
+              text + Format(", %.0f%% of pixels lit", 100.0 * double(total.lit) / double(total.values / 4)));
+    // The game's bytes as shipped (refactoringAllowed): W1's bar on WARP (the flag changes nothing there), information on
+    // the GPU (its driver may fold them).
+    if (warp) {
+      const auto [shipped_within, shipped_text] = bar(variant, shipped_distances[variant.index]);
+      gate("W1 fxc, the game's bytes as shipped, run 1 " + Name(variant), shipped_within, shipped_text);
+    } else {
+      std::printf("INFO the game's bytes as shipped (refactoringAllowed) %s, run 1: %s\n", Name(variant).c_str(),
+                  shipped_distances[variant.index].Text().c_str());
+    }
+    if (variant.shadow) {
+      std::printf("INFO soft shadows (PCF, lit map) %s: %s\n", Name(variant).c_str(), soft_distances[variant.index].Text().c_str());
+    }
+    const Controls& control_distances = controls[variant.index];
+    control("kind swapped " + Name(variant), control_distances.kind.apart > 0, control_distances.kind.Text());
+    control("model swapped " + Name(variant), control_distances.model.apart > 0, control_distances.model.Text());
+    control("lowdef swapped " + Name(variant), control_distances.low_def.apart > 0, control_distances.low_def.Text());
+    control_text[variant.index] = Format("kind %zu, model %zu, lowdef %zu", control_distances.kind.apart, control_distances.model.apart,
+                                         control_distances.low_def.apart);
+    if (variant.skin) {
+      control("albedo squared on skinlm " + Name(variant), control_distances.squared.apart > 0, control_distances.squared.Text());
+      control_text[variant.index] += Format(", squared albedo %zu", control_distances.squared.apart);
+    }
+  }
   for (const Variant& slm : VARIANTS) {
     if (slm.skin) continue;
-    const auto twin = std::find_if(VARIANTS.begin(), VARIANTS.end(), [&](const Variant& other) {
-      return other.skin && other.linear_falloff == slm.linear_falloff && other.low_def == slm.low_def
-             && other.shadow == slm.shadow && std::string(other.target) == slm.target;
-    });
-    if (twin == VARIANTS.end()) return setup_failed("an slm variant's skinlm twin");
-    const auto& [probe_code, probe_ps] = probes[slm.target];
-    Distance pair;
-    size_t zero_apart = 0;
-    for (size_t r = 0; r < 2; ++r) {
-      const auto ours = Draw(probe_ps.Get(), probe_code.Get(), probe_constants(run_inputs[r], 0u, slm.linear_falloff, slm.low_def, false));
-      if (ours.size() != 4) return setup_failed("a draw");
-      for (size_t pixel = 0; pixel < PIXELS; ++pixel) {
-        const uint32_t model = run_inputs[r].models[pixel];
-        for (int channel = 0; channel < 3; ++channel) {
-          const float value = ours[0][pixel * 4 + channel];
-          if (model == MODEL_SLM) {
-            pair.Add(game_outputs[slm.index][r][pixel * 4 + channel], value);
-          } else if (model == MODEL_SKIN) {
-            pair.Add(game_outputs[twin->index][r][pixel * 4 + channel], value);
-          } else {
-            zero_apart += std::bit_cast<uint32_t>(value) != 0u ? 1 : 0;
-          }
-        }
-      }
-    }
-    gate(Format("model stencil & 3 pointlight%02d / pointlight%02d", slm.index, twin->index), pair.apart == 0 && zero_apart == 0,
-         pair.Text() + Format("; stencil 0 / 2: %zu rgb values not 0", zero_apart));
+    const Distance& pair = pair_distances[slm.index];
+    byte_gate(Format("model stencil & 3 pointlight%02d and its skinlm twin", slm.index), pair.apart == 0 && zero_apart[slm.index] == 0,
+              pair.max_ulp != UINT64_MAX && zero_apart[slm.index] == 0,
+              pair.Text() + Format("; stencil 0 / 2: %zu rgb values not 0", zero_apart[slm.index]));
   }
-
-  // dxc (-O3 as the helper's build.ps1): cs_6_9 (the helper's OMM builds) compiled, cs_6_5 run on D3D12 WARP over the
-  // records of every run x the 8 (model, falloff, lowdef) combinations.
   std::vector<std::string> dxc_text(VARIANTS.size(), "-");
-  {
-    if (LoadLibraryA((dxc_folder + "\\dxil.dll").c_str()) == nullptr) return setup_failed("no dxil.dll");
-    const HMODULE dxc_module = LoadLibraryA((dxc_folder + "\\dxcompiler.dll").c_str());
-    if (dxc_module == nullptr) return setup_failed("no dxcompiler.dll");
-    const auto dxc_create = reinterpret_cast<DxcCreateInstanceProc>(GetProcAddress(dxc_module, "DxcCreateInstance"));
-    if (dxc_create == nullptr) return setup_failed("no DxcCreateInstance");
-    ComPtr<IDxcUtils> utils;
-    ComPtr<IDxcCompiler3> compiler;
-    ComPtr<IDxcIncludeHandler> includes;
-    ComPtr<IDxcBlobEncoding> source;
-    if (FAILED(dxc_create(CLSID_DxcUtils, IID_PPV_ARGS(&utils))) || FAILED(dxc_create(CLSID_DxcCompiler, IID_PPV_ARGS(&compiler)))
-        || FAILED(utils->CreateDefaultIncludeHandler(&includes))) {
-      return setup_failed("dxc instances");
-    }
-    if (FAILED(utils->LoadFile(probe_cs.c_str(), nullptr, &source))) return setup_failed("dxc probe source");
-    const DxcBuffer source_buffer = {.Ptr = source->GetBufferPointer(), .Size = source->GetBufferSize(), .Encoding = DXC_CP_ACP};
-    const auto compile = [&](const wchar_t* target, const char* name) {
-      std::vector<LPCWSTR> arguments = {probe_cs.c_str(), L"-T", target, L"-E", L"main", L"-O3"};
-      ComPtr<IDxcResult> result;
-      HRESULT status = E_FAIL;
-      ComPtr<IDxcBlob> object;
-      if (FAILED(compiler->Compile(&source_buffer, arguments.data(), static_cast<UINT32>(arguments.size()), includes.Get(), IID_PPV_ARGS(&result)))
-          || FAILED(result->GetStatus(&status))) {
-        std::printf("FAIL setup: dxc %s compile call\n", name);
-        return object;
-      }
-      ComPtr<IDxcBlobUtf8> errors;
-      result->GetOutput(DXC_OUT_ERRORS, IID_PPV_ARGS(&errors), nullptr);
-      const std::string error_text = (errors != nullptr && errors->GetStringLength() > 0) ? errors->GetStringPointer() : "";
-      gate(std::string("static dxc ") + name + " -O3 compiles without warnings", SUCCEEDED(status) && error_text.empty(),
-           error_text.empty() ? "clean" : error_text);
-      if (SUCCEEDED(status)) result->GetOutput(DXC_OUT_OBJECT, IID_PPV_ARGS(&object), nullptr);
-      return object;
-    };
-    if (compile(L"cs_6_9", "cs_6_9") == nullptr) return setup_failed("dxc cs_6_9");
-    const ComPtr<IDxcBlob> object = compile(L"cs_6_5", "cs_6_5");
-    if (object == nullptr) return setup_failed("dxc cs_6_5");
-
-    // Records: run r, combination c (bit 0 skinlm, bit 1 linear, bit 2 lowdef), pixel p at ((r * 8 + c) * PIXELS + p).
-    std::vector<ProbeRecord> records(runs.size() * 8 * PIXELS);
-    for (size_t r = 0; r < runs.size(); ++r) {
-      const Inputs& inputs = run_inputs[r];
-      for (uint32_t c = 0; c < 8; ++c) {
-        for (size_t p = 0; p < PIXELS; ++p) {
-          ProbeRecord& record = records[(r * 8 + c) * PIXELS + p];
-          std::memcpy(record.channel_1.data(), &inputs.channels[0][p * 4], 16);
-          std::memcpy(record.channel_2.data(), &inputs.channels[1][p * 4], 16);
-          std::memcpy(record.channel_3.data(), &inputs.channels[2][p * 4], 16);
-          std::memcpy(record.position_ssao.data(), &read_back[r][0][p * 4], 16);
-          std::memcpy(record.light.data(), &read_back[r][1][p * 4], 16);
-          std::memcpy(record.colour_scale.data(), &read_back[r][2][p * 4], 16);
-          record.colour_scale[3] = std::bit_cast<float>(inputs.constants.at("probe_diffuse_scale")[0]);
-          for (int i = 0; i < 3; ++i) {
-            record.camera_position[i] = std::bit_cast<float>(inputs.constants.at("camera_position")[i]);
-          }
-          record.model = ((c & 1u) != 0) ? MODEL_SKIN : MODEL_SLM;
-          record.linear_falloff = (c >> 1) & 1u;
-          record.low_def = (c >> 2) & 1u;
-        }
-      }
-    }
-    static_assert((size_t(W) * H) % GROUP == 0);
-
-    // D3D12CreateDevice(nullptr) would take the default adapter: no adapter is a setup failure.
-    // WARP until R-626: as the D3D11 device above.
-    const ComPtr<IDXGIAdapter1> adapter = tw_test::Adapter(/*warp=*/true);
-    if (adapter == nullptr) return setup_failed("no D3D12 adapter");
-    ComPtr<ID3D12Device> device12;
-    if (FAILED(D3D12CreateDevice(adapter.Get(), D3D_FEATURE_LEVEL_12_0, IID_PPV_ARGS(&device12)))) return setup_failed("no D3D12 device");
-    const std::array<D3D12_ROOT_PARAMETER, 2> parameters = {{
-        {.ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV, .Descriptor = {.ShaderRegister = 0, .RegisterSpace = 0}},
-        {.ParameterType = D3D12_ROOT_PARAMETER_TYPE_UAV, .Descriptor = {.ShaderRegister = 0, .RegisterSpace = 0}},
-    }};
-    const D3D12_ROOT_SIGNATURE_DESC root_desc = {.NumParameters = static_cast<UINT>(parameters.size()), .pParameters = parameters.data()};
-    ComPtr<ID3DBlob> serialized;
-    ComPtr<ID3DBlob> root_errors;
-    ComPtr<ID3D12RootSignature> root;
-    ComPtr<ID3D12PipelineState> pipeline;
-    if (FAILED(D3D12SerializeRootSignature(&root_desc, D3D_ROOT_SIGNATURE_VERSION_1, &serialized, &root_errors))
-        || FAILED(device12->CreateRootSignature(0, serialized->GetBufferPointer(), serialized->GetBufferSize(), IID_PPV_ARGS(&root)))) {
-      return setup_failed("D3D12 root signature");
-    }
-    const D3D12_COMPUTE_PIPELINE_STATE_DESC pipeline_desc = {
-        .pRootSignature = root.Get(), .CS = {.pShaderBytecode = object->GetBufferPointer(), .BytecodeLength = object->GetBufferSize()}};
-    if (FAILED(device12->CreateComputePipelineState(&pipeline_desc, IID_PPV_ARGS(&pipeline)))) return setup_failed("D3D12 pipeline");
-    const auto buffer = [&](size_t size, D3D12_HEAP_TYPE heap, D3D12_RESOURCE_STATES state, D3D12_RESOURCE_FLAGS flags) {
-      const D3D12_HEAP_PROPERTIES heap_properties = {.Type = heap};
-      const D3D12_RESOURCE_DESC desc = {.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER, .Width = size, .Height = 1, .DepthOrArraySize = 1,
-                                        .MipLevels = 1, .SampleDesc = {.Count = 1}, .Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR, .Flags = flags};
-      ComPtr<ID3D12Resource> resource;
-      device12->CreateCommittedResource(&heap_properties, D3D12_HEAP_FLAG_NONE, &desc, state, nullptr, IID_PPV_ARGS(&resource));
-      return resource;
-    };
-    const size_t input_size = records.size() * sizeof(ProbeRecord);
-    const size_t output_size = records.size() * 16;
-    const ComPtr<ID3D12Resource> upload = buffer(input_size, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_STATE_GENERIC_READ, D3D12_RESOURCE_FLAG_NONE);
-    const ComPtr<ID3D12Resource> output = buffer(output_size, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
-                                                 D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
-    const ComPtr<ID3D12Resource> readback = buffer(output_size, D3D12_HEAP_TYPE_READBACK, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_FLAG_NONE);
-    if (upload == nullptr || output == nullptr || readback == nullptr) return setup_failed("D3D12 buffers");
-    void* mapped = nullptr;
-    if (FAILED(upload->Map(0, nullptr, &mapped))) return setup_failed("D3D12 upload map");
-    std::memcpy(mapped, records.data(), input_size);
-    upload->Unmap(0, nullptr);
-    ComPtr<ID3D12CommandQueue> queue;
-    const D3D12_COMMAND_QUEUE_DESC queue_desc = {.Type = D3D12_COMMAND_LIST_TYPE_DIRECT};
-    ComPtr<ID3D12CommandAllocator> allocator;
-    ComPtr<ID3D12GraphicsCommandList> list;
-    ComPtr<ID3D12Fence> fence;
-    if (FAILED(device12->CreateCommandQueue(&queue_desc, IID_PPV_ARGS(&queue)))
-        || FAILED(device12->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&allocator)))
-        || FAILED(device12->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, allocator.Get(), pipeline.Get(), IID_PPV_ARGS(&list)))
-        || FAILED(device12->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&fence)))) {
-      return setup_failed("D3D12 queue, allocator, list or fence");
-    }
-    list->SetComputeRootSignature(root.Get());
-    list->SetComputeRootShaderResourceView(0, upload->GetGPUVirtualAddress());
-    list->SetComputeRootUnorderedAccessView(1, output->GetGPUVirtualAddress());
-    list->Dispatch(static_cast<UINT>(records.size() / GROUP), 1, 1);
-    const D3D12_RESOURCE_BARRIER barrier = {.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION,
-                                            .Transition = {.pResource = output.Get(), .Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES,
-                                                           .StateBefore = D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
-                                                           .StateAfter = D3D12_RESOURCE_STATE_COPY_SOURCE}};
-    list->ResourceBarrier(1, &barrier);
-    list->CopyResource(readback.Get(), output.Get());
-    if (FAILED(list->Close())) return setup_failed("D3D12 list close");
-    ID3D12CommandList* lists[] = {list.Get()};
-    queue->ExecuteCommandLists(1, lists);
-    if (FAILED(queue->Signal(fence.Get(), 1)) || FAILED(fence->SetEventOnCompletion(1, nullptr))) return setup_failed("D3D12 fence wait");
-    if (FAILED(device12->GetDeviceRemovedReason())) return setup_failed("D3D12 device removed");
-    std::vector<float> lights(records.size() * 4);
-    const D3D12_RANGE read_range = {.Begin = 0, .End = output_size};
-    if (FAILED(readback->Map(0, &read_range, &mapped))) return setup_failed("D3D12 readback map");
-    std::memcpy(lights.data(), mapped, output_size);
-    const D3D12_RANGE written = {.Begin = 0, .End = 0};
-    readback->Unmap(0, &written);
-
-    for (const Variant& variant : VARIANTS) {
-      const uint32_t c = (variant.skin ? 1u : 0u) | (variant.linear_falloff ? 2u : 0u) | (variant.low_def ? 4u : 0u);
-      Distance total;
-      for (size_t r = 0; r < runs.size(); ++r) {
-        const std::vector<float> ours(lights.begin() + ptrdiff_t((r * 8 + c) * PIXELS * 4), lights.begin() + ptrdiff_t((r * 8 + c + 1) * PIXELS * 4));
-        total.Add(Compare(game_outputs[variant.index][r], ours, true));
-      }
-      const auto [within, text] = bar(variant, total);
-      dxc_text[variant.index] = text;
-      gate("W1 dxc cs_6_5 (D3D12, rgb) " + Name(variant), within, text);
-    }
+  for (const Variant& variant : VARIANTS) {
+    const auto [within, text] = bar(variant, dxc_distances[variant.index]);
+    dxc_text[variant.index] = text;
+    byte_gate("W1 dxc cs_6_5 (D3D12, rgb) " + Name(variant), within, dxc_distances[variant.index].max_ulp != UINT64_MAX, text);
   }
 
   std::printf("\n| # | hash | target | variant | W1 fxc | dxc cs_6_5 (rgb) | soft PCF | controls apart |\n|---|---|---|---|---|---|---|---|\n");
   for (const Variant& variant : VARIANTS) {
     std::printf("| %02d | 0x%08X | %s | %s | %s | %s | %s | %s |\n", variant.index, variant.hash, variant.target,
                 Label(variant).c_str(), bar(variant, fxc_distances[variant.index]).second.c_str(), dxc_text[variant.index].c_str(),
-                soft_text[variant.index].empty() ? "-" : soft_text[variant.index].c_str(), control_text[variant.index].c_str());
+                variant.shadow ? soft_distances[variant.index].Text().c_str() : "-", control_text[variant.index].c_str());
   }
   const bool all_ok = gates_failed == 0 && controls_passed == 0;
-  std::printf("\n%s: %d gate(s) failed, %d control(s) passed that must fail\n", all_ok ? "ALL OK" : "NOT OK", gates_failed, controls_passed);
+  std::printf("\npeak private bytes %.2f GB\n", PrivateGb(true));
+  std::printf("\n%s: %d gate(s) failed, %d control(s) passed that must fail (%s)\n", all_ok ? "ALL OK" : "NOT OK", gates_failed,
+              controls_passed,
+              warp ? "WARP: the byte gate"
+                   : Format("GPU: the smoke bar, %d of %d byte gates passed on it alone; the byte gate is WARP", smoke_only, byte_gates).c_str());
   return all_ok ? 0 : 1;
 }

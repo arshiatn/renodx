@@ -24,9 +24,19 @@ $flags = @('/nologo', '-std:c++20', '/O2', '/MT', '/EHsc', '/DWIN32', '/D_WINDOW
 # The old DLL and its sidecar go first: a failed build leaves neither and fails the script.
 Remove-Item "$Out\renodx_attila64.dll", "$Out\renodx_attila64.dll.sha256" -ErrorAction SilentlyContinue
 if (Test-Path "$Out\renodx_attila64.dll") { throw "$Out\renodx_attila64.dll could not be deleted (still loaded?)" }
-# /Brepro: no link time in the file, so the same sources give the same sha.
-& $clang @flags /LD "$PSScriptRoot\main.cpp" "/Fe$Out\renodx_attila64.dll" /link kernel32.lib /Brepro
+# /Brepro: no link time in the file; the tree's folder in the asserts' file names becomes "renodx"
+# (-fmacro-prefix-map): the same sources give the same sha from any tree, and no build path is in a shipped DLL.
+& $clang @flags "/clang:-fmacro-prefix-map=$root=renodx" /LD "$PSScriptRoot\main.cpp" "/Fe$Out\renodx_attila64.dll" `
+  /link kernel32.lib /Brepro
 if ($LASTEXITCODE -ne 0) { throw "renodx_attila64.dll failed to build (clang-cl exit $LASTEXITCODE)" }
+# The tree's folder in neither narrow nor wide text (a wide string at either byte offset).
+$dll_bytes = [IO.File]::ReadAllBytes("$Out\renodx_attila64.dll")
+$texts = @([Text.Encoding]::ASCII.GetString($dll_bytes), [Text.Encoding]::Unicode.GetString($dll_bytes),
+           [Text.Encoding]::Unicode.GetString($dll_bytes, 1, $dll_bytes.Length - 1))
+if ($texts | Where-Object { $_.IndexOf("$root", [StringComparison]::OrdinalIgnoreCase) -ge 0 }) {
+  Remove-Item "$Out\renodx_attila64.dll"
+  throw "renodx_attila64.dll holds the build path $root"
+}
 # The sidecar a64_ab checks the copied DLL against: "<sha256>  <file name>".
 $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath "$Out\renodx_attila64.dll").Hash.ToLower()
 [IO.File]::WriteAllText("$Out\renodx_attila64.dll.sha256", "$hash  renodx_attila64.dll`n")

@@ -1,17 +1,19 @@
 # tw_point_light: PT DI step 4a, W1
 
 `src/games/twattila/tw_point_light.hlsli` (`TwPointLight`) against each of Attila's 40 point-light pixel shaders: the
-game's own DXBC (`bin\cmd_Decompiler-1.3.16\dump_shader_twattila_pack\cso\<hash>.<target>.cso`, data.pack) run on WARP
-on the same inputs. Design: `designs/pt_di_rtxdi.md` 2.1, 6 (W1), Revision 2 (R2.1 point 13, R2.5).
+game's own DXBC (`bin\cmd_Decompiler-1.3.16\dump_shader_twattila_pack\cso\<hash>.<target>.cso`, data.pack) run on the
+same inputs at 3840 x 2160. WARP (`-Warp`) is the byte gate; the GPU run is information, memory and a smoke bar (no NaN
+against a number, stencil 0 / 2 still 0, the controls caught; ATN's one rule, 12-04). The game's bytes as shipped
+(refactoringAllowed set, the first run) are a W1 gate on WARP too, an info line on the GPU. Design: `designs/pt_di_rtxdi.md` 2.1, 6 (W1), Revision 2 (R2.1 point 13, R2.5).
 
 - `point_light_ps.hlsl`: the pixel probe, drawn as the game's shaders are (same interpolants, textures, samplers and
   constants, bound by name), compiled by fxc `/O3` at each variant's own target; it samples the G-buffer and SSAO and
   rebuilds the world position as the game's DXBC does (the probe's lines), then calls `TwPointLight`.
 - `point_light_cs.hlsl`: the compute probe, records of what the pixel probe read, compiled by dxc `cs_6_5 -O3` (the
-  helper's compiler) and run on D3D12 WARP; fxc `cs_5_0` and dxc `cs_6_9` compile it too.
-- `tests.cpp`: the gates, controls and the variant table. Run (WARP only, no GPU job):
-  `powershell -File test\tw_point_light\run.ps1 -Bin D:\Dev\renodx\bin` (the folder of dxcompiler.dll, dxil.dll and
-  cmd_Decompiler-1.3.16). Builds with clang-cl into `tools\tw\testbin\tw_point_light`, logs to `last_run.txt` there,
+  helper's compiler) and run on D3D12 (WARP with `-Warp`); fxc `cs_5_0` and dxc `cs_6_9` compile it too.
+- `tests.cpp`: the gates, controls and the variant table. Run the byte gate on WARP:
+  `powershell -File test\tw_point_light\run.ps1 -Bin D:\Dev\renodx\bin -Warp` (the folder of dxcompiler.dll, dxil.dll
+  and cmd_Decompiler-1.3.16); without `-Warp` the GPU run (a shared ticket of the GPU lock). Builds with clang-cl into `tools\tw\testbin\tw_point_light`, logs to `last_run.txt` there,
   exits 0 only when every gate passes and every control fails.
 
 ## What the include transcribes

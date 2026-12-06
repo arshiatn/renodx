@@ -11,7 +11,9 @@
 #include <cstddef>
 #include <cstdint>
 #include <iterator>
+#include <string_view>
 #include <type_traits>
+#include <utility>
 
 // The block the 64-bit Attila plugin (renodx_attila64.dll, a loader plugin that hooks game code) shares with the
 // Attila add-on in the same process: what the plugin applied, which hooks the add-on wants, and the add-on's callbacks.
@@ -247,6 +249,24 @@ inline constexpr auto NEUTRAL_SCALES = [] {
   neutral[SCALE_CALLER_TRACE] = 0.0f;
   return neutral;
 }();
+// The scales_active bits of each scale row: the add-on sets a row's bits only while the row is offered (a refused
+// row's hook may stay in, main.cpp); its hooks test them.
+inline constexpr uint32_t UNIT_LOD_SCALES = (1u << SCALE_MODEL_DETAIL) - (1u << SCALE_UNIT_LOD);  // bits 0-16
+inline constexpr uint32_t GRASS_SCALES =
+    (1u << SCALE_GRASS_LOD) | (1u << SCALE_GRASS_RADIUS) | (1u << SCALE_GRASS_DENSITY);
+inline constexpr uint32_t SPRITE_SCALES = (1u << SCALE_SPRITE_DISTANCE) | (1u << SCALE_DEAD_UNITS);
+inline constexpr std::array<std::pair<Row, uint32_t>, 6> ROW_SCALES = {{
+    {ROW_UNIT_LOD, UNIT_LOD_SCALES},
+    {ROW_MODEL_DETAIL, 1u << SCALE_MODEL_DETAIL},
+    // Applied by the model detail row's hook; the plugin offers this row only with that one.
+    {ROW_SOLDIER_PARTS, 1u << SCALE_SOLDIER_PARTS},
+    // ROW_GRASS_CELLS reads 19 and 20 as well, but cuts only what ROW_GRASS's hooks reached: no bits of its own (a
+    // refused grass row leaves its cell hook without work). The grass draw hook reads the other callers' LOD scale and
+    // the LOD Caller Trace too.
+    {ROW_GRASS, GRASS_SCALES | (1u << SCALE_OBJECT_LOD) | (1u << SCALE_CALLER_TRACE)},
+    {ROW_CAMPAIGN_TREES, 1u << SCALE_CAMPAIGN_TREES},
+    {ROW_SPRITES, SPRITE_SCALES},
+}};
 
 struct Block {
   uint32_t version = VERSION;
@@ -310,23 +330,59 @@ inline constexpr const wchar_t* ROW_INI_KEYS[ROW_COUNT] = {L"BoneFlush", L"PassD
 inline constexpr int ROW_INSTALL_DEFAULT = 1;
 // The restart-only values the add-on writes and the plugin reads at init.
 inline constexpr wchar_t INI_VALUES_SECTION[] = L"Attila64Plugin.Values";
-// The loader's frame cap for the next start, read as a decimal integer: exactly 1 keeps it, anything else (0, absent)
+
+// A whole-number key's text as the plugin's GetPrivateProfileIntW reads it, for the add-on's "this start" of a
+// hand-edited key (tweaks_test pins it against Windows): no text is `absent`; else an optional + or -, a lowercase 0x,
+// 0o or 0b picks the base, the digits up to the first other character count (none: 0), wrapped to 32 bits.
+constexpr int ProfileInt(std::string_view text, int absent) {
+  if (text.empty()) return absent;
+  const bool negative = text.starts_with('-');
+  if (negative || text.starts_with('+')) {
+    text.remove_prefix(1);
+  }
+  uint32_t base = 10;
+  if (text.starts_with("0x")) {
+    base = 16;
+  } else if (text.starts_with("0o")) {
+    base = 8;
+  } else if (text.starts_with("0b")) {
+    base = 2;
+  }
+  if (base != 10) {
+    text.remove_prefix(2);
+  }
+  uint32_t number = 0;
+  for (const char letter : text) {
+    uint32_t digit = base;
+    if (letter >= '0' && letter <= '9') {
+      digit = letter - '0';
+    } else if (letter >= 'a' && letter <= 'f') {
+      digit = letter - 'a' + 10;
+    } else if (letter >= 'A' && letter <= 'F') {
+      digit = letter - 'A' + 10;
+    }
+    if (digit >= base) break;
+    number = (number * base) + digit;
+  }
+  return static_cast<int>(negative ? (0u - number) : number);
+}
+// The loader's frame cap for the next start, a whole number (ProfileInt): exactly 1 keeps it, anything else (0, absent)
 // turns it off. The add-on writes 0 or 1. (An engine value's key is its tweak name, its text 8 hex digits.)
 inline constexpr wchar_t INI_SOL_FRAME_CAP[] = L"SolFrameCap";
-// Shadow Map Size for the next start, read as a decimal integer: 0 (or absent) keeps the game's sizes, n = 1 or 2
+// Shadow Map Size for the next start, a whole number (ProfileInt): 0 (or absent) keeps the game's sizes, n = 1 or 2
 // makes them x 2^n (Max and High 2048, Medium 1024). The add-on writes 0, 1 or 2. Written only on the DirectX 11 route.
 inline constexpr wchar_t INI_SHADOW_MAP_SIZE[] = L"ShadowMapSize";
 inline constexpr int SHADOW_MAP_SIZE_STEPS = 2;  // the largest ShadowMapSize
-// Faster Game CPU Code for the next start, read as a decimal integer: 0 writes none of the game code row's stubs (the
+// Faster Game CPU Code for the next start, a whole number (ProfileInt): 0 writes none of the game code row's stubs (the
 // row is still checked, and in when its checks pass; text that is no number reads as 0), any other number, or no
 // key, writes them. The add-on writes 0 or 1.
 inline constexpr wchar_t INI_FASTER_GAME_CODE[] = L"FasterGameCpuCode";
 inline constexpr int FASTER_GAME_CODE_DEFAULT = 1;
-// Two Shadow Cascades Under Rays for the next start, read as a decimal integer: exactly 1 writes Medium's cascade
+// Two Shadow Cascades Under Rays for the next start, a whole number (ProfileInt): exactly 1 writes Medium's cascade
 // numbers (2, 0) over High's and Max's, anything else (0, absent) keeps the game's. The add-on writes 0 or 1 (1 only
 // with its row and the rays' shadows on). Written only on the DirectX 11 route.
 inline constexpr wchar_t INI_SHADOW_CASCADES[] = L"ShadowCascades";
-// The sprite shadows row's second site for the next start, read as a decimal integer: exactly 1 writes the guard at
+// The sprite shadows row's second site for the next start, a whole number (ProfileInt): exactly 1 writes the guard at
 // the game's sprite builder too (no shadow-pass build while Shadows Only skips the casters), anything else (0, absent)
 // leaves that site checked only.
 inline constexpr wchar_t INI_SPRITE_SHADOW_BUILD[] = L"SpriteShadowBuild";

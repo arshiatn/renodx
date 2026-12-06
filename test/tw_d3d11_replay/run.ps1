@@ -1,13 +1,16 @@
 # The D3D11 pass replay (replay.cpp; d3d11_pass_speed.md 3.3) built for x86 or amd64 into the test-exe folder, the Bend
 # race-map csos (sss_bend*.cs_5_0.hlsl with BEND_SSS_RACE_MAP, the add-ons' fxc flags) beside it. Needs the add-on's
 # embedded shaders (build32\twattila.include for x86, build\twattila.include for amd64: build renodx-twattila first).
-#   run.ps1 -Warp                                   builds amd64, then the self test on WARP (its dumps: <out>\amd64\self_test)
-#   run.ps1 -Architecture x86 -Warp                 the same for x86 (the self test's 320 x 180; x86 refuses 4K race maps)
+#   run.ps1                                         builds amd64, then the self test on the GPU (its own 3840 x 2160 frames;
+#                                                   dumps in <out>\amd64\self_test ~17 GB; race map ~3.2 GB VRAM; RAM
+#                                                   ~9 GB: a frame's blobs 2.7 + a control's copy 2.7 + race readback 3.2)
+#   run.ps1 -Architecture x86 -BuildOnly -Out <dir> x86 is build-only: a 4K race map passes x86's 1 GiB (BindRaceMap
+#                                                   refuses it), so this script refuses its runs
 #   run.ps1 -Arguments '--exact','D:\Dev\d11_dumps\...\frame_000123'
 #   run.ps1 -BuildOnly -Out <folder>                builds the csos and replay.exe there, runs nothing
 # -RaceSlots: the race map's writer slots a pixel (BEND_SSS_RACE_SLOTS, even, 2..20: at 4K more than 20 make each half
-# pass 2 GB, which CreateBuffer refuses), for the csos (race_map_s<N>\, the only folder name replay.exe takes) and
-# replay.exe alike.
+# pass 2 GB, which CreateBuffer refuses), for the csos (race_map_s<N>\ and race_map_s<N>_all\, the only folder names
+# replay.exe takes) and replay.exe alike.
 # Beside the exe: includes.txt, the repository's files replay.cpp includes (clang-cl /showIncludes), and a printed line of
 # those changed since the capture's commit (620049332: a report, never a verdict; d3d11_draw_replay.md 2.3). C++ includes
 # only: the embedded shaders' HLSL sources (the embeds are built from them) never appear in it.
@@ -16,8 +19,10 @@
 # -Lock: a shared ticket of tools/tw's GPU lock while replay.exe runs (another lock file; '' = the default gpu_job.lock
 # ticket; --time: an exclusive one, GPU timing runs alone); none with -Warp (or RENODX_TW_TEST_WARP=1) or --profile (no
 # device). -NoLock: the caller already holds the GPU lock.
+# -NotAfter 'HH:mm' (PC clock, today): replay.exe never starts past it (exit 3; checked before and after the lock).
+# -RamFloorGB: the lock is asked for only with that much physical RAM free (checked every 30 s until -NotAfter).
 param([ValidateSet('x86', 'amd64')][string]$Architecture = 'amd64', [switch]$Warp, [string[]]$Arguments, [switch]$BuildOnly,
-      [string]$Lock = '', [switch]$NoLock,
+      [string]$Lock = '', [switch]$NoLock, [string]$NotAfter = '', [double]$RamFloorGB = 0,
       [ValidateScript({ $_ -ge 2 -and $_ -le 20 -and $_ % 2 -eq 0 })][int]$RaceSlots = 16,
       [string]$Out = 'C:\Users\arshi\.claude\projects\D--Dev-renodx\tools\tw\testbin\scratch\d11i_\replay')
 $ErrorActionPreference = 'Stop'
@@ -31,18 +36,23 @@ if (-not (Test-Path -LiteralPath $include)) { throw "No $include (build renodx-t
 $cache = Join-Path $repoRoot $(if ($Architecture -eq 'x86') { 'build32\CMakeCache.txt' } else { 'build\CMakeCache.txt' })
 $fxc = (Select-String -LiteralPath $cache -Pattern '^FXC_BIN:FILEPATH=(.*)$').Matches[0].Groups[1].Value
 
-# The race-map build: every Bend wrapper (both S1 groupshared tiers) as the add-on compiles them, plus the define.
-$csos = Join-Path $build "race_map_s$RaceSlots"
-New-Item -ItemType Directory -Force -Path $csos | Out-Null
+# The race-map build: every Bend wrapper (both S1 groupshared tiers) as the add-on compiles them, plus the define; once as
+# the source writes (race_map_s<N>) and once with BEND_SSS_ALL_WRITES (race_map_s<N>_all: every thread writes its pixel, as
+# before R-621's one writer a pixel; d8_bend_tile_ownership.md 4). replay.exe gets the _all folder: its race pixels are the
+# old writes' (the game's dumps and the controls hold those), and the real build must give one writer's tuple there.
 $flags = @('/D', '__SHADER_TARGET_MAJOR=5', '/D', '__SHADER_TARGET_MINOR=0', '/DNDEBUG', '/Gec', '/nologo', '/O3', '/Qstrip_reflect', '-E', 'main',
            '-T', 'cs_5_0', '/D', 'BEND_SSS_RACE_MAP', '/D', "BEND_SSS_RACE_SLOTS=$RaceSlots")
-foreach ($shader in Get-ChildItem -LiteralPath (Join-Path $repoRoot 'src\games\twattila') -Filter 'sss_bend*.cs_5_0.hlsl') {
-  $name = $shader.Name -replace '\.cs_5_0\.hlsl$', ''
-  # Native tools' warnings on stderr are not errors (their exit codes are checked).
-  $ErrorActionPreference = 'Continue'
-  & $fxc $shader.FullName @flags -Fo (Join-Path $csos "$name.race_map.cso") 2>&1 | Out-Null
-  $ErrorActionPreference = 'Stop'
-  if ($LASTEXITCODE -ne 0) { throw "fxc failed: $($shader.Name) with BEND_SSS_RACE_MAP" }
+$csos = Join-Path $build "race_map_s${RaceSlots}_all"
+foreach ($variant in @(@{ Folder = (Join-Path $build "race_map_s$RaceSlots"); Defines = @() }, @{ Folder = $csos; Defines = @('/D', 'BEND_SSS_ALL_WRITES') })) {
+  New-Item -ItemType Directory -Force -Path $variant.Folder | Out-Null
+  foreach ($shader in Get-ChildItem -LiteralPath (Join-Path $repoRoot 'src\games\twattila') -Filter 'sss_bend*.cs_5_0.hlsl') {
+    $name = $shader.Name -replace '\.cs_5_0\.hlsl$', ''
+    # Native tools' warnings on stderr are not errors (their exit codes are checked).
+    $ErrorActionPreference = 'Continue'
+    & $fxc $shader.FullName @flags @($variant.Defines) -Fo (Join-Path $variant.Folder "$name.race_map.cso") 2>&1 | Out-Null
+    $ErrorActionPreference = 'Stop'
+    if ($LASTEXITCODE -ne 0) { throw "fxc failed: $($shader.Name) with BEND_SSS_RACE_MAP $($variant.Defines -join ' ')" }
+  }
 }
 
 $nvapi = Join-Path $repoRoot 'build\downloads\nvapi\extracted\nvapi-main'
@@ -82,11 +92,21 @@ try {
 }
 $exe = Join-Path $build 'replay.exe'
 if ($BuildOnly) { exit 0 }
+if ($Architecture -eq 'x86') { throw 'x86 is build-only (-BuildOnly): a 4K race map passes its 1 GiB' }
 if (-not $Arguments) { $Arguments = @('--self-test', (Join-Path $build 'self_test')) }
 $callerWarp = $env:RENODX_TW_TEST_WARP
 $Warp = $Warp -or $env:RENODX_TW_TEST_WARP -eq '1'
 if ($Warp) { $Arguments += '--warp' }
 if ($Arguments[0] -ne '--profile') { $Arguments += @('--race-map', $csos) }
+# The RAM floor before the lock (a wait for RAM never holds a GPU ticket); -NotAfter checked again once the lock is in.
+$deadline = if ($NotAfter) { [datetime]::ParseExact($NotAfter, 'HH:mm', $null) } else { [datetime]::MaxValue }
+while ($true) {
+  if ((Get-Date) -gt $deadline) { "Past -NotAfter $NotAfter`: replay.exe not started."; exit 3 }
+  $freeGB = (Get-CimInstance Win32_OperatingSystem).FreePhysicalMemory / 1MB
+  if ($freeGB -ge $RamFloorGB) { break }
+  '{0:HH:mm:ss} {1:N1} GB RAM free, under -RamFloorGB {2}: waiting' -f (Get-Date), $freeGB, $RamFloorGB
+  Start-Sleep -Seconds 30
+}
 $lockModule = Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\lab\GpuLock.psm1'
 $record = $null
 if ($Warp) {
@@ -108,6 +128,7 @@ if ($Warp) {
   "No $lockModule`: the GPU run without the lock."
 }
 try {
+  if ((Get-Date) -gt $deadline) { "Past -NotAfter $NotAfter (the lock came late): replay.exe not started."; exit 3 }
   & $exe @Arguments
   $exitCode = $LASTEXITCODE
 } finally {

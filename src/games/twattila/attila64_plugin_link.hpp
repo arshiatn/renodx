@@ -120,22 +120,6 @@ inline constexpr auto SOL_FRAME_CAP_KEY = Narrow(plugin::INI_SOL_FRAME_CAP);
 inline constexpr auto SHADOW_MAP_SIZE_KEY = Narrow(plugin::INI_SHADOW_MAP_SIZE);
 inline constexpr auto SHADOW_CASCADES_KEY = Narrow(plugin::INI_SHADOW_CASCADES);
 inline constexpr auto FASTER_GAME_CODE_KEY = Narrow(plugin::INI_FASTER_GAME_CODE);
-// The scales_active bits of each scale row's hooks: set only while the row is offered (a refused row's hook may stay
-// in, the plugin's main.cpp).
-inline constexpr std::array<std::pair<plugin::Row, uint32_t>, 6> ROW_SCALES = {{
-    {plugin::ROW_UNIT_LOD, (1u << plugin::SCALE_MODEL_DETAIL) - (1u << plugin::SCALE_UNIT_LOD)},
-    {plugin::ROW_MODEL_DETAIL, 1u << plugin::SCALE_MODEL_DETAIL},
-    // Applied by the model detail row's hook; the plugin offers this row only with that one.
-    {plugin::ROW_SOLDIER_PARTS, 1u << plugin::SCALE_SOLDIER_PARTS},
-    // ROW_GRASS_CELLS reads 19 and 20 as well, but cuts only what ROW_GRASS's hooks reached: no bits of its own (a
-    // refused grass row leaves its cell hook without work). The grass draw hook reads the other callers' LOD scale and
-    // the LOD Caller Trace too.
-    {plugin::ROW_GRASS,
-     (1u << plugin::SCALE_GRASS_LOD) | (1u << plugin::SCALE_GRASS_RADIUS) | (1u << plugin::SCALE_GRASS_DENSITY)
-         | (1u << plugin::SCALE_OBJECT_LOD) | (1u << plugin::SCALE_CALLER_TRACE)},
-    {plugin::ROW_CAMPAIGN_TREES, 1u << plugin::SCALE_CAMPAIGN_TREES},
-    {plugin::ROW_SPRITES, (1u << plugin::SCALE_SPRITE_DISTANCE) | (1u << plugin::SCALE_DEAD_UNITS)},
-}};
 
 // A restart-only engine value a row writes, by its slot's index: the row's Tweak points `value` at `bits`, where
 // engine_tweaks' Apply writes the slider's bits; the restart mirror copies them, clamped, into ReShade.ini.
@@ -257,6 +241,36 @@ inline void Unregister() {
   // Drained: no BeforePack runs now, so the next registration answers false until its own first one.
   pack_thread.store(std::thread::id(), std::memory_order_relaxed);
   FreeLibrary(std::exchange(module_reference, nullptr));
+}
+
+// A whole-number key of [Attila64Plugin.Values], read for the restart mirrors: as the plugin read it at its init
+// (plugin::ProfileInt; no key: `absent`), and as the mirror's value: a plain decimal number, else none (hand-edited
+// text such as `0x1` or `+1`, which the mirror writes back as the row's number).
+struct ValuesKey {
+  int plugin_read = 0;
+  std::optional<int> mirrored;
+};
+inline ValuesKey ReadValuesKey(const char* key, int absent) {
+  std::array<char, 16> text = {};
+  size_t size = text.size();
+  if (!reshade::get_config_value(nullptr, VALUES_SECTION.data(), key, text.data(), &size)) {
+    return {.plugin_read = absent, .mirrored = absent};
+  }
+  const std::string_view value(text.data());
+  int number = 0;
+  const auto [end, error] = std::from_chars(value.data(), value.data() + value.size(), number);
+  const bool plain_decimal = (!value.empty() && error == std::errc() && end == value.data() + value.size());
+  return {.plugin_read = plugin::ProfileInt(value, absent),
+          .mirrored = (plain_decimal ? std::optional<int>(number) : std::nullopt)};
+}
+
+// Under the mutex: the plugin saw this start's route as not DX11 and wrote nothing restart-only (seen on an engine
+// value with a key: RESTART_NOT_DX11; without such a key it is not seen).
+inline bool StartNotDx11() {
+  return tweaks_found.load(std::memory_order_relaxed)
+         && std::ranges::any_of(restart_values, [](const RestartValue& restart) {
+              return restart.slot != nullptr && restart.slot->restart_state == plugin::RESTART_NOT_DX11;
+            });
 }
 
 }  // namespace internal
@@ -760,12 +774,8 @@ inline void MirrorRestartValues(bool sol_frame_cap, int shadow_map_size, bool fa
         internal::shadow_map_size_at_start = ((key >= 0 && key <= plugin::SHADOW_MAP_SIZE_STEPS) ? key : 0);
       }
     }
-    // This start's sizes: the key's, unless the plugin saw the route as not DX11 and wrote nothing (seen on a
-    // restart-only value with a key: NOT_DX11; without such a key, the key's).
-    const bool not_dx11 = values_found && std::ranges::any_of(internal::restart_values, [](const internal::RestartValue& restart) {
-      return restart.slot != nullptr && restart.slot->restart_state == plugin::RESTART_NOT_DX11;
-    });
-    const int size_at_start = (not_dx11 ? 0 : *internal::shadow_map_size_at_start);
+    // This start's sizes: the key's, unless the plugin wrote nothing off DX11.
+    const int size_at_start = (internal::StartNotDx11() ? 0 : *internal::shadow_map_size_at_start);
     const int size = std::clamp(shadow_map_size, 0, plugin::SHADOW_MAP_SIZE_STEPS);
     if (internal::shadow_map_size_mirrored != size) {
       reshade::set_config_value(nullptr, internal::VALUES_SECTION.data(), internal::SHADOW_MAP_SIZE_KEY.data(), size);
@@ -779,28 +789,11 @@ inline void MirrorRestartValues(bool sol_frame_cap, int shadow_map_size, bool fa
   bool code_pending = false;
   if ((RowsOffered() & plugin::RowBit(plugin::ROW_GAME_CODE)) != 0) {
     if (!std::exchange(internal::game_code_read, true)) {
-      // As the plugin reads it (GetPrivateProfileIntW): absent or empty, the default (on); else a leading decimal or
-      // 0x hex number, none (text): 0. Other hand edits (`+1`, a number past int, leading spaces) may read otherwise
-      // here; they are not plain decimal numbers, so they stay unmirrored and the row's 0 / 1 is written back.
-      bool on_in_file = (plugin::FASTER_GAME_CODE_DEFAULT != 0);
-      internal::game_code_mirrored = plugin::FASTER_GAME_CODE_DEFAULT;
-      std::array<char, 16> text = {};
-      size_t size = text.size();
-      if (reshade::get_config_value(nullptr, internal::VALUES_SECTION.data(), internal::FASTER_GAME_CODE_KEY.data(),
-                                    text.data(), &size)) {
-        const std::string_view value(text.data());
-        const bool hex = value.starts_with("0x") || value.starts_with("0X");
-        const std::string_view digits = value.substr(hex ? 2 : 0);
-        int number = 0;
-        const auto [end, error] = std::from_chars(digits.data(), digits.data() + digits.size(), number, (hex ? 16 : 10));
-        if (!value.empty()) {
-          on_in_file = (error == std::errc() && number != 0);
-        }
-        const bool plain_decimal = (!hex && error == std::errc() && end == digits.data() + digits.size());
-        internal::game_code_mirrored = (plain_decimal ? std::optional<int>(number) : std::nullopt);
-      }
+      const internal::ValuesKey key =
+          internal::ReadValuesKey(internal::FASTER_GAME_CODE_KEY.data(), plugin::FASTER_GAME_CODE_DEFAULT);
+      internal::game_code_mirrored = key.mirrored;
       if (!internal::game_code_at_start.has_value()) {
-        internal::game_code_at_start = on_in_file;
+        internal::game_code_at_start = (key.plugin_read != 0);
       }
     }
     const bool code_at_start = *internal::game_code_at_start;
@@ -820,7 +813,7 @@ inline void MirrorRestartValues(bool sol_frame_cap, int shadow_map_size, bool fa
 // the plugin offers the shadow map row and `two_cascades` (the row on and the rays' shadows on) holds; 0 at once when
 // that ends, so a start without the rays' shadows gets the game's cascades back. Read once (as Faster Game CPU Code's
 // key above: text that is no plain decimal number stays unmirrored and is written back as 0 / 1), then written only
-// when it differs, with one log line per write.
+// when it differs, with one log line per write (its "this start" is 0 when the plugin wrote nothing off DX11).
 // ours: 0 also while the plugin does not offer the row (ShadowMapSize leaves its key alone then), because the key
 // depends on the rays, not only on the row: a stale 1 would give the next start that offers the row 2 cascades
 // without them.
@@ -829,25 +822,10 @@ inline void MirrorShadowCascades(bool two_cascades) {
   const std::unique_lock lock(internal::mutex);
   if (internal::found.load(std::memory_order_relaxed) != Found::READY || !BlockV2()) return;
   if (!internal::shadow_cascades_mirrored.has_value()) {
-    bool written_at_start = false;  // absent or empty: the game's cascades
-    internal::shadow_cascades_mirrored = 0;
-    std::array<char, 16> text = {};
-    size_t size = text.size();
-    if (reshade::get_config_value(nullptr, internal::VALUES_SECTION.data(), internal::SHADOW_CASCADES_KEY.data(),
-                                  text.data(), &size)) {
-      const std::string_view value(text.data());
-      const bool hex = value.starts_with("0x") || value.starts_with("0X");
-      const std::string_view digits = value.substr(hex ? 2 : 0);
-      int number = 0;
-      const auto [end, error] = std::from_chars(digits.data(), digits.data() + digits.size(), number, (hex ? 16 : 10));
-      written_at_start = (error == std::errc() && number == 1);
-      const bool plain_decimal = (!hex && error == std::errc() && end == digits.data() + digits.size());
-      if (!value.empty()) {
-        internal::shadow_cascades_mirrored = (plain_decimal ? std::optional<int>(number) : std::nullopt);
-      }
-    }
+    const internal::ValuesKey key = internal::ReadValuesKey(internal::SHADOW_CASCADES_KEY.data(), 0);
+    internal::shadow_cascades_mirrored = key.mirrored;
     if (!internal::shadow_cascades_at_start.has_value()) {
-      internal::shadow_cascades_at_start = written_at_start;
+      internal::shadow_cascades_at_start = (key.plugin_read == 1);
     }
   }
   const int key = ((two_cascades && (RowsOffered() & plugin::RowBit(plugin::ROW_SHADOW_MAP)) != 0) ? 1 : 0);
@@ -856,7 +834,7 @@ inline void MirrorShadowCascades(bool two_cascades) {
     internal::shadow_cascades_mirrored = key;
     renodx::utils::log::i(std::format("[Total War] 64-bit Attila: engine value {}: {:#x} at the next start (this start: {:#x})",
                                       internal::SHADOW_CASCADES_KEY.data(), key,
-                                      (*internal::shadow_cascades_at_start ? 1 : 0)));
+                                      ((*internal::shadow_cascades_at_start && !internal::StartNotDx11()) ? 1 : 0)));
   }
 }
 
@@ -871,7 +849,7 @@ inline void PublishScales(const std::array<float, internal::plugin::SCALE_COUNT>
   const std::unique_lock lock(internal::mutex);
   if (internal::found.load(std::memory_order_relaxed) != Found::READY || !BlockV2()) return;
   uint32_t rows_scales = 0;
-  for (const auto& [row, bits] : internal::ROW_SCALES) {
+  for (const auto& [row, bits] : plugin::ROW_SCALES) {
     if ((RowsOffered() & plugin::RowBit(row)) != 0) {
       rows_scales |= bits;
     }

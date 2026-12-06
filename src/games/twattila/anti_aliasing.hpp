@@ -11,20 +11,25 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <chrono>
 #include <climits>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <filesystem>
 #include <format>
+#include <fstream>
 #include <memory>
 #include <mutex>
 #include <optional>
 #include <ranges>
 #include <shared_mutex>
 #include <span>
+#include <string>
 #include <type_traits>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 #include <include/reshade.hpp>
@@ -34,6 +39,7 @@
 #include "../../utils/command_action.hpp"
 #include "../../utils/directx.hpp"
 #include "../../utils/log.hpp"
+#include "./camera_cut.hpp"
 #include "./dlaa_bridge.hpp"
 #include "./frame_generation.hpp"
 #include "./frame_history.hpp"
@@ -333,6 +339,10 @@ struct Runtime {
   bool full_depth_copy = false;
   Camera camera;
   Camera previous_camera;
+  // Camera cuts (Apply): the test's rates, the last temporal frame's time, the first cut logged.
+  camera_cut::Tracker cut_tracker;
+  std::chrono::steady_clock::time_point last_apply_time;
+  bool logged_cut = false;
   // The main view's projection _m11 at its last sun light draw, under any method and sample count (MainFocalPixels);
   // apart from `camera`, which stays TAA's (one sample, a temporal method).
   float focal_projection = 0.f;
@@ -584,10 +594,9 @@ inline void OnBindViewports(reshade::api::command_list* cmd_list, uint32_t first
   }
 }
 
-// Every present: the texture LOD bias for the next frames' main view (log2 of render / display width, minus 1 or 2
-// for sharper; none at 100% or with it off), and whether the module tracks the samplers. XeSS: one step less (the default
-// Intel's log2, Sharpest log2 - 1; src: XeSS SDK 3.0.2 xess_sr_developer_guide_english.md:90-94, :495-502, mip bias =
-// log2(render / display), -1 at 2.0x); DLSS and FSR as before.
+// Every present: the texture LOD bias for the next frames' main view (log2 of render / display width, minus the
+// choice's steps for sharper: texture_lod_bias::SharperSteps, XeSS one less; none at 100% or with it off), and whether
+// the module tracks the samplers.
 inline void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchain*, const reshade::api::rect*,
                       const reshade::api::rect*, uint32_t, const reshade::api::rect*) {
   float bias = 0.f;
@@ -596,7 +605,7 @@ inline void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchai
     const int choice = runtime.settings.texture_lod_bias;
     if (choice != 0 && runtime.render_width < runtime.display_width && runtime.display_width != 0) {
       bias = std::log2(static_cast<float>(runtime.render_width) / static_cast<float>(runtime.display_width))
-             - static_cast<float>((runtime.settings.method == Method::XESS) ? std::max(choice - 2, 0) : (choice - 1));
+             - texture_lod_bias::SharperSteps(choice, runtime.settings.method == Method::XESS);
     }
   }
   texture_lod_bias::SetTracking(queue, bias != 0.f);
@@ -1131,6 +1140,19 @@ inline void Apply(ID3D11DeviceContext* native, ID3D11Texture2D* target, bool sca
   bool continued = false;
   ComPtr<ID3D11Device> device;
   native->GetDevice(device.GetAddressOf());
+  // A camera's view = inverse projection x view-projection (the registers' matrices act on column vectors): its
+  // rows 0-2 the camera's axes. The camera cut's poses, Ray Reconstruction's and frame generation's cameras.
+  const auto view_of = [](const Camera& camera) {
+    std::array<float, 16> view = {};
+    for (size_t row = 0; row < 4; ++row) {
+      for (size_t column = 0; column < 4; ++column) {
+        for (size_t k = 0; k < 4; ++k) {
+          view[row * 4 + column] += camera.inverse_projection[row * 4 + k] * camera.view_projection[k * 4 + column];
+        }
+      }
+    }
+    return view;
+  };
   if (Temporal(method)) {
     if (runtime.camera_frame != runtime.frame || !runtime.scene_depth || runtime.applied_frame == runtime.frame) return;
     depth_view = CopyDepth(device.Get(), native, runtime.scene_depth.Get());
@@ -1142,8 +1164,69 @@ inline void Apply(ID3D11DeviceContext* native, ID3D11Texture2D* target, bool sca
                                  UpscalerOf(method), runtime.settings.frame_backend)) {
       return;
     }
-    continued = (objects.history_valid || Upscales(method)) && runtime.applied_frame + 1 == runtime.frame
-                && runtime.previous_camera.valid;
+    const bool joined = (objects.history_valid || Upscales(method)) && runtime.applied_frame + 1 == runtime.frame
+                        && runtime.previous_camera.valid;
+    // A joined frame whose camera jumped (camera_cut.hpp: a minimap click, a unit card, a settlement list) starts the
+    // history again as a gap does: TAA's reset, the bridge's reset (DLSS, Ray Reconstruction, FSR, XeSS, frame
+    // generation) and the previous camera all follow `continued`. The clock is read on every temporal frame, joined or
+    // not, so a test never spans a gap. RENODX_TW_TEST_CAMERA_CUT (test runs; unset as players get it): "off" the old
+    // rule (CUT-G2's control), "log:<file>" one TSV line per temporal frame (CUT-G1's data; tw_camera_cut replays it).
+    static const std::wstring cut_switch = [] {
+      std::array<wchar_t, 1024> value = {};
+      const DWORD length =
+          GetEnvironmentVariableW(L"RENODX_TW_TEST_CAMERA_CUT", value.data(), static_cast<DWORD>(value.size()));
+      return std::wstring(value.data(), (length < value.size() ? length : 0));
+    }();
+    static std::ofstream cut_log = (cut_switch.starts_with(L"log:")
+                                        ? std::ofstream(std::filesystem::path(cut_switch.substr(4)))
+                                        : std::ofstream());
+    const auto now = std::chrono::steady_clock::now();
+    const float seconds = std::chrono::duration<float>(now - runtime.last_apply_time).count();
+    runtime.last_apply_time = now;
+    camera_cut::Measure measure = {};
+    camera_cut::Pose previous_pose = {};
+    camera_cut::Pose pose = {};
+    if (!joined) {
+      runtime.cut_tracker = {};
+    } else if (cut_switch != L"off") {
+      const auto pose_of = [&view_of](const Camera& camera) {
+        const std::array<float, 16> view = view_of(camera);
+        camera_cut::Pose camera_pose = {.position = camera.position};
+        for (size_t row = 0; row < 3; ++row) {
+          camera_pose.axes[row] = {view[row * 4], view[row * 4 + 1], view[row * 4 + 2]};
+        }
+        return camera_pose;
+      };
+      previous_pose = pose_of(runtime.previous_camera);
+      pose = pose_of(runtime.camera);
+      measure = camera_cut::Test(previous_pose, pose, seconds, camera_cut::MOVE_LIMIT, &runtime.cut_tracker);
+      if (frame_trace::Tracing()) {
+        frame_trace::Mark(std::format("camera: moved {:.3f}, turned {:.3f} degrees, cut {}", measure.move,
+                                      measure.turn_degrees, (measure.cut ? "yes" : "no")));
+      }
+      // The first cut of a session, later ones with Log Details: an event, never a per-frame line.
+      if (measure.cut && (!runtime.logged_cut || dlaa_bridge::bridge.details)) {
+        renodx::utils::log::i(std::format(
+            "[Total War] Anti-aliasing: a camera cut (moved {:.1f} m, turned {:.1f} degrees): the anti-aliasing / upscaler / "
+            "frame generation history starts again there.",
+            measure.move, measure.turn_degrees));
+        runtime.logged_cut = true;
+      }
+    }
+    if (cut_log.is_open()) {
+      // frame, joined, seconds, the previous and this pose (position, right, up, forward), move, turn, cut: shortest
+      // round-trip floats, so the replay recomputes every decision bit for bit.
+      std::string line = std::format("{}\t{}\t{}", runtime.frame, (joined ? 1 : 0), seconds);
+      for (const camera_cut::Pose* logged : {&previous_pose, &pose}) {
+        line += std::format("\t{}\t{}\t{}", logged->position[0], logged->position[1], logged->position[2]);
+        for (const auto& axis : logged->axes) {
+          line += std::format("\t{}\t{}\t{}", axis[0], axis[1], axis[2]);
+        }
+      }
+      cut_log << line << std::format("\t{}\t{}\t{}\n", measure.move, measure.turn_degrees, (measure.cut ? 1 : 0))
+              << std::flush;
+    }
+    continued = joined && !measure.cut;
     const TaaConstants taa = {
         .view_projection = runtime.camera.view_projection,
         .inverse_view_projection = runtime.camera.inverse_view_projection,
@@ -1341,17 +1424,15 @@ inline void Apply(ID3D11DeviceContext* native, ID3D11Texture2D* target, bool sca
       native->UpdateSubresource(objects.settings.Get(), 0, nullptr, &settings, 0, 0);
       objects.uploaded = settings;
     }
-    // Ray Reconstruction (its guides written this frame): its camera, view = inverse projection x view-projection (the
-    // registers' matrices act on column vectors), given NVIDIA as row-vector matrices (their transposes). FSR and XeSS: the
-    // projection alone.
+    // Ray Reconstruction (its guides written this frame): its camera (view_of), given NVIDIA as row-vector matrices
+    // (their transposes). FSR and XeSS: the projection alone.
     dlaa_bridge::RayReconstruction reconstruction = {.preset = runtime.settings.ray_reconstruction_preset};
     if (reconstruct || method != Method::DLAA) {
       const Camera& camera = runtime.camera;
+      const std::array<float, 16> view = view_of(camera);
       for (size_t row = 0; row < 4; ++row) {
         for (size_t column = 0; column < 4; ++column) {
-          float sum = 0.f;
-          for (size_t k = 0; k < 4; ++k) sum += camera.inverse_projection[row * 4 + k] * camera.view_projection[k * 4 + column];
-          reconstruction.world_to_view[column * 4 + row] = sum;
+          reconstruction.world_to_view[column * 4 + row] = view[row * 4 + column];
           reconstruction.view_to_clip[column * 4 + row] = camera.projection[row * 4 + column];
         }
       }
@@ -1390,8 +1471,7 @@ inline void Apply(ID3D11DeviceContext* native, ID3D11Texture2D* target, bool sca
            {objects.result_uav.Get()});
       native->Dispatch(groups_x, groups_y, 1);
     }
-    // Frame generation: the frame's DLAA inputs and camera (view = inverse projection x view-projection; near and far from
-    // the projection's z row).
+    // Frame generation: the frame's DLAA inputs and camera (view_of; near and far from the projection's z row).
     if (resolved && frame_generation::Wanted()) {
       const Camera& camera = runtime.camera;
       const Camera& previous = (continued ? runtime.previous_camera : runtime.camera);
@@ -1402,13 +1482,8 @@ inline void Apply(ID3D11DeviceContext* native, ID3D11Texture2D* target, bool sca
           .jitter_y = -runtime.jitter[1],
           .reset = !continued,
       };
-      std::array<float, 16> view = {};
-      for (size_t row = 0; row < 4; ++row) {
-        for (size_t column = 0; column < 4; ++column) {
-          for (size_t k = 0; k < 4; ++k) view[row * 4 + column] += camera.inverse_projection[row * 4 + k] * camera.view_projection[k * 4 + column];
-        }
-      }
-      frame_generation::SetCamera(&inputs, camera.projection, view, camera.view_projection, previous.view_projection, camera.position);
+      frame_generation::SetCamera(&inputs, camera.projection, view_of(camera), camera.view_projection,
+                                  previous.view_projection, camera.position);
       const float depth_scale = camera.projection[10];
       const float depth_offset = camera.projection[11];
       inputs.near_plane = (depth_scale != 0.f ? -depth_offset / depth_scale : 0.10000587f);
@@ -1583,8 +1658,8 @@ inline void OnToneMapperDraw(reshade::api::command_list* cmd_list, UINT scene_sl
   D3D11_TEXTURE2D_DESC target_desc = {};
   ComPtr<ID3D11Texture2D> scene;
   D3D11_TEXTURE2D_DESC scene_desc = {};
-  if (!main_view_texture(target_view.Get(), /*scene=*/false, &target, &target_desc)
-      || !main_view_texture(scene_view.Get(), /*scene=*/true, &scene, &scene_desc)) {
+  if (!main_view_texture(target_view.Get(), /*scene=*/false, std::addressof(target), &target_desc)
+      || !main_view_texture(scene_view.Get(), /*scene=*/true, std::addressof(scene), &scene_desc)) {
     return;
   }
   ComPtr<ID3D11Device> device;
@@ -1592,7 +1667,15 @@ inline void OnToneMapperDraw(reshade::api::command_list* cmd_list, UINT scene_sl
   if (!internal::PrepareDevice(device.Get())) return;
   // The target's size and format, as OnTonemapDrawn's call (the storage made once).
   if (!internal::PrepareSize(device.Get(), target_desc.Width, target_desc.Height, target_desc.Format, settings.method)) return;
-  frame_trace::Mark("tone mapper draw: Ray Reconstruction on the scene before it");
+  // The viewport as the game bound it for this draw: the trace's draw line shows it after OnTonemapDrawn put the game's
+  // back (command_action replays the draw first), so only this mark tells the render-size corner from the whole target.
+  if (frame_trace::Tracing()) {
+    D3D11_VIEWPORT viewport = {};
+    UINT viewport_count = 1;
+    native->RSGetViewports(&viewport_count, &viewport);
+    frame_trace::Mark(std::format("tone mapper draw: Ray Reconstruction on the scene before it (vp {}x{} at {},{})",
+                                  viewport.Width, viewport.Height, viewport.TopLeftX, viewport.TopLeftY));
+  }
   internal::Apply(native, scene.Get(), scaled, true);
   if (runtime.upscaled_frame != runtime.frame) return;
   ID3D11ShaderResourceView* result = runtime.objects.result_srv.Get();

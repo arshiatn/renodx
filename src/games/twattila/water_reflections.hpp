@@ -30,6 +30,7 @@
 #include <atomic>
 #include <cstdint>
 #include <format>
+#include <memory>
 #include <mutex>
 #include <shared_mutex>
 #include <span>
@@ -114,7 +115,7 @@ inline bool Multisampled(std::span<ID3D11ShaderResourceView* const> views) {
   return std::ranges::any_of(views, [](ID3D11ShaderResourceView* view) {
     Microsoft::WRL::ComPtr<ID3D11Texture2D> texture;
     D3D11_TEXTURE2D_DESC desc = {};
-    TextureOf(view, &texture, &desc);
+    TextureOf(view, std::addressof(texture), &desc);
     return desc.SampleDesc.Count > 1;
   });
 }
@@ -184,8 +185,8 @@ inline bool OnHeightsPart1(reshade::api::command_list* cmd_list) {
   Microsoft::WRL::ComPtr<ID3D11Texture2D> light_texture;
   D3D11_TEXTURE2D_DESC depth_desc = {};
   D3D11_TEXTURE2D_DESC light_desc = {};
-  ID3D11Resource* depth_resource = TextureOf(depth[0], &depth_texture, &depth_desc);
-  ID3D11Resource* light_resource = TextureOf(light.Get(), &light_texture, &light_desc);
+  ID3D11Resource* depth_resource = TextureOf(depth[0], std::addressof(depth_texture), &depth_desc);
+  ID3D11Resource* light_resource = TextureOf(light.Get(), std::addressof(light_texture), &light_desc);
   Microsoft::WRL::ComPtr<ID3D11Device> device;
   Microsoft::WRL::ComPtr<ID3D11Device> light_device;
   native->GetDevice(device.GetAddressOf());
@@ -225,8 +226,8 @@ inline bool OnBackwardSsr(reshade::api::command_list* cmd_list) {
   Microsoft::WRL::ComPtr<ID3D11Texture2D> light_texture;
   D3D11_TEXTURE2D_DESC depth_desc = {};
   D3D11_TEXTURE2D_DESC light_desc = {};
-  ID3D11Resource* depth_resource = TextureOf(inputs[0], &depth_texture, &depth_desc);
-  ID3D11Resource* light_resource = TextureOf(inputs[2], &light_texture, &light_desc);
+  ID3D11Resource* depth_resource = TextureOf(inputs[0], std::addressof(depth_texture), &depth_desc);
+  ID3D11Resource* light_resource = TextureOf(inputs[2], std::addressof(light_texture), &light_desc);
   auto& state = water_reflections;
   bool early = false;
   {

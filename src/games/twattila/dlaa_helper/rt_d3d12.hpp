@@ -28,7 +28,9 @@
 #include <future>
 #include <map>
 #include <memory>
+#include <mutex>
 #include <numeric>
+#include <shared_mutex>
 #include <source_location>
 #include <span>
 #include <string>
@@ -198,6 +200,11 @@
 #include "rt_path_probe_omm.h"
 #define RENODX_PATH_PROBE 1
 #endif
+// The unified mode's CONTROL build (tests only: build.ps1 compiles it with UNIFIED_PT_CONTROL in RENODX_TW_CONTROL_DEFINES):
+// UNIFIED_KERNELS' test route.
+#if defined(UNIFIED_PT_CONTROL)
+#include "rt_unified_control.h"
+#endif
 // RENODX_TW_REFERENCE (tests only: build.ps1 compiles these with RENODX_TW_REFERENCE_BUILD set): rt_reference.hlsli's passes.
 #if __has_include("rt_reference_paths.h")
 #include "rt_reference_accumulate.h"
@@ -295,6 +302,7 @@ class RtScene12 {
     if (device_) return true;
     folder_ = folder;
 #if defined(RENODX_RECORDER)
+    PlayStamp("initialize");
     journal_on_ = GetEnvironmentVariableW(L"RENODX_TW_RECORD", nullptr, 0) != 0;
 #endif
     DXGI_ADAPTER_DESC1 adapter_identity = {};
@@ -390,14 +398,18 @@ class RtScene12 {
       status_ = std::format("Ray tracing: no D3D12 device on the game's GPU (0x{:08X})", static_cast<uint32_t>(made));
       return false;
     }
+#if defined(RENODX_RECORDER)
+    PlayStamp("device");
+#endif
     D3D12_FEATURE_DATA_D3D12_OPTIONS5 options5 = {};
     if (FAILED(device_->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS5, &options5, sizeof(options5)))
         || options5.RaytracingTier < D3D12_RAYTRACING_TIER_1_1) {
       return Fail("Ray tracing needs a GPU and driver with DXR 1.1");
     }
     D3D12_FEATURE_DATA_SHADER_MODEL shader_model = {.HighestShaderModel = D3D_SHADER_MODEL_6_9};
-    // DXR 1.2's micromaps, reordering and SHaRC on NVIDIA's only for now: the path the harness's no_dxr12 modes run elsewhere.
-    dxr12_ = adapter_identity.VendorId == 0x10DE && options5.RaytracingTier >= D3D12_RAYTRACING_TIER_1_2
+    // DXR 1.2's micromaps, reordering and SHaRC on any vendor's GPU that reports it (ATN 11-27, O11 b: Experimental and
+    // untested on AMD / Intel); else the DXR 1.1 path the harness's no_dxr12 modes run.
+    dxr12_ = options5.RaytracingTier >= D3D12_RAYTRACING_TIER_1_2
              && GetEnvironmentVariableW(L"RENODX_TW_NO_DXR12", nullptr, 0) == 0
              && SUCCEEDED(device_->CheckFeatureSupport(D3D12_FEATURE_SHADER_MODEL, &shader_model, sizeof(shader_model)))
              && shader_model.HighestShaderModel >= D3D_SHADER_MODEL_6_9;
@@ -711,6 +723,9 @@ class RtScene12 {
       }
     }
 #endif
+#if defined(RENODX_RECORDER)
+    PlayStamp("buffers");
+#endif
     free_triangles_.free = {{0, STATIC_TRIANGLES}};
     free_instances_.free = {{STATIC_RECORDS, MAX_INSTANCES - STATIC_RECORDS}};
     free_uvs_.free = {{0, STATIC_UVS}};
@@ -773,6 +788,31 @@ class RtScene12 {
     // The resource-use log's registers (UseTable, UseRootSlot; the table parameter's ranges pointer is not used).
     use_ranges_ = ranges;
     use_parameters_ = parameters;
+    // The player's pipelines of its last play made ahead (UsePipelineList), when the list is this exe's.
+    if (!pipeline_list_path_.empty()) {
+      const auto* image = reinterpret_cast<const uint8_t*>(GetModuleHandleW(nullptr));
+      const auto* headers = reinterpret_cast<const IMAGE_NT_HEADERS*>(image + reinterpret_cast<const IMAGE_DOS_HEADER*>(image)->e_lfanew);
+      pipeline_list_exe_ = std::format("{} {}", headers->FileHeader.TimeDateStamp, headers->OptionalHeader.SizeOfImage);
+      std::ifstream list(pipeline_list_path_);
+      std::string exe;
+      std::getline(list, exe);
+      const uint64_t image_bytes = headers->OptionalHeader.SizeOfImage;
+      uint64_t offset = 0;
+      uint64_t bytes = 0;
+      // A corrupt or truncated list stops where it leaves the image (no sum that can wrap).
+      while (exe == pipeline_list_exe_ && list >> offset >> bytes && offset <= image_bytes && bytes <= image_bytes - offset) {
+        pipeline_list_read_.emplace_back(offset, bytes);
+        const uint8_t* code = image + offset;
+        // find first: a duplicate's try_emplace would wait for its own compile (the temporary future's join).
+        if (pipelines_ahead_.contains(code)) continue;
+        pipelines_ahead_.try_emplace(code, bytes, std::async(std::launch::async, [this, code, bytes] {
+          const D3D12_COMPUTE_PIPELINE_STATE_DESC desc = {.pRootSignature = root_signature_.Get(), .CS = {.pShaderBytecode = code, .BytecodeLength = bytes}};
+          ComPtr<ID3D12PipelineState> made;  // none when it fails: MakePso then makes it itself
+          device_->CreateComputePipelineState(&desc, IID_PPV_ARGS(made.GetAddressOf()));
+          return made;
+        }));
+      }
+    }
 #endif
     // DXR 1.2: the ray queries that use the micromaps; else (or when they fail) DXR 1.1.
     dxr12_ = dxr12_ && MakePso(RT_TRACE_OMM, sizeof(RT_TRACE_OMM), &trace_pipeline_)
@@ -1157,6 +1197,9 @@ class RtScene12 {
       }
     }
 #endif
+#if defined(RENODX_RECORDER)
+    PlayStamp("pipelines");
+#endif
     std::string gpu_baker = "no micromaps";
 #if defined(RENODX_OMM_SDK)
     if (dxr12_ && bake_micromaps_) gpu_baker = MakePso(RT_OMM_UVS, sizeof(RT_OMM_UVS), &omm_gpu_.clamp) ? std::string() : "rt_omm_uvs";
@@ -1218,6 +1261,27 @@ class RtScene12 {
     sdk_ = sdk;
 #if defined(RENODX_REFERENCE)
     slow_report_ += reference_.note;
+#endif
+#if defined(RENODX_RECORDER)
+    // The list written again when this play's MakePso built other code (beside it first, under this process's id: two players
+    // may start at once, then over it); the pipelines made ahead that it did not take waited for and let go.
+    if (!pipeline_list_path_.empty() && pipeline_list_made_ != pipeline_list_read_) {
+      const std::filesystem::path written = pipeline_list_path_.wstring() + std::format(L".{}.new", GetCurrentProcessId());
+      std::ofstream list(written);
+      list << pipeline_list_exe_ << "\n";
+      for (const auto& [offset, bytes] : pipeline_list_made_) list << offset << " " << bytes << "\n";
+      list.close();
+      const bool replaced = list && MoveFileExW(written.c_str(), pipeline_list_path_.c_str(), MOVEFILE_REPLACE_EXISTING);
+      if (!replaced) {
+        std::error_code error;
+        std::filesystem::remove(written, error);
+      }
+      slow_report_ += std::format("{}[TW player] Pipeline list {}: {} pipelines ({} listed before).", (slow_report_.empty() ? "" : "\n"),
+                                  (replaced ? "written" : "NOT written"), pipeline_list_made_.size(), pipeline_list_read_.size());
+    }
+    pipelines_ahead_.clear();
+    pipeline_list_open_ = false;
+    PlayStamp("initialized");
 #endif
     return true;
   }
@@ -1431,7 +1495,7 @@ class RtScene12 {
 
   // The signals asked for NRD that it did not run on (dlaa_bridge.h rt_nrd_off).
   [[nodiscard]] uint32_t NrdOff() const { return nrd_off_.load(); }
-  // Whether the last trace request ran Path-Traced Torch Light (dlaa_bridge.h rt_di_ok: 1, else 0).
+  // rt_di_ok after this frame's last request (dlaa_bridge.h RT_DI_OK_*: what its trace request ran, the other requests' ORed in).
   [[nodiscard]] uint32_t DiOk() const { return di_ok_.load(); }
 
   [[nodiscard]] std::string Status() const {
@@ -1969,21 +2033,14 @@ class RtScene12 {
     std::span<const uint8_t> vertices;
     std::span<const uint8_t> atlas;
   };
-  // `folder`/state.bin into this scene before its first request (a scene the harness's player opened at the recording's
-  // textures' size), `*first_frame` the recording's first frame. False: refused (`why`: another layout or bridge version,
-  // a truncated file, a device or texture size the recording does not fit); the scene stays as it was. `rebake`: the
-  // micromaps baked again (MicromapRebake; `why` says how many and whether their bytes are the recorded ones).
-  bool LoadRecordingState(const std::filesystem::path& folder, const MicromapRebake& rebake, uint32_t* first_frame, std::string* why) {
+  // A recording's state.bin (`data`, its bytes as LoadPlayback read them once) into this scene before its first request (a
+  // scene the harness's player opened at the recording's textures' size), `*first_frame` the recording's first frame.
+  // False: refused (`why`: another layout or bridge version, a truncated file, a device or texture size the recording does
+  // not fit); the scene stays as it was. `rebake`: the micromaps baked again (MicromapRebake; `why` says how many and
+  // whether their bytes are the recorded ones).
+  bool LoadRecordingState(std::span<const uint8_t> data, const MicromapRebake& rebake, uint32_t* first_frame, std::string* why) {
     if (!device_ || !visibility_ || meshes_.size() != 0) {
       *why = "no new ray tracing scene to load it into";
-      return false;
-    }
-    std::error_code error;
-    const std::filesystem::path path = folder / L"state.bin";
-    const uint64_t size = std::filesystem::file_size(path, error);
-    std::vector<uint8_t> data(error ? 0u : size);
-    if (std::ifstream file(path, std::ios::binary); error || !file.read(reinterpret_cast<char*>(data.data()), static_cast<std::streamsize>(data.size()))) {
-      *why = std::format("{} could not be read", path.string());
       return false;
     }
     recording::FileHeader header = {};
@@ -2178,6 +2235,8 @@ class RtScene12 {
       list = (done && more) ? RecorderList() : nullptr;
       return done && (!more || list != nullptr);
     };
+    std::vector<StageJob> resource_jobs;
+    std::vector<D3D12_RESOURCE_STATES> resource_states;
     for (const RecordedResource& resource : RecordedResources()) {
       const auto found = resources.find(resource.name);
       if (found == resources.end() || !*resource.member || list == nullptr) continue;
@@ -2187,10 +2246,26 @@ class RtScene12 {
         std::memcpy(&recorded, found->second.data(), sizeof(recorded));
         if (recorded.format != static_cast<uint32_t>((*resource.member)->GetDesc().Format)) continue;
       }
-      if (!UploadRecorded(list, resource.name, resource.member->Get(), resource.state, found->second, &uploads, why)) break;
-      batch_bytes += found->second.size();
+      resource_jobs.push_back({.name = resource.name, .target = resource.member->Get(), .bytes = found->second});
+      resource_states.push_back(resource.state);
+    }
+    // Each list's ~512 MB (as before) staged at once (StageAll), then copied in their order: the uploads held never past one
+    // list's (all of them at once held ~2 GB more at 4K).
+    for (size_t begin = 0; begin < resource_jobs.size() && list != nullptr;) {
+      size_t end = begin;
+      for (uint64_t list_bytes = batch_bytes; end < resource_jobs.size() && list_bytes <= (512ull << 20); ++end) {
+        list_bytes += resource_jobs[end].bytes.size();
+      }
+      if (!StageAll(std::span(resource_jobs).subspan(begin, end - begin), why)) break;
+      for (; begin < end; ++begin) {
+        StageJob& job = resource_jobs[begin];
+        CopyStaged(list, job.staged, job.target, resource_states[begin]);
+        uploads.push_back(std::move(job.staged.buffer));
+        batch_bytes += job.bytes.size();
+      }
       if (batch_bytes > (512ull << 20) && !flush()) break;
     }
+    PlayStamp("resources queued");
     // MicromapRebake's kinds baked again as a live bake bakes them (the recording's baker, BakeMicromapsOnGpu or
     // BakeMicromaps, at the given level) from their recorded inputs: a mesh's UVs and record (atlas slice, cut-off) in the
     // pools; a cluster set's first instance in the first request (its draw's first vertex, slice and flags, its corners'
@@ -2530,6 +2605,7 @@ class RtScene12 {
       batch_bytes += vertices_bytes + info.ScratchDataSizeInBytes;
       if (batch_bytes > (512ull << 20) && !flush()) break;
     }
+    PlayStamp("meshes queued");
     // A set's bytes: its record, its clusters' descs, then its micromaps' (MicromapBytes).
     for (const std::span<const uint8_t> chunk : set_chunks) {
       if (list == nullptr || !why->empty()) break;
@@ -2620,6 +2696,7 @@ class RtScene12 {
       if (template_builds != 0 && why->empty()) build_templates();
     }
 #endif
+    PlayStamp("sets queued");
     const bool loaded = why->empty() && list != nullptr && flush(false);
     if (!loaded) {
       if (why->empty()) *why = "the player's GPU work failed";
@@ -2683,17 +2760,20 @@ class RtScene12 {
   // says why.
   bool LoadPlayback(const std::filesystem::path& recording, std::array<int, 2> micromap_levels, const std::function<void(uint32_t)>& progress,
                     std::string* report) {
+    PlayStamp("load");
     player_ = true;
     playback_ = {};
     std::error_code error;
-    std::vector<std::tuple<uint32_t, uint32_t, std::filesystem::path>> requests;
-    for (const auto& entry : std::filesystem::directory_iterator(recording, error)) {
-      const std::string name = entry.path().filename().string();
-      uint32_t frame = 0;
-      uint32_t index = 0;
-      if (name.starts_with("request_") && sscanf_s(name.c_str(), "request_%u_%u_", &frame, &index) == 2) requests.emplace_back(frame, index, entry.path());
-    }
-    std::ranges::sort(requests);
+    const std::vector<std::tuple<uint32_t, uint32_t, std::filesystem::path>> requests = RecordingRequests(recording);
+    // A file ReadAhead read, else read here.
+    const auto read = [&](const std::filesystem::path& path, PlaybackFile* file) {
+      const auto ahead = std::ranges::find(read_ahead_, path, [](const std::unique_ptr<ReadAheadFile>& entry) { return entry->path; });
+      if (ahead == read_ahead_.end()) return ReadPlaybackFile(path, file, report);
+      const bool read_ahead = (*ahead)->read.get();
+      *file = std::move((*ahead)->file);
+      if (!read_ahead) *report = (*ahead)->report;
+      return read_ahead;
+    };
     if (requests.empty()) {
       *report = std::format("no requests in {}", recording.string());
       return false;
@@ -2705,7 +2785,8 @@ class RtScene12 {
     // The shared textures: the inputs as the first request has them (every input then), the outputs as the state has them.
     PlaybackFile first;
     PlaybackFile state;
-    if (!ReadPlaybackFile(std::get<2>(requests.front()), &first, report) || !ReadPlaybackFile(recording / L"state.bin", &state, report)) return false;
+    if (!read(std::get<2>(requests.front()), &first) || !read(recording / L"state.bin", &state)) return false;
+    PlayStamp("files read");
     if (first.block.size() < offsetof(dlaa_bridge::Shared, generation)) {
       *report = "the first request has no block";
       return false;
@@ -2735,6 +2816,7 @@ class RtScene12 {
         playback_.handles[handle - PLAYER_HANDLES.begin()] = reinterpret_cast<uint64_t>(shared_handle);
       }
     }
+    PlayStamp("textures");
     playback_.requests.resize(requests.size());
     playback_.requests.front() = {.path = std::get<2>(requests.front()), .header = first.header, .data = {first.block.begin(), first.block.end()},
                                   .block_bytes = first.block.size()};
@@ -2747,43 +2829,49 @@ class RtScene12 {
         if (name == "vertices") rebake.vertices = bytes;
         if (name == "atlas") rebake.atlas = bytes;
       }
-    } else {
-      // The textures made: the first request's bytes let go (the player's memory: WH3's 8 frames are ~10 GB).
-      first = {};
     }
+    // state.bin read once (LoadRecordingState read its 2.35 GB again at 4K before).
+    const bool loaded = opened_scene && LoadRecordingState(state.data, rebake, &playback_.first_frame, report);
     state = {};
-    const bool loaded = opened_scene && LoadRecordingState(recording, rebake, &playback_.first_frame, report);
-    first = {};
     for (const HANDLE handle : opened) CloseHandle(handle);
     if (!loaded) {
       if (!opened_scene) *report = "the player's textures could not be opened";
       return false;
     }
+    PlayStamp("state loaded");
     playback_.last_frame = std::get<0>(requests.back());
     // Each request's inputs staged once in video memory (an upload's copy there), copied on the GPU into the shared textures
     // before it: a played frame holds the helper's work and a copy (the inputs' uploads took ~200 ms a request at 4K, the
     // GPU idle: Nsight's frames were long and its trace's events ran out).
     for (size_t index = 0; index < requests.size(); ++index) {
+      // The first request's file read once (held through the state's load).
       PlaybackFile file;
       const std::filesystem::path& path = std::get<2>(requests[index]);
-      if (!ReadPlaybackFile(path, &file, report)) return false;
+      if (index == 0) {
+        file = std::move(first);
+      } else if (!read(path, &file)) {
+        return false;
+      }
       ID3D12GraphicsCommandList4* list = RecorderList();
       std::vector<ComPtr<ID3D12Resource>> uploads;
       PlaybackRequest& request = playback_.requests[index];
       request = {.path = path, .header = file.header};
+      std::vector<StageJob> input_jobs;
       for (const auto& [name, bytes] : file.resources) {
         const auto texture = playback_.textures.find(name);
         if (texture == playback_.textures.end() || list == nullptr) continue;
-        Staged staged;
-        if (!StageRecorded(name, texture->second.Get(), bytes, &staged, report)) return false;
-        ComPtr<ID3D12Resource> kept = Buffer(staged.buffer->GetDesc().Width, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_COMMON);
+        input_jobs.push_back({.name = name, .target = texture->second.Get(), .bytes = bytes});
+      }
+      if (!StageAll(input_jobs, report)) return false;
+      for (StageJob& job : input_jobs) {
+        ComPtr<ID3D12Resource> kept = Buffer(job.staged.buffer->GetDesc().Width, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_COMMON);
         if (!kept) {
-          *report = std::format("{}: its {} has no room in video memory", path.filename().string(), name);
+          *report = std::format("{}: its {} has no room in video memory", path.filename().string(), job.name);
           return false;
         }
-        list->CopyResource(kept.Get(), staged.buffer.Get());
-        uploads.push_back(std::exchange(staged.buffer, kept));
-        request.inputs.emplace_back(texture->second.Get(), std::move(staged));
+        list->CopyResource(kept.Get(), job.staged.buffer.Get());
+        uploads.push_back(std::exchange(job.staged.buffer, kept));
+        request.inputs.emplace_back(job.target, std::move(job.staged));
       }
       if (list == nullptr || !WaitFor(SubmitRecorderList(list))) {
         *report = std::format("{}: its inputs could not be uploaded", path.filename().string());
@@ -2795,7 +2883,32 @@ class RtScene12 {
       request.block_bytes = file.block.size();
       progress(static_cast<uint32_t>((index + 1) * 100 / requests.size()));
     }
+    read_ahead_.clear();
+    PlayStamp("inputs staged");
     return true;
+  }
+
+  // The player's recording read ahead (main.cpp, before Initialize: beside the device's and pipelines' start): its first
+  // request's file, state.bin, then its other requests' (LoadPlayback's order), each on a
+  // thread of its own while their sum stays within READ_AHEAD_BYTES and half the free RAM; LoadPlayback takes them and reads
+  // the rest itself. None for a recording LoadPlayback refuses (no complete.txt).
+  void ReadAhead(const std::filesystem::path& recording) {
+    std::error_code error;
+    if (!std::filesystem::exists(recording / L"complete.txt", error)) return;
+    const std::vector<std::tuple<uint32_t, uint32_t, std::filesystem::path>> requests = RecordingRequests(recording);
+    if (requests.empty()) return;
+    std::vector<std::filesystem::path> paths = {std::get<2>(requests.front()), recording / L"state.bin"};
+    for (size_t index = 1; index < requests.size(); ++index) paths.push_back(std::get<2>(requests[index]));
+    MEMORYSTATUSEX memory = {.dwLength = sizeof(memory)};
+    const uint64_t budget = GlobalMemoryStatusEx(&memory) ? std::min(READ_AHEAD_BYTES, memory.ullAvailPhys / 2) : 0;
+    uint64_t bytes = 0;
+    for (const std::filesystem::path& path : paths) {
+      bytes += std::filesystem::file_size(path, error);
+      if (error || bytes > budget) break;
+      ReadAheadFile& ahead = *read_ahead_.emplace_back(std::make_unique<ReadAheadFile>());
+      ahead.path = path;
+      ahead.read = std::async(std::launch::async, [file = &ahead] { return ReadPlaybackFile(file->path, &file->file, &file->report); });
+    }
   }
 
   // The loaded playback's request `index` (LoadPlayback): its inputs copied into the shared textures (`sun`: the sun
@@ -2857,6 +2970,27 @@ class RtScene12 {
   // its colour texture's size and the last request's active size (its block's rt_width x rt_height).
   [[nodiscard]] std::array<uint32_t, 2> PlaybackFrames() const { return {playback_.first_frame, playback_.last_frame}; }
   [[nodiscard]] size_t PlaybackRequests() const { return playback_.requests.size(); }
+  // RENODX_TW_PLAY_STAMPS (tests: d_trim_t_1205 4.2, the player's start-up split): `step`'s ms since the process started,
+  // kept for the player's log (TakePlayStamps).
+  void PlayStamp(const char* step) {
+    if (!play_stamps_on_) return;
+    FILETIME created = {};
+    FILETIME exited = {};
+    FILETIME kernel = {};
+    FILETIME user = {};
+    FILETIME now = {};
+    GetProcessTimes(GetCurrentProcess(), &created, &exited, &kernel, &user);
+    GetSystemTimePreciseAsFileTime(&now);
+    const auto ticks = [](FILETIME time) { return (uint64_t{time.dwHighDateTime} << 32) | time.dwLowDateTime; };
+    play_stamps_ += std::format("{}{} {:.1f}", (play_stamps_.empty() ? "" : ", "), step, static_cast<double>(ticks(now) - ticks(created)) / 1e4);
+  }
+  [[nodiscard]] std::string TakePlayStamps() { return std::exchange(play_stamps_, {}); }
+  // The player's pipelines made ahead on threads of their own (ours: ~70 made one by one took 1.3-1.9 s of each play's
+  // start-up with the driver's cache warm). `path` lists the code Initialize's MakePso built in this exe's last play
+  // (each one's offset in the exe's image and its size, after the exe's time stamp and image size): Initialize makes those
+  // as soon as its root signature is there, MakePso takes each one made from the same code, and the list is written again
+  // when it changed. The same code and root signature: the same pipelines and GPU work.
+  void UsePipelineList(const std::filesystem::path& path) { pipeline_list_path_ = path; }
   [[nodiscard]] const recording::FileHeader& PlaybackHeader(size_t index) const { return playback_.requests[index].header; }
   [[nodiscard]] std::array<uint32_t, 4> PlaybackSize() const {
     const auto color = playback_.textures.find("color");
@@ -2947,12 +3081,15 @@ class RtScene12 {
           *report += std::format(" (pass {})", loop + 1);
           return false;
         }
+        if (played == 0) PlayStamp("first request");
         ++played;
       }
     }
+    PlayStamp("last request");
     playback_.held_frames = 0;
     *report = std::format("{}; {} requests played ({} passes{}){}: {}", loaded_report, played, loops,
                           (hold != 0) ? std::format(", the last frame held {} times", hold) : std::string(), flags, FinishRecording());
+    PlayStamp("finished");
     // A disk stop fails the play (the player's exit 1; FinishRecording wrote no complete.txt).
     return !disk_stopped_;
   }
@@ -3469,8 +3606,9 @@ class RtScene12 {
   // .<digest>; others dxil.<digest>, the DXIL container's digest; unknown_pipeline: not made here), its DXIL written once.
   bool UseOwnRoot(ID3D12RootSignature* root) const { return root != nullptr && root == root_signature_.Get(); }
   std::string UseStem(ID3D12PipelineState* pipeline) {
-    const auto found = use_code_.find(pipeline);
-    if (found == use_code_.end() || found->second.size() < 20) return "unknown_pipeline";
+    const std::shared_lock lock(use_code_.mutex);
+    const auto found = use_code_.code.find(pipeline);
+    if (found == use_code_.code.end() || found->second.size() < 20) return "unknown_pipeline";
     const std::vector<uint8_t>& code = found->second;
     std::string digest;
     for (size_t at = 4; at < 10; ++at) digest += std::format("{:02x}", code[at]);
@@ -3713,11 +3851,86 @@ class RtScene12 {
   }
 #endif
 
+  // The unified path tracing mode's kernels (unified_pt.md U1, A10.3): stem and DXIL, a pipeline each in this order
+  // (unified_pipelines_). A player's U1 helper has none (no mode kernel yet: no route can run, RT_DI_OK_UNIFIED is never
+  // set); each later step adds its stems (cs_6_5 and its cs_6_9 _omm twin where it traces, build.ps1). The CONTROL build
+  // (UNIFIED_PT_CONTROL, tests only) has one test route, an existing cheap kernel built with -D UNIFIED_PT, so the worker, the
+  // ran bits, the events and a device removal with a worker can be tested.
+  struct UnifiedKernel {
+    std::string_view stem;
+    std::span<const uint8_t> code;
+  };
+#if defined(UNIFIED_PT_CONTROL)
+  static constexpr std::array<UnifiedKernel, 1> UNIFIED_KERNELS = {{{.stem = "rt_unified_control", .code = RT_UNIFIED_CONTROL}}};
+  // The test route's Light Bounce request ORs this into rt_di_ok (dlaa_bridge.h: a CONTROL helper's test bit).
+  static constexpr uint32_t UNIFIED_CONTROL_BOUNCE = 1u << 31;
+#else
+  static constexpr std::array<UnifiedKernel, 0> UNIFIED_KERNELS = {};
+#endif
+  // The trace request's bits that make its route (A9.2): the mode, its denoiser route, the features sent back to the hybrid
+  // (a hybrid bit's change is that feature's mode event, a denoiser bit's a route event: A10.1).
+  static constexpr uint32_t UNIFIED_HYBRID_BITS = dlaa_bridge::RT_DI_UNIFIED_HYBRID_PRIMARY | dlaa_bridge::RT_DI_UNIFIED_HYBRID_DI
+                                                  | dlaa_bridge::RT_DI_UNIFIED_HYBRID_FOG;
+  static constexpr uint32_t UNIFIED_ROUTE_BITS = dlaa_bridge::RT_DI_UNIFIED | dlaa_bridge::RT_DI_UNIFIED_RR | dlaa_bridge::RT_DI_UNIFIED_FRR
+                                                 | UNIFIED_HYBRID_BITS;
+  // The rows (A10.1) are the bits the addon sets from its settings alone; a bit that follows the frame's content (torches in
+  // view, the sun's colour, water on screen) is the histories' own business (disocclusion, temporal rejection), never an event.
+  // A trace request's rt_flags that are stream rows (a stream's count, range or reuse row) and scene rows (the visibility
+  // function: micromaps, Fast Leaf Shadows, the kept casters, smoke quality).
+  static constexpr uint32_t UNIFIED_STREAM_FLAGS = dlaa_bridge::RT_SUN_SHADOWS | dlaa_bridge::RT_AMBIENT_OCCLUSION
+                                                   | dlaa_bridge::RT_AMBIENT_QUARTER | dlaa_bridge::RT_FOG_SHADOWS;
+  static constexpr uint32_t UNIFIED_SCENE_FLAGS = dlaa_bridge::RT_MICROMAPS | dlaa_bridge::RT_GPU_MICROMAPS | dlaa_bridge::RT_FAST_LEAVES
+                                                  | dlaa_bridge::RT_NO_KEPT | (3u << dlaa_bridge::RT_SMOKE_QUALITY_SHIFT);
+  // The Light Bounce's and reflections' rt_path_flags bits that follow the content (no row), and those of the denoiser route
+  // and its feed (Ray Reconstruction or NRD, the square-root feed, the raw reflections: route events, A10.1). No bit collides
+  // between the two request kinds. Their requests' own mode bits (rt_restir_flags, rt_reflection_flags) are mode events.
+  static constexpr uint32_t UNIFIED_PATH_RUNTIME_FLAGS = dlaa_bridge::RT_PATH_LIGHTS_IN_BOUNCE | dlaa_bridge::RT_PATH_LIGHT_RATIO
+                                                         | dlaa_bridge::RT_PATH_RATIO_FOLLOW | dlaa_bridge::RT_PATH_SUN_LIGHT
+                                                         | dlaa_bridge::RT_REFLECTIONS_LIGHT | dlaa_bridge::RT_REFLECTIONS_FOG
+                                                         | dlaa_bridge::RT_REFLECTIONS_WATER_POSITIONS;
+  static constexpr uint32_t UNIFIED_PATH_ROUTE_FLAGS = dlaa_bridge::RT_PATH_RECONSTRUCTED | dlaa_bridge::RT_PATH_NRD
+                                                       | dlaa_bridge::RT_PATH_COLOR_SQUARE_ROOT | dlaa_bridge::RT_REFLECTIONS_RAW;
+  static constexpr uint32_t UNIFIED_RESTIR_MODE_FLAGS = dlaa_bridge::RT_RESTIR_UNIFIED | dlaa_bridge::RT_RESTIR_UNIFIED_HYBRID;
+  static constexpr uint32_t UNIFIED_REFLECTION_MODE_FLAGS = dlaa_bridge::RT_REFLECTION_UNIFIED | dlaa_bridge::RT_REFLECTION_UNIFIED_HYBRID;
+  // The frame's reset events (unified_events_; A10.1's rows). 256, 512 and 1024 are kept for the RT reflections step's rows
+  // (its water lane's history pair, its surfaces request appearing or not, the kept reflection light after a cut), which
+  // are not on this base.
+  static constexpr uint32_t UNIFIED_EVENT_CUT = 1;        // RT_DI_RESET: a camera cut, a load's end, a replay jump
+  static constexpr uint32_t UNIFIED_EVENT_SIZE = 2;       // the render size (or scale) changed
+  static constexpr uint32_t UNIFIED_EVENT_MODE = 4;       // the mode asked, or running, or a feature's hybrid bit changed
+  static constexpr uint32_t UNIFIED_EVENT_ROUTE = 8;      // the denoiser route or its feed changed, the mode running on both frames
+  static constexpr uint32_t UNIFIED_EVENT_STREAM = 16;    // a stream's count, range or reuse row (any request's)
+  static constexpr uint32_t UNIFIED_EVENT_SCENE = 32;     // micromaps, Fast Leaf Shadows, kept casters, smoke rows
+  static constexpr uint32_t UNIFIED_EVENT_GAP = 64;       // a frame gap (rt_frame not the last trace's + 1)
+  static constexpr uint32_t UNIFIED_EVENT_NEW_SCENE = 128;  // the scene's first trace: the helper's start or a device loss
+  static constexpr std::array<std::pair<uint32_t, std::string_view>, 8> UNIFIED_EVENT_NAMES = {{
+      {UNIFIED_EVENT_CUT, "cut"},
+      {UNIFIED_EVENT_SIZE, "size"},
+      {UNIFIED_EVENT_MODE, "mode"},
+      {UNIFIED_EVENT_ROUTE, "route"},
+      {UNIFIED_EVENT_STREAM, "stream"},
+      {UNIFIED_EVENT_SCENE, "scene"},
+      {UNIFIED_EVENT_GAP, "gap"},
+      {UNIFIED_EVENT_NEW_SCENE, "new_scene"},
+  }};
+  // Log Details' names of a set of reset events (" cut size ...", UNIFIED_EVENT_NAMES' order).
+  static std::string UnifiedEventNames(uint32_t events) {
+    std::string names;
+    for (const auto& [event, name] : UNIFIED_EVENT_NAMES) {
+      if ((events & event) != 0) {
+        names += std::format(" {}", name);
+      }
+    }
+    return names;
+  }
+
   // One request: the frame's captures into BLASes, the TLAS of what it drew, the trace; the queue waits for the addon's
   // fence value and signals the next (also when nothing ran). `cluster_data`: its new cluster sets' data (v16, the
   // second mapping's start). False: nothing traced.
   bool Trace(const dlaa_bridge::Shared& shared, uint32_t version, std::span<const uint8_t> cluster_data) {
-    di_ok_ = 0;  // a trace skipped or failed before its DI: none ran
+    // rt_di_ok's one clear, the frame's first request's (a trace skipped or failed before its DI: none ran); the Light Bounce
+    // and reflections requests (Paths) only OR their values in.
+    di_ok_ = 0;
     if (!visibility_) return false;
     // The GPU harness's RENODX_TW_TEST_REMOVAL: the device removed at the process's third trace, as a GPU hang removes it
     // (main.cpp starts a new one).
@@ -3736,6 +3949,92 @@ class RtScene12 {
     }
     profiling_ = profiling;
     details_ = profiling || (shared.rt_flags & dlaa_bridge::RT_DETAILS) != 0;
+    // The unified mode (unified_pt.md A10.3): its pipelines (UNIFIED_KERNELS) made on a worker from the first trace request
+    // that asks for the mode, through MakePso as every other pipeline (the driver's shader cache; the helper has none of its
+    // own), adopted here once done. No request waits for them: until then the hybrid runs and RT_DI_OK_UNIFIED stays clear.
+    // [RTXPT SampleCommon\PTPipelineBaker.h :29-104, .cpp :571 EnqueueShaderPermutation, :725-740 m_threadPool.AddTask:
+    // variants by macro set, made off the frame's thread, used once ready.] Ours: embedded DXIL and std::async with the
+    // request thread polling the future (the rooms' pattern below), as the helper compiles no shader at run time.
+    const uint32_t di_flags = ((version >= 32) ? shared.rt_di_flags : 0u);
+    // The frame's mode state, route and reset events: set once, at its first trace request (a repeated request of the frame
+    // keeps them: the route never changes within a frame without its event).
+    if (shared.rt_frame != unified_last_.frame) {
+      const bool unified_asked = (di_flags & dlaa_bridge::RT_DI_UNIFIED) != 0;
+      // The worker (a player's U1 helper has no kernel: none starts).
+      if constexpr (!UNIFIED_KERNELS.empty()) {
+#if defined(RENODX_RECORDER)
+        if (Lockstep() && unified_making_.valid()) {
+          unified_making_.wait();
+        }
+#endif
+        if (unified_making_.valid() && unified_making_.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
+          unified_pipelines_ = unified_making_.get();
+          // All or none: a route runs only with every pipeline of it (the worker stops at the first it could not make).
+          const auto failed = std::ranges::find_if(unified_pipelines_, [](const ComPtr<ID3D12PipelineState>& pipeline) { return pipeline == nullptr; });
+          if (failed == unified_pipelines_.end()) {
+            slow_report_ += std::format("{}[TW ray tracing] The unified mode's {} pipelines are ready.", (slow_report_.empty() ? "" : "\n"),
+                                        unified_pipelines_.size());
+          } else {
+            slow_report_ += std::format("{}[TW ray tracing] The unified mode's pipeline {} could not be made: the hybrid runs.",
+                                        (slow_report_.empty() ? "" : "\n"), UNIFIED_KERNELS[failed - unified_pipelines_.begin()].stem);
+            unified_pipelines_.clear();
+          }
+        }
+        if (unified_asked && !unified_started_) {
+          unified_started_ = true;
+          unified_making_ = std::async(std::launch::async, [this]() -> std::vector<ComPtr<ID3D12PipelineState>> {
+            std::vector<ComPtr<ID3D12PipelineState>> made(UNIFIED_KERNELS.size());
+            for (size_t index = 0; index < UNIFIED_KERNELS.size(); ++index) {
+              if (!MakePso(UNIFIED_KERNELS[index].code.data(), UNIFIED_KERNELS[index].code.size(), &made[index])) break;
+            }
+            return made;
+          });
+        }
+      }
+      // The frame's route (A9.2): the mode's word as it runs (its denoiser route and fallback bits); 0 where the hybrid runs
+      // (not asked, or its pipelines not ready: U1 ships none, so always 0 in a player's helper).
+      unified_route_ = ((unified_asked && !unified_pipelines_.empty()) ? (di_flags & UNIFIED_ROUTE_BITS) : 0u);
+      // The frame's reset events (A10.1, UNIFIED_EVENT_*) from what the requests carry against the last frame's; its Light
+      // Bounce and reflections requests add their own rows' changes (Paths). Each later step drops its history by its row; U1
+      // adds no history. A new scene (the helper's start, or a device loss: main.cpp makes a new one) has nothing to compare with.
+      const bool first = (unified_last_.frame == UINT32_MAX);
+      // The trace request's stream rows (its rays, counts and ranges) and its scene rows (micromaps, Fast Leaf Shadows, the
+      // kept casters, smoke quality and its BLAS build); Whole Battle Scene's row is not on this base: it joins `scene`.
+      // Each field read behind the version that brought it (a serial request reads the addon's mapping, its version's size).
+      const std::array<uint32_t, 9> stream = {
+          shared.rt_flags & UNIFIED_STREAM_FLAGS,
+          di_flags & dlaa_bridge::RT_DI_LIGHTS,
+          shared.rt_ambient_rays,
+          std::bit_cast<uint32_t>(shared.rt_ambient_range),
+          ((version >= 18) ? shared.rt_shadow_rays : 0u),
+          ((version >= 18) ? std::bit_cast<uint32_t>(shared.rt_sway_range) : 0u),
+          ((version >= 18) ? std::bit_cast<uint32_t>(shared.rt_grass_shadow_range) : 0u),
+          ((version >= 31) ? std::bit_cast<uint32_t>(shared.rt_grass_range) : 0u),
+          ((version >= 31) ? std::bit_cast<uint32_t>(shared.rt_units_range) : 0u),
+      };
+      const std::array<uint32_t, 2> scene = {shared.rt_flags & UNIFIED_SCENE_FLAGS, shared.rt_scene_flags & dlaa_bridge::RT_SCENE_SMOKE_FAST_BUILD};
+      const bool resized = (shared.rt_width != unified_last_.width || shared.rt_height != unified_last_.height);
+      // Mode: the mode, or one feature, entering or leaving (its reservoirs start empty); route: the denoiser's change between
+      // two frames that both ran the mode (its history reset, the reservoirs kept).
+      const uint32_t route_change = unified_route_ ^ unified_last_.route;
+      const bool mode_change = (unified_asked != unified_last_.asked || (unified_route_ != 0) != (unified_last_.route != 0)
+                                || (route_change & UNIFIED_HYBRID_BITS) != 0);
+      const bool denoiser_change = (unified_route_ != 0 && unified_last_.route != 0
+                                    && (route_change & (dlaa_bridge::RT_DI_UNIFIED_RR | dlaa_bridge::RT_DI_UNIFIED_FRR)) != 0);
+      unified_events_ = (((di_flags & dlaa_bridge::RT_DI_RESET) != 0) ? UNIFIED_EVENT_CUT : 0u) | (first ? UNIFIED_EVENT_NEW_SCENE : 0u)
+                        | ((!first && resized) ? UNIFIED_EVENT_SIZE : 0u) | (mode_change ? UNIFIED_EVENT_MODE : 0u)
+                        | (denoiser_change ? UNIFIED_EVENT_ROUTE : 0u)
+                        | ((!first && stream != unified_last_.stream) ? UNIFIED_EVENT_STREAM : 0u)
+                        | ((!first && scene != unified_last_.scene) ? UNIFIED_EVENT_SCENE : 0u)
+                        | ((!first && shared.rt_frame != unified_last_.frame + 1) ? UNIFIED_EVENT_GAP : 0u);
+      // Log Details names the frame's events while the mode is asked (or was last frame): a mode-off log stays as it was.
+      if (details_ && unified_events_ != 0 && (unified_asked || unified_last_.asked)) {
+        slow_report_ += std::format("{}[TW ray tracing] Unified mode events at frame {}:{}.", (slow_report_.empty() ? "" : "\n"), shared.rt_frame,
+                                    UnifiedEventNames(unified_events_));
+      }
+      unified_last_ = {.frame = shared.rt_frame, .width = shared.rt_width, .height = shared.rt_height, .asked = unified_asked,
+                       .route = unified_route_, .stream = stream, .scene = scene};
+    }
     const size_t slot_index = next_slot_;
     Slot& slot = slots_[slot_index];
     next_slot_ = (next_slot_ + 1) % SLOTS;
@@ -3957,6 +4256,36 @@ class RtScene12 {
     slot_reflected_[slot_index] = reflections;
     const uint32_t frame = shared.rt_frame;
     const uint32_t requested = (version >= 8) ? shared.rt_path_flags : 0u;
+    // The unified mode's reset events (A10.1): this request's rows against its kind's last request's, into this frame's events,
+    // only in a frame its trace request opened (a request without one would add them to an older frame's); at a new scene
+    // stored without an event (its trace request's new_scene covers them). Each field read behind the version that brought it
+    // (a reflections request is v8's).
+    const uint32_t restir_flags = ((version >= 32) ? shared.rt_restir_flags : 0u);
+    const uint32_t reflection_flags = ((version >= 33) ? shared.rt_reflection_flags : 0u);
+    const UnifiedPathRows path_rows = {
+        .stream = {requested & ~(UNIFIED_PATH_RUNTIME_FLAGS | UNIFIED_PATH_ROUTE_FLAGS),
+                   (reflections ? (reflection_flags & ~UNIFIED_REFLECTION_MODE_FLAGS) : (restir_flags & ~UNIFIED_RESTIR_MODE_FLAGS)),
+                   shared.rt_bounce_rays, ((version >= 8) ? shared.rt_path_bounces : 0u), ((version >= 8) ? shared.rt_path_samples : 0u),
+                   std::bit_cast<uint32_t>(reflections ? shared.rt_reflection_range : shared.rt_bounce_range)},
+        .mode = (reflections ? (reflection_flags & UNIFIED_REFLECTION_MODE_FLAGS) : (restir_flags & UNIFIED_RESTIR_MODE_FLAGS)),
+        .route = requested & UNIFIED_PATH_ROUTE_FLAGS,
+        // The Light Bounce's own size (its resolution can change at one render size); the reflections' is the render size.
+        .size = (reflections ? std::array<uint32_t, 3>{} : std::array<uint32_t, 3>{shared.rt_bounce_width, shared.rt_bounce_height, shared.rt_bounce_scale}),
+    };
+    if (UnifiedPathRows& last_rows = unified_path_rows_[reflections ? 1 : 0]; unified_last_.frame == frame) {
+      if ((unified_events_ & UNIFIED_EVENT_NEW_SCENE) == 0) {
+        const uint32_t events = ((path_rows.stream != last_rows.stream) ? UNIFIED_EVENT_STREAM : 0u)
+                                | ((path_rows.mode != last_rows.mode) ? UNIFIED_EVENT_MODE : 0u)
+                                | ((path_rows.route != last_rows.route) ? UNIFIED_EVENT_ROUTE : 0u)
+                                | ((path_rows.size != last_rows.size) ? UNIFIED_EVENT_SIZE : 0u);
+        if (details_ && (events & ~unified_events_) != 0 && unified_last_.asked) {
+          slow_report_ += std::format("{}[TW ray tracing] Unified mode events at frame {} ({}):{}.", (slow_report_.empty() ? "" : "\n"), frame,
+                                      (reflections ? "reflections" : "Light Bounce"), UnifiedEventNames(events & ~unified_events_));
+        }
+        unified_events_ |= events;
+      }
+      last_rows = path_rows;
+    }
     const bool path_traced = !reflections && (requested & dlaa_bridge::RT_PATH_TRACING) != 0;
     const bool wanted = reflections ? (reflection_ && (requested & (dlaa_bridge::RT_REFLECTIONS | dlaa_bridge::RT_SPECULAR_OCCLUSION)) != 0)
                                     : (light_ && bounce_);
@@ -4807,6 +5136,19 @@ class RtScene12 {
       if ((requested & dlaa_bridge::RT_PATH_NRD) != 0) {
         NoteNrd(reflections ? dlaa_bridge::RT_NRD_OFF_REFLECTIONS : dlaa_bridge::RT_NRD_OFF_BOUNCE, nrd_light_ran);
       }
+#if defined(UNIFIED_PT_CONTROL)
+      // The CONTROL build's test route (tests only): a Light Bounce request in the mode (its own bit, not sent back to the
+      // hybrid, this frame's route running) ORs its value in after the trace request's, as the mode's bounce values will.
+      // UNIFIED_PT_CONTROL_STORE: a plain store in its place, which the harness's rt_di_ok check must catch.
+      const uint32_t restir_mode = restir_flags & (dlaa_bridge::RT_RESTIR_UNIFIED | dlaa_bridge::RT_RESTIR_UNIFIED_HYBRID);
+      if (!reflections && restir_mode == dlaa_bridge::RT_RESTIR_UNIFIED && unified_route_ != 0 && unified_last_.frame == frame) {
+#if defined(UNIFIED_PT_CONTROL_STORE)
+        di_ok_ = UNIFIED_CONTROL_BOUNCE;
+#else
+        di_ok_.fetch_or(UNIFIED_CONTROL_BOUNCE);
+#endif
+      }
+#endif
       barriers.clear();
       for (const auto& [resource, used] : textures) barriers.push_back(Transition(resource, used, D3D12_RESOURCE_STATE_COMMON));
       list->ResourceBarrier(static_cast<UINT>(barriers.size()), barriers.data());
@@ -4863,6 +5205,11 @@ class RtScene12 {
 #if defined(RENODX_NVAPI_CLUSTERS)
     if (cluster_growing_.valid()) cluster_growing_.wait();
 #endif
+    // The unified mode's pipeline worker uses the device: done before the scene's device goes (a removed device held by a
+    // running worker would block the next scene's, A10.2).
+    if (unified_making_.valid()) {
+      unified_making_.wait();
+    }
 #if defined(RENODX_OMM_SDK)
     for (const ommBaker baker : omm_.bakers) {
       if (baker != nullptr) omm_.destroy_baker(baker);
@@ -9315,9 +9662,14 @@ class RtScene12 {
       di_trace_size_ = {shared.rt_width, shared.rt_height};
     }
 #endif
-    // Before the list is closed and submitted: a failed submit is fatal to the device (rendering stops), so no stale 1
-    // reaches a working frame.
-    di_ok_ = (di ? 1u : 0u);
+    // The trace request's own rt_di_ok values (the word cleared at Trace's start), before the list is closed and submitted: a
+    // failed submit is fatal to the device (rendering stops), so no stale bit reaches a working frame.
+    if (di) {
+      di_ok_.fetch_or(dlaa_bridge::RT_DI_OK_LIGHTS);
+    }
+    if (unified_route_ != 0) {
+      di_ok_.fetch_or(dlaa_bridge::RT_DI_OK_UNIFIED);
+    }
     if (ambient_kept) {
       // This trace's positions for the next one (copy_kept: in the slices' turn, as the paths' first request's copy).
       std::swap(history_read.Transition.StateBefore, history_read.Transition.StateAfter);
@@ -10467,10 +10819,27 @@ class RtScene12 {
     }
   }
 
-  // A compute pipeline of the scene's root signature (init's and Grazing-Angle Reflections' twins on first use); the
-  // RECORDER build keeps its DXIL.
+  // A compute pipeline of the scene's root signature (init's and Grazing-Angle Reflections' twins on first use; the unified
+  // mode's on its worker, so it writes nothing but `state` and the locked use_code_); the RECORDER build keeps its DXIL.
   bool MakePso(const void* code, size_t bytes, ComPtr<ID3D12PipelineState>* state) {
     const D3D12_COMPUTE_PIPELINE_STATE_DESC desc = {.pRootSignature = root_signature_.Get(), .CS = {.pShaderBytecode = code, .BytecodeLength = bytes}};
+#if defined(RENODX_RECORDER)
+    // Initialize's builds in the player's list (UsePipelineList): each one's code noted, the one made ahead from the same
+    // code taken (once).
+    if (!pipeline_list_path_.empty() && pipeline_list_open_) {
+      const auto offset = static_cast<uint64_t>(reinterpret_cast<uintptr_t>(code) - reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr)));
+      pipeline_list_made_.emplace_back(offset, bytes);
+      if (const auto ahead = pipelines_ahead_.find(code); ahead != pipelines_ahead_.end() && ahead->second.first == bytes) {
+        std::future<ComPtr<ID3D12PipelineState>> made = std::move(ahead->second.second);
+        pipelines_ahead_.erase(ahead);
+        *state = made.get();
+        if (*state) {
+          KeepCode(state->Get(), code, bytes);
+          return true;
+        }
+      }
+    }
+#endif
     const bool made = SUCCEEDED(device_->CreateComputePipelineState(&desc, IID_PPV_ARGS(state->GetAddressOf())));
 #if defined(RENODX_RECORDER)
     if (made) {
@@ -10609,7 +10978,9 @@ class RtScene12 {
   // A pipeline's DXIL for the resource-use log (UseStem): every pipeline of the scene's root signature.
   void KeepCode(ID3D12PipelineState* pipeline, const void* code, size_t bytes) {
     const auto* first = static_cast<const uint8_t*>(code);
-    use_code_.insert_or_assign(pipeline, std::vector<uint8_t>(first, first + bytes));
+    std::vector<uint8_t> kept(first, first + bytes);
+    const std::unique_lock lock(use_code_.mutex);
+    use_code_.code.insert_or_assign(pipeline, std::move(kept));
   }
   // A resource's bytes on their way to the CPU (CopyToReadback): a buffer's part, or a texture's rows from the top (each
   // subresource's footprint in the read-back).
@@ -10804,8 +11175,20 @@ class RtScene12 {
     std::error_code error;
     const uint64_t size = std::filesystem::file_size(path, error);
     file->data.resize(error ? 0u : size);
-    if (std::ifstream in(path, std::ios::binary); error || file->data.size() < sizeof(file->header)
-                                                   || !in.read(reinterpret_cast<char*>(file->data.data()), static_cast<std::streamsize>(file->data.size()))) {
+    // In parts of 256 MB or more, each on a thread of its own (one stream read ~1.2 GB/s).
+    constexpr uint64_t PART_BYTES = uint64_t{256} << 20;
+    const uint64_t parts = std::max<uint64_t>(file->data.size() / PART_BYTES, 1);
+    std::vector<std::future<bool>> reads;
+    for (uint64_t part = 0; part < parts; ++part) {
+      const uint64_t begin = part * file->data.size() / parts;
+      const uint64_t end = (part + 1) * file->data.size() / parts;
+      reads.push_back(std::async(std::launch::async, [&path, at = file->data.data() + begin, begin, end] {
+        std::ifstream in(path, std::ios::binary);
+        return in.seekg(static_cast<std::streamoff>(begin)) && in.read(reinterpret_cast<char*>(at), static_cast<std::streamsize>(end - begin));
+      }));
+    }
+    const bool read = std::ranges::count_if(reads, [](std::future<bool>& part) { return !part.get(); }) == 0;
+    if (error || file->data.size() < sizeof(file->header) || !read) {
       *report = std::format("{} could not be read", path.string());
       return false;
     }
@@ -10832,6 +11215,28 @@ class RtScene12 {
     }
     *report = std::format("{} is truncated", path.string());
     return false;
+  }
+  // A file ReadAhead reads for LoadPlayback: its path, its bytes (ReadPlaybackFile's), its report, whether it was read.
+  struct ReadAheadFile {
+    std::filesystem::path path;
+    PlaybackFile file;
+    std::string report;
+    std::future<bool> read;
+  };
+  // ReadAhead's cap (with half the free RAM): an Attila 4K recording's state.bin (2.35 GB) and its first requests.
+  static constexpr uint64_t READ_AHEAD_BYTES = uint64_t{4} << 30;
+  // A recording's request files by frame and kind (LoadPlayback's order).
+  static std::vector<std::tuple<uint32_t, uint32_t, std::filesystem::path>> RecordingRequests(const std::filesystem::path& recording) {
+    std::error_code error;
+    std::vector<std::tuple<uint32_t, uint32_t, std::filesystem::path>> requests;
+    for (const auto& entry : std::filesystem::directory_iterator(recording, error)) {
+      const std::string name = entry.path().filename().string();
+      uint32_t frame = 0;
+      uint32_t index = 0;
+      if (name.starts_with("request_") && sscanf_s(name.c_str(), "request_%u_%u_", &frame, &index) == 2) requests.emplace_back(frame, index, entry.path());
+    }
+    std::ranges::sort(requests);
+    return requests;
   }
   // A loaded request (LoadPlayback): its file, header, block's and cluster sets' bytes (the block's `block_bytes` first), its
   // inputs staged in video memory for their shared textures.
@@ -11028,6 +11433,33 @@ class RtScene12 {
     }
     staged->buffer->Unmap(0, nullptr);
     return true;
+  }
+
+  // A recorded resource to stage (StageAll): its name, the resource it is for, its recorded bytes; its staged upload.
+  struct StageJob {
+    std::string_view name;
+    ID3D12Resource* target = nullptr;
+    std::span<const uint8_t> bytes;
+    Staged staged;
+  };
+  // `jobs` staged at once, each on a thread of its own (StageRecorded only: it touches no shared state; the same bytes in the
+  // same uploads). False: `why` says the first that did not fit.
+  bool StageAll(std::span<StageJob> jobs, std::string* why) {
+    std::vector<std::string> reasons(jobs.size());
+    std::vector<std::future<bool>> staging;
+    for (size_t index = 0; index < jobs.size(); ++index) {
+      staging.push_back(std::async(std::launch::async, [this, job = &jobs[index], reason = &reasons[index]] {
+        return StageRecorded(job->name, job->target, job->bytes, &job->staged, reason);
+      }));
+    }
+    bool staged = true;
+    for (size_t index = 0; index < staging.size(); ++index) {
+      if (!staging[index].get() && staged) {
+        *why = reasons[index];
+        staged = false;
+      }
+    }
+    return staged;
   }
 
   // `staged` (StageRecorded's for `target`) copied on `list` into `target`, resting in `state`.
@@ -11783,7 +12215,35 @@ class RtScene12 {
   }
 
   std::atomic<uint32_t> nrd_off_ = 0;  // published from the helper's worker, read beside it
-  std::atomic<uint32_t> di_ok_ = 0;    // the last trace request's rt_di_ok (1: it ran Path-Traced Torch Light), as nrd_off_
+  std::atomic<uint32_t> di_ok_ = 0;    // rt_di_ok (dlaa_bridge.h RT_DI_OK_*: the trace request's, the others' ORed in), as nrd_off_
+  // The unified mode's pipelines (UNIFIED_KERNELS' order): made by unified_making_ (a worker, from the first trace request that
+  // asks for the mode; once: a failure leaves the hybrid), adopted by the request thread (empty: none, the hybrid runs).
+  // Joined in the destructor, before the device goes.
+  std::future<std::vector<ComPtr<ID3D12PipelineState>>> unified_making_;
+  std::vector<ComPtr<ID3D12PipelineState>> unified_pipelines_;
+  bool unified_started_ = false;
+  uint32_t unified_route_ = 0;   // this frame's (its trace request's), 0: the hybrid
+  uint32_t unified_events_ = 0;  // this frame's reset events (UNIFIED_EVENT_*)
+  // What the frame's events compare with: the last trace request's (frame UINT32_MAX: none yet, a new scene).
+  struct UnifiedLast {
+    uint32_t frame = UINT32_MAX;
+    uint32_t width = 0;
+    uint32_t height = 0;
+    bool asked = false;
+    uint32_t route = 0;
+    std::array<uint32_t, 9> stream = {};
+    std::array<uint32_t, 2> scene = {};
+  };
+  UnifiedLast unified_last_;
+  // The Light Bounce's and the reflections' last request's rows (Paths): a stream row change is a stream event, a mode bit's a
+  // mode event, a denoiser or feed bit's a route event, the Light Bounce's size a size event.
+  struct UnifiedPathRows {
+    std::array<uint32_t, 6> stream = {};
+    uint32_t mode = 0;
+    uint32_t route = 0;
+    std::array<uint32_t, 3> size = {};
+  };
+  std::array<UnifiedPathRows, 2> unified_path_rows_ = {};
   std::string status_ = "Ray tracing off";
   // The last trace's times: the GPU's (after the status's label), the CPU's and the submit's (at its end).
   std::string gpu_timings_;
@@ -11803,6 +12263,16 @@ class RtScene12 {
   // set at Initialize: the static meshes' vertices, their micromap bakes and the cluster sets', by key.
   bool journal_on_ = false;
   bool player_ = false;            // a play-back's scene (PlayRecording)
+  bool play_stamps_on_ = GetEnvironmentVariableW(L"RENODX_TW_PLAY_STAMPS", nullptr, 0) != 0;
+  std::string play_stamps_;        // PlayStamp's since the last TakePlayStamps
+  // UsePipelineList's: its file, this exe's line, the code read from it and built this time (offset in the image, size),
+  // the pipelines made ahead by code (its size, the pipeline), whether Initialize's MakePso still uses them.
+  std::filesystem::path pipeline_list_path_;
+  std::string pipeline_list_exe_;
+  std::vector<std::pair<uint64_t, uint64_t>> pipeline_list_read_;
+  std::vector<std::pair<uint64_t, uint64_t>> pipeline_list_made_;
+  std::unordered_map<const void*, std::pair<uint64_t, std::future<ComPtr<ID3D12PipelineState>>>> pipelines_ahead_;
+  bool pipeline_list_open_ = true;
   uint64_t snapshot_waited_ = 0;   // own_value_ when a snapshot last waited for the bakes in flight (0: none)
 #if defined(RENODX_NRD)
   // A play-back's NRD denoisers as recorded (NrdSignals' order; EnsureNrd's denoiser takes its one): their textures' size,
@@ -11825,6 +12295,7 @@ class RtScene12 {
   uint32_t recorded_vertex_end_ = 0;    // the last trace's vertices (Record)
   RecordedScene recorded_scene_;
   Playback playback_;  // the player's loaded recording (LoadPlayback)
+  std::vector<std::unique_ptr<ReadAheadFile>> read_ahead_;  // ReadAhead's files until LoadPlayback takes them
   // The resident's (rt_serve.h): its timestamps (ServeTiming), the list they are in and its first, the burn (SetBurn), the
   // base build's pipelines of swapped stems (SwapStem), the moments (StartMoments).
   ServeTimingMode serve_timing_ = SERVE_TIMING_OFF;
@@ -11843,7 +12314,12 @@ class RtScene12 {
   // log, its folder, file and the stems' DXIL written there.
   std::array<D3D12_DESCRIPTOR_RANGE, 6> use_ranges_ = {};
   std::array<D3D12_ROOT_PARAMETER, 13> use_parameters_ = {};
-  std::unordered_map<ID3D12PipelineState*, std::vector<uint8_t>> use_code_;
+  // Locked: the unified mode's pipeline worker writes it too (MakePso), beside the request thread.
+  struct UseCode {
+    std::shared_mutex mutex;
+    std::unordered_map<ID3D12PipelineState*, std::vector<uint8_t>> code;
+  };
+  UseCode use_code_;
   std::unique_ptr<uses::Log<RtScene12>> uses_;
   std::filesystem::path use_folder_;
   std::ofstream use_file_;

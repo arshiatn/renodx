@@ -19,6 +19,7 @@
 #include <shared_mutex>
 #include <span>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -312,12 +313,24 @@ namespace internal {
 // format and the swap chain's size). False: the pass's objects could not be made. The state's lock held.
 inline bool DrawHudless(ID3D11DeviceContext* context, ID3D11Texture2D* target) {
   auto& objects = state.objects;
+  // The fallbacks that went on without a word (G23 2i-5): each says once per process what it gave up and the failed
+  // call's HRESULT (the state's lock held: plain flags); no per-frame lines.
+  const auto say_fallback = [](bool* said, std::string_view what, HRESULT result) {
+    if (*said) return;
+    *said = true;
+    renodx::utils::log::w(
+        std::format("[Total War] Frame generation: {} (HRESULT 0x{:08X}).", what, static_cast<uint32_t>(result)));
+  };
   ComPtr<ID3D11Device> device;
   context->GetDevice(device.GetAddressOf());
   D3D11_TEXTURE2D_DESC desc = {};
   target->GetDesc(&desc);
   ComPtr<ID3D11Device1> device1;
-  if (FAILED(device.As(&device1))) return false;
+  if (const HRESULT result = device.As(&device1); FAILED(result)) {
+    static bool said = false;
+    say_fallback(&said, "the device has no D3D11.1 interface, no HUD-less image", result);
+    return false;
+  }
   if (objects.device != device1 || !objects.Ready()) {
     if (state.setup_skips != 0) {
       --state.setup_skips;
@@ -367,7 +380,11 @@ inline bool DrawHudless(ID3D11DeviceContext* context, ID3D11Texture2D* target) {
     objects.target_srv.Reset();
     if ((desc.BindFlags & D3D11_BIND_SHADER_RESOURCE) != 0 && desc.SampleDesc.Count == 1) {
       objects.target = target;
-      device1->CreateShaderResourceView(target, nullptr, objects.target_srv.GetAddressOf());
+      if (const HRESULT result = device1->CreateShaderResourceView(target, nullptr, objects.target_srv.GetAddressOf());
+          FAILED(result)) {
+        static bool said = false;
+        say_fallback(&said, "the frame's output could not be read where it is, a copy of it read instead", result);
+      }
     }
   }
   if (objects.target_srv) {
@@ -380,17 +397,22 @@ inline bool DrawHudless(ID3D11DeviceContext* context, ID3D11Texture2D* target) {
         objects.scene_srv.Reset();
       }
     }
-    if (!objects.scene) {
+    // A multisampled output is not copied (CopyResource needs equal sample counts): no HUD-less image.
+    if (!objects.scene && desc.SampleDesc.Count == 1) {
       D3D11_TEXTURE2D_DESC scene_desc = desc;
       scene_desc.MipLevels = 1;
       scene_desc.ArraySize = 1;
-      scene_desc.SampleDesc = {.Count = 1};
       scene_desc.Usage = D3D11_USAGE_DEFAULT;
       scene_desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
       scene_desc.CPUAccessFlags = 0;
       scene_desc.MiscFlags = 0;
-      if (desc.SampleDesc.Count != 1 || FAILED(device1->CreateTexture2D(&scene_desc, nullptr, objects.scene.GetAddressOf()))
-          || FAILED(device1->CreateShaderResourceView(objects.scene.Get(), nullptr, objects.scene_srv.GetAddressOf()))) {
+      HRESULT result = device1->CreateTexture2D(&scene_desc, nullptr, objects.scene.GetAddressOf());
+      if (SUCCEEDED(result)) {
+        result = device1->CreateShaderResourceView(objects.scene.Get(), nullptr, objects.scene_srv.GetAddressOf());
+      }
+      if (FAILED(result)) {
+        static bool said = false;
+        say_fallback(&said, "the copy of the frame's output could not be made, no HUD-less image", result);
         objects.scene.Reset();
         objects.scene_srv.Reset();
       }
@@ -421,9 +443,17 @@ inline bool DrawHudless(ID3D11DeviceContext* context, ID3D11Texture2D* target) {
         .BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET,
     };
     objects.scrgb = {};
-    if (FAILED(device1->CreateTexture2D(&scrgb_desc, nullptr, objects.scrgb.texture.GetAddressOf()))
-        || FAILED(device1->CreateShaderResourceView(objects.scrgb.texture.Get(), nullptr, objects.scrgb.srv.GetAddressOf()))
-        || FAILED(device1->CreateRenderTargetView(objects.scrgb.texture.Get(), nullptr, objects.scrgb.rtv.GetAddressOf()))) {
+    HRESULT result = device1->CreateTexture2D(&scrgb_desc, nullptr, objects.scrgb.texture.GetAddressOf());
+    if (SUCCEEDED(result)) {
+      result =
+          device1->CreateShaderResourceView(objects.scrgb.texture.Get(), nullptr, objects.scrgb.srv.GetAddressOf());
+    }
+    if (SUCCEEDED(result)) {
+      result = device1->CreateRenderTargetView(objects.scrgb.texture.Get(), nullptr, objects.scrgb.rtv.GetAddressOf());
+    }
+    if (FAILED(result)) {
+      static bool said = false;
+      say_fallback(&said, "the scRGB step's texture could not be made, no HUD-less image", result);
       objects.scrgb = {};
       return true;
     }

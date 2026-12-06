@@ -154,8 +154,8 @@
 //    whole distributions, needs no shape, and its false-alarm rate is the stated alpha, 1 in 1000 runs; the asymptotic
 //    p-value of Numerical Recipes' probks with its small-sample correction). Our recompile's KS against the game's is
 //    printed (Pharaoh): by its sums alone it is told apart only some runs (ae2f_: 1 of 4, p 3.7e-12 to 0.22), so a wrong off
-//    arm is caught by the identity check, not by KS: RENODX_TW_TEST_LUMA_OFF_OURS=1 puts ours in the off arm (a wrong
-//    LumaStatsCode) and part 25 FAILs on it.
+//    arm is caught by the identity check, not by KS: RENODX_TW_TEST_LUMA_OFF_OURS=1 makes the add-on's off choice ours (a
+//    wrong LumaStatsCode, fed into that check and into the KS arm) and part 25 FAILs on the identity check.
 //    The fix one sum in every run within 0.02 % of WARP's. CONTROLS: the fix outside the game's bar (its range widened by
 //    that range on each side); without its barrier more than one sum. Pharaoh's last average (c1.x) 0.3 too, on WARP (the
 //    centring path real frames take): ours off and the fix without its barrier the game's sum; the fix with Modded Auto
@@ -3141,17 +3141,17 @@ static void TestLumaSum(const std::string& root, const std::string& folder, cons
   const auto mutant_code = CompileText(Without(source_text, "  GroupMemoryBarrierWithGroupSync();\n", ""), source_path, "main", "cs_5_0", fix_macros);
   const std::span<const uint8_t> mutant(static_cast<const uint8_t*>(mutant_code->GetBufferPointer()), mutant_code->GetBufferSize());
   // The add-on's choice (LumaStatsCode): off none, the game's own bytes (R-642); Pharaoh's Modded Auto Exposure ours; the fix.
-  const auto chosen_off = luma_select::LumaStatsCode(false, false, ours, fix);
+  // RENODX_TW_TEST_LUMA_OFF_OURS=1 (Pharaoh): the off choice made ours, a wrong LumaStatsCode, so this identity check FAILs
+  // (the KS arm below runs it too; by its sums alone it tells ours apart only some runs).
+  const bool off_is_ours = has_ours && GetEnvironmentVariableA("RENODX_TW_TEST_LUMA_OFF_OURS", nullptr, 0) != 0;
+  const std::span<const uint8_t> chosen_off =
+      (off_is_ours ? std::span<const uint8_t>(ours) : luma_select::LumaStatsCode(false, false, ours, fix));
   const auto chosen_fix = luma_select::LumaStatsCode(false, true, ours, fix);
   const bool choice_right = chosen_off.empty() && chosen_fix.data() == fix.data()
                             && (!has_ours || luma_select::LumaStatsCode(true, false, ours, fix).data() == ours.data());
-  CHECK(choice_right, "luma: %s: the add-on's choice: off none %d, the fix the fix %d", game_name, chosen_off.empty(), chosen_fix.data() == fix.data());
-  // RENODX_TW_TEST_LUMA_OFF_OURS=1: the off choice made ours (Pharaoh), a wrong LumaStatsCode; the identity check above and
-  // the KS test below must fail.
-  const bool off_is_ours = has_ours && GetEnvironmentVariableA("RENODX_TW_TEST_LUMA_OFF_OURS", nullptr, 0) != 0;
-  const std::span<const uint8_t> chosen_or_mutant_off = off_is_ours ? std::span<const uint8_t>(ours) : chosen_off;
-  CHECK(!off_is_ours, "luma: %s: RENODX_TW_TEST_LUMA_OFF_OURS: the off arm runs ours (the identity check fails)", game_name);
-  const std::span<const uint8_t> addon_off = chosen_or_mutant_off.empty() ? std::span<const uint8_t>(game) : chosen_or_mutant_off;
+  CHECK(choice_right, "luma: %s: the add-on's choice: off none (the game's bytes) %d, the fix the fix %d%s", game_name, chosen_off.empty(),
+        chosen_fix.data() == fix.data(), off_is_ours ? " (RENODX_TW_TEST_LUMA_OFF_OURS: off ours)" : "");
+  const std::span<const uint8_t> addon_off = chosen_off.empty() ? std::span<const uint8_t>(game) : chosen_off;
   // WARP: the race runs the same every time there, so these compare programs: ours with its row off and the fix without its
   // barrier are the game's bits (the fix is the game's code + the barrier).
   const auto sum_of = [&](std::span<const uint8_t> code, const LumaScene& scene, float average_luma = 0.f, float protection = 0.f, float hdr = 1.f) {

@@ -35,7 +35,19 @@ struct LightBounceConstants {
   float directional;
   float directional_form;  // 0: ZH3 with the memo's step; 1: ZH3 alone (S2's A/B)
   float transport;         // the denoiser's half transport (0-1): each tap's light moved that far toward the texel's normal
+  // 1: the prepare's light each pixel's diffuse alone, at most what the game's sun and ambient give it (its includer's
+  // BounceDiffuseBound; R-687, ATN's A/B: RENODX_TW_BOUNCE_DIFFUSE=1); 0: the light buffer as the sun left it, its
+  // specular toward the camera included.
+  float diffuse_light;
+  float sun_direction_first;  // SunDraw::sun_direction: where lighting_VS_PS' sun direction starts (0 c0.x, 1 c0.y)
+  // To a multiple of 16 bytes (D3D11 refuses other constant buffer sizes); plain floats (an HLSL array pads each one).
+  float padding0;
+  float padding1;
 };
+
+#ifdef __cplusplus
+static_assert(sizeof(LightBounceConstants) % 16 == 0);
+#endif
 
 
 #ifndef __cplusplus

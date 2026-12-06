@@ -1,0 +1,95 @@
+/*
+ * Copyright (C) 2026 ArshiaTN
+ * SPDX-License-Identifier: MIT
+ */
+
+#pragma once
+
+#include <algorithm>
+#include <array>
+#include <cassert>
+#include <cmath>
+#include <numbers>
+
+// Camera cuts: a frame whose camera jumped from the last frame's, so the anti-aliasing / upscaler / Ray
+// Reconstruction / frame generation history no longer belongs to it. The games give no cut flag, so the cut is told
+// from the two cameras' poses, on the host, before the frame's requests: every vendor wants it set on the first frame
+// after the jump [NV: DLSS Programming Guide 310.9.16 3.13 Scene Transitions; DLSS-RR Integration Guide 3.8; DLSS-FG
+// NVSDK_NGX_DLSSG_Parameter_Reset; Streamline ProgrammingGuide.md:1207-1208 Constants::reset] [REF: FidelityFX SDK
+// 2.4.0 super-resolution-upscaler.md:279-283, frame-interpolation-api.md:346; XeSS-SR developer guide :360-362; XeSS-FG
+// developer guide :883-893]. Plain C++ (no D3D): the add-on's Apply and test/tw_camera_cut both call Test.
+namespace twattila::camera_cut {
+
+// World units the camera may move in one frame before it can be a cut: battle metres and the campaign map's units alike
+// (no separate campaign scale) [OURS: particle_history's 25 m reused; NVIDIA RTX Remix uses 300 game units
+// (RtCamera::isCameraCut, rtx.uniqueObjectDistance), UE 100 m (CameraTranslationThreshold)].
+constexpr float MOVE_LIMIT = 25.f;
+// Any of the camera's axes (right, up, forward) turned more than 45 degrees in one frame [REF, adapted: UE
+// IsLargeCameraMovement, BaseEngine.ini CameraRotationThreshold=45, which UE applies to occlusion queries; RTX Remix
+// has no rotation test]. Right and up cover the roll.
+constexpr float TURN_LIMIT_COSINE = 0.70710678f;
+// The speed guard: a move or turn over its limit is a cut only when its rate (per second) is more than this many times
+// the higher of the last two tested frames' [OURS: Remix and UE use a fixed limit alone; Total War's camera speeds span
+// orders of magnitude (zoom height, the campaign's smaller world, 10-240 fps), so a fixed limit alone either misses
+// jumps or fires on fast pans. Continuous motion keeps its rate, a teleport jumps it].
+constexpr float RATE_RATIO = 4.f;
+
+// A camera's world position and axes (the view matrix's rows 0-2: right, up, forward; any uniform scale).
+struct Pose {
+  std::array<float, 3> position = {};
+  std::array<std::array<float, 3>, 3> axes = {};
+};
+
+// The last two tested frames' rates per second (cut frames' too) and the last test's seconds; {} = from rest (after a
+// frame that was not tested: the limits alone decide).
+struct Tracker {
+  std::array<float, 2> move_rates = {};
+  std::array<float, 2> turn_rates = {};
+  float seconds = 0.f;
+};
+
+struct Measure {
+  float move = 0.f;
+  float turn_degrees = 0.f;
+  bool cut = false;
+};
+
+// Whether `current` is a cut from `previous`, `seconds` (> 0) after the last test. The translation test's form is
+// RTX Remix's (the camera origin's distance against a limit [NV: RTX Remix rtx_camera.cpp RtCamera::isCameraCut, MIT;
+// no code taken]); the rotation test UE's [REF: UE IsLargeCameraMovement]; the guard ours (above). The rates are kept
+// on every call, the cut frame's too, so a held fast motion is one cut, not one a frame. The span is the longer of
+// this and the last test's seconds: the game's camera step may use the frame before's time, so a hitch frame (more
+// distance in a longer frame) does not look like a jump.
+[[nodiscard]] inline Measure Test(const Pose& previous, const Pose& current, float seconds, float move_limit,
+                                  Tracker* tracker) {
+  assert(seconds > 0.f);
+  const auto dot = [](const std::array<float, 3>& a, const std::array<float, 3>& b) {
+    return a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+  };
+  std::array<float, 3> moved = {};
+  for (size_t axis = 0; axis < 3; ++axis) {
+    moved[axis] = current.position[axis] - previous.position[axis];
+  }
+  float least_cosine = 1.f;
+  for (size_t axis = 0; axis < 3; ++axis) {
+    const auto& before = previous.axes[axis];
+    const auto& now = current.axes[axis];
+    least_cosine = std::min(least_cosine, dot(before, now) / std::sqrt(dot(before, before) * dot(now, now)));
+  }
+  // Rounding can put a cosine just outside [-1, 1].
+  const float turn_degrees = std::acos(std::clamp(least_cosine, -1.f, 1.f)) * (180.f / std::numbers::pi_v<float>);
+  const float move = std::sqrt(dot(moved, moved));
+  const float span = std::max(seconds, tracker->seconds);
+  const float move_rate = move / span;
+  const float turn_rate = turn_degrees / span;
+  const float move_recent = std::max(tracker->move_rates[0], tracker->move_rates[1]);
+  const float turn_recent = std::max(tracker->turn_rates[0], tracker->turn_rates[1]);
+  const bool cut = (move > move_limit && move_rate > RATE_RATIO * move_recent)
+                   || (least_cosine < TURN_LIMIT_COSINE && turn_rate > RATE_RATIO * turn_recent);
+  tracker->move_rates = {move_rate, tracker->move_rates[0]};
+  tracker->turn_rates = {turn_rate, tracker->turn_rates[0]};
+  tracker->seconds = seconds;
+  return {.move = move, .turn_degrees = turn_degrees, .cut = cut};
+}
+
+}  // namespace twattila::camera_cut

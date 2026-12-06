@@ -15,6 +15,12 @@
 // B. 50%: the replacement on display-size (2x) textures holding the view in their top-left part (the rest the view's last
 //    row / column, as a clamp sampler holds it at 100%), its viewport half its target, the camera's screen size the display's,
 //    its viewport the view's, b12 (0.5, 0.5, 0.5, 0.5): its targets in the viewport bit for bit A's.
+//    B's gate is WARP at 4K (RENODX_TW_TEST_WARP=1; ATN's one rule, extended to B 12-04): on the 5090 its display-size
+//    sampling gives other bits (3.59M of 7.78M pixels at g_buffers_scale 1, WARP 0), so there B's count is information and
+//    the gate a smoke bar: every written value of the 50% targets finite where 100%'s is, and the same pixels drawn
+//    (none discarded at one scale alone). CONTROLS (GPU): 50% with the stencil t8 unbound (every pixel discarded)
+//    is caught at exactly the pixels 100% draws, and with a view-size stencil of all 1 (no pixel discarded) at exactly
+//    those 100% discards (every 16th: 518400 / 259200 missed discards).
 // C. CONTROL: the game's shader the same at 50% differs from A.
 // D. CONTROL: SSR Quality 2 at 100% differs from A (the row reaches the march).
 // The game's MSAA (5724C43A, 1469E169, 42F48C08, 97F6C9FC: the G-buffer, light buffer and stencil multisampled, every sample
@@ -43,6 +49,7 @@
 //    occlusion once, 2 twice, 0 none), at 1 and at 0.5 (against 0.5 + 0.5 x t46), and o1.y the same as without t46.
 // The march's share of the picture: pixels whose result changes at 100% with the light buffer black (it reflects there).
 #include <windows.h>
+#include <psapi.h>
 #include <d3d11.h>
 #include <d3dcompiler.h>
 #include <wrl/client.h>
@@ -52,6 +59,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <fstream>
 #include <iterator>
@@ -66,6 +74,10 @@ using Microsoft::WRL::ComPtr;
 static ComPtr<ID3D11Device> device;
 static ComPtr<ID3D11DeviceContext> context;
 static int failures = 0;
+static const bool warp = [] {
+  char value[2] = {};
+  return GetEnvironmentVariableA("RENODX_TW_TEST_WARP", value, sizeof(value)) == 1 && value[0] == '1';
+}();
 
 #define CHECK(x, ...)                                  \
   do {                                                 \
@@ -77,8 +89,8 @@ static int failures = 0;
     }                                                  \
   } while (false)
 
-constexpr UINT WIDTH = 256;  // the view at 100% (powers of two: the uv's halving exact)
-constexpr UINT HEIGHT = 128;
+constexpr UINT WIDTH = 3840;  // the view at 100%, 4K (R-631; even: the uv's halving exact)
+constexpr UINT HEIGHT = 2160;
 constexpr float SENTINEL = -7.f;
 constexpr float NEAR_PLANE = 0.5f;
 constexpr float FAR_PLANE = 1000.f;
@@ -180,6 +192,13 @@ struct Targets {
   std::vector<float> o0, o1;
 };
 
+// The process's peak private bytes (its commit) in GB.
+static double PeakPrivateGb() {
+  PROCESS_MEMORY_COUNTERS_EX counters = {.cb = sizeof(counters)};
+  GetProcessMemoryInfo(GetCurrentProcess(), reinterpret_cast<PROCESS_MEMORY_COUNTERS*>(&counters), sizeof(counters));
+  return double(counters.PeakPagefileUsage) / double(1ull << 30);
+}
+
 // One draw of `shader` (a full-screen triangle) into two RGBA float targets of `width` x `height`, its viewport the
 // top-left `view_width` x `view_height`; `textures` t0-t9, b0-b2 the camera / lighting / parameters, b12 `render_scale` or none,
 // b13 the add-on's settings, t46 `specular_occlusion` or none, t47 `reflection` and b10 `reflection_flags` or none.
@@ -187,6 +206,18 @@ static Targets Draw(ID3D11PixelShader* shader, UINT width, UINT height, UINT vie
                     const std::array<ID3D11ShaderResourceView*, 10>& textures, const std::array<ID3D11Buffer*, 3>& buffers,
                     ID3D11Buffer* render_scale, ID3D11Buffer* settings, ID3D11ShaderResourceView* specular_occlusion = nullptr,
                     ID3D11ShaderResourceView* reflection = nullptr, ID3D11Buffer* reflection_flags = nullptr) {
+  // The last draw's released 4K targets and textures go (made and released per draw, the driver keeps them until a
+  // Flush). Past RENODX_TW_TEST_MAX_PRIVATE_GB (default 16) private bytes the run stops: two 4K tests beside each other
+  // once took the PC's whole commit (12-04).
+  context->Flush();
+  static const double cap_gb = [] {
+    char text[16] = {};
+    return GetEnvironmentVariableA("RENODX_TW_TEST_MAX_PRIVATE_GB", text, sizeof(text)) != 0 ? std::atof(text) : 16.0;
+  }();
+  if (PeakPrivateGb() > cap_gb) {
+    std::printf("FAIL setup: private bytes past RENODX_TW_TEST_MAX_PRIVATE_GB (%.1f GB)\n", cap_gb);
+    std::exit(1);
+  }
   static ComPtr<ID3D11VertexShader> vertex_shader;
   if (!vertex_shader) {
     constexpr char SOURCE[] = "float4 main(uint id : SV_VertexID) : SV_Position { return float4(float2((id << 1) & 2, id & 2) * float2(2, -2) + float2(-1, 1), 0, 1); }";
@@ -472,9 +503,9 @@ int main(int argc, char** argv) {
         put(scene.normals), put(scene.channel2), put(scene.channel3), put(scene.depth), put(light),
         Texture(w, h, UINTS, display ? Display(scene.stencil).data() : scene.stencil.data())};
   };
-  const auto at_100 = view_textures(false, scene.light);
-  const auto at_100_black = view_textures(false, black);
-  const auto at_50 = view_textures(true, scene.light);
+  auto at_100 = view_textures(false, scene.light);
+  auto at_100_black = view_textures(false, black);
+  auto at_50 = view_textures(true, scene.light);
   const auto bindings = [&](const std::array<ComPtr<ID3D11ShaderResourceView>, 6>& view) {
     return std::array<ID3D11ShaderResourceView*, 10>{view[0].Get(), view[1].Get(), view[2].Get(), view[3].Get(), environment.Get(),
                                                      shared_terrain.Get(), view[4].Get(), shared_ssao.Get(), view[5].Get(), shared_jitter.Get()};
@@ -525,19 +556,42 @@ int main(int argc, char** argv) {
       {"ssr07 sm_5_0 full_res MSAA", "0x42F48C08.ps_5_0.cso", "0x42F48C08.cso", true, false},
       {"ssr07 sm_4_1 full_res MSAA", "0x97F6C9FC.ps_4_1.cso", "0x97F6C9FC.cso", true, false},
   }};
-  // The game's MSAA: the view's G-buffer, light buffer and stencil multisampled (t3-t8 of its builds).
+  // The game's MSAA: the view's G-buffer, light buffer and stencil multisampled (t3-t8 of its builds), made at the first
+  // MSAA pair; the single-sampled views go then (the MSAA pairs come last), so both sets are never held at 4K at once.
+  static_assert(std::ranges::is_partitioned(PAIRS, [](const Pair& pair) { return !pair.multisampled; }));
   const auto multisampled = [&](const std::array<ComPtr<ID3D11ShaderResourceView>, 6>& view) {
     std::array<ComPtr<ID3D11ShaderResourceView>, 6> copies;
     for (size_t index = 0; index < 6; ++index) copies[index] = Multisampled(view[index].Get(), index == 5 ? UINTS : FLOATS);
     return copies;
   };
-  const auto ms_100 = multisampled(at_100);
-  const auto ms_100_black = multisampled(at_100_black);
+  std::array<ComPtr<ID3D11ShaderResourceView>, 6> ms_100, ms_100_black;
   const auto ms_bindings = [&](const std::array<ComPtr<ID3D11ShaderResourceView>, 6>& view) {
     return std::array<ID3D11ShaderResourceView*, 10>{environment.Get(), shared_terrain.Get(), shared_ssao.Get(), view[0].Get(), view[1].Get(),
                                                      view[2].Get(), view[3].Get(), view[4].Get(), view[5].Get(), shared_jitter.Get()};
   };
+  // B's GPU control of missed discards: a view-size stencil of all 1 (nothing discarded; the Load stays in the view at
+  // both scales).
+  ComPtr<ID3D11ShaderResourceView> all_drawn_stencil;
+  if (!warp) {
+    std::vector<uint32_t> ones(WIDTH * HEIGHT * 4, 0u);
+    for (size_t texel = 0; texel < WIDTH * HEIGHT; ++texel) ones[texel * 4 + 1] = 1u;
+    all_drawn_stencil = Texture(WIDTH, HEIGHT, UINTS, ones.data());
+  }
+  // B's rows on the GPU, and those passed on the smoke bar alone (B's pixels apart).
+  int b_rows = 0;
+  int smoke_only = 0;
   for (const Pair& pair : PAIRS) {
+    std::printf("  memory before %s: peak private bytes %.2f GB\n", pair.name, PeakPrivateGb());
+    if (pair.multisampled && !ms_100[0]) {
+      at_50 = {};
+      context->Flush();
+      ms_100 = multisampled(at_100);
+      at_100 = {};
+      context->Flush();
+      ms_100_black = multisampled(at_100_black);
+      at_100_black = {};
+      context->Flush();
+    }
     const auto game_code = ReadFile(game_folder + "\\" + pair.game);
     const auto replacement_code = ReadFile(built_folder + "\\" + pair.replacement);
     ComPtr<ID3D11PixelShader> game;
@@ -581,7 +635,47 @@ int main(int argc, char** argv) {
       std::printf("%s, g_buffers_scale %.1f: %u x %u pixels, %u drawn, %u reflect the light buffer; A 100%%: %u differ; B 50%%: %u "
                   "differ; CONTROL C the game's at 50%%: %u differ; CONTROL D SSR Quality 2: %u differ\n",
                   pair.name, buffers_scale, view_w, view_h, written, reflecting, a, b, c, d);
-      CHECK(b == 0, "%s: 50%% not 100%%'s", pair.name);
+      if (warp) {
+        CHECK(b == 0, "%s: 50%% not 100%%'s", pair.name);
+      } else {
+        // The written components (o0 xyz, o1 xy) not finite at 50% where 100%'s are; the pixels drawn (o1.x not the clear)
+        // at one scale alone: a discard missed or added.
+        UINT not_finite = 0;
+        for (size_t pixel = 0; pixel < ours_100.o0.size() / 4; ++pixel) {
+          for (size_t channel = 0; channel < 3; ++channel) {
+            const size_t i = pixel * 4 + channel;
+            not_finite += (!std::isfinite(ours_50.o0[i]) && std::isfinite(ours_100.o0[i])) ? 1u : 0u;
+            not_finite += (channel < 2 && !std::isfinite(ours_50.o1[i]) && std::isfinite(ours_100.o1[i])) ? 1u : 0u;
+          }
+        }
+        const auto discards_apart = [&](const Targets& at_50_targets) {
+          UINT count = 0;
+          for (size_t pixel = 0; pixel < ours_100.o1.size() / 4; ++pixel) {
+            count += ((at_50_targets.o1[pixel * 4] == SENTINEL) != (ours_100.o1[pixel * 4] == SENTINEL)) ? 1u : 0u;
+          }
+          return count;
+        };
+        const UINT discards = discards_apart(ours_50);
+        // CONTROLS: ours at 50% with the stencil t8 unbound (every pixel discarded) and all 1 (none discarded).
+        const auto with_stencil = [&](ID3D11ShaderResourceView* stencil) {
+          auto textures = bindings(at_50);
+          textures[8] = stencil;
+          return discards_apart(Draw(replacement.Get(), view_w * 2, view_h * 2, view_w, view_h, textures, buffers_50,
+                                     render_scale.Get(), settings.Get()));
+        };
+        const UINT unbound_discards = with_stencil(nullptr);
+        const UINT missed_discards = with_stencil(all_drawn_stencil.Get());
+        std::printf("  B on the GPU: %u pixels differ (information; the byte gate is WARP), %u values not finite, %u pixels "
+                    "drawn at one scale alone; CONTROLS t8 unbound: %u (%u drawn at 100%%), t8 all 1: %u (%u discarded)\n", b,
+                    not_finite, discards, unbound_discards, written, missed_discards, view_w * view_h - written);
+        CHECK(not_finite == 0, "%s: 50%% not finite where 100%% is (GPU smoke)", pair.name);
+        CHECK(discards == 0, "%s: 50%% draws other pixels than 100%% (GPU smoke)", pair.name);
+        CHECK(unbound_discards == written, "%s: CONTROL t8 unbound at 50%% not caught at the pixels 100%% draws", pair.name);
+        CHECK(missed_discards == view_w * view_h - written, "%s: CONTROL t8 all 1 at 50%% not caught at the pixels 100%% "
+              "discards", pair.name);
+        b_rows += 1;
+        smoke_only += (b != 0 && not_finite == 0 && discards == 0) ? 1 : 0;
+      }
       CHECK(c > 0, "%s: control C does not fail", pair.name);
       if (!pair.occlusion) continue;
       // F: the AO's reflections under the specular occlusion.
@@ -785,6 +879,12 @@ int main(int argc, char** argv) {
       CHECK(half_error < 1e-4 && o1y_changed == 0, "%s: the strength does not scale the occlusion alone", pair.name);
     }
   }
-  std::printf("%s\n", failures == 0 ? "PASS" : "FAIL");
+  std::printf("peak private bytes %.2f GB\n", PeakPrivateGb());
+  if (warp) {
+    std::printf("%s (WARP: B's byte gate)\n", failures == 0 ? "PASS" : "FAIL");
+  } else {
+    std::printf("%s (GPU: B a smoke bar, %d of %d rows passed on it alone; its byte gate is WARP)\n", failures == 0 ? "PASS" : "FAIL",
+                smoke_only, b_rows);
+  }
   return failures == 0 ? 0 : 1;
 }

@@ -6,9 +6,15 @@
 // depth), the other constant buffers an invertible pattern (1 on each register's diagonal, 0.25 elsewhere), the
 // injection's GT-VBAO on. Off (0): every output bit the build before's. CONTROL on (1): its outputs must differ (the
 // row reaches the shader and its sample path runs on this input). Printed beside: the first output's channel 0, before
-// and on.
+// and on. When off differs: its size, the build before run again, and both with dcl_globalFlags' refactoringAllowed
+// cleared ("as written", R-641's class: the driver may fold a refactoringAllowed program two ways), printed only.
+// The byte gate is WARP at 4K (run.ps1 -Warp; ATN 12-04, R-626 / R-627 / R-630's one rule): off bit for bit the build
+// before's there. On the GPU the off bits are information (the 5090 fuses DXBC mad, which WARP does not, and folds
+// refactoringAllowed programs; Ryse's and R.U.S.E.'s off paths differ that way, r630_G4), and its bar is a smoke bar:
+// the code the same, no NaN in off where the build before has none, and CONTROL on caught.
 // tests.exe <repository> <before root> (the before root: a copy of each add-on's embed folder, <root>\<game>\*.cso)
 #include <windows.h>
+#include <psapi.h>
 #include <d3d11.h>
 #include <d3d11shader.h>
 #include <d3dcompiler.h>
@@ -26,12 +32,14 @@
 #include <iterator>
 #include <memory>
 #include <optional>
+#include <span>
 #include <sstream>
 #include <string>
 #include <utility>
 #include <vector>
 
 #include "../tw_device.hpp"
+#include "src/games/twattila/dxbc.hpp"
 
 using Microsoft::WRL::ComPtr;
 
@@ -302,6 +310,7 @@ struct Result {
 Result Run(const std::vector<char>& code, bool compute, ID3D11ShaderReflection* reflection,
            const std::vector<Constants>& base_buffers, const std::pair<size_t, size_t>& toggle, float value) {
   Result result;
+  context->Flush();  // the last run's released textures go
   std::vector<Constants> buffers = base_buffers;
   buffers[toggle.first].values[toggle.second] = value;
   D3D11_SHADER_DESC shader_desc = {};
@@ -575,6 +584,49 @@ size_t Differing(const Result& left, const Result& right) {
   return count;
 }
 
+// How far `right` is from `left` where they differ, every word read as a float (R-630: compiler reordering, a few ulp,
+// against a real difference): the largest absolute and relative distance, the largest ulp distance, the differing words
+// by ulp distance (1, 2-3, 4-15, 16-255, 256 and more) and the worst word's place and values.
+void PrintMagnitude(const char* what, const Result& left, const Result& right) {
+  const auto ordered = [](uint32_t bits) {
+    const int64_t magnitude = bits & 0x7FFFFFFFu;
+    return (bits & 0x80000000u) != 0 ? -magnitude : magnitude;
+  };
+  double max_abs = 0, max_relative = 0;
+  uint64_t max_ulp = 0;
+  std::array<size_t, 5> by_ulp = {};
+  size_t worst_output = 0, worst_word = 0;
+  for (size_t o = 0; o < left.outputs.size() && o < right.outputs.size(); ++o) {
+    for (size_t i = 0; i < left.outputs[o].size() && i < right.outputs[o].size(); ++i) {
+      const uint32_t a = left.outputs[o][i], b = right.outputs[o][i];
+      if (a == b) continue;
+      const uint64_t ulp = static_cast<uint64_t>(std::llabs(ordered(a) - ordered(b)));
+      ++by_ulp[ulp == 1 ? 0 : ulp < 4 ? 1 : ulp < 16 ? 2 : ulp < 256 ? 3 : 4];
+      const double fa = std::bit_cast<float>(a), fb = std::bit_cast<float>(b);
+      const double distance = std::isfinite(fa) && std::isfinite(fb) ? std::abs(fa - fb) : INFINITY;
+      max_abs = std::max(max_abs, distance);
+      max_relative = std::max(max_relative, distance / std::max(std::abs(fa), 1e-30));
+      if (ulp > max_ulp) max_ulp = ulp, worst_output = o, worst_word = i;
+    }
+  }
+  if (max_ulp == 0) return;
+  const size_t stride = std::max<size_t>(left.outputs[worst_output].size() / (size_t{WIDTH} * HEIGHT), 1);
+  const size_t texel = worst_word / stride;
+  std::printf("    %s: max |d| %.3g (relative %.3g), max ulp %llu; ulp 1: %zu, 2-3: %zu, 4-15: %zu, 16-255: %zu, 256+: %zu; "
+              "worst o%zu (%zu, %zu).%zu: %.9g -> %.9g\n",
+              what, max_abs, max_relative, static_cast<unsigned long long>(max_ulp), by_ulp[0], by_ulp[1], by_ulp[2], by_ulp[3],
+              by_ulp[4], worst_output, texel % WIDTH, texel / WIDTH, worst_word % stride,
+              std::bit_cast<float>(left.outputs[worst_output][worst_word]), std::bit_cast<float>(right.outputs[worst_output][worst_word]));
+}
+
+// The process's peak private bytes (its commit) in GB. Past RENODX_TW_TEST_MAX_PRIVATE_GB (default 16) the run stops:
+// this test and another 4K one beside it once took the PC's whole commit (12-04).
+double PeakPrivateGb() {
+  PROCESS_MEMORY_COUNTERS_EX counters = {.cb = sizeof(counters)};
+  GetProcessMemoryInfo(GetCurrentProcess(), reinterpret_cast<PROCESS_MEMORY_COUNTERS*>(&counters), sizeof(counters));
+  return double(counters.PeakPagefileUsage) / double(1ull << 30);
+}
+
 // The first output's channel 0 (as floats) over the texels: mean, and the share below 0.999.
 std::pair<double, double> Channel0(const Result& result) {
   if (result.outputs.empty()) return {0, 0};
@@ -607,6 +659,11 @@ int main(int argc, char** argv) {
     return 3;
   }
   int failures = 0;
+  int smoke_only = 0;  // GPU: jobs that pass with off on the smoke bar alone (its bits off the build before's)
+  char warp_text[2] = {};
+  const bool warp = GetEnvironmentVariableA("RENODX_TW_TEST_WARP", warp_text, sizeof(warp_text)) == 1 && warp_text[0] == '1';
+  char cap_text[16] = {};
+  const double cap_gb = GetEnvironmentVariableA("RENODX_TW_TEST_MAX_PRIVATE_GB", cap_text, sizeof(cap_text)) != 0 ? std::atof(cap_text) : 16.0;
   std::printf("%-26s %-22s %6s %9s %9s | %9s %8s %9s %8s\n", "game", "shader", "code", "off diff", "on diff", "before",
               "<0.999", "on", "<0.999");
   for (const auto& job : JOBS) {
@@ -679,12 +736,51 @@ int main(int argc, char** argv) {
     const size_t on_diff = Differing(before, on);
     const auto [before_mean, before_under] = Channel0(before);
     const auto [on_mean, on_under] = Channel0(on);
-    const bool pass = same_code && off_diff == 0 && on_diff > 0;
-    std::printf("%-26s %-22s %6s %9zu %9zu | %9.5f %8.4f %9.5f %8.4f %s\n", job.game, job.cso,
+    const auto nan = [](uint32_t bits) { return (bits & 0x7F800000u) == 0x7F800000u && (bits & 0x007FFFFFu) != 0; };
+    size_t off_nans = 0;
+    for (size_t o = 0; o < before.outputs.size() && o < off.outputs.size(); ++o) {
+      for (size_t i = 0; i < before.outputs[o].size(); ++i) off_nans += nan(off.outputs[o][i]) && !nan(before.outputs[o][i]) ? 1 : 0;
+    }
+    const bool pass = same_code && on_diff > 0 && off_nans == 0 && (!warp || off_diff == 0);
+    std::printf("%-26s %-22s %6s %9zu %9zu | %9.5f %8.4f %9.5f %8.4f %s%s\n", job.game, job.cso,
                 same_code ? "same" : "OTHER", off_diff, on_diff, before_mean, before_under, on_mean, on_under,
-                pass ? "PASS" : (on_diff == 0 ? "FAIL (CONTROL: on the same)" : "FAIL"));
+                pass ? "PASS" : (on_diff == 0 ? "FAIL (CONTROL: on the same)" : "FAIL"),
+                warp ? "" : (off_nans != 0 ? " (GPU smoke: NaN in off)" : (off_diff != 0 ? " (GPU smoke; off bits information)" : "")));
+    if (off_diff != 0) {
+      PrintMagnitude("off vs before", before, off);
+      // Information: the build before against itself, run again (a shader the GPU runs differently each time differs here too).
+      const Result again = Run(before_code, compute, reflection.Get(), buffers, *toggle, 0.f);
+      std::printf("    before run again: %zu values differ\n", Differing(before, again));
+      PrintMagnitude("before run again", before, again);
+      const auto as_written = [](const std::vector<char>& code) {
+        const std::span bytes(reinterpret_cast<const uint8_t*>(code.data()), code.size());
+        auto program = twattila::dxbc::Read(bytes);
+        if (program.tokens.size() < 3 || (program.tokens[2] & 0x7FF) != twattila::dxbc::OP_DCL_GLOBAL_FLAGS) return code;
+        program.tokens[2] &= ~(uint32_t{1} << 11);
+        const auto written = twattila::dxbc::Write(bytes, program);
+        return std::vector<char>(written.begin(), written.end());
+      };
+      const Result before_written = Run(as_written(before_code), compute, reflection.Get(), buffers, *toggle, 0.f);
+      const Result off_written = Run(as_written(after_code), compute, reflection.Get(), buffers, *toggle, 0.f);
+      std::printf("    as written (refactoringAllowed cleared), off vs before: %zu values differ\n",
+                  Differing(before_written, off_written));
+      PrintMagnitude("as written, off vs before", before_written, off_written);
+    }
     failures += pass ? 0 : 1;
+    smoke_only += (pass && off_diff != 0) ? 1 : 0;
+    if (PeakPrivateGb() > cap_gb) {
+      std::printf("FAIL setup: private bytes past RENODX_TW_TEST_MAX_PRIVATE_GB (%.1f GB)\n", cap_gb);
+      return 1;
+    }
   }
-  std::printf(failures == 0 ? "PASS\n" : "%d FAILED\n", failures);
+  std::printf("peak private bytes %.2f GB\n", PeakPrivateGb());
+  const std::string gate = (warp ? std::string(" (WARP: the byte gate)")
+                                 : " (GPU: the smoke bar, " + std::to_string(smoke_only) + " of " + std::to_string(JOBS.size())
+                                       + " passed on it alone; the byte gate is WARP)");
+  if (failures == 0) {
+    std::printf("PASS%s\n", gate.c_str());
+  } else {
+    std::printf("%d FAILED%s\n", failures, gate.c_str());
+  }
   return failures;
 }

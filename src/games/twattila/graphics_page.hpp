@@ -339,6 +339,8 @@ struct Row {
   std::string tooltip = {};
   std::function<bool()> enabled = {};
   bool only_some_games = false;  // No such setting is no mistake.
+  // A DXR 1.2 row (opacity micromaps, SER, SHaRC): off NVIDIA's GPUs its tooltip says it is untested there.
+  bool dxr12 = false;
 };
 
 // Moves settings out of `settings`, into the page's order. Returns the place they took.
@@ -366,6 +368,14 @@ class Page {
       if (const size_t at = setting->tooltip.find("Needs DLAA"); at != std::string::npos) setting->tooltip.replace(at, 10, "Needs an upscaler");
       if (row.enabled) setting->is_enabled = row.enabled;
       setting->is_visible = [shown = row.shown, own = setting->is_visible] { return shown() && (own == nullptr || own()); };
+      // The vendor is read at the first present, after the page is made: the tooltip picked where the row is drawn.
+      if (row.dxr12) {
+        setting->is_visible = [setting, visible = setting->is_visible, nvidia_tooltip = setting->tooltip,
+                               other_tooltip = setting->tooltip + "\nExperimental on AMD / Intel: untested."] {
+          setting->tooltip = (dlaa_bridge::OnNvidia() ? nvidia_tooltip : other_tooltip);
+          return visible();
+        };
+      }
       page_.push_back(setting);
     }
     if (!found && !row.only_some_games && every_row_) renodx::utils::log::w("[Total War] Graphics page: no setting ", row.match.c_str());
@@ -1318,8 +1328,9 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
     page.Take({.match = "GlobalIlluminationGameSky", .section = section, .shown = more_on, .only_some_games = true});
     const auto more_paths = more(&more_gi, gi_is(GI_PATHS));
     page.Take({.match = "RayTracedPathSer", .section = section, .shown = more_paths, .label = "Shader Execution Reordering",
-               .tooltip = (b.has_reflections ? "" : "Shader execution reordering for Path Tracing (DXR 1.2, RTX 40 / 50 series). Faster in forests, about the same elsewhere.")});
-    page.Take({.match = "RayTracedSharc", .section = section, .shown = more_paths, .label = "SHaRC Radiance Cache"});
+               .tooltip = (b.has_reflections ? "" : "Shader execution reordering for Path Tracing (DXR 1.2, RTX 40 / 50 series). Faster in forests, about the same elsewhere."),
+               .dxr12 = true});
+    page.Take({.match = "RayTracedSharc", .section = section, .shown = more_paths, .label = "SHaRC Radiance Cache", .dxr12 = true});
     page.Take({.match = "RayTracedReuseLean", .section = section, .shown = more_paths});
     page.Take({.match = "RayTracedReuseNear", .section = section, .shown = more_paths});
     page.Take({.match = "RayTracedReuseBalanced", .section = section, .shown = more_paths});
@@ -1419,9 +1430,9 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
                  && (b.rt->ambient_occlusion != 0.f || (b.rt->path_ambient != 0.f && b.rt->light_bounce == 2.f));
         },
     });
-    page.Take({.match = "RayTracedLeafMicromaps", .section = section, .shown = more_rt_rows, .label = "Opacity Micromaps (Leaves)"});
-    page.Take({.match = "RayTracedGpuMicromaps", .section = section, .shown = more_rt_rows, .label = "Opacity Micromaps: GPU Baking"});
-    page.Take({.match = "RayTracedFastLeafShadows", .section = section, .shown = more_rt_rows, .label = "Fast Leaf Shadows"});
+    page.Take({.match = "RayTracedLeafMicromaps", .section = section, .shown = more_rt_rows, .label = "Opacity Micromaps (Leaves)", .dxr12 = true});
+    page.Take({.match = "RayTracedGpuMicromaps", .section = section, .shown = more_rt_rows, .label = "Opacity Micromaps: GPU Baking", .dxr12 = true});
+    page.Take({.match = "RayTracedFastLeafShadows", .section = section, .shown = more_rt_rows, .label = "Fast Leaf Shadows", .dxr12 = true});
     if (b.placed_objects != nullptr) {
       page.Add(new Setting{
           .key = "RayTracedPlacedObjects",

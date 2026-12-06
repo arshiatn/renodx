@@ -49,7 +49,7 @@ constexpr uint8_t RT_LIGHT_LINEAR = 1;  // 1 - d / r
 // the listed torches of each pixel that reaches more than four; their mask words 0, the addon adds the helper's light at
 // the point lights' draw. The addon's rules with it:
 // - Only with Ray Reconstruction (the addon's gate: the helper runs it without RT_RECONSTRUCTED too, the lights at their
-//   centres) and only when the trace answered rt_di_ok 1.
+//   centres) and only when the trace answered rt_di_ok with RT_DI_OK_LIGHTS.
 // - No lowdef light is sent: DI shades every listed light as highdef (one sent would be too bright in DI pixels where
 //   lowdef's saturate(lit x ssao) clips, mostly in SDR).
 // - The light surface (rt_light_surface): RGBA32_UINT, made with UAV access, at least the set's render size (a read past
@@ -63,10 +63,49 @@ constexpr uint8_t RT_LIGHT_LINEAR = 1;  // 1 - d / r
 // - DI pixels get no Screen-Space Shadows contact shadow (sss_bend clears mask bits; theirs is 0 already): a seam can
 //   show between DI and exact pixels (a 4d look line).
 constexpr uint32_t RT_DI_LIGHTS = 1;
+// The unified path tracing mode (unified_pt.md section 7 "Signalling", A9.2, A10.1; flag values, no bytes, no VERSION bump:
+// the mode's one bump is U6p's; helpers before U1 ignore them; no addon sends them yet). Each request's word carries its own
+// stream's mode bit (below: RT_RESTIR_UNIFIED, RT_REFLECTION_UNIFIED). The helper runs the mode only where the selected
+// route's pipelines are ready (rt_di_ok RT_DI_OK_UNIFIED); until then, and with no route, the hybrid runs.
+// - RT_DI_UNIFIED: the mode, this frame (the trace request).
+// - RT_DI_RESET: a camera cut, a load's end or a replay jump this frame (A10.1's first row; the upscale request's `reset` is
+//   the last upscale's when a trace request is read, so the trace request carries its own). [DLSS Programming Guide 3.13
+//   "Scene Transitions" (the DLSS-RR Integration Guide 3.8 sends there): the reset on the first frame after a major
+//   transition only; wrong resets show as temporal flicker.] A row the helper cannot tell from the frame's content (Torch
+//   and Fire Light in the Light Bounce on or off) is the addon's to signal, as this one.
+// - RT_DI_UNIFIED_RR / RT_DI_UNIFIED_FRR: the denoiser route (A9.2): Ray Reconstruction, or FSR Ray Regeneration; neither:
+//   NRD; both: never sent (NRD). RT_DI_UNIFIED_RR only with RT_RECONSTRUCTED; RT_RECONSTRUCTED without it: Ray
+//   Reconstruction upscales the NRD route's frame (the RR -> NRD fallback). A route that cannot run falls back to NRD, NRD
+//   to the hybrid (Rollback): the addon clears its bit. A route change between two frames that both ran the mode is a route
+//   event (the denoiser's history reset, the reservoirs kept).
+// - RT_DI_UNIFIED_HYBRID_*: that feature alone back to the hybrid (the trace request's: the primary rays and the sun, the
+//   torch DI, the fog), the others stay in the mode; a change is that feature's mode event (on or off), not a route's.
+// Values proposed by U1 (ours: the design names the meanings, not the numbers); 256 kept for U6p's smoke fallback, 512 and
+// up free.
+constexpr uint32_t RT_DI_UNIFIED = 2;
+constexpr uint32_t RT_DI_RESET = 4;
+constexpr uint32_t RT_DI_UNIFIED_RR = 8;
+constexpr uint32_t RT_DI_UNIFIED_FRR = 16;
+constexpr uint32_t RT_DI_UNIFIED_HYBRID_PRIMARY = 32;
+constexpr uint32_t RT_DI_UNIFIED_HYBRID_DI = 64;
+constexpr uint32_t RT_DI_UNIFIED_HYBRID_FOG = 128;
+// Shared::rt_di_ok (the helper's): a set of values, each reader tests its own with & (never rt_di_ok != 0). The trace request
+// clears the word and sets its own; the Light Bounce and reflections requests only OR theirs in, never clear (a plain store
+// from either request would clear the other's bits).
+// - RT_DI_OK_LIGHTS: the trace request ran Path-Traced Torch Light.
+// - RT_DI_OK_UNIFIED: the trace request ran the unified mode (its route's pipelines ready).
+// The later values are the design's, each defined by its step: 4 column lists written, 8 smoke shadows written, 16 can run FSR
+// Ray Regeneration, 32 the DI pair demodulated, 64 guided paths ran (the bounce request's, PG). 1u << 31: a CONTROL helper's
+// test bit (rt_d3d12.hpp UNIFIED_PT_CONTROL, tests only), never a player's.
+constexpr uint32_t RT_DI_OK_LIGHTS = 1;
+constexpr uint32_t RT_DI_OK_UNIFIED = 2;
 // Shared::rt_restir_flags (v32, a Light Bounce request's; helpers read RT_RESTIR_COMPATIBLE alone): ReSTIR GI's neighbours by
-// compatibility, Ray Reconstruction's decorrelation.
+// compatibility, Ray Reconstruction's decorrelation; the unified mode's GI stream (helpers from U1 on), and that stream alone
+// back to the hybrid. 8 is path guiding's (RT_RESTIR_GUIDE, restir_pg.md): kept free.
 constexpr uint32_t RT_RESTIR_COMPATIBLE = 1;
 constexpr uint32_t RT_RESTIR_DECORRELATE = 2;
+constexpr uint32_t RT_RESTIR_UNIFIED = 4;
+constexpr uint32_t RT_RESTIR_UNIFIED_HYBRID = 16;
 // Placed draws (v14) a frame at most, besides the new captures (v20: 16384).
 constexpr uint32_t RT_PLACEMENTS = 16384;
 
@@ -334,6 +373,10 @@ constexpr uint32_t RT_PATH_REUSE_BALANCED_RAYTRACED = 1u << 29;
 // Reflections (Experimental): a pixel's lobe turned toward the view up to n.v 0.05, not 1e-3 (the helper's reflection
 // builds with rt_path.hlsli's BACK_FACING_COSINE at 0.05: RTXPT's start).
 constexpr uint32_t RT_REFLECTION_GRAZE = 1;
+// The unified mode's reflections stream (helpers from U1 on; helpers read it behind v33), and that stream alone back to the
+// hybrid. 2, 4 and 8 are the RT reflections step's (rtrefl): kept free.
+constexpr uint32_t RT_REFLECTION_UNIFIED = 16;
+constexpr uint32_t RT_REFLECTION_UNIFIED_HYBRID = 32;
 // Scene flags (Shared::rt_scene_flags, a trace request's). Smoke BLAS Fast Build (helpers before 113 ignore it): the smoke's
 // BLAS, built anew each request, built for a fast build, not fast rays (which particles a ray meets first, and so counts, can
 // change: Smoke Shadow Quality's count).
@@ -606,8 +649,9 @@ struct Shared {
   uint32_t rt_di_flags = 0;
   uint32_t rt_restir_flags = 0;
   uint64_t rt_light_surface = 0;
-  // The helper's (v32; older helpers leave it 0): written for each trace request, 1 when that request ran Path-Traced
-  // Torch Light (0: it ran no DI, a skipped or failed trace included: the addon keeps the game's lights).
+  // The helper's (v32; older helpers leave it 0): written for each request, RT_DI_OK_* (a set: test with &). The trace
+  // request clears it and sets RT_DI_OK_LIGHTS when it ran Path-Traced Torch Light (clear: it ran no DI, a skipped or failed
+  // trace included: the addon keeps the game's lights); the other requests only OR their own values in.
   uint32_t rt_di_ok = 0;
   // The addon's (v32): Rough Diffuse's roughness (vMF diffuse at the receivers, 0-1; 0: Lambert).
   float rt_diffuse_roughness = 0.f;

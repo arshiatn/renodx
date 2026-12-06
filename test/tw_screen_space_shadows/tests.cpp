@@ -150,9 +150,9 @@ static std::function<void()> use_light_forms;
 static void MakeDevice(bool warp = true) {
   sss::internal::runtime.objects = {};
   use_light_forms = nullptr;
-#ifndef SSS_ROW_BEFORE
   // The cases test their passes at every Length (--block-skip-gpu times BendShader's twins: it turns them on; case 18
   // tests LIGHT_FORMS_LENGTH's cut on its own).
+#ifndef SSS_ROW_BEFORE  // 50ba8be34's header (run.ps1's row-before build) has no skip twins
   sss::internal::use_skip_twins = false;
   lights::internal::light_forms_cut = false;
   lights::internal::light_cull_test = false;
@@ -1989,7 +1989,7 @@ static void UseBendPasses(const BendPasses& passes, const BendPasses* twins = nu
     (*extended)[0] = passes.extended;
     (*extended)[2] = passes.find;
   }
-#ifndef SSS_ROW_BEFORE
+#ifndef SSS_ROW_BEFORE  // no noskip tiers in 50ba8be34's header
   const BendPasses& below = (twins != nullptr ? *twins : passes);
   for (auto* tier : {&objects.noskip[0], &objects.noskip[1]}) {
     *tier = {below.plain, below.extended, below.find};
@@ -5252,6 +5252,7 @@ static void TimeRow(const std::string& name, const char* before_name, const char
 // pillars (the skip's worst case) and the box with the sun in view (no light rows). Then Shogun 2's sss00 (the cascades)
 // and sss01 (groupshared 15,872 -> 17,856 bytes: 6 -> 5 groups an SM on an RTX 5090) at its default 120 samples, 240,
 // 480 and 3840 (its rows 0, 1, 2 and 5: 24, 54, 114 and 954 quads), the box scene.
+#ifndef SSS_ROW_BEFORE  // skip twins + Settings::resolution: not in 50ba8be34's header; main calls it only outside SSS_ROW_BEFORE
 static void TimeBlockSkip(const std::string& before_folder, D3D_DRIVER_TYPE driver, UINT width, UINT height) {
 #ifndef SSS_ROW_BEFORE
   std::printf("--block-skip-gpu: this tree's Bend passes without the skips against them as shipped at %u x %u\n", width, height);
@@ -5392,6 +5393,7 @@ static void TimeBlockSkip(const std::string& before_folder, D3D_DRIVER_TYPE driv
   sss::internal::runtime.objects = {};
 #endif
 }
+#endif
 
 #ifndef SSS_ROW_BEFORE
 // --light-forms-time (R-817 Step A's timing, run.ps1 -LightFormsTime, exclusive ticket): case 18's builds against the march

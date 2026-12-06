@@ -1245,7 +1245,9 @@ static void TestWater(const std::string& games, const std::string& folder, const
       for (const auto& [setting, count] : {std::pair{1, &clearer}, std::pair{2, &caustics}}) {
         const Pass changed_pass = run(ours.Get(), environment_buffer.Get(), nullptr, nullptr, water_settings[setting].Get());
         size_t fewest = SIZE_MAX;
-        for (const Pass& variant : variants) fewest = std::min(fewest, off(changed_pass, variant, every_value));
+        for (const Pass& variant : variants) {
+          fewest = std::min(fewest, off(changed_pass, variant, every_value));
+        }
         *count += fewest;
       }
     }
@@ -1267,19 +1269,6 @@ static void TestWater(const std::string& games, const std::string& folder, const
       for (size_t value = 0; value < variants[0][output].size(); ++value) {
         const bool masked = mask[value / channels] > 0.5f;
         const float expected = variants[unbound_variant][output][value];
-        // The first 10 values off the game's (unbound or no hits), as data for R-636's 4K finding: where, both
-        // values, how many float steps apart.
-        for (const auto& [kind, ours_value, reference_value] :
-             {std::tuple{"unbound", unbound[output][value], expected},
-              std::tuple{"no hits", no_hits[output][value], variants[no_hits_variant][output][value]}}) {
-          if (same(ours_value, reference_value) || differs_unbound + differs_kept >= 10) continue;
-          const size_t pixel = value / channels;
-          const long long steps =
-              std::llabs(static_cast<long long>(std::bit_cast<int32_t>(ours_value)) - std::bit_cast<int32_t>(reference_value));
-          std::printf("  %ls %s (probes %g) o%zu.%zu at %zu, %zu (mask %g): game %.9g, ours %.9g, %lld float steps\n",
-                      water.ours, kind, probes, output, value % channels, pixel % WIDTH, pixel / WIDTH, mask[pixel], reference_value,
-                      ours_value, steps);
-        }
         differs_unbound += same(unbound[output][value], expected) ? 0 : 1;
         differs_kept += same(no_hits[output][value], variants[no_hits_variant][output][value]) ? 0 : 1;
         control_changed += same(control[output][value], variants[control_variant][output][value]) ? 0 : 1;

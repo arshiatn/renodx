@@ -8,6 +8,7 @@
 #include <d3d11.h>
 #include <wrl/client.h>
 
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <cstdint>
@@ -182,6 +183,13 @@ inline void SetMainView(bool (*is_main_view)()) {
 
 inline void SetBias(float bias) {
   internal::bias.store(bias, std::memory_order_relaxed);
+}
+
+// Every game's Texture LOD Bias choice (1 matched, 2 sharper, 3 sharpest) as the steps below log2(render / display) its
+// bias takes: choice - 1, XeSS one step less (X37: Intel's log2 at the default, Sharpest log2 - 1; src: XeSS SDK 3.0.2
+// xess_sr_developer_guide_english.md:90-94, :495-502, mip bias = log2(render / display), -1 at 2.0x).
+inline float SharperSteps(int choice, bool xess) {
+  return static_cast<float>(xess ? std::max(choice - 2, 0) : (choice - 1));
 }
 
 inline float Bias() {
