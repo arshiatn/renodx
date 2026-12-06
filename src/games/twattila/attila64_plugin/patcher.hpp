@@ -197,6 +197,12 @@ static_assert(std::ranges::all_of(std::array{LABEL_SHADOW_COUNT_HIGH, LABEL_SHAD
   return REFUSAL_NONE;
 }
 
+// The site holds the bytes of `applied`: what a write asked the loader for, right after it (a "written" from the
+// loader is not taken on trust), and what was written, at the game's start.
+[[nodiscard]] inline bool SiteUnchanged(const Site& site, const AppliedSite& applied) {
+  return std::memcmp(reinterpret_cast<const void*>(site.address), applied.bytes.data(), site.length) == 0;
+}
+
 // `bytes` into code memory of the loader's at `code`. Memory the loader maps without write access is opened for the
 // copy and closed again (the loader's own writes look after themselves); execute access stays on, since the loader's
 // own stubs share the page. False when it could not be opened, or when its first and last byte have different access
@@ -227,18 +233,19 @@ static_assert(std::ranges::all_of(std::array{LABEL_SHADOW_COUNT_HIGH, LABEL_SHAD
 
 // A site CheckSite accepted becomes, through the loader, a jump to `target` with int3 after it. `target` is code near
 // the game that is whole before the site points at it: a mid-function site's stub or a hand-made one (game_code.hpp).
-// On success *applied holds `target` and the bytes written.
+// On success *applied holds `target` and the bytes written; the site must hold them after the loader's "written".
 [[nodiscard]] inline Refusal ApplyJump(const LoaderApi& api, const Site& site, uintptr_t target, AppliedSite* applied) {
   std::array<uint8_t, SITE_MAX_LENGTH> jump = {};
   jump.fill(0xcc);  // int3
   jump[0] = 0xe9;   // jmp rel32
   const auto displacement = static_cast<uint32_t>(target - (site.address + trampoline::JUMP_BYTES));
   std::memcpy(jump.data() + 1, &displacement, sizeof(displacement));
-  if (api.patch(site.address, site.window.data() + SITE_MARGIN, jump.data(), site.length) == 0) {
+  std::memcpy(applied->bytes.data(), jump.data(), site.length);
+  if (api.patch(site.address, site.window.data() + SITE_MARGIN, jump.data(), site.length) == 0
+      || !SiteUnchanged(site, *applied)) {
     return REFUSAL_WRITE_FAILED;
   }
   applied->original = reinterpret_cast<void*>(target);
-  std::memcpy(applied->bytes.data(), reinterpret_cast<const void*>(uintptr_t{site.address}), site.length);
   applied->applied = true;
   return REFUSAL_NONE;
 }
@@ -276,28 +283,32 @@ static_assert(trampoline::MID_STUB_CAPACITY <= PAGE_BYTES, "a mid-function site'
 }
 
 // A patch site CheckSite accepted: `bytes` (the site's length) written over the game's through the loader; with
-// nullptr nothing is written and the site is in with the game's bytes (a check site always so).
+// nullptr nothing is written and the site is in with the game's bytes (a check site always so). After the loader's
+// "written" the site must hold `bytes`.
 [[nodiscard]] inline Refusal ApplyPatch(const LoaderApi& api, const Site& site, const uint8_t* bytes, AppliedSite* applied) {
-  if (bytes != nullptr && api.patch(site.address, site.window.data() + SITE_MARGIN, bytes, site.length) == 0) {
-    return REFUSAL_WRITE_FAILED;
+  if (bytes != nullptr) {
+    std::memcpy(applied->bytes.data(), bytes, site.length);
+    if (api.patch(site.address, site.window.data() + SITE_MARGIN, bytes, site.length) == 0
+        || !SiteUnchanged(site, *applied)) {
+      return REFUSAL_WRITE_FAILED;
+    }
+  } else {
+    std::memcpy(applied->bytes.data(), reinterpret_cast<const void*>(site.address), site.length);
   }
-  std::memcpy(applied->bytes.data(), reinterpret_cast<const void*>(site.address), site.length);
   applied->applied = true;
   return REFUSAL_NONE;
 }
 
 // An applied patch site, check site (nothing to put back) or hand-made stub's site out again (a later site of its row
 // failed): the game's bytes back where ours were written.
-// False when the loader could not write them back; the site counts as out either way.
+// False when the loader could not write them back, or said it had and the site does not hold them; the site counts
+// as out either way.
 [[nodiscard]] inline bool RevertPatch(const LoaderApi& api, const Site& site, AppliedSite* applied) {
   const uint8_t* expect = site.window.data() + SITE_MARGIN;
   applied->applied = false;
   if (std::memcmp(applied->bytes.data(), expect, site.length) == 0) return true;
-  return api.patch(site.address, applied->bytes.data(), expect, site.length) != 0;
-}
-
-[[nodiscard]] inline bool SiteUnchanged(const Site& site, const AppliedSite& applied) {
-  return std::memcmp(reinterpret_cast<const void*>(site.address), applied.bytes.data(), site.length) == 0;
+  return api.patch(site.address, applied->bytes.data(), expect, site.length) != 0
+         && std::memcmp(reinterpret_cast<const void*>(site.address), expect, site.length) == 0;
 }
 
 // True when every entry holds the loader's own entry hook: a jmp rel32 to its way in, `mov rax, imm64; jmp rax`, whose

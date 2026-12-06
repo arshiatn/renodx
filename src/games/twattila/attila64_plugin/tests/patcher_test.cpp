@@ -803,6 +803,10 @@ int wmain(int argc, wchar_t** argv) {
     applied = {};
     Expect(ApplyPatch(api, site, doubled_bytes, &applied) == REFUSAL_WRITE_FAILED && !applied.applied && site_untouched(site),
            "patch: the loader's refusal leaves the game's bytes");
+    lying_patch_calls = 1u << 0;
+    Expect(ApplyPatch(api, site, doubled_bytes, &applied) == REFUSAL_WRITE_FAILED && !applied.applied
+               && site_untouched(site) && lying_patch_calls == 0,
+           "patch: a loader that says written and wrote nothing is a failed write");
     Expect(ApplyPatch(api, site, doubled_bytes, &applied) == REFUSAL_NONE && applied.applied
                && std::memcmp(at(site.address), doubled_bytes, site.length) == 0 && SiteUnchanged(site, applied),
            "patch: written, snapshot of the new bytes");
@@ -816,6 +820,10 @@ int wmain(int argc, wchar_t** argv) {
                && std::memcmp(at(site.address), expect, site.length) == 0,
            "patch: the way back puts the game's bytes in again");
     Expect(ApplyPatch(api, site, doubled_bytes, &applied) == REFUSAL_NONE, "patch: written again");
+    lying_patch_calls = 1u << 0;
+    Expect(!RevertPatch(api, site, &applied) && !applied.applied && lying_patch_calls == 0
+               && std::memcmp(at(site.address), doubled_bytes, site.length) == 0,
+           "patch: a way back the loader says it wrote and did not is reported, the site keeps our bytes");
     failing_patch_calls = 1u << 0;
     Expect(!RevertPatch(api, site, &applied) && !applied.applied && !site_untouched(site),
            "patch: a refused way back is reported, the site counts as out");
@@ -2909,6 +2917,23 @@ int wmain(int argc, wchar_t** argv) {
                && !Logged("_MAX 0x30e470c: withdrawn") && !Logged("_MAX 0x30e4717: withdrawn") && !Logged("_MEDIUM 0x30e4737: withdrawn")
                && !Logged("could not be put back"),
            "shadow: after a refused write the row's later sites are skipped for the row, only the earlier ones withdrawn");
+  }
+  // The loader says it wrote the second size and wrote nothing: the same as a refused write, the game's bytes
+  // everywhere and no size reported as patched.
+  write_game();
+  lying_patch_calls = 1u << 1;
+  {
+    const auto [plugin, result] = init_copy(L"shadow_second_write_lies", MODULE_NAME, api);
+    Expect(result == 0 && lying_patch_calls == 0 && plugin.block->rows_applied == (ALL_ROWS & ~RowBit(ROW_SHADOW_MAP))
+               && plugin.block->rows_refused == (RowBit(ROW_SHADOW_MAP) | OFF_ROWS) && shadow_sizes(2048.f, 1024.f)
+               && !Logged("renodx_attila64: shadow map"),
+           "shadow: a second write the loader only claims leaves the row out and the game's bytes everywhere");
+    Expect(Logged("site SHADOW_SIZE_MAX 0x30e46eb: skipped (WRITE_FAILED)") && Logged("site SHADOW_COUNT_MAX 0x30e470c: skipped (ROW)")
+               && Logged("site SHADOW_EXTRA_MAX 0x30e4717: skipped (ROW)") && Logged("site SHADOW_SIZE_MEDIUM 0x30e4737: skipped (ROW)")
+               && Logged("site SHADOW_SIZE_HIGH 0x30e46b7: withdrawn") && Logged("site SHADOW_COUNT_HIGH 0x30e46d8: withdrawn")
+               && Logged("site SHADOW_EXTRA_HIGH 0x30e46e3: withdrawn") && !Logged("_MAX 0x30e46eb: withdrawn")
+               && !Logged("could not be put back"),
+           "shadow: after a claimed write the row's later sites are skipped for the row, the earlier ones withdrawn");
   }
   // The loader refuses the third write and then the first put-back (the sprite site's write comes between them): that
   // size keeps our bytes, its line says so, the row stays out and none of its sites is re-checked at the game's start.
