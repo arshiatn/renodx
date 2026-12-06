@@ -1101,6 +1101,12 @@ int wmain() {
     Expect(calls == CHECK_ONLY && top_result == MakeResult(NOT_DUE) && LoggedCount(dropped) == 1,
            "T-H10: a stash for another handler is dropped with its line, the game's function called");
     stash(false);
+    At<uint8_t*>(second->handler.data(), hand_over::HANDLER_BATTLE) = first->battle.data();
+    world.handlers[0] = second->handler.data();
+    Top(NOT_DUE, second);
+    Expect(calls == CHECK_ONLY && LoggedCount(dropped) == 1, "T-H10: another handler with the same battle: dropped");
+
+    stash(false);
     hand_over::state.stash.handler = no_access;
     hand_over::state.stash.battle = no_access;
     Top(NOT_DUE);
