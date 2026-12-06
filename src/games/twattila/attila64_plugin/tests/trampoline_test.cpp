@@ -15,9 +15,12 @@
 
 #include <windows.h>
 
+#include <intrin.h>
+
 #include <algorithm>
 #include <array>
 #include <atomic>
+
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -59,6 +62,7 @@ static_assert(trampoline::InJumpReach(0x90000000, 0x10000005) && !trampoline::In
 // What the test's handler is to do at its next calls, and what it saw.
 struct HandlerPlan {
   int calls = 0;
+  int misaligned = 0;  // calls that did not find the stack as a function's entry must (16 n + 8)
   trampoline::MidContext seen = {};
   uint64_t resume = 0;  // not 0: where the game goes on
   bool set_xmm0 = false;
@@ -70,6 +74,8 @@ HandlerPlan plan;
 
 ATTILA64_GAME_CALL void TestHandler(trampoline::MidContext* context) noexcept {
   ++plan.calls;
+  // The stub's own alignment of the stack: a handler may call game code that stores aligned on it.
+  plan.misaligned += ((reinterpret_cast<uintptr_t>(_AddressOfReturnAddress()) % 16 == 8) ? 0 : 1);
   plan.seen = *context;
   // Work of the kind a handler does, on the registers the stub must put back: floating point and a library call.
   char text[64];
@@ -230,6 +236,7 @@ int main() {
 
         gate = 0x00400000;
         Expect(run(bed, in) == game && plan.calls == 1, "gate open, a handler that changes nothing: called once, the game's result");
+        Expect(plan.misaligned == 0, "the handler's stack is aligned as at a function's entry, at either alignment of the site's");
         bool context_ok = (plan.seen.rflags & STATUS_FLAGS) == status_flags
                           && plan.seen.resume == reinterpret_cast<uintptr_t>(applied.original);
         const std::array<uint64_t, 16> seen = {plan.seen.rax, plan.seen.rcx, plan.seen.rdx, plan.seen.rbx, 0,
@@ -294,7 +301,6 @@ int main() {
   }
 
   // Refusals: each leaves the site's bytes alone.
-
   {
     const Bed bed = make_bed(SPRITE_BYTES, 0, 0, {});
     const Registers in = registers_in(0);

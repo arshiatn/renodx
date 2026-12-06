@@ -115,7 +115,6 @@ int wmain(int argc, wchar_t** argv) {
     if (site.kind == SITE_MID) {
       Expect(ApplyMidSite(api, site, reinterpret_cast<trampoline::MidHandler>(REPLACEMENTS[site.label]),
                           MID_SITE_GATES[site.label].word, MID_SITE_GATES[site.label].mask, &applied)
-
                  == REFUSAL_NONE,
              "the site's stub is built near the game and the fake loader writes the jump");
       // The stub's trampoline: the site's own bytes, then a jump back to the instruction after them.
@@ -731,7 +730,6 @@ int wmain(int argc, wchar_t** argv) {
       Expect(pinned.block->engine_status.load()
                      == ((uint32_t{ENGINE_NOT_USED_YET} << ENGINE_STEP_SHIFT) | (uint32_t{ENGINE_OTHER_MOD} << ENGINE_SPLIT_SHIFT)
                          | HAND_OVER_OFF)
-
                  && Logged("renodx_attila64: contact split: off (another mod changed the game code at 0x773ba6: hash 0x")
                  && Logged("renodx_attila64: contact split: off (another mod changed the game code at 0x78c91d: hash 0x")
                  && Logged("is not one this plugin checked (the game's, PerfFix 7.5's or 7.7.1's))") && !Logged("game code differs"),
@@ -868,7 +866,6 @@ int wmain(int argc, wchar_t** argv) {
           std::pair<const wchar_t*, uintptr_t>{L"hand_over_table_word", hand_over::TABLE_WORDS.back().address}}) {
       const Plugin copy = copy_on_the_game_again(folder);
       const bool init_ran = init_with(copy, nullptr, changed);
-
       Expect(init_ran && all_in(copy) && lane_of(copy) == ENGINE_CODE_DIFFERS
                  && Logged("renodx_attila64: hand-over: game code differs (")
                  && Logged("renodx_attila64: hand-over: sites in (switch off, measure off)"),

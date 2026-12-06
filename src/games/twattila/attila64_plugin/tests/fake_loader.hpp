@@ -603,7 +603,6 @@ static Plugin ExpectPluginDll(const LoaderApi& api, const wchar_t* dll_path, boo
              && !Logged("render core:") && sites_and_fetch_lines_last && line_count() == lines_before + 2,
          "game start captures the render thread once: a second start logs only its sites line and the hand-over row's "
          "task fetch line (the engine values too)");
-
   return plugin;
 }
 

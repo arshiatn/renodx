@@ -1243,7 +1243,6 @@ void RunCases(const char* label, uint32_t random_cases, uint32_t hot_cases, uint
   std::printf("  %s: %d failure(s)\n", label, failures - failures_before);
 }
 
-
 // The contact split row (ContactTick, CheckContactCode) against the game's contact pass. Both run on the same fake
 // world in the game's layout (a manager with its environment, battle model, core, database and table; collision
 // objects whose cell entries are their nodes in the grid cells' chains) and must make the same owner calls in the same

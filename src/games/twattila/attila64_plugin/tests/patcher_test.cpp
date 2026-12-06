@@ -2806,7 +2806,6 @@ int wmain(int argc, wchar_t** argv) {
     const auto [plugin, result] = shadow_case(L"shadow_1", L"1", true, INI_HAND_OVER_MEASURE);
     // Every site in (the hand-over row measuring, by its test key): the hooks' stubs and the two mid-function sites'
     // own, with 1 KB left of the loader's page for the loader.
-
     std::printf("  near code: %zu of %zu bytes with every site in\n", near_code_used - near_code_before,
                 LOADER_NEAR_CODE_BYTES);
     Expect(near_code_used - near_code_before <= LOADER_NEAR_CODE_BYTES - 0x400,
@@ -2822,7 +2821,6 @@ int wmain(int argc, wchar_t** argv) {
            "shadow: ShadowMapSize=1 doubles the three sizes, the cascade sites are only checked");
     plugin.game_started(&api);
     Expect(plugin.block->rows_changed.load() == 0 && Logged(every_site_unchanged),
-
            "shadow: game start finds the written sizes unchanged");
     *at(SITES[LABEL_SHADOW_SIZE_MEDIUM].address + 3) ^= 1;
     plugin.game_started(&api);
