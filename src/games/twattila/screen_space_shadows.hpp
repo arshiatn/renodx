@@ -196,6 +196,9 @@ static ScaleControl scale_control;
 // Test only (test/tw_screen_space_shadows: its cases put their passes in the forms' slots and test them at every Length;
 // --block-skip-gpu turns it back on; the add-on keeps true): BendShader's block-skip twins below each form's Length.
 static bool use_skip_twins = true;
+// Test only (test/tw_screen_space_shadows --block-skip-gpu / --block-skip-picks: the two sides' picks compared row by
+// row; the add-on keeps null): every shader BendShader returns, in order.
+static std::vector<ID3D11ComputeShader*>* pick_log = nullptr;
 
 // A shadowed sun light shader with the screen-space shadow, its shadow x (1 - t49 at the pixel), rT = 1 - t49 from
 //   ftou rT.xy, vP.xyxx / mov rT.zw, l(0) / ld rT.x, rT.xyzw, t49.xyzw / mad rT.x, rT.x, l(-1), l(1)
@@ -921,6 +924,12 @@ inline BendForm PickBendForm(const ShaderSettings& settings) {
 // plain sss_bend or (`extended`) sss_bend_extended's `variant`, in PickBendForm's form.
 inline ID3D11ComputeShader* BendShader(const DeviceObjects& objects, bool extended, size_t variant, const ShaderSettings* march = nullptr) {
   const auto [steps, short_tier] = PickBendForm(march != nullptr ? *march : objects.uploaded);
+  const auto picked = [](ID3D11ComputeShader* shader) {
+    if (pick_log != nullptr) {
+      pick_log->push_back(shader);
+    }
+    return shader;
+  };
   // The block skip only from the Length where an RTX 5090 at 4K was faster with it in every row of night 12-04's T2
   // (tw_screen_space_shadows --block-skip-gpu: 100% and 58%, box / dense pillars / sun in view, 8 and 32 torches): the
   // extended march with Find (Coloured Shadows, Softer) from 240, plain from 480, the extended one without Find (Light
@@ -933,22 +942,22 @@ inline ID3D11ComputeShader* BendShader(const DeviceObjects& objects, bool extend
     const float skip_length = (find ? 240.f : (extended ? 960.f : 480.f));
     if (runtime.settings.samples < skip_length || runtime.settings.resolution < 1.f) {
       const auto& twins = (runtime.settings.precise ? objects.precise_noskip : objects.noskip);
-      return twins[short_tier ? 1 : 0][extended ? (find ? 2 : 1) : 0].Get();
+      return picked(twins[short_tier ? 1 : 0][extended ? (find ? 2 : 1) : 0].Get());
     }
   }
   if (runtime.settings.precise) {
     const size_t tier = (short_tier ? 2 : 0) + (steps ? 1 : 0);
-    if (extended) return objects.precise_extended[tier][variant].Get();
-    return objects.precise_plain[tier].Get();
+    if (extended) return picked(objects.precise_extended[tier][variant].Get());
+    return picked(objects.precise_plain[tier].Get());
   }
   if (extended) {
     const auto& extended_tier = (short_tier ? (steps ? objects.bend_extended_steps_short : objects.bend_extended_short)
                                             : (steps ? objects.bend_extended_steps : objects.bend_extended));
-    return extended_tier[variant].Get();
+    return picked(extended_tier[variant].Get());
   }
   const auto& plain = (short_tier ? (steps ? objects.bend_steps_short : objects.bend_short)
                                    : (steps ? objects.bend_steps : objects.bend));
-  return plain.Get();
+  return picked(plain.Get());
 }
 
 // A texture of the screen's `width` x `height` the compute writes and the draws read.
