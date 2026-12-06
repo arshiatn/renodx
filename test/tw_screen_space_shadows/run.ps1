@@ -12,7 +12,8 @@
 # at 4K (no ticket).
 # -OwnerGpu: R-621's speed gate alone (exclusive, -Gate): df50b413d's Bend forms (base_) against this tree's default
 # (own_) and Precise (prc_). -Folder: a suffix for the build folder (a run beside another one's);
-# -NotAfter HH:mm: no GPU start after then.
+# -NotAfter HH:mm: no GPU start after then. -DryRun: everything before the GPU lock (builds, proofs, picks, rows), then
+# the test's arguments and its row count, no GPU.
 # R-834 (d_trim_r834_1206.md b.4): -BlockSkipGpu first runs --block-skip-picks on WARP (no ticket): every row's
 # BendShader picks on the two sides, compared pointer by pointer (t2_picks.txt in the build folder); -BlockSkipPicks:
 # that alone. Both write t2_bytes.tsv (HEAD, the timed passes' e2_cso bytes, the build32 embeds the test includes;
@@ -20,7 +21,7 @@
 # t2_judge_1206.py's 'rows' mode lists from t2_picks.txt (--rows t2_rows.txt); any doubt there: all rows.
 param([ValidateSet('x86', 'amd64')][string]$Architecture = 'x86', [switch]$Time, [switch]$BlockSkipGpu, [switch]$GpuCases, [switch]$NearLight,
       [switch]$WritesDiagnosis, [switch]$BlockSkip4K, [switch]$BlockSkipWarp4K, [switch]$OwnerGpu, [switch]$BlockSkipPicks, [switch]$TrimRows,
-      [string]$Gate = '', [string]$Folder = '', [string]$NotAfter = '')
+      [switch]$DryRun, [string]$Gate = '', [string]$Folder = '', [string]$NotAfter = '')
 $ErrorActionPreference = 'Stop'
 if (($BlockSkipGpu -or $OwnerGpu) -and $Gate -eq '') { throw '-BlockSkipGpu and -OwnerGpu time on the hardware GPU: give the gate id (-Gate)' }
 if ($TrimRows -and -not $BlockSkipGpu) { throw '-TrimRows trims -BlockSkipGpu''s rows: give -BlockSkipGpu' }
@@ -389,6 +390,11 @@ if ($BlockSkip4K) { $arguments += '--block-skip-4k' }
 # Case 14 on WARP at 4K (the CPU, no GPU ticket): every word of the writes builds exact.
 if ($BlockSkipWarp4K) { $arguments += '--block-skip-warp-4k' }
 if ($OwnerGpu) { $arguments += '--owner-gpu' }
+if ($DryRun) {
+  $rowCount = $(if ($arguments -contains '--rows') { @(Get-Content -LiteralPath $arguments[-1] | Where-Object { $_ }).Count } else { 'all' })
+  Write-Host "DRY RUN: would run screen_space_shadows.exe $($arguments -join ' ') ($rowCount rows); no GPU lock taken"
+  return
+}
 $lockModule = Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\lab\GpuLock.psm1'
 $record = $null
 # -NotAfter: the lock's wait ends then (gpu_lock.py's timeout), so the GPU part never starts later.
