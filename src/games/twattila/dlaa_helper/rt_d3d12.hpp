@@ -7080,10 +7080,15 @@ class RtScene12 {
       if (texture.descriptor != 0) Written(resource, texture.format, texture.descriptor);
     }
     const auto made_ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - started).count();
+    if (test_lockstep_) {
+      made->fixed_frame_ms = Nrd12::STEADY_FRAME_MS;
+    }
 #if defined(RENODX_RECORDER)
     // The recorder's: NRD's frame time fixed in a recording helper's scene and a play-back; a play-back's denoiser of a
     // recorded signal takes the recording's history and last frame (once, at the recorded size).
-    if (journal_on_ || player_) made->fixed_frame_ms = 16.66f;
+    if (journal_on_ || player_) {
+      made->fixed_frame_ms = Nrd12::STEADY_FRAME_MS;
+    }
     const std::array<NrdSignal*, 4> signals = NrdSignals();
     if (std::optional<RecordedNrd>& recorded = recorded_nrd_[std::ranges::find(signals, signal) - signals.begin()]; recorded) {
       const auto history = made->History();
@@ -12205,6 +12210,9 @@ class RtScene12 {
   std::atomic_bool disk_stopped_ = false;  // DiskRoom's stop (the recording's writer or the request thread sets it), sticky
 #endif
   Stall stall_;                              // LastStall (the worker's, read after its drain)
+  // The GPU harness's RENODX_TW_TEST_LOCKSTEP: what a request gets from timing goes by the requests alone, so a run repeats
+  // another's outputs bit for bit (NRD's frame time fixed).
+  bool test_lockstep_ = GetEnvironmentVariableW(L"RENODX_TW_TEST_LOCKSTEP", nullptr, 0) != 0;
   bool details_ = false;  // the addon's Log Details or profile (this request's): GPU times, markers, the status, the log's lines
   void NoteNrd(uint32_t signal, bool ran) {
     if (ran) {
