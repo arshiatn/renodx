@@ -12,12 +12,15 @@
 # at 4K (no ticket).
 # -OwnerGpu: R-621's speed gate alone (exclusive, -Gate): df50b413d's Bend forms (base_) against this tree's default
 # (own_) and Precise (prc_). -Folder: a suffix for the build folder (a run beside another one's);
-# -NotAfter HH:mm: no GPU start after then.
+# -NotAfter HH:mm: no GPU start after then. -LightForms (amd64): case 18 alone (R-817 X0a: the torch light forms through
+# OnLightDraw against the march before them, the cull field, the mutants) the same way as -GpuCases, with its builds
+# (light_cso). -LightFormsTime (amd64): R-817 Step A's times (--light-forms-time) on case 18's builds, exclusive (-Gate).
 param([ValidateSet('x86', 'amd64')][string]$Architecture = 'x86', [switch]$Time, [switch]$BlockSkipGpu, [switch]$GpuCases, [switch]$NearLight,
-      [switch]$WritesDiagnosis, [switch]$BlockSkip4K, [switch]$BlockSkipWarp4K, [switch]$OwnerGpu, [string]$Gate = '', [string]$Folder = '', [string]$NotAfter = '')
+      [switch]$WritesDiagnosis, [switch]$BlockSkip4K, [switch]$LightForms, [switch]$LightFormsTime, [switch]$BlockSkipWarp4K, [switch]$OwnerGpu, [string]$Gate = '', [string]$Folder = '', [string]$NotAfter = '')
 $ErrorActionPreference = 'Stop'
-if (($BlockSkipGpu -or $OwnerGpu) -and $Gate -eq '') { throw '-BlockSkipGpu and -OwnerGpu time on the hardware GPU: give the gate id (-Gate)' }
-$gpuTests = $GpuCases -or $NearLight -or $WritesDiagnosis -or $BlockSkip4K
+if (($BlockSkipGpu -or $OwnerGpu -or $LightFormsTime) -and $Gate -eq '') { throw '-BlockSkipGpu, -OwnerGpu and -LightFormsTime time on the hardware GPU: give the gate id (-Gate)' }
+if ($LightFormsTime -and $Architecture -ne 'amd64') { throw '-LightFormsTime: amd64' }
+$gpuTests = $GpuCases -or $NearLight -or $WritesDiagnosis -or $BlockSkip4K -or $LightForms
 if (($gpuTests -or $BlockSkipWarp4K) -and $Architecture -ne 'amd64') { throw '-GpuCases, -NearLight, -WritesDiagnosis, -BlockSkip4K and -BlockSkipWarp4K read 4K maps: amd64' }
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $testRoot = Join-Path $repairRoot 'test\tw_screen_space_shadows'
@@ -320,6 +323,51 @@ if ($LASTEXITCODE -ne 0) { throw 'git archive failed' }
 & (Join-Path $env:SystemRoot 'System32\tar.exe') -xf $archive -C $rowBefore
 if ($LASTEXITCODE -ne 0) { throw 'tar failed' }
 
+if ($LightForms -or $LightFormsTime) {
+  # Case 18's builds (as the add-on's: /DNDEBUG, /Gec): own_ the shipped light forms, np_ without the cull with the
+  # groupshared past the rows read poisoned, npf_ that with L3's first-hit exit; the mutants on the four plain block-skip
+  # forms (both tiers, 100% and *_steps); sss_lights_reach's mutants.
+  $lightShaders = Join-Path $testBuild 'light_cso'
+  New-Item -ItemType Directory -Force -Path $lightShaders | Out-Null
+  $built = @('/D', '__SHADER_TARGET_MAJOR=5', '/D', '__SHADER_TARGET_MINOR=0', '/DNDEBUG', '/Gec')
+  $noCull = @('/D', 'BEND_SSS_TEST_NO_CULL', '/D', 'BEND_SSS_TEST_LDS_POISON')
+  $allForms = Get-ChildItem (Join-Path $repairRoot 'src\games\twattila') -Filter 'sss_bend_lights*.cs_5_0.hlsl' | ForEach-Object { $_.Name -replace '\.cs_5_0\.hlsl$', '' }
+  if ($allForms.Count -ne 20) { throw "expected 20 light forms, found $($allForms.Count)" }
+  $mutantForms = @('sss_bend_lights', 'sss_bend_lights_short', 'sss_bend_lights_steps', 'sss_bend_lights_steps_short')
+  $lightBuilds = @(@{ Prefix = 'own_'; Forms = $allForms; Defines = @() }, @{ Prefix = 'np_'; Forms = $allForms; Defines = $noCull },
+                   @{ Prefix = 'npf_'; Forms = $allForms; Defines = $noCull + @('/D', 'BEND_SSS_LIGHT_FIRST_HIT') },
+                   @{ Prefix = 'fh_'; Forms = $allForms; Defines = @('/D', 'BEND_SSS_LIGHT_FIRST_HIT') },
+                   @{ Prefix = 'control_'; Forms = $mutantForms; Defines = @('/D', 'BEND_SSS_TEST_REACH_MARGIN=-0.5') },
+                   @{ Prefix = 'm1_'; Forms = $mutantForms; Defines = @('/D', 'BEND_SSS_LIGHT_MUTANT=1') },
+                   @{ Prefix = 'm2_'; Forms = $mutantForms; Defines = @('/D', 'BEND_SSS_LIGHT_MUTANT=2') },
+                   @{ Prefix = 'm2b_'; Forms = $mutantForms; Defines = $noCull + @('/D', 'BEND_SSS_LIGHT_MUTANT=20') },
+                   @{ Prefix = 'm3_'; Forms = $mutantForms; Defines = @('/D', 'BEND_SSS_LIGHT_MUTANT=3') },
+                   @{ Prefix = 'm4_'; Forms = $mutantForms; Defines = @('/D', 'BEND_SSS_LIGHT_MUTANT=4') },
+                   @{ Prefix = 'm6_'; Forms = $mutantForms; Defines = @('/D', 'BEND_SSS_LIGHT_FIRST_HIT', '/D', 'BEND_SSS_LIGHT_MUTANT=6') },
+                   @{ Prefix = 'm8_'; Forms = $mutantForms; Defines = @('/D', 'LIGHT_CULL_DEPTH_ULPS=0') },
+                   @{ Prefix = 'm5_'; Forms = @('sss_lights_reach'); Defines = @('/D', 'SSS_LIGHTS_REACH_MUTANT=5') },
+                   @{ Prefix = 'm7_'; Forms = @('sss_lights_reach'); Defines = @('/D', 'SSS_LIGHTS_REACH_MUTANT=7') },
+                   @{ Prefix = 'rule_'; Forms = @('sss_lights_reach'); Defines = @('/D', 'SSS_LIGHTS_TEST_CANDIDATE_RULE') })
+  foreach ($build in $lightBuilds) {
+    foreach ($form in $build.Forms) {
+      $defines = $built + $build.Defines
+      & $fxc /nologo -T cs_5_0 -E main /O3 /Qstrip_reflect @defines -Fo (Join-Path $lightShaders "$($build.Prefix)$form.cso") (Join-Path $repairRoot "src\games\twattila\$form.cs_5_0.hlsl") | Out-Null
+      if ($LASTEXITCODE -ne 0) { throw "fxc failed: $($build.Prefix)$form" }
+    }
+  }
+  # The lit output's 40 point light shaders: the add-on's bytes (its embed) and the slots of their SSAO, point shadow
+  # map and comparison sampler (-1: none), one line each in pointlights.txt.
+  $slot = { param($text, $pattern) if ($text -match $pattern) { $Matches[1] } else { '-1' } }
+  $pointLights = Get-ChildItem (Join-Path $repairRoot 'src\games\twattila\shaders') -Filter 'pointlight*.hlsl' | Sort-Object Name | ForEach-Object {
+    $name = $_.Name -replace '\..*$', ''
+    $hash = $_.Name -replace '^[^_]+_(0x[0-9A-Fa-f]{8})\..*$', '$1'
+    Copy-Item -LiteralPath (Join-Path $repairRoot "build32\twattila.include\embed\$hash.cso") -Destination (Join-Path $lightShaders "$name.cso")
+    $text = Get-Content -Raw -LiteralPath $_.FullName
+    "$name $(& $slot $text 's_ssao\s*:\s*register\(t(\d+)\)') $(& $slot $text 'Texture2DArray\S*\s+\w+\s*:\s*register\(t(\d+)\)') $(& $slot $text 'SamplerComparisonState\s+\w+\s*:\s*register\(s(\d+)\)')"
+  }
+  if ($pointLights.Count -ne 40) { throw "expected 40 point light shaders, found $($pointLights.Count)" }
+  Set-Content -LiteralPath (Join-Path $lightShaders 'pointlights.txt') -Value $pointLights -Encoding ascii
+}
 $vsRoot = & 'C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe' -products '*' -latest -property installationPath
 & (Join-Path $vsRoot 'Common7\Tools\Launch-VsDevShell.ps1') -Arch $Architecture -HostArch amd64 -SkipAutomaticLocation
 Set-Location -LiteralPath $testBuild
@@ -338,6 +386,8 @@ if ($Time) { $arguments += '--time-only' }
 if ($BlockSkipGpu) { $arguments += '--block-skip-gpu' }
 if ($GpuCases) { $arguments += '--gpu-cases' }
 if ($NearLight) { $arguments += '--near-light' }
+if ($LightForms) { $arguments += '--light-forms-gpu' }
+if ($LightFormsTime) { $arguments += '--light-forms-time' }
 if ($WritesDiagnosis) { $arguments += '--writes-diagnosis' }
 if ($BlockSkip4K) { $arguments += '--block-skip-4k' }
 # Case 14 on WARP at 4K (the CPU, no GPU ticket): every word of the writes builds exact.
@@ -356,11 +406,11 @@ if ($gpuTests) {
   # A test, no timing: a shared ticket.
   Import-Module $lockModule -Force
   $record = Enter-GpuLock -Script $PSCommandPath -Note "tw_screen_space_shadows $Architecture $($arguments[1]) (GPU, 4K)" -Kind shared @wait
-} elseif (($Time -or $BlockSkipGpu -or $OwnerGpu) -and (Test-Path -LiteralPath $lockModule)) {
+} elseif (($Time -or $BlockSkipGpu -or $OwnerGpu -or $LightFormsTime) -and (Test-Path -LiteralPath $lockModule)) {
   Import-Module $lockModule -Force
   # GPU timing runs alone.
   $record = Enter-GpuLock -Script $PSCommandPath -Note "tw_screen_space_shadows gate '$Gate' $Architecture $($arguments[1..($arguments.Count - 1)] -join ' ') (GPU)" -Kind exclusive @wait
-} elseif ($Time -or $BlockSkipGpu -or $OwnerGpu) {
+} elseif ($Time -or $BlockSkipGpu -or $OwnerGpu -or $LightFormsTime) {
   "No $lockModule`: the GPU timing without the lock."
 }
 try {

@@ -34,6 +34,11 @@
 #ifdef SSS_FIND
 #define BEND_SSS_FIND
 #endif
+#ifdef SSS_LIGHT_FORM
+// R-817 (sss_bend_lights*, Attila's torches' own forms of the extended march): the light mode alone, its cull sphere
+// (L1) and its march ending at the light's screen point (L2) in bend_sss_gpu.hlsli.
+#define BEND_SSS_LIGHT_FORM
+#endif
 #ifdef BEND_SSS_RACE_MAP
 // Test only (test/tw_d3d11_replay's race-map build, never an add-on's): every write's tuple (the occlusion, the penumbra
 // and the filter as written, -1 not written; the dispatch, b3's index) in the next of the pixel's BEND_SSS_RACE_SLOTS
@@ -98,7 +103,19 @@ cbuffer camera_VS_PS : register(b0)
 {
   float4x4 projection : packoffset(c5);
   float4x4 inv_projection : packoffset(c17);
+#ifdef SSS_LIGHT_FORM
+  float4x4 inv_view_projection : packoffset(c21);
+#endif
 }
+
+#ifdef SSS_LIGHT_FORM
+// The listed lights as rt_local_lights.hlsli's b9 holds them (screen_space_lights.hpp's lights.constants): positions and
+// reach, the light forms' cull centres.
+cbuffer sss_light_list : register(b1)
+{
+  float4 g_sss_light_positions[32];
+}
+#endif
 
 Texture2D<float> t_sss_thin : register(t2);
 Texture2D<float4> t_sss_colour : register(t3);
@@ -122,6 +139,10 @@ float3 ViewPosition(float2 pixel, float depth)
 
 void WriteExtended(DispatchParameters dp, int2 xy, float result, ExtendedResult extended)
 {
+#ifdef BEND_SSS_LIGHT_FORM
+  // The light forms: the light's bit alone (the light mode's write below).
+  if (result > 0.5f) InterlockedAnd(t_rw_light_mask[xy], ~(1u << light_index));
+#else
   if (g_sss_light_mode != 0u)
   {
     if (result > 0.5f) InterlockedAnd(t_rw_light_mask[xy], ~(1u << light_index));
@@ -172,6 +193,7 @@ void WriteExtended(DispatchParameters dp, int2 xy, float result, ExtendedResult 
   }
 #ifdef BEND_SSS_RACE_MAP
   RaceRecord(xy, written, race_penumbra, race_tint);
+#endif
 #endif
 }
 #endif
@@ -228,7 +250,9 @@ void main(int3 group_id : SV_GroupID, int thread_id : SV_GroupThreadID)
   dp.ThinDepth = t_sss_thin;
   dp.FindHit = (g_sss_sun_tangent > 0.f);
   dp.FindThin = (g_sss_coloured != 0.f);
+#ifndef SSS_LIGHT_FORM
   [branch] if (g_sss_light_mode != 0u)
+#endif
   {
     // This group's dispatch (the one whose groups hold it) and its place in it.
     const int2 header = t_sss_light_dispatches[0].xy;
@@ -263,6 +287,17 @@ void main(int3 group_id : SV_GroupID, int thread_id : SV_GroupThreadID)
     dp.FindThin = false;
     // Its block skip from 128 quads (Length 524 at 100%): an RTX 5090 at 4K was slower with it at 117, faster at 276.
     dp.BlockSkipQuads = 128;
+#ifdef SSS_LIGHT_FORM
+    // R-817 L1's sphere: the light's list position, sss_lights_reach's R_j in its dispatch's second entry (+inf: none).
+#if BEND_SSS_LIGHT_MUTANT == 3
+    // Test only (M3: must fail): the next light's sphere.
+    dp.LightCullCenter = g_sss_light_positions[(light_index + 1u) & 31u].xyz;
+#else
+    dp.LightCullCenter = g_sss_light_positions[light_index].xyz;
+#endif
+    dp.LightCullRadius = asfloat(t_sss_light_dispatches[2 + 2 * low].z);
+    dp.LightCullInvViewProjection = inv_view_projection;
+#endif
   }
 #endif
   // Bend's loops take four samples at a time (Hard Shadow Samples are fours, its fade lanes i & 3): the count rounded up

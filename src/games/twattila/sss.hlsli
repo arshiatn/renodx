@@ -44,6 +44,10 @@ cbuffer sss_extended : register(b4)
   uint g_sss_lights_wanted;    // torch and fire shadows: how many lights (sss_lights)
   uint g_sss_light_draws;      // the light draws' records last frame (sss_lights t1)
   float g_sss_light_range;     // torch and fire shadows: lights within this many metres of the camera, 0 any (sss_lights)
+#ifdef SSS_LIGHTS_REACH
+  uint g_sss_light_cull;        // R-817 L1: 1 where the cull spheres may cut the march (sss_lights_reach), 0 every R_j +inf
+  uint g_sss_light_reach_floor; // R-817 Q3 (a): 1 every R_j at least the largest reach seen this session
+#endif
 }
 
 #endif  // SRC_GAMES_TWATTILA_SSS_HLSLI_

@@ -172,8 +172,14 @@ struct ExtendedSettings {
   uint32_t lights_wanted = 0;  // screen_space_lights.hpp's
   uint32_t light_draws = 0;
   float light_range = 0.f;
-  std::array<float, 3> padding = {};
+  // sss_lights_reach's (R-817 L1, Attila; screen_space_lights.hpp): 1 where the cull spheres may cut the light march,
+  // 0 every R_j +inf; 1 every R_j at least the session's largest reach (Q3 (a)). The other hosts' shaders never read
+  // them.
+  uint32_t light_cull = 0;
+  uint32_t light_reach_floor = 0;
+  float padding = 0.f;
 };
+static_assert(sizeof(ExtendedSettings) == 48);  // the padding slots, the size and the other hosts' layout kept
 
 // The penumbra's most at 2160 render lines (Softer Away from the Caster; render pixels, by the render's height).
 constexpr float SOFT_RADIUS_2160 = 32.f;
@@ -703,6 +709,13 @@ struct LightObjects {
   ComPtr<ID3D11Buffer> mode;
   ComPtr<ID3D11UnorderedAccessView> mask_uav;
   ComPtr<ID3D11ShaderResourceView> mask_srv;
+  // R-817 (Attila's sss_bend_lights* forms, where embedded): by ((precise x 2 + short) x 2 + steps) x 2 + auto, the
+  // plain ones with the block skip; their twins without it by precise x 2 + short.
+  std::array<ComPtr<ID3D11ComputeShader>, 16> forms;
+  std::array<ComPtr<ID3D11ComputeShader>, 4> noskip_forms;
+  ComPtr<ID3D11ComputeShader> noreach_shader;  // with the forms: sss_lights below LIGHT_FORMS_LENGTH (`shader`: the reach one)
+  std::array<bool, 2> complete = {};  // each copy: every light draw's instances in it (none dropped, cut or unreadable)
+  bool msaa = false;                  // the sun draw's depth multisampled (Compute's)
 };
 
 // A texture's views (MakeTexture's).
@@ -865,17 +878,18 @@ inline size_t ExtendedVariant(bool auto_thickness, bool find) { return (auto_thi
 constexpr std::array<const char*, 4> EXTENDED_NAMES = {"sss_bend_extended", "sss_bend_extended_auto", "sss_bend_extended_find",
                                                        "sss_bend_extended_auto_find"};
 
-// The march for the uploaded settings (the sun's Compute, the torch lights' after it; `march`: another march's uploaded
-// constants, Resolution's below Full; null: objects.uploaded): the plain sss_bend or (`extended`) sss_bend_extended's
-// `variant`, below 100% render scale the *_steps one. S1 (designs\d3d11_pass_speed.md 7.1, exact): the *_short one (512
-// samples in groupshared) where it holds what the 1920 tier's march reads. Bend's own header sizes groupshared by its
-// compile-time SAMPLE_COUNT (one shader a count); ours: two tiers, picked at run time.
-inline ID3D11ComputeShader* BendShader(const DeviceObjects& objects, bool extended, size_t variant, const ShaderSettings* march = nullptr) {
+// The march's form for `settings`: below 100% render scale the *_steps one. S1 (designs\d3d11_pass_speed.md 7.1,
+// exact): the *_short one (512 samples in groupshared) where it holds what the 1920 tier's march reads. Bend's own header
+// sizes groupshared by its compile-time SAMPLE_COUNT (one shader a count); ours: two tiers, picked at run time.
+struct BendForm {
+  bool steps = false;
+  bool short_tier = false;
+};
+inline BendForm PickBendForm(const ShaderSettings& settings) {
   constexpr uint32_t WAVE_SIZE = 64;
   constexpr uint32_t SHORT_SAMPLES = 512;  // the *_short wrappers' SAMPLE_COUNT
   // bend_sss_gpu.hlsli's READ_COUNT x WAVE_SIZE.
   constexpr uint32_t SHORT_SLOTS = ((SHORT_SAMPLES / WAVE_SIZE) + 2) * WAVE_SIZE;
-  const ShaderSettings& settings = (march != nullptr ? *march : objects.uploaded);
   const auto render_width = static_cast<uint32_t>(settings.render_width);
   const auto full_width = static_cast<uint32_t>(settings.width);
   const bool steps = render_width < full_width;
@@ -899,6 +913,14 @@ inline ID3D11ComputeShader* BendShader(const DeviceObjects& objects, bool extend
     const uint32_t last_base = ((((WAVE_SIZE - 1) * grid_v) + (grid_u / 2)) / grid_u) + grid_p;
     short_tier = last_base + ((count - 1) * grid_p) + 4 <= SHORT_SLOTS;
   }
+  return {.steps = steps, .short_tier = short_tier};
+}
+
+// The march for the uploaded settings (the sun's Compute; the torch lights' below LIGHT_FORMS_LENGTH or where no light
+// forms are embedded; `march`: another march's uploaded constants, Resolution's below Full; null: objects.uploaded): the
+// plain sss_bend or (`extended`) sss_bend_extended's `variant`, in PickBendForm's form.
+inline ID3D11ComputeShader* BendShader(const DeviceObjects& objects, bool extended, size_t variant, const ShaderSettings* march = nullptr) {
+  const auto [steps, short_tier] = PickBendForm(march != nullptr ? *march : objects.uploaded);
   // The block skip only from the Length where an RTX 5090 at 4K was faster with it in every row of night 12-04's T2
   // (tw_screen_space_shadows --block-skip-gpu: 100% and 58%, box / dense pillars / sun in view, 8 and 32 torches): the
   // extended march with Find (Coloured Shadows, Softer) from 240, plain from 480, the extended one without Find (Light
@@ -1425,9 +1447,10 @@ inline void Compute(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth
                                    .extended_settings = objects.extended_settings.Get(),
                                    .uploaded = &objects.uploaded});
 
-  // Torch and Fire Shadows (screen_space_lights.hpp): this camera kept for the light draws.
+  // Torch and Fire Shadows (screen_space_lights.hpp): this camera and the depth's samples kept for the light draws.
   if (runtime.settings.lights != 0) {
     frame_history::KeepCamera(device.Get(), native, camera, std::addressof(objects.lights.camera));
+    objects.lights.msaa = msaa;
   }
 
   const ComputeState game_state(native);
