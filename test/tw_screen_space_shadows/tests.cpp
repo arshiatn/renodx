@@ -9,7 +9,8 @@
 //    the extended march with nothing to do (no banners in view, Auto Thickness off) the plain march's to the bit, with
 //    foliage marked (by the depth copies, Warhammer III's material byte, and Pharaoh's bytes with bit 128; CONTROL: its
 //    water's bit 64 must differ). Pixels Bend's waves write twice in one dispatch vary between runs of the same shaders on WARP (both
-//    sides', under 0.2% of the picture): 8 runs each in turns, a pixel apart where no value of one side's is the other's.
+//    sides', under 0.2% of the picture): RACY_RUNS (32) runs each in turns, a pixel apart where no value of one side's is
+//    the other's.
 //    At 50%, 58% and 77% render scale (30, 35 and 46 samples, fade-outs 14, 19 and 30 after 16 hard ones) both marches
 //    take the counts in fours (X27): the plain march's with 32, 36 and 48, 12, 16 and 28, to the bit. CONTROL (must
 //    differ): fc24dbce's plain march with the odd counts.
@@ -544,16 +545,21 @@ static const std::array<Box, 1> BOX_SCENE = {{{.low = {-1.f, -2.f, 9.f}, .high =
 static const Vector BOX_SUN = {0.6f, -0.5f, 0.6f};
 
 // Bend's waves near a quadrant's diagonal can write a pixel twice in one dispatch, and WARP runs the groups in any
-// order: such a pixel can differ between two runs of the same shaders (today's too). Both sides run RUNS times, in turns;
-// a pixel is apart when no run of one gives a value a run of the other gave, varying when not every run of both gives
-// the same. `same` false: the sides must differ (more than 20 pixels apart). Texels of any type (case 14: the penumbra's
-// halves, the filter, the lights' bits); "over half" counts the stable ones over `half` (an R8's 127), more than `least`
-// of them; under `most_varying` of the pixels (one in 500) may vary. `allowed` (case 14) instead: the pixels that may
-// vary or be apart, every other one the same in all runs (a race shows as one varying): those Bend's waves wrote more
-// than once (the writes builds' sums, the same on both sides to the bit: whichever write lands last, apart when the
-// sides' groups take different times), or near the ones that varied (the smoothed occlusion's). Returns the varying
-// pixels.
+// order: such a pixel can differ between two runs of the same shaders (today's too). Both sides run as many times (RUNS,
+// or RACY_RUNS), in turns; a pixel is apart when no run of one gives a value a run of the other gave, varying when not
+// every run of both gives the same. `same` false: the sides must differ (more than 20 pixels apart). Texels of any type
+// (case 14: the penumbra's halves, the filter, the lights' bits); "over half" counts the stable ones over `half` (an
+// R8's 127), more than `least` of them; under `most_varying` of the pixels (one in 500) may vary. `allowed` (case 14)
+// instead: the pixels that may vary or be apart, every other one the same in all runs (a race shows as one varying):
+// those Bend's waves wrote more than once (the writes builds' sums, the same on both sides to the bit: whichever write
+// lands last, apart when the sides' groups take different times), or near the ones that varied (the smoothed
+// occlusion's). Returns the varying pixels.
 constexpr int RUNS = 8;
+// Case 1's and case 15's compares hold every pixel (no `allowed` set). A twice-written pixel shows its rarer value in up
+// to half of a side's runs, the shares up to 0.3 apart between the sides and between processes (R-835, 64 runs a side:
+// no pixel without a value both sides gave): with 8 runs a side one test reads such a pixel apart about once in 100 to
+// 300, with 32 under once in 1e12.
+constexpr int RACY_RUNS = 32;
 template <typename T>
 static std::vector<uint8_t> CompareRuns(const char* what, const std::vector<std::vector<T>>& ours, const std::vector<std::vector<T>>& theirs,
                                         bool same = true, T half = 127, int least = 100, std::span<const uint8_t> allowed = {},
@@ -563,12 +569,13 @@ static std::vector<uint8_t> CompareRuns(const char* what, const std::vector<std:
   int outside = 0;
   int over_half = 0;
   if (!allowed.empty()) REQUIRE(allowed.size() == ours[0].size());
+  REQUIRE(theirs.size() == ours.size());
   for (size_t pixel = 0; pixel < ours[0].size(); ++pixel) {
     bool stable = true;
     bool shared = false;
-    for (int run = 0; run < RUNS; ++run) {
+    for (size_t run = 0; run < ours.size(); ++run) {
       stable = stable && ours[run][pixel] == ours[0][pixel] && theirs[run][pixel] == ours[0][pixel];
-      for (int other = 0; other < RUNS; ++other) shared = shared || ours[run][pixel] == theirs[other][pixel];
+      for (size_t other = 0; other < theirs.size(); ++other) shared = shared || ours[run][pixel] == theirs[other][pixel];
     }
     // An apart pixel varies too.
     varying[pixel] = stable ? 0 : 1;
@@ -658,7 +665,7 @@ static void TestRowsOff(const std::string& before_folder) {
     std::vector<std::vector<uint8_t>> theirs;
     std::array<std::vector<uint8_t>, 2> parameters;
     std::array<std::vector<uint8_t>, 2> arguments;
-    for (int run = 0; run < RUNS * 2; ++run) {
+    for (int run = 0; run < RACY_RUNS * 2; ++run) {
       const auto& shaders = ((run % 2) == 0) ? module_shaders : before_shaders;
       objects.depth_copy = shaders[0];
       objects.setup = shaders[1];
@@ -2757,8 +2764,8 @@ static void TestBlockSkipShogun2(const std::string& before_folder, D3D_DRIVER_TY
   CHECK(total_shipped.false_skips == 0 && total_shipped.skipped > 0 && total_shipped.bend_loop > 0);
 }
 
-// Case 15's outputs at Full, each RUNS times: FullOutputs' order; `texel` its texels' bytes (0: a buffer, the same bytes in
-// every run).
+// Case 15's outputs at Full, each RACY_RUNS times: FullOutputs' order; `texel` its texels' bytes (0: a buffer, the same
+// bytes in every run).
 struct FullOutput {
   const char* name;
   size_t texel;
@@ -2777,8 +2784,8 @@ static constexpr std::array<FullOutput, 9> FULL_OUTPUTS = {{
 
 // Case 15's Full frames, in this build and in run.ps1's on 50ba8be34's header (SSS_ROW_BEFORE, --resolution-dump): the box
 // scene with the rows off and Softness 2 px, case 3's banner with Light Through Banners, Coloured Shadows and Softer Away
-// from the Caster, a torch beside the box; output i's run r at i x RUNS + r, its bytes. Both builds embed this tree's
-// shaders: Bend every writer's in both (R-621's all_; the owned writes and 50ba8be34's racy ones are not alike).
+// from the Caster, a torch beside the box; output i's run r at i x RACY_RUNS + r, its bytes. Both builds embed this
+// tree's shaders: Bend every writer's in both (R-621's all_; the owned writes and 50ba8be34's racy ones are not alike).
 static std::vector<std::vector<uint8_t>> FullOutputs(const std::string& before_folder) {
   MakeDevice();
   auto& objects = sss::internal::runtime.objects;
@@ -2800,10 +2807,10 @@ static std::vector<std::vector<uint8_t>> FullOutputs(const std::string& before_f
     std::memcpy(copied.data(), texels.data(), copied.size());
     return copied;
   };
-  std::vector<std::vector<uint8_t>> outputs(FULL_OUTPUTS.size() * RUNS);
-  for (int run = 0; run < RUNS; ++run) {
+  std::vector<std::vector<uint8_t>> outputs(FULL_OUTPUTS.size() * RACY_RUNS);
+  for (int run = 0; run < RACY_RUNS; ++run) {
     size_t output = 0;
-    const auto keep = [&](std::vector<uint8_t> kept) { outputs[(output++ * RUNS) + run] = std::move(kept); };
+    const auto keep = [&](std::vector<uint8_t> kept) { outputs[(output++ * RACY_RUNS) + run] = std::move(kept); };
     keep(ReadView<uint8_t>(RunFrame(box, Defaults())));
     keep(ReadBuffer<uint8_t>(objects.parameters.Get()));
     keep(ReadBuffer<uint8_t>(objects.arguments.Get()));
@@ -2860,9 +2867,9 @@ static void TestResolution(const std::string& before_folder) {
   // (the same code on both sides; Softer's penumbra on the banner varies in about one in 500).
   const auto compare = [&]<typename T>(size_t index, T half) {
     std::array<std::vector<std::vector<T>>, 2> sides;
-    for (int run = 0; run < RUNS; ++run) {
+    for (int run = 0; run < RACY_RUNS; ++run) {
       for (size_t side = 0; side < 2; ++side) {
-        const auto& kept = ((side == 0) ? ours : theirs)[(index * RUNS) + run];
+        const auto& kept = ((side == 0) ? ours : theirs)[(index * RACY_RUNS) + run];
         auto& texels = sides[side].emplace_back(kept.size() / sizeof(T));
         std::memcpy(texels.data(), kept.data(), kept.size());
       }
@@ -2873,7 +2880,7 @@ static void TestResolution(const std::string& before_folder) {
   for (size_t index = 0; index < FULL_OUTPUTS.size(); ++index) {
     if (FULL_OUTPUTS[index].texel == 0) {
       bool same = true;
-      for (int run = 0; run < RUNS; ++run) same = same && ours[(index * RUNS) + run] == theirs[(index * RUNS) + run];
+      for (int run = 0; run < RACY_RUNS; ++run) same = same && ours[(index * RACY_RUNS) + run] == theirs[(index * RACY_RUNS) + run];
       std::printf("   %s: %s\n", FULL_OUTPUTS[index].name, same ? "the same bytes in every run" : "APART");
       CHECK(same);
     } else if (FULL_OUTPUTS[index].texel == 1) {
