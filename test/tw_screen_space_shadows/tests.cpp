@@ -3460,6 +3460,21 @@ static void TestLightFormsGpu(const std::string& before_folder) {
                     .wanted = 4});
   scenes.push_back({.name = "a cluster", .boxes = &box_scene, .lights = ClusterLights(), .wanted = 1});
   scenes.push_back({.name = "an unscored neighbour", .boxes = &box_scene, .lights = NeighbourLights(), .wanted = 4, .range = 10.25f});
+  // INFO: the add-on's first light draw makes its 21 compute shaders (sss_lights, sss_lights_reach's pick, the 16 + 4
+  // light forms) and its buffers; that draw's CPU time on a fresh device (a driver's shader cache can shorten it). The
+  // module's objects cleared after, so the cases below start as before.
+  {
+    sss::Settings at = Defaults();
+    at.lights = 32;
+    RunFrame(MakeFrame(3840, 2160, box_scene, BOX_SUN), at);
+    const auto buffer = MakeBuffer(static_cast<UINT>(scenes[0].lights.size() * sizeof(LightInstance)), D3D11_BIND_VERTEX_BUFFER, scenes[0].lights.data());
+    const auto start = std::chrono::steady_clock::now();
+    lights::OnLightDraw(context.Get(), {.buffer = buffer.Get(), .count = static_cast<UINT>(scenes[0].lights.size()), .stride = sizeof(LightInstance),
+                                        .position = offsetof(LightInstance, light), .colour = offsetof(LightInstance, colour)});
+    const std::chrono::duration<double, std::milli> made = std::chrono::steady_clock::now() - start;
+    std::printf("   INFO the first light draw (its shaders and buffers made): %.1f ms%s\n", made.count(), objects.lights.shader ? "" : " (NOT MADE)");
+    objects = {};
+  }
 
   struct Scale {
     const char* name;
