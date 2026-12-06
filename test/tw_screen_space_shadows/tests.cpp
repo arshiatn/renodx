@@ -4546,7 +4546,8 @@ static void TestScreenSteps(const std::string& before_folder) {
 }
 
 // `measure(after)`'s GPU times in turns (before, after, before, after), said as a row: their means, the difference and
-// the noise (A/A: the two before, B/B: the two after), SLOWER where after is slower by more than both.
+// the noise (A/A: the two before, B/B: the two after), SLOWER where after is slower by more than both. 4 decimals (0.1
+// us; the times are medians of D3D11 timestamps): 3 printed noise below 0.0005 ms as 0.000 and failed 1-microsecond rows.
 static void TimeRow(const std::string& name, const char* before_name, const char* after_name, const std::function<double(bool)>& measure) {
   std::array<double, 4> milliseconds = {};
   for (size_t turn = 0; turn < milliseconds.size(); ++turn) milliseconds[turn] = measure((turn % 2) == 1);
@@ -4554,7 +4555,7 @@ static void TimeRow(const std::string& name, const char* before_name, const char
   const double after = (milliseconds[1] + milliseconds[3]) / 2.0;
   const double noise_before = std::abs(milliseconds[2] - milliseconds[0]);
   const double noise_after = std::abs(milliseconds[3] - milliseconds[1]);
-  std::printf("   %-78s %s %.3f ms, %s %.3f ms (%+.3f; A/A %.3f, B/B %.3f)%s\n", name.c_str(), before_name, before, after_name, after, after - before,
+  std::printf("   %-78s %s %.4f ms, %s %.4f ms (%+.4f; A/A %.4f, B/B %.4f)%s\n", name.c_str(), before_name, before, after_name, after, after - before,
               noise_before, noise_after, (after - before > std::max(noise_before, noise_after)) ? " SLOWER" : "");
 }
 
@@ -4568,7 +4569,8 @@ static void TimeRow(const std::string& name, const char* before_name, const char
 // Light Through Banners 0.35 + Coloured Shadows, the banners' depth this frame), extended_find (Softer), Banners 0.35
 // alone (the sun on the light mode's pass: sss_bend_extended without Find), the light mode with 8 and 32 torches
 // (SkipTorches: 32 fill sss_lights' budget); Length 60, 120, 240, 480, 960 and 1920 (BlockSkipQuads' quads at 100%:
-// (Length - 9) / 4; at 58%, Length x 0.58 rounded up to fours); 100% and 58% render scale; the box scene, the dense
+// (Length - 9) / 4); 100% and 58% render scale (58%: the module's *_steps shaders on both sides, BendShader's pick there:
+// no skip, so the rows are the same bytes twice); the box scene, the dense
 // pillars (the skip's worst case) and the box with the sun in view (no light rows). Then Shogun 2's sss00 (the cascades)
 // and sss01 (groupshared 15,872 -> 17,856 bytes: 6 -> 5 groups an SM on an RTX 5090) at its default 120 samples, 240,
 // 480 and 3840 (its rows 0, 1, 2 and 5: 24, 54, 114 and 954 quads), the box scene.
@@ -4577,6 +4579,21 @@ static void TimeBlockSkip(const std::string& before_folder, D3D_DRIVER_TYPE driv
   std::printf("--block-skip-gpu: this tree's Bend passes without the skips against them as shipped at %u x %u\n", width, height);
   MakeDevice(driver == D3D_DRIVER_TYPE_WARP);
   sss::internal::use_skip_twins = true;
+  auto& runtime = sss::internal::runtime;
+  // Below 100% render scale BendShader takes the *_steps shaders (render width < full width; neither skip, both tiers):
+  // the module's own, put back after UseBendPasses (which fills those slots too), so the 58% rows time what players run.
+  REQUIRE(sss::internal::Prepare(device.Get(), std::max(runtime.objects.width, 1u), std::max(runtime.objects.height, 1u)));
+  const auto shipped_steps = runtime.objects.bend_steps;
+  const auto shipped_steps_short = runtime.objects.bend_steps_short;
+  const auto shipped_extended_steps = runtime.objects.bend_extended_steps;
+  const auto shipped_extended_steps_short = runtime.objects.bend_extended_steps_short;
+  const auto use_passes = [&](const BendPasses& passes, const BendPasses* twins) {
+    UseBendPasses(passes, twins);
+    runtime.objects.bend_steps = shipped_steps;
+    runtime.objects.bend_steps_short = shipped_steps_short;
+    runtime.objects.bend_extended_steps = shipped_extended_steps;
+    runtime.objects.bend_extended_steps_short = shipped_extended_steps_short;
+  };
   const auto folder = std::filesystem::path(before_folder).parent_path() / "e2_cso";
   const BendPasses fresh = LoadBendPasses(folder, "new_");
   const BendPasses old = LoadBendPasses(folder, "ref_");
@@ -4586,7 +4603,6 @@ static void TimeBlockSkip(const std::string& before_folder, D3D_DRIVER_TYPE driv
                                    .position = offsetof(LightInstance, light), .colour = offsetof(LightInstance, colour)};
   const auto render_width = static_cast<UINT>(std::lround(width * 0.58));
   const auto render_height = static_cast<UINT>(std::lround(height * 0.58));
-  auto& runtime = sss::internal::runtime;
   const auto time_row = [](const std::string& name, const auto& measure) { TimeRow(name, "no skips", "skips", measure); };
   struct Row {
     const char* name;
@@ -4638,9 +4654,9 @@ static void TimeBlockSkip(const std::string& before_folder, D3D_DRIVER_TYPE driv
           std::snprintf(name, sizeof(name), "%s %s, Length %4.0f, %s", scene.name, full ? "100%" : " 58%", samples, row.name);
           time_row(name, [&](bool fresh_side) {
             if (fresh_side) {
-              UseBendPasses(fresh, &old);
+              use_passes(fresh, &old);
             } else {
-              UseBendPasses(old);
+              use_passes(old, nullptr);
             }
             return measure(row, settings, frame, full);
           });
@@ -4651,7 +4667,8 @@ static void TimeBlockSkip(const std::string& before_folder, D3D_DRIVER_TYPE driv
   // Resolution below Full (the add-on's 3/4, 1/2 and 1/4; its low march over a smaller texture, fewer samples): BendShader
   // takes the twins there at every Length until this is timed. Each form at its cut Length and the next one up, 100% and
   // 58% render scale, the box scene: "shipped" (ref_ against the pick: the twins, ref_'s bytes; within noise) and "skip
-  // forced" (ref_ against new_ in every slot, the twins off: numbers for a later cut, nothing ships them).
+  // forced" (ref_ against new_ in every slot but the *_steps ones, the twins off: numbers for a later cut, nothing ships
+  // them).
   constexpr std::array<float, ROWS.size()> CUT_LENGTHS = {480.f, 240.f, 240.f, 960.f, 960.f, 960.f};  // ROWS' order
   const std::array<Frame, 2> box_frames = {MakeFrame(width, height, SkipBoxScene(), BOX_SUN),
                                            ScaledFrame(width, height, render_width, render_height, SkipBoxScene(), BOX_SUN)};
@@ -4671,15 +4688,15 @@ static void TimeBlockSkip(const std::string& before_folder, D3D_DRIVER_TYPE driv
           const Frame& frame = box_frames[full ? 0 : 1];
           time_row(std::string(name) + ", shipped", [&](bool fresh_side) {
             if (fresh_side) {
-              UseBendPasses(fresh, &old);
+              use_passes(fresh, &old);
             } else {
-              UseBendPasses(old);
+              use_passes(old, nullptr);
             }
             return measure(row, settings, frame, full);
           });
           time_row(std::string(name) + ", skip forced (numbers)", [&](bool fresh_side) {
             sss::internal::use_skip_twins = !fresh_side;
-            UseBendPasses(fresh_side ? fresh : old);
+            use_passes(fresh_side ? fresh : old, nullptr);
             const double milliseconds = measure(row, settings, frame, full);
             sss::internal::use_skip_twins = true;
             return milliseconds;
