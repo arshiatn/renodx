@@ -107,8 +107,10 @@ static_assert(std::ranges::any_of(plugin::TWEAKS, [](const plugin::TweakEntry& e
   return entry.loader_writes && entry.name == EFFECTS_SLOT;
 }), "tweaks.h lists the loader's effect value");
 // The rows whose refusal raises the "could not turn on every engine option" note: all but the CPU row (refused, its rows
-// hide and the plugin's log says why).
-inline constexpr uint32_t KNOWN_ROWS = ((1u << plugin::ROW_COUNT) - 1u) & ~plugin::RowBit(plugin::ROW_CPU_PLACEMENT);
+// hide and the plugin's log says why) and, until A8, the hand-over row: it has no line on the page yet, and its switch
+// is off for every player.
+inline constexpr uint32_t KNOWN_ROWS = ((1u << plugin::ROW_COUNT) - 1u) & ~plugin::RowBit(plugin::ROW_CPU_PLACEMENT) &
+                                       ~plugin::RowBit(plugin::ROW_HAND_OVER);
 
 // plugin_block.h's ini names in ReShade's narrow form (the plugin reads them as UTF-16; they are ASCII).
 template <size_t N>
