@@ -3430,6 +3430,21 @@ static void TestLightFormsGpu(const std::string& before_folder) {
   const LightForms poisoned_first_hit = LoadLightForms(folder, "npf_");
   ComPtr<ID3D11ComputeShader> reach;
   REQUIRE(SUCCEEDED(device->CreateComputeShader(__sss_lights_reach.data(), __sss_lights_reach.size(), nullptr, reach.GetAddressOf())));
+  // The add-on's embedded light forms run.ps1's own_ bytes (same fxc and flags; case 16 checks the Bend forms so), by
+  // LIGHT_FORM_NAMES then LIGHT_NOSKIP_NAMES: the cases below run own_, so they test the bytes that ship.
+  const std::array<std::span<const uint8_t>, 20> EMBEDDED_LIGHTS = {
+      __sss_bend_lights, __sss_bend_lights_auto, __sss_bend_lights_steps, __sss_bend_lights_auto_steps, __sss_bend_lights_short,
+      __sss_bend_lights_auto_short, __sss_bend_lights_steps_short, __sss_bend_lights_auto_steps_short, __sss_bend_lights_precise,
+      __sss_bend_lights_auto_precise, __sss_bend_lights_steps_precise, __sss_bend_lights_auto_steps_precise, __sss_bend_lights_short_precise,
+      __sss_bend_lights_auto_short_precise, __sss_bend_lights_steps_short_precise, __sss_bend_lights_auto_steps_short_precise,
+      __sss_bend_lights_noskip, __sss_bend_lights_short_noskip, __sss_bend_lights_precise_noskip, __sss_bend_lights_short_precise_noskip};
+  bool light_embeds = true;
+  for (size_t index = 0; index < EMBEDDED_LIGHTS.size(); ++index) {
+    const char* name = (index < LIGHT_FORM_NAMES.size() ? LIGHT_FORM_NAMES[index] : LIGHT_NOSKIP_NAMES[index - LIGHT_FORM_NAMES.size()]);
+    light_embeds = light_embeds && std::ranges::equal(EMBEDDED_LIGHTS[index], ReadFile((folder / (std::string("own_") + name + ".cso")).string()));
+  }
+  std::printf("   the module's embedded light forms this tree's (own_): %s\n", light_embeds ? "yes" : "NO (rebuild twattila-shaders)");
+  CHECK(light_embeds);
 
   const auto box_scene = SkipBoxScene();
   const auto dense_scene = SkipDenseScene();
