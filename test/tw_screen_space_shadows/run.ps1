@@ -422,7 +422,7 @@ if ($BlockSkipGpu -or $BlockSkipPicks) {
     $judge = Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\testbin\scratch\ab_1204\t2_judge_1206.py'
     $rowsFile = Join-Path $testBuild 't2_rows.txt'
     if (Test-Path -LiteralPath $rowsFile) { Move-Item -LiteralPath $rowsFile "$rowsFile.$(Get-Date -Format 'yyyyMMdd_HHmmss').old" }
-    $listed = @(& python -I -B $judge rows $picksFile $rowsFile | ForEach-Object { "$_" })
+    $listed = @(& python -I -B $judge rows $picksFile $rowsFile --hpp (Join-Path $repairRoot 'src\games\twattila\screen_space_shadows.hpp') | ForEach-Object { "$_" })
     $listed | Out-Host
     if ($LASTEXITCODE -eq 0 -and (Test-Path -LiteralPath $rowsFile)) { $arguments += @('--block-skip-gpu', '--rows', $rowsFile) }
     else { Write-Host "-TrimRows: the judge's rows mode exit $LASTEXITCODE (unsure): every row" }
