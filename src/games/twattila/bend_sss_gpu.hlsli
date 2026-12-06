@@ -338,9 +338,10 @@ struct DispatchParameters
 
 #ifdef BEND_SSS_LIGHT_FORM
 	// R-817 L1's slack (ours, round_notes plan_1117 designs\d_sssl_1205.md 2.2): a light draw takes the bit of the listed
-	// light nearest it within RT_LIGHT_MATCH_DISTANCE (0.25 m, rt_local_lights.hlsli), plus 1 cm; and its shader's world
-	// point (`precise` dp4s) may lie this many depth ulps along the ray from ours (the w term's one rounding, cancelling at
-	// far depth: 2 at least, 4 twice that; test only: other counts).
+	// light nearest it within RT_LIGHT_MATCH_DISTANCE (0.25 m, rt_local_lights.hlsli), so the slack is that plus
+	// 0.00992167 m (just under 1 cm; the design's 0.26 m); and its shader's world point (`precise` dp4s) may lie this many
+	// depth ulps along the ray from ours (the w term's one rounding, cancelling at far depth: 2 at least, 4 twice that;
+	// test only: other counts).
 	#define LIGHT_CULL_SLACK_M 0.25992167
 	#ifndef LIGHT_CULL_DEPTH_ULPS
 		#define LIGHT_CULL_DEPTH_ULPS 4
@@ -947,8 +948,9 @@ struct DispatchParameters
 		// march: Wicked Engine's screenspaceshadowCS, MIT, idea only; ours: the sphere test at the pixel this lane writes,
 		// R_j over the light draws' match window, the slack; d_sssl_1205.md 2.2): a lane whose written pixel lies beyond
 		// the light's reach for every light draw that reads its bit writes nothing (its bit stays lit, which those draws
-		// multiply by a falloff of 0), and a group with no lane in reach returns before its reads. A non-finite pixel, a NaN
-		// or infinite distance or radius keep the lane (today's path).
+		// multiply by a falloff of 0), and a group with no lane in reach returns before its reads. A non-finite write_xy, a
+		// NaN or infinite distance or radius keep the lane (today's path). Off-screen pixels and, in Bend's default sampling
+		// mode, the sky and a NaN depth are out of reach (skipped): today's march writes none of them either.
 		bool in_reach = any((asuint(write_xy) & 0x7f800000) == 0x7f800000);
 		[branch] if (!in_reach && all(write_xy >= 0) && all(write_xy < inParameters.RenderSize))
 		{

@@ -916,9 +916,9 @@ inline BendForm PickBendForm(const ShaderSettings& settings) {
   return {.steps = steps, .short_tier = short_tier};
 }
 
-// The march for the uploaded settings (the sun's Compute; the torch lights' where no light forms are embedded; `march`:
-// another march's uploaded constants, Resolution's below Full; null: objects.uploaded): the plain sss_bend or
-// (`extended`) sss_bend_extended's `variant`, in PickBendForm's form.
+// The march for the uploaded settings (the sun's Compute; the torch lights' below LIGHT_FORMS_LENGTH or where no light
+// forms are embedded; `march`: another march's uploaded constants, Resolution's below Full; null: objects.uploaded): the
+// plain sss_bend or (`extended`) sss_bend_extended's `variant`, in PickBendForm's form.
 inline ID3D11ComputeShader* BendShader(const DeviceObjects& objects, bool extended, size_t variant, const ShaderSettings* march = nullptr) {
   const auto [steps, short_tier] = PickBendForm(march != nullptr ? *march : objects.uploaded);
   // The block skip only from the Length where an RTX 5090 at 4K was faster with it in every row of night 12-04's T2
