@@ -866,9 +866,10 @@ inline void MirrorAnimationPages(int pages) {
       const internal::ValuesKey key = internal::ReadValuesKey(internal::ANIMATION_PAGES_KEY.data(), 0);
       internal::animation_pages_mirrored = key.mirrored;
       if (!internal::animation_pages_at_start.has_value()) {
-        const bool in_range =
-            (key.plugin_read >= plugin::ANIMATION_PAGES_MIN && key.plugin_read <= plugin::ANIMATION_PAGES_MAX);
-        internal::animation_pages_at_start = (in_range ? key.plugin_read : 0);
+        internal::animation_pages_at_start =
+            ((key.plugin_read >= plugin::ANIMATION_PAGES_MIN && key.plugin_read <= plugin::ANIMATION_PAGES_MAX)
+                 ? key.plugin_read
+                 : 0);
       }
     }
     const int pages_at_start = (internal::StartNotDx11() ? 0 : *internal::animation_pages_at_start);

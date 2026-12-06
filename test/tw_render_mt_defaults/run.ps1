@@ -145,7 +145,7 @@ Check ((Read-Source 'graphics_page.hpp') -match '(?s)\.key = "FasterGameCpuCode"
 Check ($text.Contains('ANIM_PAGES = twattila::attila64_plugin::ROW_ANIM_PAGES,')) 'PluginRow::ANIM_PAGES = ROW_ANIM_PAGES'
 Check ($text.Contains('{.match = "GraphicsAnimationPages", .plugin_row = PluginRow::ANIM_PAGES},') `
        -and $text.Contains("{.match = `"GraphicsBigBattleFix`"},`n")) 'GraphicsAnimationPages in GAME_CODE_ROWS with PluginRow::ANIM_PAGES, GraphicsBigBattleFix still hidden on the port'
-Check ($text -match 'MirrorAnimationPages\(\s+ANIMATION_PAGE_COUNTS\[std::clamp\(static_cast<int>\(animation_pages_row\), 0,') 'the animation pages row''s count mirrored for the next start'
+Check ($text -match '(?s)animation_pages_choice =\s+std::clamp\(static_cast<int>\(animation_pages_row\), 0,.{0,120}?MirrorAnimationPages\(ANIMATION_PAGE_COUNTS\[animation_pages_choice\]\);') 'the animation pages row''s count mirrored for the next start'
 Check ($text.Contains('constexpr std::array<int, 4> ANIMATION_PAGE_COUNTS = {0, 16, 32, 64};') `
        -and $text.Contains('.labels = {"Game''s", "16", "32", "64"},') -and $text.Contains('{"GraphicsAnimationPages", 0.f},')) 'GraphicsAnimationPages: Game''s / 16 / 32 / 64, default Game''s, in the Graphics defaults'
 Check ($text.Contains('&& twattila::attila64_plugin_link::AnimationPagesPending();')) 'GraphicsAnimationPages restart note'

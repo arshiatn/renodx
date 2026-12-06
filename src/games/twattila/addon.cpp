@@ -1119,6 +1119,13 @@ float big_battle_fix = 0.f;
 // engine plugin's animation pages row; 0 = the game's own count).
 float animation_pages_row = 0.f;
 constexpr std::array<int, 4> ANIMATION_PAGE_COUNTS = {0, 16, 32, 64};
+// A count outside the plugin's range would be written, stored by nobody, and keep the restart note up for good.
+static_assert(std::ranges::all_of(ANIMATION_PAGE_COUNTS, [](int pages) {
+                return pages == 0
+                       || (pages >= twattila::attila64_plugin::ANIMATION_PAGES_MIN
+                           && pages <= twattila::attila64_plugin::ANIMATION_PAGES_MAX);
+              }),
+              "every Big Battle Animation Room choice is 0 or a count the engine plugin stores");
 float small_soldiers_as_sprites = 0.f;
 float sprite_size = 20.f;  // pixels on screen
 float ssr_denoiser = 1.f;  // ssr_hiz.hpp: the resolve's history
@@ -2441,9 +2448,9 @@ void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchain* swap
       // src: the 32-bit shadow_map::Set call below (the row on and the rays' shadows on).
       twattila::attila64_plugin_link::MirrorShadowCascades(shadow_cascades_row != 0.f && rt_settings.shadows_only);
       // A hand-edited ReShade.ini may hold any choice: the nearest one of the table.
-      twattila::attila64_plugin_link::MirrorAnimationPages(
-          ANIMATION_PAGE_COUNTS[std::clamp(static_cast<int>(animation_pages_row), 0,
-                                           static_cast<int>(ANIMATION_PAGE_COUNTS.size()) - 1)]);
+      const int animation_pages_choice =
+          std::clamp(static_cast<int>(animation_pages_row), 0, static_cast<int>(ANIMATION_PAGE_COUNTS.size()) - 1);
+      twattila::attila64_plugin_link::MirrorAnimationPages(ANIMATION_PAGE_COUNTS[animation_pages_choice]);
       // The scale rows' hooks, folded as the 32-bit hooks fold them (graphics_hooks.hpp OnUnitDistances, its battle
       // budget 1 until Big Battle Fix; engine_code.hpp's 1 / Model Detail squared); the other scales neutral.
       std::array<float, plugin::SCALE_COUNT> scales = plugin::NEUTRAL_SCALES;
