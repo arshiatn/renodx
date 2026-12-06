@@ -19,10 +19,11 @@
 #include "sites.h"
 #include "trampoline.hpp"
 
-// The plugin's checks on the game in memory and its writes there: the game build, each site's bytes and neighbours,
-// the foreign table, the hook, the patch or the mid-function stub through the loader, a patch's way back, and the
-// re-check of what was written. Everything is read at the game's fixed addresses; game code is written only through the
-// loader, and a mid-function stub or a hand-made one goes into code memory the loader hands out.
+// The plugin's checks on the game in memory and its writes there: each site's bytes and neighbours, the foreign
+// table, the patch or the mid-function stub through the loader, a patch's way back, and the re-check of what was
+// written (the game build's check and the loader's hook are in main.cpp's init). Everything is read at the game's
+// fixed addresses; game code is written only through the loader, and a mid-function stub or a hand-made one goes into
+// code memory the loader hands out.
 namespace twattila::attila64_plugin {
 
 enum Refusal : uint8_t {
@@ -50,6 +51,9 @@ struct SiteCheck {
 // A patch is one instruction's immediate. A mid-function site holds the plugin's own jump, a hand-made stub's site too.
 // A check site is only compared, so its window bounds it.
 // SITES is indexed by label (main.cpp's applied sites too).
+// A page of code memory. WriteNearCode puts the first page's access back over the whole block it wrote, which is right
+// only while a block spans at most two pages: no block is bigger than a page (asserted where each block is sized).
+inline constexpr size_t PAGE_BYTES = 0x1000;
 static_assert([] {
   for (size_t index = 0; index < SITES.size(); ++index) {
     if (SITES[index].label != index) return false;
@@ -80,6 +84,21 @@ static_assert(std::ranges::all_of(HELD_RANGES, [](const HeldRange& range) {
   return site.label == range.label && site.row == range.row && site.kind == SITE_RAW_STUB && range.lo <= site.address
          && site.address + site.length <= range.hi;
 }), "each held range names a hand-made stub's site of its row, inside the range");
+// What the install and the game-start re-check take for granted about a generated table.
+static_assert(std::ranges::all_of(SITES, [](const Site& site) {
+  return site.kind == SITE_CHECK || site.address / PAGE_BYTES == (site.address + site.length - 1) / PAGE_BYTES;
+}), "a written site lies within one page: the loader's write of a site never crosses a page");
+static_assert(std::ranges::all_of(SITES, [](const Site& site) {
+  return std::ranges::all_of(SITES, [&site](const Site& other) {
+    return other.label == site.label || site.address + site.length <= other.address
+           || other.address + other.length <= site.address;
+  });
+}), "no two sites overlap: one row's write would be another's DIFFERS");
+static_assert(std::ranges::all_of(SITES, [](const Site& site) {
+  return std::ranges::none_of(HELD_RANGES, [&site](const HeldRange& range) {
+    return range.label != site.label && site.address < range.hi && site.address + site.length > range.lo;
+  });
+}), "no site shares a byte with another site's held range: the game-start re-check skips only the range's own site");
 
 // What is at a site once it is in: for a hook what to call for the original (a mid-function site: its trampoline; a
 // hand-made stub's site: the stub), and the site's bytes right after (the loader's jump plus any stale tail byte; a
@@ -112,18 +131,16 @@ static_assert(MEDIUM_EXTRA_OFFSET + sizeof(uint32_t) <= MEDIUM_CASCADES.size()
                               || site.length == sizeof(uint32_t);
                      }),
               "a cascade site holds one 32-bit number, as each of Medium's two writes");
-
-// READY when the loader and the game build are the ones the sites were made for.
-[[nodiscard]] inline Status CheckIdentity(const LoaderApi& api) {
-  if (api.api_version < LOADER_API_VERSION || api.game_lo != GAME_LO || api.game_hi < GAME_HI_MIN) {
-    return STATUS_WRONG_LOADER;
-  }
-  if (std::memcmp(reinterpret_cast<const void*>(GAME_LO), ELF_MAGIC.data(), ELF_MAGIC.size()) != 0
-      || std::memcmp(reinterpret_cast<const void*>(BUILD_ID_NOTE_ADDRESS), BUILD_ID_NOTE.data(), BUILD_ID_NOTE.size()) != 0) {
-    return STATUS_WRONG_GAME;
-  }
-  return STATUS_READY;
-}
+// The four cascade sites by name: main.cpp copies the site's length from MEDIUM_CASCADES at the count or extra offset
+// (IsShadowSizeSite would take an 8-byte one for a size, and the copy would read past Medium's writes).
+static_assert(std::ranges::all_of(std::array{LABEL_SHADOW_COUNT_HIGH, LABEL_SHADOW_COUNT_MAX, LABEL_SHADOW_EXTRA_HIGH,
+                                             LABEL_SHADOW_EXTRA_MAX},
+                                  [](SiteLabel label) {
+                                    const Site& site = SITES[label];
+                                    return site.kind == SITE_PATCH && site.row == ROW_SHADOW_MAP
+                                           && site.length == sizeof(uint32_t);
+                                  }),
+              "each of the four cascade labels is a patch site of the shadow row that holds one 32-bit number");
 
 [[nodiscard]] inline SiteCheck CheckSite(const Site& site, std::span<const Foreign> foreign) {
   const uintptr_t window_start = site.address - SITE_MARGIN;
@@ -156,24 +173,18 @@ static_assert(MEDIUM_EXTRA_OFFSET + sizeof(uint32_t) <= MEDIUM_CASCADES.size()
   return hash == (site_written ? range.span_hash : range.whole_hash);
 }
 
-// The loader's hook on a site CheckSite accepted; on success *applied holds the original and the bytes written.
-[[nodiscard]] inline Refusal ApplySite(const LoaderApi& api, const Site& site, void* replacement, AppliedSite* applied) {
-  const uint8_t* expect = site.window.data() + SITE_MARGIN;
-  applied->original = api.hook(site.address, expect, site.length, replacement);
-  if (applied->original == nullptr) {
-    const bool unchanged = std::memcmp(reinterpret_cast<const void*>(site.address), expect, site.length) == 0;
-    return (unchanged ? REFUSAL_NO_MEMORY : REFUSAL_WRITE_FAILED);
-  }
-  std::memcpy(applied->bytes.data(), reinterpret_cast<const void*>(site.address), site.length);
-  applied->applied = true;
-  return REFUSAL_NONE;
+// The site holds the bytes of `applied`: what a write asked the loader for, right after it (a "written" from the
+// loader is not taken on trust), and what was written, at the game's start.
+[[nodiscard]] inline bool SiteUnchanged(const Site& site, const AppliedSite& applied) {
+  return std::memcmp(reinterpret_cast<const void*>(site.address), applied.bytes.data(), site.length) == 0;
 }
 
 // `bytes` into code memory of the loader's at `code`. Memory the loader maps without write access is opened for the
 // copy and closed again (the loader's own writes look after themselves); execute access stays on, since the loader's
 // own stubs share the page. False when it could not be opened, or when its first and last byte have different access
 // (one access could not be put back for both): nothing is written. *close_error: the Win32 error when it could not be
-// closed again (the bytes are in and the memory stays writable), else 0.
+// closed again (the bytes are in and the memory stays writable), else 0. One access is put back over the whole block:
+// a block is no bigger than a page (PAGE_BYTES).
 [[nodiscard]] inline bool WriteNearCode(uint8_t* code, std::span<const uint8_t> bytes, DWORD* close_error) {
   *close_error = 0;
   MEMORY_BASIC_INFORMATION page = {};
@@ -198,18 +209,19 @@ static_assert(MEDIUM_EXTRA_OFFSET + sizeof(uint32_t) <= MEDIUM_CASCADES.size()
 
 // A site CheckSite accepted becomes, through the loader, a jump to `target` with int3 after it. `target` is code near
 // the game that is whole before the site points at it: a mid-function site's stub or a hand-made one (game_code.hpp).
-// On success *applied holds `target` and the bytes written.
+// On success *applied holds `target` and the bytes written; the site must hold them after the loader's "written".
 [[nodiscard]] inline Refusal ApplyJump(const LoaderApi& api, const Site& site, uintptr_t target, AppliedSite* applied) {
   std::array<uint8_t, SITE_MAX_LENGTH> jump = {};
   jump.fill(0xcc);  // int3
   jump[0] = 0xe9;   // jmp rel32
   const auto displacement = static_cast<uint32_t>(target - (site.address + trampoline::JUMP_BYTES));
   std::memcpy(jump.data() + 1, &displacement, sizeof(displacement));
-  if (api.patch(site.address, site.window.data() + SITE_MARGIN, jump.data(), site.length) == 0) {
+  std::memcpy(applied->bytes.data(), jump.data(), site.length);
+  if (api.patch(site.address, site.window.data() + SITE_MARGIN, jump.data(), site.length) == 0
+      || !SiteUnchanged(site, *applied)) {
     return REFUSAL_WRITE_FAILED;
   }
   applied->original = reinterpret_cast<void*>(target);
-  std::memcpy(applied->bytes.data(), reinterpret_cast<const void*>(uintptr_t{site.address}), site.length);
   applied->applied = true;
   return REFUSAL_NONE;
 }
@@ -218,6 +230,7 @@ static_assert(MEDIUM_EXTRA_OFFSET + sizeof(uint32_t) <= MEDIUM_CASCADES.size()
 // loader, the site's jump to it (ApplyJump). On success *applied holds the trampoline (the site's instructions and the
 // jump back) and the bytes written. `handler` runs only while a bit of `gate_mask` is set in *gate. A refused site
 // keeps the game's bytes; the code memory taken for it is not given back (the loader has no call for that).
+static_assert(trampoline::MID_STUB_CAPACITY <= PAGE_BYTES, "a mid-function site's stub is no bigger than a page");
 [[nodiscard]] inline Refusal ApplyMidSite(const LoaderApi& api, const Site& site, trampoline::MidHandler handler,
                                           const std::atomic<uint32_t>* gate, uint32_t gate_mask, AppliedSite* applied) {
   auto* code = static_cast<uint8_t*>(api.code_near_game(trampoline::MID_STUB_FIXED_BYTES + site.length));
@@ -246,28 +259,32 @@ static_assert(MEDIUM_EXTRA_OFFSET + sizeof(uint32_t) <= MEDIUM_CASCADES.size()
 }
 
 // A patch site CheckSite accepted: `bytes` (the site's length) written over the game's through the loader; with
-// nullptr nothing is written and the site is in with the game's bytes (a check site always so).
+// nullptr nothing is written and the site is in with the game's bytes (a check site always so). After the loader's
+// "written" the site must hold `bytes`.
 [[nodiscard]] inline Refusal ApplyPatch(const LoaderApi& api, const Site& site, const uint8_t* bytes, AppliedSite* applied) {
-  if (bytes != nullptr && api.patch(site.address, site.window.data() + SITE_MARGIN, bytes, site.length) == 0) {
-    return REFUSAL_WRITE_FAILED;
+  if (bytes != nullptr) {
+    std::memcpy(applied->bytes.data(), bytes, site.length);
+    if (api.patch(site.address, site.window.data() + SITE_MARGIN, bytes, site.length) == 0
+        || !SiteUnchanged(site, *applied)) {
+      return REFUSAL_WRITE_FAILED;
+    }
+  } else {
+    std::memcpy(applied->bytes.data(), reinterpret_cast<const void*>(site.address), site.length);
   }
-  std::memcpy(applied->bytes.data(), reinterpret_cast<const void*>(site.address), site.length);
   applied->applied = true;
   return REFUSAL_NONE;
 }
 
 // An applied patch site, check site (nothing to put back) or hand-made stub's site out again (a later site of its row
 // failed): the game's bytes back where ours were written.
-// False when the loader could not write them back; the site counts as out either way.
+// False when the loader could not write them back, or said it had and the site does not hold them; the site counts
+// as out either way.
 [[nodiscard]] inline bool RevertPatch(const LoaderApi& api, const Site& site, AppliedSite* applied) {
   const uint8_t* expect = site.window.data() + SITE_MARGIN;
   applied->applied = false;
   if (std::memcmp(applied->bytes.data(), expect, site.length) == 0) return true;
-  return api.patch(site.address, applied->bytes.data(), expect, site.length) != 0;
-}
-
-[[nodiscard]] inline bool SiteUnchanged(const Site& site, const AppliedSite& applied) {
-  return std::memcmp(reinterpret_cast<const void*>(site.address), applied.bytes.data(), site.length) == 0;
+  return api.patch(site.address, applied->bytes.data(), expect, site.length) != 0
+         && std::memcmp(reinterpret_cast<const void*>(site.address), expect, site.length) == 0;
 }
 
 // True when every entry holds the loader's own entry hook: a jmp rel32 to its way in, `mov rax, imm64; jmp rax`, whose

@@ -661,30 +661,6 @@ int wmain(int argc, wchar_t** argv) {
   WriteTweakObjects();
   WriteLoaderGuards();
 
-  // Identity.
-  Expect(CheckIdentity(api) == STATUS_READY, "identity: accepted");
-  {
-    LoaderApi other = api;
-    other.api_version = 0;
-    Expect(CheckIdentity(other) == STATUS_WRONG_LOADER, "identity: api version 0");
-    other = api;
-    other.game_lo = 0x10000;
-    Expect(CheckIdentity(other) == STATUS_WRONG_LOADER, "identity: another game start");
-    other = api;
-    other.game_hi = GAME_HI_MIN - 1;
-    Expect(CheckIdentity(other) == STATUS_WRONG_LOADER, "identity: game range too short");
-    other = api;
-    other.api_version = 2;
-    other.game_hi = GAME_HI_MIN + 0x1000;
-    Expect(CheckIdentity(other) == STATUS_READY, "identity: a newer api and a longer range");
-  }
-  *at(BUILD_ID_NOTE_ADDRESS + 35) ^= 1;
-  Expect(CheckIdentity(api) == STATUS_WRONG_GAME, "identity: another build id");
-  *at(BUILD_ID_NOTE_ADDRESS + 35) ^= 1;
-  *at(GAME_LO + 1) ^= 1;
-  Expect(CheckIdentity(api) == STATUS_WRONG_GAME, "identity: no ELF magic");
-  *at(GAME_LO + 1) ^= 1;
-
   // Block v2's size, and the per-site tables: one label per site, each label with its own hook (a swapped pair would
   // put a hook with another signature at a game site).
   Expect(VERSION == 2 && BlockBytes(0) == 0 && BlockBytes(1) == 40 && BlockBytes(2) == 216 && sizeof(Block) == 216,
@@ -769,22 +745,13 @@ int wmain(int argc, wchar_t** argv) {
     Expect(foreign_at(site.address + site.length, 0, FOREIGN_TARGET).refusal == REFUSAL_NONE, "foreign: a target after");
   }
 
-  // Apply, snapshot, re-check; the loader's two failures.
+  // A hooked site: a second check sees the loader's jump. (The plugin's own hook step, its snapshot and the loader's
+  // failures run through the DLL's init below.)
   {
     const Site& site = SITES[ROW_BONE_FLUSH];
-    AppliedSite applied;
-    hook_mode = HOOK_NO_MEMORY;
-    Expect(ApplySite(api, site, REPLACEMENTS[site.label], &applied) == REFUSAL_NO_MEMORY, "apply: no memory");
-    hook_mode = HOOK_WRITE_FAILS;
-    Expect(ApplySite(api, site, REPLACEMENTS[site.label], &applied) == REFUSAL_WRITE_FAILED, "apply: write failed");
-    hook_mode = HOOK_NORMAL;
-    write_game();
-    Expect(ApplySite(api, site, REPLACEMENTS[site.label], &applied) == REFUSAL_NONE && applied.original != nullptr,
-           "apply: hooked");
-    Expect(applied.bytes[0] == 0xe9 && SiteUnchanged(site, applied), "apply: snapshot of the jump");
-    Expect(CheckSite(site, {}).refusal == REFUSAL_DIFFERS, "apply: a second check sees our bytes");
-    *at(site.address + 4) ^= 1;
-    Expect(!SiteUnchanged(site, applied), "apply: a later change is seen");
+    Expect(api.hook(site.address, site.window.data() + SITE_MARGIN, site.length, REPLACEMENTS[site.label]) != nullptr
+               && CheckSite(site, {}).refusal == REFUSAL_DIFFERS,
+           "apply: a second check sees our bytes");
   }
 
   // The patch kind: nothing to write, a write, the loader's refusal, and the way back.
@@ -803,6 +770,10 @@ int wmain(int argc, wchar_t** argv) {
     applied = {};
     Expect(ApplyPatch(api, site, doubled_bytes, &applied) == REFUSAL_WRITE_FAILED && !applied.applied && site_untouched(site),
            "patch: the loader's refusal leaves the game's bytes");
+    lying_patch_calls = 1u << 0;
+    Expect(ApplyPatch(api, site, doubled_bytes, &applied) == REFUSAL_WRITE_FAILED && !applied.applied
+               && site_untouched(site) && lying_patch_calls == 0,
+           "patch: a loader that says written and wrote nothing is a failed write");
     Expect(ApplyPatch(api, site, doubled_bytes, &applied) == REFUSAL_NONE && applied.applied
                && std::memcmp(at(site.address), doubled_bytes, site.length) == 0 && SiteUnchanged(site, applied),
            "patch: written, snapshot of the new bytes");
@@ -816,6 +787,10 @@ int wmain(int argc, wchar_t** argv) {
                && std::memcmp(at(site.address), expect, site.length) == 0,
            "patch: the way back puts the game's bytes in again");
     Expect(ApplyPatch(api, site, doubled_bytes, &applied) == REFUSAL_NONE, "patch: written again");
+    lying_patch_calls = 1u << 0;
+    Expect(!RevertPatch(api, site, &applied) && !applied.applied && lying_patch_calls == 0
+               && std::memcmp(at(site.address), doubled_bytes, site.length) == 0,
+           "patch: a way back the loader says it wrote and did not is reported, the site keeps our bytes");
     failing_patch_calls = 1u << 0;
     Expect(!RevertPatch(api, site, &applied) && !applied.applied && !site_untouched(site),
            "patch: a refused way back is reported, the site counts as out");
@@ -1820,14 +1795,18 @@ int wmain(int argc, wchar_t** argv) {
   write_game();
   for (const Site& site : SITES) {
     if (site.kind == SITE_PATCH || site.kind == SITE_CHECK) continue;
-    AppliedSite applied;
-    const Refusal refusal =
-        ((site.kind == SITE_MID)
-             ? ApplyMidSite(api, site, reinterpret_cast<trampoline::MidHandler>(REPLACEMENTS[site.label]),
-                            &block.scales_active, MID_SITE_SCALES[site.label], &applied)
-             : ApplySite(api, site, REPLACEMENTS[site.label], &applied));
-    Expect(refusal == REFUSAL_NONE, "hooks: site hooked");
-    originals[site.label] = applied.original;
+    if (site.kind == SITE_MID) {
+      AppliedSite applied;
+      Expect(ApplyMidSite(api, site, reinterpret_cast<trampoline::MidHandler>(REPLACEMENTS[site.label]),
+                          &block.scales_active, MID_SITE_SCALES[site.label], &applied)
+                 == REFUSAL_NONE,
+             "hooks: site hooked");
+      originals[site.label] = applied.original;
+    } else {
+      originals[site.label] =
+          api.hook(site.address, site.window.data() + SITE_MARGIN, site.length, REPLACEMENTS[site.label]);
+      Expect(originals[site.label] != nullptr, "hooks: site hooked");
+    }
   }
   expect_hook_bodies(&block);
   // The pass draw hook names the render core's drawing thread before it reads the row's bit (battle_core.hpp).
@@ -2552,6 +2531,53 @@ int wmain(int argc, wchar_t** argv) {
   }
   hook_mode = HOOK_NORMAL;
 
+  // Every hook call fails with the site's first byte changed under it (the fake loader's stand-in for another
+  // party's write in between): a row's first hook site says WRITE_FAILED and holds that byte, its later one is skipped
+  // for the row; the rows without a hook go in, but for the soldier parts row, out with the model detail row's hook.
+  write_game();
+  hook_mode = HOOK_WRITE_FAILS;
+  {
+    const auto [plugin, result] = init_copy(L"hook_write_fails", MODULE_NAME, api);
+    hook_mode = HOOK_NORMAL;
+    constexpr uint32_t NO_HOOK_ROWS = RowBit(ROW_SHADOW_MAP) | RowBit(ROW_SPRITES);
+    Expect(result == 0 && status_of(plugin) == STATUS_READY && plugin.block->rows_applied == NO_HOOK_ROWS
+               && plugin.block->rows_refused == ((ALL_ROWS & ~NO_HOOK_ROWS) | OFF_ROWS)
+               && Logged("site PACK_ENTRY 0x3416d50: skipped (WRITE_FAILED)") && !Logged("skipped (NO_MEMORY)")
+               && Logged("PARTS_CALL 0x33f2cb8: skipped (ROW)"),
+           "dll: a hook whose bytes changed under the loader's write leaves every hook row out (WRITE_FAILED)");
+    uint32_t rows_seen = 0;
+    bool hook_lines = true;
+    for (const Site& site : SITES) {
+      const uint32_t row = RowBit(static_cast<Row>(site.row));
+      if (site.kind != SITE_HOOK || (ALL_ROWS & row) == 0) continue;
+      char line[96];
+      std::snprintf(line, sizeof(line), "renodx_attila64: site %s %#x: skipped (%s)", LABEL_WORDS[site.label], site.address,
+                    (((rows_seen & row) == 0) ? "WRITE_FAILED" : "ROW"));
+      const uint8_t first_byte = site.window[SITE_MARGIN] ^ (((rows_seen & row) == 0) ? 0xff : 0);
+      hook_lines = hook_lines && Logged(line) && *at(site.address) == first_byte;
+      rows_seen |= row;
+    }
+    Expect(hook_lines && rows_seen == (ALL_ROWS & ~NO_HOOK_ROWS & ~RowBit(ROW_SOLDIER_PARTS)),
+           "dll: each row's first hook site has its WRITE_FAILED line, a later one its row's");
+  }
+
+  // The loader says it hooked the first site (the bone flush row's) and left the game's bytes there: a failed write,
+  // that row is out and the other rows go in.
+  write_game();
+  lying_hook_calls = 1;
+  {
+    const auto [plugin, result] = init_copy(L"hook_lies", MODULE_NAME, api);
+    Expect(result == 0 && lying_hook_calls == 0 && plugin.block->rows_applied == (ALL_ROWS & ~RowBit(ROW_BONE_FLUSH))
+               && plugin.block->rows_refused == (RowBit(ROW_BONE_FLUSH) | OFF_ROWS) && plugin.block->rows_tried == ALL_ROWS
+               && Logged("site PACK_ENTRY 0x3416d50: skipped (WRITE_FAILED)") && !Logged("PACK_ENTRY 0x3416d50: applied")
+               && site_untouched(SITES[LABEL_PACK_ENTRY]) && Logged("rows: bone flush off, pass draw on"),
+           "dll: a hook the loader only claims is a failed write, its row out and the other rows in");
+    plugin.game_started(&api);
+    char sites_in[64];
+    std::snprintf(sites_in, sizeof(sites_in), "game started: %zu sites unchanged", FAKE_GAME_SITE_COUNT - 1);
+    Expect(plugin.block->rows_changed.load() == 0 && Logged(sites_in), "dll: the claimed hook's site is not re-checked");
+  }
+
   // The loader refuses the sprite site's jump (the only write of this init: the shadow sizes stay the game's): the
   // site keeps the game's bytes, its row is out and the other rows go in.
   write_game();
@@ -2910,6 +2936,23 @@ int wmain(int argc, wchar_t** argv) {
                && !Logged("could not be put back"),
            "shadow: after a refused write the row's later sites are skipped for the row, only the earlier ones withdrawn");
   }
+  // The loader says it wrote the second size and wrote nothing: the same as a refused write, the game's bytes
+  // everywhere and no size reported as patched.
+  write_game();
+  lying_patch_calls = 1u << 1;
+  {
+    const auto [plugin, result] = init_copy(L"shadow_second_write_lies", MODULE_NAME, api);
+    Expect(result == 0 && lying_patch_calls == 0 && plugin.block->rows_applied == (ALL_ROWS & ~RowBit(ROW_SHADOW_MAP))
+               && plugin.block->rows_refused == (RowBit(ROW_SHADOW_MAP) | OFF_ROWS) && shadow_sizes(2048.f, 1024.f)
+               && !Logged("renodx_attila64: shadow map"),
+           "shadow: a second write the loader only claims leaves the row out and the game's bytes everywhere");
+    Expect(Logged("site SHADOW_SIZE_MAX 0x30e46eb: skipped (WRITE_FAILED)") && Logged("site SHADOW_COUNT_MAX 0x30e470c: skipped (ROW)")
+               && Logged("site SHADOW_EXTRA_MAX 0x30e4717: skipped (ROW)") && Logged("site SHADOW_SIZE_MEDIUM 0x30e4737: skipped (ROW)")
+               && Logged("site SHADOW_SIZE_HIGH 0x30e46b7: withdrawn") && Logged("site SHADOW_COUNT_HIGH 0x30e46d8: withdrawn")
+               && Logged("site SHADOW_EXTRA_HIGH 0x30e46e3: withdrawn") && !Logged("_MAX 0x30e46eb: withdrawn")
+               && !Logged("could not be put back"),
+           "shadow: after a claimed write the row's later sites are skipped for the row, the earlier ones withdrawn");
+  }
   // The loader refuses the third write and then the first put-back (the sprite site's write comes between them): that
   // size keeps our bytes, its line says so, the row stays out and none of its sites is re-checked at the game's start.
   write_game();
@@ -2941,8 +2984,28 @@ int wmain(int argc, wchar_t** argv) {
   *at(BUILD_ID_NOTE_ADDRESS + 20) ^= 1;
   {
     const auto [plugin, result] = init_copy(L"wrong_game", MODULE_NAME, api);
-    Expect(result == 1 && status_of(plugin) == STATUS_WRONG_GAME && every_site_untouched() && !Logged("loader frame cap"),
+    Expect(result == 1 && status_of(plugin) == STATUS_WRONG_GAME && every_site_untouched() && !Logged("loader frame cap")
+               && Logged("renodx_attila64: not used: another game build"),
            "dll: another game build refuses and writes nothing");
+  }
+  // write_game puts the fake game's header back after each of these cases.
+  write_game();
+  *at(GAME_LO + 1) ^= 1;
+  {
+    const auto [plugin, result] = init_copy(L"no_elf_magic", MODULE_NAME, api);
+    Expect(result == 1 && status_of(plugin) == STATUS_WRONG_GAME && every_site_untouched()
+               && Logged("renodx_attila64: not used: another game build"),
+           "dll: no ELF magic at the game's start refuses and writes nothing");
+  }
+  // The loader's range is checked first and alone decides: with another game start nothing of the game is read.
+  {
+    LoaderApi other_start = api;
+    other_start.game_lo = 0x10000;
+    const auto [plugin, result] = init_copy(L"wrong_start_no_magic", MODULE_NAME, other_start);
+    Expect(result == 1 && status_of(plugin) == STATUS_WRONG_LOADER && every_site_untouched()
+               && Logged("renodx_attila64: not used: loader interface or game range not as written for")
+               && !Logged("another game build"),
+           "dll: another game start and no ELF magic: the loader's line (the range is checked before the game is read)");
   }
 
   write_game();
@@ -2950,9 +3013,33 @@ int wmain(int argc, wchar_t** argv) {
     LoaderApi short_range = api;
     short_range.game_hi = GAME_HI_MIN - 1;
     const auto [plugin, result] = init_copy(L"wrong_loader", MODULE_NAME, short_range);
-    Expect(result == 1 && status_of(plugin) == STATUS_WRONG_LOADER && site_untouched(SITES[0]) && !Logged("loader frame cap"),
+    Expect(result == 1 && status_of(plugin) == STATUS_WRONG_LOADER && every_site_untouched() && !Logged("loader frame cap")
+               && Logged("renodx_attila64: not used: loader interface or game range not as written for"),
            "dll: a short game range refuses");
   }
+  for (const auto& [folder, api_version, game_lo, what] :
+       {std::tuple{L"wrong_api", uint32_t{0}, uintptr_t{GAME_LO}, "dll: api version 0 refuses and writes nothing"},
+        std::tuple{L"wrong_start", uint32_t{LOADER_API_VERSION}, uintptr_t{0x10000},
+                   "dll: another game start refuses and writes nothing"}}) {
+    LoaderApi other = api;
+    other.api_version = api_version;
+    other.game_lo = game_lo;
+    const auto [plugin, result] = init_copy(folder, MODULE_NAME, other);
+    Expect(result == 1 && status_of(plugin) == STATUS_WRONG_LOADER && every_site_untouched() && !Logged("loader frame cap")
+               && Logged("renodx_attila64: not used: loader interface or game range not as written for"),
+           what);
+  }
+  {
+    LoaderApi newer = api;
+    newer.api_version = LOADER_API_VERSION + 1;
+    newer.game_hi = GAME_HI_MIN + 0x1000;
+    const auto [plugin, result] = init_copy(L"newer_loader", MODULE_NAME, newer);
+    Expect(result == 0 && status_of(plugin) == STATUS_READY && plugin.block->rows_applied == ALL_ROWS
+               && plugin.block->rows_refused == OFF_ROWS && *at(SITES[LABEL_PACK_ENTRY].address) == 0xe9
+               && Logged("PACK_ENTRY 0x3416d50: applied") && !Logged("not used:"),
+           "dll: a newer api and a longer game range are accepted, the sites go in");
+  }
+  write_game();
   {
     const auto [plugin, result] = init_copy(L"renamed", L"renodx_attila64_old.dll", api);
     Expect(result == 1 && status_of(plugin) == STATUS_WRONG_LOADER && Logged("renamed") && every_site_untouched()

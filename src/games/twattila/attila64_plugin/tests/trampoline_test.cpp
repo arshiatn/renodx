@@ -290,6 +290,10 @@ int main() {
     Expect(ApplyMidSite(api, bed.site, &TestHandler, &gate, GATE_MASK, &applied) == REFUSAL_WRITE_FAILED && !applied.applied
                && untouched(),
            "refused: the loader did not write the site (WRITE_FAILED)");
+    lying_patch_calls = 1;
+    Expect(ApplyMidSite(api, bed.site, &TestHandler, &gate, GATE_MASK, &applied) == REFUSAL_WRITE_FAILED && !applied.applied
+               && lying_patch_calls == 0 && untouched(),
+           "refused: the loader said written and left the site's bytes (WRITE_FAILED)");
 
     // Code memory the loader mapped without write access: opened for the copy, closed again.
     auto* next_code = static_cast<uint8_t*>(FakeCodeNearGame(0));

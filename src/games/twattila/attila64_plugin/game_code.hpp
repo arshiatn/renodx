@@ -428,42 +428,47 @@ inline constexpr std::array<uint8_t, LAYOUT.bytes> CODE = [] {
 }();
 
 // The sprite shadows row (pkgb_addendum_s0c.md R01 / B10; ours, hand-made): two guards in front of the game's own
-// entries and the switch byte both read, one piece of code memory of the row's own (not in STUBS: the game code row's
-// layout and its value key stay its own). hooks.hpp's UnitLodEntry stores the switch: 1 while the add-on's Shadows
-// Only skips the units' casters, else 0.
+// entries, one piece of code memory of the row's own (not in STUBS: the game code row's layout and its value key stay
+// its own). Both read the switch, a byte of the plugin's own data (hooks.hpp) whose address main.cpp writes into each
+// guard's mov rax; hooks.hpp's UnitLodEntry stores it: 1 while the add-on's Shadows Only skips the units' casters,
+// else 0.
 //   the queue's guard:   switch on and the caller's shadow-only byte (its eighth argument's, [rsp + 0x10] before the
 //                        entry's pushes) not 0: return, nothing queued; else the site's bytes and on behind them.
 //   the builder's guard: switch on and state (ecx) 3, the shadow pass: return, nothing built; else the same.
-// Each guard changes only the flags, which a function's entry does not keep. Both functions return nothing.
-// deviation (ours): the switch lies 0x40 behind the guards, on a cache line of its own but inside their 1 KiB
-// subpage (LEAD_GAP_BYTES' rule below); it is written only when Shadows Only flips, so the rule's cost, one
-// machine clear, is paid then and never per call.
-inline constexpr size_t GUARD_BUILD_OFFSET = 0x20;
-inline constexpr size_t GUARD_SWITCH_OFFSET = 0x40;
+// Each guard pushes rax and pops it back around its read of the switch (the pop keeps the compare's flags; the 8
+// bytes below the entry's rsp are the callee's), so it changes only the flags, which a function's entry does not
+// keep. Both functions return nothing. No data lies in the guards' code memory.
+inline constexpr size_t GUARD_BUILD_OFFSET = 0x40;        // each guard on a cache line of its own
+inline constexpr size_t GUARD_SWITCH_ADDRESS_OFFSET = 3;  // in each guard: its mov rax's imm64, the switch's address
 inline constexpr std::array<uint8_t, 0x80> SHADOW_GUARDS = [] {
   std::array<uint8_t, 0x80> code = {};
   code.fill(0xcc);
-  constexpr std::array<uint8_t, 0x1c> queue = {
-      0x80, 0x3d, 0x39, 0x00, 0x00, 0x00, 0x00,  // +00 cmp byte [rip + 0x39], 0: the switch
-      0x74, 0x08,                                // +07 je +11
-      0x80, 0x7c, 0x24, 0x10, 0x00,              // +09 cmp byte [rsp + 0x10], 0: the caller's shadow-only byte
-      0x74, 0x01,                                // +0e je +11
-      0xc3,                                      // +10 ret
-      0x55, 0x41, 0x56, 0x53, 0x8b, 0x02,        // +11 the site: push rbp; push r14; push rbx; mov eax, [rdx]
-      0xe9, 0x00, 0x00, 0x00, 0x00,              // +17 jmp behind the site
+  constexpr std::array<uint8_t, 0x24> queue = {
+      0x50,                                                        // +00 push rax
+      0x48, 0xb8, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,  // +01 mov rax, imm64: the switch's address
+      0x80, 0x38, 0x00,                                            // +0b cmp byte [rax], 0: the switch
+      0x58,                                                        // +0e pop rax
+      0x74, 0x08,                                                  // +0f je +19
+      0x80, 0x7c, 0x24, 0x10, 0x00,  // +11 cmp byte [rsp + 0x10], 0: the caller's shadow-only byte (the entry's rsp)
+      0x74, 0x01,                    // +16 je +19
+      0xc3,                          // +18 ret
+      0x55, 0x41, 0x56, 0x53, 0x8b, 0x02,  // +19 the site: push rbp; push r14; push rbx; mov eax, [rdx]
+      0xe9, 0x00, 0x00, 0x00, 0x00,        // +1f jmp behind the site
   };
-  constexpr std::array<uint8_t, 0x19> build = {
-      0x80, 0x3d, 0x19, 0x00, 0x00, 0x00, 0x00,  // +00 cmp byte [rip + 0x19], 0: the switch
-      0x74, 0x06,                                // +07 je +0f
-      0x83, 0xf9, 0x03,                          // +09 cmp ecx, 3: the shadow pass
-      0x75, 0x01,                                // +0c jne +0f
-      0xc3,                                      // +0e ret
-      0x55, 0x41, 0x57, 0x41, 0x56,              // +0f the site: push rbp; push r15; push r14
-      0xe9, 0x00, 0x00, 0x00, 0x00,              // +14 jmp behind the site
+  constexpr std::array<uint8_t, 0x21> build = {
+      0x50,                                                        // +00 push rax
+      0x48, 0xb8, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,  // +01 mov rax, imm64: the switch's address
+      0x80, 0x38, 0x00,                                            // +0b cmp byte [rax], 0: the switch
+      0x58,                                                        // +0e pop rax
+      0x74, 0x06,                                                  // +0f je +17
+      0x83, 0xf9, 0x03,              // +11 cmp ecx, 3: the shadow pass
+      0x75, 0x01,                    // +14 jne +17
+      0xc3,                          // +16 ret
+      0x55, 0x41, 0x57, 0x41, 0x56,  // +17 the site: push rbp; push r15; push r14
+      0xe9, 0x00, 0x00, 0x00, 0x00,  // +1c jmp behind the site
   };
   std::ranges::copy(queue, code.begin());
   std::ranges::copy(build, code.begin() + GUARD_BUILD_OFFSET);
-  code[GUARD_SWITCH_OFFSET] = 0;
   return code;
 }();
 struct Guard {
@@ -472,16 +477,20 @@ struct Guard {
   uint8_t site_offset = 0;  // the site's bytes in the guard; the jump behind the site follows them
 };
 inline constexpr std::array<Guard, 2> GUARDS = {{
-    {.label = LABEL_SPRITE_SHADOWS, .offset = 0, .site_offset = 0x11},
-    {.label = LABEL_SHADOW_BUILD, .offset = GUARD_BUILD_OFFSET, .site_offset = 0x0f},
+    {.label = LABEL_SPRITE_SHADOWS, .offset = 0, .site_offset = 0x19},
+    {.label = LABEL_SHADOW_BUILD, .offset = GUARD_BUILD_OFFSET, .site_offset = 0x17},
 }};
-// Each guard reads the switch through its first instruction's disp32, holds its site's bytes as sites.h has them and
-// a jmp rel32 after them, and is a site of the row.
+// Each guard starts with push rax; mov rax, imm64 (the imm64 0 here, at GUARD_SWITCH_ADDRESS_OFFSET);
+// cmp byte [rax], 0; pop rax, holds its site's bytes as sites.h has them and a jmp rel32 after them, and is a site of
+// the row.
 static_assert(std::ranges::all_of(GUARDS, [](const Guard& guard) {
+  constexpr std::array<uint8_t, 15> SWITCH_READ = {0x50, 0x48, 0xb8, 0x00, 0x00, 0x00, 0x00, 0x00,
+                                                   0x00, 0x00, 0x00, 0x80, 0x38, 0x00, 0x58};
   const Site& site = SITES[guard.label];
   const uint8_t* code = SHADOW_GUARDS.data() + guard.offset;
-  return site.row == ROW_SPRITE_SHADOWS && site.kind == SITE_RAW_STUB && code[0] == 0x80 && code[1] == 0x3d
-         && guard.offset + 7 + code[2] == GUARD_SWITCH_OFFSET && code[3] == 0 && code[4] == 0 && code[5] == 0
+  return site.row == ROW_SPRITE_SHADOWS && site.kind == SITE_RAW_STUB
+         && std::equal(SWITCH_READ.begin(), SWITCH_READ.end(), code)
+         && SWITCH_READ[GUARD_SWITCH_ADDRESS_OFFSET - 1] == 0xb8
          && std::equal(code + guard.site_offset, code + guard.site_offset + site.length,
                        site.window.begin() + SITE_MARGIN)
          && code[guard.site_offset + site.length] == 0xe9;
