@@ -2742,7 +2742,7 @@ inline constexpr uint64_t CONTACT_ENTRY_CHAIN = 0x43d70ccc80a103b8;
 // Fibonacci hashing (Knuth, TAOCP 3, 6.4): the top eight bits of the product with 2^64 / phi.
 static_assert(CLASS_SLOTS == 256);
 [[nodiscard]] constexpr uint8_t ContactClassSlot(uintptr_t vptr) noexcept {
-  return static_cast<uint8_t>((uint64_t{vptr} * 0x9e3779b97f4a7c15) >> 56);
+  return static_cast<uint8_t>((uint64_t{vptr} * 0x9e3779b97f4a725f) >> 56);
 }
 
 // Why a tick, or every tick from one on, ran the game's loop; each has one log line, once.

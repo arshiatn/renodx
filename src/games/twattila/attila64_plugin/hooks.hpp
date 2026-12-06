@@ -204,7 +204,7 @@ static std::atomic_bool scrub_refused_logged = false;
 static std::atomic_bool grass_reach_logged = false;
 // The first state of a scrub's window.
 static size_t ScrubHome(const uint8_t* scrub) noexcept {
-  return static_cast<size_t>((reinterpret_cast<uintptr_t>(scrub) * 0x9e3779b97f4a7c15ull) >> (64 - SCRUB_STATE_BITS));
+  return static_cast<size_t>((reinterpret_cast<uintptr_t>(scrub) * 0x9e3779b97f4a7307ull) >> (64 - SCRUB_STATE_BITS));
 }
 // The scrub's state, or SCRUB_STATES with none (the caller holds the lock).
 static size_t FindScrubState(const uint8_t* scrub) noexcept {

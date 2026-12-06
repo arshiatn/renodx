@@ -107,7 +107,7 @@ static const uint8_t* Scale(const uint8_t* node, uint32_t index, ModelClass mode
   if (model == nullptr) return nullptr;
   const uint32_t class_bit = 1u << model_class;
   const auto key = reinterpret_cast<uintptr_t>(model);
-  const uint32_t hash = static_cast<uint32_t>(key >> 4) * 0x9E3779B1u;
+  const uint32_t hash = static_cast<uint32_t>(key >> 4) * 0x9E3771A3u;
   CachedModel& cached = cached_models[hash >> (32 - CACHED_MODEL_BITS)];
   if (cached.model == model && cached.stripe_full) return model;
   uint32_t count = 0;
