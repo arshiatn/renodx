@@ -5282,7 +5282,6 @@ static void TimeRow(const std::string& name, const char* before_name, const char
 // 480 and 3840 (its rows 0, 1, 2 and 5: 24, 54, 114 and 954 quads), the box scene.
 #ifndef SSS_ROW_BEFORE  // skip twins + Settings::resolution: not in 50ba8be34's header; main calls it only outside SSS_ROW_BEFORE
 static void TimeBlockSkip(const std::string& before_folder, D3D_DRIVER_TYPE driver, UINT width, UINT height) {
-#ifndef SSS_ROW_BEFORE
   std::printf("--block-skip-gpu: this tree's Bend passes without the skips against them as shipped at %u x %u\n", width, height);
   MakeDevice(driver == D3D_DRIVER_TYPE_WARP);
   sss::internal::use_skip_twins = true;
@@ -5419,7 +5418,6 @@ static void TimeBlockSkip(const std::string& before_folder, D3D_DRIVER_TYPE driv
     }
   }
   sss::internal::runtime.objects = {};
-#endif
 }
 #endif
 
