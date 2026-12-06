@@ -32,6 +32,7 @@
 #include "game_code.hpp"
 #include "hooks.hpp"
 #include "loader_api.h"
+#include "node_clears.hpp"
 #include "patcher.hpp"
 #include "plugin_block.h"
 #include "sites.h"
@@ -52,7 +53,7 @@ inline constexpr std::array<std::array<char, ROW_WORD_CAPACITY>, ROW_COUNT> ROW_
     {"bone flush"}, {"pass draw"},        {"battle core"}, {"unit lod"},       {"model detail"},
     {"shadow map"}, {"grass"},            {"grass cells"}, {"campaign trees"}, {"sprites"},
     {"game code"},  {"parallel effects"}, {"battle step"}, {"contact split"},  {"sprite shadows"},
-    {"soldier parts"}, {"hand over"}, {"animation pages"}}};
+    {"soldier parts"}, {"hand over"}, {"animation pages"}, {"node clears"}}};
 static_assert(std::ranges::none_of(ROW_WORDS, [](const auto& word) { return word.front() == 0 || word.back() != 0; }),
               "a word for every row, with its zero byte");
 // The rows with a site in this build; the rows line shows the others as "-".
@@ -63,7 +64,7 @@ inline constexpr uint32_t ROWS_WITH_SITES = [] {
   }
   return rows;
 }();
-inline constexpr size_t ROWS_LINE_CAPACITY = 320;
+inline constexpr size_t ROWS_LINE_CAPACITY = 384;
 static_assert([] {
   size_t length = 1;  // the terminating zero
   for (const auto& word : ROW_WORDS) {
@@ -690,6 +691,11 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
     }
     battle_step::SetLane(&block, lane, engine.lane_shift);
   }
+  // The node clears row (node_clears.hpp) runs only on the game's code as read: here once its hook is in, and again
+  // at the game's start, where its pool is made. No thread is made under this init.
+  if ((block.rows_applied & RowBit(ROW_NODE_CLEARS)) != 0) {
+    node_clears::state.code_ok = node_clears::CheckGameCode(*api);
+  }
   // A test key: the core count the contact split's helper cap uses in place of the CPU's. With the row's site in,
   // whatever its code check said; nothing else reads the key.
   if ((block.rows_applied & RowBit(ROW_CONTACT_SPLIT)) != 0) {
@@ -817,6 +823,16 @@ extern "C" __declspec(dllexport) void attila64_plugin_game_started(const LoaderA
             || !engine.check_code(*loader))) {
       engine.code_read->store(false, std::memory_order_relaxed);
       battle_step::SetLane(&block, RefusedLane(engine), engine.lane_shift);
+    }
+  }
+  // The node clears row by the same rule, once: its code after the loader's late writes, then its pool, then this
+  // thread as the game's main thread, from which on its hook runs the transcription. A second start changes nothing.
+  if (node_clears::state.code_ok && (block.rows_changed.load(std::memory_order_relaxed) & RowBit(ROW_NODE_CLEARS)) == 0
+      && node_clears::state.main_tid.load(std::memory_order_relaxed) == 0) {
+    node_clears::state.code_ok = node_clears::CheckGameCode(*loader);
+    if (node_clears::state.code_ok) {
+      node_clears::StartPool(*loader);
+      node_clears::state.main_tid.store(GetCurrentThreadId(), std::memory_order_release);
     }
   }
   // The engine values, once: the game's static constructors have built them, and its sound start (the reader of the

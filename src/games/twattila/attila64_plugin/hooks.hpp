@@ -28,6 +28,7 @@
 #include "hand_over.hpp"
 #include "loader_api.h"
 #include "model_lods.hpp"
+#include "node_clears.hpp"
 #include "plugin_block.h"
 #include "sites.h"
 #include "trampoline.hpp"
@@ -65,7 +66,8 @@ static std::array<std::atomic_bool, LABEL_COUNT> first_call_logged = {};
 // from the game's code: one direct call and two virtual ones, each with one possible target); the sprite site's
 // handler calls no game code. The hand-over point's handler calls game code under its mid-function stub (the unit,
 // hand_over.hpp OnPoint), and no frame above the point's function or above the frame handler catches (gates 574b30
-// and 570680). So the hook bodies need no landing pads, and every function they call is noexcept.
+// and 570680). The node clear's handler calls game code from its transcription, and no frame above its site catches
+// (gate 33f6f10). So the hook bodies need no landing pads, and every function they call is noexcept.
 using PackFn = bool(ATTILA64_GAME_CALL*)(void* self, void* context, bool flag, void* list, uint32_t first,
                                          uint32_t* cursor, uint32_t count, uint32_t* written) noexcept;
 using ViewDrawFn = void(ATTILA64_GAME_CALL*)(void* node, void* context, void* view) noexcept;
@@ -1044,6 +1046,150 @@ static ATTILA64_GAME_CALL void ContactEntry(void* manager) {
   [[clang::musttail]] return reinterpret_cast<PairsFn>(originals[LABEL_CONTACT_ENTRY])(manager);
 }
 
+// ROW_NODE_CLEARS: the scene-node clear (node_clears.hpp), the game's function transcribed with its big lists'
+// per-mesh clears on the plugin's pool and this thread, or the call is left to the game's function (a tail call):
+// before the game's start, after a code check that did not hold, off the game's main thread, and for an entry while
+// one runs. The transcription calls game code from a frame of ours: no frame above this site catches (the generator's
+// catch gate on it). Restart-only: the row has no switch.
+static ATTILA64_GAME_CALL void NodeClearsEntry(void* node) {
+  LogFirstCall(LABEL_NODE_CLEARS_ENTRY);
+  node_clears::State* state = &node_clears::state;
+  const auto original = reinterpret_cast<node_clears::GameCallFn>(originals[LABEL_NODE_CLEARS_ENTRY]);
+  const DWORD main_tid = state->main_tid.load(std::memory_order_relaxed);
+  if (main_tid == 0) {
+    [[clang::musttail]] return original(node);
+  }
+  if (GetCurrentThreadId() != main_tid) {
+    constexpr uint32_t LOGGED = 1u << node_clears::LINE_OFF_THREAD;
+    if ((state->lines_logged.load(std::memory_order_relaxed) & LOGGED) == 0
+        && (state->lines_logged.fetch_or(LOGGED, std::memory_order_relaxed) & LOGGED) == 0) {
+      loader->log("renodx_attila64: node clears: off the render thread (thread %lu), the game's function",
+                  GetCurrentThreadId());
+    }
+    [[clang::musttail]] return original(node);
+  }
+  // Only this thread comes here: the exchange tells an entry from inside the transcription (a clear that clears a
+  // node), which must not publish a split inside a split.
+  if (state->busy.exchange(true, std::memory_order_relaxed)) {
+    [[clang::musttail]] return original(node);
+  }
+
+  using battle_step::At;
+  // A list's count and its parts' used fields, as the game zeroes them: the 11 lists and the node's own.
+  const auto zero_parts = [](void* list) {
+    At<uint32_t>(list, node_clears::LIST_COUNT) = 0;
+    uint32_t parts = At<uint32_t>(list, node_clears::LIST_PART_COUNT);
+    for (uint8_t* part = At<uint8_t*>(list, node_clears::LIST_PARTS); parts != 0; --parts) {
+      At<uint32_t>(part, node_clears::PART_USED) = 0;
+      part += node_clears::PART_BYTES;
+    }
+  };
+  const auto log_game_loop = [state](node_clears::Line line) {
+    if ((state->lines_logged.load(std::memory_order_relaxed) & (1u << line)) != 0) return;
+    state->lines_logged.fetch_or(1u << line, std::memory_order_relaxed);
+    loader->log("renodx_attila64: node clears: the game's loop for a list (%s)", node_clears::LIST_WORDS[line]);
+  };
+
+  *reinterpret_cast<uint8_t*>(node_clears::CLEAR_FLAG) = 1;
+  for (const node_clears::ListBlock& list_block : node_clears::LIST_BLOCKS) {
+    if (At<uint8_t>(node, list_block.flag) != 0) {
+      reinterpret_cast<node_clears::GameCallFn>(node_clears::GROUP_WAIT)(At<void*>(node, list_block.group));
+      At<uint8_t>(node, list_block.flag) = 0;
+    }
+    void* list = At<void*>(node, list_block.list);
+    reinterpret_cast<node_clears::GameCallFn>(node_clears::LIST_MERGE)(list);
+    // After the merge: one that works replaces the count and the items.
+    const uint32_t count = At<uint32_t>(list, node_clears::LIST_COUNT);
+
+    // A split needs the pool, a list of a size worth it, every mesh's clear a reviewed one and no mesh twice. The
+    // pre-pass copies the items: no clear writes a node list, so one read is the game's read per mesh.
+    bool split = (state->pool_threads != 0 && count >= node_clears::SPLIT_MIN);
+    if (split && count > node_clears::MAX_SPLIT) {
+      log_game_loop(node_clears::LINE_SIZE);
+      split = false;
+    }
+    if (split) {
+      ++state->seen_stamp;
+      void* const* list_items = At<void**>(list, node_clears::LIST_ITEMS);
+      for (uint32_t index = 0; index < count; ++index) {
+        void* mesh = list_items[index];
+        const auto clear = reinterpret_cast<uintptr_t>(At<void**>(mesh, 0)[node_clears::MESH_CLEAR_SLOT]);
+        if (std::ranges::find(node_clears::REVIEWED_CLEARS, clear, &node_clears::ReviewedClear::clear)
+            == node_clears::REVIEWED_CLEARS.end()) {
+          log_game_loop(node_clears::LINE_TYPE);
+          split = false;
+          break;
+        }
+        // Open addressing from the pointer's bits above its alignment; an entry of an older stamp is free.
+        size_t place = (reinterpret_cast<uintptr_t>(mesh) >> 4) & (node_clears::SEEN_CAPACITY - 1);
+        while (node_clears::seen[place].stamp == state->seen_stamp && node_clears::seen[place].mesh != mesh) {
+          place = (place + 1) & (node_clears::SEEN_CAPACITY - 1);
+        }
+        if (node_clears::seen[place].stamp == state->seen_stamp) {
+          log_game_loop(node_clears::LINE_TWICE);
+          split = false;
+          break;
+        }
+        node_clears::seen[place] = {.mesh = mesh, .stamp = state->seen_stamp};
+        node_clears::items[index] = mesh;
+      }
+    }
+    if (split) {
+      std::memset(node_clears::deferred.data(), 0, count);
+      state->any_deferred.store(false, std::memory_order_relaxed);
+      state->total = count;
+      state->done.store(0, std::memory_order_relaxed);
+      ++state->generation;
+      if (state->pause != nullptr) {
+        state->pause(1);
+      }
+      // The claim word of the split before is (its generation, n, n): closed, so nothing written above could be
+      // claimed before this store.
+      const uint32_t chunks = (count + node_clears::CHUNK - 1) / node_clears::CHUNK;
+      state->claim.store((uint64_t{state->generation} << node_clears::CLAIM_GENERATION_SHIFT)
+                             | (uint64_t{chunks} << node_clears::CLAIM_COUNT_SHIFT),
+                         std::memory_order_release);
+      state->phase.store(state->generation, std::memory_order_release);
+      WakeByAddressAll(&state->phase);
+      node_clears::RunChunks(false);
+      // The join: every chunk is claimed by now; the wait is for chunks in flight on the pool's threads.
+      for (uint32_t spins = 0; state->done.load(std::memory_order_acquire) != chunks; ++spins) {
+        if (spins < node_clears::JOIN_SPINS) {
+          _mm_pause();
+        } else if (spins < node_clears::JOIN_YIELDS) {
+          SwitchToThread();
+        } else {
+          Sleep(0);
+        }
+      }
+      // The meshes with a dirty list, in list order: their merges work, with the game's heap calls in its order.
+      if (state->any_deferred.load(std::memory_order_relaxed)) {
+        for (uint32_t index = 0; index < count; ++index) {
+          if (node_clears::deferred[index] != 0) {
+            void* mesh = node_clears::items[index];
+            battle_step::Slot<node_clears::GameCallFn>(mesh, node_clears::MESH_CLEAR_SLOT)(mesh);
+          }
+        }
+      }
+    } else {
+      // The game's loop: the count read once, the items again for every mesh.
+      for (uint32_t index = 0; index < count; ++index) {
+        void* mesh = At<void**>(list, node_clears::LIST_ITEMS)[index];
+        battle_step::Slot<node_clears::GameCallFn>(mesh, node_clears::MESH_CLEAR_SLOT)(mesh);
+      }
+    }
+
+    zero_parts(list);
+    At<uint8_t>(list, node_clears::LIST_DIRTY) = 0;
+    At<uint32_t>(list, node_clears::LIST_MERGED) = 0;
+    std::memset(&At<uint8_t>(list, node_clears::LIST_PER_THREAD), 0, node_clears::LIST_PER_THREAD_BYTES);
+    At<uint64_t>(list, node_clears::LIST_LAST) = 0;
+  }
+  zero_parts(static_cast<uint8_t*>(node) + node_clears::NODE_OWN_LIST);
+  At<uint8_t>(node, node_clears::NODE_OWN_DIRTY) = 0;
+  state->busy.store(false, std::memory_order_relaxed);
+}
+
 // ROW_SPRITES, inside the soldier draw: where a soldier turns into a flat sprite. The site's two instructions make that
 // distance: xmm0 (the soldier's random value - 0.5) x its size's fade width ([rax]), + its size's sprite distance
 // ([rcx]); the game stores the sum and draws a sprite when the camera is farther away.
@@ -1234,6 +1380,7 @@ static const std::array<void*, LABEL_COUNT> REPLACEMENTS = [] {
   hooks[LABEL_CHECK_ENTRY] = reinterpret_cast<void*>(&ModelUpdateEntry);
   hooks[LABEL_TICK_ENTRY] = reinterpret_cast<void*>(&TickEntry);
   hooks[LABEL_HANDOVER_POINT_1] = reinterpret_cast<void*>(&HandOverPointHandler);
+  hooks[LABEL_NODE_CLEARS_ENTRY] = reinterpret_cast<void*>(&NodeClearsEntry);
   return hooks;
 }();
 // Each mid-function site's gate: its handler is called only while a bit of `mask` is set in *word (the sprite site's
