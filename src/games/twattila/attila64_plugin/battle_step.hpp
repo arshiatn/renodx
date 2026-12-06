@@ -248,7 +248,8 @@ static void SetLane(Block* block, EngineState lane, uint32_t shift = ENGINE_STEP
 
 // Whether the game's code and tables in memory are the ones read; the first that is not gets the row's one line,
 // `line` with its address and length (this row's and the hand-over row's, hand_over.hpp; each row's line is one whole
-// string in the DLL file, which the batch tool looks for).
+// string in the DLL file, which the batch tool looks for). `line` must hold exactly two conversions, `%#x+%#x`: the
+// loader's log is an unchecked variadic pointer, so nothing else keeps the two arguments below matched.
 [[nodiscard]] static bool CheckCodeRanges(std::span<const CodeRange> ranges, std::span<const TableWord> words,
                                           const char* line, const LoaderApi& loader) noexcept {
   for (const CodeRange& range : ranges) {

@@ -333,7 +333,6 @@ inline constexpr const wchar_t* ROW_INI_KEYS[ROW_COUNT] = {L"BoneFlush", L"PassD
                                                            L"SpriteShadows", L"SoldierParts", L"HandOver",
                                                            L"AnimPages"};
 inline constexpr int ROW_INSTALL_DEFAULT = 1;
-
 // The restart-only values the add-on writes and the plugin reads at init.
 inline constexpr wchar_t INI_VALUES_SECTION[] = L"Attila64Plugin.Values";
 

@@ -220,6 +220,13 @@ static State state;
 // start (main.cpp), read by the hooks on the game's main thread. Not in State: the tests assign that as a whole.
 static std::atomic<bool> code_read = false;
 
+// The handler the frame manager runs, as F loads it (0x570858..0x570862), or null without one (F does not test the
+// count: an inert guard).
+[[nodiscard]] static void* TopHandler(uint8_t* manager) noexcept {
+  const uint32_t handler_count = battle_step::At<uint32_t>(manager, MANAGER_HANDLER_COUNT);
+  return ((handler_count == 0) ? nullptr : battle_step::At<void**>(manager, MANAGER_HANDLERS)[handler_count - 1]);
+}
+
 [[nodiscard]] static bool CheckGameCode(const LoaderApi& loader) noexcept {
   return battle_step::CheckCodeRanges(CODE_RANGES, TABLE_WORDS,
                                       "renodx_attila64: hand-over: game code differs (%#x+%#x)", loader);
@@ -350,8 +357,9 @@ static void OnPoint(State* point, Block* block, const LoaderApi& api) noexcept {
   if (point->armed) {
     if (point->armed_frames == TRACE_FRAMES) {
       point->armed = false;
-      api.log("renodx_attila64: hand-over trace: tick %u: no point hand-over in %u frames", point->top_tick,
-              TRACE_FRAMES);
+      // The tick number that armed it, not the last top's: the bench joins the line by it.
+      api.log("renodx_attila64: hand-over trace: tick %u: no point hand-over in %u frames",
+              point->next_arm - TRACE_TICK_STEP, TRACE_FRAMES);
     } else {
       ++point->armed_frames;
     }
@@ -367,10 +375,9 @@ static void OnPoint(State* point, Block* block, const LoaderApi& api) noexcept {
   // src: pkge_addendum_e3.md 5.2.3: the top's last result carries no next handler, code or end, so the check's call
   // of the next-handler function with null changes nothing.
   if (point->top_next != 0 || point->top_code != 0 || point->top_end != 0) return;
-  // Ours as a test (the load is F's own, 0x570858..0x570862): the stored handler is still the one F runs. Not so:
-  // the battle is over, its handler was closed since the last model update. F does not test the count: an inert guard.
-  const uint32_t handler_count = At<uint32_t>(manager, MANAGER_HANDLER_COUNT);
-  if (handler_count == 0 || At<void**>(manager, MANAGER_HANDLERS)[handler_count - 1] != point->handler) return;
+  // Ours as a test (the load is F's own): the stored handler is still the one F runs. Not so: the battle is over, its
+  // handler was closed since the last model update.
+  if (void* const top_handler = TopHandler(manager); top_handler == nullptr || top_handler != point->handler) return;
   uint8_t* const handler = point->handler;
   // Ours, an inert guard after the test above (the model update is the battle handler's own function): the unit
   // calls through this table.
@@ -407,7 +414,7 @@ static void OnPoint(State* point, Block* block, const LoaderApi& api) noexcept {
   const auto set_fp_state = reinterpret_cast<FpStateFn>(SET_FP_STATE);
   // The trace's reads before the unit, only when armed: the factor as the frame's prepare left it (the A-12 key N1),
   // the published tick number (not the top's: a tick was published between the frame's top and the point, "mixed"),
-  // and the time before the unit's first game call.
+  // and the time before the unit's first game call. Locals for their place in the order: the unit changes all three.
   const bool traced = point->armed;
   const uint32_t traced_factor = (traced ? At<uint32_t>(battle, BATTLE_FACTOR) : 0);
   const uint32_t traced_tick = (traced ? At<uint32_t>(battle, BATTLE_TICK_NUMBER) : 0);

@@ -706,7 +706,6 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
     QueryPerformanceFrequency(&frequency);
     hand_over::state.frequency = frequency.QuadPart;
     loader->log("renodx_attila64: hand-over: sites in (switch %s, measure %s)",
-
                 (((block.core_wanted.load(std::memory_order_relaxed) & CORE_HAND_OVER_POINT) != 0) ? "on" : "off"),
                 (hand_over::state.measuring ? "on" : "off"));
     if (hand_over::state.measuring && (block.rows_applied & RowBit(ROW_CPU_PLACEMENT)) == 0) {

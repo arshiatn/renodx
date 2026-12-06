@@ -473,7 +473,8 @@ static ATTILA64_GAME_CALL void* ModelUpdateEntry(void* result, void* handler) {
     ++point->top_frame;
   }
   // Another handler is another battle.
-  if (handler != point->handler) {
+  const bool new_handler = (handler != point->handler);
+  if (new_handler) {
     point->refusal_logged = false;
     point->next_arm = hand_over::TRACE_FIRST_TICK;
     point->armed = false;
@@ -490,27 +491,32 @@ static ATTILA64_GAME_CALL void* ModelUpdateEntry(void* result, void* handler) {
   // The stash (pkge_addendum_e3.md 5.3.1; ours): before the switch's test, since a stash must reach the frame handler
   // even when the player turned the row off in between. Delivered only to the handler, battle and tick number it
   // was made under (ours: a later battle may get the same addresses, and a stashed battle end must never reach it;
-  // the tick number's only writer is the sync, which a stash skips). Every load goes through this call's handler:
-  // the stash's own pointers are compared, never loaded through.
+  // the tick number's only writer is the sync, which a stash skips). Ours on top of those three (a later battle can
+  // get the same two addresses and stand at the same tick number, 0): never across a change of the top's handler,
+  // and only to the handler the frame manager runs now. Every load goes through this call's handler, and only once
+  // it is the stash's and the manager's: the stash's own pointers are compared, never loaded through.
   if (point->stash.valid) {
     point->stash.valid = false;
-    if (point->stash.handler == handler
-        && point->stash.battle == battle_step::At<void*>(handler, hand_over::HANDLER_BATTLE)
-        && point->stash.tick
-               == battle_step::At<uint32_t>(battle_step::At<void*>(handler, hand_over::HANDLER_BATTLE),
-                                            hand_over::BATTLE_TICK_NUMBER)) {
-      // The frame handler goes on as after a call of its own: its add, its span and sync, its own exit.
-      std::memcpy(result, point->stash.bytes.data(), point->stash.bytes.size());
-      note_top(result);
-      // Ours: the one part of the row that no other line shows in a bench.
-      if (point->measuring) {
-        loader->log("renodx_attila64: hand-over: stash taken (code %u, end %u)", point->top_code,
-                    uint32_t{point->top_end});
+    auto* const manager = *reinterpret_cast<uint8_t* const*>(hand_over::MANAGER_POINTER);
+    if (!new_handler && point->stash.handler == handler && manager != nullptr
+        && hand_over::TopHandler(manager) == handler) {
+      auto* const battle = battle_step::At<uint8_t*>(handler, hand_over::HANDLER_BATTLE);
+      if (point->stash.battle == battle
+          && point->stash.tick == battle_step::At<uint32_t>(battle, hand_over::BATTLE_TICK_NUMBER)) {
+        // The frame handler goes on as after a call of its own: its add, its span and sync, its own exit.
+        std::memcpy(result, point->stash.bytes.data(), point->stash.bytes.size());
+        note_top(result);
+        // Ours: the one part of the row that no other line shows in a bench.
+        if (point->measuring) {
+          loader->log("renodx_attila64: hand-over: stash taken (code %u, end %u)", point->top_code,
+                      uint32_t{point->top_end});
+        }
+        return result;
       }
-      return result;
     }
     loader->log("renodx_attila64: hand-over: stash dropped (another battle)");
   }
+  // The switch off: every player's path. Nothing here loads through `handler`.
   const bool code_read = hand_over::code_read.load(std::memory_order_relaxed);
   if (!code_read || (block.core_wanted.load(std::memory_order_relaxed) & CORE_HAND_OVER_POINT) == 0) {
     // Ours: a frame's top that was not watched gets no point (R1 holds when the switch turns on between the two).
@@ -520,13 +526,13 @@ static ATTILA64_GAME_CALL void* ModelUpdateEntry(void* result, void* handler) {
     }
     [[clang::musttail]] return original(result, handler);
   }
-  const uint32_t lane =
-      (block.engine_status.load(std::memory_order_relaxed) >> ENGINE_HAND_OVER_SHIFT) & ENGINE_LANE_MASK;
   // src: pkge_design.md 8.3 R6: off in a multiplayer battle.
   auto* const battle = battle_step::At<uint8_t*>(handler, hand_over::HANDLER_BATTLE);
   if (battle_step::At<uint64_t>(battle, hand_over::BATTLE_MULTIPLAYER) != 0) {
     battle_step::SetLane(&block, ENGINE_MULTIPLAYER, ENGINE_HAND_OVER_SHIFT);
-  } else if (lane == ENGINE_OFF || lane == ENGINE_MULTIPLAYER) {
+  } else if (const uint32_t lane =
+                 (block.engine_status.load(std::memory_order_relaxed) >> ENGINE_HAND_OVER_SHIFT) & ENGINE_LANE_MASK;
+             lane == ENGINE_OFF || lane == ENGINE_MULTIPLAYER) {
     battle_step::SetLane(&block, ENGINE_NOT_USED_YET, ENGINE_HAND_OVER_SHIFT);
   }
   void* const returned = original(result, handler);
@@ -542,7 +548,6 @@ static ATTILA64_GAME_CALL void* ModelUpdateEntry(void* result, void* handler) {
     }
   }
   return returned;
-
 }
 
 // ROW_HAND_OVER's point (the site HANDOVER_POINT_1, inside the frame's draw before its engine draw): called by the
