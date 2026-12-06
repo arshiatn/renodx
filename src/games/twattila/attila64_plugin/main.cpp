@@ -10,8 +10,8 @@
 // resolver and contact pass (battle_step.hpp; they work without the add-on too). It also checks the game's engine
 // values for the add-on, writes the restart-only ones, sets the loader's frame cap (tweaks.hpp), writes the shadow map
 // sizes and cascade counts the add-on's keys ask for into the game's shadow setup, stores the animation cache's page
-// count the add-on's key asks for, and puts hand-made stubs in front
-// of game code (game_code.hpp: the same results, faster). The loader loads it from its plugins folder, after its own
+// count the add-on's key asks for into the game's data, and puts hand-made stubs in front of game code
+// (game_code.hpp: the same results, faster). The loader loads it from its plugins folder, after its own
 // patches and before any game code runs; the add-on finds its block once ReShade loads it. Built by build.ps1.
 
 #include <windows.h>
