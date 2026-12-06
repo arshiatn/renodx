@@ -1240,6 +1240,7 @@ enum class PluginRow : uint8_t {
   BATTLE_STEP = twattila::attila64_plugin::ROW_BATTLE_STEP,
   CONTACT_SPLIT = twattila::attila64_plugin::ROW_CONTACT_SPLIT,
   SOLDIER_PARTS = twattila::attila64_plugin::ROW_SOLDIER_PARTS,
+  HAND_OVER = twattila::attila64_plugin::ROW_HAND_OVER,
   ANIM_PAGES = twattila::attila64_plugin::ROW_ANIM_PAGES,
   TWEAKS = 0xFE,
   NONE = 0xFF,
@@ -1396,7 +1397,7 @@ static_assert(std::ranges::find(CORE_STATE_TEXTS, nullptr) == CORE_STATE_TEXTS.e
 
 // An engine row's status line on the port, by its lane's EngineState (src: PK8 F1 item 7, one table indexed by
 // EngineState). State 0 (not built) hides the row.
-using EngineTexts = std::array<const char*, twattila::attila64_plugin::ENGINE_OTHER_MOD + 1>;
+using EngineTexts = std::array<const char*, twattila::attila64_plugin::ENGINE_MULTIPLAYER + 1>;
 // Faster Battle Step's, after "Battle step: " (the texts PK8 11.1's).
 constexpr EngineTexts BATTLE_STEP_TEXTS = {
     "",                                                                           // not built
@@ -1408,6 +1409,7 @@ constexpr EngineTexts BATTLE_STEP_TEXTS = {
     "off (game code differs: game update or another mod? see attila64_log.txt)",  // ENGINE_CODE_DIFFERS
     // ENGINE_OTHER_MOD: never set (the battle step has no pinned spot).
     "off (another mod changed the game code: Engine Performance Fix update? see attila64_log.txt)",
+    "off in multiplayer battles",  // ENGINE_MULTIPLAYER: never set (the hand-over row's only)
 };
 static_assert(std::ranges::find(BATTLE_STEP_TEXTS, nullptr) == BATTLE_STEP_TEXTS.end(), "a text for every EngineState");
 // Multithreaded Collisions', after "Collisions: " (src: PK8 Stage B 14). deviation: from 14's three reason texts
@@ -1425,9 +1427,24 @@ constexpr EngineTexts CONTACT_SPLIT_TEXTS = {
     "off (game code differs: game update or another mod? see attila64_log.txt)",  // ENGINE_CODE_DIFFERS
     // ENGINE_OTHER_MOD
     "off (another mod changed the game code: Engine Performance Fix update? see attila64_log.txt)",
+    "off in multiplayer battles",  // ENGINE_MULTIPLAYER: never set (the hand-over row's only)
 };
 static_assert(std::ranges::find(CONTACT_SPLIT_TEXTS, nullptr) == CONTACT_SPLIT_TEXTS.end(),
               "a text for every EngineState");
+// Battle Hand-over's, after "Hand-over: " (src: p8.md 8.3, pkge_design.md 8.3 R6 "off in multiplayer").
+constexpr EngineTexts HAND_OVER_TEXTS = {
+    "",                                                                           // not built
+    "not used yet",                                                               // ENGINE_NOT_USED_YET
+    "active",                                                                     // ENGINE_ACTIVE
+    "partly (normal speed)",                                                      // ENGINE_PARTLY: never set
+    "off",                                                                        // ENGINE_OFF
+    "off (ini)",                                                                  // ENGINE_OFF_INI
+    "off (game code differs: game update or another mod? see attila64_log.txt)",  // ENGINE_CODE_DIFFERS
+    // ENGINE_OTHER_MOD: never set (the hand-over row has no pinned spot).
+    "off (another mod changed the game code: Engine Performance Fix update? see attila64_log.txt)",
+    "off in multiplayer battles",  // ENGINE_MULTIPLAYER
+};
+static_assert(std::ranges::find(HAND_OVER_TEXTS, nullptr) == HAND_OVER_TEXTS.end(), "a text for every EngineState");
 
 // Ambient Occlusion Visibility Bitmask (twattila/ao_pass.hpp): the addon's own shader in place of the game's AO
 // pass (whose replacement is the game's code only).
@@ -1786,6 +1803,12 @@ float multithreaded_collisions_row = MULTITHREADED_COLLISIONS_DEFAULT;
 // BATTLE_STEP_ROW_MEASURED does): the row and its status line show only once the batch measured it (true since the
 // 12-06 batch's G-E1), and while hidden the add-on writes no CORE_SPLIT (rp1a_ S1).
 constexpr bool CONTACT_SPLIT_ROW_MEASURED = true;
+// Battle Hand-over (the port only, Experimental, Off): the 64-bit engine plugin's hand-over point, its
+// CORE_HAND_OVER_POINT core_wanted bit (attila64_plugin_link::Update).
+float battle_hand_over_row = 0.f;
+// src: p8.md 8.1 / 8.3: the row and its status line show only once G-E2 passed and ATN played a live battle with it
+// (pkge_design.md Q2); while hidden the add-on writes no CORE_HAND_OVER_POINT (CONTACT_SPLIT_ROW_MEASURED's form).
+constexpr bool HAND_OVER_ROW_MEASURED = false;
 // Loader Frame Cap (the port only, off: ATN 11-26): the 64-bit loader's 240 fps cap at the next start, through the
 // engine plugin (attila64_plugin_link::MirrorRestartValues).
 float loader_frame_cap_row = 0.f;
@@ -2522,7 +2545,9 @@ void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchain* swap
           (BATTLE_STEP_ROW_MEASURED ? faster_battle_step_row != 0.f
                                     : twattila::attila64_plugin_link::BATTLE_STEP_DEFAULT),
           // Hidden until measured: no CORE_SPLIT write, so the plugin's ContactSplit key holds (a saved On waits too).
-          (CONTACT_SPLIT_ROW_MEASURED ? std::optional<bool>(multithreaded_collisions_row != 0.f) : std::nullopt));
+          (CONTACT_SPLIT_ROW_MEASURED ? std::optional<bool>(multithreaded_collisions_row != 0.f) : std::nullopt),
+          // Hidden until measured: no CORE_HAND_OVER_POINT write, so the plugin's HandOver key holds.
+          (HAND_OVER_ROW_MEASURED ? std::optional<bool>(battle_hand_over_row != 0.f) : std::nullopt));
     }
     // Everything below writes the 32-bit game's code or values.
     return;
@@ -3804,11 +3829,12 @@ void ConfigureAddon() {
                  && (PLUGIN_READY_FORCED || twattila::attila64_plugin_link::EffectsSlotOk());
         },
     });
-    // The engine rows (PK8 11.1 Faster Battle Step, PK8 Stage B 14 Multithreaded Collisions) and their status lines,
-    // live, while the plugin built the row's lane (0: not built), once their batch measured them. The toggle hides
-    // while the row cannot run (its key 0 in the plugin's ini, the game's code differs, a spot another mod changes
-    // holds unknown bytes, or a newer plugin's state); its line says why. The graphics preset buttons leave the rows
-    // alone (not look settings).
+    // The engine rows (PK8 11.1 Faster Battle Step, PK8 Stage B 14 Multithreaded Collisions, P8 Battle Hand-over) and
+    // their status lines, live, while the plugin built the row's lane (0: not built), once their batch measured them.
+    // The toggle hides while the row cannot run (its key 0 in the plugin's ini, the game's code differs, a spot another
+    // mod changes holds unknown bytes, or a newer plugin's state); its line says why. A multiplayer battle keeps the
+    // toggle: the row runs again in the next single player one. The graphics preset buttons leave the rows alone (not
+    // look settings).
     struct EngineRow {
       const char* key = nullptr;
       float* binding = nullptr;
@@ -3841,8 +3867,9 @@ void ConfigureAddon() {
                   .labels = {"Off", "On"},
                   .is_visible = [row, status_shown] {
                     const uint32_t state = twattila::attila64_plugin_link::EngineLaneState(row.lane_shift);
-                    // NOT_USED_YET .. OFF: the states that can run (status_shown: not 0).
-                    return status_shown() && GameCodeRowShown(row.plugin_row) && state <= plugin::ENGINE_OFF;
+                    // NOT_USED_YET .. OFF and MULTIPLAYER: the states that can run (status_shown: not 0).
+                    return status_shown() && GameCodeRowShown(row.plugin_row)
+                           && (state <= plugin::ENGINE_OFF || state == plugin::ENGINE_MULTIPLAYER);
                   },
               },
               new renodx::utils::settings::Setting{
@@ -3891,6 +3918,19 @@ void ConfigureAddon() {
         .texts = &CONTACT_SPLIT_TEXTS,
         .status_prefix = "Collisions",
         .measured = CONTACT_SPLIT_ROW_MEASURED,
+    });
+    // src: p8.md 8.3 (name, tooltip, prefix). deviation: from its `Off` / `Safe` choices, because the plugin has one
+    // point (Safe) and no Full: the engine rows' Off / On, On being the Safe point.
+    add_engine_row({
+        .key = "BattleHandOver",
+        .binding = &battle_hand_over_row,
+        .label = "Battle Hand-over (Experimental)",
+        .tooltip = "Hands a finished battle step to the frame sooner. Less slow motion in big battles. Single player only.",
+        .plugin_row = PluginRow::HAND_OVER,
+        .lane_shift = plugin::ENGINE_HAND_OVER_SHIFT,
+        .texts = &HAND_OVER_TEXTS,
+        .status_prefix = "Hand-over",
+        .measured = HAND_OVER_ROW_MEASURED,
     });
     // The renderer's CPU row (its 32-bit place: Graphics 2 of 2). Fewer Driver Waits stays there, hidden (GAME_CODE_ROWS).
     const auto moved = std::ranges::find(settings, "FewerConstantUploads", &renodx::utils::settings::Setting::key);
