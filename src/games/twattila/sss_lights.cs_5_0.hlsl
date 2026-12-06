@@ -249,15 +249,19 @@ void main(uint thread : SV_GroupThreadID)
     const bool finite_reach = light.w > 0.f && light.w <= 3.4e38f;
     if (finite_reach) InterlockedMax(frame_reach, asuint(light.w));
     const uint grown = finite_reach ? asuint(light.w * (1.f + LIGHT_REACH_GROWTH)) : INFINITE_REACH;
-    for (uint listed = 0u; listed < count; ++listed)
+    // R_j is read only when the cull is on (+inf otherwise), so a battle-size copy skips the light loop with it off.
+    if (g_sss_light_cull != 0u)
     {
+      for (uint listed = 0u; listed < count; ++listed)
+      {
 #if SSS_LIGHTS_REACH_MUTANT == 5
-      // Test only (M5: must fail on a cluster): the listed light's own reach, no match window.
-      const bool in_window = all(light.xyz == reach_centres[listed]);
+        // Test only (M5: must fail on a cluster): the listed light's own reach, no match window.
+        const bool in_window = all(light.xyz == reach_centres[listed]);
 #else
-      const bool in_window = distance(light.xyz, reach_centres[listed]) < LIGHT_REACH_WINDOW;
+        const bool in_window = distance(light.xyz, reach_centres[listed]) < LIGHT_REACH_WINDOW;
 #endif
-      if (in_window) InterlockedMax(light_reach[listed], grown);
+        if (in_window) InterlockedMax(light_reach[listed], grown);
+      }
     }
   }
   GroupMemoryBarrierWithGroupSync();
