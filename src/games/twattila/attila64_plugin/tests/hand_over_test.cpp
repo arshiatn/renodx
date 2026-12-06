@@ -970,7 +970,7 @@ int wmain() {
   // At 500 a tick is published between the frame's top and its point: mixed.
   {
     StartPointGame(true);
-    while (TickNumber(first) < 2400) {
+    for (int frame = 0; frame < 2400; ++frame) {
       Top(NOT_DUE);
       if (TickNumber(first) == 500) {
         ++TickNumber(first);
@@ -989,8 +989,9 @@ int wmain() {
            "when a tick was published between the top and the point; silent after them");
     // Another handler is another battle: armed again from 200.
     world.handlers[0] = second->handler.data();
-    while (TickNumber(second) < 201) {
+    for (int frame = 0; frame < 201; ++frame) {
       Top(NOT_DUE, second);
+
       Point(TICKED);
     }
     lines = TraceLines();
