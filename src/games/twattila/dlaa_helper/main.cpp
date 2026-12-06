@@ -358,8 +358,10 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
   const bool replayable = GetEnvironmentVariableW(L"RENODX_TW_REPLAYABLE", nullptr, 0) != 0;
   // RENODX_TW_SERIAL_REQUESTS (a test switch, tools/tw/nsight A32): every ray tracing request runs at once, as each kind's
   // first does, the shared fence kept: RENODX_TW_REPLAYABLE's one-at-a-time half alone (which half kept the helper's commit
-  // bounded under Nsight's injection).
-  const bool serial_requests = GetEnvironmentVariableW(L"RENODX_TW_SERIAL_REQUESTS", nullptr, 0) != 0;
+  // bounded under Nsight's injection). Also set by RENODX_TW_TEST_LOCKSTEP (its scene half: rt_d3d12.hpp test_lockstep_):
+  // a lost scene is then found at the same request every run (a queued request runs on the worker after the Lost check).
+  const bool serial_requests = GetEnvironmentVariableW(L"RENODX_TW_SERIAL_REQUESTS", nullptr, 0) != 0
+                               || GetEnvironmentVariableW(L"RENODX_TW_TEST_LOCKSTEP", nullptr, 0) != 0;
   HANDLE replay_wait = nullptr;
   if (replayable) {
     replay_wait = CreateEventW(nullptr, FALSE, FALSE, nullptr);
