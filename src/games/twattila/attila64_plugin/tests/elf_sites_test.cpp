@@ -617,7 +617,7 @@ int wmain(int argc, wchar_t** argv) {
                      == ((uint32_t{ENGINE_NOT_USED_YET} << ENGINE_STEP_SHIFT) | (uint32_t{ENGINE_OTHER_MOD} << ENGINE_SPLIT_SHIFT))
                  && Logged("renodx_attila64: contact split: off (another mod changed the game code at 0x773ba6: hash 0x")
                  && Logged("renodx_attila64: contact split: off (another mod changed the game code at 0x78c91d: hash 0x")
-                 && Logged("is not the game's or PerfFix 7.5's)") && !Logged("game code differs"),
+                 && Logged("is not one this plugin checked (the game's, PerfFix 7.5's or 7.7.1's))") && !Logged("game code differs"),
              "pin: a changed window gives the lane 'another mod' and each window's line, at init and at the game's start");
       std::array<uint8_t, 0x20> dummy_manager = {};
       pinned.block->core_wanted.fetch_or(CORE_SPLIT);
