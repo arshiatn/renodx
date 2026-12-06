@@ -35,7 +35,7 @@
 // 8. Shogun 2's own sun shadow passes (twshogun2completeedition/shaders/sss00 / sss01 / sss02, whose bytes changed since
 //    fc24dbce: Bend's parameters as rows, Light Through Foliage's caster light) at the rows' defaults (shader_injection all
 //    0: the game's parameters, foliage off) to the bit as fc24dbce's (run.ps1's csos) on the box scene: its depth, the sun's
-//    Bend dispatches as sss_setup lists them, 4 cascades of random depths; 8 runs each in turns, as case 1. CONTROLS (must
+//    Bend dispatches as sss_setup lists them, 4 cascades of random depths; 32 runs each in turns, as case 1. CONTROLS (must
 //    differ): Bend's contrast row at 2 (sss00, sss01), the shadow map stability row at 2 (sss02).
 // 9. Torch and Fire Shadows at a battle's light count (5120 instances in 128 draws, repeats and mirrored lights): every
 //    output as f6408aa1's sss_lights gives it (run.ps1's sss_lights_f6408aa1.cso), the pick the CPU's. CONTROL: the CPU's
@@ -555,10 +555,10 @@ static const Vector BOX_SUN = {0.6f, -0.5f, 0.6f};
 // lands last, apart when the sides' groups take different times), or near the ones that varied (the smoothed
 // occlusion's). Returns the varying pixels.
 constexpr int RUNS = 8;
-// Case 1's and case 15's compares hold every pixel (no `allowed` set). A twice-written pixel shows its rarer value in up
-// to half of a side's runs, the shares up to 0.3 apart between the sides and between processes (R-835, 64 runs a side:
-// no pixel without a value both sides gave): with 8 runs a side one test reads such a pixel apart about once in 100 to
-// 300, with 32 under once in 1e12.
+// The runs of the compares that hold every pixel with Bend's twice-written ones in it (no `allowed` set: cases 1, 8, 11's
+// W1 and 15). Such a pixel shows its rarer value in up to half of a side's runs, the shares up to 0.5 apart between the
+// sides (R-835, 64 runs a side on WARP: no pixel without a value both sides gave): with 8 runs a side one compare reads
+// one apart about once in 30 (11's extended W1) to 600, with 32 under once in 1e8.
 constexpr int RACY_RUNS = 32;
 template <typename T>
 static std::vector<uint8_t> CompareRuns(const char* what, const std::vector<std::vector<T>>& ours, const std::vector<std::vector<T>>& theirs,
@@ -698,7 +698,7 @@ static void TestRowsOff(const std::string& before_folder) {
   extended_settings.thin_light = 0.35f;
   std::vector<std::vector<uint8_t>> plain;
   std::vector<std::vector<uint8_t>> extended;
-  for (int run = 0; run < RUNS; ++run) {
+  for (int run = 0; run < RACY_RUNS; ++run) {
     plain.push_back(ReadView<uint8_t>(RunFrame(bush, plain_settings, false, &foliage)));
     extended.push_back(ReadView<uint8_t>(RunFrame(bush, extended_settings, true, &foliage)));
     CHECK(sss::internal::runtime.objects.uploaded_extended.thin_light == 0.35f);
@@ -717,7 +717,7 @@ static void TestRowsOff(const std::string& before_folder) {
     const Foliage marked = {.material = material.srv.Get()};
     sss::foliage_material_bit = 128;
     std::vector<std::vector<uint8_t>> by_material;
-    for (int run = 0; run < RUNS; ++run) by_material.push_back(ReadView<uint8_t>(RunFrame(bush, plain_settings, false, &marked)));
+    for (int run = 0; run < RACY_RUNS; ++run) by_material.push_back(ReadView<uint8_t>(RunFrame(bush, plain_settings, false, &marked)));
     sss::foliage_material_bit = 0;
     CompareRuns("foliage marked by the G-buffer's material byte against the depth copies", by_material, plain);
     // Pharaoh: its bit 128 on leaves, tree cards and the far forest's blocks (128) and grass (160); every other byte its drawn
@@ -733,9 +733,9 @@ static void TestRowsOff(const std::string& before_folder) {
     std::vector<std::vector<uint8_t>> by_pharaoh_bit;
     std::vector<std::vector<uint8_t>> by_water_bit;
     sss::foliage_material_bit = 128;
-    for (int run = 0; run < RUNS; ++run) by_pharaoh_bit.push_back(ReadView<uint8_t>(RunFrame(bush, plain_settings, false, &pharaoh_marked)));
+    for (int run = 0; run < RACY_RUNS; ++run) by_pharaoh_bit.push_back(ReadView<uint8_t>(RunFrame(bush, plain_settings, false, &pharaoh_marked)));
     sss::foliage_material_bit = 64;
-    for (int run = 0; run < RUNS; ++run) by_water_bit.push_back(ReadView<uint8_t>(RunFrame(bush, plain_settings, false, &pharaoh_marked)));
+    for (int run = 0; run < RACY_RUNS; ++run) by_water_bit.push_back(ReadView<uint8_t>(RunFrame(bush, plain_settings, false, &pharaoh_marked)));
     sss::foliage_material_bit = 0;
     CompareRuns("Pharaoh's material bytes, bit 128, against the depth copies", by_pharaoh_bit, plain);
     CompareRuns("CONTROL Pharaoh's material bytes, bit 64 (water), against the depth copies", by_water_bit, plain, false);
@@ -787,7 +787,7 @@ static void TestRowsOff(const std::string& before_folder) {
     const ComPtr<ID3D11ComputeShader> module_bend = objects.bend_steps;
     const ComPtr<ID3D11ComputeShader> module_bend_short = objects.bend_steps_short;  // S1: both tiers
     sss::internal::scale_control = {.samples_by_share = true, .thickness_by_share = true};
-    for (int run = 0; run < RUNS; ++run) {
+    for (int run = 0; run < RACY_RUNS; ++run) {
       odd_plain.push_back(ReadView<uint8_t>(RunFrame(scaled, odd)));
       rounded_plain.push_back(ReadView<uint8_t>(RunFrame(scaled, rounded)));
       rounded_extended.push_back(ReadView<uint8_t>(RunFrame(scaled, odd_extended, true)));
@@ -1838,7 +1838,7 @@ static void TestShogun2(const std::string& before_folder) {
     std::vector<std::vector<uint8_t>> ours;
     std::vector<std::vector<uint8_t>> theirs;
     std::vector<std::vector<uint8_t>> controls;
-    for (int round = 0; round < RUNS; ++round) {
+    for (int round = 0; round < RACY_RUNS; ++round) {
       ours.push_back(RunShogunPass(frame, inputs, output, output_uav.Get(), after.Get(), pass.cascades, pass.bend, defaults.Get()));
       theirs.push_back(RunShogunPass(frame, inputs, output, output_uav.Get(), before.Get(), pass.cascades, pass.bend, defaults.Get()));
       controls.push_back(RunShogunPass(frame, inputs, output, output_uav.Get(), after.Get(), pass.cascades, pass.bend, control.Get()));
@@ -4775,7 +4775,7 @@ static void TestScreenSteps(const std::string& before_folder) {
                      .geometry = MarchAt(scene(w, h, 0.f), settings, {}, true).occlusion};
   };
 
-  // W1 identity: at 100% the plain and the extended march (with what Softer finds) as today's to the bit (case 1's 8 runs),
+  // W1 identity: at 100% the plain and the extended march (with what Softer finds) as today's to the bit (case 1's 32 runs),
   // the hosts' 100% shaders (Bend's loops) and the steps' (sss_bend*_steps, ScreenStep 1) both. CONTROL (must differ):
   // half a render pixel a sample at 100%.
   {
@@ -4791,7 +4791,7 @@ static void TestScreenSteps(const std::string& before_folder) {
     std::vector<std::vector<uint8_t>> steps_extended;
     std::vector<std::vector<uint8_t>> half_step;
     int penumbra_apart = 0;
-    for (int run = 0; run < RUNS; ++run) {
+    for (int run = 0; run < RACY_RUNS; ++run) {
       ours.push_back(MarchAt(frame, Defaults()).occlusion);
       steps.push_back(MarchAt(frame, Defaults(), {.plain = sss::internal::runtime.objects.bend_steps.Get()}).occlusion);
       steps_extended.push_back(MarchAt(frame, softer, {.find = sss::internal::runtime.objects.bend_extended_steps[2].Get()}).occlusion);
@@ -4812,7 +4812,7 @@ static void TestScreenSteps(const std::string& before_folder) {
     CompareRuns("   steps' plain (sss_bend_steps) against today's", steps, today);
     CompareRuns("   steps' extended (sss_bend_extended_find_steps) against today's", steps_extended, today_extended);
     std::printf("   extended's penumbra: %d pixel-runs apart from today's\n", penumbra_apart);
-    CHECK(penumbra_apart < static_cast<int>(RUNS * DISPLAY_W * DISPLAY_H / 500));
+    CHECK(penumbra_apart < static_cast<int>(RACY_RUNS * DISPLAY_W * DISPLAY_H / 500));
     CompareRuns("   CONTROL half a render pixel a sample against today's", half_step, today, false);
   }
 
