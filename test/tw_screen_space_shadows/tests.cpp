@@ -3709,6 +3709,19 @@ static void TestLightFormsGpu(const std::string& before_folder) {
     std::printf("   the shipped cut, L%.0f: %s\n", length,
                 good ? (length >= 480.f ? "the light forms" : "the march before") : "WRONG");
   }
+  // The add-on's skip twins (use_skip_twins true, L1 off as shipped): at L480, 100%, Auto off the cut picks
+  // sss_bend_lights_noskip, word-equal to the march before (the skip is exact: no twins there).
+  settings.samples = 480.f;
+  const LightRun noskip_before = run(box, scenes[0], settings, full, false, UseLightForms(nullptr, reach));
+  sss::internal::use_skip_twins = true;
+  lights::internal::light_forms_cut = true;
+  const LightRun noskip_shipped = run(box, scenes[0], settings, full, false, UseLightForms(&own, reach));
+  lights::internal::light_forms_cut = false;
+  sss::internal::use_skip_twins = false;
+  const bool noskip_good = noskip_shipped.dispatches[0][0] > 0 && noskip_shipped.cull == 0 && wrong_radii(noskip_shipped, true) == 0
+                           && equal(noskip_shipped.mask, noskip_before.mask);
+  cut_wrong += noskip_good ? 0 : 1;
+  std::printf("   the shipped cut, L480 with the noskip twins: %s\n", noskip_good ? "the march before" : "WRONG");
   CHECK(cut_wrong == 0);
   lights::internal::light_cull_test = false;
   lights::internal::light_reach_floor = true;
