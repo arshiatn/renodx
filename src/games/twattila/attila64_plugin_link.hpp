@@ -67,6 +67,10 @@ inline constexpr bool BATTLE_STEP_DEFAULT =
     (attila64_plugin::CORE_WANTED_DEFAULT & attila64_plugin::CORE_STEP) != 0;
 inline constexpr bool CONTACT_SPLIT_DEFAULT =
     (attila64_plugin::CORE_WANTED_DEFAULT & attila64_plugin::CORE_SPLIT) != 0;
+// src: p8.md 8.1 / 8.3: Battle Hand-over's row and status line show only once G-E2 passed and ATN played a live battle
+// with it (pkge_design.md Q2); while hidden the add-on writes no CORE_HAND_OVER_POINT. Here, not in addon.cpp, because
+// KNOWN_ROWS reads it too.
+inline constexpr bool HAND_OVER_ROW_MEASURED = false;
 
 namespace internal {
 
@@ -109,8 +113,11 @@ static_assert(std::ranges::any_of(plugin::TWEAKS, [](const plugin::TweakEntry& e
   return entry.loader_writes && entry.name == EFFECTS_SLOT;
 }), "tweaks.h lists the loader's effect value");
 // The rows whose refusal raises the "could not turn on every engine option" note: all but the CPU row (refused, its rows
-// hide and the plugin's log says why).
-inline constexpr uint32_t KNOWN_ROWS = ((1u << plugin::ROW_COUNT) - 1u) & ~plugin::RowBit(plugin::ROW_CPU_PLACEMENT);
+// hide and the plugin's log says why) and, while HAND_OVER_ROW_MEASURED is false, the hand-over row: it has no line on
+// the page yet, and its switch is off for every player. deviation: from p8.md 8.3 (A8 removes the mask), because the
+// row stays hidden until G-E2 and ATN's battle: the mask goes with the flag.
+inline constexpr uint32_t KNOWN_ROWS = ((1u << plugin::ROW_COUNT) - 1u) & ~plugin::RowBit(plugin::ROW_CPU_PLACEMENT) &
+                                       ~(HAND_OVER_ROW_MEASURED ? 0u : plugin::RowBit(plugin::ROW_HAND_OVER));
 
 // plugin_block.h's ini names in ReShade's narrow form (the plugin reads them as UTF-16; they are ASCII).
 template <size_t N>

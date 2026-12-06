@@ -1431,7 +1431,8 @@ constexpr EngineTexts CONTACT_SPLIT_TEXTS = {
 };
 static_assert(std::ranges::find(CONTACT_SPLIT_TEXTS, nullptr) == CONTACT_SPLIT_TEXTS.end(),
               "a text for every EngineState");
-// Battle Hand-over's, after "Hand-over: " (src: p8.md 8.3, pkge_design.md 8.3 R6 "off in multiplayer").
+// Battle Hand-over's, after "Hand-over: " (src: p8.md 8.3, pkge_design.md 8.3 R6 "off in multiplayer"; deviation:
+// "battles" added, because the plugin sets the lane per battle).
 constexpr EngineTexts HAND_OVER_TEXTS = {
     "",                                                                           // not built
     "not used yet",                                                               // ENGINE_NOT_USED_YET
@@ -1806,9 +1807,6 @@ constexpr bool CONTACT_SPLIT_ROW_MEASURED = true;
 // Battle Hand-over (the port only, Experimental, Off): the 64-bit engine plugin's hand-over point, its
 // CORE_HAND_OVER_POINT core_wanted bit (attila64_plugin_link::Update).
 float battle_hand_over_row = 0.f;
-// src: p8.md 8.1 / 8.3: the row and its status line show only once G-E2 passed and ATN played a live battle with it
-// (pkge_design.md Q2); while hidden the add-on writes no CORE_HAND_OVER_POINT (CONTACT_SPLIT_ROW_MEASURED's form).
-constexpr bool HAND_OVER_ROW_MEASURED = false;
 // Loader Frame Cap (the port only, off: ATN 11-26): the 64-bit loader's 240 fps cap at the next start, through the
 // engine plugin (attila64_plugin_link::MirrorRestartValues).
 float loader_frame_cap_row = 0.f;
@@ -2547,7 +2545,8 @@ void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchain* swap
           // Hidden until measured: no CORE_SPLIT write, so the plugin's ContactSplit key holds (a saved On waits too).
           (CONTACT_SPLIT_ROW_MEASURED ? std::optional<bool>(multithreaded_collisions_row != 0.f) : std::nullopt),
           // Hidden until measured: no CORE_HAND_OVER_POINT write, so the plugin's HandOver key holds.
-          (HAND_OVER_ROW_MEASURED ? std::optional<bool>(battle_hand_over_row != 0.f) : std::nullopt));
+          (twattila::attila64_plugin_link::HAND_OVER_ROW_MEASURED ? std::optional<bool>(battle_hand_over_row != 0.f)
+                                                                   : std::nullopt));
     }
     // Everything below writes the 32-bit game's code or values.
     return;
@@ -3832,9 +3831,9 @@ void ConfigureAddon() {
     // The engine rows (PK8 11.1 Faster Battle Step, PK8 Stage B 14 Multithreaded Collisions, P8 Battle Hand-over) and
     // their status lines, live, while the plugin built the row's lane (0: not built), once their batch measured them.
     // The toggle hides while the row cannot run (its key 0 in the plugin's ini, the game's code differs, a spot another
-    // mod changes holds unknown bytes, or a newer plugin's state); its line says why. A multiplayer battle keeps the
-    // toggle: the row runs again in the next single player one. The graphics preset buttons leave the rows alone (not
-    // look settings).
+    // mod changes holds unknown bytes, or a newer plugin's state); its line says why. ours: a multiplayer battle keeps
+    // the toggle, because that state lasts one battle and the player must reach Off from it (the hand-over point still
+    // refuses multiplayer). The graphics preset buttons leave the rows alone (not look settings).
     struct EngineRow {
       const char* key = nullptr;
       float* binding = nullptr;
@@ -3880,9 +3879,9 @@ void ConfigureAddon() {
                     // 0 (not built) or a state appended by a newer plugin: no line.
                     if (state == 0 || state >= row.texts->size()) return false;
                     const char* text = (*row.texts)[state];
-                    // The plugin changes its lane at the hook's next call: the row's Off reads off at once, its On
-                    // as the plugin's next state (OFF -> NOT_USED_YET).
-                    if (*row.binding == 0.f && state < plugin::ENGINE_OFF) {
+                    // The plugin changes its lane at the hook's next call: the row's Off reads off at once (in a
+                    // multiplayer battle's state too), its On as the plugin's next state (OFF -> NOT_USED_YET).
+                    if (*row.binding == 0.f && (state < plugin::ENGINE_OFF || state == plugin::ENGINE_MULTIPLAYER)) {
                       text = (*row.texts)[plugin::ENGINE_OFF];
                     } else if (*row.binding != 0.f && state == plugin::ENGINE_OFF) {
                       text = (*row.texts)[plugin::ENGINE_NOT_USED_YET];
@@ -3930,7 +3929,7 @@ void ConfigureAddon() {
         .lane_shift = plugin::ENGINE_HAND_OVER_SHIFT,
         .texts = &HAND_OVER_TEXTS,
         .status_prefix = "Hand-over",
-        .measured = HAND_OVER_ROW_MEASURED,
+        .measured = twattila::attila64_plugin_link::HAND_OVER_ROW_MEASURED,
     });
     // The renderer's CPU row (its 32-bit place: Graphics 2 of 2). Fewer Driver Waits stays there, hidden (GAME_CODE_ROWS).
     const auto moved = std::ranges::find(settings, "FewerConstantUploads", &renodx::utils::settings::Setting::key);
