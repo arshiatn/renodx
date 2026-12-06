@@ -2546,9 +2546,10 @@ int wmain(int argc, wchar_t** argv) {
   }
   set_ini_key_off(nullptr);
 
-  // The soldier parts row's second check site lies 2 bytes behind another party's known 16 bytes at 0x33f2c96 (the
-  // foreign table's row). 18 bytes there still end in front of the site's window; a 19th is the window's first byte,
-  // and the row stays out (the neighbour word: the site's own bytes are the game's), its other site with it.
+  // The soldier parts row's second check site has its window 18 bytes after another party's place at 0x33f2c96 (the
+  // foreign table's 9 bytes and their return). A longer write there: 18 changed bytes still end in front of the
+  // window; a 19th is the window's first byte, and the row stays out (the neighbour word: the site's own bytes are the
+  // game's), its other site with it.
   {
     const Site& parts_call = SITES[LABEL_PARTS_CALL];
     constexpr uintptr_t OTHER_PARTY = 0x33f2c96;

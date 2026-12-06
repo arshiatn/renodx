@@ -491,7 +491,7 @@ struct Foreign {
 
 // Ranges no run-time window shows: the loader's checks and writes after our init (game start, test mode, exit),
 // its init write with a shorter check, the hooks no row may take, and any foreign range or target near a site.
-inline constexpr std::array<Foreign, 20> FOREIGN = {{
+inline constexpr std::array<Foreign, 21> FOREIGN = {{
     {.address = 0x573320, .length = 5, .owner = OWNER_LOADER, .kind = FOREIGN_RANGE},
     {.address = 0x5cafa0, .length = 8, .owner = OWNER_LOADER, .kind = FOREIGN_RANGE},
     {.address = 0x5cafa8, .length = 0, .owner = OWNER_LOADER, .kind = FOREIGN_TARGET},
@@ -505,7 +505,8 @@ inline constexpr std::array<Foreign, 20> FOREIGN = {{
     {.address = 0x30ffd80, .length = 6, .owner = OWNER_LOADER, .kind = FOREIGN_RANGE},
     {.address = 0x33d54e1, .length = 6, .owner = OWNER_LOADER, .kind = FOREIGN_RANGE},
     {.address = 0x33dc791, .length = 6, .owner = OWNER_LOADER, .kind = FOREIGN_RANGE},
-    {.address = 0x33f2c96, .length = 16, .owner = OWNER_OTHER, .kind = FOREIGN_RANGE},
+    {.address = 0x33f2c96, .length = 9, .owner = OWNER_OTHER, .kind = FOREIGN_RANGE},
+    {.address = 0x33f2c9f, .length = 0, .owner = OWNER_OTHER, .kind = FOREIGN_TARGET},
     {.address = 0x34ad1de, .length = 7, .owner = OWNER_LOADER, .kind = FOREIGN_RANGE},
     {.address = 0x3c5f770, .length = 8, .owner = OWNER_LOADER, .kind = FOREIGN_RANGE},
     {.address = 0x4eff2ea, .length = 1, .owner = OWNER_LOADER, .kind = FOREIGN_RANGE},
