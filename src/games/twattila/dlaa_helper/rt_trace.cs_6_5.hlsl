@@ -98,12 +98,7 @@ float LeafHit(float3 origin, float3 direction, float near, float far) {
   ray.Direction = direction;
   ray.TMin = near;
   ray.TMax = far;
-  SCENE_QUERY(RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES) query;
-  query.TraceRayInline(scene, scene_ray_flags, LEAVES, ray);
-  uint candidates = 0u;
-  while (query.Proceed()) {
-    if (++candidates > MAX_CANDIDATES || CANDIDATE_PASSES(query)) query.CommitNonOpaqueTriangleHit();
-  }
+  OCCLUDED_REACHING(query, ray, LEAVES)
   return (query.CommittedStatus() == COMMITTED_TRIANGLE_HIT) ? query.CommittedRayT() : -1.f;
 }
 
@@ -167,7 +162,10 @@ float2 SunRay(float3 origin, float3 direction, uint instances, uint sheet) {
     return float2(0.f, first);
   }
   if ((flags & LEAF_LIGHT) == 0u) {
-    if (sun_cone == 0.f || (flags & RECONSTRUCTED) != 0u) return float2(Occluded(origin, direction, 1.0e4f, instances) ? 0.f : 1.f, 0.f);
+    if (sun_cone == 0.f || (flags & RECONSTRUCTED) != 0u) {
+      OCCLUDED_REACHING(sun_query, ray, instances)
+      return float2((sun_query.CommittedStatus() == COMMITTED_TRIANGLE_HIT) ? 0.f : 1.f, 0.f);
+    }
     TRACE_NEAREST_REACHING(query, ray, instances)
     return (query.CommittedStatus() == COMMITTED_TRIANGLE_HIT) ? float2(0.f, query.CommittedRayT()) : float2(1.f, 0.f);
   }
@@ -181,14 +179,7 @@ float2 SunRay(float3 origin, float3 direction, uint instances, uint sheet) {
   // forests).
   float first_leaf = -1.f;
   {
-    SCENE_QUERY(RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES) query;
-    query.TraceRayInline(scene, scene_ray_flags, instances, ray);
-    uint candidates = 0u;
-    while (query.Proceed()) {
-      if (++candidates > MAX_CANDIDATES || CANDIDATE_PASSES(query)) {
-        query.CommitNonOpaqueTriangleHit();
-      }
-    }
+    OCCLUDED_REACHING(query, ray, instances)
     if (query.CommittedStatus() != COMMITTED_TRIANGLE_HIT) return float2(1.f, 0.f);
     const uint met_flags = records[query.CommittedInstanceID() + query.CommittedGeometryIndex()].z >> 16;
     if ((met_flags & (RECORD_MASKED | RECORD_THIN)) == 0u || (met_flags & RECORD_GRASS) != 0u) {
@@ -199,14 +190,7 @@ float2 SunRay(float3 origin, float3 direction, uint instances, uint sheet) {
   float lit = 1.f;
   float first = 0.f;
   {
-    SCENE_QUERY(RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES) query;
-    query.TraceRayInline(scene, scene_ray_flags, NO_LEAVES & instances, ray);
-    uint candidates = 0u;
-    while (query.Proceed()) {
-      if (++candidates > MAX_CANDIDATES || CANDIDATE_PASSES(query)) {
-        query.CommitNonOpaqueTriangleHit();
-      }
-    }
+    OCCLUDED_REACHING(query, ray, NO_LEAVES & instances)
     if (query.CommittedStatus() == COMMITTED_TRIANGLE_HIT) {
       const uint met_flags = records[query.CommittedInstanceID() + query.CommittedGeometryIndex()].z >> 16;
       if ((met_flags & (RECORD_MASKED | RECORD_THIN)) == 0u || (met_flags & RECORD_GRASS) != 0u) {
@@ -469,7 +453,13 @@ void main(uint3 id : SV_DispatchThreadID) {
       const float3 direction = CosineDirection(depth_normal, ((float)ray + band_jitter) / (float)ambient_rays, frac(turn + (float)ray * 0.618034f));
       // Grass only within GRASS_AMBIENT_RANGE: its blades darken what they stand on, farther ones barely, and a ray
       // escaping through a field met every blade within the range.
-      if (!Occluded(ambient_origin, direction, ambient_range, NO_GRASS_SMOKE)
+      RayDesc ao_ray;
+      ao_ray.Origin = ambient_origin;
+      ao_ray.Direction = direction;
+      ao_ray.TMin = 0.f;
+      ao_ray.TMax = ambient_range;
+      OCCLUDED_REACHING(ao_query, ao_ray, NO_GRASS_SMOKE)
+      if (ao_query.CommittedStatus() != COMMITTED_TRIANGLE_HIT
           && !(near_grass && Occluded(ambient_origin, direction, min(ambient_range, GRASS_AMBIENT_RANGE), GRASS_STILL))) {
         ++escaped;
       }

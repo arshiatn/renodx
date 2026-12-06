@@ -193,8 +193,7 @@ void SceneRayFlags() {
 }
 
 // Whether a candidate (a leaf) is solid where the ray meets it (alpha >= the record's cutoff: the micromaps' bake takes the
-// same rule, rt_d3d12.hpp BakeCutoff); smoke never is (its UVs are no atlas's: SmokeTransmittance reads them; smoke before
-// other dynamic captures stays in the units' BLAS, rt_d3d12.hpp).
+// same rule, rt_d3d12.hpp BakeCutoff); smoke never is (its UVs are no atlas's: SmokeTransmittance reads them).
 bool AlphaPasses(uint record_index, uint primitive, float2 barycentrics) {
   const uint4 record = records[record_index];
   if (((record.z >> 16) & RECORD_SMOKE) != 0u) return false;
@@ -209,8 +208,12 @@ bool AlphaPasses(uint record_index, uint primitive, float2 barycentrics) {
   AlphaPasses((query).CandidateInstanceID() + (query).CandidateGeometryIndex(), (query).CandidatePrimitiveIndex(), (query).CandidateTriangleBarycentrics())
 
 // Alpha-tested surfaces a ray toward a light meets at most before it counts as blocked (dense grass at a grazing angle:
-// each ray's cost bounded).
+// each ray's cost bounded). Still so in Occluded, TRACE_NEAREST and their callers outside the trace pass; the trace
+// pass's sun, ambient and Light Through Leaves rays (OCCLUDED_REACHING) and the layers (TRACE_NEAREST_REACHING) go on
+// to FAR_CANDIDATES instead.
 static const uint MAX_CANDIDATES = 64u;
+// The far cap of REACHING_LOOP's callers (G1-C dv1: 256 from G1's window crossings, a 4x bound a call).
+static const uint FAR_CANDIDATES = 256u;
 
 // The share of the sun's light left at which smoke counts as dark: its ray goes no further (each particle a candidate).
 // Not this cap's cost: the 80 ms a frame at 4K through 1000 particles once cited here was the 10-29 harness with every
@@ -263,7 +266,7 @@ float SmokeTransmittance(float3 origin, float3 direction, float range, uint part
   // The sun-only cards apart from the particles' count: a far tree's card is mostly clear, and a low sun's ray through a wood
   // met more of them than the count allows before the one whose test passed (the fog's rays after 4), so it came out lit; which
   // ones came first followed the BLAS, rebuilt each frame: far trees' shadows changing shape all the time (ATN, v40). Past
-  // MAX_CANDIDATES of them it counts as blocked, as Occluded's rays do: the same whatever their order.
+  // MAX_CANDIDATES of them it counts as blocked, as Occluded does: the same whatever their order (D-3 keeps it here).
   uint cards = 0u;
   while (query.Proceed()) {
     const uint4 record = records[query.CandidateInstanceID() + query.CandidateGeometryIndex()];
@@ -314,7 +317,8 @@ bool Occluded(float3 origin, float3 direction, float range, uint instances) {
 // The nearest surface among `instances` along a ray toward the sun (alpha-tested as Occluded; its query, committed:
 // CommittedStatus says whether one was). Past MAX_CANDIDATES alpha-tested surfaces the last counts: blocked, as
 // Occluded's rays are; TraceSurface's cut-out leg keeps it, so X09's one visibility kind (SURFACE_OCCLUDED's
-// Occluded(CUT_OUTS)) holds until wave 3's census decides that cap.
+// Occluded(CUT_OUTS)) holds until both legs move together (P14b). The trace pass's sun, ambient and Light Through
+// Leaves rays take OCCLUDED_REACHING instead of Occluded's rule (D-3).
 #define TRACE_NEAREST(query, ray, instances)                                                       \
   SCENE_QUERY(RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES) query;                                            \
   query.TraceRayInline(scene, scene_ray_flags, (instances), (ray));                                  \
@@ -344,16 +348,19 @@ bool Occluded(float3 origin, float3 direction, float range, uint instances) {
   }
 
 // TRACE_NEAREST for NRD's blocker distance (rt_trace's NearestBlocker; the soft sun and the sheets' and the leaves'
-// layers take TRACE_NEAREST_REACHING, this only in its lab arms; under RR or hard shadows the sun takes Occluded): past
-// MAX_CANDIDATES alpha-tested surfaces the query ends with the nearest passed so far, as TRACE_SURFACE_TESTED does (Q5
-// row 7 (4), cost_caps_q5.md: the last counting committed the 65th candidate and every later one, a blocker where none
-// passed and the wrong NRD / soft-shadow distance). CONTROL_TRACE_NEAREST_65TH: TRACE_NEAREST, as before.
-// TRACE_NEAREST_UNCAPPED (a lab arm for G1, never a player's): TRACE_NEAREST_PASSED without the cap, the exact alpha
-// test along the ray: the reference the fix and CONTROL_TRACE_NEAREST_65TH are judged against.
+// layers take TRACE_NEAREST_REACHING, this only in its lab arms; under RR or hard shadows the sun takes
+// OCCLUDED_REACHING): past MAX_CANDIDATES alpha-tested surfaces the query ends with the nearest passed so far, as
+// TRACE_SURFACE_TESTED does (Q5 row 7 (4), cost_caps_q5.md: the last counting committed the 65th candidate and every
+// later one, a blocker where none passed and the wrong NRD / soft-shadow distance). CONTROL_TRACE_NEAREST_65TH:
+// TRACE_NEAREST, as before. TRACE_NEAREST_UNCAPPED (a lab arm for G1 and D-3, never a player's): TRACE_NEAREST_PASSED
+// and OCCLUDED_REACHING without either cap, the exact alpha test along the ray: the reference the fixes and
+// CONTROL_TRACE_NEAREST_65TH are judged against.
 #if defined(TRACE_NEAREST_UNCAPPED)
 static const uint TRACE_NEAREST_CANDIDATES = 0xFFFFFFFFu;
+static const uint TRACE_NEAREST_FAR_CANDIDATES = 0xFFFFFFFFu;
 #else
 static const uint TRACE_NEAREST_CANDIDATES = MAX_CANDIDATES;
+static const uint TRACE_NEAREST_FAR_CANDIDATES = FAR_CANDIDATES;
 #endif
 #if defined(CONTROL_TRACE_NEAREST_65TH)
 #define TRACE_NEAREST_PASSED(query, ray, instances) TRACE_NEAREST(query, ray, instances)
@@ -362,17 +369,26 @@ static const uint TRACE_NEAREST_CANDIDATES = MAX_CANDIDATES;
   TRACE_TESTED(query, ray, scene_ray_flags, instances, TRACE_NEAREST_CANDIDATES)
 #endif
 
-// TRACE_NEAREST_PASSED for the sheets' and the leaves' layers and the soft sun (rt_trace's SunRay: the call's answer is
-// lit or not). A call with nothing committed by its 65th candidate goes on alpha-testing up to
-// TRACE_NEAREST_FAR_CANDIDATES; still nothing there, its query is traced once more with the alpha-tested surfaces culled
-// (one Proceed): the nearest solid one. Calls that committed something by their 65th candidate, or met <= 64, are as
-// TRACE_NEAREST_PASSED. It changes only sparse-alpha stacks (edge-on fences, thin cards toward a low sun, leaves without
-// micromaps: Opacity Micromaps (Leaves) off or no DXR 1.2), toward the uncapped test, and smoke left in the units' BLAS
-// (smoke before other dynamic captures, rt_d3d12.hpp: mask 1, non-opaque, never passes AlphaPasses): a ray through >= 65
-// of its particles takes the far cap and the re-trace. Cost a call: up to 4x the alpha tests and one culled traversal,
-// that smoke included (not measured by T0 / TR); the layer loops call it up to THIN_HITS times a ray. Cut-outs without
-// a baked micromap past the far cap are culled by the re-trace: still lit there. NearestBlocker (a distance only, after
-// its callers set visibility; grass) keeps TRACE_NEAREST_PASSED. ours (G1 fallback C, g1fb_ design rev 2):
+// REACHING_LOOP: TRACE_NEAREST_PASSED's alpha test with a far cap and a culled re-trace (ours, G1 fallback C, g1fb_
+// design rev 2), one loop for two kinds of call (D-3, d3_occluded_alpha_cap.md):
+// - TRACE_NEAREST_REACHING, the nearest passed hit: the sheets' and the leaves' layers and the soft sun (rt_trace's
+//   SunRay: the call's answer is lit or not).
+// - OCCLUDED_REACHING, accept-first as Occluded (blocked or not): the trace pass's sun under RR or hard shadows, Light
+//   Through Leaves' rays (LeafHit's too) and the ambient's. The first commit ends an accept-first search (DXR spec), so
+//   there the commit-aware cut below never sees a committed hit: only the far cap acts.
+// A call with nothing committed by candidate `near_cap` + 1 goes on alpha-testing up to `far_cap`; still nothing
+// there, its query is traced once more (`continues`) with the alpha-tested surfaces culled (one Proceed): a solid one.
+// Calls that committed something by then, or met <= `near_cap`, are as TRACE_NEAREST_PASSED (OCCLUDED_REACHING: as
+// Occluded). It changes only sparse-alpha stacks (edge-on fences, thin cards toward a low sun, leaves without
+// micromaps: Opacity Micromaps (Leaves) off or no DXR 1.2), toward the uncapped test. Smoke is not among them since
+// D-3 O-1 (5b625728c, rt_d3d12.hpp): every sun-alone capture is in the smoke's BLAS (SMOKE), which no caller's mask
+// includes.
+// Cost a call: up to 4x the alpha tests and one culled traversal; the layer loops call it up to THIN_HITS times a ray.
+// Cut-outs without a baked micromap past the far cap are culled by the re-trace: still lit there. NearestBlocker (a
+// distance only, after its callers set visibility; grass) keeps TRACE_NEAREST_PASSED; the grass rays,
+// SmokeTransmittance and Occluded elsewhere keep MAX_CANDIDATES. The callers' contract (S3): ray_flags never holds
+// FORCE_OPAQUE / FORCE_NON_OPAQUE / CULL_OPAQUE (OR'd with CULL_NON_OPAQUE: invalid, DXR spec); near_cap <= far_cap;
+// side-effect-free arguments (the re-trace reads ray, ray_flags and instances again). ours:
 // - dv1: NVIDIA's samples (RTXDI, RTXPT, NRD-Sample, Falcor) have no candidate cap. The far cap and the commit-aware cut
 //   are ours: 256 from G1's w8 window crossings (quartiles 56 / 129 / 297), a 4x bound a call.
 // - dv2: CULL_NON_OPAQUE, not FORCE_OPAQUE (every clear leaf would block: the old 65th rule).
@@ -383,43 +399,51 @@ static const uint TRACE_NEAREST_CANDIDATES = MAX_CANDIDATES;
 //   committed, so it drops nothing.
 // - dv5 / dv6: the call's own instances and ray flags (2-state only under Fast Leaf Shadows, the player's own).
 // - dv8: RTXDI's culled ray is a resampling-only test (its final shading is uncapped); here it is the final answer past
-//   the far cap, and the nearest hit, not the first accepted (the sites read its distance).
+//   the far cap: the nearest hit for TRACE_NEAREST_REACHING (the sites read its distance), the first accepted for
+//   OCCLUDED_REACHING.
 // - A loop of its own beside TRACE_TESTED (design [N6]): the shared loop with a far cap changed rt_bounce.h's bytes
 //   (DXC did not fold `t > 64 && (t > 64 || CommittedStatus())`), so every other shader keeps today's bytes this way.
-// - The re-trace's CULL_NON_OPAQUE is a dynamic flag (the template lacks it, so not the spec's template fast path; the
-//   callers read query.Committed*()); it costs only on calls with nothing committed past the far cap.
-// TRACE_NEAREST_UNCAPPED and CONTROL_TRACE_NEAREST_65TH: TRACE_NEAREST_PASSED's arm. CONTROL_TRACE_NEAREST_NO_CONTINUATION
-// (a lab arm, G1 v3's fb_noc): the far cap without the re-trace.
-static const uint TRACE_NEAREST_FAR_CANDIDATES = 256u;
+// - The re-trace's CULL_NON_OPAQUE is a dynamic flag (the template lacks it, so not the spec's template fast path, a
+//   deviation from it and RTXDI's template flag; the callers read query.Committed*()); it costs only on calls with
+//   nothing committed past the far cap.
+// TRACE_NEAREST_UNCAPPED and CONTROL_TRACE_NEAREST_65TH: TRACE_NEAREST_REACHING is TRACE_NEAREST_PASSED's arm;
+// OCCLUDED_REACHING stays the loop: without either cap under TRACE_NEAREST_UNCAPPED (the exact accept-first test),
+// with the player's caps under CONTROL_TRACE_NEAREST_65TH (D-3's control arm is the base helper).
+// CONTROL_TRACE_NEAREST_NO_CONTINUATION (a lab arm, G1 v3's fb_noc): the far cap without the re-trace, both callers.
 #if defined(CONTROL_TRACE_NEAREST_NO_CONTINUATION)
 static const bool TRACE_NEAREST_CONTINUES = false;
 #else
 static const bool TRACE_NEAREST_CONTINUES = true;
 #endif
+#define REACHING_LOOP(query, query_flags, ray, ray_flags, instances, near_cap, far_cap, continues)          \
+  SCENE_QUERY(query_flags) query;                                                                           \
+  query.TraceRayInline(scene, (ray_flags), (instances), (ray));                                             \
+  {                                                                                                         \
+    uint reaching_candidates = 0u;                                                                          \
+    while (query.Proceed()) {                                                                               \
+      if (++reaching_candidates > (near_cap)                                                                \
+          && (reaching_candidates > (far_cap) || query.CommittedStatus() != COMMITTED_NOTHING)) {           \
+        query.Abort();                                                                                      \
+      } else if (CANDIDATE_PASSES(query)) {                                                                 \
+        query.CommitNonOpaqueTriangleHit();                                                                 \
+      }                                                                                                     \
+    }                                                                                                       \
+    if ((continues) && reaching_candidates > (far_cap) && query.CommittedStatus() == COMMITTED_NOTHING) {   \
+      query.TraceRayInline(scene, (ray_flags) | RAY_FLAG_CULL_NON_OPAQUE, (instances), (ray));              \
+      query.Proceed();                                                                                      \
+    }                                                                                                       \
+  }
 #if defined(TRACE_NEAREST_UNCAPPED) || defined(CONTROL_TRACE_NEAREST_65TH)
 #define TRACE_NEAREST_REACHING(query, ray, instances) TRACE_NEAREST_PASSED(query, ray, instances)
 #else
-#define TRACE_NEAREST_REACHING(query, ray, instances)                                                         \
-  SCENE_QUERY(RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES) query;                                                       \
-  query.TraceRayInline(scene, scene_ray_flags, (instances), (ray));                                             \
-  {                                                                                                             \
-    uint reaching_candidates = 0u;                                                                              \
-    while (query.Proceed()) {                                                                                   \
-      if (++reaching_candidates > TRACE_NEAREST_CANDIDATES                                                      \
-          && (reaching_candidates > TRACE_NEAREST_FAR_CANDIDATES                                                \
-              || query.CommittedStatus() != COMMITTED_NOTHING)) {                                               \
-        query.Abort();                                                                                          \
-      } else if (CANDIDATE_PASSES(query)) {                                                                     \
-        query.CommitNonOpaqueTriangleHit();                                                                     \
-      }                                                                                                         \
-    }                                                                                                           \
-    if (TRACE_NEAREST_CONTINUES && reaching_candidates > TRACE_NEAREST_FAR_CANDIDATES                           \
-        && query.CommittedStatus() == COMMITTED_NOTHING) {                                                      \
-      query.TraceRayInline(scene, scene_ray_flags | RAY_FLAG_CULL_NON_OPAQUE, (instances), (ray));              \
-      query.Proceed();                                                                                          \
-    }                                                                                                           \
-  }
+#define TRACE_NEAREST_REACHING(query, ray, instances)                                                       \
+  REACHING_LOOP(query, RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES, ray, scene_ray_flags, instances,                \
+                TRACE_NEAREST_CANDIDATES, TRACE_NEAREST_FAR_CANDIDATES, TRACE_NEAREST_CONTINUES)
 #endif
+#define OCCLUDED_REACHING(query, ray, instances)                                                            \
+  REACHING_LOOP(query, RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES, ray, \
+                scene_ray_flags, instances, TRACE_NEAREST_CANDIDATES, TRACE_NEAREST_FAR_CANDIDATES,         \
+                TRACE_NEAREST_CONTINUES)
 
 // Whether a solid surface lies along a ray: alpha-tested ones are culled in the hardware (the solid parts of leaves with
 // opacity micromaps stay), the smoke's and the grass's instances left out (a culled blade blocks nothing, and the ray
