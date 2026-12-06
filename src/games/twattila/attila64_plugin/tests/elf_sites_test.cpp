@@ -56,11 +56,9 @@ int wmain(int argc, wchar_t** argv) {
   loader = &api;
   const auto at = [](uintptr_t address) { return reinterpret_cast<uint8_t*>(address); };
 
+  // The build itself is the DLL's to check: its init on this file below accepts it, and a last copy refuses the
+  // file with one byte of its build id changed.
   Expect(image.end == GAME_HI_MIN, "the last load segment ends where sites.h says");
-  Expect(CheckIdentity(api) == STATUS_READY, "the game file is the build sites.h was made for");
-  *at(BUILD_ID_NOTE_ADDRESS + 16) ^= 1;
-  Expect(CheckIdentity(api) == STATUS_WRONG_GAME, "control: a wrong build id");
-  *at(BUILD_ID_NOTE_ADDRESS + 16) ^= 1;
 
   const auto word_at = [&](uintptr_t address) {
     uint32_t word = 0;
@@ -113,9 +111,11 @@ int wmain(int argc, wchar_t** argv) {
       Expect(std::all_of(at(site.address + 5), at(site.address + site.length), [](uint8_t byte) { return byte == 0xcc; }),
              "the site's bytes after the jump are int3");
     } else {
-      Expect(ApplySite(api, site, REPLACEMENTS[site.label], &applied) == REFUSAL_NONE, "the fake loader hooks the site");
+      Expect(api.hook(site.address, site.window.data() + SITE_MARGIN, site.length, REPLACEMENTS[site.label]) != nullptr,
+             "the fake loader hooks the site");
     }
-    Expect(*at(site.address) == 0xe9 && SiteUnchanged(site, applied), "the site jumps to ours, snapshot matches");
+    Expect(*at(site.address) == 0xe9 && (site.kind != SITE_MID || SiteUnchanged(site, applied)),
+           "the site jumps to ours (the mid-function site: its snapshot matches)");
     std::memcpy(at(site.address), site.window.data() + SITE_MARGIN, site.length);
     Expect(CheckSite(site, FOREIGN).refusal == REFUSAL_NONE, "the site restored");
   }
@@ -712,6 +712,24 @@ int wmain(int argc, wchar_t** argv) {
                  && Logged("renodx_attila64: hand-over: task fetch 0x6e88f0: the game's bytes"),
              "hand-over on the game file: the task fetch holds the bytes that were read");
     }
+  }
+
+  // The build check on the game file: one byte of the build id changed, and a copy's init refuses the game and
+  // writes nothing (the first init above is the control: the same file accepted).
+  {
+    const Plugin copy = copy_on_the_game_again(L"wrong_build");
+    {
+      const std::scoped_lock lock(log_mutex);
+      log_lines.clear();
+    }
+    *at(BUILD_ID_NOTE_ADDRESS + 16) ^= 1;
+    Expect(copy.init != nullptr && copy.init(&api) == 1 && copy.block->status.load() == STATUS_WRONG_GAME
+               && Logged("renodx_attila64: not used: another game build")
+               && std::ranges::all_of(SITES, [&](const Site& site) {
+                    return std::memcmp(at(site.address), site.window.data() + SITE_MARGIN, site.length) == 0;
+                  }),
+           "the game file with another build id is refused, no site written");
+    *at(BUILD_ID_NOTE_ADDRESS + 16) ^= 1;
   }
 
   std::printf("%s: %d checks, %d failure(s)\n", ((failures == 0) ? "PASS" : "FAIL"), checks, failures);

@@ -166,10 +166,16 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
     return refuse(STATUS_WRONG_LOADER, "the plugin's module could not be pinned");
   }
 
-  switch (CheckIdentity(*api)) {
-    case STATUS_WRONG_LOADER: return refuse(STATUS_WRONG_LOADER, "loader interface or game range not as written for");
-    case STATUS_WRONG_GAME:   return refuse(STATUS_WRONG_GAME, "another game build");
-    default:                  break;
+  // The loader and the game build the sites were made for. The loader's range first, and no byte of the game is read
+  // before it holds: with another game range nothing has to be mapped at our game start (an access fault in the
+  // loader's process).
+  if (api->api_version < LOADER_API_VERSION || api->game_lo != GAME_LO || api->game_hi < GAME_HI_MIN) {
+    return refuse(STATUS_WRONG_LOADER, "loader interface or game range not as written for");
+  }
+  if (std::memcmp(reinterpret_cast<const void*>(GAME_LO), ELF_MAGIC.data(), ELF_MAGIC.size()) != 0
+      || std::memcmp(reinterpret_cast<const void*>(BUILD_ID_NOTE_ADDRESS), BUILD_ID_NOTE.data(), BUILD_ID_NOTE.size())
+             != 0) {
+    return refuse(STATUS_WRONG_GAME, "another game build");
   }
   // The loader loads plugins in file-name order and another plugin may check the game's code at its own init: a renamed
   // file would come before it and change bytes it expects.
@@ -355,7 +361,23 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
     // loop's rows.
     if (check.refusal == REFUSAL_NONE && site.kind == SITE_RAW_STUB) continue;
     if (check.refusal == REFUSAL_NONE && site.kind == SITE_HOOK) {
-      check.refusal = ApplySite(*api, site, REPLACEMENTS[site.label], &applied_sites[index]);
+      // The loader's entry hook. Without an original: no code memory while the site still holds the game's bytes, else
+      // a write that failed under us. With one the site must no longer hold the game's bytes (the loader's jump is its
+      // own, so that is all there is to compare): a "hooked" from the loader is not taken on trust.
+      const uint8_t* expect = site.window.data() + SITE_MARGIN;
+      void* original = api->hook(site.address, expect, site.length, REPLACEMENTS[site.label]);
+      const bool unchanged =
+          std::memcmp(reinterpret_cast<const void*>(uintptr_t{site.address}), expect, site.length) == 0;
+      if (original == nullptr) {
+        check.refusal = (unchanged ? REFUSAL_NO_MEMORY : REFUSAL_WRITE_FAILED);
+      } else if (unchanged) {
+        check.refusal = REFUSAL_WRITE_FAILED;
+      } else {
+        applied_sites[index].original = original;
+        std::memcpy(applied_sites[index].bytes.data(), reinterpret_cast<const void*>(uintptr_t{site.address}),
+                    site.length);
+        applied_sites[index].applied = true;
+      }
     } else if (check.refusal == REFUSAL_NONE && site.kind == SITE_MID) {
       check.refusal = ApplyMidSite(*api, site, reinterpret_cast<trampoline::MidHandler>(REPLACEMENTS[site.label]),
                                    &block.scales_active, MID_SITE_SCALES[site.label], &applied_sites[index]);

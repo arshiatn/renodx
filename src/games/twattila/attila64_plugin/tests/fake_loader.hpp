@@ -49,6 +49,8 @@ static uint32_t failing_patch_calls = 0;
 static uint32_t lying_patch_calls = 0;
 // The same for FakeHook: a refused call finds no memory near the game.
 static uint32_t failing_hook_calls = 0;
+// The calls FakeHook answers with its 32 filled bytes and leaves the site as it was, by the same bits.
+static uint32_t lying_hook_calls = 0;
 // The same for FakeCodeNearGame's calls for more than no bytes.
 static uint32_t failing_code_calls = 0;
 
@@ -119,6 +121,8 @@ static void* FakeHook(uintptr_t at, const uint8_t* expect, int len, void* fn) no
   auto* site = reinterpret_cast<uint8_t*>(at);
   const bool refused = (failing_hook_calls & 1u) != 0;
   failing_hook_calls >>= 1;
+  const bool lying = (lying_hook_calls & 1u) != 0;
+  lying_hook_calls >>= 1;
   if (refused || hook_mode == HOOK_NO_MEMORY || len < 5 || len > 11 || std::memcmp(site, expect, len) != 0) return nullptr;
   if (hook_mode == HOOK_WRITE_FAILS) {
     site[0] ^= 0xff;  // someone else's write in between
@@ -136,6 +140,7 @@ static void* FakeHook(uintptr_t at, const uint8_t* expect, int len, void* fn) no
   std::memcpy(way_in + 2, &fn, 8);
   way_in[10] = 0xff;
   way_in[11] = 0xe0;
+  if (lying) return code;
   const auto in = static_cast<int32_t>(reinterpret_cast<intptr_t>(way_in) - reinterpret_cast<intptr_t>(site + 5));
   site[0] = 0xe9;
   std::memcpy(site + 1, &in, 4);

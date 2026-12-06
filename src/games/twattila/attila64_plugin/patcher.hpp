@@ -19,10 +19,11 @@
 #include "sites.h"
 #include "trampoline.hpp"
 
-// The plugin's checks on the game in memory and its writes there: the game build, each site's bytes and neighbours,
-// the foreign table, the hook, the patch or the mid-function stub through the loader, a patch's way back, and the
-// re-check of what was written. Everything is read at the game's fixed addresses; game code is written only through the
-// loader, and a mid-function stub or a hand-made one goes into code memory the loader hands out.
+// The plugin's checks on the game in memory and its writes there: each site's bytes and neighbours, the foreign
+// table, the patch or the mid-function stub through the loader, a patch's way back, and the re-check of what was
+// written (the game build's check and the loader's hook are in main.cpp's init). Everything is read at the game's
+// fixed addresses; game code is written only through the loader, and a mid-function stub or a hand-made one goes into
+// code memory the loader hands out.
 namespace twattila::attila64_plugin {
 
 enum Refusal : uint8_t {
@@ -141,18 +142,6 @@ static_assert(std::ranges::all_of(std::array{LABEL_SHADOW_COUNT_HIGH, LABEL_SHAD
                                   }),
               "each of the four cascade labels is a patch site of the shadow row that holds one 32-bit number");
 
-// READY when the loader and the game build are the ones the sites were made for.
-[[nodiscard]] inline Status CheckIdentity(const LoaderApi& api) {
-  if (api.api_version < LOADER_API_VERSION || api.game_lo != GAME_LO || api.game_hi < GAME_HI_MIN) {
-    return STATUS_WRONG_LOADER;
-  }
-  if (std::memcmp(reinterpret_cast<const void*>(GAME_LO), ELF_MAGIC.data(), ELF_MAGIC.size()) != 0
-      || std::memcmp(reinterpret_cast<const void*>(BUILD_ID_NOTE_ADDRESS), BUILD_ID_NOTE.data(), BUILD_ID_NOTE.size()) != 0) {
-    return STATUS_WRONG_GAME;
-  }
-  return STATUS_READY;
-}
-
 [[nodiscard]] inline SiteCheck CheckSite(const Site& site, std::span<const Foreign> foreign) {
   const uintptr_t window_start = site.address - SITE_MARGIN;
   const uintptr_t window_end = site.address + site.length + SITE_MARGIN;
@@ -182,19 +171,6 @@ static_assert(std::ranges::all_of(std::array{LABEL_SHADOW_COUNT_HIGH, LABEL_SHAD
     hash = (hash ^ *reinterpret_cast<const uint8_t*>(uintptr_t{address})) * 0x100000001b3;
   }
   return hash == (site_written ? range.span_hash : range.whole_hash);
-}
-
-// The loader's hook on a site CheckSite accepted; on success *applied holds the original and the bytes written.
-[[nodiscard]] inline Refusal ApplySite(const LoaderApi& api, const Site& site, void* replacement, AppliedSite* applied) {
-  const uint8_t* expect = site.window.data() + SITE_MARGIN;
-  applied->original = api.hook(site.address, expect, site.length, replacement);
-  if (applied->original == nullptr) {
-    const bool unchanged = std::memcmp(reinterpret_cast<const void*>(site.address), expect, site.length) == 0;
-    return (unchanged ? REFUSAL_NO_MEMORY : REFUSAL_WRITE_FAILED);
-  }
-  std::memcpy(applied->bytes.data(), reinterpret_cast<const void*>(site.address), site.length);
-  applied->applied = true;
-  return REFUSAL_NONE;
 }
 
 // The site holds the bytes of `applied`: what a write asked the loader for, right after it (a "written" from the
