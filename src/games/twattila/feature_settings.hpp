@@ -44,6 +44,8 @@ struct SssSliders {
   float coloured = 1.f;
   float torches = 0.f;
   float torch_range = 0.f;
+  float resolution = 0.f;  // Full, 3/4, 1/2, 1/4
+  float precise = 0.f;
 };
 
 struct AaSliders {
@@ -93,6 +95,8 @@ inline screen_space_shadows::Settings SssSettings(const SssSliders& sliders) {
       .coloured = (sliders.coloured != 0.f),
       .lights = std::array<uint32_t, 5>{0u, 4u, 8u, 16u, 32u}[std::clamp(static_cast<int>(sliders.torches), 0, 4)],
       .light_range = sliders.torch_range,
+      .resolution = std::array<float, 4>{1.f, 0.75f, 0.5f, 0.25f}[std::clamp(static_cast<int>(sliders.resolution), 0, 3)],
+      .precise = (sliders.precise != 0.f),
   };
 }
 
@@ -281,6 +285,19 @@ inline void AppendSss(std::vector<renodx::utils::settings::Setting*>* settings, 
                                             .is_visible = [] { return screen_space_lights::installed; },
                                         },
                                         new renodx::utils::settings::Setting{
+                                            .key = "ScreenSpaceShadowsResolution",
+                                            .binding = &sliders->resolution,
+                                            .value_type = renodx::utils::settings::SettingValueType::INTEGER,
+                                            .default_value = 0.f,
+                                            .label = "Resolution (Experimental)",
+                                            .section = SSS_SECTION,
+                                            .tooltip = "Traces the sun's shadows at a lower resolution. Lower: faster, softer;\n"
+                                                       "grass and thin things may lose their shadows.",
+                                            .labels = {"Full", "3/4", "1/2", "1/4"},
+                                            .is_enabled = sss_enabled,
+                                            .is_visible = [] { return screen_space_shadows::installed; },
+                                        },
+                                        new renodx::utils::settings::Setting{
                                             .key = "ScreenSpaceShadowsContrast",
                                             .binding = &sliders->contrast,
                                             .default_value = 4.f,
@@ -341,6 +358,18 @@ inline void AppendSss(std::vector<renodx::utils::settings::Setting*>* settings, 
                                         sss_toggle("ScreenSpaceShadowsMirrorEdges", &sliders->mirror_edges, "Mirror Screen Edges",
                                                    "Near the screen's edges, shadows from what lies past them are guessed from what is just\n"
                                                    "inside (the grass goes on). Off: no shadows there when they would come from off screen."),
+                                        new renodx::utils::settings::Setting{
+                                            .key = "ScreenSpaceShadowsPrecise",
+                                            .binding = &sliders->precise,
+                                            .value_type = renodx::utils::settings::SettingValueType::BOOLEAN,
+                                            .default_value = 0.f,
+                                            .label = "Precise",
+                                            .section = SSS_SECTION,
+                                            .tooltip = "Try On if contact shadows flicker or show specks. A little slower.",
+                                            .labels = {"Off", "On"},
+                                            .is_enabled = sss_enabled,
+                                            .is_visible = [] { return screen_space_shadows::PRECISE_FORMS; },
+                                        },
                                         new renodx::utils::settings::Setting{
                                             .key = "ScreenSpaceShadowsDebugView",
                                             .binding = &sliders->debug_view,

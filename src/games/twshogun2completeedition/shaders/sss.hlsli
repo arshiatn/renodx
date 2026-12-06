@@ -85,6 +85,11 @@ RWTexture2D<unorm float> t_rw_shadow : register(u0);
 #endif
 
 #ifndef SSS_PASSTHROUGH
+// No block skip here: an RTX 5090 at 4K was slower with it in 7 of 8 rows (night 12-04 T2, 120-3840 samples, +0.07 to
+// +0.31 ms). The test's skip-logic builds (tw_screen_space_shadows case 14) keep it: BEND_SSS_TEST_SHOGUN2_SKIP.
+#if !defined(BEND_SSS_TEST_SHOGUN2_SKIP) && !defined(BEND_SSS_NO_SKIP)
+#define BEND_SSS_NO_SKIP
+#endif
 #include "../../twattila/bend_sss_gpu.hlsli"
 #endif
 #include "../../twattila/pcss.hlsli"

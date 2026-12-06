@@ -50,6 +50,7 @@ struct Objects {
   ComPtr<ID3DDeviceContextState> private_state;
   ComPtr<ID3D11ComputeShader> depth;
   ComPtr<ID3D11ComputeShader> setup;
+  // sss_bend without the block skip (not timed in these games; Attila's BendShader takes it only where measured faster).
   ComPtr<ID3D11ComputeShader> bend;
   // Below 100% render scale sss_bend_steps (as Attila's screen_space_shadows.hpp bend_steps).
   ComPtr<ID3D11ComputeShader> bend_steps;
@@ -148,7 +149,7 @@ inline ID3D11ShaderResourceView* Compute(ID3D11DeviceContext* context, const Inp
     };
     objects.failed = !dlss::MakeContextState(device.Get(), &objects.private_state)
                      || !compute(__host_sss_depth, &objects.depth) || !compute(__host_sss_setup, &objects.setup)
-                     || !compute(__sss_bend, &objects.bend) || !compute(__sss_bend_steps, &objects.bend_steps)
+                     || !compute(__sss_bend_noskip, &objects.bend) || !compute(__sss_bend_steps, &objects.bend_steps)
                      || !compute(__sss_blur, &objects.blur)
                      || FAILED(device->CreateBuffer(&settings_desc, nullptr, objects.base_settings.GetAddressOf()))
                      || FAILED(device->CreateBuffer(&settings_desc, nullptr, objects.settings.GetAddressOf()))

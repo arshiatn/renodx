@@ -1,14 +1,27 @@
-# Screen-space shadows' extended march on WARP until R-621 (tests.cpp) with Attila's addon's shaders (build32\twattila.include: build
+# Screen-space shadows' extended march on WARP (tests.cpp: byte proofs against older shaders) with Attila's addon's shaders (build32\twattila.include: build
 # renodx-twattila.addon32 first). First the shader bytes: the plain passes and Shogun 2's own Bend passes compiled from
 # this tree and from fc24dbce (the last commit before round v42's phase D) with the build's flags must be the same, but
 # sss_setup (its dispatch list moved into sss_dispatch.hlsli), whose output case 1 compares on WARP with fc24dbce's.
-# Run as x86 and amd64; -Time also times the rows on the hardware GPU at 4K, the run under an exclusive ticket of
-# tools/tw's GPU lock (the WARP cases alone take none).
-param([ValidateSet('x86', 'amd64')][string]$Architecture = 'x86', [switch]$Time)
+# Run as x86 and amd64; -Time times the rows on the hardware GPU at 4K instead of the WARP cases (--time-only). -BlockSkipGpu: the block skip's times alone
+# on the hardware GPU at 4K (this tree's Bend passes without the skips against them as shipped); it needs the gate id
+# (-Gate). Both run under an exclusive ticket of tools/tw's GPU lock (the gate id, if any, in its note; the WARP cases
+# alone take none). -GpuCases (amd64): the GPU cases alone on the hardware GPU at 4K (case 16, R-621's one writer a pixel;
+# case 14's 4K form) under a shared ticket, with case 16's builds (r621_cso). -NearLight (amd64): case 17 alone (R-689,
+# NearLightShare 0.5 against 0) the same way; -WritesDiagnosis (amd64): case 14's 4K writes per word on 4 of its cases;
+# -BlockSkip4K (amd64): case 14's 4K forms alone, the same way. -BlockSkipWarp4K (amd64): case 14 alone on WARP
+# at 4K (no ticket).
+# -OwnerGpu: R-621's speed gate alone (exclusive, -Gate): df50b413d's Bend forms (base_) against this tree's default
+# (own_) and Precise (prc_). -Folder: a suffix for the build folder (a run beside another one's);
+# -NotAfter HH:mm: no GPU start after then.
+param([ValidateSet('x86', 'amd64')][string]$Architecture = 'x86', [switch]$Time, [switch]$BlockSkipGpu, [switch]$GpuCases, [switch]$NearLight,
+      [switch]$WritesDiagnosis, [switch]$BlockSkip4K, [switch]$BlockSkipWarp4K, [switch]$OwnerGpu, [string]$Gate = '', [string]$Folder = '', [string]$NotAfter = '')
 $ErrorActionPreference = 'Stop'
+if (($BlockSkipGpu -or $OwnerGpu) -and $Gate -eq '') { throw '-BlockSkipGpu and -OwnerGpu time on the hardware GPU: give the gate id (-Gate)' }
+$gpuTests = $GpuCases -or $NearLight -or $WritesDiagnosis -or $BlockSkip4K
+if (($gpuTests -or $BlockSkipWarp4K) -and $Architecture -ne 'amd64') { throw '-GpuCases, -NearLight, -WritesDiagnosis, -BlockSkip4K and -BlockSkipWarp4K read 4K maps: amd64' }
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $testRoot = Join-Path $repairRoot 'test\tw_screen_space_shadows'
-$testBuild = Join-Path $repairRoot "build\tw_screen_space_shadows_test_$Architecture"
+$testBuild = Join-Path $repairRoot "build\tw_screen_space_shadows_test_$Architecture$Folder"
 New-Item -ItemType Directory -Force -Path $testBuild | Out-Null
 
 $fxc = (Select-String -LiteralPath (Join-Path $repairRoot 'build32\CMakeCache.txt') -Pattern '^FXC_BIN:FILEPATH=(.*)$').Matches[0].Groups[1].Value
@@ -51,9 +64,127 @@ foreach ($shader in @('sss_distance.cs_5_0', 'sss_distance_cascades.cs_5_0')) {
 # sss_bend: its plain march takes the counts in fours too (X27); case 1 compares it with fc24dbce's at 100% (counts in fours)
 # to the bit, and below 100% against fc24dbce's with the odd counts (its CONTROL). O-SS5 (bend_sss_gpu.hlsli's screen steps)
 # changes sss_bend's and sss00-02's bytes too: case 1 and case 8 hold them to the bit at 100% / Shogun 2's step 1.
-# X30: sss_blur and sss_soft read the depth at infinity (t3); case 12 holds sss_blur against bc423ef9d's.
+# X30: sss_blur and sss_soft read the depth at infinity (t3); case 12 holds sss_blur against bc423ef9d's. The block skip
+# and the FarFade skip (bend_sss_gpu.hlsli): case 14 compares sss_bend's output with 50ba8be34's on WARP.
 $allowed = @('sss_setup', 'sss_depth', 'sss_depth_ms', 'sss_bend', 'sss_blur', 'sss_soft', 'sss00_0x34ECD06E', 'sss01_0x1B529672', 'sss02_0x78E88E1D')
 if (($changed | Where-Object { $_ -notin $allowed }).Count -ne 0) { throw "Plain shader bytes changed: $($changed -join ', ')" }
+# Case 14 (the block skip and the FarFade skip; sss_e2's case 11, rebased): the Bend passes as 50ba8be34 (the atn-mods
+# tip it was rebased on) had them (old_) and from this tree (new_), Auto Thickness's without R-620's round the same bytes
+# (both skips compiled out there; unround_: BEND_SSS_TEST_UNROUNDED); this tree's with both skips and the round compiled
+# out (noskip_: BEND_SSS_NO_SKIP + UNROUNDED) 50ba8be34's bytes, every pass;
+# this tree's test builds: each pixel's writes summed with the skips (wnew_: BEND_SSS_TEST_WRITES, u7) and without
+# (wref_), the skips counted (count_: BEND_SSS_TEST_COUNTERS), Rev 0's sign-blind block test (signed_), margins -1e-3
+# (margin3_) and -0.25 (wmargin25_), every block skipped (skipall_, wskipall_), all with the block skip on every ray
+# (BEND_SSS_TEST_SKIP_QUADS=0); the writes and the counts with the shipped rule (wk_, countk_: from BlockSkipQuads,
+# shorter rays Bend's loop). The *_steps shaders (below 100%) take neither skip: their bytes stay 50ba8be34's.
+$e2Before = Join-Path $testBuild 'before_50ba8be34'
+if (Test-Path -LiteralPath $e2Before) { Remove-Item -LiteralPath $e2Before -Recurse -Force -Confirm:$false }
+New-Item -ItemType Directory -Force -Path $e2Before | Out-Null
+& git -C $repairRoot archive --output=$archive 50ba8be34 src/games/twattila src/games/twshogun2completeedition src/shaders
+if ($LASTEXITCODE -ne 0) { throw 'git archive failed' }
+& (Join-Path $env:SystemRoot 'System32\tar.exe') -xf $archive -C $e2Before
+if ($LASTEXITCODE -ne 0) { throw 'tar failed' }
+$e2Shaders = Join-Path $testBuild 'e2_cso'
+New-Item -ItemType Directory -Force -Path $e2Shaders | Out-Null
+$bend = [ordered]@{
+  'sss_bend' = 'twattila\sss_bend'; 'sss_bend_extended' = 'twattila\sss_bend_extended'; 'sss_bend_extended_find' = 'twattila\sss_bend_extended_find'
+  'sss_bend_extended_auto' = 'twattila\sss_bend_extended_auto'; 'sss_bend_extended_auto_find' = 'twattila\sss_bend_extended_auto_find'
+  's2_sss00' = 'twshogun2completeedition\shaders\sss00_0x34ECD06E'; 's2_sss01' = 'twshogun2completeedition\shaders\sss01_0x1B529672'
+  's2_sss_foliage' = 'twshogun2completeedition\sss_foliage'; 's2_sss_foliage_cascades' = 'twshogun2completeedition\sss_foliage_cascades'
+  's2_sss_distance' = 'twshogun2completeedition\sss_distance'; 's2_sss_distance_cascades' = 'twshogun2completeedition\sss_distance_cascades'
+}
+$skipping = @($bend.Keys | Where-Object { $_ -notlike '*_auto*' })
+$attila = @('sss_bend', 'sss_bend_extended', 'sss_bend_extended_find')
+$counters = @('/D', 'BEND_SSS_TEST_COUNTERS')
+# R-620's round to the mask's nearest code (bend_sss_gpu.hlsli) left out: 50ba8be34's bytes.
+$unrounded = @('/D', 'BEND_SSS_TEST_UNROUNDED')
+$noSkip = @('/D', 'BEND_SSS_NO_SKIP') + $unrounded
+# R-621's one writer a pixel (the yield) left out (the default forms have no `precise`): Bend's writes as before it, the
+# bytes the checks below hold against the older commits.
+$before621 = @('/D', 'BEND_SSS_ALL_WRITES')
+$writes = @('/D', 'BEND_SSS_TEST_WRITES')
+$everyRay = @('/D', 'BEND_SSS_TEST_SKIP_QUADS=0')
+# Shogun 2 ships without the block skip (its sss.hlsli); the skip-logic builds below put it back in its passes.
+$shogunSkip = @('/D', 'BEND_SSS_TEST_SHOGUN2_SKIP')
+$builds = @(
+  @{ Prefix = 'old_'; Root = $e2Before; Names = $bend.Keys; Defines = @() },
+  @{ Prefix = 'new_'; Root = $repairRoot; Names = $bend.Keys; Defines = @() },
+  @{ Prefix = 'noskip_'; Root = $repairRoot; Names = $bend.Keys; Defines = $noSkip + $before621 },
+  @{ Prefix = 'unround_'; Root = $repairRoot; Names = @('sss_bend_extended_auto', 'sss_bend_extended_auto_find'); Defines = $unrounded + $before621 },
+  # --block-skip-gpu's reference: both skips out, R-620's round in (the skips' times alone).
+  @{ Prefix = 'ref_'; Root = $repairRoot; Names = $bend.Keys; Defines = @('/D', 'BEND_SSS_NO_SKIP') },
+  @{ Prefix = 'wnew_'; Root = $repairRoot; Names = $skipping; Defines = $writes + $everyRay + $shogunSkip },
+  @{ Prefix = 'wk_'; Root = $repairRoot; Names = $skipping; Defines = $writes + $shogunSkip },
+  @{ Prefix = 'wref_'; Root = $repairRoot; Names = $skipping; Defines = $writes + $noSkip },
+  # R-621: every writer's (the pixels the old passes' waves wrote twice: where they may vary run to run).
+  @{ Prefix = 'wall_'; Root = $repairRoot; Names = $skipping; Defines = $writes + @('/D', 'BEND_SSS_ALL_WRITES') + $shogunSkip },
+  @{ Prefix = 'wskipall_'; Root = $repairRoot; Names = $attila; Defines = $writes + $everyRay + @('/D', 'BEND_SSS_TEST_SKIP_ALL') },
+  @{ Prefix = 'count_'; Root = $repairRoot; Names = $skipping; Defines = $counters + $everyRay + $shogunSkip },
+  @{ Prefix = 'countk_'; Root = $repairRoot; Names = $skipping; Defines = $counters + $shogunSkip },
+  @{ Prefix = 'signed_'; Root = $repairRoot; Names = $attila; Defines = $counters + $everyRay + @('/D', 'BEND_SSS_TEST_SIGNED') },
+  @{ Prefix = 'margin3_'; Root = $repairRoot; Names = $attila; Defines = $counters + $everyRay + @('/D', 'BEND_SSS_TEST_MARGIN=-1e-3') },
+  @{ Prefix = 'wmargin25_'; Root = $repairRoot; Names = $attila; Defines = $writes + $everyRay + @('/D', 'BEND_SSS_TEST_MARGIN=-0.25') },
+  @{ Prefix = 'skipall_'; Root = $repairRoot; Names = $attila; Defines = $everyRay + @('/D', 'BEND_SSS_TEST_SKIP_ALL') }
+)
+foreach ($build in $builds) {
+  foreach ($name in $build.Names) {
+    $defines = $build.Defines
+    & $fxc /nologo -T cs_5_0 -E main /O3 /Qstrip_reflect @defines -Fo (Join-Path $e2Shaders "$($build.Prefix)$name.cso") (Join-Path $build.Root "src\games\$($bend[$name]).cs_5_0.hlsl") | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw "fxc failed: $($build.Prefix)$name" }
+  }
+}
+$sameBytes = { param($prefix, $name) (Get-FileHash -Algorithm SHA256 -LiteralPath (Join-Path $e2Shaders "old_$name.cso")).Hash -eq (Get-FileHash -Algorithm SHA256 -LiteralPath (Join-Path $e2Shaders "$prefix$name.cso")).Hash }
+foreach ($name in @('sss_bend_extended_auto', 'sss_bend_extended_auto_find')) {
+  if (-not (& $sameBytes 'unround_' $name)) { throw "Auto Thickness's bytes changed since 50ba8be34: $name" }
+}
+Write-Host 'Auto Thickness passes without the round (BEND_SSS_TEST_UNROUNDED) the same bytes as 50ba8be34'
+foreach ($name in $bend.Keys) {
+  if (-not (& $sameBytes 'noskip_' $name)) { throw "This tree's $name without the skips is not 50ba8be34's" }
+}
+Write-Host "Every Bend pass without the skips (BEND_SSS_NO_SKIP) the same bytes as 50ba8be34 ($($bend.Count))"
+# S1's *_short tier (512 samples): without the skips 50ba8be34's bytes; the *_steps shaders of both tiers take neither
+# skip: 50ba8be34's bytes without the round.
+$tierShaders = @()
+foreach ($name in @('sss_bend', 'sss_bend_extended', 'sss_bend_extended_auto', 'sss_bend_extended_find', 'sss_bend_extended_auto_find')) {
+  $tierShaders += @(@{ Name = "${name}_short"; Defines = $noSkip + $before621 }, @{ Name = "${name}_steps"; Defines = $unrounded + $before621 },
+                    @{ Name = "${name}_steps_short"; Defines = $unrounded + $before621 })
+}
+foreach ($shader in $tierShaders) {
+  $outputs = @()
+  foreach ($side in @(@{ Root = $e2Before; Prefix = 'old_'; Defines = @() }, @{ Root = $repairRoot; Prefix = 'tier_'; Defines = $shader.Defines })) {
+    $defines = $side.Defines
+    $out = Join-Path $e2Shaders "$($side.Prefix)$($shader.Name).cso"
+    & $fxc /nologo -T cs_5_0 -E main /O3 /Qstrip_reflect @defines -Fo $out (Join-Path $side.Root "src\games\twattila\$($shader.Name).cs_5_0.hlsl") | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw "fxc failed: $($side.Prefix)$($shader.Name)" }
+    $outputs += (Get-FileHash -Algorithm SHA256 -LiteralPath $out).Hash
+  }
+  if ($outputs[0] -ne $outputs[1]) { throw "This tree's $($shader.Name) is not 50ba8be34's" }
+}
+Write-Host "The *_short passes without the skips and every *_steps pass without the round the same bytes as 50ba8be34 ($($tierShaders.Count))"
+# The block skip's twins (*_noskip: BendShader's pick below each form's Length, screen_space_shadows.hpp) to the bit the
+# forms they twin without the skips (BEND_SSS_NO_SKIP), every tier and Precise's; Shogun 2's passes (no skip, its
+# sss.hlsli) as shipped (new_) ref_'s bytes.
+$twins = @()
+foreach ($name in @('sss_bend', 'sss_bend_extended', 'sss_bend_extended_find')) {
+  $twins += @($name, "${name}_short", "${name}_precise", "${name}_short_precise")
+}
+foreach ($twin in $twins) {
+  $outputs = @()
+  foreach ($side in @(@{ Name = "${twin}_noskip"; Defines = @() }, @{ Name = $twin; Defines = @('/D', 'BEND_SSS_NO_SKIP') })) {
+    $defines = $side.Defines
+    $out = Join-Path $e2Shaders "twin_$($side.Name).cso"
+    & $fxc /nologo -T cs_5_0 -E main /O3 /Qstrip_reflect @defines -Fo $out (Join-Path $repairRoot "src\games\twattila\$($side.Name).cs_5_0.hlsl") | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw "fxc failed: twin $($side.Name)" }
+    $outputs += (Get-FileHash -Algorithm SHA256 -LiteralPath $out).Hash
+  }
+  if ($outputs[0] -ne $outputs[1]) { throw "${twin}_noskip is not $twin without the skips" }
+}
+foreach ($name in @($bend.Keys | Where-Object { $_ -like 's2_*' })) {
+  if ((Get-FileHash -Algorithm SHA256 -LiteralPath (Join-Path $e2Shaders "new_$name.cso")).Hash -ne (Get-FileHash -Algorithm SHA256 -LiteralPath (Join-Path $e2Shaders "ref_$name.cso")).Hash) {
+    throw "Shogun 2's $name as shipped is not without the skips"
+  }
+}
+Write-Host "The block skip's twins (*_noskip) their forms without the skips ($($twins.Count)); Shogun 2's passes as shipped without them"
 # sss_lights as f6408aa1 had it (before its repeat test read a light's position only where the scores match): case 9
 # compares its output with today's on WARP, --time both on the hardware GPU.
 $lightsBefore = Join-Path $testBuild 'before_f6408aa1'
@@ -80,8 +211,9 @@ foreach ($shader in @('sss_bend', 'sss_bend_extended_find', 'sss_blur')) {
   if ($LASTEXITCODE -ne 0) { throw "fxc failed: bc423ef9d $shader" }
 }
 # apd_ O2 (round_notes designs\sss_aprime_cheaper.md, one shared screen grid): the 5 plain sss_bend* and Shogun 2's sss00-02
-# must be 5c2c5042f's (today's A' merge) to the bit; its 5 *_steps (today's A', every lane its own samples) go to case 11
-# (W12, W2-W8's today's A' numbers) and --time as *_steps_5c2c5042f.
+# must be 5c2c5042f's (today's A' merge) to the bit, this tree's without the skips (BEND_SSS_NO_SKIP: case 14 holds
+# them); its 5 *_steps (today's A', every lane its own samples) go to case 11 (W12, W2-W8's today's A' numbers) and --time
+# as *_steps_5c2c5042f.
 $aprimeBefore = Join-Path $testBuild 'before_5c2c5042f'
 if (Test-Path -LiteralPath $aprimeBefore) { Remove-Item -LiteralPath $aprimeBefore -Recurse -Force -Confirm:$false }
 New-Item -ItemType Directory -Force -Path $aprimeBefore | Out-Null
@@ -95,15 +227,17 @@ foreach ($shader in @('twattila\sss_bend', 'twattila\sss_bend_extended', 'twatti
                       'twshogun2completeedition\shaders\sss01_0x1B529672', 'twshogun2completeedition\shaders\sss02_0x78E88E1D')) {
   $name = Split-Path -Leaf $shader
   $outputs = @()
-  foreach ($side in @(@{ Root = (Join-Path $aprimeBefore 'src\games'); Out = (Join-Path $beforeShaders "${name}_5c2c5042f.cso") }, @{ Root = (Join-Path $repairRoot 'src\games'); Out = (Join-Path $afterShaders "$name.cso") })) {
-    & $fxc /nologo -T cs_5_0 -E main /O3 /Qstrip_reflect -Fo $side.Out (Join-Path $side.Root "$shader.cs_5_0.hlsl") | Out-Null
+  foreach ($side in @(@{ Root = (Join-Path $aprimeBefore 'src\games'); Out = (Join-Path $beforeShaders "${name}_5c2c5042f.cso"); Defines = @() },
+                      @{ Root = (Join-Path $repairRoot 'src\games'); Out = (Join-Path $beforeShaders "${name}_noskip.cso"); Defines = $noSkip + $before621 })) {
+    $defines = $side.Defines
+    & $fxc /nologo -T cs_5_0 -E main /O3 /Qstrip_reflect @defines -Fo $side.Out (Join-Path $side.Root "$shader.cs_5_0.hlsl") | Out-Null
     if ($LASTEXITCODE -ne 0) { throw "fxc failed: $shader" }
     $outputs += (Get-FileHash -Algorithm SHA256 -LiteralPath $side.Out).Hash
   }
   if ($outputs[0] -ne $outputs[1]) { $plainChanged += $name }
 }
 if ($plainChanged.Count -ne 0) { throw "Plain shader bytes changed since 5c2c5042f: $($plainChanged -join ', ')" }
-Write-Host 'Plain sss_bend* and Shogun 2 sss00-02: 5c2c5042f''s bytes'
+Write-Host 'Plain sss_bend* and Shogun 2 sss00-02 without the skips: 5c2c5042f''s bytes'
 foreach ($shader in @('sss_bend_steps', 'sss_bend_extended_find_steps')) {
   & $fxc /nologo -T cs_5_0 -E main /O3 /Qstrip_reflect -Fo (Join-Path $beforeShaders "${shader}_5c2c5042f.cso") (Join-Path $aprimeBefore "src\games\twattila\$shader.cs_5_0.hlsl") | Out-Null
   if ($LASTEXITCODE -ne 0) { throw "fxc failed: 5c2c5042f $shader" }
@@ -113,22 +247,120 @@ foreach ($control in @(@{ Shader = 'sss_bend'; Value = 1 }, @{ Shader = 'sss_ben
   & $fxc /nologo -T cs_5_0 -E main /O3 /Qstrip_reflect /D "BEND_SSS_STEP_CONTROL=$($control.Value)" -Fo (Join-Path $beforeShaders "$($control.Shader)_control$($control.Value).cso") (Join-Path $repairRoot "src\games\twattila\$($control.Shader)_steps.cs_5_0.hlsl") | Out-Null
   if ($LASTEXITCODE -ne 0) { throw "fxc failed: $($control.Shader) control $($control.Value)" }
 }
+# R-621: the module's 12 Bend forms (sss_bend, sss_bend_extended, sss_bend_extended_find; the 1920 and 512 tiers; 100%
+# and *_steps) and Shogun 2's sss00-02 with every writer's write (all_: BEND_SSS_ALL_WRITES): cases 1, 8 and 11 compare
+# them with the pinned older shaders (racy writes alike). Case 16 (-GpuCases) adds the 12 forms as this tree ships them,
+# the default (own_) and Precise (prc_: BEND_SSS_PRECISE_POSITIONS; both the embedded ones, checked), every writer's
+# Precise (allp_), and the dispatch-writes builds (BEND_SSS_TEST_DISPATCH_WRITES) of each (dw_, dwp_, dwall_, dwallp_)
+# and the two mutants (dwma_, dwmb_).
+$r621Shaders = Join-Path $testBuild 'r621_cso'
+New-Item -ItemType Directory -Force -Path $r621Shaders | Out-Null
+# df50b413d (the commit before R-621): sss_upsample's byte line and -OwnerGpu's base_.
+$upsampleBefore = Join-Path $testBuild 'before_df50b413d'
+if (Test-Path -LiteralPath $upsampleBefore) { Remove-Item -LiteralPath $upsampleBefore -Recurse -Force -Confirm:$false }
+New-Item -ItemType Directory -Force -Path $upsampleBefore | Out-Null
+& git -C $repairRoot archive --output=$archive df50b413d src/games/twattila src/shaders
+if ($LASTEXITCODE -ne 0) { throw 'git archive failed' }
+& (Join-Path $env:SystemRoot 'System32\tar.exe') -xf $archive -C $upsampleBefore
+if ($LASTEXITCODE -ne 0) { throw 'tar failed' }
+$allWrites = @('/D', 'BEND_SSS_ALL_WRITES')
+$precise = @('/D', 'BEND_SSS_PRECISE_POSITIONS')
+$r621Builds = @(@{ Prefix = 'all_'; Defines = $allWrites })
+if ($GpuCases) {
+  $dispatchWrites = @('/D', 'BEND_SSS_TEST_DISPATCH_WRITES')
+  $r621Builds += @(@{ Prefix = 'own_'; Defines = @() }, @{ Prefix = 'prc_'; Defines = $precise }, @{ Prefix = 'allp_'; Defines = $allWrites + $precise },
+                   @{ Prefix = 'dw_'; Defines = $dispatchWrites }, @{ Prefix = 'dwp_'; Defines = $dispatchWrites + $precise },
+                   @{ Prefix = 'dwall_'; Defines = $dispatchWrites + $allWrites }, @{ Prefix = 'dwallp_'; Defines = $dispatchWrites + $allWrites + $precise },
+                   @{ Prefix = 'dwma_'; Defines = $dispatchWrites + @('/D', 'BEND_SSS_OWNER_MUTANT=1') },
+                   @{ Prefix = 'dwmb_'; Defines = $dispatchWrites + @('/D', 'BEND_SSS_OWNER_MUTANT=2') })
+}
+if ($NearLight) {
+  # Case 17 (R-689): the shipped forms and NearLightShare 0 (near0_).
+  $r621Builds += @(@{ Prefix = 'own_'; Defines = @() }, @{ Prefix = 'near0_'; Defines = @('/D', 'BEND_SSS_NEAR_LIGHT_SHARE=0') })
+}
+if ($OwnerGpu) {
+  # The speed gate (fxc spreads any `precise` over the march loops, kab2_1204): before R-621, the default (the march
+  # loops df50b413d's) and Precise.
+  $r621Builds += @(@{ Prefix = 'base_'; Root = $upsampleBefore; Defines = @() }, @{ Prefix = 'own_'; Defines = @() },
+                   @{ Prefix = 'prc_'; Defines = $precise })
+}
+foreach ($build in $r621Builds) {
+  $root = if ($build.Root) { $build.Root } else { $repairRoot }
+  foreach ($form in @('sss_bend', 'sss_bend_extended', 'sss_bend_extended_find')) {
+    foreach ($tier in @('', '_short', '_steps', '_steps_short')) {
+      $defines = $build.Defines
+      & $fxc /nologo -T cs_5_0 -E main /O3 /Qstrip_reflect @defines -Fo (Join-Path $r621Shaders "$($build.Prefix)$form$tier.cso") (Join-Path $root "src\games\twattila\$form$tier.cs_5_0.hlsl") | Out-Null
+      if ($LASTEXITCODE -ne 0) { throw "fxc failed: $($build.Prefix)$form$tier" }
+    }
+  }
+}
+foreach ($name in @('sss00_0x34ECD06E', 'sss01_0x1B529672', 'sss02_0x78E88E1D')) {
+  & $fxc /nologo -T cs_5_0 -E main /O3 /Qstrip_reflect @allWrites -Fo (Join-Path $r621Shaders "all_$name.cso") (Join-Path $repairRoot "src\games\twshogun2completeedition\shaders\$name.cs_5_0.hlsl") | Out-Null
+  if ($LASTEXITCODE -ne 0) { throw "fxc failed: all_$name" }
+}
+# sss_upsample's R8 occlusion takes R-620's round: without it (BEND_SSS_TEST_UNROUNDED) df50b413d's bytes; with it others.
+$upsample = @()
+foreach ($side in @(@{ Root = $upsampleBefore; Defines = @() }, @{ Root = $repairRoot; Defines = $unrounded }, @{ Root = $repairRoot; Defines = @() })) {
+  $defines = $side.Defines
+  $out = Join-Path $r621Shaders "upsample_$($upsample.Count).cso"
+  & $fxc /nologo -T cs_5_0 -E main /O3 /Qstrip_reflect @defines -Fo $out (Join-Path $side.Root 'src\games\twattila\sss_upsample.cs_5_0.hlsl') | Out-Null
+  if ($LASTEXITCODE -ne 0) { throw "fxc failed: sss_upsample $($upsample.Count)" }
+  $upsample += (Get-FileHash -Algorithm SHA256 -LiteralPath $out).Hash
+}
+if ($upsample[0] -ne $upsample[1] -or $upsample[0] -eq $upsample[2]) { throw "sss_upsample: unrounded not df50b413d's bytes, or the round compiled out" }
+Write-Host 'sss_upsample without the round (BEND_SSS_TEST_UNROUNDED) the same bytes as df50b413d; with it other bytes'
+# Case 15 (Resolution at Full; sss_e2's case 12, rebased): the module as 50ba8be34 (the atn-mods tip before the row) had
+# it; these tests built on its headers (SSS_ROW_BEFORE) write their Full outputs next to the shaders (--resolution-dump)
+# for this tree's to compare.
+$rowBefore = Join-Path $testBuild 'before_row_50ba8be34'
+if (Test-Path -LiteralPath $rowBefore) { Remove-Item -LiteralPath $rowBefore -Recurse -Force -Confirm:$false }
+New-Item -ItemType Directory -Force -Path $rowBefore | Out-Null
+& git -C $repairRoot archive --output=$archive 50ba8be34 src/games/twattila src/mods src/utils
+if ($LASTEXITCODE -ne 0) { throw 'git archive failed' }
+& (Join-Path $env:SystemRoot 'System32\tar.exe') -xf $archive -C $rowBefore
+if ($LASTEXITCODE -ne 0) { throw 'tar failed' }
 
 $vsRoot = & 'C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe' -products '*' -latest -property installationPath
 & (Join-Path $vsRoot 'Common7\Tools\Launch-VsDevShell.ps1') -Arch $Architecture -HostArch amd64 -SkipAutomaticLocation
 Set-Location -LiteralPath $testBuild
 $triple = if ($Architecture -eq 'x86') { 'i686-pc-windows-msvc' } else { 'x86_64-pc-windows-msvc' }
-& 'C:\Program Files\LLVM\bin\clang-cl.exe' "--target=$triple" /nologo /std:c++20 /EHsc /O2 /MT /DNOMINMAX /DWIN32=1 -Wno-deprecated-declarations /I $repairRoot /I "$repairRoot\build32\twattila.include" /I "$repairRoot\external\reshade" /I "$repairRoot\external\frozen\include" /I "$repairRoot\external\Detours\include" /I "$repairRoot\external\gtl\include" "$testRoot\tests.cpp" /Fe:screen_space_shadows.exe /link /OPT:REF /OPT:ICF user32.lib d3d11.lib d3d12.lib dxgi.lib d3dcompiler.lib
-if ($LASTEXITCODE -ne 0) { throw 'Screen-space shadows test compile failed' }
+foreach ($build in @(@{ Exe = 'screen_space_shadows_row_before.exe'; Extra = @('/DSSS_ROW_BEFORE', '/I', $rowBefore) },
+                     @{ Exe = 'screen_space_shadows.exe'; Extra = @() })) {
+  $extra = $build.Extra
+  & 'C:\Program Files\LLVM\bin\clang-cl.exe' "--target=$triple" /nologo /std:c++20 /EHsc /O2 /MT /DNOMINMAX /DWIN32=1 -Wno-deprecated-declarations @extra /I $repairRoot /I "$repairRoot\build32\twattila.include" /I "$repairRoot\external\reshade" /I "$repairRoot\external\frozen\include" /I "$repairRoot\external\Detours\include" /I "$repairRoot\external\gtl\include" "$testRoot\tests.cpp" "/Fe:$($build.Exe)" /link /OPT:REF /OPT:ICF user32.lib d3d11.lib d3d12.lib dxgi.lib d3dcompiler.lib
+  if ($LASTEXITCODE -ne 0) { throw "Screen-space shadows test compile failed: $($build.Exe)" }
+}
+& (Join-Path $testBuild 'screen_space_shadows_row_before.exe') $beforeShaders --resolution-dump
+if ($LASTEXITCODE -ne 0) { throw "50ba8be34's Full outputs (case 15) not written" }
 $arguments = @($beforeShaders)
-if ($Time) { $arguments += '--time' }
+# The timing alone under the GPU lock (the WARP cases: a run without -Time).
+if ($Time) { $arguments += '--time-only' }
+if ($BlockSkipGpu) { $arguments += '--block-skip-gpu' }
+if ($GpuCases) { $arguments += '--gpu-cases' }
+if ($NearLight) { $arguments += '--near-light' }
+if ($WritesDiagnosis) { $arguments += '--writes-diagnosis' }
+if ($BlockSkip4K) { $arguments += '--block-skip-4k' }
+# Case 14 on WARP at 4K (the CPU, no GPU ticket): every word of the writes builds exact.
+if ($BlockSkipWarp4K) { $arguments += '--block-skip-warp-4k' }
+if ($OwnerGpu) { $arguments += '--owner-gpu' }
 $lockModule = Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\lab\GpuLock.psm1'
 $record = $null
-if ($Time -and (Test-Path -LiteralPath $lockModule)) {
+# -NotAfter: the lock's wait ends then (gpu_lock.py's timeout), so the GPU part never starts later.
+$wait = @{}
+if ($NotAfter -ne '') {
+  $seconds = ([datetime]::ParseExact($NotAfter, 'HH:mm', $null) - (Get-Date)).TotalSeconds
+  if ($seconds -le 0) { throw "Past -NotAfter $NotAfter`: no GPU start" }
+  $wait.TimeoutS = $seconds
+}
+if ($gpuTests) {
+  # A test, no timing: a shared ticket.
+  Import-Module $lockModule -Force
+  $record = Enter-GpuLock -Script $PSCommandPath -Note "tw_screen_space_shadows $Architecture $($arguments[1]) (GPU, 4K)" -Kind shared @wait
+} elseif (($Time -or $BlockSkipGpu -or $OwnerGpu) -and (Test-Path -LiteralPath $lockModule)) {
   Import-Module $lockModule -Force
   # GPU timing runs alone.
-  $record = Enter-GpuLock -Script $PSCommandPath -Note 'tw_screen_space_shadows -Time (GPU)' -Kind exclusive
-} elseif ($Time) {
+  $record = Enter-GpuLock -Script $PSCommandPath -Note "tw_screen_space_shadows gate '$Gate' $Architecture $($arguments[1..($arguments.Count - 1)] -join ' ') (GPU)" -Kind exclusive @wait
+} elseif ($Time -or $BlockSkipGpu -or $OwnerGpu) {
   "No $lockModule`: the GPU timing without the lock."
 }
 try {

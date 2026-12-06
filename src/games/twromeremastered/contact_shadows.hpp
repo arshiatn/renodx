@@ -90,6 +90,8 @@ struct Objects {
   ComPtr<ID3D11Device> device;
   ComPtr<ID3DDeviceContextState> private_state;
   ComPtr<ID3D11ComputeShader> setup;
+  // sss_bend and sss_bend_extended_find (bend_extended) without the block skip (not timed in this game; Attila's
+  // BendShader takes it only where measured faster).
   ComPtr<ID3D11ComputeShader> bend;
   ComPtr<ID3D11ComputeShader> blur;  // Softness (sss_blur)
   // Softer Away from the Caster: the march finding each pixel's caster (sss_bend_extended_find), the widening (sss_soft).
@@ -176,9 +178,9 @@ inline bool Prepare(ID3D11Device* device, UINT width, UINT height) {
                      || FAILED(device1->CreateDeviceContextState(0, &feature_level, 1, D3D11_SDK_VERSION, __uuidof(ID3D11Device1), nullptr,
                                                                  objects.private_state.GetAddressOf()))
                      || FAILED(device->CreateComputeShader(__sss_setup.data(), __sss_setup.size(), nullptr, objects.setup.GetAddressOf()))
-                     || FAILED(device->CreateComputeShader(__sss_bend.data(), __sss_bend.size(), nullptr, objects.bend.GetAddressOf()))
+                     || FAILED(device->CreateComputeShader(__sss_bend_noskip.data(), __sss_bend_noskip.size(), nullptr, objects.bend.GetAddressOf()))
                      || FAILED(device->CreateComputeShader(__sss_blur.data(), __sss_blur.size(), nullptr, objects.blur.GetAddressOf()))
-                     || FAILED(device->CreateComputeShader(__sss_bend_extended_find.data(), __sss_bend_extended_find.size(), nullptr,
+                     || FAILED(device->CreateComputeShader(__sss_bend_extended_find_noskip.data(), __sss_bend_extended_find_noskip.size(), nullptr,
                                                            objects.bend_extended.GetAddressOf()))
                      || FAILED(device->CreateComputeShader(__sss_soft.data(), __sss_soft.size(), nullptr, objects.soft.GetAddressOf()))
                      || FAILED(device->CreateComputeShader(__sss_debug.data(), __sss_debug.size(), nullptr, objects.debug.GetAddressOf()))

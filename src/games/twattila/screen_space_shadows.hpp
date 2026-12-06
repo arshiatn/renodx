@@ -51,9 +51,10 @@
 // is too coarse far away for Bend's thickness test, whole areas came out shadowed in blocks (ATN debug4); it only without
 // one) into a single-channel texture (sss_depth; with the game's MSAA sample 0), the dispatch list for its camera and sun
 // (sss_setup, on the GPU: the constants stay there), then Bend's dispatches (sss_bend, indirect) into the occlusion mask
-// (with Softness smoothed along surfaces by sss_blur into a second one); every patched sun draw of the main view then
-// reads it at t49. Everything the compute binds is put back after. D3D11. Debug View (ATN: grass at the screen's
-// border gets none): after the tone mapper, the occlusion as the picture (sss_debug).
+// (Resolution below Full: over a centre pick of the render pixels, sss_downsample, brought up to them by Toru's joint
+// bilateral upsample, sss_upsample; with Softness smoothed along surfaces by sss_blur into a second one); every patched
+// sun draw of the main view then reads it at t49. Everything the compute binds is put back after. D3D11. Debug View
+// (ATN: grass at the screen's border gets none): after the tone mapper, the occlusion as the picture (sss_debug).
 namespace twattila::screen_space_shadows {
 
 using Microsoft::WRL::ComPtr;
@@ -83,7 +84,21 @@ struct Settings {
   bool coloured = false;
   uint32_t lights = 0;
   float light_range = 0.f;
+  // Resolution (Experimental): the sun's march over this share of the render pixels across and down (1 Full; 0.75, 0.5,
+  // 0.25: a centre pick of them, brought up to the render pixels after). The torches' march stays at Full.
+  float resolution = 1.f;
+  // Precise Shadows (R-621): Bend's march with its positions `precise` (the *_precise forms: the GPU's rounding by the
+  // spec's rule; +0.23 ms on average at 4K, R621-G6). Off: the same march as before R-621 (ATN 12-04: the default).
+  bool precise = false;
 };
+
+// Precise Shadows' row is shown where the host embeds the *_precise forms (Attila's; the other hosts: off until
+// ported).
+#if __has_include(<embed/sss_bend_precise.h>)
+constexpr bool PRECISE_FORMS = true;
+#else
+constexpr bool PRECISE_FORMS = false;
+#endif
 
 // A vertex shader whose main-view G-buffer draws are banners, flags, tents or sails (InstallThin; `row`: only while it is on).
 struct ThinShader {
@@ -93,6 +108,8 @@ struct ThinShader {
 
 // Light Through Banners' rows are shown where InstallThin knows the game's banners.
 static bool thin_installed = false;
+// Resolution's row is shown where this module marches (Install): not on the other games' hosts of Bend's march.
+static bool installed = false;
 // Light Through Foliage where the G-buffer marks foliage: the bit of its channel 3's alpha byte (the sun draws'
 // gbuffer_slot + 2; Warhammer III's 128, which its own contact shadows let the sun through), 0: none (Attila's
 // InstallFoliage instead).
@@ -170,6 +187,9 @@ struct ScaleControl {
   bool edge_threshold_by_share = true;
 };
 static ScaleControl scale_control;
+// Test only (test/tw_screen_space_shadows: its cases put their passes in the forms' slots and test them at every Length;
+// --block-skip-gpu turns it back on; the add-on keeps true): BendShader's block-skip twins below each form's Length.
+static bool use_skip_twins = true;
 
 // A shadowed sun light shader with the screen-space shadow, its shadow x (1 - t49 at the pixel), rT = 1 - t49 from
 //   ftou rT.xy, vP.xyxx / mov rT.zw, l(0) / ld rT.x, rT.xyzw, t49.xyzw / mad rT.x, rT.x, l(-1), l(1)
@@ -685,6 +705,26 @@ struct LightObjects {
   ComPtr<ID3D11ShaderResourceView> mask_srv;
 };
 
+// A texture's views (MakeTexture's).
+struct TextureViews {
+  ComPtr<ID3D11UnorderedAccessView> uav;
+  ComPtr<ID3D11ShaderResourceView> srv;
+};
+
+// Resolution below Full: the march's size (all of it rendered) and its textures there, each made when first needed: the
+// depth, the banners' depth and the G-buffer's colour (sss_downsample's), the occlusion, the penumbra and the filter
+// (sss_upsample's input).
+struct LowObjects {
+  UINT width = 0;
+  UINT height = 0;
+  TextureViews depth;
+  TextureViews thin;
+  TextureViews colour;
+  TextureViews occlusion;
+  TextureViews penumbra;
+  TextureViews tint;
+};
+
 struct DeviceObjects {
   ComPtr<ID3D11Device> device;
   ComPtr<ID3D11ComputeShader> depth_copy;
@@ -741,6 +781,14 @@ struct DeviceObjects {
   std::array<ComPtr<ID3D11ComputeShader>, 4> bend_extended_steps;
   std::array<ComPtr<ID3D11ComputeShader>, 4> bend_extended_short;
   std::array<ComPtr<ID3D11ComputeShader>, 4> bend_extended_steps_short;
+  // Precise Shadows' forms (Settings::precise) by tier: bend, bend_steps, bend_short, bend_steps_short; the extended
+  // arrays' in that order.
+  std::array<ComPtr<ID3D11ComputeShader>, 4> precise_plain;
+  std::array<std::array<ComPtr<ID3D11ComputeShader>, 4>, 4> precise_extended;
+  // The block skip's twins without it (the *_noskip shaders, BendShader's below the skip's Length) by tier (the 1920,
+  // the 512) and form (plain, extended, extended_find; the *_steps and Auto Thickness forms have no skip); Precise's.
+  std::array<std::array<ComPtr<ID3D11ComputeShader>, 3>, 2> noskip;
+  std::array<std::array<ComPtr<ID3D11ComputeShader>, 3>, 2> precise_noskip;
   ComPtr<ID3D11ComputeShader> soft;
   ComPtr<ID3D11PixelShader> thin_pixel_shader;
   ComPtr<ID3D11Buffer> extended_settings;
@@ -760,6 +808,15 @@ struct DeviceObjects {
   std::unordered_map<ID3D11RasterizerState*, std::pair<ComPtr<ID3D11RasterizerState>, ComPtr<ID3D11RasterizerState>>> thin_rasterizers;
   bool logged_thin = false;
   LightObjects lights;
+  // Resolution below Full: its passes (sss_downsample, sss_upsample), the march's constants at its size (b2, b4; b3 of
+  // those passes) and its textures.
+  ComPtr<ID3D11ComputeShader> downsample;
+  ComPtr<ID3D11ComputeShader> upsample;
+  ComPtr<ID3D11Buffer> low_settings;
+  ShaderSettings uploaded_low = {};
+  ComPtr<ID3D11Buffer> low_extended_settings;
+  ExtendedSettings uploaded_low_extended = {};
+  LowObjects low;
 };
 
 struct Runtime {
@@ -808,20 +865,22 @@ inline size_t ExtendedVariant(bool auto_thickness, bool find) { return (auto_thi
 constexpr std::array<const char*, 4> EXTENDED_NAMES = {"sss_bend_extended", "sss_bend_extended_auto", "sss_bend_extended_find",
                                                        "sss_bend_extended_auto_find"};
 
-// The march for the uploaded settings (the sun's Compute, the torch lights' after it): the plain sss_bend or
-// (`extended`) sss_bend_extended's `variant`, below 100% render scale the *_steps one. S1 (designs\d3d11_pass_speed.md
-// 7.1, exact): the *_short one (512 samples in groupshared) where it holds what the 1920 tier's march reads. Bend's own
-// header sizes groupshared by its compile-time SAMPLE_COUNT (one shader a count); ours: two tiers, picked at run time.
-inline ID3D11ComputeShader* BendShader(const DeviceObjects& objects, bool extended, size_t variant) {
+// The march for the uploaded settings (the sun's Compute, the torch lights' after it; `march`: another march's uploaded
+// constants, Resolution's below Full; null: objects.uploaded): the plain sss_bend or (`extended`) sss_bend_extended's
+// `variant`, below 100% render scale the *_steps one. S1 (designs\d3d11_pass_speed.md 7.1, exact): the *_short one (512
+// samples in groupshared) where it holds what the 1920 tier's march reads. Bend's own header sizes groupshared by its
+// compile-time SAMPLE_COUNT (one shader a count); ours: two tiers, picked at run time.
+inline ID3D11ComputeShader* BendShader(const DeviceObjects& objects, bool extended, size_t variant, const ShaderSettings* march = nullptr) {
   constexpr uint32_t WAVE_SIZE = 64;
   constexpr uint32_t SHORT_SAMPLES = 512;  // the *_short wrappers' SAMPLE_COUNT
   // bend_sss_gpu.hlsli's READ_COUNT x WAVE_SIZE.
   constexpr uint32_t SHORT_SLOTS = ((SHORT_SAMPLES / WAVE_SIZE) + 2) * WAVE_SIZE;
-  const auto render_width = static_cast<uint32_t>(objects.uploaded.render_width);
-  const auto full_width = static_cast<uint32_t>(objects.uploaded.width);
+  const ShaderSettings& settings = (march != nullptr ? *march : objects.uploaded);
+  const auto render_width = static_cast<uint32_t>(settings.render_width);
+  const auto full_width = static_cast<uint32_t>(settings.width);
   const bool steps = render_width < full_width;
   // sss_bend's count: rounded up to fours. Without screen steps its reads reach entry count + 63, within the tier.
-  const uint32_t count = (static_cast<uint32_t>(objects.uploaded.samples) + 3) & ~3u;
+  const uint32_t count = (static_cast<uint32_t>(settings.samples) + 3) & ~3u;
   bool short_tier = count <= SHORT_SAMPLES;
   if (short_tier && steps) {
     // WriteScreenSpaceShadow's grid (bend_sss_gpu.hlsli, mirrored): the share p / q with the least q in 2..4, else a
@@ -839,6 +898,26 @@ inline ID3D11ComputeShader* BendShader(const DeviceObjects& objects, bool extend
     }
     const uint32_t last_base = ((((WAVE_SIZE - 1) * grid_v) + (grid_u / 2)) / grid_u) + grid_p;
     short_tier = last_base + ((count - 1) * grid_p) + 4 <= SHORT_SLOTS;
+  }
+  // The block skip only from the Length where an RTX 5090 at 4K was faster with it in every row of night 12-04's T2
+  // (tw_screen_space_shadows --block-skip-gpu: 100% and 58%, box / dense pillars / sun in view, 8 and 32 torches): the
+  // extended march with Find (Coloured Shadows, Softer) from 240, plain from 480, the extended one without Find (Light
+  // Through Banners alone, the torch light mode's pass) from 960. Below it the twin without the skip: the skip's code
+  // costs +0.03 to +0.38 ms where it skips no block. Resolution below Full (its low march: fewer samples, a smaller
+  // texture) was not timed: the twin at every Length until it is (--block-skip-gpu's Resolution rows).
+  const bool auto_thickness = extended && (variant & 1) != 0;
+  if (use_skip_twins && !steps && !auto_thickness) {
+    const bool find = extended && (variant & 2) != 0;
+    const float skip_length = (find ? 240.f : (extended ? 960.f : 480.f));
+    if (runtime.settings.samples < skip_length || runtime.settings.resolution < 1.f) {
+      const auto& twins = (runtime.settings.precise ? objects.precise_noskip : objects.noskip);
+      return twins[short_tier ? 1 : 0][extended ? (find ? 2 : 1) : 0].Get();
+    }
+  }
+  if (runtime.settings.precise) {
+    const size_t tier = (short_tier ? 2 : 0) + (steps ? 1 : 0);
+    if (extended) return objects.precise_extended[tier][variant].Get();
+    return objects.precise_plain[tier].Get();
   }
   if (extended) {
     const auto& extended_tier = (short_tier ? (steps ? objects.bend_extended_steps_short : objects.bend_extended_short)
@@ -920,10 +999,12 @@ inline bool Prepare(ID3D11Device* device, UINT width, UINT height) {
                 && compute(__sss_bend_extended_auto_steps, &objects.bend_extended_steps[1])
                 && compute(__sss_bend_extended_find_steps, &objects.bend_extended_steps[2])
                 && compute(__sss_bend_extended_auto_find_steps, &objects.bend_extended_steps[3])
-                && compute(__sss_soft, &objects.soft)
+                && compute(__sss_soft, &objects.soft) && compute(__sss_downsample, &objects.downsample) && compute(__sss_upsample, &objects.upsample)
                 && SUCCEEDED(device->CreatePixelShader(__sss_thin.data(), __sss_thin.size(), nullptr, objects.thin_pixel_shader.GetAddressOf()))
                 && SUCCEEDED(device->CreateBuffer(&settings_desc, nullptr, objects.settings.GetAddressOf()))
                 && SUCCEEDED(device->CreateBuffer(&extended_desc, nullptr, objects.extended_settings.GetAddressOf()))
+                && SUCCEEDED(device->CreateBuffer(&settings_desc, nullptr, objects.low_settings.GetAddressOf()))
+                && SUCCEEDED(device->CreateBuffer(&extended_desc, nullptr, objects.low_extended_settings.GetAddressOf()))
                 && SUCCEEDED(device->CreateBuffer(&arguments_desc, nullptr, objects.arguments.GetAddressOf()))
                 && SUCCEEDED(device->CreateUnorderedAccessView(objects.arguments.Get(), &arguments_view,
                                                                objects.arguments_uav.GetAddressOf()))
@@ -951,6 +1032,57 @@ inline bool Prepare(ID3D11Device* device, UINT width, UINT height) {
     objects.bend_steps_short = objects.bend_steps;
     objects.bend_extended_short = objects.bend_extended;
     objects.bend_extended_steps_short = objects.bend_extended_steps;
+#endif
+#if __has_include(<embed/sss_bend_precise.h>)
+    made = made && compute(__sss_bend_precise, &objects.precise_plain[0]) && compute(__sss_bend_steps_precise, &objects.precise_plain[1])
+           && compute(__sss_bend_short_precise, &objects.precise_plain[2])
+           && compute(__sss_bend_steps_short_precise, &objects.precise_plain[3])
+           && compute(__sss_bend_extended_precise, &objects.precise_extended[0][0])
+           && compute(__sss_bend_extended_auto_precise, &objects.precise_extended[0][1])
+           && compute(__sss_bend_extended_find_precise, &objects.precise_extended[0][2])
+           && compute(__sss_bend_extended_auto_find_precise, &objects.precise_extended[0][3])
+           && compute(__sss_bend_extended_steps_precise, &objects.precise_extended[1][0])
+           && compute(__sss_bend_extended_auto_steps_precise, &objects.precise_extended[1][1])
+           && compute(__sss_bend_extended_find_steps_precise, &objects.precise_extended[1][2])
+           && compute(__sss_bend_extended_auto_find_steps_precise, &objects.precise_extended[1][3])
+           && compute(__sss_bend_extended_short_precise, &objects.precise_extended[2][0])
+           && compute(__sss_bend_extended_auto_short_precise, &objects.precise_extended[2][1])
+           && compute(__sss_bend_extended_find_short_precise, &objects.precise_extended[2][2])
+           && compute(__sss_bend_extended_auto_find_short_precise, &objects.precise_extended[2][3])
+           && compute(__sss_bend_extended_steps_short_precise, &objects.precise_extended[3][0])
+           && compute(__sss_bend_extended_auto_steps_short_precise, &objects.precise_extended[3][1])
+           && compute(__sss_bend_extended_find_steps_short_precise, &objects.precise_extended[3][2])
+           && compute(__sss_bend_extended_auto_find_steps_short_precise, &objects.precise_extended[3][3]);
+#else
+    // A host without the *_precise forms (its row hidden): the default ones.
+    objects.precise_plain = {objects.bend, objects.bend_steps, objects.bend_short, objects.bend_steps_short};
+    objects.precise_extended = {objects.bend_extended, objects.bend_extended_steps, objects.bend_extended_short, objects.bend_extended_steps_short};
+#endif
+#if __has_include(<embed/sss_bend_noskip.h>)
+    made = made && compute(__sss_bend_noskip, &objects.noskip[0][0]) && compute(__sss_bend_extended_noskip, &objects.noskip[0][1])
+           && compute(__sss_bend_extended_find_noskip, &objects.noskip[0][2]);
+#else
+    // A host without the twins: the forms with the skip.
+    objects.noskip[0] = {objects.bend, objects.bend_extended[0], objects.bend_extended[2]};
+#endif
+#if __has_include(<embed/sss_bend_short_noskip.h>)
+    made = made && compute(__sss_bend_short_noskip, &objects.noskip[1][0])
+           && compute(__sss_bend_extended_short_noskip, &objects.noskip[1][1])
+           && compute(__sss_bend_extended_find_short_noskip, &objects.noskip[1][2]);
+#else
+    // A host without the *_short shaders: both tiers the 1920-sample twins (as bend_short).
+    objects.noskip[1] = objects.noskip[0];
+#endif
+#if __has_include(<embed/sss_bend_precise_noskip.h>)
+    made = made && compute(__sss_bend_precise_noskip, &objects.precise_noskip[0][0])
+           && compute(__sss_bend_extended_precise_noskip, &objects.precise_noskip[0][1])
+           && compute(__sss_bend_extended_find_precise_noskip, &objects.precise_noskip[0][2])
+           && compute(__sss_bend_short_precise_noskip, &objects.precise_noskip[1][0])
+           && compute(__sss_bend_extended_short_precise_noskip, &objects.precise_noskip[1][1])
+           && compute(__sss_bend_extended_find_short_precise_noskip, &objects.precise_noskip[1][2]);
+#else
+    // A host without the *_precise forms: the default ones' twins (as precise_plain).
+    objects.precise_noskip = objects.noskip;
 #endif
     // sss_bend's b3: which of the list's dispatches it is.
     for (UINT index = 0; made && index < DISPATCH_COUNT; ++index) {
@@ -983,6 +1115,7 @@ inline bool Prepare(ID3D11Device* device, UINT width, UINT height) {
   objects.tint_srv.Reset();
   objects.lights.mask_uav.Reset();
   objects.lights.mask_srv.Reset();
+  objects.low = {};
   if (!MakeTexture(device, width, height, DXGI_FORMAT_R32_FLOAT, &objects.depth_uav, &objects.depth_srv)
       || !MakeTexture(device, width, height, DXGI_FORMAT_R8_UNORM, &objects.occlusion_uav, &objects.occlusion_srv)
       || !MakeTexture(device, width, height, DXGI_FORMAT_R8_UNORM, &objects.soft_uav, &objects.soft_srv)) {
@@ -1157,36 +1290,56 @@ inline void Compute(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth
   // (debug19's striped hills).
   const auto render = frame_history::RenderSize(objects.width, objects.height);
   const float share = static_cast<float>(render[0]) / static_cast<float>(objects.width);
-  const float samples = std::max(std::round(runtime.settings.samples * (scale_control.samples_by_share ? share : 1.f)),
-                                 runtime.settings.hard_samples + 4.f);
-  const ShaderSettings settings = {
-      .width = static_cast<float>(objects.width),
-      .height = static_cast<float>(objects.height),
-      .inverse_width = 1.f / static_cast<float>(objects.width),
-      .inverse_height = 1.f / static_cast<float>(objects.height),
-      .thickness = runtime.settings.thickness / (scale_control.thickness_by_share ? share : 1.f),
-      .samples = samples,
-      .contrast = runtime.settings.contrast,
-      .edge_threshold = runtime.settings.edge_threshold / (scale_control.edge_threshold_by_share ? share : 1.f),
-      .hard_samples = runtime.settings.hard_samples,
-      // Within the samples left after the hard ones (Bend reads past them otherwise).
-      .fade_samples = std::min(runtime.settings.fade_samples, samples - runtime.settings.hard_samples),
-      .ignore_edges = (runtime.settings.ignore_edges ? 1.f : 0.f),
-      .precision_offset = (runtime.settings.precision_offset ? 1.f : 0.f),
-      .sample_along_ray = (runtime.settings.sample_along_ray ? 1.f : 0.f),
-      .softness = runtime.settings.softness,
-      .debug_view = static_cast<float>(runtime.settings.debug_view),
-      .mirror_edges = (runtime.settings.mirror_edges ? 1.f : 0.f),
-      .sun_direction = static_cast<float>(sun_direction),
-      .render_width = static_cast<float>(render[0]),
-      .render_height = static_cast<float>(render[1]),
-      .foliage_light = runtime.settings.foliage_light,
-      .foliage_bit = (material != nullptr) ? static_cast<float>(foliage_material_bit) : 0.f,
+  // Resolution below Full (Experimental): the sun's march over a centre pick of that share of the render pixels across and
+  // down (sss_downsample), one sample a low pixel (Bend's loops: the low texture is all rendered), brought up to the
+  // render pixels after (sss_upsample).
+  const float resolution = runtime.settings.resolution;
+  const std::array<UINT, 2> low_size = {static_cast<UINT>(std::ceil(static_cast<float>(render[0]) * resolution)),
+                                        static_cast<UINT>(std::ceil(static_cast<float>(render[1]) * resolution))};
+  // Bend's constants for a march over `size` (`rendered` of it): its samples x `samples_scale`, its thickness and edge
+  // threshold / `thickness_scale` and / `edge_scale`.
+  const auto march_settings = [&](float samples_scale, float thickness_scale, float edge_scale, std::array<UINT, 2> size, std::array<UINT, 2> rendered) {
+    const float samples = std::max(std::round(runtime.settings.samples * samples_scale), runtime.settings.hard_samples + 4.f);
+    return ShaderSettings{
+        .width = static_cast<float>(size[0]),
+        .height = static_cast<float>(size[1]),
+        .inverse_width = 1.f / static_cast<float>(size[0]),
+        .inverse_height = 1.f / static_cast<float>(size[1]),
+        .thickness = runtime.settings.thickness / thickness_scale,
+        .samples = samples,
+        .contrast = runtime.settings.contrast,
+        .edge_threshold = runtime.settings.edge_threshold / edge_scale,
+        .hard_samples = runtime.settings.hard_samples,
+        // Within the samples left after the hard ones (Bend reads past them otherwise).
+        .fade_samples = std::min(runtime.settings.fade_samples, samples - runtime.settings.hard_samples),
+        .ignore_edges = (runtime.settings.ignore_edges ? 1.f : 0.f),
+        .precision_offset = (runtime.settings.precision_offset ? 1.f : 0.f),
+        .sample_along_ray = (runtime.settings.sample_along_ray ? 1.f : 0.f),
+        .softness = runtime.settings.softness,
+        .debug_view = static_cast<float>(runtime.settings.debug_view),
+        .mirror_edges = (runtime.settings.mirror_edges ? 1.f : 0.f),
+        .sun_direction = static_cast<float>(sun_direction),
+        .render_width = static_cast<float>(rendered[0]),
+        .render_height = static_cast<float>(rendered[1]),
+        .foliage_light = runtime.settings.foliage_light,
+        .foliage_bit = (material != nullptr) ? static_cast<float>(foliage_material_bit) : 0.f,
+    };
   };
-  if (!pass_dump::Bytes("sss.shader_settings", &settings, sizeof(settings))) return;
-  if (std::memcmp(&settings, &objects.uploaded, sizeof(ShaderSettings)) != 0) {
-    native->UpdateSubresource(objects.settings.Get(), 0, nullptr, &settings, 0, 0);
-    objects.uploaded = settings;
+  // A constant buffer's content (the pass dump's `name`) where it changed; false: the replay expected other bytes (the
+  // passes must not run).
+  const auto upload = [native](const char* name, ID3D11Buffer* buffer, const auto& value, auto* uploaded) {
+    if (!pass_dump::Bytes(name, &value, sizeof(value))) return false;
+    if (std::memcmp(&value, uploaded, sizeof(value)) != 0) {
+      native->UpdateSubresource(buffer, 0, nullptr, &value, 0, 0);
+      *uploaded = value;
+    }
+    return true;
+  };
+  if (!upload("sss.shader_settings", objects.settings.Get(),
+              march_settings((scale_control.samples_by_share ? share : 1.f), (scale_control.thickness_by_share ? share : 1.f),
+                             (scale_control.edge_threshold_by_share ? share : 1.f), {objects.width, objects.height}, render),
+              &objects.uploaded)) {
+    return;
   }
   // The extended march where one of its rows asks for it: the banners' depth drawn this frame (their draws come before
   // the sun's) at this size, their colour with the G-buffer's; the textures it writes made when first needed.
@@ -1205,7 +1358,7 @@ inline void Compute(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth
                         && (objects.tint_uav
                             || MakeTexture(device.Get(), objects.width, objects.height, DXGI_FORMAT_R8G8B8A8_UNORM, &objects.tint_uav, &objects.tint_srv));
   const bool extended = runtime.settings.auto_thickness || soft || thin;
-  const ExtendedSettings extended_settings = {
+  ExtendedSettings extended_settings = {
       .auto_thickness = (runtime.settings.auto_thickness ? 1.f : 0.f),
       .sun_tangent = (soft ? std::tan(runtime.settings.sun_disk * (3.14159265f / 360.f)) : 0.f),
       .thin_light = (thin ? runtime.settings.thin_light : 0.f),
@@ -1213,11 +1366,64 @@ inline void Compute(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth
       .albedo_power = runtime.albedo_power,
       .soft_radius = SOFT_RADIUS_2160 * static_cast<float>(render[1]) / 2160.f,
   };
-  if (!pass_dump::Bytes("sss.extended_settings", &extended_settings, sizeof(extended_settings))) return;
-  if (std::memcmp(&extended_settings, &objects.uploaded_extended, sizeof(ExtendedSettings)) != 0) {
-    native->UpdateSubresource(objects.extended_settings.Get(), 0, nullptr, &extended_settings, 0, 0);
-    objects.uploaded_extended = extended_settings;
+  if (!upload("sss.extended_settings", objects.extended_settings.Get(), extended_settings, &objects.uploaded_extended)) return;
+
+  // Resolution below Full: its textures (made again at another size), its constants; else (or without them) the march
+  // at the render pixels.
+  if (resolution < 1.f && (objects.low.width != low_size[0] || objects.low.height != low_size[1])) {
+    objects.low = {.width = low_size[0], .height = low_size[1]};
   }
+  const auto low_texture = [&](TextureViews* views, DXGI_FORMAT format) {
+    return views->uav || MakeTexture(device.Get(), low_size[0], low_size[1], format, &views->uav, &views->srv);
+  };
+  const bool low = resolution < 1.f && low_texture(&objects.low.depth, DXGI_FORMAT_R32_FLOAT)
+                   && low_texture(&objects.low.occlusion, DXGI_FORMAT_R8_UNORM) && (!thin || low_texture(&objects.low.thin, DXGI_FORMAT_R32_FLOAT))
+                   && (!soft || low_texture(&objects.low.penumbra, DXGI_FORMAT_R16_FLOAT))
+                   && (!coloured
+                       || (low_texture(&objects.low.colour, DXGI_FORMAT_R8G8B8A8_UNORM) && low_texture(&objects.low.tint, DXGI_FORMAT_R8G8B8A8_UNORM)));
+  if (low) {
+    // A low pixel spans 1 / (share x resolution) screen pixels: the samples, the thickness and the edge threshold over that
+    // (Bend's loops step a low pixel a sample). Ours: a deviation from the plain 0.005 rule, ATN-approved 12-04 for this
+    // Experimental row (why: one sample a low pixel, full shadow length; with 0.005 the banner's shadow lost 36-61% at
+    // 3/4-1/4, test case 15). Full and every render scale keep 0.005.
+    const float low_scale = share * resolution;
+    if (!upload("sss.low_shader_settings", objects.low_settings.Get(), march_settings(low_scale, low_scale, low_scale, low_size, low_size),
+                &objects.uploaded_low)) {
+      return;
+    }
+    extended_settings.soft_radius = SOFT_RADIUS_2160 * static_cast<float>(low_size[1]) / 2160.f;
+    if (!upload("sss.low_extended_settings", objects.low_extended_settings.Get(), extended_settings, &objects.uploaded_low_extended)) return;
+  }
+  // The march's inputs, outputs and constants: the screen's, or at Resolution below Full the low ones.
+  struct March {
+    ID3D11ShaderResourceView* depth;
+    ID3D11ShaderResourceView* thin;
+    ID3D11ShaderResourceView* colour;
+    ID3D11UnorderedAccessView* occlusion;
+    ID3D11UnorderedAccessView* penumbra;
+    ID3D11UnorderedAccessView* tint;
+    ID3D11Buffer* settings;
+    ID3D11Buffer* extended_settings;
+    const ShaderSettings* uploaded;
+  };
+  const March march = (low ? March{.depth = objects.low.depth.srv.Get(),
+                                   .thin = objects.low.thin.srv.Get(),
+                                   .colour = objects.low.colour.srv.Get(),
+                                   .occlusion = objects.low.occlusion.uav.Get(),
+                                   .penumbra = objects.low.penumbra.uav.Get(),
+                                   .tint = objects.low.tint.uav.Get(),
+                                   .settings = objects.low_settings.Get(),
+                                   .extended_settings = objects.low_extended_settings.Get(),
+                                   .uploaded = &objects.uploaded_low}
+                           : March{.depth = objects.depth_srv.Get(),
+                                   .thin = objects.thin_srv.Get(),
+                                   .colour = colour,
+                                   .occlusion = objects.occlusion_uav.Get(),
+                                   .penumbra = objects.penumbra_uav.Get(),
+                                   .tint = objects.tint_uav.Get(),
+                                   .settings = objects.settings.Get(),
+                                   .extended_settings = objects.extended_settings.Get(),
+                                   .uploaded = &objects.uploaded});
 
   // Torch and Fire Shadows (screen_space_lights.hpp): this camera kept for the light draws.
   if (runtime.settings.lights != 0) {
@@ -1242,21 +1448,30 @@ inline void Compute(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth
                        {objects.depth_uav.Get()}, {nullptr, nullptr, objects.settings.Get()});
     native->Dispatch((objects.width + 7) / 8, (objects.height + 7) / 8, 1);
   }
-  {
-    const pass_timing::OwnPass mark(native, "sss_setup", pass_timing::Stage::COMPUTE);
-    ComputeState::Bind(native, objects.setup.Get(), {}, {objects.arguments_uav.Get(), objects.parameters_uav.Get()}, {camera, lighting, objects.settings.Get()});
-    native->Dispatch(1, 1, 1);
+  if (low) {
+    const pass_timing::OwnPass mark(native, "sss_downsample", pass_timing::Stage::COMPUTE);
+    ComputeState::Bind(native, objects.downsample.Get(), {objects.depth_srv.Get(), thin ? objects.thin_srv.Get() : nullptr, coloured ? colour : nullptr},
+                       {objects.low.depth.uav.Get(), thin ? objects.low.thin.uav.Get() : nullptr, coloured ? objects.low.colour.uav.Get() : nullptr},
+                       {nullptr, nullptr, objects.settings.Get(), objects.low_settings.Get(), objects.extended_settings.Get()});
+    native->Dispatch((low_size[0] + 7) / 8, (low_size[1] + 7) / 8, 1);
   }
+  // The dispatch list and the light's point for a march with `constants` (sss_setup).
+  const auto list_dispatches = [&](ID3D11Buffer* constants) {
+    const pass_timing::OwnPass mark(native, "sss_setup", pass_timing::Stage::COMPUTE);
+    ComputeState::Bind(native, objects.setup.Get(), {}, {objects.arguments_uav.Get(), objects.parameters_uav.Get()}, {camera, lighting, constants});
+    native->Dispatch(1, 1, 1);
+  };
+  list_dispatches(march.settings);
   {
     const pass_timing::OwnPass mark(native, "sss_clear", pass_timing::Stage::NONE);
     constexpr std::array<FLOAT, 4> ZEROS = {};
-    native->ClearUnorderedAccessViewFloat(objects.occlusion_uav.Get(), ZEROS.data());
+    native->ClearUnorderedAccessViewFloat(march.occlusion, ZEROS.data());
     // Bend leaves the pixels it skips (the sky) as they were.
     if (extended && soft) {
-      native->ClearUnorderedAccessViewFloat(objects.penumbra_uav.Get(), ZEROS.data());
+      native->ClearUnorderedAccessViewFloat(march.penumbra, ZEROS.data());
     }
     if (extended && coloured) {
-      native->ClearUnorderedAccessViewFloat(objects.tint_uav.Get(), ZEROS.data());
+      native->ClearUnorderedAccessViewFloat(march.tint, ZEROS.data());
     }
   }
   {
@@ -1264,14 +1479,13 @@ inline void Compute(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth
     pass_dump::Value("sss.extended_variant", extended ? variant : SIZE_MAX);
     const pass_timing::OwnPass mark(native, extended ? EXTENDED_NAMES[variant] : "sss_bend", pass_timing::Stage::COMPUTE);
     if (extended) {
-      ComputeState::Bind(native, BendShader(objects, true, variant),
-                         {objects.depth_srv.Get(), objects.parameters_srv.Get(), thin ? objects.thin_srv.Get() : nullptr, coloured ? colour : nullptr},
-                         {objects.occlusion_uav.Get(), soft ? objects.penumbra_uav.Get() : nullptr, coloured ? objects.tint_uav.Get() : nullptr},
-                         {camera, nullptr, objects.settings.Get(), nullptr, objects.extended_settings.Get()});
+      ComputeState::Bind(native, BendShader(objects, true, variant, march.uploaded),
+                         {march.depth, objects.parameters_srv.Get(), thin ? march.thin : nullptr, coloured ? march.colour : nullptr},
+                         {march.occlusion, soft ? march.penumbra : nullptr, coloured ? march.tint : nullptr},
+                         {camera, nullptr, march.settings, nullptr, march.extended_settings});
     } else {
-      ComputeState::Bind(native, BendShader(objects, false, 0), {objects.depth_srv.Get(), objects.parameters_srv.Get()},
-                         {objects.occlusion_uav.Get()},
-                         {nullptr, nullptr, objects.settings.Get()});
+      ComputeState::Bind(native, BendShader(objects, false, 0, march.uploaded), {march.depth, objects.parameters_srv.Get()}, {march.occlusion},
+                         {nullptr, nullptr, march.settings});
     }
     native->CSSetSamplers(0, 1, objects.border.GetAddressOf());
     for (UINT index = 0; index < DISPATCH_COUNT; ++index) {
@@ -1279,7 +1493,22 @@ inline void Compute(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth
       native->DispatchIndirect(objects.arguments.Get(), index * 12);
     }
   }
-  // Softer Away from the Caster (sss_soft), else Softness (sss_blur); t3 sss_setup's parameters (X30: the depth at infinity).
+  if (low) {
+    const pass_timing::OwnPass mark(native, "sss_upsample", pass_timing::Stage::COMPUTE);
+    // Every render pixel written (the sky 0), so the screen's textures need no clear.
+    ComputeState::Bind(native, objects.upsample.Get(),
+                       {objects.depth_srv.Get(), objects.low.occlusion.srv.Get(), soft ? objects.low.penumbra.srv.Get() : nullptr,
+                        coloured ? objects.low.tint.srv.Get() : nullptr},
+                       {objects.occlusion_uav.Get(), soft ? objects.penumbra_uav.Get() : nullptr, coloured ? objects.tint_uav.Get() : nullptr},
+                       {camera, nullptr, objects.settings.Get(), objects.low_settings.Get(), objects.extended_settings.Get()});
+    native->Dispatch((objects.width + 7) / 8, (objects.height + 7) / 8, 1);
+    // The Debug View's Screen Edge reads the light's point in render pixels.
+    if (runtime.settings.debug_view >= 2) {
+      list_dispatches(objects.settings.Get());
+    }
+  }
+  // Softer Away from the Caster (sss_soft), else Softness (sss_blur); t3 sss_setup's parameters (X30: the depth at infinity,
+  // at Resolution below Full the low march's list's, the same depth).
   if (soft || runtime.settings.softness > 0.f) {
     const pass_timing::OwnPass mark(native, soft ? "sss_soft" : "sss_blur", pass_timing::Stage::COMPUTE);
     const ComPtr<ID3D11ComputeShader>& smooth = (soft ? objects.soft : objects.blur);
@@ -1722,14 +1951,21 @@ inline void Update(reshade::api::swapchain* swapchain, const Settings& settings)
     objects.thin_srv.Reset();
     objects.thin_depth_state.Reset();
     objects.thin_rasterizers.clear();
+    objects.low.thin = {};
   }
   if (settings.thin_light <= 0.f || !settings.coloured) {
     objects.tint_uav.Reset();
     objects.tint_srv.Reset();
+    objects.low.colour = {};
+    objects.low.tint = {};
   }
   if (settings.sun_disk <= 0.f) {
     objects.penumbra_uav.Reset();
     objects.penumbra_srv.Reset();
+    objects.low.penumbra = {};
+  }
+  if (settings.resolution >= 1.f) {
+    objects.low = {};
   }
   if (settings.lights == 0) {
     objects.lights = {};
@@ -1862,6 +2098,7 @@ inline void Install(std::span<const light_bounce::SunDraw> draws) {
         OnSunDraw, {.shader_hash = draw.shader_hash, .command_types = renodx::utils::command_action::COMMAND_TYPE_DIRECT_DRAW},
         &draw);
   }
+  installed = true;
 }
 
 // The game's device is going away: the addon's objects on it with it.
@@ -1892,6 +2129,7 @@ inline void Uninstall() {
   renodx::utils::command_action::Unregister(OnFoliageOrder);
   renodx::utils::command_action::Unregister(OnThinDraw);
   thin_installed = false;
+  installed = false;
   const std::unique_lock lock(internal::runtime.mutex);
   internal::runtime.objects = {};
 }

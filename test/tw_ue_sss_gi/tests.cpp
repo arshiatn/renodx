@@ -1,5 +1,5 @@
 // Bend's screen-space shadows and GT-VBGI on the Unreal games (talesofarise_dlss/ue_screen_space_shadows.hpp,
-// ue_light_bounce.hpp) on WARP, through their Compute and Apply with a game's embedded shaders (run.ps1 builds this
+// ue_light_bounce.hpp) on WARP (the byte gate) and the hardware GPU (info + smoke bars), through their Compute and Apply with a game's embedded shaders (run.ps1 builds this
 // twice): build\expeditionsrome.include with -DUE_GAME_ROME (UE 4.23: View rows 8+ moved by 4, the sun from the
 // light's FDeferredLightUniformStruct, GT-VBGI added into a target x the diffuse colour) or build\talesofarise.include
 // (UE 4.21: the sun from Bandai's ScreenToShadow, GT-VBGI as the light arriving for its lighting pass).
@@ -10,8 +10,10 @@
 //    pixels of the box), at least 85% occluded (> 0.5); of those it finds lit, at most 2%. (Bend takes each pixel as
 //    thin: a sun from the side, its rays entering the box through a face the camera does not see, leaves most of that
 //    shadow out, as on the Total War games.) The sun without shadows (Rome: ShadowedBits 0; Tales: no ScreenToShadow)
-//    occludes nothing; off: no pass (null). UE_SSS_MAP=1 prints the box's surroundings (# box, S / s shadowed found /
-//    missed, x lit but occluded).
+//    occludes nothing; off: no pass (null). The frame holds pixels at code 128, R-620's tie (0.5 rounded). 8 runs the
+//    same to the byte (R-621: one writer a pixel; before it ~1500 pixels apart at 4K on the RTX 5090). UE_SSS_MAP=1
+//    prints the box's surroundings (# box, S / s shadowed found / missed, x lit but occluded); UE_SSS_DUMP=<file> writes
+//    the occlusion (floats).
 // 2. GT-VBGI: a red-lit wall beside black ground, 16 frames: the ground near the wall gets red light (its mean over 0.05,
 //    10 x its green), more than ground farther (the search reaches a quarter of the view's height); the sky none;
 //    Strength 0: no pass, the target untouched. Rome: metallic ground (no diffuse colour) none. Tales: the light arriving
@@ -61,14 +63,17 @@ constexpr uint32_t SHIFT = 4;
 constexpr uint32_t SHIFT = 0;
 #endif
 
-constexpr UINT WIDTH = 384;
-constexpr UINT HEIGHT = 216;
+// The view's size: 384 x 216; UE_SSS_4K=1 (R-620's GPU proof): 3840 x 2160, Bend's case alone (main sets it first).
+static UINT WIDTH = 384;
+static UINT HEIGHT = 216;
+// UE_SSS_WARP=1: WARP, the byte gate (ATN 12-04, the ONE RULE); else the hardware GPU, info + smoke bars.
+static bool warp = false;
 constexpr float NEAR_CM = 10.f;
 constexpr float NEAR_M = 0.1f;
 constexpr float GROUND_Z = -2.f;
 constexpr float TAN_HALF_Y = 0.57735027f;
 constexpr float P11 = 1.f / TAN_HALF_Y;
-constexpr float P00 = P11 * static_cast<float>(HEIGHT) / static_cast<float>(WIDTH);
+constexpr float P00 = P11 * 9.f / 16.f;  // both sizes 16:9
 
 static ComPtr<ID3D11Device> device;
 static ComPtr<ID3D11DeviceContext> context;
@@ -273,7 +278,9 @@ static Texture DepthTexture(const std::vector<Pixel>& pixels) {
 
 // ---- 1. Bend ---------------------------------------------------------------------------------------------------------
 
-static const Vector TOWARD_SUN = Normalize({0.f, 0.55f, 0.6f});
+// UE_SSS_4K: main lowers it to 14 degrees, still beyond the box. With this one at 4K, 0.005's depth window spans many
+// pixels of each ray, so all four of Bend's sample lanes agree: no pixel at R-620's tie code at any Length 24-1920.
+static Vector TOWARD_SUN = Normalize({0.f, 0.55f, 0.6f});
 
 // The sun's constants as the game binds them at the pass (Rome: the light's FDeferredLightUniformStruct, 160 bytes;
 // Tales: Bandai's ScreenToShadow rows 28-30 of an orthographic shadow map along the sun).
@@ -304,7 +311,10 @@ static void TestBend() {
   const Texture depth = DepthTexture(pixels);
   const auto view_rows = ViewRows();
   const auto view = ConstantBuffer(view_rows.data(), static_cast<UINT>(view_rows.size() * sizeof(Row)));
-  const twattila::screen_space_shadows::Settings settings = {.enabled = true};
+  // Bend's Length (render pixels) x the height's share of 216 lines (the 384 x 216 scene's reach), within the Length row's
+  // 1920 (the long tier's groupshared: past it reads are undefined, the 5090 and WARP 0.2 M pixels apart at 2400).
+  const twattila::screen_space_shadows::Settings settings = {
+      .enabled = true, .samples = std::min(twattila::screen_space_shadows::Settings{}.samples * static_cast<float>(HEIGHT) / 216.f, 1920.f)};
   const auto run = [&](bool shadowed, const twattila::screen_space_shadows::Settings& with) -> std::vector<float> {
     const talesofarise::ue_screen_space_shadows::Inputs inputs = {
         .depth = depth.srv.Get(), .sun = {.buffer = SunConstants(shadowed)}, .view = {.buffer = view}, .render_share = 1.f};
@@ -317,7 +327,20 @@ static void TestBend() {
 
   const auto occlusion = run(true, settings);
   REQUIRE(!occlusion.empty());
-  // The box's pixels' bounds, 60 pixels around them.
+  // R-621: Bend's waves of one dispatch wrote some pixels twice, in any order on a GPU (a ring's converging rays,
+  // round_notes plan_1117 designs\d8_bend_tile_ownership.md); one writer a pixel now (the sun's screen point far off
+  // these views): 7 more runs the same as the first to the byte.
+  std::vector<uint8_t> apart(occlusion.size());
+  for (int again = 0; again < 7; ++again) {
+    const auto repeated = run(true, settings);
+    REQUIRE(repeated.size() == occlusion.size());
+    for (size_t pixel = 0; pixel < occlusion.size(); ++pixel) apart[pixel] |= (repeated[pixel] != occlusion[pixel]) ? 1 : 0;
+  }
+  const auto apart_pixels = std::ranges::count(apart, uint8_t{1});
+  std::printf("Bend: %td pixels apart between 8 runs\n", apart_pixels);
+  CHECK(apart_pixels == 0);
+  // The box's pixels' bounds, 60 pixels at 216 lines around them (the same ground at 4K).
+  const UINT around = 60 * HEIGHT / 216;
   UINT left = WIDTH, right = 0, top = HEIGHT, bottom = 0;
   for (UINT y = 0; y < HEIGHT; ++y) {
     for (UINT x = 0; x < WIDTH; ++x) {
@@ -333,7 +356,7 @@ static void TestBend() {
   for (UINT y = 0; y < HEIGHT; ++y) {
     for (UINT x = 0; x < WIDTH; ++x) {
       const Pixel& pixel = pixels[(y * WIDTH) + x];
-      if (pixel.surface != GROUND || x + 60 < left || x > right + 60 || y + 60 < top || y > bottom + 60) continue;
+      if (pixel.surface != GROUND || x + around < left || x > right + around || y + around < top || y > bottom + around) continue;
       // Next to the box's outline: Bend's depth there is the box's half the time (a pixel either way).
       bool edge = false;
       for (int dy = -2; dy <= 2; ++dy) {
@@ -358,6 +381,28 @@ static void TestBend() {
     }
   }
   std::printf("Bend: %d of %d shadowed ground pixels occluded, %d of %d lit ones\n", found, shadowed, wrong, lit);
+  // The frame's pixels at code 128, R-620's tie code: Bend's exact 0.5 (127.5) is stored there (round to nearest even;
+  // the 5090 stored 127 before R-620: 110 of these 218 shadowed pixels found).
+  const auto at_tie = std::ranges::count(occlusion, 128.f / 255.f);
+  const auto at_127 = std::ranges::count(occlusion, 127.f / 255.f);
+  std::printf("Bend: %d pixels at code 128, %d at 127\n", static_cast<int>(at_tie), static_cast<int>(at_127));
+  const auto bytes = static_cast<std::streamsize>(occlusion.size() * sizeof(float));
+  if (const char* path = std::getenv("UE_SSS_DUMP"); path != nullptr) {  // the occlusion as floats (a per-pixel diff)
+    std::ofstream(path, std::ios::binary).write(reinterpret_cast<const char*>(occlusion.data()), bytes);
+  }
+  // Against WARP's occlusion (UE_SSS_REFERENCE: run.ps1's WARP dump of the same size): no pixel WARP stores at code 128
+  // stored at 127 (R-620's control, unrounded on the 5090, is caught at 4K too: 106 of them).
+  int stored_low = 0;
+  if (const char* path = std::getenv("UE_SSS_REFERENCE"); path != nullptr) {
+    std::vector<float> reference(occlusion.size());
+    std::ifstream file(path, std::ios::binary);
+    file.read(reinterpret_cast<char*>(reference.data()), bytes);
+    REQUIRE(file.gcount() == bytes);
+    for (size_t index = 0; index < occlusion.size(); ++index) {
+      stored_low += (reference[index] == 128.f / 255.f && occlusion[index] == 127.f / 255.f) ? 1 : 0;
+    }
+    std::printf("Bend: %d of WARP's code-128 pixels stored at 127\n", stored_low);
+  }
   if (std::getenv("UE_SSS_MAP") != nullptr) {
     for (UINT y = (top > 10 ? top - 10 : 0); y < std::min(HEIGHT, bottom + 30); ++y) {
       std::string line;
@@ -371,8 +416,21 @@ static void TestBend() {
     }
   }
   CHECK(shadowed > 200);
+  // A NaN is stored as 0 in the R8_UNORM mask: this bar counts it as not found.
   CHECK(found >= shadowed * 85 / 100);
   CHECK(wrong <= lit * 2 / 100);
+  CHECK(at_tie > 0);  // the scene holds ties (R-620's control: the 5090 unrounded stores them at 127)
+  CHECK(stored_low == 0);
+  // The ONE RULE (ATN 12-04): WARP at 4K is the byte gate, R-620's exact counts (the lit count is no part of it). The GPU
+  // is INFO + the smoke bars above: its R8 store puts ~636 pixels one code apart (no driver-exact chase).
+  if (HEIGHT == 2160) {
+    const bool exact = found == 227975 && shadowed == 227975 && at_tie == 606 && at_127 == 562;
+    const char* verdict = warp ? (exact ? "PASS" : "FAIL") : (exact ? "as WARP" : "apart from WARP (info)");
+    std::printf("R-620 %s: %s\n", warp ? "gate (WARP 4K exact)" : "INFO (GPU, smoke bars only)", verdict);
+    if (warp) {
+      CHECK(exact);
+    }
+  }
 
   const auto unshadowed = run(false, settings);
   CHECK(!unshadowed.empty() && std::ranges::all_of(unshadowed, [](float value) { return value == 0.f; }));
@@ -654,7 +712,7 @@ static void TestContactShadows(const char* dumped_path) {
   const auto draw = [&](ID3D11PixelShader* shader, float bend) {
     injection.screen_space_shadows = bend;
     const auto injection_buffer = ConstantBuffer(&injection, sizeof(injection));
-    const D3D11_VIEWPORT viewport = {.Width = WIDTH, .Height = HEIGHT, .MaxDepth = 1.f};
+    const D3D11_VIEWPORT viewport = {.Width = static_cast<float>(WIDTH), .Height = static_cast<float>(HEIGHT), .MaxDepth = 1.f};
     ID3D11RenderTargetView* target = output.rtv.Get();
     const std::array<ID3D11ShaderResourceView*, 3> views = {depth_texture.srv.Get(), normal_texture.srv.Get(), material_texture.srv.Get()};
     const std::array<ID3D11SamplerState*, 3> samplers = {sampler.Get(), sampler.Get(), sampler.Get()};
@@ -692,10 +750,22 @@ static void TestContactShadows(const char* dumped_path) {
 #endif
 
 int main(int argc, char** argv) {
-  // WARP until R-620: on the 5090 Bend occludes 110 of 218 shadowed ground pixels (WARP 218; the bar 85%).
-  REQUIRE(SUCCEEDED(D3D11CreateDevice(tw_test::Adapter(/*warp=*/true).Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, device.GetAddressOf(), nullptr,
-                                      context.GetAddressOf())));
+  // The hardware GPU by default (info + smoke bars); UE_SSS_WARP=1: WARP (the byte gate at 4K). Before R-620 the 5090 occluded 110 of the 218
+  // shadowed ground pixels (exact 0.5 ties stored as 127; R-620 writes the nearest code): 218 now, as WARP. UE_SSS_4K=1:
+  // 3840 x 2160, the sun lowered for ties (scratch\ab_1204\r620_gpu.ps1: none stored low; unrounded 106).
+  warp = std::getenv("UE_SSS_WARP") != nullptr;
+  if (std::getenv("UE_SSS_4K") != nullptr) {
+    WIDTH = 3840;
+    HEIGHT = 2160;
+    TOWARD_SUN = Normalize({0.f, 1.f, 0.25f});
+  }
+  REQUIRE(SUCCEEDED(D3D11CreateDevice(tw_test::Adapter(warp).Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, nullptr, 0,
+                                      D3D11_SDK_VERSION, device.GetAddressOf(), nullptr, context.GetAddressOf())));
   TestBend();
+  if (WIDTH != 384) {
+    std::printf(failures == 0 ? "PASS\n" : "%d FAILED\n", failures);
+    return failures == 0 ? 0 : 1;
+  }
   TestBounce();
 #ifndef UE_GAME_ROME
   REQUIRE(argc > 1);

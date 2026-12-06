@@ -1,6 +1,7 @@
 // The screen-space shadows' extended march (twattila/screen_space_shadows.hpp, screen_space_lights.hpp and their shaders)
 // on WARP, through the module's own Compute, OnThinDraw and OnLightDraw with Attila's embedded shaders (build32\
-// twattila.include). tests.exe <fc24dbce's plain shaders, run.ps1's before_cso> [--time | --time-only]
+// twattila.include). tests.exe <fc24dbce's plain shaders, run.ps1's before_cso> [--time | --time-only | --block-skip |
+// --block-skip-gpu | --block-skip-time-warp | --gpu-cases | --writes-diagnosis | --near-light | --owner-gpu]
 // The scenes: a ground plane 2 m below a camera looking 25 degrees down (60 degrees high), boxes on it, ray-traced on the
 // CPU into the depth (and the G-buffer's colour, the banners' depth) and a reference shadow.
 // 1. Rows off: the occlusion and the softened occlusion to the bit as fc24dbce's sss_depth / sss_setup / sss_bend / sss_blur
@@ -49,14 +50,41 @@
 // 12. Same surface near the far plane (X30): Softness's sss_blur keeps every tap on flat ground at 40-55% of a 16 m far
 //     plane (its distance from the depth at infinity, A, sss_setup's); CONTROL (must fail): bc423ef9d's (1 / (1 - depth))
 //     rejects some.
-// --time: on the hardware GPU at 3840 x 2160, each row's GPU time (median of 30 frames), sss_bend at 100% to 33% render
-// scale (O-SS5's A' against C, gate G1), torches near and far, the CPU time of a later light draw, and a battle's light
-// draws with today's sss_lights and f6408aa1's. --time-only: that alone.
+// 13. S1's groupshared tiers (TestTiers).
+// 14. The block skip and the FarFade skip (bend_sss_gpu.hlsli; sss_e2's case 11): this tree's Bend passes against
+//     50ba8be34's (run.ps1's e2_cso) over the design's matrix (Lengths 60-1920, render scales 100-33%, hard and fade-out
+//     counts, Bend's flags, contrasts, foliage, banners + Coloured + Softer, a wall past FarFade, the sun in view, behind
+//     and at the corners, torches 1 / 8 / 32, grass, dense pillars, a low sun, the sun along a wall) to the bit: every
+//     pixel's writes (BEND_SSS_TEST_WRITES, in any order), every output (apart only where written twice); Shogun 2's
+//     sss00 / sss01 / sss_foliage* / sss_distance* at 120 and 3840 samples too. The counter builds
+//     (BEND_SSS_TEST_COUNTERS): no sample within the shadow window in a skipped block. CONTROLS (must fail): Rev 0's
+//     sign-blind test, margins -1e-3 and -0.25, every block skipped. The *_steps shaders (below 100%) take neither skip
+//     (run.ps1: their bytes 50ba8be34's), so its render scales below 100% march the 1920-tier plain shaders' module form.
+// 15. Resolution (Experimental; sss_e2's case 12): at Full every output as 50ba8be34's (the atn-mods tip before the row;
+//     run.ps1 builds these tests on its header, SSS_ROW_BEFORE, whose --resolution-dump writes them), as case 1; 3/4, 1/2
+//     and 1/4 against Full, their pictures side by side in the build folder (TestResolution).
+// 16. One writer a pixel (R-621; --gpu-cases: the hardware GPU at 3840 x 2160, amd64): no pixel written twice by
+//     one dispatch but within 137 px of the light's point, no holes against Bend's every-writer build, the outputs the
+//     same in 8 runs; CONTROLS (must fail): every writer's build, two mutants (TestOneWriter). The pinned comparisons of
+//     cases 1-15 hold the old shaders' race where Bend's waves wrote a pixel twice (case 14: BEND_SSS_ALL_WRITES's
+//     writes builds); run.ps1's byte checks take BEND_SSS_ALL_WRITES (Bend's bytes). Both forms: the default and Precise.
+// --time: on the hardware GPU at 3840 x 2160, each row's GPU time (median of 30 frames; Resolution 3/4, 1/2 and 1/4 of
+// rows off, Coloured Shadows and Softer too), sss_bend at 100% to 33% render scale (O-SS5's A' against C, gate G1),
+// torches near and far, the CPU time of a later light draw, and a battle's light draws with today's sss_lights and
+// f6408aa1's. --time-only: that alone.
+// --gpu-cases (amd64): case 16, then case 14's 4K form on the hardware GPU (SHOULD-1: against this tree's passes without
+// the skips, ref_: the same positions and one writer a pixel, so its outputs vary only where the owned passes write a
+// pixel twice a frame). --block-skip: case 14 alone on WARP. --block-skip-gpu: the block skip's times on the hardware GPU at 3840 x 2160 (this
+// tree's Bend passes with both skips compiled out, R-620's round in, against them as shipped; case 14's 480 x 270 frames
+// stay on WARP: GPU tests run at 4K); --block-skip-time-warp: those rows' code on WARP at 480 x 270 (a smoke run).
+// --owner-gpu: R-621's speed gate on the hardware GPU at 3840 x 2160 (TimeOwner). --block-skip-4k: case 14's 4K forms
+// alone (Attila's and Shogun 2's). --block-skip-warp-4k: case 14 alone on WARP at 3840 x 2160 (every word exact).
 #include <windows.h>
 #include <d3d11.h>
 #include <d3dcompiler.h>
 #include <wrl/client.h>
 #include <algorithm>
+#include <optional>
 #include <array>
 #include <bit>
 #include <chrono>
@@ -65,15 +93,21 @@
 #include <cstddef>
 #include <cstring>
 #include <filesystem>
+#include <deque>
 #include <fstream>
 #include <functional>
+#include <initializer_list>
 #include <iterator>
+#include <memory>
 #include <mutex>
 #include <numeric>
 #include <random>
 #include <ranges>
 #include <span>
 #include <string>
+#include <tuple>
+#include <type_traits>
+#include <utility>
 #include <vector>
 #include "../tw_device.hpp"
 #include "src/games/twattila/screen_space_lights.hpp"
@@ -108,9 +142,13 @@ extern "C" __declspec(dllexport) void ReShadeLogMessage(void*, int, const char* 
 static ComPtr<ID3D11Device> device;
 static ComPtr<ID3D11DeviceContext> context;
 
-// WARP until R-621 (the cases; --time on the GPU): on the 5090 Bend's double-written pixels pick other writers (1-5 apart).
+// WARP: the cases' byte proofs against older shaders (--time and case 16 on the GPU).
 static void MakeDevice(bool warp = true) {
   sss::internal::runtime.objects = {};
+  // The cases test their passes at every Length (--block-skip-gpu times BendShader's twins: it turns them on).
+#ifndef SSS_ROW_BEFORE  // 50ba8be34's header (run.ps1's row-before build) has no skip twins
+  sss::internal::use_skip_twins = false;
+#endif
   device.Reset();
   context.Reset();
   REQUIRE(SUCCEEDED(D3D11CreateDevice(tw_test::Adapter(warp).Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, device.GetAddressOf(), nullptr,
@@ -432,6 +470,27 @@ static Frame MakeFrame(UINT width, UINT height, std::span<const Box> boxes, cons
   return frame;
 }
 
+// Below 100% render scale: a frame of the display's size (`width` x `height`) whose depth, banners' depth and colour hold
+// the scene rendered at `render_width` x `render_height` in their top-left (the rest far, the colour black), its camera
+// the render's.
+static Frame ScaledFrame(UINT width, UINT height, UINT render_width, UINT render_height, std::span<const Box> boxes, const Vector& sun) {
+  const Frame render = MakeFrame(render_width, render_height, boxes, sun);
+  Frame scaled = MakeFrame(width, height, {}, sun);
+  const auto paste = [&](const Texture& from, DXGI_FORMAT format, auto rest) {
+    std::vector<decltype(rest)> texels(width * height, rest);
+    const auto rendered = ReadView<decltype(rest)>(from.srv.Get());
+    for (UINT y = 0; y < render_height; ++y) {
+      std::copy_n(rendered.begin() + (y * render_width), render_width, texels.begin() + (y * width));
+    }
+    return MakeTexture(width, height, format, texels.data(), width * 4);
+  };
+  scaled.depth = paste(render.depth, DXGI_FORMAT_R32_FLOAT, 1.f);
+  scaled.thin = paste(render.thin, DXGI_FORMAT_R32_FLOAT, 1.f);
+  scaled.colour = paste(render.colour, DXGI_FORMAT_R8G8B8A8_UNORM, 0xFF000000u);
+  scaled.camera_constants = render.camera_constants;
+  return scaled;
+}
+
 // The foliage's depth pass for sss_depth: the depth before it (without the foliage boxes) and after (with them).
 struct Foliage {
   Texture before;
@@ -476,14 +535,24 @@ static const Vector BOX_SUN = {0.6f, -0.5f, 0.6f};
 
 // Bend's waves near a quadrant's diagonal can write a pixel twice in one dispatch, and WARP runs the groups in any
 // order: such a pixel can differ between two runs of the same shaders (today's too). Both sides run RUNS times, in turns;
-// a pixel is apart when no run of one gives a value a run of the other gave. `same` false: the sides must differ (more
-// than 20 pixels apart); `same` true: more than `least` pixels over half (the picture has shadows).
+// a pixel is apart when no run of one gives a value a run of the other gave, varying when not every run of both gives
+// the same. `same` false: the sides must differ (more than 20 pixels apart). Texels of any type (case 14: the penumbra's
+// halves, the filter, the lights' bits); "over half" counts the stable ones over `half` (an R8's 127), more than `least`
+// of them; under `most_varying` of the pixels (one in 500) may vary. `allowed` (case 14) instead: the pixels that may
+// vary or be apart, every other one the same in all runs (a race shows as one varying): those Bend's waves wrote more
+// than once (the writes builds' sums, the same on both sides to the bit: whichever write lands last, apart when the
+// sides' groups take different times), or near the ones that varied (the smoothed occlusion's). Returns the varying
+// pixels.
 constexpr int RUNS = 8;
-static void CompareRuns(const char* what, const std::vector<std::vector<uint8_t>>& ours, const std::vector<std::vector<uint8_t>>& theirs,
-                        bool same = true, int least = 100) {
-  int varying = 0;
+template <typename T>
+static std::vector<uint8_t> CompareRuns(const char* what, const std::vector<std::vector<T>>& ours, const std::vector<std::vector<T>>& theirs,
+                                        bool same = true, T half = 127, int least = 100, std::span<const uint8_t> allowed = {},
+                                        double most_varying = 1.0 / 500) {
+  std::vector<uint8_t> varying(ours[0].size());
   int apart = 0;
+  int outside = 0;
   int over_half = 0;
+  if (!allowed.empty()) REQUIRE(allowed.size() == ours[0].size());
   for (size_t pixel = 0; pixel < ours[0].size(); ++pixel) {
     bool stable = true;
     bool shared = false;
@@ -491,18 +560,73 @@ static void CompareRuns(const char* what, const std::vector<std::vector<uint8_t>
       stable = stable && ours[run][pixel] == ours[0][pixel] && theirs[run][pixel] == ours[0][pixel];
       for (int other = 0; other < RUNS; ++other) shared = shared || ours[run][pixel] == theirs[other][pixel];
     }
-    varying += stable ? 0 : 1;
+    // An apart pixel varies too.
+    varying[pixel] = stable ? 0 : 1;
     apart += shared ? 0 : 1;
-    over_half += (stable && ours[0][pixel] > 127) ? 1 : 0;
+    outside += (!stable && !allowed.empty() && allowed[pixel] == 0) ? 1 : 0;
+    over_half += (stable && ours[0][pixel] > half) ? 1 : 0;
   }
-  std::printf("   %s: %d pixels over half the same, %d apart, %d varying between runs\n", what, over_half, apart, varying);
-  if (same) {
-    CHECK(apart == 0);
-    CHECK(over_half > least && varying < static_cast<int>(ours[0].size() / 500));
-  } else {
+  const auto varied = std::ranges::count(varying, 1);
+  std::printf("   %s: %d pixels over half the same, %d apart, %td varying between runs", what, over_half, apart, varied);
+  if (!allowed.empty()) std::printf(" (%d of them where not allowed)", outside);
+  std::printf("\n");
+  if (!same) {
     CHECK(apart > 20);
+  } else if (allowed.empty()) {
+    CHECK(apart == 0);
+    CHECK(over_half > least && static_cast<double>(varied) < static_cast<double>(ours[0].size()) * most_varying);
+  } else {
+    CHECK(outside == 0 && over_half > least);
+  }
+  return varying;
+}
+
+static ComPtr<ID3D11ComputeShader> LoadCso(const std::string& path) {
+  const auto code = ReadFile(path);
+  REQUIRE(!code.empty());
+  ComPtr<ID3D11ComputeShader> shader;
+  REQUIRE(SUCCEEDED(device->CreateComputeShader(code.data(), code.size(), nullptr, shader.GetAddressOf())));
+  return shader;
+}
+
+// A build (run.ps1's r621_cso, by prefix) of the module's 12 Bend forms: sss_bend, sss_bend_extended and
+// sss_bend_extended_find, each in S1's two tiers at 100% and below it (*_steps): WRITER_TIERS' order.
+constexpr std::array<const char*, 4> WRITER_TIERS = {"", "_short", "_steps", "_steps_short"};
+struct BendForms {
+  std::array<ComPtr<ID3D11ComputeShader>, 4> plain;
+  std::array<ComPtr<ID3D11ComputeShader>, 4> extended;
+  std::array<ComPtr<ID3D11ComputeShader>, 4> find;
+};
+
+static BendForms LoadBendForms(const std::string& before_folder, const std::string& prefix) {
+  const auto folder = std::filesystem::path(before_folder).parent_path() / "r621_cso";
+  BendForms forms;
+  for (size_t tier = 0; tier < WRITER_TIERS.size(); ++tier) {
+    forms.plain[tier] = LoadCso((folder / (prefix + "sss_bend" + WRITER_TIERS[tier] + ".cso")).string());
+    forms.extended[tier] = LoadCso((folder / (prefix + "sss_bend_extended" + WRITER_TIERS[tier] + ".cso")).string());
+    forms.find[tier] = LoadCso((folder / (prefix + "sss_bend_extended_find" + WRITER_TIERS[tier] + ".cso")).string());
+  }
+  return forms;
+}
+
+// `forms` in the module's slots (after Prepare made the module's; MakeDevice puts them back).
+static void UseBendForms(const BendForms& forms) {
+  auto& objects = sss::internal::runtime.objects;
+  const std::array<ComPtr<ID3D11ComputeShader>*, 4> plain = {std::addressof(objects.bend), std::addressof(objects.bend_short),
+                                                             std::addressof(objects.bend_steps), std::addressof(objects.bend_steps_short)};
+  const std::array<std::array<ComPtr<ID3D11ComputeShader>, 4>*, 4> extended = {&objects.bend_extended, &objects.bend_extended_short,
+                                                                               &objects.bend_extended_steps, &objects.bend_extended_steps_short};
+  for (size_t tier = 0; tier < WRITER_TIERS.size(); ++tier) {
+    *plain[tier] = forms.plain[tier];
+    (*extended[tier])[0] = forms.extended[tier];
+    (*extended[tier])[2] = forms.find[tier];
   }
 }
+
+// R-621: the module's 12 Bend forms with every writer's write (run.ps1's r621_cso all_: BEND_SSS_ALL_WRITES, Bend's
+// writes before R-621) in the module's place, for the cases that compare its output with pinned older shaders (their
+// racy writes alike; round_notes plan_1117 designs\d8_bend_tile_ownership.md 4).
+static void UseEveryWriter(const std::string& before_folder) { UseBendForms(LoadBendForms(before_folder, "all_")); }
 
 static void TestRowsOff(const std::string& before_folder) {
   std::printf("1. rows off\n");
@@ -512,15 +636,10 @@ static void TestRowsOff(const std::string& before_folder) {
   for (const float softness : {0.f, 2.f}) {
     sss::Settings settings = Defaults();
     settings.softness = softness;
-    // fc24dbce's passes in place of the module's own (the module's bindings), in turns.
-    const auto load = [&](const char* name) {
-      const auto code = ReadFile(before_folder + "\\" + name + ".cso");
-      REQUIRE(!code.empty());
-      ComPtr<ID3D11ComputeShader> shader;
-      REQUIRE(SUCCEEDED(device->CreateComputeShader(code.data(), code.size(), nullptr, shader.GetAddressOf())));
-      return shader;
-    };
+    // fc24dbce's passes in place of the module's own (the module's bindings; its Bend every writer's), in turns.
+    const auto load = [&](const char* name) { return LoadCso(before_folder + "\\" + name + ".cso"); };
     REQUIRE(sss::internal::Prepare(device.Get(), frame.camera.width, frame.camera.height));
+    UseEveryWriter(before_folder);
     const std::array<ComPtr<ID3D11ComputeShader>, 4> module_shaders = {objects.depth_copy, objects.setup, objects.bend, objects.blur};
     const std::array<ComPtr<ID3D11ComputeShader>, 4> before_shaders = {load("sss_depth"), load("sss_setup"), load("sss_bend"), load("sss_blur")};
     // S1: both groupshared tiers (BendShader picks either by the count).
@@ -666,8 +785,8 @@ static void TestRowsOff(const std::string& before_folder) {
                 objects.uploaded.fade_samples);
     CHECK(objects.uploaded.samples == std::round(60.f * static_cast<float>(scale.width) / 960.f) && std::fmod(objects.uploaded.samples, 4.f) != 0.f);
     // Under O-SS5's screen steps these x share counts reach share x the length on screen: fewer shadow pixels (30 the least).
-    CompareRuns("   extended march in fours against the plain one's with the counts in fours", rounded_extended, rounded_plain, true, 30);
-    CompareRuns("   the plain march's with the counts in fours against its own with the odd ones", rounded_plain, odd_plain, true, 30);
+    CompareRuns("   extended march in fours against the plain one's with the counts in fours", rounded_extended, rounded_plain, true, uint8_t{127}, 30);
+    CompareRuns("   the plain march's with the counts in fours against its own with the odd ones", rounded_plain, odd_plain, true, uint8_t{127}, 30);
     CompareRuns("   CONTROL fc24dbce's plain march with the counts in fours against its own with the odd ones", unrounded_rounded, unrounded_plain, false);
   }
   twattila::frame_history::render_width = 0;
@@ -843,6 +962,17 @@ static void TestBanner() {
   CHECK(std::fabs(decoy_means.occlusion - attila.occlusion) > 0.1);
 }
 
+// A half float's value (the penumbra's R16F; no infinities or NaNs there).
+static float HalfToFloat(uint16_t half) {
+  const uint32_t sign = (half & 0x8000u) << 16;
+  const uint32_t exponent = (half >> 10) & 0x1Fu;
+  const uint32_t mantissa = half & 0x3FFu;
+  const uint32_t bits = (exponent == 0) ? sign : (sign | ((exponent + 112u) << 23) | (mantissa << 13));
+  float value = 0.f;
+  std::memcpy(&value, &bits, sizeof(value));
+  return value;
+}
+
 // The device's CreateTexture2D (TestSofter puts this in its vtable for a frame): R16_FLOAT, the penumbra's format, failing.
 using CreateTexture2D = HRESULT(STDMETHODCALLTYPE*)(ID3D11Device*, const D3D11_TEXTURE2D_DESC*, const D3D11_SUBRESOURCE_DATA*, ID3D11Texture2D**);
 static CreateTexture2D create_texture_2d = nullptr;
@@ -863,15 +993,6 @@ static void TestSofter() {
   settings.sun_disk = 2.f;
   const auto soft = ReadView<uint8_t>(RunFrame(frame, settings));
   const auto penumbra = ReadView<uint16_t>(sss::internal::runtime.objects.penumbra_srv.Get());
-  const auto half_to_float = [](uint16_t half) {
-    const uint32_t sign = (half & 0x8000u) << 16;
-    const uint32_t exponent = (half >> 10) & 0x1Fu;
-    const uint32_t mantissa = half & 0x3FFu;
-    const uint32_t bits = (exponent == 0) ? sign : (sign | ((exponent + 112u) << 23) | (mantissa << 13));
-    float value = 0.f;
-    std::memcpy(&value, &bits, sizeof(value));
-    return value;
-  };
   const Vector to_sun = {-frame.sun[0], -frame.sun[1], -frame.sun[2]};
   const float tangent = std::tan(1.f * 3.14159265f / 180.f);
   std::vector<float> ratios;
@@ -882,7 +1003,7 @@ static void TestSofter() {
   for (size_t pixel = 0; pixel < penumbra.size(); ++pixel) {
     float distance = 0.f;
     if (frame.picture.hit[pixel] != -1 || Occluder(boxes, frame.picture.position[pixel], to_sun, 1e30f, &distance) < 0) continue;
-    const float radius = half_to_float(penumbra[pixel]);
+    const float radius = HalfToFloat(penumbra[pixel]);
     if (radius <= 0.f) continue;
     const Vector& p = frame.picture.position[pixel];
     const float view_z = (p[1] * frame.camera.view[1][2]) + (p[2] * frame.camera.view[2][2]);
@@ -958,11 +1079,12 @@ struct PharaohLightInstance {
 };
 
 // Two frames of light draws (`instances` each, in draws of `per_draw`, 0 one draw), the second marching the first's: true
-// if the second's first draw bound the lit bits.
+// if the second's first draw bound the lit bits. The sun's march with `settings` (case 14: its length, hard and fade-out
+// samples).
 template <typename Instance>
-static bool LightFrames(const Frame& frame, std::span<const Instance> instances, uint32_t wanted, float range = 0.f, size_t per_draw = 0) {
+static bool LightFrames(const Frame& frame, std::span<const Instance> instances, uint32_t wanted, float range = 0.f, size_t per_draw = 0,
+                        sss::Settings settings = Defaults()) {
   const auto buffer = MakeBuffer(static_cast<UINT>(instances.size_bytes()), D3D11_BIND_VERTEX_BUFFER, instances.data());
-  sss::Settings settings = Defaults();
   settings.lights = wanted;
   settings.light_range = range;
   const size_t step = (per_draw == 0) ? instances.size() : per_draw;
@@ -1496,9 +1618,10 @@ struct ShogunInputs {
   std::vector<std::array<uint32_t, 3>> bend_groups;
 };
 
-static ComPtr<ID3D11Buffer> ShogunInjection(size_t offset, float value) {
+// shader_injection with `rows` (each a row's offset and value; the rest 0).
+static ComPtr<ID3D11Buffer> ShogunInjection(const std::vector<std::pair<size_t, float>>& rows) {
   std::vector<float> floats((sizeof(shogun2::ShaderInjectData) + 15) / 16 * 4, 0.f);
-  floats[offset / sizeof(float)] = value;
+  for (const auto& [offset, value] : rows) floats[offset / sizeof(float)] = value;
   return MakeBuffer(static_cast<UINT>(floats.size() * sizeof(float)), D3D11_BIND_CONSTANT_BUFFER, floats.data());
 }
 
@@ -1573,15 +1696,18 @@ static ShogunInputs MakeShogunInputs(const Frame& frame, bool lit_cascades) {
 }
 
 // One of Shogun 2's sun shadow passes (`shader`; with the cascades' layout or without, Bend's dispatches or sss02's) on `frame`
-// into `output` (R8, cleared first), with `settings` at b13; the extended passes' banners' depth at t5, colour at t6 and filter
-// at u2 where given. The mask after it.
+// into `output` (R8, cleared first), with `settings` at b13; the extended passes' banners' depth at t5, colour at t6, filter
+// at u2 and split texture at u1 (Softer Away from the Caster's penumbra in its g) where given. The mask after it (none
+// without `read`: --block-skip-gpu's times have no read-back in them).
 struct ShogunExtras {
   ID3D11ShaderResourceView* thin = nullptr;
   ID3D11ShaderResourceView* colour = nullptr;
   ID3D11UnorderedAccessView* tint = nullptr;
+  ID3D11UnorderedAccessView* split = nullptr;
 };
 static std::vector<uint8_t> RunShogunPass(const Frame& frame, const ShogunInputs& inputs, const Texture& output, ID3D11UnorderedAccessView* output_uav,
-                                          ID3D11ComputeShader* shader, bool cascades, bool bend, ID3D11Buffer* settings, const ShogunExtras& extras = {}) {
+                                          ID3D11ComputeShader* shader, bool cascades, bool bend, ID3D11Buffer* settings, const ShogunExtras& extras = {},
+                                          bool read = true) {
   constexpr std::array<UINT, 4> CLEAR = {};
   context->ClearUnorderedAccessViewUint(output_uav, CLEAR.data());
   context->CSSetShader(shader, nullptr, 0);
@@ -1600,6 +1726,7 @@ static std::vector<uint8_t> RunShogunPass(const Frame& frame, const ShogunInputs
   }
   const std::array<ID3D11ShaderResourceView*, 2> extra_views = {extras.thin, extras.colour};
   context->CSSetShaderResources(5, static_cast<UINT>(extra_views.size()), extra_views.data());
+  context->CSSetUnorderedAccessViews(1, 1, &extras.split, nullptr);
   context->CSSetUnorderedAccessViews(2, 1, &extras.tint, nullptr);
   if (bend) {
     for (size_t dispatch = 0; dispatch < inputs.bend_buffers.size(); ++dispatch) {
@@ -1610,15 +1737,8 @@ static std::vector<uint8_t> RunShogunPass(const Frame& frame, const ShogunInputs
     context->Dispatch((frame.camera.width + 31) / 32, (frame.camera.height + 31) / 32, 1);
   }
   context->ClearState();
+  if (!read) return {};
   return ReadTexture<uint8_t>(output.texture.Get());
-}
-
-static ComPtr<ID3D11ComputeShader> LoadCso(const std::string& path) {
-  const auto code = ReadFile(path);
-  REQUIRE(!code.empty());
-  ComPtr<ID3D11ComputeShader> shader;
-  REQUIRE(SUCCEEDED(device->CreateComputeShader(code.data(), code.size(), nullptr, shader.GetAddressOf())));
-  return shader;
 }
 
 static void TestShogun2(const std::string& before_folder) {
@@ -1629,7 +1749,7 @@ static void TestShogun2(const std::string& before_folder) {
   const Texture output = MakeTexture(frame.camera.width, frame.camera.height, DXGI_FORMAT_R8_UNORM, nullptr, 0, D3D11_BIND_UNORDERED_ACCESS);
   ComPtr<ID3D11UnorderedAccessView> output_uav;
   REQUIRE(SUCCEEDED(device->CreateUnorderedAccessView(output.texture.Get(), nullptr, output_uav.GetAddressOf())));
-  const auto defaults = ShogunInjection(0, 0.f);
+  const auto defaults = ShogunInjection({});
   struct Pass {
     const char* name;
     bool cascades;
@@ -1641,11 +1761,12 @@ static void TestShogun2(const std::string& before_folder) {
       {.name = "sss01_0x1B529672", .cascades = false, .bend = true, .control_row = offsetof(shogun2::ShaderInjectData, sss_contrast)},
       {.name = "sss02_0x78E88E1D", .cascades = true, .bend = false, .control_row = offsetof(shogun2::ShaderInjectData, shadow_map_stability)},
   }};
-  const std::filesystem::path after_folder = std::filesystem::path(before_folder).parent_path() / "after_cso";
+  // This tree's with every writer's write (R-621's all_: fc24dbce's racy writes alike).
+  const std::filesystem::path after_folder = std::filesystem::path(before_folder).parent_path() / "r621_cso";
   for (const auto& pass : PASSES) {
     const auto before = LoadCso(before_folder + "\\" + pass.name + ".cso");
-    const auto after = LoadCso((after_folder / (std::string(pass.name) + ".cso")).string());
-    const auto control = ShogunInjection(pass.control_row, 2.f);
+    const auto after = LoadCso((after_folder / ("all_" + std::string(pass.name) + ".cso")).string());
+    const auto control = ShogunInjection({{pass.control_row, 2.f}});
     std::vector<std::vector<uint8_t>> ours;
     std::vector<std::vector<uint8_t>> theirs;
     std::vector<std::vector<uint8_t>> controls;
@@ -1696,8 +1817,8 @@ static void TestShogun2Banners(const std::string& before_folder) {
   const auto plain = LoadCso((after_folder / "sss01_0x1B529672.cso").string());
   const auto extended = LoadCso((after_folder / "sss_distance.cso").string());
   const auto extended_cascades = LoadCso((after_folder / "sss_distance_cascades.cso").string());
-  const auto defaults = ShogunInjection(0, 0.f);
-  const auto banners = ShogunInjection(offsetof(shogun2::ShaderInjectData, sss_banner_light), 0.35f);
+  const auto defaults = ShogunInjection({});
+  const auto banners = ShogunInjection({{offsetof(shogun2::ShaderInjectData, sss_banner_light), 0.35f}});
   const ShogunExtras coloured = {.thin = frame.thin.srv.Get(), .colour = frame.colour.srv.Get(), .tint = tint_uav.Get()};
   const auto clear_tint = [&] {
     constexpr std::array<UINT, 4> CLEAR = {};
@@ -1780,6 +1901,1453 @@ static void TestShogun2Banners(const std::string& before_folder) {
   CHECK(no_target.filter[1] == 0.0 && no_target.filter[2] == 0.0);
 }
 
+// ---- 14. The block skip and the FarFade skip ------------------------------------------------------------------------
+
+// Case 14's builds (run.ps1's e2_cso) of the module's Bend passes: `prefix` + sss_bend, sss_bend_extended (the light mode's
+// too) and sss_bend_extended_find.
+struct BendPasses {
+  ComPtr<ID3D11ComputeShader> plain;
+  ComPtr<ID3D11ComputeShader> extended;
+  ComPtr<ID3D11ComputeShader> find;
+};
+static BendPasses LoadBendPasses(const std::filesystem::path& folder, const std::string& prefix) {
+  return {.plain = LoadCso((folder / (prefix + "sss_bend.cso")).string()),
+          .extended = LoadCso((folder / (prefix + "sss_bend_extended.cso")).string()),
+          .find = LoadCso((folder / (prefix + "sss_bend_extended_find.cso")).string())};
+}
+// In the module's place (its device's objects, made first: they keep them until the device changes), in both of S1's
+// tiers and below 100% render scale too (the 1920 tier holds every count, case 13; the *_steps shaders take neither skip),
+// and in the block skip's twins' slots (BendShader's below each form's skip Length): `twins` there (--block-skip-gpu's
+// shipped side: the passes without the skips), else `passes` (the cases test the passes at every Length).
+static void UseBendPasses(const BendPasses& passes, const BendPasses* twins = nullptr) {
+  auto& objects = sss::internal::runtime.objects;
+  REQUIRE(sss::internal::Prepare(device.Get(), std::max(objects.width, 1u), std::max(objects.height, 1u)));
+  for (auto* plain : {std::addressof(objects.bend), std::addressof(objects.bend_short), std::addressof(objects.bend_steps), std::addressof(objects.bend_steps_short)}) {
+    *plain = passes.plain;
+  }
+  for (auto* extended : {&objects.bend_extended, &objects.bend_extended_short, &objects.bend_extended_steps, &objects.bend_extended_steps_short}) {
+    (*extended)[0] = passes.extended;
+    (*extended)[2] = passes.find;
+  }
+#ifndef SSS_ROW_BEFORE  // no noskip tiers in 50ba8be34's header
+  const BendPasses& below = (twins != nullptr ? *twins : passes);
+  for (auto* tier : {&objects.noskip[0], &objects.noskip[1]}) {
+    *tier = {below.plain, below.extended, below.find};
+  }
+#endif
+}
+
+// The sun's travel direction whose screen point (the light coordinate) is `ndc_x`, `ndc_y` (y up) of `camera`: in front of
+// it (w > 0) or the point behind it (w < 0) that projects there.
+static Vector SunAt(const Camera& camera, float ndc_x, float ndc_y, bool behind) {
+  const float tan_half_x = TAN_HALF_Y * static_cast<float>(camera.width) / static_cast<float>(camera.height);
+  const Vector view = {ndc_x * tan_half_x, ndc_y * TAN_HALF_Y, 1.f};
+  Vector travel = {};
+  for (int j = 0; j < 3; ++j) {
+    travel[j] = ((view[0] * camera.view[j][0]) + (view[1] * camera.view[j][1]) + (view[2] * camera.view[j][2])) * (behind ? 1.f : -1.f);
+  }
+  return Normalize(travel);
+}
+
+// The lanes the shipped passes march by Bend's loop (fewer quads than BlockSkipQuads) on a case: not checked, all, none,
+// the light mode's alone (its sun's march takes the block skip).
+enum class BendLoop { UNCHECKED, ALL, NONE, LIGHTS };
+
+// One of case 14's frames: its rows (Length, hard and fade-out samples among them), the render size below 100% (0: full),
+// the banners' depth this frame, the foliage's depth pass, the lights (the light mode: settings.lights of them), the
+// lanes in Bend's loop.
+struct SkipCase {
+  std::string name;
+  const Frame* frame = nullptr;
+  sss::Settings settings = Defaults();
+  UINT render_width = 0;
+  UINT render_height = 0;
+  bool thin = false;
+  const Foliage* foliage = nullptr;
+  std::span<const LightInstance> lights;
+  BendLoop bend_loop = BendLoop::UNCHECKED;
+};
+
+// What a frame of the module wrote: the occlusion, what the sun draws read where Softness or Softer smoothed it, the
+// penumbra (Softer), the filter (Coloured Shadows), each pixel's lights' bits cleared (the light mode's mask inverted).
+struct SkipOutputs {
+  std::vector<uint8_t> occlusion;
+  std::vector<uint8_t> smoothed;
+  std::vector<uint16_t> penumbra;
+  std::vector<uint32_t> tint;
+  std::vector<uint32_t> shadowed;
+};
+
+static SkipOutputs RunSkipCase(const SkipCase& skip_case, const BendPasses& passes) {
+  auto& runtime = sss::internal::runtime;
+  auto& objects = runtime.objects;
+  UseBendPasses(passes);
+  twattila::frame_history::render_width = skip_case.render_width;
+  twattila::frame_history::render_height = skip_case.render_height;
+  SkipOutputs outputs;
+  if (skip_case.lights.empty()) {
+    ID3D11ShaderResourceView* read = RunFrame(*skip_case.frame, skip_case.settings, skip_case.thin, skip_case.foliage);
+    if (read != objects.occlusion_srv.Get()) outputs.smoothed = ReadView<uint8_t>(read);
+  } else {
+    REQUIRE(LightFrames(*skip_case.frame, skip_case.lights, skip_case.settings.lights, 0.f, 0, skip_case.settings));
+    outputs.shadowed = ReadView<uint32_t>(objects.lights.mask_uav.Get());
+    for (uint32_t& bits : outputs.shadowed) bits = ~bits;
+  }
+  outputs.occlusion = ReadView<uint8_t>(objects.occlusion_srv.Get());
+  if (skip_case.settings.sun_disk > 0.f) outputs.penumbra = ReadView<uint16_t>(objects.penumbra_srv.Get());
+  if (runtime.tint_frame == runtime.frame) outputs.tint = ReadView<uint32_t>(objects.tint_srv.Get());
+  twattila::frame_history::render_width = 0;
+  twattila::frame_history::render_height = 0;
+  return outputs;
+}
+
+// `ours` against `theirs` on a frame, RUNS times each in turns: every output (CompareRuns: more than 10 stable pixels
+// not 0); `same` false: the occlusion must differ. `twice`: the pixels the sun's march wrote more than once a frame (the
+// writes builds'), where alone the occlusion, the penumbra and the filter may vary or be apart; the smoothed occlusion
+// only within its reach (sss_blur's taps Softness apart, sss_soft's search and disc within the larger of Softness and the
+// penumbra's most) of a pixel whose occlusion or penumbra varied. The lights' bits (InterlockedAnd only clears them, in
+// any order): the same in every run.
+static void CompareSkipCase(const SkipCase& skip_case, const BendPasses& ours, const BendPasses& theirs, const char* against, bool same = true,
+                            std::span<const uint8_t> twice = {}) {
+  std::array<std::vector<SkipOutputs>, 2> sides;
+  for (int run = 0; run < RUNS * 2; ++run) sides[run % 2].push_back(RunSkipCase(skip_case, ((run % 2) == 0) ? ours : theirs));
+  const auto compare = [&](const char* output, auto member, std::span<const uint8_t> allowed) {
+    using Texel = typename std::remove_cvref_t<decltype(sides[0][0].*member)>::value_type;
+    if ((sides[0][0].*member).empty()) return std::vector<uint8_t>{};
+    std::array<std::vector<std::vector<Texel>>, 2> texels;
+    for (int side = 0; side < 2; ++side) {
+      for (const auto& outputs : sides[side]) texels[side].push_back(outputs.*member);
+    }
+    return CompareRuns((skip_case.name + ", " + output + " " + against).c_str(), texels[0], texels[1], same, Texel{0}, 10, allowed);
+  };
+  std::vector<uint8_t> varied = compare("occlusion", &SkipOutputs::occlusion, twice);
+  if (!same) return;
+  const std::vector<uint8_t> penumbra = compare("penumbra", &SkipOutputs::penumbra, twice);
+  for (size_t pixel = 0; pixel < penumbra.size(); ++pixel) varied[pixel] |= penumbra[pixel];
+  if (!sides[0][0].smoothed.empty()) {
+    const int width = static_cast<int>(skip_case.frame->camera.width);
+    const int height = static_cast<int>(varied.size()) / width;
+    const auto render_height = static_cast<float>((skip_case.render_height != 0) ? skip_case.render_height : skip_case.frame->camera.height);
+    const int reach = static_cast<int>(std::ceil(std::max(skip_case.settings.softness, sss::internal::SOFT_RADIUS_2160 * render_height / 2160.f))) + 1;
+    std::vector<uint8_t> near_varied(varied.size());
+    for (int y = 0; y < height; ++y) {
+      for (int x = 0; x < width; ++x) {
+        if (varied[(y * width) + x] == 0) continue;
+        const int left = std::max(x - reach, 0);
+        for (int row = std::max(y - reach, 0); row <= std::min(y + reach, height - 1); ++row) {
+          std::fill_n(near_varied.begin() + (row * width) + left, std::min(x + reach, width - 1) - left + 1, uint8_t{1});
+        }
+      }
+    }
+    compare("smoothed", &SkipOutputs::smoothed, near_varied);
+  }
+  compare("filter", &SkipOutputs::tint, twice);
+  compare("lights' shadows", &SkipOutputs::shadowed, {});
+  if (!sides[0][0].shadowed.empty()) {
+    const auto identical = std::ranges::count_if(sides[0], [&](const SkipOutputs& outputs) { return outputs.shadowed == sides[0][0].shadowed; })
+                           + std::ranges::count_if(sides[1], [&](const SkipOutputs& outputs) { return outputs.shadowed == sides[0][0].shadowed; });
+    std::printf("   %s: the lights' bits of %td of %d runs the same as the first's\n", skip_case.name.c_str(), identical, RUNS * 2);
+    CHECK(identical == RUNS * 2);
+  }
+}
+
+// The counter builds' counts (bend_sss_gpu.hlsli BEND_SSS_TEST_COUNTERS: a raw buffer at u7).
+struct SkipCounts {
+  uint64_t lanes = 0;          // lanes that marched
+  uint64_t flipped = 0;        // of them with depth_scale <= 0
+  uint64_t blocks = 0;         // the blocks of their main ranges
+  uint64_t skipped = 0;        // of those skipped
+  uint64_t false_skips = 0;    // samples within the shadow window (|offset| < 1) in skipped blocks
+  uint64_t marched = 0;        // quads marched
+  uint64_t quads = 0;          // quads in the main ranges
+  uint64_t far_faded = 0;      // lanes FarFade left out
+  uint64_t flipped_false = 0;  // false skips in lanes with depth_scale <= 0
+  uint64_t near_misses = 0;    // samples in skipped blocks within 1e-3 past the window's edge (the false skips too)
+  uint64_t flipped_inside = 0; // samples within the window in lanes with depth_scale <= 0 (any block)
+  uint64_t bend_loop = 0;      // lanes Bend's loop marched (fewer quads than BlockSkipQuads)
+
+  SkipCounts& operator+=(const SkipCounts& other) {
+    lanes += other.lanes;
+    flipped += other.flipped;
+    blocks += other.blocks;
+    skipped += other.skipped;
+    false_skips += other.false_skips;
+    marched += other.marched;
+    quads += other.quads;
+    far_faded += other.far_faded;
+    flipped_false += other.flipped_false;
+    near_misses += other.near_misses;
+    flipped_inside += other.flipped_inside;
+    bend_loop += other.bend_loop;
+    return *this;
+  }
+};
+
+// The test builds' raw buffer at u7: the counters (16 words), then the writes builds' 6 words per pixel of case 14's
+// frames (480 x 270 on WARP, 3840 x 2160 on the GPU: TestBlockSkip sets it; their render sizes within), the sun's
+// march's pixels, then the light mode's.
+static size_t test_pixels = 480 * 270;
+constexpr UINT WRITE_WORDS = 6;
+// --writes-diagnosis: TestBlockSkip's GPU writes per word on 4 of its cases, nothing else (SHOULD-1's 4K writes miss).
+static bool writes_diagnosis = false;
+// --block-skip-warp-4k: case 14 on WARP at 3840 x 2160 (the every-word gate, ATN 12-04) instead of 480 x 270.
+static bool warp_4k = false;
+struct CounterBuffer {
+  ComPtr<ID3D11Buffer> buffer;
+  ComPtr<ID3D11UnorderedAccessView> uav;
+};
+// `words` 4-byte words (case 14's: the counters and two passes' writes of test_pixels; case 16's: 16 + 4 a pixel).
+static CounterBuffer MakeCounterBuffer(UINT words) {
+  CounterBuffer made = {.buffer = MakeBuffer(words * 4, D3D11_BIND_UNORDERED_ACCESS, nullptr, D3D11_RESOURCE_MISC_BUFFER_ALLOW_RAW_VIEWS)};
+  const D3D11_UNORDERED_ACCESS_VIEW_DESC desc = {.Format = DXGI_FORMAT_R32_TYPELESS, .ViewDimension = D3D11_UAV_DIMENSION_BUFFER,
+                                                 .Buffer = {.FirstElement = 0, .NumElements = words, .Flags = D3D11_BUFFER_UAV_FLAG_RAW}};
+  REQUIRE(SUCCEEDED(device->CreateUnorderedAccessView(made.buffer.Get(), &desc, made.uav.GetAddressOf())));
+  return made;
+}
+
+// The words `work` (dispatches of a test build) left in the buffer, cleared and bound at u7 first (no pass of the module
+// binds it).
+template <typename Work>
+static std::vector<uint32_t> TestWords(const CounterBuffer& counters, Work work) {
+  constexpr std::array<UINT, 4> ZEROS = {};
+  context->ClearUnorderedAccessViewUint(counters.uav.Get(), ZEROS.data());
+  context->CSSetUnorderedAccessViews(7, 1, counters.uav.GetAddressOf(), nullptr);
+  work();
+  ID3D11UnorderedAccessView* none = nullptr;
+  context->CSSetUnorderedAccessViews(7, 1, &none, nullptr);
+  return ReadBuffer<uint32_t>(counters.buffer.Get());
+}
+
+// The counts of `work` (dispatches of a counter build).
+template <typename Work>
+static SkipCounts CountSkips(const CounterBuffer& counters, Work work) {
+  const auto values = TestWords(counters, work);
+  return {.lanes = values[0], .flipped = values[1], .blocks = values[2], .skipped = values[3], .false_skips = values[4], .marched = values[5],
+          .quads = values[6], .far_faded = values[7], .flipped_false = values[8], .near_misses = values[9], .flipped_inside = values[10],
+          .bend_loop = values[11]};
+}
+
+// The writes builds' sums (BEND_SSS_TEST_WRITES: each pixel's count of writes, the shadow terms' sum, least and most bits,
+// the hits and the banner samples WriteExtended reads, the same in any order; the sun's march's and the light mode's
+// apart) of `ours` against `theirs` over `frames` frames of the same march: every word the same (`same` false: some
+// differ; none: numbers only, INFO). `terms_exact` false (a hardware GPU; ATN 12-04, R-621's writes bar): the shadow
+// terms' words (their sum, least and most bits) numbers only, the driver rounds a build's term in its last bits (the
+// writes diagnosis: counts and hits equal, terms 6.1e-05 at most); the counts, hits and banner samples exact. WARP (the
+// byte gate): every word.
+// Each pixel flagged where the sun's march wrote it more than once a frame.
+static std::vector<uint8_t> CompareWrites(const std::string& what, const std::vector<uint32_t>& ours, const std::vector<uint32_t>& theirs,
+                                          std::optional<bool> same = true, uint32_t frames = 1, bool terms_exact = true) {
+  size_t differ = 0;
+  size_t terms_differ = 0;
+  std::array<size_t, 2> written = {};
+  std::vector<uint8_t> twice(test_pixels);
+  for (size_t slot = 0; slot < 2 * test_pixels; ++slot) {
+    const size_t first = 16 + (WRITE_WORDS * slot);
+    bool exact_same = true;
+    bool terms_same = true;
+    for (size_t word = 0; word < WRITE_WORDS; ++word) {
+      const bool equal = ours[first + word] == theirs[first + word];
+      if (word == 1 || word >= 4) {
+        terms_same = terms_same && equal;
+      } else {
+        exact_same = exact_same && equal;
+      }
+    }
+    differ += (exact_same && (terms_same || !terms_exact)) ? 0 : 1;
+    terms_differ += terms_same ? 0 : 1;
+    written[slot / test_pixels] += ours[first];
+    if (slot < test_pixels) twice[slot] = (ours[first] > frames) ? 1 : 0;
+  }
+  std::printf("   %s: %zu writes (and %zu of the light mode), %td pixels written more than once a frame, %zu pixels' sums differ%s; "
+              "the terms' words in %zu\n",
+              what.c_str(), written[0], written[1], std::ranges::count(twice, 1), differ, terms_exact ? "" : " (counts, hits, banner samples)",
+              terms_differ);
+  CHECK(written[0] > 0);
+  if (same) CHECK(*same == (differ == 0));
+  return twice;
+}
+
+// The pixels the sun's march wrote more than once a frame in a writes build's sums (`frames` frames): with
+// BEND_SSS_ALL_WRITES (R-621's yield compiled out) those 50ba8be34's waves wrote twice, where its outputs may vary.
+static std::vector<uint8_t> WrittenTwice(const std::vector<uint32_t>& words, uint32_t frames = 1) {
+  std::vector<uint8_t> twice(test_pixels);
+  for (size_t pixel = 0; pixel < test_pixels; ++pixel) twice[pixel] = (words[16 + (WRITE_WORDS * pixel)] > frames) ? 1 : 0;
+  return twice;
+}
+
+static void PrintCounts(const std::string& name, const SkipCounts& counts) {
+  std::printf("   %s: %llu lanes (%llu with depth_scale <= 0, %llu samples of theirs in the window), %.1f%% of %llu blocks skipped (%llu "
+              "samples in them within 1e-3 past the window), %.1f%% of the quads marched, %llu lanes FarFade left out, %llu in Bend's loop; "
+              "FALSE SKIPS %llu (%llu with depth_scale <= 0)\n",
+              name.c_str(), counts.lanes, counts.flipped, counts.flipped_inside,
+              100.0 * static_cast<double>(counts.skipped) / static_cast<double>(std::max<uint64_t>(counts.blocks, 1)), counts.blocks, counts.near_misses,
+              100.0 * static_cast<double>(counts.marched) / static_cast<double>(std::max<uint64_t>(counts.quads, 1)), counts.far_faded,
+              counts.bend_loop, counts.false_skips, counts.flipped_false);
+}
+
+// Case 14's scenes on the ground 2 m below the camera. The box scene: a box, a wall behind it, a pole beside it, a red
+// banner 3.5 x 4 m.
+static std::vector<Box> SkipBoxScene() {
+  return {BOX_SCENE[0], {.low = {-6.f, -2.f, 20.f}, .high = {6.f, 0.f, 22.f}}, {.low = {3.f, -2.f, 10.f}, .high = {3.2f, 2.f, 10.2f}},
+          {.low = {-5.f, -1.f, 12.f}, .high = {-1.5f, 3.f, 12.05f}, .kind = Kind::THIN, .albedo = {0.8f, 0.1f, 0.1f}}};
+}
+
+// A dense field of pillars 0.3 m wide, 4 m high, 1.2 m apart from 6 to 40 m: depth edges in most of Bend's blocks (its
+// worst case for the skip).
+static std::vector<Box> SkipDenseScene() {
+  std::mt19937 random(9);
+  std::uniform_real_distribution<float> jitter(-0.3f, 0.3f);
+  std::vector<Box> pillars;
+  for (int row = 0; row < 14; ++row) {
+    for (int column = 0; column < 20; ++column) {
+      const float x = -12.f + (1.2f * static_cast<float>(column)) + jitter(random);
+      const float z = 6.f + (2.5f * static_cast<float>(row)) + jitter(random);
+      pillars.push_back({.low = {x, -2.f, z}, .high = {x + 0.3f, 2.f, z + 0.3f}});
+    }
+  }
+  return pillars;
+}
+
+// The sun ahead, its screen point near the top of the view.
+static const Vector SKIP_SUN_IN_VIEW = {0.1f, -0.05f, -1.f};
+
+// 32 torches 0.6 m over the ground in front of the box scene's casters (their screen points on surfaces), their reach 1 m,
+// 6 to 18 m away: sss_lights' budget (two screens of groups; Bend's dispatches over a light's rectangle are whole 64 x 64
+// pixel tiles, 8 to 12 for each of these at 480 x 270, the budget 63) takes all of 4, all 32 fill it.
+static std::vector<LightInstance> SkipTorches() {
+  std::vector<LightInstance> torches;
+  for (int index = 0; index < 32; ++index) {
+    torches.push_back({.colour = {3.f, 1.5f, 0.4f, 0.f},
+                       .light = {-6.f + (0.4f * static_cast<float>(index)), -1.4f, 6.f + (3.f * static_cast<float>(index % 5)), 1.f}});
+  }
+  return torches;
+}
+
+// 11. The block skip and the FarFade skip (bend_sss_gpu.hlsli BEND_SSS_BLOCK_SKIP) on the module's Bend passes: this tree's
+// (as embedded, checked) against 50ba8be34's (run.ps1's e2_cso) over design 9.2's matrix. The writes builds (this tree's
+// with both skips and without them, the latter 50ba8be34's bytes without the sums, run.ps1 checks) on each frame: every
+// pixel's writes to the bit, whatever order the waves ran in, with the block skip on every ray (BEND_SSS_TEST_SKIP_QUADS
+// 0) and from BlockSkipQuads (the shipped rule); then every output (CompareRuns), varying or apart only where a pixel was
+// written more than once (whichever write lands last: the sides' groups take different times, a pixel can be one side's
+// in all 8 runs and the other's in all of theirs); the counter builds on each frame: no sample within the shadow window
+// in a skipped block (false skips 0) with either, blocks skipped on the box and grass scenes, FarFade's lanes left out
+// past 60% of the far plane, lanes with depth_scale <= 0 reached, more lanes with more torches; with BlockSkipQuads each
+// pass's lanes all in Bend's loop or none, as the case says (a quad below and at each K: plain and Light Through Banners
+// 64, Coloured Shadows 24, Softer 40, the light mode 128). CONTROLS (must fail, every ray skipping):
+// margin -1e-3 (false skips on the boundary frames: the sun along a wall), margin -0.25 (the writes builds' sums differ at
+// Contrast 1; WARP alone, INFO on the GPU), every block skipped (the occlusion apart; the sums differ). OBSERVATION
+// (not a control): Rev 0's
+// sign-blind block test on the sun-in-view and torches' frames can misjudge only samples within the window in lanes with
+// depth_scale <= 0, counted: false skips unless there are none (those lanes sit within a pixel of the light's screen
+// point; every sample of theirs lies past it, stored 1e10).
+static void TestBlockSkip(const std::string& before_folder, D3D_DRIVER_TYPE driver) {
+  const bool warp = driver == D3D_DRIVER_TYPE_WARP;
+  const bool low_res = warp && !warp_4k;
+  const UINT width = low_res ? 480 : 3840;
+  const UINT height = low_res ? 270 : 2160;
+  std::printf("14. the block skip and the FarFade skip on %s at %u x %u\n", warp ? "WARP" : "the hardware GPU", width, height);
+  MakeDevice(warp);
+  test_pixels = static_cast<size_t>(width) * height;
+  // The GPU's form (SHOULD-1, 4K): against this tree's passes without the skips (ref_, R-620's round in), the same
+  // `precise` positions and one writer a pixel (R-621), so the outputs vary only where the owned passes write a pixel
+  // twice a frame; WARP's against 50ba8be34's (old_), which vary where its waves wrote a pixel twice (wall_'s writes).
+  const std::string against = warp ? "against 50ba8be34's" : "against this tree's without the skips";
+  const auto folder = std::filesystem::path(before_folder).parent_path() / "e2_cso";
+  const auto embedded = [&](std::span<const uint8_t> code, const char* name) {
+    const auto file = ReadFile((folder / name).string());
+    return std::ranges::equal(code, file);
+  };
+  const bool embeds = embedded(__sss_bend, "new_sss_bend.cso") && embedded(__sss_bend_extended, "new_sss_bend_extended.cso")
+                      && embedded(__sss_bend_extended_find, "new_sss_bend_extended_find.cso")
+                      && embedded(__sss_bend_extended_auto, "new_sss_bend_extended_auto.cso")
+                      && embedded(__sss_bend_extended_auto_find, "new_sss_bend_extended_auto_find.cso");
+  std::printf("   the module's embedded Bend passes this tree's: %s\n", embeds ? "yes" : "NO (rebuild twattila-shaders)");
+  CHECK(embeds);
+  const BendPasses fresh = LoadBendPasses(folder, "new_");
+  const BendPasses old = LoadBendPasses(folder, warp ? "old_" : "ref_");
+  const BendPasses counted = LoadBendPasses(folder, "count_");
+  const BendPasses counted_shipped = LoadBendPasses(folder, "countk_");
+  const CounterBuffer counters = MakeCounterBuffer(static_cast<UINT>(16 + (WRITE_WORDS * 2 * test_pixels)));
+
+  const std::vector<Box> box_scene = SkipBoxScene();
+  std::vector<Box> far_scene = box_scene;
+  far_scene.push_back({.low = {-3000.f, -2.f, 1500.f}, .high = {3000.f, 400.f, 1510.f}});  // past FarFade's 60%
+  std::vector<Box> bush_scene = box_scene;
+  bush_scene.push_back({.low = {2.f, -2.f, 7.f}, .high = {3.f, -1.f, 8.f}, .kind = Kind::FOLIAGE});
+  std::vector<Box> grass_scene;  // blades about a render pixel wide at 7 m
+  std::mt19937 random(5);
+  std::uniform_real_distribution<float> unit(0.f, 1.f);
+  for (int index = 0; index < 600; ++index) {
+    const float x = -8.f + (16.f * unit(random));
+    const float z = 5.f + (20.f * unit(random));
+    grass_scene.push_back({.low = {x, -2.f, z}, .high = {x + 0.03f, -1.85f + (0.3f * unit(random)), z + 0.03f}});
+  }
+  const std::vector<Box> dense_scene = SkipDenseScene();
+  const std::vector<LightInstance> torches = SkipTorches();
+  const std::array<LightInstance, 1> near_torch = {{{.colour = {4.f, 2.f, 0.5f, 0.f}, .light = {0.4f, -1.3f, 1.8f, 4.f}}}};
+  const Camera camera = MakeCamera(width, height);
+  const Vector low = {0.35f, -0.12f, 0.93f};  // a low sun behind: long shadows
+  // The boundary: the sun along a wall's face (its travel in the plane x = -2.9): Bend's rays on it meet only the face, whose
+  // depths, divided by their distance to the light's screen point, are the same (light rays are parallel there): offsets
+  // +-1 within a few ulps (point-filtered: Edge Threshold 0).
+  std::vector<Box> graze_scene = box_scene;
+  graze_scene.push_back({.low = {-3.f, -2.f, 5.f}, .high = {-2.9f, 4.f, 40.f}});
+  const Vector along_wall = {0.f, -0.5f, 0.8660254f};
+  std::deque<Frame> frames;
+  const auto frame = [&](Frame made) { return &frames.emplace_back(std::move(made)); };
+  const Frame* box = frame(MakeFrame(width, height, box_scene, BOX_SUN));
+  const Frame* box_front = frame(MakeFrame(width, height, box_scene, SKIP_SUN_IN_VIEW));
+  const Frame* corner_front = frame(MakeFrame(width, height, box_scene, SunAt(camera, -0.95f, 0.95f, false)));
+  const Frame* corner_behind = frame(MakeFrame(width, height, box_scene, SunAt(camera, 0.95f, -0.95f, true)));
+  const Frame* low_sun = frame(MakeFrame(width, height, box_scene, low));
+  const Frame* boundary = frame(MakeFrame(width, height, graze_scene, along_wall));
+  const Frame* far_wall = frame(MakeFrame(width, height, far_scene, BOX_SUN));
+  const Frame* bush = frame(MakeFrame(width, height, bush_scene, BOX_SUN));
+  const Frame* grass = frame(MakeFrame(width, height, grass_scene, BOX_SUN));
+  const Frame* grass_front = frame(MakeFrame(width, height, grass_scene, SKIP_SUN_IN_VIEW));
+  const Frame* dense = frame(MakeFrame(width, height, dense_scene, BOX_SUN));
+  const Foliage foliage = {.before = box->depth, .after = bush->depth};
+  // Render scales 77, 67, 58, 50 and 33% (Length 240: 185, 161, 139, 120 and 79 samples); at 4K the add-on's own
+  // shares (2561 x 1441: 66.7%, 1279 x 719: 33.3%).
+  struct Scale {
+    const char* name;
+    UINT width;
+    UINT height;
+  };
+  constexpr std::array<Scale, 5> WARP_SCALES = {{{"77%", 370, 208}, {"67%", 322, 181}, {"58%", 278, 157}, {"50%", 240, 135}, {"33%", 158, 89}}};
+  constexpr std::array<Scale, 5> GPU_SCALES = {{{"77%", 2957, 1663}, {"67%", 2561, 1441}, {"58%", 2227, 1253}, {"50%", 1920, 1080}, {"33%", 1279, 719}}};
+  const std::array<Scale, 5>& SCALES = (low_res ? WARP_SCALES : GPU_SCALES);
+  std::vector<const Frame*> scaled;
+  for (const auto& scale : SCALES) scaled.push_back(frame(ScaledFrame(width, height, scale.width, scale.height, box_scene, BOX_SUN)));
+  const Frame* corner_58 = frame(ScaledFrame(width, height, SCALES[2].width, SCALES[2].height, box_scene, SunAt(camera, -0.95f, 0.95f, false)));
+
+  const auto rows = [](auto change) {
+    sss::Settings settings = Defaults();
+    change(settings);
+    return settings;
+  };
+  const auto length = [&](float samples) { return rows([&](sss::Settings& settings) { settings.samples = samples; }); };
+  const auto softer = [&](float samples) {
+    return rows([&](sss::Settings& settings) {
+      settings.samples = samples;
+      settings.sun_disk = 0.5f;
+      settings.thin_light = 0.35f;
+      settings.coloured = true;
+    });
+  };
+  const auto torch_rows = [&](uint32_t wanted, float samples) {
+    return rows([&](sss::Settings& settings) {
+      settings.samples = samples;
+      settings.lights = wanted;
+    });
+  };
+  std::vector<SkipCase> cases;
+  for (const float samples : {60.f, 120.f, 240.f, 480.f, 960.f, 1920.f}) {
+    cases.push_back({.name = "box, Length " + std::to_string(static_cast<int>(samples)), .frame = box, .settings = length(samples),
+                     .bend_loop = (samples < 480.f) ? BendLoop::ALL : BendLoop::NONE});
+  }
+  for (size_t index = 0; index < SCALES.size(); ++index) {
+    cases.push_back({.name = std::string("box at ") + SCALES[index].name, .frame = scaled[index], .settings = length(240.f),
+                     .render_width = SCALES[index].width, .render_height = SCALES[index].height});
+  }
+  cases.push_back({.name = "box at 77%, Length 480", .frame = scaled[0], .settings = length(480.f), .render_width = SCALES[0].width, .render_height = SCALES[0].height});
+  cases.push_back({.name = "box at 58%, Length 1920", .frame = scaled[2], .settings = length(1920.f), .render_width = SCALES[2].width, .render_height = SCALES[2].height});
+  cases.push_back({.name = "box at 33%, Length 960", .frame = scaled[4], .settings = length(960.f), .render_width = SCALES[4].width, .render_height = SCALES[4].height});
+  cases.push_back({.name = "box, Hard 0, Fade 4", .frame = box, .settings = rows([](sss::Settings& s) { s.hard_samples = 0.f; s.fade_samples = 4.f; })});
+  cases.push_back({.name = "box, Hard 32", .frame = box, .settings = rows([](sss::Settings& s) { s.hard_samples = 32.f; })});
+  cases.push_back({.name = "box, Fade 64", .frame = box, .settings = rows([](sss::Settings& s) { s.fade_samples = 64.f; })});
+  cases.push_back({.name = "box, Length 60, Fade 64 (56 left)", .frame = box, .settings = rows([](sss::Settings& s) { s.samples = 60.f; s.fade_samples = 64.f; })});
+  cases.push_back({.name = "box, Length 63, Hard 0, Fade 0", .frame = box, .settings = rows([](sss::Settings& s) { s.samples = 63.f; s.hard_samples = 0.f; s.fade_samples = 0.f; })});
+  cases.push_back({.name = "box, Ignore Edges + Precision Offset", .frame = box, .settings = rows([](sss::Settings& s) { s.ignore_edges = true; s.precision_offset = true; })});
+  cases.push_back({.name = "box, Along the Ray + Mirror Edges", .frame = box, .settings = rows([](sss::Settings& s) { s.sample_along_ray = true; s.mirror_edges = true; })});
+  cases.push_back({.name = "box, Contrast 1", .frame = box, .settings = rows([](sss::Settings& s) { s.contrast = 1.f; })});
+  cases.push_back({.name = "box, Contrast 2", .frame = box, .settings = rows([](sss::Settings& s) { s.contrast = 2.f; })});
+  cases.push_back({.name = "box, Softness 2", .frame = box, .settings = rows([](sss::Settings& s) { s.softness = 2.f; })});
+  cases.push_back({.name = "bush, Light Through Foliage 0.5", .frame = bush, .settings = rows([](sss::Settings& s) { s.foliage_light = 0.5f; }), .foliage = &foliage});
+  cases.push_back({.name = "box, Light Through Banners", .frame = box, .settings = rows([](sss::Settings& s) { s.thin_light = 0.35f; }), .thin = true});
+  cases.push_back({.name = "box, Banners + Coloured + Softer", .frame = box, .settings = softer(240.f), .thin = true});
+  cases.push_back({.name = "box, Softer, Length 480", .frame = box, .settings = rows([](sss::Settings& s) { s.samples = 480.f; s.sun_disk = 0.5f; })});
+  cases.push_back({.name = "box at 58%, Banners + Coloured + Softer", .frame = scaled[2], .settings = softer(240.f), .render_width = SCALES[2].width, .render_height = SCALES[2].height, .thin = true});
+  cases.push_back({.name = "box, Light Through Banners, Length 1920", .frame = box, .settings = rows([](sss::Settings& s) { s.samples = 1920.f; s.thin_light = 0.35f; }), .thin = true});
+  cases.push_back({.name = "far wall", .frame = far_wall, .settings = length(240.f)});
+  cases.push_back({.name = "far wall, Banners + Coloured + Softer", .frame = far_wall, .settings = softer(240.f), .thin = true});
+  cases.push_back({.name = "sun in view", .frame = box_front, .settings = length(240.f)});
+  cases.push_back({.name = "sun in view, Banners + Coloured + Softer", .frame = box_front, .settings = softer(240.f), .thin = true});
+  cases.push_back({.name = "sun at the top-left corner, in front", .frame = corner_front, .settings = length(240.f)});
+  cases.push_back({.name = "sun at the bottom-right corner, behind", .frame = corner_behind, .settings = length(240.f)});
+  cases.push_back({.name = "sun at the top-left corner at 58%", .frame = corner_58, .settings = length(240.f), .render_width = SCALES[2].width, .render_height = SCALES[2].height});
+  cases.push_back({.name = "grass", .frame = grass, .settings = length(240.f)});
+  cases.push_back({.name = "grass, Softer", .frame = grass, .settings = rows([](sss::Settings& s) { s.sun_disk = 0.5f; })});
+  cases.push_back({.name = "grass, sun in view", .frame = grass_front, .settings = length(240.f)});
+  cases.push_back({.name = "dense pillars", .frame = dense, .settings = length(240.f)});
+  cases.push_back({.name = "dense pillars, Length 1920", .frame = dense, .settings = length(1920.f)});
+  cases.push_back({.name = "dense pillars, Softer", .frame = dense, .settings = rows([](sss::Settings& s) { s.sun_disk = 0.5f; })});
+  cases.push_back({.name = "low sun", .frame = low_sun, .settings = length(240.f)});
+  cases.push_back({.name = "low sun, Contrast 1", .frame = low_sun, .settings = rows([](sss::Settings& s) { s.contrast = 1.f; })});
+  cases.push_back({.name = "boundary (the sun along a wall)", .frame = boundary, .settings = rows([](sss::Settings& s) { s.edge_threshold = 0.f; })});
+  cases.push_back({.name = "boundary (the sun along a wall), Softer", .frame = boundary,
+                   .settings = rows([](sss::Settings& s) { s.edge_threshold = 0.f; s.sun_disk = 0.5f; })});
+  cases.push_back({.name = "boundary (the sun along a wall), Contrast 1, Edge Threshold 0.02", .frame = boundary,
+                   .settings = rows([](sss::Settings& s) { s.contrast = 1.f; })});
+  for (const uint32_t wanted : {1u, 4u, 32u}) {
+    cases.push_back({.name = "torches " + std::to_string(wanted), .frame = box, .settings = torch_rows(wanted, 240.f), .lights = torches});
+  }
+  // A torch whose reach takes in the camera: its dispatches over the whole screen (the budget's most for one light).
+  cases.push_back({.name = "a torch 1.8 m away", .frame = box, .settings = torch_rows(1, 240.f), .lights = near_torch});
+  cases.push_back({.name = "torches 32, Length 1920", .frame = box, .settings = torch_rows(32, 1920.f), .lights = torches});
+  cases.push_back({.name = "torches 32 at 58%", .frame = scaled[2], .settings = torch_rows(32, 240.f), .render_width = SCALES[2].width, .render_height = SCALES[2].height, .lights = torches});
+  cases.push_back({.name = "torches 32, sun in view", .frame = box_front, .settings = torch_rows(32, 240.f), .lights = torches});
+  // A quad below each BlockSkipQuads and at it (quads = (Length - 12 + 3) / 4 at 100%, Hard 4, Fade 8).
+  for (const bool below : {true, false}) {
+    const auto at = [&](float samples, int quads) {
+      return ", Length " + std::to_string(static_cast<int>(samples)) + " (" + std::to_string(quads) + " quads: " + (below ? "Bend's loop)" : "the block skip)");
+    };
+    const BendLoop sun_loop = below ? BendLoop::ALL : BendLoop::NONE;
+    const float plain = below ? 264.f : 268.f;
+    cases.push_back({.name = "box" + at(plain, below ? 63 : 64), .frame = box, .settings = length(plain), .bend_loop = sun_loop});
+    cases.push_back({.name = "box, Light Through Banners" + at(plain, below ? 63 : 64), .frame = box,
+                     .settings = rows([&](sss::Settings& s) { s.samples = plain; s.thin_light = 0.35f; }), .thin = true, .bend_loop = sun_loop});
+    const float coloured = below ? 104.f : 108.f;
+    cases.push_back({.name = "box, Banners + Coloured" + at(coloured, below ? 23 : 24), .frame = box,
+                     .settings = rows([&](sss::Settings& s) { s.samples = coloured; s.thin_light = 0.35f; s.coloured = true; }), .thin = true,
+                     .bend_loop = sun_loop});
+    const float soft = below ? 168.f : 172.f;
+    cases.push_back({.name = "box, Softer" + at(soft, below ? 39 : 40), .frame = box,
+                     .settings = rows([&](sss::Settings& s) { s.samples = soft; s.sun_disk = 0.5f; }), .bend_loop = sun_loop});
+    const float lit = below ? 520.f : 524.f;
+    cases.push_back({.name = "torches 32" + at(lit, below ? 127 : 128), .frame = box, .settings = torch_rows(32, lit), .lights = torches,
+                     .bend_loop = below ? BendLoop::LIGHTS : BendLoop::NONE});
+  }
+
+  const BendPasses written = LoadBendPasses(folder, "wnew_");
+  const BendPasses written_shipped = LoadBendPasses(folder, "wk_");
+  const BendPasses written_before = LoadBendPasses(folder, "wref_");
+  const BendPasses written_all = LoadBendPasses(folder, "wall_");
+  // A frame marches the lights the frame before drew (LightFrames' first those of the case before): the sums after a
+  // frame of the case (the light mode's: LightFrames' two, each with the sun's march).
+  const auto writes = [&](const SkipCase& skip_case, const BendPasses& passes) {
+    RunSkipCase(skip_case, passes);
+    return TestWords(counters, [&] { RunSkipCase(skip_case, passes); });
+  };
+  SkipCounts total;
+  SkipCounts total_shipped;
+  std::vector<uint64_t> torch_lanes;  // torches 1, 4 and 32's
+  for (const auto& skip_case : cases) {
+    const uint32_t frames = skip_case.lights.empty() ? 1u : 2u;
+    if (writes_diagnosis) {
+      // --writes-diagnosis (SHOULD-1's 4K writes miss): the no-skip build against a second run of itself (A/A) and the
+      // skipping build against it, per word: the count, the hits (extended), the term's sum and its largest / least bits.
+      if (skip_case.name != "low sun" && skip_case.name != "a torch 1.8 m away" && skip_case.name != "sun in view" && skip_case.name != "torches 32") continue;
+      const std::vector<uint32_t> reference = writes(skip_case, written_before);
+      const auto light = ReadBuffer<float>(sss::internal::runtime.objects.parameters.Get());
+      const auto diagnose = [&](const char* what, const std::vector<uint32_t>& ours) {
+        std::array<size_t, 2> pixels = {};
+        size_t counts = 0;
+        size_t hits = 0;
+        size_t sums = 0;
+        size_t extremes = 0;
+        size_t multiple = 0;
+        float most = 0.f;
+        std::string examples;
+        for (size_t slot = 0; slot < 2 * test_pixels; ++slot) {
+          const size_t first = 16 + (WRITE_WORDS * slot);
+          if (std::equal(ours.begin() + first, ours.begin() + first + WRITE_WORDS, reference.begin() + first)) continue;
+          ++pixels[slot / test_pixels];
+          const bool count = ours[first] != reference[first];
+          counts += count ? 1 : 0;
+          hits += (ours[first + 2] != reference[first + 2] || ours[first + 3] != reference[first + 3]) ? 1 : 0;
+          sums += (ours[first + 1] != reference[first + 1]) ? 1 : 0;
+          extremes += (ours[first + 4] != reference[first + 4] || ours[first + 5] != reference[first + 5]) ? 1 : 0;
+          multiple += (reference[first] > frames) ? 1 : 0;
+          if (!count) {
+            for (const size_t word : {first + 4, first + 5}) {
+              float a = 0.f;
+              float b = 0.f;
+              const uint32_t a_bits = (word == first + 5) ? ~ours[word] : ours[word];
+              const uint32_t b_bits = (word == first + 5) ? ~reference[word] : reference[word];
+              std::memcpy(&a, &a_bits, 4);
+              std::memcpy(&b, &b_bits, 4);
+              most = std::max(most, std::abs(a - b));
+            }
+          }
+          if (examples.size() < 400) {
+            const size_t pixel = slot % test_pixels;
+            examples += std::format(" ({},{} pass {} n {}/{} max {:08X}/{:08X})", pixel % 3840, pixel / 3840, slot / test_pixels, ours[first], reference[first],
+                                    ours[first + 4], reference[first + 4]);
+          }
+        }
+        std::printf("   DIAG %s, %s: %zu pixels apart (sun march %zu, light mode %zu); words: count %zu, hits %zu, sum %zu, largest / least %zu; "
+                    "written more than once a frame %zu; most term difference where the counts agree %.3g; light (%.0f, %.0f); first:%s\n",
+                    skip_case.name.c_str(), what, pixels[0] + pixels[1], pixels[0], pixels[1], counts, hits, sums, extremes, multiple, most, light[0],
+                    light[1], examples.c_str());
+      };
+      diagnose("A/A (no-skip build, a second run)", writes(skip_case, written_before));
+      diagnose("A/A again (a third run)", writes(skip_case, written_before));
+      diagnose("skipping build (wnew_)", writes(skip_case, written));
+      diagnose("skipping build, BlockSkipQuads (wk_)", writes(skip_case, written_shipped));
+      continue;
+    }
+    const std::vector<uint32_t> reference = writes(skip_case, written_before);
+    const auto twice = CompareWrites(skip_case.name + ", writes " + against, writes(skip_case, written), reference, true, frames, driver == D3D_DRIVER_TYPE_WARP);
+    CompareWrites(skip_case.name + ", writes (BlockSkipQuads) " + against, writes(skip_case, written_shipped), reference, true, frames, driver == D3D_DRIVER_TYPE_WARP);
+    CompareSkipCase(skip_case, fresh, old, against.c_str(), true, warp ? WrittenTwice(writes(skip_case, written_all), frames) : twice);
+    const SkipCounts counts = CountSkips(counters, [&] { RunSkipCase(skip_case, counted); });
+    PrintCounts(skip_case.name, counts);
+    CHECK(counts.false_skips == 0);
+    if (skip_case.name == "box, Length 240" || skip_case.name == "grass") CHECK(counts.skipped > 0);
+    if (skip_case.name.starts_with("far wall")) CHECK(counts.far_faded > 0);
+    if (skip_case.name == "torches 1" || skip_case.name == "torches 4" || skip_case.name == "torches 32") torch_lanes.push_back(counts.lanes);
+    total += counts;
+    const SkipCounts shipped = CountSkips(counters, [&] { RunSkipCase(skip_case, counted_shipped); });
+    PrintCounts(skip_case.name + " (BlockSkipQuads)", shipped);
+    CHECK(shipped.false_skips == 0 && shipped.lanes == counts.lanes);
+    switch (skip_case.bend_loop) {
+      case BendLoop::ALL:     CHECK(shipped.bend_loop == shipped.lanes && shipped.skipped == 0); break;
+      case BendLoop::NONE:    CHECK(shipped.bend_loop == 0 && shipped.skipped > 0); break;
+      case BendLoop::LIGHTS:  CHECK(shipped.bend_loop > 0 && shipped.bend_loop < shipped.lanes && shipped.skipped > 0); break;
+      case BendLoop::UNCHECKED:
+        if (skip_case.lights.empty()) CHECK(shipped.bend_loop == 0 || shipped.bend_loop == shipped.lanes);
+        break;
+    }
+    total_shipped += shipped;
+  }
+  if (writes_diagnosis) return;
+  PrintCounts("ALL", total);
+  CHECK(total.false_skips == 0 && total.flipped > 0 && total.skipped > 0 && total.far_faded > 0);
+  PrintCounts("ALL (BlockSkipQuads)", total_shipped);
+  CHECK(total_shipped.false_skips == 0 && total_shipped.skipped > 0 && total_shipped.bend_loop > 0 && total_shipped.bend_loop < total_shipped.lanes);
+  CHECK(torch_lanes.size() == 3 && torch_lanes[0] < torch_lanes[1] && torch_lanes[1] < torch_lanes[2]);
+
+  // CONTROLS.
+  const auto control_counts = [&](const BendPasses& passes, std::initializer_list<size_t> indexes) {
+    SkipCounts sum;
+    for (const size_t index : indexes) sum += CountSkips(counters, [&] { RunSkipCase(cases[index], passes); });
+    return sum;
+  };
+  const auto find_case = [&](const char* name) {
+    return static_cast<size_t>(std::ranges::find(cases, std::string(name), &SkipCase::name) - cases.begin());
+  };
+  // OBSERVATION, Rev 0's sign-blind test: lanes with depth_scale <= 0 reached (within a pixel of the light's screen point,
+  // its rays past it); a false skip needs a sample of theirs within the window, counted in any block.
+  const SkipCounts signed_counts = control_counts(LoadBendPasses(folder, "signed_"), {find_case("sun in view"), find_case("torches 32, sun in view")});
+  PrintCounts("OBSERVATION (not a control) Rev 0's sign-blind test, sun in view + 32 torches", signed_counts);
+  CHECK(signed_counts.flipped > 0);
+  CHECK(signed_counts.false_skips > 0 || signed_counts.flipped_inside == 0);
+  const BendPasses margin3 = LoadBendPasses(folder, "margin3_");
+  const SkipCounts margin_counts = control_counts(margin3, {find_case("boundary (the sun along a wall)")});
+  const SkipCounts margin_find_counts = control_counts(margin3, {find_case("boundary (the sun along a wall), Softer")});
+  PrintCounts("CONTROL margin -1e-3, boundary", margin_counts);
+  PrintCounts("CONTROL margin -1e-3, boundary, Softer", margin_find_counts);
+  CHECK(margin_counts.false_skips > 0 && margin_find_counts.false_skips > 0);
+  const SkipCase& margin_case = cases[find_case("low sun, Contrast 1")];
+  // ONE RULE (ATN 12-04): the terms' words are exact on WARP alone; margin -0.25 differs in them alone: GPU INFO.
+  CompareWrites(margin_case.name + (warp ? ", writes CONTROL margin -0.25 " : ", writes INFO margin -0.25 (its terms' words GPU-invisible) ") + against,
+                writes(margin_case, LoadBendPasses(folder, "wmargin25_")), writes(margin_case, written_before),
+                warp ? std::optional<bool>(false) : std::nullopt, 1, warp);
+  CompareSkipCase(cases[find_case("box, Length 240")], LoadBendPasses(folder, "skipall_"), old, ("CONTROL every block skipped " + against).c_str(), false);
+  const SkipCase& skip_all_case = cases[find_case("box, Banners + Coloured + Softer")];
+  CompareWrites(skip_all_case.name + ", writes CONTROL every block skipped " + against, writes(skip_all_case, LoadBendPasses(folder, "wskipall_")),
+                writes(skip_all_case, written_before), false);
+  // The module's own passes back.
+  sss::internal::runtime.objects = {};
+}
+
+// 11 on Shogun 2's sun shadow passes (sss.hlsli, SAMPLE_COUNT 3840): sss00 / sss01, Light Through Foliage's sss_foliage(_cascades)
+// (the depth's foliage pixels negative; light casters: blocks of 32 at 3840) and Softer Away from the Caster's
+// sss_distance(_cascades) (with the banner, its filter and the split texture's penumbra), 120, 240, 480 and 3840 samples,
+// this tree's against 50ba8be34's to the bit: the writes builds' sums (the block skip on every ray and from
+// BlockSkipQuads), then the mask, the filter and the split texture (varying or apart only where written twice); the
+// counter builds: no false skip, with BlockSkipQuads every lane in Bend's loop below it and none from it.
+static void TestBlockSkipShogun2(const std::string& before_folder, D3D_DRIVER_TYPE driver) {
+  const bool warp = driver == D3D_DRIVER_TYPE_WARP;
+  const bool low_res = warp && !warp_4k;
+  const UINT width = low_res ? 480 : 3840;
+  const UINT height = low_res ? 270 : 2160;
+  std::printf("14. the block skip on Shogun 2's passes on %s at %u x %u\n", warp ? "WARP" : "the hardware GPU", width, height);
+  MakeDevice(warp);
+  test_pixels = static_cast<size_t>(width) * height;
+  // As TestBlockSkip: the GPU's against this tree's without the skips (ref_), WARP's against 50ba8be34's.
+  const std::string against = warp ? "against 50ba8be34's" : "against this tree's without the skips";
+  const auto folder = std::filesystem::path(before_folder).parent_path() / "e2_cso";
+  std::vector<Box> boxes = SkipBoxScene();
+  boxes.push_back({.low = {2.f, -2.f, 7.f}, .high = {3.f, -1.f, 8.f}, .kind = Kind::FOLIAGE});
+  const Frame frame = MakeFrame(width, height, boxes, BOX_SUN);
+  const ShogunInputs inputs = MakeShogunInputs(frame, false);
+  const UINT w = frame.camera.width;
+  const UINT h = frame.camera.height;
+  // Light Through Foliage's depth: the foliage's pixels negative.
+  Frame foliage = frame;
+  std::vector<float> depth = frame.picture.depth;
+  for (size_t pixel = 0; pixel < depth.size(); ++pixel) {
+    const int hit = frame.picture.hit[pixel];
+    if (hit >= 0 && boxes[hit].kind == Kind::FOLIAGE) depth[pixel] = -depth[pixel];
+  }
+  foliage.depth = MakeTexture(w, h, DXGI_FORMAT_R32_FLOAT, depth.data(), w * 4);
+  const Texture output = MakeTexture(w, h, DXGI_FORMAT_R8_UNORM, nullptr, 0, D3D11_BIND_UNORDERED_ACCESS);
+  const Texture tint = MakeTexture(w, h, DXGI_FORMAT_R8G8B8A8_UNORM, nullptr, 0, D3D11_BIND_UNORDERED_ACCESS);
+  const Texture split = MakeTexture(w, h, DXGI_FORMAT_R8G8B8A8_UNORM, nullptr, 0, D3D11_BIND_UNORDERED_ACCESS);
+  ComPtr<ID3D11UnorderedAccessView> output_uav;
+  ComPtr<ID3D11UnorderedAccessView> tint_uav;
+  ComPtr<ID3D11UnorderedAccessView> split_uav;
+  REQUIRE(SUCCEEDED(device->CreateUnorderedAccessView(output.texture.Get(), nullptr, output_uav.GetAddressOf())));
+  REQUIRE(SUCCEEDED(device->CreateUnorderedAccessView(tint.texture.Get(), nullptr, tint_uav.GetAddressOf())));
+  REQUIRE(SUCCEEDED(device->CreateUnorderedAccessView(split.texture.Get(), nullptr, split_uav.GetAddressOf())));
+  const CounterBuffer counters = MakeCounterBuffer(static_cast<UINT>(16 + (WRITE_WORDS * 2 * test_pixels)));
+  struct Pass {
+    const char* name;
+    bool cascades;
+    bool foliage;
+    bool distance;
+  };
+  constexpr std::array<Pass, 6> PASSES = {{{"s2_sss00", true, false, false},
+                                           {"s2_sss01", false, false, false},
+                                           {"s2_sss_foliage", false, true, false},
+                                           {"s2_sss_foliage_cascades", true, true, false},
+                                           {"s2_sss_distance", false, true, true},
+                                           {"s2_sss_distance_cascades", true, true, true}}};
+  using Data = shogun2::ShaderInjectData;
+  SkipCounts total;
+  SkipCounts total_shipped;
+  for (const auto& pass : PASSES) {
+    const auto old = LoadCso((folder / (std::string(warp ? "old_" : "ref_") + pass.name + ".cso")).string());
+    const auto fresh = LoadCso((folder / (std::string("new_") + pass.name + ".cso")).string());
+    const auto counted = LoadCso((folder / (std::string("count_") + pass.name + ".cso")).string());
+    const auto counted_shipped = LoadCso((folder / (std::string("countk_") + pass.name + ".cso")).string());
+    const auto written = LoadCso((folder / (std::string("wnew_") + pass.name + ".cso")).string());
+    const auto written_shipped = LoadCso((folder / (std::string("wk_") + pass.name + ".cso")).string());
+    const auto written_before = LoadCso((folder / (std::string("wref_") + pass.name + ".cso")).string());
+    const auto written_all = LoadCso((folder / (std::string("wall_") + pass.name + ".cso")).string());
+    const Frame& input = pass.foliage ? foliage : frame;
+    const ShogunExtras extras = pass.distance ? ShogunExtras{.thin = frame.thin.srv.Get(), .colour = frame.colour.srv.Get(), .tint = tint_uav.Get(), .split = split_uav.Get()}
+                                              : ShogunExtras{};
+    // 3840 samples (Shogun 2's row at 5), 120 with Hard 4, Fade 4 and Contrast 2, 240 and 480 (rows 1 and 2; Hard 8, Fade
+    // 16): their quads 954, 28, 54 and 114, the block skip's from 64 (sss_distance's, banners and their filter bound:
+    // FindThin's 24).
+    for (const int row : {0, 1, 2, 3}) {
+      std::vector<std::pair<size_t, float>> rows;
+      if (row == 1) {
+        rows = {{offsetof(Data, sss_hard_samples), 4.f}, {offsetof(Data, sss_fade_samples), 4.f}, {offsetof(Data, sss_contrast), 2.f}};
+      } else {
+        rows = {{offsetof(Data, sss_samples), (row == 0) ? 5.f : static_cast<float>(row - 1)}};
+      }
+      constexpr std::array<uint32_t, 4> QUADS = {954, 28, 54, 114};
+      if (pass.foliage) rows.emplace_back(offsetof(Data, sss_foliage_light), 0.5f);
+      if (pass.distance) {
+        rows.emplace_back(offsetof(Data, sss_banner_light), 0.35f);
+        rows.emplace_back(offsetof(Data, sss_distance_softness), 2.f);
+      }
+      const auto settings = ShogunInjection(rows);
+      const auto run = [&](ID3D11ComputeShader* shader, std::vector<uint32_t>* filter, std::vector<uint32_t>* penumbra) {
+        constexpr std::array<UINT, 4> CLEAR = {};
+        context->ClearUnorderedAccessViewUint(tint_uav.Get(), CLEAR.data());
+        context->ClearUnorderedAccessViewUint(split_uav.Get(), CLEAR.data());
+        auto mask = RunShogunPass(input, inputs, output, output_uav.Get(), shader, pass.cascades, true, settings.Get(), extras);
+        if (pass.distance) {
+          *filter = ReadTexture<uint32_t>(tint.texture.Get());
+          *penumbra = ReadTexture<uint32_t>(split.texture.Get());
+        }
+        return mask;
+      };
+      std::array<std::vector<std::vector<uint8_t>>, 2> masks;
+      std::array<std::vector<std::vector<uint32_t>>, 2> filters;
+      std::array<std::vector<std::vector<uint32_t>>, 2> penumbras;
+      for (int round = 0; round < RUNS * 2; ++round) {
+        const int side = round % 2;
+        std::vector<uint32_t> filter;
+        std::vector<uint32_t> penumbra;
+        masks[side].push_back(run((side == 0) ? fresh.Get() : old.Get(), &filter, &penumbra));
+        filters[side].push_back(std::move(filter));
+        penumbras[side].push_back(std::move(penumbra));
+      }
+      constexpr std::array<const char*, 4> ROW_NAMES = {", 3840 samples", ", 120 samples, Hard 4, Fade 4, Contrast 2", ", 240 samples", ", 480 samples"};
+      const std::string name = std::string(pass.name) + ROW_NAMES[row];
+      std::vector<uint32_t> ignored;
+      // RunShogunPass ends with ClearState: the test buffer bound again first.
+      const auto bound = [&](ID3D11ComputeShader* shader) {
+        return [&, shader] {
+          context->CSSetUnorderedAccessViews(7, 1, counters.uav.GetAddressOf(), nullptr);
+          run(shader, &ignored, &ignored);
+        };
+      };
+      const std::vector<uint32_t> reference = TestWords(counters, bound(written_before.Get()));
+      const auto owned_twice = CompareWrites(name + ", writes " + against, TestWords(counters, bound(written.Get())), reference, true, 1, driver == D3D_DRIVER_TYPE_WARP);
+      CompareWrites(name + ", writes (BlockSkipQuads) " + against, TestWords(counters, bound(written_shipped.Get())), reference, true, 1, driver == D3D_DRIVER_TYPE_WARP);
+      const auto twice = warp ? WrittenTwice(TestWords(counters, bound(written_all.Get()))) : owned_twice;
+      CompareRuns((name + ", mask " + against).c_str(), masks[0], masks[1], true, uint8_t{127}, 100, twice);
+      if (pass.distance) {
+        CompareRuns((name + ", filter " + against).c_str(), filters[0], filters[1], true, 0u, 10, twice);
+        CompareRuns((name + ", split texture (penumbra) " + against).c_str(), penumbras[0], penumbras[1], true, 0u, 10, twice);
+      }
+      const SkipCounts counts = CountSkips(counters, bound(counted.Get()));
+      PrintCounts(name, counts);
+      CHECK(counts.false_skips == 0 && counts.lanes > 0);
+      total += counts;
+      const SkipCounts shipped = CountSkips(counters, bound(counted_shipped.Get()));
+      PrintCounts(name + " (BlockSkipQuads)", shipped);
+      const bool bend_loop = QUADS[row] < (pass.distance ? 24u : 64u);
+      CHECK(shipped.false_skips == 0 && shipped.lanes == counts.lanes && shipped.bend_loop == (bend_loop ? shipped.lanes : 0));
+      total_shipped += shipped;
+    }
+  }
+  PrintCounts("Shogun 2 ALL", total);
+  CHECK(total.false_skips == 0 && total.skipped > 0);
+  PrintCounts("Shogun 2 ALL (BlockSkipQuads)", total_shipped);
+  CHECK(total_shipped.false_skips == 0 && total_shipped.skipped > 0 && total_shipped.bend_loop > 0);
+}
+
+// Case 15's outputs at Full, each RUNS times: FullOutputs' order; `texel` its texels' bytes (0: a buffer, the same bytes in
+// every run).
+struct FullOutput {
+  const char* name;
+  size_t texel;
+};
+static constexpr std::array<FullOutput, 9> FULL_OUTPUTS = {{
+    {"rows off: the occlusion", 1},
+    {"rows off: sss_setup's parameters", 0},
+    {"rows off: sss_setup's arguments", 0},
+    {"Softness 2 px: the softened occlusion", 1},
+    {"banner, Light Through Banners + Coloured Shadows + Softer: the softened occlusion", 1},
+    {"banner: the occlusion", 1},
+    {"banner: the penumbra", 2},
+    {"banner: the filter", 4},
+    {"Torch and Fire Shadows 4 beside the box: the lit bits", 4},
+}};
+
+// Case 15's Full frames, in this build and in run.ps1's on 50ba8be34's header (SSS_ROW_BEFORE, --resolution-dump): the box
+// scene with the rows off and Softness 2 px, case 3's banner with Light Through Banners, Coloured Shadows and Softer Away
+// from the Caster, a torch beside the box; output i's run r at i x RUNS + r, its bytes. Both builds embed this tree's
+// shaders: Bend every writer's in both (R-621's all_; the owned writes and 50ba8be34's racy ones are not alike).
+static std::vector<std::vector<uint8_t>> FullOutputs(const std::string& before_folder) {
+  MakeDevice();
+  auto& objects = sss::internal::runtime.objects;
+  REQUIRE(sss::internal::Prepare(device.Get(), 480, 270));
+  UseEveryWriter(before_folder);
+  sss::internal::runtime.albedo_power = 2.f;
+  const Frame box = MakeFrame(480, 270, BOX_SCENE, BOX_SUN);
+  const std::array<Box, 1> banner_scene = {{{.low = {-1.f, -0.6f, 12.f}, .high = {1.f, 1.4f, 12.05f}, .kind = Kind::THIN, .albedo = {0.8f, 0.1f, 0.1f}}}};
+  const Frame banner = MakeFrame(480, 270, banner_scene, {0.2f, -0.6f, -0.77f});
+  sss::Settings softness = Defaults();
+  softness.softness = 2.f;
+  sss::Settings extended = Defaults();
+  extended.thin_light = 0.35f;
+  extended.coloured = true;
+  extended.sun_disk = 2.f;
+  const LightInstance torch = {.colour = {4.f, 2.f, 0.5f, 0.f}, .light = {2.f, -1.2f, 10.f, 6.f}};
+  const auto bytes = [](const auto& texels) {
+    std::vector<uint8_t> copied(texels.size() * sizeof(texels[0]));
+    std::memcpy(copied.data(), texels.data(), copied.size());
+    return copied;
+  };
+  std::vector<std::vector<uint8_t>> outputs(FULL_OUTPUTS.size() * RUNS);
+  for (int run = 0; run < RUNS; ++run) {
+    size_t output = 0;
+    const auto keep = [&](std::vector<uint8_t> kept) { outputs[(output++ * RUNS) + run] = std::move(kept); };
+    keep(ReadView<uint8_t>(RunFrame(box, Defaults())));
+    keep(ReadBuffer<uint8_t>(objects.parameters.Get()));
+    keep(ReadBuffer<uint8_t>(objects.arguments.Get()));
+    keep(ReadView<uint8_t>(RunFrame(box, softness)));
+    keep(ReadView<uint8_t>(RunFrame(banner, extended, true)));
+    keep(ReadView<uint8_t>(objects.occlusion_srv.Get()));
+    keep(bytes(ReadView<uint16_t>(objects.penumbra_srv.Get())));
+    keep(bytes(ReadView<uint32_t>(objects.tint_srv.Get())));
+    REQUIRE(LightFrames(box, std::span(&torch, 1), 4));
+    keep(bytes(ReadView<uint32_t>(objects.lights.mask_uav.Get())));
+    REQUIRE(output == FULL_OUTPUTS.size());
+  }
+  return outputs;
+}
+
+#ifndef SSS_ROW_BEFORE
+// Pictures (each `width` x `height`, what the sun draws read: 255 in the shadow) side by side as a PGM, the sun's light white.
+static void WriteStrip(const std::filesystem::path& path, UINT width, UINT height, std::span<const std::vector<uint8_t>> pictures) {
+  std::ofstream file(path, std::ios::binary);
+  file << "P5\n" << (width * pictures.size()) << ' ' << height << "\n255\n";
+  for (UINT y = 0; y < height; ++y) {
+    for (const auto& picture : pictures) {
+      for (UINT x = 0; x < width; ++x) file.put(static_cast<char>(255 - picture[(y * width) + x]));
+    }
+  }
+  REQUIRE(file.good());
+}
+
+// 15. Resolution (Experimental): at Full the module's outputs (FullOutputs) as 50ba8be34's (the atn-mods tip before the row:
+//     run.ps1's build of these tests on its header dumped them); 3/4, 1/2 and 1/4 against Full: the march's size the
+//     render's share rounded up and its samples that share, ground pixels wrong against the reference (under Full's
+//     + 25%), the banner's filter (no red, green over 0.5) and its occlusion (Full's within 25%), the penumbra in render
+//     pixels (Full's within 30%: median), the torches' bits Full's (their march stays there), Debug View 2's dispatch list
+//     Full's, Full (sss::Update) letting the low textures go. CONTROLS (must differ): 1/2's occlusion and its dispatch
+//     list without Debug View against Full's. The pictures side by side (Full, 3/4, 1/2, 1/4) into the test's build
+//     folder: resolution_box.pgm, _banner.pgm, _pole.pgm.
+static void TestResolution(const std::string& before_folder) {
+  std::printf("15. Resolution\n");
+  const auto dumped = ReadFile(before_folder + "\\resolution_full.bin");
+  REQUIRE(!dumped.empty());
+  std::vector<std::vector<uint8_t>> theirs;
+  for (size_t at = 0; at < dumped.size();) {
+    uint64_t size = 0;
+    REQUIRE(at + sizeof(size) <= dumped.size());
+    std::memcpy(&size, dumped.data() + at, sizeof(size));
+    at += sizeof(size);
+    REQUIRE(at + size <= dumped.size());
+    theirs.emplace_back(dumped.begin() + static_cast<ptrdiff_t>(at), dumped.begin() + static_cast<ptrdiff_t>(at + size));
+    at += size;
+  }
+  const auto ours = FullOutputs(before_folder);
+  REQUIRE(theirs.size() == ours.size());
+  // Output `index` on both sides as `T` texels, compared as case 1 (`half`: CompareRuns'), up to one in 250 pixels varying
+  // (the same code on both sides; Softer's penumbra on the banner varies in about one in 500).
+  const auto compare = [&]<typename T>(size_t index, T half) {
+    std::array<std::vector<std::vector<T>>, 2> sides;
+    for (int run = 0; run < RUNS; ++run) {
+      for (size_t side = 0; side < 2; ++side) {
+        const auto& kept = ((side == 0) ? ours : theirs)[(index * RUNS) + run];
+        auto& texels = sides[side].emplace_back(kept.size() / sizeof(T));
+        std::memcpy(texels.data(), kept.data(), kept.size());
+      }
+    }
+    CompareRuns(FULL_OUTPUTS[index].name, sides[0], sides[1], true, half, 100, {}, 1.0 / 250);
+  };
+  std::printf("   Full against 50ba8be34's:\n");
+  for (size_t index = 0; index < FULL_OUTPUTS.size(); ++index) {
+    if (FULL_OUTPUTS[index].texel == 0) {
+      bool same = true;
+      for (int run = 0; run < RUNS; ++run) same = same && ours[(index * RUNS) + run] == theirs[(index * RUNS) + run];
+      std::printf("   %s: %s\n", FULL_OUTPUTS[index].name, same ? "the same bytes in every run" : "APART");
+      CHECK(same);
+    } else if (FULL_OUTPUTS[index].texel == 1) {
+      compare(index, uint8_t{127});
+    } else if (FULL_OUTPUTS[index].texel == 2) {
+      compare(index, uint16_t{0});
+    } else {
+      compare(index, uint32_t{0});
+    }
+  }
+
+  constexpr std::array<float, 4> RESOLUTIONS = {1.f, 0.75f, 0.5f, 0.25f};
+  constexpr std::array<const char*, 4> LABELS = {"Full", "3/4", "1/2", "1/4"};
+  const auto folder = std::filesystem::path(before_folder).parent_path();
+  MakeDevice();
+  auto& objects = sss::internal::runtime.objects;
+  sss::internal::runtime.albedo_power = 2.f;
+  const auto at = [](sss::Settings settings, float resolution) {
+    settings.resolution = resolution;
+    return settings;
+  };
+  // The box, rows off.
+  const Frame box = MakeFrame(480, 270, BOX_SCENE, BOX_SUN);
+  std::array<std::vector<uint8_t>, 4> plain;
+  std::array<int, 4> wrong = {};
+  const Vector to_box_sun = {-box.sun[0], -box.sun[1], -box.sun[2]};
+  for (size_t index = 0; index < RESOLUTIONS.size(); ++index) {
+    plain[index] = ReadView<uint8_t>(RunFrame(box, at(Defaults(), RESOLUTIONS[index])));
+    // Ground pixels wrong against the reference: over half where it is lit, under half where it is shadowed.
+    for (size_t pixel = 0; pixel < plain[index].size(); ++pixel) {
+      if (box.picture.hit[pixel] != -1) continue;
+      float distance = 0.f;
+      const bool shadowed = Occluder(BOX_SCENE, box.picture.position[pixel], to_box_sun, 1e30f, &distance) >= 0;
+      wrong[index] += (shadowed != (plain[index][pixel] > 127)) ? 1 : 0;
+    }
+    const auto width = static_cast<UINT>(std::ceil(480.f * RESOLUTIONS[index]));
+    const auto height = static_cast<UINT>(std::ceil(270.f * RESOLUTIONS[index]));
+    const float samples = std::max(std::round(Defaults().samples * RESOLUTIONS[index]), Defaults().hard_samples + 4.f);
+    int apart = 0;
+    for (size_t pixel = 0; pixel < plain[index].size(); ++pixel) apart += (std::abs(plain[index][pixel] - plain[0][pixel]) > 64) ? 1 : 0;
+    std::printf("   the box, rows off, %s: march %u x %u, %.0f samples; %d ground pixels wrong against the reference, %d apart from Full\n",
+                LABELS[index], (index == 0) ? 480u : objects.low.width, (index == 0) ? 270u : objects.low.height,
+                (index == 0) ? objects.uploaded.samples : objects.uploaded_low.samples, wrong[index], apart);
+    if (index == 0) {
+      CHECK(!objects.low.depth.uav);
+    } else {
+      CHECK(objects.low.width == width && objects.low.height == height && objects.uploaded_low.width == static_cast<float>(width)
+            && objects.uploaded_low.render_height == static_cast<float>(height) && objects.uploaded_low.samples == samples);
+      CHECK(wrong[index] < wrong[0] * 5 / 4);
+    }
+    if (index == 2) CHECK(apart > 20);  // CONTROL
+  }
+  WriteStrip(folder / "resolution_box.pgm", 480, 270, plain);
+
+  // Case 3's banner: Light Through Banners + Coloured Shadows.
+  const std::array<Box, 1> banner_scene = {{{.low = {-1.f, -0.6f, 12.f}, .high = {1.f, 1.4f, 12.05f}, .kind = Kind::THIN, .albedo = {0.8f, 0.1f, 0.1f}}}};
+  const Frame banner = MakeFrame(480, 270, banner_scene, {0.2f, -0.6f, -0.77f});
+  std::vector<uint8_t> banner_shadow(480 * 270, 0);
+  const Vector to_sun = {-banner.sun[0], -banner.sun[1], -banner.sun[2]};
+  for (size_t pixel = 0; pixel < banner_shadow.size(); ++pixel) {
+    float distance = 0.f;
+    banner_shadow[pixel] = (banner.picture.hit[pixel] == -1 && Occluder(banner_scene, banner.picture.position[pixel], to_sun, 1e30f, &distance) >= 0) ? 1 : 0;
+  }
+  sss::Settings coloured = Defaults();
+  coloured.thin_light = 0.35f;
+  coloured.coloured = true;
+  std::array<std::vector<uint8_t>, 4> banners;
+  double full_occlusion = 0.0;
+  for (size_t index = 0; index < RESOLUTIONS.size(); ++index) {
+    banners[index] = ReadView<uint8_t>(RunFrame(banner, at(coloured, RESOLUTIONS[index]), true));
+    const auto tint = ReadView<uint32_t>(objects.tint_srv.Get());
+    double occlusion = 0.0;
+    double green = 0.0;
+    uint32_t red = 0;
+    int shadowed = 0;
+    for (size_t pixel = 0; pixel < tint.size(); ++pixel) {
+      red = std::max(red, tint[pixel] & 0xFFu);
+      if (banner_shadow[pixel] == 0) continue;
+      occlusion += banners[index][pixel] / 255.0;
+      green += ((tint[pixel] >> 8) & 0xFFu) / 255.0;
+      ++shadowed;
+    }
+    REQUIRE(shadowed > 100);
+    occlusion /= shadowed;
+    green /= shadowed;
+    if (index == 0) full_occlusion = occlusion;
+    std::printf("   the banner, %s: occlusion %.3f in its shadow (Full's x %.3f), filter green %.3f there, red at most %.3f\n", LABELS[index], occlusion,
+                occlusion / full_occlusion, green, red / 255.0);
+    CHECK(red < 26 && green > 0.5 && std::fabs((occlusion / full_occlusion) - 1.0) < 0.25);
+  }
+  WriteStrip(folder / "resolution_banner.pgm", 480, 270, banners);
+
+  // Case 4's pole: Softer Away from the Caster.
+  const std::array<Box, 1> pole_scene = {{{.low = {-0.1f, -2.f, 14.9f}, .high = {0.1f, 2.f, 15.1f}}}};
+  const Frame pole = MakeFrame(960, 540, pole_scene, {0.8f, -0.6f, 0.f});
+  sss::Settings softer = Defaults();
+  softer.sun_disk = 2.f;
+  std::array<std::vector<uint8_t>, 4> soft;
+  std::vector<uint16_t> full_penumbra;
+  for (size_t index = 0; index < RESOLUTIONS.size(); ++index) {
+    soft[index] = ReadView<uint8_t>(RunFrame(pole, at(softer, RESOLUTIONS[index])));
+    const auto penumbra = ReadView<uint16_t>(objects.penumbra_srv.Get());
+    if (index == 0) {
+      full_penumbra = penumbra;
+      continue;
+    }
+    std::vector<float> ratios;
+    for (size_t pixel = 0; pixel < penumbra.size(); ++pixel) {
+      const float full_radius = HalfToFloat(full_penumbra[pixel]);
+      const float radius = HalfToFloat(penumbra[pixel]);
+      if (full_radius > 0.f && radius > 0.f) ratios.push_back(radius / full_radius);
+    }
+    REQUIRE(ratios.size() > 50);
+    std::ranges::nth_element(ratios, ratios.begin() + static_cast<ptrdiff_t>(ratios.size() / 2));
+    const float median = ratios[ratios.size() / 2];
+    std::printf("   the pole, Softer 2, %s: penumbra over Full's median %.3f (%zu pixels)\n", LABELS[index], median, ratios.size());
+    CHECK(median > 0.7f && median < 1.3f);
+  }
+  WriteStrip(folder / "resolution_pole.pgm", 960, 540, soft);
+
+  // A torch beside the box at 1/2: its march at Full.
+  const LightInstance torch = {.colour = {4.f, 2.f, 0.5f, 0.f}, .light = {2.f, -1.2f, 10.f, 6.f}};
+  std::array<std::vector<uint32_t>, 2> masks;
+  for (size_t index = 0; index < 2; ++index) {
+    REQUIRE(LightFrames(box, std::span(&torch, 1), 4, 0.f, 0, at(Defaults(), RESOLUTIONS[index * 2])));
+    masks[index] = ReadView<uint32_t>(objects.lights.mask_uav.Get());
+  }
+  size_t lights_apart = 0;
+  for (size_t pixel = 0; pixel < masks[0].size(); ++pixel) lights_apart += (masks[0][pixel] != masks[1][pixel]) ? 1 : 0;
+  std::printf("   Torch and Fire Shadows 4 at 1/2: %zu of %zu pixels' bits apart from Full's\n", lights_apart, masks[0].size());
+  CHECK(lights_apart * 500 < masks[0].size());
+
+  // Debug View 2 (its Screen Edge reads the light's point in render pixels) at 1/2: the dispatch list Full's.
+  sss::Settings debug = Defaults();
+  debug.debug_view = 2;
+  RunFrame(box, debug);
+  const auto full_parameters = ReadBuffer<uint8_t>(objects.parameters.Get());
+  RunFrame(box, at(debug, 0.5f));
+  const auto debug_parameters = ReadBuffer<uint8_t>(objects.parameters.Get());
+  RunFrame(box, at(Defaults(), 0.5f));
+  const auto low_parameters = ReadBuffer<uint8_t>(objects.parameters.Get());
+  std::printf("   Debug View 2 at 1/2: the dispatch list %s Full's (CONTROL without it: %s)\n", (debug_parameters == full_parameters) ? "the same as" : "NOT",
+              (low_parameters == full_parameters) ? "THE SAME" : "another");
+  CHECK(debug_parameters == full_parameters && low_parameters != full_parameters);
+
+  // Full again (sss::Update): the low textures let go.
+  mock::Device mock_device;
+  mock_device.native = device;
+  mock_device.back_buffer.type = reshade::api::resource_type::texture_2d;
+  mock_device.back_buffer.texture.width = 480;
+  mock_device.back_buffer.texture.height = 270;
+  mock::Swapchain swapchain;
+  swapchain.owner = &mock_device;
+  REQUIRE(objects.low.depth.uav && objects.low.occlusion.uav);
+  sss::Update(&swapchain, at(Defaults(), 0.5f));
+  CHECK(objects.low.depth.uav);
+  sss::Update(&swapchain, Defaults());
+  std::printf("   Full again: the low textures %s\n", (!objects.low.depth.uav && !objects.low.occlusion.uav && objects.low.width == 0) ? "let go" : "KEPT");
+  CHECK(!objects.low.depth.uav && !objects.low.occlusion.uav && objects.low.width == 0);
+}
+#endif
+
+#ifndef SSS_ROW_BEFORE
+// ---- 16. One writer a pixel (R-621) -----------------------------------------------------------------------------------
+
+// 16. One writer a pixel (R-621, round_notes plan_1117 designs\d8_bend_tile_ownership.md 4, G3-G5) on the hardware GPU
+// at a 3840 x 2160 display, render shares 100%, 2561 x 1441, 2560 x 1440, 2227 x 1253, 1920 x 1080, 1279 x 719 and
+// 1280 x 720 (the *_steps forms below 100%), case 14's box scene with the sun far off screen (right) and in view: plain,
+// Light Through Banners (sss_bend_extended) and Softer + Coloured + Banners (sss_bend_extended_find), Length 240 (the
+// 512 tier at 100%) and 960 (the 1920 tier). The dispatch-writes builds (BEND_SSS_TEST_DISPATCH_WRITES: each pixel's
+// writes in each of the sun's dispatches): (a) no pixel written twice by one dispatch farther than 137 px (Chebyshev)
+// from the light's screen point, at most 130 within it (the near-light rest, D-8's Q1); (b) the pixels written are
+// those every writer's build (BEND_SSS_ALL_WRITES, Bend's writes) writes: no holes. The real builds, RUNS runs each:
+// the owned outputs (occlusion, penumbra, filter) the same in every run outside (a)'s rest; (c) where every writer's
+// build writes a pixel at most once a dispatch, the owned outputs its to the byte. CONTROLS (must fail, the sun in view,
+// each share): every writer's build > 1000 pixels written twice by one dispatch farther than 137 px, and its outputs
+// varying between runs; mutant A (BEND_SSS_OWNER_MUTANT 1: yield two waves back) > 1000 such pixels; mutant B (2: also
+// yield to the in-block successor, a 2-cycle) holes. (d) D8-G5, case 13's rule at 4K: where the pick is the 512 tier, the
+// owned outputs those of the 1920 tier forced outside (a)'s rest (CONTROL, sun in view: every writer's apart; and some
+// config on the 512 tier). (a)-(d) for both forms players choose: the default and Precise (every writer's build of the
+// same precision). `precise`'s side effect (Precise's every writer against Bend's bytes), kab2's SHOULD-2 bar, numbers
+// for ATN where missed: race-free occlusion at most a code apart, in no more pixels than every writer varies in. The
+// default's one writer a pixel is proven on the RTX 5090 alone (its two inlined copies of a position compile alike, but
+// another driver may round them apart); Precise's holds on any GPU by the spec's rounding.
+static void TestOneWriter(const std::string& before_folder) {
+  std::printf("16. one writer a pixel (R-621) on the hardware GPU at 3840 x 2160\n");
+  REQUIRE(sizeof(void*) == 8);  // the writes maps (133 MB a run) and RUNS 4K outputs a side: amd64
+  MakeDevice(false);
+  const auto folder = std::filesystem::path(before_folder).parent_path() / "r621_cso";
+  const auto load = [&](const std::string& prefix) { return LoadBendForms(before_folder, prefix); };
+  // own_ / prc_: this tree's as the module embeds them, the default and Precise's (checked).
+  const std::array<std::tuple<std::span<const uint8_t>, std::span<const uint8_t>, const char*>, 12> EMBEDDED = {{
+      {__sss_bend, __sss_bend_precise, "sss_bend"},
+      {__sss_bend_short, __sss_bend_short_precise, "sss_bend_short"},
+      {__sss_bend_steps, __sss_bend_steps_precise, "sss_bend_steps"},
+      {__sss_bend_steps_short, __sss_bend_steps_short_precise, "sss_bend_steps_short"},
+      {__sss_bend_extended, __sss_bend_extended_precise, "sss_bend_extended"},
+      {__sss_bend_extended_short, __sss_bend_extended_short_precise, "sss_bend_extended_short"},
+      {__sss_bend_extended_steps, __sss_bend_extended_steps_precise, "sss_bend_extended_steps"},
+      {__sss_bend_extended_steps_short, __sss_bend_extended_steps_short_precise, "sss_bend_extended_steps_short"},
+      {__sss_bend_extended_find, __sss_bend_extended_find_precise, "sss_bend_extended_find"},
+      {__sss_bend_extended_find_short, __sss_bend_extended_find_short_precise, "sss_bend_extended_find_short"},
+      {__sss_bend_extended_find_steps, __sss_bend_extended_find_steps_precise, "sss_bend_extended_find_steps"},
+      {__sss_bend_extended_find_steps_short, __sss_bend_extended_find_steps_short_precise, "sss_bend_extended_find_steps_short"}}};
+  const bool embeds = std::ranges::all_of(EMBEDDED, [&](const auto& embedded) {
+    const auto& [plain, precise, name] = embedded;
+    return std::ranges::equal(plain, ReadFile((folder / (std::string("own_") + name + ".cso")).string()))
+           && std::ranges::equal(precise, ReadFile((folder / (std::string("prc_") + name + ".cso")).string()));
+  });
+  std::printf("   the module's embedded Bend forms this tree's (own_, prc_): %s\n", embeds ? "yes" : "NO (rebuild twattila-shaders)");
+  CHECK(embeds);
+  // The two forms players choose (Precise off, the default; on): each owned build, its dispatch-writes build, and every
+  // writer's (Bend's writes) the same way.
+  struct Shipped {
+    const char* name;
+    bool precise;
+    BendForms owned;
+    BendForms counted;
+    BendForms every_writer;
+    BendForms every_writer_counted;
+  };
+  const std::array<Shipped, 2> SHIPPED = {{
+      {.name = "default", .precise = false, .owned = load("own_"), .counted = load("dw_"), .every_writer = load("all_"), .every_writer_counted = load("dwall_")},
+      {.name = "Precise", .precise = true, .owned = load("prc_"), .counted = load("dwp_"), .every_writer = load("allp_"), .every_writer_counted = load("dwallp_")},
+  }};
+  const BendForms mutant_a = load("dwma_");
+  const BendForms mutant_b = load("dwmb_");
+
+  auto& runtime = sss::internal::runtime;
+  auto& objects = runtime.objects;
+  constexpr UINT WIDTH = 3840;
+  constexpr UINT HEIGHT = 2160;
+  constexpr size_t PIXELS = static_cast<size_t>(WIDTH) * HEIGHT;
+  constexpr int REACH = 137;
+  const CounterBuffer counters = MakeCounterBuffer(16 + (4 * static_cast<UINT>(PIXELS)));
+  struct Share {
+    UINT width;
+    UINT height;
+  };
+  constexpr std::array<Share, 7> SHARES = {{{3840, 2160}, {2561, 1441}, {2560, 1440}, {2227, 1253}, {1920, 1080}, {1279, 719}, {1280, 720}}};
+  const std::vector<Box> boxes = SkipBoxScene();
+  const Camera camera = MakeCamera(WIDTH, HEIGHT);
+  struct Scene {
+    const char* name;
+    Vector sun;
+    bool in_view;
+  };
+  const std::array<Scene, 2> scenes = {{{"sun far right", SunAt(camera, 3.f, 0.2f, false), false}, {"sun in view", SunAt(camera, 0.1f, 0.3f, false), true}}};
+  struct Form {
+    const char* name;
+    bool thin;
+    float sun_disk;
+    bool coloured;
+  };
+  constexpr std::array<Form, 3> FORMS = {{{"plain", false, 0.f, false}, {"Banners", true, 0.f, false}, {"Banners + Coloured + Softer", true, 0.5f, true}}};
+
+  // A frame of `forms` in the module's slots; what it wrote (the occlusion as Bend wrote it, unsoftened).
+  const auto run = [&](const Frame& frame, const Share& share, const sss::Settings& settings, bool thin, const BendForms& forms) {
+    REQUIRE(sss::internal::Prepare(device.Get(), WIDTH, HEIGHT));
+    UseBendForms(forms);
+    const bool scaled = share.width != WIDTH;
+    twattila::frame_history::render_width = scaled ? share.width : 0u;
+    twattila::frame_history::render_height = scaled ? share.height : 0u;
+    RunFrame(frame, settings, thin);
+    SkipOutputs outputs = {.occlusion = ReadView<uint8_t>(objects.occlusion_srv.Get())};
+    if (settings.sun_disk > 0.f) outputs.penumbra = ReadView<uint16_t>(objects.penumbra_srv.Get());
+    if (runtime.tint_frame == runtime.frame) outputs.tint = ReadView<uint32_t>(objects.tint_srv.Get());
+    twattila::frame_history::render_width = 0u;
+    twattila::frame_history::render_height = 0u;
+    return outputs;
+  };
+  // A dispatch-writes build's frame: each pixel's most writes in one dispatch and its writes in all.
+  struct Writers {
+    std::vector<uint16_t> most;
+    std::vector<uint16_t> total;
+  };
+  const auto count_writers = [&](const Frame& frame, const Share& share, const sss::Settings& settings, bool thin, const BendForms& forms) {
+    const auto words = TestWords(counters, [&] { run(frame, share, settings, thin, forms); });
+    Writers writers = {.most = std::vector<uint16_t>(PIXELS), .total = std::vector<uint16_t>(PIXELS)};
+    for (size_t pixel = 0; pixel < PIXELS; ++pixel) {
+      for (size_t word = 0; word < 4; ++word) {
+        const uint32_t pair = words[16 + (4 * pixel) + word];
+        for (const uint32_t count : {pair & 0xFFFFu, pair >> 16}) {
+          writers.most[pixel] = std::max(writers.most[pixel], static_cast<uint16_t>(count));
+          writers.total[pixel] = static_cast<uint16_t>(writers.total[pixel] + count);
+        }
+      }
+    }
+    return writers;
+  };
+  // RUNS frames: the first's outputs, and each pixel flagged where an output differs from the first's in a later run.
+  const auto repeat = [&](const Frame& frame, const Share& share, const sss::Settings& settings, bool thin, const BendForms& forms) {
+    std::pair<SkipOutputs, std::vector<uint8_t>> result = {run(frame, share, settings, thin, forms), std::vector<uint8_t>(PIXELS)};
+    const SkipOutputs& first = result.first;
+    for (int again = 1; again < RUNS; ++again) {
+      const SkipOutputs outputs = run(frame, share, settings, thin, forms);
+      for (size_t pixel = 0; pixel < PIXELS; ++pixel) {
+        const bool apart = outputs.occlusion[pixel] != first.occlusion[pixel] || (!first.penumbra.empty() && outputs.penumbra[pixel] != first.penumbra[pixel])
+                           || (!first.tint.empty() && outputs.tint[pixel] != first.tint[pixel]);
+        result.second[pixel] |= apart ? 1 : 0;
+      }
+    }
+    return result;
+  };
+  // The pixels where `a` and `b` differ in any output, of those `where` flags.
+  const auto apart = [&](const SkipOutputs& a, const SkipOutputs& b, const auto& where) {
+    size_t count = 0;
+    for (size_t pixel = 0; pixel < PIXELS; ++pixel) {
+      if (!where(pixel)) continue;
+      count += (a.occlusion[pixel] != b.occlusion[pixel] || (!a.penumbra.empty() && a.penumbra[pixel] != b.penumbra[pixel])
+                || (!a.tint.empty() && a.tint[pixel] != b.tint[pixel]))
+                   ? 1
+                   : 0;
+    }
+    return count;
+  };
+
+  // `forms` with the 1920 tier in the *_short tier's slots too.
+  const auto long_tier = [](const BendForms& forms) {
+    BendForms forced = forms;
+    for (auto* slots : {&forced.plain, &forced.extended, &forced.find}) {
+      (*slots)[1] = (*slots)[0];
+      (*slots)[3] = (*slots)[2];
+    }
+    return forced;
+  };
+  size_t most_rest = 0;
+  size_t precise_misses = 0;
+  int short_picks = 0;
+  for (const Share& share : SHARES) {
+    for (const Scene& scene : scenes) {
+      const bool scaled = share.width != WIDTH;
+      const Frame frame = scaled ? ScaledFrame(WIDTH, HEIGHT, share.width, share.height, boxes, scene.sun) : MakeFrame(WIDTH, HEIGHT, boxes, scene.sun);
+      size_t control_varying = 0;
+      for (const Form& form : FORMS) {
+        for (const float samples : {240.f, 960.f}) {
+          sss::Settings settings = Defaults();
+          settings.samples = samples;
+          settings.thin_light = form.thin ? 0.35f : 0.f;
+          settings.sun_disk = form.sun_disk;
+          settings.coloured = form.coloured;
+          for (const Shipped& shipped : SHIPPED) {
+            const Writers owned_writers = count_writers(frame, share, settings, form.thin, shipped.counted);
+            const auto parameters = ReadBuffer<float>(objects.parameters.Get());
+            const int light_x = static_cast<int>(std::floor(parameters[0]));
+            const int light_y = static_cast<int>(std::floor(parameters[1]));
+            const auto beyond_reach = [&](size_t pixel) {
+              const int x = static_cast<int>(pixel % WIDTH);
+              const int y = static_cast<int>(pixel / WIDTH);
+              return std::max(std::abs(x - light_x), std::abs(y - light_y)) > REACH;
+            };
+            const Writers all_writers = count_writers(frame, share, settings, form.thin, shipped.every_writer_counted);
+            size_t owned_far = 0;
+            size_t owned_rest = 0;
+            size_t all_far = 0;
+            size_t holes = 0;
+            size_t extra = 0;
+            std::vector<uint8_t> rest(PIXELS);
+            for (size_t pixel = 0; pixel < PIXELS; ++pixel) {
+              const bool twice = owned_writers.most[pixel] > 1;
+              rest[pixel] = twice ? 1 : 0;
+              owned_far += (twice && beyond_reach(pixel)) ? 1 : 0;
+              owned_rest += (twice && !beyond_reach(pixel)) ? 1 : 0;
+              all_far += (all_writers.most[pixel] > 1 && beyond_reach(pixel)) ? 1 : 0;
+              holes += (all_writers.total[pixel] > 0 && owned_writers.total[pixel] == 0) ? 1 : 0;
+              extra += (all_writers.total[pixel] == 0 && owned_writers.total[pixel] > 0) ? 1 : 0;
+            }
+            const auto [owned_first, owned_varied] = repeat(frame, share, settings, form.thin, shipped.owned);
+            const auto [all_first, all_varied] = repeat(frame, share, settings, form.thin, shipped.every_writer);
+            size_t owned_varying = 0;
+            for (size_t pixel = 0; pixel < PIXELS; ++pixel) owned_varying += (owned_varied[pixel] != 0 && rest[pixel] == 0) ? 1 : 0;
+            const auto all_varying = static_cast<size_t>(std::ranges::count(all_varied, uint8_t{1}));
+            control_varying += all_varying;
+            const auto race_free = [&](size_t pixel) { return all_writers.most[pixel] <= 1 && all_varied[pixel] == 0; };
+            const size_t picture_apart = apart(owned_first, all_first, race_free);
+            // SHOULD-2's bar on Precise (kab2_1204, D-8's FLIP bar in a cheaper form): against Bend's bytes (every writer without
+            // `precise`), no race-free occlusion more than a code apart, and no more pixels apart than every writer's own
+            // run-to-run varying; else numbers for ATN.
+            size_t precise_apart = 0;
+            int precise_most = 0;
+            if (shipped.precise) {
+              const SkipOutputs bend_outputs = run(frame, share, settings, form.thin, SHIPPED[0].every_writer);
+              precise_apart = apart(all_first, bend_outputs, race_free);
+              for (size_t pixel = 0; pixel < PIXELS; ++pixel) {
+                if (race_free(pixel)) precise_most = std::max(precise_most, std::abs(int{all_first.occlusion[pixel]} - int{bend_outputs.occlusion[pixel]}));
+              }
+            }
+            const bool precise_bar = precise_most <= 1 && precise_apart <= all_varying;
+            precise_misses += precise_bar ? 0 : 1;
+            // D8-G5 (case 13's rule at 4K): the pick's tier against the 1920 tier forced, outside the owned rest.
+            const bool extended = form.thin || form.sun_disk > 0.f;
+            const size_t variant = (form.sun_disk > 0.f) ? 2 : 0;
+            const ID3D11ComputeShader* picked = sss::internal::BendShader(objects, extended, variant);
+            const bool short_pick = picked == (extended ? objects.bend_extended_short[variant] : objects.bend_short).Get()
+                                    || picked == (extended ? objects.bend_extended_steps_short[variant] : objects.bend_steps_short).Get();
+            const size_t tiers_apart = apart(owned_first, run(frame, share, settings, form.thin, long_tier(shipped.owned)), [&](size_t pixel) { return rest[pixel] == 0; });
+            short_picks += short_pick ? 1 : 0;
+            std::printf("   %s, %ux%u, %s, %s, Length %d: light (%d, %d); one dispatch twice: owned %zu far + %zu within %d px (all writers' %zu far); "
+                        "holes %zu, extra %zu; varying in %d runs: owned %zu outside the rest (every writer %zu); race-free pixels apart: owned vs "
+                        "every writer %zu, precise vs Bend's bytes %zu (most %d codes: SHOULD-2 bar %s); %s tier vs the 1920 tier forced %zu apart "
+                        "outside the rest\n",
+                        shipped.name, share.width, share.height, scene.name, form.name, static_cast<int>(samples), light_x, light_y, owned_far, owned_rest,
+                        REACH, all_far, holes, extra, RUNS, owned_varying, all_varying, picture_apart, precise_apart, precise_most,
+                        precise_bar ? "met" : "MISSED", short_pick ? "512" : "1920", tiers_apart);
+            CHECK(!short_pick || tiers_apart == 0);
+            CHECK(owned_far == 0 && owned_rest <= 130);
+            CHECK(holes == 0 && extra == 0);
+            CHECK(owned_varying == 0);
+            CHECK(picture_apart == 0);
+            most_rest = std::max(most_rest, owned_rest);
+            if (scene.in_view) CHECK(all_far > 1000);  // CONTROL
+            if (shipped.precise || form.thin || samples != 240.f) continue;
+            // CONTROLS: the mutants on the plain form.
+            const Writers a_writers = count_writers(frame, share, settings, false, mutant_a);
+            const Writers b_writers = count_writers(frame, share, settings, false, mutant_b);
+            size_t a_far = 0;
+            size_t b_holes = 0;
+            for (size_t pixel = 0; pixel < PIXELS; ++pixel) {
+              a_far += (a_writers.most[pixel] > 1 && beyond_reach(pixel)) ? 1 : 0;
+              b_holes += (all_writers.total[pixel] > 0 && b_writers.total[pixel] == 0) ? 1 : 0;
+            }
+            const size_t all_tiers_apart = apart(all_first, run(frame, share, settings, false, long_tier(shipped.every_writer)), [](size_t) { return true; });
+            std::printf("   %ux%u, %s, CONTROLS: mutant A one dispatch twice %zu far, mutant B holes %zu; every writer's tier vs the 1920 tier "
+                        "forced %zu apart\n",
+                        share.width, share.height, scene.name, a_far, b_holes, all_tiers_apart);
+            if (scene.in_view) CHECK(a_far > 1000 && b_holes > 0 && all_tiers_apart > 0);
+          }
+        }
+      }
+      std::printf("   %ux%u, %s: every writer's outputs varying in %zu pixels over its 12 forms (CONTROL%s)\n", share.width, share.height, scene.name,
+                  control_varying, scene.in_view ? ", must be > 0" : ": numbers");
+      if (scene.in_view) CHECK(control_varying > 0);
+    }
+  }
+  std::printf("   the near-light rest's most: %zu pixels (bar 130); %d configs on the 512 tier (G5, not vacuous: > 0); SHOULD-2's "
+              "precise bar missed in %zu configs (numbers for ATN)\n",
+              most_rest, short_picks, precise_misses);
+  CHECK(short_picks > 0);
+  // The module's own passes back.
+  runtime.objects = {};
+}
+
+// 17. NearLightShare (R-689, osa_ RF9; numbers for ATN) on the hardware GPU at 3840 x 2160, 100%: Bend's sun march leaves
+// out samples nearer the light's screen point than 0.5 of the pixel's own distance (bend_sss_gpu.hlsli: the divide by
+// the distance magnifies the depth's error there; ATN's stripes along the 64-pixel rings, Attila). The module's plain
+// passes (own_) against the same with 0 (near0_: BEND_SSS_NEAR_LIGHT_SHARE=0, Bend's own) on case 14's box scene, the
+// sun behind the camera (its point on the ground) and in front (in the sky), Length 240 and 960: within 2 x Length
+// screen pixels of the point (where the cut can reach), the surface pixels whose shadow (over half) differs from the
+// CPU's ray-traced one, as shadows the truth lacks and shadows missed, and the pixels the two forms write apart.
+// CONTROL (must differ): the two forms apart in some pixels.
+static void TestNearLight(const std::string& before_folder) {
+  std::printf("17. NearLightShare 0.5 against 0 (R-689) on the hardware GPU at 3840 x 2160\n");
+  REQUIRE(sizeof(void*) == 8);
+  MakeDevice(false);
+  constexpr UINT WIDTH = 3840;
+  constexpr UINT HEIGHT = 2160;
+  const auto folder = std::filesystem::path(before_folder).parent_path() / "r621_cso";
+  const auto load = [&](const std::string& name) { return LoadCso((folder / name).string()); };
+  const std::array<std::array<ComPtr<ID3D11ComputeShader>, 2>, 2> forms = {{{load("own_sss_bend.cso"), load("own_sss_bend_short.cso")},
+                                                                            {load("near0_sss_bend.cso"), load("near0_sss_bend_short.cso")}}};
+  auto& objects = sss::internal::runtime.objects;
+  const std::vector<Box> boxes = SkipBoxScene();
+  const Camera camera = MakeCamera(WIDTH, HEIGHT);
+  struct Scene {
+    const char* name;
+    Vector sun;
+  };
+  const std::array<Scene, 2> scenes = {{{"sun behind (its point on the ground)", SunAt(camera, 0.1f, -0.3f, true)}, {"sun in view", SunAt(camera, 0.1f, 0.3f, false)}}};
+  size_t control = 0;
+  for (const Scene& scene : scenes) {
+    const Frame frame = MakeFrame(WIDTH, HEIGHT, boxes, scene.sun);
+    const Vector to_sun = {-frame.sun[0], -frame.sun[1], -frame.sun[2]};
+    std::vector<uint8_t> truth(frame.picture.hit.size());
+    for (size_t pixel = 0; pixel < truth.size(); ++pixel) {
+      float distance = 0.f;
+      truth[pixel] = (frame.picture.hit[pixel] != -2 && Occluder(boxes, frame.picture.position[pixel], to_sun, 1e30f, &distance) >= 0) ? 1 : 0;
+    }
+    for (const float samples : {240.f, 960.f}) {
+      sss::Settings settings = Defaults();
+      settings.samples = samples;
+      std::array<std::vector<uint8_t>, 2> occlusion;
+      std::array<float, 2> light = {};
+      for (size_t form = 0; form < forms.size(); ++form) {
+        REQUIRE(sss::internal::Prepare(device.Get(), WIDTH, HEIGHT));
+        objects.bend = forms[form][0];
+        objects.bend_short = forms[form][1];
+        RunFrame(frame, settings);
+        occlusion[form] = ReadView<uint8_t>(objects.occlusion_srv.Get());
+        const auto parameters = ReadBuffer<float>(objects.parameters.Get());
+        light = {parameters[0], parameters[1]};
+      }
+      const float reach = 2.f * samples;
+      size_t surface = 0;
+      std::array<size_t, 2> false_shadows = {};
+      std::array<size_t, 2> missed = {};
+      // The pixels the two forms write apart beyond the near-light rest (137 px, Chebyshev: R-621's racy pixels
+      // there), and of those the ones each form shadows as the CPU does; the rest's apart alone.
+      size_t apart = 0;
+      size_t apart_rest = 0;
+      std::array<size_t, 2> right = {};
+      for (UINT y = 0; y < HEIGHT; ++y) {
+        for (UINT x = 0; x < WIDTH; ++x) {
+          const size_t pixel = (static_cast<size_t>(y) * WIDTH) + x;
+          const float dx = static_cast<float>(x) + 0.5f - light[0];
+          const float dy = static_cast<float>(y) + 0.5f - light[1];
+          if (frame.picture.hit[pixel] == -2 || ((dx * dx) + (dy * dy)) > reach * reach) continue;
+          ++surface;
+          for (size_t form = 0; form < forms.size(); ++form) {
+            const bool shadowed = occlusion[form][pixel] > 127;
+            false_shadows[form] += (shadowed && truth[pixel] == 0) ? 1 : 0;
+            missed[form] += (!shadowed && truth[pixel] != 0) ? 1 : 0;
+          }
+          if (occlusion[0][pixel] == occlusion[1][pixel]) continue;
+          if (std::max(std::abs(dx), std::abs(dy)) <= 137.f) {
+            ++apart_rest;
+            continue;
+          }
+          ++apart;
+          for (size_t form = 0; form < forms.size(); ++form) right[form] += ((occlusion[form][pixel] > 127) == (truth[pixel] != 0)) ? 1 : 0;
+        }
+      }
+      control += apart;
+      std::printf("   %s, Length %.0f: light at (%.0f, %.0f); of %zu surface pixels within %.0f px, against the CPU's shadow (occluders only: "
+                  "no back faces): 0.5 (shipped) %zu shadows the truth lacks, %zu missed; 0 %zu, %zu; the two apart in %zu beyond 137 px (0.5 as the "
+                  "CPU in %zu of them, 0 in %zu), %zu within (the near-light rest)\n",
+                  scene.name, samples, light[0], light[1], surface, reach, false_shadows[0], missed[0], false_shadows[1], missed[1], apart, right[0],
+                  right[1], apart_rest);
+    }
+  }
+  std::printf("   (The extended forms keep NearLightShare 0.5 from SetDefaults at run time: not measured here, the same cut.)\n");
+  std::printf("   CONTROL the two forms apart beyond the near-light rest in %zu pixels (must be > 0)\n", control);
+  CHECK(control > 0);
+  objects = {};
+}
+#endif
+
 // ---- --time -----------------------------------------------------------------------------------------------------------
 
 // The median GPU time (ms) of `work` over 30 frames, after 5 to warm up.
@@ -1827,9 +3395,10 @@ static void Time(const std::string& before) {
   const Frame frame = MakeFrame(3840, 2160, boxes, {0.25f, -0.55f, -0.8f});
   sss::internal::runtime.albedo_power = 2.f;
   struct Row {
-    const char* name;
+    std::string name;
     sss::Settings settings;
     bool thin;
+    size_t full;  // its row at Full Resolution
   };
   sss::Settings base = Defaults();
   sss::Settings auto_thickness = base;
@@ -1842,17 +3411,29 @@ static void Time(const std::string& before) {
   softer.sun_disk = 0.5f;
   sss::Settings softness = base;
   softness.softness = 2.f;
-  const std::array<Row, 6> rows = {{{"rows off", base, false},
-                                    {"Softness 2 px (today's blur)", softness, false},
-                                    {"Auto Thickness", auto_thickness, false},
-                                    {"Light Through Banners", banners, true},
-                                    {"+ Coloured Shadows", coloured, true},
-                                    {"Softer Away from the Caster 0.5", softer, false}}};
-  double off = 0.0;
+  std::vector<Row> rows = {{"rows off", base, false, 0},
+                           {"Softness 2 px (today's blur)", softness, false, 1},
+                           {"Auto Thickness", auto_thickness, false, 2},
+                           {"Light Through Banners", banners, true, 3},
+                           {"+ Coloured Shadows", coloured, true, 4},
+                           {"Softer Away from the Caster 0.5", softer, false, 5}};
+#ifndef SSS_ROW_BEFORE
+  // Resolution (Experimental) below Full: rows off, + Coloured Shadows and Softer, each also against its row at Full.
+  for (const auto& [label, resolution] : {std::pair{"3/4", 0.75f}, std::pair{"1/2", 0.5f}, std::pair{"1/4", 0.25f}}) {
+    for (const size_t full : {0u, 4u, 5u}) {
+      Row row = rows[full];
+      row.name = "Resolution " + std::string(label) + ": " + rows[full].name;
+      row.settings.resolution = resolution;
+      rows.push_back(row);
+    }
+  }
+#endif
+  std::vector<double> times;
   for (const auto& row : rows) {
-    const double milliseconds = GpuMilliseconds([&] { RunFrame(frame, row.settings, row.thin); });
-    if (&row == &rows[0]) off = milliseconds;
-    std::printf("   %-34s %.3f ms (%+.3f)\n", row.name, milliseconds, milliseconds - off);
+    times.push_back(GpuMilliseconds([&] { RunFrame(frame, row.settings, row.thin); }));
+    std::printf("   %-52s %.3f ms (%+.3f)", row.name.c_str(), times.back(), times.back() - times[0]);
+    if (row.full + 1 != times.size()) std::printf(", %+.3f against Full", times.back() - times[row.full]);
+    std::printf("\n");
   }
   // O-SS5 (G1, plan_1117 designs\sss_scale_thickness.md): sss_bend below 100% render scale, the render's depth in the
   // top-left of the 3840 x 2160 screen's (as the DLSS addon draws it), A' (screen steps, the add-on's) against C (the form
@@ -2261,7 +3842,7 @@ static void TestTiers() {
                                             frame.camera.height, samples, (settings == &softer) ? ", Softer" : "",
                                             picked_short ? "512" : "1920");
       // Not vacuous: more than 100 pixels over half (the smallest frame's 178 at 320 x 180).
-      CompareRuns(label.c_str(), ours, theirs, same, 100);
+      CompareRuns(label.c_str(), ours, theirs, same, uint8_t{127}, 100);
       if (same && settings == &softer) {
         // CompareRuns' apart: no run of one side gives a value a run of the other gave; and over 100 pixels with a
         // penumbra in every run of both (stable, not 0).
@@ -2391,13 +3972,10 @@ static void TestSameSurface(const std::string& before_folder) {
 static void TestScreenSteps(const std::string& before_folder) {
   std::printf("11. screen steps (O-SS5)\n");
   MakeDevice();
-  const auto load = [&](const char* name) {
-    const auto code = ReadFile(before_folder + "\\" + name + ".cso");
-    REQUIRE(!code.empty());
-    ComPtr<ID3D11ComputeShader> shader;
-    REQUIRE(SUCCEEDED(device->CreateComputeShader(code.data(), code.size(), nullptr, shader.GetAddressOf())));
-    return shader;
-  };
+  // O2: the module's Bend every writer's (the pinned A', C and today's racy writes alike).
+  REQUIRE(sss::internal::Prepare(device.Get(), DISPLAY_W, DISPLAY_H));
+  UseEveryWriter(before_folder);
+  const auto load = [&](const char* name) { return LoadCso(before_folder + "\\" + name + ".cso"); };
   const StepShaders shaders = {.today = load("sss_bend_bc423ef9d"),
                                .today_find = load("sss_bend_extended_find_bc423ef9d"),
                                .nearest = load("sss_bend_control1"),
@@ -2967,12 +4545,322 @@ static void TestScreenSteps(const std::string& before_folder) {
   sss::internal::runtime.objects = {};
 }
 
+// `measure(after)`'s GPU times in turns (before, after, before, after), said as a row: their means, the difference and
+// the noise (A/A: the two before, B/B: the two after), SLOWER where after is slower by more than both.
+static void TimeRow(const std::string& name, const char* before_name, const char* after_name, const std::function<double(bool)>& measure) {
+  std::array<double, 4> milliseconds = {};
+  for (size_t turn = 0; turn < milliseconds.size(); ++turn) milliseconds[turn] = measure((turn % 2) == 1);
+  const double before = (milliseconds[0] + milliseconds[2]) / 2.0;
+  const double after = (milliseconds[1] + milliseconds[3]) / 2.0;
+  const double noise_before = std::abs(milliseconds[2] - milliseconds[0]);
+  const double noise_after = std::abs(milliseconds[3] - milliseconds[1]);
+  std::printf("   %-78s %s %.3f ms, %s %.3f ms (%+.3f; A/A %.3f, B/B %.3f)%s\n", name.c_str(), before_name, before, after_name, after, after - before,
+              noise_before, noise_after, (after - before > std::max(noise_before, noise_after)) ? " SLOWER" : "");
+}
+
+// --block-skip-gpu's times: this tree's Bend passes without the skips (run.ps1's ref_: BEND_SSS_NO_SKIP, R-620's
+// round in, so the rows time the skips alone) against them as shipped (BendShader's pick: below each form's skip Length
+// its *_noskip twin, ref_'s bytes; Shogun 2's passes without the skips) on the hardware GPU at 3840 x 2160 (or `width` x
+// `height`; WARP: --block-skip-time-warp, a smoke run whose times mean nothing), each the median of 30 frames of the
+// module (the light mode's: its frame's first light draw, the pick and the march), in turns without, with, without,
+// with: each row their means, the difference and the noise (A/A: the two without, B/B: the two with),
+// SLOWER where this tree's is slower by more than both. Rows: plain (Banners 0), the shipped default (sss_bend_extended:
+// Light Through Banners 0.35 + Coloured Shadows, the banners' depth this frame), extended_find (Softer), Banners 0.35
+// alone (the sun on the light mode's pass: sss_bend_extended without Find), the light mode with 8 and 32 torches
+// (SkipTorches: 32 fill sss_lights' budget); Length 60, 120, 240, 480, 960 and 1920 (BlockSkipQuads' quads at 100%:
+// (Length - 9) / 4; at 58%, Length x 0.58 rounded up to fours); 100% and 58% render scale; the box scene, the dense
+// pillars (the skip's worst case) and the box with the sun in view (no light rows). Then Shogun 2's sss00 (the cascades)
+// and sss01 (groupshared 15,872 -> 17,856 bytes: 6 -> 5 groups an SM on an RTX 5090) at its default 120 samples, 240,
+// 480 and 3840 (its rows 0, 1, 2 and 5: 24, 54, 114 and 954 quads), the box scene.
+#ifndef SSS_ROW_BEFORE  // skip twins + Settings::resolution: not in 50ba8be34's header; main calls it only outside SSS_ROW_BEFORE
+static void TimeBlockSkip(const std::string& before_folder, D3D_DRIVER_TYPE driver, UINT width, UINT height) {
+  std::printf("--block-skip-gpu: this tree's Bend passes without the skips against them as shipped at %u x %u\n", width, height);
+  MakeDevice(driver == D3D_DRIVER_TYPE_WARP);
+  sss::internal::use_skip_twins = true;
+  const auto folder = std::filesystem::path(before_folder).parent_path() / "e2_cso";
+  const BendPasses fresh = LoadBendPasses(folder, "new_");
+  const BendPasses old = LoadBendPasses(folder, "ref_");
+  const std::vector<LightInstance> torches = SkipTorches();
+  const auto buffer = MakeBuffer(static_cast<UINT>(torches.size() * sizeof(LightInstance)), D3D11_BIND_VERTEX_BUFFER, torches.data());
+  const lights::Instances drawn = {.buffer = buffer.Get(), .first = 0, .count = static_cast<UINT>(torches.size()), .stride = sizeof(LightInstance),
+                                   .position = offsetof(LightInstance, light), .colour = offsetof(LightInstance, colour)};
+  const auto render_width = static_cast<UINT>(std::lround(width * 0.58));
+  const auto render_height = static_cast<UINT>(std::lround(height * 0.58));
+  auto& runtime = sss::internal::runtime;
+  const auto time_row = [](const std::string& name, const auto& measure) { TimeRow(name, "no skips", "skips", measure); };
+  struct Row {
+    const char* name;
+    float thin_light;
+    bool coloured;
+    float sun_disk;
+    uint32_t lights;
+  };
+  constexpr std::array<Row, 6> ROWS = {{{"plain (Banners 0)", 0.f, false, 0.f, 0},
+                                        {"extended (Banners 0.35 + Coloured: the default)", 0.35f, true, 0.f, 0},
+                                        {"extended_find (Softer)", 0.f, false, 0.5f, 0},
+                                        {"extended (Banners 0.35 alone: the light mode's pass)", 0.35f, false, 0.f, 0},
+                                        {"light mode, 8 torches", 0.f, false, 0.f, 8},
+                                        {"light mode, 32 torches", 0.f, false, 0.f, 32}}};
+  struct Scene {
+    const char* name;
+    std::vector<Box> boxes;
+    Vector sun;
+    bool lights;  // the light mode's rows too
+  };
+  const std::array<Scene, 3> scenes = {{{"box", SkipBoxScene(), BOX_SUN, true},
+                                        {"dense", SkipDenseScene(), BOX_SUN, true},
+                                        {"box, sun in view", SkipBoxScene(), SKIP_SUN_IN_VIEW, false}}};
+  // One frame of `row` with the passes in the module's slots (UseBendPasses' way) at 100% or 58% render scale.
+  const auto measure = [&](const Row& row, const sss::Settings& settings, const Frame& frame, bool full) {
+    twattila::frame_history::render_width = full ? 0 : render_width;
+    twattila::frame_history::render_height = full ? 0 : render_height;
+    if (row.lights == 0) return GpuMilliseconds([&] { RunFrame(frame, settings, row.thin_light > 0.f); });
+    REQUIRE(LightFrames(frame, std::span(torches), row.lights, 0.f, 0, settings));
+    return GpuMilliseconds([&] {
+      ++runtime.frame;
+      runtime.computed_frame = runtime.frame;
+      lights::OnLightDraw(context.Get(), drawn);
+    });
+  };
+  for (const auto& scene : scenes) {
+    for (const bool full : {true, false}) {
+      const Frame frame = full ? MakeFrame(width, height, scene.boxes, scene.sun)
+                               : ScaledFrame(width, height, render_width, render_height, scene.boxes, scene.sun);
+      for (const float samples : {60.f, 120.f, 240.f, 480.f, 960.f, 1920.f}) {
+        for (const auto& row : ROWS) {
+          if (row.lights != 0 && !scene.lights) continue;
+          sss::Settings settings = Defaults();
+          settings.samples = samples;
+          settings.thin_light = row.thin_light;
+          settings.coloured = row.coloured;
+          settings.sun_disk = row.sun_disk;
+          char name[160];
+          std::snprintf(name, sizeof(name), "%s %s, Length %4.0f, %s", scene.name, full ? "100%" : " 58%", samples, row.name);
+          time_row(name, [&](bool fresh_side) {
+            if (fresh_side) {
+              UseBendPasses(fresh, &old);
+            } else {
+              UseBendPasses(old);
+            }
+            return measure(row, settings, frame, full);
+          });
+        }
+      }
+    }
+  }
+  // Resolution below Full (the add-on's 3/4, 1/2 and 1/4; its low march over a smaller texture, fewer samples): BendShader
+  // takes the twins there at every Length until this is timed. Each form at its cut Length and the next one up, 100% and
+  // 58% render scale, the box scene: "shipped" (ref_ against the pick: the twins, ref_'s bytes; within noise) and "skip
+  // forced" (ref_ against new_ in every slot, the twins off: numbers for a later cut, nothing ships them).
+  constexpr std::array<float, ROWS.size()> CUT_LENGTHS = {480.f, 240.f, 240.f, 960.f, 960.f, 960.f};  // ROWS' order
+  const std::array<Frame, 2> box_frames = {MakeFrame(width, height, SkipBoxScene(), BOX_SUN),
+                                           ScaledFrame(width, height, render_width, render_height, SkipBoxScene(), BOX_SUN)};
+  for (const float resolution : {0.75f, 0.5f, 0.25f}) {
+    for (const bool full : {true, false}) {
+      for (size_t index = 0; index < ROWS.size(); ++index) {
+        const Row& row = ROWS[index];
+        for (const float samples : {CUT_LENGTHS[index], CUT_LENGTHS[index] * 2.f}) {
+          sss::Settings settings = Defaults();
+          settings.samples = samples;
+          settings.thin_light = row.thin_light;
+          settings.coloured = row.coloured;
+          settings.sun_disk = row.sun_disk;
+          settings.resolution = resolution;
+          char name[160];
+          std::snprintf(name, sizeof(name), "box %s, Resolution %.2f, Length %4.0f, %s", full ? "100%" : " 58%", resolution, samples, row.name);
+          const Frame& frame = box_frames[full ? 0 : 1];
+          time_row(std::string(name) + ", shipped", [&](bool fresh_side) {
+            if (fresh_side) {
+              UseBendPasses(fresh, &old);
+            } else {
+              UseBendPasses(old);
+            }
+            return measure(row, settings, frame, full);
+          });
+          time_row(std::string(name) + ", skip forced (numbers)", [&](bool fresh_side) {
+            sss::internal::use_skip_twins = !fresh_side;
+            UseBendPasses(fresh_side ? fresh : old);
+            const double milliseconds = measure(row, settings, frame, full);
+            sss::internal::use_skip_twins = true;
+            return milliseconds;
+          });
+        }
+      }
+    }
+  }
+  twattila::frame_history::render_width = 0;
+  twattila::frame_history::render_height = 0;
+
+  const Frame frame = MakeFrame(width, height, SkipBoxScene(), BOX_SUN);
+  const ShogunInputs inputs = MakeShogunInputs(frame, false);
+  const Texture output = MakeTexture(width, height, DXGI_FORMAT_R8_UNORM, nullptr, 0, D3D11_BIND_UNORDERED_ACCESS);
+  ComPtr<ID3D11UnorderedAccessView> output_uav;
+  REQUIRE(SUCCEEDED(device->CreateUnorderedAccessView(output.texture.Get(), nullptr, output_uav.GetAddressOf())));
+  for (const std::string pass : {"s2_sss00", "s2_sss01"}) {
+    const auto before = LoadCso((folder / ("ref_" + pass + ".cso")).string());
+    const auto after = LoadCso((folder / ("new_" + pass + ".cso")).string());
+    for (const float samples_row : {0.f, 1.f, 2.f, 5.f}) {
+      const auto settings = ShogunInjection({{offsetof(shogun2::ShaderInjectData, sss_samples), samples_row}});
+      const int samples = 120 << static_cast<int>(samples_row);
+      time_row("Shogun 2 " + pass + ", " + std::to_string(samples) + " samples" + ((samples_row == 0.f) ? " (the default)" : ""), [&](bool fresh_side) {
+        return GpuMilliseconds([&] {
+          RunShogunPass(frame, inputs, output, output_uav.Get(), fresh_side ? after.Get() : before.Get(), pass == "s2_sss00", true, settings.Get(), {}, false);
+        });
+      });
+    }
+  }
+  sss::internal::runtime.objects = {};
+}
+#endif
+
+// --owner-gpu (R-621's speed gate, kab2_1204 MUST-2; run.ps1 -OwnerGpu, exclusive): the module's 12 Bend forms as
+// df50b413d had them (base_: before R-621) against this tree's default (own_: the owned yield, the march loops
+// df50b413d's) and Precise's (prc_: BEND_SSS_PRECISE_POSITIONS), on the hardware GPU at 3840 x 2160,
+// TimeBlockSkip's way (TimeRow: the median of 30 frames, in turns). Rows: plain, the shipped default (Banners 0.35 +
+// Coloured), extended_find (Softer), the light mode with 32 torches; Length 240 (the default), 960 and 1920; 100%, 58%
+// and 50% render scale; the box scene with the sun off screen and in view (no light rows).
+static void TimeOwner(const std::string& before_folder) {
+  constexpr UINT WIDTH = 3840;
+  constexpr UINT HEIGHT = 2160;
+  std::printf("--owner-gpu: df50b413d's Bend forms against this tree's default and Precise at %u x %u\n", WIDTH, HEIGHT);
+  MakeDevice(false);
+  const BendForms base = LoadBendForms(before_folder, "base_");
+  const std::array<std::pair<BendForms, const char*>, 2> trees = {{{LoadBendForms(before_folder, "own_"), "default"},
+                                                                   {LoadBendForms(before_folder, "prc_"), "Precise"}}};
+  const std::vector<LightInstance> torches = SkipTorches();
+  const auto buffer = MakeBuffer(static_cast<UINT>(torches.size() * sizeof(LightInstance)), D3D11_BIND_VERTEX_BUFFER, torches.data());
+  const lights::Instances drawn = {.buffer = buffer.Get(), .first = 0, .count = static_cast<UINT>(torches.size()), .stride = sizeof(LightInstance),
+                                   .position = offsetof(LightInstance, light), .colour = offsetof(LightInstance, colour)};
+  auto& runtime = sss::internal::runtime;
+  struct Row {
+    const char* name;
+    float thin_light;
+    bool coloured;
+    float sun_disk;
+    uint32_t lights;
+  };
+  constexpr std::array<Row, 4> ROWS = {{{"plain (Banners 0)", 0.f, false, 0.f, 0},
+                                        {"extended (Banners 0.35 + Coloured: the default)", 0.35f, true, 0.f, 0},
+                                        {"extended_find (Softer)", 0.f, false, 0.5f, 0},
+                                        {"light mode, 32 torches", 0.f, false, 0.f, 32}}};
+  struct Scene {
+    const char* name;
+    Vector sun;
+    bool lights;  // the light mode's rows too
+  };
+  const std::array<Scene, 2> scenes = {{{"box", BOX_SUN, true}, {"box, sun in view", SKIP_SUN_IN_VIEW, false}}};
+  const std::vector<Box> boxes = SkipBoxScene();
+  for (const auto& scene : scenes) {
+    for (const float share : {1.f, 0.58f, 0.5f}) {
+      const auto render_width = static_cast<UINT>(std::lround(WIDTH * share));
+      const auto render_height = static_cast<UINT>(std::lround(HEIGHT * share));
+      const bool full = share == 1.f;
+      const Frame frame = full ? MakeFrame(WIDTH, HEIGHT, boxes, scene.sun) : ScaledFrame(WIDTH, HEIGHT, render_width, render_height, boxes, scene.sun);
+      for (const float samples : {240.f, 960.f, 1920.f}) {
+        for (const auto& row : ROWS) {
+          if (row.lights != 0 && !scene.lights) continue;
+          sss::Settings settings = Defaults();
+          settings.samples = samples;
+          settings.thin_light = row.thin_light;
+          settings.coloured = row.coloured;
+          settings.sun_disk = row.sun_disk;
+          const bool thin = row.thin_light > 0.f;
+          for (const auto& [tree, tree_name] : trees) {
+            char name[160];
+            std::snprintf(name, sizeof(name), "%s %3.0f%%, Length %4.0f, %s", scene.name, share * 100.f, samples, row.name);
+            TimeRow(name, "base", tree_name, [&](bool tree_side) {
+              REQUIRE(sss::internal::Prepare(device.Get(), WIDTH, HEIGHT));
+              UseBendForms(tree_side ? tree : base);
+              twattila::frame_history::render_width = full ? 0 : render_width;
+              twattila::frame_history::render_height = full ? 0 : render_height;
+              if (row.lights == 0) return GpuMilliseconds([&] { RunFrame(frame, settings, thin); });
+              REQUIRE(LightFrames(frame, std::span(torches), row.lights, 0.f, 0, settings));
+              return GpuMilliseconds([&] {
+                ++runtime.frame;
+                runtime.computed_frame = runtime.frame;
+                lights::OnLightDraw(context.Get(), drawn);
+              });
+            });
+          }
+        }
+      }
+    }
+  }
+  twattila::frame_history::render_width = 0;
+  twattila::frame_history::render_height = 0;
+  runtime.objects = {};
+}
+
 int main(int argc, char** argv) {
   if (argc < 2) {
     std::printf("usage: tests.exe <fc24dbce's plain shaders> [--time]\n");
     return 2;
   }
   const std::string mode = (argc > 2) ? argv[2] : "";
+#ifdef SSS_ROW_BEFORE
+  // run.ps1's build on 50ba8be34's header: case 15's Full outputs alone, next to the shaders.
+  if (mode != "--resolution-dump") return 2;
+  std::ofstream file(std::string(argv[1]) + "\\resolution_full.bin", std::ios::binary);
+  for (const auto& output : FullOutputs(argv[1])) {
+    const uint64_t size = output.size();
+    file.write(reinterpret_cast<const char*>(&size), sizeof(size));
+    file.write(reinterpret_cast<const char*>(output.data()), static_cast<std::streamsize>(output.size()));
+  }
+  std::printf("case 15's Full outputs on 50ba8be34's header: %s\n", file.good() ? "written" : "NOT WRITTEN");
+  return file.good() ? 0 : 1;
+#else
+  if (mode == "--block-skip-gpu") {
+    TimeBlockSkip(argv[1], D3D_DRIVER_TYPE_HARDWARE, 3840, 2160);
+    std::printf(failures == 0 ? "PASS\n" : "%d FAILED\n", failures);
+    return failures == 0 ? 0 : 1;
+  }
+  if (mode == "--block-skip-time-warp") {
+    TimeBlockSkip(argv[1], D3D_DRIVER_TYPE_WARP, 480, 270);
+    std::printf(failures == 0 ? "PASS\n" : "%d FAILED\n", failures);
+    return failures == 0 ? 0 : 1;
+  }
+  if (mode == "--gpu-cases") {
+    TestOneWriter(argv[1]);
+    TestBlockSkip(argv[1], D3D_DRIVER_TYPE_HARDWARE);
+    TestBlockSkipShogun2(argv[1], D3D_DRIVER_TYPE_HARDWARE);
+    std::printf(failures == 0 ? "PASS\n" : "%d FAILED\n", failures);
+    return failures == 0 ? 0 : 1;
+  }
+  if (mode == "--block-skip-4k") {
+    TestBlockSkip(argv[1], D3D_DRIVER_TYPE_HARDWARE);
+    TestBlockSkipShogun2(argv[1], D3D_DRIVER_TYPE_HARDWARE);
+    std::printf(failures == 0 ? "PASS\n" : "%d FAILED\n", failures);
+    return failures == 0 ? 0 : 1;
+  }
+  if (mode == "--block-skip-warp-4k") {
+    warp_4k = true;
+    TestBlockSkip(argv[1], D3D_DRIVER_TYPE_WARP);
+    TestBlockSkipShogun2(argv[1], D3D_DRIVER_TYPE_WARP);
+    std::printf(failures == 0 ? "PASS\n" : "%d FAILED\n", failures);
+    return failures == 0 ? 0 : 1;
+  }
+  if (mode == "--writes-diagnosis") {
+    writes_diagnosis = true;
+    TestBlockSkip(argv[1], D3D_DRIVER_TYPE_HARDWARE);
+    std::printf(failures == 0 ? "PASS\n" : "%d FAILED\n", failures);
+    return failures == 0 ? 0 : 1;
+  }
+  if (mode == "--owner-gpu") {
+    TimeOwner(argv[1]);
+    std::printf(failures == 0 ? "PASS\n" : "%d FAILED\n", failures);
+    return failures == 0 ? 0 : 1;
+  }
+  if (mode == "--near-light") {
+    TestNearLight(argv[1]);
+    std::printf(failures == 0 ? "PASS\n" : "%d FAILED\n", failures);
+    return failures == 0 ? 0 : 1;
+  }
+  if (mode == "--block-skip") {
+    TestBlockSkip(argv[1], D3D_DRIVER_TYPE_WARP);
+    TestBlockSkipShogun2(argv[1], D3D_DRIVER_TYPE_WARP);
+    std::printf(failures == 0 ? "PASS\n" : "%d FAILED\n", failures);
+    return failures == 0 ? 0 : 1;
+  }
   if (mode != "--time-only") {
     TestRowsOff(argv[1]);
     TestAutoThickness();
@@ -2987,8 +4875,12 @@ int main(int argc, char** argv) {
     TestScreenSteps(argv[1]);
     TestSameSurface(argv[1]);
     TestTiers();
+    TestBlockSkip(argv[1], D3D_DRIVER_TYPE_WARP);
+    TestBlockSkipShogun2(argv[1], D3D_DRIVER_TYPE_WARP);
+    TestResolution(argv[1]);
   }
   if (mode == "--time" || mode == "--time-only") Time(argv[1]);
   std::printf(failures == 0 ? "PASS\n" : "%d FAILED\n", failures);
   return failures == 0 ? 0 : 1;
+#endif
 }

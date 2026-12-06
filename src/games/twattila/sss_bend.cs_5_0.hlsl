@@ -127,7 +127,14 @@ void WriteExtended(DispatchParameters dp, int2 xy, float result, ExtendedResult 
     if (result > 0.5f) InterlockedAnd(t_rw_light_mask[xy], ~(1u << light_index));
     return;
   }
-  dp.OutputTexture[xy] = result;
+  // R-620 (as bend_sss_gpu.hlsli's plain write, BEND_SSS_TEST_UNROUNDED too): the nearest code of the R8_UNORM mask,
+  // the same on every GPU; the penumbra below still from the term as marched.
+#ifdef BEND_SSS_TEST_UNROUNDED
+  const float written = result;
+#else
+  const float written = round(result * 255.f) / 255.f;
+#endif
+  dp.OutputTexture[xy] = written;
 #ifdef BEND_SSS_RACE_MAP
   float race_penumbra = -1.f;
   float3 race_tint = -1.f;
@@ -164,7 +171,7 @@ void WriteExtended(DispatchParameters dp, int2 xy, float result, ExtendedResult 
 #endif
   }
 #ifdef BEND_SSS_RACE_MAP
-  RaceRecord(xy, result, race_penumbra, race_tint);
+  RaceRecord(xy, written, race_penumbra, race_tint);
 #endif
 }
 #endif
@@ -243,12 +250,19 @@ void main(int3 group_id : SV_GroupID, int thread_id : SV_GroupThreadID)
     const uint waves_y = (uint)dispatch.y;
     group_id = int3(local % WAVE_SIZE, (local / WAVE_SIZE) % waves_y, local / (WAVE_SIZE * waves_y));
     light_index = (uint)dispatch.w;
+#ifdef BEND_SSS_TEST_WRITES
+    BendTestPass = 1u;  // test harness only (test/tw_screen_space_shadows case 14)
+#endif
     dp.LightCoordinate = t_sss_light_coordinates[dispatch.w];
     dp.WaveOffset = t_sss_light_dispatches[2 + 2 * low].xy;
     dp.FarFade = 0.f;
+    // R-621's one writer a pixel off: InterlockedAnd's bits do not depend on the writers' order (the look as before).
+    dp.UniqueWrites = false;
     dp.NearLightShare = 0.f;
     dp.FindHit = false;
     dp.FindThin = false;
+    // Its block skip from 128 quads (Length 524 at 100%): an RTX 5090 at 4K was slower with it at 117, faster at 276.
+    dp.BlockSkipQuads = 128;
   }
 #endif
   // Bend's loops take four samples at a time (Hard Shadow Samples are fours, its fade lanes i & 3): the count rounded up
@@ -264,5 +278,8 @@ void main(int3 group_id : SV_GroupID, int thread_id : SV_GroupThreadID)
   const int sample_count = ((int)g_sss_samples + 3) & ~3;
 #endif
   dp.FadeOutSamples = max(min(dp.FadeOutSamples, sample_count - dp.HardShadowSamples) & ~3, 4);
+#ifdef BEND_SSS_TEST_DISPATCH_WRITES
+  BendTestDispatch = g_sss_dispatch;  // test harness only (test/tw_screen_space_shadows case 16)
+#endif
   WriteScreenSpaceShadow(dp, group_id, thread_id, sample_count);
 }
