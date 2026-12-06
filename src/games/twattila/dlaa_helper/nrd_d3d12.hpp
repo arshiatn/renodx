@@ -317,11 +317,8 @@ class Nrd12 {
     return bytes;
   }
 
-  // NRD's frame time (ms), which REBLUR's frame-rate terms read (REBLUR_Common.hlsli ComputeAntilag and
-  // GetTemporalAccumulationParams in its temporal stabilization, REBLUR_Config.hlsli REBLUR_FRAME_RATE_COMPENSATION; not
-  // the occlusion denoiser, which has no stabilization, nor SIGMA). 0: NRD's own clock, the run's real frame times, which
-  // no other run repeats (NRDSettings.h timeDeltaBetweenFrames: "User provided if > 0, otherwise - tracked internally").
-  // The lock step test switch and the recorder set STEADY_FRAME_MS (rt_d3d12.hpp EnsureNrd).
+  // NRD's frame time in ms; 0 = NRD's own clock, which no other run repeats. REBLUR reads it, SIGMA and the occlusion
+  // denoiser do not. Set by RENODX_TW_TEST_LOCKSTEP and the recorder (rt_d3d12.hpp EnsureNrd).
   static constexpr float STEADY_FRAME_MS = 16.66f;
   float fixed_frame_ms = 0.f;
 

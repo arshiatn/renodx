@@ -7078,7 +7078,7 @@ class RtScene12 {
       if (texture.descriptor != 0) Written(resource, texture.format, texture.descriptor);
     }
     const auto made_ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - started).count();
-    if (test_lockstep_) {
+    if (test_lockstep_) {  // also set under the recorder below (kept apart: that one stays behind the recorder's #if)
       made->fixed_frame_ms = Nrd12::STEADY_FRAME_MS;
     }
 #if defined(RENODX_RECORDER)
@@ -12216,7 +12216,7 @@ class RtScene12 {
 #endif
   Stall stall_;                              // LastStall (the worker's, read after its drain)
   // The GPU harness's RENODX_TW_TEST_LOCKSTEP: what a request gets from timing goes by the requests alone, so a run repeats
-  // another's outputs bit for bit (NRD's frame time fixed, Lockstep).
+  // another's outputs bit for bit (NRD's frame time fixed, Lockstep). main.cpp's serial_requests reads the same switch.
   bool test_lockstep_ = GetEnvironmentVariableW(L"RENODX_TW_TEST_LOCKSTEP", nullptr, 0) != 0;
   bool details_ = false;  // the addon's Log Details or profile (this request's): GPU times, markers, the status, the log's lines
   void NoteNrd(uint32_t signal, bool ran) {
