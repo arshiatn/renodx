@@ -3962,11 +3962,9 @@ class RtScene12 {
       const bool unified_asked = (di_flags & dlaa_bridge::RT_DI_UNIFIED) != 0;
       // The worker (a player's U1 helper has no kernel: none starts).
       if constexpr (!UNIFIED_KERNELS.empty()) {
-#if defined(RENODX_RECORDER)
         if (Lockstep() && unified_making_.valid()) {
           unified_making_.wait();
         }
-#endif
         if (unified_making_.valid() && unified_making_.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
           unified_pipelines_ = unified_making_.get();
           // All or none: a route runs only with every pipeline of it (the worker stops at the first it could not make).
@@ -4120,11 +4118,11 @@ class RtScene12 {
     slot_traced_[slot_index] = true;
     slot_clustered_[slot_index] = false;
     ExpireHistory(shared.rt_frame);
-#if defined(RENODX_RECORDER)
-    // The recorder's lock step (a recording's requests, a play-back): every earlier request finished, so what the GPU's
-    // progress gives back, reads and bakes below goes by the requests alone.
-    if (Lockstep()) WaitFor(own_value_);
-#endif
+    // The lock step: every earlier request finished, so what the GPU's progress gives back, reads and bakes below goes by
+    // the requests alone.
+    if (Lockstep()) {
+      WaitFor(own_value_);
+    }
     const uint64_t completed = own_fence_->GetCompletedValue();
     std::erase_if(releases_, [&](const Release& release) {
       if (release.value > completed) return false;
@@ -7432,9 +7430,9 @@ class RtScene12 {
     // The last trace's placed instances past 3/4 of their room: twice it or more, up to the GPU's limit, made on a worker and
     // put in at the first request after, with the kept descs and the counters (the last trace is done; paths requests on
     // their way hold the old TLAS until the release's fence value). No memory for it: a limit half as high (the room stays).
-#if defined(RENODX_RECORDER)
-    if (Lockstep() && placed_growing_.valid()) placed_growing_.wait();
-#endif
+    if (Lockstep() && placed_growing_.valid()) {
+      placed_growing_.wait();
+    }
     if (placed_growing_.valid() && placed_growing_.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
       if (const std::unique_ptr<PlacedRoom> made = placed_growing_.get(); made) {
         ID3D12Resource* carried = made->instances[placed_last_].Get();
@@ -7712,9 +7710,9 @@ class RtScene12 {
       room_note_ = std::format("No memory: {} clusters at most | ", cluster_limit_);
       slow_report_ += std::format("{}[TW ray tracing] {}.", (slow_report_.empty() ? "" : "\n"), room_note_.substr(0, room_note_.size() - 3));
     };
-#if defined(RENODX_RECORDER)
-    if (Lockstep() && cluster_growing_.valid()) cluster_growing_.wait();
-#endif
+    if (Lockstep() && cluster_growing_.valid()) {
+      cluster_growing_.wait();
+    }
     if (cluster_growing_.valid() && cluster_growing_.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
       if (const std::unique_ptr<ClusterRoom> made = cluster_growing_.get(); made) {
         UseClusterRoom(made.get());
@@ -10114,9 +10112,9 @@ class RtScene12 {
     // theirs: without, dense grass met MAX_CANDIDATES and stayed dark, ATN 2026-10-29); grass sets first.
     for (size_t worker = 0; worker < MICROMAP_WORKERS; ++worker) {
       auto& baking = micromap_baking_[worker];
-#if defined(RENODX_RECORDER)
-      if (Lockstep() && baking.valid()) baking.wait();
-#endif
+      if (Lockstep() && baking.valid()) {
+        baking.wait();
+      }
       if (baking.valid() && baking.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
         std::unique_ptr<MicromapBake> baked = baking.get();
         ++micromap_tally_[baked->indices.empty() ? 2 : 0];
@@ -10852,6 +10850,16 @@ class RtScene12 {
     }
 #endif
     return made;
+  }
+
+  // The lock step: what the GPU's progress, the bake threads and the rooms' growth give a request is the requests' alone
+  // (Trace waits for every earlier request and for them), under RENODX_TW_TEST_LOCKSTEP and, the recorder's, while a
+  // recording's requests run and in a play-back.
+  [[nodiscard]] bool Lockstep() const {
+#if defined(RENODX_RECORDER)
+    if (recording_.on || player_) return true;
+#endif
+    return test_lockstep_;
   }
 
 #if defined(RENODX_RECORDER)
@@ -11642,9 +11650,6 @@ class RtScene12 {
     recording_.bytes += written + sizeof(end);
   }
 
-  // The lock step: while a recording's requests run and in a play-back, what the GPU's progress, the bake threads and the
-  // rooms' growth give a request is the requests' alone (Trace waits for every earlier request and for them).
-  [[nodiscard]] bool Lockstep() const { return recording_.on || player_; }
   // A snapshot waiting for the bakes in flight (its last try a few requests ago at most): no new bakes meanwhile.
   [[nodiscard]] bool SnapshotWaiting() const { return snapshot_waited_ != 0 && own_value_ < snapshot_waited_ + 8; }
 #if defined(RENODX_NRD)
@@ -12211,7 +12216,7 @@ class RtScene12 {
 #endif
   Stall stall_;                              // LastStall (the worker's, read after its drain)
   // The GPU harness's RENODX_TW_TEST_LOCKSTEP: what a request gets from timing goes by the requests alone, so a run repeats
-  // another's outputs bit for bit (NRD's frame time fixed).
+  // another's outputs bit for bit (NRD's frame time fixed, Lockstep).
   bool test_lockstep_ = GetEnvironmentVariableW(L"RENODX_TW_TEST_LOCKSTEP", nullptr, 0) != 0;
   bool details_ = false;  // the addon's Log Details or profile (this request's): GPU times, markers, the status, the log's lines
   void NoteNrd(uint32_t signal, bool ran) {
