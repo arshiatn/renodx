@@ -50,6 +50,9 @@ struct SiteCheck {
 // A patch is one instruction's immediate. A mid-function site holds the plugin's own jump, a hand-made stub's site too.
 // A check site is only compared, so its window bounds it.
 // SITES is indexed by label (main.cpp's applied sites too).
+// A page of code memory. WriteNearCode puts the first page's access back over the whole block it wrote, which is right
+// only while a block spans at most two pages: no block is bigger than a page (asserted where each block is sized).
+inline constexpr size_t PAGE_BYTES = 0x1000;
 static_assert([] {
   for (size_t index = 0; index < SITES.size(); ++index) {
     if (SITES[index].label != index) return false;
@@ -80,6 +83,21 @@ static_assert(std::ranges::all_of(HELD_RANGES, [](const HeldRange& range) {
   return site.label == range.label && site.row == range.row && site.kind == SITE_RAW_STUB && range.lo <= site.address
          && site.address + site.length <= range.hi;
 }), "each held range names a hand-made stub's site of its row, inside the range");
+// What the install and the game-start re-check take for granted about a generated table.
+static_assert(std::ranges::all_of(SITES, [](const Site& site) {
+  return site.kind == SITE_CHECK || site.address / PAGE_BYTES == (site.address + site.length - 1) / PAGE_BYTES;
+}), "a written site lies within one page: the loader's write of a site never crosses a page");
+static_assert(std::ranges::all_of(SITES, [](const Site& site) {
+  return std::ranges::all_of(SITES, [&site](const Site& other) {
+    return other.label == site.label || site.address + site.length <= other.address
+           || other.address + other.length <= site.address;
+  });
+}), "no two sites overlap: one row's write would be another's DIFFERS");
+static_assert(std::ranges::all_of(SITES, [](const Site& site) {
+  return std::ranges::none_of(HELD_RANGES, [&site](const HeldRange& range) {
+    return range.label != site.label && site.address < range.hi && site.address + site.length > range.lo;
+  });
+}), "no site shares a byte with another site's held range: the game-start re-check skips only the range's own site");
 
 // What is at a site once it is in: for a hook what to call for the original (a mid-function site: its trampoline; a
 // hand-made stub's site: the stub), and the site's bytes right after (the loader's jump plus any stale tail byte; a
@@ -112,6 +130,16 @@ static_assert(MEDIUM_EXTRA_OFFSET + sizeof(uint32_t) <= MEDIUM_CASCADES.size()
                               || site.length == sizeof(uint32_t);
                      }),
               "a cascade site holds one 32-bit number, as each of Medium's two writes");
+// The four cascade sites by name: main.cpp copies the site's length from MEDIUM_CASCADES at the count or extra offset
+// (IsShadowSizeSite would take an 8-byte one for a size, and the copy would read past Medium's writes).
+static_assert(std::ranges::all_of(std::array{LABEL_SHADOW_COUNT_HIGH, LABEL_SHADOW_COUNT_MAX, LABEL_SHADOW_EXTRA_HIGH,
+                                             LABEL_SHADOW_EXTRA_MAX},
+                                  [](SiteLabel label) {
+                                    const Site& site = SITES[label];
+                                    return site.kind == SITE_PATCH && site.row == ROW_SHADOW_MAP
+                                           && site.length == sizeof(uint32_t);
+                                  }),
+              "each of the four cascade labels is a patch site of the shadow row that holds one 32-bit number");
 
 // READY when the loader and the game build are the ones the sites were made for.
 [[nodiscard]] inline Status CheckIdentity(const LoaderApi& api) {
@@ -173,7 +201,8 @@ static_assert(MEDIUM_EXTRA_OFFSET + sizeof(uint32_t) <= MEDIUM_CASCADES.size()
 // copy and closed again (the loader's own writes look after themselves); execute access stays on, since the loader's
 // own stubs share the page. False when it could not be opened, or when its first and last byte have different access
 // (one access could not be put back for both): nothing is written. *close_error: the Win32 error when it could not be
-// closed again (the bytes are in and the memory stays writable), else 0.
+// closed again (the bytes are in and the memory stays writable), else 0. One access is put back over the whole block:
+// a block is no bigger than a page (PAGE_BYTES).
 [[nodiscard]] inline bool WriteNearCode(uint8_t* code, std::span<const uint8_t> bytes, DWORD* close_error) {
   *close_error = 0;
   MEMORY_BASIC_INFORMATION page = {};
@@ -218,6 +247,7 @@ static_assert(MEDIUM_EXTRA_OFFSET + sizeof(uint32_t) <= MEDIUM_CASCADES.size()
 // loader, the site's jump to it (ApplyJump). On success *applied holds the trampoline (the site's instructions and the
 // jump back) and the bytes written. `handler` runs only while a bit of `gate_mask` is set in *gate. A refused site
 // keeps the game's bytes; the code memory taken for it is not given back (the loader has no call for that).
+static_assert(trampoline::MID_STUB_CAPACITY <= PAGE_BYTES, "a mid-function site's stub is no bigger than a page");
 [[nodiscard]] inline Refusal ApplyMidSite(const LoaderApi& api, const Site& site, trampoline::MidHandler handler,
                                           const std::atomic<uint32_t>* gate, uint32_t gate_mask, AppliedSite* applied) {
   auto* code = static_cast<uint8_t*>(api.code_near_game(trampoline::MID_STUB_FIXED_BYTES + site.length));

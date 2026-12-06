@@ -79,6 +79,19 @@ static_assert([] {
   }
   return true;
 }(), "the model detail row's sites come before the soldier parts row's");
+// The two blocks this file writes into code near the game (patcher.hpp WriteNearCode).
+static_assert(game_code::LAYOUT.bytes <= PAGE_BYTES && game_code::SHADOW_GUARDS.size() <= PAGE_BYTES,
+              "the game code row's stubs and the sprite shadows row's guards are each no bigger than a page");
+// The install loop skips every accepted hand-made stub's site: only these two rows' steps write theirs. Another row's
+// would never be written, yet its row would turn on.
+static_assert(std::ranges::all_of(SITES, [](const Site& site) {
+  return site.kind != SITE_RAW_STUB || site.row == ROW_GAME_CODE || site.row == ROW_SPRITE_SHADOWS;
+}), "a hand-made stub's site belongs to the game code row or the sprite shadows row");
+// The sprite shadows row's step loops over the guards, not over the row's sites: a hand-made stub's site of the row
+// without a guard would be checked, never written and never logged (game_code.hpp's assert: each guard is such a site).
+static_assert(static_cast<size_t>(std::ranges::count_if(SITES, [](const Site& site) {
+  return site.kind == SITE_RAW_STUB && site.row == ROW_SPRITE_SHADOWS;
+})) == game_code::GUARDS.size(), "the sprite shadows row's hand-made stub sites are the guards' and no more");
 inline constexpr DWORD PATH_CAPACITY = 1024;
 inline constexpr wchar_t INI_FILE[] = L"ReShade.ini";
 // MODULE_NAME for the loader's narrow file names (ASCII).
@@ -546,8 +559,9 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
   // the loader cannot put its bytes back, the row stays refused and its log line names the site.
   // A hook cannot come out (a mid-function site is left in like one; no row has one beside another site): a refused
   // row's hook stays in and the game keeps calling it, with the row's bit clear in rows_applied. So the add-on sets a
-  // row's scales_active bits only while the row is in rows_applied, and the one row with two hooks (the grass row)
-  // tests its bit in rows_applied itself (hooks.hpp GrassRowRuns), final from here on.
+  // row's scales_active bits only while the row is in rows_applied, final from here on. Two rows have two hooks: the
+  // grass row tests its bit in rows_applied itself (hooks.hpp GrassRowRuns), and the hand-over row's hooks both pass
+  // their calls on while the row is out (hooks.hpp ModelUpdateEntry, TickEntry).
   block.rows_applied &= ~block.rows_refused;
   for (size_t index = 0; index < SITES.size(); ++index) {
     const Site& site = SITES[index];
