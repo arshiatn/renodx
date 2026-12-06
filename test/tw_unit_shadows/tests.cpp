@@ -1499,9 +1499,100 @@ int main(int argc, char** argv) {
       link::MirrorRestartValues(false, 1, true);
       CHECK(code_key() == "1" && logged.empty() && !link::GameCodePending());
       code_start(nullptr);
+      // The animation pages' count (its row offered). This start read no key (the game's count), once: the row at 0
+      // writes nothing; at 16 writes 16 with one line, pending; the same call again writes nothing more; not offered:
+      // the key left alone, not pending.
+      const std::string pages_entry = "Attila64Plugin.Values|AnimationPages";
+      const auto pages_key = [&pages_entry] {
+        const auto found = config.find(pages_entry);
+        return (found == config.end() ? std::string("absent") : found->second);
+      };
+      // A start that reads the key anew (the detach keeps this start's key: reset by hand) with `text` in the file.
+      const auto pages_start = [&pages_entry](const char* text) {
+        link::Uninstall();
+        link::internal::animation_pages_at_start.reset();
+        link::internal::found.store(link::Found::READY);
+        if (text == nullptr) {
+          config.erase(pages_entry);
+        } else {
+          config[pages_entry] = text;
+        }
+        logged.clear();
+      };
+      scale_block.rows_applied |= plugin::RowBit(plugin::ROW_ANIM_PAGES);
+      scale_block.rows_tried |= plugin::RowBit(plugin::ROW_ANIM_PAGES);
+      pages_start(nullptr);
+      link::MirrorAnimationPages(0);
+      CHECK(pages_key() == "absent" && logged.empty() && !link::AnimationPagesPending()
+            && link::internal::animation_pages_at_start == std::optional<int>(0));
+      link::MirrorAnimationPages(16);
+      CHECK(pages_key() == "16" && logged.size() == 1
+            && lines("engine value AnimationPages: 0x10 at the next start (this start: 0x0)") == 1
+            && link::AnimationPagesPending() && !link::ShadowMapSizePending() && !link::GameCodePending()
+            && !link::ValuesPending());
+      link::MirrorAnimationPages(16);
+      CHECK(pages_key() == "16" && logged.size() == 1 && link::AnimationPagesPending());
+      scale_block.rows_changed.store(plugin::RowBit(plugin::ROW_ANIM_PAGES));
+      link::MirrorAnimationPages(32);
+      CHECK(pages_key() == "16" && logged.size() == 1 && !link::AnimationPagesPending());
+      scale_block.rows_changed.store(0);
+      // The detach: read, mirrored and pending reset, this start's count kept.
+      link::MirrorAnimationPages(32);
+      CHECK(pages_key() == "32" && logged.size() == 2 && link::AnimationPagesPending());
+      link::Uninstall();
+      CHECK(!link::AnimationPagesPending() && !link::internal::animation_pages_read
+            && !link::internal::animation_pages_mirrored.has_value()
+            && link::internal::animation_pages_at_start == std::optional<int>(0));
+      // A start that read 16: the row at 16 is this start's; at 0 written, pending. Both ends of the plugin's range
+      // are a start's count too.
+      pages_start("16");
+      link::MirrorAnimationPages(16);
+      CHECK(pages_key() == "16" && logged.empty() && !link::AnimationPagesPending());
+      link::MirrorAnimationPages(0);
+      CHECK(pages_key() == "0" && lines("engine value AnimationPages: 0x0 at the next start (this start: 0x10)") == 1
+            && link::AnimationPagesPending());
+      for (const auto& [text, pages] : {std::pair{"11", 11}, std::pair{"64", 64}}) {
+        pages_start(text);
+        link::MirrorAnimationPages(pages);
+        CHECK(pages_key() == text && logged.empty() && !link::AnimationPagesPending());
+      }
+      // A hand-edited key that is no plain number, read as the plugin reads it: 0x10 is 16 (this start's), text is 0;
+      // either is written back as the row's count.
+      pages_start("0x10");
+      link::MirrorAnimationPages(16);
+      CHECK(pages_key() == "16" && lines("engine value AnimationPages: 0x10 at the next start (this start: 0x10)") == 1
+            && !link::AnimationPagesPending());
+      pages_start("abc");
+      link::MirrorAnimationPages(0);
+      CHECK(pages_key() == "0" && lines("engine value AnimationPages: 0x0 at the next start (this start: 0x0)") == 1
+            && !link::AnimationPagesPending());
+      // A key out of the plugin's range (it stored nothing): this start is the game's count, so the row at 0 is not
+      // pending and at 16 is.
+      for (const char* text : {"10", "65", "-1"}) {
+        pages_start(text);
+        link::MirrorAnimationPages(0);
+        CHECK(pages_key() == "0" && lines("engine value AnimationPages: 0x0 at the next start (this start: 0x0)") == 1
+              && !link::AnimationPagesPending());
+        link::MirrorAnimationPages(16);
+        CHECK(pages_key() == "16" && link::AnimationPagesPending());
+      }
+      // A start the plugin saw as not DX11: nothing stored, so the row at the key's 16 is pending; APPLIED: not.
+      pages_start("16");
+      route_slot.restart_state = plugin::RESTART_NOT_DX11;
+      CHECK(link::FindTweaks(route_options));
+      logged.clear();
+      link::MirrorAnimationPages(16);
+      CHECK(pages_key() == "16" && logged.empty() && link::AnimationPagesPending());
+      route_slot.restart_state = plugin::RESTART_APPLIED;
+      link::MirrorAnimationPages(16);
+      CHECK(!link::AnimationPagesPending());
       link::Uninstall();
       link::internal::block = nullptr;
       link::Install();
+      std::printf(
+          "7f animation pages: AnimationPages read once as the plugin reads it (in 11..64: that count, else the game's), "
+          "text written again, one line per write, its own pending flag (a NOT_DX11 start: 0), left alone while its row "
+          "is not offered; the detach resets the mirror and keeps this start's count\n");
       std::printf(
           "7f game code: FasterGameCpuCode read once as the plugin reads it (absent / empty / 0x1: on, text: 0), text "
           "written again, one line per write, its own pending flag in both directions, left alone while its row is not "

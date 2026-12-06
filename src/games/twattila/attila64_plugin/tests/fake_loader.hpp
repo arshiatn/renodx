@@ -53,6 +53,8 @@ static uint32_t failing_hook_calls = 0;
 static uint32_t lying_hook_calls = 0;
 // The same for FakeCodeNearGame's calls for more than no bytes.
 static uint32_t failing_code_calls = 0;
+// Every address FakePatch or FakeHook was asked for, refused or not; cleared with the log at a test's init.
+static std::vector<uintptr_t> loader_sites;
 
 static void Expect(bool ok, const char* what) {
   ++checks;
@@ -103,6 +105,7 @@ static void* FakeCodeNearGame(size_t n) noexcept {
 }
 
 static int FakePatch(uintptr_t at, const uint8_t* expect, const uint8_t* bytes, size_t len) noexcept {
+  loader_sites.push_back(at);
   const bool refused = (failing_patch_calls & 1u) != 0;
   failing_patch_calls >>= 1;
   const bool lying = (lying_patch_calls & 1u) != 0;
@@ -118,6 +121,7 @@ static int FakePatch(uintptr_t at, const uint8_t* expect, const uint8_t* bytes, 
 // 32 bytes near the game: [0, len) the copied bytes, then jmp rel32 to at + len; at 16 the way in to fn. The site gets
 // a jmp rel32 to the way in. Lengths 12..15 would overlap the way in, so this stand-in refuses them.
 static void* FakeHook(uintptr_t at, const uint8_t* expect, int len, void* fn) noexcept {
+  loader_sites.push_back(at);
   auto* site = reinterpret_cast<uint8_t*>(at);
   const bool refused = (failing_hook_calls & 1u) != 0;
   failing_hook_calls >>= 1;
@@ -466,10 +470,12 @@ static Plugin ExpectPluginDll(const LoaderApi& api, const wchar_t* dll_path, boo
              && Logged(held_rows_off
                            ? "rows: bone flush on, pass draw on, battle core on, unit lod on, model detail on, shadow map on, "
                              "grass on, grass cells on, campaign trees on, sprites on, game code off, parallel effects on, "
-                             "battle step on, contact split on, sprite shadows off, soldier parts on, hand over off"
+                             "battle step on, contact split on, sprite shadows off, soldier parts on, hand over off, "
+                             "animation pages on"
                            : "rows: bone flush on, pass draw on, battle core on, unit lod on, model detail on, shadow map on, "
                              "grass on, grass cells on, campaign trees on, sprites on, game code on, parallel effects on, "
-                             "battle step on, contact split on, sprite shadows on, soldier parts on, hand over off")
+                             "battle step on, contact split on, sprite shadows on, soldier parts on, hand over off, "
+                             "animation pages on")
              && Logged("EFFECT_WALK_ENTRY 0x32fbf60: applied")
              && Logged("renodx_attila64: site CONTACT_ENTRY 0x5df300: applied")
              && Logged("renodx_attila64: parallel effects mode Off (ini EffectsMode)"),
@@ -504,6 +510,8 @@ static Plugin ExpectPluginDll(const LoaderApi& api, const wchar_t* dll_path, boo
   Expect(rows_line_follows_the_tables, "the rows line: an entry per row, on for each row with a site");
   size_t sites_in = 0;
   for (const Site& site : SITES) {
+    // Without a key nothing is written at these kinds: the site is in with the game's bytes.
+    const bool only_checked = (site.kind == SITE_PATCH || site.kind == SITE_CHECK || site.kind == SITE_DATA);
     if ((DEFAULT_OFF_ROWS & RowBit(static_cast<Row>(site.row))) != 0) {
       char site_line[96];
       std::snprintf(site_line, sizeof(site_line), "renodx_attila64: site %s %#x:", LABEL_WORDS[site.label],
@@ -517,7 +525,7 @@ static Plugin ExpectPluginDll(const LoaderApi& api, const wchar_t* dll_path, boo
     }
     char applied_line[96];
     std::snprintf(applied_line, sizeof(applied_line), "renodx_attila64: site %s %#x: applied%s", LABEL_WORDS[site.label],
-                  site.address, ((site.kind == SITE_PATCH || site.kind == SITE_CHECK) ? " (game's bytes kept)" : ""));
+                  site.address, (only_checked ? " (game's bytes kept)" : ""));
     // A hand-made stub's site that is not written says why, in full: its row's install key 0, the builder's own key
     // not 1, or (the game code row) no stub of its own.
     const char* unwritten_words = "checked (check only)";
@@ -539,9 +547,9 @@ static Plugin ExpectPluginDll(const LoaderApi& api, const wchar_t* dll_path, boo
     }
     ++sites_in;
     Expect(Logged(applied_line) && !Logged(unwritten_line), "each site has its applied line");
-    if (site.kind == SITE_PATCH || site.kind == SITE_CHECK) {
+    if (only_checked) {
       Expect(std::memcmp(reinterpret_cast<const void*>(uintptr_t{site.address}), site.window.data() + SITE_MARGIN, site.length) == 0,
-             "each patch and check site keeps the game's bytes without a key");
+             "each patch, check and data site keeps the game's bytes without a key");
     } else {
       Expect(*reinterpret_cast<const uint8_t*>(site.address) == 0xe9, "each hook and stub site jumps to ours");
     }

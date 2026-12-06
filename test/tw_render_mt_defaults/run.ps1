@@ -139,6 +139,16 @@ Check ($gc.Contains('game_code_row->label = "Faster Game CPU Code (restart)";') 
 Check ($gc.Contains("game_code_row->tooltip = `"Faster versions of some of the game's own CPU code (sprite soldiers), same results.`";")) 'FasterGameCpuCode port tooltip (one sentence)'
 Check ($text -match 'MirrorRestartValues\(loader_frame_cap_row != 0\.f, static_cast<int>\(shadow_map_size\),\s+engine_code_row != 0\.f\);') 'FasterGameCpuCode mirrored for the next start'
 Check ((Read-Source 'graphics_page.hpp') -match '(?s)\.key = "FasterGameCpuCode",.{0,300}?\.label = "Faster Game CPU Code",') 'FasterGameCpuCode 32-bit label unchanged'
+# R-038 (the 64-bit port only): the big battle fix is the engine plugin's animation pages row, a row and key of its own
+# after the 32-bit row (which stays hidden on the port), its count mirrored for the next start, its restart note
+# after it.
+Check ($text.Contains('ANIM_PAGES = twattila::attila64_plugin::ROW_ANIM_PAGES,')) 'PluginRow::ANIM_PAGES = ROW_ANIM_PAGES'
+Check ($text.Contains('{.match = "GraphicsAnimationPages", .plugin_row = PluginRow::ANIM_PAGES},') `
+       -and $text.Contains("{.match = `"GraphicsBigBattleFix`"},`n")) 'GraphicsAnimationPages in GAME_CODE_ROWS with PluginRow::ANIM_PAGES, GraphicsBigBattleFix still hidden on the port'
+Check ($text -match '(?s)animation_pages_choice =\s+std::clamp\(static_cast<int>\(animation_pages_row\), 0,.{0,120}?MirrorAnimationPages\(ANIMATION_PAGE_COUNTS\[animation_pages_choice\]\);') 'the animation pages row''s count mirrored for the next start'
+Check ($text.Contains('constexpr std::array<int, 4> ANIMATION_PAGE_COUNTS = {0, 16, 32, 64};') `
+       -and $text.Contains('.labels = {"Game''s", "16", "32", "64"},') -and $text.Contains('{"GraphicsAnimationPages", 0.f},')) 'GraphicsAnimationPages: Game''s / 16 / 32 / 64, default Game''s, in the Graphics defaults'
+Check ($text.Contains('&& twattila::attila64_plugin_link::AnimationPagesPending();')) 'GraphicsAnimationPages restart note'
 # PK2P P1a (the 64-bit port only): Keep Render Core Free is the engine plugin's render core, its default the plugin's
 # CORE_RENDER bit (32-bit: 0, off; the port: on, PK2P W5), moved to the CPU page after Keep Battle Core Free, shown
 # since its A/B measured it (RENDER_CORE_ROW_MEASURED true, the 11-28 batch), hidden while the plugin built no render

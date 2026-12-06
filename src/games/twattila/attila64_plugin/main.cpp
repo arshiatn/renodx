@@ -9,8 +9,9 @@
 // of them inside a function, through the plugin's own trampoline: trampoline.hpp), and the battle step's pair
 // resolver and contact pass (battle_step.hpp; they work without the add-on too). It also checks the game's engine
 // values for the add-on, writes the restart-only ones, sets the loader's frame cap (tweaks.hpp), writes the shadow map
-// sizes and cascade counts the add-on's keys ask for into the game's shadow setup, and puts hand-made stubs in front
-// of game code (game_code.hpp: the same results, faster). The loader loads it from its plugins folder, after its own
+// sizes and cascade counts the add-on's keys ask for into the game's shadow setup, stores the animation cache's page
+// count the add-on's key asks for into the game's data, and puts hand-made stubs in front of game code
+// (game_code.hpp: the same results, faster). The loader loads it from its plugins folder, after its own
 // patches and before any game code runs; the add-on finds its block once ReShade loads it. Built by build.ps1.
 
 #include <windows.h>
@@ -51,7 +52,7 @@ inline constexpr std::array<std::array<char, ROW_WORD_CAPACITY>, ROW_COUNT> ROW_
     {"bone flush"}, {"pass draw"},        {"battle core"}, {"unit lod"},       {"model detail"},
     {"shadow map"}, {"grass"},            {"grass cells"}, {"campaign trees"}, {"sprites"},
     {"game code"},  {"parallel effects"}, {"battle step"}, {"contact split"},  {"sprite shadows"},
-    {"soldier parts"}, {"hand over"}}};
+    {"soldier parts"}, {"hand over"}, {"animation pages"}}};
 static_assert(std::ranges::none_of(ROW_WORDS, [](const auto& word) { return word.front() == 0 || word.back() != 0; }),
               "a word for every row, with its zero byte");
 // The rows with a site in this build; the rows line shows the others as "-".
@@ -92,6 +93,9 @@ static_assert(std::ranges::all_of(SITES, [](const Site& site) {
 static_assert(static_cast<size_t>(std::ranges::count_if(SITES, [](const Site& site) {
   return site.kind == SITE_RAW_STUB && site.row == ROW_SPRITE_SHADOWS;
 })) == game_code::GUARDS.size(), "the sprite shadows row's hand-made stub sites are the guards' and no more");
+static_assert(std::ranges::all_of(SITES, [](const Site& site) {
+  return (site.kind == SITE_DATA) == (site.label == LABEL_ANIM_PAGES);
+}), "the one data site is the animation pages': the site loop stores the page count at every data site");
 inline constexpr DWORD PATH_CAPACITY = 1024;
 inline constexpr wchar_t INI_FILE[] = L"ReShade.ini";
 // MODULE_NAME for the loader's narrow file names (ASCII).
@@ -328,6 +332,13 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
   // Two Shadow Cascades Under Rays, the same way: the add-on's key is 1 while its row and the rays' shadows are on.
   const int shadow_cascades = values_int(INI_SHADOW_CASCADES, 0);
   const bool shadow_cascades_written = (shadow_cascades == 1 && dx11_route);
+  // The animation cache's page count, the same way. The game reads it only when it makes the cache's pages (its scene
+  // start, an options change), so the one store below at init holds for the whole run.
+  const int animation_pages = values_int(INI_ANIMATION_PAGES, 0);
+  const bool animation_pages_in_range =
+      (animation_pages >= ANIMATION_PAGES_MIN && animation_pages <= ANIMATION_PAGES_MAX);
+  const bool animation_pages_written = (animation_pages_in_range && dx11_route);
+  const auto animation_pages_bits = static_cast<uint32_t>(animation_pages);  // the bytes the data site gets
   for (size_t index = 0; index < SITES.size(); ++index) {
     const Site& site = SITES[index];
     const auto row = static_cast<Row>(site.row);
@@ -381,6 +392,9 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
     } else if (check.refusal == REFUSAL_NONE && site.kind == SITE_MID) {
       check.refusal = ApplyMidSite(*api, site, reinterpret_cast<trampoline::MidHandler>(REPLACEMENTS[site.label]),
                                    &block.scales_active, MID_SITE_SCALES[site.label], &applied_sites[index]);
+    } else if (check.refusal == REFUSAL_NONE && site.kind == SITE_DATA) {
+      ApplyData(site, (animation_pages_written ? reinterpret_cast<const uint8_t*>(&animation_pages_bits) : nullptr),
+                &applied_sites[index]);
     } else if (check.refusal == REFUSAL_NONE) {
       std::array<uint8_t, PATCH_SITE_LONGEST> written = {};
       if (size_rewritten) {
@@ -399,8 +413,9 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
       originals[site.label] = applied_sites[index].original;
       block.rows_applied |= RowBit(row);
       // A patch site that was only checked is in too (the game-start count is the sites in), with its own words; a
-      // check site is only ever checked.
-      if ((site.kind == SITE_PATCH || site.kind == SITE_CHECK) && !size_rewritten && cascade_number == nullptr) {
+      // check site is only ever checked. A data site with nothing to store the same.
+      if (((site.kind == SITE_PATCH || site.kind == SITE_CHECK) && !size_rewritten && cascade_number == nullptr)
+          || (site.kind == SITE_DATA && !animation_pages_written)) {
         loader->log("renodx_attila64: site %s %#x: applied (game's bytes kept)", LABEL_WORDS[site.label], site.address);
       } else {
         loader->log("renodx_attila64: site %s %#x: applied", LABEL_WORDS[site.label], site.address);
@@ -578,7 +593,8 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
   }
   // A row is on only when all of its sites are. A patch, check or hand-made stub's site that went in before a later
   // site of its row failed comes out again (the stub's code stays, unused; the loader has no call to give it back); when
-  // the loader cannot put its bytes back, the row stays refused and its log line names the site.
+  // the loader cannot put its bytes back, the row stays refused and its log line names the site. A data site never
+  // comes out: its row has no other site (patcher.hpp).
   // A hook cannot come out (a mid-function site is left in like one; no row has one beside another site): a refused
   // row's hook stays in and the game keeps calling it, with the row's bit clear in rows_applied. So the add-on sets a
   // row's scales_active bits only while the row is in rows_applied, final from here on. Two rows have two hooks: the
@@ -619,6 +635,18 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
       loader->log("renodx_attila64: shadow cascades: game's counts (ShadowCascades=1 not written: not DX11)");
     } else {
       loader->log("renodx_attila64: shadow cascades: game's counts (ShadowCascades=%d out of range)", shadow_cascades);
+    }
+  }
+  if ((block.rows_applied & RowBit(ROW_ANIM_PAGES)) != 0) {
+    if (animation_pages_written) {
+      loader->log("renodx_attila64: animation pages %u: written", static_cast<uint32_t>(animation_pages));
+    } else if (animation_pages == 0) {
+      loader->log("renodx_attila64: animation pages: game's count");
+    } else if (animation_pages_in_range) {
+      loader->log("renodx_attila64: animation pages: game's count (AnimationPages=%d not written: not DX11)",
+                  animation_pages);
+    } else {
+      loader->log("renodx_attila64: animation pages: game's count (AnimationPages=%d out of range)", animation_pages);
     }
   }
   if ((block.rows_applied & RowBit(ROW_GRASS)) != 0 && !grass_draw_code_read.load(std::memory_order_relaxed)) {

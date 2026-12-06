@@ -120,6 +120,7 @@ inline constexpr auto SOL_FRAME_CAP_KEY = Narrow(plugin::INI_SOL_FRAME_CAP);
 inline constexpr auto SHADOW_MAP_SIZE_KEY = Narrow(plugin::INI_SHADOW_MAP_SIZE);
 inline constexpr auto SHADOW_CASCADES_KEY = Narrow(plugin::INI_SHADOW_CASCADES);
 inline constexpr auto FASTER_GAME_CODE_KEY = Narrow(plugin::INI_FASTER_GAME_CODE);
+inline constexpr auto ANIMATION_PAGES_KEY = Narrow(plugin::INI_ANIMATION_PAGES);
 
 // A restart-only engine value a row writes, by its slot's index: the row's Tweak points `value` at `bits`, where
 // engine_tweaks' Apply writes the slider's bits; the restart mirror copies them, clamped, into ReShade.ini.
@@ -158,6 +159,13 @@ static std::optional<bool> game_code_at_start;
 static bool game_code_read = false;
 static std::optional<int> game_code_mirrored;
 static std::atomic_bool game_code_pending = false;
+// The animation pages' count the same way: the key as this start read it (the plugin stores a count in its range,
+// anything else is the game's own: 0), the key read since the lookup, the key as last read (a plain decimal number;
+// other text: none, so the row writes it again) or written, and whether the row differs from this start's.
+static std::optional<int> animation_pages_at_start;
+static bool animation_pages_read = false;
+static std::optional<int> animation_pages_mirrored;
+static std::atomic_bool animation_pages_pending = false;
 // Under the mutex: the plugin's notices bits already logged.
 static uint32_t notices_logged = 0;
 // Under the mutex: the engine lanes (bit 1 << shift) that read ENGINE_OTHER_MOD, logged once per add-on load (a detach
@@ -379,6 +387,9 @@ inline bool ShadowMapSizePending() {
 }
 inline bool GameCodePending() {
   return internal::game_code_pending.load(std::memory_order_relaxed);
+}
+inline bool AnimationPagesPending() {
+  return internal::animation_pages_pending.load(std::memory_order_relaxed);
 }
 
 // At each init_device until READY, final at the first present (`last`): the loader loads its plugins before the game's
@@ -838,6 +849,41 @@ inline void MirrorShadowCascades(bool two_cascades) {
   }
 }
 
+// Every present with Result() READY on a v2 block, beside MirrorRestartValues: the animation cache's page count for
+// the next start (`pages`: 0 = the game's own count) into ReShade.ini [Attila64Plugin.Values] AnimationPages, which the
+// plugin reads at its init. Only while the plugin offers the row (a row that is not offered leaves its key alone, as
+// Shadow Map Size's). Read once (as Faster Game CPU Code's key: text that is no plain decimal number stays unmirrored
+// and is written back as the row's count), then written only when it differs, with one log line per write. Pending:
+// the row's count against this start's (the key as the plugin read it when in its range, else 0; 0 when the plugin
+// wrote nothing off DX11).
+inline void MirrorAnimationPages(int pages) {
+  namespace plugin = internal::plugin;
+  const std::unique_lock lock(internal::mutex);
+  if (internal::found.load(std::memory_order_relaxed) != Found::READY || !BlockV2()) return;
+  bool pending = false;
+  if ((RowsOffered() & plugin::RowBit(plugin::ROW_ANIM_PAGES)) != 0) {
+    if (!std::exchange(internal::animation_pages_read, true)) {
+      const internal::ValuesKey key = internal::ReadValuesKey(internal::ANIMATION_PAGES_KEY.data(), 0);
+      internal::animation_pages_mirrored = key.mirrored;
+      if (!internal::animation_pages_at_start.has_value()) {
+        internal::animation_pages_at_start =
+            ((key.plugin_read >= plugin::ANIMATION_PAGES_MIN && key.plugin_read <= plugin::ANIMATION_PAGES_MAX)
+                 ? key.plugin_read
+                 : 0);
+      }
+    }
+    const int pages_at_start = (internal::StartNotDx11() ? 0 : *internal::animation_pages_at_start);
+    if (internal::animation_pages_mirrored != pages) {
+      reshade::set_config_value(nullptr, internal::VALUES_SECTION.data(), internal::ANIMATION_PAGES_KEY.data(), pages);
+      internal::animation_pages_mirrored = pages;
+      renodx::utils::log::i(std::format("[Total War] 64-bit Attila: engine value {}: {:#x} at the next start (this start: {:#x})",
+                                        internal::ANIMATION_PAGES_KEY.data(), pages, pages_at_start));
+    }
+    pending = (pages != pages_at_start);
+  }
+  internal::animation_pages_pending.store(pending, std::memory_order_relaxed);
+}
+
 // Every present with Result() READY on a v2 block (the loader's drawing thread): the scale rows' multipliers for the
 // plugin's hooks (attila64_plugin::Scale), the changed ones stored, then scales_active: a scale's bit while it is not
 // neutral and its row is offered (a clear bit: the hook leaves the game's call as it is). One log line when the bits
@@ -925,7 +971,7 @@ inline void Uninstall() {
   internal::callback_failure_logged = false;
   internal::unit_flush_logged.reset();
   // The next READY finds the values again (a kept image's Tweaks too) and reads the keys again; this start's frame cap,
-  // shadow map and game code keys stay.
+  // shadow map, game code and animation pages keys stay.
   internal::tweaks_found = false;
   internal::tweaks_refused = false;
   internal::values_pending = false;
@@ -937,6 +983,9 @@ inline void Uninstall() {
   internal::game_code_read = false;
   internal::game_code_mirrored.reset();
   internal::game_code_pending = false;
+  internal::animation_pages_read = false;
+  internal::animation_pages_mirrored.reset();
+  internal::animation_pages_pending = false;
   internal::notices_logged = 0;
 }
 
