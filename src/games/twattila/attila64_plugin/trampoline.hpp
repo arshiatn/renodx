@@ -34,9 +34,9 @@
 //   copy is the bytes as they are.
 // - the memory is the loader's (LoaderApi::code_near_game), not a search for a free region within 2 GB as theirs, and
 //   the site's bytes are written by the loader (LoaderApi::patch): the plugin never writes game code itself.
-// - a gate in front of the stub: while none of the handler's scale bits is set the game's own instructions run after
-//   13 instructions that keep every register and flag, with no call. The site of the first user runs once per soldier
-//   and frame; SafetyHook's stub always saves everything.
+// - a gate in front of the stub: while none of the handler's bits of its gate word is set the game's own instructions
+//   run after 13 instructions that keep every register and flag, with no call. The site of the first user runs once
+//   per soldier and frame; SafetyHook's stub always saves everything.
 // - the bytes of the site after the jump are int3 (Detours' detour_gen_brk); nothing may run them.
 // A limit shared with SafetyHook's stub: the way on is a ret to a pushed address, which user-mode CET shadow stacks
 // refuse. The loader's exe is not built CET-compatible; a later one that is needs another way on.
@@ -90,8 +90,12 @@ inline constexpr size_t JUMP_BYTES = 5;  // jmp rel32
 //   trampoline:  the site's instructions, jmp site + length
 //   slow:        the registers into a MidContext, handler(context), the registers back, on to context.resume
 // Returns the bytes used (MID_STUB_FIXED_BYTES + the site's). The site's end must be within jmp rel32 reach of the stub
-// (InJumpReach). MXCSR and the x87 state are not saved (as SafetyHook's stub): a handler is compiled code of ours that
-// leaves both alone.
+// (InJumpReach). MXCSR and the x87 state are not saved (as SafetyHook's stub): the sprite site's handler is compiled
+// code of ours that leaves both alone. The hand-over point's handler calls game code: the calls the game's frame
+// handler makes for a hand-over at its frame top. The frame handler makes them with the game's floating-point state
+// set to 1; the frame's draw, inside which the point runs, sets it to 0, and the unit puts 0 back when it is done
+// (hand_over.hpp OnPoint; both state functions are `mov al, 1; ret` in this build). MXCSR and the x87 state after the
+// unit are what those game calls leave, as they leave them at the frame's top today.
 inline size_t BuildMidStub(uintptr_t code, uintptr_t site_address, std::span<const uint8_t> site_bytes,
                            MidHandler handler, const std::atomic<uint32_t>* gate, uint32_t gate_mask,
                            std::array<uint8_t, MID_STUB_CAPACITY>* stub) {

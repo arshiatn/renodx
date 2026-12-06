@@ -109,8 +109,8 @@ inline constexpr auto MODULE_NAME_NARROW = [] {
 
 std::array<AppliedSite, SITES.size()> applied_sites = {};
 
-// The engine rows (battle_step.hpp): each with its switch in core_wanted, its lane of engine_status, and the check of
-// the game code its reasoning stands on, at init and again at the game's start.
+// The engine rows (battle_step.hpp, hand_over.hpp): each with its switch in core_wanted, its lane of engine_status,
+// and the check of the game code its reasoning stands on, at init and again at the game's start.
 struct EngineRow {
   Row row = ROW_COUNT;
   uint32_t core_bit = 0;
@@ -120,7 +120,7 @@ struct EngineRow {
   // Ours (ATN 11-27): set by a check whose only misses were another mod's known spots.
   const bool* other_mod = nullptr;
 };
-inline constexpr std::array<EngineRow, 2> ENGINE_ROWS = {{
+inline constexpr std::array<EngineRow, 3> ENGINE_ROWS = {{
     {.row = ROW_BATTLE_STEP,
      .core_bit = CORE_STEP,
      .lane_shift = ENGINE_STEP_SHIFT,
@@ -132,6 +132,11 @@ inline constexpr std::array<EngineRow, 2> ENGINE_ROWS = {{
      .code_read = &battle_step::contact.code_read,
      .check_code = &battle_step::CheckContactCode,
      .other_mod = &battle_step::contact.other_mod},
+    {.row = ROW_HAND_OVER,
+     .core_bit = CORE_HAND_OVER_POINT,
+     .lane_shift = ENGINE_HAND_OVER_SHIFT,
+     .code_read = &hand_over::code_read,
+     .check_code = &hand_over::CheckGameCode},
 }};
 // Ours (ATN 11-27): the lane of an engine row whose code check did not hold, at init or at the game's start.
 EngineState RefusedLane(const EngineRow& engine) noexcept {
@@ -290,14 +295,13 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
           == GRASS_DRAW_NO_LOD_HASH,
       std::memory_order_relaxed);
   // Every site is checked before any is written: a row goes in whole or not at all, and one site's bytes can lie in
-  // another's window (the shadow sizes and cascade counts). The hand-over row is in by default only with its test key
-  // (P6: the row measures, its point comes with P8); left out by that default, its sites get no `skipped (OFF)` line.
+  // another's window (the shadow sizes and cascade counts).
   const bool hand_over_measure = ini_int(INI_HAND_OVER_MEASURE, 0) == 1;
   std::array<SiteCheck, SITES.size()> site_checks = {};
   for (size_t index = 0; index < SITES.size(); ++index) {
     const auto row = static_cast<Row>(SITES[index].row);
     site_checks[index] = {.refusal = REFUSAL_OFF};
-    if (ini_int(ROW_INI_KEYS[row], ((row == ROW_HAND_OVER) ? int{hand_over_measure} : ROW_INSTALL_DEFAULT)) != 0) {
+    if (ini_int(ROW_INI_KEYS[row], ROW_INSTALL_DEFAULT) != 0) {
       block.rows_tried |= RowBit(row);
       site_checks[index] = CheckSite(SITES[index], FOREIGN);
       // A hand-made stub stands on all of its row's held game code, not only on its own range: the sprite rows' stub
@@ -391,7 +395,8 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
       }
     } else if (check.refusal == REFUSAL_NONE && site.kind == SITE_MID) {
       check.refusal = ApplyMidSite(*api, site, reinterpret_cast<trampoline::MidHandler>(REPLACEMENTS[site.label]),
-                                   &block.scales_active, MID_SITE_SCALES[site.label], &applied_sites[index]);
+                                   MID_SITE_GATES[site.label].word, MID_SITE_GATES[site.label].mask,
+                                   &applied_sites[index]);
     } else if (check.refusal == REFUSAL_NONE && site.kind == SITE_DATA) {
       ApplyData(site, (animation_pages_written ? reinterpret_cast<const uint8_t*>(&animation_pages_bits) : nullptr),
                 &applied_sites[index]);
@@ -422,8 +427,6 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
       }
     } else {
       block.rows_refused |= RowBit(row);
-      // Off without a key 0 of the row's own: its install default left it out, which is no skipped site.
-      if (check.refusal == REFUSAL_OFF && ini_int(ROW_INI_KEYS[row], 1) != 0) continue;
       const bool foreign = (check.refusal == REFUSAL_FOREIGN);
       loader->log("renodx_attila64: site %s %#x: skipped (%s%s%s)", LABEL_WORDS[site.label], site.address,
                   REFUSAL_WORDS[check.refusal], (foreign ? " " : ""), (foreign ? OWNER_WORDS[check.owner] : ""));
@@ -595,11 +598,12 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
   // site of its row failed comes out again (the stub's code stays, unused; the loader has no call to give it back); when
   // the loader cannot put its bytes back, the row stays refused and its log line names the site. A data site never
   // comes out: its row has no other site (patcher.hpp).
-  // A hook cannot come out (a mid-function site is left in like one; no row has one beside another site): a refused
-  // row's hook stays in and the game keeps calling it, with the row's bit clear in rows_applied. So the add-on sets a
-  // row's scales_active bits only while the row is in rows_applied, final from here on. Two rows have two hooks: the
-  // grass row tests its bit in rows_applied itself (hooks.hpp GrassRowRuns), and the hand-over row's hooks both pass
-  // their calls on while the row is out (hooks.hpp ModelUpdateEntry, TickEntry).
+  // A hook cannot come out (a mid-function site is left in like one): a refused row's hook stays in and the game keeps
+  // calling it, with the row's bit clear in rows_applied. So the add-on sets a row's scales_active bits only while the
+  // row is in rows_applied, final from here on. Two rows have more than one such site: the grass row tests its bit in
+  // rows_applied itself (hooks.hpp GrassRowRuns); the hand-over row's two hooks and its point (the row's last site: in
+  // only with both hooks in) pass their calls on while the row is out, since its game code then counts as not read
+  // (hooks.hpp ModelUpdateEntry, TickEntry; hand_over.hpp OnPoint).
   block.rows_applied &= ~block.rows_refused;
   for (size_t index = 0; index < SITES.size(); ++index) {
     const Site& site = SITES[index];
@@ -663,9 +667,10 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
   }
   // The engine rows: each one's lane of engine_status from here on (not 0: the add-on shows the row), and its switch.
   // Its install key 0 left the site out above, 1 sets the row's bit for a start without the add-on, anything else
-  // keeps the build's default (both rows' defaults hold their bits, so key 1 changes nothing and no test can tell it
-  // from no key). A row runs only with its site in and the game's code as read
-  // (checked again at the game's start); with the key 0 nothing is read and no line is written.
+  // keeps the build's default (the battle step's and the contact split's defaults hold their bits, so their key 1
+  // changes nothing and no test can tell it from no key; the hand-over row's does not). A row runs only with its
+  // sites in and the game's code as read (checked again at the game's start); with the key 0 nothing is read and no
+  // line is written.
   for (const EngineRow& engine : ENGINE_ROWS) {
     const int install_key = ini_int(ROW_INI_KEYS[engine.row], -1);
     if (install_key == 1) {
@@ -693,18 +698,14 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
       loader->log("renodx_attila64: contact split: test key ContactCores=%d", cores_key);
     }
   }
-  // The hand-over row (hand_over.hpp): its install key 1 sets the row's bit for a start without the add-on, as the
-  // engine rows' keys do; nothing reads the bit before the row's point is built (P8). The 1000-tick line only with the
-  // test key and both hooks in; its step stamps are the battle core row's hook's.
-  if (ini_int(ROW_INI_KEYS[ROW_HAND_OVER], -1) == 1) {
-    block.core_wanted.fetch_or(CORE_HAND_OVER_POINT, std::memory_order_relaxed);
-  }
+  // The hand-over row (hand_over.hpp), one of the engine rows above. Its 1000-tick line and trace lines only with the
+  // test key and the row in; the line's step stamps are the battle core row's hook's.
   hand_over::state.measuring = hand_over_measure && (block.rows_applied & RowBit(ROW_HAND_OVER)) != 0;
   if ((block.rows_applied & RowBit(ROW_HAND_OVER)) != 0) {
     LARGE_INTEGER frequency = {};
     QueryPerformanceFrequency(&frequency);
     hand_over::state.frequency = frequency.QuadPart;
-    loader->log("renodx_attila64: hand-over: sites in, no point yet (switch %s, measure %s)",
+    loader->log("renodx_attila64: hand-over: sites in (switch %s, measure %s)",
                 (((block.core_wanted.load(std::memory_order_relaxed) & CORE_HAND_OVER_POINT) != 0) ? "on" : "off"),
                 (hand_over::state.measuring ? "on" : "off"));
     if (hand_over::state.measuring && (block.rows_applied & RowBit(ROW_CPU_PLACEMENT)) == 0) {

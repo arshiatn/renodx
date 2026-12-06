@@ -22,6 +22,7 @@
 #include <cstring>
 #include <initializer_list>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "../hooks.hpp"
@@ -112,8 +113,8 @@ int wmain(int argc, wchar_t** argv) {
       continue;
     }
     if (site.kind == SITE_MID) {
-      Expect(ApplyMidSite(api, site, reinterpret_cast<trampoline::MidHandler>(REPLACEMENTS[site.label]), &block.scales_active,
-                          MID_SITE_SCALES[site.label], &applied)
+      Expect(ApplyMidSite(api, site, reinterpret_cast<trampoline::MidHandler>(REPLACEMENTS[site.label]),
+                          MID_SITE_GATES[site.label].word, MID_SITE_GATES[site.label].mask, &applied)
                  == REFUSAL_NONE,
              "the site's stub is built near the game and the fake loader writes the jump");
       // The stub's trampoline: the site's own bytes, then a jump back to the instruction after them.
@@ -401,13 +402,19 @@ int wmain(int argc, wchar_t** argv) {
   const size_t near_code_before = near_code_used;
   // The battle step row reads the game's own code here: as it expects, with no line. The contact split row too, at
   // init and again at the game's start, with every site of ours in; its bit is in the build's default, so its lane
-  // waits for the first tick.
-  const Plugin plugin = ExpectPluginDll(api, argv[1], false, ENGINE_NOT_USED_YET, ENGINE_NOT_USED_YET);
+  // waits for the first tick. The hand-over row the same (hand_over.hpp CODE_RANGES and TABLE_WORDS on the game's own
+  // code); its bit is not in the default, so its lane says off.
+  constexpr uint32_t HAND_OVER_OFF = uint32_t{ENGINE_OFF} << ENGINE_HAND_OVER_SHIFT;
+  constexpr uint32_t HAND_OVER_DIFFERS = uint32_t{ENGINE_CODE_DIFFERS} << ENGINE_HAND_OVER_SHIFT;
+  const Plugin plugin = ExpectPluginDll(api, argv[1], false, ENGINE_NOT_USED_YET, ENGINE_NOT_USED_YET, ENGINE_OFF);
   Expect(!Logged("battle step: "), "battle step: init finds the code that was read");
   Expect(!Logged("contact split: ") && plugin.block != nullptr
              && plugin.block->engine_status.load()
-                    == ((uint32_t{ENGINE_NOT_USED_YET} << ENGINE_STEP_SHIFT) | (uint32_t{ENGINE_NOT_USED_YET} << ENGINE_SPLIT_SHIFT)),
+                    == ((uint32_t{ENGINE_NOT_USED_YET} << ENGINE_STEP_SHIFT) | (uint32_t{ENGINE_NOT_USED_YET} << ENGINE_SPLIT_SHIFT)
+                        | HAND_OVER_OFF),
          "contact split: init and the game's start find the code that was read");
+  Expect(!Logged("hand-over: game code differs") && Logged("renodx_attila64: site HANDOVER_POINT_1 0x574c7f: applied"),
+         "hand-over: init and the game's start find the code that was read, the point's stub is in on the game's bytes");
   std::printf("  code near the game: %#zx bytes\n", near_code_used - near_code_before);
   Expect(near_code_used - near_code_before <= LOADER_NEAR_CODE_BYTES - LOADER_OWN_NEAR_CODE_BYTES,
          "dll: one game run's code near the game, the game code row's too, fits the loader's page");
@@ -518,6 +525,72 @@ int wmain(int argc, wchar_t** argv) {
     Expect(dead_scaled, "sprite run: a dead soldier's distance x its scale, with the cap and alone; a living one's not");
   }
 
+  // The hand-over point in the game's own code, with the DLL's stub and handler: the only run of the DLL's own stub at
+  // the point, so the proof of the gate word and mask the DLL gave it. A bed enters at the site with r14 = a scene
+  // whose qword at +8 points at an object whose first qword is a marker; the 6-byte instruction after the site is
+  // replaced by a jump back to the bed (nothing is put back: the next case maps the game file again). The site's two
+  // instructions leave the object in rdi and the marker in rax, whatever the gate says.
+  constexpr Site POINT_SITE = SITES[LABEL_HANDOVER_POINT_1];
+  constexpr uintptr_t POINT_LEAVE = uintptr_t{POINT_SITE.address} + POINT_SITE.length;
+  auto* point_bed = static_cast<uint8_t*>(api.code_near_game(MID_BED_CAPACITY));
+  protection = 0;
+  Expect(plugin.block != nullptr && point_bed != nullptr
+             && VirtualProtect(at(POINT_LEAVE), 5, PAGE_EXECUTE_READWRITE, &protection) != FALSE,
+         "point run: the bed's memory, the game's code executable");
+  if (plugin.block != nullptr && point_bed != nullptr && protection != 0) {
+    uintptr_t capture = 0;
+    WriteMidBed(point_bed, {}, POINT_SITE.address, 0x100, 0, {}, &capture);
+    const auto back = static_cast<uint32_t>(capture - (POINT_LEAVE + 5));
+    *at(POINT_LEAVE) = 0xe9;
+    std::memcpy(at(POINT_LEAVE + 1), &back, sizeof(back));
+    FlushInstructionCache(GetCurrentProcess(), at(POINT_LEAVE), 5);
+
+    const std::array<uint64_t, 1> object = {0x0123456789abcdef};
+    const std::array<uint64_t, 2> scene = {0, reinterpret_cast<uintptr_t>(object.data())};
+    // One pass of the site: true when rdi and rax hold the site's result and every other register, the flags (all six
+    // status flags set going in) and the red zone are as they went in.
+    const auto point_once = [&] {
+      Registers in;
+      for (size_t number = 0; number < in.gpr.size(); ++number) {
+        in.gpr[number] = 0x0101010101010101 * (number + 1);
+      }
+      in.gpr[14] = reinterpret_cast<uintptr_t>(scene.data());
+      in.flags = 0x202 | 0x8d5;
+      for (size_t number = 0; number < in.xmm.size(); ++number) {
+        in.xmm[number].fill(static_cast<uint8_t>(0x30 + number));
+      }
+      Registers out;
+      reinterpret_cast<MidBed>(point_bed)(&in, &out);
+      Registers kept = in;
+      kept.gpr[0] = object[0];
+      kept.gpr[7] = reinterpret_cast<uintptr_t>(object.data());
+      kept.gpr[4] = out.gpr[4];  // rsp: the bed's own
+      kept.red_zone.fill(in.gpr[7]);
+      return out == kept;
+    };
+    const auto first_calls = [] {
+      const std::shared_lock lock(log_mutex);
+      return std::ranges::count_if(log_lines, [](const std::string& line) {
+        return line.find("renodx_attila64: HANDOVER_POINT_1: first call") != std::string::npos;
+      });
+    };
+    Block* shared = plugin.block;
+    Expect(point_once() && first_calls() == 0,
+           "point run: the default start, the gate closed: the game's two instructions, no call of the handler");
+    const uint32_t scales_before = shared->scales_active.exchange(~0u);
+    const uint32_t wanted_before = shared->core_wanted.exchange(~CORE_HAND_OVER_POINT);
+    Expect(point_once() && first_calls() == 0,
+           "point run: every scale bit and every other bit of core_wanted do not open the gate");
+    shared->scales_active.store(scales_before);
+    shared->core_wanted.store(wanted_before | CORE_HAND_OVER_POINT);
+    Expect(point_once() && point_once() && first_calls() == 1,
+           "point run: the row's switch opens the gate: the DLL's handler runs (its first-call line, once) and the "
+           "site's result is the same");
+    shared->core_wanted.store(wanted_before);
+    Expect((wanted_before & CORE_HAND_OVER_POINT) == 0 && point_once() && first_calls() == 1,
+           "point run: the switch off again closes the gate");
+  }
+
   // The engine rows at the game's start, each case on another copy of the DLL (its own module and globals, in its own
   // folder beside this exe) with the game file mapped again.
   wchar_t exe_dir_wide[MAX_PATH];
@@ -554,7 +627,8 @@ int wmain(int argc, wchar_t** argv) {
       reinterpret_cast<PairsFn>(way_in)(dummy_manager.data());
     }
     return plugin.block->engine_status.load()
-           == ((uint32_t{ENGINE_CODE_DIFFERS} << ENGINE_STEP_SHIFT) | (uint32_t{ENGINE_CODE_DIFFERS} << ENGINE_SPLIT_SHIFT));
+           == ((uint32_t{ENGINE_CODE_DIFFERS} << ENGINE_STEP_SHIFT) | (uint32_t{ENGINE_CODE_DIFFERS} << ENGINE_SPLIT_SHIFT)
+               | HAND_OVER_DIFFERS);
   };
   // The battle step row reads the game's code again at the game's start: one byte of that code changed between the
   // copy's init and its game start. The contact split row the same, here with its install key 1 (a ReShade.ini beside
@@ -567,7 +641,7 @@ int wmain(int argc, wchar_t** argv) {
     Expect(second.init != nullptr && second.init(&api) == 0
                && second.block->engine_status.load()
                       == ((uint32_t{ENGINE_NOT_USED_YET} << ENGINE_STEP_SHIFT)
-                          | (uint32_t{ENGINE_NOT_USED_YET} << ENGINE_SPLIT_SHIFT)),
+                          | (uint32_t{ENGINE_NOT_USED_YET} << ENGINE_SPLIT_SHIFT) | HAND_OVER_OFF),
            "battle step, contact split: a second copy's init on the game file mapped again");
     DeleteFileW(ini_path.c_str());
     Expect(second.block != nullptr && second.block->core_wanted.load() == CORE_WANTED_DEFAULT
@@ -580,15 +654,20 @@ int wmain(int argc, wchar_t** argv) {
       }
       *at(battle_step::CODE_RANGES.back().address) ^= 1;
       *at(battle_step::CONTACT_OBJECT_STEP) ^= 1;
+      // The hand-over row the same: a byte of the code its unit copies (the last one of the frame handler's pass).
+      *at(hand_over::CODE_RANGES.front().address + hand_over::CODE_RANGES.front().length - 1) ^= 1;
       second.game_started(&api);
       Expect(((second.block->engine_status.load() >> ENGINE_STEP_SHIFT) & ENGINE_LANE_MASK) == ENGINE_CODE_DIFFERS
                  && Logged("renodx_attila64: battle step: game code differs (") && second.block->rows_changed.load() == 0,
              "battle step: code changed after init is found at the game's start, with the row's line");
       Expect(second.block->engine_status.load()
                      == ((uint32_t{ENGINE_CODE_DIFFERS} << ENGINE_STEP_SHIFT)
-                         | (uint32_t{ENGINE_CODE_DIFFERS} << ENGINE_SPLIT_SHIFT))
+                         | (uint32_t{ENGINE_CODE_DIFFERS} << ENGINE_SPLIT_SHIFT) | HAND_OVER_DIFFERS)
                  && Logged("renodx_attila64: contact split: off (game code differs at 0x803e70+0x0)"),
              "contact split: code changed after init is found at the game's start, with the row's line and the place");
+      Expect(Logged("renodx_attila64: hand-over: game code differs (0x571090+0x21d)")
+                 && second.block->rows_changed.load() == 0,
+             "hand-over: code changed after init is found at the game's start, with the row's line (lane above)");
       Expect(hooks_leave_the_lanes(second, engine_ways_in()),
              "engine rows: a row off for changed code stays off at its hook's next call");
     }
@@ -606,14 +685,17 @@ int wmain(int argc, wchar_t** argv) {
       const std::array<uintptr_t, 2> ways_in = engine_ways_in();
       *at(SITES[LABEL_PAIRS_ENTRY].address + 1) ^= 1;
       *at(SITES[LABEL_CONTACT_ENTRY].address + 1) ^= 1;
+      *at(SITES[LABEL_HANDOVER_POINT_1].address + 1) ^= 1;
       third.game_started(&api);
-      Expect(third.block->rows_changed.load() == (RowBit(ROW_BATTLE_STEP) | RowBit(ROW_CONTACT_SPLIT))
+      Expect(third.block->rows_changed.load()
+                     == (RowBit(ROW_BATTLE_STEP) | RowBit(ROW_CONTACT_SPLIT) | RowBit(ROW_HAND_OVER))
                  && third.block->engine_status.load()
                         == ((uint32_t{ENGINE_CODE_DIFFERS} << ENGINE_STEP_SHIFT)
-                            | (uint32_t{ENGINE_CODE_DIFFERS} << ENGINE_SPLIT_SHIFT))
+                            | (uint32_t{ENGINE_CODE_DIFFERS} << ENGINE_SPLIT_SHIFT) | HAND_OVER_DIFFERS)
                  && Logged("renodx_attila64: site PAIRS_ENTRY changed after we patched it")
                  && Logged("renodx_attila64: site CONTACT_ENTRY changed after we patched it")
-                 && !Logged("battle step: ") && !Logged("contact split: "),
+                 && Logged("renodx_attila64: site HANDOVER_POINT_1 changed after we patched it")
+                 && !Logged("battle step: ") && !Logged("contact split: ") && !Logged("hand-over: game code differs"),
              "engine rows: a site changed after init turns its row off at the game's start, without a code line");
       Expect(hooks_leave_the_lanes(third, ways_in),
              "engine rows: a row off for a changed site stays off at its hook's next call");
@@ -637,7 +719,8 @@ int wmain(int argc, wchar_t** argv) {
     }
     Expect(pinned.init != nullptr && pinned.init(&api) == 0
                && pinned.block->engine_status.load()
-                      == ((uint32_t{ENGINE_NOT_USED_YET} << ENGINE_STEP_SHIFT) | (uint32_t{(before_init ? ENGINE_OTHER_MOD : ENGINE_NOT_USED_YET)} << ENGINE_SPLIT_SHIFT)),
+                      == ((uint32_t{ENGINE_NOT_USED_YET} << ENGINE_STEP_SHIFT) | (uint32_t{(before_init ? ENGINE_OTHER_MOD : ENGINE_NOT_USED_YET)} << ENGINE_SPLIT_SHIFT)
+                          | HAND_OVER_OFF),
            "pin: a copy's init, the contact split's lane 'another mod' with a window changed before it");
     if (pinned.init != nullptr) {
       if (!before_init) {
@@ -645,7 +728,8 @@ int wmain(int argc, wchar_t** argv) {
       }
       pinned.game_started(&api);
       Expect(pinned.block->engine_status.load()
-                     == ((uint32_t{ENGINE_NOT_USED_YET} << ENGINE_STEP_SHIFT) | (uint32_t{ENGINE_OTHER_MOD} << ENGINE_SPLIT_SHIFT))
+                     == ((uint32_t{ENGINE_NOT_USED_YET} << ENGINE_STEP_SHIFT) | (uint32_t{ENGINE_OTHER_MOD} << ENGINE_SPLIT_SHIFT)
+                         | HAND_OVER_OFF)
                  && Logged("renodx_attila64: contact split: off (another mod changed the game code at 0x773ba6: hash 0x")
                  && Logged("renodx_attila64: contact split: off (another mod changed the game code at 0x78c91d: hash 0x")
                  && Logged("is not one this plugin checked (the game's, PerfFix 7.5's or 7.7.1's))") && !Logged("game code differs"),
@@ -716,32 +800,77 @@ int wmain(int argc, wchar_t** argv) {
     SetEnvironmentVariableA(tweaks::ROUTE_VARIABLE, nullptr);
   }
 
-  // The hand-over row on the game file. Its install default is 0 (the first init above left it out, with both sites'
-  // skipped lines); with its test key both sites are the game's bytes and take their hooks, and the game's start finds
-  // the file's own bytes at the task fetch.
+  // The hand-over row on the game file. The first init above put its three sites in with no key (lane off, no code
+  // line). Here each case is a copy's init on the file mapped again, with a ReShade.ini beside this exe for the one
+  // init: the test key only adds the measuring; the install key 1 sets the row's switch (the lane waits); one byte of
+  // the code the unit stands on changed before the init is the lane "code differs" with the row's line.
   {
     const std::wstring ini_path = std::wstring(exe_dir_wide) + L"\\ReShade.ini";
-    const Plugin copy = copy_on_the_game_again(L"hand_over_measure");
-    WritePrivateProfileStringW(INI_SECTION, INI_HAND_OVER_MEASURE, L"1", ini_path.c_str());
+    const auto lane_of = [](const Plugin& copy) {
+      return (copy.block->engine_status.load() >> ENGINE_HAND_OVER_SHIFT) & ENGINE_LANE_MASK;
+    };
+    const auto all_in = [&](const Plugin& copy) {
+      return (copy.block->rows_applied & RowBit(ROW_HAND_OVER)) != 0
+             && (copy.block->rows_refused & RowBit(ROW_HAND_OVER)) == 0
+             && *at(SITES[LABEL_CHECK_ENTRY].address) == 0xe9 && *at(SITES[LABEL_TICK_ENTRY].address) == 0xe9
+             && *at(SITES[LABEL_HANDOVER_POINT_1].address) == 0xe9
+             && Logged("renodx_attila64: site CHECK_ENTRY 0xce75f0: applied")
+             && Logged("renodx_attila64: site TICK_ENTRY 0xb99870: applied")
+             && Logged("renodx_attila64: site HANDOVER_POINT_1 0x574c7f: applied");
+    };
+    // `key` 1 for the one init (nullptr: no key); `changed`: an address whose byte is changed before it (0: none).
+    const auto init_with = [&](const Plugin& copy, const wchar_t* key, uintptr_t changed) {
+      if (key != nullptr) {
+        WritePrivateProfileStringW(INI_SECTION, key, L"1", ini_path.c_str());
+      }
+      {
+        const std::scoped_lock lock(log_mutex);
+        log_lines.clear();
+      }
+      if (changed != 0) {
+        *at(changed) ^= 1;
+      }
+      const bool init_ran = (copy.init != nullptr && copy.init(&api) == 0);
+      DeleteFileW(ini_path.c_str());
+      return init_ran;
+    };
     {
-      const std::scoped_lock lock(log_mutex);
-      log_lines.clear();
+      const Plugin copy = copy_on_the_game_again(L"hand_over_measure");
+      const bool init_ran = init_with(copy, INI_HAND_OVER_MEASURE, 0);
+      Expect(init_ran && all_in(copy) && lane_of(copy) == ENGINE_OFF
+                 && copy.block->core_wanted.load() == CORE_WANTED_DEFAULT
+                 && Logged("renodx_attila64: hand-over: sites in (switch off, measure on)")
+                 && !Logged("the battle core row is not in") && !Logged("hand-over: game code differs"),
+             "hand-over on the game file: HandOverMeasure=1 only adds the measuring to the default");
+      if (init_ran) {
+        copy.game_started(&api);
+        Expect(copy.block->rows_changed.load() == 0 && lane_of(copy) == ENGINE_OFF
+                   && Logged("renodx_attila64: hand-over: task fetch 0x6e88f0: the game's bytes")
+                   && !Logged("hand-over: game code differs"),
+               "hand-over on the game file: the task fetch holds the bytes that were read, the code check holds again");
+      }
     }
-    const bool init_ran = (copy.init != nullptr && copy.init(&api) == 0);
-    DeleteFileW(ini_path.c_str());
-    Expect(init_ran && (copy.block->rows_applied & RowBit(ROW_HAND_OVER)) != 0
-               && (copy.block->rows_refused & RowBit(ROW_HAND_OVER)) == 0
-               && *at(SITES[LABEL_CHECK_ENTRY].address) == 0xe9 && *at(SITES[LABEL_TICK_ENTRY].address) == 0xe9
-               && Logged("renodx_attila64: site CHECK_ENTRY 0xce75f0: applied")
-               && Logged("renodx_attila64: site TICK_ENTRY 0xb99870: applied")
-               && Logged("renodx_attila64: hand-over: sites in, no point yet (switch off, measure on)")
-               && !Logged("the battle core row is not in"),
-           "hand-over on the game file: HandOverMeasure=1 puts both sites in");
-    if (init_ran) {
-      copy.game_started(&api);
-      Expect(copy.block->rows_changed.load() == 0
-                 && Logged("renodx_attila64: hand-over: task fetch 0x6e88f0: the game's bytes"),
-             "hand-over on the game file: the task fetch holds the bytes that were read");
+    {
+      const Plugin copy = copy_on_the_game_again(L"hand_over_on");
+      const bool init_ran = init_with(copy, ROW_INI_KEYS[ROW_HAND_OVER], 0);
+      Expect(init_ran && all_in(copy) && lane_of(copy) == ENGINE_NOT_USED_YET
+                 && copy.block->core_wanted.load() == (CORE_WANTED_DEFAULT | CORE_HAND_OVER_POINT)
+                 && Logged("renodx_attila64: hand-over: sites in (switch on, measure off)")
+                 && !Logged("hand-over: game code differs"),
+             "hand-over on the game file: HandOver=1 sets the switch, the lane waits for the first hand-over");
+    }
+    // One changed byte in each kind of range the row checks: the first and the last code range, and a table word.
+    for (const auto& [folder, changed] :
+         {std::pair<const wchar_t*, uintptr_t>{L"hand_over_first_range", hand_over::CODE_RANGES.front().address},
+          std::pair<const wchar_t*, uintptr_t>{L"hand_over_last_range", hand_over::CODE_RANGES.back().address},
+          std::pair<const wchar_t*, uintptr_t>{L"hand_over_table_word", hand_over::TABLE_WORDS.back().address}}) {
+      const Plugin copy = copy_on_the_game_again(folder);
+      const bool init_ran = init_with(copy, nullptr, changed);
+      Expect(init_ran && all_in(copy) && lane_of(copy) == ENGINE_CODE_DIFFERS
+                 && Logged("renodx_attila64: hand-over: game code differs (")
+                 && Logged("renodx_attila64: hand-over: sites in (switch off, measure off)"),
+             "hand-over on the game file: a changed byte of the code the unit stands on is the lane 'code differs', "
+             "with the row's line; the sites stay in");
     }
   }
 

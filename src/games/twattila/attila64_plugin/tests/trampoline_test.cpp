@@ -6,7 +6,8 @@
 // The plugin's own trampoline (trampoline.hpp) and its way into a site (patcher.hpp ApplyMidSite), without a game: test
 // beds that load every register and the flags, run a site and store them all again (fake_loader.hpp WriteMidBed). Two
 // sites: the sprite site's own 8 bytes, and a 13-byte function prologue that pushes, moves the stack pointer and
-// stores (the longest kind a row may bring). Each at two stack alignments and with the status flags all clear and all
+// stores (the longest kind a row may bring); the hand-over point's 7 bytes after them, for its gate and its result.
+// Each of the two at two stack alignments and with the status flags all clear and all
 // set: the stub's layout, the gate (no call, the game's result, every register and flag as without the stub), the
 // handler's context, a handler that changes nothing, one that changes a register, one that does the site's work itself
 // and skips it, the refusals, and code memory mapped without write access.
@@ -14,9 +15,12 @@
 
 #include <windows.h>
 
+#include <intrin.h>
+
 #include <algorithm>
 #include <array>
 #include <atomic>
+
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -58,6 +62,7 @@ static_assert(trampoline::InJumpReach(0x90000000, 0x10000005) && !trampoline::In
 // What the test's handler is to do at its next calls, and what it saw.
 struct HandlerPlan {
   int calls = 0;
+  int misaligned = 0;  // calls that did not find the stack as a function's entry must (16 n + 8)
   trampoline::MidContext seen = {};
   uint64_t resume = 0;  // not 0: where the game goes on
   bool set_xmm0 = false;
@@ -69,6 +74,8 @@ HandlerPlan plan;
 
 ATTILA64_GAME_CALL void TestHandler(trampoline::MidContext* context) noexcept {
   ++plan.calls;
+  // The stub's own alignment of the stack: a handler may call game code that stores aligned on it.
+  plan.misaligned += ((reinterpret_cast<uintptr_t>(_AddressOfReturnAddress()) % 16 == 8) ? 0 : 1);
   plan.seen = *context;
   // Work of the kind a handler does, on the registers the stub must put back: floating point and a library call.
   char text[64];
@@ -229,6 +236,7 @@ int main() {
 
         gate = 0x00400000;
         Expect(run(bed, in) == game && plan.calls == 1, "gate open, a handler that changes nothing: called once, the game's result");
+        Expect(plan.misaligned == 0, "the handler's stack is aligned as at a function's entry, at either alignment of the site's");
         bool context_ok = (plan.seen.rflags & STATUS_FLAGS) == status_flags
                           && plan.seen.resume == reinterpret_cast<uintptr_t>(applied.original);
         const std::array<uint64_t, 16> seen = {plan.seen.rax, plan.seen.rcx, plan.seen.rdx, plan.seen.rbx, 0,
@@ -262,6 +270,34 @@ int main() {
         Expect(run(bed, in) == game && plan.calls == 0, "gate closed again: the game's own instructions");
       }
     }
+  }
+
+  // The hand-over point's own bytes (mov rdi, [r14 + 8]; mov rax, [rdi]) in the sprite bed's form: the site's result
+  // with the gate closed, with other bits set, and after a call of a handler that changes nothing.
+  {
+    const Site& point = SITES[LABEL_HANDOVER_POINT_1];
+    const Bed bed = make_bed(std::span(point.window).subspan(SITE_MARGIN, point.length), 0, 0, {});
+    const std::array<uint64_t, 1> object = {0x0123456789abcdef};
+    const std::array<uint64_t, 2> scene = {0, reinterpret_cast<uintptr_t>(object.data())};
+    Registers in = registers_in(STATUS_FLAGS);
+    in.gpr[14] = reinterpret_cast<uintptr_t>(scene.data());
+    Registers game = in;
+    game.gpr[0] = object[0];
+    game.gpr[7] = reinterpret_cast<uintptr_t>(object.data());
+    game.red_zone.fill(in.gpr[7]);
+    Expect(point.length == 7 && run(bed, in) == game,
+           "point bed: the site's two instructions: rdi = [r14 + 8], rax = [rdi], every other register and flag kept");
+    AppliedSite applied;
+    gate = 0;
+    plan = {};
+    Expect(ApplyMidSite(api, bed.site, &TestHandler, &gate, GATE_MASK, &applied) == REFUSAL_NONE && applied.applied,
+           "point bed: applied");
+    Expect(run(bed, in) == game && plan.calls == 0, "point bed, gate closed: the site's result, no call");
+    gate = ~GATE_MASK;
+    Expect(run(bed, in) == game && plan.calls == 0, "point bed: other bits do not open the gate");
+    gate = 0x00400000;
+    Expect(run(bed, in) == game && plan.calls == 1, "point bed, gate open: the handler called once, the same result");
+    gate = 0;
   }
 
   // Refusals: each leaves the site's bytes alone.
