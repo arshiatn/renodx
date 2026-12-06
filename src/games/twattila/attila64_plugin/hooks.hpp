@@ -475,6 +475,8 @@ static ATTILA64_GAME_CALL void* ModelUpdateEntry(void* result, void* handler) {
   // Another handler is another battle.
   if (handler != point->handler) {
     point->refusal_logged = false;
+    point->next_arm = hand_over::TRACE_FIRST_TICK;
+    point->armed = false;
   }
   point->handler = static_cast<uint8_t*>(handler);
   point->thread = GetCurrentThreadId();
@@ -521,16 +523,26 @@ static ATTILA64_GAME_CALL void* ModelUpdateEntry(void* result, void* handler) {
   const uint32_t lane =
       (block.engine_status.load(std::memory_order_relaxed) >> ENGINE_HAND_OVER_SHIFT) & ENGINE_LANE_MASK;
   // src: pkge_design.md 8.3 R6: off in a multiplayer battle.
-  if (battle_step::At<uint64_t>(battle_step::At<void*>(handler, hand_over::HANDLER_BATTLE),
-                                hand_over::BATTLE_MULTIPLAYER)
-      != 0) {
+  auto* const battle = battle_step::At<uint8_t*>(handler, hand_over::HANDLER_BATTLE);
+  if (battle_step::At<uint64_t>(battle, hand_over::BATTLE_MULTIPLAYER) != 0) {
     battle_step::SetLane(&block, ENGINE_MULTIPLAYER, ENGINE_HAND_OVER_SHIFT);
   } else if (lane == ENGINE_OFF || lane == ENGINE_MULTIPLAYER) {
     battle_step::SetLane(&block, ENGINE_NOT_USED_YET, ENGINE_HAND_OVER_SHIFT);
   }
   void* const returned = original(result, handler);
   note_top(result);
+  // The trace's arming (hand_over.hpp TRACE_FIRST_TICK), bench only. `battle` was loaded before the check: the frame
+  // handler still runs this handler, whatever the result says.
+  if (point->measuring) {
+    point->top_tick = battle_step::At<uint32_t>(battle, hand_over::BATTLE_TICK_NUMBER);
+    if (!point->armed && point->next_arm <= hand_over::TRACE_LAST_TICK && point->top_tick >= point->next_arm) {
+      point->armed = true;
+      point->armed_frames = 0;
+      point->next_arm += hand_over::TRACE_TICK_STEP;
+    }
+  }
   return returned;
+
 }
 
 // ROW_HAND_OVER's point (the site HANDOVER_POINT_1, inside the frame's draw before its engine draw): called by the

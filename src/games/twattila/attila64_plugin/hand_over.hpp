@@ -136,6 +136,13 @@ inline constexpr uint32_t LINE_TICKS = 1000;
 // Ours: the step's task runs on one of the game's task threads; 64 of them hold a line's steps on every CPU the battle
 // core row supports (plugin_block.h CORE_UNSUPPORTED), and a step on a thread past them counts as "other".
 inline constexpr size_t STEP_THREADS = 64;
+// The trace (ours, p8 brief 2.6; R-019 item 2): one line at the first point hand-over after each of 20 published tick
+// numbers of a battle, 200 + 100 i (the bench's window is ticks 200..2000), or a "none" line after TRACE_FRAMES frames
+// without one. Bench only: armed while measuring and the row's switch is on.
+inline constexpr uint32_t TRACE_FIRST_TICK = 200;
+inline constexpr uint32_t TRACE_TICK_STEP = 100;
+inline constexpr uint32_t TRACE_LAST_TICK = TRACE_FIRST_TICK + 19 * TRACE_TICK_STEP;
+inline constexpr uint32_t TRACE_FRAMES = 100;
 
 // The last battle step's times (QueryPerformanceCounter): written on the step's thread, taken by the tick on main.
 struct StepStamps {
@@ -200,6 +207,11 @@ struct State {
   uint32_t top_code = 0;
   uint8_t top_end = 0;
   Stash stash = {};
+  // The trace, per battle.
+  uint32_t next_arm = TRACE_FIRST_TICK;  // the published tick number that arms next
+  bool armed = false;                    // the next point hand-over writes the trace's line
+  uint32_t armed_frames = 0;             // counted frames the point saw since the arming
+  uint32_t top_tick = 0;                 // the published tick number after the frame top's last check (measuring only)
 };
 
 static StepStamps step_stamps;
@@ -333,6 +345,17 @@ static void OnPoint(State* point, Block* block, const LoaderApi& api) noexcept {
   // never calls the game.
   if (point->point_frame == point->top_frame) return;
   point->point_frame = point->top_frame;
+  // The trace gives up after TRACE_FRAMES counted frames with no hand-over or stash at the point (a frame whose top
+  // handed over, a tick not due and a stop all count).
+  if (point->armed) {
+    if (point->armed_frames == TRACE_FRAMES) {
+      point->armed = false;
+      api.log("renodx_attila64: hand-over trace: tick %u: no point hand-over in %u frames", point->top_tick,
+              TRACE_FRAMES);
+    } else {
+      ++point->armed_frames;
+    }
+  }
   // The frame's top handed over, or was not watched (R1).
   if (point->handed) return;
   // Before any load through the handler: it was stored by a model update of an earlier moment, and the point also
@@ -382,6 +405,13 @@ static void OnPoint(State* point, Block* block, const LoaderApi& api) noexcept {
   // per-frame work twice), and no reader of the factor follows the point in the frame.
   // F's `more` byte (+0x08) is not read: one hand-over a point (R1).
   const auto set_fp_state = reinterpret_cast<FpStateFn>(SET_FP_STATE);
+  // The trace's reads before the unit, only when armed: the factor as the frame's prepare left it (the A-12 key N1),
+  // the published tick number (not the top's: a tick was published between the frame's top and the point, "mixed"),
+  // and the time before the unit's first game call.
+  const bool traced = point->armed;
+  const uint32_t traced_factor = (traced ? At<uint32_t>(battle, BATTLE_FACTOR) : 0);
+  const uint32_t traced_tick = (traced ? At<uint32_t>(battle, BATTLE_TICK_NUMBER) : 0);
+  const int64_t unit_start = (traced ? Now() : 0);
   point->in_unit = true;
   set_fp_state(1);  // src: F 0x5711bc (the A-12 key N3)
   alignas(16) std::array<uint8_t, RESULT_BYTES> result = {};
@@ -405,6 +435,11 @@ static void OnPoint(State* point, Block* block, const LoaderApi& api) noexcept {
     point->stash = {.valid = true, .handler = handler, .battle = battle,
                     .tick = At<uint32_t>(battle, BATTLE_TICK_NUMBER), .bytes = result};
     point->handed = true;
+    if (traced) {
+      point->armed = false;
+      api.log("renodx_attila64: hand-over trace: tick %u at the top, point %u stashed (code %u, end %u)",
+              point->top_tick, traced_tick, At<uint32_t>(result.data(), RESULT_CODE), uint32_t{result[RESULT_END]});
+    }
   } else if (At<uint8_t>(manager, MANAGER_STOPPED) == 0 && (*reinterpret_cast<const uint8_t*>(QUIT_REQUEST) & 1) == 0
              && ticked) {
     // Past F's three ways out with no span and no sync (F, read 12-04; not in the addendum): the manager stopped
@@ -427,6 +462,17 @@ static void OnPoint(State* point, Block* block, const LoaderApi& api) noexcept {
     }
     Slot<HandlerFn>(handler, HANDLER_SYNC / sizeof(void*))(handler);  // src: F 0x57118e
     battle_step::SetLane(block, ENGINE_ACTIVE, ENGINE_HAND_OVER_SHIFT);
+    if (traced) {
+      // The raw counter values are for the join with the bench's WPR samples (their clock is this counter).
+      const int64_t unit_end = Now();
+      point->armed = false;
+      api.log("renodx_attila64: hand-over trace: tick %u at the top, factor %u, point %u -> %u, unit %lld..%lld qpc "
+              "(%.3f ms), mixed %u",
+              point->top_tick, traced_factor, traced_tick, At<uint32_t>(battle, BATTLE_TICK_NUMBER),
+              static_cast<long long>(unit_start), static_cast<long long>(unit_end),
+              static_cast<double>(unit_end - unit_start) * 1000.0 / static_cast<double>(point->frequency),
+              uint32_t{traced_tick != point->top_tick});
+    }
   }
   // Ours in this place (src: the frame's draw, 0x571cef `xor edi, edi; call 0x4e8410` before its scene loop, in
   // which the point runs): F never runs its pass inside the draw, so the unit puts back the value the draw set.
