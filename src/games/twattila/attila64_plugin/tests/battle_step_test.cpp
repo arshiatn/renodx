@@ -1243,15 +1243,6 @@ void RunCases(const char* label, uint32_t random_cases, uint32_t hot_cases, uint
   std::printf("  %s: %d failure(s)\n", label, failures - failures_before);
 }
 
-// mov rax, target; jmp rax
-void WriteJump(uintptr_t address, void* target) {
-  auto* code = reinterpret_cast<uint8_t*>(address);
-  code[0] = 0x48;
-  code[1] = 0xb8;
-  std::memcpy(code + 2, &target, sizeof(target));
-  code[10] = 0xff;
-  code[11] = 0xe0;
-}
 
 // The contact split row (ContactTick, CheckContactCode) against the game's contact pass. Both run on the same fake
 // world in the game's layout (a manager with its environment, battle model, core, database and table; collision

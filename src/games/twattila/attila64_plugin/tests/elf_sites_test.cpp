@@ -526,6 +526,72 @@ int wmain(int argc, wchar_t** argv) {
     Expect(dead_scaled, "sprite run: a dead soldier's distance x its scale, with the cap and alone; a living one's not");
   }
 
+  // The hand-over point in the game's own code, with the DLL's stub and handler: the only run of the DLL's own stub at
+  // the point, so the proof of the gate word and mask the DLL gave it. A bed enters at the site with r14 = a scene
+  // whose qword at +8 points at an object whose first qword is a marker; the 6-byte instruction after the site is
+  // replaced by a jump back to the bed (nothing is put back: the next case maps the game file again). The site's two
+  // instructions leave the object in rdi and the marker in rax, whatever the gate says.
+  constexpr Site POINT_SITE = SITES[LABEL_HANDOVER_POINT_1];
+  constexpr uintptr_t POINT_LEAVE = uintptr_t{POINT_SITE.address} + POINT_SITE.length;
+  auto* point_bed = static_cast<uint8_t*>(api.code_near_game(MID_BED_CAPACITY));
+  protection = 0;
+  Expect(plugin.block != nullptr && point_bed != nullptr
+             && VirtualProtect(at(POINT_LEAVE), 5, PAGE_EXECUTE_READWRITE, &protection) != FALSE,
+         "point run: the bed's memory, the game's code executable");
+  if (plugin.block != nullptr && point_bed != nullptr && protection != 0) {
+    uintptr_t capture = 0;
+    WriteMidBed(point_bed, {}, POINT_SITE.address, 0x100, 0, {}, &capture);
+    const auto back = static_cast<uint32_t>(capture - (POINT_LEAVE + 5));
+    *at(POINT_LEAVE) = 0xe9;
+    std::memcpy(at(POINT_LEAVE + 1), &back, sizeof(back));
+    FlushInstructionCache(GetCurrentProcess(), at(POINT_LEAVE), 5);
+
+    const std::array<uint64_t, 1> object = {0x0123456789abcdef};
+    const std::array<uint64_t, 2> scene = {0, reinterpret_cast<uintptr_t>(object.data())};
+    // One pass of the site: true when rdi and rax hold the site's result and every other register, the flags (all six
+    // status flags set going in) and the red zone are as they went in.
+    const auto point_once = [&] {
+      Registers in;
+      for (size_t number = 0; number < in.gpr.size(); ++number) {
+        in.gpr[number] = 0x0101010101010101 * (number + 1);
+      }
+      in.gpr[14] = reinterpret_cast<uintptr_t>(scene.data());
+      in.flags = 0x202 | 0x8d5;
+      for (size_t number = 0; number < in.xmm.size(); ++number) {
+        in.xmm[number].fill(static_cast<uint8_t>(0x30 + number));
+      }
+      Registers out;
+      reinterpret_cast<MidBed>(point_bed)(&in, &out);
+      Registers kept = in;
+      kept.gpr[0] = object[0];
+      kept.gpr[7] = reinterpret_cast<uintptr_t>(object.data());
+      kept.gpr[4] = out.gpr[4];  // rsp: the bed's own
+      kept.red_zone.fill(in.gpr[7]);
+      return out == kept;
+    };
+    const auto first_calls = [] {
+      const std::shared_lock lock(log_mutex);
+      return std::ranges::count_if(log_lines, [](const std::string& line) {
+        return line.find("renodx_attila64: HANDOVER_POINT_1: first call") != std::string::npos;
+      });
+    };
+    Block* shared = plugin.block;
+    Expect(point_once() && first_calls() == 0,
+           "point run: the default start, the gate closed: the game's two instructions, no call of the handler");
+    const uint32_t scales_before = shared->scales_active.exchange(~0u);
+    const uint32_t wanted_before = shared->core_wanted.exchange(~CORE_HAND_OVER_POINT);
+    Expect(point_once() && first_calls() == 0,
+           "point run: every scale bit and every other bit of core_wanted do not open the gate");
+    shared->scales_active.store(scales_before);
+    shared->core_wanted.store(wanted_before | CORE_HAND_OVER_POINT);
+    Expect(point_once() && point_once() && first_calls() == 1,
+           "point run: the row's switch opens the gate: the DLL's handler runs (its first-call line, once) and the "
+           "site's result is the same");
+    shared->core_wanted.store(wanted_before);
+    Expect((wanted_before & CORE_HAND_OVER_POINT) == 0 && point_once() && first_calls() == 1,
+           "point run: the switch off again closes the gate");
+  }
+
   // The engine rows at the game's start, each case on another copy of the DLL (its own module and globals, in its own
   // folder beside this exe) with the game file mapped again.
   wchar_t exe_dir_wide[MAX_PATH];

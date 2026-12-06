@@ -172,6 +172,16 @@ static bool ReserveGame(DWORD protect) {
          != nullptr;
 }
 
+// A fake for a game function at its own address in the reserved range: mov rax, target; jmp rax.
+static void WriteJump(uintptr_t address, void* target) {
+  auto* code = reinterpret_cast<uint8_t*>(address);
+  code[0] = 0x48;
+  code[1] = 0xb8;
+  std::memcpy(code + 2, &target, sizeof(target));
+  code[10] = 0xff;
+  code[11] = 0xe0;
+}
+
 // The loader's rewrite of the game's stack-check reads (fs:0x28 -> gs:0x28): 64 REX.W (mov | xor | sub | cmp)
 // r64, [disp32] with disp32 0x28; the generator's windows hold the result.
 static int ApplyStackRule(uint8_t* begin, const uint8_t* end) {

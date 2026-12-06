@@ -6,7 +6,8 @@
 // The plugin's own trampoline (trampoline.hpp) and its way into a site (patcher.hpp ApplyMidSite), without a game: test
 // beds that load every register and the flags, run a site and store them all again (fake_loader.hpp WriteMidBed). Two
 // sites: the sprite site's own 8 bytes, and a 13-byte function prologue that pushes, moves the stack pointer and
-// stores (the longest kind a row may bring). Each at two stack alignments and with the status flags all clear and all
+// stores (the longest kind a row may bring); the hand-over point's 7 bytes after them, for its gate and its result.
+// Each of the two at two stack alignments and with the status flags all clear and all
 // set: the stub's layout, the gate (no call, the game's result, every register and flag as without the stub), the
 // handler's context, a handler that changes nothing, one that changes a register, one that does the site's work itself
 // and skips it, the refusals, and code memory mapped without write access.
@@ -264,7 +265,36 @@ int main() {
     }
   }
 
+  // The hand-over point's own bytes (mov rdi, [r14 + 8]; mov rax, [rdi]) in the sprite bed's form: the site's result
+  // with the gate closed, with other bits set, and after a call of a handler that changes nothing.
+  {
+    const Site& point = SITES[LABEL_HANDOVER_POINT_1];
+    const Bed bed = make_bed(std::span(point.window).subspan(SITE_MARGIN, point.length), 0, 0, {});
+    const std::array<uint64_t, 1> object = {0x0123456789abcdef};
+    const std::array<uint64_t, 2> scene = {0, reinterpret_cast<uintptr_t>(object.data())};
+    Registers in = registers_in(STATUS_FLAGS);
+    in.gpr[14] = reinterpret_cast<uintptr_t>(scene.data());
+    Registers game = in;
+    game.gpr[0] = object[0];
+    game.gpr[7] = reinterpret_cast<uintptr_t>(object.data());
+    game.red_zone.fill(in.gpr[7]);
+    Expect(point.length == 7 && run(bed, in) == game,
+           "point bed: the site's two instructions: rdi = [r14 + 8], rax = [rdi], every other register and flag kept");
+    AppliedSite applied;
+    gate = 0;
+    plan = {};
+    Expect(ApplyMidSite(api, bed.site, &TestHandler, &gate, GATE_MASK, &applied) == REFUSAL_NONE && applied.applied,
+           "point bed: applied");
+    Expect(run(bed, in) == game && plan.calls == 0, "point bed, gate closed: the site's result, no call");
+    gate = ~GATE_MASK;
+    Expect(run(bed, in) == game && plan.calls == 0, "point bed: other bits do not open the gate");
+    gate = 0x00400000;
+    Expect(run(bed, in) == game && plan.calls == 1, "point bed, gate open: the handler called once, the same result");
+    gate = 0;
+  }
+
   // Refusals: each leaves the site's bytes alone.
+
   {
     const Bed bed = make_bed(SPRITE_BYTES, 0, 0, {});
     const Registers in = registers_in(0);

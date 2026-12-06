@@ -7,18 +7,26 @@
 // scripted ticks and step stamps with given times (a frequency of 1 000 000, so the means are exact; H13: the counter's
 // real 10 000 000); then the row's hooks as shipped (hooks.hpp TickEntry, ModelUpdateEntry, StepTaskEntry) with fake
 // functions for the game's.
+// The row's point (hand_over.hpp OnPoint, hooks.hpp ModelUpdateEntry) on a fake frame manager, handler and battle, with
+// fakes for the game's functions at their own addresses in the reserved game range and a fake handler table at the
+// game's: which frames the point acts in, the unit's calls and their order, the stash, the lanes, the trace's lines.
 // hand_over_test.exe; exit code = failures.
 
 #include <windows.h>
 
+#include <immintrin.h>
+#include <intrin.h>
+
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
 #include <mutex>
 #include <shared_mutex>
 #include <string>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -138,6 +146,272 @@ struct Run {
   std::vector<uint8_t> battle;
 };
 
+// The point's game. Every game function the unit calls, in the order it was called.
+enum Call : uint8_t {
+  CALL_SET_FP_1,
+  CALL_SET_FP_0,
+  CALL_CHECK,
+  CALL_CHECK_FP,
+  CALL_CONTROLLERS,
+  CALL_VIEWS,
+  CALL_UIS,
+  CALL_NOTIFY,
+  CALL_NOTIFY_SKIPPED,
+  CALL_SYNC,
+  CALL_WRONG_SLOT,  // a table word no call of the unit may use
+};
+std::vector<Call> calls;
+const std::vector<Call> ACT = {CALL_SET_FP_1, CALL_CHECK,  CALL_CHECK_FP, CALL_CONTROLLERS, CALL_VIEWS,
+                               CALL_UIS,      CALL_NOTIFY, CALL_SYNC,     CALL_SET_FP_0};
+const std::vector<Call> ACT_WITHOUT_VIEWS = {CALL_SET_FP_1,       CALL_CHECK, CALL_CHECK_FP,
+                                             CALL_NOTIFY_SKIPPED, CALL_SYNC,  CALL_SET_FP_0};
+const std::vector<Call> STOPPED = {CALL_SET_FP_1, CALL_CHECK, CALL_CHECK_FP, CALL_SET_FP_0};
+const std::vector<Call> CHECK_ONLY = {CALL_CHECK};
+int bad_arguments = 0;  // a fake that got another object than the world's
+
+// A battle (B) and its handler (H), and the frame manager (M) with its list of one handler.
+struct FakeBattle {
+  std::vector<uint8_t> battle;
+  alignas(8) std::array<uint8_t, 0x40> handler = {};
+};
+struct PointWorld {
+  std::array<FakeBattle, 2> battles;
+  alignas(8) std::array<uint8_t, 0x140> manager = {};
+  std::array<void*, 1> handlers = {};
+};
+PointWorld world;
+// A handler table whose every word is the wrong-slot fake, for a handler that is not the battle's.
+std::array<void*, 256> other_table = {};
+
+// The model update's result, as the game writes it.
+struct ResultFields {
+  bool ticked = false;
+  uint32_t tick_ms = 0;
+  bool views = false;
+  uint64_t next = 0;
+  uint32_t code = 0;
+  uint8_t end = 0;
+};
+constexpr ResultFields NOT_DUE = {};
+constexpr ResultFields TICKED = {.ticked = true, .tick_ms = 100, .views = true};
+std::array<uint8_t, hand_over::RESULT_BYTES> MakeResult(const ResultFields& fields) {
+  std::array<uint8_t, hand_over::RESULT_BYTES> result = {};
+  result[hand_over::RESULT_TICKED] = (fields.ticked ? 1 : 0);
+  battle_step::At<uint32_t>(result.data(), hand_over::RESULT_TICK_MS) = fields.tick_ms;
+  battle_step::At<uint64_t>(result.data(), hand_over::RESULT_NEXT) = fields.next;
+  battle_step::At<uint32_t>(result.data(), hand_over::RESULT_CODE) = fields.code;
+  result[hand_over::RESULT_END] = fields.end;
+  result[hand_over::RESULT_VIEWS] = (fields.views ? 1 : 0);
+  return result;
+}
+
+// What the game's model update does on its next call.
+enum After : uint8_t { AFTER_NOTHING, AFTER_MANAGER_STOPPED, AFTER_QUIT_BIT, AFTER_QUIT_OTHER_BIT };
+struct CheckScript {
+  std::array<uint8_t, hand_over::RESULT_BYTES> result = {};
+  After after = AFTER_NOTHING;  // what it leaves in the manager or in the quit request byte
+  bool ticks = false;           // it runs the tick function, as the game's does for a tick that is due
+};
+CheckScript check_script;
+uint32_t time_at_fp_check = 0;  // the handler's time when the check of the floating-point state ran
+hand_over::ViewRecord views_record;
+hand_over::ViewRecord uis_record;
+uintptr_t check_return_slot = 0;
+
+uint8_t* CurrentHandler() { return static_cast<uint8_t*>(world.handlers[0]); }
+
+ATTILA64_GAME_CALL void FakeSetFpState(uintptr_t fp_state) noexcept {
+  bad_arguments += ((fp_state > 1) ? 1 : 0);
+  calls.push_back((fp_state == 1) ? CALL_SET_FP_1 : CALL_SET_FP_0);
+}
+ATTILA64_GAME_CALL void FakeCheckFpState(uintptr_t fp_state) noexcept {
+  bad_arguments += ((fp_state != 1) ? 1 : 0);
+  calls.push_back(CALL_CHECK_FP);
+  time_at_fp_check = battle_step::At<uint32_t>(CurrentHandler(), hand_over::HANDLER_TIME);
+}
+ATTILA64_GAME_CALL void FakeControllers(void* manager) noexcept {
+  bad_arguments += ((manager != world.manager.data()) ? 1 : 0);
+  calls.push_back(CALL_CONTROLLERS);
+}
+ATTILA64_GAME_CALL void FakeViews(void* manager, const hand_over::ViewRecord* record) noexcept {
+  bad_arguments += ((manager != world.manager.data()) ? 1 : 0);
+  calls.push_back(CALL_VIEWS);
+  views_record = *record;
+}
+ATTILA64_GAME_CALL void FakeUis(void* manager, const hand_over::ViewRecord* record) noexcept {
+  bad_arguments += ((manager != world.manager.data()) ? 1 : 0);
+  calls.push_back(CALL_UIS);
+  uis_record = *record;
+}
+ATTILA64_GAME_CALL void FakeNotify(void* handler) noexcept {
+  bad_arguments += ((handler != CurrentHandler()) ? 1 : 0);
+  calls.push_back(CALL_NOTIFY);
+}
+ATTILA64_GAME_CALL void FakeNotifySkipped(void* handler) noexcept {
+  bad_arguments += ((handler != CurrentHandler()) ? 1 : 0);
+  calls.push_back(CALL_NOTIFY_SKIPPED);
+}
+// The sync publishes the tick: the battle's tick number goes up by one.
+ATTILA64_GAME_CALL void FakeSync(void* handler) noexcept {
+  bad_arguments += ((handler != CurrentHandler()) ? 1 : 0);
+  calls.push_back(CALL_SYNC);
+  ++battle_step::At<uint32_t>(battle_step::At<uint8_t*>(handler, hand_over::HANDLER_BATTLE),
+                              hand_over::BATTLE_TICK_NUMBER);
+}
+ATTILA64_GAME_CALL void FakeWrongSlot() noexcept { calls.push_back(CALL_WRONG_SLOT); }
+// The game's model update, behind the hook (originals[LABEL_CHECK_ENTRY]). Never inlined: T-H13 compares where its
+// return address stands.
+[[clang::noinline]] ATTILA64_GAME_CALL void* PointCheck(void* result, void* handler) noexcept {
+  calls.push_back(CALL_CHECK);
+  std::memcpy(result, check_script.result.data(), check_script.result.size());
+  if (check_script.ticks) {
+    int tick_record = 0;
+    TickEntry(battle_step::At<uint8_t*>(handler, hand_over::HANDLER_BATTLE), &tick_record);
+  }
+  switch (check_script.after) {
+    case AFTER_MANAGER_STOPPED: world.manager[hand_over::MANAGER_STOPPED] = 1; break;
+    case AFTER_QUIT_BIT:        *reinterpret_cast<uint8_t*>(hand_over::QUIT_REQUEST) = 1; break;
+    case AFTER_QUIT_OTHER_BIT:  *reinterpret_cast<uint8_t*>(hand_over::QUIT_REQUEST) = 2; break;
+    case AFTER_NOTHING:         break;
+  }
+  check_return_slot = reinterpret_cast<uintptr_t>(_AddressOfReturnAddress());
+  return result;
+}
+
+// The fakes at the game's addresses, and the battle handler's table at its own: every word the wrong-slot fake but the
+// four the unit calls through (the first is the model update's, which is the hook in the game too).
+void WritePointGame() {
+  WriteJump(hand_over::SET_FP_STATE, reinterpret_cast<void*>(&FakeSetFpState));
+  WriteJump(hand_over::CHECK_FP_STATE, reinterpret_cast<void*>(&FakeCheckFpState));
+  WriteJump(hand_over::UPDATE_CONTROLLERS, reinterpret_cast<void*>(&FakeControllers));
+  WriteJump(hand_over::UPDATE_VIEWS, reinterpret_cast<void*>(&FakeViews));
+  WriteJump(hand_over::UPDATE_UIS, reinterpret_cast<void*>(&FakeUis));
+  FlushInstructionCache(GetCurrentProcess(), nullptr, 0);
+  auto* const table = reinterpret_cast<void**>(hand_over::HANDLER_VPTR);
+  std::fill_n(table, other_table.size(), reinterpret_cast<void*>(&FakeWrongSlot));
+  other_table.fill(reinterpret_cast<void*>(&FakeWrongSlot));
+  table[hand_over::HANDLER_CHECK / sizeof(void*)] = reinterpret_cast<void*>(&ModelUpdateEntry);
+  table[hand_over::HANDLER_NOTIFY / sizeof(void*)] = reinterpret_cast<void*>(&FakeNotify);
+  table[hand_over::HANDLER_NOTIFY_SKIPPED / sizeof(void*)] = reinterpret_cast<void*>(&FakeNotifySkipped);
+  table[hand_over::HANDLER_SYNC / sizeof(void*)] = reinterpret_cast<void*>(&FakeSync);
+}
+
+uint32_t& HandlerTime(FakeBattle* fake) {
+  return battle_step::At<uint32_t>(fake->handler.data(), hand_over::HANDLER_TIME);
+}
+uint32_t& TickNumber(FakeBattle* fake) {
+  return battle_step::At<uint32_t>(fake->battle.data(), hand_over::BATTLE_TICK_NUMBER);
+}
+uint32_t HandOverLane() { return (block.engine_status.load() >> ENGINE_HAND_OVER_SHIFT) & ENGINE_LANE_MASK; }
+
+// One call of the model update's hook at a frame's top; the game's function answers `fields`.
+std::array<uint8_t, hand_over::RESULT_BYTES> top_result = {};
+void* Top(const ResultFields& fields, FakeBattle* fake = world.battles.data(), bool ticks = false) {
+  calls.clear();
+  check_script = {.result = MakeResult(fields), .ticks = ticks};
+  top_result = {};
+  return ModelUpdateEntry(top_result.data(), fake->handler.data());
+}
+// The point of that frame; the unit's check answers `fields`.
+void Point(const ResultFields& fields, After after = AFTER_NOTHING, bool ticks = false) {
+  calls.clear();
+  check_script = {.result = MakeResult(fields), .after = after, .ticks = ticks};
+  hand_over::OnPoint(&hand_over::state, &block, *loader);
+}
+
+// A new game: two single-player battles in beside mode with a finished tick task, the first one's handler the
+// manager's; the row's switch on, its code read, the lane off; and the first frame, whose point never acts (no frame
+// has moved yet).
+void StartPointGame(bool measuring) {
+  for (FakeBattle& fake : world.battles) {
+    fake.battle.clear();
+    SetMode(&fake.battle, 1, TICK_TASK);
+    battle_step::At<uint32_t>(fake.battle.data(), hand_over::BATTLE_FACTOR) = 99;
+    fake.handler = {};
+    battle_step::At<uintptr_t>(fake.handler.data(), 0) = hand_over::HANDLER_VPTR;
+    battle_step::At<uint8_t*>(fake.handler.data(), hand_over::HANDLER_BATTLE) = fake.battle.data();
+  }
+  world.manager = {};
+  battle_step::At<uint32_t>(world.manager.data(), hand_over::MANAGER_HANDLER_COUNT) = 1;
+  battle_step::At<void**>(world.manager.data(), hand_over::MANAGER_HANDLERS) = world.handlers.data();
+  world.handlers[0] = world.battles[0].handler.data();
+  *reinterpret_cast<uint8_t**>(hand_over::MANAGER_POINTER) = world.manager.data();
+  *reinterpret_cast<uint8_t*>(hand_over::QUIT_REQUEST) = 0;
+  hand_over::state = {.measuring = measuring, .frequency = FREQUENCY};
+  hand_over::code_read = true;
+  block.core_wanted.store(CORE_HAND_OVER_POINT);
+  block.engine_status.store(uint32_t{ENGINE_OFF} << ENGINE_HAND_OVER_SHIFT);
+  bad_arguments = 0;
+  ClearLog();
+  Top(NOT_DUE);
+  Point(TICKED);
+  Expect(calls.empty(), "the point: a game's first frame has no hand-over at the point");
+}
+
+// The record F builds for a tick: each float the game's cvtsi2ss of the zero-extended dword, then mulss by 0.001f.
+hand_over::ViewRecord GameRecord(uint32_t time, uint32_t tick_ms) {
+  const auto seconds = [](uint32_t ms) {
+    return _mm_cvtss_f32(_mm_mul_ss(_mm_cvtsi64_ss(_mm_setzero_ps(), int64_t{ms}), _mm_set_ss(0.001f)));
+  };
+  return {.time = time, .tick_ms = tick_ms, .time_seconds = seconds(time), .tick_seconds = seconds(tick_ms)};
+}
+bool SameRecord(const hand_over::ViewRecord& record, const hand_over::ViewRecord& expected) {
+  return std::memcmp(&record, &expected, sizeof(record)) == 0;
+}
+
+std::vector<std::string> TraceLines() {
+  std::vector<std::string> lines;
+  const std::shared_lock lock(log_mutex);
+  for (const std::string& line : log_lines) {
+    if (line.find("hand-over trace: ") != std::string::npos) {
+      lines.push_back(line);
+    }
+  }
+  return lines;
+}
+
+// The trace's line of a hand-over: its text up to the two counter values, those two in order, and the rest with the
+// milliseconds between them at FREQUENCY.
+bool IsTraceOfUnit(const std::string& line, uint32_t top_tick, uint32_t tick_before, uint32_t mixed) {
+  char head[160] = "";
+  std::snprintf(head, sizeof(head),
+                "renodx_attila64: hand-over trace: tick %u at the top, factor 99, point %u -> %u, unit ", top_tick,
+                tick_before, tick_before + 1);
+  if (!line.starts_with(head)) return false;
+  char* rest = nullptr;
+  const long long unit_start = std::strtoll(line.c_str() + std::strlen(head), &rest, 10);
+  if (rest[0] != '.' || rest[1] != '.') return false;
+  const long long unit_end = std::strtoll(rest + 2, &rest, 10);
+  char tail[64] = "";
+  std::snprintf(tail, sizeof(tail), " qpc (%.3f ms), mixed %u",
+                static_cast<double>(unit_end - unit_start) * 1000.0 / static_cast<double>(FREQUENCY), mixed);
+  return unit_start > 0 && unit_start <= unit_end && std::string(rest) == tail;
+}
+
+// T-H13: the game's function called straight, and the hook called with the row's switch off and on, all from this one
+// frame through one pointer the optimizer cannot see through: where the game's function finds its return address.
+using EntryFn = void* (ATTILA64_GAME_CALL*)(void* result, void* handler);
+struct ReturnSlots {
+  uintptr_t direct = 0;
+  uintptr_t switch_off = 0;
+  uintptr_t switch_on = 0;
+};
+[[clang::noinline]] ReturnSlots CallFromOneFrame(void* handler) {
+  std::array<uint8_t, hand_over::RESULT_BYTES> result = {};
+  ReturnSlots slots;
+  EntryFn volatile call = reinterpret_cast<EntryFn>(&PointCheck);
+  call(result.data(), handler);
+  slots.direct = check_return_slot;
+  call = &ModelUpdateEntry;
+  block.core_wanted.store(0);
+  call(result.data(), handler);
+  slots.switch_off = check_return_slot;
+  block.core_wanted.store(CORE_HAND_OVER_POINT);
+  call(result.data(), handler);
+  slots.switch_on = check_return_slot;
+  return slots;
+}
+
 }  // namespace
 }  // namespace twattila::attila64_plugin::test
 
@@ -145,8 +419,14 @@ int wmain() {
   using namespace twattila::attila64_plugin;
   using namespace twattila::attila64_plugin::test;
 
+  // The point's fakes stand at the game's addresses.
+  if (!ReserveGame(PAGE_EXECUTE_READWRITE)) {
+    std::printf("FAIL: the game range 0x400000..0x527d000 is taken\n");
+    return 1;
+  }
   LoaderApi api = MakeApi("", GAME_HI_MIN);
   loader = &api;
+
 
   // Ticks `first` .. `end` - 1 of the run's battle, 100 ms apart; `before` sets the mode and the steps ahead of each.
   const auto run_ticks = [&](Run* run, int64_t first, int64_t end, const auto& before) {
@@ -482,6 +762,416 @@ int wmain() {
     }
     hand_over::state.measuring = false;
   }
+
+  // The row's point. The game's model update is PointCheck from here on.
+  originals[LABEL_CHECK_ENTRY] = reinterpret_cast<void*>(&PointCheck);
+  WritePointGame();
+  FakeBattle* const first = &world.battles[0];
+  FakeBattle* const second = &world.battles[1];
+  auto* const no_access =
+      static_cast<uint8_t*>(VirtualAlloc(nullptr, 0x1000, MEM_RESERVE | MEM_COMMIT, PAGE_NOACCESS));
+  Expect(no_access != nullptr, "the point: a page without access for the pointers nothing may load through");
+  using battle_step::At;
+  const hand_over::State& point = hand_over::state;
+  // A new game with one thing changed, then a frame whose top did not tick: whether its point made no game call.
+  const auto point_refuses = [&](const auto& change) {
+    StartPointGame(false);
+    change();
+    Top(NOT_DUE);
+    Point(TICKED);
+    return calls.empty();
+  };
+
+  // T-H1: one hand-over at the point: every game call once, in the frame handler's order, with the handler's time
+  // already added (as a dword: 0xfffffff0 + 0x20 wraps and leaves the next dword alone) when the floating-point check
+  // runs; the record the views and the UIs get, bit for bit the game's.
+  {
+    StartPointGame(false);
+    HandlerTime(first) = 0xfffffff0;
+    At<uint32_t>(first->handler.data(), hand_over::HANDLER_TIME + 4) = 0x55555555;
+    Top(NOT_DUE);
+    Point({.ticked = true, .tick_ms = 0x20, .views = true});
+    Expect(calls == ACT && bad_arguments == 0,
+           "T-H1: the unit's calls in order: set FP 1, check, check FP, controllers, views, UIs, notify, sync, set FP 0");
+    Expect(time_at_fp_check == 0x10 && HandlerTime(first) == 0x10
+               && At<uint32_t>(first->handler.data(), hand_over::HANDLER_TIME + 4) == 0x55555555,
+           "T-H1: the tick's ms are added as a dword, before the floating-point check");
+    Expect(SameRecord(views_record, GameRecord(0x10, 0x20)) && SameRecord(uis_record, GameRecord(0x10, 0x20)),
+           "T-H1: the views' and the UIs' record: the time after the add, the tick's ms, both in seconds");
+    Expect(!point.in_unit && point.handed && point.top_next == 0 && point.top_code == 0 && point.top_end == 0
+               && HandOverLane() == ENGINE_ACTIVE,
+           "T-H1: after the unit: not in it, the frame has its hand-over, no top result noted, the lane active");
+    bool records = true;
+    for (const uint32_t value : {0u, 1u, 99u, 100u, (1u << 24) + 1, 0xffffffffu}) {
+      HandlerTime(first) = 0;
+      views_record = {.time = 7, .tick_ms = 7, .time_seconds = 7.f, .tick_seconds = 7.f};
+      uis_record = views_record;
+      Top(NOT_DUE);
+      Point({.ticked = true, .tick_ms = value, .views = true});
+      records = records && calls == ACT && SameRecord(views_record, GameRecord(value, value))
+                && SameRecord(uis_record, GameRecord(value, value));
+    }
+    Expect(records, "T-H1: the record's floats are the game's conversion for 0, 1, 99, 100, 2^24 + 1 and 0xffffffff");
+    Top(NOT_DUE);
+    Point({.ticked = true, .tick_ms = 100});
+    Expect(calls == ACT_WITHOUT_VIEWS && bad_arguments == 0,
+           "T-H1: a tick without the views: set FP 1, check, check FP, the other notify, sync, set FP 0");
+  }
+
+  // T-H2: one hand-over a frame.
+  {
+    StartPointGame(false);
+    Top(TICKED);
+    Point(TICKED);
+    Expect(calls.empty(), "T-H2: the frame's top ticked: the point calls nothing");
+    const uint32_t frames_before = point.top_frame;
+    for (int call = 0; call < 189; ++call) {
+      Top(NOT_DUE);
+    }
+    Expect(point.top_frame == frames_before + 1, "T-H2: 189 model updates before one point are one frame");
+    Point(TICKED);
+    Expect(calls == ACT, "T-H2: that frame's point hands over");
+    Point(TICKED);
+    Expect(calls.empty(), "T-H2: no second hand-over before the next model update");
+    Top(NOT_DUE);
+    Point(TICKED);
+    Expect(calls == ACT, "T-H2: the next frame's point is free again");
+    block.core_wanted.store(0);
+    Top(NOT_DUE);
+    block.core_wanted.store(CORE_HAND_OVER_POINT);
+    Point(TICKED);
+    Expect(calls.empty(), "T-H2: the switch off at the frame's top and on at its point: no game call");
+  }
+
+  // T-H3: only a finished beside tick: each of the four tests alone, the three others passing.
+  Expect(point_refuses([&] { At<int32_t>(first->battle.data(), hand_over::BATTLE_TASK_RUNNING) = 1; }),
+         "T-H3: the tick task still runs: no game call");
+  Expect(point_refuses([&] { first->battle[hand_over::BATTLE_FIRST_TICK] = 1; }),
+         "T-H3: the catch-up branch is due: no game call");
+  Expect(point_refuses([&] { first->battle[hand_over::BATTLE_BESIDE] = 0; }), "T-H3: not beside mode: no game call");
+  Expect(point_refuses([&] { At<uint64_t>(first->battle.data(), hand_over::BATTLE_TICK_TASK) = 0; }),
+         "T-H3: no tick task: no game call");
+
+  // T-H4: the game says the tick is not due: nothing but the check between the floating-point calls.
+  {
+    StartPointGame(false);
+    HandlerTime(first) = 0x100;
+    Top(NOT_DUE);
+    Point(NOT_DUE);
+    Expect(calls == STOPPED && HandlerTime(first) == 0x100 && !point.in_unit && !point.handed
+               && HandOverLane() == ENGINE_NOT_USED_YET,
+           "T-H4: not due: set FP 1, check, check FP, set FP 0; no add, span or sync, and not in the unit after it");
+  }
+
+  // T-H5: the point never outlives what it stands on.
+  {
+    StartPointGame(false);
+    bool silent = true;
+    for (int call = 0; call < 1000; ++call) {
+      Point(TICKED);
+      silent = silent && calls.empty();
+    }
+    Expect(silent, "T-H5: no model update since the last point (the battle is over): 1000 points, no game call");
+    Top(NOT_DUE);
+    Point(NOT_DUE);
+    const bool checked_once = (calls == STOPPED);
+    for (int call = 0; call < 1000; ++call) {
+      Point(TICKED);
+      silent = silent && calls.empty();
+    }
+    Expect(checked_once && silent, "T-H5: one check in a frame, then 1000 points with no model update: no game call");
+  }
+  Expect(point_refuses([&] { world.manager[hand_over::MANAGER_STOPPED] = 1; }),
+         "T-H5: the manager stopped: no game call");
+  Expect(point_refuses([&] { *reinterpret_cast<uint8_t**>(hand_over::MANAGER_POINTER) = nullptr; }),
+         "T-H5: no frame manager: no game call");
+  {
+    const auto other_handler = [&](FakeBattle* fake) {
+      At<uintptr_t>(fake->handler.data(), 0) = reinterpret_cast<uintptr_t>(other_table.data());
+    };
+    bool refused = point_refuses([&] { other_handler(first); });
+    Top(NOT_DUE);
+    Point(TICKED);
+    refused = refused && calls.empty();
+    Expect(refused && LoggedCount("renodx_attila64: hand-over: not the battle handler (") == 1,
+           "T-H5: another table than the battle handler's: no game call, its line once");
+    other_handler(second);
+    world.handlers[0] = second->handler.data();
+    Top(NOT_DUE, second);
+    Point(TICKED);
+    Expect(calls.empty() && LoggedCount("renodx_attila64: hand-over: not the battle handler (") == 2,
+           "T-H5: the line again for another handler");
+  }
+  {
+    StartPointGame(false);
+    Top(NOT_DUE);
+    hand_over::state.in_unit = true;
+    Point(TICKED);
+    Expect(calls.empty(), "T-H5: the point inside the unit: no game call");
+    hand_over::state.in_unit = false;
+    Top(NOT_DUE);
+    std::thread([] { Point(TICKED); }).join();
+    Expect(calls.empty(), "T-H5: the point on another thread than the model update's: no game call");
+    ClearLog();
+    Top(NOT_DUE);
+    world.handlers[0] = second->handler.data();
+    Point(TICKED);
+    Expect(calls.empty() && LoggedCount("hand-over") == 0,
+           "T-H5: the manager runs another handler than the last model update's: no game call, no line");
+    Top(NOT_DUE);
+    world.handlers[0] = first->handler.data();
+    hand_over::state.handler = no_access;
+    Point(TICKED);
+    Expect(calls.empty(), "T-H5: a handler the manager no longer runs is not loaded through");
+    Top(NOT_DUE);
+    At<uint32_t>(world.manager.data(), hand_over::MANAGER_HANDLER_COUNT) = 0;
+    Point(TICKED);
+    Expect(calls.empty(), "T-H5: a manager without handlers: no game call");
+  }
+  // After the check, as the frame handler tests them: the manager stopped or the game's quit request end the unit
+  // with the add made and nothing more; another bit of the quit byte does not.
+  for (const After after : {AFTER_MANAGER_STOPPED, AFTER_QUIT_BIT, AFTER_QUIT_OTHER_BIT}) {
+    StartPointGame(false);
+    HandlerTime(first) = 0x100;
+    Top(NOT_DUE);
+    Point(TICKED, after);
+    Expect(calls == ((after == AFTER_QUIT_OTHER_BIT) ? ACT : STOPPED) && HandlerTime(first) == 0x100 + TICKED.tick_ms
+               && !point.in_unit,
+           "T-H5: the manager stopped or the quit request (bit 0 only) after the check: the add, then set FP 0 only");
+  }
+
+  // T-H8: the 1000-tick line counts the unit's tick as `point`. 990 frames: every fourth one's top ticks, the others'
+  // points hand over; ten ticks more run inline.
+  {
+    StartPointGame(true);
+    for (int frame = 0; frame < 990; ++frame) {
+      if (frame % 100 == 50) {
+        int tick_record = 0;
+        first->battle[hand_over::BATTLE_BESIDE] = 0;
+        TickEntry(first->battle.data(), &tick_record);
+        first->battle[hand_over::BATTLE_BESIDE] = 1;
+      }
+      if (frame % 4 == 0) {
+        Top(TICKED, first, true);
+        Point(TICKED);
+      } else {
+        Top(NOT_DUE);
+        Point(TICKED, AFTER_NOTHING, true);
+      }
+    }
+    const std::vector<std::string> lines = HandOverLines();
+    Expect(lines.size() == 1
+               && lines.front()
+                      == "renodx_attila64: hand-over: 1000 ticks: top 248, point 742, inline 10, other threads -, wait "
+                         "mean -, h mean -",
+           "T-H8: the unit's ticks count as point, top + point + inline = 1000");
+  }
+  // The trace: a line at the first point hand-over after each of the tick numbers 200, 300, ..., 2100, then none.
+  // At 500 a tick is published between the frame's top and its point: mixed.
+  {
+    StartPointGame(true);
+    while (TickNumber(first) < 2400) {
+      Top(NOT_DUE);
+      if (TickNumber(first) == 500) {
+        ++TickNumber(first);
+      }
+      Point(TICKED);
+    }
+    std::vector<std::string> lines = TraceLines();
+    bool in_order = (lines.size() == 20);
+    for (uint32_t line = 0; in_order && line < 20; ++line) {
+      const uint32_t tick = hand_over::TRACE_FIRST_TICK + (line * hand_over::TRACE_TICK_STEP);
+      const uint32_t mixed = ((tick == 500) ? 1 : 0);
+      in_order = IsTraceOfUnit(lines[line], tick, tick + mixed, mixed);
+    }
+    Expect(in_order,
+           "T-H8: 20 trace lines at ticks 200..2100 in order, each with its counter values and their ms; mixed only "
+           "when a tick was published between the top and the point; silent after them");
+    // Another handler is another battle: armed again from 200.
+    world.handlers[0] = second->handler.data();
+    while (TickNumber(second) < 201) {
+      Top(NOT_DUE, second);
+      Point(TICKED);
+    }
+    lines = TraceLines();
+    Expect(lines.size() == 21 && IsTraceOfUnit(lines.back(), 200, 200, 0), "T-H8: a new battle arms the trace again");
+    // A stash at an armed point.
+    TickNumber(second) = 300;
+    Top(NOT_DUE, second);
+    Point({.ticked = true, .tick_ms = 100, .views = true, .code = 7, .end = 1});
+    lines = TraceLines();
+    Expect(lines.size() == 22
+               && lines.back()
+                      == "renodx_attila64: hand-over trace: tick 300 at the top, point 300 stashed (code 7, end 1)",
+           "T-H8: the trace's stash line, exact");
+    Top(NOT_DUE, second);
+    Top(NOT_DUE, second);
+    // Armed with no hand-over at the point (every top ticks): the "none" line after 100 frames, once.
+    TickNumber(second) = 400;
+    for (int frame = 0; frame < 100; ++frame) {
+      Top(TICKED, second);
+      Point(TICKED);
+    }
+    const size_t lines_at_100 = TraceLines().size();
+    for (int frame = 0; frame < 100; ++frame) {
+      Top(TICKED, second);
+      Point(TICKED);
+    }
+    lines = TraceLines();
+    Expect(lines_at_100 == 22 && lines.size() == 23
+               && lines.back() == "renodx_attila64: hand-over trace: tick 400: no point hand-over in 100 frames",
+           "T-H8: the trace's none line after 100 frames without a point hand-over, exact, once");
+  }
+  // No trace when not measuring, and none with the switch off.
+  {
+    StartPointGame(false);
+    TickNumber(first) = 250;
+    bool acted = true;
+    for (int frame = 0; frame < 5; ++frame) {
+      Top(NOT_DUE);
+      Point(TICKED);
+      acted = acted && calls == ACT;
+    }
+    Expect(acted && TraceLines().empty(), "T-H8: not measuring: hand-overs, no trace line");
+    StartPointGame(true);
+    block.core_wanted.store(0);
+    TickNumber(first) = 250;
+    bool idle = true;
+    for (int frame = 0; frame < 5; ++frame) {
+      Top(NOT_DUE);
+      Point(TICKED);
+      idle = idle && calls.empty();
+    }
+    Expect(idle && !point.armed && TraceLines().empty(), "T-H8: the switch off: no trace armed, no line");
+  }
+
+  // T-H9: off in a multiplayer battle, with its lane; the row needs no other part of core_wanted.
+  {
+    const bool refused = point_refuses([&] { At<uint64_t>(first->battle.data(), hand_over::BATTLE_MULTIPLAYER) = 1; });
+    Expect(refused && HandOverLane() == ENGINE_MULTIPLAYER, "T-H9: a multiplayer battle: no game call, its lane");
+    At<uint64_t>(first->battle.data(), hand_over::BATTLE_MULTIPLAYER) = 0;
+    Top(NOT_DUE);
+    Expect(HandOverLane() == ENGINE_NOT_USED_YET, "T-H9: a single-player battle after it: the lane waits again");
+    Point(TICKED);
+    Expect(calls == ACT && block.core_wanted.load() == CORE_HAND_OVER_POINT,
+           "T-H9: the point hands over with every other part of core_wanted off (it reads the game's own fields)");
+  }
+
+  // T-H10: a result the frame handler has to take itself (a next handler, its code, the battle's end) is stashed for
+  // the next model update of the frame's top.
+  {
+    const ResultFields for_the_top = {.ticked = true, .tick_ms = 0x20, .views = true, .next = 0x1234, .code = 5,
+                                      .end = 1};
+    // The frame whose point stashes `for_the_top`, in a new game.
+    const auto stash = [&](bool measuring) {
+      StartPointGame(measuring);
+      HandlerTime(first) = 0x100;
+      Top(NOT_DUE);
+      Point(for_the_top);
+    };
+    stash(true);
+    Expect(calls == STOPPED && HandlerTime(first) == 0x100 && !point.in_unit && point.handed && point.stash.valid
+               && point.top_next == 0 && point.top_code == 0 && point.top_end == 0,
+           "T-H10: the unit stops after the check: set FP 1, check, check FP, set FP 0; no add; nothing noted as a top's");
+    Expect(Top(NOT_DUE) == top_result.data() && top_result == MakeResult(for_the_top) && calls.empty()
+               && !point.stash.valid,
+           "T-H10: the next model update returns the stashed result and the game's function is not called");
+    Expect(LoggedCount("renodx_attila64: hand-over: stash taken (code 5, end 1)") == 1 && point.top_code == 5,
+           "T-H10: measuring, the delivery writes its line");
+    stash(false);
+    Top(NOT_DUE);
+    Expect(calls.empty() && LoggedCount("stash taken") == 0, "T-H10: not measuring, no line for the delivery");
+    // Each single part alone makes it a stash.
+    bool stashed = true;
+    for (const ResultFields& fields : {ResultFields{.ticked = true, .tick_ms = 0x20, .next = 0x1234},
+                                       ResultFields{.ticked = true, .tick_ms = 0x20, .code = 5},
+                                       ResultFields{.ticked = true, .tick_ms = 0x20, .end = 1}}) {
+      StartPointGame(false);
+      Top(NOT_DUE);
+      Point(fields);
+      stashed = stashed && calls == STOPPED && point.stash.valid && HandlerTime(first) == 0;
+    }
+    Expect(stashed, "T-H10: a next handler, a code or the end, each alone: stashed, no add, no span");
+    // A stash of another battle is dropped: another handler, the same handler with another battle, the same battle
+    // after its tick number moved. The stash's own pointers are compared only.
+    const char* const dropped = "renodx_attila64: hand-over: stash dropped (another battle)";
+    stash(false);
+    world.handlers[0] = second->handler.data();
+    Top(NOT_DUE, second);
+    Expect(calls == CHECK_ONLY && top_result == MakeResult(NOT_DUE) && LoggedCount(dropped) == 1,
+           "T-H10: a stash for another handler is dropped with its line, the game's function called");
+    stash(false);
+    hand_over::state.stash.handler = no_access;
+    hand_over::state.stash.battle = no_access;
+    Top(NOT_DUE);
+    Expect(calls == CHECK_ONLY && LoggedCount(dropped) == 1,
+           "T-H10: a stash whose handler and battle are gone is dropped without a load through them");
+    stash(false);
+    hand_over::state.stash.battle = no_access;
+    Top(NOT_DUE);
+    Expect(calls == CHECK_ONLY && LoggedCount(dropped) == 1, "T-H10: the same handler with another battle: dropped");
+    stash(false);
+    ++TickNumber(first);
+    Top(NOT_DUE);
+    Expect(calls == CHECK_ONLY && LoggedCount(dropped) == 1, "T-H10: the battle's tick number moved: dropped");
+    stash(false);
+    block.core_wanted.store(0);
+    Top(NOT_DUE);
+    Expect(calls.empty() && top_result == MakeResult(for_the_top) && LoggedCount(dropped) == 0,
+           "T-H10: a stash is delivered after the switch was turned off");
+  }
+
+  // T-H11: the next-handler function's null path must change nothing: no request byte set, and the top's last result
+  // without a next handler, a code or the end.
+  for (const size_t request : hand_over::BATTLE_REQUESTS) {
+    Expect(point_refuses([&] { first->battle[request] = 1; }), "T-H11: a request byte set: no game call");
+  }
+  for (const ResultFields& top : {ResultFields{.code = 5}, ResultFields{.next = 0x1234}, ResultFields{.end = 1}}) {
+    StartPointGame(false);
+    Top(top);
+    const bool top_ran = (calls == CHECK_ONLY);
+    Point(TICKED);
+    Expect(top_ran && calls.empty(), "T-H11: the top's last result has a code, a next handler or the end: no game call");
+  }
+
+  // T-H12: the lane follows the switch at the model update, and the first hand-over.
+  {
+    StartPointGame(false);
+    const bool waits = (HandOverLane() == ENGINE_NOT_USED_YET);
+    block.core_wanted.store(0);
+    Top(NOT_DUE);
+    const bool off = (HandOverLane() == ENGINE_OFF);
+    block.core_wanted.store(CORE_HAND_OVER_POINT);
+    Point(TICKED);
+    Top(NOT_DUE);
+    const bool waits_again = (HandOverLane() == ENGINE_NOT_USED_YET);
+    Point(TICKED);
+    const bool active = (calls == ACT && HandOverLane() == ENGINE_ACTIVE);
+    Top(NOT_DUE);
+    Expect(waits && off && waits_again && active && HandOverLane() == ENGINE_ACTIVE,
+           "T-H12: off <-> not used yet by the switch at the model update, active from the first hand-over on");
+    StartPointGame(false);
+    hand_over::code_read = false;
+    block.engine_status.store(uint32_t{ENGINE_CODE_DIFFERS} << ENGINE_HAND_OVER_SHIFT);
+    Top(NOT_DUE);
+    const bool passed_on = (calls == CHECK_ONLY);
+    Point(TICKED);
+    Top(NOT_DUE);
+    Point(TICKED);
+    Expect(passed_on && calls.empty() && HandOverLane() == ENGINE_CODE_DIFFERS,
+           "T-H12: the game's code differs: no game call at the point, the lane untouched");
+  }
+
+  // T-H13: with the switch off the hook is a tail call (the game's function finds its return address where a straight
+  // call puts it); with it on, a call of the hook's own (lower on the stack).
+  {
+    StartPointGame(false);
+    const ReturnSlots slots = CallFromOneFrame(first->handler.data());
+    Expect(slots.direct != 0 && slots.switch_off == slots.direct && slots.switch_on < slots.direct,
+           "T-H13: the model update's hook tail-calls with the switch off and calls with it on");
+  }
+  hand_over::code_read = false;
+  block.core_wanted.store(0);
 
   std::printf("%s: %d checks, %d failure(s)\n", ((failures == 0) ? "PASS" : "FAIL"), checks, failures);
   return failures;
