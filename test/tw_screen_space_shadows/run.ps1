@@ -13,10 +13,17 @@
 # -OwnerGpu: R-621's speed gate alone (exclusive, -Gate): df50b413d's Bend forms (base_) against this tree's default
 # (own_) and Precise (prc_). -Folder: a suffix for the build folder (a run beside another one's);
 # -NotAfter HH:mm: no GPU start after then.
+# R-834 (d_trim_r834_1206.md b.4): -BlockSkipGpu first runs --block-skip-picks on WARP (no ticket): every row's
+# BendShader picks on the two sides, compared pointer by pointer (t2_picks.txt in the build folder); -BlockSkipPicks:
+# that alone. Both write t2_bytes.tsv (HEAD, the timed passes' e2_cso bytes, the build32 embeds the test includes;
+# t2_includes.txt). -TrimRows (off by default; only with -BlockSkipGpu): the timed run takes only the rows
+# t2_judge_1206.py's 'rows' mode lists from t2_picks.txt (--rows t2_rows.txt); any doubt there: all rows.
 param([ValidateSet('x86', 'amd64')][string]$Architecture = 'x86', [switch]$Time, [switch]$BlockSkipGpu, [switch]$GpuCases, [switch]$NearLight,
-      [switch]$WritesDiagnosis, [switch]$BlockSkip4K, [switch]$BlockSkipWarp4K, [switch]$OwnerGpu, [string]$Gate = '', [string]$Folder = '', [string]$NotAfter = '')
+      [switch]$WritesDiagnosis, [switch]$BlockSkip4K, [switch]$BlockSkipWarp4K, [switch]$OwnerGpu, [switch]$BlockSkipPicks, [switch]$TrimRows,
+      [string]$Gate = '', [string]$Folder = '', [string]$NotAfter = '')
 $ErrorActionPreference = 'Stop'
 if (($BlockSkipGpu -or $OwnerGpu) -and $Gate -eq '') { throw '-BlockSkipGpu and -OwnerGpu time on the hardware GPU: give the gate id (-Gate)' }
+if ($TrimRows -and -not $BlockSkipGpu) { throw '-TrimRows trims -BlockSkipGpu''s rows: give -BlockSkipGpu' }
 $gpuTests = $GpuCases -or $NearLight -or $WritesDiagnosis -or $BlockSkip4K
 if (($gpuTests -or $BlockSkipWarp4K) -and $Architecture -ne 'amd64') { throw '-GpuCases, -NearLight, -WritesDiagnosis, -BlockSkip4K and -BlockSkipWarp4K read 4K maps: amd64' }
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
@@ -185,6 +192,14 @@ foreach ($name in @($bend.Keys | Where-Object { $_ -like 's2_*' })) {
   }
 }
 Write-Host "The block skip's twins (*_noskip) their forms without the skips ($($twins.Count)); Shogun 2's passes as shipped without them"
+# R-834 b.4: the bytes manifest (the embeds the test includes are added after its build).
+$head = (& git -C $repairRoot rev-parse HEAD)
+$manifest = @("head`t$(if ($LASTEXITCODE -eq 0) { $head } else { 'ERROR' })")
+foreach ($name in @('sss_bend', 'sss_bend_extended', 'sss_bend_extended_find', 's2_sss00', 's2_sss01')) {
+  foreach ($prefix in @('new_', 'ref_')) {
+    $manifest += "e2_cso`t$prefix$name.cso`t$((Get-FileHash -Algorithm SHA256 -LiteralPath (Join-Path $e2Shaders "$prefix$name.cso")).Hash)"
+  }
+}
 # sss_lights as f6408aa1 had it (before its repeat test read a light's position only where the scores match): case 9
 # compares its output with today's on WARP, --time both on the hardware GPU.
 $lightsBefore = Join-Path $testBuild 'before_f6408aa1'
@@ -324,18 +339,49 @@ $vsRoot = & 'C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.ex
 & (Join-Path $vsRoot 'Common7\Tools\Launch-VsDevShell.ps1') -Arch $Architecture -HostArch amd64 -SkipAutomaticLocation
 Set-Location -LiteralPath $testBuild
 $triple = if ($Architecture -eq 'x86') { 'i686-pc-windows-msvc' } else { 'x86_64-pc-windows-msvc' }
+# The second exe's includes (/showIncludes, R-834 b.4: the build32 embeds it reads go into t2_bytes.tsv).
 foreach ($build in @(@{ Exe = 'screen_space_shadows_row_before.exe'; Extra = @('/DSSS_ROW_BEFORE', '/I', $rowBefore) },
-                     @{ Exe = 'screen_space_shadows.exe'; Extra = @() })) {
+                     @{ Exe = 'screen_space_shadows.exe'; Extra = @('/showIncludes') })) {
   $extra = $build.Extra
-  & 'C:\Program Files\LLVM\bin\clang-cl.exe' "--target=$triple" /nologo /std:c++20 /EHsc /O2 /MT /DNOMINMAX /DWIN32=1 -Wno-deprecated-declarations @extra /I $repairRoot /I "$repairRoot\build32\twattila.include" /I "$repairRoot\external\reshade" /I "$repairRoot\external\frozen\include" /I "$repairRoot\external\Detours\include" /I "$repairRoot\external\gtl\include" "$testRoot\tests.cpp" "/Fe:$($build.Exe)" /link /OPT:REF /OPT:ICF user32.lib d3d11.lib d3d12.lib dxgi.lib d3dcompiler.lib
-  if ($LASTEXITCODE -ne 0) { throw "Screen-space shadows test compile failed: $($build.Exe)" }
+  $compiled = @(& 'C:\Program Files\LLVM\bin\clang-cl.exe' "--target=$triple" /nologo /std:c++20 /EHsc /O2 /MT /DNOMINMAX /DWIN32=1 -Wno-deprecated-declarations @extra /I $repairRoot /I "$repairRoot\build32\twattila.include" /I "$repairRoot\external\reshade" /I "$repairRoot\external\frozen\include" /I "$repairRoot\external\Detours\include" /I "$repairRoot\external\gtl\include" "$testRoot\tests.cpp" "/Fe:$($build.Exe)" /link /OPT:REF /OPT:ICF user32.lib d3d11.lib d3d12.lib dxgi.lib d3dcompiler.lib | ForEach-Object { "$_" })
+  $code = $LASTEXITCODE
+  $includes = @($compiled | Where-Object { $_ -match '^Note: including file:\s*' } | ForEach-Object { ($_ -replace '^Note: including file:\s*', '').Trim() })
+  $compiled | Where-Object { $_ -notmatch '^Note: including file:' } | Out-Host
+  if ($code -ne 0) { throw "Screen-space shadows test compile failed: $($build.Exe)" }
+  if ($build.Extra -contains '/showIncludes') {
+    [IO.File]::WriteAllLines((Join-Path $testBuild 't2_includes.txt'), [string[]]@($includes | Sort-Object -Unique))
+    $embeds = @($includes | Where-Object { $_ -like "$repairRoot\build32\twattila.include\*" } | Sort-Object -Unique)
+    if (-not $embeds) { $manifest += "embeds`tNONE CAPTURED (unsure)" }
+    foreach ($embed in $embeds) { $manifest += "embed`t$($embed.Substring($repairRoot.Length + 1))`t$((Get-FileHash -Algorithm SHA256 -LiteralPath $embed).Hash)" }
+    [IO.File]::WriteAllLines((Join-Path $testBuild 't2_bytes.tsv'), [string[]]$manifest)
+    Write-Host "t2_bytes.tsv: HEAD, $(@($manifest | Where-Object { $_ -like 'e2_cso*' }).Count) e2_cso passes, $($embeds.Count) build32 embeds ($($includes.Count) includes)"
+  }
 }
 & (Join-Path $testBuild 'screen_space_shadows_row_before.exe') $beforeShaders --resolution-dump
 if ($LASTEXITCODE -ne 0) { throw "50ba8be34's Full outputs (case 15) not written" }
 $arguments = @($beforeShaders)
+# R-834: the picks of every row on WARP (no ticket) before any timing; -TrimRows: the rows the judge lists from them.
+if ($BlockSkipGpu -or $BlockSkipPicks) {
+  $picks = @(& (Join-Path $testBuild 'screen_space_shadows.exe') $beforeShaders --block-skip-picks | ForEach-Object { "$_" })
+  $code = $LASTEXITCODE
+  $picksFile = Join-Path $testBuild 't2_picks.txt'
+  [IO.File]::WriteAllLines($picksFile, [string[]]$picks)
+  $picks | Select-Object -Last 2 | Out-Host
+  if ($code -ne 0) { throw "The block skip's picks (--block-skip-picks) failed: $picksFile" }
+  if ($BlockSkipPicks) { return }
+  if ($TrimRows) {
+    $judge = Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\testbin\scratch\ab_1204\t2_judge_1206.py'
+    $rowsFile = Join-Path $testBuild 't2_rows.txt'
+    if (Test-Path -LiteralPath $rowsFile) { Move-Item -LiteralPath $rowsFile "$rowsFile.$(Get-Date -Format 'yyyyMMdd_HHmmss').old" }
+    $listed = @(& python -I -B $judge rows $picksFile $rowsFile | ForEach-Object { "$_" })
+    $listed | Out-Host
+    if ($LASTEXITCODE -eq 0 -and (Test-Path -LiteralPath $rowsFile)) { $arguments += @('--block-skip-gpu', '--rows', $rowsFile) }
+    else { Write-Host "-TrimRows: the judge's rows mode exit $LASTEXITCODE (unsure): every row" }
+  }
+}
 # The timing alone under the GPU lock (the WARP cases: a run without -Time).
 if ($Time) { $arguments += '--time-only' }
-if ($BlockSkipGpu) { $arguments += '--block-skip-gpu' }
+if ($BlockSkipGpu -and $arguments.Count -eq 1) { $arguments += '--block-skip-gpu' }
 if ($GpuCases) { $arguments += '--gpu-cases' }
 if ($NearLight) { $arguments += '--near-light' }
 if ($WritesDiagnosis) { $arguments += '--writes-diagnosis' }

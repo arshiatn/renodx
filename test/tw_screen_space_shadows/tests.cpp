@@ -103,6 +103,7 @@
 #include <numeric>
 #include <random>
 #include <ranges>
+#include <set>
 #include <span>
 #include <string>
 #include <tuple>
@@ -4574,9 +4575,18 @@ static void TimeRow(const std::string& name, const char* before_name, const char
 // pillars (the skip's worst case) and the box with the sun in view (no light rows). Then Shogun 2's sss00 (the cascades)
 // and sss01 (groupshared 15,872 -> 17,856 bytes: 6 -> 5 groups an SM on an RTX 5090) at its default 120 samples, 240,
 // 480 and 3840 (its rows 0, 1, 2 and 5: 24, 54, 114 and 954 quads), the box scene.
+// R-834: every row prints `picks <row>: same | differ | none` (BendShader's returned objects on the two sides, compared
+// pointer by pointer in each side's second turn; none: Shogun 2's rows, which bind their passes without BendShader).
+// `rows` (--rows <file>): only the listed rows run, and all of them must (CHECK). `picks_only` (--block-skip-picks, WARP,
+// no GPU): two frames a side a row (turns as TimeRow's), untimed, no TimeRow line.
 #ifndef SSS_ROW_BEFORE  // skip twins + Settings::resolution: not in 50ba8be34's header; main calls it only outside SSS_ROW_BEFORE
-static void TimeBlockSkip(const std::string& before_folder, D3D_DRIVER_TYPE driver, UINT width, UINT height) {
-  std::printf("--block-skip-gpu: this tree's Bend passes without the skips against them as shipped at %u x %u\n", width, height);
+static void TimeBlockSkip(const std::string& before_folder, D3D_DRIVER_TYPE driver, UINT width, UINT height, const std::set<std::string>* rows,
+                          bool picks_only) {
+  std::printf("--block-skip-gpu: this tree's Bend passes without the skips against them as shipped at %u x %u%s\n", width, height,
+              picks_only ? " (picks only, untimed)" : "");
+  if (rows != nullptr) {
+    std::printf("--rows: %zu listed\n", rows->size());
+  }
   MakeDevice(driver == D3D_DRIVER_TYPE_WARP);
   sss::internal::use_skip_twins = true;
   auto& runtime = sss::internal::runtime;
@@ -4603,7 +4613,41 @@ static void TimeBlockSkip(const std::string& before_folder, D3D_DRIVER_TYPE driv
                                    .position = offsetof(LightInstance, light), .colour = offsetof(LightInstance, colour)};
   const auto render_width = static_cast<UINT>(std::lround(width * 0.58));
   const auto render_height = static_cast<UINT>(std::lround(height * 0.58));
-  const auto time_row = [](const std::string& name, const auto& measure) { TimeRow(name, "no skips", "skips", measure); };
+  size_t rows_run = 0;
+  std::array<size_t, 3> pick_classes = {};  // same, differ, none
+  const auto time_row = [&](const std::string& name, const auto& measure_side) {
+    if (rows != nullptr && !rows->contains(name)) return;
+    ++rows_run;
+    std::array<std::vector<ID3D11ComputeShader*>, 2> picks;
+    // Each side's second turn only: a process's first light row picks once less in its first turn (a warm-up, not a
+    // pick: the same with that row alone).
+    size_t turn = 0;
+    const auto picked_side = [&](bool fresh_side) {
+      sss::internal::pick_log = (turn++ >= 2) ? &picks[fresh_side ? 1 : 0] : nullptr;
+      const double milliseconds = measure_side(fresh_side);
+      sss::internal::pick_log = nullptr;
+      return milliseconds;
+    };
+    if (picks_only) {
+      for (const bool fresh_side : {false, true, false, true}) {
+        picked_side(fresh_side);
+      }
+    } else {
+      TimeRow(name, "no skips", "skips", picked_side);
+    }
+    const size_t pick_class = (picks[0].empty() && picks[1].empty()) ? 2 : ((picks[0] == picks[1]) ? 0 : 1);
+    ++pick_classes[pick_class];
+    constexpr std::array<const char*, 3> PICK_CLASS_NAMES = {"same", "differ", "none"};
+    std::printf("   picks %s: %s (%zu / %zu picks)\n", name.c_str(), PICK_CLASS_NAMES[pick_class], picks[0].size(), picks[1].size());
+  };
+  // One frame's GPU time, or (picks_only) the frame once, untimed.
+  const auto frame_milliseconds = [&](const auto& work) {
+    if (picks_only) {
+      work();
+      return 0.0;
+    }
+    return GpuMilliseconds(work);
+  };
   struct Row {
     const char* name;
     float thin_light;
@@ -4630,9 +4674,9 @@ static void TimeBlockSkip(const std::string& before_folder, D3D_DRIVER_TYPE driv
   const auto measure = [&](const Row& row, const sss::Settings& settings, const Frame& frame, bool full) {
     twattila::frame_history::render_width = full ? 0 : render_width;
     twattila::frame_history::render_height = full ? 0 : render_height;
-    if (row.lights == 0) return GpuMilliseconds([&] { RunFrame(frame, settings, row.thin_light > 0.f); });
+    if (row.lights == 0) return frame_milliseconds([&] { RunFrame(frame, settings, row.thin_light > 0.f); });
     REQUIRE(LightFrames(frame, std::span(torches), row.lights, 0.f, 0, settings));
-    return GpuMilliseconds([&] {
+    return frame_milliseconds([&] {
       ++runtime.frame;
       runtime.computed_frame = runtime.frame;
       lights::OnLightDraw(context.Get(), drawn);
@@ -4720,12 +4764,18 @@ static void TimeBlockSkip(const std::string& before_folder, D3D_DRIVER_TYPE driv
       const auto settings = ShogunInjection({{offsetof(shogun2::ShaderInjectData, sss_samples), samples_row}});
       const int samples = 120 << static_cast<int>(samples_row);
       time_row("Shogun 2 " + pass + ", " + std::to_string(samples) + " samples" + ((samples_row == 0.f) ? " (the default)" : ""), [&](bool fresh_side) {
-        return GpuMilliseconds([&] {
+        return frame_milliseconds([&] {
           RunShogunPass(frame, inputs, output, output_uav.Get(), fresh_side ? after.Get() : before.Get(), pass == "s2_sss00", true, settings.Get(), {}, false);
         });
       });
     }
   }
+  std::printf("rows %s %zu", picks_only ? "picked" : "timed", rows_run);
+  if (rows != nullptr) {
+    std::printf(" of %zu listed", rows->size());
+  }
+  std::printf("; picks: %zu same, %zu differ, %zu none\n", pick_classes[0], pick_classes[1], pick_classes[2]);
+  CHECK(rows == nullptr || (!rows->empty() && rows_run == rows->size()));
   sss::internal::runtime.objects = {};
 }
 #endif
@@ -4826,13 +4876,29 @@ int main(int argc, char** argv) {
   std::printf("case 15's Full outputs on 50ba8be34's header: %s\n", file.good() ? "written" : "NOT WRITTEN");
   return file.good() ? 0 : 1;
 #else
-  if (mode == "--block-skip-gpu") {
-    TimeBlockSkip(argv[1], D3D_DRIVER_TYPE_HARDWARE, 3840, 2160);
-    std::printf(failures == 0 ? "PASS\n" : "%d FAILED\n", failures);
-    return failures == 0 ? 0 : 1;
-  }
-  if (mode == "--block-skip-time-warp") {
-    TimeBlockSkip(argv[1], D3D_DRIVER_TYPE_WARP, 480, 270);
+  if (mode == "--block-skip-gpu" || mode == "--block-skip-time-warp" || mode == "--block-skip-picks") {
+    // R-834: --rows <file> (one row name a line, as the rows print them): only those rows.
+    std::set<std::string> listed;
+    if (argc > 4 && std::string(argv[3]) == "--rows") {
+      std::ifstream file(argv[4]);
+      REQUIRE(file.good());
+      for (std::string line; std::getline(file, line);) {
+        if (!line.empty() && line.back() == '\r') {
+          line.pop_back();
+        }
+        if (!line.empty()) {
+          listed.insert(line);
+        }
+      }
+    } else {
+      REQUIRE(argc == 3);
+    }
+    const std::set<std::string>* rows = (argc > 4 ? &listed : nullptr);
+    if (mode == "--block-skip-gpu") {
+      TimeBlockSkip(argv[1], D3D_DRIVER_TYPE_HARDWARE, 3840, 2160, rows, false);
+    } else {
+      TimeBlockSkip(argv[1], D3D_DRIVER_TYPE_WARP, 480, 270, rows, mode == "--block-skip-picks");
+    }
     std::printf(failures == 0 ? "PASS\n" : "%d FAILED\n", failures);
     return failures == 0 ? 0 : 1;
   }
