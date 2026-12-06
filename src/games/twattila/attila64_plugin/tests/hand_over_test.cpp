@@ -419,8 +419,12 @@ int wmain() {
   using namespace twattila::attila64_plugin;
   using namespace twattila::attila64_plugin::test;
 
+  // Unbuffered: the rows that guard a load through a pointer end the test at once when they fail, and the lines of the
+  // rows before them must be out by then.
+  std::setvbuf(stdout, nullptr, _IONBF, 0);
   // The point's fakes stand at the game's addresses.
   if (!ReserveGame(PAGE_EXECUTE_READWRITE)) {
+
     std::printf("FAIL: the game range 0x400000..0x527d000 is taken\n");
     return 1;
   }
