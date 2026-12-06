@@ -772,9 +772,11 @@ int wmain() {
   WritePointGame();
   FakeBattle* const first = &world.battles[0];
   FakeBattle* const second = &world.battles[1];
-  auto* const no_access =
-      static_cast<uint8_t*>(VirtualAlloc(nullptr, 0x1000, MEM_RESERVE | MEM_COMMIT, PAGE_NOACCESS));
-  Expect(no_access != nullptr, "the point: a page without access for the pointers nothing may load through");
+  // As large as a battle: a load of any battle field through it ends the test.
+  auto* const no_access = static_cast<uint8_t*>(
+      VirtualAlloc(nullptr, hand_over::BATTLE_TICK_TASK + 0x1000, MEM_RESERVE | MEM_COMMIT, PAGE_NOACCESS));
+  Expect(no_access != nullptr, "the point: memory without access for the pointers nothing may load through");
+
   using battle_step::At;
   const hand_over::State& point = hand_over::state;
   // A new game with one thing changed, then a frame whose top did not tick: whether its point made no game call.
