@@ -4349,6 +4349,30 @@ class RtScene12 {
       }
     }
 #endif
+    // R-062's census: each tile's list size (its bytes not NO_LIGHT, rt_light_tiles.hlsli TileList: the first TILE_LIGHTS
+    // lights it reaches), a full list at or over rt_lights' cap.
+    if (const auto [across, down, pitch] = std::exchange(slot.tiles_copied, {}); across != 0 && !timed_out_) {
+      const uint32_t* words = nullptr;
+      if (SUCCEEDED(slot.tiles_readback->Map(0, nullptr, reinterpret_cast<void**>(&words)))) {
+        std::array<uint32_t, 6> sizes = {};  // 0, 1-8, 9-16, 17-24, 25-31, 32
+        uint32_t most = 0;
+        for (uint32_t tile_y = 0; tile_y < down; ++tile_y) {
+          for (uint32_t tile_x = 0; tile_x < across; ++tile_x) {
+            uint32_t size = 0;
+            for (uint32_t word = 0; word < 8; ++word) {
+              const uint32_t bytes = words[(((tile_y * 2) + (word >> 2)) * pitch) + (tile_x * 4) + (word & 3)];
+              for (uint32_t shift = 0; shift < 32; shift += 8) size += (((bytes >> shift) & 0xFFu) != dlaa_bridge::RT_NO_LIGHT) ? 1u : 0u;
+            }
+            ++sizes[(size == 32) ? 5u : ((size + 7) / 8)];
+            most = std::max(most, size);
+          }
+        }
+        slot.tiles_readback->Unmap(0, nullptr);
+        slow_report_ += std::format("{}[TW ray tracing] Light tiles (R-062): {} x {} tiles; lights listed 0: {}, 1-8: {}, 9-16: {}, 17-24: {}, 25-31: {}, "
+                                    "32 (at or over the cap): {}; most {}.",
+                                    slow_report_.empty() ? "" : "\n", across, down, sizes[0], sizes[1], sizes[2], sizes[3], sizes[4], sizes[5], most);
+      }
+    }
     // The last trace's placed instances (it is done: its slot's readback; TRACE_WAIT_OFF: once it is, else at a later
     // trace, the count meanwhile the one before).
 #if defined(TRACE_WAIT_OFF)
@@ -6013,6 +6037,10 @@ class RtScene12 {
     float* sun_data = nullptr;
     bool sun_copied = false;
 #endif
+    // RENODX_TW_PROFILE_LIGHT_TILES (R-062, profile plays only): the local lights' tile lists' rows of a trace, read when
+    // the slot comes round; tiles across, down and the rows' pitch in words (tiles_copied[0] 0: none copied).
+    ComPtr<ID3D12Resource> tiles_readback;
+    std::array<uint32_t, 3> tiles_copied = {};
     std::vector<uint64_t> capture_keys;
     std::vector<uint32_t> capture_flags;
     std::string status;  // its request's (a slow one's report)
@@ -10672,6 +10700,34 @@ class RtScene12 {
       barriers.push_back(Transition(resource, used, D3D12_RESOURCE_STATE_COMMON));
     }
     list->ResourceBarrier(static_cast<UINT>(barriers.size()), barriers.data());
+    // R-062: the tile lists' rows (rt_local_lights.hlsli: tile (x, y)'s 8 words at column x * 4 + (word & 3), row
+    // light_tile_row + y * 2 + (word >> 2)) for the CPU, in a profile play with the test switch.
+    static const bool profile_light_tiles = GetEnvironmentVariableW(L"RENODX_TW_PROFILE_LIGHT_TILES", nullptr, 0) != 0;
+    if (profile_light_tiles && profiling_ && local_lights && version >= 31 && shared.rt_light_tile_row != 0) {
+      const uint32_t across = (shared.rt_width + 7) / 8;
+      const uint32_t down = (shared.rt_height + 7) / 8;
+      const auto row_bytes = static_cast<uint32_t>(Align(uint64_t{across} * 16, D3D12_TEXTURE_DATA_PITCH_ALIGNMENT));
+      const uint64_t bytes = uint64_t{row_bytes} * down * 2;
+      if (!slot->tiles_readback || slot->tiles_readback->GetDesc().Width < bytes) {
+        slot->tiles_readback = Buffer(bytes, D3D12_HEAP_TYPE_READBACK, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_COPY_DEST);
+      }
+      const D3D12_RESOURCE_DESC mask = light_mask_->GetDesc();
+      if (slot->tiles_readback && shared.rt_light_tile_row + (down * 2) <= mask.Height && across * 4 <= mask.Width) {
+        auto to_copy = Transition(light_mask_.Get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_COPY_SOURCE);
+        list->ResourceBarrier(1, &to_copy);
+        const D3D12_TEXTURE_COPY_LOCATION tiles_copy = {
+            .pResource = slot->tiles_readback.Get(),
+            .Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT,
+            .PlacedFootprint = {.Footprint = {.Format = DXGI_FORMAT_R32_UINT, .Width = across * 4, .Height = down * 2, .Depth = 1, .RowPitch = row_bytes}},
+        };
+        const D3D12_TEXTURE_COPY_LOCATION mask_texture = {.pResource = light_mask_.Get(), .Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX};
+        const D3D12_BOX tile_rows = {.left = 0, .top = shared.rt_light_tile_row, .front = 0, .right = across * 4, .bottom = shared.rt_light_tile_row + (down * 2), .back = 1};
+        list->CopyTextureRegion(&tiles_copy, 0, 0, 0, &mask_texture, &tile_rows);
+        std::swap(to_copy.Transition.StateBefore, to_copy.Transition.StateAfter);
+        list->ResourceBarrier(1, &to_copy);
+        slot->tiles_copied = {across, down, row_bytes / 4};
+      }
+    }
     Stamp(list, slot_index * STAMPS + 3);
     // The first-hit probe against this trace's scene, copied for the CPU (read when the slot comes round). Its bindings
     // need no restore: the bakes after it bind every slot they read, and the next request sets the root signature again.
