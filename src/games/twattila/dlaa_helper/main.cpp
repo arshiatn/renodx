@@ -838,16 +838,27 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     say(std::format("[TW recorder] Recording frames {} to {} into {} ({}).", frame, recorder.last, into.string(), why));
   };
 #endif
+  // Set by a request that lost its scene (a removed device, a failed or timed-out request), on the worker or here: the
+  // request loop's wait wakes for it (R-738, restart_lost_scene below).
+  const HANDLE scene_lost = CreateEventW(nullptr, FALSE, FALSE, nullptr);
   const auto run = [&](const twattila::dlaa_bridge::Shared& from, std::span<const uint8_t> sets) {
-    if (version >= 7 && from.rt_request >= 2) return scene->Paths(from, version, from.rt_request == 3);
+    bool ran = false;
+    if (version >= 7 && from.rt_request >= 2) {
+      ran = scene->Paths(from, version, from.rt_request == 3);
+    } else {
 #if defined(RENODX_RECORDER)
-    record(from);
+      record(from);
 #endif
-    // A frame's ray tracing starts with its trace request, so the last frame's last submit is behind: Nsight Graphics'
-    // frame boundary (the helper never presents, its default delimiter).
-    NGFX_FrameBoundary_D3D12_Params boundary = {.version = NGFX_FrameBoundary_D3D12_Params_VER, .commandQueue = scene->Queue()};
-    NGFX_FrameBoundary_D3D12(&boundary);
-    return scene->Trace(from, version, sets);
+      // A frame's ray tracing starts with its trace request, so the last frame's last submit is behind: Nsight Graphics'
+      // frame boundary (the helper never presents, its default delimiter).
+      NGFX_FrameBoundary_D3D12_Params boundary = {.version = NGFX_FrameBoundary_D3D12_Params_VER, .commandQueue = scene->Queue()};
+      NGFX_FrameBoundary_D3D12(&boundary);
+      ran = scene->Trace(from, version, sets);
+    }
+    if (!ran && scene_lost != nullptr && scene->Lost()) {
+      SetEvent(scene_lost);
+    }
+    return ran;
   };
   const auto kind = [&](const twattila::dlaa_bridge::Shared& from) {
     return std::min<uint32_t>(version >= 7 ? from.rt_request : 1u, 3u) - 1;
@@ -979,6 +990,24 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
                               initialize_ms, open_ms - initialize_ms)
                       .c_str());
       log_memory("ray tracing opened", true);
+    }
+  };
+  // A lost scene is replaced as soon as anything sees it: the failing request (scene_lost), the idle wake or the next
+  // request (R-738: the idle wake only logged a removal, and the replacement, with the addon's new capture it asks for, came
+  // with the next set's first request, a frame later than when a request of the old set saw it: 0-mesh frames in thc_1204's
+  // RF_new_1). Its set opened again at once; a new set's opens follow in the request (beside Ray Reconstruction's, r6 H1).
+  const auto restart_lost_scene = [&] {
+    // A failed request's flag is the worker's to write: read with the worker idle (else its scene_lost comes later).
+    bool worker_idle = false;
+    {
+      const std::unique_lock lock(rt_work.mutex);
+      worker_idle = rt_work.pending.empty() && !rt_work.busy;
+    }
+    if (!scene->Removed() && !(worker_idle && scene->Lost())) return;
+    const bool reopen = scene_open && shared->generation == opened_generation;
+    replace_lost_scene();
+    if (reopen) {
+      open_scene();
     }
   };
   // The open set's objects in Ray Reconstruction and frame generation (their handles stay open: set_handles), the latter on a
@@ -1327,17 +1356,19 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     shared->fence_generation = opened_generation;
     shared->fence_completed = (fence ? fence->GetCompletedValue() : UINT64_MAX);
   };
-  const HANDLE waits[] = {request, game};
-  // With no requests coming (DLSS turned off) the wait still wakes for release_idle.
+  const HANDLE waits[] = {request, game, scene_lost};
+  // With no requests coming (DLSS turned off) the wait still wakes for release_idle, and at once for a lost scene. Without
+  // its event (none made) the wait is the first two.
   const auto next_request = [&] {
-    DWORD woken = WaitForMultipleObjects(2, waits, FALSE, 1000);
-    for (; woken == WAIT_TIMEOUT; woken = WaitForMultipleObjects(2, waits, FALSE, 1000)) {
+    while (true) {
+      const DWORD woken = WaitForMultipleObjects((scene_lost != nullptr) ? 3 : 2, waits, FALSE, 1000);
+      if (woken != WAIT_TIMEOUT && woken != WAIT_OBJECT_0 + 2) return woken;
       log_removed_devices();
+      restart_lost_scene();
       publish_fence();
       release_idle(std::chrono::steady_clock::now());
       free_parked();
     }
-    return woken;
   };
   // The first set's devices and pipelines made at the helper's start (PKG-A M01; ours: r6 H3 moved from "a set is
   // published" to "the helper starts"): the addon publishes the set in the Prepare call that starts the helper, and its
@@ -1449,11 +1480,15 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
       upscaler_tried = false;
     }
     const bool new_set = shared->generation != opened_generation;
+    // A new set's opens and closes wait for the worker (a failed request's flag read then too: restart_lost_scene).
+    if (new_set) {
+      rt_drain();
+    }
+    restart_lost_scene();
     // A new set's first request: its time to the answer (its opens' lines come first), what the addon's first wait for a
     // set allows 20 s for. Said after the answer, so the line costs the game nothing.
     const bool log_first_answer = new_set && shared->color != 0 && !replayable;
     if (new_set) {
-      rt_drain();
       // The addon's new textures and fence, opened; the last set's handles closed, this set's kept (set_handles).
       for (const HANDLE handle : set_handles) CloseHandle(handle);
       set_handles.clear();
@@ -1498,10 +1533,6 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
       }
       const bool opens_reconstruction = reconstruction_wanted() && !reconstruction_idle;
       const bool opens_scene = scene_wanted() && !scene_idle;
-      // A lost scene replaced first, so its new device is made beside Ray Reconstruction's (r6 H1).
-      if (scene->Lost()) {
-        replace_lost_scene();
-      }
       make_side_by_side(opens_reconstruction, opens_scene, "Opened side by side (a new set)");
       if (opens_reconstruction) {
         open_reconstruction();
@@ -1632,11 +1663,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
       // before the addon signals the next (the fence's order kept). Otherwise it runs here, after the worker's.
       // A GPU fault or hang removed its device (ATN 2026-10-28: a freeze, then no ray tracing until the game restarted): a
       // new device on this set's textures after the first (the addon makes a new set at once: the fence the lost device
-      // shared reads all ones, dlaa_bridge::Prepare).
-      if (scene_open && scene->Lost()) {
-        replace_lost_scene();
-        open_scene();
-      }
+      // shared reads all ones, dlaa_bridge::Prepare), made by restart_lost_scene above.
       // After a GPU reset the paused Experimental options stay off (the addon writes them again each request).
       if (scene_losses != 0) {
         shared->rt_flags &= ~PAUSED_TRACE_FLAGS;
