@@ -3,8 +3,10 @@
 # -Bin: the folder of dxcompiler.dll and dxil.dll (the repository's bin; a worktree without one: the main checkout's).
 # The exe run holds a shared ticket of tools/tw's GPU lock (-Lock: another lock file; '' = the default gpu_job.lock
 # ticket, not no lock). -Warp (or RENODX_TW_TEST_WARP=1): on WARP (CPU), no lock. -NoLock: the caller already holds the
-# GPU lock (gpu_lock.py has no re-entry: it would wait on itself).
-param([string]$Bin = '', [string]$Lock = '', [switch]$Warp, [switch]$NoLock)
+# GPU lock (gpu_lock.py has no re-entry: it would wait on itself). -Cpu: the CPU gates only (tests.exe --cpu), no lock.
+# Every run first builds and runs the median pin's control (d_vmf_s2s6_1207.md H-S2, CPU): tests.cpp against a copy of
+# vmf_diffuse.h with VMF_MEDIAN_RHO + 0.001; its pin gate must fail.
+param([string]$Bin = '', [string]$Lock = '', [switch]$Warp, [switch]$NoLock, [switch]$Cpu)
 $ErrorActionPreference = 'Stop'
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $testRoot = Join-Path $repairRoot 'test\tw_vmf_diffuse'
@@ -18,6 +20,32 @@ New-Item -ItemType Directory -Force -Path $testBuild | Out-Null
 Set-Location -LiteralPath $testBuild
 & 'C:\Program Files\LLVM\bin\clang-cl.exe' --target=x86_64-pc-windows-msvc /nologo /std:c++20 /EHsc /O2 /MT /DNOMINMAX "$testRoot\tests.cpp" /Fe:vmf_diffuse.exe /link d3d11.lib d3d12.lib dxgi.lib d3dcompiler.lib
 if ($LASTEXITCODE -ne 0) { throw 'vMF diffuse test compile failed' }
+$header = Join-Path $repairRoot 'src\games\twattila\vmf_diffuse.h'
+$controlFolder = Join-Path $testBuild 'pin_control'
+New-Item -ItemType Directory -Force -Path $controlFolder | Out-Null
+$controlHeader = Join-Path $controlFolder 'vmf_diffuse.h'
+$pinPattern = 'VMF_MEDIAN_RHO = ([0-9.]+)f;'
+$headerText = [IO.File]::ReadAllText($header)
+$pinMatch = [regex]::Match($headerText, $pinPattern)
+if (-not $pinMatch.Success) { throw "no '$pinPattern' in $header" }
+$movedValue = ([double]$pinMatch.Groups[1].Value + 0.001).ToString('0.0######', [Globalization.CultureInfo]::InvariantCulture)
+[IO.File]::WriteAllText($controlHeader, $headerText.Replace($pinMatch.Value, "VMF_MEDIAN_RHO = ${movedValue}f;"))
+"pin control: VMF_MEDIAN_RHO $($pinMatch.Groups[1].Value) -> $movedValue; sha256 $((Get-FileHash -LiteralPath $header).Hash.Substring(0, 16)) (header) / $((Get-FileHash -LiteralPath $controlHeader).Hash.Substring(0, 16)) (copy)"
+& 'C:\Program Files\LLVM\bin\clang-cl.exe' --target=x86_64-pc-windows-msvc /nologo /std:c++20 /EHsc /O2 /MT /DNOMINMAX /DVMF_PIN_CONTROL "/I$controlFolder" "$testRoot\tests.cpp" /Fe:vmf_diffuse_pin_control.exe /link d3d11.lib d3d12.lib dxgi.lib d3dcompiler.lib
+if ($LASTEXITCODE -ne 0) { throw 'vMF diffuse pin control compile failed' }
+$controlLines = & (Join-Path $testBuild 'vmf_diffuse_pin_control.exe') $repairRoot $Bin --cpu
+$controlExit = $LASTEXITCODE
+$controlPin = @($controlLines | Where-Object { $_ -like '* VMF_MEDIAN_RHO pin*' })
+$controlPin
+if ($controlExit -eq 0 -or $controlPin.Count -ne 1 -or -not $controlPin[0].StartsWith('FAIL ')) {
+  throw 'CONTROL PASSES (wrong): the pin gate did not fail on the moved constant'
+}
+'CONTROL fails as required: the pin gate on VMF_MEDIAN_RHO + 0.001'
+if ($Cpu) {
+  & (Join-Path $testBuild 'vmf_diffuse.exe') $repairRoot $Bin --cpu | Tee-Object -FilePath (Join-Path $testBuild 'last_run_cpu.txt')
+  if ($LASTEXITCODE -ne 0) { throw 'vMF diffuse CPU test failed' }
+  return
+}
 $lockModule = Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\lab\GpuLock.psm1'
 $record = $null
 $callerWarp = $env:RENODX_TW_TEST_WARP

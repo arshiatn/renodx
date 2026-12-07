@@ -38,8 +38,12 @@
 // twin), the paper's Section 5 remap and beta 0 (T2's bond albedo; the probe against those twins), no fade (T4's
 // n.v <= 0 rule; the probe against that twin), every beta + 0.001 (the probe against that twin: the bar sees a one-digit
 // table slip), slider 50 % (T3), sigma(-u_v) - 0.001 (T2's denominator; the design's R2.2 c).
-// tests.exe <repository> <folder of dxcompiler.dll and dxil.dll>; exit 0 when every gate passes and every control
-// fails.
+// The median pin (d_vmf_s2s6_1207.md G-S8 / H-S2): vmf_diffuse.h's VMF_MEDIAN_RHO == 0.99f (S0's value, kept by S2-0's
+// far-depth sky test), and VmfRoughness(VMF_MEDIAN_RHO, slider) at 40 % and 100 % within 5e-5 of the design's 0.1561 and
+// 0.3903. Moving the constant fails it until the pin moves in the same commit (with its R-840 L1 line). Its control is
+// run.ps1's second build against a copy of vmf_diffuse.h with the constant + 0.001 (VMF_PIN_CONTROL): it must fail.
+// tests.exe <repository> <folder of dxcompiler.dll and dxil.dll> [--cpu]; exit 0 when every gate passes and every control
+// fails. --cpu: the CPU gates only (the twin, the walk, the tables, the pin), no shader compile and no device.
 #include <windows.h>
 #include <d3d11.h>
 #include <d3d12.h>
@@ -66,7 +70,12 @@
 
 #include "../tw_device.hpp"
 
+// run.ps1's pin control builds against a copy of the header with VMF_MEDIAN_RHO moved (its folder by /I).
+#ifdef VMF_PIN_CONTROL
+#include "vmf_diffuse.h"
+#else
 #include "../../src/games/twattila/vmf_diffuse.h"
+#endif
 #include "s0_points.h"
 
 using Microsoft::WRL::ComPtr;
@@ -359,8 +368,9 @@ class IncludeBesideParent : public ID3DInclude {
 }  // namespace
 
 int main(int argc, char** argv) {
-  if (argc != 3) {
-    std::printf("usage: tests.exe <repository> <folder of dxcompiler.dll and dxil.dll>\n");
+  const bool cpu_only = argc == 4 && std::string(argv[3]) == "--cpu";
+  if (argc != 3 && !cpu_only) {
+    std::printf("usage: tests.exe <repository> <folder of dxcompiler.dll and dxil.dll> [--cpu]\n");
     return 2;
   }
   const std::string repository = argv[1];
@@ -387,6 +397,26 @@ int main(int argc, char** argv) {
     std::snprintf(text.data(), text.size(), pattern, values...);
     return std::string(text.data());
   };
+  const auto finish = [&]() {
+    const bool all_ok = gates_failed == 0 && controls_passed == 0;
+    std::printf("\n%s: %d gate(s) failed, %d control(s) passed that must fail\n", all_ok ? "ALL OK" : "NOT OK",
+                gates_failed, controls_passed);
+    return all_ok ? 0 : 1;
+  };
+  // The header's VmfRoughness.
+  const auto twin_roughness = [](float rho, float slider) {
+    const float edge = 1.f - std::exp(-rho * rho);
+    return slider * edge * edge;
+  };
+
+  // The median pin (G-S8 / H-S2): the design's 0.1561 and 0.3903 are VmfRoughness(0.99, 0.4 / 1) to four decimals.
+  {
+    const float at_default = twin_roughness(VMF_MEDIAN_RHO, 0.4f);
+    const float at_full = twin_roughness(VMF_MEDIAN_RHO, 1.f);
+    gate("VMF_MEDIAN_RHO pin: 0.99f, r at slider 40 % / 100 % = 0.1561 / 0.3903 (+-5e-5)",
+         VMF_MEDIAN_RHO == 0.99f && std::abs(at_default - 0.1561f) <= 5e-5f && std::abs(at_full - 0.3903f) <= 5e-5f,
+         format("VMF_MEDIAN_RHO %.9g, r %.5f / %.5f", VMF_MEDIAN_RHO, at_default, at_full));
+  }
 
   // erf.
   {
@@ -768,8 +798,7 @@ int main(int argc, char** argv) {
     std::vector<ProbeOutput> outputs;
     outputs.reserve(inputs.size());
     for (const ProbeInput& input : inputs) {
-      const float edge = 1.f - std::exp(-input.rho * input.rho);
-      const float roughness = input.slider * edge * edge;
+      const float roughness = twin_roughness(input.rho, input.slider);
       outputs.push_back({
           .lobe = TwinLobe(input.n_dot_l, input.n_dot_v, input.l_dot_v, input.base, input.r, options),
           .fast = TwinLobeFast(input.n_dot_l, input.n_dot_v, input.l_dot_v, input.r),
@@ -971,6 +1000,7 @@ int main(int argc, char** argv) {
               format("max %.2e", control_worst));
     }
   };
+  if (cpu_only) return finish();
 
   const std::filesystem::path probe_path =
       std::filesystem::path(repository) / "test" / "tw_vmf_diffuse" / "vmf_probe.hlsl";
@@ -1217,8 +1247,5 @@ int main(int argc, char** argv) {
     compare_with_twin("dxc/D3D12", outputs);
   }
 
-  const bool all_ok = gates_failed == 0 && controls_passed == 0;
-  std::printf("\n%s: %d gate(s) failed, %d control(s) passed that must fail\n", all_ok ? "ALL OK" : "NOT OK",
-              gates_failed, controls_passed);
-  return all_ok ? 0 : 1;
+  return finish();
 }

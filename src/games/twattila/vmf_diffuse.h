@@ -10,6 +10,11 @@
 
 static const float VMF_PI = 3.14159265f;
 static const float VMF_MAX_ROUGHNESS = 0.40f;  // the paper's first porous r (its Fig. 6); VmfRoughness stays under it
+// rho (1 - gloss) where a pass has no per-pixel rho: GT-VBAO / GT-VBGI's constant, and the helper's when the albedo guide's
+// alpha is not written. S0 (s0_report 6): the Attila recordings' diffuse median lies in the 0.9844-1.0000 bin, 0.99 picked
+// in it (ours), r = slider x 0.39. S2-0 (12-07) re-measured it with the sky taken from far depth: the 14 Attila route B
+// recordings' median is 1.0, in that bin, so 0.99 stands. Pinned by test/tw_vmf_diffuse.
+static const float VMF_MEDIAN_RHO = 0.99f;
 // R = pi f / base with c matched (c > base): it reaches the clamp at u 0.1 (4.5-5.3 at r 0.40, base <= 0.5,
 // backscatter) and pi f / c reaches 6.6 at u 0.05 (s0_report 3; vms1_review N7).
 static const float VMF_LOBE_MAX = 4.f;
