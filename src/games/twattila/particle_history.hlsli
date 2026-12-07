@@ -113,6 +113,10 @@ void main(float4 v0 : SV_Position0, out float4 o0 : SV_Target0, out float2 o1 : 
   const float history_optical_depth = clamp(ParticleCatmullRom(t_history_extra, coordinate, size).x, optical_lowest, optical_highest);
   const float frames = t_history_extra.Load(int3(clamp(int2(coordinate), 0, last), 0)).y;
   const float2 previous_means = t_history_means.SampleLevel(s_history, coordinate / size, 0);
+  // The weights [REF: frames counted as SVGF's history length, Schied et al. 2017] [OURS (osa_ #47), not measured: the
+  // floors 1e-4 (colour) / 1e-3 (coverage) keep near-black and near-empty texels from counting as changed; a change of
+  // half drops the history (1 - 2 x change) and restarts the count; at most 16 frames counted (PL.history_most caps the
+  // share at 0.9 first)].
   const float change = max(ParticleChange(means.x, previous_means.x, 1e-4f), ParticleChange(means.y, previous_means.y, 1e-3f));
   const float kept = min(frames / (frames + 1.f), PL.history_most) * saturate(1.f - 2.f * change);
   o0 = lerp(layer, history, kept);

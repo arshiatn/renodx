@@ -34,6 +34,10 @@
 // a context state of its own: the map's view (smoke_map_setup), the splats (smoke_map_list), the map (smoke_map_splat), then
 // the sun's occlusion at t49 with the smoke's dimming multiplied in (smoke_map_apply). The patched sun shaders multiply their
 // shadow by 1 - that: the sun's light alone, with the game's shadows, Bend's or the rays'. D3D11.
+// The moments [REF, adapted: Donnelly and Lauritzen 2006, Variance Shadow Maps: two depth moments a texel; Jansen and
+// Bavoil 2010, Fourier Opacity Mapping: optical depth along the light's depth, more terms] [OURS (osa_ #45): two moments
+// of height weighted by optical depth, the smoke spread evenly over mean +- sqrt(3) x its deviation (the even spread with
+// those moments, smoke_map_apply): one puff a slab, cheap; no reference test yet].
 namespace twattila::smoke_map {
 
 using Microsoft::WRL::ComPtr;

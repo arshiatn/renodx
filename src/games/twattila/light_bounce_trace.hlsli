@@ -72,7 +72,8 @@ void main(float4 v0 : SV_Position0, out float4 o0 : SV_Target0
   if (radius_texels >= 1.f) {
     const float3 view_direction = -center.position / distance;
     const float3 normal = (dot(center.normal, view_direction) < 0.f) ? -center.normal : center.normal;
-    // A constant thickness behind each sample, growing with distance (as the ambient occlusion).
+    // A constant thickness behind each sample, growing with distance (as the ambient occlusion) [OURS: bitmask_ssao.hlsli's
+    // 0.02 per metre, uncited there too].
     const float thickness = LB.thickness * (1.f + 0.02f * distance);
     // The slices' rotation, the steps' offsets and the sectors' edges (jittered per slice), moved every frame with
     // history.

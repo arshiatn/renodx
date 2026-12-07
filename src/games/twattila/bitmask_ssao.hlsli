@@ -276,7 +276,9 @@ float4 BitmaskAmbientOcclusion(float4 v0)
     if (dot(normal, view) < 0.f) normal = -normal;
 
     // Thin surfaces: a constant thickness behind each depth sample, growing with distance (the paper's option against
-    // occlusion fading far away). [OURS: 0.02 a metre; the paper names a linear growth, no number.]
+    // occlusion fading far away) [REF: Therrien et al. 2023: one constant thickness, or one that grows linearly with the
+    // distance, no number]. [OURS: 0.02 a metre (twice the thickness at 50 m): no source has a number, none measured; it
+    // stays as players have it.]
     const float thickness = SI.ssao_thickness * (1.f + 0.02f * position.z);
     // The slices' rotation, the steps' offsets and the sectors' edges (jittered per slice).
 #if AO_TEST_ARM || AO_TEST_NOISE_OFFSET
