@@ -72,10 +72,7 @@ static int failures = 0;
 // A comparison with the game's (or an older build's) values: WARP at 4K is its gate, the bar unchanged (run.ps1 -Warp; ATN's
 // one rule, 12-04). On the GPU (the driver may fuse DXBC mad and fold refactoringAllowed programs) its result is
 // information and the gate a smoke bar, `smoke`: no NaN where the reference has a number. Controls are gates on both.
-static const bool warp = [] {
-  char value[2] = {};
-  return GetEnvironmentVariableA("RENODX_TW_TEST_WARP", value, sizeof(value)) == 1 && value[0] == '1';
-}();
+static const bool warp = tw_test::Warp();
 #define BYTE_GATE(exact, smoke, ...)                                                                  \
   do {                                                                                                \
     if (warp) {                                                                                       \
