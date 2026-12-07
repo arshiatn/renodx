@@ -16,7 +16,6 @@
 #if !defined(_WIN64)
 #include <emmintrin.h>
 #include <float.h>
-#include <xmmintrin.h>
 
 #include <bit>
 #include <charconv>
@@ -32,6 +31,7 @@
 
 #include "../../utils/log.hpp"
 #include "./cpu_sets.hpp"
+#include "./prefetch.hpp"
 #include "./worker_pool.hpp"
 #endif
 
@@ -1809,7 +1809,7 @@ inline void Dispatch(Group group, void* node, void* tracker, void* list, uint32_
     uint32_t cut = 0;
     for (uint32_t i = std::max(target, cuts[chunks - 1] + 1); i < limit; ++i) {
       if (i + PREFETCH_AHEAD < end) {
-        _mm_prefetch(reinterpret_cast<const char*>(static_cast<uintptr_t>(data[i + PREFETCH_AHEAD])), _MM_HINT_T0);
+        PrefetchRead(reinterpret_cast<const void*>(static_cast<uintptr_t>(data[i + PREFETCH_AHEAD])));
       }
       if (trace_call != nullptr) {
         ++trace_call->cut_probes;
@@ -2096,8 +2096,7 @@ inline const char* PlanRound(const MeshRound& round, bool colour, uint32_t famil
   const auto accessor = reinterpret_cast<AccessorFn>(static_cast<uintptr_t>(game_calls.accessor));
   for (uint32_t i = 0; i < count; ++i) {
     if (i + PREFETCH_AHEAD < count) {
-      _mm_prefetch(reinterpret_cast<const char*>(static_cast<uintptr_t>(*accessor(round.sorted, first + i + PREFETCH_AHEAD))),
-                   _MM_HINT_T0);
+      PrefetchRead(reinterpret_cast<const void*>(static_cast<uintptr_t>(*accessor(round.sorted, first + i + PREFETCH_AHEAD))));
     }
     const uint32_t mesh = *accessor(round.sorted, first + i);
     uint32_t vtable = 0;
