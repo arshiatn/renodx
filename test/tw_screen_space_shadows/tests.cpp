@@ -883,15 +883,9 @@ static void TestBanner() {
   settings.thin_light = 0.f;
   settings.coloured = false;
   const auto solid = ReadView<uint8_t>(RunFrame(frame, settings));
-  // The banner's shadow on the ground, away from its edges (3 pixels in), and the ground in the sun.
   const Vector to_sun = {-frame.sun[0], -frame.sun[1], -frame.sun[2]};
   const UINT w = frame.camera.width;
   const UINT h = frame.camera.height;
-  std::vector<uint8_t> shadow(w * h, 0);
-  for (size_t pixel = 0; pixel < shadow.size(); ++pixel) {
-    float distance = 0.f;
-    if (frame.picture.hit[pixel] == -1 && Occluder(boxes, frame.picture.position[pixel], to_sun, 1e30f, &distance) >= 0) shadow[pixel] = 1;
-  }
   struct Means {
     double occlusion = 0.0;
     double solid = 0.0;
@@ -899,26 +893,34 @@ static void TestBanner() {
     int inner = 0;
     uint32_t sunlit_tint = 0;
   };
-  const auto measure = [&](const std::vector<uint8_t>& occlusion, const std::vector<uint32_t>& tint) {
+  // The banner's shadow on the ground of `picture` (`render_w` x `render_h`; the outputs' rows `pitch` texels apart: below
+  // 100% the render's in the display's top-left), away from its edges (3 pixels in), and the ground in the sun.
+  const auto measure = [&](const Picture& picture, UINT render_w, UINT render_h, UINT pitch, const std::vector<uint8_t>& occlusion,
+                           const std::vector<uint8_t>& solid_occlusion, const std::vector<uint32_t>& tint) {
+    std::vector<uint8_t> shadow(render_w * render_h, 0);
+    for (size_t pixel = 0; pixel < shadow.size(); ++pixel) {
+      float distance = 0.f;
+      if (picture.hit[pixel] == -1 && Occluder(boxes, picture.position[pixel], to_sun, 1e30f, &distance) >= 0) shadow[pixel] = 1;
+    }
     Means means;
-    for (UINT y = 3; y + 3 < h; ++y) {
-      for (UINT x = 3; x + 3 < w; ++x) {
+    for (UINT y = 3; y + 3 < render_h; ++y) {
+      for (UINT x = 3; x + 3 < render_w; ++x) {
         bool all = true;
         bool none = true;
         for (int dy = -3; dy <= 3; ++dy) {
           for (int dx = -3; dx <= 3; ++dx) {
-            const uint8_t value = shadow[((y + dy) * w) + x + dx];
+            const uint8_t value = shadow[((y + dy) * render_w) + x + dx];
             all = all && value != 0;
             none = none && value == 0;
           }
         }
-        const size_t pixel = (y * w) + x;
+        const size_t pixel = (y * pitch) + x;
         if (all) {
           means.occlusion += occlusion[pixel] / 255.0;
-          means.solid += solid[pixel] / 255.0;
+          means.solid += solid_occlusion[pixel] / 255.0;
           for (int channel = 0; channel < 3; ++channel) means.filter[channel] += ((tint[pixel] >> (8 * channel)) & 0xFF) / 255.0;
           ++means.inner;
-        } else if (none && frame.picture.hit[pixel] == -1) {
+        } else if (none && picture.hit[(y * render_w) + x] == -1) {
           means.sunlit_tint = std::max(means.sunlit_tint, tint[pixel] & 0xFFFFFFu);
         }
       }
@@ -929,7 +931,7 @@ static void TestBanner() {
     for (double& channel : means.filter) channel /= means.inner;
     return means;
   };
-  const Means attila = measure(occlusion, tint);
+  const Means attila = measure(frame.picture, w, h, w, occlusion, solid, tint);
   std::printf("   %d shadow pixels: occlusion %.3f (solid %.3f), filter %.3f %.3f %.3f (expected 0 0.875 0.875), in the sun %06X\n", attila.inner,
               attila.occlusion, attila.solid, attila.filter[0], attila.filter[1], attila.filter[2], attila.sunlit_tint);
   // Bend's 4 lanes average a thin sheet's shadow (a lane shadows only where one of its samples meets it): the banner's
@@ -966,9 +968,9 @@ static void TestBanner() {
   settings.thin_light = 0.35f;
   settings.coloured = true;
   const auto pharaoh_occlusion = ReadView<uint8_t>(RunFrame(pharaoh, settings, true));
-  const Means pharaoh_means = measure(pharaoh_occlusion, ReadView<uint32_t>(sss::internal::runtime.objects.tint_srv.Get()));
+  const Means pharaoh_means = measure(frame.picture, w, h, w, pharaoh_occlusion, solid, ReadView<uint32_t>(sss::internal::runtime.objects.tint_srv.Get()));
   pharaoh.sun_direction = 1;
-  const Means decoy_means = measure(ReadView<uint8_t>(RunFrame(pharaoh, settings, true)), ReadView<uint32_t>(sss::internal::runtime.objects.tint_srv.Get()));
+  const Means decoy_means = measure(frame.picture, w, h, w, ReadView<uint8_t>(RunFrame(pharaoh, settings, true)), solid, ReadView<uint32_t>(sss::internal::runtime.objects.tint_srv.Get()));
   sss::internal::runtime.albedo_power = 2.f;
   std::printf("   Pharaoh (sun at float 4, sRGB colour): occlusion %.3f, filter %.3f %.3f %.3f, in the sun %06X; CONTROL the decoy at float 1: occlusion %.3f\n",
               pharaoh_means.occlusion, pharaoh_means.filter[0], pharaoh_means.filter[1], pharaoh_means.filter[2], pharaoh_means.sunlit_tint,
@@ -977,6 +979,31 @@ static void TestBanner() {
   for (int channel = 0; channel < 3; ++channel) CHECK(std::fabs(pharaoh_means.filter[channel] - attila.filter[channel]) < 0.01);
   CHECK(pharaoh_means.sunlit_tint == 0);
   CHECK(std::fabs(decoy_means.occlusion - attila.occlusion) > 0.1);
+
+  // R-887 (W8's rest; ours: case 3's rule below 100%, bars set before any run): the banner at 2/3 and 1/2 render scale
+  // (ScaledFrame: the render in the display's top-left; the steps shaders' thin_xy x ScreenStep reads its colour). Its
+  // filter within 0.05 of 100%'s a channel, its occlusion its solid one's x 0.65 within 0.12, none in the sun.
+  for (const auto& [render_w, render_h] : {std::pair{320u, 180u}, std::pair{240u, 135u}}) {
+    const Frame scaled = ScaledFrame(w, h, render_w, render_h, boxes, sun);
+    twattila::frame_history::render_width = render_w;
+    twattila::frame_history::render_height = render_h;
+    settings.thin_light = 0.35f;
+    settings.coloured = true;
+    const auto scaled_occlusion = ReadView<uint8_t>(RunFrame(scaled, settings, true));
+    const auto scaled_tint = ReadView<uint32_t>(sss::internal::runtime.objects.tint_srv.Get());
+    settings.thin_light = 0.f;
+    settings.coloured = false;
+    const auto scaled_solid = ReadView<uint8_t>(RunFrame(scaled, settings));
+    twattila::frame_history::render_width = 0;
+    twattila::frame_history::render_height = 0;
+    const Means at_scale = measure(MakeFrame(render_w, render_h, boxes, sun).picture, render_w, render_h, w, scaled_occlusion, scaled_solid, scaled_tint);
+    std::printf("   W8 Coloured at %u x %u of %u x %u: %d shadow pixels, occlusion %.3f (solid %.3f), filter %.3f %.3f %.3f (100%%: %.3f %.3f %.3f), in the sun %06X\n",
+                render_w, render_h, w, h, at_scale.inner, at_scale.occlusion, at_scale.solid, at_scale.filter[0], at_scale.filter[1], at_scale.filter[2],
+                attila.filter[0], attila.filter[1], attila.filter[2], at_scale.sunlit_tint);
+    CHECK(std::fabs((at_scale.occlusion / at_scale.solid) - 0.65) < 0.12);
+    for (int channel = 0; channel < 3; ++channel) CHECK(std::fabs(at_scale.filter[channel] - attila.filter[channel]) < 0.05);
+    CHECK(at_scale.sunlit_tint == 0);
+  }
 }
 
 // A half float's value (the penumbra's R16F; no infinities or NaNs there).
