@@ -211,7 +211,8 @@ bool AlphaPasses(uint record_index, uint primitive, float2 barycentrics) {
 // each ray's cost bounded). Still so in Occluded, TRACE_NEAREST, NearestBlocker, the smoke's cards and their callers
 // outside the trace pass; the trace pass's sun, ambient and Light Through Leaves rays (OCCLUDED_REACHING), the layers
 // (TRACE_NEAREST_REACHING) and the Light Bounce's, the paths' and the reflections' alpha-tested rays
-// (TRACE_SURFACE_TESTED) go on to FAR_CANDIDATES instead.
+// (TRACE_SURFACE_TESTED) go on to FAR_CANDIDATES instead (under the lab arm KIND_A_REACHING the kind-A rays outside the
+// trace pass too: OCCLUDED_KIND_A).
 static const uint MAX_CANDIDATES = 64u;
 // The far cap of REACHING_LOOP's callers (G1-C dv1: 256 from G1's window crossings, a 4x bound a call).
 static const uint FAR_CANDIDATES = 256u;
@@ -446,6 +447,29 @@ static const bool TRACE_NEAREST_CONTINUES = true;
   REACHING_LOOP(query, RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES, ray, \
                 scene_ray_flags, instances, TRACE_NEAREST_CANDIDATES, TRACE_NEAREST_FAR_CANDIDATES,         \
                 TRACE_NEAREST_CONTINUES)
+
+// Kind A outside the trace pass (D-3 O-2 / O-3 / O-5, d3_occluded_alpha_cap.md 1.2 and 6.4): the local lights' shadow
+// rays (rt_lights, DiVisible, the paths' and the probe's NEE, ReuseTexel's lamp), the fog's light and sun rays, the paths'
+// sun (SunLit) and the reflections' occlusion ray. KIND_A_REACHING (a lab arm, never a player's until its gate G-KA
+// passes and the coordinator flips it: R-710 / R-711 / R-713) gives them OCCLUDED_REACHING's rule (alpha-tested to
+// FAR_CANDIDATES, then culled), the trace pass's since D-3, in place of Occluded's blocked past MAX_CANDIDATES. Without it
+// every site calls Occluded as before, the same bytes. The grass's GRASS_STILL rays and SmokeTransmittance keep the cap
+// (the grass windows it exists for; ATN v40's order-free cards), as in the trace pass. Static: a library
+// (rt_path_ser.lib_6_9) emits unused external functions too.
+#if defined(KIND_A_REACHING)
+static bool OccludedReaching(float3 origin, float3 direction, float range, uint instances) {
+  RayDesc ray;
+  ray.Origin = origin;
+  ray.Direction = direction;
+  ray.TMin = 0.f;
+  ray.TMax = range;
+  OCCLUDED_REACHING(query, ray, instances)
+  return query.CommittedStatus() == COMMITTED_TRIANGLE_HIT;
+}
+#define OCCLUDED_KIND_A(origin, direction, range, instances) OccludedReaching(origin, direction, range, instances)
+#else
+#define OCCLUDED_KIND_A(origin, direction, range, instances) Occluded(origin, direction, range, instances)
+#endif
 
 // Whether a solid surface lies along a ray: alpha-tested ones are culled in the hardware (the solid parts of leaves with
 // opacity micromaps stay), the smoke's and the grass's instances left out (a culled blade blocks nothing, and the ray
