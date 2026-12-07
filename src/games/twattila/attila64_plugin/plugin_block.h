@@ -97,6 +97,9 @@ enum Row : uint32_t {
   // Parallel Node Clears: the per-mesh clears of a big scene-node list on the plugin's pool and the main thread
   // (hooks.hpp NodeClearsEntry). Restart-only; the same data as the game's loop.
   ROW_NODE_CLEARS,
+  // List Warm: the soldier instances prefetched in the game's parallel write task, before the drawing thread's draw
+  // loop reads them (hooks.hpp ListWarmEntry). Restart-only; changes no data.
+  ROW_LIST_WARM,
   ROW_COUNT
 };
 
@@ -334,7 +337,7 @@ inline constexpr const wchar_t* ROW_INI_KEYS[ROW_COUNT] = {L"BoneFlush", L"PassD
                                                            L"CampaignTrees", L"Sprites",  L"GameCode",
                                                            L"ParallelEffects", L"BattleStep", L"ContactSplit",
                                                            L"SpriteShadows", L"SoldierParts", L"HandOver",
-                                                           L"AnimPages", L"NodeClears"};
+                                                           L"AnimPages", L"NodeClears", L"ListWarm"};
 inline constexpr int ROW_INSTALL_DEFAULT = 1;
 // The restart-only values the add-on writes and the plugin reads at init.
 inline constexpr wchar_t INI_VALUES_SECTION[] = L"Attila64Plugin.Values";

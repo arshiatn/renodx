@@ -393,6 +393,11 @@ int wmain(int argc, wchar_t** argv) {
          "effect walk: each offset of sites.h is the operand of the walk's own instruction");
   Expect(0x32fc36a + 5 + word_at(0x32fc36a + 1) == EFFECT_KEY_EQUAL && 0x32fc37b + 5 + word_at(0x32fc37b + 1) == EFFECT_KEY_EQUAL,
          "effect walk: both key compares call the function sites.h names");
+  Expect(*at(0x354ca1a + 3) == TASK_RANGE_FIRST && *at(0x354ca1e + 3) == TASK_RANGE_END
+             && *at(0x354ca5a + 3) == TASK_RANGE_END && *at(0x354ca24 + 3) == TASK_BODY
+             && *at(0x354ca33 + 3) == BODY_LIST && *at(0x354ca39 + 3) == LIST_ITEMS
+             && word_at(0x354ca28 + 2) < SOLDIER_INSTANCE_BYTES,
+         "list warm: each offset of hooks.hpp is the operand of the write task's own instruction");
 
   WriteTweakObjects();
   // Every row in: one game run's code near the game fits what the loader's own code leaves of its page at the

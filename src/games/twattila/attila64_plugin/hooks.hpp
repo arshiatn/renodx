@@ -23,6 +23,7 @@
 #include <shared_mutex>
 #include <type_traits>
 
+#include "../prefetch.hpp"
 #include "battle_core.hpp"
 #include "battle_step.hpp"
 #include "hand_over.hpp"
@@ -67,21 +68,23 @@ struct NearCodeWatch {
 static NearCodeWatch near_code_watch;
 
 // The game functions' prototypes, typed noexcept: a C++ exception in game code is unwound by the game's own unwinder,
-// which cannot pass a frame of ours. The pack, step, model LOD, grass, campaign tree and tick hooks leave no frame of
-// ours while their originals run (a tail call); the pass hook does on measured calls only, the step hook only while
-// the hand-over row measures (the HandOverMeasure test key), and the model update hook only while the hand-over row's
-// switch is on, and no frame above any of them catches (the generator's catch gate on each site; the model update's:
-// gate ce75f0); the unit LOD hook does while a scale of its own is active, and nothing its original calls throws (read
-// from the game's code: one direct call and two virtual ones, each with one possible target); the sprite site's
-// handler calls no game code. The hand-over point's handler calls game code under its mid-function stub (the unit,
-// hand_over.hpp OnPoint), and no frame above the point's function or above the frame handler catches (gates 574b30
-// and 570680). The node clear's handler calls game code from its transcription, and no frame above its site catches
-// (gate 33f6f10). So the hook bodies need no landing pads, and every function they call is noexcept.
+// which cannot pass a frame of ours. The pack, step, model LOD, grass, campaign tree, tick and list warm hooks leave no
+// frame of ours while their originals run (a tail call); the pass hook does on measured calls only, the step hook only
+// while the hand-over row measures (the HandOverMeasure test key), and the model update hook only while the hand-over
+// row's switch is on, and no frame above any of them catches (the generator's catch gate on each site; the model
+// update's: gate ce75f0); the unit LOD hook does while a scale of its own is active, and nothing its original calls
+// throws (read from the game's code: one direct call and two virtual ones, each with one possible target); the sprite
+// site's handler calls no game code. The hand-over point's handler calls game code under its mid-function stub (the
+// unit, hand_over.hpp OnPoint), and no frame above the point's function or above the frame handler catches (gates
+// 574b30 and 570680). The node clear's handler calls game code from its transcription, and no frame above its site
+// catches (gate 33f6f10). So the hook bodies need no landing pads, and every function they call is noexcept. The
+// list warm hook calls no game code before its tail call; its prefetch is an inline builtin (prefetcht0), not a call.
 using PackFn = bool(ATTILA64_GAME_CALL*)(void* self, void* context, bool flag, void* list, uint32_t first,
                                          uint32_t* cursor, uint32_t count, uint32_t* written) noexcept;
 using ViewDrawFn = void(ATTILA64_GAME_CALL*)(void* node, void* context, void* view) noexcept;
 using ViewKindFn = uint32_t(ATTILA64_GAME_CALL*)(void* view) noexcept;
-using StepTaskFn = void*(ATTILA64_GAME_CALL*)(void* task) noexcept;
+// A game task's execute: the task in, a task out (null).
+using TaskExecuteFn = void*(ATTILA64_GAME_CALL*)(void* task) noexcept;
 // The unit LOD table is returned through `distances` (18 floats, also the return value). The four settings are whole
 // registers here so that each reaches the game as it came (it reads 32 and 8 bits of them).
 using UnitLodFn = float*(ATTILA64_GAME_CALL*)(float* distances, void* display, uintptr_t quality, uintptr_t second,
@@ -107,6 +110,17 @@ using EffectKeyEqualFn = bool(ATTILA64_GAME_CALL*)(const void* key, const void* 
 // The tick function returns the tick's result, a dword.
 using TickFn = uint32_t(ATTILA64_GAME_CALL*)(uint8_t* battle, void* tick_record) noexcept;
 using ModelUpdateFn = hand_over::ModelUpdateFn;
+
+// The soldier instances' write task (the game's parallel copy of each instance's draw data into the ring buffer, run on
+// the task threads and the drawing thread right before the drawing thread's draw loop over the same range). Its
+// execute reads the range from the task, then the body, the body's instance list and the list's item array.
+inline constexpr size_t TASK_RANGE_FIRST = 0x30;  // uint32_t (0x354ca1a)
+inline constexpr size_t TASK_RANGE_END = 0x34;    // uint32_t (0x354ca1e, 0x354ca5a)
+inline constexpr size_t TASK_BODY = 0x40;         // (0x354ca24)
+inline constexpr size_t BODY_LIST = 0x8;          // (0x354ca33)
+inline constexpr size_t LIST_ITEMS = 0x8;         // the instance pointers (0x354ca39)
+inline constexpr size_t SOLDIER_INSTANCE_BYTES = 0x108;  // the task copies its bytes 0x88..0xff
+inline constexpr size_t CACHE_LINE_BYTES = 64;
 
 inline constexpr size_t NODE_ENABLED_OFFSET = 0x28;             // a byte; the game returns at once when it is 0
 inline constexpr size_t VIEW_KIND_SLOT = 0x80 / sizeof(void*);  // the view's pass kind, a virtual
@@ -437,7 +451,7 @@ static ATTILA64_GAME_CALL void ViewDrawEntry(void* node, void* context, void* vi
 // call), so no local with a destructor here. Only while the hand-over row measures (hand_over.hpp) the step is a plain
 // call between its two stamps: the frame of ours under it is the catch gate's case (pkge_design.md 12.1).
 static ATTILA64_GAME_CALL void* StepTaskEntry(void* task) {
-  const auto original = reinterpret_cast<StepTaskFn>(originals[LABEL_STEP_ENTRY]);
+  const auto original = reinterpret_cast<TaskExecuteFn>(originals[LABEL_STEP_ENTRY]);
   LogFirstCall(LABEL_STEP_ENTRY);
   battle_core::OnStepStart(&block, *loader);
   if (!hand_over::state.measuring) {
@@ -448,6 +462,34 @@ static ATTILA64_GAME_CALL void* StepTaskEntry(void* task) {
   void* result = original(task);
   hand_over::NoteStepEnd(&hand_over::step_stamps, start, hand_over::Now());
   return result;
+}
+
+// ROW_LIST_WARM: before the game's write task copies its range, every cache line of each instance in the range is
+// prefetched on this thread, so that the drawing thread's draw loop over the same range, right after the write, gets
+// them from this core's L2 by a transfer inside the core complex (or from its L3 after an eviction) instead of memory
+// [OURS: helper-thread prefetching (Collins et al., ISCA 2001) placed in the game's own parallel phase]. It reads only
+// what the game's task reads next; a prefetch writes nothing and cannot fault (Intel SDM PREFETCHh, AMD APM
+// PREFETCHlevel). Then the game's task with its own frame (a tail call).
+static ATTILA64_GAME_CALL void* ListWarmEntry(void* task) {
+  LogFirstCall(LABEL_LIST_WARM_ENTRY);
+  const uint32_t first = battle_step::At<uint32_t>(task, TASK_RANGE_FIRST);
+  const uint32_t end = battle_step::At<uint32_t>(task, TASK_RANGE_END);
+  // The game reads the body only for a range that is not empty (0x354ca22); `<` keeps this loop bounded where the
+  // game's `!=` would not.
+  if (first < end) {
+    void* body = battle_step::At<void*>(task, TASK_BODY);
+    void* list = battle_step::At<void*>(body, BODY_LIST);
+    void* const* const instances = battle_step::At<void**>(list, LIST_ITEMS);
+    for (uint32_t index = first; index < end; ++index) {
+      const auto instance = reinterpret_cast<uintptr_t>(instances[index]);
+      // Each line the instance's bytes touch, once: 5 lines at 8-byte alignment, 6 at worst.
+      for (uintptr_t line = instance & ~uintptr_t{CACHE_LINE_BYTES - 1}; line < instance + SOLDIER_INSTANCE_BYTES;
+           line += CACHE_LINE_BYTES) {
+        PrefetchRead(reinterpret_cast<const void*>(line));
+      }
+    }
+  }
+  [[clang::musttail]] return reinterpret_cast<TaskExecuteFn>(originals[LABEL_LIST_WARM_ENTRY])(task);
 }
 
 // ROW_HAND_OVER. The tick function, on the game's main thread: the first one compares the near code init noted, once;
@@ -1405,6 +1447,7 @@ static const std::array<void*, LABEL_COUNT> REPLACEMENTS = [] {
   hooks[LABEL_TICK_ENTRY] = reinterpret_cast<void*>(&TickEntry);
   hooks[LABEL_HANDOVER_POINT_1] = reinterpret_cast<void*>(&HandOverPointHandler);
   hooks[LABEL_NODE_CLEARS_ENTRY] = reinterpret_cast<void*>(&NodeClearsEntry);
+  hooks[LABEL_LIST_WARM_ENTRY] = reinterpret_cast<void*>(&ListWarmEntry);
   return hooks;
 }();
 // Each mid-function site's gate: its handler is called only while a bit of `mask` is set in *word (the sprite site's
