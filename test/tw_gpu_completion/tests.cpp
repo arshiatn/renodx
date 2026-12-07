@@ -77,6 +77,7 @@ int wmain(int argc, wchar_t** argv) {
   ComPtr<ID3D12Fence> fence;
   ComPtr<ID3D12CommandQueue> queue;
   CHECK(SUCCEEDED(CreateDXGIFactory1(IID_PPV_ARGS(&factory))));
+  // WARP (R-607 class C): the test removes devices for real (RemoveDevice); never on the GPU other jobs share.
   CHECK(SUCCEEDED(factory->EnumWarpAdapter(IID_PPV_ARGS(&adapter))));
   CHECK(SUCCEEDED(D3D12CreateDevice(adapter.Get(), D3D_FEATURE_LEVEL_11_0, IID_PPV_ARGS(&device))));
   CHECK(SUCCEEDED(device->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&fence))));

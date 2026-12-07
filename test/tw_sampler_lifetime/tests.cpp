@@ -15,6 +15,7 @@ int main() {
   mock::Device first,second;
   mock::CommandList commands,other;
   commands.owner=&first; other.owner=&second;
+  // WARP by choice (R-607 class D, wgc_ 12-01): no GPU result is judged here, so no GPU lock to wait for.
   Check(SUCCEEDED(D3D11CreateDevice(nullptr,D3D_DRIVER_TYPE_WARP,nullptr,0,nullptr,0,D3D11_SDK_VERSION,&first.native,nullptr,&commands.native)),"first device");
   Check(SUCCEEDED(D3D11CreateDevice(nullptr,D3D_DRIVER_TYPE_WARP,nullptr,0,nullptr,0,D3D11_SDK_VERSION,&second.native,nullptr,&other.native)),"second device");
   mock::Queue queue,other_queue;queue.commands=&commands;other_queue.commands=&other;

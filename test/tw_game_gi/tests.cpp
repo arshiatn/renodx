@@ -139,6 +139,7 @@ int main() {
   std::setvbuf(stdout, nullptr, _IONBF, 0);  // a crash keeps every line printed before it (R-670)
   reshade::internal::get_reshade_module_handle(GetModuleHandleW(nullptr));
   AddVectoredExceptionHandler(1, OnFault);
+  // WARP by choice (R-607 class D, wgc_ 12-01): no GPU result is judged here, so no GPU lock to wait for.
   CHECK(SUCCEEDED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, &device, nullptr, &immediate)));
 
   const auto lighting = MakeBuffer(480, D3D11_BIND_CONSTANT_BUFFER, D3D11_USAGE_DYNAMIC);
