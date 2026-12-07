@@ -52,6 +52,9 @@ foreach ($name in @('patcher_test', 'tweaks_test', 'elf_sites_test', 'battle_cor
   Remove-Item "$TestOut\$name.exe" -ErrorAction SilentlyContinue
   # tweaks_test takes the C library as a DLL, as the loader exe does: the frame cap goes through that library's getenv.
   $test_flags = if ($name -eq 'tweaks_test') { $flags -replace '^/MT$', '/MD' } else { $flags }
+  # list_warm_test without the optimizer: every load the hook's source asks for is then in the test's code, and one it
+  # may not make ends the test even where the optimizer drops it as unused (an empty range's body).
+  if ($name -eq 'list_warm_test') { $test_flags = $flags -replace '^/O2$', '/Od' }
   & $clang @test_flags "$PSScriptRoot\tests\$name.cpp" "/Fe$TestOut\$name.exe" /link kernel32.lib
   if ($LASTEXITCODE -ne 0) { throw "$name.exe failed to build (clang-cl exit $LASTEXITCODE)" }
 }

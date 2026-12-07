@@ -7,6 +7,8 @@
 // without access stand wherever it may not load), which cache lines it prefetches and in which order, and that it
 // passes the task on to the game's execute once, through its own original, and the result back. The fake's layout is
 // the game's numbers written again as literals, so a changed constant of hooks.hpp fails here.
+// Built without the optimizer (build.ps1): with it, a load whose value is not used is no load, and the cases L2 and
+// L2b would pass a hook that reads the body of an empty or reversed range.
 // list_warm_test.exe; exit code = failures (a load through a page without access ends the test at once).
 
 #include <windows.h>
