@@ -235,6 +235,7 @@ static int Run(const std::string& mode) {
   ComPtr<IDXGIFactory4> factory;
   CHECK(SUCCEEDED(CreateDXGIFactory2(0, IID_PPV_ARGS(&factory))));
   ComPtr<IDXGIAdapter> warp;
+  // WARP (R-607 class C): the test removes devices for real (RemoveDevice); never on the GPU other jobs share.
   CHECK(SUCCEEDED(factory->EnumWarpAdapter(IID_PPV_ARGS(&warp))));
   ComPtr<ID3D12Device5> device12;
   CHECK(SUCCEEDED(D3D12CreateDevice(warp.Get(), D3D_FEATURE_LEVEL_11_0, IID_PPV_ARGS(&device12))));

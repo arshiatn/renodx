@@ -29,7 +29,6 @@
 // tests.exe <the game's dumped csos> <the add-on's built csos (build32\<game>.include\embed)> <VFX Brightness's float in b13>
 //           <Fog Strength's float in b13 (-1: no fog builds)> [builds: every build's replacement must be there; all: and the captures]
 #include <windows.h>
-#include <psapi.h>
 #include <d3d11.h>
 #include <d3d11shader.h>
 #include <d3dcompiler.h>
@@ -60,10 +59,7 @@ static ID3D11DeviceContext* context = nullptr;
 // one rule). On the GPU (the 5090 runs 'high quality, software' 260 values apart, WARP 0) their bits are information and
 // the gate a smoke bar: no NaN against a number, no discard missed. D (ours against ours) and every other bar and control
 // as on WARP.
-static const bool warp = [] {
-  char value[2] = {};
-  return GetEnvironmentVariableA("RENODX_TW_TEST_WARP", value, sizeof(value)) == 1 && value[0] == '1';
-}();
+static const bool warp = tw_test::Warp();
 static int smoke_only_builds = 0;  // GPU: builds that pass with A / F on the smoke bar alone
 static std::mt19937 rng(1);
 static ID3D11Buffer* injection = nullptr;  // b13: the add-on's settings, VFX Brightness 1
@@ -198,19 +194,11 @@ struct Tally {
 
 enum class Kind { COMPARISON_SAMPLER, SHADOW_TEXTURE, NO_SHADOW_MAP, PS_MAIN };
 
-// The process's private bytes (its commit) in GB, now or its peak. Past RENODX_TW_TEST_MAX_PRIVATE_GB (default 16) the
-// run stops: this test and another 4K one beside it once took the PC's whole commit (12-04).
-static double PrivateGb(bool peak) {
-  PROCESS_MEMORY_COUNTERS_EX counters = {.cb = sizeof(counters)};
-  GetProcessMemoryInfo(GetCurrentProcess(), reinterpret_cast<PROCESS_MEMORY_COUNTERS*>(&counters), sizeof(counters));
-  return double(peak ? counters.PeakPagefileUsage : counters.PrivateUsage) / double(1ull << 30);
-}
-
+// Past tw_test::MaxPrivateGb() the run stops (a setup failure).
 static void MemoryLine(const char* name) {
-  std::printf("  memory after %s: private bytes %.2f GB, peak %.2f GB\n", name, PrivateGb(false), PrivateGb(true));
-  char cap_text[16] = {};
-  const double cap_gb = GetEnvironmentVariableA("RENODX_TW_TEST_MAX_PRIVATE_GB", cap_text, sizeof(cap_text)) != 0 ? std::atof(cap_text) : 16.0;
-  if (PrivateGb(true) > cap_gb) {
+  std::printf("  memory after %s: private bytes %.2f GB, peak %.2f GB\n", name, tw_test::PrivateGb(false),
+              tw_test::PrivateGb(true));
+  if (const double cap_gb = tw_test::MaxPrivateGb(); tw_test::PrivateGb(true) > cap_gb) {
     std::printf("FAIL setup: private bytes past RENODX_TW_TEST_MAX_PRIVATE_GB (%.1f GB)\n", cap_gb);
     std::exit(1);
   }
@@ -1230,7 +1218,7 @@ int main(int argc, char** argv) {
     ++checked;
     passed += CheckParticles(dump) ? 1 : 0;
   }
-  std::printf("peak private bytes %.2f GB\n", PrivateGb(true));
+  std::printf("peak private bytes %.2f GB\n", tw_test::PrivateGb(true));
   std::printf("%s: %d of %d (%s%s%s)\n", passed == checked && checked > 0 ? "PASS" : "FAIL", passed, checked,
               warp ? "WARP: the byte gate" : ("GPU: the smoke bar, " + std::to_string(smoke_only_builds) + " passed on it alone; the byte gate is WARP").c_str(),
               only.empty() ? "" : "; RENODX_TW_TEST_ONLY=", only.c_str());

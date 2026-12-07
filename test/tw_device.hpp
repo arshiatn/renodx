@@ -3,7 +3,8 @@
  * SPDX-License-Identifier: MIT
  *
  * The tests' adapter: the high-performance GPU, WARP only when a test needs it (warp = true, its reason at the call) or
- * when RENODX_TW_TEST_WARP=1 (run.ps1 -Warp). Never a silent WARP fallback: no GPU = no adapter = the test fails.
+ * when RENODX_TW_TEST_WARP=1 (run.ps1 -Warp; Warp()). Never a silent WARP fallback: no GPU = no adapter = the test fails.
+ * PrivateGb / MaxPrivateGb: the 4K tests' commit line and stop.
  * MatchVariant: a draw judged against the compiled variant of its reference it matches (R-650).
  * Unbuffered stdout for every includer (R-670).
  */
@@ -12,11 +13,13 @@
 
 #include <algorithm>
 #include <cstdio>
+#include <cstdlib>
 #include <string>
 #include <utility>
 #include <vector>
 
 #include <windows.h>
+#include <psapi.h>
 #include <dxgi1_6.h>
 #include <wrl/client.h>
 
@@ -30,11 +33,39 @@ namespace tw_test {
 // keeps it under /OPT:REF (checked with the tests' flags on link.exe and lld-link, ktt1_ 12-02).
 inline const int UNBUFFERED_STDOUT = std::setvbuf(stdout, nullptr, _IONBF, 0);
 
+// RENODX_TW_TEST_WARP=1 (run.ps1 -Warp): the run is on WARP. The one read of it (R-776): Adapter's choice and the
+// tests' byte gates (WARP = the gate, the GPU = a smoke bar; ATN's one rule 12-04) follow the same value.
+inline bool Warp() {
+  char value[2] = {};
+  return GetEnvironmentVariableA("RENODX_TW_TEST_WARP", value, sizeof(value)) == 1 && value[0] == '1';
+}
+
+// The process's private bytes (its commit) in GB, now or its peak.
+inline double PrivateGb(bool peak) {
+  PROCESS_MEMORY_COUNTERS_EX counters = {.cb = sizeof(counters)};
+  GetProcessMemoryInfo(GetCurrentProcess(), reinterpret_cast<PROCESS_MEMORY_COUNTERS*>(&counters), sizeof(counters));
+  return double(peak ? counters.PeakPagefileUsage : counters.PrivateUsage) / double(1ull << 30);
+}
+
+// RENODX_TW_TEST_MAX_PRIVATE_GB (default 16): past it a 4K test stops (a setup failure). Two 4K tests beside each other
+// once took the PC's whole commit (12-04).
+inline double MaxPrivateGb() {
+  char text[16] = {};
+  return GetEnvironmentVariableA("RENODX_TW_TEST_MAX_PRIVATE_GB", text, sizeof(text)) != 0 ? std::atof(text) : 16.0;
+}
+
 // Null when there is none (a line on stderr): D3D11CreateDevice with it and D3D_DRIVER_TYPE_UNKNOWN then fails;
 // D3D12 callers check it, since D3D12CreateDevice(nullptr) would take the default adapter.
+// On WARP, RENODX_TW_WARP_DLL=<full path> loads that d3d10warp.dll first (R-578 F3, test only: the NuGet
+// Microsoft.Direct3D.WARP; its README: LoadLibrary by full path before the first device). Unset = the system WARP.
 inline Microsoft::WRL::ComPtr<IDXGIAdapter1> Adapter(bool warp = false) {
-  if (char value[2] = {}; GetEnvironmentVariableA("RENODX_TW_TEST_WARP", value, sizeof(value)) == 1 && value[0] == '1') {
-    warp = true;
+  warp = warp || Warp();
+  if (const wchar_t* warp_dll = _wgetenv(L"RENODX_TW_WARP_DLL"); warp && warp_dll != nullptr && *warp_dll != L'\0') {
+    if (LoadLibraryW(warp_dll) == nullptr) {
+      std::fprintf(stderr, "tw_test::Adapter: RENODX_TW_WARP_DLL=%ls did not load (error %lu)\n", warp_dll, GetLastError());
+      return nullptr;
+    }
+    std::printf("tw_test::Adapter: WARP loaded from %ls (RENODX_TW_WARP_DLL)\n", warp_dll);
   }
   Microsoft::WRL::ComPtr<IDXGIFactory6> factory;
   if (FAILED(CreateDXGIFactory1(IID_PPV_ARGS(factory.GetAddressOf())))) {

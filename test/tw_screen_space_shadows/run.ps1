@@ -1,5 +1,5 @@
 # Screen-space shadows' extended march on WARP (tests.cpp: byte proofs against older shaders) with Attila's addon's shaders (build32\twattila.include: build
-# renodx-twattila.addon32 first). First the shader bytes: the plain passes and Shogun 2's own Bend passes compiled from
+# renodx-twattila.addon32 first; amd64: build\twattila.include, addon64). First the shader bytes: the plain passes and Shogun 2's own Bend passes compiled from
 # this tree and from fc24dbce (the last commit before round v42's phase D) with the build's flags must be the same, but
 # sss_setup (its dispatch list moved into sss_dispatch.hlsli), whose output case 1 compares on WARP with fc24dbce's.
 # Run as x86 and amd64; -Time times the rows on the hardware GPU at 4K instead of the WARP cases (--time-only). -BlockSkipGpu: the block skip's times alone
@@ -18,7 +18,7 @@
 # -DryRun: everything before the GPU lock (builds, proofs, picks, rows), then the test's arguments and its row count, no GPU.
 # R-834 (d_trim_r834_1206.md b.4): -BlockSkipGpu first runs --block-skip-picks on WARP (no ticket): every row's
 # BendShader picks on the two sides, compared pointer by pointer (t2_picks.txt in the build folder); -BlockSkipPicks:
-# that alone. Both write t2_bytes.tsv (HEAD, the timed passes' e2_cso bytes, the build32 embeds the test includes;
+# that alone. Both write t2_bytes.tsv (HEAD, the timed passes' e2_cso bytes, the arch build's embeds the test includes;
 # t2_includes.txt). -TrimRows (off by default; only with -BlockSkipGpu): the timed run takes only the rows
 # t2_judge_1206.py's 'rows' mode lists from t2_picks.txt (--rows t2_rows.txt); any doubt there: all rows.
 param([ValidateSet('x86', 'amd64')][string]$Architecture = 'x86', [switch]$Time, [switch]$BlockSkipGpu, [switch]$GpuCases, [switch]$NearLight,
@@ -33,9 +33,10 @@ if (($gpuTests -or $BlockSkipWarp4K) -and $Architecture -ne 'amd64') { throw '-G
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $testRoot = Join-Path $repairRoot 'test\tw_screen_space_shadows'
 $testBuild = Join-Path $repairRoot "build\tw_screen_space_shadows_test_$Architecture$Folder"
+$archBuild = Join-Path $repairRoot $(if ($Architecture -eq 'x86') { 'build32' } else { 'build' })  # this arch's build (R-910)
 New-Item -ItemType Directory -Force -Path $testBuild | Out-Null
 
-$fxc = (Select-String -LiteralPath (Join-Path $repairRoot 'build32\CMakeCache.txt') -Pattern '^FXC_BIN:FILEPATH=(.*)$').Matches[0].Groups[1].Value
+$fxc = (Select-String -LiteralPath (Join-Path $archBuild 'CMakeCache.txt') -Pattern '^FXC_BIN:FILEPATH=(.*)$').Matches[0].Groups[1].Value
 $before = Join-Path $testBuild 'before'
 if (Test-Path -LiteralPath $before) { Remove-Item -LiteralPath $before -Recurse -Force -Confirm:$false }
 New-Item -ItemType Directory -Force -Path $before | Out-Null
@@ -377,7 +378,7 @@ if ($LightForms -or $LightFormsTime) {
   $pointLights = Get-ChildItem (Join-Path $repairRoot 'src\games\twattila\shaders') -Filter 'pointlight*.hlsl' | Sort-Object Name | ForEach-Object {
     $name = $_.Name -replace '\..*$', ''
     $hash = $_.Name -replace '^[^_]+_(0x[0-9A-Fa-f]{8})\..*$', '$1'
-    Copy-Item -LiteralPath (Join-Path $repairRoot "build32\twattila.include\embed\$hash.cso") -Destination (Join-Path $lightShaders "$name.cso")
+    Copy-Item -LiteralPath (Join-Path $archBuild "twattila.include\embed\$hash.cso") -Destination (Join-Path $lightShaders "$name.cso")
     $text = Get-Content -Raw -LiteralPath $_.FullName
     "$name $(& $slot $text 's_ssao\s*:\s*register\(t(\d+)\)') $(& $slot $text 'Texture2DArray\S*\s+\w+\s*:\s*register\(t(\d+)\)') $(& $slot $text 'SamplerComparisonState\s+\w+\s*:\s*register\(s(\d+)\)')"
   }
@@ -388,22 +389,22 @@ $vsRoot = & 'C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.ex
 & (Join-Path $vsRoot 'Common7\Tools\Launch-VsDevShell.ps1') -Arch $Architecture -HostArch amd64 -SkipAutomaticLocation
 Set-Location -LiteralPath $testBuild
 $triple = if ($Architecture -eq 'x86') { 'i686-pc-windows-msvc' } else { 'x86_64-pc-windows-msvc' }
-# The second exe's includes (/showIncludes, R-834 b.4: the build32 embeds it reads go into t2_bytes.tsv).
+# The second exe's includes (/showIncludes, R-834 b.4: the arch build's embeds it reads go into t2_bytes.tsv).
 foreach ($build in @(@{ Exe = 'screen_space_shadows_row_before.exe'; Extra = @('/DSSS_ROW_BEFORE', '/I', $rowBefore) },
                      @{ Exe = 'screen_space_shadows.exe'; Extra = @('/showIncludes') })) {
   $extra = $build.Extra
-  $compiled = @(& 'C:\Program Files\LLVM\bin\clang-cl.exe' "--target=$triple" /nologo /std:c++20 /EHsc /O2 /MT /DNOMINMAX /DWIN32=1 -Wno-deprecated-declarations @extra /I $repairRoot /I "$repairRoot\build32\twattila.include" /I "$repairRoot\external\reshade" /I "$repairRoot\external\frozen\include" /I "$repairRoot\external\Detours\include" /I "$repairRoot\external\gtl\include" "$testRoot\tests.cpp" "/Fe:$($build.Exe)" /link /OPT:REF /OPT:ICF user32.lib d3d11.lib d3d12.lib dxgi.lib d3dcompiler.lib | ForEach-Object { "$_" })
+  $compiled = @(& 'C:\Program Files\LLVM\bin\clang-cl.exe' "--target=$triple" /nologo /std:c++20 /EHsc /O2 /MT /DNOMINMAX /DWIN32=1 -Wno-deprecated-declarations @extra /I $repairRoot /I "$archBuild\twattila.include" /I "$repairRoot\external\reshade" /I "$repairRoot\external\frozen\include" /I "$repairRoot\external\Detours\include" /I "$repairRoot\external\gtl\include" "$testRoot\tests.cpp" "/Fe:$($build.Exe)" /link /OPT:REF /OPT:ICF user32.lib d3d11.lib d3d12.lib dxgi.lib d3dcompiler.lib | ForEach-Object { "$_" })
   $code = $LASTEXITCODE
   $includes = @($compiled | Where-Object { $_ -match '^Note: including file:\s*' } | ForEach-Object { ($_ -replace '^Note: including file:\s*', '').Trim() })
   $compiled | Where-Object { $_ -notmatch '^Note: including file:' } | Out-Host
   if ($code -ne 0) { throw "Screen-space shadows test compile failed: $($build.Exe)" }
   if ($build.Extra -contains '/showIncludes') {
     [IO.File]::WriteAllLines((Join-Path $testBuild 't2_includes.txt'), [string[]]@($includes | Sort-Object -Unique))
-    $embeds = @($includes | Where-Object { $_ -like "$repairRoot\build32\twattila.include\*" } | Sort-Object -Unique)
+    $embeds = @($includes | Where-Object { $_ -like "$archBuild\twattila.include\*" } | Sort-Object -Unique)
     if (-not $embeds) { $manifest += "embeds`tNONE CAPTURED (unsure)" }
     foreach ($embed in $embeds) { $manifest += "embed`t$($embed.Substring($repairRoot.Length + 1))`t$((Get-FileHash -Algorithm SHA256 -LiteralPath $embed).Hash)" }
     [IO.File]::WriteAllLines((Join-Path $testBuild 't2_bytes.tsv'), [string[]]$manifest)
-    Write-Host "t2_bytes.tsv: HEAD, $(@($manifest | Where-Object { $_ -like 'e2_cso*' }).Count) e2_cso passes, $($embeds.Count) build32 embeds ($($includes.Count) includes)"
+    Write-Host "t2_bytes.tsv: HEAD, $(@($manifest | Where-Object { $_ -like 'e2_cso*' }).Count) e2_cso passes, $($embeds.Count) embeds ($($includes.Count) includes)"
   }
 }
 & (Join-Path $testBuild 'screen_space_shadows_row_before.exe') $beforeShaders --resolution-dump

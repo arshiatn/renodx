@@ -14,7 +14,6 @@
 // the code the same, no NaN in off where the build before has none, and CONTROL on caught.
 // tests.exe <repository> <before root> (the before root: a copy of each add-on's embed folder, <root>\<game>\*.cso)
 #include <windows.h>
-#include <psapi.h>
 #include <d3d11.h>
 #include <d3d11shader.h>
 #include <d3dcompiler.h>
@@ -619,14 +618,6 @@ void PrintMagnitude(const char* what, const Result& left, const Result& right) {
               std::bit_cast<float>(left.outputs[worst_output][worst_word]), std::bit_cast<float>(right.outputs[worst_output][worst_word]));
 }
 
-// The process's peak private bytes (its commit) in GB. Past RENODX_TW_TEST_MAX_PRIVATE_GB (default 16) the run stops:
-// this test and another 4K one beside it once took the PC's whole commit (12-04).
-double PeakPrivateGb() {
-  PROCESS_MEMORY_COUNTERS_EX counters = {.cb = sizeof(counters)};
-  GetProcessMemoryInfo(GetCurrentProcess(), reinterpret_cast<PROCESS_MEMORY_COUNTERS*>(&counters), sizeof(counters));
-  return double(counters.PeakPagefileUsage) / double(1ull << 30);
-}
-
 // The first output's channel 0 (as floats) over the texels: mean, and the share below 0.999.
 std::pair<double, double> Channel0(const Result& result) {
   if (result.outputs.empty()) return {0, 0};
@@ -660,10 +651,8 @@ int main(int argc, char** argv) {
   }
   int failures = 0;
   int smoke_only = 0;  // GPU: jobs that pass with off on the smoke bar alone (its bits off the build before's)
-  char warp_text[2] = {};
-  const bool warp = GetEnvironmentVariableA("RENODX_TW_TEST_WARP", warp_text, sizeof(warp_text)) == 1 && warp_text[0] == '1';
-  char cap_text[16] = {};
-  const double cap_gb = GetEnvironmentVariableA("RENODX_TW_TEST_MAX_PRIVATE_GB", cap_text, sizeof(cap_text)) != 0 ? std::atof(cap_text) : 16.0;
+  const bool warp = tw_test::Warp();
+  const double cap_gb = tw_test::MaxPrivateGb();  // past it the run stops (a setup failure)
   std::printf("%-26s %-22s %6s %9s %9s | %9s %8s %9s %8s\n", "game", "shader", "code", "off diff", "on diff", "before",
               "<0.999", "on", "<0.999");
   for (const auto& job : JOBS) {
@@ -768,12 +757,12 @@ int main(int argc, char** argv) {
     }
     failures += pass ? 0 : 1;
     smoke_only += (pass && off_diff != 0) ? 1 : 0;
-    if (PeakPrivateGb() > cap_gb) {
+    if (tw_test::PrivateGb(true) > cap_gb) {
       std::printf("FAIL setup: private bytes past RENODX_TW_TEST_MAX_PRIVATE_GB (%.1f GB)\n", cap_gb);
       return 1;
     }
   }
-  std::printf("peak private bytes %.2f GB\n", PeakPrivateGb());
+  std::printf("peak private bytes %.2f GB\n", tw_test::PrivateGb(true));
   const std::string gate = (warp ? std::string(" (WARP: the byte gate)")
                                  : " (GPU: the smoke bar, " + std::to_string(smoke_only) + " of " + std::to_string(JOBS.size())
                                        + " passed on it alone; the byte gate is WARP)");

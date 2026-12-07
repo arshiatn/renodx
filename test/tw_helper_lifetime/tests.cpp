@@ -281,6 +281,7 @@ ComPtr<ID3D12Device> MakeHelperDevice() {
   ComPtr<IDXGIAdapter> adapter;
   ComPtr<ID3D12Device> device;
   Check(SUCCEEDED(CreateDXGIFactory1(IID_PPV_ARGS(&factory))), "helper DXGI factory");
+  // WARP (R-607 class C): the test patches the device's and fences' vtables and removes devices; never on the shared GPU.
   Check(SUCCEEDED(factory->EnumWarpAdapter(IID_PPV_ARGS(&adapter))), "helper WARP adapter");
   Check(SUCCEEDED(D3D12CreateDevice(adapter.Get(), D3D_FEATURE_LEVEL_11_0, IID_PPV_ARGS(&device))), "helper D3D12 device");
   return device;
@@ -430,6 +431,7 @@ int main(int argc, char** argv) {
   if (argc > 1 && std::strcmp(argv[1], "--missing") != 0) return HelperStub(argv);
   reshade::internal::get_reshade_module_handle(GetModuleHandleW(nullptr));
   Game game;
+  // WARP (R-607 class C): the test patches the device's and fences' vtables and removes devices; never on the shared GPU.
   Check(SUCCEEDED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION,
                                   game.device.GetAddressOf(), nullptr, game.context.GetAddressOf())), "create software D3D11 device");
   ID3D11Device* device = game.device.Get();
@@ -778,6 +780,7 @@ int main(int argc, char** argv) {
     const uint64_t waited = bridge.watchdog.waited.load();
     {
       ComPtr<ID3D11Device> other;
+      // WARP (R-607 class C): the test patches the device's and fences' vtables and removes devices; never on the shared GPU.
       Check(SUCCEEDED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, other.GetAddressOf(),
                                         nullptr, nullptr)), "another device");
       bridge_api::OnDestroyDevice(other.Get());
