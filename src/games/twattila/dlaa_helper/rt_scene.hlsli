@@ -454,7 +454,8 @@ static const bool TRACE_NEAREST_CONTINUES = true;
 // passes and the coordinator flips it: R-710 / R-711 / R-713) gives them OCCLUDED_REACHING's rule (alpha-tested to
 // FAR_CANDIDATES, then culled), the trace pass's since D-3, in place of Occluded's blocked past MAX_CANDIDATES. Without it
 // every site calls Occluded as before, the same bytes. The grass's GRASS_STILL rays and SmokeTransmittance keep the cap
-// (the grass windows it exists for; ATN v40's order-free cards), as in the trace pass. Static: a library
+// (the grass windows it exists for; ATN v40's order-free cards), as in the trace pass. SURFACE_OCCLUDED on cs_6_5 or
+// Leaves off took TRACE_SURFACE's rule in P14a (SurfaceTestedOccluded, R-801), D-3 O-5's other half. Static: a library
 // (rt_path_ser.lib_6_9) emits unused external functions too.
 #if defined(KIND_A_REACHING)
 static bool OccludedReaching(float3 origin, float3 direction, float range, uint instances) {

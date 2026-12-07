@@ -511,7 +511,7 @@ float3 LocalLight(float3 surface, float3 normal, float u) {
       u = saturate((u - odds) / max(1.f - odds, 1e-6f));
     }
   }
-  if (picked_weight <= 0.f || Occluded(surface, picked_direction, picked_distance - min(LIGHT_CLEARANCE, 0.5f * picked_distance), NO_GRASS_SMOKE)) {
+  if (picked_weight <= 0.f || OCCLUDED_KIND_A(surface, picked_direction, picked_distance - min(LIGHT_CLEARANCE, 0.5f * picked_distance), NO_GRASS_SMOKE)) {
     return 0.f;
   }
   return picked * (total / picked_weight);
@@ -526,7 +526,7 @@ float3 SunLit(float3 surface, float3 behind, float3 normal, float3 albedo, float
   const float sun_share = (n_dot_l > 0.f) ? n_dot_l : (-n_dot_l * transmittance);
   if (toward_sun.w == 0.f || sun_share <= 0.f || light_kept[1].w <= 0.f) return 0.f;
   if (visibility >= 0.f) return albedo * light_kept[1].rgb * (sun_share * visibility);
-  if (Occluded((n_dot_l > 0.f) ? surface : behind, toward_sun.xyz, 1.0e4f, NO_GRASS_SMOKE)) return 0.f;
+  if (OCCLUDED_KIND_A((n_dot_l > 0.f) ? surface : behind, toward_sun.xyz, 1.0e4f, NO_GRASS_SMOKE)) return 0.f;
   return albedo * light_kept[1].rgb * sun_share;
 }
 
@@ -592,7 +592,7 @@ float3 TorchLight(float3 surface, float3 normal, uint4 seed) {
       }
     }
     RTXDI_FinalizeResampling(kept, 1.f, 1.f);
-    if (kept.weightSum <= 0.f || Occluded(surface, kept_direction, kept_distance - min(LIGHT_CLEARANCE, 0.5f * kept_distance), NO_GRASS_SMOKE)) {
+    if (kept.weightSum <= 0.f || OCCLUDED_KIND_A(surface, kept_direction, kept_distance - min(LIGHT_CLEARANCE, 0.5f * kept_distance), NO_GRASS_SMOKE)) {
       return 0.f;
     }
     return kept_light * kept.weightSum;
@@ -919,7 +919,8 @@ float3 PathRadiance(float3 origin, float3 direction, float range, float3 sky_cal
       // TRACE_SURFACE culls them, and its sky test for the pixel itself stays with it (asked of every ray that escapes, the
       // bounce and the reflections cost 7 to 8% more, 4K harness). Past it calibrated at the surface the ray left, as the
       // first ray's at its start and the screen's open sky (OpenSky): uncalibrated, Kept Cube's sky left the off-screen hits'
-      // light 2.2% dark on box faces (reference suite step 2, contact_sky).
+      // light 2.2% dark on box faces (reference suite step 2, contact_sky). Its grass ray keeps Occluded's cap under
+      // KIND_A_REACHING too (GRASS_STILL: the grass windows the cap exists for, as the trace pass's AO keeps it, D-3 1.2).
       if (vertex > 0u) {
         const float3 sky_there = throughput * SkyLight(direction, shade.rgb) * SkyCalibration(leaving_normal);
         radiance += sky_there;
@@ -1690,7 +1691,7 @@ void ProbeTexel(uint2 id) {
         float3 direction;
         float light_distance;
         const float3 arriving = LightArriving(index, surface, normal, direction, light_distance);
-        if (Luminance(arriving) <= 0.f || Occluded(surface, direction, light_distance - min(LIGHT_CLEARANCE, 0.5f * light_distance), NO_GRASS_SMOKE)) continue;
+        if (Luminance(arriving) <= 0.f || OCCLUDED_KIND_A(surface, direction, light_distance - min(LIGHT_CLEARANCE, 0.5f * light_distance), NO_GRASS_SMOKE)) continue;
         value += base * arriving;
       }
     }
@@ -2134,11 +2135,11 @@ void ReuseTexel(uint2 id) {
       // rt_lights' reach test (rt_lights.cs_6_5.hlsl:85) and DiVisible (rt_di_surface.hlsli); CONTROL_LAMP_FLOOR_UNLIT:
       // unlit there, as before (LAMP 1 MM RULE).
 #if defined(CONTROL_LAMP_FLOOR_UNLIT)
-      lit = lamp_distance > 1e-3f && !Occluded(origin, to_lamp / lamp_distance, lamp_distance - min(LIGHT_CLEARANCE, 0.5f * lamp_distance), NO_GRASS_SMOKE);
+      lit = lamp_distance > 1e-3f && !OCCLUDED_KIND_A(origin, to_lamp / lamp_distance, lamp_distance - min(LIGHT_CLEARANCE, 0.5f * lamp_distance), NO_GRASS_SMOKE);
 #else
       lit = !(lamp_distance > LIGHT_RAY_FLOOR)
-            || !Occluded(origin, to_lamp / lamp_distance, lamp_distance - min(LIGHT_CLEARANCE, 0.5f * lamp_distance),
-                         NO_GRASS_SMOKE);
+            || !OCCLUDED_KIND_A(origin, to_lamp / lamp_distance, lamp_distance - min(LIGHT_CLEARANCE, 0.5f * lamp_distance),
+                                NO_GRASS_SMOKE);
 #endif
       // Its light over its odds (its luminance over the sum).
       if (lit && lights_mode != LIGHTS_RATIO_MODE) arriving += picked_light * (total / Luminance(picked_light));
@@ -2429,7 +2430,7 @@ void ReflectPixel(uint2 id) {
         nearest = min(nearest, first_distance);
         ++met;
       }
-    } else if (occlusion && !Occluded(origin, direction, reflection_range, NO_GRASS_SMOKE)) {
+    } else if (occlusion && !OCCLUDED_KIND_A(origin, direction, reflection_range, NO_GRASS_SMOKE)) {
       open += weight;
     }
   }
