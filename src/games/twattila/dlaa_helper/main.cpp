@@ -1201,8 +1201,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     }
     // FSR's and XeSS's swap chain is still being made on its own thread (Making): their time is the start's only.
     if (generation_open && !replayable) {
-      constexpr std::array<const char*, 3> BACKEND_NAMES = {"DLSS", "FSR", "XeSS"};
-      LogWithTime(std::format("[TW DLAA helper] Frame generation ({}) {} in {} ms.", BACKEND_NAMES[generation_backend],
+      LogWithTime(std::format("[TW DLAA helper] Frame generation ({}) {} in {} ms.", FG_BACKEND_NAMES[generation_backend],
                               (generation_backend == FG_BACKEND_DLSS ? "opened" : "started"), ms_since(started))
                       .c_str());
     }
