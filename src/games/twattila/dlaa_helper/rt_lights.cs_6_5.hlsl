@@ -287,8 +287,8 @@ void main(uint3 id : SV_DispatchThreadID, uint3 group : SV_GroupID, uint index :
     [loop]
     for (uint slot = 0u; slot < size; ++slot) {
       const uint light = ListLight(slot);
-      LIGHT_PREVIOUS_WORDS(light)
-      const uint previous = LIGHT_PREVIOUS_BYTE(light);
+      LIGHT_PREVIOUS_WORDS(light, words, lane)
+      const uint previous = LIGHT_PREVIOUS_BYTE(light, words, lane);
       if (previous == NO_LIGHT || SetBit(known, previous) == 0u || (!importance && (slot < LIGHT_RAYS_ALWAYS || (slot + phase) % turns == 0u))) {
         chosen |= 1u << slot;
       } else if (((chosen >> slot) & 1u) == 0u && SetBit(dark, previous) != 0u) {
