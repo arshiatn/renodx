@@ -189,6 +189,8 @@ inline ID3D11ShaderResourceView* Compute(ID3D11DeviceContext* context, const Inp
   // render texels).
   const float share = std::clamp(inputs.render_share, 0.009998382f, 1.f);
   const float samples = std::max(std::round(settings.samples), settings.hard_samples + 4.f);
+  // O2d's host contract (twattila/bend_sss_gpu.hlsli: sss_bend's steps shaders skip the light reads at foliage_light 0):
+  // foliage_light stays 0 here, so host_sss_depth (1 - device Z) must mark no depth negative.
   const attila_sss::ShaderSettings shader_settings = {
       .width = static_cast<float>(objects.width),
       .height = static_cast<float>(objects.height),
