@@ -68,7 +68,11 @@ struct Runtime : effect_runtime {
   std::set<uint32_t> down;
   std::set<uint32_t> pressed;
   std::vector<std::string> screenshots;
-  void save_screenshot(const char* postfix = nullptr) override { screenshots.emplace_back(postfix == nullptr ? "" : postfix); }
+  // A save takes time in the game: the tick count moves on before the press is stamped.
+  void save_screenshot(const char* postfix = nullptr) override {
+    screenshots.emplace_back(postfix == nullptr ? "" : postfix);
+    Sleep(40);
+  }
   void get_screenshot_width_and_height(uint32_t* out_width, uint32_t* out_height) const override {
     *out_width = 3840;
     *out_height = 2160;
@@ -364,11 +368,17 @@ int main() {
   poll();
   CHECK(row->label == std::format("Saved {} without helper recording: not running; still camera: the camera moved while saving.", fourth));
 
-  // renodx_spot_now: slot r, no key, no bookmark asked.
+  // renodx_spot_now: slot r, no key, no bookmark asked. Pressed in the poll after its now_ms: still saving at that poll's
+  // end (no wrapped wait), the frames counted at the next.
   Touch(exe_folder / L"renodx_spot_now");
+  const size_t logged_before_marker = logged.size();
   poll();
   const std::string fifth = spot::internal::state.spot.name;
   CHECK(fifth.starts_with("night1_replay_sr_") && !fs::exists(exe_folder / L"renodx_spot_now"));
+  CHECK(spot::internal::state.saving && row->label == std::format("Saving {}...", fifth));
+  for (size_t index = logged_before_marker; index < logged.size(); ++index) {
+    CHECK(logged[index].find("Not saved") == std::string::npos);
+  }
   CHECK(runtime.screenshots.size() == 5);
   frames(fifth, 2);
   poll();

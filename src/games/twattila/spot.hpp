@@ -250,7 +250,8 @@ inline void OnReshadePresent(reshade::api::effect_runtime* runtime) {
   // present: only the wait ends it.
   auto& spot = state.spot;
   const std::filesystem::path folder = state.root / spot.name;
-  const bool late = now_ms - spot.pressed_ms >= state.wait_ms;
+  // The marker's press comes after now_ms: a difference would wrap.
+  const bool late = now_ms >= spot.pressed_ms + state.wait_ms;
   if (spot.pass_dump.empty()) {
     int done = 0;
     each_entry(folder, [&](const std::filesystem::directory_entry& entry) {

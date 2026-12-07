@@ -55,7 +55,8 @@ $list = @(
   @('the speed over every poll (no 1 s window)', 'tick && now_ms - state.speed_ms >= SPEED_WINDOW_MS', 'tick'),
   @('the render size not from frame_history', '.render_size = {(render_width == 0 ? width : render_width), (render_height == 0 ? height : render_height)},', '.render_size = {width, height},'),
   @('the render size without the 0 fallback', '(render_width == 0 ? width : render_width)', 'render_width'),
-  @('the bookmark copied only at the end', '(ending || std::filesystem::file_time_type::clock::now() >= spot.pressed_file_time + BOOKMARK_SLACK)', '(ending)')
+  @('the wait as a difference (wraps after the marker''s press)', 'now_ms >= spot.pressed_ms + state.wait_ms', 'now_ms - spot.pressed_ms >= state.wait_ms'),
+  @('the bookmark copied only at the end','(ending || std::filesystem::file_time_type::clock::now() >= spot.pressed_file_time + BOOKMARK_SLACK)', '(ending)')
 )
 $killed = 0
 try {
