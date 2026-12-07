@@ -233,7 +233,7 @@ struct State {
   alignas(64) std::atomic<DWORD> main_tid = 0;
   std::atomic<bool> busy = false;         // the transcription runs; an entry inside it gets the game's function
   std::atomic<uint32_t> lines_logged = 0;  // bit per Line
-  std::atomic<bool> code_ok = false;      // CheckGameCode held at init and the game's start has not used it yet
+  std::atomic<bool> start_pending = false;  // CheckGameCode held at init and no game start has taken it yet
   uint32_t pool_threads = 0;              // 0 = no pool: `main_tid` stays 0
   uint32_t generation = 0;
   uint32_t total = 0;      // the meshes of the split in `claim`
@@ -245,6 +245,7 @@ struct State {
 static State state;
 static std::array<void*, MAX_SPLIT> items;
 static std::array<uint8_t, MAX_SPLIT> types;  // per item: its clear's place in REVIEWED_CLEARS
+static_assert(REVIEWED_CLEARS.size() <= 256, "a place in REVIEWED_CLEARS fits a byte of `types`");
 static std::array<uint8_t, MAX_SPLIT> deferred;
 static std::array<SeenMesh, SEEN_CAPACITY> seen;
 static_assert(std::is_trivially_destructible_v<State> && std::is_trivially_destructible_v<SeenMesh>);

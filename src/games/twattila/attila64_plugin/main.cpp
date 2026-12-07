@@ -740,7 +740,7 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
   // The node clears row (node_clears.hpp) runs only on the game's code as read: here once its hook is in, and again
   // at the game's start, where its pool is made. No thread is made under this init.
   if ((block.rows_applied & RowBit(ROW_NODE_CLEARS)) != 0) {
-    node_clears::state.code_ok.store(node_clears::CheckGameCode(*api), std::memory_order_relaxed);
+    node_clears::state.start_pending.store(node_clears::CheckGameCode(*api), std::memory_order_relaxed);
   }
   // A test key: the core count the contact split's helper cap uses in place of the CPU's. With the row's site in,
   // whatever its code check said; nothing else reads the key.
@@ -874,8 +874,8 @@ extern "C" __declspec(dllexport) void attila64_plugin_game_started(const LoaderA
   // The node clears row by the same rule, at the first start only (it takes init's result): its code after the
   // loader's late writes, then its pool. With both, this thread is the game's main thread, from which on the row's
   // hook runs the transcription; without a pool the hook stays the game's function, as the transcription could never
-  // split. A second start changes nothing.
-  if (node_clears::state.code_ok.exchange(false, std::memory_order_relaxed)
+  // split. A second start changes nothing. The exchange comes first on purpose: every start takes the flag.
+  if (node_clears::state.start_pending.exchange(false, std::memory_order_relaxed)
       && (block.rows_changed.load(std::memory_order_relaxed) & RowBit(ROW_NODE_CLEARS)) == 0
       && node_clears::CheckGameCode(*loader)) {
     node_clears::StartPool(*loader);

@@ -202,6 +202,15 @@ void WaitFor(const std::function<bool()>& reached) {
   }
 }
 
+// The same with a bound by the clock: true once reached, false when `limit_ms` passed first.
+bool WaitFor(const std::function<bool()>& reached, ULONGLONG limit_ms) {
+  for (const ULONGLONG start = GetTickCount64(); !reached();) {
+    if (GetTickCount64() - start >= limit_ms) return false;
+    Sleep(1);
+  }
+  return true;
+}
+
 // The seam of node_clears.hpp: 0 = a pool thread right after its load of the claim word, 1 = the main thread right
 // before it publishes a split.
 void Pause(uint32_t point) {
@@ -214,9 +223,7 @@ void Pause(uint32_t point) {
       release_first.store(true);
       WaitFor([] { return held_step.load() == 3; });
       release_second.store(true);
-      for (int waited = 0; waited < 50 && held_step.load() != 5; ++waited) {
-        Sleep(1);
-      }
+      WaitFor([] { return held_step.load() == 5; }, 1000);
       step_at_publish.store(held_step.load());
     }
     // N19: the parked pool is woken without a split. Each thread loads the parking word, then the finished claim word
@@ -988,10 +995,7 @@ void RunFakeCases(bool pool) {
       // T holds a finished claim word and the parking word of before the publish: it finds no chunk, and its wait
       // must come back at once (the parking word has changed), not sleep until the next split's wake.
       release_first.store(true);
-      for (const ULONGLONG let_go = GetTickCount64(); GetTickCount64() - let_go < 2000 && held_step.load() != 3;) {
-        Sleep(1);
-      }
-      Expect(held_step.load() == 3, "N19: let go, the thread does not sleep through the split it missed: back at the claim word");
+      Expect(WaitFor([] { return held_step.load() == 3; }, 2000), "N19: let go, the thread does not sleep through the split it missed: back at the claim word");
       release_second.store(true);
       ReleasePool();
     }
@@ -1151,22 +1155,32 @@ int wmain(int argc, wchar_t** argv) {
                && static_cast<uint32_t>(std::popcount(narrowed)) == variant_cpus,
            "N17: the process on four or eight logical CPUs");
   }
-  // The pool's threads by their name, as a trace of the game finds them.
+  // The pool's threads by their name, as a trace of the game finds them. COULD_NOT_LOOK when the list or a thread of
+  // this process could not be read, so that no count (0 included) can mean "could not look".
+  constexpr uint32_t COULD_NOT_LOOK = UINT32_MAX;
   const auto named_threads = [] {
-    uint32_t named = 0;
     const HANDLE snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
+    if (snapshot == INVALID_HANDLE_VALUE) return COULD_NOT_LOOK;
+    uint32_t named = 0;
     THREADENTRY32 entry = {.dwSize = sizeof(entry)};
     for (BOOL more = Thread32First(snapshot, &entry); more != FALSE; more = Thread32Next(snapshot, &entry)) {
       if (entry.th32OwnerProcessID != GetCurrentProcessId()) continue;
       const HANDLE thread = OpenThread(THREAD_QUERY_LIMITED_INFORMATION, FALSE, entry.th32ThreadID);
+      if (thread == nullptr) {
+        // A thread that ended after the list was taken: never one of the pool's, which do not end.
+        if (GetLastError() == ERROR_INVALID_PARAMETER) continue;
+        named = COULD_NOT_LOOK;
+        break;
+      }
       wchar_t* description = nullptr;
-      if (thread != nullptr && SUCCEEDED(GetThreadDescription(thread, &description))) {
-        named += ((std::wstring_view(description) == L"renodx_attila64 node clears") ? 1 : 0);
-        LocalFree(description);
+      const bool read = SUCCEEDED(GetThreadDescription(thread, &description));
+      CloseHandle(thread);
+      if (!read) {
+        named = COULD_NOT_LOOK;
+        break;
       }
-      if (thread != nullptr) {
-        CloseHandle(thread);
-      }
+      named += ((std::wstring_view(description) == L"renodx_attila64 node clears") ? 1 : 0);
+      LocalFree(description);
     }
     CloseHandle(snapshot);
     return named;
@@ -1382,7 +1396,24 @@ int wmain(int argc, wchar_t** argv) {
   Expect(same_bytes(Run(world, RUN_GAME_SITE, {.gate = false})) && LinesWith(LIST_LINE) == 0
              && LinesWith("renodx_attila64: NODE_CLEARS_ENTRY: first call (thread ") == 1,
          "G4: before the game's start the hook passes on to the game's function");
-  if (!with_pool) {
+  if (with_pool) {
+    plugin.game_started(&api);
+    // The same rule in the same process: the DLL's pool is as large as this file's, beside it.
+    Expect(LinesWith(pool_line) == 1 && LinesWith("node clears: ") == 1 && LinesWith("game code differs") == 0
+               && named_threads() == 2 * node_clears::state.pool_threads,
+           "G4: the start checks the code again and makes the pool: its line, once, and its named threads");
+    Begin("G4 after the start");
+    const Result after = Run(world, RUN_GAME_SITE);
+    Expect(same_bytes(after) && LinesWith(TYPE_LINE) == 1 && LinesWith(LIST_LINE) == 1 && after.pool_touched[0]
+               && after.pool_touched[1] && after.pool_touched[2] && after.pool_touched[3],
+           "G4: after the start the DLL's transcription with its pool leaves the game's bytes; the type line once");
+    Expect(same_bytes(Run(world, RUN_GAME_SITE, {.gate = false}, true)) && LinesWith(OFF_THREAD_LINE) == 1
+               && same_bytes(Run(world, RUN_GAME_SITE, {.gate = false}, true)) && LinesWith(OFF_THREAD_LINE) == 1,
+           "G4: from a second thread the game's function, with the off-thread line once");
+    plugin.game_started(&api);
+    Expect(LinesWith("node clears: ") == 3 && same_bytes(Run(world, RUN_GAME_SITE)) && LinesWith(LIST_LINE) == 1,
+           "G4: a second start makes no second pool and no line; the row goes on");
+  } else {
     // The two starts that leave the row off, each with its one line. `stand-down`: a byte the clean lists never run
     // (the first of the vegetation merge's working path, past its early return's jump), changed after init, which
     // the start's re-check finds. `no-pool`: the process is on N17's four logical CPUs.
@@ -1402,23 +1433,7 @@ int wmain(int argc, wchar_t** argv) {
            "G4 off: a call from a second thread too, without the off-thread line (the row has no main thread)");
     plugin.game_started(&api);
     Expect(LinesWith("node clears: ") == 1, "G4 off: a second start adds no line of the row");
-  } else {
-    plugin.game_started(&api);
-    // The same rule in the same process: the DLL's pool is as large as this file's, beside it.
-    Expect(LinesWith(pool_line) == 1 && LinesWith("node clears: ") == 1 && LinesWith("game code differs") == 0
-               && named_threads() == 2 * node_clears::state.pool_threads,
-           "G4: the start checks the code again and makes the pool: its line, once, and its named threads");
-    Begin("G4 after the start");
-    const Result after = Run(world, RUN_GAME_SITE);
-    Expect(same_bytes(after) && LinesWith(TYPE_LINE) == 1 && LinesWith(LIST_LINE) == 1 && after.pool_touched[0]
-               && after.pool_touched[1] && after.pool_touched[2] && after.pool_touched[3],
-           "G4: after the start the DLL's transcription with its pool leaves the game's bytes; the type line once");
-    Expect(same_bytes(Run(world, RUN_GAME_SITE, {.gate = false}, true)) && LinesWith(OFF_THREAD_LINE) == 1
-               && same_bytes(Run(world, RUN_GAME_SITE, {.gate = false}, true)) && LinesWith(OFF_THREAD_LINE) == 1,
-           "G4: from a second thread the game's function, with the off-thread line once");
-    plugin.game_started(&api);
-    Expect(LinesWith("node clears: ") == 3 && same_bytes(Run(world, RUN_GAME_SITE)) && LinesWith(LIST_LINE) == 1,
-           "G4: a second start makes no second pool and no line; the row goes on");
+    Expect(named_threads() == 0, "G4 off: no thread with the row's name (the DLL made no pool, not a part of one)");
   }
 
   std::printf("%s: %d checks, %d failure(s)\n", ((failures == 0) ? "PASS" : "FAIL"), checks, failures);

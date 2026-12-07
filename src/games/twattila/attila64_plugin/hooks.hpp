@@ -1190,6 +1190,7 @@ static ATTILA64_GAME_CALL void NodeClearsEntry(void* node) {
         for (uint32_t index = 0; index < count; ++index) {
           if (node_clears::deferred[index] != 0) {
             void* mesh = node_clears::items[index];
+            // Through the slot, as the game's loop reads it; the pre-pass read the same value into `types`.
             battle_step::Slot<node_clears::GameCallFn>(mesh, node_clears::MESH_CLEAR_SLOT)(mesh);
           }
         }
