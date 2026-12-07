@@ -6086,6 +6086,7 @@ class RtScene12 {
     uint32_t clusters = 0;
     uint32_t triangles = 0;
     std::vector<std::array<uint32_t, 4>> descs;
+    uint64_t bytes_hash = 0;  // its sent data's HashBytes (0: loaded from a recording)
     uint32_t template_first = UINT32_MAX;
     bool template_masked = false;
     uint64_t generation = 0;  // which set this is under its key (a bake for an older one is dropped)
@@ -8063,7 +8064,8 @@ class RtScene12 {
       vertex_end = std::max(vertex_end, shared.rt_placements[index].first_vertex + shared.rt_placements[index].instances * 4u);
     }
     // Compact draws (v16, with Mega Geometry): the new cluster sets into the pool (one sent again replaces its last; the
-    // pool full, the sets this request's draws do not use are dropped and the addon sends them again), then the draws
+    // pool full, the sets this request's draws do not use are dropped, and a set sent again with its last, and the addon
+    // sends them again), then the draws
     // whose set is here and that fit this slot's turn: their table for the compact pass, their clusters first in the
     // units' cluster BLAS (records from first_cluster_record), their triangles first in the slot's pools.
     const uint32_t first_cluster_record = CLUSTER_RECORDS + (static_cast<uint32_t>(slot_index) * MAX_CLUSTERS);
@@ -8078,6 +8080,12 @@ class RtScene12 {
     };
     uint64_t set_upload = COMPACT_SETS_OFFSET;
     bool sets_dropped = false;
+    // A set out of sets_: its units, templates and micromaps freed once the GPU is past this request.
+    const auto free_set = [&](ClusterSet* set) {
+      pending_set_frees_.push_back({.value = own_value_ + 1, .offset = set->offset, .units = set->units, .template_first = set->template_first,
+                                    .templates = set->clusters, .micromaps = std::move(set->micromaps),
+                                    .micromap_inputs = std::move(set->micromap_inputs)});
+    };
     for (uint32_t index = 0; index < new_set_count; ++index) {
       const dlaa_bridge::RtClusterSet& sent = shared.rt_new_sets[index];
       const uint64_t bytes = (uint64_t{sent.clusters} * 16) + (uint64_t{sent.triangles} * 3);
@@ -8103,30 +8111,33 @@ class RtScene12 {
       }
       if (!valid || block != sent.vertices) continue;
       const uint32_t units = static_cast<uint32_t>((bytes + 15) / 16);
+      const uint64_t bytes_hash = HashBytes(std::as_bytes(std::span(data, bytes)));
       uint32_t offset = 0;
-      if (!free_set_units_.Take(units, &offset)) {
-        if (!sets_dropped) {
-          const std::unordered_set<uint64_t> used = used_sets();
-          std::erase_if(sets_, [&](const auto& entry) {
-            if (used.contains(entry.first)) return false;
-            pending_set_frees_.push_back({.value = own_value_ + 1, .offset = entry.second.offset, .units = entry.second.units,
-                                          .template_first = entry.second.template_first, .templates = entry.second.clusters,
-                                          .micromaps = std::move(entry.second.micromaps),
-                                          .micromap_inputs = std::move(entry.second.micromap_inputs)});
-            return true;
-          });
-          ++set_drops_;
-          sets_dropped = true;
-        }
-        continue;
+      const bool placed = free_set_units_.Take(units, &offset);
+      if (!placed && !sets_dropped) {
+        const std::unordered_set<uint64_t> used = used_sets();
+        std::erase_if(sets_, [&](auto& entry) {
+          if (used.contains(entry.first)) return false;
+          free_set(&entry.second);
+          return true;
+        });
+        ++set_drops_;
+        sets_dropped = true;
       }
       if (const auto last = sets_.find(sent.key); last != sets_.end()) {
-        pending_set_frees_.push_back({.value = own_value_ + 1, .offset = last->second.offset, .units = last->second.units,
-                                      .template_first = last->second.template_first, .templates = last->second.clusters,
-                                      .micromaps = std::move(last->second.micromaps), .micromap_inputs = std::move(last->second.micromap_inputs)});
+        // Not placed, a set sent again under its key keeps its last one only if that is the same data (the drop's re-send
+        // of every set): the addon counts it sent, and its last one may be another mesh's (a released index buffer's
+        // address back after a load; rvm_ n2), whose draws then wait for the drop's re-send.
+        const ClusterSet& kept = last->second;
+        if (!placed && kept.bytes_hash == bytes_hash && kept.clusters == sent.clusters && kept.triangles == sent.triangles) continue;
+        free_set(&last->second);
+        if (!placed) {
+          sets_.erase(last);
+        }
       }
+      if (!placed) continue;
       sets_[sent.key] = {.offset = offset, .units = units, .vertices = sent.vertices, .clusters = sent.clusters, .triangles = sent.triangles,
-                         .descs = std::move(descs), .generation = ++set_generation_};
+                         .descs = std::move(descs), .bytes_hash = bytes_hash, .generation = ++set_generation_};
       std::memcpy(slot->compact_data + set_upload, data, bytes);
       set_copies.push_back({set_upload, uint64_t{offset} * 16, bytes});
       set_upload = Align(set_upload + bytes, 16);
@@ -10485,8 +10496,11 @@ class RtScene12 {
       return false;
     }
     // Meshes unseen for long give their BLAS (and micromaps, record, pool ranges) back once the GPU is past this request.
+    // Kept frames 1 (v24, a new scene): the addon forgot every mesh and handed their atlas slices out again, so the static
+    // ones it did not draw go too (rvm_ n3; they held records and slices for RELEASE_FRAMES).
     std::erase_if(meshes_, [&](auto& entry) {
-      const uint64_t release_frames = (entry.second.placed && version >= 24 && shared.rt_kept_frames != 0) ? shared.rt_kept_frames : RELEASE_FRAMES;
+      const bool kept_by_addon = version >= 24 && shared.rt_kept_frames != 0 && (entry.second.placed || shared.rt_kept_frames == 1);
+      const uint64_t release_frames = kept_by_addon ? shared.rt_kept_frames : RELEASE_FRAMES;
       if (entry.second.drawn_frame + release_frames >= scene_frame) return false;
       ReleaseMesh(&entry.second);
       return true;
@@ -11469,6 +11483,20 @@ class RtScene12 {
     return made;
   }
 
+  // A 64-bit hash of `bytes` (eight at a time): the inputs' (WriteRecordingFile), the digest's, a cluster set's data.
+  static uint64_t HashBytes(std::span<const std::byte> bytes) {
+    uint64_t hash = 0xCBF29CE484222325ull ^ bytes.size();
+    size_t at = 0;
+    for (; at + 8 <= bytes.size(); at += 8) {
+      uint64_t word = 0;
+      std::memcpy(&word, bytes.data() + at, 8);
+      hash = (hash ^ word) * 0x100000001B3ull;
+      hash ^= hash >> 29;
+    }
+    for (; at < bytes.size(); ++at) hash = (hash ^ static_cast<uint8_t>(bytes[at])) * 0x100000001B3ull;
+    return hash;
+  }
+
 #if defined(RENODX_RECORDER)
   // The recorder's (SaveRecordingState and the rest above). A static mesh's chunk (then its transforms, its vertices and,
   // with MESH_MICROMAPS, its bake: MicromapBytes) and a cluster set's (then its clusters' descs and, with SET_MICROMAPS,
@@ -11676,20 +11704,6 @@ class RtScene12 {
     std::format_to_n(header.helper, sizeof(header.helper) - 1, "{} bytes, {}", std::filesystem::file_size(exe, ignored),
                      std::filesystem::last_write_time(exe, ignored).time_since_epoch().count());
     return header;
-  }
-
-  // A 64-bit hash of `bytes` (eight at a time): the inputs' (WriteRecordingFile) and the digest's.
-  static uint64_t HashBytes(std::span<const std::byte> bytes) {
-    uint64_t hash = 0xCBF29CE484222325ull ^ bytes.size();
-    size_t at = 0;
-    for (; at + 8 <= bytes.size(); at += 8) {
-      uint64_t word = 0;
-      std::memcpy(&word, bytes.data() + at, 8);
-      hash = (hash ^ word) * 0x100000001B3ull;
-      hash ^= hash >> 29;
-    }
-    for (; at < bytes.size(); ++at) hash = (hash ^ static_cast<uint8_t>(bytes[at])) * 0x100000001B3ull;
-    return hash;
   }
 
   // A chunk (its header, name, bytes) at the end of `chunks`.
