@@ -988,7 +988,7 @@ void RunFakeCases(bool pool) {
       // T holds a finished claim word and the parking word of before the publish: it finds no chunk, and its wait
       // must come back at once (the parking word has changed), not sleep until the next split's wake.
       release_first.store(true);
-      for (int waited = 0; waited < 2000 && held_step.load() != 3; ++waited) {
+      for (const ULONGLONG let_go = GetTickCount64(); GetTickCount64() - let_go < 2000 && held_step.load() != 3;) {
         Sleep(1);
       }
       Expect(held_step.load() == 3, "N19: let go, the thread does not sleep through the split it missed: back at the claim word");
