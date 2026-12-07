@@ -121,7 +121,13 @@ float4 RyseBitmaskOcclusion(float2 uv, uint2 pixel, float3 normal, Texture2D<flo
         occluded |= covered;
       }
     }
+#ifdef BITMASK_DIFFUSE_ROUGHNESS
+    // Rough Diffuse: the sectors weighted by the vMF lobe toward the camera (twattila/bitmask.hlsli BitmaskLobeOf).
+    visibility += 1.f - BitmaskLobeCount(occluded, BitmaskLobeOf(slice_info, slice_jitter, normal, view, BITMASK_DIFFUSE_ROUGHNESS))
+                            / (float)BITMASK_SECTORS;
+#else
     visibility += 1.f - countbits(occluded) / (float)BITMASK_SECTORS;
+#endif
   }
   const float amount = (1.f - exp2(log2(max(visibility / slices, 1e-4f)) * SI.ssao_strength)) / 0.35f;
   const float toward_length = length(toward_occluders);

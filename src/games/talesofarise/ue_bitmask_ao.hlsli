@@ -118,7 +118,13 @@ float UeBitmaskAmbientOcclusion(float2 screen_position, float3 normal, uint2 pix
         occluded |= BitmaskSectors(delta / delta_length, back, view, side, slice_info, slice_jitter);
       }
     }
+#ifdef BITMASK_DIFFUSE_ROUGHNESS
+    // Rough Diffuse: the sectors weighted by the vMF lobe toward the camera (twattila/bitmask.hlsli BitmaskLobeOf).
+    visibility += 1.f - BitmaskLobeCount(occluded, BitmaskLobeOf(slice_info, slice_jitter, normal, view, BITMASK_DIFFUSE_ROUGHNESS))
+                            / (float)BITMASK_SECTORS;
+#else
     visibility += 1.f - countbits(occluded) / (float)BITMASK_SECTORS;
+#endif
   }
   return exp2(log2(max(visibility / slices, 1e-4f)) * SI.ssao_strength);
 }

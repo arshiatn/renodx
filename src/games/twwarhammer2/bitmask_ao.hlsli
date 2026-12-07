@@ -168,7 +168,13 @@ float BitmaskVisibility(float2 pixel_uv, uint2 pixel, float2 region_texel, float
         occluded |= BitmaskSectors(front, back, view, side, slice_info, slice_jitter);
       }
     }
+#ifdef BITMASK_DIFFUSE_ROUGHNESS
+    // Rough Diffuse: the sectors weighted by the vMF lobe toward the camera (twattila/bitmask.hlsli BitmaskLobeOf).
+    visibility += 1.f - BitmaskLobeCount(occluded, BitmaskLobeOf(slice_info, slice_jitter, normal, view, BITMASK_DIFFUSE_ROUGHNESS))
+                            / (float)BITMASK_SECTORS;
+#else
     visibility += 1.f - countbits(occluded) / (float)BITMASK_SECTORS;
+#endif
   }
   return visibility / slices;
 }

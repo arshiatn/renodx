@@ -86,6 +86,10 @@ void main(uint3 id : SV_DispatchThreadID) {
       const BitmaskSlice slice_info = BitmaskSliceAt((slice + noises.x) / SLICES, normal, view, position);
       const float slice_jitter = frac(noises.z + 0.618034f * slice);
       const float2 step_pixels = slice_info.screen_direction * radius_pixels;
+#ifdef BITMASK_DIFFUSE_ROUGHNESS
+      // Rough Diffuse: the sectors weighted by the vMF lobe toward the camera (twattila/bitmask.hlsli BitmaskLobeOf).
+      const BitmaskLobe lobe = BitmaskLobeOf(slice_info, slice_jitter, normal, view, BITMASK_DIFFUSE_ROUGHNESS);
+#endif
       uint occluded = 0u;
       [loop]
       for (uint step = 0; step < steps && occluded != 0xFFFFFFFFu; ++step) {
@@ -123,12 +127,20 @@ void main(uint3 id : SV_DispatchThreadID) {
           const uint covered = BitmaskSectors(delta / delta_length, back, view, side, slice_info, slice_jitter);
 #ifdef GROUND_LIGHT_BOUNCE
           const uint first = covered & ~occluded;
+#ifdef BITMASK_DIFFUSE_ROUGHNESS
+          if (first != 0u) light += PreviousLight(int2(sample_pixel)) * (BitmaskLobeCount(first, lobe) / BITMASK_SECTORS);
+#else
           if (first != 0u) light += PreviousLight(int2(sample_pixel)) * (countbits(first) / (float)BITMASK_SECTORS);
+#endif
 #endif
           occluded |= covered;
         }
       }
+#ifdef BITMASK_DIFFUSE_ROUGHNESS
+      visibility += 1.f - BitmaskLobeCount(occluded, lobe) / (float)BITMASK_SECTORS;
+#else
       visibility += 1.f - countbits(occluded) / (float)BITMASK_SECTORS;
+#endif
     }
     value = saturate(visibility / SLICES);
     light *= range.w / SLICES;
