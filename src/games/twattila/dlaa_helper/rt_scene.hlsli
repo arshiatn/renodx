@@ -649,18 +649,29 @@ SurfaceHit TraceSurface(RayDesc ray) {
 #define TRACE_SURFACE(query, ray) TRACE_SURFACE_TESTED(query, ray)
 #endif
 
+// A normal's octahedral fold onto [-1, 1]^2 and its unfold (src: Cigolle et al. 2014, "A Survey of Efficient
+// Representations for Independent Unit Vectors", JCGT 3(2), the octahedral map), the quantizers apart: OctahedralEncode /
+// Decode's 16 + 16 and rt_path.hlsli's G4 8 + 8 (pd5r_: one fold for both). ours: macros, not functions, so Encode /
+// Decode expand to the tokens they had and every header stays byte-equal (functions reordered the rt_path builds' phis,
+// as LIGHT_PREVIOUS_* in rt_light_tiles.hlsli). OCTAHEDRAL_FOLD scales `normal` (a local) to |x| + |y| + |z| = 1 and
+// declares `folded`; OCTAHEDRAL_UNFOLD declares `normal` from `folded`, not normalized.
+#define OCTAHEDRAL_FOLD(normal, folded)                    \
+  normal /= abs(normal.x) + abs(normal.y) + abs(normal.z); \
+  float2 folded = normal.xy;                               \
+  if (normal.z < 0.f) folded = (1.f - abs(normal.yx)) * select(normal.xy >= 0.f, 1.f, -1.f);
+#define OCTAHEDRAL_UNFOLD(folded, normal)                              \
+  float3 normal = float3(folded, 1.f - abs(folded.x) - abs(folded.y)); \
+  if (normal.z < 0.f) normal.xy = (1.f - abs(normal.yx)) * select(normal.xy >= 0.f, 1.f, -1.f);
+
 uint OctahedralEncode(float3 normal) {
-  normal /= abs(normal.x) + abs(normal.y) + abs(normal.z);
-  float2 encoded = normal.xy;
-  if (normal.z < 0.f) encoded = (1.f - abs(normal.yx)) * select(normal.xy >= 0.f, 1.f, -1.f);
+  OCTAHEDRAL_FOLD(normal, encoded)
   const int2 quantized = int2(round(clamp(encoded, -1.f, 1.f) * 32767.f));
   return (uint(quantized.x) & 0xFFFFu) | (uint(quantized.y) << 16);
 }
 
 float3 OctahedralDecode(uint packed) {
   const float2 encoded = float2(int2(packed << 16, packed) >> 16) / 32767.f;
-  float3 normal = float3(encoded, 1.f - abs(encoded.x) - abs(encoded.y));
-  if (normal.z < 0.f) normal.xy = (1.f - abs(normal.yx)) * select(normal.xy >= 0.f, 1.f, -1.f);
+  OCTAHEDRAL_UNFOLD(encoded, normal)
   return normalize(normal);
 }
 
