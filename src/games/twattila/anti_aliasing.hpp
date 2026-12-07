@@ -1414,12 +1414,46 @@ inline void Apply(ID3D11DeviceContext* native, ID3D11Texture2D* target, bool sca
       objects.uploaded = input_settings;
     }
     dlaa_bridge::BeforeSharedWrites(native);
+    // A traced frame: the motion census (aa_dlaa_prepare's u3: five counts), read back at once into one trace line.
+    ComPtr<ID3D11Buffer> census;
+    ComPtr<ID3D11UnorderedAccessView> census_uav;
+    if (frame_trace::Tracing()) {
+      const D3D11_BUFFER_DESC census_desc = {.ByteWidth = 32, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_UNORDERED_ACCESS,
+                                             .MiscFlags = D3D11_RESOURCE_MISC_BUFFER_ALLOW_RAW_VIEWS};
+      const D3D11_UNORDERED_ACCESS_VIEW_DESC census_view = {
+          .Format = DXGI_FORMAT_R32_TYPELESS, .ViewDimension = D3D11_UAV_DIMENSION_BUFFER,
+          .Buffer = {.FirstElement = 0, .NumElements = 8, .Flags = D3D11_BUFFER_UAV_FLAG_RAW}};
+      const std::array<uint32_t, 8> zeros = {};
+      const D3D11_SUBRESOURCE_DATA zero_data = {.pSysMem = zeros.data()};
+      if (FAILED(device->CreateBuffer(&census_desc, &zero_data, census.GetAddressOf()))
+          || FAILED(device->CreateUnorderedAccessView(census.Get(), &census_view, census_uav.GetAddressOf()))) {
+        census.Reset();
+        census_uav.Reset();
+      }
+    }
     bind(objects.dlaa_prepare.Get(),
          {frame_view, depth_view, object_motion_views.redrawn.Get(), object_motion_views.drawn_motion.Get(),
           object_motion_views.drawn_depth.Get()},
-         {dlaa_bridge::bridge.color.uav.Get(), dlaa_bridge::bridge.depth.uav.Get(), dlaa_bridge::bridge.motion.uav.Get()});
+         {dlaa_bridge::bridge.color.uav.Get(), dlaa_bridge::bridge.depth.uav.Get(), dlaa_bridge::bridge.motion.uav.Get(),
+          census_uav.Get()});
     native->Dispatch((input_width + 7) / 8, (input_height + 7) / 8, 1);
     bind(nullptr, {}, {});
+    if (census) {
+      const D3D11_BUFFER_DESC staging_desc = {.ByteWidth = 32, .Usage = D3D11_USAGE_STAGING, .CPUAccessFlags = D3D11_CPU_ACCESS_READ};
+      ComPtr<ID3D11Buffer> staging;
+      D3D11_MAPPED_SUBRESOURCE mapped = {};
+      if (SUCCEEDED(device->CreateBuffer(&staging_desc, nullptr, staging.GetAddressOf()))) {
+        native->CopyResource(staging.Get(), census.Get());
+        if (SUCCEEDED(native->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &mapped))) {
+          const auto* counts = static_cast<const uint32_t*>(mapped.pData);
+          frame_trace::Mark(std::format(
+              "motion census ({} x {} pixels): at infinity {}, behind last frame's camera {}, beyond FP16 {}, objects' "
+              "non-finite {}, non-finite at the guard {}",
+              input_width, input_height, counts[0], counts[1], counts[2], counts[3], counts[4]));
+          native->Unmap(staging.Get(), 0);
+        }
+      }
+    }
     if (scaled) {
       native->UpdateSubresource(objects.settings.Get(), 0, nullptr, &settings, 0, 0);
       objects.uploaded = settings;
