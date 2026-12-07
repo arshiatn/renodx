@@ -3173,6 +3173,14 @@ class RtScene12 {
       request.data.assign(file.block.begin(), file.block.end());
       request.data.insert(request.data.end(), file.sets.begin(), file.sets.end());
       request.block_bytes = file.block.size();
+      // A field past an older block's end: 0.
+      const auto block_word = [&](size_t offset) {
+        uint32_t word = 0;
+        if (file.block.size() >= offset + sizeof(word)) std::memcpy(&word, file.block.data() + offset, sizeof(word));
+        return word;
+      };
+      playback_.torch_light = playback_.torch_light || (block_word(offsetof(dlaa_bridge::Shared, rt_path_flags)) & dlaa_bridge::RT_PATH_TORCH_LIGHT) != 0;
+      playback_.di = playback_.di || (block_word(offsetof(dlaa_bridge::Shared, rt_di_flags)) & dlaa_bridge::RT_DI_LIGHTS) != 0;
       progress(static_cast<uint32_t>((index + 1) * 100 / requests.size()));
     }
     return true;
@@ -3937,15 +3945,17 @@ class RtScene12 {
       *why = std::format("unknown stem {}", stem);
       return false;
     }
-    // While Torch Light in PT GI's T1 is held (asked within HISTORY_FRAMES), rt_lights' twins run in its place: a swap of
-    // it would measure the twin on both sides. Lab jobs that swap rt_lights keep bit 27 clear (the twins are no stems).
-    if (stem == "rt_lights" && !code.empty() && lights_torch_pipelines_[0] && torch_irradiance_) {
+    // While Torch Light in PT GI's T1 is held (asked within HISTORY_FRAMES), or a loaded recording's request asks it (a
+    // lab swaps a config's stems right after the load, before T1 exists: R-883 S4), rt_lights' twins run in its place: a
+    // swap of it would measure the twin on both sides. Lab jobs that swap rt_lights keep bit 27 clear (the twins are no stems).
+    if (stem == "rt_lights" && !code.empty() && lights_torch_pipelines_[0] && (torch_irradiance_ || playback_.torch_light)) {
       *why = "rt_lights' twins (rt_lights_torch) run in its place while Torch Light in PT GI (bit 27) is on";
       return false;
     }
 #if defined(RENODX_RTXDI_DI)
-    // So do Path-Traced Torch Light's rt_lights_di builds while its resources are held (asked within HISTORY_FRAMES).
-    if (stem == "rt_lights" && !code.empty() && di_reservoirs_) {
+    // So do Path-Traced Torch Light's rt_lights_di builds while its resources are held (asked within HISTORY_FRAMES) or a
+    // loaded request asks it.
+    if (stem == "rt_lights" && !code.empty() && (di_reservoirs_ || playback_.di)) {
       *why = "rt_lights_di runs in rt_lights' place while Path-Traced Torch Light (rt_di_flags) is on";
       return false;
     }
@@ -12250,6 +12260,10 @@ class RtScene12 {
     uint32_t first_frame = 0;
     uint32_t last_frame = 0;
     uint32_t held_frames = 0;  // RENODX_TW_PLAY_HOLD's: the playing request's frames past the held frame (0: not held)
+    // A loaded request asks Torch Light in PT GI (RT_PATH_TORCH_LIGHT) / Path-Traced Torch Light (RT_DI_LIGHTS): rt_lights'
+    // twins run in its place once it plays (SwapStem refuses a swap of rt_lights from the load on).
+    bool torch_light = false;
+    bool di = false;
     // RENODX_TW_PLAY_RENDER_SCALE's (PlayAtScale): the render size (0 x 0: as recorded), RT_AMBIENT_QUARTER cleared in the
     // traces' blocks, its log line (empty: the variable unset), the load report's length before that line, the inputs
     // remapped (StageRequestInput), the requests they came in and the requests staged at the last one.
