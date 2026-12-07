@@ -177,7 +177,11 @@ Check ($eac.Contains('.binding = &effects_on_all_cores_row,') -and $eac.Contains
 # Multithreaded Collisions (PK8 Stage B 14): shown since the 12-06 batch (G-E1), its default the plugin's (On, ATN 12-06); no CORE_SPLIT write while hidden.
 Check ($text -match '(?m)^constexpr bool CONTACT_SPLIT_ROW_MEASURED = true;' -and $text.Contains('constexpr float MULTITHREADED_COLLISIONS_DEFAULT = (twattila::attila64_plugin_link::CONTACT_SPLIT_DEFAULT ? 1.f : 0.f);') -and $text -match '(?m)^float multithreaded_collisions_row = MULTITHREADED_COLLISIONS_DEFAULT;') 'MultithreadedCollisions shown, starts at the plugin default'
 Check ($text -match '(?s)\.key = "MultithreadedCollisions",.{0,200}?\.default_value = MULTITHREADED_COLLISIONS_DEFAULT,') 'MultithreadedCollisions default the plugin''s'
-Check ($text.Contains('(CONTACT_SPLIT_ROW_MEASURED ? std::optional<bool>(multithreaded_collisions_row != 0.f) : std::nullopt));')) 'MultithreadedCollisions written to the plugin (link Update) only once measured'
+Check ($text.Contains('(CONTACT_SPLIT_ROW_MEASURED ? std::optional<bool>(multithreaded_collisions_row != 0.f) : std::nullopt),')) 'MultithreadedCollisions written to the plugin (link Update) only once measured'
+# Battle Hand-over (P8, the port only): hidden until G-E2 + ATN's live battle; no CORE_HAND_OVER_POINT write and its row masked out of KNOWN_ROWS while hidden.
+$link = Read-Source 'attila64_plugin_link.hpp'
+Check ($link -match '(?m)^inline constexpr bool HAND_OVER_ROW_MEASURED = false;' -and $link.Contains('~(HAND_OVER_ROW_MEASURED ? 0u : plugin::RowBit(plugin::ROW_HAND_OVER))')) 'HAND_OVER_ROW_MEASURED false in the link; the hand-over row out of KNOWN_ROWS while hidden'
+Check ($text -match '\(twattila::attila64_plugin_link::HAND_OVER_ROW_MEASURED \? std::optional<bool>\(battle_hand_over_row != 0\.f\)\s+: std::nullopt\)\);') 'BattleHandOver written to the plugin (link Update) only once measured'
 Check ((Read-Source 'addon.cpp') -match '(?s)\.key = "KeepRenderCoreFree",.{0,300}?\.label = "Keep Render Core Free \(Experimental\)",\s+\.section = "Graphics \(Experimental\)",') 'KeepRenderCoreFree 32-bit label and section unchanged'
 Check ((Read-Source 'worker_pool.hpp') -match 'constexpr uint32_t MIN_GAME_CPUS = 8;') 'MIN_GAME_CPUS 8'
 # Automatic L1 (inside its row, which stays Off above): parallel from 20000 effect instances, serial below 16000, never below

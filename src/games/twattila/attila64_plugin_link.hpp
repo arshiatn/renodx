@@ -67,6 +67,10 @@ inline constexpr bool BATTLE_STEP_DEFAULT =
     (attila64_plugin::CORE_WANTED_DEFAULT & attila64_plugin::CORE_STEP) != 0;
 inline constexpr bool CONTACT_SPLIT_DEFAULT =
     (attila64_plugin::CORE_WANTED_DEFAULT & attila64_plugin::CORE_SPLIT) != 0;
+// src: p8.md 8.1 / 8.3: Battle Hand-over's row and status line show only once G-E2 passed and ATN played a live battle
+// with it (pkge_design.md Q2); while hidden the add-on writes no CORE_HAND_OVER_POINT. Here, not in addon.cpp, because
+// KNOWN_ROWS reads it too.
+inline constexpr bool HAND_OVER_ROW_MEASURED = false;
 
 namespace internal {
 
@@ -100,6 +104,8 @@ static std::optional<uint32_t> effects_written;
 static std::optional<bool> battle_step_written;
 // Under the mutex: Multithreaded Collisions' CORE_SPLIT bit as this add-on last wrote it (none yet: nullopt).
 static std::optional<bool> contact_split_written;
+// Under the mutex: Battle Hand-over's CORE_HAND_OVER_POINT bit as this add-on last wrote it (none yet: nullopt).
+static std::optional<bool> hand_over_written;
 // The loader's effect value (tweaks.h): the plugin checks its guards with it at the game's start (PK9 7.3). Its slot
 // is looked up by name for the verdict only; no Tweak is bound to it, so the plugin's walk hook stays its one writer.
 inline constexpr std::string_view EFFECTS_SLOT = "VFX_PARALLEL_UPDATER";
@@ -107,10 +113,11 @@ static_assert(std::ranges::any_of(plugin::TWEAKS, [](const plugin::TweakEntry& e
   return entry.loader_writes && entry.name == EFFECTS_SLOT;
 }), "tweaks.h lists the loader's effect value");
 // The rows whose refusal raises the "could not turn on every engine option" note: all but the CPU row (refused, its rows
-// hide and the plugin's log says why) and, until A8, the hand-over row: it has no line on the page yet, and its switch
-// is off for every player.
+// hide and the plugin's log says why) and, while HAND_OVER_ROW_MEASURED is false, the hand-over row: it has no line on
+// the page yet, and its switch is off for every player. deviation: from p8.md 8.3 (A8 removes the mask), because the
+// row stays hidden until G-E2 and ATN's battle: the mask goes with the flag.
 inline constexpr uint32_t KNOWN_ROWS = ((1u << plugin::ROW_COUNT) - 1u) & ~plugin::RowBit(plugin::ROW_CPU_PLACEMENT) &
-                                       ~plugin::RowBit(plugin::ROW_HAND_OVER);
+                                       ~(HAND_OVER_ROW_MEASURED ? 0u : plugin::RowBit(plugin::ROW_HAND_OVER));
 
 // plugin_block.h's ini names in ReShade's narrow form (the plugin reads them as UTF-16; they are ASCII).
 template <size_t N>
@@ -346,7 +353,8 @@ inline bool RenderCoreWanted() {
 }
 
 // With Result() READY: an engine row's lane of engine_status (attila64_plugin::EngineState) at `shift`
-// (ENGINE_STEP_SHIFT, ENGINE_SPLIT_SHIFT); 0 for a v1 block or a plugin that did not build the row.
+// (ENGINE_STEP_SHIFT, ENGINE_SPLIT_SHIFT, ENGINE_HAND_OVER_SHIFT); 0 for a v1 block or a plugin that did not build the
+// row.
 inline uint32_t EngineLaneState(uint32_t shift) {
   if (!BlockV2()) return 0;
   return (internal::block->engine_status.load(std::memory_order_relaxed) >> shift) & internal::plugin::ENGINE_LANE_MASK;
@@ -490,11 +498,12 @@ inline void Lookup(bool last) {
 
 // Every present with Result() READY (the loader's drawing thread): the rows whose hooks are wanted now (bit:
 // attila64_plugin::Row), whether Keep Battle Core Free and Keep Render Core Free are on, Effects on All Cores' stop
-// (0 Off, 1 Automatic, 2 On), whether Faster Battle Step is on and whether Multithreaded Collisions is on (nullopt:
-// its row hidden, the plugin's bit left alone; tw_unit_shadows' calls pass none: Off, the plugin's default and nullopt).
-// The callbacks are registered while any row is wanted and offered.
+// (0 Off, 1 Automatic, 2 On), whether Faster Battle Step is on, and whether Multithreaded Collisions and Battle
+// Hand-over are on (nullopt: the row hidden, the plugin's bit left alone; tw_unit_shadows' calls pass none: Off, the
+// plugin's default and nullopt). The callbacks are registered while any row is wanted and offered.
 inline void Update(uint32_t rows_wanted, bool battle_core, bool render_core, uint32_t effects_stop = 0,
-                   bool battle_step = BATTLE_STEP_DEFAULT, std::optional<bool> contact_split = std::nullopt) {
+                   bool battle_step = BATTLE_STEP_DEFAULT, std::optional<bool> contact_split = std::nullopt,
+                   std::optional<bool> hand_over = std::nullopt) {
   using internal::block;
   namespace plugin = internal::plugin;
   const std::unique_lock lock(internal::mutex);
@@ -570,6 +579,14 @@ inline void Update(uint32_t rows_wanted, bool battle_core, bool render_core, uin
       && internal::contact_split_written != contact_split) {
     write_core_bit(plugin::CORE_SPLIT, *contact_split, plugin::ROW_CONTACT_SPLIT, "Multithreaded Collisions");
     internal::contact_split_written = contact_split;
+  }
+  // Battle Hand-over the same way (src: p8.md 8.3, Multithreaded Collisions' form): CORE_HAND_OVER_POINT only while the
+  // row shows, so the plugin's HandOver key holds for a bench arm, and only while the plugin offers ROW_HAND_OVER. The
+  // point's stub and the model update's hook read the bit at their next call.
+  if (hand_over.has_value() && BlockV2() && (RowsOffered() & plugin::RowBit(plugin::ROW_HAND_OVER)) != 0
+      && internal::hand_over_written != hand_over) {
+    write_core_bit(plugin::CORE_HAND_OVER_POINT, *hand_over, plugin::ROW_HAND_OVER, "Battle Hand-over");
+    internal::hand_over_written = hand_over;
   }
   if (internal::callback_failed.load(std::memory_order_relaxed) && !internal::callback_failure_logged) {
     internal::callback_failure_logged = true;
@@ -971,6 +988,7 @@ inline void Uninstall() {
   internal::effects_written.reset();
   internal::battle_step_written.reset();
   internal::contact_split_written.reset();
+  internal::hand_over_written.reset();
   internal::callback_failed = false;
   internal::callback_failure_logged = false;
   internal::unit_flush_logged.reset();
