@@ -41,6 +41,7 @@
 #include <format>
 #include <future>
 #include <initializer_list>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <span>
@@ -599,8 +600,54 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
   // line, then a line of its own under 2 GB of commit left (no behaviour change: pkgf_design Q-F4).
   ComPtr<IDXGIAdapter3> memory_adapter;
   adapter.As(&memory_adapter);
+  // RENODX_TW_TEST_MEMORY_MAP (a test switch, R-648b: what holds 150-340 MB after DLSS / Ray Reconstruction were loaded
+  // once, r648_): with each memory line, this process's committed address space by kind (VirtualQuery: private, mapped,
+  // image) and the modules loaded or gone since the last such line (EnumProcessModules), each with its image size; DLSS's
+  // releases get a memory line too.
+  const bool memory_map = GetEnvironmentVariableW(L"RENODX_TW_TEST_MEMORY_MAP", nullptr, 0) != 0;
+  std::map<std::string, uint64_t> mapped_modules;  // name -> image bytes, as of the last map line
   const auto log_memory = [&](std::string_view event, bool open) {
     LogWithTime(twattila::dlaa_helper::MemoryLine(memory_adapter.Get(), event).c_str());
+    if (memory_map) {
+      std::array<uint64_t, 3> committed = {};  // private, mapped, image
+      uint32_t regions = 0;
+      MEMORY_BASIC_INFORMATION region = {};
+      for (const uint8_t* at = nullptr; VirtualQuery(at, &region, sizeof(region)) == sizeof(region);
+           at = static_cast<const uint8_t*>(region.BaseAddress) + region.RegionSize) {
+        if (region.State != MEM_COMMIT) continue;
+        ++regions;
+        switch (region.Type) {
+          case MEM_PRIVATE: committed[0] += region.RegionSize; break;
+          case MEM_MAPPED:  committed[1] += region.RegionSize; break;
+          case MEM_IMAGE:   committed[2] += region.RegionSize; break;
+          default:          break;
+        }
+      }
+      std::array<HMODULE, 1024> modules = {};
+      DWORD module_bytes = 0;
+      EnumProcessModules(GetCurrentProcess(), modules.data(), static_cast<DWORD>(sizeof(modules)), &module_bytes);
+      std::map<std::string, uint64_t> now_modules;
+      for (size_t index = 0; index < std::min<size_t>(module_bytes / sizeof(HMODULE), modules.size()); ++index) {
+        std::array<char, MAX_PATH> name = {};
+        MODULEINFO info = {};
+        GetModuleBaseNameA(GetCurrentProcess(), modules[index], name.data(), MAX_PATH);
+        GetModuleInformation(GetCurrentProcess(), modules[index], &info, sizeof(info));
+        now_modules[name.data()] = info.SizeOfImage;
+      }
+      std::string changes;
+      for (const auto& [name, bytes] : now_modules) {
+        if (!mapped_modules.contains(name)) changes += std::format(" +{} ({} KB)", name, bytes >> 10);
+      }
+      for (const auto& [name, bytes] : mapped_modules) {
+        if (!now_modules.contains(name)) changes += std::format(" -{} ({} KB)", name, bytes >> 10);
+      }
+      mapped_modules = std::move(now_modules);
+      LogWithTime(std::format("[TW DLAA helper] Memory map at {}: committed private {} MB, mapped {} MB, image {} MB in {} regions; "
+                              "{} modules{}{}",
+                              event, committed[0] >> 20, committed[1] >> 20, committed[2] >> 20, regions, mapped_modules.size(),
+                              (changes.empty() ? "" : ", since the last:"), changes)
+                      .c_str());
+    }
     if (MEMORYSTATUSEX system = {.dwLength = sizeof(system)};
         open && GlobalMemoryStatusEx(&system) && system.ullAvailPageFile < (uint64_t{2} << 30)) {
       LogWithTime(std::format("[TW DLAA helper] Low memory: {:.1f} GB of commit left.",
@@ -1331,6 +1378,9 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     LogWithTime(std::format("[TW DLAA helper] DLSS let go: {} ({} ms; this process's video memory / private bytes {}{}, {} / {} after D3D11's flush).",
                             why, ms_since(started), before, feature_released, video_memory_mb(), private_mb())
                     .c_str());
+    if (memory_map) {
+      log_memory("DLSS let go", false);
+    }
   };
   // Lets go what had no request for IDLE_RELEASE up to `as_of`: a request's start (so nothing it opens or asks for is let
   // go by it, also after an open longer than IDLE_RELEASE), else now.
