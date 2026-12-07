@@ -9842,6 +9842,8 @@ class RtScene12 {
     for (uint32_t index = 0; index < drawn_count; ++index) {
       if (const auto mesh = meshes_.find(shared.rt_drawn[index]); mesh != meshes_.end()) mesh->second.drawn_frame = scene_frame;
     }
+    // R-682: 'instance descs' holds the drawn list alone; the mesh walk (every mesh, the non-placed ones' descs) from here.
+    CpuMark(L"mesh walk");
     // The scene (InstanceID: the record of its first geometry).
     UINT instance_count = 0;
     uint64_t triangles = 0;
@@ -9941,11 +9943,14 @@ class RtScene12 {
       };
       // The shadow pass's rows after the main pass's: rt_place's dedupe keeps the lowest drawn instance at a place.
       for (const auto& built_rows : built_placed) place(built_rows);
+      // R-680: the jobs' parts (the built rows' above, the bridge's placements, the copy and barriers before "place").
+      CpuMark(L"place placements");
       for (const bool cascade : {false, true}) {
         for (uint32_t index = 0; index < placement_count; ++index) {
           if (((shared.rt_placements[index].flags & dlaa_bridge::RT_PLACE_CASCADE) != 0) == cascade) place(shared.rt_placements[index]);
         }
       }
+      CpuMark(L"place copy");
       // All this TLAS can hold: the CPU's, this request's drawn and the last dispatch's descs (the kept ones come from those,
       // so none is cut); no clear and no build past them.
       const auto place_end = static_cast<uint32_t>(std::min<uint64_t>(uint64_t{instance_count} + placed_drawn + placed_written_, placed_capacity_));
