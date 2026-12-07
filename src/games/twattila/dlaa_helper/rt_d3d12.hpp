@@ -2654,6 +2654,7 @@ class RtScene12 {
       uint32_t same = 0;
       uint32_t failed = 0;
       std::array<uint64_t, 2> data_bytes = {};  // recorded, baked again
+      std::vector<uint64_t> rebaked_hashes;     // each bake's bytes, in order (R-902's pool poison arms compare them)
       for (const Rebaked& entry : rebakes) {
         MicromapBytes sizes = {};
         std::memcpy(&sizes, entry.recorded.data(), std::min(sizeof(sizes), entry.recorded.size()));
@@ -2669,14 +2670,17 @@ class RtScene12 {
         const auto recorded = std::as_bytes(entry.recorded);
         same += (recorded.size() >= bytes.size() && std::ranges::equal(recorded.first(bytes.size()), bytes)) ? 1 : 0;
         data_bytes[1] += journal.data.size();
+        rebaked_hashes.push_back(HashBytes(bytes));
         rebaked[entry.chunk] = std::move(bytes);
       }
       const auto level_text = [](int level) { return (level >= 0) ? std::to_string(level) : std::string("as recorded"); };
       rebake_report = std::format(
           "; micromaps baked again ({} baker; grass level {}, leaves' {}): {} bakes, {} of them the recorded bytes, {} not (from "
-          "{} data bytes to {}); {} kept as recorded ({} not drawn in the first request or inputs not recorded, {} failed); {:.1f} ms",
+          "{} data bytes to {}, their hash {:016X}); {} kept as recorded ({} not drawn in the first request or inputs not recorded, "
+          "{} failed); {:.1f} ms",
           gpu ? "GPU" : "CPU", level_text(rebake.grass_level), level_text(rebake.leaf_level), rebaked.size(), same, rebaked.size() - same, data_bytes[0],
-          data_bytes[1], kept + failed, kept, failed, std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started).count());
+          data_bytes[1], HashBytes(std::as_bytes(std::span(rebaked_hashes))), kept + failed, kept, failed,
+          std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started).count());
     }
 #endif
     // A chunk's bake from `at`: its recorded one, or the one baked again.
@@ -11039,6 +11043,50 @@ class RtScene12 {
       return;
     }
     Mark(list, L"micromap bakes");
+    // RENODX_TW_TEST_BAKE_POOL_POISON=<byte> (tests, R-902): the transient pools' parts this request's bakes use filled with
+    // that byte first. They are kept from bake to bake ("can be reused after baking", omm.h), so a bake that read what an
+    // earlier one left there bakes other bytes under another byte (the player's rebake report hashes them). Unset: as left.
+    static const int poison = [] {
+      std::array<wchar_t, 16> value = {};
+      const bool set = GetEnvironmentVariableW(L"RENODX_TW_TEST_BAKE_POOL_POISON", value.data(), static_cast<DWORD>(value.size())) != 0;
+      return set ? static_cast<int>(std::wcstoul(value.data(), nullptr, 0) & 0xFFu) : -1;
+    }();
+    ComPtr<ID3D12Resource> poison_upload;
+#if defined(CONTROL_BAKE_POISON_INDICES)
+    const uint64_t poison_bytes = std::max(std::ranges::max(transient_bytes), totals[4]);
+#else
+    const uint64_t poison_bytes = std::ranges::max(transient_bytes);
+#endif
+    if (poison >= 0 && poison_bytes != 0) {
+      poison_upload = Buffer(poison_bytes, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_GENERIC_READ);
+      uint8_t* poison_data = nullptr;
+      if (!poison_upload || FAILED(poison_upload->Map(0, nullptr, reinterpret_cast<void**>(&poison_data)))) {
+        slow_report_ += std::format("{}[TW ray tracing] Test: the GPU micromap bake pools could not be filled ({} KB).", slow_report_.empty() ? "" : "\n",
+                                    poison_bytes >> 10);
+        poison_upload.Reset();
+      } else {
+        std::memset(poison_data, poison, poison_bytes);
+        poison_upload->Unmap(0, nullptr);
+        std::vector<D3D12_RESOURCE_BARRIER> to_fill;
+        for (size_t pool = 0; pool < transient_bytes.size(); ++pool) {
+          if (transient_bytes[pool] != 0) {
+            to_fill.push_back(Transition(gpu.transient[pool].Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_DEST));
+          }
+        }
+        list->ResourceBarrier(static_cast<UINT>(to_fill.size()), to_fill.data());
+        for (size_t pool = 0; pool < transient_bytes.size(); ++pool) {
+          if (transient_bytes[pool] != 0) {
+            list->CopyBufferRegion(gpu.transient[pool].Get(), 0, poison_upload.Get(), 0, transient_bytes[pool]);
+          }
+        }
+        for (auto& barrier : to_fill) std::swap(barrier.Transition.StateBefore, barrier.Transition.StateAfter);
+        list->ResourceBarrier(static_cast<UINT>(to_fill.size()), to_fill.data());
+        if (static bool said = false; !std::exchange(said, true)) {
+          slow_report_ += std::format("{}[TW ray tracing] Test: the GPU micromap bake pools filled with 0x{:02X} before each request's bakes.",
+                                      slow_report_.empty() ? "" : "\n", poison);
+        }
+      }
+    }
     const D3D12_RESOURCE_BARRIER uav_barrier = {.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV};
     // The UVs clamped (the main root signature: rt_omm_uvs reads t0, the read's copy, writes u6, its count at b1).
     std::vector<D3D12_RESOURCE_BARRIER> barriers = {
@@ -11270,6 +11318,16 @@ class RtScene12 {
         waiting = std::move(later);
       }
     }
+#if defined(CONTROL_BAKE_POISON_INDICES)
+    // CONTROL (tests only, R-902's arms): the poison over the bakes' indices too, after their chains (0xFF: every triangle
+    // fully transparent), a bake the arms must tell apart.
+    if (poison_upload) {
+      barriers.clear();
+      state_for(outputs[3].Get(), D3D12_RESOURCE_STATE_COPY_DEST);
+      list->ResourceBarrier(static_cast<UINT>(barriers.size()), barriers.data());
+      list->CopyBufferRegion(outputs[3].Get(), 0, poison_upload.Get(), 0, totals[4]);
+    }
+#endif
     // The collapsed triangles' micromaps unknown opaque (rt_omm_uvs: the rays' alpha test decides there).
     barriers.clear();
     state_for(outputs[3].Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
@@ -11372,6 +11430,9 @@ class RtScene12 {
     for (auto& output : outputs) releases_.push_back({.value = own_value_ + 1, .resource = std::move(output)});
     releases_.push_back({.value = own_value_ + 1, .resource = std::move(readback)});
     releases_.push_back({.value = own_value_ + 1, .resource = std::move(globals)});
+    if (poison_upload) {
+      releases_.push_back({.value = own_value_ + 1, .resource = std::move(poison_upload)});
+    }
   }
 
   // A leaf mesh's micromaps from its UVs and mask (the bake thread): 4-state as the ray queries test them (bilinear,
