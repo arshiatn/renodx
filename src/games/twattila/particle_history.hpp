@@ -289,7 +289,9 @@ inline std::array<ID3D11ShaderResourceView*, 2> Resolve(ID3D11DeviceContext* con
     history->viewport = layer.viewport;
     restart = true;
   }
-  const bool kept = !restart && history->resolved_frame + 1 == frame;
+  // A camera cut (camera_cut::frame_cut) starts the history again as a gap does. The resolve's own 25-unit test
+  // (particle_history.hlsli) stays for the hosts that set no flag (Warhammer III).
+  const bool kept = !restart && history->resolved_frame + 1 == frame && !camera_cut::frame_cut.load(std::memory_order_relaxed);
   Upload(context,
          {.history_most = (kept ? HISTORY_MOST : 0.f),
           .camera_cut = CAMERA_CUT,
