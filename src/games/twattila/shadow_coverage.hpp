@@ -56,6 +56,11 @@ namespace internal {
 // found by kind at the draw).
 constexpr UINT CAMERA_BYTES = 30 * 16;  // camera_VS_PS's c0-c29
 constexpr UINT COUNTERS = 8;            // shadow_coverage.cs_5_0.hlsl's t_rw_counters
+// The one-frame trace counts the first frame at or after the request whose atlas was last drawn at least TRACE_AGE frames
+// before it (age 1 is the frame right after a draw: its boxes match the camera but for one frame's move), and gives up
+// after TRACE_WAIT frames (the atlas drawn every frame: no rest to count).
+constexpr uint64_t TRACE_AGE = 2;
+constexpr uint64_t TRACE_WAIT = 120;
 
 // shadow_coverage.cs_5_0.hlsl's shadow_coverage_settings.
 struct ShaderSettings {
@@ -95,7 +100,8 @@ struct Runtime {
   std::atomic<uint64_t> atlas_drawn_frame = 0;
   uint64_t computed_frame = UINT64_MAX;
   bool covered = false;       // this frame's t49 is ours (computed_frame)
-  bool trace_wanted = false;  // a traced frame asked: counted at the next resting frame
+  bool trace_wanted = false;  // a traced frame asked: counted at the first resting frame TRACE_AGE old
+  uint64_t trace_asked_frame = 0;
   bool trace_read = false;    // counted: read at the next present
   uint64_t traced_frame = 0;
   uint64_t traced_atlas_drawn_frame = 0;
@@ -143,8 +149,9 @@ inline ID3D11ShaderResourceView* Fallback(ID3D11DeviceContext* native, ID3D11Sha
   if (runtime.computed_frame == runtime.frame) return runtime.covered ? objects.mask_srv.Get() : nullptr;
   runtime.computed_frame = runtime.frame;
   runtime.covered = false;
-  if (frame_trace::Tracing()) {
+  if (frame_trace::Tracing() && !runtime.trace_wanted) {
     runtime.trace_wanted = true;
+    runtime.trace_asked_frame = runtime.frame;
   }
 
   // The atlas: the sun's per-frame shadow map among the draw's views (rt_scene's rule).
@@ -203,7 +210,8 @@ inline ID3D11ShaderResourceView* Fallback(ID3D11DeviceContext* native, ID3D11Sha
   }
   // Resting: the atlas known from an earlier frame and not drawn into this frame.
   const uint64_t known = std::exchange(runtime.atlas, atlas);
-  if (atlas == 0 || known != atlas || runtime.atlas_drawn_frame.load(std::memory_order_relaxed) == runtime.frame) return nullptr;
+  const uint64_t drawn = runtime.atlas_drawn_frame.load(std::memory_order_relaxed);
+  if (atlas == 0 || known != atlas || drawn == runtime.frame) return nullptr;
 
   ComPtr<ID3D11Buffer> camera;
   ComPtr<ID3D11Buffer> shadow;
@@ -270,7 +278,7 @@ inline ID3D11ShaderResourceView* Fallback(ID3D11DeviceContext* native, ID3D11Sha
     objects.height = mask_desc.Height;
   }
 
-  const bool trace = runtime.trace_wanted && !runtime.trace_read;
+  const bool trace = runtime.trace_wanted && !runtime.trace_read && runtime.frame - drawn >= internal::TRACE_AGE;
   const auto render = frame_history::RenderSize(objects.width, objects.height);
   const internal::ShaderSettings settings = {.render_size = {render[0], render[1]}, .trace = (trace ? 1u : 0u)};
   if (std::memcmp(&settings, &objects.uploaded, sizeof(settings)) != 0) {
@@ -296,7 +304,7 @@ inline ID3D11ShaderResourceView* Fallback(ID3D11DeviceContext* native, ID3D11Sha
   if (trace) {
     native->CopyResource(objects.counters_read.Get(), objects.counters.Get());
     // The proof dump: this frame's input and output masks, read at the next present (one frame, nothing kept).
-    runtime.traced_atlas_drawn_frame = runtime.atlas_drawn_frame.load(std::memory_order_relaxed);
+    runtime.traced_atlas_drawn_frame = drawn;
     const D3D11_TEXTURE2D_DESC staging_desc = {.Width = objects.width, .Height = objects.height, .MipLevels = 1, .ArraySize = 1,
                                                .Format = mask_desc.Format, .SampleDesc = {.Count = 1}, .Usage = D3D11_USAGE_STAGING,
                                                .CPUAccessFlags = D3D11_CPU_ACCESS_READ};
@@ -325,7 +333,8 @@ inline ID3D11ShaderResourceView* Fallback(ID3D11DeviceContext* native, ID3D11Sha
 }
 
 // Every present: on or off (Attila 64, raster sun shadows, the bench's RENODX_TW_SHADOW_COVERAGE not 0), a
-// new frame; a counted trace read (waits for the GPU, once) into ReShade.log and the traced frame's file. Off: its memory back.
+// new frame; a counted trace read (waits for the GPU, once) into ReShade.log and the traced frame's file, or one line when
+// TRACE_WAIT frames brought no atlas TRACE_AGE old. Off: its memory back.
 inline void Update(bool enabled) {
   auto& runtime = internal::runtime;
   const std::unique_lock lock(runtime.mutex);
@@ -418,10 +427,12 @@ inline void Update(bool enabled) {
         }
       }
       runtime.dump = {};
+      // The last three counts are among the pixels with a failed level (the pass counts no other pixel).
       const std::string line = std::format(
-          "shadow coverage (O3), frame {}: atlas drawn at frame {}; failed samples by level {} {} {} {}; pixels with a failed "
-          "level {}; changed {}; no level covering {}; game shadow 0 {}; {}",
-          runtime.traced_frame, runtime.traced_atlas_drawn_frame, counts[0], counts[1], counts[2], counts[3], counts[4], counts[5],
+          "shadow coverage (O3), frame {} (asked at frame {}): atlas drawn at frame {}, {} frames old; failed samples by level "
+          "{} {} {} {}; pixels with a failed level {}, of them changed {}, with no level covering {}, with game shadow 0 {}; {}",
+          runtime.traced_frame, runtime.trace_asked_frame, runtime.traced_atlas_drawn_frame,
+          runtime.traced_frame - runtime.traced_atlas_drawn_frame, counts[0], counts[1], counts[2], counts[3], counts[4], counts[5],
           counts[6], counts[7], dump_text);
       renodx::utils::log::i("[Total War] ", line);
       frame_trace::Mark(line);
@@ -430,6 +441,16 @@ inline void Update(bool enabled) {
     }
   }
   runtime.trace_read = false;
+  if (runtime.trace_wanted && runtime.frame + 1 - runtime.trace_asked_frame >= internal::TRACE_WAIT) {
+    const std::string line = std::format(
+        "shadow coverage (O3), frame {} (asked at frame {}): no frame with an atlas {} or more frames old in {} frames; "
+        "atlas drawn at frame {}; not counted",
+        runtime.frame, runtime.trace_asked_frame, internal::TRACE_AGE, internal::TRACE_WAIT,
+        runtime.atlas_drawn_frame.load(std::memory_order_relaxed));
+    renodx::utils::log::i("[Total War] ", line);
+    frame_trace::Mark(line);
+    runtime.trace_wanted = false;
+  }
   runtime.enabled = enabled;
   ++runtime.frame;
   if (!enabled) {

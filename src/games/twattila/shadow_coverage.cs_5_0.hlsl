@@ -38,8 +38,8 @@ Texture2D<float> t_mask : register(t1);    // this frame's t49 (Screen-Space Sha
 Texture2D<float> t_atlas : register(t2);   // g_tShadowBuffer_SM50
 SamplerComparisonState s_atlas : register(s0);  // sShadowBuffer_SM50
 RWTexture2D<unorm float> t_rw_mask : register(u0);
-// The one-frame trace: failed samples by level (0-3), pixels with any failure (4), changed (5), with no level covering
-// (6), G = 0 (7).
+// The one-frame trace: failed samples by level (0-3), pixels with any failure (4) and, of those only (a pixel without a
+// failure returns before the counts), changed (5), with no level covering (6), G = 0 (7).
 RWByteAddressBuffer t_rw_counters : register(u1);
 
 struct Projection {
