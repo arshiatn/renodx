@@ -576,36 +576,60 @@ int wmain(int argc, wchar_t** argv) {
     Expect(dead_scaled, "sprite run: a dead soldier's distance x its scale, with the cap and alone; a living one's not");
   }
 
-  // The hand-over point in the game's own code, with the DLL's stub and handler: the only run of the DLL's own stub at
-  // the point, so the proof of the gate word and mask the DLL gave it. A bed enters at the site with r14 = a scene
-  // whose qword at +8 points at an object whose first qword is a marker; the 6-byte instruction after the site is
-  // replaced by a jump back to the bed (nothing is put back: the next case maps the game file again). The site's two
-  // instructions leave the object in rdi and the marker in rax, whatever the gate says.
-  constexpr Site POINT_SITE = SITES[LABEL_HANDOVER_POINT_1];
-  constexpr uintptr_t POINT_LEAVE = uintptr_t{POINT_SITE.address} + POINT_SITE.length;
-  auto* point_bed = static_cast<uint8_t*>(api.code_near_game(MID_BED_CAPACITY));
-  protection = 0;
-  Expect(plugin.block != nullptr && point_bed != nullptr
-             && VirtualProtect(at(POINT_LEAVE), 5, PAGE_EXECUTE_READWRITE, &protection) != FALSE,
-         "point run: the bed's memory, the game's code executable");
-  if (plugin.block != nullptr && point_bed != nullptr && protection != 0) {
+  // The hand-over row's two points in the game's own code, with the DLL's stubs and handlers: the only run of the
+  // DLL's own stubs at the points, so the proof of the gate word and mask the DLL gave each. A bed enters at the site
+  // with r14 = a scene; the instruction after the site is replaced by a jump back to the bed (nothing is put back: the
+  // next case maps the game file again; the first point's jump back lies in front of the second point's site, which
+  // holds the DLL's jump by then). The site's two instructions run whatever the gate says:
+  // - the first point's leave the scene's object (its qword at +8) in rdi and that object's first qword in rax;
+  // - the second point's leave the scene's object at +0x10 in rax and that object's qword at +0xb8 in rcx.
+  std::array<uint64_t, 0x18> point_object = {};
+  point_object.front() = 0x0123456789abcdef;
+  point_object.back() = 0xfedcba9876543210;
+  static_assert((point_object.size() - 1) * sizeof(uint64_t) == 0xb8);
+  const auto point_object_address = reinterpret_cast<uintptr_t>(point_object.data());
+  const std::array<uint64_t, 3> point_scene = {0, point_object_address, point_object_address};
+  struct PointRun {
+    SiteLabel label = LABEL_COUNT;
+    uint32_t bit = 0;  // the point's own bit of core_wanted
+    // The two registers the site's instructions load, by number, and what they hold after them.
+    std::array<size_t, 2> loaded = {};
+    std::array<uint64_t, 2> values = {};
+  };
+  for (const PointRun& run :
+       {PointRun{.label = LABEL_HANDOVER_POINT_1,
+                 .bit = CORE_HAND_OVER_POINT,
+                 .loaded = {7, 0},
+                 .values = {point_object_address, point_object.front()}},
+        PointRun{.label = LABEL_HANDOVER_POINT_2,
+                 .bit = CORE_HAND_OVER_POINT_2,
+                 .loaded = {0, 1},
+                 .values = {point_object_address, point_object.back()}}}) {
+    const Site& point_site = SITES[run.label];
+    const uintptr_t point_leave = uintptr_t{point_site.address} + point_site.length;
+    auto* point_bed = static_cast<uint8_t*>(api.code_near_game(MID_BED_CAPACITY));
+    // Each check's name with the point's site in front.
+    const auto named = [&](const char* what) { return std::string(LABEL_WORDS[run.label]) + " run: " + what; };
+    protection = 0;
+    Expect(plugin.block != nullptr && point_bed != nullptr
+               && VirtualProtect(at(point_leave), 5, PAGE_EXECUTE_READWRITE, &protection) != FALSE,
+           named("the bed's memory, the game's code executable").c_str());
+    if (plugin.block == nullptr || point_bed == nullptr || protection == 0) continue;
     uintptr_t capture = 0;
-    WriteMidBed(point_bed, {}, POINT_SITE.address, 0x100, 0, {}, &capture);
-    const auto back = static_cast<uint32_t>(capture - (POINT_LEAVE + 5));
-    *at(POINT_LEAVE) = 0xe9;
-    std::memcpy(at(POINT_LEAVE + 1), &back, sizeof(back));
-    FlushInstructionCache(GetCurrentProcess(), at(POINT_LEAVE), 5);
+    WriteMidBed(point_bed, {}, point_site.address, 0x100, 0, {}, &capture);
+    const auto back = static_cast<uint32_t>(capture - (point_leave + 5));
+    *at(point_leave) = 0xe9;
+    std::memcpy(at(point_leave + 1), &back, sizeof(back));
+    FlushInstructionCache(GetCurrentProcess(), at(point_leave), 5);
 
-    const std::array<uint64_t, 1> object = {0x0123456789abcdef};
-    const std::array<uint64_t, 2> scene = {0, reinterpret_cast<uintptr_t>(object.data())};
-    // One pass of the site: true when rdi and rax hold the site's result and every other register, the flags (all six
-    // status flags set going in) and the red zone are as they went in.
+    // One pass of the site: true when the two loaded registers hold the site's result and every other register, the
+    // flags (all six status flags set going in) and the red zone are as they went in.
     const auto point_once = [&] {
       Registers in;
       for (size_t number = 0; number < in.gpr.size(); ++number) {
         in.gpr[number] = 0x0101010101010101 * (number + 1);
       }
-      in.gpr[14] = reinterpret_cast<uintptr_t>(scene.data());
+      in.gpr[14] = reinterpret_cast<uintptr_t>(point_scene.data());
       in.flags = 0x202 | 0x8d5;
       for (size_t number = 0; number < in.xmm.size(); ++number) {
         in.xmm[number].fill(static_cast<uint8_t>(0x30 + number));
@@ -613,33 +637,35 @@ int wmain(int argc, wchar_t** argv) {
       Registers out;
       reinterpret_cast<MidBed>(point_bed)(&in, &out);
       Registers kept = in;
-      kept.gpr[0] = object[0];
-      kept.gpr[7] = reinterpret_cast<uintptr_t>(object.data());
+      kept.gpr[run.loaded[0]] = run.values[0];
+      kept.gpr[run.loaded[1]] = run.values[1];
       kept.gpr[4] = out.gpr[4];  // rsp: the bed's own
       kept.red_zone.fill(in.gpr[7]);
       return out == kept;
     };
-    const auto first_calls = [] {
+    const auto first_calls = [&] {
+      const std::string first_call = std::string("renodx_attila64: ") + LABEL_WORDS[run.label] + ": first call";
       const std::shared_lock lock(log_mutex);
-      return std::ranges::count_if(log_lines, [](const std::string& line) {
-        return line.find("renodx_attila64: HANDOVER_POINT_1: first call") != std::string::npos;
-      });
+      return std::ranges::count_if(
+          log_lines, [&](const std::string& line) { return line.find(first_call) != std::string::npos; });
     };
     Block* shared = plugin.block;
     Expect(point_once() && first_calls() == 0,
-           "point run: the default start, the gate closed: the game's two instructions, no call of the handler");
+           named("the default start, the gate closed: the game's two instructions, no call of the handler").c_str());
     const uint32_t scales_before = shared->scales_active.exchange(~0u);
-    const uint32_t wanted_before = shared->core_wanted.exchange(~CORE_HAND_OVER_POINT);
+    const uint32_t wanted_before = shared->core_wanted.exchange(~run.bit);
     Expect(point_once() && first_calls() == 0,
-           "point run: every scale bit and every other bit of core_wanted do not open the gate");
+           named("every scale bit and every other bit of core_wanted (the other point's too) do not open the gate")
+               .c_str());
     shared->scales_active.store(scales_before);
-    shared->core_wanted.store(wanted_before | CORE_HAND_OVER_POINT);
+    shared->core_wanted.store(wanted_before | run.bit);
     Expect(point_once() && point_once() && first_calls() == 1,
-           "point run: the row's switch opens the gate: the DLL's handler runs (its first-call line, once) and the "
-           "site's result is the same");
+           named("the point's own bit opens the gate: the DLL's handler runs (its first-call line, once) and the "
+                 "site's result is the same")
+               .c_str());
     shared->core_wanted.store(wanted_before);
-    Expect((wanted_before & CORE_HAND_OVER_POINT) == 0 && point_once() && first_calls() == 1,
-           "point run: the switch off again closes the gate");
+    Expect((wanted_before & run.bit) == 0 && point_once() && first_calls() == 1,
+           named("the bit clear again closes the gate").c_str());
   }
 
   // The engine rows at the game's start, each case on another copy of the DLL (its own module and globals, in its own
@@ -750,6 +776,27 @@ int wmain(int argc, wchar_t** argv) {
              "engine rows: a site changed after init turns its row off at the game's start, without a code line");
       Expect(hooks_leave_the_lanes(third, ways_in),
              "engine rows: a row off for a changed site stays off at its hook's next call");
+    }
+  }
+  // The same for the hand-over row's second point alone: its row off, the other engine rows as they were.
+  {
+    const Plugin late_point_copy = copy_on_the_game_again(L"site_changed_case_2");
+    Expect(late_point_copy.init != nullptr && late_point_copy.init(&api) == 0, "engine rows: a copy's init");
+    if (late_point_copy.init != nullptr) {
+      {
+        const std::scoped_lock lock(log_mutex);
+        log_lines.clear();
+      }
+      *at(SITES[LABEL_HANDOVER_POINT_2].address + 1) ^= 1;
+      late_point_copy.game_started(&api);
+      Expect(ROW_HAND_OVER == 16 && late_point_copy.block->rows_changed.load() == RowBit(ROW_HAND_OVER)
+                 && late_point_copy.block->engine_status.load()
+                        == ((uint32_t{ENGINE_NOT_USED_YET} << ENGINE_STEP_SHIFT)
+                            | (uint32_t{ENGINE_NOT_USED_YET} << ENGINE_SPLIT_SHIFT) | HAND_OVER_DIFFERS)
+                 && Logged("renodx_attila64: site HANDOVER_POINT_2 changed after we patched it")
+                 && !Logged("HANDOVER_POINT_1 changed") && !Logged("hand-over: game code differs"),
+             "hand-over: the second point's site changed after init turns the row off at the game's start, without a "
+             "code line");
     }
   }
   // The contact split's pin: a byte inside one of the other mod's windows (the first one's, and the fifth's in another
@@ -911,6 +958,22 @@ int wmain(int argc, wchar_t** argv) {
                  && Logged("renodx_attila64: hand-over: sites in (switch on, measure off)")
                  && !Logged("hand-over: game code differs"),
              "hand-over on the game file: HandOver=1 sets the switch, the lane waits for the first hand-over");
+    }
+    {
+      const Plugin copy = copy_on_the_game_again(L"hand_over_points");
+      WritePrivateProfileStringW(INI_SECTION, INI_HAND_OVER_POINTS, L"2", ini_path.c_str());
+      const bool init_ran = init_with(copy, ROW_INI_KEYS[ROW_HAND_OVER], 0);
+      const auto key_lines = [] {
+        const std::shared_lock lock(log_mutex);
+        return std::ranges::count(log_lines, std::string("renodx_attila64: hand-over: test key HandOverPoints=2"));
+      }();
+      Expect(init_ran && all_in(copy) && lane_of(copy) == ENGINE_NOT_USED_YET
+                 && copy.block->core_wanted.load()
+                        == (CORE_WANTED_DEFAULT | CORE_HAND_OVER_POINT | CORE_HAND_OVER_POINT_2)
+                 && Logged("renodx_attila64: hand-over: sites in (switch on, measure off)") && key_lines == 1
+                 && !Logged("hand-over: game code differs"),
+             "hand-over on the game file: HandOver=1 with HandOverPoints=2 sets both points' bits, the key's line "
+             "once");
     }
     // One changed byte in each kind of range the row checks: the first and the last code range, and a table word.
     for (const auto& [folder, changed] :

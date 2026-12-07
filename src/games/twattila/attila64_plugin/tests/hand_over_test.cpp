@@ -9,7 +9,8 @@
 // functions for the game's.
 // The row's point (hand_over.hpp OnPoint, hooks.hpp ModelUpdateEntry) on a fake frame manager, handler and battle, with
 // fakes for the game's functions at their own addresses in the reserved game range and a fake handler table at the
-// game's: which frames the point acts in, the unit's calls and their order, the stash, the lanes, the trace's lines.
+// game's: which frames the point acts in, the unit's calls and their order, the stash, the lanes, the trace's lines;
+// and the row's second point (the T-K rows): the same unit, one hand-over a frame across both points.
 // hand_over_test.exe; exit code = failures.
 
 #include <windows.h>
@@ -970,11 +971,12 @@ int wmain() {
            "counts as handed over, the lane off");
   }
 
-  // A stream: 4000 random steps a seed of model updates (several a frame's top, and frames without a point), points
-  // (several a frame), flips of the switch and results the frame handler must take, against the row's rules:
-  // - the point acts at most once a counted frame (a model update after a point starts one), and only when that
-  //   frame's top was watched (the switch on at each of its model updates), no call of it ticked, and its last result
-  //   left nothing for the frame handler;
+  // A stream: 4000 random steps a seed of model updates (several a frame's top, and frames without a point), calls of
+  // both points (several a frame, in any order), flips of the switch and results the frame handler must take, against
+  // the row's rules:
+  // - each point acts at most once a counted frame (a model update after a point starts one), and only when that
+  //   frame's top was watched (the switch on at each of its model updates), no call of it ticked, its last result
+  //   left nothing for the frame handler, and the other point has not handed over or stashed in that frame;
   // - a result for the frame handler is stashed without an add and is the next model update's result, whatever the
   //   switch says, with no call of the game's function;
   // - every hand-over adds its ms once and publishes one tick.
@@ -990,7 +992,8 @@ int wmain() {
     struct Rules {
       bool on = true;          // the switch
       bool passed = true;      // a point ran since the counted frame began
-      bool chance = false;     // this counted frame's point has not run yet
+      // Per point: it has not run in this counted frame yet.
+      std::array<bool, hand_over::POINT_COUNT> chances = {};
       bool handed = false;     // this frame has its hand-over, or its top was not watched
       bool top_clean = true;   // the last watched top result left nothing for the frame handler
       bool stash = false;      // a result waits for the next model update
@@ -1002,7 +1005,7 @@ int wmain() {
     const char* broken = nullptr;
     int step = 0;
     for (; broken == nullptr && step < 4000; ++step) {
-      const uint32_t kind = random() % 10;
+      const uint32_t kind = random() % 12;
       if (kind == 0) {
         rules.on = !rules.on;
         block.core_wanted.store(rules.on ? CORE_HAND_OVER_POINT : 0);
@@ -1012,7 +1015,7 @@ int wmain() {
         if (rules.passed) {
           rules.passed = false;
           rules.handed = false;
-          rules.chance = true;
+          rules.chances.fill(true);
         }
         if (rules.stash) {
           rules.stash = false;
@@ -1032,13 +1035,15 @@ int wmain() {
             rules.handed = true;
           }
         }
-      } else if (rules.on) {
-        // The site's stub calls the point's handler only with the switch on.
+      } else if (kind >= 10 || rules.on) {
+        // The first point's stub calls its handler only with the switch on; the second point's has its own bit, so
+        // its handler is called whatever the switch says.
+        const size_t point_index = ((kind >= 10) ? LATE_POINT : 0);
         const ResultFields& unit = units[random() % units.size()];
-        const bool acts = (rules.chance && !rules.handed && rules.top_clean);
-        Point(unit);
+        const bool acts = (rules.chances[point_index] && !rules.handed && rules.top_clean);
+        Point(unit, AFTER_NOTHING, false, point_index);
         rules.passed = true;
-        rules.chance = false;
+        rules.chances[point_index] = false;
         const std::vector<Call>* expected = &no_calls;
         if (acts && unit.ticked && unit.code == 0) {
           expected = (unit.views ? &ACT : &ACT_WITHOUT_VIEWS);
@@ -1051,8 +1056,8 @@ int wmain() {
           rules.handed = rules.handed || unit.ticked;
         }
         if (calls != *expected) {
-          broken = "the point acts once a counted frame, only after a watched top that did not tick and left nothing "
-                   "for the frame handler";
+          broken = "each point acts once a counted frame, only after a watched top that did not tick and left nothing "
+                   "for the frame handler, and only while the frame has no hand-over";
         }
       }
       if (broken == nullptr
@@ -1064,7 +1069,8 @@ int wmain() {
     if (broken != nullptr) {
       std::printf("FAIL: stream seed %#x, step %d: %s\n", seed, step - 1, broken);
     }
-    Expect(broken == nullptr, "stream: 4000 random model updates, points, switch flips and stashes follow the rules");
+    Expect(broken == nullptr,
+           "stream: 4000 random model updates, calls of both points, switch flips and stashes follow the rules");
   }
 
   // T-H8: the 1000-tick line counts the unit's tick as `point`. 990 frames: every fourth one's top ticks, the others'
@@ -1325,6 +1331,245 @@ int wmain() {
     const ReturnSlots slots = CallFromOneFrame(first->handler.data());
     Expect(slots.direct != 0 && slots.switch_off == slots.direct && slots.switch_on < slots.direct,
            "T-H13: the model update's hook tail-calls with the switch off and calls with it on");
+  }
+
+  // The row's second point (P9, k = 3): the same unit after the frame's engine draw, a second chance in a frame whose
+  // top and first point handed nothing over. `tick_runs`: the tick task's own word, which refuses a point (R4).
+  const auto set_tick_runs = [&](FakeBattle* fake, bool tick_runs) {
+    At<int32_t>(fake->battle.data(), hand_over::BATTLE_TASK_RUNNING) = (tick_runs ? 1 : 0);
+  };
+  // T-K1: the late act. Point 1 finds the tick task still running; it has ended by point 2 of the same frame.
+  {
+    StartPointGame(false);
+    Top(NOT_DUE);
+    set_tick_runs(first, true);
+    Point(TICKED);
+    const bool refused = calls.empty();
+    set_tick_runs(first, false);
+    Point(TICKED, AFTER_NOTHING, false, LATE_POINT);
+    Expect(refused && calls == ACT && bad_arguments == 0 && HandlerTime(first) == TICKED.tick_ms && point.handed
+               && !point.in_unit && HandOverLane() == ENGINE_ACTIVE,
+           "T-K1: point 1 refused (the task runs), point 2 of that frame hands over: the unit's calls, one add, the "
+           "lane active");
+    Top(NOT_DUE);
+    Point(TICKED);
+    Expect(calls == ACT && HandlerTime(first) == 2 * TICKED.tick_ms, "T-K1: the next frame's point 1 is free again");
+  }
+
+  // T-K2: one hand-over a frame across both points (R1).
+  {
+    StartPointGame(false);
+    Top(NOT_DUE);
+    Point(TICKED);
+    const bool acted = (calls == ACT);
+    Point(TICKED, AFTER_NOTHING, false, LATE_POINT);
+    Expect(acted && calls.empty() && HandlerTime(first) == TICKED.tick_ms,
+           "T-K2: point 1 handed over: point 2 of that frame calls nothing");
+    Top(NOT_DUE);
+    Point({.ticked = true, .tick_ms = 100, .views = true, .code = 5});
+    const bool stashed = (calls == STOPPED && point.stash.valid);
+    Point(TICKED, AFTER_NOTHING, false, LATE_POINT);
+    Expect(stashed && calls.empty() && point.stash.valid, "T-K2: point 1 stashed: point 2 of that frame calls nothing");
+    // The next top takes the stash; the frame after it has a top that ticks.
+    Top(NOT_DUE);
+    Point(TICKED);
+    Top(TICKED);
+    Point(TICKED);
+    const bool first_silent = calls.empty();
+    Point(TICKED, AFTER_NOTHING, false, LATE_POINT);
+    Expect(first_silent && calls.empty(), "T-K2: the frame's top ticked: neither point calls");
+    block.core_wanted.store(CORE_HAND_OVER_POINT_2);
+    Top(NOT_DUE);
+    block.core_wanted.store(CORE_HAND_OVER_POINT | CORE_HAND_OVER_POINT_2);
+    Point(TICKED);
+    const bool unwatched_silent = calls.empty();
+    Point(TICKED, AFTER_NOTHING, false, LATE_POINT);
+    Expect(unwatched_silent && calls.empty(),
+           "T-K2: the switch off at the frame's top and on at its points: neither point calls");
+  }
+
+  // T-K3: each point has one chance a counted frame.
+  {
+    StartPointGame(false);
+    Top(NOT_DUE);
+    set_tick_runs(first, true);
+    Point(TICKED);
+    bool silent = calls.empty();
+    Point(TICKED, AFTER_NOTHING, false, LATE_POINT);
+    silent = silent && calls.empty();
+    set_tick_runs(first, false);
+    Point(TICKED, AFTER_NOTHING, false, LATE_POINT);
+    Expect(silent && calls.empty() && !point.handed,
+           "T-K3: point 2 twice in a frame: refused at the first (the task runs), no game call at the second");
+    Top(NOT_DUE);
+    set_tick_runs(first, true);
+    Point(TICKED);
+    set_tick_runs(first, false);
+    Point(TICKED, AFTER_NOTHING, false, LATE_POINT);
+    const bool acted = (calls == ACT);
+    Point(TICKED);
+    Expect(acted && calls.empty(), "T-K3: point 1 again after point 2 handed over in that frame: no game call");
+  }
+
+  // T-K4: point 1's check says the tick is not due; point 2 of that frame has its own chance and runs the unit again.
+  {
+    StartPointGame(false);
+    HandlerTime(first) = 0x100;
+    Top(NOT_DUE);
+    Point(NOT_DUE);
+    const bool first_not_due = (calls == STOPPED && !point.in_unit && !point.handed);
+    Point(NOT_DUE, AFTER_NOTHING, false, LATE_POINT);
+    Expect(first_not_due && calls == STOPPED && !point.in_unit && !point.handed && HandlerTime(first) == 0x100,
+           "T-K4: not due at point 1 and again at point 2: the check between the floating-point calls twice, no add");
+    Top(NOT_DUE);
+    Point(NOT_DUE);
+    const bool not_due_again = (calls == STOPPED && !point.in_unit);
+    Point(TICKED, AFTER_NOTHING, false, LATE_POINT);
+    Expect(not_due_again && calls == ACT && !point.in_unit && point.handed
+               && HandlerTime(first) == 0x100 + TICKED.tick_ms,
+           "T-K4: not due at point 1, due at point 2: point 2 hands over, one add");
+  }
+
+  // T-K5: point 2 alone moves the frames (its own record, and its pass starts the next counted frame).
+  {
+    StartPointGame(false);
+    bool acted = true;
+    const uint32_t frames_before = point.top_frame;
+    for (int frame = 0; frame < 5; ++frame) {
+      Top(NOT_DUE);
+      Point(TICKED, AFTER_NOTHING, false, LATE_POINT);
+      acted = acted && calls == ACT;
+    }
+    Expect(acted && point.top_frame == frames_before + 5 && HandlerTime(first) == 5 * TICKED.tick_ms,
+           "T-K5: five frames with point 2 only: it hands over once in each");
+    for (int call = 0; call < 189; ++call) {
+      Top(NOT_DUE);
+    }
+    Expect(point.top_frame == frames_before + 6, "T-K5: 189 model updates before one point 2 are one frame");
+    Point(TICKED, AFTER_NOTHING, false, LATE_POINT);
+    Expect(calls == ACT, "T-K5: that frame's point 2 hands over");
+  }
+
+  // T-K6: point 2's bit acts only with the row's switch at the frame's top: without it the model update's hook leaves
+  // every frame handed over.
+  {
+    StartPointGame(false);
+    block.core_wanted.store(CORE_HAND_OVER_POINT_2);
+    Top(NOT_DUE);
+    const bool passed_on = (calls == CHECK_ONLY);
+    Point(TICKED, AFTER_NOTHING, false, LATE_POINT);
+    Expect(passed_on && calls.empty() && HandOverLane() == ENGINE_OFF,
+           "T-K6: point 2's bit alone: the top is passed on, point 2 makes no game call, the lane off");
+    block.core_wanted.store(CORE_HAND_OVER_POINT | CORE_HAND_OVER_POINT_2);
+    Top(NOT_DUE);
+    Point(TICKED, AFTER_NOTHING, false, LATE_POINT);
+    Expect(calls == ACT && HandOverLane() == ENGINE_ACTIVE,
+           "T-K6: with the row's switch too, the next frame's point 2 acts");
+  }
+
+  // T-K7: the trace at point 2: its own word in the act and stash lines; the frames are counted at point 1 only.
+  {
+    StartPointGame(true);
+    TickNumber(first) = 200;
+    Top(NOT_DUE);
+    set_tick_runs(first, true);
+    Point(TICKED);
+    set_tick_runs(first, false);
+    Point(TICKED, AFTER_NOTHING, false, LATE_POINT);
+    std::vector<std::string> lines = TraceLines();
+    Expect(calls == ACT && lines.size() == 1 && IsTraceOfUnit(lines.back(), 200, 200, 0, "late point"),
+           "T-K7: armed, point 1 refused, point 2 hands over: one trace line with point 2's word");
+    TickNumber(first) = 300;
+    Top(NOT_DUE);
+    set_tick_runs(first, true);
+    Point(TICKED);
+    set_tick_runs(first, false);
+    const ResultFields for_the_top = {.ticked = true, .tick_ms = 100, .views = true, .code = 7, .end = 1};
+    Point(for_the_top, AFTER_NOTHING, false, LATE_POINT);
+    lines = TraceLines();
+    Expect(calls == STOPPED && lines.size() == 2
+               && lines.back()
+                      == "renodx_attila64: hand-over trace: tick 300 at the top, late point 300 stashed (code 7, end "
+                         "1)",
+           "T-K7: the trace's stash line at point 2, exact");
+    Expect(Top(NOT_DUE) == top_result.data() && top_result == MakeResult(for_the_top) && calls.empty()
+               && !point.stash.valid,
+           "T-K7: a stash made at point 2 is the next top's result, with no game call");
+    // Armed with both points called and neither handing over: the frames count once each, so the "none" line comes at
+    // frame 101 as with point 1 alone (a count at both points would write it at frame 51).
+    TickNumber(first) = 400;
+    set_tick_runs(first, true);
+    for (int frame = 0; frame < 100; ++frame) {
+      Top(NOT_DUE);
+      Point(TICKED);
+      Point(TICKED, AFTER_NOTHING, false, LATE_POINT);
+    }
+    const size_t lines_at_100 = TraceLines().size();
+    Top(NOT_DUE);
+    Point(TICKED);
+    Point(TICKED, AFTER_NOTHING, false, LATE_POINT);
+    lines = TraceLines();
+    Expect(lines_at_100 == 2 && lines.size() == 3
+               && lines.back() == "renodx_attila64: hand-over trace: tick 400: no point hand-over in 100 frames",
+           "T-K7: both points called and refused: no line after frame 100, the none line at frame 101");
+  }
+
+  // T-K8: the 1000-tick line counts both points' ticks as `point`. Its tail, the second point's share, is printed only
+  // while that point's bit is set: with it clear the line is P8's, byte for byte.
+  for (const bool late_bit : {true, false}) {
+    StartPointGame(true);
+    block.core_wanted.store(CORE_HAND_OVER_POINT | (late_bit ? CORE_HAND_OVER_POINT_2 : 0));
+    for (int frame = 0; frame < 1000; ++frame) {
+      Top(NOT_DUE);
+      Point(TICKED, AFTER_NOTHING, true, ((frame % 4 == 0) ? 0 : LATE_POINT));
+    }
+    const std::vector<std::string> lines = HandOverLines();
+    Expect(lines.size() == 1
+               && lines.front()
+                      == (late_bit ? "renodx_attila64: hand-over: 1000 ticks: top 0, point 1000, inline 0, other "
+                                     "threads -, wait mean -, h mean -, late point 750"
+                                   : "renodx_attila64: hand-over: 1000 ticks: top 0, point 1000, inline 0, other "
+                                     "threads -, wait mean -, h mean -"),
+           (late_bit ? "T-K8: point 2's bit set: both points' ticks count as point, the tail has point 2's share"
+                     : "T-K8: point 2's bit clear: the same ticks, the line without the tail"));
+  }
+  {
+    StartPointGame(true);
+    block.core_wanted.store(CORE_HAND_OVER_POINT | CORE_HAND_OVER_POINT_2);
+    for (int frame = 0; frame < 1000; ++frame) {
+      Top(NOT_DUE);
+      Point(TICKED, AFTER_NOTHING, true, LATE_POINT);
+    }
+    const std::vector<std::string> lines = HandOverLines();
+    Expect(lines.size() == 1
+               && lines.front()
+                      == "renodx_attila64: hand-over: 1000 ticks: top 0, point 1000, inline 0, other threads -, wait "
+                         "mean -, h mean -, late point 1000",
+           "T-K8: 1000 ticks handed over at point 2 only: top + point + inline = 1000, all of them late");
+  }
+
+  // T-K9: neither point outlives what it stands on.
+  {
+    StartPointGame(false);
+    Top(NOT_DUE);
+    Point(NOT_DUE);
+    const bool first_checked = (calls == STOPPED);
+    Point(NOT_DUE, AFTER_NOTHING, false, LATE_POINT);
+    const bool second_checked = (calls == STOPPED);
+    bool silent = true;
+    for (int call = 0; call < 1000; ++call) {
+      Point(TICKED, AFTER_NOTHING, false, ((call % 2 == 0) ? 0 : LATE_POINT));
+      silent = silent && calls.empty();
+    }
+    Expect(first_checked && second_checked && silent,
+           "T-K9: one check at each point in a frame, then no model update (the battle is over): 1000 calls of both "
+           "points in turn, no game call");
+    ClearLog();
+    Top(NOT_DUE);
+    world.handlers[0] = second->handler.data();
+    Point(TICKED, AFTER_NOTHING, false, LATE_POINT);
+    Expect(calls.empty() && LoggedCount("hand-over") == 0,
+           "T-K9: the manager runs another handler than the last model update's: point 2 makes no game call, no line");
   }
   hand_over::code_read = false;
   block.core_wanted.store(0);

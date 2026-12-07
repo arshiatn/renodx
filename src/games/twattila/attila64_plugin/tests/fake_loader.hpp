@@ -578,8 +578,10 @@ static Plugin ExpectPluginDll(const LoaderApi& api, const wchar_t* dll_path, boo
              && lines_with("renodx_attila64: hand-over: game code differs (")
                     == ((hand_over_lane == ENGINE_CODE_DIFFERS) ? 1 : 0)
              && !Logged("CHECK_ENTRY: first call") && !Logged("TICK_ENTRY: first call")
-             && !Logged("HANDOVER_POINT_1: first call"),
-         "the hand-over row by default: its init line, one task fetch line, a code line only for other code, no call");
+             && !Logged("HANDOVER_POINT_1: first call") && !Logged("HANDOVER_POINT_2: first call")
+             && !Logged("test key HandOverPoints"),
+         "the hand-over row by default: its init line, one task fetch line, a code line only for other code, no call, "
+         "no test key line");
   // Every engine value checked once and published; nothing restart-only without its key.
   char tweaks_line[96];
   std::snprintf(tweaks_line, sizeof(tweaks_line), "renodx_attila64: tweaks: %zu checked, %zu ok, 2 absent, restart-only: 0 applied",
