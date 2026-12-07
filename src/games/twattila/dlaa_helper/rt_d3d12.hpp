@@ -3880,6 +3880,8 @@ class RtScene12 {
     for (size_t index = 0; index < slots_.size(); ++index) {
       uses_->External(std::format("slot{}_ptlas_device", index));
     }
+    // Only copies write the set pool; NVAPI's template builds read it as their index buffer (fcr_ R1).
+    uses_->External("set_pool");
     use_file_ << uses_->TakeRows() << uses_->ExternalRows();
     uses_.reset();
     use_file_.close();
