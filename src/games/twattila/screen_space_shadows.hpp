@@ -138,9 +138,9 @@ static ExtraOcclusion extra_occlusion = nullptr;
 // its G-buffer depth, the occlusion to bind instead, or null (no smoke).
 using OcclusionFilter = ID3D11ShaderResourceView* (*)(ID3D11DeviceContext*, ID3D11ShaderResourceView*, const light_bounce::SunDraw&, ID3D11ShaderResourceView*);
 static OcclusionFilter smoke_occlusion = nullptr;
-// The shadow levels' coverage put back into Bend's mask before the others (Attila 64: shadow_coverage::Fallback), the
-// same signature: given the mask, the occlusion to bind instead, or null (the mask as it is). Called under runtime.mutex
-// (it reads Runtime::shadow_constants_hashes).
+// The shadow levels' coverage put back into Bend's mask (null: none) before the others (Attila 64:
+// shadow_coverage::Fallback), the same signature: given the mask, the occlusion to bind instead, or null (the mask as it
+// is). Called under runtime.mutex (it reads Runtime::shadow_constants_hashes).
 static OcclusionFilter coverage_fallback = nullptr;
 constexpr UINT DISPATCH_COUNT = 8;  // Bend's most
 
@@ -1735,10 +1735,11 @@ constexpr auto OnSunDraw = []<typename T, typename Context>(
         if (runtime.settings.enabled && runtime.computed_frame == runtime.frame) {
           const auto& mask = ((runtime.soft_frame == runtime.frame) ? runtime.objects.soft_srv : runtime.objects.occlusion_srv);
           occlusion = mask.Get();
-          if (internal::coverage_fallback != nullptr) {
-            if (auto* covered = internal::coverage_fallback(native, occlusion, sun_draw, depth_view.Get()); covered != nullptr) {
-              occlusion = covered;
-            }
+        }
+        // Bend's mask, or none (Screen-Space Shadows off: t49 reads 0), with the shadow levels' coverage put back.
+        if (internal::coverage_fallback != nullptr) {
+          if (auto* covered = internal::coverage_fallback(native, occlusion, sun_draw, depth_view.Get()); covered != nullptr) {
+            occlusion = covered;
           }
         }
         if (internal::extra_occlusion != nullptr) {

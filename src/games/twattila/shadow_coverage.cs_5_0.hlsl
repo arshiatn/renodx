@@ -34,7 +34,7 @@ cbuffer shadow_coverage_settings : register(b2) {
 };
 
 Texture2D<float4> t_depth : register(t0);  // the sun draw's G-buffer depth channel (x)
-Texture2D<float> t_mask : register(t1);    // this frame's t49
+Texture2D<float> t_mask : register(t1);    // this frame's t49 (Screen-Space Shadows off: unbound, 0)
 Texture2D<float> t_atlas : register(t2);   // g_tShadowBuffer_SM50
 SamplerComparisonState s_atlas : register(s0);  // sShadowBuffer_SM50
 RWTexture2D<unorm float> t_rw_mask : register(u0);

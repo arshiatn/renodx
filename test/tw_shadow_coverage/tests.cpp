@@ -22,6 +22,7 @@
 // 6. Patterned tiles (the kernel's weights matter), levels 0 and 1 failing: G and D fractional.
 // 7. A finer level covers xy but not z: level 1 fails; level 0's rectangle holds the receiver, its light-space depth
 //    (-0.5) does not, so the fallback is level 2 (shadowed), not level 0 (lit at that depth); such pixels counted.
+// 8. No mask (Screen-Space Shadows off: t1 unbound, reads 0), as case 2: t49' = 1 - D / G where changed, else 0.
 // tests.exe <shadow_coverage.cso> [--gpu] [--size W H]
 #include <windows.h>
 #include <d3d11.h>
@@ -71,6 +72,7 @@ struct Case {
   std::array<bool, 4> shifted;
   bool pattern = false;  // every tile's lit texels shadowed where (3 x + 5 y) mod 7 < 3
   std::array<float, 4> depths = {RECEIVER, RECEIVER, RECEIVER, RECEIVER};  // the receiver's depth in each level's map
+  bool no_mask = false;  // t1 unbound (Screen-Space Shadows off)
 };
 
 struct Device {
@@ -366,7 +368,7 @@ int Run(const Device& gpu, const std::vector<uint8_t>& code, UINT width, UINT he
     return true;
   };
 
-  const std::array<Case, 7> cases = {{
+  const std::array<Case, 8> cases = {{
       {.name = "1 every level covers", .tiles = {1.f, 0.f, 0.f, 1.f}, .shifted = {false, false, false, false}},
       {.name = "2 levels 0 and 1 fail", .tiles = {1.f, 0.f, 0.f, 1.f}, .shifted = {true, true, false, false}},
       {.name = "3 no level covers", .tiles = {1.f, 0.f, 0.f, 1.f}, .shifted = {true, true, true, true}},
@@ -374,6 +376,7 @@ int Run(const Device& gpu, const std::vector<uint8_t>& code, UINT width, UINT he
       {.name = "5 fractional D", .tiles = {0.f, 1.f, 1.f, 1.f}, .shifted = {false, true, false, false}},
       {.name = "6 patterned tiles", .tiles = {1.f, 1.f, 1.f, 1.f}, .shifted = {true, true, false, false}, .pattern = true},
       {.name = "7 a finer level's depth", .tiles = {1.f, 1.f, 0.f, 1.f}, .shifted = {false, true, false, false}, .depths = {-0.5f, RECEIVER, RECEIVER, RECEIVER}},
+      {.name = "8 no mask", .tiles = {1.f, 0.f, 0.f, 1.f}, .shifted = {true, true, false, false}, .no_mask = true},
   }};
   int failures = 0;
   for (const Case& test : cases) {
@@ -420,7 +423,7 @@ int Run(const Device& gpu, const std::vector<uint8_t>& code, UINT width, UINT he
     constexpr std::array<UINT, 4> ZEROS = {};
     context->ClearUnorderedAccessViewUint(counters_uav.Get(), ZEROS.data());
     const std::array<ID3D11UnorderedAccessView*, 2> uavs = {output_uav.Get(), counters_uav.Get()};
-    const std::array<ID3D11ShaderResourceView*, 3> views = {depth_view.Get(), mask_view.Get(), atlas_view.Get()};
+    const std::array<ID3D11ShaderResourceView*, 3> views = {depth_view.Get(), (test.no_mask ? nullptr : mask_view.Get()), atlas_view.Get()};
     const std::array<ID3D11Buffer*, 3> buffers = {camera_buffer.Get(), shadow_buffer.Get(), settings_buffer.Get()};
     context->CSSetShader(shader.Get(), nullptr, 0);
     context->CSSetUnorderedAccessViews(0, 2, uavs.data(), nullptr);
@@ -453,7 +456,8 @@ int Run(const Device& gpu, const std::vector<uint8_t>& code, UINT width, UINT he
         // As the shader: the pixel's centre times camera c29's reciprocals.
         const float ndc_x = (((static_cast<float>(x) + 0.5f) * camera[29][2]) * 2.f) - 1.f;
         const float ndc_y = 1.f - (((static_cast<float>(y) + 0.5f) * camera[29][3]) * 2.f);
-        const Reference reference = Expect(test, atlas, ndc_x, ndc_y, depths[at], static_cast<float>(masks[at]) / 255.f);
+        const uint8_t input = test.no_mask ? 0 : masks[at];
+        const Reference reference = Expect(test, atlas, ndc_x, ndc_y, depths[at], static_cast<float>(input) / 255.f);
         for (size_t level = 0; level < 4; ++level) {
           failed_levels[level] += reference.failed_levels[level] ? 1 : 0;
         }
@@ -474,8 +478,8 @@ int Run(const Device& gpu, const std::vector<uint8_t>& code, UINT width, UINT he
           }
         } else {
           unchanged_failed += reference.failed ? 1 : 0;
-          if (output[at] != masks[at]) {
-            if (exact_off++ < 4) std::printf("  %s: (%u, %u) unchanged: %u, the input %u\n", test.name, x, y, output[at], masks[at]);
+          if (output[at] != input) {
+            if (exact_off++ < 4) std::printf("  %s: (%u, %u) unchanged: %u, the input %u\n", test.name, x, y, output[at], input);
           }
         }
       }
@@ -503,6 +507,7 @@ int Run(const Device& gpu, const std::vector<uint8_t>& code, UINT width, UINT he
       case '5': passed = passed && fractional > 0 && counts[1] > 0 && counts[0] == 0 && counts[2] == 0; break;
       case '6': passed = passed && fractional > 0 && counts[0] > 0 && counts[1] > 0; break;
       case '7': passed = passed && changed > 0 && depth_refused > 0; break;
+      case '8': passed = passed && changed > 0 && counts[0] > 0 && counts[1] > 0; break;
       default:  break;
     }
     if (!passed) {

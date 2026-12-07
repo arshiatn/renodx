@@ -42,8 +42,9 @@
 // (screen_space_shadows' coverage_fallback), one compute pass (shadow_coverage.cs_5_0.hlsl: its comment cites MSCSM's
 // map-based selection and how ours differs) reads the game's own camera_VS_PS, shadowmap_PS (cb1), atlas and comparison
 // sampler as the draw binds them, the G-buffer's depth and Bend's mask, and writes the mask the sun draws read at t49 this
-// frame: the failed levels' samples taken from the finest level that covers the pixel. Every other frame runs nothing. Off
-// under Ray-Traced Shadows (no Bend mask there: screen_space_shadows is off) and with the game's MSAA. D3D11.
+// frame: the failed levels' samples taken from the finest level that covers the pixel. Every other frame runs nothing. With
+// Screen-Space Shadows off it writes over no mask (t49 reads 0: t49' = 1 - D / G). Off under Ray-Traced Shadows and with
+// the game's MSAA. D3D11.
 namespace twattila::shadow_coverage {
 
 using Microsoft::WRL::ComPtr;
@@ -78,7 +79,7 @@ struct DeviceObjects {
   ComPtr<ID3D11ShaderResourceView> mask_srv;
 };
 
-// The traced frame's masks (the proof dump): Bend's (null: none, reads 0) and ours, copied for the next present.
+// The traced frame's masks (the proof dump): Bend's (null: none, all 0) and ours, copied for the next present.
 struct Dump {
   ComPtr<ID3D11Texture2D> input;
   ComPtr<ID3D11Texture2D> output;
@@ -121,14 +122,15 @@ inline void OnBindTargets(reshade::api::command_list* cmd_list, uint32_t, const 
   }
 }
 
-// A patched sun draw's occlusion (screen_space_shadows::SetCoverageFallback): on a resting frame Bend's `occlusion` with the
-// failed levels' shadow put back, else null (`occlusion` as it is). `depth`: the draw's G-buffer depth channel.
+// A patched sun draw's occlusion (screen_space_shadows::SetCoverageFallback): on a resting frame Bend's `occlusion` (null:
+// none, reads 0) with the failed levels' shadow put back, else null (`occlusion` as it is). `depth`: the draw's G-buffer depth
+// channel, whose size Bend's mask has.
 inline ID3D11ShaderResourceView* Fallback(ID3D11DeviceContext* native, ID3D11ShaderResourceView* occlusion, const light_bounce::SunDraw& draw,
                                           ID3D11ShaderResourceView* depth) {
   auto& runtime = internal::runtime;
   const std::unique_lock lock(runtime.mutex);
   auto& objects = runtime.objects;
-  if (!runtime.enabled || occlusion == nullptr || depth == nullptr) return nullptr;
+  if (!runtime.enabled || depth == nullptr) return nullptr;
   // Only a sun shader whose own constants are the ones the pass reads (the caller holds screen_space_shadows' lock).
   if (!screen_space_shadows::internal::runtime.shadow_constants_hashes.contains(draw.shader_hash)) {
     if (runtime.unknown_hashes.insert(draw.shader_hash).second) {
@@ -217,15 +219,16 @@ inline ID3D11ShaderResourceView* Fallback(ID3D11DeviceContext* native, ID3D11Sha
   }
   D3D11_SHADER_RESOURCE_VIEW_DESC depth_desc = {};
   depth->GetDesc(&depth_desc);
-  ComPtr<ID3D11Resource> mask_resource;
-  occlusion->GetResource(mask_resource.GetAddressOf());
-  ComPtr<ID3D11Texture2D> mask_texture;
+  ComPtr<ID3D11Resource> depth_resource;
+  depth->GetResource(depth_resource.GetAddressOf());
+  ComPtr<ID3D11Texture2D> depth_texture;
   if (!comparison || camera_desc.ByteWidth < internal::CAMERA_BYTES || shadow_desc.ByteWidth < screen_space_shadows::internal::SHADOW_CONSTANTS_BYTES
-      || depth_desc.ViewDimension != D3D11_SRV_DIMENSION_TEXTURE2D || FAILED(mask_resource.As(&mask_texture))) {
+      || depth_desc.ViewDimension != D3D11_SRV_DIMENSION_TEXTURE2D || FAILED(depth_resource.As(&depth_texture))) {
     return nullptr;
   }
   D3D11_TEXTURE2D_DESC mask_desc = {};
-  mask_texture->GetDesc(&mask_desc);
+  depth_texture->GetDesc(&mask_desc);
+  mask_desc.Format = DXGI_FORMAT_R8_UNORM;  // Bend's mask's
 
   ComPtr<ID3D11Device> device;
   native->GetDevice(device.GetAddressOf());
@@ -294,16 +297,20 @@ inline ID3D11ShaderResourceView* Fallback(ID3D11DeviceContext* native, ID3D11Sha
     native->CopyResource(objects.counters_read.Get(), objects.counters.Get());
     // The proof dump: this frame's input and output masks, read at the next present (one frame, nothing kept).
     runtime.traced_atlas_drawn_frame = runtime.atlas_drawn_frame.load(std::memory_order_relaxed);
-    D3D11_TEXTURE2D_DESC staging_desc = mask_desc;
-    staging_desc.Usage = D3D11_USAGE_STAGING;
-    staging_desc.BindFlags = 0;
-    staging_desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
-    staging_desc.MiscFlags = 0;
+    const D3D11_TEXTURE2D_DESC staging_desc = {.Width = objects.width, .Height = objects.height, .MipLevels = 1, .ArraySize = 1,
+                                               .Format = mask_desc.Format, .SampleDesc = {.Count = 1}, .Usage = D3D11_USAGE_STAGING,
+                                               .CPUAccessFlags = D3D11_CPU_ACCESS_READ};
     ComPtr<ID3D11Resource> output;
     objects.mask_srv->GetResource(output.GetAddressOf());
-    if (SUCCEEDED(device->CreateTexture2D(&staging_desc, nullptr, runtime.dump.input.GetAddressOf()))
+    ComPtr<ID3D11Resource> input;
+    if (occlusion != nullptr) {
+      occlusion->GetResource(input.GetAddressOf());
+    }
+    if ((!input || SUCCEEDED(device->CreateTexture2D(&staging_desc, nullptr, runtime.dump.input.GetAddressOf())))
         && SUCCEEDED(device->CreateTexture2D(&staging_desc, nullptr, runtime.dump.output.GetAddressOf()))) {
-      native->CopyResource(runtime.dump.input.Get(), mask_texture.Get());
+      if (input) {
+        native->CopyResource(runtime.dump.input.Get(), input.Get());
+      }
       native->CopyResource(runtime.dump.output.Get(), output.Get());
     } else {
       renodx::utils::log::w("[Total War] Shadow coverage: no staging for its proof dump.");
@@ -317,7 +324,7 @@ inline ID3D11ShaderResourceView* Fallback(ID3D11DeviceContext* native, ID3D11Sha
   return objects.mask_srv.Get();
 }
 
-// Every present: on or off (Attila 64, Bend's mask on, raster sun shadows, the bench's RENODX_TW_SHADOW_COVERAGE not 0), a
+// Every present: on or off (Attila 64, raster sun shadows, the bench's RENODX_TW_SHADOW_COVERAGE not 0), a
 // new frame; a counted trace read (waits for the GPU, once) into ReShade.log and the traced frame's file. Off: its memory back.
 inline void Update(bool enabled) {
   auto& runtime = internal::runtime;
@@ -332,19 +339,20 @@ inline void Update(bool enabled) {
       context->Unmap(runtime.objects.counters_read.Get(), 0);
       // The proof dump: in and out (R8, raw and 8-bit BMP) and where they differ (BMP, 255), by the frame trace's file.
       std::string dump_text = "no dump";
-      if (runtime.dump.input && runtime.dump.output) {
+      if (runtime.dump.output) {
         D3D11_TEXTURE2D_DESC desc = {};
         runtime.dump.output->GetDesc(&desc);
         std::array<std::vector<uint8_t>, 3> images;  // in, out, diff
         bool read = true;
         for (size_t index = 0; index < 2; ++index) {
+          images[index].resize(size_t{desc.Width} * desc.Height);
           ID3D11Texture2D* staging = (index == 0 ? runtime.dump.input : runtime.dump.output).Get();
+          if (staging == nullptr) continue;
           D3D11_MAPPED_SUBRESOURCE texels = {};
           if (FAILED(context->Map(staging, 0, D3D11_MAP_READ, 0, &texels))) {
             read = false;
             continue;
           }
-          images[index].resize(size_t{desc.Width} * desc.Height);
           for (UINT y = 0; y < desc.Height; ++y) {
             std::memcpy(images[index].data() + (size_t{y} * desc.Width), static_cast<const uint8_t*>(texels.pData) + (size_t{y} * texels.RowPitch),
                         desc.Width);

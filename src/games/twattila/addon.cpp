@@ -2295,7 +2295,7 @@ void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchain* swap
   sss_settings.enabled = sss_settings.enabled && !rt_settings.sun_shadows;
   twattila::screen_space_shadows::Update(swapchain, sss_settings);
   if constexpr (ATTILA64) {
-    twattila::shadow_coverage::Update(shadow_coverage_on && sss_settings.enabled);
+    twattila::shadow_coverage::Update(shadow_coverage_on && !rt_settings.sun_shadows);
   }
   // The rays bring their own smoke.
   auto smoke_map_settings = smoke_map_sliders;
