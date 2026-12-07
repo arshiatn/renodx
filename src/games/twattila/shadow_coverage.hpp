@@ -12,11 +12,14 @@
 #include <atomic>
 #include <cstdint>
 #include <cstring>
+#include <filesystem>
 #include <format>
+#include <fstream>
 #include <mutex>
 #include <shared_mutex>
 #include <string>
 #include <utility>
+#include <vector>
 
 #include <include/reshade.hpp>
 
@@ -74,34 +77,43 @@ struct DeviceObjects {
   ComPtr<ID3D11ShaderResourceView> mask_srv;
 };
 
+// The traced frame's masks (the proof dump): Bend's (null: none, reads 0) and ours, copied for the next present.
+struct Dump {
+  ComPtr<ID3D11Texture2D> input;
+  ComPtr<ID3D11Texture2D> output;
+};
+
 struct Runtime {
   std::shared_mutex mutex;
   bool enabled = false;
   uint64_t frame = 0;
+  // The atlas the main view's sun draws read (learned at the frame's first; 0: none yet) and the last frame it was bound
+  // as a depth target in (OnBindTargets: under the shared lock, hence atomic). Resting: neither changed this frame.
+  uint64_t atlas = 0;
+  std::atomic<uint64_t> atlas_drawn_frame = 0;
   uint64_t computed_frame = UINT64_MAX;
   bool covered = false;       // this frame's t49 is ours (computed_frame)
   bool trace_wanted = false;  // a traced frame asked: counted at the next resting frame
   bool trace_read = false;    // counted: read at the next present
   uint64_t traced_frame = 0;
+  uint64_t traced_atlas_drawn_frame = 0;
+  Dump dump;
   DeviceObjects objects;
 };
 
 static Runtime runtime;
 static bool installed = false;
-// The atlas the main view's sun draws read (learned at the frame's first; 0: none yet) and whether it was bound as a depth
-// target since the last present.
-static std::atomic<uint64_t> atlas = 0;
-static std::atomic_bool atlas_drawn = false;
 
 }  // namespace internal
 
 // Any draw target bind: the atlas bound as the depth target means the game draws into it this frame.
 inline void OnBindTargets(reshade::api::command_list* cmd_list, uint32_t, const reshade::api::resource_view*,
                           reshade::api::resource_view dsv) {
-  const uint64_t atlas = internal::atlas.load(std::memory_order_relaxed);
-  if (dsv.handle == 0 || atlas == 0) return;
-  if (cmd_list->get_device()->get_resource_from_view(dsv).handle == atlas) {
-    internal::atlas_drawn.store(true, std::memory_order_relaxed);
+  if (dsv.handle == 0) return;
+  auto& runtime = internal::runtime;
+  const std::shared_lock lock(runtime.mutex);
+  if (runtime.atlas != 0 && cmd_list->get_device()->get_resource_from_view(dsv).handle == runtime.atlas) {
+    runtime.atlas_drawn_frame.store(runtime.frame, std::memory_order_relaxed);
   }
 }
 
@@ -141,9 +153,9 @@ inline ID3D11ShaderResourceView* Fallback(ID3D11DeviceContext* native, ID3D11Sha
       atlas = reinterpret_cast<uintptr_t>(resource.Get());
     }
   }
-  // Resting: the atlas known from an earlier frame and not drawn into since the last present.
-  const uint64_t known = internal::atlas.exchange(atlas, std::memory_order_relaxed);
-  if (atlas == 0 || known != atlas || internal::atlas_drawn.load(std::memory_order_relaxed)) return nullptr;
+  // Resting: the atlas known from an earlier frame and not drawn into this frame.
+  const uint64_t known = std::exchange(runtime.atlas, atlas);
+  if (atlas == 0 || known != atlas || runtime.atlas_drawn_frame.load(std::memory_order_relaxed) == runtime.frame) return nullptr;
 
   std::array<ID3D11SamplerState*, 16> samplers = {};
   native->PSGetSamplers(0, static_cast<UINT>(samplers.size()), samplers.data());
@@ -245,6 +257,23 @@ inline ID3D11ShaderResourceView* Fallback(ID3D11DeviceContext* native, ID3D11Sha
   }
   if (trace) {
     native->CopyResource(objects.counters_read.Get(), objects.counters.Get());
+    // The proof dump: this frame's input and output masks, read at the next present (one frame, nothing kept).
+    runtime.traced_atlas_drawn_frame = runtime.atlas_drawn_frame.load(std::memory_order_relaxed);
+    D3D11_TEXTURE2D_DESC staging_desc = mask_desc;
+    staging_desc.Usage = D3D11_USAGE_STAGING;
+    staging_desc.BindFlags = 0;
+    staging_desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+    staging_desc.MiscFlags = 0;
+    ComPtr<ID3D11Resource> output;
+    objects.mask_srv->GetResource(output.GetAddressOf());
+    if (SUCCEEDED(device->CreateTexture2D(&staging_desc, nullptr, runtime.dump.input.GetAddressOf()))
+        && SUCCEEDED(device->CreateTexture2D(&staging_desc, nullptr, runtime.dump.output.GetAddressOf()))) {
+      native->CopyResource(runtime.dump.input.Get(), mask_texture.Get());
+      native->CopyResource(runtime.dump.output.Get(), output.Get());
+    } else {
+      renodx::utils::log::w("[Total War] Shadow coverage: no staging for its proof dump.");
+      runtime.dump = {};
+    }
     runtime.trace_wanted = false;
     runtime.trace_read = true;
     runtime.traced_frame = runtime.frame;
@@ -266,10 +295,91 @@ inline void Update(bool enabled) {
       std::array<uint32_t, internal::COUNTERS> counts = {};
       std::memcpy(counts.data(), mapped.pData, sizeof(counts));
       context->Unmap(runtime.objects.counters_read.Get(), 0);
+      // The proof dump: in and out (R8, raw and 8-bit BMP) and where they differ (BMP, 255), by the frame trace's file.
+      std::string dump_text = "no dump";
+      if (runtime.dump.input && runtime.dump.output) {
+        D3D11_TEXTURE2D_DESC desc = {};
+        runtime.dump.output->GetDesc(&desc);
+        std::array<std::vector<uint8_t>, 3> images;  // in, out, diff
+        bool read = true;
+        for (size_t index = 0; index < 2; ++index) {
+          ID3D11Texture2D* staging = (index == 0 ? runtime.dump.input : runtime.dump.output).Get();
+          D3D11_MAPPED_SUBRESOURCE texels = {};
+          if (FAILED(context->Map(staging, 0, D3D11_MAP_READ, 0, &texels))) {
+            read = false;
+            continue;
+          }
+          images[index].resize(size_t{desc.Width} * desc.Height);
+          for (UINT y = 0; y < desc.Height; ++y) {
+            std::memcpy(images[index].data() + (size_t{y} * desc.Width), static_cast<const uint8_t*>(texels.pData) + (size_t{y} * texels.RowPitch),
+                        desc.Width);
+          }
+          context->Unmap(staging, 0);
+        }
+        if (read) {
+          images[2].resize(images[0].size());
+          size_t differing = 0;
+          for (size_t at = 0; at < images[2].size(); ++at) {
+            const bool differs = images[0][at] != images[1][at];
+            images[2][at] = differs ? 255 : 0;
+            differing += differs ? 1 : 0;
+          }
+          std::filesystem::path folder;
+          {
+            const std::lock_guard trace_lock(frame_trace::internal::state.mutex);
+            folder = frame_trace::internal::state.folder;
+          }
+          // An 8-bit grey BMP: 14 + 40 header bytes, 256 palette entries, rows bottom up padded to 4 bytes.
+          const uint32_t row_bytes = (desc.Width + 3u) & ~3u;
+          const uint32_t pixel_offset = 14u + 40u + (256u * 4u);
+          std::array<uint8_t, 14 + 40> header = {'B', 'M'};
+          const auto put = [&header](size_t at, uint32_t value, size_t bytes) {
+            for (size_t index = 0; index < bytes; ++index) {
+              header[at + index] = static_cast<uint8_t>(value >> (8 * index));
+            }
+          };
+          put(2, pixel_offset + (row_bytes * desc.Height), 4);
+          put(10, pixel_offset, 4);
+          put(14, 40, 4);
+          put(18, desc.Width, 4);
+          put(22, desc.Height, 4);
+          put(26, 1, 2);
+          put(28, 8, 2);
+          put(46, 256, 4);
+          std::array<uint8_t, 256 * 4> palette = {};
+          for (uint32_t grey = 0; grey < 256; ++grey) {
+            palette[(grey * 4) + 0] = palette[(grey * 4) + 1] = palette[(grey * 4) + 2] = static_cast<uint8_t>(grey);
+          }
+          const std::vector<uint8_t> padding(row_bytes - desc.Width, 0);
+          const std::string stem = std::format("shadow_coverage_{}_{}x{}", runtime.traced_frame, desc.Width, desc.Height);
+          bool written = true;
+          for (size_t index = 0; index < images.size(); ++index) {
+            constexpr std::array<const char*, 3> NAMES = {"in", "out", "diff"};
+            if (index < 2) {
+              std::ofstream raw(folder / std::format("{}_{}.raw", stem, NAMES[index]), std::ios::binary | std::ios::trunc);
+              raw.write(reinterpret_cast<const char*>(images[index].data()), static_cast<std::streamsize>(images[index].size()));
+              written = written && raw.good();
+            }
+            std::ofstream bmp(folder / std::format("{}_{}.bmp", stem, NAMES[index]), std::ios::binary | std::ios::trunc);
+            bmp.write(reinterpret_cast<const char*>(header.data()), header.size());
+            bmp.write(reinterpret_cast<const char*>(palette.data()), palette.size());
+            for (UINT y = desc.Height; y-- > 0;) {
+              bmp.write(reinterpret_cast<const char*>(images[index].data() + (size_t{y} * desc.Width)), desc.Width);
+              bmp.write(reinterpret_cast<const char*>(padding.data()), static_cast<std::streamsize>(padding.size()));
+            }
+            written = written && bmp.good();
+          }
+          dump_text = std::format("dump {}{} ({} pixels differ)", stem, (written ? "_*" : " not written"), differing);
+        } else {
+          dump_text = "dump not read";
+        }
+      }
+      runtime.dump = {};
       const std::string line = std::format(
-          "shadow coverage (O3), frame {}: failed samples by level {} {} {} {}; pixels with a failed level {}; changed {}; "
-          "no level covering {}; game shadow 0 {}",
-          runtime.traced_frame, counts[0], counts[1], counts[2], counts[3], counts[4], counts[5], counts[6], counts[7]);
+          "shadow coverage (O3), frame {}: atlas drawn at frame {}; failed samples by level {} {} {} {}; pixels with a failed "
+          "level {}; changed {}; no level covering {}; game shadow 0 {}; {}",
+          runtime.traced_frame, runtime.traced_atlas_drawn_frame, counts[0], counts[1], counts[2], counts[3], counts[4], counts[5],
+          counts[6], counts[7], dump_text);
       renodx::utils::log::i("[Total War] ", line);
       frame_trace::Mark(line);
     } else {
@@ -279,11 +389,11 @@ inline void Update(bool enabled) {
   runtime.trace_read = false;
   runtime.enabled = enabled;
   ++runtime.frame;
-  internal::atlas_drawn.store(false, std::memory_order_relaxed);
   if (!enabled) {
     runtime.objects = {};
+    runtime.dump = {};
     runtime.trace_wanted = false;
-    internal::atlas.store(0, std::memory_order_relaxed);
+    runtime.atlas = 0;
   }
 }
 
@@ -295,7 +405,8 @@ inline void OnDestroyDevice(reshade::api::device* device) {
   const std::unique_lock lock(internal::runtime.mutex);
   if (internal::runtime.objects.device.Get() == native) {
     internal::runtime.objects = {};
-    internal::atlas.store(0, std::memory_order_relaxed);
+    internal::runtime.dump = {};
+    internal::runtime.atlas = 0;
   }
 }
 
@@ -313,7 +424,8 @@ inline void Uninstall() {
   reshade::unregister_event<reshade::addon_event::destroy_device>(OnDestroyDevice);
   const std::unique_lock lock(internal::runtime.mutex);
   internal::runtime.objects = {};
-  internal::atlas.store(0, std::memory_order_relaxed);
+  internal::runtime.dump = {};
+  internal::runtime.atlas = 0;
 }
 
 }  // namespace twattila::shadow_coverage
