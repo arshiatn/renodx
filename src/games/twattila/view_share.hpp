@@ -64,7 +64,7 @@ using Microsoft::WRL::ComPtr;
 constexpr uint32_t SLOT = 12;
 constexpr uint32_t OP_DIV = 14, OP_EQ = 24, OP_FTOU = 28, OP_CUSTOMDATA = 53, OP_MAD = 50, OP_MOV = 54, OP_MOVC = 55,
                    OP_MUL = 56, OP_UTOF = 86;
-constexpr uint32_t OP_ITOF = 43, OP_RESINFO = 61;
+constexpr uint32_t OP_ITOF = 43, OP_MAX = 52, OP_RESINFO = 61;
 constexpr uint32_t OP_LD = 45, OP_SAMPLE = 69, OP_SAMPLE_C = 70, OP_SAMPLE_C_LZ = 71, OP_SAMPLE_L = 72, OP_SAMPLE_D = 73,
                    OP_SAMPLE_B = 74, OP_GATHER4 = 109, OP_GATHER4_C = 126, OP_GATHER4_PO = 127, OP_GATHER4_PO_C = 128;
 constexpr uint32_t OP_DCL_RESOURCE = 88, OP_DCL_CONSTANT_BUFFER = 89, OP_DCL_TEMPS = 104, OP_DCL_GLOBAL_FLAGS = 106;
@@ -418,7 +418,7 @@ inline Patched Patch(std::span<const uint8_t> code, const Reflection& reflection
   }
   if (temps_at == 0) return result;
 
-  enum class Kind { NDC, PROJECTED, REGION, SPLIT, WHOLE, OFFSET };
+  enum class Kind { NDC, PROJECTED, REGION, SPLIT, WHOLE, OFFSET, FOOTPRINT };
   struct Site {
     size_t instruction = 0;
     Kind kind = Kind::NDC;
@@ -427,6 +427,39 @@ inline Patched Patch(std::span<const uint8_t> code, const Reflection& reflection
   std::vector<Site> sites;
   // The projected uvs Patch leaves in the view's units (a texel address's uv, one the game maps to its viewport itself).
   std::vector<size_t> view_unit_projections;
+  // The temp components an operand of `reader` reads for the components `reader` writes.
+  const auto read_for_written = [](const Instruction& reader, const Operand& operand) {
+    uint32_t components_read = 0;
+    for (uint32_t component = 0; component < 4; ++component) {
+      if ((reader.operands[0].select & (1u << component)) != 0) components_read |= 1u << SourceComponent(operand, component);
+    }
+    return components_read;
+  };
+  // Whether temp `factor`'s `needed` components before instruction `before` are a texture's size (resinfo, through mov,
+  // utof, itof and max: both of its operands).
+  const auto texture_size = [&](const auto& self, const Operand& factor, size_t before, uint32_t needed, int depth) -> bool {
+    if (depth > 4 || factor.type != TYPE_TEMP || factor.relative) return false;
+    for (size_t at = before; at-- > 0;) {
+      const Instruction& writer = instructions[at];
+      const auto& operands = writer.operands;
+      if (operands.empty() || operands[0].type != TYPE_TEMP || operands[0].mode != 0 || operands[0].relative
+          || operands[0].index[0] != factor.index[0] || (operands[0].select & needed) == 0) {
+        continue;
+      }
+      if (writer.opcode == OP_RESINFO) return true;
+      const bool moved = (writer.opcode == OP_MOV || writer.opcode == OP_UTOF || writer.opcode == OP_ITOF) && operands.size() == 2;
+      if (!moved && (writer.opcode != OP_MAX || operands.size() != 3)) return false;
+      for (size_t source = 1; source < operands.size(); ++source) {
+        uint32_t next = 0;
+        for (uint32_t component = 0; component < 4; ++component) {
+          if ((needed & (1u << component)) != 0) next |= 1u << SourceComponent(operands[source], component);
+        }
+        if (!self(self, operands[source], at, next, depth + 1)) return false;
+      }
+      return true;
+    }
+    return false;
+  };
   for (size_t index = 0; index < instructions.size(); ++index) {
     const Instruction& instruction = instructions[index];
     std::array<uint32_t, 2> components = {};
@@ -528,41 +561,8 @@ inline Patched Patch(std::span<const uint8_t> code, const Reflection& reflection
         // Each texel address made from it until it is written again (the contact march's: uv x utof(resinfo), then
         // rounded, ftoi and clamped for its ld; the depth's, then the hit's G-buffer flag's): that product x the draw's
         // share, the uv left as it is (the march takes its NDC from it again).
-        // The temp components an operand of `reader` reads for the components `reader` writes.
-        const auto read_for_written = [](const Instruction& reader, const Operand& operand) {
-          uint32_t components_read = 0;
-          for (uint32_t component = 0; component < 4; ++component) {
-            if ((reader.operands[0].select & (1u << component)) != 0) components_read |= 1u << SourceComponent(operand, component);
-          }
-          return components_read;
-        };
-        const auto texture_size = [&](const Operand& factor, size_t reader_at) {
-          size_t before = reader_at;
-          const Operand* operand = &factor;
-          uint32_t needed = read_for_written(instructions[reader_at], factor);
-          for (int step = 0; step < 4 && operand->type == TYPE_TEMP && !operand->relative; ++step) {
-            size_t writer_at = before;
-            for (size_t at = before; at-- > 0;) {
-              const auto& operands = instructions[at].operands;
-              if (!operands.empty() && operands[0].type == TYPE_TEMP && operands[0].mode == 0 && !operands[0].relative
-                  && operands[0].index[0] == operand->index[0] && (operands[0].select & needed) != 0) {
-                writer_at = at;
-                break;
-              }
-            }
-            if (writer_at == before) return false;
-            const Instruction& writer = instructions[writer_at];
-            if (writer.opcode == OP_RESINFO) return true;
-            if ((writer.opcode != OP_MOV && writer.opcode != OP_UTOF && writer.opcode != OP_ITOF) || writer.operands.size() != 2) return false;
-            uint32_t next = 0;
-            for (uint32_t component = 0; component < 4; ++component) {
-              if ((needed & (1u << component)) != 0) next |= 1u << SourceComponent(writer.operands[1], component);
-            }
-            operand = &writer.operands[1];
-            needed = next;
-            before = writer_at;
-          }
-          return false;
+        const auto size_factor = [&](const Instruction& reader, size_t reader_at, const Operand& factor) {
+          return texture_size(texture_size, factor, reader_at, read_for_written(reader, factor), 0);
         };
         for (size_t at = index + 1; at < instructions.size(); ++at) {
           const Instruction& reader = instructions[at];
@@ -573,8 +573,8 @@ inline Patched Patch(std::span<const uint8_t> code, const Reflection& reflection
           };
           if (reader.opcode == OP_MUL && reader.operands.size() == 3 && reader.operands[0].type == TYPE_TEMP
               && reader.operands[0].mode == 0 && std::popcount(reader.operands[0].select) == 2
-              && ((ours(reader.operands[1]) && texture_size(reader.operands[2], at))
-                  || (ours(reader.operands[2]) && texture_size(reader.operands[1], at)))) {
+              && ((ours(reader.operands[1]) && size_factor(reader, at, reader.operands[2]))
+                  || (ours(reader.operands[2]) && size_factor(reader, at, reader.operands[1])))) {
             const uint32_t low = std::countr_zero(reader.operands[0].select);
             const uint32_t high = 31 - std::countl_zero(reader.operands[0].select);
             sites.push_back({.instruction = at, .kind = Kind::PROJECTED, .components = {low, high}});
@@ -639,6 +639,47 @@ inline Patched Patch(std::span<const uint8_t> code, const Reflection& reflection
         continue;
       }
       sites.push_back({.instruction = index, .kind = Kind::OFFSET, .components = components});
+    } else if (camera && instruction.opcode == OP_DIV && instruction.operands.size() == 3) {
+      // A footprint in the view's NDC: a constant over a texture's size, taken through the camera's matrices before it is
+      // written again, not read as a coordinate (Pharaoh's sun march: 6 / max(width, height) through the inverse
+      // projection, the size of its dither cells). Over the draw's share, as an NDC is: the same view pixels as at 100%
+      // (the texture's size alone gave cells 1 / share times finer).
+      const Operand& destination = instruction.operands[0];
+      if (destination.type != TYPE_TEMP || destination.mode != 0 || destination.relative || std::popcount(destination.select) != 2
+          || instruction.operands[1].type != TYPE_IMMEDIATE
+          || !texture_size(texture_size, instruction.operands[2], index, read_for_written(instruction, instruction.operands[2]), 0)
+          || ReadAsCoordinate(instructions, index, destination.index[0], destination.select)) {
+        continue;
+      }
+      bool through_camera = false;
+      for (size_t at = index + 1; at < instructions.size() && !through_camera; ++at) {
+        const auto& operands = instructions[at].operands;
+        if (operands.empty()) continue;
+        bool reads = false, matrix = false;
+        for (size_t source = 1; source < operands.size(); ++source) {
+          const Operand& operand = operands[source];
+          if (operand.relative) continue;
+          if (operand.type == TYPE_TEMP && operand.index[0] == destination.index[0]) {
+            for (uint32_t component = 0; component < 4; ++component) {
+              reads |= (destination.select & (1u << SourceComponent(operand, component))) != 0;
+            }
+          }
+          if (operand.type == TYPE_CONSTANT_BUFFER && operand.index[0] == reflection.camera_slot) {
+            const Source source_kind = CameraRegister(reflection, operand.index[1]);
+            matrix |= source_kind != Source::TEXTURE && source_kind != Source::VIEW;
+          }
+        }
+        through_camera = reads && matrix;
+        if (operands[0].type == TYPE_TEMP && operands[0].mode == 0 && operands[0].index[0] == destination.index[0]
+            && (operands[0].select & destination.select) != 0) {
+          break;
+        }
+      }
+      if (through_camera) {
+        sites.push_back({.instruction = index, .kind = Kind::FOOTPRINT,
+                         .components = {static_cast<uint32_t>(std::countr_zero(destination.select)),
+                                        static_cast<uint32_t>(31 - std::countl_zero(destination.select))}});
+      }
     } else {
       switch (instruction.opcode) {
         case OP_LD: case OP_SAMPLE: case OP_SAMPLE_C: case OP_SAMPLE_C_LZ: case OP_SAMPLE_L: case OP_SAMPLE_D:
@@ -761,14 +802,20 @@ inline Patched Patch(std::span<const uint8_t> code, const Reflection& reflection
       } else {
         ++result.offset;
       }
-    } else if (site->kind == Kind::PROJECTED) {
-      // mul rD.c0c1, rD.c0c1, rS.(x at c0, y at c1) right after the mad.
+    } else if (site->kind == Kind::PROJECTED || site->kind == Kind::FOOTPRINT) {
+      // mul rD.c0c1, rD.c0c1, rS.(x at c0, y at c1) right after the mad (a footprint: div, counted as an NDC).
+      const bool projected = site->kind == Kind::PROJECTED;
       const uint32_t destination = original.operands[0].index[0];
       const uint32_t mask = (1u << site->components[0]) | (1u << site->components[1]);
       std::vector<uint32_t> scale;
-      instruction(&scale, OP_MUL, {masked(destination, mask), swizzled(destination, 0xE4), swizzled(share, to_components(site->components))});
+      instruction(&scale, (projected ? OP_MUL : OP_DIV),
+                  {masked(destination, mask), swizzled(destination, 0xE4), swizzled(share, to_components(site->components))});
       tokens.insert(tokens.begin() + static_cast<ptrdiff_t>(original.at + original.length), scale.begin(), scale.end());
-      ++result.projected;
+      if (projected) {
+        ++result.projected;
+      } else {
+        ++result.ndc;
+      }
     } else {
       // mov rU, <its coordinate>; its xy x the frame's share (a split projection: the draw's; a whole texture: over the
       // draw's; ld: texel indices, through float); the read takes rU.

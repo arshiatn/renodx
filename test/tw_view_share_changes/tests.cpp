@@ -435,6 +435,9 @@ int main(int argc, char** argv) {
   // - rvi_ MI5: both texel addresses x the share (the base scaled the first alone: projected 1);
   // - rvi_ MI7: the NDC made again from that uv (left in the view's units) not divided (the base divided it: ndc 2).
   // The same march sampling the uv itself (a projected uv x the share in place): its NDC made again still divided.
+  // Its footprint (Pharaoh's 6C317272: a constant over max(width, height) of the depth's resinfo, through the inverse
+  // projection): over the share as an NDC (the base left it: its dither cells 1 / share times finer, every 33% pixel
+  // marching from another point than at 100%).
   constexpr const char* CAMERA = R"(cbuffer camera_VS_PS : register(b1) {
   float4x4 projection; float4x4 view_projection; float4x4 inv_projection; float4 g_screen_size; float4 g_viewport_dimensions;
 }
@@ -457,6 +460,12 @@ float4 main(float4 position : SV_Position) : SV_Target {
   constexpr const char* SAMPLED = R"(    const float depth = t_depth.SampleLevel(s_point, uv, 0.f);
     const float flag = 1.f;
 )";
+  constexpr const char* FOOTPRINT = R"(    const float depth = t_depth.SampleLevel(s_point, uv, 0.f);
+    const float flag = 1.f;
+    float fw, fh, levels;
+    t_depth.GetDimensions(0, fw, fh, levels);
+    shade += mul(float4(float2(6.f, 5.f) / max(fw, fh), depth, 1.f), inv_projection).x;
+)";
   constexpr const char* AGAIN = R"(    const float4 view = mul(inv_projection, float4(uv * float2(2.f, -2.f) + float2(-1.f, 1.f), depth, 1.f));
     shade += flag * view.z / view.w;
   }
@@ -470,7 +479,8 @@ float4 main(float4 position : SV_Position) : SV_Target {
     uint32_t projected;
   };
   for (const SiteCase& site_case : {SiteCase{.name = "march, texel addresses", .body = TEXEL_ADDRESSES, .ndc = 1, .projected = 2},
-                                    SiteCase{.name = "march, sampled", .body = SAMPLED, .ndc = 2, .projected = 1}}) {
+                                    SiteCase{.name = "march, sampled", .body = SAMPLED, .ndc = 2, .projected = 1},
+                                    SiteCase{.name = "march footprint", .body = FOOTPRINT, .ndc = 3, .projected = 1}}) {
     const std::string source = std::string(CAMERA) + site_case.body + AGAIN;
     ComPtr<ID3DBlob> blob, errors;
     if (FAILED(D3DCompile(source.data(), source.size(), nullptr, nullptr, nullptr, "main", "ps_5_0", D3DCOMPILE_OPTIMIZATION_LEVEL3, 0,
