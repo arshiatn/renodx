@@ -425,6 +425,8 @@ inline Patched Patch(std::span<const uint8_t> code, const Reflection& reflection
     std::array<uint32_t, 2> components = {};
   };
   std::vector<Site> sites;
+  // The projected uvs Patch leaves in the view's units (a texel address's uv, one the game maps to its viewport itself).
+  std::vector<size_t> view_unit_projections;
   for (size_t index = 0; index < instructions.size(); ++index) {
     const Instruction& instruction = instructions[index];
     std::array<uint32_t, 2> components = {};
@@ -432,6 +434,37 @@ inline Patched Patch(std::span<const uint8_t> code, const Reflection& reflection
       const Operand& source = instruction.operands[1];
       if (source.type != TYPE_TEMP || source.relative || source.mode != 1) continue;
       const uint32_t read = (1u << SourceComponent(source, components[0])) | (1u << SourceComponent(source, components[1]));
+      // An NDC made again from one of those uvs (its writer, through movs) is the view's NDC already: not divided (the
+      // contact march's "NDC again" from its texel addresses' uv).
+      bool view_units = false;
+      size_t before = index;
+      uint32_t reg = source.index[0];
+      uint32_t mask = read;
+      for (int step = 0; step < 4; ++step) {
+        size_t writer_at = before;
+        for (size_t at = before; at-- > 0;) {
+          const auto& operands = instructions[at].operands;
+          if (!operands.empty() && operands[0].type == TYPE_TEMP && operands[0].mode == 0 && !operands[0].relative
+              && operands[0].index[0] == reg && (operands[0].select & mask) != 0) {
+            writer_at = at;
+            break;
+          }
+        }
+        if (writer_at == before) break;
+        view_units = std::ranges::find(view_unit_projections, writer_at) != view_unit_projections.end();
+        const Instruction& writer = instructions[writer_at];
+        if (view_units || writer.opcode != OP_MOV || writer.operands.size() != 2) break;
+        const Operand& moved = writer.operands[1];
+        if (moved.type != TYPE_TEMP || moved.relative || moved.modified) break;
+        uint32_t moved_mask = 0;
+        for (uint32_t component = 0; component < 4; ++component) {
+          if ((mask & (1u << component)) != 0) moved_mask |= 1u << SourceComponent(moved, component);
+        }
+        reg = moved.index[0];
+        mask = moved_mask;
+        before = writer_at;
+      }
+      if (view_units) continue;
       if (const Source found = Classify(instructions, index, source.index[0], read, reflection, 0, viewport_chains);
           found == Source::TEXTURE || found == Source::VIEW_NDC) {
         sites.push_back({.instruction = index, .kind = Kind::NDC, .components = components});
@@ -486,10 +519,15 @@ inline Patched Patch(std::span<const uint8_t> code, const Reflection& reflection
           break;
         }
       }
-      if (scaled_by_viewport) continue;
+      if (scaled_by_viewport) {
+        view_unit_projections.push_back(index);
+        continue;
+      }
       if (!compute && !ReadAsCoordinate(instructions, index, destination.index[0], written)) {
-        // A texel address made from it (the contact march's: uv x utof(resinfo), then rounded, ftoi and clamped for its
-        // ld): that product x the draw's share, the uv left as it is (the march takes its NDC from it again).
+        view_unit_projections.push_back(index);
+        // Each texel address made from it until it is written again (the contact march's: uv x utof(resinfo), then
+        // rounded, ftoi and clamped for its ld; the depth's, then the hit's G-buffer flag's): that product x the draw's
+        // share, the uv left as it is (the march takes its NDC from it again).
         // The temp components an operand of `reader` reads for the components `reader` writes.
         const auto read_for_written = [](const Instruction& reader, const Operand& operand) {
           uint32_t components_read = 0;
@@ -533,13 +571,13 @@ inline Patched Patch(std::span<const uint8_t> code, const Reflection& reflection
             return operand.type == TYPE_TEMP && !operand.relative && operand.index[0] == destination.index[0]
                    && (read_for_written(reader, operand) & written) != 0;
           };
-          if (reader.opcode == OP_MUL && reader.operands.size() == 3 && reader.operands[0].type == TYPE_TEMP && reader.operands[0].mode == 0
-              && std::popcount(reader.operands[0].select) == 2
-              && ((ours(reader.operands[1]) && texture_size(reader.operands[2], at)) || (ours(reader.operands[2]) && texture_size(reader.operands[1], at)))) {
+          if (reader.opcode == OP_MUL && reader.operands.size() == 3 && reader.operands[0].type == TYPE_TEMP
+              && reader.operands[0].mode == 0 && std::popcount(reader.operands[0].select) == 2
+              && ((ours(reader.operands[1]) && texture_size(reader.operands[2], at))
+                  || (ours(reader.operands[2]) && texture_size(reader.operands[1], at)))) {
             const uint32_t low = std::countr_zero(reader.operands[0].select);
             const uint32_t high = 31 - std::countl_zero(reader.operands[0].select);
             sites.push_back({.instruction = at, .kind = Kind::PROJECTED, .components = {low, high}});
-            break;
           }
           const Operand& overwritten = reader.operands[0];
           if (overwritten.type == TYPE_TEMP && overwritten.mode == 0 && overwritten.index[0] == destination.index[0]
