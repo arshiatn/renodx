@@ -32,6 +32,7 @@
 #include "./frame_trace.hpp"
 #include "./light_bounce.hpp"
 #include "./pass_timing.hpp"
+#include "./rt_scene.hpp"
 #include "./screen_space_shadows.hpp"
 
 // Shadow coverage fallback (Attila 64, R-850 O3; a fix, no row): on a frame whose sun atlas got no draws (Sol's shadow
@@ -113,7 +114,7 @@ inline void OnBindTargets(reshade::api::command_list* cmd_list, uint32_t, const 
   if (dsv.handle == 0) return;
   auto& runtime = internal::runtime;
   const std::shared_lock lock(runtime.mutex);
-  if (runtime.atlas != 0 && cmd_list->get_device()->get_resource_from_view(dsv).handle == runtime.atlas) {
+  if (rt_scene::DrawsInto(cmd_list, dsv, runtime.atlas)) {
     runtime.atlas_drawn_frame.store(runtime.frame, std::memory_order_relaxed);
   }
 }
@@ -142,7 +143,7 @@ inline ID3D11ShaderResourceView* Fallback(ID3D11DeviceContext* native, ID3D11Sha
     runtime.trace_wanted = true;
   }
 
-  // The atlas: the square depth texture among the draw's views (rt_scene's rule for the per-frame map).
+  // The atlas: the sun's per-frame shadow map among the draw's views (rt_scene's rule).
   std::array<ID3D11ShaderResourceView*, 16> views = {};
   native->PSGetShaderResources(0, static_cast<UINT>(views.size()), views.data());
   ComPtr<ID3D11ShaderResourceView> atlas_view;
@@ -157,8 +158,7 @@ inline ID3D11ShaderResourceView* Fallback(ID3D11DeviceContext* native, ID3D11Sha
     if (FAILED(resource.As(&texture))) continue;
     D3D11_TEXTURE2D_DESC desc = {};
     texture->GetDesc(&desc);
-    if (desc.Width == desc.Height && desc.Width >= 1024
-        && (desc.Format == DXGI_FORMAT_R32_TYPELESS || desc.Format == DXGI_FORMAT_R24G8_TYPELESS || desc.Format == DXGI_FORMAT_R16_TYPELESS)) {
+    if (rt_scene::SunShadowMap(desc)) {
       atlas_view = owned;
       atlas = reinterpret_cast<uintptr_t>(resource.Get());
     }

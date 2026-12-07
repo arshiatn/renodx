@@ -600,6 +600,20 @@ static std::atomic_bool skipping_casters = false;
 
 }  // namespace internal
 
+// Whether a texture among the sun draws' views is the game's per-frame sun shadow map: the host's rule where it names one
+// (Pharaoh: never its kept baked map, a square R16 too), else square, 1024 and up, R32 / R24G8 / R16 typeless.
+// Ray-Traced Shadows Only's map and shadow_coverage's atlas.
+inline bool SunShadowMap(const D3D11_TEXTURE2D_DESC& desc) {
+  if (internal::host.cascade_target != nullptr) return internal::host.cascade_target(desc);
+  return desc.Width == desc.Height && desc.Width >= 1024
+         && (desc.Format == DXGI_FORMAT_R32_TYPELESS || desc.Format == DXGI_FORMAT_R24G8_TYPELESS || desc.Format == DXGI_FORMAT_R16_TYPELESS);
+}
+
+// Whether a bind's depth target `dsv` is a view of the sun map `map` (0: none known): the game draws into it.
+inline bool DrawsInto(reshade::api::command_list* cmd_list, reshade::api::resource_view dsv, uint64_t map) {
+  return dsv.handle != 0 && map != 0 && cmd_list->get_device()->get_resource_from_view(dsv).handle == map;
+}
+
 // A sun light draw (pre callback): the frame's first writes the sun's direction (from its lighting buffer, as the game's
 // layout for the draw says) for the next trace. Without an ambient occlusion pass this frame (none in the game, or the
 // game's SSAO off) the frame's first traces (its G-buffer depth and camera), and each then reads its AO times the
@@ -624,13 +638,7 @@ constexpr auto OnSunDraw = []<typename T, typename Context>(Context& command) ->
       D3D11_TEXTURE2D_DESC desc = {};
       if (FAILED(resource.As(&texture))) continue;
       texture->GetDesc(&desc);
-      // The host's per-frame map where it names one (Pharaoh: never its kept baked map, a square R16 too).
-      const bool per_frame_map = ((internal::host.cascade_target != nullptr)
-                                      ? internal::host.cascade_target(desc)
-                                      : (desc.Width == desc.Height && desc.Width >= 1024
-                                         && (desc.Format == DXGI_FORMAT_R32_TYPELESS || desc.Format == DXGI_FORMAT_R24G8_TYPELESS
-                                             || desc.Format == DXGI_FORMAT_R16_TYPELESS)));
-      if (per_frame_map) {
+      if (SunShadowMap(desc)) {
         map = reinterpret_cast<uintptr_t>(resource.Get());
       }
     }
@@ -1851,8 +1859,7 @@ inline void OnBindTargets(reshade::api::command_list* cmd_list, uint32_t count, 
                           reshade::api::resource_view dsv) {
   bool skip = false;
   bool sun_map = false;
-  const uint64_t map = internal::shadow_map.load(std::memory_order_relaxed);
-  if (count == 0 && dsv.handle != 0 && map != 0 && cmd_list->get_device()->get_resource_from_view(dsv).handle == map) {
+  if (count == 0 && DrawsInto(cmd_list, dsv, internal::shadow_map.load(std::memory_order_relaxed))) {
     sun_map = true;
     skip = CastersSkipped();
   }
