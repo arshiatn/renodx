@@ -15,7 +15,7 @@
 // "_done"). Handles are the helper's own (the addon duplicates them into it); 64-bit fields so both builds agree.
 namespace twattila::dlaa_bridge {
 
-constexpr uint32_t VERSION = 33;
+constexpr uint32_t VERSION = 34;
 // The helper still answers addons of this version (v20 grew RT_CAPTURES, RT_DRAWN and RT_PLACEMENTS in place: older
 // addons' blocks no longer match).
 constexpr uint32_t OLDEST_VERSION = 20;
@@ -642,11 +642,20 @@ struct Shared {
   float metres_per_unit = 1.f;
   // The addon's (in v33's padding; an older v33 addon leaves it 0: none): RT_REFLECTION_* in a reflections request.
   uint32_t rt_reflection_flags = 0;
+  // v34 (R-899): an HDR screenshot. The addon's: its copy of the swap chain (a shared texture's handle in the helper, which
+  // closes it; 0: none), its DXGI format and the shot's number. The helper's: the number of the last shot it read (the
+  // addon's copy may go), its PNG written on a thread of its own.
+  uint64_t shot_texture = 0;
+  uint32_t shot_format = 0;
+  uint32_t shot_serial = 0;
+  uint32_t shot_read = 0;
+  uint32_t shot_padding = 0;
 };
 
 // The block's size for a version (an older addon's ends earlier).
 constexpr size_t SharedBytes(uint32_t version) {
-  if (version >= 33) return sizeof(Shared);
+  if (version >= 34) return sizeof(Shared);
+  if (version == 33) return offsetof(Shared, shot_texture);
   if (version == 32) return offsetof(Shared, metres_per_unit);
   if (version == 31) return offsetof(Shared, rt_light_kinds);
   if (version == 30) return offsetof(Shared, rt_lights_more);
@@ -676,7 +685,9 @@ static_assert(offsetof(Shared, rt_light_surface) == offsetof(Shared, rt_restir_f
               "no padding before v32's 64-bit handle in the 32- and 64-bit builds");
 static_assert(SharedBytes(32) == offsetof(Shared, rt_di_light) + sizeof(Shared::rt_di_light),
               "v33 starts right after v32's block");
-static_assert(sizeof(Shared) == offsetof(Shared, rt_reflection_flags) + sizeof(uint32_t),
+static_assert(SharedBytes(33) == offsetof(Shared, rt_reflection_flags) + sizeof(uint32_t),
+              "v34 starts right after v33's block in both builds");
+static_assert(sizeof(Shared) == offsetof(Shared, shot_padding) + sizeof(uint32_t),
               "the block ends at its last field in both builds");
 
 // The helper's exit codes (not in the block: no version), each end of its own (dlaa_helper/main.cpp) and the addon's

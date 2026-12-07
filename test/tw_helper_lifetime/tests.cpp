@@ -15,6 +15,10 @@
 #include <thread>
 #include <tuple>
 #include <vector>
+#include <wincodec.h>
+
+#pragma comment(lib, "ole32.lib")
+#pragma comment(lib, "windowscodecs.lib")
 
 namespace {
 unsigned fail_transfer_at = 0;
@@ -769,8 +773,162 @@ int RealHelper(unsigned cold, unsigned warm, bool delayed) {
 }
 }
 
+// R-899's HDR screenshot through the real helper (renodx-tw-dlaa64.exe next to this exe; no set, no DLSS): a 3840 x 2160
+// HDR10 frame and an scRGB one, each written by the helper as a PNG next to it and read back here by WIC. Bars: the
+// signature, IHDR 16-bit RGB, cICP 9 / 16 / 0 / 1 before IDAT, every chunk's CRC; HDR10 codes v -> (v << 6) | (v >> 4)
+// exactly; scRGB 1.25 (100 nits) -> PQ 0.5081 (SMPTE ST 2084's value for 100 cd/m2) within 2 codes, scRGB 0 -> 0.
+int ShotTest() {
+  Game game;
+  Check(SUCCEEDED(D3D11CreateDevice(TestAdapter().Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION,
+                                    game.device.GetAddressOf(), nullptr, game.context.GetAddressOf())),
+        "the game's D3D11 device on the GPU");
+  auto& bridge = bridge_api::bridge;
+  Check(bridge_api::internal::Start(game.device.Get()), "the real helper started");
+  for (const ULONGLONG until = GetTickCount64() + 10000; bridge.shared->ready == 0 && GetTickCount64() < until;) Sleep(1);
+  Check(bridge.shared->ready != 0, "the helper ready within 10 s");
+  std::wstring folder(MAX_PATH, L'\0');
+  folder.resize(GetModuleFileNameW(nullptr, folder.data(), MAX_PATH));
+  folder = folder.substr(0, folder.find_last_of(L"\\/"));
+  Check(SUCCEEDED(CoInitializeEx(nullptr, COINIT_MULTITHREADED)), "COM for WIC");
+  constexpr UINT WIDTH = 3840;
+  constexpr UINT HEIGHT = 2160;
+  for (const DXGI_FORMAT format : {DXGI_FORMAT_R10G10B10A2_UNORM, DXGI_FORMAT_R16G16B16A16_FLOAT}) {
+    const bool hdr10 = format == DXGI_FORMAT_R10G10B10A2_UNORM;
+    // HDR10: R a ramp over x (0-1023), G 512, B a ramp over y. scRGB: the left half 1.25, the right half 0.
+    std::vector<uint64_t> texels(size_t{WIDTH} * HEIGHT);
+    for (UINT y = 0; y < HEIGHT; ++y) {
+      for (UINT x = 0; x < WIDTH; ++x) {
+        if (hdr10) {
+          const uint64_t red = (uint64_t{x} * 1023) / (WIDTH - 1);
+          const uint64_t blue = (uint64_t{y} * 1023) / (HEIGHT - 1);
+          texels[(size_t{y} * WIDTH) + x] = red | (uint64_t{512} << 10) | (blue << 20) | (uint64_t{3} << 30);
+        } else {
+          const uint64_t half = (x < WIDTH / 2) ? 0x3D00u : 0u;  // 1.25 in binary16
+          texels[(size_t{y} * WIDTH) + x] = half | (half << 16) | (half << 32) | (uint64_t{0x3C00} << 48);
+        }
+      }
+    }
+    const D3D11_TEXTURE2D_DESC desc = {.Width = WIDTH, .Height = HEIGHT, .MipLevels = 1, .ArraySize = 1, .Format = format,
+                                       .SampleDesc = {.Count = 1, .Quality = 0}, .Usage = D3D11_USAGE_DEFAULT,
+                                       .BindFlags = D3D11_BIND_SHADER_RESOURCE, .CPUAccessFlags = 0, .MiscFlags = 0};
+    // Packed 4-byte texels for HDR10: the low half of each 64-bit one.
+    std::vector<uint32_t> packed;
+    if (hdr10) {
+      packed.reserve(texels.size());
+      for (const uint64_t texel : texels) packed.push_back(static_cast<uint32_t>(texel));
+    }
+    const D3D11_SUBRESOURCE_DATA initial = {.pSysMem = hdr10 ? static_cast<const void*>(packed.data()) : static_cast<const void*>(texels.data()),
+                                            .SysMemPitch = WIDTH * (hdr10 ? 4u : 8u), .SysMemSlicePitch = 0};
+    ComPtr<ID3D11Texture2D> frame;
+    Check(SUCCEEDED(game.device->CreateTexture2D(&desc, &initial, frame.GetAddressOf())), "the test frame");
+    WIN32_FIND_DATAW found = {};
+    std::vector<std::wstring> before;
+    if (HANDLE find = FindFirstFileW((folder + L"\\renodx-tw-hdr-*.png").c_str(), &found); find != INVALID_HANDLE_VALUE) {
+      do before.emplace_back(found.cFileName); while (FindNextFileW(find, &found));
+      FindClose(find);
+    }
+    bridge_api::Screenshot(game.context.Get(), frame.Get(), true);
+    Check(bridge.shot.texture != nullptr, "the copy made");
+    game.context->Flush();
+    for (const ULONGLONG until = GetTickCount64() + 30000; bridge.shot.texture && GetTickCount64() < until; Sleep(10)) {
+      bridge_api::Screenshot(game.context.Get(), frame.Get(), false);
+      game.context->Flush();
+    }
+    Check(!bridge.shot.texture && bridge.shared->shot_read == bridge.shared->shot_serial, "the helper read the copy within 30 s");
+    std::wstring written;
+    for (const ULONGLONG until = GetTickCount64() + 60000; written.empty() && GetTickCount64() < until; Sleep(100)) {
+      if (HANDLE find = FindFirstFileW((folder + L"\\renodx-tw-hdr-*.png").c_str(), &found); find != INVALID_HANDLE_VALUE) {
+        do {
+          if (std::find(before.begin(), before.end(), found.cFileName) == before.end()) written = folder + L"\\" + found.cFileName;
+        } while (FindNextFileW(find, &found));
+        FindClose(find);
+      }
+    }
+    Check(!written.empty(), "the PNG written within 60 s");
+    Sleep(500);  // its write's close (the file is listed when made)
+    // The chunks: signature, IHDR first, cICP before IDAT, every CRC.
+    std::vector<unsigned char> bytes;
+    if (HANDLE file = CreateFileW(written.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr); file != INVALID_HANDLE_VALUE) {
+      LARGE_INTEGER size = {};
+      GetFileSizeEx(file, &size);
+      bytes.resize(static_cast<size_t>(size.QuadPart));
+      DWORD read = 0;
+      ReadFile(file, bytes.data(), static_cast<DWORD>(bytes.size()), &read, nullptr);
+      CloseHandle(file);
+    }
+    const unsigned char SIGNATURE[8] = {0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A};
+    Check(bytes.size() > 8 && std::memcmp(bytes.data(), SIGNATURE, 8) == 0, "the PNG signature");
+    const auto big_endian = [&](size_t at) {
+      return (uint32_t{bytes[at]} << 24) | (uint32_t{bytes[at + 1]} << 16) | (uint32_t{bytes[at + 2]} << 8) | bytes[at + 3];
+    };
+    std::vector<std::string> order;
+    bool cicp = false;
+    for (size_t at = 8; at + 12 <= bytes.size();) {
+      const uint32_t length = big_endian(at);
+      Check(at + 12 + length <= bytes.size(), "a chunk inside the file");
+      const std::string type(reinterpret_cast<const char*>(bytes.data() + at + 4), 4);
+      uint32_t crc = 0xFFFFFFFFu;
+      for (size_t index = at + 4; index < at + 8 + length; ++index) {
+        crc ^= bytes[index];
+        for (int bit = 0; bit < 8; ++bit) crc = (crc >> 1) ^ (0xEDB88320u & (0u - (crc & 1u)));
+      }
+      Check((crc ^ 0xFFFFFFFFu) == big_endian(at + 8 + length), "the chunk's CRC");
+      if (type == "IHDR") {
+        Check(big_endian(at + 8) == WIDTH && big_endian(at + 12) == HEIGHT && bytes[at + 16] == 16 && bytes[at + 17] == 2, "IHDR: 3840 x 2160, 16-bit RGB");
+      }
+      if (type == "cICP") {
+        cicp = length == 4 && bytes[at + 8] == 9 && bytes[at + 9] == 16 && bytes[at + 10] == 0 && bytes[at + 11] == 1
+               && std::find(order.begin(), order.end(), "IDAT") == order.end();
+      }
+      order.push_back(type);
+      at += 12 + length;
+    }
+    Check(!order.empty() && order.front() == "IHDR" && order.back() == "IEND" && cicp, "IHDR first, cICP 9 / 16 / 0 / 1 before IDAT, IEND last");
+    // The codes, as WIC decodes them (48bppRGB, native order).
+    ComPtr<IWICImagingFactory> factory;
+    ComPtr<IWICBitmapDecoder> decoder;
+    ComPtr<IWICBitmapFrameDecode> decoded;
+    ComPtr<IWICFormatConverter> converter;
+    std::vector<uint16_t> codes(size_t{WIDTH} * HEIGHT * 3);
+    Check(SUCCEEDED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(factory.GetAddressOf())))
+              && SUCCEEDED(factory->CreateDecoderFromFilename(written.c_str(), nullptr, GENERIC_READ, WICDecodeMetadataCacheOnDemand, decoder.GetAddressOf()))
+              && SUCCEEDED(decoder->GetFrame(0, decoded.GetAddressOf())) && SUCCEEDED(factory->CreateFormatConverter(converter.GetAddressOf()))
+              && SUCCEEDED(converter->Initialize(decoded.Get(), GUID_WICPixelFormat48bppRGB, WICBitmapDitherTypeNone, nullptr, 0, WICBitmapPaletteTypeCustom))
+              && SUCCEEDED(converter->CopyPixels(nullptr, WIDTH * 6, static_cast<UINT>(codes.size() * 2), reinterpret_cast<BYTE*>(codes.data()))),
+          "WIC decodes the PNG");
+    uint32_t wrong = 0;
+    uint32_t worst = 0;
+    for (UINT y = 0; y < HEIGHT; ++y) {
+      for (UINT x = 0; x < WIDTH; ++x) {
+        const size_t at = ((size_t{y} * WIDTH) + x) * 3;
+        for (size_t channel = 0; channel < 3; ++channel) {
+          uint32_t expected = 0;
+          uint32_t allowed = 0;
+          if (hdr10) {
+            const uint32_t value = static_cast<uint32_t>(texels[(size_t{y} * WIDTH) + x] >> (10 * channel)) & 0x3FFu;
+            expected = (value << 6) | (value >> 4);
+          } else {
+            expected = (x < WIDTH / 2) ? static_cast<uint32_t>(std::lround(0.5081 * 65535.0)) : 0u;
+            allowed = (x < WIDTH / 2) ? 2u : 0u;
+          }
+          const uint32_t off = static_cast<uint32_t>(std::abs(static_cast<int>(codes[at + channel]) - static_cast<int>(expected)));
+          worst = std::max(worst, off);
+          wrong += (off > allowed) ? 1u : 0u;
+        }
+      }
+    }
+    std::printf("%s: %ls, %zu bytes, worst code error %u, %u codes outside the bar\n", (hdr10 ? "HDR10" : "scRGB"), written.c_str(), bytes.size(), worst, wrong);
+    Check(wrong == 0, "every code within its bar");
+  }
+  CoUninitialize();
+  bridge_api::Shutdown();
+  std::puts("PASS: HDR screenshots through the real helper: HDR10 exact, scRGB 100 nits at PQ 0.5081, cICP 9 / 16 / 0 / 1");
+  return 0;
+}
+
 int main(int argc, char** argv) {
   std::setvbuf(stdout, nullptr, _IONBF, 0);
+  if (argc > 1 && std::strcmp(argv[1], "--shot") == 0) return ShotTest();
   if (argc > 2 && std::strcmp(argv[2], "rescue") == 0) return RescueStub(argc, argv);
   // --real [<cold starts> <warm starts> [delayed]] (2 + 2; GA4: 20 + 20): the real helper next to this exe.
   if (argc > 1 && std::strcmp(argv[1], "--real") == 0) {

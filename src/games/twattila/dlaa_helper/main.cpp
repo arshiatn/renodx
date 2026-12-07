@@ -18,6 +18,7 @@
 
 #include <d3d11_4.h>
 #include <dbghelp.h>
+#include <DirectXPackedVector.h>
 #include <dxgi1_6.h>
 #include <io.h>
 #include <nsight_graphics_sdk/NGFX_GPUTrace_D3D12.h>
@@ -30,6 +31,7 @@
 #include <array>
 #include <atomic>
 #include <chrono>
+#include <cmath>
 #include <condition_variable>
 #include <csignal>
 #include <cstdio>
@@ -39,6 +41,7 @@
 #include <exception>
 #include <filesystem>
 #include <format>
+#include <fstream>
 #include <future>
 #include <initializer_list>
 #include <map>
@@ -50,6 +53,15 @@
 #include <thread>
 #include <utility>
 #include <vector>
+
+// R-899's PNG compression: stb_image_write's deflate (public domain / MIT; ReShade's copy), static in this file.
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Weverything"
+#define STB_IMAGE_WRITE_STATIC
+#define STB_IMAGE_WRITE_IMPLEMENTATION
+#define STBI_WRITE_NO_STDIO
+#include <deps/stb/stb_image_write.h>
+#pragma clang diagnostic pop
 
 #include "../../talesofarise_dlss/ngx_backend.hpp"
 #include "../dlaa_bridge.h"
@@ -1480,6 +1492,138 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     shared->fence_generation = opened_generation;
     shared->fence_completed = (fence ? fence->GetCompletedValue() : UINT64_MAX);
   };
+  // R-899: an HDR screenshot from the addon's copy of its swap chain (Shared::shot_*), read here on this D3D11 device and
+  // written as a 16-bit PQ BT.2020 PNG with cICP 9 / 16 / 0 / 1 (.agents/skills/bt2020-png-generation) on a thread of its
+  // own, next to the log: none of the game's memory or time (R-032: a ReShade 4K screenshot took a 32-bit game 30-95 MB
+  // of its largest free block). The next one is read once the last is written.
+  std::future<void> shot_writing;
+  const auto take_shot = [&] {
+    if (version < 34 || std::atomic_ref(shared->shot_serial).load(std::memory_order_acquire) == shared->shot_read) return;
+    if (shot_writing.valid() && shot_writing.wait_for(std::chrono::seconds(0)) != std::future_status::ready) return;
+    const uint32_t serial = shared->shot_serial;
+    const auto format = static_cast<DXGI_FORMAT>(shared->shot_format);
+    const auto handle = reinterpret_cast<HANDLE>(static_cast<uintptr_t>(shared->shot_texture));
+    ComPtr<ID3D11Texture2D> source;
+    HRESULT result = device1->OpenSharedResource1(handle, IID_PPV_ARGS(source.GetAddressOf()));
+    CloseHandle(handle);
+    D3D11_TEXTURE2D_DESC desc = {};
+    ComPtr<ID3D11Texture2D> staging;
+    if (SUCCEEDED(result)) {
+      source->GetDesc(&desc);
+      desc.Usage = D3D11_USAGE_STAGING;
+      desc.BindFlags = 0;
+      desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+      desc.MiscFlags = 0;
+      result = device->CreateTexture2D(&desc, nullptr, staging.GetAddressOf());
+    }
+    D3D11_MAPPED_SUBRESOURCE mapped = {};
+    if (SUCCEEDED(result)) {
+      context->CopyResource(staging.Get(), source.Get());
+      result = context->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &mapped);
+    }
+    const size_t pixel_bytes = (format == DXGI_FORMAT_R16G16B16A16_FLOAT) ? 8 : 4;
+    std::vector<uint8_t> raw;
+    if (SUCCEEDED(result)) {
+      raw.resize(size_t{desc.Width} * desc.Height * pixel_bytes);
+      for (UINT y = 0; y < desc.Height; ++y) {
+        std::memcpy(raw.data() + (size_t{y} * desc.Width * pixel_bytes), static_cast<const uint8_t*>(mapped.pData) + (size_t{y} * mapped.RowPitch),
+                    desc.Width * pixel_bytes);
+      }
+      context->Unmap(staging.Get(), 0);
+    }
+    std::atomic_ref(shared->shot_read).store(serial, std::memory_order_release);
+    if (FAILED(result) || (format != DXGI_FORMAT_R10G10B10A2_UNORM && format != DXGI_FORMAT_R16G16B16A16_FLOAT)) {
+      LogWithTime(std::format("[TW DLAA helper] HDR screenshot not taken (0x{:08X}, format {}).", static_cast<uint32_t>(result), static_cast<uint32_t>(format)).c_str());
+      return;
+    }
+    SYSTEMTIME now = {};
+    GetLocalTime(&now);
+    const std::wstring name = std::format(L"renodx-tw-hdr-{:04}{:02}{:02}-{:02}{:02}{:02}-{:03}.png", now.wYear, now.wMonth, now.wDay, now.wHour,
+                                          now.wMinute, now.wSecond, now.wMilliseconds);
+    shot_writing = std::async(std::launch::async, [raw = std::move(raw), width = desc.Width, height = desc.Height, format, path = folder + L"\\" + name] {
+      const auto started = std::chrono::steady_clock::now();
+      // HDR10 is PQ BT.2020 already (10 bits to 16: the top bits repeated below). scRGB is linear BT.709 at 80 nits per 1.0
+      // (IEC 61966-2-1 Amd 1 / Microsoft's scRGB, its reference white): to BT.2020 by ITU-R BT.2087-0's matrix, then PQ by
+      // SMPTE ST 2084's constants; negative and above 10000 nits clipped.
+      const auto pq = [](float rgb709_0, float rgb709_1, float rgb709_2, size_t channel) {
+        constexpr std::array<std::array<float, 3>, 3> BT709_TO_BT2020 = {{{0.6274f, 0.3293f, 0.0433f}, {0.0691f, 0.9195f, 0.0114f}, {0.0164f, 0.0880f, 0.8956f}}};
+        const auto& row = BT709_TO_BT2020[channel];
+        const float nits = std::clamp((row[0] * rgb709_0 + row[1] * rgb709_1 + row[2] * rgb709_2) * 80.f, 0.f, 10000.f);
+        constexpr float M1 = 2610.f / 16384.f;
+        constexpr float M2 = 2523.f / 32.f;
+        constexpr float C1 = 3424.f / 4096.f;
+        constexpr float C2 = 2413.f / 128.f;
+        constexpr float C3 = 2392.f / 128.f;
+        const float power = std::pow(nits / 10000.f, M1);
+        return static_cast<uint16_t>(std::lround(std::pow((C1 + C2 * power) / (1.f + C3 * power), M2) * 65535.f));
+      };
+      // One filter-0 byte a row, then big-endian 16-bit RGB.
+      const size_t row_bytes = 1 + (size_t{width} * 6);
+      std::vector<unsigned char> rows(row_bytes * height);
+      for (size_t pixel = 0; pixel < size_t{width} * height; ++pixel) {
+        std::array<uint16_t, 3> rgb = {};
+        if (format == DXGI_FORMAT_R10G10B10A2_UNORM) {
+          uint32_t packed = 0;
+          std::memcpy(&packed, raw.data() + (pixel * 4), 4);
+          for (size_t channel = 0; channel < 3; ++channel) {
+            const uint32_t value = (packed >> (10 * channel)) & 0x3FFu;
+            rgb[channel] = static_cast<uint16_t>((value << 6) | (value >> 4));
+          }
+        } else {
+          std::array<DirectX::PackedVector::HALF, 4> halves = {};
+          std::memcpy(halves.data(), raw.data() + (pixel * 8), 8);
+          const float red = DirectX::PackedVector::XMConvertHalfToFloat(halves[0]);
+          const float green = DirectX::PackedVector::XMConvertHalfToFloat(halves[1]);
+          const float blue = DirectX::PackedVector::XMConvertHalfToFloat(halves[2]);
+          for (size_t channel = 0; channel < 3; ++channel) {
+            rgb[channel] = pq(red, green, blue, channel);
+          }
+        }
+        unsigned char* out = rows.data() + ((pixel / width) * row_bytes) + 1 + ((pixel % width) * 6);
+        for (const uint16_t value : rgb) {
+          *out++ = static_cast<unsigned char>(value >> 8);
+          *out++ = static_cast<unsigned char>(value & 0xFFu);
+        }
+      }
+      int compressed_bytes = 0;
+      unsigned char* compressed = stbi_zlib_compress(rows.data(), static_cast<int>(rows.size()), &compressed_bytes, stbi_write_png_compression_level);
+      if (compressed == nullptr) {
+        LogWithTime("[TW DLAA helper] HDR screenshot not written (no memory to compress it).");
+        return;
+      }
+      std::vector<unsigned char> png = {0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A};
+      const auto big_endian = [&png](uint32_t value) {
+        for (int shift = 24; shift >= 0; shift -= 8) {
+          png.push_back(static_cast<unsigned char>(value >> shift));
+        }
+      };
+      const auto chunk = [&](const char* type, std::span<const unsigned char> data) {
+        big_endian(static_cast<uint32_t>(data.size()));
+        const size_t typed = png.size();
+        png.insert(png.end(), type, type + 4);
+        png.insert(png.end(), data.begin(), data.end());
+        big_endian(stbiw__crc32(png.data() + typed, static_cast<int>(png.size() - typed)));
+      };
+      const std::array<unsigned char, 13> header = {static_cast<unsigned char>(width >> 24), static_cast<unsigned char>(width >> 16),
+                                                    static_cast<unsigned char>(width >> 8),  static_cast<unsigned char>(width),
+                                                    static_cast<unsigned char>(height >> 24), static_cast<unsigned char>(height >> 16),
+                                                    static_cast<unsigned char>(height >> 8), static_cast<unsigned char>(height),
+                                                    16, 2, 0, 0, 0};
+      chunk("IHDR", header);
+      // BT.2020 primaries, PQ, RGB (identity), full range.
+      chunk("cICP", std::array<unsigned char, 4>{9, 16, 0, 1});
+      chunk("IDAT", std::span<const unsigned char>(compressed, static_cast<size_t>(compressed_bytes)));
+      chunk("IEND", {});
+      STBIW_FREE(compressed);
+      std::ofstream file(path, std::ios::binary);
+      file.write(reinterpret_cast<const char*>(png.data()), static_cast<std::streamsize>(png.size()));
+      file.close();
+      LogWithTime(std::format("[TW DLAA helper] HDR screenshot {} ({} x {}, {} MB) in {} ms{}.", std::filesystem::path(path).filename().string(), width, height,
+                              png.size() >> 20, std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - started).count(),
+                              (file.fail() ? ": not written" : ""))
+                      .c_str());
+    });
+  };
   const HANDLE waits[] = {request, game, scene_lost};
   // With no requests coming (DLSS turned off) the wait still wakes for release_idle, and at once for a lost scene. Without
   // its event (none made) the wait is the first two.
@@ -1491,6 +1635,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
       restart_lost_scene();
       finish_scene_making();
       publish_fence();
+      take_shot();
       release_idle(std::chrono::steady_clock::now());
       free_parked();
     }
@@ -1966,6 +2111,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     if (super_resolution_made_again) {
       release_super_resolution("its feature made again (the one before)", false);
     }
+    take_shot();
     release_idle(last_request);
   }
   // WAIT_OBJECT_0 + 1: the game ended. WAIT_OBJECT_0: left above with its line.
