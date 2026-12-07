@@ -5393,7 +5393,9 @@ class RtScene12 {
                                 .bounce = {constants.bounce_width, constants.bounce_height}, .settings = &settings, .bounce_constants = &bounce,
                                 .paths = slot.paths->GetGPUVirtualAddress(), .lights = slot.lights->GetGPUVirtualAddress(),
                                 .capture_table = slot.table->GetGPUVirtualAddress(), .path_constants = &constants, .light_data = slot.light_data,
-                                .guides = guides});
+                                .guides = guides,
+                                .fog_lights = fog_ && fog_lights_ && (shared.rt_flags & dlaa_bridge::RT_FOG_SHADOWS) != 0
+                                              && (shared.rt_flags & dlaa_bridge::RT_FOG_LIGHTS) != 0});
 #endif
         std::swap(to_previous.Transition.StateBefore, to_previous.Transition.StateAfter);
         list->ResourceBarrier(1, &to_previous);
@@ -7115,6 +7117,7 @@ class RtScene12 {
     D3D12_GPU_VIRTUAL_ADDRESS instance_descs = 0;  // a trace's
     uint32_t instances = 0;
     bool guides = false;  // the guides in NON_PIXEL_SHADER_RESOURCE
+    bool fog_lights = false;  // a paths request's: the frame's trace wrote fog_lights_ (left in COMMON)
   };
   Reference reference_;
 
@@ -7394,9 +7397,22 @@ class RtScene12 {
             Transition(trace_output, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON);
         list->ResourceBarrier(1, &to_common);
       }
-      // rt_reference.hlsli REF_OUT_*: a Light Bounce's bounce, own sky and reservoirs at its texels; reflections' at the pixels.
-      const std::array<uint32_t, 5> outputs = paths_effect ? std::array<uint32_t, 5>{0u, 3u, 4u, 5u, 6u} : std::array<uint32_t, 5>{1u, 2u, 1u, 2u, 2u};
+      // rt_reference.hlsli REF_OUT_*: a Light Bounce's bounce, own sky and reservoirs at its texels; reflections' at the
+      // pixels, each once a frame (R-482: the old list counted reflection twice and specular three times).
+      static constexpr std::array<uint32_t, 5> PATHS_OUTPUTS = {0u, 3u, 4u, 5u, 6u};
+      static constexpr std::array<uint32_t, 2> REFLECT_OUTPUTS = {1u, 2u};
+      const std::span<const uint32_t> outputs = paths_effect ? std::span<const uint32_t>(PATHS_OUTPUTS) : std::span<const uint32_t>(REFLECT_OUTPUTS);
       for (const uint32_t output : outputs) grid_pass(run.census.Get(), {output, 0u, 0u, 0u, 0u, 0u, grid[0], grid[1]});
+      // The fog's local light (7) when the frame's trace wrote it (R-482, d_reflk_1207 11.M6): over fog_lights_'s own size
+      // (rt_fog's quarter grid, not the bounce grid), with the COMMON <-> UNORDERED_ACCESS pair the fog candidate's read takes.
+      if (paths_effect && call.fog_lights) {
+        const D3D12_RESOURCE_DESC fog_lights = fog_lights_->GetDesc();
+        D3D12_RESOURCE_BARRIER to_census = Transition(fog_lights_.Get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+        list->ResourceBarrier(1, &to_census);
+        grid_pass(run.census.Get(), {7u, 0u, 0u, 0u, 0u, 0u, static_cast<uint32_t>(fog_lights.Width), fog_lights.Height});
+        std::swap(to_census.Transition.StateBefore, to_census.Transition.StateAfter);
+        list->ResourceBarrier(1, &to_census);
+      }
       if (index + 1 < run.frames) return;
       // The window's end: every input the reference reads copied (B2), the copies' views in the frozen table, the constants.
       run.freeze_frame = call.frame;
