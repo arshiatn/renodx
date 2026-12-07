@@ -1132,7 +1132,7 @@ float ssr_denoiser = 1.f;  // ssr_hiz.hpp: the resolve's history
 float path_reflection_occlusion = 1.f;  // Path-Traced Reflection Occlusion (ssr00 / ssr01's reflection_occlusion)
 float shadow_map_size = 0.f;  // the game's sizes x 2^this (graphics_hooks.hpp shadow_map)
 float shadow_cascades_row = 0.f;  // Two Shadow Cascades Under Rays (graphics_hooks.hpp shadow_map)
-float shadow_pass_row = 0.f;  // Skip the Game's Shadow Map Work (shadow_pass.hpp)
+float shadow_pass_row = (ATTILA64 ? 1.f : 0.f);  // Skip the Game's Shadow Map Work (shadow_pass.hpp)
 twattila::feature_settings::SssSliders sss_sliders;
 twattila::smoke_map::Sliders smoke_map_sliders;
 twattila::feature_settings::AaSliders aa_sliders;
@@ -3270,7 +3270,8 @@ void ConfigureAddon() {
           .key = "RayTracedSkipShadowPass",
           .binding = &shadow_pass_row,
           .value_type = renodx::utils::settings::SettingValueType::BOOLEAN,
-          .default_value = 0.f,
+          // On by default on the 64-bit port (ATN 12-07); the 32-bit games keep it off.
+          .default_value = (ATTILA64 ? 1.f : 0.f),
           .label = "Skip the Game's Shadow Map Work (Experimental)",
           .section = "Graphics (Experimental)",
           .tooltip = "With ray-traced shadows: the game stops preparing most of the shadow map draws the rays replace.\n"
@@ -4228,7 +4229,8 @@ bool AttachAddon() {
   // Attila64SettingsRevision (32-bit never reads it): 1, the 64-bit port's first revision, Fewer Constant Uploads, on there
   // by default. 2, the 11-28 batch's defaults: Effects on All Cores Automatic, Keep Render Core Free on. 3, Building
   // Model Detail Distance's start value copied from Grass Detail Distance (below). 4, Soldier Part Detail Distance's from
-  // Model Detail Distance (below). A later port default change takes the next number.
+  // Model Detail Distance (below). 5, Skip the Game's Shadow Map Work on (after 3 / 4: ClearSavedRows raises the
+  // revision they test). A later port default change takes the next number.
   twattila::graphics_page::ClearSavedRows(1, {"RayTracingDenoiser", "ScreenSpaceShadowsBannerLight", "ScreenSpaceShadowsColoured"});
   twattila::graphics_page::ClearSavedRows(2, {"DrawRecordingStage", "DrawRecordingDepthA", "DrawRecordingColourA", "DrawRecordingDepthB",
                                               "DrawRecordingColourB", "DrawRecordingFamilies", "AnimationRowsWorkers", "ParallelInstanceFill",
@@ -4260,6 +4262,7 @@ bool AttachAddon() {
       }
       reshade::set_config_value(nullptr, global.c_str(), "Attila64SettingsRevision", 4);
     }
+    twattila::graphics_page::ClearSavedRows(5, {"RayTracedSkipShadowPass"}, "Attila64SettingsRevision");
   }
 
   renodx::utils::settings::Use(DLL_PROCESS_ATTACH, &settings, nullptr);
