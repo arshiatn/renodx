@@ -26,9 +26,9 @@ cbuffer motion_VS : register(b12)
   float4 motion_game_jitter;  // in-draw motion (motion_draw_*.vs): the jitter the game's rows hold (xy, clip per w)
 }
 
-// The largest motion kept (FP16's largest finite: the motion targets' halves and the bridge's R16G16_FLOAT round to the
-// nearest, IEEE-754, so a larger one would be stored as an infinity; D3D11 floating-point rules, 16-bit). Any motion this
-// large points off the screen (no history) all the same.
+// FP16's largest finite: a larger motion is stored as it (the motion targets' halves, f32tof16, and the bridge's
+// R16G16_FLOAT round to zero, a value past the range giving the largest finite one, not infinity: D3D11.3 functional
+// spec 3.2.2), off the screen (no history) all the same.
 static const float MOTION_LARGEST = 65504.f;
 
 // The motion in render pixels from a surface's clip position now to where it was last frame (x right, y down, without
@@ -38,7 +38,7 @@ float2 MotionPixels(float4 clip, float4 previous_clip)
   const float2 now = clip.xy / clip.w - motion_jitter.xy;
   const float2 before = previous_clip.xy / max(previous_clip.w, 1e-6f) - motion_jitter.zw;
   const float2 motion = (before - now) * float2(0.5f, -0.5f) * motion_times.zw;
-  return all(isfinite(motion)) ? clamp(motion, -MOTION_LARGEST, MOTION_LARGEST) : 0.f;
+  return all(isfinite(motion)) ? motion : 0.f;
 }
 
 // The motion target's texel (object_motion.hpp, R32G32_UINT: half the bytes of four floats): the motion as two halves,

@@ -29,7 +29,8 @@ RWTexture2D<float4> t_rw_color : register(u0);
 RWTexture2D<float> t_rw_depth : register(u1);
 RWTexture2D<float2> t_rw_motion : register(u2);
 // A traced frame's motion census (anti_aliasing.hpp; unbound: none): the pixels whose motion the old code made non-finite
-// or mirrored, by cause, and the ones still non-finite at the guard (want 0).
+// or mirrored, by cause, the ones past FP16 (stored as its largest finite: a count alone, motion.hlsli), and the ones
+// still non-finite at the guard (want 0).
 RWByteAddressBuffer t_rw_motion_census : register(u3);
 
 [numthreads(8, 8, 1)]
@@ -68,5 +69,5 @@ void main(uint2 pixel : SV_DispatchThreadID)
     motion = object_motion;
   }
   if (!all(isfinite(motion))) t_rw_motion_census.InterlockedAdd(16, 1u);
-  t_rw_motion[pixel] = (g_taa_reset == 0.f && all(isfinite(motion))) ? clamp(motion, -MOTION_LARGEST, MOTION_LARGEST) : 0.f;
+  t_rw_motion[pixel] = (g_taa_reset == 0.f && all(isfinite(motion))) ? motion : 0.f;
 }

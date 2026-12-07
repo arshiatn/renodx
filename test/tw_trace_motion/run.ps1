@@ -1,6 +1,6 @@
 # aa_dlaa_prepare's motion (tests.cpp: R-875 F5 order, R-872 X24 causes): this tree's shader (every bar) and -Base's from
-# git (the CONTROL: the X24 rows must fail on it). The exe in tools\tw\testbin\tw_trace_motion (the maintainer's excluded
-# folder); the base's three shader files beside it.
+# git (the CONTROL: X24 rows 2-3 must fail on it; row 4, FP16 saturation, passes on both). The exe in
+# tools\tw\testbin\tw_trace_motion (the maintainer's excluded folder); the base's three shader files beside it.
 # -Lock: a shared ticket of tools/tw's GPU lock while the exe runs (another lock file; '' = the default gpu_job.lock ticket).
 # -Warp (or RENODX_TW_TEST_WARP=1): on WARP (CPU), no lock. -NoLock: the caller already holds the GPU lock. -DryRun: build,
 # compile and reflect both shaders (no device, no lock), print the rows, GPU minutes and GB, exit 0.
@@ -29,7 +29,7 @@ if ($DryRun) {
     & $exe $folder dry
     if ($LASTEXITCODE -ne 0) { throw "dry run failed ($folder)" }
   }
-  'DRY RUN: 2 runs (new: rows 1-4, base CONTROL: rows 2-4), ~0.1 GPU min (WARP: ~0.5 CPU min), 0.01 GB written; exit 0'
+  'DRY RUN: 2 runs (new: rows 1-4, base CONTROL: rows 2-3, row 4 a device check), ~0.1 GPU min (WARP: ~0.5 CPU min), 0.01 GB written; exit 0'
   return
 }
 $lockModule = Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\lab\GpuLock.psm1'

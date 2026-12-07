@@ -9,12 +9,14 @@
 //    the rotation's motion within the same bar, all finite; census "at infinity" = every pixel.
 // 3. X24 behind: every point 1 unit behind last frame's camera: |motion| >= the render width on every pixel (off the
 //    screen, no history), all finite; census "behind" = every pixel.
-// 4. X24 beyond FP16: every point 1e-5 in front of last frame's camera plane (every expected motion past 65504): every
-//    stored value finite (R16G16_FLOAT; IEEE round to nearest takes the old values to infinity); census "beyond FP16" =
-//    every pixel.
+// 4. FP16 saturation, not a control: every point 1e-5 in front of last frame's camera plane (every expected motion past
+//    65504): every stored value finite, each component past 65504 stored as +-65504 with its sign, for both shaders.
+//    D3D11.3 functional spec 3.2.2: a conversion to a lower range float rounds to zero, a value past its range gives
+//    the largest finite one, not infinity (typed stores and f32tof16 alike; w1_gq item 18 measured it on the GPU and
+//    WARP). Motion past FP16 is never a non-finite cause; census "beyond FP16" (new) = every pixel, an information count.
 // Every case: census "non-finite at the guard" 0. The CONTROL is judged on the motion alone (the base has no census).
-// tests.exe <shader folder> new|base|dry: new = this tree's shader (every bar); base = the base's (the CONTROL: cases 2-4
-// must FAIL, else they do not discriminate); dry = compile and reflect only (no device), the plan printed.
+// tests.exe <shader folder> new|base|dry: new = this tree's shader (every bar); base = the base's (the CONTROL: cases 2
+// and 3 must FAIL, else they do not discriminate; case 4 must pass); dry = compile and reflect only (no device).
 #include <windows.h>
 #include <d3d11.h>
 #include <d3d11shader.h>
@@ -321,8 +323,8 @@ int main(int argc, char** argv) {
     return 1;
   }
   if (mode == "dry") {
-    std::printf("dry run: aa_dlaa_prepare compiled and reflected (%s); rows: 1 F5 order, 2 X24 at infinity, 3 X24 behind, 4 X24 beyond "
-                "FP16; %u x %u, 4 dispatches + 1 control, < 0.1 GPU min, < 0.01 GB\n",
+    std::printf("dry run: aa_dlaa_prepare compiled and reflected (%s); rows: 1 F5 order, 2 X24 at infinity, 3 X24 behind, 4 FP16 "
+                "saturation (not a control); %u x %u, 4 dispatches + 1 control, < 0.1 GPU min, < 0.01 GB\n",
                 folder.string().c_str(), W, H);
     return 0;
   }
@@ -399,20 +401,29 @@ int main(int argc, char** argv) {
     std::array<uint32_t, 5> census = {};
     Dispatch(shader, frame, targets, false, &census);
     const auto motion = ReadMotion(targets);
-    size_t finite = 0, off_screen = 0, beyond = 0;
+    size_t finite = 0, off_screen = 0, beyond = 0, saturated = 0;
     for (size_t index = 0; index < pixels; ++index) {
       const bool all_finite = std::isfinite(motion[index][0]) && std::isfinite(motion[index][1]);
       finite += all_finite ? 1 : 0;
       off_screen += (all_finite && (std::fabs(motion[index][0]) >= W || std::fabs(motion[index][1]) >= H)) ? 1 : 0;
       beyond += (std::fabs(expected[index][0]) > FP16_LARGEST || std::fabs(expected[index][1]) > FP16_LARGEST) ? 1 : 0;
+      bool held = all_finite;
+      for (int channel = 0; channel < 2; ++channel) {
+        if (std::fabs(expected[index][channel]) > FP16_LARGEST) {
+          held = held && motion[index][channel] == std::copysign(FP16_LARGEST, expected[index][channel]);
+        }
+      }
+      saturated += held ? 1 : 0;
     }
-    const bool motion_ok = behind ? (finite == pixels && off_screen == pixels) : (finite == pixels && beyond == pixels);
+    const bool motion_ok = behind ? (finite == pixels && off_screen == pixels) : (finite == pixels && beyond == pixels && saturated == pixels);
     const bool census_ok = (behind ? census[1] == pixels : (census[2] == pixels && census[1] == 0)) && census[4] == 0;
-    const bool passed = control ? !motion_ok : (motion_ok && census_ok);
-    const std::string row = std::string(behind ? "3 X24 behind" : "4 X24 beyond FP16") + (control ? " (CONTROL: must fail)" : "");
+    // 4: the same bar for both shaders (the base has no census).
+    const bool passed = behind ? (control ? !motion_ok : (motion_ok && census_ok)) : (motion_ok && (control || census_ok));
+    const std::string row = behind ? (control ? "3 X24 behind (CONTROL: must fail)" : "3 X24 behind") : "4 FP16 saturation (not a control)";
     line(row.c_str(), passed,
-         std::format("finite {} of {}, off the screen {}, expected beyond FP16 {}, census behind {} beyond FP16 {} non-finite at the guard {}",
-                     finite, pixels, off_screen, beyond, census[1], census[2], census[4]));
+         std::format("finite {} of {}, off the screen {}, expected beyond FP16 {}, stored +-65504 {}, census behind {} beyond FP16 {} "
+                     "non-finite at the guard {}",
+                     finite, pixels, off_screen, beyond, saturated, census[1], census[2], census[4]));
   }
   std::printf(failures == 0 ? "TRACE MOTION (%s) ALL PASSED\n" : "TRACE MOTION (%s): %d FAILED\n", mode.c_str(), failures);
   return failures == 0 ? 0 : 1;
