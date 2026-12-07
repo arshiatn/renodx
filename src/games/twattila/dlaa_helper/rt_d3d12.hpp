@@ -2147,7 +2147,7 @@ class RtScene12 {
           break;
         case MADE_BY_GROW:
           std::memcpy(&grown, resources[resource.name].data(), std::min(sizeof(grown), resources[resource.name].size()));
-          made = GrowBuffer(resource.member, grown.bytes, resource.state);
+          made = GrowBuffer(resource.member, grown.bytes, D3D12_RESOURCE_STATE_COMMON);  // a buffer: COMMON whatever its row's state
           break;
         default:
           break;
@@ -3055,7 +3055,9 @@ class RtScene12 {
         continue;
       }
       const D3D12_HEAP_PROPERTIES heap = {.Type = D3D12_HEAP_TYPE_DEFAULT};
-      if (FAILED(device_->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_COPY_DEST, nullptr,
+      // A buffer is made in COMMON whatever it asks (debug layer #1328); the copy into it promotes it to COPY_DEST.
+      if (FAILED(device_->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc,
+                                                  ((desc.Dimension == D3D12_RESOURCE_DIMENSION_BUFFER) ? D3D12_RESOURCE_STATE_COMMON : D3D12_RESOURCE_STATE_COPY_DEST), nullptr,
                                                   IID_PPV_ARGS(resource.copy.GetAddressOf())))) {
         *why = std::format("no video memory for {}'s copy", resource.name);
         SubmitRecorderList(list);
@@ -6153,8 +6155,8 @@ class RtScene12 {
   bool MakeClusterRoom(ClusterRoom* made) const {
     if (made->room > TestRoomLimit()) return false;
     constexpr std::array<D3D12_RESOURCE_STATES, 4> STATES = {
-        D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
-        D3D12_RESOURCE_STATE_UNORDERED_ACCESS,                  D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
+        D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE, D3D12_RESOURCE_STATE_COMMON,
+        D3D12_RESOURCE_STATE_COMMON,                            D3D12_RESOURCE_STATE_COMMON,
     };
     for (size_t index = 0; index < made->buffers.size(); ++index) {
       made->buffers[index] = ClusterBuffer(made->bytes[index], (index < STATES.size()) ? STATES[index] : D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE);
@@ -6781,7 +6783,9 @@ class RtScene12 {
         desc.Flags = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
         desc.Alignment = 0;
         const D3D12_HEAP_PROPERTIES heap = {.Type = D3D12_HEAP_TYPE_DEFAULT};
-        if (FAILED(device_->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_COPY_DEST, nullptr,
+        // A buffer is made in COMMON whatever it asks (debug layer #1328); the copy into it promotes it to COPY_DEST.
+        if (FAILED(device_->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc,
+                                                    ((desc.Dimension == D3D12_RESOURCE_DIMENSION_BUFFER) ? D3D12_RESOURCE_STATE_COMMON : D3D12_RESOURCE_STATE_COPY_DEST), nullptr,
                                                     IID_PPV_ARGS(frozen.copy.GetAddressOf())))) {
           run.phase = ReferencePhase::OFF;
           slow_report_ += std::format("\n[TW reference] no memory for its frozen {}: off", frozen.name);
