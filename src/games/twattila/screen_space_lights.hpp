@@ -50,12 +50,14 @@ constexpr UINT LIGHT_LIST = (LIST_LIGHTS * 2) + 1;      // b9's float4s: positio
 constexpr UINT LIGHT_MASK_SLOT = 42;
 constexpr UINT LIGHT_CONSTANTS_SLOT = 9;
 static bool logged_order = false;
-// R-817 L1 (designs\d_sssl_1205.md 2.5, MUST-5): S0c's proof of the light shaders' six inputs; true by the commit that
-// records its pass. Test only (the add-on reads it once): RENODX_TW_TEST_LIGHT_CULL, or the GPU check, turns L1 on
-// before it (the timing and GPU checks' arms). Frames below LIGHT_FORMS_LENGTH run sss_lights, which zeroes the list
-// header's z: Q3 (a)'s session-largest reach restarts after a Length change (matters once L1 is on).
-constexpr bool LIGHT_CULL_PROVEN = false;
-static bool light_cull_test = GetEnvironmentVariableW(L"RENODX_TW_TEST_LIGHT_CULL", nullptr, 0) != 0;
+// R-817 L1 (designs\d_sssl_1205.md 2.5, MUST-5): S0c's proof of the light shaders' six inputs. S0c-2 (s0c2_1207)
+// passed all six at the first light draw of 14 night1 frames (9 at 100 %, 5 at 67 %): t3's depth bits equal sss.depth's
+// (0 ulps), so LIGHT_CULL_DEPTH_ULPS keeps 4. Test only (the add-on reads it once): the cases set false for their
+// L1-off arms; RENODX_TW_TEST_NO_LIGHT_CULL turns L1 off (the timing checks' L1-off arm). Frames below
+// LIGHT_FORMS_LENGTH run sss_lights, which zeroes the list header's z: Q3 (a)'s session-largest reach restarts after a
+// Length change.
+constexpr bool LIGHT_CULL_PROVEN = true;
+static bool light_cull_test = LIGHT_CULL_PROVEN && GetEnvironmentVariableW(L"RENODX_TW_TEST_NO_LIGHT_CULL", nullptr, 0) == 0;
 // The light forms' block skip from this Length (BendShader's 960 for the extended march without Find, night 12-04's T2),
 // kept at 960 pending ATN: the 12-06 skip pairing (skip form minus its noskip twin) gave +0.035..+0.136 ms in the light
 // scenes and -0.30 / -0.67 ms in "all in reach" at L960 / L1920. No Resolution term: the torches march at Full.
@@ -241,10 +243,10 @@ inline bool OnLightDraw(ID3D11DeviceContext* native, const Instances& instances)
       const auto [steps, short_tier] = screen_space_shadows::internal::PickBendForm(objects.uploaded);
       // R-817 L1 (MUST-2, MUST-5): the cull spheres cut the march only where S0c proved the light shaders' inputs,
       // the depth is single-sample and last frame's copy holds every light draw's instances; else every R_j +inf (L2
-      // stays). F1: S0c's capture is at 100% render scale only (the DLSS shares' viewport and rounding not proven).
+      // stays). F1: below 100 % render scale only 67 % was captured (its viewport at 0, 0 and its b12 share exactly
+      // 2560 / 3840); the other DLSS shares' viewport and rounding are not proven, so every steps form keeps L1 off.
       const bool light_cull_scale = !steps;
-      const bool proven = internal::LIGHT_CULL_PROVEN || internal::light_cull_test;
-      settings.light_cull = ((proven && light_cull_scale && !lights.msaa && lights.complete[last]) ? 1u : 0u);
+      settings.light_cull = ((internal::light_cull_test && light_cull_scale && !lights.msaa && lights.complete[last]) ? 1u : 0u);
       settings.light_reach_floor = (internal::light_reach_floor ? 1u : 0u);
       // Below LIGHT_FORMS_LENGTH sss_lights (it zeroes the list header's z: the session's largest reach restarts there).
       const bool light_forms = !internal::light_forms_cut || runtime.settings.samples >= internal::LIGHT_FORMS_LENGTH;
