@@ -15,7 +15,7 @@
 //   replay.exe --time <n> <frame> --out <block.json> [--settings <matrix.json>] [--warp]
 //     (--settings: its first case, so no constant-byte check, as --settings' own runs; an event whose constant bytes
 //     differ from the dump's is void: no row, never the time of a pass that returned early; the draw-hosted events are
-//     "not timed (D2)": their stamps are D2's own-pass rows)
+//     "not timed (D2)": their stamps are D2's own-pass rows; every sample with its clocks also in <block.json>.raw.tsv)
 //   --synthetic-ao: the self test's own runs of this exe (--exact, --time) on its frames: the pre-check's one exemption
 //   (N5), its synthetic AO shader's CRC in place of ssao00's; a real dump's AO event is then refused
 //   replay.exe --settings <matrix.json> <frame> --out <dir> [--warp]
@@ -2297,12 +2297,59 @@ static bool Exact(const Frame& frame, const fs::path& out, const fs::path& again
 
 // --time: each replayed event `n` times on the GPU (timestamps around its entry; its befores set again each time), one
 // block of lab rows (ans.schema.json's block: rows by event, median / mad / trimmed mean / min / max in ms).
+// Clocks (d3d11_draw_replay.md 6.1, S2; R-045's cause first): after each sample's GetData, outside its stamps, the GPU's
+// graphics and memory clocks (NvAPI_GPU_GetAllClockFrequencies, CURRENT_FREQ), its P-state and NVAPI's perf-decrease
+// reasons (thermal / power cap), a snapshot just after the sample, not a reading during it. The NVIDIA GPU is the one
+// whose LUID is this device's adapter's (Rev 2's rule for more than one GPU, here always: WARP matches none, so its
+// blocks say n/a and are never timing data). Every sample in order goes to <out>.raw.tsv (block "raw" names it); a
+// hardware block with clocks other than "read" is invalid for P1 (6.3 c).
 static bool Time(const Frame& frame, int n, const fs::path& out) {
   D3D11_QUERY_DESC disjoint_desc = {.Query = D3D11_QUERY_TIMESTAMP_DISJOINT};
   D3D11_QUERY_DESC stamp_desc = {.Query = D3D11_QUERY_TIMESTAMP};
+  ComPtr<IDXGIDevice> dxgi;
+  ComPtr<IDXGIAdapter> adapter;
+  DXGI_ADAPTER_DESC adapter_desc = {};
+  if (SUCCEEDED(device.As(&dxgi)) && SUCCEEDED(dxgi->GetAdapter(adapter.GetAddressOf()))) adapter->GetDesc(&adapter_desc);
+  std::string clocks = "n/a (built without nvapi.h)";
+#if __has_include(<nvapi.h>)
+  const char* nvapi = "built";
+  NvPhysicalGpuHandle clock_gpu = nullptr;
+  std::array<NvPhysicalGpuHandle, NVAPI_MAX_PHYSICAL_GPUS> gpus = {};
+  NvU32 gpu_count = 0;
+  if (NvAPI_Initialize() == NVAPI_OK && NvAPI_EnumPhysicalGPUs(gpus.data(), &gpu_count) == NVAPI_OK) {
+    for (NvU32 index = 0; index < gpu_count; ++index) {
+      LUID luid = {};
+      if (NvAPI_GPU_GetAdapterIdFromPhysicalGpu(gpus[index], &luid) == NVAPI_OK && luid.LowPart == adapter_desc.AdapterLuid.LowPart
+          && luid.HighPart == adapter_desc.AdapterLuid.HighPart) {
+        clock_gpu = gpus[index];
+      }
+    }
+    clocks = (clock_gpu != nullptr ? "read" : "n/a (no NVIDIA GPU with this adapter's LUID)");
+  } else {
+    clocks = "n/a (NvAPI_Initialize / EnumPhysicalGPUs failed)";
+  }
+#else
+  const char* nvapi = "missing";
+#endif
+  // min / median / max of a sample list (copied: the raw order stays).
+  const auto spread = [](std::vector<double> values) -> json {
+    if (values.empty()) return nullptr;
+    std::ranges::sort(values);
+    return {{"min", values.front()}, {"median", values[values.size() / 2]}, {"max", values.back()}};
+  };
+  fs::path raw_path = out;
+  raw_path += ".raw.tsv";
+  std::ofstream raw(raw_path);
+  raw << "row\tsample\tms\tsm_mhz\tmem_mhz\tpstate\tperf_decrease\n";
+  std::vector<double> read_us;
+  std::vector<double> sm_medians;
+  json clock_rows = json::object();
   json rows = json::object();
   for (const auto& event : frame.manifest["events"]) {
     std::vector<double> ms;
+    std::vector<double> sm_mhz;
+    std::vector<double> mem_mhz;
+    uint32_t perf_decrease_any = 0;
     const std::string label = std::format("{}#{}", event["name"].get<std::string>(), event["index"].get<int>());
     // Their replays end no stamps (their rows are D2's own-pass rows, 6.2): a row here would wait on timestamps never
     // ended, or time nothing.
@@ -2338,9 +2385,37 @@ static bool Time(const Frame& frame, int n, const fs::path& out) {
       UINT64 b = 0;
       while (context->GetData(begin.Get(), &a, sizeof(a), 0) == S_FALSE) std::this_thread::yield();
       while (context->GetData(end.Get(), &b, sizeof(b), 0) == S_FALSE) std::this_thread::yield();
-      if (run >= 3 && !data.Disjoint) ms.push_back(static_cast<double>(b - a) * 1000.0 / static_cast<double>(data.Frequency));
+      if (run < 3 || data.Disjoint) continue;
+      ms.push_back(static_cast<double>(b - a) * 1000.0 / static_cast<double>(data.Frequency));
+      std::string pstate_text = "na";
+      std::string decrease_text = "na";
+#if __has_include(<nvapi.h>)
+      if (clock_gpu != nullptr) {
+        const auto read_start = std::chrono::steady_clock::now();
+        NV_GPU_CLOCK_FREQUENCIES frequencies = {.version = NV_GPU_CLOCK_FREQUENCIES_VER, .ClockType = NV_GPU_CLOCK_FREQUENCIES_CURRENT_FREQ};
+        NV_GPU_PERF_PSTATE_ID pstate = NVAPI_GPU_PERF_PSTATE_UNDEFINED;
+        NvU32 decrease = 0;
+        const bool clock_read = NvAPI_GPU_GetAllClockFrequencies(clock_gpu, &frequencies) == NVAPI_OK;
+        const bool pstate_read = NvAPI_GPU_GetCurrentPstate(clock_gpu, &pstate) == NVAPI_OK;
+        const bool decrease_read = NvAPI_GPU_GetPerfDecreaseInfo(clock_gpu, &decrease) == NVAPI_OK;
+        read_us.push_back(std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - read_start).count());
+        // A failed clock read fails the block closed (6.1); P-state and perf decrease are REPORT (n/a stays printed).
+        if (!clock_read || !frequencies.domain[NVAPI_GPU_PUBLIC_CLOCK_GRAPHICS].bIsPresent) clocks = "n/a (a clock read failed)";
+        sm_mhz.push_back(frequencies.domain[NVAPI_GPU_PUBLIC_CLOCK_GRAPHICS].frequency / 1000.0);
+        mem_mhz.push_back(frequencies.domain[NVAPI_GPU_PUBLIC_CLOCK_MEMORY].frequency / 1000.0);
+        if (pstate_read) pstate_text = std::format("P{}", static_cast<int>(pstate));
+        if (decrease_read) {
+          decrease_text = std::format("{:#x}", decrease);
+          perf_decrease_any |= decrease;
+        }
+      }
+#endif
+      raw << std::format("{}\t{}\t{:.6f}\t{}\t{}\t{}\t{}\n", label, ms.size() - 1, ms.back(), sm_mhz.empty() ? std::string("na") : std::format("{:.1f}", sm_mhz.back()),
+                         mem_mhz.empty() ? std::string("na") : std::format("{:.1f}", mem_mhz.back()), pstate_text, decrease_text);
     }
     if (ms.empty()) continue;
+    if (!sm_mhz.empty()) sm_medians.push_back(spread(sm_mhz)["median"].get<double>());
+    clock_rows[label] = {{"sm_clock_mhz", spread(sm_mhz)}, {"mem_clock_mhz", spread(mem_mhz)}, {"perf_decrease_any", std::format("{:#x}", perf_decrease_any)}};
     std::ranges::sort(ms);
     const double median = ms[ms.size() / 2];
     std::vector<double> deviations;
@@ -2358,14 +2433,15 @@ static bool Time(const Frame& frame, int n, const fs::path& out) {
   }
   // The block's other fields: what the replay knows (the lab's runner adds arm, t and other_gpu).
   DXGI_QUERY_VIDEO_MEMORY_INFO memory = {};
-  ComPtr<IDXGIDevice> dxgi;
-  ComPtr<IDXGIAdapter> adapter;
   ComPtr<IDXGIAdapter3> adapter3;
-  if (SUCCEEDED(device.As(&dxgi)) && SUCCEEDED(dxgi->GetAdapter(adapter.GetAddressOf())) && SUCCEEDED(adapter.As(&adapter3))) {
-    adapter3->QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &memory);
-  }
-  const json block = {{"rows", rows}, {"gpu_clock_mhz", 1}, {"vram_usage_mb", memory.CurrentUsage >> 20}, {"vram_budget_mb", memory.Budget >> 20},
-                      {"reset", "none"}, {"timing", "passes"}, {"frames", n}, {"warm", 3}, {"raw", nullptr}, {"source", frame.folder.string()}};
+  if (adapter && SUCCEEDED(adapter.As(&adapter3))) adapter3->QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &memory);
+  // gpu_clock_mhz (ans.schema.json: >= 1): the median of the rows' median SM clocks once read, else today's placeholder 1.
+  const double gpu_clock_mhz = (clocks == "read" && !sm_medians.empty() ? spread(sm_medians)["median"].get<double>() : 1.0);
+  std::printf("  clocks: %s (nvapi %s), median SM %.0f MHz\n", clocks.c_str(), nvapi, gpu_clock_mhz);
+  const json block = {{"rows", rows}, {"gpu_clock_mhz", gpu_clock_mhz}, {"vram_usage_mb", memory.CurrentUsage >> 20}, {"vram_budget_mb", memory.Budget >> 20},
+                      {"reset", "none"}, {"timing", "passes"}, {"frames", n}, {"warm", 3}, {"raw", raw_path.string()}, {"source", frame.folder.string()},
+                      {"nvapi", nvapi}, {"clocks", clocks}, {"clock_note", "a snapshot after each sample's GetData, outside its stamps"},
+                      {"clock_read_us", spread(read_us)}, {"clock_rows", clock_rows}};
   std::ofstream(out) << block.dump(1) << "\n";
   return !rows.empty();
 }
