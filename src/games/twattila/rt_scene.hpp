@@ -873,8 +873,9 @@ constexpr auto OnSunDraw = []<typename T, typename Context>(Context& command) ->
 // the cube took that sheen too, the far ground came out darker and warmer), its foliage ones also t52 the sun texture
 // (their share of the bounce: light_bounce_apply); both unbound after it. Else the draw's lighting constants without the
 // game's ambient cube (the copy made once a frame), the game's put back after it. Only while the paths run (a frame
-// without them keeps the game's ambient). Put back in finalize callbacks: the Light Bounce draws the sun draw itself
-// (bypass), which skips post callbacks (ATN's debug33: t51 left bound took the ambient away under Rays and Off).
+// after neither their bounce nor a kept one, TraceLightBounce's PATHS_KEPT_FRAMES, keeps the game's ambient). Put back in
+// finalize callbacks: the Light Bounce draws the sun draw itself (bypass), which skips post callbacks (ATN's debug33: t51
+// left bound took the ambient away under Rays and Off).
 constexpr auto OnPathAmbientDraw = []<typename T, typename Context>(Context& command) -> renodx::utils::command_action::CallbackResult<Context> {
   if (!internal::active.load(std::memory_order_relaxed)) return {};
   const auto& draw = command.template GetCallbackData<light_bounce::SunDraw>();

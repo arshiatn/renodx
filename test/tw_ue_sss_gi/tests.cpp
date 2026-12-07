@@ -541,11 +541,16 @@ static void TestBounce() {
   // beside the wall gets the stub's green and loses the wall's red; then one tracing nothing (false) for 16 frames:
   // GT-VBGI's own trace again (the red back).
   // The stub keeps each texel's alpha (its surface's distance, as the helper's trace writes it) from the last screen-space
-  // trace, in its own context state.
+  // trace, in its own context state. Tales' caller never asks for a kept bounce (`traced_kept`: Tales has no Path-Traced
+  // Ambient): counted over its 48 calls.
   static std::array<UINT, 2> traced_size = {};
   static bool trace_rays = true;
+  static uint32_t trace_calls = 0;
+  static uint32_t kept_asked = 0;
   twattila::light_bounce::SetRayTracedTrace([](ID3D11DeviceContext* native, ID3D11Texture2D* prepared, UINT width, UINT height, UINT,
-                                               ID3D11Texture2D* traced) {
+                                               ID3D11Texture2D* traced, bool traced_kept) {
+    ++trace_calls;
+    if (traced_kept) ++kept_asked;
     static ComPtr<ID3DDeviceContextState> stub_state;
     static ComPtr<ID3D11VertexShader> full_screen;
     static ComPtr<ID3D11PixelShader> green;
@@ -620,8 +625,10 @@ static void TestBounce() {
   run(48, 16);
   twattila::light_bounce::SetRayTracedTrace(nullptr);
   const float back_red = mean(-1.4f, -0.6f, 0);
-  std::printf("GT-VBGI with the rays' trace: ground beside the wall green %.4f red %.4f (traced %u x %u); its own trace again: red %.4f\n",
-              rays_green, rays_red, traced_size[0], traced_size[1], back_red);
+  std::printf("GT-VBGI with the rays' trace: ground beside the wall green %.4f red %.4f (traced %u x %u); its own trace again: red %.4f; "
+              "a kept bounce asked %u times in %u calls\n",
+              rays_green, rays_red, traced_size[0], traced_size[1], back_red, kept_asked, trace_calls);
+  CHECK(trace_calls == 48 && kept_asked == 0);
   CHECK(rays_green > 0.08f);
   CHECK(rays_red < 0.25f * rays_green);
   CHECK(rays_green > 10.f * near_green);

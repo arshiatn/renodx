@@ -302,6 +302,10 @@ constexpr uint32_t RT_PATH_RECONSTRUCTED = 32;
 // Path-Traced Ambient: the bounce texels' paths that escape bring the sky's light too (the addon takes the game's
 // ambient away; helpers before 37 ignore it).
 constexpr uint32_t RT_PATH_AMBIENT = 64;
+// Path-Traced Ambient: the frames after the last request with RT_PATH_AMBIENT in which the helper keeps its learned
+// light (dlaa_helper rt_d3d12.hpp PATH_KEEP_LIGHT, its `path_ambient_frame_ + 2 >= frame`: test/tw_bounce_kept pins
+// that literal to this). The add-on's kept Light Bounce ends within it (rt_core.hpp PATHS_KEPT_FRAMES).
+constexpr uint32_t PATH_KEEP_LIGHT_FRAMES = 2;
 // Path Tracing SER (v18, with the paths or the reflections): DXR 1.2's shader execution reordering for their rays.
 constexpr uint32_t RT_PATH_SER = 128;
 // SHaRC Radiance Cache (v18, with the paths): NVIDIA's SHaRC in place of the helper's own world radiance cache for what

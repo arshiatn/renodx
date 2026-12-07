@@ -32,7 +32,8 @@ namespace twattila::ao_skip {
 //   frame's trace, or the last one's, which bridge.rt_ambient keeps). Longer dropouts bring the game's AO back (a trace
 //   older than a frame, without reprojection, lands on moved geometry).
 // - Path-Traced Ambient taking the game's ambient out (rt_scene::internal::PathsReplaceAmbientNow: the row on, after its
-//   warm-up of PATH_AMBIENT_FRAMES path frames, the paths traced this frame or the last): OnPathAmbientDraw's own window.
+//   warm-up of PATH_AMBIENT_FRAMES path frames, the paths' bounce this frame or the last, traced or kept):
+//   OnPathAmbientDraw's own window.
 //   The row alone (its warm-up, a path dropout, the rays tracing without the Light Bounce) keeps the game's.
 // Nothing before the first trace (UINT64_MAX: UINT64_MAX + 1 wraps to frame 0).
 inline bool GameSsaoOut() {

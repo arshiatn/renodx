@@ -455,7 +455,7 @@ inline void WriteGuides(ID3D11DeviceContext* native, UINT gbuffer_slot) {
   native->Dispatch((bridge.width + 7) / 8, (bridge.height + 7) / 8, 1);
 }
 
-// Path-Traced AO this frame (rt_core: on once the paths ran long enough, and they ran last frame).
+// Path-Traced AO this frame (rt_core: on once the paths ran long enough, and they ran or were kept last frame).
 inline bool PathAmbientNow() {
   auto& runtime = twattila::rt_scene::internal::runtime;
   const std::unique_lock lock(runtime.mutex);

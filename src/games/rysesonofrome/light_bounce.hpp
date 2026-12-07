@@ -87,6 +87,7 @@ struct Objects {
   PreparedTarget prepared_geometry;
   UINT prepared_levels = 0;
   Target traced;
+  bool traced_rays = false;  // `traced` holds the rays' bounce (the screen-space trace writes over it)
   std::array<Target, 2> history;
   std::array<Target, 2> history_frames;
   size_t history_index = 0;
@@ -145,6 +146,7 @@ inline bool CreateTextures(ID3D11DeviceContext* context, ID3D11Resource* scene, 
   objects.scene = scene;
   objects.scene_desc = scene_desc;
   objects.bounce_scale = scale;
+  objects.traced_rays = false;
   objects.scene_target.Reset();
   D3D11_TEXTURE2D_DESC copy = scene_desc;
   copy.BindFlags = D3D11_BIND_SHADER_RESOURCE;
@@ -214,10 +216,11 @@ inline bool CreateTextures(ID3D11DeviceContext* context, ID3D11Resource* scene, 
 // `constants`: the Light Bounce's (strength 0: off), `denoise`: the resolved bounce smoothed along surfaces before the
 // apply.
 // The trace through rays (ray_tracing.hpp: twattila/rt_core.hpp's TraceLightBounce, path traced when on): the prepared
-// light (its first level's top-left `width` x `height`, a texel each `scale` scene pixels) in, the bounce into `traced`;
-// false: not this frame (the screen-space trace then). Null: never.
+// light (its first level's top-left `width` x `height`, a texel each `scale` scene pixels) in, the bounce into `traced`
+// (`traced_kept`: it holds the rays' last bounce, which a miss may keep); false: not this frame (the screen-space trace
+// then). Null: never.
 inline bool (*ray_traced_trace)(ID3D11DeviceContext* context, ID3D11Texture2D* prepared_light, UINT width, UINT height, UINT scale,
-                                ID3D11Texture2D* traced) = nullptr;
+                                ID3D11Texture2D* traced, bool traced_kept) = nullptr;
 
 inline void Apply(ID3D11DeviceContext* context, const LightBounceConstants& constants, bool denoise) {
   using internal::objects;
@@ -327,7 +330,9 @@ inline void Apply(ID3D11DeviceContext* context, const LightBounceConstants& cons
   inputs[internal::PREPARED_VIEW + 1] = objects.prepared_geometry.srv.Get();
   const bool rays = ray_traced_trace != nullptr
                     && ray_traced_trace(context, objects.prepared_light.texture.Get(), static_cast<UINT>(trace_viewport.Width),
-                                        static_cast<UINT>(trace_viewport.Height), scale, objects.traced.texture.Get());
+                                        static_cast<UINT>(trace_viewport.Height), scale, objects.traced.texture.Get(),
+                                        objects.traced_rays);
+  objects.traced_rays = rays;
   if (!rays) pass(objects.traced, objects.trace.Get());
   // The apply weighs the texels where this trace took them: the rays' at their block's centre pixel (rt_path.hlsli
   // TexelSurface), the screen-space trace's at its top-left (twattila/light_bounce.hpp's rule: weighed at the top-left
