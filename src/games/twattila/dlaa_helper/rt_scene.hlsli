@@ -506,27 +506,54 @@ static const bool SURFACE_CONTINUES = true;
                 SURFACE_CANDIDATES, SURFACE_FAR_CANDIDATES, SURFACE_CONTINUES)
 #endif
 
+// Whether kind B's alpha-tested scene blocks a ray (no micromaps, or LEAF_MICROMAPS off): TRACE_SURFACE_TESTED's rule
+// as an accept-first query, so a sample past MAX_CANDIDATES is validated under the rule that made it (X09, Lin et al.
+// 2022). One rule, not always one answer (d_p14 4.8a): the sample keeps the first pass met past MAX_CANDIDATES, a
+// shorter ray toward it can meet a nearer one. scene_ray_flags as Occluded had (dv-P5: RAY_FLAG_NONE in every kernel
+// that calls it). MUTANT_SURFACE_VISIBLE_AT_CAP (a lab arm, never a player's): visible past MAX_CANDIDATES with nothing
+// committed, no re-trace; it must fail G-P14's rule 4c. Static: a library (rt_path_ser.lib_6_9) emits unused external
+// functions too.
+static bool SurfaceTestedOccluded(float3 origin, float3 direction, float range, uint instances) {
+#if defined(MUTANT_SURFACE_VISIBLE_AT_CAP)
+  const uint far_candidates = MAX_CANDIDATES;
+  const bool continues = false;
+#else
+  const uint far_candidates = SURFACE_FAR_CANDIDATES;
+  const bool continues = SURFACE_CONTINUES;
+#endif
+  RayDesc ray;
+  ray.Origin = origin;
+  ray.Direction = direction;
+  ray.TMin = 0.f;
+  ray.TMax = range;
+  REACHING_LOOP(query, RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES, ray,
+                scene_ray_flags, instances, SURFACE_CANDIDATES, far_candidates, continues)
+  return query.CommittedStatus() == COMMITTED_TRIANGLE_HIT;
+}
+
 // Whether TRACE_SURFACE's surfaces block a ray (the smoke and the grass left out): the visibility of the samples its rays
 // found, the paths' and the reflections' (their validation, reuse, shift and final rays). src: Lin et al. 2022, "Generalized
 // Resampled Importance Sampling" (one target function in every domain: a sample tested by another visibility than the one
 // that made it biases its reuse; critic X09, fidelity rt_core F8 / B1). With opacity micromaps OccludedSolid (TRACE_SURFACE's
 // culled query and its cut-outs' alpha test, X10: the leaves' solid micro-triangles block, their unknown ones not), where
 // Occluded's alpha test let every leaf block: under canopies a reused sample's light went dark that the paths saw lit.
-// Else Occluded (TRACE_SURFACE's alpha test; past MAX_CANDIDATES it blocks where TRACE_SURFACE keeps its nearest so far, a
-// chosen cost). Where the leaves have no micromaps (LEAF_MICROMAPS off) Occluded, as TRACE_SURFACE alpha-tests them there.
-// CONTROL_VISIBILITY_ALPHA_TESTED: Occluded in every build, as before; CONTROL_SURFACE_LEAVES_CULLED: OccludedSolid without
-// leaf micromaps too. A macro where it is one call: the call each site made before, so a build without micromaps (and the
-// controls) compiles to the same bytes.
+// Else SurfaceTestedOccluded (TRACE_SURFACE's alpha test, its far cap and re-trace: past MAX_CANDIDATES it blocked where
+// TRACE_SURFACE missed, d_p14_1205), also where the leaves have no micromaps (LEAF_MICROMAPS off), as TRACE_SURFACE
+// alpha-tests them there. CONTROL_VISIBILITY_ALPHA_TESTED: Occluded in every build, as before X10;
+// CONTROL_SURFACE_LEAVES_CULLED: OccludedSolid without leaf micromaps too. A macro where it is one call: the call each
+// site made before, so the controls compile to the same bytes.
 #if defined(OPACITY_MICROMAPS) && !defined(CONTROL_VISIBILITY_ALPHA_TESTED) && !defined(CONTROL_SURFACE_LEAVES_CULLED)
 bool SurfaceOccluded(float3 origin, float3 direction, float range) {
-  if ((flags & LEAF_MICROMAPS) == 0u) return Occluded(origin, direction, range, NO_GRASS_SMOKE);
+  if ((flags & LEAF_MICROMAPS) == 0u) return SurfaceTestedOccluded(origin, direction, range, NO_GRASS_SMOKE);
   return OccludedSolid(origin, direction, range);
 }
 #define SURFACE_OCCLUDED(origin, direction, range) SurfaceOccluded((origin), (direction), (range))
 #elif defined(OPACITY_MICROMAPS) && !defined(CONTROL_VISIBILITY_ALPHA_TESTED)
 #define SURFACE_OCCLUDED(origin, direction, range) OccludedSolid((origin), (direction), (range))
-#else
+#elif defined(CONTROL_VISIBILITY_ALPHA_TESTED)
 #define SURFACE_OCCLUDED(origin, direction, range) Occluded((origin), (direction), (range), NO_GRASS_SMOKE)
+#else
+#define SURFACE_OCCLUDED(origin, direction, range) SurfaceTestedOccluded((origin), (direction), (range), NO_GRASS_SMOKE)
 #endif
 
 // The nearest surface along a ray of the Light Bounce, its paths or the reflections (its query, committed:
