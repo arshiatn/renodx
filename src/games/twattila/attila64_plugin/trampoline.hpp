@@ -91,9 +91,9 @@ inline constexpr size_t JUMP_BYTES = 5;  // jmp rel32
 //   slow:        the registers into a MidContext, handler(context), the registers back, on to context.resume
 // Returns the bytes used (MID_STUB_FIXED_BYTES + the site's). The site's end must be within jmp rel32 reach of the stub
 // (InJumpReach). MXCSR and the x87 state are not saved (as SafetyHook's stub): the sprite site's handler is compiled
-// code of ours that leaves both alone. The hand-over point's handler calls game code: the calls the game's frame
+// code of ours that leaves both alone. The hand-over points' handlers call game code: the calls the game's frame
 // handler makes for a hand-over at its frame top. The frame handler makes them with the game's floating-point state
-// set to 1; the frame's draw, inside which the point runs, sets it to 0, and the unit puts 0 back when it is done
+// set to 1; the frame's draw, inside which both points run, sets it to 0, and the unit puts 0 back when it is done
 // (hand_over.hpp OnPoint; both state functions are `mov al, 1; ret` in this build). MXCSR and the x87 state after the
 // unit are what those game calls leave, as they leave them at the frame's top today.
 inline size_t BuildMidStub(uintptr_t code, uintptr_t site_address, std::span<const uint8_t> site_bytes,

@@ -45,6 +45,8 @@ constexpr uint64_t TICK_TASK = 0x7a5c0;
 constexpr DWORD THREAD_A = 0xa1;
 constexpr DWORD THREAD_B = 0xb2;
 constexpr DWORD THREAD_C = 0xc3;
+// The row's second point (hand_over.hpp OnPoint's index; the first is 0).
+constexpr size_t LATE_POINT = 1;
 
 // The game's tick function, model update and step task: what each got, and a result of its own.
 constexpr uint32_t TICK_RESULT = 0x1234abcd;
@@ -295,11 +297,11 @@ void* Top(const ResultFields& fields, FakeBattle* fake = world.battles.data(), b
   top_result = {};
   return ModelUpdateEntry(top_result.data(), fake->handler.data());
 }
-// The point of that frame; the unit's check answers `fields`.
-void Point(const ResultFields& fields, After after = AFTER_NOTHING, bool ticks = false) {
+// A point of that frame (the first, or LATE_POINT); the unit's check answers `fields`.
+void Point(const ResultFields& fields, After after = AFTER_NOTHING, bool ticks = false, size_t point_index = 0) {
   calls.clear();
   check_script = {.result = MakeResult(fields), .after = after, .ticks = ticks};
-  hand_over::OnPoint(&hand_over::state, &block, *loader);
+  hand_over::OnPoint(&hand_over::state, &block, *loader, point_index);
 }
 
 // A new game: two single-player battles in beside mode with a finished tick task, the first one's handler the
@@ -353,12 +355,13 @@ std::vector<std::string> TraceLines() {
   return lines;
 }
 
-// The trace's line of a hand-over: its text up to the two counter values, those two in order, and the rest with the
-// milliseconds between them at FREQUENCY.
-bool IsTraceOfUnit(const std::string& line, uint32_t top_tick, uint32_t tick_before, uint32_t mixed) {
+// The trace's line of a hand-over at the point of `word` ("point", "late point"): its text up to the two counter
+// values, those two in order, and the rest with the milliseconds between them at FREQUENCY.
+bool IsTraceOfUnit(const std::string& line, uint32_t top_tick, uint32_t tick_before, uint32_t mixed,
+                   const char* word) {
   char head[160] = "";
   std::snprintf(head, sizeof(head),
-                "renodx_attila64: hand-over trace: tick %u at the top, factor 99, point %u -> %u, unit ", top_tick,
+                "renodx_attila64: hand-over trace: tick %u at the top, factor 99, %s %u -> %u, unit ", top_tick, word,
                 tick_before, tick_before + 1);
   if (!line.starts_with(head)) return false;
   char* rest = nullptr;
@@ -418,7 +421,7 @@ int wmain() {
   const auto run_ticks = [&](Run* run, int64_t first, int64_t end, const auto& before) {
     for (int64_t tick = first; tick < end; ++tick) {
       before(tick, TickNow(tick));
-      hand_over::OnTick(&run->state, &run->stamps, run->battle.data(), TickNow(tick), api);
+      hand_over::OnTick(&run->state, &run->stamps, block, run->battle.data(), TickNow(tick), api);
     }
   };
   // H1 + H2: a full line on a mix. Every top tick from the second on has a step (h 3 ms, wait 0.5 ms, thread A) but:
@@ -509,11 +512,11 @@ int wmain() {
     std::vector<uint8_t> next_battle;
     SetMode(&next_battle, 1, TICK_TASK);
     for (int64_t tick = 500; tick < 1499; ++tick) {
-      hand_over::OnTick(&run.state, &run.stamps, next_battle.data(), TickNow(tick), api);
+      hand_over::OnTick(&run.state, &run.stamps, block, next_battle.data(), TickNow(tick), api);
     }
     Expect(HandOverLines().empty(),
            "H5: a battle change drops the partial line (no line 1000 ticks after the first battle's start)");
-    hand_over::OnTick(&run.state, &run.stamps, next_battle.data(), TickNow(1499), api);
+    hand_over::OnTick(&run.state, &run.stamps, block, next_battle.data(), TickNow(1499), api);
     const std::vector<std::string> lines = HandOverLines();
     Expect(lines.size() == 1
                && lines.front()
@@ -739,7 +742,8 @@ int wmain() {
                  && start == step_calls.next_start && thread == THREAD_B && end == 0,
              "H12: a step's end after the next step's start leaves that step's stamps (its start and thread, end 0)");
       hand_over::state.battle = battle.data();
-      hand_over::OnTick(&hand_over::state, &hand_over::step_stamps, battle.data(), hand_over::Now() + TICK_TIME, api);
+      hand_over::OnTick(&hand_over::state, &hand_over::step_stamps, block, battle.data(),
+                        hand_over::Now() + TICK_TIME, api);
       Expect(hand_over::state.line.top == 1 && hand_over::state.line.waits == 1 && hand_over::state.line.wait_sum == 0,
              "H12: the tick after it counts the running step's wait as 0");
       Expect(default_cpu_sets() == sets_before, "H11: the control still holds after the measured steps");
@@ -1105,7 +1109,7 @@ int wmain() {
     for (uint32_t line = 0; in_order && line < 20; ++line) {
       const uint32_t tick = hand_over::TRACE_FIRST_TICK + (line * hand_over::TRACE_TICK_STEP);
       const uint32_t mixed = ((tick == 500) ? 1 : 0);
-      in_order = IsTraceOfUnit(lines[line], tick, tick + mixed, mixed);
+      in_order = IsTraceOfUnit(lines[line], tick, tick + mixed, mixed, "point");
     }
     Expect(in_order,
            "T-H8: 20 trace lines at ticks 200..2100 in order, each with its counter values and their ms; mixed only "
@@ -1117,7 +1121,8 @@ int wmain() {
       Point(TICKED);
     }
     lines = TraceLines();
-    Expect(lines.size() == 21 && IsTraceOfUnit(lines.back(), 200, 200, 0), "T-H8: a new battle arms the trace again");
+    Expect(lines.size() == 21 && IsTraceOfUnit(lines.back(), 200, 200, 0, "point"),
+           "T-H8: a new battle arms the trace again");
     // A stash at an armed point.
     TickNumber(second) = 300;
     Top(NOT_DUE, second);

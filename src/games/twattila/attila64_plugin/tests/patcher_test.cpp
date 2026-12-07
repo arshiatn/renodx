@@ -691,7 +691,7 @@ int wmain(int argc, wchar_t** argv) {
                && MID_SITE_GATES[LABEL_SPRITE_DISTANCE].word == &block.scales_active
                && MID_SITE_GATES[LABEL_SPRITE_DISTANCE].mask
                       == ((1u << SCALE_SPRITE_DISTANCE) | (1u << SCALE_DEAD_UNITS))
-               && REPLACEMENTS[LABEL_HANDOVER_POINT_1] == reinterpret_cast<void*>(&HandOverPointHandler)
+               && REPLACEMENTS[LABEL_HANDOVER_POINT_1] == reinterpret_cast<void*>(&HandOverPointHandler<0>)
                && MID_SITE_GATES[LABEL_HANDOVER_POINT_1].word == &block.core_wanted
                && MID_SITE_GATES[LABEL_HANDOVER_POINT_1].mask == CORE_HAND_OVER_POINT
                && REPLACEMENTS[LABEL_EFFECT_WALK_ENTRY] == reinterpret_cast<void*>(&EffectWalkEntry)
@@ -720,8 +720,8 @@ int wmain(int argc, wchar_t** argv) {
                && SITES[LABEL_HANDOVER_POINT_1].kind == SITE_MID && SITES[LABEL_HANDOVER_POINT_1].row == ROW_HAND_OVER
                && SITES[LABEL_PARTS_PROLOGUE].kind == SITE_CHECK && SITES[LABEL_PARTS_CALL].kind == SITE_CHECK
                && SITES[LABEL_ANIM_PAGES].kind == SITE_DATA && SITES[LABEL_ANIM_PAGES].row == ROW_ANIM_PAGES
-               && REST_SITE_COUNT == HOOK_SITE_COUNT + 5 && REST_SITE_COUNT == FAKE_GAME_SITE_COUNT - shadow_sites,
-           "kinds: the shadow row's 7 immediates, the sprite row's and the hand-over row's mid-function sites, the "
+               && REST_SITE_COUNT == HOOK_SITE_COUNT + 6 && REST_SITE_COUNT == FAKE_GAME_SITE_COUNT - shadow_sites,
+           "kinds: the shadow row's 7 immediates, the sprite row's and the hand-over row's two mid-function sites, the "
            "soldier parts row's 2 check sites, the animation pages row's data site, every other site of the fake game "
            "a hook");
   }
@@ -2197,13 +2197,14 @@ int wmain(int argc, wchar_t** argv) {
            "dll: the parallel effect flag is not offered without the loader's guards or with another flag read");
   }
 
-  // The hand-over row: its two entry hooks, its point's mid-function site and the 1000-tick line. In by default with
-  // its switch off. This image is not the game's code, so the row's code check fails at every init with the row in
-  // (lane "code differs", one line) and the row's switch can never act here: tests\hand_over_test.cpp has the point.
+  // The hand-over row: its two entry hooks, its two points' mid-function sites and the 1000-tick line. In by default
+  // with its switch off. This image is not the game's code, so the row's code check fails at every init with the row in
+  // (lane "code differs", one line) and the row's switch can never act here: tests\hand_over_test.cpp has the points.
   {
     const Site& check_site = SITES[LABEL_CHECK_ENTRY];
     const Site& tick_site = SITES[LABEL_TICK_ENTRY];
     const Site& point_site = SITES[LABEL_HANDOVER_POINT_1];
+    const Site& late_point_site = SITES[LABEL_HANDOVER_POINT_2];
     const uint32_t hand_over = RowBit(ROW_HAND_OVER);
     const auto tick = reinterpret_cast<TickFn>(uintptr_t{tick_site.address});
     const auto model_update = reinterpret_cast<ModelUpdateFn>(uintptr_t{check_site.address});
@@ -2213,22 +2214,25 @@ int wmain(int argc, wchar_t** argv) {
     battle[hand_over::BATTLE_TICK_TASK] = 1;
     int tick_record = 0;
     const auto all_in = [&] {
-      return *at(check_site.address) == 0xe9 && *at(tick_site.address) == 0xe9 && *at(point_site.address) == 0xe9;
+      return *at(check_site.address) == 0xe9 && *at(tick_site.address) == 0xe9 && *at(point_site.address) == 0xe9
+             && *at(late_point_site.address) == 0xe9;
     };
     const auto all_untouched = [&] {
-      return site_untouched(check_site) && site_untouched(tick_site) && site_untouched(point_site);
+      return site_untouched(check_site) && site_untouched(tick_site) && site_untouched(point_site)
+             && site_untouched(late_point_site);
     };
     const auto hand_over_lines = [] {
       const std::shared_lock lock(log_mutex);
       return std::ranges::count_if(
           log_lines, [](const std::string& line) { return line.find("hand-over: ") != std::string::npos; });
     };
-    // The lines that name one of the three sites (its site line, its first call).
+    // The lines that name one of the four sites (its site line, its first call).
     const auto site_lines = [] {
       const std::shared_lock lock(log_mutex);
       return std::ranges::count_if(log_lines, [](const std::string& line) {
         return line.find("CHECK_ENTRY") != std::string::npos || line.find("TICK_ENTRY") != std::string::npos
-               || line.find("HANDOVER_POINT_1") != std::string::npos;
+               || line.find("HANDOVER_POINT_1") != std::string::npos
+               || line.find("HANDOVER_POINT_2") != std::string::npos;
       });
     };
     const auto lane_of = [](const Plugin& plugin) {
@@ -2271,10 +2275,11 @@ int wmain(int argc, wchar_t** argv) {
                  && plugin.block->core_wanted.load() == CORE_WANTED_DEFAULT && all_in()
                  && Logged("renodx_attila64: site CHECK_ENTRY 0xce75f0: applied")
                  && Logged("renodx_attila64: site TICK_ENTRY 0xb99870: applied")
-                 && Logged("renodx_attila64: site HANDOVER_POINT_1 0x574c7f: applied") && site_lines() == 3
+                 && Logged("renodx_attila64: site HANDOVER_POINT_1 0x574c7f: applied")
+                 && Logged("renodx_attila64: site HANDOVER_POINT_2 0x574c8c: applied") && site_lines() == 4
                  && Logged(", hand over on") && lane_of(plugin) == ENGINE_CODE_DIFFERS && Logged(CODE_LINE)
                  && Logged("renodx_attila64: hand-over: sites in (switch off, measure off)") && hand_over_lines() == 2,
-             "hand-over: without a key the row's three sites are in, the switch off, the lane and the line for this "
+             "hand-over: without a key the row's four sites are in, the switch off, the lane and the line for this "
              "image's code");
       // The node clears row is in here too, and its init check fails on this image: the game's start takes init's
       // result, so it neither checks again (no second line) nor makes a pool.
@@ -2292,12 +2297,12 @@ int wmain(int argc, wchar_t** argv) {
              "node clears: init's check failed, so the game's start neither checks again nor makes a pool");
       char sites_in[64];
       std::snprintf(sites_in, sizeof(sites_in), "game started: %zu sites unchanged", FAKE_GAME_SITE_COUNT);
-      Expect(hand_over_lines() == 3 && Logged("renodx_attila64: hand-over: task fetch 0x6e88f0: ") && site_lines() == 3
+      Expect(hand_over_lines() == 3 && Logged("renodx_attila64: hand-over: task fetch 0x6e88f0: ") && site_lines() == 4
                  && Logged(sites_in) && step_once() && step_returned_here(),
              "hand-over: without a key the game's start writes the task fetch line, and the step is passed on with a "
              "tail call");
     }
-    // HandOver=0 alone: the row's own key 0, so its three sites say skipped (OFF) as every row's do.
+    // HandOver=0 alone: the row's own key 0, so its four sites say skipped (OFF) as every row's do.
     {
       const auto [plugin, result] = hand_over_case(L"hand_over_off", {}, ROW_INI_KEYS[ROW_HAND_OVER], LABEL_COUNT);
       Expect(result == 0 && plugin.block->rows_applied == (ALL_ROWS & ~hand_over)
@@ -2305,7 +2310,8 @@ int wmain(int argc, wchar_t** argv) {
                  && plugin.block->rows_refused == (OFF_ROWS | hand_over) && all_untouched()
                  && Logged("renodx_attila64: site CHECK_ENTRY 0xce75f0: skipped (OFF)")
                  && Logged("renodx_attila64: site TICK_ENTRY 0xb99870: skipped (OFF)")
-                 && Logged("renodx_attila64: site HANDOVER_POINT_1 0x574c7f: skipped (OFF)") && site_lines() == 3
+                 && Logged("renodx_attila64: site HANDOVER_POINT_1 0x574c7f: skipped (OFF)")
+                 && Logged("renodx_attila64: site HANDOVER_POINT_2 0x574c8c: skipped (OFF)") && site_lines() == 4
                  && Logged(", hand over off") && lane_of(plugin) == ENGINE_OFF_INI && hand_over_lines() == 0,
              "hand-over: HandOver=0 leaves the sites out, each with its skipped (OFF) line; the lane says so, no code "
              "line");
@@ -2383,7 +2389,8 @@ int wmain(int argc, wchar_t** argv) {
                  && plugin.block->rows_refused == (OFF_ROWS | hand_over) && all_untouched()
                  && Logged("renodx_attila64: site CHECK_ENTRY 0xce75f0: skipped (OFF)")
                  && Logged("renodx_attila64: site TICK_ENTRY 0xb99870: skipped (OFF)")
-                 && Logged("renodx_attila64: site HANDOVER_POINT_1 0x574c7f: skipped (OFF)") && site_lines() == 3
+                 && Logged("renodx_attila64: site HANDOVER_POINT_1 0x574c7f: skipped (OFF)")
+                 && Logged("renodx_attila64: site HANDOVER_POINT_2 0x574c8c: skipped (OFF)") && site_lines() == 4
                  && Logged(", hand over off")
                  && Logged("renodx_attila64: hand-over: HandOverMeasure=1, but the row is not in: no lines")
                  && hand_over_lines() == 1,
@@ -2391,27 +2398,30 @@ int wmain(int argc, wchar_t** argv) {
       start_game(plugin);
       Expect(hand_over_lines() == 1, "hand-over: the row out, no task fetch line at the game's start");
     }
-    // One changed byte in any of the three sites: the row is refused whole, no site is written; the code check is not
+    // One changed byte in any of the four sites: the row is refused whole, no site is written; the code check is not
     // run for a row that is not in.
-    for (const SiteLabel changed : {LABEL_CHECK_ENTRY, LABEL_TICK_ENTRY, LABEL_HANDOVER_POINT_1}) {
-      const wchar_t* folder = L"hand_over_point_differs";
-      if (changed == LABEL_CHECK_ENTRY) {
-        folder = L"hand_over_check_differs";
-      } else if (changed == LABEL_TICK_ENTRY) {
-        folder = L"hand_over_tick_differs";
+    constexpr std::array<SiteLabel, 4> ROW_LABELS = {LABEL_CHECK_ENTRY, LABEL_TICK_ENTRY, LABEL_HANDOVER_POINT_1,
+                                                     LABEL_HANDOVER_POINT_2};
+    for (const SiteLabel changed : ROW_LABELS) {
+      const wchar_t* folder = L"hand_over_point_2_differs";
+      switch (changed) {
+        case LABEL_CHECK_ENTRY:      folder = L"hand_over_check_differs"; break;
+        case LABEL_TICK_ENTRY:       folder = L"hand_over_tick_differs"; break;
+        case LABEL_HANDOVER_POINT_1: folder = L"hand_over_point_differs"; break;
+        default:                     break;
       }
       const auto [plugin, result] = hand_over_case(folder, {}, nullptr, changed);
       bool others_untouched = true;
-      for (const SiteLabel label : {LABEL_CHECK_ENTRY, LABEL_TICK_ENTRY, LABEL_HANDOVER_POINT_1}) {
+      for (const SiteLabel label : ROW_LABELS) {
         others_untouched = others_untouched && *at(SITES[label].address) != 0xe9
                            && (label == changed || site_untouched(SITES[label]));
       }
       Expect(result == 0 && plugin.block->rows_applied == (ALL_ROWS & ~hand_over) && plugin.block->rows_tried == ALL_ROWS
                  && plugin.block->rows_refused == (OFF_ROWS | hand_over) && others_untouched
                  && Logged("CHECK_ENTRY 0xce75f0: skipped (") && Logged("TICK_ENTRY 0xb99870: skipped (")
-                 && Logged("HANDOVER_POINT_1 0x574c7f: skipped (") && Logged(", hand over off")
-                 && lane_of(plugin) == ENGINE_CODE_DIFFERS && hand_over_lines() == 0,
-             "hand-over: one changed byte in any of its sites refuses the row, all three stay unwritten, no code line");
+                 && Logged("HANDOVER_POINT_1 0x574c7f: skipped (") && Logged("HANDOVER_POINT_2 0x574c8c: skipped (")
+                 && Logged(", hand over off") && lane_of(plugin) == ENGINE_CODE_DIFFERS && hand_over_lines() == 0,
+             "hand-over: one changed byte in any of its sites refuses the row, all four stay unwritten, no code line");
       start_game(plugin);
       Expect(hand_over_lines() == 0, "hand-over: the row refused, no task fetch line at the game's start");
     }
@@ -2429,7 +2439,7 @@ int wmain(int argc, wchar_t** argv) {
       const auto [plugin, result] = init_copy(L"hand_over_second_hook", MODULE_NAME, api);
       Expect(result == 0 && failing_hook_calls == 0 && plugin.block->rows_applied == (ALL_ROWS & ~hand_over)
                  && plugin.block->rows_refused == (OFF_ROWS | hand_over) && *at(check_site.address) == 0xe9
-                 && site_untouched(tick_site) && site_untouched(point_site)
+                 && site_untouched(tick_site) && site_untouched(point_site) && site_untouched(late_point_site)
                  && Logged("renodx_attila64: site TICK_ENTRY 0xb99870: skipped (NO_MEMORY)")
                  && Logged("renodx_attila64: hand-over: HandOverMeasure=1, but the row is not in: no lines")
                  && lane_of(plugin) == ENGINE_CODE_DIFFERS && hand_over_lines() == 1,
@@ -2440,8 +2450,8 @@ int wmain(int argc, wchar_t** argv) {
                  && model_update(update_result.data(), &tick_record) == update_result.data() && hand_over_lines() == 1,
              "hand-over: the row refused, nothing measures (the step keeps its tail call), the hook left in passes on");
     }
-    // No memory for the point's stub: both hooks stay in and pass their calls on, the point keeps the game's bytes,
-    // the row is out.
+    // No memory for the first point's stub: both hooks stay in and pass their calls on, both points keep the game's
+    // bytes (the second as its row's site: skipped (ROW)), the row is out.
     {
       set_ini_key_off(nullptr);
       write_game();
@@ -2454,10 +2464,12 @@ int wmain(int argc, wchar_t** argv) {
       const auto [plugin, result] = init_copy(L"hand_over_point_memory", MODULE_NAME, api);
       Expect(result == 0 && failing_code_calls == 0 && plugin.block->rows_applied == (ALL_ROWS & ~hand_over)
                  && plugin.block->rows_refused == (OFF_ROWS | hand_over) && *at(check_site.address) == 0xe9
-                 && *at(tick_site.address) == 0xe9 && site_untouched(point_site)
+                 && *at(tick_site.address) == 0xe9 && site_untouched(point_site) && site_untouched(late_point_site)
                  && Logged("renodx_attila64: site HANDOVER_POINT_1 0x574c7f: skipped (NO_MEMORY)")
+                 && Logged("renodx_attila64: site HANDOVER_POINT_2 0x574c8c: skipped (ROW)")
                  && Logged(", hand over off") && lane_of(plugin) == ENGINE_CODE_DIFFERS && hand_over_lines() == 0,
-             "hand-over: no memory for the point's stub, the row is out (no init line, no code line), its hooks stay in");
+             "hand-over: no memory for the first point's stub, the row is out (no init line, no code line), its hooks "
+             "stay in, the second point is not tried");
       start_game(plugin);
       std::array<uint8_t, 0x28> update_result = {};
       Expect(hand_over_lines() == 0 && tick(battle.data(), &tick_record) == TICK_SITE_RESULT
@@ -3204,11 +3216,11 @@ int wmain(int argc, wchar_t** argv) {
                && !Logged("could not be put back"),
            "shadow: after a claimed write the row's later sites are skipped for the row, the earlier ones withdrawn");
   }
-  // The loader refuses the third write and then the first put-back (the sprite site's and the hand-over point's writes
-  // come between them): that size keeps our bytes, its line says so, the row stays out and none of its sites is
+  // The loader refuses the third write and then the first put-back (the sprite site's and the two hand-over points'
+  // writes come between them): that size keeps our bytes, its line says so, the row stays out and none of its sites is
   // re-checked at the game's start.
   write_game();
-  failing_patch_calls = (1u << 2) | (1u << 5);
+  failing_patch_calls = (1u << 2) | (1u << 6);
   {
     const auto [plugin, result] = init_copy(L"shadow_put_back_fails", MODULE_NAME, api);
     Expect(result == 0 && failing_patch_calls == 0 && plugin.block->rows_applied == (ALL_ROWS & ~RowBit(ROW_SHADOW_MAP))

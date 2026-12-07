@@ -423,8 +423,10 @@ int wmain(int argc, wchar_t** argv) {
                     == ((uint32_t{ENGINE_NOT_USED_YET} << ENGINE_STEP_SHIFT) | (uint32_t{ENGINE_NOT_USED_YET} << ENGINE_SPLIT_SHIFT)
                         | HAND_OVER_OFF),
          "contact split: init and the game's start find the code that was read");
-  Expect(!Logged("hand-over: game code differs") && Logged("renodx_attila64: site HANDOVER_POINT_1 0x574c7f: applied"),
-         "hand-over: init and the game's start find the code that was read, the point's stub is in on the game's bytes");
+  Expect(!Logged("hand-over: game code differs") && Logged("renodx_attila64: site HANDOVER_POINT_1 0x574c7f: applied")
+             && Logged("renodx_attila64: site HANDOVER_POINT_2 0x574c8c: applied"),
+         "hand-over: init and the game's start find the code that was read, both points' stubs are in on the game's "
+         "bytes");
   std::printf("  code near the game: %#zx bytes\n", near_code_used - near_code_before);
   Expect(near_code_used - near_code_before <= LOADER_NEAR_CODE_BYTES - LOADER_OWN_NEAR_CODE_BYTES,
          "dll: one game run's code near the game, the game code row's too, fits the loader's page");
@@ -849,7 +851,7 @@ int wmain(int argc, wchar_t** argv) {
     SetEnvironmentVariableA(tweaks::ROUTE_VARIABLE, nullptr);
   }
 
-  // The hand-over row on the game file. The first init above put its three sites in with no key (lane off, no code
+  // The hand-over row on the game file. The first init above put its four sites in with no key (lane off, no code
   // line). Here each case is a copy's init on the file mapped again, with a ReShade.ini beside this exe for the one
   // init: the test key only adds the measuring; the install key 1 sets the row's switch (the lane waits); one byte of
   // the code the unit stands on changed before the init is the lane "code differs" with the row's line.
@@ -863,9 +865,11 @@ int wmain(int argc, wchar_t** argv) {
              && (copy.block->rows_refused & RowBit(ROW_HAND_OVER)) == 0
              && *at(SITES[LABEL_CHECK_ENTRY].address) == 0xe9 && *at(SITES[LABEL_TICK_ENTRY].address) == 0xe9
              && *at(SITES[LABEL_HANDOVER_POINT_1].address) == 0xe9
+             && *at(SITES[LABEL_HANDOVER_POINT_2].address) == 0xe9
              && Logged("renodx_attila64: site CHECK_ENTRY 0xce75f0: applied")
              && Logged("renodx_attila64: site TICK_ENTRY 0xb99870: applied")
-             && Logged("renodx_attila64: site HANDOVER_POINT_1 0x574c7f: applied");
+             && Logged("renodx_attila64: site HANDOVER_POINT_1 0x574c7f: applied")
+             && Logged("renodx_attila64: site HANDOVER_POINT_2 0x574c8c: applied");
     };
     // `key` 1 for the one init (nullptr: no key); `changed`: an address whose byte is changed before it (0: none).
     const auto init_with = [&](const Plugin& copy, const wchar_t* key, uintptr_t changed) {

@@ -88,8 +88,9 @@ enum Row : uint32_t {
   // Soldier Part Detail Distance (scale 25): the model LOD pick of the models a soldier or character is
   // made of (also campaign characters, ship damage variants, cinematics and front-end models). Two check sites.
   ROW_SOLDIER_PARTS,
-  // Battle Hand-over (Experimental): the tick function's and the model update's entry hooks and the point inside the
-  // frame's draw (core_wanted CORE_HAND_OVER_POINT, engine_status). Install key HandOver.
+  // Battle Hand-over (Experimental): the tick function's and the model update's entry hooks and the two points inside
+  // the frame's draw (core_wanted CORE_HAND_OVER_POINT, and CORE_HAND_OVER_POINT_2 for the second; engine_status).
+  // Install key HandOver.
   ROW_HAND_OVER,
   // The big battle fix: how many pages the game's animation cache has, a value in the game's data stored at init
   // (INI_ANIMATION_PAGES). One data site, restart-only.
@@ -129,7 +130,7 @@ struct Callbacks {
 // not know. The add-on changes only its rows' bits (`fetch_or` / `fetch_and`) and never stores the whole word, so a bit
 // that no loaded row writes keeps the plugin's initial value. The initial value is CORE_WANTED_DEFAULT; the plugin's
 // RenderCore key then sets or clears CORE_RENDER at init, its BattleStep key 1 sets CORE_STEP, its ContactSplit key 1
-// CORE_SPLIT and its HandOver key 1 CORE_HAND_OVER_POINT.
+// CORE_SPLIT, its HandOver key 1 CORE_HAND_OVER_POINT and its HandOverPoints key 2 CORE_HAND_OVER_POINT_2.
 inline constexpr uint32_t CORE_BATTLE = 1u << 0;  // Keep Battle Core Free
 inline constexpr uint32_t CORE_RENDER = 1u << 1;  // Keep Render Core Free
 inline constexpr uint32_t CORE_STEP = 1u << 2;    // Faster Battle Step
@@ -141,6 +142,9 @@ inline constexpr uint32_t CORE_EFFECTS = 1u << 4;       // Effects on All Cores
 inline constexpr uint32_t CORE_EFFECTS_AUTO = 1u << 5;  // ... only in big battles (Automatic)
 // The hand-over row's point, live: its site's stub and the model update's hook read it at every call. Off by default.
 inline constexpr uint32_t CORE_HAND_OVER_POINT = 1u << 6;
+// The hand-over row's second point (k = 3, P9), live: its site's stub reads it at every call. Off by default; it acts
+// only with CORE_HAND_OVER_POINT (without that bit the model update's hook leaves every frame handed over).
+inline constexpr uint32_t CORE_HAND_OVER_POINT_2 = 1u << 7;
 // The parts on by default are a release step (this constant), not a layout change: the battle core, the render
 // core (PK2P S-C, 11-28), the battle step and the contact split (ATN 12-06, after the batch's G-E1).
 inline constexpr uint32_t CORE_WANTED_DEFAULT = CORE_BATTLE | CORE_RENDER | CORE_STEP | CORE_SPLIT;
@@ -325,6 +329,9 @@ inline constexpr wchar_t INI_CONTACT_CORES[] = L"ContactCores";
 // A test key: 1 prints the hand-over row's 1000-tick line, and its trace lines while the row's switch is on (the
 // bench's kinds, pkge_design.md 12.4); it changes nothing else.
 inline constexpr wchar_t INI_HAND_OVER_MEASURE[] = L"HandOverMeasure";
+// A test key: 2 sets CORE_HAND_OVER_POINT_2 at init with the row in (the bench's k = 3 kind, pkge_design.md 12.4); any
+// other value changes nothing.
+inline constexpr wchar_t INI_HAND_OVER_POINTS[] = L"HandOverPoints";
 inline constexpr wchar_t INI_TWEAKS[] = L"Tweaks";  // check and publish the engine values at all
 // Absent: no change (Off); 0 Off, 1 Automatic, 2 On: sets CORE_EFFECTS / CORE_EFFECTS_AUTO at init (an A/B without the
 // add-on).

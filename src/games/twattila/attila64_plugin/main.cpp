@@ -648,9 +648,10 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
   // A hook cannot come out (a mid-function site is left in like one): a refused row's hook stays in and the game keeps
   // calling it, with the row's bit clear in rows_applied. So the add-on sets a row's scales_active bits only while the
   // row is in rows_applied, final from here on. Two rows have more than one such site: the grass row tests its bit in
-  // rows_applied itself (hooks.hpp GrassRowRuns); the hand-over row's two hooks and its point (the row's last site: in
-  // only with both hooks in) pass their calls on while the row is out, since its game code then counts as not read
-  // (hooks.hpp ModelUpdateEntry, TickEntry; hand_over.hpp OnPoint).
+  // rows_applied itself (hooks.hpp GrassRowRuns); the hand-over row's two hooks and its two points (the second is the
+  // row's last site: in only with both hooks and the first point in; a first point left in without it stands on a row
+  // that is out) pass their calls on while the row is out, since its game code then counts as not read (hooks.hpp
+  // ModelUpdateEntry, TickEntry; hand_over.hpp OnPoint).
   block.rows_applied &= ~block.rows_refused;
   for (size_t index = 0; index < SITES.size(); ++index) {
     const Site& site = SITES[index];
@@ -760,6 +761,12 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
     loader->log("renodx_attila64: hand-over: sites in (switch %s, measure %s)",
                 (((block.core_wanted.load(std::memory_order_relaxed) & CORE_HAND_OVER_POINT) != 0) ? "on" : "off"),
                 (hand_over::state.measuring ? "on" : "off"));
+    // A test key: the row's second point on (k = 3). Only with the row in: with it out the point's site is out too
+    // (the row's last site), so the bit would gate nothing.
+    if (ini_int(INI_HAND_OVER_POINTS, 1) == 2) {
+      block.core_wanted.fetch_or(CORE_HAND_OVER_POINT_2, std::memory_order_relaxed);
+      loader->log("renodx_attila64: hand-over: test key HandOverPoints=2");
+    }
     if (hand_over::state.measuring && (block.rows_applied & RowBit(ROW_CPU_PLACEMENT)) == 0) {
       loader->log("renodx_attila64: hand-over: the battle core row is not in: wait, h and other threads print -");
     }

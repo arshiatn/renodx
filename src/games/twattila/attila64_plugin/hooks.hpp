@@ -74,11 +74,12 @@ static NearCodeWatch near_code_watch;
 // row's switch is on, and no frame above any of them catches (the generator's catch gate on each site; the model
 // update's: gate ce75f0); the unit LOD hook does while a scale of its own is active, and nothing its original calls
 // throws (read from the game's code: one direct call and two virtual ones, each with one possible target); the sprite
-// site's handler calls no game code. The hand-over point's handler calls game code under its mid-function stub (the
-// unit, hand_over.hpp OnPoint), and no frame above the point's function or above the frame handler catches (gates
-// 574b30 and 570680). The node clear's handler calls game code from its transcription, and no frame above its site
-// catches (gate 33f6f10). So the hook bodies need no landing pads, and every function they call is noexcept. The
-// list warm hook calls no game code before its tail call; its prefetch is an inline builtin (prefetcht0), not a call.
+// site's handler calls no game code. The hand-over points' handlers call game code under their mid-function stubs (the
+// unit, hand_over.hpp OnPoint); both sites are in the function 0x574b30, and no frame above it or above the frame
+// handler catches (gates 574b30 and 570680). The node clear's handler calls game code from its transcription, and no
+// frame above its site catches (gate 33f6f10). So the hook bodies need no landing pads, and every function they call
+// is noexcept. The list warm hook calls no game code before its tail call; its prefetch is an inline builtin
+// (prefetcht0), not a call.
 using PackFn = bool(ATTILA64_GAME_CALL*)(void* self, void* context, bool flag, void* list, uint32_t first,
                                          uint32_t* cursor, uint32_t count, uint32_t* written) noexcept;
 using ViewDrawFn = void(ATTILA64_GAME_CALL*)(void* node, void* context, void* view) noexcept;
@@ -493,8 +494,8 @@ static ATTILA64_GAME_CALL void* ListWarmEntry(void* task) {
 }
 
 // ROW_HAND_OVER. The tick function, on the game's main thread: the first one compares the near code init noted, once;
-// while the row measures, its entry is one tick of the 1000-tick line (the point's unit's tick counted as the
-// point's); then the game's tick with its own frame (a tail call).
+// while the row measures, its entry is one tick of the 1000-tick line (a point's unit's tick counted as the
+// points'); then the game's tick with its own frame (a tail call).
 static ATTILA64_GAME_CALL uint32_t TickEntry(uint8_t* battle, void* tick_record) {
   LogFirstCall(LABEL_TICK_ENTRY);
   if (near_code_watch.bytes != 0 && !near_code_watch.compared.load(std::memory_order_relaxed)
@@ -505,18 +506,19 @@ static ATTILA64_GAME_CALL uint32_t TickEntry(uint8_t* battle, void* tick_record)
                      : "CHANGED"));
   }
   if (hand_over::state.measuring) {
-    hand_over::OnTick(&hand_over::state, &hand_over::step_stamps, battle, hand_over::Now(), *loader);
+    hand_over::OnTick(&hand_over::state, &hand_over::step_stamps, block, battle, hand_over::Now(), *loader);
   }
   [[clang::musttail]] return reinterpret_cast<TickFn>(originals[LABEL_TICK_ENTRY])(battle, tick_record);
 }
 
 // ROW_HAND_OVER: the battle's model update, which the game's frame handler calls at the frame's top (in a loop, until
-// no tick is due) and the row's point calls once (hand_over.hpp OnPoint). Its first-call line names its thread.
+// no tick is due) and each of the row's points calls at most once (hand_over.hpp OnPoint). Its first-call line names
+// its thread.
 // - While the row's switch is off, or the game's code is not the code that was read (the row out too), the call is
 //   passed on as it came (a tail call: no frame of ours for a player with the row off; ours).
 // - While it is on, the hook counts the frame, calls the game's function from a frame of ours (gate ce75f0) and notes
-//   what the frame's top did, for the point (pkge_design.md 12.2, pkge_addendum_e3.md 8.3).
-// - A result the point's unit could not finish (the stash) is returned to the frame handler in place of a call.
+//   what the frame's top did, for the points (pkge_design.md 12.2, pkge_addendum_e3.md 8.3).
+// - A result a point's unit could not finish (the stash) is returned to the frame handler in place of a call.
 static ATTILA64_GAME_CALL void* ModelUpdateEntry(void* result, void* handler) {
   const auto original = reinterpret_cast<ModelUpdateFn>(originals[LABEL_CHECK_ENTRY]);
   LogFirstCall(LABEL_CHECK_ENTRY);
@@ -525,7 +527,7 @@ static ATTILA64_GAME_CALL void* ModelUpdateEntry(void* result, void* handler) {
   if (point->in_unit) {
     [[clang::musttail]] return original(result, handler);
   }
-  // src: pkge_design.md 12.2: a call after the point ran is the next frame's top; the calls of one top's loop (the
+  // src: pkge_design.md 12.2: a call after a point ran is the next frame's top; the calls of one top's loop (the
   // zero-length runs make many) are one frame.
   if (point->point_passed) {
     point->point_passed = false;
@@ -541,7 +543,7 @@ static ATTILA64_GAME_CALL void* ModelUpdateEntry(void* result, void* handler) {
   }
   point->handler = static_cast<uint8_t*>(handler);
   point->thread = GetCurrentThreadId();
-  // What a result of the frame's top means for this frame's point (pkge_addendum_e3.md 5.2.2 / 5.2.3).
+  // What a result of the frame's top means for this frame's points (pkge_addendum_e3.md 5.2.2 / 5.2.3).
   const auto note_top = [point](void* top_result) {
     point->handed = point->handed || battle_step::At<uint8_t>(top_result, hand_over::RESULT_TICKED) != 0;
     point->top_next = battle_step::At<uint64_t>(top_result, hand_over::RESULT_NEXT);
@@ -579,7 +581,8 @@ static ATTILA64_GAME_CALL void* ModelUpdateEntry(void* result, void* handler) {
   // The switch off: every player's path. Nothing here loads through `handler`.
   const bool code_read = hand_over::code_read.load(std::memory_order_relaxed);
   if (!code_read || (block.core_wanted.load(std::memory_order_relaxed) & CORE_HAND_OVER_POINT) == 0) {
-    // Ours: a frame's top that was not watched gets no point (R1 holds when the switch turns on between the two).
+    // Ours: a frame's top that was not watched gets no point (R1 holds when the switch turns on between the top and
+    // a point; and the second point's bit acts only with the switch on at the frame's top).
     point->handed = true;
     if (code_read) {
       battle_step::SetLane(&block, ENGINE_OFF, ENGINE_HAND_OVER_SHIFT);
@@ -610,13 +613,17 @@ static ATTILA64_GAME_CALL void* ModelUpdateEntry(void* result, void* handler) {
   return returned;
 }
 
-// ROW_HAND_OVER's point (the site HANDOVER_POINT_1, inside the frame's draw before its engine draw): called by the
-// site's stub (trampoline.hpp) once a frame, and only while the row's switch is set in core_wanted; with it clear the
-// game's own two instructions run with no call. It reads no register and leaves `resume` alone: the trampoline runs
-// the site's instructions after it.
+// ROW_HAND_OVER's point sites by point index, inside the frame's draw before and after its engine draw: the one place
+// that says which site is which point (the handlers, their gates and their first-call lines all read it).
+static constexpr std::array<SiteLabel, hand_over::POINT_COUNT> POINT_LABELS = {LABEL_HANDOVER_POINT_1,
+                                                                               LABEL_HANDOVER_POINT_2};
+// Either point's handler: called by its site's stub (trampoline.hpp) once a frame, and only while the point's own bit
+// is set in core_wanted (MID_SITE_GATES); with it clear the game's own two instructions run with no call. It reads no
+// register and leaves `resume` alone: the trampoline runs the site's instructions after it.
+template <size_t POINT_INDEX>
 static ATTILA64_GAME_CALL void HandOverPointHandler(trampoline::MidContext* /*context*/) noexcept {
-  LogFirstCall(LABEL_HANDOVER_POINT_1);
-  hand_over::OnPoint(&hand_over::state, &block, *loader);
+  LogFirstCall(POINT_LABELS[POINT_INDEX]);
+  hand_over::OnPoint(&hand_over::state, &block, *loader, POINT_INDEX);
 }
 
 // The scale rows. Each hook first tests its own bits of scales_active: with none set the game's call goes on as it
@@ -1445,13 +1452,14 @@ static const std::array<void*, LABEL_COUNT> REPLACEMENTS = [] {
   hooks[LABEL_CONTACT_ENTRY] = reinterpret_cast<void*>(&ContactEntry);
   hooks[LABEL_CHECK_ENTRY] = reinterpret_cast<void*>(&ModelUpdateEntry);
   hooks[LABEL_TICK_ENTRY] = reinterpret_cast<void*>(&TickEntry);
-  hooks[LABEL_HANDOVER_POINT_1] = reinterpret_cast<void*>(&HandOverPointHandler);
+  hooks[POINT_LABELS[0]] = reinterpret_cast<void*>(&HandOverPointHandler<0>);
+  hooks[POINT_LABELS[1]] = reinterpret_cast<void*>(&HandOverPointHandler<1>);
   hooks[LABEL_NODE_CLEARS_ENTRY] = reinterpret_cast<void*>(&NodeClearsEntry);
   hooks[LABEL_LIST_WARM_ENTRY] = reinterpret_cast<void*>(&ListWarmEntry);
   return hooks;
 }();
 // Each mid-function site's gate: its handler is called only while a bit of `mask` is set in *word (the sprite site's
-// scales in scales_active; the hand-over point's switch in core_wanted, so the stub is the row's live switch).
+// scales in scales_active; the hand-over points' switches in core_wanted, so each stub is its point's live switch).
 struct MidGate {
   const std::atomic<uint32_t>* word = nullptr;
   uint32_t mask = 0;
@@ -1459,7 +1467,8 @@ struct MidGate {
 static constexpr std::array<MidGate, LABEL_COUNT> MID_SITE_GATES = [] {
   std::array<MidGate, LABEL_COUNT> gates = {};
   gates[LABEL_SPRITE_DISTANCE] = {.word = &block.scales_active, .mask = SPRITE_SCALES};
-  gates[LABEL_HANDOVER_POINT_1] = {.word = &block.core_wanted, .mask = CORE_HAND_OVER_POINT};
+  gates[POINT_LABELS[0]] = {.word = &block.core_wanted, .mask = CORE_HAND_OVER_POINT};
+  gates[POINT_LABELS[1]] = {.word = &block.core_wanted, .mask = CORE_HAND_OVER_POINT_2};
   return gates;
 }();
 
