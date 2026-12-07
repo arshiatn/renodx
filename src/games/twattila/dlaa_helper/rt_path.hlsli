@@ -1179,19 +1179,17 @@ void ClampWeight(inout Reservoir reservoir, float3 origin, float3 normal) {
 
 #if RT_RESERVOIR_COMPACT
 // G4's 16-bit octahedral normal: 8 + 8 SNORM (q - 128) / 127, the axes exact; codes 1-255 a component, so 0 is never a
-// normal's: none.
+// normal's: none. rt_scene.hlsli's OCTAHEDRAL_FOLD / _UNFOLD, this quantizer.
 uint PackNormal16(float3 normal) {
   if (!(dot(normal, normal) > 0.f)) return 0u;
-  normal /= abs(normal.x) + abs(normal.y) + abs(normal.z);
-  const float2 folded = (normal.z >= 0.f) ? normal.xy : (1.f - abs(normal.yx)) * select(normal.xy >= 0.f, 1.f, -1.f);
+  OCTAHEDRAL_FOLD(normal, folded)
   const uint2 quantized = uint2(round(clamp(folded, -1.f, 1.f) * 127.f) + 128.f);
   return quantized.x | (quantized.y << 8);
 }
 float3 UnpackNormal16(uint packed) {
   if (packed == 0u) return 0.f;
-  float3 normal = float3((float2(packed & 255u, (packed >> 8) & 255u) - 128.f) / 127.f, 0.f);
-  normal.z = 1.f - abs(normal.x) - abs(normal.y);
-  normal.xy += select(normal.xy >= 0.f, -saturate(-normal.z), saturate(-normal.z));
+  const float2 folded = (float2(packed & 255u, (packed >> 8) & 255u) - 128.f) / 127.f;
+  OCTAHEDRAL_UNFOLD(folded, normal)
   return normalize(normal);
 }
 // G4's sqrt(W) half, to nearest (its square keeps W up to 4.29e9).
