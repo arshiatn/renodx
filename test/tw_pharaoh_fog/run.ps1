@@ -2,8 +2,10 @@
 # DB53BDDC). Build renodx-twpharaohdynasties.addon64 first (its csos: build\twpharaohdynasties.include\embed). -OutDir:
 # where the test exe is built and run (ATN's antivirus-excluded test folder, tools\tw\testbin); else build\. amd64 only.
 # The run holds a shared ticket of tools/tw's GPU lock (-Lock: another lock file; '' = the default gpu_job.lock). -Warp
-# (or RENODX_TW_TEST_WARP=1): on WARP (CPU), no lock. -NoLock: the caller already holds the GPU lock.
-param([string]$OutDir = '', [string]$Lock = '', [switch]$Warp, [switch]$NoLock)
+# (or RENODX_TW_TEST_WARP=1): on WARP (CPU), no lock. -NoLock: the caller already holds the GPU lock. -GamePack: the
+# folder with the game's own csos (the Pharaoh pack's dump).
+param([string]$OutDir = '', [string]$Lock = '', [switch]$Warp, [switch]$NoLock,
+      [string]$GamePack = 'D:\Dev\renodx\bin\cmd_Decompiler-1.3.16\dump_shader_twpharaohdynasties_pack\cso')
 $ErrorActionPreference = 'Stop'
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $testRoot = Join-Path $repairRoot 'test\tw_pharaoh_fog'
@@ -30,7 +32,7 @@ if ($Warp) {
   "No $lockModule`: the GPU run without the lock."
 }
 try {
-  & (Join-Path $testBuild 'pharaoh_fog.exe') (Join-Path $repairRoot 'build\twpharaohdynasties.include\embed')
+  & (Join-Path $testBuild 'pharaoh_fog.exe') (Join-Path $repairRoot 'build\twpharaohdynasties.include\embed') $GamePack
   if ($LASTEXITCODE -ne 0) { throw 'Pharaoh fog test failed' }
 } finally {
   if ($record) { Exit-GpuLock -Record $record -Lock $Lock }

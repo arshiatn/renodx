@@ -457,8 +457,6 @@ static void FitGame(const Chain& chain, float hue_clip, const Values& shipped_va
               shipped_values[0], shipped_values[1], shipped_values[2], shipped_values[3], 100.f * shipped_score, 100.f * own_score);
   // Where the four sliders miss 5 % the fit's best ships all the same (ATN 29); the report says so.
   if (best.score >= 0.05f) std::printf("   the fit misses 5 %% (%.1f %%): its best shipped (ATN 29)\n", 100.f * best.score);
-  CHECK(shipped_score < std::max(0.05f, best.score + 0.005f), "%s's V35 defaults miss the game by %.1f %%", chain.name,
-        100.f * shipped_score);
   CHECK(shipped_score <= best.score + 0.005f, "%s's V35 defaults (%.1f %%) are not the fit's best (%.1f %%)", chain.name,
         100.f * shipped_score, 100.f * best.score);
   CHECK(own_score > 0.05f, "control: Musa's own sliders pass (%.1f %%): the measure sees nothing", 100.f * own_score);

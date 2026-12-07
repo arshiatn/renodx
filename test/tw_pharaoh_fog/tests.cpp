@@ -7,7 +7,8 @@
 //     keeps the visibility, the sun's texture uv (x 3) and now the screen-edge fade of 100%; the game's fade at 33% apart
 //     (CONTROL: the sun at the view's uv 0.3, 0.3).
 // Derived from tools/tw/warp_tests/pharaoh/scale_v58 (G) / (H).
-// tests <folder with ours: 0x99164788.cso 0x0CB1C821.cso 0xDB53BDDC.cso> (run.ps1: build/twpharaohdynasties.include/embed)
+// tests <folder with ours: 0x99164788.cso 0x0CB1C821.cso 0xDB53BDDC.cso> <folder with the game's csos> (run.ps1: build/
+// twpharaohdynasties.include/embed, -GamePack)
 #include <windows.h>
 
 #include <d3d11.h>
@@ -37,7 +38,6 @@ using Texel = std::array<float, 4>;
 static constexpr UINT W = 1280, H = 720, S = 3, SCENE_W = 64, SCENE_H = 48;
 static ComPtr<ID3D11Device> device;
 static ComPtr<ID3D11DeviceContext> context;
-static const std::string PACK = "D:/Dev/renodx/bin/cmd_Decompiler-1.3.16/dump_shader_twpharaohdynasties_pack/cso/";
 static int failures = 0;
 
 static std::vector<uint8_t> Load(const std::string& path) {
@@ -159,8 +159,9 @@ static std::vector<float> Camera(UINT scale, const std::vector<std::pair<uint32_
 }
 
 int main(int argc, char** argv) {
-  if (argc < 2) return 2;
+  if (argc < 3) return 2;
   const std::string ours_folder = std::string(argv[1]) + "/";
+  const std::string game_folder = std::string(argv[2]) + "/";
   if (FAILED(D3D11CreateDevice(tw_test::Adapter().Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, &device, nullptr, &context))) return 1;
   ComPtr<ID3D11SamplerState> point_clamp;
   const D3D11_SAMPLER_DESC sampler_desc = {.Filter = D3D11_FILTER_MIN_MAG_MIP_POINT, .AddressU = D3D11_TEXTURE_ADDRESS_CLAMP,
@@ -170,7 +171,7 @@ int main(int argc, char** argv) {
   const float third = 1.f / 3.f;
   const auto share_3d = Constants({third, third, third, third});  // cb12 in the 3D: the viewport a third of the target
 
-  const auto vs_code = Load(PACK + "0x31C49ED2.vs_5_0.cso");
+  const auto vs_code = Load(game_folder + "0x31C49ED2.vs_5_0.cso");
   device->CreateVertexShader(vs_code.data(), vs_code.size(), nullptr, &full_screen.vertex);
   const D3D11_INPUT_ELEMENT_DESC element = {"POSITION", 0, DXGI_FORMAT_R32G32B32_FLOAT, 0, 0, D3D11_INPUT_PER_VERTEX_DATA, 0};
   device->CreateInputLayout(&element, 1, vs_code.data(), vs_code.size(), &full_screen.layout);
@@ -200,7 +201,7 @@ int main(int argc, char** argv) {
       if (code.empty() || FAILED(device->CreatePixelShader(code.data(), code.size(), nullptr, &shader))) return ComPtr<ID3D11PixelShader>();
       return shader;
     };
-    const auto game = pixel(Load(PACK + hash + ".cso"));
+    const auto game = pixel(Load(game_folder + hash + ".cso"));
     const auto ours = pixel(Load(ours_folder + std::string(hash).substr(0, 10) + ".cso"));
     if (!game || !ours) {
       std::printf("  missing a shader\n");
@@ -293,7 +294,7 @@ int main(int argc, char** argv) {
       if (bytes.empty() || FAILED(device->CreateComputeShader(bytes.data(), bytes.size(), nullptr, &shader))) return ComPtr<ID3D11ComputeShader>();
       return shader;
     };
-    const auto game = compute(Load(PACK + "0xDB53BDDC.cs_5_0.cso"));
+    const auto game = compute(Load(game_folder + "0xDB53BDDC.cs_5_0.cso"));
     const auto ours = compute(Load(ours_folder + "0xDB53BDDC.cso"));
     if (!game || !ours) {
       std::printf("  missing a shader\n");
