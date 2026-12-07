@@ -819,14 +819,10 @@ int wmain(int argc, wchar_t** argv) {
   // a mid-function site keeps the plugin's, so those sites' bytes are put back around each case.
   std::printf("  the row behind other rows' code near the game\n");
   {
-    const Site& lod_site = SITES[LABEL_UNIT_LOD_ENTRY];
-    const Site& sprite_site = SITES[LABEL_SPRITE_DISTANCE];
     const Site& tick_site = SITES[LABEL_TICK_ENTRY];
     constexpr uint32_t UNIT_LOD = RowBit(ROW_UNIT_LOD);
     constexpr uint32_t SPRITES = RowBit(ROW_SPRITES);
-    constexpr size_t SPRITE_STUB_BYTES = trampoline::MID_STUB_FIXED_BYTES + SITES[LABEL_SPRITE_DISTANCE].length;
-    // Every row with a site but the sprite shadows row (which asks after the game code row), and what those rows'
-    // hooks and mid-function sites take: computed from the table, so a later site needs no edit here.
+    // Every row with a site but the sprite shadows row (which asks after the game code row).
     constexpr uint32_t EVERY_ROW = [] {
       uint32_t rows = 0;
       for (const Site& site : SITES) {
@@ -834,20 +830,40 @@ int wmain(int argc, wchar_t** argv) {
       }
       return rows & ~RowBit(ROW_SPRITE_SHADOWS);
     }();
-    constexpr size_t EVERY_ROW_REQUESTS = std::ranges::count_if(SITES, [](const Site& site) {
-      return site.kind == SITE_HOOK || site.kind == SITE_MID;
-    });
-    constexpr size_t EVERY_ROW_BYTES = [] {
+    // What the hooks and mid-function sites of `rows` in front of the table's site `end` take of code memory, and in
+    // how many requests: computed from the table, so a later site needs no edit here.
+    struct NearUse {
       size_t bytes = 0;
-      for (const Site& site : SITES) {
+      uint32_t requests = 0;
+    };
+    constexpr auto near_use = [](uint32_t rows, size_t end = SITES.size()) {
+      NearUse use;
+      for (size_t index = 0; index < end; ++index) {
+        const Site& site = SITES[index];
+        if ((rows & RowBit(static_cast<Row>(site.row))) == 0) continue;
         if (site.kind == SITE_HOOK) {
-          bytes += LOADER_HOOK_BYTES;
+          use.bytes += LOADER_HOOK_BYTES;
+          ++use.requests;
         } else if (site.kind == SITE_MID) {
-          bytes += trampoline::MID_STUB_FIXED_BYTES + site.length;
+          use.bytes += trampoline::MID_STUB_FIXED_BYTES + site.length;
+          ++use.requests;
         }
       }
-      return bytes;
-    }();
+      return use;
+    };
+    constexpr uint32_t EVERY_ROW_REQUESTS = near_use(EVERY_ROW).requests;
+    constexpr size_t EVERY_ROW_BYTES = near_use(EVERY_ROW).bytes;
+    // The table's first site of `kind` in `row`: the one the refusal cases have refused.
+    constexpr auto first_site = [](Row row, SiteKind kind) {
+      const auto found =
+          std::ranges::find_if(SITES, [row, kind](const Site& site) { return site.row == row && site.kind == kind; });
+      return static_cast<size_t>(found - SITES.begin());
+    };
+    constexpr size_t LOD_HOOK = first_site(ROW_UNIT_LOD, SITE_HOOK);
+    constexpr size_t SPRITE_MID = first_site(ROW_SPRITES, SITE_MID);
+    static_assert(LOD_HOOK < SITES.size() && SPRITE_MID < SITES.size());
+    const Site& lod_site = SITES[LOD_HOOK];
+    const Site& sprite_site = SITES[SPRITE_MID];
     const auto restore_sites = [&] {
       for (const Site& site : SITES) {
         if (site.kind != SITE_HOOK && site.kind != SITE_MID) continue;
@@ -898,8 +914,9 @@ int wmain(int argc, wchar_t** argv) {
              "near code: one hook of the loader's takes LOADER_HOOK_BYTES of its code memory");
     }
     {
-      // One hook and one mid-function stub in front: less than the gap, so the lead is the rest of it.
-      constexpr size_t BEFORE = LOADER_HOOK_BYTES + SPRITE_STUB_BYTES;
+      // The unit lod row's and the sprites row's hooks and mid-function stubs in front: less than the gap, so the
+      // lead is the rest of it.
+      constexpr size_t BEFORE = near_use(UNIT_LOD | SPRITES).bytes;
       static_assert(BEFORE < game_code::LEAD_GAP_BYTES);
       constexpr size_t LEAD = game_code::LEAD_GAP_BYTES - BEFORE;
       const uintptr_t memory = next_code();
@@ -916,27 +933,35 @@ int wmain(int argc, wchar_t** argv) {
              "gap past the plugin's first block");
     }
     {
-      // The sprites row's stub gets no code memory (the second request; the first is the loader's own, for the unit
-      // lod row's hook): nothing was taken for it, so it does not count.
-      constexpr size_t LEAD = game_code::LEAD_GAP_BYTES - LOADER_HOOK_BYTES;
+      // The sprites row's first mid-function stub gets no code memory (the request after those of the sites in front
+      // of it; the loader asks for a hook's block the same way): nothing was taken for it or for the row's later
+      // sites, so they do not count.
+      constexpr size_t TAKEN = near_use(UNIT_LOD).bytes + near_use(SPRITES, SPRITE_MID).bytes;
+      constexpr uint32_t REQUESTS_BEFORE = near_use(UNIT_LOD | SPRITES, SPRITE_MID).requests;
+      static_assert(TAKEN < game_code::LEAD_GAP_BYTES && REQUESTS_BEFORE < 32);
+      constexpr size_t LEAD = game_code::LEAD_GAP_BYTES - TAKEN;
       const uintptr_t memory = next_code();
-      const uintptr_t stubs = stubs_at(memory + LOADER_HOOK_BYTES, LEAD);
+      const uintptr_t stubs = stubs_at(memory + TAKEN, LEAD);
       const size_t used_before = near_code_used;
-      failing_code_calls = 2;
+      failing_code_calls = uint32_t{1} << REQUESTS_BEFORE;
       const auto [plugin, result] = rows_case(L"near_code_mid_refused", GAME_CODE | UNIT_LOD | SPRITES);
       Expect(result == 0 && failing_code_calls == 0
                  && rows_are(plugin, GAME_CODE | UNIT_LOD, 0, GAME_CODE | UNIT_LOD | SPRITES)
                  && (plugin.block->rows_refused & SPRITES) != 0
                  && logged_line(site_line(sprite_site, "skipped (NO_MEMORY)")) && logged_line(stubs_line(stubs)),
              "near code: the sprites row's stub without code memory leaves that row out, the game code row in");
-      Expect(rows_stub_is_in(stubs) && near_code_used - used_before == LOADER_HOOK_BYTES + LEAD + stubs_bytes
+      Expect(rows_stub_is_in(stubs) && near_code_used - used_before == TAKEN + LEAD + stubs_bytes
                  && stubs - memory >= game_code::LEAD_GAP_BYTES,
-             "near code: a refused mid-function stub is not counted, the lead is the gap less the one hook");
+             "near code: a refused mid-function stub is not counted, the lead is the gap less the code taken");
     }
     {
-      // The loader refuses the unit lod row's hook: it took no code memory, so the whole gap is asked for.
+      // The loader refuses the unit lod row's first hook (the first hook call of these rows): it took no code memory,
+      // nor do the row's later sites, so the gap less what the row took before is asked for.
+      constexpr size_t TAKEN = near_use(UNIT_LOD, LOD_HOOK).bytes;
+      static_assert(TAKEN < game_code::LEAD_GAP_BYTES);
+      constexpr size_t LEAD = game_code::LEAD_GAP_BYTES - TAKEN;
       const uintptr_t memory = next_code();
-      const uintptr_t stubs = stubs_at(memory, game_code::LEAD_GAP_BYTES);
+      const uintptr_t stubs = stubs_at(memory + TAKEN, LEAD);
       const size_t used_before = near_code_used;
       failing_hook_calls = 1;
       const auto [plugin, result] = rows_case(L"near_code_hook_refused", GAME_CODE | UNIT_LOD);
@@ -944,10 +969,9 @@ int wmain(int argc, wchar_t** argv) {
                  && (plugin.block->rows_refused & UNIT_LOD) != 0
                  && logged_line(site_line(lod_site, "skipped (NO_MEMORY)")) && logged_line(stubs_line(stubs)),
              "near code: the unit lod row's hook refused leaves that row out, the game code row in");
-      Expect(rows_stub_is_in(stubs)
-                 && near_code_used - used_before == game_code::LEAD_GAP_BYTES + stubs_bytes
+      Expect(rows_stub_is_in(stubs) && near_code_used - used_before == TAKEN + LEAD + stubs_bytes
                  && stubs - memory >= game_code::LEAD_GAP_BYTES,
-             "near code: a refused hook is not counted, the whole gap is in front of the stubs");
+             "near code: a refused hook is not counted, the gap is in front of the stubs");
     }
     {
       // Every row in front: more than the gap, so no lead at all (and no size wrapped below zero), the stubs on the
@@ -995,6 +1019,73 @@ int wmain(int argc, wchar_t** argv) {
                  && watch_lines("CHANGED since init") == 1 && watch_lines("unchanged since init") == 0,
              "near code: a byte in front of the stubs written after init is said at the first battle tick, in one line");
       *at(memory + LOADER_HOOK_BYTES - 1) ^= 1;
+    }
+    {
+      // The loader passes over a page of its own size before the row's request: the plugin's first block is not one
+      // run in front of the stubs in the loader's page. Said at init, and the tick reads nothing.
+      const uintptr_t memory = next_code();
+      const size_t used_before = near_code_used;
+      skipping_code_calls = uint32_t{1} << EVERY_ROW_REQUESTS;
+      code_skip_bytes = LOADER_NEAR_CODE_BYTES;
+      const auto [plugin, result] = rows_case(L"near_code_far", EVERY_ROW);
+      code_skip_bytes = 0;
+      Expect(result == 0 && skipping_code_calls == 0 && rows_are(plugin, EVERY_ROW, 0, EVERY_ROW)
+                 && logged_line(stubs_line(stubs_at(memory + EVERY_ROW_BYTES + LOADER_NEAR_CODE_BYTES, 0)))
+                 && near_code_used - used_before == EVERY_ROW_BYTES + LOADER_NEAR_CODE_BYTES + stubs_bytes
+                 && Logged("near code before the game code row: not one run in front of its stubs (from ")
+                 && Logged("), not compared"),
+             "near code: stubs more than the loader's page past the plugin's first block: the row in, the code in "
+             "front said not to be compared");
+      Expect(tick_once() && !Logged("since init"),
+             "near code: code that is not one run in front of the stubs is not read at the battle tick");
+    }
+    // A page between the plugin's blocks and the stubs that cannot be read for certain: without read access by its
+    // protection (the first: this one the processor still reads, so a compare that went on would show in the tick's
+    // line), not committed, without any access, a guard page. Said at init, and neither init nor the tick reads it.
+    struct Unreadable {
+      const wchar_t* folder = nullptr;
+      DWORD protect = 0;  // 0 = decommitted
+    };
+    for (const Unreadable& unreadable : {Unreadable{.folder = L"near_code_execute_only", .protect = PAGE_EXECUTE},
+                                         Unreadable{.folder = L"near_code_not_committed", .protect = 0},
+                                         Unreadable{.folder = L"near_code_no_access", .protect = PAGE_NOACCESS},
+                                         Unreadable{.folder = L"near_code_guard_page",
+                                                    .protect = PAGE_EXECUTE_READWRITE | PAGE_GUARD}}) {
+      // The other rows' code ends on a page of the system's, the loader passes over the next one: the range from the
+      // plugin's first block to the stubs fits the loader's page.
+      static_assert(EVERY_ROW_BYTES + PAGE_BYTES <= LOADER_PAGE_BYTES);
+      if (const size_t to_page_end = (PAGE_BYTES - (next_code() + EVERY_ROW_BYTES) % PAGE_BYTES) % PAGE_BYTES;
+          to_page_end != 0) {
+        api.code_near_game(to_page_end);
+      }
+      const uintptr_t memory = next_code();
+      uint8_t* page = at(memory + EVERY_ROW_BYTES);
+      DWORD before = 0;
+      bool closed = false;
+      if (unreadable.protect == 0) {
+        closed = VirtualFree(page, PAGE_BYTES, MEM_DECOMMIT) != FALSE;
+      } else {
+        closed = VirtualProtect(page, PAGE_BYTES, unreadable.protect, &before) != FALSE;
+      }
+      skipping_code_calls = uint32_t{1} << EVERY_ROW_REQUESTS;
+      code_skip_bytes = PAGE_BYTES;
+      const auto [plugin, result] = rows_case(unreadable.folder, EVERY_ROW);
+      code_skip_bytes = 0;
+      Expect(closed && result == 0 && skipping_code_calls == 0 && rows_are(plugin, EVERY_ROW, 0, EVERY_ROW)
+                 && logged_line(stubs_line(memory + EVERY_ROW_BYTES + PAGE_BYTES))
+                 && Logged("near code before the game code row: not all readable memory up to its stubs (from ")
+                 && Logged("), not compared"),
+             "near code: a page in front of the stubs that cannot be read: the row in, the code in front said not to "
+             "be compared");
+      Expect(tick_once() && !Logged("since init"),
+             "near code: code with a page that cannot be read in it is not read at the battle tick");
+      if (unreadable.protect == 0) {
+        Expect(VirtualAlloc(page, PAGE_BYTES, MEM_COMMIT, PAGE_EXECUTE_READWRITE) == page,
+               "near code: the page committed again");
+      } else {
+        Expect(VirtualProtect(page, PAGE_BYTES, PAGE_EXECUTE_READWRITE, &before) != FALSE,
+               "near code: the page's access back");
+      }
     }
     restore_sites();
   }

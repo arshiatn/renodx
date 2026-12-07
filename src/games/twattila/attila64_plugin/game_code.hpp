@@ -502,8 +502,9 @@ static_assert(std::ranges::all_of(GUARDS, [](const Guard& guard) {
 // 2 KiB rule for fetched code is not kept, the loader's 8 KiB page has no room for it; a speed matter only.
 // The plugin's own earlier blocks in that page count toward the gap (main.cpp near_code_ours): no byte in the 1 KiB
 // subpages of the row's block is written while the game runs; ours checked (gate = imm64 pointer to the DLL's data,
-// resume / handler pointers read only, WriteNearCode only at init), the loader's 32-byte hook blocks per 1.3.28. The
-// first battle tick compares those blocks with what init left (hooks.hpp near_code_watch).
+// resume / handler pointers read only, WriteNearCode only at init), the loader's 32-byte hook blocks per 1.3.28. Only
+// a block known to be taken counts (a count too high would leave the gap short), and the first battle tick compares
+// those blocks with what init left, once (hooks.hpp near_code_watch).
 inline constexpr size_t LEAD_GAP_BYTES = 0x400;
 
 }  // namespace twattila::attila64_plugin::game_code

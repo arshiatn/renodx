@@ -53,6 +53,10 @@ static uint32_t failing_hook_calls = 0;
 static uint32_t lying_hook_calls = 0;
 // The same for FakeCodeNearGame's calls for more than no bytes.
 static uint32_t failing_code_calls = 0;
+// The calls of FakeCodeNearGame's for more than no bytes, by the same bits, that first pass over code_skip_bytes:
+// memory the loader took for itself in between.
+static uint32_t skipping_code_calls = 0;
+static size_t code_skip_bytes = 0;
 // Every address FakePatch or FakeHook was asked for, refused or not; cleared with the log at a test's init.
 static std::vector<uintptr_t> loader_sites;
 
@@ -94,13 +98,16 @@ static void* FakeCodeNearGame(size_t n) noexcept {
                                                MEM_RESERVE | MEM_COMMIT, PAGE_EXECUTE_READWRITE));
   }
   const bool refused = (n != 0 && (failing_code_calls & 1u) != 0);
+  const size_t skipped = ((n != 0 && (skipping_code_calls & 1u) != 0) ? code_skip_bytes : 0);
   if (n != 0) {
     failing_code_calls >>= 1;
+    skipping_code_calls >>= 1;
   }
-  if (refused || pages == nullptr || hook_mode == HOOK_NO_MEMORY || near_code_used + n > 32 * LOADER_NEAR_CODE_BYTES) {
+  if (refused || pages == nullptr || hook_mode == HOOK_NO_MEMORY
+      || near_code_used + skipped + n > 32 * LOADER_NEAR_CODE_BYTES) {
     return nullptr;
   }
-  near_code_used += n;
+  near_code_used += skipped + n;
   return pages + near_code_used - n;
 }
 

@@ -55,10 +55,8 @@ static ShadowSwitch shadow_switch;
 // passes every call on.
 static uint8_t* shadow_guard_switch = nullptr;
 static std::array<std::atomic_bool, LABEL_COUNT> first_call_logged = {};
-// The plugin's code near the game in front of the game code row's stubs (the loader's hook blocks, the mid-function
-// stubs) as init left it: set by main.cpp once those stubs are in, `bytes` 0 = nothing to compare. The stubs keep
-// clear of written memory only while nothing writes these bytes (game_code.hpp LEAD_GAP_BYTES), so the first battle
-// tick compares them once and says what it found in one line; the hash is never logged.
+// The plugin's code near the game in front of the game code row's stubs as init left it (game_code.hpp
+// LEAD_GAP_BYTES): set by main.cpp, `bytes` 0 = nothing to compare; the hash is never logged.
 struct NearCodeWatch {
   const uint8_t* start = nullptr;
   size_t bytes = 0;
@@ -450,17 +448,17 @@ static ATTILA64_GAME_CALL void* StepTaskEntry(void* task) {
   return result;
 }
 
-// ROW_HAND_OVER. The tick function, on the game's main thread: while the row measures, its entry is one tick of the
-// 1000-tick line (the point's unit's tick counted as the point's); then the game's tick with its own frame (a tail
-// call).
+// ROW_HAND_OVER. The tick function, on the game's main thread: the first one compares the near code init noted, once;
+// while the row measures, its entry is one tick of the 1000-tick line (the point's unit's tick counted as the
+// point's); then the game's tick with its own frame (a tail call).
 static ATTILA64_GAME_CALL uint32_t TickEntry(uint8_t* battle, void* tick_record) {
   LogFirstCall(LABEL_TICK_ENTRY);
   if (near_code_watch.bytes != 0 && !near_code_watch.compared.load(std::memory_order_relaxed)
       && !near_code_watch.compared.exchange(true)) {
-    const bool unchanged =
-        battle_step::Fnv1a<uint64_t>(near_code_watch.start, near_code_watch.bytes) == near_code_watch.hash;
     loader->log("renodx_attila64: near code before the game code row %s since init",
-                (unchanged ? "unchanged" : "CHANGED"));
+                (battle_step::Fnv1a<uint64_t>(near_code_watch.start, near_code_watch.bytes) == near_code_watch.hash
+                     ? "unchanged"
+                     : "CHANGED"));
   }
   if (hand_over::state.measuring) {
     hand_over::OnTick(&hand_over::state, &hand_over::step_stamps, battle, hand_over::Now(), *loader);

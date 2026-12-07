@@ -343,10 +343,7 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
       (animation_pages >= ANIMATION_PAGES_MIN && animation_pages <= ANIMATION_PAGES_MAX);
   const bool animation_pages_written = (animation_pages_in_range && dx11_route);
   const auto animation_pages_bits = static_cast<uint32_t>(animation_pages);  // the bytes the data site gets
-  // The plugin's own code near the game so far (the loader's hook blocks, the mid-function stubs) and where the first
-  // of it starts: code nothing writes after init, between the loader's data and the game code row's block, so it
-  // counts toward that row's gap (game_code.hpp LEAD_GAP_BYTES). Only a block known to be taken counts: a count too
-  // high would leave the gap short.
+  // The plugin's own code near the game so far and where the first of it starts (game_code.hpp LEAD_GAP_BYTES).
   size_t near_code_ours = 0;
   const uint8_t* near_code_first = nullptr;
   const auto count_near_code = [&near_code_ours, &near_code_first](const void* taken, size_t bytes) {
@@ -541,19 +538,35 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
       if (stub_words_length != 0) {
         loader->log("renodx_attila64: game code stubs %#zx..%#zx (%s)", stubs_address,
                     stubs_address + game_code::LAYOUT.bytes, stub_words);
-        // The plugin's earlier blocks stand in for the gap only while nothing writes them: their bytes as they are
-        // now, for the first battle tick's compare (hooks.hpp near_code_watch). They are one run in front of the
-        // stubs in the loader's page (two pages of code memory); anything else is not read, and said here.
+        // The plugin's earlier blocks as they are now, for the first battle tick's compare (game_code.hpp
+        // LEAD_GAP_BYTES). The tick reads them on the game's main thread, so they are noted only when they are one
+        // run in front of the stubs in the loader's page and every byte up to the stubs is committed memory that can
+        // be read; anything else is not read, here or there, and said here.
         const auto* stubs_start = reinterpret_cast<const uint8_t*>(stubs_address);
-        if (near_code_first != nullptr && near_code_first < stubs_start
-            && static_cast<size_t>(stubs_start - near_code_first) <= 2 * PAGE_BYTES) {
-          near_code_watch.start = near_code_first;
-          near_code_watch.bytes = static_cast<size_t>(stubs_start - near_code_first);
-          near_code_watch.hash = battle_step::Fnv1a<uint64_t>(near_code_watch.start, near_code_watch.bytes);
-        } else if (near_code_first != nullptr) {
-          loader->log("renodx_attila64: near code before the game code row: not one run in front of its stubs (from "
-                      "%p), not compared",
-                      static_cast<const void*>(near_code_first));
+        if (near_code_first != nullptr) {
+          const char* unread = nullptr;
+          if (near_code_first >= stubs_start
+              || static_cast<size_t>(stubs_start - near_code_first) > LOADER_PAGE_BYTES) {
+            unread = "not one run in front of its stubs";
+          }
+          for (const uint8_t* region_start = near_code_first; unread == nullptr && region_start < stubs_start;) {
+            constexpr DWORD READABLE = PAGE_READONLY | PAGE_READWRITE | PAGE_WRITECOPY | PAGE_EXECUTE_READ
+                                       | PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY;
+            MEMORY_BASIC_INFORMATION region = {};
+            if (VirtualQuery(region_start, &region, sizeof(region)) == 0 || region.State != MEM_COMMIT
+                || (region.Protect & PAGE_GUARD) != 0 || (region.Protect & READABLE) == 0) {
+              unread = "not all readable memory up to its stubs";
+            }
+            region_start = static_cast<const uint8_t*>(region.BaseAddress) + region.RegionSize;
+          }
+          if (unread == nullptr) {
+            near_code_watch.start = near_code_first;
+            near_code_watch.bytes = static_cast<size_t>(stubs_start - near_code_first);
+            near_code_watch.hash = battle_step::Fnv1a<uint64_t>(near_code_watch.start, near_code_watch.bytes);
+          } else {
+            loader->log("renodx_attila64: near code before the game code row: %s (from %p), not compared", unread,
+                        static_cast<const void*>(near_code_first));
+          }
         }
       }
     }
