@@ -10,7 +10,8 @@
 //   the merge and the three reviewed clears are fakes at the game's addresses.
 // - With the game file: every code range's hash, the table words and instruction operands the row's constants come
 //   from, then the game's own function as the referee (its real clears and merges), and last the built DLL on the
-//   mapped file: before the game's start, after it, and after a start whose code check does not hold.
+//   mapped file: before the game's start, after it, and after a start whose code check does not hold or that finds
+//   too few CPUs for a pool.
 // One arena at fixed addresses holds everything a run writes: it is restored from the case's seed before every run
 // and compared whole after it. In a list that must split, each mesh's fields lie on a guard page: the main thread's
 // first touch of one waits until a pool thread has touched one of that list, so a split that was not published, or a
@@ -733,7 +734,8 @@ void RunFakeCases(bool pool) {
         const uint32_t dirty_percent = random() % 51;
         Fill(&world, order[list], count, big, [&](uint32_t index) {
           MeshSpec spec = {.table = static_cast<uint32_t>(random() % 5)};
-          // The first and the last mesh stay clean: a clean one in two chunks, so the gate can open.
+          // The first and the last mesh stay clean. (The gate does not need them: it opens on the pre-check's read of
+          // a mesh's dirty bytes, clean or dirty.)
           if (index != 0 && index != count - 1 && random() % 100 < dirty_percent) {
             spec.dirty_view = static_cast<int>(random() % VIEWS);
           }
@@ -1101,8 +1103,11 @@ int wmain(int argc, wchar_t** argv) {
   // The fake part never checks the game's code (its jumps sit in checked ranges): the seam, the pool, and the main
   // thread set per run.
   node_clears::state.pause = &Pause;
+  constexpr const char* NO_POOL_LINE =
+      "renodx_attila64: node clears: no pool (4 logical CPUs), the game's own clears run";
   if (variant == L"no-pool") {
-    // N17, in a process of its own: four logical CPUs and no CPU sets of its own are too few for a pool.
+    // N17, in a process of its own: four logical CPUs and no CPU sets of its own are too few for a pool. The row
+    // then never has a main thread; Run sets one, so the transcription is still compared, every list its game's loop.
     Begin("N17");
     DWORD_PTR process_affinity = 0;
     DWORD_PTR system_affinity = 0;
@@ -1114,17 +1119,12 @@ int wmain(int argc, wchar_t** argv) {
     SetProcessDefaultCpuSets(GetCurrentProcess(), nullptr, 0);
     Expect(SetProcessAffinityMask(GetCurrentProcess(), four) != FALSE, "N17: the process on four logical CPUs");
     node_clears::StartPool(api);
-    Expect(node_clears::state.pool_threads == 0
-               && LinesWith("renodx_attila64: node clears: no pool (0), the game's loop") == 1
-               && LinesWith("node clears: ") == 1,
+    Expect(node_clears::state.pool_threads == 0 && LinesWith(NO_POOL_LINE) == 1 && LinesWith("node clears: ") == 1,
            "N17: too few CPUs for a pool: its line, once");
     RunFakeCases(false);
     Expect(node_clears::state.generation == 0 && LinesWith("the game's loop for a list") == 0,
            "N17: every list ran the game's loop, without a line");
-    std::printf("%s: %d checks, %d failure(s)\n", ((failures == 0) ? "PASS" : "FAIL"), checks, failures);
-    return failures;
-  }
-  if (variant != L"stand-down") {
+  } else if (variant != L"stand-down") {
     node_clears::StartPool(api);
     Expect(node_clears::state.pool_threads >= 2 && node_clears::state.pool_threads <= node_clears::POOL_THREADS_CAP
                && LinesWith("renodx_attila64: node clears: pool of ") == 1,
@@ -1276,7 +1276,7 @@ int wmain(int argc, wchar_t** argv) {
     }
     Expect(worked && game.arena != world.seed, "G3: the game's own function ran on the arena");
   }
-  if (variant != L"stand-down") {
+  if (variant.empty()) {
     Result split = Run(world, RUN_ROW);
     // The real clears keep no record: the split lists' order is the gate's to prove, the others' not recorded.
     Expect(Same(game, split) && split.splits == 4 && split.pool_touched[0] && split.pool_touched[1]
@@ -1319,22 +1319,26 @@ int wmain(int argc, wchar_t** argv) {
   Expect(same_bytes(Run(world, RUN_GAME_SITE, {.gate = false})) && LinesWith(LIST_LINE) == 0
              && LinesWith("renodx_attila64: NODE_CLEARS_ENTRY: first call (thread ") == 1,
          "G4: before the game's start the hook passes on to the game's function");
-  if (variant == L"stand-down") {
-    // A byte the clean lists never run (the first of the vegetation merge's working path, past its early return's
-    // jump), changed after init: the start's re-check finds it and the row stays off.
-    *at(0x3524ce0 + 0x16) ^= 1;
+  if (!variant.empty()) {
+    // The two starts that leave the row off, each with its one line. `stand-down`: a byte the clean lists never run
+    // (the first of the vegetation merge's working path, past its early return's jump), changed after init, which
+    // the start's re-check finds. `no-pool`: the process is on N17's four logical CPUs.
+    const char* start_line = NO_POOL_LINE;
+    if (variant == L"stand-down") {
+      *at(0x3524ce0 + 0x16) ^= 1;
+      start_line = "renodx_attila64: node clears: game code differs (0x3524ce0+0x1e0)";
+    }
     plugin.game_started(&api);
-    Expect(LinesWith("renodx_attila64: node clears: game code differs (0x3524ce0+0x1e0)") == 1
-               && LinesWith("node clears: ") == 1,
-           "G4 stand-down: the start's re-check names the changed range, once, and makes no pool");
-    Begin("G4 stand-down");
+    Expect(LinesWith(start_line) == 1 && LinesWith("node clears: ") == 1,
+           "G4 off: the start's one line of the row (the changed range, or no pool), and no pool line");
+    Begin("G4 off");
     Expect(same_bytes(Run(world, RUN_GAME_SITE, {.gate = false})) && LinesWith(LIST_LINE) == 0,
-           "G4 stand-down: the call after the start is the game's function");
+           "G4 off: the call after the start is the game's function");
     Expect(same_bytes(Run(world, RUN_GAME_SITE, {.gate = false}, true)) && LinesWith(OFF_THREAD_LINE) == 0
                && LinesWith("node clears: ") == 1,
-           "G4 stand-down: a call from a second thread too, without the off-thread line (the row has no main thread)");
+           "G4 off: a call from a second thread too, without the off-thread line (the row has no main thread)");
     plugin.game_started(&api);
-    Expect(LinesWith("node clears: ") == 1, "G4 stand-down: a second start adds no line of the row");
+    Expect(LinesWith("node clears: ") == 1, "G4 off: a second start adds no line of the row");
   } else {
     plugin.game_started(&api);
     const bool pool = LinesWith("renodx_attila64: node clears: pool of ") == 1;

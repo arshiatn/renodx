@@ -1,7 +1,8 @@
 # Builds renodx_attila64.dll (the 64-bit Attila loader's plugin for the Attila add-on; see main.cpp) into
 # build\attila64_plugin (or -Out), with its sha256 beside it (renodx_attila64.dll.sha256, for a64_ab). It is not a CMake
 # target (the repository's targets are addons): clang-cl for the Linux calling convention and guaranteed tail calls,
-# kernel32 only. The player puts it into the loader's plugins folder under exactly this name.
+# kernel32 and the synch API set (WaitOnAddress: synchronization.lib, named in node_clears.hpp) only. The player puts
+# it into the loader's plugins folder under exactly this name.
 # -Test also builds the tests into -TestOut and runs them (patcher_test, tweaks_test, elf_sites_test, game_code_test,
 # battle_step_test and node_clears_test with the DLL, battle_core_test, model_lods_test, trampoline_test,
 # effect_guard_test and hand_over_test on their own; elf_sites_test, game_code_test and the game-file parts of
@@ -90,8 +91,8 @@ foreach ($name in @('elf_sites_test', 'game_code_test')) {
 $step_result = if ($LASTEXITCODE -eq 77) { 'battle_step_test game file SKIPPED' } else { 'battle_step_test ran' }
 if ($LASTEXITCODE -ne 77) { $failures += $LASTEXITCODE }
 # The node clears row against the game's node clear, three processes: the whole test; the DLL after a start whose
-# code check does not hold (the DLL starts once per process); a process with too few CPUs for the row's pool. The
-# same 77 when the game-file part did not run; a hung case exits with 124.
+# code check does not hold (the DLL starts once per process); a process with too few CPUs for the row's pool,
+# the DLL's start in it too. The same 77 when the game-file part did not run; a hung case exits with 124.
 $clears_skipped = $false
 foreach ($variant in @('', 'stand-down', 'no-pool')) {
   $clears_arguments = @("$Out\renodx_attila64.dll")

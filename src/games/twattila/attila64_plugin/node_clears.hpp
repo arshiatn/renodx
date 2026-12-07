@@ -15,7 +15,6 @@
 #include <cstdint>
 #include <type_traits>
 
-#include "battle_core.hpp"
 #include "battle_step.hpp"
 #include "loader_api.h"
 
@@ -41,10 +40,10 @@
 // | count +0xc = 0; the part table's used fields = 0; byte +0x28 = 0; after the   | (the game's enqueue-once; a       |
 // | lists the re-arm pair (soldier: xchg +0x3a0 := 0, byte +0x3a4 := 1; rigid and | repeated pointer runs the game's  |
 // | vegetation: +0x350 / +0x354)                                                  | loop)                             |
-// | its type's pool, the same values every call: a copy of one qword to the next  | yes: aligned 4- and 8-byte stores |
-// | (soldier 0x52700d8 -> 0x52700e0, rigid 0x525be80 -> 0x525be88, vegetation     | of the same values, and no clear  |
-// | 0x526ff10 -> 0x526ff18), a dword of that block = 0 when the pointer is not    | reads what another one writes     |
-// | null (+0xf80 / +0xfa8 / +0xfc8), and `count` 8-byte zero stores through the   | but these                         |
+// | its type's pool, the same values every call: a copy of one qword to the next  | yes: every writer stores the same |
+// | (soldier 0x52700d8 -> 0x52700e0, rigid 0x525be80 -> 0x525be88, vegetation     | bytes, and no clear reads a       |
+// | 0x526ff10 -> 0x526ff18), a dword of that block = 0 when the pointer is not    | location another one writes       |
+// | null (+0xf80 / +0xfa8 / +0xfc8), and `count` 8-byte zero stores through the   |                                   |
 // | table pointer (count 0x5270114 / 0x525bebc / 0x526ff4c, never written by a    |                                   |
 // | clear; table 0x5270118 / 0x525bec0 / 0x526ff50)                               |                                   |
 // | calls: only its type's merge. A merge returns at once when its list's byte    | a working merge runs on the main  |
@@ -53,16 +52,20 @@
 // | writes to a node list: none                                                   | main's one read of the items is   |
 // |                                                                               | the game's read per iteration     |
 //
-// - Deviation from C++'s model, on purpose: two clears of one type store the same values to the type's pool at the
-//   same time. That is a data race in C++ terms; the argument is the machine's (aligned 4- and 8-byte stores are
-//   atomic: Intel SDM vol. 3A "Guaranteed Atomic Operations", AMD APM vol. 2 on access atomicity), about the game's
-//   compiled code, which is checked byte for byte.
+// - Two clears of one type write the type's pool at the same time, on purpose. Every concurrent writer stores
+//   identical bytes; no clear does a read-modify-write on shared memory or reads a shared location another clear
+//   writes, so the result does not depend on store atomicity or alignment. The racing code is the game's, checked
+//   byte for byte; no C++ access of ours races.
 // - What may run on a pool thread: a reviewed clear of a clean mesh (no byte +0x28 set in its 23 view lists), nothing
 //   else. Then every merge returns at its first compare, so a pool thread runs the clear's own stores only: no heap
 //   call, no loader code, no log line. A mesh with a dirty list waits for the main thread, which clears those after
 //   the join in list order: the working merges and their heap calls keep the game's order, the same in every run.
-// - What is left as an assumption: nothing sets a dirty byte while the node clear runs. The game's own loop has the
-//   same assumption.
+// - Why a clean clear may run before a dirty one that the list has first: a working merge writes only its own list,
+//   new heap memory and the copy target (the four merges hold no global operand; the heap and copy are the generic
+//   allocate / free / memcpy).
+// - What is left as an assumption: nothing sets a dirty byte while the node clear runs; only then does a pool thread
+//   run the clear's own stores only. The game's own loop has the same assumption, but not the same failure: there a
+//   byte set late is a merge that works in its turn, here it is a heap call on a pool thread (a crash).
 //
 // The pool (prior art, and where this differs):
 // - Independent objects in chunks, with the waiting thread taking chunks itself, is oneTBB's parallel_for and its rule
@@ -85,7 +88,6 @@
 namespace twattila::attila64_plugin::node_clears {
 
 using battle_step::At;
-using battle_step::Slot;
 
 // The node clear and the bytes the hook replaces (push r15 / r14 / r12).
 inline constexpr uint32_t NODE_CLEAR = 0x33f6f10;
@@ -202,6 +204,7 @@ enum Line : uint32_t {
   LINE_OFF_THREAD,  // the node clear on another thread than the game's main
   LINE_COUNT
 };
+static_assert(LINE_COUNT <= 32, "State::lines_logged has a bit per Line");
 static_assert(MAX_SPLIT == 16384, "LINE_SIZE's words name the limit");
 inline constexpr std::array<const char*, LINE_OFF_THREAD> LIST_WORDS = {"a type not reviewed", "a mesh twice",
                                                                         "over 16384 meshes"};
@@ -214,8 +217,8 @@ struct SeenMesh {
 inline constexpr size_t SEEN_CAPACITY = size_t{4} * MAX_SPLIT;  // a power of two, at most a quarter full
 
 // `claim` is the whole claim state of a split (above). The fields below `main_tid` are the main thread's, and the
-// pool's only through a claimed chunk: `total` and `items` are written before the claim word of their split is
-// stored (release) and read after a claim of it succeeded (acquire); a `deferred` byte is written by its chunk's
+// pool's only through a claimed chunk: `total`, `items` and `types` are written before the claim word of their split
+// is stored (release) and read after a claim of it succeeded (acquire); a `deferred` byte is written by its chunk's
 // claimer and read after the join.
 struct State {
   alignas(64) std::atomic<uint64_t> claim = 0;
@@ -225,13 +228,13 @@ struct State {
   alignas(64) std::atomic<uint32_t> phase = 0;
   // Set by a claimer that found a mesh with a dirty list; read after the join.
   std::atomic<bool> any_deferred = false;
-  // The game's main thread once the code checks held at the game's start and the pool was tried; 0 = the hook only
+  // The game's main thread once the code checks held at the game's start and the pool is up; 0 = the hook only
   // calls the game's function.
   alignas(64) std::atomic<DWORD> main_tid = 0;
   std::atomic<bool> busy = false;         // the transcription runs; an entry inside it gets the game's function
   std::atomic<uint32_t> lines_logged = 0;  // bit per Line
-  bool code_ok = false;                   // CheckGameCode held at init, then at the game's start
-  uint32_t pool_threads = 0;              // 0 = no pool: every list runs the game's loop
+  std::atomic<bool> code_ok = false;      // CheckGameCode held at init and the game's start has not used it yet
+  uint32_t pool_threads = 0;              // 0 = no pool: `main_tid` stays 0
   uint32_t generation = 0;
   uint32_t total = 0;      // the meshes of the split in `claim`
   uint64_t seen_stamp = 0;  // one per duplicate check
@@ -241,6 +244,7 @@ struct State {
 };
 static State state;
 static std::array<void*, MAX_SPLIT> items;
+static std::array<uint8_t, MAX_SPLIT> types;  // per item: its clear's place in REVIEWED_CLEARS
 static std::array<uint8_t, MAX_SPLIT> deferred;
 static std::array<SeenMesh, SEEN_CAPACITY> seen;
 static_assert(std::is_trivially_destructible_v<State> && std::is_trivially_destructible_v<SeenMesh>);
@@ -269,18 +273,17 @@ static void RunChunks(bool pool_thread) noexcept {
     const uint32_t end = std::min((chunk + 1) * CHUNK, state.total);
     for (uint32_t index = chunk * CHUNK; index < end; ++index) {
       void* mesh = items[index];
-      const auto clear = Slot<GameCallFn>(mesh, MESH_CLEAR_SLOT);
-      // The main thread's pre-pass found every mesh's clear here.
-      const auto reviewed = std::ranges::find(REVIEWED_CLEARS, reinterpret_cast<uintptr_t>(clear), &ReviewedClear::clear);
+      const ReviewedClear& reviewed = REVIEWED_CLEARS[types[index]];
       bool dirty = false;
       for (uint32_t view = 0; view < VIEW_LISTS; ++view) {
-        dirty = dirty || At<uint8_t>(mesh, reviewed->dirty + (view * VIEW_STRIDE)) != 0;
+        dirty = dirty || At<uint8_t>(mesh, reviewed.dirty + (view * VIEW_STRIDE)) != 0;
       }
       if (dirty) {
         deferred[index] = 1;
         state.any_deferred.store(true, std::memory_order_relaxed);
       } else {
-        clear(mesh);
+        // The mesh's own virtual, as the main thread's pre-pass read it.
+        reinterpret_cast<GameCallFn>(uintptr_t{reviewed.clear})(mesh);
       }
     }
     state.done.fetch_add(1, std::memory_order_release);
@@ -301,12 +304,12 @@ static DWORD WINAPI PoolThread(void* /*unused*/) noexcept {
 // The pool, once, on the game's main thread at the game's start; its line. The thread count is the whole cores the
 // game may use (the process's default CPU sets when it has any, else its affinity mask) minus the battle core and
 // the render core, up to the cap; fewer than two threads are no pool. Not the machine's CPU count: it counts CPUs
-// the process may not use.
+// the process may not use. Without a pool `pool_threads` stays 0 and the row's hook stays the game's function: the
+// transcription could never split.
 static void StartPool(const LoaderApi& loader) noexcept {
-  std::array<ULONG, battle_core::MAX_CPUS> cpu_sets;
-  // On a buffer too small the call fails and still gives the count.
+  // Without a buffer the call fails and still gives the count.
   ULONG logical = 0;
-  GetProcessDefaultCpuSets(GetCurrentProcess(), cpu_sets.data(), battle_core::MAX_CPUS, &logical);
+  GetProcessDefaultCpuSets(GetCurrentProcess(), nullptr, 0, &logical);
   if (logical == 0) {
     DWORD_PTR process_affinity = 0;
     DWORD_PTR system_affinity = 0;
@@ -316,7 +319,7 @@ static void StartPool(const LoaderApi& loader) noexcept {
   }
   const uint32_t threads = ((logical / 2 > 2) ? std::min<uint32_t>(POOL_THREADS_CAP, (logical / 2) - 2) : 0);
   if (threads < 2) {
-    loader.log("renodx_attila64: node clears: no pool (%lu), the game's loop", 0ul);
+    loader.log("renodx_attila64: node clears: no pool (%lu logical CPUs), the game's own clears run", logical);
     return;
   }
   for (uint32_t made = 0; made < threads; ++made) {
@@ -324,7 +327,7 @@ static void StartPool(const LoaderApi& loader) noexcept {
         CreateThread(nullptr, POOL_STACK_RESERVE, &PoolThread, nullptr, STACK_SIZE_PARAM_IS_A_RESERVATION, nullptr);
     if (thread == nullptr) {
       // The threads made so far stay parked: without `pool_threads` nothing is ever published.
-      loader.log("renodx_attila64: node clears: no pool (%lu), the game's loop", GetLastError());
+      loader.log("renodx_attila64: node clears: no pool (error %lu), the game's own clears run", GetLastError());
       return;
     }
     SetThreadDescription(thread, L"renodx_attila64 node clears");

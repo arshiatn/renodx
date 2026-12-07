@@ -1048,9 +1048,9 @@ static ATTILA64_GAME_CALL void ContactEntry(void* manager) {
 
 // ROW_NODE_CLEARS: the scene-node clear (node_clears.hpp), the game's function transcribed with its big lists'
 // per-mesh clears on the plugin's pool and this thread, or the call is left to the game's function (a tail call):
-// before the game's start, after a code check that did not hold, off the game's main thread, and for an entry while
-// one runs. The transcription calls game code from a frame of ours: no frame above this site catches (the generator's
-// catch gate on it). Restart-only: the row has no switch.
+// before the game's start, after a code check that did not hold, without a pool, off the game's main thread, and for
+// an entry while one runs. The transcription calls game code from a frame of ours: no frame above this site catches
+// (the generator's catch gate on it). Restart-only: the row has no switch.
 static ATTILA64_GAME_CALL void NodeClearsEntry(void* node) {
   LogFirstCall(LABEL_NODE_CLEARS_ENTRY);
   node_clears::State* state = &node_clears::state;
@@ -1059,10 +1059,14 @@ static ATTILA64_GAME_CALL void NodeClearsEntry(void* node) {
   if (main_tid == 0) {
     [[clang::musttail]] return original(node);
   }
+  // Each of the row's lines once a session, from whichever thread sets its bit first.
+  const auto first_time = [state](node_clears::Line line) {
+    const uint32_t logged = 1u << line;
+    return (state->lines_logged.load(std::memory_order_relaxed) & logged) == 0
+           && (state->lines_logged.fetch_or(logged, std::memory_order_relaxed) & logged) == 0;
+  };
   if (GetCurrentThreadId() != main_tid) {
-    constexpr uint32_t LOGGED = 1u << node_clears::LINE_OFF_THREAD;
-    if ((state->lines_logged.load(std::memory_order_relaxed) & LOGGED) == 0
-        && (state->lines_logged.fetch_or(LOGGED, std::memory_order_relaxed) & LOGGED) == 0) {
+    if (first_time(node_clears::LINE_OFF_THREAD)) {
       loader->log("renodx_attila64: node clears: off the render thread (thread %lu), the game's function",
                   GetCurrentThreadId());
     }
@@ -1084,10 +1088,10 @@ static ATTILA64_GAME_CALL void NodeClearsEntry(void* node) {
       part += node_clears::PART_BYTES;
     }
   };
-  const auto log_game_loop = [state](node_clears::Line line) {
-    if ((state->lines_logged.load(std::memory_order_relaxed) & (1u << line)) != 0) return;
-    state->lines_logged.fetch_or(1u << line, std::memory_order_relaxed);
-    loader->log("renodx_attila64: node clears: the game's loop for a list (%s)", node_clears::LIST_WORDS[line]);
+  const auto log_game_loop = [&first_time](node_clears::Line line) {
+    if (first_time(line)) {
+      loader->log("renodx_attila64: node clears: the game's loop for a list (%s)", node_clears::LIST_WORDS[line]);
+    }
   };
 
   *reinterpret_cast<uint8_t*>(node_clears::CLEAR_FLAG) = 1;
@@ -1102,7 +1106,8 @@ static ATTILA64_GAME_CALL void NodeClearsEntry(void* node) {
     const uint32_t count = At<uint32_t>(list, node_clears::LIST_COUNT);
 
     // A split needs the pool, a list of a size worth it, every mesh's clear a reviewed one and no mesh twice. The
-    // pre-pass copies the items: no clear writes a node list, so one read is the game's read per mesh.
+    // pre-pass copies the items, each with its clear: no clear writes a node list, so one read is the game's read
+    // per mesh.
     bool split = (state->pool_threads != 0 && count >= node_clears::SPLIT_MIN);
     if (split && count > node_clears::MAX_SPLIT) {
       log_game_loop(node_clears::LINE_SIZE);
@@ -1113,9 +1118,10 @@ static ATTILA64_GAME_CALL void NodeClearsEntry(void* node) {
       void* const* list_items = At<void**>(list, node_clears::LIST_ITEMS);
       for (uint32_t index = 0; index < count; ++index) {
         void* mesh = list_items[index];
-        const auto clear = reinterpret_cast<uintptr_t>(At<void**>(mesh, 0)[node_clears::MESH_CLEAR_SLOT]);
-        if (std::ranges::find(node_clears::REVIEWED_CLEARS, clear, &node_clears::ReviewedClear::clear)
-            == node_clears::REVIEWED_CLEARS.end()) {
+        const auto reviewed = std::ranges::find(node_clears::REVIEWED_CLEARS,
+                                                battle_step::Slot<uintptr_t>(mesh, node_clears::MESH_CLEAR_SLOT),
+                                                &node_clears::ReviewedClear::clear);
+        if (reviewed == node_clears::REVIEWED_CLEARS.end()) {
           log_game_loop(node_clears::LINE_TYPE);
           split = false;
           break;
@@ -1132,6 +1138,7 @@ static ATTILA64_GAME_CALL void NodeClearsEntry(void* node) {
         }
         node_clears::seen[place] = {.mesh = mesh, .stamp = state->seen_stamp};
         node_clears::items[index] = mesh;
+        node_clears::types[index] = static_cast<uint8_t>(reviewed - node_clears::REVIEWED_CLEARS.begin());
       }
     }
     if (split) {
