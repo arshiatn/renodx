@@ -45,7 +45,8 @@ static const float RATIO_SPREAD = 0.1f;
 static const uint RATIO_SPREAD_LIGHTS = 3u;
 
 // Whether a ray from `from` reaches local light `light`, stopping LIGHT_CLEARANCE short of its lamp; `soft`: to a point of
-// its disk (light_size), picked by `pixel` and `index` (rt_scene.hlsli DIM_LIGHT_DISK's).
+// its disk (light_size), picked by `pixel` and `index` (rt_scene.hlsli DIM_LIGHT_DISK's). Kind A (D-3 O-2, R-710):
+// OCCLUDED_KIND_A.
 bool LightRayReaches(uint light, float3 from, bool soft, uint2 pixel, uint index) {
   float3 to_light = lights[light].xyz - from;
   if (soft) {
@@ -53,7 +54,7 @@ bool LightRayReaches(uint light, float3 from, bool soft, uint2 pixel, uint index
                           float2(Random(uint4(pixel, frame, DIM_LIGHT_DISK + index)), Random(uint4(pixel, frame, DIM_LIGHT_DISK + index + 1u))));
   }
   const float light_distance = length(to_light);
-  return !Occluded(from, to_light / light_distance, light_distance - min(LIGHT_CLEARANCE, 0.5f * light_distance), NO_GRASS_SMOKE);
+  return !OCCLUDED_KIND_A(from, to_light / light_distance, light_distance - min(LIGHT_CLEARANCE, 0.5f * light_distance), NO_GRASS_SMOKE);
 }
 
 // ours: each pixel's local-light bits; the tile build in rt_light_tiles.hlsli (commit:2841222cf), and with LIGHTS_DI the
