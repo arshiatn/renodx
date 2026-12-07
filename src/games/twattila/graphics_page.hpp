@@ -524,9 +524,11 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
                            } else {
                              // Why the helper did not start (WH3's Status), else what it runs (FSR in DLSS's place too).
                              const auto& bridge = dlaa_bridge::bridge;
-                             ImGui::TextWrapped("%s", (bridge.failed              ? bridge.status.c_str()
-                                                       : bridge.shared != nullptr ? bridge.shared->status
-                                                                                  : "Upscaling off"));
+                             ImGui::TextWrapped("%s", (bridge.failed               ? bridge.status.c_str()
+                                                       : dlaa_bridge::Opening()    ? "Opening (first start after an update or a new driver): "
+                                                                                     "DLAA and ray tracing come on when it is done."
+                                                       : bridge.shared != nullptr  ? bridge.shared->status
+                                                                                   : "Upscaling off"));
                            }
                            return false;
                          },

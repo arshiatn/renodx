@@ -44,7 +44,8 @@
 // output and a fence are made shareable and their handles duplicated into it. Each frame: the fence signalled at the
 // inputs, one request, and the helper's answer awaited on the CPU (it only submits its work, well under a millisecond);
 // only then does the game's GPU wait for the helper's fence value, so a missing or late helper never stalls the GPU
-// (no answer in 100 ms, 5 s for the first while NVIDIA sets up: DLAA off). With Ray Reconstruction its guides too
+// (no answer in 20 s: DLAA off; a request that may open the helper's devices goes on without it after OPEN_FIRST_MS
+// instead, until its late answer: PollOpening). With Ray Reconstruction its guides too
 // (written by the addon's G-buffer pass). With ray tracing (rt_scene.hpp) its textures too, and a request of its own
 // each frame (TraceScene). With frame generation (frame_generation.hpp) the presented frame and the HUD-less frame in
 // fg_format too, and a request at each present (PresentFrame). D3D11.4 (shared fences).
@@ -302,6 +303,22 @@ struct Bridge {
   ComPtr<ID3D11Fence> fence;
   uint64_t value = 0;
   bool answered = false;  // the helper's first answer came (NVIDIA's set-up: up to seconds)
+  // R-863 (grs_first_frame v6): a request that may open the helper's devices (a set's first, a kind's first or one idle
+  // past STEADY_GAP_MS) unanswered in OPEN_FIRST_MS, as on a cold shader cache (NVIDIA's DXCache empty after an update, a
+  // new driver or a cleared cache). Frames go on without the helper until its late answer (PollOpening), OPEN_BUDGET_MS
+  // at most; the game's GPU waits for nothing of that request meanwhile.
+  struct Opening {
+    bool active = false;
+    RequestKind kind = EVALUATE;
+    uint64_t since = 0;      // QueryUnbiasedInterruptTime (100 ns; a PC's sleep not counted)
+    bool owe_empty = false;  // a Release(true) came: the empty set goes after the late answer
+    bool orphaned = false;   // a Release came: its set's fence went, nothing of the late answer is waited for
+  };
+  Opening opening;
+  bool open_latch = false;  // RENODX_TW_OPEN_LATCH=1 (read by Start): no opening; every request's answer 20 s, then off
+  // The late answer's history reset, once for the next evaluation and once for the next present (by RequestKind).
+  std::array<bool, REQUEST_KINDS> reset_after_opening = {};
+  uint64_t last_open_ms = 0;  // the last opening's time (harnesses)
   // Steady requests (their kind ran last time with this fence; not frame generation's presents) go without waiting for
   // the helper's work (~0.25 ms of the game's frame): the game's GPU waits for the helper's next value at once and the
   // answer is read with the next request (`pending`).
@@ -464,6 +481,9 @@ inline void StopSession() {
 inline bool Start(ID3D11Device* device) {
   if (bridge.started) return !bridge.failed;
   bridge.started = true;
+  std::array<wchar_t, 4> open_latch = {};
+  bridge.open_latch = GetEnvironmentVariableW(L"RENODX_TW_OPEN_LATCH", open_latch.data(), static_cast<DWORD>(open_latch.size())) == 1
+                      && open_latch[0] == L'1';
   PROCESS_INFORMATION information = {};
   const auto fail_start = [&](const std::string& status) {
     if (information.hThread != nullptr) {
@@ -530,8 +550,9 @@ inline bool Start(ID3D11Device* device) {
   try {
     std::thread watcher([path] {
       constexpr DWORD POLL_MS = 250;
-      // The helper's GPU work that did not move for 30 s is stuck (the game's thread gives an answer 20 s at most, so a
-      // helper busy in a request is its to judge first); a helper told to end gets 5 s to be gone.
+      // The helper's GPU work that did not move for 30 s is stuck (the game's thread gives an answer 20 s at most, an
+      // opening OPEN_BUDGET_MS, so a helper busy in a request is its to judge first; PollOpening reads the fence for it
+      // meanwhile); a helper told to end gets 5 s to be gone.
       constexpr uint32_t STUCK_POLLS = 30000 / POLL_MS;
       constexpr uint32_t ENDING_POLLS = 5000 / POLL_MS;
       // The sets whose fences one rescue frees (the open one and those retired before the game's GPU got to them).
@@ -738,11 +759,14 @@ inline uint64_t ShareWithHelper(HANDLE handle) {
   return static_cast<uint64_t>(reinterpret_cast<uintptr_t>(duplicate));
 }
 
+enum class Answered : uint8_t { ANSWERED, BUSY, FAILED };
+
 // The last request's answer (once the helper read it and signalled its value; a steady one's usually long there),
-// waited for `timeout` ms at most; false: none (it stopped or did not answer: off; the watcher ends it and frees what
+// waited for `timeout` ms at most; FAILED: none (it stopped or did not answer: off; the watcher ends it and frees what
 // the game's GPU waits for from it). A steady request's (`pending`) wait for the helper's next value is queued already: an
 // answer without that value (a helper whose fence went) would leave the game's GPU waiting for good, so it is none either.
-inline bool Answer(DWORD timeout = 5000) {
+// `may_open` (a request that may open the helper's devices): no answer in `timeout` is BUSY, nothing set or said.
+inline Answered Answer(DWORD timeout, bool may_open) {
   if (!bridge.answered) {
     timeout = std::max(timeout, first_answer_ms);
   }
@@ -757,29 +781,35 @@ inline bool Answer(DWORD timeout = 5000) {
   const uint64_t wanted = bridge.value + (steady ? 1u : 0u);
   QueryPerformanceCounter(&ended);
   bridge.answer_ticks += ended.QuadPart - started.QuadPart;
+  if (woken == WAIT_TIMEOUT && may_open) return Answered::BUSY;
   if (woken != WAIT_OBJECT_0 || shared.done_value < wanted) {
     bridge.watchdog.failed.store(true);
     const char* request = (steady ? "a steady request" : "a request");
     switch (woken) {
       case WAIT_OBJECT_0:
-        return Fail(std::format("DLAA: the helper answered {} with {}, wanted {} (off).", request, shared.done_value, wanted));
+        Fail(std::format("DLAA: the helper answered {} with {}, wanted {} (off).", request, shared.done_value, wanted));
+        break;
       case WAIT_OBJECT_0 + 1: {
         DWORD exit_code = 0;
         GetExitCodeProcess(bridge.process, &exit_code);
-        return Fail(std::format("DLAA: the helper ended before it answered {} (exit code 0x{:08X}: {}; off).", request, exit_code,
-                                HelperExitMeaning(exit_code)));
+        Fail(std::format("DLAA: the helper ended before it answered {} (exit code 0x{:08X}: {}; off).", request, exit_code,
+                         HelperExitMeaning(exit_code)));
+        break;
       }
       case WAIT_TIMEOUT:
-        return Fail(std::format("DLAA: the helper did not answer {} in {} ms (off).", request, timeout));
+        Fail(std::format("DLAA: the helper did not answer {} in {} ms (off).", request, timeout));
+        break;
       default:
-        return Fail(std::format("DLAA: the wait for the helper's answer failed (error {}; off).", wait_error));
+        Fail(std::format("DLAA: the wait for the helper's answer failed (error {}; off).", wait_error));
+        break;
     }
+    return Answered::FAILED;
   }
   bridge.answered = true;
   // The value it signalled after its work (one higher; also after a failure, so the next request starts above it).
   bridge.value = shared.done_value;
   bridge.status = shared.status;
-  return true;
+  return Answered::ANSWERED;
 }
 
 // A set's handles in the helper, by Shared's names (0: not in the set).
@@ -888,10 +918,66 @@ inline void PublishEmptySet() {
   if (std::atomic_ref(shared.ready).load(std::memory_order_acquire) == READY_WARMING && first_answer_ms == 0) return;
   ResetEvent(bridge.done);
   SetEvent(bridge.request);
-  Answer(20000);
+  Answer(20000, false);
 }
 
 }  // namespace internal
+
+// grs_first_frame v6 section 5 (ffr_'s tuning): the first block never above 5 s; the budget 180 s until a logged cold
+// open passes 60 s (then 3 x the slowest, never below 120 s).
+constexpr DWORD OPEN_FIRST_MS = 5000;
+constexpr uint64_t OPEN_BUDGET_MS = 180000;
+
+// The helper is still opening what a request asked for (Bridge::opening): DLAA, Ray Reconstruction, ray tracing and
+// frame generation wait for it.
+inline bool Opening() {
+  return bridge.opening.active;
+}
+
+// An opening's late answer, its deadline and the empty set it owes; true: no opening in the way (none, or it answered),
+// false: still opening or failed. Requests, Prepare, Release(true) and each present (frame_generation.hpp) poll it, so the
+// deadline and the owed empty set also come in frames without a request. `set_follows` (Prepare): a set is published
+// right after, so an owed empty set is dropped, not sent (kept while still opening).
+inline bool PollOpening(bool set_follows = false) {
+  auto& opening = bridge.opening;
+  if (!opening.active) return true;
+  const internal::Answered answered = internal::Answer(0, true);
+  ULONGLONG now = 0;
+  QueryUnbiasedInterruptTime(&now);
+  const uint64_t open_ms = (now - opening.since) / 10000;
+  if (answered == internal::Answered::BUSY) {
+    if (open_ms < OPEN_BUDGET_MS) {
+      // The watcher's stuck check reads the fence as the helper last read it, which it does not while it opens.
+      if (bridge.fence) {
+        bridge.shared->fence_completed = bridge.fence->GetCompletedValue();
+      }
+      return false;
+    }
+    // The watcher ends the helper and frees what the game's GPU may still wait for from it.
+    bridge.watchdog.failed.store(true);
+    opening = {};
+    return internal::Fail(std::format("DLAA: the helper did not open in {} s (off).", OPEN_BUDGET_MS / 1000));
+  }
+  const bool owe_empty = opening.owe_empty && !set_follows;
+  const bool orphaned = opening.orphaned;
+  const RequestKind kind = opening.kind;
+  opening = {};
+  if (answered == internal::Answered::FAILED) return false;
+  // A set released meanwhile took its fence along: nothing of this answer is waited for.
+  if (!orphaned) {
+    bridge.watchdog.waited.store(bridge.value);
+    bridge.deferred = bridge.value;
+    bridge.steady[kind] = false;
+  }
+  bridge.reset_after_opening[EVALUATE] = true;
+  bridge.reset_after_opening[PRESENT_FRAME] = true;
+  bridge.last_open_ms = open_ms;
+  renodx::utils::log::i(std::format("[Total War] DLAA: the helper opened after {:.1f} s.", static_cast<double>(open_ms) / 1000.0));
+  if (owe_empty) {
+    internal::PublishEmptySet();
+  }
+  return true;
+}
 
 // The shared objects for `width` x `height` on `device` (with Ray Reconstruction's guides when `guides`, ray tracing's
 // textures when `ray_tracing`, frame generation's in `fg_format` unless unknown, the reflections' with ray tracing when
@@ -928,8 +1014,9 @@ inline bool Prepare(ID3D11Device* native_device, UINT width, UINT height, bool g
     return false;
   }
   // The helper done with the last request before `shared` changes (a steady one can have opened a lost scene again: the
-  // opening's time); the new objects' first requests wait for answers.
-  if (bridge.pending && !internal::Answer(20000)) return false;
+  // opening's time; a request's opening: tried again each frame); the new objects' first requests wait for answers.
+  if (!PollOpening(true)) return false;
+  if (bridge.pending && internal::Answer(20000, false) != internal::Answered::ANSWERED) return false;
   internal::RetireFence(false);
   const auto release_prepared = [&] {
     bridge.steady = {};
@@ -1202,6 +1289,7 @@ bool Request(ID3D11DeviceContext* context, RequestKind kind, Fill&& fill) {
       ready == 0 || (ready == READY_WARMING && first_answer_ms == 0)) {
     return false;
   }
+  if (!PollOpening()) return false;
   ComPtr<ID3D11DeviceContext4> context4;
   if (FAILED(context->QueryInterface(IID_PPV_ARGS(context4.GetAddressOf())))) {
     return Fail("DLAA: the game's context has no D3D11.4.");
@@ -1210,7 +1298,7 @@ bool Request(ID3D11DeviceContext* context, RequestKind kind, Fill&& fill) {
     const RequestKind last = bridge.pending_kind;
     // A steady request may still open a device in the helper (a lost or failed scene made again, a stalled one resumed):
     // an opening's time, as Prepare's. Normally the answer is already there.
-    if (!Answer(20000)) return false;
+    if (Answer(20000, false) != Answered::ANSWERED) return false;
     bridge.steady[last] = shared.evaluated != 0 && shared.done_value == shared.value + 1;
   }
   if (bridge.deferred != 0 && !Queued(context4->Wait(bridge.fence.Get(), std::exchange(bridge.deferred, 0)))) return false;
@@ -1229,6 +1317,8 @@ bool Request(ID3D11DeviceContext* context, RequestKind kind, Fill&& fill) {
   const uint64_t now_ms = GetTickCount64();
   const bool recent = now_ms - std::exchange(bridge.requested_ms[kind], now_ms) < STEADY_GAP_MS;
   const bool steady = bridge.steady[kind] && kind != PRESENT_FRAME && recent;
+  // The game's only (a harness's first_answer_ms waits instead, as RENODX_TW_OPEN_LATCH): presents by the same rule.
+  const bool may_open = !(bridge.steady[kind] && recent) && !bridge.open_latch && first_answer_ms == 0;
   // A traced frame: each request among the game's commands (requests with none between them would need one Flush only).
   if (frame_trace::Tracing()) {
     constexpr std::array<std::string_view, REQUEST_KINDS> KIND_NAMES = {"evaluate", "trace scene", "trace bounce",
@@ -1247,9 +1337,16 @@ bool Request(ID3D11DeviceContext* context, RequestKind kind, Fill&& fill) {
   }
   // Waited for: the first after new shared objects may start NVIDIA's features (Streamline and DLSS-G: seconds when cold).
   const int64_t answer_ticks_before = bridge.answer_ticks;
-  const bool answered = Answer(20000);
+  const Answered answered = Answer(may_open ? OPEN_FIRST_MS : 20000, may_open);
   if (kind == PRESENT_FRAME) bridge.present_answer_ticks += bridge.answer_ticks - answer_ticks_before;
-  if (!answered) return false;
+  if (answered == Answered::BUSY) {
+    ULONGLONG since = 0;
+    QueryUnbiasedInterruptTime(&since);
+    bridge.opening = {.active = true, .kind = kind, .since = since};
+    renodx::utils::log::w("[Total War] DLAA: the helper is still opening (first start after an update?): frames go on without it until it answers.");
+    return false;
+  }
+  if (answered != Answered::ANSWERED) return false;
   bridge.steady[kind] = shared.evaluated != 0 && shared.done_value == shared.value + 1;
   bridge.watchdog.waited.store(bridge.value);
   // Nothing of the helper's to read after a present or without a result: its value is waited for later (`deferred`).
@@ -1540,7 +1637,7 @@ inline bool Evaluate(ID3D11DeviceContext* context, UINT input_width, UINT input_
     shared->output_height = bridge.height;
     shared->jitter_x = jitter_x;
     shared->jitter_y = jitter_y;
-    shared->reset = (reset ? 1u : 0u);
+    shared->reset = (std::exchange(bridge.reset_after_opening[EVALUATE], false) || reset) ? 1u : 0u;
     shared->preset = preset;
     shared->ray_reconstruction = (ray_reconstruction != nullptr && bridge.guides) ? 1u : 0u;
     if (shared->ray_reconstruction != 0) {
@@ -1618,7 +1715,7 @@ inline bool PresentFrame(ID3D11DeviceContext* context, const FrameRequest& reque
     shared->height = request.height;
     shared->jitter_x = request.jitter_x;
     shared->jitter_y = request.jitter_y;
-    shared->reset = (request.reset ? 1u : 0u);
+    shared->reset = (std::exchange(bridge.reset_after_opening[PRESENT_FRAME], false) || request.reset) ? 1u : 0u;
     std::copy_n(request.view_to_clip.begin(), 16, shared->fg_view_to_clip);
     std::copy_n(request.view_projection.begin(), 16, shared->fg_view_projection);
     std::copy_n(request.previous_view_projection.begin(), 16, shared->fg_previous_view_projection);
@@ -1652,8 +1749,15 @@ inline std::string FrameGenerationStatus() {
 // next ones). `tell_helper`: another anti-aliasing took over: an empty set for the helper (its handles and DLSS's feature go
 // at once, the rest with its idle release); the device and the leaves' atlas stay for a quick return, its meshes still point
 // there (rt_scene frees it).
+// While the helper is still opening, its request is orphaned instead (Bridge::opening): no wait for it, and the empty set
+// (which would write `shared` under the busy helper) goes after its late answer.
 inline void Release(bool tell_helper = false) {
-  if (tell_helper && bridge.pending) internal::Answer(20000);
+  if (tell_helper) {
+    PollOpening();
+  }
+  if (tell_helper && bridge.pending) {
+    internal::Answer(20000, false);
+  }
   internal::RetireFence(!tell_helper);
   bridge.color = {};
   bridge.depth = {};
@@ -1698,10 +1802,14 @@ inline void Release(bool tell_helper = false) {
   bridge.hit_distance_written = false;
   bridge.hit_distance_fill = false;
   bridge.hit_distance_filled = false;
-  if (tell_helper) {
+  if (bridge.opening.active) {
+    bridge.opening.orphaned = true;
+    bridge.opening.owe_empty = bridge.opening.owe_empty || tell_helper;
+  } else if (tell_helper) {
     // Also after a failure on this side: a helper still running would keep the last set's textures for the session.
     internal::PublishEmptySet();
-  } else {
+  }
+  if (!tell_helper) {
     bridge.rt_atlas = {};
     bridge.device.Reset();
   }
@@ -1731,6 +1839,9 @@ inline void Shutdown() {
   bridge.pending = false;
   bridge.value = 0;
   bridge.answered = false;
+  bridge.opening = {};
+  bridge.reset_after_opening = {};
+  bridge.last_open_ms = 0;
   bridge.answer_ticks = 0;
   bridge.present_answer_ticks = 0;
   bridge.logged = {};
