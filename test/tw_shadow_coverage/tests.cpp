@@ -1,9 +1,15 @@
 // Shadow coverage fallback (src/games/twattila/shadow_coverage.cs_5_0.hlsl, R-850 O3) on WARP (or the GPU: --gpu, at 4K with
-// --size 3840 2160): a synthetic 2x2 atlas (tile k of level k, each tile one stored depth: lit 1 or shadowed 0 for the
-// receivers' 0.5), 4 levels with known matrices and rectangles, a depth buffer (the view depth 0-100 down the screen; the
-// level ends 0, 25, 50, 75, 100; blend bands 20%), constant buffers laid out like the game's (camera_VS_PS c0-c29,
-// shadowmap_PS c0-c44) and a t49 pattern with every byte. A shifted level maps the screen's right part (ndc x > 0.05)
-// outside its rectangle. The CPU reference redoes the game's choice and the fallback with each tile's value.
+// --size 3840 2160): a synthetic 2x2 atlas (tile k of level k: each tile one stored depth, lit 1 or shadowed 0 for the
+// receivers' 0.5, or a pattern of both inside it), 4 levels, a depth buffer (ndc depth 0-1 down the screen), constant
+// buffers laid out like the game's (camera_VS_PS c0-c29, shadowmap_PS c0-c44) and a t49 pattern with every byte.
+// The scene has the game's kinds of parameters: a projective inverse view-projection (world = rows / (1 + 0.5 ndc depth),
+// the view depth 4 x world z - 8, 0-104 down the screen; the level ends 0, 25, 50, 75, 100), projective level matrices
+// (w = 1 + 0.05 x the receiver's z), a sample bias along a light direction, the game's S0 fade (band 0.100, last level
+// 0.283). A shifted level maps the screen's right part outside its rectangle.
+// The CPU reference is independent of the shader's code: the world, the levels' uv and depth and their rectangle tests in
+// double from the scene's closed forms (not the matrices), and each sample by the game's kernel (sun_B6DA03C5 :219-263)
+// over the 4 x 4 texels it reads, addressed one by one (not by GatherCmp). Pixels within float noise of a rectangle's edge,
+// a level's end or (patterned tiles) a texel's edge are not judged (at most 1%); the counters may differ by that many.
 // 1. Every level covers its pixels: the output is the input t49 bit for bit; no failure counted.
 // 2. Levels 0 and 1 fail on the right: their samples come from the finest level that covers the pixel (level 2, shadowed,
 //    not level 3, lit); the output is the reference's (changed pixels within 1 of 255; unchanged ones bit for bit); the
@@ -11,6 +17,9 @@
 // 3. No level covers the right part: every pixel unchanged bit for bit; failures and "no level covering" counted.
 // 4. Game shadow 0 (every tile shadowed, level 1 failing on the right): every pixel whose game shadow is 0 unchanged bit
 //    for bit; such pixels counted.
+// 5. Fractional D: level 1 fails, tiles {0, 1, 1, 1}, level 0 covers: in level 1's band D = w x level 2's sample and
+//    G = 1, so t49' = 1 - (1 - t49) x w; changed pixels with 0 < D / G < 1 counted.
+// 6. Patterned tiles (the kernel's weights matter), levels 0 and 1 failing: G and D fractional.
 // tests.exe <shadow_coverage.cso> [--gpu] [--size W H]
 #include <windows.h>
 #include <d3d11.h>
@@ -38,22 +47,37 @@ namespace {
 
 constexpr UINT ATLAS_WARP = 256;
 constexpr UINT ATLAS_GPU = 2048;
-constexpr float SCALE = 0.2f;   // uv per world unit inside a tile
+constexpr float SCALE = 0.2f;   // uv per world unit inside a tile (at w 1)
 constexpr float BOUND = 0.21f;  // the rectangle's half size around the tile's centre (the tile's 0.25 less 0.04)
-constexpr float SHIFT = 0.2f;   // a shifted level: uv x + this (outside for ndc x > 0.05)
+constexpr float SHIFT = 0.2f;   // a shifted level: uv x + this
 constexpr std::array<float, 5> ENDS = {0.f, 25.f, 50.f, 75.f, 100.f};
-constexpr float FADE = 0.2f;
+constexpr std::array<float, 2> FADE = {0.1f, 0.283f};  // shadowmap_PS g_fFadeRange: the band, the last level's fade
 constexpr float RECEIVER = 0.5f;
+constexpr float PERSPECTIVE = 0.05f;                          // the levels' w = 1 + this x receiver z
+constexpr std::array<float, 3> LIGHT = {0.3f, -0.2f, 0.5f};  // g_shadow_light_direction
+constexpr float BIAS = 0.4f;                                  // g_sample_bias
+// camera_VS_PS rows (by register): the inverse view-projection c21-c24 and the view depth row c12.
+constexpr std::array<std::array<float, 4>, 4> INVERSE = {{{0.8f, 0.f, 0.f, 0.1f}, {0.f, 0.75f, 0.f, -0.1f}, {0.f, 0.f, 40.f, 2.f}, {0.f, 0.f, 0.5f, 1.f}}};
+constexpr std::array<float, 4> VIEW_DEPTH = {0.f, 0.f, 4.f, -8.f};
+constexpr double EDGE_NOISE = 1e-5;   // uv
+constexpr double DEPTH_NOISE = 1e-3;  // view depth
+constexpr double TEXEL_NOISE = 2e-3;  // texels
 
 struct Case {
   const char* name;
   std::array<float, 4> tiles;  // stored depth per level: 1 lit, 0 shadowed
   std::array<bool, 4> shifted;
+  bool pattern = false;  // every tile's lit texels shadowed where (3 x + 5 y) mod 7 < 3
 };
 
 struct Device {
   ComPtr<ID3D11Device> device;
   ComPtr<ID3D11DeviceContext> context;
+};
+
+struct Atlas {
+  UINT size = 0;
+  std::vector<float> depths;
 };
 
 std::array<float, 2> TileCentre(uint32_t level) {
@@ -65,19 +89,102 @@ struct Reference {
   bool failed = false;
   bool covered = false;
   bool changed = false;
+  bool fractional = false;  // changed with 0 < D / G < 1
+  bool ambiguous = false;   // within float noise of an edge: not judged
   float result = 0.f;
   std::array<bool, 4> failed_levels = {};
 };
 
-// The game's choice (sun_B6DA03C5 :195-598) and the fallback with each covered level's sample its tile's value.
-Reference Expect(const Case& test, float ndc_x, float ndc_y, float view_depth, float mask) {
+// A level's uv and depth for the receiver, from the scene's closed form (double), and its rectangle test.
+struct Projection {
+  bool covered = false;
+  bool ambiguous = false;
+  double u = 0.;
+  double v = 0.;
+  double z = 0.;
+};
+
+// The game's kernel (sun_B6DA03C5 :219-263) over the 16 texels its 4 gathers read: texel x (y) - 2 to + 1 around the
+// corner nearest uv x size; gather k's components x = (left, lower), y = (right, lower), z = (right, upper), w = (left,
+// upper) of its 2 x 2. The comparison LESS_EQUAL: lit (1) where the receiver's depth <= the stored one.
+float Kernel(const Atlas& atlas, uint32_t level, const Projection& projection) {
+  const auto size = static_cast<float>(atlas.size);
+  const auto z = static_cast<float>(projection.z);
+  const float scaled_x = (static_cast<float>(projection.u) * size) + 0.5f;
+  const float scaled_y = (static_cast<float>(projection.v) * size) + 0.5f;
+  const float texel_x = std::floor(scaled_x);
+  const float texel_y = std::floor(scaled_y);
+  const float fx = scaled_x - texel_x;
+  const float fy = scaled_y - texel_y;
+  const auto lit = [&](int dx, int dy) {
+    const int x = std::clamp(static_cast<int>(texel_x) + dx, 0, static_cast<int>(atlas.size) - 1);
+    const int y = std::clamp(static_cast<int>(texel_y) + dy, 0, static_cast<int>(atlas.size) - 1);
+    return (z <= atlas.depths[(static_cast<size_t>(y) * atlas.size) + static_cast<size_t>(x)]) ? 1.f : 0.f;
+  };
+  struct Gather {
+    float x, y, z, w;
+  };
+  const auto gather = [&](int dx, int dy) {
+    // A gather at offset (dx, dy) reads texels dx - 1 and dx (x), dy - 1 and dy (y).
+    return Gather{.x = lit(dx - 1, dy), .y = lit(dx, dy), .z = lit(dx, dy - 1), .w = lit(dx - 1, dy - 1)};
+  };
+  const Gather g0 = gather(-1, -1);
+  const Gather g1 = gather(1, -1);
+  const Gather g2 = gather(-1, 1);
+  const Gather g3 = gather(1, 1);
+  const float upper = 1.f - fy;
+  const float one = 1.f - fx;
+  const float two = 2.f - fx;
+  const float three = 3.f - fx;
+  const float right = fx + 1.f;
+  const float far_right = fx + 2.f;
+  const float twice = 2.f - (fx * 2.f);
+  const float first = (((g0.z * two) + (g0.w * one)) * upper) + (((g0.y * two) + (g0.x * one)) * fy)
+                      + (((g1.w * right) + (fx * g1.z)) * upper) + (((g1.x * right) + (fx * g1.y)) * fy);
+  const float second = (((g2.z * two) + (g2.w * one)) * upper) + (((g2.y * two) + (g2.x * one)) * fy)
+                       + (((g0.x * twice) + (g0.y * three)) * upper) + (((g2.w * twice) + (three * g2.z)) * fy);
+  const float third = (((g3.w * right) + (fx * g3.z)) * upper) + (((g3.x * right) + (fx * g3.y)) * fy)
+                      + ((((fx * g1.y) * 2.f) + (g1.x * far_right)) * upper) + ((((fx * g3.z) * 2.f) + (far_right * g3.w)) * fy);
+  const float value = (third + (first + second)) * (1.f / 15.f);
+  return (level <= 1) ? std::clamp(value, 0.f, 1.f) : value;
+}
+
+// The game's choice (sun_B6DA03C5 :195-598) and the fallback.
+Reference Expect(const Case& test, const Atlas& atlas, float ndc_x, float ndc_y, float depth, float mask) {
+  Reference reference;
+  // The world and the receiver (closed form of INVERSE, VIEW_DEPTH, LIGHT and BIAS).
+  const double w = 1. + (0.5 * depth);
+  const double world_x = ((0.8 * ndc_x) + 0.1) / w;
+  const double world_y = ((0.75 * ndc_y) - 0.1) / w;
+  const double world_z = ((40. * depth) + 2.) / w;
+  const double view_depth = (4. * world_z) - 8.;
+  const double receiver_x = world_x - (double{LIGHT[0]} * BIAS);
+  const double receiver_y = world_y - (double{LIGHT[1]} * BIAS);
+  const double receiver_z = world_z - (double{LIGHT[2]} * BIAS);
   const auto project = [&](uint32_t level) {
     const auto centre = TileCentre(level);
-    const float u = centre[0] + (SCALE * ndc_x) + (test.shifted[level] ? SHIFT : 0.f);
-    const float v = centre[1] + (SCALE * ndc_y);
-    return !(u < centre[0] - BOUND || v < centre[1] - BOUND || centre[0] + BOUND < u || centre[1] + BOUND < v);
+    const double level_w = 1. + (PERSPECTIVE * receiver_z);
+    Projection projection = {.u = centre[0] + (test.shifted[level] ? SHIFT : 0.) + (SCALE * receiver_x / level_w),
+                             .v = centre[1] + (SCALE * receiver_y / level_w),
+                             .z = RECEIVER};
+    const std::array<double, 4> distances = {projection.u - (centre[0] - BOUND), projection.v - (centre[1] - BOUND),
+                                             (centre[0] + BOUND) - projection.u, (centre[1] + BOUND) - projection.v};
+    projection.covered = std::ranges::all_of(distances, [](double distance) { return distance >= 0.; });
+    projection.ambiguous = std::ranges::any_of(distances, [](double distance) { return std::abs(distance) < EDGE_NOISE; });
+    if (test.pattern && projection.covered) {
+      const double texel_x = (projection.u * atlas.size) + 0.5;
+      const double texel_y = (projection.v * atlas.size) + 0.5;
+      for (const double texel : {texel_x, texel_y}) {
+        const double fraction = texel - std::floor(texel);
+        projection.ambiguous = projection.ambiguous || fraction < TEXEL_NOISE || fraction > 1. - TEXEL_NOISE;
+      }
+    }
+    reference.ambiguous = reference.ambiguous || projection.ambiguous;
+    return projection;
   };
-  Reference reference;
+  for (const float end : ENDS) {
+    reference.ambiguous = reference.ambiguous || std::abs(view_depth - end) < DEPTH_NOISE;
+  }
   const float split_count = 4.f;
   float interval = 0.f;
   for (size_t end = 1; end < 5; ++end) {
@@ -87,8 +194,8 @@ Reference Expect(const Case& test, float ndc_x, float ndc_y, float view_depth, f
   float first = 1.f;
   bool first_failed = false;
   if (interval < split_count) {
-    if (project(level)) {
-      first = test.tiles[level];
+    if (const Projection projection = project(level); projection.covered) {
+      first = Kernel(atlas, level, projection);
     } else {
       first_failed = true;
     }
@@ -96,22 +203,20 @@ Reference Expect(const Case& test, float ndc_x, float ndc_y, float view_depth, f
   const bool last = interval == split_count - 1.f;
   float second = 1.f;
   bool second_failed = false;
-  float weight = 0.f;
   // ENDS past the last: the shader reads the next register (bounds[0].x); only a level past the last reaches it, where
   // both samples are 1.
   const float start = (level < 5) ? ENDS[level] : 0.f;
   const float end = (level + 1 < 5) ? ENDS[level + 1] : 0.f;
   const float length = end - start;
-  if (!last) {
-    if (static_cast<float>(level + 1) < split_count) {
-      if (project(level + 1)) {
-        second = test.tiles[level + 1];
-      } else {
-        second_failed = true;
-      }
+  if (!last && static_cast<float>(level + 1) < split_count) {
+    if (const Projection projection = project(level + 1); projection.covered) {
+      second = Kernel(atlas, level + 1, projection);
+    } else {
+      second_failed = true;
     }
   }
-  weight = std::clamp((view_depth - (end - (length * FADE))) / (length * FADE), 0.f, 1.f);
+  const float fade = FADE[last ? 1 : 0];
+  float weight = std::clamp((static_cast<float>(view_depth) - (end - (length * fade))) / (length * fade), 0.f, 1.f);
   if (std::isnan(weight)) weight = 0.f;
   const auto combine = [&](float a, float b) { return std::clamp(last ? ((weight * (1.f - a)) + a) : ((weight * (b - a)) + a), 0.f, 1.f); };
   reference.game = combine(first, second);
@@ -119,22 +224,24 @@ Reference Expect(const Case& test, float ndc_x, float ndc_y, float view_depth, f
   reference.failed = first_failed || second_failed;
   if (first_failed) reference.failed_levels[level] = true;
   if (second_failed) reference.failed_levels[level + 1] = true;
-  if (reference.failed) {
-    uint32_t finest = 4;
-    for (uint32_t candidate = 0; candidate < 4; ++candidate) {
-      if (project(candidate)) {
-        finest = candidate;
-        break;
-      }
+  if (!reference.failed) return reference;
+  uint32_t finest = 4;
+  Projection fallback_projection;
+  for (uint32_t candidate = 0; candidate < 4; ++candidate) {
+    if (const Projection projection = project(candidate); projection.covered) {
+      finest = candidate;
+      fallback_projection = projection;
+      break;
     }
-    reference.covered = finest < 4;
-    if (reference.covered && reference.game > 0.f) {
-      const float fallback = test.tiles[finest];
-      const float wanted = combine(first_failed ? fallback : first, second_failed ? fallback : second);
-      if (wanted != reference.game) {
-        reference.result = std::clamp(1.f - ((1.f - mask) * (wanted / reference.game)), 0.f, 1.f);
-        reference.changed = true;
-      }
+  }
+  reference.covered = finest < 4;
+  if (reference.covered && reference.game > 0.f) {
+    const float fallback = Kernel(atlas, finest, fallback_projection);
+    const float wanted = combine(first_failed ? fallback : first, second_failed ? fallback : second);
+    if (wanted != reference.game) {
+      reference.result = std::clamp(1.f - ((1.f - mask) * (wanted / reference.game)), 0.f, 1.f);
+      reference.changed = true;
+      reference.fractional = wanted > 0.f && wanted < reference.game;
     }
   }
   return reference;
@@ -148,7 +255,7 @@ int Run(const Device& gpu, const std::vector<uint8_t>& code, UINT width, UINT he
     std::printf("FAIL: the shader\n");
     return 1;
   }
-  // The depth: view depth 100 x d, d down the screen.
+  // The depth: ndc depth 0-1 down the screen.
   std::vector<float> depths(size_t{width} * height);
   std::vector<uint8_t> masks(size_t{width} * height);
   for (UINT y = 0; y < height; ++y) {
@@ -182,16 +289,18 @@ int Run(const Device& gpu, const std::vector<uint8_t>& code, UINT width, UINT he
                                            .AddressV = D3D11_TEXTURE_ADDRESS_CLAMP, .AddressW = D3D11_TEXTURE_ADDRESS_CLAMP,
                                            .ComparisonFunc = D3D11_COMPARISON_LESS_EQUAL, .MaxLOD = D3D11_FLOAT32_MAX};
   ComPtr<ID3D11SamplerState> sampler;
-  device->CreateSamplerState(&sampler_desc, sampler.GetAddressOf());
+  if (FAILED(device->CreateSamplerState(&sampler_desc, sampler.GetAddressOf()))) {
+    std::printf("FAIL: the sampler\n");
+    return 1;
+  }
 
-  // camera_VS_PS: inv_view_projection (c21-c24) the identity, so the world is (ndc x, ndc y, depth); view_projection's c12
-  // gives the view depth 100 x depth; c27 g_screen_size, c28 g_vpos_texel_offset 0, c29 g_viewport_dimensions.
+  // camera_VS_PS: c12 the view depth row, c21-c24 the inverse view-projection, c27 g_screen_size, c28
+  // g_vpos_texel_offset 0, c29 g_viewport_dimensions.
   std::array<std::array<float, 4>, 30> camera = {};
-  camera[12] = {0.f, 0.f, 100.f, 0.f};
-  camera[21] = {1.f, 0.f, 0.f, 0.f};
-  camera[22] = {0.f, 1.f, 0.f, 0.f};
-  camera[23] = {0.f, 0.f, 1.f, 0.f};
-  camera[24] = {0.f, 0.f, 0.f, 1.f};
+  camera[12] = VIEW_DEPTH;
+  for (size_t row = 0; row < INVERSE.size(); ++row) {
+    camera[21 + row] = INVERSE[row];
+  }
   camera[27] = {static_cast<float>(width), static_cast<float>(height), 1.f / static_cast<float>(width), 1.f / static_cast<float>(height)};
   camera[29] = camera[27];
   const auto constants = [&](const void* data, UINT bytes, ComPtr<ID3D11Buffer>* out) {
@@ -200,39 +309,45 @@ int Run(const Device& gpu, const std::vector<uint8_t>& code, UINT width, UINT he
     return SUCCEEDED(device->CreateBuffer(&desc, &initial, out->GetAddressOf()));
   };
   ComPtr<ID3D11Buffer> camera_buffer;
-  constants(camera.data(), sizeof(camera), &camera_buffer);
   const std::array<uint32_t, 4> settings = {width, height, 1, 0};
   ComPtr<ID3D11Buffer> settings_buffer;
-  constants(settings.data(), sizeof(settings), &settings_buffer);
   const D3D11_BUFFER_DESC counters_desc = {.ByteWidth = 32, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_UNORDERED_ACCESS,
                                            .MiscFlags = D3D11_RESOURCE_MISC_BUFFER_ALLOW_RAW_VIEWS};
   const D3D11_UNORDERED_ACCESS_VIEW_DESC counters_view = {.Format = DXGI_FORMAT_R32_TYPELESS, .ViewDimension = D3D11_UAV_DIMENSION_BUFFER,
                                                           .Buffer = {.FirstElement = 0, .NumElements = 8, .Flags = D3D11_BUFFER_UAV_FLAG_RAW}};
   ComPtr<ID3D11Buffer> counters;
   ComPtr<ID3D11UnorderedAccessView> counters_uav;
-  device->CreateBuffer(&counters_desc, nullptr, counters.GetAddressOf());
-  device->CreateUnorderedAccessView(counters.Get(), &counters_view, counters_uav.GetAddressOf());
+  if (!constants(camera.data(), sizeof(camera), &camera_buffer) || !constants(settings.data(), sizeof(settings), &settings_buffer)
+      || FAILED(device->CreateBuffer(&counters_desc, nullptr, counters.GetAddressOf()))
+      || FAILED(device->CreateUnorderedAccessView(counters.Get(), &counters_view, counters_uav.GetAddressOf()))) {
+    std::printf("FAIL: the buffers\n");
+    return 1;
+  }
 
   const auto read_back = [&](ID3D11Resource* resource, auto* out) {
-    ComPtr<ID3D11Resource> staging;
     D3D11_RESOURCE_DIMENSION dimension = {};
     resource->GetType(&dimension);
+    ComPtr<ID3D11Resource> staging;
     if (dimension == D3D11_RESOURCE_DIMENSION_BUFFER) {
       D3D11_BUFFER_DESC desc = {};
       static_cast<ID3D11Buffer*>(resource)->GetDesc(&desc);
       desc = {.ByteWidth = desc.ByteWidth, .Usage = D3D11_USAGE_STAGING, .CPUAccessFlags = D3D11_CPU_ACCESS_READ};
-      device->CreateBuffer(&desc, nullptr, reinterpret_cast<ID3D11Buffer**>(staging.GetAddressOf()));
+      ComPtr<ID3D11Buffer> buffer;
+      if (FAILED(device->CreateBuffer(&desc, nullptr, buffer.GetAddressOf()))) return false;
+      staging = buffer;
     } else {
       D3D11_TEXTURE2D_DESC desc = {};
       static_cast<ID3D11Texture2D*>(resource)->GetDesc(&desc);
       desc.Usage = D3D11_USAGE_STAGING;
       desc.BindFlags = 0;
       desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
-      device->CreateTexture2D(&desc, nullptr, reinterpret_cast<ID3D11Texture2D**>(staging.GetAddressOf()));
+      ComPtr<ID3D11Texture2D> texture_2d;
+      if (FAILED(device->CreateTexture2D(&desc, nullptr, texture_2d.GetAddressOf()))) return false;
+      staging = texture_2d;
     }
     context->CopyResource(staging.Get(), resource);
     D3D11_MAPPED_SUBRESOURCE mapped = {};
-    context->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &mapped);
+    if (FAILED(context->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &mapped))) return false;
     using Element = typename std::remove_pointer_t<decltype(out)>::value_type;
     if (dimension == D3D11_RESOURCE_DIMENSION_BUFFER) {
       std::memcpy(out->data(), mapped.pData, out->size() * sizeof(Element));
@@ -242,48 +357,58 @@ int Run(const Device& gpu, const std::vector<uint8_t>& code, UINT width, UINT he
       }
     }
     context->Unmap(staging.Get(), 0);
+    return true;
   };
 
-  const std::array<Case, 4> cases = {{
+  const std::array<Case, 6> cases = {{
       {.name = "1 every level covers", .tiles = {1.f, 0.f, 0.f, 1.f}, .shifted = {false, false, false, false}},
       {.name = "2 levels 0 and 1 fail", .tiles = {1.f, 0.f, 0.f, 1.f}, .shifted = {true, true, false, false}},
       {.name = "3 no level covers", .tiles = {1.f, 0.f, 0.f, 1.f}, .shifted = {true, true, true, true}},
       {.name = "4 game shadow 0", .tiles = {0.f, 0.f, 0.f, 0.f}, .shifted = {false, true, false, false}},
+      {.name = "5 fractional D", .tiles = {0.f, 1.f, 1.f, 1.f}, .shifted = {false, true, false, false}},
+      {.name = "6 patterned tiles", .tiles = {1.f, 1.f, 1.f, 1.f}, .shifted = {true, true, false, false}, .pattern = true},
   }};
   int failures = 0;
   for (const Case& test : cases) {
-    // The atlas: tile k all `tiles[k]`.
-    std::vector<float> atlas(size_t{atlas_size} * atlas_size);
+    Atlas atlas = {.size = atlas_size, .depths = std::vector<float>(size_t{atlas_size} * atlas_size)};
     for (UINT y = 0; y < atlas_size; ++y) {
       for (UINT x = 0; x < atlas_size; ++x) {
         const uint32_t level = ((y * 2 >= atlas_size) ? 2u : 0u) + ((x * 2 >= atlas_size) ? 1u : 0u);
-        atlas[(size_t{y} * atlas_size) + x] = test.tiles[level];
+        const bool patterned = test.pattern && ((3 * x) + (5 * y)) % 7 < 3;
+        atlas.depths[(size_t{y} * atlas_size) + x] = patterned ? 0.f : test.tiles[level];
       }
     }
     ComPtr<ID3D11Texture2D> atlas_texture;
     ComPtr<ID3D11ShaderResourceView> atlas_view;
-    texture(DXGI_FORMAT_R32_TYPELESS, atlas_size, atlas_size, atlas.data(), atlas_size * 4, D3D11_BIND_SHADER_RESOURCE, &atlas_texture);
     const D3D11_SHADER_RESOURCE_VIEW_DESC atlas_view_desc = {.Format = DXGI_FORMAT_R32_FLOAT, .ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D,
                                                              .Texture2D = {.MostDetailedMip = 0, .MipLevels = 1}};
-    device->CreateShaderResourceView(atlas_texture.Get(), &atlas_view_desc, atlas_view.GetAddressOf());
-    // shadowmap_PS by register.
+    // shadowmap_PS by register: each level's rows give u = (SCALE x + (centre + shift) w) / w, v likewise, z = the
+    // receiver's depth, w = 1 + PERSPECTIVE x z (of the receiver).
     std::array<std::array<float, 4>, 45> shadow = {};
     const auto size = static_cast<float>(atlas_size);
     shadow[0] = {size, size, 1.f / size, 1.f / size};
     for (uint32_t level = 0; level < 4; ++level) {
       const auto centre = TileCentre(level);
-      shadow[2 + (level * 4)] = {SCALE, 0.f, 0.f, centre[0] + (test.shifted[level] ? SHIFT : 0.f)};
-      shadow[3 + (level * 4)] = {0.f, SCALE, 0.f, centre[1]};
-      shadow[4 + (level * 4)] = {0.f, 0.f, 0.f, RECEIVER};
-      shadow[5 + (level * 4)] = {0.f, 0.f, 0.f, 1.f};
+      const float centre_u = centre[0] + (test.shifted[level] ? SHIFT : 0.f);
+      shadow[2 + (level * 4)] = {SCALE, 0.f, centre_u * PERSPECTIVE, centre_u};
+      shadow[3 + (level * 4)] = {0.f, SCALE, centre[1] * PERSPECTIVE, centre[1]};
+      shadow[4 + (level * 4)] = {0.f, 0.f, RECEIVER * PERSPECTIVE, RECEIVER};
+      shadow[5 + (level * 4)] = {0.f, 0.f, PERSPECTIVE, 1.f};
       shadow[41 + level] = {centre[0] - BOUND, centre[1] - BOUND, centre[0] + BOUND, centre[1] + BOUND};
     }
-    shadow[34] = {FADE, FADE, 0.f, 4.f};
+    shadow[34] = {FADE[0], FADE[1], BIAS, 4.f};
+    shadow[35] = {LIGHT[0], LIGHT[1], LIGHT[2], 0.f};
     for (size_t end = 0; end < ENDS.size(); ++end) {
       shadow[36 + end][0] = ENDS[end];
     }
     ComPtr<ID3D11Buffer> shadow_buffer;
-    constants(shadow.data(), sizeof(shadow), &shadow_buffer);
+    if (!texture(DXGI_FORMAT_R32_TYPELESS, atlas_size, atlas_size, atlas.depths.data(), atlas_size * 4, D3D11_BIND_SHADER_RESOURCE, &atlas_texture)
+        || FAILED(device->CreateShaderResourceView(atlas_texture.Get(), &atlas_view_desc, atlas_view.GetAddressOf()))
+        || !constants(shadow.data(), sizeof(shadow), &shadow_buffer)) {
+      std::printf("FAIL: %s: the atlas or its constants\n", test.name);
+      ++failures;
+      continue;
+    }
 
     constexpr std::array<UINT, 4> ZEROS = {};
     context->ClearUnorderedAccessViewUint(counters_uav.Get(), ZEROS.data());
@@ -298,15 +423,21 @@ int Run(const Device& gpu, const std::vector<uint8_t>& code, UINT width, UINT he
     context->Dispatch((width + 7) / 8, (height + 7) / 8, 1);
     std::vector<uint8_t> output(size_t{width} * height);
     std::array<uint32_t, 8> counts = {};
-    read_back(output_texture.Get(), &output);
-    read_back(counters.Get(), &counts);
+    if (!read_back(output_texture.Get(), &output) || !read_back(counters.Get(), &counts)) {
+      std::printf("FAIL: %s: the read back\n", test.name);
+      ++failures;
+      continue;
+    }
 
     size_t exact_off = 0;
     size_t changed_off = 0;
     size_t changed = 0;
+    size_t fractional = 0;
+    size_t ambiguous = 0;
     size_t unchanged_failed = 0;
     size_t game_zero_failed = 0;
     size_t uncovered = 0;
+    size_t any_failed = 0;
     std::array<size_t, 4> failed_levels = {};
     for (UINT y = 0; y < height; ++y) {
       for (UINT x = 0; x < width; ++x) {
@@ -314,14 +445,20 @@ int Run(const Device& gpu, const std::vector<uint8_t>& code, UINT width, UINT he
         // As the shader: the pixel's centre times camera c29's reciprocals.
         const float ndc_x = (((static_cast<float>(x) + 0.5f) * camera[29][2]) * 2.f) - 1.f;
         const float ndc_y = 1.f - (((static_cast<float>(y) + 0.5f) * camera[29][3]) * 2.f);
-        const Reference reference = Expect(test, ndc_x, ndc_y, depths[at] * 100.f, static_cast<float>(masks[at]) / 255.f);
+        const Reference reference = Expect(test, atlas, ndc_x, ndc_y, depths[at], static_cast<float>(masks[at]) / 255.f);
         for (size_t level = 0; level < 4; ++level) {
           failed_levels[level] += reference.failed_levels[level] ? 1 : 0;
         }
+        any_failed += reference.failed ? 1 : 0;
         uncovered += (reference.failed && !reference.covered) ? 1 : 0;
         game_zero_failed += (reference.failed && reference.game <= 0.f) ? 1 : 0;
+        changed += reference.changed ? 1 : 0;
+        fractional += reference.fractional ? 1 : 0;
+        if (reference.ambiguous) {
+          ++ambiguous;
+          continue;
+        }
         if (reference.changed) {
-          ++changed;
           const auto expected = static_cast<int>(std::lround(reference.result * 255.f));
           if (std::abs(static_cast<int>(output[at]) - expected) > 1) {
             if (changed_off++ < 4) std::printf("  %s: (%u, %u) changed: %u, wanted %d\n", test.name, x, y, output[at], expected);
@@ -334,21 +471,29 @@ int Run(const Device& gpu, const std::vector<uint8_t>& code, UINT width, UINT he
         }
       }
     }
-    std::printf("%s: changed %zu (off by more than 1: %zu); unchanged off %zu (of them with a failed level %zu); counted failed %u %u %u %u "
-                "(reference %zu %zu %zu %zu), any %u, changed %u, no level %u (reference %zu), game 0 %u (reference %zu)\n",
-                test.name, changed, changed_off, exact_off, unchanged_failed, counts[0], counts[1], counts[2], counts[3], failed_levels[0],
-                failed_levels[1], failed_levels[2], failed_levels[3], counts[4], counts[5], counts[6], uncovered, counts[7], game_zero_failed);
-    bool passed = exact_off == 0 && changed_off == 0 && counts[5] == changed && counts[6] == uncovered && counts[7] == game_zero_failed;
+    std::printf("%s: changed %zu (fractional %zu; off by more than 1: %zu); unchanged off %zu (of them with a failed level %zu); "
+                "not judged %zu; counted failed %u %u %u %u (reference %zu %zu %zu %zu), any %u (reference %zu), changed %u, "
+                "no level %u (reference %zu), game 0 %u (reference %zu)\n",
+                test.name, changed, fractional, changed_off, exact_off, unchanged_failed, ambiguous, counts[0], counts[1], counts[2], counts[3],
+                failed_levels[0], failed_levels[1], failed_levels[2], failed_levels[3], counts[4], any_failed, counts[5], counts[6], uncovered,
+                counts[7], game_zero_failed);
+    const auto within_noise = [ambiguous](uint32_t counted, size_t expected) {
+      return static_cast<size_t>(std::abs(static_cast<int64_t>(counted) - static_cast<int64_t>(expected))) <= ambiguous;
+    };
+    bool passed = exact_off == 0 && changed_off == 0 && ambiguous * 100 <= size_t{width} * height && within_noise(counts[4], any_failed)
+                  && within_noise(counts[5], changed) && within_noise(counts[6], uncovered) && within_noise(counts[7], game_zero_failed);
     for (size_t level = 0; level < 4; ++level) {
-      passed = passed && counts[level] == failed_levels[level];
+      passed = passed && within_noise(counts[level], failed_levels[level]);
     }
     // Each case's own claim, beyond the reference.
     switch (test.name[0]) {
       case '1': passed = passed && changed == 0 && counts[4] == 0; break;
       case '2': passed = passed && changed > 0 && counts[0] > 0 && counts[1] > 0 && counts[2] == 0 && counts[3] == 0; break;
-      case '3': passed = passed && changed == 0 && counts[4] > 0 && counts[6] == counts[4]; break;
+      case '3': passed = passed && changed == 0 && counts[4] > 0 && within_noise(counts[6], counts[4]); break;
       case '4': passed = passed && counts[7] > 0; break;
-      default: break;
+      case '5': passed = passed && fractional > 0 && counts[1] > 0 && counts[0] == 0 && counts[2] == 0; break;
+      case '6': passed = passed && fractional > 0 && counts[0] > 0 && counts[1] > 0; break;
+      default:  break;
     }
     if (!passed) {
       std::printf("FAIL: %s\n", test.name);
