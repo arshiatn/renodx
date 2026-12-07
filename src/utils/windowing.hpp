@@ -231,13 +231,14 @@ static bool ApplyFakeFullscreen(HWND hwnd, uint32_t width, uint32_t height) {
   RECT desired_rect = {};
   if (!ComputeCenteredRect(monitor_rect, width, height, &desired_rect)) return false;
 
+  // Read before the removal: a border the game put back needs SWP_FRAMECHANGED to give the client area its size.
+  const bool was_borderless = IsBorderlessWindow(hwnd);
   RemoveWindowBorder(hwnd);
 
   RECT current_rect = {};
   if (GetWindowRect(hwnd, &current_rect) == FALSE) return false;
-  const bool borderless = IsBorderlessWindow(hwnd);
   const bool already_positioned =
-      borderless
+      was_borderless
       && current_rect.left == desired_rect.left
       && current_rect.top == desired_rect.top
       && current_rect.right == desired_rect.right
@@ -284,7 +285,7 @@ static bool ApplyFakeFullscreen(HWND hwnd, uint32_t width, uint32_t height) {
       current_rect.right - current_rect.left, "x", current_rect.bottom - current_rect.top,
       ", client ", client_before.right - client_before.left, "x", client_before.bottom - client_before.top,
       " -> ", client_after.right - client_after.left, "x", client_after.bottom - client_after.top,
-      ", borderless ", borderless, ", restored ", restored, ", WM_SIZE ", (client_has_size ? "skipped" : "sent"), ")");
+      ", borderless ", was_borderless, ", restored ", restored, ", WM_SIZE ", (client_has_size ? "skipped" : "sent"), ")");
   if (!client_has_size) {
     SendMessage(hwnd, WM_SIZE, SIZE_RESTORED, MAKELPARAM(width, height));
   }
