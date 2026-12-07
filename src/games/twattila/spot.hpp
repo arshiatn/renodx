@@ -113,6 +113,12 @@ struct State {
   uint64_t wait_ms = 180000;
   bool (*helper_running)() = nullptr;
   const uint8_t* (*plugin_block)() = nullptr;
+  // The dump folder's free bytes (0: not known); a test sets its own.
+  uintmax_t (*free_bytes)(const std::filesystem::path&) = [](const std::filesystem::path& folder) -> uintmax_t {
+    std::error_code space_error;
+    const auto space = std::filesystem::space(folder, space_error);
+    return (space_error ? 0 : space.available);
+  };
   uint64_t presents = 0;
   // The speed: ticks a second over the last window (polls SPEED_WINDOW_MS or more apart) whose neighbours moved too (a
   // window holding a pause or its end is partial; 0: not known). The last two windows: moved, and the later one's rate.
@@ -167,11 +173,8 @@ inline void OnReshadePresent(reshade::api::effect_runtime* runtime) {
       show("Not saved: no own screen-space pass ran (Screen-Space Shadows, AO or Reflections must be on).");
       return;
     }
-    std::error_code space_error;
-    const auto space = std::filesystem::space(state.root, space_error);
-    if (space_error || space.available < pass_dump::FREE_DISK_BYTES + SPOT_BYTES) {
-      show(std::format("Not saved: {} GB free (needs {}).", (space_error ? uintmax_t{0} : (space.available >> 30)),
-                       (pass_dump::FREE_DISK_BYTES + SPOT_BYTES) >> 30));
+    if (const uintmax_t free_bytes = state.free_bytes(state.root); free_bytes < pass_dump::FREE_DISK_BYTES + SPOT_BYTES) {
+      show(std::format("Not saved: {} GB free (needs {}).", free_bytes >> 30, (pass_dump::FREE_DISK_BYTES + SPOT_BYTES) >> 30));
       return;
     }
     SYSTEMTIME now = {};

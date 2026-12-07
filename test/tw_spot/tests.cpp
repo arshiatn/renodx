@@ -283,6 +283,14 @@ int main() {
   for (size_t index = 0; index < camera.constants.size(); ++index) camera.constants[index] = static_cast<float>(index);
   camera.constants[0] = 1.f;
   pass_dump::internal::state.last_camera = camera;
+  // S6: one byte under pass_dump's floor + a spot: not saved, nothing made, the slot stays free; at the limit: saved (and
+  // from here on: the test's spots never depend on this PC's free space).
+  spot::internal::state.free_bytes = [](const fs::path&) -> uintmax_t { return pass_dump::FREE_DISK_BYTES + spot::internal::SPOT_BYTES - 1; };
+  press(0);
+  CHECK(row->label == std::format("Not saved: {} GB free (needs {}).", (pass_dump::FREE_DISK_BYTES + spot::internal::SPOT_BYTES - 1) >> 30, (pass_dump::FREE_DISK_BYTES + spot::internal::SPOT_BYTES) >> 30));
+  CHECK(runtime.screenshots.empty() && !spot::internal::state.saving && spot::internal::state.slots[0].empty());
+  CHECK(pass_dump::internal::state.armed == 0 && !fs::exists(exe_folder / L"renodx_record_now"));
+  spot::internal::state.free_bytes = [](const fs::path&) -> uintmax_t { return pass_dump::FREE_DISK_BYTES + spot::internal::SPOT_BYTES; };
   press(0);
   const std::string first = spot::internal::state.spot.name;
   CHECK(first.starts_with("night1_replay_s0_") && first.size() == std::string("night1_replay_s0_").size() + 6);

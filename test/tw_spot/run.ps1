@@ -1,5 +1,5 @@
 # twattila/spot.hpp's test (tests.cpp): one process, every case. -Mutants: each of the design's A mutants (d_spot_capture_1204.md
-# section 4, KSPOI's S7 / M2, the tick guard, KSPOI2 / KSPOI3's speed, render size and bookmark) put into a
+# section 4, KSPOI's S7 / M2, the tick guard, KSPOI2 / KSPOI3's speed, render size and bookmark, S6's disk floor) put into a
 # copy of spot.hpp in turn (testbin\tw_spot_<arch>\mutant\src\games\twattila\spot.hpp, its own includes made absolute,
 # found first through /I), the test built and run again: each must fail. The worktree's spot.hpp is never written (SPOI
 # N15: a killed run left a mutant in it); its sha256 is checked after the run.
@@ -62,6 +62,8 @@ $list = @(
   @('the render size not from frame_history', '.render_size = {(render_width == 0 ? width : render_width), (render_height == 0 ? height : render_height)},', '.render_size = {width, height},'),
   @('the render size without the 0 fallback', '(render_width == 0 ? width : render_width)', 'render_width'),
   @('the wait as a difference (wraps after the marker''s press)', 'now_ms >= spot.pressed_ms + state.wait_ms', 'now_ms - spot.pressed_ms >= state.wait_ms'),
+  @('the disk floor not checked', 'free_bytes < pass_dump::FREE_DISK_BYTES + SPOT_BYTES', 'false'),
+  @('the disk floor exclusive', 'free_bytes < pass_dump::FREE_DISK_BYTES + SPOT_BYTES', 'free_bytes <= pass_dump::FREE_DISK_BYTES + SPOT_BYTES'),
   @('the bookmark copied only at the end','(ending || std::filesystem::file_time_type::clock::now() >= spot.pressed_file_time + BOOKMARK_SLACK)', '(ending)')
 )
 # The copy unchanged must pass (its includes resolve), else every kill would be a compile failure's.
