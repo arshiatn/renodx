@@ -133,6 +133,9 @@ static ExtraOcclusion extra_occlusion = nullptr;
 // its G-buffer depth, the occlusion to bind instead, or null (no smoke).
 using SmokeOcclusion = ID3D11ShaderResourceView* (*)(ID3D11DeviceContext*, ID3D11ShaderResourceView*, const light_bounce::SunDraw&, ID3D11ShaderResourceView*);
 static SmokeOcclusion smoke_occlusion = nullptr;
+// The shadow levels' coverage put back into Bend's mask before the others (Attila 64: shadow_coverage::Fallback), the
+// same signature: given the mask, the occlusion to bind instead, or null (the mask as it is).
+static SmokeOcclusion coverage_fallback = nullptr;
 constexpr UINT DISPATCH_COUNT = 8;  // Bend's most
 
 // sss.hlsli's sss_settings.
@@ -1694,6 +1697,9 @@ constexpr auto OnSunDraw = []<typename T, typename Context>(
         if (runtime.settings.enabled && runtime.computed_frame == runtime.frame) {
           const auto& mask = ((runtime.soft_frame == runtime.frame) ? runtime.objects.soft_srv : runtime.objects.occlusion_srv);
           occlusion = mask.Get();
+          if (internal::coverage_fallback != nullptr) {
+            if (auto* covered = internal::coverage_fallback(native, occlusion, sun_draw, depth_view.Get()); covered != nullptr) occlusion = covered;
+          }
         }
         if (internal::extra_occlusion != nullptr) {
           if (auto* combined = internal::extra_occlusion(native, occlusion); combined != nullptr) occlusion = combined;
@@ -2030,6 +2036,12 @@ inline void SetExtraOcclusion(internal::ExtraOcclusion function) {
 inline void SetSmokeOcclusion(internal::SmokeOcclusion function) {
   const std::unique_lock lock(internal::runtime.mutex);
   internal::smoke_occlusion = function;
+}
+
+// The shadow levels' coverage fallback from now on (null: none).
+inline void SetCoverageFallback(internal::SmokeOcclusion function) {
+  const std::unique_lock lock(internal::runtime.mutex);
+  internal::coverage_fallback = function;
 }
 
 // The tone mapper drew (its replaced shaders' on_drawn, before the anti-aliasing): with a Debug View, its target replaced

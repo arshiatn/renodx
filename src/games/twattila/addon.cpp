@@ -75,6 +75,7 @@
 #include "./pass_timing.hpp"
 #include "./rt_scene.hpp"
 #include "./screen_space_shadows.hpp"
+#include "./shadow_coverage.hpp"
 #include "./shadow_pass.hpp"
 #include "./start_files.hpp"
 // RENODX_TW_SET's key "memory": the constant buffer ring's own reservations beside the address space.
@@ -1835,6 +1836,12 @@ const bool exit_job_drain_on = [] {
   std::array<char, 2> value = {};
   return !(GetEnvironmentVariableA("RENODX_TW_EXIT_DRAIN", value.data(), static_cast<DWORD>(value.size())) == 1 && value[0] == '0');
 }();
+// Shadow coverage fallback (shadow_coverage.hpp, Attila 64, a fix: no row): a bench's RENODX_TW_SHADOW_COVERAGE=0, read once at the
+// start, takes it out (A / B runs); never a player's.
+const bool shadow_coverage_on = [] {
+  std::array<char, 2> value = {};
+  return !(GetEnvironmentVariableA("RENODX_TW_SHADOW_COVERAGE", value.data(), static_cast<DWORD>(value.size())) == 1 && value[0] == '0');
+}();
 // The CPUs the game may use (cpu_sets.hpp), the worker pool's budget (worker_pool.hpp's BudgetWorkers; a bug fix: no row): a
 // bench's RENODX_TW_GAME_CPUS=N, read once at the start, sets them (0: not known, no limit: knob studies above K8, the pool as
 // before); never a player's. A value that does not parse is said at the attach and ignored.
@@ -2287,6 +2294,9 @@ void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchain* swap
   auto sss_settings = twattila::feature_settings::SssSettings(sss_sliders);
   sss_settings.enabled = sss_settings.enabled && !rt_settings.sun_shadows;
   twattila::screen_space_shadows::Update(swapchain, sss_settings);
+  if constexpr (ATTILA64) {
+    twattila::shadow_coverage::Update(shadow_coverage_on && sss_settings.enabled);
+  }
   // The rays bring their own smoke.
   auto smoke_map_settings = smoke_map_sliders;
   if (rt_settings.sun_shadows) smoke_map_settings.strength = 0.f;
@@ -4382,6 +4392,9 @@ bool AttachAddon() {
   twattila::light_bounce::Install(LIGHT_BOUNCE_DRAWS);
   twattila::screen_space_shadows::SetExtraOcclusion(&twattila::rt_scene::Occlusion);
   twattila::screen_space_shadows::SetSmokeOcclusion(&twattila::smoke_map::Occlusion);
+  if constexpr (ATTILA64) {
+    twattila::shadow_coverage::Install();
+  }
   // After the smoke's capture on the same draws (it sees the game's targets and camera).
   twattila::particle_layer::Install(twattila::rt_scene::PARTICLE_VERTEX_SHADER_HASHES, PARTICLE_LAYER_READERS);
 
@@ -4454,6 +4467,7 @@ void DetachAddon() {
   twattila::rt_scene::Uninstall();
   twattila::screen_space_shadows::SetExtraOcclusion(nullptr);
   twattila::screen_space_shadows::SetSmokeOcclusion(nullptr);
+  twattila::shadow_coverage::Uninstall();
   twattila::smoke_map::Uninstall();
   talesofarise::pixel_trace::Stop();
 
