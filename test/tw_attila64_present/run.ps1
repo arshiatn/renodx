@@ -377,6 +377,15 @@ $effectsCases['plugin_contact_split_hidden_on'] = @{ plugin = '1 8195 0 2 8195 0
                                                      ini = @('MultithreadedCollisions=0'); bits = 61; forbid = @($collisions) }
 $effectsCases['plugin_contact_split_hidden_off'] = @{ plugin = '1 8195 0 2 8195 0 0 5 0 0 1025'
                                                       ini = @('MultithreadedCollisions=1'); bits = 53; forbid = @($collisions) }
+# Battle Hand-over (P8, A8 SHOULD-2), the same form: a v2 block offering ROW_HAND_OVER (rows 0x10003). While the row is
+# hidden (HAND_OVER_ROW_MEASURED false) the add-on writes no CORE_HAND_OVER_POINT 64, so a saved value waits.
+# plugin_hand_over_hidden_on: core_wanted 69 (HandOver=1, lane NOT_USED_YET), BattleHandOver=0 saved: 117, no line.
+# plugin_hand_over_hidden_off: core_wanted 5 (lane OFF), BattleHandOver=1 saved: 53, no line.
+$handOver = '[Total War] 64-bit Attila: Battle Hand-over'
+$effectsCases['plugin_hand_over_hidden_on'] = @{ plugin = '1 65539 0 2 65539 0 0 69 0 0 65537'
+                                                 ini = @('BattleHandOver=0'); bits = 117; forbid = @($handOver) }
+$effectsCases['plugin_hand_over_hidden_off'] = @{ plugin = '1 65539 0 2 65539 0 0 5 0 0 262145'
+                                                  ini = @('BattleHandOver=1'); bits = 53; forbid = @($handOver) }
 foreach ($name in $effectsCases.Keys) {
   $case = $effectsCases[$name]
   $rows = ($case.plugin -split ' ')[1]
