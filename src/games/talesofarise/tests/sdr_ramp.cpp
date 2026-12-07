@@ -2,12 +2,17 @@
  * Copyright (C) 2026 ArshiaTN
  * SPDX-License-Identifier: MIT
  *
- * Output SDR's encode on WARP: the add-on's swap chain shaders (swap_chain_proxy_*.hlsl, compiled from the source
- * folder with shared.h's constants at b13) draw a ramp of the game's gamma-encoded frame (its 16-bit clone: -0.25 to 1.25,
- * per channel apart) into the SDR chain's R10G10B10A2. The game alone writes that frame to its 8-bit back buffer, so every
- * texel must be the game's value clamped to 0 - 1 within the 10-bit step, and within half an 8-bit step plus that of the
- * game's own 8-bit output. CONTROL: the same ramp through the HDR10 branch (PQ of UI white) is caught. The 10-bit limit is
- * WARP's exact round to nearest: a GPU may convert float to UNORM within D3D's looser tolerance, so this runs on WARP only.
+ * Output SDR's encode: the add-on's swap chain shaders (swap_chain_proxy_*.hlsl, compiled from the source folder with
+ * shared.h's constants at b13) draw a ramp of the game's gamma-encoded frame (its 16-bit clone: -0.25 to 1.25, per
+ * channel apart, along each row of a 3840 x 2160 screen) into the SDR chain's R10G10B10A2. The game alone writes that
+ * frame to its 8-bit back buffer, so every texel must be the game's value clamped to 0 - 1 within the 10-bit conversion's
+ * limit, and within half an 8-bit step plus that limit of the game's own 8-bit output. CONTROL: the same ramp through the
+ * HDR10 branch (PQ of UI white) is caught.
+ * The 10-bit limit per arm (R-368): WARP converts float to UNORM exactly (round to nearest): 0.5 step. A GPU may convert
+ * within D3D's tolerance, 0.6 ULP on the integer side (D3D11.3 functional spec 3.2.3.6 FLOAT -> UNORM): 0.6 step. Both
+ * plus 1e-3 step for the shader's saturate path (it is exact; the slack is the old WARP bar's). The WARP arm always runs;
+ * --gpu (second argument) adds the GPU arm (tw_test::Adapter: the GPU, WARP under RENODX_TW_TEST_WARP=1), whose caller
+ * holds the GPU ticket.
  * Run by test/tw_tales_unit (after the talesofarise target); its argument is the add-on's source folder.
  */
 
@@ -19,6 +24,7 @@
 #include <filesystem>
 #include <iostream>
 #include <stdexcept>
+#include <string>
 #include <vector>
 
 #include "../shared.h"
@@ -28,7 +34,8 @@ namespace {
 
 using warp::Check;
 using warp::ComPtr;
-constexpr UINT WIDTH = 1024;
+constexpr UINT WIDTH = 3840;
+constexpr UINT HEIGHT = 2160;
 
 }  // namespace
 
@@ -36,14 +43,7 @@ int wmain(int argc, wchar_t** argv) {
   try {
     if (argc < 2) throw std::runtime_error("the add-on's source folder as the first argument");
     const std::filesystem::path source = argv[1];
-    ComPtr<ID3D11DeviceContext> context;
-    const auto device = warp::Device(&context, /*use_warp=*/true);
-    const auto vertex_code = warp::Compile(source / "swap_chain_proxy_vertex_shader.vs_5_x.hlsl", "vs_5_0");
-    const auto pixel_code = warp::Compile(source / "swap_chain_proxy_pixel_shader.ps_5_x.hlsl", "ps_5_0");
-    ComPtr<ID3D11VertexShader> vertex_shader;
-    ComPtr<ID3D11PixelShader> pixel_shader;
-    Check(device->CreateVertexShader(vertex_code->GetBufferPointer(), vertex_code->GetBufferSize(), nullptr, vertex_shader.GetAddressOf()));
-    Check(device->CreatePixelShader(pixel_code->GetBufferPointer(), pixel_code->GetBufferSize(), nullptr, pixel_shader.GetAddressOf()));
+    const bool gpu_arm = (argc > 2 && std::wstring(argv[2]) == L"--gpu");
 
     // IEEE half from a float, rounded to nearest through its bits (normal range only: |value| in [2^-14, 65504] or 0).
     const auto float_to_half = [](float value) -> uint16_t {
@@ -61,7 +61,7 @@ int wmain(int argc, wchar_t** argv) {
       return static_cast<uint16_t>(sign | half);
     };
     // The ramp: red -0.25 .. 1.25, green 1.25 .. -0.25, blue half of red's (the clone's half floats), and the frame as
-    // the clone holds it (each half back to a float).
+    // the clone holds it (each half back to a float). One row, sampled by every row of the screen (clamp).
     std::vector<uint16_t> ramp;
     std::vector<std::array<float, 3>> frame;
     for (UINT x = 0; x < WIDTH; ++x) {
@@ -78,91 +78,112 @@ int wmain(int argc, wchar_t** argv) {
       }
       frame.push_back(held);
     }
-    const D3D11_TEXTURE2D_DESC ramp_desc = {.Width = WIDTH, .Height = 1, .MipLevels = 1, .ArraySize = 1, .Format = DXGI_FORMAT_R16G16B16A16_FLOAT,
-                                            .SampleDesc = {.Count = 1}, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_SHADER_RESOURCE};
-    const D3D11_SUBRESOURCE_DATA ramp_data = {.pSysMem = ramp.data(), .SysMemPitch = WIDTH * 8};
-    ComPtr<ID3D11Texture2D> ramp_texture;
-    ComPtr<ID3D11ShaderResourceView> ramp_view;
-    Check(device->CreateTexture2D(&ramp_desc, &ramp_data, ramp_texture.GetAddressOf()));
-    Check(device->CreateShaderResourceView(ramp_texture.Get(), nullptr, ramp_view.GetAddressOf()));
-    const D3D11_SAMPLER_DESC sampler_desc = {.Filter = D3D11_FILTER_MIN_MAG_MIP_POINT, .AddressU = D3D11_TEXTURE_ADDRESS_CLAMP,
-                                             .AddressV = D3D11_TEXTURE_ADDRESS_CLAMP, .AddressW = D3D11_TEXTURE_ADDRESS_CLAMP,
-                                             .ComparisonFunc = D3D11_COMPARISON_NEVER, .MaxLOD = D3D11_FLOAT32_MAX};
-    ComPtr<ID3D11SamplerState> sampler;
-    Check(device->CreateSamplerState(&sampler_desc, sampler.GetAddressOf()));
-    const D3D11_TEXTURE2D_DESC target_desc = {.Width = WIDTH, .Height = 1, .MipLevels = 1, .ArraySize = 1, .Format = DXGI_FORMAT_R10G10B10A2_UNORM,
-                                              .SampleDesc = {.Count = 1}, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_RENDER_TARGET};
-    ComPtr<ID3D11Texture2D> target;
-    ComPtr<ID3D11RenderTargetView> target_view;
-    Check(device->CreateTexture2D(&target_desc, nullptr, target.GetAddressOf()));
-    Check(device->CreateRenderTargetView(target.Get(), nullptr, target_view.GetAddressOf()));
-    D3D11_TEXTURE2D_DESC staging_desc = target_desc;
-    staging_desc.Usage = D3D11_USAGE_STAGING;
-    staging_desc.BindFlags = 0;
-    staging_desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
-    ComPtr<ID3D11Texture2D> staging;
-    Check(device->CreateTexture2D(&staging_desc, nullptr, staging.GetAddressOf()));
 
-    // One draw of the ramp with Output `encoding` (shared.h: 0 HDR10, 2 SDR); each texel's largest channel distance from
-    // the game's frame clamped to 0 - 1 (`ten_bit`), and from the game's own 8-bit output (`eight_bit`).
-    struct Distance {
-      float ten_bit = 0.f;
-      float eight_bit = 0.f;
-    };
-    const auto draw = [&](float encoding) {
-      // The constant buffer as the add-on fills it (b13: the whole struct, padded to 16 bytes).
-      std::vector<uint8_t> constants((sizeof(ShaderInjectData) + 15) / 16 * 16, 0);
-      ShaderInjectData injection = {};
-      injection.peak_white_nits = 1000.f;
-      injection.diffuse_white_nits = 203.f;
-      injection.graphics_white_nits = 203.f;
-      injection.swap_chain_encoding = encoding;
-      injection.hdr = 1.f;
-      std::memcpy(constants.data(), &injection, sizeof(injection));
-      const D3D11_BUFFER_DESC buffer_desc = {.ByteWidth = static_cast<UINT>(constants.size()), .Usage = D3D11_USAGE_DEFAULT,
-                                             .BindFlags = D3D11_BIND_CONSTANT_BUFFER};
-      const D3D11_SUBRESOURCE_DATA buffer_data = {.pSysMem = constants.data()};
-      ComPtr<ID3D11Buffer> buffer;
-      Check(device->CreateBuffer(&buffer_desc, &buffer_data, buffer.GetAddressOf()));
-      const D3D11_VIEWPORT viewport = {.Width = static_cast<float>(WIDTH), .Height = 1.f, .MaxDepth = 1.f};
-      context->OMSetRenderTargets(1, target_view.GetAddressOf(), nullptr);
-      context->RSSetViewports(1, &viewport);
-      context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-      context->VSSetShader(vertex_shader.Get(), nullptr, 0);
-      context->PSSetShader(pixel_shader.Get(), nullptr, 0);
-      context->PSSetShaderResources(0, 1, ramp_view.GetAddressOf());
-      context->PSSetSamplers(0, 1, sampler.GetAddressOf());
-      context->PSSetConstantBuffers(13, 1, buffer.GetAddressOf());
-      context->Draw(3, 0);
-      context->CopyResource(staging.Get(), target.Get());
-      D3D11_MAPPED_SUBRESOURCE mapped = {};
-      Check(context->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &mapped));
-      std::vector<uint32_t> texels(WIDTH);
-      std::memcpy(texels.data(), mapped.pData, WIDTH * 4);
-      context->Unmap(staging.Get(), 0);
-      Distance distance;
-      for (UINT x = 0; x < WIDTH; ++x) {
-        for (UINT channel = 0; channel < 3; ++channel) {
-          const float written = static_cast<float>((texels[x] >> (10 * channel)) & 0x3FFu) / 1023.f;
-          const float game = std::clamp(frame[x][channel], 0.f, 1.f);
-          const float game_8_bit = std::round(game * 255.f) / 255.f;
-          distance.ten_bit = std::max(distance.ten_bit, std::abs(written - game));
-          distance.eight_bit = std::max(distance.eight_bit, std::abs(written - game_8_bit));
+    // One arm: the ramp drawn with Output SDR and with the HDR10 control on `use_warp`'s device, judged with its 10-bit
+    // limit (in 10-bit steps).
+    const auto run_arm = [&](const char* arm, bool use_warp, float ten_bit_limit) {
+      ComPtr<ID3D11DeviceContext> context;
+      const auto device = warp::Device(&context, use_warp);
+      const auto vertex_code = warp::Compile(source / "swap_chain_proxy_vertex_shader.vs_5_x.hlsl", "vs_5_0");
+      const auto pixel_code = warp::Compile(source / "swap_chain_proxy_pixel_shader.ps_5_x.hlsl", "ps_5_0");
+      ComPtr<ID3D11VertexShader> vertex_shader;
+      ComPtr<ID3D11PixelShader> pixel_shader;
+      Check(device->CreateVertexShader(vertex_code->GetBufferPointer(), vertex_code->GetBufferSize(), nullptr, vertex_shader.GetAddressOf()));
+      Check(device->CreatePixelShader(pixel_code->GetBufferPointer(), pixel_code->GetBufferSize(), nullptr, pixel_shader.GetAddressOf()));
+      const D3D11_TEXTURE2D_DESC ramp_desc = {.Width = WIDTH, .Height = 1, .MipLevels = 1, .ArraySize = 1, .Format = DXGI_FORMAT_R16G16B16A16_FLOAT,
+                                              .SampleDesc = {.Count = 1}, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_SHADER_RESOURCE};
+      const D3D11_SUBRESOURCE_DATA ramp_data = {.pSysMem = ramp.data(), .SysMemPitch = WIDTH * 8};
+      ComPtr<ID3D11Texture2D> ramp_texture;
+      ComPtr<ID3D11ShaderResourceView> ramp_view;
+      Check(device->CreateTexture2D(&ramp_desc, &ramp_data, ramp_texture.GetAddressOf()));
+      Check(device->CreateShaderResourceView(ramp_texture.Get(), nullptr, ramp_view.GetAddressOf()));
+      const D3D11_SAMPLER_DESC sampler_desc = {.Filter = D3D11_FILTER_MIN_MAG_MIP_POINT, .AddressU = D3D11_TEXTURE_ADDRESS_CLAMP,
+                                               .AddressV = D3D11_TEXTURE_ADDRESS_CLAMP, .AddressW = D3D11_TEXTURE_ADDRESS_CLAMP,
+                                               .ComparisonFunc = D3D11_COMPARISON_NEVER, .MaxLOD = D3D11_FLOAT32_MAX};
+      ComPtr<ID3D11SamplerState> sampler;
+      Check(device->CreateSamplerState(&sampler_desc, sampler.GetAddressOf()));
+      const D3D11_TEXTURE2D_DESC target_desc = {.Width = WIDTH, .Height = HEIGHT, .MipLevels = 1, .ArraySize = 1,
+                                                .Format = DXGI_FORMAT_R10G10B10A2_UNORM, .SampleDesc = {.Count = 1},
+                                                .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_RENDER_TARGET};
+      ComPtr<ID3D11Texture2D> target;
+      ComPtr<ID3D11RenderTargetView> target_view;
+      Check(device->CreateTexture2D(&target_desc, nullptr, target.GetAddressOf()));
+      Check(device->CreateRenderTargetView(target.Get(), nullptr, target_view.GetAddressOf()));
+      D3D11_TEXTURE2D_DESC staging_desc = target_desc;
+      staging_desc.Usage = D3D11_USAGE_STAGING;
+      staging_desc.BindFlags = 0;
+      staging_desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+      ComPtr<ID3D11Texture2D> staging;
+      Check(device->CreateTexture2D(&staging_desc, nullptr, staging.GetAddressOf()));
+
+      // One draw of the ramp with Output `encoding` (shared.h: 0 HDR10, 2 SDR); each texel's largest channel distance
+      // from the game's frame clamped to 0 - 1 (`ten_bit`), and from the game's own 8-bit output (`eight_bit`).
+      struct Distance {
+        float ten_bit = 0.f;
+        float eight_bit = 0.f;
+      };
+      const auto draw = [&](float encoding) {
+        // The constant buffer as the add-on fills it (b13: the whole struct, padded to 16 bytes).
+        std::vector<uint8_t> constants((sizeof(ShaderInjectData) + 15) / 16 * 16, 0);
+        ShaderInjectData injection = {};
+        injection.peak_white_nits = 1000.f;
+        injection.diffuse_white_nits = 203.f;
+        injection.graphics_white_nits = 203.f;
+        injection.swap_chain_encoding = encoding;
+        injection.hdr = 1.f;
+        std::memcpy(constants.data(), &injection, sizeof(injection));
+        const D3D11_BUFFER_DESC buffer_desc = {.ByteWidth = static_cast<UINT>(constants.size()), .Usage = D3D11_USAGE_DEFAULT,
+                                               .BindFlags = D3D11_BIND_CONSTANT_BUFFER};
+        const D3D11_SUBRESOURCE_DATA buffer_data = {.pSysMem = constants.data()};
+        ComPtr<ID3D11Buffer> buffer;
+        Check(device->CreateBuffer(&buffer_desc, &buffer_data, buffer.GetAddressOf()));
+        const D3D11_VIEWPORT viewport = {.Width = static_cast<float>(WIDTH), .Height = static_cast<float>(HEIGHT), .MaxDepth = 1.f};
+        context->OMSetRenderTargets(1, target_view.GetAddressOf(), nullptr);
+        context->RSSetViewports(1, &viewport);
+        context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+        context->VSSetShader(vertex_shader.Get(), nullptr, 0);
+        context->PSSetShader(pixel_shader.Get(), nullptr, 0);
+        context->PSSetShaderResources(0, 1, ramp_view.GetAddressOf());
+        context->PSSetSamplers(0, 1, sampler.GetAddressOf());
+        context->PSSetConstantBuffers(13, 1, buffer.GetAddressOf());
+        context->Draw(3, 0);
+        context->CopyResource(staging.Get(), target.Get());
+        D3D11_MAPPED_SUBRESOURCE mapped = {};
+        Check(context->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &mapped));
+        Distance distance;
+        for (UINT y = 0; y < HEIGHT; ++y) {
+          const auto* row = static_cast<const uint8_t*>(mapped.pData) + (static_cast<size_t>(y) * mapped.RowPitch);
+          for (UINT x = 0; x < WIDTH; ++x) {
+            uint32_t texel = 0;
+            std::memcpy(&texel, row + (static_cast<size_t>(x) * 4), 4);
+            for (UINT channel = 0; channel < 3; ++channel) {
+              const float written = static_cast<float>((texel >> (10 * channel)) & 0x3FFu) / 1023.f;
+              const float game = std::clamp(frame[x][channel], 0.f, 1.f);
+              const float game_8_bit = std::round(game * 255.f) / 255.f;
+              distance.ten_bit = std::max(distance.ten_bit, std::abs(written - game));
+              distance.eight_bit = std::max(distance.eight_bit, std::abs(written - game_8_bit));
+            }
+          }
         }
-      }
-      return distance;
+        context->Unmap(staging.Get(), 0);
+        return distance;
+      };
+      const Distance sdr = draw(2.f);
+      const Distance hdr10 = draw(0.f);
+      const float ten_bit_bound = (ten_bit_limit + 1e-3f) / 1023.f;
+      const float eight_bit_bound = (0.5f / 255.f) + (ten_bit_limit / 1023.f) + 1e-6f;
+      std::cout << arm << " SDR: " << sdr.ten_bit * 1023.f << " 10-bit steps from the game's frame (limit " << ten_bit_bound * 1023.f
+                << "), " << sdr.eight_bit * 255.f << " 8-bit steps from the game's 8-bit output (limit " << eight_bit_bound * 255.f
+                << "); CONTROL HDR10: " << hdr10.ten_bit * 1023.f << " 10-bit steps\n";
+      if (!(sdr.ten_bit <= ten_bit_bound)) throw std::runtime_error(std::string(arm) + ": the SDR output is not the game's frame clamped");
+      if (!(sdr.eight_bit <= eight_bit_bound)) throw std::runtime_error(std::string(arm) + ": the SDR output is off the game's 8-bit output");
+      if (!(hdr10.ten_bit > 0.05f)) throw std::runtime_error(std::string(arm) + ": the control was not caught");
     };
-    const Distance sdr = draw(2.f);
-    const Distance hdr10 = draw(0.f);
-    const float ten_bit_step = 0.5f / 1023.f;
-    const float eight_bit_step = 0.5f / 255.f;
-    std::cout << "SDR: " << sdr.ten_bit * 1023.f << " 10-bit steps from the game's frame (limit 0.5 + 1e-3), "
-              << sdr.eight_bit * 255.f << " 8-bit steps from the game's 8-bit output (limit " << (eight_bit_step + ten_bit_step) * 255.f
-              << "); CONTROL HDR10: " << hdr10.ten_bit * 1023.f << " 10-bit steps\n";
-    if (!(sdr.ten_bit <= ten_bit_step + 1e-3f / 1023.f)) throw std::runtime_error("the SDR output is not the game's frame clamped");
-    if (!(sdr.eight_bit <= eight_bit_step + ten_bit_step + 1e-6f)) throw std::runtime_error("the SDR output is off the game's 8-bit output");
-    if (!(hdr10.ten_bit > 0.05f)) throw std::runtime_error("the control was not caught");
-    std::cout << "PASS sdr_ramp\n";
+    run_arm("WARP", /*use_warp=*/true, 0.5f);
+    if (gpu_arm) {
+      run_arm("GPU", /*use_warp=*/false, 0.6f);
+    }
+    std::cout << "PASS sdr_ramp" << (gpu_arm ? " (WARP + GPU)" : " (WARP)") << '\n';
     return 0;
   } catch (const std::exception& error) {
     std::cerr << "FAIL sdr_ramp: " << error.what() << '\n';
