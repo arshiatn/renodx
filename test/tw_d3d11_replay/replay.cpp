@@ -4,6 +4,8 @@
 //   replay.exe --self-test <folder> [--warp] [--race-map <csos>]   dumps its own frames (3840 x 2160) through
 //              pass_dump into <folder>\self\, replays them, then its controls (each must fail); its runs of this exe
 //              again (each event alone in a new process, --time, unknown names) and its doctored copies stay there
+//   replay.exe --rule-cases <frame> [--warp]   R-766's rule cases alone (RuleCases; the self test runs them on its frames):
+//              a frame with a bounce.sun_draw, e.g. one of the self test's (<folder>\self\frame_*)
 //   replay.exe --exact <frame> [--race-map <csos>] [--out <dir>] [--against <dir>] [--skip <event>[,<event>]]
 //              [--only <event>[,<event>]] [--warp]   (--only: these events alone, the others "not asked"; a name that
 //              is no event's exits 2, one the frame lacks is printed)
@@ -47,7 +49,8 @@
 // so its race-build difference and its race pixels' writers are printed, not counted; instead the real build replays
 // twice, byte equal outside the race pixels.
 // An event this build can replay that is not replayed (an input not made, a module not prepared) fails the frame, unless
-// --skip <name>[,<name>] names it; the events listed above as not replayed are listed, not failed. A blob whose size is
+// --skip <name>[,<name>] names it or it is a bounce.sun_draw the helper's rays traced (bounce.ray_traced: not judgeable,
+// the replay has no helper); the events listed above as not replayed are listed, not failed. A blob whose size is
 // not the one its name and its rows give refuses the frame. A recording whose bounce constants are not this build's
 // LightBounceConstants size fails its event with "constant buffer size changed" (re-capture it).
 // Downstream of Bend (sss_blur / sss_soft) runs again from the dump's occlusion and penumbra (injection): byte equal. A
@@ -1561,6 +1564,9 @@ static Replayed ReplayAoDraw(const Frame& frame, const json& event) {
   return out;
 }
 
+// bounce.sun_draw's refusal when the helper's rays traced it (ReplayBounce, and the rule cases' check of it).
+static constexpr const char* RAYS_TRACED_BOUNCE = "not judgeable: the helper's rays traced the bounce (no helper in the replay)";
+
 // bounce.sun_draw (3.3): its runtime from bounce.constants' bytes and the event's values, its objects from the
 // callback's own Prepare (the arguments it passes, light_bounce.hpp:475) and filled; the frame's render size from its
 // sss.compute values (MainViewport reads them).
@@ -1575,8 +1581,14 @@ static Replayed ReplayBounce(const Frame& frame, const json& event) {
   if (constants.size() != sizeof(LightBounceConstants)) return {.why = size_changed("bounce.constants", constants.size())};
   LightBounceConstants settings = {};
   std::memcpy(&settings, constants.data(), sizeof(settings));
-  // Rays traced it where its texel_centre is scale / 2: the replay has none (2.2, N8). A sun draw that traced nothing
-  // (not the frame's first standard one) has no trace constants.
+  // The helper's rays traced the frame's first standard sun draw when the dump says so: the game skipped the levels pass,
+  // and the replay has no helper (it would trace screen-space and build the levels; R-766: texel_centre is 0 at scale 1).
+  if (Value(event, "bounce.ray_traced") != 0.0 && Value(event, "bounce.standard") != 0.0
+      && Counter(event, "bounce.traced_frame") != Counter(event, "bounce.frame")) {
+    return {.why = RAYS_TRACED_BOUNCE};
+  }
+  // Rays traced it where its texel_centre is scale / 2 (a dump without bounce.ray_traced): the replay has none (2.2, N8).
+  // A sun draw that traced nothing (not the frame's first standard one) has no trace constants.
   if (const auto trace_constants = Bytes(frame, event, "bounce.constants_trace"); !trace_constants.empty()) {
     if (trace_constants.size() != sizeof(LightBounceConstants)) {
       return {.why = size_changed("bounce.constants_trace", trace_constants.size())};
@@ -2041,6 +2053,43 @@ static std::vector<std::string> ReplayAgain(const std::string& label, const Fram
   return differs;
 }
 
+// A draw-hosted event's outputs against the dump's frame (d3d11_draw_replay.md 5.1 1g): every output the dump has an
+// after of made, and every one the dump's frame changed changed here too. A no-op draw (the dump's afters its befores for
+// every output: ctesiphon1's second sun draw, R-766) is judged on equal bytes: each output byte-equal to its after.
+// The rules broken into `failed`; returns the outputs the dump's frame changed (0: a no-op draw, or none compared).
+static size_t OutputRules(const Frame& frame, const json& event, const Replayed& replayed, std::vector<std::string>* failed) {
+  size_t compared = 0;
+  size_t dump_changed = 0;
+  for (const auto& [output, resource] : replayed.outputs) {
+    const Copy* before = Find(frame, event, "before", output);
+    const Copy* after = Find(frame, event, "after", output);
+    if (after != nullptr && resource == nullptr) {
+      failed->push_back(output + " not made");
+      continue;
+    }
+    if (before == nullptr || after == nullptr) continue;
+    ++compared;
+    if (SameBytes(*before, *after)) continue;
+    ++dump_changed;
+    if (Compare(Read(resource, *before), *before).bytes == 0) {
+      failed->push_back(output + " unchanged");
+    }
+  }
+  if (compared == 0) {
+    failed->emplace_back("no output the dump's frame changed");
+  }
+  if (dump_changed == 0) {
+    for (const auto& [output, resource] : replayed.outputs) {
+      const Copy* after = Find(frame, event, "after", output);
+      if (resource == nullptr || after == nullptr || Find(frame, event, "before", output) == nullptr) continue;
+      if (Compare(Read(resource, *after), *after).bytes != 0) {
+        failed->push_back(output + " not equal bytes (a no-op draw)");
+      }
+    }
+  }
+  return dump_changed;
+}
+
 // Every event of a frame replayed against its afters (H0); `out`: the replay's outputs written there (raw, per event).
 // Each replayed event ends with its verdict line: PASS, or FAIL and the rules it broke (the dump's afters, the callback's
 // checks, the race-map build, --against, the second replay), also put in `verdicts` by label (empty: PASS).
@@ -2095,7 +2144,8 @@ static bool Exact(const Frame& frame, const fs::path& out, const fs::path& again
       break;
     }
     if (!replayed.replayed) {
-      const bool listed = std::ranges::find(NOT_REPLAYED, name) != NOT_REPLAYED.end() || std::ranges::find(skipped_events, name) != skipped_events.end();
+      const bool listed = std::ranges::find(NOT_REPLAYED, name) != NOT_REPLAYED.end() || std::ranges::find(skipped_events, name) != skipped_events.end()
+                          || replayed.why == RAYS_TRACED_BOUNCE;
       std::printf("  %s: %s%s\n", label.c_str(), replayed.why.c_str(), listed ? "" : " (FAIL: replayable here; --skip names it)");
       all = all && listed;
       continue;
@@ -2125,23 +2175,7 @@ static bool Exact(const Frame& frame, const fs::path& out, const fs::path& again
       if (replayed.passes != replayed.expected_passes) {
         failed.emplace_back("its passes");
       }
-      size_t dump_changed = 0;
-      for (const auto& [output, resource] : replayed.outputs) {
-        const Copy* before = Find(frame, event, "before", output);
-        const Copy* after = Find(frame, event, "after", output);
-        if (after != nullptr && resource == nullptr) {
-          failed.push_back(output + " not made");
-          continue;
-        }
-        if (before == nullptr || after == nullptr || SameBytes(*before, *after)) continue;
-        ++dump_changed;
-        if (Compare(Read(resource, *before), *before).bytes == 0) {
-          failed.push_back(output + " unchanged");
-        }
-      }
-      if (dump_changed == 0) {
-        failed.emplace_back("no output the dump's frame changed");
-      }
+      const size_t dump_changed = OutputRules(frame, event, replayed, &failed);
       std::string passes;
       for (const auto& pass : replayed.passes) passes += " " + pass;
       std::string expected;
@@ -2150,8 +2184,8 @@ static bool Exact(const Frame& frame, const fs::path& out, const fs::path& again
       if (name == "ao.draw") {
         std::printf("  %s ao.settings: fed (not a check: the replay feeds these bytes)\n", label.c_str());
       }
-      std::printf("  %s callback: %s%s (%zu outputs the dump's frame changed)\n", label.c_str(), failed.empty() ? "PASS" : "FAIL: ", join(failed).c_str(),
-                  dump_changed);
+      std::printf("  %s callback: %s%s (%zu outputs the dump's frame changed%s)\n", label.c_str(), failed.empty() ? "PASS" : "FAIL: ", join(failed).c_str(),
+                  dump_changed, (dump_changed == 0) ? ": a no-op draw, judged on equal bytes" : "");
       if (!failed.empty()) {
         broken.push_back("the callback: " + join(failed));
       }
@@ -2736,6 +2770,69 @@ static void RunSynthetic(const Synthetic& s, int frame) {
   context->ClearState();
 }
 
+// R-766's rule cases (each must hold; run.ps1's mutants fail one each), on `frame`'s first standard bounce.sun_draw at
+// scale 1 (its bounce.constants and constants_trace set to scale 1, texel_centre 0: the game's at scale 1, rays or not):
+// with bounce.ray_traced set it is refused as not judgeable, with it clear replayed. Then a no-op draw (a 4 x 4 output whose
+// after is its before): equal bytes pass, one byte off fails.
+static bool RuleCases(const Frame& frame) {
+  const int failures_before = failures;
+  const auto& events = frame.manifest["events"];
+  size_t index = 0;
+  while (index < events.size() && events[index]["name"] != "bounce.sun_draw") ++index;
+  CHECK(index < events.size());
+  if (index == events.size()) return false;
+  const json& sun_draw = events[index];
+  CHECK(Value(sun_draw, "bounce.standard") != 0.0 && Counter(sun_draw, "bounce.traced_frame") != Counter(sun_draw, "bounce.frame"));
+  for (const bool ray_traced : {true, false}) {
+    Frame changed = frame;
+    json& event = changed.manifest["events"][index];
+    for (const char* field : {"bounce.constants", "bounce.constants_trace"}) {
+      if (!event["bytes"].contains(field)) continue;
+      // A copy of its own: pass_dump keeps equal bytes once, so the blob may be another field's too.
+      changed.copies.push_back(changed.copies[event["bytes"][field].get<size_t>()]);
+      auto& data = changed.copies.back().subresources[0].data;
+      CHECK(data.size() == sizeof(LightBounceConstants));
+      if (data.size() != sizeof(LightBounceConstants)) return false;
+      LightBounceConstants constants = {};
+      std::memcpy(&constants, data.data(), sizeof(constants));
+      constants.scale = 1.f;
+      constants.texel_centre = 0.f;
+      std::memcpy(data.data(), &constants, sizeof(constants));
+      event["bytes"][field] = changed.copies.size() - 1;
+    }
+    event["values"]["bounce.ray_traced"] = ray_traced;
+    Kept kept;
+    const auto replayed = Replay(changed, event, &kept, false);
+    std::printf("  RULE CASE scale 1, bounce.ray_traced %s: %s\n", ray_traced ? "set" : "clear", replayed.replayed ? "replayed" : replayed.why.c_str());
+    if (ray_traced) {
+      CHECK(!replayed.replayed && replayed.why == RAYS_TRACED_BOUNCE);
+    } else {
+      CHECK(replayed.replayed);
+    }
+  }
+  Copy texture = {.id = "0x1", .kind = "texture2d",
+                  .desc = {{"Width", 4}, {"Height", 4}, {"MipLevels", 1}, {"ArraySize", 1}, {"Format", DXGI_FORMAT_R8_UNORM}, {"BindFlags", 0}, {"MiscFlags", 0}}};
+  texture.subresources.push_back({.width = 4, .height = 4, .row_bytes = 4, .rows = 4, .data = std::vector<uint8_t>(16, 0x40)});
+  Frame no_op;
+  no_op.copies = {texture, texture};
+  const json no_op_event = {{"before", {{"no_op.output", 0}}}, {"after", {{"no_op.output", 1}}}};
+  for (const bool byte_off : {false, true}) {
+    Copy replay_copy = texture;
+    if (byte_off) {
+      replay_copy.subresources[0].data[5] ^= 1;
+    }
+    const auto resource = Make(replay_copy);
+    CHECK(resource);
+    std::vector<std::string> failed;
+    const size_t changed = OutputRules(no_op, no_op_event, Replayed{.replayed = true, .outputs = {{"no_op.output", resource.Get()}}}, &failed);
+    std::string broken;
+    for (const auto& rule : failed) broken += " " + rule;
+    std::printf("  RULE CASE no-op draw, %s: %s%s\n", byte_off ? "one byte off" : "equal bytes", failed.empty() ? "PASS" : "FAIL:", broken.c_str());
+    CHECK(changed == 0 && failed.empty() != byte_off);
+  }
+  return failures == failures_before;
+}
+
 static bool SelfTest(const fs::path& folder) {
   // Dump two frames through pass_dump (as the game's presents would), then replay each.
   fs::create_directories(folder);
@@ -3094,6 +3191,8 @@ static bool SelfTest(const fs::path& folder) {
         CHECK(ReplayAgain("CONTROL flipped byte", frame, sss_event, race, first, {}) == expected);
       }
     }
+    std::printf("self test: R-766's rule cases on %s\n", path.string().c_str());
+    RuleCases(frame);
   }
 
   // This exe's own checks in new processes, on the last frame: --time leaves the draw-hosted events "not timed (D2)" and
@@ -3204,6 +3303,13 @@ int main(int argc, char** argv) {
     std::printf("%s (%d failures)\n", passed ? "PASS" : "FAILED", failures);
     return passed ? 0 : 1;
   }
+  if (const auto path = option("--rule-cases"); !path.empty()) {
+    Frame frame;
+    if (!LoadFrame(path, &frame)) return 1;
+    const bool held = RuleCases(frame);
+    std::printf("rule cases: %s (%d failures)\n", held ? "PASS" : "FAILED", failures);
+    return held ? 0 : 1;
+  }
   if (const auto path = option("--exact"); !path.empty()) {
     Frame frame;
     if (!LoadFrame(path, &frame)) return 1;
@@ -3235,7 +3341,7 @@ int main(int argc, char** argv) {
     }
     return all ? 0 : 1;
   }
-  std::printf("usage: replay.exe --self-test <folder: its own dumps go there> | --exact <frame> | --time <n> <frame> --out <file>"
+  std::printf("usage: replay.exe --self-test <folder: its own dumps go there> | --rule-cases <frame> | --exact <frame> | --time <n> <frame> --out <file>"
               " | --settings <matrix> <frame> --out <dir> | --profile; each but --profile with [--warp] [--race-map <race_map_s%u>]"
               " (the header has every option)\n", RACE_SLOTS);
   return 2;

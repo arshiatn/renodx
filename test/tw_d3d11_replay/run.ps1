@@ -8,6 +8,9 @@
 #                                                   refuses it), so this script refuses its runs
 #   run.ps1 -Arguments '--exact','D:\Dev\d11_dumps\...\frame_000123'
 #   run.ps1 -BuildOnly -Out <folder>                builds the csos and replay.exe there, runs nothing
+#   run.ps1 -Arguments '--rule-cases','<out>\amd64\self_test\self\frame_N'   R-766's rule cases alone (the self test runs
+#                                                   them on each frame). Mutants, each failing one case: the bounce guard
+#                                                   on constants_trace's texel_centre only; a no-op draw always PASS.
 # -RaceSlots: the race map's writer slots a pixel (BEND_SSS_RACE_SLOTS, even, 2..20: at 4K more than 20 make each half
 # pass 2 GB, which CreateBuffer refuses), for the csos (race_map_s<N>\ and race_map_s<N>_all\, the only folder names
 # replay.exe takes) and replay.exe alike.
