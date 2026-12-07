@@ -685,6 +685,10 @@ float3 SeenDiffuseLight(uint2 pixel, float3 world, float3 normal, float3 albedo,
   const float3 surface = world + normal * SurfaceOffset(distance(world, Camera()));
   float3 light_leaving = SunLit(surface, world, normal, albedo, 0.f, visibility) + albedo * ScreenSky(world, normal);
   if (TORCH_LIGHT_IN_PATHS && (path_flags & PATH_LOCAL_LIGHTS) != 0u) {
+#if defined(SEEN_TORCH_LIGHT)
+    // The reference build's (rt_reference.hlsli RefSeenTorchLight): every light's exact sum, not T1 / T2's draw.
+    return light_leaving + albedo * SEEN_TORCH_LIGHT(surface, normal, light_seed);
+#else
 #if defined(PATH_REGIR)
     // ours: T1 (PT DI step 3, design 4): a screen hit takes rt_lights' torch light at its pixel (that tile's listed
     // lights' LightArriving times rt_lights' kept visibility bits, its own temporal reuse), no ray; probe seen / unseen
@@ -693,6 +697,7 @@ float3 SeenDiffuseLight(uint2 pixel, float3 world, float3 normal, float3 albedo,
     if (traced.a > 0.f) return light_leaving + albedo * traced.rgb;
 #endif
     light_leaving += albedo * TorchLight(surface, normal, light_seed);
+#endif
   }
   return light_leaving;
 }
