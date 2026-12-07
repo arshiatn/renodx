@@ -2276,7 +2276,20 @@ int wmain(int argc, wchar_t** argv) {
                  && Logged("renodx_attila64: hand-over: sites in (switch off, measure off)") && hand_over_lines() == 2,
              "hand-over: without a key the row's three sites are in, the switch off, the lane and the line for this "
              "image's code");
+      // The node clears row is in here too, and its init check fails on this image: the game's start takes init's
+      // result, so it neither checks again (no second line) nor makes a pool.
+      const auto node_clears_lines = [] {
+        const std::shared_lock lock(log_mutex);
+        return std::ranges::count_if(
+            log_lines, [](const std::string& line) { return line.find("node clears: ") != std::string::npos; });
+      };
+      const auto node_clears_at_init = node_clears_lines();
       start_game(plugin);
+      Expect((ALL_ROWS & RowBit(ROW_NODE_CLEARS)) != 0 && node_clears_at_init >= 1
+                 && Logged("renodx_attila64: node clears: game code differs (")
+                 && node_clears_lines() == node_clears_at_init && !Logged("renodx_attila64: node clears: pool")
+                 && !Logged("renodx_attila64: node clears: no pool"),
+             "node clears: init's check failed, so the game's start neither checks again nor makes a pool");
       char sites_in[64];
       std::snprintf(sites_in, sizeof(sites_in), "game started: %zu sites unchanged", FAKE_GAME_SITE_COUNT);
       Expect(hand_over_lines() == 3 && Logged("renodx_attila64: hand-over: task fetch 0x6e88f0: ") && site_lines() == 3
