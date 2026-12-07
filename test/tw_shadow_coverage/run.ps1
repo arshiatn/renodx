@@ -20,6 +20,7 @@ $mutants = @(
   @{ Name = 'no / game'; Edits = @(, @('(wanted / game)', 'wanted')); Case = '6 patterned tiles' },
   @{ Name = 'band and fade swapped'; Edits = @(@('shadow[34].x', '@FADE@'), @('shadow[34].y', 'shadow[34].x'), @('@FADE@', 'shadow[34].y')); Case = '5 fractional D' },
   @{ Name = 'no / w'; Edits = @(, @('projected.xyz / projected.w', 'projected.xyz')); Case = '1 every level covers' },
+  @{ Name = 'no depth range'; Edits = @(, @('fallback_projection.covered && fallback_projection.uvz.z >= 0.f && fallback_projection.uvz.z <= 1.f', 'fallback_projection.covered')); Case = "7 a finer level's depth" },
   @{ Name = 'gathers 1 and 2 swapped'; Edits = @(@('int2(1, -1)', '@GATHER@'), @('int2(-1, 1)', 'int2(1, -1)'), @('@GATHER@', 'int2(-1, 1)')); Case = '6 patterned tiles' }
 )
 

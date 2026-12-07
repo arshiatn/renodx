@@ -20,6 +20,8 @@
 // 5. Fractional D: level 1 fails, tiles {0, 1, 1, 1}, level 0 covers: in level 1's band D = w x level 2's sample and
 //    G = 1, so t49' = 1 - (1 - t49) x w; changed pixels with 0 < D / G < 1 counted.
 // 6. Patterned tiles (the kernel's weights matter), levels 0 and 1 failing: G and D fractional.
+// 7. A finer level covers xy but not z: level 1 fails; level 0's rectangle holds the receiver, its light-space depth
+//    (-0.5) does not, so the fallback is level 2 (shadowed), not level 0 (lit at that depth); such pixels counted.
 // tests.exe <shadow_coverage.cso> [--gpu] [--size W H]
 #include <windows.h>
 #include <d3d11.h>
@@ -68,6 +70,7 @@ struct Case {
   std::array<float, 4> tiles;  // stored depth per level: 1 lit, 0 shadowed
   std::array<bool, 4> shifted;
   bool pattern = false;  // every tile's lit texels shadowed where (3 x + 5 y) mod 7 < 3
+  std::array<float, 4> depths = {RECEIVER, RECEIVER, RECEIVER, RECEIVER};  // the receiver's depth in each level's map
 };
 
 struct Device {
@@ -90,6 +93,7 @@ struct Reference {
   bool covered = false;
   bool changed = false;
   bool fractional = false;  // changed with 0 < D / G < 1
+  bool depth_refused = false;  // a finer level than the fallback held the receiver's xy, not its depth
   bool ambiguous = false;   // within float noise of an edge: not judged
   float result = 0.f;
   std::array<bool, 4> failed_levels = {};
@@ -166,7 +170,7 @@ Reference Expect(const Case& test, const Atlas& atlas, float ndc_x, float ndc_y,
     const double level_w = 1. + (PERSPECTIVE * receiver_z);
     Projection projection = {.u = centre[0] + (test.shifted[level] ? SHIFT : 0.) + (SCALE * receiver_x / level_w),
                              .v = centre[1] + (SCALE * receiver_y / level_w),
-                             .z = RECEIVER};
+                             .z = test.depths[level]};
     const std::array<double, 4> distances = {projection.u - (centre[0] - BOUND), projection.v - (centre[1] - BOUND),
                                              (centre[0] + BOUND) - projection.u, (centre[1] + BOUND) - projection.v};
     projection.covered = std::ranges::all_of(distances, [](double distance) { return distance >= 0.; });
@@ -228,11 +232,13 @@ Reference Expect(const Case& test, const Atlas& atlas, float ndc_x, float ndc_y,
   uint32_t finest = 4;
   Projection fallback_projection;
   for (uint32_t candidate = 0; candidate < 4; ++candidate) {
-    if (const Projection projection = project(candidate); projection.covered) {
+    const Projection projection = project(candidate);
+    if (projection.covered && projection.z >= 0. && projection.z <= 1.) {
       finest = candidate;
       fallback_projection = projection;
       break;
     }
+    reference.depth_refused = reference.depth_refused || projection.covered;
   }
   reference.covered = finest < 4;
   if (reference.covered && reference.game > 0.f) {
@@ -360,13 +366,14 @@ int Run(const Device& gpu, const std::vector<uint8_t>& code, UINT width, UINT he
     return true;
   };
 
-  const std::array<Case, 6> cases = {{
+  const std::array<Case, 7> cases = {{
       {.name = "1 every level covers", .tiles = {1.f, 0.f, 0.f, 1.f}, .shifted = {false, false, false, false}},
       {.name = "2 levels 0 and 1 fail", .tiles = {1.f, 0.f, 0.f, 1.f}, .shifted = {true, true, false, false}},
       {.name = "3 no level covers", .tiles = {1.f, 0.f, 0.f, 1.f}, .shifted = {true, true, true, true}},
       {.name = "4 game shadow 0", .tiles = {0.f, 0.f, 0.f, 0.f}, .shifted = {false, true, false, false}},
       {.name = "5 fractional D", .tiles = {0.f, 1.f, 1.f, 1.f}, .shifted = {false, true, false, false}},
       {.name = "6 patterned tiles", .tiles = {1.f, 1.f, 1.f, 1.f}, .shifted = {true, true, false, false}, .pattern = true},
+      {.name = "7 a finer level's depth", .tiles = {1.f, 1.f, 0.f, 1.f}, .shifted = {false, true, false, false}, .depths = {-0.5f, RECEIVER, RECEIVER, RECEIVER}},
   }};
   int failures = 0;
   for (const Case& test : cases) {
@@ -392,7 +399,7 @@ int Run(const Device& gpu, const std::vector<uint8_t>& code, UINT width, UINT he
       const float centre_u = centre[0] + (test.shifted[level] ? SHIFT : 0.f);
       shadow[2 + (level * 4)] = {SCALE, 0.f, centre_u * PERSPECTIVE, centre_u};
       shadow[3 + (level * 4)] = {0.f, SCALE, centre[1] * PERSPECTIVE, centre[1]};
-      shadow[4 + (level * 4)] = {0.f, 0.f, RECEIVER * PERSPECTIVE, RECEIVER};
+      shadow[4 + (level * 4)] = {0.f, 0.f, test.depths[level] * PERSPECTIVE, test.depths[level]};
       shadow[5 + (level * 4)] = {0.f, 0.f, PERSPECTIVE, 1.f};
       shadow[41 + level] = {centre[0] - BOUND, centre[1] - BOUND, centre[0] + BOUND, centre[1] + BOUND};
     }
@@ -433,6 +440,7 @@ int Run(const Device& gpu, const std::vector<uint8_t>& code, UINT width, UINT he
     size_t changed_off = 0;
     size_t changed = 0;
     size_t fractional = 0;
+    size_t depth_refused = 0;
     size_t ambiguous = 0;
     size_t unchanged_failed = 0;
     size_t game_zero_failed = 0;
@@ -454,6 +462,7 @@ int Run(const Device& gpu, const std::vector<uint8_t>& code, UINT width, UINT he
         game_zero_failed += (reference.failed && reference.game <= 0.f) ? 1 : 0;
         changed += reference.changed ? 1 : 0;
         fractional += reference.fractional ? 1 : 0;
+        depth_refused += reference.depth_refused ? 1 : 0;
         if (reference.ambiguous) {
           ++ambiguous;
           continue;
@@ -471,10 +480,10 @@ int Run(const Device& gpu, const std::vector<uint8_t>& code, UINT width, UINT he
         }
       }
     }
-    std::printf("%s: changed %zu (fractional %zu; off by more than 1: %zu); unchanged off %zu (of them with a failed level %zu); "
+    std::printf("%s: changed %zu (fractional %zu; a finer level's depth refused %zu; off by more than 1: %zu); unchanged off %zu (of them with a failed level %zu); "
                 "not judged %zu; counted failed %u %u %u %u (reference %zu %zu %zu %zu), any %u (reference %zu), changed %u, "
                 "no level %u (reference %zu), game 0 %u (reference %zu)\n",
-                test.name, changed, fractional, changed_off, exact_off, unchanged_failed, ambiguous, counts[0], counts[1], counts[2], counts[3],
+                test.name, changed, fractional, depth_refused, changed_off, exact_off, unchanged_failed, ambiguous, counts[0], counts[1], counts[2], counts[3],
                 failed_levels[0], failed_levels[1], failed_levels[2], failed_levels[3], counts[4], any_failed, counts[5], counts[6], uncovered,
                 counts[7], game_zero_failed);
     const auto within_noise = [ambiguous](uint32_t counted, size_t expected) {
@@ -493,6 +502,7 @@ int Run(const Device& gpu, const std::vector<uint8_t>& code, UINT width, UINT he
       case '4': passed = passed && counts[7] > 0; break;
       case '5': passed = passed && fractional > 0 && counts[1] > 0 && counts[0] == 0 && counts[2] == 0; break;
       case '6': passed = passed && fractional > 0 && counts[0] > 0 && counts[1] > 0; break;
+      case '7': passed = passed && changed > 0 && depth_refused > 0; break;
       default:  break;
     }
     if (!passed) {

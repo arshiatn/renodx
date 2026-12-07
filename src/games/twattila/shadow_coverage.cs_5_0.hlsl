@@ -7,8 +7,9 @@
 // game's sun shaders still pick their cascade by interval with today's view depth, against the boxes the last drawn frame
 // fitted; where today's pixel falls outside the box of a level it uses, the game's shader counts that level as lit, a hole.
 // Cite and deviate: Microsoft's "Cascaded Shadow Maps" (DxTechArts), map-based cascade selection (the tightest map whose
-// rectangle holds the pixel). Ours applies it only to the samples whose level failed the game's own bounds test; every
-// other sample keeps the game's interval choice, and the game's blend weights are kept ("Blend between Cascades").
+// rectangle holds the pixel), with the receiver's light-space depth inside the map's [0, 1] as well. Ours applies it only
+// to the samples whose level failed the game's own bounds test (xy only: G stays the game's); every other sample keeps the
+// game's interval choice, and the game's blend weights are kept ("Blend between Cascades").
 // Per pixel: G, the game's shadow after its mov_sat (sun_B6DA03C5 :185-598, redone from its constants: camera_VS_PS,
 // shadowmap_PS, the atlas and its comparison sampler, all the game's own); D, the same with each failed level's sample
 // taken from the finest level that covers the pixel, by the game's kernel for that level. The patched sun shaders end with
@@ -154,16 +155,20 @@ void main(uint3 coords : SV_DispatchThreadID) {
   bool covered = false;
   bool changed = false;
   if (first_failed || second_failed) {
+    // The finest level whose map holds the receiver: its rectangle (the game's xy test) and its depth range (MSCSM's
+    // map-based selection; the game tests no depth, its level being the pixel's slice).
     uint finest = 4u;
+    Projection fallback_projection;
     for (uint candidate = 0u; candidate < 4u && float(candidate) < split_count; ++candidate) {
-      if (Project(candidate, receiver).covered) {
+      fallback_projection = Project(candidate, receiver);
+      if (fallback_projection.covered && fallback_projection.uvz.z >= 0.f && fallback_projection.uvz.z <= 1.f) {
         finest = candidate;
         break;
       }
     }
     covered = finest < 4u;
     if (covered && game > 0.f) {
-      const float fallback = Filter(finest, Project(finest, receiver).uvz);
+      const float fallback = Filter(finest, fallback_projection.uvz);
       const float wanted_first = first_failed ? fallback : first;
       const float wanted_second = second_failed ? fallback : second;
       const float wanted = saturate(last ? ((fade_weight * (1.f - wanted_first)) + wanted_first)
