@@ -55,6 +55,15 @@ static ShadowSwitch shadow_switch;
 // passes every call on.
 static uint8_t* shadow_guard_switch = nullptr;
 static std::array<std::atomic_bool, LABEL_COUNT> first_call_logged = {};
+// The plugin's code near the game in front of the game code row's stubs as init left it (game_code.hpp
+// LEAD_GAP_BYTES): set by main.cpp, `bytes` 0 = nothing to compare; the hash is never logged.
+struct NearCodeWatch {
+  const uint8_t* start = nullptr;
+  size_t bytes = 0;
+  uint64_t hash = 0;
+  std::atomic_bool compared = false;
+};
+static NearCodeWatch near_code_watch;
 
 // The game functions' prototypes, typed noexcept: a C++ exception in game code is unwound by the game's own unwinder,
 // which cannot pass a frame of ours. The pack, step, model LOD, grass, campaign tree and tick hooks leave no frame of
@@ -439,11 +448,18 @@ static ATTILA64_GAME_CALL void* StepTaskEntry(void* task) {
   return result;
 }
 
-// ROW_HAND_OVER. The tick function, on the game's main thread: while the row measures, its entry is one tick of the
-// 1000-tick line (the point's unit's tick counted as the point's); then the game's tick with its own frame (a tail
-// call).
+// ROW_HAND_OVER. The tick function, on the game's main thread: the first one compares the near code init noted, once;
+// while the row measures, its entry is one tick of the 1000-tick line (the point's unit's tick counted as the
+// point's); then the game's tick with its own frame (a tail call).
 static ATTILA64_GAME_CALL uint32_t TickEntry(uint8_t* battle, void* tick_record) {
   LogFirstCall(LABEL_TICK_ENTRY);
+  if (near_code_watch.bytes != 0 && !near_code_watch.compared.load(std::memory_order_relaxed)
+      && !near_code_watch.compared.exchange(true)) {
+    loader->log("renodx_attila64: near code before the game code row %s since init",
+                (battle_step::Fnv1a<uint64_t>(near_code_watch.start, near_code_watch.bytes) == near_code_watch.hash
+                     ? "unchanged"
+                     : "CHANGED"));
+  }
   if (hand_over::state.measuring) {
     hand_over::OnTick(&hand_over::state, &hand_over::step_stamps, battle, hand_over::Now(), *loader);
   }
