@@ -2,6 +2,7 @@
 # build's fxc (build\CMakeCache.txt). amd64. -Gpu: the same cases at 3840 x 2160 on the hardware GPU under a shared
 # ticket of tools/tw's GPU lock. -Mutant: each mutant below (the shader with one line broken, compiled from a copy in the
 # build folder; the source is not touched) must fail, and fail its named case, on WARP (and with -Gpu on the GPU too).
+# 'every level covers' tests g_padding (0 here) so fxc cannot fold the pass away (a constant true crashes it).
 param([switch]$Gpu, [switch]$Mutant)
 $ErrorActionPreference = 'Stop'
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
@@ -16,7 +17,7 @@ $lockModule = Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\t
 if ($LASTEXITCODE -ne 0) { throw 'fxc failed: shadow_coverage' }
 # Name, the replacements (find -> replace, in order) and the case that must fail.
 $mutants = @(
-  @{ Name = 'every level covers'; Edits = @(, @('projection.covered = !outside;', 'projection.covered = true;')); Case = '2 levels 0 and 1 fail' },
+  @{ Name = 'every level covers'; Edits = @(, @('projection.covered = !outside;', 'projection.covered = !outside || g_padding == 0u;')); Case = '2 levels 0 and 1 fail' },
   @{ Name = 'no / game'; Edits = @(, @('(wanted / game)', 'wanted')); Case = '6 patterned tiles' },
   @{ Name = 'band and fade swapped'; Edits = @(@('shadow[34].x', '@FADE@'), @('shadow[34].y', 'shadow[34].x'), @('@FADE@', 'shadow[34].y')); Case = '5 fractional D' },
   @{ Name = 'no / w'; Edits = @(, @('projected.xyz / projected.w', 'projected.xyz')); Case = '1 every level covers' },

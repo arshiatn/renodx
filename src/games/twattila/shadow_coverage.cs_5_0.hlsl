@@ -110,38 +110,43 @@ void main(uint3 coords : SV_DispatchThreadID) {
   const float view_depth = dot(float4(world, 1.f), camera[12]);
   const float3 receiver = world - (shadow[35].xyz * shadow[34].z);
 
-  // The game's choice (:196-202): the interval, its sample, the next level's in the blend band; outside a level's
+  // The game's choice (:196-202): the interval, its level's sample, the next level's in the blend band; outside a level's
   // rectangle that sample is 1 (lit).
   const float split_count = shadow[34].w;
   const float interval = dot(float4(view_depth >= shadow[37].x, view_depth >= shadow[38].x, view_depth >= shadow[39].x,
                                     view_depth >= shadow[40].x),
                              1.f);
   const uint level = (uint)(int)interval;
-  float first = 1.f;
-  bool first_failed = false;
-  if (interval < split_count) {
-    const Projection projection = Project(level, receiver);
-    if (projection.covered) {
-      first = Filter(level, projection.uvz);
-    } else {
-      first_failed = true;
-    }
-  }
   const bool last = interval == split_count - 1.f;
+  const bool first_used = interval < split_count;
+  const bool second_used = !last && float(level + 1u) < split_count;
+  Projection first_projection = (Projection)0;
+  Projection second_projection = (Projection)0;
+  if (first_used) {
+    first_projection = Project(level, receiver);
+  }
+  if (second_used) {
+    second_projection = Project(level + 1u, receiver);
+  }
+  const bool first_failed = first_used && !first_projection.covered;
+  const bool second_failed = second_used && !second_projection.covered;
+  // Nothing failed (nearly every pixel): the game's shadow stands, t49 as read, and no filter runs.
+  if (!first_failed && !second_failed) {
+    t_rw_mask[coords.xy] = mask;
+    return;
+  }
+  float first = 1.f;
+  if (first_used && !first_failed) {
+    first = Filter(level, first_projection.uvz);
+  }
   float second = 1.f;
-  bool second_failed = false;
+  if (second_used && !second_failed) {
+    second = Filter(level + 1u, second_projection.uvz);
+  }
   float band_weight = 0.f;
   float fade_weight = 0.f;
   const float level_length = shadow[level + 37u].x - shadow[level + 36u].x;
   if (!last) {
-    if (float(level + 1u) < split_count) {
-      const Projection projection = Project(level + 1u, receiver);
-      if (projection.covered) {
-        second = Filter(level + 1u, projection.uvz);
-      } else {
-        second_failed = true;
-      }
-    }
     const float band = level_length * shadow[34].x;
     band_weight = saturate((view_depth - (shadow[level + 37u].x - (level_length * shadow[34].x))) / band);
   } else {
@@ -151,41 +156,38 @@ void main(uint3 coords : SV_DispatchThreadID) {
   // :581-598.
   const float game = saturate(last ? ((fade_weight * (1.f - first)) + first) : ((band_weight * (second - first)) + first));
 
+  // The finest level whose map holds the receiver: its rectangle (the game's xy test) and its depth range (MSCSM's
+  // map-based selection; the game tests no depth, its level being the pixel's slice).
+  uint finest = 4u;
+  Projection fallback_projection = (Projection)0;
+  for (uint candidate = 0u; candidate < 4u && float(candidate) < split_count; ++candidate) {
+    fallback_projection = Project(candidate, receiver);
+    if (fallback_projection.covered && fallback_projection.uvz.z >= 0.f && fallback_projection.uvz.z <= 1.f) {
+      finest = candidate;
+      break;
+    }
+  }
+  const bool covered = finest < 4u;
   float result = mask;
-  bool covered = false;
   bool changed = false;
-  if (first_failed || second_failed) {
-    // The finest level whose map holds the receiver: its rectangle (the game's xy test) and its depth range (MSCSM's
-    // map-based selection; the game tests no depth, its level being the pixel's slice).
-    uint finest = 4u;
-    Projection fallback_projection;
-    for (uint candidate = 0u; candidate < 4u && float(candidate) < split_count; ++candidate) {
-      fallback_projection = Project(candidate, receiver);
-      if (fallback_projection.covered && fallback_projection.uvz.z >= 0.f && fallback_projection.uvz.z <= 1.f) {
-        finest = candidate;
-        break;
-      }
+  if (covered && game > 0.f) {
+    const float fallback = Filter(finest, fallback_projection.uvz);
+    const float wanted_first = first_failed ? fallback : first;
+    const float wanted_second = second_failed ? fallback : second;
+    const float wanted = saturate(last ? ((fade_weight * (1.f - wanted_first)) + wanted_first)
+                                       : ((band_weight * (wanted_second - wanted_first)) + wanted_first));
+    if (wanted != game) {
+      result = saturate(1.f - ((1.f - mask) * (wanted / game)));
+      changed = true;
     }
-    covered = finest < 4u;
-    if (covered && game > 0.f) {
-      const float fallback = Filter(finest, fallback_projection.uvz);
-      const float wanted_first = first_failed ? fallback : first;
-      const float wanted_second = second_failed ? fallback : second;
-      const float wanted = saturate(last ? ((fade_weight * (1.f - wanted_first)) + wanted_first)
-                                         : ((band_weight * (wanted_second - wanted_first)) + wanted_first));
-      if (wanted != game) {
-        result = saturate(1.f - ((1.f - mask) * (wanted / game)));
-        changed = true;
-      }
-    }
-    if (g_trace != 0u) {
-      if (first_failed) t_rw_counters.InterlockedAdd(level * 4u, 1u);
-      if (second_failed) t_rw_counters.InterlockedAdd((level + 1u) * 4u, 1u);
-      t_rw_counters.InterlockedAdd(16u, 1u);
-      if (changed) t_rw_counters.InterlockedAdd(20u, 1u);
-      if (!covered) t_rw_counters.InterlockedAdd(24u, 1u);
-      if (game <= 0.f) t_rw_counters.InterlockedAdd(28u, 1u);
-    }
+  }
+  if (g_trace != 0u) {
+    if (first_failed) t_rw_counters.InterlockedAdd(level * 4u, 1u);
+    if (second_failed) t_rw_counters.InterlockedAdd((level + 1u) * 4u, 1u);
+    t_rw_counters.InterlockedAdd(16u, 1u);
+    if (changed) t_rw_counters.InterlockedAdd(20u, 1u);
+    if (!covered) t_rw_counters.InterlockedAdd(24u, 1u);
+    if (game <= 0.f) t_rw_counters.InterlockedAdd(28u, 1u);
   }
   t_rw_mask[coords.xy] = result;
 }

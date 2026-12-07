@@ -99,6 +99,7 @@ struct Runtime {
   uint64_t traced_frame = 0;
   uint64_t traced_atlas_drawn_frame = 0;
   std::unordered_set<uint32_t> unknown_hashes;  // sun shaders without shadowmap_PS at its slot (logged once each)
+  bool two_bindings_logged = false;             // two atlases or comparison samplers bound (logged once)
   Dump dump;
   DeviceObjects objects;
 };
@@ -146,8 +147,11 @@ inline ID3D11ShaderResourceView* Fallback(ID3D11DeviceContext* native, ID3D11Sha
   // The atlas: the sun's per-frame shadow map among the draw's views (rt_scene's rule).
   std::array<ID3D11ShaderResourceView*, 16> views = {};
   native->PSGetShaderResources(0, static_cast<UINT>(views.size()), views.data());
+  // One atlas only: the first match, none when another view is of a different one (a slot the shader does not declare
+  // keeps whatever an earlier draw bound).
   ComPtr<ID3D11ShaderResourceView> atlas_view;
   uint64_t atlas = 0;
+  bool one_atlas = true;
   for (auto* view : views) {
     if (view == nullptr) continue;
     ComPtr<ID3D11ShaderResourceView> owned;
@@ -158,28 +162,46 @@ inline ID3D11ShaderResourceView* Fallback(ID3D11DeviceContext* native, ID3D11Sha
     if (FAILED(resource.As(&texture))) continue;
     D3D11_TEXTURE2D_DESC desc = {};
     texture->GetDesc(&desc);
-    if (rt_scene::SunShadowMap(desc)) {
+    if (!rt_scene::SunShadowMap(desc)) continue;
+    const uint64_t handle = reinterpret_cast<uintptr_t>(resource.Get());
+    if (atlas == 0) {
       atlas_view = owned;
-      atlas = reinterpret_cast<uintptr_t>(resource.Get());
+      atlas = handle;
+    } else if (handle != atlas) {
+      one_atlas = false;
     }
   }
-  // Resting: the atlas known from an earlier frame and not drawn into this frame.
-  const uint64_t known = std::exchange(runtime.atlas, atlas);
-  if (atlas == 0 || known != atlas || runtime.atlas_drawn_frame.load(std::memory_order_relaxed) == runtime.frame) return nullptr;
-
+  // The same for the comparison sampler (two of the same state are one).
   std::array<ID3D11SamplerState*, 16> samplers = {};
   native->PSGetSamplers(0, static_cast<UINT>(samplers.size()), samplers.data());
   ComPtr<ID3D11SamplerState> comparison;
+  D3D11_SAMPLER_DESC comparison_desc = {};
+  bool one_comparison = true;
   for (auto* sampler : samplers) {
     if (sampler == nullptr) continue;
     ComPtr<ID3D11SamplerState> owned;
     owned.Attach(sampler);
     D3D11_SAMPLER_DESC desc = {};
     owned->GetDesc(&desc);
-    if (D3D11_DECODE_IS_COMPARISON_FILTER(desc.Filter)) {
+    if (!D3D11_DECODE_IS_COMPARISON_FILTER(desc.Filter)) continue;
+    if (!comparison) {
       comparison = owned;
+      comparison_desc = desc;
+    } else if (std::memcmp(&desc, &comparison_desc, sizeof(desc)) != 0) {
+      one_comparison = false;
     }
   }
+  if (!one_atlas || !one_comparison) {
+    if (!std::exchange(runtime.two_bindings_logged, true)) {
+      renodx::utils::log::w("[Total War] Shadow coverage: the sun draw binds ", (one_atlas ? "two comparison samplers" : "two shadow atlases"),
+                            ": not covered (said once).");
+    }
+    atlas = 0;
+  }
+  // Resting: the atlas known from an earlier frame and not drawn into this frame.
+  const uint64_t known = std::exchange(runtime.atlas, atlas);
+  if (atlas == 0 || known != atlas || runtime.atlas_drawn_frame.load(std::memory_order_relaxed) == runtime.frame) return nullptr;
+
   ComPtr<ID3D11Buffer> camera;
   ComPtr<ID3D11Buffer> shadow;
   native->PSGetConstantBuffers(draw.camera_slot, 1, camera.GetAddressOf());
