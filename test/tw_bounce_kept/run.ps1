@@ -4,8 +4,10 @@
 # in the test folder (the worktree is never written), its static bars and its test run; every one must fail.
 # Needs a twattila build's include folder (rt_scene.hpp's embedded shaders): -Include, by default build\twattila.include
 # (the x64 build's; the x86 test takes the same byte arrays). Test programs only in the maintainer's excluded folder.
+# -DebugLayer: the D3D11 debug layer (its corruptions, errors and warnings fail the run). Every run fails on a display
+# driver event in the System log (nvlddmkm, Display 4101) while its test program ran, which the program cannot see.
 param([ValidateSet('x86', 'amd64')][string]$Architecture = 'amd64', [string]$Include = '', [switch]$Warp, [switch]$Mutants,
-      [string]$OutDir = '')
+      [switch]$DebugLayer, [string]$OutDir = '')
 $ErrorActionPreference = 'Stop'
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 if ($Include -eq '') { $Include = Join-Path $repairRoot 'build\twattila.include' }
@@ -131,14 +133,21 @@ if (-not $Warp) {
 } else {
   $env:RENODX_TW_TEST_WARP = '1'
 }
+if ($DebugLayer) { $env:RENODX_TW_TEST_DEBUG = '1' }
 $failed = $false
 try {
   foreach ($run in $runs) {
     Write-Host "== $($run.Name)"
     $code = 1
     if ($run.Exe) {
+      $started = Get-Date
       & $run.Exe | Out-Host
       $code = $LASTEXITCODE
+      Start-Sleep -Seconds 2  # the driver's event written after the program ended
+      $driver = @(Get-WinEvent -FilterHashtable @{ LogName = 'System'; StartTime = $started.AddSeconds(-1) } -ErrorAction SilentlyContinue |
+                  Where-Object { $_.ProviderName -eq 'nvlddmkm' -or ($_.ProviderName -eq 'Display' -and $_.Id -eq 4101) })
+      $driver | ForEach-Object { Write-Host "FAIL display driver event $($_.ProviderName) $($_.Id) at $($_.TimeCreated.ToString('HH:mm:ss.fff')): $(($_.Properties | ForEach-Object { $_.Value }) -join ' | ')" }
+      if ($driver.Count -ne 0) { $code = 1; if ($run.Name -ne 'test') { $failed = $true } }
     } else {
       Write-Host 'did not build'
     }
@@ -153,6 +162,7 @@ try {
     }
   }
 } finally {
+  Remove-Item Env:\RENODX_TW_TEST_DEBUG -ErrorAction SilentlyContinue
   if ($Warp) { Remove-Item Env:\RENODX_TW_TEST_WARP -ErrorAction SilentlyContinue } else { Exit-GpuLock -Record $record }
 }
 if ($failed) { throw 'Bounce kept tests failed' }

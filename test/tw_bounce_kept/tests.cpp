@@ -92,6 +92,13 @@ std::set<uint64_t> Frames(std::initializer_list<std::array<uint64_t, 2>> ranges)
   return frames;
 }
 
+// A phase's wall-clock time (to the millisecond), to line the run up with the System log's driver events.
+void Mark(const char* phase) {
+  SYSTEMTIME now = {};
+  GetLocalTime(&now);
+  std::printf("  [%02u:%02u:%02u.%03u] %s\n", now.wHour, now.wMinute, now.wSecond, now.wMilliseconds, phase);
+}
+
 void Print(const char* name, const std::set<uint64_t>& frames) {
   std::printf("  %s (%zu):", name, frames.size());
   for (const uint64_t frame : frames) std::printf(" %llu", frame);
@@ -111,15 +118,55 @@ ComPtr<ID3D11Texture2D> Texture(ID3D11Device* device, UINT width, UINT height, U
 
 int main() {
   SetEnvironmentVariableA("RENODX_TW_STATE_CHECK", "1");
+  Mark("start");
+  // RENODX_TW_TEST_DEBUG=1 (run.ps1 -Debug): the D3D11 debug layer; any corruption, error or warning fails the run.
+  char debug_value[2] = {};
+  const bool debug = GetEnvironmentVariableA("RENODX_TW_TEST_DEBUG", debug_value, sizeof(debug_value)) == 1 && debug_value[0] == '1';
   const ComPtr<IDXGIAdapter1> adapter = tw_test::Adapter();
   ComPtr<ID3D11Device> device;
   ComPtr<ID3D11DeviceContext> context;
   if (adapter == nullptr
-      || FAILED(D3D11CreateDevice(adapter.Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION,
-                                  device.GetAddressOf(), nullptr, context.GetAddressOf()))) {
-    std::printf("FAIL: no D3D11 device\n");
+      || FAILED(D3D11CreateDevice(adapter.Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, debug ? D3D11_CREATE_DEVICE_DEBUG : 0u,
+                                  nullptr, 0, D3D11_SDK_VERSION, device.GetAddressOf(), nullptr, context.GetAddressOf()))) {
+    std::printf("FAIL: no D3D11 device%s\n", debug ? " (with the debug layer)" : "");
     return 1;
   }
+  ComPtr<ID3D11InfoQueue> info_queue;
+  if (debug && FAILED(device.As(&info_queue))) {
+    std::printf("FAIL: no D3D11 info queue\n");
+    return 1;
+  }
+  // After a part: the GPU drained (an event query) and the device not removed; the debug layer's messages so far.
+  const auto settle = [&](const char* part) {
+    context->Flush();
+    const D3D11_QUERY_DESC query_desc = {.Query = D3D11_QUERY_EVENT};
+    ComPtr<ID3D11Query> query;
+    HRESULT drained = device->CreateQuery(&query_desc, query.GetAddressOf());
+    if (SUCCEEDED(drained)) {
+      context->End(query.Get());
+      BOOL done = FALSE;
+      while ((drained = context->GetData(query.Get(), &done, sizeof(done), 0)) == S_FALSE) SwitchToThread();
+    }
+    const HRESULT removed = device->GetDeviceRemovedReason();
+    std::printf("  %s: GPU drained 0x%08X, device removed reason 0x%08X\n", part, static_cast<uint32_t>(drained),
+                static_cast<uint32_t>(removed));
+    CHECK(drained == S_OK && removed == S_OK);
+    if (info_queue == nullptr) return;
+    uint64_t messages = 0;
+    for (UINT64 index = 0; index < info_queue->GetNumStoredMessages(); ++index) {
+      SIZE_T size = 0;
+      info_queue->GetMessage(index, nullptr, &size);
+      std::vector<uint8_t> bytes(size);
+      auto* message = reinterpret_cast<D3D11_MESSAGE*>(bytes.data());
+      if (FAILED(info_queue->GetMessage(index, message, &size)) || message->Severity > D3D11_MESSAGE_SEVERITY_WARNING) continue;
+      ++messages;
+      std::printf("  debug layer (severity %d, id %d): %.*s\n", static_cast<int>(message->Severity), static_cast<int>(message->ID),
+                  static_cast<int>(message->DescriptionByteLength), message->pDescription);
+    }
+    info_queue->ClearStoredMessages();
+    std::printf("  %s: debug layer corruptions / errors / warnings %llu\n", part, messages);
+    CHECK(messages == 0);
+  };
   ComPtr<ID3D11Device5> device5;
   if (FAILED(device.As(&device5))) {
     std::printf("FAIL: no D3D11.4 device\n");
@@ -158,6 +205,7 @@ int main() {
     std::printf("FAIL: the test's textures, fence or events\n");
     return 1;
   }
+  settle("setup");
   core::host.guides_written = [] { return false; };
   {
     const std::unique_lock lock(core::runtime.mutex);
@@ -269,6 +317,8 @@ int main() {
   }
   helper_stop.store(true);
   helper.join();
+  settle("part 1");
+  Mark("part 1 done");
 
   // The bars.
   const auto at = [&](uint64_t frame) -> const Row& { return rows[frame]; };
@@ -365,6 +415,15 @@ int main() {
     return kept_args.size() <= STUB_ANSWERS.size() && STUB_ANSWERS[kept_args.size() - 1];
   });
   static const bounce::SunDraw SUN = {.standard = true};
+  // The game's sun draw state the apply draws again with (DrawAgain): a full-screen triangle's vertex shader (the
+  // add-on's own) and topology, no input layout. Without them the draw had no vertex shader and no topology (the debug
+  // layer's errors 341 / 362 / 365), which on the RTX 5090 logged nvlddmkm Event 153 (22:49:07, 22:50:05).
+  ComPtr<ID3D11VertexShader> sun_vertex_shader;
+  CHECK(SUCCEEDED(device->CreateVertexShader(__light_bounce_vs.data(), __light_bounce_vs.size(), nullptr,
+                                             sun_vertex_shader.GetAddressOf())));
+  context->VSSetShader(sun_vertex_shader.Get(), nullptr, 0);
+  context->IASetInputLayout(nullptr);
+  context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
   for (uint64_t call = 1; call <= STUB_ANSWERS.size(); ++call) {
     const UINT width = (call < 5 ? RENDER_WIDTH : 3200);
     const UINT height = (call < 5 ? RENDER_HEIGHT : 1800);
@@ -386,6 +445,8 @@ int main() {
     context->OMSetRenderTargets(0, nullptr, nullptr);
   }
   bounce::SetRayTracedTrace(nullptr);
+  settle("part 2");
+  Mark("part 2 done");
   std::printf("Part 2: the twattila caller's traced_kept over %zu calls:", kept_args.size());
   for (const bool asked : kept_args) std::printf(" %d", asked ? 1 : 0);
   std::printf("\n");
