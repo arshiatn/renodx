@@ -310,3 +310,65 @@ float BitmaskOpenShare(uint occluded, BitmaskSlice slice, float jitter) {
   }
   return share;
 }
+
+#ifdef BITMASK_DIFFUSE_ROUGHNESS
+// Rough Diffuse (R-851, an includer that defines BITMASK_DIFFUSE_ROUGHNESS as the paper's r; undefined: none of this):
+// each sector's share x the vMF lobe toward the camera (vmf_diffuse.hlsli VmfLobeFast), as the helper weights its
+// receivers' rays: V = 1 - the weighted share of the covered sectors, not normalized (the lobe's cosine mean is 0.986-0.997,
+// vmf_diffuse.md 2.2), so open ground stays 1 and r 0 gives every weight 1 (the cosine count, exactly). Ours (vmf_diffuse.md
+// B3): the slice's hemisphere in 8 bins equal in angle, each bin's weight the lobe at its middle, each sector in the bin
+// its middle share falls in (BitmaskCosineShare at the bins' edges: no inverse needed). The jittered edges make the
+// first sector (1 - jitter) / 32 of the share and the last (1 + jitter) / 32 while each counts 1 / 32 (the cosine
+// count's own horizon bias, kept): their lobe's change from 1 is taken at their true share, so the weighted count is
+// the cosine count plus the lobe's change integrated over the covered share. Sectors equal in cosine share
+// (BITMASK_VARIANT 0-2); variant 3 has no row and no weight.
+#include "vmf_diffuse.hlsli"
+
+struct BitmaskLobe {
+  uint4 masks_low;  // bins 0-3's sectors (a partition of the 32 with masks_high)
+  uint4 masks_high;
+  float4 weights_low;
+  float4 weights_high;
+  float2 edges;  // added when the first (x) / last (y) sector is covered: its lobe's change from 1 x its share's excess
+};
+
+BitmaskLobe BitmaskLobeOf(BitmaskSlice slice, float jitter, float3 normal, float3 view_direction, float r) {
+  const float pole = saturate((-slice.normal_angle + 0.5f * BITMASK_PI) / BITMASK_PI);
+  const float n_dot_v = dot(normal, view_direction);
+  uint masks[8];
+  float weights[8];
+  uint below = 0u;
+  float first = 1.f;
+  float last = 1.f;
+  [unroll]
+  for (uint bin = 0u; bin < 8u; ++bin) {
+    // A sector (k - jitter) / 32 to (k + 1 - jitter) / 32 of the share lies below the bin's end when its middle does.
+    const float end = (bin + 1u) / 8.f;
+    const float share = BitmaskCosineShare(end, slice.normal_angle, slice.cos_normal, end > pole);
+    const uint edge = (bin == 7u) ? BITMASK_SECTORS : min((uint)(share * BITMASK_SECTORS + jitter + 0.5f), BITMASK_SECTORS);
+    const uint up_to = (edge < BITMASK_SECTORS) ? ((1u << edge) - 1u) : 0xFFFFFFFFu;
+    masks[bin] = up_to & ~below;
+    below |= up_to;
+    // The bin's middle, its angle from the view vector (positive toward +direction).
+    const float angle = ((bin + 0.5f) / 8.f - 0.5f) * BITMASK_PI + slice.normal_angle;
+    const float cos_angle = cos(angle);
+    weights[bin] = VmfLobeFast(dot(normal, view_direction * cos_angle + slice.direction * sin(angle)), n_dot_v, cos_angle, r);
+    if ((masks[bin] & 1u) != 0u) first = weights[bin];
+    if ((masks[bin] >> 31) != 0u) last = weights[bin];
+  }
+  BitmaskLobe lobe;
+  lobe.masks_low = uint4(masks[0], masks[1], masks[2], masks[3]);
+  lobe.masks_high = uint4(masks[4], masks[5], masks[6], masks[7]);
+  lobe.weights_low = float4(weights[0], weights[1], weights[2], weights[3]);
+  lobe.weights_high = float4(weights[4], weights[5], weights[6], weights[7]);
+  lobe.edges = float2((1.f - first) * jitter, (last - 1.f) * jitter);
+  return lobe;
+}
+
+// The lobe-weighted count of `sectors` (countbits(sectors) at r 0: the edges' terms are 0 there).
+float BitmaskLobeCount(uint sectors, BitmaskLobe lobe) {
+  return dot(float4(countbits(sectors & lobe.masks_low)), lobe.weights_low)
+         + dot(float4(countbits(sectors & lobe.masks_high)), lobe.weights_high)
+         + (((sectors & 1u) != 0u) ? lobe.edges.x : 0.f) + (((sectors >> 31) != 0u) ? lobe.edges.y : 0.f);
+}
+#endif  // BITMASK_DIFFUSE_ROUGHNESS
