@@ -3,12 +3,12 @@
 # target (the repository's targets are addons): clang-cl for the Linux calling convention and guaranteed tail calls,
 # kernel32 only. The player puts it into the loader's plugins folder under exactly this name.
 # -Test also builds the tests into -TestOut and runs them (patcher_test, tweaks_test, elf_sites_test, game_code_test
-# and battle_step_test with the DLL, battle_core_test, model_lods_test, trampoline_test, effect_guard_test and
-# hand_over_test on their own; elf_sites_test, game_code_test and battle_step_test's game-file part with -Elf <the
-# game's Linux executable>; without it, with a path that cannot be opened, or with the game's address range taken,
-# those are SKIPPED and say so in the last line); the exit code is the number of failures. -Bench has game_code_test
-# time its code instead of its long runs (every input of the half and of each of the sprite rows' lanes, about 15
-# minutes on four threads): a -Bench run is no gate.
+# and battle_step_test with the DLL, battle_core_test, model_lods_test, trampoline_test, effect_guard_test,
+# hand_over_test and list_warm_test on their own; elf_sites_test, game_code_test and battle_step_test's game-file part
+# with -Elf <the game's Linux executable>; without it, with a path that cannot be opened, or with the game's address
+# range taken, those are SKIPPED and say so in the last line); the exit code is the number of failures. -Bench has
+# game_code_test time its code instead of its long runs (every input of the half and of each of the sprite rows' lanes,
+# about 15 minutes on four threads): a -Bench run is no gate.
 param([string]$Out = '', [switch]$Test, [string]$TestOut = '', [string]$Elf = '', [switch]$Bench)
 $root = Resolve-Path "$PSScriptRoot\..\..\..\.."
 if (-not $Out) { $Out = Join-Path $root "build\attila64_plugin" }
@@ -48,7 +48,7 @@ New-Item -ItemType Directory -Force $TestOut | Out-Null
 Set-Location $TestOut
 foreach ($name in @('patcher_test', 'tweaks_test', 'elf_sites_test', 'battle_core_test', 'model_lods_test',
                         'trampoline_test', 'game_code_test', 'effect_guard_test', 'hand_over_test',
-                        'battle_step_test')) {
+                        'list_warm_test', 'battle_step_test')) {
   Remove-Item "$TestOut\$name.exe" -ErrorAction SilentlyContinue
   # tweaks_test takes the C library as a DLL, as the loader exe does: the frame cap goes through that library's getenv.
   $test_flags = if ($name -eq 'tweaks_test') { $flags -replace '^/MT$', '/MD' } else { $flags }
@@ -74,6 +74,9 @@ $failures += $LASTEXITCODE
 $failures += $LASTEXITCODE
 # The hand-over row's 1000-tick line on scripted ticks and step stamps, and its hooks on fake game functions.
 & "$TestOut\hand_over_test.exe"
+$failures += $LASTEXITCODE
+# The list warm row's hook on a fake write task: what it reads, the cache lines it prefetches, the task passed on.
+& "$TestOut\list_warm_test.exe"
 $failures += $LASTEXITCODE
 # The tests on the game file exit with 77 when they did not run (tests\fake_loader.hpp EXIT_SKIPPED).
 $elf_results = @()
