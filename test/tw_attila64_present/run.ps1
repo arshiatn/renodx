@@ -360,11 +360,11 @@ $effectsCases['plugin_battle_step_on'] = @{ plugin = '1 4099 0 2 4099 0 0 1 0 0 
 $effectsCases['plugin_battle_step_saved_off'] = @{ plugin = '1 4099 0 2 4099 0 0 1 0 0 1'; ini = @('FasterBattleStep=0'); bits = 49
                                                    line = "$battleStep off"; forbid = @("$battleStep on") }
 $effectsCases['plugin_battle_step_not_offered'] = @{ plugin = '1 3 0 2 3 0 0 1 0 0 1'; ini = @(); bits = 53; forbid = @($battleStep) }
-# Multithreaded Collisions (PK8 Stage B step 6): a v2 block offering ROW_CONTACT_SPLIT (rows 0x2003). While the row is
-# hidden (CONTACT_SPLIT_ROW_MEASURED false) the add-on writes no CORE_SPLIT 8, a saved row of the other value included,
-# so a batch arm's ContactSplit key holds. plugin_contact_split_hidden_on: core_wanted 13 (ContactSplit=1, lane B
-# NOT_USED_YET), MultithreadedCollisions=0 saved: 61, no line. plugin_contact_split_hidden_off: core_wanted 5 (lane B
-# OFF), MultithreadedCollisions=1 saved: 53, no line.
+# Multithreaded Collisions (PK8 Stage B step 6): a v2 block offering ROW_CONTACT_SPLIT (rows 0x2003). The row shows
+# (CONTACT_SPLIT_ROW_MEASURED true since 967414769, ATN 12-06 after G-E1), so its saved value is written as CORE_SPLIT 8,
+# against the plugin's initial bit. plugin_contact_split_shown_off: core_wanted 13 (ContactSplit=1, lane B NOT_USED_YET),
+# MultithreadedCollisions=0 saved: 53, its "off" line. plugin_contact_split_shown_on: core_wanted 5 (lane B OFF),
+# MultithreadedCollisions=1 saved: 61, its "on" line.
 $collisions = '[Total War] 64-bit Attila: Multithreaded Collisions'
 # The port's settings revision 2 itself (every other case's ini holds Attila64SettingsRevision=2, so its saved keys
 # stay): rows 0x807 (CPU + effects), the render part WAITING, the slot OK, no revision key, KeepRenderCoreFree=0 and
@@ -373,10 +373,22 @@ $collisions = '[Total War] 64-bit Attila: Multithreaded Collisions'
 $effectsCases['plugin_settings_revision_2'] = @{ plugin = '1 2055 0 2 2055 0 0 7 1 1'; ini = @('KeepRenderCoreFree=0', 'EffectsOnAllCores=0')
                                                  bits = 55; line = "$effects Automatic"; no_revision = $true
                                                  forbid = @("$renderCore off", "$effects Off") }
-$effectsCases['plugin_contact_split_hidden_on'] = @{ plugin = '1 8195 0 2 8195 0 0 13 0 0 257'
-                                                     ini = @('MultithreadedCollisions=0'); bits = 61; forbid = @($collisions) }
-$effectsCases['plugin_contact_split_hidden_off'] = @{ plugin = '1 8195 0 2 8195 0 0 5 0 0 1025'
-                                                      ini = @('MultithreadedCollisions=1'); bits = 53; forbid = @($collisions) }
+$effectsCases['plugin_contact_split_shown_off'] = @{ plugin = '1 8195 0 2 8195 0 0 13 0 0 257'
+                                                     ini = @('MultithreadedCollisions=0'); bits = 53; line = "$collisions off"
+                                                     forbid = @("$collisions on") }
+$effectsCases['plugin_contact_split_shown_on'] = @{ plugin = '1 8195 0 2 8195 0 0 5 0 0 1025'
+                                                    ini = @('MultithreadedCollisions=1'); bits = 61; line = "$collisions on"
+                                                    forbid = @("$collisions off") }
+# Battle Hand-over (P8, A8 SHOULD-2): a v2 block offering ROW_HAND_OVER (rows 0x10003). While the row is hidden
+# (HAND_OVER_ROW_MEASURED false) the add-on writes no CORE_HAND_OVER_POINT 64, so a saved value waits.
+# plugin_hand_over_hidden_on: core_wanted 69 (HandOver=1, lane NOT_USED_YET), BattleHandOver=0 saved: 117, no line.
+# plugin_hand_over_hidden_off: core_wanted 5 (lane OFF), BattleHandOver=1 saved: 53, no line.
+# When HAND_OVER_ROW_MEASURED flips to true, this pair becomes a shown pair as Collisions' above, in the flip's commit.
+$handOver = '[Total War] 64-bit Attila: Battle Hand-over'
+$effectsCases['plugin_hand_over_hidden_on'] = @{ plugin = '1 65539 0 2 65539 0 0 69 0 0 65537'
+                                                 ini = @('BattleHandOver=0'); bits = 117; forbid = @($handOver) }
+$effectsCases['plugin_hand_over_hidden_off'] = @{ plugin = '1 65539 0 2 65539 0 0 5 0 0 262145'
+                                                  ini = @('BattleHandOver=1'); bits = 53; forbid = @($handOver) }
 foreach ($name in $effectsCases.Keys) {
   $case = $effectsCases[$name]
   $rows = ($case.plugin -split ' ')[1]
