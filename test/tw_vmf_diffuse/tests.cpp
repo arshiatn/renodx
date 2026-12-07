@@ -6,7 +6,8 @@
 // vMF diffuse S1 (designs/vmf_diffuse.md section 9, vmf_s0/s0_report.md 7-8): src/games/twattila/vmf_diffuse.hlsli
 // against its CPU twin (below: a float port of vmf_s0.cpp's Model / SigmaEq / Coeffs / FmTerm with the x2 series, the
 // fm ramp, R clamped to [0, 4] over the clamped base, c <= 0.999, the u_v fade, and ours: Eqs. 4-6's branch by r, not
-// alpha, as vmf_diffuse.hlsli does), and the twin against S0's walk and model. Both take their constants and S0's
+// alpha, and each order's term clamped at 0 (S2-0's VM-1), as vmf_diffuse.hlsli does), and the twin against S0's walk
+// and model. Both take their constants and S0's
 // tables from the one src/games/twattila/vmf_diffuse.h. The header runs in vmf_probe.hlsl on the GPU, compiled by fxc
 // (cs_5_0, D3D11) and dxc (cs_6_5, D3D12); dxc's cs_6_9 build is checked statically only.
 // Gates (each PASS / FAIL line):
@@ -37,7 +38,8 @@
 // Controls (each must FAIL its gate; CONTROL lines): the preprint's series without x2 (T0w; the probe against that
 // twin), the paper's Section 5 remap and beta 0 (T2's bond albedo; the probe against those twins), no fade (T4's
 // n.v <= 0 rule; the probe against that twin), every beta + 0.001 (the probe against that twin: the bar sees a one-digit
-// table slip), slider 50 % (T3), sigma(-u_v) - 0.001 (T2's denominator; the design's R2.2 c).
+// table slip), slider 50 % (T3), sigma(-u_v) - 0.001 (T2's denominator; the design's R2.2 c), no order clamp (the twin
+// and the probe against that twin: the records reach VM-1's clamp).
 // The median pin (d_vmf_s2s6_1207.md G-S8 / H-S2): vmf_diffuse.h's VMF_MEDIAN_RHO == 0.99f (S0's value, kept by S2-0's
 // far-depth sky test), and VmfRoughness(VMF_MEDIAN_RHO, slider) at 40 % and 100 % within 5e-5 of the design's 0.1561 and
 // 0.3903. Moving the constant fails it until the pin moves in the same commit (with its R-840 L1 line). Its control is
@@ -212,13 +214,17 @@ Orders OrdersOf(const Angles& angles, float r, float series, float back_shift = 
   };
 }
 
-// pi f at the microsurface albedo c (Eq. 7, Eq. 9's fm).
-float PiF(const Orders& orders, float c, float r) {
+// pi f at the microsurface albedo c (Eq. 7, Eq. 9's fm); `order_clamp`: each order's term clamped at 0 (the header's
+// form since S2-0's VM-1; false: S0's model, the port check's reference, and VM-1's control).
+float PiF(const Orders& orders, float c, float r, bool order_clamp) {
   const float root = std::sqrt(1.f - c);
   const float ck = ((-0.453f * (1.f - c)) - (0.544f * root) + 1.f) / ((1.429f * root) + 1.f);
   const float ca = c * std::pow((1.169f * root) + 1.f, -std::atan((((r - 0.265f) * r) + 0.0225f) * Erf(root)));
-  return (c * (orders.single + (c * (orders.second + (c * orders.third)))))
-         + (VMF_PI * 0.384f * orders.fm_shape * ck * (ca - 0.342f) * ca);
+  const float lowest = (order_clamp ? 0.f : -std::numeric_limits<float>::infinity());
+  const float single = std::max(orders.single, lowest);
+  const float second = std::max(orders.second, lowest);
+  const float third = std::max(orders.third, lowest);
+  return (c * (single + (c * (second + (c * third))))) + (VMF_PI * 0.384f * orders.fm_shape * ck * (ca - 0.342f) * ca);
 }
 
 // How c follows the base: S0's beta table (brightness kept), beta 0 (c = base, the physical form) or the paper's
@@ -230,6 +236,7 @@ struct TwinOptions {
   AlbedoMatch match = AlbedoMatch::TABLE;
   bool fade = true;
   float beta_offset = 0.f;
+  bool order_clamp = true;
 };
 
 // The beta table at (r, albedo), bilinear as the header's separable sum of clamped ramps (rows, then columns).
@@ -280,7 +287,7 @@ std::array<float, 3> TwinLobe(float n_dot_l, float n_dot_v, float l_dot_v, const
       case AlbedoMatch::NONE:
         break;
     }
-    const float ratio = std::clamp(PiF(orders, c, r) / albedo, 0.f, VMF_LOBE_MAX);
+    const float ratio = std::clamp(PiF(orders, c, r, options.order_clamp) / albedo, 0.f, VMF_LOBE_MAX);
     lobe[channel] = 1.f + (fade * (ratio - 1.f));
   }
   return lobe;
@@ -431,6 +438,7 @@ int main(int argc, char** argv) {
   // T0p / T0w and the series control.
   {
     double port_worst = 0;
+    double clamp_moved = 0;  // VM-1's largest change at T0's points (u >= 0.2), printed
     std::string walk_cells;
     std::string printed_cells;
     bool walk_ok = true;
@@ -452,9 +460,12 @@ int main(int argc, char** argv) {
         const Angles angles = AnglesOf(u_l, u_v, static_cast<float>(l_dot_v));
         const float r = static_cast<float>(point.r);
         const float c = static_cast<float>(point.c);
-        const double f = PiF(OrdersOf(angles, r, 2.f), c, r) / VMF_PI;
-        const double printed = PiF(OrdersOf(angles, r, 1.f), c, r) / VMF_PI;
-        port_worst = std::max(port_worst, std::abs((f / point.model) - 1.0));
+        const Orders orders = OrdersOf(angles, r, 2.f);
+        const double port = PiF(orders, c, r, false) / VMF_PI;
+        const double f = PiF(orders, c, r, true) / VMF_PI;
+        const double printed = PiF(OrdersOf(angles, r, 1.f), c, r, true) / VMF_PI;
+        port_worst = std::max(port_worst, std::abs((port / point.model) - 1.0));
+        clamp_moved = std::max(clamp_moved, std::abs((f / port) - 1.0));
         walk_squares += ((f / point.walk) - 1.0) * ((f / point.walk) - 1.0);
         printed_squares += ((printed / point.walk) - 1.0) * ((printed / point.walk) - 1.0);
         ++last;
@@ -467,9 +478,10 @@ int main(int argc, char** argv) {
       printed_cells += format(" r%.3f/c%.1f %.1f%%", T0_POINTS[first].r, T0_POINTS[first].c, 100 * printed_rms);
       first = last;
     }
-    gate("T0p twin vs S0's double model (2040 points)", port_worst <= 1e-4,
+    gate("T0p twin (orders unclamped, as S0's model) vs S0's double model (2040 points)", port_worst <= 1e-4,
          format("max relative %.2e (<= 1e-4)", port_worst));
-    gate("T0w twin vs S0's walk, rms per (r, c) <= 3 %", walk_ok, walk_cells);
+    gate("T0w twin vs S0's walk, rms per (r, c) <= 3 %", walk_ok,
+         walk_cells + format(" (the order clamp moves f by <= %.2e here)", clamp_moved));
     control("T0w with the preprint's series (no x2), every cell r >= 0.05 over 3 %", printed_fails_everywhere,
             printed_cells);
   }
@@ -951,9 +963,9 @@ int main(int argc, char** argv) {
   const std::vector<std::vector<ProbeOutput>> control_twins = {
       twin_outputs({.series = 1.f}), twin_outputs({.match = AlbedoMatch::REMAP}),
       twin_outputs({.match = AlbedoMatch::NONE}), unfaded,
-      twin_outputs({.beta_offset = 0.001f})};
-  const std::array<const char*, 5> control_names = {"the preprint's series (no x2)", "the Section 5 remap", "beta 0",
-                                                    "no fade", "every beta + 0.001"};
+      twin_outputs({.beta_offset = 0.001f}), twin_outputs({.order_clamp = false})};
+  const std::array<const char*, 6> control_names = {"the preprint's series (no x2)", "the Section 5 remap", "beta 0",
+                                                    "no fade", "every beta + 0.001", "no order clamp (VM-1)"};
   // The worst |a - b| / max(|b|, 1) over every output of every record (non-finite: infinity), and where.
   const auto difference = [&](const std::vector<ProbeOutput>& outputs, const std::vector<ProbeOutput>& reference,
                               std::string* where) {
@@ -1000,6 +1012,13 @@ int main(int argc, char** argv) {
               format("max %.2e", control_worst));
     }
   };
+  // The records reach VM-1's clamp: the twin without it differs past the probe's bar (so the probe's control can fail).
+  {
+    std::string where;
+    const double worst = difference(twin, control_twins[5], &where);
+    control("twin against the twin with no order clamp (VM-1), <= 1e-4 x max(|twin|, 1)", worst > SAME_CODE,
+            format("max %.2e, %s", worst, where.c_str()));
+  }
   if (cpu_only) return finish();
 
   const std::filesystem::path probe_path =
