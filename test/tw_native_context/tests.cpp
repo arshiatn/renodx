@@ -1345,6 +1345,7 @@ int main() {
         const std::unique_lock lock(runtime.mutex);
         runtime.settings = frame.settings;
         runtime.bounced_frame = (frame.bounced ? runtime.frame - 1 : UINT64_MAX);
+        runtime.applied_bounce_frame = runtime.bounced_frame;
         runtime.lights_last = frame.lights;
       }
       std::vector<core::LocalLight> old_last = frame.lights;

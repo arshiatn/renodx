@@ -396,8 +396,8 @@ inline bool Trace(ID3D11DeviceContext* context) {
 }
 
 // At the tiled lighting's dispatch, after Trace: Path-Traced Ambient's black probes (t34) while the paths bring the sky
-// (their bounce traced the frame before: a frame without it keeps the game's ambient); the traced reflections in place of
-// its screen-space ones (t6: the same lerp over the probes, reflected light by the share of rays that met something);
+// (their bounce traced or kept the frame before: a frame without it keeps the game's ambient); the traced reflections in
+// place of its screen-space ones (t6: the same lerp over the probes, reflected light by the share of rays that met something);
 // without them the traced specular occlusion merged into the screen-space ones (rt_specular_merge: the probes' share times
 // it). Either way the lighting's own SSDO reflection occlusion (SSDOParams.y on the probes' share) is left out: ours
 // replaces it (else the probes' share is occluded twice). The game's put back after the dispatch (RestoreLightingInputs).

@@ -238,6 +238,7 @@ struct DeviceObjects {
   std::array<ShTargets, 2> history_sh;
   ShTargets denoised_sh;
   bool sh_traced = false;  // the last trace was the screen-space one with it on (the rays' have none)
+  bool traced_rays = false;  // `traced` holds the rays' bounce (the screen-space trace writes over it)
   uint64_t traced_frame = UINT64_MAX;
   float texel_centre = 0.f;  // the last trace's LightBounceConstants::texel_centre (its history's)
 };
@@ -262,9 +263,9 @@ inline float PowerOfTwo(float exponent, float most) {
 
 static Runtime runtime;
 // The trace through rays (rt_scene.hpp: the prepared light's first level, its texels' size and scale, the raw target;
-// false: the screen-space trace); null: off.
+// `traced_kept`: `traced` holds the rays' last bounce; false: the screen-space trace); null: off.
 using RayTracedTrace = bool (*)(ID3D11DeviceContext* context, ID3D11Texture2D* prepared_light, UINT width, UINT height, UINT scale,
-                                ID3D11Texture2D* traced);
+                                ID3D11Texture2D* traced, bool traced_kept);
 static std::atomic<RayTracedTrace> ray_traced_trace = nullptr;
 
 // The shaders and states on `device`, then the textures for this light buffer and scale (with `directional`
@@ -330,6 +331,7 @@ inline bool Prepare(ID3D11DeviceContext* context, ID3D11Device* device, const D3
   objects.history_sh = {};
   objects.denoised_sh = {};
   objects.sh_traced = false;
+  objects.traced_rays = false;
   objects.light_desc = light_desc;
   objects.light_view_format = light_view_format;
   objects.bounce_scale = scale;
@@ -643,11 +645,14 @@ constexpr auto OnSunDraw = []<typename T, typename Context>(
         native->Draw(3, 0);
       }
 
-      // The trace through rays when ray tracing has it (the prepared textures no longer targets; it reads their first level).
+      // The trace through rays when ray tracing has it, or their last bounce kept (TraceLightBounce; the prepared
+      // textures no longer targets: it reads their first level).
       native->OMSetRenderTargets(0, nullptr, nullptr);
       const bool rays = ray_traced != nullptr
                         && ray_traced(native, objects.prepared_light.texture.Get(), static_cast<UINT>(trace_viewport.Width),
-                                      static_cast<UINT>(trace_viewport.Height), scale, objects.traced.texture.Get());
+                                      static_cast<UINT>(trace_viewport.Height), scale, objects.traced.texture.Get(),
+                                      objects.traced_rays);
+      objects.traced_rays = rays;
       // The apply weighs the texels where this trace took them: the rays' at their block's centre pixel (scale / 2 off the
       // top-left the screen-space trace's sit at: weighed there, their light, torches' too, came out that far toward the
       // top-left; at a crack, light from its lit side onto the dark one).
