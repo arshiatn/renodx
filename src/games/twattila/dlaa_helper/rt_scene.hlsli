@@ -323,9 +323,9 @@ bool Occluded(float3 origin, float3 direction, float range, uint instances) {
 
 // The nearest surface among `instances` along a ray toward the sun (alpha-tested as Occluded; its query, committed:
 // CommittedStatus says whether one was). Past MAX_CANDIDATES alpha-tested surfaces the last counts: blocked, as
-// Occluded's rays are; TraceSurface's cut-out leg keeps it, so X09's one visibility kind (SURFACE_OCCLUDED's
-// Occluded(CUT_OUTS)) holds until both legs move together (P14b). The trace pass's sun, ambient and Light Through
-// Leaves rays take OCCLUDED_REACHING instead of Occluded's rule (D-3).
+// Occluded's rays are. The trace pass's sun, ambient and Light Through Leaves rays take OCCLUDED_REACHING instead
+// of Occluded's rule (D-3); TraceSurface's cut-out leg and OccludedSolid's cut-out query take TRACE_SURFACE_TESTED's
+// (P14b).
 #define TRACE_NEAREST(query, ray, instances)                                                       \
   SCENE_QUERY(RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES) query;                                            \
   query.TraceRayInline(scene, scene_ray_flags, (instances), (ray));                                  \
@@ -477,26 +477,6 @@ static bool OccludedReaching(float3 origin, float3 direction, float range, uint 
 #define OCCLUDED_KIND_A(origin, direction, range, instances) Occluded(origin, direction, range, instances)
 #endif
 
-// Whether a solid surface lies along a ray: alpha-tested ones are culled in the hardware (the solid parts of leaves with
-// opacity micromaps stay), the smoke's and the grass's instances left out (a culled blade blocks nothing, and the ray
-// walked every field it crossed). A ray goes on through every culled one (through a canopy 5x the cost of alpha tests
-// ending at the first leaf), so only from surfaces facing away from the sun. Solid cut-outs (CUT_OUTS: a fence, a thatched
-// house) block where their alpha test passes, in a query of their own: culled with the leaves, every part of a building
-// without a known micromap state (its bake on its way; a wall's triangle over more than a texture's width is unknown
-// opaque, rt_omm_uvs) let the sun through onto what faces away in its shadow (ATN's debug41). Told apart from leaves'
-// candidates in one query's loop, dense leaves cost the paths 2 to 4 times as much (4K harness leaf storm).
-bool OccludedSolid(float3 origin, float3 direction, float range) {
-  RayDesc ray;
-  ray.Origin = origin;
-  ray.Direction = direction;
-  ray.TMin = 0.f;
-  ray.TMax = range;
-  SCENE_QUERY(RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES | RAY_FLAG_CULL_NON_OPAQUE) query;
-  query.TraceRayInline(scene, RAY_FLAG_NONE, NO_GRASS_SMOKE, ray);
-  query.Proceed();
-  return query.CommittedStatus() == COMMITTED_TRIANGLE_HIT || Occluded(origin, direction, range, CUT_OUTS);
-}
-
 // TRACE_SURFACE's alpha-tested query (no micromaps, or LEAF_MICROMAPS off): REACHING_LOOP's rule (P14, d_p14_1205
 // option C; unified_pt.md A00.7). A call with nothing committed by the 65th candidate went on as a miss: the sky in the
 // paths and reflections, no light in the Light Bounce, where an uncapped test finds a leaf or the ground behind the
@@ -510,6 +490,11 @@ bool OccludedSolid(float3 origin, float3 direction, float range) {
 // - dv-P1: past FAR_CANDIDATES the nearest so far is kept (RTXPT's scatter ray keeps the nearest, uncapped).
 // - dv-P5: RAY_FLAG_NONE, the samples' flags as before (never 2-state: Fast Leaf Shadows leaves them).
 // - dv-P6: past FAR_CANDIDATES the scene is TraceSurface's culled one with Leaves on, without its cut-out leg.
+// P14b (R-712, d_p14 4.5): TraceSurface's cut-out leg and OccludedSolid's cut-out query take the same rule (their
+// instances CUT_OUTS, scene_ray_flags as TRACE_NEAREST / Occluded had): a cut-out past MAX_CANDIDATES no longer
+// blocks (its 65th candidate committed, a clear part) where its sample went on; one past FAR_CANDIDATES without a
+// baked micromap is culled (lighter), as G1-C's. The cut-out leg's near cap is the far cap too (P14C): it keeps the
+// nearest pass, so OccludedSolid's cut-out query toward its sample does not meet a nearer one.
 // Lab arms only (never a player's), its own (dv-P7: TRACE_NEAREST_UNCAPPED moves rt_trace's sun too):
 // SURFACE_UNCAPPED (G-P14's exact arm), SURFACE_CULLED_AT_CAP (option A alone: the re-trace at the 65th),
 // CONTROL_SURFACE_NO_CONTINUATION (B' alone), MUTANT_SURFACE_65TH (the 65th commits) and MUTANT_SURFACE_CAP_32 (a miss
@@ -563,6 +548,27 @@ static bool SurfaceTestedOccluded(float3 origin, float3 direction, float range, 
   REACHING_LOOP(query, RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES, ray,
                 scene_ray_flags, instances, SURFACE_CANDIDATES, far_candidates, continues)
   return query.CommittedStatus() == COMMITTED_TRIANGLE_HIT;
+}
+
+// Whether a solid surface lies along a ray: alpha-tested ones are culled in the hardware (the solid parts of leaves with
+// opacity micromaps stay), the smoke's and the grass's instances left out (a culled blade blocks nothing, and the ray
+// walked every field it crossed). A ray goes on through every culled one (through a canopy 5x the cost of alpha tests
+// ending at the first leaf), so only from surfaces facing away from the sun. Solid cut-outs (CUT_OUTS: a fence, a thatched
+// house) block where their alpha test passes, in a query of their own: culled with the leaves, every part of a building
+// without a known micromap state (its bake on its way; a wall's triangle over more than a texture's width is unknown
+// opaque, rt_omm_uvs) let the sun through onto what faces away in its shadow (ATN's debug41). Told apart from leaves'
+// candidates in one query's loop, dense leaves cost the paths 2 to 4 times as much (4K harness leaf storm).
+bool OccludedSolid(float3 origin, float3 direction, float range) {
+  RayDesc ray;
+  ray.Origin = origin;
+  ray.Direction = direction;
+  ray.TMin = 0.f;
+  ray.TMax = range;
+  SCENE_QUERY(RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES | RAY_FLAG_CULL_NON_OPAQUE) query;
+  query.TraceRayInline(scene, RAY_FLAG_NONE, NO_GRASS_SMOKE, ray);
+  query.Proceed();
+  return query.CommittedStatus() == COMMITTED_TRIANGLE_HIT
+         || SurfaceTestedOccluded(origin, direction, range, CUT_OUTS);
 }
 
 // Whether TRACE_SURFACE's surfaces block a ray (the smoke and the grass left out): the visibility of the samples its rays
@@ -629,8 +635,8 @@ struct SurfaceHit {
   hit.object_to_world = query.CommittedObjectToWorld3x4();      \
   SURFACE_TAKE_HIT_OBJECT(query)
 
-// The culled query's nearest solid hit, then the solid cut-outs (CUT_OUTS) up to it, alpha-tested as TRACE_NEAREST (as
-// Occluded, the sun's and the lights' rays, and OccludedSolid's second query see them), the nearer kept. ours (X10, critic
+// The culled query's nearest solid hit, then the solid cut-outs (CUT_OUTS) up to it, alpha-tested under
+// TRACE_SURFACE_TESTED's rule (as OccludedSolid's second query sees them, P14b), the nearer kept. ours (X10, critic
 // rt_core B2): culled with the leaves, a cut-out's micro-triangles of no known state (its bake on its way; a wall's
 // triangle over more than a texture's width is unknown opaque, rt_omm_uvs) were holes to the paths, the bounce, SHaRC and
 // the reflections: light through thatched houses, fences, palisades; PathRadiance's sky test covered its misses only.
@@ -663,7 +669,8 @@ SurfaceHit TraceSurface(RayDesc ray) {
     SURFACE_TAKE(hit, solid)
     ray.TMax = hit.ray_t;
   }
-  TRACE_NEAREST(cut_out, ray, CUT_OUTS)
+  REACHING_LOOP(cut_out, RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES, ray, scene_ray_flags, CUT_OUTS, SURFACE_FAR_CANDIDATES,
+                SURFACE_FAR_CANDIDATES, SURFACE_CONTINUES)
   if (cut_out.CommittedStatus() == COMMITTED_TRIANGLE_HIT) {
     SURFACE_TAKE(hit, cut_out)
   }
