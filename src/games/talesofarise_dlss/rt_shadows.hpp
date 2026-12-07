@@ -935,8 +935,8 @@ inline bool Fail(const std::string& reason) {
 }
 
 // The D3D12 queue stopped (a wait, reset or signal failed): with the device's removed reason, read here at the failure
-// (the device may have been removed after a check before the waits), else the failed call's own code (an out-of-memory
-// Signal on a healthy device).
+// (the device may have been removed after a check before the waits), else the failed Reset's or Signal's own code (an
+// out-of-memory on a healthy device; a failed wait passes none).
 inline bool QueueStopped(HRESULT failed_call = S_OK) {
   const HRESULT removed = state.gpu.device12->GetDeviceRemovedReason();
   const HRESULT shown = FAILED(removed) ? removed : failed_call;
@@ -1727,10 +1727,11 @@ inline bool Trace(ID3D11DeviceContext* context) {
   // The frame FRAMES_IN_FLIGHT back is done: its characters' records and pool ranges are free, its compacted sizes
   // readable. A removed device passes the waits (its fences read all ones) and the resets: its removed reason says it.
   if (FAILED(gpu.device12->GetDeviceRemovedReason()) || !internal::WaitFor(gpu.allocator_values[slot])
-      || !internal::WaitFor(gpu.frame_fences[ring]) || FAILED(gpu.allocators[slot]->Reset())
-      || FAILED(gpu.list->Reset(gpu.allocators[slot].Get(), nullptr))) {
+      || !internal::WaitFor(gpu.frame_fences[ring])) {
     return internal::QueueStopped();
   }
+  if (const HRESULT reset = gpu.allocators[slot]->Reset(); FAILED(reset)) return internal::QueueStopped(reset);
+  if (const HRESULT reset = gpu.list->Reset(gpu.allocators[slot].Get(), nullptr); FAILED(reset)) return internal::QueueStopped(reset);
   auto* list = gpu.list.Get();
   const auto uav_barrier = internal::UavBarrier();
   ID3D12DescriptorHeap* heaps[] = {gpu.descriptors.Get()};
@@ -2450,9 +2451,16 @@ inline LightingResult TraceLighting(ID3D11DeviceContext* context, const std::arr
   context->Flush();
 
   const uint32_t slot = gpu.submissions % internal::FRAMES_IN_FLIGHT;
-  if (FAILED(gpu.device12->GetDeviceRemovedReason()) || !internal::WaitFor(gpu.allocator_values[slot])
-      || FAILED(gpu.allocators[slot]->Reset()) || FAILED(gpu.list->Reset(gpu.allocators[slot].Get(), nullptr))) {
+  if (FAILED(gpu.device12->GetDeviceRemovedReason()) || !internal::WaitFor(gpu.allocator_values[slot])) {
     internal::QueueStopped();
+    return {};
+  }
+  if (const HRESULT reset = gpu.allocators[slot]->Reset(); FAILED(reset)) {
+    internal::QueueStopped(reset);
+    return {};
+  }
+  if (const HRESULT reset = gpu.list->Reset(gpu.allocators[slot].Get(), nullptr); FAILED(reset)) {
+    internal::QueueStopped(reset);
     return {};
   }
   auto* list = gpu.list.Get();
