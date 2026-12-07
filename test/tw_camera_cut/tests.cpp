@@ -1,6 +1,6 @@
 // CUT-T1 (d7_camera_cut_reset.md section 4): camera_cut::Test on synthetic camera paths C1-C13, the mutants M1-M9
 // (each must fail a case), the unchanged copy (must pass and equal the header bit for bit), an A/A run, ns per call;
-// and anti_aliasing.hpp Apply's view_of against the three view products it replaced (same floats, bit for bit).
+// and anti_aliasing.hpp's CameraView (was Apply's view_of) against the three view products it replaced (same floats, bit for bit).
 // `tw_camera_cut.exe replay <camera_cut.tsv> [move_limit]`: recomputes every decision of a
 // RENODX_TW_TEST_CAMERA_CUT=log: file (must equal the add-on's bit for bit at the header's limit) and prints the move /
 // turn distributions per fps band. CPU only: the header has no D3D and no picture.
@@ -63,7 +63,7 @@ Pose At(std::array<double, 3> position, double yaw = 0., double pitch = 0., doub
 
 using TestFunction = std::function<Measure(const Pose&, const Pose&, float, float, Tracker*)>;
 
-// The add-on's Apply on a path: frame 0 and gaps start from rest; `stamp_every_frame` false = M9 (the clock read on
+// The add-on's NoteCamera (was Apply) on a path: frame 0 and gaps start from rest; `stamp_every_frame` false = M9 (the clock read on
 // tested frames only, so a gap's seconds add to the next tested frame's).
 std::vector<Measure> RunPath(const std::vector<Frame>& path, float move_limit, const TestFunction& test,
                              bool stamp_every_frame = true) {
@@ -427,7 +427,7 @@ int main(int argc, char** argv) {
   const double nanoseconds =
       std::chrono::duration<double, std::nano>(std::chrono::steady_clock::now() - start).count() / CALLS;
   std::printf("INFO %.1f ns per call (%d cuts)\n", nanoseconds, cut_count);
-  // anti_aliasing.hpp Apply's view_of (one lambda) against the three products it replaced (the camera cut's pose_of:
+  // anti_aliasing.hpp's CameraView (Apply's view_of until R-700) against the three products it replaced (the camera cut's pose_of:
   // a `sum` per row 0-2 / column 0-2; Ray Reconstruction's: a `sum` per element, transposed into world_to_view; frame
   // generation's: `+=` into a zeroed array): copied verbatim, every element bit-equal over random cameras whose values
   // span 2^-20..2^20 with both signs.
