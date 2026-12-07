@@ -32,6 +32,7 @@
 #include "game_code.hpp"
 #include "hooks.hpp"
 #include "loader_api.h"
+#include "node_clears.hpp"
 #include "patcher.hpp"
 #include "plugin_block.h"
 #include "sites.h"
@@ -52,7 +53,7 @@ inline constexpr std::array<std::array<char, ROW_WORD_CAPACITY>, ROW_COUNT> ROW_
     {"bone flush"}, {"pass draw"},        {"battle core"}, {"unit lod"},       {"model detail"},
     {"shadow map"}, {"grass"},            {"grass cells"}, {"campaign trees"}, {"sprites"},
     {"game code"},  {"parallel effects"}, {"battle step"}, {"contact split"},  {"sprite shadows"},
-    {"soldier parts"}, {"hand over"}, {"animation pages"}}};
+    {"soldier parts"}, {"hand over"}, {"animation pages"}, {"node clears"}, {"list warm"}}};
 static_assert(std::ranges::none_of(ROW_WORDS, [](const auto& word) { return word.front() == 0 || word.back() != 0; }),
               "a word for every row, with its zero byte");
 // The rows with a site in this build; the rows line shows the others as "-".
@@ -63,7 +64,7 @@ inline constexpr uint32_t ROWS_WITH_SITES = [] {
   }
   return rows;
 }();
-inline constexpr size_t ROWS_LINE_CAPACITY = 320;
+inline constexpr size_t ROWS_LINE_CAPACITY = 384;
 static_assert([] {
   size_t length = 1;  // the terminating zero
   for (const auto& word : ROW_WORDS) {
@@ -343,6 +344,15 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
       (animation_pages >= ANIMATION_PAGES_MIN && animation_pages <= ANIMATION_PAGES_MAX);
   const bool animation_pages_written = (animation_pages_in_range && dx11_route);
   const auto animation_pages_bits = static_cast<uint32_t>(animation_pages);  // the bytes the data site gets
+  // The plugin's own code near the game so far and where the first of it starts (game_code.hpp LEAD_GAP_BYTES).
+  size_t near_code_ours = 0;
+  const uint8_t* near_code_first = nullptr;
+  const auto count_near_code = [&near_code_ours, &near_code_first](const void* taken, size_t bytes) {
+    if (near_code_ours == 0) {
+      near_code_first = static_cast<const uint8_t*>(taken);
+    }
+    near_code_ours += bytes;
+  };
   for (size_t index = 0; index < SITES.size(); ++index) {
     const Site& site = SITES[index];
     const auto row = static_cast<Row>(site.row);
@@ -392,11 +402,16 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
         std::memcpy(applied_sites[index].bytes.data(), reinterpret_cast<const void*>(uintptr_t{site.address}),
                     site.length);
         applied_sites[index].applied = true;
+        count_near_code(original, LOADER_HOOK_BYTES);
       }
     } else if (check.refusal == REFUSAL_NONE && site.kind == SITE_MID) {
       check.refusal = ApplyMidSite(*api, site, reinterpret_cast<trampoline::MidHandler>(REPLACEMENTS[site.label]),
                                    MID_SITE_GATES[site.label].word, MID_SITE_GATES[site.label].mask,
                                    &applied_sites[index]);
+      if (check.refusal == REFUSAL_NONE) {
+        count_near_code(static_cast<const uint8_t*>(applied_sites[index].original) - trampoline::MID_GATE_BYTES,
+                        trampoline::MID_STUB_FIXED_BYTES + site.length);
+      }
     } else if (check.refusal == REFUSAL_NONE && site.kind == SITE_DATA) {
       ApplyData(site, (animation_pages_written ? reinterpret_cast<const uint8_t*>(&animation_pages_bits) : nullptr),
                 &applied_sites[index]);
@@ -451,12 +466,14 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
     uintptr_t stubs_address = 0;
     // With no stub to place (every site of the row check only) no code memory is taken.
     if (stubs_wanted && game_code::LAYOUT.bytes != 0) {
-      // First with the gap in front, then without it (ours: without the gap the results are the same, only the speed
-      // rule of game_code.hpp's LEAD_GAP_BYTES is not kept).
-      size_t lead = game_code::LEAD_GAP_BYTES;
+      // In front of the stubs, the part of the gap the plugin's earlier blocks do not cover (std::min: with more of
+      // them than the gap the lead is 0, not a wrapped size). First with that lead, then without it (ours: without the
+      // gap the results are the same, only the speed rule of game_code.hpp's LEAD_GAP_BYTES is not kept); with no lead
+      // there is no smaller request to make, and the row stays out.
+      size_t lead = game_code::LEAD_GAP_BYTES - std::min(game_code::LEAD_GAP_BYTES, near_code_ours);
       const size_t aligned_bytes = (game_code::BLOCK_ALIGNMENT - 1) + game_code::LAYOUT.bytes;
       auto* memory = static_cast<uint8_t*>(api->code_near_game(lead + aligned_bytes));
-      if (memory == nullptr) {
+      if (memory == nullptr && lead != 0) {
         lead = 0;
         memory = static_cast<uint8_t*>(api->code_near_game(aligned_bytes));
       }
@@ -522,6 +539,36 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
       if (stub_words_length != 0) {
         loader->log("renodx_attila64: game code stubs %#zx..%#zx (%s)", stubs_address,
                     stubs_address + game_code::LAYOUT.bytes, stub_words);
+        // The plugin's earlier blocks as they are now, for the first battle tick's compare (game_code.hpp
+        // LEAD_GAP_BYTES). The tick reads them on the game's main thread, so they are noted only when they are one
+        // run in front of the stubs in the loader's page and every byte up to the stubs is committed memory that can
+        // be read; anything else is not read, here or there, and said here.
+        const auto* stubs_start = reinterpret_cast<const uint8_t*>(stubs_address);
+        if (near_code_first != nullptr) {
+          const char* unread = nullptr;
+          if (near_code_first >= stubs_start
+              || static_cast<size_t>(stubs_start - near_code_first) > LOADER_PAGE_BYTES) {
+            unread = "not one run in front of its stubs";
+          }
+          for (const uint8_t* region_start = near_code_first; unread == nullptr && region_start < stubs_start;) {
+            constexpr DWORD READABLE = PAGE_READONLY | PAGE_READWRITE | PAGE_WRITECOPY | PAGE_EXECUTE_READ
+                                       | PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY;
+            MEMORY_BASIC_INFORMATION region = {};
+            if (VirtualQuery(region_start, &region, sizeof(region)) == 0 || region.State != MEM_COMMIT
+                || (region.Protect & PAGE_GUARD) != 0 || (region.Protect & READABLE) == 0) {
+              unread = "not all readable memory up to its stubs";
+            }
+            region_start = static_cast<const uint8_t*>(region.BaseAddress) + region.RegionSize;
+          }
+          if (unread == nullptr) {
+            near_code_watch.start = near_code_first;
+            near_code_watch.bytes = static_cast<size_t>(stubs_start - near_code_first);
+            near_code_watch.hash = battle_step::Fnv1a<uint64_t>(near_code_watch.start, near_code_watch.bytes);
+          } else {
+            loader->log("renodx_attila64: near code before the game code row: %s (from %p), not compared", unread,
+                        static_cast<const void*>(near_code_first));
+          }
+        }
       }
     }
   }
@@ -690,6 +737,11 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
     }
     battle_step::SetLane(&block, lane, engine.lane_shift);
   }
+  // The node clears row (node_clears.hpp) runs only on the game's code as read: here once its hook is in, and again
+  // at the game's start, where its pool is made. No thread is made under this init.
+  if ((block.rows_applied & RowBit(ROW_NODE_CLEARS)) != 0) {
+    node_clears::state.start_pending.store(node_clears::CheckGameCode(*api), std::memory_order_relaxed);
+  }
   // A test key: the core count the contact split's helper cap uses in place of the CPU's. With the row's site in,
   // whatever its code check said; nothing else reads the key.
   if ((block.rows_applied & RowBit(ROW_CONTACT_SPLIT)) != 0) {
@@ -817,6 +869,18 @@ extern "C" __declspec(dllexport) void attila64_plugin_game_started(const LoaderA
             || !engine.check_code(*loader))) {
       engine.code_read->store(false, std::memory_order_relaxed);
       battle_step::SetLane(&block, RefusedLane(engine), engine.lane_shift);
+    }
+  }
+  // The node clears row by the same rule, at the first start only (it takes init's result): its code after the
+  // loader's late writes, then its pool. With both, this thread is the game's main thread, from which on the row's
+  // hook runs the transcription; without a pool the hook stays the game's function, as the transcription could never
+  // split. A second start changes nothing. The exchange comes first on purpose: every start takes the flag.
+  if (node_clears::state.start_pending.exchange(false, std::memory_order_relaxed)
+      && (block.rows_changed.load(std::memory_order_relaxed) & RowBit(ROW_NODE_CLEARS)) == 0
+      && node_clears::CheckGameCode(*loader)) {
+    node_clears::StartPool(*loader);
+    if (node_clears::state.pool_threads != 0) {
+      node_clears::state.main_tid.store(GetCurrentThreadId(), std::memory_order_release);
     }
   }
   // The engine values, once: the game's static constructors have built them, and its sound start (the reader of the

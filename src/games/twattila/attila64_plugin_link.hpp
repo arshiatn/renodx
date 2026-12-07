@@ -113,11 +113,14 @@ static_assert(std::ranges::any_of(plugin::TWEAKS, [](const plugin::TweakEntry& e
   return entry.loader_writes && entry.name == EFFECTS_SLOT;
 }), "tweaks.h lists the loader's effect value");
 // The rows whose refusal raises the "could not turn on every engine option" note: all but the CPU row (refused, its rows
-// hide and the plugin's log says why) and, while HAND_OVER_ROW_MEASURED is false, the hand-over row: it has no line on
-// the page yet, and its switch is off for every player. deviation: from p8.md 8.3 (A8 removes the mask), because the
-// row stays hidden until G-E2 and ATN's battle: the mask goes with the flag.
+// hide and the plugin's log says why), the hand-over row while HAND_OVER_ROW_MEASURED is false (no line on the page yet,
+// its switch off for every player), the node clears row (no settings row yet: nothing on the page to act on; the
+// plugin's log says why) and the list warm row (no settings row: nothing to act on; the plugin's log says why).
+// deviation: from p8.md 8.3 (A8 removes the mask), because the hand-over row stays hidden until G-E2 and ATN's battle:
+// its mask goes with the flag.
 inline constexpr uint32_t KNOWN_ROWS = ((1u << plugin::ROW_COUNT) - 1u) & ~plugin::RowBit(plugin::ROW_CPU_PLACEMENT) &
-                                       ~(HAND_OVER_ROW_MEASURED ? 0u : plugin::RowBit(plugin::ROW_HAND_OVER));
+                                       ~(HAND_OVER_ROW_MEASURED ? 0u : plugin::RowBit(plugin::ROW_HAND_OVER)) &
+                                       ~plugin::RowBit(plugin::ROW_NODE_CLEARS) & ~plugin::RowBit(plugin::ROW_LIST_WARM);
 
 // plugin_block.h's ini names in ReShade's narrow form (the plugin reads them as UTF-16; they are ASCII).
 template <size_t N>
