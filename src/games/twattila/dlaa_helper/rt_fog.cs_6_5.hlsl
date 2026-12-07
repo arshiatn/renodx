@@ -20,7 +20,8 @@ RWTexture2D<float4> fog_lights : register(u34);
 
 // The local lights' light at a point of the fog: one light picked by what it gives there (its colour's brightness times
 // its shader's falloff, rt_scene.hlsli LightLinear; reservoir sampling with one number), weighted back by its odds,
-// through a shadow ray that the smoke it meets dims.
+// through a shadow ray that the smoke it meets dims. Its shadow ray and the sun's below are kind A (D-3 O-3, R-711):
+// OCCLUDED_KIND_A.
 float3 FogLightAt(float3 at, float u) {
   float total = 0.f;
   uint picked = 32u;
@@ -45,7 +46,7 @@ float3 FogLightAt(float3 at, float u) {
   const float3 to_light = lights[picked].xyz - at;
   const float light_distance = length(to_light);
   const float reach = light_distance - min(LIGHT_CLEARANCE, 0.5f * light_distance);
-  if (light_distance <= 1e-3f || Occluded(at, to_light / light_distance, reach, NO_GRASS_SMOKE)) {
+  if (light_distance <= 1e-3f || OCCLUDED_KIND_A(at, to_light / light_distance, reach, NO_GRASS_SMOKE)) {
     return 0.f;
   }
   const float falloff = saturate(1.f - (light_distance / max(lights[picked].w, 1e-3f)));
@@ -115,7 +116,7 @@ void main(uint3 id : SV_DispatchThreadID) {
     // Squared spacing: a point at `along` stands for a stretch in proportion to it.
     const float along = (index + jitter) / FOG_SAMPLES;
     const float3 at = camera + direction * min(along * along * range, last);
-    if (toward_sun.w != 0.f && !Occluded(at, toward_sun.xyz, FOG_SUN_RANGE, NO_GRASS_SMOKE)) {
+    if (toward_sun.w != 0.f && !OCCLUDED_KIND_A(at, toward_sun.xyz, FOG_SUN_RANGE, NO_GRASS_SMOKE)) {
       lit += along * SmokeTransmittance(at, toward_sun.xyz, FOG_SUN_RANGE, 2u);
     }
     if (glowing) glow += along * FogLightAt(at, Random(uint4(id.xy, frame, DIM_FOG_LIGHT + index)));
