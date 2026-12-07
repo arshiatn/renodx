@@ -120,7 +120,7 @@ bool DiVisible(float3 origin, float3 light_point) {
   query.Proceed();
   return query.CommittedStatus() != COMMITTED_TRIANGLE_HIT;
 #else
-  return !Occluded(origin, to_light / light_distance, light_distance - min(LIGHT_CLEARANCE, 0.5f * light_distance), NO_GRASS_SMOKE);
+  return !OCCLUDED_KIND_A(origin, to_light / light_distance, light_distance - min(LIGHT_CLEARANCE, 0.5f * light_distance), NO_GRASS_SMOKE);
 #endif
 }
 
