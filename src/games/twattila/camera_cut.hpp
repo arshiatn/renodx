@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cassert>
 #include <cmath>
 #include <numbers>
@@ -17,8 +18,17 @@
 // after the jump [NV: DLSS Programming Guide 310.9.16 3.13 Scene Transitions; DLSS-RR Integration Guide 3.8; DLSS-FG
 // NVSDK_NGX_DLSSG_Parameter_Reset; Streamline ProgrammingGuide.md:1207-1208 Constants::reset] [REF: FidelityFX SDK
 // 2.4.0 super-resolution-upscaler.md:279-283, frame-interpolation-api.md:346; XeSS-SR developer guide :360-362; XeSS-FG
-// developer guide :883-893]. Plain C++ (no D3D): the add-on's Apply and test/tw_camera_cut both call Test.
+// developer guide :883-893]. Plain C++ (no D3D): the add-on's NoteCamera and test/tw_camera_cut both call Test.
 namespace twattila::camera_cut {
+
+// This frame's main view cut from the last frame's: anti_aliasing.hpp's NoteCamera sets it at the frame's first sight of
+// the main view's camera (the game's AO draw or the first sun light draw, before any pass that keeps a history reads it),
+// its Update clears it at each present.
+// Every history starts again on it as on a gap: TAA, the upscalers, Ray Reconstruction and frame generation (Apply), and
+// the add-on's own (the AO filter, the reflections' resolve, the Light Bounce, the particle history) [NV: DLSS
+// Programming Guide 310.9.16 3.13: every temporal history resets on the cut's first frame]. One flag for the frame: a
+// decision made later (Apply, after the tone mapper) comes after those passes ran.
+inline std::atomic_bool frame_cut = false;
 
 // World units the camera may move in one frame before it can be a cut: battle metres and the campaign map's units alike
 // (no separate campaign scale) [OURS: particle_history's 25 m reused; NVIDIA RTX Remix uses 300 game units

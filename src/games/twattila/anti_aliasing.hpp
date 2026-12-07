@@ -153,6 +153,9 @@ struct Settings {
   // display's size read under Off, SMAA and CMAA2 too. ours: TAA's camera path (JitterCamera, OnSunDraw's main-view
   // test) kept for one more caller; nothing jittered or written back outside a temporal method (spr_ 3.2).
   bool main_focal = false;
+  // A host whose own histories read camera_cut::frame_cut (the AO filter, the reflections' resolve, the Light Bounce, the
+  // particle history): the camera uploads are watched and the cut tested under Off, SMAA and CMAA2 too, as main_focal.
+  bool camera_cut = false;
 };
 
 namespace internal {
@@ -339,9 +342,10 @@ struct Runtime {
   bool full_depth_copy = false;
   Camera camera;
   Camera previous_camera;
-  // Camera cuts (Apply): the test's rates, the last temporal frame's time, the first cut logged.
+  // Camera cuts (OnSunDraw): the test's rates, the last frame's first main-view sun light draw's time, the first cut
+  // logged.
   camera_cut::Tracker cut_tracker;
-  std::chrono::steady_clock::time_point last_apply_time;
+  std::chrono::steady_clock::time_point last_camera_time;
   bool logged_cut = false;
   // The main view's projection _m11 at its last sun light draw, under any method and sample count (MainFocalPixels);
   // apart from `camera`, which stays TAA's (one sample, a temporal method).
@@ -354,8 +358,8 @@ struct Runtime {
 };
 
 static Runtime runtime;
-// A temporal method or Settings::main_focal: the camera uploads and the sun light draws are watched (else every event
-// returns at once).
+// A temporal method, Settings::main_focal or Settings::camera_cut: the camera uploads and the sun light draws are watched
+// (else every event returns at once).
 static std::atomic_bool camera_watched = false;
 // DLSS: this frame's 3D span (present to the tone mapper) draws at the render size: viewports and scissors at the
 // display's size (or a power-of-two fraction of it) at 0, 0 scaled, and the main camera's viewport dimensions. The
@@ -691,9 +695,90 @@ inline bool WriteGuides(ID3D11DeviceContext* native, const std::array<ID3D11Shad
   return true;
 }
 
-// The sun light draws (the main view's lighting): the main view's focal (any method, any sample count); under a
-// temporal method also the camera they read (one the uploads noted) and the depth-stencil buffer (the display's size,
-// one sample) for this frame.
+// A camera's view = inverse projection x view-projection (the registers' matrices act on column vectors): its rows 0-2
+// the camera's axes. The camera cut's poses (OnSunDraw), Ray Reconstruction's and frame generation's cameras (Apply).
+inline std::array<float, 16> CameraView(const Camera& camera) {
+  std::array<float, 16> view = {};
+  for (size_t row = 0; row < 4; ++row) {
+    for (size_t column = 0; column < 4; ++column) {
+      for (size_t k = 0; k < 4; ++k) {
+        view[row * 4 + column] += camera.inverse_projection[row * 4 + k] * camera.view_projection[k * 4 + column];
+      }
+    }
+  }
+  return view;
+}
+
+// The frame's first sight of the main view's camera (`camera`; OnSunDraw, NoteMainCamera): whether it jumped from the
+// last frame's (camera_cut.hpp: a minimap click, a unit card, a settlement list), told before any pass that keeps a
+// history runs (camera_cut::frame_cut). The clock is read on every frame's first, joined or not, so a test never spans a
+// gap. RENODX_TW_TEST_CAMERA_CUT (test runs; unset as players get it): "off" the old rule (CUT-G2's control),
+// "log:<file>" one TSV line per frame (CUT-G1's data; tw_camera_cut replays it). Under the lock.
+inline void NoteCamera(const Camera& camera) {
+  static const std::wstring cut_switch = [] {
+    std::array<wchar_t, 1024> value = {};
+    const DWORD length =
+        GetEnvironmentVariableW(L"RENODX_TW_TEST_CAMERA_CUT", value.data(), static_cast<DWORD>(value.size()));
+    return std::wstring(value.data(), (length < value.size() ? length : 0));
+  }();
+  static std::ofstream cut_log = (cut_switch.starts_with(L"log:")
+                                      ? std::ofstream(std::filesystem::path(cut_switch.substr(4)))
+                                      : std::ofstream());
+  const auto now = std::chrono::steady_clock::now();
+  const float seconds = std::chrono::duration<float>(now - runtime.last_camera_time).count();
+  runtime.last_camera_time = now;
+  const bool joined = runtime.camera_frame + 1 == runtime.frame && runtime.camera.valid;
+  camera_cut::Measure measure = {};
+  camera_cut::Pose previous_pose = {};
+  camera_cut::Pose pose = {};
+  if (!joined) {
+    runtime.cut_tracker = {};
+  } else if (cut_switch != L"off") {
+    const auto pose_of = [](const Camera& seen) {
+      const std::array<float, 16> view = CameraView(seen);
+      camera_cut::Pose camera_pose = {.position = seen.position};
+      for (size_t row = 0; row < 3; ++row) {
+        camera_pose.axes[row] = {view[row * 4], view[row * 4 + 1], view[row * 4 + 2]};
+      }
+      return camera_pose;
+    };
+    previous_pose = pose_of(runtime.camera);
+    pose = pose_of(camera);
+    measure = camera_cut::Test(previous_pose, pose, seconds, camera_cut::MOVE_LIMIT, &runtime.cut_tracker);
+    if (frame_trace::Tracing()) {
+      frame_trace::Mark(std::format("camera: moved {:.3f}, turned {:.3f} degrees, cut {}", measure.move,
+                                    measure.turn_degrees, (measure.cut ? "yes" : "no")));
+    }
+    // The first cut of a session, later ones with Log Details: an event, never a per-frame line.
+    if (measure.cut && (!runtime.logged_cut || dlaa_bridge::bridge.details)) {
+      renodx::utils::log::i(std::format(
+          "[Total War] Anti-aliasing: a camera cut (moved {:.1f} m, turned {:.1f} degrees): the anti-aliasing / "
+          "upscaler / frame generation history and the add-on's own start again there.",
+          measure.move, measure.turn_degrees));
+      runtime.logged_cut = true;
+    }
+  }
+  if (cut_log.is_open()) {
+    // frame, joined, seconds, the previous and this pose (position, right, up, forward), move, turn, cut: shortest
+    // round-trip floats, so the replay recomputes every decision bit for bit.
+    std::string line = std::format("{}\t{}\t{}", runtime.frame, (joined ? 1 : 0), seconds);
+    for (const camera_cut::Pose* logged : {&previous_pose, &pose}) {
+      line += std::format("\t{}\t{}\t{}", logged->position[0], logged->position[1], logged->position[2]);
+      for (const auto& axis : logged->axes) {
+        line += std::format("\t{}\t{}\t{}", axis[0], axis[1], axis[2]);
+      }
+    }
+    cut_log << line << std::format("\t{}\t{}\t{}\n", measure.move, measure.turn_degrees, (measure.cut ? 1 : 0))
+            << std::flush;
+  }
+  camera_cut::frame_cut.store(measure.cut, std::memory_order_relaxed);
+  runtime.previous_camera = runtime.camera;
+  runtime.camera_frame = runtime.frame;
+}
+
+// The sun light draws (the main view's lighting): the main view's focal (any method, any sample count); its camera (one
+// the uploads noted) and, at the frame's first, the camera cut (any watching method, any sample count); under a temporal
+// method also the depth-stencil buffer (the display's size, one sample) for this frame.
 constexpr auto OnSunDraw = []<typename T, typename Context>(
                                Context& command) -> renodx::utils::command_action::CallbackResult<Context> {
   using Arguments = typename Context::ArgumentType;
@@ -736,12 +821,12 @@ constexpr auto OnSunDraw = []<typename T, typename Context>(
         runtime.logged_msaa = true;
       }
     }
-    if (!is_main_view || desc.SampleDesc.Count != 1 || !temporal) return {};
+    if (!is_main_view) return {};
     if (runtime.camera_frame != runtime.frame) {
-      runtime.previous_camera = runtime.camera;
-      runtime.camera_frame = runtime.frame;
+      NoteCamera(upload->camera);
     }
     runtime.camera = upload->camera;
+    if (desc.SampleDesc.Count != 1 || !temporal) return {};
     runtime.scene_depth = texture;
     // Ray Reconstruction's guides from the G-buffer (normal, colour at the draw's first slots), once a frame.
     auto& objects = runtime.objects;
@@ -1140,19 +1225,6 @@ inline void Apply(ID3D11DeviceContext* native, ID3D11Texture2D* target, bool sca
   bool continued = false;
   ComPtr<ID3D11Device> device;
   native->GetDevice(device.GetAddressOf());
-  // A camera's view = inverse projection x view-projection (the registers' matrices act on column vectors): its
-  // rows 0-2 the camera's axes. The camera cut's poses, Ray Reconstruction's and frame generation's cameras.
-  const auto view_of = [](const Camera& camera) {
-    std::array<float, 16> view = {};
-    for (size_t row = 0; row < 4; ++row) {
-      for (size_t column = 0; column < 4; ++column) {
-        for (size_t k = 0; k < 4; ++k) {
-          view[row * 4 + column] += camera.inverse_projection[row * 4 + k] * camera.view_projection[k * 4 + column];
-        }
-      }
-    }
-    return view;
-  };
   if (Temporal(method)) {
     if (runtime.camera_frame != runtime.frame || !runtime.scene_depth || runtime.applied_frame == runtime.frame) return;
     depth_view = CopyDepth(device.Get(), native, runtime.scene_depth.Get());
@@ -1166,67 +1238,10 @@ inline void Apply(ID3D11DeviceContext* native, ID3D11Texture2D* target, bool sca
     }
     const bool joined = (objects.history_valid || Upscales(method)) && runtime.applied_frame + 1 == runtime.frame
                         && runtime.previous_camera.valid;
-    // A joined frame whose camera jumped (camera_cut.hpp: a minimap click, a unit card, a settlement list) starts the
-    // history again as a gap does: TAA's reset, the bridge's reset (DLSS, Ray Reconstruction, FSR, XeSS, frame
-    // generation) and the previous camera all follow `continued`. The clock is read on every temporal frame, joined or
-    // not, so a test never spans a gap. RENODX_TW_TEST_CAMERA_CUT (test runs; unset as players get it): "off" the old
-    // rule (CUT-G2's control), "log:<file>" one TSV line per temporal frame (CUT-G1's data; tw_camera_cut replays it).
-    static const std::wstring cut_switch = [] {
-      std::array<wchar_t, 1024> value = {};
-      const DWORD length =
-          GetEnvironmentVariableW(L"RENODX_TW_TEST_CAMERA_CUT", value.data(), static_cast<DWORD>(value.size()));
-      return std::wstring(value.data(), (length < value.size() ? length : 0));
-    }();
-    static std::ofstream cut_log = (cut_switch.starts_with(L"log:")
-                                        ? std::ofstream(std::filesystem::path(cut_switch.substr(4)))
-                                        : std::ofstream());
-    const auto now = std::chrono::steady_clock::now();
-    const float seconds = std::chrono::duration<float>(now - runtime.last_apply_time).count();
-    runtime.last_apply_time = now;
-    camera_cut::Measure measure = {};
-    camera_cut::Pose previous_pose = {};
-    camera_cut::Pose pose = {};
-    if (!joined) {
-      runtime.cut_tracker = {};
-    } else if (cut_switch != L"off") {
-      const auto pose_of = [&view_of](const Camera& camera) {
-        const std::array<float, 16> view = view_of(camera);
-        camera_cut::Pose camera_pose = {.position = camera.position};
-        for (size_t row = 0; row < 3; ++row) {
-          camera_pose.axes[row] = {view[row * 4], view[row * 4 + 1], view[row * 4 + 2]};
-        }
-        return camera_pose;
-      };
-      previous_pose = pose_of(runtime.previous_camera);
-      pose = pose_of(runtime.camera);
-      measure = camera_cut::Test(previous_pose, pose, seconds, camera_cut::MOVE_LIMIT, &runtime.cut_tracker);
-      if (frame_trace::Tracing()) {
-        frame_trace::Mark(std::format("camera: moved {:.3f}, turned {:.3f} degrees, cut {}", measure.move,
-                                      measure.turn_degrees, (measure.cut ? "yes" : "no")));
-      }
-      // The first cut of a session, later ones with Log Details: an event, never a per-frame line.
-      if (measure.cut && (!runtime.logged_cut || dlaa_bridge::bridge.details)) {
-        renodx::utils::log::i(std::format(
-            "[Total War] Anti-aliasing: a camera cut (moved {:.1f} m, turned {:.1f} degrees): the anti-aliasing / upscaler / "
-            "frame generation history starts again there.",
-            measure.move, measure.turn_degrees));
-        runtime.logged_cut = true;
-      }
-    }
-    if (cut_log.is_open()) {
-      // frame, joined, seconds, the previous and this pose (position, right, up, forward), move, turn, cut: shortest
-      // round-trip floats, so the replay recomputes every decision bit for bit.
-      std::string line = std::format("{}\t{}\t{}", runtime.frame, (joined ? 1 : 0), seconds);
-      for (const camera_cut::Pose* logged : {&previous_pose, &pose}) {
-        line += std::format("\t{}\t{}\t{}", logged->position[0], logged->position[1], logged->position[2]);
-        for (const auto& axis : logged->axes) {
-          line += std::format("\t{}\t{}\t{}", axis[0], axis[1], axis[2]);
-        }
-      }
-      cut_log << line << std::format("\t{}\t{}\t{}\n", measure.move, measure.turn_degrees, (measure.cut ? 1 : 0))
-              << std::flush;
-    }
-    continued = joined && !measure.cut;
+    // A joined frame whose camera jumped (OnSunDraw's camera_cut::frame_cut) starts the history again as a gap does:
+    // TAA's reset, the bridge's reset (DLSS, Ray Reconstruction, FSR, XeSS, frame generation) and the previous camera all
+    // follow `continued`.
+    continued = joined && !camera_cut::frame_cut.load(std::memory_order_relaxed);
     const TaaConstants taa = {
         .view_projection = runtime.camera.view_projection,
         .inverse_view_projection = runtime.camera.inverse_view_projection,
@@ -1424,12 +1439,12 @@ inline void Apply(ID3D11DeviceContext* native, ID3D11Texture2D* target, bool sca
       native->UpdateSubresource(objects.settings.Get(), 0, nullptr, &settings, 0, 0);
       objects.uploaded = settings;
     }
-    // Ray Reconstruction (its guides written this frame): its camera (view_of), given NVIDIA as row-vector matrices
+    // Ray Reconstruction (its guides written this frame): its camera (CameraView), given NVIDIA as row-vector matrices
     // (their transposes). FSR and XeSS: the projection alone.
     dlaa_bridge::RayReconstruction reconstruction = {.preset = runtime.settings.ray_reconstruction_preset};
     if (reconstruct || method != Method::DLAA) {
       const Camera& camera = runtime.camera;
-      const std::array<float, 16> view = view_of(camera);
+      const std::array<float, 16> view = CameraView(camera);
       for (size_t row = 0; row < 4; ++row) {
         for (size_t column = 0; column < 4; ++column) {
           reconstruction.world_to_view[column * 4 + row] = view[row * 4 + column];
@@ -1471,7 +1486,7 @@ inline void Apply(ID3D11DeviceContext* native, ID3D11Texture2D* target, bool sca
            {objects.result_uav.Get()});
       native->Dispatch(groups_x, groups_y, 1);
     }
-    // Frame generation: the frame's DLAA inputs and camera (view_of; near and far from the projection's z row).
+    // Frame generation: the frame's DLAA inputs and camera (CameraView; near and far from the projection's z row).
     if (resolved && frame_generation::Wanted()) {
       const Camera& camera = runtime.camera;
       const Camera& previous = (continued ? runtime.previous_camera : runtime.camera);
@@ -1482,7 +1497,7 @@ inline void Apply(ID3D11DeviceContext* native, ID3D11Texture2D* target, bool sca
           .jitter_y = -runtime.jitter[1],
           .reset = !continued,
       };
-      frame_generation::SetCamera(&inputs, camera.projection, view_of(camera), camera.view_projection,
+      frame_generation::SetCamera(&inputs, camera.projection, CameraView(camera), camera.view_projection,
                                   previous.view_projection, camera.position);
       const float depth_scale = camera.projection[10];
       const float depth_offset = camera.projection[11];
@@ -1765,10 +1780,10 @@ inline void Update(reshade::api::swapchain* swapchain, const Settings& settings)
   reshade::api::resource_desc display = {};
   // deviation: from Off's old 0 x 0, Off reads the display's size too while a host wants the focal, because the main
   // view is told by it (view_share::Update gets the real size, unscaled, as under SMAA).
-  if (settings.method != Method::OFF || settings.main_focal) {
+  if (settings.method != Method::OFF || settings.main_focal || settings.camera_cut) {
     display = swapchain->get_device()->get_resource_desc(swapchain->get_current_back_buffer());
   }
-  const bool camera_watched = Temporal(settings.method) || settings.main_focal;
+  const bool camera_watched = Temporal(settings.method) || settings.main_focal || settings.camera_cut;
   internal::camera_watched.store(camera_watched, std::memory_order_relaxed);
   // Objects' motion: TAA's at once (all in this D3D11 addon; MotionView waits for TAA's first frame), an upscaler's once the
   // helper runs (the menus before a battle draw none of it for nothing).
@@ -1813,6 +1828,7 @@ inline void Update(reshade::api::swapchain* swapchain, const Settings& settings)
                          runtime.view_3d_frame == runtime.frame);
   ++runtime.frame;
   frame_history::tonemapped.store(false, std::memory_order_relaxed);
+  camera_cut::frame_cut.store(false, std::memory_order_relaxed);
   runtime.scene_depth.Reset();
   runtime.guides_gbuffer = {};
   // What ran last frame: an upscaler once it answered (render scale, jitter), TAA and SMAA T2x once they ran (jitter).
@@ -1984,6 +2000,20 @@ inline void RewriteSunGuides(ID3D11DeviceContext* native) {
   auto& runtime = internal::runtime;
   if (runtime.objects.guides_frame != runtime.frame) return;
   internal::WriteGuides(native, {runtime.guides_gbuffer[0].Get(), runtime.guides_gbuffer[1].Get(), runtime.guides_gbuffer[2].Get()});
+}
+
+// A pass that keeps a history and runs before the sun light draws (ao_pass.hpp: the game's AO draw), with the camera
+// constants it reads (`camera`): where they hold the main view's camera (a watching method), the frame's camera cut is
+// told there (camera_cut::frame_cut), so that history can start again this frame too.
+inline void NoteMainCamera(ID3D11Buffer* camera) {
+  if (!internal::camera_watched.load(std::memory_order_relaxed)) return;
+  const std::unique_lock lock(internal::runtime.mutex);
+  auto& runtime = internal::runtime;
+  if (runtime.camera_frame == runtime.frame) return;
+  const auto upload = std::ranges::find(runtime.uploads, camera, &internal::Upload::buffer);
+  if (upload == runtime.uploads.end() || !upload->camera.valid) return;
+  internal::NoteCamera(upload->camera);
+  runtime.camera = upload->camera;
 }
 
 // DLAA's render size this frame (DLSS: below the display's).

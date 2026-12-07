@@ -22,6 +22,7 @@
 
 #include "../../utils/directx.hpp"
 #include "../../utils/log.hpp"
+#include "./camera_cut.hpp"
 #include "./frame_history.hpp"
 #include "./pass_timing.hpp"
 
@@ -310,8 +311,10 @@ inline void Resolve(ID3D11DeviceContext* native, ID3D11Resource* target, ID3D11S
   ComPtr<ID3D11Device> device;
   native->GetDevice(device.GetAddressOf());
   if (runtime.resolved_frame != runtime.frame) {
-    // A new frame: the last one's camera becomes the previous one, the histories swap.
-    runtime.reset = !(runtime.history_valid && runtime.resolved_frame + 1 == runtime.frame && objects.last_camera);
+    // A new frame: the last one's camera becomes the previous one, the histories swap; after a gap or a camera cut
+    // (camera_cut::frame_cut) the history starts again.
+    runtime.reset = !(runtime.history_valid && runtime.resolved_frame + 1 == runtime.frame && objects.last_camera)
+                    || camera_cut::frame_cut.load(std::memory_order_relaxed);
     if (objects.last_camera) frame_history::KeepCamera(device.Get(), native, objects.last_camera.Get(), std::addressof(objects.previous_camera));
     runtime.history_index ^= 1;
     runtime.resolved_frame = runtime.frame;

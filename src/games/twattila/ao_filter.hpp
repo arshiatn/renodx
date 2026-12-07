@@ -25,6 +25,7 @@
 #include "../../utils/command_action.hpp"
 #include "../../utils/directx.hpp"
 #include "../../utils/log.hpp"
+#include "./camera_cut.hpp"
 #include "./frame_history.hpp"
 #include "./light_bounce.hpp"
 #include "./pass_timing.hpp"
@@ -184,9 +185,11 @@ inline void Filter(ID3D11DeviceContext* native, ID3D11ShaderResourceView* game_a
     pass_dump::Resource(native, "ao_filter.history_1", objects.history[1].texture.Get());
     pass_dump::Resource(native, "ao_filter.output", objects.output.texture.Get());
   }
-  // Last frame's history only if it was made last frame at this 3D size (DLSS: the textures' top-left corner).
+  // Last frame's history only if it was made last frame at this 3D size (DLSS: the textures' top-left corner) and the
+  // camera did not cut (camera_cut::frame_cut).
   const auto size = frame_history::RenderSize(objects.width, objects.height);
-  const bool history = runtime.settings.temporal && runtime.filtered_frame + 1 == runtime.frame && size == objects.filtered_size;
+  const bool history = runtime.settings.temporal && runtime.filtered_frame + 1 == runtime.frame && size == objects.filtered_size
+                       && !camera_cut::frame_cut.load(std::memory_order_relaxed);
   objects.filtered_size = size;
   const ShaderSettings settings = {
       .width = static_cast<float>(size[0]),

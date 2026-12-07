@@ -23,6 +23,8 @@
 
 #include "../../utils/command_action.hpp"
 #include "../../utils/directx.hpp"
+#include "./anti_aliasing.hpp"
+#include "./camera_cut.hpp"
 #include "./depth_levels.hpp"
 #include "./frame_history.hpp"
 #include "./pass_timing.hpp"
@@ -307,6 +309,15 @@ constexpr auto OnAmbientOcclusionDraw = []<typename T, typename Context>(
       if (runtime.temporal && runtime.drawn_frame != runtime.frame) {
         const size_t previous_index = objects.history_index;
         objects.history_index ^= 1;
+        // A camera cut (this draw may be the frame's first sight of the main view's camera, before the sun light draws:
+        // anti_aliasing::NoteMainCamera): no history (distance 0: nothing there), as at the start.
+        ComPtr<ID3D11Buffer> camera;
+        native->PSGetConstantBuffers(internal::CAMERA_SLOT, 1, camera.GetAddressOf());
+        anti_aliasing::NoteMainCamera(camera.Get());
+        if (camera_cut::frame_cut.load(std::memory_order_relaxed)) {
+          constexpr float NOTHING[4] = {0.f, 0.f, 0.f, 0.f};
+          native->ClearRenderTargetView(objects.history[previous_index].rtv.Get(), NOTHING);
+        }
         ID3D11ShaderResourceView* history[] = {objects.history[previous_index].srv.Get()};
         native->PSSetShaderResources(internal::HISTORY_SLOT, 1, history);
         ID3D11Buffer* previous_camera[] = {objects.previous_camera.Get()};
