@@ -136,12 +136,12 @@ using ExtraOcclusion = ID3D11ShaderResourceView* (*)(ID3D11DeviceContext*, ID3D1
 static ExtraOcclusion extra_occlusion = nullptr;
 // The smoke's dimming over all that (Attila: smoke_map::Occlusion): given the occlusion so far (null: none), the draw and
 // its G-buffer depth, the occlusion to bind instead, or null (no smoke).
-using SmokeOcclusion = ID3D11ShaderResourceView* (*)(ID3D11DeviceContext*, ID3D11ShaderResourceView*, const light_bounce::SunDraw&, ID3D11ShaderResourceView*);
-static SmokeOcclusion smoke_occlusion = nullptr;
+using OcclusionFilter = ID3D11ShaderResourceView* (*)(ID3D11DeviceContext*, ID3D11ShaderResourceView*, const light_bounce::SunDraw&, ID3D11ShaderResourceView*);
+static OcclusionFilter smoke_occlusion = nullptr;
 // The shadow levels' coverage put back into Bend's mask before the others (Attila 64: shadow_coverage::Fallback), the
 // same signature: given the mask, the occlusion to bind instead, or null (the mask as it is). Called under runtime.mutex
 // (it reads Runtime::shadow_constants_hashes).
-static SmokeOcclusion coverage_fallback = nullptr;
+static OcclusionFilter coverage_fallback = nullptr;
 constexpr UINT DISPATCH_COUNT = 8;  // Bend's most
 
 // sss.hlsli's sss_settings.
@@ -1736,14 +1736,20 @@ constexpr auto OnSunDraw = []<typename T, typename Context>(
           const auto& mask = ((runtime.soft_frame == runtime.frame) ? runtime.objects.soft_srv : runtime.objects.occlusion_srv);
           occlusion = mask.Get();
           if (internal::coverage_fallback != nullptr) {
-            if (auto* covered = internal::coverage_fallback(native, occlusion, sun_draw, depth_view.Get()); covered != nullptr) occlusion = covered;
+            if (auto* covered = internal::coverage_fallback(native, occlusion, sun_draw, depth_view.Get()); covered != nullptr) {
+              occlusion = covered;
+            }
           }
         }
         if (internal::extra_occlusion != nullptr) {
-          if (auto* combined = internal::extra_occlusion(native, occlusion); combined != nullptr) occlusion = combined;
+          if (auto* combined = internal::extra_occlusion(native, occlusion); combined != nullptr) {
+            occlusion = combined;
+          }
         }
         if (internal::smoke_occlusion != nullptr) {
-          if (auto* smoked = internal::smoke_occlusion(native, occlusion, sun_draw, depth_view.Get()); smoked != nullptr) occlusion = smoked;
+          if (auto* smoked = internal::smoke_occlusion(native, occlusion, sun_draw, depth_view.Get()); smoked != nullptr) {
+            occlusion = smoked;
+          }
         }
       }
     }
@@ -2071,13 +2077,13 @@ inline void SetExtraOcclusion(internal::ExtraOcclusion function) {
 }
 
 // The smoke's dimming from now on (null: none).
-inline void SetSmokeOcclusion(internal::SmokeOcclusion function) {
+inline void SetSmokeOcclusion(internal::OcclusionFilter function) {
   const std::unique_lock lock(internal::runtime.mutex);
   internal::smoke_occlusion = function;
 }
 
 // The shadow levels' coverage fallback from now on (null: none).
-inline void SetCoverageFallback(internal::SmokeOcclusion function) {
+inline void SetCoverageFallback(internal::OcclusionFilter function) {
   const std::unique_lock lock(internal::runtime.mutex);
   internal::coverage_fallback = function;
 }

@@ -100,6 +100,7 @@ struct Runtime {
   uint64_t traced_atlas_drawn_frame = 0;
   std::unordered_set<uint32_t> unknown_hashes;  // sun shaders without shadowmap_PS at its slot (logged once each)
   bool two_bindings_logged = false;             // two atlases or comparison samplers bound (logged once)
+  bool mask_failure_logged = false;             // the mask could not be made (logged once)
   Dump dump;
   DeviceObjects objects;
 };
@@ -257,7 +258,9 @@ inline ID3D11ShaderResourceView* Fallback(ID3D11DeviceContext* native, ID3D11Sha
     objects.mask_srv.Reset();
     if (!screen_space_shadows::internal::MakeTexture(device.Get(), mask_desc.Width, mask_desc.Height, mask_desc.Format, &objects.mask_uav,
                                                      &objects.mask_srv)) {
-      renodx::utils::log::w("[Total War] Shadow coverage: could not create its mask (", mask_desc.Width, " x ", mask_desc.Height, ").");
+      if (!std::exchange(runtime.mask_failure_logged, true)) {
+        renodx::utils::log::w("[Total War] Shadow coverage: could not create its mask (", mask_desc.Width, " x ", mask_desc.Height, ").");
+      }
       return nullptr;
     }
     objects.width = mask_desc.Width;
