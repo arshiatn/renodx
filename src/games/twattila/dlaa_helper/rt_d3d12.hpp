@@ -3166,6 +3166,10 @@ class RtScene12 {
     };
     const std::pair<uint32_t, uint32_t> trace_masks = masks(L"RENODX_TW_PLAY_TRACE_FLAGS");
     const std::pair<uint32_t, uint32_t> path_masks = masks(L"RENODX_TW_PLAY_PATH_FLAGS");
+    // RENODX_TW_PLAY_RAYS=<n> (tests: multi-ray timing, R-047 / R-886): every request's Light Bounce Rays and path samples
+    // n, as the addon's one setting sends both (the recordings ask 1). Unset: as recorded.
+    std::optional<uint32_t> rays;
+    if (!ReadWholeNumber("RENODX_TW_PLAY_RAYS", &rays, report)) return false;
     // RENODX_TW_PLAY_LOOPS=<n> (Nsight Graphics' GPU trace): the requests n times over, each pass's frames after the last
     // pass's (the state loaded once: later passes are the same work, not the same pixels; only the first is dumped).
     std::array<wchar_t, 16> loops_value = {};
@@ -3265,6 +3269,13 @@ class RtScene12 {
           if (loop == 0 && (trace_masks.first | trace_masks.second | path_masks.first | path_masks.second) != 0) {
             flags += std::format("; {}: flags {} -> {}, path flags {} -> {}", playback_.requests[index].path.filename().string(), recorded_flags,
                                  block->rt_flags, recorded_path_flags, block->rt_path_flags);
+          }
+          if (rays.has_value()) {
+            const uint32_t recorded_rays = std::exchange(block->rt_bounce_rays, *rays);
+            const uint32_t recorded_samples = std::exchange(block->rt_path_samples, *rays);
+            if (loop == 0 && index == 0) {
+              flags += std::format("; rays {} -> {}, path samples {} -> {}", recorded_rays, *rays, recorded_samples, *rays);
+            }
           }
         };
         if (!PlayRequest(index, frame_offset + offset, edit, nullptr, before_trace, report)) {
