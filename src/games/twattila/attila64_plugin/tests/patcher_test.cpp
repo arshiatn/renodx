@@ -698,7 +698,8 @@ int wmain(int argc, wchar_t** argv) {
                && REPLACEMENTS[LABEL_PAIRS_ENTRY] == reinterpret_cast<void*>(&PairsEntry)
                && REPLACEMENTS[LABEL_CONTACT_ENTRY] == reinterpret_cast<void*>(&ContactEntry)
                && REPLACEMENTS[LABEL_CHECK_ENTRY] == reinterpret_cast<void*>(&ModelUpdateEntry)
-               && REPLACEMENTS[LABEL_TICK_ENTRY] == reinterpret_cast<void*>(&TickEntry),
+               && REPLACEMENTS[LABEL_TICK_ENTRY] == reinterpret_cast<void*>(&TickEntry)
+               && REPLACEMENTS[LABEL_NODE_CLEARS_ENTRY] == reinterpret_cast<void*>(&NodeClearsEntry),
            "labels: each holds its own hook");
     Expect(LABEL_STEP_ENTRY == 2 && SITES[LABEL_STEP_ENTRY].row == ROW_CPU_PLACEMENT
                && SITES[ROW_BONE_FLUSH].label == LABEL_PACK_ENTRY && SITES[ROW_PASS_DRAW].label == LABEL_VIEW_DRAW_ENTRY
@@ -2406,7 +2407,11 @@ int wmain(int argc, wchar_t** argv) {
       set_ini_key_off(nullptr);
       WritePrivateProfileStringW(INI_SECTION, INI_HAND_OVER_MEASURE, L"1", ini_path.c_str());
       write_game();
-      failing_hook_calls = 1u << (HOOK_SITE_COUNT - 1);
+      // The hook calls before the tick entry's: a later row's hook comes after it.
+      failing_hook_calls = 1u << static_cast<uint32_t>(
+          std::ranges::count_if(SITES.begin(), SITES.begin() + LABEL_TICK_ENTRY, [hand_over](const Site& site) {
+            return site.kind == SITE_HOOK && ((ALL_ROWS | hand_over) & RowBit(static_cast<Row>(site.row))) != 0;
+          }));
       const auto [plugin, result] = init_copy(L"hand_over_second_hook", MODULE_NAME, api);
       Expect(result == 0 && failing_hook_calls == 0 && plugin.block->rows_applied == (ALL_ROWS & ~hand_over)
                  && plugin.block->rows_refused == (OFF_ROWS | hand_over) && *at(check_site.address) == 0xe9
@@ -2426,8 +2431,12 @@ int wmain(int argc, wchar_t** argv) {
     {
       set_ini_key_off(nullptr);
       write_game();
-      // The code memory asked for before the point's: each hook's and the sprite site's stub.
-      failing_code_calls = 1u << (HOOK_SITE_COUNT + 1);
+      // The code memory asked for before the point's: each earlier hook's and the sprite site's stub.
+      failing_code_calls = 1u << static_cast<uint32_t>(std::ranges::count_if(
+          SITES.begin(), SITES.begin() + LABEL_HANDOVER_POINT_1, [hand_over](const Site& site) {
+            return (site.kind == SITE_HOOK || site.kind == SITE_MID)
+                   && ((ALL_ROWS | hand_over) & RowBit(static_cast<Row>(site.row))) != 0;
+          }));
       const auto [plugin, result] = init_copy(L"hand_over_point_memory", MODULE_NAME, api);
       Expect(result == 0 && failing_code_calls == 0 && plugin.block->rows_applied == (ALL_ROWS & ~hand_over)
                  && plugin.block->rows_refused == (OFF_ROWS | hand_over) && *at(check_site.address) == 0xe9
