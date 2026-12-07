@@ -35,7 +35,8 @@ if (-not $Fxc) {
 # Rendering Modes where not 0 - 3; Binds: the add-on's own inputs bound (tests.cpp MakeBinds: t<slot>=<value> a switch,
 # t<add-on slot>>t<game slot> read in place of the game's input, which the game then reads); Inputs (by shader name): a
 # pixel shader's interpolants at given values (tests.cpp VertexShaderFor: "TEXCOORD2=x,y,z,w;..."); Textures (by shader
-# name): textures by their name one value everywhere, the game's and the add-on's ("t_point_light_shadow_map=1;...");
+# name): textures by their name one value everywhere, the game's and the add-on's ("t_point_light_shadow_map=1;..."), a
+# buffer its list of values repeated ("t_focal_depth=0.5,0.25,...");
 # Target 'float': the game's target is a float one (the scene colour), so tests.cpp's Compare gives the game's values
 # past 0 - 1 no 8-bit clamp (default: an 8-bit target, which holds them clamped); WarpGate (by shader name):
 # driver-class shaders, exact on WARP at 4K only (ATN's one rule, 12-04: WARP their gate, a GPU's FAIL INFO with its
@@ -79,6 +80,19 @@ $table = [ordered]@{
                      Inputs = @{ '^particlelight00_' = 'TEXCOORD0=1000000,0.5,0.5,1;TEXCOORD2=0.3,0.6,0,1'; '^vfxglow00_' = 'TEXCOORD3=0.3,0.6,-1000000,0.5;TEXCOORD4=0.5,0.3,4,-0.5'
                                  '^ribbon00_' = 'TEXCOORD3=0.3,0.6,0.2,1' }
                      Textures = @{ '^ribbon00_' = 'gbuffer_readable_depth_texture=0.5' } }
+  # Shogun 2's depth of field circle of confusion (R-775: compute, tests.cpp DrawCompute), dofcoc00 (bokeh hotspots) and
+  # dofcoc01, Heat Haze at the game's 1 (Rendering Mode SDR) and render scale 100 %: their four images (the coc's
+  # foreground / background, the foreground / background colour) and the hotspots' count (u6; the appended hotspots'
+  # order is the threads': not compared), every texel's scene read through the heat haze's offsets (t_distortion_srv,
+  # noise: 2 - 36 pixels). inv_projection the identity (the view depth = t_depth, 0.1 - 0.9), no tilt shift, the
+  # focal info (u0: depth, width, near, near max, far, far max) 0.5 / 0.25 / 0.35 / 0.15 / 0.6 / 0.85: foreground,
+  # in focus and background all drawn. Bars (12-07, before data): the table's own, unchanged: EXACT (TOLERANCE, or a few
+  # texels within 1 / 255), the control caught, A / A 0. The offsets' sum differs from the game's (TV 12-04, decompile
+  # 110-112: the game's (offset x size) x 0.01 + pixel, a mad then trunc; ours offset x 0.01 x Heat Haze x size x render
+  # scale + pixel): where its rounding crosses a whole pixel the scene is read one pixel over; a FAIL gets that cause.
+  'Shogun2CS'   = @{ Folder = 'twshogun2completeedition'; Dump = 'dump_shader_shogun2_pack\cso'; Shaders = '^dofcoc0[01]_'; Target = 'float'
+                     Registers = @{ '^dofcoc' = 'camera_VS_PS[26]=1,0,0,0;camera_VS_PS[27]=0,1,0,0;camera_VS_PS[28]=0,0,1,0;camera_VS_PS[29]=0,0,0,1;Depth_of_field_cb[3]=0,0,0,0' }
+                     Textures = @{ '^dofcoc' = 't_focal_depth=0.5,0.25,0.35,0.15,0.6,0.85' } }
   'Attila'      = $attilaShaders + @{ Folder = 'twattila'; Dump = 'dump_shader_twattila_pack\cso'
                                       Shaders = '^((t|bloom|lensflare|sky|markersbattle|cutscene|vignette|autoexposure|ssao)\d+|ssr0[01]|grass02)_' }
   # Attila's per-input cases (g10_ 11-22), none in the tone mapper's place (no Gamma Correction check), all EXACT: the
