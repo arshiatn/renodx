@@ -108,6 +108,7 @@
 #include "src/games/twattila/screen_space_lights.hpp"
 #include "src/games/twattila/shared.h"
 #include "src/games/twattila/ssr_hiz.hpp"
+#include "src/utils/detour.hpp"
 #include "src/utils/hash.hpp"
 #include "test/tw_particle_history/mock_reshade.hpp"
 
@@ -771,15 +772,22 @@ static void PrintDifferences(const std::vector<std::vector<uint8_t>>& got, const
 
 // ---- The bound-shader log (d3d11_draw_replay.md 3.6, S6) ---------------------------------------------------------------
 
-// Test only, ours: the pattern of test\tw_pass_timing\tests.cpp:107-120 (SetCreateQuery: a vtable slot written under
-// VirtualProtect, a STDMETHODCALLTYPE hook). The replay's own device's shader creates record each shader's CRC32
-// (renodx::utils::hash::ComputeCRC32 of the bytes it was made from); its context's draws and dispatches print the bound
-// VS / PS or CS CRCs ("?": a shader no hooked create made, which fails the S6 rule closed), tagged by the open OwnPass
-// ("host" outside one in a draw-hosted event, "game" elsewhere). The slots are d3d11.h's declaration order
-// (ID3D11DeviceVtbl, ID3D11DeviceContextVtbl), each proven by the self test's control (5.3). Each vtable is patched once,
-// its originals kept by its address: WARP and hardware devices may share one class vtable, and a second patch would keep
-// a hook as the "original" and recurse. Never with --time: a hook's CPU time between draws could leave the GPU idle
-// inside a stamped window.
+// Test only. The replay's own device's shader creates record each shader's CRC32 (renodx::utils::hash::ComputeCRC32 of
+// the bytes it was made from); its context's draws and dispatches print the bound VS / PS or CS CRCs ("?": a shader no
+// hooked create made, which fails the S6 rule closed), tagged by the open OwnPass ("host" outside one in a draw-hosted
+// event, "game" elsewhere). The slots are d3d11.h's declaration order (ID3D11DeviceVtbl, ID3D11DeviceContextVtbl), each
+// proven by the self test's control (5.3).
+// - The creates: vtable slots, the pattern of test\tw_pass_timing\tests.cpp:107-120 (SetCreateQuery: written under
+//   VirtualProtect, a STDMETHODCALLTYPE hook). The originals are kept by vtable address and slot; a slot that already
+//   holds its hook is never saved (WARP and hardware devices may share one class vtable, and a hook kept as the
+//   "original" would recurse).
+// - The draws and dispatches: their d3d11.dll bodies, detoured (deviation from 3.6's slots, the reason of
+//   src\games\twattila\context_hooks.hpp's bodies): each context has its table on its own heap and d3d11 writes it
+//   again, the draw and dispatch slots at every Flush (explicit or a GetData's) to a second version of each body, back
+//   at the next draw (12-07 WARP, scratchpad slotdiag.cpp; the 12-07 self test of slot hooks logged no draw). Both
+//   versions are detoured: the table's now, then after a Flush; d3d11's own call from one into another is logged once,
+//   by the outer hook. A body already detoured (a second device's, the same d3d11.dll) is not detoured again.
+// Never with --time: a hook's CPU time between draws could leave the GPU idle inside a stamped window.
 constexpr std::array<std::pair<size_t, const char*>, 12> SHADER_LOG_SLOTS = {{{12, "CreateVertexShader"},
                                                                               {15, "CreatePixelShader"},
                                                                               {18, "CreateComputeShader"},
@@ -792,7 +800,14 @@ constexpr std::array<std::pair<size_t, const char*>, 12> SHADER_LOG_SLOTS = {{{1
                                                                               {40, "DrawInstancedIndirect"},
                                                                               {41, "Dispatch"},
                                                                               {42, "DispatchIndirect"}}};
-static std::map<void**, std::map<size_t, void*>> shader_log_originals;  // by vtable: its slots' functions before the hooks
+static std::map<void**, std::map<size_t, void*>> shader_log_originals;  // by vtable: the creates' slots before the hooks
+// The draw and dispatch bodies' trampolines: by SHADER_LOG_SLOTS index, the version (the table's at the first install,
+// after a Flush); `shader_log_bodies` each detoured body's address, by index.
+constexpr size_t SHADER_LOG_VERSIONS = 2;
+static std::array<std::array<void*, SHADER_LOG_VERSIONS>, SHADER_LOG_SLOTS.size()> shader_log_trampolines = {};
+static std::array<std::vector<void*>, SHADER_LOG_SLOTS.size()> shader_log_bodies;
+static std::vector<renodx::utils::detour::Function> shader_log_detours;
+static int shader_log_depth = 0;  // hooks entered on the replay's thread (one thread: the only one on its context)
 static std::map<const void*, uint32_t> shader_crcs;                      // by shader object
 static std::map<std::string, size_t> shader_log_calls;                   // by call name: calls whose shaders were all known
 static std::string shader_log_event;                                     // the event whose calls print (empty: none)
@@ -811,9 +826,16 @@ static HRESULT STDMETHODCALLTYPE CreateShaderHook(ID3D11Device* self, const void
   return result;
 }
 
-template <size_t INDEX, typename... Arguments>
+template <size_t INDEX, size_t VERSION, typename... Arguments>
 static void STDMETHODCALLTYPE DrawHook(ID3D11DeviceContext* self, Arguments... arguments) {
   constexpr auto CALL = SHADER_LOG_SLOTS[INDEX];
+  using Call = void(STDMETHODCALLTYPE*)(ID3D11DeviceContext*, Arguments...);
+  const auto original = reinterpret_cast<Call>(shader_log_trampolines[INDEX][VERSION]);
+  if (shader_log_depth != 0) {
+    original(self, arguments...);
+    return;
+  }
+  ++shader_log_depth;
   const auto crc_of = [](ID3D11DeviceChild* shader) {
     if (shader == nullptr) return std::string("-");
     const auto found = shader_crcs.find(shader);
@@ -849,18 +871,31 @@ static void STDMETHODCALLTYPE DrawHook(ID3D11DeviceContext* self, Arguments... a
     shader_log_lines.push_back(std::format("shaders {} {}: {} {}", shader_log_event, tag, CALL.second, shaders));
     std::printf("  %s\n", shader_log_lines.back().c_str());
   }
-  using Call = void(STDMETHODCALLTYPE*)(ID3D11DeviceContext*, Arguments...);
-  reinterpret_cast<Call>(ShaderLogOriginal(self, CALL.first))(self, arguments...);
+  original(self, arguments...);
+  --shader_log_depth;
 }
 
-// The hooks on `hooked_device`'s and `hooked_context`'s vtables, each vtable once (main's device, and the self test's
-// second device, whose vtables must already be in the table).
-static void InstallShaderLog(ID3D11Device* hooked_device, ID3D11DeviceContext* hooked_context) {
-  const auto patch = [](void* object, std::initializer_list<std::pair<size_t, void*>> hooks) {
+// One version's draw and dispatch hooks, by SHADER_LOG_SLOTS index - 3.
+template <size_t VERSION>
+static std::array<void*, SHADER_LOG_SLOTS.size() - 3> DrawHooks() {
+  return {reinterpret_cast<void*>(&DrawHook<3, VERSION, UINT, UINT, INT>), reinterpret_cast<void*>(&DrawHook<4, VERSION, UINT, UINT>),
+          reinterpret_cast<void*>(&DrawHook<5, VERSION, UINT, UINT, UINT, INT, UINT>), reinterpret_cast<void*>(&DrawHook<6, VERSION, UINT, UINT, UINT, UINT>),
+          reinterpret_cast<void*>(&DrawHook<7, VERSION>), reinterpret_cast<void*>(&DrawHook<8, VERSION, ID3D11Buffer*, UINT>),
+          reinterpret_cast<void*>(&DrawHook<9, VERSION, ID3D11Buffer*, UINT>), reinterpret_cast<void*>(&DrawHook<10, VERSION, UINT, UINT, UINT>),
+          reinterpret_cast<void*>(&DrawHook<11, VERSION, ID3D11Buffer*, UINT>)};
+}
+
+// The hooks for `hooked_device` and `hooked_context` (main's device right after its creation, the self test's second
+// device); returns the slots written plus the bodies detoured, or none (printed): a third version of a body, or Detours
+// failed. Flushes the context and issues one empty Draw (no vertices) to read the bodies' versions.
+static std::optional<size_t> InstallShaderLog(ID3D11Device* hooked_device, ID3D11DeviceContext* hooked_context) {
+  size_t written = 0;
+  const auto patch = [&](void* object, std::initializer_list<std::pair<size_t, void*>> hooks) {
     void** vtable = *reinterpret_cast<void***>(object);
-    if (shader_log_originals.contains(vtable)) return;
     auto& saved = shader_log_originals[vtable];
     for (const auto& [slot, hook] : hooks) {
+      if (vtable[slot] == hook) continue;
+      ++written;
       saved[slot] = vtable[slot];
       DWORD protection = 0;
       VirtualProtect(&vtable[slot], sizeof(void*), PAGE_READWRITE, &protection);
@@ -871,15 +906,35 @@ static void InstallShaderLog(ID3D11Device* hooked_device, ID3D11DeviceContext* h
   patch(hooked_device, {{SHADER_LOG_SLOTS[0].first, reinterpret_cast<void*>(&CreateShaderHook<12>)},
                         {SHADER_LOG_SLOTS[1].first, reinterpret_cast<void*>(&CreateShaderHook<15>)},
                         {SHADER_LOG_SLOTS[2].first, reinterpret_cast<void*>(&CreateShaderHook<18>)}});
-  patch(hooked_context, {{SHADER_LOG_SLOTS[3].first, reinterpret_cast<void*>(&DrawHook<3, UINT, UINT, INT>)},
-                         {SHADER_LOG_SLOTS[4].first, reinterpret_cast<void*>(&DrawHook<4, UINT, UINT>)},
-                         {SHADER_LOG_SLOTS[5].first, reinterpret_cast<void*>(&DrawHook<5, UINT, UINT, UINT, INT, UINT>)},
-                         {SHADER_LOG_SLOTS[6].first, reinterpret_cast<void*>(&DrawHook<6, UINT, UINT, UINT, UINT>)},
-                         {SHADER_LOG_SLOTS[7].first, reinterpret_cast<void*>(&DrawHook<7>)},
-                         {SHADER_LOG_SLOTS[8].first, reinterpret_cast<void*>(&DrawHook<8, ID3D11Buffer*, UINT>)},
-                         {SHADER_LOG_SLOTS[9].first, reinterpret_cast<void*>(&DrawHook<9, ID3D11Buffer*, UINT>)},
-                         {SHADER_LOG_SLOTS[10].first, reinterpret_cast<void*>(&DrawHook<10, UINT, UINT, UINT>)},
-                         {SHADER_LOG_SLOTS[11].first, reinterpret_cast<void*>(&DrawHook<11, ID3D11Buffer*, UINT>)}});
+  // The bodies: the table's now, after a Flush, after a draw (d3d11 settles the table back); each new one detoured.
+  const std::array<std::array<void*, SHADER_LOG_SLOTS.size() - 3>, SHADER_LOG_VERSIONS> hooks = {DrawHooks<0>(), DrawHooks<1>()};
+  const size_t first_new = shader_log_detours.size();
+  void* const* table = *reinterpret_cast<void* const* const*>(hooked_context);
+  for (const int step : {0, 1, 2}) {
+    if (step == 1) hooked_context->Flush();
+    if (step == 2) hooked_context->Draw(0, 0);
+    for (size_t index = 3; index < SHADER_LOG_SLOTS.size(); ++index) {
+      void* body = table[SHADER_LOG_SLOTS[index].first];
+      auto& bodies = shader_log_bodies[index];
+      if (std::ranges::find(bodies, body) != bodies.end()) continue;
+      if (bodies.size() == SHADER_LOG_VERSIONS) {
+        std::printf("shader log: a third body for %s\n", SHADER_LOG_SLOTS[index].second);
+        return std::nullopt;
+      }
+      shader_log_trampolines[index][bodies.size()] = body;
+      shader_log_detours.emplace_back(&shader_log_trampolines[index][bodies.size()], hooks[bodies.size()][index - 3],
+                                      renodx::utils::detour::ThreadPolicy::CALLER_GUARANTEES_QUIESCENCE);
+      bodies.push_back(body);
+    }
+  }
+  if (shader_log_detours.size() == first_new) return written;
+  try {
+    renodx::utils::detour::Install(std::span(shader_log_detours).subspan(first_new));
+  } catch (const std::exception& error) {
+    std::printf("shader log: the detours: %s\n", error.what());
+    return std::nullopt;
+  }
+  return written + (shader_log_detours.size() - first_new);
 }
 
 // ---- The events -------------------------------------------------------------------------------------------------------
@@ -1692,7 +1747,8 @@ static Replayed ReplayAoDraw(const Frame& frame, const json& event) {
                                                 {"ssao_resolution", offsetof(ShaderInjectData, ssao_resolution)},
                                                 {"ssao_temporal", offsetof(ShaderInjectData, ssao_temporal)},
                                                 {"ssao_denoise", offsetof(ShaderInjectData, ssao_denoise)}};
-  for (const auto& [key, value] : (values == nullptr ? json::object() : *values).items()) {
+  const json no_values = json::object();
+  for (const auto& [key, value] : (values == nullptr ? no_values : *values).items()) {
     const auto field = fields.find(key);
     if (field == fields.end()) return {.why = std::format("case ao.{}: not a key", key)};
     const float number = value.get<float>();
@@ -1856,7 +1912,8 @@ static Replayed ReplayBounce(const Frame& frame, const json& event) {
       {"texel_centre", &settings.texel_centre}, {"directional", &settings.directional},
       {"directional_form", &settings.directional_form}, {"transport", &settings.transport},
       {"diffuse_light", &settings.diffuse_light}, {"sun_direction_first", &settings.sun_direction_first}};
-  for (const auto& [key, value] : (values == nullptr ? json::object() : *values).items()) {
+  const json no_values = json::object();
+  for (const auto& [key, value] : (values == nullptr ? no_values : *values).items()) {
     if (const auto field = fields.find(key); field != fields.end()) {
       *field->second = value.get<float>();
     } else if (key != "denoise" && key != "apply_per_pixel") {
@@ -3620,13 +3677,14 @@ static bool SelfTest(const fs::path& folder) {
       only_events.clear();
     }
 
-    // Controls (each must fail): Bend one sample fewer (sss.compute's outputs differ: --settings' path, no byte check),
+    // Controls (each must fail): Bend with half its samples (sss.compute's outputs differ: --settings' path, no byte check;
+    // 4 fewer of 120 moved no byte at 4K, 12-07, with w1_d11_1207's exe too),
     // and a constant byte changed (the pass must not run: void).
     const json& sss_event = *FindEvent(frame, "sss.compute");
     sss::Settings settings = {};
     const auto settings_bytes = Bytes(frame, sss_event, "sss.settings_cpu");
     std::memcpy(&settings, settings_bytes.data(), sizeof(settings));
-    settings_override = {{"sss", {{"samples", settings.samples - 4.f}}}};
+    settings_override = {{"sss", {{"samples", settings.samples * 0.5f}}}};
     {
       Kept kept;
       const auto fewer = Replay(frame, sss_event, &kept, false);
@@ -3683,8 +3741,9 @@ static bool SelfTest(const fs::path& folder) {
   }
 
   // The shader log's control (5.3, S6): each of its 12 hooked calls seen with every bound shader's CRC known (this test
-  // issues each draw and dispatch kind itself), and a second device (WARP) patched again leaves the table as it was, its
-  // calls not recursing.
+  // issues each draw and dispatch kind itself, each right after a Flush and again after a draw: both body versions,
+  // each call logged exactly once), the same objects installed again write nothing, and a second device (WARP) adds no
+  // detour (the same d3d11.dll bodies), its calls not recursing.
   {
     const auto vs = Compile(std::format("struct Out {{ {} }}; Out main(float2 position : POSITION) {{ Out o; o.position = float4(position, 0.f, 1.f);"
                                         " o.uv = position; o.uv1 = position; return o; }}",
@@ -3714,36 +3773,71 @@ static bool SelfTest(const fs::path& folder) {
     context->CSSetShader(compute.Get(), nullptr, 0);
     context->IASetIndexBuffer(indices.Get(), DXGI_FORMAT_R16_UINT, 0);
     context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-    context->Draw(3, 0);
-    context->DrawIndexed(3, 0, 0);
-    context->DrawInstanced(3, 1, 0, 0);
-    context->DrawIndexedInstanced(3, 1, 0, 0, 0);
-    context->DrawAuto();
-    context->DrawInstancedIndirect(arguments.Get(), 0);
-    context->DrawIndexedInstancedIndirect(arguments.Get(), 0);
-    context->Dispatch(1, 1, 1);
-    context->DispatchIndirect(arguments.Get(), 0);
+    const auto before = shader_log_calls;
+    for (const bool flushed : {true, false}) {
+      if (flushed) context->Flush();
+      context->Draw(3, 0);
+      if (flushed) context->Flush();
+      context->DrawIndexed(3, 0, 0);
+      if (flushed) context->Flush();
+      context->DrawInstanced(3, 1, 0, 0);
+      if (flushed) context->Flush();
+      context->DrawIndexedInstanced(3, 1, 0, 0, 0);
+      if (flushed) context->Flush();
+      context->DrawAuto();
+      if (flushed) context->Flush();
+      context->DrawInstancedIndirect(arguments.Get(), 0);
+      if (flushed) context->Flush();
+      context->DrawIndexedInstancedIndirect(arguments.Get(), 0);
+      if (flushed) context->Flush();
+      context->Dispatch(1, 1, 1);
+      if (flushed) context->Flush();
+      context->DispatchIndirect(arguments.Get(), 0);
+    }
     context->ClearState();
-    for (const auto& [slot, call] : SHADER_LOG_SLOTS) {
-      std::printf("  shader log: %s (slot %zu) %zu calls with known shaders\n", call, slot, shader_log_calls[call]);
-      CHECK(shader_log_calls[call] > 0);
+    for (size_t index = 0; index < SHADER_LOG_SLOTS.size(); ++index) {
+      const auto& [slot, call] = SHADER_LOG_SLOTS[index];
+      const size_t calls = shader_log_calls[call] - (before.contains(call) ? before.at(call) : 0);
+      std::printf("  shader log: %s (slot %zu) %zu calls with known shaders%s\n", call, slot, shader_log_calls[call],
+                  (index < 3) ? "" : std::format(", {} of this control's 2 ({} bodies)", calls, shader_log_bodies[index].size()).c_str());
+      CHECK(shader_log_calls[call] > 0 && (index < 3 || calls == 2));
     }
     const auto table = shader_log_originals;
+    const auto again = InstallShaderLog(device.Get(), context.Get());
+    std::printf("  CONTROL the same objects installed again: %s written, the table %s\n", again ? std::to_string(*again).c_str() : "REFUSED",
+                (shader_log_originals == table) ? "unchanged" : "CHANGED");
+    CHECK(again == 0 && shader_log_originals == table);
     ComPtr<ID3D11Device> second;
     ComPtr<ID3D11DeviceContext> second_context;
     constexpr D3D_FEATURE_LEVEL LEVEL = D3D_FEATURE_LEVEL_11_0;
     CHECK(SUCCEEDED(D3D11CreateDevice(tw_test::Adapter(true).Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, &LEVEL, 1, D3D11_SDK_VERSION, second.GetAddressOf(),
                                       nullptr, second_context.GetAddressOf())));
     if (second) {
-      InstallShaderLog(second.Get(), second_context.Get());
+      const size_t detours = shader_log_detours.size();
+      const auto second_written = InstallShaderLog(second.Get(), second_context.Get());
       ComPtr<ID3D11VertexShader> second_vertex;
       second->CreateVertexShader(vs.data(), vs.size(), nullptr, second_vertex.GetAddressOf());
       second_context->VSSetShader(second_vertex.Get(), nullptr, 0);
       const size_t draws = shader_log_calls["Draw"];
       second_context->Draw(3, 0);
-      std::printf("  CONTROL a second device: the table %s (%zu vtables), its Draw logged once: %s\n", (shader_log_originals == table) ? "unchanged" : "CHANGED",
-                  shader_log_originals.size(), (shader_log_calls["Draw"] == draws + 1) ? "yes" : "NO");
-      CHECK(shader_log_originals == table && shader_log_calls["Draw"] == draws + 1 && shader_crcs.contains(second_vertex.Get()));
+      // Every table this exe saw (both devices'): no original is a hook (else a call would recurse), and the first
+      // device's tables keep the originals they had.
+      bool hook_kept = false;
+      for (const auto& [vtable, slots] : shader_log_originals) {
+        for (const auto& [slot, original] : slots) {
+          for (void* hook : {reinterpret_cast<void*>(&CreateShaderHook<12>), reinterpret_cast<void*>(&CreateShaderHook<15>), reinterpret_cast<void*>(&CreateShaderHook<18>)}) {
+            hook_kept = hook_kept || original == hook;
+          }
+        }
+      }
+      bool first_kept = true;
+      for (const auto& [vtable, slots] : table) first_kept = first_kept && shader_log_originals.at(vtable) == slots;
+      std::printf("  CONTROL a second device: %zu tables (%zu before), the first's originals %s, a hook kept as an original: %s, %zu new detours, its Draw "
+                  "logged once: %s\n",
+                  shader_log_originals.size(), table.size(), first_kept ? "kept" : "CHANGED", hook_kept ? "YES" : "no", shader_log_detours.size() - detours,
+                  (shader_log_calls["Draw"] == draws + 1) ? "yes" : "NO");
+      CHECK(second_written.has_value() && first_kept && !hook_kept && shader_log_detours.size() == detours && shader_log_calls["Draw"] == draws + 1
+            && shader_crcs.contains(second_vertex.Get()));
     }
   }
 
@@ -3888,9 +3982,7 @@ int main(int argc, char** argv) {
     return 2;
   }
   // Right after the device, before any shader exists, so every create is seen (3.6).
-  if (log_shaders || !option("--self-test").empty()) {
-    InstallShaderLog(device.Get(), context.Get());
-  }
+  if ((log_shaders || !option("--self-test").empty()) && !InstallShaderLog(device.Get(), context.Get())) return 2;
   if (const auto csos = option("--race-map"); !csos.empty() && !LoadRaceMap(csos)) return 2;
   if (std::ranges::find(arguments, "--synthetic-ao") != arguments.end()) {
     const auto code = Compile(SYNTHETIC_AO_SHADER, "ps_5_0");

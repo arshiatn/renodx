@@ -58,6 +58,8 @@ foreach ($variant in @(@{ Folder = (Join-Path $build "race_map_s$RaceSlots"); De
 $nvapi = Join-Path $repoRoot 'build\downloads\nvapi\extracted\nvapi-main'
 if (-not (Test-Path -LiteralPath (Join-Path $nvapi 'nvapi.h'))) { $nvapi = 'D:\Dev\renodx\build\downloads\nvapi\extracted\nvapi-main' }
 $nvapiLib = Join-Path $nvapi $(if ($Architecture -eq 'x86') { 'x86\nvapi.lib' } else { 'amd64\nvapi64.lib' })
+# --log-shaders detours the context's draw and dispatch bodies (replay.cpp's shader log).
+$detoursLib = Join-Path $repoRoot $(if ($Architecture -eq 'x86') { 'external\Detours\lib.X86\detours.lib' } else { 'external\Detours\lib.X64\detours.lib' })
 $vsRoot = & 'C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe' -products '*' -latest -property installationPath
 & (Join-Path $vsRoot 'Common7\Tools\Launch-VsDevShell.ps1') -Arch $Architecture -HostArch amd64 -SkipAutomaticLocation | Out-Null
 Push-Location -LiteralPath $build
@@ -68,7 +70,7 @@ try {
   $compiled = & 'C:\Program Files\LLVM\bin\clang-cl.exe' "--target=$triple" /nologo /std:c++20 /EHsc /O2 /MT /DNOMINMAX /DWIN32=1 "/DBEND_SSS_RACE_SLOTS=$RaceSlots" -Wno-deprecated-declarations `
     /showIncludes /I $repoRoot /I $include /I "$repoRoot\external\reshade" /I "$repoRoot\external\frozen\include" /I "$repoRoot\external\Detours\include" `
     /I "$repoRoot\external\gtl\include" /I "$repoRoot\external\json\include" /I $nvapi $source /Fe:replay.exe `
-    /link /OPT:REF /OPT:ICF user32.lib d3d11.lib d3d12.lib dxgi.lib d3dcompiler.lib $nvapiLib 2>&1
+    /link /OPT:REF /OPT:ICF user32.lib d3d11.lib d3d12.lib dxgi.lib d3dcompiler.lib $nvapiLib $detoursLib 2>&1
   $exitCode = $LASTEXITCODE
   $ErrorActionPreference = 'Stop'
   # The include lines into includes.txt (the repository's files, repository-relative), the other lines printed.
