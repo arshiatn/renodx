@@ -236,7 +236,8 @@ struct FixKey {
   const char* label = nullptr;
   const char* tooltip = "";
   FixValue kind = FixValue::SWITCH;
-  int default_value = -1;  // the row's value with the key missing (a choice's index or the count); -1: not known
+  int default_value = -1;     // the row's value with the key missing (a choice's index or the count); -1: not known
+  bool only_in_file = false;  // no row while the file lacks the key
 };
 
 inline constexpr std::array<Choice, 4> FIX_CULLINGS = {{
@@ -249,22 +250,24 @@ inline constexpr int FIX_COUNT_MAX = 1024;
 
 // The 64-bit fix 7.7.1's keys, in its file's order (its embedded default ini, nb_ 12-01): sections, defaults; each fix
 // on with the key missing. M: keys of the 32-bit fix's file (ATN's game folder) that 7.7.1 lacks: campaign_rounding,
-// small_memory_copies, file_reading and self_update (7.7.1 has no self-update), kept editable in their 32-bit
-// sections. E: parallel_sort, from our 11-24 notes and not among 7.7.1's keys: section unknown (read-only). Whether
-// these five rows stay is ATN's call.
+// small_memory_copies, file_reading and self_update (7.7.1 has no self-update), editable in their 32-bit sections.
+// E: parallel_sort, from our 11-24 notes and not among 7.7.1's keys: section unknown. These five show only when the
+// file has the key (coord 12-07, R-720 (b)): 7.7.1's defaults lack them.
 inline constexpr std::array<FixKey, 23> FIX_KEYS = {{
     {.section = "fixes", .name = "x87_rounding", .label = "x87 Rounding", .default_value = 1},
     {.section = "fixes", .name = "small_object_pools", .label = "Small Object Pools", .default_value = 1},
     {.section = "fixes", .name = "render_list_sorts", .label = "Render List Sorts", .default_value = 1},
     {.section = "fixes", .name = "battle_draw_batching", .label = "Battle Draw Batching", .default_value = 1},
-    {.section = "fixes", .name = "campaign_rounding", .label = "Campaign Rounding", .default_value = 1},
+    {.section = "fixes", .name = "campaign_rounding", .label = "Campaign Rounding", .default_value = 1,
+     .only_in_file = true},
     {.section = "fixes", .name = "terrain_height_cache", .label = "Terrain Height Cache", .default_value = 1},
-    {.section = "fixes", .name = "small_memory_copies", .label = "Small Memory Copies", .default_value = 1},
+    {.section = "fixes", .name = "small_memory_copies", .label = "Small Memory Copies", .default_value = 1,
+     .only_in_file = true},
     {.section = "fixes", .name = "render_loop_prefetch", .label = "Render Loop Prefetch", .default_value = 1},
     {.section = "fixes", .name = "fast_string_functions", .label = "Fast String Functions",
      .tooltip = "The game's text compares on Windows' faster functions.", .default_value = 1},
     {.section = "fixes", .name = "memory_allocator", .label = "Memory Allocator", .default_value = 1},
-    {.section = "fixes", .name = "file_reading", .label = "File Reading", .default_value = 1},
+    {.section = "fixes", .name = "file_reading", .label = "File Reading", .default_value = 1, .only_in_file = true},
     {.section = "fixes", .name = "battle_textures", .label = "Battle Textures", .default_value = 1},
     {.section = "fixes", .name = "missing_file_cache", .label = "Missing File Cache", .default_value = 1},
     {.section = "fixes", .name = "menu_textures", .label = "Menu Textures", .default_value = 1},
@@ -273,7 +276,7 @@ inline constexpr std::array<FixKey, 23> FIX_KEYS = {{
     {.section = "fixes", .name = "sound_crash_guard", .label = "Sound Crash Guard", .default_value = 1},
     {.section = "fixes", .name = "texture_guard", .label = "Texture Guard",
      .tooltip = "Guards against a texture crash.", .default_value = 1},
-    {.name = "parallel_sort", .label = "Parallel Sort", .default_value = 1},
+    {.name = "parallel_sort", .label = "Parallel Sort", .default_value = 1, .only_in_file = true},
     {.section = "tuning", .name = "menu_textures_kept", .label = "Menu Textures Kept", .kind = FixValue::COUNT,
      .default_value = 1024},
     {
@@ -288,7 +291,8 @@ inline constexpr std::array<FixKey, 23> FIX_KEYS = {{
      .default_value = 1},
     {.section = "mod", .name = "crash_logging", .label = "Crash Logging", .default_value = 1},
     {.section = "mod", .name = "self_update", .label = "Self-Update",
-     .tooltip = "Updates the Engine Performance Fix from its Steam Workshop item.", .default_value = 1},
+     .tooltip = "Updates the Engine Performance Fix from its Steam Workshop item.", .default_value = 1,
+     .only_in_file = true},
 }};
 
 // heapfix.ini keys never shown: the start window's Waving Flags owns flag_wave (one switch, one owner).
@@ -447,8 +451,9 @@ inline std::vector<FileRow> StartWindowRows(const std::filesystem::path& exe_dir
 }
 
 // heapfix.ini's rows (`ini`, read with the profile API): the keys of FIX_KEYS (a key in the file in the file's
-// section), then every other key of the file but FIX_KEYS_NOT_SHOWN, in the file's order. Read-only without the file:
-// the fix writes it with its defaults at its first start, and a write here must not stand in for that.
+// section; an only_in_file key only when in the file), then every other key of the file but FIX_KEYS_NOT_SHOWN, in
+// the file's order. Read-only without the file: the fix writes it with its defaults at its first start, and a write
+// here must not stand in for that.
 inline std::vector<FileRow> FixRows(const std::filesystem::path& ini) {
   // The profile API's NUL-separated lists (section names with no section, a section's keys with no key) and values.
   const auto read = [&ini](const wchar_t* section, const wchar_t* key) {
@@ -539,7 +544,7 @@ inline std::vector<FileRow> FixRows(const std::filesystem::path& ini) {
     const auto entry = std::ranges::find_if(entries, NamedLike(key.name), &Entry::key);
     if (entry != entries.end()) {
       add(entry->section, key.name, key.label, key.tooltip, key.kind, key.default_value, entry->value, found);
-    } else {
+    } else if (!key.only_in_file) {
       add((key.section == nullptr ? "" : key.section), key.name, key.label, key.tooltip, key.kind, key.default_value,
           std::nullopt, found && key.section != nullptr);
     }

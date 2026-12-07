@@ -265,7 +265,11 @@ int main() {
         "[other]\r\nflag_wave=1\r\nbattle_ui_cache=0\r\n";
     WriteAll(ini, text);
     std::vector<start_files::FileRow> rows = start_files::FixRows(ini);
-    CHECK(rows.size() == start_files::FIX_KEYS.size() + 2);
+    // R-720 (b): the five keys 7.7.1 lacks have no row while the file lacks them (self_update is in this file).
+    const auto only_in_file =
+        static_cast<size_t>(std::ranges::count_if(start_files::FIX_KEYS, &start_files::FixKey::only_in_file));
+    const size_t first_other = start_files::FIX_KEYS.size() - (only_in_file - 1);
+    CHECK(only_in_file == 5 && rows.size() == first_other + 2);
     CHECK(Find(rows, "memory_allocator")->value == 0 && Find(rows, "memory_allocator")->section == "fixes");
     const start_files::FileRow* pools = Find(rows, "small_object_pools");
     CHECK(pools->value == 1 && pools->editable && pools->tooltip == "(default)" && !pools->text.has_value());
@@ -280,15 +284,14 @@ int main() {
           && Find(rows, "sound_crash_guard")->section == "fixes");
     CHECK(Find(rows, "texture_guard")->value == 1 && Find(rows, "texture_guard")->editable
           && Find(rows, "texture_guard")->tooltip == "Guards against a texture crash.\n(default)");
-    // Not known: the section (not among 7.7.1's keys).
-    CHECK(Find(rows, "parallel_sort")->value == 1 && !Find(rows, "parallel_sort")->editable
-          && Find(rows, "parallel_sort")->section.empty());
+    CHECK(Find(rows, "campaign_rounding") == nullptr && Find(rows, "small_memory_copies") == nullptr
+          && Find(rows, "file_reading") == nullptr && Find(rows, "parallel_sort") == nullptr);
     // A table key in another section: the file's.
     CHECK(Find(rows, "battle_ui_cache")->section == "other" && Find(rows, "battle_ui_cache")->value == 0
           && Find(rows, "battle_ui_cache")->editable);
     // Other keys, in the file's order; flag_wave left to Sol's row.
-    CHECK(rows[start_files::FIX_KEYS.size()].key == "new_fix" && rows[start_files::FIX_KEYS.size()].value == 1
-          && rows[start_files::FIX_KEYS.size()].editable && rows[start_files::FIX_KEYS.size()].section == "fixes");
+    CHECK(rows[first_other].key == "new_fix" && rows[first_other].value == 1 && rows[first_other].editable
+          && rows[first_other].section == "fixes");
     const start_files::FileRow* odd = Find(rows, "odd");
     CHECK(odd->value == -1 && !odd->editable && odd->text == "yes" && Find(rows, "flag_wave") == nullptr);
     // Counts outside 1-1024 or not a number: read-only.
@@ -298,6 +301,11 @@ int main() {
     }
     WriteAll(ini, "[tuning]\r\nmenu_textures_kept=1024\r\n");
     CHECK(Find(start_files::FixRows(ini), "menu_textures_kept")->value == 1024);
+    // A key 7.7.1 lacks, in the file (the 32-bit fix's file): its row, in the file's section, editable.
+    WriteAll(ini, "[fixes]\r\nparallel_sort=0\r\n");
+    const std::vector<start_files::FileRow> sort_rows = start_files::FixRows(ini);
+    CHECK(Find(sort_rows, "parallel_sort")->value == 0 && Find(sort_rows, "parallel_sort")->editable
+          && Find(sort_rows, "parallel_sort")->section == "fixes" && Find(sort_rows, "file_reading") == nullptr);
     // Writes: one key, comments and order kept; a missing key added to its section.
     WriteAll(ini, text);
     rows = start_files::FixRows(ini);
@@ -336,7 +344,7 @@ int main() {
     // The file absent: every row read-only, no other keys.
     std::filesystem::remove(ini);
     rows = start_files::FixRows(ini);
-    CHECK(rows.size() == start_files::FIX_KEYS.size()
+    CHECK(rows.size() == start_files::FIX_KEYS.size() - only_in_file
           && std::ranges::none_of(rows, &start_files::FileRow::editable) && Find(rows, "culling")->value == 1);
     CHECK(!std::filesystem::exists(ini));
   }
