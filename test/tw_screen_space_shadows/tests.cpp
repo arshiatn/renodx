@@ -981,10 +981,13 @@ static void TestBanner() {
   CHECK(std::fabs(decoy_means.occlusion - attila.occlusion) > 0.1);
 
   // R-887 (W8's rest; ours: case 3's rule below 100%, bars set before any run): the banner at 2/3 and 1/2 render scale
-  // (ScaledFrame: the render in the display's top-left; the steps shaders' thin_xy x ScreenStep reads its colour). Its
-  // filter within 0.05 of 100%'s a channel, its occlusion its solid one's x 0.65 within 0.12, none in the sun.
-  for (const auto& [render_w, render_h] : {std::pair{320u, 180u}, std::pair{240u, 135u}}) {
-    const Frame scaled = ScaledFrame(w, h, render_w, render_h, boxes, sun);
+  // of a 960 x 540 display (ScaledFrame: the render in the display's top-left; the steps shaders' thin_xy x ScreenStep
+  // reads its colour; 1/2 renders 100%'s 480 x 270, so its shadow keeps case 3's pixel count). Its filter within 0.05 of
+  // 100%'s a channel, its occlusion its solid one's x 0.65 within 0.12, none in the sun.
+  constexpr UINT SCALED_W = 960;
+  constexpr UINT SCALED_H = 540;
+  for (const auto& [render_w, render_h] : {std::pair{640u, 360u}, std::pair{480u, 270u}}) {
+    const Frame scaled = ScaledFrame(SCALED_W, SCALED_H, render_w, render_h, boxes, sun);
     twattila::frame_history::render_width = render_w;
     twattila::frame_history::render_height = render_h;
     settings.thin_light = 0.35f;
@@ -996,9 +999,9 @@ static void TestBanner() {
     const auto scaled_solid = ReadView<uint8_t>(RunFrame(scaled, settings));
     twattila::frame_history::render_width = 0;
     twattila::frame_history::render_height = 0;
-    const Means at_scale = measure(MakeFrame(render_w, render_h, boxes, sun).picture, render_w, render_h, w, scaled_occlusion, scaled_solid, scaled_tint);
+    const Means at_scale = measure(MakeFrame(render_w, render_h, boxes, sun).picture, render_w, render_h, SCALED_W, scaled_occlusion, scaled_solid, scaled_tint);
     std::printf("   W8 Coloured at %u x %u of %u x %u: %d shadow pixels, occlusion %.3f (solid %.3f), filter %.3f %.3f %.3f (100%%: %.3f %.3f %.3f), in the sun %06X\n",
-                render_w, render_h, w, h, at_scale.inner, at_scale.occlusion, at_scale.solid, at_scale.filter[0], at_scale.filter[1], at_scale.filter[2],
+                render_w, render_h, SCALED_W, SCALED_H, at_scale.inner, at_scale.occlusion, at_scale.solid, at_scale.filter[0], at_scale.filter[1], at_scale.filter[2],
                 attila.filter[0], attila.filter[1], attila.filter[2], at_scale.sunlit_tint);
     CHECK(std::fabs((at_scale.occlusion / at_scale.solid) - 0.65) < 0.12);
     for (int channel = 0; channel < 3; ++channel) CHECK(std::fabs(at_scale.filter[channel] - attila.filter[channel]) < 0.05);
