@@ -114,8 +114,11 @@ $table = [ordered]@{
   'WH2'         = @{ Folder = 'twwarhammer2'; Dump = 'dump_shader_twwarhammer2_pack\cso'; Shaders = '^(t|bloom|lensflare|sky|vignette)\d+_|^battlefog0[4-6]_'
                      FrameGamma = '2'; Modes = '0,1,2,3,4' }
   # Their per-input cases (g10_ 11-22), none in the tone mapper's place (no Gamma Correction check), all EXACT: the point
-  # lights with their light's colour (POSITION1) and a reach past every texel (POSITION2.w; WH2's pointlight00 with its
-  # control not caught); cinematic00 with Gamma Correction on (the video made for a 2.2 screen: then the game's bytes, as
+  # lights with their light's colour (POSITION1) and a reach past every texel (POSITION2.w); WH2's pointlight00 (R-477)
+  # with that colour x 100: its output is linear in it and tiny at 0.9 / 0.5 / 0.2 (its diffuse x 7.6e-5, the
+  # specular left of it under ~0.003; runs 1, probe3 / 4: the control's red / green swap 0.0013 off, under 1 / 255, not
+  # caught), x 100 under ~0.3, the 8-bit clamp untouched. Bars (before data): EXACT and the control caught under the
+  # unchanged rules; cinematic00 with Gamma Correction on (the video made for a 2.2 screen: then the game's bytes, as
   # Attila's cutscenes), WH2's at the game's g_gamma_output 2.2 (its pow(1 / gamma) the frame's 2.2 encode), its mask off
   # (sprite_PS c3.z 0) and the clip rectangle (TEXCOORD2) around the whole screen; WH2's sharpening.
   'WH1PS'       = @{ Folder = 'twwarhammer'; Dump = 'dump_shader_twwarhammer_pack\cso'; Shaders = '^(cinematic00|pointlight0[01])_'
@@ -124,7 +127,7 @@ $table = [ordered]@{
   'WH2PS'       = @{ Folder = 'twwarhammer2'; Dump = 'dump_shader_twwarhammer2_pack\cso'; Shaders = '^(cinematic00|sharpening00|pointlight00)_'
                      ShaderSettings = @{ '^cinematic' = 'gamma_correction=1' }
                      Registers = @{ '^cinematic' = 'colorimetry_VS_PS[0]=1,2.2,0.45454547,0;sprite_PS[3]=0,0,0,0' }
-                     Inputs = @{ '^pointlight' = 'POSITION1=0.9,0.5,0.2,1;POSITION2=0.5,0.5,0.5,1000000'; '^cinematic' = 'TEXCOORD2=-1000000,1000000,1000000,-1000000' } }
+                     Inputs = @{ '^pointlight' = 'POSITION1=90,50,20,1;POSITION2=0.5,0.5,0.5,1000000'; '^cinematic' = 'TEXCOORD2=-1000000,1000000,1000000,-1000000' } }
   # WH2's FXAA on the clipped scene ramp at alpha 1 (t0~sdr: the game's FXAA takes the tone mapper's 0 - 1 output; the
   # add-on writes alpha 1, the game its input's). EXACT with ho_g02's fxaa00 (98f8155e0); 0.41 off before it.
   'WH2FXAA'     = @{ Folder = 'twwarhammer2'; Dump = 'dump_shader_twwarhammer2_pack\cso'; Shaders = '^fxaa00_'; Binds = 't0~sdr' }
