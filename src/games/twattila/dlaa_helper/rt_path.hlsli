@@ -194,7 +194,8 @@ static const float REUSE_W_CLAMP = 10.f;      // a sample's weight at most this 
 // CONTROL_SER_FIRST_HINT (X13, PathRadiance), CONTROL_LAMP_FLOOR_UNLIT (LAMP 1 MM RULE, ReuseTexel),
 // CONTROL_REFLECT_REUSE_STORED_LIGHT (3a, ReflectPixel), CONTROL_PATH_ONE_UNSEEN_HELD / CONTROL_PATH_ONE_TEXEL_HELD
 // (D-2, UNSEEN_IN_GROUP / TEXEL_READ_AGAIN; both: today's bytes); tests only, D-2's mutants that must change the
-// picture: MUTANT_D2_SLOT (PathRadiance), MUTANT_D2_ORIGIN / MUTANT_D2_POSITION (PathTraceTexel);
+// picture: MUTANT_D2_SLOT (PathRadiance), MUTANT_D2_ORIGIN / MUTANT_D2_POSITION (PathTraceTexel); R-162's
+// MUTANT_R162_OWN_SKY_FIRST (ReuseTexel: 1 / M's own sky sample merged first with its own M, the Off reuse darker);
 // CONTROL_CACHE_FIRST_EMPTY (D-18: CacheFind's empty-slot exit, CacheClaim without its find,
 // rt_cache_fill.cs_6_5.hlsl's find-then-claim; today's bytes); D-18's lab overrides (control builds only):
 // CACHE_LIFETIME_FRAMES=<n> (CACHE_LIFETIME), CACHE_PROBES=<n> (the window), CACHE_FIND_UNROLLED (CacheFindKey's
@@ -1947,8 +1948,20 @@ void ReuseTexel(uint2 id) {
   const Reservoir own = LoadReservoir(reuse_samples[set], reuse_data[set], id);
   // G2 (pairwise MIS): the texel's own reservoir merged last, its share known once every neighbour was streamed.
   const bool pairwise = (REUSE_SUSPECTS & REUSE_BIAS_PAIRWISE) != 0u;
+  // R-162: with Own Sky Rays off a sky sample (no surface) is the texel's own technique's alone in 1 / M and G1 Basic. A
+  // neighbour that a wall beside it blocks in that direction could not have made it, yet both counted it without a ray
+  // (step tops beside a taller box 1.2-1.4 % dark); G1 Raytraced's rays drop it already. A neighbour's sky sample is
+  // therefore not moved here, and 1 / M's own one is merged after the neighbours with M_total: its MIS weight 1.
+  const bool sky_own_only = !pairwise && (REUSE_SUSPECTS & REUSE_BIAS_RAYTRACED) == 0u;
+#if defined(MUTANT_R162_OWN_SKY_FIRST)
+  const bool own_sky_last = false;
+#else
+  const bool own_sky_last = sky_own_only && (REUSE_SUSPECTS & REUSE_BIAS_BASIC) == 0u && all(own.hit_normal == 0.f);
+#endif
   Reservoir combined = (Reservoir)0;
-  if (!pairwise) Merge(combined, own, ReuseTarget(origin, normal, own) * own.weight * own.count, Random(uint4(id, frame, DIM_REUSE_OWN)));
+  if (!pairwise && !own_sky_last) {
+    Merge(combined, own, ReuseTarget(origin, normal, own) * own.weight * own.count, Random(uint4(id, frame, DIM_REUSE_OWN)));
+  }
   const uint neighbours = ((reuse_tests & REUSE_TEST_NO_SPATIAL) != 0u) ? 0u : REUSE_NEIGHBOURS;
   const bool jacobian_cut = (REUSE_SUSPECTS & REUSE_TEST_NO_JACOBIAN_CUT) == 0u;
   uint merged = 0u;   // the neighbours merged (bits), for the bias correction's second walk
@@ -2035,6 +2048,9 @@ void ReuseTexel(uint2 id) {
       pair_targets.w = own_target;
     }
     float target = ReuseTarget(origin, normal, other_origin, other);
+    if (sky_own_only && all(other.hit_normal == 0.f)) {
+      target = 0.f;
+    }
     if ((REUSE_SUSPECTS & REUSE_TEST_NEIGHBOUR_VISIBILITY) != 0u && target > 0.f) {
       const float3 to_other = other.hit - origin;
       if (SURFACE_OCCLUDED(origin, normalize(to_other), length(to_other) * 0.99f)) target = 0.f;
@@ -2048,6 +2064,10 @@ void ReuseTexel(uint2 id) {
       chosen = neighbour;
     }
   }
+  if (own_sky_last) {
+    Merge(combined, own, ReuseTarget(origin, normal, own) * own.weight * (combined.count + own.count),
+          Random(uint4(id, frame, DIM_REUSE_OWN)));
+  }
   const float target = pairwise ? 0.f : ReuseTarget(origin, normal, combined);
   if (pairwise) {
     PairwiseFinish(combined, own, own_target, canonical_share, streamed, Random(uint4(id, frame, DIM_REUSE_OWN + 1u)),
@@ -2057,12 +2077,13 @@ void ReuseTexel(uint2 id) {
   } else {
     // G1 (RTXDI's GI bias correction, our Jacobian rule): W = the weights' sum x p_chosen / (target x the sum of M_k p_k),
     // p_k the chosen sample's target at each merged texel (moved there as the merge moved it here), 0 where that texel
-    // could not have made it: our 0.1-10 Jacobian cut from here to there, and with Raytraced where it does not see it.
+    // could not have made it: our 0.1-10 Jacobian cut from here to there, and with Raytraced where it does not see it. In
+    // Basic a sky pick is the texel's own (sky_own_only): no neighbour's p_k, Z its own M.
     float chosen_target = target;
     float targets = target * own.count;
     [loop]
     for (uint neighbour = 0u; neighbour < neighbours; ++neighbour) {
-      if ((merged & (1u << neighbour)) == 0u) continue;
+      if ((merged & (1u << neighbour)) == 0u || (sky_own_only && all(combined.hit_normal == 0.f))) continue;
       const uint2 texel = uint2(ReuseNeighbourTexel(id, neighbour));
 #if defined(REUSE_LEAN)
       const float3 other_origin = positions[min(texel * bounce_scale + bounce_scale / 2u, uint2(width, height) - 1u)].xyz;
