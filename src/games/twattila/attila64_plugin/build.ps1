@@ -90,15 +90,16 @@ foreach ($name in @('elf_sites_test', 'game_code_test')) {
 & "$TestOut\battle_step_test.exe" "$Out\renodx_attila64.dll" $Elf
 $step_result = if ($LASTEXITCODE -eq 77) { 'battle_step_test game file SKIPPED' } else { 'battle_step_test ran' }
 if ($LASTEXITCODE -ne 77) { $failures += $LASTEXITCODE }
-# The node clears row against the game's node clear, three processes: the whole test; the DLL after a start whose
+# The node clears row against the game's node clear, four processes: the whole test; the DLL after a start whose
 # code check does not hold (the DLL starts once per process); a process with too few CPUs for the row's pool,
-# the DLL's start in it too. The same 77 when the game-file part did not run; a hung case exits with 124.
+# the DLL's start in it too; the whole test once more on eight logical CPUs (a pool of two). The same 77 when the
+# game-file part did not run; a hung case exits with 124.
 $clears_skipped = $false
-foreach ($variant in @('', 'stand-down', 'no-pool')) {
+foreach ($variant in @('', 'stand-down', 'no-pool', 'pool-of-2')) {
   $clears_arguments = @("$Out\renodx_attila64.dll")
   if ($Elf) { $clears_arguments += $Elf }
   if ($Elf -and $variant) { $clears_arguments += $variant }
-  # Without the game file there is one process: the other two are parts of it.
+  # Without the game file there is one process: the others are parts of it.
   if ($variant -and -not $Elf) { continue }
   & "$TestOut\node_clears_test.exe" @clears_arguments
   if ($LASTEXITCODE -eq 77) { $clears_skipped = $true } else { $failures += $LASTEXITCODE }

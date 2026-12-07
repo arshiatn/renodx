@@ -16,14 +16,16 @@
 // and compared whole after it. In a list that must split, each mesh's fields lie on a guard page: the main thread's
 // first touch of one waits until a pool thread has touched one of that list, so a split that was not published, or a
 // pool that does no work, ends at the watchdog instead of passing by luck.
-// node_clears_test.exe <renodx_attila64.dll> [<game ELF> [stand-down | no-pool]]; exit code = failures, 77 with none
-// when the game-file part did not run, 124 when a case hung.
+// node_clears_test.exe <renodx_attila64.dll> [<game ELF> [stand-down | no-pool | pool-of-2]]; exit code = failures, 77
+// with none when the game-file part did not run, 124 when a case hung.
 
 #include <windows.h>
+#include <tlhelp32.h>
 
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <bit>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -149,7 +151,7 @@ struct Result {
   std::array<bool, BLOCKS> pool_touched = {};
 };
 
-enum PauseMode : int { PAUSE_NONE, PAUSE_HOLD_ALL, PAUSE_STALE, PAUSE_FINISHED };
+enum PauseMode : int { PAUSE_NONE, PAUSE_HOLD_ALL, PAUSE_STALE, PAUSE_FINISHED, PAUSE_WOKEN };
 struct RunOptions {
   bool gate = true;
   bool reentry = false;    // this file's clears enter the hook again on the main thread
@@ -175,8 +177,8 @@ std::array<Gate, BLOCKS> gates;
 std::atomic<ULONGLONG> case_started = 0;
 const char* case_name = "start";
 
-// The held thread of the two claim-word cases (T) and its steps: 1 held at its first pause, 2 let go, 3 held again
-// with the word it loaded while nothing could change it, 4 let go, 5 back at a pause.
+// The held thread of the claim-word and wake cases (T) and its steps: 1 held at its first pause, 2 let go, 3 held
+// again with the word it loaded while nothing could change it, 4 let go, 5 back at a pause.
 std::atomic<int> pause_mode = PAUSE_NONE;
 std::atomic<DWORD> held_thread = 0;
 std::atomic<int> held_step = 0;
@@ -217,6 +219,16 @@ void Pause(uint32_t point) {
       }
       step_at_publish.store(held_step.load());
     }
+    // N19: the parked pool is woken without a split. Each thread loads the parking word, then the finished claim word
+    // of the split before, and is held with them: the publish that follows wakes nobody. (Woken again and again: a
+    // thread on its way to sleep is not woken by a wake before it.)
+    if (mode == PAUSE_WOKEN && publishes.fetch_add(1) == 0) {
+      WaitFor([] {
+        WakeByAddressAll(&node_clears::state.phase);
+        return held_step.load() == 1
+               && static_cast<uint32_t>(threads_held.load()) + 1 == node_clears::state.pool_threads;
+      });
+    }
     return;
   }
   if (mode == PAUSE_HOLD_ALL) {
@@ -225,7 +237,7 @@ void Pause(uint32_t point) {
     --threads_held;
     return;
   }
-  if (mode != PAUSE_STALE && mode != PAUSE_FINISHED) return;
+  if (mode != PAUSE_STALE && mode != PAUSE_FINISHED && mode != PAUSE_WOKEN) return;
   DWORD first = 0;
   const DWORD thread = GetCurrentThreadId();
   if (!held_thread.compare_exchange_strong(first, thread) && first != thread) {
@@ -352,9 +364,13 @@ ATTILA64_GAME_CALL void FakeMerge(void* list) noexcept {
   events.push_back({.wait = 0, .block = -1});
 }
 
-// The game's function as this file reads it: the flag byte, then per block the wait and its flag, the merge, the
-// meshes' clears in list order and the list's zeroing; then the node's own list.
-void ReferenceClear(uint8_t* node) {
+// What the hook passes a call on to: counted, and while a reference runs the game's function as this file reads it:
+// the flag byte, then per block the wait and its flag, the merge, the meshes' clears in list order and the list's
+// zeroing; then the node's own list.
+ATTILA64_GAME_CALL void FakeOriginal(void* node_pointer) noexcept {
+  ++original_calls;
+  if (!reference_mode) return;
+  auto* node = static_cast<uint8_t*>(node_pointer);
   *reinterpret_cast<uint8_t*>(GAME_FLAG) = 1;
   for (const TestBlock& block : TEST_BLOCKS) {
     if (node[block.flag] != 0) {
@@ -382,13 +398,6 @@ void ReferenceClear(uint8_t* node) {
     At<uint32_t>(At<uint8_t*>(node, 0xdc0), 4 + (0x10 * part)) = 0;
   }
   node[0xdcc] = 0;
-}
-// What the hook passes a call on to: counted, and the reference's loop while a reference runs.
-ATTILA64_GAME_CALL void FakeOriginal(void* node) noexcept {
-  ++original_calls;
-  if (reference_mode) {
-    ReferenceClear(static_cast<uint8_t*>(node));
-  }
 }
 
 // The gate: the first touch of a gated mesh's fields. A pool thread's opens its list's gate; the main thread's first
@@ -431,24 +440,21 @@ uint8_t* Allocate(size_t bytes, uint8_t fill) {
   return memory;
 }
 
-// A list as the game leaves one before its clear, every field the function zeroes holding something else.
-uint8_t* NewList(uint8_t dirty) {
-  uint8_t* list = Allocate(0x100, 0x5a);
-  At<uint32_t>(list, 0xc) = 0;
-  At<uint8_t*>(list, 0x10) = nullptr;
-  At<uint32_t>(list, 0x1c) = PARTS;
-  At<uint8_t*>(list, 0x20) = Allocate(0x10 * PARTS, 0x77);
-  list[0x28] = dirty;
-  return list;
-}
-
+// A node with its 11 lists as the game leaves them before the clear, every field the function zeroes holding
+// something else.
 uint8_t* NewNode(bool real) {
   uint8_t* node = Allocate(0x1000, 0x5a);
   for (uint32_t block = 0; block < BLOCKS; ++block) {
     node[TEST_BLOCKS[block].flag] = 0;
     At<uint8_t*>(node, TEST_BLOCKS[block].group) = Allocate(0x10, 0x33);
+    uint8_t* list = Allocate(0x100, 0x5a);
+    At<uint32_t>(list, 0xc) = 0;
+    At<uint8_t*>(list, 0x10) = nullptr;
+    At<uint32_t>(list, 0x1c) = PARTS;
+    At<uint8_t*>(list, 0x20) = Allocate(0x10 * PARTS, 0x77);
     // The fake merge leaves the byte; the game's would work on a set one.
-    At<uint8_t*>(node, TEST_BLOCKS[block].list) = NewList(real ? 0 : 1);
+    list[0x28] = (real ? 0 : 1);
+    At<uint8_t*>(node, TEST_BLOCKS[block].list) = list;
   }
   At<uint32_t>(node, 0xdac) = 7;
   At<uint32_t>(node, 0xdbc) = PARTS;
@@ -968,6 +974,28 @@ void RunFakeCases(bool pool) {
       ReleasePool();
     }
 
+    Begin("N19");
+    {
+      // The pool parked, as after N7.
+      Sleep(20);
+      World world = NewWorld(false);
+      Fill(&world, 0, 300, EXPECT_ANY, soldier);
+      Seal(&world);
+      const Result result = compare(world, {.gate = false, .pause = PAUSE_WOKEN}, "N19: a split whose wake finds nobody");
+      Expect(held_step.load() == 1 && result.splits == 1 && result.records.size() == 300
+                 && std::ranges::all_of(result.records, [](const Record& record) { return record.thread == main_thread; }),
+             "N19: published with every pool thread held awake, the split is the main thread's alone");
+      // T holds a finished claim word and the parking word of before the publish: it finds no chunk, and its wait
+      // must come back at once (the parking word has changed), not sleep until the next split's wake.
+      release_first.store(true);
+      for (int waited = 0; waited < 2000 && held_step.load() != 3; ++waited) {
+        Sleep(1);
+      }
+      Expect(held_step.load() == 3, "N19: let go, the thread does not sleep through the split it missed: back at the claim word");
+      release_second.store(true);
+      ReleasePool();
+    }
+
     Begin("N12");
     {
       World world = NewWorld(false);
@@ -1105,30 +1133,65 @@ int wmain(int argc, wchar_t** argv) {
   node_clears::state.pause = &Pause;
   constexpr const char* NO_POOL_LINE =
       "renodx_attila64: node clears: no pool (4 logical CPUs), the game's own clears run";
-  if (variant == L"no-pool") {
-    // N17, in a process of its own: four logical CPUs and no CPU sets of its own are too few for a pool. The row
-    // then never has a main thread; Run sets one, so the transcription is still compared, every list its game's loop.
+  // N17, in processes of their own: the pool's size where the process has four logical CPUs (none) or eight (two
+  // threads), and no CPU sets of its own.
+  const uint32_t variant_cpus = ((variant == L"no-pool") ? 4 : ((variant == L"pool-of-2") ? 8 : 0));
+  const bool with_pool = (variant.empty() || variant == L"pool-of-2");
+  if (variant_cpus != 0) {
     Begin("N17");
     DWORD_PTR process_affinity = 0;
     DWORD_PTR system_affinity = 0;
     GetProcessAffinityMask(GetCurrentProcess(), &process_affinity, &system_affinity);
-    DWORD_PTR four = 0;
-    for (uint32_t cpu = 0; cpu < 64 && std::popcount(four) < 4; ++cpu) {
-      four |= process_affinity & (DWORD_PTR{1} << cpu);
+    DWORD_PTR narrowed = 0;
+    for (uint32_t cpu = 0; cpu < 64 && static_cast<uint32_t>(std::popcount(narrowed)) < variant_cpus; ++cpu) {
+      narrowed |= process_affinity & (DWORD_PTR{1} << cpu);
     }
     SetProcessDefaultCpuSets(GetCurrentProcess(), nullptr, 0);
-    Expect(SetProcessAffinityMask(GetCurrentProcess(), four) != FALSE, "N17: the process on four logical CPUs");
+    Expect(SetProcessAffinityMask(GetCurrentProcess(), narrowed) != FALSE
+               && static_cast<uint32_t>(std::popcount(narrowed)) == variant_cpus,
+           "N17: the process on four or eight logical CPUs");
+  }
+  // The pool's threads by their name, as a trace of the game finds them.
+  const auto named_threads = [] {
+    uint32_t named = 0;
+    const HANDLE snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
+    THREADENTRY32 entry = {.dwSize = sizeof(entry)};
+    for (BOOL more = Thread32First(snapshot, &entry); more != FALSE; more = Thread32Next(snapshot, &entry)) {
+      if (entry.th32OwnerProcessID != GetCurrentProcessId()) continue;
+      const HANDLE thread = OpenThread(THREAD_QUERY_LIMITED_INFORMATION, FALSE, entry.th32ThreadID);
+      wchar_t* description = nullptr;
+      if (thread != nullptr && SUCCEEDED(GetThreadDescription(thread, &description))) {
+        named += ((std::wstring_view(description) == L"renodx_attila64 node clears") ? 1 : 0);
+        LocalFree(description);
+      }
+      if (thread != nullptr) {
+        CloseHandle(thread);
+      }
+    }
+    CloseHandle(snapshot);
+    return named;
+  };
+  char pool_line[64] = "";
+  if (variant == L"no-pool") {
+    // The row then never has a main thread; Run sets one, so the transcription is still compared, every list its
+    // game's loop.
     node_clears::StartPool(api);
-    Expect(node_clears::state.pool_threads == 0 && LinesWith(NO_POOL_LINE) == 1 && LinesWith("node clears: ") == 1,
-           "N17: too few CPUs for a pool: its line, once");
+    Expect(node_clears::state.pool_threads == 0 && LinesWith(NO_POOL_LINE) == 1 && LinesWith("node clears: ") == 1
+               && named_threads() == 0,
+           "N17: too few CPUs for a pool: its line, once, and no thread");
     RunFakeCases(false);
     Expect(node_clears::state.generation == 0 && LinesWith("the game's loop for a list") == 0,
            "N17: every list ran the game's loop, without a line");
-  } else if (variant != L"stand-down") {
+  } else if (with_pool) {
     node_clears::StartPool(api);
+    std::snprintf(pool_line, sizeof(pool_line), "renodx_attila64: node clears: pool of %u threads",
+                  node_clears::state.pool_threads);
     Expect(node_clears::state.pool_threads >= 2 && node_clears::state.pool_threads <= node_clears::POOL_THREADS_CAP
-               && LinesWith("renodx_attila64: node clears: pool of ") == 1,
-           "the pool: two threads or more on this PC (the split cases need them), its line");
+               && (variant_cpus == 0 || node_clears::state.pool_threads == 2) && LinesWith(pool_line) == 1
+               && LinesWith("node clears: ") == 1,
+           "the pool: two threads or more on this PC (the split cases need them), exactly two on eight logical CPUs; "
+           "its line");
+    Expect(named_threads() == node_clears::state.pool_threads, "the pool's threads, each with the row's name");
     RunFakeCases(true);
   }
 
@@ -1276,7 +1339,7 @@ int wmain(int argc, wchar_t** argv) {
     }
     Expect(worked && game.arena != world.seed, "G3: the game's own function ran on the arena");
   }
-  if (variant.empty()) {
+  if (with_pool) {
     Result split = Run(world, RUN_ROW);
     // The real clears keep no record: the split lists' order is the gate's to prove, the others' not recorded.
     Expect(Same(game, split) && split.splits == 4 && split.pool_touched[0] && split.pool_touched[1]
@@ -1319,7 +1382,7 @@ int wmain(int argc, wchar_t** argv) {
   Expect(same_bytes(Run(world, RUN_GAME_SITE, {.gate = false})) && LinesWith(LIST_LINE) == 0
              && LinesWith("renodx_attila64: NODE_CLEARS_ENTRY: first call (thread ") == 1,
          "G4: before the game's start the hook passes on to the game's function");
-  if (!variant.empty()) {
+  if (!with_pool) {
     // The two starts that leave the row off, each with its one line. `stand-down`: a byte the clean lists never run
     // (the first of the vegetation merge's working path, past its early return's jump), changed after init, which
     // the start's re-check finds. `no-pool`: the process is on N17's four logical CPUs.
@@ -1341,9 +1404,10 @@ int wmain(int argc, wchar_t** argv) {
     Expect(LinesWith("node clears: ") == 1, "G4 off: a second start adds no line of the row");
   } else {
     plugin.game_started(&api);
-    const bool pool = LinesWith("renodx_attila64: node clears: pool of ") == 1;
-    Expect(pool && LinesWith("node clears: ") == 1 && LinesWith("game code differs") == 0,
-           "G4: the start checks the code again and makes the pool: its line, once");
+    // The same rule in the same process: the DLL's pool is as large as this file's, beside it.
+    Expect(LinesWith(pool_line) == 1 && LinesWith("node clears: ") == 1 && LinesWith("game code differs") == 0
+               && named_threads() == 2 * node_clears::state.pool_threads,
+           "G4: the start checks the code again and makes the pool: its line, once, and its named threads");
     Begin("G4 after the start");
     const Result after = Run(world, RUN_GAME_SITE);
     Expect(same_bytes(after) && LinesWith(TYPE_LINE) == 1 && LinesWith(LIST_LINE) == 1 && after.pool_touched[0]
