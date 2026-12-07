@@ -349,6 +349,9 @@ constexpr uint32_t RT_SCENE_LIGHT_GRADIENT_NOISE = 4;
 // TLAS Build: Fast Build (older helpers ignore it: always fast build): the TLAS built PREFER_FAST_BUILD, not
 // PREFER_FAST_TRACE.
 constexpr uint32_t RT_SCENE_TLAS_FAST_BUILD = 8;
+// The shared `motion` holds this frame's motion, written before this request (anti_aliasing.hpp WriteTraceMotion; older
+// helpers ignore it): the helper's NRD denoisers over the render pixels reproject by it, not by the camera alone.
+constexpr uint32_t RT_SCENE_TRACE_MOTION = 16;
 constexpr uint32_t RT_NRD_OFF_AMBIENT = 1;
 constexpr uint32_t RT_NRD_OFF_BOUNCE = 2;
 constexpr uint32_t RT_NRD_OFF_REFLECTIONS = 4;

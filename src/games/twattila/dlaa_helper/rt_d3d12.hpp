@@ -1601,6 +1601,8 @@ class RtScene12 {
       di_light_ = {};
     }
 #endif
+    // The DLAA input's motion (v1), NRD's IN_MV when the addon wrote this frame's before the request (NrdMotion).
+    if (shared.motion != 0) open(shared.motion, &motion_);
     // Paths (v8): last frame's scene colour (the DLAA input), the G-buffer guides and the reflections' outputs as the
     // addon shares them (the history of the helper's own made when first used: EnsureHistory).
     if (version >= 8) {
@@ -1707,6 +1709,7 @@ class RtScene12 {
 #if defined(RENODX_RECORDER)
     guide_specular_albedo_.Reset();
 #endif
+    motion_.Reset();
     kept_positions_.Reset();
     trace_positions_slice_ = NO_SLICE;
     water_positions_.Reset();
@@ -4649,6 +4652,11 @@ class RtScene12 {
           if (hit_distance_) textures.emplace_back(hit_distance_.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
         }
       }
+#if defined(RENODX_NRD)
+      // The reflections' REBLUR is over the render pixels; the Light Bounce's over its grid's texels: camera only.
+      ID3D12Resource* const nrd_motion = (nrd_signal != nullptr && reflections) ? NrdMotion(shared) : nullptr;
+      if (nrd_motion != nullptr) textures.emplace_back(nrd_motion, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+#endif
       std::vector<D3D12_RESOURCE_BARRIER> barriers;
       for (const auto& [resource, used] : textures) barriers.push_back(Transition(resource, D3D12_RESOURCE_STATE_COMMON, used));
       list->ResourceBarrier(static_cast<UINT>(barriers.size()), barriers.data());
@@ -5380,7 +5388,8 @@ class RtScene12 {
         // Its default hitDistanceParameters (NRDSettings.h: 3, 0.1, 20) must equal the front's (rt_nrd_front.hlsl
         // HIT_DISTANCE_PARAMETERS; rt_scene.hlsli REBLUR_HIT_DISTANCE_PARAMETERS after D-25 S1a).
         const nrd::ReblurSettings reblur = {};
-        nrd_light_ran = nrd_signal->denoiser->Run(list, static_cast<UINT>(slot_index), shared.rt_view_projection, frame, nrd_width, nrd_height, &reblur);
+        nrd_light_ran = nrd_signal->denoiser->Run(list, static_cast<UINT>(slot_index), shared.rt_view_projection, frame, nrd_width, nrd_height, &reblur,
+                                                  nrd_motion);
         if (nrd_light_ran) {
           ID3D12Resource* const output = reflections ? reflection_.Get() : bounce_.Get();
           nrd_signal->denoiser->Finish(list, reflections ? nrd::ResourceType::OUT_SPEC_RADIANCE_HITDIST : nrd::ResourceType::OUT_DIFF_RADIANCE_HITDIST, positions_.Get(),
@@ -7668,6 +7677,15 @@ class RtScene12 {
     device_->CreateUnorderedAccessView(resource, nullptr, &view, Descriptor(descriptor));
   }
 
+  // NRD's IN_MV for a denoiser over the render pixels (R-1022): the shared motion texture when the addon wrote this
+  // frame's into it before the request (RT_SCENE_TRACE_MOTION); null: none but the camera's. Test switch
+  // RENODX_TW_TEST_NRD_CAMERA_MOTION: null always (an A/B's camera-only arm on one build).
+  ID3D12Resource* NrdMotion(const dlaa_bridge::Shared& shared) const {
+    static const bool camera_only = GetEnvironmentVariableW(L"RENODX_TW_TEST_NRD_CAMERA_MOTION", nullptr, 0) != 0;
+    if (camera_only || (shared.rt_scene_flags & dlaa_bridge::RT_SCENE_TRACE_MOTION) == 0) return nullptr;
+    return motion_.Get();
+  }
+
 #if defined(RENODX_NRD)
   // A signal NRD denoises: made at `width` x `height` when first asked for (and again at a new size), kept while asked
   // for (its memory back NRD_RELEASE_FRAMES after: TraceScene); false (once said in the log): the built-in ways instead.
@@ -7699,7 +7717,7 @@ class RtScene12 {
     auto made = std::make_unique<Nrd12>();
     std::string error;
     if (!made->Create(device_.Get(), denoiser, SLOTS, width, height, finish.pShaderBytecode, finish.BytecodeLength, &error)) return fail(error);
-    // Motion: none but the camera's (a texel: NRD scales what it reads by 0).
+    // Motion without NrdMotion's: none but the camera's (a texel: NRD scales what it reads by 0).
     if (made->Add(nrd::ResourceType::IN_MV, DXGI_FORMAT_R16G16_FLOAT, 1u << 16) == nullptr) return fail("no memory");
     for (const NrdTexture& texture : textures) {
       ID3D12Resource* const resource = made->Add(texture.type, texture.format);
@@ -10586,6 +10604,13 @@ class RtScene12 {
       }
       list->ResourceBarrier(1, &uav_barrier);
     }
+    // SIGMA's and the AO REBLUR's rect is the render pixels'.
+    ID3D12Resource* const nrd_motion = (nrd_sun || nrd_ambient) ? NrdMotion(shared) : nullptr;
+    D3D12_RESOURCE_BARRIER motion_read = {};
+    if (nrd_motion != nullptr) {
+      motion_read = Transition(nrd_motion, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+      list->ResourceBarrier(1, &motion_read);
+    }
     if (nrd_sun) {
       // SIGMA's light direction (toward the sun, world space; else an isotropic blur, softer and blotchier from a low sun):
       // the sun texture's for a later trace.
@@ -10604,7 +10629,8 @@ class RtScene12 {
       slot->sun_copied = true;
       Mark(list, L"NRD SIGMA");
       const nrd::SigmaSettings sigma = {.lightDirection = {sun_toward_[0], sun_toward_[1], sun_toward_[2]}};
-      nrd_denoised = nrd_sun_.denoiser->Run(list, static_cast<UINT>(slot_index), shared.rt_view_projection, frame, shared.rt_width, shared.rt_height, &sigma);
+      nrd_denoised = nrd_sun_.denoiser->Run(list, static_cast<UINT>(slot_index), shared.rt_view_projection, frame, shared.rt_width, shared.rt_height, &sigma,
+                                            nrd_motion);
       if (nrd_denoised) {
         nrd_sun_.denoiser->Finish(list, nrd::ResourceType::OUT_SHADOW_TRANSLUCENCY, positions_.Get(), POSITIONS_VIEW, visibility_.Get(), DXGI_FORMAT_R8_UNORM);
       }
@@ -10623,10 +10649,15 @@ class RtScene12 {
       Mark(list, L"NRD REBLUR (AO)");
       // Its hit distance is the rays' open share of their range.
       const nrd::ReblurSettings reblur = {.hitDistanceParameters = {.A = std::clamp(shared.rt_ambient_range, 0.1f, 100.f), .B = 0.f, .C = 1.f}};
-      nrd_ambient_ran = nrd_ambient_.denoiser->Run(list, static_cast<UINT>(slot_index), shared.rt_view_projection, frame, shared.rt_width, shared.rt_height, &reblur);
+      nrd_ambient_ran = nrd_ambient_.denoiser->Run(list, static_cast<UINT>(slot_index), shared.rt_view_projection, frame, shared.rt_width, shared.rt_height, &reblur,
+                                                   nrd_motion);
       if (nrd_ambient_ran) {
         nrd_ambient_.denoiser->Finish(list, nrd::ResourceType::OUT_DIFF_HITDIST, positions_.Get(), POSITIONS_VIEW, ambient_.Get(), DXGI_FORMAT_R8_UNORM);
       }
+    }
+    if (nrd_motion != nullptr) {
+      std::swap(motion_read.Transition.StateBefore, motion_read.Transition.StateAfter);
+      list->ResourceBarrier(1, &motion_read);
     }
 #endif
     if (ambient_by_nrd && (shared.rt_flags & dlaa_bridge::RT_AMBIENT_OCCLUSION) != 0) {
@@ -12119,7 +12150,7 @@ class RtScene12 {
     std::vector<std::pair<ID3D12Resource*, Staged>> inputs;
   };
   // The block's handles by the shared textures' names (the recorded inputs' and outputs').
-  static constexpr std::array<std::pair<const char*, uint64_t dlaa_bridge::Shared::*>, 20> PLAYER_HANDLES = {{
+  static constexpr std::array<std::pair<const char*, uint64_t dlaa_bridge::Shared::*>, 21> PLAYER_HANDLES = {{
       {"vertices", &dlaa_bridge::Shared::rt_vertices},     {"positions", &dlaa_bridge::Shared::rt_positions},
       {"sun", &dlaa_bridge::Shared::rt_sun},               {"visibility", &dlaa_bridge::Shared::rt_visibility},
       {"ambient", &dlaa_bridge::Shared::rt_ambient},       {"atlas", &dlaa_bridge::Shared::rt_atlas},
@@ -12130,6 +12161,7 @@ class RtScene12 {
       {"albedo", &dlaa_bridge::Shared::diffuse_albedo},    {"roughness", &dlaa_bridge::Shared::roughness},
       {"reflection", &dlaa_bridge::Shared::rt_reflection}, {"specular", &dlaa_bridge::Shared::rt_specular},
       {"hit_distance", &dlaa_bridge::Shared::rr_hit_distance}, {"specular_albedo", &dlaa_bridge::Shared::specular_albedo},
+      {"motion", &dlaa_bridge::Shared::motion},
   }};
   // The loaded playback: the player's shared textures by name and their handles (PLAYER_HANDLES' order), the requests in
   // frame order, the bridge version, the first and last recorded frames.
@@ -12696,7 +12728,7 @@ class RtScene12 {
       for (const auto& [name, input] : std::initializer_list<std::pair<const char*, ID3D12Resource*>>{
                {"positions", positions_.Get()}, {"sun", sun_.Get()}, {"light", light_.Get()}, {"color", previous_color_.Get()},
                {"normals", guide_normals_.Get()}, {"albedo", guide_albedo_.Get()}, {"roughness", guide_roughness_.Get()},
-               {"specular_albedo", guide_specular_albedo_.Get()}}) {
+               {"specular_albedo", guide_specular_albedo_.Get()}, {"motion", NrdMotion(shared)}}) {
         if (input != nullptr) CopyToReadback(list, name, input, COMMON, &inputs);
       }
     }
@@ -13031,6 +13063,7 @@ class RtScene12 {
   // Paths (v8): last frame's colour (the DLAA input), the G-buffer guides, the reflections' outputs; the history and the
   // cache of the helper's own; the pipelines.
   ComPtr<ID3D12Resource> previous_color_;
+  ComPtr<ID3D12Resource> motion_;  // the DLAA input's motion (RG16F, render pixels to where each pixel was): NrdMotion
   ComPtr<ID3D12Resource> guide_normals_;
   ComPtr<ID3D12Resource> guide_albedo_;
   ComPtr<ID3D12Resource> guide_roughness_;
