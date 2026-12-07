@@ -18,6 +18,7 @@
 #include <mutex>
 #include <shared_mutex>
 #include <string>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -48,10 +49,9 @@ using Microsoft::WRL::ComPtr;
 
 namespace internal {
 
-// shadowmap_PS's slot in every shadowed sun shader of the game's read (B6DA03C5, C64DB947, 00D1F51E, 1B03A9FA, 23E4B7D8,
-// 8D6F220D, 32539E8C; the atlas and its sampler move between t1-t8 and s0-s1, found by kind at the draw) and its registers.
-constexpr UINT SHADOW_CONSTANTS_SLOT = 1;
-constexpr UINT SHADOW_CONSTANTS_BYTES = 45 * 16;
+// shadowmap_PS: screen_space_shadows' SHADOW_CONSTANTS_SLOT / _BYTES, in the sun shaders whose RDEF has it there (its
+// shadow_constants_hashes; every shadowed one of the 10 dumped; the atlas and its sampler move between t1-t8 and s0-s1,
+// found by kind at the draw).
 constexpr UINT CAMERA_BYTES = 30 * 16;  // camera_VS_PS's c0-c29
 constexpr UINT COUNTERS = 8;            // shadow_coverage.cs_5_0.hlsl's t_rw_counters
 
@@ -97,6 +97,7 @@ struct Runtime {
   bool trace_read = false;    // counted: read at the next present
   uint64_t traced_frame = 0;
   uint64_t traced_atlas_drawn_frame = 0;
+  std::unordered_set<uint32_t> unknown_hashes;  // sun shaders without shadowmap_PS at its slot (logged once each)
   Dump dump;
   DeviceObjects objects;
 };
@@ -125,6 +126,15 @@ inline ID3D11ShaderResourceView* Fallback(ID3D11DeviceContext* native, ID3D11Sha
   const std::unique_lock lock(runtime.mutex);
   auto& objects = runtime.objects;
   if (!runtime.enabled || occlusion == nullptr || depth == nullptr) return nullptr;
+  // Only a sun shader whose own constants are the ones the pass reads (the caller holds screen_space_shadows' lock).
+  if (!screen_space_shadows::internal::runtime.shadow_constants_hashes.contains(draw.shader_hash)) {
+    if (runtime.unknown_hashes.insert(draw.shader_hash).second) {
+      renodx::utils::log::w("[Total War] Shadow coverage: sun shader ", std::format("0x{:08x}", draw.shader_hash), " has no shadowmap_PS of ",
+                            screen_space_shadows::internal::SHADOW_CONSTANTS_BYTES, " bytes at cb",
+                            screen_space_shadows::internal::SHADOW_CONSTANTS_SLOT, ": not covered.");
+    }
+    return nullptr;
+  }
   if (runtime.computed_frame == runtime.frame) return runtime.covered ? objects.mask_srv.Get() : nullptr;
   runtime.computed_frame = runtime.frame;
   runtime.covered = false;
@@ -173,7 +183,7 @@ inline ID3D11ShaderResourceView* Fallback(ID3D11DeviceContext* native, ID3D11Sha
   ComPtr<ID3D11Buffer> camera;
   ComPtr<ID3D11Buffer> shadow;
   native->PSGetConstantBuffers(draw.camera_slot, 1, camera.GetAddressOf());
-  native->PSGetConstantBuffers(internal::SHADOW_CONSTANTS_SLOT, 1, shadow.GetAddressOf());
+  native->PSGetConstantBuffers(screen_space_shadows::internal::SHADOW_CONSTANTS_SLOT, 1, shadow.GetAddressOf());
   D3D11_BUFFER_DESC camera_desc = {};
   D3D11_BUFFER_DESC shadow_desc = {};
   if (camera) {
@@ -187,7 +197,7 @@ inline ID3D11ShaderResourceView* Fallback(ID3D11DeviceContext* native, ID3D11Sha
   ComPtr<ID3D11Resource> mask_resource;
   occlusion->GetResource(mask_resource.GetAddressOf());
   ComPtr<ID3D11Texture2D> mask_texture;
-  if (!comparison || camera_desc.ByteWidth < internal::CAMERA_BYTES || shadow_desc.ByteWidth < internal::SHADOW_CONSTANTS_BYTES
+  if (!comparison || camera_desc.ByteWidth < internal::CAMERA_BYTES || shadow_desc.ByteWidth < screen_space_shadows::internal::SHADOW_CONSTANTS_BYTES
       || depth_desc.ViewDimension != D3D11_SRV_DIMENSION_TEXTURE2D || FAILED(mask_resource.As(&mask_texture))) {
     return nullptr;
   }

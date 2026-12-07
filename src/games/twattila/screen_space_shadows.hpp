@@ -22,6 +22,7 @@
 #include <string_view>
 #include <type_traits>
 #include <unordered_map>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -124,6 +125,10 @@ namespace internal {
 constexpr UINT MASK_SLOT = 49;      // the patched sun shaders' occlusion
 constexpr UINT TINT_SLOT = 50;      // their sun colour's filter (Coloured Shadows: 1 - the colour; unbound reads 0, none)
 constexpr UINT AMBIENT_SLOT = 51;   // their diffuse ambient's share taken away (texel 0's x; unbound reads 0: the game's)
+// shadowmap_PS, the sun shaders' shadow constants: its slot and size in Attila's (B6DA03C5's RDEF; shadow_coverage reads it
+// there, only in the sun shaders whose RDEF says so: Runtime::shadow_constants_hashes).
+constexpr UINT SHADOW_CONSTANTS_SLOT = 1;
+constexpr UINT SHADOW_CONSTANTS_BYTES = 45 * 16;
 
 // Another occlusion of the sun's light (Attila's ray-traced sun shadows: rt_scene::Occlusion): given the screen-space
 // shadow's mask this frame (null: off), the occlusion to bind instead (the darker of both), or null (the mask alone).
@@ -134,7 +139,8 @@ static ExtraOcclusion extra_occlusion = nullptr;
 using SmokeOcclusion = ID3D11ShaderResourceView* (*)(ID3D11DeviceContext*, ID3D11ShaderResourceView*, const light_bounce::SunDraw&, ID3D11ShaderResourceView*);
 static SmokeOcclusion smoke_occlusion = nullptr;
 // The shadow levels' coverage put back into Bend's mask before the others (Attila 64: shadow_coverage::Fallback), the
-// same signature: given the mask, the occlusion to bind instead, or null (the mask as it is).
+// same signature: given the mask, the occlusion to bind instead, or null (the mask as it is). Called under runtime.mutex
+// (it reads Runtime::shadow_constants_hashes).
 static SmokeOcclusion coverage_fallback = nullptr;
 constexpr UINT DISPATCH_COUNT = 8;  // Bend's most
 
@@ -856,6 +862,8 @@ struct Runtime {
   std::unordered_map<uint32_t, std::vector<uint8_t>> patched;
   // The sun shaders whose diffuse ambient t51 takes away (PatchAmbient), by hash: whether they are foliage ones.
   std::unordered_map<uint32_t, bool> ambient_patched;
+  // The patched sun shaders whose RDEF binds shadowmap_PS (SHADOW_CONSTANTS_BYTES) at SHADOW_CONSTANTS_SLOT.
+  std::unordered_set<uint32_t> shadow_constants_hashes;
   std::unordered_map<uint32_t, uint32_t> ambient_final_sites;  // light_bounce::SunDraw::ambient_final_sites by hash, where set
   bool ambient_not_as_expected = false;
   std::vector<uint32_t> sun_hashes;
@@ -1592,6 +1600,36 @@ inline bool OnCreatePipeline(reshade::api::device* device, reshade::api::pipelin
       } else if (sites_known) {
         runtime.ambient_not_as_expected = true;
         s << " Its diffuse ambient not as expected: Path-Traced Ambient stays off.";
+      }
+      // shadowmap_PS at its slot with its size (RDEF: a constant buffer binding (type 0) by name and slot, the buffer by
+      // name and size).
+      if (!forward && !entry->second.empty()) {
+        const auto read = [&](size_t at) {
+          uint32_t value = 0;
+          if (at + 4 <= code.size()) std::memcpy(&value, code.data() + at, 4);
+          return value;
+        };
+        const auto named = [&](size_t at) {
+          constexpr std::string_view NAME = "shadowmap_PS";
+          return at + NAME.size() + 1 <= code.size() && std::memcmp(code.data() + at, NAME.data(), NAME.size() + 1) == 0;
+        };
+        bool bound = false;
+        bool sized = false;
+        for (const uint32_t offset : dxbc::Read(code).offsets) {
+          if (offset + 8 > code.size() || std::memcmp(code.data() + offset, "RDEF", 4) != 0) continue;
+          const size_t data = offset + 8;
+          for (uint32_t index = 0; index < read(data); ++index) {
+            const size_t buffer = data + read(data + 4) + (24 * size_t{index});
+            sized = sized || (named(data + read(buffer)) && read(buffer + 12) == SHADOW_CONSTANTS_BYTES);
+          }
+          for (uint32_t index = 0; index < read(data + 8); ++index) {
+            const size_t binding = data + read(data + 12) + (32 * size_t{index});
+            bound = bound || (read(binding + 4) == 0 && named(data + read(binding)) && read(binding + 20) == SHADOW_CONSTANTS_SLOT);
+          }
+        }
+        if (bound && sized) {
+          runtime.shadow_constants_hashes.insert(hash);
+        }
       }
       reshade::log::message(reshade::log::level::info, s.str().c_str());
     }
