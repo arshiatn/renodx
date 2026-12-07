@@ -83,6 +83,18 @@ static void LogWithTime(const char* message) {
 
 // A small dump beside the log, the last one only (`fault` null: the calling thread's place); false: none written.
 static std::array<wchar_t, MAX_PATH> dump_path = {};
+// The dump has one writer, the first thread that claims it (R-909: several WARP threads faulting at once each opened the
+// file with share mode 0, every open but one failed and the dump stayed 0 bytes). False: another thread's; the caller
+// waits for the end that thread brings.
+static bool ClaimDump() {
+#if defined(CONTROL_DUMP_UNCLAIMED)
+  // R-909's control (tests only, through RENODX_TW_CONTROL_DEFINES): every thread writes, as before.
+  return true;
+#else
+  static std::atomic<bool> claimed = false;
+  return !claimed.exchange(true);
+#endif
+}
 static bool WriteDump(EXCEPTION_POINTERS* fault) {
   const HANDLE file = CreateFileW(dump_path.data(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
   if (file == INVALID_HANDLE_VALUE) return false;
@@ -111,14 +123,20 @@ static bool WriteDump(EXCEPTION_POINTERS* fault) {
     // No-op: an exception that is no std::exception has no text.
   }
   LogWithTime(line.data());
+  if (!ClaimDump()) {
+    LogWithTime("[TW DLAA helper] No dump of its own: a faulting thread writes it.");
+    Sleep(INFINITE);
+  }
   LogWithTime(WriteDump(nullptr) ? "[TW DLAA helper] renodx-tw-dlaa64.dmp written." : "[TW DLAA helper] No dump.");
   TerminateProcess(GetCurrentProcess(), exit_code);
   for (;;) Sleep(INFINITE);
 }
 
-// A fault nothing handled: a line in the log and a small dump beside it.
+// A fault nothing handled: a line in the log and a small dump beside it. A later faulting thread logs its line and waits:
+// the first one's return ends the process once its dump is written.
 static LONG WINAPI OnUnhandledFault(EXCEPTION_POINTERS* fault) {
-  const bool dumped = WriteDump(fault);
+  const bool writes_dump = ClaimDump();
+  const bool dumped = writes_dump && WriteDump(fault);
   HMODULE module = nullptr;
   GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
                      static_cast<LPCWSTR>(fault->ExceptionRecord->ExceptionAddress), &module);
@@ -127,8 +145,11 @@ static LONG WINAPI OnUnhandledFault(EXCEPTION_POINTERS* fault) {
   std::array<char, 512> line = {};
   std::snprintf(line.data(), line.size(), "[TW DLAA helper] Fault %08lX at %s+0x%llX, %s.", fault->ExceptionRecord->ExceptionCode, module_path.data(),
                 reinterpret_cast<uint64_t>(fault->ExceptionRecord->ExceptionAddress) - reinterpret_cast<uint64_t>(module),
-                dumped ? "renodx-tw-dlaa64.dmp written" : "no dump");
+                writes_dump ? (dumped ? "renodx-tw-dlaa64.dmp written" : "no dump") : "the dump is another thread's");
   LogWithTime(line.data());
+  if (!writes_dump) {
+    Sleep(INFINITE);
+  }
   return EXCEPTION_CONTINUE_SEARCH;
 }
 
@@ -428,8 +449,26 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     TerminateProcess(GetCurrentProcess(), twattila::dlaa_bridge::HELPER_EXIT_GPU_UNFINISHED);
   };
 #ifdef RENODX_TW_HELPER_FAULT_TEST
-  // A test build only (build.ps1 with -DRENODX_TW_HELPER_FAULT_TEST added): RENODX_TW_HELPER_FAULT set, the dump's path on demand.
-  if (GetEnvironmentVariableW(L"RENODX_TW_HELPER_FAULT", nullptr, 0) != 0) *static_cast<volatile int*>(nullptr) = 1;
+  // A test build only (build.ps1 with -DRENODX_TW_HELPER_FAULT_TEST added): RENODX_TW_HELPER_FAULT set, the dump's path on
+  // demand; =threads: eight threads fault at once first (R-909: one dump, the other threads' lines).
+  if (std::array<wchar_t, 16> fault = {};
+      GetEnvironmentVariableW(L"RENODX_TW_HELPER_FAULT", fault.data(), static_cast<DWORD>(fault.size())) != 0) {
+    if (std::wcscmp(fault.data(), L"threads") == 0) {
+      std::atomic<bool> go = false;
+      std::vector<std::thread> faulting;
+      for (int index = 0; index < 8; ++index) {
+        faulting.emplace_back([&go] {
+          while (!go.load()) {
+            // No-op: every thread faults at the same moment.
+          }
+          *static_cast<volatile int*>(nullptr) = 1;
+        });
+      }
+      go = true;
+      for (auto& thread : faulting) thread.join();
+    }
+    *static_cast<volatile int*>(nullptr) = 1;
+  }
 #endif
 
   const std::wstring name = L"Local\\RenoDX_TW_DLAA_" + std::to_wstring(game_id);
