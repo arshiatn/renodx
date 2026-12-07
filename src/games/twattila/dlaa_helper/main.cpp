@@ -37,6 +37,7 @@
 #include <cstring>
 #include <deque>
 #include <exception>
+#include <filesystem>
 #include <format>
 #include <initializer_list>
 #include <memory>
@@ -393,6 +394,23 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     LogWithTime(std::format("[TW DLAA helper] Test: GPU waits last at least {} ms (RENODX_TW_FENCE_WAIT_MS).",
                             twattila::dlaa_helper::test_fence_wait_ms)
                     .c_str());
+  }
+  // RENODX_TW_WARP_DLL=<full path> (a test switch, R-708 F3, R-731): that d3d10warp.dll loaded before this process's first
+  // device, as the harness loads it in its own (Microsoft.Direct3D.WARP NuGet's README: by full path, from a folder
+  // outside the exe's). D3D11's and D3D12's later loads by name then take the loaded module (Microsoft's "Dynamic-link
+  // library search order": a DLL with the same module name already in memory is used, whatever its folder).
+  if (std::array<wchar_t, MAX_PATH> warp_dll = {};
+      GetEnvironmentVariableW(L"RENODX_TW_WARP_DLL", warp_dll.data(), static_cast<DWORD>(warp_dll.size())) != 0) {
+    if (const HMODULE warp = LoadLibraryW(warp_dll.data()); warp != nullptr) {
+      std::array<wchar_t, MAX_PATH> loaded = {};
+      GetModuleFileNameW(warp, loaded.data(), static_cast<DWORD>(loaded.size()));
+      LogWithTime(std::format("[TW DLAA helper] Test: WARP loaded from {} (RENODX_TW_WARP_DLL).", std::filesystem::path(loaded.data()).string()).c_str());
+    } else {
+      const DWORD error = GetLastError();  // read before the path's conversion below can change it
+      LogWithTime(std::format("[TW DLAA helper] Test: RENODX_TW_WARP_DLL={} did not load (error {}): the system's WARP.",
+                              std::filesystem::path(warp_dll.data()).string(), error)
+                      .c_str());
+    }
   }
   HANDLE replay_wait = nullptr;
   if (replayable) {
