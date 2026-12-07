@@ -490,7 +490,7 @@ class RtScene12 {
       slot.table = Buffer(uint64_t{dlaa_bridge::RT_CAPTURES} * 32, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_FLAG_NONE,
                           D3D12_RESOURCE_STATE_GENERIC_READ);
       slot.sizes = Buffer(uint64_t{COMPACTIONS} * sizeof(uint64_t), D3D12_HEAP_TYPE_DEFAULT,
-                          D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+                          D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON);
       slot.readback = Buffer(uint64_t{COMPACTIONS} * sizeof(uint64_t), D3D12_HEAP_TYPE_READBACK, D3D12_RESOURCE_FLAG_NONE,
                              D3D12_RESOURCE_STATE_COPY_DEST);
       slot.rows_readback = Buffer(uint64_t{ROWS_READBACK} * 64, D3D12_HEAP_TYPE_READBACK, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_COPY_DEST);
@@ -542,7 +542,7 @@ class RtScene12 {
     smoke_tlas_ = Buffer(smoke_info.ResultDataMaxSizeInBytes, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
                          D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE);
     smoke_tlas_scratch_ = Buffer(smoke_info.ScratchDataSizeInBytes, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
-                                 D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+                                 D3D12_RESOURCE_STATE_COMMON);
     const auto pool = [&](uint64_t bytes) {
       return Buffer(bytes, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
     };
@@ -568,7 +568,7 @@ class RtScene12 {
     normals_ = pool(uint64_t{NORMAL_POOL} * 4);
     // Placed meshes (v14): their build rows by record.
     build_rows_ = Buffer(uint64_t{STATIC_RECORDS} * 48, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
-                         D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+                         D3D12_RESOURCE_STATE_COMMON);
     if (PlacedRoom room; MakePlacedRoom(MAX_INSTANCES, &room)) {
       UsePlacedRoom(&room);
     }
@@ -685,11 +685,11 @@ class RtScene12 {
       }
       if (clusters_) {
         template_bytes_ = static_cast<uint32_t>(Align(template_info.resultDataMaxSizeInBytes, NVAPI_D3D12_RAYTRACING_CLUSTER_TEMPLATE_BYTE_ALIGNMENT));
-        cluster_destination_ = ClusterBuffer(8, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+        cluster_destination_ = ClusterBuffer(8, D3D12_RESOURCE_STATE_COMMON);
         cluster_indices_ = Buffer(256, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_COPY_DEST);
         set_pool_ = Buffer(uint64_t{SET_POOL_BYTES} + 16, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
         templates_ = ClusterBuffer(TEMPLATE_POOL_BYTES, D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE);
-        template_destinations_ = ClusterBuffer(uint64_t{TEMPLATE_BUILDS} * 8, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+        template_destinations_ = ClusterBuffer(uint64_t{TEMPLATE_BUILDS} * 8, D3D12_RESOURCE_STATE_COMMON);
         template_geometry_ = Buffer(uint64_t{dlaa_bridge::RT_CLUSTER_TRIANGLES} * 4, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_FLAG_NONE,
                                     D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
         clusters_ = cluster_destination_ && cluster_indices_ && set_pool_ && templates_ && template_destinations_ && template_geometry_
@@ -740,7 +740,7 @@ class RtScene12 {
           made = made && buffer;
         }
         ptlas_scratch_ = Buffer(std::max<uint64_t>(info.scratchDataSizeInBytes, 256), D3D12_HEAP_TYPE_DEFAULT,
-                                D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+                                D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON);
         made = made && ptlas_scratch_;
       }
       for (Slot& slot : slots_) {
@@ -876,7 +876,7 @@ class RtScene12 {
       const uint64_t ray_bytes = rays.size() * PROBE_RAY_BYTES;
       if (!rays.empty()) {
         probe_rays_ = Buffer(ray_bytes, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_GENERIC_READ);
-        probe_hits_ = Buffer(ray_bytes, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+        probe_hits_ = Buffer(ray_bytes, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON);
       }
       void* mapped = nullptr;
       // Its DXR 1.2 build on the micromapped TLAS (X18).
@@ -2563,7 +2563,7 @@ class RtScene12 {
       mesh.blas = PlaceBlas(info.ResultDataMaxSizeInBytes, KEPT_POOL);
       mesh.bytes = info.ResultDataMaxSizeInBytes;
       ComPtr<ID3D12Resource> scratch = Buffer(std::max<uint64_t>(info.ScratchDataSizeInBytes, 256), D3D12_HEAP_TYPE_DEFAULT,
-                                              D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+                                              D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON);
       if (mesh.blas.address == 0 || !scratch) {
         *why = "no memory for a mesh's BLAS";
         break;
@@ -3672,7 +3672,7 @@ class RtScene12 {
       handle.ptr += step;
       const uint32_t texels = output.width * output.height;
       for (ComPtr<ID3D12Resource>& plane : output.planes) {
-        plane = Buffer(uint64_t{texels} * 16, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+        plane = Buffer(uint64_t{texels} * 16, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON);
         made = made && plane;
         const D3D12_UNORDERED_ACCESS_VIEW_DESC planes = {.Format = DXGI_FORMAT_UNKNOWN, .ViewDimension = D3D12_UAV_DIMENSION_BUFFER,
                                                          .Buffer = {.NumElements = texels, .StructureByteStride = 16}};
@@ -4735,7 +4735,7 @@ class RtScene12 {
           parameters.onionParams.linearFactor = calculated.regirOnionLinearFactor;
           return std::pair{parameters, context.GetReGIRLightSlotCount()};
         }();
-        const bool regir = torch_light && regir_pipeline_ && GrowBuffer(std::addressof(regir_cells_), uint64_t{onion_slots} * 8, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+        const bool regir = torch_light && regir_pipeline_ && GrowBuffer(std::addressof(regir_cells_), uint64_t{onion_slots} * 8, D3D12_RESOURCE_STATE_COMMON);
         // T1: the trace's torch light at the render pixels this frame (the last paths' row on); only with T2, which covers
         // the same lights (without ReGIR TorchLight is LocalLights: the first 32).
         if (torch_light) {
@@ -4856,7 +4856,7 @@ class RtScene12 {
           }
         }
         for (size_t index = 0; index < sharc_buffers_.size() && sharc; ++index) {
-          sharc = GrowBuffer(std::addressof(sharc_buffers_[index]), uint64_t{SHARC_ENTRIES} * SHARC_STRIDES[index], D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+          sharc = GrowBuffer(std::addressof(sharc_buffers_[index]), uint64_t{SHARC_ENTRIES} * SHARC_STRIDES[index], D3D12_RESOURCE_STATE_COMMON);
         }
         if (sharc) {
           list->SetComputeRootUnorderedAccessView(ROOT_MICROMAP_DATA, sharc_buffers_[0]->GetGPUVirtualAddress());
@@ -4940,9 +4940,9 @@ class RtScene12 {
             const D3D12_RESOURCE_DESC positions = positions_->GetDesc();
             const uint64_t reservoirs = ((positions.Width + 15) / 16) * ((positions.Height + 15) / 16) * 256;  // RTXDI's 16 x 16 blocks
             rtxdi_reservoirs_ = Buffer(reservoirs * RTXDI_RESERVOIR_BYTES, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
-                                       D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+                                       D3D12_RESOURCE_STATE_COMMON);
             rtxdi_offsets_ = Buffer(uint64_t{RTXDI_OFFSET_COUNT} * 8, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
-                                    D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+                                    D3D12_RESOURCE_STATE_COMMON);
             if (!rtxdi_reservoirs_ || !rtxdi_offsets_) {
               // Said once: the contest stays off (Buffer() reports no failure of its own).
               slow_report_ += std::format("{}[TW ray tracing] RENODX_TW_REUSE_RTXDI: no memory for its {} MB of reservoirs: off",
@@ -6054,15 +6054,15 @@ class RtScene12 {
                       D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
     }
     made->state = Buffer(16 + (uint64_t{capacity} * 2 * 4), D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
-                         D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+                         D3D12_RESOURCE_STATE_COMMON);
     // rt_place's dedupe scratch: a table entry's owner and an item's slot (8 bytes) and their share of the groups' and
     // blocks' 16 bytes (one a 64 and a 4096 items) under 9 bytes an entry; a block's rounding and the blocks' counter in 32.
     made->scratch = Buffer(32 + (uint64_t{capacity} * 2 * 9), D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
-                           D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+                           D3D12_RESOURCE_STATE_COMMON);
     made->tlas = Buffer(info.ResultDataMaxSizeInBytes, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
                         D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE);
     made->tlas_scratch = Buffer(info.ScratchDataSizeInBytes, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
-                                D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+                                D3D12_RESOURCE_STATE_COMMON);
     return made->instances[0] && made->instances[1] && made->state && made->scratch && made->tlas && made->tlas_scratch;
   }
 
@@ -6640,7 +6640,7 @@ class RtScene12 {
       for (UINT output = REF_CANDIDATE_BATCH; output <= REF_STATE; ++output) {
         ComPtr<ID3D12Resource>& resource = run.outputs[output - REF_CANDIDATE_BATCH];
         if (output == REF_STATE) {
-          resource = Buffer(uint64_t{REF_STATE_WORDS} * 4, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+          resource = Buffer(uint64_t{REF_STATE_WORDS} * 4, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON);
           const D3D12_UNORDERED_ACCESS_VIEW_DESC view = {.Format = DXGI_FORMAT_R32_UINT, .ViewDimension = D3D12_UAV_DIMENSION_BUFFER,
                                                          .Buffer = {.NumElements = REF_STATE_WORDS}};
           for (const UINT table : {0u, UINT{DESCRIPTOR_COUNT}}) device_->CreateUnorderedAccessView(resource.Get(), nullptr, &view, Descriptor(table + output));
@@ -6962,7 +6962,7 @@ class RtScene12 {
     if (cache_keys_) return true;
     const auto pool = [&](DXGI_FORMAT format, UINT elements, UINT element_bytes, ComPtr<ID3D12Resource>* buffer, UINT descriptor) {
       *buffer = Buffer(uint64_t{elements} * element_bytes, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
-                       D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+                       D3D12_RESOURCE_STATE_COMMON);
       if (!*buffer) return false;
       const D3D12_UNORDERED_ACCESS_VIEW_DESC view = {.Format = format, .ViewDimension = D3D12_UAV_DIMENSION_BUFFER, .Buffer = {.NumElements = elements}};
       device_->CreateUnorderedAccessView(buffer->Get(), nullptr, &view, Descriptor(descriptor));
@@ -6977,7 +6977,7 @@ class RtScene12 {
       kept_readback_ = Buffer(uint64_t{LIGHT_KEPT_TEXELS} * 16, D3D12_HEAP_TYPE_READBACK, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_COPY_DEST);
       // The fill's cell owners (ROOT_SCRATCH; zeroed: none, and cleared by the resolve each frame: not recorded).
       cache_owners_ = Buffer(uint64_t{CACHE_ENTRIES} * 4, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
-                             D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+                             D3D12_RESOURCE_STATE_COMMON);
       if (cache_owners_) return true;
     }
     cache_keys_.Reset();
@@ -7546,7 +7546,7 @@ class RtScene12 {
       if (bytes <= scratch_bytes_) return true;
       if (scratch_) releases_.push_back({.value = own_value_ + 1, .resource = std::move(scratch_)});
       scratch_bytes_ = std::max(bytes, scratch_bytes_ * 2);
-      scratch_ = Buffer(scratch_bytes_, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+      scratch_ = Buffer(scratch_bytes_, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON);
       if (!scratch_) scratch_bytes_ = 0;
       return static_cast<bool>(scratch_);
     };
@@ -7751,7 +7751,7 @@ class RtScene12 {
     if (sway_pipeline_ && version >= 18
         && (shared.rt_sway_range > 0.f || (shared.rt_flags & dlaa_bridge::RT_SWAY_IN_VIEW) != 0 || grass_range > 0.f || units_range != 0)
         && GrowBuffer(std::addressof(sway_arguments_), cluster_args_->GetDesc().Width, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE)
-        && GrowBuffer(std::addressof(sway_lists_), clas_addresses_->GetDesc().Width, D3D12_RESOURCE_STATE_UNORDERED_ACCESS)
+        && GrowBuffer(std::addressof(sway_lists_), clas_addresses_->GetDesc().Width, D3D12_RESOURCE_STATE_COMMON)
         && GrowBuffer(std::addressof(sway_counts_), SWAY_COUNTS_BYTES, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE)) {
       sway_flags = SWAY_CUT | (((shared.rt_flags & dlaa_bridge::RT_SWAY_IN_VIEW) != 0) ? SWAY_IN_VIEW : 0u);
       for (uint32_t index = 0; index < placement_count; ++index) {
@@ -9430,7 +9430,7 @@ class RtScene12 {
       const D3D12_HEAP_PROPERTIES heap = {.Type = D3D12_HEAP_TYPE_DEFAULT};
       const uint64_t reservoir_bytes = uint64_t{di_layout.reservoirArrayPitch} * DI_RESERVOIR_ARRAYS * DI_RESERVOIR_BYTES;
       ComPtr<ID3D12Resource> upload = Buffer(uint64_t{DI_OFFSET_COUNT} * 8, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_GENERIC_READ);
-      di_reservoirs_ = Buffer(reservoir_bytes, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+      di_reservoirs_ = Buffer(reservoir_bytes, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON);
       di_offsets_ = Buffer(uint64_t{DI_OFFSET_COUNT} * 8, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_DEST);
       // The first piece that could not be made (none: all of them).
       void* mapped = nullptr;
@@ -10393,12 +10393,12 @@ class RtScene12 {
     // request's outputs and the histograms' read-back.
     bool made = GrowBuffer(std::addressof(gpu.uvs), totals[0], D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
     for (size_t pool = 0; pool < transient_bytes.size() && made; ++pool) {
-      if (transient_bytes[pool] != 0) made = GrowBuffer(std::addressof(gpu.transient[pool]), transient_bytes[pool], D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+      if (transient_bytes[pool] != 0) made = GrowBuffer(std::addressof(gpu.transient[pool]), transient_bytes[pool], D3D12_RESOURCE_STATE_COMMON);
     }
     std::array<ComPtr<ID3D12Resource>, 6> outputs;
     for (size_t kind = 0; kind < outputs.size() && made; ++kind) {
       outputs[kind] = Buffer(totals[kind + 1], D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
-                             D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+                             D3D12_RESOURCE_STATE_COMMON);
       made = static_cast<bool>(outputs[kind]);
     }
     ComPtr<ID3D12Resource> readback;
@@ -11154,7 +11154,7 @@ class RtScene12 {
                     D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS | D3D12_RESOURCE_FLAG_RAYTRACING_ACCELERATION_STRUCTURE,
                     D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE);
     ComPtr<ID3D12Resource> scratch = Buffer(std::max<uint64_t>(info.ScratchDataSizeInBytes, 256), D3D12_HEAP_TYPE_DEFAULT,
-                                            D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+                                            D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON);
     if (!*array || !scratch) return false;
     const D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_DESC build = {.DestAccelerationStructureData = (*array)->GetGPUVirtualAddress(),
                                                                        .Inputs = array_inputs,
