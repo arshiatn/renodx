@@ -4363,8 +4363,9 @@ class RtScene12 {
     // R-062's census: each tile's list size (its bytes not NO_LIGHT, rt_light_tiles.hlsli TileList: the first TILE_LIGHTS
     // lights it reaches), a full list at or over rt_lights' cap.
     if (const auto [across, down, pitch] = std::exchange(slot.tiles_copied, {}); across != 0 && !timed_out_) {
-      const uint32_t* words = nullptr;
-      if (SUCCEEDED(slot.tiles_readback->Map(0, nullptr, reinterpret_cast<void**>(&words)))) {
+      void* mapped = nullptr;
+      if (SUCCEEDED(slot.tiles_readback->Map(0, nullptr, &mapped))) {
+        const auto* words = static_cast<const uint32_t*>(mapped);
         std::array<uint32_t, 6> sizes = {};  // 0, 1-8, 9-16, 17-24, 25-31, 32
         uint32_t most = 0;
         for (uint32_t tile_y = 0; tile_y < down; ++tile_y) {
