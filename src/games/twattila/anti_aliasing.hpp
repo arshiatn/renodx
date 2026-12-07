@@ -27,6 +27,7 @@
 #include <shared_mutex>
 #include <span>
 #include <string>
+#include <string_view>
 #include <type_traits>
 #include <unordered_map>
 #include <utility>
@@ -231,14 +232,16 @@ struct Upload {
   Camera camera;
 };
 
-// SMAA's presets, low to ultra: threshold, search steps, diagonal search steps (none below high), corner rounding.
+// SMAA's presets, low to ultra: threshold, search steps, diagonal search steps (none below high), corner rounding
+// [REF: smaa/SMAA.hlsl:304-323 SMAA_PRESET_LOW .. ULTRA] [OURS (osa_ #35): Low and Medium round corners at 25, where the
+// reference sets SMAA_DISABLE_CORNER_DETECTION; Apply's test switch RENODX_TW_TEST_SMAA_CORNERS=reference shows its look].
 constexpr std::array<std::array<float, 4>, 4> SMAA_PRESETS = {{
     {0.15f, 4.f, 0.f, 25.f},
     {0.1f, 8.f, 0.f, 25.f},
     {0.1f, 16.f, 8.f, 25.f},
     {0.05f, 32.f, 16.f, 25.f},
 }};
-// CMAA2's presets' edge thresholds, low to ultra.
+// CMAA2's presets' edge thresholds, low to ultra [REF: cmaa2/CMAA2.hlsl:140-146 CMAA2_STATIC_QUALITY_PRESET 0-3].
 constexpr std::array<float, 4> CMAA2_THRESHOLDS = {0.15f, 0.1f, 0.07f, 0.05f};
 constexpr UINT UAV_COUNT = 8;  // CMAA2's u0-u7
 constexpr UINT SRV_COUNT = 8;  // TAA's resolve, DLAA's Debug View: t0-t7
@@ -1270,14 +1273,24 @@ inline void Apply(ID3D11DeviceContext* native, ID3D11Texture2D* target, bool sca
   const bool square_root = !scene_linear && method == Method::DLAA
                            && (runtime.settings.dlaa_preset == 12u || runtime.settings.dlaa_preset == 13u || reconstruct);
   dlaa_bridge::bridge.color_square_root = square_root;
+  static const bool smaa_reference_corners = [] {
+    std::array<char, 16> value = {};
+    const DWORD length =
+        GetEnvironmentVariableA("RENODX_TW_TEST_SMAA_CORNERS", value.data(), static_cast<DWORD>(value.size()));
+    return std::string_view(value.data(), (length < value.size() ? length : 0)) == "reference";
+  }();
   const ShaderSettings settings = {
       .metrics = {1.f / static_cast<float>(objects.width), 1.f / static_cast<float>(objects.height),
                   static_cast<float>(objects.width), static_cast<float>(objects.height)},
       .smaa_threshold = SMAA_PRESETS[quality][0],
       .smaa_search_steps = SMAA_PRESETS[quality][1],
       .smaa_search_steps_diag = SMAA_PRESETS[quality][2],
-      .smaa_corner_rounding = SMAA_PRESETS[quality][3],
+      // RENODX_TW_TEST_SMAA_CORNERS=reference (a test switch for ATN's look list, R-692 / R-840; unset as players get it):
+      // Low and Medium without corner rounding, as the reference presets (rounding 100: SMAADetect*CornerPattern's factor
+      // stays 1, the weights of SMAA_DISABLE_CORNER_DETECTION, smaa/SMAA.hlsl:1108-1111).
+      .smaa_corner_rounding = ((smaa_reference_corners && quality < 2) ? 100.f : SMAA_PRESETS[quality][3]),
       .cmaa2_edge_threshold = CMAA2_THRESHOLDS[quality],
+      // [REF: cmaa2/CMAA2.hlsl:151-156, CMAA2_EXTRA_SHARPNESS 1 / 0]
       .cmaa2_local_contrast = (sharp ? 0.15f : 0.1f),
       .cmaa2_simple_shape_blur = (sharp ? 0.07f : 0.1f),
       // aa.hlsli AaFrameLinear at 1. Settings::linear_frame (ours, ATN's word 11-26, aaf_'s 4K table): presets K / L / M
