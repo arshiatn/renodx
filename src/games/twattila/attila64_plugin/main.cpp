@@ -52,7 +52,7 @@ inline constexpr std::array<std::array<char, ROW_WORD_CAPACITY>, ROW_COUNT> ROW_
     {"bone flush"}, {"pass draw"},        {"battle core"}, {"unit lod"},       {"model detail"},
     {"shadow map"}, {"grass"},            {"grass cells"}, {"campaign trees"}, {"sprites"},
     {"game code"},  {"parallel effects"}, {"battle step"}, {"contact split"},  {"sprite shadows"},
-    {"soldier parts"}, {"hand over"}, {"animation pages"}}};
+    {"soldier parts"}, {"hand over"}, {"animation pages"}, {"list warm"}}};
 static_assert(std::ranges::none_of(ROW_WORDS, [](const auto& word) { return word.front() == 0 || word.back() != 0; }),
               "a word for every row, with its zero byte");
 // The rows with a site in this build; the rows line shows the others as "-".
@@ -63,7 +63,7 @@ inline constexpr uint32_t ROWS_WITH_SITES = [] {
   }
   return rows;
 }();
-inline constexpr size_t ROWS_LINE_CAPACITY = 320;
+inline constexpr size_t ROWS_LINE_CAPACITY = 384;
 static_assert([] {
   size_t length = 1;  // the terminating zero
   for (const auto& word : ROW_WORDS) {

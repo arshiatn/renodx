@@ -698,7 +698,8 @@ int wmain(int argc, wchar_t** argv) {
                && REPLACEMENTS[LABEL_PAIRS_ENTRY] == reinterpret_cast<void*>(&PairsEntry)
                && REPLACEMENTS[LABEL_CONTACT_ENTRY] == reinterpret_cast<void*>(&ContactEntry)
                && REPLACEMENTS[LABEL_CHECK_ENTRY] == reinterpret_cast<void*>(&ModelUpdateEntry)
-               && REPLACEMENTS[LABEL_TICK_ENTRY] == reinterpret_cast<void*>(&TickEntry),
+               && REPLACEMENTS[LABEL_TICK_ENTRY] == reinterpret_cast<void*>(&TickEntry)
+               && REPLACEMENTS[LABEL_LIST_WARM_ENTRY] == reinterpret_cast<void*>(&ListWarmEntry),
            "labels: each holds its own hook");
     Expect(LABEL_STEP_ENTRY == 2 && SITES[LABEL_STEP_ENTRY].row == ROW_CPU_PLACEMENT
                && SITES[ROW_BONE_FLUSH].label == LABEL_PACK_ENTRY && SITES[ROW_PASS_DRAW].label == LABEL_VIEW_DRAW_ENTRY
@@ -872,7 +873,7 @@ int wmain(int argc, wchar_t** argv) {
   const auto pack = reinterpret_cast<PackFn>(SITES[ROW_BONE_FLUSH].address);
   const auto draw = reinterpret_cast<ViewDrawFn>(SITES[ROW_PASS_DRAW].address);
   auto* step_record = reinterpret_cast<StepRecord*>(STEP_RECORD);
-  const auto step = reinterpret_cast<StepTaskFn>(SITES[ROW_CPU_PLACEMENT].address);
+  const auto step = reinterpret_cast<TaskExecuteFn>(SITES[ROW_CPU_PLACEMENT].address);
   std::array<uint64_t, (STEP_TASK_FIELD / sizeof(uint64_t)) + 1> task = {};
   task.back() = 0x7a5c;
   const auto step_once = [&] {
@@ -2406,7 +2407,11 @@ int wmain(int argc, wchar_t** argv) {
       set_ini_key_off(nullptr);
       WritePrivateProfileStringW(INI_SECTION, INI_HAND_OVER_MEASURE, L"1", ini_path.c_str());
       write_game();
-      failing_hook_calls = 1u << (HOOK_SITE_COUNT - 1);
+      // TICK_ENTRY's hook call: the number of this start's hook calls before it.
+      failing_hook_calls = 1u << static_cast<uint32_t>(std::ranges::count_if(
+          SITES.begin(), SITES.begin() + LABEL_TICK_ENTRY, [](const Site& site) {
+            return site.kind == SITE_HOOK && (ALL_ROWS & RowBit(static_cast<Row>(site.row))) != 0;
+          }));
       const auto [plugin, result] = init_copy(L"hand_over_second_hook", MODULE_NAME, api);
       Expect(result == 0 && failing_hook_calls == 0 && plugin.block->rows_applied == (ALL_ROWS & ~hand_over)
                  && plugin.block->rows_refused == (OFF_ROWS | hand_over) && *at(check_site.address) == 0xe9
@@ -2426,8 +2431,12 @@ int wmain(int argc, wchar_t** argv) {
     {
       set_ini_key_off(nullptr);
       write_game();
-      // The code memory asked for before the point's: each hook's and the sprite site's stub.
-      failing_code_calls = 1u << (HOOK_SITE_COUNT + 1);
+      // The code memory asked for before the point's: the stub of each hook and of the sprite site before it.
+      failing_code_calls = 1u << static_cast<uint32_t>(std::ranges::count_if(
+          SITES.begin(), SITES.begin() + LABEL_HANDOVER_POINT_1, [](const Site& site) {
+            return (site.kind == SITE_HOOK || site.kind == SITE_MID)
+                   && (ALL_ROWS & RowBit(static_cast<Row>(site.row))) != 0;
+          }));
       const auto [plugin, result] = init_copy(L"hand_over_point_memory", MODULE_NAME, api);
       Expect(result == 0 && failing_code_calls == 0 && plugin.block->rows_applied == (ALL_ROWS & ~hand_over)
                  && plugin.block->rows_refused == (OFF_ROWS | hand_over) && *at(check_site.address) == 0xe9
@@ -2522,6 +2531,11 @@ int wmain(int argc, wchar_t** argv) {
                && Logged(", contact split on") == (row != ROW_CONTACT_SPLIT)
                && plugin.block->core_wanted.load() == CORE_WANTED_DEFAULT,
            "dll: the contact split row's key 0 is its site's skipped (OFF) line and its word off in the rows line");
+    Expect(Logged("renodx_attila64: site LIST_WARM_ENTRY 0x354ca10: skipped (OFF)") == (row == ROW_LIST_WARM)
+               && Logged("renodx_attila64: site LIST_WARM_ENTRY 0x354ca10: applied") == (row != ROW_LIST_WARM)
+               && Logged(", list warm off") == (row == ROW_LIST_WARM)
+               && Logged(", list warm on") == (row != ROW_LIST_WARM),
+           "dll: the list warm row's key 0 is its site's skipped (OFF) line and its word off in the rows line");
     Expect(Logged("renodx_attila64: site PAIRS_ENTRY 0x79a690: skipped (OFF)") == (row == ROW_BATTLE_STEP)
                && Logged(", battle step off") == (row == ROW_BATTLE_STEP)
                && Logged(", battle step on") == (row != ROW_BATTLE_STEP),
