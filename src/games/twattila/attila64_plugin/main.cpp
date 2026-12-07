@@ -343,6 +343,18 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
       (animation_pages >= ANIMATION_PAGES_MIN && animation_pages <= ANIMATION_PAGES_MAX);
   const bool animation_pages_written = (animation_pages_in_range && dx11_route);
   const auto animation_pages_bits = static_cast<uint32_t>(animation_pages);  // the bytes the data site gets
+  // The plugin's own code near the game so far (the loader's hook blocks, the mid-function stubs) and where the first
+  // of it starts: code nothing writes after init, between the loader's data and the game code row's block, so it
+  // counts toward that row's gap (game_code.hpp LEAD_GAP_BYTES). Only a block known to be taken counts: a count too
+  // high would leave the gap short.
+  size_t near_code_ours = 0;
+  const uint8_t* near_code_first = nullptr;
+  const auto count_near_code = [&near_code_ours, &near_code_first](const void* taken, size_t bytes) {
+    if (near_code_ours == 0) {
+      near_code_first = static_cast<const uint8_t*>(taken);
+    }
+    near_code_ours += bytes;
+  };
   for (size_t index = 0; index < SITES.size(); ++index) {
     const Site& site = SITES[index];
     const auto row = static_cast<Row>(site.row);
@@ -392,11 +404,16 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
         std::memcpy(applied_sites[index].bytes.data(), reinterpret_cast<const void*>(uintptr_t{site.address}),
                     site.length);
         applied_sites[index].applied = true;
+        count_near_code(original, LOADER_HOOK_BYTES);
       }
     } else if (check.refusal == REFUSAL_NONE && site.kind == SITE_MID) {
       check.refusal = ApplyMidSite(*api, site, reinterpret_cast<trampoline::MidHandler>(REPLACEMENTS[site.label]),
                                    MID_SITE_GATES[site.label].word, MID_SITE_GATES[site.label].mask,
                                    &applied_sites[index]);
+      if (check.refusal == REFUSAL_NONE) {
+        count_near_code(static_cast<const uint8_t*>(applied_sites[index].original) - trampoline::MID_GATE_BYTES,
+                        trampoline::MID_STUB_FIXED_BYTES + site.length);
+      }
     } else if (check.refusal == REFUSAL_NONE && site.kind == SITE_DATA) {
       ApplyData(site, (animation_pages_written ? reinterpret_cast<const uint8_t*>(&animation_pages_bits) : nullptr),
                 &applied_sites[index]);
@@ -451,12 +468,14 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
     uintptr_t stubs_address = 0;
     // With no stub to place (every site of the row check only) no code memory is taken.
     if (stubs_wanted && game_code::LAYOUT.bytes != 0) {
-      // First with the gap in front, then without it (ours: without the gap the results are the same, only the speed
-      // rule of game_code.hpp's LEAD_GAP_BYTES is not kept).
-      size_t lead = game_code::LEAD_GAP_BYTES;
+      // In front of the stubs, the part of the gap the plugin's earlier blocks do not cover (std::min: with more of
+      // them than the gap the lead is 0, not a wrapped size). First with that lead, then without it (ours: without the
+      // gap the results are the same, only the speed rule of game_code.hpp's LEAD_GAP_BYTES is not kept); with no lead
+      // there is no smaller request to make, and the row stays out.
+      size_t lead = game_code::LEAD_GAP_BYTES - std::min(game_code::LEAD_GAP_BYTES, near_code_ours);
       const size_t aligned_bytes = (game_code::BLOCK_ALIGNMENT - 1) + game_code::LAYOUT.bytes;
       auto* memory = static_cast<uint8_t*>(api->code_near_game(lead + aligned_bytes));
-      if (memory == nullptr) {
+      if (memory == nullptr && lead != 0) {
         lead = 0;
         memory = static_cast<uint8_t*>(api->code_near_game(aligned_bytes));
       }
@@ -522,6 +541,20 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
       if (stub_words_length != 0) {
         loader->log("renodx_attila64: game code stubs %#zx..%#zx (%s)", stubs_address,
                     stubs_address + game_code::LAYOUT.bytes, stub_words);
+        // The plugin's earlier blocks stand in for the gap only while nothing writes them: their bytes as they are
+        // now, for the first battle tick's compare (hooks.hpp near_code_watch). They are one run in front of the
+        // stubs in the loader's page (two pages of code memory); anything else is not read, and said here.
+        const auto* stubs_start = reinterpret_cast<const uint8_t*>(stubs_address);
+        if (near_code_first != nullptr && near_code_first < stubs_start
+            && static_cast<size_t>(stubs_start - near_code_first) <= 2 * PAGE_BYTES) {
+          near_code_watch.start = near_code_first;
+          near_code_watch.bytes = static_cast<size_t>(stubs_start - near_code_first);
+          near_code_watch.hash = battle_step::Fnv1a<uint64_t>(near_code_watch.start, near_code_watch.bytes);
+        } else if (near_code_first != nullptr) {
+          loader->log("renodx_attila64: near code before the game code row: not one run in front of its stubs (from "
+                      "%p), not compared",
+                      static_cast<const void*>(near_code_first));
+        }
       }
     }
   }

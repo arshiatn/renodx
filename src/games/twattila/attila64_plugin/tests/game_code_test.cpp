@@ -52,6 +52,7 @@
 #include "../game_code.hpp"
 #include "../loader_api.h"
 #include "../patcher.hpp"
+#include "../trampoline.hpp"
 #include "fake_loader.hpp"
 
 namespace {
@@ -812,6 +813,192 @@ int wmain(int argc, wchar_t** argv) {
     VirtualProtect(at(memory), game_code::LEAD_GAP_BYTES + stubs_bytes, before, &before);
   }
 
+  // The row behind other rows of the plugin: the lead in front of its stubs is the part of the gap that those rows'
+  // code near the game (the loader's block for each hook, each mid-function site's stub) does not cover, and only
+  // code that was really taken counts (main.cpp near_code_ours). The fake loader's hook leaves a jump at its site and
+  // a mid-function site keeps the plugin's, so those sites' bytes are put back around each case.
+  std::printf("  the row behind other rows' code near the game\n");
+  {
+    const Site& lod_site = SITES[LABEL_UNIT_LOD_ENTRY];
+    const Site& sprite_site = SITES[LABEL_SPRITE_DISTANCE];
+    const Site& tick_site = SITES[LABEL_TICK_ENTRY];
+    constexpr uint32_t UNIT_LOD = RowBit(ROW_UNIT_LOD);
+    constexpr uint32_t SPRITES = RowBit(ROW_SPRITES);
+    constexpr size_t SPRITE_STUB_BYTES = trampoline::MID_STUB_FIXED_BYTES + SITES[LABEL_SPRITE_DISTANCE].length;
+    // Every row with a site but the sprite shadows row (which asks after the game code row), and what those rows'
+    // hooks and mid-function sites take: computed from the table, so a later site needs no edit here.
+    constexpr uint32_t EVERY_ROW = [] {
+      uint32_t rows = 0;
+      for (const Site& site : SITES) {
+        rows |= RowBit(static_cast<Row>(site.row));
+      }
+      return rows & ~RowBit(ROW_SPRITE_SHADOWS);
+    }();
+    constexpr size_t EVERY_ROW_REQUESTS = std::ranges::count_if(SITES, [](const Site& site) {
+      return site.kind == SITE_HOOK || site.kind == SITE_MID;
+    });
+    constexpr size_t EVERY_ROW_BYTES = [] {
+      size_t bytes = 0;
+      for (const Site& site : SITES) {
+        if (site.kind == SITE_HOOK) {
+          bytes += LOADER_HOOK_BYTES;
+        } else if (site.kind == SITE_MID) {
+          bytes += trampoline::MID_STUB_FIXED_BYTES + site.length;
+        }
+      }
+      return bytes;
+    }();
+    const auto restore_sites = [&] {
+      for (const Site& site : SITES) {
+        if (site.kind != SITE_HOOK && site.kind != SITE_MID) continue;
+        std::memcpy(at(site.address), site.window.data() + SITE_MARGIN, site.length);
+      }
+    };
+    const auto rows_case = [&](const wchar_t* folder, uint32_t rows) {
+      DeleteFileW(ini_path.c_str());
+      WritePrivateProfileStringW(INI_SECTION, INI_TWEAKS, L"0", ini_path.c_str());
+      for (uint32_t row = 0; row < ROW_COUNT; ++row) {
+        if ((rows & RowBit(static_cast<Row>(row))) != 0) continue;
+        WritePrivateProfileStringW(INI_SECTION, ROW_INI_KEYS[row], L"0", ini_path.c_str());
+      }
+      restore_sites();
+      return init_case(folder, 0);
+    };
+    // One battle tick as the game calls it, through the DLL's hook. The site's own bytes are the game's push r15,
+    // push r14, push r12, which the fake loader's trampoline runs before it jumps behind the site: for the call the
+    // game's code there is `pop r12; pop r14; pop r15; xor eax, eax; ret` (in the game's image: the trampoline is
+    // code near the game, which these cases must not write).
+    constexpr std::array<uint8_t, 6> TICK_PUSHES = {0x41, 0x57, 0x41, 0x56, 0x41, 0x54};
+    constexpr std::array<uint8_t, 9> TICK_BACK = {0x41, 0x5c, 0x41, 0x5e, 0x41, 0x5f, 0x31, 0xc0, 0xc3};
+    const auto tick_once = [&] {
+      uint8_t* behind_site = at(tick_site.address + tick_site.length);
+      std::array<uint8_t, TICK_BACK.size()> game_code_behind = {};
+      std::memcpy(game_code_behind.data(), behind_site, game_code_behind.size());
+      std::memcpy(behind_site, TICK_BACK.data(), TICK_BACK.size());
+      using TickCall = uint32_t (ATTILA64_GAME_CALL*)(uint8_t*, void*);
+      const bool returned = std::equal(TICK_PUSHES.begin(), TICK_PUSHES.end(), tick_site.window.begin() + SITE_MARGIN)
+                            && tick_site.length == TICK_PUSHES.size()
+                            && reinterpret_cast<TickCall>(uintptr_t{tick_site.address})(nullptr, nullptr) == 0;
+      std::memcpy(behind_site, game_code_behind.data(), game_code_behind.size());
+      return returned;
+    };
+    const auto watch_lines = [](const char* words) {
+      const std::string line = std::string("renodx_attila64: near code before the game code row ") + words;
+      const std::shared_lock lock(log_mutex);
+      return std::ranges::count(log_lines, line);
+    };
+
+    {
+      // The loader stand-in's block for a hook is its own number (fake_loader.hpp FakeHook), the plugin's count is
+      // loader_api.h's.
+      restore_sites();
+      const size_t used_before = near_code_used;
+      Expect(api.hook(lod_site.address, lod_site.window.data() + SITE_MARGIN, lod_site.length, at(lod_site.address)) != nullptr
+                 && near_code_used - used_before == LOADER_HOOK_BYTES,
+             "near code: one hook of the loader's takes LOADER_HOOK_BYTES of its code memory");
+    }
+    {
+      // One hook and one mid-function stub in front: less than the gap, so the lead is the rest of it.
+      constexpr size_t BEFORE = LOADER_HOOK_BYTES + SPRITE_STUB_BYTES;
+      static_assert(BEFORE < game_code::LEAD_GAP_BYTES);
+      constexpr size_t LEAD = game_code::LEAD_GAP_BYTES - BEFORE;
+      const uintptr_t memory = next_code();
+      const uintptr_t stubs = stubs_at(memory + BEFORE, LEAD);
+      const size_t used_before = near_code_used;
+      const auto [plugin, result] = rows_case(L"near_code_two_rows", GAME_CODE | UNIT_LOD | SPRITES);
+      Expect(result == 0 && rows_are(plugin, GAME_CODE | UNIT_LOD | SPRITES, 0, GAME_CODE | UNIT_LOD | SPRITES)
+                 && logged_line(site_line(lod_site, "applied")) && logged_line(site_line(sprite_site, "applied"))
+                 && logged_line(stubs_line(stubs)),
+             "near code: the row in behind the unit lod row's hook and the sprites row's stub");
+      Expect(rows_stub_is_in(stubs) && near_code_used - used_before == BEFORE + LEAD + stubs_bytes
+                 && stubs - memory >= game_code::LEAD_GAP_BYTES,
+             "near code: a hook and a mid-function stub in front shorten the lead by their bytes, the stubs still a "
+             "gap past the plugin's first block");
+    }
+    {
+      // The sprites row's stub gets no code memory (the second request; the first is the loader's own, for the unit
+      // lod row's hook): nothing was taken for it, so it does not count.
+      constexpr size_t LEAD = game_code::LEAD_GAP_BYTES - LOADER_HOOK_BYTES;
+      const uintptr_t memory = next_code();
+      const uintptr_t stubs = stubs_at(memory + LOADER_HOOK_BYTES, LEAD);
+      const size_t used_before = near_code_used;
+      failing_code_calls = 2;
+      const auto [plugin, result] = rows_case(L"near_code_mid_refused", GAME_CODE | UNIT_LOD | SPRITES);
+      Expect(result == 0 && failing_code_calls == 0
+                 && rows_are(plugin, GAME_CODE | UNIT_LOD, 0, GAME_CODE | UNIT_LOD | SPRITES)
+                 && (plugin.block->rows_refused & SPRITES) != 0
+                 && logged_line(site_line(sprite_site, "skipped (NO_MEMORY)")) && logged_line(stubs_line(stubs)),
+             "near code: the sprites row's stub without code memory leaves that row out, the game code row in");
+      Expect(rows_stub_is_in(stubs) && near_code_used - used_before == LOADER_HOOK_BYTES + LEAD + stubs_bytes
+                 && stubs - memory >= game_code::LEAD_GAP_BYTES,
+             "near code: a refused mid-function stub is not counted, the lead is the gap less the one hook");
+    }
+    {
+      // The loader refuses the unit lod row's hook: it took no code memory, so the whole gap is asked for.
+      const uintptr_t memory = next_code();
+      const uintptr_t stubs = stubs_at(memory, game_code::LEAD_GAP_BYTES);
+      const size_t used_before = near_code_used;
+      failing_hook_calls = 1;
+      const auto [plugin, result] = rows_case(L"near_code_hook_refused", GAME_CODE | UNIT_LOD);
+      Expect(result == 0 && failing_hook_calls == 0 && rows_are(plugin, GAME_CODE, 0, GAME_CODE | UNIT_LOD)
+                 && (plugin.block->rows_refused & UNIT_LOD) != 0
+                 && logged_line(site_line(lod_site, "skipped (NO_MEMORY)")) && logged_line(stubs_line(stubs)),
+             "near code: the unit lod row's hook refused leaves that row out, the game code row in");
+      Expect(rows_stub_is_in(stubs)
+                 && near_code_used - used_before == game_code::LEAD_GAP_BYTES + stubs_bytes
+                 && stubs - memory >= game_code::LEAD_GAP_BYTES,
+             "near code: a refused hook is not counted, the whole gap is in front of the stubs");
+    }
+    {
+      // Every row in front: more than the gap, so no lead at all (and no size wrapped below zero), the stubs on the
+      // cache line after the last mid-function stub.
+      static_assert(EVERY_ROW_BYTES >= game_code::LEAD_GAP_BYTES);
+      const uintptr_t memory = next_code();
+      const uintptr_t stubs = stubs_at(memory + EVERY_ROW_BYTES, 0);
+      const size_t used_before = near_code_used;
+      const auto [plugin, result] = rows_case(L"near_code_every_row", EVERY_ROW);
+      Expect(result == 0 && rows_are(plugin, EVERY_ROW, 0, EVERY_ROW)
+                 && plugin.block->rows_refused == RowBit(ROW_SPRITE_SHADOWS)
+                 && logged_line(stubs_line(stubs)),
+             "near code: every row but the sprite shadows row in, the game code row behind them");
+      Expect(rows_stub_is_in(stubs) && near_code_used - used_before == EVERY_ROW_BYTES + stubs_bytes
+                 && stubs - memory >= game_code::LEAD_GAP_BYTES,
+             "near code: with more than the gap in front no lead is taken, the stubs right behind the other rows' "
+             "code");
+      // The first battle tick compares the code in front of the stubs with what init left, once.
+      Expect(watch_lines("unchanged since init") == 0 && tick_once() && watch_lines("unchanged since init") == 1
+                 && tick_once() && watch_lines("unchanged since init") == 1 && watch_lines("CHANGED since init") == 0,
+             "near code: the first battle tick finds the code in front of the stubs unchanged, in one line");
+    }
+    {
+      // The same start on a page with nothing left for the row's stubs (the request after every hook's and stub's).
+      // With no lead there is no smaller request, so the row is refused; a second request of the same size would find
+      // this stand-in's next answer, a yes, and put the row in.
+      static_assert(EVERY_ROW_REQUESTS < 32);
+      const size_t used_before = near_code_used;
+      failing_code_calls = uint32_t{1} << EVERY_ROW_REQUESTS;
+      const auto [plugin, result] = rows_case(L"near_code_full_page", EVERY_ROW);
+      Expect(result == 0 && failing_code_calls == 0 && rows_are(plugin, EVERY_ROW & ~GAME_CODE, GAME_CODE, EVERY_ROW)
+                 && logged_line(site_line(ROWS_SITE, "skipped (NO_MEMORY)")) && !Logged("game code stubs")
+                 && holds_game_bytes(ROWS_SITE) && near_code_used - used_before == EVERY_ROW_BYTES,
+             "near code: no code memory for the stubs behind every row refuses the row, with one request");
+      Expect(tick_once() && !Logged("near code before the game code row"),
+             "near code: without the stubs the battle tick compares nothing");
+    }
+    {
+      // A byte of the plugin's first block (the last of the loader's block for a hook, past its code) written after
+      // init: the first tick says so.
+      const uintptr_t memory = next_code();
+      const auto [plugin, result] = rows_case(L"near_code_changed", GAME_CODE | RowBit(ROW_HAND_OVER));
+      *at(memory + LOADER_HOOK_BYTES - 1) ^= 1;
+      Expect(result == 0 && tick_once() && watch_lines("CHANGED since init") == 1 && tick_once()
+                 && watch_lines("CHANGED since init") == 1 && watch_lines("unchanged since init") == 0,
+             "near code: a byte in front of the stubs written after init is said at the first battle tick, in one line");
+      *at(memory + LOADER_HOOK_BYTES - 1) ^= 1;
+    }
+    restore_sites();
+  }
+
   // A jump of the test's own in the image.
   const auto write_jump = [&](uintptr_t address, uintptr_t target) {
     *at(address) = 0xe9;
@@ -831,7 +1018,6 @@ int wmain(int argc, wchar_t** argv) {
     const HeldRange& build_range = *std::ranges::find(HELD_RANGES, LABEL_SHADOW_BUILD, &HeldRange::label);
     constexpr uint32_t SHADOWS = RowBit(ROW_SPRITE_SHADOWS);
     constexpr uint32_t UNIT_LOD = RowBit(ROW_UNIT_LOD);
-    constexpr size_t HOOK_BYTES = 32;  // the fake loader's code for one hook
     constexpr size_t GUARDS_BYTES = (game_code::BLOCK_ALIGNMENT - 1) + game_code::SHADOW_GUARDS.size();
     const auto shadows_case = [&](const wchar_t* folder, bool unit_lod, bool build_wanted, uintptr_t changed) {
       DeleteFileW(ini_path.c_str());
@@ -982,7 +1168,7 @@ int wmain(int argc, wchar_t** argv) {
                  && Logged("contact split off, sprite shadows on"),
              "shadows: in by default with the unit lod row, the queue's site applied, the builder's only checked");
       Expect(guards_are_in(guards, switch_address, false) && *guard_switch == 0
-                 && near_code_used - used_before == HOOK_BYTES + GUARDS_BYTES,
+                 && near_code_used - used_before == LOADER_HOOK_BYTES + GUARDS_BYTES,
              "shadows: the guards on a cache line of their own, each jump behind its site, the switch 0, the builder's "
              "site the game's");
       Expect(plugin.block != nullptr && switch_in_plugin_data(switch_address, plugin),
@@ -1065,7 +1251,7 @@ int wmain(int argc, wchar_t** argv) {
                  && logged_line(site_line(build_site, "applied"))
                  && logged_line(guards_line(guards, "queue, builder", switch_address))
                  && guards_are_in(guards, switch_address, true) && switch_in_plugin_data(switch_address, plugin)
-                 && *guard_switch == 0 && near_code_used - used_before == HOOK_BYTES + GUARDS_BYTES,
+                 && *guard_switch == 0 && near_code_used - used_before == LOADER_HOOK_BYTES + GUARDS_BYTES,
              "shadows: with SpriteShadowBuild=1 the builder's site is written too");
       if (plugin.game_started != nullptr && plugin.block != nullptr) {
         plugin.game_started(&api);
@@ -1103,8 +1289,8 @@ int wmain(int argc, wchar_t** argv) {
       // nothing of the row needs them writable afterwards (their switch is plugin data). The unit LOD hook's 32 bytes
       // end a page (the fake loader writes them itself), so the guards start the next one, read-only here.
       constexpr size_t PAGE = 0x1000;
-      api.code_near_game((PAGE - HOOK_BYTES - (next_code() % PAGE)) % PAGE);
-      const uintptr_t guards = next_code() + HOOK_BYTES;
+      api.code_near_game((PAGE - LOADER_HOOK_BYTES - (next_code() % PAGE)) % PAGE);
+      const uintptr_t guards = next_code() + LOADER_HOOK_BYTES;
       DWORD before = 0;
       VirtualProtect(at(guards), GUARDS_BYTES, PAGE_EXECUTE_READ, &before);
       const auto [plugin, result] = shadows_case(L"shadows_read_only", true, false, 0);
@@ -1143,29 +1329,30 @@ int wmain(int argc, wchar_t** argv) {
              && holds_game_bytes(build_site) && near_code_used - used_before == code_bytes;
     };
     Expect(shadows_refused(L"shadows_queue_changed", true, false, queue_range.hi - 1, "skipped (HELD)", "skipped (HELD)",
-                           HOOK_BYTES),
+                           LOADER_HOOK_BYTES),
            "shadows: a changed byte of the queue's held range refuses the row");
     Expect(shadows_refused(L"shadows_build_changed", true, false, build_range.hi - 1, "skipped (HELD)", "skipped (HELD)",
-                           HOOK_BYTES),
+                           LOADER_HOOK_BYTES),
            "shadows: a changed byte of the builder's held range refuses the row, its site unwritten or not");
     Expect(shadows_refused(L"shadows_site_changed", true, false, queue_site.address, "skipped (DIFFERS)", "skipped (HELD)",
-                           HOOK_BYTES),
+                           LOADER_HOOK_BYTES),
            "shadows: a changed byte of the queue's site refuses it as its own, and the row");
     Expect(shadows_refused(L"shadows_no_unit_lod", false, false, 0, "skipped (ROW)", "skipped (ROW)", 0)
                && Logged("sprite shadows: the unit lod row is not in"),
            "shadows: without the unit lod row, whose hook stores the switch, the row stays out and takes no memory");
     failing_code_calls = 2;
-    Expect(shadows_refused(L"shadows_no_memory", true, false, 0, "skipped (NO_MEMORY)", "skipped (NO_MEMORY)", HOOK_BYTES)
+    Expect(shadows_refused(L"shadows_no_memory", true, false, 0, "skipped (NO_MEMORY)", "skipped (NO_MEMORY)",
+                           LOADER_HOOK_BYTES)
                && failing_code_calls == 0,
            "shadows: no code memory left for the guards: refused");
     failing_patch_calls = 1;
     Expect(shadows_refused(L"shadows_patch_refused", true, true, 0, "skipped (WRITE_FAILED)", "skipped (ROW)",
-                           HOOK_BYTES + GUARDS_BYTES)
+                           LOADER_HOOK_BYTES + GUARDS_BYTES)
                && failing_patch_calls == 0 && !Logged("withdrawn"),
            "shadows: the loader refuses the queue's site: refused, the builder's site not tried");
     failing_patch_calls = 2;
     Expect(shadows_refused(L"shadows_build_refused", true, true, 0, "applied", "skipped (WRITE_FAILED)",
-                           HOOK_BYTES + GUARDS_BYTES)
+                           LOADER_HOOK_BYTES + GUARDS_BYTES)
                && failing_patch_calls == 0 && logged_line(site_line(queue_site, "withdrawn (a later site of its row failed)")),
            "shadows: the loader refuses the builder's site: the queue's site comes out again");
     std::memcpy(at(lod_site.address), lod_site.window.data() + SITE_MARGIN, lod_site.length);

@@ -33,6 +33,9 @@ struct LoaderApi {
   // n bytes within reach of the game's 32-bit jumps; nullptr when there is none left.
   void* (*code_near_game)(size_t n) noexcept;
 };
+// What one entry hook takes of the memory code_near_game hands out: the loader's block for it (read from loader
+// 1.3.28's source).
+inline constexpr size_t LOADER_HOOK_BYTES = 32;
 static_assert(offsetof(LoaderApi, api_version) == 0);
 static_assert(offsetof(LoaderApi, engine_version) == 8);
 static_assert(offsetof(LoaderApi, game_lo) == 16);

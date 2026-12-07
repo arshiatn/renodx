@@ -25,8 +25,11 @@
 #include <utility>
 #include <vector>
 
+#include "../game_code.hpp"
 #include "../hooks.hpp"
+#include "../loader_api.h"
 #include "../patcher.hpp"
+#include "../trampoline.hpp"
 #include "../tweaks.h"
 #include "../tweaks.hpp"
 #include "fake_loader.hpp"
@@ -392,14 +395,16 @@ int wmain(int argc, wchar_t** argv) {
          "effect walk: both key compares call the function sites.h names");
 
   WriteTweakObjects();
-  // Every row in, the game code row's stubs with their gap too: one game run's code near the game fits what the
-  // loader's own code leaves of its page at the loader's worst (LOADER_OWN_NEAR_CODE_BYTES, read from loader 1.3.28's
-  // source: about 0x720 bytes of its own requests and 32 bytes for each of its 77 hooks, 0x10c0 with every one on;
-  // about 3 KiB in a default start). So 0xf40 are ours; a row that needs more could leave the game code row, the last
-  // to ask, without memory at a real start.
+  // Every row in: one game run's code near the game fits what the loader's own code leaves of its page at the
+  // loader's worst (LOADER_OWN_NEAR_CODE_BYTES, read from loader 1.3.28's source: about 0x720 bytes of its own
+  // requests and 32 bytes for each of its 77 hooks, 0x10c0 with every one on; about 3 KiB in a default start). So
+  // 0xf40 are ours. The game code row's gap is only the part of LEAD_GAP_BYTES that the plugin's earlier blocks (each
+  // hook's, each mid-function site's stub) do not cover: none of it in this run, which is the run that takes the most
+  // (with rows off the gap grows by at most what those rows no longer take). The sprite shadows row asks last.
   constexpr size_t LOADER_OWN_NEAR_CODE_BYTES = 0x10c0;
   WriteLoaderGuards();
   const size_t near_code_before = near_code_used;
+  const auto near_code_first = reinterpret_cast<uintptr_t>(api.code_near_game(0));
   // The battle step row reads the game's own code here: as it expects, with no line. The contact split row too, at
   // init and again at the game's start, with every site of ours in; its bit is in the build's default, so its lane
   // waits for the first tick. The hand-over row the same (hand_over.hpp CODE_RANGES and TABLE_WORDS on the game's own
@@ -418,6 +423,45 @@ int wmain(int argc, wchar_t** argv) {
   std::printf("  code near the game: %#zx bytes\n", near_code_used - near_code_before);
   Expect(near_code_used - near_code_before <= LOADER_NEAR_CODE_BYTES - LOADER_OWN_NEAR_CODE_BYTES,
          "dll: one game run's code near the game, the game code row's too, fits the loader's page");
+  // The same figure from the tables (a later hook or mid-function site needs no edit here): the loader's block for
+  // each hook, each mid-function site's stub, no gap behind them, then the game code row's stubs and the sprite
+  // shadows row's guards, each with its alignment slack. It holds only with every row in.
+  constexpr size_t NEAR_CODE_BEFORE_STUBS = [] {
+    size_t bytes = 0;
+    for (const Site& site : SITES) {
+      if (site.kind == SITE_HOOK) {
+        bytes += LOADER_HOOK_BYTES;
+      } else if (site.kind == SITE_MID) {
+        bytes += trampoline::MID_STUB_FIXED_BYTES + site.length;
+      }
+    }
+    return bytes;
+  }();
+  static_assert(NEAR_CODE_BEFORE_STUBS >= game_code::LEAD_GAP_BYTES,
+                "every row's hooks and stubs cover the game code row's gap: the run with every row in takes the most");
+  constexpr uint32_t EVERY_ROW = [] {
+    uint32_t rows = 0;
+    for (const Site& site : SITES) {
+      rows |= RowBit(static_cast<Row>(site.row));
+    }
+    return rows;
+  }();
+  Expect(plugin.block != nullptr && plugin.block->rows_applied == EVERY_ROW
+             && near_code_used - near_code_before
+                    == NEAR_CODE_BEFORE_STUBS + (game_code::BLOCK_ALIGNMENT - 1) + game_code::LAYOUT.bytes
+                           + (game_code::BLOCK_ALIGNMENT - 1) + game_code::SHADOW_GUARDS.size(),
+         "dll: with every row in, one game run's code near the game is each hook's block, each mid-function stub, the "
+         "game code row's stubs with no gap and the sprite shadows row's guards");
+  // The game code row's stubs, from where its first written site jumps to: a gap past the plugin's first block.
+  const Site& stub_site =
+      *std::ranges::find_if(SITES, [](const Site& site) { return !game_code::STUBS[site.label].code.empty(); });
+  int32_t stub_jump = 0;
+  std::memcpy(&stub_jump, at(stub_site.address + 1), sizeof(stub_jump));
+  Expect(*at(stub_site.address) == 0xe9
+             && stub_site.address + trampoline::JUMP_BYTES + stub_jump - game_code::LAYOUT.offsets[stub_site.label]
+                        - near_code_first
+                    >= game_code::LEAD_GAP_BYTES,
+         "dll: the game code row's stubs are at least its gap past the plugin's first code near the game");
   Expect(!Logged("grass draw: "), "grass draw: init finds the code that was read, the early return is on");
 
   // The sprite site in the game's own code, with the DLL's stub and handler: a bed enters where the game loads the
