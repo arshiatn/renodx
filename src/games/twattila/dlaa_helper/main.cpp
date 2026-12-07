@@ -1865,6 +1865,13 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
   }
   // Their work can only finish with the game's GPU, which is gone: no wait for it.
   stalled_scene.release();
+  // The active owners too (R-864): FSR's / XeSS's, Ray Reconstruction's and the scene's destructors wait on their own
+  // fences (upscale_d3d12.hpp, rr_d3d12.hpp, rt_d3d12.hpp), which only the game's GPU could move, and Streamline's objects
+  // go with them; the process's end frees what they hold. DLSS's backend drops its objects without NGX calls (Abandon).
+  upscaler.release();
+  reconstruction.release();
+  generation.release();
+  scene.release();
   backend.Abandon();
   return static_cast<int>(exit_code);
 }
