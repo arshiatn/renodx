@@ -177,14 +177,13 @@ static const float REUSE_W_CLAMP = 10.f;      // a sample's weight at most this 
 #else
 #define REUSE_SUSPECTS (reuse_tests & REUSE_TEST_VALIDATE_KEEP_LIGHT)
 #endif
-// gi_route_1208 (w8pt_1208, ATN Q50 (c) and Q14 (b)): new routes behind their own defines, today's route the default
-// until each is proven (then the default, today's a CONTROL_* define): PATH_TAIL_SKY (R-117 (b), PathRadiance's
-// last vertex), PATH_SHORT_RANGE=<m> (R-575 (b), its first vertex, with Validate's rule; 0.3 = CONTACT_RANGE),
-// PATH_SKY_REVALIDATE (R-103 (b), Validate). Their lab arms and controls (gi_route_1208.md 4.1, tests only):
+// gi_route_1208 (w8pt_1208, ATN Q50 (c)): new routes behind their own defines, today's route the default until each is
+// proven (then the default, today's a CONTROL_* define): PATH_TAIL_SKY (R-117 (b), PathRadiance's last vertex),
+// PATH_SHORT_RANGE=<m> (R-575 (b), its first vertex, with Validate's rule; 0.3 = CONTACT_RANGE). R-103 (b)'s
+// PATH_SKY_REVALIDATE was dropped (ATN 12-08). Their lab arms and controls (gi_route_1208.md 4.1, tests only):
 // LAB_TAIL_OPEN=<0|1> (C1 / C2 / JZ: the tail's open share forced, no ray), MUTANT_TAIL_X3 (C5: today's tail x 3),
 // MUTANT_TAIL_COIN (C6: a per-frame coin, p 0.5, no ray), MUTANT_SHORT_NO_DIRECT (C4: a continued short hit drops its
-// own sun and lights), LAB_SHORT_NO_VALIDATE_RULE (JN / C8: R-575 (b) without Validate's rule),
-// LAB_SKY_STEP_FRAME=<n> (R-103's row: AmbientCube doubles from frame n on).
+// own sun and lights), LAB_SHORT_NO_VALIDATE_RULE (JN / C8: R-575 (b) without Validate's rule).
 // The fidelity fixes' controls (11-26 wave 3; -D in a build of its own: a lab stem swap, the WARP tests, or a whole control
 // helper from build.ps1 with RENODX_TW_CONTROL_DEFINES, which it announces; one build A / B against the shipped one,
 // never a player's): CONTROL_TARGET_PAST_RANGE (X02, ReuseTarget), CONTROL_HISTORY_NO_DEPTH
@@ -627,13 +626,6 @@ float3 UnseenLight(float3 surface, float3 behind, float3 normal, float3 albedo, 
 // The game's ambient cube by a direction (the sun texture's texels 3-8: +x, -x, +y, -y, +z, -z; rt_sun.cs_5_0.hlsl).
 float3 AmbientCube(float3 direction) {
   const float3 squared = direction * direction;
-#if defined(LAB_SKY_STEP_FRAME)
-  // R-103's correctness row (tests only, w8pt_1208): the cube doubles from frame LAB_SKY_STEP_FRAME on (a sky change).
-  if (frame >= LAB_SKY_STEP_FRAME) {
-    return 2.f * (squared.x * sun[uint2((direction.x < 0.f) ? 4u : 3u, 0)].rgb + squared.y * sun[uint2((direction.y < 0.f) ? 6u : 5u, 0)].rgb
-                  + squared.z * sun[uint2((direction.z < 0.f) ? 8u : 7u, 0)].rgb);
-  }
-#endif
   return squared.x * sun[uint2((direction.x < 0.f) ? 4u : 3u, 0)].rgb + squared.y * sun[uint2((direction.y < 0.f) ? 6u : 5u, 0)].rgb
          + squared.z * sun[uint2((direction.z < 0.f) ? 8u : 7u, 0)].rgb;
 }
@@ -880,11 +872,6 @@ float FirstRange();  // below (R-117 (b)'s tail ray); the off build keeps hab's 
 #define SCREEN_ROUTE_AND screen_route &&
 #else
 #define SCREEN_ROUTE_AND
-#endif
-#if defined(PATH_SKY_REVALIDATE)
-#define SKY_NORMAL(value) value,
-#else
-#define SKY_NORMAL(value)
 #endif
 
 // The light arriving along a ray (`first_distance`: how far its first surface is, 1e30: none; `first_normal` its normal;
@@ -1371,7 +1358,7 @@ float4 StoredHalf(float4 value) {
 // al. 2022, "Generalized Resampled Importance Sampling" (GRIS), as fidelity restir_gi_sharc_fog.md B1 derives it: dropping
 // a technique by its own sample's visibility biases, E = int f (1 + q m_h), q = P(occluded), m_h ~ 20 / 21. The drop stays
 // as the control: REUSE_TEST_VALIDATE_DROP's bit selects it (RENODX_TW_REUSE_VALIDATE_DROP, rt_d3d12.hpp).
-float Validate(inout Reservoir previous, float3 origin, SKY_NORMAL(float3 normal) bool contact) {
+float Validate(inout Reservoir previous, float3 origin, bool contact) {
   const float3 to_hit = previous.hit - origin;
   const float hit_distance = length(to_hit);
   if (hit_distance <= 9.999733e-4f || ((REUSE_SUSPECTS & REUSE_TEST_VALIDATE_DROP) != 0u && SURFACE_OCCLUDED(origin, to_hit / hit_distance, hit_distance * 0.99f))) {
@@ -1381,17 +1368,7 @@ float Validate(inout Reservoir previous, float3 origin, SKY_NORMAL(float3 normal
   // A contact sample without a normal is the Light Bounce's sky sample (Own Sky Rays off; a path's surface sample keeps its
   // normal): it keeps its light. HitLight would take a surface the screen shows beside its reach point for it (no sun), or
   // where none, OpenSky(normalize(0)): NaN, a W-clamp firefly.
-  // PATH_SKY_REVALIDATE (R-103 (b), ATN Q14): such a sample's light now is the sky's from that direction at this receiver,
-  // as PathRadiance's first-ray miss made it (SkyLight x SkyCalibration, x ContactShade at its reach: 1), so a change of
-  // the sky's light shortens its history at once, as a surface sample's does, instead of lingering ~REUSE_HISTORY frames.
-  // No ray: its visibility stays the final ray's (X01). ours: the HS fix of ck2a_1204 (H 25140) with the calibration.
-#if defined(PATH_SKY_REVALIDATE)
-  float3 light_now;
-  const bool sky_sample = contact && all(previous.hit_normal == 0.f);
-  if (sky_sample) light_now = SkyLight(to_hit / hit_distance, KeptShade()) * SkyCalibration(normal) * ContactShade(hit_distance);
-#else
   if (contact && all(previous.hit_normal == 0.f)) return 0.f;
-#endif
   // R-575 (b)'s rule: a bounce sample nearer than PATH_SHORT_RANGE came by the unseen route, which HitLight does not take,
   // so it keeps its stored light, count and weight, as the sky sample does and as TORCH_REGIR keeps its light. src:
   // RTXDI-Library GI/TemporalResampling.hlsli:172, GI/Reservoir.hlsli:229 (the stored radiance kept, never re-read);
@@ -1401,9 +1378,7 @@ float Validate(inout Reservoir previous, float3 origin, SKY_NORMAL(float3 normal
 #endif
   // The cache's answer at the face of its stored normal, from a cell's size away at least (a reflection sample the screen
   // answered stored none: no face to look up).
-#if !defined(PATH_SKY_REVALIDATE)
   float3 light_now;
-#endif
   const bool cached = (REUSE_SUSPECTS & REUSE_TEST_VALIDATE_NO_CACHE) == 0u && dot(previous.hit_normal, previous.hit_normal) > 0.f
                       && hit_distance >= CacheCellSize(previous.hit);
   // Such a sample under Path-Traced Ambient's sun light (the reflections', `contact` false; the screen's answer lit by
@@ -1413,16 +1388,10 @@ float Validate(inout Reservoir previous, float3 origin, SKY_NORMAL(float3 normal
   if (!contact && all(hit_normal == 0.f) && SeenLightRelit() && SeenNow(previous.hit, hit_normal, seen_pixel)) {
     hit_normal = PixelNormal(seen_pixel, positions[seen_pixel]);
   }
-#if defined(PATH_SKY_REVALIDATE)
-  if (!sky_sample) {
-#endif
   if (!HitLight(previous.hit, hit_normal, light_now, cached)) return 0.f;
   if (contact) {
     light_now *= ContactShade(hit_distance);
   }
-#if defined(PATH_SKY_REVALIDATE)
-  }
-#endif
   const float3 change = abs(previous.light - light_now) / max(previous.light + light_now, 1e-3f);
   const float ratio = Luminance(previous.light) / max(Luminance(light_now), 1e-8f);
   if ((REUSE_SUSPECTS & REUSE_TEST_VALIDATE_NO_CUTS) == 0u) {
@@ -1730,7 +1699,7 @@ void PathTraceTexel(uint2 id) {
 #endif
     float invalidity = 0.f;
     if (previous.count > 0.f && previous.weight > 0.f && frame % REUSE_VALIDATION_PERIOD == 0u && (reuse_tests & REUSE_TEST_NO_VALIDATE) == 0u) {
-      invalidity = Validate(previous, origin, SKY_NORMAL(normal) true);
+      invalidity = Validate(previous, origin, true);
     }
     // REUSE_TEST_HISTORY_PLAIN (G0): the cap without the rays.
     previous.count = min(previous.count, exp2(log2(REUSE_HISTORY) * (1.f - invalidity)) * (((REUSE_SUSPECTS & REUSE_TEST_HISTORY_PLAIN) != 0u) ? 1u : samples));
@@ -2436,7 +2405,7 @@ void ReflectReservoirTexel(uint2 id) {
     if (!HistoryDepthMatches(previous_positions[uint3(held_pixel, previous_positions_slice)], position.xyz)) previous.count = 0.f;
 #endif
     float invalidity = 0.f;
-    if (previous.count > 0.f && previous.weight > 0.f && frame % REUSE_VALIDATION_PERIOD == 0u) invalidity = Validate(previous, origin, SKY_NORMAL(normal) false);
+    if (previous.count > 0.f && previous.weight > 0.f && frame % REUSE_VALIDATION_PERIOD == 0u) invalidity = Validate(previous, origin, false);
     previous.count = min(previous.count, exp2(log2(REUSE_HISTORY) * (1.f - invalidity)));
     if (LobeDensity(origin, normal, view, alpha, previous.hit) > 0.f) {
       Merge(reservoir, previous, previous.weight * previous.count, Random(uint4(pixel, frame, DIM_TEXEL_MERGE + 1u)));
