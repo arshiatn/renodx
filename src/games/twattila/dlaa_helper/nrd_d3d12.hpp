@@ -31,7 +31,8 @@
 // NRI, nothing at run time beyond the helper): its pipelines, its pools, its inputs and output as textures of its own at
 // the shared textures' size, one root signature (NRD's recommended shape: a root CBV, its samplers, a table of its most
 // SRVs then its most UAVs). The camera is the bridge's view-projection (the game's registers), taken apart here: the addon
-// has no separate matrices when it asks for a trace. Motion: none but the camera's (NRD reprojects by these matrices).
+// has no separate matrices when it asks for a trace. Motion: the caller's screen-space motion when it has this frame's,
+// else none but the camera's (NRD reprojects by these matrices).
 namespace twattila::dlaa_helper {
 
 class Nrd12 {
@@ -157,8 +158,10 @@ class Nrd12 {
   // This frame's dispatches on `list`, once a frame (they take its descriptor heap and root signature: the caller sets
   // its own again). `view_projection`: the camera's registers (clip = dot(position, row)); `settings`: the denoiser's.
   // `Add`ed inputs hold this frame's data, in UAV or SRV state as this object last left them (all textures start as
-  // UAVs).
-  bool Run(ID3D12GraphicsCommandList* list, UINT slot, const float* view_projection, uint32_t frame, uint32_t width, uint32_t height, const void* settings) {
+  // UAVs). `screen_motion`: the caller's IN_MV in place of the `Add`ed one (RG16F, the rect's pixels to where each pixel
+  // was last frame, without the jitter; in NON_PIXEL_SHADER_RESOURCE through Run); null: none but the camera's.
+  bool Run(ID3D12GraphicsCommandList* list, UINT slot, const float* view_projection, uint32_t frame, uint32_t width, uint32_t height, const void* settings,
+           ID3D12Resource* screen_motion) {
     const auto row = [&](size_t index) { return std::array<float, 4>{view_projection[index * 4], view_projection[index * 4 + 1], view_projection[index * 4 + 2], view_projection[index * 4 + 3]}; };
     const auto dot3 = [](const std::array<float, 4>& a, const std::array<float, 4>& b) { return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]; };
     // clip.w is the view's z (a rigid view, column vectors: the rows' xyz are the view's axes times the projection's
@@ -213,10 +216,20 @@ class Nrd12 {
     // two across the rect.
     const std::array<float, 2> jitter = {std::clamp(-x_shear * 0.5f * static_cast<float>(width), -0.5f, 0.5f),
                                          std::clamp(y_shear * 0.5f * static_cast<float>(height), -0.5f, 0.5f)};
-    common.motionVectorScale[0] = 0.f;
-    common.motionVectorScale[1] = 0.f;
+    // Motion [OFFICIAL: NRD README IN_MV "old = new + MV", non-jittered; NRDSettings.h motionVectorScale "pixelUvPrev =
+    // pixelUv + mv.xy", .z 0 for 2D screen-space motion]: the caller's pixels over the rect. Without it, zero world-space
+    // motion [OFFICIAL: README "NRD can track camera motion internally"]: NRD reprojects by the matrices alone.
+    const bool screen_space = screen_motion != nullptr;
+#if defined(CONTROL_NRD_MOTION_UNSCALED)
+    // CONTROL (tests only, R-1022's A/B): the pixels taken as uv.
+    common.motionVectorScale[0] = screen_space ? 1.f : 0.f;
+    common.motionVectorScale[1] = screen_space ? 1.f : 0.f;
+#else
+    common.motionVectorScale[0] = screen_space ? 1.f / static_cast<float>(std::max(width, 1u)) : 0.f;
+    common.motionVectorScale[1] = screen_space ? 1.f / static_cast<float>(std::max(height, 1u)) : 0.f;
+#endif
     common.motionVectorScale[2] = 0.f;
-    common.isMotionVectorInWorldSpace = true;
+    common.isMotionVectorInWorldSpace = !screen_space;
     common.cameraJitter[0] = jitter[0];
     common.cameraJitter[1] = jitter[1];
     common.cameraJitterPrev[0] = first ? jitter[0] : last_jitter_[0];
@@ -262,6 +275,7 @@ class Nrd12 {
     list->SetComputeRootSignature(root_.Get());
     const nrd::InstanceDesc& desc = *nrd::GetInstanceDesc(*instance_);
     D3D12_GPU_VIRTUAL_ADDRESS constants_address = constants_->GetGPUVirtualAddress();
+    Texture screen_motion_texture = {.resource = screen_motion, .format = DXGI_FORMAT_R16G16_FLOAT, .state = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE};
     for (uint32_t index = 0; index < dispatch_count; ++index) {
       const nrd::DispatchDesc& dispatch = dispatches[index];
       const nrd::PipelineDesc& pipeline = desc.pipelines[dispatch.pipelineIndex];
@@ -273,9 +287,10 @@ class Nrd12 {
       for (uint32_t range = 0; range < pipeline.resourceRangesNum; ++range) {
         for (uint32_t count = 0; count < pipeline.resourceRanges[range].descriptorsNum; ++count) {
           const nrd::ResourceDesc& item = dispatch.resources[resource++];
-          Texture& texture = (item.type == nrd::ResourceType::PERMANENT_POOL)   ? permanent_[item.indexInPool]
-                             : (item.type == nrd::ResourceType::TRANSIENT_POOL) ? transient_[item.indexInPool]
-                                                                                : own_[item.type];
+          Texture& texture = (item.type == nrd::ResourceType::PERMANENT_POOL)          ? permanent_[item.indexInPool]
+                             : (item.type == nrd::ResourceType::TRANSIENT_POOL)        ? transient_[item.indexInPool]
+                             : (item.type == nrd::ResourceType::IN_MV && screen_space) ? screen_motion_texture
+                                                                                       : own_[item.type];
           if (item.descriptorType == nrd::DescriptorType::TEXTURE) {
             Shown(&texture, table, srv++, &barriers);
           } else {
@@ -300,7 +315,7 @@ class Nrd12 {
     // would (its tables and constants after these, on the same list).
     if (!second_call_) {
       second_call_ = true;
-      const bool again = Run(list, slot, view_projection, frame, width, height, settings);
+      const bool again = Run(list, slot, view_projection, frame, width, height, settings, screen_motion);
       second_call_ = false;
       return again;
     }

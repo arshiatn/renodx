@@ -20,6 +20,7 @@
 #include <charconv>
 #include <chrono>
 #include <cmath>
+#include <cstddef>
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
@@ -1601,6 +1602,8 @@ class RtScene12 {
       di_light_ = {};
     }
 #endif
+    // The DLAA input's motion (v1), NRD's IN_MV when the addon wrote this frame's before the request (NrdMotion).
+    if (shared.motion != 0) open(shared.motion, &motion_);
     // Paths (v8): last frame's scene colour (the DLAA input), the G-buffer guides and the reflections' outputs as the
     // addon shares them (the history of the helper's own made when first used: EnsureHistory).
     if (version >= 8) {
@@ -1707,6 +1710,7 @@ class RtScene12 {
 #if defined(RENODX_RECORDER)
     guide_specular_albedo_.Reset();
 #endif
+    motion_.Reset();
     kept_positions_.Reset();
     trace_positions_slice_ = NO_SLICE;
     water_positions_.Reset();
@@ -3170,6 +3174,14 @@ class RtScene12 {
       request.data.assign(file.block.begin(), file.block.end());
       request.data.insert(request.data.end(), file.sets.begin(), file.sets.end());
       request.block_bytes = file.block.size();
+      // A field past an older block's end: 0.
+      const auto block_word = [&](size_t offset) {
+        uint32_t word = 0;
+        if (file.block.size() >= offset + sizeof(word)) std::memcpy(&word, file.block.data() + offset, sizeof(word));
+        return word;
+      };
+      playback_.torch_light = playback_.torch_light || (block_word(offsetof(dlaa_bridge::Shared, rt_path_flags)) & dlaa_bridge::RT_PATH_TORCH_LIGHT) != 0;
+      playback_.di = playback_.di || (block_word(offsetof(dlaa_bridge::Shared, rt_di_flags)) & dlaa_bridge::RT_DI_LIGHTS) != 0;
       progress(static_cast<uint32_t>((index + 1) * 100 / requests.size()));
     }
     return true;
@@ -3934,15 +3946,17 @@ class RtScene12 {
       *why = std::format("unknown stem {}", stem);
       return false;
     }
-    // While Torch Light in PT GI's T1 is held (asked within HISTORY_FRAMES), rt_lights' twins run in its place: a swap of
-    // it would measure the twin on both sides. Lab jobs that swap rt_lights keep bit 27 clear (the twins are no stems).
-    if (stem == "rt_lights" && !code.empty() && lights_torch_pipelines_[0] && torch_irradiance_) {
+    // While Torch Light in PT GI's T1 is held (asked within HISTORY_FRAMES), or a loaded recording's request asks it (a
+    // lab swaps a config's stems right after the load, before T1 exists: R-883 S4), rt_lights' twins run in its place: a
+    // swap of it would measure the twin on both sides. Lab jobs that swap rt_lights keep bit 27 clear (the twins are no stems).
+    if (stem == "rt_lights" && !code.empty() && lights_torch_pipelines_[0] && (torch_irradiance_ || playback_.torch_light)) {
       *why = "rt_lights' twins (rt_lights_torch) run in its place while Torch Light in PT GI (bit 27) is on";
       return false;
     }
 #if defined(RENODX_RTXDI_DI)
-    // So do Path-Traced Torch Light's rt_lights_di builds while its resources are held (asked within HISTORY_FRAMES).
-    if (stem == "rt_lights" && !code.empty() && di_reservoirs_) {
+    // So do Path-Traced Torch Light's rt_lights_di builds while its resources are held (asked within HISTORY_FRAMES) or a
+    // loaded request asks it.
+    if (stem == "rt_lights" && !code.empty() && (di_reservoirs_ || playback_.di)) {
       *why = "rt_lights_di runs in rt_lights' place while Path-Traced Torch Light (rt_di_flags) is on";
       return false;
     }
@@ -4346,6 +4360,31 @@ class RtScene12 {
       }
     }
 #endif
+    // R-062's census: each tile's list size (its bytes not NO_LIGHT, rt_light_tiles.hlsli TileList: the first TILE_LIGHTS
+    // lights it reaches), a full list at or over rt_lights' cap.
+    if (const auto [across, down, pitch] = std::exchange(slot.tiles_copied, {}); across != 0 && !timed_out_) {
+      void* mapped = nullptr;
+      if (SUCCEEDED(slot.tiles_readback->Map(0, nullptr, &mapped))) {
+        const auto* words = static_cast<const uint32_t*>(mapped);
+        std::array<uint32_t, 6> sizes = {};  // 0, 1-8, 9-16, 17-24, 25-31, 32
+        uint32_t most = 0;
+        for (uint32_t tile_y = 0; tile_y < down; ++tile_y) {
+          for (uint32_t tile_x = 0; tile_x < across; ++tile_x) {
+            uint32_t size = 0;
+            for (uint32_t word = 0; word < 8; ++word) {
+              const uint32_t bytes = words[(((tile_y * 2) + (word >> 2)) * pitch) + (tile_x * 4) + (word & 3)];
+              for (uint32_t shift = 0; shift < 32; shift += 8) size += (((bytes >> shift) & 0xFFu) != dlaa_bridge::RT_NO_LIGHT) ? 1u : 0u;
+            }
+            ++sizes[(size == 32) ? 5u : ((size + 7) / 8)];
+            most = std::max(most, size);
+          }
+        }
+        slot.tiles_readback->Unmap(0, nullptr);
+        slow_report_ += std::format("{}[TW ray tracing] Light tiles (R-062): {} x {} tiles; lights listed 0: {}, 1-8: {}, 9-16: {}, 17-24: {}, 25-31: {}, "
+                                    "32 (at or over the cap): {}; most {}.",
+                                    slow_report_.empty() ? "" : "\n", across, down, sizes[0], sizes[1], sizes[2], sizes[3], sizes[4], sizes[5], most);
+      }
+    }
     // The last trace's placed instances (it is done: its slot's readback; TRACE_WAIT_OFF: once it is, else at a later
     // trace, the count meanwhile the one before).
 #if defined(TRACE_WAIT_OFF)
@@ -4649,6 +4688,11 @@ class RtScene12 {
           if (hit_distance_) textures.emplace_back(hit_distance_.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
         }
       }
+#if defined(RENODX_NRD)
+      // The reflections' REBLUR is over the render pixels; the Light Bounce's over its grid's texels: camera only.
+      ID3D12Resource* const nrd_motion = (nrd_signal != nullptr && reflections) ? NrdMotion(shared) : nullptr;
+      if (nrd_motion != nullptr) textures.emplace_back(nrd_motion, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+#endif
       std::vector<D3D12_RESOURCE_BARRIER> barriers;
       for (const auto& [resource, used] : textures) barriers.push_back(Transition(resource, D3D12_RESOURCE_STATE_COMMON, used));
       list->ResourceBarrier(static_cast<UINT>(barriers.size()), barriers.data());
@@ -5361,7 +5405,9 @@ class RtScene12 {
                                 .bounce = {constants.bounce_width, constants.bounce_height}, .settings = &settings, .bounce_constants = &bounce,
                                 .paths = slot.paths->GetGPUVirtualAddress(), .lights = slot.lights->GetGPUVirtualAddress(),
                                 .capture_table = slot.table->GetGPUVirtualAddress(), .path_constants = &constants, .light_data = slot.light_data,
-                                .guides = guides});
+                                .guides = guides,
+                                .fog_lights = fog_ && fog_lights_ && (shared.rt_flags & dlaa_bridge::RT_FOG_SHADOWS) != 0
+                                              && (shared.rt_flags & dlaa_bridge::RT_FOG_LIGHTS) != 0});
 #endif
         std::swap(to_previous.Transition.StateBefore, to_previous.Transition.StateAfter);
         list->ResourceBarrier(1, &to_previous);
@@ -5380,7 +5426,8 @@ class RtScene12 {
         // Its default hitDistanceParameters (NRDSettings.h: 3, 0.1, 20) must equal the front's (rt_nrd_front.hlsl
         // HIT_DISTANCE_PARAMETERS; rt_scene.hlsli REBLUR_HIT_DISTANCE_PARAMETERS after D-25 S1a).
         const nrd::ReblurSettings reblur = {};
-        nrd_light_ran = nrd_signal->denoiser->Run(list, static_cast<UINT>(slot_index), shared.rt_view_projection, frame, nrd_width, nrd_height, &reblur);
+        nrd_light_ran = nrd_signal->denoiser->Run(list, static_cast<UINT>(slot_index), shared.rt_view_projection, frame, nrd_width, nrd_height, &reblur,
+                                                  nrd_motion);
         if (nrd_light_ran) {
           ID3D12Resource* const output = reflections ? reflection_.Get() : bounce_.Get();
           nrd_signal->denoiser->Finish(list, reflections ? nrd::ResourceType::OUT_SPEC_RADIANCE_HITDIST : nrd::ResourceType::OUT_DIFF_RADIANCE_HITDIST, positions_.Get(),
@@ -6004,6 +6051,10 @@ class RtScene12 {
     float* sun_data = nullptr;
     bool sun_copied = false;
 #endif
+    // RENODX_TW_PROFILE_LIGHT_TILES (R-062, profile plays only): the local lights' tile lists' rows of a trace, read when
+    // the slot comes round; tiles across, down and the rows' pitch in words (tiles_copied[0] 0: none copied).
+    ComPtr<ID3D12Resource> tiles_readback;
+    std::array<uint32_t, 3> tiles_copied = {};
     std::vector<uint64_t> capture_keys;
     std::vector<uint32_t> capture_flags;
     std::string status;  // its request's (a slow one's report)
@@ -7078,6 +7129,7 @@ class RtScene12 {
     D3D12_GPU_VIRTUAL_ADDRESS instance_descs = 0;  // a trace's
     uint32_t instances = 0;
     bool guides = false;  // the guides in NON_PIXEL_SHADER_RESOURCE
+    bool fog_lights = false;  // a paths request's: the frame's trace wrote fog_lights_ (left in COMMON)
   };
   Reference reference_;
 
@@ -7357,9 +7409,22 @@ class RtScene12 {
             Transition(trace_output, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON);
         list->ResourceBarrier(1, &to_common);
       }
-      // rt_reference.hlsli REF_OUT_*: a Light Bounce's bounce, own sky and reservoirs at its texels; reflections' at the pixels.
-      const std::array<uint32_t, 5> outputs = paths_effect ? std::array<uint32_t, 5>{0u, 3u, 4u, 5u, 6u} : std::array<uint32_t, 5>{1u, 2u, 1u, 2u, 2u};
+      // rt_reference.hlsli REF_OUT_*: a Light Bounce's bounce, own sky and reservoirs at its texels; reflections' at the
+      // pixels, each once a frame (R-482: the old list counted reflection twice and specular three times).
+      static constexpr std::array<uint32_t, 5> PATHS_OUTPUTS = {0u, 3u, 4u, 5u, 6u};
+      static constexpr std::array<uint32_t, 2> REFLECT_OUTPUTS = {1u, 2u};
+      const std::span<const uint32_t> outputs = paths_effect ? std::span<const uint32_t>(PATHS_OUTPUTS) : std::span<const uint32_t>(REFLECT_OUTPUTS);
       for (const uint32_t output : outputs) grid_pass(run.census.Get(), {output, 0u, 0u, 0u, 0u, 0u, grid[0], grid[1]});
+      // The fog's local light (7) when the frame's trace wrote it (R-482, d_reflk_1207 11.M6): over fog_lights_'s own size
+      // (rt_fog's quarter grid, not the bounce grid), with the COMMON <-> UNORDERED_ACCESS pair the fog candidate's read takes.
+      if (paths_effect && call.fog_lights) {
+        const D3D12_RESOURCE_DESC fog_lights = fog_lights_->GetDesc();
+        D3D12_RESOURCE_BARRIER to_census = Transition(fog_lights_.Get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+        list->ResourceBarrier(1, &to_census);
+        grid_pass(run.census.Get(), {7u, 0u, 0u, 0u, 0u, 0u, static_cast<uint32_t>(fog_lights.Width), fog_lights.Height});
+        std::swap(to_census.Transition.StateBefore, to_census.Transition.StateAfter);
+        list->ResourceBarrier(1, &to_census);
+      }
       if (index + 1 < run.frames) return;
       // The window's end: every input the reference reads copied (B2), the copies' views in the frozen table, the constants.
       run.freeze_frame = call.frame;
@@ -7668,6 +7733,15 @@ class RtScene12 {
     device_->CreateUnorderedAccessView(resource, nullptr, &view, Descriptor(descriptor));
   }
 
+  // NRD's IN_MV for a denoiser over the render pixels (R-1022): the shared motion texture when the addon wrote this
+  // frame's into it before the request (RT_SCENE_TRACE_MOTION); null: none but the camera's. Test switch
+  // RENODX_TW_TEST_NRD_CAMERA_MOTION: null always (an A/B's camera-only arm on one build).
+  ID3D12Resource* NrdMotion(const dlaa_bridge::Shared& shared) const {
+    static const bool camera_only = GetEnvironmentVariableW(L"RENODX_TW_TEST_NRD_CAMERA_MOTION", nullptr, 0) != 0;
+    if (camera_only || (shared.rt_scene_flags & dlaa_bridge::RT_SCENE_TRACE_MOTION) == 0) return nullptr;
+    return motion_.Get();
+  }
+
 #if defined(RENODX_NRD)
   // A signal NRD denoises: made at `width` x `height` when first asked for (and again at a new size), kept while asked
   // for (its memory back NRD_RELEASE_FRAMES after: TraceScene); false (once said in the log): the built-in ways instead.
@@ -7699,7 +7773,7 @@ class RtScene12 {
     auto made = std::make_unique<Nrd12>();
     std::string error;
     if (!made->Create(device_.Get(), denoiser, SLOTS, width, height, finish.pShaderBytecode, finish.BytecodeLength, &error)) return fail(error);
-    // Motion: none but the camera's (a texel: NRD scales what it reads by 0).
+    // Motion without NrdMotion's: none but the camera's (a texel: NRD scales what it reads by 0).
     if (made->Add(nrd::ResourceType::IN_MV, DXGI_FORMAT_R16G16_FLOAT, 1u << 16) == nullptr) return fail("no memory");
     for (const NrdTexture& texture : textures) {
       ID3D12Resource* const resource = made->Add(texture.type, texture.format);
@@ -9796,6 +9870,8 @@ class RtScene12 {
     for (uint32_t index = 0; index < drawn_count; ++index) {
       if (const auto mesh = meshes_.find(shared.rt_drawn[index]); mesh != meshes_.end()) mesh->second.drawn_frame = scene_frame;
     }
+    // R-682: 'instance descs' holds the drawn list alone; the mesh walk (every mesh, the non-placed ones' descs) from here.
+    CpuMark(L"mesh walk");
     // The scene (InstanceID: the record of its first geometry).
     UINT instance_count = 0;
     uint64_t triangles = 0;
@@ -9895,11 +9971,14 @@ class RtScene12 {
       };
       // The shadow pass's rows after the main pass's: rt_place's dedupe keeps the lowest drawn instance at a place.
       for (const auto& built_rows : built_placed) place(built_rows);
+      // R-680: the jobs' parts (the built rows' above, the bridge's placements, the copy and barriers before "place").
+      CpuMark(L"place placements");
       for (const bool cascade : {false, true}) {
         for (uint32_t index = 0; index < placement_count; ++index) {
           if (((shared.rt_placements[index].flags & dlaa_bridge::RT_PLACE_CASCADE) != 0) == cascade) place(shared.rt_placements[index]);
         }
       }
+      CpuMark(L"place copy");
       // All this TLAS can hold: the CPU's, this request's drawn and the last dispatch's descs (the kept ones come from those,
       // so none is cut); no clear and no build past them.
       const auto place_end = static_cast<uint32_t>(std::min<uint64_t>(uint64_t{instance_count} + placed_drawn + placed_written_, placed_capacity_));
@@ -10586,6 +10665,13 @@ class RtScene12 {
       }
       list->ResourceBarrier(1, &uav_barrier);
     }
+    // SIGMA's and the AO REBLUR's rect is the render pixels'.
+    ID3D12Resource* const nrd_motion = (nrd_sun || nrd_ambient) ? NrdMotion(shared) : nullptr;
+    D3D12_RESOURCE_BARRIER motion_read = {};
+    if (nrd_motion != nullptr) {
+      motion_read = Transition(nrd_motion, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+      list->ResourceBarrier(1, &motion_read);
+    }
     if (nrd_sun) {
       // SIGMA's light direction (toward the sun, world space; else an isotropic blur, softer and blotchier from a low sun):
       // the sun texture's for a later trace.
@@ -10604,7 +10690,8 @@ class RtScene12 {
       slot->sun_copied = true;
       Mark(list, L"NRD SIGMA");
       const nrd::SigmaSettings sigma = {.lightDirection = {sun_toward_[0], sun_toward_[1], sun_toward_[2]}};
-      nrd_denoised = nrd_sun_.denoiser->Run(list, static_cast<UINT>(slot_index), shared.rt_view_projection, frame, shared.rt_width, shared.rt_height, &sigma);
+      nrd_denoised = nrd_sun_.denoiser->Run(list, static_cast<UINT>(slot_index), shared.rt_view_projection, frame, shared.rt_width, shared.rt_height, &sigma,
+                                            nrd_motion);
       if (nrd_denoised) {
         nrd_sun_.denoiser->Finish(list, nrd::ResourceType::OUT_SHADOW_TRANSLUCENCY, positions_.Get(), POSITIONS_VIEW, visibility_.Get(), DXGI_FORMAT_R8_UNORM);
       }
@@ -10623,10 +10710,15 @@ class RtScene12 {
       Mark(list, L"NRD REBLUR (AO)");
       // Its hit distance is the rays' open share of their range.
       const nrd::ReblurSettings reblur = {.hitDistanceParameters = {.A = std::clamp(shared.rt_ambient_range, 0.1f, 100.f), .B = 0.f, .C = 1.f}};
-      nrd_ambient_ran = nrd_ambient_.denoiser->Run(list, static_cast<UINT>(slot_index), shared.rt_view_projection, frame, shared.rt_width, shared.rt_height, &reblur);
+      nrd_ambient_ran = nrd_ambient_.denoiser->Run(list, static_cast<UINT>(slot_index), shared.rt_view_projection, frame, shared.rt_width, shared.rt_height, &reblur,
+                                                   nrd_motion);
       if (nrd_ambient_ran) {
         nrd_ambient_.denoiser->Finish(list, nrd::ResourceType::OUT_DIFF_HITDIST, positions_.Get(), POSITIONS_VIEW, ambient_.Get(), DXGI_FORMAT_R8_UNORM);
       }
+    }
+    if (nrd_motion != nullptr) {
+      std::swap(motion_read.Transition.StateBefore, motion_read.Transition.StateAfter);
+      list->ResourceBarrier(1, &motion_read);
     }
 #endif
     if (ambient_by_nrd && (shared.rt_flags & dlaa_bridge::RT_AMBIENT_OCCLUSION) != 0) {
@@ -10641,6 +10733,34 @@ class RtScene12 {
       barriers.push_back(Transition(resource, used, D3D12_RESOURCE_STATE_COMMON));
     }
     list->ResourceBarrier(static_cast<UINT>(barriers.size()), barriers.data());
+    // R-062: the tile lists' rows (rt_local_lights.hlsli: tile (x, y)'s 8 words at column x * 4 + (word & 3), row
+    // light_tile_row + y * 2 + (word >> 2)) for the CPU, in a profile play with the test switch.
+    static const bool profile_light_tiles = GetEnvironmentVariableW(L"RENODX_TW_PROFILE_LIGHT_TILES", nullptr, 0) != 0;
+    if (profile_light_tiles && profiling_ && local_lights && version >= 31 && shared.rt_light_tile_row != 0) {
+      const uint32_t across = (shared.rt_width + 7) / 8;
+      const uint32_t down = (shared.rt_height + 7) / 8;
+      const auto row_bytes = static_cast<uint32_t>(Align(uint64_t{across} * 16, D3D12_TEXTURE_DATA_PITCH_ALIGNMENT));
+      const uint64_t bytes = uint64_t{row_bytes} * down * 2;
+      if (!slot->tiles_readback || slot->tiles_readback->GetDesc().Width < bytes) {
+        slot->tiles_readback = Buffer(bytes, D3D12_HEAP_TYPE_READBACK, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_COPY_DEST);
+      }
+      const D3D12_RESOURCE_DESC mask = light_mask_->GetDesc();
+      if (slot->tiles_readback && shared.rt_light_tile_row + (down * 2) <= mask.Height && across * 4 <= mask.Width) {
+        auto to_copy = Transition(light_mask_.Get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_COPY_SOURCE);
+        list->ResourceBarrier(1, &to_copy);
+        const D3D12_TEXTURE_COPY_LOCATION tiles_copy = {
+            .pResource = slot->tiles_readback.Get(),
+            .Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT,
+            .PlacedFootprint = {.Footprint = {.Format = DXGI_FORMAT_R32_UINT, .Width = across * 4, .Height = down * 2, .Depth = 1, .RowPitch = row_bytes}},
+        };
+        const D3D12_TEXTURE_COPY_LOCATION mask_texture = {.pResource = light_mask_.Get(), .Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX};
+        const D3D12_BOX tile_rows = {.left = 0, .top = shared.rt_light_tile_row, .front = 0, .right = across * 4, .bottom = shared.rt_light_tile_row + (down * 2), .back = 1};
+        list->CopyTextureRegion(&tiles_copy, 0, 0, 0, &mask_texture, &tile_rows);
+        std::swap(to_copy.Transition.StateBefore, to_copy.Transition.StateAfter);
+        list->ResourceBarrier(1, &to_copy);
+        slot->tiles_copied = {across, down, row_bytes / 4};
+      }
+    }
     Stamp(list, slot_index * STAMPS + 3);
     // The first-hit probe against this trace's scene, copied for the CPU (read when the slot comes round). Its bindings
     // need no restore: the bakes after it bind every slot they read, and the next request sets the root signature again.
@@ -12119,7 +12239,7 @@ class RtScene12 {
     std::vector<std::pair<ID3D12Resource*, Staged>> inputs;
   };
   // The block's handles by the shared textures' names (the recorded inputs' and outputs').
-  static constexpr std::array<std::pair<const char*, uint64_t dlaa_bridge::Shared::*>, 20> PLAYER_HANDLES = {{
+  static constexpr std::array<std::pair<const char*, uint64_t dlaa_bridge::Shared::*>, 21> PLAYER_HANDLES = {{
       {"vertices", &dlaa_bridge::Shared::rt_vertices},     {"positions", &dlaa_bridge::Shared::rt_positions},
       {"sun", &dlaa_bridge::Shared::rt_sun},               {"visibility", &dlaa_bridge::Shared::rt_visibility},
       {"ambient", &dlaa_bridge::Shared::rt_ambient},       {"atlas", &dlaa_bridge::Shared::rt_atlas},
@@ -12130,6 +12250,7 @@ class RtScene12 {
       {"albedo", &dlaa_bridge::Shared::diffuse_albedo},    {"roughness", &dlaa_bridge::Shared::roughness},
       {"reflection", &dlaa_bridge::Shared::rt_reflection}, {"specular", &dlaa_bridge::Shared::rt_specular},
       {"hit_distance", &dlaa_bridge::Shared::rr_hit_distance}, {"specular_albedo", &dlaa_bridge::Shared::specular_albedo},
+      {"motion", &dlaa_bridge::Shared::motion},
   }};
   // The loaded playback: the player's shared textures by name and their handles (PLAYER_HANDLES' order), the requests in
   // frame order, the bridge version, the first and last recorded frames.
@@ -12141,6 +12262,10 @@ class RtScene12 {
     uint32_t first_frame = 0;
     uint32_t last_frame = 0;
     uint32_t held_frames = 0;  // RENODX_TW_PLAY_HOLD's: the playing request's frames past the held frame (0: not held)
+    // A loaded request asks Torch Light in PT GI (RT_PATH_TORCH_LIGHT) / Path-Traced Torch Light (RT_DI_LIGHTS): rt_lights'
+    // twins run in its place once it plays (SwapStem refuses a swap of rt_lights from the load on).
+    bool torch_light = false;
+    bool di = false;
     // RENODX_TW_PLAY_RENDER_SCALE's (PlayAtScale): the render size (0 x 0: as recorded), RT_AMBIENT_QUARTER cleared in the
     // traces' blocks, its log line (empty: the variable unset), the load report's length before that line, the inputs
     // remapped (StageRequestInput), the requests they came in and the requests staged at the last one.
@@ -12696,7 +12821,7 @@ class RtScene12 {
       for (const auto& [name, input] : std::initializer_list<std::pair<const char*, ID3D12Resource*>>{
                {"positions", positions_.Get()}, {"sun", sun_.Get()}, {"light", light_.Get()}, {"color", previous_color_.Get()},
                {"normals", guide_normals_.Get()}, {"albedo", guide_albedo_.Get()}, {"roughness", guide_roughness_.Get()},
-               {"specular_albedo", guide_specular_albedo_.Get()}}) {
+               {"specular_albedo", guide_specular_albedo_.Get()}, {"motion", NrdMotion(shared)}}) {
         if (input != nullptr) CopyToReadback(list, name, input, COMMON, &inputs);
       }
     }
@@ -13031,6 +13156,7 @@ class RtScene12 {
   // Paths (v8): last frame's colour (the DLAA input), the G-buffer guides, the reflections' outputs; the history and the
   // cache of the helper's own; the pipelines.
   ComPtr<ID3D12Resource> previous_color_;
+  ComPtr<ID3D12Resource> motion_;  // the DLAA input's motion (RG16F, render pixels to where each pixel was): NrdMotion
   ComPtr<ID3D12Resource> guide_normals_;
   ComPtr<ID3D12Resource> guide_albedo_;
   ComPtr<ID3D12Resource> guide_roughness_;
