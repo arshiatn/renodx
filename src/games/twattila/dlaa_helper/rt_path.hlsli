@@ -511,7 +511,7 @@ float3 LocalLight(float3 surface, float3 normal, float u) {
       u = saturate((u - odds) / max(1.f - odds, 1e-6f));
     }
   }
-  if (picked_weight <= 0.f || Occluded(surface, picked_direction, picked_distance - min(LIGHT_CLEARANCE, 0.5f * picked_distance), NO_GRASS_SMOKE)) {
+  if (picked_weight <= 0.f || OCCLUDED_KIND_A(surface, picked_direction, picked_distance - min(LIGHT_CLEARANCE, 0.5f * picked_distance), NO_GRASS_SMOKE)) {
     return 0.f;
   }
   return picked * (total / picked_weight);
@@ -526,7 +526,7 @@ float3 SunLit(float3 surface, float3 behind, float3 normal, float3 albedo, float
   const float sun_share = (n_dot_l > 0.f) ? n_dot_l : (-n_dot_l * transmittance);
   if (toward_sun.w == 0.f || sun_share <= 0.f || light_kept[1].w <= 0.f) return 0.f;
   if (visibility >= 0.f) return albedo * light_kept[1].rgb * (sun_share * visibility);
-  if (Occluded((n_dot_l > 0.f) ? surface : behind, toward_sun.xyz, 1.0e4f, NO_GRASS_SMOKE)) return 0.f;
+  if (OCCLUDED_KIND_A((n_dot_l > 0.f) ? surface : behind, toward_sun.xyz, 1.0e4f, NO_GRASS_SMOKE)) return 0.f;
   return albedo * light_kept[1].rgb * sun_share;
 }
 
@@ -592,7 +592,7 @@ float3 TorchLight(float3 surface, float3 normal, uint4 seed) {
       }
     }
     RTXDI_FinalizeResampling(kept, 1.f, 1.f);
-    if (kept.weightSum <= 0.f || Occluded(surface, kept_direction, kept_distance - min(LIGHT_CLEARANCE, 0.5f * kept_distance), NO_GRASS_SMOKE)) {
+    if (kept.weightSum <= 0.f || OCCLUDED_KIND_A(surface, kept_direction, kept_distance - min(LIGHT_CLEARANCE, 0.5f * kept_distance), NO_GRASS_SMOKE)) {
       return 0.f;
     }
     return kept_light * kept.weightSum;
@@ -685,6 +685,10 @@ float3 SeenDiffuseLight(uint2 pixel, float3 world, float3 normal, float3 albedo,
   const float3 surface = world + normal * SurfaceOffset(distance(world, Camera()));
   float3 light_leaving = SunLit(surface, world, normal, albedo, 0.f, visibility) + albedo * ScreenSky(world, normal);
   if (TORCH_LIGHT_IN_PATHS && (path_flags & PATH_LOCAL_LIGHTS) != 0u) {
+#if defined(SEEN_TORCH_LIGHT)
+    // The reference build's (rt_reference.hlsli RefSeenTorchLight): every light's exact sum, not T1 / T2's draw.
+    return light_leaving + albedo * SEEN_TORCH_LIGHT(surface, normal, light_seed);
+#else
 #if defined(PATH_REGIR)
     // ours: T1 (PT DI step 3, design 4): a screen hit takes rt_lights' torch light at its pixel (that tile's listed
     // lights' LightArriving times rt_lights' kept visibility bits, its own temporal reuse), no ray; probe seen / unseen
@@ -693,6 +697,7 @@ float3 SeenDiffuseLight(uint2 pixel, float3 world, float3 normal, float3 albedo,
     if (traced.a > 0.f) return light_leaving + albedo * traced.rgb;
 #endif
     light_leaving += albedo * TorchLight(surface, normal, light_seed);
+#endif
   }
   return light_leaving;
 }
@@ -919,7 +924,8 @@ float3 PathRadiance(float3 origin, float3 direction, float range, float3 sky_cal
       // TRACE_SURFACE culls them, and its sky test for the pixel itself stays with it (asked of every ray that escapes, the
       // bounce and the reflections cost 7 to 8% more, 4K harness). Past it calibrated at the surface the ray left, as the
       // first ray's at its start and the screen's open sky (OpenSky): uncalibrated, Kept Cube's sky left the off-screen hits'
-      // light 2.2% dark on box faces (reference suite step 2, contact_sky).
+      // light 2.2% dark on box faces (reference suite step 2, contact_sky). Its grass ray keeps Occluded's cap beside
+      // OCCLUDED_KIND_A (GRASS_STILL: the grass windows the cap exists for, as the trace pass's AO keeps it, D-3 1.2).
       if (vertex > 0u) {
         const float3 sky_there = throughput * SkyLight(direction, shade.rgb) * SkyCalibration(leaving_normal);
         radiance += sky_there;
@@ -1179,19 +1185,17 @@ void ClampWeight(inout Reservoir reservoir, float3 origin, float3 normal) {
 
 #if RT_RESERVOIR_COMPACT
 // G4's 16-bit octahedral normal: 8 + 8 SNORM (q - 128) / 127, the axes exact; codes 1-255 a component, so 0 is never a
-// normal's: none.
+// normal's: none. rt_scene.hlsli's OCTAHEDRAL_FOLD / _UNFOLD, this quantizer.
 uint PackNormal16(float3 normal) {
   if (!(dot(normal, normal) > 0.f)) return 0u;
-  normal /= abs(normal.x) + abs(normal.y) + abs(normal.z);
-  const float2 folded = (normal.z >= 0.f) ? normal.xy : (1.f - abs(normal.yx)) * select(normal.xy >= 0.f, 1.f, -1.f);
+  OCTAHEDRAL_FOLD(normal, folded)
   const uint2 quantized = uint2(round(clamp(folded, -1.f, 1.f) * 127.f) + 128.f);
   return quantized.x | (quantized.y << 8);
 }
 float3 UnpackNormal16(uint packed) {
   if (packed == 0u) return 0.f;
-  float3 normal = float3((float2(packed & 255u, (packed >> 8) & 255u) - 128.f) / 127.f, 0.f);
-  normal.z = 1.f - abs(normal.x) - abs(normal.y);
-  normal.xy += select(normal.xy >= 0.f, -saturate(-normal.z), saturate(-normal.z));
+  const float2 folded = (float2(packed & 255u, (packed >> 8) & 255u) - 128.f) / 127.f;
+  OCTAHEDRAL_UNFOLD(folded, normal)
   return normalize(normal);
 }
 // G4's sqrt(W) half, to nearest (its square keeps W up to 4.29e9).
@@ -1286,11 +1290,11 @@ float4 StoredHalf(float4 value) {
 // A sample out of view now keeps its history (X01): the final ray (ReuseTexel's, ReflectPixel's) shades it 0. src: Lin et
 // al. 2022, "Generalized Resampled Importance Sampling" (GRIS), as fidelity restir_gi_sharc_fog.md B1 derives it: dropping
 // a technique by its own sample's visibility biases, E = int f (1 + q m_h), q = P(occluded), m_h ~ 20 / 21. The drop stays
-// as the control: REUSE_TEST_VALIDATE_NO_DROP's bit now selects it (its name is today's host switch, rt_d3d12.hpp).
+// as the control: REUSE_TEST_VALIDATE_DROP's bit selects it (RENODX_TW_REUSE_VALIDATE_DROP, rt_d3d12.hpp).
 float Validate(inout Reservoir previous, float3 origin, bool contact) {
   const float3 to_hit = previous.hit - origin;
   const float hit_distance = length(to_hit);
-  if (hit_distance <= 9.999733e-4f || ((REUSE_SUSPECTS & REUSE_TEST_VALIDATE_NO_DROP) != 0u && SURFACE_OCCLUDED(origin, to_hit / hit_distance, hit_distance * 0.99f))) {
+  if (hit_distance <= 9.999733e-4f || ((REUSE_SUSPECTS & REUSE_TEST_VALIDATE_DROP) != 0u && SURFACE_OCCLUDED(origin, to_hit / hit_distance, hit_distance * 0.99f))) {
     previous.count = 0.f;
     return 0.f;
   }
@@ -1338,13 +1342,13 @@ float Validate(inout Reservoir previous, float3 origin, bool contact) {
 // sky's samples, no surface, as far as the sky: the same solid angle from either). The cosines saturated (X06): the hit's
 // normal faces the ray that made it (rt_scene.hlsli HitNormal), so a receiver behind its surface (a thin two-sided card)
 // gets 0, cut, not the front's light. src: RTXDI-Library Utils/Math.hlsli:144-151 (RTXDI_CalculatePartialJacobian's
-// saturate), :153-166 (RTXDI_CalculateJacobian). Today's abs() is the control: REUSE_TEST_JACOBIAN_SATURATE's bit now
-// selects it (its name is today's host switch, rt_d3d12.hpp).
+// saturate), :153-166 (RTXDI_CalculateJacobian). Today's abs() is the control: REUSE_TEST_JACOBIAN_ABS's bit
+// selects it (RENODX_TW_REUSE_JACOBIAN_ABS, rt_d3d12.hpp).
 float ReuseJacobian(Reservoir other, float3 other_origin, float3 origin) {
   if (all(other.hit_normal == 0.f)) return 1.f;
   const float3 to_other = other_origin - other.hit;
   const float3 to_here = origin - other.hit;
-  if ((REUSE_SUSPECTS & REUSE_TEST_JACOBIAN_SATURATE) != 0u) {
+  if ((REUSE_SUSPECTS & REUSE_TEST_JACOBIAN_ABS) != 0u) {
     return abs(dot(other.hit_normal, normalize(to_here))) * dot(to_other, to_other)
            / max(abs(dot(other.hit_normal, normalize(to_other))) * dot(to_here, to_here), 1e-8f);
   }
@@ -1692,7 +1696,7 @@ void ProbeTexel(uint2 id) {
         float3 direction;
         float light_distance;
         const float3 arriving = LightArriving(index, surface, normal, direction, light_distance);
-        if (Luminance(arriving) <= 0.f || Occluded(surface, direction, light_distance - min(LIGHT_CLEARANCE, 0.5f * light_distance), NO_GRASS_SMOKE)) continue;
+        if (Luminance(arriving) <= 0.f || OCCLUDED_KIND_A(surface, direction, light_distance - min(LIGHT_CLEARANCE, 0.5f * light_distance), NO_GRASS_SMOKE)) continue;
         value += base * arriving;
       }
     }
@@ -2136,11 +2140,11 @@ void ReuseTexel(uint2 id) {
       // rt_lights' reach test (rt_lights.cs_6_5.hlsl:85) and DiVisible (rt_di_surface.hlsli); CONTROL_LAMP_FLOOR_UNLIT:
       // unlit there, as before (LAMP 1 MM RULE).
 #if defined(CONTROL_LAMP_FLOOR_UNLIT)
-      lit = lamp_distance > 1e-3f && !Occluded(origin, to_lamp / lamp_distance, lamp_distance - min(LIGHT_CLEARANCE, 0.5f * lamp_distance), NO_GRASS_SMOKE);
+      lit = lamp_distance > 1e-3f && !OCCLUDED_KIND_A(origin, to_lamp / lamp_distance, lamp_distance - min(LIGHT_CLEARANCE, 0.5f * lamp_distance), NO_GRASS_SMOKE);
 #else
       lit = !(lamp_distance > LIGHT_RAY_FLOOR)
-            || !Occluded(origin, to_lamp / lamp_distance, lamp_distance - min(LIGHT_CLEARANCE, 0.5f * lamp_distance),
-                         NO_GRASS_SMOKE);
+            || !OCCLUDED_KIND_A(origin, to_lamp / lamp_distance, lamp_distance - min(LIGHT_CLEARANCE, 0.5f * lamp_distance),
+                                NO_GRASS_SMOKE);
 #endif
       // Its light over its odds (its luminance over the sum).
       if (lit && lights_mode != LIGHTS_RATIO_MODE) arriving += picked_light * (total / Luminance(picked_light));
@@ -2431,7 +2435,7 @@ void ReflectPixel(uint2 id) {
         nearest = min(nearest, first_distance);
         ++met;
       }
-    } else if (occlusion && !Occluded(origin, direction, reflection_range, NO_GRASS_SMOKE)) {
+    } else if (occlusion && !OCCLUDED_KIND_A(origin, direction, reflection_range, NO_GRASS_SMOKE)) {
       open += weight;
     }
   }

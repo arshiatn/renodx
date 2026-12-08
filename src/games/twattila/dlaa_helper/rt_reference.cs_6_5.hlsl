@@ -34,6 +34,20 @@ void Count(uint output, uint2 id, float4 value, bool4 signed_ok) {
   uint previous;
   if (bad) InterlockedCompareExchange(ref_state[REF_STATE_FIRST_BAD + output], 0u, (id.x | (id.y << 16)) + 1u, previous);
 }
+// A census case's count of `value`, read from `texture`. REF_CENSUS_POISON (a control build only, never a player's;
+// d_reflk_1207 11.M6): the thread at the bound texture's own last texel counts NaN there (a null descriptor's 0 x 0
+// matches none), so a dead dispatch, a grid smaller than the texture, a null descriptor or a duplicated list entry fails
+// the census plumbing's bar; a wrong texture of the same size it cannot tell.
+#if defined(REF_CENSUS_POISON)
+#define CENSUS_COUNT(texture, value, signed_ok)                                                                 \
+  {                                                                                                             \
+    uint2 size;                                                                                                 \
+    texture.GetDimensions(size.x, size.y);                                                                      \
+    Count(ref_word, id.xy, all(id.xy + 1u == size) ? asfloat(0x7FC00000u).xxxx : (float4)(value), signed_ok); \
+  }
+#else
+#define CENSUS_COUNT(texture, value, signed_ok) Count(ref_word, id.xy, value, signed_ok)
+#endif
 #endif
 
 #if defined(REF_ACCUMULATE)
@@ -97,39 +111,39 @@ void main(uint3 id : SV_DispatchThreadID) {
   // World positions in a reservoir and the candidate's shifted sums may be below 0; their light, W and the M2 may not.
   switch (ref_word) {
     case REF_OUT_BOUNCE:
-      Count(ref_word, id.xy, bounce[id.xy], false);
+      CENSUS_COUNT(bounce, bounce[id.xy], false);
       break;
     case REF_OUT_REFLECTION:
-      Count(ref_word, id.xy, reflection[id.xy], false);
+      CENSUS_COUNT(reflection, reflection[id.xy], false);
       break;
     case REF_OUT_SPECULAR:
-      Count(ref_word, id.xy, specular_accumulated[id.xy], false);
+      CENSUS_COUNT(specular_accumulated, specular_accumulated[id.xy], false);
       break;
     case REF_OUT_OWN_SKY:
     case REF_OUT_OWN_SKY + 1u:
-      Count(ref_word, id.xy, own_sky[ref_word - REF_OUT_OWN_SKY][id.xy], false);
+      CENSUS_COUNT(own_sky[ref_word - REF_OUT_OWN_SKY], own_sky[ref_word - REF_OUT_OWN_SKY][id.xy], false);
       break;
     case REF_OUT_REUSE:
     case REF_OUT_REUSE + 1u: {
       const uint set = ref_word - REF_OUT_REUSE;
       const Reservoir reservoir = LoadReservoir(reuse_samples[set], reuse_data[set], id.xy);
-      Count(ref_word, id.xy, float4(reservoir.light, reservoir.weight), false);
+      CENSUS_COUNT(reuse_samples[set], float4(reservoir.light, reservoir.weight), false);
       break;
     }
     case REF_OUT_FOG_LIGHTS:
-      Count(ref_word, id.xy, ref_fog_lights_output[id.xy], false);
+      CENSUS_COUNT(ref_fog_lights_output, ref_fog_lights_output[id.xy], false);
       break;
     case REF_OUT_REF_MEAN:
-      Count(ref_word, id.xy, ref_mean[id.xy], false);
+      CENSUS_COUNT(ref_mean, ref_mean[id.xy], false);
       break;
     case REF_OUT_REF_M2:
-      Count(ref_word, id.xy, ref_m2[id.xy], false);
+      CENSUS_COUNT(ref_m2, ref_m2[id.xy], false);
       break;
     case REF_OUT_CANDIDATE_M2:
-      Count(ref_word, id.xy, ref_candidate_m2[id.xy], false);
+      CENSUS_COUNT(ref_candidate_m2, ref_candidate_m2[id.xy], false);
       break;
     default:
-      Count(ref_word, id.xy, ref_candidate_mean[id.xy], true);
+      CENSUS_COUNT(ref_candidate_mean, ref_candidate_mean[id.xy], true);
       break;
   }
 #elif defined(REF_DIGEST)

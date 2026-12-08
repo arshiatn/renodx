@@ -43,11 +43,12 @@ uint ListLight(uint slot) {
 // src: spec:rtxdi@fdbd9b3:Doc/RtxdiApplicationBridge.md:139 RAB_TranslateLightIndex's current-to-previous map, from
 // b4's light_previous bytes (selected, not indexed). ours: macros, not a function, so rt_lights' loop expands them
 // where its inline copy sat and its DXIL stays byte-equal (a function here reordered two rt_lights builds' dx.op
-// declarations, hs_1204): LIGHT_PREVIOUS_WORDS declares `words` and `lane`, then LIGHT_PREVIOUS_BYTE is the byte.
-#define LIGHT_PREVIOUS_WORDS(light)                  \
+// declarations, hs_1204): LIGHT_PREVIOUS_WORDS declares the caller-named `words` and `lane`, then LIGHT_PREVIOUS_BYTE
+// reads them for the byte (khs2_1204 N5: no names declared behind the caller's back).
+#define LIGHT_PREVIOUS_WORDS(light, words, lane)     \
   const uint4 words = light_previous[(light) >> 4u]; \
   const uint lane = ((light) >> 2u) & 3u;
-#define LIGHT_PREVIOUS_BYTE(light)                                                                                 \
+#define LIGHT_PREVIOUS_BYTE(light, words, lane)                                                                    \
   ((((lane == 0u) ? words.x : (lane == 1u) ? words.y : (lane == 2u) ? words.z : words.w) >> (((light) & 3u) * 8u)) \
    & 0xFFu)
 

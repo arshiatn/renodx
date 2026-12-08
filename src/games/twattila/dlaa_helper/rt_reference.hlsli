@@ -17,6 +17,16 @@
 #ifndef SRC_GAMES_TWATTILA_DLAA_HELPER_RT_REFERENCE_HLSLI_
 #define SRC_GAMES_TWATTILA_DLAA_HELPER_RT_REFERENCE_HLSLI_
 
+// The reference's seen hits (RefRouteIncoming's HitLight -> SeenDiffuseLight) take every light's exact sum for the torch
+// term (RefSeenTorchLight, below RefLights), as its unseen ones do: T2 read from the reference's one frozen ReGIR build
+// moved it +-0.5-0.8 % at 128 lights between frozen frames (pd3c_ Should 2, pd3r_ S3; R-883). A declaration here because
+// rt_path.hlsli's SeenDiffuseLight calls it and RefLights needs rt_path.hlsli's LightArriving. CONTROL_REF_SEEN_TORCH_T2 (a
+// lab arm): T2 / T1 as before, the control that must still move.
+#if !defined(CONTROL_REF_SEEN_TORCH_T2)
+float3 RefSeenTorchLight(float3 surface, float3 normal, uint4 light_seed);
+#define SEEN_TORCH_LIGHT(surface, normal, light_seed) RefSeenTorchLight(surface, normal, light_seed)
+#endif
+
 #include "./rt_path.hlsli"
 
 // A dispatch's constants (b1): the entry's word (REF_ACCUMULATE: the output; REF_CENSUS: the output; REF_DIGEST: its lane;
@@ -513,6 +523,18 @@ float3 RefLights(float3 surface, float3 normal, uint most, bool on_disk, float2 
   return total;
 }
 
+#if !defined(CONTROL_REF_SEEN_TORCH_T2)
+// RefSeenTorchLight's capped rays (RefBlocked's `overflow`), handed to RefRouteIncoming's after its HitLight: the call has
+// SeenDiffuseLight's arguments, which hold no overflow.
+static uint ref_seen_overflow = 0u;
+// A seen hit's torch term: RefLights over the helper's TORCH_LIGHT_COUNT, its disk point drawn from SeenDiffuseLight's
+// `light_seed` (the hit's position, T2's own seed).
+float3 RefSeenTorchLight(float3 surface, float3 normal, uint4 light_seed) {
+  const float2 u = float2(Random(light_seed), Random(uint4(light_seed.xyz, light_seed.w + 1u)));
+  return RefLights(surface, normal, TORCH_LIGHT_COUNT, true, u, ref_seen_overflow);
+}
+#endif
+
 // The light arriving at a particle's point `position` (E7-P): every local light's LightArriving with the light's own
 // direction as the normal (N.L 1: a point has no surface; the game's falloff and diffuse scale), x RefLightReaches'
 // visibility when `shadowed`: its ray from a step along the light's direction, aimed from there at the light, so it ends at
@@ -668,6 +690,10 @@ float3 RefRouteIncoming(float3 origin, float3 direction, float3 origin_normal, f
     const bool relearn = RefRandom(texel, sample_index, dimension + 6u) < CACHE_RELEARN;
     float3 light_there;
     if (HitLight(hit, normal, light_there, !relearn && hit_distance >= CacheCellSize(hit))) {
+#if !defined(CONTROL_REF_SEEN_TORCH_T2)
+      overflow += ref_seen_overflow;
+      ref_seen_overflow = 0u;
+#endif
       radiance += throughput * light_there;
       break;
     }

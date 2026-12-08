@@ -120,14 +120,14 @@ bool DiVisible(float3 origin, float3 light_point) {
   query.Proceed();
   return query.CommittedStatus() != COMMITTED_TRIANGLE_HIT;
 #else
-  return !Occluded(origin, to_light / light_distance, light_distance - min(LIGHT_CLEARANCE, 0.5f * light_distance), NO_GRASS_SMOKE);
+  return !OCCLUDED_KIND_A(origin, to_light / light_distance, light_distance - min(LIGHT_CLEARANCE, 0.5f * light_distance), NO_GRASS_SMOKE);
 #endif
 }
 
 // Light `light`'s place in the last trace's list (NO_LIGHT: new): rt_light_tiles.hlsli LIGHT_PREVIOUS_WORDS / _BYTE.
 uint LightInLastList(uint light) {
-  LIGHT_PREVIOUS_WORDS(light)
-  return LIGHT_PREVIOUS_BYTE(light);
+  LIGHT_PREVIOUS_WORDS(light, words, lane)
+  return LIGHT_PREVIOUS_BYTE(light, words, lane);
 }
 
 // The last trace's lights' places in this one's list (the temporal pass's group builds it: DiCurrentClear, barrier,

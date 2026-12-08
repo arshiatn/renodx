@@ -210,7 +210,7 @@ bool AlphaPasses(uint record_index, uint primitive, float2 barycentrics) {
 // Alpha-tested surfaces a ray toward a light meets at most before it counts as blocked (dense grass at a grazing angle:
 // each ray's cost bounded). Still so in Occluded, TRACE_NEAREST and their callers outside the trace pass; the trace
 // pass's sun, ambient and Light Through Leaves rays (OCCLUDED_REACHING) and the layers (TRACE_NEAREST_REACHING) go on
-// to FAR_CANDIDATES instead.
+// to FAR_CANDIDATES instead, and so do the kind-A rays outside the trace pass (OCCLUDED_KIND_A).
 static const uint MAX_CANDIDATES = 64u;
 // The far cap of REACHING_LOOP's callers (G1-C dv1: 256 from G1's window crossings, a 4x bound a call).
 static const uint FAR_CANDIDATES = 256u;
@@ -445,6 +445,30 @@ static const bool TRACE_NEAREST_CONTINUES = true;
                 scene_ray_flags, instances, TRACE_NEAREST_CANDIDATES, TRACE_NEAREST_FAR_CANDIDATES,         \
                 TRACE_NEAREST_CONTINUES)
 
+// Kind A outside the trace pass (D-3 O-2 / O-3 / O-5, d3_occluded_alpha_cap.md 1.2 and 6.4): the local lights' shadow
+// rays (rt_lights, DiVisible, the paths' and the probe's NEE, ReuseTexel's lamp), the fog's light and sun rays, the paths'
+// sun (SunLit) and the reflections' occlusion ray. They take OCCLUDED_REACHING's rule (alpha-tested to FAR_CANDIDATES,
+// then culled), the trace pass's since D-3, in place of Occluded's blocked past MAX_CANDIDATES (gate G-KA, R-710 /
+// R-711 / R-713; ATN 12-08 Q55 (b): everywhere, reflections too). CONTROL_KIND_A_CAPPED (a lab arm, never a
+// player's): every site calls Occluded as before, the old bytes. The grass's GRASS_STILL rays and SmokeTransmittance
+// keep the cap (the grass windows it exists for; ATN v40's order-free cards), as in the trace pass. SURFACE_OCCLUDED
+// on cs_6_5 or Leaves off is D-3 O-5's other half (P14a, R-801). Static: a library (rt_path_ser.lib_6_9) emits
+// unused external functions too.
+#if !defined(CONTROL_KIND_A_CAPPED)
+static bool OccludedReaching(float3 origin, float3 direction, float range, uint instances) {
+  RayDesc ray;
+  ray.Origin = origin;
+  ray.Direction = direction;
+  ray.TMin = 0.f;
+  ray.TMax = range;
+  OCCLUDED_REACHING(query, ray, instances)
+  return query.CommittedStatus() == COMMITTED_TRIANGLE_HIT;
+}
+#define OCCLUDED_KIND_A(origin, direction, range, instances) OccludedReaching(origin, direction, range, instances)
+#else
+#define OCCLUDED_KIND_A(origin, direction, range, instances) Occluded(origin, direction, range, instances)
+#endif
+
 // Whether a solid surface lies along a ray: alpha-tested ones are culled in the hardware (the solid parts of leaves with
 // opacity micromaps stay), the smoke's and the grass's instances left out (a culled blade blocks nothing, and the ray
 // walked every field it crossed). A ray goes on through every culled one (through a canopy 5x the cost of alpha tests
@@ -582,18 +606,29 @@ SurfaceHit TraceSurface(RayDesc ray) {
 #define TRACE_SURFACE(query, ray) TRACE_SURFACE_TESTED(query, ray)
 #endif
 
+// A normal's octahedral fold onto [-1, 1]^2 and its unfold (src: Cigolle et al. 2014, "A Survey of Efficient
+// Representations for Independent Unit Vectors", JCGT 3(2), the octahedral map), the quantizers apart: OctahedralEncode /
+// Decode's 16 + 16 and rt_path.hlsli's G4 8 + 8 (pd5r_: one fold for both). ours: macros, not functions, so Encode /
+// Decode expand to the tokens they had and every header stays byte-equal (functions reordered the rt_path builds' phis,
+// as LIGHT_PREVIOUS_* in rt_light_tiles.hlsli). OCTAHEDRAL_FOLD scales `normal` (a local) to |x| + |y| + |z| = 1 and
+// declares `folded`; OCTAHEDRAL_UNFOLD declares `normal` from `folded`, not normalized.
+#define OCTAHEDRAL_FOLD(normal, folded)                    \
+  normal /= abs(normal.x) + abs(normal.y) + abs(normal.z); \
+  float2 folded = normal.xy;                               \
+  if (normal.z < 0.f) folded = (1.f - abs(normal.yx)) * select(normal.xy >= 0.f, 1.f, -1.f);
+#define OCTAHEDRAL_UNFOLD(folded, normal)                              \
+  float3 normal = float3(folded, 1.f - abs(folded.x) - abs(folded.y)); \
+  if (normal.z < 0.f) normal.xy = (1.f - abs(normal.yx)) * select(normal.xy >= 0.f, 1.f, -1.f);
+
 uint OctahedralEncode(float3 normal) {
-  normal /= abs(normal.x) + abs(normal.y) + abs(normal.z);
-  float2 encoded = normal.xy;
-  if (normal.z < 0.f) encoded = (1.f - abs(normal.yx)) * select(normal.xy >= 0.f, 1.f, -1.f);
+  OCTAHEDRAL_FOLD(normal, encoded)
   const int2 quantized = int2(round(clamp(encoded, -1.f, 1.f) * 32767.f));
   return (uint(quantized.x) & 0xFFFFu) | (uint(quantized.y) << 16);
 }
 
 float3 OctahedralDecode(uint packed) {
   const float2 encoded = float2(int2(packed << 16, packed) >> 16) / 32767.f;
-  float3 normal = float3(encoded, 1.f - abs(encoded.x) - abs(encoded.y));
-  if (normal.z < 0.f) normal.xy = (1.f - abs(normal.yx)) * select(normal.xy >= 0.f, 1.f, -1.f);
+  OCTAHEDRAL_UNFOLD(encoded, normal)
   return normalize(normal);
 }
 
