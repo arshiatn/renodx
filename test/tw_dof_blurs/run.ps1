@@ -66,25 +66,11 @@ foreach ($game in 'twattila', 'twthronesofbritannia', 'twwarhammer') {
 }
 if ($cases.Count -ne 12 * 5) { throw "expected 12 shaders, found $($cases.Count / 5)" }
 # Also kept in last_run.txt (a failing run's lines survive a caller's pipeline).
-$lockModule = Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\lab\GpuLock.psm1'
-$record = $null
-$callerWarp = $env:RENODX_TW_TEST_WARP
-$Warp = $Warp -or $env:RENODX_TW_TEST_WARP -eq '1'
-if ($Warp) {
-  $env:RENODX_TW_TEST_WARP = '1'
-} elseif ($NoLock) {
-  'The GPU run under the caller''s lock (-NoLock).'
-} elseif (Test-Path -LiteralPath $lockModule) {
-  Import-Module $lockModule -Force
-  # -SettleS 0: the settle only re-checks against takers that skip the queue; a shared correctness run need not wait.
-  $record = Enter-GpuLock -Script $PSCommandPath -Note 'tw_dof_blurs (GPU)' -Kind shared -SettleS 0 -Lock $Lock
-} else {
-  "No $lockModule`: the GPU run without the lock."
-}
+Import-Module (Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\lab\TestGpu.psm1') -Force
+$gpu = Enter-TestGpu -Note 'tw_dof_blurs (GPU)' -Lock $Lock -Warp:$Warp -NoLock:$NoLock
 try {
   & (Join-Path $BuildDir 'dof_blurs.exe') @cases | Tee-Object -FilePath (Join-Path $BuildDir 'last_run.txt')
   if ($LASTEXITCODE -ne 0) { throw 'DOF blur test failed' }
 } finally {
-  if ($record) { Exit-GpuLock -Record $record -Lock $Lock }
-  $env:RENODX_TW_TEST_WARP = $callerWarp
+  Exit-TestGpu $gpu
 }

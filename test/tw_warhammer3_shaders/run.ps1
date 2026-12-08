@@ -23,26 +23,12 @@ $vsRoot = & 'C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.ex
 Set-Location -LiteralPath $testBuild
 & 'C:\Program Files\LLVM\bin\clang-cl.exe' --target=x86_64-pc-windows-msvc /nologo /std:c++20 /EHsc /O2 /MT /DNOMINMAX /DWIN32=1 "$testRoot\tests.cpp" /Fe:warhammer3_shaders.exe /link /OPT:REF /OPT:ICF d3d11.lib dxgi.lib d3dcompiler.lib dxguid.lib
 if ($LASTEXITCODE -ne 0) { throw 'Warhammer III shader test compile failed' }
-$lockModule = Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\lab\GpuLock.psm1'
-$record = $null
-$callerWarp = $env:RENODX_TW_TEST_WARP
-$Warp = $Warp -or $env:RENODX_TW_TEST_WARP -eq '1'
-if ($Warp) {
-  $env:RENODX_TW_TEST_WARP = '1'
-} elseif ($NoLock) {
-  'The GPU run under the caller''s lock (-NoLock).'
-} elseif (Test-Path -LiteralPath $lockModule) {
-  Import-Module $lockModule -Force
-  # -SettleS 0: the settle only re-checks against takers that skip the queue; a shared correctness run need not wait.
-  $record = Enter-GpuLock -Script $PSCommandPath -Note 'tw_warhammer3_shaders (GPU)' -Kind shared -SettleS 0 -Lock $Lock
-} else {
-  "No $lockModule`: the GPU run without the lock."
-}
+Import-Module (Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\lab\TestGpu.psm1') -Force
+$gpu = Enter-TestGpu -Note 'tw_warhammer3_shaders (GPU)' -Lock $Lock -Warp:$Warp -NoLock:$NoLock
 try {
   # Also kept in last_run.txt (a failing run's lines survive a caller's pipeline).
   & (Join-Path $testBuild 'warhammer3_shaders.exe') $GameShaders $Built $(if ($Older) { $Older }) | Tee-Object -FilePath (Join-Path $testBuild 'last_run.txt')
   if ($LASTEXITCODE -ne 0) { throw 'Warhammer III shader test failed' }
 } finally {
-  if ($record) { Exit-GpuLock -Record $record -Lock $Lock }
-  $env:RENODX_TW_TEST_WARP = $callerWarp
+  Exit-TestGpu $gpu
 }

@@ -39,21 +39,8 @@ if (-not $SkipTests) {
   if ($LASTEXITCODE -ne 0) { throw 'Map replay test compile failed' }
 }
 $kind = if ($Replay.Count -gt 0) { 'exclusive' } else { 'shared' }
-$lockModule = Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\lab\GpuLock.psm1'
-$record = $null
-$callerWarp = $env:RENODX_TW_TEST_WARP
-$Warp = $Warp -or $env:RENODX_TW_TEST_WARP -eq '1' -or $Replay -contains '--warp'
-if ($Warp) {
-  $env:RENODX_TW_TEST_WARP = '1'
-} elseif ($NoLock) {
-  'The GPU run under the caller''s lock (-NoLock).'
-} elseif (Test-Path -LiteralPath $lockModule) {
-  Import-Module $lockModule -Force
-  # -SettleS 0: the settle only re-checks against takers that skip the queue; a shared correctness run need not wait.
-  $record = Enter-GpuLock -Script $PSCommandPath -Note 'tw_map_replay (GPU)' -Kind $kind -SettleS 0 -Lock $Lock
-} else {
-  "No $lockModule`: the GPU run without the lock."
-}
+Import-Module (Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\lab\TestGpu.psm1') -Force
+$gpu = Enter-TestGpu -Note 'tw_map_replay (GPU)' -Kind $kind -Lock $Lock -Warp:($Warp -or $Replay -contains '--warp') -NoLock:$NoLock
 try {
   if (-not $SkipTests) {
     & (Join-Path $testBuild "map_replay_tests_$Architecture.exe")
@@ -64,6 +51,5 @@ try {
     if ($LASTEXITCODE -eq 2) { throw 'Map replay stopped (STOP line above)' }
   }
 } finally {
-  if ($record) { Exit-GpuLock -Record $record -Lock $Lock }
-  $env:RENODX_TW_TEST_WARP = $callerWarp
+  Exit-TestGpu $gpu
 }

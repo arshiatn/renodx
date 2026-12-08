@@ -39,25 +39,11 @@ if ($LASTEXITCODE -ne 0) { throw 'Thrones SSR test compile failed' }
 $arguments = @($GameShaders, $Built, $settings[0], $settings[1], $settings[2], $settings[3])
 $arguments += $(if ($Older -ne '') { $Older } else { '-' })
 $arguments += @($Reference, $Today)
-$lockModule = Join-Path $twTools 'lab\GpuLock.psm1'
-$record = $null
-$callerWarp = $env:RENODX_TW_TEST_WARP
-$Warp = $Warp -or $env:RENODX_TW_TEST_WARP -eq '1'
-if ($Warp) {
-  $env:RENODX_TW_TEST_WARP = '1'
-} elseif ($NoLock) {
-  'The GPU run under the caller''s lock (-NoLock).'
-} elseif (Test-Path -LiteralPath $lockModule) {
-  Import-Module $lockModule -Force
-  # -SettleS 0: the settle only re-checks against takers that skip the queue; a shared correctness run need not wait.
-  $record = Enter-GpuLock -Script $PSCommandPath -Note 'tw_thrones_ssr (GPU)' -Kind shared -SettleS 0 -Lock $Lock
-} else {
-  "No $lockModule`: the GPU run without the lock."
-}
+Import-Module (Join-Path $twTools 'lab\TestGpu.psm1') -Force
+$gpu = Enter-TestGpu -Note 'tw_thrones_ssr (GPU)' -Lock $Lock -Warp:$Warp -NoLock:$NoLock
 try {
   & (Join-Path $testBuild 'thrones_ssr.exe') @arguments | Tee-Object -FilePath (Join-Path $testBuild "last_run_$Game.txt")
   if ($LASTEXITCODE -ne 0) { throw 'Thrones SSR test failed' }
 } finally {
-  if ($record) { Exit-GpuLock -Record $record -Lock $Lock }
-  $env:RENODX_TW_TEST_WARP = $callerWarp
+  Exit-TestGpu $gpu
 }

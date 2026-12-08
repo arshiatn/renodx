@@ -30,21 +30,8 @@ $ErrorActionPreference = 'Continue'
   /link /OPT:REF /OPT:ICF d3d11.lib d3dcompiler.lib dxguid.lib 2>&1 | ForEach-Object { "$_" }
 if ($LASTEXITCODE -ne 0) { throw 'GT-VBAO variants test compile failed' }
 $ErrorActionPreference = 'Stop'
-$lockModule = Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\lab\GpuLock.psm1'
-$record = $null
-$callerWarp = $env:RENODX_TW_TEST_WARP
-$Warp = $Warp -or $env:RENODX_TW_TEST_WARP -eq '1'
-if ($Warp) {
-  $env:RENODX_TW_TEST_WARP = '1'
-} elseif ($NoLock) {
-  'The GPU run under the caller''s lock (-NoLock).'
-} elseif (Test-Path -LiteralPath $lockModule) {
-  Import-Module $lockModule -Force
-  # -SettleS 0: the settle only re-checks against takers that skip the queue; a shared correctness run need not wait.
-  $record = Enter-GpuLock -Script $PSCommandPath -Note 'tw_gtvbao_variants (GPU)' -Kind 'shared' -SettleS 0 -Lock $Lock
-} else {
-  "No $lockModule`: the GPU run without the lock."
-}
+Import-Module (Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\lab\TestGpu.psm1') -Force
+$gpu = Enter-TestGpu -Note 'tw_gtvbao_variants (GPU)' -Lock $Lock -Warp:$Warp -NoLock:$NoLock
 try {
   $ErrorActionPreference = 'Continue'
   & (Join-Path $testBuild 'gtvbao_variants.exe') $repairRoot $baseCopies $Png 2>&1 | ForEach-Object { "$_" } |
@@ -52,6 +39,5 @@ try {
   if ($LASTEXITCODE -ne 0) { throw 'GT-VBAO variants test failed' }
 } finally {
   $ErrorActionPreference = 'Stop'
-  if ($record) { Exit-GpuLock -Record $record -Lock $Lock }
-  $env:RENODX_TW_TEST_WARP = $callerWarp
+  Exit-TestGpu $gpu
 }

@@ -96,7 +96,6 @@ $exe = Join-Path $build 'replay.exe'
 if ($BuildOnly) { exit 0 }
 if ($Architecture -eq 'x86') { throw 'x86 is build-only (-BuildOnly): a 4K race map passes its 1 GiB' }
 if (-not $Arguments) { $Arguments = @('--self-test', (Join-Path $build 'self_test')) }
-$callerWarp = $env:RENODX_TW_TEST_WARP
 $Warp = $Warp -or $env:RENODX_TW_TEST_WARP -eq '1'
 if ($Warp) { $Arguments += '--warp' }
 if ($Arguments[0] -ne '--profile') { $Arguments += @('--race-map', $csos) }
@@ -109,32 +108,16 @@ while ($true) {
   '{0:HH:mm:ss} {1:N1} GB RAM free, under -RamFloorGB {2}: waiting' -f (Get-Date), $freeGB, $RamFloorGB
   Start-Sleep -Seconds 30
 }
-$lockModule = Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\lab\GpuLock.psm1'
-$record = $null
-if ($Warp) {
-  $env:RENODX_TW_TEST_WARP = '1'
-  'The WARP run: no lock.'
-} elseif ($Arguments[0] -eq '--profile') {
-  'The profile run (no device): no lock.'
-} elseif ($NoLock) {
-  'The GPU run under the caller''s lock (-NoLock).'
-} elseif (Test-Path -LiteralPath $lockModule) {
-  Import-Module $lockModule -Force
-  if ($Arguments[0] -eq '--time') {
-    $record = Enter-GpuLock -Script $PSCommandPath -Note 'tw_d3d11_replay --time (GPU)' -Kind exclusive -Lock $Lock
-  } else {
-    # -SettleS 0: the settle only re-checks against takers that skip the queue; a shared correctness run need not wait.
-    $record = Enter-GpuLock -Script $PSCommandPath -Note 'tw_d3d11_replay (GPU)' -Kind shared -SettleS 0 -Lock $Lock
-  }
-} else {
-  "No $lockModule`: the GPU run without the lock."
-}
+Import-Module (Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\lab\TestGpu.psm1') -Force
+# --profile creates no device: no ticket (as -NoLock). --time: GPU timing runs alone.
+$timed = $Arguments[0] -eq '--time'
+$gpu = Enter-TestGpu -Note $(if ($timed) { 'tw_d3d11_replay --time (GPU)' } else { 'tw_d3d11_replay (GPU)' }) -Kind $(if ($timed) { 'exclusive' } else { 'shared' }) `
+                     -Lock $Lock -Warp:$Warp -NoLock:($NoLock -or $Arguments[0] -eq '--profile')
 try {
   if ((Get-Date) -gt $deadline) { "Past -NotAfter $NotAfter (the lock came late): replay.exe not started."; exit 3 }
   & $exe @Arguments
   $exitCode = $LASTEXITCODE
 } finally {
-  if ($record) { Exit-GpuLock -Record $record -Lock $Lock }
-  $env:RENODX_TW_TEST_WARP = $callerWarp
+  Exit-TestGpu $gpu
 }
 exit $exitCode
