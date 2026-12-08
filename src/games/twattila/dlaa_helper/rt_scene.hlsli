@@ -706,16 +706,17 @@ float3 SurfaceNormal(int2 pixel, float4 position) {
 // Gems ch. 6: offsets in ulps of the position's magnitude; OURS: 16, not their 256 for hit points from a transformed
 // ray (ours come from the depth), no local copy of the chapter]. The near plane (1 m in the step's 2^-24 / n) is
 // Attila's: another game's needs its own (the host's projection) before this ships.
+#if defined(SURFACE_OFFSET_DERIVED) && !defined(SURFACE_OFFSET_SCALE)
+#define SURFACE_OFFSET_SCALE 1.f
+#endif
 float SurfaceOffset(float depth) {
 #if defined(SURFACE_OFFSET_DERIVED)
-  const float offset = depth * depth * (4.f / 16777216.f) + (length(sun[uint2(1, 0)].xyz) + depth) * (16.f / 8388608.f);
+  return SURFACE_OFFSET_SCALE
+         * (depth * depth * (4.f / 16777216.f) + (length(sun[uint2(1, 0)].xyz) + depth) * (16.f / 8388608.f));
+#elif defined(SURFACE_OFFSET_SCALE)
+  return SURFACE_OFFSET_SCALE * (0.0029994224f + depth * 0.001f);
 #else
-  const float offset = 0.0029994224f + depth * 0.001f;
-#endif
-#if defined(SURFACE_OFFSET_SCALE)
-  return SURFACE_OFFSET_SCALE * offset;
-#else
-  return offset;
+  return 0.0029994224f + depth * 0.001f;
 #endif
 }
 
