@@ -367,7 +367,8 @@ int main(int argc, char** argv) {
       taa::Update(&swapchain, {.method = Method::OFF});
       // DLSS below 100%: it answered last frame, so this frame scales (and jitters).
       if (frame.render_scale < 1.f) aa.upscaled_frame = aa.frame;
-      // TAA / SMAA T2x ran last frame: this frame jitters under them (so a jitter outside them would show in the bytes).
+      // TAA / SMAA T2x ran last frame: this frame jitters under them (so a jitter outside them would show in the
+      // bytes).
       aa.applied_frame = aa.frame;
       taa::Update(&swapchain,
                   {.method = frame.method, .render_scale = frame.render_scale, .main_focal = frame.main_focal});
@@ -425,7 +426,8 @@ int main(int argc, char** argv) {
     // Fails before the fix: the row on under Off / SMAA / CMAA2 (one sample): the focal, the uploaded bytes untouched
     // (CONTROL: nothing jittered), the camera's log line.
     const auto bytes_untouched = [&] {
-      return std::memcmp(uploaded.data(), camera_bytes(true, WIDTH, HEIGHT, TAN_HALF_FOV).data(), sizeof(uploaded)) == 0;
+      return std::memcmp(uploaded.data(), camera_bytes(true, WIDTH, HEIGHT, TAN_HALF_FOV).data(), sizeof(uploaded))
+             == 0;
     };
     for (const Method method : SPATIAL) {
       EXPECT(focal_is(run({.method = method, .main_focal = true}), EXPECTED));
