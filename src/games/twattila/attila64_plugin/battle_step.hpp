@@ -887,7 +887,7 @@ inline constexpr auto CONTACT_MASKS = std::to_array<ContactMask>({
 });
 
 // The pin (ours; ATN 11-27): a pinned mask's allowed values, in the masks' order. First the game's (from the game
-// file), then PerfFix 7.5's (from a run's log line, never from its files).
+// file), then PerfFix 7.5's and 7.7.1's (each from a run's log line, never from its files).
 inline constexpr auto CONTACT_MASK_VALUES = std::to_array<uint64_t>({
     0x55531ace933876c4, 0x70e83e6d1e406f93, 0x55dff2e69dd956f2,  // 0x773ba6
     0x55531ace933876c4, 0x70e83e6d1e406f93, 0x55dff2e69dd956f2,  // 0x773bf4
@@ -2771,7 +2771,7 @@ inline constexpr std::array<const char*, CONTACT_REASON_COUNT> CONTACT_REASON_WO
     "game table not loaded", "environment differs", "too few cores", "floating-point state"};
 // The floating-point states another mod's checked windows give the game's integers in: a tick's MXCSR and x87 control
 // word, each under its mask, must be the wanted value.
-// E (d10 3.4 item 4); replaced from x87pin_verdict.md before the merge (S3).
+// The proven set (d10 3.4 item 4): x87pin's verdict of 12-06 on both mods' windows (18 of 18, with 52 path proofs).
 // MXCSR (Intel SDM Vol. 1, 10.2.3): the six exception masks (bits 7-12) set, denormals-are-zero (bit 6) off; the
 // rounding control, flush-to-zero and the sticky flags are free.
 inline constexpr uint32_t FP_MXCSR_MASK = 0x1fc0;
@@ -2838,9 +2838,12 @@ struct ContactState {
   std::atomic<uint32_t> original_ticks = 0;    // the ticks a reason or the skip latch left to the game's loop
   std::atomic<uint32_t> cores_key = 0;         // the ContactCores test key, written at init; 0: no key
   bool code_line_logged = false;
-  bool foreign_line_logged = false;            // the line of the first tick with `foreign_windows`; never cleared
+  // The line of the first tick with `foreign_windows` that passes the floating-point test; never cleared.
+  bool foreign_line_logged = false;
   bool other_mod = false;                      // the last code check's only misses were pinned masks
-  bool foreign_windows = false;  // the last code check passed with another mod's checked bytes in a window
+  // The last code check passed with another mod's checked bytes in a window. Written by the code checks only (init,
+  // the game's start), both before the first tick, which reads it.
+  bool foreign_windows = false;
   bool table_off = false;                      // never cleared
   uint32_t skip_period = NO_PERIOD;            // tick / RESORT_PERIOD of a region that ended with a stop bit
   // The two control words of the last tick CONTACT_REASON_FP_STATE left to the game's loop, for its line.
@@ -2907,8 +2910,8 @@ static_assert(std::is_trivially_destructible_v<ContactItem> && std::is_trivially
 // whatever they hold: another patcher's known spots, each with its reason at CONTACT_MASKS.
 // Ours (the pin; ATN 11-27, so that the log alone says what changed): a pinned mask's own bytes must hash to one of its
 // allowed values, the contents the row's reasoning was checked for: the first is the game's, a later one another mod's
-// (`foreign_windows` after a check that held). With anything else there the row is off as
-// for any other miss, and every such mask gets its own line where the rest of its range is the game's.
+// (`foreign_windows` after a check that held). With anything else there the row is off as for any other miss, and
+// every such mask gets its own line where the rest of its range is the game's.
 // deviation: from one line per refused mask, because in a range that differs it is the game's code that is not the
 // one read, not another mod's spot (memory that is not the game's at all would name all 18). The lines are written
 // by the first check that misses only.

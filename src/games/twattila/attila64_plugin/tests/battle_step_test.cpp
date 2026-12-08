@@ -1664,6 +1664,10 @@ bool LaneIs(EngineState lane) {
   return lanes == (uint32_t{lane} << ENGINE_SPLIT_SHIFT);
 }
 uint32_t SplitWhy() { return (block.engine_status.load() >> ENGINE_SPLIT_WHY_SHIFT) & ENGINE_LANE_MASK; }
+// The floating-point test's two lines, as the DLL holds them.
+inline constexpr char FP_STATE_LINE[] = "renodx_attila64: contact split: partly (floating-point state: mxcsr 0x%x, x87 0x%x)";
+inline constexpr char FOREIGN_WINDOWS_LINE[] =
+    "renodx_attila64: contact split: another mod's checked windows in use (mxcsr 0x%x, x87 0x%x, sw 0x%x)";
 // The test thread's MXCSR and x87 control word for a scope; at its end the two it found are back. The x87 status word
 // is cleared before each load: a control word that unmasks an exception must find none pending.
 struct FpWords {
@@ -2767,12 +2771,12 @@ void RunContactCases() {
     constexpr uint16_t X87_INSIDE = FP_X87_WANTED | 0x40;
     constexpr uint32_t MXCSR_DAZ = MXCSR_INSIDE | 0x40;
     constexpr uint16_t X87_UP = X87_INSIDE | 0x0800;
-    constexpr char FP_LINE[] = "renodx_attila64: contact split: partly (floating-point state: mxcsr 0x%x, x87 0x%x)";
     constexpr std::string_view FP_WORDS = "floating-point state";
     constexpr std::string_view IN_USE_WORDS = "checked windows in use";
+    // The windows' line up to its status word's digits (status word 0: the text ends "0x0)").
     char in_use[128];
-    std::snprintf(in_use, sizeof(in_use), "renodx_attila64: contact split: another mod's checked windows in use (mxcsr 0x%x, x87 0x%x, sw 0x",
-                  MXCSR_INSIDE, uint32_t{X87_INSIDE});
+    const int in_use_length = std::snprintf(in_use, sizeof(in_use), FOREIGN_WINDOWS_LINE, MXCSR_INSIDE, uint32_t{X87_INSIDE}, 0u);
+    in_use[in_use_length - 2] = 0;
     Expect((MXCSR_INSIDE & FP_MXCSR_MASK) == FP_MXCSR_WANTED && (X87_INSIDE & FP_X87_MASK) == FP_X87_WANTED
                && (MXCSR_DAZ & FP_MXCSR_MASK) != FP_MXCSR_WANTED && (X87_UP & FP_X87_MASK) != FP_X87_WANTED
                && CONTACT_REASON_FP_STATE + 1 == CONTACT_REASON_COUNT && CONTACT_REASON_WORDS[CONTACT_REASON_FP_STATE] == FP_WORDS,
@@ -2785,7 +2789,7 @@ void RunContactCases() {
     // The same tick refused before the row touched anything: the game's, with the reason's one line for these words.
     const auto refused_in = [&](uint32_t mxcsr, uint16_t x87_control) {
       char line[128];
-      std::snprintf(line, sizeof(line), FP_LINE, mxcsr, uint32_t{x87_control});
+      std::snprintf(line, sizeof(line), FP_STATE_LINE, mxcsr, uint32_t{x87_control});
       FreshContact();
       const FpWords words(mxcsr, x87_control);
       return Refused() && LaneIs(ENGINE_PARTLY) && step_lines.size() == 1 && step_lines[0] == line && !contact.busy.load()
@@ -2843,6 +2847,14 @@ void RunContactCases() {
       }
     }
     Expect(bits_hold, "fp state: each bit of MXCSR and of the x87 control word changed alone: the row's tick or the game's, by the two masks");
+    // Fixed values, whatever the four constants say (d10 3.2; src: kp7eq final key S1): the measured baseline is the
+    // row's tick; 64-bit and 24-bit precision, denormals-are-zero, rounding up and one unmasked exception each are
+    // the game's.
+    Expect(tick_in(0x1fa0, 0x027f, true) && LinesWith(FP_WORDS) == 0 && LinesWith(IN_USE_WORDS) == 1,
+           "fp state: the measured baseline (mxcsr 0x1fa0, x87 0x27f) is the row's tick");
+    Expect(refused_in(0x1fa0, 0x037f) && refused_in(0x1fa0, 0x007f), "fp state: x87 precision 64-bit and 24-bit: the game's tick");
+    Expect(refused_in(0x1fe0, 0x027f) && refused_in(0x1fa0, 0x0a7f), "fp state: denormals-are-zero, x87 rounding up: the game's tick");
+    Expect(refused_in(0x1f20, 0x027f) && refused_in(0x1fa0, 0x027e), "fp state: one exception unmasked in either word: the game's tick");
 
     // The ticks that are the game's by their own state stay so outside the checked states: no line, and none of them
     // counted for this reason (the skip latch's tick counts as before).
@@ -3897,8 +3909,7 @@ void RunContactByteChecks() {
     Expect(first_passes, "pin: the same value in the window's first place passes, as the game's");
     Expect(other_slots_refuse,
            "pin: a value that is allowed in every other window's same slot is refused in this one; a refused check has no other mod's checked windows");
-    const CodeCheck game = CheckCode();
-    Expect(game.held && !contact.foreign_windows, "pin: the game's bytes back, no other mod's windows");
+    Expect(CheckCode().held && !contact.foreign_windows, "pin: the game's bytes back, no other mod's windows");
   }
   // Every refused window gets its line, in address order, in one check; a second check logs nothing. With a byte of
   // the game's code changed as well, that range's line comes too and the row is off for the game's code.
@@ -4053,8 +4064,8 @@ int wmain(int argc, wchar_t** argv) {
                && dll_bytes.find("\0renodx_attila64: contact split: partly (%s)\0"sv) != std::string::npos,
            "dll: the file holds the contact split row's lines as whole strings");
     Expect(dll_bytes.find(std::string(1, '\0') + OTHER_MOD_LINE + std::string(1, '\0')) != std::string::npos
-               && dll_bytes.find("\0renodx_attila64: contact split: partly (floating-point state: mxcsr 0x%x, x87 0x%x)\0"sv) != std::string::npos
-               && dll_bytes.find("\0renodx_attila64: contact split: another mod's checked windows in use (mxcsr 0x%x, x87 0x%x, sw 0x%x)\0"sv)
+               && dll_bytes.find(std::string(1, '\0') + FP_STATE_LINE + std::string(1, '\0')) != std::string::npos
+               && dll_bytes.find(std::string(1, '\0') + FOREIGN_WINDOWS_LINE + std::string(1, '\0'))
                       != std::string::npos,
            "dll: the file holds the other mod's line and the two floating-point lines as whole strings");
   }
