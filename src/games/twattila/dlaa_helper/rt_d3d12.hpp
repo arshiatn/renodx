@@ -57,6 +57,13 @@
 #include <omm.h>
 #define RENODX_OMM_SDK 1
 #endif
+// NVIDIA's Nsight Aftermath SDK (NVIDIA SDK License with its Aftermath supplement; build.ps1 adds its headers when
+// build\downloads\aftermath holds it): RENODX_TW_AFTERMATH's GPU crash dumps (R-114), its DLL loaded at run time.
+#if __has_include(<GFSDK_Aftermath.h>)
+#include <GFSDK_Aftermath.h>
+#include <GFSDK_Aftermath_GpuCrashDump.h>
+#define RENODX_AFTERMATH 1
+#endif
 #include "./nrd_d3d12.hpp"
 #if defined(RENODX_NRD)
 #include "rt_nrd_finish_AMBIENT.h"  // dxc -Fh (build.ps1)
@@ -280,6 +287,15 @@
 namespace twattila::dlaa_helper {
 
 using Microsoft::WRL::ComPtr;
+
+#if defined(RENODX_AFTERMATH)
+// RENODX_TW_AFTERMATH's functions after main.cpp enabled the GPU crash dumps (its DLL loaded then); null while off.
+struct Aftermath {
+  PFN_GFSDK_Aftermath_DX12_Initialize dx12_initialize = nullptr;
+  PFN_GFSDK_Aftermath_GetCrashDumpStatus crash_dump_status = nullptr;
+};
+inline Aftermath aftermath;
+#endif
 
 // The helper's memory at `event` (PKG-F F0), one line, never one a frame (feedback_no_live_counters): this process's
 // video memory in use against its budget (the GPU's and the shared, system-RAM group), its private bytes and working set,
@@ -523,14 +539,26 @@ class RtScene12 {
       status_ = std::format("Ray tracing: no D3D12 device on the game's GPU (0x{:08X})", static_cast<uint32_t>(made));
       return false;
     }
+#if defined(RENODX_AFTERMATH)
+    // RENODX_TW_AFTERMATH (R-114): a GPU crash dump of this device also names the resources it touched and the shaders'
+    // errors (no event markers: their CPU cost goes into every command list). Said on the ready line.
+    std::string aftermath_note;
+    if (aftermath.dx12_initialize != nullptr) {
+      const GFSDK_Aftermath_Result initialized = aftermath.dx12_initialize(
+          GFSDK_Aftermath_Version_API, GFSDK_Aftermath_FeatureFlags_EnableResourceTracking | GFSDK_Aftermath_FeatureFlags_EnableShaderErrorReporting,
+          device_.Get());
+      aftermath_note = std::format(" Nsight Aftermath on its device (resources, shader errors): 0x{:08X}.", static_cast<uint32_t>(initialized));
+    }
+#endif
     D3D12_FEATURE_DATA_D3D12_OPTIONS5 options5 = {};
     if (FAILED(device_->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS5, &options5, sizeof(options5)))
         || options5.RaytracingTier < D3D12_RAYTRACING_TIER_1_1) {
       return Fail("Ray tracing needs a GPU and driver with DXR 1.1");
     }
     D3D12_FEATURE_DATA_SHADER_MODEL shader_model = {.HighestShaderModel = D3D_SHADER_MODEL_6_9};
-    // DXR 1.2's micromaps, reordering and SHaRC on NVIDIA's only for now: the path the harness's no_dxr12 modes run elsewhere.
-    dxr12_ = adapter_identity.VendorId == 0x10DE && options5.RaytracingTier >= D3D12_RAYTRACING_TIER_1_2
+    // DXR 1.2's micromaps, reordering and SHaRC on any vendor's GPU that reports it (ATN 11-27, O11 b: Experimental and
+    // untested on AMD / Intel); else the DXR 1.1 path the harness's no_dxr12 modes run.
+    dxr12_ = options5.RaytracingTier >= D3D12_RAYTRACING_TIER_1_2
              && GetEnvironmentVariableW(L"RENODX_TW_NO_DXR12", nullptr, 0) == 0
              && SUCCEEDED(device_->CheckFeatureSupport(D3D12_FEATURE_SHADER_MODEL, &shader_model, sizeof(shader_model)))
              && shader_model.HighestShaderModel >= D3D_SHADER_MODEL_6_9;
@@ -1466,6 +1494,9 @@ class RtScene12 {
                                 ms(di_took));
 #endif
     slow_report_ += probe_note;
+#if defined(RENODX_AFTERMATH)
+    slow_report_ += aftermath_note;
+#endif
 #if defined(NOISE_SEED_TERM)
     // The harness refuses a seeded run whose helper never said so (a helper without the term plays one IGN for all seeds).
     if (noise_seed_ != 0) {

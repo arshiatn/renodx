@@ -449,6 +449,47 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
                       .c_str());
     }
   }
+#if defined(RENODX_AFTERMATH)
+  // RENODX_TW_AFTERMATH (a dev switch, R-114, ATN's Q36; no row, off unless set): NVIDIA's Nsight Aftermath GPU crash
+  // dumps, its GFSDK_Aftermath_Lib.x64.dll next to the helper loaded only then, before this process's first device (its
+  // rule). A GPU fault or hang writes renodx-tw-dlaa64.nv-gpudmp beside the log (Nsight Graphics opens it).
+  if (GetEnvironmentVariableW(L"RENODX_TW_AFTERMATH", nullptr, 0) != 0) {
+    auto& aftermath = twattila::dlaa_helper::aftermath;
+    PFN_GFSDK_Aftermath_EnableGpuCrashDumps enable_dumps = nullptr;
+    GFSDK_Aftermath_Result enabled = GFSDK_Aftermath_Result_Fail;
+    const HMODULE library = LoadLibraryW((folder + L"\\GFSDK_Aftermath_Lib.x64.dll").c_str());
+    const DWORD load_error = GetLastError();
+    const auto load = [library](auto* function, const char* name) {
+      *function = reinterpret_cast<std::remove_pointer_t<decltype(function)>>(GetProcAddress(library, name));
+      return *function != nullptr;
+    };
+    if (library != nullptr && load(&enable_dumps, "GFSDK_Aftermath_EnableGpuCrashDumps")
+        && load(&aftermath.dx12_initialize, "GFSDK_Aftermath_DX12_Initialize")
+        && load(&aftermath.crash_dump_status, "GFSDK_Aftermath_GetCrashDumpStatus")) {
+      enabled = enable_dumps(
+          GFSDK_Aftermath_Version_API, GFSDK_Aftermath_GpuCrashDumpWatchedApiFlags_DX, GFSDK_Aftermath_GpuCrashDumpFeatureFlags_Default,
+          [](const void* dump, const uint32_t bytes, void* helper_folder) {
+            const std::wstring path = *static_cast<const std::wstring*>(helper_folder) + L"\\renodx-tw-dlaa64.nv-gpudmp";
+            const bool written = static_cast<bool>(std::ofstream(path, std::ios::binary | std::ios::trunc)
+                                                       .write(static_cast<const char*>(dump), static_cast<std::streamsize>(bytes)));
+            LogWithTime(std::format("[TW DLAA helper] Nsight Aftermath: GPU crash dump renodx-tw-dlaa64.nv-gpudmp ({} KB){}.", bytes >> 10,
+                                    (written ? "" : " not written"))
+                            .c_str());
+          },
+          nullptr, nullptr, nullptr, &folder);
+    }
+    if (GFSDK_Aftermath_SUCCEED(enabled)) {
+      LogWithTime("[TW DLAA helper] Nsight Aftermath on (RENODX_TW_AFTERMATH): GPU crash dumps beside this log.");
+    } else {
+      aftermath = {};
+      if (library != nullptr) FreeLibrary(library);
+      LogWithTime(std::format("[TW DLAA helper] Nsight Aftermath not on (RENODX_TW_AFTERMATH): {}.",
+                              (library == nullptr) ? std::format("GFSDK_Aftermath_Lib.x64.dll not loaded (error {})", load_error)
+                                                   : std::format("result 0x{:08X}", static_cast<uint32_t>(enabled)))
+                      .c_str());
+    }
+  }
+#endif
   HANDLE replay_wait = nullptr;
   if (replayable) {
     replay_wait = CreateEventW(nullptr, FALSE, FALSE, nullptr);
@@ -754,6 +795,10 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
   }
   bool generation_open = false;
   uint32_t opened_generation = 0;
+  // A lost scene's replacement: the addon is told to capture its scene again (one rt_device step) when the new scene opens,
+  // at once or, a removed device's, on the next set (R-1539). Told at the replacement, what it captured and the cluster
+  // sets it sent before that open (while CompactState read 0) reached no scene and were not sent again.
+  bool capture_again_at_open = false;
   // Opened by a set's first DLSS request: a shared texture opened twice in this process (D3D11 and D3D12, or Ray Reconstruction
   // and frame generation) stays on Windows' per-process GPU counter after both let it go, until the process ends, though the
   // GPU frees it (adapter-wide reads stay flat; rr9_, R-609), whichever the order or a new D3D11 device (2026-11-03,
@@ -945,14 +990,28 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     rt_work.changed.wait(lock, [&] { return rt_work.pending.empty() && !rt_work.busy; });
   };
   // A GPU fault or hang (Windows' timeout detection) removed the ray tracing's device, or a request could not be recorded:
-  // where the GPU stopped logged (DRED), a new scene (opened by the caller after the first) and the addon told to capture
-  // its scene again.
+  // where the GPU stopped logged (DRED) and a new scene (opened by the caller after the first; the addon captures its scene
+  // again when it opens: capture_again_at_open).
   const auto replace_lost_scene = [&] {
     rt_drain();
     // A failed request's reason (its skip text or Close's HRESULT) goes with the scene.
     const std::string why = scene->Status();
     const bool removed = scene->Removed();
     if (removed) {
+#if defined(RENODX_AFTERMATH)
+      // RENODX_TW_AFTERMATH: its dump made before a new device (Aftermath's steps for a lost device: polled, ~3 s at most).
+      if (const auto crash_dump_status = twattila::dlaa_helper::aftermath.crash_dump_status; crash_dump_status != nullptr) {
+        GFSDK_Aftermath_CrashDump_Status status = GFSDK_Aftermath_CrashDump_Status_Unknown;
+        crash_dump_status(&status);
+        for (int polls = 0; polls < 60 && status != GFSDK_Aftermath_CrashDump_Status_CollectingDataFailed
+                            && status != GFSDK_Aftermath_CrashDump_Status_Finished;
+             ++polls) {
+          Sleep(50);
+          crash_dump_status(&status);
+        }
+        LogWithTime(std::format("[TW DLAA helper] Nsight Aftermath: the dump's status {} (4: written).", static_cast<int>(status)).c_str());
+      }
+#endif
       ReShadeLogMessage(nullptr, 0, scene->LostReport().c_str());
     }
     const bool stalled = !removed && scene->TimedOut();
@@ -967,7 +1026,6 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
       const std::unique_lock lock(rt_work.mutex);
       rt_work.ran = {};
     }
-    if (version >= 15) ++shared->rt_device;
     if (stalled) {
       const auto now = std::chrono::steady_clock::now();
       if (now - scene_stalled > STALL_MEMORY) {
@@ -1074,6 +1132,10 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     scene_open = initialized && scene->Open(*shared, version, replayable);
     // From here on: a set's first request is an evaluation, and an open can take longer than the idle time by itself.
     rt_used = std::chrono::steady_clock::now();
+    if (scene_open && capture_again_at_open) {
+      capture_again_at_open = false;
+      if (version >= 15) ++shared->rt_device;
+    }
     if (scene_open && !replayable) {
       const auto open_ms = ms_since(started);
       LogWithTime(std::format("[TW DLAA helper] Ray tracing opened in {} ms (device and pipelines {} ms, the set {} ms).", open_ms,
@@ -1085,7 +1147,10 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
   // A lost scene is replaced as soon as anything sees it: the failing request (scene_lost), the idle wake or the next
   // request (R-738: the idle wake only logged a removal, and the replacement, with the addon's new capture it asks for, came
   // with the next set's first request, a frame later than when a request of the old set saw it: 0-mesh frames in thc_1204's
-  // RF_new_1). Its set opened again at once; a new set's opens follow in the request (beside Ray Reconstruction's, r6 H1).
+  // RF_new_1). A failed request's set opened again at once; a new set's opens follow in the request (beside Ray
+  // Reconstruction's, r6 H1). A removed device's set is not opened again (R-1539, ATN's Q61 b): the shared fence it opened
+  // reads all ones, so the addon's next Prepare makes a new set, and until then that set's requests pass without ray
+  // tracing instead of tracing unsynced on its dead fence. Replayable opens no shared fence (no new set follows): at once.
   const auto restart_lost_scene = [&] {
     // A failed request's flag is the worker's to write: read with the worker idle (else its scene_lost comes later).
     bool worker_idle = false;
@@ -1093,9 +1158,11 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
       const std::unique_lock lock(rt_work.mutex);
       worker_idle = rt_work.pending.empty() && !rt_work.busy;
     }
-    if (!scene->Removed() && !(worker_idle && scene->Lost())) return;
-    const bool reopen = scene_open && shared->generation == opened_generation;
+    const bool removed = scene->Removed();
+    if (!removed && !(worker_idle && scene->Lost())) return;
+    const bool reopen = scene_open && shared->generation == opened_generation && (!removed || replayable);
     replace_lost_scene();
+    capture_again_at_open = true;
     if (reopen) {
       open_scene();
     }
@@ -1890,8 +1957,8 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
       // A kind that ran last time goes to the worker and is answered at once: the addon's GPU then waits for its value
       // before the addon signals the next (the fence's order kept). Otherwise it runs here, after the worker's.
       // A GPU fault or hang removed its device (ATN 2026-10-28: a freeze, then no ray tracing until the game restarted): a
-      // new device on this set's textures after the first (the addon makes a new set at once: the fence the lost device
-      // shared reads all ones, dlaa_bridge::Prepare), made by restart_lost_scene above.
+      // new device, made by restart_lost_scene above, opened on the addon's new set (it makes one at once: the fence the
+      // lost device shared reads all ones, dlaa_bridge::Prepare).
       // After a GPU reset the paused Experimental options stay off (the addon writes them again each request).
       if (scene_losses != 0) {
         shared->rt_flags &= ~PAUSED_TRACE_FLAGS;
