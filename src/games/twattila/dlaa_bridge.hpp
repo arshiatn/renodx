@@ -329,6 +329,12 @@ struct Bridge {
 
 static Bridge bridge;
 
+// Before a trace request's signal (the helper's reads of the last shared textures already waited for), on the request's
+// context: the add-on's writes the traces read that its AA pass would make only later in the frame (anti_aliasing.hpp
+// WriteTraceMotion: this frame's motion). None: nothing.
+using BeforeTrace = void (*)(ID3D11DeviceContext* context);
+static std::atomic<BeforeTrace> before_trace = nullptr;
+
 // The game's GPU's PCI vendor (ReadGpuVendor at the add-on's first present; 0: not known, no DXGI adapter found yet).
 inline std::atomic<uint32_t> gpu_vendor = 0;
 
@@ -1184,6 +1190,9 @@ bool Request(ID3D11DeviceContext* context, RequestKind kind, Fill&& fill) {
     bridge.steady[last] = shared.evaluated != 0 && shared.done_value == shared.value + 1;
   }
   if (bridge.deferred != 0 && !Queued(context4->Wait(bridge.fence.Get(), std::exchange(bridge.deferred, 0)))) return false;
+  if (kind != EVALUATE && kind != PRESENT_FRAME) {
+    if (const BeforeTrace write = before_trace.load(); write != nullptr) write(context);
+  }
   // The game's values odd, the helper's even (the recovery signals only a landed odd one's next), also after a fence-less
   // answer that gave back the game's own value.
   bridge.value = (bridge.value + 1) | 1u;
