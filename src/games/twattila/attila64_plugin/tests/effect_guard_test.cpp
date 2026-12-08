@@ -410,14 +410,17 @@ int wmain() {
              && key_gives(AUTOMATIC_BITS, -1, AUTOMATIC_BITS,
                           (std::string("renodx_attila64: parallel effects mode Automatic (ini EffectsMode)") + ADDON_SETS_IT).c_str()),
          "key: absent, no change, the add-on's row sets the mode");
-  Expect(key_gives(AUTOMATIC_BITS, 0, 0, "parallel effects mode Off (ini EffectsMode)"), "key: 0 clears both bits");
+  Expect(key_gives(AUTOMATIC_BITS, 0, 0, "parallel effects mode Off (ini EffectsMode)")
+             && log_lines.back() == "renodx_attila64: parallel effects mode Off (ini EffectsMode)",
+         "key: 0 clears both bits, the line without the add-on's part");
   // The line a64_ab matches whole (-ceq) for its EffectsMode=1 arms.
   Expect(key_gives(0, 1, AUTOMATIC_BITS, "parallel effects mode Automatic (ini EffectsMode)")
              && log_lines.back() == "renodx_attila64: parallel effects mode Automatic (ini EffectsMode)",
          "key: 1 sets both bits, the line without the add-on's part");
-  Expect(key_gives(0, 2, CORE_EFFECTS, "renodx_attila64: parallel effects mode On (ini EffectsMode)")
-             && key_gives(AUTOMATIC_BITS, 2, CORE_EFFECTS, "parallel effects mode On (ini EffectsMode)"),
-         "key: 2 sets the wanted bit alone");
+  constexpr std::string_view ON_LINE = "renodx_attila64: parallel effects mode On (ini EffectsMode)";
+  Expect(key_gives(0, 2, CORE_EFFECTS, ON_LINE.data()) && log_lines.back() == ON_LINE
+             && key_gives(AUTOMATIC_BITS, 2, CORE_EFFECTS, ON_LINE.data()) && log_lines.back() == ON_LINE,
+         "key: 2 sets the wanted bit alone, the line without the add-on's part");
   Expect(key_gives(0, 7, 0, (std::string("parallel effects mode Off (ini EffectsMode)") + ADDON_SETS_IT).c_str())
              && Logged("renodx_attila64: parallel effects: EffectsMode=7 is not 0, 1 or 2 (no change)"),
          "key: an unknown value changes nothing and says so");

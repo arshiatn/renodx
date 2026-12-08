@@ -33,7 +33,7 @@ if (Test-Path "$Out\renodx_attila64.dll") { throw "$Out\renodx_attila64.dll coul
 if ($LASTEXITCODE -ne 0) { throw "renodx_attila64.dll failed to build (clang-cl exit $LASTEXITCODE)" }
 # The tree's folder in neither narrow nor wide text (a wide string at either byte offset).
 $dll_bytes = [IO.File]::ReadAllBytes("$Out\renodx_attila64.dll")
-$texts = @([Text.Encoding]::ASCII.GetString($dll_bytes), [Text.Encoding]::Unicode.GetString($dll_bytes),
+$texts = @([Text.Encoding]::UTF8.GetString($dll_bytes), [Text.Encoding]::Unicode.GetString($dll_bytes),
            [Text.Encoding]::Unicode.GetString($dll_bytes, 1, $dll_bytes.Length - 1))
 if ($texts | Where-Object { $_.IndexOf("$root", [StringComparison]::OrdinalIgnoreCase) -ge 0 }) {
   Remove-Item "$Out\renodx_attila64.dll"
