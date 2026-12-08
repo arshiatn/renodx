@@ -137,6 +137,7 @@ struct State {
   bool kept = false;        // KeepFrame ran since the last present
   bool hudless = false;     // and drew the HUD-less image
   bool presenting = false;  // the helper's window shows (an off request hides it)
+  bool hidden_for_opening = false;  // the helper's window hidden here while it opens (dlaa_bridge::Opening)
   bool overlay_open = false;  // ReShade's menu: only the frame has it, so no generated frames while it is open
   bool output_pass = false;   // the HUD-less images come from a later pass of the output (KeepOutput), not the tone mapper
   bool output_drawn = false;  // this frame's did
@@ -166,6 +167,10 @@ inline void DrawPass(ID3D11DeviceContext* context, ID3D11PixelShader* pixel_shad
 
 // After ReShade's overlay: the HUD-less image into the swap chain's format, the frame copied, the helper presents.
 inline void OnReshadePresent(reshade::api::effect_runtime* runtime) {
+  // Every bridge add-on registers this: an opening's deadline and owed empty set also come where no request runs.
+  if (dlaa_bridge::Opening()) {
+    dlaa_bridge::PollOpening();
+  }
   auto* device = runtime->get_device();
   if (device->get_api() != reshade::api::device_api::d3d11) return;
   auto* native = reinterpret_cast<ID3D11DeviceContext*>(runtime->get_command_queue()->get_immediate_command_list()->get_native());
@@ -177,8 +182,10 @@ inline void OnReshadePresent(reshade::api::effect_runtime* runtime) {
   back_texture->GetDesc(&back_desc);
 
   dlaa_bridge::FrameRequest request = {.window = static_cast<HWND>(runtime->get_hwnd())};
+  bool was_presenting = false;
   {
     const std::unique_lock lock(state.mutex);
+    was_presenting = state.presenting;
     auto& objects = state.objects;
     state.scrgb = back_desc.Format == DXGI_FORMAT_R16G16B16A16_FLOAT;
     state.format = (state.scrgb ? DXGI_FORMAT_R10G10B10A2_UNORM : back_desc.Format);
@@ -280,6 +287,16 @@ inline void OnReshadePresent(reshade::api::effect_runtime* runtime) {
   const bool presented = dlaa_bridge::PresentFrame(native, request);
   const std::unique_lock lock(state.mutex);
   state.presenting = (request.multiplier != 0 && presented);
+  // While the helper opens, no request reaches it to hide its window, which would stay over the game on its last frame.
+  // It shows again after its next present (fg_d3d12.hpp / fg_proxy_d3d12.hpp, the same window class).
+  if (!dlaa_bridge::Opening()) {
+    state.hidden_for_opening = false;
+  } else if (!presented && was_presenting && !state.hidden_for_opening) {
+    if (HWND window = FindWindowExW(request.window, nullptr, L"RenoDX_TW_FG", nullptr); window != nullptr) {
+      ShowWindowAsync(window, SW_HIDE);
+    }
+    state.hidden_for_opening = true;
+  }
 }
 
 inline bool OnOpenOverlay(reshade::api::effect_runtime*, bool open, reshade::api::input_source) {

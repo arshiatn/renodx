@@ -112,6 +112,8 @@ constexpr uint32_t SILENT = 995;           // never answers
 // Answers with the request's own value and signals nothing, as a helper whose fence went (a GPU reset, not reopened):
 // from then on it reads the fence as all ones.
 constexpr uint32_t FENCELESS = 994;
+// R-863: answers OPEN_FIRST_MS + 1.5 s late (a cold opening), then as HEALTHY.
+constexpr uint32_t LATE = 993;
 
 void Check(bool passed, const char* message) {
   if (passed) return;
@@ -355,7 +357,7 @@ int HelperStub(char** argv) {
       continue;
     }
     const uint32_t mode = shared->rt_request;
-    if (mode != HEALTHY && mode != EXITS_AFTER_ANSWER && mode != STUCK_AFTER_ANSWER && mode != SILENT && mode != FENCELESS) return 0;
+    if (mode != HEALTHY && mode != EXITS_AFTER_ANSWER && mode != STUCK_AFTER_ANSWER && mode != SILENT && mode != FENCELESS && mode != LATE) return 0;
     if (shared->generation != opened_generation) {
       if (!device) {
         device = MakeHelperDevice();
@@ -377,6 +379,7 @@ int HelperStub(char** argv) {
       SetEvent(done);
       continue;
     }
+    if (mode == LATE) Sleep(bridge_api::OPEN_FIRST_MS + 1500);
     shared->evaluated = 1;
     shared->done_value = value + 1;
     SetEvent(done);  // The CPU answer comes before the GPU work, as the real helper's queued ray tracing.
@@ -384,7 +387,7 @@ int HelperStub(char** argv) {
       Sleep(100);
       return 0;
     }
-    if (mode == HEALTHY) {
+    if (mode == HEALTHY || mode == LATE) {
       Sleep(100);
       Check(SUCCEEDED(queue->Wait(fence.Get(), value)), "helper waits for game input");
       Check(SUCCEEDED(queue->Signal(fence.Get(), value + 1)), "helper signals completion");
@@ -727,7 +730,7 @@ int main(int argc, char** argv) {
     fail_exit_read = (test.mode == SILENT);
     Check(RequestAs(game, test.kind, test.mode), "request sent");
     if (test.mode == SILENT) {
-      Check(!bridge_api::internal::Answer(200) && bridge.status.find("did not answer a steady request in 200 ms") != std::string::npos,
+      Check(bridge_api::internal::Answer(200, false) == bridge_api::internal::Answered::FAILED && bridge.status.find("did not answer a steady request in 200 ms") != std::string::npos,
             "no answer within the wait, said as a timeout");
     }
     if (test.kind == bridge_api::PRESENT_FRAME) bridge_api::BeforeSharedWrites(game.context.Get());
@@ -976,6 +979,88 @@ int main(int argc, char** argv) {
     }
   }
   CloseHandle(rescue_event);
+
+  // R-863 (grs_first_frame v6 step 4, W3): a request that may open the helper's devices and finds no answer in
+  // OPEN_FIRST_MS goes on without it (not off); the next poll takes the late answer; a Release(true) meanwhile owes the
+  // empty set until then; the deadline turns it off; RENODX_TW_OPEN_LATCH=1 keeps the 20 s wait and the latch.
+  const auto poll_until_answered = [] {
+    const ULONGLONG until = GetTickCount64() + 10000;
+    while (bridge_api::Opening() && GetTickCount64() < until) {
+      bridge_api::PollOpening();
+      Sleep(10);
+    }
+  };
+  StartReady(game, "start opening test");
+  {
+    Check(bridge_api::Prepare(device, 16, 16), "the set");
+    const ULONGLONG asked = GetTickCount64();
+    Check(!RequestAs(game, bridge_api::EVALUATE, LATE), "a cold opening's first request: no result");
+    const ULONGLONG blocked_ms = GetTickCount64() - asked;
+    Check(blocked_ms + 100 >= bridge_api::OPEN_FIRST_MS && blocked_ms < bridge_api::OPEN_FIRST_MS + 1000 && bridge_api::Opening()
+              && !bridge.failed && !bridge.watchdog.failed.load(),
+          "blocked OPEN_FIRST_MS, then opening, not off");
+    Check(!RequestAs(game, bridge_api::EVALUATE, HEALTHY) && bridge.shared->rt_request == LATE, "a request while opening asks nothing");
+    poll_until_answered();
+    Check(!bridge_api::Opening() && bridge.watchdog.waited.load() == bridge.value && bridge.deferred == bridge.value
+              && bridge.reset_after_opening[bridge_api::EVALUATE] && bridge.reset_after_opening[bridge_api::PRESENT_FRAME]
+              && bridge.last_open_ms + 100 >= bridge_api::OPEN_FIRST_MS && !bridge.failed,
+          "the late answer: waited before deferred, a reset for each, its time");
+    Check(RequestAs(game, bridge_api::EVALUATE, HEALTHY) && !bridge.failed, "the next request runs");
+    game.QueueTail();
+    Check(game.TailWithin(3000), "nothing left waiting after the late answer");
+  }
+  bridge_api::Shutdown();
+  CheckClosed();
+  StartReady(game, "start release while opening test");
+  {
+    Check(bridge_api::Prepare(device, 16, 16), "the set");
+    Check(!RequestAs(game, bridge_api::EVALUATE, LATE) && bridge_api::Opening(), "opening");
+    const uint64_t asked = bridge.shared->value;
+    bridge_api::Release(true);
+    Check(bridge_api::Opening() && bridge.opening.orphaned && bridge.opening.owe_empty && bridge.shared->color != 0
+              && bridge.shared->value == asked,
+          "Release(true) while opening writes no empty set under the busy helper");
+    poll_until_answered();
+    Check(!bridge_api::Opening() && bridge.shared->color == 0 && bridge.watchdog.waited.load() == 0 && bridge.deferred == 0 && !bridge.failed,
+          "the empty set after the late answer, nothing of the orphaned answer waited for");
+    game.QueueTail();
+    Check(game.TailWithin(3000), "nothing left waiting after the orphaned answer");
+  }
+  bridge_api::Shutdown();
+  CheckClosed();
+  StartReady(game, "start opening deadline test");
+  {
+    Check(bridge_api::Prepare(device, 16, 16), "the set");
+    processes_created = 0;
+    Check(!RequestAs(game, bridge_api::EVALUATE, SILENT) && bridge_api::Opening(), "a helper that never answers: opening");
+    Check(!bridge_api::PollOpening() && bridge_api::Opening() && !bridge.failed, "still opening before the deadline");
+    bridge.opening.since -= bridge_api::OPEN_BUDGET_MS * 10000;
+    Check(!bridge_api::PollOpening() && !bridge_api::Opening() && bridge.failed && bridge.watchdog.failed.load()
+              && bridge.status.find("did not open in 180 s") != std::string::npos,
+          "past the deadline: off, the opening cleared");
+    Check(WaitForSingleObject(bridge.process, 8000) == WAIT_OBJECT_0, "the watcher ends the helper");
+    for (const ULONGLONG until = GetTickCount64() + 8000; processes_created.load() == 0 && GetTickCount64() < until;) Sleep(1);
+    Check(processes_created.load() == 1, "one recovery");
+    game.QueueTail();
+    Check(game.TailWithin(8000), "the game's GPU gets past every wait after the deadline");
+  }
+  bridge_api::Shutdown();
+  CheckClosed();
+  SetEnvironmentVariableW(L"RENODX_TW_OPEN_LATCH", L"1");
+  StartReady(game, "start open latch test");
+  SetEnvironmentVariableW(L"RENODX_TW_OPEN_LATCH", nullptr);
+  {
+    Check(bridge.open_latch && bridge_api::Prepare(device, 16, 16), "the switch read at the start");
+    const ULONGLONG asked = GetTickCount64();
+    Check(!RequestAs(game, bridge_api::EVALUATE, SILENT) && !bridge_api::Opening() && bridge.failed
+              && bridge.status.find("did not answer a request in 20000 ms") != std::string::npos && GetTickCount64() - asked + 100 >= 20000,
+          "RENODX_TW_OPEN_LATCH=1: the 20 s wait, then off");
+    game.QueueTail();
+    Check(game.TailWithin(8000), "the game's GPU gets past every wait after the latch");
+  }
+  bridge_api::Shutdown();
+  CheckClosed();
+  std::puts("PASS: a cold opening goes on without the helper, its late answer, Release while opening, its deadline and the latch switch");
 
   // Textures that could not be made: tried again at another size or after 30 s, three times a session, a line each. Last:
   // a 32-bit process may find no room afterwards for a later case's 512 MB ray tracing texture.
