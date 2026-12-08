@@ -1568,7 +1568,8 @@
 - [x] 20:10 ATN: 2 more subagents -> cap 4 Opus (no Fable yet). [ ] running: pfx_1208 (R-1597 / R-1598), f1552_1208
   (R-1552 fix round), r1599_1208 (R-1599 faster-form study), rk_1208 R4r3 (R-801 GPU test) -> [x] 20:11 R4R3 PASS (Squared
   Lobe: Reuse / Own reach roughness 0.3-0.75, P14 closer to the reference; default lobe only 0.733-0.75 -> ATN's look
-  block R-840). [ ] r1600_1208 (R-1600 loader sorts study) running.
+  block R-840). [ ] r1600_1208 (R-1600 loader sorts study) running. [x] 20:2x R-1552 FIX1 READY 4 / 4 MUST (2e6fd866;
+  re-check after the switch; ATN Q-A3 pool key shown or ini-only). [ ] alloc_1208 resumed for R-1595 v2 design.
 
 ## Working with ATN
 - Very short answers, short code comments. Deliver changed files as a zip in `C:\Users\arshi\Downloads` (game folder
