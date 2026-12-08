@@ -5591,8 +5591,9 @@ static void TimeBlockSkip(const std::string& before_folder, D3D_DRIVER_TYPE driv
 // far lights and all in reach; 8 and 32 torches; 100% and 58%; Length 60, 240, 480, 960, 1920 (skip: 480, 960, 1920);
 // Auto Thickness on: box, 32 torches, Length 240 and 1920; Precise on: box, 32 torches, Length 240 and 1920 (A, A-off);
 // sentinels at 67% (DLSS Quality, F2): box and dense, 32 torches, Length 240 and 960 (A, A-off). MakeDevice turns
-// the forms' Length cut off: every form at every Length.
-static void TimeLightForms(const std::string& before_folder) {
+// the forms' Length cut off: every form at every Length. `shares` (--light-forms-time --shares): R-861's untimed shares
+// instead (the rows below, in the branch).
+static void TimeLightForms(const std::string& before_folder, bool shares) {
   std::printf("R-817 Step A: the torch light forms' times on the hardware GPU at 3840 x 2160 (K = 8)\n");
   MakeDevice(false);
   auto& runtime = sss::internal::runtime;
@@ -5656,33 +5657,60 @@ static void TimeLightForms(const std::string& before_folder) {
       return milliseconds;
     }, 8);
   };
-  for (const Scene& scene : scenes) {
-    for (const bool full : {true, false}) {
-      const Frame frame = (full ? MakeFrame(3840, 2160, *scene.boxes, BOX_SUN) : ScaledFrame(3840, 2160, 2227, 1253, *scene.boxes, BOX_SUN));
-      const UINT render_width = (full ? 0 : 2227);
-      const UINT render_height = (full ? 0 : 1253);
-      const char* scale = (full ? "100%" : " 58%");
-      for (const uint32_t wanted : {8u, 32u}) {
-        for (const float length : {60.f, 240.f, 480.f, 960.f, 1920.f}) {
-          sss::Settings settings = Defaults();
-          settings.samples = length;
-          for (const Pairing* pairing : {&a, &a_off, &l3}) time(scene, frame, render_width, render_height, scale, wanted, settings, *pairing);
-          if (full && length >= 480.f) time(scene, frame, render_width, render_height, scale, wanted, settings, skip);
-          if (std::string(scene.name) != "box" || wanted != 32 || (length != 240.f && length != 1920.f)) continue;
-          settings.auto_thickness = true;
-          for (const Pairing* pairing : {&a, &a_off}) time(scene, frame, render_width, render_height, scale, wanted, settings, *pairing);
-          settings.auto_thickness = false;
-          settings.precise = true;
-          for (const Pairing* pairing : {&a, &a_off}) time(scene, frame, render_width, render_height, scale, wanted, settings, *pairing);
+  if (shares) {
+    // --shares (R-861 R1's untimed shares, sss42_1208): A (L1 off below 100%, F1: A = A-off) at 67% Length 480 and at
+    // 50%, 33% and 75% at Length 240 and 480; the four scenes, 8 and 32 torches.
+    struct Share {
+      const char* name;
+      UINT width;
+      UINT height;
+      std::vector<float> lengths;
+    };
+    const std::array<Share, 4> untimed = {{{" 67%", 2560, 1440, {480.f}},
+                                           {" 50%", 1920, 1080, {240.f, 480.f}},
+                                           {" 33%", 1280, 720, {240.f, 480.f}},
+                                           {" 75%", 2880, 1620, {240.f, 480.f}}}};
+    for (const Scene& scene : scenes) {
+      for (const Share& share : untimed) {
+        const Frame frame = ScaledFrame(3840, 2160, share.width, share.height, *scene.boxes, BOX_SUN);
+        for (const uint32_t wanted : {8u, 32u}) {
+          for (const float length : share.lengths) {
+            sss::Settings settings = Defaults();
+            settings.samples = length;
+            time(scene, frame, share.width, share.height, share.name, wanted, settings, a);
+          }
         }
       }
     }
-    if (scene.lights != &torches) continue;
-    const Frame sentinel = ScaledFrame(3840, 2160, 2560, 1440, *scene.boxes, BOX_SUN);
-    for (const float length : {240.f, 960.f}) {
-      sss::Settings settings = Defaults();
-      settings.samples = length;
-      for (const Pairing* pairing : {&a, &a_off}) time(scene, sentinel, 2560, 1440, " 67%", 32, settings, *pairing);
+  } else {
+    for (const Scene& scene : scenes) {
+      for (const bool full : {true, false}) {
+        const Frame frame = (full ? MakeFrame(3840, 2160, *scene.boxes, BOX_SUN) : ScaledFrame(3840, 2160, 2227, 1253, *scene.boxes, BOX_SUN));
+        const UINT render_width = (full ? 0 : 2227);
+        const UINT render_height = (full ? 0 : 1253);
+        const char* scale = (full ? "100%" : " 58%");
+        for (const uint32_t wanted : {8u, 32u}) {
+          for (const float length : {60.f, 240.f, 480.f, 960.f, 1920.f}) {
+            sss::Settings settings = Defaults();
+            settings.samples = length;
+            for (const Pairing* pairing : {&a, &a_off, &l3}) time(scene, frame, render_width, render_height, scale, wanted, settings, *pairing);
+            if (full && length >= 480.f) time(scene, frame, render_width, render_height, scale, wanted, settings, skip);
+            if (std::string(scene.name) != "box" || wanted != 32 || (length != 240.f && length != 1920.f)) continue;
+            settings.auto_thickness = true;
+            for (const Pairing* pairing : {&a, &a_off}) time(scene, frame, render_width, render_height, scale, wanted, settings, *pairing);
+            settings.auto_thickness = false;
+            settings.precise = true;
+            for (const Pairing* pairing : {&a, &a_off}) time(scene, frame, render_width, render_height, scale, wanted, settings, *pairing);
+          }
+        }
+      }
+      if (scene.lights != &torches) continue;
+      const Frame sentinel = ScaledFrame(3840, 2160, 2560, 1440, *scene.boxes, BOX_SUN);
+      for (const float length : {240.f, 960.f}) {
+        sss::Settings settings = Defaults();
+        settings.samples = length;
+        for (const Pairing* pairing : {&a, &a_off}) time(scene, sentinel, 2560, 1440, " 67%", 32, settings, *pairing);
+      }
     }
   }
   lights::internal::light_cull_test = false;
@@ -5849,7 +5877,7 @@ int main(int argc, char** argv) {
     return failures == 0 ? 0 : 1;
   }
   if (mode == "--light-forms-time") {
-    TimeLightForms(argv[1]);
+    TimeLightForms(argv[1], argc > 3 && std::string(argv[3]) == "--shares");
     std::printf(failures == 0 ? "PASS\n" : "%d FAILED\n", failures);
     return failures == 0 ? 0 : 1;
   }
