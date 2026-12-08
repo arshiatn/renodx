@@ -12,8 +12,8 @@
 // sizes and cascade counts the add-on's keys ask for into the game's shadow setup, stores the animation cache's page
 // count the add-on's key asks for into the game's data, and puts hand-made stubs in front of game code and maths
 // kernels behind x87 windows (game_code.hpp: the same results, faster). The loader loads it from its plugins folder,
-// after its own
-// patches and before any game code runs; the add-on finds its block once ReShade loads it. Built by build.ps1.
+// after its own patches and before any game code runs; the add-on finds its block once ReShade loads it. Built by
+// build.ps1.
 
 #include <windows.h>
 
@@ -83,7 +83,8 @@ static_assert([] {
   }
   return true;
 }(), "the model detail row's sites come before the soldier parts row's");
-// The two blocks this file writes into code near the game (patcher.hpp WriteNearCode).
+// The two blocks of code this file writes into code near the game (patcher.hpp WriteNearCode); the maths kernels'
+// pointer slots go there too.
 static_assert(game_code::LAYOUT.bytes <= PAGE_BYTES && game_code::SHADOW_GUARDS.size() <= PAGE_BYTES,
               "the game code row's stubs and the sprite shadows row's guards are each no bigger than a page");
 // The install loop skips every accepted hand-made stub's site: only these two rows' steps write theirs. Another row's
@@ -476,17 +477,18 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
     std::memcpy(code.data() + rel32_offset, &displacement, sizeof(displacement));
     return trampoline::InJumpReach(jump, target);
   };
+  // The add-on's value key of the game code row, for both of its steps (0: its sites are checked, nothing written).
+  const bool game_code_wanted = values_int(INI_FASTER_GAME_CODE, FASTER_GAME_CODE_DEFAULT) != 0;
   // The game code row, after the loop's rows have their code memory and before the sprite shadows row's step: when
   // the loader's page is full, only these two rows stay out. All of its stubs go into one piece of code memory, whole
   // before the first site points at it, then the sites one by one; a site that fails ends the row (the loop below
   // takes its earlier sites out again). With the add-on's value key 0 nothing is written and the row is in: its checks
   // passed, and the key is the player's own.
   if ((block.rows_tried & RowBit(ROW_GAME_CODE)) != 0 && (block.rows_refused & RowBit(ROW_GAME_CODE)) == 0) {
-    const bool stubs_wanted = values_int(INI_FASTER_GAME_CODE, FASTER_GAME_CODE_DEFAULT) != 0;
     Refusal row_refusal = REFUSAL_NONE;
     uintptr_t stubs_address = 0;
     // With no stub to place (every site of the row check only) no code memory is taken.
-    if (stubs_wanted && game_code::LAYOUT.bytes != 0) {
+    if (game_code_wanted && game_code::LAYOUT.bytes != 0) {
       // In front of the stubs, the part of the gap the plugin's earlier blocks do not cover (std::min: with more of
       // them than the gap the lead is 0, not a wrapped size). First with that lead, then without it (ours: without the
       // gap the results are the same, only the speed rule of game_code.hpp's LEAD_GAP_BYTES is not kept); with no lead
@@ -531,7 +533,7 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
       if (site.row != ROW_GAME_CODE || site.kind != SITE_RAW_STUB) continue;
       const game_code::Stub& stub = game_code::STUBS[site.label];
       const uintptr_t stub_address = stubs_address + game_code::LAYOUT.offsets[site.label];
-      const bool written = (stubs_wanted && !stub.code.empty() && row_refusal == REFUSAL_NONE);
+      const bool written = (game_code_wanted && !stub.code.empty() && row_refusal == REFUSAL_NONE);
       Refusal refusal = row_refusal;
       if (written) {
         refusal = ApplyJump(*api, site, stub_address, &applied_sites[index]);
@@ -548,7 +550,7 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
                                         "%s%s %#x bytes at %#zx", ((stub_words_length == 0) ? "" : ", "), stub.word,
                                         static_cast<uint32_t>(stub.code.size()), stub_address);
         stub_words_length = std::min(stub_words_length + std::max(words, 0), sizeof(stub_words) - 1);
-      } else if (stubs_wanted) {
+      } else if (game_code_wanted) {
         // No stub of its own is placed: the site and its held code stay watched for the row's other stubs.
         loader->log("renodx_attila64: site %s %#x: checked (check only)", LABEL_WORDS[site.label], site.address);
       } else {
@@ -701,13 +703,12 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
   // The first site alone is the game's code with the check done twice; the second alone would drop the check. So the
   // table's order writes the first one first, and the second only when the first is in.
   if ((block.rows_tried & RowBit(ROW_GAME_CODE)) != 0) {
-    const bool wanted = values_int(INI_FASTER_GAME_CODE, FASTER_GAME_CODE_DEFAULT) != 0;
     for (const CodePatch& patch : CODE_PATCHES) {
       const Site& site = SITES[patch.label];
       const char* words = "applied";
       if ((block.rows_refused & RowBit(ROW_GAME_CODE)) != 0) {
         words = "skipped (ROW)";
-      } else if (!wanted) {
+      } else if (!game_code_wanted) {
         words = "checked (value 0)";
       } else if (const Refusal refusal = ApplyPatch(*api, site, patch.bytes.data(), &applied_sites[patch.label]);
                  refusal != REFUSAL_NONE) {
@@ -722,15 +723,13 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
     const char* unwritten = nullptr;
     if ((block.rows_refused & RowBit(ROW_GAME_CODE)) != 0) {
       unwritten = "skipped (ROW)";
-    } else if (!wanted) {
+    } else if (!game_code_wanted) {
       unwritten = "checked (value 0)";
     } else {
       char why[96] = {};
       auto* kernels = static_cast<uint8_t*>(
           VirtualAlloc(nullptr, game_code::KERNEL_BLOCK_BYTES, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
-      if (kernels == nullptr) {
-        std::snprintf(why, sizeof(why), "no memory for its kernels (error %lu)", GetLastError());
-      } else {
+      if (kernels != nullptr) {
         std::ranges::copy(game_code::MATHS_KERNELS, kernels);
         std::ranges::copy(game_code::SORT_RESULT_KERNEL, kernels + game_code::SORT_RESULT_ENTRY);
         const auto latches = reinterpret_cast<uintptr_t>(&maths_latches);
@@ -742,6 +741,8 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
             || FlushInstructionCache(GetCurrentProcess(), kernels, game_code::KERNEL_BLOCK_BYTES) == FALSE) {
           std::snprintf(why, sizeof(why), "its kernels not made executable (error %lu)", GetLastError());
         }
+      } else {
+        std::snprintf(why, sizeof(why), "no memory for its kernels (error %lu)", GetLastError());
       }
       uintptr_t slots_address = 0;
       size_t slot_count = FORM_COUNT;

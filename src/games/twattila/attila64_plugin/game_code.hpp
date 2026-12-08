@@ -17,7 +17,8 @@
 // Faster Game CPU Code on the 64-bit port (row ROW_GAME_CODE): hand-made stubs in code near the game, each entered by a
 // jump from its site (sites.h SITE_RAW_STUB) and standing on a HELD range of the game's own code. The same results for
 // every input: tests\game_code_test.cpp runs these arrays against the game's own bytes (the sprite rows' stub as the
-// plugin's own init places it).
+// plugin's own init places it). Further down, the maths kernels: SSE2 code in memory of the plugin's own, called from
+// windows of the game's x87 instructions (sites.h SITE_CALL) through pointer slots in code near the game.
 namespace twattila::attila64_plugin::game_code {
 
 // The half: the game's float-to-half function (0x3009b90), with every register, flag and memory byte at its ret as
@@ -514,7 +515,8 @@ static_assert(std::ranges::all_of(GUARDS, [](const Guard& guard) {
 // CPU's 80-bit result X, rounded once to float by fstp. A kernel computes a double A near X and stores (float)A only
 // when every X within E of A rounds to that float (the Ziv leaf); otherwise, and for every input class or FP state
 // outside its fast path, it runs the game's own x87 instructions on the game's slots. E = 2^-45 |A| for atan2 and
-// 2^-45 |A| + 2^-60 |x| for sin and cos. It covers, four times over but for 2^-79: the CPU's own error, taken as at
+// 2^-45 |A| + 2^-60 |x| for sin and cos. It covers four times the two errors' relative and |x| parts (the reduction's
+// absolute 2^-79 below is counted once: it is far under either): the CPU's own error, taken as at
 // most 2^-50 |A| + 2^-62 |x| (Intel documents less than 1 ulp of the 64-bit result and a 66-bit pi in fsin's
 // reduction: Intel SDM Vol. 1 8.3.10; AMD documents none: a Zen 4 is measured by the check runs), and the kernel's
 // own, below 2^-50 |A| + 2^-79 (derived at each kernel below, measured by the same runs).
@@ -550,7 +552,8 @@ static_assert(std::ranges::all_of(GUARDS, [](const Guard& guard) {
 // The Ziv leaf (ours: the midpoints in the double's bits): F = (float)|A|; F's double + 2^28 in the last place is the
 // midpoint above, - 2^28 the midpoint below (across a power of two too, where the spacing below is half; not at the
 // smallest normal float, whose lower neighbour is a denormal: - 2^29 there). It passes when A - E and A + E lie
-// strictly between them.
+// strictly between them. F = 0 never passes: the bits of its midpoint below are no number, and a compare with one
+// fails. So a value that flush-to-zero or denormals-are-zero turned into 0 is always left to the game's instructions.
 // One instruction per line, as assembled (clang, x86-64, Intel syntax); offsets from the block's start. The two
 // movabs rax, 0 get the latches' address when the block is placed (MATHS_LATCH_ADDRESSES).
 inline constexpr std::array<uint8_t, 0xd18> MATHS_KERNELS = {
@@ -1189,7 +1192,8 @@ inline constexpr uint16_t ZIV_LEAF = 0x8c0;
 // of their own, since every kernel call of every thread reads one. Each is written once (the kernel tests it first),
 // by whichever thread comes first: the FP state at the first call that missed the fast path's FP gate, and per form
 // its first fast-path store (a maths form; a call-only form has one path and no latch). hooks.hpp's TickEntry logs
-// them. Not counters.
+// them. Not counters. Two threads that miss the gate at once may leave one's control word beside the other's MXCSR:
+// the line is a hint for a look, not a record.
 struct alignas(64) MathsLatches {
   std::atomic<uint8_t> fp_state_seen = 0;
   std::atomic<uint16_t> fp_control_word = 0;

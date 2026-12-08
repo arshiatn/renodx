@@ -1114,6 +1114,8 @@ int wmain(int argc, wchar_t** argv) {
              "maths: the block is the kernels' bytes with the latches' address, in memory of the plugin's own that "
              "cannot be written; no latch is set");
       if (mutant != nullptr) {
+        Expect(std::memcmp(at(kernels + mutant->offset), mutant->original.data(), mutant->size) == 0,
+               "mutant: the block holds the bytes the mutant replaces");
         DWORD protection = 0;
         VirtualProtect(at(kernels), block.size(), PAGE_EXECUTE_READWRITE, &protection);
         std::memcpy(at(kernels + mutant->offset), mutant->bytes.data(), mutant->size);
@@ -1685,6 +1687,23 @@ int wmain(int argc, wchar_t** argv) {
                       == game_code::LEAD_GAP_BYTES + stubs_bytes + (sizeof(uintptr_t) - 1)
                              + (FORM_COUNT * sizeof(uintptr_t)),
            "maths: without a cache line left for them the slots take their own bytes only, the sites are written");
+    if (kernels != 0 && plugin.game_started != nullptr) {
+      // The slots are part of the game-start check: no line while each holds its kernel's address; one that changed
+      // after the init is said in its form's word, once, and the row counts as changed.
+      plugin.game_started(&api);
+      const bool unchanged = plugin.block->rows_changed.load() == 0 && !Logged("x87 maths slot ");
+      auto* slot = reinterpret_cast<uint8_t*>(slots + (FORM_SINCOS * sizeof(uintptr_t)));
+      DWORD protection = 0;
+      VirtualProtect(slot, 1, PAGE_EXECUTE_READWRITE, &protection);
+      *slot ^= 1;
+      plugin.game_started(&api);
+      *slot ^= 1;
+      VirtualProtect(slot, 1, protection, &protection);
+      Expect(unchanged && (plugin.block->rows_changed.load() & GAME_CODE) != 0
+                 && std::ranges::count(log_lines, "renodx_attila64: x87 maths slot sincos changed after we wrote it") == 1
+                 && !Logged("x87 maths slot atan2"),
+             "maths, game start: the slots unchanged give no line; a changed slot is seen, in its form's word");
+    }
     if (kernels != 0) {
       maths_ready(kernels);
       const WindowRun window = window_run(0, MATHS_FAST[CALL_SITES[0].form], random_state(), CONTROL_WORD_DEFAULT);
