@@ -1514,6 +1514,27 @@
 - [ ] R-063 pan R pairs (d25p_job.ps1) running on a shared GPU ticket (coord_\d25p_gpu.sh).
 - [ ] R-788 / R-114 / R-1539 w8hlp_1208 rebased onto hab f62c476c4, run 3 queued; merge only on judge exit 0.
 
+### 12-08 evening (coord, ~17:45-18:35)
+- ATN ~17:45: no game batch tonight; ONE extremely trimmed batch after the whole CPU plan = b11_1209.ps1 (b9p_1208:
+  182 min, 218 with x1.2, <= 67 GB; blocked on the final merged build + a64_ab A1-A11); R-1542 settings confirmed;
+  Sassanid legendary autosave (11 Oct) for the campaign steps; g27 gate installed by ATN, mode = enforce.
+- ATN ~18:10 weekly limit 93 %; ~18:30: NO new subagents until ATN says the current ones are done, then max 6 (4-5 CPU +
+  1-2 GPU); he switches account at the weekly reset. Launch queue: all_plans_1127.md R-1542 note 18:32.
+- [x] X87T VALID (17:58-18:05): T-912 / T-913 / T-914 PASS (ours 2-3x faster); T-915 FAIL as written (floor 2.44 ns set
+  by the fpatan pair; ours 1.1 ns faster) -> [ ] ATN rules (a) drop R-915's 3 sites or (b) fast-pair floor.
+- [x] x87 C-1 MUST closed (C-1b: M9 / M10 FIRED); c3f prepared; [ ] lane P: sfi c4 bc8460bd9 / c5, x87i c3f, then c6 sqrt
+  (design GO), c7 sound (design GO after re-check, 5 SHOULDs for the brief).
+- [x] Study designs + Fable critics: R-1547 (critic running), R-1548 / R-1549 / R-1550 / R-1555 fix round 1 done (R-1550
+  re-check GO after a coord one-line fix; three re-checks running), R-1552 allocator (critic running, Sonnet check FAIL 7
+  bar issues), R-1554 critic GO WITH 5 MUST; joint slot order PROVISIONAL until c1547k.
+- [x] R-1590 GPU-driven draws design READY (~380 h; soldier lists main -5..-8 ms/f); ATN: vegetation in game first, ask
+  Caesar for his part-cull rule in the after-batch message, stage 3 yes. [ ] Fable critic on ATN's go.
+- [x] R-801 R4r2 INVALID -> r801d: Reflection Reuse / Own act only at roughness 0.733-0.75 with the default lobe (3da5b3c78
+  by design); squared lobe reaches them. [ ] R4r3. [x] R-045 UNJUDGED (V-b lifetime 1, clocks); [ ] settle re-run after
+  d2rc4 merge, alone.
+- [x] GPU queue w9gq_1208 ended 17:57: lanes byte-identical to sequential (392 / 392), GPU-busy bar FAIL 7 % (expected).
+- [ ] foreign_sites.tsv: 5 PerfFix 7.7.1 sound rows (coord_\fs_sndk_m2.py) + x87 rows' low side 7-10 B late, after c1547k.
+
 ## Working with ATN
 - Very short answers, short code comments. Deliver changed files as a zip in `C:\Users\arshi\Downloads` (game folder
   at the zip root). Never push upstream. ATN tests in game and sends `ReShade.log` (next to `Ryse.exe`).
