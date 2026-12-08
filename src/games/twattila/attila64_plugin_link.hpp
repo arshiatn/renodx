@@ -786,10 +786,12 @@ inline void MirrorRestartValues(bool sol_frame_cap, int shadow_map_size, bool fa
   }
   internal::values_pending.store(pending, std::memory_order_relaxed);
   if (!internal::sol_frame_cap_mirrored.has_value()) {
-    int key = 0;  // absent: off, as the plugin reads it
-    reshade::get_config_value(nullptr, internal::VALUES_SECTION.data(), internal::SOL_FRAME_CAP_KEY.data(), key);
-    internal::sol_frame_cap_mirrored = key;
-    if (!internal::sol_frame_cap_at_start.has_value()) internal::sol_frame_cap_at_start = (key == 1);
+    // Absent: off, as the plugin reads it.
+    const internal::ValuesKey key = internal::ReadValuesKey(internal::SOL_FRAME_CAP_KEY.data(), 0);
+    internal::sol_frame_cap_mirrored = key.mirrored;
+    if (!internal::sol_frame_cap_at_start.has_value()) {
+      internal::sol_frame_cap_at_start = (key.plugin_read == 1);
+    }
   }
   const bool cap_at_start = *internal::sol_frame_cap_at_start;
   if (const int key = (sol_frame_cap ? 1 : 0); internal::sol_frame_cap_mirrored != key) {
@@ -802,11 +804,12 @@ inline void MirrorRestartValues(bool sol_frame_cap, int shadow_map_size, bool fa
   bool shadow_pending = false;
   if ((RowsOffered() & plugin::RowBit(plugin::ROW_SHADOW_MAP)) != 0) {
     if (!internal::shadow_map_size_mirrored.has_value()) {
-      int key = 0;  // absent: the game's sizes
-      reshade::get_config_value(nullptr, internal::VALUES_SECTION.data(), internal::SHADOW_MAP_SIZE_KEY.data(), key);
-      internal::shadow_map_size_mirrored = key;
+      // Absent: the game's sizes.
+      const internal::ValuesKey key = internal::ReadValuesKey(internal::SHADOW_MAP_SIZE_KEY.data(), 0);
+      internal::shadow_map_size_mirrored = key.mirrored;
       if (!internal::shadow_map_size_at_start.has_value()) {
-        internal::shadow_map_size_at_start = ((key >= 0 && key <= plugin::SHADOW_MAP_SIZE_STEPS) ? key : 0);
+        internal::shadow_map_size_at_start =
+            ((key.plugin_read >= 0 && key.plugin_read <= plugin::SHADOW_MAP_SIZE_STEPS) ? key.plugin_read : 0);
       }
     }
     // This start's sizes: the key's, unless the plugin wrote nothing off DX11.

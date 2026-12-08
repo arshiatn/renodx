@@ -1092,6 +1092,22 @@ int main(int argc, char** argv) {
       CHECK(!link::SolFrameCapPending());
       link::internal::sol_frame_cap_at_start = false;
       present(false);
+      // Hand-edited text read as the plugin reads it (ProfileInt): `+1` and `0x1` are this start's 1, written back as
+      // the row's 0 and pending; `0X1` is 0 (no such prefix), written back, not pending.
+      for (const auto& [text, start_line, pending] :
+           {std::tuple{"+1", "engine value SolFrameCap: 0x0 at the next start (this start: 0x1)", true},
+            std::tuple{"0x1", "engine value SolFrameCap: 0x0 at the next start (this start: 0x1)", true},
+            std::tuple{"0X1", "engine value SolFrameCap: 0x0 at the next start (this start: 0x0)", false}}) {
+        config["Attila64Plugin.Values|SolFrameCap"] = text;
+        link::internal::sol_frame_cap_mirrored.reset();
+        link::internal::sol_frame_cap_at_start.reset();
+        logged.clear();
+        present(false);
+        CHECK(key("SolFrameCap") == "0" && logged.size() == 1 && lines(start_line) == 1
+              && link::SolFrameCapPending() == pending);
+      }
+      link::internal::sol_frame_cap_at_start = false;
+      present(false);
       // A key not 8 hex digits (hand-edited) is written again at the next find; a valid equal one is not.
       config["Attila64Plugin.Values|SOUND_DEFAULT_BUFFER_SIZE_IN_KB"] = "5da4";
       logged.clear();
@@ -1404,6 +1420,18 @@ int main(int argc, char** argv) {
             && !link::ShadowMapSizePending());
       link::MirrorRestartValues(false, 1, true);
       CHECK(shadow_key() == "1" && link::ShadowMapSizePending());
+      // Hand-edited text read as the plugin reads it (ProfileInt): `0x2` and `+2` are this start's 2, written back as
+      // the row's 0 and pending.
+      for (const char* text : {"0x2", "+2"}) {
+        config["Attila64Plugin.Values|ShadowMapSize"] = text;
+        link::internal::shadow_map_size_mirrored.reset();
+        link::internal::shadow_map_size_at_start.reset();
+        logged.clear();
+        link::MirrorRestartValues(false, 0, true);
+        CHECK(shadow_key() == "0" && logged.size() == 1
+              && lines("engine value ShadowMapSize: 0x0 at the next start (this start: 0x2)") == 1
+              && link::ShadowMapSizePending());
+      }
       // A start the plugin saw as not DX11 (a restart-only value with a key: NOT_DX11): nothing patched, so the row at
       // the key's 1 is pending; the same value APPLIED: not pending.
       link::internal::shadow_map_size_at_start = 1;
