@@ -1263,7 +1263,10 @@ int main(int argc, char** argv) {
       Check(ExitLogged(exits_before, "exit code 0x00000000: ended normally", false), "the helper's own end logged once");
     } else if (test.mode == SILENT) {
       Check(ExitLogged(exits_before, "the helper did not end within 5 s after the watcher ended it.", false), "STILL_ACTIVE said as not ended");
-      Check(!fake_still_active && !fail_exit_read, "both exit-code reads were the bridge's");
+      // The rescue's exit code is read once the rescue ended, which can come after the helper's line (a loaded PC): the
+      // watcher ends after both reads and the rescue's line.
+      Check(WaitForSingleObject(bridge.watcher, 8000) == WAIT_OBJECT_0 && !fake_still_active && !fail_exit_read,
+            "both exit-code reads were the bridge's");
       const std::unique_lock lock(exit_line_mutex);
       Check(last_rescue_line.find("was not freed (the rescue's exit code not read (error 5))") != std::string::npos,
             "the rescue's unread exit code said as such, not as the addon's end");
