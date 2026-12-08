@@ -36,5 +36,7 @@ void main(uint3 coords : SV_DispatchThreadID)
   const float after = t_after_foliage.Load(int3(coords.xy, 0)).x;
 #endif
   const bool marked = g_sss_foliage_bit > 0.f && (((uint)round(t_material.Load(int3(coords.xy, 0)).w * 255.f)) & (uint)g_sss_foliage_bit) != 0u;
+  // O2d's host contract (bend_sss_gpu.hlsli: sss_bend's steps shaders skip the light reads at Light Through Foliage 0):
+  // the only depth marked negative, and only with g_sss_foliage_light > 0.
   t_rw_depth[coords.xy] = (g_sss_foliage_light > 0.f && ((after != before && after == depth) || marked)) ? -depth : depth;
 }

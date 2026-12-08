@@ -20,7 +20,9 @@
 // 3. A red banner: its shadow lets Light Through Banners of the sun through (its occlusion its solid one's x 0.65, within
 //    0.12), its filter is the banner's colour over its brightest channel (Coloured Shadows: green and blue taken, red
 //    kept), none in the sun. Pharaoh's form (the sun at float 4, an sRGB colour, power 1): the same within 0.01; CONTROL: a
-//    decoy direction at Attila's float 1 read there must differ.
+//    decoy direction at Attila's float 1 read there must differ. Below 100% (R-887: 2/3 and 1/2 of 960 x 540): the same
+//    rules, the filter within 0.05 of 100%'s; CONTROL (must miss that): the found banner in render steps
+//    (sss_bend_extended_find_control3). The shadow is measured where the banner's part on screen casts it.
 // 4. Softer Away from the Caster: the penumbra each shadowed pixel gets is its caster's distance x tan(half the disk) in
 //    render pixels (median within 25% of the reference caster's), growing away from a pole; the softened shadow's edge
 //    widens with it. Softness 0 and the penumbra's texture not made: the sun draws read the occlusion (no pass softened it).
@@ -867,7 +869,7 @@ static void TestAutoThickness() {
   }
 }
 
-static void TestBanner() {
+static void TestBanner(const std::string& before_folder) {
   std::printf("3. Light Through Banners, Coloured Shadows\n");
   MakeDevice();
   const Vector sun = {0.2f, -0.6f, -0.77f};
@@ -883,15 +885,9 @@ static void TestBanner() {
   settings.thin_light = 0.f;
   settings.coloured = false;
   const auto solid = ReadView<uint8_t>(RunFrame(frame, settings));
-  // The banner's shadow on the ground, away from its edges (3 pixels in), and the ground in the sun.
   const Vector to_sun = {-frame.sun[0], -frame.sun[1], -frame.sun[2]};
   const UINT w = frame.camera.width;
   const UINT h = frame.camera.height;
-  std::vector<uint8_t> shadow(w * h, 0);
-  for (size_t pixel = 0; pixel < shadow.size(); ++pixel) {
-    float distance = 0.f;
-    if (frame.picture.hit[pixel] == -1 && Occluder(boxes, frame.picture.position[pixel], to_sun, 1e30f, &distance) >= 0) shadow[pixel] = 1;
-  }
   struct Means {
     double occlusion = 0.0;
     double solid = 0.0;
@@ -899,26 +895,48 @@ static void TestBanner() {
     int inner = 0;
     uint32_t sunlit_tint = 0;
   };
-  const auto measure = [&](const std::vector<uint8_t>& occlusion, const std::vector<uint32_t>& tint) {
+  // The banner's shadow on the ground of `render` (the outputs' rows `pitch` texels apart: below 100% the render's in the
+  // display's top-left), away from its edges (3 pixels in), and the ground in the sun. R-887 (ours): the shadow measured is
+  // the one the banner's part on screen casts (its caster point inside the render's view). Its top is above the screen's
+  // top edge (caster points up to y 1.06 in clip space), where no march over the depth sees it at any scale; with the
+  // whole banner's shadow the 3-pixel margin kept that ground at 640 x 360 (filter 0.808, at 100% too; 960 x 540 0.720).
+  // The ground in the sun stays the whole banner's.
+  const auto measure = [&](const Frame& render, UINT pitch, const std::vector<uint8_t>& occlusion, const std::vector<uint8_t>& solid_occlusion,
+                           const std::vector<uint32_t>& tint) {
+    const UINT render_w = render.camera.width;
+    const UINT render_h = render.camera.height;
+    const Picture& picture = render.picture;
+    std::vector<uint8_t> shadow(render_w * render_h, 0);
+    std::vector<uint8_t> on_screen(render_w * render_h, 0);
+    for (size_t pixel = 0; pixel < shadow.size(); ++pixel) {
+      float distance = 0.f;
+      if (picture.hit[pixel] != -1 || Occluder(boxes, picture.position[pixel], to_sun, 1e30f, &distance) < 0) continue;
+      shadow[pixel] = 1;
+      const Vector& ground = picture.position[pixel];
+      const auto clip = Project(render.camera, {ground[0] + (to_sun[0] * distance), ground[1] + (to_sun[1] * distance), ground[2] + (to_sun[2] * distance)});
+      if (clip[3] > 0.f && std::fabs(clip[0]) < clip[3] && std::fabs(clip[1]) < clip[3]) {
+        on_screen[pixel] = 1;
+      }
+    }
     Means means;
-    for (UINT y = 3; y + 3 < h; ++y) {
-      for (UINT x = 3; x + 3 < w; ++x) {
+    for (UINT y = 3; y + 3 < render_h; ++y) {
+      for (UINT x = 3; x + 3 < render_w; ++x) {
         bool all = true;
         bool none = true;
         for (int dy = -3; dy <= 3; ++dy) {
           for (int dx = -3; dx <= 3; ++dx) {
-            const uint8_t value = shadow[((y + dy) * w) + x + dx];
-            all = all && value != 0;
-            none = none && value == 0;
+            const size_t neighbour = ((y + dy) * render_w) + x + dx;
+            all = all && on_screen[neighbour] != 0;
+            none = none && shadow[neighbour] == 0;
           }
         }
-        const size_t pixel = (y * w) + x;
+        const size_t pixel = (y * pitch) + x;
         if (all) {
           means.occlusion += occlusion[pixel] / 255.0;
-          means.solid += solid[pixel] / 255.0;
+          means.solid += solid_occlusion[pixel] / 255.0;
           for (int channel = 0; channel < 3; ++channel) means.filter[channel] += ((tint[pixel] >> (8 * channel)) & 0xFF) / 255.0;
           ++means.inner;
-        } else if (none && frame.picture.hit[pixel] == -1) {
+        } else if (none && picture.hit[(y * render_w) + x] == -1) {
           means.sunlit_tint = std::max(means.sunlit_tint, tint[pixel] & 0xFFFFFFu);
         }
       }
@@ -929,7 +947,7 @@ static void TestBanner() {
     for (double& channel : means.filter) channel /= means.inner;
     return means;
   };
-  const Means attila = measure(occlusion, tint);
+  const Means attila = measure(frame, w, occlusion, solid, tint);
   std::printf("   %d shadow pixels: occlusion %.3f (solid %.3f), filter %.3f %.3f %.3f (expected 0 0.875 0.875), in the sun %06X\n", attila.inner,
               attila.occlusion, attila.solid, attila.filter[0], attila.filter[1], attila.filter[2], attila.sunlit_tint);
   // Bend's 4 lanes average a thin sheet's shadow (a lane shadows only where one of its samples meets it): the banner's
@@ -966,9 +984,9 @@ static void TestBanner() {
   settings.thin_light = 0.35f;
   settings.coloured = true;
   const auto pharaoh_occlusion = ReadView<uint8_t>(RunFrame(pharaoh, settings, true));
-  const Means pharaoh_means = measure(pharaoh_occlusion, ReadView<uint32_t>(sss::internal::runtime.objects.tint_srv.Get()));
+  const Means pharaoh_means = measure(frame, w, pharaoh_occlusion, solid, ReadView<uint32_t>(sss::internal::runtime.objects.tint_srv.Get()));
   pharaoh.sun_direction = 1;
-  const Means decoy_means = measure(ReadView<uint8_t>(RunFrame(pharaoh, settings, true)), ReadView<uint32_t>(sss::internal::runtime.objects.tint_srv.Get()));
+  const Means decoy_means = measure(frame, w, ReadView<uint8_t>(RunFrame(pharaoh, settings, true)), solid, ReadView<uint32_t>(sss::internal::runtime.objects.tint_srv.Get()));
   sss::internal::runtime.albedo_power = 2.f;
   std::printf("   Pharaoh (sun at float 4, sRGB colour): occlusion %.3f, filter %.3f %.3f %.3f, in the sun %06X; CONTROL the decoy at float 1: occlusion %.3f\n",
               pharaoh_means.occlusion, pharaoh_means.filter[0], pharaoh_means.filter[1], pharaoh_means.filter[2], pharaoh_means.sunlit_tint,
@@ -977,6 +995,52 @@ static void TestBanner() {
   for (int channel = 0; channel < 3; ++channel) CHECK(std::fabs(pharaoh_means.filter[channel] - attila.filter[channel]) < 0.01);
   CHECK(pharaoh_means.sunlit_tint == 0);
   CHECK(std::fabs(decoy_means.occlusion - attila.occlusion) > 0.1);
+
+  // R-887 (W8's rest; ours: case 3's rule below 100%, bars set before any run): the banner at 2/3 and 1/2 render scale
+  // of a 960 x 540 display (ScaledFrame: the render in the display's top-left; the steps shaders' thin_xy x ScreenStep
+  // reads its colour; 1/2 renders 100%'s 480 x 270, so its shadow keeps case 3's pixel count). Its filter within 0.05 of
+  // 100%'s a channel, its occlusion its solid one's x 0.65 within 0.12, none in the sun. CONTROL (must be 0.05 or more off
+  // in a channel): the found banner in render steps (run.ps1's sss_bend_extended_find_control3, case 11's W8 CONTROL) in
+  // the module's find steps shaders, its colour read 1 / share too far along the ray.
+  const ComPtr<ID3D11ComputeShader> render_find = LoadCso(before_folder + "\\sss_bend_extended_find_control3.cso");
+  constexpr UINT SCALED_W = 960;
+  constexpr UINT SCALED_H = 540;
+  for (const auto& [render_w, render_h] : {std::pair{640u, 360u}, std::pair{480u, 270u}}) {
+    auto& objects = sss::internal::runtime.objects;
+    const Frame scaled = ScaledFrame(SCALED_W, SCALED_H, render_w, render_h, boxes, sun);
+    twattila::frame_history::render_width = render_w;
+    twattila::frame_history::render_height = render_h;
+    settings.thin_light = 0.35f;
+    settings.coloured = true;
+    const auto scaled_occlusion = ReadView<uint8_t>(RunFrame(scaled, settings, true));
+    const auto scaled_tint = ReadView<uint32_t>(objects.tint_srv.Get());
+    const std::array<ComPtr<ID3D11ComputeShader>, 2> module_find = {objects.bend_extended_steps[2], objects.bend_extended_steps_short[2]};
+    objects.bend_extended_steps[2] = objects.bend_extended_steps_short[2] = render_find;
+    const auto control_occlusion = ReadView<uint8_t>(RunFrame(scaled, settings, true));
+    const auto control_tint = ReadView<uint32_t>(objects.tint_srv.Get());
+    objects.bend_extended_steps[2] = module_find[0];
+    objects.bend_extended_steps_short[2] = module_find[1];
+    settings.thin_light = 0.f;
+    settings.coloured = false;
+    const auto scaled_solid = ReadView<uint8_t>(RunFrame(scaled, settings));
+    twattila::frame_history::render_width = 0;
+    twattila::frame_history::render_height = 0;
+    const Frame render = MakeFrame(render_w, render_h, boxes, sun);
+    const Means at_scale = measure(render, SCALED_W, scaled_occlusion, scaled_solid, scaled_tint);
+    const Means control = measure(render, SCALED_W, control_occlusion, scaled_solid, control_tint);
+    std::printf("   W8 Coloured at %u x %u of %u x %u: %d shadow pixels, occlusion %.3f (solid %.3f), filter %.3f %.3f %.3f (100%%: %.3f %.3f %.3f), in the sun %06X;"
+                " CONTROL the found banner in render steps: filter %.3f %.3f %.3f\n",
+                render_w, render_h, SCALED_W, SCALED_H, at_scale.inner, at_scale.occlusion, at_scale.solid, at_scale.filter[0], at_scale.filter[1], at_scale.filter[2],
+                attila.filter[0], attila.filter[1], attila.filter[2], at_scale.sunlit_tint, control.filter[0], control.filter[1], control.filter[2]);
+    CHECK(std::fabs((at_scale.occlusion / at_scale.solid) - 0.65) < 0.12);
+    double control_off = 0.0;
+    for (int channel = 0; channel < 3; ++channel) {
+      CHECK(std::fabs(at_scale.filter[channel] - attila.filter[channel]) < 0.05);
+      control_off = std::max(control_off, std::fabs(control.filter[channel] - attila.filter[channel]));
+    }
+    CHECK(control_off >= 0.05);
+    CHECK(at_scale.sunlit_tint == 0);
+  }
 }
 
 // A half float's value (the penumbra's R16F; no infinities or NaNs there).
@@ -5897,7 +5961,7 @@ int main(int argc, char** argv) {
   if (mode != "--time-only") {
     TestRowsOff(argv[1]);
     TestAutoThickness();
-    TestBanner();
+    TestBanner(argv[1]);
     TestSofter();
     TestTorches();
     TestLightFormsCut(true);
