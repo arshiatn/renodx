@@ -285,8 +285,8 @@ inline constexpr size_t SOLDIER_DISPLAY = 0xc8;
 inline constexpr size_t SOLDIER_FLAGS = 0x11c;  // a byte
 // Bit 0 clear = dead, from one reader in the game's code: the function at 0xa56720 takes this record (rdx, kept in
 // rbx) and, only with the bit clear (0xa56786), divides the record's float at +0x118 by a game constant (0x4e8861c)
-// (elf_sites_test holds both instructions). The 32-bit game's flags bit 0 is the same rule. The code that clears the
-// bit when a soldier dies was not found: not proven (E), still to be seen in the game.
+// (elf_sites_test holds the test, the read and the divide). The 32-bit game's flags bit 0 is the same rule. The code
+// that clears the bit when a soldier dies was not found: not proven (E), still to be seen in the game.
 inline constexpr uint8_t SOLDIER_ALIVE = 1;
 inline constexpr size_t DISPLAY_SPRITE_DISTANCES = 0x370;
 // A soldier's height by its size, metres: the 32-bit add-on's estimates (graphics_hooks.hpp SOLDIER_HEIGHTS: a foot

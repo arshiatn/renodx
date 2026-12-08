@@ -285,6 +285,8 @@ int wmain(int argc, wchar_t** argv) {
            {0xa56725, {0x48, 0x89, 0xd3}, "sprite: the reader of the alive bit keeps the soldier's record (rdx) in rbx"},
            {0xa56786, {0xf6, 0x83, 0x1c, 0x01, 0x00, 0x00, 0x01, 0x75, 0x3a, 0xf3, 0x0f, 0x10, 0x8b, 0x18, 0x01, 0x00, 0x00},
             "sprite: only with bit 0 of the flags byte clear it reads the record's float at +0x118"},
+           {0xa56797, {0xf3, 0x0f, 0x5e, 0x0d, 0x7d, 0x1e, 0x43, 0x04},
+            "sprite: it divides that float by the game constant at 0x4e8861c (0xa5679f + 0x4431e7d)"},
            // The parallel effects row: the bytes the loader checks before it hooks its five guards, and each
            // instruction of the walk and of the per-type update whose number sites.h holds.
            {0x34e0130, {0x8b, 0x47, 0x14, 0x85, 0xc0}, "effects: the pool take's first bytes"},
