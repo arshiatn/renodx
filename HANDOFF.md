@@ -1565,6 +1565,8 @@
   group is in; R-1548 P3 unblocked; lands as c8b; code Fable Medium 110 / 220; 3 ATN questions answered by coord picks
   (yes / before R-1548 / yes; ATN may overrule). [ ] critic after the account switch. [x] 20:0x TOOL9 A12 READY
   (1783a8b8; b11 dry run: campaign steps wait only on the final build). [ ] f1552_1208 (R-1552 fix round) + pfx running.
+- [x] 20:10 ATN: 2 more subagents -> cap 4 Opus (no Fable yet). [ ] running: pfx_1208 (R-1597 / R-1598), f1552_1208
+  (R-1552 fix round), r1599_1208 (R-1599 faster-form study), rk_1208 R4r3 (R-801 GPU test).
 
 ## Working with ATN
 - Very short answers, short code comments. Deliver changed files as a zip in `C:\Users\arshi\Downloads` (game folder
