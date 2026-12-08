@@ -1534,6 +1534,13 @@
   d2rc4 merge, alone.
 - [x] GPU queue w9gq_1208 ended 17:57: lanes byte-identical to sequential (392 / 392), GPU-busy bar FAIL 7 % (expected).
 - [ ] foreign_sites.tsv: 5 PerfFix 7.7.1 sound rows (coord_\fs_sndk_m2.py) + x87 rows' low side 7-10 B late, after c1547k.
+- [x] 19:00 lane x87_1208 FREE at ebb581a18 (pushed, not merged): c4 bc8460bd9 R-1545, c5 cb4a8e518 R-1544 (sfi), c3f
+  fc4052c13 (reviews' fix list, mutants 6 / 6 killed), ebb581a18 R-915 removal on ATN's ruling; gates 0 failures; newest
+  lane DLL 888e5592. [ ] R-912 / R-913 / R-914 in-game rider in b11, then merge. [x] R-915 closed (removed).
+- [x] Re-checks: R-012 sound GO, R-1549 GO, R-1550 GO + R-1555 GO (one-line coord fixes), R-1548 2 MUST (kernel trace
+  would fault; whole-row refusal) -> new row R-1596 per-site refusal; R-1547 critic GO WITH 6 MUST + the joint slot
+  ruling (FORMS append-only in landing order); R-1552 critic GO WITH 4 MUST. [ ] fix rounds + Fable Medium code on ATN's go.
+- [ ] Next launches wait for ATN's go (launch queue: all_plans_1127.md R-1542 note 18:32); no agent running at 19:00.
 
 ## Working with ATN
 - Very short answers, short code comments. Deliver changed files as a zip in `C:\Users\arshi\Downloads` (game folder
