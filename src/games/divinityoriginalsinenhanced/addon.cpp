@@ -1096,6 +1096,7 @@ void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchain* swap
       .guides = ray_reconstruction || (traced && rays.path_tracing),
       .upscaler = upscaling ? twattila::anti_aliasing::UpscalerOf(aa.method) + 1 : 0u,
       .ray_reconstruction = ray_reconstruction ? aa.ray_reconstruction_preset + 1 : 0u,
+      .reflection_distance_hint = aa.reflection_distance_hint,
       .frame_format = twattila::frame_generation::Format(),
       .frame_backend = aa.frame_backend,
       .width = display.width,

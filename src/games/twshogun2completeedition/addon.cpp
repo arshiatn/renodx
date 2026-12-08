@@ -210,6 +210,7 @@ struct AaSliders {
   float render_scale = CUSTOM_RENDER_SCALE_DEFAULT;  // RenderScaleCustom: Custom, in percent
   float preset = NVSDK_NGX_DLSS_Hint_Render_Preset_K;  // Preset: the NGX value, PRESETS'
   float ray_reconstruction = 0.f;  // AntiAliasingRayReconstruction: off, NVIDIA's preset, D, E, F
+  float reflection_distance_hint = 1.f;  // AntiAliasingReflectionDistanceHint (upscaling.hpp BridgeUse)
   float frame_generation = 0.f;    // HelperFrameGeneration: off, 2x-6x, Dynamic
   float frame_backend = 0.f;       // FrameGenerationMethod: Auto, DLSS, FSR, XeSS
   float reflex = 0.f;              // off, on, on + boost (frame generation: always on)
@@ -1690,6 +1691,10 @@ void BuildRuntimeData() {
              "DLSS Ray Reconstruction cleans the ray-traced effects (Ray Tracing below): sharper, steadier.\n"
              "NVIDIA only; with a ray-traced effect on.",
              {"Off", "NVIDIA's preset", "D", "E", "F"}, {}, [] { return HelperUpscaling() && aa_sliders.method == 5.f; }),
+      choice("AntiAliasingReflectionDistanceHint", &aa_sliders.reflection_distance_hint, 1.f, "Reflection distance hint", aa_section,
+             "Without ray-traced reflections: tells Ray Reconstruction that reflections show the far distance.\n"
+             "Steadier water reflections while the camera moves.",
+             off_on, {}, [] { return HelperUpscaling() && DlssRayReconstruction(); }),
       choice("UpscalingDebugView", &aa_sliders.debug_view, 0.f, "Upscaling debug view", aa_section,
              "Motion Vectors: the motion the upscaler gets over the picture (colour: direction, brighter: faster).", {"Off", "Motion Vectors"}, {},
              HelperUpscaling),
@@ -2511,6 +2516,7 @@ void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchain* swap
       .ray_reconstruction = (any_rays && DlssRayReconstruction())
                                 ? RAY_RECONSTRUCTION_PRESETS[std::clamp(static_cast<int>(aa_sliders.ray_reconstruction), 0, 4)] + 1
                                 : 0u,
+      .reflection_distance_hint = aa_sliders.reflection_distance_hint != 0.f,
       .frame_format = twattila::frame_generation::Format(),
       .frame_backend = FRAME_BACKENDS[std::clamp(static_cast<int>(aa_sliders.frame_backend), 0, 3)],
       .debug_view = static_cast<uint32_t>(std::clamp(aa_sliders.debug_view, 0.f, 1.f)),
