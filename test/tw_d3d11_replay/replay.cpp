@@ -265,6 +265,110 @@ static std::vector<uint8_t> Bytes(const Frame& frame, const json& event, const s
   return frame.copies[static_cast<size_t>(index)].subresources[0].data;
 }
 
+// ---- GPU waits, stops and crumbs ------------------------------------------------------------------------------------
+
+// --debug-layer's stored messages printed ("debug <severity> #<id>: <text>") and cleared; with none stored, or no debug
+// layer, nothing.
+static void PrintDebugMessages() {
+  if (!info_queue) return;
+  constexpr std::array<const char*, 5> SEVERITIES = {"CORRUPTION", "ERROR", "WARNING", "INFO", "MESSAGE"};
+  for (UINT64 index = 0; index < info_queue->GetNumStoredMessages(); ++index) {
+    SIZE_T size = 0;
+    info_queue->GetMessage(index, nullptr, &size);
+    std::vector<uint8_t> bytes(size);
+    auto* message = reinterpret_cast<D3D11_MESSAGE*>(bytes.data());
+    if (FAILED(info_queue->GetMessage(index, message, &size))) continue;
+    const auto severity = static_cast<size_t>(message->Severity);
+    std::printf("  debug %s #%d: %.*s\n", (severity < SEVERITIES.size()) ? SEVERITIES[severity] : "?", static_cast<int>(message->ID),
+                static_cast<int>(message->DescriptionByteLength), message->pDescription);
+  }
+  if (const UINT64 dropped = info_queue->GetNumMessagesDiscardedByMessageCountLimit(); dropped != 0) {
+    std::printf("  debug: %llu messages dropped (the queue's limit)\n", static_cast<unsigned long long>(dropped));
+  }
+  info_queue->ClearStoredMessages();
+}
+
+// A readback or a GPU wait that failed. The device may be gone (its removed reason printed: S_OK = not removed), and
+// nothing read after it can be judged: before this stop a failed readback came back empty, and two empty ones compared
+// equal (the 12-08 02:51 hardware run's "second real-build replay: equal" lines). The run stops here with its own exit
+// code, which the jobs' verdicts read as INVALID, never as a verdict; stopping is the only safe response for a test exe
+// whose every later line would compare nothing.
+constexpr int EXIT_GPU_STOP = 9;
+[[noreturn]] static void GpuStop(const std::string& what, HRESULT result) {
+  const HRESULT removed = device->GetDeviceRemovedReason();
+  std::printf("GPU STOP: %s failed (0x%08X), device removed reason 0x%08X (%s): no verdict (exit %d)\n", what.c_str(),
+              static_cast<unsigned>(result), static_cast<unsigned>(removed), (removed == S_OK) ? "not removed" : "device lost", EXIT_GPU_STOP);
+  PrintDebugMessages();
+  std::exit(EXIT_GPU_STOP);
+}
+
+// The GPU idle: an event query ended, the context flushed, the query's GetData waited on (--settle's wait before a
+// sample's first stamp, --crumbs' after each step). Each 10 s of waiting prints a line, `what` naming the work waited for.
+// A GetData failure, a removed device or 30 s of waiting stops the run (GpuStop): the 12-08 03:55 hang's event query read
+// "not yet" for 43 s after the driver's Event 153 and never failed, so only the job's time stop ended that run.
+static void WaitIdle(const std::string& what) {
+  constexpr auto LONGEST_WAIT = std::chrono::seconds(30);
+  static ComPtr<ID3D11Query> idle;
+  if (!idle) {
+    const D3D11_QUERY_DESC desc = {.Query = D3D11_QUERY_EVENT};
+    if (const HRESULT result = device->CreateQuery(&desc, idle.GetAddressOf()); FAILED(result)) {
+      GpuStop(what + ": its event query's CreateQuery", result);
+    }
+  }
+  context->End(idle.Get());
+  context->Flush();
+  const auto start = std::chrono::steady_clock::now();
+  auto next_line = start + std::chrono::seconds(10);
+  for (HRESULT result = context->GetData(idle.Get(), nullptr, 0, 0); result != S_OK; result = context->GetData(idle.Get(), nullptr, 0, 0)) {
+    if (FAILED(result)) {
+      GpuStop(what + ": GetData", result);
+    }
+    if (const HRESULT removed = device->GetDeviceRemovedReason(); removed != S_OK) {
+      GpuStop(what + ": the wait (the device was removed while waiting)", removed);
+    }
+    const auto now = std::chrono::steady_clock::now();
+    if (now - start >= LONGEST_WAIT) {
+      GpuStop(std::format("{}: the wait ({} s without the GPU reaching it)", what, LONGEST_WAIT.count()), DXGI_ERROR_WAIT_TIMEOUT);
+    }
+    if (now >= next_line) {
+      std::printf("  waiting for %s: %.0f s\n", what.c_str(), std::chrono::duration<double>(now - start).count());
+      next_line += std::chrono::seconds(10);
+    }
+    std::this_thread::yield();
+  }
+  PrintDebugMessages();
+}
+
+// --crumbs (d2rc_1208): the 12-08 02:51 GPU reset came inside one unflushed batch of ao.draw's passes, which left no trace
+// of the pass it hung in. With --crumbs (the shader log's hooks installed) each draw-hosted replay's steps run one at a
+// time: before each step and after the event, the work issued so far is waited on (WaitIdle) and "crumb <event> <step>
+// done <ms> ms (run <n>)" printed: ms the wall time since the last crumb (the step's calls and its GPU work), run n the
+// event's nth replay in this process. The steps: "setup: make <id> (<kind> <size>, bind <flags>)" (a resource made,
+// with its bytes but a bound depth stencil), "setup: restore <id>" (Restore's CopyResource or upload), "setup: the
+// callback" (its work before its first pass), then each pass (before its first draw or dispatch, the hooks' OwnPass tag
+// changed). The 12-08 03:55 hang was in the one "setup" step these replace. "crumb startup ..." is the shader log's
+// probe draw (InstallShaderLog). The last crumb before a hang names the step before the one that hung.
+static bool crumbs = false;
+struct CrumbTrail {
+  std::string event;  // the event replaying (empty: none)
+  std::string pass;   // what was issued since the last crumb
+  int run = 0;
+  std::chrono::steady_clock::time_point since = {};
+};
+static CrumbTrail crumb_trail;
+static std::map<std::string, int> crumb_runs;  // by event: its replays so far
+
+// The crumb of the work since the last one; `next` the step that starts after it. Nothing outside a crumbed replay.
+static void Crumb(const std::string& next) {
+  if (crumb_trail.event.empty()) return;
+  WaitIdle(std::format("crumb {} {}", crumb_trail.event, crumb_trail.pass));
+  const auto now = std::chrono::steady_clock::now();
+  std::printf("  crumb %s %s done %.3f ms (run %d)\n", crumb_trail.event.c_str(), crumb_trail.pass.c_str(),
+              std::chrono::duration<double, std::milli>(now - crumb_trail.since).count(), crumb_trail.run);
+  crumb_trail.pass = next;
+  crumb_trail.since = now;
+}
+
 // ---- Resources from copies --------------------------------------------------------------------------------------------
 
 // `bound` (a host state's, d3d11_draw_replay.md 3.1): a depth-stencil texture stays one, made without data: Restore fills
@@ -279,6 +383,10 @@ static ComPtr<ID3D11Resource> Make(const Copy& copy, bool bound = false) {
     if (subresource.data.empty()) return nullptr;
     initial.push_back({subresource.data.data(), subresource.row_bytes, subresource.row_bytes * subresource.rows});
   }
+  Crumb(std::format("setup: make {} ({} {}, bind 0x{:X}{})", copy.id, copy.kind,
+                    ((copy.kind == "buffer") ? std::format("{} B", d["ByteWidth"].get<UINT>())
+                                             : std::format("{}x{} format {}", d["Width"].get<UINT>(), d["Height"].get<UINT>(), d["Format"].get<int>())),
+                    d["BindFlags"].get<UINT>(), (bound ? ", bound" : "")));
   if (copy.kind == "buffer") {
     const D3D11_BUFFER_DESC desc = {.ByteWidth = d["ByteWidth"], .Usage = D3D11_USAGE_DEFAULT, .BindFlags = d["BindFlags"],
                                     .MiscFlags = d["MiscFlags"].get<UINT>() & (D3D11_RESOURCE_MISC_DRAWINDIRECT_ARGS | D3D11_RESOURCE_MISC_BUFFER_ALLOW_RAW_VIEWS
@@ -328,6 +436,7 @@ static void Restore(const Frame& frame, ID3D11Resource* resource, const Copy* co
   if (!initial) {
     initial = Make(*copy);
   }
+  Crumb(std::format("setup: restore {}", copy->id));
   if (initial) {
     context->CopyResource(resource, initial.Get());
   } else {
@@ -377,41 +486,6 @@ static ID3D11Resource* Of(ID3D11View* view) {
   ComPtr<ID3D11Resource> resource;
   view->GetResource(resource.GetAddressOf());
   return resource.Get();  // the view holds it
-}
-
-// --debug-layer's stored messages printed ("debug <severity> #<id>: <text>") and cleared; with none stored, or no debug
-// layer, nothing.
-static void PrintDebugMessages() {
-  if (!info_queue) return;
-  constexpr std::array<const char*, 5> SEVERITIES = {"CORRUPTION", "ERROR", "WARNING", "INFO", "MESSAGE"};
-  for (UINT64 index = 0; index < info_queue->GetNumStoredMessages(); ++index) {
-    SIZE_T size = 0;
-    info_queue->GetMessage(index, nullptr, &size);
-    std::vector<uint8_t> bytes(size);
-    auto* message = reinterpret_cast<D3D11_MESSAGE*>(bytes.data());
-    if (FAILED(info_queue->GetMessage(index, message, &size))) continue;
-    const auto severity = static_cast<size_t>(message->Severity);
-    std::printf("  debug %s #%d: %.*s\n", (severity < SEVERITIES.size()) ? SEVERITIES[severity] : "?", static_cast<int>(message->ID),
-                static_cast<int>(message->DescriptionByteLength), message->pDescription);
-  }
-  if (const UINT64 dropped = info_queue->GetNumMessagesDiscardedByMessageCountLimit(); dropped != 0) {
-    std::printf("  debug: %llu messages dropped (the queue's limit)\n", static_cast<unsigned long long>(dropped));
-  }
-  info_queue->ClearStoredMessages();
-}
-
-// A readback or a GPU wait that failed. The device may be gone (its removed reason printed: S_OK = not removed), and
-// nothing read after it can be judged: before this stop a failed readback came back empty, and two empty ones compared
-// equal (the 12-08 02:51 hardware run's "second real-build replay: equal" lines). The run stops here with its own exit
-// code, which the jobs' verdicts read as INVALID, never as a verdict; stopping is the only safe response for a test exe
-// whose every later line would compare nothing.
-constexpr int EXIT_GPU_STOP = 9;
-[[noreturn]] static void GpuStop(const std::string& what, HRESULT result) {
-  const HRESULT removed = device->GetDeviceRemovedReason();
-  std::printf("GPU STOP: %s failed (0x%08X), device removed reason 0x%08X (%s): no verdict (exit %d)\n", what.c_str(),
-              static_cast<unsigned>(result), static_cast<unsigned>(removed), (removed == S_OK) ? "not removed" : "device lost", EXIT_GPU_STOP);
-  PrintDebugMessages();
-  std::exit(EXIT_GPU_STOP);
 }
 
 // `resource` read back in `like`'s packing (its subresources' rows); a staging copy that can't be made or mapped stops
@@ -468,34 +542,6 @@ static std::vector<std::vector<uint8_t>> Read(ID3D11Resource* resource, const Co
     out.push_back(std::move(data));
   }
   return out;
-}
-
-// The GPU idle: an event query ended, the context flushed, the query's GetData waited on (--settle's wait before a
-// sample's first stamp, --crumbs' after each pass). A failure stops the run (GpuStop); each 10 s of waiting prints a line,
-// `what` naming the work waited for.
-static void WaitIdle(const std::string& what) {
-  static ComPtr<ID3D11Query> idle;
-  if (!idle) {
-    const D3D11_QUERY_DESC desc = {.Query = D3D11_QUERY_EVENT};
-    if (const HRESULT result = device->CreateQuery(&desc, idle.GetAddressOf()); FAILED(result)) {
-      GpuStop(what + ": its event query's CreateQuery", result);
-    }
-  }
-  context->End(idle.Get());
-  context->Flush();
-  const auto start = std::chrono::steady_clock::now();
-  auto next_line = start + std::chrono::seconds(10);
-  for (HRESULT result = context->GetData(idle.Get(), nullptr, 0, 0); result != S_OK; result = context->GetData(idle.Get(), nullptr, 0, 0)) {
-    if (FAILED(result)) {
-      GpuStop(what + ": GetData", result);
-    }
-    if (const auto now = std::chrono::steady_clock::now(); now >= next_line) {
-      std::printf("  waiting for %s: %.0f s\n", what.c_str(), std::chrono::duration<double>(now - start).count());
-      next_line += std::chrono::seconds(10);
-    }
-    std::this_thread::yield();
-  }
-  PrintDebugMessages();
 }
 
 // ---- Bend's race map --------------------------------------------------------------------------------------------------
@@ -882,32 +928,6 @@ static std::vector<std::string> shader_log_lines;
 
 static void* ShaderLogOriginal(void* object, size_t slot) { return shader_log_originals[*reinterpret_cast<void***>(object)][slot]; }
 
-// --crumbs (d2rc_1208): the 12-08 02:51 GPU reset came inside one unflushed batch of ao.draw's passes, which left no trace
-// of the pass it hung in. With --crumbs (these hooks installed) each draw-hosted replay's passes run one at a time: before
-// a pass's first draw or dispatch (the hooks' OwnPass tag changed) and after the event, the work issued so far is waited
-// on (WaitIdle) and "crumb <event> <pass> done <ms> ms (run <n>)" printed: ms the wall time since the last crumb (the
-// pass's calls and its GPU work), "setup" the event's binds and restores before its first pass, run n the event's nth
-// replay in this process. The last crumb before a hang names the pass before the one that hung.
-static bool crumbs = false;
-struct CrumbTrail {
-  std::string event;  // the event replaying (empty: none)
-  std::string pass;   // what was issued since the last crumb
-  int run = 0;
-  std::chrono::steady_clock::time_point since = {};
-};
-static CrumbTrail crumb_trail;
-static std::map<std::string, int> crumb_runs;  // by event: its replays so far
-
-// The crumb of the work since the last one; `next` the pass that starts after it.
-static void Crumb(const std::string& next) {
-  WaitIdle(std::format("crumb {} {}", crumb_trail.event, crumb_trail.pass));
-  const auto now = std::chrono::steady_clock::now();
-  std::printf("  crumb %s %s done %.3f ms (run %d)\n", crumb_trail.event.c_str(), crumb_trail.pass.c_str(),
-              std::chrono::duration<double, std::milli>(now - crumb_trail.since).count(), crumb_trail.run);
-  crumb_trail.pass = next;
-  crumb_trail.since = now;
-}
-
 template <size_t SLOT>
 static HRESULT STDMETHODCALLTYPE CreateShaderHook(ID3D11Device* self, const void* code, SIZE_T size, ID3D11ClassLinkage* linkage, void** made) {
   using Create = HRESULT(STDMETHODCALLTYPE*)(ID3D11Device*, const void*, SIZE_T, ID3D11ClassLinkage*, void**);
@@ -984,10 +1004,32 @@ static std::array<void*, SHADER_LOG_SLOTS.size() - 3> DrawHooks() {
           reinterpret_cast<void*>(&DrawHook<11, VERSION, ID3D11Buffer*, UINT>)};
 }
 
+// `source` compiled for `target` (empty, printed: it failed).
+static std::vector<uint8_t> Compile(const std::string& source, const char* target) {
+  ComPtr<ID3DBlob> code;
+  ComPtr<ID3DBlob> errors;
+  if (FAILED(D3DCompile(source.data(), source.size(), nullptr, nullptr, nullptr, "main", target, 0, 0, code.GetAddressOf(), errors.GetAddressOf()))) {
+    std::printf("D3DCompile failed: %s\n", errors ? static_cast<const char*>(errors->GetBufferPointer()) : "");
+    return {};
+  }
+  const auto* bytes = static_cast<const uint8_t*>(code->GetBufferPointer());
+  return {bytes, bytes + code->GetBufferSize()};
+}
+
 // The hooks for `hooked_device` and `hooked_context` (main's device right after its creation, the self test's second
 // device); returns the slots written plus the bodies detoured, or none (printed): a third version of a body, or Detours
-// failed. Flushes the context and issues one empty Draw (no vertices) to read the bodies' versions.
+// failed, or the probe's vertex shader could not be made. Flushes the context and issues one valid draw of no vertices
+// (the state cleared after) to read the bodies' versions.
 static std::optional<size_t> InstallShaderLog(ID3D11Device* hooked_device, ID3D11DeviceContext* hooked_context) {
+  // The probe draw binds a vertex shader and a topology: the bare Draw(0, 0) it replaces failed the debug layer's
+  // #341 / #362 / #365 and preceded nvlddmkm 153 engine resets on the RTX 5090 (r052's 50ed09b8c; d2rc_1208's 03:55
+  // hang, the first wait after it). Made before the hooks below (a new device's shader log does not count it).
+  const auto probe_code = Compile("float4 main() : SV_Position { return 0; }", "vs_5_0");
+  ComPtr<ID3D11VertexShader> probe;
+  if (probe_code.empty() || FAILED(hooked_device->CreateVertexShader(probe_code.data(), probe_code.size(), nullptr, probe.GetAddressOf()))) {
+    std::printf("shader log: the probe draw's vertex shader could not be made\n");
+    return std::nullopt;
+  }
   size_t written = 0;
   const auto patch = [&](void* object, std::initializer_list<std::pair<size_t, void*>> hooks) {
     void** vtable = *reinterpret_cast<void***>(object);
@@ -1011,7 +1053,12 @@ static std::optional<size_t> InstallShaderLog(ID3D11Device* hooked_device, ID3D1
   void* const* table = *reinterpret_cast<void* const* const*>(hooked_context);
   for (const int step : {0, 1, 2}) {
     if (step == 1) hooked_context->Flush();
-    if (step == 2) hooked_context->Draw(0, 0);
+    if (step == 2) {
+      hooked_context->VSSetShader(probe.Get(), nullptr, 0);
+      hooked_context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_POINTLIST);
+      hooked_context->Draw(0, 0);
+      hooked_context->ClearState();
+    }
     for (size_t index = 3; index < SHADER_LOG_SLOTS.size(); ++index) {
       void* body = table[SHADER_LOG_SLOTS[index].first];
       auto& bodies = shader_log_bodies[index];
@@ -1779,6 +1826,7 @@ static ID3D11Resource* HostOutput(const Frame& frame, const json& event, const s
 // its finalize callback (:584-587). Returns its bypass; `posted`: its post callback ran.
 template <typename Data>
 static bool RunDraw(const auto& callback, const Data& data, const json& draw, bool* posted) {
+  Crumb("setup: the callback");
   mock::Device mock_device;
   mock_device.native = device;
   mock::CommandList commands;
@@ -2255,7 +2303,7 @@ static Replayed Replay(const Frame& frame, const json& event, Kept* kept, bool w
   }
   if (crumbs) {
     const std::string label = std::format("{}#{}", name, event["index"].get<int>());
-    crumb_trail = {.event = label, .pass = "setup", .run = ++crumb_runs[label], .since = std::chrono::steady_clock::now()};
+    crumb_trail = {.event = label, .pass = "setup: start", .run = ++crumb_runs[label], .since = std::chrono::steady_clock::now()};
   }
   Replayed out;
   try {
@@ -3103,17 +3151,6 @@ static const std::string SYNTHETIC_AO_SHADER = std::format(
     "Texture2D<float4> depth : register(t0); SamplerState depth_sampler : register(s0);"
     " struct In {{ {} }}; float4 main(In i) : SV_Target {{ return depth.SampleLevel(depth_sampler, i.uv, 0.f).rrrr; }}",
     SYNTHETIC_INTERPOLANTS);
-
-static std::vector<uint8_t> Compile(const std::string& source, const char* target) {
-  ComPtr<ID3DBlob> code;
-  ComPtr<ID3DBlob> errors;
-  if (FAILED(D3DCompile(source.data(), source.size(), nullptr, nullptr, nullptr, "main", target, 0, 0, code.GetAddressOf(), errors.GetAddressOf()))) {
-    std::printf("self test: D3DCompile failed: %s\n", errors ? static_cast<const char*>(errors->GetBufferPointer()) : "");
-    return {};
-  }
-  const auto* bytes = static_cast<const uint8_t*>(code->GetBufferPointer());
-  return {bytes, bytes + code->GetBufferSize()};
-}
 
 // A synthetic frame for each module: a ground plane and boxes seen from above at an angle (the depth), a camera in
 // Attila's layout, the sun's direction, a reflection target and an AO texture of noise.
@@ -4096,7 +4133,15 @@ int main(int argc, char** argv) {
   }
   // Right after the device, before any shader exists, so every create is seen (3.6); --crumbs' pass changes are the
   // hooks' too.
-  if ((log_shaders || crumbs || !option("--self-test").empty()) && !InstallShaderLog(device.Get(), context.Get())) return 2;
+  if (log_shaders || crumbs || !option("--self-test").empty()) {
+    const auto installing = std::chrono::steady_clock::now();
+    if (!InstallShaderLog(device.Get(), context.Get())) return 2;
+    if (crumbs) {
+      crumb_trail = {.event = "startup", .pass = "the shader log's probe draw", .run = 1, .since = installing};
+      Crumb("");
+      crumb_trail.event.clear();
+    }
+  }
   if (const auto csos = option("--race-map"); !csos.empty() && !LoadRaceMap(csos)) return 2;
   if (std::ranges::find(arguments, "--synthetic-ao") != arguments.end()) {
     const auto code = Compile(SYNTHETIC_AO_SHADER, "ps_5_0");
