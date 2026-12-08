@@ -632,6 +632,18 @@ class RtScene12 {
     // CLAS memory at most: the room starts at CLUSTER_ROOM (ATN's battles drew 8,000-21,000 a frame) and grows while a
     // frame fills 3/4 of it, up to CLUSTER_TIERS by the GPU's memory: all over 28 GB, 3/4 over 20 GB, a quarter over 12 GB,
     // else an eighth (4x unit size battles filled 262,144 with city walls left out).
+    // RENODX_TW_TEST_SET_POOL_UNITS=<units> (GPU harness, R-867's control): the sets' pool cut to that many 16-byte units
+    // (decimal, 1 .. SET_POOL_BYTES / 16), so the harness's few sets fill it; anything else ignored (the whole pool).
+    static const uint32_t set_pool_units = [] {
+      std::array<char, 16> text = {};
+      const DWORD length = GetEnvironmentVariableA("RENODX_TW_TEST_SET_POOL_UNITS", text.data(), static_cast<DWORD>(text.size()));
+      // 0: unset or empty; 16 or more: the size the value needs, nothing written.
+      if (length == 0 || length >= text.size()) return SET_POOL_BYTES / 16;
+      uint32_t units = 0;
+      const char* end = text.data() + length;
+      const auto [stop, error] = std::from_chars(text.data(), end, units);
+      return (error == std::errc() && stop == end && units >= 1 && units <= SET_POOL_BYTES / 16) ? units : (SET_POOL_BYTES / 16);
+    }();
     if (clusters_) {
       cluster_limit_ = (video_memory > (size_t{28} << 30))   ? CLUSTER_TIERS[0]
                        : (video_memory > (size_t{20} << 30)) ? CLUSTER_TIERS[1]
@@ -778,7 +790,7 @@ class RtScene12 {
         clusters_ = slot.compact && SUCCEEDED(slot.compact->Map(0, nullptr, reinterpret_cast<void**>(&slot.compact_data)))
                     && MakeClusterUpload(&slot, CLUSTER_STEP);
       }
-      free_set_units_.free = {{0, SET_POOL_BYTES / 16}};
+      free_set_units_.free = {{0, set_pool_units}};
       if (clusters_) free_templates_.free = {{0, static_cast<uint32_t>(TEMPLATE_POOL_BYTES / template_bytes_)}};
     }
     // The partitioned TLAS: an instance per static record (its index), per instanced mesh's instance and one for the
@@ -1400,6 +1412,9 @@ class RtScene12 {
 #if defined(RENODX_NVAPI_CLUSTERS)
     if (clusters_) {
       slow_report_ += std::format(", Mega Geometry {} clusters a frame ({})", cluster_room_, ClusterRoomBuffers());
+      if (set_pool_units != SET_POOL_BYTES / 16) {
+        slow_report_ += std::format(", its set pool cut to {} 16-byte units (RENODX_TW_TEST_SET_POOL_UNITS)", set_pool_units);
+      }
     }
 #endif
     slow_report_ += (tiled_pools_ ? "; pools and the Mega Geometry room reserved, mapped by use."
