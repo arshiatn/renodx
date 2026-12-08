@@ -1950,8 +1950,16 @@ void ReuseTexel(uint2 id) {
   const bool pairwise = (REUSE_SUSPECTS & REUSE_BIAS_PAIRWISE) != 0u;
   // R-162: with Own Sky Rays off a sky sample (no surface) is the texel's own technique's alone in 1 / M and G1 Basic. A
   // neighbour that a wall beside it blocks in that direction could not have made it, yet both counted it without a ray
-  // (step tops beside a taller box 1.2-1.4 % dark); G1 Raytraced's rays drop it already. A neighbour's sky sample is
-  // therefore not moved here, and 1 / M's own one is merged after the neighbours with M_total: its MIS weight 1.
+  // (step tops beside a taller box 1.2-1.4 % dark); G1 Raytraced's ray already gives such a neighbour p_k 0. A
+  // neighbour's sky sample is therefore not moved here, and 1 / M's own one is merged after the neighbours with M_total:
+  // its MIS weight 1. src: Lin et al. 2022 (GRIS) Eq. 19 (a sample its shift cannot map weighs 0) and Eq. 17 (the MIS
+  // weights of the techniques that can make y sum to 1); Wyman et al. 2023 Eq. 5.9 / 5.11. deviation: RTXDI-Library
+  // GI/SpatialResampling.hlsli:126-170 (Basic) counts every neighbour with ps > 0; ours takes a neighbour's shift of a
+  // sky sample as undefined, as without a ray it cannot tell whether that neighbour sees the direction. Not gated on
+  // PATH_SKY_APART: with Own Sky Rays on a sky candidate merges with weight 0 (PathTraceTexel), so no reservoir holds a
+  // weighted sky sample and the three parts add exact zeros (same picks, weights and M). Known residual: under Ray
+  // Reconstruction PathTraceTexel's history comes from a texel of the 2 x 2 block, merged by 1 / M without visibility:
+  // the same blindness at one texel's reach.
   const bool sky_own_only = !pairwise && (REUSE_SUSPECTS & REUSE_BIAS_RAYTRACED) == 0u;
 #if defined(MUTANT_R162_OWN_SKY_FIRST)
   const bool own_sky_last = false;
@@ -1959,6 +1967,8 @@ void ReuseTexel(uint2 id) {
   const bool own_sky_last = sky_own_only && (REUSE_SUSPECTS & REUSE_BIAS_BASIC) == 0u && all(own.hit_normal == 0.f);
 #endif
   Reservoir combined = (Reservoir)0;
+  // The own merge is written twice on purpose: first, today's order, weight and stream for every own sample but 1 / M's
+  // sky one; last (after the neighbours), that sky sample with M_total.
   if (!pairwise && !own_sky_last) {
     Merge(combined, own, ReuseTarget(origin, normal, own) * own.weight * own.count, Random(uint4(id, frame, DIM_REUSE_OWN)));
   }
@@ -2078,7 +2088,10 @@ void ReuseTexel(uint2 id) {
     // G1 (RTXDI's GI bias correction, our Jacobian rule): W = the weights' sum x p_chosen / (target x the sum of M_k p_k),
     // p_k the chosen sample's target at each merged texel (moved there as the merge moved it here), 0 where that texel
     // could not have made it: our 0.1-10 Jacobian cut from here to there, and with Raytraced where it does not see it. In
-    // Basic a sky pick is the texel's own (sky_own_only): no neighbour's p_k, Z its own M.
+    // Basic a sky pick is the texel's own (sky_own_only): no neighbour's p_k, Z its own M. src: Wyman et al. 2023 Eq. 5.9
+    // (p_k 0 where y cannot be shifted to k) with 5.11's confidence weights, so m_own(sky) = 1 (GRIS Eq. 17). deviation:
+    // RTXDI-Library GI/SpatialResampling.hlsli:126-170 sums ps x M over every neighbour; ours skips them for a sky pick
+    // (R-162 above). The test stays in the loop: hoisted, it reordered the Raytraced builds' DXIL.
     float chosen_target = target;
     float targets = target * own.count;
     [loop]
