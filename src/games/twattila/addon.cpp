@@ -2412,11 +2412,13 @@ void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchain* swap
           const std::filesystem::path framebridge = exe_dir.parent_path() / L"FrameBridge";
           framebridge_on = std::filesystem::exists(framebridge / L"helper64.exe", error)
                            && !twattila::start_files::FrameBridgeOff(framebridge / L"settings.txt");
-          // PerfFix's own line for them on (its other flag wave lines say why not), and no flagwave_off.txt from the
-          // start window's tick (S28 plugins.inc:200-211).
+          // PerfFix's own line for them installed (7.7.1: "flag wave on: <pack> carries flagwave\flag_wave.txt = 1";
+          // earlier: "flag wave: on ("; its other flag wave lines say why not), and no flagwave_off.txt from the start
+          // window's tick (S28 plugins.inc:200-211).
           bool flags_installed = false;
           twattila::start_files::ForEachLine(exe_dir / L"perffix64.log", [&flags_installed](std::string_view line) {
-            flags_installed = flags_installed || line.find(" flag wave: on (") != std::string_view::npos;
+            flags_installed = flags_installed || line.find(" flag wave on: ") != std::string_view::npos
+                              || line.find(" flag wave: on (") != std::string_view::npos;
           });
           waving_flags_on = flags_installed && !std::filesystem::exists(exe_dir / L"flagwave_off.txt", error);
           renodx::utils::log::i(std::format("[Total War] 64-bit Attila: Engine Performance Fix loaded: FrameBridge upscaling {}, waving flags {}",

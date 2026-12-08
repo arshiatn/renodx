@@ -426,6 +426,9 @@ $table['plugin_plain_empty'] = @{ addon = 'current'; args = 'd3d11 fixed upgrade
 $flagsOn = '01:37:48.419 flag wave: on (a pack carries flagwave\flag_wave.txt = 1; log: flagwave.log)'
 $perffixCases = [ordered]@{
   perffix_on = @{ bridge = $true; settings = @('addon=on'); log = @($flagsOn); result = 'on, waving flags on' }
+  perffix_on_771 = @{ bridge = $true; settings = @('addon=on'); result = 'on, waving flags on'
+                     log = @('01:37:48.419 flag wave on: a pack carries flagwave\flag_wave.txt = 1; the game''s prop shaders are made from ours',
+                             '01:37:48.420 flag wave: flags ON at start; Ctrl+Shift+F in game switches them off / on') }
   perffix_off = @{ bridge = $true; settings = @('frame_generation=on', 'ADDON=OFF'); log = @($flagsOn); flags_off = $true
                    result = 'off, waving flags off' }
   perffix_none = @{ bridge = $false; log = @('01:37:48.419 flag wave not installed: no loaded pack carries flagwave\flag_wave.txt (a flag pack does)')
