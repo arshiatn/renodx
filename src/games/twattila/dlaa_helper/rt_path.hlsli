@@ -177,6 +177,13 @@ static const float REUSE_W_CLAMP = 10.f;      // a sample's weight at most this 
 #else
 #define REUSE_SUSPECTS (reuse_tests & REUSE_TEST_VALIDATE_KEEP_LIGHT)
 #endif
+// gi_route_1208 (w8pt_1208, ATN Q50 (c)): new routes behind their own defines, today's route the default until each is
+// proven (then the default, today's a CONTROL_* define): PATH_TAIL_SKY (R-117 (b), PathRadiance's last vertex),
+// PATH_SHORT_RANGE=<m> (R-575 (b), its first vertex, with Validate's rule; 0.3 = CONTACT_RANGE). R-103 (b)'s
+// PATH_SKY_REVALIDATE was dropped (ATN 12-08). Their lab arms and controls (gi_route_1208.md 4.1, tests only):
+// LAB_TAIL_OPEN=<0|1> (C1 / C2 / JZ: the tail's open share forced, no ray), MUTANT_TAIL_X3 (C5: today's tail x 3),
+// MUTANT_TAIL_COIN (C6: a per-frame coin, p 0.5, no ray), MUTANT_SHORT_NO_DIRECT (C4: a continued short hit drops its
+// own sun and lights), LAB_SHORT_NO_VALIDATE_RULE (JN / C8: R-575 (b) without Validate's rule).
 // The fidelity fixes' controls (11-26 wave 3; -D in a build of its own: a lab stem swap, the WARP tests, or a whole control
 // helper from build.ps1 with RENODX_TW_CONTROL_DEFINES, which it announces; one build A / B against the shipped one,
 // never a player's): CONTROL_TARGET_PAST_RANGE (X02, ReuseTarget), CONTROL_HISTORY_NO_DEPTH
@@ -850,11 +857,29 @@ bool ProbeScreen(uint vertex) {
 #define PATH_BOUNCES path_bounces
 #endif
 
+#if defined(PATH_TAIL_SKY) || defined(MUTANT_TAIL_X3) || defined(MUTANT_TAIL_COIN)
+float FirstRange();  // below (R-117 (b)'s tail ray); the off build keeps hab's function order, so its DXIL stays hab's
+#define TAIL_OPEN_TIMES * tail_open
+#else
+#define TAIL_OPEN_TIMES
+#endif
+#if defined(PATH_SHORT_RANGE)
+#define SHORT_GO_ON(value) value,
+#else
+#define SHORT_GO_ON(value)
+#endif
+#if defined(PATH_SHORT_RANGE) || defined(MUTANT_SHORT_NO_DIRECT)
+#define SCREEN_ROUTE_AND screen_route &&
+#else
+#define SCREEN_ROUTE_AND
+#endif
+
 // The light arriving along a ray (`first_distance`: how far its first surface is, 1e30: none; `first_normal` its normal;
 // `sky_calibration`: SkyCalibration's, for the sky it meets first; `path`: its path id, rt_scene.hlsli DIM_*; `may_relearn`:
-// CACHE_RELEARN of its hits leave the cache out).
+// CACHE_RELEARN of its hits leave the cache out; `short_go_on`: with PATH_SHORT_RANGE a first surface nearer than it skips
+// the screen's light, the Light Bounce's paths and the probe's camera rays that stand for them).
 float3 PathRadiance(float3 origin, float3 direction, float range, float3 sky_calibration, uint2 seed, uint path, bool may_relearn,
-                    out float first_distance, out float3 first_normal) {
+                    SHORT_GO_ON(bool short_go_on) out float first_distance, out float3 first_normal) {
   first_distance = 1e30f;
   first_normal = 0.f;
   float3 radiance = 0.f;
@@ -956,7 +981,17 @@ float3 PathRadiance(float3 origin, float3 direction, float range, float3 sky_cal
     // moved such a sample with a Jacobian of 1 and without ContactShade's re-scale, as if it were the sky (PT DI step 2's
     // reference suite, G0). The reflections' keep none (their Validate asks the screen alone of them).
     if (vertex == 0u && may_relearn) first_normal = normal;
-    if (PROBE_SCREEN(vertex) && HitLight(position, normal, light_there, PROBE_CACHE() && !relearn && query.CommittedRayT() >= CacheCellSize(position))) {
+    // R-575 (b) (gi_route_1208.md 3.2): a first surface nearer than PATH_SHORT_RANGE skips the screen's light, which lacks
+    // that face's own bounce (at a concave junction mostly the receiver's), and takes the unseen route: its own sun and
+    // lights, the path going on. src: NVIDIA SHaRC docs Integration.md:143 (no cached answer for a segment shorter than
+    // its voxel), RTXPT PathTracerSHaRC.hlsli:272-276, Mueller et al. 2021 (NRC) sec. 3.4, Fig. 12; ours: the screen
+    // route under that rule, the threshold ContactShade's CONTACT_RANGE (where reference round 2 put part of the gap).
+#if defined(PATH_SHORT_RANGE)
+    const bool screen_route = !(short_go_on && vertex == 0u && query.CommittedRayT() < PATH_SHORT_RANGE);
+#elif defined(MUTANT_SHORT_NO_DIRECT)
+    const bool screen_route = true;
+#endif
+    if (SCREEN_ROUTE_AND PROBE_SCREEN(vertex) && HitLight(position, normal, light_there, PROBE_CACHE() && !relearn && query.CommittedRayT() >= CacheCellSize(position))) {
       radiance += throughput * light_there;
 #if defined(PATH_PROBE)
       if (vertex == 0u) {
@@ -1002,14 +1037,46 @@ float3 PathRadiance(float3 origin, float3 direction, float range, float3 sky_cal
     const float transmittance = ((record_flags & (RECORD_MASKED | RECORD_GRASS)) == RECORD_MASKED) ? LEAF_TRANSMITTANCE : (((record_flags & RECORD_THIN) != 0u) ? THIN_TRANSMITTANCE : 0.f);
     const float3 behind = position - normal * offset;
     const float3 emitted = UnseenLight(surface, behind, normal, albedo, transmittance,
-                                       uint4(seed, frame, DIM_PATH_LIGHTS + path * 32u + vertex * 2u));
+                                       uint4(seed, frame, DIM_PATH_LIGHTS + path * 32u + vertex * 2u))
+#if defined(MUTANT_SHORT_NO_DIRECT)
+                           * (screen_route ? 1.f : 0.f)
+#endif
+        ;
+    // R-117 (b) (gi_route_1208.md 3.1, ATN Q50): the tail's open share. At the last vertex the path adds its surface's
+    // base colour x KeptShade, the light of an open surface in shade (ATN's debug29 unseen-surface model); inside a
+    // closed space the truth is ~0 (closed harness boxes x9.46 at 1 bounce). V: the ray the loop would trace next (its
+    // origin, leaf / cloth pass and direction draws, unused at the last vertex today) finds no surface within
+    // FirstRange, PT Ambient's open-sky reach (a deviation from the next ray's bounce_range: the tail stands for its
+    // open shade). ours: no NVIDIA tracer has a tail model (RTXPT PathTracerHandleHit.hlsli:395-414 truncates cleanly,
+    // arm C2); V is the paths' own visibility, SURFACE_OCCLUDED.
+#if defined(PATH_TAIL_SKY) || defined(MUTANT_TAIL_X3) || defined(MUTANT_TAIL_COIN)
+    float tail_open = 1.f;
+    if (vertex == PATH_BOUNCES) {
+#if defined(MUTANT_TAIL_X3)
+      tail_open = 3.f;
+#elif defined(MUTANT_TAIL_COIN)
+      tail_open = (Random(uint4(seed, frame, DIM_PATH_THROUGH + path * 32u + vertex * 2u + 1u)) < 0.5f) ? 1.f : 0.f;
+#elif defined(LAB_TAIL_OPEN)
+      tail_open = LAB_TAIL_OPEN;
+#else
+      const bool tail_through = transmittance > 0.f && Random(uint4(seed, frame, DIM_PATH_THROUGH + path * 32u + vertex * 2u)) < transmittance;
+      const float3 tail_direction = CosineDirection(tail_through ? -normal : normal,
+                                                    Random(uint4(seed, frame, DIM_PATH_DIRECTION + path * 32u + vertex * 2u)),
+                                                    Random(uint4(seed, frame, DIM_PATH_DIRECTION + path * 32u + vertex * 2u + 1u)));
+      if (SURFACE_OCCLUDED(tail_through ? behind : LeavingOrigin(surface, direction, offset, query.CommittedRayT()), tail_direction,
+                           FirstRange())) {
+        tail_open = 0.f;
+      }
+#endif
+    }
+#endif
 #if defined(PATH_PROBE)
     if (vertex == 0u) {
       probe_emitted += throughput * emitted;
     } else {
       probe_deeper += throughput * emitted;
     }
-    if (vertex == PATH_BOUNCES) probe_deeper += throughput * albedo * shade.rgb;
+    if (vertex == PATH_BOUNCES) probe_deeper += throughput * albedo * shade.rgb TAIL_OPEN_TIMES;
 #endif
     if (!unseen) {
       unseen = true;
@@ -1024,7 +1091,7 @@ float3 PathRadiance(float3 origin, float3 direction, float range, float3 sky_cal
 #endif
     }
     if (vertex == PATH_BOUNCES) {
-      radiance += throughput * (emitted + albedo * shade.rgb);
+      radiance += throughput * (emitted + albedo * shade.rgb TAIL_OPEN_TIMES);
       break;
     }
     radiance += throughput * emitted;
@@ -1302,6 +1369,13 @@ float Validate(inout Reservoir previous, float3 origin, bool contact) {
   // normal): it keeps its light. HitLight would take a surface the screen shows beside its reach point for it (no sun), or
   // where none, OpenSky(normalize(0)): NaN, a W-clamp firefly.
   if (contact && all(previous.hit_normal == 0.f)) return 0.f;
+  // R-575 (b)'s rule: a bounce sample nearer than PATH_SHORT_RANGE came by the unseen route, which HitLight does not take,
+  // so it keeps its stored light, count and weight, as the sky sample does and as TORCH_REGIR keeps its light. src:
+  // RTXDI-Library GI/TemporalResampling.hlsli:172, GI/Reservoir.hlsli:229 (the stored radiance kept, never re-read);
+  // ours: the distance test. Its risk: a light change at such a hit ages out by REUSE_HISTORY only.
+#if defined(PATH_SHORT_RANGE) && !defined(LAB_SHORT_NO_VALIDATE_RULE)
+  if (contact && any(previous.hit_normal != 0.f) && hit_distance < PATH_SHORT_RANGE) return 0.f;
+#endif
   // The cache's answer at the face of its stored normal, from a cell's size away at least (a reflection sample the screen
   // answered stored none: no face to look up).
   float3 light_now;
@@ -1472,7 +1546,7 @@ void PathTraceTexel(uint2 id) {
                                                        : Random(uint4(id, frame, DIM_FIRST_DIRECTION + path * 2u + 1u)));
     float first_distance;
     float3 first_normal;
-    const float3 sample_light = PathRadiance(origin, direction, first_range, sky_calibration, id, path, true,
+    const float3 sample_light = PathRadiance(origin, direction, first_range, sky_calibration, id, path, true, SHORT_GO_ON(true)
                                              first_distance, first_normal)
                                 * ContactShade(first_distance);
     arriving += sample_light;
@@ -1723,7 +1797,7 @@ void ProbeTexel(uint2 id) {
     float3 first_normal;
     if (camera_rays) {
       const float3 direction = CosineDirection(normal, Random(uint4(id, frame, DIM_PROBE_DIRECTION + ray * 2u)), Random(uint4(id, frame, DIM_PROBE_DIRECTION + ray * 2u + 1u)));
-      const float3 arriving = PathRadiance(origin, direction, first_range, sky_calibration, id, 33u + ray, true, first_distance, first_normal);
+      const float3 arriving = PathRadiance(origin, direction, first_range, sky_calibration, id, 33u + ray, true, SHORT_GO_ON(true) first_distance, first_normal);
       if (probe_left != 0u) {
         left_marks += (float)probe_left;
         continue;
@@ -1732,7 +1806,7 @@ void ProbeTexel(uint2 id) {
       valid += 1.f;
       continue;
     }
-    const float3 light_leaving = PathRadiance(position.xyz + normal * 0.05f, -normal, 0.1f, 1.f, id, 33u + ray, true, first_distance, first_normal);
+    const float3 light_leaving = PathRadiance(position.xyz + normal * 0.05f, -normal, 0.1f, 1.f, id, 33u + ray, true, SHORT_GO_ON(false) first_distance, first_normal);
     const bool met = first_distance > 0.03f && first_distance < 0.07f;
     if (!met || (kind == PROBE_SEEN && !probe_seen) || (kind != PROBE_SEEN && probe_seen)) continue;
     valid += 1.f;
@@ -2309,7 +2383,7 @@ void ReflectReservoirTexel(uint2 id) {
   if (dot(normal, direction) > 0.f) {
     float first_distance;
     float3 first_normal;
-    const float3 sample_light = PathRadiance(origin, direction, 1.0e4f, 1.f, pixel, 32u, false, first_distance, first_normal);
+    const float3 sample_light = PathRadiance(origin, direction, 1.0e4f, 1.f, pixel, 32u, false, SHORT_GO_ON(false) first_distance, first_normal);
     if (first_distance < 1e29f) {
       Reservoir candidate;
       candidate.hit = origin + direction * first_distance;
@@ -2427,7 +2501,7 @@ void ReflectPixel(uint2 id) {
     if (traced) {
       float first_distance;
       float3 first_normal;
-      const float3 sample_light = PathRadiance(origin, direction, 1.0e4f, 1.f, id, 16u + sample, false, first_distance, first_normal);
+      const float3 sample_light = PathRadiance(origin, direction, 1.0e4f, 1.f, id, 16u + sample, false, SHORT_GO_ON(false) first_distance, first_normal);
       if (first_distance < 1e29f) {
         gathered += ThroughFog(sample_light, origin, origin + direction * first_distance) * weight;
         weights += weight;
