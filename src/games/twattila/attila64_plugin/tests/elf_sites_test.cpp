@@ -112,7 +112,8 @@ int wmain(int argc, wchar_t** argv) {
     if (site.kind == SITE_CALL) {
       // The whole window in the game file, byte by byte (no decoder): fld dword [rsp + d] is d9 /0, fstp d9 /3,
       // fild word [rsp + d] df /0, each with an 8- or 32-bit offset; fpatan d9 f3, fsincos d9 fb. The table's words
-      // are those offsets in the kernel's order, its end the window's.
+      // are those offsets in the kernel's order, its end the window's. The call-only form sort_result: the 8-byte
+      // load of [rsp + SORT_RESULT_SLOT] into xmm2, then a float load into xmm0 and one into xmm1 from one base.
       const CallSite& call = *std::ranges::find(CALL_SITES, site.label, &CallSite::label);
       const HeldRange& range = *std::ranges::find(HELD_RANGES, site.label, &HeldRange::label);
       uint32_t cursor = site.address;
@@ -148,6 +149,29 @@ int wmain(int argc, wchar_t** argv) {
         const bool fsin = opcode(0xfe);
         const int32_t result = slot(FSTP);
         shape = fsin && call.word_count == 1 && in == call.words[0] && result == in;
+      } else if (call.form == FORM_SORT_RESULT) {
+        constexpr std::array<uint8_t, 6> RESULT_LOAD = {0xf3, 0x0f, 0x7e, 0x54, 0x24, SORT_RESULT_SLOT};
+        const bool result_load = std::memcmp(at(cursor), RESULT_LOAD.data(), RESULT_LOAD.size()) == 0;
+        cursor += RESULT_LOAD.size();
+        // movss xmmN, dword [base + d]: f3, no REX prefix or one with B alone, 0f 10, an 8- or 32-bit offset, and a
+        // SIB byte without an index when the base's low bits are 4. The base register's number, else NO_SLOT.
+        const auto float_load = [&](uint8_t xmm) {
+          const uint8_t rex = (((*at(cursor + 1) & 0xf0) == 0x40) ? *at(cursor + 1) : uint8_t{0});
+          const uint32_t opcode_at = cursor + ((rex != 0) ? 2 : 1);
+          const uint8_t modrm = *at(opcode_at + 2);
+          const uint8_t offset_kind = modrm >> 6;
+          const bool sib = (modrm & 7) == 4;
+          if (*at(cursor) != 0xf3 || (rex & 0x0e) != 0 || *at(opcode_at) != 0x0f || *at(opcode_at + 1) != 0x10
+              || (offset_kind != 1 && offset_kind != 2) || ((modrm >> 3) & 7) != xmm
+              || (sib && *at(opcode_at + 3) != 0x24)) {
+            return NO_SLOT;
+          }
+          cursor = opcode_at + 3 + (sib ? 1 : 0) + ((offset_kind == 1) ? 1 : 4);
+          return int32_t{(modrm & 7) | ((rex & 1) << 3)};
+        };
+        const int32_t first_base = float_load(0);
+        const int32_t second_base = float_load(1);
+        shape = result_load && first_base != NO_SLOT && first_base == second_base && call.word_count == 0;
       } else {
         const int32_t in = slot(FLD);
         const bool fsincos = opcode(0xfb);
@@ -156,8 +180,10 @@ int wmain(int argc, wchar_t** argv) {
         shape = call.form == FORM_SINCOS && fsincos && call.word_count == 3 && in == call.words[0]
                 && cos == call.words[1] && sin == call.words[2];
       }
-      Expect(shape && cursor == call.window_end && site.length == 8 + (2 * call.word_count) && site.row == ROW_GAME_CODE,
-             "the call site's window is the form's x87 instructions on the table's slots, ending at the table's end");
+      Expect(shape && cursor == call.window_end
+                 && site.length == ((call.form < FORM_MATHS_COUNT) ? 8 + (2 * call.word_count) : 6)
+                 && site.row == ROW_GAME_CODE,
+             "the call site's window is the form's instructions on the table's slots, ending at the table's end");
       Expect(range.lo == site.address && range.hi == call.window_end && range.row == site.row
                  && HeldRangeUnchanged(range, false) && HeldRangeUnchanged(range, true),
              "the call site's held range is its whole window, with the game's bytes");

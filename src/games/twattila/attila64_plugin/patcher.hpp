@@ -51,7 +51,8 @@ struct SiteCheck {
 // way in at +16: lengths 12..15 would overlap that (a sites.h row of that length needs the plugin's own trampoline).
 // A patch is one instruction's immediate, or whole instructions rewritten in place (sites.h CODE_PATCHES). A
 // mid-function site holds the plugin's own jump, a hand-made stub's site too.
-// A call site holds a call through a pointer slot, a jmp short and one to three int16 words (game_code.hpp).
+// A call site holds a call through a pointer slot, a jmp short and one to three int16 words, or (a call-only form)
+// the call alone (game_code.hpp).
 // A check site is only compared, so its window bounds it. A data site is one 32-bit value.
 // SITES is indexed by label (main.cpp's applied sites too).
 // A page of code memory. WriteNearCode puts the first page's access back over the whole block it wrote, which is right
@@ -65,7 +66,7 @@ static_assert([] {
 }());
 inline constexpr uint8_t PATCH_SITE_LONGEST = 14;
 inline constexpr uint8_t RAW_STUB_SITE_LONGEST = 8;
-inline constexpr uint8_t CALL_SITE_SHORTEST = 10;
+inline constexpr uint8_t CALL_SITE_SHORTEST = 6;
 inline constexpr uint8_t CALL_SITE_LONGEST = 14;
 inline constexpr uint8_t DATA_SITE_BYTES = sizeof(uint32_t);
 static_assert([] {
@@ -91,7 +92,7 @@ static_assert([] {
   }
   return true;
 }(), "a hook site is 5..11 bytes, what the loader's entry hook can take; a patch site 1..14; a mid-function site 5..15; "
-     "a hand-made stub's site 5..8; a check site 1..15; a data site exactly 4; a call site 10..14");
+     "a hand-made stub's site 5..8; a check site 1..15; a data site exactly 4; a call site 6..14");
 // A stored data value is never put back (main.cpp's withdraw loop skips the kind): nothing else of its row can fail
 // after it.
 static_assert(std::ranges::all_of(SITES, [](const Site& data) {

@@ -1161,20 +1161,40 @@ inline constexpr std::array<uint8_t, 0xd18> MATHS_KERNELS = {
     /* +0xd08 */ 0x5e, 0xc0, 0x9c, 0xa9, 0x7a, 0xe1, 0xe8, 0x3f,
     /* +0xd10 */ 0x18, 0x2d, 0x44, 0x54, 0xfb, 0x21, 0xe9, 0x3f,
 };
+// The sort result kernel (the call-only form sort_result), by hand. The formation sort calls a function that stores
+// its result as two floats at [rsp + SORT_RESULT_SLOT] and loads both at once with movq xmm2, qword ptr [rsp + ..]:
+// an 8-byte load right behind two 4-byte stores, which the CPU cannot forward from the store buffer (Intel 64 and
+// IA-32 Architectures Optimization Reference Manual, "Store Forwarding": a load is forwarded from one store that
+// holds all of its bytes), so it waits for both stores to reach the cache. The site's movq becomes a call of this
+// kernel, which loads the two floats one by one, each from the store that holds it, and leaves in xmm2 what the movq
+// leaves: the two floats and zeros above. Its other register, xmm1, is dead there: the game's next instruction but
+// one loads xmm1 whole and nothing in between reads it (the generator checks those two instructions' shape).
+// It reads the game's frame 8 bytes higher (its own return address), writes no memory but that return address below
+// the game's rsp (the function has calls and no operand below rsp), no flag and no general register.
+// movss xmm2, dword ptr [rsp + 0x30]; movss xmm1, dword ptr [rsp + 0x34]; unpcklps xmm2, xmm1; ret
+inline constexpr std::array<uint8_t, 16> SORT_RESULT_KERNEL = {0xf3, 0x0f, 0x10, 0x54, 0x24, 0x30, 0xf3, 0x0f,
+                                                               0x10, 0x4c, 0x24, 0x34, 0x0f, 0x14, 0xd1, 0xc3};
+static_assert(SORT_RESULT_KERNEL[5] == SORT_RESULT_SLOT + 8 && SORT_RESULT_KERNEL[11] == SORT_RESULT_SLOT + 12,
+              "the sort result kernel reads the site's slot behind its return address");
+// The kernel block: the maths kernels, then the sort result kernel at the next 16 bytes (one fetch block).
+inline constexpr size_t SORT_RESULT_ENTRY = (MATHS_KERNELS.size() + 15) & ~size_t{15};
+inline constexpr size_t KERNEL_BLOCK_BYTES = SORT_RESULT_ENTRY + SORT_RESULT_KERNEL.size();
 // Each form's kernel in the block (what its pointer slot holds), and the Ziv leaf: in xmm0 = |A| and xmm1 = the part
 // of E that does not scale with A; out eax = the float's bits and ZF = 1 when it passes; it writes rax, rcx, rdx,
 // xmm0-xmm4 and the flags.
-inline constexpr std::array<uint16_t, FORM_COUNT> MATHS_ENTRIES = {0x0, 0x440, 0x300, 0x7c0};
+inline constexpr std::array<uint16_t, FORM_COUNT> MATHS_ENTRIES = {0x0, 0x440, 0x300, 0x7c0, SORT_RESULT_ENTRY};
+static_assert(FORM_SORT_RESULT == FORM_MATHS_COUNT && FORM_COUNT == FORM_MATHS_COUNT + 1);
 inline constexpr uint16_t ZIV_LEAF = 0x8c0;
 // The kernels' one-shot bytes, in the plugin's own data (never in code memory: LEAD_GAP_BYTES below) on a cache line
 // of their own, since every kernel call of every thread reads one. Each is written once (the kernel tests it first),
 // by whichever thread comes first: the FP state at the first call that missed the fast path's FP gate, and per form
-// its first fast-path store. hooks.hpp's TickEntry logs them. Not counters.
+// its first fast-path store (a maths form; a call-only form has one path and no latch). hooks.hpp's TickEntry logs
+// them. Not counters.
 struct alignas(64) MathsLatches {
   std::atomic<uint8_t> fp_state_seen = 0;
   std::atomic<uint16_t> fp_control_word = 0;
   std::atomic<uint32_t> mxcsr = 0;
-  std::array<std::atomic<uint8_t>, FORM_COUNT> used = {};
+  std::array<std::atomic<uint8_t>, FORM_MATHS_COUNT> used = {};
 };
 // The kernels write plain bytes at these offsets (a form's "used" byte at 8 + its number).
 static_assert(offsetof(MathsLatches, fp_state_seen) == 0 && offsetof(MathsLatches, fp_control_word) == 2
@@ -1186,20 +1206,26 @@ inline constexpr std::array<uint16_t, 2> MATHS_LATCH_ADDRESSES = {0x92a, 0x955};
 static_assert(std::ranges::all_of(MATHS_LATCH_ADDRESSES, [](uint16_t offset) {
   return MATHS_KERNELS[offset - 2] == 0x48 && MATHS_KERNELS[offset - 1] == 0xb8;
 }));
-// Each kernel starts with lea rsp, [rsp - 0xc8].
-static_assert(std::ranges::all_of(MATHS_ENTRIES, [](uint16_t entry) {
+// Each maths kernel starts with lea rsp, [rsp - 0xc8].
+static_assert(std::all_of(MATHS_ENTRIES.begin(), MATHS_ENTRIES.begin() + FORM_MATHS_COUNT, [](uint16_t entry) {
   constexpr std::array<uint8_t, 8> FRAME = {0x48, 0x8d, 0xa4, 0x24, 0x38, 0xff, 0xff, 0xff};
   return std::equal(FRAME.begin(), FRAME.end(), MATHS_KERNELS.begin() + entry);
 }));
-// A site's written bytes: the call (its displacement counts from its end), the jmp short and the words.
+// A site's written bytes: the call (its displacement counts from its end); a maths form's site then the jmp short
+// and the words, a call-only form's site nothing more.
 inline constexpr size_t CALL_SITE_SLOT_END = 6;
 inline constexpr size_t CALL_SITE_FIXED_BYTES = 8;
 static_assert(std::ranges::all_of(CALL_SITES, [](const CallSite& call) {
   const Site& site = SITES[call.label];
-  return site.kind == SITE_CALL && site.row == ROW_GAME_CODE && call.form < FORM_COUNT
-         && site.length == CALL_SITE_FIXED_BYTES + (sizeof(int16_t) * call.word_count)
-         && call.window_end >= site.address + site.length && call.window_end - (site.address + CALL_SITE_FIXED_BYTES) < 0x80;
-}), "each call site is a SITE_CALL site of the game code row that holds its words, its window's end in a jmp short's reach");
+  if (site.kind != SITE_CALL || site.row != ROW_GAME_CODE || call.form >= FORM_COUNT
+      || call.window_end < site.address + site.length) {
+    return false;
+  }
+  if (call.form >= FORM_MATHS_COUNT) return site.length == CALL_SITE_SLOT_END && call.word_count == 0;
+  return site.length == CALL_SITE_FIXED_BYTES + (sizeof(int16_t) * call.word_count)
+         && call.window_end - (site.address + CALL_SITE_FIXED_BYTES) < 0x80;
+}), "each call site is a SITE_CALL site of the game code row: a maths form's holds its words, its window's end in a "
+    "jmp short's reach; a call-only form's is the call alone");
 static_assert(static_cast<size_t>(std::ranges::count(SITES, SITE_CALL, &Site::kind)) == CALL_SITES.size(),
               "CALL_SITES names every SITE_CALL site");
 
