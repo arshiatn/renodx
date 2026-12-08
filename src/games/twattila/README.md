@@ -4,6 +4,11 @@
 
 - Tested on one PC (AMD CPU, NVIDIA GPU): untested on other CPUs.
 
+## Dev, faster torch shadows (2026-12-08; built only, not stamped, not installed, not run in game)
+
+- Faster: Torch and Fire Shadows at Length 240 (the default) at 100% render scale and at DLSS Balanced, up to 1.6 ms at
+  4K (RTX 5090). The shadows look the same. Other render scales unchanged.
+
 ## Dev, camera jumps (2026-12-04; built only, not stamped, not installed, not run in game)
 
 - Fixed: after a camera jump (a minimap click, a unit card, a settlement picked from a list), TAA, DLAA /
