@@ -4095,7 +4095,7 @@ void ConfigureAddon() {
         .default_value = 3.f,
         .label = "Output",
         .section = "Output (Restart Required)",
-        .tooltip = "Auto: scRGB with Windows HDR on, else SDR. Default.\n"
+        .tooltip = "Auto: HDR10 with Windows HDR on, else SDR. Default.\n"
                    "HDR10: 10-bit. scRGB: 16-bit. SDR: displays without HDR (all fixes and options stay).",
         .labels = {"HDR10", "scRGB", "SDR", "Auto"},
         .is_global = true,
@@ -4105,12 +4105,6 @@ void ConfigureAddon() {
     twattila::output_encoding::Configure({
         .shader_encoding = &shader_injection.swap_chain_encoding,
         .setting = value,
-        .hdr_encoding = [](int output) {
-          if (output != twattila::output_encoding::AUTO) return output;
-          // Frame generation on from the start: HDR10, the frames need no pass of their own (twattila/frame_generation.hpp).
-          const bool frame_generation = twattila::feature_settings::Upscaling(aa_sliders) && aa_sliders.frame_generation != 0.f;
-          return frame_generation ? twattila::output_encoding::HDR10 : twattila::output_encoding::SCRGB;
-        },
         .first_start_without_hdr = &ApplySdrPreset,
         .recommended_preset = &ApplyPsychoRecommended2500,
     });

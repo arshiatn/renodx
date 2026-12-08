@@ -562,7 +562,7 @@ void ConfigureAddon() {
         .label = "Output",
         .section = "Output (Restart Required)",
         .tooltip = "HDR10: 10-bit. scRGB: 16-bit. HDR frame generation always uses HDR10.\n"
-                   "SDR: displays without HDR (all fixes and options stay). Auto (default): scRGB with Windows HDR on, else SDR.",
+                   "SDR: displays without HDR (all fixes and options stay). Auto (default): HDR10 with Windows HDR on, else SDR.",
         .labels = {"HDR10", "scRGB", "SDR", "Auto"},
         .is_global = true,
     };
@@ -570,8 +570,6 @@ void ConfigureAddon() {
     twattila::output_encoding::Configure({
         .shader_encoding = &shader_injection.swap_chain_encoding,
         .setting = static_cast<int>(setting->GetValue()),
-        // The helper's frame generation takes scRGB too (its frames converted to HDR10: fg_hdr10), as Attila's.
-        .hdr_encoding = [](int output) { return (output == twattila::output_encoding::HDR10) ? twattila::output_encoding::HDR10 : twattila::output_encoding::SCRGB; },
         .first_start_without_hdr = &ApplySdrPreset,
         .recommended_preset = &ApplyRecommendedPreset,
         .log_name = "[Rome]",

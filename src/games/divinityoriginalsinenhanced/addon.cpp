@@ -1209,7 +1209,7 @@ void ConfigureAddon() {
         .default_value = static_cast<float>(twattila::output_encoding::AUTO),
         .label = "Output",
         .section = "Output (Restart Required)",
-        .tooltip = "Auto: scRGB with Windows HDR on, else SDR (default).\n"
+        .tooltip = "Auto: HDR10 with Windows HDR on, else SDR (default).\n"
                    "HDR10: 10-bit. scRGB: 16-bit. SDR: displays without HDR.",
         .labels = {"HDR10", "scRGB", "SDR", "Auto"},
         .is_global = true,
