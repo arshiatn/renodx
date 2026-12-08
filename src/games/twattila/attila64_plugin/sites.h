@@ -64,6 +64,21 @@ enum SiteLabel : uint8_t {
   LABEL_NODE_CLEARS_ENTRY,
   LABEL_LIST_WARM_ENTRY,
   LABEL_HANDOVER_POINT_2,
+  LABEL_X87_ATAN2_846F6F,
+  LABEL_X87_ATAN2_847073,
+  LABEL_X87_ATAN2_84718F,
+  LABEL_X87_ATAN2_848EB6,
+  LABEL_X87_ATAN2_3003052,
+  LABEL_X87_ATAN2_30030D7,
+  LABEL_X87_ATAN2_30033C5,
+  LABEL_X87_ATAN2_796691,
+  LABEL_X87_SINCOS_7984CB,
+  LABEL_X87_SINCOS_798544,
+  LABEL_X87_ATAN2_7987F2,
+  LABEL_X87_SINCOS_95A610,
+  LABEL_X87_SINCOS_95A6DF,
+  LABEL_X87_ATAN2_849FF3,
+  LABEL_X87_SINCOS_780342,
   LABEL_COUNT
 };
 inline constexpr std::array<const char*, LABEL_COUNT> LABEL_WORDS = {
@@ -75,7 +90,10 @@ inline constexpr std::array<const char*, LABEL_COUNT> LABEL_WORDS = {
     "PAIRS_ENTRY", "CONTACT_ENTRY", "SPRITE_SHADOWS", "SHADOW_BUILD",
     "PARTS_PROLOGUE", "PARTS_CALL", "CHECK_ENTRY", "TICK_ENTRY",
     "ANIM_PAGES", "HANDOVER_POINT_1", "NODE_CLEARS_ENTRY", "LIST_WARM_ENTRY",
-    "HANDOVER_POINT_2",
+    "HANDOVER_POINT_2", "X87_ATAN2_846F6F", "X87_ATAN2_847073", "X87_ATAN2_84718F",
+    "X87_ATAN2_848EB6", "X87_ATAN2_3003052", "X87_ATAN2_30030D7", "X87_ATAN2_30033C5",
+    "X87_ATAN2_796691", "X87_SINCOS_7984CB", "X87_SINCOS_798544", "X87_ATAN2_7987F2",
+    "X87_SINCOS_95A610", "X87_SINCOS_95A6DF", "X87_ATAN2_849FF3", "X87_SINCOS_780342",
 };
 
 // HOOK: a function's first whole instructions, replaced by the loader's entry hook. PATCH: one instruction's
@@ -85,8 +103,10 @@ inline constexpr std::array<const char*, LABEL_COUNT> LABEL_WORDS = {
 // (game_code.hpp), not a C++ function; the game code they stand on is a HELD range. CHECK: whole instructions
 // compared only, nothing written (a branch or a RIP-relative operand among them is no matter). DATA: a 4-byte value
 // in the game's zero-filled data: checked like a site's bytes, zero at the plugin's init, and stored directly, not
-// through the loader.
-enum SiteKind : uint8_t { SITE_HOOK, SITE_PATCH, SITE_MID, SITE_RAW_STUB, SITE_CHECK, SITE_DATA };
+// through the loader. CALL: the first bytes of a window of whole x87 instructions, replaced by
+// `call qword [rip + slot]; jmp short <window end>; the slot words`, reaching a maths kernel of game_code.hpp
+// through a pointer slot in code near the game; the whole window is its HELD range.
+enum SiteKind : uint8_t { SITE_HOOK, SITE_PATCH, SITE_MID, SITE_RAW_STUB, SITE_CHECK, SITE_DATA, SITE_CALL };
 
 // One replaced range. window = memory [address - SITE_MARGIN, address + length + SITE_MARGIN), the rest zero.
 struct Site {
@@ -98,7 +118,7 @@ struct Site {
   std::array<uint8_t, (2 * SITE_MARGIN) + SITE_MAX_LENGTH> window = {};
 };
 
-inline constexpr std::array<Site, 33> SITES = {{
+inline constexpr std::array<Site, 48> SITES = {{
     {
         .address = 0x3416d50,
         .length = 5,
@@ -495,11 +515,220 @@ inline constexpr std::array<Site, 33> SITES = {{
             0x00, 0x00, 0x48, 0x8b, 0x0f, 0x48, 0x8b, 0x49, 0x28, 0x8b, 0xb0, 0x00, 0x00, 0x00, 0x00,
         },
     },
+    {
+        .address = 0x846f6f,
+        .length = 12,
+        .row = ROW_GAME_CODE,
+        .label = LABEL_X87_ATAN2_846F6F,
+        .kind = SITE_CALL,
+        .window = {
+            0x80, 0x00, 0x00, 0x00, 0xf3, 0x0f, 0x11, 0x44, 0x24, 0x0c, 0xf3, 0x0f, 0x11, 0x4c, 0x24, 0x08,
+            0xd9, 0x44, 0x24, 0x0c, 0xd9, 0x44, 0x24, 0x08, 0xd9, 0xf3, 0xd9, 0x5c, 0x24, 0x0c, 0xf3, 0x0f,
+            0x10, 0x44, 0x24, 0x0c, 0xf3, 0x0f, 0x59, 0x05, 0xd1, 0xc3, 0xf4, 0x02, 0x00, 0x00, 0x00,
+        },
+    },
+    {
+        .address = 0x847073,
+        .length = 12,
+        .row = ROW_GAME_CODE,
+        .label = LABEL_X87_ATAN2_847073,
+        .kind = SITE_CALL,
+        .window = {
+            0x2e, 0xda, 0x76, 0x3d, 0xf3, 0x0f, 0x11, 0x4c, 0x24, 0x0c, 0xf3, 0x0f, 0x11, 0x44, 0x24, 0x08,
+            0xd9, 0x44, 0x24, 0x0c, 0xd9, 0x44, 0x24, 0x08, 0xd9, 0xf3, 0xd9, 0x5c, 0x24, 0x0c, 0xf3, 0x0f,
+            0x10, 0x44, 0x24, 0x0c, 0xf3, 0x0f, 0x59, 0x05, 0xcd, 0xc2, 0xf4, 0x02, 0x00, 0x00, 0x00,
+        },
+    },
+    {
+        .address = 0x84718f,
+        .length = 12,
+        .row = ROW_GAME_CODE,
+        .label = LABEL_X87_ATAN2_84718F,
+        .kind = SITE_CALL,
+        .window = {
+            0x2e, 0xda, 0x76, 0x3d, 0xf3, 0x0f, 0x11, 0x4c, 0x24, 0x0c, 0xf3, 0x0f, 0x11, 0x44, 0x24, 0x08,
+            0xd9, 0x44, 0x24, 0x0c, 0xd9, 0x44, 0x24, 0x08, 0xd9, 0xf3, 0xd9, 0x5c, 0x24, 0x0c, 0xf3, 0x0f,
+            0x10, 0x44, 0x24, 0x0c, 0xf3, 0x0f, 0x59, 0x05, 0xb1, 0xc1, 0xf4, 0x02, 0x00, 0x00, 0x00,
+        },
+    },
+    {
+        .address = 0x848eb6,
+        .length = 12,
+        .row = ROW_GAME_CODE,
+        .label = LABEL_X87_ATAN2_848EB6,
+        .kind = SITE_CALL,
+        .window = {
+            0x11, 0x8c, 0x24, 0x9c, 0x00, 0x00, 0x00, 0xf3, 0x0f, 0x11, 0x84, 0x24, 0x98, 0x00, 0x00, 0x00,
+            0xd9, 0x84, 0x24, 0x9c, 0x00, 0x00, 0x00, 0xd9, 0x84, 0x24, 0x98, 0x00, 0x00, 0x00, 0xd9, 0xf3,
+            0xd9, 0x9c, 0x24, 0x9c, 0x00, 0x00, 0x00, 0xf3, 0x0f, 0x10, 0x84, 0x24, 0x00, 0x00, 0x00,
+        },
+    },
+    {
+        .address = 0x3003052,
+        .length = 12,
+        .row = ROW_GAME_CODE,
+        .label = LABEL_X87_ATAN2_3003052,
+        .kind = SITE_CALL,
+        .window = {
+            0x11, 0x84, 0x24, 0xb8, 0x00, 0x00, 0x00, 0xf3, 0x0f, 0x11, 0x8c, 0x24, 0xa0, 0x00, 0x00, 0x00,
+            0xd9, 0x84, 0x24, 0xb8, 0x00, 0x00, 0x00, 0xd9, 0x84, 0x24, 0xa0, 0x00, 0x00, 0x00, 0xd9, 0xf3,
+            0xd9, 0x9c, 0x24, 0xb8, 0x00, 0x00, 0x00, 0xf3, 0x0f, 0x10, 0x84, 0x24, 0x00, 0x00, 0x00,
+        },
+    },
+    {
+        .address = 0x30030d7,
+        .length = 12,
+        .row = ROW_GAME_CODE,
+        .label = LABEL_X87_ATAN2_30030D7,
+        .kind = SITE_CALL,
+        .window = {
+            0x11, 0x84, 0x24, 0xb8, 0x00, 0x00, 0x00, 0xf3, 0x0f, 0x11, 0x8c, 0x24, 0xa0, 0x00, 0x00, 0x00,
+            0xd9, 0x84, 0x24, 0xb8, 0x00, 0x00, 0x00, 0xd9, 0x84, 0x24, 0xa0, 0x00, 0x00, 0x00, 0xd9, 0xf3,
+            0xd9, 0x9c, 0x24, 0xb8, 0x00, 0x00, 0x00, 0xf3, 0x0f, 0x10, 0x84, 0x24, 0x00, 0x00, 0x00,
+        },
+    },
+    {
+        .address = 0x30033c5,
+        .length = 12,
+        .row = ROW_GAME_CODE,
+        .label = LABEL_X87_ATAN2_30033C5,
+        .kind = SITE_CALL,
+        .window = {
+            0x11, 0x84, 0x24, 0xb8, 0x00, 0x00, 0x00, 0xf3, 0x0f, 0x11, 0x8c, 0x24, 0xa0, 0x00, 0x00, 0x00,
+            0xd9, 0x84, 0x24, 0xb8, 0x00, 0x00, 0x00, 0xd9, 0x84, 0x24, 0xa0, 0x00, 0x00, 0x00, 0xd9, 0xf3,
+            0xd9, 0x9c, 0x24, 0xb8, 0x00, 0x00, 0x00, 0xf3, 0x0f, 0x10, 0x84, 0x24, 0x00, 0x00, 0x00,
+        },
+    },
+    {
+        .address = 0x796691,
+        .length = 12,
+        .row = ROW_GAME_CODE,
+        .label = LABEL_X87_ATAN2_796691,
+        .kind = SITE_CALL,
+        .window = {
+            0x0f, 0x10, 0x48, 0x04, 0xf3, 0x0f, 0x11, 0x44, 0x24, 0x64, 0xf3, 0x0f, 0x11, 0x4c, 0x24, 0x60,
+            0xd9, 0x44, 0x24, 0x64, 0xd9, 0x44, 0x24, 0x60, 0xd9, 0xf3, 0xd9, 0x5c, 0x24, 0x64, 0xf3, 0x0f,
+            0x10, 0x44, 0x24, 0x64, 0xf3, 0x0f, 0x59, 0x05, 0xaf, 0xcc, 0xff, 0x02, 0x00, 0x00, 0x00,
+        },
+    },
+    {
+        .address = 0x7984cb,
+        .length = 14,
+        .row = ROW_GAME_CODE,
+        .label = LABEL_X87_SINCOS_7984CB,
+        .kind = SITE_CALL,
+        .window = {
+            0x02, 0xf3, 0x0f, 0x10, 0x44, 0x24, 0x38, 0xf3, 0x0f, 0x11, 0x84, 0x24, 0xf4, 0x00, 0x00, 0x00,
+            0xd9, 0x84, 0x24, 0xf4, 0x00, 0x00, 0x00, 0xd9, 0xfb, 0xd9, 0x9c, 0x24, 0xec, 0x00, 0x00, 0x00,
+            0xd9, 0x9c, 0x24, 0xf0, 0x00, 0x00, 0x00, 0xf3, 0x0f, 0x10, 0x84, 0x24, 0xec, 0x00, 0x00,
+        },
+    },
+    {
+        .address = 0x798544,
+        .length = 14,
+        .row = ROW_GAME_CODE,
+        .label = LABEL_X87_SINCOS_798544,
+        .kind = SITE_CALL,
+        .window = {
+            0x00, 0xf3, 0x0f, 0x10, 0x54, 0x24, 0x3c, 0xf3, 0x0f, 0x11, 0x94, 0x24, 0xf4, 0x00, 0x00, 0x00,
+            0xd9, 0x84, 0x24, 0xf4, 0x00, 0x00, 0x00, 0xd9, 0xfb, 0xd9, 0x9c, 0x24, 0xec, 0x00, 0x00, 0x00,
+            0xd9, 0x9c, 0x24, 0xf0, 0x00, 0x00, 0x00, 0xf3, 0x0f, 0x10, 0x94, 0x24, 0xec, 0x00, 0x00,
+        },
+    },
+    {
+        .address = 0x7987f2,
+        .length = 12,
+        .row = ROW_GAME_CODE,
+        .label = LABEL_X87_ATAN2_7987F2,
+        .kind = SITE_CALL,
+        .window = {
+            0x11, 0x84, 0x24, 0xf4, 0x00, 0x00, 0x00, 0xf3, 0x0f, 0x11, 0x8c, 0x24, 0xf0, 0x00, 0x00, 0x00,
+            0xd9, 0x84, 0x24, 0xf4, 0x00, 0x00, 0x00, 0xd9, 0x84, 0x24, 0xf0, 0x00, 0x00, 0x00, 0xd9, 0xf3,
+            0xd9, 0x9c, 0x24, 0xf4, 0x00, 0x00, 0x00, 0xf3, 0x0f, 0x10, 0x84, 0x24, 0x00, 0x00, 0x00,
+        },
+    },
+    {
+        .address = 0x95a610,
+        .length = 14,
+        .row = ROW_GAME_CODE,
+        .label = LABEL_X87_SINCOS_95A610,
+        .kind = SITE_CALL,
+        .window = {
+            0x24, 0x10, 0xf3, 0x0f, 0x58, 0x35, 0xe6, 0x12, 0x52, 0x04, 0xf3, 0x0f, 0x11, 0x44, 0x24, 0x74,
+            0xd9, 0x44, 0x24, 0x74, 0xd9, 0xfb, 0xd9, 0x5c, 0x24, 0x6c, 0xd9, 0x5c, 0x24, 0x70, 0xf3, 0x0f,
+            0x10, 0x44, 0x24, 0x6c, 0xf3, 0x0f, 0x10, 0x5c, 0x24, 0x70, 0x0f, 0x28, 0xe1, 0xf3, 0x00,
+        },
+    },
+    {
+        .address = 0x95a6df,
+        .length = 14,
+        .row = ROW_GAME_CODE,
+        .label = LABEL_X87_SINCOS_95A6DF,
+        .kind = SITE_CALL,
+        .window = {
+            0x24, 0x10, 0xf3, 0x0f, 0x58, 0x35, 0x0b, 0x12, 0x52, 0x04, 0xf3, 0x0f, 0x11, 0x44, 0x24, 0x74,
+            0xd9, 0x44, 0x24, 0x74, 0xd9, 0xfb, 0xd9, 0x5c, 0x24, 0x6c, 0xd9, 0x5c, 0x24, 0x70, 0xf3, 0x0f,
+            0x10, 0x44, 0x24, 0x6c, 0xf3, 0x0f, 0x10, 0x5c, 0x24, 0x70, 0x0f, 0x28, 0xe1, 0xf3, 0x00,
+        },
+    },
+    {
+        .address = 0x849ff3,
+        .length = 12,
+        .row = ROW_GAME_CODE,
+        .label = LABEL_X87_ATAN2_849FF3,
+        .kind = SITE_CALL,
+        .window = {
+            0x2e, 0xda, 0x76, 0x5f, 0xf3, 0x0f, 0x11, 0x4c, 0x24, 0x14, 0xf3, 0x0f, 0x11, 0x44, 0x24, 0x10,
+            0xd9, 0x44, 0x24, 0x14, 0xd9, 0x44, 0x24, 0x10, 0xd9, 0xf3, 0xd9, 0x5c, 0x24, 0x14, 0xf3, 0x0f,
+            0x10, 0x44, 0x24, 0x14, 0xf3, 0x0f, 0x59, 0x05, 0x4d, 0x93, 0xf4, 0x02, 0x00, 0x00, 0x00,
+        },
+    },
+    {
+        .address = 0x780342,
+        .length = 14,
+        .row = ROW_GAME_CODE,
+        .label = LABEL_X87_SINCOS_780342,
+        .kind = SITE_CALL,
+        .window = {
+            0x2a, 0xc0, 0xf3, 0x0f, 0x59, 0x05, 0x94, 0x30, 0x01, 0x03, 0xf3, 0x0f, 0x11, 0x44, 0x24, 0x0c,
+            0xd9, 0x44, 0x24, 0x0c, 0xd9, 0xfb, 0xd9, 0x5c, 0x24, 0x04, 0xd9, 0x5c, 0x24, 0x08, 0xf3, 0x0f,
+            0x10, 0x44, 0x24, 0x04, 0xf3, 0x0f, 0x10, 0x5c, 0x24, 0x08, 0xf3, 0x41, 0x0f, 0x10, 0x00,
+        },
+    },
+}};
+
+enum MathsForm : uint8_t { FORM_ATAN2, FORM_SINCOS, FORM_COUNT };
+inline constexpr std::array<const char*, FORM_COUNT> FORM_WORDS = {"atan2", "sincos"};
+// One SITE_CALL site: its kernel's form, the int16 rsp displacements its kernel reads at [return address + 2]
+// (atan2: y, x, result in y; sincos: in, cos, sin), and where its jmp short lands.
+struct CallSite {
+  uint8_t label = 0;
+  uint8_t form = 0;
+  uint8_t word_count = 0;
+  std::array<int16_t, 3> words = {};
+  uint32_t window_end = 0;
+};
+inline constexpr std::array<CallSite, 15> CALL_SITES = {{
+    {.label = LABEL_X87_ATAN2_846F6F, .form = FORM_ATAN2, .word_count = 2, .words = {12, 8}, .window_end = 0x846f7d},
+    {.label = LABEL_X87_ATAN2_847073, .form = FORM_ATAN2, .word_count = 2, .words = {12, 8}, .window_end = 0x847081},
+    {.label = LABEL_X87_ATAN2_84718F, .form = FORM_ATAN2, .word_count = 2, .words = {12, 8}, .window_end = 0x84719d},
+    {.label = LABEL_X87_ATAN2_848EB6, .form = FORM_ATAN2, .word_count = 2, .words = {156, 152}, .window_end = 0x848ecd},
+    {.label = LABEL_X87_ATAN2_3003052, .form = FORM_ATAN2, .word_count = 2, .words = {184, 160}, .window_end = 0x3003069},
+    {.label = LABEL_X87_ATAN2_30030D7, .form = FORM_ATAN2, .word_count = 2, .words = {184, 160}, .window_end = 0x30030ee},
+    {.label = LABEL_X87_ATAN2_30033C5, .form = FORM_ATAN2, .word_count = 2, .words = {184, 160}, .window_end = 0x30033dc},
+    {.label = LABEL_X87_ATAN2_796691, .form = FORM_ATAN2, .word_count = 2, .words = {100, 96}, .window_end = 0x79669f},
+    {.label = LABEL_X87_SINCOS_7984CB, .form = FORM_SINCOS, .word_count = 3, .words = {244, 236, 240}, .window_end = 0x7984e2},
+    {.label = LABEL_X87_SINCOS_798544, .form = FORM_SINCOS, .word_count = 3, .words = {244, 236, 240}, .window_end = 0x79855b},
+    {.label = LABEL_X87_ATAN2_7987F2, .form = FORM_ATAN2, .word_count = 2, .words = {244, 240}, .window_end = 0x798809},
+    {.label = LABEL_X87_SINCOS_95A610, .form = FORM_SINCOS, .word_count = 3, .words = {116, 108, 112}, .window_end = 0x95a61e},
+    {.label = LABEL_X87_SINCOS_95A6DF, .form = FORM_SINCOS, .word_count = 3, .words = {116, 108, 112}, .window_end = 0x95a6ed},
+    {.label = LABEL_X87_ATAN2_849FF3, .form = FORM_ATAN2, .word_count = 2, .words = {20, 16}, .window_end = 0x84a001},
+    {.label = LABEL_X87_SINCOS_780342, .form = FORM_SINCOS, .word_count = 3, .words = {12, 4, 8}, .window_end = 0x780350},
 }};
 
 // The game code a RAW_STUB site's stub depends on: memory [lo, hi), with the site inside. span_hash = FNV-1a 64 of
 // those bytes without the site's (checked again at game start once the site is written), whole_hash = with them
-// (the site only checked).
+// (the site only checked). A CALL site's range is its whole window.
 struct HeldRange {
   uint32_t lo = 0;
   uint32_t hi = 0;
@@ -508,11 +737,26 @@ struct HeldRange {
   uint64_t span_hash = 0;
   uint64_t whole_hash = 0;
 };
-inline constexpr std::array<HeldRange, 4> HELD_RANGES = {{
+inline constexpr std::array<HeldRange, 19> HELD_RANGES = {{
     {.lo = 0x3009b90, .hi = 0x3009c43, .row = ROW_GAME_CODE, .label = LABEL_HALF_ENTRY, .span_hash = 0x60bdddb446795942, .whole_hash = 0xeb2efd4ede0b8a3a},
     {.lo = 0x32d9d49, .hi = 0x32da032, .row = ROW_GAME_CODE, .label = LABEL_SPRITE_ROWS, .span_hash = 0x8d9bee2c05a30924, .whole_hash = 0x71aed05d902f839e},
     {.lo = 0x32d93a0, .hi = 0x32d9593, .row = ROW_SPRITE_SHADOWS, .label = LABEL_SPRITE_SHADOWS, .span_hash = 0xcaff5de53229ebd4, .whole_hash = 0x7e8cfae6157847ac},
     {.lo = 0x32d95e0, .hi = 0x32d9655, .row = ROW_SPRITE_SHADOWS, .label = LABEL_SHADOW_BUILD, .span_hash = 0x7654557670eb98cf, .whole_hash = 0x1f7417efb4a94bfd},
+    {.lo = 0x846f6f, .hi = 0x846f7d, .row = ROW_GAME_CODE, .label = LABEL_X87_ATAN2_846F6F, .span_hash = 0x07b83c07b483928d, .whole_hash = 0x8d1e091daef9c7d4},
+    {.lo = 0x847073, .hi = 0x847081, .row = ROW_GAME_CODE, .label = LABEL_X87_ATAN2_847073, .span_hash = 0x07b83c07b483928d, .whole_hash = 0x8d1e091daef9c7d4},
+    {.lo = 0x84718f, .hi = 0x84719d, .row = ROW_GAME_CODE, .label = LABEL_X87_ATAN2_84718F, .span_hash = 0x07b83c07b483928d, .whole_hash = 0x8d1e091daef9c7d4},
+    {.lo = 0x848eb6, .hi = 0x848ecd, .row = ROW_GAME_CODE, .label = LABEL_X87_ATAN2_848EB6, .span_hash = 0x393772c515b30b20, .whole_hash = 0x0c4a9e1a573661de},
+    {.lo = 0x3003052, .hi = 0x3003069, .row = ROW_GAME_CODE, .label = LABEL_X87_ATAN2_3003052, .span_hash = 0xb9cca1dba7d26b44, .whole_hash = 0xd2953baadfc36786},
+    {.lo = 0x30030d7, .hi = 0x30030ee, .row = ROW_GAME_CODE, .label = LABEL_X87_ATAN2_30030D7, .span_hash = 0xb9cca1dba7d26b44, .whole_hash = 0xd2953baadfc36786},
+    {.lo = 0x30033c5, .hi = 0x30033dc, .row = ROW_GAME_CODE, .label = LABEL_X87_ATAN2_30033C5, .span_hash = 0xb9cca1dba7d26b44, .whole_hash = 0xd2953baadfc36786},
+    {.lo = 0x796691, .hi = 0x79669f, .row = ROW_GAME_CODE, .label = LABEL_X87_ATAN2_796691, .span_hash = 0x07b85407b483bb55, .whole_hash = 0x5801ff0f88500bdc},
+    {.lo = 0x7984cb, .hi = 0x7984e2, .row = ROW_GAME_CODE, .label = LABEL_X87_SINCOS_7984CB, .span_hash = 0x45148a5d886ff7dc, .whole_hash = 0xb58d3740a5bde962},
+    {.lo = 0x798544, .hi = 0x79855b, .row = ROW_GAME_CODE, .label = LABEL_X87_SINCOS_798544, .span_hash = 0x45148a5d886ff7dc, .whole_hash = 0xb58d3740a5bde962},
+    {.lo = 0x7987f2, .hi = 0x798809, .row = ROW_GAME_CODE, .label = LABEL_X87_ATAN2_7987F2, .span_hash = 0x386254128e1881c8, .whole_hash = 0xaa90faa1480fcf46},
+    {.lo = 0x95a610, .hi = 0x95a61e, .row = ROW_GAME_CODE, .label = LABEL_X87_SINCOS_95A610, .span_hash = 0xcbf29ce484222325, .whole_hash = 0x11e9669868bd62bc},
+    {.lo = 0x95a6df, .hi = 0x95a6ed, .row = ROW_GAME_CODE, .label = LABEL_X87_SINCOS_95A6DF, .span_hash = 0xcbf29ce484222325, .whole_hash = 0x11e9669868bd62bc},
+    {.lo = 0x849ff3, .hi = 0x84a001, .row = ROW_GAME_CODE, .label = LABEL_X87_ATAN2_849FF3, .span_hash = 0x07b82407b48369c5, .whole_hash = 0x4a4cf79be338976c},
+    {.lo = 0x780342, .hi = 0x780350, .row = ROW_GAME_CODE, .label = LABEL_X87_SINCOS_780342, .span_hash = 0xcbf29ce484222325, .whole_hash = 0x06297b3beb59bf74},
 }};
 // Where the sprite rows' stub goes on: after the region (done), or into it after the site (a row it leaves).
 inline constexpr uint32_t SPRITE_ROWS_DONE = 0x32da007;

@@ -10,8 +10,9 @@
 // resolver and contact pass (battle_step.hpp; they work without the add-on too). It also checks the game's engine
 // values for the add-on, writes the restart-only ones, sets the loader's frame cap (tweaks.hpp), writes the shadow map
 // sizes and cascade counts the add-on's keys ask for into the game's shadow setup, stores the animation cache's page
-// count the add-on's key asks for into the game's data, and puts hand-made stubs in front of game code
-// (game_code.hpp: the same results, faster). The loader loads it from its plugins folder, after its own
+// count the add-on's key asks for into the game's data, and puts hand-made stubs in front of game code and maths
+// kernels behind x87 windows (game_code.hpp: the same results, faster). The loader loads it from its plugins folder,
+// after its own
 // patches and before any game code runs; the add-on finds its block once ReShade loads it. Built by build.ps1.
 
 #include <windows.h>
@@ -25,6 +26,7 @@
 #include <cwchar>
 #include <span>
 #include <string_view>
+#include <utility>
 
 #include "../module_version.hpp"
 #include "battle_core.hpp"
@@ -94,6 +96,13 @@ static_assert(std::ranges::all_of(SITES, [](const Site& site) {
 static_assert(static_cast<size_t>(std::ranges::count_if(SITES, [](const Site& site) {
   return site.kind == SITE_RAW_STUB && site.row == ROW_SPRITE_SHADOWS;
 })) == game_code::GUARDS.size(), "the sprite shadows row's hand-made stub sites are the guards' and no more");
+// A contact mask over a call site holds that site's written bytes at run time (the maths step stores their hash).
+static_assert(std::ranges::all_of(battle_step::CONTACT_MASKS, [](const battle_step::ContactMask& mask) {
+  return std::ranges::all_of(CALL_SITES, [&mask](const CallSite& call) {
+    const Site& site = SITES[call.label];
+    return mask.start != site.address || (mask.size == site.length && mask.value_count == 1);
+  });
+}), "a contact mask that starts at a call site spans its written bytes and has one value");
 static_assert(std::ranges::all_of(SITES, [](const Site& site) {
   return (site.kind == SITE_DATA) == (site.label == LABEL_ANIM_PAGES);
 }), "the one data site is the animation pages': the site loop stores the page count at every data site");
@@ -109,6 +118,11 @@ inline constexpr auto MODULE_NAME_NARROW = [] {
 }();
 
 std::array<AppliedSite, SITES.size()> applied_sites = {};
+// The maths kernels as init placed them (game_code.hpp): their block, memory of the plugin's own, and the forms'
+// pointer slots in code near the game; nullptr = none placed. The block lives for the process: the call sites reach
+// it for as long as the game runs, so nothing frees it but init's own withdraw loop, before any game code runs.
+uint8_t* maths_kernels = nullptr;
+const uintptr_t* maths_slots = nullptr;
 
 // The engine rows (battle_step.hpp, hand_over.hpp): each with its switch in core_wanted, its lane of engine_status,
 // and the check of the game code its reasoning stands on, at init and again at the game's start.
@@ -306,8 +320,9 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
       block.rows_tried |= RowBit(row);
       site_checks[index] = CheckSite(SITES[index], FOREIGN);
       // A hand-made stub stands on all of its row's held game code, not only on its own range: the sprite rows' stub
-      // computes what the half's function computes.
-      if (site_checks[index].refusal == REFUSAL_NONE && SITES[index].kind == SITE_RAW_STUB
+      // computes what the half's function computes. A call site's window is held the same way.
+      if (site_checks[index].refusal == REFUSAL_NONE
+          && (SITES[index].kind == SITE_RAW_STUB || SITES[index].kind == SITE_CALL)
           && !std::ranges::all_of(HELD_RANGES, [row](const HeldRange& range) {
                return range.row != row || HeldRangeUnchanged(range, false);
              })) {
@@ -382,9 +397,9 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
         default:                      break;
       }
     }
-    // A hand-made stub's site belongs to its row's step after this loop, which takes its code memory after this
-    // loop's rows.
-    if (check.refusal == REFUSAL_NONE && site.kind == SITE_RAW_STUB) continue;
+    // A hand-made stub's site and a call site belong to their row's steps after this loop, which take their code
+    // memory after this loop's rows.
+    if (check.refusal == REFUSAL_NONE && (site.kind == SITE_RAW_STUB || site.kind == SITE_CALL)) continue;
     if (check.refusal == REFUSAL_NONE && site.kind == SITE_HOOK) {
       // The loader's entry hook. Without an original: no code memory while the site still holds the game's bytes, else
       // a write that failed under us. With one the site must no longer hold the game's bytes (the loader's jump is its
@@ -505,7 +520,8 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
     size_t stub_words_length = 0;
     for (size_t index = 0; index < SITES.size(); ++index) {
       const Site& site = SITES[index];
-      if (site.row != ROW_GAME_CODE) continue;
+      // The row's call sites are the maths step's, below.
+      if (site.row != ROW_GAME_CODE || site.kind == SITE_CALL) continue;
       const game_code::Stub& stub = game_code::STUBS[site.label];
       const uintptr_t stub_address = stubs_address + game_code::LAYOUT.offsets[site.label];
       const bool written = (stubs_wanted && !stub.code.empty() && row_refusal == REFUSAL_NONE);
@@ -641,10 +657,139 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
                   switch_address);
     }
   }
-  // A row is on only when all of its sites are. A patch, check or hand-made stub's site that went in before a later
-  // site of its row failed comes out again (the stub's code stays, unused; the loader has no call to give it back); when
-  // the loader cannot put its bytes back, the row stays refused and its log line names the site. A data site never
-  // comes out: its row has no other site (patcher.hpp).
+  // A call site's contact mask (battle_step.hpp CONTACT_MASKS: the contact split's code check reads the three call
+  // sites of one of its ranges): the hash of the site's written bytes, which hold this run's slot address, in the
+  // check's run-time values; with nullptr the game's own back. A site without a mask: nothing.
+  const auto set_maths_mask = [](const Site& site, const AppliedSite* written) {
+    size_t value_index = 0;
+    for (const battle_step::ContactMask& mask : battle_step::CONTACT_MASKS) {
+      if (mask.start == site.address) {
+        battle_step::contact.mask_values[value_index] =
+            ((written != nullptr) ? battle_step::Fnv1a<uint64_t>(written->bytes.data(), site.length)
+                                  : battle_step::CONTACT_MASK_VALUES[value_index]);
+        return;
+      }
+      value_index += mask.value_count;
+    }
+  };
+  // The maths kernels (game_code.hpp), the game code row's second step, after the sprite shadows row's so that a full
+  // page of the loader's costs only this step: the kernels into memory of the plugin's own, executable before anything
+  // points at it; each form's pointer slot into code near the game; the call sites one by one through the loader; each
+  // written site's contact mask value, before the contact split's code check below reads them. Without memory for the
+  // kernels or the slots nothing is written, the sites are only checked and the row stays in. A site the loader
+  // refuses ends the row (the loop below takes its earlier sites out again). With the add-on's value key 0 nothing is
+  // written, as for the row's stubs.
+  if ((block.rows_tried & RowBit(ROW_GAME_CODE)) != 0) {
+    // Why no site is written: each site's words in the log.
+    const char* unwritten = nullptr;
+    if ((block.rows_refused & RowBit(ROW_GAME_CODE)) != 0) {
+      unwritten = "skipped (ROW)";
+    } else if (values_int(INI_FASTER_GAME_CODE, FASTER_GAME_CODE_DEFAULT) == 0) {
+      unwritten = "checked (value 0)";
+    } else {
+      char why[96] = {};
+      auto* kernels = static_cast<uint8_t*>(
+          VirtualAlloc(nullptr, game_code::MATHS_KERNELS.size(), MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
+      if (kernels == nullptr) {
+        std::snprintf(why, sizeof(why), "no memory for its kernels (error %lu)", GetLastError());
+      } else {
+        std::ranges::copy(game_code::MATHS_KERNELS, kernels);
+        const auto latches = reinterpret_cast<uintptr_t>(&maths_latches);
+        for (const uint16_t offset : game_code::MATHS_LATCH_ADDRESSES) {
+          std::memcpy(kernels + offset, &latches, sizeof(latches));
+        }
+        DWORD protection = 0;
+        if (VirtualProtect(kernels, game_code::MATHS_KERNELS.size(), PAGE_EXECUTE_READ, &protection) == FALSE
+            || FlushInstructionCache(GetCurrentProcess(), kernels, game_code::MATHS_KERNELS.size()) == FALSE) {
+          std::snprintf(why, sizeof(why), "its kernels not made executable (error %lu)", GetLastError());
+        }
+      }
+      uintptr_t slots_address = 0;
+      if (why[0] == '\0') {
+        // A cache line of their own when the loader's page has one left (every call of a site reads its slot), else
+        // the slots alone. A request the loader refuses takes nothing from its page.
+        size_t alignment = game_code::BLOCK_ALIGNMENT;
+        size_t request = (alignment - 1) + alignment;
+        auto* memory = static_cast<uint8_t*>(api->code_near_game(request));
+        if (memory == nullptr) {
+          alignment = sizeof(uintptr_t);
+          request = (alignment - 1) + (FORM_COUNT * sizeof(uintptr_t));
+          memory = static_cast<uint8_t*>(api->code_near_game(request));
+        }
+        slots_address = (reinterpret_cast<uintptr_t>(memory) + (alignment - 1)) & ~(alignment - 1);
+        std::array<uint8_t, FORM_COUNT * sizeof(uintptr_t)> slots = {};
+        for (size_t form = 0; form < FORM_COUNT; ++form) {
+          const uintptr_t entry = reinterpret_cast<uintptr_t>(kernels) + game_code::MATHS_ENTRIES[form];
+          std::memcpy(slots.data() + (form * sizeof(uintptr_t)), &entry, sizeof(entry));
+        }
+        // Each site's call reaches its slot with a 32-bit displacement.
+        const bool in_reach = memory != nullptr && std::ranges::all_of(CALL_SITES, [slots_address](const CallSite& call) {
+          return std::in_range<int32_t>(
+              static_cast<int64_t>(slots_address + (call.form * sizeof(uintptr_t)))
+              - static_cast<int64_t>(SITES[call.label].address + game_code::CALL_SITE_SLOT_END));
+        });
+        DWORD close_error = 0;
+        if (!in_reach || !WriteNearCode(reinterpret_cast<uint8_t*>(slots_address), slots, &close_error)) {
+          std::snprintf(why, sizeof(why), "no code near the game for its slots (%zu bytes asked)", request);
+        } else if (close_error != 0) {
+          loader->log("renodx_attila64: game code: x87 maths slots: their code near the game stays writable (error %lu)",
+                      close_error);
+        }
+      }
+      if (why[0] == '\0') {
+        maths_kernels = kernels;
+        maths_slots = reinterpret_cast<const uintptr_t*>(slots_address);
+      } else {
+        // Nothing points at the block yet.
+        if (kernels != nullptr) {
+          VirtualFree(kernels, 0, MEM_RELEASE);
+        }
+        loader->log("renodx_attila64: game code: x87 maths: %s, its sites checked only", why);
+        unwritten = "checked (check only)";
+      }
+    }
+    size_t sites_written = 0;
+    for (const CallSite& call : CALL_SITES) {
+      const Site& site = SITES[call.label];
+      if (unwritten != nullptr) {
+        loader->log("renodx_attila64: site %s %#x: %s", LABEL_WORDS[site.label], site.address, unwritten);
+        continue;
+      }
+      // call qword ptr [rip + displacement]: the form's slot; jmp short: the window's end; the words.
+      std::array<uint8_t, CALL_SITE_LONGEST> bytes = {0xff, 0x15, 0, 0, 0, 0, 0xeb};
+      const auto displacement =
+          static_cast<int32_t>(reinterpret_cast<uintptr_t>(maths_slots + call.form)
+                               - (uintptr_t{site.address} + game_code::CALL_SITE_SLOT_END));
+      std::memcpy(bytes.data() + 2, &displacement, sizeof(displacement));
+      bytes[7] = static_cast<uint8_t>(call.window_end - (site.address + game_code::CALL_SITE_FIXED_BYTES));
+      std::memcpy(bytes.data() + game_code::CALL_SITE_FIXED_BYTES, call.words.data(),
+                  sizeof(int16_t) * call.word_count);
+      if (const Refusal refusal = ApplyPatch(*api, site, bytes.data(), &applied_sites[call.label]);
+          refusal != REFUSAL_NONE) {
+        loader->log("renodx_attila64: site %s %#x: skipped (%s)", LABEL_WORDS[site.label], site.address,
+                    REFUSAL_WORDS[refusal]);
+        // The row's later sites are not tried.
+        unwritten = "skipped (ROW)";
+        block.rows_refused |= RowBit(ROW_GAME_CODE);
+        continue;
+      }
+      set_maths_mask(site, &applied_sites[call.label]);
+      ++sites_written;
+      loader->log("renodx_attila64: site %s %#x: applied", LABEL_WORDS[site.label], site.address);
+    }
+    // Where the kernels are, for a crash address or a profiler's samples (they are in no module).
+    if (sites_written != 0 && (block.rows_refused & RowBit(ROW_GAME_CODE)) == 0) {
+      const auto slots_address = reinterpret_cast<uintptr_t>(maths_slots);
+      loader->log("renodx_attila64: game code: x87 maths slots %#zx..%#zx, kernels %#zx (%zu bytes), %zu sites",
+                  slots_address, slots_address + (FORM_COUNT * sizeof(uintptr_t)),
+                  reinterpret_cast<uintptr_t>(maths_kernels), game_code::MATHS_KERNELS.size(), sites_written);
+    }
+  }
+  // A row is on only when all of its sites are. A patch, check, hand-made stub's or call site that went in before a
+  // later site of its row failed comes out again (the stub's code and the maths slots stay, unused; the loader has no
+  // call to give them back); when the loader cannot put its bytes back, the row stays refused and its log line names
+  // the site. A call site that is out gets its contact mask's own value back. A data site never comes out: its row
+  // has no other site (patcher.hpp).
   // A hook cannot come out (a mid-function site is left in like one): a refused row's hook stays in and the game keeps
   // calling it, with the row's bit clear in rows_applied. So the add-on sets a row's scales_active bits only while the
   // row is in rows_applied, final from here on. Two rows have more than one such site: the grass row tests its bit in
@@ -653,18 +798,30 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
   // that is out) pass their calls on while the row is out, since its game code then counts as not read (hooks.hpp
   // ModelUpdateEntry, TickEntry; hand_over.hpp OnPoint).
   block.rows_applied &= ~block.rows_refused;
+  bool call_site_left = false;
   for (size_t index = 0; index < SITES.size(); ++index) {
     const Site& site = SITES[index];
-    if ((site.kind != SITE_PATCH && site.kind != SITE_CHECK && site.kind != SITE_RAW_STUB)
+    if ((site.kind != SITE_PATCH && site.kind != SITE_CHECK && site.kind != SITE_RAW_STUB && site.kind != SITE_CALL)
         || !applied_sites[index].applied || (block.rows_refused & RowBit(static_cast<Row>(site.row))) == 0) {
       continue;
     }
     if (RevertPatch(*api, site, &applied_sites[index])) {
       loader->log("renodx_attila64: site %s %#x: withdrawn (a later site of its row failed)", LABEL_WORDS[site.label],
                   site.address);
+      if (site.kind == SITE_CALL) {
+        set_maths_mask(site, nullptr);
+      }
     } else {
       loader->log("renodx_attila64: site %s %#x: its bytes could not be put back", LABEL_WORDS[site.label], site.address);
+      call_site_left = call_site_left || site.kind == SITE_CALL;
     }
+  }
+  // The maths kernels' only free: the row is out and every call site holds the game's bytes again, and no game code
+  // has run yet (loader_api.h). A site whose bytes could not be put back still calls into the block: it stays.
+  if (maths_kernels != nullptr && (block.rows_refused & RowBit(ROW_GAME_CODE)) != 0 && !call_site_left) {
+    VirtualFree(maths_kernels, 0, MEM_RELEASE);
+    maths_kernels = nullptr;
+    maths_slots = nullptr;
   }
   if ((block.rows_applied & RowBit(ROW_SHADOW_MAP)) != 0) {
     if (shadow_sizes_written) {
@@ -808,15 +965,23 @@ extern "C" __declspec(dllexport) void attila64_plugin_game_started(const LoaderA
       loader->log("renodx_attila64: site %s changed after we patched it", LABEL_WORDS[site.label]);
     }
   }
-  // The game code a written stub stands on (with none written, no code of ours runs on it): the range without our
-  // jump where its site is written, the whole range where the site was only checked. No count: a line only on a change.
+  // The game code a written stub or call site stands on (with none written, no code of ours runs on it): the range
+  // without our bytes where its site is written, the whole range where the site was only checked. No count: a line
+  // only on a change.
   for (const HeldRange& range : HELD_RANGES) {
     const bool row_written = std::ranges::any_of(SITES, [&range](const Site& site) {
-      return site.row == range.row && site.kind == SITE_RAW_STUB && applied_sites[site.label].applied;
+      return site.row == range.row && (site.kind == SITE_RAW_STUB || site.kind == SITE_CALL)
+             && applied_sites[site.label].applied;
     });
     if (!row_written || HeldRangeUnchanged(range, applied_sites[range.label].applied)) continue;
     block.rows_changed.fetch_or(RowBit(static_cast<Row>(range.row)));
     loader->log("renodx_attila64: site %s changed after we patched it", LABEL_WORDS[range.label]);
+  }
+  // The maths kernels' pointer slots, which every call site jumps through: each still its kernel's address.
+  for (size_t form = 0; maths_slots != nullptr && form < FORM_COUNT; ++form) {
+    if (maths_slots[form] == reinterpret_cast<uintptr_t>(maths_kernels) + game_code::MATHS_ENTRIES[form]) continue;
+    block.rows_changed.fetch_or(RowBit(ROW_GAME_CODE));
+    loader->log("renodx_attila64: x87 maths slot %s changed after we wrote it", FORM_WORDS[form]);
   }
   // The soldier parts row's scale is applied by the model detail row's hook (hooks.hpp ModelLodEntry): with that row's
   // site changed the soldier parts row stops too.

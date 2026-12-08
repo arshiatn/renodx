@@ -1842,7 +1842,7 @@ int wmain(int argc, wchar_t** argv) {
   std::printf("  hooks: the test's copy\n");
   write_game();
   for (const Site& site : SITES) {
-    if (site.kind == SITE_PATCH || site.kind == SITE_CHECK || site.kind == SITE_DATA) continue;
+    if (site.kind == SITE_PATCH || site.kind == SITE_CHECK || site.kind == SITE_DATA || site.kind == SITE_CALL) continue;
     if (site.kind == SITE_MID) {
       AppliedSite applied;
       Expect(ApplyMidSite(api, site, reinterpret_cast<trampoline::MidHandler>(REPLACEMENTS[site.label]),

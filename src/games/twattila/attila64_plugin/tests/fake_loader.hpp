@@ -528,6 +528,7 @@ static Plugin ExpectPluginDll(const LoaderApi& api, const wchar_t* dll_path, boo
   }();
   Expect(rows_line_follows_the_tables, "the rows line: an entry per row, on for each row with a site");
   size_t sites_in = 0;
+  constexpr std::array<uint8_t, 2> CALL_OPCODE = {0xff, 0x15};  // call qword ptr [rip + disp32]
   for (const Site& site : SITES) {
     // Without a key nothing is written at these kinds: the site is in with the game's bytes.
     const bool only_checked = (site.kind == SITE_PATCH || site.kind == SITE_CHECK || site.kind == SITE_DATA);
@@ -545,12 +546,12 @@ static Plugin ExpectPluginDll(const LoaderApi& api, const wchar_t* dll_path, boo
     char unwritten_line[112];
     std::snprintf(unwritten_line, sizeof(unwritten_line), "renodx_attila64: site %s %#x: %s", LABEL_WORDS[site.label],
                   site.address, unwritten_words);
-    if (site.kind == SITE_RAW_STUB && !Logged(applied_line)) {
+    if ((site.kind == SITE_RAW_STUB || site.kind == SITE_CALL) && !Logged(applied_line)) {
       Expect(Logged(unwritten_line)
                  && std::memcmp(reinterpret_cast<const void*>(uintptr_t{site.address}), site.window.data() + SITE_MARGIN,
                                 site.length)
                         == 0,
-             "a hand-made stub's site that is not in keeps the game's bytes and says why");
+             "a hand-made stub's site or call site that is not in keeps the game's bytes and says why");
       continue;
     }
     ++sites_in;
@@ -558,6 +559,9 @@ static Plugin ExpectPluginDll(const LoaderApi& api, const wchar_t* dll_path, boo
     if (only_checked) {
       Expect(std::memcmp(reinterpret_cast<const void*>(uintptr_t{site.address}), site.window.data() + SITE_MARGIN, site.length) == 0,
              "each patch, check and data site keeps the game's bytes without a key");
+    } else if (site.kind == SITE_CALL) {
+      Expect(std::memcmp(reinterpret_cast<const void*>(uintptr_t{site.address}), CALL_OPCODE.data(), CALL_OPCODE.size()) == 0,
+             "each call site calls through a pointer slot");
     } else {
       Expect(*reinterpret_cast<const uint8_t*>(site.address) == 0xe9, "each hook and stub site jumps to ours");
     }

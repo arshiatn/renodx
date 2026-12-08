@@ -50,6 +50,7 @@ struct SiteCheck {
 // The loader's entry hook copies the first bytes into 32 bytes near the game, the jump back right after them and its
 // way in at +16: lengths 12..15 would overlap that (a sites.h row of that length needs the plugin's own trampoline).
 // A patch is one instruction's immediate. A mid-function site holds the plugin's own jump, a hand-made stub's site too.
+// A call site holds a call through a pointer slot, a jmp short and one to three int16 words (game_code.hpp).
 // A check site is only compared, so its window bounds it. A data site is one 32-bit value.
 // SITES is indexed by label (main.cpp's applied sites too).
 // A page of code memory. WriteNearCode puts the first page's access back over the whole block it wrote, which is right
@@ -63,6 +64,8 @@ static_assert([] {
 }());
 inline constexpr uint8_t PATCH_SITE_LONGEST = 8;
 inline constexpr uint8_t RAW_STUB_SITE_LONGEST = 8;
+inline constexpr uint8_t CALL_SITE_SHORTEST = 10;
+inline constexpr uint8_t CALL_SITE_LONGEST = 14;
 inline constexpr uint8_t DATA_SITE_BYTES = sizeof(uint32_t);
 static_assert([] {
   for (const Site& site : SITES) {
@@ -73,6 +76,10 @@ static_assert([] {
       case SITE_MID:
       case SITE_CHECK:    longest = SITE_MAX_LENGTH; break;
       case SITE_RAW_STUB: longest = RAW_STUB_SITE_LONGEST; break;
+      case SITE_CALL:
+        shortest = CALL_SITE_SHORTEST;
+        longest = CALL_SITE_LONGEST;
+        break;
       case SITE_DATA:
         shortest = DATA_SITE_BYTES;
         longest = DATA_SITE_BYTES;
@@ -83,7 +90,7 @@ static_assert([] {
   }
   return true;
 }(), "a hook site is 5..11 bytes, what the loader's entry hook can take; a patch site 1..8; a mid-function site 5..15; "
-     "a hand-made stub's site 5..8; a check site 1..15; a data site exactly 4");
+     "a hand-made stub's site 5..8; a check site 1..15; a data site exactly 4; a call site 10..14");
 // A stored data value is never put back (main.cpp's withdraw loop skips the kind): nothing else of its row can fail
 // after it.
 static_assert(std::ranges::all_of(SITES, [](const Site& data) {
@@ -92,9 +99,9 @@ static_assert(std::ranges::all_of(SITES, [](const Site& data) {
 // A held range is its own site's: the site inside it, on the same row.
 static_assert(std::ranges::all_of(HELD_RANGES, [](const HeldRange& range) {
   const Site& site = SITES[range.label];
-  return site.label == range.label && site.row == range.row && site.kind == SITE_RAW_STUB && range.lo <= site.address
-         && site.address + site.length <= range.hi;
-}), "each held range names a hand-made stub's site of its row, inside the range");
+  return site.label == range.label && site.row == range.row && (site.kind == SITE_RAW_STUB || site.kind == SITE_CALL)
+         && range.lo <= site.address && site.address + site.length <= range.hi;
+}), "each held range names a hand-made stub's site or a call site of its row, inside the range");
 // What the install and the game-start re-check take for granted about a generated table.
 static_assert(std::ranges::all_of(SITES, [](const Site& site) {
   return site.kind == SITE_CHECK || site.address / PAGE_BYTES == (site.address + site.length - 1) / PAGE_BYTES;
@@ -269,9 +276,9 @@ static_assert(trampoline::MID_STUB_CAPACITY <= PAGE_BYTES, "a mid-function site'
   return refusal;
 }
 
-// A patch site CheckSite accepted: `bytes` (the site's length) written over the game's through the loader; with
-// nullptr nothing is written and the site is in with the game's bytes (a check site always so). After the loader's
-// "written" the site must hold `bytes`.
+// A patch site CheckSite accepted, or a call site: `bytes` (the site's length) written over the game's through the
+// loader; with nullptr nothing is written and the site is in with the game's bytes (a check site always so). After
+// the loader's "written" the site must hold `bytes`.
 [[nodiscard]] inline Refusal ApplyPatch(const LoaderApi& api, const Site& site, const uint8_t* bytes, AppliedSite* applied) {
   if (bytes != nullptr) {
     std::memcpy(applied->bytes.data(), bytes, site.length);
@@ -297,8 +304,8 @@ inline void ApplyData(const Site& site, const uint8_t* bytes, AppliedSite* appli
   applied->applied = true;
 }
 
-// An applied patch site, check site (nothing to put back) or hand-made stub's site out again (a later site of its row
-// failed): the game's bytes back where ours were written.
+// An applied patch site, check site (nothing to put back), hand-made stub's site or call site out again (a later site
+// of its row failed): the game's bytes back where ours were written.
 // False when the loader could not write them back, or said it had and the site does not hold them; the site counts
 // as out either way.
 [[nodiscard]] inline bool RevertPatch(const LoaderApi& api, const Site& site, AppliedSite* applied) {

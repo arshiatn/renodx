@@ -26,6 +26,7 @@
 #include "../prefetch.hpp"
 #include "battle_core.hpp"
 #include "battle_step.hpp"
+#include "game_code.hpp"
 #include "hand_over.hpp"
 #include "loader_api.h"
 #include "model_lods.hpp"
@@ -56,6 +57,14 @@ static ShadowSwitch shadow_switch;
 // through this pointer: while the row is out the byte stays 0, so a guard that a refused put-back left in its site
 // passes every call on.
 static uint8_t* shadow_guard_switch = nullptr;
+// The maths kernels' one-shot bytes (game_code.hpp MathsLatches), written by the kernels on the game's threads through
+// their address in the kernels' code, and what TickEntry has logged of them (the game's main thread only).
+static game_code::MathsLatches maths_latches;
+struct MathsLogged {
+  std::array<uint8_t, FORM_COUNT> used = {};
+  bool fp_state = false;
+};
+static MathsLogged maths_logged;
 static std::array<std::atomic_bool, LABEL_COUNT> first_call_logged = {};
 // The plugin's code near the game in front of the game code row's stubs as init left it (game_code.hpp
 // LEAD_GAP_BYTES): set by main.cpp, `bytes` 0 = nothing to compare; the hash is never logged.
@@ -494,6 +503,8 @@ static ATTILA64_GAME_CALL void* ListWarmEntry(void* task) {
 }
 
 // ROW_HAND_OVER. The tick function, on the game's main thread: the first one compares the near code init noted, once;
+// every one logs what is new in the maths kernels' latches (the game code row's; here because this hook runs on every
+// battle tick);
 // while the row measures, its entry is one tick of the 1000-tick line (a point's unit's tick counted as the
 // points'); then the game's tick with its own frame (a tail call).
 static ATTILA64_GAME_CALL uint32_t TickEntry(uint8_t* battle, void* tick_record) {
@@ -504,6 +515,23 @@ static ATTILA64_GAME_CALL uint32_t TickEntry(uint8_t* battle, void* tick_record)
                 (battle_step::Fnv1a<uint64_t>(near_code_watch.start, near_code_watch.bytes) == near_code_watch.hash
                      ? "unchanged"
                      : "CHANGED"));
+  }
+  // The maths kernels' latches (game_code.hpp): which forms' fast paths have stored a result, whenever that changed
+  // (at most one line a form), and once the FP state of a call that missed the fast path's gate.
+  std::array<uint8_t, FORM_COUNT> maths_used = {};
+  for (size_t form = 0; form < FORM_COUNT; ++form) {
+    maths_used[form] = maths_latches.used[form].load(std::memory_order_relaxed);
+  }
+  if (maths_used != maths_logged.used) {
+    maths_logged.used = maths_used;
+    loader->log("renodx_attila64: game code: x87 maths used (atan2 %d, sincos %d)", maths_used[FORM_ATAN2],
+                maths_used[FORM_SINCOS]);
+  }
+  if (!maths_logged.fp_state && maths_latches.fp_state_seen.load(std::memory_order_relaxed) != 0) {
+    maths_logged.fp_state = true;
+    loader->log("renodx_attila64: game code: x87 maths found cw 0x%x mxcsr 0x%x",
+                maths_latches.fp_control_word.load(std::memory_order_relaxed),
+                maths_latches.mxcsr.load(std::memory_order_relaxed));
   }
   if (hand_over::state.measuring) {
     hand_over::OnTick(&hand_over::state, &hand_over::step_stamps, block, battle, hand_over::Now(), *loader);

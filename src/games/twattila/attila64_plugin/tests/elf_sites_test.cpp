@@ -109,6 +109,71 @@ int wmain(int argc, wchar_t** argv) {
       Expect(RevertPatch(api, site, &applied) && CheckSite(site, FOREIGN).refusal == REFUSAL_NONE, "the patch site put back");
       continue;
     }
+    if (site.kind == SITE_CALL) {
+      // The whole window in the game file, byte by byte (no decoder): fld dword [rsp + d] is d9 /0, fstp d9 /3, each
+      // with an 8- or 32-bit offset; fpatan d9 f3, fsincos d9 fb. The table's words are those offsets in the kernel's
+      // order, its end the window's.
+      const CallSite& call = *std::ranges::find(CALL_SITES, site.label, &CallSite::label);
+      const HeldRange& range = *std::ranges::find(HELD_RANGES, site.label, &HeldRange::label);
+      uint32_t cursor = site.address;
+      constexpr int32_t NO_SLOT = INT32_MIN;
+      const auto slot = [&](uint8_t reg_field) {
+        const uint8_t modrm = *at(cursor + 1);
+        const uint8_t offset_kind = modrm >> 6;
+        if (*at(cursor) != 0xd9 || (offset_kind != 1 && offset_kind != 2) || ((modrm >> 3) & 7) != reg_field
+            || (modrm & 7) != 4 || *at(cursor + 2) != 0x24) {
+          return NO_SLOT;
+        }
+        const int32_t offset =
+            ((offset_kind == 1) ? int32_t{static_cast<int8_t>(*at(cursor + 3))} : static_cast<int32_t>(word_at(cursor + 3)));
+        cursor += ((offset_kind == 1) ? 4 : 7);
+        return offset;
+      };
+      const auto opcode = [&](uint8_t second) {
+        const bool found = *at(cursor) == 0xd9 && *at(cursor + 1) == second;
+        cursor += 2;
+        return found;
+      };
+      constexpr uint8_t FLD = 0;
+      constexpr uint8_t FSTP = 3;
+      bool shape = false;
+      if (call.form == FORM_ATAN2) {
+        const int32_t y = slot(FLD);
+        const int32_t x = slot(FLD);
+        const bool fpatan = opcode(0xf3);
+        const int32_t result = slot(FSTP);
+        shape = fpatan && call.word_count == 2 && y == call.words[0] && x == call.words[1] && result == y;
+      } else {
+        const int32_t in = slot(FLD);
+        const bool fsincos = opcode(0xfb);
+        const int32_t cos = slot(FSTP);
+        const int32_t sin = slot(FSTP);
+        shape = call.form == FORM_SINCOS && fsincos && call.word_count == 3 && in == call.words[0]
+                && cos == call.words[1] && sin == call.words[2];
+      }
+      Expect(shape && cursor == call.window_end && site.length == 8 + (2 * call.word_count) && site.row == ROW_GAME_CODE,
+             "the call site's window is the form's x87 instructions on the table's slots, ending at the table's end");
+      Expect(range.lo == site.address && range.hi == call.window_end && range.row == site.row
+                 && HeldRangeUnchanged(range, false) && HeldRangeUnchanged(range, true),
+             "the call site's held range is its whole window, with the game's bytes");
+      // Any other bytes do for the write and its way back; the rest of the window is then held as the game's.
+      std::array<uint8_t, SITE_MAX_LENGTH> other = {};
+      for (size_t index = 0; index < site.length; ++index) {
+        other[index] = static_cast<uint8_t>(~site.window[SITE_MARGIN + index]);
+      }
+      Expect(ApplyPatch(api, site, other.data(), &applied) == REFUSAL_NONE && SiteUnchanged(site, applied)
+                 && HeldRangeUnchanged(range, true) && !HeldRangeUnchanged(range, false),
+             "the fake loader writes the call site, snapshot matches, the window behind it is held");
+      if (range.hi != site.address + site.length) {
+        *at(range.hi - 1) ^= 1;
+        Expect(!HeldRangeUnchanged(range, true), "control: one byte changed in the window behind the written bytes");
+        *at(range.hi - 1) ^= 1;
+      }
+      Expect(RevertPatch(api, site, &applied) && CheckSite(site, FOREIGN).refusal == REFUSAL_NONE
+                 && HeldRangeUnchanged(range, false),
+             "the call site put back");
+      continue;
+    }
     if (site.kind == SITE_CHECK) {
       Expect(ApplyPatch(api, site, nullptr, &applied) == REFUSAL_NONE && SiteUnchanged(site, applied)
                  && std::memcmp(at(site.address), site.window.data() + SITE_MARGIN, site.length) == 0,
@@ -434,7 +499,9 @@ int wmain(int argc, wchar_t** argv) {
          "dll: one game run's code near the game, the game code row's too, fits the loader's page");
   // The same figure from the tables (a later hook or mid-function site needs no edit here): the loader's block for
   // each hook, each mid-function site's stub, no gap behind them, then the game code row's stubs and the sprite
-  // shadows row's guards, each with its alignment slack. It holds only with every row in.
+  // shadows row's guards, each with its alignment slack, then the x87 maths sites' pointer slots: one whole 64-byte
+  // line with its slack (main.cpp's request while the page has room for it). It holds only with every row in.
+  constexpr size_t MATHS_SLOTS_REQUEST = 63 + 64;
   constexpr size_t NEAR_CODE_BEFORE_STUBS = [] {
     size_t bytes = 0;
     for (const Site& site : SITES) {
@@ -458,9 +525,9 @@ int wmain(int argc, wchar_t** argv) {
   Expect(plugin.block != nullptr && plugin.block->rows_applied == EVERY_ROW
              && near_code_used - near_code_before
                     == NEAR_CODE_BEFORE_STUBS + (game_code::BLOCK_ALIGNMENT - 1) + game_code::LAYOUT.bytes
-                           + (game_code::BLOCK_ALIGNMENT - 1) + game_code::SHADOW_GUARDS.size(),
+                           + (game_code::BLOCK_ALIGNMENT - 1) + game_code::SHADOW_GUARDS.size() + MATHS_SLOTS_REQUEST,
          "dll: with every row in, one game run's code near the game is each hook's block, each mid-function stub, the "
-         "game code row's stubs with no gap and the sprite shadows row's guards");
+         "game code row's stubs with no gap, the sprite shadows row's guards and the maths sites' pointer slots");
   // The game code row's stubs, from where its first written site jumps to: a gap past the plugin's first block.
   const Site& stub_site =
       *std::ranges::find_if(SITES, [](const Site& site) { return !game_code::STUBS[site.label].code.empty(); });

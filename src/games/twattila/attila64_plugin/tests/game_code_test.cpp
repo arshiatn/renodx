@@ -21,10 +21,18 @@
 // has failed) every 2^32 value in all lanes at once and in each lane alone.
 // The half's stub, which the DLL does not write: placed here as the DLL would (its bytes, the game's function behind
 // them, the site's jump through the plugin's own ApplyJump), against the reference for all 2^32 inputs, then taken out.
+// The maths kernels, in the block the DLL's init placed and through the call sites it wrote, against each window's own
+// x87 bytes: the sites' and the block's bytes, the Ziv leaf on made-up values around a float's midpoints, the state
+// contract at every site by every way through a kernel (registers, flags, MXCSR, the x87 control word, top and tags,
+// the memory around the slots and below rsp), the FP gate's states, the edge classes, 2^20 strided inputs a form, and
+// the init's ways out (no room for the slots, a refused site, a site that cannot be put back). All inputs of a form
+// are the check runs' (outside the repository), which need the CPU for minutes.
 // And the row's word in the DLL file as a batch tool looks for it.
-// game_code_test.exe <renodx_attila64.dll> <game ELF> [-bench]; SKIPPED (exit 77, reported by build.ps1 as not run)
-// without the ELF or when the game's range is taken. -bench times instead of the long runs (2^20 of their inputs
-// only, no gate): the half against its stub as a caller calls it, and the region against the sprite rows' stub a row.
+// game_code_test.exe <renodx_attila64.dll> <game ELF> [-bench | -mutant <name>]; SKIPPED (exit 77, reported by
+// build.ps1 as not run) without the ELF or when the game's range is taken. -bench times instead of the long runs (2^20
+// of their inputs only, no gate): the half against its stub as a caller calls it, and the region against the sprite
+// rows' stub a row. -mutant writes one wrong kernel of maths_mutants.h over the placed block and ends after the
+// kernels' cases, which must then fail: the tests' own control, run by hand.
 
 #include <windows.h>
 
@@ -36,6 +44,7 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <cstdlib>
 #include <cstdio>
 #include <cstring>
 #include <cwchar>
@@ -54,6 +63,7 @@
 #include "../patcher.hpp"
 #include "../trampoline.hpp"
 #include "fake_loader.hpp"
+#include "maths_mutants.h"
 
 namespace {
 
@@ -655,6 +665,8 @@ int wmain(int argc, wchar_t** argv) {
            && std::memcmp(at(stubs), stub.data(), stub.size()) == 0;
   };
   const size_t stubs_bytes = (game_code::BLOCK_ALIGNMENT - 1) + game_code::LAYOUT.bytes;
+  // The maths step's request for its pointer slots, after the stubs' (main.cpp): a cache line of their own.
+  constexpr size_t MATHS_SLOTS_BYTES = (game_code::BLOCK_ALIGNMENT - 1) + game_code::BLOCK_ALIGNMENT;
   const auto stubs_line = [](uintptr_t stubs) {
     char line[160];
     std::snprintf(line, sizeof(line), "renodx_attila64: game code stubs %#zx..%#zx (sprite rows 0x51b bytes at %#zx)",
@@ -675,12 +687,12 @@ int wmain(int argc, wchar_t** argv) {
                && Logged("sprites off, game code on"),
            "row: in, the sprite rows' site applied, the half's site checked, the stubs' line");
     Expect(rows_stub_is_in(stubs) && holds_game_bytes(HALF_SITE)
-               && near_code_used - used_before == game_code::LEAD_GAP_BYTES + stubs_bytes,
+               && near_code_used - used_before == game_code::LEAD_GAP_BYTES + stubs_bytes + MATHS_SLOTS_BYTES,
            "row: the sprite rows' stub on a cache line past the gap with its two jumps into the game, its site's jump "
            "to it, the half's site the game's");
     if (plugin.game_started != nullptr) {
       plugin.game_started(&api);
-      Expect(plugin.block->rows_changed.load() == 0 && Logged("game started: 1 sites unchanged")
+      Expect(plugin.block->rows_changed.load() == 0 && Logged("game started: 16 sites unchanged")
                  && !Logged("changed after we patched it"),
              "game start: the written site and both held ranges are unchanged (our own jump is not a change)");
       // Each change after the init is seen at game start, in the range's site's words: a byte of the half's function
@@ -697,7 +709,7 @@ int wmain(int argc, wchar_t** argv) {
         return (plugin.block->rows_changed.load() & GAME_CODE) != 0;
       };
       Expect(changed_at_start(HALF_RANGE.hi - 1) && logged_line(changed_line(HALF_SITE))
-                 && !logged_line(changed_line(ROWS_SITE)) && Logged("game started: 1 sites unchanged"),
+                 && !logged_line(changed_line(ROWS_SITE)) && Logged("game started: 16 sites unchanged"),
              "game start: a changed byte of the half's function is seen");
       Expect(changed_at_start(HALF_SITE.address) && logged_line(changed_line(HALF_SITE))
                  && !logged_line(changed_line(ROWS_SITE)),
@@ -706,7 +718,7 @@ int wmain(int argc, wchar_t** argv) {
                  && !logged_line(changed_line(HALF_SITE)),
              "game start: a changed byte of the sprite rows' range is seen");
       Expect(changed_at_start(ROWS_SITE.address + 1) && logged_line(changed_line(ROWS_SITE))
-                 && !logged_line(changed_line(HALF_SITE)) && Logged("game started: 0 sites unchanged"),
+                 && !logged_line(changed_line(HALF_SITE)) && Logged("game started: 15 sites unchanged"),
              "game start: our changed jump is seen, once");
     }
   }
@@ -766,7 +778,7 @@ int wmain(int argc, wchar_t** argv) {
     const auto [plugin, result] = init_case(L"game_code_no_gap", 0);
     Expect(result == 0 && failing_code_calls == 0 && rows_are(plugin, GAME_CODE, 0, GAME_CODE)
                && rows_stub_is_in(stubs_at(memory, 0)) && logged_line(stubs_line(stubs_at(memory, 0)))
-               && near_code_used - used_before == stubs_bytes,
+               && near_code_used - used_before == stubs_bytes + MATHS_SLOTS_BYTES,
            "row: no code memory for the gap puts the stubs in without it");
   }
   {
@@ -811,6 +823,493 @@ int wmain(int argc, wchar_t** argv) {
                && !Logged("stays writable"),
            "row: code memory without write access: the stubs are in, the access as it was");
     VirtualProtect(at(memory), game_code::LEAD_GAP_BYTES + stubs_bytes, before, &before);
+  }
+
+  // The maths kernels (game_code.hpp MATHS_KERNELS) as the DLL's init placed them, entered through their written call
+  // sites, against the game's own x87 windows: the same thunk, the same state and memory going in.
+  std::printf("  the maths kernels\n");
+  // The x87 state, which the thunk does not carry: the control word, the stack's top and the tag word. fnstenv masks
+  // every x87 exception as a side effect, so the control word it stored is loaded again at once: the next run, and the
+  // FP gate's cases with an exception unmasked, are in the state they set.
+  struct X87Environment {
+    uint16_t control = 0;
+    uint16_t reserved_0 = 0;
+    uint16_t status = 0;
+    uint16_t reserved_1 = 0;
+    uint16_t tags = 0;
+    uint16_t reserved_2 = 0;
+    std::array<uint32_t, 4> pointers = {};
+  };
+  const auto x87_state = [] {
+    X87Environment environment;
+    __asm__ volatile("fnstenv %0\n\tfldcw %0" : "+m"(environment));
+    return std::array<uint16_t, 3>{environment.control, static_cast<uint16_t>((environment.status >> 11) & 7),
+                                   environment.tags};
+  };
+  // An empty x87 stack with this control word: what a run starts from (a window whose fsincos refuses its input pops
+  // one register more than it pushed, in the game as here).
+  const auto x87_start = [](uint16_t control_word) { __asm__ volatile("fninit\n\tfldcw %0" : : "m"(control_word)); };
+  constexpr uint16_t CONTROL_WORD_DEFAULT = 0x027f;
+  // jmp rel32 to the thunk's pad for code that ends in the image.
+  const auto jump_to_exit = [&](uint8_t* jump) {
+    const auto displacement = static_cast<int32_t>(static_cast<intptr_t>(exit_pad) - reinterpret_cast<intptr_t>(jump + 5));
+    jump[0] = 0xe9;
+    std::memcpy(jump + 1, &displacement, sizeof(displacement));
+  };
+  // The references: each window's bytes from the game (the held ranges' copies taken above), the jump behind them.
+  constexpr size_t MATHS_REFERENCE_BYTES = 0x40;
+  static_assert(std::ranges::all_of(CALL_SITES, [](const CallSite& call) {
+    return call.window_end - SITES[call.label].address + 5 <= MATHS_REFERENCE_BYTES;
+  }));
+  auto* maths_references = static_cast<uint8_t*>(api.code_near_game(CALL_SITES.size() * MATHS_REFERENCE_BYTES));
+  for (size_t index = 0; index < CALL_SITES.size(); ++index) {
+    const uint32_t address = SITES[CALL_SITES[index].label].address;
+    const auto range = std::ranges::find_if(
+        HELD_RANGES, [address](const HeldRange& held) { return held.lo <= address && address < held.hi; });
+    const uint8_t* game = game_bytes[static_cast<size_t>(range - HELD_RANGES.begin())].data() + SITE_MARGIN
+                          + (address - range->lo);
+    jump_to_exit(std::copy(game, game + (CALL_SITES[index].window_end - address),
+                           maths_references + (index * MATHS_REFERENCE_BYTES)));
+  }
+  FlushInstructionCache(GetCurrentProcess(), maths_references, CALL_SITES.size() * MATHS_REFERENCE_BYTES);
+  // The slots and the block of the copy just loaded, from its init's line (zeros: no such line).
+  const auto maths_placed = []() -> std::pair<uintptr_t, uintptr_t> {
+    constexpr std::string_view SLOTS = "renodx_attila64: game code: x87 maths slots ";
+    constexpr std::string_view KERNELS = ", kernels ";
+    const std::shared_lock lock(log_mutex);
+    for (const std::string& line : log_lines) {
+      const size_t kernels = line.find(KERNELS);
+      if (!line.starts_with(SLOTS) || kernels == std::string::npos) continue;
+      return {std::strtoull(line.c_str() + SLOTS.size(), nullptr, 16),
+              std::strtoull(line.c_str() + kernels + KERNELS.size(), nullptr, 16)};
+    }
+    return {};
+  };
+  // The loaded copy's latches (the block's movabs holds their address), and the same jump where each written site's
+  // window ends in the image; after an init, which checks those bytes as the game's first.
+  game_code::MathsLatches* maths_latches = nullptr;
+  const auto maths_ready = [&](uintptr_t kernels) {
+    std::memcpy(&maths_latches, at(kernels + game_code::MATHS_LATCH_ADDRESSES[0]), sizeof(maths_latches));
+    for (const CallSite& call : CALL_SITES) {
+      jump_to_exit(at(call.window_end));
+      FlushInstructionCache(GetCurrentProcess(), at(call.window_end), 5);
+    }
+  };
+  // One window twice from the same state, memory and x87 control word: the game's bytes, then the written site. What
+  // the site left other than the game's bytes did (nullptr: nothing; the result slots are part of the memory), and the
+  // kernel's way by its latches, cleared first: 'f' the fast path stored, 'g' the FP gate missed, 'c' neither (an
+  // input class, or the rounding test). Below rsp only the return address and the kernel's frame (with its own call's
+  // return address, the Ziv leaf's) may differ; MXCSR's precision flag may be set where the window sets the x87 status
+  // word's.
+  struct WindowRun {
+    const char* differs = nullptr;
+    char path = 0;
+  };
+  constexpr size_t MATHS_BELOW_RSP = 8 + 0xc8 + 8;
+  const auto window_run = [&](size_t index, std::array<uint32_t, 2> inputs, CpuState in, uint16_t control_word) {
+    const CallSite& call = CALL_SITES[index];
+    in.gpr[RSP] = arena_at(ARENA_RSP);
+    for (size_t input = 0; input < ((call.form == FORM_ATAN2) ? 2U : 1U); ++input) {
+      std::memcpy(arena.bytes.data() + ARENA_RSP + call.words[input], &inputs[input], sizeof(uint32_t));
+    }
+    const Arena before = arena;
+    x87_start(control_word);
+    CpuState game_out;
+    run(reinterpret_cast<uintptr_t>(maths_references + (index * MATHS_REFERENCE_BYTES)), in, &game_out);
+    const std::array<uint16_t, 3> game_x87 = x87_state();
+    const Arena game_arena = arena;
+    arena = before;
+    maths_latches->fp_state_seen = 0;
+    for (std::atomic<uint8_t>& used : maths_latches->used) {
+      used = 0;
+    }
+    x87_start(control_word);
+    CpuState out;
+    run(SITES[call.label].address, in, &out);
+    const std::array<uint16_t, 3> x87 = x87_state();
+    WindowRun result = {.path = 'c'};
+    if (maths_latches->fp_state_seen != 0) {
+      result.path = 'g';
+    } else if (maths_latches->used[call.form] != 0) {
+      result.path = 'f';
+    }
+    game_out.mxcsr |= MXCSR_PRECISION;
+    out.mxcsr |= MXCSR_PRECISION;
+    result.differs = difference(game_out, out, ~uint64_t{0});
+    if (result.differs == nullptr && (x87 != game_x87 || x87[0] != control_word || x87[2] != 0xffff)) {
+      result.differs = "the x87 control word, top or tags";
+    }
+    if (result.differs == nullptr
+        && (!std::equal(arena.bytes.begin(), arena.bytes.begin() + (ARENA_RSP - MATHS_BELOW_RSP),
+                        game_arena.bytes.begin())
+            || !std::equal(arena.bytes.begin() + ARENA_RSP, arena.bytes.end(), game_arena.bytes.begin() + ARENA_RSP))) {
+      result.differs = "the memory";
+    }
+    return result;
+  };
+  // An input of each form's fast path (atan2 y, x; sincos x), and one of an input class the kernel leaves to the
+  // game's instructions (a NaN; more than 128).
+  constexpr std::array<std::array<uint32_t, 2>, FORM_COUNT> MATHS_FAST = {{{0x3f800000, 0xc0000000}, {0x3f800000, 0}}};
+  constexpr std::array<std::array<uint32_t, 2>, FORM_COUNT> MATHS_CLASS = {{{0x7fc00000, 0x3f800000}, {0x43480000, 0}}};
+  constexpr uint32_t MXCSR_ROUND_DOWN = 0x3f80;
+  const MathsMutant* mutant = nullptr;
+  if (argc > 4 && std::wcscmp(argv[3], L"-mutant") == 0) {
+    const std::wstring_view name = argv[4];
+    const auto known = std::ranges::find_if(MATHS_MUTANTS, [name](const MathsMutant& candidate) {
+      return std::ranges::equal(name, std::string_view(candidate.name));
+    });
+    if (known == MATHS_MUTANTS.end()) {
+      std::printf("FAIL: no mutant of that name in maths_mutants.h\n");
+      return 1;
+    }
+    mutant = &*known;
+  }
+  {
+    write_ini(true, true);
+    const uintptr_t memory = next_code();
+    const auto [plugin, result] = init_case(L"maths_default", 0);
+    const auto [slots, kernels] = maths_placed();
+    const bool placed = result == 0 && kernels != 0
+                        && slots == stubs_at(memory + game_code::LEAD_GAP_BYTES + stubs_bytes, 0);
+    Expect(placed, "maths: the init's line names the block and its slots, a cache line of their own behind the stubs");
+    if (placed) {
+      bool sites_right = true;
+      for (const CallSite& call : CALL_SITES) {
+        const Site& site = SITES[call.label];
+        std::array<uint8_t, CALL_SITE_LONGEST> written = {0xff, 0x15, 0, 0, 0, 0, 0xeb};
+        const auto displacement = static_cast<int32_t>(slots + (sizeof(uintptr_t) * call.form)
+                                                       - (uintptr_t{site.address} + game_code::CALL_SITE_SLOT_END));
+        std::memcpy(written.data() + 2, &displacement, sizeof(displacement));
+        written[7] = static_cast<uint8_t>(call.window_end - (site.address + game_code::CALL_SITE_FIXED_BYTES));
+        std::memcpy(written.data() + game_code::CALL_SITE_FIXED_BYTES, call.words.data(),
+                    sizeof(int16_t) * call.word_count);
+        uintptr_t entry = 0;
+        std::memcpy(&entry, at(slots + (sizeof(uintptr_t) * call.form)), sizeof(entry));
+        sites_right = sites_right && std::memcmp(at(site.address), written.data(), site.length) == 0
+                      && entry == kernels + game_code::MATHS_ENTRIES[call.form]
+                      && logged_line(site_line(site, "applied"));
+      }
+      Expect(sites_right, "maths: each site is the call through its form's slot, the jmp short to its window's end and "
+                          "its slot words; the slot holds the form's kernel");
+      maths_ready(kernels);
+      auto block = game_code::MATHS_KERNELS;
+      for (const uint16_t offset : game_code::MATHS_LATCH_ADDRESSES) {
+        std::memcpy(block.data() + offset, &maths_latches, sizeof(maths_latches));
+      }
+      MEMORY_BASIC_INFORMATION pages = {};
+      Expect(VirtualQuery(at(kernels), &pages, sizeof(pages)) != 0 && pages.Protect == PAGE_EXECUTE_READ
+                 && pages.Type == MEM_PRIVATE && std::memcmp(at(kernels), block.data(), block.size()) == 0
+                 && maths_latches->fp_state_seen == 0 && maths_latches->used[FORM_ATAN2] == 0
+                 && maths_latches->used[FORM_SINCOS] == 0,
+             "maths: the block is the kernels' bytes with the latches' address, in memory of the plugin's own that "
+             "cannot be written; no latch is set");
+      if (mutant != nullptr) {
+        DWORD protection = 0;
+        VirtualProtect(at(kernels), block.size(), PAGE_EXECUTE_READWRITE, &protection);
+        std::memcpy(at(kernels + mutant->offset), mutant->bytes.data(), mutant->size);
+        VirtualProtect(at(kernels), block.size(), protection, &protection);
+        FlushInstructionCache(GetCurrentProcess(), at(kernels), block.size());
+        std::printf("  mutant %s is in\n", mutant->name);
+      }
+
+      // The Ziv leaf, called as the kernels call it (xmm0 = |A|, xmm1 = 0: E = 2^-45 |A|), on made-up A around both
+      // midpoints of a float F: the float itself; just past a midpoint by more than E on either side (it passes, with
+      // the float on that side); by less than E (it fails). The step is E / 64: E / 256 is half of the double's last
+      // place at 1.0. Below the smallest normal float the leaf refuses (its lower neighbour is a denormal, which no
+      // kernel makes). The leaf may write rax, rcx, rdx, xmm0-4, the flags and MXCSR's flags only.
+      for (const uint32_t float_bits : {0x3f800000U, 0x3f7fffffU, 0x3f800001U, 0x00800000U, 0x40490fdbU}) {
+        float value = 0.f;
+        std::memcpy(&value, &float_bits, sizeof(value));
+        const auto as_double = static_cast<double>(value);
+        uint64_t double_bits = 0;
+        std::memcpy(&double_bits, &as_double, sizeof(double_bits));
+        struct ZivRow {
+          double a = 0.;
+          bool passes = false;
+          uint32_t bits = 0;
+        };
+        std::vector<ZivRow> rows = {{.a = as_double, .passes = true, .bits = float_bits}};
+        for (const bool upper : {false, true}) {
+          const uint64_t midpoint_bits =
+              upper ? (double_bits + 0x10000000) : (double_bits - ((float_bits == 0x00800000U) ? 0x20000000 : 0x10000000));
+          double midpoint = 0.;
+          std::memcpy(&midpoint, &midpoint_bits, sizeof(midpoint));
+          const double e = midpoint * 0x1p-45;
+          const uint32_t above = float_bits + (upper ? 1 : 0);
+          rows.push_back({.a = midpoint + (e * (1. + 0x1p-6)), .passes = true, .bits = above});
+          rows.push_back({.a = midpoint + (e * (1. - 0x1p-6)), .passes = false});
+          rows.push_back({.a = midpoint - (e * (1. - 0x1p-6)), .passes = false});
+          rows.push_back({.a = midpoint - (e * (1. + 0x1p-6)), .passes = above - 1 >= 0x00800000U, .bits = above - 1});
+        }
+        bool rows_right = true;
+        for (const ZivRow& row : rows) {
+          CpuState in = random_state();
+          in.gpr[RSP] = arena_at(ARENA_RSP);
+          std::memcpy(arena.bytes.data() + ARENA_RSP, &capture, sizeof(capture));
+          in.xmm[0] = {};
+          in.xmm[1] = {};
+          std::memcpy(in.xmm[0].data(), &row.a, sizeof(row.a));
+          CpuState out;
+          run(kernels + game_code::ZIV_LEAF, in, &out);
+          const bool passed = (out.flags & 0x40) != 0;
+          const bool row_right = passed == row.passes && (!passed || static_cast<uint32_t>(out.gpr[RAX]) == row.bits);
+          if (!row_right) {
+            std::printf("    F 0x%08x, A %a: %s, eax 0x%08x (expected: %s, 0x%08x)\n", float_bits, row.a,
+                        (passed ? "passes" : "fails"), static_cast<uint32_t>(out.gpr[RAX]),
+                        (row.passes ? "passes" : "fails"), row.bits);
+          }
+          // What the leaf may write, taken out of the compare.
+          for (const uint8_t number : {uint8_t{0}, uint8_t{1}, uint8_t{2}}) {
+            out.gpr[number] = in.gpr[number];
+          }
+          std::copy_n(in.xmm.begin(), 5, out.xmm.begin());
+          out.mxcsr &= ~uint32_t{0x3f};
+          out.gpr[RSP] -= sizeof(capture);
+          if (const char* written = difference(in, out, 0); written != nullptr) {
+            std::printf("    F 0x%08x, A %a: the leaf wrote %s\n", float_bits, row.a, written);
+            rows_right = false;
+          }
+          rows_right = rows_right && row_right;
+        }
+        Expect(rows_right, "maths, the Ziv leaf: F itself and A past each midpoint by more than E pass with the "
+                           "right float, A within E of a midpoint fails; nothing else is written");
+      }
+
+      // The state contract, at every site (each has its own slot words), by each way through its kernel: every
+      // general register, xmm0-15, the flags (a pattern, then its complement), MXCSR, the x87 control word, top and
+      // tags, and all memory but the return address and the kernel's frame below rsp, as the game's bytes leave them.
+      struct ContractPath {
+        const char* what = nullptr;
+        const std::array<std::array<uint32_t, 2>, FORM_COUNT>& inputs;
+        uint32_t mxcsr = MXCSR_DEFAULT;
+        char path = 0;
+      };
+      for (const ContractPath& contract :
+           {ContractPath{.what = "maths, state: the fast path leaves everything but the result as the game's bytes do",
+                         .inputs = MATHS_FAST,
+                         .path = 'f'},
+            ContractPath{.what = "maths, state: an input class left to the game's instructions does",
+                         .inputs = MATHS_CLASS,
+                         .path = 'c'},
+            ContractPath{.what = "maths, state: a call with SSE rounding down, left to the game's instructions, does",
+                         .inputs = MATHS_FAST,
+                         .mxcsr = MXCSR_ROUND_DOWN,
+                         .path = 'g'}}) {
+        bool kept = true;
+        for (size_t index = 0; index < CALL_SITES.size(); ++index) {
+          for (int iteration = 0; iteration < 32; ++iteration) {
+            for (uint8_t& byte : arena.bytes) {
+              byte = static_cast<uint8_t>(random());
+            }
+            CpuState in = random_state();
+            constexpr uint64_t FLAGS_PATTERN = 0x845;
+            in.flags = 0x202 | (((iteration & 1) != 0) ? (ARITHMETIC_FLAGS ^ FLAGS_PATTERN) : FLAGS_PATTERN);
+            in.mxcsr = contract.mxcsr;
+            const WindowRun window =
+                window_run(index, contract.inputs[CALL_SITES[index].form], in, CONTROL_WORD_DEFAULT);
+            if (kept && (window.differs != nullptr || window.path != contract.path)) {
+              std::printf("    %s: way '%c' (expected '%c'), differs in %s\n",
+                          LABEL_WORDS[CALL_SITES[index].label], window.path, contract.path,
+                          ((window.differs != nullptr) ? window.differs : "nothing"));
+            }
+            kept = kept && window.differs == nullptr && window.path == contract.path;
+          }
+        }
+        Expect(kept, contract.what);
+      }
+
+      const CpuState plain = random_state();
+      const auto first_of = [](MathsForm form) {
+        return static_cast<size_t>(std::ranges::find(CALL_SITES, form, &CallSite::form) - CALL_SITES.begin());
+      };
+      // The FP gate: the fast path with x87 and SSE rounding to nearest and every exception masked, whatever the
+      // precision control, flush-to-zero, denormals-are-zero and the sticky flags say; any other state is the game's
+      // instructions, and its two words are latched.
+      struct GateState {
+        uint16_t control_word = CONTROL_WORD_DEFAULT;
+        uint32_t mxcsr = MXCSR_DEFAULT;
+        char path = 'f';
+      };
+      bool gate_right = true;
+      for (const GateState& state :
+           {GateState{}, GateState{.control_word = 0x037f}, GateState{.control_word = 0x007f},
+            GateState{.mxcsr = 0x1fb2}, GateState{.mxcsr = 0x9fb2}, GateState{.mxcsr = 0x1ff2},
+            GateState{.mxcsr = 0x9ff2}, GateState{.mxcsr = 0xdff2, .path = 'g'},
+            GateState{.mxcsr = 0x3f80, .path = 'g'}, GateState{.mxcsr = 0x7f80, .path = 'g'},
+            GateState{.mxcsr = 0x1d80, .path = 'g'}, GateState{.control_word = 0x067f, .path = 'g'},
+            GateState{.control_word = 0x0a7f, .path = 'g'}, GateState{.control_word = 0x0e7f, .path = 'g'},
+            GateState{.control_word = 0x027b, .path = 'g'}}) {
+        for (const MathsForm form : {FORM_ATAN2, FORM_SINCOS}) {
+          CpuState in = plain;
+          in.mxcsr = state.mxcsr;
+          const WindowRun window = window_run(first_of(form), MATHS_FAST[form], in, state.control_word);
+          const bool state_right = window.differs == nullptr && window.path == state.path
+                                   && (state.path != 'g' || (maths_latches->fp_control_word == state.control_word
+                                                             && maths_latches->mxcsr == state.mxcsr));
+          if (!state_right) {
+            std::printf("    %s cw 0x%04x mxcsr 0x%04x: way '%c', differs in %s\n", FORM_WORDS[form],
+                        state.control_word, state.mxcsr, window.path,
+                        ((window.differs != nullptr) ? window.differs : "nothing"));
+          }
+          gate_right = gate_right && state_right;
+        }
+      }
+      x87_start(CONTROL_WORD_DEFAULT);
+      Expect(gate_right, "maths, the FP gate: nearest and masked runs the fast path, any other state the game's "
+                         "instructions with its words latched; the same floats and state either way");
+
+      // The edge classes: every pair (atan2) and every one (sincos) of both zeros, the smallest and largest denormal
+      // and normal floats, the neighbours of 1, 2^-30 and 128, both infinities and NaNs of both kinds; and atan2's
+      // zero table (a zero in either place) on the fast path.
+      constexpr std::array<uint32_t, 22> EDGES = {
+          0x00000000, 0x00000001, 0x007fffff, 0x00800000, 0x00800001, 0x30ffffff, 0x31000000, 0x31000001,
+          0x3f7fffff, 0x3f800000, 0x3f800001, 0x3f490fdb, 0x42ffffff, 0x43000000, 0x43000001, 0x7f7fffff,
+          0x7f800000, 0x7f800001, 0x7fc00000, 0x7fffffff, 0x40490fdb, 0x01000000,
+      };
+      bool edges_right = true;
+      bool zeros_fast = true;
+      for (const uint32_t y : EDGES) {
+        for (const uint32_t sign_y : {0U, 0x80000000U}) {
+          const WindowRun one = window_run(first_of(FORM_SINCOS), {y | sign_y, 0}, plain, CONTROL_WORD_DEFAULT);
+          if (edges_right && one.differs != nullptr) {
+            std::printf("    sincos x 0x%08x: differs in %s\n", y | sign_y, one.differs);
+          }
+          edges_right = edges_right && one.differs == nullptr;
+          for (const uint32_t x : EDGES) {
+            for (const uint32_t sign_x : {0U, 0x80000000U}) {
+              const WindowRun pair = window_run(first_of(FORM_ATAN2), {y | sign_y, x | sign_x}, plain, CONTROL_WORD_DEFAULT);
+              if (edges_right && pair.differs != nullptr) {
+                std::printf("    atan2 y 0x%08x x 0x%08x: differs in %s\n", y | sign_y, x | sign_x, pair.differs);
+              }
+              edges_right = edges_right && pair.differs == nullptr;
+              // A zero against a zero or a normal number.
+              if ((y == 0 && (x == 0 || (x >= 0x00800000 && x < 0x7f800000)))
+                  || (x == 0 && y >= 0x00800000 && y < 0x7f800000)) {
+                zeros_fast = zeros_fast && pair.path == 'f';
+              }
+            }
+          }
+        }
+      }
+      Expect(edges_right, "maths: every edge class gives the game's floats and state, alone and in pairs");
+      Expect(zeros_fast, "maths: atan2's zero table is on the fast path");
+
+      // 2^20 inputs a form, strided over all float bits (atan2's x by a multiplicative hash of the count).
+      for (const MathsForm form : {FORM_ATAN2, FORM_SINCOS}) {
+        uint32_t differing = 0;
+        uint32_t fast = 0;
+        for (uint32_t count = 0; count < (uint32_t{1} << 20); ++count) {
+          const WindowRun window =
+              window_run(first_of(form), {count * 4099U, count * 0x9e3779b1U}, plain, CONTROL_WORD_DEFAULT);
+          differing += (window.differs != nullptr) ? 1 : 0;
+          fast += (window.path == 'f') ? 1 : 0;
+        }
+        std::printf("    %s: 2^20 strided inputs, %u differ, %u on the fast path\n", FORM_WORDS[form], differing, fast);
+        Expect(differing == 0 && fast > (uint32_t{1} << 18),
+               "maths: 2^20 strided inputs give the game's floats and state, a quarter or more on the fast path");
+      }
+    }
+  }
+  if (mutant != nullptr) {
+    std::printf("%s: %d checks, %d failure(s) (mutant %s: the long runs are not run)\n",
+                ((failures == 0) ? "PASS" : "FAIL"), checks, failures, mutant->name);
+    return failures;
+  }
+  {
+    // The loader's page without a cache line for the slots: the slots alone, and the sites written all the same.
+    write_ini(true, true);
+    const size_t used_before = near_code_used;
+    failing_code_calls = 0b10;
+    const auto [plugin, result] = init_case(L"maths_small_slots", 0);
+    const auto [slots, kernels] = maths_placed();
+    Expect(result == 0 && failing_code_calls == 0 && rows_are(plugin, GAME_CODE, 0, GAME_CODE) && kernels != 0
+               && slots % sizeof(uintptr_t) == 0
+               && near_code_used - used_before
+                      == game_code::LEAD_GAP_BYTES + stubs_bytes + (sizeof(uintptr_t) - 1)
+                             + (FORM_COUNT * sizeof(uintptr_t)),
+           "maths: without a cache line left for them the slots take their own bytes only, the sites are written");
+    if (kernels != 0) {
+      maths_ready(kernels);
+      const WindowRun window = window_run(0, MATHS_FAST[CALL_SITES[0].form], random_state(), CONTROL_WORD_DEFAULT);
+      Expect(window.differs == nullptr && window.path == 'f', "maths: a site through such slots runs the fast path");
+    }
+  }
+  const auto maths_sites_are_the_games = [&] {
+    return std::ranges::all_of(CALL_SITES, [&](const CallSite& call) { return holds_game_bytes(SITES[call.label]); });
+  };
+  {
+    // No room for the slots at all (both requests refused): nothing is written, the sites are only checked, the row
+    // stays in with its stubs.
+    write_ini(true, true);
+    const size_t used_before = near_code_used;
+    failing_code_calls = 0b110;
+    const auto [plugin, result] = init_case(L"maths_no_slots", 0);
+    Expect(result == 0 && failing_code_calls == 0 && rows_are(plugin, GAME_CODE, 0, GAME_CODE)
+               && logged_line("renodx_attila64: game code: x87 maths: no code near the game for its slots (23 bytes "
+                              "asked), its sites checked only")
+               && std::ranges::all_of(CALL_SITES,
+                                      [&](const CallSite& call) {
+                                        return logged_line(site_line(SITES[call.label], "checked (check only)"));
+                                      })
+               && !Logged("x87 maths slots 0x") && maths_sites_are_the_games() && logged_line(site_line(ROWS_SITE, "applied"))
+               && near_code_used - used_before == game_code::LEAD_GAP_BYTES + stubs_bytes,
+           "maths: no code near the game for the slots leaves the sites checked only, said in one line, the row in");
+    if (plugin.game_started != nullptr) {
+      plugin.game_started(&api);
+      Expect(plugin.block->rows_changed.load() == 0 && Logged("game started: 1 sites unchanged"),
+             "maths, game start: sites that were only checked are not counted as written");
+    }
+  }
+  // The loader's patch calls of an init with only this row: the sprite rows' jump, then the call sites in the table's
+  // order; after a refusal the sites that are in come out again in the table's order, the sprite rows' first.
+  constexpr const char* WITHDRAWN = "withdrawn (a later site of its row failed)";
+  // The block a refused init placed: its slots lie behind the stubs, and stay.
+  const auto block_behind = [&](uintptr_t memory) {
+    uintptr_t entry = 0;
+    std::memcpy(&entry, at(stubs_at(memory + game_code::LEAD_GAP_BYTES + stubs_bytes, 0)), sizeof(entry));
+    MEMORY_BASIC_INFORMATION pages = {};
+    VirtualQuery(at(entry - game_code::MATHS_ENTRIES[0]), &pages, sizeof(pages));
+    return pages;
+  };
+  {
+    // The loader refuses the third call site: the row is out, the two sites before it and the sprite rows' hold the
+    // game's bytes again, and the block is given back.
+    write_ini(true, true);
+    const uintptr_t memory = next_code();
+    failing_patch_calls = 1U << 3;
+    const auto [plugin, result] = init_case(L"maths_site_refused", 0);
+    Expect(result == 0 && failing_patch_calls == 0 && rows_are(plugin, 0, GAME_CODE, GAME_CODE)
+               && logged_line(site_line(SITES[CALL_SITES[2].label], "skipped (WRITE_FAILED)"))
+               && logged_line(site_line(SITES[CALL_SITES[3].label], "skipped (ROW)"))
+               && logged_line(site_line(SITES[CALL_SITES.back().label], "skipped (ROW)"))
+               && logged_line(site_line(ROWS_SITE, WITHDRAWN))
+               && logged_line(site_line(SITES[CALL_SITES[0].label], WITHDRAWN))
+               && logged_line(site_line(SITES[CALL_SITES[1].label], WITHDRAWN)) && !Logged("x87 maths slots 0x")
+               && maths_sites_are_the_games() && holds_game_bytes(ROWS_SITE),
+           "maths: a call site the loader refuses takes the row out, every site the game's again");
+    Expect(block_behind(memory).State == MEM_FREE, "maths: with every call site out again the block is given back");
+  }
+  {
+    // The same, and the loader cannot put the first call site's bytes back (the second call after the refusal): that
+    // site still calls into the block, which stays, and still gives the game's floats.
+    write_ini(true, true);
+    const uintptr_t memory = next_code();
+    failing_patch_calls = (1U << 3) | (1U << 5);
+    const auto [plugin, result] = init_case(L"maths_site_left", 0);
+    const Site& left = SITES[CALL_SITES[0].label];
+    const MEMORY_BASIC_INFORMATION pages = block_behind(memory);
+    Expect(result == 0 && failing_patch_calls == 0 && rows_are(plugin, 0, GAME_CODE, GAME_CODE)
+               && logged_line(site_line(left, "its bytes could not be put back"))
+               && logged_line(site_line(SITES[CALL_SITES[1].label], WITHDRAWN)) && !holds_game_bytes(left)
+               && holds_game_bytes(SITES[CALL_SITES[1].label]),
+           "maths: a call site whose bytes cannot be put back is named and stays the call");
+    Expect(pages.State == MEM_COMMIT && pages.Protect == PAGE_EXECUTE_READ,
+           "maths: with a call site left in the block stays");
+    if (pages.State == MEM_COMMIT) {
+      maths_ready(reinterpret_cast<uintptr_t>(pages.AllocationBase));
+      const WindowRun window = window_run(0, MATHS_FAST[CALL_SITES[0].form], random_state(), CONTROL_WORD_DEFAULT);
+      Expect(window.differs == nullptr && window.path == 'f', "maths: the site left in still runs its kernel");
+    }
   }
 
   // The row behind other rows of the plugin: the lead in front of its stubs is the part of the gap that those rows'
@@ -927,7 +1426,7 @@ int wmain(int argc, wchar_t** argv) {
                  && logged_line(site_line(lod_site, "applied")) && logged_line(site_line(sprite_site, "applied"))
                  && logged_line(stubs_line(stubs)),
              "near code: the row in behind the unit lod row's hook and the sprites row's stub");
-      Expect(rows_stub_is_in(stubs) && near_code_used - used_before == BEFORE + LEAD + stubs_bytes
+      Expect(rows_stub_is_in(stubs) && near_code_used - used_before == BEFORE + LEAD + stubs_bytes + MATHS_SLOTS_BYTES
                  && stubs - memory >= game_code::LEAD_GAP_BYTES,
              "near code: a hook and a mid-function stub in front shorten the lead by their bytes, the stubs still a "
              "gap past the plugin's first block");
@@ -950,7 +1449,7 @@ int wmain(int argc, wchar_t** argv) {
                  && (plugin.block->rows_refused & SPRITES) != 0
                  && logged_line(site_line(sprite_site, "skipped (NO_MEMORY)")) && logged_line(stubs_line(stubs)),
              "near code: the sprites row's stub without code memory leaves that row out, the game code row in");
-      Expect(rows_stub_is_in(stubs) && near_code_used - used_before == TAKEN + LEAD + stubs_bytes
+      Expect(rows_stub_is_in(stubs) && near_code_used - used_before == TAKEN + LEAD + stubs_bytes + MATHS_SLOTS_BYTES
                  && stubs - memory >= game_code::LEAD_GAP_BYTES,
              "near code: a refused mid-function stub is not counted, the lead is the gap less the code taken");
     }
@@ -969,7 +1468,7 @@ int wmain(int argc, wchar_t** argv) {
                  && (plugin.block->rows_refused & UNIT_LOD) != 0
                  && logged_line(site_line(lod_site, "skipped (NO_MEMORY)")) && logged_line(stubs_line(stubs)),
              "near code: the unit lod row's hook refused leaves that row out, the game code row in");
-      Expect(rows_stub_is_in(stubs) && near_code_used - used_before == TAKEN + LEAD + stubs_bytes
+      Expect(rows_stub_is_in(stubs) && near_code_used - used_before == TAKEN + LEAD + stubs_bytes + MATHS_SLOTS_BYTES
                  && stubs - memory >= game_code::LEAD_GAP_BYTES,
              "near code: a refused hook is not counted, the gap is in front of the stubs");
     }
@@ -985,7 +1484,7 @@ int wmain(int argc, wchar_t** argv) {
                  && plugin.block->rows_refused == RowBit(ROW_SPRITE_SHADOWS)
                  && logged_line(stubs_line(stubs)),
              "near code: every row but the sprite shadows row in, the game code row behind them");
-      Expect(rows_stub_is_in(stubs) && near_code_used - used_before == EVERY_ROW_BYTES + stubs_bytes
+      Expect(rows_stub_is_in(stubs) && near_code_used - used_before == EVERY_ROW_BYTES + stubs_bytes + MATHS_SLOTS_BYTES
                  && stubs - memory >= game_code::LEAD_GAP_BYTES,
              "near code: with more than the gap in front no lead is taken, the stubs right behind the other rows' "
              "code");
@@ -1021,6 +1520,29 @@ int wmain(int argc, wchar_t** argv) {
       *at(memory + LOADER_HOOK_BYTES - 1) ^= 1;
     }
     {
+      // The maths kernels' latches at the battle tick: nothing before a kernel ran; the forms whose fast path has
+      // stored; the FP state of a call that missed the gate, once.
+      const auto [plugin, result] = rows_case(L"maths_latch_lines", GAME_CODE | RowBit(ROW_HAND_OVER));
+      const size_t kernels = maths_placed().second;
+      Expect(result == 0 && kernels != 0 && tick_once() && !Logged("x87 maths used") && !Logged("x87 maths found"),
+             "maths, latches: no line at a battle tick before a kernel ran");
+      if (kernels != 0) {
+        maths_ready(kernels);
+        CpuState in = random_state();
+        window_run(0, MATHS_FAST[CALL_SITES[0].form], in, CONTROL_WORD_DEFAULT);
+        Expect(tick_once() && tick_once()
+                   && std::ranges::count(log_lines, "renodx_attila64: game code: x87 maths used (atan2 1, sincos 0)") == 1
+                   && !Logged("x87 maths found"),
+               "maths, latches: the form whose fast path stored is said at the next battle tick, in one line");
+        in.mxcsr = MXCSR_ROUND_DOWN;
+        window_run(0, MATHS_FAST[CALL_SITES[0].form], in, CONTROL_WORD_DEFAULT);
+        Expect(tick_once() && tick_once()
+                   && std::ranges::count(log_lines, "renodx_attila64: game code: x87 maths found cw 0x27f mxcsr 0x3f80")
+                          == 1,
+               "maths, latches: the FP state of a call that missed the gate is said once");
+      }
+    }
+    {
       // The loader passes over a page of its own size before the row's request: the plugin's first block is not one
       // run in front of the stubs in the loader's page. Said at init, and the tick reads nothing.
       const uintptr_t memory = next_code();
@@ -1031,7 +1553,7 @@ int wmain(int argc, wchar_t** argv) {
       code_skip_bytes = 0;
       Expect(result == 0 && skipping_code_calls == 0 && rows_are(plugin, EVERY_ROW, 0, EVERY_ROW)
                  && logged_line(stubs_line(stubs_at(memory + EVERY_ROW_BYTES + LOADER_NEAR_CODE_BYTES, 0)))
-                 && near_code_used - used_before == EVERY_ROW_BYTES + LOADER_NEAR_CODE_BYTES + stubs_bytes
+                 && near_code_used - used_before == EVERY_ROW_BYTES + LOADER_NEAR_CODE_BYTES + stubs_bytes + MATHS_SLOTS_BYTES
                  && Logged("near code before the game code row: not one run in front of its stubs (from ")
                  && Logged("), not compared"),
              "near code: stubs more than the loader's page past the plugin's first block: the row in, the code in "
