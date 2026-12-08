@@ -1558,7 +1558,9 @@
   (one design, Opus xHigh), [ ] R-1599 faster-form study (AVX-512 / AVX2 forms + one add-on key per instruction set),
   [ ] R-1600 the two loader-left render-list sorts (radix; Sol's code untouched). R-026's Caesar text changes after.
 - [x] 19:40 TOOL9 READY 13 / 13 (a64_ab.ps1 dd98242a; dry runs only, old kinds byte-equal). [ ] b9p b11 touch-up running
-  (J4 / SG1 / SG2 per d_sound 7, R-1554 pairs, campaign click + End Turn fallbacks). Running: r1596_1208 + b9p.
+  (J4 / SG1 / SG2 per d_sound 7, R-1554 pairs, campaign click + End Turn fallbacks) -> [x] 19:5x B11 TOUCH1 READY (205 /
+  246 min, <= 77 GB, dry runs exit 0). [ ] A12 for tool9 (menu picture, -CampClick / -EndTurnClick; CAMPW blocked till
+  then). [ ] -TipOffKeys list when the final build is known. Running: r1596_1208 + pfx_1208 (R-1597 / R-1598 design).
 
 ## Working with ATN
 - Very short answers, short code comments. Deliver changed files as a zip in `C:\Users\arshi\Downloads` (game folder
