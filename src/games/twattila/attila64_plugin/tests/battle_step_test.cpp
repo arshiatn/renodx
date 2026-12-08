@@ -2438,6 +2438,9 @@ void RunContactCases() {
     At<void**>(objects[300], 0) = naval_table.data();
     expect_stop("renodx_attila64: contact split: partly (ships)", 3, "naval class: the game's tick");
     Expect(SplitWhy() == ENGINE_WHY_SHIPS, "naval class: the lane's reasons name ships alone");
+    // The word as the add-on's build reads it: the lane in bits 8-15, the reasons from bit 24.
+    Expect(block.engine_status.load() == (0x01000000u | (uint32_t{ENGINE_PARTLY} << 8)),
+           "naval class: the status word holds partly in the split's lane and the ships bit at bit 24");
   }
   {
     // An object of another environment, in the first chunk.
