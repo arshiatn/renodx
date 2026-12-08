@@ -3356,7 +3356,8 @@ inline constexpr HelperTable HELPER_TABLE;
       // The add-on's status line names the reasons it has a word for.
       switch (reason) {
         case CONTACT_REASON_SHIPS:
-          block->engine_status.fetch_or(uint32_t{ENGINE_WHY_SHIPS} << ENGINE_SPLIT_WHY_SHIFT, std::memory_order_relaxed);
+          block->engine_status.fetch_or(uint32_t{ENGINE_WHY_SHIPS} << ENGINE_SPLIT_WHY_SHIFT,
+                                        std::memory_order_relaxed);
           break;
         case CONTACT_REASON_THREADS:
         case CONTACT_REASON_CORES:
