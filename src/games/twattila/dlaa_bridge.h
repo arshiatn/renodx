@@ -5,6 +5,7 @@
 
 #pragma once
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 
@@ -404,6 +405,8 @@ constexpr uint32_t FG_BACKEND_DLSS = 0;
 constexpr uint32_t FG_BACKEND_FSR = 1;
 constexpr uint32_t FG_BACKEND_XESS = 2;
 constexpr uint32_t FG_BACKEND_AUTO = 3;
+// The running backends' names, by FG_BACKEND_* (the helper's log, the graphics page's lines).
+constexpr std::array<const char*, 3> FG_BACKEND_NAMES = {"DLSS", "FSR", "XeSS"};
 
 // Ray Reconstruction's optional inputs, as bits of Prepare's `rr_extra` and `rr_extra_written`, as places in `rr_extra`.
 // RGBA16F: the particle layer (rgb premultiplied, alpha the blend) and the colour before particles (as the colour input).
