@@ -103,6 +103,8 @@ inline screen_space_shadows::Settings SssSettings(const SssSliders& sliders) {
 // DLSS's modes, as Tales of Arise's and Shogun 2's: DLAA (100%), Ultra Quality, Quality, Balanced, Performance, Ultra
 // Performance; then Custom.
 constexpr std::array<float, 6> DLSS_MODE_SCALES = {1.f, 0.77f, 2.f / 3.f, 0.58f, 0.5f, 1.f / 3.f};
+// Balanced: the torch shadows' light forms from their timed Length there (screen_space_lights.hpp).
+static_assert(DLSS_MODE_SCALES[3] == screen_space_lights::internal::BALANCED_SHARE);
 constexpr int MIN_CUSTOM_SCALE = 1;  // The lowest Custom where the game owns its scale (Warhammer III's row; whole at 1% in game).
 
 // An upscaler in the helper: DLSS, FSR or XeSS (only Attila's list has more than DLSS).

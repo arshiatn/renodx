@@ -716,7 +716,7 @@ struct LightObjects {
   // plain ones with the block skip; their twins without it by precise x 2 + short.
   std::array<ComPtr<ID3D11ComputeShader>, 16> forms;
   std::array<ComPtr<ID3D11ComputeShader>, 4> noskip_forms;
-  ComPtr<ID3D11ComputeShader> noreach_shader;  // with the forms: sss_lights below LIGHT_FORMS_LENGTH (`shader`: the reach one)
+  ComPtr<ID3D11ComputeShader> noreach_shader;  // with the forms: sss_lights below the forms' Length (`shader`: the reach one)
   std::array<bool, 2> complete = {};  // each copy: every light draw's instances in it (none dropped, cut or unreadable)
   bool msaa = false;                  // the sun draw's depth multisampled (Compute's)
 };
@@ -919,7 +919,7 @@ inline BendForm PickBendForm(const ShaderSettings& settings) {
   return {.steps = steps, .short_tier = short_tier};
 }
 
-// The march for the uploaded settings (the sun's Compute; the torch lights' below LIGHT_FORMS_LENGTH or where no light
+// The march for the uploaded settings (the sun's Compute; the torch lights' below the light forms' Length or where no light
 // forms are embedded; `march`: another march's uploaded constants, Resolution's below Full; null: objects.uploaded): the
 // plain sss_bend or (`extended`) sss_bend_extended's `variant`, in PickBendForm's form.
 inline ID3D11ComputeShader* BendShader(const DeviceObjects& objects, bool extended, size_t variant, const ShaderSettings* march = nullptr) {
