@@ -251,7 +251,6 @@ struct RtSliders {
   float path_tracing = 0.f;
   float bounces = 0.f;
   float path_ambient = 0.f;  // Path-Traced Ambient (ray_tracing.hpp): the paths' sky for the game's probes' ambient
-  float path_sky_apart = 1.f;
   float path_kept_cube = 0.f;
   // Attila's rows (twattila/graphics_page.hpp's keys; Experimental here).
   float denoiser = 0.f;    // RayTracingDenoiser: built-in, NRD (with the helper's upscaler)
@@ -328,7 +327,6 @@ const PresetValues& RaysReset() {
       {"RayTracedLightBounceRays", RtPtValue("RayTracedLightBounceRays")},
       {"RayTracedLightBounceRange", RtPtValue("RayTracedLightBounceRange")},
       {"PathTracingBounces", RtPtValue("PathTracingBounces")},
-      {"RayTracedPathSkyApart", 1.f},
       {"RayTracedPathKeptCube", 0.f},
       {"RayTracingDenoiser", 0.f},
       {"RayTracedSharc", 0.f},
@@ -1471,10 +1469,6 @@ void BuildRuntimeData() {
           .is_enabled = [] { return rt_sliders.path_tracing != 0.f && shader_injection.light_bounce > 0.f; },
           .is_visible = twattila::dlaa_bridge::HelperInstalled,
       },
-      ray_choice("RayTracedPathSkyApart", &rt_sliders.path_sky_apart, "Path-Traced AO: Own Sky Rays", off_on,
-                 "The sky's light averaged from each pixel's own rays, as in Ray-Traced AO:\n"
-                 "less noise, and more rays help. Off: through ReSTIR GI.",
-                 PathAmbientWanted),
       ray_choice("RayTracedPathKeptCube", &rt_sliders.path_kept_cube, "Path-Traced AO: Steady Bounce Light (Experimental)", off_on,
                  "Light bouncing off walls and ground follows the game's sky, not the view Path-Traced AO started in.",
                  PathAmbientWanted),
@@ -1754,7 +1748,6 @@ void OnPresentHotkeys(reshade::api::command_queue* queue, reshade::api::swapchai
         .path_tracing = path_tracing,
         .path_bounces = static_cast<uint32_t>(rt_sliders.bounces),
         .path_ambient = path_ambient,
-        .path_sky_apart = path_ambient && rt_sliders.path_sky_apart != 0.f,
         .path_kept_cube = path_ambient && rt_sliders.path_kept_cube != 0.f,
         .reflections = reflections,
         .specular_occlusion = specular_occlusion,

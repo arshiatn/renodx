@@ -352,7 +352,6 @@ struct RaySliders {
   float light_ratio_follow = 0.f;
   float path_torch_light = 0.f;
   float path_ambient = 0.f;
-  float path_sky_apart = 0.f;
   float path_kept_cube = 0.f;
   float path_ser = 0.f;
   float denoiser = 0.f;  // Built-in, NRD
@@ -434,8 +433,8 @@ twattila::rt_scene::Settings RaySettings() {
   // the ray-traced Global Illumination's paths and the Global Illumination (its apply adds them).
   rays.path_ambient = rays.path_tracing && rays.light_bounce && on(rows.path_ambient);
   if (rays.path_ambient) rays.ambient_occlusion = false;
-  // Own Sky Rays and Steady Bounce Light (rt_sun's texel 3 w 1 and 4 w 1: its cube is the sky, in the game's units).
-  rays.path_sky_apart = on(rows.path_sky_apart);
+  // Own Sky Rays (always: Balanced ReSTIR Light is Off here, twattila/rt_core.hpp R-162 (c)) and Steady Bounce Light
+  // (rt_sun's texel 3 w 1 and 4 w 1: its cube is the sky, in the game's units).
   rays.path_kept_cube = on(rows.path_kept_cube);
   // 3 and 4 measured as 2 in Attila (twattila/rt_scene.hpp SettingsOf): the key's older values taken as 2.
   rays.path_bounces = count(rows.path_bounces, 1, 2);
@@ -697,7 +696,6 @@ const Values RAYS_RESET = {
     {"RayTracedLightShadowRatio", 0.f},
     {"RayTracedLightRatioFollow", 0.f},
     {"RayTracedPathTorchLight", 0.f},
-    {"RayTracedPathSkyApart", 0.f},
     {"RayTracedPathKeptCube", 0.f},
     {"RayTracedPathSer", 0.f},
     {"RayTracingDenoiser", 0.f},
@@ -2342,9 +2340,6 @@ void BuildRuntimeData() {
                  "The paths bring the sky's light in place of the game's ambient: shade wherever the sky can't reach.\n"
                  "In battles, in place of ray-traced AO (the campaign map keeps it). Needs Ray-traced Global Illumination.",
                  paths),
-      ray_choice("RayTracedPathSkyApart", &rt_sliders.path_sky_apart, 0.f, "Path-traced AO: own sky rays (Experimental)", off_on,
-                 "The sky's light averaged from each pixel's own rays: less noise, and more rays help. Off: through ReSTIR GI.",
-                 [paths] { return paths() && rt_sliders.path_ambient != 0.f; }),
       ray_choice("RayTracedPathKeptCube", &rt_sliders.path_kept_cube, 0.f, "Path-traced AO: steady bounce light (Experimental)", off_on,
                  "Light bouncing off walls and ground follows the game's sky, not the view Path-traced AO started in.",
                  [paths] { return paths() && rt_sliders.path_ambient != 0.f; }),
