@@ -5,6 +5,7 @@
 
 #pragma once
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 
@@ -14,7 +15,7 @@
 // "_done"). Handles are the helper's own (the addon duplicates them into it); 64-bit fields so both builds agree.
 namespace twattila::dlaa_bridge {
 
-constexpr uint32_t VERSION = 33;
+constexpr uint32_t VERSION = 34;
 // The helper still answers addons of this version (v20 grew RT_CAPTURES, RT_DRAWN and RT_PLACEMENTS in place: older
 // addons' blocks no longer match).
 constexpr uint32_t OLDEST_VERSION = 20;
@@ -404,11 +405,21 @@ constexpr uint32_t FG_BACKEND_DLSS = 0;
 constexpr uint32_t FG_BACKEND_FSR = 1;
 constexpr uint32_t FG_BACKEND_XESS = 2;
 constexpr uint32_t FG_BACKEND_AUTO = 3;
+// The running backends' names, by FG_BACKEND_* (the helper's log, the graphics page's lines).
+constexpr std::array<const char*, 3> FG_BACKEND_NAMES = {"DLSS", "FSR", "XeSS"};
 
 // Ray Reconstruction's optional inputs, as bits of Prepare's `rr_extra` and `rr_extra_written`, as places in `rr_extra`.
 // RGBA16F: the particle layer (rgb premultiplied, alpha the blend) and the colour before particles (as the colour input).
 // R16F: the depth of field guide.
 enum RrExtraInput : uint32_t { RR_EXTRA_PARTICLE_LAYER, RR_EXTRA_COLOR_BEFORE, RR_EXTRA_DOF_GUIDE, RR_EXTRA_INPUTS };
+
+// Shared::ready, the helper's: 0 starting; READY_UP its device is up (helpers before 12-04: requests from then on);
+// READY_WARMING up, its warm-ahead running (its devices and pipelines: 20.1-20.7 s on a cold driver, hs2_1204 T2, past
+// the answers' 20 s: the game goes on without the helper, a harness waits in its answer); READY_WARMED after it. Older
+// addons take any value but 0 as ready.
+constexpr uint32_t READY_UP = 1;
+constexpr uint32_t READY_WARMING = 2;
+constexpr uint32_t READY_WARMED = 3;
 
 struct Shared {
   uint32_t version = VERSION;
@@ -429,7 +440,7 @@ struct Shared {
   uint32_t adapter_luid_low = 0;
   int32_t adapter_luid_high = 0;
   // The helper's.
-  uint32_t ready = 0;       // 1: its device is up
+  uint32_t ready = 0;       // READY_*
   uint32_t evaluated = 0;   // 1: the last request ran
   uint64_t done_value = 0;  // the last request it answered
   char status[256] = {};
@@ -669,11 +680,20 @@ struct Shared {
   float metres_per_unit = 1.f;
   // The addon's (in v33's padding; an older v33 addon leaves it 0: none): RT_REFLECTION_* in a reflections request.
   uint32_t rt_reflection_flags = 0;
+  // v34 (R-899): an HDR screenshot. The addon's: its copy of the swap chain (a shared texture's handle in the helper, which
+  // closes it; 0: none), its DXGI format and the shot's number. The helper's: the number of the last shot it read (the
+  // addon's copy may go), its PNG written on a thread of its own.
+  uint64_t shot_texture = 0;
+  uint32_t shot_format = 0;
+  uint32_t shot_serial = 0;
+  uint32_t shot_read = 0;
+  uint32_t shot_padding = 0;
 };
 
 // The block's size for a version (an older addon's ends earlier).
 constexpr size_t SharedBytes(uint32_t version) {
-  if (version >= 33) return sizeof(Shared);
+  if (version >= 34) return sizeof(Shared);
+  if (version == 33) return offsetof(Shared, shot_texture);
   if (version == 32) return offsetof(Shared, metres_per_unit);
   if (version == 31) return offsetof(Shared, rt_light_kinds);
   if (version == 30) return offsetof(Shared, rt_lights_more);
@@ -703,7 +723,9 @@ static_assert(offsetof(Shared, rt_light_surface) == offsetof(Shared, rt_restir_f
               "no padding before v32's 64-bit handle in the 32- and 64-bit builds");
 static_assert(SharedBytes(32) == offsetof(Shared, rt_di_light) + sizeof(Shared::rt_di_light),
               "v33 starts right after v32's block");
-static_assert(sizeof(Shared) == offsetof(Shared, rt_reflection_flags) + sizeof(uint32_t),
+static_assert(SharedBytes(33) == offsetof(Shared, rt_reflection_flags) + sizeof(uint32_t),
+              "v34 starts right after v33's block in both builds");
+static_assert(sizeof(Shared) == offsetof(Shared, shot_padding) + sizeof(uint32_t),
               "the block ends at its last field in both builds");
 
 // The helper's exit codes (not in the block: no version), each end of its own (dlaa_helper/main.cpp) and the addon's
