@@ -29,6 +29,8 @@ $ErrorActionPreference = 'Stop'
 if (($BlockSkipGpu -or $OwnerGpu -or $LightFormsTime) -and $Gate -eq '') { throw '-BlockSkipGpu, -OwnerGpu and -LightFormsTime time on the hardware GPU: give the gate id (-Gate)' }
 if ($LightFormsTime -and $Architecture -ne 'amd64') { throw '-LightFormsTime: amd64' }
 if ($Shares -and -not $LightFormsTime) { throw '-Shares picks -LightFormsTime''s rows: give -LightFormsTime' }
+# R-903: the exe takes one mode (its first argument), so -Time's --time-only silently dropped -BlockSkipGpu's timing.
+if ($Time -and $BlockSkipGpu) { throw '-Time and -BlockSkipGpu are two timings (the exe runs one mode): give one' }
 if ($TrimRows -and -not $BlockSkipGpu) { throw '-TrimRows trims -BlockSkipGpu''s rows: give -BlockSkipGpu' }
 $gpuTests = $GpuCases -or $NearLight -or $WritesDiagnosis -or $BlockSkip4K -or $LightForms
 if (($gpuTests -or $BlockSkipWarp4K) -and $Architecture -ne 'amd64') { throw '-GpuCases, -NearLight, -WritesDiagnosis, -BlockSkip4K and -BlockSkipWarp4K read 4K maps: amd64' }
@@ -202,6 +204,10 @@ Write-Host "The block skip's twins (*_noskip) their forms without the skips ($($
 # R-834 b.4: the bytes manifest (the embeds the test includes are added after its build).
 $head = (& git -C $repairRoot rev-parse HEAD)
 $manifest = @("head`t$(if ($LASTEXITCODE -eq 0) { $head } else { 'ERROR' })")
+# R-903 (R-834 review SHOULD 8): HEAD alone does not name the bytes of a tree with changes; the paths the test's shaders,
+# embeds and cases come from, changed or untracked: 'dirty 0' or 'dirty N' and the paths.
+$changed = @(& git -C $repairRoot status --porcelain -- src/games/twattila test/tw_screen_space_shadows)
+$manifest += $(if ($LASTEXITCODE -ne 0) { "dirty`tERROR" } elseif ($changed.Count) { "dirty`t$($changed.Count)`t$($changed -join ' | ')" } else { "dirty`t0" })
 foreach ($name in @('sss_bend', 'sss_bend_extended', 'sss_bend_extended_find', 's2_sss00', 's2_sss01')) {
   foreach ($prefix in @('new_', 'ref_')) {
     $manifest += "e2_cso`t$prefix$name.cso`t$((Get-FileHash -Algorithm SHA256 -LiteralPath (Join-Path $e2Shaders "$prefix$name.cso")).Hash)"
@@ -425,10 +431,21 @@ if ($BlockSkipGpu -or $BlockSkipPicks) {
     $judge = Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\testbin\scratch\ab_1204\t2_judge_1206.py'
     $rowsFile = Join-Path $testBuild 't2_rows.txt'
     if (Test-Path -LiteralPath $rowsFile) { Move-Item -LiteralPath $rowsFile "$rowsFile.$(Get-Date -Format 'yyyyMMdd_HHmmss').old" }
-    $listed = @(& python -I -B $judge rows $picksFile $rowsFile --hpp (Join-Path $repairRoot 'src\games\twattila\screen_space_shadows.hpp') | ForEach-Object { "$_" })
-    $listed | Out-Host
-    if ($LASTEXITCODE -eq 0 -and (Test-Path -LiteralPath $rowsFile)) { $arguments += @('--block-skip-gpu', '--rows', $rowsFile) }
-    else { Write-Host "-TrimRows: the judge's rows mode exit $LASTEXITCODE (unsure): every row" }
+    # R-903 (R-834 review SHOULD 2): the judge pinned by sha256 (set before any data, never after) and its self-test
+    # first; another file or a failed self-test is a doubt: every row.
+    $judgePin = '0ACEEE5498C3069825EE115C799B5DD979E7154A4A1930739EF78C260A6F61C8'
+    $judgeSha = (Get-FileHash -Algorithm SHA256 -LiteralPath $judge).Hash
+    $selftest = @(& python -I -B $judge selftest | ForEach-Object { "$_" })
+    $selftestCode = $LASTEXITCODE
+    $selftest | Select-Object -Last 1 | Out-Host
+    if ($judgeSha -ne $judgePin -or $selftestCode -ne 0) {
+      Write-Host "-TrimRows: the judge $judgeSha (pin $judgePin), self-test exit $selftestCode (unsure): every row"
+    } else {
+      $listed = @(& python -I -B $judge rows $picksFile $rowsFile --hpp (Join-Path $repairRoot 'src\games\twattila\screen_space_shadows.hpp') | ForEach-Object { "$_" })
+      $listed | Out-Host
+      if ($LASTEXITCODE -eq 0 -and (Test-Path -LiteralPath $rowsFile)) { $arguments += @('--block-skip-gpu', '--rows', $rowsFile) }
+      else { Write-Host "-TrimRows: the judge's rows mode exit $LASTEXITCODE (unsure): every row" }
+    }
   }
 }
 # The timing alone under the GPU lock (the WARP cases: a run without -Time).
