@@ -59,8 +59,6 @@ inline constexpr uintptr_t GRASS_UPDATE_RECORD = 0x6a0000;   // the four synthet
 inline constexpr uintptr_t GRASS_DRAW_RECORD = 0x6b0000;     // records
 inline constexpr uintptr_t GRASS_CELL_RECORD = 0x6c0000;
 inline constexpr uintptr_t CAMPAIGN_TREE_RECORD = 0x6d0000;
-// The hand-over row's second point (hand_over.hpp OnPoint's index; the first is 0).
-inline constexpr size_t LATE_POINT = 1;
 inline constexpr uintptr_t SPRITE_BED = 0x6e0000;  // the sprite site's test bed (fake_loader.hpp WriteMidBed)
 inline constexpr uintptr_t PAIRS_RECORD = 0x6f0000;  // the synthetic pair resolver's record
 inline constexpr uintptr_t CONTACT_RECORD = 0x6f0010;  // the synthetic contact pass's, a PairsRecord too
@@ -3310,7 +3308,7 @@ int wmain(int argc, wchar_t** argv) {
   // writes come between them): that size keeps our bytes, its line says so, the row stays out and none of its sites is
   // re-checked at the game's start.
   write_game();
-  failing_patch_calls = (1u << 2) | (1u << 6);
+  failing_patch_calls = (1u << 2) | (1u << (3 + 1 + hand_over::POINT_COUNT));
   {
     const auto [plugin, result] = init_copy(L"shadow_put_back_fails", MODULE_NAME, api);
     Expect(result == 0 && failing_patch_calls == 0 && plugin.block->rows_applied == (ALL_ROWS & ~RowBit(ROW_SHADOW_MAP))

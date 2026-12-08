@@ -46,8 +46,6 @@ constexpr uint64_t TICK_TASK = 0x7a5c0;
 constexpr DWORD THREAD_A = 0xa1;
 constexpr DWORD THREAD_B = 0xb2;
 constexpr DWORD THREAD_C = 0xc3;
-// The row's second point (hand_over.hpp OnPoint's index; the first is 0).
-constexpr size_t LATE_POINT = 1;
 
 // The game's tick function, model update and step task: what each got, and a result of its own.
 constexpr uint32_t TICK_RESULT = 0x1234abcd;
@@ -298,11 +296,15 @@ void* Top(const ResultFields& fields, FakeBattle* fake = world.battles.data(), b
   top_result = {};
   return ModelUpdateEntry(top_result.data(), fake->handler.data());
 }
-// A point of that frame (the first, or LATE_POINT); the unit's check answers `fields`.
+// A point of that frame (the first, or LATE_POINT), through its site's handler; the unit's check answers `fields`.
 void Point(const ResultFields& fields, After after = AFTER_NOTHING, bool ticks = false, size_t point_index = 0) {
   calls.clear();
   check_script = {.result = MakeResult(fields), .after = after, .ticks = ticks};
-  hand_over::OnPoint(&hand_over::state, &block, *loader, point_index);
+  if (point_index == LATE_POINT) {
+    HandOverPointHandler<LATE_POINT>(nullptr);
+  } else {
+    HandOverPointHandler<0>(nullptr);
+  }
 }
 
 // A new game: two single-player battles in beside mode with a finished tick task, the first one's handler the

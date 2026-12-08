@@ -199,7 +199,7 @@ struct State {
   const uint8_t* battle = nullptr;
   int64_t last_handover = 0;  // the last top tick's entry; 0: none, or an inline tick since
   Line line = {};
-  // The point (pkge_design.md 12.2, pkge_addendum_e3.md 8.3).
+  // The points (pkge_design.md 12.2, pkge_addendum_e3.md 8.3).
   uint8_t* handler = nullptr;  // the model update's last handler at a frame's top
   DWORD thread = 0;            // that call's thread
   uint32_t top_frame = 0;      // frames whose top ran the model update (the zero-length loop's calls: one frame)

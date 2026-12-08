@@ -34,6 +34,8 @@
 namespace twattila::attila64_plugin::test {
 
 inline constexpr uintptr_t GAME_RESERVE_END = 0x527d000;  // the last load segment's end, page-rounded
+// The hand-over row's second point (hand_over.hpp OnPoint's index; the first is 0).
+inline constexpr size_t LATE_POINT = 1;
 
 enum HookMode : uint8_t { HOOK_NORMAL, HOOK_NO_MEMORY, HOOK_WRITE_FAILS };
 

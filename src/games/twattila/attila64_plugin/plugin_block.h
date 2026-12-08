@@ -140,7 +140,8 @@ inline constexpr uint32_t CORE_SPLIT = 1u << 3;   // Multithreaded Collisions (t
 // reader sees a stop that was not chosen.
 inline constexpr uint32_t CORE_EFFECTS = 1u << 4;       // Effects on All Cores
 inline constexpr uint32_t CORE_EFFECTS_AUTO = 1u << 5;  // ... only in big battles (Automatic)
-// The hand-over row's point, live: its site's stub and the model update's hook read it at every call. Off by default.
+// The hand-over row's first point, live: its site's stub and the model update's hook read it at every call. Off by
+// default.
 inline constexpr uint32_t CORE_HAND_OVER_POINT = 1u << 6;
 // The hand-over row's second point (k = 3, P9), live: its site's stub reads it at every call. Off by default; it acts
 // only with CORE_HAND_OVER_POINT (without that bit the model update's hook leaves every frame handed over).
