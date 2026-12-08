@@ -1534,9 +1534,10 @@ int main(int argc, char** argv) {
       code_start("");
       link::MirrorRestartValues(false, 1, true);
       CHECK(code_key().empty() && logged.empty() && !link::GameCodePending());
+      // (the row Off: the cut text would parse as a plain 0 and stay)
       code_start("0000000000000001");
-      link::MirrorRestartValues(false, 1, true);
-      CHECK(code_key() == "1" && logged.size() == 1);
+      link::MirrorRestartValues(false, 1, false);
+      CHECK(code_key() == "0" && logged.size() == 1);
       code_start("0");
       link::MirrorRestartValues(false, 1, false);
       CHECK(code_key() == "0" && logged.empty() && !link::GameCodePending());
