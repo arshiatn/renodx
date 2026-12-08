@@ -3980,9 +3980,18 @@ static bool SelfTest(const fs::path& folder) {
     ComPtr<ID3D11Device> second;
     ComPtr<ID3D11DeviceContext> second_context;
     constexpr D3D_FEATURE_LEVEL LEVEL = D3D_FEATURE_LEVEL_11_0;
-    CHECK(SUCCEEDED(D3D11CreateDevice(tw_test::Adapter(true).Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, &LEVEL, 1, D3D11_SDK_VERSION, second.GetAddressOf(),
-                                      nullptr, second_context.GetAddressOf())));
+    // Under --debug-layer the second device has it too: the debug layer's bodies are other functions than d3d11's
+    // (the control's "no new detour" holds for the same kind of device), and its messages count as the first's.
+    CHECK(SUCCEEDED(D3D11CreateDevice(tw_test::Adapter(true).Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, (info_queue ? D3D11_CREATE_DEVICE_DEBUG : 0), &LEVEL, 1,
+                                      D3D11_SDK_VERSION, second.GetAddressOf(), nullptr, second_context.GetAddressOf())));
     if (second) {
+      const ComPtr<ID3D11InfoQueue> first_queue = info_queue;
+      if (first_queue) {
+        CHECK(SUCCEEDED(second.As(&info_queue)));
+        std::array<D3D11_MESSAGE_SEVERITY, 2> quiet = {D3D11_MESSAGE_SEVERITY_INFO, D3D11_MESSAGE_SEVERITY_MESSAGE};
+        D3D11_INFO_QUEUE_FILTER filter = {.DenyList = {.NumSeverities = static_cast<UINT>(quiet.size()), .pSeverityList = quiet.data()}};
+        info_queue->PushStorageFilter(&filter);
+      }
       const size_t detours = shader_log_detours.size();
       const auto second_written = InstallShaderLog(second.Get(), second_context.Get());
       ComPtr<ID3D11VertexShader> second_vertex;
@@ -3991,6 +4000,10 @@ static bool SelfTest(const fs::path& folder) {
       second_context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
       const size_t draws = shader_log_calls["Draw"];
       second_context->Draw(0, 0);
+      if (first_queue) {
+        debug_messages("the second device's calls");
+        info_queue = first_queue;
+      }
       // Every table this exe saw (both devices'): no original is a hook (else a call would recurse), and the first
       // device's tables keep the originals they had.
       bool hook_kept = false;
