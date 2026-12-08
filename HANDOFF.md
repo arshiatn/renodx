@@ -1553,6 +1553,10 @@
 - [x] 19:25 R-1547 FIX1 READY 6 / 6 MUST (f1547_1208, 22 min; d_c1547_1208.md 1ff09edf, RUN_ALL PASS, Sonnet's 8 issues
   fixed). [ ] re-check after the account switch. [x] 19:28 R-1548 FIX2 READY 2 / 2 MUST (e986b671; P3 waits for R-1596,
   P4 goes ahead). [ ] re-check after the switch. [ ] 19:30 running: tool9_1208 + r1596_1208 (R-1596 design, Opus xHigh).
+- [x] 19:40 ATN: we MAY change Caesar's PerfFix code (in our plugin) and send him everything in a zip (memory fixed).
+  New rows: [ ] R-1597 his floor / ceil blocks -> our AVX-512 form, [ ] R-1598 his 340 x87 chop blocks -> our SSE form
+  (one design, Opus xHigh), [ ] R-1599 faster-form study (AVX-512 / AVX2 forms + one add-on key per instruction set),
+  [ ] R-1600 the two loader-left render-list sorts (radix; Sol's code untouched). R-026's Caesar text changes after.
 
 ## Working with ATN
 - Very short answers, short code comments. Deliver changed files as a zip in `C:\Users\arshi\Downloads` (game folder
