@@ -420,6 +420,9 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
   // first does, the shared fence kept: RENODX_TW_REPLAYABLE's one-at-a-time half alone (which half kept the helper's commit
   // bounded under Nsight's injection).
   const bool serial_requests = GetEnvironmentVariableW(L"RENODX_TW_SERIAL_REQUESTS", nullptr, 0) != 0;
+  // RENODX_TW_TEST_REMOVAL (the GPU harness's): ray tracing's device removed at the third trace request (counted below).
+  const bool test_removal = GetEnvironmentVariableW(L"RENODX_TW_TEST_REMOVAL", nullptr, 0) != 0;
+  uint32_t test_traces = 0;
   // RENODX_TW_FENCE_WAIT_MS (a test switch, R-708 F1, gpu_completion.hpp): here, after the play and resident modes
   // returned above (neither reads it).
   if (std::array<wchar_t, 16> value = {};
@@ -1899,6 +1902,17 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
       // Under Ray Reconstruction the add-on asks no NRD before a set's first answer (rt_core NrdAsked, add-ons from
       // ba63ef4ad on; Ryse 1e9996587); an older add-on's first RR frame makes NRD SIGMA once (released after
       // NRD_RELEASE_FRAMES).
+#if !defined(CONTROL_REMOVAL_ON_WORKER)
+      // RENODX_TW_TEST_REMOVAL: the device removed before the process's third trace runs or is queued, here, with the
+      // worker idle (its earlier requests submitted, as when the trace removed it), so the next request always finds it
+      // removed and starts the new scene. R-1539: removed by the trace on the worker, a late worker let the addon's next
+      // Prepare miss the fence that the removal leaves at all ones; that frame's trace then reached the new scene on the
+      // old set, and the new set's Open threw its histories away a frame later (two outcomes of one run).
+      if (test_removal && scene_open && kind(*shared) == 0 && ++test_traces == 3) {
+        rt_drain();
+        scene->TestRemove();
+      }
+#endif
       bool queued = false;
       bool pending_full = false;
       if (scene_open) {
