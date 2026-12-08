@@ -1387,17 +1387,19 @@ int main(int argc, char** argv) {
       link::MirrorShadowCascades(true);
       CHECK(cascades_key() == "0" && logged.size() == 6 && lines("engine value ShadowCascades: 0x0 at the next start") == 2);
       scale_block.rows_changed.store(0);
-      // A hand-edited key the plugin reads as 1 (hex): this start wrote the cascades, and the text is written back
-      // as the row's 0. A plain 1 with the row wanted: nothing written.
-      for (const auto& [text, wanted, key_after, writes] :
-           {std::tuple{"0x1", false, "0", 1}, std::tuple{"1", true, "1", 0}, std::tuple{"1", false, "0", 1}}) {
+      // A hand-edited key the plugin reads as 1 (hex, a sign): this start wrote the cascades, and the text is written
+      // back as the row's 0; `0X1` is the plugin's 0 (no such prefix). A plain 1 with the row wanted: nothing written.
+      for (const auto& [text, wanted, key_after, writes, start_line] :
+           {std::tuple{"0x1", false, "0", 1, "(this start: 0x1)"}, std::tuple{"+1", false, "0", 1, "(this start: 0x1)"},
+            std::tuple{"0X1", false, "0", 1, "(this start: 0x0)"}, std::tuple{"1", true, "1", 0, "(this start: 0x1)"},
+            std::tuple{"1", false, "0", 1, "(this start: 0x1)"}}) {
         config["Attila64Plugin.Values|ShadowCascades"] = text;
         link::internal::shadow_cascades_mirrored.reset();
         link::internal::shadow_cascades_at_start.reset();
         logged.clear();
         link::MirrorShadowCascades(wanted);
         CHECK(cascades_key() == key_after && logged.size() == static_cast<size_t>(writes)
-              && lines("engine value ShadowCascades: 0x0 at the next start (this start: 0x1)") == writes);
+              && lines(std::string("engine value ShadowCascades: 0x0 at the next start ") + start_line) == writes);
       }
       // The detach: the mirror's state reset, the scales kept (a hook reads them for the process).
       scales[0] = 2.f;
@@ -1446,6 +1448,14 @@ int main(int argc, char** argv) {
       scale_block.tweak_count = 1;
       scale_block.tweaks_status.store(plugin::TWEAKS_READY);
       CHECK(link::FindTweaks(route_options));
+      // The cascades' key on such a start: the plugin read 1 and wrote nothing, so this start's is 0.
+      config["Attila64Plugin.Values|ShadowCascades"] = "1";
+      link::internal::shadow_cascades_mirrored.reset();
+      link::internal::shadow_cascades_at_start.reset();
+      logged.clear();
+      link::MirrorShadowCascades(false);
+      CHECK(cascades_key() == "0" && logged.size() == 1
+            && lines("engine value ShadowCascades: 0x0 at the next start (this start: 0x0)") == 1);
       logged.clear();
       link::MirrorRestartValues(false, 1, true);
       CHECK(link::ShadowMapSizePending() && logged.empty());
@@ -1512,10 +1522,12 @@ int main(int argc, char** argv) {
       link::MirrorRestartValues(false, 1, true);
       CHECK(code_key() == "1" && lines("engine value FasterGameCpuCode: 0x1 at the next start (this start: 0x0)") == 1
             && link::GameCodePending());
-      code_start("0x1");
-      link::MirrorRestartValues(false, 1, true);
-      CHECK(code_key() == "1" && lines("engine value FasterGameCpuCode: 0x1 at the next start (this start: 0x1)") == 1
-            && !link::GameCodePending());
+      for (const char* text : {"0x1", "+1"}) {
+        code_start(text);
+        link::MirrorRestartValues(false, 1, true);
+        CHECK(code_key() == "1" && lines("engine value FasterGameCpuCode: 0x1 at the next start (this start: 0x1)") == 1
+              && !link::GameCodePending());
+      }
       code_start("");
       link::MirrorRestartValues(false, 1, true);
       CHECK(code_key() == "1" && logged.size() == 1 && !link::GameCodePending());
