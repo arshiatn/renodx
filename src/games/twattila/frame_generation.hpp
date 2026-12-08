@@ -180,6 +180,18 @@ inline void OnReshadePresent(reshade::api::effect_runtime* runtime) {
   if (native == nullptr || back_buffer == nullptr || FAILED(back_buffer->QueryInterface(IID_PPV_ARGS(back_texture.GetAddressOf())))) return;
   D3D11_TEXTURE2D_DESC back_desc = {};
   back_texture->GetDesc(&back_desc);
+  // R-899: Ctrl+Print Screen, an HDR screenshot the helper writes (ReShade's key, Print Screen alone, stays its own).
+  const bool shot_pressed = runtime->is_key_pressed(VK_SNAPSHOT) && runtime->is_key_down(VK_CONTROL);
+  // scRGB, or HDR10 unless the add-on's output is SDR (Settings::sdr_output).
+  bool hdr = back_desc.Format == DXGI_FORMAT_R16G16B16A16_FLOAT;
+  if (shot_pressed && back_desc.Format == DXGI_FORMAT_R10G10B10A2_UNORM) {
+    const std::shared_lock lock(state.mutex);
+    hdr = !state.settings.sdr_output;
+  }
+  if (shot_pressed && !hdr) {
+    renodx::utils::log::i("[Total War] HDR screenshot: the swap chain is SDR (ReShade's screenshot key takes it).");
+  }
+  dlaa_bridge::Screenshot(native, back_texture.Get(), shot_pressed && hdr);
 
   dlaa_bridge::FrameRequest request = {.window = static_cast<HWND>(runtime->get_hwnd())};
   bool was_presenting = false;

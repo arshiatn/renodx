@@ -315,6 +315,15 @@ struct Bridge {
   // The late answer's history reset, once for the next evaluation and once for the next present (by RequestKind).
   std::array<bool, REQUEST_KINDS> reset_after_opening = {};
   uint64_t last_open_ms = 0;  // the last opening's time (harnesses)
+  // R-899's HDR screenshot under way (Screenshot): the swap chain's copy, the query that says the game's GPU made it,
+  // whether the helper has it and since when (GetTickCount64).
+  struct Shot {
+    ComPtr<ID3D11Texture2D> texture;
+    ComPtr<ID3D11Query> made;
+    uint64_t in_helper = 0;
+    uint64_t handed_ms = 0;
+  };
+  Shot shot;
   // Steady requests (their kind ran last time with this fence; not frame generation's presents) go without waiting for
   // the helper's work (~0.25 ms of the game's frame): the game's GPU waits for the helper's next value at once and the
   // answer is read with the next request (`pending`).
@@ -1705,6 +1714,74 @@ inline std::string FrameGenerationStatus() {
   return (bridge.shared != nullptr) ? std::string(bridge.shared->fg_status) : std::string();
 }
 
+// R-899, at each present: `asked`, an HDR swap chain's `back_buffer` (HDR10 or scRGB) is copied on `context`; once the
+// game's GPU made the copy it goes to the helper, which writes the PNG (Shared::shot_*), and once the helper read it the
+// copy goes. One at a time.
+inline void Screenshot(ID3D11DeviceContext* context, ID3D11Texture2D* back_buffer, bool asked) {
+  auto& shot = bridge.shot;
+  auto* shared = bridge.shared;
+  if (shot.texture && shot.in_helper == 0) {
+    if (context->GetData(shot.made.Get(), nullptr, 0, D3D11_ASYNC_GETDATA_DONOTFLUSH) != S_OK) return;
+    D3D11_TEXTURE2D_DESC desc = {};
+    shot.texture->GetDesc(&desc);
+    ComPtr<IDXGIResource1> resource;
+    HANDLE handle = nullptr;
+    if (SUCCEEDED(shot.texture.As(&resource)) && SUCCEEDED(resource->CreateSharedHandle(nullptr, DXGI_SHARED_RESOURCE_READ, nullptr, &handle))) {
+      shot.in_helper = internal::ShareWithHelper(handle);
+    }
+    // DUPLICATE_CLOSE_SOURCE closed `handle` either way.
+    if (shot.in_helper == 0) {
+      shot = {};
+      renodx::utils::log::w("[Total War] HDR screenshot: the copy could not go to the helper.");
+      return;
+    }
+    shared->shot_texture = shot.in_helper;
+    shared->shot_format = static_cast<uint32_t>(desc.Format);
+    std::atomic_ref(shared->shot_serial).store(shared->shot_serial + 1, std::memory_order_release);
+    shot.handed_ms = GetTickCount64();
+    return;
+  }
+  if (shot.texture) {
+    // 30 s (ours: the helper reads it at its next request or idle second): a helper older than v34 never does.
+    const bool read = std::atomic_ref(shared->shot_read).load(std::memory_order_acquire) == shared->shot_serial;
+    if (!read && GetTickCount64() < shot.handed_ms + 30000) return;
+    if (!read) {
+      internal::CloseInHelper(std::span(&shot.in_helper, 1));
+      renodx::utils::log::w("[Total War] HDR screenshot: the helper did not take it (an older helper?).");
+    }
+    shot = {};
+    return;
+  }
+  if (!asked) return;
+  if (shared == nullptr || bridge.failed || bridge.watchdog.failed.load()) {
+    renodx::utils::log::w("[Total War] HDR screenshot: needs the helper (DLAA or frame generation on).");
+    return;
+  }
+  D3D11_TEXTURE2D_DESC desc = {};
+  back_buffer->GetDesc(&desc);
+  ComPtr<ID3D11Device> device;
+  context->GetDevice(device.GetAddressOf());
+  const D3D11_TEXTURE2D_DESC copy_desc = {.Width = desc.Width,
+                                          .Height = desc.Height,
+                                          .MipLevels = 1,
+                                          .ArraySize = 1,
+                                          .Format = desc.Format,
+                                          .SampleDesc = {.Count = 1, .Quality = 0},
+                                          .Usage = D3D11_USAGE_DEFAULT,
+                                          .BindFlags = D3D11_BIND_SHADER_RESOURCE,
+                                          .CPUAccessFlags = 0,
+                                          .MiscFlags = D3D11_RESOURCE_MISC_SHARED | D3D11_RESOURCE_MISC_SHARED_NTHANDLE};
+  const D3D11_QUERY_DESC query_desc = {.Query = D3D11_QUERY_EVENT, .MiscFlags = 0};
+  if (FAILED(device->CreateTexture2D(&copy_desc, nullptr, shot.texture.GetAddressOf()))
+      || FAILED(device->CreateQuery(&query_desc, shot.made.GetAddressOf()))) {
+    shot = {};
+    renodx::utils::log::w("[Total War] HDR screenshot: no room for the copy.");
+    return;
+  }
+  context->CopyResource(shot.texture.Get(), back_buffer);
+  context->End(shot.made.Get());
+}
+
 // The bridge's device is going away (OnDestroyDevice checks that it is): the shared objects with it (the helper reopens the
 // next ones). `tell_helper`: another anti-aliasing took over: an empty set for the helper (its handles and DLSS's feature go
 // at once, the rest with its idle release); the device and the leaves' atlas stay for a quick return, its meshes still point
@@ -1768,6 +1845,7 @@ inline void Release(bool tell_helper = false) {
     internal::PublishEmptySet();
   }
   if (!tell_helper) {
+    bridge.shot = {};
     bridge.rt_atlas = {};
     bridge.device.Reset();
   }
