@@ -1545,8 +1545,10 @@ int main(int argc, char** argv) {
               && bridge.status.find("did not open in 180 s") != std::string::npos,
           "past the deadline: off, the opening cleared");
     Check(WaitForSingleObject(bridge.process, 8000) == WAIT_OBJECT_0, "the watcher ends the helper");
-    for (const ULONGLONG until = GetTickCount64() + 8000; processes_created.load() == 0 && GetTickCount64() < until;) Sleep(1);
-    Check(processes_created.load() == 1, "one recovery");
+    // The game's GPU waits for nothing of an opening (no `waited`, no retired set in a fresh session): the watcher ends
+    // without a recovery, as after the healthy case's unload.
+    Check(WaitForSingleObject(bridge.watcher, 8000) == WAIT_OBJECT_0 && processes_created.load() == 0 && bridge.watchdog.waited.load() == 0,
+          "nothing of the opening waited for: no recovery");
     game.QueueTail();
     Check(game.TailWithin(8000), "the game's GPU gets past every wait after the deadline");
   }
