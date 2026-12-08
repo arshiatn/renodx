@@ -1499,6 +1499,21 @@
 - [ ] R-152 ATN: alt-tab hold time (coord pick 2 min + early release); R-576 ATN: hour for the hang window; R-817 ATN:
   Shadow Length (Q47); R-055 ATN: Aftermath --mode Global once (admin).
 
+### 12-08 13:35: afternoon (coord)
+- [x] R-023 MERGED atn-mods f9f4e49a9 (F7 5 / 5 PASS; the new case fails on the old add-on 612b0d22 as required).
+- [x] R-887 / R-861 code MERGED atn-mods 11a361b51 by w8sss_1208; R-887 stays open for G3 (game-batch step, coord).
+- [ ] R-861 ATN: Q56 (a) shipped as forms from L60 at 100 % with L1 on only; 58 % L60 was slower in 8 / 8 cells, so 58 %
+  keeps 240. Ticks on ATN's OK.
+- [x] R-765 tb8_1208 final: tonight_1208.ps1, x87 path 21 starts 123 min, fallback 16 starts 96 min; add-on 612b0d22
+  pinned (D:\Dev\renodx\build\Release stays unbuilt until the batch ends).
+- [ ] R-817 G1C blocked: d11_capture64 needs a -CameraPath input (owner: next tooling agent after w8har_1208).
+- [ ] R-1543 new: stage_swap's $Tag hashtable folder names (owner: next tooling agent after w8har_1208).
+- [ ] R-912 x87: Fable critic GO WITH 10 MUST -> designer fix round 1 running -> critic re-check -> Fable Medium code.
+- [ ] R-801 / R-1537 / R-012 designs (w8des_1208) -> Sonnet High checks chk52 / chkg2 / chksnd running; sound branch
+  is cut after x87_1208 merges.
+- [ ] R-063 pan R pairs (d25p_job.ps1) running on a shared GPU ticket (coord_\d25p_gpu.sh).
+- [ ] R-788 / R-114 / R-1539 w8hlp_1208 rebased onto hab f62c476c4, run 3 queued; merge only on judge exit 0.
+
 ## Working with ATN
 - Very short answers, short code comments. Deliver changed files as a zip in `C:\Users\arshi\Downloads` (game folder
   at the zip root). Never push upstream. ATN tests in game and sends `ReShade.log` (next to `Ryse.exe`).
