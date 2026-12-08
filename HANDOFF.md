@@ -1551,7 +1551,8 @@
   AVX2 everywhere + key SHOWN (off = SSE2), fps pair yes (design 160e0590; b9p adds nbnw3s + nbnw3savx0). [ ] re-check after
   the account switch. [ ] 19:15 tool9_1208 running (a64_ab A1-A11 + SoundGuard / SpriteRowsAvx2 keys + avx0 arm).
 - [x] 19:25 R-1547 FIX1 READY 6 / 6 MUST (f1547_1208, 22 min; d_c1547_1208.md 1ff09edf, RUN_ALL PASS, Sonnet's 8 issues
-  fixed). [ ] re-check after the account switch. [ ] 19:25 f1548 resumed for R-1548 fix round 2 (2 MUST); tool9 running.
+  fixed). [ ] re-check after the account switch. [x] 19:28 R-1548 FIX2 READY 2 / 2 MUST (e986b671; P3 waits for R-1596,
+  P4 goes ahead). [ ] re-check after the switch. [ ] 19:30 running: tool9_1208 + r1596_1208 (R-1596 design, Opus xHigh).
 
 ## Working with ATN
 - Very short answers, short code comments. Deliver changed files as a zip in `C:\Users\arshi\Downloads` (game folder
