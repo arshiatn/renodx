@@ -1017,7 +1017,7 @@
           F2 helper WARP-only, F3 newer WARP NuGet (download = ATN's call). Side: 24 helper dumps 0 bytes (once-flag, trace_);
           plain WARP self-checks never run frames 1+. OVERLAPS: WARP runs beside g1v2_ selfcheck / w8 proof / G1 v2 4K runs ->
           pictures byte-judged + A/A EQUAL (OK); G1 v2 timing row (not slower) may be disturbed -> re-check later. [ ] coord
-          applies warp_'s HANDOFF corrections (handback section). [ ] ATN: deletes 2.3 GB warp_ runs (keep both cdb.txt).
+          applies warp_'s HANDOFF corrections (handback section). [x] ATN: deletes 2.3 GB warp_ runs (keep both cdb.txt): deleted 12-08 on ATN's yes, the 3 cdb.txt kept as warp_\cdb_<run>.txt.
           LAST RIDE BATCH STARTED 22:3x (all agents finished): G (-Smoke -ReShade -EnginePlugin -C2) running, log coord_/lr_G_run.txt.
           G PASS 22:38 (ab_runs\20261130_223142_Smoke, smoke_pass True; plugin 40583ab4, 21 sites applied, clean exit, no WER;
           capture HDR p50 38 nits). S0 (-AB -Arms w3lrrec -ReShade -PerfFix -EnginePlugin -Probe full, dry run 0) STARTED 22:4x,
@@ -1296,7 +1296,7 @@
           Musa's own (+ SDR <-> V35 mid-battle no flash; exit / Alt+Enter / resolution: no crash, no copy warning). [ ] NITs:
           addon.cpp:484-488 success case first, :485 HRESULT in the warning, :452-453 rewrap < 120 cols, tests.cpp:1404-1412
           raw-bit compare (optional). Overlap: only bf5_1201 in test/tw_psychov35/tests.cpp, other hunks, merge-tree clean either
-          order. [ ] DELETE OFFER: scratch\bf2_\build_log.txt 3.46 GB (failed first build's log) after the verdict (ATN's word).
+          order. [x] DELETE OFFER: scratch\bf2_\build_log.txt 3.46 GB (failed first build's log) after the verdict (ATN's word): deleted 12-08 on ATN's yes.
           Plan: NIT fixes + Sonnet final batched after all keys return (merges wait for tonight's runs anyway).
         - [x] kbf3_ KEY bf3_1201 (3fb3fae07) = MERGE WITH NITS, gated by its run. MUST none. Other games: same key ({texture,
           nullptr, 0, 0} = old texture-only key; alpha_scale_slot set only in Tales' SceneDraw) and same bytes (fxc dump: old
