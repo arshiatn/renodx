@@ -1085,7 +1085,10 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
   // A lost scene is replaced as soon as anything sees it: the failing request (scene_lost), the idle wake or the next
   // request (R-738: the idle wake only logged a removal, and the replacement, with the addon's new capture it asks for, came
   // with the next set's first request, a frame later than when a request of the old set saw it: 0-mesh frames in thc_1204's
-  // RF_new_1). Its set opened again at once; a new set's opens follow in the request (beside Ray Reconstruction's, r6 H1).
+  // RF_new_1). A failed request's set opened again at once; a new set's opens follow in the request (beside Ray
+  // Reconstruction's, r6 H1). A removed device's set is not opened again (R-1539, ATN's Q61 b): the shared fence it opened
+  // reads all ones, so the addon's next Prepare makes a new set, and until then that set's requests pass without ray
+  // tracing instead of tracing unsynced on its dead fence. Replayable opens no shared fence (no new set follows): at once.
   const auto restart_lost_scene = [&] {
     // A failed request's flag is the worker's to write: read with the worker idle (else its scene_lost comes later).
     bool worker_idle = false;
@@ -1093,8 +1096,9 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
       const std::unique_lock lock(rt_work.mutex);
       worker_idle = rt_work.pending.empty() && !rt_work.busy;
     }
-    if (!scene->Removed() && !(worker_idle && scene->Lost())) return;
-    const bool reopen = scene_open && shared->generation == opened_generation;
+    const bool removed = scene->Removed();
+    if (!removed && !(worker_idle && scene->Lost())) return;
+    const bool reopen = scene_open && shared->generation == opened_generation && (!removed || replayable);
     replace_lost_scene();
     if (reopen) {
       open_scene();
@@ -1890,8 +1894,8 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
       // A kind that ran last time goes to the worker and is answered at once: the addon's GPU then waits for its value
       // before the addon signals the next (the fence's order kept). Otherwise it runs here, after the worker's.
       // A GPU fault or hang removed its device (ATN 2026-10-28: a freeze, then no ray tracing until the game restarted): a
-      // new device on this set's textures after the first (the addon makes a new set at once: the fence the lost device
-      // shared reads all ones, dlaa_bridge::Prepare), made by restart_lost_scene above.
+      // new device, made by restart_lost_scene above, opened on the addon's new set (it makes one at once: the fence the
+      // lost device shared reads all ones, dlaa_bridge::Prepare).
       // After a GPU reset the paused Experimental options stay off (the addon writes them again each request).
       if (scene_losses != 0) {
         shared->rt_flags &= ~PAUSED_TRACE_FLAGS;
