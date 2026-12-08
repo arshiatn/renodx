@@ -1550,6 +1550,8 @@
   that split 256-bit ops (c10 waits), X-4 show SpriteRowsAvx2 or keep it hidden, S2 optional fps start -> [x] ATN ~19:20:
   AVX2 everywhere + key SHOWN (off = SSE2), fps pair yes (design 160e0590; b9p adds nbnw3s + nbnw3savx0). [ ] re-check after
   the account switch. [ ] 19:15 tool9_1208 running (a64_ab A1-A11 + SoundGuard / SpriteRowsAvx2 keys + avx0 arm).
+- [x] 19:25 R-1547 FIX1 READY 6 / 6 MUST (f1547_1208, 22 min; d_c1547_1208.md 1ff09edf, RUN_ALL PASS, Sonnet's 8 issues
+  fixed). [ ] re-check after the account switch. [ ] 19:25 f1548 resumed for R-1548 fix round 2 (2 MUST); tool9 running.
 
 ## Working with ATN
 - Very short answers, short code comments. Deliver changed files as a zip in `C:\Users\arshi\Downloads` (game folder
