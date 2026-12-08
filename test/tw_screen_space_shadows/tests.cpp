@@ -4892,6 +4892,12 @@ static void TestScreenSteps(const std::string& before_folder) {
     }
     return static_cast<double>(apart) / std::max(shadowed, 1);
   };
+  // ATN's accepted deviation (Q49 (a), 12-08, R-887): at 58% alone O2 may miss today's A' in W4's posts 1 and 3 and W7's
+  // fade start (WARP: 0.205 vs 0.265, 0.546 vs 0.523, 424.8 vs 426.6 screen px). Such a row prints its numbers and
+  // ACCEPTED-58 instead of failing; every other row and share (66.8% too) keeps its bar.
+  const auto accepted_58 = [](const char* row, double ours, double aprime, double bar) {
+    std::printf("   ACCEPTED-58 %s: O2 %.3f, today's A' %.3f, apart %.3f, bar %.3f (ATN Q49 (a))\n", row, ours, aprime, std::abs(ours - aprime), bar);
+  };
   // The reference and its A/A noise at a render size: the 100% march resampled at the render pixels, and the 100% march
   // over a depth traced half a render pixel off, resampled. `geometry` (ours, a deviation from the design's reference
   // where the render's geometry dominates: W2, W4): the 100% march over the render's depth nearest-upsampled, so
@@ -5099,7 +5105,13 @@ static void TestScreenSteps(const std::string& before_folder) {
       if (k == 1) CHECK(std::abs(before - reference_middle) > 0.05);
     } else {
       std::printf("; shadowed pixels apart from today's A' by over 0.25: %.4f\n", shadowed_apart(ours_occlusion, aprime_occlusion));
-      CHECK(aprime > 0.0 && std::abs(ours - aprime) <= 0.02);
+      CHECK(aprime > 0.0);
+      const bool within = std::abs(ours - aprime) <= 0.02;
+      if (!within && share.width == W11_SHARES[0].width && (k == 1 || k == 3)) {
+        accepted_58((k == 1) ? "W4 (W11) 58% post 1" : "W4 (W11) 58% post 3", ours, aprime, 0.02);
+      } else {
+        CHECK(within);
+      }
     }
   }
 
@@ -5300,7 +5312,13 @@ static void TestScreenSteps(const std::string& before_folder) {
         std::printf("; shadowed pixels apart from today's A' by over 0.25: %.4f\n", shadowed_apart(ours_occlusion, aprime_occlusion));
       }
       // O2 within a render pixel of today's A' (designs\sss_aprime_cheaper.md 4).
-      CHECK(std::abs(ours[0] - aprime[0]) <= to_screen && std::abs(ours[1] - aprime[1]) <= to_screen);
+      CHECK(std::abs(ours[0] - aprime[0]) <= to_screen);
+      const bool fade_within = std::abs(ours[1] - aprime[1]) <= to_screen;
+      if (!fade_within && share.width == W11_SHARES[0].width) {
+        accepted_58("W7 (W11) 58% fade start", ours[1], aprime[1], to_screen);
+      } else {
+        CHECK(fade_within);
+      }
     }
   }
 
