@@ -110,17 +110,17 @@ int wmain(int argc, wchar_t** argv) {
       continue;
     }
     if (site.kind == SITE_CALL) {
-      // The whole window in the game file, byte by byte (no decoder): fld dword [rsp + d] is d9 /0, fstp d9 /3, each
-      // with an 8- or 32-bit offset; fpatan d9 f3, fsincos d9 fb. The table's words are those offsets in the kernel's
-      // order, its end the window's.
+      // The whole window in the game file, byte by byte (no decoder): fld dword [rsp + d] is d9 /0, fstp d9 /3,
+      // fild word [rsp + d] df /0, each with an 8- or 32-bit offset; fpatan d9 f3, fsincos d9 fb. The table's words
+      // are those offsets in the kernel's order, its end the window's.
       const CallSite& call = *std::ranges::find(CALL_SITES, site.label, &CallSite::label);
       const HeldRange& range = *std::ranges::find(HELD_RANGES, site.label, &HeldRange::label);
       uint32_t cursor = site.address;
       constexpr int32_t NO_SLOT = INT32_MIN;
-      const auto slot = [&](uint8_t reg_field) {
+      const auto slot = [&](uint8_t reg_field, uint8_t first = 0xd9) {
         const uint8_t modrm = *at(cursor + 1);
         const uint8_t offset_kind = modrm >> 6;
-        if (*at(cursor) != 0xd9 || (offset_kind != 1 && offset_kind != 2) || ((modrm >> 3) & 7) != reg_field
+        if (*at(cursor) != first || (offset_kind != 1 && offset_kind != 2) || ((modrm >> 3) & 7) != reg_field
             || (modrm & 7) != 4 || *at(cursor + 2) != 0x24) {
           return NO_SLOT;
         }
@@ -137,9 +137,9 @@ int wmain(int argc, wchar_t** argv) {
       constexpr uint8_t FLD = 0;
       constexpr uint8_t FSTP = 3;
       bool shape = false;
-      if (call.form == FORM_ATAN2) {
+      if (call.form == FORM_ATAN2 || call.form == FORM_ATAN_I16) {
         const int32_t y = slot(FLD);
-        const int32_t x = slot(FLD);
+        const int32_t x = ((call.form == FORM_ATAN2) ? slot(FLD) : slot(FLD, 0xdf));
         const bool fpatan = opcode(0xf3);
         const int32_t result = slot(FSTP);
         shape = fpatan && call.word_count == 2 && y == call.words[0] && x == call.words[1] && result == y;

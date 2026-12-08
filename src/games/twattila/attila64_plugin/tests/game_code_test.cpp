@@ -196,6 +196,23 @@ LONG CALLBACK ResumeAfterFault(EXCEPTION_POINTERS* info) {
   return EXCEPTION_CONTINUE_EXECUTION;
 }
 
+// Stand-ins for a plugin copy's VirtualAlloc and VirtualProtect imports: Windows as it is, but for the maths kernels'
+// block (by its size), which gets no memory, or no execute access.
+LPVOID WINAPI NoKernelsAlloc(LPVOID address, SIZE_T size, DWORD type, DWORD protection) {
+  if (size == game_code::MATHS_KERNELS.size()) {
+    SetLastError(ERROR_NOT_ENOUGH_MEMORY);
+    return nullptr;
+  }
+  return VirtualAlloc(address, size, type, protection);
+}
+BOOL WINAPI NoKernelsProtect(LPVOID address, SIZE_T size, DWORD protection, PDWORD before) {
+  if (size == game_code::MATHS_KERNELS.size() && protection == PAGE_EXECUTE_READ) {
+    SetLastError(ERROR_ACCESS_DENIED);
+    return FALSE;
+  }
+  return VirtualProtect(address, size, protection, before);
+}
+
 }  // namespace
 
 int wmain(int argc, wchar_t** argv) {
@@ -593,6 +610,9 @@ int wmain(int argc, wchar_t** argv) {
   for (const HeldRange& range : HELD_RANGES) {
     game_bytes.emplace_back(at(range.lo - SITE_MARGIN), at(range.hi + SITE_MARGIN));
   }
+  // The next init_case's copy gets this import pointed at the stand-in (nullptr: none; set back once it is done).
+  const char* swapped_import = nullptr;
+  void* import_stand_in = nullptr;
   const auto write_ini = [&](bool installed, bool stubs_wanted) {
     DeleteFileW(ini_path.c_str());
     WritePrivateProfileStringW(INI_SECTION, INI_TWEAKS, L"0", ini_path.c_str());
@@ -623,6 +643,32 @@ int wmain(int argc, wchar_t** argv) {
     const std::wstring target = directory + L"\\" + MODULE_NAME;
     Expect(CopyFileW(argv[1], target.c_str(), FALSE) != FALSE, "a copy of the plugin DLL");
     const Plugin plugin = LoadPlugin(target.c_str());
+    // One import of this copy pointed at a stand-in, when a case asked for it: the copy's import address table holds
+    // kernel32's function, as the loader resolved it.
+    HMODULE module = nullptr;
+    if (swapped_import != nullptr && plugin.init != nullptr
+        && GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                              reinterpret_cast<LPCWSTR>(plugin.init), &module)
+               != FALSE) {
+      const auto* image = reinterpret_cast<const uint8_t*>(module);
+      const auto* headers = reinterpret_cast<const IMAGE_NT_HEADERS*>(
+          image + reinterpret_cast<const IMAGE_DOS_HEADER*>(image)->e_lfanew);
+      const IMAGE_DATA_DIRECTORY& imports = headers->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_IMPORT];
+      const auto resolved =
+          reinterpret_cast<uintptr_t>(GetProcAddress(GetModuleHandleW(L"kernel32.dll"), swapped_import));
+      for (const auto* library = reinterpret_cast<const IMAGE_IMPORT_DESCRIPTOR*>(image + imports.VirtualAddress);
+           library->Name != 0; ++library) {
+        for (auto* entry = reinterpret_cast<uintptr_t*>(const_cast<uint8_t*>(image) + library->FirstThunk); *entry != 0;
+             ++entry) {
+          if (*entry != resolved) continue;
+          DWORD protection = 0;
+          VirtualProtect(entry, sizeof(*entry), PAGE_READWRITE, &protection);
+          *entry = reinterpret_cast<uintptr_t>(import_stand_in);
+          VirtualProtect(entry, sizeof(*entry), protection, &protection);
+          swapped_import = nullptr;
+        }
+      }
+    }
     {
       const std::scoped_lock lock(log_mutex);
       log_lines.clear();
@@ -697,7 +743,7 @@ int wmain(int argc, wchar_t** argv) {
            "to it, the half's site the game's");
     if (plugin.game_started != nullptr) {
       plugin.game_started(&api);
-      Expect(plugin.block->rows_changed.load() == 0 && Logged("game started: 19 sites unchanged")
+      Expect(plugin.block->rows_changed.load() == 0 && Logged("game started: 21 sites unchanged")
                  && !Logged("changed after we patched it"),
              "game start: the written site and both held ranges are unchanged (our own jump is not a change)");
       // Each change after the init is seen at game start, in the range's site's words: a byte of the half's function
@@ -714,7 +760,7 @@ int wmain(int argc, wchar_t** argv) {
         return (plugin.block->rows_changed.load() & GAME_CODE) != 0;
       };
       Expect(changed_at_start(HALF_RANGE.hi - 1) && logged_line(changed_line(HALF_SITE))
-                 && !logged_line(changed_line(ROWS_SITE)) && Logged("game started: 19 sites unchanged"),
+                 && !logged_line(changed_line(ROWS_SITE)) && Logged("game started: 21 sites unchanged"),
              "game start: a changed byte of the half's function is seen");
       Expect(changed_at_start(HALF_SITE.address) && logged_line(changed_line(HALF_SITE))
                  && !logged_line(changed_line(ROWS_SITE)),
@@ -723,7 +769,7 @@ int wmain(int argc, wchar_t** argv) {
                  && !logged_line(changed_line(HALF_SITE)),
              "game start: a changed byte of the sprite rows' range is seen");
       Expect(changed_at_start(ROWS_SITE.address + 1) && logged_line(changed_line(ROWS_SITE))
-                 && !logged_line(changed_line(HALF_SITE)) && Logged("game started: 18 sites unchanged"),
+                 && !logged_line(changed_line(HALF_SITE)) && Logged("game started: 20 sites unchanged"),
              "game start: our changed jump is seen, once");
     }
   }
@@ -917,7 +963,7 @@ int wmain(int argc, wchar_t** argv) {
   const auto window_run = [&](size_t index, std::array<uint32_t, 2> inputs, CpuState in, uint16_t control_word) {
     const CallSite& call = CALL_SITES[index];
     in.gpr[RSP] = arena_at(ARENA_RSP);
-    for (size_t input = 0; input < ((call.form == FORM_ATAN2) ? 2U : 1U); ++input) {
+    for (size_t input = 0; input < ((call.form == FORM_SINCOS) ? 1U : 2U); ++input) {
       std::memcpy(arena.bytes.data() + ARENA_RSP + call.words[input], &inputs[input], sizeof(uint32_t));
     }
     const Arena before = arena;
@@ -955,10 +1001,13 @@ int wmain(int argc, wchar_t** argv) {
     }
     return result;
   };
-  // An input of each form's fast path (atan2 y, x; sincos x), and one of an input class the kernel leaves to the
-  // game's instructions (a NaN; more than 128).
-  constexpr std::array<std::array<uint32_t, 2>, FORM_COUNT> MATHS_FAST = {{{0x3f800000, 0xc0000000}, {0x3f800000, 0}}};
-  constexpr std::array<std::array<uint32_t, 2>, FORM_COUNT> MATHS_CLASS = {{{0x7fc00000, 0x3f800000}, {0x43480000, 0}}};
+  // An input of each form's fast path (atan2 y, x; sincos x; atan_i16 y, the int16 in its slot's dword), one of an
+  // input class the kernel leaves to the game's instructions (a NaN; more than 128), and the fast path's with
+  // atan_i16's int16 not 1, which is the game's instructions too.
+  using MathsInputs = std::array<std::array<uint32_t, 2>, FORM_COUNT>;
+  constexpr MathsInputs MATHS_FAST = {{{0x3f800000, 0xc0000000}, {0x3f800000, 0}, {0x3f800000, 1}}};
+  constexpr MathsInputs MATHS_CLASS = {{{0x7fc00000, 0x3f800000}, {0x43480000, 0}, {0x7fc00000, 1}}};
+  constexpr MathsInputs MATHS_OTHER_INT = {{MATHS_FAST[FORM_ATAN2], MATHS_FAST[FORM_SINCOS], {0x3f800000, 2}}};
   constexpr uint32_t MXCSR_ROUND_DOWN = 0x3f80;
   const MathsMutant* mutant = nullptr;
   if (argc > 4 && std::wcscmp(argv[3], L"-mutant") == 0) {
@@ -1007,8 +1056,8 @@ int wmain(int argc, wchar_t** argv) {
       MEMORY_BASIC_INFORMATION pages = {};
       Expect(VirtualQuery(at(kernels), &pages, sizeof(pages)) != 0 && pages.Protect == PAGE_EXECUTE_READ
                  && pages.Type == MEM_PRIVATE && std::memcmp(at(kernels), block.data(), block.size()) == 0
-                 && maths_latches->fp_state_seen == 0 && maths_latches->used[FORM_ATAN2] == 0
-                 && maths_latches->used[FORM_SINCOS] == 0,
+                 && maths_latches->fp_state_seen == 0
+                 && std::ranges::all_of(maths_latches->used, [](const std::atomic<uint8_t>& used) { return used == 0; }),
              "maths: the block is the kernels' bytes with the latches' address, in memory of the plugin's own that "
              "cannot be written; no latch is set");
       if (mutant != nullptr) {
@@ -1088,21 +1137,24 @@ int wmain(int argc, wchar_t** argv) {
       // tags, and all memory but the return address and the kernel's frame below rsp, as the game's bytes leave them.
       struct ContractPath {
         const char* what = nullptr;
-        const std::array<std::array<uint32_t, 2>, FORM_COUNT>& inputs;
+        const MathsInputs& inputs;
         uint32_t mxcsr = MXCSR_DEFAULT;
-        char path = 0;
+        std::array<char, FORM_COUNT> path = {};  // by form
       };
       for (const ContractPath& contract :
            {ContractPath{.what = "maths, state: the fast path leaves everything but the result as the game's bytes do",
                          .inputs = MATHS_FAST,
-                         .path = 'f'},
+                         .path = {'f', 'f', 'f'}},
             ContractPath{.what = "maths, state: an input class left to the game's instructions does",
                          .inputs = MATHS_CLASS,
-                         .path = 'c'},
+                         .path = {'c', 'c', 'c'}},
             ContractPath{.what = "maths, state: a call with SSE rounding down, left to the game's instructions, does",
                          .inputs = MATHS_FAST,
                          .mxcsr = MXCSR_ROUND_DOWN,
-                         .path = 'g'}}) {
+                         .path = {'g', 'g', 'g'}},
+            ContractPath{.what = "maths, state: atan_i16 with its int16 not 1, left to the game's instructions, does",
+                         .inputs = MATHS_OTHER_INT,
+                         .path = {'f', 'f', 'c'}}}) {
         bool kept = true;
         for (size_t index = 0; index < CALL_SITES.size(); ++index) {
           for (int iteration = 0; iteration < 32; ++iteration) {
@@ -1115,12 +1167,13 @@ int wmain(int argc, wchar_t** argv) {
             in.mxcsr = contract.mxcsr;
             const WindowRun window =
                 window_run(index, contract.inputs[CALL_SITES[index].form], in, CONTROL_WORD_DEFAULT);
-            if (kept && (window.differs != nullptr || window.path != contract.path)) {
+            const char path = contract.path[CALL_SITES[index].form];
+            if (kept && (window.differs != nullptr || window.path != path)) {
               std::printf("    %s: way '%c' (expected '%c'), differs in %s\n",
-                          LABEL_WORDS[CALL_SITES[index].label], window.path, contract.path,
+                          LABEL_WORDS[CALL_SITES[index].label], window.path, path,
                           ((window.differs != nullptr) ? window.differs : "nothing"));
             }
-            kept = kept && window.differs == nullptr && window.path == contract.path;
+            kept = kept && window.differs == nullptr && window.path == path;
           }
         }
         Expect(kept, contract.what);
@@ -1147,7 +1200,7 @@ int wmain(int argc, wchar_t** argv) {
             GateState{.mxcsr = 0x1d80, .path = 'g'}, GateState{.control_word = 0x067f, .path = 'g'},
             GateState{.control_word = 0x0a7f, .path = 'g'}, GateState{.control_word = 0x0e7f, .path = 'g'},
             GateState{.control_word = 0x027b, .path = 'g'}}) {
-        for (const MathsForm form : {FORM_ATAN2, FORM_SINCOS}) {
+        for (const MathsForm form : {FORM_ATAN2, FORM_SINCOS, FORM_ATAN_I16}) {
           CpuState in = plain;
           in.mxcsr = state.mxcsr;
           const WindowRun window = window_run(first_of(form), MATHS_FAST[form], in, state.control_word);
@@ -1166,9 +1219,10 @@ int wmain(int argc, wchar_t** argv) {
       Expect(gate_right, "maths, the FP gate: nearest and masked runs the fast path, any other state the game's "
                          "instructions with its words latched; the same floats and state either way");
 
-      // The edge classes: every pair (atan2) and every one (sincos) of both zeros, the smallest and largest denormal
-      // and normal floats, the neighbours of 1, 2^-30 and 128, both infinities and NaNs of both kinds; and atan2's
-      // zero table (a zero in either place) on the fast path.
+      // The edge classes: every pair (atan2) and every one (sincos; atan_i16 with its int16 1, 2, 0, -1 and a 1 under
+      // other bits of its slot's dword) of both zeros, the smallest and largest denormal and normal floats, the
+      // neighbours of 1, 2^-30 and 128, both infinities and NaNs of both kinds; and atan2's zero table (a zero in
+      // either place) on the fast path.
       constexpr std::array<uint32_t, 22> EDGES = {
           0x00000000, 0x00000001, 0x007fffff, 0x00800000, 0x00800001, 0x30ffffff, 0x31000000, 0x31000001,
           0x3f7fffff, 0x3f800000, 0x3f800001, 0x3f490fdb, 0x42ffffff, 0x43000000, 0x43000001, 0x7f7fffff,
@@ -1183,6 +1237,15 @@ int wmain(int argc, wchar_t** argv) {
             std::printf("    sincos x 0x%08x: differs in %s\n", y | sign_y, one.differs);
           }
           edges_right = edges_right && one.differs == nullptr;
+          for (const uint32_t number : {1U, 2U, 0U, 0xffffU, 0x10001U}) {
+            const WindowRun counted =
+                window_run(first_of(FORM_ATAN_I16), {y | sign_y, number}, plain, CONTROL_WORD_DEFAULT);
+            if (edges_right && counted.differs != nullptr) {
+              std::printf("    atan_i16 y 0x%08x int16 0x%x: differs in %s\n", y | sign_y, number, counted.differs);
+            }
+            edges_right = edges_right && counted.differs == nullptr
+                          && (counted.path == 'c' || static_cast<uint16_t>(number) == 1);
+          }
           for (const uint32_t x : EDGES) {
             for (const uint32_t sign_x : {0U, 0x80000000U}) {
               const WindowRun pair = window_run(first_of(FORM_ATAN2), {y | sign_y, x | sign_x}, plain, CONTROL_WORD_DEFAULT);
@@ -1257,13 +1320,15 @@ int wmain(int argc, wchar_t** argv) {
       }
       Expect(rewrites_right, "maths: each rewrite in place holds its bytes and leaves the game's int and state");
 
-      // 2^20 inputs a form, strided over all float bits (atan2's x by a multiplicative hash of the count).
-      for (const MathsForm form : {FORM_ATAN2, FORM_SINCOS}) {
+      // 2^20 inputs a form, strided over all float bits (atan2's x by a multiplicative hash of the count, atan_i16's
+      // int16 1).
+      for (const MathsForm form : {FORM_ATAN2, FORM_SINCOS, FORM_ATAN_I16}) {
         uint32_t differing = 0;
         uint32_t fast = 0;
         for (uint32_t count = 0; count < (uint32_t{1} << 20); ++count) {
           const WindowRun window =
-              window_run(first_of(form), {count * 4099U, count * 0x9e3779b1U}, plain, CONTROL_WORD_DEFAULT);
+              window_run(first_of(form), {count * 4099U, ((form == FORM_ATAN_I16) ? 1U : (count * 0x9e3779b1U))},
+                         plain, CONTROL_WORD_DEFAULT);
           differing += (window.differs != nullptr) ? 1 : 0;
           fast += (window.path == 'f') ? 1 : 0;
         }
@@ -1297,6 +1362,42 @@ int wmain(int argc, wchar_t** argv) {
       Expect(window.differs == nullptr && window.path == 'f', "maths: a site through such slots runs the fast path");
     }
   }
+  // Windows refuses the block's memory, or its execute access (the stand-ins above, in for this one copy's imports):
+  // the same state as no room for the slots, with its own line, and no slot taken.
+  struct RefusedBlock {
+    const wchar_t* folder = nullptr;
+    const char* import = nullptr;
+    void* stand_in = nullptr;
+    const char* line = nullptr;
+  };
+  for (const RefusedBlock& refused :
+       {RefusedBlock{.folder = L"maths_no_memory",
+                     .import = "VirtualAlloc",
+                     .stand_in = reinterpret_cast<void*>(NoKernelsAlloc),
+                     .line = "renodx_attila64: game code: x87 maths: no memory for its kernels (error 8), its sites "
+                             "checked only"},
+        RefusedBlock{.folder = L"maths_not_executable",
+                     .import = "VirtualProtect",
+                     .stand_in = reinterpret_cast<void*>(NoKernelsProtect),
+                     .line = "renodx_attila64: game code: x87 maths: its kernels not made executable (error 5), its "
+                             "sites checked only"}}) {
+    write_ini(true, true);
+    const size_t used_before = near_code_used;
+    swapped_import = refused.import;
+    import_stand_in = refused.stand_in;
+    const auto [plugin, result] = init_case(refused.folder, 0);
+    Expect(result == 0 && swapped_import == nullptr && rows_are(plugin, GAME_CODE, 0, GAME_CODE)
+               && logged_line(refused.line)
+               && std::ranges::all_of(CALL_SITES,
+                                      [&](const CallSite& call) {
+                                        return logged_line(site_line(SITES[call.label], "checked (check only)"))
+                                               && holds_game_bytes(SITES[call.label]);
+                                      })
+               && logged_line(site_line(SITES[CODE_PATCHES[0].label], "applied")) && !Logged("x87 maths slots 0x")
+               && near_code_used - used_before == game_code::LEAD_GAP_BYTES + stubs_bytes,
+           "maths: without memory for the block, or without execute access to it, the call sites are checked only, "
+           "said in one line, and no slot is taken");
+  }
   const auto maths_sites_are_the_games = [&] {
     return std::ranges::all_of(CALL_SITES, [&](const CallSite& call) { return holds_game_bytes(SITES[call.label]); })
            && std::ranges::all_of(CODE_PATCHES,
@@ -1310,8 +1411,9 @@ int wmain(int argc, wchar_t** argv) {
     failing_code_calls = 0b110;
     const auto [plugin, result] = init_case(L"maths_no_slots", 0);
     Expect(result == 0 && failing_code_calls == 0 && rows_are(plugin, GAME_CODE, 0, GAME_CODE)
-               && logged_line("renodx_attila64: game code: x87 maths: no code near the game for its slots (23 bytes "
-                              "asked), its sites checked only")
+               && logged_line("renodx_attila64: game code: x87 maths: no code near the game for its slots ("
+                              + std::to_string((sizeof(uintptr_t) - 1) + (FORM_COUNT * sizeof(uintptr_t)))
+                              + " bytes asked), its sites checked only")
                && std::ranges::all_of(CALL_SITES,
                                       [&](const CallSite& call) {
                                         return logged_line(site_line(SITES[call.label], "checked (check only)"));
@@ -1625,7 +1727,7 @@ int wmain(int argc, wchar_t** argv) {
         CpuState in = random_state();
         window_run(0, MATHS_FAST[CALL_SITES[0].form], in, CONTROL_WORD_DEFAULT);
         Expect(tick_once() && tick_once()
-                   && std::ranges::count(log_lines, "renodx_attila64: game code: x87 maths used (atan2 1, sincos 0)") == 1
+                   && std::ranges::count(log_lines, "renodx_attila64: game code: x87 maths used (atan2 1, sincos 0, atan_i16 0)") == 1
                    && !Logged("x87 maths found"),
                "maths, latches: the form whose fast path stored is said at the next battle tick, in one line");
         in.mxcsr = MXCSR_ROUND_DOWN;

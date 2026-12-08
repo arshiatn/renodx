@@ -524,8 +524,8 @@ static ATTILA64_GAME_CALL uint32_t TickEntry(uint8_t* battle, void* tick_record)
   }
   if (maths_used != maths_logged.used) {
     maths_logged.used = maths_used;
-    loader->log("renodx_attila64: game code: x87 maths used (atan2 %d, sincos %d)", maths_used[FORM_ATAN2],
-                maths_used[FORM_SINCOS]);
+    loader->log("renodx_attila64: game code: x87 maths used (atan2 %d, sincos %d, atan_i16 %d)",
+                maths_used[FORM_ATAN2], maths_used[FORM_SINCOS], maths_used[FORM_ATAN_I16]);
   }
   if (!maths_logged.fp_state && maths_latches.fp_state_seen.load(std::memory_order_relaxed) != 0) {
     maths_logged.fp_state = true;

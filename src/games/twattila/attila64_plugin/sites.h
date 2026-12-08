@@ -82,6 +82,8 @@ enum SiteLabel : uint8_t {
   LABEL_X87_LRINT_AC343B,
   LABEL_X87_LRINT_AC368F,
   LABEL_X87_LRINT_AC3782,
+  LABEL_X87_ATAN_I16_32D97FF,
+  LABEL_X87_SINCOS_32D9B4F,
   LABEL_COUNT
 };
 inline constexpr std::array<const char*, LABEL_COUNT> LABEL_WORDS = {
@@ -97,7 +99,8 @@ inline constexpr std::array<const char*, LABEL_COUNT> LABEL_WORDS = {
     "X87_ATAN2_848EB6", "X87_ATAN2_3003052", "X87_ATAN2_30030D7", "X87_ATAN2_30033C5",
     "X87_ATAN2_796691", "X87_SINCOS_7984CB", "X87_SINCOS_798544", "X87_ATAN2_7987F2",
     "X87_SINCOS_95A610", "X87_SINCOS_95A6DF", "X87_ATAN2_849FF3", "X87_SINCOS_780342",
-    "X87_LRINT_AC343B", "X87_LRINT_AC368F", "X87_LRINT_AC3782",
+    "X87_LRINT_AC343B", "X87_LRINT_AC368F", "X87_LRINT_AC3782", "X87_ATAN_I16_32D97FF",
+    "X87_SINCOS_32D9B4F",
 };
 
 // HOOK: a function's first whole instructions, replaced by the loader's entry hook. PATCH: one instruction's
@@ -123,7 +126,7 @@ struct Site {
   std::array<uint8_t, (2 * SITE_MARGIN) + SITE_MAX_LENGTH> window = {};
 };
 
-inline constexpr std::array<Site, 51> SITES = {{
+inline constexpr std::array<Site, 53> SITES = {{
     {
         .address = 0x3416d50,
         .length = 5,
@@ -736,12 +739,37 @@ inline constexpr std::array<Site, 51> SITES = {{
             0x03, 0x28, 0x4e, 0x8b, 0x44, 0x3b, 0x78, 0x4e, 0x3b, 0x44, 0x23, 0x78, 0x4a, 0x8d, 0x00,
         },
     },
+    {
+        .address = 0x32d97ff,
+        .length = 12,
+        .row = ROW_GAME_CODE,
+        .label = LABEL_X87_ATAN_I16_32D97FF,
+        .kind = SITE_CALL,
+        .window = {
+            0x24, 0x94, 0x00, 0x00, 0x00, 0xc7, 0x84, 0x24, 0x90, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00,
+            0xd9, 0x84, 0x24, 0x94, 0x00, 0x00, 0x00, 0xdf, 0x84, 0x24, 0x90, 0x00, 0x00, 0x00, 0xd9, 0xf3,
+            0xd9, 0x9c, 0x24, 0x94, 0x00, 0x00, 0x00, 0x0f, 0x57, 0xc0, 0x0f, 0x2e, 0x00, 0x00, 0x00,
+        },
+    },
+    {
+        .address = 0x32d9b4f,
+        .length = 14,
+        .row = ROW_GAME_CODE,
+        .label = LABEL_X87_SINCOS_32D9B4F,
+        .kind = SITE_CALL,
+        .window = {
+            0x00, 0xf3, 0x41, 0x0f, 0x10, 0x45, 0x1c, 0xf3, 0x0f, 0x11, 0x84, 0x24, 0x94, 0x00, 0x00, 0x00,
+            0xd9, 0x84, 0x24, 0x94, 0x00, 0x00, 0x00, 0xd9, 0xfb, 0xd9, 0x9c, 0x24, 0x8c, 0x00, 0x00, 0x00,
+            0xd9, 0x9c, 0x24, 0x90, 0x00, 0x00, 0x00, 0xf3, 0x0f, 0x10, 0x84, 0x24, 0x8c, 0x00, 0x00,
+        },
+    },
 }};
 
-enum MathsForm : uint8_t { FORM_ATAN2, FORM_SINCOS, FORM_COUNT };
-inline constexpr std::array<const char*, FORM_COUNT> FORM_WORDS = {"atan2", "sincos"};
+enum MathsForm : uint8_t { FORM_ATAN2, FORM_SINCOS, FORM_ATAN_I16, FORM_COUNT };
+inline constexpr std::array<const char*, FORM_COUNT> FORM_WORDS = {"atan2", "sincos", "atan_i16"};
 // One SITE_CALL site: its kernel's form, the int16 rsp displacements its kernel reads at [return address + 2]
-// (atan2: y, x, result in y; sincos: in, cos, sin), and where its jmp short lands.
+// (atan2: y, x, result in y; sincos: in, cos, sin; atan_i16: y, the int16, result in y), and where its jmp short
+// lands.
 struct CallSite {
   uint8_t label = 0;
   uint8_t form = 0;
@@ -749,7 +777,7 @@ struct CallSite {
   std::array<int16_t, 3> words = {};
   uint32_t window_end = 0;
 };
-inline constexpr std::array<CallSite, 15> CALL_SITES = {{
+inline constexpr std::array<CallSite, 17> CALL_SITES = {{
     {.label = LABEL_X87_ATAN2_846F6F, .form = FORM_ATAN2, .word_count = 2, .words = {12, 8}, .window_end = 0x846f7d},
     {.label = LABEL_X87_ATAN2_847073, .form = FORM_ATAN2, .word_count = 2, .words = {12, 8}, .window_end = 0x847081},
     {.label = LABEL_X87_ATAN2_84718F, .form = FORM_ATAN2, .word_count = 2, .words = {12, 8}, .window_end = 0x84719d},
@@ -765,6 +793,8 @@ inline constexpr std::array<CallSite, 15> CALL_SITES = {{
     {.label = LABEL_X87_SINCOS_95A6DF, .form = FORM_SINCOS, .word_count = 3, .words = {116, 108, 112}, .window_end = 0x95a6ed},
     {.label = LABEL_X87_ATAN2_849FF3, .form = FORM_ATAN2, .word_count = 2, .words = {20, 16}, .window_end = 0x84a001},
     {.label = LABEL_X87_SINCOS_780342, .form = FORM_SINCOS, .word_count = 3, .words = {12, 4, 8}, .window_end = 0x780350},
+    {.label = LABEL_X87_ATAN_I16_32D97FF, .form = FORM_ATAN_I16, .word_count = 2, .words = {148, 144}, .window_end = 0x32d9816},
+    {.label = LABEL_X87_SINCOS_32D9B4F, .form = FORM_SINCOS, .word_count = 3, .words = {148, 140, 144}, .window_end = 0x32d9b66},
 }};
 
 // One rewrite of whole instructions in place (a SITE_PATCH site of the same length): the bytes written.
@@ -798,7 +828,7 @@ struct HeldRange {
   uint64_t span_hash = 0;
   uint64_t whole_hash = 0;
 };
-inline constexpr std::array<HeldRange, 19> HELD_RANGES = {{
+inline constexpr std::array<HeldRange, 21> HELD_RANGES = {{
     {.lo = 0x3009b90, .hi = 0x3009c43, .row = ROW_GAME_CODE, .label = LABEL_HALF_ENTRY, .span_hash = 0x60bdddb446795942, .whole_hash = 0xeb2efd4ede0b8a3a},
     {.lo = 0x32d9d49, .hi = 0x32da032, .row = ROW_GAME_CODE, .label = LABEL_SPRITE_ROWS, .span_hash = 0x8d9bee2c05a30924, .whole_hash = 0x71aed05d902f839e},
     {.lo = 0x32d93a0, .hi = 0x32d9593, .row = ROW_SPRITE_SHADOWS, .label = LABEL_SPRITE_SHADOWS, .span_hash = 0xcaff5de53229ebd4, .whole_hash = 0x7e8cfae6157847ac},
@@ -818,6 +848,8 @@ inline constexpr std::array<HeldRange, 19> HELD_RANGES = {{
     {.lo = 0x95a6df, .hi = 0x95a6ed, .row = ROW_GAME_CODE, .label = LABEL_X87_SINCOS_95A6DF, .span_hash = 0xcbf29ce484222325, .whole_hash = 0x11e9669868bd62bc},
     {.lo = 0x849ff3, .hi = 0x84a001, .row = ROW_GAME_CODE, .label = LABEL_X87_ATAN2_849FF3, .span_hash = 0x07b82407b48369c5, .whole_hash = 0x4a4cf79be338976c},
     {.lo = 0x780342, .hi = 0x780350, .row = ROW_GAME_CODE, .label = LABEL_X87_SINCOS_780342, .span_hash = 0xcbf29ce484222325, .whole_hash = 0x06297b3beb59bf74},
+    {.lo = 0x32d97ff, .hi = 0x32d9816, .row = ROW_GAME_CODE, .label = LABEL_X87_ATAN_I16_32D97FF, .span_hash = 0x390cd307c760efa8, .whole_hash = 0xf270a95e61b56fe0},
+    {.lo = 0x32d9b4f, .hi = 0x32d9b66, .row = ROW_GAME_CODE, .label = LABEL_X87_SINCOS_32D9B4F, .span_hash = 0x43150d7ddc96ae3c, .whole_hash = 0x3e1e17d7d52aa8c2},
 }};
 // Where the sprite rows' stub goes on: after the region (done), or into it after the site (a row it leaves).
 inline constexpr uint32_t SPRITE_ROWS_DONE = 0x32da007;
