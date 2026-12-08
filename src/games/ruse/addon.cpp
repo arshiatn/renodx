@@ -1274,7 +1274,7 @@ void ConfigureAddon() {
         .label = "Output",
         .section = "Output (Restart Required)",
         .tooltip = "HDR10: 10-bit. scRGB: 16-bit.\n"
-                   "SDR: displays without HDR. Auto (default): scRGB with Windows HDR on, else SDR.\n"
+                   "SDR: displays without HDR. Auto (default): HDR10 with Windows HDR on, else SDR.\n"
                    "Restart after changing this setting.",
         .labels = {"HDR10", "scRGB", "SDR", "Auto"},
         .is_global = true,

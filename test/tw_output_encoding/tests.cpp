@@ -3,7 +3,8 @@
 // a first start with Windows HDR on is never given a preset, nor one whose display query failed (SDR out, no SDR preset).
 // Also the first start's key (tonemapper unless the game names its own), the D3D11 proxy's target beside each output, an
 // addon that never configures the output (its own target stays), a game that owns its output chain (presets as Auto,
-// the chain's target stays), and Ryse's configuration (HDR10 with its frame generation, else scRGB).
+// the chain's target stays), the default HDR outputs (Auto HDR10, scRGB only where chosen: R-354, ATN 12-08) and Ryse's
+// configuration (HDR10 with its frame generation or Auto, scRGB where chosen without it).
 // A fake ReShade.ini, the real settings code, restarts between steps. `control`: the first start with Windows HDR on leaves no "off" mark; its sequence must then fail.
 #include <windows.h>
 
@@ -138,8 +139,8 @@ static int SdrFirstStart() {
   Start();
   CHECK(!output::first_start);
   output::Decide(HDR_ON);
-  CHECK(shader_encoding == static_cast<float>(output::SCRGB));
-  CHECK(ProxyTarget(reshade::api::format::r16g16b16a16_float, reshade::api::color_space::extended_srgb_linear));
+  CHECK(shader_encoding == static_cast<float>(output::HDR10));
+  CHECK(ProxyTarget(reshade::api::format::r10g10b10a2_unorm, reshade::api::color_space::hdr10_st2084));
   CHECK(recommended_applied == 1 && sdr_applied == 1);
   CHECK(tonemapper == 3.f && Saved("tonemapper") == "3" && Saved("bloom") == "0.35");
   CHECK(State().starts_with("hdr "));
@@ -357,10 +358,33 @@ static int GameOwnedOutput() {
   return 0;
 }
 
+static int DefaultHdr() {
+  // The default HDR outputs (no hdr_encoding: every game but Ryse and Shogun 2): Auto's is HDR10, scRGB only where chosen,
+  // HDR10 where chosen.
+  Fresh();
+  ini[{settings::global_name + "-preset1", "tonemapper"}] = "3";  // saved rows: no first start
+  Start(output::AUTO);
+  output::Decide(HDR_ON);
+  CHECK(shader_encoding == static_cast<float>(output::HDR10));
+  CHECK(ProxyTarget(reshade::api::format::r10g10b10a2_unorm, reshade::api::color_space::hdr10_st2084));
+  CHECK(last_log.find("Output: HDR10 (Windows HDR on).") != std::string::npos);
+  Start(output::SCRGB);
+  output::Decide(HDR_ON);
+  CHECK(shader_encoding == static_cast<float>(output::SCRGB));
+  CHECK(ProxyTarget(reshade::api::format::r16g16b16a16_float, reshade::api::color_space::extended_srgb_linear));
+  Start(output::HDR10);
+  output::Decide(HDR_ON);
+  CHECK(shader_encoding == static_cast<float>(output::HDR10));
+  CHECK(ProxyTarget(reshade::api::format::r10g10b10a2_unorm, reshade::api::color_space::hdr10_st2084));
+  CHECK(sdr_applied == 0 && recommended_applied == 0);
+  std::printf("PASS default HDR: Auto HDR10, scRGB only where chosen\n");
+  return 0;
+}
+
 static int RyseConfig() {
   // Ryse's configuration (rysesonofrome/addon.cpp's Configure): its hdr_encoding takes HDR10 when its frame generation is on
-  // ("Ryse AA" FrameGeneration: no scRGB there), Auto's HDR is scRGB otherwise; Windows HDR off is SDR either way; its
-  // log prefix.
+  // ("Ryse AA" FrameGeneration: no scRGB there) and for Auto, scRGB only where chosen without it; Windows HDR off is SDR
+  // either way; its log prefix.
   const auto start_ryse = [](int output_setting) {
     output::decided.reset();
     output::first_start = false;
@@ -373,7 +397,7 @@ static int RyseConfig() {
         .hdr_encoding = [](int setting) {
           bool frame_generation = false;
           reshade::get_config_value(nullptr, "Ryse AA", "FrameGeneration", frame_generation);
-          return (setting == output::HDR10 || frame_generation) ? output::HDR10 : output::SCRGB;
+          return (setting == output::SCRGB && !frame_generation) ? output::SCRGB : output::HDR10;
         },
         .first_start_without_hdr = &SdrPreset,
         .recommended_preset = &RecommendedPreset,
@@ -384,9 +408,9 @@ static int RyseConfig() {
   ini[{settings::global_name + "-preset1", "tonemapper"}] = "3";  // saved rows: no first start
   start_ryse(output::AUTO);
   output::Decide(HDR_ON);
-  CHECK(shader_encoding == static_cast<float>(output::SCRGB));
-  CHECK(ProxyTarget(reshade::api::format::r16g16b16a16_float, reshade::api::color_space::extended_srgb_linear));
-  CHECK(last_log.find("[Ryse] Output: scRGB (Windows HDR on).") != std::string::npos);
+  CHECK(shader_encoding == static_cast<float>(output::HDR10));
+  CHECK(ProxyTarget(reshade::api::format::r10g10b10a2_unorm, reshade::api::color_space::hdr10_st2084));
+  CHECK(last_log.find("[Ryse] Output: HDR10 (Windows HDR on).") != std::string::npos);
   ini[{"Ryse AA", "FrameGeneration"}] = "1";
   start_ryse(output::AUTO);
   output::Decide(HDR_ON);
@@ -404,7 +428,8 @@ static int RyseConfig() {
   start_ryse(output::SCRGB);
   output::Decide(HDR_ON);
   CHECK(shader_encoding == static_cast<float>(output::SCRGB));
-  std::printf("PASS Ryse: frame generation takes HDR10, Auto's HDR scRGB without it, SDR without Windows HDR, [Ryse] lines\n");
+  CHECK(ProxyTarget(reshade::api::format::r16g16b16a16_float, reshade::api::color_space::extended_srgb_linear));
+  std::printf("PASS Ryse: frame generation takes HDR10, Auto's HDR HDR10, scRGB where chosen without it, SDR without Windows HDR, [Ryse] lines\n");
   return 0;
 }
 
@@ -418,7 +443,7 @@ int main(int argc, char** argv) {
     return result;
   }
   if (SdrFirstStart() != 0 || HdrFirstStart() != 0 || PlayerChanged() != 0 || OtherStarts() != 0 || FirstStartKeys() != 0
-      || NotConfigured() != 0 || GameOwnedOutput() != 0 || RyseConfig() != 0) {
+      || NotConfigured() != 0 || GameOwnedOutput() != 0 || DefaultHdr() != 0 || RyseConfig() != 0) {
     return 1;
   }
   std::printf("ALL PASS\n");

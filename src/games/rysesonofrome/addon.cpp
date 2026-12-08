@@ -2221,7 +2221,7 @@ void ConfigureAddon() {
         .default_value = 3.f,
         .label = "Output",
         .section = "Output (Restart Required)",
-        .tooltip = "Auto: scRGB with Windows HDR on, else SDR. Default. Frame generation uses HDR10 for scRGB.\n"
+        .tooltip = "Auto: HDR10 with Windows HDR on, else SDR. Default. Frame generation uses HDR10 for scRGB.\n"
                    "HDR10: 10-bit. scRGB: 16-bit. SDR: displays without HDR (all fixes and options stay).",
         .labels = {"HDR10", "scRGB", "SDR", "Auto"},
         .is_global = true,
@@ -2234,10 +2234,10 @@ void ConfigureAddon() {
         .shader_encoding = &shader_injection.swap_chain_encoding,
         .setting = static_cast<int>(setting->GetValue()),
         .hdr_encoding = [](int output) {
-          // The DLSS addon's frame generation takes no scRGB: HDR10 with it. Auto's HDR is scRGB.
+          // The DLSS addon's frame generation takes no scRGB: HDR10 with it. Auto's HDR is HDR10 (output_encoding.hpp).
           bool frame_generation = false;
           reshade::get_config_value(nullptr, "Ryse AA", "FrameGeneration", frame_generation);
-          return (output == twattila::output_encoding::HDR10 || frame_generation) ? twattila::output_encoding::HDR10 : twattila::output_encoding::SCRGB;
+          return (output == twattila::output_encoding::SCRGB && !frame_generation) ? twattila::output_encoding::SCRGB : twattila::output_encoding::HDR10;
         },
         .first_start_without_hdr = &ApplySdrPreset,
         .recommended_preset = &ApplyRecommendedPreset,

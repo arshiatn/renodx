@@ -549,7 +549,8 @@ inline void Resolve(ID3D11DeviceContext* native) {
                                          state.settings.ray_reconstruction || state.settings.ray_traced_guides,
                                          state.settings.ray_tracing, twattila::frame_generation::Format(), state.settings.ray_traced_reflections,
                                          twattila::anti_aliasing::UpscalerOf(method),
-                                         state.settings.frame_backend, rr_extra)) {
+                                         state.settings.frame_backend, rr_extra,
+                                         state.settings.ray_reconstruction && state.settings.reflection_distance_hint)) {
     release();
     return;
   }

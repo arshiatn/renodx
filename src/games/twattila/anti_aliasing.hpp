@@ -112,6 +112,9 @@ struct Settings {
   bool effects_at_output = true;  // DLSS: the effects' resolutions follow the render scale (frame_history::effect_share)
   bool ray_reconstruction = false;          // DLAA / DLSS: NVIDIA's Ray Reconstruction (guides from the G-buffer)
   uint32_t ray_reconstruction_preset = 0;  // NVSDK_NGX_RayReconstruction_Hint_Render_Preset (0: NVIDIA's)
+  // Ray Reconstruction's specular hit distance without this frame's RT reflections: "infinitely far" (dlaa_bridge
+  // Prepare's `hit_distance_fill`, D-17 F1; ATN 12-08 Q53: on in every add-on with Ray Reconstruction); off: none.
+  bool reflection_distance_hint = true;
   // Ray Reconstruction on the lit scene before the tone mapper (OnToneMapperDraw: linear, before exposure, bloom and
   // grade; NVIDIA's order), at every render scale (below 100% it also upscales there, and the tone mapper draws the
   // display); else after it, on its output.
@@ -1164,7 +1167,8 @@ inline void Apply(ID3D11DeviceContext* native, ID3D11Texture2D* target, bool sca
         && !dlaa_bridge::Prepare(device.Get(), objects.width, objects.height,
                                  runtime.settings.ray_reconstruction || runtime.settings.ray_traced_guides, runtime.settings.ray_tracing,
                                  frame_generation::Format(), runtime.settings.ray_traced_reflections,
-                                 UpscalerOf(method), runtime.settings.frame_backend)) {
+                                 UpscalerOf(method), runtime.settings.frame_backend, 0u,
+                                 runtime.settings.ray_reconstruction && runtime.settings.reflection_distance_hint)) {
       return;
     }
     const bool joined = (objects.history_valid || Upscales(method)) && runtime.applied_frame + 1 == runtime.frame

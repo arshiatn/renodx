@@ -413,6 +413,12 @@ constexpr std::array<const char*, 3> FG_BACKEND_NAMES = {"DLSS", "FSR", "XeSS"};
 // R16F: the depth of field guide.
 enum RrExtraInput : uint32_t { RR_EXTRA_PARTICLE_LAYER, RR_EXTRA_COLOR_BEFORE, RR_EXTRA_DOF_GUIDE, RR_EXTRA_INPUTS };
 
+// Ray Reconstruction's specular hit distance where the reflection shows the sky, the cube or the sun (infinitely far;
+// rt_path.hlsli SKY_HIT_DISTANCE, the bridge's fill without RT reflections) [OURS: R16F's max = NRD_FP16_MAX, NRD's
+// miss value (NRD README:531, NRD.hlsli:384); RTXPT's kMaxRayTravel 1e15 (Config.h:93) does not fit R16F; RRG 3.4.9
+// and SL 4.1.9 define no miss value].
+constexpr float RR_SKY_HIT_DISTANCE = 65504.f;
+
 // Shared::ready, the helper's: 0 starting; READY_UP its device is up (helpers before 12-04: requests from then on);
 // READY_WARMING up, its warm-ahead running (its devices and pipelines: 20.1-20.7 s on a cold driver, hs2_1204 T2, past
 // the answers' 20 s: the game goes on without the helper, a harness waits in its answer); READY_WARMED after it. Older
@@ -603,8 +609,9 @@ struct Shared {
   uint32_t rt_dynamic_uvs = 0;  // the helper's alpha-tested corners a request (by its GPU's memory; 0: RT_DYNAMIC_UVS / 2)
   // The addon's (v17): Ray Reconstruction's specular hit distance (R16F at the textures' size, made with the reflections'
   // textures, opened with the others; 0: none), which a reflections request with RT_REFLECTIONS_RAW writes (metres to
-  // what each pixel's reflection rays met; 65504, NVIDIA's value for the sky, where none met or none were traced). An
-  // evaluation with `rr_hit_distance_written` 1 (written this frame) gives it Ray Reconstruction.
+  // what each pixel's reflection rays met; RR_SKY_HIT_DISTANCE where none met or none were traced). An evaluation with
+  // `rr_hit_distance_written` 1 (written this frame, or the add-on's fill: Prepare's `hit_distance_fill`) gives it Ray
+  // Reconstruction.
   uint64_t rr_hit_distance = 0;
   uint32_t rr_hit_distance_written = 0;
   // The addon's (in v17's padding; an older addon leaves it 0: AutoExposure): DLSS's exposure for presets J / K, 1 for a

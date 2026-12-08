@@ -390,7 +390,8 @@ inline bool PrepareBridge(ID3D11Device* device, UINT width, UINT height) {
   // AaSettings' method: FSR in DLSS's place when DLSS could not start on this GPU.
   const auto aa = twattila::feature_settings::AaSettings(sliders);
   return twattila::dlaa_bridge::Prepare(device, width, height, rays && guides, rays, twattila::frame_generation::Format(), reflections,
-                                        twattila::anti_aliasing::UpscalerOf(aa.method), aa.frame_backend);
+                                        twattila::anti_aliasing::UpscalerOf(aa.method), aa.frame_backend, 0u,
+                                        rays && aa.ray_reconstruction && aa.reflection_distance_hint);
 }
 
 // The scene's depth as kept this frame (null: none yet) and its size.
