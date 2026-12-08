@@ -413,6 +413,14 @@ constexpr std::array<const char*, 3> FG_BACKEND_NAMES = {"DLSS", "FSR", "XeSS"};
 // R16F: the depth of field guide.
 enum RrExtraInput : uint32_t { RR_EXTRA_PARTICLE_LAYER, RR_EXTRA_COLOR_BEFORE, RR_EXTRA_DOF_GUIDE, RR_EXTRA_INPUTS };
 
+// Shared::ready, the helper's: 0 starting; READY_UP its device is up (helpers before 12-04: requests from then on);
+// READY_WARMING up, its warm-ahead running (its devices and pipelines: 20.1-20.7 s on a cold driver, hs2_1204 T2, past
+// the answers' 20 s: the game goes on without the helper, a harness waits in its answer); READY_WARMED after it. Older
+// addons take any value but 0 as ready.
+constexpr uint32_t READY_UP = 1;
+constexpr uint32_t READY_WARMING = 2;
+constexpr uint32_t READY_WARMED = 3;
+
 struct Shared {
   uint32_t version = VERSION;
   // The addon's.
@@ -432,7 +440,7 @@ struct Shared {
   uint32_t adapter_luid_low = 0;
   int32_t adapter_luid_high = 0;
   // The helper's.
-  uint32_t ready = 0;       // 1: its device is up
+  uint32_t ready = 0;       // READY_*
   uint32_t evaluated = 0;   // 1: the last request ran
   uint64_t done_value = 0;  // the last request it answered
   char status[256] = {};

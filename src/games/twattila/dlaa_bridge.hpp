@@ -387,6 +387,11 @@ inline void ReadGpuVendor(ID3D11Device* device) {
   }
 }
 
+// A harness's wait for the first answer since the addon started the helper, in ms (0, the game's: the answers' own).
+// Its requests also go while the helper warms ahead (READY_WARMING), the game's not: the harness's first answer waits
+// for that warm-ahead (20.1-20.7 s on a cold driver, hs2_1204 T2, past the answers' 20 s); harnesses set 65000.
+inline DWORD first_answer_ms = 0;
+
 namespace internal {
 
 // renodx-tw-dlaa64.exe next to this addon.
@@ -773,6 +778,9 @@ enum class Answered : uint8_t { ANSWERED, BUSY, FAILED };
 // answer without that value (a helper whose fence went) would leave the game's GPU waiting for good, so it is none either.
 // `may_open` (a request that may open the helper's devices): no answer in `timeout` is BUSY, nothing set or said.
 inline Answered Answer(DWORD timeout, bool may_open) {
+  if (!bridge.answered) {
+    timeout = std::max(timeout, first_answer_ms);
+  }
   const bool steady = std::exchange(bridge.pending, false);
   const auto& shared = *bridge.shared;
   const std::array<HANDLE, 2> handles = {bridge.done, bridge.process};
@@ -903,7 +911,9 @@ inline void Publish(const SharedSet& set, std::span<const uint64_t> transferred 
 }
 
 // An empty set for the helper, read at once: the last set's handles and what it opened of them go there (DLSS's feature
-// too, the rest with its idle release). Nothing when the last set was empty or the helper is gone.
+// too, the rest with its idle release). Nothing when the last set was empty or the helper is gone. While the helper
+// warms ahead, the game's goes unanswered: no request of the game's came yet (Request), so the helper opened nothing of
+// any set, and its answer would wait for the warm (an AA switch, a failed Prepare: 20 s, then off, on a cold driver).
 inline void PublishEmptySet() {
   if (bridge.shared == nullptr || bridge.shared->color == 0 || bridge.watchdog.failed.load()
       || WaitForSingleObject(bridge.process, 0) == WAIT_OBJECT_0) {
@@ -916,6 +926,7 @@ inline void PublishEmptySet() {
   shared.value = 0;
   bridge.value = 0;
   Publish({});
+  if (std::atomic_ref(shared.ready).load(std::memory_order_acquire) == READY_WARMING && first_answer_ms == 0) return;
   ResetEvent(bridge.done);
   SetEvent(bridge.request);
   Answer(20000, false);
@@ -1273,7 +1284,10 @@ template <typename Fill>
 bool Request(ID3D11DeviceContext* context, RequestKind kind, Fill&& fill) {
   if (HelperLost() || bridge.failed || bridge.width == 0) return false;
   auto& shared = *bridge.shared;
-  if (shared.ready == 0) return false;
+  if (const uint32_t ready = std::atomic_ref(shared.ready).load(std::memory_order_acquire);
+      ready == 0 || (ready == READY_WARMING && first_answer_ms == 0)) {
+    return false;
+  }
   if (!PollOpening()) return false;
   ComPtr<ID3D11DeviceContext4> context4;
   if (FAILED(context->QueryInterface(IID_PPV_ARGS(context4.GetAddressOf())))) {
@@ -1305,8 +1319,8 @@ bool Request(ID3D11DeviceContext* context, RequestKind kind, Fill&& fill) {
   const uint64_t now_ms = GetTickCount64();
   const bool recent = now_ms - std::exchange(bridge.requested_ms[kind], now_ms) < STEADY_GAP_MS;
   const bool steady = bridge.steady[kind] && kind != PRESENT_FRAME && recent;
-  // The game's only (a harness sets RENODX_TW_OPEN_LATCH=1 to wait instead): presents by the same rule.
-  const bool may_open = !(bridge.steady[kind] && recent) && !bridge.open_latch;
+  // The game's only (a harness's first_answer_ms waits instead, as RENODX_TW_OPEN_LATCH): presents by the same rule.
+  const bool may_open = !(bridge.steady[kind] && recent) && !bridge.open_latch && first_answer_ms == 0;
   // A traced frame: each request among the game's commands (requests with none between them would need one Flush only).
   if (frame_trace::Tracing()) {
     constexpr std::array<std::string_view, REQUEST_KINDS> KIND_NAMES = {"evaluate", "trace scene", "trace bounce",
