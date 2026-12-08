@@ -222,6 +222,9 @@ void main(uint3 id : SV_DispatchThreadID) {
   uint inside = 0u;  // REF_PATHS: hits inside a solid (RefNearest's), the primary's counted once a sample
   bool inside_start = false;
   float4 sum = 0.f;
+#if defined(REF_GAP_CENSUS)
+  uint4 camera_blocked = 0u;
+#endif
 #if defined(REF_PATHS)
   const uint2 pixel = min(id.xy * bounce_scale + bounce_scale / 2u, uint2(width, height) - 1u);
 #else
@@ -246,6 +249,24 @@ void main(uint3 id : SV_DispatchThreadID) {
     } else {
       met = RefPrimary(pixel, position, surface, normal, inside_start, overflow) ? 1u : 0u;
       origin = RefLeavingOrigin(surface, normal, normalize(surface - Camera()), distance(surface, Camera()));
+      // R-781's lab stems (rt_reference.hlsli, RefLeavingOrigin's comment): a coverage gap's start as 14537d493's, and
+      // the census of where each start sits against the camera's view.
+#if defined(CONTROL_REF_GAP_OFFSET)
+      if (met == 0u) {
+        origin = RefOffset(surface, normal);
+      }
+#endif
+#if defined(REF_GAP_CENSUS)
+      const float3 behind = surface + normalize(surface - Camera()) * 0.01f;
+      const float3 starts[4] = {origin, RefOffset(surface, normal), behind, behind};
+      const uint masks[4] = {GRASS_STILL | NO_GRASS_SMOKE, GRASS_STILL | NO_GRASS_SMOKE, GRASS_STILL | NO_GRASS_SMOKE, ALL_INSTANCES & ~SMOKE};
+      [unroll]
+      for (uint start = 0u; start < 4u; ++start) {
+        const float3 to_camera = Camera() - starts[start];
+        const float reach = length(to_camera);
+        camera_blocked[start] = RefBlocked(starts[start], to_camera / reach, min(GRASS_AMBIENT_RANGE, reach), masks[start], overflow) ? 1u : 0u;
+      }
+#endif
     }
 #else
     if (variant == REF_SAME_START) {
@@ -342,6 +363,8 @@ void main(uint3 id : SV_DispatchThreadID) {
   ref_group_sum[id.xy] = ref_group_sum[id.xy] + sum;
 #if defined(REF_CAP_CENSUS)
   ref_aux[id.xy] = ref_aux[id.xy] + uint4(met * ref_a, overflow, ref_cap_near_leaks, ref_cap_far_leaks);
+#elif defined(REF_GAP_CENSUS) && defined(REF_PATHS)
+  ref_aux[id.xy] = ref_aux[id.xy] + camera_blocked * ref_a;
 #else
   ref_aux[id.xy] = ref_aux[id.xy] + uint4(met * ref_a, overflow, cut, above_count + inside);
 #endif
