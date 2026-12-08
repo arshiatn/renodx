@@ -1546,6 +1546,9 @@
 - [ ] 19:05 running: f1547_1208 (R-1547 fix round 1) + f1554_1208 (R-1554 fix round 1), Opus High. Next Opus slots:
   tool9_1208, b9p b11 touch-up, R4r3 (GPU), R-1552 fix round, R-1548 round 2 + R-1596, R-1595, merges, R-876, R-045.
 - [x] 19:03 w9har_1208's leftover wait loop stopped (its verdict file never prints RESULT); stray 4.6 GB REPL output deleted.
+- [x] 19:13 R-1554 FIX1 READY 5 / 5 MUST (f1554_1208, 7 min; d_r1554_1208.md 29539583). [ ] ATN: X-3 AVX2 or SSE2 on CPUs
+  that split 256-bit ops (c10 waits), X-4 show SpriteRowsAvx2 or keep it hidden, S2 optional fps start. [ ] re-check after
+  the account switch. [ ] 19:15 tool9_1208 running (a64_ab A1-A11 + SoundGuard / SpriteRowsAvx2 keys + avx0 arm).
 
 ## Working with ATN
 - Very short answers, short code comments. Deliver changed files as a zip in `C:\Users\arshi\Downloads` (game folder
