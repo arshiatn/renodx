@@ -115,15 +115,14 @@ Remove-Item "$out\rt_unified_control.h" -ErrorAction SilentlyContinue
 if (($env:RENODX_TW_CONTROL_DEFINES -split ' ') -contains 'UNIFIED_PT_CONTROL') {
   Dxc -nologo -T cs_6_5 -E main -O3 @regir -D UNIFIED_PT -Fh "$out\rt_unified_control.h" -Vn RT_UNIFIED_CONTROL "$PSScriptRoot\rt_cache_resolve.cs_6_5.hlsl"
 }
-# U2's arms (UNIFIED_PT_ARMS in RENODX_TW_CONTROL_DEFINES, lab until the verdict commit; RTXDI builds: the mode needs its DI):
-# rt_pt_primary (rt_pt_primary.cs_6_5.hlsl) per arm, F folded + fused, A folded, C split + fused, B split, in the lights'
-# four permutations (rt_lights_di's), and the split arms' tiles pass (rt_pt_tiles: StartPast traces, so it has a twin too),
-# each with its OMM twin.
-$pt_arms = @(@('f', 'PT_DI_FUSED PATH_DI'), @('a', ''), @('c', 'PT_TILES_SPLIT PT_DI_FUSED PATH_DI'), @('b', 'PT_TILES_SPLIT'))
+# The unified mode's primary (RTXDI builds: the mode needs its DI; U2's verdict, ATN 12-06 / 12-08 Q25): rt_pt_primary
+# (rt_pt_primary.cs_6_5.hlsl), arm F (the DI initial fused) and arm A (rt_di_initial's pass after it: bridge v34 packs
+# the light surface after the trace), each in the lights' four permutations (rt_lights_di's), each with its OMM twin.
+$pt_arms = @(@('f', 'PT_DI_FUSED PATH_DI'), @('a', ''))
 $pt_lights = @(@('', ''), @('_torch', 'TORCH_IRRADIANCE'), @('_bounce', 'TORCHES_IN_BOUNCE'), @('_bounce_torch', 'TORCHES_IN_BOUNCE TORCH_IRRADIANCE'))
-Remove-Item "$out\rt_pt_primary_*.h", "$out\rt_pt_tiles.h", "$out\rt_pt_tiles_omm.h" -ErrorAction SilentlyContinue
-if ($rtxdi_found -and (($env:RENODX_TW_CONTROL_DEFINES -split ' ') -contains 'UNIFIED_PT_ARMS')) {
-  $pt_stems = @(, @('rt_pt_tiles', 'LIGHTS_DI PT_TILES_ONLY'))
+Remove-Item "$out\rt_pt_primary_*.h" -ErrorAction SilentlyContinue
+if ($rtxdi_found) {
+  $pt_stems = @()
   foreach ($arm in $pt_arms) {
     foreach ($light in $pt_lights) { $pt_stems += , @("rt_pt_primary_$($arm[0])$($light[0])", "LIGHTS_DI $($arm[1]) $($light[1])") }
   }

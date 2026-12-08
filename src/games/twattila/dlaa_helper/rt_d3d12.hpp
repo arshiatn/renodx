@@ -238,9 +238,9 @@
 #if defined(UNIFIED_PT_CONTROL)
 #include "rt_unified_control.h"
 #endif
-// U2's arms (lab until the verdict commit: build.ps1 compiles them with UNIFIED_PT_ARMS in RENODX_TW_CONTROL_DEFINES, RTXDI
-// builds): rt_pt_primary's four arms in the lights' four permutations and the split arms' tiles pass, each with its OMM twin.
-#if defined(UNIFIED_PT_ARMS) && defined(RENODX_RTXDI_DI)
+// The unified mode's primary (RTXDI builds; U2's verdict: arms F and A, ATN 12-06 / 12-08 Q25): rt_pt_primary's two arms
+// in the lights' four permutations, each with its OMM twin. Not in the CONTROL build (UNIFIED_PT_CONTROL's test route).
+#if defined(RENODX_RTXDI_DI) && !defined(UNIFIED_PT_CONTROL)
 #include "rt_pt_primary_a.h"
 #include "rt_pt_primary_a_bounce.h"
 #include "rt_pt_primary_a_bounce_omm.h"
@@ -249,22 +249,6 @@
 #include "rt_pt_primary_a_omm.h"
 #include "rt_pt_primary_a_torch.h"
 #include "rt_pt_primary_a_torch_omm.h"
-#include "rt_pt_primary_b.h"
-#include "rt_pt_primary_b_bounce.h"
-#include "rt_pt_primary_b_bounce_omm.h"
-#include "rt_pt_primary_b_bounce_torch.h"
-#include "rt_pt_primary_b_bounce_torch_omm.h"
-#include "rt_pt_primary_b_omm.h"
-#include "rt_pt_primary_b_torch.h"
-#include "rt_pt_primary_b_torch_omm.h"
-#include "rt_pt_primary_c.h"
-#include "rt_pt_primary_c_bounce.h"
-#include "rt_pt_primary_c_bounce_omm.h"
-#include "rt_pt_primary_c_bounce_torch.h"
-#include "rt_pt_primary_c_bounce_torch_omm.h"
-#include "rt_pt_primary_c_omm.h"
-#include "rt_pt_primary_c_torch.h"
-#include "rt_pt_primary_c_torch_omm.h"
 #include "rt_pt_primary_f.h"
 #include "rt_pt_primary_f_bounce.h"
 #include "rt_pt_primary_f_bounce_omm.h"
@@ -273,9 +257,7 @@
 #include "rt_pt_primary_f_omm.h"
 #include "rt_pt_primary_f_torch.h"
 #include "rt_pt_primary_f_torch_omm.h"
-#include "rt_pt_tiles.h"
-#include "rt_pt_tiles_omm.h"
-#define RENODX_UNIFIED_PT_ARMS 1
+#define RENODX_UNIFIED_PT_PRIMARY 1
 #endif
 // RENODX_TW_REFERENCE (tests only: build.ps1 compiles these with RENODX_TW_REFERENCE_BUILD set): rt_reference.hlsli's passes.
 #if __has_include("rt_reference_paths.h")
@@ -4371,16 +4353,13 @@ class RtScene12 {
     std::span<const uint8_t> code;
     std::span<const uint8_t> code_omm;
   };
-  // U2's arms (lab, until the verdict commit keeps the winner): the tile build folded into the primary or its own pass
-  // (UNIFIED_ARM_SPLIT), the DI initial fused into it or rt_di_initial's pass (UNIFIED_ARM_APART): F 0, C split, A apart,
-  // B both (rt_pt_primary.cs_6_5.hlsl). RENODX_TW_UNIFIED_ARM=F|A|C|B picks one (F unset); the worker makes its run of
-  // UNIFIED_KERNELS alone (unified_kernels_): the primary in the lights' permutations at (light_ratio ? 2 : 0) +
-  // (torch_written ? 1 : 0), as rt_lights_di's, then a split arm's tiles pass.
-  static constexpr uint32_t UNIFIED_ARM_SPLIT = 1;
-  static constexpr uint32_t UNIFIED_ARM_APART = 2;
-  static constexpr uint32_t UNIFIED_TILES_KERNEL = 4;
-#if defined(RENODX_UNIFIED_PT_ARMS)
-  static constexpr std::array<UnifiedKernel, 18> UNIFIED_KERNELS = {{
+  // The primary's arms (U2's verdict, ATN 12-06 F, 12-08 Q25 A beside it): the DI initial fused into the primary (F) or
+  // rt_di_initial's pass after it (UNIFIED_ARM_APART: A, bridge v34's form, d_s8h_1207 2.5 / 10.5). F unless the test
+  // switch RENODX_TW_UNIFIED_ARM=A; the worker makes its arm's run of UNIFIED_KERNELS alone (unified_kernels_): the
+  // primary in the lights' permutations at (light_ratio ? 2 : 0) + (torch_written ? 1 : 0), as rt_lights_di's.
+  static constexpr uint32_t UNIFIED_ARM_APART = 1;
+#if defined(RENODX_UNIFIED_PT_PRIMARY)
+  static constexpr std::array<UnifiedKernel, 8> UNIFIED_KERNELS = {{
       {.stem = "rt_pt_primary_f", .code = RT_PT_PRIMARY_F, .code_omm = RT_PT_PRIMARY_F_OMM},
       {.stem = "rt_pt_primary_f_torch", .code = RT_PT_PRIMARY_F_TORCH, .code_omm = RT_PT_PRIMARY_F_TORCH_OMM},
       {.stem = "rt_pt_primary_f_bounce", .code = RT_PT_PRIMARY_F_BOUNCE, .code_omm = RT_PT_PRIMARY_F_BOUNCE_OMM},
@@ -4389,19 +4368,9 @@ class RtScene12 {
       {.stem = "rt_pt_primary_a_torch", .code = RT_PT_PRIMARY_A_TORCH, .code_omm = RT_PT_PRIMARY_A_TORCH_OMM},
       {.stem = "rt_pt_primary_a_bounce", .code = RT_PT_PRIMARY_A_BOUNCE, .code_omm = RT_PT_PRIMARY_A_BOUNCE_OMM},
       {.stem = "rt_pt_primary_a_bounce_torch", .code = RT_PT_PRIMARY_A_BOUNCE_TORCH, .code_omm = RT_PT_PRIMARY_A_BOUNCE_TORCH_OMM},
-      {.stem = "rt_pt_primary_c", .code = RT_PT_PRIMARY_C, .code_omm = RT_PT_PRIMARY_C_OMM},
-      {.stem = "rt_pt_primary_c_torch", .code = RT_PT_PRIMARY_C_TORCH, .code_omm = RT_PT_PRIMARY_C_TORCH_OMM},
-      {.stem = "rt_pt_primary_c_bounce", .code = RT_PT_PRIMARY_C_BOUNCE, .code_omm = RT_PT_PRIMARY_C_BOUNCE_OMM},
-      {.stem = "rt_pt_primary_c_bounce_torch", .code = RT_PT_PRIMARY_C_BOUNCE_TORCH, .code_omm = RT_PT_PRIMARY_C_BOUNCE_TORCH_OMM},
-      {.stem = "rt_pt_tiles", .code = RT_PT_TILES, .code_omm = RT_PT_TILES_OMM},
-      {.stem = "rt_pt_primary_b", .code = RT_PT_PRIMARY_B, .code_omm = RT_PT_PRIMARY_B_OMM},
-      {.stem = "rt_pt_primary_b_torch", .code = RT_PT_PRIMARY_B_TORCH, .code_omm = RT_PT_PRIMARY_B_TORCH_OMM},
-      {.stem = "rt_pt_primary_b_bounce", .code = RT_PT_PRIMARY_B_BOUNCE, .code_omm = RT_PT_PRIMARY_B_BOUNCE_OMM},
-      {.stem = "rt_pt_primary_b_bounce_torch", .code = RT_PT_PRIMARY_B_BOUNCE_TORCH, .code_omm = RT_PT_PRIMARY_B_BOUNCE_TORCH_OMM},
-      {.stem = "rt_pt_tiles", .code = RT_PT_TILES, .code_omm = RT_PT_TILES_OMM},
   }};
-  // Each arm's run of UNIFIED_KERNELS (first, count), indexed by its UNIFIED_ARM_* bits.
-  static constexpr std::array<std::pair<size_t, size_t>, 4> UNIFIED_ARM_RUNS = {{{0, 4}, {8, 5}, {4, 4}, {13, 5}}};
+  // An arm's four pipelines: F's first, A's after them.
+  static constexpr size_t UNIFIED_ARM_KERNELS = 4;
 #elif defined(UNIFIED_PT_CONTROL)
   static constexpr std::array<UnifiedKernel, 1> UNIFIED_KERNELS = {{{.stem = "rt_unified_control", .code = RT_UNIFIED_CONTROL}}};
 #else
@@ -4550,20 +4519,13 @@ class RtScene12 {
         }
         if (unified_asked && !unified_started_) {
           unified_started_ = true;
-#if defined(RENODX_UNIFIED_PT_ARMS)
-          // RENODX_TW_UNIFIED_ARM (lab): the arm whose pipelines the worker makes (F unset or unknown).
-          if (std::array<wchar_t, 4> arm = {}; GetEnvironmentVariableW(L"RENODX_TW_UNIFIED_ARM", arm.data(), static_cast<DWORD>(arm.size())) != 0) {
-            switch (arm[0]) {
-              case L'A': unified_arm_ = UNIFIED_ARM_APART; break;
-              case L'C': unified_arm_ = UNIFIED_ARM_SPLIT; break;
-              case L'B': unified_arm_ = UNIFIED_ARM_SPLIT | UNIFIED_ARM_APART; break;
-              default:   unified_arm_ = 0; break;
-            }
+#if defined(RENODX_UNIFIED_PT_PRIMARY)
+          // RENODX_TW_UNIFIED_ARM=A (a test switch): arm A's pipelines (d_s8h_1207 10.5's gate a5); else F's.
+          if (std::array<wchar_t, 4> arm = {}; GetEnvironmentVariableW(L"RENODX_TW_UNIFIED_ARM", arm.data(), static_cast<DWORD>(arm.size())) != 0 && arm[0] == L'A') {
+            unified_arm_ = UNIFIED_ARM_APART;
+            slow_report_ += std::format("{}[TW ray tracing] Test: RENODX_TW_UNIFIED_ARM=A, the unified mode's arm A.", (slow_report_.empty() ? "" : "\n"));
           }
-          const auto [arm_first, arm_count] = UNIFIED_ARM_RUNS[unified_arm_];
-          unified_kernels_ = std::span<const UnifiedKernel>(UNIFIED_KERNELS).subspan(arm_first, arm_count);
-          slow_report_ += std::format("{}[TW ray tracing] Test: the unified mode's arm {} ({} pipelines).", (slow_report_.empty() ? "" : "\n"),
-                                      "FCAB"[unified_arm_], arm_count);
+          unified_kernels_ = std::span<const UnifiedKernel>(UNIFIED_KERNELS).subspan(unified_arm_ * UNIFIED_ARM_KERNELS, UNIFIED_ARM_KERNELS);
 #endif
           unified_making_ = std::async(std::launch::async, [this, kernels = unified_kernels_]() -> std::vector<ComPtr<ID3D12PipelineState>> {
             std::vector<ComPtr<ID3D12PipelineState>> made(kernels.size());
@@ -11022,8 +10984,8 @@ class RtScene12 {
     // The unified mode's primary kernel this frame (U2; unified_pt.md route table): the mode asked with its pipelines ready
     // (unified_route_ != 0), its primary and DI routes not sent back to the hybrid (they route together, Q3), DI running
     // (the primary's lights are rt_lights_di's) and RT AO off (the mode traces no AO). Else every pass is the hybrid's.
-    // Fused: the arm's DI initial inside the primary (U2's arms; the verdict keeps one).
-#if defined(RENODX_UNIFIED_PT_ARMS)
+    // Fused: arm F's DI initial inside the primary.
+#if defined(RENODX_UNIFIED_PT_PRIMARY)
     const bool unified_primary = unified_route_ != 0
                                  && (unified_route_ & (dlaa_bridge::RT_DI_UNIFIED_HYBRID_PRIMARY | dlaa_bridge::RT_DI_UNIFIED_HYBRID_DI)) == 0 && di
                                  && (shared.rt_flags & dlaa_bridge::RT_AMBIENT_OCCLUSION) == 0;
@@ -11111,18 +11073,13 @@ class RtScene12 {
     // lights' dispatch (rt_lights, or the mode's primary) with LIGHTS_GRADIENT_NOISE.
     const bool gradient_noise = (shared.rt_scene_flags & dlaa_bridge::RT_SCENE_LIGHT_GRADIENT_NOISE) != 0;
     if (unified_primary) {
-      // The unified mode's primary (U2, rt_pt_primary): the sun's part, the lights' tiles, bits and DI marks, in fused arms
-      // each DI pixel's initial reservoir; a split arm's tiles pass first (its words and members read after a UAV barrier).
+      // The unified mode's primary (U2, rt_pt_primary): the sun's part, the lights' tiles, bits and DI marks, in arm F each
+      // DI pixel's initial reservoir.
       // The profile's sun slot times it all, the ambient slot 0 (no AO in the mode).
       if (unified_fused) {
         di_preamble();
       }
       Mark(list, L"unified primary");
-      if ((unified_arm_ & UNIFIED_ARM_SPLIT) != 0) {
-        list->SetPipelineState(unified_pipelines_[UNIFIED_TILES_KERNEL].Get());
-        list->Dispatch((shared.rt_width + 7) / 8, (shared.rt_height + 7) / 8, 1);
-        list->ResourceBarrier(1, &uav_barrier);
-      }
       list->SetPipelineState(unified_pipelines_[(light_ratio ? 2 : 0) + (torch_written ? 1 : 0)].Get());
       if (gradient_noise) {
         list->SetComputeRoot32BitConstant(ROOT_SETTINGS, settings[1] | LIGHTS_GRADIENT_NOISE, 1);
@@ -14079,7 +14036,7 @@ class RtScene12 {
   std::vector<ComPtr<ID3D12PipelineState>> unified_pipelines_;
   bool unified_started_ = false;
   uint32_t unified_route_ = 0;   // this frame's (its trace request's), 0: the hybrid
-  // The kernels the worker makes (UNIFIED_KERNELS; under U2's arms the picked arm's run) and that arm (UNIFIED_ARM_*).
+  // The kernels the worker makes (UNIFIED_KERNELS' run of the picked arm) and that arm (UNIFIED_ARM_*).
   std::span<const UnifiedKernel> unified_kernels_ = UNIFIED_KERNELS;
   uint32_t unified_arm_ = 0;
   // The last frame the mode's primary kernel ran (UINT32_MAX: none): its first frame drops the DI history (A10.1).

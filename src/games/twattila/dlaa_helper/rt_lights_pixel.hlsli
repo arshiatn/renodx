@@ -46,35 +46,9 @@
       const float light_distance = length(to_light);
       if (light_distance < lights[light].w && light_distance > LIGHT_RAY_FLOOR && (!planar || dot(to_light, normal) > 0.f)) reached = WithBit(reached, light);
     }
-#if !defined(PT_TILES_SPLIT) || defined(TORCH_IRRADIANCE)
     TileReach(reached);
-#endif
   }
   GroupMemoryBarrierWithGroupSync();
-#if defined(PT_TILES_SPLIT)
-  // The unified mode's split arms (rt_pt_primary): the tile's list as its tiles pass wrote it (PT_TILES_ONLY: the tile
-  // words, the members), into groupshared as TileList leaves it, its size the listed slots (light indices < 128 are never
-  // NO_LIGHT); without tiles TileList's own list (the lights' order: no reach read). TileReach above only for
-  // TORCH_IRRADIANCE's count of the lights reaching the tile (below: no buffer holds it).
-  if (tiled) {
-    if (index < 8u) tile_list[index] = light_mask[TileWord(group.xy, index)];
-    if (index == 0u) {
-      uint listed = 0u;
-      [unroll]
-      for (uint word = 0u; word < 8u; ++word) {
-        const uint bytes = light_mask[TileWord(group.xy, word)];
-        [unroll]
-        for (uint byte = 0u; byte < 4u; ++byte) {
-          if (((bytes >> (byte * 8u)) & 0xFFu) != NO_LIGHT) ++listed;
-        }
-      }
-      tile_size = listed;
-    }
-  } else {
-    TileList(index, count, false);
-  }
-  GroupMemoryBarrierWithGroupSync();
-#else
   TileList(index, count, tiled);
   GroupMemoryBarrierWithGroupSync();
 #if defined(PT_PRIMARY) && defined(CONTROL_PT_TILE)
@@ -85,9 +59,7 @@
   }
   GroupMemoryBarrierWithGroupSync();
 #endif
-#endif
   const uint parity_written = (path_flags & PATH_AMBIENT_PARITY) != 0u ? 0u : 1u;
-#if !defined(PT_TILES_SPLIT)
   if (tiled && index < 8u) {
     light_mask[TileWord(group.xy, index)] = tile_list[index];
     light_history[parity_written][TileWord(group.xy, index)] = tile_list[index];
@@ -97,12 +69,7 @@
   // first TILE_LIGHTS lights).
   if (index == 0u) di_members[group.xy] = uint4(tile_members[0], tile_members[1], tile_members[2], tile_members[3]);
 #endif
-#endif
-#if defined(PT_TILES_ONLY)
-  // The split arms' tiles pass ends here: the primary reads its words and members after a UAV barrier.
-  return;
-#endif
-#if defined(PT_DI_FUSED) && !defined(PT_TILES_SPLIT)
+#if defined(PT_DI_FUSED)
   // Arm F: the fused DI initial below reads this group's tile words (DiInitialSample) and members (RAB_GetGBufferSurface)
   // written above by threads 0-7: made visible to the group first (every thread reaches this).
   DeviceMemoryBarrierWithGroupSync();
