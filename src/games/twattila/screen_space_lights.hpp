@@ -31,9 +31,9 @@
 // last frame's copies give the lights (sss_lights: the rays' pick, the brightest and nearest, each once) and each one's
 // Bend dispatches over the rectangle its reach covers, all marched in one indirect dispatch over this frame's depth (the
 // sun draw's copy, screen_space_shadows.hpp: the light draws come after it). In Attila from the forms' Length (internal's
-// LIGHT_FORMS_LENGTH and light_forms_timed_length) the pick is sss_lights_reach (each light's cull radius R_j too) and the
-// march R-817's sss_bend_lights* forms; below it, and in games without those forms, sss_lights and sss_bend_extended's
-// light mode. Positions one frame late, matched within
+// LIGHT_FORMS_LENGTH, light_forms_timed_length and light_forms_culled_length) the pick is sss_lights_reach (each light's
+// cull radius R_j too) and the march R-817's sss_bend_lights* forms; below it, and in games without those forms,
+// sss_lights and sss_bend_extended's light mode. Positions one frame late, matched within
 // the hook's 0.25 m. D3D11.
 namespace twattila::screen_space_lights {
 
@@ -70,9 +70,14 @@ constexpr float LIGHT_SKIP_LENGTH = 960.f;
 // A rows were slower (+0.009 / +0.011 ms), and the other shares below 100% are untimed at 240.
 constexpr float LIGHT_FORMS_LENGTH = 480.f;
 // From this Length at 100% (L1 on or off) and at DLSS Balanced: faster in every timed cell (100% -0.04 .. -1.63 ms, L1-off
-// frames -0.006 .. -0.27; Balanced 9 faster, 1 within noise); at Length 60 the march before (Q56 (a), ATN's: 2 slower
-// cells at 100%). Test only (the add-on keeps 240): the cases' control sets LIGHT_FORMS_LENGTH, the cut before R1.
+// frames -0.006 .. -0.27; Balanced 9 faster, 1 within noise). Test only (the add-on keeps 240): the cases' control sets
+// LIGHT_FORMS_LENGTH, the cut before R1.
 static float light_forms_timed_length = 240.f;
+// From this Length (every Length) at 100% with L1 on: Q56 (a), ATN 12-08: 6 cells -0.06 .. -0.23 ms, 2 "all in reach"
+// cells +0.005 / +0.009 ms (r861_table_1208.md). 120 is untimed (between 60's and 240's faster rows). Not with L1 off
+// (L60 A-off: 8 of 8 cells slower) nor at Balanced (L60 A: 8 of 8 slower): those keep light_forms_timed_length. Test only
+// (the add-on keeps 60): the cases' controls set the cuts before it.
+static float light_forms_culled_length = 60.f;
 // DLSS Balanced's share (feature_settings.hpp's DLSS_MODE_SCALES, which asserts it).
 constexpr float BALANCED_SHARE = 0.58f;
 // Test only (the add-on keeps true; the cases set false: Step A's forms at every Length): the forms' Length cut.
@@ -269,8 +274,14 @@ inline bool OnLightDraw(ID3D11DeviceContext* native, const Instances& instances)
                                                            internal::BALANCED_SHARE);
       const bool balanced = std::abs(uploaded.render_width - balanced_width)
                             <= std::abs(static_cast<float>(balanced_size[0]) - balanced_width) + 0.5f;
-      const bool light_forms = !internal::light_forms_cut
-                               || runtime.settings.samples >= ((!steps || balanced) ? internal::light_forms_timed_length : internal::LIGHT_FORMS_LENGTH);
+      // L1 on means 100% (light_cull_scale). A frame with L1 off at Length 60 / 120 restarts the session's largest reach.
+      float forms_length = internal::LIGHT_FORMS_LENGTH;
+      if (settings.light_cull != 0u) {
+        forms_length = internal::light_forms_culled_length;
+      } else if (!steps || balanced) {
+        forms_length = internal::light_forms_timed_length;
+      }
+      const bool light_forms = !internal::light_forms_cut || runtime.settings.samples >= forms_length;
       const auto& pick = (light_forms ? lights.shader : lights.noreach_shader);
 #else
       const auto& pick = lights.shader;

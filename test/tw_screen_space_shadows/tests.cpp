@@ -20,7 +20,9 @@
 // 3. A red banner: its shadow lets Light Through Banners of the sun through (its occlusion its solid one's x 0.65, within
 //    0.12), its filter is the banner's colour over its brightest channel (Coloured Shadows: green and blue taken, red
 //    kept), none in the sun. Pharaoh's form (the sun at float 4, an sRGB colour, power 1): the same within 0.01; CONTROL: a
-//    decoy direction at Attila's float 1 read there must differ.
+//    decoy direction at Attila's float 1 read there must differ. Below 100% (R-887: 2/3 and 1/2 of 960 x 540): the same
+//    rules, the filter within 0.05 of 100%'s; CONTROL (must miss that): the found banner in render steps
+//    (sss_bend_extended_find_control3). The shadow is measured where the banner's part on screen casts it.
 // 4. Softer Away from the Caster: the penumbra each shadowed pixel gets is its caster's distance x tan(half the disk) in
 //    render pixels (median within 25% of the reference caster's), growing away from a pole; the softened shadow's edge
 //    widens with it. Softness 0 and the penumbra's texture not made: the sun draws read the occlusion (no pass softened it).
@@ -867,7 +869,7 @@ static void TestAutoThickness() {
   }
 }
 
-static void TestBanner() {
+static void TestBanner(const std::string& before_folder) {
   std::printf("3. Light Through Banners, Coloured Shadows\n");
   MakeDevice();
   const Vector sun = {0.2f, -0.6f, -0.77f};
@@ -883,15 +885,9 @@ static void TestBanner() {
   settings.thin_light = 0.f;
   settings.coloured = false;
   const auto solid = ReadView<uint8_t>(RunFrame(frame, settings));
-  // The banner's shadow on the ground, away from its edges (3 pixels in), and the ground in the sun.
   const Vector to_sun = {-frame.sun[0], -frame.sun[1], -frame.sun[2]};
   const UINT w = frame.camera.width;
   const UINT h = frame.camera.height;
-  std::vector<uint8_t> shadow(w * h, 0);
-  for (size_t pixel = 0; pixel < shadow.size(); ++pixel) {
-    float distance = 0.f;
-    if (frame.picture.hit[pixel] == -1 && Occluder(boxes, frame.picture.position[pixel], to_sun, 1e30f, &distance) >= 0) shadow[pixel] = 1;
-  }
   struct Means {
     double occlusion = 0.0;
     double solid = 0.0;
@@ -899,26 +895,48 @@ static void TestBanner() {
     int inner = 0;
     uint32_t sunlit_tint = 0;
   };
-  const auto measure = [&](const std::vector<uint8_t>& occlusion, const std::vector<uint32_t>& tint) {
+  // The banner's shadow on the ground of `render` (the outputs' rows `pitch` texels apart: below 100% the render's in the
+  // display's top-left), away from its edges (3 pixels in), and the ground in the sun. R-887 (ours): the shadow measured is
+  // the one the banner's part on screen casts (its caster point inside the render's view). Its top is above the screen's
+  // top edge (caster points up to y 1.06 in clip space), where no march over the depth sees it at any scale; with the
+  // whole banner's shadow the 3-pixel margin kept that ground at 640 x 360 (filter 0.808, at 100% too; 960 x 540 0.720).
+  // The ground in the sun stays the whole banner's.
+  const auto measure = [&](const Frame& render, UINT pitch, const std::vector<uint8_t>& occlusion, const std::vector<uint8_t>& solid_occlusion,
+                           const std::vector<uint32_t>& tint) {
+    const UINT render_w = render.camera.width;
+    const UINT render_h = render.camera.height;
+    const Picture& picture = render.picture;
+    std::vector<uint8_t> shadow(render_w * render_h, 0);
+    std::vector<uint8_t> on_screen(render_w * render_h, 0);
+    for (size_t pixel = 0; pixel < shadow.size(); ++pixel) {
+      float distance = 0.f;
+      if (picture.hit[pixel] != -1 || Occluder(boxes, picture.position[pixel], to_sun, 1e30f, &distance) < 0) continue;
+      shadow[pixel] = 1;
+      const Vector& ground = picture.position[pixel];
+      const auto clip = Project(render.camera, {ground[0] + (to_sun[0] * distance), ground[1] + (to_sun[1] * distance), ground[2] + (to_sun[2] * distance)});
+      if (clip[3] > 0.f && std::fabs(clip[0]) < clip[3] && std::fabs(clip[1]) < clip[3]) {
+        on_screen[pixel] = 1;
+      }
+    }
     Means means;
-    for (UINT y = 3; y + 3 < h; ++y) {
-      for (UINT x = 3; x + 3 < w; ++x) {
+    for (UINT y = 3; y + 3 < render_h; ++y) {
+      for (UINT x = 3; x + 3 < render_w; ++x) {
         bool all = true;
         bool none = true;
         for (int dy = -3; dy <= 3; ++dy) {
           for (int dx = -3; dx <= 3; ++dx) {
-            const uint8_t value = shadow[((y + dy) * w) + x + dx];
-            all = all && value != 0;
-            none = none && value == 0;
+            const size_t neighbour = ((y + dy) * render_w) + x + dx;
+            all = all && on_screen[neighbour] != 0;
+            none = none && shadow[neighbour] == 0;
           }
         }
-        const size_t pixel = (y * w) + x;
+        const size_t pixel = (y * pitch) + x;
         if (all) {
           means.occlusion += occlusion[pixel] / 255.0;
-          means.solid += solid[pixel] / 255.0;
+          means.solid += solid_occlusion[pixel] / 255.0;
           for (int channel = 0; channel < 3; ++channel) means.filter[channel] += ((tint[pixel] >> (8 * channel)) & 0xFF) / 255.0;
           ++means.inner;
-        } else if (none && frame.picture.hit[pixel] == -1) {
+        } else if (none && picture.hit[(y * render_w) + x] == -1) {
           means.sunlit_tint = std::max(means.sunlit_tint, tint[pixel] & 0xFFFFFFu);
         }
       }
@@ -929,7 +947,7 @@ static void TestBanner() {
     for (double& channel : means.filter) channel /= means.inner;
     return means;
   };
-  const Means attila = measure(occlusion, tint);
+  const Means attila = measure(frame, w, occlusion, solid, tint);
   std::printf("   %d shadow pixels: occlusion %.3f (solid %.3f), filter %.3f %.3f %.3f (expected 0 0.875 0.875), in the sun %06X\n", attila.inner,
               attila.occlusion, attila.solid, attila.filter[0], attila.filter[1], attila.filter[2], attila.sunlit_tint);
   // Bend's 4 lanes average a thin sheet's shadow (a lane shadows only where one of its samples meets it): the banner's
@@ -966,9 +984,9 @@ static void TestBanner() {
   settings.thin_light = 0.35f;
   settings.coloured = true;
   const auto pharaoh_occlusion = ReadView<uint8_t>(RunFrame(pharaoh, settings, true));
-  const Means pharaoh_means = measure(pharaoh_occlusion, ReadView<uint32_t>(sss::internal::runtime.objects.tint_srv.Get()));
+  const Means pharaoh_means = measure(frame, w, pharaoh_occlusion, solid, ReadView<uint32_t>(sss::internal::runtime.objects.tint_srv.Get()));
   pharaoh.sun_direction = 1;
-  const Means decoy_means = measure(ReadView<uint8_t>(RunFrame(pharaoh, settings, true)), ReadView<uint32_t>(sss::internal::runtime.objects.tint_srv.Get()));
+  const Means decoy_means = measure(frame, w, ReadView<uint8_t>(RunFrame(pharaoh, settings, true)), solid, ReadView<uint32_t>(sss::internal::runtime.objects.tint_srv.Get()));
   sss::internal::runtime.albedo_power = 2.f;
   std::printf("   Pharaoh (sun at float 4, sRGB colour): occlusion %.3f, filter %.3f %.3f %.3f, in the sun %06X; CONTROL the decoy at float 1: occlusion %.3f\n",
               pharaoh_means.occlusion, pharaoh_means.filter[0], pharaoh_means.filter[1], pharaoh_means.filter[2], pharaoh_means.sunlit_tint,
@@ -977,6 +995,52 @@ static void TestBanner() {
   for (int channel = 0; channel < 3; ++channel) CHECK(std::fabs(pharaoh_means.filter[channel] - attila.filter[channel]) < 0.01);
   CHECK(pharaoh_means.sunlit_tint == 0);
   CHECK(std::fabs(decoy_means.occlusion - attila.occlusion) > 0.1);
+
+  // R-887 (W8's rest; ours: case 3's rule below 100%, bars set before any run): the banner at 2/3 and 1/2 render scale
+  // of a 960 x 540 display (ScaledFrame: the render in the display's top-left; the steps shaders' thin_xy x ScreenStep
+  // reads its colour; 1/2 renders 100%'s 480 x 270, so its shadow keeps case 3's pixel count). Its filter within 0.05 of
+  // 100%'s a channel, its occlusion its solid one's x 0.65 within 0.12, none in the sun. CONTROL (must be 0.05 or more off
+  // in a channel): the found banner in render steps (run.ps1's sss_bend_extended_find_control3, case 11's W8 CONTROL) in
+  // the module's find steps shaders, its colour read 1 / share too far along the ray.
+  const ComPtr<ID3D11ComputeShader> render_find = LoadCso(before_folder + "\\sss_bend_extended_find_control3.cso");
+  constexpr UINT SCALED_W = 960;
+  constexpr UINT SCALED_H = 540;
+  for (const auto& [render_w, render_h] : {std::pair{640u, 360u}, std::pair{480u, 270u}}) {
+    auto& objects = sss::internal::runtime.objects;
+    const Frame scaled = ScaledFrame(SCALED_W, SCALED_H, render_w, render_h, boxes, sun);
+    twattila::frame_history::render_width = render_w;
+    twattila::frame_history::render_height = render_h;
+    settings.thin_light = 0.35f;
+    settings.coloured = true;
+    const auto scaled_occlusion = ReadView<uint8_t>(RunFrame(scaled, settings, true));
+    const auto scaled_tint = ReadView<uint32_t>(objects.tint_srv.Get());
+    const std::array<ComPtr<ID3D11ComputeShader>, 2> module_find = {objects.bend_extended_steps[2], objects.bend_extended_steps_short[2]};
+    objects.bend_extended_steps[2] = objects.bend_extended_steps_short[2] = render_find;
+    const auto control_occlusion = ReadView<uint8_t>(RunFrame(scaled, settings, true));
+    const auto control_tint = ReadView<uint32_t>(objects.tint_srv.Get());
+    objects.bend_extended_steps[2] = module_find[0];
+    objects.bend_extended_steps_short[2] = module_find[1];
+    settings.thin_light = 0.f;
+    settings.coloured = false;
+    const auto scaled_solid = ReadView<uint8_t>(RunFrame(scaled, settings));
+    twattila::frame_history::render_width = 0;
+    twattila::frame_history::render_height = 0;
+    const Frame render = MakeFrame(render_w, render_h, boxes, sun);
+    const Means at_scale = measure(render, SCALED_W, scaled_occlusion, scaled_solid, scaled_tint);
+    const Means control = measure(render, SCALED_W, control_occlusion, scaled_solid, control_tint);
+    std::printf("   W8 Coloured at %u x %u of %u x %u: %d shadow pixels, occlusion %.3f (solid %.3f), filter %.3f %.3f %.3f (100%%: %.3f %.3f %.3f), in the sun %06X;"
+                " CONTROL the found banner in render steps: filter %.3f %.3f %.3f\n",
+                render_w, render_h, SCALED_W, SCALED_H, at_scale.inner, at_scale.occlusion, at_scale.solid, at_scale.filter[0], at_scale.filter[1], at_scale.filter[2],
+                attila.filter[0], attila.filter[1], attila.filter[2], at_scale.sunlit_tint, control.filter[0], control.filter[1], control.filter[2]);
+    CHECK(std::fabs((at_scale.occlusion / at_scale.solid) - 0.65) < 0.12);
+    double control_off = 0.0;
+    for (int channel = 0; channel < 3; ++channel) {
+      CHECK(std::fabs(at_scale.filter[channel] - attila.filter[channel]) < 0.05);
+      control_off = std::max(control_off, std::fabs(control.filter[channel] - attila.filter[channel]));
+    }
+    CHECK(control_off >= 0.05);
+    CHECK(at_scale.sunlit_tint == 0);
+  }
 }
 
 // A half float's value (the penumbra's R16F; no infinities or NaNs there).
@@ -3731,19 +3795,21 @@ static void TestLightFormsGpu(const std::string& before_folder) {
   lights::internal::light_reach_floor = true;
 }
 
-// 18b. The shipped Length cut (light_forms_cut true; R-861 rule R1, r861_table_1208.md section 5) on case 18's box (32
-// torches, L1 asked for) with the module's embedded forms (case 18 holds them to own_'s bytes) at Length 60, 240, 400,
-// 480 and 1920: at 100% and at DLSS Balanced (58%: the timed rows' 0.58 x the display rounded, and AspectSize's, the
-// add-on's size) from 240; at 67% (Quality) and 50% (untimed) from 480. The rule's numbers, not the constants: moved
-// constants fail. The forms: sss_lights_reach (100%: light_cull 1, every R_j finite and at least its reach x 1.1; below
-// 100%: L1 off, every R_j +inf); below the cut sss_lights (every R_j word 0) and the march before (word-equal to it).
-// Then the add-on's skip twins (use_skip_twins true, L1 off as shipped): at L480, 100%, Auto off sss_bend_lights_noskip,
-// word-equal to the march before. CONTROL (must fail): the cut before R1 (light_forms_timed_length 480: from 480 at every
-// share) against R1's 100% L240. `warp`: WARP at 960 x 540 (the default cases), else the hardware GPU at 3840 x 2160.
+// 18b. The shipped Length cut (light_forms_cut true; R-861 rule R1, r861_table_1208.md section 5, and Q56 (a)) on case
+// 18's box (32 torches) with the module's embedded forms (case 18 holds them to own_'s bytes) at Length 60, 120, 240,
+// 400, 480 and 1920: at 100% with L1 on at every Length (Q56 (a)); at 100% with L1 off and at DLSS Balanced (58%: the
+// timed rows' 0.58 x the display rounded, and AspectSize's, the add-on's size) from 240; at 67% (Quality) and 50%
+// (untimed) from 480. The rule's numbers, not the constants: moved constants fail. The forms: sss_lights_reach (100%
+// with L1 on: light_cull 1, every R_j finite and at least its reach x 1.1; else light_cull 0, every R_j +inf); below the
+// cut sss_lights (every R_j word 0) and the march before (word-equal to it). Then the add-on's skip twins
+// (use_skip_twins true, L1 off): at L480, 100%, Auto off sss_bend_lights_noskip, word-equal to the march before.
+// CONTROLS (must fail): the cut before R1 (light_forms_timed_length 480) against R1's 100% L1-off L240; the cut before
+// Q56 (a) (light_forms_culled_length 240) against its 100% L1-on L60. `warp`: WARP at 960 x 540 (the default cases),
+// else the hardware GPU at 3840 x 2160.
 static void TestLightFormsCut(bool warp) {
   const UINT width = (warp ? 960 : 3840);
   const UINT height = (warp ? 540 : 2160);
-  std::printf("18b. The torch light forms' Length cut (R-861 R1) on %s at %u x %u\n", (warp ? "WARP" : "the hardware GPU"), width, height);
+  std::printf("18b. The torch light forms' Length cut (R-861 R1, Q56 (a)) on %s at %u x %u\n", (warp ? "WARP" : "the hardware GPU"), width, height);
   MakeDevice(warp);
   auto& objects = sss::internal::runtime.objects;
   const auto box_scene = SkipBoxScene();
@@ -3751,13 +3817,15 @@ static void TestLightFormsCut(bool warp) {
   struct Share {
     const char* name;
     std::array<uint32_t, 2> size;
-    float cut;  // R1's Length there
+    float cut;  // the rule's Length there
+    bool cull;  // L1 asked for (the add-on's light_cull_test)
   };
-  const std::array<Share, 5> shares = {{{"100%", {width, height}, 240.f},
-                                        {"58% (rounded)", {static_cast<uint32_t>(std::lround(width * 0.58)), static_cast<uint32_t>(std::lround(height * 0.58))}, 240.f},
-                                        {"58% (AspectSize)", twattila::frame_history::AspectSize(width, height, 0.58f), 240.f},
-                                        {"67%", twattila::frame_history::AspectSize(width, height, 2.f / 3.f), 480.f},
-                                        {"50%", {width / 2, height / 2}, 480.f}}};
+  const std::array<Share, 6> shares = {{{"100%", {width, height}, 60.f, true},
+                                        {"100% L1 off", {width, height}, 240.f, false},
+                                        {"58% (rounded)", {static_cast<uint32_t>(std::lround(width * 0.58)), static_cast<uint32_t>(std::lround(height * 0.58))}, 240.f, true},
+                                        {"58% (AspectSize)", twattila::frame_history::AspectSize(width, height, 0.58f), 240.f, true},
+                                        {"67%", twattila::frame_history::AspectSize(width, height, 2.f / 3.f), 480.f, true},
+                                        {"50%", {width / 2, height / 2}, 480.f, true}}};
   std::vector<Frame> frames;
   for (const Share& share : shares) {
     frames.push_back(share.size[0] == width ? MakeFrame(width, height, box_scene, BOX_SUN)
@@ -3788,13 +3856,13 @@ static void TestLightFormsCut(bool warp) {
     objects.lights.forms = embedded;
     objects.lights.noskip_forms = embedded_noskip;
   };
-  // R1's outcome at share `index` and the settings' Length (the forms from `cut`).
-  const auto judge = [&](size_t index, float cut) {
-    const bool full = shares[index].size[0] == width;
-    const LightRun result = run(index, settings, true, true, shipped);
+  // The rule's outcome at share `index` and the settings' Length (the forms from its `cut`).
+  const auto judge = [&](size_t index) {
+    const bool culled = shares[index].size[0] == width && shares[index].cull;
+    const LightRun result = run(index, settings, true, shares[index].cull, shipped);
     bool good = result.dispatches[0][0] > 0;
-    if (settings.samples >= cut) {
-      good = good && result.cull == (full ? 1u : 0u) && WrongRadii(result, !full) == 0;
+    if (settings.samples >= shares[index].cut) {
+      good = good && result.cull == (culled ? 1u : 0u) && WrongRadii(result, !culled) == 0;
     } else {
       for (int32_t entry = 0; entry < result.dispatches[0][0]; ++entry) good = good && result.dispatches[2 + (2 * entry)][2] == 0;
       good = good && result.mask == run(index, settings, false, false, UseTodayLightForms).mask;
@@ -3803,23 +3871,32 @@ static void TestLightFormsCut(bool warp) {
   };
   int cut_wrong = 0;
   for (size_t index = 0; index < shares.size(); ++index) {
-    for (const float length : {60.f, 240.f, 400.f, 480.f, 1920.f}) {
+    for (const float length : {60.f, 120.f, 240.f, 400.f, 480.f, 1920.f}) {
       settings.samples = length;
-      const bool good = judge(index, shares[index].cut);
+      const bool good = judge(index);
       cut_wrong += (good ? 0 : 1);
       std::printf("   the shipped cut, %s (%u x %u) L%.0f: %s\n", shares[index].name, shares[index].size[0], shares[index].size[1], length,
                   (good ? ((length >= shares[index].cut) ? "the light forms" : "the march before") : "WRONG"));
     }
   }
-  // CONTROL: the cut before R1 at 100% L240 (the march before) misses R1's forms.
+  // CONTROLS: the cut before R1 at 100% L1-off L240 and the cut before Q56 (a) at 100% L1-on L60 (the march before) miss
+  // the forms.
   settings.samples = 240.f;
   const float timed_length = lights::internal::light_forms_timed_length;
   lights::internal::light_forms_timed_length = 480.f;
-  const bool control_passes = judge(0, 240.f);
+  const bool control_passes = judge(1);
   lights::internal::light_forms_timed_length = timed_length;
-  std::printf("   CONTROL the cut before R1 (from 480 at every share), 100%% L240 against R1's forms: %s\n",
+  std::printf("   CONTROL the cut before R1 (from 480 at every share), 100%% L1-off L240 against R1's forms: %s\n",
               (control_passes ? "PASSES" : "fails, as it must"));
   CHECK(!control_passes);
+  settings.samples = 60.f;
+  const float culled_length = lights::internal::light_forms_culled_length;
+  lights::internal::light_forms_culled_length = 240.f;
+  const bool culled_control_passes = judge(0);
+  lights::internal::light_forms_culled_length = culled_length;
+  std::printf("   CONTROL the cut before Q56 (a) (from 240 with L1 on), 100%% L1-on L60 against its forms: %s\n",
+              (culled_control_passes ? "PASSES" : "fails, as it must"));
+  CHECK(!culled_control_passes);
   // The add-on's skip twins (use_skip_twins true, L1 off as shipped): at L480, 100%, Auto off the cut picks
   // sss_bend_lights_noskip, word-equal to the march before (the skip is exact: no twins there).
   settings.samples = 480.f;
@@ -4828,6 +4905,12 @@ static void TestScreenSteps(const std::string& before_folder) {
     }
     return static_cast<double>(apart) / std::max(shadowed, 1);
   };
+  // ATN's accepted deviation (Q49 (a), 12-08, R-887): at 58% alone O2 may miss today's A' in W4's posts 1 and 3 and W7's
+  // fade start (WARP: 0.205 vs 0.265, 0.546 vs 0.523, 424.8 vs 426.6 screen px). Such a row prints its numbers and
+  // ACCEPTED-58 instead of failing; every other row and share (66.8% too) keeps its bar.
+  const auto accepted_58 = [](const char* row, double ours, double aprime, double bar) {
+    std::printf("   ACCEPTED-58 %s: O2 %.3f, today's A' %.3f, apart %.3f, bar %.3f (ATN Q49 (a))\n", row, ours, aprime, std::abs(ours - aprime), bar);
+  };
   // The reference and its A/A noise at a render size: the 100% march resampled at the render pixels, and the 100% march
   // over a depth traced half a render pixel off, resampled. `geometry` (ours, a deviation from the design's reference
   // where the render's geometry dominates: W2, W4): the 100% march over the render's depth nearest-upsampled, so
@@ -5035,7 +5118,13 @@ static void TestScreenSteps(const std::string& before_folder) {
       if (k == 1) CHECK(std::abs(before - reference_middle) > 0.05);
     } else {
       std::printf("; shadowed pixels apart from today's A' by over 0.25: %.4f\n", shadowed_apart(ours_occlusion, aprime_occlusion));
-      CHECK(aprime > 0.0 && std::abs(ours - aprime) <= 0.02);
+      CHECK(aprime > 0.0);
+      const bool within = std::abs(ours - aprime) <= 0.02;
+      if (!within && share.width == W11_SHARES[0].width && (k == 1 || k == 3)) {
+        accepted_58((k == 1) ? "W4 (W11) 58% post 1" : "W4 (W11) 58% post 3", ours, aprime, 0.02);
+      } else {
+        CHECK(within);
+      }
     }
   }
 
@@ -5236,7 +5325,13 @@ static void TestScreenSteps(const std::string& before_folder) {
         std::printf("; shadowed pixels apart from today's A' by over 0.25: %.4f\n", shadowed_apart(ours_occlusion, aprime_occlusion));
       }
       // O2 within a render pixel of today's A' (designs\sss_aprime_cheaper.md 4).
-      CHECK(std::abs(ours[0] - aprime[0]) <= to_screen && std::abs(ours[1] - aprime[1]) <= to_screen);
+      CHECK(std::abs(ours[0] - aprime[0]) <= to_screen);
+      const bool fade_within = std::abs(ours[1] - aprime[1]) <= to_screen;
+      if (!fade_within && share.width == W11_SHARES[0].width) {
+        accepted_58("W7 (W11) 58% fade start", ours[1], aprime[1], to_screen);
+      } else {
+        CHECK(fade_within);
+      }
     }
   }
 
@@ -5897,7 +5992,7 @@ int main(int argc, char** argv) {
   if (mode != "--time-only") {
     TestRowsOff(argv[1]);
     TestAutoThickness();
-    TestBanner();
+    TestBanner(argv[1]);
     TestSofter();
     TestTorches();
     TestLightFormsCut(true);
