@@ -265,8 +265,13 @@ static const float REF_ERROR_SCALE = 128.f;
 // no vertex positions); RefLeavingOrigin's back step along the incoming ray takes up part of t's error. Shadow,
 // light, transmission and REF_REFLECT starts keep RefOffset (W&B): at harness scale none lost a hit (K4 lout,
 // reference_mode.hpp:91-94); one start rule for all is a plan item.
-float RefErrorStep(float3 position) {
-  return max(max(abs(position.x), max(abs(position.y), abs(position.z))), REF_ERROR_SCALE) * (4.f / 8388608.f);
+// `ray_t` (R-781, thc3_1208): the t of the ray whose origin + direction x t gave `position` (0: no ray). The scale is
+// |position| + 2 t: src: Wachter & Binder (Ray Tracing Gems ch. 6): a hit point from the ray equation errs with its
+// distance t (barycentric points do not); pbrt-v4 (Managing Rounding Error): o + t d rounds within ~eps (|o| + t |d|),
+// |o| <= |position| + t. ours: the 2 t (that bound plus t's own error, relative to the vertices taken to the ray's
+// origin, ~t, in the watertight test), RTXPT's 4 ulps kept; below 128 m the step is unchanged (every harness scene).
+float RefErrorStep(float3 position, float ray_t) {
+  return max(max(abs(position.x), max(abs(position.y), abs(position.z))) + 2.f * ray_t, REF_ERROR_SCALE) * (4.f / 8388608.f);
 }
 
 // Where a path's next ray starts from a surface it met (REF_PATHS): RefErrorStep off it along `normal` (the side the
@@ -284,7 +289,7 @@ float RefErrorStep(float3 position) {
 // its `offset` is RefErrorStep (6.1e-5 m in the harness), not SurfaceOffset's 3 mm + 0.1 % of the depth (too far: it
 // leaks, as NVIDIA's post warns).
 float3 RefLeavingOrigin(float3 hit, float3 normal, float3 incoming, float hit_distance) {
-  const float step = RefErrorStep(hit);
+  const float step = RefErrorStep(hit, hit_distance);
   return LeavingOrigin(hit + normal * step, incoming, step, hit_distance);
 }
 
@@ -534,7 +539,7 @@ float3 RefParticleLight(float3 position, float3 normal, bool shadowed, float2 u,
     if (all(arriving <= 0.f)) continue;
     if (shadowed) {
       // ours: the 1/16 cosine floor caps the step at 16x RTXPT's for lights grazing the plane.
-      const float step = RefErrorStep(position) / (any(normal) ? max(abs(dot(normal, direction)), 1.f / 16.f) : 1.f);
+      const float step = RefErrorStep(position, 0.f) /(any(normal) ? max(abs(dot(normal, direction)), 1.f / 16.f) : 1.f);
       const float3 origin = position + direction * step;
       const float3 from_origin = lights[index].xyz - origin;
       const float reach = length(from_origin);
