@@ -470,11 +470,14 @@ bool OccludedSolid(float3 origin, float3 direction, float range) {
 // TRACE_SURFACE's alpha-tested query (no micromaps, or LEAF_MICROMAPS off): REACHING_LOOP's rule (P14, d_p14_1205
 // option C; unified_pt.md A00.7). A call with nothing committed by the 65th candidate went on as a miss: the sky in the
 // paths and reflections, no light in the Light Bounce, where an uncapped test finds a leaf or the ground behind the
-// stack. Now it alpha-tests on to FAR_CANDIDATES, then re-traces culled for a solid one. Per ray the hit distance lies
-// between the uncapped test's and the old miss (d_p14 4.8). Calls that committed something by the 65th end there as
-// before. ours (the loop's dv1-dv8 above, as G1-C and D-3):
-// - dv-P1: the first pass met past MAX_CANDIDATES is kept, not the nearest (RTXPT's scatter ray keeps the nearest,
-//   uncapped).
+// stack. Now it alpha-tests on to FAR_CANDIDATES, then re-traces culled for a solid one. Its near cap is the far cap
+// (d_p14 rev 12-08, P14C): every pass met up to FAR_CANDIDATES is committed, so the call keeps the nearest of them. A
+// cut at the first commit past the 64th kept a pass that need not be the nearest, and the visibility ray toward it met
+// the nearer one: the path lost its sample. src: DXR spec Raytracing.md :1173 [5] (a non-opaque candidate is the
+// closest hit so far) and :1159-1164 [1] (a commit moves TMax in): after a commit only nearer candidates come. Per ray
+// the hit distance lies between the uncapped test's and the old rule's (d_p14 4.8). ours (the loop's dv1-dv8 above, as
+// G1-C and D-3):
+// - dv-P1: past FAR_CANDIDATES the nearest so far is kept (RTXPT's scatter ray keeps the nearest, uncapped).
 // - dv-P5: RAY_FLAG_NONE, the samples' flags as before (never 2-state: Fast Leaf Shadows leaves them).
 // - dv-P6: past FAR_CANDIDATES the scene is TraceSurface's culled one with Leaves on, without its cut-out leg.
 // Lab arms only (never a player's), its own (dv-P7: TRACE_NEAREST_UNCAPPED moves rt_trace's sun too):
@@ -503,7 +506,7 @@ static const bool SURFACE_CONTINUES = true;
 #else
 #define TRACE_SURFACE_TESTED(query, ray)                                                                    \
   REACHING_LOOP(query, RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES, ray, RAY_FLAG_NONE, NO_GRASS_SMOKE,             \
-                SURFACE_CANDIDATES, SURFACE_FAR_CANDIDATES, SURFACE_CONTINUES)
+                SURFACE_FAR_CANDIDATES, SURFACE_FAR_CANDIDATES, SURFACE_CONTINUES)
 #endif
 
 // Whether TRACE_SURFACE's surfaces block a ray (the smoke and the grass left out): the visibility of the samples its rays
