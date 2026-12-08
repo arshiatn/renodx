@@ -3795,19 +3795,21 @@ static void TestLightFormsGpu(const std::string& before_folder) {
   lights::internal::light_reach_floor = true;
 }
 
-// 18b. The shipped Length cut (light_forms_cut true; R-861 rule R1, r861_table_1208.md section 5) on case 18's box (32
-// torches, L1 asked for) with the module's embedded forms (case 18 holds them to own_'s bytes) at Length 60, 240, 400,
-// 480 and 1920: at 100% and at DLSS Balanced (58%: the timed rows' 0.58 x the display rounded, and AspectSize's, the
-// add-on's size) from 240; at 67% (Quality) and 50% (untimed) from 480. The rule's numbers, not the constants: moved
-// constants fail. The forms: sss_lights_reach (100%: light_cull 1, every R_j finite and at least its reach x 1.1; below
-// 100%: L1 off, every R_j +inf); below the cut sss_lights (every R_j word 0) and the march before (word-equal to it).
-// Then the add-on's skip twins (use_skip_twins true, L1 off as shipped): at L480, 100%, Auto off sss_bend_lights_noskip,
-// word-equal to the march before. CONTROL (must fail): the cut before R1 (light_forms_timed_length 480: from 480 at every
-// share) against R1's 100% L240. `warp`: WARP at 960 x 540 (the default cases), else the hardware GPU at 3840 x 2160.
+// 18b. The shipped Length cut (light_forms_cut true; R-861 rule R1, r861_table_1208.md section 5, and Q56 (a)) on case
+// 18's box (32 torches) with the module's embedded forms (case 18 holds them to own_'s bytes) at Length 60, 120, 240,
+// 400, 480 and 1920: at 100% with L1 on at every Length (Q56 (a)); at 100% with L1 off and at DLSS Balanced (58%: the
+// timed rows' 0.58 x the display rounded, and AspectSize's, the add-on's size) from 240; at 67% (Quality) and 50%
+// (untimed) from 480. The rule's numbers, not the constants: moved constants fail. The forms: sss_lights_reach (100%
+// with L1 on: light_cull 1, every R_j finite and at least its reach x 1.1; else light_cull 0, every R_j +inf); below the
+// cut sss_lights (every R_j word 0) and the march before (word-equal to it). Then the add-on's skip twins
+// (use_skip_twins true, L1 off): at L480, 100%, Auto off sss_bend_lights_noskip, word-equal to the march before.
+// CONTROLS (must fail): the cut before R1 (light_forms_timed_length 480) against R1's 100% L1-off L240; the cut before
+// Q56 (a) (light_forms_culled_length 240) against its 100% L1-on L60. `warp`: WARP at 960 x 540 (the default cases),
+// else the hardware GPU at 3840 x 2160.
 static void TestLightFormsCut(bool warp) {
   const UINT width = (warp ? 960 : 3840);
   const UINT height = (warp ? 540 : 2160);
-  std::printf("18b. The torch light forms' Length cut (R-861 R1) on %s at %u x %u\n", (warp ? "WARP" : "the hardware GPU"), width, height);
+  std::printf("18b. The torch light forms' Length cut (R-861 R1, Q56 (a)) on %s at %u x %u\n", (warp ? "WARP" : "the hardware GPU"), width, height);
   MakeDevice(warp);
   auto& objects = sss::internal::runtime.objects;
   const auto box_scene = SkipBoxScene();
@@ -3815,13 +3817,15 @@ static void TestLightFormsCut(bool warp) {
   struct Share {
     const char* name;
     std::array<uint32_t, 2> size;
-    float cut;  // R1's Length there
+    float cut;  // the rule's Length there
+    bool cull;  // L1 asked for (the add-on's light_cull_test)
   };
-  const std::array<Share, 5> shares = {{{"100%", {width, height}, 240.f},
-                                        {"58% (rounded)", {static_cast<uint32_t>(std::lround(width * 0.58)), static_cast<uint32_t>(std::lround(height * 0.58))}, 240.f},
-                                        {"58% (AspectSize)", twattila::frame_history::AspectSize(width, height, 0.58f), 240.f},
-                                        {"67%", twattila::frame_history::AspectSize(width, height, 2.f / 3.f), 480.f},
-                                        {"50%", {width / 2, height / 2}, 480.f}}};
+  const std::array<Share, 6> shares = {{{"100%", {width, height}, 60.f, true},
+                                        {"100% L1 off", {width, height}, 240.f, false},
+                                        {"58% (rounded)", {static_cast<uint32_t>(std::lround(width * 0.58)), static_cast<uint32_t>(std::lround(height * 0.58))}, 240.f, true},
+                                        {"58% (AspectSize)", twattila::frame_history::AspectSize(width, height, 0.58f), 240.f, true},
+                                        {"67%", twattila::frame_history::AspectSize(width, height, 2.f / 3.f), 480.f, true},
+                                        {"50%", {width / 2, height / 2}, 480.f, true}}};
   std::vector<Frame> frames;
   for (const Share& share : shares) {
     frames.push_back(share.size[0] == width ? MakeFrame(width, height, box_scene, BOX_SUN)
@@ -3852,13 +3856,13 @@ static void TestLightFormsCut(bool warp) {
     objects.lights.forms = embedded;
     objects.lights.noskip_forms = embedded_noskip;
   };
-  // R1's outcome at share `index` and the settings' Length (the forms from `cut`).
-  const auto judge = [&](size_t index, float cut) {
-    const bool full = shares[index].size[0] == width;
-    const LightRun result = run(index, settings, true, true, shipped);
+  // The rule's outcome at share `index` and the settings' Length (the forms from its `cut`).
+  const auto judge = [&](size_t index) {
+    const bool culled = shares[index].size[0] == width && shares[index].cull;
+    const LightRun result = run(index, settings, true, shares[index].cull, shipped);
     bool good = result.dispatches[0][0] > 0;
-    if (settings.samples >= cut) {
-      good = good && result.cull == (full ? 1u : 0u) && WrongRadii(result, !full) == 0;
+    if (settings.samples >= shares[index].cut) {
+      good = good && result.cull == (culled ? 1u : 0u) && WrongRadii(result, !culled) == 0;
     } else {
       for (int32_t entry = 0; entry < result.dispatches[0][0]; ++entry) good = good && result.dispatches[2 + (2 * entry)][2] == 0;
       good = good && result.mask == run(index, settings, false, false, UseTodayLightForms).mask;
@@ -3867,23 +3871,32 @@ static void TestLightFormsCut(bool warp) {
   };
   int cut_wrong = 0;
   for (size_t index = 0; index < shares.size(); ++index) {
-    for (const float length : {60.f, 240.f, 400.f, 480.f, 1920.f}) {
+    for (const float length : {60.f, 120.f, 240.f, 400.f, 480.f, 1920.f}) {
       settings.samples = length;
-      const bool good = judge(index, shares[index].cut);
+      const bool good = judge(index);
       cut_wrong += (good ? 0 : 1);
       std::printf("   the shipped cut, %s (%u x %u) L%.0f: %s\n", shares[index].name, shares[index].size[0], shares[index].size[1], length,
                   (good ? ((length >= shares[index].cut) ? "the light forms" : "the march before") : "WRONG"));
     }
   }
-  // CONTROL: the cut before R1 at 100% L240 (the march before) misses R1's forms.
+  // CONTROLS: the cut before R1 at 100% L1-off L240 and the cut before Q56 (a) at 100% L1-on L60 (the march before) miss
+  // the forms.
   settings.samples = 240.f;
   const float timed_length = lights::internal::light_forms_timed_length;
   lights::internal::light_forms_timed_length = 480.f;
-  const bool control_passes = judge(0, 240.f);
+  const bool control_passes = judge(1);
   lights::internal::light_forms_timed_length = timed_length;
-  std::printf("   CONTROL the cut before R1 (from 480 at every share), 100%% L240 against R1's forms: %s\n",
+  std::printf("   CONTROL the cut before R1 (from 480 at every share), 100%% L1-off L240 against R1's forms: %s\n",
               (control_passes ? "PASSES" : "fails, as it must"));
   CHECK(!control_passes);
+  settings.samples = 60.f;
+  const float culled_length = lights::internal::light_forms_culled_length;
+  lights::internal::light_forms_culled_length = 240.f;
+  const bool culled_control_passes = judge(0);
+  lights::internal::light_forms_culled_length = culled_length;
+  std::printf("   CONTROL the cut before Q56 (a) (from 240 with L1 on), 100%% L1-on L60 against its forms: %s\n",
+              (culled_control_passes ? "PASSES" : "fails, as it must"));
+  CHECK(!culled_control_passes);
   // The add-on's skip twins (use_skip_twins true, L1 off as shipped): at L480, 100%, Auto off the cut picks
   // sss_bend_lights_noskip, word-equal to the march before (the skip is exact: no twins there).
   settings.samples = 480.f;
