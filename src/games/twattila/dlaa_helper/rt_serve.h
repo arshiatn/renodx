@@ -412,7 +412,7 @@ struct SharedField {
   SharedMember member;
   uint32_t version = 0;
 };
-inline constexpr std::array<SharedField, 18> SHARED_FIELDS = {{
+inline constexpr std::array<SharedField, 20> SHARED_FIELDS = {{
     {.name = "rt_shadow_rays", .member = &dlaa_bridge::Shared::rt_shadow_rays},
     {.name = "rt_sun_softness", .member = &dlaa_bridge::Shared::rt_sun_softness},
     {.name = "rt_light_size", .member = &dlaa_bridge::Shared::rt_light_size},
@@ -431,6 +431,8 @@ inline constexpr std::array<SharedField, 18> SHARED_FIELDS = {{
     {.name = "rt_path_flags", .member = &dlaa_bridge::Shared::rt_path_flags},
     {.name = "rt_restir_flags", .member = &dlaa_bridge::Shared::rt_restir_flags, .version = 32},
     {.name = "rt_reflection_flags", .member = &dlaa_bridge::Shared::rt_reflection_flags, .version = 33},
+    {.name = "rt_di_flags", .member = &dlaa_bridge::Shared::rt_di_flags, .version = 32},
+    {.name = "rt_diffuse_roughness", .member = &dlaa_bridge::Shared::rt_diffuse_roughness, .version = 32},
 }};
 inline constexpr std::array<std::string_view, 3> REQUEST_KINDS = {"trace", "bounce", "reflections"};  // rt_request 1, 2, 3
 struct FieldEdit {
@@ -686,12 +688,12 @@ class Resident {
   static std::string Text(const nlohmann::json& command, const char* key) {
     return (command.is_object() && command.contains(key) && command[key].is_string()) ? command[key].get<std::string>() : std::string();
   }
-  // The lab's config (config): flags as played (none: as recorded), grass micromaps' level at load (-1: as recorded),
-  // Shared fields, swapped stems (their DXIL and SHA-256), the burn.
+  // The lab's config (config): flags as played (none: as recorded), grass's and leaves' micromap levels at load
+  // (LoadPlayback's order; -1: as recorded), Shared fields, swapped stems (their DXIL and SHA-256), the burn.
   struct Config {
     std::optional<uint32_t> trace_flags;
     std::optional<uint32_t> path_flags;
-    int micromap_level = -1;
+    std::array<int, 2> micromap_levels = {-1, -1};
     std::vector<FieldEdit> fields;
     std::map<std::string, std::vector<uint8_t>> stems;
     std::map<std::string, std::string> stem_hashes;
@@ -826,12 +828,12 @@ class Resident {
       std::scoped_lock lock(mutex_);
       fence_ = scene_->OwnFence();
     }
-    if (!scene_->LoadPlayback(options_.recording, {config_.micromap_level, -1},
+    if (!scene_->LoadPlayback(options_.recording, config_.micromap_levels,
                               [this](uint32_t percent) { SetState(std::format("loading {} %", std::min(percent, 99u))); }, why)) {
       return false;
     }
     options_.log("[TW resident] Loaded: " + *why);
-    loaded_level_ = config_.micromap_level;
+    loaded_levels_ = config_.micromap_levels;
     const auto [first_frame, last_frame] = scene_->PlaybackFrames();
     span_ = last_frame - first_frame + 1;
     last_frame_ = last_frame;
@@ -883,9 +885,9 @@ class Resident {
   }
 
   // The scene back at the snapshot, the pending seed's offset on it: `*mode` "reset", or "full_reload" (the structure
-  // changed, or the config's micromap level is not the loaded one). False: `why` says why.
+  // changed, or the config's micromap levels are not the loaded ones). False: `why` says why.
   bool Reset(std::string* mode, std::string* why) {
-    if (loaded_level_ != config_.micromap_level) {
+    if (loaded_levels_ != config_.micromap_levels) {
       *mode = "full_reload";
       return Load(why);
     }
@@ -1149,13 +1151,17 @@ class Resident {
 
   Reply Configure(const nlohmann::json& args) {
     std::string why;
-    if (!OnlyKeys(args, {"trace_flags", "path_flags", "micromap_level", "fields", "stems", "burn"}, &why)) return {.status = "REFUSED", .error = why};
+    if (!OnlyKeys(args, {"trace_flags", "path_flags", "micromap_level", "leaf_micromap_level", "fields", "stems", "burn"}, &why)) return {.status = "REFUSED", .error = why};
     Config made;
     if (!args.at("trace_flags").is_null()) made.trace_flags = args.at("trace_flags").get<uint32_t>();
     if (!args.at("path_flags").is_null()) made.path_flags = args.at("path_flags").get<uint32_t>();
-    if (!args.at("micromap_level").is_null()) {
-      made.micromap_level = args.at("micromap_level").get<int>();
-      if (made.micromap_level < 0 || made.micromap_level > 12) return {.status = "REFUSED", .error = std::format("micromap_level {} is not 0 to 12", made.micromap_level)};
+    // Grass's, leaves' (micromap_levels' order); leaf_micromap_level is optional: a lab older than it never sends it.
+    for (size_t kind = 0; const char* key : {"micromap_level", "leaf_micromap_level"}) {
+      if (args.contains(key) && !args.at(key).is_null()) {
+        made.micromap_levels[kind] = args.at(key).get<int>();
+        if (made.micromap_levels[kind] < 0 || made.micromap_levels[kind] > 12) return {.status = "REFUSED", .error = std::format("{} {} is not 0 to 12", key, made.micromap_levels[kind])};
+      }
+      ++kind;
     }
     for (const auto& [field, value] : args.at("fields").items()) {
       if (!ParseField(field, value.get<double>(), &made.fields.emplace_back(), &why)) return {.status = "REFUSED", .error = why};
@@ -1205,7 +1211,7 @@ class Resident {
     const std::string timing = args.at("timing").get<std::string>();
     if (frames == 0 || (timing != "passes" && timing != "total")) return {.status = "REFUSED", .error = "frames below 1, or timing not passes / total"};
     if (options_.nsight) return {.status = "REFUSED", .error = "no timing in an injected (--nsight) resident"};
-    const bool reset = args.at("reset").get<bool>() || loaded_level_ != config_.micromap_level;
+    const bool reset = args.at("reset").get<bool>() || loaded_levels_ != config_.micromap_levels;
     if (const uint32_t seed = reset ? pending_seed_ : seed_; seed != 0 && !BelowFrameLimit(seed, uint64_t{reset ? 0u : position_} + warm + frames)) {
       return {.status = "REFUSED", .error = std::format("with seed {} these frames would take played frames to 2^24", seed)};
     }
@@ -1297,7 +1303,7 @@ class Resident {
   std::unique_ptr<RtScene12> scene_;
   Snapshot<RtScene12> snapshot_;
   Config config_;
-  int loaded_level_ = -1;
+  std::array<int, 2> loaded_levels_ = {-1, -1};
   std::vector<std::vector<size_t>> frames_;  // each recorded frame's requests
   uint32_t span_ = 1;                        // the recording's frames, first to last
   uint32_t loops_ = 1;                       // the loops played before the snapshot
