@@ -195,7 +195,7 @@ static const float REUSE_W_CLAMP = 10.f;      // a sample's weight at most this 
 // CONTROL_REFLECT_REUSE_STORED_LIGHT (3a, ReflectPixel), CONTROL_PATH_ONE_UNSEEN_HELD / CONTROL_PATH_ONE_TEXEL_HELD
 // (D-2, UNSEEN_IN_GROUP / TEXEL_READ_AGAIN; both: today's bytes); tests only, D-2's mutants that must change the
 // picture: MUTANT_D2_SLOT (PathRadiance), MUTANT_D2_ORIGIN / MUTANT_D2_POSITION (PathTraceTexel); R-162's
-// MUTANT_R162_OWN_SKY_FIRST (ReuseTexel: 1 / M's own sky sample merged first with its own M, the Off reuse darker);
+// MUTANT_R162_OWN_SKY_FIRST (ReuseTexel: 1 / M's own sky sample merged first with its own confidence, Off darker);
 // CONTROL_CACHE_FIRST_EMPTY (D-18: CacheFind's empty-slot exit, CacheClaim without its find,
 // rt_cache_fill.cs_6_5.hlsl's find-then-claim; today's bytes); D-18's lab overrides (control builds only):
 // CACHE_LIFETIME_FRAMES=<n> (CACHE_LIFETIME), CACHE_PROBES=<n> (the window), CACHE_FIND_UNROLLED (CacheFindKey's
@@ -1945,7 +1945,7 @@ void ReuseTexel(uint2 id) {
 #endif
 #else
   const uint set = REUSE_SET;
-  const Reservoir own = LoadReservoir(reuse_samples[set], reuse_data[set], id);
+  Reservoir own = LoadReservoir(reuse_samples[set], reuse_data[set], id);
   // G2 (pairwise MIS): the texel's own reservoir merged last, its share known once every neighbour was streamed.
   const bool pairwise = (REUSE_SUSPECTS & REUSE_BIAS_PAIRWISE) != 0u;
   // R-162: with Own Sky Rays off a sky sample (no surface) is the texel's own technique's alone in 1 / M and G1 Basic. A
@@ -1960,7 +1960,20 @@ void ReuseTexel(uint2 id) {
   // weighted sky sample and the three parts add exact zeros (same picks, weights and M). Known residual: under Ray
   // Reconstruction PathTraceTexel's history comes from a texel of the 2 x 2 block, merged by 1 / M without visibility:
   // the same blindness at one texel's reach.
+  // R-162 part 2: with the own sky's MIS weight 1, every reservoir's confidence here is 1, not its M (1 / M: 1 / the
+  // merged count; G1 Basic: the plain balance heuristic). Validate shortens M by a sample's details (its light against
+  // the light now; a sky sample never), so a history's M follows its kind: surfaces' lower. Weighted by M, the
+  // neighbours' surface samples fell short of their share while the sky's no longer made it up (box sides ~1 % dark;
+  // gone with REUSE_TEST_NO_TEMPORAL or _NO_VALIDATE, gq 38d). src: Wyman et al. 2023 Sec. 4.4 (a confidence reset by
+  // a sample's details biases; one by the G-buffer may) and Eq. 5.10 / 5.11 with c_i = 1; GRIS Eq. 17. deviation:
+  // RTXDI-Library GI/SpatialResampling.hlsli weighs a neighbour by its M (ps * M); ours by 1 here, so a reservoir that
+  // just started (a disocclusion) weighs as much as a long one: more noise there, no bias. With Own Sky Rays on, M.
+  // Left: Validate's cuts still skew each history's sky / surface split (PathTraceTexel, every mode).
   const bool sky_own_only = !pairwise && (REUSE_SUSPECTS & REUSE_BIAS_RAYTRACED) == 0u;
+  const bool unit_confidence = sky_own_only && (path_flags & PATH_SKY_APART) == 0u;
+  if (unit_confidence) {
+    own.count = min(own.count, 1.f);
+  }
 #if defined(MUTANT_R162_OWN_SKY_FIRST)
   const bool own_sky_last = false;
 #else
@@ -1968,7 +1981,7 @@ void ReuseTexel(uint2 id) {
 #endif
   Reservoir combined = (Reservoir)0;
   // The own merge is written twice on purpose: first, today's order, weight and stream for every own sample but 1 / M's
-  // sky one; last (after the neighbours), that sky sample with M_total.
+  // sky one; last (after the neighbours), that sky sample with the merged confidences' sum (M_total, or n).
   if (!pairwise && !own_sky_last) {
     Merge(combined, own, ReuseTarget(origin, normal, own) * own.weight * own.count, Random(uint4(id, frame, DIM_REUSE_OWN)));
   }
@@ -2035,6 +2048,9 @@ void ReuseTexel(uint2 id) {
 #endif
     Reservoir other = LoadReservoir(reuse_samples[set], reuse_data[set], uint2(texel));
     if (other.count <= 0.f) continue;
+    if (unit_confidence) {
+      other.count = 1.f;
+    }
     const float jacobian = ReuseJacobian(other, other_origin, origin);
     // G2 streams a neighbour whose shift is cut too: its sample adds nothing, but the own sample's share counts it.
     if (!pairwise && !(jacobian > 0.1f && jacobian < 10.f) && (jacobian_cut || !(jacobian > 0.f && jacobian < 1e30f))) continue;
@@ -2088,10 +2104,12 @@ void ReuseTexel(uint2 id) {
     // G1 (RTXDI's GI bias correction, our Jacobian rule): W = the weights' sum x p_chosen / (target x the sum of M_k p_k),
     // p_k the chosen sample's target at each merged texel (moved there as the merge moved it here), 0 where that texel
     // could not have made it: our 0.1-10 Jacobian cut from here to there, and with Raytraced where it does not see it. In
-    // Basic a sky pick is the texel's own (sky_own_only): no neighbour's p_k, Z its own M. src: Wyman et al. 2023 Eq. 5.9
+    // Basic a sky pick is the texel's own (sky_own_only): no neighbour's p_k, Z its own confidence (M; 1 with
+    // unit_confidence, R-162 part 2 above, where every M_k here is 1 too). src: Wyman et al. 2023 Eq. 5.9
     // (p_k 0 where y cannot be shifted to k) with 5.11's confidence weights, so m_own(sky) = 1 (GRIS Eq. 17). deviation:
     // RTXDI-Library GI/SpatialResampling.hlsli:126-170 sums ps x M over every neighbour; ours skips them for a sky pick
-    // (R-162 above). The test stays in the loop: hoisted, it reordered the Raytraced builds' DXIL.
+    // (R-162 above). The test stays in the loop and the confidence inline: hoisted or named, each reordered the
+    // Raytraced builds' DXIL.
     float chosen_target = target;
     float targets = target * own.count;
     [loop]
@@ -2114,7 +2132,8 @@ void ReuseTexel(uint2 id) {
         if (SURFACE_OCCLUDED(other_origin, normalize(to_hit), length(to_hit) * 0.99f)) target_there = 0.f;
       }
       if (chosen == neighbour) chosen_target = target_there;
-      targets += target_there * LoadReservoir(reuse_samples[set], reuse_data[set], texel).count;
+      targets += target_there
+                 * (unit_confidence ? 1.f : LoadReservoir(reuse_samples[set], reuse_data[set], texel).count);
     }
     combined.weight = (targets > 0.f) ? combined.weight * chosen_target / (target * targets) : 0.f;
   }
