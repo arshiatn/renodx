@@ -2256,6 +2256,10 @@ static Replayed ReplayLights(const Frame& frame, const json& event, Kept* kept) 
   own.records[last].resize(light_settings.light_draws);
   std::memcpy(own.records[last].data(), draws_bytes.data(), own.records[last].size() * 16);
   own.bytes[last] = static_cast<UINT>(Value(event, "sss.lights_last_bytes"));
+  // R-817 L1's light_cull reads earlier frames' CPU state a new process (--only) lacks: whether last frame's copy holds
+  // every light draw's instances and the sun draw's MSAA (sss.compute's). A dump without the first: false (L1 off).
+  own.complete[last] = Value(event, "sss.lights_last_complete") != 0.0;
+  own.msaa = Value(*FindEvent(frame, "sss.compute"), "sss.msaa") != 0.0;
   own.uploaded_settings = {};
   const Outputs inputs = {{"sss.lights_instances", own.instances[last].Get()}, {"sss.lights_camera", own.camera.Get()},
                           {"sss.settings", objects.settings.Get()},           {"sss.depth", Of(objects.depth_srv.Get())},
