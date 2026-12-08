@@ -651,10 +651,9 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
                            // Dynamic is DLSS's alone: the others run it as their most.
                            const bool dynamic_as_most = row >= 6 && dlaa_bridge::FrameGenerationBackend() != dlaa_bridge::FG_BACKEND_DLSS;
                            if (!dlaa_bridge::FrameGenerationFailed() && most >= 2u && (dynamic_as_most || (row < 6 && row + 1 > static_cast<int>(most)))) {
-                             constexpr std::array<const char*, 3> BACKENDS = {"DLSS", "FSR", "XeSS"};
                              const std::string asked = (row >= 6) ? std::string("Dynamic") : std::format("{}x", row + 1);
                              ImGui::TextWrapped("%s presents %u frames per rendered frame at most on this system: %s runs as %ux.",
-                                                BACKENDS[std::min<uint32_t>(dlaa_bridge::FrameGenerationBackend(), 2u)], most, asked.c_str(), most);
+                                                dlaa_bridge::FG_BACKEND_NAMES[std::min<uint32_t>(dlaa_bridge::FrameGenerationBackend(), 2u)], most, asked.c_str(), most);
                            }
                            return false;
                          },

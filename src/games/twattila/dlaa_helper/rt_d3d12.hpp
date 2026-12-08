@@ -32,6 +32,7 @@
 #include <memory>
 #include <numeric>
 #include <optional>
+#include <shared_mutex>
 #include <source_location>
 #include <span>
 #include <string>
@@ -285,6 +286,14 @@ using Microsoft::WRL::ComPtr;
 // the system's commit and free RAM. Src: Microsoft's D3D12 "Residency" docs (poll Budget and CurrentUsage of
 // IDXGIAdapter3::QueryVideoMemoryInfo, both segment groups), GetProcessMemoryInfo, GlobalMemoryStatusEx. Ours: the
 // events (main.cpp and the scene's room, NRD and pool lines) and a line at each instead of a budget notification thread.
+// RENODX_TW_TEST_MEMORY_MAP (a test switch, R-648b: what holds 150-340 MB after DLSS / Ray Reconstruction were loaded
+// once, r648_): a second line, "Memory map at", with this process's committed address space by kind (VirtualQuery:
+// private, mapped, image) and the modules loaded or gone since the last map line (EnumProcessModules), each with its
+// image size. Here, so every memory line has one (main.cpp's and the scene's). Unset (players): the one line only.
+inline bool MemoryMapOn() {
+  static const bool on = GetEnvironmentVariableW(L"RENODX_TW_TEST_MEMORY_MAP", nullptr, 0) != 0;
+  return on;
+}
 inline constexpr double GB = 1024.0 * 1024.0 * 1024.0;  // the memory lines' unit (main.cpp's low memory line too)
 inline std::string MemoryLine(IDXGIAdapter3* adapter, std::string_view event) {
   DXGI_QUERY_VIDEO_MEMORY_INFO video = {};
@@ -298,11 +307,64 @@ inline std::string MemoryLine(IDXGIAdapter3* adapter, std::string_view event) {
   MEMORYSTATUSEX system = {.dwLength = sizeof(system)};
   GlobalMemoryStatusEx(&system);
   constexpr uint64_t MB = uint64_t{1} << 20;
-  return std::format(
+  std::string line = std::format(
       "[TW DLAA helper] Memory at {}: video {} / {} MB, shared {} / {} MB, private {} MB, working set {} MB, system commit {:.1f} / {:.1f} GB, RAM free {:.1f} GB.",
       event, video.CurrentUsage / MB, video.Budget / MB, shared.CurrentUsage / MB, shared.Budget / MB, process.PrivateUsage / MB,
       process.WorkingSetSize / MB, static_cast<double>(system.ullTotalPageFile - system.ullAvailPageFile) / GB,
       static_cast<double>(system.ullTotalPageFile) / GB, static_cast<double>(system.ullAvailPhys) / GB);
+  if (!MemoryMapOn()) return line;
+  std::array<uint64_t, 3> committed = {};  // private, mapped, image
+  uint32_t regions = 0;
+  MEMORY_BASIC_INFORMATION region = {};
+  for (const uint8_t* at = nullptr; VirtualQuery(at, &region, sizeof(region)) == sizeof(region);
+       at = static_cast<const uint8_t*>(region.BaseAddress) + region.RegionSize) {
+    if (region.State != MEM_COMMIT) continue;
+    ++regions;
+    switch (region.Type) {
+      case MEM_PRIVATE: committed[0] += region.RegionSize; break;
+      case MEM_MAPPED:  committed[1] += region.RegionSize; break;
+      case MEM_IMAGE:   committed[2] += region.RegionSize; break;
+      default:          break;
+    }
+  }
+  std::array<HMODULE, 1024> modules = {};
+  DWORD module_bytes = 0;
+  EnumProcessModules(GetCurrentProcess(), modules.data(), static_cast<DWORD>(sizeof(modules)), &module_bytes);
+  std::map<std::string, uint64_t> now_modules;  // name -> image bytes
+  for (size_t index = 0; index < std::min<size_t>(module_bytes / sizeof(HMODULE), modules.size()); ++index) {
+    std::array<char, MAX_PATH> name = {};
+    MODULEINFO info = {};
+    GetModuleBaseNameA(GetCurrentProcess(), modules[index], name.data(), MAX_PATH);
+    GetModuleInformation(GetCurrentProcess(), modules[index], &info, sizeof(info));
+    now_modules[name.data()] = info.SizeOfImage;
+  }
+  // The modules as of the last map line: main.cpp's thread and the scene's write memory lines.
+  struct MappedModules {
+    std::shared_mutex mutex;
+    std::map<std::string, uint64_t> image_bytes;
+  };
+  static MappedModules mapped;
+  std::string changes;
+  size_t module_count = 0;
+  {
+    const std::unique_lock lock(mapped.mutex);
+    for (const auto& [name, bytes] : now_modules) {
+      if (!mapped.image_bytes.contains(name)) {
+        changes += std::format(" +{} ({} KB)", name, bytes >> 10);
+      }
+    }
+    for (const auto& [name, bytes] : mapped.image_bytes) {
+      if (!now_modules.contains(name)) {
+        changes += std::format(" -{} ({} KB)", name, bytes >> 10);
+      }
+    }
+    module_count = now_modules.size();
+    mapped.image_bytes = std::move(now_modules);
+  }
+  line += std::format("\n[TW DLAA helper] Memory map at {}: committed private {} MB, mapped {} MB, image {} MB in {} regions; {} modules{}{}",
+                      event, committed[0] >> 20, committed[1] >> 20, committed[2] >> 20, regions, module_count,
+                      (changes.empty() ? "" : ", since the last:"), changes);
+  return line;
 }
 
 // A harness switch that must be a whole number (RENODX_TW_PLAY_FRAME_OFFSET, RENODX_TW_NOISE_SEED): its whole value read
