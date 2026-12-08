@@ -273,18 +273,19 @@ void main(uint3 id : SV_DispatchThreadID) {
 #if defined(REF_GRASS_SET_CENSUS)
       // R-1537: from the frozen G-buffer point (not RefPrimary's re-hit), 1 cm behind (side 0) and in front (side 1) along
       // the view ray, each instance set on its own (rt_scene.hlsli: 0x08 placed shown, 0x10 swaying, 0x20 still copies,
-      // the solids, 0 the empty control): bit side x 5 + set when its segment toward the camera is blocked.
+      // the solids, 0 the empty control): bit side x 5 + set when its segment toward the camera is blocked. R-1537 GRC3:
+      // then NO_GRASS_SMOKE's members one by one (0x01 solids, 0x04 LEAVES, 0x40 CUT_OUTS, 0x80): bit 10 + side x 4 + member.
       const float3 view_ray = normalize(position.xyz - Camera());
       const float3 sides[2] = {position.xyz + view_ray * 0.01f, position.xyz - view_ray * 0.01f};
-      const uint instance_sets[5] = {0x08u, 0x10u, 0x20u, NO_GRASS_SMOKE, 0u};
+      const uint instance_sets[9] = {0x08u, 0x10u, 0x20u, NO_GRASS_SMOKE, 0u, 0x01u, LEAVES, CUT_OUTS, 0x80u};
       [unroll]
       for (uint side = 0u; side < 2u; ++side) {
         const float3 to_camera = Camera() - sides[side];
         const float reach = length(to_camera);
         [unroll]
-        for (uint instance_set = 0u; instance_set < 5u; ++instance_set) {
+        for (uint instance_set = 0u; instance_set < 9u; ++instance_set) {
           if (RefBlocked(sides[side], to_camera / reach, min(GRASS_AMBIENT_RANGE, reach), instance_sets[instance_set], overflow)) {
-            grass_set_blocked |= 1u << (side * 5u + instance_set);
+            grass_set_blocked |= 1u << (instance_set < 5u ? side * 5u + instance_set : 5u + side * 4u + instance_set);
           }
         }
       }
