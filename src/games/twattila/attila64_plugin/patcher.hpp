@@ -49,7 +49,8 @@ struct SiteCheck {
 
 // The loader's entry hook copies the first bytes into 32 bytes near the game, the jump back right after them and its
 // way in at +16: lengths 12..15 would overlap that (a sites.h row of that length needs the plugin's own trampoline).
-// A patch is one instruction's immediate. A mid-function site holds the plugin's own jump, a hand-made stub's site too.
+// A patch is one instruction's immediate, or whole instructions rewritten in place (sites.h CODE_PATCHES). A
+// mid-function site holds the plugin's own jump, a hand-made stub's site too.
 // A call site holds a call through a pointer slot, a jmp short and one to three int16 words (game_code.hpp).
 // A check site is only compared, so its window bounds it. A data site is one 32-bit value.
 // SITES is indexed by label (main.cpp's applied sites too).
@@ -62,7 +63,7 @@ static_assert([] {
   }
   return true;
 }());
-inline constexpr uint8_t PATCH_SITE_LONGEST = 8;
+inline constexpr uint8_t PATCH_SITE_LONGEST = 14;
 inline constexpr uint8_t RAW_STUB_SITE_LONGEST = 8;
 inline constexpr uint8_t CALL_SITE_SHORTEST = 10;
 inline constexpr uint8_t CALL_SITE_LONGEST = 14;
@@ -89,7 +90,7 @@ static_assert([] {
     if (site.length < shortest || site.length > longest) return false;
   }
   return true;
-}(), "a hook site is 5..11 bytes, what the loader's entry hook can take; a patch site 1..8; a mid-function site 5..15; "
+}(), "a hook site is 5..11 bytes, what the loader's entry hook can take; a patch site 1..14; a mid-function site 5..15; "
      "a hand-made stub's site 5..8; a check site 1..15; a data site exactly 4; a call site 10..14");
 // A stored data value is never put back (main.cpp's withdraw loop skips the kind): nothing else of its row can fail
 // after it.
@@ -102,6 +103,13 @@ static_assert(std::ranges::all_of(HELD_RANGES, [](const HeldRange& range) {
   return site.label == range.label && site.row == range.row && (site.kind == SITE_RAW_STUB || site.kind == SITE_CALL)
          && range.lo <= site.address && site.address + site.length <= range.hi;
 }), "each held range names a hand-made stub's site or a call site of its row, inside the range");
+// A rewrite in place is a patch site of the game code row, whose maths step writes it (main.cpp); the row has no
+// other patch.
+static_assert(std::ranges::all_of(CODE_PATCHES, [](const CodePatch& patch) {
+  return SITES[patch.label].kind == SITE_PATCH && SITES[patch.label].row == ROW_GAME_CODE;
+}) && static_cast<size_t>(std::ranges::count_if(SITES, [](const Site& site) {
+  return site.kind == SITE_PATCH && site.row == ROW_GAME_CODE;
+})) == CODE_PATCHES.size(), "CODE_PATCHES names the game code row's patch sites, and all of them");
 // What the install and the game-start re-check take for granted about a generated table.
 static_assert(std::ranges::all_of(SITES, [](const Site& site) {
   return site.kind == SITE_CHECK || site.address / PAGE_BYTES == (site.address + site.length - 1) / PAGE_BYTES;

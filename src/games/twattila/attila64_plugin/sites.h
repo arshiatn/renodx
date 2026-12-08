@@ -79,6 +79,9 @@ enum SiteLabel : uint8_t {
   LABEL_X87_SINCOS_95A6DF,
   LABEL_X87_ATAN2_849FF3,
   LABEL_X87_SINCOS_780342,
+  LABEL_X87_LRINT_AC343B,
+  LABEL_X87_LRINT_AC368F,
+  LABEL_X87_LRINT_AC3782,
   LABEL_COUNT
 };
 inline constexpr std::array<const char*, LABEL_COUNT> LABEL_WORDS = {
@@ -94,10 +97,12 @@ inline constexpr std::array<const char*, LABEL_COUNT> LABEL_WORDS = {
     "X87_ATAN2_848EB6", "X87_ATAN2_3003052", "X87_ATAN2_30030D7", "X87_ATAN2_30033C5",
     "X87_ATAN2_796691", "X87_SINCOS_7984CB", "X87_SINCOS_798544", "X87_ATAN2_7987F2",
     "X87_SINCOS_95A610", "X87_SINCOS_95A6DF", "X87_ATAN2_849FF3", "X87_SINCOS_780342",
+    "X87_LRINT_AC343B", "X87_LRINT_AC368F", "X87_LRINT_AC3782",
 };
 
 // HOOK: a function's first whole instructions, replaced by the loader's entry hook. PATCH: one instruction's
-// immediate: checked like a hook's bytes, and rewritten in place only when its row has other bytes for it.
+// immediate, or whole instructions with others of the same total length for them (CODE_PATCHES): checked like a
+// hook's bytes, and rewritten in place only when its row has other bytes for it.
 // MID: whole instructions inside a function, replaced by a jump to the plugin's own stub (trampoline.hpp), whose
 // trampoline runs them. RAW_STUB: whole instructions replaced by a jump to hand-made bytes in code near the game
 // (game_code.hpp), not a C++ function; the game code they stand on is a HELD range. CHECK: whole instructions
@@ -118,7 +123,7 @@ struct Site {
   std::array<uint8_t, (2 * SITE_MARGIN) + SITE_MAX_LENGTH> window = {};
 };
 
-inline constexpr std::array<Site, 48> SITES = {{
+inline constexpr std::array<Site, 51> SITES = {{
     {
         .address = 0x3416d50,
         .length = 5,
@@ -695,6 +700,42 @@ inline constexpr std::array<Site, 48> SITES = {{
             0x10, 0x44, 0x24, 0x04, 0xf3, 0x0f, 0x10, 0x5c, 0x24, 0x08, 0xf3, 0x41, 0x0f, 0x10, 0x00,
         },
     },
+    {
+        .address = 0xac343b,
+        .length = 12,
+        .row = ROW_GAME_CODE,
+        .label = LABEL_X87_LRINT_AC343B,
+        .kind = SITE_PATCH,
+        .window = {
+            0x90, 0x90, 0x90, 0x90, 0x90, 0xf3, 0x0f, 0x59, 0x46, 0x08, 0xf3, 0x0f, 0x11, 0x44, 0x24, 0xfc,
+            0xd9, 0x44, 0x24, 0xfc, 0xdb, 0x5c, 0x24, 0xf8, 0x8b, 0x44, 0x24, 0xf8, 0x3d, 0xff, 0x0f, 0x00,
+            0x00, 0xb9, 0xff, 0x0f, 0x00, 0x00, 0x0f, 0x42, 0xc8, 0x89, 0xc8, 0xc1, 0x00, 0x00, 0x00,
+        },
+    },
+    {
+        .address = 0xac368f,
+        .length = 12,
+        .row = ROW_GAME_CODE,
+        .label = LABEL_X87_LRINT_AC368F,
+        .kind = SITE_PATCH,
+        .window = {
+            0x89, 0xf3, 0x49, 0x89, 0xfe, 0xf3, 0x0f, 0x59, 0x43, 0x08, 0xf3, 0x0f, 0x11, 0x44, 0x24, 0x64,
+            0xd9, 0x44, 0x24, 0x64, 0xdb, 0x5c, 0x24, 0x60, 0x8b, 0x44, 0x24, 0x60, 0x3d, 0xff, 0x0f, 0x00,
+            0x00, 0xb9, 0xff, 0x0f, 0x00, 0x00, 0x0f, 0x42, 0xc8, 0x89, 0xc8, 0xc1, 0x00, 0x00, 0x00,
+        },
+    },
+    {
+        .address = 0xac3782,
+        .length = 14,
+        .row = ROW_GAME_CODE,
+        .label = LABEL_X87_LRINT_AC3782,
+        .kind = SITE_PATCH,
+        .window = {
+            0xc0, 0xf3, 0x0f, 0x2a, 0xc1, 0xf3, 0x41, 0x0f, 0x59, 0xc1, 0xf3, 0x0f, 0x11, 0x44, 0x24, 0x64,
+            0xd9, 0x44, 0x24, 0x64, 0xdb, 0x5c, 0x24, 0x60, 0x66, 0x44, 0x8b, 0x6c, 0x24, 0x60, 0x66, 0x44,
+            0x03, 0x28, 0x4e, 0x8b, 0x44, 0x3b, 0x78, 0x4e, 0x3b, 0x44, 0x23, 0x78, 0x4a, 0x8d, 0x00,
+        },
+    },
 }};
 
 enum MathsForm : uint8_t { FORM_ATAN2, FORM_SINCOS, FORM_COUNT };
@@ -724,6 +765,26 @@ inline constexpr std::array<CallSite, 15> CALL_SITES = {{
     {.label = LABEL_X87_SINCOS_95A6DF, .form = FORM_SINCOS, .word_count = 3, .words = {116, 108, 112}, .window_end = 0x95a6ed},
     {.label = LABEL_X87_ATAN2_849FF3, .form = FORM_ATAN2, .word_count = 2, .words = {20, 16}, .window_end = 0x84a001},
     {.label = LABEL_X87_SINCOS_780342, .form = FORM_SINCOS, .word_count = 3, .words = {12, 4, 8}, .window_end = 0x780350},
+}};
+
+// One rewrite of whole instructions in place (a SITE_PATCH site of the same length): the bytes written.
+struct CodePatch {
+  uint8_t label = 0;
+  std::array<uint8_t, 14> bytes = {};
+};
+inline constexpr std::array<CodePatch, 3> CODE_PATCHES = {{
+    {
+        .label = LABEL_X87_LRINT_AC343B,
+        .bytes = {0xf3, 0x0f, 0x2d, 0x44, 0x24, 0xfc, 0x89, 0x44, 0x24, 0xf8, 0x66, 0x90},
+    },
+    {
+        .label = LABEL_X87_LRINT_AC368F,
+        .bytes = {0xf3, 0x0f, 0x2d, 0x44, 0x24, 0x64, 0x89, 0x44, 0x24, 0x60, 0x66, 0x90},
+    },
+    {
+        .label = LABEL_X87_LRINT_AC3782,
+        .bytes = {0xf3, 0x0f, 0x2d, 0x4c, 0x24, 0x64, 0x89, 0x4c, 0x24, 0x60, 0x66, 0x41, 0x89, 0xcd},
+    },
 }};
 
 // The game code a RAW_STUB site's stub depends on: memory [lo, hi), with the site inside. span_hash = FNV-1a 64 of

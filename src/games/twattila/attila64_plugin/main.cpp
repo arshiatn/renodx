@@ -397,9 +397,12 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
         default:                      break;
       }
     }
-    // A hand-made stub's site and a call site belong to their row's steps after this loop, which take their code
-    // memory after this loop's rows.
-    if (check.refusal == REFUSAL_NONE && (site.kind == SITE_RAW_STUB || site.kind == SITE_CALL)) continue;
+    // A hand-made stub's site, a call site and a rewrite in place (the game code row's patches) belong to their
+    // row's steps after this loop, which take their code memory after this loop's rows.
+    if (check.refusal == REFUSAL_NONE
+        && (site.kind == SITE_RAW_STUB || site.kind == SITE_CALL || (site.kind == SITE_PATCH && row == ROW_GAME_CODE))) {
+      continue;
+    }
     if (check.refusal == REFUSAL_NONE && site.kind == SITE_HOOK) {
       // The loader's entry hook. Without an original: no code memory while the site still holds the game's bytes, else
       // a write that failed under us. With one the site must no longer hold the game's bytes (the loader's jump is its
@@ -520,8 +523,8 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
     size_t stub_words_length = 0;
     for (size_t index = 0; index < SITES.size(); ++index) {
       const Site& site = SITES[index];
-      // The row's call sites are the maths step's, below.
-      if (site.row != ROW_GAME_CODE || site.kind == SITE_CALL) continue;
+      // The row's call sites and rewrites in place are the maths step's, below.
+      if (site.row != ROW_GAME_CODE || site.kind == SITE_CALL || site.kind == SITE_PATCH) continue;
       const game_code::Stub& stub = game_code::STUBS[site.label];
       const uintptr_t stub_address = stubs_address + game_code::LAYOUT.offsets[site.label];
       const bool written = (stubs_wanted && !stub.code.empty() && row_refusal == REFUSAL_NONE);
@@ -679,12 +682,34 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
   // kernels or the slots nothing is written, the sites are only checked and the row stays in. A site the loader
   // refuses ends the row (the loop below takes its earlier sites out again). With the add-on's value key 0 nothing is
   // written, as for the row's stubs.
+  // First the row's rewrites in place (sites.h CODE_PATCHES: the game's x87 float-to-int rounding, fld m32; fistp m32
+  // and the reload of the int, as cvtss2si with the same store and reload). They need no kernel and no slot, so they
+  // go in with or without the kernels. They have no FP check of their own: they equal the game's instructions while
+  // x87 and SSE both round to nearest, as every thread of the game does (the kernels' latch line says when one does
+  // not), and they are in drawing code only.
   if ((block.rows_tried & RowBit(ROW_GAME_CODE)) != 0) {
-    // Why no site is written: each site's words in the log.
+    const bool wanted = values_int(INI_FASTER_GAME_CODE, FASTER_GAME_CODE_DEFAULT) != 0;
+    for (const CodePatch& patch : CODE_PATCHES) {
+      const Site& site = SITES[patch.label];
+      const char* words = "applied";
+      if ((block.rows_refused & RowBit(ROW_GAME_CODE)) != 0) {
+        words = "skipped (ROW)";
+      } else if (!wanted) {
+        words = "checked (value 0)";
+      } else if (const Refusal refusal = ApplyPatch(*api, site, patch.bytes.data(), &applied_sites[patch.label]);
+                 refusal != REFUSAL_NONE) {
+        loader->log("renodx_attila64: site %s %#x: skipped (%s)", LABEL_WORDS[site.label], site.address,
+                    REFUSAL_WORDS[refusal]);
+        block.rows_refused |= RowBit(ROW_GAME_CODE);
+        continue;
+      }
+      loader->log("renodx_attila64: site %s %#x: %s", LABEL_WORDS[site.label], site.address, words);
+    }
+    // Why no call site is written: each site's words in the log.
     const char* unwritten = nullptr;
     if ((block.rows_refused & RowBit(ROW_GAME_CODE)) != 0) {
       unwritten = "skipped (ROW)";
-    } else if (values_int(INI_FASTER_GAME_CODE, FASTER_GAME_CODE_DEFAULT) == 0) {
+    } else if (!wanted) {
       unwritten = "checked (value 0)";
     } else {
       char why[96] = {};

@@ -610,6 +610,11 @@ int wmain(int argc, wchar_t** argv) {
     for (size_t index = 0; index < HELD_RANGES.size(); ++index) {
       std::memcpy(at(HELD_RANGES[index].lo - SITE_MARGIN), game_bytes[index].data(), game_bytes[index].size());
     }
+    // The row's rewrites in place are in no held range.
+    for (const CodePatch& patch : CODE_PATCHES) {
+      const Site& site = SITES[patch.label];
+      std::memcpy(at(site.address), site.window.data() + SITE_MARGIN, site.length);
+    }
     if (changed != 0) {
       *at(changed) ^= 1;
     }
@@ -692,7 +697,7 @@ int wmain(int argc, wchar_t** argv) {
            "to it, the half's site the game's");
     if (plugin.game_started != nullptr) {
       plugin.game_started(&api);
-      Expect(plugin.block->rows_changed.load() == 0 && Logged("game started: 16 sites unchanged")
+      Expect(plugin.block->rows_changed.load() == 0 && Logged("game started: 19 sites unchanged")
                  && !Logged("changed after we patched it"),
              "game start: the written site and both held ranges are unchanged (our own jump is not a change)");
       // Each change after the init is seen at game start, in the range's site's words: a byte of the half's function
@@ -709,7 +714,7 @@ int wmain(int argc, wchar_t** argv) {
         return (plugin.block->rows_changed.load() & GAME_CODE) != 0;
       };
       Expect(changed_at_start(HALF_RANGE.hi - 1) && logged_line(changed_line(HALF_SITE))
-                 && !logged_line(changed_line(ROWS_SITE)) && Logged("game started: 16 sites unchanged"),
+                 && !logged_line(changed_line(ROWS_SITE)) && Logged("game started: 19 sites unchanged"),
              "game start: a changed byte of the half's function is seen");
       Expect(changed_at_start(HALF_SITE.address) && logged_line(changed_line(HALF_SITE))
                  && !logged_line(changed_line(ROWS_SITE)),
@@ -718,7 +723,7 @@ int wmain(int argc, wchar_t** argv) {
                  && !logged_line(changed_line(HALF_SITE)),
              "game start: a changed byte of the sprite rows' range is seen");
       Expect(changed_at_start(ROWS_SITE.address + 1) && logged_line(changed_line(ROWS_SITE))
-                 && !logged_line(changed_line(HALF_SITE)) && Logged("game started: 15 sites unchanged"),
+                 && !logged_line(changed_line(HALF_SITE)) && Logged("game started: 18 sites unchanged"),
              "game start: our changed jump is seen, once");
     }
   }
@@ -787,7 +792,10 @@ int wmain(int argc, wchar_t** argv) {
     const auto [plugin, result] = init_case(L"game_code_value_0", 0);
     Expect(result == 0 && rows_are(plugin, GAME_CODE, 0, GAME_CODE)
                && logged_line(site_line(HALF_SITE, "checked (value 0)"))
-               && logged_line(site_line(ROWS_SITE, "checked (value 0)")) && Logged("sprites off, game code on")
+               && logged_line(site_line(ROWS_SITE, "checked (value 0)"))
+               && logged_line(site_line(SITES[CALL_SITES[0].label], "checked (value 0)"))
+               && logged_line(site_line(SITES[CODE_PATCHES[0].label], "checked (value 0)"))
+               && holds_game_bytes(SITES[CODE_PATCHES[0].label]) && Logged("sprites off, game code on")
                && !Logged("game code stubs") && near_code_used == used_before && holds_game_bytes(HALF_SITE)
                && holds_game_bytes(ROWS_SITE),
            "row: the value key 0 leaves the row in with nothing written or taken");
@@ -1194,6 +1202,61 @@ int wmain(int argc, wchar_t** argv) {
       Expect(edges_right, "maths: every edge class gives the game's floats and state, alone and in pairs");
       Expect(zeros_fast, "maths: atan2's zero table is on the fast path");
 
+      // The rewrites in place: each site holds its bytes, and they leave what the game's own instructions leave (the
+      // int in its slot and in the register the game loads it into) from the same state: every edge class, the ties
+      // and the int's ends, and 2^16 strided floats. Apart: MXCSR's flags (the game's instructions set the x87 status
+      // word's), and the register a rewrite converts in when it is not the game's own, which the game's code behind
+      // the site writes before it reads. Both run as copies behind a store of the float (r11d) into its slot: the
+      // thunk's push of the flags writes below rsp, where one site's slots are.
+      auto* rewrites = static_cast<uint8_t*>(api.code_near_game(2 * MATHS_REFERENCE_BYTES));
+      std::vector<uint32_t> floats = {0x3f000000, 0x3fc00000, 0x40200000, 0x4effffff, 0x4f000000, 0x4f000001};
+      floats.insert(floats.end(), EDGES.begin(), EDGES.end());
+      for (uint32_t count = 0; count < (uint32_t{1} << 16); ++count) {
+        floats.push_back(count * 0x10001U);
+      }
+      bool rewrites_right = true;
+      for (const CodePatch& patch : CODE_PATCHES) {
+        const Site& site = SITES[patch.label];
+        rewrites_right = rewrites_right && std::memcmp(at(site.address), patch.bytes.data(), site.length) == 0
+                         && logged_line(site_line(site, "applied"));
+        // cvtss2si r32, dword ptr [rsp + disp8]: the register, and the float's slot.
+        const uint8_t converted = (patch.bytes[3] >> 3) & 7;
+        const std::array<uint8_t, 5> store = {0x44, 0x89, 0x5c, 0x24, patch.bytes[5]};  // mov [rsp + disp8], r11d
+        jump_to_exit(std::copy_n(site.window.data() + SITE_MARGIN, site.length, std::ranges::copy(store, rewrites).out));
+        jump_to_exit(std::copy_n(at(site.address), site.length,
+                                 std::ranges::copy(store, rewrites + MATHS_REFERENCE_BYTES).out));
+        FlushInstructionCache(GetCurrentProcess(), rewrites, 2 * MATHS_REFERENCE_BYTES);
+        for (const uint32_t bits : floats) {
+          for (const uint32_t sign : {0U, 0x80000000U}) {
+            CpuState in = plain;
+            in.gpr[RSP] = arena_at(ARENA_RSP);
+            in.gpr[11] = bits | sign;
+            const Arena before = arena;
+            x87_start(CONTROL_WORD_DEFAULT);
+            CpuState game_out;
+            run(reinterpret_cast<uintptr_t>(rewrites), in, &game_out);
+            const std::array<uint16_t, 3> game_x87 = x87_state();
+            const Arena game_arena = arena;
+            arena = before;
+            x87_start(CONTROL_WORD_DEFAULT);
+            CpuState out;
+            run(reinterpret_cast<uintptr_t>(rewrites + MATHS_REFERENCE_BYTES), in, &out);
+            game_out.mxcsr &= ~uint32_t{0x3f};
+            out.mxcsr &= ~uint32_t{0x3f};
+            if (converted != RAX) {
+              out.gpr[converted] = game_out.gpr[converted];
+            }
+            const bool same = difference(game_out, out, ~uint64_t{0}) == nullptr && x87_state() == game_x87
+                              && arena == game_arena;
+            if (rewrites_right && !same) {
+              std::printf("    %s: float 0x%08x differs\n", LABEL_WORDS[site.label], bits | sign);
+            }
+            rewrites_right = rewrites_right && same;
+          }
+        }
+      }
+      Expect(rewrites_right, "maths: each rewrite in place holds its bytes and leaves the game's int and state");
+
       // 2^20 inputs a form, strided over all float bits (atan2's x by a multiplicative hash of the count).
       for (const MathsForm form : {FORM_ATAN2, FORM_SINCOS}) {
         uint32_t differing = 0;
@@ -1235,11 +1298,13 @@ int wmain(int argc, wchar_t** argv) {
     }
   }
   const auto maths_sites_are_the_games = [&] {
-    return std::ranges::all_of(CALL_SITES, [&](const CallSite& call) { return holds_game_bytes(SITES[call.label]); });
+    return std::ranges::all_of(CALL_SITES, [&](const CallSite& call) { return holds_game_bytes(SITES[call.label]); })
+           && std::ranges::all_of(CODE_PATCHES,
+                                  [&](const CodePatch& patch) { return holds_game_bytes(SITES[patch.label]); });
   };
   {
-    // No room for the slots at all (both requests refused): nothing is written, the sites are only checked, the row
-    // stays in with its stubs.
+    // No room for the slots at all (both requests refused): no call site is written, they are only checked, the row
+    // stays in with its stubs and its rewrites in place, which need no slot.
     write_ini(true, true);
     const size_t used_before = near_code_used;
     failing_code_calls = 0b110;
@@ -1251,18 +1316,46 @@ int wmain(int argc, wchar_t** argv) {
                                       [&](const CallSite& call) {
                                         return logged_line(site_line(SITES[call.label], "checked (check only)"));
                                       })
-               && !Logged("x87 maths slots 0x") && maths_sites_are_the_games() && logged_line(site_line(ROWS_SITE, "applied"))
+               && std::ranges::all_of(CALL_SITES,
+                                      [&](const CallSite& call) { return holds_game_bytes(SITES[call.label]); })
+               && std::ranges::all_of(CODE_PATCHES,
+                                      [&](const CodePatch& patch) {
+                                        return logged_line(site_line(SITES[patch.label], "applied"))
+                                               && !holds_game_bytes(SITES[patch.label]);
+                                      })
+               && !Logged("x87 maths slots 0x") && logged_line(site_line(ROWS_SITE, "applied"))
                && near_code_used - used_before == game_code::LEAD_GAP_BYTES + stubs_bytes,
-           "maths: no code near the game for the slots leaves the sites checked only, said in one line, the row in");
+           "maths: no code near the game for the slots leaves the call sites checked only, said in one line, the row "
+           "and its rewrites in place in");
     if (plugin.game_started != nullptr) {
       plugin.game_started(&api);
-      Expect(plugin.block->rows_changed.load() == 0 && Logged("game started: 1 sites unchanged"),
+      Expect(plugin.block->rows_changed.load() == 0 && Logged("game started: 4 sites unchanged"),
              "maths, game start: sites that were only checked are not counted as written");
     }
   }
-  // The loader's patch calls of an init with only this row: the sprite rows' jump, then the call sites in the table's
-  // order; after a refusal the sites that are in come out again in the table's order, the sprite rows' first.
+  // The loader's patch calls of an init with only this row: the sprite rows' jump, the rewrites in place, then the call
+  // sites in the table's order; after a refusal the sites that are in come out again in the table's order, the sprite
+  // rows' first, then the call sites.
   constexpr const char* WITHDRAWN = "withdrawn (a later site of its row failed)";
+  constexpr uint32_t FIRST_CALL_SITE = 1 + CODE_PATCHES.size();
+  {
+    // The loader refuses the second rewrite in place: the row is out, the first one and the sprite rows' site hold the
+    // game's bytes again, no call site is tried and no kernel placed.
+    write_ini(true, true);
+    const size_t used_before = near_code_used;
+    failing_patch_calls = 1U << 2;
+    const auto [plugin, result] = init_case(L"maths_rewrite_refused", 0);
+    Expect(result == 0 && failing_patch_calls == 0 && rows_are(plugin, 0, GAME_CODE, GAME_CODE)
+               && logged_line(site_line(SITES[CODE_PATCHES[1].label], "skipped (WRITE_FAILED)"))
+               && logged_line(site_line(SITES[CODE_PATCHES[2].label], "skipped (ROW)"))
+               && logged_line(site_line(SITES[CALL_SITES[0].label], "skipped (ROW)"))
+               && logged_line(site_line(SITES[CODE_PATCHES[0].label], WITHDRAWN))
+               && logged_line(site_line(ROWS_SITE, WITHDRAWN)) && !Logged("x87 maths slots 0x")
+               && maths_sites_are_the_games() && holds_game_bytes(ROWS_SITE)
+               && near_code_used - used_before == game_code::LEAD_GAP_BYTES + stubs_bytes,
+           "maths: a rewrite in place the loader refuses takes the row out, every site the game's again, no slot "
+           "taken");
+  }
   // The block a refused init placed: its slots lie behind the stubs, and stay.
   const auto block_behind = [&](uintptr_t memory) {
     uintptr_t entry = 0;
@@ -1276,7 +1369,7 @@ int wmain(int argc, wchar_t** argv) {
     // game's bytes again, and the block is given back.
     write_ini(true, true);
     const uintptr_t memory = next_code();
-    failing_patch_calls = 1U << 3;
+    failing_patch_calls = 1U << (FIRST_CALL_SITE + 2);
     const auto [plugin, result] = init_case(L"maths_site_refused", 0);
     Expect(result == 0 && failing_patch_calls == 0 && rows_are(plugin, 0, GAME_CODE, GAME_CODE)
                && logged_line(site_line(SITES[CALL_SITES[2].label], "skipped (WRITE_FAILED)"))
@@ -1284,7 +1377,8 @@ int wmain(int argc, wchar_t** argv) {
                && logged_line(site_line(SITES[CALL_SITES.back().label], "skipped (ROW)"))
                && logged_line(site_line(ROWS_SITE, WITHDRAWN))
                && logged_line(site_line(SITES[CALL_SITES[0].label], WITHDRAWN))
-               && logged_line(site_line(SITES[CALL_SITES[1].label], WITHDRAWN)) && !Logged("x87 maths slots 0x")
+               && logged_line(site_line(SITES[CALL_SITES[1].label], WITHDRAWN))
+               && logged_line(site_line(SITES[CODE_PATCHES[0].label], WITHDRAWN)) && !Logged("x87 maths slots 0x")
                && maths_sites_are_the_games() && holds_game_bytes(ROWS_SITE),
            "maths: a call site the loader refuses takes the row out, every site the game's again");
     Expect(block_behind(memory).State == MEM_FREE, "maths: with every call site out again the block is given back");
@@ -1294,7 +1388,7 @@ int wmain(int argc, wchar_t** argv) {
     // site still calls into the block, which stays, and still gives the game's floats.
     write_ini(true, true);
     const uintptr_t memory = next_code();
-    failing_patch_calls = (1U << 3) | (1U << 5);
+    failing_patch_calls = (1U << (FIRST_CALL_SITE + 2)) | (1U << (FIRST_CALL_SITE + 4));
     const auto [plugin, result] = init_case(L"maths_site_left", 0);
     const Site& left = SITES[CALL_SITES[0].label];
     const MEMORY_BASIC_INFORMATION pages = block_behind(memory);

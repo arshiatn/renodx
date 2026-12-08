@@ -717,7 +717,9 @@ int wmain(int argc, wchar_t** argv) {
            "labels: the first sites are in row order");
     uint32_t shadow_sites = 0;
     for (const Site& site : SITES) {
-      Expect((site.kind == SITE_PATCH) == (site.row == ROW_SHADOW_MAP), "kinds: the shadow row's sites are the patches");
+      Expect((site.kind == SITE_PATCH)
+                 == (site.row == ROW_SHADOW_MAP || std::ranges::count(CODE_PATCHES, site.label, &CodePatch::label) != 0),
+             "kinds: the patches are the shadow row's sites and the game code row's rewrites in place");
       shadow_sites += (site.row == ROW_SHADOW_MAP) ? 1 : 0;
     }
     Expect(shadow_sites == 7 && SITES[LABEL_SPRITE_DISTANCE].kind == SITE_MID
