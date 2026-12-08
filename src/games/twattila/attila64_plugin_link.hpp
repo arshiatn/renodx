@@ -266,8 +266,9 @@ inline void Unregister() {
 }
 
 // A whole-number key of [Attila64Plugin.Values], read for the restart mirrors: as the plugin read it at its init
-// (plugin::ProfileInt; no key: `absent`), and as the mirror's value: a plain decimal number, else none (hand-edited
-// text such as `0x1` or `+1`, which the mirror writes back as the row's number).
+// (plugin::ProfileInt on ReShade's trimmed value text; no key: `absent`), and as the mirror's value: a plain decimal
+// number, else none (hand-edited text such as `0x1` or `+1`, or text that fills the buffer and may be cut, which the
+// mirror writes back as the row's number).
 struct ValuesKey {
   int plugin_read = 0;
   std::optional<int> mirrored;
@@ -281,7 +282,9 @@ inline ValuesKey ReadValuesKey(const char* key, int absent) {
   const std::string_view value(text.data());
   int number = 0;
   const auto [end, error] = std::from_chars(value.data(), value.data() + value.size(), number);
-  const bool plain_decimal = (!value.empty() && error == std::errc() && end == value.data() + value.size());
+  // `size` counts the value's ending null: a text of text.size() - 1 characters or more leaves no room for it.
+  const bool plain_decimal = (!value.empty() && size < text.size() - 1 && error == std::errc()
+                              && end == value.data() + value.size());
   return {.plugin_read = plugin::ProfileInt(value, absent),
           .mirrored = (plain_decimal ? std::optional<int>(number) : std::nullopt)};
 }

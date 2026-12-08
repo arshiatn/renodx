@@ -67,11 +67,13 @@ extern "C" __declspec(dllexport) void ReShadeLogMessage(void*, int, const char* 
 extern "C" __declspec(dllexport) bool ReShadeGetConfigValue(void*, void*, const char* section, const char* key, char* value,
                                                             size_t* value_size) {
   const auto found = config.find(std::string(section) + "|" + key);
-  if (found == config.end()) {
+  // As ReShade's (source/addon.cpp, ini_file.cpp): a key without a value has no element and is answered as an absent
+  // key.
+  if (found == config.end() || found->second.empty()) {
     *value_size = 0;
     return false;
   }
-  // As ReShade's (source/addon.cpp): one element and its null copied, the size the count copied.
+  // One element and its null copied, the size the count copied.
   const std::string element = found->second + '\0';
   if (value == nullptr) {
     *value_size = element.size() + 1;
@@ -1516,8 +1518,9 @@ int main(int argc, char** argv) {
       link::MirrorRestartValues(false, 1, true);
       CHECK(code_key() == "1" && lines("engine value FasterGameCpuCode: 0x1 at the next start (this start: 0x1)") == 1
             && !link::GameCodePending());
-      // Read as the plugin reads it (GetPrivateProfileIntW): text 0 (off), written again; 0x1 and empty on, written
-      // again; a plain number left as it is when the row matches it (0 / Off, 1 / On: no line, not pending).
+      // Read as the plugin reads it (GetPrivateProfileIntW): text 0 (off), written again; 0x1 and +1 on, written
+      // again; empty as an absent key (on: nothing written); 16 digits fill the buffer: written again; a plain number
+      // left as it is when the row matches it (0 / Off, 1 / On: no line, not pending).
       code_start("abc");
       link::MirrorRestartValues(false, 1, true);
       CHECK(code_key() == "1" && lines("engine value FasterGameCpuCode: 0x1 at the next start (this start: 0x0)") == 1
@@ -1530,7 +1533,10 @@ int main(int argc, char** argv) {
       }
       code_start("");
       link::MirrorRestartValues(false, 1, true);
-      CHECK(code_key() == "1" && logged.size() == 1 && !link::GameCodePending());
+      CHECK(code_key().empty() && logged.empty() && !link::GameCodePending());
+      code_start("0000000000000001");
+      link::MirrorRestartValues(false, 1, true);
+      CHECK(code_key() == "1" && logged.size() == 1);
       code_start("0");
       link::MirrorRestartValues(false, 1, false);
       CHECK(code_key() == "0" && logged.empty() && !link::GameCodePending());
