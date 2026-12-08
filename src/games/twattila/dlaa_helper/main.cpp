@@ -795,6 +795,10 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
   }
   bool generation_open = false;
   uint32_t opened_generation = 0;
+  // A lost scene's replacement: the addon is told to capture its scene again (one rt_device step) when the new scene opens,
+  // at once or, a removed device's, on the next set (R-1539). Told at the replacement, what it captured and the cluster
+  // sets it sent before that open (while CompactState read 0) reached no scene and were not sent again.
+  bool capture_again_at_open = false;
   // Opened by a set's first DLSS request: a shared texture opened twice in this process (D3D11 and D3D12, or Ray Reconstruction
   // and frame generation) stays on Windows' per-process GPU counter after both let it go, until the process ends, though the
   // GPU frees it (adapter-wide reads stay flat; rr9_, R-609), whichever the order or a new D3D11 device (2026-11-03,
@@ -986,8 +990,8 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     rt_work.changed.wait(lock, [&] { return rt_work.pending.empty() && !rt_work.busy; });
   };
   // A GPU fault or hang (Windows' timeout detection) removed the ray tracing's device, or a request could not be recorded:
-  // where the GPU stopped logged (DRED), a new scene (opened by the caller after the first) and the addon told to capture
-  // its scene again.
+  // where the GPU stopped logged (DRED) and a new scene (opened by the caller after the first; the addon captures its scene
+  // again when it opens: capture_again_at_open).
   const auto replace_lost_scene = [&] {
     rt_drain();
     // A failed request's reason (its skip text or Close's HRESULT) goes with the scene.
@@ -1022,7 +1026,6 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
       const std::unique_lock lock(rt_work.mutex);
       rt_work.ran = {};
     }
-    if (version >= 15) ++shared->rt_device;
     if (stalled) {
       const auto now = std::chrono::steady_clock::now();
       if (now - scene_stalled > STALL_MEMORY) {
@@ -1129,6 +1132,10 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     scene_open = initialized && scene->Open(*shared, version, replayable);
     // From here on: a set's first request is an evaluation, and an open can take longer than the idle time by itself.
     rt_used = std::chrono::steady_clock::now();
+    if (scene_open && capture_again_at_open) {
+      capture_again_at_open = false;
+      if (version >= 15) ++shared->rt_device;
+    }
     if (scene_open && !replayable) {
       const auto open_ms = ms_since(started);
       LogWithTime(std::format("[TW DLAA helper] Ray tracing opened in {} ms (device and pipelines {} ms, the set {} ms).", open_ms,
@@ -1155,6 +1162,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     if (!removed && !(worker_idle && scene->Lost())) return;
     const bool reopen = scene_open && shared->generation == opened_generation && (!removed || replayable);
     replace_lost_scene();
+    capture_again_at_open = true;
     if (reopen) {
       open_scene();
     }
