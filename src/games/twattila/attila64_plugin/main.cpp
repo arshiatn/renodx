@@ -692,10 +692,6 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
   // own behind the maths forms'.
   // First the row's rewrites in place (sites.h CODE_PATCHES). They need no kernel and no slot, so they go in with or
   // without the kernels.
-  // The game's x87 float-to-int rounding (fld m32; fistp m32 and the reload of the int, as cvtss2si with the same
-  // store and reload) has no FP check of its own: it equals the game's instructions while x87 and SSE both round to
-  // nearest, as every thread of the game does (the kernels' latch line says when one does not), and it is in drawing
-  // code only.
   // The line-of-sight cell copy (two sites that follow each other, CELL_COPY_3064CFB then CELL_COPY_3064D08): the
   // game loads a cell's 8 bytes right after its caller stored them as two dwords, which the CPU cannot forward from
   // the store buffer; the second site copies the two dwords one by one. That takes the bytes of the game's null

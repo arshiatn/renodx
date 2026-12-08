@@ -778,7 +778,7 @@ int wmain(int argc, wchar_t** argv) {
            "to it, the half's site the game's");
     if (plugin.game_started != nullptr) {
       plugin.game_started(&api);
-      Expect(plugin.block->rows_changed.load() == 0 && Logged("game started: 77 sites unchanged")
+      Expect(plugin.block->rows_changed.load() == 0 && Logged("game started: 74 sites unchanged")
                  && !Logged("changed after we patched it"),
              "game start: the written site and both held ranges are unchanged (our own jump is not a change)");
       // Each change after the init is seen at game start, in the range's site's words: a byte of the half's function
@@ -795,7 +795,7 @@ int wmain(int argc, wchar_t** argv) {
         return (plugin.block->rows_changed.load() & GAME_CODE) != 0;
       };
       Expect(changed_at_start(HALF_RANGE.hi - 1) && logged_line(changed_line(HALF_SITE))
-                 && !logged_line(changed_line(ROWS_SITE)) && Logged("game started: 77 sites unchanged"),
+                 && !logged_line(changed_line(ROWS_SITE)) && Logged("game started: 74 sites unchanged"),
              "game start: a changed byte of the half's function is seen");
       Expect(changed_at_start(HALF_SITE.address) && logged_line(changed_line(HALF_SITE))
                  && !logged_line(changed_line(ROWS_SITE)),
@@ -804,7 +804,7 @@ int wmain(int argc, wchar_t** argv) {
                  && !logged_line(changed_line(HALF_SITE)),
              "game start: a changed byte of the sprite rows' range is seen");
       Expect(changed_at_start(ROWS_SITE.address + 1) && logged_line(changed_line(ROWS_SITE))
-                 && !logged_line(changed_line(HALF_SITE)) && Logged("game started: 76 sites unchanged"),
+                 && !logged_line(changed_line(HALF_SITE)) && Logged("game started: 73 sites unchanged"),
              "game start: our changed jump is seen, once");
     }
   }
@@ -1444,62 +1444,14 @@ int wmain(int argc, wchar_t** argv) {
         Expect(logged_line(kernel_line), "sort result: the init's line names the kernel's 16 bytes");
       }
 
-      // The rewrites in place: each site holds its bytes, and they leave what the game's own instructions leave (the
-      // int in its slot and in the register the game loads it into) from the same state: every edge class, the ties
-      // and the int's ends, and 2^16 strided floats. Apart: MXCSR's flags (the game's instructions set the x87 status
-      // word's), and the register a rewrite converts in when it is not the game's own, which the game's code behind
-      // the site writes before it reads. Both run as copies behind a store of the float (r11d) into its slot: the
-      // thunk's push of the flags writes below rsp, where one site's slots are.
-      auto* rewrites = static_cast<uint8_t*>(api.code_near_game(2 * MATHS_REFERENCE_BYTES));
-      std::vector<uint32_t> floats = {0x3f000000, 0x3fc00000, 0x40200000, 0x4effffff, 0x4f000000, 0x4f000001};
-      floats.insert(floats.end(), EDGES.begin(), EDGES.end());
-      for (uint32_t count = 0; count < (uint32_t{1} << 16); ++count) {
-        floats.push_back(count * 0x10001U);
-      }
-      bool rewrites_right = true;
-      for (const CodePatch& patch : CODE_PATCHES) {
-        const Site& site = SITES[patch.label];
-        rewrites_right = rewrites_right && std::memcmp(at(site.address), patch.bytes.data(), site.length) == 0
-                         && logged_line(site_line(site, "applied"));
-        // The cell copy's rewrites are no rounding: their own cases follow the kernels'.
-        if (site.label == LABEL_CELL_COPY_3064CFB || site.label == LABEL_CELL_COPY_3064D08) continue;
-        // cvtss2si r32, dword ptr [rsp + disp8]: the register, and the float's slot.
-        const uint8_t converted = (patch.bytes[3] >> 3) & 7;
-        const std::array<uint8_t, 5> store = {0x44, 0x89, 0x5c, 0x24, patch.bytes[5]};  // mov [rsp + disp8], r11d
-        jump_to_exit(std::copy_n(site.window.data() + SITE_MARGIN, site.length, std::ranges::copy(store, rewrites).out));
-        jump_to_exit(std::copy_n(at(site.address), site.length,
-                                 std::ranges::copy(store, rewrites + MATHS_REFERENCE_BYTES).out));
-        FlushInstructionCache(GetCurrentProcess(), rewrites, 2 * MATHS_REFERENCE_BYTES);
-        for (const uint32_t bits : floats) {
-          for (const uint32_t sign : {0U, 0x80000000U}) {
-            CpuState in = plain;
-            in.gpr[RSP] = arena_at(ARENA_RSP);
-            in.gpr[11] = bits | sign;
-            const Arena before = arena;
-            x87_start(CONTROL_WORD_DEFAULT);
-            CpuState game_out;
-            run(reinterpret_cast<uintptr_t>(rewrites), in, &game_out);
-            const std::array<uint16_t, 3> game_x87 = x87_state();
-            const Arena game_arena = arena;
-            arena = before;
-            x87_start(CONTROL_WORD_DEFAULT);
-            CpuState out;
-            run(reinterpret_cast<uintptr_t>(rewrites + MATHS_REFERENCE_BYTES), in, &out);
-            game_out.mxcsr &= ~uint32_t{0x3f};
-            out.mxcsr &= ~uint32_t{0x3f};
-            if (converted != RAX) {
-              out.gpr[converted] = game_out.gpr[converted];
-            }
-            const bool same = difference(game_out, out, ~uint64_t{0}) == nullptr && x87_state() == game_x87
-                              && arena == game_arena;
-            if (rewrites_right && !same) {
-              std::printf("    %s: float 0x%08x differs\n", LABEL_WORDS[site.label], bits | sign);
-            }
-            rewrites_right = rewrites_right && same;
-          }
-        }
-      }
-      Expect(rewrites_right, "maths: each rewrite in place holds its bytes and leaves the game's int and state");
+      // The rewrites in place: each site holds its bytes (what they leave: the cell copy's cases below).
+      Expect(std::ranges::all_of(CODE_PATCHES,
+                                 [&](const CodePatch& patch) {
+                                   const Site& site = SITES[patch.label];
+                                   return std::memcmp(at(site.address), patch.bytes.data(), site.length) == 0
+                                          && logged_line(site_line(site, "applied"));
+                                 }),
+             "maths: each rewrite in place holds its bytes");
 
       // 2^20 inputs a form, strided over all float bits (atan2's x by a multiplicative hash of the count, atan_i16's
       // int16 1).
@@ -1824,7 +1776,7 @@ int wmain(int argc, wchar_t** argv) {
            "and its rewrites in place in");
     if (plugin.game_started != nullptr) {
       plugin.game_started(&api);
-      Expect(plugin.block->rows_changed.load() == 0 && Logged("game started: 7 sites unchanged"),
+      Expect(plugin.block->rows_changed.load() == 0 && Logged("game started: 4 sites unchanged"),
              "maths, game start: sites that were only checked are not counted as written");
     }
   }
@@ -1842,7 +1794,6 @@ int wmain(int argc, wchar_t** argv) {
     const auto [plugin, result] = init_case(L"maths_rewrite_refused", 0);
     Expect(result == 0 && failing_patch_calls == 0 && rows_are(plugin, 0, GAME_CODE, GAME_CODE)
                && logged_line(site_line(SITES[CODE_PATCHES[1].label], "skipped (WRITE_FAILED)"))
-               && logged_line(site_line(SITES[CODE_PATCHES[2].label], "skipped (ROW)"))
                && logged_line(site_line(SITES[CALL_SITES[0].label], "skipped (ROW)"))
                && logged_line(site_line(SITES[CODE_PATCHES[0].label], WITHDRAWN))
                && logged_line(site_line(ROWS_SITE, WITHDRAWN)) && !Logged("x87 maths slots 0x")
@@ -1870,17 +1821,6 @@ int wmain(int argc, wchar_t** argv) {
            "cell copy: the first rewrite refused by the loader leaves the second untried, the row out");
   }
   {
-    // The loader refuses the second: the first comes out again.
-    write_ini(true, true);
-    failing_patch_calls = 1U << (cell_patch_call + 1);
-    const auto [plugin, result] = init_case(L"cell_second_refused", 0);
-    Expect(result == 0 && failing_patch_calls == 0 && rows_are(plugin, 0, GAME_CODE, GAME_CODE)
-               && logged_line(site_line(cell_second, "skipped (WRITE_FAILED)"))
-               && logged_line(site_line(cell_first, WITHDRAWN)) && maths_sites_are_the_games()
-               && holds_game_bytes(ROWS_SITE),
-           "cell copy: the second rewrite refused by the loader takes the first out again, the row out");
-  }
-  {
     // The loader refuses the first call site, and then cannot put the second rewrite's bytes back (its first patch
     // call after the refusal: the sites come out last first, and the check site behind has nothing to put back): the
     // second stays ours, so the first stays written too, with no line of its own.
@@ -1894,8 +1834,7 @@ int wmain(int argc, wchar_t** argv) {
                && !logged_line(site_line(cell_first, "its bytes could not be put back"))
                && std::memcmp(at(cell_first.address), cell_first_patch.bytes.data(), cell_first.length) == 0
                && std::memcmp(at(cell_second.address), cell_second_patch.bytes.data(), cell_second.length) == 0
-               && logged_line(site_line(SITES[CODE_PATCHES[0].label], WITHDRAWN))
-               && holds_game_bytes(SITES[CODE_PATCHES[0].label]) && holds_game_bytes(ROWS_SITE),
+               && holds_game_bytes(ROWS_SITE),
            "cell copy: a second rewrite whose bytes cannot be put back keeps the first written with it");
   }
   // The block a refused init placed: its slots lie behind the stubs, and stay.

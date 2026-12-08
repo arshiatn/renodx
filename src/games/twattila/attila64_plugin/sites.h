@@ -79,9 +79,6 @@ enum SiteLabel : uint8_t {
   LABEL_X87_SINCOS_95A6DF,
   LABEL_X87_ATAN2_849FF3,
   LABEL_X87_SINCOS_780342,
-  LABEL_X87_LRINT_AC343B,
-  LABEL_X87_LRINT_AC368F,
-  LABEL_X87_LRINT_AC3782,
   LABEL_X87_ATAN_I16_32D97FF,
   LABEL_X87_SINCOS_32D9B4F,
   LABEL_X87_SINCOS_A881BB,
@@ -155,22 +152,21 @@ inline constexpr std::array<const char*, LABEL_COUNT> LABEL_WORDS = {
     "X87_ATAN2_848EB6", "X87_ATAN2_3003052", "X87_ATAN2_30030D7", "X87_ATAN2_30033C5",
     "X87_ATAN2_796691", "X87_SINCOS_7984CB", "X87_SINCOS_798544", "X87_ATAN2_7987F2",
     "X87_SINCOS_95A610", "X87_SINCOS_95A6DF", "X87_ATAN2_849FF3", "X87_SINCOS_780342",
-    "X87_LRINT_AC343B", "X87_LRINT_AC368F", "X87_LRINT_AC3782", "X87_ATAN_I16_32D97FF",
-    "X87_SINCOS_32D9B4F", "X87_SINCOS_A881BB", "X87_ATAN2_A882D7", "X87_ATAN2_A89751",
-    "X87_ATAN2_A897BF", "X87_SINCOS_A89853", "X87_ATAN2_A8A2BA", "X87_ATAN_I16_3057E99",
-    "X87_SIN_3057EDD", "X87_SIN_3057F11", "X87_SIN_3057F3C", "X87_ATAN_I16_3058269",
-    "X87_SIN_30582AD", "X87_SIN_30582E1", "X87_SIN_305830C", "X87_SINCOS_A7811E",
-    "X87_SINCOS_A785C8", "X87_SINCOS_A78A1D", "X87_SINCOS_A78F60", "X87_ATAN_I16_A791A7",
-    "X87_SINCOS_A79253", "X87_ATAN_I16_30549E9", "X87_SIN_3054A35", "X87_SIN_3054A5A",
-    "X87_SIN_3054A78", "X87_ATAN_I16_3054D53", "X87_SIN_3054D8B", "X87_SIN_3054DB1",
-    "X87_SIN_3054DCF", "X87_ATAN_I16_30589BB", "X87_SIN_3058A02", "X87_SIN_3058A32",
-    "X87_SIN_3058A5D", "X87_ATAN_I16_3058C9C", "X87_SIN_3058CE3", "X87_SIN_3058D17",
-    "X87_SIN_3058D4C", "X87_SINCOS_30111F4", "X87_SINCOS_A86F31", "X87_SINCOS_A86F52",
-    "X87_SINCOS_A86F75", "X87_ATAN_I16_A87E1A", "X87_SINCOS_A87EC1", "X87_ATAN_I16_A87F50",
-    "X87_SINCOS_A88000", "X87_SINCOS_3498BFB", "X87_SINCOS_3498C1B", "X87_SINCOS_3498C3B",
-    "X87_ATAN_I16_AC3911", "X87_SIN_AC395E", "X87_SIN_AC3988", "X87_SIN_AC39A7",
-    "CELL_COPY_3064CFB", "CELL_COPY_3064D08", "CELL_JMP_3064D14", "SORT_RESULT_75A3AB",
-    "SORT_RESULT_75A49E",
+    "X87_ATAN_I16_32D97FF", "X87_SINCOS_32D9B4F", "X87_SINCOS_A881BB", "X87_ATAN2_A882D7",
+    "X87_ATAN2_A89751", "X87_ATAN2_A897BF", "X87_SINCOS_A89853", "X87_ATAN2_A8A2BA",
+    "X87_ATAN_I16_3057E99", "X87_SIN_3057EDD", "X87_SIN_3057F11", "X87_SIN_3057F3C",
+    "X87_ATAN_I16_3058269", "X87_SIN_30582AD", "X87_SIN_30582E1", "X87_SIN_305830C",
+    "X87_SINCOS_A7811E", "X87_SINCOS_A785C8", "X87_SINCOS_A78A1D", "X87_SINCOS_A78F60",
+    "X87_ATAN_I16_A791A7", "X87_SINCOS_A79253", "X87_ATAN_I16_30549E9", "X87_SIN_3054A35",
+    "X87_SIN_3054A5A", "X87_SIN_3054A78", "X87_ATAN_I16_3054D53", "X87_SIN_3054D8B",
+    "X87_SIN_3054DB1", "X87_SIN_3054DCF", "X87_ATAN_I16_30589BB", "X87_SIN_3058A02",
+    "X87_SIN_3058A32", "X87_SIN_3058A5D", "X87_ATAN_I16_3058C9C", "X87_SIN_3058CE3",
+    "X87_SIN_3058D17", "X87_SIN_3058D4C", "X87_SINCOS_30111F4", "X87_SINCOS_A86F31",
+    "X87_SINCOS_A86F52", "X87_SINCOS_A86F75", "X87_ATAN_I16_A87E1A", "X87_SINCOS_A87EC1",
+    "X87_ATAN_I16_A87F50", "X87_SINCOS_A88000", "X87_SINCOS_3498BFB", "X87_SINCOS_3498C1B",
+    "X87_SINCOS_3498C3B", "X87_ATAN_I16_AC3911", "X87_SIN_AC395E", "X87_SIN_AC3988",
+    "X87_SIN_AC39A7", "CELL_COPY_3064CFB", "CELL_COPY_3064D08", "CELL_JMP_3064D14",
+    "SORT_RESULT_75A3AB", "SORT_RESULT_75A49E",
 };
 
 // HOOK: a function's first whole instructions, replaced by the loader's entry hook. PATCH: one instruction's
@@ -197,7 +193,7 @@ struct Site {
   std::array<uint8_t, (2 * SITE_MARGIN) + SITE_MAX_LENGTH> window = {};
 };
 
-inline constexpr std::array<Site, 109> SITES = {{
+inline constexpr std::array<Site, 106> SITES = {{
     {
         .address = 0x3416d50,
         .length = 5,
@@ -772,42 +768,6 @@ inline constexpr std::array<Site, 109> SITES = {{
             0x2a, 0xc0, 0xf3, 0x0f, 0x59, 0x05, 0x94, 0x30, 0x01, 0x03, 0xf3, 0x0f, 0x11, 0x44, 0x24, 0x0c,
             0xd9, 0x44, 0x24, 0x0c, 0xd9, 0xfb, 0xd9, 0x5c, 0x24, 0x04, 0xd9, 0x5c, 0x24, 0x08, 0xf3, 0x0f,
             0x10, 0x44, 0x24, 0x04, 0xf3, 0x0f, 0x10, 0x5c, 0x24, 0x08, 0xf3, 0x41, 0x0f, 0x10, 0x00,
-        },
-    },
-    {
-        .address = 0xac343b,
-        .length = 12,
-        .row = ROW_GAME_CODE,
-        .label = LABEL_X87_LRINT_AC343B,
-        .kind = SITE_PATCH,
-        .window = {
-            0x90, 0x90, 0x90, 0x90, 0x90, 0xf3, 0x0f, 0x59, 0x46, 0x08, 0xf3, 0x0f, 0x11, 0x44, 0x24, 0xfc,
-            0xd9, 0x44, 0x24, 0xfc, 0xdb, 0x5c, 0x24, 0xf8, 0x8b, 0x44, 0x24, 0xf8, 0x3d, 0xff, 0x0f, 0x00,
-            0x00, 0xb9, 0xff, 0x0f, 0x00, 0x00, 0x0f, 0x42, 0xc8, 0x89, 0xc8, 0xc1, 0x00, 0x00, 0x00,
-        },
-    },
-    {
-        .address = 0xac368f,
-        .length = 12,
-        .row = ROW_GAME_CODE,
-        .label = LABEL_X87_LRINT_AC368F,
-        .kind = SITE_PATCH,
-        .window = {
-            0x89, 0xf3, 0x49, 0x89, 0xfe, 0xf3, 0x0f, 0x59, 0x43, 0x08, 0xf3, 0x0f, 0x11, 0x44, 0x24, 0x64,
-            0xd9, 0x44, 0x24, 0x64, 0xdb, 0x5c, 0x24, 0x60, 0x8b, 0x44, 0x24, 0x60, 0x3d, 0xff, 0x0f, 0x00,
-            0x00, 0xb9, 0xff, 0x0f, 0x00, 0x00, 0x0f, 0x42, 0xc8, 0x89, 0xc8, 0xc1, 0x00, 0x00, 0x00,
-        },
-    },
-    {
-        .address = 0xac3782,
-        .length = 14,
-        .row = ROW_GAME_CODE,
-        .label = LABEL_X87_LRINT_AC3782,
-        .kind = SITE_PATCH,
-        .window = {
-            0xc0, 0xf3, 0x0f, 0x2a, 0xc1, 0xf3, 0x41, 0x0f, 0x59, 0xc1, 0xf3, 0x0f, 0x11, 0x44, 0x24, 0x64,
-            0xd9, 0x44, 0x24, 0x64, 0xdb, 0x5c, 0x24, 0x60, 0x66, 0x44, 0x8b, 0x6c, 0x24, 0x60, 0x66, 0x44,
-            0x03, 0x28, 0x4e, 0x8b, 0x44, 0x3b, 0x78, 0x4e, 0x3b, 0x44, 0x23, 0x78, 0x4a, 0x8d, 0x00,
         },
     },
     {
@@ -1603,19 +1563,7 @@ struct CodePatch {
   uint8_t label = 0;
   std::array<uint8_t, 14> bytes = {};
 };
-inline constexpr std::array<CodePatch, 5> CODE_PATCHES = {{
-    {
-        .label = LABEL_X87_LRINT_AC343B,
-        .bytes = {0xf3, 0x0f, 0x2d, 0x44, 0x24, 0xfc, 0x89, 0x44, 0x24, 0xf8, 0x66, 0x90},
-    },
-    {
-        .label = LABEL_X87_LRINT_AC368F,
-        .bytes = {0xf3, 0x0f, 0x2d, 0x44, 0x24, 0x64, 0x89, 0x44, 0x24, 0x60, 0x66, 0x90},
-    },
-    {
-        .label = LABEL_X87_LRINT_AC3782,
-        .bytes = {0xf3, 0x0f, 0x2d, 0x4c, 0x24, 0x64, 0x89, 0x4c, 0x24, 0x60, 0x66, 0x41, 0x89, 0xcd},
-    },
+inline constexpr std::array<CodePatch, 2> CODE_PATCHES = {{
     {
         .label = LABEL_CELL_COPY_3064CFB,
         .bytes = {0x48, 0x6b, 0xc1, 0x08, 0x49, 0x03, 0x44, 0x24, 0x08, 0x74, 0x0e, 0x66, 0x90},
