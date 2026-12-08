@@ -225,6 +225,9 @@ void main(uint3 id : SV_DispatchThreadID) {
 #if defined(REF_GAP_CENSUS)
   uint4 camera_blocked = 0u;
 #endif
+#if defined(REF_GRASS_SET_CENSUS)
+  uint grass_set_blocked = 0u;
+#endif
 #if defined(REF_PATHS)
   const uint2 pixel = min(id.xy * bounce_scale + bounce_scale / 2u, uint2(width, height) - 1u);
 #else
@@ -265,6 +268,25 @@ void main(uint3 id : SV_DispatchThreadID) {
         const float3 to_camera = Camera() - starts[start];
         const float reach = length(to_camera);
         camera_blocked[start] = RefBlocked(starts[start], to_camera / reach, min(GRASS_AMBIENT_RANGE, reach), masks[start], overflow) ? 1u : 0u;
+      }
+#endif
+#if defined(REF_GRASS_SET_CENSUS)
+      // R-1537: from the frozen G-buffer point (not RefPrimary's re-hit), 1 cm behind (side 0) and in front (side 1) along
+      // the view ray, each instance set on its own (rt_scene.hlsli: 0x08 placed shown, 0x10 swaying, 0x20 still copies,
+      // the solids, 0 the empty control): bit side x 5 + set when its segment toward the camera is blocked.
+      const float3 view_ray = normalize(position.xyz - Camera());
+      const float3 sides[2] = {position.xyz + view_ray * 0.01f, position.xyz - view_ray * 0.01f};
+      const uint instance_sets[5] = {0x08u, 0x10u, 0x20u, NO_GRASS_SMOKE, 0u};
+      [unroll]
+      for (uint side = 0u; side < 2u; ++side) {
+        const float3 to_camera = Camera() - sides[side];
+        const float reach = length(to_camera);
+        [unroll]
+        for (uint instance_set = 0u; instance_set < 5u; ++instance_set) {
+          if (RefBlocked(sides[side], to_camera / reach, min(GRASS_AMBIENT_RANGE, reach), instance_sets[instance_set], overflow)) {
+            grass_set_blocked |= 1u << (side * 5u + instance_set);
+          }
+        }
       }
 #endif
     }
@@ -365,6 +387,9 @@ void main(uint3 id : SV_DispatchThreadID) {
   ref_aux[id.xy] = ref_aux[id.xy] + uint4(met * ref_a, overflow, ref_cap_near_leaks, ref_cap_far_leaks);
 #elif defined(REF_GAP_CENSUS) && defined(REF_PATHS)
   ref_aux[id.xy] = ref_aux[id.xy] + camera_blocked * ref_a;
+#elif defined(REF_GRASS_SET_CENSUS) && defined(REF_PATHS)
+  // x met and y the census bits, each x the samples (w), so y / w decodes the bits; z the overflow.
+  ref_aux[id.xy] = ref_aux[id.xy] + uint4(met * ref_a, grass_set_blocked * ref_a, overflow, ref_a);
 #else
   ref_aux[id.xy] = ref_aux[id.xy] + uint4(met * ref_a, overflow, cut, above_count + inside);
 #endif
