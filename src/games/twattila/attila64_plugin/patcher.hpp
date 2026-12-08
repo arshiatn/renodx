@@ -110,6 +110,11 @@ static_assert(std::ranges::all_of(CODE_PATCHES, [](const CodePatch& patch) {
 }) && static_cast<size_t>(std::ranges::count_if(SITES, [](const Site& site) {
   return site.kind == SITE_PATCH && site.row == ROW_GAME_CODE;
 })) == CODE_PATCHES.size(), "CODE_PATCHES names the game code row's patch sites, and all of them");
+// The cell copy's second site drops the game's null check, which its first site repeats: main.cpp writes
+// CODE_PATCHES in order, each only when the ones before it are in.
+static_assert(std::ranges::find(CODE_PATCHES, LABEL_CELL_COPY_3064CFB, &CodePatch::label)
+                  < std::ranges::find(CODE_PATCHES, LABEL_CELL_COPY_3064D08, &CodePatch::label),
+              "the cell copy's first site is written before its second");
 // What the install and the game-start re-check take for granted about a generated table.
 static_assert(std::ranges::all_of(SITES, [](const Site& site) {
   return site.kind == SITE_CHECK || site.address / PAGE_BYTES == (site.address + site.length - 1) / PAGE_BYTES;

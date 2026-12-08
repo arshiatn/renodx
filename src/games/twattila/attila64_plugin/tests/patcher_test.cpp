@@ -3304,11 +3304,11 @@ int wmain(int argc, wchar_t** argv) {
                && !Logged("could not be put back"),
            "shadow: after a claimed write the row's later sites are skipped for the row, the earlier ones withdrawn");
   }
-  // The loader refuses the third write and then the first put-back (the sprite site's and the two hand-over points'
-  // writes come between them): that size keeps our bytes, its line says so, the row stays out and none of its sites is
-  // re-checked at the game's start.
+  // The loader refuses the third write and then the second put-back (the sprite site's and the two hand-over points'
+  // writes come between them; the sites come out last first, so the first put-back is the other written size's): that
+  // size keeps our bytes, its line says so, the row stays out and none of its sites is re-checked at the game's start.
   write_game();
-  failing_patch_calls = (1u << 2) | (1u << (3 + 1 + hand_over::POINT_COUNT));
+  failing_patch_calls = (1u << 2) | (1u << (3 + 1 + hand_over::POINT_COUNT + 1));
   {
     const auto [plugin, result] = init_copy(L"shadow_put_back_fails", MODULE_NAME, api);
     Expect(result == 0 && failing_patch_calls == 0 && plugin.block->rows_applied == (ALL_ROWS & ~RowBit(ROW_SHADOW_MAP))

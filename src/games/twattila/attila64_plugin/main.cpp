@@ -523,8 +523,9 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
     size_t stub_words_length = 0;
     for (size_t index = 0; index < SITES.size(); ++index) {
       const Site& site = SITES[index];
-      // The row's call sites and rewrites in place are the maths step's, below.
-      if (site.row != ROW_GAME_CODE || site.kind == SITE_CALL || site.kind == SITE_PATCH) continue;
+      // The row's call sites and rewrites in place are the maths step's, below; its check site is in since the loop
+      // above compared it.
+      if (site.row != ROW_GAME_CODE || site.kind != SITE_RAW_STUB) continue;
       const game_code::Stub& stub = game_code::STUBS[site.label];
       const uintptr_t stub_address = stubs_address + game_code::LAYOUT.offsets[site.label];
       const bool written = (stubs_wanted && !stub.code.empty() && row_refusal == REFUSAL_NONE);
@@ -682,11 +683,18 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
   // kernels or the slots nothing is written, the sites are only checked and the row stays in. A site the loader
   // refuses ends the row (the loop below takes its earlier sites out again). With the add-on's value key 0 nothing is
   // written, as for the row's stubs.
-  // First the row's rewrites in place (sites.h CODE_PATCHES: the game's x87 float-to-int rounding, fld m32; fistp m32
-  // and the reload of the int, as cvtss2si with the same store and reload). They need no kernel and no slot, so they
-  // go in with or without the kernels. They have no FP check of their own: they equal the game's instructions while
-  // x87 and SSE both round to nearest, as every thread of the game does (the kernels' latch line says when one does
-  // not), and they are in drawing code only.
+  // First the row's rewrites in place (sites.h CODE_PATCHES). They need no kernel and no slot, so they go in with or
+  // without the kernels.
+  // The game's x87 float-to-int rounding (fld m32; fistp m32 and the reload of the int, as cvtss2si with the same
+  // store and reload) has no FP check of its own: it equals the game's instructions while x87 and SSE both round to
+  // nearest, as every thread of the game does (the kernels' latch line says when one does not), and it is in drawing
+  // code only.
+  // The line-of-sight cell copy (two sites that follow each other, CELL_COPY_3064CFB then CELL_COPY_3064D08): the
+  // game loads a cell's 8 bytes right after its caller stored them as two dwords, which the CPU cannot forward from
+  // the store buffer; the second site copies the two dwords one by one. That takes the bytes of the game's null
+  // check, so the first site repeats the check as a short jump to the game's own jump behind both (a check site).
+  // The first site alone is the game's code with the check done twice; the second alone would drop the check. So the
+  // table's order writes the first one first, and the second only when the first is in.
   if ((block.rows_tried & RowBit(ROW_GAME_CODE)) != 0) {
     const bool wanted = values_int(INI_FASTER_GAME_CODE, FASTER_GAME_CODE_DEFAULT) != 0;
     for (const CodePatch& patch : CODE_PATCHES) {
@@ -822,13 +830,27 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
   // row's last site: in only with both hooks and the first point in; a first point left in without it stands on a row
   // that is out) pass their calls on while the row is out, since its game code then counts as not read (hooks.hpp
   // ModelUpdateEntry, TickEntry; hand_over.hpp OnPoint).
+  // The sites come out last in, first out: of two patch sites that follow each other (the cell copy's), the second
+  // is tried first.
   block.rows_applied &= ~block.rows_refused;
   bool call_site_left = false;
-  for (size_t index = 0; index < SITES.size(); ++index) {
+  for (size_t index = SITES.size(); index-- > 0;) {
     const Site& site = SITES[index];
     if ((site.kind != SITE_PATCH && site.kind != SITE_CHECK && site.kind != SITE_RAW_STUB && site.kind != SITE_CALL)
         || !applied_sites[index].applied || (block.rows_refused & RowBit(static_cast<Row>(site.row))) == 0) {
       continue;
+    }
+    // A patch site right behind this one, on the same row, that does not hold the game's bytes (its put-back just
+    // failed): this site stays written, since the one behind it runs right only with it. The site's memory is
+    // compared, not its `applied`, which RevertPatch clears before it tries.
+    if (site.kind == SITE_PATCH && index + 1 < SITES.size()) {
+      const Site& behind = SITES[index + 1];
+      if (behind.kind == SITE_PATCH && behind.row == site.row && behind.address == site.address + site.length
+          && std::memcmp(reinterpret_cast<const void*>(uintptr_t{behind.address}), behind.window.data() + SITE_MARGIN,
+                         behind.length)
+                 != 0) {
+        continue;
+      }
     }
     if (RevertPatch(*api, site, &applied_sites[index])) {
       loader->log("renodx_attila64: site %s %#x: withdrawn (a later site of its row failed)", LABEL_WORDS[site.label],

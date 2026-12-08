@@ -31,8 +31,9 @@
 // game_code_test.exe <renodx_attila64.dll> <game ELF> [-bench | -mutant <name>]; SKIPPED (exit 77, reported by
 // build.ps1 as not run) without the ELF or when the game's range is taken. -bench times instead of the long runs (2^20
 // of their inputs only, no gate): the half against its stub as a caller calls it, and the region against the sprite
-// rows' stub a row. -mutant writes one wrong kernel of maths_mutants.h over the placed block and ends after the
-// kernels' cases, which must then fail: the tests' own control, run by hand.
+// rows' stub a row. -mutant writes one wrong kernel of maths_mutants.h over the placed block, or one of CELL_MUTANTS
+// over the cell copy's written bytes, and ends after the kernels' and the cell copy's cases, which must then fail:
+// the tests' own control, run by hand.
 
 #include <windows.h>
 
@@ -195,6 +196,26 @@ LONG CALLBACK ResumeAfterFault(EXCEPTION_POINTERS* info) {
   info->ContextRecord->Rip = fault_resume;
   return EXCEPTION_CONTINUE_EXECUTION;
 }
+
+// Wrong rewrites of the cell copy, for this test's own control (-mutant <name>): bytes over one of its two sites as
+// the plugin writes it. The cell copy's cases must fail on each.
+struct CellMutant {
+  const char* name = nullptr;
+  SiteLabel label = LABEL_COUNT;
+  uint8_t offset = 0;
+  uint8_t size = 0;
+  std::array<uint8_t, 3> bytes = {};
+};
+inline constexpr std::array<CellMutant, 4> CELL_MUTANTS = {{
+    // The first site's je a jne: the copy is skipped.
+    {.name = "M-1545a", .label = LABEL_CELL_COPY_3064CFB, .offset = 9, .size = 1, .bytes = {0x75}},
+    // The second store to [rax] again: the cell's high dword is lost.
+    {.name = "M-1545b", .label = LABEL_CELL_COPY_3064D08, .offset = 9, .size = 3, .bytes = {0x89, 0x08, 0x90}},
+    // imul by 4: another element.
+    {.name = "M-1545c", .label = LABEL_CELL_COPY_3064CFB, .offset = 3, .size = 1, .bytes = {0x04}},
+    // The first site's je a 2-byte nop: no null check, the store goes to address 0.
+    {.name = "M-1545d", .label = LABEL_CELL_COPY_3064CFB, .offset = 9, .size = 2, .bytes = {0x66, 0x90}},
+}};
 
 // Stand-ins for a plugin copy's VirtualAlloc and VirtualProtect imports: Windows as it is, but for the maths kernels'
 // block (by its size), which gets no memory, or no execute access.
@@ -743,7 +764,7 @@ int wmain(int argc, wchar_t** argv) {
            "to it, the half's site the game's");
     if (plugin.game_started != nullptr) {
       plugin.game_started(&api);
-      Expect(plugin.block->rows_changed.load() == 0 && Logged("game started: 72 sites unchanged")
+      Expect(plugin.block->rows_changed.load() == 0 && Logged("game started: 75 sites unchanged")
                  && !Logged("changed after we patched it"),
              "game start: the written site and both held ranges are unchanged (our own jump is not a change)");
       // Each change after the init is seen at game start, in the range's site's words: a byte of the half's function
@@ -760,7 +781,7 @@ int wmain(int argc, wchar_t** argv) {
         return (plugin.block->rows_changed.load() & GAME_CODE) != 0;
       };
       Expect(changed_at_start(HALF_RANGE.hi - 1) && logged_line(changed_line(HALF_SITE))
-                 && !logged_line(changed_line(ROWS_SITE)) && Logged("game started: 72 sites unchanged"),
+                 && !logged_line(changed_line(ROWS_SITE)) && Logged("game started: 75 sites unchanged"),
              "game start: a changed byte of the half's function is seen");
       Expect(changed_at_start(HALF_SITE.address) && logged_line(changed_line(HALF_SITE))
                  && !logged_line(changed_line(ROWS_SITE)),
@@ -769,7 +790,7 @@ int wmain(int argc, wchar_t** argv) {
                  && !logged_line(changed_line(HALF_SITE)),
              "game start: a changed byte of the sprite rows' range is seen");
       Expect(changed_at_start(ROWS_SITE.address + 1) && logged_line(changed_line(ROWS_SITE))
-                 && !logged_line(changed_line(HALF_SITE)) && Logged("game started: 71 sites unchanged"),
+                 && !logged_line(changed_line(HALF_SITE)) && Logged("game started: 74 sites unchanged"),
              "game start: our changed jump is seen, once");
     }
   }
@@ -805,7 +826,8 @@ int wmain(int argc, wchar_t** argv) {
     const auto [plugin, result] = init_case(L"game_code_patch_refused", 0);
     Expect(result == 0 && failing_patch_calls == 0 && rows_are(plugin, 0, GAME_CODE, GAME_CODE)
                && logged_line(site_line(ROWS_SITE, "skipped (WRITE_FAILED)")) && !Logged("game code stubs")
-               && !Logged("withdrawn") && Logged("sprites off, game code off") && holds_game_bytes(HALF_SITE)
+               && !logged_line(site_line(ROWS_SITE, "withdrawn (a later site of its row failed)"))
+               && Logged("sprites off, game code off") && holds_game_bytes(HALF_SITE)
                && holds_game_bytes(ROWS_SITE),
            "row: the sprite rows' jump refused by the loader refuses the row, both sites the game's");
   }
@@ -849,7 +871,8 @@ int wmain(int argc, wchar_t** argv) {
       *at(ROWS_RANGE.lo) ^= 1;
       plugin.game_started(&api);
       *at(ROWS_RANGE.lo) ^= 1;
-      Expect(plugin.block->rows_changed.load() == 0 && Logged("game started: 0 sites unchanged")
+      // The one site in: the cell copy's check site, which is only ever compared.
+      Expect(plugin.block->rows_changed.load() == 0 && Logged("game started: 1 sites unchanged")
                  && !Logged("changed after we patched it"),
              "game start: with nothing written the held ranges are not looked at again");
     }
@@ -1011,16 +1034,23 @@ int wmain(int argc, wchar_t** argv) {
       {MATHS_FAST[FORM_ATAN2], MATHS_FAST[FORM_SINCOS], {0x3f800000, 2}, MATHS_FAST[FORM_SIN]}};
   constexpr uint32_t MXCSR_ROUND_DOWN = 0x3f80;
   const MathsMutant* mutant = nullptr;
+  const CellMutant* cell_mutant = nullptr;
   if (argc > 4 && std::wcscmp(argv[3], L"-mutant") == 0) {
     const std::wstring_view name = argv[4];
     const auto known = std::ranges::find_if(MATHS_MUTANTS, [name](const MathsMutant& candidate) {
       return std::ranges::equal(name, std::string_view(candidate.name));
     });
-    if (known == MATHS_MUTANTS.end()) {
-      std::printf("FAIL: no mutant of that name in maths_mutants.h\n");
+    const auto known_cell = std::ranges::find_if(CELL_MUTANTS, [name](const CellMutant& candidate) {
+      return std::ranges::equal(name, std::string_view(candidate.name));
+    });
+    if (known != MATHS_MUTANTS.end()) {
+      mutant = &*known;
+    } else if (known_cell != CELL_MUTANTS.end()) {
+      cell_mutant = &*known_cell;
+    } else {
+      std::printf("FAIL: no mutant of that name in maths_mutants.h or CELL_MUTANTS\n");
       return 1;
     }
-    mutant = &*known;
   }
   {
     write_ini(true, true);
@@ -1288,6 +1318,8 @@ int wmain(int argc, wchar_t** argv) {
         const Site& site = SITES[patch.label];
         rewrites_right = rewrites_right && std::memcmp(at(site.address), patch.bytes.data(), site.length) == 0
                          && logged_line(site_line(site, "applied"));
+        // The cell copy's rewrites are no rounding: their own cases follow the kernels'.
+        if (site.label == LABEL_CELL_COPY_3064CFB || site.label == LABEL_CELL_COPY_3064D08) continue;
         // cvtss2si r32, dword ptr [rsp + disp8]: the register, and the float's slot.
         const uint8_t converted = (patch.bytes[3] >> 3) & 7;
         const std::array<uint8_t, 5> store = {0x44, 0x89, 0x5c, 0x24, patch.bytes[5]};  // mov [rsp + disp8], r11d
@@ -1344,9 +1376,159 @@ int wmain(int argc, wchar_t** argv) {
       }
     }
   }
-  if (mutant != nullptr) {
-    std::printf("%s: %d checks, %d failure(s) (mutant %s: the long runs are not run)\n",
-                ((failures == 0) ? "PASS" : "FAIL"), checks, failures, mutant->name);
+  // The cell copy (two rewrites in place that follow each other, and the check site behind them): the generated rows
+  // hold the bytes as they were designed, and the game's whole function, entered as a caller enters it and left by its
+  // ret, leaves the same registers, flags and memory with both rewrites in the mapped image as with the game's bytes.
+  // Apart: rcx, which a callee may change, holds the cell's high dword where the game's holds the whole cell.
+  std::printf("  the cell copy\n");
+  {
+    constexpr uintptr_t CELL_PUSH = 0x3064ce0;
+    constexpr uint8_t RCX = 1;
+    constexpr std::array<uint8_t, 13> FIRST_GAME = {0x48, 0x8d, 0x04, 0xcd, 0x00, 0x00, 0x00,
+                                                    0x00, 0x49, 0x03, 0x44, 0x24, 0x08};
+    // imul rax, rcx, 8; add rax, [r12 + 8]; je 0x3064d14; nop
+    constexpr std::array<uint8_t, 13> FIRST_OURS = {0x48, 0x6b, 0xc1, 0x08, 0x49, 0x03, 0x44,
+                                                    0x24, 0x08, 0x74, 0x0e, 0x66, 0x90};
+    constexpr std::array<uint8_t, 12> SECOND_GAME = {0x0f, 0x84, 0xfd, 0x00, 0x00, 0x00,
+                                                     0x49, 0x8b, 0x0e, 0x48, 0x89, 0x08};
+    // mov ecx, [r14]; mov [rax], ecx; mov ecx, [r14 + 4]; mov [rax + 4], ecx
+    constexpr std::array<uint8_t, 12> SECOND_OURS = {0x41, 0x8b, 0x0e, 0x89, 0x08, 0x41,
+                                                     0x8b, 0x4e, 0x04, 0x89, 0x48, 0x04};
+    constexpr std::array<uint8_t, 5> JUMP_GAME = {0xe9, 0xf2, 0x00, 0x00, 0x00};
+    const Site& first = SITES[LABEL_CELL_COPY_3064CFB];
+    const Site& second = SITES[LABEL_CELL_COPY_3064D08];
+    const Site& jump = SITES[LABEL_CELL_JMP_3064D14];
+    const CodePatch& first_patch = *std::ranges::find(CODE_PATCHES, LABEL_CELL_COPY_3064CFB, &CodePatch::label);
+    const CodePatch& second_patch = *std::ranges::find(CODE_PATCHES, LABEL_CELL_COPY_3064D08, &CodePatch::label);
+    Expect(first.address == 0x3064cfb && first.length == FIRST_GAME.size() && first.kind == SITE_PATCH
+               && first.row == ROW_GAME_CODE
+               && std::equal(FIRST_GAME.begin(), FIRST_GAME.end(), first.window.data() + SITE_MARGIN)
+               && std::equal(FIRST_OURS.begin(), FIRST_OURS.end(), first_patch.bytes.data())
+               && second.address == 0x3064d08 && second.length == SECOND_GAME.size() && second.kind == SITE_PATCH
+               && second.row == ROW_GAME_CODE
+               && std::equal(SECOND_GAME.begin(), SECOND_GAME.end(), second.window.data() + SITE_MARGIN)
+               && std::equal(SECOND_OURS.begin(), SECOND_OURS.end(), second_patch.bytes.data())
+               && jump.address == 0x3064d14 && jump.length == JUMP_GAME.size() && jump.kind == SITE_CHECK
+               && jump.row == ROW_GAME_CODE
+               && std::equal(JUMP_GAME.begin(), JUMP_GAME.end(), jump.window.data() + SITE_MARGIN),
+           "cell copy: the three rows and the bytes written are the design's");
+    // The two sites in the image as the game has them, or as the plugin writes them (with a mutant's bytes over ours).
+    const auto write_sites = [&](bool ours) {
+      std::memcpy(at(first.address), (ours ? first_patch.bytes.data() : (first.window.data() + SITE_MARGIN)),
+                  first.length);
+      std::memcpy(at(second.address), (ours ? second_patch.bytes.data() : (second.window.data() + SITE_MARGIN)),
+                  second.length);
+      if (ours && cell_mutant != nullptr) {
+        std::memcpy(at(SITES[cell_mutant->label].address + cell_mutant->offset), cell_mutant->bytes.data(),
+                    cell_mutant->size);
+      }
+      FlushInstructionCache(GetCurrentProcess(), at(first.address), first.length + second.length);
+    };
+    // One call of the function on each byte set from the same state and memory: rdi = the vector {capacity, size,
+    // data} in the arena, rsi = the cell, the return address the thunk's pad. What ours left other than the game's
+    // (nullptr: nothing), a fault of either, or a wrong answer: the size one more, and where the call copies
+    // (`copies`) the cell in its element. A store to memory without access ends the call as a fault, not the test.
+    struct CellCall {
+      uint32_t capacity = 0;
+      uint32_t size = 0;
+      uint64_t data = 0;
+      uintptr_t cell_address = 0;
+      bool copies = false;
+    };
+    const auto cell_differs = [&](const CellCall& call) -> const char* {
+      CpuState in = random_state();
+      in.gpr[RSP] = arena_at(ARENA_RSP);
+      in.gpr[RDI] = arena_at(ARENA_INPUT);
+      in.gpr[RSI] = call.cell_address;
+      std::memcpy(arena.bytes.data() + ARENA_RSP, &exit_pad, sizeof(exit_pad));
+      std::memcpy(arena.bytes.data() + ARENA_INPUT, &call.capacity, sizeof(call.capacity));
+      std::memcpy(arena.bytes.data() + ARENA_INPUT + 4, &call.size, sizeof(call.size));
+      std::memcpy(arena.bytes.data() + ARENA_INPUT + 8, &call.data, sizeof(call.data));
+      uint64_t cell = 0;
+      std::memcpy(&cell, at(call.cell_address), sizeof(cell));
+      const Arena before = arena;
+      CpuState game_out;
+      write_sites(false);
+      fault_seen = false;
+      fault_expected = true;
+      run(CELL_PUSH, in, &game_out);
+      fault_expected = false;
+      if (fault_seen) return "the game's bytes fault";
+      const Arena game_arena = arena;
+      arena = before;
+      CpuState out;
+      write_sites(true);
+      fault_expected = true;
+      run(CELL_PUSH, in, &out);
+      fault_expected = false;
+      if (fault_seen) return "our bytes fault";
+      if (call.copies) {
+        if (game_out.gpr[RCX] != cell || out.gpr[RCX] != (cell >> 32)) return "rcx (the cell, or its high dword)";
+        out.gpr[RCX] = cell;
+      }
+      if (const char* differs = difference(game_out, out, ~uint64_t{0}); differs != nullptr) return differs;
+      if (arena != game_arena) return "the memory";
+      uint32_t size = 0;
+      std::memcpy(&size, arena.bytes.data() + ARENA_INPUT + 4, sizeof(size));
+      if (size != call.size + 1) return "the size";
+      if (call.copies && std::memcmp(at(call.data + (8 * uint64_t{call.size})), &cell, sizeof(cell)) != 0) {
+        return "the element";
+      }
+      return nullptr;
+    };
+    const auto cell_expect = [](const char* differs, const char* what) {
+      if (differs != nullptr) {
+        std::printf("    differs: %s\n", differs);
+      }
+      Expect(differs == nullptr, what);
+    };
+    void* handler = AddVectoredExceptionHandler(1, ResumeAfterFault);
+    // Each pointer's own alignment: 8, 4 and none.
+    constexpr std::array<size_t, 3> ALIGNMENTS = {0, 4, 1};
+    const char* fast_differs = nullptr;
+    for (uint32_t count = 0; count < (uint32_t{1} << 20) && fast_differs == nullptr; ++count) {
+      const size_t source = ARENA_R15 + ALIGNMENTS[count % 3];
+      const uintptr_t element = arena_at(ARENA_R13 + ALIGNMENTS[(count / 3) % 3]);
+      const uint64_t cell = random();
+      std::memcpy(arena.bytes.data() + source, &cell, sizeof(cell));
+      // A size whose wrong multiple still lies in the arena.
+      const auto size = static_cast<uint32_t>(random() & 0x3f);
+      fast_differs = cell_differs({.capacity = size + 1 + static_cast<uint32_t>(random() & 0xffffff),
+                                   .size = size,
+                                   .data = element - (8 * uint64_t{size}),
+                                   .cell_address = arena_at(source),
+                                   .copies = true});
+    }
+    cell_expect(fast_differs,
+                "cell copy: 2^20 calls with room copy the cell as the game's bytes do, at each alignment "
+                "of the cell and of the element");
+    const char* own_differs = nullptr;
+    for (uint32_t count = 0; count < (uint32_t{1} << 10) && own_differs == nullptr; ++count) {
+      const uintptr_t element = arena_at(ARENA_R13 + ALIGNMENTS[count % 3]);
+      const auto size = static_cast<uint32_t>(random() & 0x3f);
+      own_differs = cell_differs({.capacity = size + 1,
+                                  .size = size,
+                                  .data = element - (8 * uint64_t{size}),
+                                  .cell_address = element,
+                                  .copies = true});
+    }
+    cell_expect(own_differs, "cell copy: a cell that is its own element stays");
+    // No element storage (data 0 and size 0, or the sum wrapping to 0): nothing is stored, rcx the game's too.
+    const char* null_differs = nullptr;
+    for (uint32_t count = 0; count < (uint32_t{1} << 10) && null_differs == nullptr; ++count) {
+      const auto size = ((count < 16) ? 0U : static_cast<uint32_t>((random() & 0x7ffffffe) + 1));
+      null_differs = cell_differs({.capacity = size + 1 + ((count < 16) ? count : 0U),
+                                   .size = size,
+                                   .data = uint64_t{0} - (8 * uint64_t{size}),
+                                   .cell_address = arena_at(ARENA_R15)});
+    }
+    cell_expect(null_differs, "cell copy: without element storage nothing is stored, as in the game's bytes");
+    RemoveVectoredExceptionHandler(handler);
+    write_sites(false);
+  }
+  if (mutant != nullptr || cell_mutant != nullptr) {
+    std::printf("%s: %d checks, %d failure(s) (mutant %ls: the long runs are not run)\n",
+                ((failures == 0) ? "PASS" : "FAIL"), checks, failures, argv[4]);
     return failures;
   }
   {
@@ -1437,13 +1619,13 @@ int wmain(int argc, wchar_t** argv) {
            "and its rewrites in place in");
     if (plugin.game_started != nullptr) {
       plugin.game_started(&api);
-      Expect(plugin.block->rows_changed.load() == 0 && Logged("game started: 4 sites unchanged"),
+      Expect(plugin.block->rows_changed.load() == 0 && Logged("game started: 7 sites unchanged"),
              "maths, game start: sites that were only checked are not counted as written");
     }
   }
   // The loader's patch calls of an init with only this row: the sprite rows' jump, the rewrites in place, then the call
-  // sites in the table's order; after a refusal the sites that are in come out again in the table's order, the sprite
-  // rows' first, then the call sites.
+  // sites in the table's order; after a refusal the sites that are in come out again in the table's order backwards:
+  // the rewrites in place, the call sites, the sprite rows' last.
   constexpr const char* WITHDRAWN = "withdrawn (a later site of its row failed)";
   constexpr uint32_t FIRST_CALL_SITE = 1 + CODE_PATCHES.size();
   {
@@ -1463,6 +1645,53 @@ int wmain(int argc, wchar_t** argv) {
                && near_code_used - used_before == game_code::LEAD_GAP_BYTES + stubs_bytes,
            "maths: a rewrite in place the loader refuses takes the row out, every site the game's again, no slot "
            "taken");
+  }
+  // The cell copy's two rewrites: the second drops the game's null check, which the first repeats, so the second is
+  // never in the image without the first.
+  const Site& cell_first = SITES[LABEL_CELL_COPY_3064CFB];
+  const Site& cell_second = SITES[LABEL_CELL_COPY_3064D08];
+  const CodePatch& cell_first_patch = *std::ranges::find(CODE_PATCHES, LABEL_CELL_COPY_3064CFB, &CodePatch::label);
+  const CodePatch& cell_second_patch = *std::ranges::find(CODE_PATCHES, LABEL_CELL_COPY_3064D08, &CodePatch::label);
+  const auto cell_patch_call = static_cast<uint32_t>(1 + (&cell_first_patch - CODE_PATCHES.data()));
+  {
+    // The loader refuses the first: the second is not tried.
+    write_ini(true, true);
+    failing_patch_calls = 1U << cell_patch_call;
+    const auto [plugin, result] = init_case(L"cell_first_refused", 0);
+    Expect(result == 0 && failing_patch_calls == 0 && rows_are(plugin, 0, GAME_CODE, GAME_CODE)
+               && logged_line(site_line(cell_first, "skipped (WRITE_FAILED)"))
+               && logged_line(site_line(cell_second, "skipped (ROW)")) && maths_sites_are_the_games()
+               && holds_game_bytes(ROWS_SITE),
+           "cell copy: the first rewrite refused by the loader leaves the second untried, the row out");
+  }
+  {
+    // The loader refuses the second: the first comes out again.
+    write_ini(true, true);
+    failing_patch_calls = 1U << (cell_patch_call + 1);
+    const auto [plugin, result] = init_case(L"cell_second_refused", 0);
+    Expect(result == 0 && failing_patch_calls == 0 && rows_are(plugin, 0, GAME_CODE, GAME_CODE)
+               && logged_line(site_line(cell_second, "skipped (WRITE_FAILED)"))
+               && logged_line(site_line(cell_first, WITHDRAWN)) && maths_sites_are_the_games()
+               && holds_game_bytes(ROWS_SITE),
+           "cell copy: the second rewrite refused by the loader takes the first out again, the row out");
+  }
+  {
+    // The loader refuses the first call site, and then cannot put the second rewrite's bytes back (its first patch
+    // call after the refusal: the sites come out last first, and the check site behind has nothing to put back): the
+    // second stays ours, so the first stays written too, with no line of its own.
+    write_ini(true, true);
+    failing_patch_calls = (1U << FIRST_CALL_SITE) | (1U << (FIRST_CALL_SITE + 1));
+    const auto [plugin, result] = init_case(L"cell_second_left", 0);
+    Expect(result == 0 && failing_patch_calls == 0 && rows_are(plugin, 0, GAME_CODE, GAME_CODE)
+               && logged_line(site_line(SITES[CALL_SITES[0].label], "skipped (WRITE_FAILED)"))
+               && logged_line(site_line(cell_second, "its bytes could not be put back"))
+               && !logged_line(site_line(cell_first, WITHDRAWN))
+               && !logged_line(site_line(cell_first, "its bytes could not be put back"))
+               && std::memcmp(at(cell_first.address), cell_first_patch.bytes.data(), cell_first.length) == 0
+               && std::memcmp(at(cell_second.address), cell_second_patch.bytes.data(), cell_second.length) == 0
+               && logged_line(site_line(SITES[CODE_PATCHES[0].label], WITHDRAWN))
+               && holds_game_bytes(SITES[CODE_PATCHES[0].label]) && holds_game_bytes(ROWS_SITE),
+           "cell copy: a second rewrite whose bytes cannot be put back keeps the first written with it");
   }
   // The block a refused init placed: its slots lie behind the stubs, and stay.
   const auto block_behind = [&](uintptr_t memory) {
@@ -1492,11 +1721,12 @@ int wmain(int argc, wchar_t** argv) {
     Expect(block_behind(memory).State == MEM_FREE, "maths: with every call site out again the block is given back");
   }
   {
-    // The same, and the loader cannot put the first call site's bytes back (the second call after the refusal): that
-    // site still calls into the block, which stays, and still gives the game's floats.
+    // The same, and the loader cannot put the first call site's bytes back (after the refusal the rewrites in place
+    // come out, then the second call site, then the first): that site still calls into the block, which stays, and
+    // still gives the game's floats.
     write_ini(true, true);
     const uintptr_t memory = next_code();
-    failing_patch_calls = (1U << (FIRST_CALL_SITE + 2)) | (1U << (FIRST_CALL_SITE + 4));
+    failing_patch_calls = (1U << (FIRST_CALL_SITE + 2)) | (1U << (FIRST_CALL_SITE + 2 + CODE_PATCHES.size() + 2));
     const auto [plugin, result] = init_case(L"maths_site_left", 0);
     const Site& left = SITES[CALL_SITES[0].label];
     const MEMORY_BASIC_INFORMATION pages = block_behind(memory);

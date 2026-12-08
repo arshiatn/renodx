@@ -550,12 +550,14 @@ static Plugin ExpectPluginDll(const LoaderApi& api, const wchar_t* dll_path, boo
     char unwritten_line[112];
     std::snprintf(unwritten_line, sizeof(unwritten_line), "renodx_attila64: site %s %#x: %s", LABEL_WORDS[site.label],
                   site.address, unwritten_words);
-    if ((site.kind == SITE_RAW_STUB || site.kind == SITE_CALL || rewritten) && !Logged(applied_line)) {
+    const bool held_row_check = (site.kind == SITE_CHECK && (HELD_ROWS & RowBit(static_cast<Row>(site.row))) != 0);
+    if ((site.kind == SITE_RAW_STUB || site.kind == SITE_CALL || rewritten || held_row_check) && !Logged(applied_line)) {
       Expect(Logged(unwritten_line)
                  && std::memcmp(reinterpret_cast<const void*>(uintptr_t{site.address}), site.window.data() + SITE_MARGIN,
                                 site.length)
                         == 0,
-             "a hand-made stub's site or call site that is not in keeps the game's bytes and says why");
+             "a hand-made stub's site, call site or check site of such a row that is not in keeps the game's bytes "
+             "and says why");
       continue;
     }
     ++sites_in;
