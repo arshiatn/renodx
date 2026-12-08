@@ -184,12 +184,23 @@ inline constexpr uint64_t CORE_ERROR_MASK = 0xffffffff;
 inline constexpr uint32_t RENDER_ERROR_LARGE = 0xff;
 
 // engine_status: one 8-bit lane per engine row; 0 = not built (the add-on hides that row). The plugin changes only its
-// own lane, with a compare-exchange loop, and only on a state change (no counters). The add-on only reads it. Bits
-// 24-31 are free (neutral 0).
+// own lane, with a compare-exchange loop (SetLane, never a store of the whole word), and only on a state change (no
+// counters). Bits 24-31: the contact split's reasons (ENGINE_SPLIT_WHY_SHIFT), fetch_or, sticky. The add-on only reads
+// it. All four bytes are taken: a fourth lane needs a new block field (appended).
 inline constexpr uint32_t ENGINE_STEP_SHIFT = 0;   // the battle step row
 inline constexpr uint32_t ENGINE_SPLIT_SHIFT = 8;  // the contact split row
 // The hand-over row.
 inline constexpr uint32_t ENGINE_HAND_OVER_SHIFT = 16;
+// The contact split's partly reasons: one bit per EngineSplitWhy, set once with the reason's first log line and never
+// cleared (sticky, as ENGINE_PARTLY); 0 (older plugins): none named. Its other reasons set no bit.
+inline constexpr uint32_t ENGINE_SPLIT_WHY_SHIFT = 24;
+enum EngineSplitWhy : uint8_t {
+  ENGINE_WHY_SHIPS = 1u << 0,         // CONTACT_REASON_SHIPS
+  ENGINE_WHY_THREADS = 1u << 1,       // CONTACT_REASON_THREADS, CONTACT_REASON_CORES
+  ENGINE_WHY_LARGE_BATTLE = 1u << 2,  // CONTACT_REASON_POOL
+};
+inline constexpr size_t ENGINE_SPLIT_WHY_COUNT = 3;
+static_assert(ENGINE_WHY_LARGE_BATTLE == 1u << (ENGINE_SPLIT_WHY_COUNT - 1), "ENGINE_SPLIT_WHY_COUNT: one per bit");
 inline constexpr uint32_t ENGINE_LANE_MASK = 0xff;
 enum EngineState : uint8_t {
   ENGINE_NOT_USED_YET = 1,

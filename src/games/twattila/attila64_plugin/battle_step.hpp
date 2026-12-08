@@ -3350,6 +3350,23 @@ inline constexpr HelperTable HELPER_TABLE;
           loader.log("renodx_attila64: contact split: partly (%s)", CONTACT_REASON_WORDS[reason]);
           break;
       }
+      // The add-on's status line names the reasons it has a word for.
+      switch (reason) {
+        case CONTACT_REASON_SHIPS:
+          block->engine_status.fetch_or(uint32_t{ENGINE_WHY_SHIPS} << ENGINE_SPLIT_WHY_SHIFT, std::memory_order_relaxed);
+          break;
+        case CONTACT_REASON_THREADS:
+        case CONTACT_REASON_CORES:
+          block->engine_status.fetch_or(uint32_t{ENGINE_WHY_THREADS} << ENGINE_SPLIT_WHY_SHIFT,
+                                        std::memory_order_relaxed);
+          break;
+        case CONTACT_REASON_POOL:
+          block->engine_status.fetch_or(uint32_t{ENGINE_WHY_LARGE_BATTLE} << ENGINE_SPLIT_WHY_SHIFT,
+                                        std::memory_order_relaxed);
+          break;
+        default:
+          break;
+      }
     }
     if (reason != CONTACT_REASON_ID_SET) {
       SetLane(block, ENGINE_PARTLY, ENGINE_SPLIT_SHIFT);

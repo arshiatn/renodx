@@ -1658,7 +1658,12 @@ void FreshContact() {
   block.core_wanted.store(CORE_SPLIT);
   block.engine_status.store(uint32_t{ENGINE_NOT_USED_YET} << ENGINE_SPLIT_SHIFT);
 }
-bool LaneIs(EngineState lane) { return block.engine_status.load() == (uint32_t{lane} << ENGINE_SPLIT_SHIFT); }
+// The lanes but the contact split's reasons (SplitWhy).
+bool LaneIs(EngineState lane) {
+  const uint32_t lanes = block.engine_status.load() & ~(ENGINE_LANE_MASK << ENGINE_SPLIT_WHY_SHIFT);
+  return lanes == (uint32_t{lane} << ENGINE_SPLIT_SHIFT);
+}
+uint32_t SplitWhy() { return (block.engine_status.load() >> ENGINE_SPLIT_WHY_SHIFT) & ENGINE_LANE_MASK; }
 // The test thread's MXCSR and x87 control word for a scope; at its end the two it found are back. The x87 status word
 // is cleared before each load: a control word that unmasks an exception must find none pending.
 struct FpWords {
@@ -2428,6 +2433,7 @@ void RunContactCases() {
     std::vector<void*> objects = base_scene();
     At<void**>(objects[300], 0) = naval_table.data();
     expect_stop("renodx_attila64: contact split: partly (ships)", 3, "naval class: the game's tick");
+    Expect(SplitWhy() == ENGINE_WHY_SHIPS, "naval class: the lane's reasons name ships alone");
   }
   {
     // An object of another environment, in the first chunk.
@@ -2457,6 +2463,7 @@ void RunContactCases() {
     expect_stop("renodx_attila64: contact split: partly (list pool: objects 2100, chunks 8 of 17)", 8,
                 "list pool: the game's tick, the line with how far the pool reached");
     Expect(step_lines.size() == 1 && step_lines[0].size() < 1024, "list pool: the line once, under 1 KB");
+    Expect(SplitWhy() == ENGINE_WHY_LARGE_BATTLE, "list pool: the lane's reasons name a very large battle alone");
   }
   {
     // The pool's edge with the step's thread alone: 1448 x 1447 kept nodes fit, 1449 x 1448 do not.
@@ -2682,11 +2689,13 @@ void RunContactCases() {
     *reinterpret_cast<void**>(TASK_MANAGER_POINTER) = scene.task_manager;
     row([] { At<uint32_t>(scene.task_manager, TASK_MANAGER_THREADS) = MIN_TASK_THREADS - 1; }, ENGINE_PARTLY,
         "renodx_attila64: contact split: partly (too few task threads)", "gate: four task threads");
+    Expect(SplitWhy() == ENGINE_WHY_THREADS, "gate: four task threads: the lane's reasons name too few CPU threads");
     row([] { At<uint32_t>(scene.manager, CONTACT_OBJECT_COUNT) = MIN_OBJECTS - 1; }, ENGINE_NOT_USED_YET, nullptr, "gate: a short list");
     row([] { At<uint32_t>(scene.manager, CONTACT_OBJECT_COUNT) = OBJECT_LIMIT + 1; }, ENGINE_NOT_USED_YET, nullptr,
         "gate: more objects than ids");
     row([] { contact.skip_period = 1; }, ENGINE_NOT_USED_YET, nullptr, "gate: the skip latch's period");
     row([] { contact.busy.store(true); }, ENGINE_PARTLY, "renodx_attila64: contact split: partly (nested)", "gate: an entry while a tick runs");
+    Expect(SplitWhy() == 0, "gate: nested: no reason word (the plain partly text)");
     Expect(contact.busy.load(), "gate: the entry that found the row busy leaves `busy` set");
     contact.busy.store(false);
 
@@ -2919,7 +2928,7 @@ void RunContactCases() {
                     row.usable_cores, row.cores_key, row.helpers, row.words);
       Expect(Same(game, tick) && tick.handled == (row.helpers != 0) && queued == row.helpers && tick.regions == ((row.helpers != 0) ? 1u : 0u)
                  && step_lines.size() == 1 && LinesWith(line) == 1 && LaneIs((row.helpers != 0) ? ENGINE_ACTIVE : ENGINE_PARTLY)
-                 && QueueIs({}) && HelpersAre(0),
+                 && SplitWhy() == ((row.helpers != 0) ? 0u : uint32_t{ENGINE_WHY_THREADS}) && QueueIs({}) && HelpersAre(0),
              what);
     }
     contact.cores_key.store(0);

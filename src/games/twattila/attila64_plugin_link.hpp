@@ -356,8 +356,8 @@ inline bool RenderCoreWanted() {
 }
 
 // With Result() READY: an engine row's lane of engine_status (attila64_plugin::EngineState) at `shift`
-// (ENGINE_STEP_SHIFT, ENGINE_SPLIT_SHIFT, ENGINE_HAND_OVER_SHIFT); 0 for a v1 block or a plugin that did not build the
-// row.
+// (ENGINE_STEP_SHIFT, ENGINE_SPLIT_SHIFT, ENGINE_HAND_OVER_SHIFT), or the contact split's reason bits
+// (ENGINE_SPLIT_WHY_SHIFT); 0 for a v1 block or a plugin that did not build the row (or names no reason).
 inline uint32_t EngineLaneState(uint32_t shift) {
   if (!BlockV2()) return 0;
   return (internal::block->engine_status.load(std::memory_order_relaxed) >> shift) & internal::plugin::ENGINE_LANE_MASK;
