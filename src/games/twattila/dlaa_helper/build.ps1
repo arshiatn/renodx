@@ -243,6 +243,18 @@ if (Test-Path "$omm\include\omm.h") {
   $omm_include = @("-imsvc$omm\include")
   Copy-Item "$omm\bin\omm-lib.dll" $out -Force -ErrorAction Stop
 }
+# NVIDIA's Nsight Aftermath SDK 2026.3 (NVIDIA SDK License with its Aftermath supplement: its DLL may ship with its
+# LICENSE, its headers and docs may not; never committed here) for RENODX_TW_AFTERMATH's GPU crash dumps (R-114, a dev
+# switch) when it sits in build\downloads\aftermath\2026.3.26197.2318 (a copy of Nsight Graphics 2026.4's
+# SDKs\NsightAftermathSDK\2026.3.26197.2318): its headers, and its GFSDK_Aftermath_Lib.x64.dll (loaded only with the
+# switch on) with that LICENSE as NSIGHT_AFTERMATH_LICENSE.txt next to the helper. Without it the helper builds without.
+$aftermath = Join-Path $root "build\downloads\aftermath\2026.3.26197.2318"
+$aftermath_include = @()
+if (Test-Path "$aftermath\include\GFSDK_Aftermath.h") {
+  $aftermath_include = @("-imsvc$aftermath\include")
+  Copy-Item "$aftermath\lib\x64\GFSDK_Aftermath_Lib.x64.dll" $out -Force -ErrorAction Stop
+  Copy-Item "$aftermath\LICENSE" "$out\NSIGHT_AFTERMATH_LICENSE.txt" -Force -ErrorAction Stop
+}
 # AMD's FSR SDK (github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK: tag v2.4.0) when it sits in build\downloads\fsr\extracted:
 # loaded at run time, its DLLs next to the helper (else none: the helper builds without it). Its Kits\FidelityFX\docs\license.md
 # names the files under MIT (its notice ships with them), among them the signedbin DLLs used here and the api, upscalers and
@@ -284,7 +296,7 @@ if (Test-Path "$nrd\_Bin\NRD.lib") {
 # Graphics, nothing without it.
 & "C:\Program Files\LLVM\bin\clang-cl.exe" /nologo -std:c++20 /O2 /MT /EHsc /DWIN32 /D_WINDOWS -DNOMINMAX `
   -D_ITERATOR_DEBUG_LEVEL=0 "-imsvc$root\include" "-imsvc$root\external\reshade" "-imsvc$root\external\DLSS\include" `
-  "-imsvc$root\external\Streamline\include" @nvapi_include @omm_include @fsr_include @xess_include @nrd_include @recorder_include @control_defines "/I$out" `
+  "-imsvc$root\external\Streamline\include" @nvapi_include @omm_include @aftermath_include @fsr_include @xess_include @nrd_include @recorder_include @control_defines "/I$out" `
   "$PSScriptRoot\main.cpp" @regir_cpp /Ferenodx-tw-dlaa64.exe /link /SUBSYSTEM:WINDOWS `
   "$root\external\DLSS\lib\Windows_x86_64\x64\nvsdk_ngx_s.lib" @nvapi_library @nrd_library d3d11.lib d3d12.lib dxgi.lib shell32.lib version.lib user32.lib advapi32.lib wintrust.lib crypt32.lib dbghelp.lib `
   delayimp.lib /DELAYLOAD:dxgi.dll /DELAYLOAD:d3d11.dll /DELAYLOAD:d3d12.dll

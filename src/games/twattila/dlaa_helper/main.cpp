@@ -449,6 +449,47 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
                       .c_str());
     }
   }
+#if defined(RENODX_AFTERMATH)
+  // RENODX_TW_AFTERMATH (a dev switch, R-114, ATN's Q36; no row, off unless set): NVIDIA's Nsight Aftermath GPU crash
+  // dumps, its GFSDK_Aftermath_Lib.x64.dll next to the helper loaded only then, before this process's first device (its
+  // rule). A GPU fault or hang writes renodx-tw-dlaa64.nv-gpudmp beside the log (Nsight Graphics opens it).
+  if (GetEnvironmentVariableW(L"RENODX_TW_AFTERMATH", nullptr, 0) != 0) {
+    auto& aftermath = twattila::dlaa_helper::aftermath;
+    PFN_GFSDK_Aftermath_EnableGpuCrashDumps enable_dumps = nullptr;
+    GFSDK_Aftermath_Result enabled = GFSDK_Aftermath_Result_Fail;
+    const HMODULE library = LoadLibraryW((folder + L"\\GFSDK_Aftermath_Lib.x64.dll").c_str());
+    const DWORD load_error = GetLastError();
+    const auto load = [library](auto* function, const char* name) {
+      *function = reinterpret_cast<std::remove_pointer_t<decltype(function)>>(GetProcAddress(library, name));
+      return *function != nullptr;
+    };
+    if (library != nullptr && load(&enable_dumps, "GFSDK_Aftermath_EnableGpuCrashDumps")
+        && load(&aftermath.dx12_initialize, "GFSDK_Aftermath_DX12_Initialize")
+        && load(&aftermath.crash_dump_status, "GFSDK_Aftermath_GetCrashDumpStatus")) {
+      enabled = enable_dumps(
+          GFSDK_Aftermath_Version_API, GFSDK_Aftermath_GpuCrashDumpWatchedApiFlags_DX, GFSDK_Aftermath_GpuCrashDumpFeatureFlags_Default,
+          [](const void* dump, const uint32_t bytes, void* helper_folder) {
+            const std::wstring path = *static_cast<const std::wstring*>(helper_folder) + L"\\renodx-tw-dlaa64.nv-gpudmp";
+            const bool written = static_cast<bool>(std::ofstream(path, std::ios::binary | std::ios::trunc)
+                                                       .write(static_cast<const char*>(dump), static_cast<std::streamsize>(bytes)));
+            LogWithTime(std::format("[TW DLAA helper] Nsight Aftermath: GPU crash dump renodx-tw-dlaa64.nv-gpudmp ({} KB){}.", bytes >> 10,
+                                    (written ? "" : " not written"))
+                            .c_str());
+          },
+          nullptr, nullptr, nullptr, &folder);
+    }
+    if (GFSDK_Aftermath_SUCCEED(enabled)) {
+      LogWithTime("[TW DLAA helper] Nsight Aftermath on (RENODX_TW_AFTERMATH): GPU crash dumps beside this log.");
+    } else {
+      aftermath = {};
+      if (library != nullptr) FreeLibrary(library);
+      LogWithTime(std::format("[TW DLAA helper] Nsight Aftermath not on (RENODX_TW_AFTERMATH): {}.",
+                              (library == nullptr) ? std::format("GFSDK_Aftermath_Lib.x64.dll not loaded (error {})", load_error)
+                                                   : std::format("result 0x{:08X}", static_cast<uint32_t>(enabled)))
+                      .c_str());
+    }
+  }
+#endif
   HANDLE replay_wait = nullptr;
   if (replayable) {
     replay_wait = CreateEventW(nullptr, FALSE, FALSE, nullptr);
@@ -953,6 +994,20 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     const std::string why = scene->Status();
     const bool removed = scene->Removed();
     if (removed) {
+#if defined(RENODX_AFTERMATH)
+      // RENODX_TW_AFTERMATH: its dump made before a new device (Aftermath's steps for a lost device: polled, ~3 s at most).
+      if (const auto crash_dump_status = twattila::dlaa_helper::aftermath.crash_dump_status; crash_dump_status != nullptr) {
+        GFSDK_Aftermath_CrashDump_Status status = GFSDK_Aftermath_CrashDump_Status_Unknown;
+        crash_dump_status(&status);
+        for (int polls = 0; polls < 60 && status != GFSDK_Aftermath_CrashDump_Status_CollectingDataFailed
+                            && status != GFSDK_Aftermath_CrashDump_Status_Finished;
+             ++polls) {
+          Sleep(50);
+          crash_dump_status(&status);
+        }
+        LogWithTime(std::format("[TW DLAA helper] Nsight Aftermath: the dump's status {} (4: written).", static_cast<int>(status)).c_str());
+      }
+#endif
       ReShadeLogMessage(nullptr, 0, scene->LostReport().c_str());
     }
     const bool stalled = !removed && scene->TimedOut();

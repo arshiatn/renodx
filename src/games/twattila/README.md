@@ -11,6 +11,15 @@
   without Ray Reconstruction nothing changes.
 - New: **Torch Shadow Sampling**, with the torch rows: NVIDIA (default) or Gradient (the older pattern).
 
+## Dev, helper GPU crash dumps (2026-12-08; built only, not stamped, not installed, not run in game)
+
+- New, for crash reports only (off by default, no setting): with the environment variable `RENODX_TW_AFTERMATH=1` the
+  helper turns on NVIDIA Nsight Aftermath and writes `renodx-tw-dlaa64.nv-gpudmp` next to its log after a GPU crash.
+  Off, nothing of it loads; picture and speed are unchanged.
+- Credits: NVIDIA Nsight Aftermath SDK 2026.3 (`GFSDK_Aftermath_Lib.x64.dll`), used under NVIDIA's License Agreement
+  for NVIDIA Software Development Kits with its Nsight Aftermath supplement; that licence ships next to the DLL as
+  `NSIGHT_AFTERMATH_LICENSE.txt`. The DLL is NVIDIA's, not covered by this mod's licence; no endorsement by NVIDIA.
+
 ## Dev, 64-bit defaults from the 11-28 tests (2026-11-28; built only, not stamped, not installed, not run in game)
 
 - New (64-bit): Keep Render Core Free is on by default.
