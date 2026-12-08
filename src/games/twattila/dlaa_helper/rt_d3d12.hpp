@@ -2654,6 +2654,7 @@ class RtScene12 {
       uint32_t same = 0;
       uint32_t failed = 0;
       std::array<uint64_t, 2> data_bytes = {};  // recorded, baked again
+      std::vector<uint64_t> rebaked_hashes;     // each bake's bytes, in order (R-902's pool poison arms compare them)
       for (const Rebaked& entry : rebakes) {
         MicromapBytes sizes = {};
         std::memcpy(&sizes, entry.recorded.data(), std::min(sizeof(sizes), entry.recorded.size()));
@@ -2669,14 +2670,17 @@ class RtScene12 {
         const auto recorded = std::as_bytes(entry.recorded);
         same += (recorded.size() >= bytes.size() && std::ranges::equal(recorded.first(bytes.size()), bytes)) ? 1 : 0;
         data_bytes[1] += journal.data.size();
+        rebaked_hashes.push_back(HashBytes(bytes));
         rebaked[entry.chunk] = std::move(bytes);
       }
       const auto level_text = [](int level) { return (level >= 0) ? std::to_string(level) : std::string("as recorded"); };
       rebake_report = std::format(
           "; micromaps baked again ({} baker; grass level {}, leaves' {}): {} bakes, {} of them the recorded bytes, {} not (from "
-          "{} data bytes to {}); {} kept as recorded ({} not drawn in the first request or inputs not recorded, {} failed); {:.1f} ms",
+          "{} data bytes to {}, their hash {:016X}); {} kept as recorded ({} not drawn in the first request or inputs not recorded, "
+          "{} failed); {:.1f} ms",
           gpu ? "GPU" : "CPU", level_text(rebake.grass_level), level_text(rebake.leaf_level), rebaked.size(), same, rebaked.size() - same, data_bytes[0],
-          data_bytes[1], kept + failed, kept, failed, std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started).count());
+          data_bytes[1], HashBytes(std::as_bytes(std::span(rebaked_hashes))), kept + failed, kept, failed,
+          std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started).count());
     }
 #endif
     // A chunk's bake from `at`: its recorded one, or the one baked again.
@@ -3166,6 +3170,10 @@ class RtScene12 {
     };
     const std::pair<uint32_t, uint32_t> trace_masks = masks(L"RENODX_TW_PLAY_TRACE_FLAGS");
     const std::pair<uint32_t, uint32_t> path_masks = masks(L"RENODX_TW_PLAY_PATH_FLAGS");
+    // RENODX_TW_PLAY_RAYS=<n> (tests: multi-ray timing, R-047 / R-886): every request's Light Bounce Rays and path samples
+    // n, as the addon's one setting sends both (the recordings ask 1). Unset: as recorded.
+    std::optional<uint32_t> rays;
+    if (!ReadWholeNumber("RENODX_TW_PLAY_RAYS", &rays, report)) return false;
     // RENODX_TW_PLAY_LOOPS=<n> (Nsight Graphics' GPU trace): the requests n times over, each pass's frames after the last
     // pass's (the state loaded once: later passes are the same work, not the same pixels; only the first is dumped).
     std::array<wchar_t, 16> loops_value = {};
@@ -3265,6 +3273,13 @@ class RtScene12 {
           if (loop == 0 && (trace_masks.first | trace_masks.second | path_masks.first | path_masks.second) != 0) {
             flags += std::format("; {}: flags {} -> {}, path flags {} -> {}", playback_.requests[index].path.filename().string(), recorded_flags,
                                  block->rt_flags, recorded_path_flags, block->rt_path_flags);
+          }
+          if (rays.has_value()) {
+            const uint32_t recorded_rays = std::exchange(block->rt_bounce_rays, *rays);
+            const uint32_t recorded_samples = std::exchange(block->rt_path_samples, *rays);
+            if (loop == 0 && index == 0) {
+              flags += std::format("; rays {} -> {}, path samples {} -> {}", recorded_rays, *rays, recorded_samples, *rays);
+            }
           }
         };
         if (!PlayRequest(index, frame_offset + offset, edit, nullptr, before_trace, report)) {
@@ -3869,6 +3884,8 @@ class RtScene12 {
     for (size_t index = 0; index < slots_.size(); ++index) {
       uses_->External(std::format("slot{}_ptlas_device", index));
     }
+    // Only copies write the set pool; NVAPI's template builds read it as their index buffer (fcr_ R1).
+    uses_->External("set_pool");
     use_file_ << uses_->TakeRows() << uses_->ExternalRows();
     uses_.reset();
     use_file_.close();
@@ -6075,6 +6092,7 @@ class RtScene12 {
     uint32_t clusters = 0;
     uint32_t triangles = 0;
     std::vector<std::array<uint32_t, 4>> descs;
+    uint64_t bytes_hash = 0;  // its sent data's HashBytes (0: loaded from a recording)
     uint32_t template_first = UINT32_MAX;
     bool template_masked = false;
     uint64_t generation = 0;  // which set this is under its key (a bake for an older one is dropped)
@@ -8052,7 +8070,8 @@ class RtScene12 {
       vertex_end = std::max(vertex_end, shared.rt_placements[index].first_vertex + shared.rt_placements[index].instances * 4u);
     }
     // Compact draws (v16, with Mega Geometry): the new cluster sets into the pool (one sent again replaces its last; the
-    // pool full, the sets this request's draws do not use are dropped and the addon sends them again), then the draws
+    // pool full, the sets this request's draws do not use are dropped, and a set sent again with its last, and the addon
+    // sends them again), then the draws
     // whose set is here and that fit this slot's turn: their table for the compact pass, their clusters first in the
     // units' cluster BLAS (records from first_cluster_record), their triangles first in the slot's pools.
     const uint32_t first_cluster_record = CLUSTER_RECORDS + (static_cast<uint32_t>(slot_index) * MAX_CLUSTERS);
@@ -8067,6 +8086,12 @@ class RtScene12 {
     };
     uint64_t set_upload = COMPACT_SETS_OFFSET;
     bool sets_dropped = false;
+    // A set out of sets_: its units, templates and micromaps freed once the GPU is past this request.
+    const auto free_set = [&](ClusterSet* set) {
+      pending_set_frees_.push_back({.value = own_value_ + 1, .offset = set->offset, .units = set->units, .template_first = set->template_first,
+                                    .templates = set->clusters, .micromaps = std::move(set->micromaps),
+                                    .micromap_inputs = std::move(set->micromap_inputs)});
+    };
     for (uint32_t index = 0; index < new_set_count; ++index) {
       const dlaa_bridge::RtClusterSet& sent = shared.rt_new_sets[index];
       const uint64_t bytes = (uint64_t{sent.clusters} * 16) + (uint64_t{sent.triangles} * 3);
@@ -8092,30 +8117,33 @@ class RtScene12 {
       }
       if (!valid || block != sent.vertices) continue;
       const uint32_t units = static_cast<uint32_t>((bytes + 15) / 16);
+      const uint64_t bytes_hash = HashBytes(std::as_bytes(std::span(data, bytes)));
       uint32_t offset = 0;
-      if (!free_set_units_.Take(units, &offset)) {
-        if (!sets_dropped) {
-          const std::unordered_set<uint64_t> used = used_sets();
-          std::erase_if(sets_, [&](const auto& entry) {
-            if (used.contains(entry.first)) return false;
-            pending_set_frees_.push_back({.value = own_value_ + 1, .offset = entry.second.offset, .units = entry.second.units,
-                                          .template_first = entry.second.template_first, .templates = entry.second.clusters,
-                                          .micromaps = std::move(entry.second.micromaps),
-                                          .micromap_inputs = std::move(entry.second.micromap_inputs)});
-            return true;
-          });
-          ++set_drops_;
-          sets_dropped = true;
-        }
-        continue;
+      const bool placed = free_set_units_.Take(units, &offset);
+      if (!placed && !sets_dropped) {
+        const std::unordered_set<uint64_t> used = used_sets();
+        std::erase_if(sets_, [&](auto& entry) {
+          if (used.contains(entry.first)) return false;
+          free_set(&entry.second);
+          return true;
+        });
+        ++set_drops_;
+        sets_dropped = true;
       }
       if (const auto last = sets_.find(sent.key); last != sets_.end()) {
-        pending_set_frees_.push_back({.value = own_value_ + 1, .offset = last->second.offset, .units = last->second.units,
-                                      .template_first = last->second.template_first, .templates = last->second.clusters,
-                                      .micromaps = std::move(last->second.micromaps), .micromap_inputs = std::move(last->second.micromap_inputs)});
+        // Not placed, a set sent again under its key keeps its last one only if that is the same data (the drop's re-send
+        // of every set): the addon counts it sent, and its last one may be another mesh's (a released index buffer's
+        // address back after a load; rvm_ n2), whose draws then wait for the drop's re-send.
+        const ClusterSet& kept = last->second;
+        if (!placed && kept.bytes_hash == bytes_hash && kept.clusters == sent.clusters && kept.triangles == sent.triangles) continue;
+        free_set(&last->second);
+        if (!placed) {
+          sets_.erase(last);
+        }
       }
+      if (!placed) continue;
       sets_[sent.key] = {.offset = offset, .units = units, .vertices = sent.vertices, .clusters = sent.clusters, .triangles = sent.triangles,
-                         .descs = std::move(descs), .generation = ++set_generation_};
+                         .descs = std::move(descs), .bytes_hash = bytes_hash, .generation = ++set_generation_};
       std::memcpy(slot->compact_data + set_upload, data, bytes);
       set_copies.push_back({set_upload, uint64_t{offset} * 16, bytes});
       set_upload = Align(set_upload + bytes, 16);
@@ -10474,8 +10502,11 @@ class RtScene12 {
       return false;
     }
     // Meshes unseen for long give their BLAS (and micromaps, record, pool ranges) back once the GPU is past this request.
+    // Kept frames 1 (v24, a new scene): the addon forgot every mesh and handed their atlas slices out again, so the static
+    // ones it did not draw go too (rvm_ n3; they held records and slices for RELEASE_FRAMES).
     std::erase_if(meshes_, [&](auto& entry) {
-      const uint64_t release_frames = (entry.second.placed && version >= 24 && shared.rt_kept_frames != 0) ? shared.rt_kept_frames : RELEASE_FRAMES;
+      const bool kept_by_addon = version >= 24 && shared.rt_kept_frames != 0 && (entry.second.placed || shared.rt_kept_frames == 1);
+      const uint64_t release_frames = kept_by_addon ? shared.rt_kept_frames : RELEASE_FRAMES;
       if (entry.second.drawn_frame + release_frames >= scene_frame) return false;
       ReleaseMesh(&entry.second);
       return true;
@@ -11012,6 +11043,50 @@ class RtScene12 {
       return;
     }
     Mark(list, L"micromap bakes");
+    // RENODX_TW_TEST_BAKE_POOL_POISON=<byte> (tests, R-902): the transient pools' parts this request's bakes use filled with
+    // that byte first. They are kept from bake to bake ("can be reused after baking", omm.h), so a bake that read what an
+    // earlier one left there bakes other bytes under another byte (the player's rebake report hashes them). Unset: as left.
+    static const int poison = [] {
+      std::array<wchar_t, 16> value = {};
+      const bool set = GetEnvironmentVariableW(L"RENODX_TW_TEST_BAKE_POOL_POISON", value.data(), static_cast<DWORD>(value.size())) != 0;
+      return set ? static_cast<int>(std::wcstoul(value.data(), nullptr, 0) & 0xFFu) : -1;
+    }();
+    ComPtr<ID3D12Resource> poison_upload;
+#if defined(CONTROL_BAKE_POISON_INDICES)
+    const uint64_t poison_bytes = std::max(std::ranges::max(transient_bytes), totals[4]);
+#else
+    const uint64_t poison_bytes = std::ranges::max(transient_bytes);
+#endif
+    if (poison >= 0 && poison_bytes != 0) {
+      poison_upload = Buffer(poison_bytes, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_GENERIC_READ);
+      uint8_t* poison_data = nullptr;
+      if (!poison_upload || FAILED(poison_upload->Map(0, nullptr, reinterpret_cast<void**>(&poison_data)))) {
+        slow_report_ += std::format("{}[TW ray tracing] Test: the GPU micromap bake pools could not be filled ({} KB).", slow_report_.empty() ? "" : "\n",
+                                    poison_bytes >> 10);
+        poison_upload.Reset();
+      } else {
+        std::memset(poison_data, poison, poison_bytes);
+        poison_upload->Unmap(0, nullptr);
+        std::vector<D3D12_RESOURCE_BARRIER> to_fill;
+        for (size_t pool = 0; pool < transient_bytes.size(); ++pool) {
+          if (transient_bytes[pool] != 0) {
+            to_fill.push_back(Transition(gpu.transient[pool].Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_DEST));
+          }
+        }
+        list->ResourceBarrier(static_cast<UINT>(to_fill.size()), to_fill.data());
+        for (size_t pool = 0; pool < transient_bytes.size(); ++pool) {
+          if (transient_bytes[pool] != 0) {
+            list->CopyBufferRegion(gpu.transient[pool].Get(), 0, poison_upload.Get(), 0, transient_bytes[pool]);
+          }
+        }
+        for (auto& barrier : to_fill) std::swap(barrier.Transition.StateBefore, barrier.Transition.StateAfter);
+        list->ResourceBarrier(static_cast<UINT>(to_fill.size()), to_fill.data());
+        if (static bool said = false; !std::exchange(said, true)) {
+          slow_report_ += std::format("{}[TW ray tracing] Test: the GPU micromap bake pools filled with 0x{:02X} before each request's bakes.",
+                                      slow_report_.empty() ? "" : "\n", poison);
+        }
+      }
+    }
     const D3D12_RESOURCE_BARRIER uav_barrier = {.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV};
     // The UVs clamped (the main root signature: rt_omm_uvs reads t0, the read's copy, writes u6, its count at b1).
     std::vector<D3D12_RESOURCE_BARRIER> barriers = {
@@ -11243,6 +11318,16 @@ class RtScene12 {
         waiting = std::move(later);
       }
     }
+#if defined(CONTROL_BAKE_POISON_INDICES)
+    // CONTROL (tests only, R-902's arms): the poison over the bakes' indices too, after their chains (0xFF: every triangle
+    // fully transparent), a bake the arms must tell apart.
+    if (poison_upload) {
+      barriers.clear();
+      state_for(outputs[3].Get(), D3D12_RESOURCE_STATE_COPY_DEST);
+      list->ResourceBarrier(static_cast<UINT>(barriers.size()), barriers.data());
+      list->CopyBufferRegion(outputs[3].Get(), 0, poison_upload.Get(), 0, totals[4]);
+    }
+#endif
     // The collapsed triangles' micromaps unknown opaque (rt_omm_uvs: the rays' alpha test decides there).
     barriers.clear();
     state_for(outputs[3].Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
@@ -11345,6 +11430,9 @@ class RtScene12 {
     for (auto& output : outputs) releases_.push_back({.value = own_value_ + 1, .resource = std::move(output)});
     releases_.push_back({.value = own_value_ + 1, .resource = std::move(readback)});
     releases_.push_back({.value = own_value_ + 1, .resource = std::move(globals)});
+    if (poison_upload) {
+      releases_.push_back({.value = own_value_ + 1, .resource = std::move(poison_upload)});
+    }
   }
 
   // A leaf mesh's micromaps from its UVs and mask (the bake thread): 4-state as the ray queries test them (bilinear,
@@ -11456,6 +11544,20 @@ class RtScene12 {
     }
 #endif
     return made;
+  }
+
+  // A 64-bit hash of `bytes` (eight at a time): the inputs' (WriteRecordingFile), the digest's, a cluster set's data.
+  static uint64_t HashBytes(std::span<const std::byte> bytes) {
+    uint64_t hash = 0xCBF29CE484222325ull ^ bytes.size();
+    size_t at = 0;
+    for (; at + 8 <= bytes.size(); at += 8) {
+      uint64_t word = 0;
+      std::memcpy(&word, bytes.data() + at, 8);
+      hash = (hash ^ word) * 0x100000001B3ull;
+      hash ^= hash >> 29;
+    }
+    for (; at < bytes.size(); ++at) hash = (hash ^ static_cast<uint8_t>(bytes[at])) * 0x100000001B3ull;
+    return hash;
   }
 
 #if defined(RENODX_RECORDER)
@@ -11665,20 +11767,6 @@ class RtScene12 {
     std::format_to_n(header.helper, sizeof(header.helper) - 1, "{} bytes, {}", std::filesystem::file_size(exe, ignored),
                      std::filesystem::last_write_time(exe, ignored).time_since_epoch().count());
     return header;
-  }
-
-  // A 64-bit hash of `bytes` (eight at a time): the inputs' (WriteRecordingFile) and the digest's.
-  static uint64_t HashBytes(std::span<const std::byte> bytes) {
-    uint64_t hash = 0xCBF29CE484222325ull ^ bytes.size();
-    size_t at = 0;
-    for (; at + 8 <= bytes.size(); at += 8) {
-      uint64_t word = 0;
-      std::memcpy(&word, bytes.data() + at, 8);
-      hash = (hash ^ word) * 0x100000001B3ull;
-      hash ^= hash >> 29;
-    }
-    for (; at < bytes.size(); ++at) hash = (hash ^ static_cast<uint8_t>(bytes[at])) * 0x100000001B3ull;
-    return hash;
   }
 
   // A chunk (its header, name, bytes) at the end of `chunks`.
