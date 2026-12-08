@@ -14,7 +14,8 @@
 # (own_) and Precise (prc_). -Folder: a suffix for the build folder (a run beside another one's);
 # -NotAfter HH:mm: no GPU start after then. -LightForms (amd64): case 18 alone (R-817 X0a: the torch light forms through
 # OnLightDraw against the march before them, the cull field, the mutants) the same way as -GpuCases, with its builds
-# (light_cso). -LightFormsTime (amd64): R-817 Step A's times (--light-forms-time) on case 18's builds, exclusive (-Gate).
+# (light_cso). -LightFormsTime (amd64): R-817 Step A's times (--light-forms-time) on case 18's builds, exclusive (-Gate);
+# with -Shares R-861's untimed shares instead (--light-forms-time --shares).
 # -DryRun: everything before the GPU lock (builds, proofs, picks, rows), then the test's arguments and its row count, no GPU.
 # R-834 (d_trim_r834_1206.md b.4): -BlockSkipGpu first runs --block-skip-picks on WARP (no ticket): every row's
 # BendShader picks on the two sides, compared pointer by pointer (t2_picks.txt in the build folder); -BlockSkipPicks:
@@ -23,10 +24,11 @@
 # t2_judge_1206.py's 'rows' mode lists from t2_picks.txt (--rows t2_rows.txt); any doubt there: all rows.
 param([ValidateSet('x86', 'amd64')][string]$Architecture = 'x86', [switch]$Time, [switch]$BlockSkipGpu, [switch]$GpuCases, [switch]$NearLight,
       [switch]$WritesDiagnosis, [switch]$BlockSkip4K, [switch]$LightForms, [switch]$LightFormsTime, [switch]$BlockSkipWarp4K, [switch]$OwnerGpu,
-      [switch]$BlockSkipPicks, [switch]$TrimRows, [switch]$DryRun, [string]$Gate = '', [string]$Folder = '', [string]$NotAfter = '')
+      [switch]$BlockSkipPicks, [switch]$TrimRows, [switch]$Shares, [switch]$DryRun, [string]$Gate = '', [string]$Folder = '', [string]$NotAfter = '')
 $ErrorActionPreference = 'Stop'
 if (($BlockSkipGpu -or $OwnerGpu -or $LightFormsTime) -and $Gate -eq '') { throw '-BlockSkipGpu, -OwnerGpu and -LightFormsTime time on the hardware GPU: give the gate id (-Gate)' }
 if ($LightFormsTime -and $Architecture -ne 'amd64') { throw '-LightFormsTime: amd64' }
+if ($Shares -and -not $LightFormsTime) { throw '-Shares picks -LightFormsTime''s rows: give -LightFormsTime' }
 if ($TrimRows -and -not $BlockSkipGpu) { throw '-TrimRows trims -BlockSkipGpu''s rows: give -BlockSkipGpu' }
 $gpuTests = $GpuCases -or $NearLight -or $WritesDiagnosis -or $BlockSkip4K -or $LightForms
 if (($gpuTests -or $BlockSkipWarp4K) -and $Architecture -ne 'amd64') { throw '-GpuCases, -NearLight, -WritesDiagnosis, -BlockSkip4K and -BlockSkipWarp4K read 4K maps: amd64' }
@@ -436,6 +438,7 @@ if ($GpuCases) { $arguments += '--gpu-cases' }
 if ($NearLight) { $arguments += '--near-light' }
 if ($LightForms) { $arguments += '--light-forms-gpu' }
 if ($LightFormsTime) { $arguments += '--light-forms-time' }
+if ($Shares) { $arguments += '--shares' }
 if ($WritesDiagnosis) { $arguments += '--writes-diagnosis' }
 if ($BlockSkip4K) { $arguments += '--block-skip-4k' }
 # Case 14 on WARP at 4K (the CPU, no GPU ticket): every word of the writes builds exact.
