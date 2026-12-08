@@ -1561,6 +1561,9 @@
   (J4 / SG1 / SG2 per d_sound 7, R-1554 pairs, campaign click + End Turn fallbacks) -> [x] 19:5x B11 TOUCH1 READY (205 /
   246 min, <= 77 GB, dry runs exit 0). [ ] A12 for tool9 (menu picture, -CampClick / -EndTurnClick; CAMPW blocked till
   then). [ ] -TipOffKeys list when the final build is known. Running: r1596_1208 + pfx_1208 (R-1597 / R-1598 design).
+- [x] 19:57 R1596 READY (d_r1596_1208.md 98eda960): refusal by generated group (72 groups), the row stays in while one
+  group is in; R-1548 P3 unblocked; lands as c8b; code Fable Medium 110 / 220; 3 ATN questions answered by coord picks
+  (yes / before R-1548 / yes; ATN may overrule). [ ] critic after the account switch. [ ] tool9 A12 running.
 
 ## Working with ATN
 - Very short answers, short code comments. Deliver changed files as a zip in `C:\Users\arshi\Downloads` (game folder
