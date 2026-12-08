@@ -743,7 +743,7 @@ int wmain(int argc, wchar_t** argv) {
            "to it, the half's site the game's");
     if (plugin.game_started != nullptr) {
       plugin.game_started(&api);
-      Expect(plugin.block->rows_changed.load() == 0 && Logged("game started: 21 sites unchanged")
+      Expect(plugin.block->rows_changed.load() == 0 && Logged("game started: 72 sites unchanged")
                  && !Logged("changed after we patched it"),
              "game start: the written site and both held ranges are unchanged (our own jump is not a change)");
       // Each change after the init is seen at game start, in the range's site's words: a byte of the half's function
@@ -760,7 +760,7 @@ int wmain(int argc, wchar_t** argv) {
         return (plugin.block->rows_changed.load() & GAME_CODE) != 0;
       };
       Expect(changed_at_start(HALF_RANGE.hi - 1) && logged_line(changed_line(HALF_SITE))
-                 && !logged_line(changed_line(ROWS_SITE)) && Logged("game started: 21 sites unchanged"),
+                 && !logged_line(changed_line(ROWS_SITE)) && Logged("game started: 72 sites unchanged"),
              "game start: a changed byte of the half's function is seen");
       Expect(changed_at_start(HALF_SITE.address) && logged_line(changed_line(HALF_SITE))
                  && !logged_line(changed_line(ROWS_SITE)),
@@ -769,7 +769,7 @@ int wmain(int argc, wchar_t** argv) {
                  && !logged_line(changed_line(HALF_SITE)),
              "game start: a changed byte of the sprite rows' range is seen");
       Expect(changed_at_start(ROWS_SITE.address + 1) && logged_line(changed_line(ROWS_SITE))
-                 && !logged_line(changed_line(HALF_SITE)) && Logged("game started: 20 sites unchanged"),
+                 && !logged_line(changed_line(HALF_SITE)) && Logged("game started: 71 sites unchanged"),
              "game start: our changed jump is seen, once");
     }
   }
@@ -963,7 +963,7 @@ int wmain(int argc, wchar_t** argv) {
   const auto window_run = [&](size_t index, std::array<uint32_t, 2> inputs, CpuState in, uint16_t control_word) {
     const CallSite& call = CALL_SITES[index];
     in.gpr[RSP] = arena_at(ARENA_RSP);
-    for (size_t input = 0; input < ((call.form == FORM_SINCOS) ? 1U : 2U); ++input) {
+    for (size_t input = 0; input < ((call.form == FORM_SINCOS || call.form == FORM_SIN) ? 1U : 2U); ++input) {
       std::memcpy(arena.bytes.data() + ARENA_RSP + call.words[input], &inputs[input], sizeof(uint32_t));
     }
     const Arena before = arena;
@@ -1001,13 +1001,14 @@ int wmain(int argc, wchar_t** argv) {
     }
     return result;
   };
-  // An input of each form's fast path (atan2 y, x; sincos x; atan_i16 y, the int16 in its slot's dword), one of an
+  // An input of each form's fast path (atan2 y, x; sincos x; atan_i16 y, the int16 in its slot's dword; sin x), one of an
   // input class the kernel leaves to the game's instructions (a NaN; more than 128), and the fast path's with
   // atan_i16's int16 not 1, which is the game's instructions too.
   using MathsInputs = std::array<std::array<uint32_t, 2>, FORM_COUNT>;
-  constexpr MathsInputs MATHS_FAST = {{{0x3f800000, 0xc0000000}, {0x3f800000, 0}, {0x3f800000, 1}}};
-  constexpr MathsInputs MATHS_CLASS = {{{0x7fc00000, 0x3f800000}, {0x43480000, 0}, {0x7fc00000, 1}}};
-  constexpr MathsInputs MATHS_OTHER_INT = {{MATHS_FAST[FORM_ATAN2], MATHS_FAST[FORM_SINCOS], {0x3f800000, 2}}};
+  constexpr MathsInputs MATHS_FAST = {{{0x3f800000, 0xc0000000}, {0x3f800000, 0}, {0x3f800000, 1}, {0x3f800000, 0}}};
+  constexpr MathsInputs MATHS_CLASS = {{{0x7fc00000, 0x3f800000}, {0x43480000, 0}, {0x7fc00000, 1}, {0x43480000, 0}}};
+  constexpr MathsInputs MATHS_OTHER_INT = {
+      {MATHS_FAST[FORM_ATAN2], MATHS_FAST[FORM_SINCOS], {0x3f800000, 2}, MATHS_FAST[FORM_SIN]}};
   constexpr uint32_t MXCSR_ROUND_DOWN = 0x3f80;
   const MathsMutant* mutant = nullptr;
   if (argc > 4 && std::wcscmp(argv[3], L"-mutant") == 0) {
@@ -1144,17 +1145,17 @@ int wmain(int argc, wchar_t** argv) {
       for (const ContractPath& contract :
            {ContractPath{.what = "maths, state: the fast path leaves everything but the result as the game's bytes do",
                          .inputs = MATHS_FAST,
-                         .path = {'f', 'f', 'f'}},
+                         .path = {'f', 'f', 'f', 'f'}},
             ContractPath{.what = "maths, state: an input class left to the game's instructions does",
                          .inputs = MATHS_CLASS,
-                         .path = {'c', 'c', 'c'}},
+                         .path = {'c', 'c', 'c', 'c'}},
             ContractPath{.what = "maths, state: a call with SSE rounding down, left to the game's instructions, does",
                          .inputs = MATHS_FAST,
                          .mxcsr = MXCSR_ROUND_DOWN,
-                         .path = {'g', 'g', 'g'}},
+                         .path = {'g', 'g', 'g', 'g'}},
             ContractPath{.what = "maths, state: atan_i16 with its int16 not 1, left to the game's instructions, does",
                          .inputs = MATHS_OTHER_INT,
-                         .path = {'f', 'f', 'c'}}}) {
+                         .path = {'f', 'f', 'c', 'f'}}}) {
         bool kept = true;
         for (size_t index = 0; index < CALL_SITES.size(); ++index) {
           for (int iteration = 0; iteration < 32; ++iteration) {
@@ -1200,7 +1201,7 @@ int wmain(int argc, wchar_t** argv) {
             GateState{.mxcsr = 0x1d80, .path = 'g'}, GateState{.control_word = 0x067f, .path = 'g'},
             GateState{.control_word = 0x0a7f, .path = 'g'}, GateState{.control_word = 0x0e7f, .path = 'g'},
             GateState{.control_word = 0x027b, .path = 'g'}}) {
-        for (const MathsForm form : {FORM_ATAN2, FORM_SINCOS, FORM_ATAN_I16}) {
+        for (const MathsForm form : {FORM_ATAN2, FORM_SINCOS, FORM_ATAN_I16, FORM_SIN}) {
           CpuState in = plain;
           in.mxcsr = state.mxcsr;
           const WindowRun window = window_run(first_of(form), MATHS_FAST[form], in, state.control_word);
@@ -1219,8 +1220,8 @@ int wmain(int argc, wchar_t** argv) {
       Expect(gate_right, "maths, the FP gate: nearest and masked runs the fast path, any other state the game's "
                          "instructions with its words latched; the same floats and state either way");
 
-      // The edge classes: every pair (atan2) and every one (sincos; atan_i16 with its int16 1, 2, 0, -1 and a 1 under
-      // other bits of its slot's dword) of both zeros, the smallest and largest denormal and normal floats, the
+      // The edge classes: every pair (atan2) and every one (sincos; sin; atan_i16 with its int16 1, 2, 0, -1 and a 1
+      // under other bits of its slot's dword) of both zeros, the smallest and largest denormal and normal floats, the
       // neighbours of 1, 2^-30 and 128, both infinities and NaNs of both kinds; and atan2's zero table (a zero in
       // either place) on the fast path.
       constexpr std::array<uint32_t, 22> EDGES = {
@@ -1237,6 +1238,11 @@ int wmain(int argc, wchar_t** argv) {
             std::printf("    sincos x 0x%08x: differs in %s\n", y | sign_y, one.differs);
           }
           edges_right = edges_right && one.differs == nullptr;
+          const WindowRun sine = window_run(first_of(FORM_SIN), {y | sign_y, 0}, plain, CONTROL_WORD_DEFAULT);
+          if (edges_right && sine.differs != nullptr) {
+            std::printf("    sin x 0x%08x: differs in %s\n", y | sign_y, sine.differs);
+          }
+          edges_right = edges_right && sine.differs == nullptr;
           for (const uint32_t number : {1U, 2U, 0U, 0xffffU, 0x10001U}) {
             const WindowRun counted =
                 window_run(first_of(FORM_ATAN_I16), {y | sign_y, number}, plain, CONTROL_WORD_DEFAULT);
@@ -1322,7 +1328,7 @@ int wmain(int argc, wchar_t** argv) {
 
       // 2^20 inputs a form, strided over all float bits (atan2's x by a multiplicative hash of the count, atan_i16's
       // int16 1).
-      for (const MathsForm form : {FORM_ATAN2, FORM_SINCOS, FORM_ATAN_I16}) {
+      for (const MathsForm form : {FORM_ATAN2, FORM_SINCOS, FORM_ATAN_I16, FORM_SIN}) {
         uint32_t differing = 0;
         uint32_t fast = 0;
         for (uint32_t count = 0; count < (uint32_t{1} << 20); ++count) {
@@ -1727,7 +1733,7 @@ int wmain(int argc, wchar_t** argv) {
         CpuState in = random_state();
         window_run(0, MATHS_FAST[CALL_SITES[0].form], in, CONTROL_WORD_DEFAULT);
         Expect(tick_once() && tick_once()
-                   && std::ranges::count(log_lines, "renodx_attila64: game code: x87 maths used (atan2 1, sincos 0, atan_i16 0)") == 1
+                   && std::ranges::count(log_lines, "renodx_attila64: game code: x87 maths used (atan2 1, sincos 0, atan_i16 0, sin 0)") == 1
                    && !Logged("x87 maths found"),
                "maths, latches: the form whose fast path stored is said at the next battle tick, in one line");
         in.mxcsr = MXCSR_ROUND_DOWN;

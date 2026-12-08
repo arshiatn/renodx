@@ -666,16 +666,14 @@ int wmain(int argc, wchar_t** argv) {
   Expect(VERSION == 2 && BlockBytes(0) == 0 && BlockBytes(1) == 40 && BlockBytes(2) == 216 && sizeof(Block) == 216,
          "block: v1 is 40 bytes, v2 216");
   {
-    uint64_t labels_seen = 0;  // a bit per label: 32 labels and more
     bool labels_ok = true;
     for (size_t index = 0; index < SITES.size(); ++index) {
       const Site& site = SITES[index];
-      labels_ok = labels_ok && site.label == index && (labels_seen & (1ull << site.label)) == 0
+      labels_ok = labels_ok && site.label == index
                   && (REPLACEMENTS[site.label] != nullptr) == (site.kind == SITE_HOOK || site.kind == SITE_MID)
                   && (MID_SITE_GATES[site.label].word != nullptr) == (site.kind == SITE_MID);
-      labels_seen |= 1ull << site.label;
     }
-    Expect(labels_ok && labels_seen == (1ull << LABEL_COUNT) - 1u && SITES.size() == LABEL_COUNT,
+    Expect(labels_ok && SITES.size() == LABEL_COUNT,
            "labels: one per site in label order, a hook for each hook and mid-function site (its gate for that "
            "one) and none for a patch site or a hand-made stub's");
     Expect(REPLACEMENTS[LABEL_PACK_ENTRY] == reinterpret_cast<void*>(&PackEntry)

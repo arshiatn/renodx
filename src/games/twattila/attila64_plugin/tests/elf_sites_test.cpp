@@ -143,6 +143,11 @@ int wmain(int argc, wchar_t** argv) {
         const bool fpatan = opcode(0xf3);
         const int32_t result = slot(FSTP);
         shape = fpatan && call.word_count == 2 && y == call.words[0] && x == call.words[1] && result == y;
+      } else if (call.form == FORM_SIN) {
+        const int32_t in = slot(FLD);
+        const bool fsin = opcode(0xfe);
+        const int32_t result = slot(FSTP);
+        shape = fsin && call.word_count == 1 && in == call.words[0] && result == in;
       } else {
         const int32_t in = slot(FLD);
         const bool fsincos = opcode(0xfb);
