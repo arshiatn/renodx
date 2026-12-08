@@ -1745,6 +1745,12 @@ class RtScene12 {
   // A GPU fault or hang (Windows' timeout detection) removed the device: nothing runs on it again.
   [[nodiscard]] HRESULT RemovedReason() const { return device_ ? device_->GetDeviceRemovedReason() : S_OK; }
   [[nodiscard]] bool Removed() const { return FAILED(RemovedReason()); }
+  // The GPU harness's RENODX_TW_TEST_REMOVAL: the device removed as a GPU hang removes it.
+  void TestRemove() {
+    if (ComPtr<ID3D12Device5> device5; SUCCEEDED(device_.As(&device5))) {
+      device5->RemoveDevice();
+    }
+  }
   // Removed, or a request could not be recorded: nothing of it ran but the scene's state says it did (new BLASes, cluster
   // sets' data), and a list that failed its Close never resets (debug36: one effect gone for six minutes, then a GPU
   // reset). main.cpp makes a new scene either way.
@@ -4227,11 +4233,21 @@ class RtScene12 {
   bool Trace(const dlaa_bridge::Shared& shared, uint32_t version, std::span<const uint8_t> cluster_data) {
     di_ok_ = 0;  // a trace skipped or failed before its DI: none ran
     if (!visibility_) return false;
-    // The GPU harness's RENODX_TW_TEST_REMOVAL: the device removed at the process's third trace, as a GPU hang removes it
-    // (main.cpp starts a new one).
+    // The GPU harness's RENODX_TW_TEST_REMOVAL: main.cpp removed the device before the process's third trace (TestRemove).
+    // RENODX_TW_TEST_REMOVAL_LAG_MS=<ms>: that trace held that long here first, a late worker (R-1539's A/A lever).
     static uint32_t test_traces = 0;
     if (++test_traces == 3 && GetEnvironmentVariableW(L"RENODX_TW_TEST_REMOVAL", nullptr, 0) != 0) {
-      if (ComPtr<ID3D12Device5> device5; SUCCEEDED(device_.As(&device5))) device5->RemoveDevice();
+      if (std::array<wchar_t, 16> lag = {};
+          GetEnvironmentVariableW(L"RENODX_TW_TEST_REMOVAL_LAG_MS", lag.data(), static_cast<DWORD>(lag.size())) != 0) {
+        const DWORD lag_ms = std::wcstoul(lag.data(), nullptr, 10);
+        slow_report_ += std::format("{}[TW ray tracing] Test: the third trace held {} ms (RENODX_TW_TEST_REMOVAL_LAG_MS).",
+                                    slow_report_.empty() ? "" : "\n", lag_ms);
+        Sleep(lag_ms);
+      }
+#if defined(CONTROL_REMOVAL_ON_WORKER)
+      // R-1539's control (tests only, through RENODX_TW_CONTROL_DEFINES): removed here, on the worker, as before.
+      TestRemove();
+#endif
     }
     // The addon's profile (RT_PROFILE): its file made again at a recording's first trace.
     const bool profiling = (shared.rt_flags & dlaa_bridge::RT_PROFILE) != 0;
