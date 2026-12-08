@@ -1541,6 +1541,11 @@
   would fault; whole-row refusal) -> new row R-1596 per-site refusal; R-1547 critic GO WITH 6 MUST + the joint slot
   ruling (FORMS append-only in landing order); R-1552 critic GO WITH 4 MUST. [ ] fix rounds + Fable Medium code on ATN's go.
 - [ ] Next launches wait for ATN's go (launch queue: all_plans_1127.md R-1542 note 18:32); no agent running at 19:00.
+- [x] 19:05 ATN's new agent rule: this account does only Opus / Sonnet work (CPU plan first, GPU too); every Fable step
+  waits for his account switch; max 2 Opus subagents at once, Sonnet extra only when needed; he says when the cap goes.
+- [ ] 19:05 running: f1547_1208 (R-1547 fix round 1) + f1554_1208 (R-1554 fix round 1), Opus High. Next Opus slots:
+  tool9_1208, b9p b11 touch-up, R4r3 (GPU), R-1552 fix round, R-1548 round 2 + R-1596, R-1595, merges, R-876, R-045.
+- [x] 19:03 w9har_1208's leftover wait loop stopped (its verdict file never prints RESULT); stray 4.6 GB REPL output deleted.
 
 ## Working with ATN
 - Very short answers, short code comments. Deliver changed files as a zip in `C:\Users\arshi\Downloads` (game folder
