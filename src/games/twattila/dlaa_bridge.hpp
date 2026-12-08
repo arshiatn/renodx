@@ -306,7 +306,7 @@ struct Bridge {
   struct Opening {
     bool active = false;
     RequestKind kind = EVALUATE;
-    uint64_t since = 0;      // QueryUnbiasedInterruptTime (100 ns; a PC's sleep not counted)
+    uint64_t since = 0;      // its request's QueryUnbiasedInterruptTime (100 ns; a PC's sleep not counted)
     bool owe_empty = false;  // a Release(true) came: the empty set goes after the late answer
     bool orphaned = false;   // a Release came: its set's fence went, nothing of the late answer is waited for
   };
@@ -314,7 +314,7 @@ struct Bridge {
   bool open_latch = false;  // RENODX_TW_OPEN_LATCH=1 (read by Start): no opening; every request's answer 20 s, then off
   // The late answer's history reset, once for the next evaluation and once for the next present (by RequestKind).
   std::array<bool, REQUEST_KINDS> reset_after_opening = {};
-  uint64_t last_open_ms = 0;  // the last opening's time (harnesses)
+  uint64_t last_open_ms = 0;  // the last opening's time, its request to its late answer (harnesses)
   // R-899's HDR screenshot under way (Screenshot): the swap chain's copy, the query that says the game's GPU made it,
   // whether the helper has it and since when (GetTickCount64).
   struct Shot {
@@ -1325,12 +1325,14 @@ bool Request(ID3D11DeviceContext* context, RequestKind kind, Fill&& fill) {
   }
   // Waited for: the first after new shared objects may start NVIDIA's features (Streamline and DLSS-G: seconds when cold).
   const int64_t answer_ticks_before = bridge.answer_ticks;
+  // An opening's time starts with its request: its first OPEN_FIRST_MS block counts (the log's and harnesses' open time,
+  // the budget).
+  ULONGLONG asked = 0;
+  QueryUnbiasedInterruptTime(&asked);
   const Answered answered = Answer(may_open ? OPEN_FIRST_MS : 20000, may_open);
   if (kind == PRESENT_FRAME) bridge.present_answer_ticks += bridge.answer_ticks - answer_ticks_before;
   if (answered == Answered::BUSY) {
-    ULONGLONG since = 0;
-    QueryUnbiasedInterruptTime(&since);
-    bridge.opening = {.active = true, .kind = kind, .since = since};
+    bridge.opening = {.active = true, .kind = kind, .since = asked};
     renodx::utils::log::w("[Total War] DLAA: the helper is still opening (first start after an update?): frames go on without it until it answers.");
     return false;
   }
