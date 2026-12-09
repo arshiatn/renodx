@@ -1859,6 +1859,8 @@
 
 - 12-09 18:31 coord: ATN: Faster Scenery List Sort ON for all 7 windows (R-1600); cs1 pair IN b11 (+18 min). Fable limit hit ~18:38: v3, c11b prep, c17a1 stopped (resume with SendMessage after 00:00 once ATN lifts the pause). Quiet block: B-1 PASS (c10 go), R-1556 C wins (c15 go), c12a S-K4 FAIL (asked ATN: K off per bar?), LOS + pb3 gates now skip dead 0-thread test exes, LOS re-queued. c12b Opus review APPROVE (3 SHOULD).
 
+- 12-09 19:20 coord: ATN: never disk E (C and D only; memory feedback_no_disk_e); R-930's run used E: once (ATN: let it finish), script now on D:. ATN: all K stay on + a b11 K pair. Quiet block done: R-930 FAIL (B2 +0.02-0.03 ms, B3 battle +117 MB: 64 lights = option only, numbers to ATN), c12b S-B / S-C PASS, S-FM PASS (c13 DR0 go), pfx decisions (c16b go), pool K 8 PASS, LOS recorded, R-1536 + nrdlook gates PASS -> merged into a temp hab worktree (compile check before push), B-3 FAIL (c9c to ATN), S-H FAIL (c12c to ATN), pb3 INVALID (c11a reads it). M6-U2 floor 18 -> 15 GB, re-queued. R-907 part A still running. No new subagents until ATN lifts the pause.
+
 ## Working with ATN
 - Very short answers, short code comments. Deliver changed files as a zip in `C:\Users\arshi\Downloads` (game folder
   at the zip root). Never push upstream. ATN tests in game and sends `ReShade.log` (next to `Ryse.exe`).
