@@ -16,6 +16,7 @@
 #include <vector>
 
 #include "src/utils/resource_upgrade.hpp"
+#include "test/tw_view_filter/no_dialogs.hpp"
 
 namespace view_filter_test {
 namespace res = renodx::utils::resource;
