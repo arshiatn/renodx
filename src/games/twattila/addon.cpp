@@ -54,6 +54,7 @@
 #include "./graphics_hooks.hpp"
 #include "./anti_aliasing.hpp"
 #include "./ao_pass.hpp"
+#include "./attila64_plugin/cpu_isa.hpp"
 #include "./attila64_plugin_link.hpp"
 #include "./buffer_pool.hpp"
 #include "./cpu_sets.hpp"
@@ -1825,6 +1826,13 @@ float list_warm_row = 1.f;
 // Sound Guard (the port only, on: a fix): the sound guard row's relay at the next start, through the engine plugin
 // (attila64_plugin_link::MirrorSwitch). On as the plugin's key.
 float sound_guard_row = 1.f;
+// AVX2 Game Code, Faster Line Of Sight, Faster Fatigue Lookups and Faster Soldier Pool (the port only): the game code
+// row's own pieces at the next start, through the engine plugin (attila64_plugin_link::MirrorSwitch). As the plugin's
+// keys: AVX2 Game Code and Faster Soldier Pool on, the other two off until their in-game bars pass.
+float game_code_avx2_row = 1.f;
+float los_lanes_row = 0.f;
+float fatigue_memo_row = 0.f;
+float soldier_pool_row = 1.f;
 // The restart notes' text: UI 4K Mod Compatibility's, and the port's audio and Loader Frame Cap notes.
 constexpr const char* RESTART_NOW = "Restart the game now to apply this!";
 // Parallel Effect Update (Experimental, off): effect_update.hpp, the game's effect update on the worker pool. Parallel Effect Spawns
@@ -2499,6 +2507,14 @@ void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchain* swap
                                                    list_warm_row != 0.f);
       twattila::attila64_plugin_link::MirrorSwitch(twattila::attila64_plugin_link::RestartSwitch::SOUND_GUARD,
                                                    sound_guard_row != 0.f);
+      twattila::attila64_plugin_link::MirrorSwitch(twattila::attila64_plugin_link::RestartSwitch::GAME_CODE_AVX2,
+                                                   game_code_avx2_row != 0.f);
+      twattila::attila64_plugin_link::MirrorSwitch(twattila::attila64_plugin_link::RestartSwitch::LOS_LANES,
+                                                   los_lanes_row != 0.f);
+      twattila::attila64_plugin_link::MirrorSwitch(twattila::attila64_plugin_link::RestartSwitch::FATIGUE_MEMO,
+                                                   fatigue_memo_row != 0.f);
+      twattila::attila64_plugin_link::MirrorSwitch(twattila::attila64_plugin_link::RestartSwitch::SOLDIER_POOL,
+                                                   soldier_pool_row != 0.f);
       // The scale rows' hooks, folded as the 32-bit hooks fold them (graphics_hooks.hpp OnUnitDistances, its battle
       // budget 1 until Big Battle Fix; engine_code.hpp's 1 / Model Detail squared); the other scales neutral.
       std::array<float, plugin::SCALE_COUNT> scales = plugin::NEUTRAL_SCALES;
@@ -3989,7 +4005,8 @@ void ConfigureAddon() {
                     });
     // The restart-only on / off rows and their restart notes (the plugin reads their [Attila64Plugin.Values] keys at
     // its init: attila64_plugin_link::MirrorSwitch): each shown while the plugin offers its row. The graphics preset
-    // buttons leave them alone.
+    // buttons leave them alone. An AVX2 row (`avx2`) is hidden where the CPU lacks AVX2 and greyed with IsaRowFor's
+    // tooltip where Windows keeps its state off (read once).
     struct SwitchRow {
       const char* key = nullptr;
       float* binding = nullptr;
@@ -3998,9 +4015,15 @@ void ConfigureAddon() {
       const char* tooltip = nullptr;
       PluginRow plugin_row = PluginRow::NONE;
       twattila::attila64_plugin_link::RestartSwitch restart_switch = twattila::attila64_plugin_link::RestartSwitch::COUNT;
+      std::function<bool()> is_enabled = nullptr;
+      bool avx2 = false;
     };
-    const auto add_switch_row = [&cpu_rows, RESTART_TINT](const SwitchRow& row) {
-      const auto shown = [plugin_row = row.plugin_row] { return GameCodeRowShown(plugin_row); };
+    namespace cpu_isa = twattila::attila64_plugin::cpu_isa;
+    const cpu_isa::IsaRow avx2_row = cpu_isa::IsaRowFor(cpu_isa::SupportedIsa(cpu_isa::ReadCpuFeatures()).avx2);
+    const auto add_switch_row = [&cpu_rows, RESTART_TINT, avx2_row](const SwitchRow& row) {
+      const auto shown = [plugin_row = row.plugin_row, isa_shown = !row.avx2 || avx2_row.shown] {
+        return isa_shown && GameCodeRowShown(plugin_row);
+      };
       cpu_rows.insert(cpu_rows.end(),
                       {
                           new renodx::utils::settings::Setting{
@@ -4010,8 +4033,9 @@ void ConfigureAddon() {
                               .default_value = row.default_value,
                               .label = row.label,
                               .section = CPU_SECTION,
-                              .tooltip = row.tooltip,
+                              .tooltip = ((row.avx2 && !avx2_row.enabled) ? avx2_row.greyed_tooltip : row.tooltip),
                               .labels = {"Off", "On"},
+                              .is_enabled = row.is_enabled,
                               .is_visible = shown,
                           },
                           new renodx::utils::settings::Setting{
@@ -4025,6 +4049,56 @@ void ConfigureAddon() {
                           },
                       });
     };
+    // The game code row's pieces, after it: greyed while Faster Game CPU Code is off (the plugin then writes none of
+    // them), Faster Line Of Sight also while AVX2 Game Code is off or unusable.
+    add_switch_row({
+        .key = "GameCodeAvx2",
+        .binding = &game_code_avx2_row,
+        .default_value = 1.f,
+        .label = "AVX2 Game Code (restart)",
+        .tooltip = "Lets the faster game code use AVX2 on CPUs that have it.\nApplies after a restart.",
+        .plugin_row = PluginRow::GAME_CODE,
+        .restart_switch = twattila::attila64_plugin_link::RestartSwitch::GAME_CODE_AVX2,
+        .is_enabled = [enabled = avx2_row.enabled] { return enabled && engine_code_row != 0.f; },
+        .avx2 = true,
+    });
+    add_switch_row({
+        .key = "LineOfSightLanes",
+        .binding = &los_lanes_row,
+        .default_value = 0.f,
+        .label = "Faster Line Of Sight (restart)",
+        .tooltip = "Speeds up the game's visibility checks with AVX2. Same results.\n"
+                   "Needs AVX2 Game Code. Applies after a restart.",
+        .plugin_row = PluginRow::GAME_CODE,
+        .restart_switch = twattila::attila64_plugin_link::RestartSwitch::LOS_LANES,
+        .is_enabled =
+            [enabled = avx2_row.enabled] {
+              return enabled && engine_code_row != 0.f && game_code_avx2_row != 0.f;
+            },
+        .avx2 = true,
+    });
+    add_switch_row({
+        .key = "FatigueMemo",
+        .binding = &fatigue_memo_row,
+        .default_value = 0.f,
+        .label = "Faster Fatigue Lookups (restart)",
+        .tooltip = "Remembers the game's fatigue lookups instead of searching again. Same results.\n"
+                   "Applies after a restart.",
+        .plugin_row = PluginRow::GAME_CODE,
+        .restart_switch = twattila::attila64_plugin_link::RestartSwitch::FATIGUE_MEMO,
+        .is_enabled = [] { return engine_code_row != 0.f; },
+    });
+    add_switch_row({
+        .key = "SoldierPool",
+        .binding = &soldier_pool_row,
+        .default_value = 1.f,
+        .label = "Faster Soldier Pool (restart)",
+        .tooltip = "Lets the game's threads hand out soldier memory without waiting on each other. Same results.\n"
+                   "Applies after a restart.",
+        .plugin_row = PluginRow::GAME_CODE,
+        .restart_switch = twattila::attila64_plugin_link::RestartSwitch::SOLDIER_POOL,
+        .is_enabled = [] { return engine_code_row != 0.f; },
+    });
     add_switch_row({
         .key = "SkipSpriteShadowBuilds",
         .binding = &sprite_shadow_build_row,

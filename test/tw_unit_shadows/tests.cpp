@@ -1652,10 +1652,13 @@ int main(int argc, char** argv) {
       CHECK(!link::AnimationPagesPending());
       // The on / off switch keys (MirrorSwitch, their rows offered), read once as the plugin reads them:
       // SpriteShadowBuild on only at exactly 1 (0x1 and +1 are 1; 2 and 0X1, no such prefix, are not), ParallelNodeClears,
-      // ListWarm and SoundGuard on when absent or any number but 0 (text and 0X1 read as 0). The row against this start's
-      // is written as a plain number with one line and pending; back at this start's, written again and not pending.
+      // ListWarm and SoundGuard on when absent or any number but 0 (text and 0X1 read as 0), and the game code row's
+      // GameCodeAvx2, LineOfSightLanes, FatigueMemo and SoldierPool with the plugin's defaults when absent. The row
+      // against this start's is written as a plain number with one line and pending; back at this start's, written
+      // again and not pending.
       const auto switch_bits = plugin::RowBit(plugin::ROW_SPRITE_SHADOWS) | plugin::RowBit(plugin::ROW_NODE_CLEARS)
-                               | plugin::RowBit(plugin::ROW_LIST_WARM) | plugin::RowBit(plugin::ROW_SOUND_GUARD);
+                               | plugin::RowBit(plugin::ROW_LIST_WARM) | plugin::RowBit(plugin::ROW_SOUND_GUARD)
+                               | plugin::RowBit(plugin::ROW_GAME_CODE);
       scale_block.rows_applied |= switch_bits;
       scale_block.rows_tried |= switch_bits;
       const auto switch_key = [](const std::string& entry) {
@@ -1681,6 +1684,10 @@ int main(int argc, char** argv) {
       constexpr auto NODE = link::RestartSwitch::PARALLEL_NODE_CLEARS;
       constexpr auto WARM = link::RestartSwitch::LIST_WARM;
       constexpr auto SOUND = link::RestartSwitch::SOUND_GUARD;
+      constexpr auto AVX2 = link::RestartSwitch::GAME_CODE_AVX2;
+      constexpr auto LOS = link::RestartSwitch::LOS_LANES;
+      constexpr auto MEMO = link::RestartSwitch::FATIGUE_MEMO;
+      constexpr auto POOL = link::RestartSwitch::SOLDIER_POOL;
       for (const auto& [restart_switch, name, text, on_at_start] : std::initializer_list<SwitchCase>{
                {SPRITE, "SpriteShadowBuild", nullptr, false}, {SPRITE, "SpriteShadowBuild", "1", true},
                {SPRITE, "SpriteShadowBuild", "0x1", true}, {SPRITE, "SpriteShadowBuild", "+1", true},
@@ -1690,7 +1697,10 @@ int main(int argc, char** argv) {
                {NODE, "ParallelNodeClears", "0X1", false}, {NODE, "ParallelNodeClears", "abc", false},
                {WARM, "ListWarm", nullptr, true}, {WARM, "ListWarm", "0", false}, {WARM, "ListWarm", "0x1", true},
                {SOUND, "SoundGuard", nullptr, true}, {SOUND, "SoundGuard", "0", false}, {SOUND, "SoundGuard", "2", true},
-               {SOUND, "SoundGuard", "abc", false}}) {
+               {SOUND, "SoundGuard", "abc", false}, {AVX2, "GameCodeAvx2", nullptr, true},
+               {AVX2, "GameCodeAvx2", "0", false}, {LOS, "LineOfSightLanes", nullptr, false},
+               {LOS, "LineOfSightLanes", "1", true}, {MEMO, "FatigueMemo", nullptr, false}, {MEMO, "FatigueMemo", "2", true},
+               {POOL, "SoldierPool", nullptr, true}, {POOL, "SoldierPool", "0", false}}) {
         const std::string entry = std::string("Attila64Plugin.Values|") + name;
         switch_start(entry, text);
         link::MirrorSwitch(restart_switch, !on_at_start);
@@ -1714,6 +1724,14 @@ int main(int argc, char** argv) {
       CHECK(switch_key(node_entry) == "0" && logged.empty() && !link::SwitchPending(NODE));
       scale_block.rows_changed.store(0);
       config.erase(node_entry);
+      // A game code piece the same way: its key left alone while the game code row is not offered.
+      const std::string pool_entry = "Attila64Plugin.Values|SoldierPool";
+      switch_start(pool_entry, "0");
+      scale_block.rows_changed.store(plugin::RowBit(plugin::ROW_GAME_CODE));
+      link::MirrorSwitch(POOL, true);
+      CHECK(switch_key(pool_entry) == "0" && logged.empty() && !link::SwitchPending(POOL));
+      scale_block.rows_changed.store(0);
+      config.erase(pool_entry);
       // The install section is never written (SoundGuard is a [Attila64Plugin.Values] key; the plugin's install key
       // [Attila64Plugin] SoundGuard stays the player's own).
       CHECK(std::ranges::none_of(config | std::views::keys,
@@ -1730,9 +1748,11 @@ int main(int argc, char** argv) {
           "written again, one line per write, its own pending flag in both directions, left alone while its row is not "
           "offered; the detach resets the mirror and keeps this start's key\n");
       std::printf(
-          "7f switches: SpriteShadowBuild (exactly 1), ParallelNodeClears, ListWarm and SoundGuard (absent or not 0) read "
-          "once as the plugin reads them (signs, prefixes, text), written back as the row's number, one line per write, "
-          "their own pending flags, left alone while their row is not offered; [Attila64Plugin] never written\n");
+          "7f switches: SpriteShadowBuild (exactly 1), ParallelNodeClears, ListWarm and SoundGuard (absent or not 0), and "
+          "the game code row's GameCodeAvx2, LineOfSightLanes, FatigueMemo and SoldierPool (absent: the plugin's "
+          "defaults) read once as the plugin reads them (signs, prefixes, text), written back as the row's number, one "
+          "line per write, their own pending flags, left alone while their row is not offered; [Attila64Plugin] never "
+          "written\n");
       std::printf(
           "7f scale rows: a scale stored on a change, its bit while not neutral and its row offered (not offered: none; "
           "grass 19-21 by the grass row alone, campaign trees 18, sprites 22-23, a sprite scale not finite and above 0 sent as 0), "

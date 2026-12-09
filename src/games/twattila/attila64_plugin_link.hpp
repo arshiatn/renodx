@@ -73,7 +73,17 @@ inline constexpr bool CONTACT_SPLIT_DEFAULT =
 inline constexpr bool HAND_OVER_ROW_MEASURED = false;
 
 // The restart-only on / off rows whose [Attila64Plugin.Values] key the plugin reads at its init (MirrorSwitch).
-enum class RestartSwitch : uint8_t { SPRITE_SHADOW_BUILD, PARALLEL_NODE_CLEARS, LIST_WARM, SOUND_GUARD, COUNT };
+enum class RestartSwitch : uint8_t {
+  SPRITE_SHADOW_BUILD,
+  PARALLEL_NODE_CLEARS,
+  LIST_WARM,
+  SOUND_GUARD,
+  GAME_CODE_AVX2,
+  LOS_LANES,
+  FATIGUE_MEMO,
+  SOLDIER_POOL,
+  COUNT
+};
 
 namespace internal {
 
@@ -142,6 +152,10 @@ inline constexpr auto SPRITE_SHADOW_BUILD_KEY = Narrow(plugin::INI_SPRITE_SHADOW
 inline constexpr auto PARALLEL_NODE_CLEARS_KEY = Narrow(plugin::INI_PARALLEL_NODE_CLEARS);
 inline constexpr auto LIST_WARM_KEY = Narrow(plugin::INI_LIST_WARM);
 inline constexpr auto SOUND_GUARD_KEY = Narrow(plugin::INI_SOUND_GUARD);
+inline constexpr auto GAME_CODE_AVX2_KEY = Narrow(plugin::INI_GAME_CODE_AVX2);
+inline constexpr auto LOS_LANES_KEY = Narrow(plugin::INI_LOS_LANES);
+inline constexpr auto FATIGUE_MEMO_KEY = Narrow(plugin::INI_FATIGUE_MEMO);
+inline constexpr auto SOLDIER_POOL_KEY = Narrow(plugin::INI_SOLDIER_POOL);
 
 // A restart-only engine value a row writes, by its slot's index: the row's Tweak points `value` at `bits`, where
 // engine_tweaks' Apply writes the slider's bits; the restart mirror copies them, clamped, into ReShade.ini.
@@ -207,6 +221,11 @@ static std::array<SwitchKey, static_cast<size_t>(RestartSwitch::COUNT)> switch_k
     {.name = LIST_WARM_KEY.data(), .row = plugin::ROW_LIST_WARM, .absent = plugin::LIST_WARM_DEFAULT},
     // The sound guard: no key is on, as the plugin reads it (lane P1's c8: 0 skips the relay, the row stays offered).
     {.name = SOUND_GUARD_KEY.data(), .row = plugin::ROW_SOUND_GUARD, .absent = 1},
+    // The game code row's own pieces: their keys are read only while that row is offered.
+    {.name = GAME_CODE_AVX2_KEY.data(), .row = plugin::ROW_GAME_CODE, .absent = plugin::GAME_CODE_AVX2_DEFAULT},
+    {.name = LOS_LANES_KEY.data(), .row = plugin::ROW_GAME_CODE, .absent = plugin::LOS_LANES_DEFAULT},
+    {.name = FATIGUE_MEMO_KEY.data(), .row = plugin::ROW_GAME_CODE, .absent = plugin::FATIGUE_MEMO_DEFAULT},
+    {.name = SOLDIER_POOL_KEY.data(), .row = plugin::ROW_GAME_CODE, .absent = plugin::SOLDIER_POOL_DEFAULT},
 }};
 // Under the mutex: the plugin's notices bits already logged.
 static uint32_t notices_logged = 0;
@@ -946,7 +965,8 @@ inline void MirrorAnimationPages(int pages) {
 }
 
 // Every present with Result() READY on a v2 block, beside MirrorRestartValues: a restart-only on / off row (Skip Sprite
-// Shadow Builds, Parallel Node Clears, List Warm, Sound Guard) for the next start into its ReShade.ini
+// Shadow Builds, Parallel Node Clears, List Warm, Sound Guard, and the game code row's AVX2 Game Code, Faster Line Of
+// Sight, Faster Fatigue Lookups and Faster Soldier Pool) for the next start into its ReShade.ini
 // [Attila64Plugin.Values] key, which the plugin reads at its init. Only while the plugin offers the row (a row that is not offered leaves its key
 // alone, as Faster Game CPU Code's). Read once (text that is no plain decimal number stays unmirrored and is written
 // back as 0 / 1), then written only when it differs, with one log line per write. Pending: the row against the key this
