@@ -4327,10 +4327,19 @@ class RtScene12 {
     LARGE_INTEGER cpu_start;
     QueryPerformanceCounter(&cpu_start);
     WaitFor(slot.value);
+    // O-HANG (a), R-948: no wait for the last trace, only for this slot's own last request (above). Its 12-09 soak passed
+    // (the must-hang control reset; no reset in 8 x 600 frames per arm, pools flat, CPU wait 20.3 -> 5.6 ms:
+    // tools\tw\testbin\scratch\ohang_1209\results_20261209_104012\verdict.txt). Test switch RENODX_TW_TEST_TRACE_WAIT_ON:
+    // the last trace done first, as before (ATN's debug36 reset was recorded over its sway or micromap passes, three
+    // requests a frame: the same slot).
+    static const bool trace_wait_on = GetEnvironmentVariableW(L"RENODX_TW_TEST_TRACE_WAIT_ON", nullptr, 0) != 0;
+    if (trace_wait_on) {
+      WaitFor(trace_value_);
+    }
 #if defined(TRACE_WAIT_OFF)
-    // O-HANG (a)'s lab arm (tests only, through RENODX_TW_CONTROL_DEFINES): no wait for the last trace, only for this
-    // slot's own last request (above). Its proof that it ran: the traces recorded while the last trace still ran, a Log
-    // Details line every 256 traces (0 of them where the slots alone order the traces: three requests a frame).
+    // O-HANG (a)'s overlap proof (tests only, through RENODX_TW_CONTROL_DEFINES; ohang_1209's g10_verdict.py reads its
+    // line): the traces recorded while the last trace still ran, a Log Details line every 256 traces (0 of them where the
+    // slots alone order the traces: three requests a frame).
     static uint32_t traces_unwaited = 0;
     static uint32_t traces_overlapped = 0;
     if (own_fence_->GetCompletedValue() < trace_value_) {
@@ -4340,10 +4349,6 @@ class RtScene12 {
       slow_report_ += std::format("{}[TW ray tracing] TRACE_WAIT_OFF: {} of {} traces recorded while the last ran.",
                                   (slow_report_.empty() ? "" : "\n"), traces_overlapped, traces_unwaited);
     }
-#else
-    // The last trace done first: recorded over its run the GPU reset at its sway or micromap passes (ATN's debug36). Three
-    // requests a frame bring that about (the same slot); with fewer the traces change slots (Light Bounce off).
-    WaitFor(trace_value_);
 #endif
 #if defined(RENODX_RECORDER)
     TakeJournalReads(&slot);
@@ -4388,14 +4393,9 @@ class RtScene12 {
                                     slow_report_.empty() ? "" : "\n", across, down, sizes[0], sizes[1], sizes[2], sizes[3], sizes[4], sizes[5], most);
       }
     }
-    // The last trace's placed instances (it is done: its slot's readback; TRACE_WAIT_OFF: once it is, else at a later
-    // trace, the count meanwhile the one before).
-#if defined(TRACE_WAIT_OFF)
-    const bool placed_done = placed_slot_ != SLOTS && own_fence_->GetCompletedValue() >= slots_[placed_slot_].value;
-#else
-    const bool placed_done = placed_slot_ != SLOTS;
-#endif
-    if (placed_done) {
+    // The last trace's placed instances, its slot's readback once it is done (else at a later trace, the count meanwhile
+    // the one before).
+    if (placed_slot_ != SLOTS && own_fence_->GetCompletedValue() >= slots_[placed_slot_].value) {
       placed_written_ = slots_[placed_slot_].left_out_data[LEFT_OUT_BYTES / 4];
       placed_slot_ = SLOTS;
     }
