@@ -10,12 +10,15 @@
 // resolver and contact pass (battle_step.hpp; they work without the add-on too). It also checks the game's engine
 // values for the add-on, writes the restart-only ones, sets the loader's frame cap (tweaks.hpp), writes the shadow map
 // sizes and cascade counts the add-on's keys ask for into the game's shadow setup, stores the animation cache's page
-// count the add-on's key asks for into the game's data, and puts hand-made stubs in front of game code and maths
-// kernels behind x87 windows (game_code.hpp: the same results, faster). The loader loads it from its plugins folder,
+// count the add-on's key asks for into the game's data, puts hand-made stubs in front of game code and maths kernels
+// behind x87 windows, and writes the game's square root calls as sqrtss in place (game_code.hpp: the same results,
+// faster). The loader loads it from its plugins folder,
 // after its own patches and before any game code runs; the add-on finds its block once ReShade loads it. Built by
 // build.ps1.
 
 #include <windows.h>
+
+#include <xmmintrin.h>
 
 #include <algorithm>
 #include <array>
@@ -127,6 +130,20 @@ std::array<AppliedSite, SITES.size()> applied_sites = {};
 uint8_t* maths_kernels = nullptr;
 const uintptr_t* maths_slots = nullptr;
 size_t maths_slot_count = 0;
+// The square root sites (sites.h): each table with the opcode the game holds at its sites (then the rel32 to
+// SQRT_PLT) and the bytes the game code row's last step writes there (game_code.hpp).
+struct SqrtTable {
+  std::span<const uint32_t> sites;
+  uint8_t game_opcode = 0;
+  std::array<uint8_t, game_code::SQRT_CALL_BYTES.size()> bytes = {};
+};
+inline constexpr std::array<SqrtTable, 2> SQRT_TABLES = {{
+    {.sites = SQRT_CALLS, .game_opcode = 0xe8, .bytes = game_code::SQRT_CALL_BYTES},
+    {.sites = SQRT_TAIL_JUMPS, .game_opcode = 0xe9, .bytes = game_code::SQRT_TAIL_BYTES},
+}};
+// How many of them init wrote, for the game-start check; 0 = none (the row out, the value 0, a first check that
+// failed).
+size_t sqrt_written = 0;
 
 // The engine rows (battle_step.hpp, hand_over.hpp): each with its switch in core_wanted, its lane of engine_status,
 // and the check of the game code its reasoning stands on, at init and again at the game's start.
@@ -907,6 +924,106 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
     maths_slots = nullptr;
     maths_slot_count = 0;
   }
+  // The game's calls of the C library's square root, each as sqrtss in place (game_code.hpp).
+  // The last write of ROW_GAME_CODE: no later step may refuse the row. So nothing here is ever put back.
+  // Each site stands alone (no shared code, slot or state): one whose bytes are not the game's is skipped and keeps
+  // calling the loader's function, whose result is the same.
+  if ((block.rows_applied & RowBit(ROW_GAME_CODE)) != 0) {
+    const size_t site_count = SQRT_CALLS.size() + SQRT_TAIL_JUMPS.size();
+    const auto game_bytes = [](const SqrtTable& table, uint32_t address) {
+      std::array<uint8_t, game_code::SQRT_CALL_BYTES.size()> bytes = {table.game_opcode};
+      const auto displacement = static_cast<int32_t>(SQRT_PLT - (address + bytes.size()));
+      std::memcpy(bytes.data() + 1, &displacement, sizeof(displacement));
+      return bytes;
+    };
+    const auto* image = reinterpret_cast<const uint8_t*>(GetModuleHandleW(nullptr));
+    const auto image_lo = reinterpret_cast<uintptr_t>(image);
+    const uintptr_t image_hi =
+        image_lo
+        + reinterpret_cast<const IMAGE_NT_HEADERS*>(image + reinterpret_cast<const IMAGE_DOS_HEADER*>(image)->e_lfanew)
+              ->OptionalHeader.SizeOfImage;
+    // What the game's calls reach: the loader binds the import's slot to its own function before it loads a plugin.
+    uintptr_t shim = 0;
+    std::memcpy(&shim, reinterpret_cast<const void*>(uintptr_t{SQRT_GOT}), sizeof(shim));
+    if (!game_code_wanted) {
+      size_t checked = 0;
+      for (const SqrtTable& table : SQRT_TABLES) {
+        for (const uint32_t address : table.sites) {
+          const auto expect = game_bytes(table, address);
+          if (std::memcmp(reinterpret_cast<const void*>(uintptr_t{address}), expect.data(), expect.size()) == 0) {
+            ++checked;
+          }
+        }
+      }
+      loader->log("renodx_attila64: game code: sqrt sites %zu of %zu checked (value 0)", checked, site_count);
+    } else if (std::memcmp(reinterpret_cast<const void*>(uintptr_t{SQRT_PLT}), SQRT_PLT_BYTES.data(),
+                           SQRT_PLT_BYTES.size())
+                   != 0
+               || shim < image_lo || shim >= image_hi) {
+      loader->log("renodx_attila64: game code: sqrt sites not written (sqrtf's PLT entry or slot is not the loader's)");
+    } else {
+      // The running loader's function must answer as sqrtss does, bit for bit, in the input classes where C libraries
+      // differ: both zeros, the denormal ends, the infinities, negative values, NaNs by sign, payload and quieting
+      // (any correctly rounded sqrtf agrees on the other positive values). It is a pure function of xmm0, the one the
+      // game calls at every site once it starts.
+      constexpr std::array<uint32_t, 16> PROBE_INPUTS = {0x00000000, 0x80000000, 0x3f800000, 0x40000000,
+                                                         0x40400000, 0x3f800001, 0x00000001, 0x007fffff,
+                                                         0x7f7fffff, 0x7f800000, 0xbf800000, 0xff800000,
+                                                         0x80000001, 0x7fc12345, 0xffc12345, 0x7f812345};
+      using SqrtFn = float(ATTILA64_GAME_CALL*)(float) noexcept;
+      bool shim_is_sqrtss = true;
+      for (const uint32_t probe_input : PROBE_INPUTS) {
+        // volatile: the square root is taken by the CPU at run time, under this thread's MXCSR as the loader's is; a
+        // compiler that worked it out at build time would use its own NaN rules.
+        volatile uint32_t input_bits = probe_input;
+        float input = 0.f;
+        const uint32_t run_time_bits = input_bits;
+        std::memcpy(&input, &run_time_bits, sizeof(input));
+        const float shim_result = reinterpret_cast<SqrtFn>(shim)(input);
+        const float sqrtss_result = _mm_cvtss_f32(_mm_sqrt_ss(_mm_set_ss(input)));
+        uint32_t shim_bits = 0;
+        uint32_t sqrtss_bits = 0;
+        std::memcpy(&shim_bits, &shim_result, sizeof(shim_bits));
+        std::memcpy(&sqrtss_bits, &sqrtss_result, sizeof(sqrtss_bits));
+        if (shim_bits == sqrtss_bits) continue;
+        loader->log("renodx_attila64: game code: sqrt sites not written (the loader's sqrtf gives %#x for %#x, sqrtss %#x)",
+                    shim_bits, run_time_bits, sqrtss_bits);
+        shim_is_sqrtss = false;
+        break;
+      }
+      if (shim_is_sqrtss) {
+        LARGE_INTEGER frequency = {};
+        LARGE_INTEGER write_start = {};
+        LARGE_INTEGER write_end = {};
+        QueryPerformanceFrequency(&frequency);
+        QueryPerformanceCounter(&write_start);
+        uint32_t first_skipped = 0;
+        for (const SqrtTable& table : SQRT_TABLES) {
+          for (const uint32_t address : table.sites) {
+            const auto expect = game_bytes(table, address);
+            if (api->patch(address, expect.data(), table.bytes.data(), table.bytes.size()) != 0) {
+              ++sqrt_written;
+            } else if (first_skipped == 0) {
+              first_skipped = address;
+            }
+          }
+        }
+        QueryPerformanceCounter(&write_end);
+        const auto microseconds = static_cast<unsigned long long>(((write_end.QuadPart - write_start.QuadPart) * 1000000)
+                                                                  / frequency.QuadPart);
+        if (sqrt_written == site_count) {
+          loader->log("renodx_attila64: game code: sqrt sites %zu of %zu written in %llu us, shim attila64+%#zx",
+                      sqrt_written, site_count, microseconds, shim - image_lo);
+        } else {
+          loader->log(
+              "renodx_attila64: game code: sqrt sites %zu of %zu written in %llu us, %zu not the game's bytes "
+              "(first at %#x), shim attila64+%#zx",
+              sqrt_written, site_count, microseconds, site_count - sqrt_written, first_skipped,
+              shim - image_lo);
+        }
+      }
+    }
+  }
   if ((block.rows_applied & RowBit(ROW_SHADOW_MAP)) != 0) {
     if (shadow_sizes_written) {
       // The size at Max and High (Medium's is half), from the site's own float.
@@ -1090,6 +1207,32 @@ extern "C" __declspec(dllexport) void attila64_plugin_game_started(const LoaderA
     loader->log("renodx_attila64: shadow cascades: Medium's own writes changed after we patched the counts");
   }
   loader->log("renodx_attila64: game started: %u sites unchanged", unchanged);
+  // The square root sites init wrote: each still ours, and the import's slot still the loader's. A site another
+  // writer changed runs what that writer put there, and every other part of the row is still right: a line, the row
+  // stays. With the slot moved, every written site differs from what the game would call now: the row counts as
+  // changed.
+  if (sqrt_written != 0) {
+    size_t sqrt_unchanged = 0;
+    for (const SqrtTable& table : SQRT_TABLES) {
+      for (const uint32_t address : table.sites) {
+        if (std::memcmp(reinterpret_cast<const void*>(uintptr_t{address}), table.bytes.data(), table.bytes.size())
+            == 0) {
+          ++sqrt_unchanged;
+        }
+      }
+    }
+    uintptr_t shim = 0;
+    std::memcpy(&shim, reinterpret_cast<const void*>(uintptr_t{SQRT_GOT}), sizeof(shim));
+    const bool slot_moved = shim < image_lo || shim >= image_hi;
+    if (slot_moved) {
+      block.rows_changed.fetch_or(RowBit(ROW_GAME_CODE));
+    }
+    if (slot_moved || sqrt_unchanged < sqrt_written) {
+      loader->log("renodx_attila64: game code: sqrt sites changed after we wrote them (%zu of %zu, slot %s)",
+                  sqrt_unchanged, sqrt_written, (slot_moved ? "moved" : "kept"));
+    }
+    loader->log("renodx_attila64: game started: sqrt sites %zu of %zu unchanged", sqrt_unchanged, sqrt_written);
+  }
   // The hand-over row: what stands at the game's task fetch on this loader (census pkge_census_cs D2: the 1.3.28
   // loader hooks it). Logged only; the row has no site there.
   if ((block.rows_applied & RowBit(ROW_HAND_OVER)) != 0) {

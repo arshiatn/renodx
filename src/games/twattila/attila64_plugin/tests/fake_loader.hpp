@@ -7,6 +7,8 @@
 
 #include <windows.h>
 
+#include <xmmintrin.h>
+
 #include <algorithm>
 #include <array>
 #include <cstdarg>
@@ -205,6 +207,12 @@ static int ApplyStackRule(uint8_t* begin, const uint8_t* end) {
   return rewritten;
 }
 
+// The loader's function behind the game's square root import, as the tests' loader has it: in this exe's image, with
+// sqrtss's result for every input (the plugin's game code row probes it before it writes the import's call sites).
+static float ATTILA64_GAME_CALL LoaderSqrt(float value) noexcept {
+  return _mm_cvtss_f32(_mm_sqrt_ss(_mm_set_ss(value)));
+}
+
 // A test that needs the game's file and did not run (build.ps1 reports it as SKIPPED, not as a pass).
 inline constexpr int EXIT_SKIPPED = 77;
 
@@ -215,8 +223,9 @@ struct GameImage {
   uintptr_t writable_hi = 0;
 };
 
-// The game ELF at `path` copied to its load addresses, with the loader's stack-check rewrite. EXIT_SKIPPED when the file
-// cannot be opened, 1 when it cannot be read or a segment lies outside the range, else 0.
+// The game ELF at `path` copied to its load addresses, with the loader's stack-check rewrite and the square root
+// import's slot bound to LoaderSqrt (the loader binds every import before it loads a plugin). EXIT_SKIPPED when the
+// file cannot be opened, 1 when it cannot be read or a segment lies outside the range, else 0.
 static int MapGameElf(const wchar_t* path, GameImage* image) {
   HANDLE file = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
   LARGE_INTEGER size = {};
@@ -265,6 +274,8 @@ static int MapGameElf(const wchar_t* path, GameImage* image) {
     }
   }
   const int rewritten = ApplyStackRule(reinterpret_cast<uint8_t*>(GAME_LO), reinterpret_cast<const uint8_t*>(image->end));
+  const auto loader_sqrt = reinterpret_cast<uintptr_t>(&LoaderSqrt);
+  std::memcpy(reinterpret_cast<void*>(uintptr_t{SQRT_GOT}), &loader_sqrt, sizeof(loader_sqrt));
   std::printf("  mapped %#llx..%#llx, %d stack-check reads rewritten\n", uint64_t{GAME_LO}, uint64_t{image->end}, rewritten);
   return 0;
 }
@@ -623,10 +634,13 @@ static Plugin ExpectPluginDll(const LoaderApi& api, const wchar_t* dll_path, boo
            && std::string_view(log_lines[log_lines.size() - 2]).starts_with("renodx_attila64: game started: ")
            && std::string_view(log_lines.back()).starts_with("renodx_attila64: hand-over: task fetch ");
   }();
+  // The square root sites' own line follows the sites line where init wrote them (the game's file, the game code row
+  // in).
+  const size_t start_lines = (Logged("renodx_attila64: game started: sqrt sites ") ? 3 : 2);
   Expect(shared->render_core_status.load() == (uint32_t{CORE_WAITING} << CORE_STATE_SHIFT) && Logged(render_thread)
-             && !Logged("render core:") && sites_and_fetch_lines_last && line_count() == lines_before + 2,
-         "game start captures the render thread once: a second start logs only its sites line and the hand-over row's "
-         "task fetch line (the engine values too)");
+             && !Logged("render core:") && sites_and_fetch_lines_last && line_count() == lines_before + start_lines,
+         "game start captures the render thread once: a second start logs only its sites line, the square root sites' "
+         "line and the hand-over row's task fetch line (the engine values too)");
   return plugin;
 }
 

@@ -9,8 +9,9 @@
 // must be refused, the shadow row's instructions, the rest pack's call, the grass and sprite rows' layout facts and
 // camera getters, each engine value's static constructor call (tweaks.h: the object, its name and its default), and
 // the built DLL's init.
-// elf_sites_test.exe <renodx_attila64.dll> <game ELF>; SKIPPED (exit 77, reported by build.ps1 as not run)
-// without the ELF or when the game's range is taken.
+// elf_sites_test.exe <renodx_attila64.dll> <game ELF> [-mutant M-SQq]; SKIPPED (exit 77, reported by build.ps1 as not
+// run) without the ELF or when the game's range is taken. -mutant M-SQq moves one square root site by a byte: the
+// sites' own check must then fail (its control, run by hand).
 
 #include <windows.h>
 
@@ -20,7 +21,10 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <cwchar>
+#include <functional>
 #include <initializer_list>
+#include <span>
 #include <string>
 #include <utility>
 #include <vector>
@@ -69,6 +73,58 @@ int wmain(int argc, wchar_t** argv) {
     std::memcpy(&word, at(address), sizeof(word));
     return word;
   };
+  // The square root sites (sites.h SQRT_CALLS, SQRT_TAIL_JUMPS): the game's file holds a call rel32 or a jmp rel32 to
+  // the import's PLT entry at each one, the entry jumps through the import's slot, each table rises and they share no
+  // address, and no site's bytes lie in game code that another part of the plugin compares or hashes.
+  {
+    constexpr uint32_t SQRT_SITE_BYTES = game_code::SQRT_CALL_BYTES.size();
+    std::vector<uint32_t> calls(SQRT_CALLS.begin(), SQRT_CALLS.end());
+    if (argc > 4 && std::wcscmp(argv[3], L"-mutant") == 0 && std::wcscmp(argv[4], L"M-SQq") == 0) {
+      ++calls.front();
+      std::printf("  mutant M-SQq is in\n");
+    }
+    const auto branches_to_entry = [&](std::span<const uint32_t> sites, uint8_t opcode) {
+      return std::ranges::all_of(sites, [&](uint32_t address) {
+        return *at(address) == opcode && address + SQRT_SITE_BYTES + word_at(address + 1) == SQRT_PLT;
+      });
+    };
+    Expect(branches_to_entry(calls, 0xe8) && branches_to_entry(SQRT_TAIL_JUMPS, 0xe9),
+           "sqrt sites: the game's file holds a call rel32 at each call site and a jmp rel32 at each tail jump, to "
+           "the import's PLT entry");
+    Expect(std::memcmp(at(SQRT_PLT), SQRT_PLT_BYTES.data(), SQRT_PLT_BYTES.size()) == 0 && SQRT_PLT_BYTES[0] == 0xff
+               && SQRT_PLT_BYTES[1] == 0x25 && SQRT_PLT + SQRT_PLT_BYTES.size() + word_at(SQRT_PLT + 2) == SQRT_GOT,
+           "sqrt sites: the PLT entry is a jmp through the import's slot");
+    const auto rises = [](std::span<const uint32_t> sites) {
+      return std::ranges::adjacent_find(sites, std::ranges::greater_equal()) == sites.end();
+    };
+    Expect(rises(SQRT_CALLS) && rises(SQRT_TAIL_JUMPS)
+               && std::ranges::none_of(SQRT_TAIL_JUMPS,
+                                       [](uint32_t address) { return std::ranges::binary_search(SQRT_CALLS, address); }),
+           "sqrt sites: each table rises and the two share no address");
+    const auto outside = [&](uint32_t lo, uint32_t hi) {
+      const auto clear = [lo, hi](uint32_t address) { return address + SQRT_SITE_BYTES <= lo || address >= hi; };
+      return std::ranges::all_of(SQRT_CALLS, clear) && std::ranges::all_of(SQRT_TAIL_JUMPS, clear);
+    };
+    bool outside_ours = true;
+    for (const battle_step::ContactRange& range : battle_step::CONTACT_RANGES) {
+      outside_ours = outside_ours && outside(range.start, range.start + range.size);
+    }
+    for (const auto& ranges : {std::span<const battle_step::CodeRange>(battle_step::CODE_RANGES),
+                               std::span<const battle_step::CodeRange>(hand_over::CODE_RANGES),
+                               std::span<const battle_step::CodeRange>(node_clears::CODE_RANGES)}) {
+      for (const battle_step::CodeRange& range : ranges) {
+        outside_ours = outside_ours && outside(range.address, range.address + range.length);
+      }
+    }
+    for (const HeldRange& range : HELD_RANGES) {
+      outside_ours = outside_ours && outside(range.lo, range.hi);
+    }
+    for (const Site& site : SITES) {
+      outside_ours = outside_ours && outside(site.address - SITE_MARGIN, site.address + site.length + SITE_MARGIN);
+    }
+    Expect(outside_ours, "sqrt sites: none lies in a contact range, a code range, a held range or a site's window");
+    std::printf("  sqrt sites: %zu calls, %zu tail jumps\n", SQRT_CALLS.size(), SQRT_TAIL_JUMPS.size());
+  }
   for (const Site& site : SITES) {
     std::printf("  site %s %#x\n", LABEL_WORDS[site.label], site.address);
     Expect(CheckSite(site, FOREIGN).refusal == REFUSAL_NONE, "the site's window is the game's");

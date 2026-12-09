@@ -33,7 +33,8 @@
 // of their inputs only, no gate): the half against its stub as a caller calls it, and the region against the sprite
 // rows' stub a row. -mutant writes one wrong kernel of maths_mutants.h or of SORT_MUTANTS over the placed block, or
 // one of CELL_MUTANTS over the cell copy's written bytes, and ends after the kernels' and the cell copy's cases, which
-// must then fail: the tests' own control, run by hand.
+// must then fail: the tests' own control, run by hand. One of SQRT_MUTANTS (a wrong reference, or wrong bytes at a
+// square root site) ends after the square root sites' runs, which must then fail.
 
 #include <windows.h>
 
@@ -230,6 +231,97 @@ inline constexpr std::array<CellMutant, 4> CELL_MUTANTS = {{
     // The first site's je a 2-byte nop: no null check, the store goes to address 0.
     {.name = "M-1545d", .label = LABEL_CELL_COPY_3064CFB, .offset = 9, .size = 2, .bytes = {0x66, 0x90}},
 }};
+
+// Wrong square roots, for this test's own control (-mutant <name>): a wrong rule in the test's reference, or wrong
+// bytes written at the call site or the tail jump's site in place of the plugin's. The sites' runs must fail on each.
+enum SqrtReferenceError : uint8_t {
+  SQRT_REFERENCE_RIGHT,
+  SQRT_NEGATIVE_POSITIVE_NAN,
+  SQRT_MINUS_INFINITY_KEPT,
+  SQRT_MINUS_ZERO_PLUS,
+  SQRT_INFINITY_LARGEST,
+  SQRT_QUIET_NAN_DEFAULT,
+  SQRT_SIGNALING_NAN_KEPT,
+  SQRT_DAZ_IGNORED,
+  SQRT_DENORMALS_FLUSHED,
+  SQRT_ROUND_NEAREST,
+  SQRT_UPPER_LANES_ZERO,
+};
+struct SqrtMutant {
+  const char* name = nullptr;
+  SqrtReferenceError reference = SQRT_REFERENCE_RIGHT;
+  bool tail_jump = false;
+  uint8_t size = 0;
+  std::array<uint8_t, 5> bytes = {};
+};
+inline constexpr std::array<SqrtMutant, 16> SQRT_MUTANTS = {{
+    // The reference: a negative input gives the positive default NaN.
+    {.name = "M-SQa", .reference = SQRT_NEGATIVE_POSITIVE_NAN},
+    // The reference: minus infinity stays.
+    {.name = "M-SQb", .reference = SQRT_MINUS_INFINITY_KEPT},
+    // The reference: minus zero gives plus zero.
+    {.name = "M-SQc", .reference = SQRT_MINUS_ZERO_PLUS},
+    // The reference: infinity gives the largest float.
+    {.name = "M-SQd", .reference = SQRT_INFINITY_LARGEST},
+    // The reference: a quiet NaN gives the default NaN (its sign and payload lost).
+    {.name = "M-SQe", .reference = SQRT_QUIET_NAN_DEFAULT},
+    // The reference: a signaling NaN comes back as it is.
+    {.name = "M-SQf", .reference = SQRT_SIGNALING_NAN_KEPT},
+    // The reference: a denormal is not read as zero with DAZ set.
+    {.name = "M-SQg", .reference = SQRT_DAZ_IGNORED},
+    // The reference: a denormal is read as zero without DAZ.
+    {.name = "M-SQh", .reference = SQRT_DENORMALS_FLUSHED},
+    // The reference: always rounded to nearest (the 16 states then are not all run).
+    {.name = "M-SQi", .reference = SQRT_ROUND_NEAREST},
+    // The reference: xmm0's upper lanes zero.
+    {.name = "M-SQj", .reference = SQRT_UPPER_LANES_ZERO},
+    // rsqrtss xmm0, xmm0; nop
+    {.name = "M-SQk", .size = 5, .bytes = {0xf3, 0x0f, 0x52, 0xc0, 0x90}},
+    // sqrtps xmm0, xmm0; nop; nop
+    {.name = "M-SQl", .size = 5, .bytes = {0x0f, 0x51, 0xc0, 0x90, 0x90}},
+    // sqrtsd xmm0, xmm0; nop
+    {.name = "M-SQm", .size = 5, .bytes = {0xf2, 0x0f, 0x51, 0xc0, 0x90}},
+    // sqrtss xmm1, xmm0; nop
+    {.name = "M-SQn", .size = 5, .bytes = {0xf3, 0x0f, 0x51, 0xc8, 0x90}},
+    // The tail jump's bytes with a nop for the ret.
+    {.name = "M-SQo", .tail_jump = true, .size = 5, .bytes = {0xf3, 0x0f, 0x51, 0xc0, 0x90}},
+    // The tail jump's bytes at the call site: a ret where none belongs.
+    {.name = "M-SQp", .size = 5, .bytes = {0xf3, 0x0f, 0x51, 0xc0, 0xc3}},
+}};
+
+// The square root sites the generator drops (sites.h lists the others): each keeps the game's call after the
+// plugin's init.
+inline constexpr std::array<uint32_t, 34> SQRT_DROPPED = {
+    0x76633f, 0x76640b, 0x7664c2, 0x766cd9, 0x766f33, 0x76700f, 0x76708f, 0x76719b, 0x7672c9,
+    0x7686af, 0x76871b, 0x76878a, 0x76886b, 0x76a782, 0x7971da, 0x7b2ffe, 0x821ffc, 0x8696c9,
+    0x86d741, 0x95f499, 0xb0d5c3, 0xb27883, 0xd88e24, 0xd88ebf, 0x162d43a, 0x173cffc, 0x2123fff,
+    0x24de574, 0x24de603, 0x2f56629, 0x301b134, 0x301d7dd, 0x30e5ffd, 0x319d8b8};
+
+// Stand-ins for the loader's square root that do not answer as sqrtss does (the plugin's probe must refuse each): the
+// positive default NaN for an input below zero; a signaling NaN as it came; plus zero for minus zero. Each decides on
+// the input's bits: a compiler may take a float compare that picks between two NaNs for no choice at all.
+float ATTILA64_GAME_CALL SqrtPositiveNan(float value) noexcept {
+  uint32_t bits = 0;
+  std::memcpy(&bits, &value, sizeof(bits));
+  if (bits > 0x80000000 && bits <= 0xff800000) {
+    const uint32_t nan_bits = 0x7fc00000;
+    std::memcpy(&value, &nan_bits, sizeof(value));
+    return value;
+  }
+  return LoaderSqrt(value);
+}
+float ATTILA64_GAME_CALL SqrtSignalingKept(float value) noexcept {
+  uint32_t bits = 0;
+  std::memcpy(&bits, &value, sizeof(bits));
+  if ((bits & 0x7fc00000) == 0x7f800000 && (bits & 0x003fffff) != 0) return value;
+  return LoaderSqrt(value);
+}
+float ATTILA64_GAME_CALL SqrtPlusZero(float value) noexcept {
+  uint32_t bits = 0;
+  std::memcpy(&bits, &value, sizeof(bits));
+  if (bits == 0x80000000) return 0.f;
+  return LoaderSqrt(value);
+}
 
 // Stand-ins for a plugin copy's VirtualAlloc and VirtualProtect imports: Windows as it is, but for the maths kernels'
 // block (by its size), which gets no memory, or no execute access.
@@ -645,6 +737,23 @@ int wmain(int argc, wchar_t** argv) {
   for (const HeldRange& range : HELD_RANGES) {
     game_bytes.emplace_back(at(range.lo - SITE_MARGIN), at(range.hi + SITE_MARGIN));
   }
+  // The square root sites: what the game holds at one (the opcode, then the rel32 to the import's PLT entry), the
+  // game's byte behind each, and what the import's slot holds at the next init_case (the tests' loader's function, or
+  // a case's stand-in).
+  constexpr size_t SQRT_SITE_COUNT = SQRT_CALLS.size() + SQRT_TAIL_JUMPS.size();
+  const auto sqrt_game_bytes = [](uint8_t opcode, uint32_t address) {
+    std::array<uint8_t, game_code::SQRT_CALL_BYTES.size()> bytes = {opcode};
+    const auto displacement = static_cast<int32_t>(SQRT_PLT - (address + bytes.size()));
+    std::memcpy(bytes.data() + 1, &displacement, sizeof(displacement));
+    return bytes;
+  };
+  std::vector<uint8_t> sqrt_next_bytes;
+  for (const auto& sites : {std::span<const uint32_t>(SQRT_CALLS), std::span<const uint32_t>(SQRT_TAIL_JUMPS)}) {
+    for (const uint32_t address : sites) {
+      sqrt_next_bytes.push_back(*at(address + game_code::SQRT_CALL_BYTES.size()));
+    }
+  }
+  auto sqrt_function = reinterpret_cast<uintptr_t>(&LoaderSqrt);
   // The next init_case's copy gets this import pointed at the stand-in (nullptr: none; set back once it is done).
   const char* swapped_import = nullptr;
   void* import_stand_in = nullptr;
@@ -670,6 +779,15 @@ int wmain(int argc, wchar_t** argv) {
       const Site& site = SITES[patch.label];
       std::memcpy(at(site.address), site.window.data() + SITE_MARGIN, site.length);
     }
+    // Nor are the square root sites (a case before this one wrote them), their PLT entry and the import's slot.
+    for (const uint32_t address : SQRT_CALLS) {
+      std::memcpy(at(address), sqrt_game_bytes(0xe8, address).data(), game_code::SQRT_CALL_BYTES.size());
+    }
+    for (const uint32_t address : SQRT_TAIL_JUMPS) {
+      std::memcpy(at(address), sqrt_game_bytes(0xe9, address).data(), game_code::SQRT_TAIL_BYTES.size());
+    }
+    std::memcpy(at(SQRT_PLT), SQRT_PLT_BYTES.data(), SQRT_PLT_BYTES.size());
+    std::memcpy(at(SQRT_GOT), &sqrt_function, sizeof(sqrt_function));
     if (changed != 0) {
       *at(changed) ^= 1;
     }
@@ -1038,6 +1156,406 @@ int wmain(int argc, wchar_t** argv) {
     }
     return result;
   };
+  // The square root sites (sites.h SQRT_CALLS, SQRT_TAIL_JUMPS; game_code.hpp's bytes). The first call site and the
+  // first tail jump's site run in place with the plugin's bytes, written here: xmm0 is the square root by the rules
+  // (not by any library's function), and nothing else changes. The other sites get the same bytes (elf_sites_test
+  // checks every site's game bytes). Then the plugin's own step, through the DLL's init and game start.
+  std::printf("  the square root sites\n");
+  const SqrtMutant* sqrt_mutant = nullptr;
+  if (argc > 4 && std::wcscmp(argv[3], L"-mutant") == 0) {
+    const std::wstring_view name = argv[4];
+    const auto known = std::ranges::find_if(SQRT_MUTANTS, [name](const SqrtMutant& candidate) {
+      return std::ranges::equal(name, std::string_view(candidate.name));
+    });
+    if (known != SQRT_MUTANTS.end()) {
+      sqrt_mutant = &*known;
+      std::printf("  mutant %s is in\n", sqrt_mutant->name);
+    }
+  }
+  {
+    const SqrtReferenceError reference_error =
+        ((sqrt_mutant != nullptr) ? sqrt_mutant->reference : SQRT_REFERENCE_RIGHT);
+    constexpr uint32_t MXCSR_DAZ = 0x40;
+    constexpr uint32_t MXCSR_ROUNDING = 0x6000;
+    constexpr uint32_t MXCSR_FLAGS = 0x3f;
+    constexpr uint32_t SIGN = 0x80000000;
+    constexpr uint32_t INFINITY_BITS = 0x7f800000;
+    constexpr uint32_t QUIET_BIT = 0x00400000;
+    constexpr uint32_t DEFAULT_NAN = 0xffc00000;
+    constexpr uint8_t BELOW_RSP_FILL = 0xa5;
+    constexpr size_t BELOW_RSP_BYTES = 64;
+    // A positive finite input's root: sqrtsd of the float as a double, rounded to a float, under the run's own MXCSR.
+    // Rounding twice gives the correctly rounded float here in every rounding mode (Figueroa, "When is double
+    // rounding innocuous?", SIGNUM Newsletter 30(3), 1995: a double holds 53 >= 2 x 24 + 2 bits; a directed mode
+    // applied twice is that mode once). cvtss2sd xmm1, xmm0; sqrtsd xmm1, xmm1; cvtsd2ss xmm1, xmm1; jmp exit pad
+    constexpr std::array<uint8_t, 12> ROOT_BY_DOUBLE = {0xf3, 0x0f, 0x5a, 0xc8, 0xf2, 0x0f,
+                                                        0x51, 0xc9, 0xf2, 0x0f, 0x5a, 0xc9};
+    auto* root_by_double = static_cast<uint8_t*>(api.code_near_game(ROOT_BY_DOUBLE.size() + 5));
+    std::memcpy(root_by_double, ROOT_BY_DOUBLE.data(), ROOT_BY_DOUBLE.size());
+    jump_to_exit(root_by_double + ROOT_BY_DOUBLE.size());
+    FlushInstructionCache(GetCurrentProcess(), root_by_double, ROOT_BY_DOUBLE.size() + 5);
+    // xmm0's low float after sqrtss xmm0, xmm0, by the rules (Intel SDM Vol. 2B SQRTSS; Vol. 1 4.8.3.5 NaN rules,
+    // 4.8.3.7 the default NaN, 10.2.3.4 DAZ; IEEE 754-2019 5.4.1): a NaN quieted with its sign and payload; a zero as
+    // it is, and a denormal as a zero of its sign with DAZ; below zero the default NaN; infinity itself; else the
+    // correctly rounded root.
+    const auto root_bits = [&](uint32_t bits, uint32_t mxcsr) {
+      const uint32_t magnitude = bits & ~SIGN;
+      if (magnitude > INFINITY_BITS) {
+        const bool quiet = (bits & QUIET_BIT) != 0;
+        if (quiet && reference_error == SQRT_QUIET_NAN_DEFAULT) return DEFAULT_NAN;
+        if (!quiet && reference_error == SQRT_SIGNALING_NAN_KEPT) return bits;
+        return bits | QUIET_BIT;
+      }
+      const bool denormal = magnitude != 0 && magnitude < 0x00800000;
+      const bool denormals_are_zero =
+          ((mxcsr & MXCSR_DAZ) != 0 && reference_error != SQRT_DAZ_IGNORED) || reference_error == SQRT_DENORMALS_FLUSHED;
+      if (magnitude == 0 || (denormal && denormals_are_zero)) {
+        return (reference_error == SQRT_MINUS_ZERO_PLUS) ? 0U : (bits & SIGN);
+      }
+      if (bits != magnitude) {
+        if (magnitude == INFINITY_BITS && reference_error == SQRT_MINUS_INFINITY_KEPT) return bits;
+        return (reference_error == SQRT_NEGATIVE_POSITIVE_NAN) ? (DEFAULT_NAN & ~SIGN) : DEFAULT_NAN;
+      }
+      if (magnitude == INFINITY_BITS) {
+        return (reference_error == SQRT_INFINITY_LARGEST) ? (INFINITY_BITS - 1) : bits;
+      }
+      CpuState in;
+      CpuState out;
+      in.mxcsr = mxcsr;
+      if (reference_error == SQRT_ROUND_NEAREST) {
+        in.mxcsr &= ~MXCSR_ROUNDING;
+      }
+      if (reference_error == SQRT_DAZ_IGNORED) {
+        in.mxcsr &= ~MXCSR_DAZ;
+      }
+      Arena root_stack;
+      in.gpr[RSP] = reinterpret_cast<uint64_t>(root_stack.bytes.data() + ARENA_RSP);
+      std::memcpy(in.xmm[0].data(), &bits, sizeof(bits));
+      run(reinterpret_cast<uintptr_t>(root_by_double), in, &out);
+      uint32_t root = 0;
+      std::memcpy(&root, out.xmm[1].data(), sizeof(root));
+      return root;
+    };
+    // The two sites with the bytes under test, each followed by a jump to the exit pad, and the exit pad's address
+    // on the stack: the call site's bytes fall into the jump with rsp as it was, the tail jump's ret takes the
+    // address and leaves rsp 8 higher. Bytes that end the other way (a ret at the call site, none at the tail
+    // jump's) still come back, with the wrong rsp.
+    struct SqrtSite {
+      const char* word = nullptr;
+      uint32_t address = 0;
+      std::array<uint8_t, 5> bytes = {};
+      uint64_t stack_taken = 0;
+      std::array<uint8_t, 10> game = {};
+      uint32_t root_differs = 0;
+      uint32_t state_differs = 0;
+    };
+    std::array<SqrtSite, 2> sqrt_sites = {{
+        {.word = "call", .address = SQRT_CALLS.front(), .bytes = game_code::SQRT_CALL_BYTES},
+        {.word = "tail jump", .address = SQRT_TAIL_JUMPS.front(), .bytes = game_code::SQRT_TAIL_BYTES, .stack_taken = 8},
+    }};
+    if (sqrt_mutant != nullptr && sqrt_mutant->size != 0) {
+      sqrt_sites[sqrt_mutant->tail_jump ? 1 : 0].bytes = sqrt_mutant->bytes;
+    }
+    for (SqrtSite& site : sqrt_sites) {
+      std::memcpy(site.game.data(), at(site.address), site.game.size());
+      std::memcpy(at(site.address), site.bytes.data(), site.bytes.size());
+      jump_to_exit(at(site.address + site.bytes.size()));
+      FlushInstructionCache(GetCurrentProcess(), at(site.address), site.game.size());
+    }
+    Arena stack;
+    stack.bytes.fill(BELOW_RSP_FILL);
+    uint8_t* stack_top = stack.bytes.data() + ARENA_RSP;
+    std::memcpy(stack_top, &exit_pad, sizeof(exit_pad));
+    // Every register a sentinel of its own; xmm0's upper lanes and the input are each run's.
+    CpuState sentinels;
+    for (size_t number = 0; number < 16; ++number) {
+      sentinels.gpr[number] = 0x0123456789abcdefULL * (number + 3);
+      sentinels.xmm[number].fill(static_cast<uint8_t>(0x30 + number));
+    }
+    sentinels.gpr[RSP] = reinterpret_cast<uint64_t>(stack_top);
+    // CF AF SF set, then PF ZF OF.
+    constexpr std::array<uint64_t, 2> FLAG_PATTERNS = {0x091, 0x844};
+    constexpr uint64_t DIRECTION_FLAG = 0x400;
+    constexpr std::array<uint32_t, 25> SQRT_EDGES = {
+        0x00000000, 0x80000000, 0x00000001, 0x80000001, 0x007fffff, 0x807fffff, 0x00800000, 0x80800000, 0x3f800000,
+        0xbf800000, 0x7f7fffff, 0xff7fffff, 0x7f800000, 0xff800000, 0x7fc00000, 0xffc00000, 0x7fc12345, 0xffc12345,
+        0x7fffffff, 0xffffffff, 0x7f800001, 0xff800001, 0x7f812345, 0xff812345, 0x3f800001};
+    // xorshift128+ (Vigna, "Further scramblings of Marsaglia's xorshift generators", 2017), its seed printed.
+    std::array<uint64_t, 2> xorshift = {0x1209c6005eed0001ULL, 0x9e3779b97f4a7c15ULL};
+    std::printf("    sqrt: xorshift128+ seed %#llx %#llx\n", xorshift[0], xorshift[1]);
+    const auto next_random = [&xorshift] {
+      uint64_t first = xorshift[0];
+      const uint64_t second = xorshift[1];
+      xorshift[0] = second;
+      first ^= first << 23;
+      xorshift[1] = first ^ second ^ (first >> 17) ^ (second >> 26);
+      return xorshift[1] + second;
+    };
+    const std::array<uint16_t, 3> x87_before = x87_state();
+    constexpr uint32_t RANDOM_INPUTS = uint32_t{1} << 20;
+    for (uint32_t count = 0; count < SQRT_EDGES.size() + RANDOM_INPUTS; ++count) {
+      const uint64_t random_low = next_random();
+      const uint64_t random_high = next_random();
+      const uint32_t bits =
+          ((count < SQRT_EDGES.size()) ? SQRT_EDGES[count] : static_cast<uint32_t>(random_low));
+      CpuState in = sentinels;
+      std::memcpy(in.xmm[0].data(), &bits, sizeof(bits));
+      std::memcpy(in.xmm[0].data() + 4, reinterpret_cast<const uint8_t*>(&random_low) + 4, 4);
+      std::memcpy(in.xmm[0].data() + 8, &random_high, sizeof(random_high));
+      in.flags = 0x202 | FLAG_PATTERNS[count & 1];
+      // The 16 masked control states: four rounding modes, DAZ, FTZ.
+      for (uint32_t state = 0; state < 16; ++state) {
+        in.mxcsr = MXCSR_DEFAULT | ((state & 3) << 13) | (((state & 4) != 0) ? MXCSR_DAZ : 0)
+                   | (((state & 8) != 0) ? 0x8000U : 0);
+        CpuState expected = in;
+        const uint32_t root = root_bits(bits, in.mxcsr);
+        std::memcpy(expected.xmm[0].data(), &root, sizeof(root));
+        if (reference_error == SQRT_UPPER_LANES_ZERO) {
+          std::fill(expected.xmm[0].begin() + 4, expected.xmm[0].end(), uint8_t{0});
+        }
+        for (SqrtSite& site : sqrt_sites) {
+          CpuState out;
+          run(site.address, in, &out);
+          if (out.xmm[0] != expected.xmm[0]) {
+            ++site.root_differs;
+          }
+          // The thunk itself pushes the run's flags right below rsp; the stack's other bytes stay.
+          uint64_t pushed_flags = 0;
+          std::memcpy(&pushed_flags, stack_top - sizeof(pushed_flags), sizeof(pushed_flags));
+          uint64_t return_address = 0;
+          std::memcpy(&return_address, stack_top, sizeof(return_address));
+          expected.gpr[RSP] = in.gpr[RSP] + site.stack_taken;
+          const bool state_kept =
+              out.gpr == expected.gpr
+              && ((out.flags ^ in.flags) & (ARITHMETIC_FLAGS | DIRECTION_FLAG)) == 0
+              && (out.mxcsr & ~MXCSR_FLAGS) == in.mxcsr
+              && std::equal(out.xmm.begin() + 1, out.xmm.end(), in.xmm.begin() + 1) && pushed_flags == in.flags
+              && return_address == exit_pad
+              && std::all_of(stack_top - BELOW_RSP_BYTES, stack_top - sizeof(pushed_flags),
+                             [](uint8_t byte) { return byte == BELOW_RSP_FILL; });
+          if (!state_kept) {
+            ++site.state_differs;
+          }
+        }
+      }
+    }
+    const bool x87_kept = x87_state() == x87_before;
+    for (const SqrtSite& site : sqrt_sites) {
+      std::memcpy(at(site.address), site.game.data(), site.game.size());
+      FlushInstructionCache(GetCurrentProcess(), at(site.address), site.game.size());
+      std::printf(
+          "    sqrt %s %#x: 2^20 random inputs and %zu edges in 16 MXCSR states, %u roots differ, %u states "
+          "differ\n",
+          site.word, site.address, SQRT_EDGES.size(), site.root_differs, site.state_differs);
+    }
+    Expect(sqrt_sites[0].root_differs == 0 && sqrt_sites[1].root_differs == 0,
+           "sqrt: xmm0 behind each site's bytes is the rules' square root in its low float with its upper lanes kept, "
+           "for 2^20 random inputs and every edge class in the 16 masked MXCSR states");
+    Expect(sqrt_sites[0].state_differs == 0 && sqrt_sites[1].state_differs == 0 && x87_kept,
+           "sqrt: each site's bytes leave every other register, the flags, MXCSR's control bits, the x87 state and "
+           "the stack as they were; the call site's keep rsp, the tail jump's return through the address on the stack");
+  }
+  if (sqrt_mutant != nullptr) {
+    std::printf("%s: %d checks, %d failure(s) (mutant %ls: the later runs are not run)\n",
+                ((failures == 0) ? "PASS" : "FAIL"), checks, failures, argv[4]);
+    return failures;
+  }
+  {
+    // The plugin's step (main.cpp, the game code row's last write) and its check at the game's start, through copies
+    // of the built DLL.
+    const auto shim_offset = sqrt_function - reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr));
+    // A log line that starts and ends so (the step's line holds its time in between).
+    const auto logged_like = [](const std::string& start, const std::string& end) {
+      const std::shared_lock lock(log_mutex);
+      return std::ranges::any_of(log_lines, [&](const std::string& line) {
+        return line.size() >= start.size() + end.size() && line.starts_with(start) && line.ends_with(end);
+      });
+    };
+    const auto text = [](const char* format, auto... values) {
+      char line[192];
+      std::snprintf(line, sizeof(line), format, values...);
+      return std::string(line);
+    };
+    // The sites that hold the plugin's bytes, or the game's.
+    const auto sqrt_sites_with = [&](bool ours) {
+      size_t count = 0;
+      for (const uint32_t address : SQRT_CALLS) {
+        const auto bytes = (ours ? game_code::SQRT_CALL_BYTES : sqrt_game_bytes(0xe8, address));
+        if (std::memcmp(at(address), bytes.data(), bytes.size()) == 0) {
+          ++count;
+        }
+      }
+      for (const uint32_t address : SQRT_TAIL_JUMPS) {
+        const auto bytes = (ours ? game_code::SQRT_TAIL_BYTES : sqrt_game_bytes(0xe9, address));
+        if (std::memcmp(at(address), bytes.data(), bytes.size()) == 0) {
+          ++count;
+        }
+      }
+      return count;
+    };
+    const auto none_written = [&] { return sqrt_sites_with(true) == 0 && sqrt_sites_with(false) == SQRT_SITE_COUNT; };
+    const auto start_lines_clear = [&](const Plugin& plugin) {
+      {
+        const std::scoped_lock lock(log_mutex);
+        log_lines.clear();
+      }
+      plugin.game_started(&api);
+    };
+
+    std::printf("  sqrt: every site in\n");
+    {
+      write_ini(true, true);
+      const auto [plugin, result] = init_case(L"sqrt_all", 0);
+      Expect(result == 0 && rows_are(plugin, GAME_CODE, 0, GAME_CODE)
+                 && logged_like(text("renodx_attila64: game code: sqrt sites %zu of %zu written in ", SQRT_SITE_COUNT,
+                                     SQRT_SITE_COUNT),
+                                text(" us, shim attila64+%#zx", shim_offset))
+                 && !Logged("not the game's bytes") && !Logged("sqrt sites not written") && !Logged("game code differs"),
+             "sqrt: the row in as without the step, the step's line with every site and the loader's function, no "
+             "code line");
+      size_t next_index = 0;
+      bool next_kept = true;
+      for (const auto& sites : {std::span<const uint32_t>(SQRT_CALLS), std::span<const uint32_t>(SQRT_TAIL_JUMPS)}) {
+        for (const uint32_t address : sites) {
+          next_kept = next_kept && *at(address + game_code::SQRT_CALL_BYTES.size()) == sqrt_next_bytes[next_index];
+          ++next_index;
+        }
+      }
+      Expect(sqrt_sites_with(true) == SQRT_SITE_COUNT && next_kept
+                 && std::ranges::all_of(SQRT_DROPPED,
+                                        [&](uint32_t address) {
+                                          return std::memcmp(at(address), sqrt_game_bytes(0xe8, address).data(),
+                                                             game_code::SQRT_CALL_BYTES.size())
+                                                 == 0;
+                                        }),
+             "sqrt: each call site holds sqrtss, each tail jump's site sqrtss and ret, the byte behind each is the "
+             "game's, and the dropped sites keep the game's call");
+      if (plugin.game_started != nullptr) {
+        start_lines_clear(plugin);
+        Expect(logged_line(text("renodx_attila64: game started: sqrt sites %zu of %zu unchanged", SQRT_SITE_COUNT,
+                                SQRT_SITE_COUNT))
+                   && !Logged("sqrt sites changed") && plugin.block->rows_changed.load() == 0,
+               "sqrt: game start finds every written site unchanged");
+        // A written site another writer changed: said, and the row stays (each site stands alone).
+        *at(SQRT_CALLS[7]) ^= 1;
+        start_lines_clear(plugin);
+        *at(SQRT_CALLS[7]) ^= 1;
+        Expect(logged_line(text("renodx_attila64: game code: sqrt sites changed after we wrote them (%zu of %zu, slot "
+                                "kept)",
+                                SQRT_SITE_COUNT - 1, SQRT_SITE_COUNT))
+                   && logged_line(text("renodx_attila64: game started: sqrt sites %zu of %zu unchanged",
+                                       SQRT_SITE_COUNT - 1, SQRT_SITE_COUNT))
+                   && plugin.block->rows_changed.load() == 0,
+               "sqrt: game start says a changed site and leaves the row in");
+        // The import's slot moved out of the loader's image: every written site now differs from what the game
+        // would call, and the row counts as changed.
+        const auto elsewhere = reinterpret_cast<uintptr_t>(at(SQRT_PLT));
+        std::memcpy(at(SQRT_GOT), &elsewhere, sizeof(elsewhere));
+        start_lines_clear(plugin);
+        std::memcpy(at(SQRT_GOT), &sqrt_function, sizeof(sqrt_function));
+        Expect(logged_line(text("renodx_attila64: game code: sqrt sites changed after we wrote them (%zu of %zu, slot "
+                                "moved)",
+                                SQRT_SITE_COUNT, SQRT_SITE_COUNT))
+                   && (plugin.block->rows_changed.load() & GAME_CODE) != 0,
+               "sqrt: game start says a moved slot and counts the row as changed");
+      }
+    }
+
+    std::printf("  sqrt: one site not the game's\n");
+    {
+      write_ini(true, true);
+      constexpr uint32_t CHANGED = SQRT_CALLS[3];
+      const auto [plugin, result] = init_case(L"sqrt_one_changed", CHANGED + 1);
+      Expect(result == 0 && rows_are(plugin, GAME_CODE, 0, GAME_CODE)
+                 && logged_like(text("renodx_attila64: game code: sqrt sites %zu of %zu written in ",
+                                     SQRT_SITE_COUNT - 1, SQRT_SITE_COUNT),
+                                text(" us, 1 not the game's bytes (first at %#x), shim attila64+%#zx", CHANGED,
+                                     shim_offset))
+                 && sqrt_sites_with(true) == SQRT_SITE_COUNT - 1 && sqrt_sites_with(false) == 0
+                 && *at(CHANGED) == 0xe8 && (*at(CHANGED + 1) ^ 1) == sqrt_game_bytes(0xe8, CHANGED)[1],
+             "sqrt: a site with other bytes is skipped, counted and named; every other site is written");
+      if (plugin.game_started != nullptr) {
+        start_lines_clear(plugin);
+        Expect(logged_line(text("renodx_attila64: game started: sqrt sites %zu of %zu unchanged", SQRT_SITE_COUNT - 1,
+                                SQRT_SITE_COUNT - 1))
+                   && !Logged("sqrt sites changed") && plugin.block->rows_changed.load() == 0,
+               "sqrt: game start counts against the sites that were written");
+      }
+    }
+
+    std::printf("  sqrt: the first check\n");
+    {
+      write_ini(true, true);
+      const auto [plugin, result] = init_case(L"sqrt_plt_changed", SQRT_PLT + 2);
+      Expect(result == 0 && rows_are(plugin, GAME_CODE, 0, GAME_CODE)
+                 && logged_line("renodx_attila64: game code: sqrt sites not written (sqrtf's PLT entry or slot is not "
+                                "the loader's)")
+                 && none_written(),
+             "sqrt: a PLT entry with other bytes: its line, nothing written");
+      if (plugin.game_started != nullptr) {
+        start_lines_clear(plugin);
+        Expect(!Logged("sqrt sites"), "sqrt: nothing written, no line at game start");
+      }
+    }
+    {
+      write_ini(true, true);
+      sqrt_function = reinterpret_cast<uintptr_t>(at(SQRT_PLT));
+      const auto [plugin, result] = init_case(L"sqrt_slot_elsewhere", 0);
+      sqrt_function = reinterpret_cast<uintptr_t>(&LoaderSqrt);
+      Expect(result == 0 && rows_are(plugin, GAME_CODE, 0, GAME_CODE)
+                 && logged_line("renodx_attila64: game code: sqrt sites not written (sqrtf's PLT entry or slot is not "
+                                "the loader's)")
+                 && none_written(),
+             "sqrt: a slot that points outside the loader's image: its line, nothing written");
+    }
+    struct WrongSqrt {
+      const wchar_t* folder = nullptr;
+      float(ATTILA64_GAME_CALL* function)(float) noexcept = nullptr;
+      const char* line = nullptr;
+    };
+    for (const WrongSqrt& wrong : {
+             WrongSqrt{L"sqrt_positive_nan", &SqrtPositiveNan,
+                       "renodx_attila64: game code: sqrt sites not written (the loader's sqrtf gives 0x7fc00000 for "
+                       "0xbf800000, sqrtss 0xffc00000)"},
+             WrongSqrt{L"sqrt_signaling_kept", &SqrtSignalingKept,
+                       "renodx_attila64: game code: sqrt sites not written (the loader's sqrtf gives 0x7f812345 for "
+                       "0x7f812345, sqrtss 0x7fc12345)"},
+             WrongSqrt{L"sqrt_plus_zero", &SqrtPlusZero,
+                       "renodx_attila64: game code: sqrt sites not written (the loader's sqrtf gives 0 for "
+                       "0x80000000, sqrtss 0x80000000)"},
+         }) {
+      write_ini(true, true);
+      sqrt_function = reinterpret_cast<uintptr_t>(wrong.function);
+      const auto [plugin, result] = init_case(wrong.folder, 0);
+      sqrt_function = reinterpret_cast<uintptr_t>(&LoaderSqrt);
+      Expect(result == 0 && rows_are(plugin, GAME_CODE, 0, GAME_CODE) && logged_line(wrong.line) && none_written(),
+             "sqrt: a loader's function that does not answer as sqrtss: the probe's line with its input, nothing "
+             "written");
+    }
+
+    std::printf("  sqrt: value 0, and the row refused\n");
+    {
+      write_ini(true, false);
+      const auto [plugin, result] = init_case(L"sqrt_value_0", 0);
+      Expect(result == 0
+                 && logged_line(text("renodx_attila64: game code: sqrt sites %zu of %zu checked (value 0)",
+                                     SQRT_SITE_COUNT, SQRT_SITE_COUNT))
+                 && none_written(),
+             "sqrt: with the value 0 the sites are counted, none written");
+      if (plugin.game_started != nullptr) {
+        start_lines_clear(plugin);
+        Expect(!Logged("sqrt sites"), "sqrt: value 0, no line at game start");
+      }
+    }
+    {
+      // An earlier site of the row refused (the sprite rows' site holds other bytes): the row is out before the step.
+      write_ini(true, true);
+      const auto [plugin, result] = init_case(L"sqrt_row_refused", ROWS_SITE.address);
+      Expect(result == 0 && rows_are(plugin, 0, GAME_CODE, GAME_CODE) && !Logged("sqrt sites") && none_written(),
+             "sqrt: with the row refused by an earlier site the step does not run: no line, nothing written");
+    }
+  }
+
   // An input of each form's fast path (atan2 y, x; sincos x; atan_i16 y, the int16 in its slot's dword; sin x), one of an
   // input class the kernel leaves to the game's instructions (a NaN; more than 128), and the fast path's with
   // atan_i16's int16 not 1, which is the game's instructions too.

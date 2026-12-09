@@ -1233,6 +1233,17 @@ static_assert(std::ranges::all_of(CALL_SITES, [](const CallSite& call) {
 static_assert(static_cast<size_t>(std::ranges::count(SITES, SITE_CALL, &Site::kind)) == CALL_SITES.size(),
               "CALL_SITES names every SITE_CALL site");
 
+// The game's calls of the C library's single-precision square root (sites.h SQRT_CALLS, SQRT_TAIL_JUMPS), rewritten in
+// place by the row's last step (main.cpp). The loader's function gives sqrtss's bits for every input and writes no
+// errno: sqrtss itself where the input is not below zero, and (x - x) / 0 elsewhere, which is sqrtss's own NaN (the
+// default NaN for a negative input, a NaN input quieted). The step probes the running loader's function before it
+// writes. Its callers read none of what that function leaves besides: xmm1 = 0, its flags, rax, rdx and cl.
+// sqrtss xmm0, xmm0 as one 5-byte instruction, where the call rel32 stood: a REX prefix with no bit set between the
+// mandatory prefix and the opcode (Intel SDM Vol. 2A 2.2.1 REX Prefixes; Vol. 2B SQRTSS, F3 0F 51 /r).
+inline constexpr std::array<uint8_t, 5> SQRT_CALL_BYTES = {0xf3, 0x40, 0x0f, 0x51, 0xc0};
+// sqrtss xmm0, xmm0; ret, where a jmp rel32 stood: the function's caller is returned to as the loader's function did.
+inline constexpr std::array<uint8_t, 5> SQRT_TAIL_BYTES = {0xf3, 0x0f, 0x51, 0xc0, 0xc3};
+
 // Blocks start on a cache line of their own. In front of the first one a gap keeps the stubs out of the 1 KiB
 // subpage of data the loader writes into its page while the game runs (Intel 64 and IA-32 Architectures Optimization
 // Reference Manual, "Mixing Code and Data": no writes into the 1 KiB subpage of code that runs). Ours: the manual's
