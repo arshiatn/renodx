@@ -1901,6 +1901,8 @@
 
 - [ ] 12-10 00:20 coord, AFTER THE RESTART (owner: coord; ATN's word): c12c = H1 + H2 + H3 again ('Then let's go for it'): restore coord_\brief_c12c_1209.md from .before_h23 + a top note. No new agents before the restart (ATN). Done reviews: rvu2o / rvu2s / rvnrds / rvsmhs / rvsmas / rvcels (results in R-1542 + review files; wflip FIX FIRST).
 
+- [ ] 12-10 00:40 coord (owner: coord): all 10 Opus / Sonnet reviews done (results in R-1542 / R-876 / R-799 / R-1547 / R-1548). FIX FIRST: wflip (R-948 placed counter) and nrdfix (R-876 lab-arm macro, one line). Fix rounds after the restart: helper (nrdfix MUST, SER-off greying, Grass Shadow Fix NRD gate, U2 scene row, NRD_lean fallback) and wflip; re-pin smoke_ab.ps1. Fable rvnrdf + rvu2f re-running (ATN 00:30). c12c brief = H1 + H2 + H3 (done). ATN restarts after the reviews.
+
 ## Working with ATN
 - Very short answers, short code comments. Deliver changed files as a zip in `C:\Users\arshi\Downloads` (game folder
   at the zip root). Never push upstream. ATN tests in game and sends `ReShade.log` (next to `Ryse.exe`).
