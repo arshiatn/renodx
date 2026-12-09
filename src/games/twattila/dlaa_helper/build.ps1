@@ -66,6 +66,9 @@ Dxc -nologo -T cs_6_9 -E main -O3 @regir -D REFLECT_RESERVOIR -D OPACITY_MICROMA
 # picture in fewer registers; Balanced ReSTIR Light's reuse (REUSE_BALANCED: G1 Basic; REUSE_BALANCED_RAYTRACED: G1
 # Raytraced) as each of the four reuse builds; Grazing-Angle Reflections' twins of the reflections, of their one sample a pixel and of
 # Own ReSTIR's reservoirs (rt_path.hlsli BACK_FACING_COSINE at 0.05, RTXPT's; the builds above keep 1e-3).
+# The test rows' twins (PATH_TEST_ROWS: Sky Light at Path End and Short Ray Light Fix, rt_path.hlsli): of the paths, of
+# their one ray a texel and of every reflection build above (with SHaRC its paths' below), made on the first request
+# that asks (rt_d3d12.hpp rows_twins_), so every other build stays hab's code.
 # RENODX_TW_REFERENCE_BUILD set: ReSTIR GI's test switches' too (REUSE_TESTS: the paths and the
 # reuse with PT DI step 2's suspects and bias correction, rt_path.hlsli REUSE_SUSPECTS; tests only, a player's helper has none).
 $variants = @(@('rt_path', 'TORCHES_IN_BOUNCE REUSE', 'rt_reuse_lights', 'RT_REUSE_LIGHTS'), @('rt_lights', 'TORCHES_IN_BOUNCE', 'rt_lights_bounce', 'RT_LIGHTS_BOUNCE'),
@@ -81,7 +84,14 @@ $variants = @(@('rt_path', 'TORCHES_IN_BOUNCE REUSE', 'rt_reuse_lights', 'RT_REU
               @('rt_path', 'REFLECT_ONE_SAMPLE REFLECT', 'rt_reflect_one', 'RT_REFLECT_ONE'), @('rt_path', 'PATH_ONE_SAMPLE', 'rt_path_one', 'RT_PATH_ONE'),
               @('rt_path', 'REFLECT BACK_FACING_COSINE=0.05f', 'rt_reflect_graze', 'RT_REFLECT_GRAZE'),
               @('rt_path', 'REFLECT_ONE_SAMPLE REFLECT BACK_FACING_COSINE=0.05f', 'rt_reflect_one_graze', 'RT_REFLECT_ONE_GRAZE'),
-              @('rt_path', 'REFLECT_RESERVOIR BACK_FACING_COSINE=0.05f', 'rt_reflect_reservoir_graze', 'RT_REFLECT_RESERVOIR_GRAZE'))
+              @('rt_path', 'REFLECT_RESERVOIR BACK_FACING_COSINE=0.05f', 'rt_reflect_reservoir_graze', 'RT_REFLECT_RESERVOIR_GRAZE'),
+              @('rt_path', 'PATH_TEST_ROWS', 'rt_path_rows', 'RT_PATH_ROWS'), @('rt_path', 'PATH_ONE_SAMPLE PATH_TEST_ROWS', 'rt_path_one_rows', 'RT_PATH_ONE_ROWS'),
+              @('rt_path', 'REFLECT PATH_TEST_ROWS', 'rt_reflect_rows', 'RT_REFLECT_ROWS'),
+              @('rt_path', 'REFLECT_ONE_SAMPLE REFLECT PATH_TEST_ROWS', 'rt_reflect_one_rows', 'RT_REFLECT_ONE_ROWS'),
+              @('rt_path', 'REFLECT_RESERVOIR PATH_TEST_ROWS', 'rt_reflect_reservoir_rows', 'RT_REFLECT_RESERVOIR_ROWS'),
+              @('rt_path', 'REFLECT BACK_FACING_COSINE=0.05f PATH_TEST_ROWS', 'rt_reflect_graze_rows', 'RT_REFLECT_GRAZE_ROWS'),
+              @('rt_path', 'REFLECT_ONE_SAMPLE REFLECT BACK_FACING_COSINE=0.05f PATH_TEST_ROWS', 'rt_reflect_one_graze_rows', 'RT_REFLECT_ONE_GRAZE_ROWS'),
+              @('rt_path', 'REFLECT_RESERVOIR BACK_FACING_COSINE=0.05f PATH_TEST_ROWS', 'rt_reflect_reservoir_graze_rows', 'RT_REFLECT_RESERVOIR_GRAZE_ROWS'))
 Remove-Item "$out\rt_path_tests.h", "$out\rt_path_tests_omm.h", "$out\rt_reuse_tests.h", "$out\rt_reuse_tests_omm.h" -ErrorAction SilentlyContinue
 if ($env:RENODX_TW_REFERENCE_BUILD) {
   $variants += @(@('rt_path', 'REUSE_TESTS', 'rt_path_tests', 'RT_PATH_TESTS'), @('rt_path', 'REUSE_TESTS REUSE', 'rt_reuse_tests', 'RT_REUSE_TESTS'))
@@ -144,13 +154,15 @@ if (-not (Test-Path "$sharc\include\SharcCommon.h")) {
     "SHaRC 1.8.3 could not be fetched ($_): the helper builds without SHaRC"
   }
 }
-Remove-Item "$out\rt_path_sharc.h", "$out\rt_path_sharc_one.h", "$out\rt_sharc_update.h", "$out\rt_sharc_resolve.h" -ErrorAction SilentlyContinue
+Remove-Item "$out\rt_path_sharc.h", "$out\rt_path_sharc_one.h", "$out\rt_path_sharc_rows.h", "$out\rt_path_sharc_one_rows.h", "$out\rt_sharc_update.h", "$out\rt_sharc_resolve.h" -ErrorAction SilentlyContinue
 if (Test-Path "$sharc\include\SharcCommon.h") {
   $sharc_version = (Select-String -Path "$sharc\include\SharcCommon.h" -Pattern '#define SHARC_VERSION_(MAJOR|MINOR|BUILD)\s+(\d+)' |
                     ForEach-Object { $_.Matches[0].Groups[2].Value }) -join '.'
   if ($sharc_version -ne '1.8.3') { throw "SHaRC in $sharc is $sharc_version, not 1.8.3" }
   $sharc_flags = @('-nologo', '-T', 'cs_6_9', '-E', 'main', '-O3', '-D', 'OPACITY_MICROMAPS', '-D', 'SHARC', '-enable-16bit-types', '-I', "$sharc\include")
   foreach ($sharc_shader in @(@('rt_path.cs_6_5', 'SHARC_QUERY=1', 'rt_path_sharc', 'RT_PATH_SHARC'), @('rt_path.cs_6_5', 'SHARC_QUERY=1 PATH_ONE_SAMPLE', 'rt_path_sharc_one', 'RT_PATH_SHARC_ONE'),
+                              @('rt_path.cs_6_5', 'SHARC_QUERY=1 PATH_TEST_ROWS', 'rt_path_sharc_rows', 'RT_PATH_SHARC_ROWS'),
+                              @('rt_path.cs_6_5', 'SHARC_QUERY=1 PATH_ONE_SAMPLE PATH_TEST_ROWS', 'rt_path_sharc_one_rows', 'RT_PATH_SHARC_ONE_ROWS'),
                               @('rt_sharc_update', 'SHARC_UPDATE=1 SHARC_PROPAGATION_DEPTH=2', 'rt_sharc_update', 'RT_SHARC_UPDATE'), @('rt_sharc_resolve', '', 'rt_sharc_resolve', 'RT_SHARC_RESOLVE'))) {
     $defines = $sharc_shader[1].Split(' ', [System.StringSplitOptions]::RemoveEmptyEntries) | ForEach-Object { '-D', $_ }
     $sharc_regir = if ($sharc_shader[2] -eq 'rt_sharc_update') { @() } else { $regir }  # rt_sharc_update today's (its twin below)

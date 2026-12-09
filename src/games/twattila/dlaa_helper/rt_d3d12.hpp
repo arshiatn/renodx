@@ -136,6 +136,22 @@
 #include "rt_reuse_near_balanced_raytraced_omm.h"     // dxc -Fh (build.ps1)
 #include "rt_reflect_reservoir.h"      // dxc -Fh (build.ps1)
 #include "rt_reflect_reservoir_omm.h"  // dxc -Fh (build.ps1)
+#include "rt_path_rows.h"                        // dxc -Fh (build.ps1)
+#include "rt_path_rows_omm.h"                    // dxc -Fh (build.ps1)
+#include "rt_path_one_rows.h"                    // dxc -Fh (build.ps1)
+#include "rt_path_one_rows_omm.h"                // dxc -Fh (build.ps1)
+#include "rt_reflect_rows.h"                     // dxc -Fh (build.ps1)
+#include "rt_reflect_rows_omm.h"                 // dxc -Fh (build.ps1)
+#include "rt_reflect_one_rows.h"                 // dxc -Fh (build.ps1)
+#include "rt_reflect_one_rows_omm.h"             // dxc -Fh (build.ps1)
+#include "rt_reflect_reservoir_rows.h"           // dxc -Fh (build.ps1)
+#include "rt_reflect_reservoir_rows_omm.h"       // dxc -Fh (build.ps1)
+#include "rt_reflect_graze_rows.h"               // dxc -Fh (build.ps1)
+#include "rt_reflect_graze_rows_omm.h"           // dxc -Fh (build.ps1)
+#include "rt_reflect_one_graze_rows.h"           // dxc -Fh (build.ps1)
+#include "rt_reflect_one_graze_rows_omm.h"       // dxc -Fh (build.ps1)
+#include "rt_reflect_reservoir_graze_rows.h"     // dxc -Fh (build.ps1)
+#include "rt_reflect_reservoir_graze_rows_omm.h" // dxc -Fh (build.ps1)
 #include "rt_probe.h"             // dxc -Fh (build.ps1)
 #include "rt_probe_omm.h"         // dxc -Fh (build.ps1)
 #include "rt_scene_data.h"        // dxc -Fh (build.ps1)
@@ -148,6 +164,8 @@
 #if __has_include("rt_path_sharc.h")
 #include "rt_path_sharc.h"
 #include "rt_path_sharc_one.h"
+#include "rt_path_sharc_rows.h"
+#include "rt_path_sharc_one_rows.h"
 #include "rt_sharc_resolve.h"
 #include "rt_sharc_update.h"
 #define RENODX_SHARC 1
@@ -4849,6 +4867,37 @@ class RtScene12 {
           graze_logged_ = graze;
           slow_report_ += std::format("{}[TW ray tracing] Grazing-Angle Reflections: {}.", (slow_report_.empty() ? "" : "\n"), (graze ? "on" : "off"));
         }
+        // The test rows (Sky Light at Path End, Short Ray Light Fix): the paths' and reflections' PATH_TEST_ROWS twins, made
+        // on the first request that asks (a cold shader cache compiles them here, like Grazing-Angle Reflections'), then
+        // swapped in while a request asks and out while one does not; a failed build: the rows off, said once.
+        bool test_rows = !rows_failed_ && (requested & (dlaa_bridge::RT_PATH_TAIL_SKY | dlaa_bridge::RT_PATH_SHORT_RANGE)) != 0;
+        if (test_rows) {
+          const std::chrono::steady_clock::time_point rows_started = std::chrono::steady_clock::now();
+          size_t rows_made = 0;
+          for (RowsTwin& twin : rows_twins_) {
+            const std::span<const unsigned char> code = (dxr12_ ? twin.code_omm : twin.code);
+            if (*twin.state && !twin.twin) {
+              if (MakePso(code.data(), code.size(), &twin.twin)) {
+                ++rows_made;
+              } else {
+                rows_failed_ = true;
+              }
+            }
+          }
+          if (rows_made != 0 || rows_failed_) {
+            slow_report_ += std::format("{}[TW ray tracing] Sky Light at Path End / Short Ray Light Fix: {}", (slow_report_.empty() ? "" : "\n"),
+                                        rows_failed_ ? std::string("off, their builds failed.")
+                                                     : std::format("{} builds made in {} ms.", rows_made,
+                                                                   std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - rows_started).count()));
+          }
+          test_rows = !rows_failed_;
+        }
+        for (RowsTwin& twin : rows_twins_) {
+          if (*twin.state && twin.twin && twin.rows != test_rows) {
+            std::swap(*twin.state, twin.twin);
+            twin.rows = test_rows;
+          }
+        }
         if (reflect_own) {
           const uint32_t reflect_set = (reflect_made ? (reflect_parity_ ^ 1u) : reflect_parity_);
           flags |= PATH_REFLECT_OWN | (reflect_set != 0 ? PATH_REFLECT_PARITY : 0u);
@@ -5223,7 +5272,8 @@ class RtScene12 {
         ProfileStamp(list, slot_index, 0);
         Mark(list, L"path tracing");
         // With Path Tracing SER (bridge v18) the paths' ray generation shaders.
-        const bool ser = path_ser_ && version >= 18 && (requested & dlaa_bridge::RT_PATH_SER) != 0;
+        // Not with the test rows: their compute twins (SER only regroups the same paths).
+        const bool ser = !test_rows && path_ser_ && version >= 18 && (requested & dlaa_bridge::RT_PATH_SER) != 0;
         // ReSTIR GI's suspects or bias correction asked (tests): the compute paths' and the reuse's REUSE_TESTS builds (not
         // with SHaRC; with SER the same picture). Declared before the probe's branch, which takes the chain below as its else.
         const bool reuse_suspects = reuse && path_tests_pipeline_ && (reuse_tests & REUSE_SUSPECT_BITS) != 0;
@@ -13396,6 +13446,32 @@ class RtScene12 {
   ComPtr<ID3D12PipelineState> cache_fill_pipeline_;
   ComPtr<ID3D12PipelineState> cache_resolve_pipeline_;
   ComPtr<ID3D12PipelineState> reflect_filter_pipeline_;
+  // The test rows' twins (Sky Light at Path End, Short Ray Light Fix: build.ps1's PATH_TEST_ROWS builds) of each pipeline
+  // they change: its twin's code (shader model 6.5 / with micromaps), the pipeline, the twin once made (the first request
+  // that asks) and whether the pipeline holds the twin's code now (the two swap places; both stay alive, so a list
+  // recorded earlier keeps its own). Not made: the pipeline's own is null (its build failed or not made yet).
+  struct RowsTwin {
+    std::span<const unsigned char> code;
+    std::span<const unsigned char> code_omm;
+    ComPtr<ID3D12PipelineState>* state;
+    ComPtr<ID3D12PipelineState> twin;
+    bool rows = false;
+  };
+  std::vector<RowsTwin> rows_twins_ = {
+      {.code = RT_PATH_ROWS, .code_omm = RT_PATH_ROWS_OMM, .state = &path_pipeline_},
+      {.code = RT_PATH_ONE_ROWS, .code_omm = RT_PATH_ONE_ROWS_OMM, .state = &path_one_pipeline_},
+      {.code = RT_REFLECT_ROWS, .code_omm = RT_REFLECT_ROWS_OMM, .state = &reflect_pipeline_},
+      {.code = RT_REFLECT_ONE_ROWS, .code_omm = RT_REFLECT_ONE_ROWS_OMM, .state = &reflect_one_pipeline_},
+      {.code = RT_REFLECT_RESERVOIR_ROWS, .code_omm = RT_REFLECT_RESERVOIR_ROWS_OMM, .state = &reflect_reservoir_pipeline_},
+      {.code = RT_REFLECT_GRAZE_ROWS, .code_omm = RT_REFLECT_GRAZE_ROWS_OMM, .state = &reflect_graze_pipeline_},
+      {.code = RT_REFLECT_ONE_GRAZE_ROWS, .code_omm = RT_REFLECT_ONE_GRAZE_ROWS_OMM, .state = &reflect_one_graze_pipeline_},
+      {.code = RT_REFLECT_RESERVOIR_GRAZE_ROWS, .code_omm = RT_REFLECT_RESERVOIR_GRAZE_ROWS_OMM, .state = &reflect_reservoir_graze_pipeline_},
+#if defined(RENODX_SHARC)
+      {.code = RT_PATH_SHARC_ROWS, .code_omm = RT_PATH_SHARC_ROWS, .state = &sharc_path_pipeline_},
+      {.code = RT_PATH_SHARC_ONE_ROWS, .code_omm = RT_PATH_SHARC_ONE_ROWS, .state = &sharc_path_one_pipeline_},
+#endif
+  };
+  bool rows_failed_ = false;
   // GPU times (but with RENODX_TW_NO_GPU_TIMES): each slot's timestamps (a trace: its start, its TLAS, its trace, its end; paths:
   // their start and end), read when the slot comes round again; the last trace's and paths' phases in milliseconds.
   ComPtr<ID3D12QueryHeap> timestamps_;
