@@ -1735,6 +1735,8 @@
 
 - 12-09 08:15 (real clock) coord: b11 trimmed (trim11): default 308.7 min / 109.3 GB with pools + 0a on (like for like the trim saves 41 min / 23 GB); cs1 pair / Discord d / CTB2 / LR2 rec off behind switches; b12_gpu_1209.ps1 written (86 min, all blocked); [ ] ATN Q3: R-1548 / R-1549 parts without the cs1 pair (coord pick: pair on, +18 min); [ ] gpud_census.py + pool_lock_rows.py owed before b11.
 
+- 12-09 08:25 (real clock) coord: c6 Sonnet code review GO 0 MUST (B-2 list ratified: rule written before data; S2 / S5 sent to c7; other SHOULDs = c6 follow-up after c7); R-851 S3-d pushed (vmf3s_1207 a8e05a46c, WARP bars PASS), Attila half waits w1_cut, GPU smoke on the chain.
+
 ## Working with ATN
 - Very short answers, short code comments. Deliver changed files as a zip in `C:\Users\arshi\Downloads` (game folder
   at the zip root). Never push upstream. ATN tests in game and sends `ReShade.log` (next to `Ryse.exe`).
