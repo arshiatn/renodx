@@ -1863,6 +1863,8 @@
 
 - 12-09 19:32 coord: ATN: c12c = H2 + H3 only (H1 tied the game in S-H; H2+H3 +0.78 ns). Brief brief_c12c_1209.md trimmed (3d905486), c12c stays on the after-pause start list, lands after c11b. Still open with ATN: c9c (B-3 FAIL) and R-930 as an off-by-default option.
 
+- 12-09 19:51 coord: R-1536 + nrdlook merged into helper_ab_1201 and pushed (8e7c9d349; helper compiled clean, temp worktree removed). M6-U2rb trimmed PASS -> U2's gate complete on the old hab, but U2 now conflicts with hab 8e7c9d349 (rt_d3d12.hpp, rt_trace.cs_6_5.hlsl): an Opus High merge + W0 on the final tip after the pause (start list, R-799 / R-1542). ATN may restart the PC at a clean break (memory feedback_pc_restart_allowed).
+
 ## Working with ATN
 - Very short answers, short code comments. Deliver changed files as a zip in `C:\Users\arshi\Downloads` (game folder
   at the zip root). Never push upstream. ATN tests in game and sends `ReShade.log` (next to `Ryse.exe`).
