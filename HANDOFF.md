@@ -1851,6 +1851,8 @@
 
 - 12-09 17:50 coord: train phase 3 DONE (train_1209 77b4df9e4: 4 CPU-page rows, gate 0/0, add-on x86 + amd64, mutants 7/7) -> merge review Opus xHigh + Sonnet High running, then merge into atn-mods (no shared files). R-1564 PASS v2 (debug layer split into its own error-only play) -> sharc_1209 MERGED into helper_ab_1201 = 8ef16fe94. R-907 Opus re-check FIX FIRST (1 MUST: lagged resolve class) -> pick B (that class keeps today's request, same picture) -> FIX2 running. c16a + lane T started (last CPU lanes before b11; R-1640 band <= 0.02 set before data). Quiet block still waiting: an orphaned `find /` held 7 M handles (paged pool 7.4 GB) -> killed; MTKBTSVC restarted (12.5k handles).
 
+- 12-09 18:05 coord: ATN 18:03: FULL CPU set in ONE b11 batch (~08:15 12-10; c12c with an SSE4.1 gate). Started v3 (pool v3), cells2 (B-3 + S-H cells), brf2 (full-set briefs + schedule). Train reviews both FIX FIRST (same MUST: nullptr greyed tooltip crash on AVX2-less CPUs) -> one fix round + atn-mods merge-in + builds running. c9a DONE (7ffbba04b, gate pass, picks wait for B-2; qj08 re-pointed to the branch exe) -> reviews running. c16a READY -> qj15 queued. R-1546 section 13 (+0 page bytes slot) -> re-checks running. Quiet block still waits (slots + RAM).
+
 ## Working with ATN
 - Very short answers, short code comments. Deliver changed files as a zip in `C:\Users\arshi\Downloads` (game folder
   at the zip root). Never push upstream. ATN tests in game and sends `ReShade.log` (next to `Ryse.exe`).
