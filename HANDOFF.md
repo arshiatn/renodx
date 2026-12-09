@@ -1678,6 +1678,14 @@
   R-1547, R-1548, R-1552, R-1596 (+ R-1600's 7.4 sentence), R-1595, R-1600, R-1602, GPUD form C; PFX Fable Medium
   code after c10. [ ] ATN morning: Q-N1 (NRD sun bar = SIGMA only), Q-G1 (V-a2 re-key for G1 aa / ssr), QA (form C
   default), QB (failing frame resets DLSS / FG history).
+- [x] 06:40 ATN answers, all coord picks: Q-N1 R-876 sun bar = SIGMA only, AO denoiser its own row + 0.3 ms budget;
+  Q-G1 G1 aa / ssr / settle get R-045's V-a2 re-key + a timestamp-resolution term (new verdict file before runs);
+  QA form C default (GPU culling = later per-class option); QB a failing frame resets DLSS / FG history.
+- [x] 06:35 ATN on Ultra: NO agent cap; finish the CPU plan first, then the GPU plan. Wave 1 running: Fable critics
+  R-1595 + R-1602, R-1600 + R-1596; re-checks R-1547, R-1552, R-1548, R-1590 form C, R-1554 / R-1599 / PFX closure;
+  c6 sqrt code (sqrt_1209); R-852 G1 verdict v2 + reruns; R-876 NRD fix; planners cpuq_1209 / gpuq_1209 (launch
+  queues). [x] R-1599 / R-1554 / PFX FIX2 READY (6c69739d / 43f31055 / 28aa5c1d). [x] R-1590 GPUD FIX2 (51122093).
+  [ ] wave 2 from the planners' queues.
 
 ## Working with ATN
 - Very short answers, short code comments. Deliver changed files as a zip in `C:\Users\arshi\Downloads` (game folder
