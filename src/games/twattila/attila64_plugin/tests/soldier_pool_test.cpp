@@ -998,7 +998,7 @@ int wmain(int argc, wchar_t** argv) {
       }
     } else if (text.starts_with(L"-pool=")) {
       constexpr std::array<std::wstring_view, POOLS.size()> NAMES = {L"soldier", L"rigid", L"decal"};
-      const auto* named = std::ranges::find(NAMES, text.substr(6));
+      const auto named = std::ranges::find(NAMES, text.substr(6));
       if (named == NAMES.end()) {
         std::printf("FAIL: start: %ls: the timing arms run on the soldier, rigid or decal pool\n", argv[argument]);
         return 1;
@@ -1189,6 +1189,7 @@ int wmain(int argc, wchar_t** argv) {
 
   for (const Pool& pool : POOLS) {
     spec = &pool;
+    fake_call = {};  // the pool before this one counted its pass-throughs (K-5)
     uint8_t* object = At8(pool.object);
     const std::vector<Case> cases = build_cases();
     const Script planted = planted_of(cases);
@@ -1403,10 +1404,6 @@ int wmain(int argc, wchar_t** argv) {
   const std::wstring cases_dir = std::wstring(exe_dir_wide) + L"\\dll_cases";
   const std::wstring ini_path = std::wstring(exe_dir_wide) + L"\\ReShade.ini";
   CreateDirectoryW(cases_dir.c_str(), nullptr);
-  // One copy of the DLL in the cases' folder; each case's own file is a hard link to it where the file system has
-  // them (a module per path, no bytes written), else a copy.
-  const std::wstring base_copy = cases_dir + L"\\base_" + MODULE_NAME;
-  Check(CopyFileW(argv[1], base_copy.c_str(), FALSE) != FALSE, "a copy of the plugin DLL");
   uint32_t copies = 0;
   // One module of the DLL (its own globals) on the image as set up above: only the game code row installed (`row`),
   // the engine values off, `group`'s value key written when `pool_key` is not negative, the other pool's key 0 unless
@@ -1439,10 +1436,9 @@ int wmain(int argc, wchar_t** argv) {
     const std::wstring directory = cases_dir + L"\\pool_" + std::to_wstring(copies++);
     CreateDirectoryW(directory.c_str(), nullptr);
     const std::wstring target = directory + L"\\" + MODULE_NAME;
-    DeleteFileW(target.c_str());
-    Check(CreateHardLinkW(target.c_str(), base_copy.c_str(), nullptr) != FALSE
-              || CopyFileW(base_copy.c_str(), target.c_str(), FALSE) != FALSE,
-          "a file of the plugin DLL for the case");
+    // A copy per case, not a hard link: the system's loader gives two paths of one file the same module, with the
+    // globals of the case before.
+    Check(CopyFileW(argv[1], target.c_str(), FALSE) != FALSE, "a copy of the plugin DLL");
     const Plugin plugin = LoadPlugin(target.c_str());
     {
       const std::scoped_lock lock(log_mutex);

@@ -269,7 +269,7 @@ foreach ($variant in @('', 'stand-down', 'no-pool', 'pool-of-2', 'key-0')) {
   if ($LASTEXITCODE -eq 77) { $clears_skipped = $true } else { $failures += $LASTEXITCODE }
 }
 $clears_result = if ($clears_skipped) { 'node_clears_test game file SKIPPED' } else { 'node_clears_test ran' }
-# The soldier pool against the game's allocator of soldier instances; the same 77 when its game-file part did not
+# The soldier pool and the scenery pool against the game's allocators of soldier, rigid and decal draw items; the same 77 when its game-file part did not
 # run, 124 for a hung case. With -Bench its timing arms run instead of its cases.
 $pool_arguments = @("$Out\renodx_attila64.dll")
 if ($Elf) { $pool_arguments += $Elf }

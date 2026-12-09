@@ -1510,9 +1510,10 @@ int wmain(int argc, wchar_t** argv) {
       WritePrivateProfileStringW(INI_VALUES_SECTION, INI_LOS_LANES, dll_case.lanes, ini_path.c_str());
       WritePrivateProfileStringW(INI_VALUES_SECTION, INI_GAME_CODE_AVX2, dll_case.avx2, ini_path.c_str());
       WritePrivateProfileStringW(INI_VALUES_SECTION, INI_FASTER_GAME_CODE, dll_case.game_code, ini_path.c_str());
-      // The soldier pool asks the loader's page for its hook behind this step (soldier_pool_test.cpp has its cases):
-      // off here, so the page the default case took is what the cases count.
+      // The soldier pool and the scenery pool ask the loader's page for their hooks behind this step
+      // (soldier_pool_test.cpp has their cases): off here, so the page the default case took is what the cases count.
       WritePrivateProfileStringW(INI_VALUES_SECTION, INI_SOLDIER_POOL, L"0", ini_path.c_str());
+      WritePrivateProfileStringW(INI_VALUES_SECTION, INI_SCENERY_POOL, L"0", ini_path.c_str());
       if (dll_case.changed != 0) *at(dll_case.changed) ^= 1;
       const std::wstring directory = cases_dir + L"\\" + dll_case.folder;
       CreateDirectoryW(directory.c_str(), nullptr);
