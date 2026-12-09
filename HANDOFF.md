@@ -1849,6 +1849,8 @@
 
 - 12-09 17:31 coord: ATN restarted MTKBTSVC (rule schtasks /run /tn RestartMTKBT is now mine). QUIET BLOCK queued on the GPU chain: 13 jobs via coord_\quiet_job.ps1 (waits for quiet, holds bench_hold.lock; take_slot.sh starts no build while it is < 45 min old); ~43 min once train phase 3 + c12b stop building. Train selftest_c PASS -> phase 3 running. R-1564 SHaRC proof v2 PASS (real trigger); Sobol READY. ATN 17:35: in-game batches wait for every agent to finish (benches only need quiet). Remaining CPU lane map (cpul_1209) running.
 
+- 12-09 17:50 coord: train phase 3 DONE (train_1209 77b4df9e4: 4 CPU-page rows, gate 0/0, add-on x86 + amd64, mutants 7/7) -> merge review Opus xHigh + Sonnet High running, then merge into atn-mods (no shared files). R-1564 PASS v2 (debug layer split into its own error-only play) -> sharc_1209 MERGED into helper_ab_1201 = 8ef16fe94. R-907 Opus re-check FIX FIRST (1 MUST: lagged resolve class) -> pick B (that class keeps today's request, same picture) -> FIX2 running. c16a + lane T started (last CPU lanes before b11; R-1640 band <= 0.02 set before data). Quiet block still waiting: an orphaned `find /` held 7 M handles (paged pool 7.4 GB) -> killed; MTKBTSVC restarted (12.5k handles).
+
 ## Working with ATN
 - Very short answers, short code comments. Deliver changed files as a zip in `C:\Users\arshi\Downloads` (game folder
   at the zip root). Never push upstream. ATN tests in game and sends `ReShade.log` (next to `Ryse.exe`).
