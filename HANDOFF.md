@@ -1811,6 +1811,8 @@
 
 - 12-09 09:58 coord: GPUD census tool installed (tools\tw\gpud_census.py e5b5b64a, 96 / 96). U2 replayed onto the nrdfix hab: gu2_rb_1209 dfaa5e757 (sun move redone, W0 PASS) -> smoke queued in the GPU chain, then push + M6-U2.
 
+- 12-09 10:00 coord: pools done on paper: designs FINAL (v1 b0ca1dae / v2 8ae54824 / v3 7b25a001, after_b11.md cca9f3a4), tool FINAL pool_lock_rows.py 4965ad08 (20 / 20 + 51 / 51) + tbl2_jobs.py TBL2_PLUGIN_PDB. Next: c8's CL-1, then b11's pool build.
+
 ## Working with ATN
 - Very short answers, short code comments. Deliver changed files as a zip in `C:\Users\arshi\Downloads` (game folder
   at the zip root). Never push upstream. ATN tests in game and sends `ReShade.log` (next to `Ryse.exe`).
