@@ -1202,20 +1202,42 @@ inline constexpr std::array<uint8_t, 42> PB_ENT_KERNEL = {
     /* +0x24 movhps xmm1, qword ptr [r14 + 0x28] */ 0x41, 0x0f, 0x16, 0x4e, 0x28,
     /* +0x29 ret */ 0xc3,
 };
+// The 16-byte copy kernel (the call-only form stlf_34f37f6), by hand. A function copies 16 bytes with one load,
+// movups xmm0, [r14]; movups [rax], xmm0, right behind its callers' stores of them: two dwords and a qword. A load is
+// forwarded from one store that holds all of its bytes (the manuals above), so the load waits for those stores to
+// reach the cache. The site's two instructions become a call of this kernel and a nop (sites.h CALL_PADS): it builds
+// the same 128 bits of xmm0 from loads that each lie inside one of those stores, the dword at 0, the two words of the
+// dword at 4 and the qword at 8 (movss zeroes the rest, pinsrw and movhps keep it: Intel SDM Vol. 2, their pages),
+// and does the game's store. SSE2 only.
+// It reads the 16 bytes the game's load reads, all before its one store, as the game does; it writes no memory but
+// that store and its return address below the game's rsp (the function has calls and no operand below rsp), no flag,
+// no general register and nothing of MXCSR (move instructions).
+inline constexpr std::array<uint8_t, 28> STLF_34F37F6_KERNEL = {
+    /* +0x00 movss xmm0, dword ptr [r14] */ 0xf3, 0x41, 0x0f, 0x10, 0x06,
+    /* +0x05 pinsrw xmm0, word ptr [r14 + 0x4], 0x2 */ 0x66, 0x41, 0x0f, 0xc4, 0x46, 0x04, 0x02,
+    /* +0x0c pinsrw xmm0, word ptr [r14 + 0x6], 0x3 */ 0x66, 0x41, 0x0f, 0xc4, 0x46, 0x06, 0x03,
+    /* +0x13 movhps xmm0, qword ptr [r14 + 0x8] */ 0x41, 0x0f, 0x16, 0x46, 0x08,
+    /* +0x18 movups xmmword ptr [rax], xmm0 */ 0x0f, 0x11, 0x00,
+    /* +0x1b ret */ 0xc3,
+};
 // The kernel block: the maths kernels, then the sort result kernel at the next 16 bytes (one fetch block), then the
-// entry copy kernel at the next cache line (its 42 bytes lie in one).
+// entry copy kernel at the next cache line (its 42 bytes lie in one), then the 16-byte copy kernel at the line behind
+// it (its 28 bytes lie in one).
 inline constexpr size_t SORT_RESULT_ENTRY = (MATHS_KERNELS.size() + 15) & ~size_t{15};
 inline constexpr size_t PB_ENT_ENTRY =
     (SORT_RESULT_ENTRY + SORT_RESULT_KERNEL.size() + (BLOCK_ALIGNMENT - 1)) & ~(BLOCK_ALIGNMENT - 1);
 static_assert(PB_ENT_KERNEL.size() <= BLOCK_ALIGNMENT);
-inline constexpr size_t KERNEL_BLOCK_BYTES = PB_ENT_ENTRY + PB_ENT_KERNEL.size();
+inline constexpr size_t STLF_34F37F6_ENTRY =
+    (PB_ENT_ENTRY + PB_ENT_KERNEL.size() + (BLOCK_ALIGNMENT - 1)) & ~(BLOCK_ALIGNMENT - 1);
+static_assert(STLF_34F37F6_KERNEL.size() <= BLOCK_ALIGNMENT);
+inline constexpr size_t KERNEL_BLOCK_BYTES = STLF_34F37F6_ENTRY + STLF_34F37F6_KERNEL.size();
 // Each form's kernel in the block (what its pointer slot holds), and the Ziv leaf: in xmm0 = |A| and xmm1 = the part
 // of E that does not scale with A; out eax = the float's bits and ZF = 1 when it passes; it writes rax, rcx, rdx,
 // xmm0-xmm4 and the flags.
-inline constexpr std::array<uint16_t, FORM_COUNT> MATHS_ENTRIES = {0x0,   0x440,             0x300,
-                                                                  0x7c0, SORT_RESULT_ENTRY, PB_ENT_ENTRY};
+inline constexpr std::array<uint16_t, FORM_COUNT> MATHS_ENTRIES = {
+    0x0, 0x440, 0x300, 0x7c0, SORT_RESULT_ENTRY, PB_ENT_ENTRY, STLF_34F37F6_ENTRY};
 static_assert(FORM_SORT_RESULT == FORM_MATHS_COUNT && FORM_PB_ENT == FORM_SORT_RESULT + 1
-              && FORM_COUNT == FORM_MATHS_COUNT + 2);
+              && FORM_STLF_34F37F6 == FORM_PB_ENT + 1 && FORM_COUNT == FORM_MATHS_COUNT + 3);
 inline constexpr uint16_t ZIV_LEAF = 0x8c0;
 // The kernels' one-shot bytes, in the plugin's own data (never in code memory: LEAD_GAP_BYTES below) on a cache line
 // of their own, since every kernel call of every thread reads one. Each is written once (the kernel tests it first),

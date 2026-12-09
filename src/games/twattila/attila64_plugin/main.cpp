@@ -772,8 +772,8 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
   // kernels or the slots nothing is written, the sites are only checked and their groups stay in. A site the loader
   // refuses is out alone (a call site is a group of its own) and the later ones go on. With the add-on's value key 0
   // nothing is written, as for the row's stubs.
-  // The block also holds the call-only forms' kernels (sort result, entry copy: their sites are the call alone, or
-  // the call and one nop), each with a slot of its own behind the maths forms'.
+  // The block also holds the call-only forms' kernels (sort result, entry copy, 16-byte copy: their sites are the
+  // call alone, or the call and one nop), each with a slot of its own behind the maths forms'.
   // First the row's rewrites in place (sites.h CODE_PATCHES). They need no kernel and no slot, so they go in with or
   // without the kernels.
   // The line-of-sight cell copy (two sites that follow each other, CELL_COPY_3064CFB then CELL_COPY_3064D08): the
@@ -795,6 +795,13 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
   // must keep both.
   // Each rewrite and the check site behind it are one group: a refusal takes out that group alone, nothing of it is
   // written, and no written window is ever put back.
+  // The 20-byte element copy (STLF_DEFC29 and the three sites behind it, one group, then their check site): the game
+  // copies an element's last 8 bytes with one load right after its callers stored them as two floats; the four sites
+  // together copy the element as five dwords through edx. They leave rdx and xmm0 with other values than the game's:
+  // both are dead behind the copy and for both callers of its function (the generator walks them). Only the sites
+  // from the first on are right code: the third starts with the store of the second's last load, and the fourth
+  // copies the last dword alone. So the table's order writes them first to last, each only when the ones before it
+  // are in, and the loop that takes a group out keeps a site whose site behind it could not be put back.
   if ((block.rows_tried & RowBit(ROW_GAME_CODE)) != 0) {
     for (const CodePatch& patch : CODE_PATCHES) {
       const Site& site = SITES[patch.label];
@@ -827,6 +834,7 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
         std::ranges::copy(game_code::MATHS_KERNELS, kernels);
         std::ranges::copy(game_code::SORT_RESULT_KERNEL, kernels + game_code::SORT_RESULT_ENTRY);
         std::ranges::copy(game_code::PB_ENT_KERNEL, kernels + game_code::PB_ENT_ENTRY);
+        std::ranges::copy(game_code::STLF_34F37F6_KERNEL, kernels + game_code::STLF_34F37F6_ENTRY);
         const auto latches = reinterpret_cast<uintptr_t>(&maths_latches);
         for (const uint16_t offset : game_code::MATHS_LATCH_ADDRESSES) {
           std::memcpy(kernels + offset, &latches, sizeof(latches));
@@ -943,7 +951,8 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
     // Where the kernels are, for a crash address or a profiler's samples (they are in no module): the maths kernels
     // and their sites, then the sort result kernel alone, which a profile counts with the sort's own function, then
     // the append kernels: three places, a 0 for the place and the bytes where no kernel is (the two list appends'
-    // kernels come with their own sites), the entry copy's last, and what the slots took.
+    // kernels come with their own sites), the entry copy's last, and what the slots took; then the store-forward
+    // kernels, one place a kernel in the forms' order (the 16-byte copy's alone so far).
     if (const size_t maths_sites_written =
             std::reduce(sites_written.begin(), sites_written.begin() + FORM_MATHS_COUNT);
         maths_sites_written != 0) {
@@ -963,6 +972,11 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
           "%zu forms)",
           reinterpret_cast<uintptr_t>(maths_kernels) + game_code::PB_ENT_ENTRY, game_code::PB_ENT_KERNEL.size(),
           slots_request_bytes, maths_slot_count, size_t{FORM_COUNT});
+    }
+    if (sites_written[FORM_STLF_34F37F6] != 0) {
+      loader->log("renodx_attila64: game code: stlf kernels %#zx (%zu bytes)",
+                  reinterpret_cast<uintptr_t>(maths_kernels) + game_code::STLF_34F37F6_ENTRY,
+                  game_code::STLF_34F37F6_KERNEL.size());
     }
   }
   // The game code row is in while one of its groups is (each went in whole or not at all above); with every group out

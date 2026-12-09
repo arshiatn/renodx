@@ -92,9 +92,10 @@ inline constexpr uint32_t GAME_CODE = RowBit(ROW_GAME_CODE);
 inline constexpr auto GROUP_COUNT = static_cast<size_t>(std::ranges::count_if(SITES, [](const Site& site) {
   return site.row == ROW_GAME_CODE && site.group == site.label;
 }));
-// This table's groups are the sprite pair, the cell copy's three sites, each store-forward row with its check site and
-// each call site alone (asserted below): a new site of the row that is none of those has to be argued about here.
-static_assert(GROUP_COUNT == CALL_SITES.size() + 7);
+// This table's groups are the sprite pair, the cell copy's three sites, each store-forward row with its check site, the
+// element copy's four sites with theirs and each call site alone (asserted below): a new site of the row that is none
+// of those has to be argued about here.
+static_assert(GROUP_COUNT == CALL_SITES.size() + 8);
 // The group cases' call site and the one behind it in the table: each a group of its own, each with held game code
 // behind its own bytes. A byte of the first one's margin in front of it lies in no held range and in no other site's
 // window, so only that site sees it.
@@ -133,6 +134,7 @@ using HalfCall = uint32_t(ATTILA64_GAME_CALL*)(const uint32_t* value);
 
 inline constexpr uint8_t RAX = 0;
 inline constexpr uint8_t RCX = 1;
+inline constexpr uint8_t RDX = 2;
 inline constexpr uint8_t RSP = 4;
 inline constexpr uint8_t RBP = 5;
 inline constexpr uint8_t RSI = 6;
@@ -140,6 +142,7 @@ inline constexpr uint8_t RDI = 7;
 inline constexpr uint8_t RBX = 3;
 inline constexpr uint8_t R12 = 12;
 inline constexpr uint8_t R13 = 13;
+inline constexpr uint8_t R14 = 14;
 inline constexpr uint8_t R15 = 15;
 inline constexpr uint64_t FLAG_CF = 0x1;
 inline constexpr uint32_t FLOAT_ONE = 0x3f800000;
@@ -312,6 +315,19 @@ static_assert(std::ranges::all_of(PB_ENT_MUTANTS, [](const MathsMutant& mutant) 
   return std::equal(mutant.original.begin(), mutant.original.begin() + mutant.size,
                     game_code::PB_ENT_KERNEL.begin() + (mutant.offset - game_code::PB_ENT_ENTRY));
 }), "each entry copy mutant's original is the entry copy kernel's bytes at its offset");
+// Wrong 16-byte copy kernels (stlf_34f37f6), the same way. The 16-byte copy's state cases must fail on each.
+inline constexpr std::array<MathsMutant, 3> STLF_KERNEL_MUTANTS = {{
+    // The first pinsrw into word 1: the word at 4 lands in the first dword's upper half.
+    {.name = "Ba", .offset = game_code::STLF_34F37F6_ENTRY + 0x0b, .size = 1, .bytes = {0x01}, .original = {0x02}},
+    // movlps for the movhps: the qword at 8 lands in xmm0's low half.
+    {.name = "Bb", .offset = game_code::STLF_34F37F6_ENTRY + 0x15, .size = 1, .bytes = {0x12}, .original = {0x16}},
+    // The second pinsrw into word 2 again: the word at 6 lands where the word at 4 belongs.
+    {.name = "Bc", .offset = game_code::STLF_34F37F6_ENTRY + 0x12, .size = 1, .bytes = {0x02}, .original = {0x03}},
+}};
+static_assert(std::ranges::all_of(STLF_KERNEL_MUTANTS, [](const MathsMutant& mutant) {
+  return std::equal(mutant.original.begin(), mutant.original.begin() + mutant.size,
+                    game_code::STLF_34F37F6_KERNEL.begin() + (mutant.offset - game_code::STLF_34F37F6_ENTRY));
+}), "each 16-byte copy mutant's original is its kernel's bytes at its offset");
 
 // Wrong rewrites of the cell copy, for this test's own control (-mutant <name>): bytes over one of its two sites as
 // the plugin writes it. The cell copy's cases must fail on each. `original` is what the plugin's rewrite holds there,
@@ -441,6 +457,40 @@ inline constexpr std::array<StlfRow, 5> STLF_ROWS = {{
 inline constexpr uint32_t THUNK_CALL_FIELD = 0x27;
 inline constexpr uint32_t THUNK_MULTIPLY = 0x31;
 inline constexpr uint32_t THUNK_WINDOW = 0x35;
+// The 20-byte element copy at the end of an append: four sites that follow each other, one group, and the check site
+// behind the last. The game's: three movss pairs through xmm0 (the first store through rdx, which the code in front
+// made rax + rcx*4) and one 8-byte pair through rdx. Ours: five dword pairs through edx, a nop at both ends.
+inline constexpr std::array<StlfRow, 4> COPY_ROWS = {{
+    {.label = LABEL_STLF_DEFC29,
+     .address = 0xdefc29,
+     .length = 9,
+     .game = {0xf3, 0x41, 0x0f, 0x10, 0x06, 0xf3, 0x0f, 0x11, 0x02},
+     .ours = {0x41, 0x8b, 0x56, 0x00, 0x89, 0x54, 0x88, 0x00, 0x90}},
+    {.label = LABEL_STLF_DEFC32,
+     .address = 0xdefc32,
+     .length = 12,
+     .game = {0xf3, 0x41, 0x0f, 0x10, 0x46, 0x04, 0xf3, 0x0f, 0x11, 0x44, 0x88, 0x04},
+     .ours = {0x41, 0x8b, 0x56, 0x04, 0x89, 0x54, 0x88, 0x04, 0x41, 0x8b, 0x56, 0x08}},
+    {.label = LABEL_STLF_DEFC3E,
+     .address = 0xdefc3e,
+     .length = 12,
+     .game = {0xf3, 0x41, 0x0f, 0x10, 0x46, 0x08, 0xf3, 0x0f, 0x11, 0x44, 0x88, 0x08},
+     .ours = {0x89, 0x54, 0x88, 0x08, 0x41, 0x8b, 0x56, 0x0c, 0x89, 0x54, 0x88, 0x0c}},
+    // Behind: inc dword ptr [r15 + 4], where the function's other ways to its end land.
+    {.label = LABEL_STLF_DEFC4A,
+     .closer = LABEL_STLF_END_DEFC53,
+     .address = 0xdefc4a,
+     .length = 9,
+     .game = {0x49, 0x8b, 0x56, 0x0c, 0x48, 0x89, 0x54, 0x88, 0x0c},
+     .ours = {0x41, 0x8b, 0x56, 0x10, 0x89, 0x54, 0x88, 0x10, 0x90},
+     .closer_length = 4,
+     .closer_game = {0x41, 0xff, 0x47, 0x04}},
+}};
+// Where the copy's runs start: lea rdx, [rcx*4]; add rdx, rax; je <the check site>, right in front of the first site.
+inline constexpr uint32_t COPY_ENTRY = 0xdefc1c;
+// Behind the check site: add rsp, 8, four pops, ret.
+inline constexpr size_t COPY_FRAME_BYTES = 40;
+inline constexpr size_t COPY_ELEMENT_BYTES = 20;
 // Wrong store-forward rewrites, for this test's own control (-mutant <name>): the whole site in place of the plugin's
 // bytes. The row's state cases must fail on each.
 struct StlfMutant {
@@ -448,7 +498,13 @@ struct StlfMutant {
   SiteLabel label = LABEL_COUNT;
   std::array<uint8_t, 12> bytes = {};
 };
-inline constexpr std::array<StlfMutant, 8> STLF_MUTANTS = {{
+inline constexpr std::array<StlfMutant, 10> STLF_MUTANTS = {{
+    // The element copy's second load at [r14 + 0xc]: bytes 4..7 are the element's bytes 0xc..0xf.
+    {.name = "Ca",
+     .label = LABEL_STLF_DEFC32,
+     .bytes = {0x41, 0x8b, 0x56, 0x0c, 0x89, 0x54, 0x88, 0x04, 0x41, 0x8b, 0x56, 0x08}},
+    // Its last load at [r14 + 0xc] again: bytes 0x10..0x13 repeat the dword in front of them.
+    {.name = "Cc", .label = LABEL_STLF_DEFC4A, .bytes = {0x41, 0x8b, 0x56, 0x0c, 0x89, 0x54, 0x88, 0x10, 0x90}},
     // unpcklps xmm4, xmm3; movq [rdi], xmm4: the pair swapped, and xmm4 changed.
     {.name = "K1a", .label = LABEL_STLF_3004F8B, .bytes = {0x0f, 0x14, 0xe3, 0x66, 0x0f, 0xd6, 0x27, 0x66, 0x90}},
     // movd [rdi], xmm0 for the movq: the second float is not stored.
@@ -1158,7 +1214,8 @@ int wmain(int argc, wchar_t** argv) {
   // Every site of the row after an init. `words_of(site)`: the words of the site's last line, nullptr for a start
   // without a refusal: `written_words` for the sprite rows' site and the rewrites in place, `call_words` for a call
   // site, the half's site and the check site only ever checked. Each site has that line once, a `skipped` line only
-  // when those are its words (a refused site says so once), and holds our bytes exactly when the words say so.
+  // when those are its words (a refused site says so once), and holds our bytes exactly when the words say so
+  // (applied, or left in: not put back, or kept for the site behind it).
   const auto row_sites_are = [&](const char* written_words, const char* call_words, const auto& words_of) {
     return std::ranges::all_of(SITES, [&](const Site& site) {
       if (site.row != ROW_GAME_CODE) return true;
@@ -1178,7 +1235,8 @@ int wmain(int argc, wchar_t** argv) {
                                      [&skipped](const std::string& line) { return line.starts_with(skipped); });
       }();
       return logged_count(site_line(site, words)) == 1 && skipped_lines == (said.starts_with("skipped (") ? 1 : 0)
-             && holds_game_bytes(site) != (said == "applied" || said == "its bytes could not be put back");
+             && holds_game_bytes(site)
+                    != (said == "applied" || said == "its bytes could not be put back" || said.starts_with("kept ("));
     });
   };
   const auto no_site_out = [](const Site&) -> const char* { return nullptr; };
@@ -1961,6 +2019,129 @@ int wmain(int argc, wchar_t** argv) {
              "store-forward: a thunk's window is reached in every one of the 17 MXCSR states");
     }
     RemoveVectoredExceptionHandler(trap);
+
+    // The element copy (COPY_ROWS): the generated rows are the design's, one group whose sites follow each other.
+    // Then the function's end from the two instructions that make rdx the element's address to its ret, on the game's
+    // four sites and on ours from the same state and memory: r14 = the 20 bytes to copy, rax + rcx*4 = the element,
+    // r15 = the list whose size the check site counts. Apart, and exactly: rdx (the game's leaves the last 8 bytes it
+    // copied, ours the last 4) and xmm0 (the game's leaves the third float with zeros above, ours does not touch it).
+    {
+      bool rows_right = true;
+      for (size_t index = 0; index < COPY_ROWS.size(); ++index) {
+        const StlfRow& row = COPY_ROWS[index];
+        const Site& site = SITES[row.label];
+        const auto patch = std::ranges::find(CODE_PATCHES, row.label, &CodePatch::label);
+        rows_right = rows_right && row.label == COPY_ROWS[0].label + index && site.address == row.address
+                     && site.length == row.length && site.kind == SITE_PATCH && site.row == ROW_GAME_CODE
+                     && site.group == COPY_ROWS[0].label
+                     && std::equal(row.game.begin(), row.game.begin() + row.length, site.window.data() + SITE_MARGIN)
+                     && patch != CODE_PATCHES.end()
+                     && std::equal(row.ours.begin(), row.ours.begin() + row.length, patch->bytes.begin())
+                     && SITES[row.label + 1].address == row.address + row.length;
+      }
+      const StlfRow& last = COPY_ROWS.back();
+      const Site& closer = SITES[last.closer];
+      Expect(rows_right && last.closer == last.label + 1 && closer.length == last.closer_length
+                 && closer.kind == SITE_CHECK && closer.row == ROW_GAME_CODE && closer.group == COPY_ROWS[0].label
+                 && std::equal(last.closer_game.begin(), last.closer_game.begin() + last.closer_length,
+                               closer.window.data() + SITE_MARGIN)
+                 && COPY_ROWS[0].address + 42 == closer.address,
+             "store-forward: the element copy's four rows, the bytes written and the check site behind them are the "
+             "design's, one group");
+      const auto write_copy = [&](bool ours) {
+        for (const StlfRow& row : COPY_ROWS) {
+          write_site(SITES[row.label], (ours ? ours_of(row) : row.game.data()));
+        }
+      };
+      // One copy on the game's sites and on the second set (`ours`: the plugin's, else the game's again). `stored`:
+      // the element has an address; else rax + rcx*4 is 0 and the function skips the copy, on both alike.
+      const auto copy_differs = [&](bool ours, bool stored, const std::array<uint8_t, COPY_ELEMENT_BYTES>& bytes,
+                                    size_t source_alignment, size_t element_alignment,
+                                    uint32_t mxcsr) -> const char* {
+        CpuState in = random_state_from(&stlf_random);
+        in.mxcsr = mxcsr;
+        in.gpr[RSP] = arena_at(ARENA_RSP);
+        in.gpr[R14] = arena_at(ARENA_R13 + source_alignment);
+        in.gpr[R15] = arena_at(ARENA_INPUT);
+        in.gpr[RCX] &= 0xffffff;
+        in.gpr[RAX] = (stored ? arena_at(ARENA_ROW + element_alignment) : 0) - (in.gpr[RCX] * 4);
+        arena = pattern;
+        std::memcpy(arena.bytes.data() + ARENA_R13 + source_alignment, bytes.data(), bytes.size());
+        std::memcpy(arena.bytes.data() + ARENA_RSP + COPY_FRAME_BYTES, &exit_pad, sizeof(exit_pad));
+        const Arena before = arena;
+        write_copy(false);
+        CpuState game_out;
+        run(COPY_ENTRY, in, &game_out);
+        const Arena game_arena = arena;
+        arena = before;
+        write_copy(ours);
+        CpuState out;
+        run(COPY_ENTRY, in, &out);
+        if (stored
+            && std::memcmp(game_arena.bytes.data() + ARENA_ROW + element_alignment, bytes.data(), bytes.size()) != 0) {
+          return "the element the game's bytes copy";
+        }
+        if (!stored
+            && std::memcmp(game_arena.bytes.data() + ARENA_ROW, before.bytes.data() + ARENA_ROW, ARENA_R13 - ARENA_ROW)
+                   != 0) {
+          return "the game's bytes without an element (nothing is copied)";
+        }
+        if (ours && stored) {
+          uint64_t last_eight = 0;
+          std::memcpy(&last_eight, bytes.data() + 0x0c, sizeof(last_eight));
+          if (game_out.gpr[RDX] != last_eight || out.gpr[RDX] != (last_eight >> 32)) {
+            return "rdx (the game's leaves the last 8 bytes it copied, ours the last 4)";
+          }
+          std::array<uint8_t, 16> third_float = {};
+          std::memcpy(third_float.data(), bytes.data() + 8, 4);
+          if (game_out.xmm[0] != third_float || out.xmm[0] != in.xmm[0]) {
+            return "xmm0 (the game's leaves the third float, ours does not touch it)";
+          }
+          out.gpr[RDX] = game_out.gpr[RDX];
+          out.xmm[0] = game_out.xmm[0];
+        }
+        if (const char* state = difference(game_out, out, ~uint64_t{0}); state != nullptr) return state;
+        if (arena != game_arena) return "the memory";
+        return nullptr;
+      };
+      const char* same_differs = nullptr;
+      const char* ours_differs = nullptr;
+      const auto both = [&](bool stored, const std::array<uint8_t, COPY_ELEMENT_BYTES>& bytes, uint32_t count,
+                            uint32_t mxcsr) {
+        if (same_differs == nullptr) {
+          same_differs = copy_differs(false, stored, bytes, ALIGNMENTS[count % 3], ALIGNMENTS[(count / 3) % 3], mxcsr);
+        }
+        if (ours_differs == nullptr) {
+          ours_differs = copy_differs(true, stored, bytes, ALIGNMENTS[count % 3], ALIGNMENTS[(count / 3) % 3], mxcsr);
+        }
+      };
+      std::array<uint8_t, COPY_ELEMENT_BYTES> element = {};
+      uint32_t count = 0;
+      // Each float edge class in each of the element's five dwords, the others random.
+      for (const uint32_t edge : FLOAT_EDGES) {
+        for (size_t dword = 0; dword < COPY_ELEMENT_BYTES / 4; ++dword) {
+          for (const uint32_t mxcsr : mxcsr_states) {
+            for (uint8_t& byte : element) {
+              byte = static_cast<uint8_t>(stlf_random());
+            }
+            std::memcpy(element.data() + (dword * 4), &edge, sizeof(edge));
+            both(true, element, count++, mxcsr);
+          }
+        }
+      }
+      for (; count < (uint32_t{1} << 14); ++count) {
+        for (uint8_t& byte : element) {
+          byte = static_cast<uint8_t>(stlf_random());
+        }
+        both((count & 31) != 0, element, count, mxcsr_states[count % mxcsr_states.size()]);
+      }
+      write_copy(false);
+      stlf_expect(COPY_ROWS[0], same_differs, "store-forward: the element copy's game bytes run twice differ in nothing");
+      stlf_expect(COPY_ROWS[0], ours_differs,
+                  "store-forward: the element copy stores the game's 20 bytes and leaves its state, rdx and xmm0 "
+                  "apart, for every float edge class in each dword and 2^14 random elements in 17 MXCSR states; "
+                  "without an element both skip it alike");
+    }
   }
   if (stlf_mutant != nullptr) {
     std::printf("%s: %d checks, %d failure(s) (mutant %ls: the later cases are not run)\n",
@@ -2402,6 +2583,9 @@ int wmain(int argc, wchar_t** argv) {
     const auto known_pb_ent = std::ranges::find_if(PB_ENT_MUTANTS, [name](const MathsMutant& candidate) {
       return std::ranges::equal(name, std::string_view(candidate.name));
     });
+    const auto known_copy = std::ranges::find_if(STLF_KERNEL_MUTANTS, [name](const MathsMutant& candidate) {
+      return std::ranges::equal(name, std::string_view(candidate.name));
+    });
     const auto known_cell = std::ranges::find_if(CELL_MUTANTS, [name](const CellMutant& candidate) {
       return std::ranges::equal(name, std::string_view(candidate.name));
     });
@@ -2411,10 +2595,13 @@ int wmain(int argc, wchar_t** argv) {
       mutant = &*known_sort;
     } else if (known_pb_ent != PB_ENT_MUTANTS.end()) {
       mutant = &*known_pb_ent;
+    } else if (known_copy != STLF_KERNEL_MUTANTS.end()) {
+      mutant = &*known_copy;
     } else if (known_cell != CELL_MUTANTS.end()) {
       cell_mutant = &*known_cell;
     } else {
-      std::printf("FAIL: no mutant of that name in maths_mutants.h, SORT_MUTANTS, PB_ENT_MUTANTS or CELL_MUTANTS\n");
+      std::printf("FAIL: no mutant of that name in maths_mutants.h, SORT_MUTANTS, PB_ENT_MUTANTS, STLF_KERNEL_MUTANTS "
+                  "or CELL_MUTANTS\n");
       return 1;
     }
   }
@@ -2441,15 +2628,20 @@ int wmain(int argc, wchar_t** argv) {
         if (call.form == FORM_PB_ENT) {
           std::ranges::copy(NOP_4, written.begin() + game_code::CALL_SITE_SLOT_END);
         }
+        // The 16-byte copy's site: the call and the 1-byte nop.
+        if (call.form == FORM_STLF_34F37F6) {
+          written[game_code::CALL_SITE_SLOT_END] = 0x90;
+        }
         uintptr_t entry = 0;
         std::memcpy(&entry, at(slots + (sizeof(uintptr_t) * call.form)), sizeof(entry));
         sites_right = sites_right && std::memcmp(at(site.address), written.data(), site.length) == 0
+                      && *at(site.address + site.length) == site.window[SITE_MARGIN + site.length]
                       && entry == kernels + game_code::MATHS_ENTRIES[call.form]
                       && logged_line(site_line(site, "applied"));
       }
       Expect(sites_right, "maths: each site is the call through its form's slot, the jmp short to its window's end and "
-                          "its slot words (a call-only form's: the call alone, or with its nop); the slot holds the "
-                          "form's kernel");
+                          "its slot words (a call-only form's: the call alone, or with its nop), the byte behind it "
+                          "the game's; the slot holds the form's kernel");
       maths_ready(kernels);
       auto block = game_code::MATHS_KERNELS;
       for (const uint16_t offset : game_code::MATHS_LATCH_ADDRESSES) {
@@ -2465,7 +2657,12 @@ int wmain(int argc, wchar_t** argv) {
                  && std::memcmp(at(kernels + game_code::PB_ENT_ENTRY), game_code::PB_ENT_KERNEL.data(),
                                 game_code::PB_ENT_KERNEL.size())
                         == 0
-                 && game_code::PB_ENT_ENTRY % game_code::BLOCK_ALIGNMENT == 0 && maths_latches->fp_state_seen == 0
+                 && game_code::PB_ENT_ENTRY % game_code::BLOCK_ALIGNMENT == 0
+                 && std::memcmp(at(kernels + game_code::STLF_34F37F6_ENTRY), game_code::STLF_34F37F6_KERNEL.data(),
+                                game_code::STLF_34F37F6_KERNEL.size())
+                        == 0
+                 && game_code::STLF_34F37F6_ENTRY % game_code::BLOCK_ALIGNMENT == 0
+                 && maths_latches->fp_state_seen == 0
                  && std::ranges::all_of(maths_latches->used, [](const std::atomic<uint8_t>& used) { return used == 0; }),
              "maths: the block is the kernels' bytes with the latches' address, in memory of the plugin's own that "
              "cannot be written; no latch is set");
@@ -2983,6 +3180,100 @@ int wmain(int argc, wchar_t** argv) {
         end_window(true);
       }
 
+      // The 16-byte copy site (the call-only form stlf_34f37f6 with a 1-byte nop): the generated row is the design's;
+      // the written site, run to its window's end (the call, the kernel, the nop), leaves what the game's two
+      // instructions leave: every general register, the flags, MXCSR, xmm0-15 and all memory, the 16 bytes at [rax]
+      // those at [r14] before the run, at every distance of the two. Apart: the 8 bytes below rsp, where ours leaves
+      // its return address, the nop's.
+      {
+        const Site& site = SITES[LABEL_STLF_34F37F6];
+        const auto call = std::ranges::find(CALL_SITES, LABEL_STLF_34F37F6, &CallSite::label);
+        const HeldRange& range = *std::ranges::find(HELD_RANGES, LABEL_STLF_34F37F6, &HeldRange::label);
+        const uint8_t* game = maths_references + ((call - CALL_SITES.begin()) * MATHS_REFERENCE_BYTES);
+        // movups xmm0, [r14]; movups [rax], xmm0
+        constexpr std::array<uint8_t, 7> COPY = {0x41, 0x0f, 0x10, 0x06, 0x0f, 0x11, 0x00};
+        constexpr size_t COPY_BYTES = 16;
+        Expect(site.address == 0x34f37f6 && site.length == COPY.size() && site.kind == SITE_CALL
+                   && site.row == ROW_GAME_CODE
+                   && std::equal(COPY.begin(), COPY.end(), site.window.data() + SITE_MARGIN)
+                   && call->form == FORM_STLF_34F37F6 && call->word_count == 0 && call->window_end == 0x34f37fd
+                   && range.lo == 0x34f37f6 && range.hi == 0x34f37fd && &*call == &CALL_SITES.back(),
+               "16-byte copy: the row, its call-only form and its held range are the design's, the table's last call "
+               "site");
+        std::array<uint8_t, COPY.size()> ours = {};
+        std::memcpy(ours.data(), at(site.address), ours.size());
+        int32_t displacement = 0;
+        std::memcpy(&displacement, ours.data() + 2, sizeof(displacement));
+        // A site that holds other bytes is not run below (they may store anywhere).
+        const bool site_written =
+            ours[0] == 0xff && ours[1] == 0x15
+            && site.address + game_code::CALL_SITE_SLOT_END + displacement
+                   == slots + (sizeof(uintptr_t) * FORM_STLF_34F37F6)
+            && ours[game_code::CALL_SITE_SLOT_END] == 0x90
+            && std::memcmp(at(site.address - SITE_MARGIN), site.window.data(), SITE_MARGIN) == 0;
+        Expect(site_written,
+               "16-byte copy: the written site is the call through its own slot and the 1-byte nop, the bytes in "
+               "front of it the game's");
+        CpuState in = random_state();
+        // One copy from `source` to `target` (arena offsets) on the game's bytes and on the written site.
+        const auto copy_differs = [&](size_t source, size_t target, uint32_t mxcsr) -> const char* {
+          if (!site_written) return "the written site (not run)";
+          in.mxcsr = mxcsr;
+          in.gpr[RSP] = arena_at(ARENA_RSP);
+          in.gpr[R14] = arena_at(source);
+          in.gpr[RAX] = arena_at(target);
+          const Arena before = arena;
+          CpuState game_out;
+          run(reinterpret_cast<uintptr_t>(game), in, &game_out);
+          Arena game_arena = arena;
+          arena = before;
+          CpuState out;
+          run(site.address, in, &out);
+          if (const char* differs = difference(game_out, out, ~uint64_t{0}); differs != nullptr) return differs;
+          uint64_t return_address = 0;
+          std::memcpy(&return_address, arena.bytes.data() + ARENA_RSP - 8, sizeof(return_address));
+          if (return_address != site.address + game_code::CALL_SITE_SLOT_END) return "the return address below rsp";
+          std::memcpy(game_arena.bytes.data() + ARENA_RSP - 8, &return_address, sizeof(return_address));
+          if (arena != game_arena) return "the memory";
+          if (std::memcmp(arena.bytes.data() + target, before.bytes.data() + source, COPY_BYTES) != 0) {
+            return "the 16 bytes";
+          }
+          return nullptr;
+        };
+        // 2^20 copies of random bytes at each alignment of both, a new state every 4096; then each distance of the
+        // two from 16 bytes below to 16 above, in each MXCSR state.
+        const char* copy_differs_in = nullptr;
+        for (uint32_t count = 0; count < (uint32_t{1} << 20) && copy_differs_in == nullptr; ++count) {
+          if ((count & 0xfff) == 0) {
+            in = random_state();
+          }
+          const std::array<uint64_t, 2> bytes = {random(), random()};
+          std::memcpy(arena.bytes.data() + ARENA_R13 + (count & 15), bytes.data(), sizeof(bytes));
+          copy_differs_in = copy_differs(ARENA_R13 + (count & 15), ARENA_ROW + ((count >> 4) & 15),
+                                         mxcsr_states[count % mxcsr_states.size()]);
+        }
+        for (ptrdiff_t distance = -static_cast<ptrdiff_t>(COPY_BYTES); distance <= static_cast<ptrdiff_t>(COPY_BYTES);
+             ++distance) {
+          for (const uint32_t mxcsr : mxcsr_states) {
+            if (copy_differs_in != nullptr) break;
+            for (size_t index = 0; index < 3 * COPY_BYTES; ++index) {
+              arena.bytes[ARENA_R13 - COPY_BYTES + index] = static_cast<uint8_t>(random());
+            }
+            copy_differs_in = copy_differs(ARENA_R13, static_cast<size_t>(ARENA_R13 + distance), mxcsr);
+          }
+        }
+        if (copy_differs_in != nullptr) {
+          std::printf("    16-byte copy differs: %s\n", copy_differs_in);
+        }
+        Expect(copy_differs_in == nullptr,
+               "16-byte copy: 2^20 random copies at each alignment and every distance of the two blocks, in 17 MXCSR "
+               "states, leave the game's registers, flags and memory");
+        char kernel_line[96];
+        std::snprintf(kernel_line, sizeof(kernel_line), "renodx_attila64: game code: stlf kernels %#zx (28 bytes)",
+                      kernels + game_code::STLF_34F37F6_ENTRY);
+        Expect(logged_line(kernel_line), "16-byte copy: the init's line names the kernel's 28 bytes");
+      }
+
       // The rewrites in place: each site holds its bytes (what they leave: the cell copy's cases below).
       Expect(std::ranges::all_of(CODE_PATCHES,
                                  [&](const CodePatch& patch) {
@@ -3225,6 +3516,19 @@ int wmain(int argc, wchar_t** argv) {
       Expect(logged_count("renodx_attila64: x87 maths slot pb_ent changed after we wrote it") == 1
                  && !Logged("x87 maths slot sort_result"),
              "maths, game start: the entry copy's changed slot is seen too, once, in its form's word");
+      {
+        const std::scoped_lock lock(log_mutex);
+        log_lines.clear();
+      }
+      auto* copy_slot = reinterpret_cast<uint8_t*>(slots + (FORM_STLF_34F37F6 * sizeof(uintptr_t)));
+      VirtualProtect(copy_slot, 1, PAGE_EXECUTE_READWRITE, &protection);
+      *copy_slot ^= 1;
+      plugin.game_started(&api);
+      *copy_slot ^= 1;
+      VirtualProtect(copy_slot, 1, protection, &protection);
+      Expect(logged_count("renodx_attila64: x87 maths slot stlf_34f37f6 changed after we wrote it") == 1
+                 && !Logged("x87 maths slot pb_ent"),
+             "maths, game start: the 16-byte copy's changed slot is seen too, once, in its form's word");
     }
     if (kernels != 0) {
       maths_ready(kernels);
@@ -3301,7 +3605,8 @@ int wmain(int argc, wchar_t** argv) {
                                  return logged_line(site_line(site, "checked (check only)")) && holds_game_bytes(site);
                                })
                && Logged("sort result kernel") == (FORM_SORT_RESULT < granted_forms)
-               && Logged("push_back kernels") == (FORM_PB_ENT < granted_forms) && Logged("x87 maths slots 0x"),
+               && Logged("push_back kernels") == (FORM_PB_ENT < granted_forms)
+               && Logged("stlf kernels") == (FORM_STLF_34F37F6 < granted_forms) && Logged("x87 maths slots 0x"),
            "maths: the forms with a slot have their sites written, the forms behind them only checked, with no "
            "kernel line");
     if (granted) {
@@ -3516,7 +3821,8 @@ int wmain(int argc, wchar_t** argv) {
                      REFUSAL_WRITE_FAILED)
                && row_sites_are("skipped (WRITE_FAILED)", "skipped (WRITE_FAILED)",
                                 [](const Site& site) -> const char* {
-                                  if (site.label == LABEL_CELL_COPY_3064D08) return "skipped (GROUP)";
+                                  // a rewrite behind its group's first: the cell copy's second, the element copy's
+                                  if (site.kind == SITE_PATCH && site.group != site.label) return "skipped (GROUP)";
                                   return (site.label == LABEL_CELL_JMP_3064D14) ? DROPPED : nullptr;
                                 })
                && !Logged("game code stubs") && !Logged("x87 maths slots 0x") && !Logged(": withdrawn (")
@@ -3572,6 +3878,26 @@ int wmain(int argc, wchar_t** argv) {
              && logged_count(site_line(SITES[row.closer], closer_words)) == 1;
     });
   };
+  // The element copy's four windows (COPY_ROWS): each holds our bytes (its bit of `ours`, the first row's the lowest)
+  // or the game's; the byte in front of the first and the check site behind the last are the game's.
+  constexpr uint32_t COPY_ALL = (1U << COPY_ROWS.size()) - 1;
+  const auto copy_windows_hold = [&](uint32_t ours) {
+    const StlfRow& last = COPY_ROWS.back();
+    bool hold = *at(COPY_ROWS[0].address - 1) == SITES[COPY_ROWS[0].label].window[SITE_MARGIN - 1]
+                && std::memcmp(at(last.address + last.length), last.closer_game.data(), last.closer_length) == 0;
+    for (size_t index = 0; index < COPY_ROWS.size(); ++index) {
+      const StlfRow& row = COPY_ROWS[index];
+      const std::array<uint8_t, 12>& held = ((((ours >> index) & 1) != 0) ? row.ours : row.game);
+      hold = hold && std::memcmp(at(row.address), held.data(), row.length) == 0;
+    }
+    return hold;
+  };
+  const Site& copy_lead = SITES[COPY_ROWS[0].label];
+  // The loader's patch call that writes the element copy's first site (the sprite rows' jump is the first call).
+  const auto copy_patch_call = static_cast<uint32_t>(
+      1 + (std::ranges::find(CODE_PATCHES, COPY_ROWS[0].label, &CodePatch::label) - CODE_PATCHES.begin()));
+  // The 16-byte copy's call site, the table's last.
+  const Site& copy16_site = SITES[LABEL_STLF_34F37F6];
   {
     // All in, with no value key in the ini: its default writes them.
     write_ini(true, true);
@@ -3580,12 +3906,42 @@ int wmain(int argc, wchar_t** argv) {
                && stlf_lines("applied", "applied (game's bytes kept)") && !Logged("(DIFFERS)")
                && logged_count(groups_line(GROUP_COUNT, nullptr, REFUSAL_NONE)) == 1 && !Logged("first out"),
            "store-forward: all in by default, each window ours to its last byte and no further, each row's line");
+    {
+      // The element copy's four windows and the 16-byte copy's call site: the call through the last form's own slot,
+      // which holds its kernel, then the nop; the byte behind it is the game's.
+      const auto [slots, kernels] = maths_placed();
+      std::array<uint8_t, 7> written = {0xff, 0x15, 0, 0, 0, 0, 0x90};
+      const auto displacement = static_cast<int32_t>(slots + (sizeof(uintptr_t) * FORM_STLF_34F37F6)
+                                                     - (uintptr_t{copy16_site.address} + game_code::CALL_SITE_SLOT_END));
+      std::memcpy(written.data() + 2, &displacement, sizeof(displacement));
+      uintptr_t entry = 0;
+      std::memcpy(&entry, at(slots + (sizeof(uintptr_t) * FORM_STLF_34F37F6)), sizeof(entry));
+      Expect(copy_windows_hold(COPY_ALL) && row_sites_are("applied", "applied", no_site_out) && kernels != 0
+                 && copy16_site.length == written.size()
+                 && std::memcmp(at(copy16_site.address), written.data(), written.size()) == 0
+                 && *at(copy16_site.address + copy16_site.length)
+                        == copy16_site.window[SITE_MARGIN + copy16_site.length]
+                 && FORM_STLF_34F37F6 == FORM_COUNT - 1 && entry == kernels + game_code::STLF_34F37F6_ENTRY
+                 && std::memcmp(at(entry), game_code::STLF_34F37F6_KERNEL.data(),
+                                game_code::STLF_34F37F6_KERNEL.size())
+                        == 0
+                 && logged_count("renodx_attila64: game code: stlf kernels " + [&] {
+                      char place[64];
+                      std::snprintf(place, sizeof(place), "%#zx (28 bytes)", entry);
+                      return std::string(place);
+                    }()) == 1,
+             "store-forward: the element copy's four windows are ours and no byte around them; the 16-byte copy's "
+             "site is the call through its own slot and the nop, its kernel's line names the kernel");
+    }
     if (plugin.game_started != nullptr) {
       plugin.game_started(&api);
       Expect(plugin.block->rows_changed.load() == 0 && !Logged("changed after we patched it"),
              "store-forward, game start: unchanged windows give no line");
-      for (const uintptr_t address : {uintptr_t{STLF_ROWS[0].address} + STLF_ROWS[0].length - 1,
-                                      uintptr_t{STLF_ROWS[4].address}, uintptr_t{STLF_ROWS[3].address} + 12}) {
+      for (const uintptr_t address :
+           {uintptr_t{STLF_ROWS[0].address} + STLF_ROWS[0].length - 1, uintptr_t{STLF_ROWS[4].address},
+            uintptr_t{STLF_ROWS[3].address} + 12, uintptr_t{COPY_ROWS[1].address} + 4,
+            uintptr_t{COPY_ROWS[3].address} + COPY_ROWS[3].length,
+            uintptr_t{copy16_site.address} + game_code::CALL_SITE_SLOT_END}) {
         {
           const std::scoped_lock lock(log_mutex);
           log_lines.clear();
@@ -3597,8 +3953,8 @@ int wmain(int argc, wchar_t** argv) {
           return site.row == ROW_GAME_CODE && site.address <= address && address < site.address + site.length;
         });
         Expect((plugin.block->rows_changed.load() & GAME_CODE) != 0 && logged_count(changed_line(*changed)) == 1,
-               "store-forward, game start: a changed byte of a window, or of a check site, is seen in its site's "
-               "words");
+               "store-forward, game start: a changed byte of a window, of a check site or of the 16-byte copy's "
+               "nop is seen in its site's words");
       }
     }
   }
@@ -3634,8 +3990,10 @@ int wmain(int argc, wchar_t** argv) {
                                   return (site.label == CALL_SITES[0].label) ? "skipped (WRITE_FAILED)" : nullptr;
                                 })
                && !Logged(": withdrawn (") && !Logged("check dropped (") && stlf_windows_hold(true)
+               && copy_windows_hold(COPY_ALL) && !holds_game_bytes(copy16_site)
                && logged_line(stubs_line(stubs_at(memory, game_code::LEAD_GAP_BYTES))),
-           "store-forward: a call site the loader refuses is out alone; every window stays ours");
+           "store-forward: a call site the loader refuses is out alone; every window stays ours, the 16-byte copy's "
+           "site too");
     Expect(kernels_stand(memory), "store-forward: with call sites in the kernels' block stays");
   }
   {
@@ -3643,10 +4001,11 @@ int wmain(int argc, wchar_t** argv) {
     // window and the cell copy stay ours, every call site is written.
     write_ini(true, true);
     const size_t used_before = near_code_used;
-    failing_patch_calls = 1U << (FIRST_CALL_SITE - 1);
-    const auto [plugin, result] = init_case(L"stlf_last_refused", 0);
     const StlfRow& last = STLF_ROWS.back();
-    Expect(CODE_PATCHES.back().label == last.label && failing_patch_calls == 0
+    failing_patch_calls =
+        1U << (1 + (std::ranges::find(CODE_PATCHES, last.label, &CodePatch::label) - CODE_PATCHES.begin()));
+    const auto [plugin, result] = init_case(L"stlf_last_refused", 0);
+    Expect(failing_patch_calls == 0
                && groups_in(plugin, result, 1, SITES[last.label], REFUSAL_WRITE_FAILED)
                && row_sites_are("applied", "applied",
                                 [&](const Site& site) -> const char* {
@@ -3654,8 +4013,85 @@ int wmain(int argc, wchar_t** argv) {
                                   return (site.label == last.closer) ? DROPPED : nullptr;
                                 })
                && !Logged(": withdrawn (") && stlf_windows_hold(true, last.label) && Logged("x87 maths slots 0x")
-               && near_code_used - used_before == ROW_NEAR_CODE,
+               && copy_windows_hold(COPY_ALL) && near_code_used - used_before == ROW_NEAR_CODE,
            "store-forward: the last rewrite refused by the loader takes its group out alone, every other site in");
+  }
+  {
+    // One byte of the element copy's first window changed before the init: its group is out, nothing of it written.
+    // The first site says so in its own words, the second (the byte is in its compare window) in its own, the two
+    // behind them and the check site in the group's; every other group is in.
+    write_ini(true, true);
+    const uintptr_t changed = COPY_ROWS[0].address + 2;
+    const auto [plugin, result] = init_case(L"stlf_copy_differs", changed);
+    *at(changed) ^= 1;
+    Expect(groups_in(plugin, result, 1, copy_lead, REFUSAL_DIFFERS)
+               && row_sites_are("applied", "applied",
+                                [&](const Site& site) -> const char* {
+                                  if (site.group != copy_lead.label) return nullptr;
+                                  if (site.label == COPY_ROWS[0].label) return "skipped (DIFFERS)";
+                                  return (site.label == COPY_ROWS[1].label) ? "skipped (NEIGHBOUR)" : "skipped (GROUP)";
+                                })
+               && copy_windows_hold(0) && stlf_windows_hold(true) && Logged("stlf kernels"),
+           "store-forward: an element copy window that differs takes its group out alone, none of its four sites "
+           "written; the other groups are in");
+  }
+  {
+    // A byte of the 16-byte copy's site changed before the init: that call site alone is out, with no kernel line of
+    // its form.
+    const auto [plugin, out_alone] =
+        call_group_out(L"stlf_copy16_differs", 0, 0, copy16_site.address + game_code::CALL_SITE_SLOT_END, copy16_site,
+                       REFUSAL_DIFFERS);
+    Expect(out_alone && !Logged("stlf kernels") && copy_windows_hold(COPY_ALL),
+           "store-forward: the 16-byte copy's site with other bytes is out alone, with no kernel line; the element "
+           "copy stays in");
+  }
+  {
+    // The loader refuses the element copy's fourth site after its first three went in: the three hold the game's
+    // bytes again (read from memory), the check site is dropped, and every other group is in.
+    write_ini(true, true);
+    const size_t used_before = near_code_used;
+    failing_patch_calls = 1U << (copy_patch_call + 3);
+    const auto [plugin, result] = init_case(L"stlf_copy_last_refused", 0);
+    Expect(failing_patch_calls == 0 && groups_in(plugin, result, 1, copy_lead, REFUSAL_WRITE_FAILED)
+               && row_sites_are("applied", "applied",
+                                [&](const Site& site) -> const char* {
+                                  if (site.group != copy_lead.label) return nullptr;
+                                  if (site.label == COPY_ROWS[3].label) return "skipped (WRITE_FAILED)";
+                                  return (site.kind == SITE_CHECK) ? DROPPED : WITHDRAWN;
+                                })
+               && copy_windows_hold(0) && stlf_windows_hold(true) && Logged("x87 maths slots 0x")
+               && Logged("stlf kernels") && near_code_used - used_before == ROW_NEAR_CODE,
+           "store-forward: the element copy's fourth site refused by the loader takes its group out alone, its first "
+           "three sites the game's bytes again");
+  }
+  {
+    // The same refusal, and then the loader cannot put the third site's bytes back. No slots (every request for them
+    // refused), so no call site's patch call lies between the two. The third site stays ours and says so; the first
+    // and second are kept with it, since the third starts with the store of the second's last load: the three are the
+    // game's copy of the element's first 16 bytes, and the game's own fourth site copies the rest.
+    write_ini(true, true);
+    const size_t used_before = near_code_used;
+    failing_patch_calls =
+        (1U << (copy_patch_call + 3))
+        | (1U << (copy_patch_call + 4
+                  + (&CODE_PATCHES.back()
+                     - &*std::ranges::find(CODE_PATCHES, COPY_ROWS[3].label, &CodePatch::label))));
+    failing_code_calls = ((uint32_t{1} << (FORM_COUNT - FORM_MATHS_COUNT + 2)) - 1) << 1;
+    const auto [plugin, result] = init_case(L"stlf_copy_third_left", 0);
+    constexpr const char* KEPT = "kept (the site behind it could not be put back)";
+    Expect(failing_patch_calls == 0 && failing_code_calls == 0
+               && groups_in(plugin, result, 1, copy_lead, REFUSAL_WRITE_FAILED)
+               && row_sites_are("applied", "checked (check only)",
+                                [&](const Site& site) -> const char* {
+                                  if (site.group != copy_lead.label) return nullptr;
+                                  if (site.label == COPY_ROWS[3].label) return "skipped (WRITE_FAILED)";
+                                  if (site.label == COPY_ROWS[2].label) return "its bytes could not be put back";
+                                  return (site.kind == SITE_CHECK) ? DROPPED : KEPT;
+                                })
+               && copy_windows_hold(0b0111) && stlf_windows_hold(true)
+               && near_code_used - used_before == game_code::LEAD_GAP_BYTES + stubs_bytes,
+           "store-forward: an element copy site whose bytes cannot be put back is named and stays written, and the "
+           "sites in front of it with it: the fourth alone is the game's");
   }
 
   // The row behind other rows of the plugin: the lead in front of its stubs is the part of the gap that those rows'
