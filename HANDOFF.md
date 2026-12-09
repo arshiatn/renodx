@@ -1727,6 +1727,8 @@
 
 - 12-09 07:30 (real clock) coord: R-1600 FIX2 7142da00 Sonnet re-check CLOSED (7 SHOULD -> c17 briefs, coord_\brief_carries_1209.md), Opus pending; R-1596 Sonnet CLOSED, Opus pending; R-1548 Opus re-check GO WITH 1 MUST -> fix 4 running, then Fable re-check (ATN 07:25 rule); GPUD FIX3 b0d5ef67 -> Opus + Sonnet re-checks running, 0a b11 start sent to trim11; utl2: R-1592 / R-1593 done 12-01, re-scoped to F1 / F2 (E -0.075..-0.10 ms/f), Fable critic + Sonnet check running; g1537 grc5 READY, job started; gu2: R-824 + R-796 pushed on w9u2_1208, r825_u2 started, m6_u2 on the GPU chain, K / TS / Q-U2 = ATN question; R-478 job stopped on the 55 GB memory guard at reflect_nrd -> run_r478b on the chain.
 
+- 12-09 07:45 (real clock) coord: R-1596 design CLOSED by both re-checks (c8b items in brief_carries); pools v1 / v2 / v3 fixed (ba59f07a / 1258d3b2 / 8f7a8af0, keys SoldierPool / VegetationPool / SceneryPool) -> Opus + Sonnet re-checks; R-1547 Opus re-check 2 MUST -> fix 3 then Fable; GPUD Sonnet re-check 2 MUST (0a log line, T-UPS loosened: not signed off), Opus pending; utl2 Sonnet M1 rejected (W3 kinds are Attila); R-1558 design READY -> Sonnet check; g117 job running; P14 gates + probe bundle + NS-P14 on the GPU chain; R-958 closed; R-953 D3D11 RR = ATN question.
+
 ## Working with ATN
 - Very short answers, short code comments. Deliver changed files as a zip in `C:\Users\arshi\Downloads` (game folder
   at the zip root). Never push upstream. ATN tests in game and sends `ReShade.log` (next to `Ryse.exe`).
