@@ -1867,6 +1867,8 @@
 
 - 12-09 20:06 coord: R-907 part A DONE (r907a_1209 0589a1d74 + 71153bf91, pushed): 19 add-ons build, WARP tests PASS, 36 / 36 mutants, GPU job PASS on the 5090 (amd64 + Ryse, x86). Reviews after the pause; merges after b11. GPU queue empty.
 
+- 12-09 20:15 coord: ATN: U2 re-merge now (u2m_1209, Opus High, brief_u2m_1209.md), then max ONE subagent at a time (any model); Fable waits for the 00:00 reset. Coord queues u2m's smoke + M6 jobs, then merges U2 into hab.
+
 ## Working with ATN
 - Very short answers, short code comments. Deliver changed files as a zip in `C:\Users\arshi\Downloads` (game folder
   at the zip root). Never push upstream. ATN tests in game and sends `ReShade.log` (next to `Ryse.exe`).
