@@ -1656,6 +1656,13 @@
   R-1595 v2 FIX1 + R-1602 fix (resume alloc ad735e3664d525d73); 6 R-1600 FIX1 (resume ab3e092d0119ad7b9); 7 NRD cost
   diagnosis (R-876); 8 Fable re-checks / critics: R-1547, R-1548, R-1554, R-1552, R-1596, R-1599, R-1595, R-1600,
   R-1602; then c6 sqrt / c7 sound / Fable Medium preps; 9 g1_d2_job.ps1 re-pin; 10 GPUD stage 0a census (rides b11).
+- [x] 02:30 ATN restarted the PC (boot 02:18) and went to bed; idle clocks normal again (P8 1162 MHz, 24 W).
+  [x] ATN Q-P7: without PerfFix 7.7.1 the 2 PerfFix CPU rows show inactive with a short 'Needs PerfFix 7.7.1.'
+  tooltip (not hidden) -> PFX FIX2. [x] R-045 DONE: settle2 JUDGED, V-a2 holds 8 / 8, A/A floor ssr.build 2.48 %,
+  ssr.resolve 1.44 %. [x] g1_d2_job.ps1 re-pinned to 5FEA9410 (R-852), dry run 6 / 6. [ ] R-852 G1 chain selftest +
+  h0 running, then aa / cal / ssr alone (coord). [ ] Running: R-1597 PFX FIX2 (pfx_1208, Opus) + R-1590 GPUD FIX1
+  (gpudf_1209, Opus xHigh). Queue: R-1599 FIX1, R-1595 v2 + R-1602 fix, R-1600 FIX1, R-876 NRD diagnosis, Fable
+  critics (cap 2 any + 1 Sonnet).
 
 ## Working with ATN
 - Very short answers, short code comments. Deliver changed files as a zip in `C:\Users\arshi\Downloads` (game folder
