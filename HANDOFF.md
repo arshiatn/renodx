@@ -1785,6 +1785,8 @@
 
 - 12-09 08:46 coord: R-1592 / R-1593 design FINAL 98296b99 (both diff re-checks CLOSED + coord text fix: item 8 = pass rule). GPUD FIX5: Sonnet CLOSED 0 MUST, Opus pending. Running: rvc7o / rvc7s, c8, sgaddon, rvgcen, nrdfix round 2, rkpool5o, rkgpud5o, f1558.
 
+- 12-09 08:54 coord: pools fix 5: Opus CLOSED 0 MUST, Sonnet 1 MUST (no-PDB route not real) -> fix 6 (PDB route, frame-form check) + plr tool round, then Fable xHigh re-check. GPUD fix 5: Sonnet CLOSED, Opus 1 MUST (self-test only on hook=on) -> fix 6 + gcen tool round, then Fable xHigh re-check.
+
 ## Working with ATN
 - Very short answers, short code comments. Deliver changed files as a zip in `C:\Users\arshi\Downloads` (game folder
   at the zip root). Never push upstream. ATN tests in game and sends `ReShade.log` (next to `Ryse.exe`).
