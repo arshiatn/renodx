@@ -1803,6 +1803,8 @@
 
 - 12-09 09:47 coord: nrdfix identity dumps IDENTICAL (both scenes) -> nrdfix_1209_rb e3f1730b1 merged into helper_ab_1201 (fast-forward, pushed); U2 post-nrdfix rebase running (--no-smoke). Pools fix 7 Sonnet re-check CLOSED 0 MUST; Opus running. g117: 5 arms missing (ngfx attach timeout + judge rows) -> fix + re-run script; R-117 V slower (+8.5 % / +9.7 % PT) goes to ATN.
 
+- 12-09 09:50 coord: census tool review GO (0 MUST) -> last controls round + install at tools\tw. U2 rebase onto the nrdfix hab stopped at the sun move (expected; all 6 hab hunks have a home) -> move-redo agent mv799 + builds + W0; smoke goes to the GPU chain.
+
 ## Working with ATN
 - Very short answers, short code comments. Deliver changed files as a zip in `C:\Users\arshi\Downloads` (game folder
   at the zip root). Never push upstream. ATN tests in game and sends `ReShade.log` (next to `Ryse.exe`).
