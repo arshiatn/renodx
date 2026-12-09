@@ -353,7 +353,7 @@ static void StartPool(const LoaderApi& loader) noexcept {
 //   it (0x353e0fc, and the same store in the other three merges) and the draw's own merges run first. So the node
 //   clears while TRACE_MARK_FRAMES or fewer big ones are left before the traced one fill every part's array past its
 //   used field with TRACE_FREE, which no append stores (not a canonical address), and the traced one counts each
-//   array's leading entries that are not TRACE_FREE. The game never reads an array past its used field (an append
+//   array's leading entries that are not TRACE_FREE (and fills after its count, for a next try). The game never reads an array past its used field (an append
 //   stores before it grows the field, a growth copies the used entries, a merge reads them), and nothing appends while
 //   the node clear runs (the row's assumption above: the game's own zeroing of the used fields needs it too), so the
 //   fill changes nothing the game sees. Assumed with it: a part's capacity counts 8-byte entries (the merges copy
@@ -373,6 +373,8 @@ inline constexpr size_t TRACE_SIZES_BYTES = 400;  // a line's `sizes`
 inline constexpr size_t TRACE_SIZE_ROOM = 24;     // the longest ",<part>:<appends>" and its end
 inline constexpr size_t TRACE_LINE_BYTES = 640;
 inline constexpr size_t TRACE_HELD_BYTES = size_t{1} << 18;
+// A line's fixed text and numbers are under 200 bytes, its sizes under TRACE_SIZES_BYTES.
+static_assert(TRACE_LINE_BYTES >= 200 + TRACE_SIZES_BYTES && TRACE_HELD_BYTES >= TRACE_LINE_BYTES);
 inline constexpr char TRACE_TYPES[] = "srv";  // REVIEWED_CLEARS' order: soldier, rigid, vegetation
 static_assert(std::size(TRACE_TYPES) == REVIEWED_CLEARS.size() + 1);
 // The main thread's, inside the transcription.
@@ -445,7 +447,10 @@ __declspec(noinline) static void TraceMeshLists(const ListBlock& list_block, voi
               sizes_length += static_cast<size_t>(std::snprintf(sizes + sizes_length, TRACE_SIZES_BYTES - sizes_length,
                                                                  "%s%u:%u", ((sizes_length == 0) ? "" : ","), part, used));
             }
-          } else if (open < capacity) {
+          }
+          // After the count too: a clear in the traced one's place that stays small is followed by another try,
+          // which must see its own frame's appends only.
+          if (open < capacity) {
             std::fill(data + open, data + capacity, TRACE_FREE);
           }
         }
@@ -459,14 +464,14 @@ __declspec(noinline) static void TraceMeshLists(const ListBlock& list_block, voi
             trace->unresolved += appends;
           }
           char line[TRACE_LINE_BYTES];
-          const auto line_length = static_cast<size_t>(std::snprintf(
+          const size_t line_length = std::min(TRACE_LINE_BYTES - 1, static_cast<size_t>(std::snprintf(
               line, TRACE_LINE_BYTES,
               "renodx_attila64: list trace: rec type=%c mesh=%llx view=%u table=%llx stride=%u parts=%u appends=%u "
               "attributed=%u sizes=%s",
               TRACE_TYPES[reviewed - REVIEWED_CLEARS.begin()],
               static_cast<unsigned long long>(reinterpret_cast<uintptr_t>(mesh)), view,
               static_cast<unsigned long long>(reinterpret_cast<uintptr_t>(table)), static_cast<unsigned>(PART_BYTES),
-              parts, appends, attributed, sizes));
+              parts, appends, attributed, sizes)));
           // A line over either limit is left out and not counted: the reader then finds fewer lines than records.
           if (trace->lines < TRACE_MAX_LINES) {
             if (trace->big_list) {

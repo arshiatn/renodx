@@ -1159,6 +1159,7 @@ void RunFakeCases(bool pool) {
     // The frame to trace. Soldier list: thread 0 appended 3, thread 1 filled its array (8), thread 2 appended 2, all
     // merged (count 13). The open list: thread 3 has one open entry and an older word behind it, nothing merged.
     // Rigid list: thread 2 appended 4, merged. Vegetation list: 5 entries where the merged count says 2.
+    const auto append_frame = [&] {
     soldier_parts.data[0] = {0x1000, 0x1008, 0x1010, node_clears::TRACE_FREE, node_clears::TRACE_FREE,
                              node_clears::TRACE_FREE, node_clears::TRACE_FREE, node_clears::TRACE_FREE, AFTER_ARRAY};
     soldier_parts.data[1] = {0x2000, 0x2008, 0x2010, 0x2018, 0x2020, 0x2028, 0x2030, 0x2038, AFTER_ARRAY};
@@ -1176,15 +1177,23 @@ void RunFakeCases(bool pool) {
       vegetation_parts.data[0][entry] = 0x6000 + (8 * entry);
     }
     At<uint32_t>(vegetation_record, 0xc) = 2;
-    const std::array<Parts, 4> traced_parts = {soldier_parts, open_parts, rigid_parts, vegetation_parts};
-    const auto parts_unchanged = [&] {
-      return soldier_parts.data == traced_parts[0].data && open_parts.data == traced_parts[1].data
-             && rigid_parts.data == traced_parts[2].data && vegetation_parts.data == traced_parts[3].data;
     };
-    // A small clear first: it is not the traced one, and nothing of it is logged, then or later.
+    // After a traced clear, small or big: the soldier mesh's arrays marked again past their used fields.
+    const auto soldier_marked = [&] {
+      return all_free(soldier_parts, 0, 0) && all_free(soldier_parts, 1, 0) && all_free(soldier_parts, 2, 0)
+             && open_parts.data[3][0] == 0x4000 && all_free(open_parts, 3, 1);
+    };
+    // A small clear first, in a frame where thread 2 appended 6: it is not the traced one, nothing of it is logged,
+    // then or later, and it fills, so the next clear counts its own frame's appends only (thread 2: 2).
+    append_frame();
+    for (uint32_t entry = 0; entry < 6; ++entry) {
+      soldier_parts.data[2][entry] = 0x3000 + (8 * entry);
+    }
     small_clear();
-    Expect(node_clears::list_trace.frames_left == 1 && LinesWith("") == lines_before && parts_unchanged(),
+    Expect(node_clears::list_trace.frames_left == 1 && LinesWith("") == lines_before,
            "T1: a small clear in the traced one's place logs nothing and leaves the trace waiting");
+    Expect(soldier_marked(), "T1 refill: a small clear in the traced one's place marks the arrays again");
+    append_frame();
     big_clear();
     const auto record_line = [](char type, const std::vector<uint8_t>& mesh, uint32_t view, const Parts& parts,
                                 const char* counts) {
@@ -1203,9 +1212,12 @@ void RunFakeCases(bool pool) {
     Expect(record_line('v', vegetation_mesh, 22, vegetation_parts, "appends=2 attributed=5 sizes=0:5") == 1,
            "T1 vegetation: a vegetation mesh's view list, with its letter, its counts as they are");
     Expect(LinesWith("renodx_attila64: list trace: done meshes=3 other=69 records=4 lines=4 appends=20 unresolved=2 big=1") == 1
-               && LinesWith("") == lines_before + 5 && parts_unchanged() && node_clears::list_trace.frames_left == 0,
-           "T1: the totals (more counted than appended is unresolved), the small list's lines too, no store, the trace over");
+               && LinesWith("") == lines_before + 5 && soldier_marked() && all_free(rigid_parts, 2, 0)
+               && all_free(vegetation_parts, 0, 0) && node_clears::list_trace.frames_left == 0,
+           "T1: the totals (more counted than appended is unresolved), the small list's lines too, the arrays marked "
+           "again, the trace over");
     // Fewer counted than appended, and a list merged and then appended to again: both unresolved.
+    append_frame();
     At<uint32_t>(soldier_record, 0xc) = 20;
     At<uint32_t>(open_record, 0xc) = 3;
     node_clears::list_trace = {.frames_left = 1};
@@ -1219,7 +1231,8 @@ void RunFakeCases(bool pool) {
     node_clears::list_trace = {};
 
     // T2: the trace through the hook, on the fake world: a list whose merge swaps 70 meshes in for 65.
-    // Without the guard pages' gate: the trace reads a mesh before the pool is asked.
+    // Without the guard pages' gate: the trace reads a mesh before the pool is asked. The fake meshes' parts are
+    // full (used == capacity), so no fill stores here: the fill's and the count's bounds are T1's.
     Begin("T2");
     World world = NewWorld(false);
     Fill(&world, 0, 70, EXPECT_ANY, mixed);
