@@ -1847,6 +1847,8 @@
 
 - 12-09 17:11 coord: ATN 'your picks please': R-1559 RTXPT CLOSED (private cross-check only), NEW R-1651 ambient fade-in row (after R-907). Sobol (R-1017) ALL GPU BARS PASS incl. REFLECT (7.2x less noise); delta re-checks running; merges with gref_1209. R-1536 stale + still re-proof PASS; only its quiet speed gate left. R-1564 SHaRC reset re-proof PASS (cache empty right after the reset); reviews APPROVE 0 MUST -> fix round. R-1649 KEEP 2^21 (3 % full, 0 overflow). R-942 + R-1565 fixed, READY (merge post-b11). R-907 design FIX round (held variant) running. Train: selftest_c still running, then phase 3. c12b on a generator copy. [ ] ATN: admin MTKBTSVC restart (blocks the quiet CPU bench block + R-930 / R-1536 quiet gates).
 
+- 12-09 17:31 coord: ATN restarted MTKBTSVC (rule schtasks /run /tn RestartMTKBT is now mine). QUIET BLOCK queued on the GPU chain: 13 jobs via coord_\quiet_job.ps1 (waits for quiet, holds bench_hold.lock; take_slot.sh starts no build while it is < 45 min old); ~43 min once train phase 3 + c12b stop building. Train selftest_c PASS -> phase 3 running. R-1564 SHaRC proof v2 PASS (real trigger); Sobol READY. ATN 17:35: in-game batches wait for every agent to finish (benches only need quiet). Remaining CPU lane map (cpul_1209) running.
+
 ## Working with ATN
 - Very short answers, short code comments. Deliver changed files as a zip in `C:\Users\arshi\Downloads` (game folder
   at the zip root). Never push upstream. ATN tests in game and sends `ReShade.log` (next to `Ryse.exe`).
