@@ -2619,13 +2619,15 @@ int wmain(int argc, wchar_t** argv) {
       1 + (std::ranges::find(CODE_PATCHES, LABEL_CELL_COPY_3064CFB, &CodePatch::label) - CODE_PATCHES.begin()));
   static_assert(std::ranges::find(CODE_PATCHES, LABEL_CELL_COPY_3064CFB, &CodePatch::label) + 1
                 == std::ranges::find(CODE_PATCHES, LABEL_CELL_COPY_3064D08, &CodePatch::label));
-  // The block an init placed: its slots lie behind the stubs.
-  const auto block_behind = [&](uintptr_t memory) {
+  // Whether the kernels' block an init placed (its slots lie behind the stubs) still stands: committed code. A block
+  // that was given back is free memory or, by now, someone else's data (Windows hands a freed address out again, to
+  // this test's own growing log for one): never memory that can be run.
+  const auto kernels_stand = [&](uintptr_t memory) {
     uintptr_t entry = 0;
     std::memcpy(&entry, at(stubs_at(memory + game_code::LEAD_GAP_BYTES + stubs_bytes, 0)), sizeof(entry));
     MEMORY_BASIC_INFORMATION pages = {};
     VirtualQuery(at(entry - game_code::MATHS_ENTRIES[0]), &pages, sizeof(pages));
-    return pages;
+    return pages.State == MEM_COMMIT && pages.Protect == PAGE_EXECUTE_READ;
   };
   // An init that leaves the cell group out, its sites with `first_words` / `second_words` and the check site
   // dropped: the sprite group and every call group are in (`call_words`), `near_code` bytes of code memory taken.
@@ -2693,7 +2695,7 @@ int wmain(int argc, wchar_t** argv) {
                                                   [&](const Site& other) -> const char* {
                                                     return (other.label == site.label) ? skipped.c_str() : nullptr;
                                                   })
-                                 && Logged("x87 maths slots 0x") && block_behind(memory).State == MEM_COMMIT
+                                 && Logged("x87 maths slots 0x") && kernels_stand(memory)
                                  && near_code_used - used_before == ROW_NEAR_CODE};
   };
   {
@@ -2771,7 +2773,7 @@ int wmain(int argc, wchar_t** argv) {
     Expect(line_at(site_line(HALF_SITE, "checked (check only)"))
                < line_at(site_line(ROWS_SITE, "skipped (WRITE_FAILED)")),
            "group: the half's line stands in front of the sprite rows' refusal");
-    Expect(block_behind(memory).State == MEM_FREE, "group: with no call site in the block is given back");
+    Expect(!kernels_stand(memory), "group: with no call site in the block is given back");
   }
   {
     // G-9b: the loader refuses every call site and nothing else: the sprite and cell groups are in and the row with
@@ -2790,7 +2792,7 @@ int wmain(int argc, wchar_t** argv) {
                && logged_line(stubs_line(stubs_at(memory, game_code::LEAD_GAP_BYTES)))
                && !Logged("x87 maths slots 0x") && near_code_used - used_before == ROW_NEAR_CODE,
            "group: with every call site refused the sprite and cell groups are in, and the row");
-    Expect(block_behind(memory).State == MEM_FREE,
+    Expect(!kernels_stand(memory),
            "group: with every call group out and the row in the block is given back");
   }
 
