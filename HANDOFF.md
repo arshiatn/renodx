@@ -1741,6 +1741,8 @@
 
 - 12-09 08:35 (real clock) coord: GPUD Opus re-check = same 2 MUST as Sonnet -> fix round 4 (FIX2's T-UPS bar stays live); [ ] ATN QC (T-UPS bar form, pick (b) 4 off + 4 on, every on > every off) + QD (drop DLAA / SR+FG modes, pick yes); then Fable.
 
+- 12-09 08:40 (real clock) coord: R-1600 FIX3 3fd9d74a (both MUSTs + all SHOULDs, c17a split 70 + 160, clean-room folder c17a_brief) -> Fable re-check fk1600r3.
+
 ## Working with ATN
 - Very short answers, short code comments. Deliver changed files as a zip in `C:\Users\arshi\Downloads` (game folder
   at the zip root). Never push upstream. ATN tests in game and sends `ReShade.log` (next to `Ryse.exe`).
