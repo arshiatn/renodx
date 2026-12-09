@@ -1598,6 +1598,11 @@
   fold SpriteRowsAvx2 into one AVX2 switch (pick yes), 256-bit AVX-512 forms only (yes), no SSE4.1 switch (no switch),
   hide switches on CPUs without the set (hide). [ ] d_pfx section 14 gets ATN's answers after pfx_1208s (coord).
   ATN asked if PFX needs a Fable critic: coord yes, after the switch.
+- [x] 01:19 R-1595 V2 READY, small gain (alloc_1208; d_r1595_1208.md 3907fbcf): vegetation pool <= 0.19 ms/f gross,
+  0.06-0.15 net (the ~0.6 was the whole shared pool); both censuses clean; the 4000 pool (0x31aa610, 0.79 ms/f, E
+  0.52-0.62, no dispatch) = v3 candidate; option A entry hook 0 FORMS; own CPU-page key; code Fable Medium 95 / 190.
+  [ ] alloc_1208v2s Sonnet High check running. [ ] Fable critic after the switch. [ ] ATN Q-B1..Q-B3: option A (pick A),
+  v3 for the 4000 pool next (yes), default on once T-1595 shows a gain (yes).
 
 ## Working with ATN
 - Very short answers, short code comments. Deliver changed files as a zip in `C:\Users\arshi\Downloads` (game folder
