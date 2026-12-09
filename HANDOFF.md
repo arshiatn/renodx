@@ -1789,6 +1789,8 @@
 
 - 12-09 08:56 coord: R-1558 FIX2 READY 101f9ec2 (Lum-free target, resampling-weighted output) -> Fable xHigh re-check; coord picks Q7 accept + follow-up R-1645, Q8 keep 0 lmem. c7 Sonnet review GO 0 MUST (SHOULDs -> c8 with Opus's).
 
+- 12-09 09:02 coord: SoundGuard CPU-page row f531029c0 (moving to a .Values key per the 12-09 ruling; c8 adds the plugin key). Pools FIX6 READY (80e00610 / 80b6472d / e9ab0fb5) + pool tool 240c21dc; CL-1 (plugin PDB build) in c8 = b11 blocker for pool arms; Fable re-check after renumbering. Census tool review GO 0 MUST -> gcen_1209c.
+
 ## Working with ATN
 - Very short answers, short code comments. Deliver changed files as a zip in `C:\Users\arshi\Downloads` (game folder
   at the zip root). Never push upstream. ATN tests in game and sends `ReShade.log` (next to `Ryse.exe`).
