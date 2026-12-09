@@ -739,6 +739,10 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
   // check, so the first site repeats the check as a short jump to the game's own jump behind both (a check site).
   // The first site alone is the game's code with the check done twice; the second alone would drop the check. So the
   // table's order writes the first one first, and the second only when the first is in.
+  // The store-forward rows (STLF_*, a check site behind each): a function stores two floats one by one and its caller
+  // loads both as 8 bytes right after, which the CPU cannot forward from the store buffer either; the site stores
+  // them as 8 bytes (unpcklps, movq). And two thunks store their product below rsp only to load it again before
+  // pop rax; ret: a register move, and the thunk ends there. Each row stands alone.
   if ((block.rows_tried & RowBit(ROW_GAME_CODE)) != 0) {
     for (const CodePatch& patch : CODE_PATCHES) {
       const Site& site = SITES[patch.label];
