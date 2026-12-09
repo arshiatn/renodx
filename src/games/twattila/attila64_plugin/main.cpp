@@ -1009,9 +1009,14 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
     if (RevertPatch(*api, site, &applied_sites[index])) {
       // A check site was only compared: nothing of ours comes out, the game's start just no longer looks at it.
       // The game code row's sites say "group": its other groups stay in.
-      loader->log("renodx_attila64: site %s %#x: %s of its %s failed)", LABEL_WORDS[site.label], site.address,
-                  ((site.kind == SITE_CHECK) ? "check dropped (a site" : "withdrawn (a later site"),
-                  ((site.row == ROW_GAME_CODE) ? "group" : "row"));
+      // Each text whole: a log reader matches it.
+      const bool by_group = (site.row == ROW_GAME_CODE);
+      const char* words = (by_group ? "withdrawn (a later site of its group failed)"
+                                    : "withdrawn (a later site of its row failed)");
+      if (site.kind == SITE_CHECK) {
+        words = (by_group ? "check dropped (a site of its group failed)" : "check dropped (a site of its row failed)");
+      }
+      loader->log("renodx_attila64: site %s %#x: %s", LABEL_WORDS[site.label], site.address, words);
       if (site.kind == SITE_CALL) {
         set_maths_mask(site, nullptr);
       }

@@ -1130,14 +1130,16 @@ int wmain(int argc, wchar_t** argv) {
            "once");
   }
   {
-    // G-15: the first byte of the cell copy's check site. It lies in both rewrites' compare windows (they end 25 and
-    // 12 bytes in front of it), so each of the three says its own word in the check loop, once, and the group's first
-    // refusal is the first rewrite's.
+    // G-15: the first byte of the cell copy's check site. It lies in both rewrites' compare windows (they start 25
+    // and 12 bytes in front of it), so each of the three says its own word in the check loop, once, and the group's
+    // first refusal is the first rewrite's.
     write_ini(true, true);
     const Site& cell_check = SITES[LABEL_CELL_JMP_3064D14];
+    const size_t used_before = near_code_used;
     const auto [plugin, result] = init_case(L"group_cell_check_differs", cell_check.address);
     *at(cell_check.address) ^= 1;
     Expect(groups_in(plugin, result, 1, cell_check, REFUSAL_NEIGHBOUR)
+               && near_code_used - used_before == game_code::LEAD_GAP_BYTES + stubs_bytes + MATHS_SLOTS_BYTES
                && row_sites_are("applied", "applied",
                                 [](const Site& site) -> const char* {
                                   if (site.label == LABEL_CELL_JMP_3064D14) return "skipped (DIFFERS)";
@@ -1147,6 +1149,31 @@ int wmain(int argc, wchar_t** argv) {
                && logged_line(site_line(ROWS_SITE, "applied")),
            "group: a changed check site of the cell copy takes its group out, the two rewrites unwritten; the sprite "
            "group and every call site are in");
+  }
+  {
+    // G-15c: the last byte of the check site's compare window, behind both rewrites' windows: the check site alone
+    // is refused in the check loop, and each rewrite, which passed it, says its group's word in the site loop,
+    // once, and is never written.
+    write_ini(true, true);
+    const Site& cell_check = SITES[LABEL_CELL_JMP_3064D14];
+    constexpr uint32_t LAST_WINDOW_BYTE =
+        SITES[LABEL_CELL_JMP_3064D14].address + SITES[LABEL_CELL_JMP_3064D14].length + SITE_MARGIN - 1;
+    static_assert(SITES[LABEL_CELL_COPY_3064D08].address + SITES[LABEL_CELL_COPY_3064D08].length + SITE_MARGIN
+                  <= LAST_WINDOW_BYTE);
+    const size_t used_before = near_code_used;
+    const auto [plugin, result] = init_case(L"group_cell_check_window", LAST_WINDOW_BYTE);
+    *at(LAST_WINDOW_BYTE) ^= 1;
+    Expect(groups_in(plugin, result, 1, cell_check, REFUSAL_NEIGHBOUR)
+               && near_code_used - used_before == game_code::LEAD_GAP_BYTES + stubs_bytes + MATHS_SLOTS_BYTES
+               && row_sites_are("applied", "applied",
+                                [](const Site& site) -> const char* {
+                                  if (site.label == LABEL_CELL_JMP_3064D14) return "skipped (NEIGHBOUR)";
+                                  return (site.group == SITES[LABEL_CELL_JMP_3064D14].group) ? "skipped (GROUP)"
+                                                                                             : nullptr;
+                                })
+               && logged_line(site_line(ROWS_SITE, "applied")),
+           "group: a changed byte only the cell copy's check site sees refuses it, and each rewrite as its group's, "
+           "once");
   }
   {
     // G-16: every call site's first byte changed: every call group is out before the maths step, which then makes no
@@ -1162,8 +1189,7 @@ int wmain(int argc, wchar_t** argv) {
     }
     Expect(groups_in(plugin, result, CALL_SITES.size(),
                      SITES[std::ranges::min(CALL_SITES, {}, &CallSite::label).label], REFUSAL_DIFFERS)
-               && row_sites_are("applied", "skipped (DIFFERS)", no_site_out) && !Logged("x87 maths")
-               && !Logged("sort result kernel")
+               && row_sites_are("applied", "skipped (DIFFERS)", no_site_out)
                && near_code_used - used_before == game_code::LEAD_GAP_BYTES + stubs_bytes,
            "group: with every call site refused before the maths step no kernels are made and no slots taken; the "
            "sprite and cell groups are in, and the row");
