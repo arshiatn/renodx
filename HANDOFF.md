@@ -1753,6 +1753,8 @@
 
 - 12-09 08:10 (true clock) coord: GPUD FIX4 ae638aef -> Fable re-check fkgpud4 + gpud_census.py tool gcen; R-1547 Fable re-check 1 MUST (MXCSR 0x0000 trap) -> fix 4 (+ lines-formula pick = d_c1547 :725-728); utils Opus re-check 4 MUST + Sonnet 3 -> fix 2 (+ s0_tables.py); S0 job stopped before it ran (no data read). [ ] ATN QC / QD still open.
 
+- 12-09 08:20 (true clock) coord: R-825 / R-824 U2 check: every bar PASS but control C2 did not fail (D3D12 debug messages no longer reach the helper log since 12-07) -> new row R-1642, dbgmsg_1209 root-causing; D + C2 re-run after its fix. R-1575 coloured cube PASS (closed). R-1600 Fable re-check 1 MUST (sqrt pins vs the gap rule) -> fix 4; r1600_1208 dis_* / strings_1356_* deleted (clean room). R-1558 Sonnet re-check 1 MUST (Opus pending).
+
 ## Working with ATN
 - Very short answers, short code comments. Deliver changed files as a zip in `C:\Users\arshi\Downloads` (game folder
   at the zip root). Never push upstream. ATN tests in game and sends `ReShade.log` (next to `Ryse.exe`).
