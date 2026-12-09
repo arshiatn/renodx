@@ -135,6 +135,7 @@ inline constexpr auto SHADOW_MAP_SIZE_KEY = Narrow(plugin::INI_SHADOW_MAP_SIZE);
 inline constexpr auto SHADOW_CASCADES_KEY = Narrow(plugin::INI_SHADOW_CASCADES);
 inline constexpr auto FASTER_GAME_CODE_KEY = Narrow(plugin::INI_FASTER_GAME_CODE);
 inline constexpr auto ANIMATION_PAGES_KEY = Narrow(plugin::INI_ANIMATION_PAGES);
+inline constexpr auto SPRITE_SHADOW_BUILD_KEY = Narrow(plugin::INI_SPRITE_SHADOW_BUILD);
 
 // A restart-only engine value a row writes, by its slot's index: the row's Tweak points `value` at `bits`, where
 // engine_tweaks' Apply writes the slider's bits; the restart mirror copies them, clamped, into ReShade.ini.
@@ -180,6 +181,13 @@ static std::optional<int> animation_pages_at_start;
 static bool animation_pages_read = false;
 static std::optional<int> animation_pages_mirrored;
 static std::atomic_bool animation_pages_pending = false;
+// Skip Sprite Shadow Builds the same way: the key as this start read it (as the plugin's GetPrivateProfileIntW reads
+// it: exactly 1 writes the builder's guard), the key read since the lookup, the key as last read (a plain decimal
+// number; other text: none, so the row writes it again) or written, and whether the row differs from this start's.
+static std::optional<bool> sprite_shadow_build_at_start;
+static bool sprite_shadow_build_read = false;
+static std::optional<int> sprite_shadow_build_mirrored;
+static std::atomic_bool sprite_shadow_build_pending = false;
 // Under the mutex: the plugin's notices bits already logged.
 static uint32_t notices_logged = 0;
 // Under the mutex: the engine lanes (bit 1 << shift) that read ENGINE_OTHER_MOD, logged once per add-on load (a detach
@@ -405,6 +413,9 @@ inline bool GameCodePending() {
 }
 inline bool AnimationPagesPending() {
   return internal::animation_pages_pending.load(std::memory_order_relaxed);
+}
+inline bool SpriteShadowBuildPending() {
+  return internal::sprite_shadow_build_pending.load(std::memory_order_relaxed);
 }
 
 // At each init_device until READY, final at the first present (`last`): the loader loads its plugins before the game's
@@ -908,6 +919,37 @@ inline void MirrorAnimationPages(int pages) {
   internal::animation_pages_pending.store(pending, std::memory_order_relaxed);
 }
 
+// Every present with Result() READY on a v2 block, beside MirrorRestartValues: Skip Sprite Shadow Builds for the next
+// start into ReShade.ini [Attila64Plugin.Values] SpriteShadowBuild, which the plugin reads at its init (exactly 1 writes
+// the sprite shadows row's builder guard too). Only while the plugin offers that row (a row that is not offered leaves
+// its key alone, as Faster Game CPU Code's). Read once (text that is no plain decimal number stays unmirrored and is
+// written back as 0 / 1), then written only when it differs, with one log line per write. Pending: the row against the
+// key this start read. The plugin writes this site on every route, so no DX11 exception.
+inline void MirrorSpriteShadowBuild(bool build) {
+  namespace plugin = internal::plugin;
+  const std::unique_lock lock(internal::mutex);
+  if (internal::found.load(std::memory_order_relaxed) != Found::READY || !BlockV2()) return;
+  bool pending = false;
+  if ((RowsOffered() & plugin::RowBit(plugin::ROW_SPRITE_SHADOWS)) != 0) {
+    if (!std::exchange(internal::sprite_shadow_build_read, true)) {
+      const internal::ValuesKey key = internal::ReadValuesKey(internal::SPRITE_SHADOW_BUILD_KEY.data(), 0);
+      internal::sprite_shadow_build_mirrored = key.mirrored;
+      if (!internal::sprite_shadow_build_at_start.has_value()) {
+        internal::sprite_shadow_build_at_start = (key.plugin_read == 1);
+      }
+    }
+    const bool build_at_start = *internal::sprite_shadow_build_at_start;
+    if (const int key = (build ? 1 : 0); internal::sprite_shadow_build_mirrored != key) {
+      reshade::set_config_value(nullptr, internal::VALUES_SECTION.data(), internal::SPRITE_SHADOW_BUILD_KEY.data(), key);
+      internal::sprite_shadow_build_mirrored = key;
+      renodx::utils::log::i(std::format("[Total War] 64-bit Attila: engine value {}: {:#x} at the next start (this start: {:#x})",
+                                        internal::SPRITE_SHADOW_BUILD_KEY.data(), key, (build_at_start ? 1 : 0)));
+    }
+    pending = (build != build_at_start);
+  }
+  internal::sprite_shadow_build_pending.store(pending, std::memory_order_relaxed);
+}
+
 // Every present with Result() READY on a v2 block (the loader's drawing thread): the scale rows' multipliers for the
 // plugin's hooks (attila64_plugin::Scale), the changed ones stored, then scales_active: a scale's bit while it is not
 // neutral and its row is offered (a clear bit: the hook leaves the game's call as it is). One log line when the bits
@@ -996,7 +1038,7 @@ inline void Uninstall() {
   internal::callback_failure_logged = false;
   internal::unit_flush_logged.reset();
   // The next READY finds the values again (a kept image's Tweaks too) and reads the keys again; this start's frame cap,
-  // shadow map, game code and animation pages keys stay.
+  // shadow map, game code, animation pages and sprite shadow build keys stay.
   internal::tweaks_found = false;
   internal::tweaks_refused = false;
   internal::values_pending = false;
@@ -1011,6 +1053,9 @@ inline void Uninstall() {
   internal::animation_pages_read = false;
   internal::animation_pages_mirrored.reset();
   internal::animation_pages_pending = false;
+  internal::sprite_shadow_build_read = false;
+  internal::sprite_shadow_build_mirrored.reset();
+  internal::sprite_shadow_build_pending = false;
   internal::notices_logged = 0;
 }
 
