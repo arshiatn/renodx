@@ -2554,6 +2554,18 @@ class RtScene12 {
         std::memcpy(&recorded, found->second.data(), sizeof(recorded));
         if (recorded.format != static_cast<uint32_t>((*resource.member)->GetDesc().Format)) continue;
       }
+      // R-930: the light mask or a light history recorded at another size (before 64 lights a tile: no words 8-15, no high
+      // plane): left out, the histories not valid (lights_frame_: every listed light traced at the first trace).
+      if ((resource.history == HISTORY_LIGHTS || (resource.output && std::string_view(resource.name) == "light_mask"))
+          && found->second.size() >= sizeof(recording::TextureHeader)) {
+        recording::TextureHeader recorded = {};
+        std::memcpy(&recorded, found->second.data(), sizeof(recorded));
+        const D3D12_RESOURCE_DESC made = (*resource.member)->GetDesc();
+        if (recorded.width != made.Width || recorded.height != made.Height) {
+          if (resource.history == HISTORY_LIGHTS) lights_frame_ = UINT32_MAX;
+          continue;
+        }
+      }
       if (!UploadRecorded(list, resource.name, resource.member->Get(), resource.state, found->second, &uploads, why)) break;
       batch_bytes += found->second.size();
       if (batch_bytes > (512ull << 20) && !flush()) break;
@@ -3098,10 +3110,18 @@ class RtScene12 {
         if (handle == PLAYER_HANDLES.end() || playback_.textures.contains(name) || bytes.size() < sizeof(texture)) continue;
         std::memcpy(&texture, bytes.data(), sizeof(texture));
         const D3D12_HEAP_PROPERTIES heap = {.Type = D3D12_HEAP_TYPE_DEFAULT};
-        const D3D12_RESOURCE_DESC desc = {.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D, .Width = texture.width, .Height = texture.height,
-                                          .DepthOrArraySize = static_cast<UINT16>(texture.slices / std::max(texture.mips, 1u)),
-                                          .MipLevels = static_cast<UINT16>(std::max(texture.mips, 1u)), .Format = static_cast<DXGI_FORMAT>(texture.format),
-                                          .SampleDesc = {.Count = 1}, .Flags = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS};
+        D3D12_RESOURCE_DESC desc = {.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D, .Width = texture.width, .Height = texture.height,
+                                    .DepthOrArraySize = static_cast<UINT16>(texture.slices / std::max(texture.mips, 1u)),
+                                    .MipLevels = static_cast<UINT16>(std::max(texture.mips, 1u)), .Format = static_cast<DXGI_FORMAT>(texture.format),
+                                    .SampleDesc = {.Count = 1}, .Flags = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS};
+        // R-930: the light mask at today's size for the positions' (dlaa_bridge.h LightMaskWidth / LightMaskHeight: 64 lights
+        // a tile), whatever the recording's (an output: its recorded bytes are left out where the size differs,
+        // LoadRecordingState).
+        if (const auto positions = playback_.textures.find("positions"); name == "light_mask" && positions != playback_.textures.end()) {
+          const D3D12_RESOURCE_DESC positions_desc = positions->second->GetDesc();
+          desc.Width = dlaa_bridge::LightMaskWidth(static_cast<uint32_t>(positions_desc.Width));
+          desc.Height = dlaa_bridge::LightMaskHeight(positions_desc.Height);
+        }
         HANDLE shared_handle = nullptr;
         if (FAILED(device_->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_SHARED, &desc, D3D12_RESOURCE_STATE_COMMON, nullptr,
                                                     IID_PPV_ARGS(playback_.textures[name].GetAddressOf())))
@@ -4363,29 +4383,31 @@ class RtScene12 {
       }
     }
 #endif
-    // R-062's census: each tile's list size (its bytes not NO_LIGHT, rt_light_tiles.hlsli TileList: the first TILE_LIGHTS
-    // lights it reaches), a full list at or over rt_lights' cap.
-    if (const auto [across, down, pitch] = std::exchange(slot.tiles_copied, {}); across != 0 && !timed_out_) {
+    // R-062's census: each tile's list size (its bytes not NO_LIGHT, rt_light_tiles.hlsli TileList: the first tile_lights
+    // lights it reaches), a full list at or over rt_lights' cap (R-930: RT_TILE_LIGHTS in a mask with words 8-15).
+    if (const auto [across, down, pitch, half] = std::exchange(slot.tiles_copied, {}); across != 0 && !timed_out_) {
       void* mapped = nullptr;
       if (SUCCEEDED(slot.tiles_readback->Map(0, nullptr, &mapped))) {
         const auto* words = static_cast<const uint32_t*>(mapped);
-        std::array<uint32_t, 6> sizes = {};  // 0, 1-8, 9-16, 17-24, 25-31, 32
+        const uint32_t cap = (half != 0) ? dlaa_bridge::RT_TILE_LIGHTS : dlaa_bridge::RT_MAX_LIGHTS;
+        std::array<uint32_t, 7> sizes = {};  // 0, 1-8, 9-16, 17-24, 25-31, 32-63, the cap
         uint32_t most = 0;
         for (uint32_t tile_y = 0; tile_y < down; ++tile_y) {
           for (uint32_t tile_x = 0; tile_x < across; ++tile_x) {
             uint32_t size = 0;
-            for (uint32_t word = 0; word < 8; ++word) {
-              const uint32_t bytes = words[(((tile_y * 2) + (word >> 2)) * pitch) + (tile_x * 4) + (word & 3)];
+            for (uint32_t word = 0; word < cap / 4; ++word) {
+              const uint32_t bytes = words[(((tile_y * 2) + ((word >> 2) & 1)) * pitch) + ((word >> 3) * half) + (tile_x * 4) + (word & 3)];
               for (uint32_t shift = 0; shift < 32; shift += 8) size += (((bytes >> shift) & 0xFFu) != dlaa_bridge::RT_NO_LIGHT) ? 1u : 0u;
             }
-            ++sizes[(size == 32) ? 5u : ((size + 7) / 8)];
+            ++sizes[(size == cap) ? 6u : ((size >= 32) ? 5u : ((size + 7) / 8))];
             most = std::max(most, size);
           }
         }
         slot.tiles_readback->Unmap(0, nullptr);
         slow_report_ += std::format("{}[TW ray tracing] Light tiles (R-062): {} x {} tiles; lights listed 0: {}, 1-8: {}, 9-16: {}, 17-24: {}, 25-31: {}, "
-                                    "32 (at or over the cap): {}; most {}.",
-                                    slow_report_.empty() ? "" : "\n", across, down, sizes[0], sizes[1], sizes[2], sizes[3], sizes[4], sizes[5], most);
+                                    "32-63: {}, {} (at or over the cap): {}; most {}.",
+                                    slow_report_.empty() ? "" : "\n", across, down, sizes[0], sizes[1], sizes[2], sizes[3], sizes[4], sizes[5], cap,
+                                    sizes[6], most);
       }
     }
     // The last trace's placed instances (it is done: its slot's readback; TRACE_WAIT_OFF: once it is, else at a later
@@ -6062,9 +6084,10 @@ class RtScene12 {
     bool sun_copied = false;
 #endif
     // RENODX_TW_PROFILE_LIGHT_TILES (R-062, profile plays only): the local lights' tile lists' rows of a trace, read when
-    // the slot comes round; tiles across, down and the rows' pitch in words (tiles_copied[0] 0: none copied).
+    // the slot comes round; tiles across, down, the rows' pitch in words and the words 8-15's column (R-930; 0: a mask
+    // without them) (tiles_copied[0] 0: none copied).
     ComPtr<ID3D12Resource> tiles_readback;
-    std::array<uint32_t, 3> tiles_copied = {};
+    std::array<uint32_t, 4> tiles_copied = {};
     std::vector<uint64_t> capture_keys;
     std::vector<uint32_t> capture_flags;
     std::string status;  // its request's (a slow one's report)
@@ -7726,13 +7749,13 @@ class RtScene12 {
     return false;
   }
 
-  // A texture of the helper's own at the shared textures' size (over `divisor`, rounded up; `extra_rows` more), and a
-  // UAV of one at `descriptor`.
+  // A texture of the helper's own at the shared textures' size (over `divisor`, rounded up; `extra_rows` more rows and
+  // `extra_columns` more columns), and a UAV of one at `descriptor`.
   bool Texture(DXGI_FORMAT format, ComPtr<ID3D12Resource>* resource, D3D12_RESOURCE_STATES state = D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
-               UINT divisor = 1, UINT extra_rows = 0) const {
+               UINT divisor = 1, UINT extra_rows = 0, UINT extra_columns = 0) const {
     const D3D12_RESOURCE_DESC positions = positions_->GetDesc();
     const D3D12_HEAP_PROPERTIES heap = {.Type = D3D12_HEAP_TYPE_DEFAULT};
-    const D3D12_RESOURCE_DESC desc = {.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D, .Width = (positions.Width + divisor - 1) / divisor,
+    const D3D12_RESOURCE_DESC desc = {.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D, .Width = ((positions.Width + divisor - 1) / divisor) + extra_columns,
                                       .Height = ((positions.Height + divisor - 1) / divisor) + extra_rows,
                                       .DepthOrArraySize = 1, .MipLevels = 1, .Format = format, .SampleDesc = {.Count = 1},
                                       .Flags = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS};
@@ -7983,13 +8006,17 @@ class RtScene12 {
         ambient_frame_ = UINT32_MAX;
         trace_positions_slice_ = NO_SLICE;
         return true;
-      case HISTORY_LIGHTS:
+      case HISTORY_LIGHTS: {
         // The local lights' bits: two sets in turn (the ambient's parity, its positions), their tiles' lists below them
-        // (v31, as the light mask's).
+        // (v31, as the light mask's), at the light mask's size (R-930: dlaa_bridge.h LightMaskWidth / LightMaskHeight, the
+        // tiles' words 8-15 and the pixels' bits 32-63).
         if (light_history_[1]) return true;
-        if (const UINT rows = dlaa_bridge::LightTileRows(static_cast<uint32_t>(positions_->GetDesc().Height));
-            !Texture(DXGI_FORMAT_R32_UINT, &light_history_[0], D3D12_RESOURCE_STATE_UNORDERED_ACCESS, 1, rows)
-            || !Texture(DXGI_FORMAT_R32_UINT, &light_history_[1], D3D12_RESOURCE_STATE_UNORDERED_ACCESS, 1, rows)) {
+        const D3D12_RESOURCE_DESC positions = positions_->GetDesc();
+        const auto textures_width = static_cast<uint32_t>(positions.Width);
+        const UINT rows = dlaa_bridge::LightMaskHeight(positions.Height) - positions.Height;
+        const UINT columns = dlaa_bridge::LightMaskWidth(textures_width) - textures_width;
+        if (!Texture(DXGI_FORMAT_R32_UINT, &light_history_[0], D3D12_RESOURCE_STATE_UNORDERED_ACCESS, 1, rows, columns)
+            || !Texture(DXGI_FORMAT_R32_UINT, &light_history_[1], D3D12_RESOURCE_STATE_UNORDERED_ACCESS, 1, rows, columns)) {
           light_history_ = {};
           return false;
         }
@@ -7997,6 +8024,7 @@ class RtScene12 {
         Written(light_history_[1].Get(), DXGI_FORMAT_R32_UINT, LIGHT_HISTORY + 1);
         lights_frame_ = UINT32_MAX;
         return true;
+      }
       default:
         return false;
     }
@@ -10779,32 +10807,35 @@ class RtScene12 {
       barriers.push_back(Transition(resource, used, D3D12_RESOURCE_STATE_COMMON));
     }
     list->ResourceBarrier(static_cast<UINT>(barriers.size()), barriers.data());
-    // R-062: the tile lists' rows (rt_local_lights.hlsli: tile (x, y)'s 8 words at column x * 4 + (word & 3), row
-    // light_tile_row + y * 2 + (word >> 2)) for the CPU, in a profile play with the test switch.
+    // R-062: the tile lists' rows (rt_light_tiles.hlsli TileWord: tile (x, y)'s words 0-7 at column x * 4 + (word & 3), row
+    // light_tile_row + y * 2 + ((word >> 2) & 1), R-930's words 8-15 half the mask's width further right) for the CPU, in a
+    // profile play with the test switch.
     static const bool profile_light_tiles = GetEnvironmentVariableW(L"RENODX_TW_PROFILE_LIGHT_TILES", nullptr, 0) != 0;
     if (profile_light_tiles && profiling_ && local_lights && version >= 31 && shared.rt_light_tile_row != 0) {
       const uint32_t across = (shared.rt_width + 7) / 8;
       const uint32_t down = (shared.rt_height + 7) / 8;
-      const auto row_bytes = static_cast<uint32_t>(Align(uint64_t{across} * 16, D3D12_TEXTURE_DATA_PITCH_ALIGNMENT));
+      const D3D12_RESOURCE_DESC mask = light_mask_->GetDesc();
+      const uint32_t half = (mask.Height >= dlaa_bridge::LightMaskHeight(shared.rt_light_tile_row)) ? static_cast<uint32_t>(mask.Width / 2) : 0u;
+      const uint32_t columns = half + (across * 4);
+      const auto row_bytes = static_cast<uint32_t>(Align(uint64_t{columns} * 4, D3D12_TEXTURE_DATA_PITCH_ALIGNMENT));
       const uint64_t bytes = uint64_t{row_bytes} * down * 2;
       if (!slot->tiles_readback || slot->tiles_readback->GetDesc().Width < bytes) {
         slot->tiles_readback = Buffer(bytes, D3D12_HEAP_TYPE_READBACK, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_COPY_DEST);
       }
-      const D3D12_RESOURCE_DESC mask = light_mask_->GetDesc();
-      if (slot->tiles_readback && shared.rt_light_tile_row + (down * 2) <= mask.Height && across * 4 <= mask.Width) {
+      if (slot->tiles_readback && shared.rt_light_tile_row + (down * 2) <= mask.Height && columns <= mask.Width) {
         auto to_copy = Transition(light_mask_.Get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_COPY_SOURCE);
         list->ResourceBarrier(1, &to_copy);
         const D3D12_TEXTURE_COPY_LOCATION tiles_copy = {
             .pResource = slot->tiles_readback.Get(),
             .Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT,
-            .PlacedFootprint = {.Footprint = {.Format = DXGI_FORMAT_R32_UINT, .Width = across * 4, .Height = down * 2, .Depth = 1, .RowPitch = row_bytes}},
+            .PlacedFootprint = {.Footprint = {.Format = DXGI_FORMAT_R32_UINT, .Width = columns, .Height = down * 2, .Depth = 1, .RowPitch = row_bytes}},
         };
         const D3D12_TEXTURE_COPY_LOCATION mask_texture = {.pResource = light_mask_.Get(), .Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX};
-        const D3D12_BOX tile_rows = {.left = 0, .top = shared.rt_light_tile_row, .front = 0, .right = across * 4, .bottom = shared.rt_light_tile_row + (down * 2), .back = 1};
+        const D3D12_BOX tile_rows = {.left = 0, .top = shared.rt_light_tile_row, .front = 0, .right = columns, .bottom = shared.rt_light_tile_row + (down * 2), .back = 1};
         list->CopyTextureRegion(&tiles_copy, 0, 0, 0, &mask_texture, &tile_rows);
         std::swap(to_copy.Transition.StateBefore, to_copy.Transition.StateAfter);
         list->ResourceBarrier(1, &to_copy);
-        slot->tiles_copied = {across, down, row_bytes / 4};
+        slot->tiles_copied = {across, down, row_bytes / 4, half};
       }
     }
     Stamp(list, slot_index * STAMPS + 3);
