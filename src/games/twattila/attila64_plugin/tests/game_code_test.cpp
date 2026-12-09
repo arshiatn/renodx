@@ -3406,14 +3406,15 @@ int wmain(int argc, wchar_t** argv) {
   Expect(cell_group_out(L"cell_first_refused", 1U << cell_patch_call, 0, "skipped (WRITE_FAILED)", "skipped (GROUP)", "applied", ROW_NEAR_CODE),
          "group: the first rewrite refused by the loader leaves the second untried in its group's words; the rest "
          "is in");
-  // G-8: the loader refuses the second, and then cannot put the first one's bytes back. No slots (as in the case
-  // above: every request for them refused), so no call site's patch call lies between the two; the rewrites in place
+  // G-8: the loader refuses the second, and then cannot put the first one's bytes back. No slots (every request for
+  // them refused, down to the maths forms' alone), so no call site's patch call lies between the two; the rewrites in place
   // behind the cell copy in the table (their groups go on) are written in between, one patch call each. The first
   // stays ours and says so, the second is the game's.
   const auto rewrites_behind_cell = static_cast<uint32_t>(
       &CODE_PATCHES.back() - &*std::ranges::find(CODE_PATCHES, LABEL_CELL_COPY_3064D08, &CodePatch::label));
   Expect(cell_group_out(L"cell_first_left",
-                        (1U << (cell_patch_call + 1)) | (1U << (cell_patch_call + 2 + rewrites_behind_cell)), 0b1110,
+                        (1U << (cell_patch_call + 1)) | (1U << (cell_patch_call + 2 + rewrites_behind_cell)),
+                        ((uint32_t{1} << (FORM_COUNT - FORM_MATHS_COUNT + 2)) - 1) << 1,
                         "its bytes could not be put back", "skipped (WRITE_FAILED)",
                         "checked (check only)", game_code::LEAD_GAP_BYTES + stubs_bytes)
              && std::memcmp(at(cell_first.address),
@@ -3603,7 +3604,7 @@ int wmain(int argc, wchar_t** argv) {
   }
   {
     // One byte of the first window changed before the init: that row's group is out in the window's words, its check
-    // site in its group's; every other group is in.
+    // site (the byte is in its compare window) in its own; every other group is in.
     write_ini(true, true);
     const StlfRow& first = STLF_ROWS[0];
     const uintptr_t changed = first.address + 2;
@@ -3613,7 +3614,7 @@ int wmain(int argc, wchar_t** argv) {
                && row_sites_are("applied", "applied",
                                 [&](const Site& site) -> const char* {
                                   if (site.label == first.label) return "skipped (DIFFERS)";
-                                  return (site.label == first.closer) ? "skipped (GROUP)" : nullptr;
+                                  return (site.label == first.closer) ? "skipped (NEIGHBOUR)" : nullptr;
                                 })
                && stlf_windows_hold(true, first.label) && Logged("game code stubs"),
            "store-forward: a window that differs takes its group out alone in that site's words, nothing of it "

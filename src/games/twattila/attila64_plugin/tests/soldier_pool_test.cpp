@@ -1512,12 +1512,14 @@ int wmain(int argc, wchar_t** argv) {
   // I-2 (e), (f): the row refused by a site of its own, the pool's key 0, the row's key 0.
   Begin("I-2 (e)");
   {
-    const auto row_site = std::ranges::find_if(
-        SITES, [](const Site& other) { return other.row == ROW_GAME_CODE && other.kind != SITE_DATA; });
-    const auto [plugin, result] = load(true, -1, [&] { *At8(row_site->address) ^= 1; });
+    // A refused site takes out its own group alone: the row is refused once every group is, here by the loader
+    // refusing every write of the row.
+    refused_patch = [](uintptr_t) { return true; };
+    const auto [plugin, result] = load(true, -1, nothing);
+    refused_patch = nullptr;
     Check(result == 0 && (plugin.block->rows_refused & RowBit(ROW_GAME_CODE)) != 0 && LinesWith("soldier pool") == 0
               && holds_game_bytes(),
-          "the game code row refused by a site of its own: no line of the pool, the entry the game's bytes");
+          "the game code row refused (every group of it out): no line of the pool, the entry the game's bytes");
   }
   Begin("I-2 (f)");
   uint32_t rows_applied = 0;
