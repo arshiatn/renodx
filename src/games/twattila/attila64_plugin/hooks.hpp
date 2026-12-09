@@ -311,8 +311,9 @@ inline constexpr std::array<float, 4> SOLDIER_HEIGHTS = {1.8f, 2.6f, 4.f, 3.f};
 
 // The add-on's unregister stores nullptr into `callbacks`, then waits (bounded) until `calls_in_flight` is 0
 // (plugin_block.h has its rules): with this increment-then-load (seq_cst on both sides) no callback starts after that
-// wait ends. Two atomics instead of the style guide's std::shared_mutex, one of the two cases where that rule does not
-// fit (the other: the scales, plugin_block.h), because of the bounded wait: an exclusive SRW acquire would hang at exit
+// wait ends. Two atomics instead of the style guide's std::shared_mutex, one of the three cases where that rule does not
+// fit (the others: the scales, plugin_block.h; the fatigue memo's state, fatigue_memo.hpp), because of the bounded wait:
+// an exclusive SRW acquire would hang at exit
 // behind a thread that died inside a callback, or behind a lock a callback takes. Close it before calling the game's
 // original.
 struct CallbackScope {
