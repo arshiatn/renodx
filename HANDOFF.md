@@ -1877,6 +1877,8 @@
 
 - 12-09 21:35 coord: c9a pass 2 VALID (re-run; reader fixed): C2a -2.4 %, C2b -6.8 %, all parts -10.5 % at 64 MB (PASS); C1 alone a tie at 64 MB (-226 us at 512 MB) -> [ ] ATN: ship mask 7 or 6 (coord pick 6). c12bfx running.
 
+- 12-09 21:55 coord: c12bfx DONE (c12b_1209 c38b96932: 5 SHOULDs + StlfPairArm K key + KPAIR row text, gate 0 / 0). Next single agent: rcfxo_1209 (Opus xHigh delta re-check of c9afx + c12bfx + KPAIR text). Then Sonnet re-check, R-907A reviews; train phase 4 after c10 + v3 (Fable, after 00:00) + ATN's c9a mask pick.
+
 ## Working with ATN
 - Very short answers, short code comments. Deliver changed files as a zip in `C:\Users\arshi\Downloads` (game folder
   at the zip root). Never push upstream. ATN tests in game and sends `ReShade.log` (next to `Ryse.exe`).
