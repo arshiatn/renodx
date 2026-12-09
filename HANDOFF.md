@@ -1594,7 +1594,7 @@
 - [x] 01:17 R1599 READY (r1599_1208; d_r1599_1208.md 5c3e979e): first set R-1554 AVX2 / R-1597 A1 / R-1598 K / R-1555
   AVX2; measure first M-1 sprite AVX-512VL, M-2 FMA maths kernels (cells written, Fable Medium prep builds the wrappers);
   17 no-go (every zmm form, F16C, BMI); keys GameCodeAvx2 (replaces SpriteRowsAvx2) + GameCodeAvx512, one cpu_isa.hpp
-  reader in c10. [ ] r1599_1208s Sonnet High check running. [ ] Fable xHigh critic after the switch. [ ] ATN Q-F1..Q-F4:
+  reader in c10. [ ] r1599_1208s Sonnet High check running. [ ] Fable xHigh critic after the switch. [x] ATN Q-F1..Q-F4 (01:22 'All sounds good'; 256-bit AVX-512 runs on his 7950X3D; hidden only where unusable):
   fold SpriteRowsAvx2 into one AVX2 switch (pick yes), 256-bit AVX-512 forms only (yes), no SSE4.1 switch (no switch),
   hide switches on CPUs without the set (hide). [ ] d_pfx section 14 gets ATN's answers after pfx_1208s (coord).
   ATN asked if PFX needs a Fable critic: coord yes, after the switch.
@@ -1603,6 +1603,9 @@
   0.52-0.62, no dispatch) = v3 candidate; option A entry hook 0 FORMS; own CPU-page key; code Fable Medium 95 / 190.
   [ ] alloc_1208v2s Sonnet High check running. [ ] Fable critic after the switch. [ ] ATN Q-B1..Q-B3: option A (pick A),
   v3 for the 4000 pool next (yes), default on once T-1595 shows a gain (yes).
+- [x] 01:21 R-876 tooling fixed, NOT RUN (r876_1209; s1's bench held the PC): job 8 now on harness 7cd89216 (helper's
+  rev, include handler) + the helper's shader tree; dry run exit 0. [ ] coord's waiter (bg brdbu9nrw) starts job 8 when
+  the PC is quiet; judge verdict.txt on bars.md.
 
 ## Working with ATN
 - Very short answers, short code comments. Deliver changed files as a zip in `C:\Users\arshi\Downloads` (game folder
