@@ -1242,6 +1242,7 @@ enum class PluginRow : uint8_t {
   SOLDIER_PARTS = twattila::attila64_plugin::ROW_SOLDIER_PARTS,
   HAND_OVER = twattila::attila64_plugin::ROW_HAND_OVER,
   ANIM_PAGES = twattila::attila64_plugin::ROW_ANIM_PAGES,
+  SPRITE_SHADOWS = twattila::attila64_plugin::ROW_SPRITE_SHADOWS,
   TWEAKS = 0xFE,
   NONE = 0xFF,
 };
@@ -1810,6 +1811,10 @@ float battle_hand_over_row = 0.f;
 // Loader Frame Cap (the port only, off: ATN 11-26): the 64-bit loader's 240 fps cap at the next start, through the
 // engine plugin (attila64_plugin_link::MirrorRestartValues).
 float loader_frame_cap_row = 0.f;
+// Skip Sprite Shadow Builds (the port only, Experimental, off): the sprite shadows row's builder guard at the next
+// start, through the engine plugin (attila64_plugin_link::MirrorSpriteShadowBuild). Off as the plugin's key: off until a
+// game run shows no stale sprite drawn (attila64_plugin main.cpp).
+float sprite_shadow_build_row = 0.f;
 // The restart notes' text: UI 4K Mod Compatibility's, and the port's audio and Loader Frame Cap notes.
 constexpr const char* RESTART_NOW = "Restart the game now to apply this!";
 // Parallel Effect Update (Experimental, off): effect_update.hpp, the game's effect update on the worker pool. Parallel Effect Spawns
@@ -2476,6 +2481,7 @@ void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchain* swap
       const int animation_pages_choice =
           std::clamp(static_cast<int>(animation_pages_row), 0, static_cast<int>(ANIMATION_PAGE_COUNTS.size()) - 1);
       twattila::attila64_plugin_link::MirrorAnimationPages(ANIMATION_PAGE_COUNTS[animation_pages_choice]);
+      twattila::attila64_plugin_link::MirrorSpriteShadowBuild(sprite_shadow_build_row != 0.f);
       // The scale rows' hooks, folded as the 32-bit hooks fold them (graphics_hooks.hpp OnUnitDistances, its battle
       // budget 1 until Big Battle Fix; engine_code.hpp's 1 / Model Detail squared); the other scales neutral.
       std::array<float, plugin::SCALE_COUNT> scales = plugin::NEUTRAL_SCALES;
@@ -3960,7 +3966,35 @@ void ConfigureAddon() {
                             },
                         },
                     });
-    // Loader Frame Cap and its restart note, after the game code row (restart-only: a v2 plugin reads it at the next
+    // Skip Sprite Shadow Builds and its restart note, restart-only (the plugin reads its SpriteShadowBuild key at its
+    // init): shown while the plugin offers the sprite shadows row. The graphics preset buttons leave it alone.
+    const auto sprite_shadow_build_shown = [] { return GameCodeRowShown(PluginRow::SPRITE_SHADOWS); };
+    cpu_rows.insert(cpu_rows.end(),
+                    {
+                        new renodx::utils::settings::Setting{
+                            .key = "SkipSpriteShadowBuilds",
+                            .binding = &sprite_shadow_build_row,
+                            .value_type = renodx::utils::settings::SettingValueType::BOOLEAN,
+                            .default_value = 0.f,
+                            .label = "Skip Sprite Shadow Builds (Experimental, restart)",
+                            .section = CPU_SECTION,
+                            .tooltip = "With ray-traced sun shadows: the game builds no sprite soldiers for its unused shadow map.\n"
+                                       "Less CPU work in big battles. Applies after a restart.",
+                            .labels = {"Off", "On"},
+                            .is_visible = sprite_shadow_build_shown,
+                        },
+                        new renodx::utils::settings::Setting{
+                            .value_type = renodx::utils::settings::SettingValueType::TEXT,
+                            .label = RESTART_NOW,
+                            .section = CPU_SECTION,
+                            .tint = RESTART_TINT,
+                            .is_visible = [sprite_shadow_build_shown] {
+                              return sprite_shadow_build_shown()
+                                     && twattila::attila64_plugin_link::SpriteShadowBuildPending();
+                            },
+                        },
+                    });
+    // Loader Frame Cap and its restart note, after the game code rows (restart-only: a v2 plugin reads it at the next
     // start).
     const auto loader_frame_cap_shown = [] {
       return PLUGIN_READY_FORCED
