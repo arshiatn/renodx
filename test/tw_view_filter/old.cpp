@@ -1,7 +1,7 @@
 // An add-on built before the view filter (tests.cpp's old-module parts): attached to the view map (resource::shared's
 // module record) without a token in the filter block, and writing clone_enabled without setting the view's bit.
 #include "src/utils/resource.hpp"
-#include "test/tw_view_filter/no_dialogs.hpp"
+#include "test/no_dialogs.hpp"
 
 namespace resource = renodx::utils::resource;
 

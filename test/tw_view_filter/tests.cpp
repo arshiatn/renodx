@@ -26,7 +26,11 @@
 //  cost        ns a call: the locked lookup and the filter's answer, one thread and four.
 //  push        T-F2a / T-F2b (d_r1592_1209): 200,000 random pushes through OnPushDescriptors (gate, view filter scan,
 //              body) against the gate at the change's parent, each arm its own process, logs compared field by field;
-//              get_device() calls 0 on pushes the filter settles (Release), else the oracle's.
+//              T-F2b: get_device() calls 0 on a push whose views are all handle 0 or settled by the filter (settling:
+//              Release only), else the oracle's. Changed 12-09 on ATN's go, after the Debug data: the bar said "Debug:
+//              the oracle on every push", but the scan also returns on an all-zero push in Debug, where the body would
+//              find no view to clone, so 0 calls is right there too (the checker already counted those as settled).
+// Debug builds: the workload destroys no view (common.hpp DESTROY_VIEWS, same date and go).
 #include <windows.h>
 
 #include <bit>
@@ -118,6 +122,15 @@ static bool FilterOff() {
   return (resource::view_filter.data->control.load() & resource::VIEW_FILTER_OFF) != 0u;
 }
 
+// The CONTROLs below run in Release only (12-09, on ATN's go, after the Debug data): a CONTROL needs the filter to
+// answer (NDEBUG). In Debug every lookup is the locked one, and the control's first lookup turns the filter off as a
+// mismatch, so the checks after it would test something else.
+#ifdef NDEBUG
+constexpr bool FILTER_ANSWERS = true;
+#else
+constexpr bool FILTER_ANSWERS = false;
+#endif
+
 // A view enabled behind the filter's back: on a live resource, a clone, clone_enabled set by a raw write (no bit). The
 // right answer for {require_enabled} is its clone; a filter that trusts the bit answers 0. Its bit clear, and outside
 // this frame's self-check phase (so one lookup is answered by the filter).
@@ -199,7 +212,8 @@ static size_t SetBits() {
 // body (the change leaves UpgradePushDescriptors untouched). Each arm runs in a process of its own ("--push-arm") on the
 // same seeded pushes and states; the part compares the two logs line by line: every field and descriptor byte the body
 // pushed, the clone creations, the filter's check counters and its off / mismatch lines (T-F2a). T-F2b: get_device()
-// calls a push: 0 for a push whose views the filter settles (Release), else the oracle's.
+// calls a push: 0 for a push whose views are all handle 0 or settled by the filter (settling: Release only), else the
+// oracle's.
 namespace view_filter_push {
 namespace api = reshade::api;
 
@@ -438,6 +452,15 @@ int RunArm(const char* arm, const char* log_path) {
         }
       }
     }
+    // Every 997th push: the unprotected view alone, in its self-check frame. The oracle's body compares it and turns the
+    // filter off; a scan that ignored the phase would settle it, and the end line's off count would differ (T-F2a).
+    if (push % 997 == 0 && !on_d3d12) {
+      update.type = api::descriptor_type::texture_shader_resource_view;
+      update.count = 1u;
+      descriptors.assign(sizeof(unprotected), 0u);
+      std::memcpy(descriptors.data(), &unprotected, sizeof(unprotected));
+      resource::view_filter_phase.store(resource::ViewFilterIndex(unprotected) % resource::VIEW_FILTER_SELF_CHECK_FRAMES);
+    }
     uint8_t* placed = pages + system.dwPageSize - descriptors.size();
     std::memcpy(placed, descriptors.data(), descriptors.size());
     update.descriptors = placed;
@@ -475,13 +498,16 @@ int RunArm(const char* arm, const char* log_path) {
   return 0;
 }
 
-// Both arms in their own processes, then the logs compared.
+// Both arms in their own processes, then the logs compared. An earlier run's logs are deleted first, and both arms must
+// exit 0: an arm that returns before it opens its log cannot leave a stale passing pair.
 int RunPushPart(const char* part) {
   std::wstring exe(MAX_PATH, L'\0');
   exe.resize(GetModuleFileNameW(nullptr, exe.data(), MAX_PATH));
   const std::wstring folder = exe.substr(0, exe.find_last_of(L'\\') + 1);
   for (const wchar_t* arm : {L"candidate", L"oracle"}) {
-    std::wstring command = L"\"" + exe + L"\" --push-arm " + arm + L" \"" + folder + L"push_" + arm + L".log\"";
+    const std::wstring log_path = folder + L"push_" + arm + L".log";
+    CHECK(DeleteFileW(log_path.c_str()) || GetLastError() == ERROR_FILE_NOT_FOUND);
+    std::wstring command = L"\"" + exe + L"\" --push-arm " + arm + L" \"" + log_path + L"\"";
     STARTUPINFOW startup = {.cb = sizeof(STARTUPINFOW)};
     PROCESS_INFORMATION process = {};
     CHECK(CreateProcessW(nullptr, command.data(), nullptr, nullptr, TRUE, 0u, nullptr, nullptr, &startup, &process));
@@ -492,6 +518,7 @@ int RunPushPart(const char* part) {
     CloseHandle(process.hThread);
     CloseHandle(process.hProcess);
     std::printf("  push arm %ls: exit %lu\n", arm, code);
+    CHECK(code == 0u);
   }
   FILE* candidate_log = _wfopen((folder + L"push_candidate.log").c_str(), L"rb");
   FILE* oracle_log = _wfopen((folder + L"push_oracle.log").c_str(), L"rb");
@@ -598,7 +625,7 @@ static int RunPart(const char* part) {
       CHECK(control_counts.wrong == 0u);
       CHECK(upgrade::view_filter_mismatches.load() == 1u);
       CHECK(CountLog(warnings, "view filter mismatch") == 1u);
-    } else {
+    } else if (FILTER_ANSWERS) {
       // CONTROL: a write without the protocol answered wrong (the filter trusts the bit) until the self-check (the
       // view's phase comes within 256 frames) sees it and turns the filter off, with one line; right from then on.
       const uint64_t control = UnprotectedView(&first, nullptr);
@@ -702,7 +729,7 @@ static int RunPart(const char* part) {
                                  reshade::api::resource_view_desc(reshade::api::format::r8g8b8a8_unorm, 0u, 1u, 0u, 1u), view);
     all(view.handle);
     resource::OnDestroyResourceView(&first_device, view);
-    all(view.handle);
+    if (test::DESTROY_VIEWS) all(view.handle);  // Debug: no lookup of a destroyed view (GetResourceViewClone asserts)
     first_device.SetView(view.handle, first.resources[0]);
     resource::OnInitResourceView(&first_device, {first.resources[0]}, reshade::api::resource_usage::shader_resource,
                                  reshade::api::resource_view_desc(reshade::api::format::r8g8b8a8_unorm, 0u, 1u, 0u, 1u), view);
@@ -745,7 +772,7 @@ static int RunPart(const char* part) {
     resource::UnregisterOnInitResourceViewInfoCallback(callback);
     all(outer.handle);
     std::printf("  reuse: %llu lookups\n", counts.lookups);
-    CHECK(counts.lookups > 60u);
+    CHECK(counts.lookups > (test::DESTROY_VIEWS ? 60u : 52u));  // Debug: one all() fewer (the destroyed view)
     CHECK(counts.wrong == 0u);
     CHECK(!FilterOff());
     return 0;
@@ -756,16 +783,20 @@ static int RunPart(const char* part) {
     test::Counts counts;
     RandomRun(&first, &second, 20000, 9u, &counts);
     CHECK(counts.wrong == 0u);
-    const uint64_t control = UnprotectedView(&first, nullptr);
+    const uint64_t control = FILTER_ANSWERS ? UnprotectedView(&first, nullptr) : 0u;
     test::Counts control_counts;
-    test::Lookup(control, test::ALL_OPTIONS[0], &control_counts);
-    CHECK(control_counts.wrong == 1u);  // CONTROL: the filter on, trusting the bit
+    if (FILTER_ANSWERS) {
+      test::Lookup(control, test::ALL_OPTIONS[0], &control_counts);
+      CHECK(control_counts.wrong == 1u);  // CONTROL: the filter on, trusting the bit
+    }
     (void)resource::GetResourceViewInfo(reshade::api::resource_view{first.views[0]});
     CHECK(FilterOff());
     (void)resource::GetResourceViewInfo(reshade::api::resource_view{first.views[1]});
     CHECK(CountLog(warnings, "view filter off: a ResourceViewInfo pointer left the map") == 1u);
-    test::Lookup(control, test::ALL_OPTIONS[0], &control_counts);
-    CHECK(control_counts.wrong == 1u);
+    if (FILTER_ANSWERS) {
+      test::Lookup(control, test::ALL_OPTIONS[0], &control_counts);
+      CHECK(control_counts.wrong == 1u);
+    }
     RandomRun(&first, &second, 20000, 10u, &counts);
     CHECK(counts.wrong == 0u);
     return 0;
@@ -796,10 +827,12 @@ static int RunPart(const char* part) {
       RandomRun(&first, &second, 5000, 3u, &counts);
       CHECK(counts.wrong == 0u);
       // CONTROL: before any check, the old module's write is answered wrong.
-      const uint64_t control = UnprotectedView(&first, old_enable);
+      const uint64_t control = FILTER_ANSWERS ? UnprotectedView(&first, old_enable) : 0u;
       test::Counts control_counts;
-      test::Lookup(control, test::ALL_OPTIONS[0], &control_counts);
-      CHECK(control_counts.wrong == 1u);
+      if (FILTER_ANSWERS) {
+        test::Lookup(control, test::ALL_OPTIONS[0], &control_counts);
+        CHECK(control_counts.wrong == 1u);
+      }
       if (name == "old_present") {
         Present();
       } else {
@@ -808,8 +841,10 @@ static int RunPart(const char* part) {
       CHECK(FilterOff());
       CHECK(CountLog(warnings, "without its protocol") == 1u);
       CHECK(CountLog(warnings, "view_filter_old") == 1u);
-      test::Lookup(control, test::ALL_OPTIONS[0], &control_counts);
-      CHECK(control_counts.wrong == 1u);
+      if (FILTER_ANSWERS) {
+        test::Lookup(control, test::ALL_OPTIONS[0], &control_counts);
+        CHECK(control_counts.wrong == 1u);
+      }
     }
     test::Counts counts;
     RandomRun(&first, &second, 20000, 4u, &counts);
@@ -873,10 +908,12 @@ static int RunPart(const char* part) {
       // The flag is off; RENODX_RESOURCE_MEMO=1 reads anyway. CONTROL: an unprotected write answered wrong proves it.
       CHECK(resource::view_filter_reading.load());
       CHECK(counts.filter_answers > 2000u);
-      const uint64_t control = UnprotectedView(&first, nullptr);
-      test::Counts control_counts;
-      test::Lookup(control, test::ALL_OPTIONS[0], &control_counts);
-      CHECK(control_counts.wrong == 1u);
+      if (FILTER_ANSWERS) {
+        const uint64_t control = UnprotectedView(&first, nullptr);
+        test::Counts control_counts;
+        test::Lookup(control, test::ALL_OPTIONS[0], &control_counts);
+        CHECK(control_counts.wrong == 1u);
+      }
     }
     return 0;
   }
@@ -1027,7 +1064,8 @@ int main(int argc, char** argv) {
       ++failed;
       continue;
     }
-    WaitForSingleObject(process.hProcess, 120000u);
+    // push waits for its two arms (up to 600 s each) itself.
+    WaitForSingleObject(process.hProcess, (std::strcmp(part.name, "push") == 0) ? 1260000u : 120000u);
     DWORD code = 1u;
     GetExitCodeProcess(process.hProcess, &code);
     if (code == STILL_ACTIVE) {

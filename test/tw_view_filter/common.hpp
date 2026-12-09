@@ -16,7 +16,7 @@
 #include <vector>
 
 #include "src/utils/resource_upgrade.hpp"
-#include "test/tw_view_filter/no_dialogs.hpp"
+#include "test/no_dialogs.hpp"
 
 namespace view_filter_test {
 namespace res = renodx::utils::resource;
@@ -171,6 +171,15 @@ inline void Lookup(uint64_t handle, const upgrade::ResourceViewCloneOptions& opt
   }
 }
 
+// Whether the workload leaves destroyed view entries (OnDestroyResourceView, a construct-path upsert with destroyed set).
+// Release only (12-09, on ATN's go, after the Debug data of d_r1592_1209 T-F2c): in Debug builds GetResourceViewClone
+// asserts that no one looks up a destroyed view, and every reader here looks up any handle, so the suite failed 17 parts.
+#ifdef NDEBUG
+constexpr bool DESTROY_VIEWS = true;
+#else
+constexpr bool DESTROY_VIEWS = false;
+#endif
+
 // A writer's handles: resources and views of one device; the extra handles get UpsertResourceViewInfo's construct path.
 // The second half of each is quiet, as most of a game's textures: never cloned, never enabled (the views on quiet
 // resources only), so the filter has views to answer; the first half churns through every write path.
@@ -231,7 +240,9 @@ struct Workload {
         }
         break;
       case 3u:
-        if (view_resource[v] >= 0) {
+        // Debug builds never destroy a view here: GetResourceViewClone asserts that no one looks up a destroyed view, and
+        // the readers (other threads too) look up any handle. Release keeps them (DESTROY_VIEWS).
+        if (DESTROY_VIEWS && view_resource[v] >= 0) {
           res::OnDestroyResourceView(device, view);
           view_resource[v] = -1;
         }
@@ -267,7 +278,7 @@ struct Workload {
         res::UpsertResourceViewInfo({handle}, [&](res::ResourceViewInfo* info, bool inserted) {
           info->original_resource = {original};
           info->clone_enabled = !quiet && (bits & 15u) == 0u;
-          info->destroyed = (bits & 0x30u) == 0u;
+          info->destroyed = DESTROY_VIEWS && (bits & 0x30u) == 0u;
         });
         break;
       }

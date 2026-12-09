@@ -1,5 +1,6 @@
-// Every module of the test (exe, partner and old DLLs: each has its own CRT): an assert, an STL debug check or an abort
-// in a debug build ends the process with its line on stderr, never a dialog (the parent prints FAIL for the part).
+// Included by every module of a test (exe and DLLs: each has its own CRT): in a debug build an assert, an STL debug
+// check or a CRT error writes its line to stderr (the report-file route) and abort() ends the process with exit code 3,
+// never a dialog or a WER report; a fault ends it with its exception code, no fault box. Exit codes stay non-zero.
 #pragma once
 #include <windows.h>
 
@@ -7,7 +8,7 @@
 
 #include <cstdlib>
 
-namespace view_filter_test {
+namespace renodx_test {
 
 [[maybe_unused]] static const bool NO_DIALOGS = [] {
   SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX);
@@ -20,4 +21,4 @@ namespace view_filter_test {
   return true;
 }();
 
-}  // namespace view_filter_test
+}  // namespace renodx_test

@@ -6,7 +6,6 @@
 #include <d3d11.h>
 #include <d3dcompiler.h>
 #include <wrl/client.h>
-#include <crtdbg.h>
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -21,6 +20,7 @@
 #include <vector>
 
 #include "../tw_device.hpp"
+#include "test/no_dialogs.hpp"
 extern "C" __declspec(dllexport) void ReShadeLogMessage(void*, int, const char*) {}
 #include "test/tw_sampler_lifetime/mock_reshade.hpp"
 
@@ -46,15 +46,9 @@ ComPtr<ID3DBlob> Compile(const char* source, const char* target) {
 
 int main(int argc, char** argv) {
   namespace lod = twattila::texture_lod_bias;
-  // Never a dialog: part 3's faulting pushes (a wrong gate's writes past the 16 slots) end as a counted case or end the
-  // process (Debug's std::array check raises a structured exception that the push's __except takes, or fails fast).
-  SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX);
-  _set_error_mode(_OUT_TO_STDERR);
-  _set_abort_behavior(0, _WRITE_ABORT_MSG | _CALL_REPORTFAULT);
-  _CrtSetReportMode(_CRT_ASSERT, _CRTDBG_MODE_FILE);
-  _CrtSetReportFile(_CRT_ASSERT, _CRTDBG_FILE_STDERR);
-  _CrtSetReportMode(_CRT_ERROR, _CRTDBG_MODE_FILE);
-  _CrtSetReportFile(_CRT_ERROR, _CRTDBG_FILE_STDERR);
+  // Never a dialog (test/no_dialogs.hpp), and part 3's faulting pushes (a wrong gate's writes past the 16 slots) end as
+  // a counted case or end the process (Debug's std::array check raises a structured exception that the push's __except
+  // takes, or fails fast).
   _set_invalid_parameter_handler([](const wchar_t*, const wchar_t*, const wchar_t*, unsigned int, uintptr_t) {
     RaiseException(EXCEPTION_ARRAY_BOUNDS_EXCEEDED, 0, 0, nullptr);
   });
@@ -154,7 +148,7 @@ int main(int argc, char** argv) {
     lod::internal::tracking_devices.store(0u);
     printf("GATE cases %u differ %u faulted %u\n", cases, differ, faulted);
     fflush(stdout);
-    return differ;
+    return (cases == 1920u) ? differ : 0xFFFFFFFFu;  // 2 x 4 x 4 x 5 x 6 x 2 cases, else not the table
   };
   if (argc > 1 && std::strcmp(argv[1], "gate") == 0) return (gate_table() == 0u ? 0 : 1);
 

@@ -86,14 +86,24 @@ try {
     $gate = $lines | Where-Object { $_ -match '^GATE cases (\d+) differ (\d+) faulted (\d+)$' } | Select-Object -Last 1
     $null = $gate -match '^GATE cases (\d+) differ (\d+) faulted (\d+)$'
     $expect = $arms[$name].Expect
-    if ($expect -eq 0) {
+    # Every arm runs the whole table (1,920 cases); a mutant must differ in exactly its enumerated cases. Without its GATE
+    # line a mutant counts only in Debug and only by the std::array check's fail fast (0xC0000409), else it crashed.
+    if ($gate -and $Matches[1] -ne '1920') {
+      $verdict = "FAIL ($($Matches[1]) cases, not the table's 1920)"
+      $failed += $name
+    } elseif ($expect -eq 0) {
       if ($code -eq 0 -and $gate -and $Matches[2] -eq '0') { $verdict = "PASS ($($Matches[1]) cases, 0 differ)" } else { $verdict = 'FAIL'; $failed += $name }
     } elseif (-not $gate) {
-      $verdict = "killed (the process ended without its GATE line, exit $code)"
-    } elseif ([int]$Matches[2] -gt 0) {
+      if ($Configuration -eq 'Debug' -and $code -eq -1073740791) {
+        $verdict = "killed (the process ended without its GATE line, exit ${code}: Debug's bounds check)"
+      } else {
+        $verdict = "FAIL: crashed (no GATE line, exit $code)"
+        $failed += $name
+      }
+    } elseif ([int]$Matches[2] -eq $expect) {
       $verdict = "killed: $($Matches[2]) of $($Matches[1]) cases differ ($($Matches[3]) faulted; enumerated $expect)"
     } else {
-      $verdict = 'NOT killed'
+      $verdict = "FAIL: $($Matches[2]) cases differ, enumerated $expect"
       $failed += $name
     }
     "$Architecture $Configuration $name`: $verdict"

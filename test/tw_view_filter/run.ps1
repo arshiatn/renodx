@@ -2,11 +2,14 @@
 # skips (tests.cpp: its parts, each in a child process). partner.cpp: a second module built with the filter; old.cpp: an
 # add-on built before it. Release (NDEBUG: the filter answers; debug builds always take the lookup). No GPU, no game
 # build. Run as x86 (Attila, Rome II, Thrones) and amd64. -OutDir: where the exe and DLLs go.
-# -Configuration Debug: /Od /MTd without NDEBUG (the filter never answers; GetResourceViewClone's asserts on).
+# -Configuration Debug: /Od /MTd without NDEBUG (the filter never answers; GetResourceViewClone's asserts on; the
+# workload destroys no view there, common.hpp DESTROY_VIEWS).
 # -Root <folder>: a folder searched before the tree (its src\utils: a snapshot, the base tree's or a mutant's).
 # -Part <name>: that part alone (its exit code). -Mutants: after the tree's run, the push part (T-F2a / T-F2b,
 # d_r1592_1209) on each arm, each its own build: -Base <git ref> (the change's parent: T-F2a 0 differences, T-F2b fails
-# there by design: no scan) and the mutants MU-F2a..h of the tree's resource_upgrade.hpp (each must fail the part).
+# there by design: no scan; and the cross-build compare: the base tree's oracle and gate logs equal the tree's, so run the
+# tree with the push part) and the mutants MU-F2a..h of the tree's resource_upgrade.hpp (each must fail the part with a
+# non-zero T-F2a or T-F2b line; MU-F2a / b / c / g in Release only).
 param([ValidateSet('x86', 'amd64')][string]$Architecture = 'x86', [string]$OutDir = '', [ValidateSet('Release', 'Debug')][string]$Configuration = 'Release',
   [string]$Root = '', [string]$Part = '', [switch]$Mutants, [string]$Base = '')
 $ErrorActionPreference = 'Stop'
@@ -49,7 +52,7 @@ if (-not $Mutants) { exit 0 }
 $utils = 'src/utils'
 $arms = [ordered]@{}
 if ($Base) { $arms['base'] = @() }
-$scanTest = 'if (view.handle == 0u || utils::resource::ReadViewFilter(view.handle) == utils::resource::ViewFilterAnswer::SETTLED) continue;'
+$scanTest = "if (view.handle == 0u`n        || utils::resource::ReadViewFilter(view.handle) == utils::resource::ViewFilterAnswer::SETTLED) continue;"
 $scanAt = '// The view filter''s pre-scan'
 # A settle test with one defect, inserted before the scan: phase / check / bit / OFF ignored. An edit's text must be in
 # the header exactly once, or (a leading '*') at least once: every occurrence.
@@ -75,7 +78,13 @@ $mutantEdits = [ordered]@{
   'MU-F2g' = @(@($scanAt, ($settled -replace 'MUTANT_RULE', 'bit_clear && phase_off && check_off') + $scanAt), @($scanTest, 'if (view.handle == 0u || MutantSettled(view.handle)) continue;'))
   'MU-F2h' = @(, @('return UpgradePushDescriptors(cmd_list, stages, layout, layout_param, update);', 'return UpgradePushDescriptors(cmd_list, stages, {0u}, layout_param, update);'))
 }
-foreach ($name in $mutantEdits.Keys) { $arms[$name] = $mutantEdits[$name] }
+# MU-F2a / b / c / g change the settle rule, which is NDEBUG only: Release arms (in Debug the tree never settles, so any
+# rule would be killed there and prove nothing).
+$releaseOnly = @('MU-F2a', 'MU-F2b', 'MU-F2c', 'MU-F2g')
+foreach ($name in $mutantEdits.Keys) {
+  if ($Configuration -eq 'Debug' -and $releaseOnly -contains $name) { "$Architecture $Configuration $name`: skipped (Release only: the settle rule is NDEBUG only)"; continue }
+  $arms[$name] = $mutantEdits[$name]
+}
 $results = @()
 $failed = @()
 foreach ($name in $arms.Keys) {
@@ -121,10 +130,29 @@ foreach ($name in $arms.Keys) {
   if ($name -eq 'base') {
     $verdict = if ($differ -eq 0 -and $violations -gt 0) { "PASS (T-F2a 0 differences; T-F2b fails as it must without the scan: $violations)" } else { "FAIL (T-F2a $differ, T-F2b $violations, exit $code)" }
     if ($verdict -like 'FAIL*') { $failed += $name }
-  } elseif ($code -ne 0) {
-    $verdict = "killed (T-F2a differ $differ, T-F2b violations $violations, exit $code; -1 = the line missing)"
+    # The design's oracle is the code at the change's parent: the base tree's own oracle arm must log what the tree's
+    # oracle arm logged (byte for byte), and the base tree's gate what the tree's gate pushed (after the bar).
+    $treeLogs = @('push_oracle.log', 'push_candidate.log') | ForEach-Object { Join-Path $testBuild $_ }
+    $baseLogs = @('push_oracle.log', 'push_candidate.log') | ForEach-Object { Join-Path $armBuild $_ }
+    if (@($treeLogs + $baseLogs | Where-Object { -not (Test-Path -LiteralPath $_) }).Count -ne 0) {
+      $results += "$Architecture $Configuration cross-build: FAIL (the tree's run had no push part, or a log is missing)"
+      $failed += 'cross-build'
+    } else {
+      $oracleSame = (Get-FileHash -LiteralPath $treeLogs[0]).Hash -eq (Get-FileHash -LiteralPath $baseLogs[0]).Hash
+      $afterBar = { param($path) [System.IO.File]::ReadAllLines($path) | ForEach-Object { $_.Substring($_.IndexOf(' | ')) } }
+      $treeAfter = & $afterBar $treeLogs[1]
+      $baseAfter = & $afterBar $baseLogs[1]
+      $candidateSame = ($treeAfter.Count -eq $baseAfter.Count) -and -not (Compare-Object $treeAfter $baseAfter -SyncWindow 0)
+      $results += "$Architecture $Configuration cross-build: oracle logs $(if ($oracleSame) { 'identical' } else { 'DIFFER' }), the gates' pushes after the bar $(if ($candidateSame) { "identical ($($treeAfter.Count) lines)" } else { 'DIFFER' })"
+      if (-not ($oracleSame -and $candidateSame)) { $failed += 'cross-build' }
+    }
+  } elseif ($differ -lt 0 -or $violations -lt 0) {
+    $verdict = "FAIL: crashed (a T-F2 line missing, exit $code)"
+    $failed += $name
+  } elseif ($code -ne 0 -and ($differ -gt 0 -or $violations -gt 0)) {
+    $verdict = "killed (T-F2a differ $differ, T-F2b violations $violations, exit $code)"
   } else {
-    $verdict = 'NOT killed'
+    $verdict = "NOT killed (T-F2a differ $differ, T-F2b violations $violations, exit $code)"
     $failed += $name
   }
   $results += "$Architecture $Configuration $name`: $verdict"
