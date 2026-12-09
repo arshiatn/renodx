@@ -1,0 +1,82 @@
+/*
+ * Copyright (C) 2026 ArshiaTN
+ * SPDX-License-Identifier: MIT
+ */
+
+#pragma once
+
+#include <windows.h>
+
+#include <intrin.h>
+
+#include <cstdint>
+
+// The one reader of the CPU's instruction sets for the plugin, the add-on's CPU page and the tests: the CPU's own
+// bits from CPUID, and what Windows saves and restores of the wider registers from GetEnabledXStateFeatures (kernel32;
+// no XGETBV, so no compiler flag and no inline assembly).
+// Rule: Intel SDM Vol. 1 14.3 "Detection of AVX instructions" and 14.7.1 "Detection of AVX2" (CPUID.1:ECX.AVX[bit 28],
+// CPUID.(EAX=7,ECX=0):EBX.AVX2[bit 5], and the system saving XMM and YMM state); AMD64 APM Vol. 3, CPUID (the same
+// leaves and bits); Microsoft Learn, GetEnabledXStateFeatures.
+// Each instruction set is a field of IsaSupport that lands with its first caller.
+namespace twattila::attila64_plugin::cpu_isa {
+
+struct CpuFeatures {
+  uint32_t max_leaf = 0;
+  uint32_t leaf1_ecx = 0;
+  uint32_t leaf7_ebx = 0;
+  uint64_t enabled_state = 0;
+};
+
+// Why a set cannot be used: the CPU lacks it, or the CPU has it and Windows keeps its register state off.
+enum IsaState : uint8_t { ISA_NO_CPU_BIT, ISA_NO_SYSTEM_STATE, ISA_USABLE };
+
+struct IsaSupport {
+  IsaState avx2 = ISA_NO_CPU_BIT;
+};
+
+inline constexpr uint32_t LEAF1_ECX_AVX = 1u << 28;
+inline constexpr uint32_t LEAF7_EBX_AVX2 = 1u << 5;
+
+// The CPU bits first: a missing bit (or no leaf 7 for a leaf-7 set) is ISA_NO_CPU_BIT.
+[[nodiscard]] constexpr IsaSupport SupportedIsa(const CpuFeatures& features) {
+  IsaState avx2 = ISA_NO_CPU_BIT;
+  if (features.max_leaf >= 7 && (features.leaf1_ecx & LEAF1_ECX_AVX) != 0
+      && (features.leaf7_ebx & LEAF7_EBX_AVX2) != 0) {
+    const uint64_t ymm_state = XSTATE_MASK_LEGACY_SSE | XSTATE_MASK_AVX;
+    avx2 = (((features.enabled_state & ymm_state) == ymm_state) ? ISA_USABLE : ISA_NO_SYSTEM_STATE);
+  }
+  return {.avx2 = avx2};
+}
+
+[[nodiscard]] inline CpuFeatures ReadCpuFeatures() {
+  int leaf0[4] = {};
+  __cpuid(leaf0, 0);
+  int leaf1[4] = {};
+  __cpuid(leaf1, 1);
+  int leaf7[4] = {};
+  if (leaf0[0] >= 7) {
+    __cpuidex(leaf7, 7, 0);
+  }
+  return {.max_leaf = static_cast<uint32_t>(leaf0[0]),
+          .leaf1_ecx = static_cast<uint32_t>(leaf1[2]),
+          .leaf7_ebx = static_cast<uint32_t>(leaf7[1]),
+          .enabled_state = GetEnabledXStateFeatures()};
+}
+
+// How an instruction-set row of the add-on's CPU page shows for a state: hidden where the CPU lacks the set, shown
+// greyed with the tooltip where Windows keeps it off, else shown and enabled.
+struct IsaRow {
+  bool shown = false;
+  bool enabled = false;
+  const char* greyed_tooltip = nullptr;
+};
+
+[[nodiscard]] constexpr IsaRow IsaRowFor(IsaState state) {
+  switch (state) {
+    case ISA_NO_SYSTEM_STATE: return {.shown = true, .enabled = false, .greyed_tooltip = "Windows has this turned off."};
+    case ISA_USABLE:          return {.shown = true, .enabled = true};
+    default:                  return {};
+  }
+}
+
+}  // namespace twattila::attila64_plugin::cpu_isa
