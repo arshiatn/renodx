@@ -1757,6 +1757,8 @@
 
 - 12-09 08:25 (true clock) coord: R-1547 FIX4 823ded70 (Fable MUST + SHOULDs + NITs + formula pick, no bar looser) -> Opus + Sonnet re-checks running.
 
+- 12-09 08:30 (true clock) coord: pool_lock_rows.py READY (8 / 8 planted controls fail, dry runs reproduce the designs) + b11 / a64_ab pool lines; tbl2t_1209 teaches tbl2_names the trampoline ranges. Utils FIX2 cf7d0151 + s0_tables 41c286a7 -> Fable re-check fkutl2; S0 re-started (summary unread until it closes); coord ruling: no U0 start in b11 (ATN Q2: keyless rows ride J1).
+
 ## Working with ATN
 - Very short answers, short code comments. Deliver changed files as a zip in `C:\Users\arshi\Downloads` (game folder
   at the zip root). Never push upstream. ATN tests in game and sends `ReShade.log` (next to `Ryse.exe`).
