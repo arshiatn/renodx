@@ -909,6 +909,10 @@ int wmain(int argc, wchar_t** argv) {
   const auto changed_line = [](const Site& site) {
     return std::string("renodx_attila64: site ") + LABEL_WORDS[site.label] + " changed after we patched it";
   };
+  // The game-start line's count. An init with the game code row alone: the sprite rows' site, the half's (checked),
+  // the rewrites in place and the call sites.
+  const auto started_line = [](size_t sites) { return "game started: " + std::to_string(sites) + " sites unchanged"; };
+  const size_t row_sites = 2 + CODE_PATCHES.size() + CALL_SITES.size();
   const auto holds_game_bytes = [&](const Site& site) {
     return std::memcmp(at(site.address), site.window.data() + SITE_MARGIN, site.length) == 0;
   };
@@ -965,7 +969,7 @@ int wmain(int argc, wchar_t** argv) {
            "to it, the half's site the game's");
     if (plugin.game_started != nullptr) {
       plugin.game_started(&api);
-      Expect(plugin.block->rows_changed.load() == 0 && Logged("game started: 75 sites unchanged")
+      Expect(plugin.block->rows_changed.load() == 0 && Logged(started_line(row_sites).c_str())
                  && !Logged("changed after we patched it"),
              "game start: the written site and both held ranges are unchanged (our own jump is not a change)");
       // Each change after the init is seen at game start, in the range's site's words: a byte of the half's function
@@ -982,7 +986,7 @@ int wmain(int argc, wchar_t** argv) {
         return (plugin.block->rows_changed.load() & GAME_CODE) != 0;
       };
       Expect(changed_at_start(HALF_RANGE.hi - 1) && logged_line(changed_line(HALF_SITE))
-                 && !logged_line(changed_line(ROWS_SITE)) && Logged("game started: 75 sites unchanged"),
+                 && !logged_line(changed_line(ROWS_SITE)) && Logged(started_line(row_sites).c_str()),
              "game start: a changed byte of the half's function is seen");
       Expect(changed_at_start(HALF_SITE.address) && logged_line(changed_line(HALF_SITE))
                  && !logged_line(changed_line(ROWS_SITE)),
@@ -991,7 +995,7 @@ int wmain(int argc, wchar_t** argv) {
                  && !logged_line(changed_line(HALF_SITE)),
              "game start: a changed byte of the sprite rows' range is seen");
       Expect(changed_at_start(ROWS_SITE.address + 1) && logged_line(changed_line(ROWS_SITE))
-                 && !logged_line(changed_line(HALF_SITE)) && Logged("game started: 74 sites unchanged"),
+                 && !logged_line(changed_line(HALF_SITE)) && Logged(started_line(row_sites - 1).c_str()),
              "game start: our changed jump is seen, once");
       const Site& entry_site = SITES[LABEL_PB_COPY_7465FE];
       Expect(changed_at_start(entry_site.address + game_code::CALL_SITE_SLOT_END)
@@ -2065,10 +2069,11 @@ int wmain(int argc, wchar_t** argv) {
 
       // The entry copy site (the call-only form pb_ent with a 4-byte nop): the generated row is the design's; the
       // written site differs from the game's in exactly its 10 bytes, the call through its form's slot and the nop;
-      // and the game's whole append function (0x746420), entered as its caller enters it and left by its ret, leaves
-      // with the site written what it leaves with the game's bytes: every general register, the flags, MXCSR,
-      // xmm0-15 and all memory. Apart: the 8 bytes below the function's frame (its entry rsp - 48), where ours leaves
-      // its return address, the nop.
+      // and the game's append function (0x746420) with room in the list (the paths that call the allocator are not
+      // run: the site's bytes are the same instructions on each), entered as its caller enters it and left by its
+      // ret, leaves with the site written what it leaves with the game's bytes: every general register, the flags,
+      // MXCSR, xmm0-15 and all memory. Apart: the 8 bytes below the function's frame (its entry rsp - 48), where
+      // ours leaves its return address (the nop's), and only when the site runs.
       {
         const Site& site = SITES[LABEL_PB_COPY_7465FE];
         const auto call = std::ranges::find(CALL_SITES, LABEL_PB_COPY_7465FE, &CallSite::label);
@@ -2079,8 +2084,8 @@ int wmain(int argc, wchar_t** argv) {
         constexpr size_t ENTRY_BYTES = 0x38;
         // The function's five pushes, and the call's return address below them.
         constexpr size_t FRAME_BYTES = 40;
-        // The function runs whole here: the game's bytes behind the site again, where the windows' runs end in a jump
-        // (maths_ready), which the block's end puts back.
+        // The function runs to its ret here: the game's bytes behind the site again, where the windows' runs end
+        // in a jump (maths_ready), which the block's end puts back.
         const auto end_window = [&](bool jump) {
           if (jump) {
             jump_to_exit(at(call->window_end));
@@ -2101,14 +2106,15 @@ int wmain(int argc, wchar_t** argv) {
         std::memcpy(ours.data(), at(site.address), ours.size());
         int32_t displacement = 0;
         std::memcpy(&displacement, ours.data() + 2, sizeof(displacement));
-        Expect(ours[0] == 0xff && ours[1] == 0x15
-                   && site.address + game_code::CALL_SITE_SLOT_END + displacement
-                          == slots + (sizeof(uintptr_t) * FORM_PB_ENT)
-                   && std::equal(NOP_4.begin(), NOP_4.end(), ours.begin() + game_code::CALL_SITE_SLOT_END)
-                   && std::memcmp(at(site.address - SITE_MARGIN), site.window.data(), SITE_MARGIN) == 0
-                   && std::memcmp(at(site.address + site.length), site.window.data() + SITE_MARGIN + site.length,
-                                  SITE_MARGIN)
-                          == 0,
+        // A site that holds other bytes is not run below (they may store anywhere).
+        const bool site_written =
+            ours[0] == 0xff && ours[1] == 0x15
+            && site.address + game_code::CALL_SITE_SLOT_END + displacement == slots + (sizeof(uintptr_t) * FORM_PB_ENT)
+            && std::equal(NOP_4.begin(), NOP_4.end(), ours.begin() + game_code::CALL_SITE_SLOT_END)
+            && std::memcmp(at(site.address - SITE_MARGIN), site.window.data(), SITE_MARGIN) == 0
+            && std::memcmp(at(site.address + site.length), site.window.data() + SITE_MARGIN + site.length, SITE_MARGIN)
+                   == 0;
+        Expect(site_written,
                "entry copy: the written site is the call through its slot and the 4-byte nop, the bytes around it "
                "the game's");
         // The game's bytes for the runs: a copy of the function with the game's 10 bytes at the site (with room it
@@ -2121,7 +2127,11 @@ int wmain(int argc, wchar_t** argv) {
         // One append on each byte set from the same state and memory: rdi = the list {capacity, size, data} in the
         // arena, rsi = the entry, the return address the thunk's pad. What ours left other than the game's (nullptr:
         // nothing), or a wrong answer: the size one more, and where the call copies (`copies`) the entry's bytes in
-        // its element.
+        // its element. Below the frame, where a run of the site leaves its return address, both runs start from a
+        // sentinel: ours leaves the nop's address there when the list has storage, the sentinel when it has none (the
+        // site is not run); the game's leaves the sentinel.
+        constexpr uint64_t RETURN_SENTINEL = 0x5a5aa5a5c3c33c3c;
+        constexpr size_t RETURN_SLOT = ARENA_RSP - FRAME_BYTES - sizeof(uint64_t);
         struct EntryCall {
           uint32_t capacity = 0;
           uint32_t size = 0;
@@ -2133,8 +2143,10 @@ int wmain(int argc, wchar_t** argv) {
         const auto entry_differs = [&](const EntryCall& append) -> const char* {
           in.gpr[RSP] = arena_at(ARENA_RSP);
           in.gpr[RDI] = arena_at(ARENA_INPUT);
+          if (!site_written) return "the written site (not run)";
           in.gpr[RSI] = append.entry_address;
           std::memcpy(arena.bytes.data() + ARENA_RSP, &exit_pad, sizeof(exit_pad));
+          std::memcpy(arena.bytes.data() + RETURN_SLOT, &RETURN_SENTINEL, sizeof(RETURN_SENTINEL));
           std::memcpy(arena.bytes.data() + ARENA_INPUT, &append.capacity, sizeof(append.capacity));
           std::memcpy(arena.bytes.data() + ARENA_INPUT + 4, &append.size, sizeof(append.size));
           std::memcpy(arena.bytes.data() + ARENA_INPUT + 8, &append.data, sizeof(append.data));
@@ -2148,20 +2160,23 @@ int wmain(int argc, wchar_t** argv) {
           CpuState out;
           run(APPEND, in, &out);
           if (const char* differs = difference(game_out, out, ~uint64_t{0}); differs != nullptr) return differs;
-          const size_t return_slot = ARENA_RSP - FRAME_BYTES - sizeof(uint64_t);
           uint64_t return_address = 0;
-          std::memcpy(&return_address, arena.bytes.data() + return_slot, sizeof(return_address));
-          if (return_address != site.address + game_code::CALL_SITE_SLOT_END) return "the return address below the frame";
-          if (std::memcmp(game_arena.bytes.data() + return_slot, before.bytes.data() + return_slot, sizeof(uint64_t)) != 0) {
+          std::memcpy(&return_address, arena.bytes.data() + RETURN_SLOT, sizeof(return_address));
+          const bool site_runs = append.data + (ENTRY_BYTES * uint64_t{append.size}) != 0;
+          if (return_address != (site_runs ? (site.address + game_code::CALL_SITE_SLOT_END) : RETURN_SENTINEL)) {
+            return "the return address below the frame";
+          }
+          if (std::memcmp(game_arena.bytes.data() + RETURN_SLOT, &RETURN_SENTINEL, sizeof(RETURN_SENTINEL)) != 0) {
             return "the game's bytes write below the frame";
           }
-          std::memcpy(game_arena.bytes.data() + return_slot, &return_address, sizeof(return_address));
+          std::memcpy(game_arena.bytes.data() + RETURN_SLOT, &return_address, sizeof(return_address));
           if (arena != game_arena) return "the memory";
           uint32_t size = 0;
           std::memcpy(&size, arena.bytes.data() + ARENA_INPUT + 4, sizeof(size));
           if (size != append.size + 1) return "the size";
           if (append.copies
-              && std::memcmp(at(append.data + (ENTRY_BYTES * uint64_t{append.size})), entry.data(), entry.size()) != 0) {
+              && std::memcmp(at(append.data + (ENTRY_BYTES * uint64_t{append.size})), entry.data(), entry.size())
+                     != 0) {
             return "the element";
           }
           return nullptr;
@@ -2191,13 +2206,12 @@ int wmain(int argc, wchar_t** argv) {
           std::memcpy(entry + 0x20, &fields[4], 8);
           std::memcpy(entry + 0x28, &fields[5], 8);
           std::memcpy(entry + 0x30, &fields[6], 8);
-          const auto size = static_cast<uint32_t>(random());
-          const uint32_t room = ~size;
+          // A size with room above it, and a capacity above the size.
+          const uint32_t size = std::min(static_cast<uint32_t>(random()), 0xfffffffeU);
           fast_differs = entry_differs(
-              {.capacity = ((room == 0) ? size : (size + 1 + static_cast<uint32_t>(random() % room))),
-               .size = ((room == 0) ? (size - 1) : size),
-               .data = arena_at(ARENA_ROW + ((count >> 4) & 7))
-                       - (ENTRY_BYTES * uint64_t{((room == 0) ? (size - 1) : size)}),
+              {.capacity = size + 1 + static_cast<uint32_t>(random() % (0xffffffffU - size)),
+               .size = size,
+               .data = arena_at(ARENA_ROW + ((count >> 4) & 7)) - (ENTRY_BYTES * uint64_t{size}),
                .entry_address = reinterpret_cast<uintptr_t>(entry),
                .copies = true});
         }
@@ -2238,11 +2252,12 @@ int wmain(int argc, wchar_t** argv) {
                      "list without storage leave the game's registers, flags and memory");
         char kernel_line[160];
         std::snprintf(kernel_line, sizeof(kernel_line),
-                      "renodx_attila64: game code: push_back kernels 0 0 %#zx (53, 51, 42 bytes; slots asked %zu B, "
+                      "renodx_attila64: game code: push_back kernels 0 0 %#zx (0, 0, %zu bytes; slots asked %zu B, "
                       "granted %zu of %zu forms)",
-                      kernels + game_code::PB_ENT_ENTRY, MATHS_SLOTS_BYTES, size_t{FORM_COUNT}, size_t{FORM_COUNT});
+                      kernels + game_code::PB_ENT_ENTRY, game_code::PB_ENT_KERNEL.size(), MATHS_SLOTS_BYTES,
+                      size_t{FORM_COUNT}, size_t{FORM_COUNT});
         Expect(logged_line(kernel_line),
-               "entry copy: the init's line names the kernel's 42 bytes and what the slots took");
+               "entry copy: the init's line names the kernel, its bytes and what the slots took");
         end_window(true);
       }
 
@@ -2555,11 +2570,12 @@ int wmain(int argc, wchar_t** argv) {
     failing_code_calls = ((uint32_t{1} << (FORM_COUNT - granted_forms + 1)) - 1) << 1;
     const auto [plugin, result] = init_case((L"maths_slots_" + std::to_wstring(granted_forms)).c_str(), 0);
     const auto [slots, kernels] = maths_placed();
-    const size_t GRANTED = granted_forms * sizeof(uintptr_t);
+    const size_t granted_bytes = granted_forms * sizeof(uintptr_t);
     const bool granted = result == 0 && failing_code_calls == 0 && rows_are(plugin, GAME_CODE, 0, GAME_CODE)
-                         && kernels != 0 && slots >= memory && slots + GRANTED + sizeof(uintptr_t) <= memory + page_seen
+                         && kernels != 0 && slots >= memory
+                         && slots + granted_bytes + sizeof(uintptr_t) <= memory + page_seen
                          && near_code_used - used_before
-                                == game_code::LEAD_GAP_BYTES + stubs_bytes + (sizeof(uintptr_t) - 1) + GRANTED;
+                                == game_code::LEAD_GAP_BYTES + stubs_bytes + (sizeof(uintptr_t) - 1) + granted_bytes;
     Expect(granted, "maths: with room for some forms' slots only, those are taken and nothing more");
     Expect(std::ranges::all_of(CALL_SITES,
                                [&](const CallSite& call) {
@@ -2574,8 +2590,8 @@ int wmain(int argc, wchar_t** argv) {
            "maths: the forms with a slot have their sites written, the forms behind them only checked, with no "
            "kernel line");
     if (granted) {
-      Expect(std::equal(at(slots + GRANTED), at(slots + GRANTED + sizeof(uintptr_t)),
-                        page_before.begin() + static_cast<ptrdiff_t>(slots + GRANTED - memory)),
+      Expect(std::equal(at(slots + granted_bytes), at(slots + granted_bytes + sizeof(uintptr_t)),
+                        page_before.begin() + static_cast<ptrdiff_t>(slots + granted_bytes - memory)),
              "maths: the bytes behind the granted slots are not written");
       maths_ready(kernels);
       const WindowRun window = window_run(0, MATHS_FAST[CALL_SITES[0].form], random_state(), CONTROL_WORD_DEFAULT);
@@ -2616,7 +2632,7 @@ int wmain(int argc, wchar_t** argv) {
            "and its rewrites in place in");
     if (plugin.game_started != nullptr) {
       plugin.game_started(&api);
-      Expect(plugin.block->rows_changed.load() == 0 && Logged("game started: 4 sites unchanged"),
+      Expect(plugin.block->rows_changed.load() == 0 && Logged(started_line(row_sites - CALL_SITES.size()).c_str()),
              "maths, game start: sites that were only checked are not counted as written");
     }
   }

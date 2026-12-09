@@ -1179,7 +1179,7 @@ inline constexpr std::array<uint8_t, 16> SORT_RESULT_KERNEL = {0xf3, 0x0f, 0x10,
                                                                0x10, 0x4c, 0x24, 0x34, 0x0f, 0x14, 0xd1, 0xc3};
 static_assert(SORT_RESULT_KERNEL[5] == SORT_RESULT_SLOT + 8 && SORT_RESULT_KERNEL[11] == SORT_RESULT_SLOT + 12,
               "the sort result kernel reads the site's slot behind its return address");
-// The entry copy kernel (the call-only form pb_ent), by hand. The append of a 56-byte squad location entry copies its
+// The entry copy kernel (the call-only form pb_ent), by hand. The append of a 56-byte entry copies its
 // bytes 0x10..0x30 with two 16-byte loads, movups xmm0, [r14 + 0x10]; movups xmm1, [r14 + 0x20], right behind its
 // only caller's stores of them: a word at 0x10, a dword at 0x14 and qwords at 0x18, 0x20 and 0x28. A load is forwarded
 // from one store that holds all of its bytes (Intel 64 and IA-32 Architectures Optimization Reference Manual, "Store
@@ -1202,9 +1202,12 @@ inline constexpr std::array<uint8_t, 42> PB_ENT_KERNEL = {
     /* +0x24 movhps xmm1, qword ptr [r14 + 0x28] */ 0x41, 0x0f, 0x16, 0x4e, 0x28,
     /* +0x29 ret */ 0xc3,
 };
-// The kernel block: the maths kernels, then each call-only form's kernel at the next 16 bytes (one fetch block).
+// The kernel block: the maths kernels, then the sort result kernel at the next 16 bytes (one fetch block), then the
+// entry copy kernel at the next cache line (its 42 bytes lie in one).
 inline constexpr size_t SORT_RESULT_ENTRY = (MATHS_KERNELS.size() + 15) & ~size_t{15};
-inline constexpr size_t PB_ENT_ENTRY = (SORT_RESULT_ENTRY + SORT_RESULT_KERNEL.size() + 15) & ~size_t{15};
+inline constexpr size_t PB_ENT_ENTRY =
+    (SORT_RESULT_ENTRY + SORT_RESULT_KERNEL.size() + (BLOCK_ALIGNMENT - 1)) & ~(BLOCK_ALIGNMENT - 1);
+static_assert(PB_ENT_KERNEL.size() <= BLOCK_ALIGNMENT);
 inline constexpr size_t KERNEL_BLOCK_BYTES = PB_ENT_ENTRY + PB_ENT_KERNEL.size();
 // Each form's kernel in the block (what its pointer slot holds), and the Ziv leaf: in xmm0 = |A| and xmm1 = the part
 // of E that does not scale with A; out eax = the float's bits and ZF = 1 when it passes; it writes rax, rcx, rdx,

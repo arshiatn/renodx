@@ -29,6 +29,7 @@
 #include <cstdio>
 #include <cstring>
 #include <cwchar>
+#include <numeric>
 #include <span>
 #include <string_view>
 #include <utility>
@@ -756,10 +757,9 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
       }
       loader->log("renodx_attila64: site %s %#x: %s", LABEL_WORDS[site.label], site.address, words);
     }
-    // Why no call site is written: each site's words in the log. slots_asked: the bytes of the last request for the
-    // forms' slots.
+    // Why no call site is written: each site's words in the log.
     const char* unwritten = nullptr;
-    size_t slots_asked = 0;
+    size_t slots_request_bytes = 0;
     if ((block.rows_refused & RowBit(ROW_GAME_CODE)) != 0) {
       unwritten = "skipped (ROW)";
     } else if (!game_code_wanted) {
@@ -787,18 +787,22 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
       uintptr_t slots_address = 0;
       size_t slot_count = FORM_COUNT;
       if (why[0] == '\0') {
-        // Whole cache lines of their own when the loader's page has them left (every call of a site reads its slot),
-        // else every form's slot alone, else one form fewer from the last form down to the maths forms alone: a form
-        // without a slot has its sites only checked, so a later form's slot never costs an earlier form the room it
-        // had without it. A request the loader refuses takes nothing from its page.
-        size_t alignment = game_code::BLOCK_ALIGNMENT;
-        slots_asked = (alignment - 1) + (((FORM_COUNT * sizeof(uintptr_t)) + (alignment - 1)) & ~(alignment - 1));
-        auto* memory = static_cast<uint8_t*>(api->code_near_game(slots_asked));
+        // A cache line of their own while the forms' slots fit one and the loader's page has it left (every call of
+        // a site reads its slot), else every form's slot alone, else one form fewer from the last form down to the
+        // maths forms alone: a form without a slot has its sites only checked, so a later form's slot never costs an
+        // earlier form the room it had without it. A request the loader refuses takes nothing from its page.
+        size_t alignment = sizeof(uintptr_t);
+        uint8_t* memory = nullptr;
+        if (FORM_COUNT * sizeof(uintptr_t) <= game_code::BLOCK_ALIGNMENT) {
+          alignment = game_code::BLOCK_ALIGNMENT;
+          slots_request_bytes = (alignment - 1) + alignment;
+          memory = static_cast<uint8_t*>(api->code_near_game(slots_request_bytes));
+        }
         for (size_t count = FORM_COUNT; memory == nullptr && count >= FORM_MATHS_COUNT; --count) {
           alignment = sizeof(uintptr_t);
           slot_count = count;
-          slots_asked = (alignment - 1) + (slot_count * sizeof(uintptr_t));
-          memory = static_cast<uint8_t*>(api->code_near_game(slots_asked));
+          slots_request_bytes = (alignment - 1) + (slot_count * sizeof(uintptr_t));
+          memory = static_cast<uint8_t*>(api->code_near_game(slots_request_bytes));
         }
         slots_address = (reinterpret_cast<uintptr_t>(memory) + (alignment - 1)) & ~(alignment - 1);
         std::array<uint8_t, FORM_COUNT * sizeof(uintptr_t)> slots = {};
@@ -819,7 +823,7 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
         if (!in_reach
             || !WriteNearCode(reinterpret_cast<uint8_t*>(slots_address),
                               std::span(slots).first(slot_count * sizeof(uintptr_t)), &close_error)) {
-          std::snprintf(why, sizeof(why), "no code near the game for its slots (%zu bytes asked)", slots_asked);
+          std::snprintf(why, sizeof(why), "no code near the game for its slots (%zu bytes asked)", slots_request_bytes);
         } else if (close_error != 0) {
           loader->log("renodx_attila64: game code: x87 maths slots: their code near the game stays writable (error %lu)",
                       close_error);
@@ -838,9 +842,7 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
         unwritten = "checked (check only)";
       }
     }
-    size_t sites_written = 0;
-    size_t sort_sites_written = 0;
-    size_t pb_ent_sites_written = 0;
+    std::array<size_t, FORM_COUNT> sites_written = {};
     for (const CallSite& call : CALL_SITES) {
       const Site& site = SITES[call.label];
       // A form without a slot (the loader's page had room for the forms before it only): its sites are only checked.
@@ -881,33 +883,32 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
         continue;
       }
       set_maths_mask(site, &applied_sites[call.label]);
-      switch (call.form) {
-        case FORM_SORT_RESULT: ++sort_sites_written; break;
-        case FORM_PB_ENT:      ++pb_ent_sites_written; break;
-        default:               ++sites_written; break;
-      }
+      ++sites_written[call.form];
       loader->log("renodx_attila64: site %s %#x: applied", LABEL_WORDS[site.label], site.address);
     }
     // Where the kernels are, for a crash address or a profiler's samples (they are in no module): the maths kernels
     // and their sites, then the sort result kernel alone, which a profile counts with the sort's own function, then
-    // the append kernels (push_back: the game's own word for an append): three places, a 0 where no kernel is (the
-    // two list appends' kernels come with their own sites), the entry copy's last, and what the slots took.
-    if (sites_written != 0 && (block.rows_refused & RowBit(ROW_GAME_CODE)) == 0) {
+    // the append kernels: three places, a 0 for the place and the bytes where no kernel is (the two list appends'
+    // kernels come with their own sites), the entry copy's last, and what the slots took.
+    if (const size_t maths_sites_written =
+            std::reduce(sites_written.begin(), sites_written.begin() + FORM_MATHS_COUNT);
+        maths_sites_written != 0 && (block.rows_refused & RowBit(ROW_GAME_CODE)) == 0) {
       const auto slots_address = reinterpret_cast<uintptr_t>(maths_slots);
       loader->log("renodx_attila64: game code: x87 maths slots %#zx..%#zx, kernels %#zx (%zu bytes), %zu sites",
                   slots_address, slots_address + (maths_slot_count * sizeof(uintptr_t)),
-                  reinterpret_cast<uintptr_t>(maths_kernels), game_code::MATHS_KERNELS.size(), sites_written);
+                  reinterpret_cast<uintptr_t>(maths_kernels), game_code::MATHS_KERNELS.size(), maths_sites_written);
     }
-    if (sort_sites_written != 0 && (block.rows_refused & RowBit(ROW_GAME_CODE)) == 0) {
+    if (sites_written[FORM_SORT_RESULT] != 0 && (block.rows_refused & RowBit(ROW_GAME_CODE)) == 0) {
       loader->log("renodx_attila64: game code: sort result kernel %#zx (%zu bytes)",
                   reinterpret_cast<uintptr_t>(maths_kernels) + game_code::SORT_RESULT_ENTRY,
                   game_code::SORT_RESULT_KERNEL.size());
     }
-    if (pb_ent_sites_written != 0 && (block.rows_refused & RowBit(ROW_GAME_CODE)) == 0) {
-      loader->log("renodx_attila64: game code: push_back kernels 0 0 %#zx (53, 51, %zu bytes; slots asked %zu B, "
-                  "granted %zu of %zu forms)",
-                  reinterpret_cast<uintptr_t>(maths_kernels) + game_code::PB_ENT_ENTRY, game_code::PB_ENT_KERNEL.size(),
-                  slots_asked, maths_slot_count, size_t{FORM_COUNT});
+    if (sites_written[FORM_PB_ENT] != 0 && (block.rows_refused & RowBit(ROW_GAME_CODE)) == 0) {
+      loader->log(
+          "renodx_attila64: game code: push_back kernels 0 0 %#zx (0, 0, %zu bytes; slots asked %zu B, granted %zu of "
+          "%zu forms)",
+          reinterpret_cast<uintptr_t>(maths_kernels) + game_code::PB_ENT_ENTRY, game_code::PB_ENT_KERNEL.size(),
+          slots_request_bytes, maths_slot_count, size_t{FORM_COUNT});
     }
   }
   // The sound guard row's step (sound_guard.hpp), after the maths step: the last request for code near the game of
