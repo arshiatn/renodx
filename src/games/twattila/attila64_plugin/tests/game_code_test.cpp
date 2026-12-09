@@ -937,7 +937,11 @@ int wmain(int argc, wchar_t** argv) {
   // The next init_case's copy gets this import pointed at the stand-in (nullptr: none; set back once it is done).
   const char* swapped_import = nullptr;
   void* import_stand_in = nullptr;
+  // Every case starts here: the fake loader's patch calls all go through again (a case before it may have left bits
+  // it never reached), then the case sets its own.
   const auto write_ini = [&](bool installed, bool stubs_wanted) {
+    failing_patch_calls = 0;
+    lying_patch_calls = 0;
     DeleteFileW(ini_path.c_str());
     WritePrivateProfileStringW(INI_SECTION, INI_TWEAKS, L"0", ini_path.c_str());
     for (uint32_t row = 0; row < ROW_COUNT; ++row) {
@@ -948,17 +952,21 @@ int wmain(int argc, wchar_t** argv) {
       WritePrivateProfileStringW(INI_VALUES_SECTION, INI_FASTER_GAME_CODE, L"0", ini_path.c_str());
     }
   };
+  // The row's rewrites in place and the check sites behind them hold the game's bytes again. They are in no held
+  // range, and a rewrite written too long reaches the check site behind it.
+  const auto restore_rewrites = [&] {
+    for (const Site& site : SITES) {
+      if (site.row != ROW_GAME_CODE || (site.kind != SITE_PATCH && site.kind != SITE_CHECK)) continue;
+      std::memcpy(at(site.address), site.window.data() + SITE_MARGIN, site.length);
+    }
+  };
   // The game's bytes back but for one bit of the byte at `changed` (0: none), one DLL copy loaded, the log emptied;
   // the copy and its init's result (-1: not loaded).
   const auto init_case = [&](const wchar_t* folder, uintptr_t changed) {
     for (size_t index = 0; index < HELD_RANGES.size(); ++index) {
       std::memcpy(at(HELD_RANGES[index].lo - SITE_MARGIN), game_bytes[index].data(), game_bytes[index].size());
     }
-    // The row's rewrites in place are in no held range.
-    for (const CodePatch& patch : CODE_PATCHES) {
-      const Site& site = SITES[patch.label];
-      std::memcpy(at(site.address), site.window.data() + SITE_MARGIN, site.length);
-    }
+    restore_rewrites();
     // Nor are the square root sites (a case before this one wrote them), their PLT entry and the import's slot.
     for (const uint32_t address : SQRT_CALLS) {
       std::memcpy(at(address), sqrt_game_bytes(0xe8, address).data(), game_code::SQRT_CALL_BYTES.size());
@@ -1033,6 +1041,15 @@ int wmain(int argc, wchar_t** argv) {
     return plugin.block != nullptr && plugin.block->rows_applied == applied
            && (plugin.block->rows_refused & GAME_CODE) == refused && plugin.block->rows_tried == tried;
   };
+  // The game start's count line. With the whole row written the sites in are all of the row's but the half's, which
+  // is only checked; with the value key 0 only its check sites are in.
+  const auto started_line = [](size_t sites) {
+    return "renodx_attila64: game started: " + std::to_string(sites) + " sites unchanged";
+  };
+  const auto code_sites = static_cast<size_t>(
+      std::ranges::count_if(SITES, [](const Site& site) { return site.row == ROW_GAME_CODE; }) - 1);
+  const auto code_check_sites = static_cast<size_t>(std::ranges::count_if(
+      SITES, [](const Site& site) { return site.row == ROW_GAME_CODE && site.kind == SITE_CHECK; }));
   const auto next_code = [&] { return reinterpret_cast<uintptr_t>(api.code_near_game(0)); };
   // The stubs' place in code memory handed out from `memory` on, after `lead` bytes: on the next cache line.
   const auto stubs_at = [](uintptr_t memory, size_t lead) {
@@ -1081,7 +1098,7 @@ int wmain(int argc, wchar_t** argv) {
            "to it, the half's site the game's");
     if (plugin.game_started != nullptr) {
       plugin.game_started(&api);
-      Expect(plugin.block->rows_changed.load() == 0 && Logged("game started: 84 sites unchanged")
+      Expect(plugin.block->rows_changed.load() == 0 && logged_line(started_line(code_sites))
                  && !Logged("changed after we patched it"),
              "game start: the written site and both held ranges are unchanged (our own jump is not a change)");
       // Each change after the init is seen at game start, in the range's site's words: a byte of the half's function
@@ -1098,7 +1115,7 @@ int wmain(int argc, wchar_t** argv) {
         return (plugin.block->rows_changed.load() & GAME_CODE) != 0;
       };
       Expect(changed_at_start(HALF_RANGE.hi - 1) && logged_line(changed_line(HALF_SITE))
-                 && !logged_line(changed_line(ROWS_SITE)) && Logged("game started: 84 sites unchanged"),
+                 && !logged_line(changed_line(ROWS_SITE)) && logged_line(started_line(code_sites)),
              "game start: a changed byte of the half's function is seen");
       Expect(changed_at_start(HALF_SITE.address) && logged_line(changed_line(HALF_SITE))
                  && !logged_line(changed_line(ROWS_SITE)),
@@ -1107,7 +1124,7 @@ int wmain(int argc, wchar_t** argv) {
                  && !logged_line(changed_line(HALF_SITE)),
              "game start: a changed byte of the sprite rows' range is seen");
       Expect(changed_at_start(ROWS_SITE.address + 1) && logged_line(changed_line(ROWS_SITE))
-                 && !logged_line(changed_line(HALF_SITE)) && Logged("game started: 83 sites unchanged"),
+                 && !logged_line(changed_line(HALF_SITE)) && logged_line(started_line(code_sites - 1)),
              "game start: our changed jump is seen, once");
     }
   }
@@ -1146,9 +1163,8 @@ int wmain(int argc, wchar_t** argv) {
                && logged_count(site_line(SITES[LABEL_CELL_JMP_3064D14], "check dropped (a site of its row failed)")) == 1
                && !Logged(": withdrawn (") && Logged("sprites off, game code off") && holds_game_bytes(HALF_SITE)
                && holds_game_bytes(ROWS_SITE),
-           "row: the sprite rows' jump refused by the loader refuses the row, both sites the game's; the sites that "
-           "were in, the check sites behind the rewrites in place, are dropped in their own words and nothing is "
-           "withdrawn");
+           "row: the sprite rows' jump refused by the loader refuses the row, both sites the game's; a site that "
+           "was in, the cell copy's check site, is dropped in its own words and nothing is withdrawn");
   }
   {
     // The stubs' code memory may be asked for (the fake loader counts nothing it refuses).
@@ -1191,7 +1207,7 @@ int wmain(int argc, wchar_t** argv) {
       plugin.game_started(&api);
       *at(ROWS_RANGE.lo) ^= 1;
       // The sites in: the check sites behind the rewrites in place, which are only ever compared.
-      Expect(plugin.block->rows_changed.load() == 0 && Logged("game started: 6 sites unchanged")
+      Expect(plugin.block->rows_changed.load() == 0 && logged_line(started_line(code_check_sites))
                  && !Logged("changed after we patched it"),
              "game start: with nothing written the held ranges are not looked at again");
     }
@@ -1376,6 +1392,8 @@ int wmain(int argc, wchar_t** argv) {
     }
   }
   {
+    // The init before this one may have left its writes.
+    restore_rewrites();
     Expect(std::ranges::all_of(STLF_ROWS,
                                [](const StlfRow& row) {
                                  const Site& site = SITES[row.label];
@@ -1404,7 +1422,8 @@ int wmain(int argc, wchar_t** argv) {
     };
     // What the second copy of a row's cases runs: the plugin's bytes, or the mutant's over them.
     const auto ours_of = [&](const StlfRow& row) {
-      return (stlf_mutant != nullptr && stlf_mutant->label == row.label) ? stlf_mutant->bytes.data() : row.ours.data();
+      return ((stlf_mutant != nullptr && stlf_mutant->label == row.label) ? stlf_mutant->bytes.data()
+                                                                          : row.ours.data());
     };
     const auto stlf_expect = [](const StlfRow& row, const char* differs, const char* what) {
       if (differs != nullptr) {
@@ -1513,7 +1532,9 @@ int wmain(int argc, wchar_t** argv) {
     for (uint8_t& byte : thunk_before.bytes) {
       byte = static_cast<uint8_t>(stlf_random());
     }
-    const auto thunk_at = [&](size_t offset) { return reinterpret_cast<uintptr_t>(thunk_memory.bytes.data() + offset); };
+    const auto thunk_at = [&](size_t offset) {
+      return reinterpret_cast<uintptr_t>(thunk_memory.bytes.data() + offset);
+    };
     // The stub and its 16-byte seed, in code near the game: movaps xmm0, [rip + seed]; ret.
     auto* stub_memory = static_cast<uint8_t*>(api.code_near_game(48));
     uint8_t* const seed = stub_memory + ((16 - (reinterpret_cast<uintptr_t>(stub_memory) % 16)) % 16);
@@ -1586,8 +1607,12 @@ int wmain(int argc, wchar_t** argv) {
           return "rax (the game's pops its low half and the product, ours leaves the block's address)";
         }
         out.gpr[RAX] = game_out.gpr[RAX];
-        // The push slot below the caller's rsp: the game's holds its product, ours the float stored before the call.
-        std::memcpy(thunk_memory.bytes.data() + THUNK_RSP - 8, thunk_game.bytes.data() + THUNK_RSP - 8, 8);
+        // The push slot's upper dword: the game's holds its product, ours the float stored before the call. Its
+        // lower dword is the pushed rax's in both.
+        if (std::memcmp(thunk_memory.bytes.data() + THUNK_RSP - 4, &float_bits, sizeof(float_bits)) != 0) {
+          return "the push slot's upper dword (ours keeps the float stored before the call)";
+        }
+        std::memcpy(thunk_memory.bytes.data() + THUNK_RSP - 4, thunk_game.bytes.data() + THUNK_RSP - 4, 4);
       }
       if (const char* state = difference(game_out, out, ~uint64_t{0}); state != nullptr) return state;
       if (thunk_memory.bytes != thunk_game.bytes) return "the memory";
@@ -1612,7 +1637,10 @@ int wmain(int argc, wchar_t** argv) {
       uint32_t masked_by_rule = 0;
       uint32_t stopped_edges = 0;
       uint32_t reached = 0;
-      const auto both = [&](uint32_t float_bits, bool window_path, uint32_t mxcsr) {
+      // One bit a state of mxcsr_states: a window's-path case of it ran to the end on ours.
+      uint32_t reached_states = 0;
+      const auto both = [&](uint32_t float_bits, bool window_path, size_t state) {
+        const uint32_t mxcsr = mxcsr_states[state];
         uint32_t* const same_count = ((mxcsr == 0) ? &same_by_rule : &masked_by_rule);
         uint32_t* const ours_count = ((mxcsr == 0) ? &ours_by_rule : &masked_by_rule);
         const uint32_t ours_before = *ours_count;
@@ -1624,31 +1652,36 @@ int wmain(int argc, wchar_t** argv) {
           if (ours_differs != nullptr && trap_code != 0) {
             std::printf("    exception %#lx at %#zx, float %#x\n", trap_code, trap_address, float_bits);
           }
-          reached += (mxcsr == 0 && window_path && ours_differs == nullptr && *ours_count == ours_before) ? 1 : 0;
+          if (window_path && ours_differs == nullptr && *ours_count == ours_before) {
+            reached += ((mxcsr == 0) ? 1 : 0);
+            reached_states |= 1U << state;
+          }
         }
       };
       for (const uint32_t float_bits : FLOAT_EDGES) {
         // A denormal or a signalling NaN: the multiply's two exceptions when none is masked.
         const uint32_t magnitude = float_bits & 0x7fffffff;
-        stopped_edges += ((magnitude != 0 && magnitude < 0x00800000) || (magnitude > 0x7f800000 && magnitude < 0x7fc00000))
-                             ? 1
-                             : 0;
-        for (const uint32_t mxcsr : mxcsr_states) {
-          both(float_bits, true, mxcsr);
-          both(float_bits, false, mxcsr);
+        if ((magnitude != 0 && magnitude < 0x00800000) || (magnitude > 0x7f800000 && magnitude < 0x7fc00000)) {
+          ++stopped_edges;
+        }
+        for (size_t state = 0; state < mxcsr_states.size(); ++state) {
+          both(float_bits, true, state);
+          both(float_bits, false, state);
         }
       }
       for (uint32_t count = 0; count < (uint32_t{1} << 12); ++count) {
         // Normal floats only: the edge classes above are the counted ones.
         both((static_cast<uint32_t>(stlf_random()) & 0x80ffffff) | 0x3f000000, (count & 7) != 0,
-             mxcsr_states[count % mxcsr_states.size()]);
+             count % mxcsr_states.size());
       }
       write_site(site, row.game.data());
       std::memcpy(call_field, game_call.data(), game_call.size());
       FlushInstructionCache(GetCurrentProcess(), call_field, game_call.size());
       std::printf("    %s: with no exception masked %u cases equal by the multiply's exception (the game's bytes twice "
-                  "%u, edges that raise one %u), %u reached the window; %u with exceptions masked\n",
-                  LABEL_WORDS[row.label], ours_by_rule, same_by_rule, stopped_edges, reached, masked_by_rule);
+                  "%u, edges that raise one %u), %u reached the window; %u with exceptions masked; states that "
+                  "reached the window %#x\n",
+                  LABEL_WORDS[row.label], ours_by_rule, same_by_rule, stopped_edges, reached, masked_by_rule,
+                  reached_states);
       stlf_expect(row, same_differs, "store-forward: a thunk's game bytes run twice differ in nothing");
       stlf_expect(row, ours_differs,
                   "store-forward: a thunk leaves the game's state on both of its paths, rax and the push slot apart, "
@@ -1657,6 +1690,8 @@ int wmain(int argc, wchar_t** argv) {
       Expect(masked_by_rule == 0 && same_by_rule == stopped_edges && ours_by_rule == stopped_edges && reached != 0,
              "store-forward: with no exception masked exactly the denormal and signalling floats stop at the game's "
              "multiply, on both copies alike, and the others reach the window; with exceptions masked none stops");
+      Expect(reached_states == (1U << mxcsr_states.size()) - 1,
+             "store-forward: a thunk's window is reached in every one of the 17 MXCSR states");
     }
     RemoveVectoredExceptionHandler(trap);
   }
@@ -2804,7 +2839,8 @@ int wmain(int argc, wchar_t** argv) {
            "and its rewrites in place in");
     if (plugin.game_started != nullptr) {
       plugin.game_started(&api);
-      Expect(plugin.block->rows_changed.load() == 0 && Logged("game started: 14 sites unchanged"),
+      Expect(plugin.block->rows_changed.load() == 0
+                 && logged_line(started_line(code_sites - CALL_SITES.size())),
              "maths, game start: sites that were only checked are not counted as written");
     }
   }
@@ -2851,8 +2887,7 @@ int wmain(int argc, wchar_t** argv) {
   {
     // The loader refuses the first call site, and then cannot put the second rewrite's bytes back (the sites come out
     // last first: the rewrites in place behind it in the table, each one patch call, then this one; a check site has
-    // nothing to put back): the
-    // second stays ours, so the first stays written too, and says so once.
+    // nothing to put back): the second stays ours, so the first stays written too, and says so once.
     write_ini(true, true);
     failing_patch_calls = (1U << FIRST_CALL_SITE)
                           | (1U << (FIRST_CALL_SITE + 1 + (&CODE_PATCHES.back() - &cell_second_patch)));
@@ -2922,10 +2957,12 @@ int wmain(int argc, wchar_t** argv) {
   // The store-forward rows at the install step (STLF_ROWS). They are rewrites in place of the game code row, written
   // before every call site, and the rows' sites come last in the table: the first to come out after a refusal.
   std::printf("  the store-forward rows: the install step\n");
-  // Every window holds our bytes or the game's, the byte in front of it and the check site behind it the game's.
-  const auto stlf_windows_hold = [&](bool ours) {
+  // Every window holds our bytes or the game's (`other`'s the other of the two), the byte in front of it and the
+  // check site behind it the game's.
+  const auto stlf_windows_hold = [&](bool ours, SiteLabel other = LABEL_COUNT) {
     return std::ranges::all_of(STLF_ROWS, [&](const StlfRow& row) {
-      return std::memcmp(at(row.address), (ours ? row.ours : row.game).data(), row.length) == 0
+      const std::array<uint8_t, 12>& held = ((ours != (row.label == other)) ? row.ours : row.game);
+      return std::memcmp(at(row.address), held.data(), row.length) == 0
              && *at(row.address - 1) == SITES[row.label].window[SITE_MARGIN - 1]
              && std::memcmp(at(row.address + row.length), row.closer_game.data(), row.closer_length) == 0;
     });
@@ -2988,7 +3025,8 @@ int wmain(int argc, wchar_t** argv) {
     const auto [plugin, result] = init_case(L"stlf_call_site_refused", 0);
     Expect(result == 0 && failing_patch_calls == 0 && rows_are(plugin, 0, GAME_CODE, GAME_CODE)
                && logged_line(site_line(SITES[CALL_SITES[0].label], "skipped (WRITE_FAILED)"))
-               && logged_line(site_line(SITES[CALL_SITES[1].label], "skipped (ROW)")) && stlf_lines("applied", CHECK_DROPPED)
+               && logged_line(site_line(SITES[CALL_SITES[1].label], "skipped (ROW)"))
+               && stlf_lines("applied", CHECK_DROPPED)
                && stlf_lines(WITHDRAWN, CHECK_DROPPED) && stlf_windows_hold(false) && maths_sites_are_the_games()
                && holds_game_bytes(ROWS_SITE),
            "store-forward: a call site the loader refuses takes the row out, each window written, then the game's "
@@ -3000,7 +3038,7 @@ int wmain(int argc, wchar_t** argv) {
     // come out again.
     write_ini(true, true);
     const size_t used_before = near_code_used;
-    failing_patch_calls = 1U << CODE_PATCHES.size();
+    failing_patch_calls = 1U << (FIRST_CALL_SITE - 1);
     const auto [plugin, result] = init_case(L"stlf_last_refused", 0);
     const StlfRow& last = STLF_ROWS.back();
     Expect(CODE_PATCHES.back().label == last.label && result == 0 && failing_patch_calls == 0
@@ -3018,6 +3056,37 @@ int wmain(int argc, wchar_t** argv) {
                && maths_sites_are_the_games() && holds_game_bytes(ROWS_SITE) && !Logged("x87 maths slots 0x")
                && near_code_used - used_before == game_code::LEAD_GAP_BYTES + stubs_bytes,
            "store-forward: the last rewrite refused by the loader puts every earlier window back, the row out");
+  }
+  {
+    // The loader refuses the first call site, and then cannot put the third window's bytes back (the rewrites in
+    // place come out last first, each one patch call): that window stays ours, which is right code without the
+    // others, and says so; every other one holds the game's bytes again. No call site is left in, so the kernels'
+    // block is given back.
+    write_ini(true, true);
+    const uintptr_t memory = next_code();
+    const StlfRow& left = STLF_ROWS[2];
+    failing_patch_calls =
+        (1U << FIRST_CALL_SITE)
+        | (1U << (FIRST_CALL_SITE + 1
+                  + (&CODE_PATCHES.back() - &*std::ranges::find(CODE_PATCHES, left.label, &CodePatch::label))));
+    const auto [plugin, result] = init_case(L"stlf_window_left", 0);
+    Expect(result == 0 && failing_patch_calls == 0 && rows_are(plugin, 0, GAME_CODE, GAME_CODE)
+               && logged_line(site_line(SITES[CALL_SITES[0].label], "skipped (WRITE_FAILED)"))
+               && logged_count(site_line(SITES[left.label], "its bytes could not be put back")) == 1
+               && std::ranges::all_of(CODE_PATCHES,
+                                      [&](const CodePatch& patch) {
+                                        return logged_count(site_line(SITES[patch.label], WITHDRAWN))
+                                               == ((patch.label == left.label) ? 0 : 1);
+                                      })
+               && stlf_lines(nullptr, CHECK_DROPPED) && stlf_windows_hold(false, left.label)
+               && holds_game_bytes(cell_first) && holds_game_bytes(cell_second)
+               && std::ranges::all_of(CALL_SITES,
+                                      [&](const CallSite& call) { return holds_game_bytes(SITES[call.label]); })
+               && holds_game_bytes(ROWS_SITE),
+           "store-forward: a window whose bytes cannot be put back is named and stays ours, every other site the "
+           "game's again, the row out");
+    Expect(block_behind(memory).State == MEM_FREE,
+           "store-forward: with a window left in and no call site the kernels' block is given back");
   }
 
   // The row behind other rows of the plugin: the lead in front of its stubs is the part of the gap that those rows'

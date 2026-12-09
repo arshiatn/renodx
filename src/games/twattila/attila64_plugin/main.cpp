@@ -741,8 +741,15 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
   // table's order writes the first one first, and the second only when the first is in.
   // The store-forward rows (STLF_*, a check site behind each): a function stores two floats one by one and its caller
   // loads both as 8 bytes right after, which the CPU cannot forward from the store buffer either; the site stores
-  // them as 8 bytes (unpcklps, movq). And two thunks store their product below rsp only to load it again before
-  // pop rax; ret: a register move, and the thunk ends there. Each row stands alone.
+  // them as 8 bytes (unpcklps, movq). And two thunks store their product into their own push slot ([rsp + 4]) only
+  // to load it again before pop rax; ret: a register move, and the thunk ends there.
+  // What these rest on, outside the windows: no caller of a pair's function reads lanes 1..3 of the pair's first
+  // register after the call (unpcklps leaves the second float and the first's lane 1 there; the game's stores keep
+  // them), and no caller of a thunk reads rax after it (the game's pop leaves the pushed rax's lower half with the
+  // product above it, ours the block's address) or the slot below its own rsp. The generator proves both over every
+  // call and every table that holds a thunk's address; a changed window must keep them.
+  // Each rewrite is right code without the others, so one left in after a failed put-back is safe. A refusal of any
+  // one still takes the whole game code row out, as for the row's other sites.
   if ((block.rows_tried & RowBit(ROW_GAME_CODE)) != 0) {
     for (const CodePatch& patch : CODE_PATCHES) {
       const Site& site = SITES[patch.label];

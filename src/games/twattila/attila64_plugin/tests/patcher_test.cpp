@@ -766,7 +766,7 @@ int wmain(int argc, wchar_t** argv) {
     Expect(foreign_at(site.address + site.length + 8, 5, FOREIGN_RANGE).refusal == REFUSAL_FOREIGN, "foreign: 8 bytes after");
     Expect(foreign_at(site.address + site.length + 17, 5, FOREIGN_RANGE).refusal == REFUSAL_NONE, "foreign: 17 bytes after");
     Expect(foreign_at(site.address - 16 - 5, 5, FOREIGN_RANGE).refusal == REFUSAL_NONE, "foreign: ends where the window starts");
-    // Inside: the third byte, or the second of a 2-byte site.
+    // Inside: the third byte, or the second of a 2-byte site (no site is one byte long).
     Expect(foreign_at(site.address + std::min(2, site.length - 1), 0, FOREIGN_TARGET).refusal == REFUSAL_FOREIGN,
            "foreign: a return target inside");
     Expect(foreign_at(site.address, 0, FOREIGN_TARGET).refusal == REFUSAL_NONE, "foreign: a target at the entry");
