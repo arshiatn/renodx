@@ -1628,7 +1628,7 @@
 - [x] 01:34 R-876 BAR FAIL x2 (valid run, noise 0.10): NRD sun +1.273 ms whole frame (bar <= +0.3), NRD grass +3.913 ms
   (bar <= +0.3); bar unchanged. [ ] ATN told with numbers. [ ] Opus diagnosis of NRD's cost queued under the cap.
 - [x] 01:33 R-1602 READY (alloc_1208 v3; d_r1602_1209.md c7bb5fa0): 4000 pool, rigid + decal, E 0.52-0.62 ms/f, entry
-  hook 0x33937a0, 0 FORMS, order v1 -> v3 -> v2, code Fable Medium 120 / 240. [ ] r1602s_1209 Sonnet check running (01:37). [ ] Fable critic queued.
+  hook 0x33937a0, 0 FORMS, order v1 -> v3 -> v2, code Fable Medium 120 / 240. [x] r1602s_1209 Sonnet check: GO WITH 3 MUST (same 3 holes as v2); [ ] fix with v2's FIX1 (alloc_1208, queued). [ ] Fable critic queued.
   [x] ATN Q-C1..Q-C3 (01:50 'Picks OK'): decal list too (pick yes), order v1, v3, v2 (yes), bars on W3R + an LR2 pair recorded (yes).
 - [x] 01:37 Sol note corrected after r1600_1208s (the byte-repeat claim is unmeasured for soldier keys; guess now 20-50 %):
   r1600_1208\sol_msg_1209_claude.txt 1,602 chars (v1 kept). [x] ATN sent the corrected Sol note (01:48). Queue under the cap
