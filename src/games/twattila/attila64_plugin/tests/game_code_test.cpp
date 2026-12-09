@@ -88,6 +88,9 @@ inline constexpr uint32_t GAME_CODE = RowBit(ROW_GAME_CODE);
 inline constexpr auto GROUP_COUNT = static_cast<size_t>(std::ranges::count_if(SITES, [](const Site& site) {
   return site.row == ROW_GAME_CODE && site.group == site.label;
 }));
+// This table's groups are the sprite pair, the cell copy's three sites and each call site alone (asserted below): a
+// new site of the row that is none of those has to be argued about here.
+static_assert(GROUP_COUNT == CALL_SITES.size() + 2);
 // The group cases' call site and the one behind it in the table: each a group of its own, each with held game code
 // behind its own bytes. A byte of the first one's margin in front of it lies in no held range and in no other site's
 // window, so only that site sees it.
@@ -311,7 +314,8 @@ inline constexpr std::array<CellMutant, 4> CELL_MUTANTS = {{
 // As for the kernels' mutants: each `original` is what the table's rewrite holds at its offset.
 static_assert(std::ranges::all_of(CELL_MUTANTS, [](const CellMutant& mutant) {
   const CodePatch& patch = *std::ranges::find(CODE_PATCHES, mutant.label, &CodePatch::label);
-  return std::equal(mutant.original.begin(), mutant.original.begin() + mutant.size, patch.bytes.begin() + mutant.offset);
+  return std::equal(mutant.original.begin(), mutant.original.begin() + mutant.size,
+                    patch.bytes.begin() + mutant.offset);
 }), "each cell mutant's original is its site's rewrite (sites.h CODE_PATCHES) at its offset");
 
 // Wrong square roots, for this test's own control (-mutant <name>): a wrong rule in the test's reference, or wrong
@@ -838,6 +842,9 @@ int wmain(int argc, wchar_t** argv) {
   auto sqrt_function = reinterpret_cast<uintptr_t>(&LoaderSqrt);
   // The next init_case's copy gets this import pointed at the stand-in (nullptr: none; set back once it is done).
   const char* swapped_import = nullptr;
+  // More bytes the next init_case changes by one bit beside its own (emptied once it has; the case changes them
+  // back).
+  std::vector<uint32_t> also_changed;
   void* import_stand_in = nullptr;
   const auto write_ini = [&](bool installed, bool stubs_wanted) {
     DeleteFileW(ini_path.c_str());
@@ -873,6 +880,10 @@ int wmain(int argc, wchar_t** argv) {
     if (changed != 0) {
       *at(changed) ^= 1;
     }
+    for (const uint32_t address : also_changed) {
+      *at(address) ^= 1;
+    }
+    also_changed.clear();
     const std::wstring directory = cases_dir + L"\\" + folder;
     CreateDirectoryW(directory.c_str(), nullptr);
     const std::wstring target = directory + L"\\" + MODULE_NAME;
@@ -1100,6 +1111,63 @@ int wmain(int argc, wchar_t** argv) {
   Expect(sprite_group_out(L"game_code_half_site_changed", HALF_SITE.address, "skipped (DIFFERS)", "skipped (HELD)",
                           REFUSAL_DIFFERS),
          "group: a changed byte of the half's site, which is only checked, takes the sprite group out alone");
+  {
+    // G-15b: a byte in front of the half's site, in its compare window and in no held range: the half's site is
+    // refused in the check loop and the sprite rows' site, which passed it, is its group's in the site loop, in one
+    // line (the stub step says nothing more of it).
+    write_ini(true, true);
+    const size_t used_before = near_code_used;
+    const auto [plugin, result] = init_case(L"group_half_margin", HALF_SITE.address - (SITE_MARGIN / 2));
+    *at(HALF_SITE.address - (SITE_MARGIN / 2)) ^= 1;
+    Expect(groups_in(plugin, result, 1, HALF_SITE, REFUSAL_NEIGHBOUR)
+               && row_sites_are("applied", "applied",
+                                [](const Site& site) -> const char* {
+                                  if (site.label == LABEL_HALF_ENTRY) return "skipped (NEIGHBOUR)";
+                                  return (site.label == LABEL_SPRITE_ROWS) ? "skipped (GROUP)" : nullptr;
+                                })
+               && !Logged("game code stubs") && near_code_used - used_before == MATHS_SLOTS_BYTES,
+           "group: a changed byte in front of the half's site refuses it, and the sprite rows' site as its group's, "
+           "once");
+  }
+  {
+    // G-15: the first byte of the cell copy's check site. It lies in both rewrites' compare windows (they end 25 and
+    // 12 bytes in front of it), so each of the three says its own word in the check loop, once, and the group's first
+    // refusal is the first rewrite's.
+    write_ini(true, true);
+    const Site& cell_check = SITES[LABEL_CELL_JMP_3064D14];
+    const auto [plugin, result] = init_case(L"group_cell_check_differs", cell_check.address);
+    *at(cell_check.address) ^= 1;
+    Expect(groups_in(plugin, result, 1, cell_check, REFUSAL_NEIGHBOUR)
+               && row_sites_are("applied", "applied",
+                                [](const Site& site) -> const char* {
+                                  if (site.label == LABEL_CELL_JMP_3064D14) return "skipped (DIFFERS)";
+                                  return (site.group == SITES[LABEL_CELL_JMP_3064D14].group) ? "skipped (NEIGHBOUR)"
+                                                                                             : nullptr;
+                                })
+               && logged_line(site_line(ROWS_SITE, "applied")),
+           "group: a changed check site of the cell copy takes its group out, the two rewrites unwritten; the sprite "
+           "group and every call site are in");
+  }
+  {
+    // G-16: every call site's first byte changed: every call group is out before the maths step, which then makes no
+    // kernels and takes no slots. The sprite and cell groups are in, and the row.
+    write_ini(true, true);
+    const size_t used_before = near_code_used;
+    for (const CallSite& call : CALL_SITES) {
+      also_changed.push_back(SITES[call.label].address);
+    }
+    const auto [plugin, result] = init_case(L"group_calls_differ", 0);
+    for (const CallSite& call : CALL_SITES) {
+      *at(SITES[call.label].address) ^= 1;
+    }
+    Expect(groups_in(plugin, result, CALL_SITES.size(),
+                     SITES[std::ranges::min(CALL_SITES, {}, &CallSite::label).label], REFUSAL_DIFFERS)
+               && row_sites_are("applied", "skipped (DIFFERS)", no_site_out) && !Logged("x87 maths")
+               && !Logged("sort result kernel")
+               && near_code_used - used_before == game_code::LEAD_GAP_BYTES + stubs_bytes,
+           "group: with every call site refused before the maths step no kernels are made and no slots taken; the "
+           "sprite and cell groups are in, and the row");
+  }
   {
     // G-10: the same with the add-on's value key 0: the sprite group is out, the rest is checked and nothing taken.
     write_ini(true, false);
@@ -3209,7 +3277,8 @@ int wmain(int argc, wchar_t** argv) {
                       "left out, sites checked only",
                       SOUND_RANGES[range].lo, 1u << range);
         return result == 0 && logged_line(line) && site_lines("applied (game's bytes kept)") == 5
-               && plugin.block->rows_applied == SOUND && (plugin.block->rows_refused & SOUND) == 0 && plugin.block->rows_tried == SOUND
+               && plugin.block->rows_applied == SOUND && (plugin.block->rows_refused & SOUND) == 0
+               && plugin.block->rows_tried == SOUND
                && Logged("list warm off, sound guard on") && relay_line()[0] == 0 && near_code_used == used_before
                && fields_are_the_games();
       };

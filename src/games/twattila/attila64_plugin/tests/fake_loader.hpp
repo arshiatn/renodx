@@ -426,6 +426,10 @@ struct Plugin {
 // The DLL loaded and its three exports found; all nullptr (and a failure) otherwise.
 static Plugin LoadPlugin(const wchar_t* dll_path) {
   HMODULE dll = LoadLibraryW(dll_path);
+  if (dll == nullptr) {
+    // Why, for the log: a copy still held by a scanner, no memory, a missing import.
+    std::printf("  LoadLibraryW failed: error %lu\n", GetLastError());
+  }
   Expect(dll != nullptr, "the plugin DLL loads");
   if (dll == nullptr) return {};
   const auto block_export = reinterpret_cast<BlockExportFn>(GetProcAddress(dll, BLOCK_EXPORT));

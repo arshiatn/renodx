@@ -1,7 +1,8 @@
 # Builds renodx_attila64.dll (the 64-bit Attila loader's plugin for the Attila add-on; see main.cpp) into
 # build\attila64_plugin (or -Out), with its sha256 beside it (renodx_attila64.dll.sha256, for a64_ab) and its PDB
 # (renodx_attila64.pdb; the build fails when the debug options change the DLL outside its debug record's section;
-# the PDB of the build before stays in the folder under its GUID). It is not a CMake
+# the PDB of the build before stays in the folder under its GUID, read with llvm-pdbutil beside clang-cl, and only
+# the two newest of those copies are kept). It is not a CMake
 # target (the repository's targets are addons): clang-cl for the Linux calling convention and guaranteed tail calls,
 # kernel32 and the synch API set (WaitOnAddress: synchronization.lib, named in node_clears.hpp) only. The player puts
 # it into the loader's plugins folder under exactly this name.
@@ -38,6 +39,10 @@ if (Test-Path "$Out\renodx_attila64.pdb") {
   $kept_pdb = "$Out\renodx_attila64_$($old_guid[0].Groups[1].Value.ToLower()).pdb"
   if (-not (Test-Path $kept_pdb)) { Copy-Item "$Out\renodx_attila64.pdb" $kept_pdb }
   Remove-Item "$Out\renodx_attila64.pdb"
+  # A PDB is about 7.5 MB: only the two newest kept copies stay (by the time they were built). A PDB to keep for
+  # longer is copied out of this folder by hand.
+  Get-ChildItem "$Out\renodx_attila64_*.pdb" | Sort-Object LastWriteTime -Descending | Select-Object -Skip 2 |
+    ForEach-Object { "old pdb deleted: $($_.Name)"; Remove-Item $_.FullName }
 }
 # /Brepro: no link time in the file; the tree's folder in the asserts' file names becomes "renodx"
 # (-fmacro-prefix-map): the same sources give the same sha from any tree, and no build path is in a shipped DLL.
@@ -157,6 +162,10 @@ try {
   Remove-Item "$Out\renodx_attila64.obj" -ErrorAction SilentlyContinue
   if (-not $dll_checked) {
     Remove-Item "$Out\renodx_attila64.dll", "$Out\renodx_attila64.pdb" -ErrorAction SilentlyContinue
+    # A file that could not be deleted (still loaded?) is a DLL or PDB that failed a check: say so, loudly.
+    foreach ($left in @("$Out\renodx_attila64.dll", "$Out\renodx_attila64.pdb")) {
+      if (Test-Path $left) { Write-Host "FAILED BUILD LEFT IN PLACE, DO NOT USE: $left could not be deleted" }
+    }
   }
 }
 # The sidecar a64_ab checks the copied DLL against: "<sha256>  <file name>".

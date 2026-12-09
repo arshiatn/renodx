@@ -578,7 +578,8 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
       bool in_reach = true;
       for (const Site& site : SITES) {
         const game_code::Stub& stub = game_code::STUBS[site.label];
-        if (stub.code.empty()) continue;
+        // A stub whose group is out is not jumped to: where it would reach is nothing to the groups that are in.
+        if (stub.code.empty() || group_out(site)) continue;
         const size_t offset = game_code::LAYOUT.offsets[site.label];
         in_reach = in_reach && trampoline::InJumpReach(site.address, stubs_address + offset);
         for (const game_code::StubExit& stub_exit : stub.exits) {
@@ -921,32 +922,35 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
     }
   }
   // The game code row is in while one of its groups is (each went in whole or not at all above); with every group out
-  // the row is refused, and the loop below takes the written sites of its groups out.
-  size_t game_code_groups = 0;
-  size_t game_code_groups_in = 0;
-  const Site* first_out = nullptr;
-  for (const Site& site : SITES) {
-    if (site.row != ROW_GAME_CODE || site.group != site.label) continue;
-    ++game_code_groups;
-    if (group_refusals[site.label] == REFUSAL_NONE) {
-      ++game_code_groups_in;
-    } else if (first_out == nullptr) {
-      first_out = &site;
+  // the row is refused, and the loop below takes the written sites of its groups out. A row that was not tried (its
+  // install key 0) has every group out too.
+  {
+    size_t groups = 0;
+    size_t groups_in = 0;
+    const Site* first_out = nullptr;
+    for (const Site& site : SITES) {
+      if (site.row != ROW_GAME_CODE || site.group != site.label) continue;
+      ++groups;
+      if (group_refusals[site.label] == REFUSAL_NONE) {
+        ++groups_in;
+      } else if (first_out == nullptr) {
+        first_out = &site;
+      }
     }
-  }
-  if (game_code_groups_in != 0) {
-    block.rows_applied |= RowBit(ROW_GAME_CODE);
-  } else {
-    block.rows_refused |= RowBit(ROW_GAME_CODE);
-  }
-  // One line for the row's groups, each format whole (a log reader matches it): the menu shows the row on while one
-  // group is in, so only this line and the sites' own say what is out.
-  if ((block.rows_tried & RowBit(ROW_GAME_CODE)) != 0) {
-    if (first_out == nullptr) {
-      loader->log("renodx_attila64: game code: %zu of %zu groups in", game_code_groups_in, game_code_groups);
+    if (groups_in != 0) {
+      block.rows_applied |= RowBit(ROW_GAME_CODE);
     } else {
-      loader->log("renodx_attila64: game code: %zu of %zu groups in, first out %s (%s)", game_code_groups_in,
-                  game_code_groups, LABEL_WORDS[first_out->label], REFUSAL_WORDS[group_refusals[first_out->label]]);
+      block.rows_refused |= RowBit(ROW_GAME_CODE);
+    }
+    // One line for the row's groups, each format whole (a log reader matches it): the menu shows the row on while one
+    // group is in, so only this line and the sites' own say what is out. No line for a row that was not tried: its
+    // sites said `skipped (OFF)`.
+    const bool tried = (block.rows_tried & RowBit(ROW_GAME_CODE)) != 0;
+    if (tried && first_out == nullptr) {
+      loader->log("renodx_attila64: game code: %zu of %zu groups in", groups_in, groups);
+    } else if (tried) {
+      loader->log("renodx_attila64: game code: %zu of %zu groups in, first out %s (%s)", groups_in, groups,
+                  LABEL_WORDS[first_out->label], REFUSAL_WORDS[group_refusals[first_out->label]]);
     }
   }
   // The sound guard row's step (sound_guard.hpp), after the maths step: the last request for code near the game of
@@ -1005,15 +1009,9 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
     if (RevertPatch(*api, site, &applied_sites[index])) {
       // A check site was only compared: nothing of ours comes out, the game's start just no longer looks at it.
       // The game code row's sites say "group": its other groups stay in.
-      if (site.row == ROW_GAME_CODE) {
-        loader->log("renodx_attila64: site %s %#x: %s", LABEL_WORDS[site.label], site.address,
-                    ((site.kind == SITE_CHECK) ? "check dropped (a site of its group failed)"
-                                               : "withdrawn (a later site of its group failed)"));
-      } else {
-        loader->log("renodx_attila64: site %s %#x: %s", LABEL_WORDS[site.label], site.address,
-                    ((site.kind == SITE_CHECK) ? "check dropped (a site of its row failed)"
-                                               : "withdrawn (a later site of its row failed)"));
-      }
+      loader->log("renodx_attila64: site %s %#x: %s of its %s failed)", LABEL_WORDS[site.label], site.address,
+                  ((site.kind == SITE_CHECK) ? "check dropped (a site" : "withdrawn (a later site"),
+                  ((site.row == ROW_GAME_CODE) ? "group" : "row"));
       if (site.kind == SITE_CALL) {
         set_maths_mask(site, nullptr);
       }
