@@ -1,5 +1,6 @@
 # Builds renodx_attila64.dll (the 64-bit Attila loader's plugin for the Attila add-on; see main.cpp) into
-# build\attila64_plugin (or -Out), with its sha256 beside it (renodx_attila64.dll.sha256, for a64_ab). It is not a CMake
+# build\attila64_plugin (or -Out), with its sha256 beside it (renodx_attila64.dll.sha256, for a64_ab) and its PDB
+# (renodx_attila64.pdb; the build fails when the debug options change the DLL's code). It is not a CMake
 # target (the repository's targets are addons): clang-cl for the Linux calling convention and guaranteed tail calls,
 # kernel32 and the synch API set (WaitOnAddress: synchronization.lib, named in node_clears.hpp) only. The player puts
 # it into the loader's plugins folder under exactly this name.
@@ -26,11 +27,93 @@ $flags = @('/nologo', '-std:c++20', '/O2', '/MT', '/EHsc', '/DWIN32', '/D_WINDOW
 # The old DLL and its sidecar go first: a failed build leaves neither and fails the script.
 Remove-Item "$Out\renodx_attila64.dll", "$Out\renodx_attila64.dll.sha256" -ErrorAction SilentlyContinue
 if (Test-Path "$Out\renodx_attila64.dll") { throw "$Out\renodx_attila64.dll could not be deleted (still loaded?)" }
+Remove-Item "$Out\renodx_attila64.pdb" -ErrorAction SilentlyContinue
 # /Brepro: no link time in the file; the tree's folder in the asserts' file names becomes "renodx"
 # (-fmacro-prefix-map): the same sources give the same sha from any tree, and no build path is in a shipped DLL.
-& $clang @flags "/clang:-fmacro-prefix-map=$root=renodx" /LD "$PSScriptRoot\main.cpp" "/Fe$Out\renodx_attila64.dll" `
-  /link kernel32.lib /Brepro
+$dll_flags = $flags + @("/clang:-fmacro-prefix-map=$root=renodx", '/LD', "$PSScriptRoot\main.cpp")
+# The DLL with its PDB beside it (renodx_attila64.pdb, for a profile's symbols; it is not shipped). /Z7 and /DEBUG
+# with /OPT:REF /OPT:ICF named (/DEBUG alone turns both off). /nodbgdirmerge: the linker's debug directory (with
+# /Brepro there is one without /DEBUG too) gets a section of its own, .cvinfo, in place of a spot in .rdata in front
+# of other data, so the PDB's record moves nothing the code reaches. The PDB and the DLL's record of it are the same
+# from any tree and folder too: the tree and the working folder as "renodx", no compiler command line in the debug
+# info, a fixed object name (the compiler's own is a random temporary one), the PDB's bare file name in the DLL,
+# and bare output names (the PDB keeps the linker's command line; the working folder is -Out). That is what this
+# machine's builds show; the same-sha promise above is the reference build's only (the DLL holds a hash of its
+# PDB, which also keeps the linker's library folders). The PDB is never shipped and goes into no zip.
+& $clang @dll_flags /Z7 "/clang:-fdebug-prefix-map=$root=renodx" '/clang:-fdebug-compilation-dir=renodx' `
+  '/clang:-gno-codeview-command-line' '/Forenodx_attila64.obj' '/Ferenodx_attila64.dll' `
+  /link kernel32.lib /Brepro /nodbgdirmerge /DEBUG /OPT:REF /OPT:ICF /PDB:renodx_attila64.pdb `
+  /PDBALTPATH:renodx_attila64.pdb /PDBSOURCEPATH:renodx
 if ($LASTEXITCODE -ne 0) { throw "renodx_attila64.dll failed to build (clang-cl exit $LASTEXITCODE)" }
+# The debug options must not change the code: the same sources once more without them (the reference build), and
+# the two files compared: the code sections byte-equal, and the same section table but for .cvinfo's two sizes.
+# -Out holds the PDB build: the DLL that is staged and shipped, the one with the CodeView entry. The reference build
+# goes to -Out's ref folder, is for this comparison only and is deleted after it.
+New-Item -ItemType Directory -Force "$Out\ref" | Out-Null
+Set-Location "$Out\ref"
+& $clang @dll_flags "/Fe$Out\ref\renodx_attila64.dll" /link kernel32.lib /Brepro /nodbgdirmerge
+if ($LASTEXITCODE -ne 0) { throw "the DLL without debug options failed to build (clang-cl exit $LASTEXITCODE)" }
+Set-Location $Out
+# A PE file's bytes, its header's offset and its section table: per section the name, the size and address in memory,
+# the place in the file, and the table row as text with .cvinfo's two sizes (in memory, in the file) left out.
+function Read-PeFile([string]$path) {
+  $bytes = [IO.File]::ReadAllBytes($path)
+  $header = [BitConverter]::ToInt32($bytes, 0x3c)
+  $first_row = $header + 24 + [BitConverter]::ToUInt16($bytes, $header + 20)
+  $file = @{ Bytes = $bytes; Header = $header; Sections = @() }
+  for ($index = 0; $index -lt [BitConverter]::ToUInt16($bytes, $header + 6); $index++) {
+    $row = $first_row + 40 * $index
+    $name = [Text.Encoding]::ASCII.GetString($bytes, $row, 8).TrimEnd([char]0)
+    $row_bytes = [byte[]]$bytes[$row..($row + 39)]
+    if ($name -eq '.cvinfo') { foreach ($size_byte in (8..11 + 16..19)) { $row_bytes[$size_byte] = 0 } }
+    $file.Sections += @{
+      Name = $name; Size = [BitConverter]::ToUInt32($bytes, $row + 8)
+      Address = [BitConverter]::ToUInt32($bytes, $row + 12); Place = [BitConverter]::ToUInt32($bytes, $row + 20)
+      Row = [BitConverter]::ToString($row_bytes) }
+  }
+  $file
+}
+$with_pdb = Read-PeFile "$Out\renodx_attila64.dll"
+$without_pdb = Read-PeFile "$Out\ref\renodx_attila64.dll"
+if ((($with_pdb.Sections | ForEach-Object { $_.Row }) -join ' ') `
+    -ne (($without_pdb.Sections | ForEach-Object { $_.Row }) -join ' ')) {
+  $with_pdb.Sections + $without_pdb.Sections | ForEach-Object { "$($_.Name) $($_.Row)" }
+  throw 'the debug options change the section table (the PDB build''s rows, then the reference build''s)'
+}
+$code = $with_pdb.Sections | Where-Object { $_.Name -eq '.text' }
+$plain_code = $without_pdb.Sections | Where-Object { $_.Name -eq '.text' }
+for ($offset = 0; $offset -lt $code.Size; $offset++) {
+  if ($with_pdb.Bytes[$code.Place + $offset] -ne $without_pdb.Bytes[$plain_code.Place + $offset]) {
+    throw "the debug options change the code at .text+0x$($offset.ToString('x'))"
+  }
+}
+# The DLL names its PDB: a CodeView entry (type 2) in the debug directory (data directory 6 of a PE32+ header), whose
+# record starts with RSDS and ends with the PDB's bare file name.
+$debug_address = [BitConverter]::ToUInt32($with_pdb.Bytes, $with_pdb.Header + 24 + 112 + 8 * 6)
+$debug_bytes = [BitConverter]::ToUInt32($with_pdb.Bytes, $with_pdb.Header + 24 + 112 + 8 * 6 + 4)
+$debug_section = $with_pdb.Sections |
+  Where-Object { $debug_address -ge $_.Address -and $debug_address -lt $_.Address + $_.Size }
+$pdb_named = $false
+for ($entry = 0; $debug_section -and $entry -lt $debug_bytes; $entry += 28) {
+  $row = $debug_section.Place + ($debug_address - $debug_section.Address) + $entry
+  $record = [BitConverter]::ToUInt32($with_pdb.Bytes, $row + 24)
+  $record_end = $record + [BitConverter]::ToUInt32($with_pdb.Bytes, $row + 16)
+  if ([BitConverter]::ToUInt32($with_pdb.Bytes, $row + 12) -eq 2 `
+      -and [Text.Encoding]::ASCII.GetString($with_pdb.Bytes, $record, 4) -eq 'RSDS' `
+      -and [Text.Encoding]::ASCII.GetString($with_pdb.Bytes, $record + 24, $record_end - $record - 24) `
+           -eq "renodx_attila64.pdb`0") {
+    $pdb_named = $true
+  }
+}
+if (-not $pdb_named -or -not (Test-Path "$Out\renodx_attila64.pdb")) {
+  throw 'renodx_attila64.dll has no CodeView entry that names renodx_attila64.pdb, or the PDB is not there'
+}
+"code unchanged by the debug options: $($code.Size) bytes of .text byte-equal, section table equal but for .cvinfo's sizes"
+'pdb sha256 ' + (Get-FileHash -Algorithm SHA256 -LiteralPath "$Out\renodx_attila64.pdb").Hash.ToLower()
+'reference dll sha256 ' + (Get-FileHash -Algorithm SHA256 -LiteralPath "$Out\ref\renodx_attila64.dll").Hash.ToLower()
+'.text sha256 ' + [BitConverter]::ToString([Security.Cryptography.SHA256]::Create().ComputeHash(
+    $with_pdb.Bytes, $code.Place, $code.Size)).Replace('-', '').ToLower()
+Remove-Item -Recurse -Force "$Out\ref"
 # The tree's folder in neither narrow nor wide text (a wide string at either byte offset).
 $dll_bytes = [IO.File]::ReadAllBytes("$Out\renodx_attila64.dll")
 $texts = @([Text.Encoding]::UTF8.GetString($dll_bytes), [Text.Encoding]::Unicode.GetString($dll_bytes),
@@ -114,12 +197,12 @@ foreach ($name in @('elf_sites_test', 'game_code_test')) {
 & "$TestOut\battle_step_test.exe" "$Out\renodx_attila64.dll" $Elf
 $step_result = if ($LASTEXITCODE -eq 77) { 'battle_step_test game file SKIPPED' } else { 'battle_step_test ran' }
 if ($LASTEXITCODE -ne 77) { $failures += $LASTEXITCODE }
-# The node clears row against the game's node clear, four processes: the whole test; the DLL after a start whose
+# The node clears row against the game's node clear, five processes: the whole test; the DLL after a start whose
 # code check does not hold (the DLL starts once per process); a process with too few CPUs for the row's pool,
-# the DLL's start in it too; the whole test once more on eight logical CPUs (a pool of two). The same 77 when the
-# game-file part did not run; a hung case exits with 124.
+# the DLL's start in it too; the whole test once more on eight logical CPUs (a pool of two); the DLL's start with the
+# add-on's value key ParallelNodeClears=0. The same 77 when the game-file part did not run; a hung case exits with 124.
 $clears_skipped = $false
-foreach ($variant in @('', 'stand-down', 'no-pool', 'pool-of-2')) {
+foreach ($variant in @('', 'stand-down', 'no-pool', 'pool-of-2', 'key-0')) {
   $clears_arguments = @("$Out\renodx_attila64.dll")
   if ($Elf) { $clears_arguments += $Elf }
   if ($Elf -and $variant) { $clears_arguments += $variant }

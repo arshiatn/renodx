@@ -63,6 +63,12 @@ inline constexpr size_t SITE_COUNT = std::ranges::count(SITES, ROW_SOUND_GUARD, 
 static_assert(SITE_COUNT == 5 && std::ranges::all_of(SITES, [](const Site& site) {
   return site.row != ROW_SOUND_GUARD || (site.kind == SITE_PATCH && site.length == sizeof(uint32_t));
 }), "the sound guard row's five sites are patch sites of one rel32 each");
+// The mix is never written and never compared as a neighbour: no site of any row has it, or the 16 bytes around it,
+// in its window.
+static_assert(std::ranges::none_of(SITES, [](const Site& site) {
+  return site.address - SITE_MARGIN < SOUND_MIX_END + SITE_MARGIN
+         && site.address + site.length + SITE_MARGIN > SOUND_MIX - SITE_MARGIN;
+}), "no site's window meets the mix or the 16 bytes around it");
 inline constexpr size_t RELAY_JUMP = 0x12;
 inline constexpr size_t RELAY_BYTE_ADDRESS = 0x19;
 static_assert(RELAY[RELAY_JUMP] == 0xe9 && RELAY[RELAY_BYTE_ADDRESS - 2] == 0x48 && RELAY[RELAY_BYTE_ADDRESS - 1] == 0xb8);

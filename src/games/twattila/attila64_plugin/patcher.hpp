@@ -116,6 +116,10 @@ static_assert(std::ranges::all_of(CODE_PATCHES, [](const CodePatch& patch) {
 static_assert(std::ranges::find(CODE_PATCHES, LABEL_CELL_COPY_3064CFB, &CodePatch::label)
                   < std::ranges::find(CODE_PATCHES, LABEL_CELL_COPY_3064D08, &CodePatch::label),
               "the cell copy's first site is written before its second");
+// main.cpp's withdraw loop keeps a patch site whose neighbour behind could not be put back: it looks at the next
+// label only.
+static_assert(LABEL_CELL_COPY_3064D08 == LABEL_CELL_COPY_3064CFB + 1,
+              "the cell copy's second site is the label right behind its first");
 // What the install and the game-start re-check take for granted about a generated table.
 static_assert(std::ranges::all_of(SITES, [](const Site& site) {
   return site.kind == SITE_CHECK || site.address / PAGE_BYTES == (site.address + site.length - 1) / PAGE_BYTES;

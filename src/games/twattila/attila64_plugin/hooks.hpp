@@ -299,8 +299,10 @@ inline constexpr size_t SOLDIER_DISPLAY = 0xc8;
 inline constexpr size_t SOLDIER_FLAGS = 0x11c;  // a byte
 // Bit 0 clear = dead, from one reader in the game's code: the function at 0xa56720 takes this record (rdx, kept in
 // rbx) and, only with the bit clear (0xa56786), divides the record's float at +0x118 by a game constant (0x4e8861c)
-// (elf_sites_test holds the test, the read and the divide). The 32-bit game's flags bit 0 is the same rule. The code
-// that clears the bit when a soldier dies was not found: not proven (E), still to be seen in the game.
+// (elf_sites_test holds the test, the read and the divide). The 32-bit game's flags bit 0 is the same rule. Nothing
+// clears the bit itself: every draw copies it (0xa502df) from the record's display node, which the per-soldier update
+// fills (0xa8837e, 0xa887e0) from the battle entity's alive byte at +0xf9, set when the entity is made (0x801861) and
+// cleared only by its two death paths (0x792407, 0xe4d210); elf_sites_test holds these instructions too.
 inline constexpr uint8_t SOLDIER_ALIVE = 1;
 inline constexpr size_t DISPLAY_SPRITE_DISTANCES = 0x370;
 // A soldier's height by its size, metres: the 32-bit add-on's estimates (graphics_hooks.hpp SOLDIER_HEIGHTS: a foot
@@ -485,13 +487,16 @@ static ATTILA64_GAME_CALL void* StepTaskEntry(void* task) {
 // [OURS: helper-thread prefetching (Collins et al., ISCA 2001) placed in the game's own parallel phase]. It reads only
 // what the game's task reads next; a prefetch writes nothing and cannot fault (Intel SDM PREFETCHh, AMD APM
 // PREFETCHlevel). Then the game's task with its own frame (a tail call).
+// list_warm_prefetches: false from init on when the add-on's value key is 0 (main.cpp); the hook then only passes the
+// task on.
+static bool list_warm_prefetches = true;
 static ATTILA64_GAME_CALL void* ListWarmEntry(void* task) {
   LogFirstCall(LABEL_LIST_WARM_ENTRY);
   const uint32_t first = battle_step::At<uint32_t>(task, TASK_RANGE_FIRST);
   const uint32_t end = battle_step::At<uint32_t>(task, TASK_RANGE_END);
   // The game reads the body only for a range that is not empty (0x354ca22); `<` keeps this loop bounded where the
   // game's `!=` would not.
-  if (first < end) {
+  if (list_warm_prefetches && first < end) {
     void* body = battle_step::At<void*>(task, TASK_BODY);
     void* list = battle_step::At<void*>(body, BODY_LIST);
     void* const* const instances = battle_step::At<void**>(list, LIST_ITEMS);

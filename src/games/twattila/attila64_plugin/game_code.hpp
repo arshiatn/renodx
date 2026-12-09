@@ -1211,7 +1211,7 @@ static_assert(std::ranges::all_of(MATHS_LATCH_ADDRESSES, [](uint16_t offset) {
   return MATHS_KERNELS[offset - 2] == 0x48 && MATHS_KERNELS[offset - 1] == 0xb8;
 }));
 // Each maths kernel starts with lea rsp, [rsp - 0xc8].
-static_assert(std::all_of(MATHS_ENTRIES.begin(), MATHS_ENTRIES.begin() + FORM_MATHS_COUNT, [](uint16_t entry) {
+static_assert(std::ranges::all_of(std::span(MATHS_ENTRIES).first(FORM_MATHS_COUNT), [](uint16_t entry) {
   constexpr std::array<uint8_t, 8> FRAME = {0x48, 0x8d, 0xa4, 0x24, 0x38, 0xff, 0xff, 0xff};
   return std::equal(FRAME.begin(), FRAME.end(), MATHS_KERNELS.begin() + entry);
 }));

@@ -88,11 +88,13 @@ inline constexpr uint32_t GAME_CODE = RowBit(ROW_GAME_CODE);
 using HalfCall = uint32_t(ATTILA64_GAME_CALL*)(const uint32_t* value);
 
 inline constexpr uint8_t RAX = 0;
+inline constexpr uint8_t RCX = 1;
 inline constexpr uint8_t RSP = 4;
 inline constexpr uint8_t RBP = 5;
 inline constexpr uint8_t RSI = 6;
 inline constexpr uint8_t RDI = 7;
 inline constexpr uint8_t RBX = 3;
+inline constexpr uint8_t R12 = 12;
 inline constexpr uint8_t R13 = 13;
 inline constexpr uint8_t R15 = 15;
 inline constexpr uint64_t FLAG_CF = 0x1;
@@ -203,34 +205,71 @@ LONG CALLBACK ResumeAfterFault(EXCEPTION_POINTERS* info) {
 // maths_mutants.h's. The sort result's state cases must fail on each.
 inline constexpr std::array<MathsMutant, 3> SORT_MUTANTS = {{
     // The second load at [rsp + 0x30] again: both floats the first.
-    {.name = "M-1544a", .offset = game_code::SORT_RESULT_ENTRY + 11, .size = 1, .bytes = {0x30}},
+    {.name = "M-1544a", .offset = game_code::SORT_RESULT_ENTRY + 11, .size = 1, .bytes = {0x30}, .original = {0x34}},
     // movlhps xmm2, xmm1 for unpcklps: the second float two dwords higher.
-    {.name = "M-1544b", .offset = game_code::SORT_RESULT_ENTRY + 12, .size = 3, .bytes = {0x0f, 0x16, 0xd1}},
+    {.name = "M-1544b",
+     .offset = game_code::SORT_RESULT_ENTRY + 12,
+     .size = 3,
+     .bytes = {0x0f, 0x16, 0xd1},
+     .original = {0x0f, 0x14, 0xd1}},
     // xmm3 as the kernel's second register: a register the game's code behind the site does not write.
     {.name = "M-1544c",
      .offset = game_code::SORT_RESULT_ENTRY + 6,
      .size = 9,
-     .bytes = {0xf3, 0x0f, 0x10, 0x5c, 0x24, 0x34, 0x0f, 0x14, 0xd3}},
+     .bytes = {0xf3, 0x0f, 0x10, 0x5c, 0x24, 0x34, 0x0f, 0x14, 0xd3},
+     .original = {0xf3, 0x0f, 0x10, 0x4c, 0x24, 0x34, 0x0f, 0x14, 0xd1}},
 }};
+// Each mutant's `original` is what the kernels' source holds at its offset, so the run-time check of the placed block
+// passes on the block as built and a mutant fails on its own cases, not on that check.
+static_assert(std::ranges::all_of(MATHS_MUTANTS, [](const MathsMutant& mutant) {
+  return std::equal(mutant.original.begin(), mutant.original.begin() + mutant.size,
+                    game_code::MATHS_KERNELS.begin() + mutant.offset);
+}), "each maths mutant's original is the maths kernels' bytes at its offset");
+static_assert(std::ranges::all_of(SORT_MUTANTS, [](const MathsMutant& mutant) {
+  return std::equal(mutant.original.begin(), mutant.original.begin() + mutant.size,
+                    game_code::SORT_RESULT_KERNEL.begin() + (mutant.offset - game_code::SORT_RESULT_ENTRY));
+}), "each sort mutant's original is the sort result kernel's bytes at its offset");
 
 // Wrong rewrites of the cell copy, for this test's own control (-mutant <name>): bytes over one of its two sites as
-// the plugin writes it. The cell copy's cases must fail on each.
+// the plugin writes it. The cell copy's cases must fail on each. `original` is what the plugin's rewrite holds there,
+// checked before the write (a rewrite that changed must not take a mutant somewhere else).
 struct CellMutant {
   const char* name = nullptr;
   SiteLabel label = LABEL_COUNT;
   uint8_t offset = 0;
   uint8_t size = 0;
   std::array<uint8_t, 3> bytes = {};
+  std::array<uint8_t, 3> original = {};
 };
 inline constexpr std::array<CellMutant, 4> CELL_MUTANTS = {{
     // The first site's je a jne: the copy is skipped.
-    {.name = "M-1545a", .label = LABEL_CELL_COPY_3064CFB, .offset = 9, .size = 1, .bytes = {0x75}},
+    {.name = "M-1545a",
+     .label = LABEL_CELL_COPY_3064CFB,
+     .offset = 9,
+     .size = 1,
+     .bytes = {0x75},
+     .original = {0x74}},
     // The second store to [rax] again: the cell's high dword is lost.
-    {.name = "M-1545b", .label = LABEL_CELL_COPY_3064D08, .offset = 9, .size = 3, .bytes = {0x89, 0x08, 0x90}},
+    {.name = "M-1545b",
+     .label = LABEL_CELL_COPY_3064D08,
+     .offset = 9,
+     .size = 3,
+     .bytes = {0x89, 0x08, 0x90},
+     .original = {0x89, 0x48, 0x04}},
     // imul by 4: another element.
-    {.name = "M-1545c", .label = LABEL_CELL_COPY_3064CFB, .offset = 3, .size = 1, .bytes = {0x04}},
+    {.name = "M-1545c",
+     .label = LABEL_CELL_COPY_3064CFB,
+     .offset = 3,
+     .size = 1,
+     .bytes = {0x04},
+     .original = {0x08}},
     // The first site's je a 2-byte nop: no null check, the store goes to address 0.
-    {.name = "M-1545d", .label = LABEL_CELL_COPY_3064CFB, .offset = 9, .size = 2, .bytes = {0x66, 0x90}},
+    {.name = "M-1545d",
+     .label = LABEL_CELL_COPY_3064CFB,
+     .offset = 9,
+     .size = 2,
+     .bytes = {0x66, 0x90},
+     .original = {0x74, 0x0e}},
 }};
 
 // Wrong square roots, for this test's own control (-mutant <name>): a wrong rule in the test's reference, or wrong
@@ -833,6 +872,11 @@ int wmain(int argc, wchar_t** argv) {
     const std::shared_lock lock(log_mutex);
     return std::ranges::find(log_lines, line) != log_lines.end();
   };
+  // How often a whole line was logged.
+  const auto logged_count = [](const std::string& line) {
+    const std::shared_lock lock(log_mutex);
+    return std::ranges::count(log_lines, line);
+  };
   const auto site_line = [](const Site& site, const char* state) {
     char line[128];
     std::snprintf(line, sizeof(line), "renodx_attila64: site %s %#x: %s", LABEL_WORDS[site.label], site.address, state);
@@ -959,10 +1003,11 @@ int wmain(int argc, wchar_t** argv) {
     const auto [plugin, result] = init_case(L"game_code_patch_refused", 0);
     Expect(result == 0 && failing_patch_calls == 0 && rows_are(plugin, 0, GAME_CODE, GAME_CODE)
                && logged_line(site_line(ROWS_SITE, "skipped (WRITE_FAILED)")) && !Logged("game code stubs")
-               && !logged_line(site_line(ROWS_SITE, "withdrawn (a later site of its row failed)"))
-               && Logged("sprites off, game code off") && holds_game_bytes(HALF_SITE)
+               && logged_count(site_line(SITES[LABEL_CELL_JMP_3064D14], "check dropped (a site of its row failed)")) == 1
+               && !Logged(": withdrawn (") && Logged("sprites off, game code off") && holds_game_bytes(HALF_SITE)
                && holds_game_bytes(ROWS_SITE),
-           "row: the sprite rows' jump refused by the loader refuses the row, both sites the game's");
+           "row: the sprite rows' jump refused by the loader refuses the row, both sites the game's; the one site that "
+           "was in, the cell copy's check site, is dropped in its own words and nothing is withdrawn");
   }
   {
     // The stubs' code memory may be asked for (the fake loader counts nothing it refuses).
@@ -1860,7 +1905,6 @@ int wmain(int argc, wchar_t** argv) {
           uint64_t whole_hash = 0;
         };
         constexpr std::array<uint8_t, 6> SORT_LOAD = {0xf3, 0x0f, 0x7e, 0x54, 0x24, 0x28};  // movq xmm2, [rsp + 0x28]
-        constexpr uint8_t R12 = 12;
         // The floats' classes: zeros, the denormals' ends, the smallest normal, 1, the largest, infinity, quiet and
         // signalling NaNs.
         constexpr std::array<uint32_t, 20> SORT_EDGES = {
@@ -1997,7 +2041,6 @@ int wmain(int argc, wchar_t** argv) {
   std::printf("  the cell copy\n");
   {
     constexpr uintptr_t CELL_PUSH = 0x3064ce0;
-    constexpr uint8_t RCX = 1;
     constexpr std::array<uint8_t, 13> FIRST_GAME = {0x48, 0x8d, 0x04, 0xcd, 0x00, 0x00, 0x00,
                                                     0x00, 0x49, 0x03, 0x44, 0x24, 0x08};
     // imul rax, rcx, 8; add rax, [r12 + 8]; je 0x3064d14; nop
@@ -2033,8 +2076,11 @@ int wmain(int argc, wchar_t** argv) {
       std::memcpy(at(second.address), (ours ? second_patch.bytes.data() : (second.window.data() + SITE_MARGIN)),
                   second.length);
       if (ours && cell_mutant != nullptr) {
-        std::memcpy(at(SITES[cell_mutant->label].address + cell_mutant->offset), cell_mutant->bytes.data(),
-                    cell_mutant->size);
+        uint8_t* const replaced = at(SITES[cell_mutant->label].address + cell_mutant->offset);
+        if (std::memcmp(replaced, cell_mutant->original.data(), cell_mutant->size) != 0) {
+          Expect(false, "mutant: the rewrite holds the bytes the mutant replaces");
+        }
+        std::memcpy(replaced, cell_mutant->bytes.data(), cell_mutant->size);
       }
       FlushInstructionCache(GetCurrentProcess(), at(first.address), first.length + second.length);
     };
@@ -2171,9 +2217,23 @@ int wmain(int argc, wchar_t** argv) {
       *slot ^= 1;
       VirtualProtect(slot, 1, protection, &protection);
       Expect(unchanged && (plugin.block->rows_changed.load() & GAME_CODE) != 0
-                 && std::ranges::count(log_lines, "renodx_attila64: x87 maths slot sincos changed after we wrote it") == 1
-                 && !Logged("x87 maths slot atan2"),
+                 && logged_count("renodx_attila64: x87 maths slot sincos changed after we wrote it") == 1
+                 && !Logged("x87 maths slot atan2") && !Logged("x87 maths slot sort_result"),
              "maths, game start: the slots unchanged give no line; a changed slot is seen, in its form's word");
+      // The call-only form's slot, the last of the cache line's, is looked at as the maths forms' are.
+      {
+        const std::scoped_lock lock(log_mutex);
+        log_lines.clear();
+      }
+      auto* sort_slot = reinterpret_cast<uint8_t*>(slots + (FORM_SORT_RESULT * sizeof(uintptr_t)));
+      VirtualProtect(sort_slot, 1, PAGE_EXECUTE_READWRITE, &protection);
+      *sort_slot ^= 1;
+      plugin.game_started(&api);
+      *sort_slot ^= 1;
+      VirtualProtect(sort_slot, 1, protection, &protection);
+      Expect(logged_count("renodx_attila64: x87 maths slot sort_result changed after we wrote it") == 1
+                 && !Logged("x87 maths slot sincos"),
+             "maths, game start: the sort result's changed slot is seen too, once, in its form's word");
     }
     if (kernels != 0) {
       maths_ready(kernels);
@@ -2342,13 +2402,14 @@ int wmain(int argc, wchar_t** argv) {
   {
     // The loader refuses the first call site, and then cannot put the second rewrite's bytes back (its first patch
     // call after the refusal: the sites come out last first, and the check site behind has nothing to put back): the
-    // second stays ours, so the first stays written too, with no line of its own.
+    // second stays ours, so the first stays written too, and says so once.
     write_ini(true, true);
     failing_patch_calls = (1U << FIRST_CALL_SITE) | (1U << (FIRST_CALL_SITE + 1));
     const auto [plugin, result] = init_case(L"cell_second_left", 0);
     Expect(result == 0 && failing_patch_calls == 0 && rows_are(plugin, 0, GAME_CODE, GAME_CODE)
                && logged_line(site_line(SITES[CALL_SITES[0].label], "skipped (WRITE_FAILED)"))
                && logged_line(site_line(cell_second, "its bytes could not be put back"))
+               && logged_count(site_line(cell_first, "kept (the site behind it could not be put back)")) == 1
                && !logged_line(site_line(cell_first, WITHDRAWN))
                && !logged_line(site_line(cell_first, "its bytes could not be put back"))
                && std::memcmp(at(cell_first.address), cell_first_patch.bytes.data(), cell_first.length) == 0
@@ -2467,12 +2528,17 @@ int wmain(int argc, wchar_t** argv) {
         std::memcpy(at(site.address), site.window.data() + SITE_MARGIN, site.length);
       }
     };
-    const auto rows_case = [&](const wchar_t* folder, uint32_t rows, uintptr_t changed = 0) {
+    // `value_key_off`: a key of [Attila64Plugin.Values] set to 0 for this init (nullptr: none).
+    const auto rows_case = [&](const wchar_t* folder, uint32_t rows, uintptr_t changed = 0,
+                               const wchar_t* value_key_off = nullptr) {
       DeleteFileW(ini_path.c_str());
       WritePrivateProfileStringW(INI_SECTION, INI_TWEAKS, L"0", ini_path.c_str());
       for (uint32_t row = 0; row < ROW_COUNT; ++row) {
         if ((rows & RowBit(static_cast<Row>(row))) != 0) continue;
         WritePrivateProfileStringW(INI_SECTION, ROW_INI_KEYS[row], L"0", ini_path.c_str());
+      }
+      if (value_key_off != nullptr) {
+        WritePrivateProfileStringW(INI_VALUES_SECTION, value_key_off, L"0", ini_path.c_str());
       }
       restore_sites();
       return init_case(folder, changed);
@@ -2631,13 +2697,13 @@ int wmain(int argc, wchar_t** argv) {
         CpuState in = random_state();
         window_run(0, MATHS_FAST[CALL_SITES[0].form], in, CONTROL_WORD_DEFAULT);
         Expect(tick_once() && tick_once()
-                   && std::ranges::count(log_lines, "renodx_attila64: game code: x87 maths used (atan2 1, sincos 0, atan_i16 0, sin 0)") == 1
+                   && logged_count("renodx_attila64: game code: x87 maths used (atan2 1, sincos 0, atan_i16 0, sin 0)") == 1
                    && !Logged("x87 maths found"),
                "maths, latches: the form whose fast path stored is said at the next battle tick, in one line");
         in.mxcsr = MXCSR_ROUND_DOWN;
         window_run(0, MATHS_FAST[CALL_SITES[0].form], in, CONTROL_WORD_DEFAULT);
         Expect(tick_once() && tick_once()
-                   && std::ranges::count(log_lines, "renodx_attila64: game code: x87 maths found cw 0x27f mxcsr 0x3f80")
+                   && logged_count("renodx_attila64: game code: x87 maths found cw 0x27f mxcsr 0x3f80")
                           == 1,
                "maths, latches: the FP state of a call that missed the gate is said once");
       }
@@ -2729,12 +2795,13 @@ int wmain(int argc, wchar_t** argv) {
       const auto site_lines = [&](const char* state) {
         return std::ranges::count_if(sound_sites, [&](const Site& site) { return logged_line(site_line(site, state)); });
       };
+      // The first line that holds `text`; SIZE_MAX without one, so that no order holds with a missing line.
       const auto line_index = [](const char* text) {
         const std::shared_lock lock(log_mutex);
         const auto found = std::ranges::find_if(log_lines, [text](const std::string& line) {
           return line.find(text) != std::string::npos;
         });
-        return found - log_lines.begin();
+        return ((found == log_lines.end()) ? SIZE_MAX : static_cast<size_t>(found - log_lines.begin()));
       };
       // The relay's start and end and the first-skip byte's address, from the row's line; zeros without it.
       const auto relay_line = [] {
@@ -2748,14 +2815,6 @@ int wmain(int argc, wchar_t** argv) {
           }
         }
         return std::array<size_t, 3>{};
-      };
-      const auto stand_aside_line = [](uint32_t address, uint32_t mask) {
-        char line[192];
-        std::snprintf(line, sizeof(line),
-                      "renodx_attila64: sound guard: game code at %#x is not the game's (another guard; ranges %#x): ours "
-                      "left out, sites checked only",
-                      address, mask);
-        return std::string(line);
       };
       // D1's checks: the row installed by an init that started at `memory` with `used_before` bytes handed out.
       const auto installed = [&](const Plugin& plugin, int result, uintptr_t memory, size_t used_before) {
@@ -2781,6 +2840,7 @@ int wmain(int argc, wchar_t** argv) {
                && near_code_used - used_before == CODE_ROWS_BYTES + stubs_bytes + MATHS_SLOTS_BYTES + SOUND_RELAY_BYTES
                && line_index("game code: x87 maths slots ") < line_index("sound guard: in (5 sites)")
                && line_index("sound guard: in (5 sites)") < line_index("game code: sqrt sites ")
+               && line_index("game code: sqrt sites ") != SIZE_MAX
                && Logged("list warm off, sound guard on") && !Logged("is not the game's (another guard");
       };
       // D4's checks: the row out by its key.
@@ -2833,7 +2893,7 @@ int wmain(int argc, wchar_t** argv) {
                    "one relay that is the relay-fill function's bytes with its jmp to the mix; the relay's 37 bytes the "
                    "last request, behind the maths step's lines and before the square root step's");
         Expect(!key_off(plugin, result), "sound, D4 control: the installed row fails D4's checks");
-        const auto [relay, relay_end, skip_byte] = relay_line();
+        const size_t skip_byte = relay_line()[2];
         if (in) {
           // D2: the game's function through the relay against the game's own mix called directly, bit for bit.
           Buffer through_relay = filled;
@@ -2867,7 +2927,7 @@ int wmain(int argc, wchar_t** argv) {
                  "sound, D2: with a null source the game's function returns, the destination untouched, the "
                  "first-skip byte set");
           Expect(tick_once() && tick_once()
-                     && std::ranges::count(log_lines, "renodx_attila64: sound guard: a mix with a null buffer was skipped "
+                     && logged_count("renodx_attila64: sound guard: a mix with a null buffer was skipped "
                                                       "(first time since start)")
                             == 1,
                  "sound, D8: the next battle tick says the skip, once");
@@ -2877,7 +2937,7 @@ int wmain(int argc, wchar_t** argv) {
           plugin.game_started(&api);
           char started[64];
           std::snprintf(started, sizeof(started), "game started: %zu sites unchanged", code_rows_sites + sound_sites.size());
-          Expect(std::ranges::count(log_lines, "renodx_attila64: sound guard: in, game code unchanged") == 1
+          Expect(logged_count("renodx_attila64: sound guard: in, game code unchanged") == 1
                      && !Logged("changed after our init") && Logged(started) && !Logged("changed after we patched it"),
                  "sound, D7: game start finds the six ranges unchanged, the five written sites in the unchanged count");
           {
@@ -2887,7 +2947,7 @@ int wmain(int argc, wchar_t** argv) {
           *at(SOUND_RANGES[3].lo) ^= 1;
           plugin.game_started(&api);
           *at(SOUND_RANGES[3].lo) ^= 1;
-          Expect(std::ranges::count(log_lines, "renodx_attila64: sound guard: in, game code at 0x3726170 changed after our "
+          Expect(logged_count("renodx_attila64: sound guard: in, game code at 0x3726170 changed after our "
                                                "init (another guard; ranges 0x8): both on")
                          == 1
                      && !Logged("sound guard: in, game code unchanged") && Logged(started)
@@ -2911,8 +2971,12 @@ int wmain(int argc, wchar_t** argv) {
         const size_t used_before = near_code_used;
         const auto [plugin, result] = rows_case(folder, SOUND, changed);
         *at(changed) ^= 1;
-        return result == 0 && logged_line(stand_aside_line(SOUND_RANGES[range].lo, 1u << range))
-               && site_lines("applied (game's bytes kept)") == 5 && plugin.block->rows_applied == SOUND
+        char line[192];
+        std::snprintf(line, sizeof(line),
+                      "renodx_attila64: sound guard: game code at %#x is not the game's (another guard; ranges %#x): ours "
+                      "left out, sites checked only",
+                      SOUND_RANGES[range].lo, 1u << range);
+        return result == 0 && logged_line(line) && site_lines("applied (game's bytes kept)") == 5 && plugin.block->rows_applied == SOUND
                && (plugin.block->rows_refused & SOUND) == 0 && plugin.block->rows_tried == SOUND
                && Logged("list warm off, sound guard on") && relay_line()[0] == 0 && near_code_used == used_before
                && fields_are_the_games();
@@ -2987,6 +3051,43 @@ int wmain(int argc, wchar_t** argv) {
         Expect(control_result == 0 && control.block->rows_applied == SOUND && !Logged("withdrawn")
                    && !fields_are_the_games() && site_lines("applied") == 5,
                "sound, D6 control: with no refused write the five fields are written and nothing is withdrawn");
+      }
+      {
+        // D9: the byte right behind a site's field changed. No range holds it (each caller range ends with its field),
+        // so only the site's own window check refuses: the row is out before its step, which then writes nothing and
+        // takes no code memory. Its control is D6's: the same row with nothing changed installs.
+        const size_t used_before = near_code_used;
+        const uintptr_t behind_field = uintptr_t{sound_sites[0].address} + sound_sites[0].length;
+        const auto [plugin, result] = rows_case(L"sound_site_neighbour", SOUND, behind_field);
+        *at(behind_field) ^= 1;
+        Expect(result == 0 && plugin.block->rows_applied == 0 && (plugin.block->rows_refused & SOUND) != 0
+                   && plugin.block->rows_tried == SOUND
+                   && logged_count(site_line(sound_sites[0], "skipped (NEIGHBOUR)")) == 1 && site_lines("applied") == 0
+                   && relay_line()[0] == 0 && near_code_used == used_before && fields_are_the_games()
+                   && !Logged("withdrawn") && !Logged("is not the game's (another guard")
+                   && Logged("list warm off, sound guard off"),
+               "sound, D9: a changed byte behind a site's field (in its window, in no range) refuses the row at the "
+               "site's check: no relay, no code memory, no write, nothing withdrawn");
+      }
+      {
+        // D10: the add-on's value key SoundGuard=0: the row in and tried, its five sites checked only, one line that
+        // names the key, no relay, no code memory, no write. Its control is D6's too (no key: the row installs).
+        const size_t used_before = near_code_used;
+        const auto [plugin, result] = rows_case(L"sound_value_0", SOUND, 0, INI_SOUND_GUARD);
+        Expect(result == 0 && plugin.block->rows_applied == SOUND && (plugin.block->rows_refused & SOUND) == 0
+                   && plugin.block->rows_tried == SOUND
+                   && logged_count("renodx_attila64: sound guard: SoundGuard 0 in [Attila64Plugin.Values], ours left out, "
+                                   "sites checked only")
+                          == 1
+                   && site_lines("applied (game's bytes kept)") == 5 && relay_line()[0] == 0
+                   && near_code_used == used_before && fields_are_the_games()
+                   && !Logged("is not the game's (another guard") && Logged("list warm off, sound guard on"),
+               "sound, D10: the value key SoundGuard=0 leaves the row in with its sites checked only, said in one "
+               "line; no relay, no code memory, no write");
+        if (plugin.game_started != nullptr) {
+          plugin.game_started(&api);
+          Expect(!Logged("sound guard: in"), "sound, D10: no relay, so no line of the row at game start");
+        }
       }
     }
     restore_sites();

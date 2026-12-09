@@ -16,7 +16,8 @@
 // and compared whole after it. In a list that must split, each mesh's fields lie on a guard page: the main thread's
 // first touch of one waits until a pool thread has touched one of that list, so a split that was not published, or a
 // pool that does no work, ends at the watchdog instead of passing by luck.
-// node_clears_test.exe <renodx_attila64.dll> [<game ELF> [stand-down | no-pool | pool-of-2]]; exit code = failures, 77
+// node_clears_test.exe <renodx_attila64.dll> [<game ELF> [stand-down | no-pool | pool-of-2 | key-0]]; exit code =
+// failures, 77
 // with none when the game-file part did not run, 124 when a case hung.
 
 #include <windows.h>
@@ -1075,7 +1076,7 @@ int wmain(int argc, wchar_t** argv) {
     return 1;
   }
   if (argc < 2) {
-    std::printf("FAIL: node_clears_test.exe <renodx_attila64.dll> [<game ELF> [stand-down | no-pool]]\n");
+    std::printf("FAIL: node_clears_test.exe <renodx_attila64.dll> [<game ELF> [stand-down | no-pool | pool-of-2 | key-0]]\n");
     return 1;
   }
   const std::wstring_view variant = ((argc >= 4) ? argv[3] : L"");
@@ -1373,7 +1374,14 @@ int wmain(int argc, wchar_t** argv) {
   for (const uint32_t flagged : {1u, 5u, 8u}) {
     world.seed[(world.node - arena) + TEST_BLOCKS[flagged].flag] = 0;
   }
-  DeleteFileA((std::string(exe_dir) + "\\ReShade.ini").c_str());
+  const std::string ini_path = std::string(exe_dir) + "\\ReShade.ini";
+  DeleteFileA(ini_path.c_str());
+  // `key-0`: the add-on's value key ParallelNodeClears=0 (plugin_block.h INI_PARALLEL_NODE_CLEARS): the row is in and
+  // checked, its one line comes at init, and no start makes a pool.
+  constexpr const char* KEY_0_LINE = "renodx_attila64: node clears: ParallelNodeClears 0, the game's own clears run";
+  if (variant == L"key-0") {
+    WritePrivateProfileStringA("Attila64Plugin.Values", "ParallelNodeClears", "0", ini_path.c_str());
+  }
   WriteTweakObjects();
   WriteLoaderGuards();
   const Plugin plugin = LoadPlugin(argv[1]);
@@ -1387,8 +1395,11 @@ int wmain(int argc, wchar_t** argv) {
   constexpr const char* OFF_THREAD_LINE = "renodx_attila64: node clears: off the render thread (thread ";
   Expect(plugin.init(&api) == 0 && (plugin.block->rows_applied & RowBit(ROW_NODE_CLEARS)) != 0
              && Logged("renodx_attila64: site NODE_CLEARS_ENTRY 0x33f6f10: applied") && Logged(", node clears on")
-             && *at(GAME_NODE_CLEAR) == 0xe9 && LinesWith("node clears: ") == 0,
-         "G4: the DLL's init puts the row in on the game's code, without a line of the row");
+             && *at(GAME_NODE_CLEAR) == 0xe9 && LinesWith(KEY_0_LINE) == ((variant == L"key-0") ? 1u : 0u)
+             && LinesWith("node clears: ") == LinesWith(KEY_0_LINE),
+         "G4: the DLL's init puts the row in on the game's code, without a line of the row (with the value key 0: "
+         "that key's line)");
+  DeleteFileA(ini_path.c_str());
   const auto same_bytes = [&game](const Result& result) {
     return result.arena == game.arena && result.pools == game.pools && result.flag == game.flag;
   };
@@ -1416,15 +1427,18 @@ int wmain(int argc, wchar_t** argv) {
   } else {
     // The two starts that leave the row off, each with its one line. `stand-down`: a byte the clean lists never run
     // (the first of the vegetation merge's working path, past its early return's jump), changed after init, which
-    // the start's re-check finds. `no-pool`: the process is on N17's four logical CPUs.
+    // the start's re-check finds. `no-pool`: the process is on N17's four logical CPUs. `key-0`: the row's line came
+    // at init, and the start adds none (its code is not read again, no pool is asked for).
     const char* start_line = NO_POOL_LINE;
     if (variant == L"stand-down") {
       *at(0x3524ce0 + 0x16) ^= 1;
       start_line = "renodx_attila64: node clears: game code differs (0x3524ce0+0x1e0)";
+    } else if (variant == L"key-0") {
+      start_line = KEY_0_LINE;
     }
     plugin.game_started(&api);
     Expect(LinesWith(start_line) == 1 && LinesWith("node clears: ") == 1,
-           "G4 off: the start's one line of the row (the changed range, or no pool), and no pool line");
+           "G4 off: the row's one line (the changed range, no pool, or the value key 0), and no pool line");
     Begin("G4 off");
     Expect(same_bytes(Run(world, RUN_GAME_SITE, {.gate = false})) && LinesWith(LIST_LINE) == 0,
            "G4 off: the call after the start is the game's function");

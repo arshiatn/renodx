@@ -7,8 +7,7 @@
 // arguments (every skip and forward bound, the tail entry, every register), then the row's check and step on a fake
 // image at the game's addresses that holds the five sites' windows and a fake mix: the six ranges' check with the
 // image's own hashes, the null partition's bound, the step's refusals and its install, each patched site run.
-// sound_guard_test.exe [-mutant M6]; exit code = failures. -mutant M6 is this test's own control: a made-up sixth
-// site at the mix, which the window check must refuse.
+// sound_guard_test.exe; exit code = failures.
 
 #include <windows.h>
 
@@ -71,20 +70,29 @@ void* FarCode(size_t /*bytes*/) noexcept {
       VirtualAlloc(reinterpret_cast<void*>(0x200000000), 0x1000, MEM_RESERVE | MEM_COMMIT, PAGE_EXECUTE_READWRITE);
   return far_page;
 }
+// Code memory 2 GB above the game that the relay's own jmp reaches the mix from and the first site's rel32 does not
+// reach: the step's reach check of the sites alone.
+inline constexpr uintptr_t SITE_FAR_RELAY = 0x836fa000;
+void* SiteFarCode(size_t /*bytes*/) noexcept {
+  static void* far_block =
+      VirtualAlloc(reinterpret_cast<void*>(0x836f0000), 0x10000, MEM_RESERVE | MEM_COMMIT, PAGE_EXECUTE_READWRITE);
+  return (far_block != nullptr) ? reinterpret_cast<void*>(SITE_FAR_RELAY) : nullptr;
+}
 
 }  // namespace
 }  // namespace twattila::attila64_plugin::test
 
-int wmain(int argc, wchar_t** argv) {
+int wmain() {
   using namespace twattila::attila64_plugin;
   using namespace twattila::attila64_plugin::test;
 
+  // Unbuffered: a case that ends the process (a wrong relay) keeps the FAIL lines printed before it.
+  std::setvbuf(stdout, nullptr, _IONBF, 0);
   // First, before anything else can map there: the fake image is at the game's addresses.
   if (!ReserveGame(PAGE_EXECUTE_READWRITE)) {
     std::printf("FAIL: the game range 0x400000..0x527d000 is taken\n");
     return 1;
   }
-  const bool sixth_site = argc > 2 && std::wcscmp(argv[1], L"-mutant") == 0 && std::wcscmp(argv[2], L"M6") == 0;
   char exe_dir[MAX_PATH];
   GetModuleFileNameA(nullptr, exe_dir, MAX_PATH);
   *std::strrchr(exe_dir, '\\') = '\0';
@@ -267,18 +275,7 @@ int wmain(int argc, wchar_t** argv) {
     }
   }
   {
-    // T10
-    std::vector<Site> windows(SITES.begin(), SITES.end());
-    if (sixth_site) {
-      windows.push_back({.address = SOUND_MIX, .length = 5, .row = ROW_SOUND_GUARD});
-      std::printf("  mutant M6 is in\n");
-    }
-    Expect(std::ranges::none_of(windows,
-                                [](const Site& site) {
-                                  return site.address - SITE_MARGIN < SOUND_MIX_END + SITE_MARGIN
-                                         && site.address + site.length + SITE_MARGIN > SOUND_MIX - SITE_MARGIN;
-                                }),
-           "T10: no site's window meets the mix or the 16 bytes around it");
+    // T10 (that no site's window meets the mix is sound_guard.hpp's static_assert)
     Expect(sound_sites.size() == 5 && SOUND_RANGES.size() == 6 && SOUND_RANGES[0].lo == SOUND_MIX
                && SOUND_RANGES[0].hi == SOUND_MIX_END && SOUND_RANGES[0].field == SOUND_MIX_END,
            "T10: five sites, six ranges, the mix first and whole");
@@ -381,6 +378,18 @@ int wmain(int argc, wchar_t** argv) {
                && far_relay == 0x200000000 && loader_sites.empty() && fields_are_the_games()
                && lines_with(": skipped (NO_MEMORY)") == 5 && *at(far_relay) == 0,
            "T9: a relay out of a rel32's reach of the mix and the sites refuses the row before any write");
+    clear_log();
+    LoaderApi site_far_api = api;
+    site_far_api.code_near_game = &SiteFarCode;
+    uintptr_t site_far_relay = 0;
+    const Refusal site_far = sound_guard::Install(site_far_api, first_skip_address, applied, &site_far_relay);
+    Expect(site_far_relay == SITE_FAR_RELAY
+               && trampoline::InJumpReach(SITE_FAR_RELAY + sound_guard::RELAY_JUMP, SOUND_MIX)
+               && !trampoline::InJumpReach(sound_sites[0].address - 1, SITE_FAR_RELAY),
+           "T9: the second far relay is in reach of the mix and out of the first site's reach");
+    Expect(site_far == REFUSAL_NO_MEMORY && loader_sites.empty() && fields_are_the_games()
+               && lines_with(": skipped (NO_MEMORY)") == 5 && *at(SITE_FAR_RELAY) == 0,
+           "T9: a relay in reach of the mix and out of a site's reach refuses the row before any write");
     clear_log();
     hook_mode = HOOK_NO_MEMORY;
     uintptr_t no_relay = 1;

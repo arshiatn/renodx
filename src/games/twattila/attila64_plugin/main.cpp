@@ -374,12 +374,19 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
   // The sound guard row's own check (sound_guard.hpp), with the row tried and each of its sites the game's: whether
   // its step below writes them. When it does not, the site loop takes them as patch sites with nothing to write
   // (checked, the game's bytes kept) and the row is in: standing aside for another guard is no refusal.
+  // The add-on's value key SoundGuard (the row's install key has the same name in its own section) set to 0 is the
+  // same state by the player's choice: nothing is written, the row stays in. No key, or any other number: on.
   bool sound_guard_written = false;
   if ((block.rows_tried & ~block.rows_refused & RowBit(ROW_SOUND_GUARD)) != 0) {
-    SYSTEM_INFO system = {};
-    GetSystemInfo(&system);
-    sound_guard_written = sound_guard::CheckGameCode(*api, SOUND_RANGES,
-                                                     reinterpret_cast<uintptr_t>(system.lpMinimumApplicationAddress));
+    if (values_int(INI_SOUND_GUARD, 1) != 0) {
+      SYSTEM_INFO system = {};
+      GetSystemInfo(&system);
+      sound_guard_written = sound_guard::CheckGameCode(
+          *api, SOUND_RANGES, reinterpret_cast<uintptr_t>(system.lpMinimumApplicationAddress));
+    } else {
+      loader->log("renodx_attila64: sound guard: SoundGuard 0 in [Attila64Plugin.Values], ours left out, sites "
+                  "checked only");
+    }
   }
   // Shadow Map Size, restart-only like the engine values: the add-on's key, written only where the add-on runs.
   const int shadow_map_size = values_int(INI_SHADOW_MAP_SIZE, 0);
@@ -928,19 +935,24 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
     }
     // A patch site right behind this one, on the same row, that does not hold the game's bytes (its put-back just
     // failed): this site stays written, since the one behind it runs right only with it. The site's memory is
-    // compared, not its `applied`, which RevertPatch clears before it tries.
+    // compared, not its `applied`, which RevertPatch clears before it tries. This site's own `applied` stays set: its
+    // bytes are still ours, and the game's start looks at them again.
     if (site.kind == SITE_PATCH && index + 1 < SITES.size()) {
       const Site& behind = SITES[index + 1];
       if (behind.kind == SITE_PATCH && behind.row == site.row && behind.address == site.address + site.length
           && std::memcmp(reinterpret_cast<const void*>(uintptr_t{behind.address}), behind.window.data() + SITE_MARGIN,
                          behind.length)
                  != 0) {
+        loader->log("renodx_attila64: site %s %#x: kept (the site behind it could not be put back)",
+                    LABEL_WORDS[site.label], site.address);
         continue;
       }
     }
     if (RevertPatch(*api, site, &applied_sites[index])) {
-      loader->log("renodx_attila64: site %s %#x: withdrawn (a later site of its row failed)", LABEL_WORDS[site.label],
-                  site.address);
+      // A check site was only compared: nothing of ours comes out, the game's start just no longer looks at it.
+      loader->log("renodx_attila64: site %s %#x: %s", LABEL_WORDS[site.label], site.address,
+                  ((site.kind == SITE_CHECK) ? "check dropped (a site of its row failed)"
+                                             : "withdrawn (a later site of its row failed)"));
       if (site.kind == SITE_CALL) {
         set_maths_mask(site, nullptr);
       }
@@ -958,6 +970,7 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
     maths_slot_count = 0;
   }
   // The game's calls of the C library's square root, each as sqrtss in place (game_code.hpp).
+  // [build.ps1 marker: the next line, word for word; its test fails when a line behind it refuses the row.]
   // The last write of ROW_GAME_CODE: no later step may refuse the row. So nothing here is ever put back.
   // Each site stands alone (no shared code, slot or state): one whose bytes are not the game's is skipped and keeps
   // calling the loader's function, whose result is the same.
@@ -1131,8 +1144,20 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
   }
   // The node clears row (node_clears.hpp) runs only on the game's code as read: here once its hook is in, and again
   // at the game's start, where its pool is made. No thread is made under this init.
+  // With the add-on's value key 0 the row stays in and checked, and no start makes its pool: the hook stays the game's
+  // function.
   if ((block.rows_applied & RowBit(ROW_NODE_CLEARS)) != 0) {
-    node_clears::state.start_pending.store(node_clears::CheckGameCode(*api), std::memory_order_relaxed);
+    const bool code_read = node_clears::CheckGameCode(*api);
+    if (values_int(INI_PARALLEL_NODE_CLEARS, PARALLEL_NODE_CLEARS_DEFAULT) != 0) {
+      node_clears::state.start_pending.store(code_read, std::memory_order_relaxed);
+    } else {
+      loader->log("renodx_attila64: node clears: ParallelNodeClears 0, the game's own clears run");
+    }
+  }
+  // The list warm row the same way: with its value key 0 its hook stays in and prefetches nothing.
+  if ((block.rows_applied & RowBit(ROW_LIST_WARM)) != 0 && values_int(INI_LIST_WARM, LIST_WARM_DEFAULT) == 0) {
+    list_warm_prefetches = false;
+    loader->log("renodx_attila64: list warm: ListWarm 0, nothing is prefetched");
   }
   // A test key: the core count the contact split's helper cap uses in place of the CPU's. With the row's site in,
   // whatever its code check said; nothing else reads the key.

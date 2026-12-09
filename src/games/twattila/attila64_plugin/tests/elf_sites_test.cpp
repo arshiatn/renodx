@@ -211,9 +211,39 @@ int wmain(int argc, wchar_t** argv) {
                && std::memcmp(at(0x36ff910), MIX_ZERO_GAINS.data(), MIX_ZERO_GAINS.size()) == 0,
            "sound, F4: the mix writes xmm2, rdx, rax and the flags before its first branch, and returns early for zero "
            "gains");
-    // F5: the mix's 16-byte scratch (0x527c760): on each of its two paths four float stores, then the one load. (The
-    // three other functions that use the scratch were read by hand in the design's review.)
+    // F5: the mix's 16-byte scratch (0x527c760): on each of its two paths four float stores, then the one load. And
+    // every rip-relative operand of the code that points into the scratch (the mix's ten and five each of the three
+    // functions behind it): in the code's order always four movss stores that cover the four floats, then one movaps
+    // load of all 16 bytes, so no one reads a value the skipped mix would have left. The one field of the code that
+    // only looks like such an operand is named.
     constexpr uint32_t SCRATCH = 0x527c760;
+    constexpr uint32_t SCRATCH_USERS_END = 0x36ffc17;  // behind the last load
+    constexpr uint32_t NO_OPERAND = 0x13d061e;         // shr rdx, 3 (48 c1 ea 03)
+    uint32_t scratch_stores = 0;
+    uint32_t scratch_loads = 0;
+    uint32_t stored_floats = 0;
+    bool scratch_users_known = *at(NO_OPERAND) == 0x48 && *at(NO_OPERAND + 1) == 0xc1;
+    for (uint32_t field = TEXT_LO; field + 4 <= TEXT_HI; ++field) {
+      const uint32_t target = field + 4 + word_at(field);
+      if (target < SCRATCH || target >= SCRATCH + 16 || field == NO_OPERAND) continue;
+      // A disp32 behind a modrm byte without a base register.
+      scratch_users_known = scratch_users_known && field >= SOUND_MIX && field + 4 <= SCRATCH_USERS_END
+                            && (*at(field - 1) & 0xc7) == 0x05;
+      if (*at(field - 4) == 0xf3 && *at(field - 3) == 0x0f && *at(field - 2) == 0x11) {
+        ++scratch_stores;
+        stored_floats |= 1u << ((target - SCRATCH) / sizeof(float));
+        scratch_users_known = scratch_users_known && (target - SCRATCH) % sizeof(float) == 0;
+      } else if (*at(field - 3) == 0x0f && *at(field - 2) == 0x28) {
+        ++scratch_loads;
+        scratch_users_known = scratch_users_known && target == SCRATCH && stored_floats == 0b1111;
+        stored_floats = 0;
+      } else {
+        scratch_users_known = false;
+      }
+    }
+    Expect(scratch_users_known && scratch_stores == 20 && scratch_loads == 5 && stored_floats == 0,
+           "sound, F5: the code's 25 operands into the scratch are five runs of four float stores and one load, all in "
+           "the mix and the three functions behind it");
     const auto rip_target = [&](uint32_t instruction, uint32_t length) {
       return instruction + length + word_at(instruction + length - 4);
     };
@@ -251,13 +281,6 @@ int wmain(int argc, wchar_t** argv) {
                && std::memcmp(at(0x36fbb2c), POINTERS.data(), POINTERS.size()) == 0
                && 0x36fbb2c + POINTERS.size() == sound_sites[1].address && 15 * 4 * 1024 < sound_guard::NULL_PARTITION_END,
            "sound, F7: the voice-to-bus step's pointers are base + 16-bit frames x 4 x channel");
-    // No site's window meets the mix; the row's windows reach no other row's site.
-    Expect(std::ranges::none_of(SITES,
-                                [](const Site& site) {
-                                  return site.address - SITE_MARGIN < SOUND_MIX_END + SITE_MARGIN
-                                         && site.address + site.length + SITE_MARGIN > SOUND_MIX - SITE_MARGIN;
-                                }),
-           "sound: no site's window meets the mix or the 16 bytes around it");
   }
   for (const Site& site : SITES) {
     std::printf("  site %s %#x\n", LABEL_WORDS[site.label], site.address);
@@ -573,6 +596,18 @@ int wmain(int argc, wchar_t** argv) {
             "sprite: only with bit 0 of the flags byte clear it reads the record's float at +0x118"},
            {0xa56797, {0xf3, 0x0f, 0x5e, 0x0d, 0x7d, 0x1e, 0x43, 0x04},
             "sprite: it divides that float by the game constant at 0x4e8861c (0xa5679f + 0x4431e7d)"},
+           // Where bit 0 comes from: the battle entity's alive byte, copied on through the record's display nodes.
+           {0x801861, {0xc6, 0x83, 0xf9, 0x00, 0x00, 0x00, 0x01},
+            "sprite: a new battle entity starts with its alive byte (+0xf9) set"},
+           {0x792407, {0xc6, 0x83, 0xf9, 0x00, 0x00, 0x00, 0x00}, "sprite: the death path clears that byte"},
+           {0xe4d210, {0xc6, 0x83, 0xf9, 0x00, 0x00, 0x00, 0x00}, "sprite: a second death path clears it too"},
+           {0xa8837e, {0x44, 0x8a, 0xb5, 0xf9, 0x00, 0x00, 0x00}, "sprite: each per-soldier update reads the entity's byte"},
+           {0xa887e0, {0x8a, 0x5c, 0x24, 0x17, 0x88, 0x9c, 0x0d, 0x80, 0x00, 0x00, 0x00},
+            "sprite: and stores it in the record's newest display node (+0x28; nodes 0x2c apart from +0x58)"},
+           {0xac3599, {0x88, 0x47, 0x28}, "sprite: the node read for a draw carries the byte at +0x28"},
+           {0xa502df, {0x8a, 0x8c, 0x24, 0xf8, 0x03, 0x00, 0x00, 0x41, 0x8a, 0x85, 0x1c, 0x01, 0x00,
+                       0x00, 0x24, 0xfe, 0x08, 0xc8, 0x41, 0x88, 0x85, 0x1c, 0x01, 0x00, 0x00},
+            "sprite: every draw copies that byte into bit 0 of the flags byte (+0x11c)"},
            // The parallel effects row: the bytes the loader checks before it hooks its five guards, and each
            // instruction of the walk and of the per-type update whose number sites.h holds.
            {0x34e0130, {0x8b, 0x47, 0x14, 0x85, 0xc0}, "effects: the pool take's first bytes"},
