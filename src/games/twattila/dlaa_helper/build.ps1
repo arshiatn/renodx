@@ -108,6 +108,30 @@ if ($env:RENODX_TW_PATH_PROBE_BUILD) {
   Dxc -nologo -T cs_6_5 -E main -O3 @regir -D PATH_PROBE -Fh "$out\rt_path_probe.h" -Vn RT_PATH_PROBE "$PSScriptRoot\rt_path.cs_6_5.hlsl"
   Dxc -nologo -T cs_6_9 -E main -O3 @regir -D PATH_PROBE -D OPACITY_MICROMAPS -Fh "$out\rt_path_probe_omm.h" -Vn RT_PATH_PROBE_OMM "$PSScriptRoot\rt_path.cs_6_5.hlsl"
 }
+# The unified path tracing mode's stems (rt_d3d12.hpp UNIFIED_KERNELS): none in a player's helper yet (U1: no mode
+# kernel). UNIFIED_PT_CONTROL in RENODX_TW_CONTROL_DEFINES (tests only): its test route, an existing cheap kernel built with
+# -D UNIFIED_PT (rt_cache_resolve: no ray query in its DXIL, so no _omm twin), a lab stem outside the player's list.
+Remove-Item "$out\rt_unified_control.h" -ErrorAction SilentlyContinue
+if (($env:RENODX_TW_CONTROL_DEFINES -split ' ') -contains 'UNIFIED_PT_CONTROL') {
+  Dxc -nologo -T cs_6_5 -E main -O3 @regir -D UNIFIED_PT -Fh "$out\rt_unified_control.h" -Vn RT_UNIFIED_CONTROL "$PSScriptRoot\rt_cache_resolve.cs_6_5.hlsl"
+}
+# The unified mode's primary (RTXDI builds: the mode needs its DI; U2's verdict, ATN 12-06 / 12-08 Q25): rt_pt_primary
+# (rt_pt_primary.cs_6_5.hlsl), arm F (the DI initial fused) and arm A (rt_di_initial's pass after it: bridge v34 packs
+# the light surface after the trace), each in the lights' four permutations (rt_lights_di's), each with its OMM twin.
+$pt_arms = @(@('f', 'PT_DI_FUSED PATH_DI'), @('a', ''))
+$pt_lights = @(@('', ''), @('_torch', 'TORCH_IRRADIANCE'), @('_bounce', 'TORCHES_IN_BOUNCE'), @('_bounce_torch', 'TORCHES_IN_BOUNCE TORCH_IRRADIANCE'))
+Remove-Item "$out\rt_pt_primary_*.h" -ErrorAction SilentlyContinue
+if ($rtxdi_found) {
+  $pt_stems = @()
+  foreach ($arm in $pt_arms) {
+    foreach ($light in $pt_lights) { $pt_stems += , @("rt_pt_primary_$($arm[0])$($light[0])", "LIGHTS_DI $($arm[1]) $($light[1])") }
+  }
+  foreach ($pt in $pt_stems) {
+    $defines = $pt[1].Split(' ', [System.StringSplitOptions]::RemoveEmptyEntries) | ForEach-Object { '-D', $_ }
+    Dxc -nologo -T cs_6_5 -E main -O3 @regir @defines -Fh "$out\$($pt[0]).h" -Vn $pt[0].ToUpper() "$PSScriptRoot\rt_pt_primary.cs_6_5.hlsl"
+    Dxc -nologo -T cs_6_9 -E main -O3 @regir @defines -D OPACITY_MICROMAPS -Fh "$out\$($pt[0])_omm.h" -Vn "$($pt[0].ToUpper())_OMM" "$PSScriptRoot\rt_pt_primary.cs_6_5.hlsl"
+  }
+}
 # RENODX_TW_REFERENCE_BUILD set: the reference build's passes too (rt_reference.hlsli, tests only; a player's helper has none).
 $reference_passes = @('accumulate', 'census', 'digest', 'group', 'paths', 'reflect', 'state')
 foreach ($pass in $reference_passes) { Remove-Item "$out\rt_reference_$pass.h" -ErrorAction SilentlyContinue }
