@@ -1696,6 +1696,16 @@
   tool10, addq, utl2, stg, r1554p, f1548). [ ] coord: R-1547 fix round (Opus High). [ ] coord: GPU wave 2 from
   gpuq_1209 section 9. [ ] coord: plan rows for gpuq section 7 gaps. [ ] coord: tell r1554p when x87bench is free.
   [ ] ATN: cpuq Q1-Q10 + gpuq Q1-Q6.
+- [x] 08:50 ATN (Ultra, no limit): picks OK: pools into b11 with key pairs, lane P split in two worktrees, GPU game
+  steps ride b11 + ONE trimmed GPU batch after; b11 IS the batch -> trim it extremely; keep the GPU lock busy.
+  Still his: Steam unattended (Q8), hang window 11:00, cpuq Q4-Q7 / Q9 / Q10, gpuq Q3-Q6, G1 warm-up lifetimes.
+- [x] 09:15 in: G1 v2 (aa / ssr UNJUDGED, end-position warm-up effect), fk1 v2 / v3 2 MUST, fk2 R-1600 5 MUST + R-1596
+  1 MUST, rv2s 1 MUST (-> c8), addq blocked -> keys ParallelNodeClears / ListWarm in c8, w9fix ruling = merge off.
+  37 new plan rows R-1603..R-1639 (gpuq section 7 gaps). Running: fix rounds R-1547 / R-1548 / R-1552 + v2 / v3
+  (alloc) / R-1600 (r1600) / R-1596; GPU wave 2 (14 agents: gp14, gu2, g117, d1558, g1537, g930, gref, g851, gop,
+  g1557, gq1, gq2, grefl, g891); habm, addq, clsk; CPU rv2, tool10, utl2, stg, r1554p, c6, nrdfix, gpudk2.
+  [ ] coord: ts_1204 -> atn-mods has a conflict (test files), merge by hand later. [ ] ATN: stale worktree
+  .claude\worktrees\h1m_ holds local helper_ab_1201 (clean, since 12-06): remove it?
 
 ## Working with ATN
 - Very short answers, short code comments. Deliver changed files as a zip in `C:\Users\arshi\Downloads` (game folder
