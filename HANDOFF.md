@@ -1716,6 +1716,10 @@
   R-478 run_r478.ps1 runs beside it (shared). Quiet CPU benches: coord_\quiet_bench_1209.txt (R-1554 B-1 first) for
   the first quiet window. In: R-1547 FIX2 (re-check pair running), R-1548 Sonnet CLOSED (Opus running), R-1554 prep
   READY. [ ] coord: run quiet_bench_1209.txt in a quiet window before c10.
+- [x] 07:30 hab merges pushed (5391278be: R-752 closed, w1_thc, w9fix off); local hab fast-forwarded. clsk_1209:
+  11 stale rows closed (R-681 / 682 / 103 / 704 / 691 / 065 / 030 / 841 / 849 / 769 / 757), R-664 / 406 / 032 moved to
+  12.12, notes on R-1022 / 680 / 830 / 012 / 157 / 068. R-1596 FIX1 (re-check pair running); d_c1549 / d_c1550 /
+  d_r1599 synced (dsync).
 
 ## Working with ATN
 - Very short answers, short code comments. Deliver changed files as a zip in `C:\Users\arshi\Downloads` (game folder
