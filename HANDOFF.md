@@ -1601,7 +1601,7 @@
 - [x] 01:19 R-1595 V2 READY, small gain (alloc_1208; d_r1595_1208.md 3907fbcf): vegetation pool <= 0.19 ms/f gross,
   0.06-0.15 net (the ~0.6 was the whole shared pool); both censuses clean; the 4000 pool (0x31aa610, 0.79 ms/f, E
   0.52-0.62, no dispatch) = v3 candidate; option A entry hook 0 FORMS; own CPU-page key; code Fable Medium 95 / 190.
-  [ ] alloc_1208v2s Sonnet High check running. [ ] Fable critic after the switch. [x] ATN Q-B1..Q-B3 (01:32 'Your picks sound great'): option A (pick A),
+  [x] alloc_1208v2s Sonnet High check: GO WITH 3 MUST (ctor / dtor ranges, ELEM scan shape, VD-1 split); [ ] FIX1 after v3 (alloc_1208). [ ] Fable critic after the switch. [x] ATN Q-B1..Q-B3 (01:32 'Your picks sound great'): option A (pick A),
   v3 for the 4000 pool next (yes), default on once T-1595 shows a gain (yes).
 - [x] 01:21 R-876 tooling fixed, NOT RUN (r876_1209; s1's bench held the PC): job 8 now on harness 7cd89216 (helper's
   rev, include handler) + the helper's shader tree; dry run exit 0. [ ] coord's waiter (bg brdbu9nrw) starts job 8 when
