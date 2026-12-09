@@ -1865,6 +1865,8 @@
 
 - 12-09 19:51 coord: R-1536 + nrdlook merged into helper_ab_1201 and pushed (8e7c9d349; helper compiled clean, temp worktree removed). M6-U2rb trimmed PASS -> U2's gate complete on the old hab, but U2 now conflicts with hab 8e7c9d349 (rt_d3d12.hpp, rt_trace.cs_6_5.hlsl): an Opus High merge + W0 on the final tip after the pause (start list, R-799 / R-1542). ATN may restart the PC at a clean break (memory feedback_pc_restart_allowed).
 
+- 12-09 20:06 coord: R-907 part A DONE (r907a_1209 0589a1d74 + 71153bf91, pushed): 19 add-ons build, WARP tests PASS, 36 / 36 mutants, GPU job PASS on the 5090 (amd64 + Ryse, x86). Reviews after the pause; merges after b11. GPU queue empty.
+
 ## Working with ATN
 - Very short answers, short code comments. Deliver changed files as a zip in `C:\Users\arshi\Downloads` (game folder
   at the zip root). Never push upstream. ATN tests in game and sends `ReShade.log` (next to `Ryse.exe`).
