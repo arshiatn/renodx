@@ -21,9 +21,10 @@
 // - Water (the material flag 4, written again at the reflection pass, after it is drawn: rt_core.hpp Reflections): no
 //   diffuse albedo, water's specular albedo, nearly smooth (its own gloss there is no roughness; Softer Water
 //   Reflections: at least g_water_roughness). Its specular albedo: F0 0.02 (src: the game's ocean PS 0x2BD79C89, its
-//   specular terms 0.02 + a lobe; water's (1.33 - 1)^2 / (1.33 + 1)^2 = 0.020), as the constant; TW_RR_WATER_FRESNEL
-//   (R-1565's test build aa_rr_guides_water_fresnel, the test key [Total War] TestWaterRrFresnel; the look open, R-840)
-//   pre-integrates it as every other surface's (RRG 4.2.1's EnvBRDFApprox2 at water's roughness and this view).
+//   specular terms 0.02 + a lobe; water's (1.33 - 1)^2 / (1.33 + 1)^2 = 0.020); the default passes it as a constant;
+//   TW_RR_WATER_FRESNEL (R-1565's test build aa_rr_guides_water_fresnel, the test key [Total War] TestWaterRrFresnel;
+//   the look open, R-840) pre-integrates it as every other surface's (RRG 4.2.1's EnvBRDFApprox2 at water's roughness
+//   and this view).
 #include "./rr_specular.hlsli"
 
 // The material flag that marks water (gbuffer_material's alpha x 255); 0u: none (an includer whose water never enters the
@@ -31,6 +32,8 @@
 #ifndef TW_RR_WATER_FLAG
 #define TW_RR_WATER_FLAG 4u
 #endif
+
+static const float WATER_F0 = 0.02f;
 
 Texture2D<float4> gbuffer_normal : register(t0);    // world normal x 0.5 + 0.5, gloss
 Texture2D<float4> gbuffer_colour : register(t1);    // albedo (gamma 2), specular reflectance
@@ -46,6 +49,9 @@ cbuffer guides_camera : register(b0) {
   float g_water_roughness;       // GuidesCamera::water_roughness (0: 0.03)
   uint g_reflection_squared_lobe;  // GuidesCamera::reflection_squared_lobe (1: Squared Lobe)
 };
+
+// Water's linear roughness, the same in its roughness guide and its Fresnel (Softer Water Reflections: at least this).
+float WaterRoughness() { return max(0.0300061f, g_water_roughness); }
 
 [numthreads(8, 8, 1)]
 void main(uint3 id : SV_DispatchThreadID)
@@ -68,11 +74,11 @@ void main(uint3 id : SV_DispatchThreadID)
   const float4 on_ray = mul(float4(uv * float2(2.f, -2.f) + float2(-1.f, 1.f), 0.5f, 1.f), g_inverse_view_projection);
   const float n_dot_v = dot(world_normal, normalize(g_camera_position - on_ray.xyz / on_ray.w));
 #ifdef TW_RR_WATER_FRESNEL
-  const float3 water_specular = RrSpecularAlbedo((float3)0.02f, max(0.0300061f, g_water_roughness), n_dot_v);
+  const float3 water_specular = RrSpecularAlbedo((float3)WATER_F0, WaterRoughness(), n_dot_v);
 #else
-  const float3 water_specular = (float3)0.02f;
+  const float3 water_specular = (float3)WATER_F0;
 #endif
   specular_albedo[id.xy] = float4(sky ? (float3)0.f : (water ? water_specular : RrSpecularAlbedo(colour.a * material.rgb, linear_roughness, n_dot_v)), 1.f);
   normals[id.xy] = float4(world_normal, 0.f);
-  roughness[id.xy] = sky ? 0.f : (water ? max(0.0300061f, g_water_roughness) : linear_roughness);
+  roughness[id.xy] = sky ? 0.f : (water ? WaterRoughness() : linear_roughness);
 }

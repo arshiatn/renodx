@@ -813,8 +813,7 @@ inline bool PrepareDevice(ID3D11Device* device) {
                                       .BindFlags = D3D11_BIND_CONSTANT_BUFFER};
   const D3D11_BUFFER_DESC guides_camera_desc = {.ByteWidth = sizeof(GuidesCamera), .Usage = D3D11_USAGE_DEFAULT,
                                                 .BindFlags = D3D11_BIND_CONSTANT_BUFFER};
-  // [Total War] TestWaterRrFresnel=1 (R-1565, a test key: ReShade.ini only, off; Attila's add-on alone, the others lack
-  // its build): Ray Reconstruction's guides with water's Fresnel (aa_rr_guides_water_fresnel), read at the device's start.
+  // R-1565's test key (ReShade.ini only; the other add-ons lack the variant's build), read at the device's start.
 #if __has_include(<embed/aa_rr_guides_water_fresnel.h>)
   bool water_fresnel = false;
   reshade::get_config_value(nullptr, "Total War", "TestWaterRrFresnel", water_fresnel);
