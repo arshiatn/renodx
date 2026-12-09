@@ -1609,7 +1609,7 @@
 - [x] 01:22 R-1600 READY (r1600_1208; d_r1600_1208.md 443c08f3): Sol's soldier sort is already a stable radix (the
   -3..-5 ms/f premise was wrong); soldiers 6.9 of 7.8 ms/f G0 have no route without his code -> Sol note; rigid parts R5
   (4 call windows -> our stable sort, 0 FORMS, -0.25..-0.36 ms/f maxed) + R5b PerfFix's 3 lists (-0.3..-0.45); CPU row
-  'Faster Object List Sort (restart)'; code c17 after c16. [ ] r1600_1208s Sonnet High check running. [ ] Fable critic
+  'Faster Object List Sort (restart)'; code c17 after c16. [x] r1600_1208s Sonnet High check: GO WITH 1 MUST (held range vs R-1596's generator). [ ] Fable critic
   after the switch. [x] ATN Q-S1..Q-S3 (01:30, picks; Sol text rewritten clear, Claude's voice): Sol note now (pick yes; text in r1600_1208\handback.md, pasted to ATN), R5 after
   c16 (yes), R5b in the same switch + commit (yes).
 - [ ] 01:34 R-1602 NEW (the 4000 pool v3, ATN Q-B2): alloc_1208 resumed for its design (Opus xHigh, 45 / 90 min,
@@ -1628,8 +1628,11 @@
 - [x] 01:34 R-876 BAR FAIL x2 (valid run, noise 0.10): NRD sun +1.273 ms whole frame (bar <= +0.3), NRD grass +3.913 ms
   (bar <= +0.3); bar unchanged. [ ] ATN told with numbers. [ ] Opus diagnosis of NRD's cost queued under the cap.
 - [x] 01:33 R-1602 READY (alloc_1208 v3; d_r1602_1209.md c7bb5fa0): 4000 pool, rigid + decal, E 0.52-0.62 ms/f, entry
-  hook 0x33937a0, 0 FORMS, order v1 -> v3 -> v2, code Fable Medium 120 / 240. [ ] Sonnet check + Fable critic queued.
+  hook 0x33937a0, 0 FORMS, order v1 -> v3 -> v2, code Fable Medium 120 / 240. [ ] r1602s_1209 Sonnet check running (01:37). [ ] Fable critic queued.
   [ ] ATN Q-C1..Q-C3: decal list too (pick yes), order v1, v3, v2 (yes), bars on W3R + an LR2 pair recorded (yes).
+- [x] 01:37 Sol note corrected after r1600_1208s (the byte-repeat claim is unmeasured for soldier keys; guess now 20-50 %):
+  r1600_1208\sol_msg_1209_claude.txt 1,602 chars (v1 kept). [ ] ATN told to use the corrected text. Queue under the cap
+  (2 any + 1 Sonnet): R-1599 FIX1, R-1595 v2 FIX1, R-1600 FIX1, NRD cost diagnosis (R-876), Fable critics.
 
 ## Working with ATN
 - Very short answers, short code comments. Deliver changed files as a zip in `C:\Users\arshi\Downloads` (game folder
