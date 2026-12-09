@@ -1903,6 +1903,8 @@
 
 - [ ] 12-10 00:40 coord (owner: coord): all 10 Opus / Sonnet reviews done (results in R-1542 / R-876 / R-799 / R-1547 / R-1548). FIX FIRST: wflip (R-948 placed counter) and nrdfix (R-876 lab-arm macro, one line). Fix rounds after the restart: helper (nrdfix MUST, SER-off greying, Grass Shadow Fix NRD gate, U2 scene row, NRD_lean fallback) and wflip; re-pin smoke_ab.ps1. Fable rvnrdf + rvu2f re-running (ATN 00:30). c12c brief = H1 + H2 + H3 (done). ATN restarts after the reviews.
 
+- 12-10 01:05 coord: both Fable re-runs done. rvu2f APPROVE 0/0/3 (U2 merge: 3 of 3 APPROVE). rvnrdf APPROVE 0/3/4 (SER silently off; reflections' tail reach; SwapStem vs twins) + Tales hidden-key list lacks the 3 new rows; it disputes rvnrds' grass NRD gate (NearestBlocker returns without NRD_SUN): the helper fix round checks before changing. Every planned review is done; only r907fx still runs.
+
 ## Working with ATN
 - Very short answers, short code comments. Deliver changed files as a zip in `C:\Users\arshi\Downloads` (game folder
   at the zip root). Never push upstream. ATN tests in game and sends `ReShade.log` (next to `Ryse.exe`).
