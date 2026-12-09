@@ -34,14 +34,22 @@ constexpr uint32_t RT_DRAWN = 16384;
 constexpr uint32_t RT_ATLAS_SIZE = 512;
 constexpr uint32_t RT_ATLAS_SLICES = 256;
 // Local lights' shadows (v9): at most this many lights a request (a bit each in the lit mask); v31: RT_ALL_LIGHTS, each
-// 8 x 8 tile of the mask its own RT_MAX_LIGHTS (their list in the mask's rows from rt_light_tile_row on).
+// 8 x 8 tile of the mask its own RT_MAX_LIGHTS (their list in the mask's rows from rt_light_tile_row on); R-930: its own
+// RT_TILE_LIGHTS in a mask of LightMaskWidth x LightMaskHeight.
 constexpr uint32_t RT_MAX_LIGHTS = 32;
 constexpr uint32_t RT_ALL_LIGHTS = 128;
+constexpr uint32_t RT_TILE_LIGHTS = 64;
 // The lit mask's tiles (v31): a tile's RT_MAX_LIGHTS lights a byte each (RT_NO_LIGHT past the last), its eight words at
 // column tile x * 4 + (word & 3), row rt_light_tile_row + tile y * 2 + (word >> 2); the mask that many rows taller.
 constexpr uint32_t RT_LIGHT_TILE = 8;
 constexpr uint32_t RT_NO_LIGHT = 0xFF;
 constexpr uint32_t LightTileRows(uint32_t height) { return ((height + RT_LIGHT_TILE - 1) / RT_LIGHT_TILE) * 2; }
+// R-930 (RT_TILE_LIGHTS, the helper's rt_light_tiles.hlsli): the mask (and the helper's light histories) wide enough for a
+// tile's words 8-15 beside its words 0-7 (the same rows, half the width further right), and below the tiles' rows a plane
+// of the pixels' bits 32-63. A mask of the textures' size + LightTileRows (an older addon's): RT_MAX_LIGHTS a tile.
+// ours: the tile area's unused right half for the words, so the cost is one plane (3 x 33 MB at 4K: mask + 2 histories).
+constexpr uint32_t LightMaskWidth(uint32_t width) { return ((width + RT_LIGHT_TILE - 1) / RT_LIGHT_TILE) * RT_LIGHT_TILE; }
+constexpr uint32_t LightMaskHeight(uint32_t height) { return height + LightTileRows(height) + height; }
 // Shared::rt_light_kinds (v32): the falloff of the game's point-light shader that drew each sent light, over its distance
 // d and reach r.
 constexpr uint8_t RT_LIGHT_SMOOTH = 0;  // (1 - d / r)^2 (older addons: every light)

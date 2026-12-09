@@ -1205,7 +1205,7 @@ inline bool Prepare(ID3D11Device* native_device, UINT width, UINT height, bool g
                             && make(DXGI_FORMAT_R8_UNORM, &bridge.rt_ambient, &shared.rt_ambient)
                             && make(DXGI_FORMAT_R11G11B10_FLOAT, &bridge.rt_light, &shared.rt_light)
                             && make(DXGI_FORMAT_R16G16B16A16_FLOAT, &bridge.rt_bounce, &shared.rt_bounce)
-                            && make(DXGI_FORMAT_R32_UINT, &bridge.rt_light_mask, &shared.rt_light_mask, width, height + LightTileRows(height))
+                            && make(DXGI_FORMAT_R32_UINT, &bridge.rt_light_mask, &shared.rt_light_mask, LightMaskWidth(width), LightMaskHeight(height))
                             && make(DXGI_FORMAT_R8_UNORM, &bridge.rt_fog, &shared.rt_fog, (width + 3) / 4, (height + 3) / 4)
                             && make(DXGI_FORMAT_R16G16B16A16_FLOAT, &bridge.rt_fog_lights, &shared.rt_fog_lights, (width + 3) / 4, (height + 3) / 4)
                             && make(DXGI_FORMAT_R8G8B8A8_UNORM, &bridge.rt_tint, &shared.rt_tint)

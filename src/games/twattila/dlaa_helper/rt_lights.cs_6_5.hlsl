@@ -6,9 +6,9 @@
 // The Total War ray tracing's local light shadows (bridge v9; dlaa_helper/rt_d3d12.hpp), a pass after the trace: from
 // each render pixel's world position a ray toward each light within reach (hard shadows, the rays stopping short of the
 // light's own fixture). Up to 128 lights (bridge v31): each 8 x 8 tile (a group) lists the first 32 its pixels reach in
-// the addon's order (by importance), bit i of light_mask the list's light i (lit or out of reach); the lists in the
-// mask's rows from light_tile_row down (rt_local_lights.hlsli: tile (x, y)'s 8 words at column x * 4 + (word & 3), row
-// light_tile_row + y * 2 + (word >> 2), a light's index a byte each, 0xFF past the end). light_tile_row 0 (an addon
+// the addon's order (by importance; R-930: 64 where the mask has its high plane, a pixel's bits 32-63 there), bit i of
+// light_mask the list's light i (lit or out of reach); the lists in the mask's rows from light_tile_row down
+// (rt_light_tiles.hlsli TileWord, a light's index a byte each, 0xFF past the end). light_tile_row 0 (an addon
 // before v31, at most 32 lights): the lights' own order. With more lights in reach than LIGHT_RAYS_ALWAYS +
 // LIGHT_RAYS_TURNS (a burning city: each light every pixel reaches cost ~0.18 ms at 4K) the list's first are traced
 // every frame and the others in turns; one not traced keeps the last trace's bit where it saw the same surface
@@ -44,6 +44,13 @@ static const float RATIO_SPREAD = 0.1f;
 // pixel cost 2.6 ms at 4K against the bits' 1.9).
 static const uint RATIO_SPREAD_LIGHTS = 3u;
 
+// A pixel's 64 slot bits into `texture` (light_mask or a light history): bits 32-63 in the high plane when the tiles list
+// more than WORD_SLOTS. ours: a function (HLSL has no lambdas) for main's four stores.
+void StoreSlots(RWTexture2D<uint> texture, uint2 pixel, uint2 slots, uint tile_lights) {
+  texture[pixel] = slots.x;
+  if (tile_lights > WORD_SLOTS) texture[MaskHighWord(pixel)] = slots.y;
+}
+
 // Whether a ray from `from` reaches local light `light`, stopping LIGHT_CLEARANCE short of its lamp; `soft`: to a point of
 // its disk (light_size), picked by `pixel` and `index` (rt_scene.hlsli DIM_LIGHT_DISK's). Kind A (D-3 O-2, R-710):
 // OCCLUDED_KIND_A.
@@ -68,6 +75,11 @@ void main(uint3 id : SV_DispatchThreadID, uint3 group : SV_GroupID, uint index :
   const bool surface = position.w > 0.f;
   const uint count = min(light_count, 128u);
   const bool tiled = light_tile_row != 0u;
+  // R-930: TILE_LIGHTS where the mask has its high plane (dlaa_bridge.h LightMaskHeight), else WORD_SLOTS (an older addon's
+  // mask, or no tiles).
+  uint mask_width, mask_height;
+  light_mask.GetDimensions(mask_width, mask_height);
+  const uint tile_lights = (tiled && mask_height > MaskHighWord(0u).y) ? TILE_LIGHTS : WORD_SLOTS;
   SceneRayFlags();
   // Lights out of reach or behind a planar surface keep their bit: their own shading leaves those pixels dark (at
   // corners, cracks and edges the normal from the depth can be wrong: traced).
@@ -88,33 +100,34 @@ void main(uint3 id : SV_DispatchThreadID, uint3 group : SV_GroupID, uint index :
     TileReach(reached);
   }
   GroupMemoryBarrierWithGroupSync();
-  TileList(index, count, tiled);
+  TileList(index, count, tiled, tile_lights);
   GroupMemoryBarrierWithGroupSync();
   const uint parity_written = (path_flags & PATH_AMBIENT_PARITY) != 0u ? 0u : 1u;
-  if (tiled && index < 8u) {
+  if (tiled && index < tile_lights / 4u) {
     light_mask[TileWord(group.xy, index)] = tile_list[index];
     light_history[parity_written][TileWord(group.xy, index)] = tile_list[index];
   }
 #if defined(LIGHTS_DI)
-  // The listed lights (after TileList's barrier): tile_reach with only its first TILE_LIGHTS set bits (without tiles the
-  // first TILE_LIGHTS lights).
+  // The listed lights (after TileList's barrier): tile_reach with only its first tile_lights set bits (without tiles the
+  // first tile_lights lights).
   if (index == 0u) di_members[group.xy] = uint4(tile_members[0], tile_members[1], tile_members[2], tile_members[3]);
 #endif
   if (!inside) return;
   if (!surface) {
 #if defined(TORCHES_IN_BOUNCE)
     // (Torch and Fire Shadows from the Light Bounce: the words are ratios, 1 here.)
-    light_mask[id.xy] = ((flags & (LIGHTS_IN_BOUNCE | LIGHT_RATIO)) == (LIGHTS_IN_BOUNCE | LIGHT_RATIO)) ? asuint(1.f) : 0xFFFFFFFFu;
+    StoreSlots(light_mask, id.xy, uint2(((flags & (LIGHTS_IN_BOUNCE | LIGHT_RATIO)) == (LIGHTS_IN_BOUNCE | LIGHT_RATIO)) ? asuint(1.f) : 0xFFFFFFFFu, 0xFFFFFFFFu),
+               tile_lights);
 #else
-    light_mask[id.xy] = 0xFFFFFFFFu;
+    StoreSlots(light_mask, id.xy, 0xFFFFFFFFu, tile_lights);
 #endif
     return;
   }
   const uint size = tile_size;
-  uint reached_slots = 0u;  // bit s: the pixel reaches the list's light s
+  uint2 reached_slots = 0u;  // slot bit s (SlotBit): the pixel reaches the list's light s
   [loop]
   for (uint slot = 0u; slot < size; ++slot) {
-    if (SetBit(reached, ListLight(slot)) != 0u) reached_slots |= 1u << slot;
+    if (SetBit(reached, ListLight(slot)) != 0u) reached_slots = WithSlot(reached_slots, slot);
   }
 #if defined(LIGHTS_DI)
   // Path-Traced Torch Light (the LIGHTS_DI build, a trace that runs the DI passes): a pixel reaching more than
@@ -124,9 +137,9 @@ void main(uint3 id : SV_DispatchThreadID, uint3 group : SV_GroupID, uint index :
   // do not apply). Without the game's HDR state this frame (the sun texel's w not written yet) no pixel is DI. With Torch
   // and Fire Shadows from the Light Bounce (rt_lights_di_bounce) the word 0 is the ratio 0 for the listed lights alike
   // (rt_local_lights.hlsli: the unlisted keep the game's shadow maps); that bounce leaves these lights out.
-  if (countbits(reached_slots) > LIGHT_RAYS_ALWAYS && DiShadedFrame()) {
-    light_mask[id.xy] = 0u;
-    light_history[parity_written][id.xy] = DI_PIXEL_WORD;
+  if (countbits(reached_slots.x) + countbits(reached_slots.y) > LIGHT_RAYS_ALWAYS && DiShadedFrame()) {
+    StoreSlots(light_mask, id.xy, 0u, tile_lights);
+    StoreSlots(light_history[parity_written], id.xy, uint2(DI_PIXEL_WORD, 0u), tile_lights);
 #if defined(TORCH_IRRADIANCE)
     // ours: a DI pixel's torch light 0 (alpha 0: not listed), so the paths' hits there take T2 (pd4r_ S6), never a
     // stale T1 value.
@@ -144,11 +157,11 @@ void main(uint3 id : SV_DispatchThreadID, uint3 group : SV_GroupID, uint index :
   // Torch and Fire Light in the Light Bounce (only this TORCHES_IN_BOUNCE build: the other is helper110's to the byte):
   // the paths' lights dark for the game's light shaders, untraced (their light, shadowed, comes with the bounce); their
   // kept bits stay lit (never read: the helper drops this history at a switch).
-  uint bounce_slots = 0u;
+  uint2 bounce_slots = 0u;
   if ((flags & LIGHTS_IN_BOUNCE) != 0u) {
     [loop]
     for (uint slot = 0u; slot < size; ++slot) {
-      if (((reached_slots >> slot) & 1u) != 0u && ListLight(slot) < BOUNCE_LIGHTS) bounce_slots |= 1u << slot;
+      if (SlotBit(reached_slots, slot) != 0u && ListLight(slot) < BOUNCE_LIGHTS) bounce_slots = WithSlot(bounce_slots, slot);
     }
     reached_slots &= ~bounce_slots;
   }
@@ -160,19 +173,19 @@ void main(uint3 id : SV_DispatchThreadID, uint3 group : SV_GroupID, uint index :
   // Where the addon's light shaders read them (LIGHTS_RATIO_BITS), a pixel no texel serves (a corner, crack or edge, not
   // seen by the last trace, none on its plane with light, or its texels' ratios RATIO_SPREAD apart: a shadow's edge or one
   // narrower than a texel) gets its own bits instead, each reached light traced, the word's top bit set
-  // (rt_local_lights.hlsli; its list's light 31 reads that bit: lit): one ratio for all its lights from rays weighted by
-  // the normal from the depth went dark there. The rays stay near the bits' (the row is the faster choice; Nsight at 4K,
+  // (rt_local_lights.hlsli; its list's light 31 reads that bit: lit; lights 32-63 the high word's): one ratio for all its
+  // lights from rays weighted by the normal from the depth went dark there. The rays stay near the bits' (the row is the faster choice; Nsight at 4K,
   // the harness with 8 lights at every pixel: 6.1 ms against the bits' 2.7): the spread's only with at most
   // RATIO_SPREAD_LIGHTS of the pixel's lights in the bounce, the others' with at most LIGHT_RAYS_ALWAYS +
   // LIGHT_RAYS_TURNS; more keep the texels' ratio as before (all faces counted). Else 1: the game's light unshadowed.
   if ((flags & (LIGHTS_IN_BOUNCE | LIGHT_RATIO)) == (LIGHTS_IN_BOUNCE | LIGHT_RATIO)) {
-    const uint bounce_count = countbits(bounce_slots);
+    const uint bounce_count = countbits(bounce_slots.x) + countbits(bounce_slots.y);
     const bool own_bits = (lights_in_bounce & LIGHTS_RATIO_BITS) != 0u && bounce_count <= LIGHT_RAYS_ALWAYS + LIGHT_RAYS_TURNS;
     const float spread_most = (bounce_count <= RATIO_SPREAD_LIGHTS) ? RATIO_SPREAD : 1.f;
     float2 sum = 0.f;
     float2 spread = float2(1.f, 0.f);  // the lowest and highest ratio of the texels counted
     uint2 seen_pixel;
-    if ((planar || !own_bits) && bounce_slots != 0u && (lights_in_bounce & LIGHTS_RATIO_VALID) != 0u && (path_flags & PATH_AMBIENT_HISTORY) != 0u
+    if ((planar || !own_bits) && any(bounce_slots != 0u) && (lights_in_bounce & LIGHTS_RATIO_VALID) != 0u && (path_flags & PATH_AMBIENT_HISTORY) != 0u
         && bounce_scale != 0u && SeenByLastTrace(position.xyz, seen_pixel)) {
       const uint read_set = ((lights_in_bounce & LIGHTS_RATIO_SET) != 0u) ? 1u : 0u;
       const float seen_depth = LastTracePosition(seen_pixel).w;
@@ -202,31 +215,31 @@ void main(uint3 id : SV_DispatchThreadID, uint3 group : SV_GroupID, uint index :
         }
       }
     }
-    uint word = asuint(1.f);
+    uint2 word = uint2(asuint(1.f), 0xFFFFFFFFu);
     if (sum.y > 1e-8f && (!own_bits || spread.y - spread.x <= spread_most)) {
-      word = asuint(saturate(sum.x / sum.y));
-    } else if (own_bits && bounce_slots != 0u) {
+      word.x = asuint(saturate(sum.x / sum.y));
+    } else if (own_bits && any(bounce_slots != 0u)) {
       word = 0xFFFFFFFFu;
       [loop]
       for (uint slot = 0u; slot < size; ++slot) {
-        if (((bounce_slots >> slot) & 1u) != 0u && !LightRayReaches(ListLight(slot), light_origin, soft, id.xy, ListLight(slot) * 16u)) {
-          word &= ~(1u << slot);
+        if (SlotBit(bounce_slots, slot) != 0u && !LightRayReaches(ListLight(slot), light_origin, soft, id.xy, ListLight(slot) * 16u)) {
+          word &= ~WithSlot(0u, slot);
         }
       }
-      word |= 0x80000000u;
+      word.x |= 0x80000000u;
     }
-    light_mask[id.xy] = word;
-    light_history[parity_written][id.xy] = 0xFFFFFFFFu;
+    StoreSlots(light_mask, id.xy, word, tile_lights);
+    StoreSlots(light_history[parity_written], id.xy, 0xFFFFFFFFu, tile_lights);
 #if defined(TORCH_IRRADIANCE)
     torch_irradiance[id.xy] = 0.f;  // its lights the bounce's: T2
 #endif
     return;
   }
 #endif
-  uint traced = reached_slots;
-  uint lit = 0xFFFFFFFFu;
+  uint2 traced = reached_slots;
+  uint2 lit = 0xFFFFFFFFu;
   uint2 seen_pixel;
-  const uint reached_count = countbits(reached_slots);
+  const uint reached_count = countbits(reached_slots.x) + countbits(reached_slots.y);
 #if defined(LIGHTS_DI)
   const bool importance = false;
 #else
@@ -238,28 +251,29 @@ void main(uint3 id : SV_DispatchThreadID, uint3 group : SV_GroupID, uint index :
     // (a light's shadows change a block at a time); a light new to the list, or not in the last trace's list where it saw
     // the surface, is traced.
     const uint parity_read = 1u - parity_written;
-    const uint kept_bits = light_history[parity_read][seen_pixel];
+    const uint2 kept_bits = uint2(light_history[parity_read][seen_pixel],
+                                  (tile_lights > WORD_SLOTS) ? light_history[parity_read][MaskHighWord(seen_pixel)] : 0xFFFFFFFFu);
     // The last trace's lights there (by their place in its whole list: light_previous) and those it found blocked.
     uint4 known = uint4(0xFFFFFFFFu, 0u, 0u, 0u);
-    uint4 dark = uint4(~kept_bits, 0u, 0u, 0u);
+    uint4 dark = uint4(~kept_bits.x, 0u, 0u, 0u);
     if (tiled) {
       known = 0u;
       dark = 0u;
       [loop]
-      for (uint word = 0u; word < 8u; ++word) {
+      for (uint word = 0u; word < tile_lights / 4u; ++word) {
         const uint kept_lights = light_history[parity_read][TileWord(seen_pixel >> 3u, word)];
         [unroll]
         for (uint byte = 0u; byte < 4u; ++byte) {
           const uint previous = (kept_lights >> (byte * 8u)) & 0xFFu;
           if (previous == NO_LIGHT) continue;
           known = WithBit(known, previous);
-          if (((kept_bits >> ((word * 4u) + byte)) & 1u) == 0u) dark = WithBit(dark, previous);
+          if (SlotBit(kept_bits, (word * 4u) + byte) == 0u) dark = WithBit(dark, previous);
         }
       }
     }
     const uint turns = max((size + LIGHT_RAYS_TURNS - 1u - min(size, LIGHT_RAYS_ALWAYS)) / LIGHT_RAYS_TURNS, 1u);
     const uint phase = frame + (id.x >> 3) + ((id.y >> 3) * 7u);
-    uint chosen = 0u;
+    uint2 chosen = 0u;
     if (importance) {
       // Systematic picks along the lights' weights (a light that gives more than one step takes one ray).
       float total = 0.f;
@@ -267,7 +281,7 @@ void main(uint3 id : SV_DispatchThreadID, uint3 group : SV_GroupID, uint index :
       for (uint slot = 0u; slot < size; ++slot) {
         float3 direction;
         float light_distance;
-        if (((reached_slots >> slot) & 1u) != 0u) total += Luminance(LightArriving(ListLight(slot), light_origin, normal, direction, light_distance));
+        if (SlotBit(reached_slots, slot) != 0u) total += Luminance(LightArriving(ListLight(slot), light_origin, normal, direction, light_distance));
       }
       const float step = total / (float)LIGHT_IMPORTANCE_RAYS;
       float next = Random(uint4(id.xy >> 3u, frame, DIM_LIGHT_IMPORTANCE)) * step;
@@ -276,24 +290,24 @@ void main(uint3 id : SV_DispatchThreadID, uint3 group : SV_GroupID, uint index :
       for (uint slot = 0u; slot < size && total > 0.f; ++slot) {
         float3 direction;
         float light_distance;
-        if (((reached_slots >> slot) & 1u) == 0u) continue;
+        if (SlotBit(reached_slots, slot) == 0u) continue;
         running += Luminance(LightArriving(ListLight(slot), light_origin, normal, direction, light_distance));
         if (running > next) {
-          chosen |= 1u << slot;
+          chosen = WithSlot(chosen, slot);
           next += step * ceil((running - next) / step);
         }
       }
     }
-    uint kept_dark = 0u;  // the others the last trace found blocked
+    uint2 kept_dark = 0u;  // the others the last trace found blocked
     [loop]
     for (uint slot = 0u; slot < size; ++slot) {
       const uint light = ListLight(slot);
       LIGHT_PREVIOUS_WORDS(light, words, lane)
       const uint previous = LIGHT_PREVIOUS_BYTE(light, words, lane);
       if (previous == NO_LIGHT || SetBit(known, previous) == 0u || (!importance && (slot < LIGHT_RAYS_ALWAYS || (slot + phase) % turns == 0u))) {
-        chosen |= 1u << slot;
-      } else if (((chosen >> slot) & 1u) == 0u && SetBit(dark, previous) != 0u) {
-        kept_dark |= 1u << slot;
+        chosen = WithSlot(chosen, slot);
+      } else if (SlotBit(chosen, slot) == 0u && SetBit(dark, previous) != 0u) {
+        kept_dark = WithSlot(kept_dark, slot);
       }
     }
     traced = reached_slots & chosen;
@@ -328,7 +342,7 @@ void main(uint3 id : SV_DispatchThreadID, uint3 group : SV_GroupID, uint index :
                                  : InterleavedGradientNoise(float2(id.xy) + 37.f);
   [loop]
   for (uint slot = 0u; slot < size; ++slot) {
-    if (((traced >> slot) & 1u) == 0u) continue;
+    if (SlotBit(traced, slot) == 0u) continue;
     const uint light = ListLight(slot);
     uint reached_rays = 0u;
     [loop]
@@ -338,7 +352,7 @@ void main(uint3 id : SV_DispatchThreadID, uint3 group : SV_GroupID, uint index :
     }
     // A threshold for each light; one ray: none decides (no hash spent).
     if ((float)reached_rays <= ((white_noise && rays > 1u) ? Random(uint4(id.xy, frame, DIM_LIGHT_THRESHOLD + light)) : threshold) * (float)rays) {
-      lit &= ~(1u << slot);
+      lit &= ~WithSlot(0u, slot);
     }
   }
 #if defined(TORCH_IRRADIANCE)
@@ -353,20 +367,20 @@ void main(uint3 id : SV_DispatchThreadID, uint3 group : SV_GroupID, uint index :
   for (uint slot = 0u; slot < size; ++slot) {
     float3 direction;
     float light_distance;
-    if ((((reached_slots & lit) >> slot) & 1u) != 0u) torch += LightArriving(ListLight(slot), light_origin, normal, direction, light_distance);
+    if (SlotBit(reached_slots & lit, slot) != 0u) torch += LightArriving(ListLight(slot), light_origin, normal, direction, light_distance);
   }
   const uint reaching = tiled ? countbits(tile_reach[0]) + countbits(tile_reach[1]) + countbits(tile_reach[2]) + countbits(tile_reach[3]) : count;
 #if defined(TORCHES_IN_BOUNCE)
-  const bool listed = reaching <= TILE_LIGHTS && bounce_slots == 0u;
+  const bool listed = reaching <= tile_lights && all(bounce_slots == 0u);
 #else
-  const bool listed = reaching <= TILE_LIGHTS;
+  const bool listed = reaching <= tile_lights;
 #endif
   torch_irradiance[id.xy] = float4(torch, listed ? 1.f : 0.f);
 #endif
 #if defined(TORCHES_IN_BOUNCE)
-  light_mask[id.xy] = lit & ~bounce_slots;
+  StoreSlots(light_mask, id.xy, lit & ~bounce_slots, tile_lights);
 #else
-  light_mask[id.xy] = lit;
+  StoreSlots(light_mask, id.xy, lit, tile_lights);
 #endif
-  light_history[parity_written][id.xy] = lit;
+  StoreSlots(light_history[parity_written], id.xy, lit, tile_lights);
 }
