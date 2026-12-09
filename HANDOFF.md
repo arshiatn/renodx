@@ -1745,6 +1745,8 @@
 
 - 12-09 08:45 (real clock) coord: utils F1 / F2 FIX1 f34a37ba -> Opus + Sonnet re-checks; S0 table job (~54 min CPU) started.
 
+- 12-09 08:50 (real clock) coord: R-891 4K step Q judged (scorer PASS 34 / 34, iq-atn PASS, SHaRC PASS but weak bar); [ ] ATN: iq-raw FAIL 0.576 (better than the 0.672-0.742 bar; pick: FAIL stands, one-sided bar later); steps B / R / P still in the running job (coord waiter).
+
 ## Working with ATN
 - Very short answers, short code comments. Deliver changed files as a zip in `C:\Users\arshi\Downloads` (game folder
   at the zip root). Never push upstream. ATN tests in game and sends `ReShade.log` (next to `Ryse.exe`).
