@@ -2599,8 +2599,9 @@ int wmain(int argc, wchar_t** argv) {
   static_assert(std::ranges::find(CODE_PATCHES, LABEL_CELL_COPY_3064CFB, &CodePatch::label) + 1
                 == std::ranges::find(CODE_PATCHES, LABEL_CELL_COPY_3064D08, &CodePatch::label));
   // Whether the kernels' block an init placed (its slots lie behind the stubs) still stands: committed code. A block
-  // that was given back is free memory or, by now, someone else's data (Windows hands a freed address out again, to
-  // this test's own growing log for one): never memory that can be run.
+  // that was given back is free memory or, by now, someone else's data (Windows hands a freed address out again: the
+  // blocks sit at the top of the process's allocations, where its next one lands; which one was not traced): never
+  // memory that can be run.
   const auto kernels_stand = [&](uintptr_t memory) {
     uintptr_t entry = 0;
     std::memcpy(&entry, at(stubs_at(memory + game_code::LEAD_GAP_BYTES + stubs_bytes, 0)), sizeof(entry));

@@ -143,8 +143,9 @@ struct Placement {
   return std::memcmp(reinterpret_cast<const void*>(uintptr_t{SITE}), bytes.data(), bytes.size()) == 0;
 }
 
-// `target` into the site's slot; false when the slot could not be written. The slot is 8-aligned, and a move from
-// the stub to SITE_ONLY changes its low two bytes only (both lie in the one block).
+// `target` into the site's slot; false when the slot could not be written. The slot is 8-aligned, so the copy is one
+// 8-byte store; a move from the stub to SITE_ONLY changes bytes 0 and 1 only (the block is VirtualAlloc's: 64 KB-aligned
+// and smaller).
 [[nodiscard]] inline bool WriteSlot(const LoaderApi& api, uintptr_t slot, uintptr_t target) {
   DWORD close_error = 0;
   if (!WriteNearCode(reinterpret_cast<uint8_t*>(slot), {reinterpret_cast<const uint8_t*>(&target), sizeof(target)},
@@ -166,9 +167,10 @@ struct Placement {
 // CPU); that the stub is the game's code for every input is the tests' proof.
 // placement->in when the site is written, with the stub's line. One line otherwise, and nothing of the game's is
 // changed: the site or a held range is not the game's, no memory, no slot in a 32-bit displacement's reach, a refused
-// or failed write, a failed check. The one case that leaves our jump in the site without placement->in: a failed
-// check whose put-back the loader refuses; the slot then goes to the site's own two branches (SITE_ONLY), and where
-// even that write fails the line says so in capitals.
+// or failed write, a failed check. The cases that leave our jump in the site without placement->in: a write that left
+// neither the game's bytes nor ours (left as it is, the block kept), and a failed check whose put-back the loader
+// refuses; the slot then goes to the site's own two branches (SITE_ONLY), and where even that write fails the line
+// says so in capitals.
 // The site's bytes decide what was written, not the loader's answer.
 inline void Install(const LoaderApi& api, std::span<const uint8_t> stub, Placement* placement) {
   if (stub.size() > ENTER_OFFSET) {
