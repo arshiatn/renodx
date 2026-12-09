@@ -1245,6 +1245,7 @@ enum class PluginRow : uint8_t {
   SPRITE_SHADOWS = twattila::attila64_plugin::ROW_SPRITE_SHADOWS,
   NODE_CLEARS = twattila::attila64_plugin::ROW_NODE_CLEARS,
   LIST_WARM = twattila::attila64_plugin::ROW_LIST_WARM,
+  SOUND_GUARD = twattila::attila64_plugin::ROW_SOUND_GUARD,
   TWEAKS = 0xFE,
   NONE = 0xFF,
 };
@@ -1821,6 +1822,9 @@ float sprite_shadow_build_row = 0.f;
 // start, through the engine plugin (attila64_plugin_link::MirrorSwitch). On as the plugin's keys.
 float parallel_node_clears_row = 1.f;
 float list_warm_row = 1.f;
+// Sound Guard (the port only, on: a fix): the sound guard row's install key at the next start, through the engine plugin
+// (attila64_plugin_link::MirrorSwitch). On as the plugin's key.
+float sound_guard_row = 1.f;
 // The restart notes' text: UI 4K Mod Compatibility's, and the port's audio and Loader Frame Cap notes.
 constexpr const char* RESTART_NOW = "Restart the game now to apply this!";
 // Parallel Effect Update (Experimental, off): effect_update.hpp, the game's effect update on the worker pool. Parallel Effect Spawns
@@ -2493,6 +2497,8 @@ void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchain* swap
                                                    parallel_node_clears_row != 0.f);
       twattila::attila64_plugin_link::MirrorSwitch(twattila::attila64_plugin_link::RestartSwitch::LIST_WARM,
                                                    list_warm_row != 0.f);
+      twattila::attila64_plugin_link::MirrorSwitch(twattila::attila64_plugin_link::RestartSwitch::SOUND_GUARD,
+                                                   sound_guard_row != 0.f);
       // The scale rows' hooks, folded as the 32-bit hooks fold them (graphics_hooks.hpp OnUnitDistances, its battle
       // budget 1 until Big Battle Fix; engine_code.hpp's 1 / Model Detail squared); the other scales neutral.
       std::array<float, plugin::SCALE_COUNT> scales = plugin::NEUTRAL_SCALES;
@@ -3977,9 +3983,9 @@ void ConfigureAddon() {
                             },
                         },
                     });
-    // The restart-only on / off rows and their restart notes (the plugin reads their [Attila64Plugin.Values] keys at
-    // its init: attila64_plugin_link::MirrorSwitch): each shown while the plugin offers its row. The graphics preset
-    // buttons leave them alone.
+    // The restart-only on / off rows and their restart notes (the plugin reads their [Attila64Plugin.Values] keys, or
+    // the sound guard's install key, at its init: attila64_plugin_link::MirrorSwitch): each shown while the plugin
+    // offers its row or its install key keeps the row off. The graphics preset buttons leave them alone.
     struct SwitchRow {
       const char* key = nullptr;
       float* binding = nullptr;
@@ -3990,7 +3996,9 @@ void ConfigureAddon() {
       twattila::attila64_plugin_link::RestartSwitch restart_switch = twattila::attila64_plugin_link::RestartSwitch::COUNT;
     };
     const auto add_switch_row = [&cpu_rows, RESTART_TINT](const SwitchRow& row) {
-      const auto shown = [plugin_row = row.plugin_row] { return GameCodeRowShown(plugin_row); };
+      const auto shown = [plugin_row = row.plugin_row, restart_switch = row.restart_switch] {
+        return GameCodeRowShown(plugin_row) || twattila::attila64_plugin_link::SwitchKeptOff(restart_switch);
+      };
       cpu_rows.insert(cpu_rows.end(),
                       {
                           new renodx::utils::settings::Setting{
@@ -4044,6 +4052,16 @@ void ConfigureAddon() {
                    "Less CPU time per frame in big battles. Applies after a restart.",
         .plugin_row = PluginRow::LIST_WARM,
         .restart_switch = twattila::attila64_plugin_link::RestartSwitch::LIST_WARM,
+    });
+    add_switch_row({
+        .key = "SoundGuard",
+        .binding = &sound_guard_row,
+        .default_value = 1.f,
+        .label = "Sound Guard (restart)",
+        .tooltip = "Stops a crash when a huge battle runs out of sound memory.\n"
+                   "Applies after a restart.",
+        .plugin_row = PluginRow::SOUND_GUARD,
+        .restart_switch = twattila::attila64_plugin_link::RestartSwitch::SOUND_GUARD,
     });
     // Loader Frame Cap and its restart note, after the game code rows (restart-only: a v2 plugin reads it at the next
     // start).

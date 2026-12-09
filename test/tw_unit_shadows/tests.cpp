@@ -1106,6 +1106,16 @@ int main(int argc, char** argv) {
       logged.clear();
       CHECK(link::FindTweaks(options) && live.tweaks[0].value == nullptr && memory.tweaks[0].value == nullptr
             && !link::internal::tweaks_refused.load() && logged.empty());
+      // T12 (d_sound_1208): the sound guard row tried and refused raises no note (KNOWN_ROWS leaves it out); another
+      // known row refused beside it still does, and not once that row is offered.
+      values_block.rows_tried = plugin::RowBit(plugin::ROW_SOUND_GUARD);
+      CHECK(!link::OptionsRefused() && (link::internal::KNOWN_ROWS & plugin::RowBit(plugin::ROW_SOUND_GUARD)) == 0);
+      values_block.rows_tried |= plugin::RowBit(plugin::ROW_LIST_WARM);
+      CHECK(link::OptionsRefused());
+      values_block.rows_applied = plugin::RowBit(plugin::ROW_LIST_WARM);
+      CHECK(!link::OptionsRefused());
+      values_block.rows_tried = 0;
+      values_block.rows_applied = 0;
       // A v1 block: found, no values, no mirror writes.
       values_block.tweaks_status.store(plugin::TWEAKS_READY);
       values_block.bytes = static_cast<uint32_t>(plugin::BlockBytes(1));
@@ -1131,7 +1141,8 @@ int main(int argc, char** argv) {
           "/ unlisted / a range of another type none, the refused named once; an option with one refused: none of "
           "its values, nothing applied, its restart cell cleared: a saved key kept, no note); the mirror writes a changed key once with one line, clamped (top, "
           "NaN low, float top); plan 2.3's four pending cases; Loader Frame Cap pending / not pending; a bad key "
-          "rewritten; Tweaks=0 and a v1 block without values; Uninstall resets\n");
+          "rewritten; Tweaks=0 and a v1 block without values; T12 the sound guard refused: no note (another known "
+          "row: the note); Uninstall resets\n");
     }
     // 7e. The start files' reader (Sol's settings_get, S28 picker.c:54-70): the last line of a name counts, the name in
     //     either case and followed by '=', the value not trimmed and cut at CR / LF; no file or no line: none. The
@@ -1591,10 +1602,11 @@ int main(int argc, char** argv) {
       CHECK(!link::AnimationPagesPending());
       // The on / off switch keys (MirrorSwitch, their rows offered), read once as the plugin reads them:
       // SpriteShadowBuild on only at exactly 1 (0x1 and +1 are 1; 2 and 0X1, no such prefix, are not), ParallelNodeClears
-      // and ListWarm on when absent or any number but 0 (text and 0X1 read as 0). The row against this start's is
-      // written as a plain number with one line and pending; back at this start's, written again and not pending.
+      // and ListWarm on when absent or any number but 0 (text and 0X1 read as 0), SoundGuard (the row's install key in
+      // [Attila64Plugin]) the same way. The row against this start's is written as a plain number with one line and
+      // pending; back at this start's, written again and not pending.
       const auto switch_bits = plugin::RowBit(plugin::ROW_SPRITE_SHADOWS) | plugin::RowBit(plugin::ROW_NODE_CLEARS)
-                               | plugin::RowBit(plugin::ROW_LIST_WARM);
+                               | plugin::RowBit(plugin::ROW_LIST_WARM) | plugin::RowBit(plugin::ROW_SOUND_GUARD);
       scale_block.rows_applied |= switch_bits;
       scale_block.rows_tried |= switch_bits;
       const auto switch_key = [](const std::string& entry) {
@@ -1619,6 +1631,7 @@ int main(int argc, char** argv) {
       constexpr auto SPRITE = link::RestartSwitch::SPRITE_SHADOW_BUILD;
       constexpr auto NODE = link::RestartSwitch::PARALLEL_NODE_CLEARS;
       constexpr auto WARM = link::RestartSwitch::LIST_WARM;
+      constexpr auto SOUND = link::RestartSwitch::SOUND_GUARD;
       for (const auto& [restart_switch, name, text, on_at_start] : std::initializer_list<SwitchCase>{
                {SPRITE, "SpriteShadowBuild", nullptr, false}, {SPRITE, "SpriteShadowBuild", "1", true},
                {SPRITE, "SpriteShadowBuild", "0x1", true}, {SPRITE, "SpriteShadowBuild", "+1", true},
@@ -1626,8 +1639,10 @@ int main(int argc, char** argv) {
                {NODE, "ParallelNodeClears", nullptr, true}, {NODE, "ParallelNodeClears", "0", false},
                {NODE, "ParallelNodeClears", "2", true}, {NODE, "ParallelNodeClears", "+1", true},
                {NODE, "ParallelNodeClears", "0X1", false}, {NODE, "ParallelNodeClears", "abc", false},
-               {WARM, "ListWarm", nullptr, true}, {WARM, "ListWarm", "0", false}, {WARM, "ListWarm", "0x1", true}}) {
-        const std::string entry = std::string("Attila64Plugin.Values|") + name;
+               {WARM, "ListWarm", nullptr, true}, {WARM, "ListWarm", "0", false}, {WARM, "ListWarm", "0x1", true},
+               {SOUND, "SoundGuard", nullptr, true}, {SOUND, "SoundGuard", "0", false}, {SOUND, "SoundGuard", "2", true},
+               {SOUND, "SoundGuard", "abc", false}}) {
+        const std::string entry = std::string(restart_switch == SOUND ? "Attila64Plugin|" : "Attila64Plugin.Values|") + name;
         switch_start(entry, text);
         link::MirrorSwitch(restart_switch, !on_at_start);
         CHECK(switch_key(entry) == (on_at_start ? "0" : "1") && logged.size() == 1
@@ -1647,9 +1662,30 @@ int main(int argc, char** argv) {
       switch_start(node_entry, "0");
       scale_block.rows_changed.store(plugin::RowBit(plugin::ROW_NODE_CLEARS));
       link::MirrorSwitch(NODE, true);
-      CHECK(switch_key(node_entry) == "0" && logged.empty() && !link::SwitchPending(NODE));
+      CHECK(switch_key(node_entry) == "0" && logged.empty() && !link::SwitchPending(NODE) && !link::SwitchKeptOff(NODE));
       scale_block.rows_changed.store(0);
       config.erase(node_entry);
+      // SoundGuard=0 keeps its row off (not tried, so not offered): still mirrored and kept off (its settings row shown),
+      // so the row turns it on again. A plugin without the row (not tried, the key absent: on) and the row refused
+      // (tried, not offered): the key left alone, not kept off.
+      const std::string sound_entry = "Attila64Plugin|SoundGuard";
+      scale_block.rows_applied &= ~plugin::RowBit(plugin::ROW_SOUND_GUARD);
+      scale_block.rows_tried &= ~plugin::RowBit(plugin::ROW_SOUND_GUARD);
+      switch_start(sound_entry, "0");
+      link::MirrorSwitch(SOUND, true);
+      CHECK(switch_key(sound_entry) == "1" && logged.size() == 1
+            && lines("engine value SoundGuard: 0x1 at the next start (this start: 0x0)") == 1 && link::SwitchPending(SOUND)
+            && link::SwitchKeptOff(SOUND));
+      switch_start(sound_entry, nullptr);
+      link::MirrorSwitch(SOUND, false);
+      CHECK(switch_key(sound_entry) == "absent" && logged.empty() && !link::SwitchPending(SOUND)
+            && !link::SwitchKeptOff(SOUND));
+      scale_block.rows_tried |= plugin::RowBit(plugin::ROW_SOUND_GUARD);
+      switch_start(sound_entry, "1");
+      link::MirrorSwitch(SOUND, false);
+      CHECK(switch_key(sound_entry) == "1" && logged.empty() && !link::SwitchPending(SOUND)
+            && !link::SwitchKeptOff(SOUND));
+      config.erase(sound_entry);
       link::Uninstall();
       link::internal::block = nullptr;
       link::Install();
@@ -1662,9 +1698,10 @@ int main(int argc, char** argv) {
           "written again, one line per write, its own pending flag in both directions, left alone while its row is not "
           "offered; the detach resets the mirror and keeps this start's key\n");
       std::printf(
-          "7f switches: SpriteShadowBuild (exactly 1), ParallelNodeClears and ListWarm (absent or not 0) read once as the "
-          "plugin reads them (signs, prefixes, text), written back as the row's number, one line per write, their own "
-          "pending flags, left alone while their row is not offered\n");
+          "7f switches: SpriteShadowBuild (exactly 1), ParallelNodeClears, ListWarm and the install key SoundGuard (absent "
+          "or not 0) read once as the plugin reads them (signs, prefixes, text), written back as the row's number, one "
+          "line per write, their own pending flags, left alone while their row is not offered; SoundGuard=0 (row not "
+          "tried) still mirrored and kept off, absent or refused left alone\n");
       std::printf(
           "7f scale rows: a scale stored on a change, its bit while not neutral and its row offered (not offered: none; "
           "grass 19-21 by the grass row alone, campaign trees 18, sprites 22-23, a sprite scale not finite and above 0 sent as 0), "
