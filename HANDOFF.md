@@ -1663,6 +1663,13 @@
   h0 running, then aa / cal / ssr alone (coord). [ ] Running: R-1597 PFX FIX2 (pfx_1208, Opus) + R-1590 GPUD FIX1
   (gpudf_1209, Opus xHigh). Queue: R-1599 FIX1, R-1595 v2 + R-1602 fix, R-1600 FIX1, R-876 NRD diagnosis, Fable
   critics (cap 2 any + 1 Sonnet).
+- [x] 03:30 PFX FIX2 READY (d_pfx_1208.md e9bbadfc; Q-P7 written in: rows greyed + 'Needs PerfFix 7.7.1.').
+  [ ] PFX Fable Medium code after R-1599 FIX1 agrees on SupportedIsa / cpu_isa.hpp (R-1599 FIX1 running).
+  [x] R-876 NRD diagnosed (testbin\scratch\nrdd_1209\report.md): grass +3.9 ms = our NearestBlocker re-trace,
+  not NRD; sun = REBLUR AO 0.92 ms + SIGMA ~+0.14. [ ] R-876 NRD fix round (Opus High) queued. [ ] ATN Q-N1: sun
+  bar = SIGMA only, AO its own row (pick yes). [x] R-852 G1 on 5FEA9410: selftest PASS, h0 holds (re-capture items
+  as known), CAL-AO FIRED (ratio 1.924, floor 0.55 %), cal's --case quoting fixed. [ ] ATN Q-G1: R-045's V-a2
+  re-key + a timestamp-resolution term for G1 aa / ssr / settle (pick yes); aa / ssr UNJUDGED on validity only.
 
 ## Working with ATN
 - Very short answers, short code comments. Deliver changed files as a zip in `C:\Users\arshi\Downloads` (game folder
