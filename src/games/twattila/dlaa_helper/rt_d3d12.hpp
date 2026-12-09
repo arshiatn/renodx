@@ -4512,8 +4512,9 @@ class RtScene12 {
             slow_report_ += std::format("{}[TW ray tracing] The unified mode's {} pipelines are ready.", (slow_report_.empty() ? "" : "\n"),
                                         unified_pipelines_.size());
           } else {
-            slow_report_ += std::format("{}[TW ray tracing] The unified mode's pipeline {} could not be made: the hybrid runs.",
-                                        (slow_report_.empty() ? "" : "\n"), unified_kernels_[failed - unified_pipelines_.begin()].stem);
+            slow_report_ += std::format("{}[TW ray tracing] The unified mode's pipeline {} could not be made (0x{:08X}): the hybrid runs.",
+                                        (slow_report_.empty() ? "" : "\n"), unified_kernels_[failed - unified_pipelines_.begin()].stem,
+                                        static_cast<uint32_t>(unified_failure_));
             unified_pipelines_.clear();
           }
         }
@@ -4532,7 +4533,7 @@ class RtScene12 {
             const bool traced_twins = dxr12_ && QUERY_TWINS;
             for (size_t index = 0; index < kernels.size(); ++index) {
               const std::span<const uint8_t> code = ((traced_twins && !kernels[index].code_omm.empty()) ? kernels[index].code_omm : kernels[index].code);
-              if (!MakePso(code.data(), code.size(), &made[index])) break;
+              if (!MakePso(code.data(), code.size(), &made[index], &unified_failure_)) break;
             }
             return made;
           });
@@ -4854,7 +4855,7 @@ class RtScene12 {
                                 | ((path_rows.mode != last_rows.mode) ? UNIFIED_EVENT_MODE : 0u)
                                 | ((path_rows.route != last_rows.route) ? UNIFIED_EVENT_ROUTE : 0u)
                                 | ((path_rows.size != last_rows.size) ? UNIFIED_EVENT_SIZE : 0u);
-        if (details_ && (events & ~unified_events_) != 0 && unified_last_.asked) {
+        if (details_ && (events & ~unified_events_) != 0 && (unified_last_.asked || (unified_events_ & UNIFIED_EVENT_MODE) != 0)) {
           slow_report_ += std::format("{}[TW ray tracing] Unified mode events at frame {} ({}):{}.", (slow_report_.empty() ? "" : "\n"), frame,
                                       (reflections ? "reflections" : "Light Bounce"), UnifiedEventNames(events & ~unified_events_));
         }
@@ -12452,10 +12453,15 @@ class RtScene12 {
   }
 
   // A compute pipeline of the scene's root signature (init's and Grazing-Angle Reflections' twins on first use; the unified
-  // mode's on its worker, so it writes nothing but `state` and the locked use_code_); the RECORDER build keeps its DXIL.
-  bool MakePso(const void* code, size_t bytes, ComPtr<ID3D12PipelineState>* state) {
+  // mode's on its worker, so it writes nothing but `state`, `result` and the locked use_code_); the RECORDER build keeps its
+  // DXIL. `result` (optional): CreateComputePipelineState's HRESULT, for a caller that names it.
+  bool MakePso(const void* code, size_t bytes, ComPtr<ID3D12PipelineState>* state, HRESULT* result = nullptr) {
     const D3D12_COMPUTE_PIPELINE_STATE_DESC desc = {.pRootSignature = root_signature_.Get(), .CS = {.pShaderBytecode = code, .BytecodeLength = bytes}};
-    const bool made = SUCCEEDED(device_->CreateComputePipelineState(&desc, IID_PPV_ARGS(state->GetAddressOf())));
+    const HRESULT made_result = device_->CreateComputePipelineState(&desc, IID_PPV_ARGS(state->GetAddressOf()));
+    if (result != nullptr) {
+      *result = made_result;
+    }
+    const bool made = SUCCEEDED(made_result);
 #if defined(RENODX_RECORDER)
     if (made) {
       KeepCode(state->Get(), code, bytes);
@@ -14038,6 +14044,7 @@ class RtScene12 {
   // asks for the mode; once: a failure leaves the hybrid), adopted by the request thread (empty: none, the hybrid runs).
   // Joined in the destructor, before the device goes.
   std::future<std::vector<ComPtr<ID3D12PipelineState>>> unified_making_;
+  HRESULT unified_failure_ = S_OK;  // the worker's last CreateComputePipelineState result (read after its future: ordered)
   std::vector<ComPtr<ID3D12PipelineState>> unified_pipelines_;
   bool unified_started_ = false;
   uint32_t unified_route_ = 0;   // this frame's (its trace request's), 0: the hybrid
