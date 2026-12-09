@@ -1585,6 +1585,12 @@
   (Opus High, from the launch queue): r876_1209 (R-876 tooling fix + 6 traces), mrg_1209 (merge census, d2rc4 merge,
   then R-045 settle alone), r1601_1209 (CPU page audit + SpriteShadowBuild setting, own branch), s1_1209 (R-1544 /
   R-1545 S-1 offline screen). Ids: coord_\agent_ids_1208.txt.
+- [x] 01:13 PFX READY (pfx_1208, R-1597 / R-1598; d_pfx_1208.md 60e69904): AVX-512 form over his 2325 floor / ceil
+  blocks (step -0.13 ms/f), SSE chop form over 328 chop blocks (workers -1.0..-1.4 ms/f), 0 slots, gate on his 7.7.1
+  text, CPU-page rows 'Faster Engine Fix Conversions (restart)' + 'AVX-512 Game Code (restart)', code c16 Fable Medium
+  after the switch. [ ] pfx_1208s Sonnet High check running. [ ] Fable critic after the switch. [ ] ATN Q-P1..Q-P6:
+  game's own blocks without PerfFix (pick later), two rows or one (two), census on the smoke start (yes), +1 key-off pair
+  start (yes), 185 round-to-float blocks to R-1599 (yes), Caesar zip after the verdict (after).
 
 ## Working with ATN
 - Very short answers, short code comments. Deliver changed files as a zip in `C:\Users\arshi\Downloads` (game folder
