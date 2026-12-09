@@ -8,7 +8,7 @@
 // frame's inputs, the candidate's own output accumulated beside them, a census of every output, a digest of the scene.
 // Its own code apart from the estimators': its own random stream (RefRandom's own inputs, lane .x of the shared Pcg4d in
 // rt_scene.hlsli; the estimators' Random reads lane .y), its own sampling (concentric disk and Malley, Duff et al.'s
-// basis, Heitz 2018's visible normals), its own starts (Waechter and Binder 2019) and uncapped visibility loops; shared
+// basis, Heitz 2018's visible normals, Burley 2020's Owen-scrambled Sobol for a sample's first draw), its own starts (Waechter and Binder 2019) and uncapped visibility loops; shared
 // with the helper only the scene (both TLASes, records, pools, the alpha atlas) and the model terms of the design's table
 // 1.1 (the ambient cube, OpenSky, LightArriving, HitAlbedo, ReflectAlpha). rt_d3d12.hpp binds the frozen copies at the
 // live registers for its slices (a second descriptor table), so every function here and every shared model term reads
@@ -223,12 +223,31 @@ float3 RefCosineDirection(float3 normal, float2 u) {
   return normalize(tangent * disk.x + bitangent * disk.y + normal * sqrt(max(1.f - dot(disk, disk), 0.f)));
 }
 
-// The `index`th of `count` stratified points of the unit square (a grid of floor(sqrt(count)) a side, the rest jittered
-// alone), its jitter `u`.
-float2 RefStratified(uint index, uint count, float2 u) {
-  const uint side = max((uint)floor(sqrt((float)max(count, 1u))), 1u);
-  if (index >= side * side) return u;
-  return (float2(index % side, index / side) + u) / (float)side;
+// src: Burley 2020 ("Practical Hash-based Owen Scrambling", JCGT 9(4); its nested_uniform_scramble with Laine and Karras'
+// hash, the paper's constants): `value`'s bits reversed through a hash whose every output bit depends only on the bits
+// below it and the seed, reversed back: each bit flipped by a function of the bits above it, an Owen (nested) scramble.
+uint RefOwenScramble(uint value, uint seed) {
+  uint bits = reversebits(value) + seed;
+  bits ^= bits * 0x6c50b47cu;
+  bits ^= bits * 0xb82f1e52u;
+  bits ^= bits * 0xc7afe638u;
+  bits ^= bits * 0x8d22f6e6u;
+  return reversebits(bits);
+}
+
+// The `index`th point of a group's samples (R-1017): Sobol's first two dimensions (van der Corput and the x + 1
+// polynomial's, a (0,2)-sequence in base 2), Owen-scrambled by Burley 2020's shuffled_scrambled_sobol2d: the index
+// shuffled by seeds.x, each dimension scrambled by seeds.y / .z. Every aligned 2^m samples of a group a (0,m,2)-net, each
+// point uniform (unbiased for any count), each texel and group its own seeds (groups stay independent replicates).
+float2 RefSobol(uint index, uint3 seeds) {
+  const uint shuffled = RefOwenScramble(index, seeds.x);
+  uint second = 0u;
+  uint direction = 0x80000000u;
+  for (uint bits = shuffled; bits != 0u; bits >>= 1u) {
+    if ((bits & 1u) != 0u) second ^= direction;
+    direction ^= direction >> 1u;
+  }
+  return float2(uint2(RefOwenScramble(reversebits(shuffled), seeds.y), RefOwenScramble(second, seeds.z)) >> 8u) * (1.f / 16777216.f);
 }
 
 // Heitz 2018 ("Sampling the GGX Distribution of Visible Normals"): a microfacet normal of width `alpha` seen from `view`

@@ -296,7 +296,8 @@ void main(uint3 id : SV_DispatchThreadID) {
     for (uint sample = 0u; sample < ref_a; ++sample) {
       const uint in_group = ref_b + sample;
       const uint sample_index = ref_c * ref_d + in_group;
-      const float2 u = RefStratified(in_group, ref_d, float2(RefRandom(id.xy, sample_index, 0u), RefRandom(id.xy, sample_index, 1u)));
+      // The group's seeds: Pcg4d's lanes of (texel, group, the run's seed apart from RefRandom's dimensions).
+      const float2 u = RefSobol(in_group, Pcg4d(uint4(id.xy, ref_c, ~(ref_e * 0x9E3779B9u))).xyz);
 #if defined(REF_PATHS)
       if (variant == REF_PARTICLE || variant == REF_PARTICLE_SHADOWED) {
         sum += float4(RefParticleLight(origin, normal, variant == REF_PARTICLE_SHADOWED, u, overflow), 1.f);
