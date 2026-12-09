@@ -1645,6 +1645,17 @@
   (grass + tree billboards); 27 game shaders read an instance id by SV_InstanceID (stage 3 / 1b / 3D trees break as
   written), compacted counts not on the CPU (object motion / RT capture need them), anim fill needs the soldier list;
   stage 3 E restated -2.5..-8; stage 0 split (0a census can ride b11). [ ] GPUD FIX1 + 0a census queued. [x] ATN 02:15: stage 3 order yes, stage 2 HOLD yes, PT default On if good without PT; upscalers: stage 3 must keep motion-vector / RT / anim counts (FIX1) and pass DLSS / RR tests before landing; effort 416-666 h.
+- [x] 02:16 PFX CRITIC GO WITH 4 MUST (pfxk_1209; d_pfx_1208_critic.md d26be37e): no MUST changes a byte of A1 / K / K-S;
+  15 chop rows keep his form (K 144, K-S 180, his 16); T-P2 / G-P bar fixes; one pins hash domain; R-1598's -1.0..-1.4
+  ms/f headline waits for bench D-KS1. [ ] PFX FIX2 (Opus) queued. [ ] ATN Q-P7 (morning): show the 2 rows inactive
+  without PerfFix 7.7.1 (pick: not in v1).
+- [x] 02:20 Both Fable critics done; no agent or job running; ATN restarts the PC now (GPU held at base) and sends one
+  message after it. RESUME LIST after the restart (cap: 2 any model + 1 Sonnet until ATN says Ultra): 1 idle-clock check,
+  then R-045 settle2 alone (mrg_1209\r045_settle_job.ps1 -Results D:\RenoDX_runs\rk_1208\r045_settle2); 2 PFX FIX2
+  (resume pfx_1208 a244d7a67a48cbe60); 3 GPUD FIX1 (new Opus xHigh); 4 R-1599 FIX1 (resume a81bc20be0fbf39fa); 5
+  R-1595 v2 FIX1 + R-1602 fix (resume alloc ad735e3664d525d73); 6 R-1600 FIX1 (resume ab3e092d0119ad7b9); 7 NRD cost
+  diagnosis (R-876); 8 Fable re-checks / critics: R-1547, R-1548, R-1554, R-1552, R-1596, R-1599, R-1595, R-1600,
+  R-1602; then c6 sqrt / c7 sound / Fable Medium preps; 9 g1_d2_job.ps1 re-pin; 10 GPUD stage 0a census (rides b11).
 
 ## Working with ATN
 - Very short answers, short code comments. Deliver changed files as a zip in `C:\Users\arshi\Downloads` (game folder
