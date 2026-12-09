@@ -1815,6 +1815,8 @@
 
 - 12-09 10:10 coord: c8 DONE 2e8b4c00b (p1c8_1209, pushed): value keys ParallelNodeClears / ListWarm / SoundGuard, CL-1 PDB build landed (.text byte-equal test passes), PerfFix sound rows, review group 2; gate green 22,075 checks, all mutants killed. Coord gate re-run on the final build.ps1 + Opus / Sonnet code reviews running. R-039 item 2 (costs 4 sqrt sites) waits on the Opus review's advice. R-1558 fix 3: Sonnet 2 MUST, Opus pending. R-891 4K job ended (3 FAIL 9 OPEN 7 PASS) -> g891 reading rows.
 
+- 12-09 10:12 coord: R-891 4K read: no helper defect. e5_so r64 / r128 FAIL = test setup -> R-1646; 6 OPEN = outliers only -> R-1647 locate test; 3 OPEN = R-096 K1 darkening by design (ATN's eye); iq-raw stays ATN's; R-1648 optional SHaRC bias check. g891 writes the R-1646 / R-1647 job scripts for the GPU chain.
+
 ## Working with ATN
 - Very short answers, short code comments. Deliver changed files as a zip in `C:\Users\arshi\Downloads` (game folder
   at the zip root). Never push upstream. ATN tests in game and sends `ReShade.log` (next to `Ryse.exe`).
