@@ -115,8 +115,9 @@ static_assert(std::ranges::all_of(CODE_RANGES, [](const battle_step::CodeRange& 
 static_assert(std::ranges::none_of(SITES, [](const Site& site) {
   return site.address < SITE.address + SITE.length + SITE_MARGIN && site.address + site.length + SITE_MARGIN > SITE.address;
 }), "no site of SITES within the pool site's window: one's write would be the other's NEIGHBOUR");
-// And none inside a hashed range (every SITE_CALL site is a SITES row): a row that wrote there would turn the pool off
-// at the game's start with one "game code differs" line; a change that adds such a site stops here instead.
+// And no SITES row inside a hashed range (every SITE_CALL site is one): a row that wrote there would turn the pool off
+// at the game's start with one "game code differs" line; a change that adds such a site stops here instead. The sqrt
+// sites are no SITES rows: the init's check of the same ranges, after they are written, refuses the pool for one.
 static_assert(std::ranges::none_of(SITES, [](const Site& site) {
   return std::ranges::any_of(CODE_RANGES, [&site](const battle_step::CodeRange& range) {
     return site.address < range.address + range.length && site.address + site.length > range.address;

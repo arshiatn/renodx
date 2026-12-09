@@ -426,6 +426,8 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
     void* original = api->hook(site.address, expect, site.length, replacement);
     const bool unchanged =
         std::memcmp(reinterpret_cast<const void*>(uintptr_t{site.address}), expect, site.length) == 0;
+    // Null with the site changed has no way back and gets none: the loader's hook returns null only before it writes
+    // (the bytes differ, no memory near the game), and init runs alone, so no other writer comes between.
     if (original == nullptr) return (unchanged ? REFUSAL_NO_MEMORY : REFUSAL_WRITE_FAILED);
     if (unchanged) return REFUSAL_WRITE_FAILED;
     applied->original = original;

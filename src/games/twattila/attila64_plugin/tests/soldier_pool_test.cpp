@@ -16,7 +16,8 @@
 // soldier_pool_test.exe <renodx_attila64.dll> [<game ELF>] [-bench [-threads=<n>]] [-only=<script>]; exit code =
 // failures, 77 with none when the game-file part did not run, 124 when a case hung. With -bench: the timing arms
 // only (0 = every bar passed, 1 = a bar failed, or a check before the arms did, or -threads= is none of 16, 8, 1;
-// 3 = the run is void, 77 = recorded without the game file, not judged).
+// 3 = the run is void, 77 = recorded without the game file, not judged; without the game file a failed check gives
+// the failure count and no arm).
 // With -only=<script> (K-3, K-2m, ...): of the scripts that one alone, in both parts, and none of the cases that are
 // no script (a changed build's verdict in a case that an earlier case's fault would hide).
 
@@ -188,7 +189,8 @@ std::array<void*, 2> index_table = {reinterpret_cast<void*>(&IndexCount), reinte
 void* index_object = index_table.data();
 
 // The game's lock of the pool, as the loader's shim keeps it in the object's own lock bytes: recursive, on an SRW
-// lock. The counting pair is for the cases, the quiet pair for the timing arms (no shared counter beside the lock).
+// lock. The counting pair is for the cases, the quiet pair for the timing arms on the game file (no shared counter
+// beside the lock; the recorded arm without the game file runs the Model, which counts its takes).
 struct GameLock {
   SRWLOCK lock;
   DWORD owner;
@@ -668,12 +670,12 @@ std::array<uint32_t, 3> RefereeCounts(uint32_t threads, uint32_t allocations, En
   return counts;
 }
 
-// S-1 (and one point of S-2): the game's arm, ours, and the game's once more (the A/A), interleaved, the median of
-// seven rounds each. `arm`: makes the entry the game's (false) or ours (true) before a run. Returns 0 when every
-// bar passed, 1 when one failed, 3 when an A/A was past its limit (the run is void); `judged` false: recorded only.
 // A timing run: `threads` threads (this one is index 0, so no thread spins beside the ones that are timed), FRAMES
 // frames of ALLOCATIONS instances each, every instance filled as the add function fills it, the reset between
 // frames. Nanoseconds per allocation, the frames' own time only.
+// S-1 (and one point of S-2): the game's arm, ours, and the game's once more (the A/A), interleaved, the median of
+// seven rounds each. `arm`: makes the entry the game's (false) or ours (true) before a run. Returns 0 when every
+// bar passed, 1 when one failed, 3 when an A/A was past its limit (the run is void); `judged` false: recorded only.
 int Bench(uint32_t only_threads, bool judged, bool game, const auto& arm) {
   constexpr size_t ROUNDS = 7;
   constexpr uint32_t FRAMES = 200;
