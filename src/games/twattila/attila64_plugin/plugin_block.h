@@ -460,6 +460,10 @@ inline constexpr int PARALLEL_NODE_CLEARS_DEFAULT = 1;
 // is still checked, and in when its checks pass), any other number, or no key, prefetches. The add-on writes 0 or 1.
 inline constexpr wchar_t INI_LIST_WARM[] = L"ListWarm";
 inline constexpr int LIST_WARM_DEFAULT = 1;
+// Collision Prefetch for the next start, a whole number (ProfileInt): 0 prefetches nothing in the contact split row's
+// tick (the split itself stays as its switch says), any other number, or no key, prefetches. The add-on writes 0 or 1.
+inline constexpr wchar_t INI_CONTACT_PREFETCH[] = L"ContactPrefetch";
+inline constexpr int CONTACT_PREFETCH_DEFAULT = 1;
 inline constexpr wchar_t INI_SOUND_GUARD[] = L"SoundGuard";
 
 static_assert(std::ranges::find(ROW_INI_KEYS, nullptr) == std::end(ROW_INI_KEYS), "an install key for every row");

@@ -2711,6 +2711,15 @@ int wmain(int argc, wchar_t** argv) {
            "dll: ParallelNodeClears=0 keeps the node clears row in, with its line; the list warm row says nothing");
     Expect(value_key_case(L"node_clears_value_2", INI_PARALLEL_NODE_CLEARS, L"2", false, false),
            "dll: ParallelNodeClears=2 is on, as no key");
+    // The contact split row's value key the same way: its row stays in, 0 is said in one line.
+    constexpr const char* CONTACT_PREFETCH_LINE =
+        "renodx_attila64: contact split: ContactPrefetch 0, nothing is prefetched";
+    Expect(value_key_case(L"contact_prefetch_value_0", INI_CONTACT_PREFETCH, L"0", false, false)
+               && Logged(CONTACT_PREFETCH_LINE),
+           "dll: ContactPrefetch=0 keeps every row in, with its line");
+    Expect(value_key_case(L"contact_prefetch_value_2", INI_CONTACT_PREFETCH, L"2", false, false)
+               && !Logged(CONTACT_PREFETCH_LINE),
+           "dll: ContactPrefetch=2 is on, as no key");
     set_ini_key_off(nullptr);
   }
 

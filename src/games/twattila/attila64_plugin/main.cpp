@@ -36,6 +36,9 @@
 #include <utility>
 
 #include "../module_version.hpp"
+#if defined(CONTACT_BENCH)
+#error "CONTACT_BENCH is the contact bench's define (battle_step_test.cpp): the DLL is never built with it"
+#endif
 #include "battle_core.hpp"
 #include "battle_step.hpp"
 #include "cpu_isa.hpp"
@@ -1470,8 +1473,13 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
     loader->log("renodx_attila64: list warm: ListWarm 0 in [Attila64Plugin.Values], nothing is prefetched");
   }
   // A test key: the core count the contact split's helper cap uses in place of the CPU's. With the row's site in,
-  // whatever its code check said; nothing else reads the key.
+  // whatever its code check said; nothing else reads the key. And the row's value key, as the list warm row's: 0 keeps
+  // the split and prefetches nothing.
   if ((block.rows_applied & RowBit(ROW_CONTACT_SPLIT)) != 0) {
+    if (values_int(INI_CONTACT_PREFETCH, CONTACT_PREFETCH_DEFAULT) == 0) {
+      battle_step::contact.prefetch_parts = 0;
+      loader->log("renodx_attila64: contact split: ContactPrefetch 0, nothing is prefetched");
+    }
     if (const int cores_key = ini_int(INI_CONTACT_CORES, 0); cores_key > 0) {
       battle_step::contact.cores_key.store(static_cast<uint32_t>(cores_key), std::memory_order_relaxed);
       loader->log("renodx_attila64: contact split: test key ContactCores=%d", cores_key);
