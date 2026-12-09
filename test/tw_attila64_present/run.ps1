@@ -314,7 +314,34 @@ $spriteShadowCases = [ordered]@{
   plugin_sprite_shadow_build_refused = @{ plugin = '1 3 0 2 16387'; ini = @('SkipSpriteShadowBuilds=1'); offered = '0x3'
                                           tried = '0x4003' }
 }
-foreach ($group in @(@($gameCodeValue, $gameCodeCases), @($spriteShadowValue, $spriteShadowCases))) {
+# The node clears and list warm rows the same way, both on when the key is absent (a v2 block offering the row: rows
+# 0x40003 / 0x80003): Parallel Node Clears mirrored into [Attila64Plugin.Values] ParallelNodeClears, List Warm into
+# ListWarm. <row>: the row Off, the key absent (on): 0 written against this start's 1. <row>_key_off: the key 0 and the
+# row at its default On: 1 written against this start's 0. <row>_default: the row On, the key absent: nothing written.
+# <row>_refused: the row tried, not offered (rows 0x3): the row Off, nothing written.
+$nodeClearsValue = '[Total War] 64-bit Attila: engine value ParallelNodeClears'
+$nodeClearsCases = [ordered]@{
+  plugin_node_clears = @{ plugin = '1 262147 0 2 262147'; ini = @('ParallelNodeClears=0'); offered = '0x40003'
+                          tried = '0x40003'; value = "${nodeClearsValue}: 0x0 at the next start (this start: 0x1)" }
+  plugin_node_clears_key_off = @{ plugin = '1 262147 0 2 262147'; ini = @('[Attila64Plugin.Values]', 'ParallelNodeClears=0')
+                                  offered = '0x40003'; tried = '0x40003'
+                                  value = "${nodeClearsValue}: 0x1 at the next start (this start: 0x0)" }
+  plugin_node_clears_default = @{ plugin = '1 262147 0 2 262147'; ini = @(); offered = '0x40003'; tried = '0x40003' }
+  plugin_node_clears_refused = @{ plugin = '1 3 0 2 262147'; ini = @('ParallelNodeClears=0'); offered = '0x3'
+                                  tried = '0x40003' }
+}
+$listWarmValue = '[Total War] 64-bit Attila: engine value ListWarm'
+$listWarmCases = [ordered]@{
+  plugin_list_warm = @{ plugin = '1 524291 0 2 524291'; ini = @('ListWarm=0'); offered = '0x80003'
+                        tried = '0x80003'; value = "${listWarmValue}: 0x0 at the next start (this start: 0x1)" }
+  plugin_list_warm_key_off = @{ plugin = '1 524291 0 2 524291'; ini = @('[Attila64Plugin.Values]', 'ListWarm=0')
+                                offered = '0x80003'; tried = '0x80003'
+                                value = "${listWarmValue}: 0x1 at the next start (this start: 0x0)" }
+  plugin_list_warm_default = @{ plugin = '1 524291 0 2 524291'; ini = @(); offered = '0x80003'; tried = '0x80003' }
+  plugin_list_warm_refused = @{ plugin = '1 3 0 2 524291'; ini = @('ListWarm=0'); offered = '0x3'; tried = '0x80003' }
+}
+foreach ($group in @(@($gameCodeValue, $gameCodeCases), @($spriteShadowValue, $spriteShadowCases),
+                     @($nodeClearsValue, $nodeClearsCases), @($listWarmValue, $listWarmCases))) {
   $valueLine, $restartCases = $group
   foreach ($name in $restartCases.Keys) {
     $restartRow = $restartCases[$name]

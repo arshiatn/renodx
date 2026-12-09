@@ -24,6 +24,13 @@
 //  interest    writes before any reader set no bits; the first reader's walk sets the bits of the views enabled before.
 //  full        every module slot taken: off.
 //  cost        ns a call: the locked lookup and the filter's answer, one thread and four.
+//  push        T-F2a / T-F2b (d_r1592_1209): 200,000 random pushes through OnPushDescriptors (gate, view filter scan,
+//              body) against the gate at the change's parent, each arm its own process, logs compared field by field;
+//              T-F2b: get_device() calls 0 on a push whose views are all handle 0 or settled by the filter (settling:
+//              Release only), else the oracle's. Changed 12-09 on ATN's go, after the Debug data: the bar said "Debug:
+//              the oracle on every push", but the scan also returns on an all-zero push in Debug, where the body would
+//              find no view to clone, so 0 calls is right there too (the checker already counted those as settled).
+// Debug builds: the workload destroys no view (common.hpp DESTROY_VIEWS, same date and go).
 #include <windows.h>
 
 #include <bit>
@@ -115,6 +122,15 @@ static bool FilterOff() {
   return (resource::view_filter.data->control.load() & resource::VIEW_FILTER_OFF) != 0u;
 }
 
+// The CONTROLs below run in Release only (12-09, on ATN's go, after the Debug data): a CONTROL needs the filter to
+// answer (NDEBUG). In Debug every lookup is the locked one, and the control's first lookup turns the filter off as a
+// mismatch, so the checks after it would test something else.
+#ifdef NDEBUG
+constexpr bool FILTER_ANSWERS = true;
+#else
+constexpr bool FILTER_ANSWERS = false;
+#endif
+
 // A view enabled behind the filter's back: on a live resource, a clone, clone_enabled set by a raw write (no bit). The
 // right answer for {require_enabled} is its clone; a filter that trusts the bit answers 0. Its bit clear, and outside
 // this frame's self-check phase (so one lookup is answered by the filter).
@@ -191,6 +207,388 @@ static size_t SetBits() {
   return set;
 }
 
+// ---- The push part (T-F2a / T-F2b, d_r1592_1209 R-1592 F2): upgrade::OnPushDescriptors (the gate, the view filter's
+// scan, the body) against the oracle arm, the gate at the change's parent (8f7f30de9) copied below in front of the same
+// body (the change leaves UpgradePushDescriptors untouched). Each arm runs in a process of its own ("--push-arm") on the
+// same seeded pushes and states; the part compares the two logs line by line: every field and descriptor byte the body
+// pushed, the clone creations, the filter's check counters and its off / mismatch lines (T-F2a). T-F2b: get_device()
+// calls a push: 0 for a push whose views are all handle 0 or settled by the filter (settling: Release only), else the
+// oracle's.
+namespace view_filter_push {
+namespace api = reshade::api;
+
+namespace mock {
+// The type, not tests.cpp's namespace alias of the same name.
+using reshade::api::resource;
+using namespace reshade::api;
+
+struct D3D12Device : test::Device {
+  device_api get_api() const override { return device_api::d3d12; }
+};
+
+inline size_t DescriptorSize(descriptor_type type) {
+  switch (type) {
+    case descriptor_type::sampler_with_resource_view:
+      return sizeof(sampler_with_resource_view);
+    case descriptor_type::constant_buffer:
+    case descriptor_type::shader_storage_buffer:
+      return sizeof(buffer_range);
+    default:
+      return sizeof(uint64_t);
+  }
+}
+
+// Records what reaches it: get_device() calls and the push_descriptors call, every field and descriptor byte.
+struct CommandList : command_list {
+  device* owner = nullptr;
+  uint32_t list_index = 0u;
+  uint64_t get_device_calls = 0u;
+  std::string pushed;
+  uint64_t get_native() const override { return 0u; }
+  device* get_device() override {
+    ++get_device_calls;
+    return owner;
+  }
+  void push_descriptors(shader_stage stages, pipeline_layout layout, uint32_t param, const descriptor_table_update& update) override {
+    pushed += std::format("pushed list {} stages {:x} layout {:x} param {} table {:x} binding {} array_offset {} count {} type {} bytes ", list_index,
+                          static_cast<uint32_t>(stages), layout.handle, param, update.table.handle, update.binding, update.array_offset, update.count,
+                          static_cast<uint32_t>(update.type));
+    const auto* bytes = static_cast<const uint8_t*>(update.descriptors);
+    for (size_t index = 0; index < update.count * DescriptorSize(update.type); ++index) pushed += std::format("{:02x}", bytes[index]);
+    pushed += ' ';
+  }
+  void get_private_data(const uint8_t guid[16], uint64_t* data) const override { throw std::runtime_error("unexpected call: get_private_data"); }
+  void set_private_data(const uint8_t guid[16], const uint64_t data) override { throw std::runtime_error("unexpected call: set_private_data"); }
+  void barrier(uint32_t count, const resource* resources, const resource_usage* old_states, const resource_usage* new_states) override { throw std::runtime_error("unexpected call: barrier"); }
+  void begin_render_pass(uint32_t count, const render_pass_render_target_desc* rts, const render_pass_depth_stencil_desc* ds = nullptr) override { throw std::runtime_error("unexpected call: begin_render_pass"); }
+  void end_render_pass() override { throw std::runtime_error("unexpected call: end_render_pass"); }
+  void bind_render_targets_and_depth_stencil(uint32_t count, const resource_view* rtvs, resource_view dsv = {0}) override { throw std::runtime_error("unexpected call: bind_render_targets_and_depth_stencil"); }
+  void bind_pipeline(pipeline_stage stages, pipeline pipeline) override { throw std::runtime_error("unexpected call: bind_pipeline"); }
+  void bind_pipeline_states(uint32_t count, const dynamic_state* states, const uint32_t* values) override { throw std::runtime_error("unexpected call: bind_pipeline_states"); }
+  void bind_viewports(uint32_t first, uint32_t count, const viewport* viewports) override { throw std::runtime_error("unexpected call: bind_viewports"); }
+  void bind_scissor_rects(uint32_t first, uint32_t count, const rect* rects) override { throw std::runtime_error("unexpected call: bind_scissor_rects"); }
+  void push_constants(shader_stage stages, pipeline_layout layout, uint32_t param, uint32_t first, uint32_t count, const void* values) override { throw std::runtime_error("unexpected call: push_constants"); }
+  void bind_descriptor_tables(shader_stage stages, pipeline_layout layout, uint32_t first, uint32_t count, const descriptor_table* tables) override { throw std::runtime_error("unexpected call: bind_descriptor_tables"); }
+  void bind_index_buffer(resource buffer, uint64_t offset, uint32_t index_size) override { throw std::runtime_error("unexpected call: bind_index_buffer"); }
+  void bind_vertex_buffers(uint32_t first, uint32_t count, const resource* buffers, const uint64_t* offsets, const uint32_t* strides) override { throw std::runtime_error("unexpected call: bind_vertex_buffers"); }
+  void bind_stream_output_buffers(uint32_t first, uint32_t count, const resource* buffers, const uint64_t* offsets, const uint64_t* max_sizes, const resource* counter_buffers, const uint64_t* counter_offsets) override { throw std::runtime_error("unexpected call: bind_stream_output_buffers"); }
+  void draw(uint32_t vertex_count, uint32_t instance_count, uint32_t first_vertex, uint32_t first_instance) override { throw std::runtime_error("unexpected call: draw"); }
+  void draw_indexed(uint32_t index_count, uint32_t instance_count, uint32_t first_index, int32_t vertex_offset, uint32_t first_instance) override { throw std::runtime_error("unexpected call: draw_indexed"); }
+  void dispatch(uint32_t group_count_x, uint32_t group_count_y, uint32_t group_count_z) override { throw std::runtime_error("unexpected call: dispatch"); }
+  void draw_or_dispatch_indirect(indirect_command type, resource buffer, uint64_t offset, uint32_t draw_count, uint32_t stride) override { throw std::runtime_error("unexpected call: draw_or_dispatch_indirect"); }
+  void copy_resource(resource source, resource dest) override { throw std::runtime_error("unexpected call: copy_resource"); }
+  void copy_buffer_region(resource source, uint64_t source_offset, resource dest, uint64_t dest_offset, uint64_t size) override { throw std::runtime_error("unexpected call: copy_buffer_region"); }
+  void copy_buffer_to_texture(resource source, uint64_t source_offset, uint32_t row_length, uint32_t slice_height, resource dest, uint32_t dest_subresource, const subresource_box* dest_box = nullptr) override { throw std::runtime_error("unexpected call: copy_buffer_to_texture"); }
+  void copy_texture_region(resource source, uint32_t source_subresource, const subresource_box* source_box, resource dest, uint32_t dest_subresource, const subresource_box* dest_box, filter_mode filter = filter_mode::min_mag_mip_point) override { throw std::runtime_error("unexpected call: copy_texture_region"); }
+  void copy_texture_to_buffer(resource source, uint32_t source_subresource, const subresource_box* source_box, resource dest, uint64_t dest_offset, uint32_t row_length = 0, uint32_t slice_height = 0) override { throw std::runtime_error("unexpected call: copy_texture_to_buffer"); }
+  void resolve_texture_region(resource source, uint32_t source_subresource, const subresource_box* source_box, resource dest, uint32_t dest_subresource, uint32_t dest_x, uint32_t dest_y, uint32_t dest_z, format format) override { throw std::runtime_error("unexpected call: resolve_texture_region"); }
+  void clear_depth_stencil_view(resource_view dsv, const float* depth, const uint8_t* stencil, uint32_t rect_count = 0, const rect* rects = nullptr) override { throw std::runtime_error("unexpected call: clear_depth_stencil_view"); }
+  void clear_render_target_view(resource_view rtv, const float color[4], uint32_t rect_count = 0, const rect* rects = nullptr) override { throw std::runtime_error("unexpected call: clear_render_target_view"); }
+  void clear_unordered_access_view_uint(resource_view uav, const uint32_t values[4], uint32_t rect_count = 0, const rect* rects = nullptr) override { throw std::runtime_error("unexpected call: clear_unordered_access_view_uint"); }
+  void clear_unordered_access_view_float(resource_view uav, const float values[4], uint32_t rect_count = 0, const rect* rects = nullptr) override { throw std::runtime_error("unexpected call: clear_unordered_access_view_float"); }
+  void generate_mipmaps(resource_view srv) override { throw std::runtime_error("unexpected call: generate_mipmaps"); }
+  void begin_query(query_heap heap, query_type type, uint32_t index) override { throw std::runtime_error("unexpected call: begin_query"); }
+  void end_query(query_heap heap, query_type type, uint32_t index) override { throw std::runtime_error("unexpected call: end_query"); }
+  void copy_query_heap_results(query_heap heap, query_type type, uint32_t first, uint32_t count, resource dest, uint64_t dest_offset, uint32_t stride) override { throw std::runtime_error("unexpected call: copy_query_heap_results"); }
+  void begin_debug_event(const char* label, const float color[4] = nullptr) override { throw std::runtime_error("unexpected call: begin_debug_event"); }
+  void end_debug_event() override { throw std::runtime_error("unexpected call: end_debug_event"); }
+  void insert_debug_marker(const char* label, const float color[4] = nullptr) override { throw std::runtime_error("unexpected call: insert_debug_marker"); }
+  void dispatch_mesh(uint32_t group_count_x, uint32_t group_count_y, uint32_t group_count_z) override { throw std::runtime_error("unexpected call: dispatch_mesh"); }
+  void dispatch_rays(resource raygen, uint64_t raygen_offset, uint64_t raygen_size, resource miss, uint64_t miss_offset, uint64_t miss_size, uint64_t miss_stride, resource hit_group, uint64_t hit_group_offset, uint64_t hit_group_size, uint64_t hit_group_stride, resource callable, uint64_t callable_offset, uint64_t callable_size, uint64_t callable_stride, uint32_t width, uint32_t height, uint32_t depth) override { throw std::runtime_error("unexpected call: dispatch_rays"); }
+  void copy_acceleration_structure(resource_view source, resource_view dest, acceleration_structure_copy_mode mode) override { throw std::runtime_error("unexpected call: copy_acceleration_structure"); }
+  void build_acceleration_structure(acceleration_structure_type type, acceleration_structure_build_flags flags, uint32_t input_count, const acceleration_structure_build_input* inputs, resource scratch, uint64_t scratch_offset, resource_view source, resource_view dest, acceleration_structure_build_mode mode) override { throw std::runtime_error("unexpected call: build_acceleration_structure"); }
+  void query_acceleration_structures(uint32_t count, const resource_view* acceleration_structures, query_heap heap, query_type type, uint32_t first) override { throw std::runtime_error("unexpected call: query_acceleration_structures"); }
+  void update_buffer_region(const void* data, resource dest, uint64_t dest_offset, uint64_t size) override { throw std::runtime_error("unexpected call: update_buffer_region"); }
+  void update_texture_region(const subresource_data& data, resource dest, uint32_t dest_subresource, const subresource_box* dest_box = nullptr) override { throw std::runtime_error("unexpected call: update_texture_region"); }
+};
+
+}  // namespace mock
+
+// The oracle arm: OnPushDescriptors at the change's parent (8f7f30de9), copied.
+inline void OraclePushDescriptors(api::command_list* cmd_list, api::shader_stage stages, api::pipeline_layout layout, uint32_t layout_param,
+                                  const api::descriptor_table_update& update) {
+  if (update.count == 0u) return;
+  switch (update.type) {
+    case api::descriptor_type::sampler_with_resource_view:
+    case api::descriptor_type::texture_shader_resource_view:
+    case api::descriptor_type::texture_unordered_access_view:
+    case api::descriptor_type::buffer_shader_resource_view:
+    case api::descriptor_type::buffer_unordered_access_view:
+    case api::descriptor_type::acceleration_structure:
+      break;
+    default:
+      return;
+  }
+  return upgrade::internal::UpgradePushDescriptors(cmd_list, stages, layout, layout_param, update);
+}
+
+// The test's own copy of the rule that settles a view (GetResourceViewClone's lock-free "no clone", NDEBUG only).
+inline bool Settled(uint64_t handle) {
+#ifdef NDEBUG
+  const auto* filter = resource::view_filter.data;
+  const uint32_t index = resource::ViewFilterIndex(handle);
+  return (filter->control.load() & resource::VIEW_FILTER_OFF) == 0u && !test::BitSet(handle)
+         && ((index ^ resource::view_filter_phase.load()) % resource::VIEW_FILTER_SELF_CHECK_FRAMES) != 0u && !resource::view_filter_check.load();
+#else
+  return false;
+#endif
+}
+
+constexpr int PUSHES = 200000;
+
+int RunArm(const char* arm, const char* log_path) {
+  const bool candidate = std::strcmp(arm, "candidate") == 0;
+  Attach(true);
+  test::Device d3d11;
+  d3d11.base = 0x10000000u;
+  mock::D3D12Device d3d12;
+  d3d12.base = 0x30000000u;
+  InitDevice(&d3d11);
+  if (!resource::view_filter_reading.load()) return 2;
+  mock::CommandList d3d11_list;
+  d3d11_list.owner = &d3d11;
+  mock::CommandList d3d12_list;
+  d3d12_list.owner = &d3d12;
+  d3d12_list.list_index = 1u;
+  std::mt19937 random(1592u);
+  resource::ResourceUpgradeInfo target = {.new_format = api::format::r16g16b16a16_float, .use_resource_view_cloning = true, .use_resource_view_hot_swap = false};
+#ifdef NDEBUG
+  constexpr uint32_t KINDS = 5u;  // never enabled, enabled with a clone, enabled without one, 0, destroyed
+#else
+  constexpr uint32_t KINDS = 4u;  // GetResourceViewClone asserts on a destroyed view in debug builds (both arms alike)
+#endif
+  // A view of one kind on a fresh resource (resources get the clone target, so a view enabled without a clone gets one).
+  const auto make_view = [&](uint32_t kind) -> uint64_t {
+    if (kind == 3u) return 0u;
+    const uint64_t resource_handle = d3d11.Fresh();
+    resource::OnInitResource(&d3d11, d3d11.get_resource_desc({0u}), nullptr, api::resource_usage::shader_resource, {resource_handle});
+    resource::UpdateResourceInfo({resource_handle}, [&](resource::ResourceInfo* info) {
+      info->clone_target = &target;
+      info->clone_enabled = (kind == 2u);
+    });
+    const uint64_t view = d3d11.Fresh();
+    d3d11.SetView(view, resource_handle);
+    resource::OnInitResourceView(&d3d11, {resource_handle}, api::resource_usage::shader_resource, api::resource_view_desc(api::format::r8g8b8a8_unorm, 0u, 1u, 0u, 1u), {view});
+    if (kind == 1u) {
+      const uint64_t clone = d3d11.Fresh();
+      resource::UpdateResourceViewInfo({view}, [clone](resource::ResourceViewInfo* info) {
+        info->clone_enabled = true;
+        info->clone = {clone};
+      });
+    } else if (kind == 2u) {
+      resource::UpdateResourceViewInfo({view}, [](resource::ResourceViewInfo* info) { info->clone_enabled = true; });
+    } else if (kind == 4u) {
+      resource::OnDestroyResourceView(&d3d11, {view});
+    }
+    return view;
+  };
+  std::vector<uint64_t> views;
+  for (uint32_t index = 0; index < 64u; ++index) views.push_back(make_view(index % KINDS));
+  // State cases: an enabled view without its bit (a write without the protocol: answered wrong while the filter trusts
+  // the bit, until the self-check or the check mode sees it); a ViewFilterIndex collision of a never-enabled view with an
+  // enabled one (the bit set: the filter cannot settle it).
+  const uint64_t unprotected = make_view(0u);
+  resource::shared.data->resource_view_infos.modify_if(unprotected, [&](std::pair<const uint64_t, resource::ResourceViewInfo>& pair) {
+    pair.second.clone_enabled = true;
+    pair.second.clone = {d3d11.Fresh()};
+  });
+  views[0] = unprotected;
+  const uint64_t enabled = views[1];
+  uint64_t collision = 0u;
+  for (uint64_t candidate_handle = 0x50000000u; collision == 0u; candidate_handle += 16u) {
+    if (resource::ViewFilterIndex(candidate_handle) == resource::ViewFilterIndex(enabled)) collision = candidate_handle;
+  }
+  resource::UpsertResourceViewInfo({collision}, [&](resource::ResourceViewInfo* info, bool) { info->original_resource = {d3d11.Fresh()}; });
+  views[2] = collision;
+  // Every push's descriptors end where a no-access page starts: a read past them faults.
+  SYSTEM_INFO system = {};
+  GetSystemInfo(&system);
+  auto* pages = static_cast<uint8_t*>(VirtualAlloc(nullptr, system.dwPageSize * 2u, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
+  DWORD old_protect = 0u;
+  if (pages == nullptr || !VirtualProtect(pages + system.dwPageSize, system.dwPageSize, PAGE_NOACCESS, &old_protect)) return 2;
+  FILE* log = std::fopen(log_path, "wb");
+  if (log == nullptr) return 2;
+  constexpr std::array<api::descriptor_type, 9> TYPES = {api::descriptor_type::sampler, api::descriptor_type::sampler_with_resource_view, api::descriptor_type::texture_shader_resource_view,
+                                                    api::descriptor_type::texture_unordered_access_view, api::descriptor_type::buffer_shader_resource_view,
+                                                    api::descriptor_type::buffer_unordered_access_view, api::descriptor_type::constant_buffer, api::descriptor_type::shader_storage_buffer,
+                                                    api::descriptor_type::acceleration_structure};
+  std::vector<uint8_t> descriptors;
+  for (int push = 0; push < PUSHES; ++push) {
+    // The states: filter reading on / off, check mode, OFF set or clear, the self-check phase.
+    if (random() % 64u == 0u) resource::view_filter_reading.store(!resource::view_filter_reading.load());
+    if (random() % 64u == 0u) resource::view_filter_check.store(!resource::view_filter_check.load());
+    if (random() % 128u == 0u) resource::view_filter.data->control.fetch_xor(resource::VIEW_FILTER_OFF);
+    resource::view_filter_phase.store(random() % resource::VIEW_FILTER_SELF_CHECK_FRAMES);
+    // Now and then a fresh view of a kind (views enabled without a clone get theirs on their first push).
+    if (random() % 512u == 0u) views[3u + (random() % 61u)] = make_view(random() % KINDS);
+    const bool on_d3d12 = random() % 8u == 0u;
+    api::descriptor_table_update update = {.table = {random() % 4u}, .binding = random() % 8u, .array_offset = random() % 4u};
+    if (on_d3d12) {
+      // As ReShade raises them on D3D12: count 1, 8 bytes of GPU address (buffer views and acceleration structures).
+      constexpr std::array<api::descriptor_type, 3> D3D12_TYPES = {api::descriptor_type::buffer_shader_resource_view, api::descriptor_type::buffer_unordered_access_view,
+                                                              api::descriptor_type::acceleration_structure};
+      update.type = D3D12_TYPES[random() % D3D12_TYPES.size()];
+      update.count = 1u;
+      const uint64_t address = 0x7FF000000000ull + (uint64_t{random()} << 8u);
+      descriptors.assign(sizeof(address), 0u);
+      std::memcpy(descriptors.data(), &address, sizeof(address));
+    } else {
+      update.type = TYPES[random() % TYPES.size()];
+      update.count = random() % 21u;
+      descriptors.assign(update.count * mock::DescriptorSize(update.type), 0u);
+      for (uint32_t index = 0; index < update.count; ++index) {
+        uint8_t* element = descriptors.data() + (index * mock::DescriptorSize(update.type));
+        const uint64_t view = views[random() % views.size()];
+        const uint64_t other = (uint64_t{random()} << 4u) | 0x1000000000ull;
+        if (update.type == api::descriptor_type::sampler_with_resource_view) {
+          const uint64_t sampler = (random() % 4u == 0u) ? 0u : other;
+          std::memcpy(element, &sampler, sizeof(sampler));
+          std::memcpy(element + offsetof(api::sampler_with_resource_view, view), &view, sizeof(view));
+        } else if (mock::DescriptorSize(update.type) == sizeof(uint64_t)) {
+          std::memcpy(element, (update.type == api::descriptor_type::sampler) ? &other : &view, sizeof(uint64_t));
+        } else {
+          const api::buffer_range range = {.buffer = {other}, .offset = random() % 256u, .size = 256u};
+          std::memcpy(element, &range, sizeof(range));
+        }
+      }
+    }
+    // Every 997th push: the unprotected view alone, in its self-check frame. The oracle's body compares it and turns the
+    // filter off; a scan that ignored the phase would settle it, and the end line's off count would differ (T-F2a).
+    if (push % 997 == 0 && !on_d3d12) {
+      update.type = api::descriptor_type::texture_shader_resource_view;
+      update.count = 1u;
+      descriptors.assign(sizeof(unprotected), 0u);
+      std::memcpy(descriptors.data(), &unprotected, sizeof(unprotected));
+      resource::view_filter_phase.store(resource::ViewFilterIndex(unprotected) % resource::VIEW_FILTER_SELF_CHECK_FRAMES);
+    }
+    uint8_t* placed = pages + system.dwPageSize - descriptors.size();
+    std::memcpy(placed, descriptors.data(), descriptors.size());
+    update.descriptors = placed;
+    // T-F2b: a push the scan answers alone (the gate's scan path, every view 0 or settled).
+    bool all_settled = update.count > 0u && update.type != api::descriptor_type::acceleration_structure && update.type != api::descriptor_type::sampler
+                       && update.type != api::descriptor_type::constant_buffer && update.type != api::descriptor_type::shader_storage_buffer
+                       && resource::view_filter_reading.load();
+    const size_t stride = mock::DescriptorSize(update.type);
+    const size_t view_offset = (update.type == api::descriptor_type::sampler_with_resource_view) ? offsetof(api::sampler_with_resource_view, view) : 0u;
+    for (uint32_t index = 0; all_settled && index < update.count; ++index) {
+      uint64_t handle = 0u;
+      std::memcpy(&handle, placed + (index * stride) + view_offset, sizeof(handle));
+      all_settled = (handle == 0u || Settled(handle));
+    }
+    mock::CommandList& list = on_d3d12 ? d3d12_list : d3d11_list;
+    const api::shader_stage stages = static_cast<api::shader_stage>(1u << (random() % 6u));
+    const api::pipeline_layout layout = {0xA000u + (random() % 16u)};
+    const uint32_t param = random() % 4u;
+    list.get_device_calls = 0u;
+    list.pushed.clear();
+    const uint64_t d3d11_before = d3d11.next.load();
+    const uint64_t d3d12_before = d3d12.next.load();
+    if (candidate) {
+      upgrade::OnPushDescriptors(&list, stages, layout, param, update);
+    } else {
+      OraclePushDescriptors(&list, stages, layout, param, update);
+    }
+    std::fprintf(log, "%d settled %d get_device %llu | created %llu %llu %s\n", push, all_settled ? 1 : 0, static_cast<unsigned long long>(list.get_device_calls),
+                 static_cast<unsigned long long>(d3d11.next.load() - d3d11_before), static_cast<unsigned long long>(d3d12.next.load() - d3d12_before), list.pushed.c_str());
+  }
+  std::fprintf(log, "end settled 0 get_device 0 | checked %u races %u mismatches %u off_lines %zu mismatch_lines %zu bits %zu\n", upgrade::view_filter_checked.load(),
+               upgrade::view_filter_races.load(), upgrade::view_filter_mismatches.load(), CountLog(warnings, "view filter off"),
+               CountLog(warnings, "view filter mismatch"), SetBits());
+  std::fclose(log);
+  return 0;
+}
+
+// Both arms in their own processes, then the logs compared. An earlier run's logs are deleted first, and both arms must
+// exit 0: an arm that returns before it opens its log cannot leave a stale passing pair.
+int RunPushPart(const char* part) {
+  std::wstring exe(MAX_PATH, L'\0');
+  exe.resize(GetModuleFileNameW(nullptr, exe.data(), MAX_PATH));
+  const std::wstring folder = exe.substr(0, exe.find_last_of(L'\\') + 1);
+  for (const wchar_t* arm : {L"candidate", L"oracle"}) {
+    const std::wstring log_path = folder + L"push_" + arm + L".log";
+    CHECK(DeleteFileW(log_path.c_str()) || GetLastError() == ERROR_FILE_NOT_FOUND);
+    std::wstring command = L"\"" + exe + L"\" --push-arm " + arm + L" \"" + log_path + L"\"";
+    STARTUPINFOW startup = {.cb = sizeof(STARTUPINFOW)};
+    PROCESS_INFORMATION process = {};
+    CHECK(CreateProcessW(nullptr, command.data(), nullptr, nullptr, TRUE, 0u, nullptr, nullptr, &startup, &process));
+    WaitForSingleObject(process.hProcess, 600000u);
+    DWORD code = 1u;
+    GetExitCodeProcess(process.hProcess, &code);
+    if (code == STILL_ACTIVE) TerminateProcess(process.hProcess, 3u);
+    CloseHandle(process.hThread);
+    CloseHandle(process.hProcess);
+    std::printf("  push arm %ls: exit %lu\n", arm, code);
+    CHECK(code == 0u);
+  }
+  FILE* candidate_log = _wfopen((folder + L"push_candidate.log").c_str(), L"rb");
+  FILE* oracle_log = _wfopen((folder + L"push_oracle.log").c_str(), L"rb");
+  CHECK(candidate_log != nullptr && oracle_log != nullptr);
+  std::vector<char> candidate_line(1u << 16u);
+  std::vector<char> oracle_line(1u << 16u);
+  uint64_t lines = 0u;
+  uint64_t differ = 0u;
+  uint64_t violations = 0u;
+  uint64_t settled = 0u;
+  uint64_t pushed = 0u;
+  uint64_t creations = 0u;
+  bool ended = false;
+  while (true) {
+    const bool candidate_read = std::fgets(candidate_line.data(), static_cast<int>(candidate_line.size()), candidate_log) != nullptr;
+    const bool oracle_read = std::fgets(oracle_line.data(), static_cast<int>(oracle_line.size()), oracle_log) != nullptr;
+    if (!candidate_read && !oracle_read) break;
+    ++lines;
+    if (!candidate_read || !oracle_read) {
+      ++differ;
+      std::printf("  differs: one log ends at line %llu\n", lines);
+      break;
+    }
+    const std::string_view candidate_text = candidate_line.data();
+    const std::string_view oracle_text = oracle_line.data();
+    const size_t candidate_bar = candidate_text.find(" | ");
+    const size_t oracle_bar = oracle_text.find(" | ");
+    ended = candidate_text.starts_with("end ");
+    // T-F2a: everything after the bar (pushed fields and bytes, creations, the end line's counters).
+    if (candidate_bar == std::string_view::npos || oracle_bar == std::string_view::npos
+        || candidate_text.substr(candidate_bar) != oracle_text.substr(oracle_bar)) {
+      if (++differ <= 8u) std::printf("  differs: candidate %.*s  oracle   %.*s", static_cast<int>(std::min<size_t>(candidate_text.size(), 300u)), candidate_text.data(),
+                                      static_cast<int>(std::min<size_t>(oracle_text.size(), 300u)), oracle_text.data());
+      continue;
+    }
+    // T-F2b: get_device() calls, 0 on a settled push, else the oracle's.
+    int is_settled = 0;
+    unsigned long long candidate_calls = 0u;
+    unsigned long long oracle_calls = 0u;
+    if (std::sscanf(candidate_text.data(), "%*s settled %d get_device %llu", &is_settled, &candidate_calls) != 2
+        || std::sscanf(oracle_text.data(), "%*s settled %*d get_device %llu", &oracle_calls) != 1) {
+      ++differ;
+      continue;
+    }
+    settled += is_settled;
+    unsigned long long created = 0u;
+    if (std::sscanf(candidate_text.data() + candidate_bar, " | created %llu", &created) == 1) creations += (created > 0u) ? 1u : 0u;
+    pushed += (candidate_text.find("pushed list") != std::string_view::npos) ? 1u : 0u;
+    const bool good = is_settled ? (candidate_calls == 0u) : (candidate_calls == oracle_calls);
+    if (!good && ++violations <= 4u) std::printf("  get_device: %.*s", static_cast<int>(std::min<size_t>(candidate_text.size(), 200u)), candidate_text.data());
+  }
+  std::fclose(candidate_log);
+  std::fclose(oracle_log);
+  std::printf("  push: %llu lines, %llu settled pushes, %llu pushes by the body, %llu that created clones\n", lines, settled, pushed, creations);
+  if (!ended) ++differ;
+  std::printf("T-F2a differ %llu\n", differ);
+  std::printf("T-F2b violations %llu\n", violations);
+  CHECK(lines == PUSHES + 1u);
+  CHECK(pushed > 1000u);
+  CHECK(creations > 10u);
+#ifdef NDEBUG
+  CHECK(settled > 1000u);
+#endif
+  CHECK(differ == 0u);
+  CHECK(violations == 0u);
+  return 0;
+}
+
+}  // namespace view_filter_push
+
 static int RunPart(const char* part) {
   test::Device first_device, second_device;
   first_device.base = 0x10000000u;
@@ -199,6 +597,8 @@ static int RunPart(const char* part) {
   first.Init(&first_device, 0x10000000u, 11u);
   second.Init(&second_device, 0x20000000u, 23u);
   const std::string name = part;
+
+  if (name == "push") return view_filter_push::RunPushPart(part);
 
   if (name == "random" || name == "check") {
     Attach(true);
@@ -225,7 +625,7 @@ static int RunPart(const char* part) {
       CHECK(control_counts.wrong == 0u);
       CHECK(upgrade::view_filter_mismatches.load() == 1u);
       CHECK(CountLog(warnings, "view filter mismatch") == 1u);
-    } else {
+    } else if (FILTER_ANSWERS) {
       // CONTROL: a write without the protocol answered wrong (the filter trusts the bit) until the self-check (the
       // view's phase comes within 256 frames) sees it and turns the filter off, with one line; right from then on.
       const uint64_t control = UnprotectedView(&first, nullptr);
@@ -329,7 +729,7 @@ static int RunPart(const char* part) {
                                  reshade::api::resource_view_desc(reshade::api::format::r8g8b8a8_unorm, 0u, 1u, 0u, 1u), view);
     all(view.handle);
     resource::OnDestroyResourceView(&first_device, view);
-    all(view.handle);
+    if (test::DESTROY_VIEWS) all(view.handle);  // Debug: no lookup of a destroyed view (GetResourceViewClone asserts)
     first_device.SetView(view.handle, first.resources[0]);
     resource::OnInitResourceView(&first_device, {first.resources[0]}, reshade::api::resource_usage::shader_resource,
                                  reshade::api::resource_view_desc(reshade::api::format::r8g8b8a8_unorm, 0u, 1u, 0u, 1u), view);
@@ -372,7 +772,7 @@ static int RunPart(const char* part) {
     resource::UnregisterOnInitResourceViewInfoCallback(callback);
     all(outer.handle);
     std::printf("  reuse: %llu lookups\n", counts.lookups);
-    CHECK(counts.lookups > 60u);
+    CHECK(counts.lookups > (test::DESTROY_VIEWS ? 60u : 52u));  // Debug: one all() fewer (the destroyed view)
     CHECK(counts.wrong == 0u);
     CHECK(!FilterOff());
     return 0;
@@ -383,16 +783,20 @@ static int RunPart(const char* part) {
     test::Counts counts;
     RandomRun(&first, &second, 20000, 9u, &counts);
     CHECK(counts.wrong == 0u);
-    const uint64_t control = UnprotectedView(&first, nullptr);
+    const uint64_t control = FILTER_ANSWERS ? UnprotectedView(&first, nullptr) : 0u;
     test::Counts control_counts;
-    test::Lookup(control, test::ALL_OPTIONS[0], &control_counts);
-    CHECK(control_counts.wrong == 1u);  // CONTROL: the filter on, trusting the bit
+    if (FILTER_ANSWERS) {
+      test::Lookup(control, test::ALL_OPTIONS[0], &control_counts);
+      CHECK(control_counts.wrong == 1u);  // CONTROL: the filter on, trusting the bit
+    }
     (void)resource::GetResourceViewInfo(reshade::api::resource_view{first.views[0]});
     CHECK(FilterOff());
     (void)resource::GetResourceViewInfo(reshade::api::resource_view{first.views[1]});
     CHECK(CountLog(warnings, "view filter off: a ResourceViewInfo pointer left the map") == 1u);
-    test::Lookup(control, test::ALL_OPTIONS[0], &control_counts);
-    CHECK(control_counts.wrong == 1u);
+    if (FILTER_ANSWERS) {
+      test::Lookup(control, test::ALL_OPTIONS[0], &control_counts);
+      CHECK(control_counts.wrong == 1u);
+    }
     RandomRun(&first, &second, 20000, 10u, &counts);
     CHECK(counts.wrong == 0u);
     return 0;
@@ -423,10 +827,12 @@ static int RunPart(const char* part) {
       RandomRun(&first, &second, 5000, 3u, &counts);
       CHECK(counts.wrong == 0u);
       // CONTROL: before any check, the old module's write is answered wrong.
-      const uint64_t control = UnprotectedView(&first, old_enable);
+      const uint64_t control = FILTER_ANSWERS ? UnprotectedView(&first, old_enable) : 0u;
       test::Counts control_counts;
-      test::Lookup(control, test::ALL_OPTIONS[0], &control_counts);
-      CHECK(control_counts.wrong == 1u);
+      if (FILTER_ANSWERS) {
+        test::Lookup(control, test::ALL_OPTIONS[0], &control_counts);
+        CHECK(control_counts.wrong == 1u);
+      }
       if (name == "old_present") {
         Present();
       } else {
@@ -435,8 +841,10 @@ static int RunPart(const char* part) {
       CHECK(FilterOff());
       CHECK(CountLog(warnings, "without its protocol") == 1u);
       CHECK(CountLog(warnings, "view_filter_old") == 1u);
-      test::Lookup(control, test::ALL_OPTIONS[0], &control_counts);
-      CHECK(control_counts.wrong == 1u);
+      if (FILTER_ANSWERS) {
+        test::Lookup(control, test::ALL_OPTIONS[0], &control_counts);
+        CHECK(control_counts.wrong == 1u);
+      }
     }
     test::Counts counts;
     RandomRun(&first, &second, 20000, 4u, &counts);
@@ -500,10 +908,12 @@ static int RunPart(const char* part) {
       // The flag is off; RENODX_RESOURCE_MEMO=1 reads anyway. CONTROL: an unprotected write answered wrong proves it.
       CHECK(resource::view_filter_reading.load());
       CHECK(counts.filter_answers > 2000u);
-      const uint64_t control = UnprotectedView(&first, nullptr);
-      test::Counts control_counts;
-      test::Lookup(control, test::ALL_OPTIONS[0], &control_counts);
-      CHECK(control_counts.wrong == 1u);
+      if (FILTER_ANSWERS) {
+        const uint64_t control = UnprotectedView(&first, nullptr);
+        test::Counts control_counts;
+        test::Lookup(control, test::ALL_OPTIONS[0], &control_counts);
+        CHECK(control_counts.wrong == 1u);
+      }
     }
     return 0;
   }
@@ -607,6 +1017,7 @@ static int RunPart(const char* part) {
 
 int main(int argc, char** argv) {
   std::setvbuf(stdout, nullptr, _IONBF, 0);  // a crash keeps every line printed before it (R-670)
+  if (argc >= 4 && std::strcmp(argv[1], "--push-arm") == 0) return view_filter_push::RunArm(argv[2], argv[3]);
   if (argc >= 3 && std::strcmp(argv[1], "--part") == 0) {
     const int result = RunPart(argv[2]);
     std::fflush(stdout);
@@ -617,7 +1028,7 @@ int main(int argc, char** argv) {
     const char* memo;
     const char* check;
   };
-  constexpr std::array<Part, 18> PARTS = {{
+  constexpr std::array<Part, 19> PARTS = {{
       {"random", nullptr, nullptr},
       {"check", nullptr, "1"},
       {"threads_check", nullptr, "1"},
@@ -636,6 +1047,7 @@ int main(int argc, char** argv) {
       {"goldens", nullptr, nullptr},
       {"full", nullptr, nullptr},
       {"cost", nullptr, nullptr},
+      {"push", nullptr, nullptr},
   }};
   std::wstring exe(MAX_PATH, L'\0');
   exe.resize(GetModuleFileNameW(nullptr, exe.data(), MAX_PATH));
@@ -652,7 +1064,8 @@ int main(int argc, char** argv) {
       ++failed;
       continue;
     }
-    WaitForSingleObject(process.hProcess, 120000u);
+    // push waits for its two arms (up to 600 s each) itself.
+    WaitForSingleObject(process.hProcess, (std::strcmp(part.name, "push") == 0) ? 1260000u : 120000u);
     DWORD code = 1u;
     GetExitCodeProcess(process.hProcess, &code);
     if (code == STILL_ACTIVE) {

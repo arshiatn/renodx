@@ -1243,6 +1243,9 @@ enum class PluginRow : uint8_t {
   HAND_OVER = twattila::attila64_plugin::ROW_HAND_OVER,
   ANIM_PAGES = twattila::attila64_plugin::ROW_ANIM_PAGES,
   SPRITE_SHADOWS = twattila::attila64_plugin::ROW_SPRITE_SHADOWS,
+  NODE_CLEARS = twattila::attila64_plugin::ROW_NODE_CLEARS,
+  LIST_WARM = twattila::attila64_plugin::ROW_LIST_WARM,
+  SOUND_GUARD = twattila::attila64_plugin::ROW_SOUND_GUARD,
   TWEAKS = 0xFE,
   NONE = 0xFF,
 };
@@ -1812,9 +1815,16 @@ float battle_hand_over_row = 0.f;
 // engine plugin (attila64_plugin_link::MirrorRestartValues).
 float loader_frame_cap_row = 0.f;
 // Skip Sprite Shadow Builds (the port only, Experimental, off): the sprite shadows row's builder guard at the next
-// start, through the engine plugin (attila64_plugin_link::MirrorSpriteShadowBuild). Off as the plugin's key: off until a
-// game run shows no stale sprite drawn (attila64_plugin main.cpp).
+// start, through the engine plugin (attila64_plugin_link::MirrorSwitch). Off as the plugin's key: off until a game run
+// shows no stale sprite drawn (attila64_plugin main.cpp).
 float sprite_shadow_build_row = 0.f;
+// Parallel Node Clears and List Warm (the port only, on: ATN 12-07): the node clears and list warm rows at the next
+// start, through the engine plugin (attila64_plugin_link::MirrorSwitch). On as the plugin's keys.
+float parallel_node_clears_row = 1.f;
+float list_warm_row = 1.f;
+// Sound Guard (the port only, on: a fix): the sound guard row's relay at the next start, through the engine plugin
+// (attila64_plugin_link::MirrorSwitch). On as the plugin's key.
+float sound_guard_row = 1.f;
 // The restart notes' text: UI 4K Mod Compatibility's, and the port's audio and Loader Frame Cap notes.
 constexpr const char* RESTART_NOW = "Restart the game now to apply this!";
 // Parallel Effect Update (Experimental, off): effect_update.hpp, the game's effect update on the worker pool. Parallel Effect Spawns
@@ -2481,7 +2491,14 @@ void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchain* swap
       const int animation_pages_choice =
           std::clamp(static_cast<int>(animation_pages_row), 0, static_cast<int>(ANIMATION_PAGE_COUNTS.size()) - 1);
       twattila::attila64_plugin_link::MirrorAnimationPages(ANIMATION_PAGE_COUNTS[animation_pages_choice]);
-      twattila::attila64_plugin_link::MirrorSpriteShadowBuild(sprite_shadow_build_row != 0.f);
+      twattila::attila64_plugin_link::MirrorSwitch(twattila::attila64_plugin_link::RestartSwitch::SPRITE_SHADOW_BUILD,
+                                                   sprite_shadow_build_row != 0.f);
+      twattila::attila64_plugin_link::MirrorSwitch(twattila::attila64_plugin_link::RestartSwitch::PARALLEL_NODE_CLEARS,
+                                                   parallel_node_clears_row != 0.f);
+      twattila::attila64_plugin_link::MirrorSwitch(twattila::attila64_plugin_link::RestartSwitch::LIST_WARM,
+                                                   list_warm_row != 0.f);
+      twattila::attila64_plugin_link::MirrorSwitch(twattila::attila64_plugin_link::RestartSwitch::SOUND_GUARD,
+                                                   sound_guard_row != 0.f);
       // The scale rows' hooks, folded as the 32-bit hooks fold them (graphics_hooks.hpp OnUnitDistances, its battle
       // budget 1 until Big Battle Fix; engine_code.hpp's 1 / Model Detail squared); the other scales neutral.
       std::array<float, plugin::SCALE_COUNT> scales = plugin::NEUTRAL_SCALES;
@@ -3966,34 +3983,84 @@ void ConfigureAddon() {
                             },
                         },
                     });
-    // Skip Sprite Shadow Builds and its restart note, restart-only (the plugin reads its SpriteShadowBuild key at its
-    // init): shown while the plugin offers the sprite shadows row. The graphics preset buttons leave it alone.
-    const auto sprite_shadow_build_shown = [] { return GameCodeRowShown(PluginRow::SPRITE_SHADOWS); };
-    cpu_rows.insert(cpu_rows.end(),
-                    {
-                        new renodx::utils::settings::Setting{
-                            .key = "SkipSpriteShadowBuilds",
-                            .binding = &sprite_shadow_build_row,
-                            .value_type = renodx::utils::settings::SettingValueType::BOOLEAN,
-                            .default_value = 0.f,
-                            .label = "Skip Sprite Shadow Builds (Experimental, restart)",
-                            .section = CPU_SECTION,
-                            .tooltip = "With ray-traced sun shadows: the game builds no sprite soldiers for its unused shadow map.\n"
-                                       "Less CPU work in big battles. Applies after a restart.",
-                            .labels = {"Off", "On"},
-                            .is_visible = sprite_shadow_build_shown,
-                        },
-                        new renodx::utils::settings::Setting{
-                            .value_type = renodx::utils::settings::SettingValueType::TEXT,
-                            .label = RESTART_NOW,
-                            .section = CPU_SECTION,
-                            .tint = RESTART_TINT,
-                            .is_visible = [sprite_shadow_build_shown] {
-                              return sprite_shadow_build_shown()
-                                     && twattila::attila64_plugin_link::SpriteShadowBuildPending();
-                            },
-                        },
-                    });
+    // The restart-only on / off rows and their restart notes (the plugin reads their [Attila64Plugin.Values] keys at
+    // its init: attila64_plugin_link::MirrorSwitch): each shown while the plugin offers its row. The graphics preset
+    // buttons leave them alone.
+    struct SwitchRow {
+      const char* key = nullptr;
+      float* binding = nullptr;
+      float default_value = 0.f;
+      const char* label = nullptr;
+      const char* tooltip = nullptr;
+      PluginRow plugin_row = PluginRow::NONE;
+      twattila::attila64_plugin_link::RestartSwitch restart_switch = twattila::attila64_plugin_link::RestartSwitch::COUNT;
+    };
+    const auto add_switch_row = [&cpu_rows, RESTART_TINT](const SwitchRow& row) {
+      const auto shown = [plugin_row = row.plugin_row] { return GameCodeRowShown(plugin_row); };
+      cpu_rows.insert(cpu_rows.end(),
+                      {
+                          new renodx::utils::settings::Setting{
+                              .key = row.key,
+                              .binding = row.binding,
+                              .value_type = renodx::utils::settings::SettingValueType::BOOLEAN,
+                              .default_value = row.default_value,
+                              .label = row.label,
+                              .section = CPU_SECTION,
+                              .tooltip = row.tooltip,
+                              .labels = {"Off", "On"},
+                              .is_visible = shown,
+                          },
+                          new renodx::utils::settings::Setting{
+                              .value_type = renodx::utils::settings::SettingValueType::TEXT,
+                              .label = RESTART_NOW,
+                              .section = CPU_SECTION,
+                              .tint = RESTART_TINT,
+                              .is_visible = [shown, restart_switch = row.restart_switch] {
+                                return shown() && twattila::attila64_plugin_link::SwitchPending(restart_switch);
+                              },
+                          },
+                      });
+    };
+    add_switch_row({
+        .key = "SkipSpriteShadowBuilds",
+        .binding = &sprite_shadow_build_row,
+        .default_value = 0.f,
+        .label = "Skip Sprite Shadow Builds (Experimental, restart)",
+        .tooltip = "With ray-traced sun shadows: the game builds no sprite soldiers for its unused shadow map.\n"
+                   "Less CPU work in big battles. Applies after a restart.",
+        .plugin_row = PluginRow::SPRITE_SHADOWS,
+        .restart_switch = twattila::attila64_plugin_link::RestartSwitch::SPRITE_SHADOW_BUILD,
+    });
+    add_switch_row({
+        .key = "ParallelNodeClears",
+        .binding = &parallel_node_clears_row,
+        .default_value = 1.f,
+        .label = "Parallel Node Clears (restart)",
+        .tooltip = "Clears the game's big scene lists on several cores.\n"
+                   "Less CPU time per frame in big battles. Applies after a restart.",
+        .plugin_row = PluginRow::NODE_CLEARS,
+        .restart_switch = twattila::attila64_plugin_link::RestartSwitch::PARALLEL_NODE_CLEARS,
+    });
+    add_switch_row({
+        .key = "ListWarm",
+        .binding = &list_warm_row,
+        .default_value = 1.f,
+        .label = "List Warm (restart)",
+        .tooltip = "Loads soldier data early, before the game draws it.\n"
+                   "Less CPU time per frame in big battles. Applies after a restart.",
+        .plugin_row = PluginRow::LIST_WARM,
+        .restart_switch = twattila::attila64_plugin_link::RestartSwitch::LIST_WARM,
+    });
+    add_switch_row({
+        .key = "SoundGuard",
+        .binding = &sound_guard_row,
+        .default_value = 1.f,
+        .label = "Sound Guard (restart)",
+        .tooltip = "Stops a crash when a huge battle runs out of sound memory.\n"
+                   "Applies after a restart.",
+        .plugin_row = PluginRow::SOUND_GUARD,
+        .restart_switch = twattila::attila64_plugin_link::RestartSwitch::SOUND_GUARD,
+    });
     // Loader Frame Cap and its restart note, after the game code rows (restart-only: a v2 plugin reads it at the next
     // start).
     const auto loader_frame_cap_shown = [] {
