@@ -1720,6 +1720,10 @@
   11 stale rows closed (R-681 / 682 / 103 / 704 / 691 / 065 / 030 / 841 / 849 / 769 / 757), R-664 / 406 / 032 moved to
   12.12, notes on R-1022 / 680 / 830 / 012 / 157 / 068. R-1596 FIX1 (re-check pair running); d_c1549 / d_c1550 /
   d_r1599 synced (dsync).
+- [x] 07:50 tool10 READY (b11 131f0fb7 / a64_ab bbeab46b; default ~288 min, ~106 GB) -> trim11_1209 running (extreme
+  trim + pools default on + GPU game steps; rest into b12_gpu_1209.ps1). R-1543 closed. Review group 2 done (Opus +
+  Sonnet: 1 MUST, items in coord_\c8_items_1209.md). R-1547 Sonnet re-check CLOSED (Opus running). R-930 code pushed
+  (g930_1209 8e6a267c2), rt_d3d12.hpp hunks wait nrdfix. [ ] coord: R-930 hunks + 9 traces after nrdfix merges.
 
 ## Working with ATN
 - Very short answers, short code comments. Deliver changed files as a zip in `C:\Users\arshi\Downloads` (game folder
