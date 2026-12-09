@@ -1725,6 +1725,8 @@
   Sonnet: 1 MUST, items in coord_\c8_items_1209.md). R-1547 Sonnet re-check CLOSED (Opus running). R-930 code pushed
   (g930_1209 8e6a267c2), rt_d3d12.hpp hunks wait nrdfix. [ ] coord: R-930 hunks + 9 traces after nrdfix merges.
 
+- 12-09 07:30 (real clock) coord: R-1600 FIX2 7142da00 Sonnet re-check CLOSED (7 SHOULD -> c17 briefs, coord_\brief_carries_1209.md), Opus pending; R-1596 Sonnet CLOSED, Opus pending; R-1548 Opus re-check GO WITH 1 MUST -> fix 4 running, then Fable re-check (ATN 07:25 rule); GPUD FIX3 b0d5ef67 -> Opus + Sonnet re-checks running, 0a b11 start sent to trim11; utl2: R-1592 / R-1593 done 12-01, re-scoped to F1 / F2 (E -0.075..-0.10 ms/f), Fable critic + Sonnet check running; g1537 grc5 READY, job started; gu2: R-824 + R-796 pushed on w9u2_1208, r825_u2 started, m6_u2 on the GPU chain, K / TS / Q-U2 = ATN question; R-478 job stopped on the 55 GB memory guard at reflect_nrd -> run_r478b on the chain.
+
 ## Working with ATN
 - Very short answers, short code comments. Deliver changed files as a zip in `C:\Users\arshi\Downloads` (game folder
   at the zip root). Never push upstream. ATN tests in game and sends `ReShade.log` (next to `Ryse.exe`).
