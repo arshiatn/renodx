@@ -95,7 +95,9 @@ static NearCodeWatch near_code_watch;
 // frame above its site catches (gate 33f6f10). The soldier pool's entry (soldier_pool.hpp PoolEntry, a site and step of
 // its own) passes on by a tail call; its kernel calls the game's thread index virtual and, when it takes blocks, the
 // game's heap under a frame of ours, and no frame above its site catches (gate 353dd70: the entry and its one caller,
-// the soldier add function 0x34185f0). So the hook bodies need no landing pads, and every function they call
+// the soldier add function 0x34185f0). The scenery pool's entry (rigid_pool.hpp RigidPoolEntry) the same, on the same
+// kernel (block_pool.hpp): gate 33937a0, the entry and its callers, the ten add functions of the rigid and the decal
+// list. So the hook bodies need no landing pads, and every function they call
 // is noexcept. The list warm hook calls no game code before its tail call; its prefetch is an inline builtin
 // (prefetcht0), not a call.
 using PackFn = bool(ATTILA64_GAME_CALL*)(void* self, void* context, bool flag, void* list, uint32_t first,

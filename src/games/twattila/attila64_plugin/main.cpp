@@ -13,7 +13,8 @@
 // count the add-on's key asks for into the game's data, puts hand-made stubs in front of game code and maths kernels
 // behind x87 windows, and writes the game's square root calls as sqrtss in place (game_code.hpp: the same results,
 // faster), and guards the game's sound mix against a null buffer (sound_guard.hpp), and gives each thread its own
-// blocks of the game's soldier pool (soldier_pool.hpp). The loader loads it from its
+// blocks of the game's soldier pool (soldier_pool.hpp) and of its scenery pool (rigid_pool.hpp; both on
+// block_pool.hpp's kernel). The loader loads it from its
 // plugins folder,
 // after its own patches and before any game code runs; the add-on finds its block once ReShade loads it. Built by
 // build.ps1.
@@ -38,6 +39,7 @@
 #include "../module_version.hpp"
 #include "battle_core.hpp"
 #include "battle_step.hpp"
+#include "block_pool.hpp"
 #include "cpu_isa.hpp"
 #include "fatigue_memo.hpp"
 #include "game_code.hpp"
@@ -47,6 +49,7 @@
 #include "node_clears.hpp"
 #include "patcher.hpp"
 #include "plugin_block.h"
+#include "rigid_pool.hpp"
 #include "sites.h"
 #include "soldier_pool.hpp"
 #include "sound_guard.hpp"
@@ -159,10 +162,13 @@ bool sound_guard_in = false;
 los_lanes::Placement los_placement;
 // The fatigue memo's two sites as its hooks left them (fatigue_memo.hpp), for the game-start check.
 std::array<std::array<uint8_t, fatigue_memo::ENTRY_BYTES>, fatigue_memo::ENTRY_COUNT> memo_site_bytes = {};
-// A game start has run the soldier pool's checks (soldier_pool.hpp): only the first one can turn the pool on.
+// A game start has run the soldier pool's checks (soldier_pool.hpp): only the first one can turn the pool on. The
+// scenery pool's (rigid_pool.hpp) the same.
 bool soldier_pool_started = false;
-// The pool's entry as the loader's hook left it (the pool's step writes it), for the game-start compare.
+bool scenery_pool_started = false;
+// Each pool's entry as the loader's hook left it (the pool's step writes it), for the game-start compare.
 AppliedSite soldier_pool_site;
+AppliedSite scenery_pool_site;
 
 // The engine rows (battle_step.hpp, hand_over.hpp): each with its switch in core_wanted, its lane of engine_status,
 // and the check of the game code its reasoning stands on, at init and again at the game's start.
@@ -1207,53 +1213,73 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
       los_lanes::Install(*api, los_lanes::LANES, &los_placement);
     }
   }
-  // The soldier pool (soldier_pool.hpp): a step of its own behind the game code row, with a value key of its own, and
-  // this init's last request for code near the game but the fatigue memo's. It never writes rows_applied, rows_refused or rows_changed and
-  // no other site: whatever refuses the pool leaves the row and every site of it as they are, and the row's own
-  // refusals never reach the pool's site (it is not in SITES). The hook stays the game's own function until the
-  // game's start has checked the code and the list sort (soldier_pool::review.reviewed).
-  if ((block.rows_applied & RowBit(ROW_GAME_CODE)) != 0) {
+  // The block pools (block_pool.hpp): the soldier pool (soldier_pool.hpp), then the scenery pool (rigid_pool.hpp), each
+  // a step of its own behind the game code row, with a value key of its own, and this init's last requests for code
+  // near the game but the fatigue memo's. A step never writes rows_applied, rows_refused or rows_changed and no other
+  // site: whatever refuses a pool leaves the row, every site of it and the other pool as they are, and the row's own
+  // refusals never reach a pool's site (it is not in SITES). The hook stays the game's own function until the game's
+  // start has checked the code and the list sort (block_pool::review). `functions`: the entry's replacement, then
+  // its code out of line (a take function per object); `lists`: the code line's word for more than one object.
+  const auto pool_step = [&](const char* name, const wchar_t* key, int key_default, const Site& site,
+                             std::span<const battle_step::CodeRange> ranges,
+                             std::span<const battle_step::TableWord> words, const char* code_line,
+                             std::span<const uintptr_t> functions, const char* lists, AppliedSite* applied,
+                             block_pool::PoolFn* original) {
+    if ((block.rows_applied & RowBit(ROW_GAME_CODE)) == 0) return;
     if (!game_code_wanted) {
-      loader->log("renodx_attila64: soldier pool: off (Faster Game CPU Code 0)");
-    } else if (values_int(INI_SOLDIER_POOL, SOLDIER_POOL_DEFAULT) == 0) {
-      loader->log("renodx_attila64: soldier pool: off (key)");
-    } else {
-      Refusal refusal = CheckSite(soldier_pool::SITE, FOREIGN).refusal;
-      // Game code the pool would not run on gets no jump in front of it.
-      if (refusal == REFUSAL_NONE && !soldier_pool::CheckGameCode(*api)) {
-        refusal = REFUSAL_DIFFERS;
-      }
-      if (refusal == REFUSAL_NONE) {
-        refusal = apply_hook(soldier_pool::SITE, reinterpret_cast<void*>(&soldier_pool::PoolEntry),
-                             &soldier_pool_site);
-      }
-      if (refusal == REFUSAL_NONE) {
-        soldier_pool::review.original = reinterpret_cast<soldier_pool::PoolFn>(soldier_pool_site.original);
-        loader->log("renodx_attila64: soldier pool: site %#x: applied", soldier_pool::SITE.address);
-        // Where the pool's code is, for a profile's samples: its two functions, each as the DLL's own unwind table
-        // has it (offset in the DLL, length), and the loader's block every call runs through (in the loader's page).
-        std::array<uintptr_t, 2> code_offsets = {};
-        std::array<uint32_t, 2> code_lengths = {};
-        const std::array<uintptr_t, 2> functions = {reinterpret_cast<uintptr_t>(&soldier_pool::PoolEntry),
-                                                    reinterpret_cast<uintptr_t>(&soldier_pool::TakeBatch)};
-        for (size_t index = 0; index < functions.size(); ++index) {
-          DWORD64 image_base = 0;
-          if (const RUNTIME_FUNCTION* entry = RtlLookupFunctionEntry(functions[index], &image_base, nullptr);
-              entry != nullptr) {
-            code_offsets[index] = entry->BeginAddress;
-            code_lengths[index] = entry->EndAddress - entry->BeginAddress;
-          }
-        }
-        loader->log("renodx_attila64: game code: soldier pool %u blocks per take, threads up to %u, code "
-                    "renodx_attila64+%#zx+%#x, +%#zx+%#x, trampoline %#zx+%zu",
-                    soldier_pool::BLOCKS_PER_TAKE, soldier_pool::MAX_THREADS, code_offsets[0], code_lengths[0],
-                    code_offsets[1], code_lengths[1], reinterpret_cast<uintptr_t>(soldier_pool_site.original),
-                    LOADER_HOOK_BYTES);
-      } else {
-        loader->log("renodx_attila64: soldier pool: not used (%s)", REFUSAL_WORDS[refusal]);
-      }
+      loader->log("renodx_attila64: %s pool: off (Faster Game CPU Code 0)", name);
+      return;
     }
-  }
+    if (values_int(key, key_default) == 0) {
+      loader->log("renodx_attila64: %s pool: off (key)", name);
+      return;
+    }
+    Refusal refusal = CheckSite(site, FOREIGN).refusal;
+    // Game code the pool would not run on gets no jump in front of it.
+    if (refusal == REFUSAL_NONE && !battle_step::CheckCodeRanges(ranges, words, code_line, *api)) {
+      refusal = REFUSAL_DIFFERS;
+    }
+    if (refusal == REFUSAL_NONE) {
+      refusal = apply_hook(site, reinterpret_cast<void*>(functions[0]), applied);
+    }
+    if (refusal != REFUSAL_NONE) {
+      loader->log("renodx_attila64: %s pool: not used (%s)", name, REFUSAL_WORDS[refusal]);
+      return;
+    }
+    *original = reinterpret_cast<block_pool::PoolFn>(applied->original);
+    loader->log("renodx_attila64: %s pool: site %#x: applied", name, site.address);
+    // Where the pool's code is, for a profile's samples: its functions, each as the DLL's own unwind table has it
+    // (offset in the DLL, length), and the loader's block every call runs through (in the loader's page).
+    std::array<char, 96> code = {};
+    size_t code_length = 0;
+    for (const uintptr_t function : functions) {
+      DWORD64 image_base = 0;
+      uintptr_t offset = 0;
+      uint32_t length = 0;
+      if (const RUNTIME_FUNCTION* entry = RtlLookupFunctionEntry(function, &image_base, nullptr); entry != nullptr) {
+        offset = entry->BeginAddress;
+        length = entry->EndAddress - entry->BeginAddress;
+      }
+      code_length += static_cast<size_t>(std::snprintf(code.data() + code_length, code.size() - code_length, "%s+%#zx+%#x",
+                                                       ((code_length == 0) ? "" : ", "), offset, length));
+      code_length = std::min(code_length, code.size() - 1);
+    }
+    loader->log("renodx_attila64: game code: %s pool %u blocks per take%s, threads up to %u, code renodx_attila64%s, "
+                "trampoline %#zx+%zu",
+                name, block_pool::BLOCKS_PER_TAKE, lists, block_pool::MAX_THREADS, code.data(),
+                reinterpret_cast<uintptr_t>(applied->original), LOADER_HOOK_BYTES);
+  };
+  pool_step("soldier", INI_SOLDIER_POOL, SOLDIER_POOL_DEFAULT, soldier_pool::SITE, soldier_pool::CODE_RANGES,
+            soldier_pool::TABLE_WORDS, soldier_pool::CODE_LINE,
+            std::array{reinterpret_cast<uintptr_t>(&soldier_pool::PoolEntry),
+                       reinterpret_cast<uintptr_t>(&block_pool::TakeBatch<soldier_pool::BLOCK_DATA, soldier_pool::POOL>)},
+            "", &soldier_pool_site, &soldier_pool::way_back.original);
+  pool_step("scenery", INI_SCENERY_POOL, SCENERY_POOL_DEFAULT, rigid_pool::SITE, rigid_pool::CODE_RANGES,
+            rigid_pool::TABLE_WORDS, rigid_pool::CODE_LINE,
+            std::array{reinterpret_cast<uintptr_t>(&rigid_pool::RigidPoolEntry),
+                       reinterpret_cast<uintptr_t>(&block_pool::TakeBatch<rigid_pool::BLOCK_DATA, rigid_pool::RIGID_POOL>),
+                       reinterpret_cast<uintptr_t>(&block_pool::TakeBatch<rigid_pool::BLOCK_DATA, rigid_pool::DECAL_POOL>)},
+            " (2 lists)", &scenery_pool_site, &rigid_pool::way_back.original);
   // The fatigue memo (fatigue_memo.hpp), a piece of its own behind the game code row, which is final here, and the
   // last taker of the loader's page in this init: a full page costs only the memo. Its two entry hooks are no sites of
   // the row: nothing here refuses, applies or changes a row, and the row's loops never see them; left out, the game's
@@ -1587,58 +1613,60 @@ extern "C" __declspec(dllexport) void attila64_plugin_game_started(const LoaderA
   if (los_placement.in) {
     los_lanes::RecheckAtGameStart(*loader, &los_placement);
   }
-  // The soldier pool (soldier_pool.hpp), at every start with its hook in: the hook's bytes, the game code once more
-  // after the loader's late writes, the object's first word (the game's static init has run), then the list sort that
-  // runs on this start, the game's or another mod's at the same two entries. The probe: the same records (a serial
-  // number, a key out of three values, not in key order) at two address layouts, sorted as the lists' callers sort
-  // (0x34183aa..0x34183ca); both results must be in key order, each every record once, and the two the same order
-  // of records. A sort that orders by address fails the last. Only the first start can turn the pool on; every
-  // start can turn it off. The hook stays in either way and passes every call on.
-  if (soldier_pool_site.applied) {
-    bool holds = SiteUnchanged(soldier_pool::SITE, soldier_pool_site);
-    if (!holds) {
-      loader->log("renodx_attila64: soldier pool: site %#x changed after we wrote it: not used",
-                  soldier_pool::SITE.address);
-    } else if (!soldier_pool::CheckGameCode(*loader)
-               || !battle_step::CheckCodeRanges({}, soldier_pool::OBJECT_WORDS, soldier_pool::CODE_LINE, *loader)) {
-      holds = false;
-      loader->log("renodx_attila64: soldier pool: not used after game start");
+  // The block pools, at every start with a pool's hook in: the hook's bytes, the game code once more after the
+  // loader's late writes, each object's first word (the game's static init has run), then the list sort that runs on
+  // this start, the game's or another mod's. Only the first start can turn a pool on; every start can turn it off.
+  // The hook stays in either way and passes every call on.
+  const auto pool_holds = [](const char* name, const Site& site, const AppliedSite& applied,
+                             std::span<const battle_step::CodeRange> ranges,
+                             std::span<const battle_step::TableWord> words,
+                             std::span<const battle_step::TableWord> object_words, const char* code_line) {
+    if (!SiteUnchanged(site, applied)) {
+      loader->log("renodx_attila64: %s pool: site %#x changed after we wrote it: not used", name, site.address);
+      return false;
     }
-    // A later start of a pool that is off asks the sort nothing and prints no sort line: it cannot turn the pool on.
-    holds = holds && (!soldier_pool_started || soldier_pool::review.reviewed.load(std::memory_order_relaxed));
-    constexpr std::array<uint64_t, 3> PROBE_KEYS = {0x4000000000000300, 0x0000000100000000, 0x2000080000000001};
-    for (size_t count_index = 0; holds && count_index < soldier_pool::PROBE_COUNTS.size(); ++count_index) {
-      const uint32_t count = soldier_pool::PROBE_COUNTS[count_index];
-      std::array<std::array<uint32_t, soldier_pool::PROBE_COUNTS[1]>, soldier_pool::PROBE_LAYOUTS> serials = {};
+    if (!battle_step::CheckCodeRanges(ranges, words, code_line, *loader)
+        || !battle_step::CheckCodeRanges({}, object_words, code_line, *loader)) {
+      loader->log("renodx_attila64: %s pool: not used after game start", name);
+      return false;
+    }
+    return true;
+  };
+  // The probe of a list sort: the same records (a serial number at `serial_at`, keys from `write_keys`, not in key
+  // order, with equal keys) at two address layouts, sorted by `sort`; both results must be in key order (`in_order`
+  // of each neighbouring pair), each every record once, and the two the same order of records. A sort that orders
+  // by address fails the last.
+  const auto sort_ignores_addresses = [](const char* name, const char* list_word, size_t serial_at,
+                                         const auto& write_keys, const auto& sort, const auto& in_order) {
+    bool holds = true;
+    for (size_t count_index = 0; holds && count_index < block_pool::PROBE_COUNTS.size(); ++count_index) {
+      const uint32_t count = block_pool::PROBE_COUNTS[count_index];
+      std::array<std::array<uint32_t, block_pool::PROBE_COUNTS[1]>, block_pool::PROBE_LAYOUTS> serials = {};
       uint32_t failed_item = 0;
-      for (uint32_t layout = 0; holds && layout < soldier_pool::PROBE_LAYOUTS; ++layout) {
-        auto& records = soldier_pool::probe_lists.records[(count_index * soldier_pool::PROBE_LAYOUTS) + layout];
-        auto& list = soldier_pool::probe_lists.lists[(count_index * soldier_pool::PROBE_LAYOUTS) + layout];
+      for (uint32_t layout = 0; holds && layout < block_pool::PROBE_LAYOUTS; ++layout) {
+        auto& records = block_pool::probe_lists.records[(count_index * block_pool::PROBE_LAYOUTS) + layout];
+        auto& list = block_pool::probe_lists.lists[(count_index * block_pool::PROBE_LAYOUTS) + layout];
         records.fill(0);
         for (uint32_t item = 0; item < count; ++item) {
           // The first layout in list order, the second with the records' addresses reversed.
           const uint32_t place = ((layout == 0) ? item : (count - 1 - item));
-          uint8_t* record = records.data() + (place * soldier_pool::PROBE_RECORD_STRIDE);
-          battle_step::At<uint32_t>(record, 0) = item;
-          battle_step::At<uint64_t>(record, soldier_pool::PROBE_KEY) = PROBE_KEYS[((item * 7) + 1) % PROBE_KEYS.size()];
+          uint8_t* record = records.data() + (place * block_pool::PROBE_RECORD_STRIDE);
+          battle_step::At<uint32_t>(record, serial_at) = item;
+          write_keys(record, item);
           list[item] = record;
         }
-        reinterpret_cast<soldier_pool::ListSortFn>(soldier_pool::LIST_SORT)(
-            list.data(), list.data() + count, 2 * static_cast<uint64_t>(std::bit_width(count) - 1));
-        reinterpret_cast<soldier_pool::ListSortFinishFn>(soldier_pool::LIST_SORT_FINISH)(list.data(), list.data() + count);
-        std::array<bool, soldier_pool::PROBE_COUNTS[1]> seen = {};
-        uint64_t key_before = 0;
+        sort(list.data(), list.data() + count);
+        std::array<bool, block_pool::PROBE_COUNTS[1]> seen = {};
         for (uint32_t item = 0; holds && item < count; ++item) {
           const auto offset = static_cast<size_t>(static_cast<uint8_t*>(list[item]) - records.data());
           // An unsigned offset: a pointer below the records is far above them.
-          holds = offset < count * soldier_pool::PROBE_RECORD_STRIDE && offset % soldier_pool::PROBE_RECORD_STRIDE == 0;
+          holds = offset < count * block_pool::PROBE_RECORD_STRIDE && offset % block_pool::PROBE_RECORD_STRIDE == 0;
           if (holds) {
-            const uint32_t serial = battle_step::At<uint32_t>(list[item], 0);
-            const uint64_t key = battle_step::At<uint64_t>(list[item], soldier_pool::PROBE_KEY);
-            holds = serial < count && !seen[serial] && key >= key_before;
+            const uint32_t serial = battle_step::At<uint32_t>(list[item], serial_at);
+            // The item before passed the offset test in its own turn.
+            holds = serial < count && !seen[serial] && (item == 0 || in_order(list[item - 1], list[item]));
             if (holds) {
               seen[serial] = true;
-              key_before = key;
               serials[layout][item] = serial;
             }
           }
@@ -1650,16 +1678,142 @@ extern "C" __declspec(dllexport) void attila64_plugin_game_started(const LoaderA
         failed_item = item;
       }
       if (!holds) {
-        loader->log("renodx_attila64: soldier pool: the list sort orders by address (%u items, item %u): not used", count,
-                    failed_item);
+        loader->log("renodx_attila64: %s pool: the %s sort orders by address (%u items, item %u): not used", name,
+                    list_word, count, failed_item);
       }
     }
+    return holds;
+  };
+  // A list sort as the game's prepares call it: the sort with its depth (twice the count's top bit), then its
+  // final pass; whatever stands at the two entries runs.
+  const auto two_part_sort = [](uintptr_t sort, uintptr_t finish) {
+    return [sort, finish](void** first, void** last) {
+      reinterpret_cast<block_pool::ListSortFn>(sort)(
+          first, last, 2 * static_cast<uint64_t>(std::bit_width(static_cast<uint64_t>(last - first)) - 1));
+      reinterpret_cast<block_pool::ListSortFinishFn>(finish)(first, last);
+    };
+  };
+  // A key out of three values per record, in neither layout's key order.
+  constexpr std::array<uint64_t, 3> PROBE_KEYS = {0x4000000000000300, 0x0000000100000000, 0x2000080000000001};
+  const auto key_ascends = [](size_t key_at) {
+    return [key_at](void* before, void* item) {
+      return battle_step::At<uint64_t>(before, key_at) <= battle_step::At<uint64_t>(item, key_at);
+    };
+  };
+  // The soldier pool: its lists' sort as their two callers call it (0x34183aa..0x34183ca).
+  if (soldier_pool_site.applied) {
+    std::atomic<bool>& reviewed = block_pool::review<soldier_pool::BLOCK_DATA, soldier_pool::POOL>.reviewed;
+    // A later start of a pool that is off asks the sort nothing and prints no sort line: it cannot turn the pool on.
+    const bool holds =
+        pool_holds("soldier", soldier_pool::SITE, soldier_pool_site, soldier_pool::CODE_RANGES, soldier_pool::TABLE_WORDS,
+                   soldier_pool::OBJECT_WORDS, soldier_pool::CODE_LINE)
+        && (!soldier_pool_started || reviewed.load(std::memory_order_relaxed))
+        && sort_ignores_addresses(
+            "soldier", "list", 0,
+            [&PROBE_KEYS](uint8_t* record, uint32_t item) {
+              battle_step::At<uint64_t>(record, soldier_pool::PROBE_KEY) = PROBE_KEYS[((item * 7) + 1) % PROBE_KEYS.size()];
+            },
+            two_part_sort(soldier_pool::LIST_SORT, soldier_pool::LIST_SORT_FINISH), key_ascends(soldier_pool::PROBE_KEY));
     if (holds) {
       loader->log("renodx_attila64: soldier pool: list sort checked (%u / %u items, order free of addresses)",
-                  soldier_pool::PROBE_COUNTS[0], soldier_pool::PROBE_COUNTS[1]);
+                  block_pool::PROBE_COUNTS[0], block_pool::PROBE_COUNTS[1]);
     }
-    soldier_pool::review.reviewed.store(holds, std::memory_order_relaxed);
+    reviewed.store(holds, std::memory_order_relaxed);
     soldier_pool_started = true;
+  }
+  // The scenery pool: one hook, two lists, each list on or off by its own sort's probe. The rigid list's sort is
+  // read from its four call windows (rigid_pool.hpp): the game's two calls, or a known rewrite's one function; each
+  // sort found is probed once, and any other bytes leave the rigid list the game's. The decal list's sort as its
+  // prepare calls it.
+  if (scenery_pool_site.applied) {
+    std::atomic<bool>& rigid_reviewed = block_pool::review<rigid_pool::BLOCK_DATA, rigid_pool::RIGID_POOL>.reviewed;
+    std::atomic<bool>& decal_reviewed = block_pool::review<rigid_pool::BLOCK_DATA, rigid_pool::DECAL_POOL>.reviewed;
+    const bool holds = pool_holds("scenery", rigid_pool::SITE, scenery_pool_site, rigid_pool::CODE_RANGES,
+                                  rigid_pool::TABLE_WORDS, rigid_pool::OBJECT_WORDS, rigid_pool::CODE_LINE);
+    // A later start of a list that is off asks its sort nothing: it cannot turn the list on.
+    bool rigid_holds = holds && (!scenery_pool_started || rigid_reviewed.load(std::memory_order_relaxed));
+    bool decal_holds = holds && (!scenery_pool_started || decal_reviewed.load(std::memory_order_relaxed));
+    const bool probes_run = rigid_holds || decal_holds;
+    // The sorts probed so far: 0 is the game's two calls, else a rewrite's function.
+    std::array<uintptr_t, rigid_pool::RIGID_SORT_WINDOWS.size()> probed = {};
+    size_t probed_count = 0;
+    bool game_sort = false;
+    bool rewritten_sort = false;
+    for (size_t index = 0; rigid_holds && index < rigid_pool::RIGID_SORT_WINDOWS.size(); ++index) {
+      const uint32_t window = rigid_pool::RIGID_SORT_WINDOWS[index];
+      const auto* bytes = reinterpret_cast<const uint8_t*>(uintptr_t{window});
+      const auto calls = [bytes, window](size_t at, uintptr_t target) {
+        int32_t displacement = 0;
+        std::memcpy(&displacement, bytes + at + 1, sizeof(displacement));
+        return bytes[at] == 0xe8 && window + at + 5 + displacement == target;
+      };
+      uintptr_t sort = 0;
+      // `mov rdi, r` and `mov rsi, r` between the two calls: REX.W (with or without REX.R), 89, a register form.
+      const bool game_calls = calls(0, rigid_pool::RIGID_SORT) && (bytes[5] & 0xfb) == 0x48 && bytes[6] == 0x89
+                              && (bytes[7] & 0xc7) == 0xc7 && (bytes[8] & 0xfb) == 0x48 && bytes[9] == 0x89
+                              && (bytes[10] & 0xc7) == 0xc6 && calls(11, rigid_pool::RIGID_SORT_FINISH);
+      if (!game_calls) {
+        if (std::memcmp(bytes, rigid_pool::REWRITTEN_SORT_HEAD.data(), rigid_pool::REWRITTEN_SORT_HEAD.size()) == 0) {
+          std::memcpy(&sort, bytes + rigid_pool::REWRITTEN_SORT_HEAD.size(), sizeof(sort));
+        }
+        if (sort == 0) {
+          rigid_holds = false;
+          loader->log("renodx_attila64: scenery pool: the rigid list's sort call at %#x is not a known one: rigid list "
+                      "not used",
+                      window);
+          continue;
+        }
+      }
+      if (std::find(probed.begin(), probed.begin() + probed_count, sort) != probed.begin() + probed_count) continue;
+      probed[probed_count++] = sort;
+      game_sort = game_sort || sort == 0;
+      rewritten_sort = rewritten_sort || sort != 0;
+      rigid_holds = sort_ignores_addresses(
+          "scenery", "rigid list", rigid_pool::RIGID_PROBE_SERIAL,
+          [&PROBE_KEYS](uint8_t* record, uint32_t item) {
+            battle_step::At<uint64_t>(record, rigid_pool::RIGID_PROBE_KEY) = PROBE_KEYS[((item * 7) + 1) % PROBE_KEYS.size()];
+          },
+          [sort, &two_part_sort](void** first, void** last) {
+            if (sort == 0) {
+              two_part_sort(rigid_pool::RIGID_SORT, rigid_pool::RIGID_SORT_FINISH)(first, last);
+            } else {
+              reinterpret_cast<block_pool::ListSortFinishFn>(sort)(first, last);
+            }
+          },
+          key_ascends(rigid_pool::RIGID_PROBE_KEY));
+    }
+    // Two values of the dword and three of the float per record: ties in each.
+    constexpr std::array<float, 3> PROBE_DEPTHS = {0.5F, 0.0F, 1.0F};
+    decal_holds = decal_holds
+                  && sort_ignores_addresses(
+                      "scenery", "decal list", rigid_pool::DECAL_PROBE_SERIAL,
+                      [&PROBE_DEPTHS](uint8_t* record, uint32_t item) {
+                        battle_step::At<int32_t>(record, rigid_pool::DECAL_PROBE_KEY) = (((item * 5) % 3 == 0) ? 3 : 0);
+                        battle_step::At<float>(record, rigid_pool::DECAL_PROBE_DEPTH) =
+                            PROBE_DEPTHS[((item * 7) + 1) % PROBE_DEPTHS.size()];
+                      },
+                      two_part_sort(rigid_pool::DECAL_SORT, rigid_pool::DECAL_SORT_FINISH), [](void* before, void* item) {
+                        const int32_t key_before = battle_step::At<int32_t>(before, rigid_pool::DECAL_PROBE_KEY);
+                        const int32_t key = battle_step::At<int32_t>(item, rigid_pool::DECAL_PROBE_KEY);
+                        return key_before > key
+                               || (key_before == key
+                                   && battle_step::At<float>(before, rigid_pool::DECAL_PROBE_DEPTH)
+                                          <= battle_step::At<float>(item, rigid_pool::DECAL_PROBE_DEPTH));
+                      });
+    if (probes_run) {
+      const char* rigid_word = "off";
+      if (rigid_holds && game_sort && rewritten_sort) {
+        rigid_word = "game + R5";
+      } else if (rigid_holds && rewritten_sort) {
+        rigid_word = "R5";
+      } else if (rigid_holds) {
+        rigid_word = "game";
+      }
+      loader->log("renodx_attila64: scenery pool: probes: rigid %s, decal %s", rigid_word, (decal_holds ? "game" : "off"));
+    }
+    rigid_reviewed.store(rigid_holds, std::memory_order_relaxed);
+    decal_reviewed.store(decal_holds, std::memory_order_relaxed);
+    scenery_pool_started = true;
   }
   loader->log("renodx_attila64: game started: %u sites unchanged", unchanged);
   // The square root sites init wrote: each still ours, and the import's slot still the loader's. A site another

@@ -3,21 +3,26 @@
  * SPDX-License-Identifier: MIT
  */
 
-// The soldier pool (soldier_pool.hpp; its step and its game-start checks in main.cpp) against the game's allocator of
-// soldier draw instances: the same scripts of allocations, resets, frees and rebuilds through a referee and through
-// ours, on one arena at fixed addresses, so pointers, block words and chain shapes can be compared.
-// - Part 1, without the game file: this file's own copy of the header behind a fake loader hook at the game's entry,
-//   and as the referee this file's transcription of the game's per-thread path (each line cites its address). The
-//   pass-through cases end in a counting fake behind the entry's three pushes.
-// - Part 2, with the game file: the code hashes, the list sort at two address layouts (with the grass sort as the
+// The block pools (block_pool.hpp's kernel; the soldier pool's soldier_pool.hpp and the scenery pool's rigid_pool.hpp,
+// their steps and game-start checks in main.cpp) against the game's allocators of soldier, rigid and decal draw
+// items: the same scripts of allocations, resets, frees and rebuilds through a referee and through ours, on one
+// arena at fixed addresses, so pointers, block words and chain shapes can be compared. Every case runs per pool
+// object (POOLS); a case of the rigid or the decal list has its list's name in front, the soldier pool's none.
+// - Part 1, without the game file: this file's own copy of the headers behind a fake loader hook at each of the
+//   game's two entries, and as the referee this file's transcription of the game's per-thread path (each line cites
+//   its address). The pass-through cases end in a counting fake behind the entry's three pushes.
+// - Part 2, with the game file: the code hashes, each list sort at two address layouts (with the grass sort as the
 //   control that must differ), then the game's own entry, reset, free and slot resize as the referee, and the built
-//   DLL on the mapped file: its init and game-start cases, and the same scripts entered at the game's address.
+//   DLL on the mapped file: its init and game-start cases per pool key, and the same scripts entered at the game's
+//   address.
+// The rigid and the decal list share one entry and one hook: their cases also run with the other list's calls in
+// between ("mixed"), and with one list off and the other on.
 // A failure is one line `FAIL: <case>: <what>`; a fault or a hang names the case it happened in.
-// soldier_pool_test.exe <renodx_attila64.dll> [<game ELF>] [-bench [-threads=<n>]] [-only=<script>]; exit code =
-// failures, 77 with none when the game-file part did not run, 124 when a case hung. With -bench: the timing arms
-// only (0 = every bar passed, 1 = a bar failed, or a check before the arms did, or -threads= is none of 16, 8, 1;
-// 3 = the run is void, 77 = recorded without the game file, not judged; without the game file a failed check gives
-// the failure count and no arm).
+// soldier_pool_test.exe <renodx_attila64.dll> [<game ELF>] [-bench [-threads=<n>] [-pool=<soldier|rigid|decal>]]
+// [-only=<script>]; exit code = failures, 77 with none when the game-file part did not run, 124 when a case hung.
+// With -bench: the timing arms only, of the soldier pool or of the one -pool= names (0 = every bar passed, 1 = a bar
+// failed, or a check before the arms did, or -threads= is none of 16, 8, 1; 3 = the run is void, 77 = recorded
+// without the game file, not judged; without the game file a failed check gives the failure count and no arm).
 // With -only=<script> (K-3, K-2m, ...): of the scripts that one alone, in both parts, and none of the cases that are
 // no script (a changed build's verdict in a case that an earlier case's fault would hide).
 
@@ -36,14 +41,18 @@
 #include <iterator>
 #include <numeric>
 #include <random>
+#include <shared_mutex>
+#include <span>
 #include <string>
 #include <string_view>
 #include <thread>
 #include <utility>
 #include <vector>
 
+#include "../block_pool.hpp"
 #include "../hooks.hpp"
 #include "../patcher.hpp"
+#include "../rigid_pool.hpp"
 #include "../soldier_pool.hpp"
 #include "fake_loader.hpp"
 
@@ -52,30 +61,67 @@ namespace {
 using namespace twattila::attila64_plugin;
 using namespace twattila::attila64_plugin::test;
 using battle_step::At;
-using soldier_pool::PoolFn;
+using block_pool::PoolFn;
 
-// The game's addresses and layout once more, as this file's own literals: the header's constants are under test.
-constexpr uintptr_t GAME_POOL = 0x52700d0;
-constexpr uintptr_t GAME_ENTRY = 0x353dd70;
-constexpr uintptr_t GAME_THREAD_PATH = 0x353e800;
-constexpr uintptr_t GAME_TABLE = 0x3c7fc10;
+// A pool object under test: the game's addresses and layout once more, as this file's own literals (the headers'
+// constants are under test), and the headers' state for it.
+struct Pool {
+  const char* name;       // in front of its cases' names (the soldier pool: none)
+  const char* list_word;  // its sort's word in the probe's line
+  uintptr_t object;
+  uintptr_t entry;
+  uintptr_t table;
+  uintptr_t reset;   // the per-frame reset of a mesh kind of this list
+  uintptr_t free;    // the list's free; 0: the list has none (its chain goes in its teardown; this file's own loop)
+  uintptr_t resize;  // the slot table's resize, as the list's setup and teardown call it
+  uintptr_t sort;
+  uintptr_t sort_finish;
+  uint32_t data;         // a block's data bytes: the next block's address at +data, the used word at +data + 8
+  uint32_t item_bytes;   // an item as the add sites ask for it (`mov esi, <bytes>`, `mov edx, 2`)
+  uint32_t frame_items;  // K-2's frame: four takes of blocks
+  size_t key_at;         // the sort key: a uint64_t; the decal list's an int32_t, with a float 4 bytes below
+  size_t serial_at;      // where the sort cases keep a record's number: bytes the sort does not read
+  bool decal_keys;
+  int sibling;  // the other object behind the same entry (an index of POOLS), or -1
+  void* replacement;
+  block_pool::WayBack* way_back;
+  std::atomic<bool>* reviewed;
+  block_pool::ThreadBatch* batches;
+  std::shared_mutex* chain;
+};
+// Soldier: need 0x10c, 14 to a block. Rigid: need 0xcc, 19 to a block. Decal: need 0xa4, 24 to a block.
+const std::array<Pool, 3> POOLS = {{
+    {.name = "", .list_word = "list", .object = 0x52700d0, .entry = 0x353dd70, .table = 0x3c7fc10, .reset = 0x3418500, .free = 0x34f40d0, .resize = 0x353e690, .sort = 0x353e120,
+     .sort_finish = 0x353e470, .data = 0xf78, .item_bytes = 0x108, .frame_items = 400, .key_at = 0x78, .serial_at = 0,
+     .decal_keys = false, .sibling = -1, .replacement = reinterpret_cast<void*>(&soldier_pool::PoolEntry),
+     .way_back = &soldier_pool::way_back, .reviewed = &block_pool::review<0xf78, 0x52700d0>.reviewed,
+     .batches = block_pool::batches<0xf78, 0x52700d0>.data(), .chain = &block_pool::chain_lock<0xf78, 0x52700d0>.chain},
+    {.name = "rigid ", .list_word = "rigid list", .object = 0x525be78, .entry = 0x33937a0,
+     .table = 0x3c1c4e0, .reset = 0x3512200, .free = 0x34f44f0, .resize = 0x338f900,
+     .sort = 0x3392d90, .sort_finish = 0x33931a0, .data = 0xfa0, .item_bytes = 0xc8, .frame_items = 19 * 8 * 4,
+     .key_at = 0x50, .serial_at = 0x60, .decal_keys = false, .sibling = 2, .replacement = reinterpret_cast<void*>(&rigid_pool::RigidPoolEntry), .way_back = &rigid_pool::way_back,
+     .reviewed = &block_pool::review<0xfa0, 0x525be78>.reviewed, .batches = block_pool::batches<0xfa0, 0x525be78>.data(),
+     .chain = &block_pool::chain_lock<0xfa0, 0x525be78>.chain},
+    {.name = "decal ", .list_word = "decal list", .object = 0x5270200, .entry = 0x33937a0,
+     .table = 0x3c1c4e0, .reset = 0x3461430, .free = 0, .resize = 0x338f900, .sort = 0x3538730,
+     .sort_finish = 0x3538830, .data = 0xfa0, .item_bytes = 0xa0, .frame_items = 24 * 8 * 4, .key_at = 0x40,
+     .serial_at = 0x48, .decal_keys = true, .sibling = 1, .replacement = reinterpret_cast<void*>(&rigid_pool::RigidPoolEntry), .way_back = &rigid_pool::way_back,
+     .reviewed = &block_pool::review<0xfa0, 0x5270200>.reviewed, .batches = block_pool::batches<0xfa0, 0x5270200>.data(),
+     .chain = &block_pool::chain_lock<0xfa0, 0x5270200>.chain},
+}};
+// The pool the helpers below work on; `mixed`: every allocation and reset of a script or a threaded run is followed
+// by the same on the sibling object.
+const Pool* spec = POOLS.data();
+bool mixed = false;
+
 constexpr uintptr_t GAME_HEAP = 0x525f10;
 constexpr uintptr_t GAME_HEAP_FREE = 0x525fd0;
-constexpr uintptr_t GAME_RESET = 0x3418500;
-constexpr uintptr_t GAME_FREE = 0x34f40d0;
-constexpr uintptr_t GAME_RESIZE = 0x353e690;
-constexpr uintptr_t GAME_SORT = 0x353e120;
-constexpr uintptr_t GAME_SORT_FINISH = 0x353e470;
 constexpr uintptr_t GRASS_SORT = 0x3524fb0;
 constexpr uintptr_t GRASS_SORT_FINISH = 0x35250c0;
-// The import slots the pool's code calls through: the lock, the unlock, and the list sort's copy.
+// The import slots the pools' code calls through: the lock, the unlock, and the list sorts' copy.
 constexpr uintptr_t LOCK_SLOT = 0x4bf0a20;
 constexpr uintptr_t UNLOCK_SLOT = 0x4bf0a18;
 constexpr uintptr_t COPY_SLOT = 0x4bf0650;
-constexpr uint32_t DATA = 0xf78;
-constexpr size_t NEXT = 0xf78;
-constexpr size_t USED = 0xf80;
-constexpr uint64_t BLOCK_BYTES = 0xf88;
 constexpr size_t HEAD = 0x8;
 constexpr size_t CURRENT = 0x10;
 constexpr size_t COUNT = 0x18;
@@ -85,19 +131,22 @@ constexpr size_t SLOT_CAPACITY = 0x40;
 constexpr size_t SLOT_COUNT = 0x44;
 constexpr size_t SLOTS = 0x48;
 constexpr size_t LOCK_DEPTH = 0x50;
-// A soldier instance as the two add sites ask for it (`mov esi, 0x108`, `mov edx, 2`): need 0x10c, 14 to a block.
-constexpr uint32_t INSTANCE_BYTES = 0x108;
-constexpr uint8_t INSTANCE_ALIGN = 2;
+constexpr uint8_t ITEM_ALIGN = 2;
 // The bounds and the run rule follow the header's batch size.
-constexpr uint32_t TAKE = soldier_pool::BLOCKS_PER_TAKE;
+constexpr uint32_t TAKE = block_pool::BLOCKS_PER_TAKE;
 
-const char* case_name = "start";
+std::string case_label = "start";
 std::atomic<uint64_t> case_started = 0;
 
-void Begin(const char* name) {
-  case_name = name;
+// The name of a case of the pool under test.
+std::string Named(const std::string& name) {
+  return spec->name + name;
+}
+
+void Begin(const std::string& name) {
+  case_label = name;
   case_started.store(GetTickCount64());
-  std::printf("  %s\n", name);
+  std::printf("  %s\n", name.c_str());
 }
 
 void CheckAs(const char* label, bool ok, const char* what) {
@@ -110,7 +159,7 @@ void CheckAs(const char* label, bool ok, const char* what) {
 }
 
 void Check(bool ok, const char* what) {
-  CheckAs(case_name, ok, what);
+  CheckAs(case_label.c_str(), ok, what);
 }
 
 LONG CALLBACK FaultHandler(EXCEPTION_POINTERS* exception) {
@@ -119,7 +168,7 @@ LONG CALLBACK FaultHandler(EXCEPTION_POINTERS* exception) {
       && code != EXCEPTION_BREAKPOINT && code != EXCEPTION_INT_DIVIDE_BY_ZERO && code != EXCEPTION_STACK_OVERFLOW) {
     return EXCEPTION_CONTINUE_SEARCH;
   }
-  std::printf("FAIL: %s: fault %#lx at %p (%d failure(s) before it)\n", case_name, code,
+  std::printf("FAIL: %s: fault %#lx at %p (%d failure(s) before it)\n", case_label.c_str(), code,
               exception->ExceptionRecord->ExceptionAddress, failures);
   std::fflush(stdout);
   TerminateProcess(GetCurrentProcess(), static_cast<UINT>(failures + 1));
@@ -130,7 +179,7 @@ DWORD WINAPI Watchdog(void* /*unused*/) {
   for (;;) {
     Sleep(100);
     if (GetTickCount64() - case_started.load() > 120000) {
-      std::printf("FAIL: %s: ran past 120 s (a hang)\n", case_name);
+      std::printf("FAIL: %s: ran past 120 s (a hang)\n", case_label.c_str());
       std::fflush(stdout);
       TerminateProcess(GetCurrentProcess(), 124);
     }
@@ -143,7 +192,7 @@ uint8_t* At8(uintptr_t address) {
 
 // The heap behind the game's heap function: blocks at a fixed stride from one base, in call order, filled with 0xcd
 // (a word the pool's code must write before it reads it shows as 0xcdcd...). Nothing is handed out twice.
-constexpr size_t STRIDE = 0xf90;
+constexpr size_t STRIDE = 0xfc0;
 constexpr uint32_t ARENA_BLOCKS = 16384;
 uint8_t* arena = nullptr;
 std::atomic<uint32_t> arena_next = 0;
@@ -165,7 +214,8 @@ uint8_t* ATTILA64_GAME_CALL ArenaAllocate(uint64_t bytes, uint32_t heap) noexcep
   }
   const uint32_t block = arena_next.fetch_add(1);
   if (bytes > STRIDE || heap != 0 || block >= ARENA_BLOCKS) {
-    std::printf("FAIL: %s: the heap fake was asked for %#llx bytes of heap %u as block %u\n", case_name, bytes, heap, block);
+    std::printf("FAIL: %s: the heap fake was asked for %#llx bytes of heap %u as block %u\n", case_label.c_str(), bytes,
+                heap, block);
     std::fflush(stdout);
     TerminateProcess(GetCurrentProcess(), static_cast<UINT>(failures + 1));
   }
@@ -188,7 +238,7 @@ uint32_t ATTILA64_GAME_CALL IndexOfThread(void* /*object*/) noexcept {
 std::array<void*, 2> index_table = {reinterpret_cast<void*>(&IndexCount), reinterpret_cast<void*>(&IndexOfThread)};
 void* index_object = index_table.data();
 
-// The game's lock of the pool, as the loader's shim keeps it in the object's own lock bytes: recursive, on an SRW
+// The game's lock of a pool, as the loader's shim keeps it in the object's own lock bytes: recursive, on an SRW
 // lock. The counting pair is for the cases, the quiet pair for the timing arms on the game file (no shared counter
 // beside the lock; the recorded arm without the game file runs the Model, which counts its takes).
 struct GameLock {
@@ -222,19 +272,28 @@ void* ATTILA64_GAME_CALL CopyImport(void* to, const void* from, size_t bytes) no
   return std::memmove(to, from, bytes);
 }
 
-// The pool object as the game's setup leaves it in thread mode, on an empty arena: the table word, the mode byte, the
-// index object, and a slot table of `slot_count` zero slots (its storage: this array, capacity all of it).
-alignas(64) std::array<uint8_t*, 512> slots = {};
-void SetUpPool(uint32_t slot_count, uintptr_t table = GAME_TABLE) {
-  uint8_t* pool = At8(GAME_POOL);
-  std::memset(pool - 0x10, 0, 0x90);
-  At<uint64_t>(pool, 0) = table;
-  At<uint8_t>(pool, MODE) = 1;
-  At<void*>(pool, INDEX_OBJECT) = &index_object;
-  At<uint32_t>(pool, SLOT_CAPACITY) = static_cast<uint32_t>(slots.size());
-  At<uint32_t>(pool, SLOT_COUNT) = slot_count;
-  At<uint8_t**>(pool, SLOTS) = slots.data();
-  slots.fill(nullptr);
+// A pool object as the game's setup leaves it in thread mode: the table word, the mode byte, the index object, and
+// a slot table of `slot_count` zero slots (its storage: this pool's array, capacity all of it). SetUpPool: the pool
+// under test and its sibling so, on an empty arena. `table` 0: the game's.
+alignas(64) std::array<std::array<uint8_t*, 512>, POOLS.size()> slot_tables = {};
+std::array<uint8_t*, 512>& SlotsOf(const Pool& pool) {
+  return slot_tables[static_cast<size_t>(&pool - POOLS.data())];
+}
+void SetUpPool(uint32_t slot_count, uintptr_t table = 0) {
+  for (const Pool* pool : {spec, (spec->sibling < 0) ? nullptr : &POOLS[static_cast<size_t>(spec->sibling)]}) {
+    if (pool == nullptr) {
+      continue;
+    }
+    uint8_t* object = At8(pool->object);
+    std::memset(object - 0x10, 0, 0x90);
+    At<uint64_t>(object, 0) = ((table == 0) ? pool->table : table);
+    At<uint8_t>(object, MODE) = 1;
+    At<void*>(object, INDEX_OBJECT) = &index_object;
+    At<uint32_t>(object, SLOT_CAPACITY) = static_cast<uint32_t>(SlotsOf(*pool).size());
+    At<uint32_t>(object, SLOT_COUNT) = slot_count;
+    At<uint8_t**>(object, SLOTS) = SlotsOf(*pool).data();
+    SlotsOf(*pool).fill(nullptr);
+  }
   std::memset(arena, 0xcd, arena_next.load() * STRIDE);
   arena_next.store(0);
   free_calls.store(0);
@@ -242,32 +301,35 @@ void SetUpPool(uint32_t slot_count, uintptr_t table = GAME_TABLE) {
   heap_overlap.store(false);
 }
 
-// The referee of part 1: the game's per-thread path 0x353e800, transcribed. Its lock is the model's own.
+// The referee of part 1: the game's per-thread path, transcribed from the soldier pool's (0x353e800; the scenery
+// pool's 0x31aa610 is the same code with its own block size). Its lock is the model's own.
 SRWLOCK model_lock = SRWLOCK_INIT;
 ATTILA64_GAME_CALL void* Model(void* pool, uint64_t size, uint32_t align_log2) noexcept {
+  const size_t next_at = spec->data;
+  const size_t used_at = spec->data + 8;
   const int64_t align = static_cast<int32_t>(1u << (align_log2 & 31));  // 0x353e811..0x353e81a
   const uint64_t need = size + static_cast<uint64_t>(align);            // 0x353e81d
   const uint32_t index = IndexOfThread(At<void*>(pool, INDEX_OBJECT));   // 0x353e820..0x353e82a
   uint8_t** table = At<uint8_t**>(pool, SLOTS);                          // 0x353e82d
   uint8_t* block = table[index];                                         // 0x353e831
-  if (block == nullptr || need > uint64_t{DATA - At<uint32_t>(block, USED)}) {  // 0x353e836..0x353e84b
-    AcquireSRWLockExclusive(&model_lock);                                        // 0x353e858
+  if (block == nullptr || need > uint64_t{spec->data - At<uint32_t>(block, used_at)}) {  // 0x353e836..0x353e84b
+    AcquireSRWLockExclusive(&model_lock);                                                 // 0x353e858
     lock_calls.fetch_add(1);
-    if (At<uint8_t*>(pool, HEAD) == nullptr) {  // 0x353e8ad
-      block = ArenaAllocate(BLOCK_BYTES, 0);    // 0x353e8d0..0x353e8f5
-      At<uint8_t*>(block, NEXT) = nullptr;
-      At<uint32_t>(block, USED) = 0;
+    if (At<uint8_t*>(pool, HEAD) == nullptr) {             // 0x353e8ad
+      block = ArenaAllocate(uint64_t{spec->data} + 0x10, 0);  // 0x353e8d0..0x353e8f5
+      At<uint8_t*>(block, next_at) = nullptr;
+      At<uint32_t>(block, used_at) = 0;
       At<uint8_t*>(pool, HEAD) = block;
       ++At<uint32_t>(pool, COUNT);
     } else {
-      block = At<uint8_t*>(At<uint8_t*>(pool, CURRENT), NEXT);  // 0x353e8b4..0x353e8b8
+      block = At<uint8_t*>(At<uint8_t*>(pool, CURRENT), next_at);  // 0x353e8b4..0x353e8b8
       if (block != nullptr) {
-        At<uint32_t>(block, USED) = 0;  // 0x353e8c4
+        At<uint32_t>(block, used_at) = 0;  // 0x353e8c4
       } else {
-        block = ArenaAllocate(BLOCK_BYTES, 0);  // 0x353e8fa..0x353e926
-        At<uint8_t*>(block, NEXT) = nullptr;
-        At<uint32_t>(block, USED) = 0;
-        At<uint8_t*>(At<uint8_t*>(pool, CURRENT), NEXT) = block;
+        block = ArenaAllocate(uint64_t{spec->data} + 0x10, 0);  // 0x353e8fa..0x353e926
+        At<uint8_t*>(block, next_at) = nullptr;
+        At<uint32_t>(block, used_at) = 0;
+        At<uint8_t*>(At<uint8_t*>(pool, CURRENT), next_at) = block;
         ++At<uint32_t>(pool, COUNT);
       }
     }
@@ -275,32 +337,33 @@ ATTILA64_GAME_CALL void* Model(void* pool, uint64_t size, uint32_t align_log2) n
     table[index] = block;                 // 0x353e92d
     ReleaseSRWLockExclusive(&model_lock);  // 0x353e938
   }
-  const uint32_t used = At<uint32_t>(block, USED);  // 0x353e83b / 0x353e942
+  const uint32_t used = At<uint32_t>(block, used_at);  // 0x353e83b / 0x353e942
   auto address = reinterpret_cast<uintptr_t>(block) + used;  // 0x353e94a
   if ((address & static_cast<uintptr_t>(align - 1)) != 0) {  // 0x353e94e..0x353e956
     address = (address & static_cast<uintptr_t>(-align)) + static_cast<uintptr_t>(align);  // 0x353e958..0x353e961
   }
-  At<uint32_t>(block, USED) = used + static_cast<uint32_t>(need);  // 0x353e964..0x353e967
+  At<uint32_t>(block, used_at) = used + static_cast<uint32_t>(need);  // 0x353e964..0x353e967
   return reinterpret_cast<void*>(address);
 }
 
-// The game's per-frame reset (0x3418508..0x3418554). `game`: the game's own function on the mapped file, on a zeroed
-// object of its own (no lists, no parts); else this file's transcription.
-void ResetPool(bool game) {
-  uint8_t* pool = At8(GAME_POOL);
+// A pool's per-frame reset (the soldier meshes': 0x3418508..0x3418554; the others' the same stores on their own
+// object). `game`: the game's own function on the mapped file, on a zeroed mesh of its own (no lists, no parts);
+// else this file's transcription.
+void ResetPool(const Pool& pool, bool game) {
+  uint8_t* object = At8(pool.object);
   if (game) {
     static std::array<uint8_t, 0x800> mesh;
     mesh.fill(0);
-    reinterpret_cast<void(ATTILA64_GAME_CALL*)(void*)>(GAME_RESET)(mesh.data());
+    reinterpret_cast<void(ATTILA64_GAME_CALL*)(void*)>(pool.reset)(mesh.data());
     return;
   }
-  uint8_t* head = At<uint8_t*>(pool, HEAD);
-  At<uint8_t*>(pool, CURRENT) = head;
+  uint8_t* head = At<uint8_t*>(object, HEAD);
+  At<uint8_t*>(object, CURRENT) = head;
   if (head != nullptr) {
-    At<uint32_t>(head, USED) = 0;
+    At<uint32_t>(head, pool.data + 8) = 0;
   }
-  for (uint32_t slot = 0; slot < At<uint32_t>(pool, SLOT_COUNT); ++slot) {
-    At<uint8_t**>(pool, SLOTS)[slot] = nullptr;
+  for (uint32_t slot = 0; slot < At<uint32_t>(object, SLOT_COUNT); ++slot) {
+    At<uint8_t**>(object, SLOTS)[slot] = nullptr;
   }
 }
 
@@ -311,9 +374,9 @@ void* volatile last_result = nullptr;
 [[gnu::noinline]] void* Mark() {
   return __builtin_return_address(0);
 }
-[[gnu::noinline]] void* CallEntry(void* pool, uint64_t size, uint32_t align_log2) {
+[[gnu::noinline]] void* CallEntry(const Pool& pool, void* object, uint64_t size, uint32_t align_log2) {
   call_mark = Mark();
-  void* result = reinterpret_cast<PoolFn>(GAME_ENTRY)(pool, size, align_log2);
+  void* result = reinterpret_cast<PoolFn>(pool.entry)(object, size, align_log2);
   // A store after the call: the call above is no tail call.
   last_result = result;
   return result;
@@ -345,9 +408,9 @@ enum Engine : uint8_t {
 enum Op : uint8_t { OP_ALLOCATE, OP_RESET, OP_FREE, OP_REBUILD, OP_PLANTED_REBUILD };
 struct Step {
   Op op = OP_ALLOCATE;
-  uint8_t align_log2 = INSTANCE_ALIGN;
+  uint8_t align_log2 = ITEM_ALIGN;
   uint16_t index = 0;
-  uint32_t size = INSTANCE_BYTES;
+  uint32_t size = 0;
 };
 using Script = std::vector<Step>;
 constexpr uint32_t SCRIPT_INDICES = 8;
@@ -372,16 +435,16 @@ struct Result {
   const char* unsound = nullptr;  // the first rule of every run that did not hold
 };
 
-// The pool's chain from its head: each block's place in it by arena block (-1: not in it). False when it leaves the
+// A pool's chain from its head: each block's place in it by arena block (-1: not in it). False when it leaves the
 // arena, loops, is not `count` long or does not hold `current`.
-bool WalkChain(std::vector<int32_t>* places) {
-  uint8_t* pool = At8(GAME_POOL);
+bool WalkChain(const Pool& pool, std::vector<int32_t>* places) {
+  uint8_t* object = At8(pool.object);
   const uint32_t blocks = arena_next.load();
   places->assign(blocks, -1);
-  const uint8_t* current = At<uint8_t*>(pool, CURRENT);
-  bool current_seen = (current == nullptr && At<uint8_t*>(pool, HEAD) == nullptr);
+  const uint8_t* current = At<uint8_t*>(object, CURRENT);
+  bool current_seen = (current == nullptr && At<uint8_t*>(object, HEAD) == nullptr);
   uint32_t length = 0;
-  for (uint8_t* block = At<uint8_t*>(pool, HEAD); block != nullptr; block = At<uint8_t*>(block, NEXT)) {
+  for (uint8_t* block = At<uint8_t*>(object, HEAD); block != nullptr; block = At<uint8_t*>(block, pool.data)) {
     const auto offset = static_cast<size_t>(block - arena);
     if (offset >= blocks * STRIDE || offset % STRIDE != 0 || (*places)[offset / STRIDE] >= 0) {
       return false;
@@ -390,12 +453,14 @@ bool WalkChain(std::vector<int32_t>* places) {
     ++length;
     current_seen = current_seen || block == current;
   }
-  return current_seen && length == At<uint32_t>(pool, COUNT);
+  return current_seen && length == At<uint32_t>(object, COUNT);
 }
 
 Result Run(const Script& script, Engine engine, bool game) {
   Result result;
-  uint8_t* pool = At8(GAME_POOL);
+  uint8_t* pool = At8(spec->object);
+  const Pool* sibling = (mixed ? &POOLS[static_cast<size_t>(spec->sibling)] : nullptr);
+  std::array<uint8_t*, 512>& slots = SlotsOf(*spec);
   std::array<int64_t, SCRIPT_INDICES> last_block;
   std::array<uint32_t, SCRIPT_INDICES> ordinals = {};
   last_block.fill(-1);
@@ -408,7 +473,7 @@ Result Run(const Script& script, Engine engine, bool game) {
     }
   };
   const auto end_frame = [&] {
-    if (!WalkChain(&places)) {
+    if (!WalkChain(*spec, &places)) {
       unsound("the chain is acyclic inside the arena, `count` blocks long, and holds `current`");
     }
     std::ranges::sort(frame);
@@ -421,6 +486,9 @@ Result Run(const Script& script, Engine engine, bool game) {
         unsound("no two allocations of a frame overlap");
       }
     }
+    if (sibling != nullptr && !WalkChain(*sibling, &places)) {
+      unsound("mixed: the other list's chain is whole too");
+    }
     frame.clear();
     last_block.fill(-1);
     ordinals.fill(0);
@@ -430,16 +498,20 @@ Result Run(const Script& script, Engine engine, bool game) {
     if (step.op != OP_ALLOCATE) {
       end_frame();
       if (step.op == OP_RESET) {
-        ResetPool(game);
+        ResetPool(*spec, game);
+        if (sibling != nullptr) {
+          ResetPool(*sibling, game);
+        }
       } else if (step.op == OP_FREE) {
-        // The game's free (0x34f40e2..0x34f4118) on a zeroed object of its own, or this file's transcription.
-        if (game) {
+        // The game's free (the soldier lists': 0x34f40e2..0x34f4118) on a zeroed object of its own, or this file's
+        // transcription (the decal list's chain is freed so only by its teardown).
+        if (game && spec->free != 0) {
           static std::array<uint8_t, 0x800> lists;
           lists.fill(0);
-          reinterpret_cast<void(ATTILA64_GAME_CALL*)(void*)>(GAME_FREE)(lists.data());
+          reinterpret_cast<void(ATTILA64_GAME_CALL*)(void*)>(spec->free)(lists.data());
         } else {
           for (uint8_t* block = At<uint8_t*>(pool, HEAD); block != nullptr;) {
-            uint8_t* next = At<uint8_t*>(block, NEXT);
+            uint8_t* next = At<uint8_t*>(block, spec->data);
             ArenaFree(block);
             block = next;
           }
@@ -452,14 +524,14 @@ Result Run(const Script& script, Engine engine, bool game) {
           unsound("the free gives back every block the heap handed out");
         }
       } else {
-        // The teardown and rebuild of the slot table (0x34f3c57: the size 0, the words stay; 0x34f3d86..0x34f3dc8:
-        // resized from 0, every slot zero). The planted one leaves slot 0 as it was (a control).
+        // The teardown and rebuild of the slot table (the soldier lists': 0x34f3c57: the size 0, the words stay;
+        // 0x34f3d86..0x34f3dc8: resized from 0, every slot zero). The planted one leaves slot 0 as it was (a control).
         uint8_t* slot_0 = slots[0];
         const uint32_t count = At<uint32_t>(pool, SLOT_COUNT);
         At<uint32_t>(pool, SLOT_COUNT) = 0;
         if (game) {
           static uint64_t zero = 0;
-          reinterpret_cast<void(ATTILA64_GAME_CALL*)(void*, void*, uint32_t, const uint64_t*)>(GAME_RESIZE)(
+          reinterpret_cast<void(ATTILA64_GAME_CALL*)(void*, void*, uint32_t, const uint64_t*)>(spec->resize)(
               pool + SLOT_CAPACITY, slots.data(), count, &zero);
         } else {
           std::fill_n(slots.begin(), count, nullptr);
@@ -473,7 +545,10 @@ Result Run(const Script& script, Engine engine, bool game) {
     }
     thread_index = step.index;
     auto* pointer = static_cast<uint8_t*>((engine == ENGINE_MODEL) ? Model(pool, step.size, step.align_log2)
-                                                                   : CallEntry(pool, step.size, step.align_log2));
+                                                                   : CallEntry(*spec, pool, step.size, step.align_log2));
+    if (sibling != nullptr) {
+      CallEntry(*sibling, At8(sibling->object), sibling->item_bytes, ITEM_ALIGN);
+    }
     result.pointers.push_back(pointer);
     if (boundary) {
       result.after_reset.push_back(pointer);
@@ -486,7 +561,8 @@ Result Run(const Script& script, Engine engine, bool game) {
       continue;
     }
     const auto block = static_cast<int64_t>(offset / STRIDE);
-    if ((offset % STRIDE) + step.size > DATA || (reinterpret_cast<uintptr_t>(pointer) & ((uintptr_t{1} << step.align_log2) - 1)) != 0) {
+    if ((offset % STRIDE) + step.size > spec->data
+        || (reinterpret_cast<uintptr_t>(pointer) & ((uintptr_t{1} << step.align_log2) - 1)) != 0) {
       unsound("every allocation lies inside its block's data bytes at its alignment");
     }
     if (block != last_block[step.index]) {
@@ -503,8 +579,8 @@ Result Run(const Script& script, Engine engine, bool game) {
   end_frame();
   for (uint32_t block = 0; block < arena_next.load(); ++block) {
     uint8_t* at = arena + (block * STRIDE);
-    const uint8_t* next = At<uint8_t*>(at, NEXT);
-    result.used.push_back(At<uint32_t>(at, USED));
+    const uint8_t* next = At<uint8_t*>(at, spec->data);
+    result.used.push_back(At<uint32_t>(at, spec->data + 8));
     result.next.push_back((next == nullptr) ? 0 : static_cast<uint32_t>(((next - arena) / STRIDE) + 1));
   }
   result.count = At<uint32_t>(pool, COUNT);
@@ -520,23 +596,29 @@ struct Case {
   bool same_pointers = false;
   // The chain is never freed: the first pointer after each reset is the referee's (the block after the head).
   bool same_first = false;
+  // No free and more than one index: run once more with the sibling's calls in between.
+  bool mixes = false;
 };
 
-void Allocate(Script* script, uint16_t index, uint32_t count, uint32_t size = INSTANCE_BYTES,
-              uint8_t align_log2 = INSTANCE_ALIGN) {
+void Allocate(Script* script, uint16_t index, uint32_t count, uint32_t size, uint8_t align_log2 = ITEM_ALIGN) {
   script->insert(script->end(), count, {.align_log2 = align_log2, .index = index, .size = size});
 }
 
-constexpr uint32_t ROOM_FILLS = 1980;  // allocations of need 2 that fill a block to exactly its data bytes
 constexpr const char* PLANTED_CASE = "K-4 rebuild";
 
-void Compare(const std::string& prefix, const Case& test_case, const Result& referee, const Result& ours) {
-  const std::string label = prefix + test_case.name;
+// `mixed_run`: ours ran with the sibling's calls in between, so its arena blocks are not the referee's.
+void Compare(const std::string& prefix, const Case& test_case, const Result& referee, const Result& ours, bool mixed_run = false) {
+  const std::string label = prefix + Named(test_case.name) + (mixed_run ? " mixed" : "");
+  // Allocations of need 2 that fill a block to exactly its data bytes.
+  const uint32_t room_fills = spec->data / 2;
   CheckAs(label.c_str(), referee.unsound == nullptr,
           (referee.unsound != nullptr) ? referee.unsound : "the referee's run holds the rules of every run");
   CheckAs(label.c_str(), ours.unsound == nullptr, (ours.unsound != nullptr) ? ours.unsound : "ours holds the rules of every run");
   CheckAs(label.c_str(), ours.units == referee.units,
           "per index, in its call order: each allocation in the referee's block ordinal at the referee's offset");
+  if (mixed_run) {
+    return;
+  }
   if (test_case.same_first) {
     CheckAs(label.c_str(), ours.after_reset == referee.after_reset,
             "the first allocation after each reset is the referee's pointer (the batch starts at the head's next block)");
@@ -553,8 +635,8 @@ void Compare(const std::string& prefix, const Case& test_case, const Result& ref
   }
   if (test_case.name == "K-6 need == room") {
     CheckAs(label.c_str(),
-            ours.units.size() > ROOM_FILLS && ours.units[ROOM_FILLS - 1] == Unit{.ordinal = 0, .offset = DATA - 2}
-                && ours.units[ROOM_FILLS] == Unit{.ordinal = 1, .offset = 0},
+            ours.units.size() > room_fills && ours.units[room_fills - 1] == Unit{.ordinal = 0, .offset = spec->data - 2}
+                && ours.units[room_fills] == Unit{.ordinal = 1, .offset = 0},
             "the allocation that needs exactly the room left bumps in place; the next one takes a block");
   }
   if (test_case.name == "K-6 align-up") {
@@ -563,13 +645,16 @@ void Compare(const std::string& prefix, const Case& test_case, const Result& ref
   }
 }
 
-// K-1, K-7, K-8: `threads` threads with their own indices, `frames` frames of `allocations` instances each through
+// K-1, K-7, K-8: `threads` threads with their own indices, `frames` frames of `allocations` items each through
 // the game's entry, the reset between frames. `referee`: the referee's chain length after its first three frames of
-// the same loads (one thread, round robin).
+// the same loads (one thread, round robin). `mixed`: every thread's allocation is followed by one of the sibling's.
 void RunThreads(const std::string& prefix, uint32_t threads, uint32_t frames, uint32_t allocations,
                 const std::array<uint32_t, 3>& referee, bool game) {
   SetUpPool(threads);
-  uint8_t* pool = At8(GAME_POOL);
+  uint8_t* pool = At8(spec->object);
+  const Pool* sibling = (mixed ? &POOLS[static_cast<size_t>(spec->sibling)] : nullptr);
+  const std::array<uint8_t*, 512>& slots = SlotsOf(*spec);
+  const uint32_t item_bytes = spec->item_bytes;
   std::vector<std::vector<uint8_t*>> pointers(threads, std::vector<uint8_t*>(allocations));
   std::atomic<uint32_t> go = 0;
   std::atomic<uint32_t> done = 0;
@@ -582,8 +667,10 @@ void RunThreads(const std::string& prefix, uint32_t threads, uint32_t frames, ui
           std::this_thread::yield();
         }
         for (uint32_t item = 0; item < allocations; ++item) {
-          pointers[thread][item] =
-              static_cast<uint8_t*>(reinterpret_cast<PoolFn>(GAME_ENTRY)(pool, INSTANCE_BYTES, INSTANCE_ALIGN));
+          pointers[thread][item] = static_cast<uint8_t*>(reinterpret_cast<PoolFn>(spec->entry)(pool, item_bytes, ITEM_ALIGN));
+          if (sibling != nullptr) {
+            reinterpret_cast<PoolFn>(sibling->entry)(At8(sibling->object), sibling->item_bytes, ITEM_ALIGN);
+          }
         }
         done.fetch_add(1);
       }
@@ -592,8 +679,10 @@ void RunThreads(const std::string& prefix, uint32_t threads, uint32_t frames, ui
   bool sound = true;
   bool runs = true;
   bool bound = true;
+  bool sibling_sound = true;
   uint32_t count_at_3 = 0;
   std::vector<int32_t> places;
+  std::vector<int32_t> sibling_places;
   std::vector<uintptr_t> all;
   for (uint32_t frame = 1; frame <= frames; ++frame) {
     go.store(frame);
@@ -601,7 +690,7 @@ void RunThreads(const std::string& prefix, uint32_t threads, uint32_t frames, ui
       std::this_thread::yield();
     }
     // K-1: the chain, every pointer in a chain block at its alignment, no overlap.
-    sound = sound && WalkChain(&places);
+    sound = sound && WalkChain(*spec, &places);
     all.clear();
     for (uint32_t thread = 0; sound && thread < threads; ++thread) {
       // K-7: this index's blocks in the order it got them, each run of TAKE consecutive in the chain, and the
@@ -610,7 +699,7 @@ void RunThreads(const std::string& prefix, uint32_t threads, uint32_t frames, ui
       for (const uint8_t* pointer : pointers[thread]) {
         const auto offset = static_cast<size_t>(pointer - arena);
         sound = sound && offset < places.size() * STRIDE && places[offset / STRIDE] >= 0
-                && (offset % STRIDE) + INSTANCE_BYTES <= DATA && (offset % STRIDE) % (1u << INSTANCE_ALIGN) == 0;
+                && (offset % STRIDE) + item_bytes <= spec->data && (offset % STRIDE) % (1u << ITEM_ALIGN) == 0;
         if (!sound) {
           break;
         }
@@ -625,7 +714,7 @@ void RunThreads(const std::string& prefix, uint32_t threads, uint32_t frames, ui
       runs = runs && sound && !blocks.empty() && slots[thread] == arena + (blocks[(blocks.size() - 1) - ((blocks.size() - 1) % TAKE)] * STRIDE);
     }
     std::ranges::sort(all);
-    sound = sound && std::ranges::adjacent_find(all, [](uintptr_t low, uintptr_t high) { return low + INSTANCE_BYTES > high; })
+    sound = sound && std::ranges::adjacent_find(all, [item_bytes](uintptr_t low, uintptr_t high) { return low + item_bytes > high; })
                          == all.end();
     // K-8: the exact block bound, and no growth from the third frame on.
     const uint32_t count = At<uint32_t>(pool, COUNT);
@@ -635,43 +724,58 @@ void RunThreads(const std::string& prefix, uint32_t threads, uint32_t frames, ui
     bound = bound && count >= referee[std::min<uint32_t>(frame, 3) - 1]
             && count <= referee[std::min<uint32_t>(frame, 3) - 1] + ((TAKE - 1) * threads)
             && (frame <= 3 || count == count_at_3);
-    ResetPool(game);
+    ResetPool(*spec, game);
+    if (sibling != nullptr) {
+      // The other list's chain is its own: whole, in use, and no block of it in this list's chain.
+      sibling_sound = sibling_sound && sound && WalkChain(*sibling, &sibling_places)
+                      && At<uint32_t>(At8(sibling->object), COUNT) >= TAKE;
+      for (size_t block = 0; sibling_sound && block < places.size(); ++block) {
+        sibling_sound = places[block] < 0 || sibling_places[block] < 0;
+      }
+      ResetPool(*sibling, game);
+    }
   }
   for (std::thread& thread : crew) {
     thread.join();
   }
-  CheckAs((prefix + "K-1").c_str(), sound,
+  const std::string tail = (mixed ? " mixed" : "");
+  CheckAs((prefix + Named("K-1") + tail).c_str(), sound,
           "threads: the chain is whole with `count` its length, every pointer lies in a chain block at its alignment, "
           "no two allocations of a frame overlap");
-  CheckAs((prefix + "K-7").c_str(), runs,
+  CheckAs((prefix + Named("K-7") + tail).c_str(), runs,
           "each index's blocks come in runs of a take's consecutive chain blocks, its slot on the last run's first");
-  CheckAs((prefix + "K-8").c_str(), bound,
+  CheckAs((prefix + Named("K-8") + tail).c_str(), bound,
           "the chain is at least the referee's length and at most that + (a take - 1) blocks per index, and stops "
           "growing at frame 3");
+  if (mixed) {
+    CheckAs((prefix + Named("K-1") + tail).c_str(), sibling_sound,
+            "mixed: the other list's chain is whole, has taken blocks, and shares no block with this list's");
+  }
 }
 
-// The referee's chain length after each of three frames of `allocations` instances per index, round robin.
+// The referee's chain length after each of three frames of `allocations` items per index, round robin.
 std::array<uint32_t, 3> RefereeCounts(uint32_t threads, uint32_t allocations, Engine engine, bool game) {
   SetUpPool(threads);
+  uint8_t* pool = At8(spec->object);
   std::array<uint32_t, 3> counts = {};
   for (uint32_t& count : counts) {
     for (uint32_t item = 0; item < allocations * threads; ++item) {
       thread_index = item % threads;
       if (engine == ENGINE_MODEL) {
-        Model(At8(GAME_POOL), INSTANCE_BYTES, INSTANCE_ALIGN);
+        Model(pool, spec->item_bytes, ITEM_ALIGN);
       } else {
-        CallEntry(At8(GAME_POOL), INSTANCE_BYTES, INSTANCE_ALIGN);
+        CallEntry(*spec, pool, spec->item_bytes, ITEM_ALIGN);
       }
     }
-    count = At<uint32_t>(At8(GAME_POOL), COUNT);
-    ResetPool(game);
+    count = At<uint32_t>(pool, COUNT);
+    ResetPool(*spec, game);
   }
   thread_index = 0;
   return counts;
 }
 
 // A timing run: `threads` threads (this one is index 0, so no thread spins beside the ones that are timed), FRAMES
-// frames of ALLOCATIONS instances each, every instance filled as the add function fills it, the reset between
+// frames of ALLOCATIONS items each, every item filled as the add function fills it, the reset between
 // frames. Nanoseconds per allocation, the frames' own time only.
 // S-1 (and one point of S-2): the game's arm, ours, and the game's once more (the A/A), interleaved, the median of
 // seven rounds each. `arm`: makes the entry the game's (false) or ours (true) before a run. Returns 0 when every
@@ -685,7 +789,8 @@ int Bench(uint32_t only_threads, bool judged, bool game, const auto& arm) {
   };
   LARGE_INTEGER frequency;
   QueryPerformanceFrequency(&frequency);
-  uint8_t* pool = At8(GAME_POOL);
+  uint8_t* pool = At8(spec->object);
+  const uint32_t item_bytes = spec->item_bytes;
   int verdict = 0;
   for (const uint32_t threads : {16u, 8u, 1u}) {
     if (only_threads != 0 && threads != only_threads) {
@@ -705,7 +810,7 @@ int Bench(uint32_t only_threads, bool judged, bool game, const auto& arm) {
           LARGE_INTEGER end;
           QueryPerformanceCounter(&start);
           for (uint32_t item = 0; item < ALLOCATIONS; ++item) {
-            std::memset(entry(pool, INSTANCE_BYTES, INSTANCE_ALIGN), static_cast<int>(frame), INSTANCE_BYTES);
+            std::memset(entry(pool, item_bytes, ITEM_ALIGN), static_cast<int>(frame), item_bytes);
           }
           QueryPerformanceCounter(&end);
           lanes[thread].ticks += end.QuadPart - start.QuadPart;
@@ -730,7 +835,7 @@ int Bench(uint32_t only_threads, bool judged, bool game, const auto& arm) {
           while (done.load(std::memory_order_acquire) < (threads - 1) * frame) {
             _mm_pause();
           }
-          ResetPool(game);
+          ResetPool(*spec, game);
         }
         int64_t ticks = lanes[0].ticks;
         for (uint32_t thread = 1; thread < threads; ++thread) {
@@ -762,53 +867,110 @@ int Bench(uint32_t only_threads, bool judged, bool game, const auto& arm) {
       word = ((ours_ns <= limit * game_ns) ? "PASS" : "FAIL");
       verdict = ((verdict == 0 && ours_ns > limit * game_ns) ? 1 : verdict);
     }
-    std::printf("bench: %2u threads: game %.2f ns, ours %.2f ns, game again %.2f ns per allocation; ours / game %.3f "
+    // The soldier pool's line has no name in front: the form its bench script reads.
+    std::printf("bench: %s%2u threads: game %.2f ns, ours %.2f ns, game again %.2f ns per allocation; ours / game %.3f "
                 "(bar %.3f), A/A %.1f %%: %s\n",
-                threads, game_ns, ours_ns, again_ns, ours_ns / game_ns, limit, same * 100.0, word);
+                spec->name, threads, game_ns, ours_ns, again_ns, ours_ns / game_ns, limit, same * 100.0, word);
   }
   return verdict;
 }
 
-// The stand-ins for the list sort's two entries in the probe cases (I-2 (h)).
+// A list sort's order, as this file reads the game's compares: ascending by the uint64_t key; the decal list's
+// descending by its dword, then ascending by its float. `sort_spec`: the pool whose records are being sorted.
+const Pool* sort_spec = POOLS.data();
+constexpr size_t DECAL_DEPTH_BELOW = 4;
+bool KeyLess(void* low, void* high) {
+  if (!sort_spec->decal_keys) {
+    return At<uint64_t>(low, sort_spec->key_at) < At<uint64_t>(high, sort_spec->key_at);
+  }
+  const int32_t low_key = At<int32_t>(low, sort_spec->key_at);
+  const int32_t high_key = At<int32_t>(high, sort_spec->key_at);
+  return low_key > high_key
+         || (low_key == high_key
+             && At<float>(low, sort_spec->key_at - DECAL_DEPTH_BELOW) < At<float>(high, sort_spec->key_at - DECAL_DEPTH_BELOW));
+}
+// A record's keys by rank, 0..3, in the sort's order; equal ranks are equal keys.
+constexpr uint32_t RANKS = 4;
+void WriteKeys(uint8_t* record, uint32_t rank) {
+  static constexpr std::array<uint64_t, RANKS> KEYS = {0x0000000100000000, 0x2000080000000001, 0x4000000000000300,
+                                                       0x8000000000000000};
+  if (sort_spec->decal_keys) {
+    At<int32_t>(record, sort_spec->key_at) = ((rank < 2) ? 3 : 0);
+    At<float>(record, sort_spec->key_at - DECAL_DEPTH_BELOW) = ((rank % 2 == 0) ? 0.25F : 2.0F);
+  } else {
+    At<uint64_t>(record, sort_spec->key_at) = KEYS[rank];
+  }
+}
+
+// The stand-ins for a list sort's two entries in the probe cases (I-2 (h)), and for a rewritten sort call's one
+// function (TestWholeSort).
 enum SortMode : uint8_t { SORT_STABLE, SORT_TIES_BY_ADDRESS, SORT_NOTHING, SORT_COPIES };
 SortMode sort_mode = SORT_STABLE;
-constexpr size_t RECORD_KEY = 0x78;
 void ATTILA64_GAME_CALL TestSort(void** first, void** last, uint64_t /*depth*/) noexcept {
   if (sort_mode == SORT_NOTHING) {
     return;
   }
   if (sort_mode == SORT_TIES_BY_ADDRESS) {
-    std::sort(first, last, [](void* low, void* high) {
-      return (At<uint64_t>(low, RECORD_KEY) != At<uint64_t>(high, RECORD_KEY))
-                 ? (At<uint64_t>(low, RECORD_KEY) < At<uint64_t>(high, RECORD_KEY))
-                 : (low < high);
-    });
+    std::sort(first, last, [](void* low, void* high) { return KeyLess(low, high) || (!KeyLess(high, low) && low < high); });
     return;
   }
-  std::stable_sort(first, last,
-                   [](void* low, void* high) { return At<uint64_t>(low, RECORD_KEY) < At<uint64_t>(high, RECORD_KEY); });
+  std::stable_sort(first, last, &KeyLess);
   if (sort_mode == SORT_COPIES && last - first >= 2) {
     first[1] = first[0];
   }
 }
 void ATTILA64_GAME_CALL TestSortFinish(void** /*first*/, void** /*last*/) noexcept {}
-
-size_t LinesWith(const char* text) {
-  const std::shared_lock lock(log_mutex);
-  return static_cast<size_t>(
-      std::ranges::count_if(log_lines, [text](const std::string& line) { return line.find(text) != std::string::npos; }));
+void ATTILA64_GAME_CALL TestWholeSort(void** first, void** last) noexcept {
+  TestSort(first, last, 0);
 }
 
-constexpr const char* APPLIED_LINE = "renodx_attila64: soldier pool: site 0x353dd70: applied";
-constexpr const char* INIT_CODE_LINE = "renodx_attila64: game code: soldier pool ";
-constexpr const char* DIFFERS_LINE = "renodx_attila64: soldier pool: game code differs (";
-constexpr const char* AFTER_START_LINE = "renodx_attila64: soldier pool: not used after game start";
-constexpr const char* SORT_LINE = "renodx_attila64: soldier pool: list sort checked (24 / 300 items, order free of addresses)";
-constexpr const char* SORT_ADDRESS_LINE = "renodx_attila64: soldier pool: the list sort orders by address (";
-constexpr const char* KEY_LINE = "renodx_attila64: soldier pool: off (key)";
-constexpr const char* ROW_KEY_LINE = "renodx_attila64: soldier pool: off (Faster Game CPU Code 0)";
-constexpr const char* SITE_CHANGED_LINE = "renodx_attila64: soldier pool: site 0x353dd70 changed after we wrote it: not used";
+size_t LinesWith(const std::string& text) {
+  const std::shared_lock lock(log_mutex);
+  return static_cast<size_t>(
+      std::ranges::count_if(log_lines, [&text](const std::string& line) { return line.find(text) != std::string::npos; }));
+}
+
 constexpr std::array<uint8_t, 5> ENTRY_BYTES = {0x55, 0x41, 0x57, 0x41, 0x56};  // push rbp; push r15; push r14
+// This file's own list of each pool key's code ranges (address, length).
+using OwnRange = std::pair<uint32_t, uint32_t>;
+constexpr std::array<OwnRange, 17> SOLDIER_RANGES = {{
+    {0x353dd75, 0xe7},  {0x353de60, 0xdf},  {0x353e800, 0x192}, {0x3418500, 0xd7},  {0x353df40, 0x1e0},
+    {0x34f40d0, 0xe6},  {0x34185e0, 0xc},   {0x34f3940, 0x2e0}, {0x34f3c20, 0x4a4}, {0x351eea0, 0x88},
+    {0x4d5930, 0xa7},   {0x341877f, 0x14},  {0x3418970, 0x14},  {0x3418b84, 0x3e},  {0x3418ee1, 0x95},
+    {0x34183a2, 0x64},  {0x341845a, 0x7f},
+}};
+constexpr std::array<OwnRange, 58> SCENERY_RANGES = {{
+    {0x33937a5, 0xe7},  {0x3393890, 0xdf},  {0x31aa610, 0x192}, {0x317dce0, 0x88},  {0x32ac7c8, 0x14},
+    {0x3406d96, 0x14},  {0x34072fa, 0x14},  {0x3407fd1, 0x14},  {0x3408739, 0x14},  {0x3408f41, 0x14},
+    {0x340943a, 0x14},  {0x3409980, 0x14},  {0x3409e5f, 0x14},  {0x340bd2c, 0x14},  {0x340c229, 0x14},
+    {0x341f3c5, 0x14},  {0x3511fc2, 0x14},  {0x3461838, 0x14},  {0x3512200, 0xd7},  {0x32acad0, 0xd7},
+    {0x341f1c0, 0xd7},  {0x3461430, 0xd7},  {0x34f44f0, 0xe6},  {0x35122e0, 0xc},   {0x341f2a0, 0xc},
+    {0x3336de0, 0x2e0}, {0x33370c0, 0x4a4}, {0x34f86d0, 0x2e0}, {0x34f89b0, 0x4a4}, {0x338f690, 0x1e0},
+    {0x3537130, 0x1e0}, {0x35122f0, 0x4d},  {0x351234d, 0x9},   {0x32a97b0, 0x46},  {0x32a9806, 0xa},
+    {0x32ac990, 0x4d},  {0x32ac9ed, 0x9},   {0x341f0a0, 0x4d},  {0x341f0fd, 0x9},   {0x3461300, 0x60},
+    {0x4c7900, 0xa7},   {0x4cd9a0, 0xa7},   {0x4d5340, 0xa7},   {0x4d5af0, 0xa7},   {0x3406dd3, 0x107},
+    {0x3407343, 0xe0},  {0x3407ff5, 0xda},  {0x3408758, 0xcb},  {0x3408f7e, 0xef},  {0x3409483, 0xe0},
+    {0x34099bc, 0xa3},  {0x3409ea7, 0xff},  {0x340bd68, 0xc0},  {0x340c271, 0x11d}, {0x341f3b5, 0xf3},
+    {0x3511fe1, 0xda},  {0x33f5760, 0x8b},  {0x34618c8, 0x17},
+}};
+// The rigid list's four sort call windows, 16 bytes each, and a rewrite's head in front of its function's address.
+constexpr std::array<uintptr_t, 4> RIGID_WINDOWS = {0x351233d, 0x32a97f6, 0x32ac9dd, 0x341f0ed};
+constexpr std::array<uint8_t, 8> REWRITE_HEAD = {0xff, 0x15, 0x02, 0x00, 0x00, 0x00, 0xeb, 0x08};
+
+// A pool key: one entry, one hook, one step of the plugin's, the lines of one word; its pool objects.
+struct Group {
+  const char* word;
+  const wchar_t* key;
+  uintptr_t entry;
+  uintptr_t table;
+  uintptr_t thread_path;
+  const Site* site;
+  std::span<const battle_step::CodeRange> ranges;
+  std::span<const battle_step::TableWord> table_words;
+  std::span<const OwnRange> own_ranges;
+  std::vector<const Pool*> pools;
+  size_t functions;  // the code line's ranges: the entry's replacement and a take function per object
+};
 
 }  // namespace
 
@@ -822,6 +984,7 @@ int wmain(int argc, wchar_t** argv) {
   const wchar_t* elf_path = nullptr;
   bool bench = false;
   uint32_t bench_threads = 0;
+  const Pool* bench_pool = POOLS.data();
   std::string only;
   for (int argument = 2; argument < argc; ++argument) {
     const std::wstring_view text = argv[argument];
@@ -833,6 +996,14 @@ int wmain(int argc, wchar_t** argv) {
         std::printf("FAIL: start: %ls: the timing arms run on 16, 8 or 1 threads\n", argv[argument]);
         return 1;
       }
+    } else if (text.starts_with(L"-pool=")) {
+      constexpr std::array<std::wstring_view, POOLS.size()> NAMES = {L"soldier", L"rigid", L"decal"};
+      const auto* named = std::ranges::find(NAMES, text.substr(6));
+      if (named == NAMES.end()) {
+        std::printf("FAIL: start: %ls: the timing arms run on the soldier, rigid or decal pool\n", argv[argument]);
+        return 1;
+      }
+      bench_pool = &POOLS[static_cast<size_t>(named - NAMES.begin())];
     } else if (text.starts_with(L"-only=")) {
       std::ranges::transform(text.substr(6), std::back_inserter(only), [](wchar_t unit) { return static_cast<char>(unit); });
     } else if (!text.empty() && elf_path == nullptr) {
@@ -840,8 +1011,8 @@ int wmain(int argc, wchar_t** argv) {
     }
   }
   if (argc < 2) {
-    std::printf("FAIL: start: soldier_pool_test.exe <renodx_attila64.dll> [<game ELF>] [-bench [-threads=<n>]] "
-                "[-only=<script>]\n");
+    std::printf("FAIL: start: soldier_pool_test.exe <renodx_attila64.dll> [<game ELF>] [-bench [-threads=<n>] "
+                "[-pool=<soldier|rigid|decal>]] [-only=<script>]\n");
     return 1;
   }
   for (uintptr_t base = 0x10000000; arena == nullptr && base < 0x70000000; base += 0x10000000) {
@@ -862,121 +1033,130 @@ int wmain(int argc, wchar_t** argv) {
   *std::strrchr(exe_dir, '\\') = '\0';
   LoaderApi api = MakeApi(exe_dir, GAME_HI_MIN);
   loader = &api;
-  uint8_t* pool = At8(GAME_POOL);
-  // The scripts of both parts.
-  std::vector<Case> cases;
-  std::mt19937 script_random(1552);
-  // K-2: a growth frame from an empty chain, then two reuse frames; 400 allocations = 29 blocks = 4 takes a frame.
-  {
-    Script script;
-    for (uint32_t frame = 0; frame < 3; ++frame) {
-      if (frame != 0) {
-        script.push_back({.op = OP_RESET});
-      }
-      Allocate(&script, 0, 400);
-    }
-    cases.push_back({.name = "K-2", .script = script, .same_pointers = true, .same_first = true});
-  }
-  // K-2m: four indices interleaved on one thread, 20 seeded orders: round robin, bursts, random.
-  for (uint32_t order = 0; order < 20; ++order) {
-    Script script;
-    for (uint32_t frame = 0; frame < 3; ++frame) {
-      if (frame != 0) {
-        script.push_back({.op = OP_RESET});
-      }
-      std::array<uint32_t, 4> left = {400, 400, 400, 400};
-      for (uint32_t turn = 0; std::ranges::any_of(left, [](uint32_t count) { return count != 0; }); ++turn) {
-        const auto index = static_cast<uint16_t>((order % 3 == 0) ? (turn % left.size()) : (script_random() % left.size()));
-        const uint32_t burst = std::min<uint32_t>(left[index], (order % 3 == 1) ? (1 + (script_random() % 40)) : 1);
-        Allocate(&script, index, burst);
-        left[index] -= burst;
-      }
-    }
-    cases.push_back({.name = "K-2m", .script = script, .same_first = true});
-  }
-  // K-3: resets at random frame lengths, three indices.
-  {
-    Script script;
-    for (uint32_t frame = 0; frame < 12; ++frame) {
-      if (frame != 0) {
-        script.push_back({.op = OP_RESET});
-      }
-      for (uint32_t left = 1 + (script_random() % 600); left != 0; --left) {
-        Allocate(&script, static_cast<uint16_t>(script_random() % 3), 1);
-      }
-    }
-    cases.push_back({.name = "K-3", .script = script, .same_first = true});
-  }
-  // K-4: the free, then the reset, then allocations; and the teardown's rebuild of the slot table after a free.
-  {
-    Script script;
-    for (uint32_t turn = 0; turn < 900; ++turn) {
-      Allocate(&script, static_cast<uint16_t>(turn % 3), 1);
-    }
-    script.push_back({.op = OP_FREE});
-    script.push_back({.op = OP_RESET});
-    for (uint32_t turn = 0; turn < 900; ++turn) {
-      Allocate(&script, static_cast<uint16_t>(turn % 3), 1);
-    }
-    cases.push_back({.name = "K-4 free", .script = script});
-  }
-  {
-    Script script;
-    Allocate(&script, 0, 300);
-    Allocate(&script, 1, 300);
-    script.push_back({.op = OP_FREE});
-    script.push_back({.op = OP_REBUILD});
-    Allocate(&script, 0, 300);
-    Allocate(&script, 1, 300);
-    script.push_back({.op = OP_RESET});
-    Allocate(&script, 0, 100);
-    cases.push_back({.name = PLANTED_CASE, .script = script});
-  }
-  // K-6: the alignments and sizes, the no-room-check bump after a take included (0xf00: every call takes).
-  for (uint8_t align_log2 = 0; align_log2 <= 5; ++align_log2) {
-    for (const uint32_t size : {1u, INSTANCE_BYTES, 0xf00u}) {
+  const std::array<Group, 2> groups = {{
+      {.word = "soldier", .key = INI_SOLDIER_POOL, .entry = 0x353dd70, .table = 0x3c7fc10, .thread_path = 0x353e800,
+       .site = &soldier_pool::SITE, .ranges = soldier_pool::CODE_RANGES, .table_words = soldier_pool::TABLE_WORDS,
+       .own_ranges = SOLDIER_RANGES, .pools = {&POOLS[0]}, .functions = 2},
+      {.word = "scenery", .key = INI_SCENERY_POOL, .entry = 0x33937a0, .table = 0x3c1c4e0, .thread_path = 0x31aa610,
+       .site = &rigid_pool::SITE, .ranges = rigid_pool::CODE_RANGES, .table_words = rigid_pool::TABLE_WORDS,
+       .own_ranges = SCENERY_RANGES, .pools = {&POOLS[1], &POOLS[2]}, .functions = 3},
+  }};
+  // The scripts of both parts, for the pool under test.
+  const auto build_cases = [] {
+    std::vector<Case> cases;
+    const uint32_t item_bytes = spec->item_bytes;
+    std::mt19937 script_random(1552);
+    // K-2: a growth frame from an empty chain, then two reuse frames; a frame is four takes (the soldier pool's 400
+    // allocations: 29 blocks).
+    {
       Script script;
-      Allocate(&script, 0, 40, size, align_log2);
+      for (uint32_t frame = 0; frame < 3; ++frame) {
+        if (frame != 0) {
+          script.push_back({.op = OP_RESET});
+        }
+        Allocate(&script, 0, spec->frame_items, item_bytes);
+      }
+      cases.push_back({.name = "K-2", .script = script, .same_pointers = true, .same_first = true});
+    }
+    // K-2m: four indices interleaved on one thread, 20 seeded orders: round robin, bursts, random.
+    for (uint32_t order = 0; order < 20; ++order) {
+      Script script;
+      for (uint32_t frame = 0; frame < 3; ++frame) {
+        if (frame != 0) {
+          script.push_back({.op = OP_RESET});
+        }
+        std::array<uint32_t, 4> left = {400, 400, 400, 400};
+        for (uint32_t turn = 0; std::ranges::any_of(left, [](uint32_t count) { return count != 0; }); ++turn) {
+          const auto index = static_cast<uint16_t>((order % 3 == 0) ? (turn % left.size()) : (script_random() % left.size()));
+          const uint32_t burst = std::min<uint32_t>(left[index], (order % 3 == 1) ? (1 + (script_random() % 40)) : 1);
+          Allocate(&script, index, burst, item_bytes);
+          left[index] -= burst;
+        }
+      }
+      cases.push_back({.name = "K-2m", .script = script, .same_first = true, .mixes = order < 3});
+    }
+    // K-3: resets at random frame lengths, three indices.
+    {
+      Script script;
+      for (uint32_t frame = 0; frame < 12; ++frame) {
+        if (frame != 0) {
+          script.push_back({.op = OP_RESET});
+        }
+        for (uint32_t left = 1 + (script_random() % 600); left != 0; --left) {
+          Allocate(&script, static_cast<uint16_t>(script_random() % 3), 1, item_bytes);
+        }
+      }
+      cases.push_back({.name = "K-3", .script = script, .same_first = true, .mixes = true});
+    }
+    // K-4: the free, then the reset, then allocations (a list with a free of its own); and the teardown's rebuild of
+    // the slot table after the chain's free.
+    if (spec->free != 0) {
+      Script script;
+      for (uint32_t turn = 0; turn < 900; ++turn) {
+        Allocate(&script, static_cast<uint16_t>(turn % 3), 1, item_bytes);
+      }
+      script.push_back({.op = OP_FREE});
       script.push_back({.op = OP_RESET});
-      Allocate(&script, 0, 40, size, align_log2);
-      cases.push_back({.name = "K-6", .script = script, .same_pointers = true, .same_first = true});
+      for (uint32_t turn = 0; turn < 900; ++turn) {
+        Allocate(&script, static_cast<uint16_t>(turn % 3), 1, item_bytes);
+      }
+      cases.push_back({.name = "K-4 free", .script = script});
     }
-  }
-  // need == room: the allocation that fills a block to its last byte bumps in place, the next one takes.
-  {
-    Script script;
-    Allocate(&script, 0, ROOM_FILLS + 20, 1, 0);
-    cases.push_back({.name = "K-6 need == room", .script = script, .same_pointers = true});
-  }
-  // Align-up: need 5 at alignment 4, every pointer after the first is rounded up.
-  {
-    Script script;
-    Allocate(&script, 0, 100, 1, 2);
-    cases.push_back({.name = "K-6 align-up", .script = script, .same_pointers = true});
-  }
-  Script planted;
-  Script short_script;
-  Allocate(&short_script, 0, 60);
-  for (const Case& test_case : cases) {
-    if (test_case.name == PLANTED_CASE) {
-      planted = test_case.script;
-      std::ranges::find(planted, OP_REBUILD, &Step::op)->op = OP_PLANTED_REBUILD;
+    {
+      Script script;
+      Allocate(&script, 0, 300, item_bytes);
+      Allocate(&script, 1, 300, item_bytes);
+      script.push_back({.op = OP_FREE});
+      script.push_back({.op = OP_REBUILD});
+      Allocate(&script, 0, 300, item_bytes);
+      Allocate(&script, 1, 300, item_bytes);
+      script.push_back({.op = OP_RESET});
+      Allocate(&script, 0, 100, item_bytes);
+      cases.push_back({.name = PLANTED_CASE, .script = script});
     }
-  }
+    // K-6: the alignments and sizes, the no-room-check bump after a take included (0xf00: every call takes).
+    for (uint8_t align_log2 = 0; align_log2 <= 5; ++align_log2) {
+      for (const uint32_t size : {1u, item_bytes, 0xf00u}) {
+        Script script;
+        Allocate(&script, 0, 40, size, align_log2);
+        script.push_back({.op = OP_RESET});
+        Allocate(&script, 0, 40, size, align_log2);
+        cases.push_back({.name = "K-6", .script = script, .same_pointers = true, .same_first = true});
+      }
+    }
+    // need == room: the allocation that fills a block to its last byte bumps in place, the next one takes.
+    {
+      Script script;
+      Allocate(&script, 0, (spec->data / 2) + 20, 1, 0);
+      cases.push_back({.name = "K-6 need == room", .script = script, .same_pointers = true});
+    }
+    // Align-up: need 5 at alignment 4, every pointer after the first is rounded up.
+    {
+      Script script;
+      Allocate(&script, 0, 100, 1, 2);
+      cases.push_back({.name = "K-6 align-up", .script = script, .same_pointers = true});
+    }
+    return cases;
+  };
+  const auto planted_of = [](const std::vector<Case>& cases) {
+    Script planted = std::ranges::find(cases, PLANTED_CASE, &Case::name)->script;
+    std::ranges::find(planted, OP_REBUILD, &Step::op)->op = OP_PLANTED_REBUILD;
+    return planted;
+  };
 
-  // Part 1. The pool site's own window first, for the site check; then the hook as the pool's step leaves it, the
+  // Part 1. Each pool site's own window first, for the site check; then the hook as the pool's step leaves it, the
   // pops and the counting fake behind the copied pushes, and the heap fakes.
-  Begin("I-2 (g) site check");
-  const Site& site = soldier_pool::SITE;
-  std::memcpy(At8(site.address - SITE_MARGIN), site.window.data(), site.length + (2 * SITE_MARGIN));
-  {
+  for (const Group& group : groups) {
+    Begin(std::string(group.pools[0]->name) + "I-2 (g) site check");
+    const Site& site = *group.site;
+    std::memcpy(At8(site.address - SITE_MARGIN), site.window.data(), site.length + (2 * SITE_MARGIN));
     const auto window_end = static_cast<uint32_t>(site.address + site.length + SITE_MARGIN);
     const std::array<Foreign, 1> inside = {
         {{.address = window_end - 1, .length = 4, .owner = OWNER_OTHER, .kind = FOREIGN_RANGE}}};
     const std::array<Foreign, 1> behind = {{{.address = window_end, .length = 4, .owner = OWNER_OTHER, .kind = FOREIGN_RANGE}}};
     const std::array<Foreign, 1> target = {
         {{.address = site.address + 2, .length = 0, .owner = OWNER_LOADER, .kind = FOREIGN_TARGET}}};
-    Check(site.address == GAME_ENTRY && site.length == ENTRY_BYTES.size() && site.kind == SITE_HOOK && site.row == ROW_GAME_CODE
+    Check(site.address == group.entry && site.length == ENTRY_BYTES.size() && site.kind == SITE_HOOK && site.row == ROW_GAME_CODE
               && std::memcmp(site.window.data() + SITE_MARGIN, ENTRY_BYTES.data(), ENTRY_BYTES.size()) == 0,
           "the pool's site: the entry's three pushes, a hook of the game code row");
     Check(CheckSite(site, {}).refusal == REFUSAL_NONE && CheckSite(site, FOREIGN).refusal == REFUSAL_NONE
@@ -992,25 +1172,31 @@ int wmain(int argc, wchar_t** argv) {
     *At8(site.address) ^= 1;
     Check(CheckSite(site, FOREIGN).refusal == REFUSAL_DIFFERS, "a changed site byte refuses it (DIFFERS)");
     *At8(site.address) ^= 1;
+    const Pool& first = *group.pools[0];
+    first.way_back->original = reinterpret_cast<PoolFn>(
+        FakeHook(group.entry, ENTRY_BYTES.data(), static_cast<int>(ENTRY_BYTES.size()), first.replacement));
+    Check(first.way_back->original != nullptr && *At8(group.entry) == 0xe9, "the fake loader's hook at the entry");
+    constexpr std::array<uint8_t, 5> POPS = {0x41, 0x5e, 0x41, 0x5f, 0x5d};  // pop r14; pop r15; pop rbp
+    std::memcpy(At8(group.entry + ENTRY_BYTES.size()), POPS.data(), POPS.size());
+    WriteJump(group.entry + ENTRY_BYTES.size() + POPS.size(), reinterpret_cast<void*>(&CountingOriginal));
   }
-  soldier_pool::review.original = reinterpret_cast<PoolFn>(
-      FakeHook(GAME_ENTRY, ENTRY_BYTES.data(), static_cast<int>(ENTRY_BYTES.size()),
-               reinterpret_cast<void*>(&soldier_pool::PoolEntry)));
-  Check(soldier_pool::review.original != nullptr && *At8(GAME_ENTRY) == 0xe9, "the fake loader's hook at the entry");
-  constexpr std::array<uint8_t, 5> POPS = {0x41, 0x5e, 0x41, 0x5f, 0x5d};  // pop r14; pop r15; pop rbp
-  std::memcpy(At8(GAME_ENTRY + ENTRY_BYTES.size()), POPS.data(), POPS.size());
-  WriteJump(GAME_ENTRY + ENTRY_BYTES.size() + POPS.size(), reinterpret_cast<void*>(&CountingOriginal));
   WriteJump(GAME_HEAP, reinterpret_cast<void*>(&ArenaAllocate));
   WriteJump(GAME_HEAP_FREE, reinterpret_cast<void*>(&ArenaFree));
   FlushInstructionCache(GetCurrentProcess(), At8(GAME_LO), GAME_RESERVE_END - GAME_LO);
-  soldier_pool::review.reviewed.store(true);
+  for (const Pool& pool : POOLS) {
+    pool.reviewed->store(true);
+  }
 
-  if (!bench) {
+  for (const Pool& pool : POOLS) {
+    spec = &pool;
+    uint8_t* object = At8(pool.object);
+    const std::vector<Case> cases = build_cases();
+    const Script planted = planted_of(cases);
     for (const Case& test_case : cases) {
-      if (!only.empty() && test_case.name != only) {
+      if (bench || (!only.empty() && test_case.name != only)) {
         continue;
       }
-      Begin(test_case.name.c_str());
+      Begin(Named(test_case.name));
       SetUpPool(SCRIPT_INDICES);
       const Result model = Run(test_case.script, ENGINE_MODEL, false);
       Check(lock_calls.load() != 0, "the referee takes its lock");
@@ -1024,104 +1210,131 @@ int wmain(int argc, wchar_t** argv) {
         const Result stale = Run(planted, ENGINE_SITE, false);
         Check(stale.units != model.units, "control: a planted rebuild that keeps a slot's old word is reported");
       }
+      if (test_case.mixes && pool.sibling >= 0) {
+        // The other list's calls in between: each list keeps its own batches, so the units are the referee's still.
+        mixed = true;
+        SetUpPool(SCRIPT_INDICES);
+        const Result both = Run(test_case.script, ENGINE_SITE, false);
+        mixed = false;
+        Compare("", test_case, model, both, true);
+        Check(fake_call.calls == 0 && lock_calls.load() == 0, "mixed: ours runs every call of both lists itself");
+      }
     }
-  }
-  if (!bench && only.empty()) {
+    if (bench || !only.empty()) {
+      continue;
+    }
     // K-5: every mode but the reviewed thread mode of the game's object is the game's function, as a tail call.
-    Begin("K-5");
+    Begin(Named("K-5"));
     {
       DWORD64 image_base = 0;
       SetUpPool(SCRIPT_INDICES);
-      CallEntry(pool, INSTANCE_BYTES, INSTANCE_ALIGN);
+      CallEntry(pool, object, pool.item_bytes, ITEM_ALIGN);
       const RUNTIME_FUNCTION* caller = RtlLookupFunctionEntry(reinterpret_cast<DWORD64>(call_mark), &image_base, nullptr);
       const auto caller_base = static_cast<uintptr_t>(image_base);
       const RUNTIME_FUNCTION* entry =
-          RtlLookupFunctionEntry(reinterpret_cast<DWORD64>(&soldier_pool::PoolEntry), &image_base, nullptr);
+          RtlLookupFunctionEntry(reinterpret_cast<DWORD64>(pool.replacement), &image_base, nullptr);
       Check(caller != nullptr && entry != nullptr && fake_call.calls == 0, "the caller's and the entry's code ranges");
       if (caller == nullptr || entry == nullptr) {
         return failures;
       }
       static std::array<uint8_t, 0x80> other_pool;
-      const auto passes_on = [&](const char* what, void* object, uint32_t index) {
+      const auto passes_on = [&](const char* what, void* called, uint32_t index) {
         const std::vector<uint8_t> batches_before(
-            reinterpret_cast<const uint8_t*>(soldier_pool::batches.data()),
-            reinterpret_cast<const uint8_t*>(soldier_pool::batches.data() + soldier_pool::batches.size()));
-        const std::vector<uint8_t> pool_before(pool - 0x10, pool + 0x80);
+            reinterpret_cast<const uint8_t*>(pool.batches),
+            reinterpret_cast<const uint8_t*>(pool.batches + block_pool::MAX_THREADS));
+        const std::vector<uint8_t> pool_before(object - 0x10, object + 0x80);
         const uint32_t calls_before = fake_call.calls;
         thread_index = index;
-        void* result = CallEntry(object, INSTANCE_BYTES + index, INSTANCE_ALIGN);
+        void* result = CallEntry(pool, called, pool.item_bytes + index, ITEM_ALIGN);
         thread_index = 0;
         const auto back = reinterpret_cast<uintptr_t>(fake_call.return_address);
-        const bool lock_free = soldier_pool::chain_lock.chain.try_lock();
+        const bool lock_free = pool.chain->try_lock();
         if (lock_free) {
-          soldier_pool::chain_lock.chain.unlock();
+          pool.chain->unlock();
         }
-        Check(fake_call.calls == calls_before + 1 && fake_call.pool == object && fake_call.size == INSTANCE_BYTES + index
-                  && fake_call.align_log2 == INSTANCE_ALIGN && result == SCRIPTED,
+        Check(fake_call.calls == calls_before + 1 && fake_call.pool == called && fake_call.size == pool.item_bytes + index
+                  && fake_call.align_log2 == ITEM_ALIGN && result == SCRIPTED,
               what);
         Check(back >= caller_base + caller->BeginAddress && back < caller_base + caller->EndAddress
                   && !(back >= image_base + entry->BeginAddress && back < image_base + entry->EndAddress),
               "the game's function returns into the entry's caller: the pass-through left no frame of ours");
-        Check(std::memcmp(batches_before.data(), soldier_pool::batches.data(), batches_before.size()) == 0
-                  && std::memcmp(pool_before.data(), pool - 0x10, pool_before.size()) == 0 && arena_next.load() == 0
-                  && lock_free && slots[index] == nullptr,
+        Check(std::memcmp(batches_before.data(), pool.batches, batches_before.size()) == 0
+                  && std::memcmp(pool_before.data(), object - 0x10, pool_before.size()) == 0 && arena_next.load() == 0
+                  && lock_free && SlotsOf(pool)[index] == nullptr,
               "a pass-through leaves our batches, our lock, the object, its slots and the heap untouched");
       };
       SetUpPool(SCRIPT_INDICES);
-      At<uint8_t>(pool, MODE) = 0;
-      passes_on("mode byte 0: the game's function, once, with the call's arguments", pool, 0);
+      At<uint8_t>(object, MODE) = 0;
+      passes_on("mode byte 0: the game's function, once, with the call's arguments", object, 0);
       SetUpPool(SCRIPT_INDICES);
-      At<void*>(pool, INDEX_OBJECT) = nullptr;
-      passes_on("no index object: the game's function", pool, 0);
+      At<void*>(object, INDEX_OBJECT) = nullptr;
+      passes_on("no index object: the game's function", object, 0);
       SetUpPool(300);
-      passes_on("300 slots, index 280: the game's function", pool, 280);
-      SetUpPool(soldier_pool::MAX_THREADS + 1);
-      passes_on("257 slots, index 0: the game's function", pool, 0);
+      passes_on("300 slots, index 280: the game's function", object, 280);
+      SetUpPool(block_pool::MAX_THREADS + 1);
+      passes_on("257 slots, index 0: the game's function", object, 0);
       SetUpPool(SCRIPT_INDICES);
-      std::memcpy(other_pool.data(), pool, other_pool.size());
+      std::memcpy(other_pool.data(), object, other_pool.size());
       passes_on("another object in thread mode: the game's function", other_pool.data(), 0);
-      soldier_pool::review.reviewed.store(false);
-      passes_on("not reviewed: the game's function", pool, 0);
-      soldier_pool::review.reviewed.store(true);
-      SetUpPool(soldier_pool::MAX_THREADS);
+      pool.reviewed->store(false);
+      passes_on("not reviewed: the game's function", object, 0);
+      if (pool.sibling >= 0) {
+        // One list off: the other list of the same entry still runs ours.
+        const Pool& sibling = POOLS[static_cast<size_t>(pool.sibling)];
+        const uint32_t calls_before = fake_call.calls;
+        auto* first = static_cast<uint8_t*>(CallEntry(sibling, At8(sibling.object), sibling.item_bytes, ITEM_ALIGN));
+        Check(fake_call.calls == calls_before && first == arena && SlotsOf(sibling)[0] == arena && sibling.batches[0].token == arena
+                  && SlotsOf(pool)[0] == nullptr,
+              "this list not reviewed: the other list of the entry runs ours, in its own state");
+      }
+      pool.reviewed->store(true);
+      SetUpPool(block_pool::MAX_THREADS);
       const uint32_t calls_before = fake_call.calls;
-      thread_index = soldier_pool::MAX_THREADS - 1;
-      auto* last = static_cast<uint8_t*>(CallEntry(pool, INSTANCE_BYTES, INSTANCE_ALIGN));
+      thread_index = block_pool::MAX_THREADS - 1;
+      auto* last = static_cast<uint8_t*>(CallEntry(pool, object, pool.item_bytes, ITEM_ALIGN));
       thread_index = 0;
-      Check(fake_call.calls == calls_before && last == arena && slots[soldier_pool::MAX_THREADS - 1] == arena
-                && soldier_pool::batches[soldier_pool::MAX_THREADS - 1].token == arena,
+      Check(fake_call.calls == calls_before && last == arena && SlotsOf(pool)[block_pool::MAX_THREADS - 1] == arena
+                && pool.batches[block_pool::MAX_THREADS - 1].token == arena,
             "256 slots, index 255: ours runs");
     }
 
     // K-1's lock, before the threaded runs (without the lock those may fault): the first heap call of a take waits
     // inside the heap until a second thread is inside it too (no lock holds the chain step) or 50 ms have passed.
-    Begin("K-1");
+    Begin(Named("K-1"));
     for (uint32_t round = 0; round < 4; ++round) {
       SetUpPool(2);
       hold_armed.store(true);
       std::atomic<bool> go = false;
       std::array<std::thread, 2> pair;
       for (uint32_t thread = 0; thread < pair.size(); ++thread) {
-        pair[thread] = std::thread([&go, pool, thread] {
+        pair[thread] = std::thread([&go, &pool, object, thread] {
           thread_index = thread;
           while (!go.load()) {
             _mm_pause();
           }
-          reinterpret_cast<PoolFn>(GAME_ENTRY)(pool, INSTANCE_BYTES, INSTANCE_ALIGN);
+          reinterpret_cast<PoolFn>(pool.entry)(object, pool.item_bytes, ITEM_ALIGN);
         });
       }
       go.store(true);
       for (std::thread& thread : pair) {
         thread.join();
       }
-      Check(!heap_overlap.load() && arena_next.load() == 2 * TAKE && At<uint32_t>(pool, COUNT) == 2 * TAKE,
+      Check(!heap_overlap.load() && arena_next.load() == 2 * TAKE && At<uint32_t>(object, COUNT) == 2 * TAKE,
             "the chain lock: no second thread steps the chain while one is inside the heap for it");
     }
-    // K-1 with K-7 and K-8, on 8 and on 16 threads.
+    // K-1 with K-7 and K-8, on 8 and on 16 threads; the two lists of one entry also with each other's calls between
+    // (4 threads).
     for (const uint32_t threads : {8u, 16u}) {
-      Begin((threads == 8) ? "K-1 (8 threads)" : "K-1 (16 threads)");
+      Begin(Named((threads == 8) ? "K-1 (8 threads)" : "K-1 (16 threads)"));
       const std::array<uint32_t, 3> referee = RefereeCounts(threads, 3000, ENGINE_MODEL, false);
       RunThreads("", threads, 50, 3000, referee, false);
+    }
+    if (pool.sibling >= 0) {
+      Begin(Named("K-1 mixed (4 threads)"));
+      const std::array<uint32_t, 3> referee = RefereeCounts(4, 3000, ENGINE_MODEL, false);
+      mixed = true;
+      RunThreads("", 4, 20, 3000, referee, false);
+      mixed = false;
     }
   }
 
@@ -1130,7 +1343,8 @@ int wmain(int argc, wchar_t** argv) {
   if (elf_path == nullptr || MapGameElf(elf_path, &image) != 0) {
     if (bench && failures == 0) {
       // Without the game's bytes the game's arm is this file's transcription: recorded, not judged.
-      Bench(bench_threads, false, false, [](bool ours) { return ours ? reinterpret_cast<PoolFn>(GAME_ENTRY) : &Model; });
+      spec = bench_pool;
+      Bench(bench_threads, false, false, [](bool ours) { return ours ? reinterpret_cast<PoolFn>(spec->entry) : &Model; });
     }
     std::printf("SKIPPED: the game-file part (soldier_pool_test.exe <renodx_attila64.dll> <game ELF>)\n");
     std::printf("%s: %d checks, %d failure(s)\n", ((failures == 0) ? "PASS" : "FAIL"), checks, failures);
@@ -1139,35 +1353,47 @@ int wmain(int argc, wchar_t** argv) {
   api.game_hi = image.end;
 
   // E-3: every range's hash and the table word in memory, by this file's own list of the ranges.
-  Begin("E-3");
-  {
-    constexpr std::array<std::pair<uint32_t, uint32_t>, 17> RANGES = {{
-        {0x353dd75, 0xe7},  {0x353de60, 0xdf},  {0x353e800, 0x192}, {0x3418500, 0xd7},  {0x353df40, 0x1e0},
-        {0x34f40d0, 0xe6},  {0x34185e0, 0xc},   {0x34f3940, 0x2e0}, {0x34f3c20, 0x4a4}, {0x351eea0, 0x88},
-        {0x4d5930, 0xa7},   {0x341877f, 0x14},  {0x3418970, 0x14},  {0x3418b84, 0x3e},  {0x3418ee1, 0x95},
-        {0x34183a2, 0x64},  {0x341845a, 0x7f},
-    }};
-    bool ranges_hold = true;
-    for (size_t range = 0; range < RANGES.size(); ++range) {
-      const battle_step::CodeRange& row = soldier_pool::CODE_RANGES[range];
-      ranges_hold = ranges_hold && row.address == RANGES[range].first && row.length == RANGES[range].second
-                    && battle_step::Fnv1a<uint64_t>(At8(RANGES[range].first), RANGES[range].second) == row.hash;
+  for (const Group& group : groups) {
+    Begin(std::string(group.pools[0]->name) + "E-3");
+    bool ranges_hold = group.ranges.size() == group.own_ranges.size();
+    for (size_t range = 0; ranges_hold && range < group.own_ranges.size(); ++range) {
+      const battle_step::CodeRange& row = group.ranges[range];
+      ranges_hold = row.address == group.own_ranges[range].first && row.length == group.own_ranges[range].second
+                    && battle_step::Fnv1a<uint64_t>(At8(row.address), row.length) == row.hash;
     }
-    Check(ranges_hold, "each of the 17 code ranges: this file's address and length, the header's hash of the game's bytes");
-    Check(At<uint64_t>(At8(GAME_TABLE), 0) == GAME_THREAD_PATH && soldier_pool::CheckGameCode(api)
-              && std::memcmp(At8(GAME_ENTRY), ENTRY_BYTES.data(), ENTRY_BYTES.size()) == 0
-              && CheckSite(soldier_pool::SITE, FOREIGN).refusal == REFUSAL_NONE,
+    Check(ranges_hold, "each of the code ranges: this file's address and length, the header's hash of the game's bytes");
+    Check(At<uint64_t>(At8(group.table), 0) == group.thread_path
+              && battle_step::CheckCodeRanges(group.ranges, group.table_words, "%#x+%#x", api)
+              && std::memcmp(At8(group.entry), ENTRY_BYTES.data(), ENTRY_BYTES.size()) == 0
+              && CheckSite(*group.site, FOREIGN).refusal == REFUSAL_NONE,
           "the table's first slot is the per-thread path; the header's check holds; the site's window is the game's");
+  }
+  // The rigid list's four sort call windows hold the game's two calls, and no held range reaches into one.
+  Begin("rigid E-3 windows");
+  for (const uintptr_t window : RIGID_WINDOWS) {
+    int32_t to_sort = 0;
+    int32_t to_finish = 0;
+    std::memcpy(&to_sort, At8(window + 1), sizeof(to_sort));
+    std::memcpy(&to_finish, At8(window + 12), sizeof(to_finish));
+    Check(*At8(window) == 0xe8 && window + 5 + to_sort == POOLS[1].sort && *At8(window + 11) == 0xe8
+              && window + 16 + to_finish == POOLS[1].sort_finish
+              && std::ranges::none_of(SCENERY_RANGES, [window](const OwnRange& range) {
+                   return range.first < window + 16 && range.first + range.second > window;
+                 }),
+          "a sort call window: the sort's call, two register moves, the final pass's call; in no code range");
   }
 
   // The set-up of every case below: the heap and its free at the game's addresses, the lock, unlock and copy imports
-  // bound, the pool object in thread mode. The image as it is now is put back before every DLL case.
+  // bound, the pool objects in thread mode. The image as it is now is put back before every DLL case.
   WriteJump(GAME_HEAP, reinterpret_cast<void*>(&ArenaAllocate));
   WriteJump(GAME_HEAP_FREE, reinterpret_cast<void*>(&ArenaFree));
   At<void*>(At8(LOCK_SLOT), 0) = reinterpret_cast<void*>(bench ? &QuietLock : &CountingLock);
   At<void*>(At8(UNLOCK_SLOT), 0) = reinterpret_cast<void*>(&QuietUnlock);
   At<void*>(At8(COPY_SLOT), 0) = reinterpret_cast<void*>(&CopyImport);
-  SetUpPool(SCRIPT_INDICES);
+  for (const Pool& pool : POOLS) {
+    spec = &pool;
+    SetUpPool(SCRIPT_INDICES);
+  }
   FlushInstructionCache(GetCurrentProcess(), At8(GAME_LO), image.end - GAME_LO);
   const std::vector<uint8_t> image_bytes(At8(GAME_LO), At8(image.end));
 
@@ -1177,17 +1403,24 @@ int wmain(int argc, wchar_t** argv) {
   const std::wstring cases_dir = std::wstring(exe_dir_wide) + L"\\dll_cases";
   const std::wstring ini_path = std::wstring(exe_dir_wide) + L"\\ReShade.ini";
   CreateDirectoryW(cases_dir.c_str(), nullptr);
+  // One copy of the DLL in the cases' folder; each case's own file is a hard link to it where the file system has
+  // them (a module per path, no bytes written), else a copy.
+  const std::wstring base_copy = cases_dir + L"\\base_" + MODULE_NAME;
+  Check(CopyFileW(argv[1], base_copy.c_str(), FALSE) != FALSE, "a copy of the plugin DLL");
   uint32_t copies = 0;
-  // One copy of the DLL (its own module and globals) on the image as set up above: only the game code row installed
-  // (`row`), the engine values off, the pool's value key written when `pool_key` is not negative; `change` runs
-  // before the init. The copy and its init's result (-1: not loaded).
-  const auto load = [&](bool row, int pool_key, const auto& change) {
+  // One module of the DLL (its own globals) on the image as set up above: only the game code row installed (`row`),
+  // the engine values off, `group`'s value key written when `pool_key` is not negative, the other pool's key 0 unless
+  // `both`; `change` runs before the init. The module and its init's result (-1: not loaded).
+  const auto load = [&](const Group& group, bool row, int pool_key, const auto& change, bool both = false) {
     std::memcpy(At8(GAME_LO), image_bytes.data(), image_bytes.size());
     FlushInstructionCache(GetCurrentProcess(), At8(GAME_LO), image.end - GAME_LO);
     near_code_used = 0;
     failing_hook_calls = 0;
     sort_mode = SORT_STABLE;
-    SetUpPool(SCRIPT_INDICES);
+    for (const Pool& pool : POOLS) {
+      spec = &pool;
+      SetUpPool(SCRIPT_INDICES);
+    }
     DeleteFileW(ini_path.c_str());
     WritePrivateProfileStringW(INI_SECTION, INI_TWEAKS, L"0", ini_path.c_str());
     for (uint32_t other = 0; other < ROW_COUNT; ++other) {
@@ -1195,14 +1428,21 @@ int wmain(int argc, wchar_t** argv) {
         WritePrivateProfileStringW(INI_SECTION, ROW_INI_KEYS[other], L"0", ini_path.c_str());
       }
     }
-    if (pool_key >= 0) {
-      WritePrivateProfileStringW(INI_VALUES_SECTION, INI_SOLDIER_POOL, std::to_wstring(pool_key).c_str(), ini_path.c_str());
+    for (const Group& other : groups) {
+      if (&other == &group && pool_key >= 0) {
+        WritePrivateProfileStringW(INI_VALUES_SECTION, other.key, std::to_wstring(pool_key).c_str(), ini_path.c_str());
+      } else if (&other != &group && !both) {
+        WritePrivateProfileStringW(INI_VALUES_SECTION, other.key, L"0", ini_path.c_str());
+      }
     }
     change();
-    const std::wstring directory = cases_dir + L"\\soldier_pool_" + std::to_wstring(copies++);
+    const std::wstring directory = cases_dir + L"\\pool_" + std::to_wstring(copies++);
     CreateDirectoryW(directory.c_str(), nullptr);
     const std::wstring target = directory + L"\\" + MODULE_NAME;
-    Check(CopyFileW(argv[1], target.c_str(), FALSE) != FALSE, "a copy of the plugin DLL");
+    DeleteFileW(target.c_str());
+    Check(CreateHardLinkW(target.c_str(), base_copy.c_str(), nullptr) != FALSE
+              || CopyFileW(base_copy.c_str(), target.c_str(), FALSE) != FALSE,
+          "a file of the plugin DLL for the case");
     const Plugin plugin = LoadPlugin(target.c_str());
     {
       const std::scoped_lock lock(log_mutex);
@@ -1213,7 +1453,27 @@ int wmain(int argc, wchar_t** argv) {
     return std::pair{plugin, result};
   };
   const auto nothing = [] {};
-  const auto holds_game_bytes = [] { return std::memcmp(At8(GAME_ENTRY), ENTRY_BYTES.data(), ENTRY_BYTES.size()) == 0; };
+  const auto holds_game_bytes = [](const Group& group) {
+    return std::memcmp(At8(group.entry), ENTRY_BYTES.data(), ENTRY_BYTES.size()) == 0;
+  };
+  // A pool key's lines.
+  const auto line_of = [](const Group& group, const char* tail) {
+    return std::string("renodx_attila64: ") + group.word + " pool: " + tail;
+  };
+  const auto applied_line = [&line_of](const Group& group) {
+    char site[32];
+    std::snprintf(site, sizeof(site), "site %#zx: applied", group.entry);
+    return line_of(group, site);
+  };
+  // The start's line of a pool key whose lists are on or off: the soldier pool's sort line (none when off), the
+  // scenery pool's probes line with a word per list (`rigid_word`: the rigid list's when on).
+  const auto start_line = [&line_of](const Group& group, std::span<const bool> on, const char* rigid_word = "game") {
+    if (group.pools.size() == 1) {
+      return line_of(group, "list sort checked (24 / 300 items, order free of addresses)");
+    }
+    return line_of(group, "probes: rigid ") + (on[0] ? rigid_word : "off") + ", decal " + (on[1] ? "game" : "off");
+  };
+  const auto pool_lines = [](const Group& group) { return LinesWith(std::string(group.word) + " pool"); };
 
   if (bench) {
     Begin("bench");
@@ -1221,34 +1481,40 @@ int wmain(int argc, wchar_t** argv) {
       std::printf("FAIL: bench: %d failure(s) in the checks before the timing arms: no arm was run\n", failures);
       return 1;
     }
-    const auto [plugin, result] = load(true, -1, nothing);
-    if (result != 0 || !Logged(APPLIED_LINE)) {
+    const Group& group = *std::ranges::find_if(groups, [bench_pool](const Group& candidate) {
+      return std::ranges::find(candidate.pools, bench_pool) != candidate.pools.end();
+    });
+    const auto [plugin, result] = load(group, true, -1, nothing);
+    if (result != 0 || LinesWith(applied_line(group)) != 1) {
       std::printf("FAIL: bench: the DLL's init did not put the pool's hook in\n");
       return 1;
     }
     plugin.game_started(&api);
-    if (!Logged(SORT_LINE)) {
+    const std::array<bool, 2> all_on = {true, true};
+    if (LinesWith(start_line(group, all_on)) != 1) {
       std::printf("FAIL: bench: the DLL's game start did not turn the pool on\n");
       return 1;
     }
+    spec = bench_pool;
     std::array<uint8_t, ENTRY_BYTES.size()> hook_bytes;
-    std::memcpy(hook_bytes.data(), At8(GAME_ENTRY), hook_bytes.size());
+    std::memcpy(hook_bytes.data(), At8(spec->entry), hook_bytes.size());
     return Bench(bench_threads, true, true, [&hook_bytes](bool ours) {
-      std::memcpy(At8(GAME_ENTRY), (ours ? hook_bytes : ENTRY_BYTES).data(), ENTRY_BYTES.size());
-      FlushInstructionCache(GetCurrentProcess(), At8(GAME_ENTRY), ENTRY_BYTES.size());
-      return reinterpret_cast<PoolFn>(GAME_ENTRY);
+      std::memcpy(At8(spec->entry), (ours ? hook_bytes : ENTRY_BYTES).data(), ENTRY_BYTES.size());
+      FlushInstructionCache(GetCurrentProcess(), At8(spec->entry), ENTRY_BYTES.size());
+      return reinterpret_cast<PoolFn>(spec->entry);
     });
   }
 
-  // E-1: the game's list sort, as the lists' callers call it, on the same records at two address layouts. Every
+  // E-1: each game list sort, as its list's callers call it, on the same records at two address layouts. Every
   // output must be its input's records in key order, and the two layouts' outputs the same records in the same
   // order. The grass sort (which orders by address) on the same cases is the control that the harness sees a layout;
   // the same cases without the two calls are the control that the sort ran.
-  Begin("E-1");
-  {
+  for (const Pool& pool : POOLS) {
+    spec = &pool;
+    sort_spec = &pool;
+    Begin(Named("E-1"));
     constexpr size_t RECORD_STRIDE = 0x110;
     constexpr uint32_t MOST = 1000;
-    static constexpr std::array<uint64_t, 3> KEYS = {0x0000000100000000, 0x2000080000000001, 0x4000000000000300};
     static std::array<std::array<uint8_t, MOST * RECORD_STRIDE>, 2> records;
     static std::array<std::array<void*, MOST>, 2> lists;
     std::vector<uint32_t> sizes(39);
@@ -1256,61 +1522,63 @@ int wmain(int argc, wchar_t** argv) {
     sizes.push_back(100);
     sizes.push_back(MOST);
     std::mt19937 random(34183);
-    enum Sort : uint8_t { SOLDIER, GRASS, NONE };
+    enum Sort : uint8_t { GAME, GRASS, NONE };
     std::array<uint32_t, 3> passes = {};
     uint32_t large_cases = 0;
     uint32_t grass_differs = 0;
     constexpr uint32_t SORT_CASES = 500;
     for (uint32_t sort_case = 0; sort_case < SORT_CASES; ++sort_case) {
       const uint32_t count = sizes[sort_case % sizes.size()];
-      std::vector<uint64_t> keys(count);
+      std::vector<uint32_t> ranks(count);
+      // Three ranks of the four: equal keys in every case of more than three records.
       do {
-        std::ranges::generate(keys, [&random] { return KEYS[random() % KEYS.size()]; });
-      } while (std::ranges::is_sorted(keys));
+        std::ranges::generate(ranks, [&random] { return random() % (RANKS - 1); });
+      } while (std::ranges::is_sorted(ranks));
       std::vector<uint32_t> order(count);
       std::iota(order.begin(), order.end(), 0);
       do {
         std::ranges::shuffle(order, random);
       } while (std::ranges::is_sorted(order));
       large_cases += ((count >= 8) ? 1 : 0);
-      for (const Sort sort : {SOLDIER, GRASS, NONE}) {
+      for (const Sort sort : {GAME, GRASS, NONE}) {
         // Each layout's output as serial numbers (`count`: not a record of the layout's).
         std::array<std::vector<uint32_t>, 2> outputs;
         bool in_order = true;
         for (uint32_t layout = 0; layout < 2; ++layout) {
           for (uint32_t item = 0; item < count; ++item) {
             uint8_t* record = records[layout].data() + (((layout == 0) ? item : order[item]) * RECORD_STRIDE);
-            std::memset(record, 0, INSTANCE_BYTES);
-            At<uint32_t>(record, 0) = item;
-            At<uint64_t>(record, RECORD_KEY) = keys[item];
+            std::memset(record, 0, RECORD_STRIDE);
+            At<uint32_t>(record, pool.serial_at) = item;
+            WriteKeys(record, ranks[item]);
             lists[layout][item] = record;
           }
           void** first = lists[layout].data();
           if (sort != NONE) {
-            reinterpret_cast<soldier_pool::ListSortFn>((sort == SOLDIER) ? GAME_SORT : GRASS_SORT)(
+            reinterpret_cast<block_pool::ListSortFn>((sort == GAME) ? pool.sort : GRASS_SORT)(
                 first, first + count, 2 * static_cast<uint64_t>(std::bit_width(count) - 1));
-            reinterpret_cast<soldier_pool::ListSortFinishFn>((sort == SOLDIER) ? GAME_SORT_FINISH : GRASS_SORT_FINISH)(
+            reinterpret_cast<block_pool::ListSortFinishFn>((sort == GAME) ? pool.sort_finish : GRASS_SORT_FINISH)(
                 first, first + count);
           }
           std::vector<uint8_t> seen(count, 0);
-          uint64_t key_before = 0;
+          uint32_t rank_before = 0;
           for (uint32_t item = 0; item < count; ++item) {
             const auto offset = static_cast<size_t>(static_cast<uint8_t*>(first[item]) - records[layout].data());
-            const uint32_t serial = ((offset < MOST * RECORD_STRIDE && offset % RECORD_STRIDE == 0) ? At<uint32_t>(first[item], 0) : count);
+            const uint32_t serial =
+                ((offset < MOST * RECORD_STRIDE && offset % RECORD_STRIDE == 0) ? At<uint32_t>(first[item], pool.serial_at) : count);
             outputs[layout].push_back(serial);
-            if (serial >= count || seen[serial] != 0 || keys[serial] < key_before) {
+            if (serial >= count || seen[serial] != 0 || ranks[serial] < rank_before) {
               in_order = false;
               continue;
             }
             seen[serial] = 1;
-            key_before = keys[serial];
+            rank_before = ranks[serial];
           }
         }
         passes[sort] += ((in_order && outputs[0] == outputs[1]) ? 1 : 0);
         grass_differs += ((sort == GRASS && count >= 8 && outputs[0] != outputs[1]) ? 1 : 0);
       }
     }
-    Check(passes[SOLDIER] == SORT_CASES,
+    Check(passes[GAME] == SORT_CASES,
           "the list sort: every case's output is its records in key order, the same order at both address layouts");
     Check(grass_differs * 100 >= large_cases * 95 && passes[GRASS] == 0,
           "control: the grass sort's outputs differ between the layouts (in 95 % of the cases of 8 items or more)");
@@ -1318,360 +1586,540 @@ int wmain(int argc, wchar_t** argv) {
   }
 
   // The game's own code as the referee, before any DLL is in: every script, the unlocked mode's pointers, and the
-  // chain lengths K-8's bound is taken from.
-  Begin("E-2 the game's runs");
-  std::vector<Result> game_runs;
-  for (const Case& test_case : cases) {
-    SetUpPool(SCRIPT_INDICES);
-    game_runs.push_back(Run(test_case.script, ENGINE_SITE, true));
-    Check(lock_calls.load() != 0 && At<uint32_t>(pool, LOCK_DEPTH) == 0, "the game's path takes the pool's lock and leaves it");
-  }
-  SetUpPool(SCRIPT_INDICES);
-  const Result game_short = Run(short_script, ENGINE_SITE, true);
-  SetUpPool(SCRIPT_INDICES);
-  At<uint8_t>(pool, MODE) = 0;
-  const Result game_unlocked = Run(short_script, ENGINE_SITE, true);
-  Check(lock_calls.load() == 0 && game_unlocked.pointers.size() == 60 && game_short.pointers.size() == 60,
-        "the game's unlocked mode takes no lock");
-  const std::array<uint32_t, 3> game_counts = RefereeCounts(8, 3000, ENGINE_SITE, true);
-  Check(holds_game_bytes(), "no hook stood at the entry in these runs");
-  // Calls of the short script reach the game's per-thread path (its lock is taken, its pointers come back), or run
-  // ours (the same pointers without the lock). `table`: the object's first word for the run.
-  const auto short_run_is = [&](bool ours, uintptr_t table = GAME_TABLE) {
-    SetUpPool(SCRIPT_INDICES, table);
-    const Result run = Run(short_script, ENGINE_SITE, true);
-    return run.unsound == nullptr && run.pointers == game_short.pointers && (lock_calls.load() == 0) == ours;
+  // chain lengths K-8's bound is taken from; per pool object.
+  struct GameRuns {
+    std::vector<Case> cases;
+    Script planted;
+    std::vector<Result> runs;
+    Result short_run;
+    Result unlocked;
+    std::array<uint32_t, 3> counts = {};
+    std::array<uint32_t, 3> mixed_counts = {};
   };
-
-  // I-2 (a) with E-2: all in; the scripts entered at the game's address after the start equal the game's runs.
-  Begin("I-2 (a)");
-  {
-    const auto [plugin, result] = load(true, -1, nothing);
-    if (result != 0 || plugin.game_started == nullptr) {
-      Check(false, "the DLL's init accepts the game");
-      return failures;
+  std::array<GameRuns, POOLS.size()> game;
+  Script short_script;
+  for (size_t index = 0; index < POOLS.size(); ++index) {
+    spec = &POOLS[index];
+    uint8_t* object = At8(spec->object);
+    Begin(Named("E-2 the game's runs"));
+    GameRuns& mine = game[index];
+    mine.cases = build_cases();
+    mine.planted = planted_of(mine.cases);
+    for (const Case& test_case : mine.cases) {
+      SetUpPool(SCRIPT_INDICES);
+      mine.runs.push_back(Run(test_case.script, ENGINE_SITE, true));
+      Check(lock_calls.load() != 0 && At<uint32_t>(object, LOCK_DEPTH) == 0, "the game's path takes the pool's lock and leaves it");
     }
-    Check(LinesWith(APPLIED_LINE) == 1 && LinesWith(INIT_CODE_LINE) == 1 && LinesWith("soldier pool") == 2
-              && *At8(GAME_ENTRY) == 0xe9 && (plugin.block->rows_applied & RowBit(ROW_GAME_CODE)) != 0,
-          "init: the applied line and the code line, no other line of the pool, the hook in");
-    // (i): the code line's ranges are the DLL's own unwind entries of the two functions, without chained unwind
-    // info, and its trampoline is the loader's block for the entry.
-    Begin("I-2 (i)");
+    short_script.clear();
+    Allocate(&short_script, 0, 60, spec->item_bytes);
+    SetUpPool(SCRIPT_INDICES);
+    mine.short_run = Run(short_script, ENGINE_SITE, true);
+    SetUpPool(SCRIPT_INDICES);
+    At<uint8_t>(object, MODE) = 0;
+    mine.unlocked = Run(short_script, ENGINE_SITE, true);
+    Check(lock_calls.load() == 0 && mine.unlocked.pointers.size() == 60 && mine.short_run.pointers.size() == 60,
+          "the game's unlocked mode takes no lock");
+    mine.counts = RefereeCounts(8, 3000, ENGINE_SITE, true);
+    mine.mixed_counts = RefereeCounts(4, 3000, ENGINE_SITE, true);
+  }
+  Check(holds_game_bytes(groups[0]) && holds_game_bytes(groups[1]), "no hook stood at an entry in these runs");
+  // Calls of the short script on a pool object reach the game's per-thread path (its lock is taken, its pointers come
+  // back), or run ours (the same pointers without the lock). `table`: the object's first word for the run, 0: the
+  // game's.
+  const auto short_run_is = [&](const Pool& pool, bool ours, uintptr_t table = 0) {
+    spec = &pool;
+    SetUpPool(SCRIPT_INDICES, table);
+    short_script.clear();
+    Allocate(&short_script, 0, 60, pool.item_bytes);
+    const Result run = Run(short_script, ENGINE_SITE, true);
+    return run.unsound == nullptr && run.pointers == game[static_cast<size_t>(&pool - POOLS.data())].short_run.pointers
+           && (lock_calls.load() == 0) == ours;
+  };
+  const auto group_runs = [&short_run_is](const Group& group, bool ours, uintptr_t table = 0) {
+    return std::ranges::all_of(group.pools, [&](const Pool* pool) { return short_run_is(*pool, ours, table); });
+  };
+  const std::array<bool, 2> all_on = {true, true};
+  // Every code range a code line printed, for the last case.
+  std::vector<std::pair<uintptr_t, uintptr_t>> printed_ranges;
+
+  for (const Group& group : groups) {
+    const Group& other_group = groups[(&group == groups.data()) ? 1 : 0];
+    const std::string tag = group.pools[0]->name;
+    const std::string differs_line = line_of(group, "game code differs (");
+    const std::string after_start_line = line_of(group, "not used after game start");
+    // I-2 (a) with E-2: all in; the scripts entered at the game's address after the start equal the game's runs.
+    Begin(tag + "I-2 (a)");
     {
-      unsigned blocks = 0;
-      unsigned most = 0;
-      size_t entry_offset = 0;
-      size_t take_offset = 0;
-      size_t trampoline = 0;
-      size_t trampoline_bytes = 0;
-      unsigned entry_bytes = 0;
-      unsigned take_bytes = 0;
-      int fields = 0;
+      const auto [plugin, result] = load(group, true, -1, nothing);
+      if (result != 0 || plugin.game_started == nullptr) {
+        Check(false, "the DLL's init accepts the game");
+        return failures;
+      }
+      Check(LinesWith(applied_line(group)) == 1 && LinesWith(std::string("renodx_attila64: game code: ") + group.word + " pool ") == 1
+                && pool_lines(group) == 2 && *At8(group.entry) == 0xe9 && (plugin.block->rows_applied & RowBit(ROW_GAME_CODE)) != 0,
+            "init: the applied line and the code line, no other line of the pool, the hook in");
+      Check(LinesWith(line_of(other_group, "off (key)")) == 1 && pool_lines(other_group) == 1 && holds_game_bytes(other_group),
+            "the other pool's key 0: its one line, its entry the game's bytes");
+      // (i): the code line's ranges are the DLL's own unwind entries of the entry's replacement and of the take
+      // functions it calls, without chained unwind info, and its trampoline is the loader's block for the entry.
+      Begin(tag + "I-2 (i)");
       {
-        const std::shared_lock lock(log_mutex);
-        for (const std::string& line : log_lines) {
-          if (line.starts_with(INIT_CODE_LINE)) {
-            fields = sscanf_s(line.c_str(),
-                                 "renodx_attila64: game code: soldier pool %u blocks per take, threads up to %u, code "
-                                 "renodx_attila64+%zx+%x, +%zx+%x, trampoline %zx+%zu",
-                                 &blocks, &most, &entry_offset, &entry_bytes, &take_offset, &take_bytes, &trampoline,
-                                 &trampoline_bytes);
+        unsigned blocks = 0;
+        unsigned most = 0;
+        std::vector<std::pair<size_t, unsigned>> ranges;
+        size_t trampoline = 0;
+        size_t trampoline_bytes = 0;
+        int fields = 0;
+        {
+          const std::shared_lock lock(log_mutex);
+          for (const std::string& line : log_lines) {
+            const size_t code = line.find(", code renodx_attila64");
+            const size_t tail = line.find(", trampoline ");
+            if (!line.starts_with(std::string("renodx_attila64: game code: ") + group.word + " pool ") || code == std::string::npos
+                || tail == std::string::npos || line.find(", threads up to ") == std::string::npos) {
+              continue;
+            }
+            fields = sscanf_s(line.c_str() + std::strlen("renodx_attila64: game code: ") + std::strlen(group.word),
+                              " pool %u blocks per take", &blocks);
+            fields += sscanf_s(line.c_str() + line.find(", threads up to "), ", threads up to %u", &most);
+            fields += sscanf_s(line.c_str() + tail, ", trampoline %zx+%zu", &trampoline, &trampoline_bytes);
+            for (size_t at = line.find('+', code); at != std::string::npos && at < tail; at = line.find(", +", at)) {
+              size_t offset = 0;
+              unsigned bytes = 0;
+              at += ((line[at] == ',') ? 2 : 0);
+              if (sscanf_s(line.c_str() + at, "+%zx+%x", &offset, &bytes) == 2) {
+                ranges.emplace_back(offset, bytes);
+              }
+            }
+          }
+        }
+        int32_t way_in = 0;
+        std::memcpy(&way_in, At8(group.entry + 1), sizeof(way_in));
+        const uint8_t* block = At8(group.entry + 5 + way_in) - 16;
+        uintptr_t function = 0;
+        std::memcpy(&function, block + 18, sizeof(function));
+        DWORD64 dll_base = 0;
+        const RUNTIME_FUNCTION* entry = RtlLookupFunctionEntry(function, &dll_base, nullptr);
+        Check(fields == 4 && blocks == TAKE && most == block_pool::MAX_THREADS && entry != nullptr && ranges.size() == group.functions,
+              "the code line's fields, a range per function, and an unwind entry for the hook's function");
+        if (fields == 4 && entry != nullptr && ranges.size() == group.functions) {
+          constexpr uint8_t CHAINED = 0x4 << 3;  // UNW_FLAG_CHAININFO in an UNWIND_INFO's first byte
+          Check(function == dll_base + ranges[0].first && entry->BeginAddress == ranges[0].first
+                    && entry->EndAddress - entry->BeginAddress == ranges[0].second
+                    && (*reinterpret_cast<const uint8_t*>(dll_base + entry->UnwindData) & CHAINED) == 0,
+                "the first range is the hook's function as the DLL's unwind table has it, one range");
+          for (size_t index = 1; index < ranges.size(); ++index) {
+            DWORD64 take_base = 0;
+            const RUNTIME_FUNCTION* take = RtlLookupFunctionEntry(dll_base + ranges[index].first, &take_base, nullptr);
+            bool calls_take = false;
+            for (uint32_t at = 0; at + 5 <= ranges[0].second; ++at) {
+              int32_t displacement = 0;
+              std::memcpy(&displacement, reinterpret_cast<const uint8_t*>(function) + at + 1, sizeof(displacement));
+              calls_take = calls_take
+                           || (*(reinterpret_cast<const uint8_t*>(function) + at) == 0xe8
+                               && function + at + 5 + displacement == dll_base + ranges[index].first);
+            }
+            Check(take != nullptr && take_base == dll_base && take->BeginAddress == ranges[index].first
+                      && take->EndAddress - take->BeginAddress == ranges[index].second && calls_take
+                      && (*reinterpret_cast<const uint8_t*>(dll_base + take->UnwindData) & CHAINED) == 0,
+                  "a further range is a function the hook's function calls, as the unwind table has it, one range");
+          }
+          Check(trampoline == reinterpret_cast<uintptr_t>(block) && trampoline_bytes == LOADER_HOOK_BYTES
+                    && std::memcmp(block, ENTRY_BYTES.data(), ENTRY_BYTES.size()) == 0,
+                "the trampoline is the loader's block for the entry: 32 bytes that start with the entry's own");
+          for (const auto& [offset, bytes] : ranges) {
+            printed_ranges.emplace_back(offset, offset + bytes);
           }
         }
       }
-      int32_t way_in = 0;
-      std::memcpy(&way_in, At8(GAME_ENTRY + 1), sizeof(way_in));
-      const uint8_t* block = At8(GAME_ENTRY + 5 + way_in) - 16;
-      uintptr_t function = 0;
-      std::memcpy(&function, block + 18, sizeof(function));
-      DWORD64 dll_base = 0;
-      DWORD64 take_base = 0;
-      const RUNTIME_FUNCTION* entry = RtlLookupFunctionEntry(function, &dll_base, nullptr);
-      const RUNTIME_FUNCTION* take = RtlLookupFunctionEntry(dll_base + take_offset, &take_base, nullptr);
-      Check(fields == 8 && blocks == TAKE && most == soldier_pool::MAX_THREADS && entry != nullptr && take != nullptr,
-            "the code line's eight fields, and an unwind entry for each of its two ranges");
-      if (fields == 8 && entry != nullptr && take != nullptr) {
-        bool calls_take = false;
-        for (uint32_t at = 0; at + 5 <= entry_bytes; ++at) {
-          int32_t displacement = 0;
-          std::memcpy(&displacement, reinterpret_cast<const uint8_t*>(function) + at + 1, sizeof(displacement));
-          calls_take = calls_take
-                       || (*(reinterpret_cast<const uint8_t*>(function) + at) == 0xe8
-                           && function + at + 5 + displacement == dll_base + take_offset);
+      Begin(tag + "I-2 (a)");
+      plugin.game_started(&api);
+      Check(LinesWith(start_line(group, all_on)) == 1 && LinesWith(differs_line) == 0 && pool_lines(group) == 3
+                && plugin.block->rows_changed.load() == 0 && pool_lines(other_group) == 1,
+            "the start: the pool's line on the game's own sorts, no other line of the pool, none of the other pool");
+      uint32_t locks = 0;
+      for (const Pool* pool : group.pools) {
+        spec = pool;
+        const GameRuns& mine = game[static_cast<size_t>(pool - POOLS.data())];
+        for (size_t index = 0; index < mine.cases.size(); ++index) {
+          if (!only.empty() && mine.cases[index].name != only) {
+            continue;
+          }
+          Begin("E-2 " + Named(mine.cases[index].name));
+          SetUpPool(SCRIPT_INDICES);
+          const Result ours = Run(mine.cases[index].script, ENGINE_SITE, true);
+          locks += lock_calls.load();
+          Compare("E-2 ", mine.cases[index], mine.runs[index], ours);
+          if (mine.cases[index].name == PLANTED_CASE) {
+            SetUpPool(SCRIPT_INDICES);
+            const Result stale = Run(mine.planted, ENGINE_SITE, true);
+            Check(stale.units != mine.runs[index].units, "control: a planted rebuild that keeps a slot's old word is reported");
+          }
+          if (mine.cases[index].mixes && pool->sibling >= 0) {
+            mixed = true;
+            SetUpPool(SCRIPT_INDICES);
+            const Result both = Run(mine.cases[index].script, ENGINE_SITE, true);
+            mixed = false;
+            locks += lock_calls.load();
+            Compare("E-2 ", mine.cases[index], mine.runs[index], both, true);
+          }
         }
-        constexpr uint8_t CHAINED = 0x4 << 3;  // UNW_FLAG_CHAININFO in an UNWIND_INFO's first byte
-        Check(function == dll_base + entry_offset && entry->BeginAddress == entry_offset
-                  && entry->EndAddress - entry->BeginAddress == entry_bytes && take_base == dll_base
-                  && take->BeginAddress == take_offset && take->EndAddress - take->BeginAddress == take_bytes && calls_take,
-              "the first range is the hook's function as the DLL's unwind table has it; the second the function it calls");
-        Check((*reinterpret_cast<const uint8_t*>(dll_base + entry->UnwindData) & CHAINED) == 0
-                  && (*reinterpret_cast<const uint8_t*>(dll_base + take->UnwindData) & CHAINED) == 0,
-              "neither function has chained unwind info (each is one range)");
-        Check(trampoline == reinterpret_cast<uintptr_t>(block) && trampoline_bytes == LOADER_HOOK_BYTES
-                  && std::memcmp(block, ENTRY_BYTES.data(), ENTRY_BYTES.size()) == 0,
-              "the trampoline is the loader's block for the entry: 32 bytes that start with the entry's own");
       }
-    }
-    Begin("I-2 (a)");
-    plugin.game_started(&api);
-    Check(LinesWith(SORT_LINE) == 1 && LinesWith(DIFFERS_LINE) == 0 && LinesWith("soldier pool") == 3
-              && plugin.block->rows_changed.load() == 0,
-          "the start: the sort line on the game's own sort, no other line of the pool");
-    uint32_t locks = 0;
-    for (size_t index = 0; index < cases.size(); ++index) {
-      if (!only.empty() && cases[index].name != only) {
+      Begin(tag + "I-2 (a)");
+      Check(locks == 0 && group_runs(group, true), "after the start no call takes the game's lock: ours runs");
+      if (!only.empty()) {
         continue;
       }
-      Begin(("E-2 " + cases[index].name).c_str());
-      SetUpPool(SCRIPT_INDICES);
-      const Result ours = Run(cases[index].script, ENGINE_SITE, true);
-      locks += lock_calls.load();
-      Compare("E-2 ", cases[index], game_runs[index], ours);
-      if (cases[index].name == PLANTED_CASE) {
+      for (const Pool* pool : group.pools) {
+        spec = pool;
+        const GameRuns& mine = game[static_cast<size_t>(pool - POOLS.data())];
+        Begin("E-2 " + Named("K-1"));
+        RunThreads("E-2 ", 8, 10, 3000, mine.counts, true);
+        Check(lock_calls.load() == 0, "eight threads through the DLL: the game's lock is never taken");
+        if (pool->sibling >= 0) {
+          Begin("E-2 " + Named("K-1 mixed"));
+          mixed = true;
+          RunThreads("E-2 ", 4, 10, 3000, mine.mixed_counts, true);
+          mixed = false;
+          Check(lock_calls.load() == 0, "four threads on both lists through the DLL: the game's lock is never taken");
+        }
+        // (b): the unlocked mode through the hook's way back.
+        Begin(tag + "I-2 (b)");
         SetUpPool(SCRIPT_INDICES);
-        const Result stale = Run(planted, ENGINE_SITE, true);
-        Check(stale.units != game_runs[index].units, "control: a planted rebuild that keeps a slot's old word is reported");
+        At<uint8_t>(At8(pool->object), MODE) = 0;
+        short_script.clear();
+        Allocate(&short_script, 0, 60, pool->item_bytes);
+        Check(Run(short_script, ENGINE_SITE, true).pointers == mine.unlocked.pointers && lock_calls.load() == 0,
+              "mode byte 0: the game's unlocked path through the way back, the game's pointers");
       }
     }
-    Begin("I-2 (a)");
-    Check(locks == 0 && short_run_is(true), "after the start no call takes the game's lock: ours runs");
-    if (!only.empty()) {
-      std::printf("%s: %d checks, %d failure(s) (-only=%s)\n", ((failures == 0) ? "PASS" : "FAIL"), checks, failures, only.c_str());
-      return failures;
-    }
-    Begin("E-2 K-1");
-    RunThreads("E-2 ", 8, 10, 3000, game_counts, true);
-    Check(lock_calls.load() == 0, "eight threads through the DLL: the game's lock is never taken");
-    // (b): the unlocked mode through the hook's way back.
-    Begin("I-2 (b)");
-    SetUpPool(SCRIPT_INDICES);
-    At<uint8_t>(pool, MODE) = 0;
-    Check(Run(short_script, ENGINE_SITE, true).pointers == game_unlocked.pointers && lock_calls.load() == 0,
-          "mode byte 0: the game's unlocked path through the way back, the game's pointers");
-  }
 
-  // I-2 (c) and (d): one byte of each range, the table word and the object's word changed, before the init (no hook,
-  // the range's line) or between the init and the start (the range's line, the start's line, the game's path from
-  // then on). The call part runs where the short script does not execute the changed bytes: not for the entry, the
-  // unlocked path and the per-thread path. The table word is changed with the object on a copy of the table, so the
-  // game's entry still reaches its path.
-  static std::array<uint64_t, 4> table_copy = {GAME_THREAD_PATH, 0, 0, 0};
-  constexpr size_t TABLE_CASE = soldier_pool::CODE_RANGES.size();
-  constexpr size_t OBJECT_CASE = TABLE_CASE + 1;
-  for (size_t changed = 0; changed <= OBJECT_CASE; ++changed) {
-    char name[32];
-    std::snprintf(name, sizeof(name), "I-2 (c) init %zu", changed);
-    char range_line[96];
-    uintptr_t byte = GAME_TABLE;
-    uintptr_t table = reinterpret_cast<uintptr_t>(table_copy.data());
-    if (changed < TABLE_CASE) {
-      const battle_step::CodeRange& range = soldier_pool::CODE_RANGES[changed];
-      byte = range.address + range.length - 1;
-      table = GAME_TABLE;
-      std::snprintf(range_line, sizeof(range_line), "%s%#x+%#x)", DIFFERS_LINE, range.address, range.length);
-    } else {
-      std::snprintf(range_line, sizeof(range_line), "%s%#zx+0x8)", DIFFERS_LINE, (changed == TABLE_CASE) ? GAME_TABLE : GAME_POOL);
-    }
-    const bool calls = (changed >= 3);
-    const auto change = [&] {
-      if (changed == OBJECT_CASE) {
-        At<uint64_t>(pool, 0) = table;
+    // I-2 (c) and (d): one byte of each range, the table word and each object's word changed, before the init (no
+    // hook, the range's line) or between the init and the start (the range's line, the start's line, the game's path
+    // from then on). The call part runs where the short script does not execute the changed bytes: not for the
+    // entry, the unlocked path and the per-thread path. The table word is changed with the objects on a copy of the
+    // table, so the game's entry still reaches its path.
+    static std::array<uint64_t, 4> table_copy = {};
+    table_copy = {group.thread_path, 0, 0, 0};
+    const size_t table_case = group.ranges.size();
+    for (size_t changed = 0; changed <= table_case + group.pools.size(); ++changed) {
+      char range_line[128];
+      uintptr_t byte = group.table;
+      uintptr_t table = reinterpret_cast<uintptr_t>(table_copy.data());
+      // An object case: that object's first word is the changed one.
+      const Pool* changed_object = ((changed > table_case) ? group.pools[changed - table_case - 1] : nullptr);
+      if (changed < table_case) {
+        const battle_step::CodeRange& range = group.ranges[changed];
+        byte = range.address + range.length - 1;
+        table = 0;
+        std::snprintf(range_line, sizeof(range_line), "%s%#x+%#x)", differs_line.c_str(), range.address, range.length);
       } else {
-        *At8(byte) ^= 1;
+        std::snprintf(range_line, sizeof(range_line), "%s%#zx+0x8)", differs_line.c_str(),
+                      (changed_object == nullptr) ? group.table : changed_object->object);
       }
-    };
-    if (changed != OBJECT_CASE) {
-      Begin(name);
-      const auto [plugin, result] = load(true, -1, change);
-      Check(result == 0 && LinesWith(range_line) == 1 && LinesWith("renodx_attila64: soldier pool: not used (DIFFERS)") == 1
-                && LinesWith("soldier pool") == 2 && holds_game_bytes(),
-            "changed before the init: the range's line, the pool not used, the entry the game's bytes");
+      const bool calls = (changed >= 3);
+      const auto change = [&] {
+        if (changed_object != nullptr) {
+          At<uint64_t>(At8(changed_object->object), 0) = table;
+        } else {
+          *At8(byte) ^= 1;
+        }
+      };
+      // The game's path for the run after an object's word changed: that object on the table's copy.
+      const auto runs_game = [&] {
+        return std::ranges::all_of(group.pools, [&](const Pool* pool) {
+          return short_run_is(*pool, false, (changed == table_case || pool == changed_object) ? table : 0);
+        });
+      };
+      if (changed_object == nullptr) {
+        Begin(tag + "I-2 (c) init " + std::to_string(changed));
+        const auto [plugin, result] = load(group, true, -1, change);
+        Check(result == 0 && LinesWith(range_line) == 1 && LinesWith(line_of(group, "not used (DIFFERS)")) == 1
+                  && pool_lines(group) == 2 && holds_game_bytes(group),
+              "changed before the init: the range's line, the pool not used, the entry the game's bytes");
+        if (plugin.game_started != nullptr) {
+          plugin.game_started(&api);
+          Check(pool_lines(group) == 2 && holds_game_bytes(group) && (!calls || runs_game()),
+                "the start adds no line of the pool; calls run the game's path");
+        }
+      }
+      Begin(tag + "I-2 (c) (d) start " + std::to_string(changed));
+      const auto [plugin, result] = load(group, true, -1, nothing);
+      Check(result == 0 && LinesWith(applied_line(group)) == 1 && *At8(group.entry) == 0xe9, "the init puts the hook in");
+      if (plugin.game_started == nullptr) {
+        continue;
+      }
+      change();
+      plugin.game_started(&api);
+      Check(LinesWith(range_line) == 1 && LinesWith(after_start_line) == 1 && pool_lines(group) == 4
+                && plugin.block->rows_changed.load() == 0,
+            "changed between the init and the start: the range's line and the start's line, no sort or probes line");
+      if (calls) {
+        Check(runs_game(), "from then on every call is the game's path, through the hook");
+      }
+    }
+
+    // I-2 (e), (f): the row refused by a site of its own, the pool's key 0, the row's key 0.
+    Begin(tag + "I-2 (e)");
+    {
+      // A refused site takes out its own group alone: the row is refused once every group is, here by the loader
+      // refusing every write of the row.
+      refused_patch = [](uintptr_t) { return true; };
+      const auto [plugin, result] = load(group, true, -1, nothing);
+      refused_patch = nullptr;
+      Check(result == 0 && (plugin.block->rows_refused & RowBit(ROW_GAME_CODE)) != 0 && pool_lines(group) == 0
+                && holds_game_bytes(group),
+            "the game code row refused (every group of it out): no line of the pool, the entry the game's bytes");
+    }
+    Begin(tag + "I-2 (f)");
+    uint32_t rows_applied = 0;
+    uint32_t rows_refused = 0;
+    std::vector<uint8_t> code_without;
+    {
+      const auto [plugin, result] = load(group, true, 0, nothing);
+      Check(result == 0 && LinesWith(line_of(group, "off (key)")) == 1 && pool_lines(group) == 1 && holds_game_bytes(group),
+            "the pool's key 0: its one line, the entry the game's bytes");
       if (plugin.game_started != nullptr) {
         plugin.game_started(&api);
-        Check(LinesWith("soldier pool") == 2 && holds_game_bytes() && (!calls || short_run_is(false, table)),
-              "the start adds no line of the pool; calls run the game's path");
+        Check(pool_lines(group) == 1 && plugin.block->rows_changed.load() == 0 && group_runs(group, false),
+              "the pool's key 0: the start adds no line; calls run the game's path");
+        rows_applied = plugin.block->rows_applied;
+        rows_refused = plugin.block->rows_refused;
+        code_without.assign(At8(GAME_LO), At8(image.writable_lo));
+      }
+      const auto [off, off_result] = load(group, false, -1, nothing);
+      Check(off_result == 0 && (off.block->rows_applied & RowBit(ROW_GAME_CODE)) == 0 && pool_lines(group) == 0
+                && holds_game_bytes(group),
+            "the row's key 0: no line of the pool, the entry the game's bytes");
+    }
+
+    // I-2 (g): the pool's own refusals. Each gives its word, and the rows and every byte of the game's code are those
+    // of the run without the pool (the key 0 run above).
+    const auto rows_as_without = [&](const Plugin& plugin, uintptr_t changed) {
+      if (plugin.game_started == nullptr) {
+        return false;
+      }
+      plugin.game_started(&api);
+      if (changed != 0) {
+        *At8(changed) ^= 1;
+      }
+      return plugin.block->rows_applied == rows_applied && plugin.block->rows_refused == rows_refused
+             && plugin.block->rows_changed.load() == 0 && (rows_applied & RowBit(ROW_GAME_CODE)) != 0
+             && code_without.size() == image.writable_lo - GAME_LO
+             && std::memcmp(code_without.data(), At8(GAME_LO), code_without.size()) == 0;
+    };
+    Begin(tag + "I-2 (g)");
+    {
+      // The first byte behind the site: inside the site's window, where the site check refuses before the code check
+      // (which holds the same byte in its first range) is asked.
+      const uintptr_t byte = group.entry + ENTRY_BYTES.size();
+      const auto [plugin, result] = load(group, true, -1, [byte] { *At8(byte) ^= 1; });
+      Check(result == 0 && LinesWith(line_of(group, "not used (NEIGHBOUR)")) == 1 && pool_lines(group) == 1,
+            "a changed window byte: not used (NEIGHBOUR), no code line");
+      Check(rows_as_without(plugin, byte), "a changed window byte: the rows and the game's code as without the pool");
+    }
+    {
+      const battle_step::CodeRange& range = group.ranges[5];
+      const uintptr_t byte = range.address + range.length - 1;
+      const auto [plugin, result] = load(group, true, -1, [byte] { *At8(byte) ^= 1; });
+      Check(result == 0 && LinesWith(line_of(group, "not used (DIFFERS)")) == 1 && LinesWith(differs_line) == 1,
+            "a changed range: not used (DIFFERS) with the range's line");
+      Check(rows_as_without(plugin, byte), "a changed range: the rows and the game's code as without the pool");
+    }
+    {
+      // The loader has no code memory left for the pool's hook: the one of the init's hook calls that is the pool's.
+      bool found = false;
+      for (uint32_t call = 0; !found && call < 8; ++call) {
+        const auto [plugin, result] = load(group, true, -1, [call] { failing_hook_calls = 1u << call; });
+        found = result == 0 && LinesWith(line_of(group, "not used (NO_MEMORY)")) == 1;
+        if (found) {
+          Check(pool_lines(group) == 1 && holds_game_bytes(group), "the loader's page full: not used (NO_MEMORY), one line");
+          Check(rows_as_without(plugin, 0), "the loader's page full: the rows and the game's code as without the pool");
+        }
+      }
+      Check(found, "the loader's page full for the pool's hook: not used (NO_MEMORY)");
+    }
+
+    // I-2 (h): the probe on stand-ins at a list sort's two entries (the sort bodies are in no range), per list of the
+    // pool key: a list whose sort's output depends on addresses stays the game's, the key's other list runs ours.
+    constexpr std::array<SortMode, 4> SORT_MODES = {SORT_STABLE, SORT_TIES_BY_ADDRESS, SORT_NOTHING, SORT_COPIES};
+    constexpr std::array<const char*, 4> SORT_NAMES = {"I-2 (h) stable", "I-2 (h) ties by address", "I-2 (h) sorts nothing",
+                                                      "I-2 (h) copies an item"};
+    for (size_t list = 0; list < group.pools.size(); ++list) {
+      const Pool& pool = *group.pools[list];
+      const std::string address_line = line_of(group, "the ") + pool.list_word + " sort orders by address (";
+      for (size_t mode = 0; mode < SORT_MODES.size(); ++mode) {
+        Begin(pool.name + std::string(SORT_NAMES[mode]));
+        const auto [plugin, result] = load(group, true, -1, [&pool] {
+          WriteJump(pool.sort, reinterpret_cast<void*>(&TestSort));
+          WriteJump(pool.sort_finish, reinterpret_cast<void*>(&TestSortFinish));
+        });
+        Check(result == 0 && LinesWith(applied_line(group)) == 1, "the init puts the hook in with another sort at the two entries");
+        if (plugin.game_started == nullptr) {
+          continue;
+        }
+        sort_mode = SORT_MODES[mode];
+        sort_spec = &pool;
+        plugin.game_started(&api);
+        const bool free_of_addresses = (SORT_MODES[mode] == SORT_STABLE);
+        std::array<bool, 2> on = {true, true};
+        on[list] = free_of_addresses;
+        Check(LinesWith(start_line(group, on)) == ((free_of_addresses || group.pools.size() > 1) ? 1u : 0u)
+                  && LinesWith(address_line) == (free_of_addresses ? 0u : 1u) && LinesWith(differs_line) == 0,
+              free_of_addresses ? "a stable key sort: the pool's line with every list on"
+                                : "a sort whose output depends on addresses, or is not the records in key order: its line, "
+                                  "that list off in the pool's line");
+        for (size_t other = 0; other < group.pools.size(); ++other) {
+          Check(short_run_is(*group.pools[other], on[other]),
+                "the list with that sort runs ours only when the sort is free of addresses; the pool key's other list "
+                "runs ours");
+        }
       }
     }
-    std::snprintf(name, sizeof(name), "I-2 (c) (d) start %zu", changed);
-    Begin(name);
-    const auto [plugin, result] = load(true, -1, nothing);
-    Check(result == 0 && LinesWith(APPLIED_LINE) == 1 && *At8(GAME_ENTRY) == 0xe9, "the init puts the hook in");
-    if (plugin.game_started == nullptr) {
-      continue;
-    }
-    change();
-    plugin.game_started(&api);
-    Check(LinesWith(range_line) == 1 && LinesWith(AFTER_START_LINE) == 1 && LinesWith(SORT_LINE) == 0
-              && LinesWith(SORT_ADDRESS_LINE) == 0 && plugin.block->rows_changed.load() == 0,
-          "changed between the init and the start: the range's line and the start's line, no sort line");
-    if (calls) {
-      Check(short_run_is(false, table), "from then on every call is the game's path, through the hook");
-    }
-  }
 
-  // I-2 (e), (f): the row refused by a site of its own, the pool's key 0, the row's key 0.
-  Begin("I-2 (e)");
-  {
-    // A refused site takes out its own group alone: the row is refused once every group is, here by the loader
-    // refusing every write of the row.
-    refused_patch = [](uintptr_t) { return true; };
-    const auto [plugin, result] = load(true, -1, nothing);
-    refused_patch = nullptr;
-    Check(result == 0 && (plugin.block->rows_refused & RowBit(ROW_GAME_CODE)) != 0 && LinesWith("soldier pool") == 0
-              && holds_game_bytes(),
-          "the game code row refused (every group of it out): no line of the pool, the entry the game's bytes");
-  }
-  Begin("I-2 (f)");
-  uint32_t rows_applied = 0;
-  uint32_t rows_refused = 0;
-  std::vector<uint8_t> code_without;
-  {
-    const auto [plugin, result] = load(true, 0, nothing);
-    Check(result == 0 && LinesWith(KEY_LINE) == 1 && LinesWith("soldier pool") == 1 && holds_game_bytes(),
-          "the pool's key 0: its one line, the entry the game's bytes");
-    if (plugin.game_started != nullptr) {
-      plugin.game_started(&api);
-      Check(LinesWith("soldier pool") == 1 && plugin.block->rows_changed.load() == 0 && short_run_is(false),
-            "the pool's key 0: the start adds no line; calls run the game's path");
-      rows_applied = plugin.block->rows_applied;
-      rows_refused = plugin.block->rows_refused;
-      code_without.assign(At8(GAME_LO), At8(image.writable_lo));
-    }
-    const auto [off, off_result] = load(false, -1, nothing);
-    Check(off_result == 0 && (off.block->rows_applied & RowBit(ROW_GAME_CODE)) == 0 && LinesWith("soldier pool") == 0
-              && holds_game_bytes(),
-          "the row's key 0: no line of the pool, the entry the game's bytes");
-  }
-
-  // I-2 (g): the pool's own refusals. Each gives its word, and the rows and every byte of the game's code are those
-  // of the run without the pool (the key 0 run above).
-  const auto rows_as_without = [&](const Plugin& plugin, uintptr_t changed) {
-    if (plugin.game_started == nullptr) {
-      return false;
-    }
-    plugin.game_started(&api);
-    if (changed != 0) {
-      *At8(changed) ^= 1;
-    }
-    return plugin.block->rows_applied == rows_applied && plugin.block->rows_refused == rows_refused
-           && plugin.block->rows_changed.load() == 0 && (rows_applied & RowBit(ROW_GAME_CODE)) != 0
-           && code_without.size() == image.writable_lo - GAME_LO
-           && std::memcmp(code_without.data(), At8(GAME_LO), code_without.size()) == 0;
-  };
-  Begin("I-2 (g)");
-  {
-    // The first byte behind the site: inside the site's window, where the site check refuses before the code check
-    // (which holds the same byte in its first range) is asked.
-    const auto [plugin, result] = load(true, -1, [] { *At8(GAME_ENTRY + ENTRY_BYTES.size()) ^= 1; });
-    Check(result == 0 && LinesWith("renodx_attila64: soldier pool: not used (NEIGHBOUR)") == 1
-              && LinesWith("soldier pool") == 1,
-          "a changed window byte: not used (NEIGHBOUR), no code line");
-    Check(rows_as_without(plugin, GAME_ENTRY + ENTRY_BYTES.size()), "a changed window byte: the rows and the game's code as without the pool");
-  }
-  {
-    const battle_step::CodeRange& range = soldier_pool::CODE_RANGES[5];
-    const uintptr_t byte = range.address + range.length - 1;
-    const auto [plugin, result] = load(true, -1, [byte] { *At8(byte) ^= 1; });
-    Check(result == 0 && LinesWith("renodx_attila64: soldier pool: not used (DIFFERS)") == 1 && LinesWith(DIFFERS_LINE) == 1,
-          "a changed range: not used (DIFFERS) with the range's line");
-    Check(rows_as_without(plugin, byte), "a changed range: the rows and the game's code as without the pool");
-  }
-  {
-    // The loader has no code memory left for the pool's hook: the one of the init's hook calls that is the pool's.
-    bool found = false;
-    for (uint32_t call = 0; !found && call < 8; ++call) {
-      const auto [plugin, result] = load(true, -1, [call] { failing_hook_calls = 1u << call; });
-      found = result == 0 && LinesWith("renodx_attila64: soldier pool: not used (NO_MEMORY)") == 1;
-      if (found) {
-        Check(LinesWith("soldier pool") == 1 && holds_game_bytes(), "the loader's page full: not used (NO_MEMORY), one line");
-        Check(rows_as_without(plugin, 0), "the loader's page full: the rows and the game's code as without the pool");
+    // I-2 (j): init without a start, the start, a second start that finds a range changed.
+    Begin(tag + "I-2 (j)");
+    {
+      const auto [plugin, result] = load(group, true, -1, nothing);
+      Check(result == 0 && LinesWith(applied_line(group)) == 1 && *At8(group.entry) == 0xe9 && group_runs(group, false),
+            "before the game's start the hook is in and every call is the game's path");
+      if (plugin.game_started != nullptr) {
+        plugin.game_started(&api);
+        Check(LinesWith(start_line(group, all_on)) == 1 && group_runs(group, true), "the start turns ours on");
+        plugin.game_started(&api);
+        Check(LinesWith(start_line(group, all_on)) == 2 && pool_lines(group) == 4 && group_runs(group, true),
+              "a second start of a pool that is on checks again and leaves ours on");
+        const battle_step::CodeRange& range = group.ranges[5];
+        *At8(range.address + range.length - 1) ^= 1;
+        plugin.game_started(&api);
+        Check(LinesWith(differs_line) == 1 && LinesWith(after_start_line) == 1 && group_runs(group, false),
+              "a later start that finds a range changed: its two lines, the game's path from then on");
+        *At8(range.address + range.length - 1) ^= 1;
+        plugin.game_started(&api);
+        Check(LinesWith(start_line(group, all_on)) == 2 && pool_lines(group) == 6 && group_runs(group, false),
+              "no later start turns the pool on again, and it prints no line");
       }
     }
-    Check(found, "the loader's page full for the pool's hook: not used (NO_MEMORY)");
-  }
 
-  // I-2 (h): the probe on stand-ins at the list sort's two entries (the sort bodies are in no range).
-  constexpr std::array<SortMode, 4> SORT_MODES = {SORT_STABLE, SORT_TIES_BY_ADDRESS, SORT_NOTHING, SORT_COPIES};
-  constexpr std::array<const char*, 4> SORT_NAMES = {"I-2 (h) stable", "I-2 (h) ties by address", "I-2 (h) sorts nothing",
-                                                    "I-2 (h) copies an item"};
-  for (size_t mode = 0; mode < SORT_MODES.size(); ++mode) {
-    Begin(SORT_NAMES[mode]);
-    const auto [plugin, result] = load(true, -1, [] {
-      WriteJump(GAME_SORT, reinterpret_cast<void*>(&TestSort));
-      WriteJump(GAME_SORT_FINISH, reinterpret_cast<void*>(&TestSortFinish));
-    });
-    Check(result == 0 && LinesWith(APPLIED_LINE) == 1, "the init puts the hook in with another sort at the two entries");
-    if (plugin.game_started == nullptr) {
-      continue;
+    // I-2 (k): another writer at the entry between the init and the start (here: the game's own bytes back).
+    Begin(tag + "I-2 (k)");
+    {
+      const auto [plugin, result] = load(group, true, -1, nothing);
+      Check(result == 0 && LinesWith(applied_line(group)) == 1 && *At8(group.entry) == 0xe9, "the init puts the hook in");
+      if (plugin.game_started != nullptr) {
+        std::array<uint8_t, ENTRY_BYTES.size()> hook_bytes;
+        std::memcpy(hook_bytes.data(), At8(group.entry), hook_bytes.size());
+        std::memcpy(At8(group.entry), ENTRY_BYTES.data(), ENTRY_BYTES.size());
+        FlushInstructionCache(GetCurrentProcess(), At8(group.entry), ENTRY_BYTES.size());
+        plugin.game_started(&api);
+        char changed_line[64];
+        std::snprintf(changed_line, sizeof(changed_line), "site %#zx changed after we wrote it: not used", group.entry);
+        Check(LinesWith(line_of(group, changed_line)) == 1 && LinesWith(after_start_line) == 0 && pool_lines(group) == 3
+                  && plugin.block->rows_changed.load() == 0,
+              "the entry's bytes changed between the init and the start: the site's line, no sort line, no other line");
+        std::memcpy(At8(group.entry), hook_bytes.data(), hook_bytes.size());
+        FlushInstructionCache(GetCurrentProcess(), At8(group.entry), ENTRY_BYTES.size());
+        Check(group_runs(group, false), "with the hook's bytes back the pool is still off: every call is the game's path");
+      }
     }
-    sort_mode = SORT_MODES[mode];
-    plugin.game_started(&api);
-    const bool free_of_addresses = (SORT_MODES[mode] == SORT_STABLE);
-    Check(LinesWith(SORT_LINE) == (free_of_addresses ? 1u : 0u) && LinesWith(SORT_ADDRESS_LINE) == (free_of_addresses ? 0u : 1u)
-              && LinesWith(DIFFERS_LINE) == 0 && short_run_is(free_of_addresses),
-          free_of_addresses ? "a stable key sort: the sort line, ours runs"
-                            : "a sort whose output depends on addresses, or is not the records in key order: its line, "
-                              "the game's path");
+
+    // I-2 (l): the game code row in with Faster Game CPU Code 0 and no key of the pool's: off, with its own line.
+    Begin(tag + "I-2 (l)");
+    {
+      const auto [plugin, result] = load(group, true, -1, [&ini_path] {
+        WritePrivateProfileStringW(INI_VALUES_SECTION, INI_FASTER_GAME_CODE, L"0", ini_path.c_str());
+      });
+      Check(result == 0 && (plugin.block->rows_applied & RowBit(ROW_GAME_CODE)) != 0
+                && LinesWith(line_of(group, "off (Faster Game CPU Code 0)")) == 1 && pool_lines(group) == 1 && holds_game_bytes(group),
+            "Faster Game CPU Code 0: the pool's one line, the entry the game's bytes");
+      if (plugin.game_started != nullptr) {
+        plugin.game_started(&api);
+        Check(pool_lines(group) == 1 && group_runs(group, false),
+              "Faster Game CPU Code 0: the start adds no line; calls run the game's path");
+      }
+    }
   }
 
-  // I-2 (j): init without a start, the start, a second start that finds a range changed.
-  Begin("I-2 (j)");
+  if (!only.empty()) {
+    std::printf("%s: %d checks, %d failure(s) (-only=%s)\n", ((failures == 0) ? "PASS" : "FAIL"), checks, failures, only.c_str());
+    return failures;
+  }
+  // I-2 (w): the rigid list's sort call windows as the start reads them. A known rewrite (its head, then the address
+  // of one function for the whole list) in one window or in all four is probed through that function; with all four
+  // rewritten the game's code check still holds (no held range reaches into a window). Any other bytes in a window,
+  // or a rewrite whose function orders by address, leave the rigid list the game's and the decal list ours.
   {
-    const auto [plugin, result] = load(true, -1, nothing);
-    Check(result == 0 && LinesWith(APPLIED_LINE) == 1 && *At8(GAME_ENTRY) == 0xe9 && short_run_is(false),
-          "before the game's start the hook is in and every call is the game's path");
+    const Group& group = groups[1];
+    const auto rewrite = [](uintptr_t window, void* function) {
+      std::memcpy(At8(window), REWRITE_HEAD.data(), REWRITE_HEAD.size());
+      std::memcpy(At8(window + REWRITE_HEAD.size()), &function, sizeof(function));
+    };
+    struct WindowCase {
+      const char* name;
+      size_t rewritten;  // the windows rewritten, from the first
+      SortMode mode;
+      bool garbage;  // the first window holds bytes that are neither form
+      const char* rigid_word;  // nullptr: the rigid list is off
+    };
+    constexpr std::array<WindowCase, 5> WINDOW_CASES = {{
+        {.name = "rigid I-2 (w) one window rewritten", .rewritten = 1, .mode = SORT_STABLE, .garbage = false, .rigid_word = "game + R5"},
+        {.name = "rigid I-2 (w) four windows rewritten", .rewritten = 4, .mode = SORT_STABLE, .garbage = false, .rigid_word = "R5"},
+        {.name = "rigid I-2 (w) rewrite orders by address", .rewritten = 4, .mode = SORT_TIES_BY_ADDRESS, .garbage = false,
+         .rigid_word = nullptr},
+        {.name = "rigid I-2 (w) unknown bytes", .rewritten = 0, .mode = SORT_STABLE, .garbage = true, .rigid_word = nullptr},
+        {.name = "rigid I-2 (w) rewrite without a function", .rewritten = 0, .mode = SORT_STABLE, .garbage = false, .rigid_word = nullptr},
+    }};
+    for (const WindowCase& window_case : WINDOW_CASES) {
+      Begin(window_case.name);
+      const auto [plugin, result] = load(group, true, -1, nothing);
+      Check(result == 0 && LinesWith(applied_line(group)) == 1, "the init puts the hook in");
+      if (plugin.game_started == nullptr) {
+        continue;
+      }
+      for (size_t window = 0; window < window_case.rewritten; ++window) {
+        rewrite(RIGID_WINDOWS[window], reinterpret_cast<void*>(&TestWholeSort));
+      }
+      if (window_case.garbage) {
+        *At8(RIGID_WINDOWS[0] + 6) ^= 0x10;  // the first move's opcode: no register move
+      } else if (window_case.rewritten == 0) {
+        rewrite(RIGID_WINDOWS[0], nullptr);
+      }
+      sort_mode = window_case.mode;
+      sort_spec = &POOLS[1];
+      plugin.game_started(&api);
+      const std::array<bool, 2> on = {window_case.rigid_word != nullptr, true};
+      char unknown_line[96];
+      std::snprintf(unknown_line, sizeof(unknown_line), "the rigid list's sort call at %#zx is not a known one", RIGID_WINDOWS[0]);
+      Check(LinesWith(start_line(group, on, (window_case.rigid_word != nullptr) ? window_case.rigid_word : "")) == 1
+                && LinesWith(line_of(group, "game code differs (")) == 0 && LinesWith(line_of(group, "not used after game start")) == 0
+                && LinesWith(line_of(group, unknown_line)) == ((window_case.garbage || (window_case.rewritten == 0)) ? 1u : 0u)
+                && LinesWith(line_of(group, "the rigid list sort orders by address (")) == ((window_case.mode == SORT_STABLE) ? 0u : 1u),
+            "the probes line says what the rigid list's windows call; a window that is no known form, or a rewrite "
+            "that orders by address, has its own line");
+      Check(short_run_is(POOLS[1], on[0]) && short_run_is(POOLS[2], true),
+            "the rigid list runs ours only behind sorts that passed; the decal list runs ours");
+    }
+  }
+
+  // I-2 (m): both pool keys on in one module: both hooks in, both on after the start, and every code range the two
+  // code lines printed apart from every other.
+  Begin("I-2 (m) both pools");
+  {
+    const auto [plugin, result] = load(groups[0], true, -1, nothing, true);
+    Check(result == 0 && LinesWith(applied_line(groups[0])) == 1 && LinesWith(applied_line(groups[1])) == 1
+              && *At8(groups[0].entry) == 0xe9 && *At8(groups[1].entry) == 0xe9,
+          "both keys on: both hooks in");
     if (plugin.game_started != nullptr) {
       plugin.game_started(&api);
-      Check(LinesWith(SORT_LINE) == 1 && short_run_is(true), "the start turns ours on");
-      plugin.game_started(&api);
-      Check(LinesWith(SORT_LINE) == 2 && LinesWith("soldier pool") == 4 && short_run_is(true),
-            "a second start of a pool that is on checks again and leaves ours on");
-      const battle_step::CodeRange& range = soldier_pool::CODE_RANGES[5];
-      *At8(range.address + range.length - 1) ^= 1;
-      plugin.game_started(&api);
-      Check(LinesWith(DIFFERS_LINE) == 1 && LinesWith(AFTER_START_LINE) == 1 && short_run_is(false),
-            "a later start that finds a range changed: its two lines, the game's path from then on");
-      *At8(range.address + range.length - 1) ^= 1;
-      plugin.game_started(&api);
-      Check(LinesWith(SORT_LINE) == 2 && LinesWith("soldier pool") == 6 && short_run_is(false),
-            "no later start turns the pool on again, and it prints no line");
+      Check(LinesWith(start_line(groups[0], all_on)) == 1 && LinesWith(start_line(groups[1], all_on)) == 1
+                && group_runs(groups[0], true) && group_runs(groups[1], true) && plugin.block->rows_changed.load() == 0,
+            "both keys on: the start turns both pools on");
     }
-  }
-
-  // I-2 (k): another writer at the entry between the init and the start (here: the game's own bytes back).
-  Begin("I-2 (k)");
-  {
-    const auto [plugin, result] = load(true, -1, nothing);
-    Check(result == 0 && LinesWith(APPLIED_LINE) == 1 && *At8(GAME_ENTRY) == 0xe9, "the init puts the hook in");
-    if (plugin.game_started != nullptr) {
-      std::array<uint8_t, ENTRY_BYTES.size()> hook_bytes;
-      std::memcpy(hook_bytes.data(), At8(GAME_ENTRY), hook_bytes.size());
-      std::memcpy(At8(GAME_ENTRY), ENTRY_BYTES.data(), ENTRY_BYTES.size());
-      FlushInstructionCache(GetCurrentProcess(), At8(GAME_ENTRY), ENTRY_BYTES.size());
-      plugin.game_started(&api);
-      Check(LinesWith(SITE_CHANGED_LINE) == 1 && LinesWith(SORT_LINE) == 0 && LinesWith(AFTER_START_LINE) == 0
-                && LinesWith("soldier pool") == 3 && plugin.block->rows_changed.load() == 0,
-            "the entry's bytes changed between the init and the start: the site's line, no sort line, no other line");
-      std::memcpy(At8(GAME_ENTRY), hook_bytes.data(), hook_bytes.size());
-      FlushInstructionCache(GetCurrentProcess(), At8(GAME_ENTRY), ENTRY_BYTES.size());
-      Check(short_run_is(false), "with the hook's bytes back the pool is still off: every call is the game's path");
-    }
-  }
-
-  // I-2 (l): the game code row in with Faster Game CPU Code 0 and no key of the pool's: off, with its own line.
-  Begin("I-2 (l)");
-  {
-    const auto [plugin, result] = load(true, -1, [&ini_path] {
-      WritePrivateProfileStringW(INI_VALUES_SECTION, INI_FASTER_GAME_CODE, L"0", ini_path.c_str());
-    });
-    Check(result == 0 && (plugin.block->rows_applied & RowBit(ROW_GAME_CODE)) != 0 && LinesWith(ROW_KEY_LINE) == 1
-              && LinesWith("soldier pool") == 1 && holds_game_bytes(),
-          "Faster Game CPU Code 0: the pool's one line, the entry the game's bytes");
-    if (plugin.game_started != nullptr) {
-      plugin.game_started(&api);
-      Check(LinesWith("soldier pool") == 1 && short_run_is(false),
-            "Faster Game CPU Code 0: the start adds no line; calls run the game's path");
-    }
+    std::ranges::sort(printed_ranges);
+    Check(printed_ranges.size() == groups[0].functions + groups[1].functions
+              && std::ranges::adjacent_find(printed_ranges, [](const auto& low, const auto& high) { return low.second > high.first; })
+                     == printed_ranges.end(),
+          "the pools' printed code ranges (two of the soldier pool, three of the scenery pool) are pairwise disjoint");
   }
 
   std::printf("%s: %d checks, %d failure(s)\n", ((failures == 0) ? "PASS" : "FAIL"), checks, failures);
