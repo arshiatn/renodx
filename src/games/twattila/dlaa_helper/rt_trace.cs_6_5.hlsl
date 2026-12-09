@@ -67,6 +67,10 @@ static const float GRASS_SHADOW_HEIGHT = 2.5f;  // metres
 static const float GRASS_SHADOW_REACH = 40.f;   // metres
 static const float GRASS_SELF_SURFACE_OFFSETS = 4.f;
 static const float GRASS_SELF_REACH = 0.25f;    // metres
+// TEST_GRASS_BLOCKER_CAP's cap on NearestBlocker over grass (R-876 fix 1a; MAX_CANDIDATES otherwise): each passed blade
+// commits and shortens the ray, so the first few candidates already hold the near ones; 8, not 16, because R-876 needs
+// ~3.6 ms off the grass arm and nrdd_1209's estimate is -3.4 ms at 8, -2.5 ms at 16 [OURS].
+static const uint GRASS_BLOCKER_CANDIDATES = 8u;
 // A surface this edge-on to the sun (the cosine; more with distance: the depth's normal gets worse) asks its triangle
 // which way it faces (the shown surface's ray in main).
 static const float EDGE_ON = 0.1f;
@@ -108,15 +112,16 @@ static const uint NO_SHEET = 0xFFFFFFFFu;
 static const float SHEET_SELF_REACH = 3.f;
 
 // For NRD's SIGMA the nearest surface of `instances` along the sun's ray within [t_min, accepted] (an accept-first
-// query's blocker, any one met: SIGMA takes its penumbra's width from the distance); else `accepted`.
-float NearestBlocker(float3 origin, float3 direction, uint instances, float t_min, float accepted) {
+// query's blocker, any one met: SIGMA takes its penumbra's width from the distance); else `accepted`. Past `candidates`
+// alpha-tested surfaces the nearest passed so far.
+float NearestBlocker(float3 origin, float3 direction, uint instances, float t_min, float accepted, uint candidates) {
   if ((flags & NRD_SUN) == 0u) return accepted;
   RayDesc ray;
   ray.Origin = origin;
   ray.Direction = direction;
   ray.TMin = t_min;
   ray.TMax = accepted;
-  TRACE_NEAREST_PASSED(query, ray, instances)
+  TRACE_NEAREST_PASSED(query, ray, instances, candidates)
   return (query.CommittedStatus() == COMMITTED_TRIANGLE_HIT) ? query.CommittedRayT() : accepted;
 }
 
@@ -183,7 +188,7 @@ float2 SunRay(float3 origin, float3 direction, uint instances, uint sheet) {
     if (query.CommittedStatus() != COMMITTED_TRIANGLE_HIT) return float2(1.f, 0.f);
     const uint met_flags = records[query.CommittedInstanceID() + query.CommittedGeometryIndex()].z >> 16;
     if ((met_flags & (RECORD_MASKED | RECORD_THIN)) == 0u || (met_flags & RECORD_GRASS) != 0u) {
-      return float2(0.f, NearestBlocker(origin, direction, instances, 0.f, query.CommittedRayT()));
+      return float2(0.f, NearestBlocker(origin, direction, instances, 0.f, query.CommittedRayT(), TRACE_NEAREST_CANDIDATES));
     }
     if ((met_flags & RECORD_LEAF) != 0u) first_leaf = query.CommittedRayT();
   }
@@ -194,7 +199,7 @@ float2 SunRay(float3 origin, float3 direction, uint instances, uint sheet) {
     if (query.CommittedStatus() == COMMITTED_TRIANGLE_HIT) {
       const uint met_flags = records[query.CommittedInstanceID() + query.CommittedGeometryIndex()].z >> 16;
       if ((met_flags & (RECORD_MASKED | RECORD_THIN)) == 0u || (met_flags & RECORD_GRASS) != 0u) {
-        return float2(0.f, NearestBlocker(origin, direction, instances, 0.f, query.CommittedRayT()));
+        return float2(0.f, NearestBlocker(origin, direction, instances, 0.f, query.CommittedRayT(), TRACE_NEAREST_CANDIDATES));
       }
       float last_sheet = -1.f;
       [loop]
@@ -224,7 +229,7 @@ float2 SunRay(float3 origin, float3 direction, uint instances, uint sheet) {
   const bool more = (leaf > 0.02f && LeafHit(origin, direction, 0.f, leaf - 0.01f) >= 0.f)
                     || (leaf + 0.01f < 1.0e4f && LeafHit(origin, direction, leaf + 0.01f, 1.0e4f) >= 0.f);
   return float2(lit * (more ? LEAF_TRANSMITTANCE * LEAF_TRANSMITTANCE : LEAF_TRANSMITTANCE),
-                NearestBlocker(origin, direction, instances, 0.f, (first > 0.f) ? min(first, leaf) : leaf));
+                NearestBlocker(origin, direction, instances, 0.f, (first > 0.f) ? min(first, leaf) : leaf, TRACE_NEAREST_CANDIDATES));
 }
 
 // Whether a pixel shows grass: one of its cards (shown, swaying, or the still copy of a swaying one) crosses the
@@ -403,8 +408,14 @@ void main(uint3 id : SV_DispatchThreadID) {
           }
         }
         // Under NRD the nearest blade (from the grass ray's start: not the pixel's own blade), not the first one met.
+        // TEST_GRASS_BLOCKER_FIRST: the first one met; TEST_GRASS_BLOCKER_CAP: the nearest of fewer blades.
         if (grass.CommittedStatus() == COMMITTED_TRIANGLE_HIT) {
-          result = float2(0.f, NearestBlocker(start, toward, GRASS, grass_ray.TMin, grass.CommittedRayT()));
+          float blocker = grass.CommittedRayT();
+          if ((flags & TEST_GRASS_BLOCKER_FIRST) == 0u) {
+            const uint candidates = ((flags & TEST_GRASS_BLOCKER_CAP) != 0u) ? GRASS_BLOCKER_CANDIDATES : TRACE_NEAREST_CANDIDATES;
+            blocker = NearestBlocker(start, toward, GRASS, grass_ray.TMin, blocker, candidates);
+          }
+          result = float2(0.f, blocker);
         }
       }
       // The smoke apart where the sun still comes through: Smoke Shadow Quality's particles that dim it (8, 16, 32 or

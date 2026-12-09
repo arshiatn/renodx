@@ -67,14 +67,17 @@
 #endif
 #include "./nrd_d3d12.hpp"
 #if defined(RENODX_NRD)
-#include "rt_nrd_finish_AMBIENT.h"  // dxc -Fh (build.ps1)
-#include "rt_nrd_finish_BOUNCE.h"   // dxc -Fh (build.ps1)
-#include "rt_nrd_finish_REFLECT.h"  // dxc -Fh (build.ps1)
-#include "rt_nrd_finish_SUN.h"      // dxc -Fh (build.ps1)
-#include "rt_nrd_front_AMBIENT.h"   // dxc -Fh (build.ps1)
-#include "rt_nrd_front_BOUNCE.h"    // dxc -Fh (build.ps1)
-#include "rt_nrd_front_REFLECT.h"   // dxc -Fh (build.ps1)
-#include "rt_nrd_front_SUN.h"       // dxc -Fh (build.ps1)
+#include "rt_nrd_finish_AMBIENT.h"         // dxc -Fh (build.ps1)
+#include "rt_nrd_finish_AMBIENT_VIEW_Z.h"  // dxc -Fh (build.ps1)
+#include "rt_nrd_finish_BOUNCE.h"          // dxc -Fh (build.ps1)
+#include "rt_nrd_finish_REFLECT.h"         // dxc -Fh (build.ps1)
+#include "rt_nrd_finish_SUN.h"             // dxc -Fh (build.ps1)
+#include "rt_nrd_finish_SUN_VIEW_Z.h"      // dxc -Fh (build.ps1)
+#include "rt_nrd_front_AMBIENT.h"          // dxc -Fh (build.ps1)
+#include "rt_nrd_front_BOUNCE.h"           // dxc -Fh (build.ps1)
+#include "rt_nrd_front_REFLECT.h"          // dxc -Fh (build.ps1)
+#include "rt_nrd_front_SUN.h"              // dxc -Fh (build.ps1)
+#include "rt_nrd_front_SUN_AMBIENT.h"      // dxc -Fh (build.ps1)
 #endif
 #include "rt_bounce.h"            // dxc -Fh (build.ps1)
 #include "rt_bounce_omm.h"        // dxc -Fh (build.ps1)
@@ -4472,8 +4475,9 @@ class RtScene12 {
       }
     }
     // The GPU harness's RENODX_TW_TEST_BAD_LIST: the third trace's list refused at its Close (Record) as an invalid
-    // call makes it. R-721: the invalid call itself (an out-of-bounds copy) was undefined behaviour the driver did not
-    // survive (Record's next call on that list faulted in nvwgf2umx).
+    // call makes it, beside a device call the runtime refuses (the debug layer's message). R-721: an invalid call in the
+    // list itself (an out-of-bounds copy) was undefined behaviour the driver did not survive (Record's next call on that
+    // list faulted in nvwgf2umx).
     test_bad_list_ = reset && test_traces == 3 && GetEnvironmentVariableW(L"RENODX_TW_TEST_BAD_LIST", nullptr, 0) != 0;
     const bool recorded = reset && Record(shared, version, cluster_data, slot_index, &slot);
     if (!recorded) slot.capture_keys.clear();
@@ -5669,6 +5673,12 @@ class RtScene12 {
   // rt_trace.cs_6_5.hlsl SHEETS_MET: a capture with RT_THIN seen (ht_1204 MUST 2: hosts without sheets skip its ray).
   static constexpr uint32_t TRACE_SHEETS = 1u << 25;
   static_assert(TRACE_SHEETS == dlaa_bridge::RT_START_PAST);  // its bit, masked out of the trace's flags
+  // rt_scene.hlsli TEST_GRASS_BLOCKER_CAP / _FIRST (RENODX_TW_TEST_GRASS_BLOCKER_CAP / _FIRST, R-876's arms): bits masked
+  // out of the trace's flags (no trace shader reads RT_ONE_AT_A_PLACE: rt_place takes it in its own constants).
+  static constexpr uint32_t TRACE_TEST_GRASS_BLOCKER_CAP = 1u << 24;
+  static_assert(TRACE_TEST_GRASS_BLOCKER_CAP == dlaa_bridge::RT_AO_REBLUR);
+  static constexpr uint32_t TRACE_TEST_GRASS_BLOCKER_FIRST = 1u << 27;
+  static_assert(TRACE_TEST_GRASS_BLOCKER_FIRST == dlaa_bridge::RT_ONE_AT_A_PLACE);
   static constexpr uint32_t RECORD_GRASS = 8;
   static constexpr uint32_t RECORD_LEAF = 16;
   // TLAS instance masks (rt_scene.hlsli; rt_place.cs_6_5.hlsl for the placed meshes): the smoke in an instance of its
@@ -10297,6 +10307,13 @@ class RtScene12 {
     bool nrd_sun = false;
     bool nrd_ambient = false;
 #if defined(RENODX_NRD)
+    // R-876 (bit-identical, faster): one front dispatch for SIGMA and the AO REBLUR (rt_nrd_front_SUN_AMBIENT), and their
+    // finishes' sky from the front's R32F view depth, not the RGBA32F positions. Test switches (A/B arms on one helper):
+    // RENODX_TW_TEST_NRD_OLD_FRONT / _OLD_FINISH, the two fronts / the positions as before; RENODX_TW_TEST_NRD_AO_OFF, no
+    // AO denoiser (the ambient keeps the built-in history; SIGMA alone).
+    static const bool nrd_ao_off = GetEnvironmentVariableW(L"RENODX_TW_TEST_NRD_AO_OFF", nullptr, 0) != 0;
+    static const bool nrd_one_front = GetEnvironmentVariableW(L"RENODX_TW_TEST_NRD_OLD_FRONT", nullptr, 0) == 0;
+    static const bool nrd_finish_view_z = GetEnvironmentVariableW(L"RENODX_TW_TEST_NRD_OLD_FINISH", nullptr, 0) == 0;
     for (NrdSignal* signal : {&nrd_sun_, &nrd_ambient_, &nrd_bounce_, &nrd_reflections_}) {
       if (signal->denoiser && signal->used_frame + NRD_RELEASE_FRAMES < frame) {
         if (!WaitFor(own_value_)) break;
@@ -10321,14 +10338,31 @@ class RtScene12 {
           {nrd::ResourceType::IN_DIFF_HITDIST, DXGI_FORMAT_R8_UNORM, NRD_AMBIENT_SIGNAL},
           {nrd::ResourceType::OUT_DIFF_HITDIST, DXGI_FORMAT_R8_UNORM, 0},
       }};
+      const D3D12_SHADER_BYTECODE sun_finish = (nrd_finish_view_z ? D3D12_SHADER_BYTECODE{RT_NRD_FINISH_SUN_VIEW_Z, sizeof(RT_NRD_FINISH_SUN_VIEW_Z)}
+                                                                  : D3D12_SHADER_BYTECODE{RT_NRD_FINISH_SUN, sizeof(RT_NRD_FINISH_SUN)});
+      const D3D12_SHADER_BYTECODE ambient_finish = (nrd_finish_view_z
+                                                        ? D3D12_SHADER_BYTECODE{RT_NRD_FINISH_AMBIENT_VIEW_Z, sizeof(RT_NRD_FINISH_AMBIENT_VIEW_Z)}
+                                                        : D3D12_SHADER_BYTECODE{RT_NRD_FINISH_AMBIENT, sizeof(RT_NRD_FINISH_AMBIENT)});
       nrd_sun = !reconstructed && soft
                 && EnsureNrd(&nrd_sun_, nrd::Denoiser::SIGMA_SHADOW_TRANSLUCENCY, "NRD SIGMA",
-                             {RT_NRD_FRONT_SUN, sizeof(RT_NRD_FRONT_SUN)},
-                             {RT_NRD_FINISH_SUN, sizeof(RT_NRD_FINISH_SUN)}, nrd_width, nrd_height, SUN_TEXTURES,
+                             {RT_NRD_FRONT_SUN, sizeof(RT_NRD_FRONT_SUN)}, sun_finish, nrd_width, nrd_height, SUN_TEXTURES,
                              frame);
-      nrd_ambient = (shared.rt_flags & dlaa_bridge::RT_AMBIENT_OCCLUSION) != 0
+      nrd_ambient = (shared.rt_flags & dlaa_bridge::RT_AMBIENT_OCCLUSION) != 0 && !nrd_ao_off
                     && EnsureNrd(&nrd_ambient_, nrd::Denoiser::REBLUR_DIFFUSE_OCCLUSION, "NRD REBLUR (AO)", {RT_NRD_FRONT_AMBIENT, sizeof(RT_NRD_FRONT_AMBIENT)},
-                                 {RT_NRD_FINISH_AMBIENT, sizeof(RT_NRD_FINISH_AMBIENT)}, nrd_width, nrd_height, AMBIENT_TEXTURES, frame);
+                                 ambient_finish, nrd_width, nrd_height, AMBIENT_TEXTURES, frame);
+      if (nrd_one_front && nrd_sun && nrd_ambient && !nrd_front_both_ && !nrd_front_both_failed_) {
+        const D3D12_COMPUTE_PIPELINE_STATE_DESC desc = {.pRootSignature = root_signature_.Get(),
+                                                        .CS = {RT_NRD_FRONT_SUN_AMBIENT, sizeof(RT_NRD_FRONT_SUN_AMBIENT)}};
+        nrd_front_both_failed_ = FAILED(device_->CreateComputePipelineState(&desc, IID_PPV_ARGS(nrd_front_both_.GetAddressOf())));
+        if (nrd_front_both_failed_) {
+          slow_report_ += std::format("{}[TW ray tracing] NRD: the one front's pipeline failed: two fronts", slow_report_.empty() ? "" : "\n");
+        }
+#if defined(RENODX_RECORDER)
+        if (!nrd_front_both_failed_) {
+          KeepCode(nrd_front_both_.Get(), RT_NRD_FRONT_SUN_AMBIENT, sizeof(RT_NRD_FRONT_SUN_AMBIENT));
+        }
+#endif
+      }
     }
 #endif
     // Torch and Fire Light in the Light Bounce (helper111): the paths take the first 32 lights; rt_lights leaves them dark
@@ -10340,12 +10374,18 @@ class RtScene12 {
     const bool ratio_kept = light_ratio && light_ratio_[0] && EnsureHistory(HISTORY_RATIO, frame) && ratio_frame_ != UINT32_MAX && ratio_frame_ + 1 == frame;
     // Its pixels the ratio can't serve traced, their own bits (the addon's light shaders read them: RT_SCENE_LIGHT_BITS).
     const bool ratio_bits = light_ratio && ((shared.rt_scene_flags & dlaa_bridge::RT_SCENE_LIGHT_BITS) != 0 || LightsInBounceTest() == 3u);
+    // Test switches (R-876's arms on one helper; rt_trace.cs_6_5.hlsl, under NRD only): RENODX_TW_TEST_GRASS_BLOCKER_CAP,
+    // the grass ray's nearest blocker over fewer blades (fix 1a); RENODX_TW_TEST_GRASS_BLOCKER_FIRST, its first blade met
+    // (fix 1b: a look arm, never a default).
+    static const uint32_t grass_blocker_test =
+        ((GetEnvironmentVariableW(L"RENODX_TW_TEST_GRASS_BLOCKER_CAP", nullptr, 0) != 0) ? TRACE_TEST_GRASS_BLOCKER_CAP : 0u)
+        | ((GetEnvironmentVariableW(L"RENODX_TW_TEST_GRASS_BLOCKER_FIRST", nullptr, 0) != 0) ? TRACE_TEST_GRASS_BLOCKER_FIRST : 0u);
     // v18: rays a pixel toward the sun and each light, the lights' radius for soft shadows (rt_lights: under RR).
     const std::array<uint32_t, 12> settings = {
         frame,
         (shared.rt_flags & ~(dlaa_bridge::RT_LOCAL_LIGHTS | dlaa_bridge::RT_NRD | dlaa_bridge::RT_AO_REBLUR | dlaa_bridge::RT_START_PAST | dlaa_bridge::RT_LIGHTS_IN_BOUNCE
-                             | dlaa_bridge::RT_LIGHT_RATIO | dlaa_bridge::RT_MICROMAPS))
-            | (leaf_micromaps_ ? dlaa_bridge::RT_MICROMAPS : 0u)
+                             | dlaa_bridge::RT_LIGHT_RATIO | dlaa_bridge::RT_MICROMAPS | dlaa_bridge::RT_ONE_AT_A_PLACE))
+            | grass_blocker_test | (leaf_micromaps_ ? dlaa_bridge::RT_MICROMAPS : 0u)
             | (local_lights ? dlaa_bridge::RT_LOCAL_LIGHTS : 0u) | (lights_in_bounce ? dlaa_bridge::RT_LIGHTS_IN_BOUNCE : 0u) | (light_ratio ? dlaa_bridge::RT_LIGHT_RATIO : 0u)
             | (smoke_scene ? TRACE_SMOKE : 0u) | (sheets_met_ ? TRACE_SHEETS : 0u)
             | (nrd_sun ? dlaa_bridge::RT_NRD : 0u) | (nrd_ambient ? TRACE_NRD_AMBIENT : 0u),
@@ -10657,10 +10697,16 @@ class RtScene12 {
     if (nrd_sun || nrd_ambient) {
       list->ResourceBarrier(1, &uav_barrier);
       Mark(list, L"NRD inputs");
+      const bool one_front = nrd_one_front && nrd_sun && nrd_ambient && nrd_front_both_;
       for (NrdSignal* signal : {nrd_sun ? &nrd_sun_ : nullptr, nrd_ambient ? &nrd_ambient_ : nullptr}) {
         if (signal == nullptr) continue;
         signal->denoiser->ToWritten(list);
+        if (one_front) continue;
         list->SetPipelineState(signal->front.Get());
+        list->Dispatch((shared.rt_width + 7) / 8, (shared.rt_height + 7) / 8, 1);
+      }
+      if (one_front) {
+        list->SetPipelineState(nrd_front_both_.Get());
         list->Dispatch((shared.rt_width + 7) / 8, (shared.rt_height + 7) / 8, 1);
       }
       list->ResourceBarrier(1, &uav_barrier);
@@ -10693,7 +10739,7 @@ class RtScene12 {
       nrd_denoised = nrd_sun_.denoiser->Run(list, static_cast<UINT>(slot_index), shared.rt_view_projection, frame, shared.rt_width, shared.rt_height, &sigma,
                                             nrd_motion);
       if (nrd_denoised) {
-        nrd_sun_.denoiser->Finish(list, nrd::ResourceType::OUT_SHADOW_TRANSLUCENCY, positions_.Get(), POSITIONS_VIEW, visibility_.Get(), DXGI_FORMAT_R8_UNORM);
+        nrd_sun_.denoiser->Finish(list, nrd::ResourceType::OUT_SHADOW_TRANSLUCENCY, (nrd_finish_view_z ? nullptr : positions_.Get()), POSITIONS_VIEW, visibility_.Get(), DXGI_FORMAT_R8_UNORM);
       }
     }
 #endif
@@ -10713,7 +10759,7 @@ class RtScene12 {
       nrd_ambient_ran = nrd_ambient_.denoiser->Run(list, static_cast<UINT>(slot_index), shared.rt_view_projection, frame, shared.rt_width, shared.rt_height, &reblur,
                                                    nrd_motion);
       if (nrd_ambient_ran) {
-        nrd_ambient_.denoiser->Finish(list, nrd::ResourceType::OUT_DIFF_HITDIST, positions_.Get(), POSITIONS_VIEW, ambient_.Get(), DXGI_FORMAT_R8_UNORM);
+        nrd_ambient_.denoiser->Finish(list, nrd::ResourceType::OUT_DIFF_HITDIST, (nrd_finish_view_z ? nullptr : positions_.Get()), POSITIONS_VIEW, ambient_.Get(), DXGI_FORMAT_R8_UNORM);
       }
     }
     if (nrd_motion != nullptr) {
@@ -10817,6 +10863,12 @@ class RtScene12 {
     Resolve(list, slot_index);
     HRESULT closed = list->Close();
     if (test_bad_list_) {
+      // An invalid call the runtime refuses before the driver (a 0-byte buffer; no resource asked back, so nothing is
+      // made), so RENODX_TW_D3D12_DEBUG's drain after Record has a message to log: the GPU harness's control that the
+      // debug layer's lines reach the helper log (R-721's refused Close alone made none).
+      const D3D12_HEAP_PROPERTIES heap = {.Type = D3D12_HEAP_TYPE_DEFAULT};
+      const D3D12_RESOURCE_DESC empty = BufferDesc(0, D3D12_RESOURCE_FLAG_NONE);
+      device_->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &empty, D3D12_RESOURCE_STATE_COMMON, nullptr, __uuidof(ID3D12Resource), nullptr);
       closed = E_INVALIDARG;
     }
     if (FAILED(closed)) {
@@ -13111,6 +13163,9 @@ class RtScene12 {
   NrdSignal nrd_ambient_;
   NrdSignal nrd_bounce_;
   NrdSignal nrd_reflections_;
+  // The front for SIGMA and the AO REBLUR at once (rt_nrd_front_SUN_AMBIENT; R-876), made at its first use.
+  ComPtr<ID3D12PipelineState> nrd_front_both_;
+  bool nrd_front_both_failed_ = false;
   ComPtr<ID3D12Resource> nrd_bounce_hit_distance_;
   std::array<float, 3> sun_toward_ = {};  // the last sun direction read back (Slot::sun_readback; 0: none yet)
 #endif
