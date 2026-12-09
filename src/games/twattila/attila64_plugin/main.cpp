@@ -835,6 +835,7 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
         std::ranges::copy(game_code::SORT_RESULT_KERNEL, kernels + game_code::SORT_RESULT_ENTRY);
         std::ranges::copy(game_code::PB_ENT_KERNEL, kernels + game_code::PB_ENT_ENTRY);
         std::ranges::copy(game_code::STLF_34F37F6_KERNEL, kernels + game_code::STLF_34F37F6_ENTRY);
+        std::ranges::copy(game_code::SORT_ENTRY_KERNEL, kernels + game_code::SORT_ENTRY_ENTRY);
         const auto latches = reinterpret_cast<uintptr_t>(&maths_latches);
         for (const uint16_t offset : game_code::MATHS_LATCH_ADDRESSES) {
           std::memcpy(kernels + offset, &latches, sizeof(latches));
@@ -952,7 +953,8 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
     // and their sites, then the sort result kernel alone, which a profile counts with the sort's own function, then
     // the append kernels: three places, a 0 for the place and the bytes where no kernel is (the two list appends'
     // kernels come with their own sites), the entry copy's last, and what the slots took; then the store-forward
-    // kernels, one place a kernel in the forms' order (the 16-byte copy's alone so far).
+    // kernels, one place a kernel in the forms' order (the 16-byte copy's alone so far); then the sort entry kernel
+    // alone, which a profile counts with the sort's own function as well.
     if (const size_t maths_sites_written =
             std::reduce(sites_written.begin(), sites_written.begin() + FORM_MATHS_COUNT);
         maths_sites_written != 0) {
@@ -977,6 +979,11 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
       loader->log("renodx_attila64: game code: stlf kernels %#zx (%zu bytes)",
                   reinterpret_cast<uintptr_t>(maths_kernels) + game_code::STLF_34F37F6_ENTRY,
                   game_code::STLF_34F37F6_KERNEL.size());
+    }
+    if (sites_written[FORM_SORT_ENTRY] != 0) {
+      loader->log("renodx_attila64: game code: sort entry kernel %#zx (%zu bytes)",
+                  reinterpret_cast<uintptr_t>(maths_kernels) + game_code::SORT_ENTRY_ENTRY,
+                  game_code::SORT_ENTRY_KERNEL.size());
     }
   }
   // The game code row is in while one of its groups is (each went in whole or not at all above); with every group out
