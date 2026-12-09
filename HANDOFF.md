@@ -1690,6 +1690,12 @@
   no bar loosened; c10 prep, B-1 and B-FMA prep may start. [ ] coord: c10 brief + R2-S2 / S3 / S4 / S8, c12b brief
   creates cpu_isa.hpp under X-2 (R2-S1), c16c brief + R2-S7 composed row rule. [ ] r1599 author: R2-S5 / S6 into
   T-F2 / MF before B-FMA's data.
+- [x] 07:25 ATN: re-checks of fix rounds now Opus xHigh + Sonnet High (running Fable ones finish); Fable = first
+  engine-code critics + engine code. 07:55 usage limit hit. [x] fk5 R-1548 GO WITH 5 MUST (fix f1548_1209 running).
+  [x] fk3 R-1547 GO WITH 3 MUST + X1. [x] planners cpuq_1209 / gpuq_1209 queues. CPU wave 2 running (rv2, rv2s,
+  tool10, addq, utl2, stg, r1554p, f1548). [ ] coord: R-1547 fix round (Opus High). [ ] coord: GPU wave 2 from
+  gpuq_1209 section 9. [ ] coord: plan rows for gpuq section 7 gaps. [ ] coord: tell r1554p when x87bench is free.
+  [ ] ATN: cpuq Q1-Q10 + gpuq Q1-Q6.
 
 ## Working with ATN
 - Very short answers, short code comments. Deliver changed files as a zip in `C:\Users\arshi\Downloads` (game folder
