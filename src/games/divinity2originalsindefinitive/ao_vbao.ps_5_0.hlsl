@@ -8,6 +8,11 @@
 // pixel in green, the visibility from the visibility bitmask (twattila/bitmask.hlsli, as Ryse's ssdo_bitmask.hlsli) on
 // that depth (view z / the far plane) in PerView's camera space (x right, y up, z forward: the projection's rows 0 and 1
 // undone at the depth, its jitter with them), the normal GBuffer1's (the G-buffer's view-space normal, PPSAO's t0).
+// Rough Diffuse (R-851): r from the slider (ao_diffuse_roughness, 0 off) at the median rho (a test may define r
+// itself: test/tw_gtvbao_flat --lobe-shader).
+#ifndef BITMASK_DIFFUSE_ROUGHNESS
+#define BITMASK_DIFFUSE_ROUGHNESS VmfRoughness(VMF_MEDIAN_RHO, ao_diffuse_roughness)
+#endif
 #include "../twattila/bitmask.hlsli"
 
 SamplerState ao_point : register(s0);
@@ -32,6 +37,7 @@ cbuffer ao_settings : register(b1) {
   float ao_auto_thickness;  // 1: each occluder as thick as it is wide
   float ao_frame;           // the noise's (0 without a temporal upscaler: still noise)
   float ao_exact_depth;     // 1: each sample's depth at its own place (Exact Depth Samples)
+  float ao_diffuse_roughness;  // Rough Diffuse's slider (0 off)
 };
 
 float3 AoPosition(float2 uv, float depth) {
@@ -136,13 +142,9 @@ float AoVisibility(uint2 pixel) {
         occluded |= BitmaskSectors(delta / delta_length, back, view, side, slice_info, slice_jitter);
       }
     }
-#ifdef BITMASK_DIFFUSE_ROUGHNESS
     // Rough Diffuse: the sectors weighted by the vMF lobe toward the camera (twattila/bitmask.hlsli BitmaskLobeOf).
-    visibility += 1.f - BitmaskLobeCount(occluded, BitmaskLobeOf(slice_info, slice_jitter, normal, view, BITMASK_DIFFUSE_ROUGHNESS))
+    visibility += 1.f - BitmaskRoughCount(occluded, slice_info, slice_jitter, normal, view, BITMASK_DIFFUSE_ROUGHNESS)
                             / (float)BITMASK_SECTORS;
-#else
-    visibility += 1.f - countbits(occluded) / (float)BITMASK_SECTORS;
-#endif
   }
   return exp2(log2(max(visibility / slices, 1.0000872e-4f)) * ao_strength);
 }

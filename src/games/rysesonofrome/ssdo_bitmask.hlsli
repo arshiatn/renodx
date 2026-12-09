@@ -6,6 +6,11 @@
 #ifndef SRC_GAMES_RYSESONOFROME_SSDO_BITMASK_HLSLI_
 #define SRC_GAMES_RYSESONOFROME_SSDO_BITMASK_HLSLI_
 
+// Rough Diffuse (R-851): r from the game's slider (SI.diffuse_roughness, 0 off) at the median rho (a test may define r
+// itself: test/tw_gtvbao_flat --lobe-shader).
+#ifndef BITMASK_DIFFUSE_ROUGHNESS
+#define BITMASK_DIFFUSE_ROUGHNESS VmfRoughness(VMF_MEDIAN_RHO, SI.diffuse_roughness)
+#endif
 #include "../twattila/bitmask.hlsli"
 
 // Ambient occlusion GT-VBAO for Ryse's SSDO pass (ssdo00, SI.ssao_*): the visibility bitmask (twattila/bitmask.hlsli,
@@ -121,13 +126,9 @@ float4 RyseBitmaskOcclusion(float2 uv, uint2 pixel, float3 normal, Texture2D<flo
         occluded |= covered;
       }
     }
-#ifdef BITMASK_DIFFUSE_ROUGHNESS
     // Rough Diffuse: the sectors weighted by the vMF lobe toward the camera (twattila/bitmask.hlsli BitmaskLobeOf).
-    visibility += 1.f - BitmaskLobeCount(occluded, BitmaskLobeOf(slice_info, slice_jitter, normal, view, BITMASK_DIFFUSE_ROUGHNESS))
+    visibility += 1.f - BitmaskRoughCount(occluded, slice_info, slice_jitter, normal, view, BITMASK_DIFFUSE_ROUGHNESS)
                             / (float)BITMASK_SECTORS;
-#else
-    visibility += 1.f - countbits(occluded) / (float)BITMASK_SECTORS;
-#endif
   }
   const float amount = (1.f - exp2(log2(max(visibility / slices, 1e-4f)) * SI.ssao_strength)) / 0.35f;
   const float toward_length = length(toward_occluders);

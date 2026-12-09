@@ -9,6 +9,11 @@
 // With GROUND_LIGHT_BOUNCE (ground_bounce.cs_5_0): GT-VBGI from the same march, each sample's light (last frame's scene
 // where that point was, in the shaders' own gamma 2.2 units) x the share of the sectors it is the first to cover, into
 // the terrain shaders' s14 texel with the occlusion they multiply their ambient by (x; yzw the light).
+// Rough Diffuse (R-851): r from the slider (options.z, 0 off) at the median rho (a test may define r
+// itself: test/tw_gtvbao_flat --lobe-shader).
+#ifndef BITMASK_DIFFUSE_ROUGHNESS
+#define BITMASK_DIFFUSE_ROUGHNESS VmfRoughness(VMF_MEDIAN_RHO, options.z)
+#endif
 #include "../twattila/bitmask.hlsli"
 
 Texture2D<float> t_depth : register(t0);
@@ -26,7 +31,7 @@ cbuffer vbao_settings : register(b0) {
   float4 range;       // radius (world units), thickness (world units), noise frame, the bounced light's strength
   row_major float4x4 to_previous;  // this frame's clip to last frame's (the bounce's light)
   float4 options;     // x: the occlusion beside the light: 0 none (1), 1 this march's (GT-VBAO), 2 the rays' (t2);
-                      // y: 1 Exact Depth Samples
+                      // y: 1 Exact Depth Samples; z: Rough Diffuse's slider (0 off)
 };
 
 static const uint SLICES = 4u;
@@ -86,10 +91,12 @@ void main(uint3 id : SV_DispatchThreadID) {
       const BitmaskSlice slice_info = BitmaskSliceAt((slice + noises.x) / SLICES, normal, view, position);
       const float slice_jitter = frac(noises.z + 0.618034f * slice);
       const float2 step_pixels = slice_info.screen_direction * radius_pixels;
-#ifdef BITMASK_DIFFUSE_ROUGHNESS
-      // Rough Diffuse: the sectors weighted by the vMF lobe toward the camera (twattila/bitmask.hlsli BitmaskLobeOf).
-      const BitmaskLobe lobe = BitmaskLobeOf(slice_info, slice_jitter, normal, view, BITMASK_DIFFUSE_ROUGHNESS);
-#endif
+      // Rough Diffuse: the sectors weighted by the vMF lobe toward the camera (twattila/bitmask.hlsli BitmaskLobeOf), only
+      // with the row on (a uniform branch; off: the cosine count, the base's code).
+      const bool rough = BITMASK_DIFFUSE_ROUGHNESS > 0.f;
+      BitmaskLobe lobe = (BitmaskLobe)0;
+      [branch]
+      if (rough) lobe = BitmaskLobeOf(slice_info, slice_jitter, normal, view, BITMASK_DIFFUSE_ROUGHNESS);
       uint occluded = 0u;
       [loop]
       for (uint step = 0; step < steps && occluded != 0xFFFFFFFFu; ++step) {
@@ -127,20 +134,20 @@ void main(uint3 id : SV_DispatchThreadID) {
           const uint covered = BitmaskSectors(delta / delta_length, back, view, side, slice_info, slice_jitter);
 #ifdef GROUND_LIGHT_BOUNCE
           const uint first = covered & ~occluded;
-#ifdef BITMASK_DIFFUSE_ROUGHNESS
-          if (first != 0u) light += PreviousLight(int2(sample_pixel)) * (BitmaskLobeCount(first, lobe) / BITMASK_SECTORS);
-#else
-          if (first != 0u) light += PreviousLight(int2(sample_pixel)) * (countbits(first) / (float)BITMASK_SECTORS);
-#endif
+          if (first != 0u) {
+            float first_count = countbits(first);
+            [branch]
+            if (rough) first_count = BitmaskLobeCount(first, lobe);
+            light += PreviousLight(int2(sample_pixel)) * (first_count / BITMASK_SECTORS);
+          }
 #endif
           occluded |= covered;
         }
       }
-#ifdef BITMASK_DIFFUSE_ROUGHNESS
-      visibility += 1.f - BitmaskLobeCount(occluded, lobe) / (float)BITMASK_SECTORS;
-#else
-      visibility += 1.f - countbits(occluded) / (float)BITMASK_SECTORS;
-#endif
+      float occluded_count = countbits(occluded);
+      [branch]
+      if (rough) occluded_count = BitmaskLobeCount(occluded, lobe);
+      visibility += 1.f - occluded_count / (float)BITMASK_SECTORS;
     }
     value = saturate(visibility / SLICES);
     light *= range.w / SLICES;

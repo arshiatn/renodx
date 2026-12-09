@@ -145,6 +145,7 @@ struct ShaderInjectData {
   float sky_smooth;           // Fog & Sky Smoothing on the legacy fog's sky cube (twattila/sky_smooth.hlsli): 0 off, 1 Low, 2 Medium, 3 High
   float sky_smooth_strength;  // how wide, x 0 to 2
   float ssao_exact_depth;  // GT-VBAO: 1 Exact Depth Samples (twattila/bitmask.hlsli BitmaskPlaneDepth, Experimental)
+  float diffuse_roughness;  // GT-VBAO: Rough Diffuse's slider, 0 off (twattila/bitmask.hlsli BitmaskRoughCount, Experimental)
 };
 
 #define SI shader_injection

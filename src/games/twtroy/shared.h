@@ -139,6 +139,7 @@ struct ShaderInjectData {
   float dof;                       // Depth of Field: x the DOF spiral's radius (t04, t05, t07, t08), 0 sharp, 1 the game's
   float fog_strength;              // Fog Strength: the battle fog's optical depth x this (battlefog00 / 01), 1 the game's
   float ssao_exact_depth;  // GT-VBAO: 1 Exact Depth Samples (twattila/bitmask.hlsli BitmaskPlaneDepth, Experimental)
+  float diffuse_roughness;  // GT-VBAO: Rough Diffuse's slider, 0 off (twattila/bitmask.hlsli BitmaskRoughCount, Experimental)
 };
 
 #define SI shader_injection

@@ -4,7 +4,7 @@
 # ticket). -Warp (or RENODX_TW_TEST_WARP=1): on WARP (CPU), no lock. -NoLock: the caller already holds the GPU lock
 # (gpu_lock.py has no re-entry: it would wait on itself).
 # Rough Diffuse (R-851 S3, tests.cpp's head): -Lobe the S3-FLAT probe of twattila/bitmask.hlsli; -LobeShader the -Shader
-# (R.U.S.E.'s by default) with BITMASK_DIFFUSE_ROUGHNESS defined against it undefined, at 4K.
+# (R.U.S.E.'s by default) with BITMASK_DIFFUSE_ROUGHNESS defined as r against the pass as built (options.z 0), at 4K.
 param([string]$Shader = '', [string]$ExactDepth = '0', [string]$Lock = '', [switch]$Warp, [switch]$NoLock, [switch]$Lobe,
       [switch]$LobeShader)
 $ErrorActionPreference = 'Stop'

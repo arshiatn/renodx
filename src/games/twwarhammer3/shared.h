@@ -145,6 +145,7 @@ struct ShaderInjectData {
   float auto_exposure_highlight_protection;      // fx_autoexposurecs: 0 the game's bytes run, 1 each sample capped
   float auto_exposure_highlight_headroom_stops;  // the cap: stops over the average the last exposure was made for
   float ssao_exact_depth;  // GT-VBAO: 1 Exact Depth Samples (twattila/bitmask.hlsli BitmaskPlaneDepth, Experimental)
+  float diffuse_roughness;  // GT-VBAO: Rough Diffuse's slider, 0 off (twattila/bitmask.hlsli BitmaskRoughCount, Experimental)
 };
 
 #define SI shader_injection

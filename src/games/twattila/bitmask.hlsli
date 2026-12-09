@@ -312,7 +312,8 @@ float BitmaskOpenShare(uint occluded, BitmaskSlice slice, float jitter) {
 }
 
 #ifdef BITMASK_DIFFUSE_ROUGHNESS
-// Rough Diffuse (R-851, an includer that defines BITMASK_DIFFUSE_ROUGHNESS as the paper's r; undefined: none of this):
+// Rough Diffuse (R-851, an includer that defines BITMASK_DIFFUSE_ROUGHNESS as the paper's r from its settings constant,
+// VmfRoughness(VMF_MEDIAN_RHO, slider) with 0 off; undefined: none of this):
 // each sector's share x the vMF lobe toward the camera (vmf_diffuse.hlsli VmfLobeFast), as the helper weights its
 // receivers' rays: V = 1 - the weighted share of the covered sectors, not normalized (the lobe's cosine mean is 0.986-0.997,
 // vmf_diffuse.md 2.2), so open ground stays 1 and r 0 gives every weight 1 (the cosine count, exactly). Ours (vmf_diffuse.md
@@ -370,5 +371,13 @@ float BitmaskLobeCount(uint sectors, BitmaskLobe lobe) {
   return dot(float4(countbits(sectors & lobe.masks_low)), lobe.weights_low)
          + dot(float4(countbits(sectors & lobe.masks_high)), lobe.weights_high)
          + (((sectors & 1u) != 0u) ? lobe.edges.x : 0.f) + (((sectors >> 31) != 0u) ? lobe.edges.y : 0.f);
+}
+
+// One slice's covered count of `sectors` at r: lobe-weighted, or at r 0 (the row off) the cosine count behind a uniform
+// branch (r is the draw's constant), the base's code on that path.
+float BitmaskRoughCount(uint sectors, BitmaskSlice slice, float jitter, float3 normal, float3 view_direction, float r) {
+  [branch]
+  if (r > 0.f) return BitmaskLobeCount(sectors, BitmaskLobeOf(slice, jitter, normal, view_direction, r));
+  return countbits(sectors);
 }
 #endif  // BITMASK_DIFFUSE_ROUGHNESS

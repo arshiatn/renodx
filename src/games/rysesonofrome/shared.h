@@ -103,6 +103,7 @@ struct ShaderInjectData {
   // ray-traced AO (the SSDO's amount 0: the rays' goes in at the tiled lighting), 3 Path-Traced Ambient.
   float ao_method;
   float ssao_exact_depth;  // GT-VBAO: 1 Exact Depth Samples (twattila/bitmask.hlsli BitmaskPlaneDepth, Experimental)
+  float diffuse_roughness;  // GT-VBAO: Rough Diffuse's slider, 0 off (twattila/bitmask.hlsli BitmaskRoughCount, Experimental)
 };
 
 #define SI  shader_injection

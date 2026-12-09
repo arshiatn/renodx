@@ -60,6 +60,7 @@ struct ShaderInjectData {
 
   float ssao_auto_thickness;  // GT-VBAO: 1 each occluder as thick as it is wide (ssao_thickness the least)
   float ssao_exact_depth;  // GT-VBAO: 1 Exact Depth Samples (twattila/bitmask.hlsli BitmaskPlaneDepth, Experimental)
+  float diffuse_roughness;  // GT-VBAO: Rough Diffuse's slider, 0 off (twattila/bitmask.hlsli BitmaskRoughCount, Experimental)
 };
 
 #define SI  shader_injection

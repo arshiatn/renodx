@@ -29,8 +29,8 @@
 // per-slice saturate of the full case must fail the full bar at both r (0.03 / 0.06 left, vmf_diffuse.md 5.2).
 // Printed beside: the per-sample form (one weight a covered run, at its middle angle), the per-sector form (32
 // weights a slice) and the hemisphere integral of the same VmfLobeFast (no slices, no sectors).
-// gtvbao_flat --lobe-shader <ground GT-VBAO .hlsl>: R.U.S.E.'s pass at 4K with BITMASK_DIFFUSE_ROUGHNESS defined, against
-// it undefined, on flat ground at 13.6 / 45 / 90 degrees and the plateau at 13.6: r 0 every output bit the
+// gtvbao_flat --lobe-shader <ground GT-VBAO .hlsl>: R.U.S.E.'s pass at 4K with BITMASK_DIFFUSE_ROUGHNESS defined as r,
+// against the pass as built (its own define from options.z, 0 here: the row off; "undefined" below), on flat ground at 13.6 / 45 / 90 degrees and the plateau at 13.6: r 0 every output bit the
 // undefined one's; r 0.15 / 0.40 every pixel at exactly 1 undefined stays exactly 1 (open ground). CONTROL: r 1e-3
 // changes an output on the plateau scene (the weight reaches the pass), r 0.40 moves the plateau side's mean.
 #include <windows.h>
@@ -377,7 +377,7 @@ int main(int argc, char** argv) {
   if (lobe) return LobeProbe(device.Get(), context.Get(), argv[2]);
   const std::string shader_path = lobe_shader ? argv[2] : argv[1];
   const std::wstring path(shader_path.begin(), shader_path.end());
-  // `roughness`: BITMASK_DIFFUSE_ROUGHNESS's text (nullptr: undefined, the row off as built).
+  // `roughness`: BITMASK_DIFFUSE_ROUGHNESS's text (nullptr: the pass's own, options.z 0: the row off as built).
   const auto compile = [&](const char* roughness) {
     const std::array<D3D_SHADER_MACRO, 2> macros = {D3D_SHADER_MACRO{"BITMASK_DIFFUSE_ROUGHNESS", roughness}, D3D_SHADER_MACRO{nullptr, nullptr}};
     ComPtr<ID3DBlob> code;

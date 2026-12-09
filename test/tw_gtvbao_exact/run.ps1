@@ -2,8 +2,9 @@
 # -Before: a folder of copies of the add-ons' embed folders before the change (<Before>\<game>\*.cso, the x86 ones from
 # build32). Reads build\ and build32\ of this repository.
 # The run holds a shared ticket of tools/tw's GPU lock (-Lock: another lock file; '' = the default gpu_job.lock). -Warp
-# (or RENODX_TW_TEST_WARP=1): on WARP (CPU), no lock. -NoLock: the caller already holds the GPU lock.
-param([string]$Before, [string]$Lock = '', [switch]$Warp, [switch]$NoLock)
+# (or RENODX_TW_TEST_WARP=1): on WARP (CPU), no lock. -NoLock: the caller already holds the GPU lock. -Rough: the toggle
+# is Rough Diffuse's slider (R-851 S3-OFF, tests.cpp's head).
+param([string]$Before, [string]$Lock = '', [switch]$Warp, [switch]$NoLock, [switch]$Rough)
 $ErrorActionPreference = 'Stop'
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $testRoot = Join-Path $repairRoot 'test\tw_gtvbao_exact'
@@ -31,7 +32,9 @@ if ($Warp) {
   "No $lockModule`: the GPU run without the lock."
 }
 try {
-  & (Join-Path $testBuild 'gtvbao_exact.exe') $repairRoot $Before | Tee-Object -FilePath (Join-Path $testBuild 'last_run.txt')
+  $arguments = @($repairRoot, $Before)
+  if ($Rough) { $arguments += '--rough' }
+  & (Join-Path $testBuild 'gtvbao_exact.exe') @arguments | Tee-Object -FilePath (Join-Path $testBuild 'last_run.txt')
   if ($LASTEXITCODE -ne 0) { throw 'GT-VBAO exact depth test failed' }
 } finally {
   if ($record) { Exit-GpuLock -Record $record -Lock $Lock }

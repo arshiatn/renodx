@@ -14,13 +14,18 @@
 // (twattila/depth_levels.hlsli, when the addon binds them for the pass): samples far from the pixel read the depth at a
 // lower resolution, so they stay in the texture cache.
 // The includer defines (after its shared.h, with SI.ssao_thickness, SI.ssao_quality, SI.ssao_directions,
-// SI.ssao_auto_thickness and SI.ssao_exact_depth):
+// SI.ssao_auto_thickness, SI.ssao_exact_depth and SI.diffuse_roughness):
 //   float AoDepth(float2 uv)                       the depth there (any kind AoViewPosition takes)
 //   float3 AoViewPosition(float2 uv, float depth)  the view-space position
 #ifndef AO_NOISE_FRAME
 #define AO_NOISE_FRAME 0.f
 #endif
 
+// Rough Diffuse (R-851): r from the game's slider (SI.diffuse_roughness, 0 off) at the median rho (a test may define r
+// itself: test/tw_gtvbao_flat --lobe-shader).
+#ifndef BITMASK_DIFFUSE_ROUGHNESS
+#define BITMASK_DIFFUSE_ROUGHNESS VmfRoughness(VMF_MEDIAN_RHO, SI.diffuse_roughness)
+#endif
 #include "../twattila/ao_upsample.hlsli"
 #include "../twattila/bitmask.hlsli"
 #include "../twattila/depth_levels.hlsli"
@@ -168,13 +173,9 @@ float BitmaskVisibility(float2 pixel_uv, uint2 pixel, float2 region_texel, float
         occluded |= BitmaskSectors(front, back, view, side, slice_info, slice_jitter);
       }
     }
-#ifdef BITMASK_DIFFUSE_ROUGHNESS
     // Rough Diffuse: the sectors weighted by the vMF lobe toward the camera (twattila/bitmask.hlsli BitmaskLobeOf).
-    visibility += 1.f - BitmaskLobeCount(occluded, BitmaskLobeOf(slice_info, slice_jitter, normal, view, BITMASK_DIFFUSE_ROUGHNESS))
+    visibility += 1.f - BitmaskRoughCount(occluded, slice_info, slice_jitter, normal, view, BITMASK_DIFFUSE_ROUGHNESS)
                             / (float)BITMASK_SECTORS;
-#else
-    visibility += 1.f - countbits(occluded) / (float)BITMASK_SECTORS;
-#endif
   }
   return visibility / slices;
 }

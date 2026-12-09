@@ -69,7 +69,13 @@ struct AoConstants {
   float auto_thickness = 0.f;
   float frame = 0.f;
   float exact_depth = 0.f;
+  float diffuse_roughness = 0.f;  // Rough Diffuse's slider (0 off)
+  // To a multiple of 16 bytes (D3D11 refuses other constant buffer sizes).
+  float padding0 = 0.f;
+  float padding1 = 0.f;
+  float padding2 = 0.f;
 };
+static_assert(sizeof(AoConstants) % 16 == 0);
 
 // bounce_gbuffer.hlsli's bounce_view.
 struct BounceView {

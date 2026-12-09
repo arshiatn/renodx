@@ -12,7 +12,11 @@
 // before's there. On the GPU the off bits are information (the 5090 fuses DXBC mad, which WARP does not, and folds
 // refactoringAllowed programs; Ryse's and R.U.S.E.'s off paths differ that way, r630_G4), and its bar is a smoke bar:
 // the code the same, no NaN in off where the build before has none, and CONTROL on caught.
-// tests.exe <repository> <before root> (the before root: a copy of each add-on's embed folder, <root>\<game>\*.cso)
+// --rough (R-851 S3-OFF): the toggle is each shader's Rough Diffuse slider instead (SI.diffuse_roughness, R.U.S.E.'s
+// options.z, Divinity 2's ao_diffuse_roughness; Exact Depth Samples 0): off 0, CONTROL on 1 (r 0.39 at the median rho).
+// The Attila family's shaders (bitmask_ssao.hlsli: S3-a, after w1_cut) have no slider yet: skipped, printed.
+// tests.exe <repository> <before root> [--rough] (the before root: a copy of each add-on's embed folder,
+// <root>\<game>\*.cso)
 #include <windows.h>
 #include <d3d11.h>
 #include <d3d11shader.h>
@@ -57,6 +61,7 @@ struct Job {
   const char* source;     // under src/games/<game>
   const char* cso;        // the embed's name
   const char* toggle;     // the switched variable ("name" or "name+bytes")
+  const char* rough;      // --rough's switched variable (nullptr: none yet)
   const char* overrides;  // "name=v[,v...]" separated by spaces (variables or struct members; "name+bytes" after one)
 };
 
@@ -86,39 +91,39 @@ constexpr const char* RUSE =
     "projection=1,1.7,1.00005,-5 size=3840,2160,0.000260416667,0.000462962963 range=2,0.5,0,1 options=1,0,0,0";
 
 constexpr std::array<Job, 32> JOBS = {{
-    {"twattila", true, "ao_bitmask.ps_5_0.hlsl", "ao_bitmask", "ssao_exact_depth", ATTILA},
-    {"twthronesofbritannia", true, "ao_bitmask.ps_5_0.hlsl", "ao_bitmask", "ssao_exact_depth", ATTILA},
-    {"twrome2", true, "ao_bitmask01.ps_5_0.hlsl", "ao_bitmask01", "ssao_exact_depth", ATTILA},
-    {"twtroy", false, "ao_bitmask.ps_5_0.hlsl", "ao_bitmask", "ssao_exact_depth", ""},
-    {"twtroy", false, "ao_bitmask_blur.cs_5_0.hlsl", "ao_bitmask_blur", "ssao_exact_depth", ""},
-    {"twpharaohdynasties", false, "ao_bitmask.ps_5_0.hlsl", "ao_bitmask", "ssao_exact_depth", ""},
-    {"twpharaohdynasties", false, "ao_bitmask_blur.cs_5_0.hlsl", "ao_bitmask_blur", "ssao_exact_depth", ""},
-    {"twwarhammer", false, "ao_bitmask_blur.cs_5_0.hlsl", "ao_bitmask_blur", "ssao_exact_depth", ""},
-    {"twwarhammer2", false, "ao_bitmask_collect.cs_5_0.hlsl", "ao_bitmask_collect", "ssao_exact_depth", ""},
-    {"twwarhammer3", false, "ao_bitmask_collect01.cs_5_0.hlsl", "ao_bitmask_collect01", "ssao_exact_depth", ""},
-    {"twwarhammer3", false, "ao_bitmask_collect02.cs_5_0.hlsl", "ao_bitmask_collect02", "ssao_exact_depth", ""},
-    {"twshogun2completeedition", false, "ao_bitmask_collect.cs_5_0.hlsl", "ao_bitmask_collect", "ssao_exact_depth",
+    {"twattila", true, "ao_bitmask.ps_5_0.hlsl", "ao_bitmask", "ssao_exact_depth", nullptr, ATTILA},
+    {"twthronesofbritannia", true, "ao_bitmask.ps_5_0.hlsl", "ao_bitmask", "ssao_exact_depth", nullptr, ATTILA},
+    {"twrome2", true, "ao_bitmask01.ps_5_0.hlsl", "ao_bitmask01", "ssao_exact_depth", nullptr, ATTILA},
+    {"twtroy", false, "ao_bitmask.ps_5_0.hlsl", "ao_bitmask", "ssao_exact_depth", "diffuse_roughness", ""},
+    {"twtroy", false, "ao_bitmask_blur.cs_5_0.hlsl", "ao_bitmask_blur", "ssao_exact_depth", "diffuse_roughness", ""},
+    {"twpharaohdynasties", false, "ao_bitmask.ps_5_0.hlsl", "ao_bitmask", "ssao_exact_depth", "diffuse_roughness", ""},
+    {"twpharaohdynasties", false, "ao_bitmask_blur.cs_5_0.hlsl", "ao_bitmask_blur", "ssao_exact_depth", "diffuse_roughness", ""},
+    {"twwarhammer", false, "ao_bitmask_blur.cs_5_0.hlsl", "ao_bitmask_blur", "ssao_exact_depth", "diffuse_roughness", ""},
+    {"twwarhammer2", false, "ao_bitmask_collect.cs_5_0.hlsl", "ao_bitmask_collect", "ssao_exact_depth", "diffuse_roughness", ""},
+    {"twwarhammer3", false, "ao_bitmask_collect01.cs_5_0.hlsl", "ao_bitmask_collect01", "ssao_exact_depth", "diffuse_roughness", ""},
+    {"twwarhammer3", false, "ao_bitmask_collect02.cs_5_0.hlsl", "ao_bitmask_collect02", "ssao_exact_depth", "diffuse_roughness", ""},
+    {"twshogun2completeedition", false, "ao_bitmask_collect.cs_5_0.hlsl", "ao_bitmask_collect", "ssao_exact_depth", "diffuse_roughness",
      SHOGUN2},
-    {"rysesonofrome", false, "shaders/ssdo00_0xD1106E8B.ps_5_0.hlsl", "0xD1106E8B", "ssao_exact_depth", ""},
-    {"rysesonofrome", false, "shaders/ssdo01_0xC17645D2.ps_5_0.hlsl", "0xC17645D2", "ssao_exact_depth", ""},
-    {"rysesonofrome", false, "shaders/ssdo02_0xA65B60AF.ps_5_0.hlsl", "0xA65B60AF", "ssao_exact_depth", ""},
-    {"talesofarise", false, "shaders/ao00_0xE243580F.cs_5_0.hlsl", "0xE243580F", "ssao_exact_depth", ""},
-    {"talesofarise", false, "shaders/ao01_0x312321CE.cs_5_0.hlsl", "0x312321CE", "ssao_exact_depth", ""},
-    {"talesofarise", false, "shaders/ao02_0x14A01750.cs_5_0.hlsl", "0x14A01750", "ssao_exact_depth", ""},
-    {"talesofarise", false, "shaders/ao03_0x2F09AD40.cs_5_0.hlsl", "0x2F09AD40", "ssao_exact_depth", ""},
-    {"talesofarise", false, "shaders/ao04_0x8AA7DE1A.cs_5_0.hlsl", "0x8AA7DE1A", "ssao_exact_depth", ""},
-    {"talesofarise", false, "shaders/ao05_0x923152AB.cs_5_0.hlsl", "0x923152AB", "ssao_exact_depth", ""},
-    {"talesofarise", false, "shaders/ao06_0x506D32BE.ps_5_0.hlsl", "0x506D32BE", "ssao_exact_depth", ""},
-    {"talesofarise", false, "shaders/ao07_0xB2792BB9.ps_5_0.hlsl", "0xB2792BB9", "ssao_exact_depth", ""},
-    {"talesofarise", false, "shaders/ao08_0x3A849493.ps_5_0.hlsl", "0x3A849493", "ssao_exact_depth", ""},
-    {"talesofarise", false, "shaders/ao09_0xA081DC06.ps_5_0.hlsl", "0xA081DC06", "ssao_exact_depth", ""},
-    {"talesofarise", false, "shaders/ao10_0xE01AB3CF.ps_5_0.hlsl", "0xE01AB3CF", "ssao_exact_depth", ""},
-    {"talesofarise", false, "shaders/ao11_0xF3B29224.ps_5_0.hlsl", "0xF3B29224", "ssao_exact_depth", ""},
-    {"expeditionsrome", false, "shaders/ao00_0x31A1C68C.ps_5_0.hlsl", "0x31A1C68C", "ssao_exact_depth", ""},
-    {"expeditionsrome", false, "shaders/ao01_0xBD381E21.ps_5_0.hlsl", "0xBD381E21", "ssao_exact_depth", ""},
-    {"ruse", false, "ground_vbao.cs_5_0.hlsl", "ground_vbao", "options+4", RUSE},
-    {"ruse", false, "ground_bounce.cs_5_0.hlsl", "ground_bounce", "options+4", RUSE},
-    {"divinity2originalsindefinitive", false, "ao_vbao.ps_5_0.hlsl", "ao_vbao", "ao_exact_depth", DIVINITY2},
+    {"rysesonofrome", false, "shaders/ssdo00_0xD1106E8B.ps_5_0.hlsl", "0xD1106E8B", "ssao_exact_depth", "diffuse_roughness", ""},
+    {"rysesonofrome", false, "shaders/ssdo01_0xC17645D2.ps_5_0.hlsl", "0xC17645D2", "ssao_exact_depth", "diffuse_roughness", ""},
+    {"rysesonofrome", false, "shaders/ssdo02_0xA65B60AF.ps_5_0.hlsl", "0xA65B60AF", "ssao_exact_depth", "diffuse_roughness", ""},
+    {"talesofarise", false, "shaders/ao00_0xE243580F.cs_5_0.hlsl", "0xE243580F", "ssao_exact_depth", "diffuse_roughness", ""},
+    {"talesofarise", false, "shaders/ao01_0x312321CE.cs_5_0.hlsl", "0x312321CE", "ssao_exact_depth", "diffuse_roughness", ""},
+    {"talesofarise", false, "shaders/ao02_0x14A01750.cs_5_0.hlsl", "0x14A01750", "ssao_exact_depth", "diffuse_roughness", ""},
+    {"talesofarise", false, "shaders/ao03_0x2F09AD40.cs_5_0.hlsl", "0x2F09AD40", "ssao_exact_depth", "diffuse_roughness", ""},
+    {"talesofarise", false, "shaders/ao04_0x8AA7DE1A.cs_5_0.hlsl", "0x8AA7DE1A", "ssao_exact_depth", "diffuse_roughness", ""},
+    {"talesofarise", false, "shaders/ao05_0x923152AB.cs_5_0.hlsl", "0x923152AB", "ssao_exact_depth", "diffuse_roughness", ""},
+    {"talesofarise", false, "shaders/ao06_0x506D32BE.ps_5_0.hlsl", "0x506D32BE", "ssao_exact_depth", "diffuse_roughness", ""},
+    {"talesofarise", false, "shaders/ao07_0xB2792BB9.ps_5_0.hlsl", "0xB2792BB9", "ssao_exact_depth", "diffuse_roughness", ""},
+    {"talesofarise", false, "shaders/ao08_0x3A849493.ps_5_0.hlsl", "0x3A849493", "ssao_exact_depth", "diffuse_roughness", ""},
+    {"talesofarise", false, "shaders/ao09_0xA081DC06.ps_5_0.hlsl", "0xA081DC06", "ssao_exact_depth", "diffuse_roughness", ""},
+    {"talesofarise", false, "shaders/ao10_0xE01AB3CF.ps_5_0.hlsl", "0xE01AB3CF", "ssao_exact_depth", "diffuse_roughness", ""},
+    {"talesofarise", false, "shaders/ao11_0xF3B29224.ps_5_0.hlsl", "0xF3B29224", "ssao_exact_depth", "diffuse_roughness", ""},
+    {"expeditionsrome", false, "shaders/ao00_0x31A1C68C.ps_5_0.hlsl", "0x31A1C68C", "ssao_exact_depth", "diffuse_roughness", ""},
+    {"expeditionsrome", false, "shaders/ao01_0xBD381E21.ps_5_0.hlsl", "0xBD381E21", "ssao_exact_depth", "diffuse_roughness", ""},
+    {"ruse", false, "ground_vbao.cs_5_0.hlsl", "ground_vbao", "options+4", "options+8", RUSE},
+    {"ruse", false, "ground_bounce.cs_5_0.hlsl", "ground_bounce", "options+4", "options+8", RUSE},
+    {"divinity2originalsindefinitive", false, "ao_vbao.ps_5_0.hlsl", "ao_vbao", "ao_exact_depth", "ao_diffuse_roughness", DIVINITY2},
 }};
 
 std::vector<char> ReadFile(const std::string& path) {
@@ -639,8 +644,9 @@ std::pair<double, double> Channel0(const Result& result) {
 }  // namespace
 
 int main(int argc, char** argv) {
-  if (argc != 3) {
-    std::printf("usage: tests.exe <repository> <before root>\n");
+  const bool rough = argc == 4 && std::strcmp(argv[3], "--rough") == 0;
+  if (argc != 3 && !rough) {
+    std::printf("usage: tests.exe <repository> <before root> [--rough]\n");
     return 2;
   }
   const std::string repository = argv[1];
@@ -655,7 +661,14 @@ int main(int argc, char** argv) {
   const double cap_gb = tw_test::MaxPrivateGb();  // past it the run stops (a setup failure)
   std::printf("%-26s %-22s %6s %9s %9s | %9s %8s %9s %8s\n", "game", "shader", "code", "off diff", "on diff", "before",
               "<0.999", "on", "<0.999");
+  int skipped = 0;
   for (const auto& job : JOBS) {
+    const char* toggle_name = rough ? job.rough : job.toggle;
+    if (toggle_name == nullptr) {
+      std::printf("%-26s %-22s skipped: no Rough Diffuse slider yet\n", job.game, job.cso);
+      ++skipped;
+      continue;
+    }
     const std::string source = repository + "\\src\\games\\" + job.game + "\\" + job.source;
     const std::string built =
         repository + (job.x86 ? "\\build32\\" : "\\build\\") + job.game + ".include\\embed\\" + job.cso + ".cso";
@@ -702,13 +715,15 @@ int main(int argc, char** argv) {
       buffers.push_back(constants);
     }
     // The injection: zeros, then GT-VBAO's fields.
-    const auto toggle = Find(reflection.Get(), buffers, job.toggle);
+    const auto toggle = Find(reflection.Get(), buffers, toggle_name);
     if (!toggle) {
-      std::printf("%-26s %-22s FAIL: no %s in its constants\n", job.game, job.cso, job.toggle);
+      std::printf("%-26s %-22s FAIL: no %s in its constants\n", job.game, job.cso, toggle_name);
       ++failures;
       continue;
     }
-    if (std::strcmp(job.toggle, "ssao_exact_depth") == 0) std::ranges::fill(buffers[toggle->first].values, 0.f);
+    if (std::strcmp(job.toggle, "ssao_exact_depth") == 0) {
+      std::ranges::fill(buffers[Find(reflection.Get(), buffers, job.toggle)->first].values, 0.f);
+    }
     if (!Apply(reflection.Get(), &buffers, DEFAULTS, false) || !Apply(reflection.Get(), &buffers, job.overrides, true)) {
       ++failures;
       continue;
@@ -765,7 +780,8 @@ int main(int argc, char** argv) {
   std::printf("peak private bytes %.2f GB\n", tw_test::PrivateGb(true));
   const std::string gate = (warp ? std::string(" (WARP: the byte gate)")
                                  : " (GPU: the smoke bar, " + std::to_string(smoke_only) + " of " + std::to_string(JOBS.size())
-                                       + " passed on it alone; the byte gate is WARP)");
+                                       + " passed on it alone; the byte gate is WARP)")
+                           + (skipped != 0 ? ", " + std::to_string(skipped) + " skipped" : "");
   if (failures == 0) {
     std::printf("PASS%s\n", gate.c_str());
   } else {
