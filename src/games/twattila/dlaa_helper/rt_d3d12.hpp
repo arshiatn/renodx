@@ -5195,10 +5195,12 @@ class RtScene12 {
         // buffers made again come zeroed, once a load, with no clear pass or descriptors of their own.
         bool new_scene = version >= 24 && shared.rt_kept_frames == 1;
 #if defined(RENODX_RECORDER)
-        // RENODX_TW_SHARC_CENSUS=<frame> (R-1649) / RENODX_TW_SHARC_NEW_SCENE=<frame> (R-1564's proof; tests): read once.
+        // RENODX_TW_SHARC_CENSUS=<frame> (R-1649; after its resolve) / _CENSUS_BEFORE=<frame> (before its update) /
+        // RENODX_TW_SHARC_NEW_SCENE=<frame> (R-1564's proof; tests): read once.
         if (!sharc_test_.read) {
           std::string why;
           if (!ReadWholeNumber("RENODX_TW_SHARC_CENSUS", &sharc_test_.census_frame, &why)
+              || !ReadWholeNumber("RENODX_TW_SHARC_CENSUS_BEFORE", &sharc_test_.census_before_frame, &why)
               || !ReadWholeNumber("RENODX_TW_SHARC_NEW_SCENE", &sharc_test_.new_scene_frame, &why)) {
             slow_report_ += std::format("{}[TW ray tracing] sharc: {} (ignored)", slow_report_.empty() ? "" : "\n", why);
           }
@@ -5241,9 +5243,10 @@ class RtScene12 {
               light_digest = hash_bytes(light, hash_bytes(key_bytes, light_digest));
             }
             const uint32_t probe_starts = SHARC_ENTRIES - SHARC_WINDOW + 1;
-            slow_report_ += std::format("{}[TW ray tracing] sharc: frame {} filled {} / {}, full windows {} ({:.4f} % of {} probe starts), keys {:016x}, light {:016x}",
+            slow_report_ += std::format("{}[TW ray tracing] sharc: frame {} filled {} / {}, full windows {} ({:.4f} % of {} probe starts), keys {:016x}, light {:016x}, {}",
                                         slow_report_.empty() ? "" : "\n", sharc_test_.copied_frame, entries.size(), SHARC_ENTRIES, full_windows,
-                                        100.0 * full_windows / probe_starts, probe_starts, keys_digest, light_digest);
+                                        100.0 * full_windows / probe_starts, probe_starts, keys_digest, light_digest,
+                                        (sharc_test_.copied_before ? "before its update" : "after its resolve"));
           }
           sharc_test_.readback.Reset();
         }
@@ -5261,18 +5264,9 @@ class RtScene12 {
           list->SetComputeRootUnorderedAccessView(ROOT_MICROMAP_INDICES, sharc_buffers_[1]->GetGPUVirtualAddress());
           list->SetComputeRootUnorderedAccessView(ROOT_MICROMAP_DESCS, sharc_buffers_[2]->GetGPUVirtualAddress());
           if (sharc_frame_ != frame) {
-            const uint32_t blocks_x = (shared.rt_bounce_width + SHARC_BLOCK - 1) / SHARC_BLOCK;
-            const uint32_t blocks_y = (shared.rt_bounce_height + SHARC_BLOCK - 1) / SHARC_BLOCK;
-            Mark(list, L"SHaRC");
-            const ComPtr<ID3D12PipelineState>& update_state = ((regir && sharc_update_regir_pipeline_) ? sharc_update_regir_pipeline_ : sharc_update_pipeline_);
-            list->SetPipelineState(update_state.Get());
-            list->Dispatch((blocks_x + 7) / 8, (blocks_y + 7) / 8, 1);
-            list->ResourceBarrier(1, &uav_barrier);
-            list->SetPipelineState(sharc_resolve_pipeline_.Get());
-            list->Dispatch(SHARC_ENTRIES / 64, 1, 1);
-            list->ResourceBarrier(1, &uav_barrier);
 #if defined(RENODX_RECORDER)
-            if (sharc_test_.census_frame == frame) {
+            // The census's copy of the keys and resolved light (`before`: ahead of this frame's update).
+            const auto census_copy = [&](bool before) {
               sharc_test_.readback = Buffer(SHARC_ENTRIES * (SHARC_STRIDES[0] + SHARC_STRIDES[2]), D3D12_HEAP_TYPE_READBACK, D3D12_RESOURCE_FLAG_NONE,
                                             D3D12_RESOURCE_STATE_COPY_DEST);
               if (sharc_test_.readback) {
@@ -5289,10 +5283,25 @@ class RtScene12 {
                 list->ResourceBarrier(static_cast<UINT>(copied.size()), copied.data());
                 sharc_test_.copied_value = own_value_ + 1;
                 sharc_test_.copied_frame = frame;
+                sharc_test_.copied_before = before;
               } else {
                 slow_report_ += std::format("{}[TW ray tracing] sharc: frame {}: no read-back buffer for the census", slow_report_.empty() ? "" : "\n", frame);
               }
-            }
+            };
+            if (sharc_test_.census_before_frame == frame) census_copy(true);
+#endif
+            const uint32_t blocks_x = (shared.rt_bounce_width + SHARC_BLOCK - 1) / SHARC_BLOCK;
+            const uint32_t blocks_y = (shared.rt_bounce_height + SHARC_BLOCK - 1) / SHARC_BLOCK;
+            Mark(list, L"SHaRC");
+            const ComPtr<ID3D12PipelineState>& update_state = ((regir && sharc_update_regir_pipeline_) ? sharc_update_regir_pipeline_ : sharc_update_pipeline_);
+            list->SetPipelineState(update_state.Get());
+            list->Dispatch((blocks_x + 7) / 8, (blocks_y + 7) / 8, 1);
+            list->ResourceBarrier(1, &uav_barrier);
+            list->SetPipelineState(sharc_resolve_pipeline_.Get());
+            list->Dispatch(SHARC_ENTRIES / 64, 1, 1);
+            list->ResourceBarrier(1, &uav_barrier);
+#if defined(RENODX_RECORDER)
+            if (sharc_test_.census_frame == frame && sharc_test_.census_before_frame != frame) census_copy(false);
 #endif
             sharc_frame_ = frame;
           }
@@ -13365,15 +13374,17 @@ class RtScene12 {
   static constexpr uint32_t SHARC_BLOCK = 5;  // rt_sharc_update.hlsl's
 #if defined(RENODX_RECORDER)
   static constexpr uint32_t SHARC_WINDOW = 16;  // SHaRC 1.8.3's HASH_GRID_HASH_MAP_BUCKET_SIZE: a key's probe window
-  // The census's and new scene's frames (RENODX_TW_SHARC_CENSUS / _NEW_SCENE, read at the first SHaRC request) and the
-  // census's read-back (the keys, then the resolved light) until the GPU is past `copied_value`.
+  // The census's and new scene's frames (RENODX_TW_SHARC_CENSUS / _CENSUS_BEFORE / _NEW_SCENE, read at the first SHaRC
+  // request) and the census's read-back (the keys, then the resolved light) until the GPU is past `copied_value`.
   struct SharcTest {
     bool read = false;
     std::optional<uint32_t> census_frame;
+    std::optional<uint32_t> census_before_frame;
     std::optional<uint32_t> new_scene_frame;
     ComPtr<ID3D12Resource> readback;
     uint64_t copied_value = 0;
     uint32_t copied_frame = 0;
+    bool copied_before = false;
   };
   SharcTest sharc_test_;
 #endif
