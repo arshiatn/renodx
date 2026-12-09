@@ -1829,6 +1829,8 @@
 
 - 12-09 12:15 coord: ATN's yes: deleted 36 'safe' items (52.9 GB listed; r162h_1208 runs kept for its refs, a8s2_1207 worktree kept: untracked files) + the r162f / r162rc2 / r162h rest (25.3 GB; refs, traces and small text evidence kept); ATN also removed a game -> C: 170 GB free. C: had hit 44.7 GB at 12:02 and stopped 7 chain jobs -> re-queued (N1, N2, g852, wflip, nvapi620, nrdperf, nrdlook chain + gate). RTXPT run judged DROP but INVALID (ours failed its own furnace) -> gref_1209c. R-1546 fix round 2 (coord slot ruling), R-1558 waits rk1558s5, R-1555 Opus review running. [ ] 'check' items (82, 240 GB) stay until rows close.
 
+- 12-09 12:40 coord: c8b DONE p1c8_1209 430684e02 (R-1596 refusal by group + c8 fixes; gate PASS, 10 mutants) -> reviews rvc8bo / rvc8bs; utlc DONE utl_1209 5dd9bc8f1 (R-1592 / R-1593 all tests PASS) -> rvutls APPROVE 0 MUST / 5 SHOULD, rvutlo running; R-1546 FIX2 37353446 -> Fable re-check fk1546r2; R-1558 fix 6 + R-1555 fix round running; R-891 CLOSED (N1 PASS, N2 located); RTXPT run 2 queued. New common-brief rule: the shared generator's selftest runs inside a build slot; the merge train regenerates sites.h once. [ ] merge train (los, pool, r1551, c12a, c13, c11a onto 430684e02) after the lanes + reviews land.
+
 ## Working with ATN
 - Very short answers, short code comments. Deliver changed files as a zip in `C:\Users\arshi\Downloads` (game folder
   at the zip root). Never push upstream. ATN tests in game and sends `ReShade.log` (next to `Ryse.exe`).
