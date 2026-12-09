@@ -1821,6 +1821,8 @@
 
 - 12-09 10:37 coord: c8 reviews: Opus GO 0 MUST, Sonnet 1 MUST (failure-path cleanup in build.ps1); gate re-run green on the final commit. c8b (Fable) started: c8 review fixes + R-039 items 1 / 2 (per-row widening, 3 sqrt sites drop) + R-1596. O-HANG job ready for ATN's 11:00 window (dry run + smoke OK). ATN's 24 questions sent at 10:30 with picks.
 
+- 12-09 10:52 coord: O-HANG PASS 10:48 (control hung as it must; soak no reset; cpu wait 20.3 -> 5.6 ms) -> R-948 flip (wflip_1209). ATN's 24 answers recorded (t_w1110): Steam OK for b11 / GPU batch, trim extremely; last-ride recordings with every winning new row ON incl. the PerfFix changes for Caesar; R-1017 / R-1559 / R-1008 closed, R-861 ticked, R-953 parked; Battle Hand-over greyed (bho_1209). Swarm: los1555, pool1, r1551t, c1548p (Fable Medium); d1546 (Opus xHigh); r1556, utlc, wflip, nvapi620 (Opus High); g852 (Opus Medium); fk1558r3 (Fable xHigh) + c8b running. Benches wait for one quiet bench block. [ ] ATN: R-1643 accept 0.74 ms (pick yes); R-876 1b vs today's grass look.
+
 ## Working with ATN
 - Very short answers, short code comments. Deliver changed files as a zip in `C:\Users\arshi\Downloads` (game folder
   at the zip root). Never push upstream. ATN tests in game and sends `ReShade.log` (next to `Ryse.exe`).
