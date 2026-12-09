@@ -1823,6 +1823,8 @@
 
 - 12-09 10:52 coord: O-HANG PASS 10:48 (control hung as it must; soak no reset; cpu wait 20.3 -> 5.6 ms) -> R-948 flip (wflip_1209). ATN's 24 answers recorded (t_w1110): Steam OK for b11 / GPU batch, trim extremely; last-ride recordings with every winning new row ON incl. the PerfFix changes for Caesar; R-1017 / R-1559 / R-1008 closed, R-861 ticked, R-953 parked; Battle Hand-over greyed (bho_1209). Swarm: los1555, pool1, r1551t, c1548p (Fable Medium); d1546 (Opus xHigh); r1556, utlc, wflip, nvapi620 (Opus High); g852 (Opus Medium); fk1558r3 (Fable xHigh) + c8b running. Benches wait for one quiet bench block. [ ] ATN: R-1643 accept 0.74 ms (pick yes); R-876 1b vs today's grass look.
 
+- 12-09 11:16 coord: hand-backs: g852 (v3 warm-ups, re-run queued), bho b7ab6f2c4 (Hand-over greyed), wflip c9d989e3e + nvapi c92519774 (smokes queued), nsatt (Nsight commit guard: wait + retry; P14 re-run queued), fk1558r3 3 MUST -> fix 5. ATN 11:15: Fable rule stays; grass 1b ON + V row (nrdlook); NRD fix 5 / 6 go (nrdperf); every CPU item into b11 -> c12a / c13 / c11a started on parallel branches, merge train after c8b; in-game list R-840 + 3 items. [ ] ATN: R-1559 (a) private RTXPT copy edits?
+
 ## Working with ATN
 - Very short answers, short code comments. Deliver changed files as a zip in `C:\Users\arshi\Downloads` (game folder
   at the zip root). Never push upstream. ATN tests in game and sends `ReShade.log` (next to `Ryse.exe`).
