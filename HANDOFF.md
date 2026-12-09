@@ -1905,6 +1905,8 @@
 
 - 12-10 01:05 coord: both Fable re-runs done. rvu2f APPROVE 0/0/3 (U2 merge: 3 of 3 APPROVE). rvnrdf APPROVE 0/3/4 (SER silently off; reflections' tail reach; SwapStem vs twins) + Tales hidden-key list lacks the 3 new rows; it disputes rvnrds' grass NRD gate (NearestBlocker returns without NRD_SUN): the helper fix round checks before changing. Every planned review is done; only r907fx still runs.
 
+- [ ] 12-10 01:30 coord (owner: coord): r907fx done (0ace26f5b pushed; both SHOULDs + 10.13; all builds / WARP / 36 mutants pass; 65 min, over budget from a build-slot wait while ATN gamed). AFTER THE RESTART: queue r907a_1209\g1_r907fx_job.ps1 on the restarted GPU chain. Delta re-checks rc907fxo / rc907fxs running (write as you go; read their review files if the restart cuts them).
+
 ## Working with ATN
 - Very short answers, short code comments. Deliver changed files as a zip in `C:\Users\arshi\Downloads` (game folder
   at the zip root). Never push upstream. ATN tests in game and sends `ReShade.log` (next to `Ryse.exe`).
