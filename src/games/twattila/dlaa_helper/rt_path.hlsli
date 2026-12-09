@@ -188,6 +188,11 @@ static const float REUSE_W_CLAMP = 10.f;      // a sample's weight at most this 
 #if !defined(CONTROL_TAIL_TODAY) && !defined(PATH_TAIL_SKY)
 #define PATH_TAIL_SKY
 #endif
+// R-575 (b) proven (R575-P1 B6 PARTIAL, R575-P2 B9, Nsight N2): the default at CONTACT_RANGE's 0.3 m;
+// CONTROL_SHORT_TODAY builds today's screen route for every first hit.
+#if !defined(CONTROL_SHORT_TODAY) && !defined(PATH_SHORT_RANGE)
+#define PATH_SHORT_RANGE 0.3
+#endif
 // The fidelity fixes' controls (11-26 wave 3; -D in a build of its own: a lab stem swap, the WARP tests, or a whole control
 // helper from build.ps1 with RENODX_TW_CONTROL_DEFINES, which it announces; one build A / B against the shipped one,
 // never a player's): CONTROL_TARGET_PAST_RANGE (X02, ReuseTarget), CONTROL_HISTORY_NO_DEPTH
