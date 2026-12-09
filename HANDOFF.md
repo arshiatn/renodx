@@ -1743,6 +1743,8 @@
 
 - 12-09 08:40 (real clock) coord: R-1600 FIX3 3fd9d74a (both MUSTs + all SHOULDs, c17a split 70 + 160, clean-room folder c17a_brief) -> Fable re-check fk1600r3.
 
+- 12-09 08:45 (real clock) coord: utils F1 / F2 FIX1 f34a37ba -> Opus + Sonnet re-checks; S0 table job (~54 min CPU) started.
+
 ## Working with ATN
 - Very short answers, short code comments. Deliver changed files as a zip in `C:\Users\arshi\Downloads` (game folder
   at the zip root). Never push upstream. ATN tests in game and sends `ReShade.log` (next to `Ryse.exe`).
