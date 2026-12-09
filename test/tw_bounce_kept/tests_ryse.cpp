@@ -148,7 +148,8 @@ int main() {
     context->CSSetShaderResources(0, 4, views.data());
     context->CSSetUnorderedAccessViews(1, 1, scene_view.GetAddressOf(), nullptr);
     context->CSSetConstantBuffers(0, 1, camera.GetAddressOf());
-    const twattila::light_bounce::LightBounceConstants constants = {.strength = 1.f, .scale = 2.f};
+    const LightBounceConstants constants = {.strength = 1.f, .radius = 1.f, .thickness = 0.5f, .steps = 8.f, .slices = 2.f,
+                                            .scale = 2.f, .history = 0.95f};
     bounce::Apply(context.Get(), constants, call >= 7);
     const std::array<ID3D11UnorderedAccessView*, 1> no_view = {};
     context->CSSetUnorderedAccessViews(1, 1, no_view.data(), nullptr);
