@@ -28,6 +28,10 @@ Texture2D<float> t_drawn_depth : register(t4);    // its depth (0: not written; 
 RWTexture2D<float4> t_rw_color : register(u0);
 RWTexture2D<float> t_rw_depth : register(u1);
 RWTexture2D<float2> t_rw_motion : register(u2);
+// A traced frame's motion census (anti_aliasing.hpp; unbound: none): the pixels whose motion the old code made non-finite
+// or mirrored, by cause, the ones past FP16 (stored as its largest finite: a count alone, motion.hlsli), and the ones
+// still non-finite at the guard (want 0).
+RWByteAddressBuffer t_rw_motion_census : register(u3);
 
 [numthreads(8, 8, 1)]
 void main(uint2 pixel : SV_DispatchThreadID)
@@ -47,12 +51,23 @@ void main(uint2 pixel : SV_DispatchThreadID)
 
   const float2 uv = (float2(pixel) + 0.5f) * g_aa_metrics.xy;
   float4 world = mul(float4(uv * float2(2.f, -2.f) + float2(-1.f, 1.f), depth, 1.f), g_taa_inverse_view_projection);
-  world /= world.w;
+  // A point at infinity (w 0: an infinite far plane's depth) projects as a direction: not divided (the projections'
+  // ratios below are the same either way).
+  if (world.w == 0.f) t_rw_motion_census.InterlockedAdd(0, 1u);
+  if (world.w != 0.f) world /= world.w;
   const float4 now = mul(world, g_taa_view_projection);
   const float4 before = mul(world, g_taa_previous_view_projection);
-  float2 motion = (before.xy / before.w - now.xy / now.w) * float2(0.5f, -0.5f) * g_aa_metrics.zw;
+  // Behind or on last frame's camera plane (w <= 0 there): not seen last frame, so a motion off the screen (no history)
+  // instead of a mirrored one (w < 0) or a non-finite one (w 0).
+  if (before.w <= 0.f) t_rw_motion_census.InterlockedAdd(4, 1u);
+  float2 motion = (before.xy / max(before.w, 1e-6f) - now.xy / now.w) * float2(0.5f, -0.5f) * g_aa_metrics.zw;
+  if (any(abs(motion) > MOTION_LARGEST)) t_rw_motion_census.InterlockedAdd(8, 1u);
   if (g_dlaa_debug.x == 3.f) motion = 0.f;  // the Debug View's No Camera Motion: the objects' own alone
   float2 object_motion;
-  if (ObjectMotionAt(t_object_motion, t_drawn_motion, t_drawn_depth, int2(pixel), depth, object_motion)) motion = object_motion;
+  if (ObjectMotionAt(t_object_motion, t_drawn_motion, t_drawn_depth, int2(pixel), depth, object_motion)) {
+    if (!all(isfinite(object_motion))) t_rw_motion_census.InterlockedAdd(12, 1u);
+    motion = object_motion;
+  }
+  if (!all(isfinite(motion))) t_rw_motion_census.InterlockedAdd(16, 1u);
   t_rw_motion[pixel] = (g_taa_reset == 0.f && all(isfinite(motion))) ? motion : 0.f;
 }

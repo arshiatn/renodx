@@ -23,6 +23,8 @@
 //    beside our helper (Off: read-only; On: Off only, never On written; read-only while perf_fix reads off; no helper:
 //    as before); heapfix.ini not written without the file or when it already reads the value (a missing key's default,
 //    a key with the value); Write's result: WRITTEN only when the file was written.
+// 7. A file grown between ForEachLine's size and its read (R-444; the exe's ReadFile import grows it once): refused,
+//    nothing visited; read again: every line.
 #include <windows.h>
 #include <aclapi.h>
 #include <algorithm>
@@ -34,6 +36,7 @@
 #include <optional>
 #include <sstream>
 #include <string>
+#include <utility>
 #include <vector>
 #include "src/games/twattila/start_files.hpp"
 
@@ -61,6 +64,18 @@ void WriteAll(const std::filesystem::path& file, std::string_view text) {
 const start_files::FileRow* Find(const std::vector<start_files::FileRow>& rows, std::string_view key) {
   const auto row = std::ranges::find(rows, key, &start_files::FileRow::key);
   return (row == rows.end() ? nullptr : &*row);
+}
+
+// 7. The exe's ReadFile imports point here: the next read first appends a line to `grow_before_read` (once).
+const wchar_t* grow_before_read = nullptr;
+// Volatile: else the optimizer may fold it to &ReadFile, a call through the patched slot (here again).
+decltype(&ReadFile) volatile real_read_file = nullptr;
+
+BOOL WINAPI GrowThenReadFile(HANDLE file, LPVOID buffer, DWORD size, LPDWORD read, LPOVERLAPPED overlapped) {
+  if (const wchar_t* grown = std::exchange(grow_before_read, nullptr); grown != nullptr) {
+    std::ofstream(grown, std::ios::binary | std::ios::app) << "b=2\n";
+  }
+  return real_read_file(file, buffer, size, read, overlapped);
 }
 
 }  // namespace
@@ -497,6 +512,39 @@ int main() {
           && !std::filesystem::exists(ini));
   }
   std::printf("6c. heapfix.ini writes ok\n");
+
+  // 7. R-444: a file grown between ForEachLine's size and its read is refused, not read as its first part.
+  {
+    auto* const image = reinterpret_cast<BYTE*>(GetModuleHandleW(nullptr));
+    const auto* const headers =
+        reinterpret_cast<const IMAGE_NT_HEADERS*>(image + reinterpret_cast<const IMAGE_DOS_HEADER*>(image)->e_lfanew);
+    int patched = 0;
+    for (auto* import = reinterpret_cast<const IMAGE_IMPORT_DESCRIPTOR*>(
+             image + headers->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_IMPORT].VirtualAddress);
+         import->Name != 0; ++import) {
+      for (auto* slot = reinterpret_cast<IMAGE_THUNK_DATA*>(image + import->FirstThunk); slot->u1.Function != 0;
+           ++slot) {
+        if (slot->u1.Function != reinterpret_cast<ULONG_PTR>(&ReadFile)) continue;
+        real_read_file = reinterpret_cast<decltype(&ReadFile)>(slot->u1.Function);
+        DWORD protection = 0;
+        VirtualProtect(&slot->u1.Function, sizeof(slot->u1.Function), PAGE_READWRITE, &protection);
+        slot->u1.Function = reinterpret_cast<ULONG_PTR>(&GrowThenReadFile);
+        VirtualProtect(&slot->u1.Function, sizeof(slot->u1.Function), protection, &protection);
+        ++patched;
+      }
+    }
+    CHECK(patched > 0);
+    std::vector<std::string> lines;
+    const auto keep = [&lines](std::string_view line) { lines.emplace_back(line); };
+    WriteAll(settings, "a=1\n");
+    grow_before_read = settings.c_str();
+    const bool read = start_files::ForEachLine(settings, keep);
+    CHECK(grow_before_read == nullptr && ReadAll(settings) == "a=1\nb=2\n");
+    CHECK(!read && lines.empty());
+    // Read again, not grown: the whole file.
+    CHECK(start_files::ForEachLine(settings, keep) && (lines == std::vector<std::string>{"a=1", "b=2"}));
+  }
+  std::printf("7. grown during the read ok\n");
 
   std::filesystem::remove_all(root);
   std::printf("tw_start_files: PASS\n");

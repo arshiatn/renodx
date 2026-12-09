@@ -1096,6 +1096,7 @@ void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchain* swap
       .guides = ray_reconstruction || (traced && rays.path_tracing),
       .upscaler = upscaling ? twattila::anti_aliasing::UpscalerOf(aa.method) + 1 : 0u,
       .ray_reconstruction = ray_reconstruction ? aa.ray_reconstruction_preset + 1 : 0u,
+      .reflection_distance_hint = aa.reflection_distance_hint,
       .frame_format = twattila::frame_generation::Format(),
       .frame_backend = aa.frame_backend,
       .width = display.width,
@@ -1208,7 +1209,7 @@ void ConfigureAddon() {
         .default_value = static_cast<float>(twattila::output_encoding::AUTO),
         .label = "Output",
         .section = "Output (Restart Required)",
-        .tooltip = "Auto: scRGB with Windows HDR on, else SDR (default).\n"
+        .tooltip = "Auto: HDR10 with Windows HDR on, else SDR (default).\n"
                    "HDR10: 10-bit. scRGB: 16-bit. SDR: displays without HDR.",
         .labels = {"HDR10", "scRGB", "SDR", "Auto"},
         .is_global = true,

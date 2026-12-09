@@ -4,6 +4,17 @@
 
 - Tested on one PC (AMD CPU, NVIDIA GPU): untested on other CPUs.
 
+## Dev, faster torch shadows (2026-12-08; built only, not stamped, not installed, not run in game)
+
+- Faster: Torch and Fire Shadows at Length 240 (the default) at 100% render scale and at DLSS Balanced, up to 1.6 ms at
+  4K (RTX 5090), and at every Length at 100% render scale. The shadows look the same. Other render scales unchanged.
+
+## Dev, camera jumps (2026-12-04; built only, not stamped, not installed, not run in game)
+
+- Fixed: after a camera jump (a minimap click, a unit card, a settlement picked from a list), TAA, DLAA /
+  DLSS, FSR, XeSS, Ray Reconstruction and frame generation start their history again, as their guides ask, instead of
+  blending the old view into the first frames. Normal camera moves and pans are unchanged.
+
 ## Dev, torch shadows under Ray Reconstruction (2026-11-28; built only, not stamped, not installed, not run in game)
 
 - Fixed: **torch and fire shadows under DLSS Ray Reconstruction with more than 1 ray a pixel** (Rays a Pixel) use

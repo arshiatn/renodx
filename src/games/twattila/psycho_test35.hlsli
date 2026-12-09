@@ -131,8 +131,12 @@ float3 custom_psycho35_ApplyAnchoredTonalGrading(
     const float3 weight = renodx::math::Select(squared > 0.f, exp2(1.f - rcp(squared)), 0.f);
     const float3 flat_distance = squared * distance * weight;
     const float3 flat_derivative = -weight * (3.f * squared + 2.f * log(2.f));
-    logarithmic_slope *= 1.f + graded * (1.f - shadow_contrast) * flat_derivative / (1.f + flat_distance);
-    graded *= pow(1.f + flat_distance, 1.f - shadow_contrast);
+    // A cone under 0 (beyond the spectral locus) stays as it is, kept out of the curve as the Contrast branch keeps it out
+    // of its own: its distance saturates at 1, which scaled it by 2^(1 - shadow_contrast) (x2 at 0, toward black; R-925).
+    const bool3 beyond_locus = graded < 0.f;
+    logarithmic_slope *= renodx::math::Select(beyond_locus, 1.f,
+                                              1.f + graded * (1.f - shadow_contrast) * flat_derivative / (1.f + flat_distance));
+    graded *= renodx::math::Select(beyond_locus, 1.f, pow(1.f + flat_distance, 1.f - shadow_contrast));
   }
   if (highlights != 1.f || shadows != 1.f) {
     const float inverse_range = 1.f / 7.f;

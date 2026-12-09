@@ -243,7 +243,14 @@ static bool MakeFrame(const std::vector<uint8_t>& code, Frame* frame) {
   }
   std::mt19937 rng(64 + shader_desc.InstructionCount);
   frame->binds.resize(shader_desc.BoundResources);
-  const std::vector<float> identity = {1.f, 0.f, 0.1f, 0.f, 0.f, 1.f, 0.f, 0.f, 0.f, 0.f, 1.f, 0.f, 0.1f, 0.05f, 0.3f, 1.f};
+  // A jittered perspective (registers: rows on column vectors; near 0.5, far 1000) and its inverse, the view identity
+  // (rvi_ MI7: the old identity-like matrix had x / y in its w column, which no perspective has).
+  constexpr float SX = 1.2f, SY = 1.6f, JX = 0.002f, JY = -0.003f, Z_NEAR = 0.5f, Z_FAR = 1000.f;
+  constexpr float A = Z_FAR / (Z_FAR - Z_NEAR), B = -Z_NEAR * Z_FAR / (Z_FAR - Z_NEAR);
+  const std::vector<float> perspective = {SX, 0.f, JX, 0.f, 0.f, SY, JY, 0.f, 0.f, 0.f, A, B, 0.f, 0.f, 1.f, 0.f};
+  const std::vector<float> inverse_perspective = {1.f / SX, 0.f, 0.f, -JX / SX, 0.f, 1.f / SY, 0.f, -JY / SY,
+                                                  0.f,      0.f, 0.f, 1.f,      0.f, 0.f,      1.f / B, -A / B};
+  const std::vector<float> identity = {1.f, 0.f, 0.f, 0.f, 0.f, 1.f, 0.f, 0.f, 0.f, 0.f, 1.f, 0.f, 0.f, 0.f, 0.f, 1.f};
   for (UINT index = 0; index < shader_desc.BoundResources; ++index) {
     reflection->GetResourceBindingDesc(index, &frame->binds[index]);
     const auto& bind = frame->binds[index];
@@ -268,9 +275,12 @@ static bool MakeFrame(const std::vector<uint8_t>& code, Frame* frame) {
         std::memcpy(buffer.bytes.data() + variable_desc.StartOffset + offset, integer ? static_cast<const void*>(&one) : static_cast<const void*>(&value), 4);
       }
     }
-    for (const char* matrix : {"view", "projection", "view_projection", "inv_view", "inv_projection", "inv_view_projection"}) {
-      buffer.Set(matrix, identity);
-    }
+    buffer.Set("view", identity);
+    buffer.Set("inv_view", identity);
+    buffer.Set("projection", perspective);
+    buffer.Set("view_projection", perspective);
+    buffer.Set("inv_projection", inverse_perspective);
+    buffer.Set("inv_view_projection", inverse_perspective);
     buffer.Set("camera_position", {0.f, 0.f, -0.5f});
     buffer.Set("g_vpos_texel_offset", {0.f});
     buffer.Set("g_viewport_origin", {0.f, 0.f});
@@ -419,6 +429,80 @@ static void Disassemble(const char* what, const std::vector<uint8_t>& code) {
 int main(int argc, char** argv) {
   if (argc < 3) return 2;
   const std::filesystem::path repo = argv[1], dumps = argv[2];
+  // The sites (CPU, no device; `sites` as the third argument: these alone): a contact march as Pharaoh's (40BE26E9,
+  // 1549C88A): its start's NDC from the pixel's uv, each step's uv projected back from the NDC plus a step, the depth's and
+  // the G-buffer flag's texel addresses (uv x each texture's resinfo) and an NDC made again from that uv.
+  // - rvi_ MI5: both texel addresses x the share (the base scaled the first alone: projected 1);
+  // - rvi_ MI7: the NDC made again from that uv (left in the view's units) not divided (the base divided it: ndc 2).
+  // The same march sampling the uv itself (a projected uv x the share in place): its NDC made again still divided.
+  // Its footprint (Pharaoh's 6C317272: a constant over max(width, height) of the depth's resinfo, through the inverse
+  // projection): over the share as an NDC (the base left it: its dither cells 1 / share times finer, every 33% pixel
+  // marching from another point than at 100%).
+  constexpr const char* CAMERA = R"(cbuffer camera_VS_PS : register(b1) {
+  float4x4 projection; float4x4 view_projection; float4x4 inv_projection; float4 g_screen_size; float4 g_viewport_dimensions;
+}
+Texture2D<float> t_depth : register(t0);
+Texture2D<uint> t_flags : register(t1);
+SamplerState s_point : register(s0);
+float4 main(float4 position : SV_Position) : SV_Target {
+  float2 ndc = position.xy * g_screen_size.zw * float2(2.f, -2.f) + float2(-1.f, 1.f);
+  float shade = 0.f;
+  [loop] for (int step = 0; step < 4; ++step) {
+    ndc += float2(0.01f, 0.02f);
+    const float2 uv = ndc * float2(0.5f, -0.5f) + 0.5f;
+)";
+  constexpr const char* TEXEL_ADDRESSES = R"(    uint w0, h0, w1, h1;
+    t_depth.GetDimensions(w0, h0);
+    t_flags.GetDimensions(w1, h1);
+    const float depth = t_depth.Load(int3(uv * float2(w0, h0), 0));
+    const float flag = (t_flags.Load(int3(uv * float2(w1, h1), 0)) & 128u) != 0u ? 0.5f : 1.f;
+)";
+  constexpr const char* SAMPLED = R"(    const float depth = t_depth.SampleLevel(s_point, uv, 0.f);
+    const float flag = 1.f;
+)";
+  constexpr const char* FOOTPRINT = R"(    const float depth = t_depth.SampleLevel(s_point, uv, 0.f);
+    const float flag = 1.f;
+    float fw, fh, levels;
+    t_depth.GetDimensions(0, fw, fh, levels);
+    shade += mul(float4(float2(6.f, 5.f) / max(fw, fh), depth, 1.f), inv_projection).x;
+)";
+  constexpr const char* AGAIN = R"(    const float4 view = mul(inv_projection, float4(uv * float2(2.f, -2.f) + float2(-1.f, 1.f), depth, 1.f));
+    shade += flag * view.z / view.w;
+  }
+  return float4(shade, ndc, 1.f);
+}
+)";
+  struct SiteCase {
+    const char* name;
+    const char* body;
+    uint32_t ndc;
+    uint32_t projected;
+  };
+  for (const SiteCase& site_case : {SiteCase{.name = "march, texel addresses", .body = TEXEL_ADDRESSES, .ndc = 1, .projected = 2},
+                                    SiteCase{.name = "march, sampled", .body = SAMPLED, .ndc = 2, .projected = 1},
+                                    SiteCase{.name = "march footprint", .body = FOOTPRINT, .ndc = 3, .projected = 1}}) {
+    const std::string source = std::string(CAMERA) + site_case.body + AGAIN;
+    ComPtr<ID3DBlob> blob, errors;
+    if (FAILED(D3DCompile(source.data(), source.size(), nullptr, nullptr, nullptr, "main", "ps_5_0", D3DCOMPILE_OPTIMIZATION_LEVEL3, 0,
+                          &blob, &errors))) {
+      std::printf("sites, %s: not compiled: FAIL\n%s\n", site_case.name, errors ? static_cast<const char*>(errors->GetBufferPointer()) : "");
+      ++failures;
+      continue;
+    }
+    const std::vector<uint8_t> code(static_cast<const uint8_t*>(blob->GetBufferPointer()),
+                                    static_cast<const uint8_t*>(blob->GetBufferPointer()) + blob->GetBufferSize());
+    const auto program = twattila::dxbc::Read(code);
+    const auto after = view_share_patch::Patch(code, view_share_patch::Reflect(code, program));
+    const auto before = view_share_base::Patch(code, view_share_base::Reflect(code, program));
+    const bool ok = after.ndc == site_case.ndc && after.projected == site_case.projected;
+    failures += ok ? 0 : 1;
+    std::printf("sites, %s: ndc %u, projected %u (want %u, %u; base %u, %u): %s\n", site_case.name, after.ndc, after.projected,
+                site_case.ndc, site_case.projected, before.ndc, before.projected, ok ? "ok" : "FAIL");
+  }
+  if (argc > 3 && std::string(argv[3]) == "sites") {
+    std::printf(failures == 0 ? "VIEW SHARE SITES ALL PASSED\n" : "VIEW SHARE SITES: %d FAILED\n", failures);
+    return failures == 0 ? 0 : 1;
+  }
   if (FAILED(D3D11CreateDevice(tw_test::Adapter().Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, &device, nullptr, &context))) return 1;
   D3D11_SAMPLER_DESC sampler_desc = {.Filter = D3D11_FILTER_MIN_MAG_MIP_POINT, .AddressU = D3D11_TEXTURE_ADDRESS_CLAMP,
                                      .AddressV = D3D11_TEXTURE_ADDRESS_CLAMP, .AddressW = D3D11_TEXTURE_ADDRESS_CLAMP, .MaxLOD = D3D11_FLOAT32_MAX};

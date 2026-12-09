@@ -30,6 +30,19 @@ sections 7-8.
     twin;
   - beta[7][3] + 0.001 / + 0.01 fail the beta check (6.7e-4 / 6.7e-3, bar 2e-6);
   - fade 0.08 fails the fade gate (0.20).
+- S2-0 (2026-12-07, `designs/d_vmf_s2s6_1207.md` D4 / F-M6): VM-1, each order's term clamped at 0, is adopted (ours;
+  nothing from the authors' notebook). Against S0's walk it moves no u >= 0.2 cell (<= 3e-5 pp; f by <= 1.8e-6 at T0's
+  points) and cuts the rms with 80 / 85 degrees from 14.8 % to 5.5 % (max 580 % to 82 %). VM-2 (`max(0, fm)`, no ramp:
+  a cell +2.5 pp) and VM-3 (our Eq. 3 sigma fit: +0.22 pp at r 0.05) failed the bar. T0p compares S0's unclamped model
+  with the twin's unclamped orders; T0w and the lobes use the clamp. The S2-0 run: `tools/tw/testbin/scratch/vmf20_1207`.
+- `VMF_MEDIAN_RHO` (0.99, S0's value kept by S2-0's far-depth sky test) is pinned: 0.99f, and r 0.1561 / 0.3903 at 40 /
+  100 %. Every `run.ps1` run first builds the test against a copy of `vmf_diffuse.h` with the constant + 0.001 and
+  requires that build's pin gate to fail. `-Cpu` runs the CPU gates only (`--cpu`: no shader compile, no device).
+- Provenance: adopted fit constants: none. VM-1 is structural: its shipped code adds only the clamps' `0.f`, and 0.384 /
+  0.342 were already on the line it replaced. `VMF_MEDIAN_RHO` 0.99 is S0's measured value, not a fit. The digit gate
+  (`designs/d_vmf_s2s6_1207.md` J-N2) on 8134fad44 passed on 12-08: the grep set is empty, and both controls pass
+  (positive: 3 notebook tokens x 3 spellings all hit; negative: 0 hits). The notebook was read only and nothing was
+  copied from it.
 
 ## Results (2026-11-24; twin / fxc WARP / dxc WARP; probe vs twin also on the RTX 5090, 2026-12-01)
 
@@ -38,8 +51,8 @@ sections 7-8.
 | erf (A-S 7.1.26) vs `std::erf`, [-6, 6] | <= 1e-6 (probe 2e-6); erf(0) = 0, erf(+-inf) = +-1 exactly | 4.1e-7 (twin); 2.7e-7 on the probe's inputs, all three; ends exact |
 | T0p twin vs S0's double model | relative <= 1e-4 | 1.0e-6 |
 | T0w twin vs the walk, per (r, c) | rms <= 3 % | 0.23-2.83 % (worst r 0.26, c 0.1, as S0) |
-| T2 reciprocity, u >= 0.1 | <= 1e-5 x max(R, 1) | 4.8e-7 / 4.6e-7 / 3.5e-7 |
-| T2 R in [0, 4] | | [0, 4] |
+| T2 reciprocity, u >= 0.1 | <= 1e-5 x max(R, 1) | 4.8e-7 / 4.6e-7 / 3.8e-7 |
+| T2 R in [0, 4] | | [0.012, 4] |
 | T2 denominator u_l sigma(-u_v) + u_v sigma(u_l), u in [1e-4, 1]^2, r in (0, 0.40] | >= 0.5 u_l u_v | min 0.6209 u_l u_v (r 0.40, u 1) |
 | T2 beta table vs S0's 80 check points | <= 2e-6 | 6.7e-7 |
 | T2 bond albedo with the beta table, r 0.005-0.40, base 0.05-0.95, R as shipped | within 1 % | max 0.20 % (0.20 % without the fade) |
@@ -49,8 +62,8 @@ sections 7-8.
 | T4 sigma across the Eq. 4 / 5 and 5 / 6 seams | absolute <= 0.02 | 0.0067 (alpha 0.25), 0.0168 (alpha 0.9) |
 | T4 R across each seam (r x (1 -+ 1e-4)), u >= 0.2, no blend | jump <= 0.03 per seam | Eq. 4 / 5: 0.0190; Eq. 5 / 6: 0.0250 (both at u 0.2, l.v -0.92, base 0.05); u >= 0.1: 0.064 / 0.048 |
 | T4 probe vs twin, every output | <= 1e-4 x max(\|twin\|, 1) | RTX 5090: fxc 1.43e-6, dxc 5.36e-6; WARP: fxc 6.0e-7, dxc 3.4e-5 |
-| fast: `VmfLobeFast` vs `VmfLobe` at base 0.5 | weighted rms <= 3 %, max <= 10 % (u >= 0.2) | <= 1.18 % / 4.5 % |
-| static | no warnings; no indexable temp / icb (fxc); no alloca / wave op / half (dxc 6.5 and 6.9) | clean; fxc 848 instruction slots for the probe (2 `VmfLobe` + `VmfLobeFast`); DXIL 16676 / 14704 bytes |
+| fast: `VmfLobeFast` vs `VmfLobe` at base 0.5 | weighted rms <= 3 %, max <= 10 % (u >= 0.2) | <= 1.31 % / 4.5 % |
+| static | no warnings; no indexable temp / icb (fxc); no alloca / wave op / half (dxc 6.5 and 6.9) | clean; fxc 852 instruction slots for the probe (2 `VmfLobe` + `VmfLobeFast`); DXIL 16764 / 14788 bytes |
 
 ## Controls (each must fail; all did)
 
@@ -67,3 +80,6 @@ sections 7-8.
 | Every beta + 0.001 (sensitivity) | WARP vs that twin, 1e-4 bar | 1.6e-3 |
 | Slider 50 % (rho 1) | T3 | R != 1, all three |
 | sigma(-u_v) - 0.001 (design R2.2 c) | T2 denominator >= 0.5 u_l u_v | min -8.97 u_l u_v (r 1e-8, u_l 4.7e-4, u_v 1e-4) |
+| No order clamp (VM-1, S2-0) | the twin against it, 1e-4 bar (the records reach the clamp) | 0.53 (twin, 12-07) |
+| | WARP / GPU vs that twin | ALL OK (vmf20_gpu.ps1, 12-08) |
+| `VMF_MEDIAN_RHO` + 0.001 (header copy, `run.ps1`) | the median pin | fails (r 0.15648 / 0.39121) |

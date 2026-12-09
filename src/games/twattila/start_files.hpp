@@ -37,8 +37,9 @@ inline bool StartsWithNoCase(std::string_view text, std::string_view prefix) {
 
 // Each line of `file` in order, cut at its first CR or LF (Sol's strcspn, S28 picker.c:83), to `visit` (none: no such
 // file). Binary: a 0x1A byte does not end the file. False, nothing visited: the file is there but was not read to its
-// end (not opened, for example held by another program, or a read that stopped early: a locked range, a lost share).
-// The proof is the byte count, not the stream's flags: the whole file in one read, its size from the same handle.
+// end (not opened, for example held by another program, or a read that stopped early: a locked range, a lost share),
+// or it grew after its size was taken. The proof is the byte count, not the stream's flags: the whole file in one read,
+// its size from the same handle, and no byte after it.
 template <typename Visit>
 bool ForEachLine(const std::filesystem::path& file, Visit visit) {
   std::ifstream stream(file, std::ios::binary | std::ios::ate);
@@ -51,7 +52,7 @@ bool ForEachLine(const std::filesystem::path& file, Visit visit) {
   std::string text(static_cast<size_t>(size), '\0');
   stream.seekg(0);
   stream.read(text.data(), static_cast<std::streamsize>(size));
-  if (stream.gcount() != size) return false;
+  if (stream.gcount() != size || stream.peek() != std::ifstream::traits_type::eof()) return false;
   for (size_t at = 0; at < text.size();) {
     const size_t end = std::min(text.find('\n', at), text.size());
     const std::string_view line(text.data() + at, end - at);

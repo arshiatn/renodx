@@ -353,6 +353,7 @@ std::atomic<AAMode> requested_mode = AAMode::OFF;
 std::atomic<uint32_t> preset = NVSDK_NGX_DLSS_Hint_Render_Preset_M;  // L looks the same in Ryse and costs more
 std::atomic<int> upscaler = twattila::dlaa_bridge::UPSCALER_DLSS;     // UPSCALERS' item
 std::atomic<int> ray_reconstruction = 0;                              // RAY_RECONSTRUCTION_CHOICES' item
+std::atomic_bool reflection_distance_hint = true;                     // upscaling.hpp BridgeUse's
 std::atomic<int> upscaling_debug_view = 0;                            // 1: the motion the upscaler gets (upscale_output)
 
 // The upscaler that runs: the item, with FSR in DLSS's place when DLSS could not start on this GPU (the helper's answer,
@@ -3372,6 +3373,7 @@ inline void UpdateHelper(reshade::api::swapchain* swapchain, upscaling::BridgeUs
   const bool reconstruct = active && use.ray_reconstruction != 0 && chosen == static_cast<int>(twattila::dlaa_bridge::UPSCALER_DLSS)
                            && reconstruction != 0;
   use.ray_reconstruction = reconstruct ? RAY_RECONSTRUCTION_PRESETS[reconstruction] + 1 : 0u;
+  use.reflection_distance_hint = reflection_distance_hint.load();
   use.guides = use.guides || reconstruct;
   use.upscaler = active ? static_cast<uint32_t>(chosen) + 1 : 0u;
   // FrameGenerationMultiplier 2-6, 0 Dynamic (frame_generation.hpp's 1), 1 off (Reflex alone).
@@ -3457,6 +3459,16 @@ inline void DrawAntiAliasing(bool advanced) {
       combo("Ray Reconstruction (Experimental)", "RayReconstruction", &ray_reconstruction, RAY_RECONSTRUCTION_CHOICES,
             "NVIDIA's denoiser for ray tracing in place of DLSS's usual model: less noise in everything ray-traced.\n"
             "Runs only while something is ray-traced. Needs nvngx_dlssd.dll next to nvngx_dlss.dll.");
+    }
+    if (nvidia_model && ray_reconstruction.load() != 0) {
+      if (bool enabled = reflection_distance_hint.load(); ImGui::Checkbox("Reflection Distance Hint", &enabled)) {
+        reflection_distance_hint.store(enabled);
+        reshade::set_config_value(nullptr, "Ryse AA", "ReflectionDistanceHint", enabled);
+      }
+      if (ImGui::IsItemHovered()) {
+        ImGui::SetTooltip("Without ray-traced reflections: tells Ray Reconstruction that reflections show the far distance.\n"
+                          "Steadier reflections while the camera moves.");
+      }
     }
     if (bool enabled = frame_generation.load(); ImGui::Checkbox("Frame generation (Experimental)", &enabled)) {
       frame_generation.store(enabled);
@@ -4105,6 +4117,9 @@ inline void Install(std::span<const uint8_t> vertex_code, std::span<const uint8_
   load_choice("FrameGenerationDebugView", &frame_debug_view, 3);
   // Tales' frame generation keys and limits.
   if (bool value = false; reshade::get_config_value(nullptr, "Ryse AA", "FrameGeneration", value)) frame_generation.store(value);
+  if (bool value = true; reshade::get_config_value(nullptr, "Ryse AA", "ReflectionDistanceHint", value)) {
+    reflection_distance_hint.store(value);
+  }
   if (uint32_t value = 2; reshade::get_config_value(nullptr, "Ryse AA", "FrameGenerationMultiplier", value)) {
     frame_multiplier.store(value <= 6 ? value : 2u);
   }

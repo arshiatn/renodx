@@ -1,7 +1,7 @@
 # Smooth Half-Size Particles and Attila's Particles at Half Resolution on the GPU (tests.cpp), once a game: Warhammer
 # III against its addon's shaders (build\twwarhammer3.include\embed) and the game's composite from the shader dump
 # (bin\cmd_Decompiler-1.3.16\dump_shader_twwarhammer3_pack\cso, not in the repository: without it the Warhammer III
-# test fails), Attila against its addon's (build32\twattila.include\embed).
+# test fails), Attila against its addon's (build32\twattila.include\embed; amd64: build\).
 # Build both addons first. Run as x86 and amd64; -Time also times the passes at 4K on the device the run uses.
 # The exe run holds a shared ticket of tools/tw's GPU lock, -Time the exclusive lock (-Lock: another lock file; '' =
 # the default gpu_job.lock ticket, not no lock). -Warp (or RENODX_TW_TEST_WARP=1): on WARP (CPU), no lock. -NoLock: the caller already holds the
@@ -16,9 +16,10 @@ $testBuild = Join-Path $repairRoot "build\tw_particle_history_test_$Architecture
 New-Item -ItemType Directory -Force -Path $testBuild | Out-Null
 Set-Location -LiteralPath $testBuild
 $triple = if ($Architecture -eq 'x86') { 'i686-pc-windows-msvc' } else { 'x86_64-pc-windows-msvc' }
+$archBuild = Join-Path $repairRoot $(if ($Architecture -eq 'x86') { 'build32' } else { 'build' })  # this arch's build (R-910)
 $games = @(
   @{ Name = 'wh3'; Define = '/DPARTICLE_TEST_WH3'; Include = "$repairRoot\build\twwarhammer3.include"; Arguments = @("$repairRoot\bin\cmd_Decompiler-1.3.16\dump_shader_twwarhammer3_pack\cso") },
-  @{ Name = 'attila'; Define = '/DPARTICLE_TEST_ATTILA'; Include = "$repairRoot\build32\twattila.include"; Arguments = @() }
+  @{ Name = 'attila'; Define = '/DPARTICLE_TEST_ATTILA'; Include = "$archBuild\twattila.include"; Arguments = @() }
 )
 foreach ($game in $games) {
   $exe = "particle_history_$($game.Name).exe"

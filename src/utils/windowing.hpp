@@ -13,6 +13,7 @@
 #include <shared_mutex>
 
 #include "./data.hpp"
+#include "./log.hpp"
 
 namespace renodx::utils::windowing {
 
@@ -230,17 +231,25 @@ static bool ApplyFakeFullscreen(HWND hwnd, uint32_t width, uint32_t height) {
   RECT desired_rect = {};
   if (!ComputeCenteredRect(monitor_rect, width, height, &desired_rect)) return false;
 
+  // Read before the removal: a border the game put back needs SWP_FRAMECHANGED to give the client area its size.
+  const bool was_borderless = IsBorderlessWindow(hwnd);
   RemoveWindowBorder(hwnd);
 
   RECT current_rect = {};
   if (GetWindowRect(hwnd, &current_rect) == FALSE) return false;
   const bool already_positioned =
-      IsBorderlessWindow(hwnd)
+      was_borderless
       && current_rect.left == desired_rect.left
       && current_rect.top == desired_rect.top
       && current_rect.right == desired_rect.right
       && current_rect.bottom == desired_rect.bottom;
-  if (already_positioned) return true;
+  if (already_positioned) {
+    renodx::utils::log::i("utils::windowing::ApplyFakeFullscreen(in place: ", width, "x", height, " at ", desired_rect.left, ",", desired_rect.top, ")");
+    return true;
+  }
+
+  RECT client_before = {};
+  TryGetClientRect(hwnd, &client_before);
 
   HWND foreground = GetForegroundWindow();
   const bool was_foreground = (foreground == hwnd);
@@ -256,12 +265,30 @@ static bool ApplyFakeFullscreen(HWND hwnd, uint32_t width, uint32_t height) {
     return false;
   }
 
-  if (IsIconic(hwnd) == TRUE) {
+  const bool restored = IsIconic(hwnd) == TRUE;
+  if (restored) {
     ShowWindow(hwnd, was_foreground ? SW_RESTORE : SW_SHOWNOACTIVATE);
   }
 
   UpdateWindow(hwnd);
-  SendMessage(hwnd, WM_SIZE, SIZE_RESTORED, MAKELPARAM(width, height));
+
+  // A SetWindowPos or ShowWindow on this input queue has finished here: DefWindowProc's WM_WINDOWPOSCHANGED already
+  // sent the game its WM_SIZE (or the game handled WM_WINDOWPOSCHANGED itself), and a client area that kept its size
+  // needs none. SWP_ASYNCWINDOWPOS posts the request to another queue's thread, and a game may refuse the size: only
+  // while the client area lacks the size is it sent here.
+  RECT client_after = {};
+  const bool client_has_size = TryGetClientRect(hwnd, &client_after)
+                               && client_after.right - client_after.left == static_cast<LONG>(width)
+                               && client_after.bottom - client_after.top == static_cast<LONG>(height);
+  renodx::utils::log::i(
+      "utils::windowing::ApplyFakeFullscreen(moved: window ", current_rect.left, ",", current_rect.top, " ",
+      current_rect.right - current_rect.left, "x", current_rect.bottom - current_rect.top,
+      ", client ", client_before.right - client_before.left, "x", client_before.bottom - client_before.top,
+      " -> ", client_after.right - client_after.left, "x", client_after.bottom - client_after.top,
+      ", borderless ", was_borderless, ", restored ", restored, ", WM_SIZE ", (client_has_size ? "skipped" : "sent"), ")");
+  if (!client_has_size) {
+    SendMessage(hwnd, WM_SIZE, SIZE_RESTORED, MAKELPARAM(width, height));
+  }
 
   return true;
 }
