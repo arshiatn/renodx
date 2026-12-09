@@ -2569,7 +2569,7 @@ void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchain* swap
                                     : twattila::attila64_plugin_link::BATTLE_STEP_DEFAULT),
           // Hidden until measured: no CORE_SPLIT write, so the plugin's ContactSplit key holds (a saved On waits too).
           (CONTACT_SPLIT_ROW_MEASURED ? std::optional<bool>(multithreaded_collisions_row != 0.f) : std::nullopt),
-          // Hidden until measured: no CORE_HAND_OVER_POINT write, so the plugin's HandOver key holds.
+          // Greyed out until measured: no CORE_HAND_OVER_POINT write, so the plugin's HandOver key holds.
           (twattila::attila64_plugin_link::HAND_OVER_ROW_MEASURED ? std::optional<bool>(battle_hand_over_row != 0.f)
                                                                    : std::nullopt));
     }
@@ -3858,7 +3858,9 @@ void ConfigureAddon() {
     // The toggle hides while the row cannot run (its key 0 in the plugin's ini, the game's code differs, a spot another
     // mod changes holds unknown bytes, or a newer plugin's state); its line says why. ours: a multiplayer battle keeps
     // the toggle, because that state lasts one battle and the player must reach Off from it (the hand-over point still
-    // refuses multiplayer). The graphics preset buttons leave the rows alone (not look settings).
+    // refuses multiplayer). The graphics preset buttons leave the rows alone (not look settings). A row its batch has not
+    // measured yet shows greyed out reading Off, with no status line (ATN 12-09: a reminder, not hidden): its saved
+    // value stays in the ini and waits, and nothing is written to the plugin for it.
     struct EngineRow {
       const char* key = nullptr;
       float* binding = nullptr;
@@ -3872,11 +3874,11 @@ void ConfigureAddon() {
       bool measured = false;
     };
     const auto add_engine_row = [&cpu_rows](const EngineRow& row) {
-      const auto status_shown = [row] {
-        return row.measured
-               && twattila::attila64_plugin_link::Result() == twattila::attila64_plugin_link::Found::READY
+      const auto lane_built = [row] {
+        return twattila::attila64_plugin_link::Result() == twattila::attila64_plugin_link::Found::READY
                && twattila::attila64_plugin_link::EngineLaneState(row.lane_shift) != 0;
       };
+      const auto status_shown = [row, lane_built] { return row.measured && lane_built(); };
       cpu_rows.insert(
           cpu_rows.end(),
           {
@@ -3887,12 +3889,14 @@ void ConfigureAddon() {
                   .default_value = row.default_value,
                   .label = row.label,
                   .section = CPU_SECTION,
-                  .tooltip = row.tooltip,
-                  .labels = {"Off", "On"},
-                  .is_visible = [row, status_shown] {
+                  .tooltip = std::string(row.tooltip) + (row.measured ? "" : "\nWaits for its in-game test."),
+                  // Not measured: both labels Off, so a saved On reads Off without being changed in the ini.
+                  .labels = {"Off", (row.measured ? "On" : "Off")},
+                  .is_enabled = [row] { return row.measured; },
+                  .is_visible = [row, lane_built] {
                     const uint32_t state = twattila::attila64_plugin_link::EngineLaneState(row.lane_shift);
-                    // NOT_USED_YET .. OFF and MULTIPLAYER: the states that can run (status_shown: not 0).
-                    return status_shown() && GameCodeRowShown(row.plugin_row)
+                    // NOT_USED_YET .. OFF and MULTIPLAYER: the states that can run (lane_built: not 0).
+                    return lane_built() && GameCodeRowShown(row.plugin_row)
                            && (state <= plugin::ENGINE_OFF || state == plugin::ENGINE_MULTIPLAYER);
                   },
               },
