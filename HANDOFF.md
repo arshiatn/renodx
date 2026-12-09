@@ -1570,10 +1570,17 @@
   Lobe: Reuse / Own reach roughness 0.3-0.75, P14 closer to the reference; default lobe only 0.733-0.75 -> ATN's look
   block R-840). [ ] r1600_1208 (R-1600 loader sorts study) running. [x] 20:2x R-1552 FIX1 READY 4 / 4 MUST (2e6fd866;
   re-check after the switch; ATN Q-A3 pool key shown or ini-only). [ ] alloc_1208 resumed for R-1595 v2 design.
-- [ ] 20:31 STOPPED for ATN's PC restart (the weekly limit had stopped them ~20:24): resume with SendMessage after the
+- [x] 20:31 STOPPED for ATN's PC restart (the weekly limit had stopped them ~20:24): resume with SendMessage after the
   restart, cap 4 Opus, no Fable until the account switch: pfx_1208 a244d7a67a48cbe60 (R-1597 / R-1598, mid-census, scratch
   only), r1599_1208 a81bc20be0fbf39fa (R-1599, early scratch only), r1600_1208 ab3e092d0119ad7b9 (R-1600, nothing on disk),
-  alloc_1208 ad735e3664d525d73 (R-1595 v2, nothing on disk). [ ] ATN Q-A3: soldier pool key shown or ini-only (pick: shown).
+  alloc_1208 ad735e3664d525d73 (R-1595 v2, nothing on disk). [x] ATN Q-A3: soldier pool key shown or ini-only (pick: shown) -> 12-09 ANSWERED: shown on the CPU page.
+- [x] 12-09 01:0x ATN: "Soldier pool and basically everything that we add, should be visible in the CPU page of our
+  addon." Q-A3 answered (d_r1552 8, sha b4dc577a); rule for every CPU key = R-1601 (CPU page audit; SpriteShadowBuild
+  is the known hidden feature key; test arms stay ini-only, coord's reading). Auto compact 450k: User variable set to 45;
+  [ ] ATN runs the settings.json line (gate hook blocks coord).
+- [ ] 12-09 01:05 RESUMED (cap 4 Opus, no Fable): pfx_1208 a244d7a67a48cbe60 (R-1597 / R-1598), r1599_1208
+  a81bc20be0fbf39fa (R-1599), r1600_1208 ab3e092d0119ad7b9 (R-1600), alloc_1208 ad735e3664d525d73 (R-1595 v2); each told
+  the CPU-page rule.
 
 ## Working with ATN
 - Very short answers, short code comments. Deliver changed files as a zip in `C:\Users\arshi\Downloads` (game folder
