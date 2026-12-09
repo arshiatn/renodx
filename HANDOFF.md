@@ -1857,6 +1857,8 @@
 
 - 12-09 18:27 coord: ATN PAUSE (Fable weekly 99 %, reset 00:00): NO new subagents and no resumed rounds until ATN says (~23:00). Running agents finish; the four Fable lanes (c9b, v3, c11b prep, c17a1) commit / push WIP and keep state files. Quiet block keeps running (scripts). The ordered start list for when the pause lifts is in the R-1542 row (coord 12-09 18:32): c10, c9a picks + fixes, c12b fixes + train phase 4, R-1546 code, c16b, c13 DR0 / c15 if their benches say so, reviews, c9c, c11b, c12c, v2, c17a2 / c17b, 512 / FMA preps, R-907 review; then G0, G0b, b11.
 
+- 12-09 18:31 coord: ATN: Faster Scenery List Sort ON for all 7 windows (R-1600); cs1 pair IN b11 (+18 min). Fable limit hit ~18:38: v3, c11b prep, c17a1 stopped (resume with SendMessage after 00:00 once ATN lifts the pause). Quiet block: B-1 PASS (c10 go), R-1556 C wins (c15 go), c12a S-K4 FAIL (asked ATN: K off per bar?), LOS + pb3 gates now skip dead 0-thread test exes, LOS re-queued. c12b Opus review APPROVE (3 SHOULD).
+
 ## Working with ATN
 - Very short answers, short code comments. Deliver changed files as a zip in `C:\Users\arshi\Downloads` (game folder
   at the zip root). Never push upstream. ATN tests in game and sends `ReShade.log` (next to `Ryse.exe`).
