@@ -315,7 +315,7 @@ inline constexpr std::array<float, 4> SOLDIER_HEIGHTS = {1.8f, 2.6f, 4.f, 3.f};
 // wait ends. Two atomics instead of the style guide's std::shared_mutex, one of the two cases where that rule does not
 // fit (the other: the scales, plugin_block.h), because of the bounded wait: an exclusive SRW acquire would hang at exit
 // behind a thread that died inside a callback, or behind a lock a callback takes. Close it before calling the game's
-// original.
+// original. (A third case is pending its timing: the fatigue memo's state, fatigue_memo.hpp.)
 struct CallbackScope {
   CallbackScope() noexcept {
     block.calls_in_flight.fetch_add(1);

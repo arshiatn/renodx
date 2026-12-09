@@ -37,6 +37,7 @@
 #include "battle_core.hpp"
 #include "battle_step.hpp"
 #include "cpu_isa.hpp"
+#include "fatigue_memo.hpp"
 #include "game_code.hpp"
 #include "hooks.hpp"
 #include "loader_api.h"
@@ -153,6 +154,8 @@ size_t sqrt_written = 0;
 bool sound_guard_in = false;
 // The line-of-sight lanes as init placed them (los_lanes.hpp), for the game-start check.
 los_lanes::Placement los_placement;
+// The fatigue memo's two sites as its hooks left them (fatigue_memo.hpp), for the game-start check.
+std::array<std::array<uint8_t, fatigue_memo::ENTRY_BYTES>, fatigue_memo::ENTRY_COUNT> memo_site_bytes = {};
 
 // The engine rows (battle_step.hpp, hand_over.hpp): each with its switch in core_wanted, its lane of engine_status,
 // and the check of the game code its reasoning stands on, at init and again at the game's start.
@@ -1165,6 +1168,125 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
       los_lanes::Install(*api, los_lanes::LANES, &los_placement);
     }
   }
+  // The fatigue memo (fatigue_memo.hpp), a piece of its own behind the game code row, which is final here, and the
+  // last taker of the loader's page in this init: a full page costs only the memo. Its two entry hooks are no sites of
+  // the row: nothing here refuses, applies or changes a row, and the row's loops never see them; left out, the game's
+  // own lookup runs. In order: the game's code as read (both sites, the held code); the hook of the tables' free, then
+  // the lookup's (a refused second hook leaves a free hook that only ends generations, and the lookup is never hooked
+  // without it); the lookup's original probed; the gate.
+  {
+    char why[96] = {};
+    if (values_int(INI_FATIGUE_MEMO, FATIGUE_MEMO_DEFAULT) == 0) {
+      std::snprintf(why, sizeof(why), "FatigueMemo 0");
+    } else if ((block.rows_applied & RowBit(ROW_GAME_CODE)) == 0) {
+      std::snprintf(why, sizeof(why), "game code row not applied");
+    } else if (!game_code_wanted) {
+      std::snprintf(why, sizeof(why), "FasterGameCpuCode 0");
+    } else if (const uint32_t changed =
+                   fatigue_memo::ChangedCode({fatigue_memo::ENTRY_SITES[fatigue_memo::ENTRY_TABLES_FREE].bytes.data(),
+                                              fatigue_memo::ENTRY_SITES[fatigue_memo::ENTRY_LOOKUP].bytes.data()});
+               changed != 0) {
+      std::snprintf(why, sizeof(why), "game code differs at %#x", changed);
+    }
+    for (size_t entry = 0; entry < fatigue_memo::ENTRY_COUNT && why[0] == '\0'; ++entry) {
+      const fatigue_memo::EntrySite& site = fatigue_memo::ENTRY_SITES[entry];
+      // The loader's answer is not taken on trust, as for a row's entry hook above.
+      void* original = api->hook(site.address, site.bytes.data(), fatigue_memo::ENTRY_BYTES, fatigue_memo::HOOKS[entry]);
+      const bool unchanged = std::memcmp(reinterpret_cast<const void*>(uintptr_t{site.address}), site.bytes.data(),
+                                         fatigue_memo::ENTRY_BYTES)
+                             == 0;
+      if (original == nullptr || unchanged) {
+        std::snprintf(why, sizeof(why), "%s at %#x",
+                      ((original == nullptr && unchanged) ? "no hook memory" : "bytes differ"), site.address);
+      } else {
+        fatigue_memo::state.originals[entry] = original;
+        std::memcpy(memo_site_bytes[entry].data(), reinterpret_cast<const void*>(uintptr_t{site.address}),
+                    fatigue_memo::ENTRY_BYTES);
+      }
+    }
+    const fatigue_memo::EntrySite& lookup = fatigue_memo::ENTRY_SITES[fatigue_memo::ENTRY_LOOKUP];
+    if (why[0] == '\0') {
+      // The running loader's original must answer as the game's lookup: the hook's copied bytes hold the lookup's
+      // `xor eax, eax`, whose result an empty table returns, so a trampoline that came back through rax would hand out
+      // its own jump target as a record. Tables in the game's layout with no record, one that matches, two with the
+      // second matching, and a key that matches none.
+      struct ProbeRecord {
+        uint32_t stat = 0;
+        float value = 0.f;
+        uint32_t fatigue = 0;
+      };
+      struct ProbeTable {
+        std::array<uint8_t, fatigue_memo::TABLE_COUNT> head = {};
+        uint32_t count = 0;
+        const ProbeRecord* const* records = nullptr;
+      };
+      static_assert(offsetof(ProbeTable, count) == fatigue_memo::TABLE_COUNT
+                    && offsetof(ProbeTable, records) == fatigue_memo::TABLE_RECORDS
+                    && offsetof(ProbeRecord, stat) == fatigue_memo::RECORD_STAT
+                    && offsetof(ProbeRecord, fatigue) == fatigue_memo::RECORD_FATIGUE);
+      struct ProbeCase {
+        ProbeTable table;
+        uint32_t fatigue = 0;
+        const ProbeRecord* expected = nullptr;
+      };
+      constexpr uint32_t PROBE_STAT = 24;
+      constexpr uint32_t PROBE_FATIGUE = 3;
+      const std::array<ProbeRecord, 2> records = {{{.stat = 9, .fatigue = PROBE_FATIGUE},
+                                                   {.stat = PROBE_STAT, .fatigue = PROBE_FATIGUE}}};
+      const std::array<const ProbeRecord*, 2> pointers = {&records[0], &records[1]};
+      const std::array<ProbeCase, 4> cases = {{
+          {.table = {.count = 0, .records = pointers.data()}, .fatigue = PROBE_FATIGUE, .expected = nullptr},
+          {.table = {.count = 1, .records = pointers.data() + 1}, .fatigue = PROBE_FATIGUE, .expected = &records[1]},
+          {.table = {.count = 2, .records = pointers.data()}, .fatigue = PROBE_FATIGUE, .expected = &records[1]},
+          {.table = {.count = 2, .records = pointers.data()}, .fatigue = PROBE_FATIGUE + 1, .expected = nullptr},
+      }};
+      const auto original =
+          reinterpret_cast<fatigue_memo::LookupFn>(fatigue_memo::state.originals[fatigue_memo::ENTRY_LOOKUP]);
+      for (uint32_t index = 0; index < cases.size() && why[0] == '\0'; ++index) {
+        if (const void* answer = original(&cases[index].table, cases[index].fatigue, PROBE_STAT);
+            answer != cases[index].expected) {
+          std::snprintf(why, sizeof(why), "the loader's original differs (%p for case %u)", answer, index);
+        }
+      }
+      // With a wrong original the gate alone is not enough (the hook passes calls on through that original): the
+      // game's bytes go back over the hook and the game's own lookup runs. No thread is in it: no game code has run.
+      if (why[0] != '\0') {
+        const bool put_back = api->patch(lookup.address, memo_site_bytes[fatigue_memo::ENTRY_LOOKUP].data(),
+                                         lookup.bytes.data(), fatigue_memo::ENTRY_BYTES)
+                                  != 0
+                              && std::memcmp(reinterpret_cast<const void*>(uintptr_t{lookup.address}),
+                                             lookup.bytes.data(), fatigue_memo::ENTRY_BYTES)
+                                     == 0;
+        if (!put_back) {
+          loader->log(
+              "renodx_attila64: fatigue memo: site %s %#x: its bytes could not be put back, lookups go "
+              "through an original that failed its probe",
+              lookup.word, lookup.address);
+        }
+      }
+    }
+    if (why[0] == '\0') {
+      fatigue_memo::state.on.store(true);
+      // Where the lookup's hook block and handler are, for a profiler's samples, and what is left of the loader's
+      // page behind that block: the page is one piece at an allocation's start, handed out front to back
+      // (loader_api.h), and the block starts at the original the loader returned (as in 1.3.28), so anything else
+      // reads as unknown.
+      const auto hook_block = reinterpret_cast<uintptr_t>(fatigue_memo::state.originals[fatigue_memo::ENTRY_LOOKUP]);
+      SYSTEM_INFO system_info = {};
+      GetSystemInfo(&system_info);
+      const uintptr_t page_used =
+          (hook_block + LOADER_HOOK_BYTES) - (hook_block & ~(uintptr_t{system_info.dwAllocationGranularity} - 1));
+      char page_left[24] = "unknown";
+      if (page_used <= LOADER_PAGE_BYTES) {
+        std::snprintf(page_left, sizeof(page_left), "%zu", LOADER_PAGE_BYTES - page_used);
+      }
+      loader->log("renodx_attila64: fatigue memo: on (%#x, %#x; block %p; handler %p; near page %s B left)",
+                  lookup.address, fatigue_memo::ENTRY_SITES[fatigue_memo::ENTRY_TABLES_FREE].address,
+                  reinterpret_cast<void*>(hook_block), fatigue_memo::HOOKS[fatigue_memo::ENTRY_LOOKUP], page_left);
+    } else {
+      loader->log("renodx_attila64: fatigue memo: off (%s)", why);
+    }
+  }
   if ((block.rows_applied & RowBit(ROW_SHADOW_MAP)) != 0) {
     if (shadow_sizes_written) {
       // The size at Max and High (Medium's is half), from the site's own float.
@@ -1398,6 +1520,17 @@ extern "C" __declspec(dllexport) void attila64_plugin_game_started(const LoaderA
                   sqrt_unchanged, sqrt_written, (slot_moved ? "moved" : "kept"));
     }
     loader->log("renodx_attila64: game started: sqrt sites %zu of %zu unchanged", sqrt_unchanged, sqrt_written);
+  }
+  // The fatigue memo's two sites as its hooks left them and the game code it stands on, once more, while its gate is
+  // set (after an "off" at init nothing of its is in to compare). A change clears the gate for good: the lookup's
+  // hook then passes every call on. No row changes with it.
+  if (fatigue_memo::state.on.load()) {
+    if (const uint32_t changed = fatigue_memo::ChangedCode({memo_site_bytes[fatigue_memo::ENTRY_TABLES_FREE].data(),
+                                                            memo_site_bytes[fatigue_memo::ENTRY_LOOKUP].data()});
+        changed != 0) {
+      fatigue_memo::state.on.store(false);
+      loader->log("renodx_attila64: fatigue memo: off at game start (game code differs at %#x)", changed);
+    }
   }
   // The hand-over row: what stands at the game's task fetch on this loader (census pkge_census_cs D2: the 1.3.28
   // loader hooks it). Logged only; the row has no site there.
