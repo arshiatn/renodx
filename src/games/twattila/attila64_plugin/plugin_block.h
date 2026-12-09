@@ -342,6 +342,9 @@ inline constexpr wchar_t INI_ENABLED[] = L"Enabled";
 inline constexpr wchar_t INI_RENDER_CORE[] = L"RenderCore";
 // A test key, 1 or more: the count of usable cores the contact split's helper cap uses in place of the CPU's.
 inline constexpr wchar_t INI_CONTACT_CORES[] = L"ContactCores";
+// A test key, 1..7: the PART_ bits of battle_step.hpp the contact split prefetches, of the build's PREFETCH_PARTS (the
+// bench's pair for one part); no key, or ContactPrefetch 0, changes nothing; any other value is said and changes nothing.
+inline constexpr wchar_t INI_CONTACT_PREFETCH_PARTS_ARM[] = L"ContactPrefetchPartsArm";
 // A test key: 1 prints the hand-over row's 1000-tick line, and its trace lines while the row's switch is on (the
 // bench's kinds, pkge_design.md 12.4); it changes nothing else.
 inline constexpr wchar_t INI_HAND_OVER_MEASURE[] = L"HandOverMeasure";
@@ -463,6 +466,10 @@ inline constexpr int PARALLEL_NODE_CLEARS_DEFAULT = 1;
 // is still checked, and in when its checks pass), any other number, or no key, prefetches. The add-on writes 0 or 1.
 inline constexpr wchar_t INI_LIST_WARM[] = L"ListWarm";
 inline constexpr int LIST_WARM_DEFAULT = 1;
+// Collision Prefetch for the next start, a whole number (ProfileInt): 0 prefetches nothing in the contact split row's
+// tick (the split itself stays as its switch says), any other number, or no key, prefetches. The add-on writes 0 or 1.
+inline constexpr wchar_t INI_CONTACT_PREFETCH[] = L"ContactPrefetch";
+inline constexpr int CONTACT_PREFETCH_DEFAULT = 1;
 inline constexpr wchar_t INI_SOUND_GUARD[] = L"SoundGuard";
 
 static_assert(std::ranges::find(ROW_INI_KEYS, nullptr) == std::end(ROW_INI_KEYS), "an install key for every row");

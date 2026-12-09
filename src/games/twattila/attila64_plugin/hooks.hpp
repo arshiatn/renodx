@@ -139,7 +139,6 @@ inline constexpr size_t TASK_BODY = 0x40;         // (0x354ca24)
 inline constexpr size_t BODY_LIST = 0x8;          // (0x354ca33)
 inline constexpr size_t LIST_ITEMS = 0x8;         // the instance pointers (0x354ca39)
 inline constexpr size_t SOLDIER_INSTANCE_BYTES = 0x108;  // the task copies its bytes 0x88..0xff
-inline constexpr size_t CACHE_LINE_BYTES = 64;
 
 inline constexpr size_t NODE_ENABLED_OFFSET = 0x28;             // a byte; the game returns at once when it is 0
 inline constexpr size_t VIEW_KIND_SLOT = 0x80 / sizeof(void*);  // the view's pass kind, a virtual
@@ -506,12 +505,8 @@ static ATTILA64_GAME_CALL void* ListWarmEntry(void* task) {
     void* list = battle_step::At<void*>(body, BODY_LIST);
     void* const* const instances = battle_step::At<void**>(list, LIST_ITEMS);
     for (uint32_t index = first; index < end; ++index) {
-      const auto instance = reinterpret_cast<uintptr_t>(instances[index]);
       // Each line the instance's bytes touch, once: 5 lines at 8-byte alignment, 6 at worst.
-      for (uintptr_t line = instance & ~uintptr_t{CACHE_LINE_BYTES - 1}; line < instance + SOLDIER_INSTANCE_BYTES;
-           line += CACHE_LINE_BYTES) {
-        PrefetchRead(reinterpret_cast<const void*>(line));
-      }
+      battle_step::PrefetchLines(instances[index], SOLDIER_INSTANCE_BYTES);
     }
   }
   [[clang::musttail]] return reinterpret_cast<TaskExecuteFn>(originals[LABEL_LIST_WARM_ENTRY])(task);

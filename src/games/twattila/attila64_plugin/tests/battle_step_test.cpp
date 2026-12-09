@@ -26,6 +26,7 @@
 // part did not run.
 
 #include <windows.h>
+#include <intrin.h>
 #include <xmmintrin.h>
 
 #include <algorithm>
@@ -36,6 +37,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <cwchar>
 #include <fstream>
 #include <functional>
 #include <initializer_list>
@@ -51,7 +53,40 @@
 #include <utility>
 #include <vector>
 
+#include "../../prefetch.hpp"
+
+#if !defined(CONTACT_BENCH)
+namespace twattila {
+
+// Every address the contact split prefetches while a case arms the recorder, in order. One thread writes it: a case
+// arms it for a tick of the step's thread alone and gives it room for that tick; a line past the room fails the case.
+static std::vector<uintptr_t> recorded_lines;
+static size_t recorded_count = 0;
+static bool recorder_armed = false;
+// The armed case's own step at every recorded line: it stands in for a second participant, on the recording thread.
+static void (*recorder_on_line)() noexcept = nullptr;
+static void RecordLine(const void* address) noexcept {
+  if (recorder_armed) {
+    if (recorded_count < recorded_lines.size()) {
+      recorded_lines[recorded_count] = reinterpret_cast<uintptr_t>(address);
+    }
+    ++recorded_count;
+    if (recorder_on_line != nullptr) {
+      recorder_on_line();
+    }
+  }
+  PrefetchRead(address);
+}
+
+}  // namespace twattila
+
+// The seam, as list_warm_test's: prefetch.hpp is in above, so its own function keeps its name; the row's source below
+// is the shipped one, only the name it calls is redirected to the recorder (which calls the real prefetch). Not in the
+// bench build: its cells time the shipped twattila::PrefetchRead.
+#define PrefetchRead RecordLine
+#endif
 #include "../hooks.hpp"
+#undef PrefetchRead
 #include "fake_loader.hpp"
 
 namespace {
@@ -85,7 +120,15 @@ inline constexpr size_t TABLE_SLOTS = 32;
 inline constexpr uintptr_t ANSWER_NOISE = 0x5a5a5a00;
 inline constexpr uintptr_t GAME_MALLOC = 0x525f10;
 inline constexpr uintptr_t GAME_FREE = 0x525fd0;
+// The contact bench's scattered worlds (CONTACT_BENCH): an object and its cell entries each take a slot of their own
+// behind the arena's bump part, in the order of `spread_slots`. Empty in every test: all memory is the bump's.
+inline constexpr size_t SPREAD_BASE = size_t{16} << 20;
+inline constexpr size_t SPREAD_SLOT_BYTES = 0x200;
+#if defined(CONTACT_BENCH)
+inline constexpr size_t ARENA_BYTES = SPREAD_BASE + (size_t{512} << 20);
+#else
 inline constexpr size_t ARENA_BYTES = size_t{128} << 20;
+#endif
 
 // Every fake object and every allocation of the code under test, front to back: one run's memory is the arena's bytes.
 uint8_t* arena = nullptr;
@@ -102,6 +145,9 @@ void* Take(size_t bytes) {
   arena_dirty = std::max(arena_dirty, arena_used);
   return taken;
 }
+
+std::vector<uint32_t> spread_slots;
+size_t spread_taken = 0;
 
 enum CallKind : uint8_t {
   CALL_SORT,
@@ -1566,7 +1612,15 @@ void NewContactScene(uint32_t object_capacity, uint32_t id_capacity) {
 // An enabled object at the list's end, of a class and with room for `cell_capacity` cell entries: flags, masks,
 // heights and the response's factors such that any neighbour of the same make within reach passes every filter.
 void* NewObject(void** table, uint32_t id, float x, float z, uint32_t cell_capacity) {
-  void* object = Take(OBJECT_BYTES);
+  const auto take = [](size_t bytes) {
+    if (spread_slots.empty() || bytes > SPREAD_SLOT_BYTES) return Take(bytes);
+    if (spread_taken == spread_slots.size()) {
+      std::printf("FAIL: the bench's spread slots are used up\n");
+      ExitProcess(1);
+    }
+    return static_cast<void*>(arena + SPREAD_BASE + (size_t{spread_slots[spread_taken++]} * SPREAD_SLOT_BYTES));
+  };
+  void* object = take(OBJECT_BYTES);
   At<void**>(object, 0) = table;
   At<void*>(object, OBJECT_ENVIRONMENT) = scene.environment;
   At<uint32_t>(object, 0x54) = UINT32_MAX;
@@ -1580,7 +1634,7 @@ void* NewObject(void** table, uint32_t id, float x, float z, uint32_t cell_capac
   for (const size_t factor : {0x9c, 0xa0, 0xa4, 0xa8}) {
     At<float>(object, factor) = 1.f;
   }
-  At<void*>(object, OBJECT_CELLS) = Take(cell_capacity * CELL_BYTES);
+  At<void*>(object, OBJECT_CELLS) = take(cell_capacity * CELL_BYTES);
   At<void**>(scene.manager, CONTACT_OBJECTS)[At<uint32_t>(scene.manager, CONTACT_OBJECT_COUNT)] = object;
   ++At<uint32_t>(scene.manager, CONTACT_OBJECT_COUNT);
   return object;
@@ -1804,6 +1858,8 @@ struct ContactShape {
   uint32_t big_objects = 0;  // with more cells than the row swaps
   uint32_t id_capacity = 8192;
   float radius_addition = 0.f;
+  float per_cell = 2.f;      // objects a grid cell
+  float radius_scale = 1.f;  // on every object's radius
 };
 // A random world: objects on a grid of unit cells, about two a cell, each in up to six cells around its own; every
 // byte the game's filters read takes each of its values somewhere.
@@ -1818,7 +1874,7 @@ void BuildContactWorld(std::mt19937_64* random, const ContactShape& shape) {
   };
   NewContactScene(shape.objects + 8, shape.id_capacity);
   *reinterpret_cast<float*>(CONTACT_RADIUS_ADDITION) = shape.radius_addition;
-  const uint32_t side = std::max<uint32_t>(1, static_cast<uint32_t>(std::sqrt(static_cast<float>(shape.objects) / 2.f)));
+  const uint32_t side = std::max<uint32_t>(1, static_cast<uint32_t>(std::sqrt(static_cast<float>(shape.objects) / shape.per_cell)));
   std::vector<void**> heads(size_t{side} * side);
   for (void**& head : heads) {
     head = NewHead();
@@ -1834,7 +1890,7 @@ void BuildContactWorld(std::mt19937_64* random, const ContactShape& shape) {
     }
     float x = unit() * static_cast<float>(side);
     float z = unit() * static_cast<float>(side);
-    const float radius = 0.15f + (unit() * 0.45f);
+    const float radius = (0.15f + (unit() * 0.45f)) * shape.radius_scale;
     const bool at_boundary = previous != nullptr && chance(shape.boundary_percent);
     if (at_boundary) {
       // Reach as the game adds it (with the addition on neither, one or both), then one float up or down.
@@ -3369,6 +3425,135 @@ void RunContactCases() {
              "N1 base / N2b: without the store, or with it from class H's path and the fence push, the tick is the game's");
     }
   }
+  // I-1 (b) (d_c1548_1208 6.1): every line the tick prefetches, in order, against this case's own list. The step's
+  // thread alone, so one thread records. The list is written from the design's byte ranges: in detect the object
+  // DETECT_AHEAD places on in the chunk (+0x00..+0x113), the cell entries of the one half as far on, and at every node
+  // of a walked chain the next node's record (+0x00..+0x33 and +0x8c) and the node behind it; in the apply the object
+  // APPLY_AHEAD places on (+0x54..+0x113) and the records of its first two kept nodes (+0x00..+0x8f), by the kept
+  // chain. The world: 511 pairs, then a middle object between two that are out of each other's reach, so its first
+  // kept node is the last of the thread's first node block; a second participant takes the block behind it (the
+  // recorder's step), so its second kept node is not the next node of the pool. Behind them objects that keep nothing,
+  // and one that does not walk. One recorded tick per part mask: every part (with the layout's checks), none, then
+  // each part alone, so a part whose test reads another bit, or not ContactState::prefetch_parts, records other lines;
+  // last the two detect parts (the bench pair's ContactPrefetchPartsArm=6): detect's lines alone, none in the apply.
+  // Not in the bench build: it has no recorder.
+#if !defined(CONTACT_BENCH)
+  {
+    constexpr uint32_t OBJECTS = 2304;
+    constexpr uint32_t MIDDLE = NODE_BLOCK_NODES - 1;
+    std::vector<void*> objects = NewPlainScene(OBJECTS);
+    for (uint32_t pair = 0; pair < (MIDDLE - 1) / 2; ++pair) {
+      MakeNeighbours(objects[2 * pair], objects[(2 * pair) + 1]);
+    }
+    for (const int side : {-1, 1}) {
+      void* const beside = objects[MIDDLE + side];
+      At<float>(beside, OBJECT_X) = At<float>(objects[MIDDLE], OBJECT_X) + (0.9f * static_cast<float>(side));
+      AddToCell(beside, At<void**>(At<void*>(objects[MIDDLE], OBJECT_CELLS), CELL_HEAD), 8);
+    }
+    constexpr uint32_t IDLE = 1500;
+    At<uint8_t>(objects[IDLE], 0x58) = 0;
+    KeepContactWorld();
+    contact_case = "prefetch lines";
+    const ContactOutcome game = RunContact(false);
+
+    const auto address = [](const void* object, size_t offset) { return reinterpret_cast<uintptr_t>(object) + offset; };
+    for (const uint32_t parts :
+         {PREFETCH_PARTS, 0u, PART_APPLY, PART_DETECT_OBJECTS, PART_DETECT_CHAIN, PART_DETECT_OBJECTS | PART_DETECT_CHAIN}) {
+      std::vector<uintptr_t> expected;
+      const auto lines = [&](uintptr_t first_byte, size_t bytes) {
+        for (uintptr_t line = (first_byte / 64) * 64; line < first_byte + bytes; line += 64) {
+          expected.push_back(line);
+        }
+      };
+      RestoreContactWorld();
+      for (uint32_t place = 0; place < OBJECTS; ++place) {
+        const uint32_t chunk_end = std::min(((place / CHUNK_OBJECTS) + 1) * CHUNK_OBJECTS, OBJECTS);
+        if ((parts & PART_DETECT_OBJECTS) != 0) {
+          if (place + DETECT_AHEAD < chunk_end) {
+            lines(address(objects[place + DETECT_AHEAD], 0), 0x114);
+          }
+          if (place + (DETECT_AHEAD / 2) < chunk_end) {
+            void* const near_object = objects[place + (DETECT_AHEAD / 2)];
+            expected.push_back(address(At<void*>(near_object, 0x108), 0x28));
+            if (At<uint32_t>(near_object, 0x110) > 1) {
+              expected.push_back(address(At<void*>(near_object, 0x108), 0x30 + 0x28));
+            }
+          }
+        }
+        if (place == IDLE || (parts & PART_DETECT_CHAIN) == 0) continue;
+        for (uint32_t cell = 0; cell < At<uint32_t>(objects[place], 0x110); ++cell) {
+          void* const entry = At<uint8_t*>(objects[place], 0x108) + (cell * 0x30);
+          for (const ContactNode* node = *At<ContactNode**>(entry, 0x28); node != nullptr; node = node->next) {
+            if (node->next == nullptr) continue;
+            lines(address(node->next->record, 0), 0x34);
+            expected.push_back(address(node->next->record, 0x8c));
+            expected.push_back(address(node->next->next, 0));
+          }
+        }
+      }
+      const size_t detect_lines = expected.size();
+
+      // The pool's node behind the first block's last: the middle object's second record if the apply took it by index.
+      contact_nodes[NODE_BLOCK_NODES] = {.record = scene.database};
+      twattila::recorded_lines.assign(size_t{OBJECTS} * 64, 0);
+      twattila::recorded_count = 0;
+      twattila::recorder_on_line = []() noexcept {
+        uint32_t first_block_taken = 1;
+        contact.next_block.compare_exchange_strong(first_block_taken, 2);
+      };
+      contact.prefetch_parts = parts;
+      twattila::recorder_armed = true;
+      const ContactOutcome row = RunContact(true);
+      twattila::recorder_armed = false;
+      twattila::recorder_on_line = nullptr;
+
+      for (uint32_t place = 0; (parts & PART_APPLY) != 0 && place + APPLY_AHEAD < OBJECTS; ++place) {
+        const ContactItem& ahead = contact_items[place + APPLY_AHEAD];
+        lines(address(objects[place + APPLY_AHEAD], 0x54), 0x114 - 0x54);
+        if (ahead.mode != CONTACT_FAST || ahead.node_count == 0) continue;
+        const ContactNode* kept = &contact_nodes[ahead.first_node];
+        for (uint32_t listed_record = 0; listed_record < 2 && kept != nullptr; ++listed_record) {
+          lines(address(kept->record, 0), 0x90);
+          kept = kept->next;
+        }
+      }
+      Expect(row.handled && Same(game, row), "prefetch lines: every recorded tick is the game's");
+      if (parts == PREFETCH_PARTS) {
+        const ContactItem& middle = contact_items[MIDDLE];
+        const ContactNode& first_kept = contact_nodes[MIDDLE];
+        Expect(contact.listed == (2 * ((MIDDLE - 1) / 2)) + 4 && middle.node_count == 2 && middle.first_node == MIDDLE
+                   && first_kept.next == &contact_nodes[2 * NODE_BLOCK_NODES]
+                   && first_kept.record == static_cast<uint8_t*>(objects[MIDDLE + 1]) + OBJECT_RECORD
+                   && first_kept.next->record == static_cast<uint8_t*>(objects[MIDDLE - 1]) + OBJECT_RECORD
+                   && contact_items[MIDDLE + APPLY_AHEAD].mode == CONTACT_FAST
+                   && contact_items[MIDDLE + APPLY_AHEAD].node_count == 0 && contact_items[IDLE].mode == CONTACT_IDLE,
+               "prefetch lines: the middle object's first kept node is its block's last and leads into another block; "
+               "an object that keeps nothing and one that does not walk are in the list");
+      }
+      const size_t recorded_kept = std::min(twattila::recorded_count, twattila::recorded_lines.size());
+      size_t first_other = 0;
+      while (first_other < expected.size() && first_other < recorded_kept
+             && twattila::recorded_lines[first_other] == expected[first_other]) {
+        ++first_other;
+      }
+      const bool lines_same = twattila::recorded_count == expected.size() && first_other == expected.size();
+      if (!lines_same) {
+        std::printf(
+            "  prefetch lines, parts %u: %zu recorded (room %zu), %zu expected (%zu in detect); at %zu "
+            "recorded %#zx, expected %#zx\n",
+            parts, twattila::recorded_count, twattila::recorded_lines.size(), expected.size(), detect_lines,
+            first_other, ((first_other < recorded_kept) ? twattila::recorded_lines[first_other] : 0),
+            ((first_other < expected.size()) ? expected[first_other] : 0));
+      }
+      Expect(lines_same,
+             "prefetch lines: each part mask's tick prefetches the case's own list of lines, in order, and no other");
+      Expect(parts != (PART_DETECT_OBJECTS | PART_DETECT_CHAIN)
+                 || (twattila::recorded_count == detect_lines && detect_lines != 0),
+             "prefetch lines: parts 6 (ContactPrefetchPartsArm=6) prefetch in detect and nothing in the apply");
+    }
+    contact.prefetch_parts = PREFETCH_PARTS;
+  }
+#endif
   RunRegionCases(base_scene);
   {
     const std::lock_guard lock(pool_mutex);
@@ -4093,6 +4278,465 @@ void RunContactByteChecks() {
   }
 }
 
+#if defined(CONTACT_BENCH)
+// The contact tick's micro-bench (R-1548; d_c1548_1208 6.2): the row's tick on a fake world of the replay's size, with
+// the shipped twattila::PrefetchRead. x87bench's rules [OURS: testbin\x87bench\x87bench.cpp Time]: the step's thread
+// pinned to one logical CPU at high priority, rdtsc and the performance counter around one tick, `repeats` x 2 samples
+// a cell in a new random order each repeat (forward, then backward), an A/A copy of the base cell, floor =
+// max(|median #1 - median #2|, IQR / 2 of either), a clock drift of at most 3 %.
+//   battle_step_bench.exe time [--cpu 14] [--repeats 16] [--out <dir>] [--elf <game ELF>]
+//   battle_step_bench.exe tune [--megabytes 0] [--per-cell <float>] [--radius-scale <float>] [--elf <game ELF>]
+// The tune command times nothing: the world's two counts, and the row against the game's pass on that world.
+// A replay tick of stress_test_log2 (the 12-06 batch's 1000-tick lines): what the bench world's tick must be near.
+inline constexpr uint32_t BENCH_OBJECTS = 47355;
+inline constexpr double BENCH_VISITED = 701725.0;
+inline constexpr double BENCH_LISTED = 38475.0;
+inline constexpr double BENCH_COUNT_BAND = 0.20;
+// The bench world's own shape values (d_c1548_1208_recheck4 S5): tuned on the two counts alone in `tune` runs, which
+// time nothing, and frozen here before the first timed run.
+inline constexpr float BENCH_PER_CELL = 5.2f;
+inline constexpr float BENCH_RADIUS_SCALE = 1.f;
+inline constexpr uint64_t BENCH_SEED = 0x1548;
+// The detect helpers' logical CPUs (three other cores of the step CPU's cache; none its SMT sibling), the CPU that
+// restores and reads the world before a tick, and where the task threads that take no task wait.
+inline constexpr std::array<uint32_t, 3> BENCH_HELPER_CPUS = {8, 10, 12};
+inline constexpr uint32_t BENCH_STAGE_CPU = 6;
+inline constexpr DWORD_PTR BENCH_IDLE_CPUS = 0xffff0000;
+inline constexpr uint32_t BENCH_GAME_CORES = 8;  // the replay's line: helpers 3, cores 8
+inline constexpr std::array<uint32_t, 6> BENCH_DISTANCES = {1, 2, 3, 4, 6, 8};
+inline constexpr uint32_t BENCH_JUDGED_MEGABYTES = 64;
+inline constexpr std::array<uint32_t, 3> BENCH_ARENAS = {0, BENCH_JUDGED_MEGABYTES, 512};  // 0: compact, in build order
+
+const wchar_t* ArgumentValue(int argc, wchar_t** argv, std::wstring_view name, const wchar_t* fallback) {
+  for (int index = 2; index + 1 < argc; ++index) {
+    if (name == argv[index]) return argv[index + 1];
+  }
+  return fallback;
+}
+
+struct BenchCell {
+  std::string name;
+  uint32_t megabytes = 0;
+  uint32_t helpers = 3;
+  uint32_t parts = 0;
+  uint32_t apply_ahead = 0;
+  uint32_t detect_ahead = 0;
+  std::vector<double> tick_ns;
+  std::vector<double> region_ns;
+  std::vector<double> tick_tsc;
+  uint64_t own_chunks = 0;
+  uint64_t chunks = 0;
+  uint32_t off_cpu = 0;
+  uint32_t not_handled = 0;
+  uint32_t other_work = 0;  // samples whose visited, listed or kept lists are not the arena's first tick's
+};
+// A tick's work without an address: the counts and every item's mode, counts and kept chain, records as arena offsets.
+struct BenchWork {
+  uint64_t visited = 0;
+  uint64_t listed = 0;
+  uint64_t kept_lists = 0;
+  bool operator==(const BenchWork&) const = default;
+};
+
+// The bench world in the arena: `megabytes` 0 in build order, else every object and its cell entries in a slot of
+// their own, in a fixed random order over that many megabytes behind the bump part.
+void BuildBenchWorld(uint32_t megabytes, float per_cell, float radius_scale) {
+  spread_slots.clear();
+  spread_taken = 0;
+  if (megabytes != 0) {
+    spread_slots.resize((size_t{megabytes} << 20) / SPREAD_SLOT_BYTES);
+    std::iota(spread_slots.begin(), spread_slots.end(), 0u);
+    std::mt19937_64 order(BENCH_SEED + megabytes);
+    std::shuffle(spread_slots.begin(), spread_slots.end(), order);
+  }
+  std::mt19937_64 random(BENCH_SEED);
+  BuildContactWorld(&random, {.objects = BENCH_OBJECTS, .per_cell = per_cell, .radius_scale = radius_scale});
+  spread_slots.clear();
+  if (megabytes != 0) {
+    if (arena_used > SPREAD_BASE) {
+      std::printf("FAIL: the bench world's bump part (%zu bytes) reaches the spread part\n", arena_used);
+      ExitProcess(1);
+    }
+    arena_used = SPREAD_BASE + (size_t{megabytes} << 20);
+    arena_dirty = arena_used;
+  }
+  KeepContactWorld();
+}
+
+int RunContactBench(int argc, wchar_t** argv) {
+  const bool tune = std::wstring_view(argv[1]) == L"tune";
+  const uint32_t cpu_index = static_cast<uint32_t>(std::wcstoul(ArgumentValue(argc, argv, L"--cpu", L"14"), nullptr, 10));
+  const uint32_t repeats = static_cast<uint32_t>(std::wcstoul(ArgumentValue(argc, argv, L"--repeats", L"16"), nullptr, 10));
+  const std::wstring out_dir = ArgumentValue(argc, argv, L"--out", L".");
+  const float per_cell = (tune ? std::wcstof(ArgumentValue(argc, argv, L"--per-cell", L"0"), nullptr) : 0.f);
+  const float radius_scale = (tune ? std::wcstof(ArgumentValue(argc, argv, L"--radius-scale", L"0"), nullptr) : 0.f);
+  const float used_per_cell = ((per_cell > 0.f) ? per_cell : BENCH_PER_CELL);
+  const float used_radius_scale = ((radius_scale > 0.f) ? radius_scale : BENCH_RADIUS_SCALE);
+
+  contact.code_read.store(true);
+  for (uint32_t index = 0; index < HELPER_COUNT; ++index) {
+    pool.emplace_back(&TaskThread, index);
+    SetThreadAffinityMask(pool.back().native_handle(),
+                          ((index < BENCH_HELPER_CPUS.size()) ? DWORD_PTR{1} << BENCH_HELPER_CPUS[index] : BENCH_IDLE_CPUS));
+  }
+  const HANDLE thread = GetCurrentThread();
+  SetPriorityClass(GetCurrentProcess(), HIGH_PRIORITY_CLASS);
+  SetThreadPriority(thread, THREAD_PRIORITY_HIGHEST);
+  const DWORD_PTR pinned = SetThreadAffinityMask(thread, DWORD_PTR{1} << cpu_index);
+  Sleep(1);
+  LARGE_INTEGER frequency{};
+  QueryPerformanceFrequency(&frequency);
+  const auto nanoseconds = [&](const LARGE_INTEGER& from, const LARGE_INTEGER& to) {
+    return static_cast<double>(to.QuadPart - from.QuadPart) * 1e9 / static_cast<double>(frequency.QuadPart);
+  };
+
+  // One tick of the kept world. The stage thread puts the world back and reads all of it once, on a core that takes
+  // no part: the tick then finds the world's lines in the shared cache and in no participant's own.
+  BenchWork last_work;
+  const auto run_sample = [&](BenchCell* cell, bool keep) {
+    contact.prefetch_parts = cell->parts;
+#if defined(CONTACT_BENCH_KNOBS)
+    APPLY_AHEAD = cell->apply_ahead;
+    DETECT_AHEAD = cell->detect_ahead;
+#endif
+    const QueueFields queue = ReadQueue();
+    std::thread stage([&] {
+      SetThreadAffinityMask(GetCurrentThread(), DWORD_PTR{1} << BENCH_STAGE_CPU);
+      RestoreContactWorld();
+      std::memcpy(static_cast<uint8_t*>(scene.task_manager) + TASK_MANAGER_HEAD, queue.list.data(), queue.list.size());
+      At<uint32_t>(scene.task_manager, TASK_MANAGER_INSIDE) = queue.inside;
+      volatile uint8_t read = 0;
+      for (size_t offset = 0; offset < arena_dirty; offset += CACHE_LINE_BYTES) {
+        read = arena[offset];
+      }
+    });
+    stage.join();
+    owner_calls.clear();
+    swapped_calls = 0;
+    game_memory.clear();
+    regions = 0;
+    step_lines.clear();
+    SetTaskThreads(cell->helpers);
+    const uint64_t visited_before = contact.visited;
+    const uint64_t listed_before = contact.listed;
+    const uint64_t region_before = contact.region_time;
+    const uint64_t own_chunks_before = contact.own_chunks;
+    const uint64_t chunks_before = contact.chunks;
+    const uint32_t passed_on_before = contact_passed_on;
+    const DWORD cpu_before = GetCurrentProcessorNumber();
+    in_tick = true;
+    LARGE_INTEGER counter_before{};
+    LARGE_INTEGER counter_after{};
+    QueryPerformanceCounter(&counter_before);
+    const uint64_t tsc_before = __rdtsc();
+    twattila::attila64_plugin::ContactEntry(scene.manager);
+    const uint64_t tsc_after = __rdtsc();
+    QueryPerformanceCounter(&counter_after);
+    const DWORD cpu_after = GetCurrentProcessorNumber();
+    in_tick = false;
+    WaitForTaskThreads();
+    RunQueuedTasks(0);
+    last_work = {.visited = contact.visited - visited_before, .listed = contact.listed - listed_before,
+                 .kept_lists = FNV_OFFSET_BASIS<uint64_t>};
+    const auto add = [&](const auto& field) {
+      last_work.kept_lists = Fnv1a(reinterpret_cast<const uint8_t*>(&field), sizeof(field), last_work.kept_lists);
+    };
+    for (uint32_t place = 0; place < At<uint32_t>(scene.manager, CONTACT_OBJECT_COUNT); ++place) {
+      const ContactItem& item = contact_items[place];
+      add(item.mode);
+      add(item.node_count);
+      add(item.mark_count);
+      add(item.hint_key);
+      const ContactNode* node = ((item.node_count != 0) ? &contact_nodes[item.first_node] : nullptr);
+      for (uint32_t kept = 0; kept < item.node_count; ++kept) {
+        add(node->kind);
+        add(node->id);
+        const ptrdiff_t record_place = static_cast<uint8_t*>(node->record) - arena;
+        add(record_place);
+        node = node->next;
+      }
+    }
+    if (!keep) return;
+    cell->tick_ns.push_back(nanoseconds(counter_before, counter_after));
+    cell->tick_tsc.push_back(static_cast<double>(tsc_after - tsc_before));
+    cell->region_ns.push_back(static_cast<double>(
+        std::chrono::duration_cast<std::chrono::nanoseconds>(
+            std::chrono::steady_clock::duration(static_cast<std::chrono::steady_clock::rep>(contact.region_time - region_before)))
+            .count()));
+    cell->own_chunks += contact.own_chunks - own_chunks_before;
+    cell->chunks += contact.chunks - chunks_before;
+    cell->off_cpu += ((cpu_before != cpu_index || cpu_after != cpu_index) ? 1 : 0);
+    cell->not_handled += ((contact_passed_on != passed_on_before) ? 1 : 0);
+  };
+  // The core's speed, from a multiply chain of a fixed length [OURS: in place of x87bench's assembly loop].
+  const auto core_speed = [&] {
+    std::array<double, 5> speeds = {};
+    for (double& speed : speeds) {
+      LARGE_INTEGER counter_before{};
+      LARGE_INTEGER counter_after{};
+      QueryPerformanceCounter(&counter_before);
+      volatile uint64_t chain = 1;
+      uint64_t value = chain;
+      for (uint32_t turn = 0; turn < (1u << 22); ++turn) {
+        value = (value * 6364136223846793005ull) + 1442695040888963407ull;
+      }
+      chain = value;
+      QueryPerformanceCounter(&counter_after);
+      speed = 1e9 / nanoseconds(counter_before, counter_after);
+    }
+    std::ranges::sort(speeds);
+    return speeds[2];
+  };
+  const auto quantile = [](std::vector<double> values, double place) {
+    std::ranges::sort(values);
+    return values[static_cast<size_t>((place * static_cast<double>(values.size() - 1)) + 0.5)];
+  };
+  // The world's own start for a cell set: the row's state as at the game's start with the replay's core count, the
+  // game's pass against the row once (the cells' results are the game's), then two ticks so the order hints are the
+  // steady ones. Returns the steady tick's work.
+  bool worlds_same_as_game = true;
+  std::string active_line;
+  const auto start_world = [&](uint32_t megabytes, bool against_game) {
+    BuildBenchWorld(megabytes, used_per_cell, used_radius_scale);
+    if (against_game) {
+      contact_case = "bench world";
+      const ContactOutcome game = RunContact(false);
+      const ContactOutcome row = RunContact(true, 3);
+      worlds_same_as_game = worlds_same_as_game && row.handled && Same(game, row);
+    }
+    FreshContact();
+    contact.cores_key.store(BENCH_GAME_CORES);
+    BenchCell warm = {.megabytes = megabytes, .parts = 0, .apply_ahead = 1, .detect_ahead = 1};
+    run_sample(&warm, false);
+    for (const std::string& line : step_lines) {
+      if (line.find("contact split: active") != std::string::npos) {
+        active_line = line;
+      }
+    }
+    run_sample(&warm, false);
+    run_sample(&warm, false);
+    return last_work;
+  };
+  const auto counts_in_band = [](const BenchWork& work) {
+    return std::fabs((static_cast<double>(work.visited) / BENCH_VISITED) - 1.0) <= BENCH_COUNT_BAND
+           && std::fabs((static_cast<double>(work.listed) / BENCH_LISTED) - 1.0) <= BENCH_COUNT_BAND;
+  };
+
+  if (tune) {
+    const uint32_t megabytes = static_cast<uint32_t>(std::wcstoul(ArgumentValue(argc, argv, L"--megabytes", L"0"), nullptr, 10));
+    const BenchWork work = start_world(megabytes, megabytes <= BENCH_JUDGED_MEGABYTES);
+    std::printf("tune: arena %u MB, per cell %g, radius scale %g: visited %llu (replay %.0f, %+.1f %%), listed %llu (replay %.0f, %+.1f %%), "
+                "kept lists %#llx; %s; the row against the game's pass: %s\n",
+                megabytes, double{used_per_cell}, double{used_radius_scale}, work.visited, BENCH_VISITED,
+                ((static_cast<double>(work.visited) / BENCH_VISITED) - 1.0) * 100.0, work.listed, BENCH_LISTED,
+                ((static_cast<double>(work.listed) / BENCH_LISTED) - 1.0) * 100.0, work.kept_lists,
+                (counts_in_band(work) ? "both counts in the band" : "OUT of the +-20 % band"),
+                ((megabytes > BENCH_JUDGED_MEGABYTES) ? "not run" : (worlds_same_as_game ? "same" : "DIFFERS")));
+    std::printf("tune: %s\n", active_line.c_str());
+    ExitProcess((counts_in_band(work) && worlds_same_as_game) ? 0 : 1);
+  }
+
+  // The cells. Screen pass (CONTACT_BENCH_KNOBS): distances and parts from here. Confirm pass (CONTACT_BENCH_PARTS):
+  // the build's own constants, this exe's one cell and its A/A copy.
+  std::vector<BenchCell> cells;
+  for (const uint32_t megabytes : BENCH_ARENAS) {
+    const std::string arena_name = ((megabytes == 0) ? "compact" : std::to_string(megabytes) + " MB");
+    const auto add_cell = [&](const std::string& name, uint32_t helpers, uint32_t parts, uint32_t apply_ahead,
+                              uint32_t detect_ahead) {
+      cells.push_back({.name = name + " | " + arena_name, .megabytes = megabytes, .helpers = helpers, .parts = parts,
+                       .apply_ahead = apply_ahead, .detect_ahead = detect_ahead});
+    };
+#if defined(CONTACT_BENCH_KNOBS)
+    add_cell("C0 #1", 3, 0, 1, 1);
+    add_cell("C0 #2", 3, 0, 1, 1);
+    if (megabytes == 0) continue;
+    if (megabytes == BENCH_JUDGED_MEGABYTES) {
+      add_cell("C0-1t", 0, 0, 1, 1);
+    }
+    for (const uint32_t distance : BENCH_DISTANCES) {
+      add_cell("C1(" + std::to_string(distance) + ")", 3, PART_APPLY, distance, 1);
+    }
+    for (const uint32_t distance : BENCH_DISTANCES) {
+      add_cell("C2a(" + std::to_string(distance) + ")", 3, PART_DETECT_OBJECTS, 1, distance);
+    }
+    add_cell("C2b", 3, PART_DETECT_CHAIN, 1, 1);
+#else
+    char cell_name[64];
+    std::snprintf(cell_name, sizeof(cell_name), "parts %u (apply %u, detect %u)", PREFETCH_PARTS, APPLY_AHEAD, DETECT_AHEAD);
+    add_cell(std::string(cell_name) + " #1", 3, PREFETCH_PARTS, APPLY_AHEAD, DETECT_AHEAD);
+    add_cell(std::string(cell_name) + " #2", 3, PREFETCH_PARTS, APPLY_AHEAD, DETECT_AHEAD);
+#endif
+  }
+
+  std::mt19937 order_random(1548);
+  std::vector<double> clock = {core_speed()};
+  std::vector<std::pair<uint32_t, BenchWork>> arena_work;
+  bool counts_right = true;
+  for (const uint32_t megabytes : BENCH_ARENAS) {
+    // The game's pass against the row on the two smaller worlds (the 512 MB one would hold three copies of itself).
+    const BenchWork steady = start_world(megabytes, megabytes <= BENCH_JUDGED_MEGABYTES);
+    arena_work.emplace_back(megabytes, steady);
+    counts_right = counts_right && counts_in_band(steady);
+    std::vector<BenchCell*> own;
+    for (BenchCell& cell : cells) {
+      if (cell.megabytes == megabytes) {
+        own.push_back(&cell);
+      }
+    }
+    for (BenchCell* cell : own) {
+      run_sample(cell, false);
+      cell->other_work += ((last_work == steady) ? 0 : 1);
+    }
+    for (uint32_t repeat = 0; repeat < repeats; ++repeat) {
+      std::ranges::shuffle(own, order_random);
+      for (uint32_t pass = 0; pass < 2; ++pass) {
+        for (BenchCell* cell : own) {
+          run_sample(cell, true);
+          cell->other_work += ((last_work == steady) ? 0 : 1);
+        }
+        std::ranges::reverse(own);
+      }
+    }
+    clock.push_back(core_speed());
+  }
+
+  CreateDirectoryW(out_dir.c_str(), nullptr);
+  std::FILE* samples = nullptr;
+  _wfopen_s(&samples, (out_dir + L"\\samples.tsv").c_str(), L"w");
+  std::FILE* summary = nullptr;
+  _wfopen_s(&summary, (out_dir + L"\\summary.txt").c_str(), L"w");
+  if (samples == nullptr || summary == nullptr) {
+    std::printf("FAIL: cannot write samples.tsv / summary.txt into --out\n");
+    ExitProcess(1);
+  }
+  std::fprintf(samples, "cell\tsample\ttick_ns\tregion_ns\ttick_tsc\n");
+  for (const BenchCell& cell : cells) {
+    for (size_t sample = 0; sample < cell.tick_ns.size(); ++sample) {
+      std::fprintf(samples, "%s\t%zu\t%.0f\t%.0f\t%.0f\n", cell.name.c_str(), sample, cell.tick_ns[sample],
+                   cell.region_ns[sample], cell.tick_tsc[sample]);
+    }
+  }
+  std::fclose(samples);
+  const auto say = [&](const char* format, auto... arguments) {
+    std::printf(format, arguments...);
+    std::fprintf(summary, format, arguments...);
+  };
+  const auto [clock_low, clock_high] = std::ranges::minmax(clock);
+  const bool clock_right = (clock_high / clock_low) <= 1.03;
+  uint32_t off_cpu = 0;
+  uint32_t not_handled = 0;
+  uint32_t other_work = 0;
+  for (const BenchCell& cell : cells) {
+    off_cpu += cell.off_cpu;
+    not_handled += cell.not_handled;
+    other_work += cell.other_work;
+  }
+  say("battle_step_bench time: prefetch: shipped twattila::PrefetchRead; build %s; logical CPU %u (pin %s, %u samples off "
+      "it), helpers on CPUs 8 / 10 / 12, stage CPU %u; clock drift %.2f %% (%s); %u repeats x 2 samples\n",
+#if defined(CONTACT_BENCH_KNOBS)
+      "knobs (screen pass)",
+#else
+      "constants (confirm pass)",
+#endif
+      cpu_index, ((pinned != 0) ? "ok" : "FAILED"), off_cpu, BENCH_STAGE_CPU, ((clock_high / clock_low) - 1.0) * 100.0,
+      (clock_right ? "ok" : "OVER 3 %"), repeats);
+  say("world: %u objects, seed %#llx, per cell %g, radius scale %g; %s\n", BENCH_OBJECTS, BENCH_SEED,
+      double{BENCH_PER_CELL}, double{BENCH_RADIUS_SCALE}, active_line.c_str());
+  for (const auto& [megabytes, work] : arena_work) {
+    say("work | %s: visited %llu, listed %llu, kept lists %#llx (replay tick: %.0f / %.0f; band +-20 %%: %s)\n",
+        ((megabytes == 0) ? "compact" : (std::to_string(megabytes) + " MB").c_str()), work.visited, work.listed,
+        work.kept_lists, BENCH_VISITED, BENCH_LISTED, (counts_in_band(work) ? "in" : "OUT"));
+  }
+  // The kept lists hold arena offsets, which differ between a compact and a scattered world: the counts are compared.
+  const bool work_same_in_every_arena =
+      std::ranges::all_of(arena_work, [&](const auto& entry) {
+        return entry.second.visited == arena_work.front().second.visited
+               && entry.second.listed == arena_work.front().second.listed;
+      });
+  // Per arena: the base cell's two copies give the floor; every cell against the first copy.
+  std::array<double, BENCH_ARENAS.size()> base_median = {};
+  std::array<double, BENCH_ARENAS.size()> floors = {};
+  for (size_t arena_index = 0; arena_index < BENCH_ARENAS.size(); ++arena_index) {
+    std::vector<const BenchCell*> own;
+    for (const BenchCell& cell : cells) {
+      if (cell.megabytes == BENCH_ARENAS[arena_index]) {
+        own.push_back(&cell);
+      }
+    }
+    const double first = quantile(own[0]->tick_ns, 0.5);
+    double floor = std::fabs(first - quantile(own[1]->tick_ns, 0.5));
+    for (const BenchCell* copy : {own[0], own[1]}) {
+      floor = std::max(floor, 0.5 * (quantile(copy->tick_ns, 0.75) - quantile(copy->tick_ns, 0.25)));
+    }
+    base_median[arena_index] = first;
+    floors[arena_index] = floor;
+    say("\n[%s] base %.1f us a tick; A/A floor %.1f us (a difference counts only above it)\n",
+        own[0]->name.substr(own[0]->name.find(" | ") + 3).c_str(), first / 1e3, floor / 1e3);
+    say("  %-34s %10s %10s %8s %10s %10s %8s %6s %6s\n", "cell", "tick us", "- base us", "%", "region us", "rest us",
+        "IQR us", "own %", "work");
+    for (const BenchCell* cell : own) {
+      std::vector<double> rest;
+      for (size_t sample = 0; sample < cell->tick_ns.size(); ++sample) {
+        rest.push_back(cell->tick_ns[sample] - cell->region_ns[sample]);
+      }
+      const double median = quantile(cell->tick_ns, 0.5);
+      say("  %-34s %10.1f %+10.1f %+8.2f %10.1f %10.1f %8.1f %6llu %6s\n", cell->name.substr(0, cell->name.find(" | ")).c_str(),
+          median / 1e3, (median - first) / 1e3, ((median / first) - 1.0) * 100.0, quantile(cell->region_ns, 0.5) / 1e3,
+          quantile(rest, 0.5) / 1e3, (quantile(cell->tick_ns, 0.75) - quantile(cell->tick_ns, 0.25)) / 1e3,
+          ((cell->chunks != 0) ? (cell->own_chunks * 100) / cell->chunks : 0),
+          ((cell->other_work == 0 && cell->not_handled == 0) ? "same" : "OTHER"));
+    }
+  }
+  // The arena's own validity (d_c1548_1208_recheck4 S4, design 6.2): C0, the same world scattered over the judged arena,
+  // is slower than in build order by more than the floor, else the arena does not miss. Judged only by an exe whose
+  // base cell is C0 (the screen pass's, the C0 confirm cell's): a prefetching cell may close the gap, so the other
+  // confirm cells record it.
+  const double arena_floor = std::max(floors[0], floors[1]);
+  const bool arena_judged = cells.front().parts == 0;
+  const bool arena_misses = base_median[1] - base_median[0] > arena_floor;
+  say("\narena: %s at %u MB %.1f us against compact %.1f us, floor %.1f us: %s\n",
+      cells.front().name.substr(0, cells.front().name.find(" | ")).c_str(), BENCH_JUDGED_MEGABYTES, base_median[1] / 1e3,
+      base_median[0] / 1e3, arena_floor / 1e3,
+      (arena_judged ? (arena_misses ? "the judged arena misses (valid)" : "NO difference beyond the floor (INVALID)")
+                    : "recorded, not judged (C0's run judges the arena)"));
+#if defined(CONTACT_BENCH_KNOBS)
+  // The distance rule, fixed before data (d_c1548_1208 4): the smallest distance whose median is within the floor of
+  // the best median in the judged arena.
+  for (const char* part : {"C1(", "C2a("}) {
+    double best = 0.0;
+    for (const BenchCell& cell : cells) {
+      if (cell.megabytes == BENCH_JUDGED_MEGABYTES && cell.name.starts_with(part)) {
+        const double median = quantile(cell.tick_ns, 0.5);
+        best = ((best == 0.0) ? median : std::min(best, median));
+      }
+    }
+    for (const BenchCell& cell : cells) {
+      if (cell.megabytes == BENCH_JUDGED_MEGABYTES && cell.name.starts_with(part)
+          && quantile(cell.tick_ns, 0.5) <= best + floors[1]) {
+        const double median = quantile(cell.tick_ns, 0.5);
+        say("screen %s: distance of %s, %.1f us (best %.1f us), base %.1f us, floor %.1f us: %s\n", part,
+            cell.name.substr(0, cell.name.find(" | ")).c_str(), median / 1e3, best / 1e3, base_median[1] / 1e3, floors[1] / 1e3,
+            ((median < base_median[1] - floors[1]) ? "below the base beyond the floor"
+             : ((median > base_median[1] + floors[1]) ? "SLOWER beyond the floor" : "within the floor")));
+        break;
+      }
+    }
+  }
+#endif
+  const bool valid = pinned != 0 && off_cpu == 0 && clock_right && not_handled == 0 && other_work == 0 && counts_right
+                     && work_same_in_every_arena && worlds_same_as_game && (arena_misses || !arena_judged);
+  say("\nchecks: pin %s, clock %s, every tick the row's %s, every cell's work the arena's first tick's %s, counts in the "
+      "band %s, the same work in every arena %s, the row against the game's pass %s, arena %s\n",
+      ((pinned != 0 && off_cpu == 0) ? "ok" : "FAILED"), (clock_right ? "ok" : "FAILED"), ((not_handled == 0) ? "ok" : "FAILED"),
+      ((other_work == 0) ? "ok" : "FAILED"), (counts_right ? "ok" : "FAILED"), (work_same_in_every_arena ? "ok" : "FAILED"),
+      (worlds_same_as_game ? "same" : "DIFFERS"), (arena_judged ? (arena_misses ? "ok" : "FAILED") : "not judged here"));
+  say("time: %s\n", (valid ? "VALID" : "INVALID (re-run in a quiet window, or see the failed check)"));
+  std::fclose(summary);
+  // The task threads wait on the pool's signal: the process ends here.
+  ExitProcess(valid ? 0 : 2);
+}
+#endif
+
 }  // namespace
 
 int wmain(int argc, wchar_t** argv) {
@@ -4103,10 +4747,26 @@ int wmain(int argc, wchar_t** argv) {
     std::printf("FAIL: the game range 0x400000..0x527d000 is taken\n");
     return 1;
   }
+#if defined(CONTACT_BENCH)
+  // The bench build runs its two commands only; the game file is its own argument, with the depot's as the default.
+  if (argc < 2 || (std::wstring_view(argv[1]) != L"time" && std::wstring_view(argv[1]) != L"tune")) {
+    std::printf("FAIL: battle_step_bench.exe time [--cpu 14] [--repeats 16] [--out <dir>] [--elf <game ELF>] | tune\n");
+    return 1;
+  }
+  std::printf("prefetch: shipped twattila::PrefetchRead\n");
+  const wchar_t* const game_file = ArgumentValue(
+      argc, argv, L"--elf", L"C:\\Program Files (x86)\\Steam\\steamapps\\content\\app_325610\\depot_325624\\Attila");
+#else
   if (argc < 2) {
     std::printf("FAIL: battle_step_test.exe <renodx_attila64.dll> [<game ELF>]\n");
     return 1;
   }
+  if (std::wstring_view(argv[1]) == L"time" || std::wstring_view(argv[1]) == L"tune") {
+    std::printf("FAIL: battle_step_test times nothing (the contact bench is the CONTACT_BENCH build)\n");
+    return 1;
+  }
+  const wchar_t* const game_file = ((argc < 3) ? nullptr : argv[2]);
+#endif
   arena = static_cast<uint8_t*>(VirtualAlloc(nullptr, ARENA_BYTES, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
   if (arena == nullptr) {
     std::printf("FAIL: no memory for the test's arena (error %lu)\n", GetLastError());
@@ -4124,6 +4784,7 @@ int wmain(int argc, wchar_t** argv) {
   // The DLL file holds the row's word as one whole string of its own (a zero byte before and after): the batch tool
   // looks for exactly that. The bare bytes would not do, they are in every "battle step: ..." line too. The row's
   // three lines are whole strings as well, and the row's bit is in the build's default.
+#if !defined(CONTACT_BENCH)
   {
     using std::string_view_literals::operator""sv;
     std::ifstream dll_file(argv[1], std::ios::binary);
@@ -4146,6 +4807,7 @@ int wmain(int argc, wchar_t** argv) {
                       != std::string::npos,
            "dll: the file holds the other mod's line and the two floating-point lines as whole strings");
   }
+#endif
 
   manager_table[MANAGER_CREATE_SLOT] = reinterpret_cast<void*>(&FakeCreate);
   manager_table[MANAGER_RETIRE_SLOT] = reinterpret_cast<void*>(&FakeRetire);
@@ -4169,11 +4831,17 @@ int wmain(int argc, wchar_t** argv) {
   WriteJump(APPEND_GROUP, reinterpret_cast<void*>(&FakeAppend));
   FlushInstructionCache(GetCurrentProcess(), nullptr, 0);
   games = {&Transcription};
+#if !defined(CONTACT_BENCH)
   RunCases("model", 10000, 1, 0x70616972);
+#endif
   RunContactTableChecks();
 
   GameImage image;
-  if (argc < 3 || MapGameElf(argv[2], &image) != 0) {
+  if (game_file == nullptr || MapGameElf(game_file, &image) != 0) {
+#if defined(CONTACT_BENCH)
+    std::printf("FAIL: the bench needs the game file (--elf <game ELF>)\n");
+    return 1;
+#endif
     std::printf("SKIPPED: the game-file part (battle_step_test.exe <renodx_attila64.dll> <game ELF>)\n");
     std::printf("%s: %d checks, %d failure(s)\n", ((failures == 0) ? "PASS" : "FAIL"), checks, failures);
     return ((failures == 0) ? EXIT_SKIPPED : failures);
@@ -4270,7 +4938,9 @@ int wmain(int argc, wchar_t** argv) {
     group_tables[kind][GROUP_RETIRE_TEST_SLOT] = reinterpret_cast<void*>(&FakeRetireTest);
   }
   games = {reinterpret_cast<PairsFn>(uintptr_t{RESOLVER}), &Transcription};
+#if !defined(CONTACT_BENCH)
   RunCases("game file", 4000, 3, 0x67616d65);
+#endif
   fast_tables[0] = fast_table_pool.data();
   for (size_t place = 64; place + 64 < fast_table_pool.size() && fast_tables[1] == nullptr; ++place) {
     if (ContactClassSlot(reinterpret_cast<uintptr_t>(&fast_table_pool[place])) == ContactClassSlot(reinterpret_cast<uintptr_t>(fast_tables[0]))) {
@@ -4285,7 +4955,11 @@ int wmain(int argc, wchar_t** argv) {
   EnterClass(naval_table.data(), CONTACT_NAVAL);
   unknown_table[TABLE_OWNER_CALL] = reinterpret_cast<void*>(&FakeOwner);
   AddVectoredExceptionHandler(1, &ContactException);
+#if defined(CONTACT_BENCH)
+  return RunContactBench(argc, argv);
+#else
   RunContactCases();
+#endif
 
   std::printf("%s: %d checks, %d failure(s)\n", ((failures == 0) ? "PASS" : "FAIL"), checks, failures);
   return failures;
