@@ -428,6 +428,7 @@ struct Counts {
   uint32_t prediction_wrong = 0;
   uint32_t row_end_wrong = 0;
   uint32_t row_end_hits = 0;
+  uint32_t row_end_missed = 0;
   uint32_t valid_cells = 0;
   uint32_t visible_cells = 0;
   uint32_t failed_spans = 0;
@@ -522,6 +523,15 @@ void CompareSpan(const Harness& harness, const Scene& scene, const Span& span, b
     // The lane path's way to the row loop's end hands over rbx, r10d, r12, r13 and r15 (the early return hands
     // over nothing but al).
     counts->row_end_hits += row_end_capture.count;
+    // Through the test's capture exactly once from the lane path, unless the span returned early (the first run:
+    // the prediction is for it); never from the game's own loop, which jumps to its row end itself.
+    if (!again
+        && row_end_capture.count
+               != ((fallback_count == 0 && ((span.options & OPTION_ANY_VISIBLE) == 0 || prediction.visible_cells == 0))
+                       ? 1u
+                       : 0u)) {
+      ++counts->row_end_missed;
+    }
     if (row_end_capture.count != 0
         && (row_end_capture.count != 1 || row_end_capture.rbx != SENTINEL_SPAN
             || static_cast<uint32_t>(row_end_capture.r10) != span.row || row_end_capture.r12 != span.row
@@ -603,7 +613,8 @@ void PrintCounts(const char* what, const Counts& counts) {
 
 // Every sum of `counts` that must be zero for the stub to be the game's code.
 bool Identical(const Counts& counts) {
-  return counts.differing == 0 && counts.status_differing == 0 && counts.faulted == 0 && counts.row_end_wrong == 0;
+  return counts.differing == 0 && counts.status_differing == 0 && counts.faulted == 0 && counts.row_end_wrong == 0
+         && counts.row_end_missed == 0;
 }
 
 inline constexpr std::array<uint32_t, 8> SIZES = {128, 256, 512, 1024, 129, 500, 1000, 1023};
@@ -634,6 +645,7 @@ void Add(Counts* sum, const Counts& part) {
   sum->prediction_wrong += part.prediction_wrong;
   sum->row_end_wrong += part.row_end_wrong;
   sum->row_end_hits += part.row_end_hits;
+  sum->row_end_missed += part.row_end_missed;
   sum->valid_cells += part.valid_cells;
   sum->visible_cells += part.visible_cells;
   sum->failed_spans += part.failed_spans;
@@ -851,6 +863,14 @@ int wmain(int argc, wchar_t** argv) {
     los_lanes::Install(api, los_lanes::LANES, &placement);
     Expect(!placement.in && lines_with("was not written") == 1 && site_is_games(),
            "T-1d: the loader says written and writes nothing: one line, the site the game's");
+    {
+      const std::vector<uint8_t> long_stub(los_lanes::ENTER_OFFSET + 1, 0xcc);
+      clear_log();
+      los_lanes::Install(api, long_stub, &placement);
+      Expect(!placement.in && lines_with("does not fit, left out") == 1 && log_lines.size() == 1 && site_is_games()
+                 && loader_sites.empty(),
+             "T-1d: a stub longer than its place: one line, nothing written");
+    }
     // The other lie: written, and the answer is "refused". The site's bytes decide: the check runs and the step is in.
     {
       LoaderApi contrary = api;
@@ -895,11 +915,12 @@ int wmain(int argc, wchar_t** argv) {
       std::memcpy(&slot_target, at(los_lanes::SITE + los_lanes::SITE_JUMP_END + displacement), sizeof(slot_target));
       const bool site_only = !site_is_games() && *at(los_lanes::SITE) == 0xff
                              && std::memcmp(slot_target, los_lanes::SITE_ONLY.data(), los_lanes::SITE_ONLY.size()) == 0;
-      Expect(!placement.in && lines_with("could not be put back, its jump now leads to the game's own loop") == 1
+      Expect(!placement.in && lines_with("could not be put back, the slot now leads to the game's own loop") == 1
                  && log_lines.size() == 1 && site_only,
              "T-1e: the failed copy whose put-back is refused: the slot at the site's own two branches, one line");
       if (site_only) {
-        // The tie span the copy fails on, through the site as it is now and through the game's bytes.
+        // The tie span the copy fails on, through the site as it is now and through the game's bytes; and spans
+        // without a cell (the site's jge to the row's end).
         std::array<uint8_t, los_lanes::SITE_BYTES.size()> jump = {};
         std::memcpy(jump.data(), at(los_lanes::SITE), jump.size());
         enter = reinterpret_cast<los_lanes::EnterFn>(
@@ -912,6 +933,9 @@ int wmain(int argc, wchar_t** argv) {
           FillDepth(&scene, repeat % 5, &random);
           Span span = DrawSpan(scene, FAMILY_REGULAR, 1 + (repeat % 2), &random);
           span.options = OPTION_SETS[repeat % OPTION_SETS.size()];
+          if (repeat >= 12) {
+            span.end_cell = span.first_cell - (repeat % 2);
+          }
           const Outcome ours = RunSpan(scene, span);
           const std::vector<float> our_depth(scene.depth, scene.depth + (size_t{scene.size} * scene.size));
           const std::vector<uint32_t> our_pixels(scene.pixels, scene.pixels + (size_t{scene.size} * scene.size));
@@ -920,15 +944,38 @@ int wmain(int argc, wchar_t** argv) {
           SetSite({.ours = jump}, false);
           const Outcome game = RunSpan(scene, span);
           SetSite({.ours = jump}, true);
-          same += (!ours.faulted && !game.faulted && ours.returned == game.returned
+          same += (!ours.faulted && !game.faulted && ours.returned == game.returned && ours.popped == game.popped
                    && std::memcmp(our_depth.data(), scene.depth, our_depth.size() * sizeof(float)) == 0
                    && std::memcmp(our_pixels.data(), scene.pixels, our_pixels.size() * sizeof(uint32_t)) == 0)
                       ? 1
                       : 0;
         }
-        Expect(same == 16, "T-1e: through that slot the site runs the game's loop (16 spans, the tie among them)");
+        Expect(same == 16, "T-1e: through that slot the site runs the game's loop (16 spans, the tie and 4 without a "
+                           "cell among them)");
         enter = nullptr;
       }
+      SetSite({}, false);
+    }
+    // The same failed copy, a refused put-back and a slot that cannot be written either (the stand-in takes the
+    // slot's page away for the length of the step): the one line says so in capitals.
+    {
+      static uint8_t* slot_page = nullptr;
+      LoaderApi stuck = api;
+      stuck.patch = [](uintptr_t address, const uint8_t* expect, const uint8_t* bytes, size_t len) noexcept {
+        if (bytes[0] == 0xff) return FakePatch(address, expect, bytes, len);
+        int32_t displacement = 0;
+        std::memcpy(&displacement, reinterpret_cast<const void*>(address + 2), sizeof(displacement));
+        slot_page = reinterpret_cast<uint8_t*>((address + los_lanes::SITE_JUMP_END + displacement) & ~uintptr_t{0xfff});
+        VirtualFree(slot_page, 0x1000, MEM_DECOMMIT);
+        return 0;
+      };
+      clear_log();
+      los_lanes::Install(stuck, fold_equal->stub, &placement);
+      const bool page_back = slot_page != nullptr
+                             && VirtualAlloc(slot_page, 0x1000, MEM_COMMIT, PAGE_EXECUTE_READWRITE) != nullptr;
+      Expect(page_back && !placement.in && log_lines.size() == 1
+                 && lines_with("could not be put back, ERROR: THE FAILED STUB STAYS IN") == 1 && !site_is_games(),
+             "T-1e: put-back refused and the slot unwritable: one line, in capitals");
       SetSite({}, false);
     }
     const auto always_fallback = std::ranges::find(LOS_MUTANTS, std::string_view("ALWAYS_FALLBACK"), &LosMutant::name);
@@ -993,6 +1040,44 @@ int wmain(int argc, wchar_t** argv) {
     Expect(!started.in && lines_with("are no longer ours, left") == 1 && loader_sites.empty()
                && *at(los_lanes::SITE + 6) == 0xcc,
            "T-1d (i): a held byte changed and the site no longer ours: nothing written, one line");
+    // A held byte changed and the loader refuses the put-back: the slot goes to the site's own two branches.
+    std::memcpy(at(los_lanes::SITE), placement.written.data(), placement.written.size());
+    started = placement;
+    clear_log();
+    failing_patch_calls = 1;
+    *at(0x6ed38c) ^= 1;
+    los_lanes::RecheckAtGameStart(api, &started);
+    *at(0x6ed38c) ^= 1;
+    {
+      const uint8_t* slot_target = nullptr;
+      std::memcpy(&slot_target, reinterpret_cast<const void*>(placement.slot), sizeof(slot_target));
+      Expect(!started.in && log_lines.size() == 1
+                 && lines_with("could not be put back, the slot now leads to the game's own loop") == 1
+                 && std::memcmp(at(los_lanes::SITE), placement.written.data(), placement.written.size()) == 0
+                 && slot_target == placement.block + los_lanes::SITE_ONLY_OFFSET,
+             "T-1d (i): a held byte changed and the put-back refused: the slot at the site's own two branches, one line");
+    }
+    // The same with a slot that cannot be written (its page taken away for the call).
+    std::memcpy(reinterpret_cast<void*>(placement.slot), &placement.block, sizeof(placement.block));
+    started = placement;
+    clear_log();
+    failing_patch_calls = 1;
+    *at(0x6ed38c) ^= 1;
+    {
+      // (the page also holds the slot's bytes: kept over the call)
+      auto* slot_page = reinterpret_cast<uint8_t*>(placement.slot & ~uintptr_t{0xfff});
+      const std::vector<uint8_t> page_bytes(slot_page, slot_page + 0x1000);
+      VirtualFree(slot_page, 0x1000, MEM_DECOMMIT);
+      los_lanes::RecheckAtGameStart(api, &started);
+      const bool page_back = VirtualAlloc(slot_page, 0x1000, MEM_COMMIT, PAGE_EXECUTE_READWRITE) != nullptr;
+      if (page_back) {
+        std::ranges::copy(page_bytes, slot_page);
+      }
+      Expect(page_back && !started.in && log_lines.size() == 1
+                 && lines_with("could not be put back, ERROR: THE STUB STAYS IN ON CHANGED GAME CODE") == 1,
+             "T-1d (i): put-back refused and the slot unwritable: one line, in capitals");
+    }
+    *at(0x6ed38c) ^= 1;
     std::memcpy(at(los_lanes::SITE), los_lanes::SITE_BYTES.data(), los_lanes::SITE_BYTES.size());
   }
 
@@ -1127,6 +1212,25 @@ int wmain(int argc, wchar_t** argv) {
   if (!classes_valid) {
     ++invalid_count;
     std::printf("INVALID: T-1b: a class has no span on the lane path, or a family does not hold what it is built for\n");
+  }
+
+  // Spans without a cell (end == first, and end one below first): the stub's first instruction, the site's jge to
+  // the row's end. Nothing is written, and the row end is reached through the stub's own target.
+  {
+    Counts empty;
+    Random random;
+    for (uint32_t repeat = 0; repeat < 32; ++repeat) {
+      Scene& scene = scenes[repeat % SIZES.size()][repeat & 1];
+      SetCamera(scene, FAMILY_REGULAR, &random);
+      Span span = DrawSpan(scene, FAMILY_REGULAR, 1, &random);
+      span.options = OPTION_SETS[repeat % OPTION_SETS.size()];
+      span.end_cell = span.first_cell - ((((repeat / 8) % 2) != 0 && span.first_cell != 0) ? 1 : 0);
+      CompareSpan(harness, scene, span, true, &empty);
+    }
+    PrintCounts("spans without a cell", empty);
+    Expect(empty.spans == 32 && empty.row_end_hits == 64 && empty.fallback == 0 && empty.visible_cells == 0
+               && Identical(empty),
+           "T-1b: spans without a cell: the stub's jge to the row's end, 0 differences");
   }
 
   // T-1b's fallback triggers: each must take the game's path for every span (lane count 0).
@@ -1416,7 +1520,7 @@ int wmain(int argc, wchar_t** argv) {
         Expect((*at(dll_case.changed) ^ 1) == los_lanes::SITE_BYTES[2], "T-1d, the DLL: a site that is not the game's "
                                                                        "is not written");
       }
-      if (dll_case.in) {
+      if (dll_case.in && site_written) {
         // The slot holds the stub's address, and the stub is the generated one.
         int32_t displacement = 0;
         std::memcpy(&displacement, at(los_lanes::SITE + 2), sizeof(displacement));

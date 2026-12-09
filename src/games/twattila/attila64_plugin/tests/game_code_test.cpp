@@ -836,31 +836,10 @@ int wmain(int argc, wchar_t** argv) {
     const std::wstring target = directory + L"\\" + MODULE_NAME;
     Expect(CopyFileW(argv[1], target.c_str(), FALSE) != FALSE, "a copy of the plugin DLL");
     const Plugin plugin = LoadPlugin(target.c_str());
-    // One import of this copy pointed at a stand-in, when a case asked for it: the copy's import address table holds
-    // kernel32's function, as the loader resolved it.
-    HMODULE module = nullptr;
-    if (swapped_import != nullptr && plugin.init != nullptr
-        && GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
-                              reinterpret_cast<LPCWSTR>(plugin.init), &module)
-               != FALSE) {
-      const auto* image = reinterpret_cast<const uint8_t*>(module);
-      const auto* headers = reinterpret_cast<const IMAGE_NT_HEADERS*>(
-          image + reinterpret_cast<const IMAGE_DOS_HEADER*>(image)->e_lfanew);
-      const IMAGE_DATA_DIRECTORY& imports = headers->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_IMPORT];
-      const auto resolved =
-          reinterpret_cast<uintptr_t>(GetProcAddress(GetModuleHandleW(L"kernel32.dll"), swapped_import));
-      for (const auto* library = reinterpret_cast<const IMAGE_IMPORT_DESCRIPTOR*>(image + imports.VirtualAddress);
-           library->Name != 0; ++library) {
-        for (auto* entry = reinterpret_cast<uintptr_t*>(const_cast<uint8_t*>(image) + library->FirstThunk); *entry != 0;
-             ++entry) {
-          if (*entry != resolved) continue;
-          DWORD protection = 0;
-          VirtualProtect(entry, sizeof(*entry), PAGE_READWRITE, &protection);
-          *entry = reinterpret_cast<uintptr_t>(import_stand_in);
-          VirtualProtect(entry, sizeof(*entry), protection, &protection);
-          swapped_import = nullptr;
-        }
-      }
+    // One import of this copy pointed at a stand-in, when a case asked for it (fake_loader.hpp SwapImport); a case
+    // checks that it took by swapped_import == nullptr.
+    if (swapped_import != nullptr && plugin.init != nullptr && SwapImport(plugin, swapped_import, import_stand_in)) {
+      swapped_import = nullptr;
     }
     {
       const std::scoped_lock lock(log_mutex);

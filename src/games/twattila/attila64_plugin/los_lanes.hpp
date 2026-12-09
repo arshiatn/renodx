@@ -30,9 +30,10 @@
 // buffer. The stub (los_lanes.h LANES) takes the row loop's way into that cell loop and computes a span's corners
 // 8 to an AVX2 vector, each corner once, with the game's own single-precision operations in the game's order and
 // with the game's operand order per instruction (no fused multiply-add, no reciprocal, no stepping from corner to
-// corner; the generator checks the assembled operand order against the source's), then walks the cells in the game's order: the game's compare-and-move fold, the depth test, the depth
-// write, the early return and the image's set-pixel (inlined: the stub calls nothing). Every corner the stub
-// computes is one the game computes for the same span, so the bits it writes are the game's.
+// corner; the generator checks the assembled operand order against the source's), then walks the cells in the
+// game's order: the game's compare-and-move fold, the depth test, the depth write, the early return and the image's
+// set-pixel (inlined: the stub calls nothing). Every corner the stub computes is one the game computes for the same
+// span, so the bits it writes are the game's.
 // It leaves the span to the game's own cell loop when the span has at most two cells, when the view's size is above
 // the game's largest (1024), when the colour object is not the game's image type, or when a floating-point exception
 // is unmasked (a lane the game would not have run could trap). It never writes MXCSR: its status bits may hold more
@@ -136,6 +137,25 @@ struct Placement {
   return differing;
 }
 
+// Whether the site holds exactly `bytes`: the game's, or ours as written. The loader's answer to a write is never
+// taken for this.
+[[nodiscard]] inline bool SiteHolds(std::span<const uint8_t, SITE_BYTES.size()> bytes) {
+  return std::memcmp(reinterpret_cast<const void*>(uintptr_t{SITE}), bytes.data(), bytes.size()) == 0;
+}
+
+// `target` into the site's slot (one aligned 8-byte store); false when the slot could not be written.
+[[nodiscard]] inline bool WriteSlot(const LoaderApi& api, uintptr_t slot, uintptr_t target) {
+  DWORD close_error = 0;
+  if (!WriteNearCode(reinterpret_cast<uint8_t*>(slot), {reinterpret_cast<const uint8_t*>(&target), sizeof(target)},
+                     &close_error)) {
+    return false;
+  }
+  if (close_error != 0) {
+    api.log("renodx_attila64: line of sight lanes: its slot near the game stays writable (error %lu)", close_error);
+  }
+  return true;
+}
+
 // The step: `stub` (LANES, or a test's wrong copy of it) and the way-in thunk into memory of the plugin's own,
 // executable before anything points at it; the stub's address into 8 bytes of code near the game; then the site
 // through the loader. Before the write and after it the placement check runs 16 built-in spans through the site on
@@ -153,7 +173,7 @@ inline void Install(const LoaderApi& api, std::span<const uint8_t> stub, Placeme
     api.log("renodx_attila64: line of sight lanes: a stub of %zu bytes does not fit, left out", stub.size());
     return;
   }
-  if (std::memcmp(reinterpret_cast<const void*>(uintptr_t{SITE}), SITE_BYTES.data(), SITE_BYTES.size()) != 0) {
+  if (!SiteHolds(SITE_BYTES)) {
     api.log("renodx_attila64: line of sight lanes: the site %#x is not the game's, left out", SITE);
     return;
   }
@@ -181,18 +201,12 @@ inline void Install(const LoaderApi& api, std::span<const uint8_t> stub, Placeme
   auto* near_code = static_cast<uint8_t*>(api.code_near_game((sizeof(uintptr_t) - 1) + sizeof(uintptr_t)));
   const uintptr_t slot =
       (reinterpret_cast<uintptr_t>(near_code) + (sizeof(uintptr_t) - 1)) & ~(sizeof(uintptr_t) - 1);
-  const auto stub_address = reinterpret_cast<uintptr_t>(block);
-  DWORD close_error = 0;
   if (near_code == nullptr
       || !std::in_range<int32_t>(static_cast<int64_t>(slot) - static_cast<int64_t>(SITE + SITE_JUMP_END))
-      || !WriteNearCode(reinterpret_cast<uint8_t*>(slot),
-                        {reinterpret_cast<const uint8_t*>(&stub_address), sizeof(stub_address)}, &close_error)) {
+      || !WriteSlot(api, slot, reinterpret_cast<uintptr_t>(block))) {
     api.log("renodx_attila64: line of sight lanes: no code near the game for its slot, left out");
     VirtualFree(block, 0, MEM_RELEASE);
     return;
-  }
-  if (close_error != 0) {
-    api.log("renodx_attila64: line of sight lanes: its slot near the game stays writable (error %lu)", close_error);
   }
 
   // The placement check's 16 spans through the site as it is now: the hash of every span's depth buffer, image and
@@ -283,17 +297,21 @@ inline void Install(const LoaderApi& api, std::span<const uint8_t> stub, Placeme
   const auto displacement = static_cast<int32_t>(slot - (SITE + SITE_JUMP_END));
   std::memcpy(jump.data() + 2, &displacement, sizeof(displacement));
   api.patch(SITE, SITE_BYTES.data(), jump.data(), jump.size());
-  if (std::memcmp(reinterpret_cast<const void*>(uintptr_t{SITE}), jump.data(), jump.size()) != 0) {
-    api.log("renodx_attila64: line of sight lanes: the site %#x was not written, left out", SITE);
-    // A write the loader refused left the game's bytes: nothing points at the block.
-    if (std::memcmp(reinterpret_cast<const void*>(uintptr_t{SITE}), SITE_BYTES.data(), SITE_BYTES.size()) == 0) {
+  if (!SiteHolds(jump)) {
+    // A write the loader refused left the game's bytes: nothing points at the block. Else the block stays.
+    if (SiteHolds(SITE_BYTES)) {
+      api.log("renodx_attila64: line of sight lanes: the site %#x was not written, left out", SITE);
       VirtualFree(block, 0, MEM_RELEASE);
+    } else {
+      api.log("renodx_attila64: line of sight lanes: the site %#x holds neither the game's bytes nor ours after the "
+              "write, left as it is",
+              SITE);
     }
     return;
   }
   if (const uint64_t our_hash = check_spans(); our_hash != game_hash) {
     api.patch(SITE, jump.data(), SITE_BYTES.data(), SITE_BYTES.size());
-    if (std::memcmp(reinterpret_cast<const void*>(uintptr_t{SITE}), SITE_BYTES.data(), SITE_BYTES.size()) == 0) {
+    if (SiteHolds(SITE_BYTES)) {
       api.log("renodx_attila64: line of sight lanes: the placement check failed (%016llx, the game's code %016llx), "
               "the site's bytes put back",
               our_hash, game_hash);
@@ -302,13 +320,12 @@ inline void Install(const LoaderApi& api, std::span<const uint8_t> stub, Placeme
     }
     // Our jump stays in the site: its slot to the site's own two branches, so the failed stub never runs again (the
     // game has not started: no thread is inside it).
-    const uintptr_t site_only = stub_address + SITE_ONLY_OFFSET;
-    const bool slot_moved = WriteNearCode(reinterpret_cast<uint8_t*>(slot),
-                                          {reinterpret_cast<const uint8_t*>(&site_only), sizeof(site_only)}, &close_error);
     api.log("renodx_attila64: line of sight lanes: the placement check failed (%016llx, the game's code %016llx), "
             "the site's bytes could not be put back, %s",
             our_hash, game_hash,
-            (slot_moved ? "its jump now leads to the game's own loop" : "ERROR: THE FAILED STUB STAYS IN"));
+            (WriteSlot(api, slot, reinterpret_cast<uintptr_t>(block) + SITE_ONLY_OFFSET)
+                 ? "the slot now leads to the game's own loop"
+                 : "ERROR: THE FAILED STUB STAYS IN"));
     return;
   }
   *placement = {.block = block, .slot = slot, .written = jump, .in = true};
@@ -319,13 +336,12 @@ inline void Install(const LoaderApi& api, std::span<const uint8_t> stub, Placeme
 
 // The game's start, with the site written: the held ranges once more. A range that changed after our write means
 // the stub no longer computes what the game's code there computes, so the site's bytes go back if they are still
-// ours (the stub's block stays: a thread may be inside it). One line either way. A function of its own for the
-// tests, as Install is.
+// ours (the stub's block stays: a thread may be inside it). Where the loader refuses that, the slot goes to the
+// site's own two branches, as in Install: the game's own loop runs, changed or not. One line either way. A function
+// of its own for the tests, as Install is.
 inline void RecheckAtGameStart(const LoaderApi& api, Placement* placement) {
   const uint32_t differing = DifferingRanges();
-  const bool site_ours =
-      std::memcmp(reinterpret_cast<const void*>(uintptr_t{SITE}), placement->written.data(), placement->written.size())
-      == 0;
+  const bool site_ours = SiteHolds(placement->written);
   if (differing == 0 && site_ours) {
     api.log("renodx_attila64: line of sight lanes: in, game code unchanged");
     return;
@@ -333,17 +349,20 @@ inline void RecheckAtGameStart(const LoaderApi& api, Placement* placement) {
   if (differing == 0) {
     api.log("renodx_attila64: line of sight lanes: the site %#x changed after we wrote it", SITE);
   } else {
+    const char* outcome = "are no longer ours, left";
     if (site_ours) {
       api.patch(SITE, placement->written.data(), SITE_BYTES.data(), SITE_BYTES.size());
+      if (SiteHolds(SITE_BYTES)) {
+        outcome = "put back";
+      } else if (WriteSlot(api, placement->slot, reinterpret_cast<uintptr_t>(placement->block) + SITE_ONLY_OFFSET)) {
+        outcome = "could not be put back, the slot now leads to the game's own loop";
+      } else {
+        outcome = "could not be put back, ERROR: THE STUB STAYS IN ON CHANGED GAME CODE";
+      }
     }
     api.log("renodx_attila64: line of sight lanes: game code or data at %#x changed after our init (ranges %#x), the "
             "site's bytes %s",
-            HELD[std::countr_zero(differing)].lo, differing,
-            (!site_ours ? "are no longer ours, left"
-                        : ((std::memcmp(reinterpret_cast<const void*>(uintptr_t{SITE}), SITE_BYTES.data(), SITE_BYTES.size())
-                            == 0)
-                               ? "put back"
-                               : "ERROR: COULD NOT BE PUT BACK")));
+            HELD[std::countr_zero(differing)].lo, differing, outcome);
   }
   placement->in = false;
 }
