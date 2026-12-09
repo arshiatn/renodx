@@ -1879,6 +1879,8 @@
 
 - 12-09 21:55 coord: c12bfx DONE (c12b_1209 c38b96932: 5 SHOULDs + StlfPairArm K key + KPAIR row text, gate 0 / 0). Next single agent: rcfxo_1209 (Opus xHigh delta re-check of c9afx + c12bfx + KPAIR text). Then Sonnet re-check, R-907A reviews; train phase 4 after c10 + v3 (Fable, after 00:00) + ATN's c9a mask pick.
 
+- 12-09 22:50 coord: rcfxo: c9afx + c12bfx APPROVE; KPAIR uses d_c1547 8.4's per-window bars. c9a part-1 bench re-run INVALID twice (64 MB arena swings 10-15 % even quiet); 512 MB: part 1 adds ~0.6 ms beside C2a + C2b. ATN: keep all three + a short b11 pair (CPAIR); combination-gap check YES -> gapc_1209 (Opus xHigh) running; next single agent: c9akey_1209 (brief_c9akey_1209.md, Opus High).
+
 ## Working with ATN
 - Very short answers, short code comments. Deliver changed files as a zip in `C:\Users\arshi\Downloads` (game folder
   at the zip root). Never push upstream. ATN tests in game and sends `ReShade.log` (next to `Ryse.exe`).
