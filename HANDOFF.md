@@ -1843,6 +1843,8 @@
 
 - 12-09 16:24 coord: tw_rt_di case 0 fix MERGED into helper_ab_1201 1c226ce7e (GPU 4K ALL PASSED). sobol_1209 c82185680 done (CPU selftest PASS, byte gate 118 / 122); its GPU proof exited 6 (R-930's helper lifetime test held the box) -> re-queue after r930a hands back. R-1649 needs a SHaRC keys census readout in rt_d3d12.hpp (M) -> after R-930 lane A. R-942 + R-1565 reviews (Opus xHigh + Sonnet High) running.
 
+- 12-09 16:31 coord: R-930 lane A follow-up done g930_1209 2016be092 (history widening, suites PASS); its quiet GPU job (~16 min alone) waits for the quiet window. R-907 DESIGN READY d_r907_1209.md (switch-on 12 -> 0 in the model) -> Fable FIRST critic running. SHaRC lane sharc_1209 (R-1564 scene reset + R-1649 census readout) running. R-942 Sonnet review: 1 MUST on the off-by-default path (NaN / -inf guard); R-1565 APPROVE; Opus review running, then one fix round. Sobol GPU proof re-queued. [ ] ATN: close R-1559 RTXPT (coord pick: yes, private cross-check only); [ ] ATN: open the ~1 s ambient fade-in row (coord pick: yes, after R-907); [ ] ATN: admin MTKBTSVC restart.
+
 ## Working with ATN
 - Very short answers, short code comments. Deliver changed files as a zip in `C:\Users\arshi\Downloads` (game folder
   at the zip root). Never push upstream. ATN tests in game and sends `ReShade.log` (next to `Ryse.exe`).
