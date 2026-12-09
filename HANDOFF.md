@@ -1670,6 +1670,14 @@
   bar = SIGMA only, AO its own row (pick yes). [x] R-852 G1 on 5FEA9410: selftest PASS, h0 holds (re-capture items
   as known), CAL-AO FIRED (ratio 1.924, floor 0.55 %), cal's --case quoting fixed. [ ] ATN Q-G1: R-045's V-a2
   re-key + a timestamp-resolution term for G1 aa / ssr / settle (pick yes); aa / ssr UNJUDGED on validity only.
+- [x] 04:30 FIX rounds READY: R-1599 (943562bd after sync), R-1600 (3e7b1888, held range via GPUD M8 masks, MIT
+  1.3.28 credit), R-1595 v2 (417cd1d2) + R-1602 v3 (267c6a1d); PFX synced with R-1599 (52ca8966: is_enabled avx512f
+  term, tooltip order, I-P7 / M-P23). R-1590 GPUD FIX1 (ab131d7d, form C: CPU decides, GPU builds, counts exact).
+  [ ] Running: GPUD FIX2 (Sonnet check: 2 MUST live takeover arm + T-UPS control), Fable re-check R-1554 + R-1599
+  (rk1554_1209), Sonnet re-check R-1595 / R-1602 (allocs2_1209). [ ] Queue: R-876 NRD fix round; Fable critics
+  R-1547, R-1548, R-1552, R-1596 (+ R-1600's 7.4 sentence), R-1595, R-1600, R-1602, GPUD form C; PFX Fable Medium
+  code after c10. [ ] ATN morning: Q-N1 (NRD sun bar = SIGMA only), Q-G1 (V-a2 re-key for G1 aa / ssr), QA (form C
+  default), QB (failing frame resets DLSS / FG history).
 
 ## Working with ATN
 - Very short answers, short code comments. Deliver changed files as a zip in `C:\Users\arshi\Downloads` (game folder
