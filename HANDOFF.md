@@ -1883,6 +1883,8 @@
 
 - 12-09 23:10 coord: gapc DONE (16 min, no builds): no combined bench needed; c9c P3 is not in c9a's loop (per-unit advance query, not the contact pass) -> stays unbuilt; c11b F1 + c9a P1 share a loop, covered by the b11 cs1 pair; S-SQ next to H2/H3 ~0. c12c builds as approved. Single agent now: c9akey_1209 (Opus High).
 
+- 12-09 22:55 coord: c9akey DONE (c9a_1209 0007405be: ContactPrefetchPartsArm ini test key, gate 0 / 0, key read = the only code change; CPAIR row text ready, a tie passes, +1 start). Single agent now: rcfxs_1209 (Sonnet High blind re-check of c9afx + c9akey + c12bfx). Then R-907A reviews; Fable lanes after 00:00.
+
 ## Working with ATN
 - Very short answers, short code comments. Deliver changed files as a zip in `C:\Users\arshi\Downloads` (game folder
   at the zip root). Never push upstream. ATN tests in game and sends `ReShade.log` (next to `Ryse.exe`).
