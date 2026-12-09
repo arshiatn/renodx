@@ -1825,6 +1825,8 @@
 
 - 12-09 11:16 coord: hand-backs: g852 (v3 warm-ups, re-run queued), bho b7ab6f2c4 (Hand-over greyed), wflip c9d989e3e + nvapi c92519774 (smokes queued), nsatt (Nsight commit guard: wait + retry; P14 re-run queued), fk1558r3 3 MUST -> fix 5. ATN 11:15: Fable rule stays; grass 1b ON + V row (nrdlook); NRD fix 5 / 6 go (nrdperf); every CPU item into b11 -> c12a / c13 / c11a started on parallel branches, merge train after c8b; in-game list R-840 + 3 items. [ ] ATN: R-1559 (a) private RTXPT copy edits?
 
+- 12-09 11:57 coord: (stamps 11:15..11:44 in earlier entries ran ahead of the clock and were corrected in the plan by fix_stamps_1132.py.) Hand-backs: nrdlook d5e0ba995 (grass fix row On, V + J rows Off; chain queued; [ ] Nsight A/B script nrdlook_1209b before merge); los_1209 d27cf441a gate GREEN -> reviews rv1555o / rv1555s; f1546 FIX1 b89bb6ac -> re-checks rk1546o1 / rk1546s1; gref RTXPT cloned + configured, exe building, gq_rtxpt_1209 queued; U2 smoke PASS -> w9u2_1209rb pushed, m6_u2rb.ps1 ready for the quiet window. Disk: N1 control hit the C: disk stop (46.7 GB), N2 refused -> [ ] re-queue both after ATN confirms dsk_1209's delete list. Third Bitdefender quarantine = utlc before its safe-folder stop. [ ] ATN: delete list yes / no.
+
 ## Working with ATN
 - Very short answers, short code comments. Deliver changed files as a zip in `C:\Users\arshi\Downloads` (game folder
   at the zip root). Never push upstream. ATN tests in game and sends `ReShade.log` (next to `Ryse.exe`).
