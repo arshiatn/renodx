@@ -781,6 +781,19 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
   // check, so the first site repeats the check as a short jump to the game's own jump behind both (a check site).
   // The first site alone is the game's code with the check done twice; the second alone would drop the check. So the
   // table's order writes the first one first, and the second only when the first is in (one group, sites.h).
+  // The store-forward rows (STLF_*, a check site behind each): a function stores two floats one by one and its caller
+  // loads both as 8 bytes right after, which the CPU cannot forward from the store buffer either; the site stores
+  // them as 8 bytes (unpcklps, movq). And two thunks store their product into their own push slot ([rsp + 4]) only
+  // to load it again before pop rax; ret: a register move, and the thunk ends there.
+  // What these rest on, outside the windows: no caller of a pair's function reads lanes 1..3 of the pair's first
+  // register after the call (unpcklps leaves the second float, the first's lane 1 and the second's lane 1 there; the
+  // game's stores keep them), and no caller of a thunk reads rax after it (the game's pop leaves the pushed rax's
+  // lower half with the product above it, ours the block's address) or the slot below its own rsp. The generator
+  // proves the first over every call. For the second it proves that the thunks are reached only through their table
+  // slots, by calls that take a float back in xmm0, where the ABI leaves rax and that slot dead. A changed window
+  // must keep both.
+  // Each rewrite and the check site behind it are one group: a refusal takes out that group alone, nothing of it is
+  // written, and no written window is ever put back.
   if ((block.rows_tried & RowBit(ROW_GAME_CODE)) != 0) {
     for (const CodePatch& patch : CODE_PATCHES) {
       const Site& site = SITES[patch.label];
