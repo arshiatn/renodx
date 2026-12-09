@@ -4301,6 +4301,20 @@ class RtScene12 {
   // second mapping's start). False: nothing traced.
   bool Trace(const dlaa_bridge::Shared& shared, uint32_t version, std::span<const uint8_t> cluster_data) {
     di_ok_ = 0;  // a trace skipped or failed before its DI: none ran
+    // A new scene (kept frames 1, v24: the addon's first traced frame after a scene it saw go; a host that sends no
+    // scene_gone never marks one; above the early return, so a skipped trace does not lose it) gives SHaRC's cache back,
+    // once the GPU is past this request: the old scene's voxels at
+    // the same world positions would blend into the new one's for up to SHARC_STALE_FRAMES (64; R-1564). Here, before the
+    // frame's Light Bounce, not in Paths: a first frame with Path Tracing off reaches no Paths request that uses SHaRC.
+    // Deviation (cite-and-deviate): SHaRC's guide clears its buffers to 0 (docs\Integration.md:28) and RTXPT clears them
+    // on a scene reload (SharcIntegration.cpp:318-330); ours makes them again, as their first use does, as committed
+    // buffers (D3D12_HEAP_FLAG_NONE: "almost always zeroed", d3d12_heap_flags.md:108): the helper binds them as root UAVs
+    // and has no clear pass or UAV descriptors for them. The recorder's census reads all three zero after it (R-1564).
+    if (version >= 24 && shared.rt_kept_frames == 1) {
+      for (ComPtr<ID3D12Resource>& buffer : sharc_buffers_) {
+        if (buffer) releases_.push_back({.value = own_value_ + 1, .resource = std::move(buffer)});
+      }
+    }
     if (!visibility_) return false;
     // The GPU harness's RENODX_TW_TEST_REMOVAL: main.cpp removed the device before the process's third trace (TestRemove).
     // RENODX_TW_TEST_REMOVAL_LAG_MS=<ms>: that trace held that long here first, a late worker (R-1539's A/A lever).
@@ -4329,19 +4343,6 @@ class RtScene12 {
     }
     profiling_ = profiling;
     details_ = profiling || (shared.rt_flags & dlaa_bridge::RT_DETAILS) != 0;
-    // A new scene (kept frames 1, v24: the addon's first traced frame after a scene it saw go; a host that sends no
-    // scene_gone never marks one) gives SHaRC's cache back, once the GPU is past this request: the old scene's voxels at
-    // the same world positions would blend into the new one's for up to SHARC_STALE_FRAMES (64; R-1564). Here, before the
-    // frame's Light Bounce, not in Paths: a first frame with Path Tracing off reaches no Paths request that uses SHaRC.
-    // Deviation (cite-and-deviate): SHaRC's guide clears its buffers to 0 (docs\Integration.md:28) and RTXPT clears them
-    // on a scene reload (SharcIntegration.cpp:318-330); ours makes them again, as their first use does, as committed
-    // buffers (D3D12_HEAP_FLAG_NONE: "almost always zeroed", d3d12_heap_flags.md:108): the helper binds them as root UAVs
-    // and has no clear pass or UAV descriptors for them. The recorder's census reads all three zero after it (R-1564).
-    if (version >= 24 && shared.rt_kept_frames == 1) {
-      for (ComPtr<ID3D12Resource>& buffer : sharc_buffers_) {
-        if (buffer) releases_.push_back({.value = own_value_ + 1, .resource = std::move(buffer)});
-      }
-    }
     const size_t slot_index = next_slot_;
     Slot& slot = slots_[slot_index];
     next_slot_ = (next_slot_ + 1) % SLOTS;
@@ -5235,6 +5236,13 @@ class RtScene12 {
           if (const HRESULT mapped_result = sharc_test_.readback->Map(0, &read, &mapped); SUCCEEDED(mapped_result)) {
             const auto* bytes = static_cast<const uint8_t*>(mapped);
             const uint64_t nonzero_bytes = read.End - static_cast<uint64_t>(std::count(bytes, bytes + read.End, uint8_t{0}));
+            // Words still all SENTINEL bytes: the copy did not land there (0 when it ran).
+            uint64_t sentinel_words = 0;
+            for (uint64_t at = 0; at + sizeof(uint32_t) <= read.End; at += sizeof(uint32_t)) {
+              uint32_t word = 0;
+              std::memcpy(&word, bytes + at, sizeof(word));
+              sentinel_words += (word == SHARC_SENTINEL * 0x01010101u) ? 1u : 0u;
+            }
             std::vector<std::pair<uint64_t, std::array<uint8_t, SHARC_STRIDES[2]>>> entries;
             entries.reserve(SHARC_ENTRIES / 16);
             uint32_t run = 0;
@@ -5267,10 +5275,10 @@ class RtScene12 {
               light_digest = hash_bytes(light, hash_bytes(key_bytes, light_digest));
             }
             const uint32_t probe_starts = SHARC_ENTRIES - SHARC_WINDOW + 1;
-            slow_report_ += std::format("{}[TW ray tracing] sharc: frame {} filled {} / {}, full windows {} ({:.4f} % of {} probe starts), keys {:016x}, light {:016x}, {}, nonzero bytes {}",
+            slow_report_ += std::format("{}[TW ray tracing] sharc: frame {} filled {} / {}, full windows {} ({:.4f} % of {} probe starts), keys {:016x}, light {:016x}, {}, nonzero bytes {}, sentinel words {}",
                                         slow_report_.empty() ? "" : "\n", sharc_test_.copied_frame, entries.size(), SHARC_ENTRIES, full_windows,
                                         100.0 * full_windows / probe_starts, probe_starts, keys_digest, light_digest,
-                                        (sharc_test_.copied_before ? "before its update" : "after its resolve"), nonzero_bytes);
+                                        (sharc_test_.copied_before ? "before its update" : "after its resolve"), nonzero_bytes, sentinel_words);
           } else {
             slow_report_ += std::format("{}[TW ray tracing] sharc: frame {}: the census's read-back could not be mapped (0x{:08X})",
                                         slow_report_.empty() ? "" : "\n", sharc_test_.copied_frame, static_cast<uint32_t>(mapped_result));
@@ -5300,6 +5308,15 @@ class RtScene12 {
               if (!sharc_test_.readback) {
                 slow_report_ += std::format("{}[TW ray tracing] sharc: frame {}: no read-back buffer for the census", slow_report_.empty() ? "" : "\n", frame);
                 return;
+              }
+              // Every byte SENTINEL until the copy lands: a census whose copy never ran reads it, not zeros.
+              void* filled = nullptr;
+              const D3D12_RANGE nothing_read = {};
+              if (SUCCEEDED(sharc_test_.readback->Map(0, &nothing_read, &filled))) {
+                const auto size = static_cast<size_t>(sharc_test_.readback->GetDesc().Width);
+                std::memset(filled, SHARC_SENTINEL, size);
+                const D3D12_RANGE written = {.Begin = 0, .End = size};
+                sharc_test_.readback->Unmap(0, &written);
               }
               const D3D12_RESOURCE_STATES resting = (before ? D3D12_RESOURCE_STATE_COMMON : D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
               uint64_t at = 0;
@@ -13401,6 +13418,7 @@ class RtScene12 {
   static constexpr uint32_t SHARC_BLOCK = 5;  // rt_sharc_update.hlsl's
 #if defined(RENODX_RECORDER)
   static constexpr uint32_t SHARC_WINDOW = 16;  // SHaRC 1.8.3's HASH_GRID_HASH_MAP_BUCKET_SIZE: a key's probe window
+  static constexpr uint8_t SHARC_SENTINEL = 0xA5;  // the census read-back's bytes before its copy
   // The census's frames (RENODX_TW_SHARC_CENSUS / _CENSUS_BEFORE, read at the first path request that reaches SHaRC's
   // part) and its read-back (the keys, the sums, the resolved light) until the GPU is past `copied_value`.
   struct SharcTest {
