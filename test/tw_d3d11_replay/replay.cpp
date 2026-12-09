@@ -268,7 +268,8 @@ static std::vector<uint8_t> Bytes(const Frame& frame, const json& event, const s
 // ---- GPU waits, stops and crumbs ------------------------------------------------------------------------------------
 
 // --debug-layer's stored messages printed ("debug <severity> #<id>: <text>") and cleared; with none stored, or no debug
-// layer, nothing.
+// layer, nothing. Its CORRUPTION and ERROR messages counted (the self test's bar under --debug-layer).
+static size_t debug_errors = 0;
 static void PrintDebugMessages() {
   if (!info_queue) return;
   constexpr std::array<const char*, 5> SEVERITIES = {"CORRUPTION", "ERROR", "WARNING", "INFO", "MESSAGE"};
@@ -279,6 +280,7 @@ static void PrintDebugMessages() {
     auto* message = reinterpret_cast<D3D11_MESSAGE*>(bytes.data());
     if (FAILED(info_queue->GetMessage(index, message, &size))) continue;
     const auto severity = static_cast<size_t>(message->Severity);
+    if (message->Severity <= D3D11_MESSAGE_SEVERITY_ERROR) ++debug_errors;
     std::printf("  debug %s #%d: %.*s\n", (severity < SEVERITIES.size()) ? SEVERITIES[severity] : "?", static_cast<int>(message->ID),
                 static_cast<int>(message->DescriptionByteLength), message->pDescription);
   }
@@ -3498,17 +3500,30 @@ static bool SelfTest(const fs::path& folder) {
   CHECK(frames.size() == 3);
   std::ranges::sort(frames);
   bool all = !frames.empty();
+  // --debug-layer: this process's stored messages printed after each step, under a line naming the step.
+  const auto debug_messages = [](const std::string& step) {
+    if (info_queue && info_queue->GetNumStoredMessages() != 0) {
+      std::printf("self test: debug layer messages after %s\n", step.c_str());
+    }
+    PrintDebugMessages();
+  };
+  debug_messages("the dump of its frames");
   // This exe again in a new process (no module state carried over; --synthetic-ao: its frames' AO shader, and --warp as
   // this one), its output into `log`: whether it ended within 5 minutes (else it is ended), its exit code, what it printed.
+  // Under --debug-layer each run but --time's takes it too, its "debug" CORRUPTION / ERROR lines counted as this one's.
   struct ChildRun {
     bool finished = false;
     DWORD exit_code = 0;
     std::string printed;
   };
   const auto run = [](std::vector<std::string> arguments, const fs::path& log) {
+    const bool debug_layer = info_queue && arguments[0] != "--time";
     arguments.emplace_back("--synthetic-ao");
     if (warp_device) {
       arguments.emplace_back("--warp");
+    }
+    if (debug_layer) {
+      arguments.emplace_back("--debug-layer");
     }
     std::array<wchar_t, MAX_PATH> own = {};
     GetModuleFileNameW(nullptr, own.data(), MAX_PATH);
@@ -3538,6 +3553,13 @@ static bool SelfTest(const fs::path& folder) {
     CloseHandle(output);
     const auto printed = ReadFile(log);
     result.printed.assign(printed.begin(), printed.end());
+    if (debug_layer) {
+      for (const char* severity : {"  debug CORRUPTION #", "  debug ERROR #"}) {
+        for (size_t found = result.printed.find(severity); found != std::string::npos; found = result.printed.find(severity, found + 1)) {
+          ++debug_errors;
+        }
+      }
+    }
     return result;
   };
   for (const auto& path : frames) {
@@ -3873,15 +3895,19 @@ static bool SelfTest(const fs::path& folder) {
         CHECK(ReplayAgain("CONTROL flipped byte", frame, sss_event, race, first, {}) == expected);
       }
     }
+    debug_messages(path.filename().string());
   }
 
   // The shader log's control (5.3, S6): each of its 12 hooked calls seen with every bound shader's CRC known (this test
   // issues each draw and dispatch kind itself, each right after a Flush and again after a draw: both body versions,
   // each call logged exactly once), the same objects installed again write nothing, and a second device (WARP) adds no
-  // detour (the same d3d11.dll bodies), its calls not recursing.
+  // detour (the same d3d11.dll bodies), its calls not recursing. Every call valid under the debug layer and of no work
+  // (no vertices, no indirect counts: the log needs the calls, not their output): the vertex shader reads no input
+  // layout, DrawAuto reads a stream-output buffer never written (0 bytes filled), bound for it alone (d2rc3_1208: the
+  // control's earlier POSITION input without a layout and DrawAuto without that buffer failed the debug layer).
   {
-    const auto vs = Compile(std::format("struct Out {{ {} }}; Out main(float2 position : POSITION) {{ Out o; o.position = float4(position, 0.f, 1.f);"
-                                        " o.uv = position; o.uv1 = position; return o; }}",
+    const auto vs = Compile(std::format("struct Out {{ {} }}; Out main(uint vertex : SV_VertexID) {{ Out o; o.position = float4(vertex, 0.f, 0.f, 1.f);"
+                                        " o.uv = vertex; o.uv1 = vertex; return o; }}",
                                         SYNTHETIC_INTERPOLANTS),
                             "vs_5_0");
     const auto cs = Compile("[numthreads(1, 1, 1)] void main() {}", "cs_5_0");
@@ -3892,7 +3918,7 @@ static bool SelfTest(const fs::path& folder) {
     const auto ps = Compile(SYNTHETIC_AO_SHADER, "ps_5_0");
     device->CreatePixelShader(ps.data(), ps.size(), nullptr, pixel.GetAddressOf());
     device->CreateComputeShader(cs.data(), cs.size(), nullptr, compute.GetAddressOf());
-    constexpr std::array<uint32_t, 5> ARGUMENTS = {3, 1, 0, 0, 0};
+    constexpr std::array<uint32_t, 5> ARGUMENTS = {};
     const D3D11_BUFFER_DESC arguments_desc = {.ByteWidth = sizeof(ARGUMENTS), .Usage = D3D11_USAGE_DEFAULT, .MiscFlags = D3D11_RESOURCE_MISC_DRAWINDIRECT_ARGS};
     const D3D11_SUBRESOURCE_DATA arguments_data = {ARGUMENTS.data(), 0, 0};
     ComPtr<ID3D11Buffer> arguments;
@@ -3902,6 +3928,9 @@ static bool SelfTest(const fs::path& folder) {
     const D3D11_SUBRESOURCE_DATA indices_data = {INDICES.data(), 0, 0};
     ComPtr<ID3D11Buffer> indices;
     device->CreateBuffer(&indices_desc, &indices_data, indices.GetAddressOf());
+    const D3D11_BUFFER_DESC streamed_desc = {.ByteWidth = 64, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_VERTEX_BUFFER | D3D11_BIND_STREAM_OUTPUT};
+    ComPtr<ID3D11Buffer> streamed;
+    device->CreateBuffer(&streamed_desc, nullptr, streamed.GetAddressOf());
     context->ClearState();
     context->VSSetShader(vertex.Get(), nullptr, 0);
     context->PSSetShader(pixel.Get(), nullptr, 0);
@@ -3911,15 +3940,20 @@ static bool SelfTest(const fs::path& folder) {
     const auto before = shader_log_calls;
     for (const bool flushed : {true, false}) {
       if (flushed) context->Flush();
-      context->Draw(3, 0);
+      context->Draw(0, 0);
       if (flushed) context->Flush();
-      context->DrawIndexed(3, 0, 0);
+      context->DrawIndexed(0, 0, 0);
       if (flushed) context->Flush();
-      context->DrawInstanced(3, 1, 0, 0);
+      context->DrawInstanced(0, 1, 0, 0);
       if (flushed) context->Flush();
-      context->DrawIndexedInstanced(3, 1, 0, 0, 0);
+      context->DrawIndexedInstanced(0, 1, 0, 0, 0);
       if (flushed) context->Flush();
+      const UINT stride = 16;
+      const UINT offset = 0;
+      context->IASetVertexBuffers(0, 1, streamed.GetAddressOf(), &stride, &offset);
       context->DrawAuto();
+      ID3D11Buffer* const no_buffer = nullptr;
+      context->IASetVertexBuffers(0, 1, &no_buffer, &stride, &offset);
       if (flushed) context->Flush();
       context->DrawInstancedIndirect(arguments.Get(), 0);
       if (flushed) context->Flush();
@@ -3930,6 +3964,7 @@ static bool SelfTest(const fs::path& folder) {
       context->DispatchIndirect(arguments.Get(), 0);
     }
     context->ClearState();
+    debug_messages("the shader log control's calls");
     for (size_t index = 0; index < SHADER_LOG_SLOTS.size(); ++index) {
       const auto& [slot, call] = SHADER_LOG_SLOTS[index];
       const size_t calls = shader_log_calls[call] - (before.contains(call) ? before.at(call) : 0);
@@ -3945,16 +3980,30 @@ static bool SelfTest(const fs::path& folder) {
     ComPtr<ID3D11Device> second;
     ComPtr<ID3D11DeviceContext> second_context;
     constexpr D3D_FEATURE_LEVEL LEVEL = D3D_FEATURE_LEVEL_11_0;
-    CHECK(SUCCEEDED(D3D11CreateDevice(tw_test::Adapter(true).Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, &LEVEL, 1, D3D11_SDK_VERSION, second.GetAddressOf(),
-                                      nullptr, second_context.GetAddressOf())));
+    // Under --debug-layer the second device has it too: the debug layer's bodies are other functions than d3d11's
+    // (the control's "no new detour" holds for the same kind of device), and its messages count as the first's.
+    CHECK(SUCCEEDED(D3D11CreateDevice(tw_test::Adapter(true).Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, (info_queue ? D3D11_CREATE_DEVICE_DEBUG : 0), &LEVEL, 1,
+                                      D3D11_SDK_VERSION, second.GetAddressOf(), nullptr, second_context.GetAddressOf())));
     if (second) {
+      const ComPtr<ID3D11InfoQueue> first_queue = info_queue;
+      if (first_queue) {
+        CHECK(SUCCEEDED(second.As(&info_queue)));
+        std::array<D3D11_MESSAGE_SEVERITY, 2> quiet = {D3D11_MESSAGE_SEVERITY_INFO, D3D11_MESSAGE_SEVERITY_MESSAGE};
+        D3D11_INFO_QUEUE_FILTER filter = {.DenyList = {.NumSeverities = static_cast<UINT>(quiet.size()), .pSeverityList = quiet.data()}};
+        info_queue->PushStorageFilter(&filter);
+      }
       const size_t detours = shader_log_detours.size();
       const auto second_written = InstallShaderLog(second.Get(), second_context.Get());
       ComPtr<ID3D11VertexShader> second_vertex;
       second->CreateVertexShader(vs.data(), vs.size(), nullptr, second_vertex.GetAddressOf());
       second_context->VSSetShader(second_vertex.Get(), nullptr, 0);
+      second_context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
       const size_t draws = shader_log_calls["Draw"];
-      second_context->Draw(3, 0);
+      second_context->Draw(0, 0);
+      if (first_queue) {
+        debug_messages("the second device's calls");
+        info_queue = first_queue;
+      }
       // Every table this exe saw (both devices'): no original is a hook (else a call would recurse), and the first
       // device's tables keep the originals they had.
       bool hook_kept = false;
@@ -4053,6 +4102,12 @@ static bool SelfTest(const fs::path& folder) {
     CHECK(!loaded);
     fs::remove_all(unnamed, ignored);
   }
+  debug_messages("its last checks");
+  if (info_queue) {
+    // g1_d2_job.ps1 reads this line: a hardware self test needs a WARP run of the same exe with 0 here.
+    std::printf("self test: debug layer (%s): %zu ERROR / CORRUPTION (this process and its runs)\n", warp_device ? "WARP" : "hardware", debug_errors);
+    CHECK(debug_errors == 0);
+  }
   CHECK(all);
   return failures == 0;
 }
@@ -4100,9 +4155,15 @@ int main(int argc, char** argv) {
     }
     chain_length = 2;
   }
-  // --case: one --settings item, a file or the JSON itself (3.5).
+  // --case: one --settings item, a file or the JSON itself (3.5). Not JSON is refused, never thrown: Windows
+  // PowerShell 5.1 strips a native argument's double quotes, and the uncaught parse error ended the 12-08 gq 23 h0
+  // controls in a fail-fast (0xC0000409) with nothing printed.
   if (const auto item = option("--case"); !item.empty()) {
-    settings_override = item.starts_with("{") ? json::parse(item) : json::parse(std::ifstream(item));
+    settings_override = item.starts_with("{") ? json::parse(item, nullptr, false) : json::parse(std::ifstream(item), nullptr, false);
+    if (settings_override.is_discarded()) {
+      std::printf("--case %s: not JSON (refused)\n", item.c_str());
+      return 2;
+    }
   }
   settle = std::ranges::find(arguments, "--settle") != arguments.end();
   log_shaders = std::ranges::find(arguments, "--log-shaders") != arguments.end();
