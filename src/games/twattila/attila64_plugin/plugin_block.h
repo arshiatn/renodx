@@ -417,6 +417,7 @@ inline constexpr int PARALLEL_NODE_CLEARS_DEFAULT = 1;
 // is still checked, and in when its checks pass), any other number, or no key, prefetches. The add-on writes 0 or 1.
 inline constexpr wchar_t INI_LIST_WARM[] = L"ListWarm";
 inline constexpr int LIST_WARM_DEFAULT = 1;
+inline constexpr wchar_t INI_SOUND_GUARD[] = L"SoundGuard";
 
 static_assert(std::ranges::find(ROW_INI_KEYS, nullptr) == std::end(ROW_INI_KEYS), "an install key for every row");
 static_assert(std::is_standard_layout_v<PassMeasure> && sizeof(PassMeasure) == 16);

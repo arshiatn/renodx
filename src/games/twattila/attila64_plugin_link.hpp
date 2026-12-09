@@ -72,8 +72,7 @@ inline constexpr bool CONTACT_SPLIT_DEFAULT =
 // KNOWN_ROWS reads it too.
 inline constexpr bool HAND_OVER_ROW_MEASURED = false;
 
-// The restart-only on / off rows whose [Attila64Plugin.Values] key, or for the sound guard [Attila64Plugin] install key,
-// the plugin reads at its init (MirrorSwitch).
+// The restart-only on / off rows whose [Attila64Plugin.Values] key the plugin reads at its init (MirrorSwitch).
 enum class RestartSwitch : uint8_t { SPRITE_SHADOW_BUILD, PARALLEL_NODE_CLEARS, LIST_WARM, SOUND_GUARD, COUNT };
 
 namespace internal {
@@ -133,7 +132,6 @@ constexpr std::array<char, N> Narrow(const wchar_t (&wide)[N]) {
   for (size_t index = 0; index < N; ++index) narrow[index] = static_cast<char>(wide[index]);
   return narrow;
 }
-inline constexpr auto INSTALL_SECTION = Narrow(plugin::INI_SECTION);
 inline constexpr auto VALUES_SECTION = Narrow(plugin::INI_VALUES_SECTION);
 inline constexpr auto SOL_FRAME_CAP_KEY = Narrow(plugin::INI_SOL_FRAME_CAP);
 inline constexpr auto SHADOW_MAP_SIZE_KEY = Narrow(plugin::INI_SHADOW_MAP_SIZE);
@@ -143,10 +141,7 @@ inline constexpr auto ANIMATION_PAGES_KEY = Narrow(plugin::INI_ANIMATION_PAGES);
 inline constexpr auto SPRITE_SHADOW_BUILD_KEY = Narrow(plugin::INI_SPRITE_SHADOW_BUILD);
 inline constexpr auto PARALLEL_NODE_CLEARS_KEY = Narrow(plugin::INI_PARALLEL_NODE_CLEARS);
 inline constexpr auto LIST_WARM_KEY = Narrow(plugin::INI_LIST_WARM);
-inline constexpr char SOUND_GUARD_KEY[] = "SoundGuard";
-static_assert(std::ranges::equal(std::string_view(SOUND_GUARD_KEY),
-                                 std::wstring_view(plugin::ROW_INI_KEYS[plugin::ROW_SOUND_GUARD])),
-              "the sound guard row's install key");
+inline constexpr auto SOUND_GUARD_KEY = Narrow(plugin::INI_SOUND_GUARD);
 
 // A restart-only engine value a row writes, by its slot's index: the row's Tweak points `value` at `bits`, where
 // engine_tweaks' Apply writes the slider's bits; the restart mirror copies them, clamped, into ReShade.ini.
@@ -193,27 +188,25 @@ static bool animation_pages_read = false;
 static std::optional<int> animation_pages_mirrored;
 static std::atomic_bool animation_pages_pending = false;
 // A restart-only on / off row's key the same way, by RestartSwitch: its name, the plugin's row, how the plugin's
-// GetPrivateProfileIntW reading means on (no key: `absent`; exactly 1, or any number but 0), whether it is the row's
-// install key (the plugin does not try the row while it is off), then the key as this start read it, the key read
-// since the lookup, the key as last read (a plain decimal number; other text: none, so the row writes it again) or
-// written, whether the row differs from this start's, and whether the install key keeps the row off this start.
+// GetPrivateProfileIntW reading means on (no key: `absent`; exactly 1, or any number but 0), then the key as this start
+// read it, the key read since the lookup, the key as last read (a plain decimal number; other text: none, so the row
+// writes it again) or written, and whether the row differs from this start's.
 struct SwitchKey {
   const char* name = nullptr;
   plugin::Row row = plugin::ROW_COUNT;
   int absent = 0;
   bool on_only_at_one = false;
-  bool install_key = false;
   std::optional<bool> at_start;
   bool read = false;
   std::optional<int> mirrored;
   std::atomic_bool pending = false;
-  std::atomic_bool kept_off = false;
 };
 static std::array<SwitchKey, static_cast<size_t>(RestartSwitch::COUNT)> switch_keys = {{
     {.name = SPRITE_SHADOW_BUILD_KEY.data(), .row = plugin::ROW_SPRITE_SHADOWS, .absent = 0, .on_only_at_one = true},
     {.name = PARALLEL_NODE_CLEARS_KEY.data(), .row = plugin::ROW_NODE_CLEARS, .absent = plugin::PARALLEL_NODE_CLEARS_DEFAULT},
     {.name = LIST_WARM_KEY.data(), .row = plugin::ROW_LIST_WARM, .absent = plugin::LIST_WARM_DEFAULT},
-    {.name = SOUND_GUARD_KEY, .row = plugin::ROW_SOUND_GUARD, .absent = plugin::ROW_INSTALL_DEFAULT, .install_key = true},
+    // The sound guard: no key is on, as the plugin reads it (lane P1's c8: 0 skips the relay, the row stays offered).
+    {.name = SOUND_GUARD_KEY.data(), .row = plugin::ROW_SOUND_GUARD, .absent = 1},
 }};
 // Under the mutex: the plugin's notices bits already logged.
 static uint32_t notices_logged = 0;
@@ -307,11 +300,10 @@ struct ValuesKey {
   int plugin_read = 0;
   std::optional<int> mirrored;
 };
-// `section`: a key of another section (the sound guard's install key in [Attila64Plugin]), read the same way.
-inline ValuesKey ReadValuesKey(const char* key, int absent, const char* section = VALUES_SECTION.data()) {
+inline ValuesKey ReadValuesKey(const char* key, int absent) {
   std::array<char, 16> text = {};
   size_t size = text.size();
-  if (!reshade::get_config_value(nullptr, section, key, text.data(), &size)) {
+  if (!reshade::get_config_value(nullptr, VALUES_SECTION.data(), key, text.data(), &size)) {
     return {.plugin_read = absent, .mirrored = absent};
   }
   const std::string_view value(text.data());
@@ -444,11 +436,6 @@ inline bool AnimationPagesPending() {
 }
 inline bool SwitchPending(RestartSwitch restart_switch) {
   return internal::switch_keys[static_cast<size_t>(restart_switch)].pending.load(std::memory_order_relaxed);
-}
-// The row's install key keeps it off this start (not tried, so not offered): its settings row stays shown, so it can be
-// turned on again.
-inline bool SwitchKeptOff(RestartSwitch restart_switch) {
-  return internal::switch_keys[static_cast<size_t>(restart_switch)].kept_off.load(std::memory_order_relaxed);
 }
 
 // At each init_device until READY, final at the first present (`last`): the loader loads its plugins before the game's
@@ -953,33 +940,28 @@ inline void MirrorAnimationPages(int pages) {
 }
 
 // Every present with Result() READY on a v2 block, beside MirrorRestartValues: a restart-only on / off row (Skip Sprite
-// Shadow Builds, Parallel Node Clears, List Warm, Sound Guard) for the next start into its ReShade.ini key
-// ([Attila64Plugin.Values], or [Attila64Plugin] for an install key), which the plugin reads at its init. Only while the
-// plugin offers the row (a row that is not offered leaves its key alone, as Faster Game CPU Code's), or while an install
-// key keeps the row off (not tried, so not offered: still mirrored, so the row can turn it on again). Read once (text
-// that is no plain decimal number stays unmirrored and is written back as 0 / 1), then written only when it differs,
-// with one log line per write. Pending: the row against the key this start read. The plugin reads these keys on every
-// route, so no DX11 exception.
+// Shadow Builds, Parallel Node Clears, List Warm, Sound Guard) for the next start into its ReShade.ini
+// [Attila64Plugin.Values] key, which the plugin reads at its init. Only while the plugin offers the row (a row that is not offered leaves its key
+// alone, as Faster Game CPU Code's). Read once (text that is no plain decimal number stays unmirrored and is written
+// back as 0 / 1), then written only when it differs, with one log line per write. Pending: the row against the key this
+// start read. The plugin reads these keys on every route, so no DX11 exception.
 inline void MirrorSwitch(RestartSwitch restart_switch, bool on) {
   namespace plugin = internal::plugin;
   const std::unique_lock lock(internal::mutex);
   if (internal::found.load(std::memory_order_relaxed) != Found::READY || !BlockV2()) return;
   internal::SwitchKey& state = internal::switch_keys[static_cast<size_t>(restart_switch)];
-  const char* section = (state.install_key ? internal::INSTALL_SECTION.data() : internal::VALUES_SECTION.data());
-  if (!std::exchange(state.read, true)) {
-    const internal::ValuesKey key = internal::ReadValuesKey(state.name, state.absent, section);
-    state.mirrored = key.mirrored;
-    if (!state.at_start.has_value()) {
-      state.at_start = (state.on_only_at_one ? (key.plugin_read == 1) : (key.plugin_read != 0));
-    }
-  }
-  const bool on_at_start = *state.at_start;
-  const uint32_t row_bit = plugin::RowBit(state.row);
-  const bool kept_off = (state.install_key && !on_at_start && (RowsTried() & row_bit) == 0);
   bool pending = false;
-  if ((RowsOffered() & row_bit) != 0 || kept_off) {
+  if ((RowsOffered() & plugin::RowBit(state.row)) != 0) {
+    if (!std::exchange(state.read, true)) {
+      const internal::ValuesKey key = internal::ReadValuesKey(state.name, state.absent);
+      state.mirrored = key.mirrored;
+      if (!state.at_start.has_value()) {
+        state.at_start = (state.on_only_at_one ? (key.plugin_read == 1) : (key.plugin_read != 0));
+      }
+    }
+    const bool on_at_start = *state.at_start;
     if (const int key = (on ? 1 : 0); state.mirrored != key) {
-      reshade::set_config_value(nullptr, section, state.name, key);
+      reshade::set_config_value(nullptr, internal::VALUES_SECTION.data(), state.name, key);
       state.mirrored = key;
       renodx::utils::log::i(std::format("[Total War] 64-bit Attila: engine value {}: {:#x} at the next start (this start: {:#x})",
                                         state.name, key, (on_at_start ? 1 : 0)));
@@ -987,7 +969,6 @@ inline void MirrorSwitch(RestartSwitch restart_switch, bool on) {
     pending = (on != on_at_start);
   }
   state.pending.store(pending, std::memory_order_relaxed);
-  state.kept_off.store(kept_off, std::memory_order_relaxed);
 }
 
 // Every present with Result() READY on a v2 block (the loader's drawing thread): the scale rows' multipliers for the
@@ -1097,7 +1078,6 @@ inline void Uninstall() {
     state.read = false;
     state.mirrored.reset();
     state.pending = false;
-    state.kept_off = false;
   }
   internal::notices_logged = 0;
 }

@@ -1822,7 +1822,7 @@ float sprite_shadow_build_row = 0.f;
 // start, through the engine plugin (attila64_plugin_link::MirrorSwitch). On as the plugin's keys.
 float parallel_node_clears_row = 1.f;
 float list_warm_row = 1.f;
-// Sound Guard (the port only, on: a fix): the sound guard row's install key at the next start, through the engine plugin
+// Sound Guard (the port only, on: a fix): the sound guard row's relay at the next start, through the engine plugin
 // (attila64_plugin_link::MirrorSwitch). On as the plugin's key.
 float sound_guard_row = 1.f;
 // The restart notes' text: UI 4K Mod Compatibility's, and the port's audio and Loader Frame Cap notes.
@@ -3983,9 +3983,9 @@ void ConfigureAddon() {
                             },
                         },
                     });
-    // The restart-only on / off rows and their restart notes (the plugin reads their [Attila64Plugin.Values] keys, or
-    // the sound guard's install key, at its init: attila64_plugin_link::MirrorSwitch): each shown while the plugin
-    // offers its row or its install key keeps the row off. The graphics preset buttons leave them alone.
+    // The restart-only on / off rows and their restart notes (the plugin reads their [Attila64Plugin.Values] keys at
+    // its init: attila64_plugin_link::MirrorSwitch): each shown while the plugin offers its row. The graphics preset
+    // buttons leave them alone.
     struct SwitchRow {
       const char* key = nullptr;
       float* binding = nullptr;
@@ -3996,9 +3996,7 @@ void ConfigureAddon() {
       twattila::attila64_plugin_link::RestartSwitch restart_switch = twattila::attila64_plugin_link::RestartSwitch::COUNT;
     };
     const auto add_switch_row = [&cpu_rows, RESTART_TINT](const SwitchRow& row) {
-      const auto shown = [plugin_row = row.plugin_row, restart_switch = row.restart_switch] {
-        return GameCodeRowShown(plugin_row) || twattila::attila64_plugin_link::SwitchKeptOff(restart_switch);
-      };
+      const auto shown = [plugin_row = row.plugin_row] { return GameCodeRowShown(plugin_row); };
       cpu_rows.insert(cpu_rows.end(),
                       {
                           new renodx::utils::settings::Setting{
