@@ -1777,6 +1777,8 @@
 
 - 12-09 08:36 coord: R-1592 utils fix 3 READY de5e133c (s0_tables_f3.py 6c95cc99 waits for the swap after S0) -> Opus xHigh + Sonnet High diff re-checks running.
 
+- 12-09 08:42 coord: w9u2_1208 -> 654e35e32 (R-1642 fix). R-825 C2 + dbg_h PASS; dbg_f invalid (46 s RT warm-up, unified pipelines never ready) -> dbg_f re-run with the V bar. GPUD FIX5 READY 7bb4ccb3 -> Opus + Sonnet re-checks. Utils fix 3: Sonnet CLOSED, Opus pending.
+
 ## Working with ATN
 - Very short answers, short code comments. Deliver changed files as a zip in `C:\Users\arshi\Downloads` (game folder
   at the zip root). Never push upstream. ATN tests in game and sends `ReShade.log` (next to `Ryse.exe`).
