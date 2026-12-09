@@ -435,7 +435,7 @@ inline uint32_t ViewFilterIndex(uint64_t handle) {
   return cross_addon::internal::HandleIndex(handle, VIEW_FILTER_INDEX_BITS);
 }
 
-// The filter's word on one view. NOT_ANSWERED: the locked lookup decides. ANSWERED: the bit is clear (the view's
+// The filter's answer on one view. NOT_ANSWERED: the locked lookup decides. ANSWERED: the bit is clear (the view's
 // clone_enabled was never true), but this frame's self-check phase or the check mode compares it with the lookup.
 // SETTLED (NDEBUG only): no clone, nothing to compare, the lookup is skipped.
 // The caller saw view_filter_reading true, and stands for a lookup with require_enabled and without activate.
@@ -449,7 +449,8 @@ inline ViewFilterAnswer ReadViewFilter(uint64_t handle) {
   const auto* filter = view_filter.data;
   const uint32_t index = ViewFilterIndex(handle);
   const size_t word = filter->enabled_bits[index / VIEW_FILTER_WORD_BITS].load();
-  if ((filter->control.load() & VIEW_FILTER_OFF) != 0u || (word & (size_t{1u} << (index % VIEW_FILTER_WORD_BITS))) != 0u) {
+  if ((filter->control.load() & VIEW_FILTER_OFF) != 0u
+      || (word & (size_t{1u} << (index % VIEW_FILTER_WORD_BITS))) != 0u) {
     return ViewFilterAnswer::NOT_ANSWERED;
   }
 #ifdef NDEBUG

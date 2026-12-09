@@ -315,8 +315,7 @@ __declspec(noinline) inline void TrackSamplers(reshade::api::command_list* cmd_l
 
 // After the game's PSSetSamplers: its samplers recorded, and bound again as clones in the main view.
 // Call-free tests only (no frame), then a tail call into the body. The event's own fields come first and the module's
-// globals after: tracking_devices' line is cold between two binds, and its atomic load is not hoisted above the field
-// tests, so most events return without touching it (lr14 I5 residual, G0_W3PA 0.054 ms/f).
+// globals after, so an event that fails them touches no module global and no thread_local.
 inline void OnPushDescriptors(reshade::api::command_list* cmd_list, reshade::api::shader_stage stages,
                               reshade::api::pipeline_layout, uint32_t, const reshade::api::descriptor_table_update& update) {
   if (stages != reshade::api::shader_stage::pixel

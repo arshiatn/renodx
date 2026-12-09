@@ -740,9 +740,10 @@ inline reshade::api::resource_view GetResourceViewClone(
     // right when it was taken).
     const auto* filter = utils::resource::view_filter.data;
     const uint32_t filter_index = utils::resource::ViewFilterIndex(view.handle);
-    const size_t filter_bit = size_t{1u} << (filter_index % utils::resource::VIEW_FILTER_WORD_BITS);
     const bool mismatch = clone_enabled
-                          && (filter->enabled_bits[filter_index / utils::resource::VIEW_FILTER_WORD_BITS].load() & filter_bit) == 0u;
+                          && (filter->enabled_bits[filter_index / utils::resource::VIEW_FILTER_WORD_BITS].load()
+                              & (size_t{1u} << (filter_index % utils::resource::VIEW_FILTER_WORD_BITS)))
+                                 == 0u;
     if (utils::resource::view_filter_check.load(std::memory_order_relaxed)) {
       const uint32_t checked = view_filter_checked.load(std::memory_order_relaxed) + 1u;
       view_filter_checked.store(checked, std::memory_order_relaxed);
@@ -3233,10 +3234,9 @@ inline void OnBindDescriptorTables(
 
 namespace internal {
 
-// OnPushDescriptors' body (and its view filter scan, ScanPushDescriptors below), out of line on purpose (tail called by
-// the gate and the scan only, against docs/CXX_STYLE.md): Win64 has no shrink-wrapping (LLVM ShrinkWrap.cpp,
-// isShrinkWrapEnabled), so a body with thread_locals in the same function makes every push_descriptors event pay its
-// frame before the first test (0.14 ms/f in TW, lr14 I6).
+// OnPushDescriptors' body, out of line on purpose (tail called by the gate and by ScanPushDescriptors): Win64 has no
+// shrink-wrapping (LLVM ShrinkWrap.cpp, isShrinkWrapEnabled), so a body with thread_locals in the gate would make every
+// push_descriptors event pay its frame before the first test.
 __declspec(noinline) inline void UpgradePushDescriptors(
     reshade::api::command_list* cmd_list,
     reshade::api::shader_stage stages,
@@ -3336,7 +3336,7 @@ __declspec(noinline) inline void UpgradePushDescriptors(
 }
 
 // The view filter's pre-scan of a push, out of line for the body's reason (a loop with a frame in the gate makes every
-// push pay it); a namespace-scope template only for its two layouts, both called from the gate alone. VIEW_OFFSET and
+// push pay it); a namespace-scope template, not a lambda, because the gate needs its two instances' addresses. VIEW_OFFSET and
 // STRIDE place each view in update.descriptors. A push whose views are all 0 or settled by the filter is the body's "no
 // action" (each GetResourceViewClone returns no clone without the lock); the first other view tail calls the body, which
 // reads everything again: nothing from the scan is carried over. The gate saw view_filter_reading true.
@@ -3349,8 +3349,10 @@ __declspec(noinline) inline void ScanPushDescriptors(
     const reshade::api::descriptor_table_update& update) {
   const auto* descriptors = static_cast<const std::byte*>(update.descriptors);
   for (uint32_t index = 0; index < update.count; ++index) {
-    const auto& view = *reinterpret_cast<const reshade::api::resource_view*>(descriptors + (size_t{index} * STRIDE) + VIEW_OFFSET);
-    if (view.handle == 0u || utils::resource::ReadViewFilter(view.handle) == utils::resource::ViewFilterAnswer::SETTLED) continue;
+    const auto& view =
+        *reinterpret_cast<const reshade::api::resource_view*>(descriptors + (size_t{index} * STRIDE) + VIEW_OFFSET);
+    if (view.handle == 0u
+        || utils::resource::ReadViewFilter(view.handle) == utils::resource::ViewFilterAnswer::SETTLED) continue;
     return UpgradePushDescriptors(cmd_list, stages, layout, layout_param, update);
   }
 }
@@ -3365,15 +3367,17 @@ inline void OnPushDescriptors(
     uint32_t layout_param,
     const reshade::api::descriptor_table_update& update) {
   if (update.count == 0u) return;
-  // One tail call site: with a direct `return` per target, clang gave the gate a frame and plain calls (the stack-passed
-  // update argument was matched for one sibcall only), so every push would pay them. The switch picks the target. Same
-  // case list as UpgradePushDescriptors' switch (update.type), and the same view layouts in ScanPushDescriptors'
-  // arguments: keep them in step. acceleration_structure goes to the body as before (no scan).
+  // One tail call site: a direct `return` per target gave the gate a frame and plain calls (clang matched the
+  // stack-passed update for one sibcall only). The switch picks the target; the reading load stays in each view arm on
+  // purpose (hoisted, every other type would pay it). Same case list as UpgradePushDescriptors' switch (update.type),
+  // and the same view layouts in ScanPushDescriptors' arguments: keep them in step. acceleration_structure goes to the
+  // body as before (no scan).
   auto* push_handler = &internal::UpgradePushDescriptors;
   switch (update.type) {
     case reshade::api::descriptor_type::sampler_with_resource_view:
       if (utils::resource::view_filter_reading.load(std::memory_order_acquire)) {
-        push_handler = &internal::ScanPushDescriptors<offsetof(reshade::api::sampler_with_resource_view, view), sizeof(reshade::api::sampler_with_resource_view)>;
+        push_handler = &internal::ScanPushDescriptors<offsetof(reshade::api::sampler_with_resource_view, view),
+                                                      sizeof(reshade::api::sampler_with_resource_view)>;
       }
       break;
     case reshade::api::descriptor_type::texture_shader_resource_view:
