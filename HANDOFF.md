@@ -1747,6 +1747,8 @@
 
 - 12-09 08:50 (real clock) coord: R-891 4K step Q judged (scorer PASS 34 / 34, iq-atn PASS, SHaRC PASS but weak bar); [ ] ATN: iq-raw FAIL 0.576 (better than the 0.672-0.742 bar; pick: FAIL stands, one-sided bar later); steps B / R / P still in the running job (coord waiter).
 
+- 12-09 07:50 (TRUE clock: the 08:15-08:50 stamps above were 07:25-07:44) coord: R-1548 design FINAL (Fable RK4 CLOSED 0 MUST; c9a / c9b items in brief_carries; analyzer = new row R-1640; c9a waits lane P1 after c8 + c8b); c6 Opus review GO 0 MUST (S-1 / S-2 -> c6 follow-up after c7, c7 told); utils Sonnet re-check 3 MUST (Opus pending -> fix 2 -> Fable); R-1572 E6 runs all INVALID by the pre-written ALL PASSED rule (same 5 env misses as pdi4c_; DI / bits 0.9998-1.0002, DROP 0) -> [ ] ATN question.
+
 ## Working with ATN
 - Very short answers, short code comments. Deliver changed files as a zip in `C:\Users\arshi\Downloads` (game folder
   at the zip root). Never push upstream. ATN tests in game and sends `ReShade.log` (next to `Ryse.exe`).
