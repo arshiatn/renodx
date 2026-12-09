@@ -112,6 +112,9 @@ struct Settings {
   bool effects_at_output = true;  // DLSS: the effects' resolutions follow the render scale (frame_history::effect_share)
   bool ray_reconstruction = false;          // DLAA / DLSS: NVIDIA's Ray Reconstruction (guides from the G-buffer)
   uint32_t ray_reconstruction_preset = 0;  // NVSDK_NGX_RayReconstruction_Hint_Render_Preset (0: NVIDIA's)
+  // Ray Reconstruction's specular hit distance without this frame's RT reflections: "infinitely far" (dlaa_bridge
+  // Prepare's `hit_distance_fill`, D-17 F1; ATN 12-08 Q53: on in every add-on with Ray Reconstruction); off: none.
+  bool reflection_distance_hint = true;
   // Ray Reconstruction on the lit scene before the tone mapper (OnToneMapperDraw: linear, before exposure, bloom and
   // grade; NVIDIA's order), at every render scale (below 100% it also upscales there, and the tone mapper draws the
   // display); else after it, on its output.
@@ -264,6 +267,7 @@ struct DeviceObjects {
   ComPtr<ID3D11ComputeShader> rr_guides;  // Ray Reconstruction's guides, written in `guides_frame`
   ComPtr<ID3D11Buffer> guides_camera;
   uint64_t guides_frame = UINT64_MAX;
+  uint64_t trace_motion_frame = UINT64_MAX;  // the last frame WriteTraceMotion wrote the bridge's motion
   ComPtr<ID3D11Buffer> taa_constants;
   // The target's size and format and the method: its copy, the result and the method's working storage.
   UINT width = 0;
@@ -347,6 +351,7 @@ struct Runtime {
   // apart from `camera`, which stays TAA's (one sample, a temporal method).
   float focal_projection = 0.f;
   std::vector<Upload> uploads;
+  ID3D11Buffer* main_camera = nullptr;  // the main view's camera buffer at its last sun light draw (an identity: not held)
   ComPtr<ID3D11Texture2D> scene_depth;
   // The G-buffer channels 1-3 the guides were written from this frame (RewriteSunGuides), released at the frame's end.
   std::array<ComPtr<ID3D11ShaderResourceView>, 3> guides_gbuffer;
@@ -742,6 +747,7 @@ constexpr auto OnSunDraw = []<typename T, typename Context>(
       runtime.camera_frame = runtime.frame;
     }
     runtime.camera = upload->camera;
+    runtime.main_camera = camera.Get();
     runtime.scene_depth = texture;
     // Ray Reconstruction's guides from the G-buffer (normal, colour at the draw's first slots), once a frame.
     auto& objects = runtime.objects;
@@ -1161,7 +1167,8 @@ inline void Apply(ID3D11DeviceContext* native, ID3D11Texture2D* target, bool sca
         && !dlaa_bridge::Prepare(device.Get(), objects.width, objects.height,
                                  runtime.settings.ray_reconstruction || runtime.settings.ray_traced_guides, runtime.settings.ray_tracing,
                                  frame_generation::Format(), runtime.settings.ray_traced_reflections,
-                                 UpscalerOf(method), runtime.settings.frame_backend)) {
+                                 UpscalerOf(method), runtime.settings.frame_backend, 0u,
+                                 runtime.settings.ray_reconstruction && runtime.settings.reflection_distance_hint)) {
       return;
     }
     const bool joined = (objects.history_valid || Upscales(method)) && runtime.applied_frame + 1 == runtime.frame
@@ -1414,12 +1421,46 @@ inline void Apply(ID3D11DeviceContext* native, ID3D11Texture2D* target, bool sca
       objects.uploaded = input_settings;
     }
     dlaa_bridge::BeforeSharedWrites(native);
+    // A traced frame: the motion census (aa_dlaa_prepare's u3: five counts), read back at once into one trace line.
+    ComPtr<ID3D11Buffer> census;
+    ComPtr<ID3D11UnorderedAccessView> census_uav;
+    if (frame_trace::Tracing()) {
+      const D3D11_BUFFER_DESC census_desc = {.ByteWidth = 32, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_UNORDERED_ACCESS,
+                                             .MiscFlags = D3D11_RESOURCE_MISC_BUFFER_ALLOW_RAW_VIEWS};
+      const D3D11_UNORDERED_ACCESS_VIEW_DESC census_view = {
+          .Format = DXGI_FORMAT_R32_TYPELESS, .ViewDimension = D3D11_UAV_DIMENSION_BUFFER,
+          .Buffer = {.FirstElement = 0, .NumElements = 8, .Flags = D3D11_BUFFER_UAV_FLAG_RAW}};
+      const std::array<uint32_t, 8> zeros = {};
+      const D3D11_SUBRESOURCE_DATA zero_data = {.pSysMem = zeros.data()};
+      if (FAILED(device->CreateBuffer(&census_desc, &zero_data, census.GetAddressOf()))
+          || FAILED(device->CreateUnorderedAccessView(census.Get(), &census_view, census_uav.GetAddressOf()))) {
+        census.Reset();
+        census_uav.Reset();
+      }
+    }
     bind(objects.dlaa_prepare.Get(),
          {frame_view, depth_view, object_motion_views.redrawn.Get(), object_motion_views.drawn_motion.Get(),
           object_motion_views.drawn_depth.Get()},
-         {dlaa_bridge::bridge.color.uav.Get(), dlaa_bridge::bridge.depth.uav.Get(), dlaa_bridge::bridge.motion.uav.Get()});
+         {dlaa_bridge::bridge.color.uav.Get(), dlaa_bridge::bridge.depth.uav.Get(), dlaa_bridge::bridge.motion.uav.Get(),
+          census_uav.Get()});
     native->Dispatch((input_width + 7) / 8, (input_height + 7) / 8, 1);
     bind(nullptr, {}, {});
+    if (census) {
+      const D3D11_BUFFER_DESC staging_desc = {.ByteWidth = 32, .Usage = D3D11_USAGE_STAGING, .CPUAccessFlags = D3D11_CPU_ACCESS_READ};
+      ComPtr<ID3D11Buffer> staging;
+      D3D11_MAPPED_SUBRESOURCE mapped = {};
+      if (SUCCEEDED(device->CreateBuffer(&staging_desc, nullptr, staging.GetAddressOf()))) {
+        native->CopyResource(staging.Get(), census.Get());
+        if (SUCCEEDED(native->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &mapped))) {
+          const auto* counts = static_cast<const uint32_t*>(mapped.pData);
+          frame_trace::Mark(std::format(
+              "motion census ({} x {} pixels): at infinity {}, behind last frame's camera {}, beyond FP16 {}, objects' "
+              "non-finite {}, non-finite at the guard {}",
+              input_width, input_height, counts[0], counts[1], counts[2], counts[3], counts[4]));
+          native->Unmap(staging.Get(), 0);
+        }
+      }
+    }
     if (scaled) {
       native->UpdateSubresource(objects.settings.Get(), 0, nullptr, &settings, 0, 0);
       objects.uploaded = settings;
@@ -1528,6 +1569,85 @@ inline void Apply(ID3D11DeviceContext* native, ID3D11Texture2D* target, bool sca
   }
   for (auto* sampler : game_samplers) {
     if (sampler != nullptr) sampler->Release();
+  }
+}
+
+// dlaa_bridge's before-trace step: this frame's motion into the bridge's before the frame's first trace request, so the
+// helper's traces read this frame's motion, not the last one's (gbf_ F5; the AA pass writes it again later, with what was
+// drawn since, for the upscaler). aa_dlaa_prepare with its motion target alone (the colour and depth targets unbound:
+// their writes dropped), the cameras as MotionView takes them: the sun light draws' once they ran this frame, else the
+// main view's buffer's last upload (a trace at the game's AO pass, before them). History as the AA pass's without its
+// camera cut test (made there): a cut frame keeps its camera's motion, off the screen where it jumped.
+inline void WriteTraceMotion(ID3D11DeviceContext* native) {
+  const std::unique_lock lock(runtime.mutex);
+  auto& objects = runtime.objects;
+  const bool sun_drawn = runtime.camera_frame == runtime.frame;
+  const auto upload = std::ranges::find(runtime.uploads, runtime.main_camera, &Upload::buffer);
+  if (!Upscales(runtime.settings.method) || objects.trace_motion_frame == runtime.frame || !objects.dlaa_prepare
+      || !objects.settings || !dlaa_bridge::bridge.motion.uav || !runtime.scene_depth || runtime.render_width == 0
+      || runtime.render_height == 0 || (!sun_drawn && (upload == runtime.uploads.end() || !upload->camera.valid))) {
+    return;
+  }
+  ComPtr<ID3D11Device> device;
+  native->GetDevice(device.GetAddressOf());
+  ID3D11ShaderResourceView* depth_view = CopyDepth(device.Get(), native, runtime.scene_depth.Get());
+  if (depth_view == nullptr) return;
+  objects.trace_motion_frame = runtime.frame;
+  const Camera& camera = (sun_drawn ? runtime.camera : upload->camera);
+  const Camera& previous = (sun_drawn ? runtime.previous_camera : runtime.camera);
+  const bool joined = runtime.applied_frame + 1 == runtime.frame && previous.valid;
+  const TaaConstants taa = {
+      .view_projection = camera.view_projection,
+      .inverse_view_projection = camera.inverse_view_projection,
+      .previous_view_projection = (joined ? previous : camera).view_projection,
+      .projection_z = camera.projection_z,
+      .reset = (joined ? 0.f : 1.f),
+  };
+  native->UpdateSubresource(objects.taa_constants.Get(), 0, nullptr, &taa, 0, 0);
+  // The render size's metrics (the AA pass uploads its own again).
+  ShaderSettings settings = objects.uploaded;
+  settings.metrics = {1.f / static_cast<float>(runtime.render_width), 1.f / static_cast<float>(runtime.render_height),
+                      static_cast<float>(runtime.render_width), static_cast<float>(runtime.render_height)};
+  native->UpdateSubresource(objects.settings.Get(), 0, nullptr, &settings, 0, 0);
+  objects.uploaded = settings;
+
+  ComPtr<ID3D11ComputeShader> game_shader;
+  native->CSGetShader(game_shader.GetAddressOf(), nullptr, nullptr);
+  std::array<ID3D11ShaderResourceView*, 5> game_views = {};
+  native->CSGetShaderResources(0, static_cast<UINT>(game_views.size()), game_views.data());
+  std::array<ID3D11UnorderedAccessView*, 4> game_uavs = {};
+  native->CSGetUnorderedAccessViews(0, static_cast<UINT>(game_uavs.size()), game_uavs.data());
+  std::array<ID3D11Buffer*, 2> game_constants = {};
+  native->CSGetConstantBuffers(0, static_cast<UINT>(game_constants.size()), game_constants.data());
+  constexpr std::array<UINT, 4> KEEP_COUNTS = {UINT_MAX, UINT_MAX, UINT_MAX, UINT_MAX};
+  constexpr std::array<ID3D11ShaderResourceView*, 5> NO_VIEWS = {};
+  const auto object_motion_views = object_motion::Target(runtime.frame);
+  const std::array<ID3D11ShaderResourceView*, 5> views = {nullptr, depth_view, object_motion_views.redrawn.Get(),
+                                                          object_motion_views.drawn_motion.Get(),
+                                                          object_motion_views.drawn_depth.Get()};
+  const std::array<ID3D11UnorderedAccessView*, 4> uavs = {nullptr, nullptr, dlaa_bridge::bridge.motion.uav.Get(), nullptr};
+  const std::array<ID3D11Buffer*, 2> constants = {objects.settings.Get(), objects.taa_constants.Get()};
+  // The views off first (D3D11 drops a binding whose resource is still bound the other way), as Apply's.
+  native->CSSetShader(objects.dlaa_prepare.Get(), nullptr, 0);
+  native->CSSetShaderResources(0, static_cast<UINT>(NO_VIEWS.size()), NO_VIEWS.data());
+  native->CSSetUnorderedAccessViews(0, static_cast<UINT>(uavs.size()), uavs.data(), KEEP_COUNTS.data());
+  native->CSSetShaderResources(0, static_cast<UINT>(views.size()), views.data());
+  native->CSSetConstantBuffers(0, static_cast<UINT>(constants.size()), constants.data());
+  native->Dispatch((runtime.render_width + 7) / 8, (runtime.render_height + 7) / 8, 1);
+
+  native->CSSetShader(game_shader.Get(), nullptr, 0);
+  native->CSSetShaderResources(0, static_cast<UINT>(NO_VIEWS.size()), NO_VIEWS.data());
+  native->CSSetUnorderedAccessViews(0, static_cast<UINT>(game_uavs.size()), game_uavs.data(), KEEP_COUNTS.data());
+  native->CSSetShaderResources(0, static_cast<UINT>(game_views.size()), game_views.data());
+  native->CSSetConstantBuffers(0, static_cast<UINT>(game_constants.size()), game_constants.data());
+  for (auto* view : game_views) {
+    if (view != nullptr) view->Release();
+  }
+  for (auto* uav : game_uavs) {
+    if (uav != nullptr) uav->Release();
+  }
+  for (auto* buffer : game_constants) {
+    if (buffer != nullptr) buffer->Release();
   }
 }
 
@@ -1902,6 +2022,7 @@ inline void Install(std::span<const light_bounce::SunDraw> draws, const ObjectMo
         {.shader_hash = draw.shader_hash, .command_types = renodx::utils::command_action::COMMAND_TYPE_DIRECT_DRAW}, &draw);
   }
   object_motion::Install(motion, internal::MotionView);
+  dlaa_bridge::before_trace.store(internal::WriteTraceMotion);
 }
 
 inline void Uninstall() {
@@ -1922,6 +2043,7 @@ inline void Uninstall() {
   reflex::Uninstall();
   renodx::utils::command_action::Unregister(internal::OnSunDraw);
   object_motion::Uninstall();
+  dlaa_bridge::before_trace.store(nullptr);
   frame_trace::Uninstall();
   internal::scaling.store(false);
   const std::unique_lock lock(internal::runtime.mutex);

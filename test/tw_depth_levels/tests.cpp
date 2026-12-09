@@ -52,6 +52,7 @@ int main(int argc, char** argv) {
   CHECK(argc == 2);
   ComPtr<ID3D11Device> device;
   ComPtr<ID3D11DeviceContext> context;
+  // WARP by choice (R-607 class D, wgc_ 12-01): no GPU result is judged here, so no GPU lock to wait for.
   CHECK(SUCCEEDED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0, nullptr, 0,
                                     D3D11_SDK_VERSION, &device, nullptr, &context)));
   ComPtr<ID3DBlob> shader, errors;

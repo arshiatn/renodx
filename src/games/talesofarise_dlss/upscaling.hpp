@@ -21,14 +21,15 @@ namespace talesofarise::upscaling {
 
 // What the bridge serves, set each present: the ray tracing (installed), its guides (reflections, paths, Ray
 // Reconstruction) and reflections, the upscaler (0 none, else dlaa_bridge::UPSCALER_* + 1), Ray Reconstruction (0 off,
-// else its NGX preset + 1), frame generation (its frames' format: frame_generation::Format, unknown while off; its
-// backend) and the size.
+// else its NGX preset + 1) and its Reflection Distance Hint (anti_aliasing::Settings), frame generation (its frames'
+// format: frame_generation::Format, unknown while off; its backend) and the size.
 struct BridgeUse {
   bool ray_tracing = false;
   bool guides = false;
   bool reflections = false;
   uint32_t upscaler = 0;
   uint32_t ray_reconstruction = 0;
+  bool reflection_distance_hint = false;
   DXGI_FORMAT frame_format = DXGI_FORMAT_UNKNOWN;
   uint32_t frame_backend = twattila::dlaa_bridge::FG_BACKEND_DLSS;
   UINT width = 0;
@@ -62,7 +63,8 @@ inline bool PrepareBridge(ID3D11Device* device) {
   const BridgeUse use = Use();
   if (use.width == 0 || use.height == 0 || !twattila::dlaa_bridge::HelperInstalled()) return false;
   return twattila::dlaa_bridge::Prepare(device, use.width, use.height, Guides(), use.ray_tracing, use.frame_format, use.reflections,
-                                        (use.upscaler != 0) ? use.upscaler - 1 : twattila::dlaa_bridge::UPSCALER_DLSS, use.frame_backend);
+                                        (use.upscaler != 0) ? use.upscaler - 1 : twattila::dlaa_bridge::UPSCALER_DLSS, use.frame_backend,
+                                        0u, use.ray_reconstruction != 0 && use.reflection_distance_hint);
 }
 
 }  // namespace talesofarise::upscaling

@@ -251,7 +251,6 @@ struct RtSliders {
   float path_tracing = 0.f;
   float bounces = 0.f;
   float path_ambient = 0.f;  // Path-Traced Ambient (ray_tracing.hpp): the paths' sky for the game's probes' ambient
-  float path_sky_apart = 1.f;
   float path_kept_cube = 0.f;
   // Attila's rows (twattila/graphics_page.hpp's keys; Experimental here).
   float denoiser = 0.f;    // RayTracingDenoiser: built-in, NRD (with the helper's upscaler)
@@ -328,7 +327,6 @@ const PresetValues& RaysReset() {
       {"RayTracedLightBounceRays", RtPtValue("RayTracedLightBounceRays")},
       {"RayTracedLightBounceRange", RtPtValue("RayTracedLightBounceRange")},
       {"PathTracingBounces", RtPtValue("PathTracingBounces")},
-      {"RayTracedPathSkyApart", 1.f},
       {"RayTracedPathKeptCube", 0.f},
       {"RayTracingDenoiser", 0.f},
       {"RayTracedSharc", 0.f},
@@ -1471,10 +1469,6 @@ void BuildRuntimeData() {
           .is_enabled = [] { return rt_sliders.path_tracing != 0.f && shader_injection.light_bounce > 0.f; },
           .is_visible = twattila::dlaa_bridge::HelperInstalled,
       },
-      ray_choice("RayTracedPathSkyApart", &rt_sliders.path_sky_apart, "Path-Traced AO: Own Sky Rays", off_on,
-                 "The sky's light averaged from each pixel's own rays, as in Ray-Traced AO:\n"
-                 "less noise, and more rays help. Off: through ReSTIR GI.",
-                 PathAmbientWanted),
       ray_choice("RayTracedPathKeptCube", &rt_sliders.path_kept_cube, "Path-Traced AO: Steady Bounce Light (Experimental)", off_on,
                  "Light bouncing off walls and ground follows the game's sky, not the view Path-Traced AO started in.",
                  PathAmbientWanted),
@@ -1754,7 +1748,6 @@ void OnPresentHotkeys(reshade::api::command_queue* queue, reshade::api::swapchai
         .path_tracing = path_tracing,
         .path_bounces = static_cast<uint32_t>(rt_sliders.bounces),
         .path_ambient = path_ambient,
-        .path_sky_apart = path_ambient && rt_sliders.path_sky_apart != 0.f,
         .path_kept_cube = path_ambient && rt_sliders.path_kept_cube != 0.f,
         .reflections = reflections,
         .specular_occlusion = specular_occlusion,
@@ -2221,7 +2214,7 @@ void ConfigureAddon() {
         .default_value = 3.f,
         .label = "Output",
         .section = "Output (Restart Required)",
-        .tooltip = "Auto: scRGB with Windows HDR on, else SDR. Default. Frame generation uses HDR10 for scRGB.\n"
+        .tooltip = "Auto: HDR10 with Windows HDR on, else SDR. Default. Frame generation uses HDR10 for scRGB.\n"
                    "HDR10: 10-bit. scRGB: 16-bit. SDR: displays without HDR (all fixes and options stay).",
         .labels = {"HDR10", "scRGB", "SDR", "Auto"},
         .is_global = true,
@@ -2234,10 +2227,10 @@ void ConfigureAddon() {
         .shader_encoding = &shader_injection.swap_chain_encoding,
         .setting = static_cast<int>(setting->GetValue()),
         .hdr_encoding = [](int output) {
-          // The DLSS addon's frame generation takes no scRGB: HDR10 with it. Auto's HDR is scRGB.
+          // The DLSS addon's frame generation takes no scRGB: HDR10 with it. Auto's HDR is HDR10 (output_encoding.hpp).
           bool frame_generation = false;
           reshade::get_config_value(nullptr, "Ryse AA", "FrameGeneration", frame_generation);
-          return (output == twattila::output_encoding::HDR10 || frame_generation) ? twattila::output_encoding::HDR10 : twattila::output_encoding::SCRGB;
+          return (output == twattila::output_encoding::SCRGB && !frame_generation) ? twattila::output_encoding::SCRGB : twattila::output_encoding::HDR10;
         },
         .first_start_without_hdr = &ApplySdrPreset,
         .recommended_preset = &ApplyRecommendedPreset,

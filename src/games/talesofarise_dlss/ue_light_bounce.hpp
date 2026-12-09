@@ -353,12 +353,13 @@ inline ID3D11ShaderResourceView* Apply(ID3D11DeviceContext* context, const Input
   context1->Draw(3, 0);
   // The trace through rays where ray tracing gives one (twattila::light_bounce::SetRayTracedTrace: Tales' Ray Tracing in
   // the Helper), as the Total War games' light_bounce.hpp: the prepared textures no longer targets (it reads the light's
-  // first level); else the levels and the screen-space trace.
+  // first level); else the levels and the screen-space trace. No kept bounce (false): Tales has no Path-Traced Ambient
+  // (talesofarise/dlss_graphics.hpp path_ambient false), so nothing before it took the game's ambient out.
   context1->OMSetRenderTargets(0, nullptr, nullptr);
   const auto ray_traced = twattila::light_bounce::internal::ray_traced_trace.load(std::memory_order_relaxed);
   const bool rays = ray_traced != nullptr
                     && ray_traced(context1.Get(), objects.prepared_light.texture.Get(), static_cast<UINT>(trace_viewport.Width),
-                                  static_cast<UINT>(trace_viewport.Height), scale, objects.traced.texture.Get());
+                                  static_cast<UINT>(trace_viewport.Height), scale, objects.traced.texture.Get(), false);
   // The apply weighs the texels where this trace took them: the rays' at their block's centre pixel (rt_path.hlsli
   // TexelSurface), the screen-space trace's at its top-left (twattila/light_bounce.hpp's rule: weighed at the top-left
   // the rays' bounce came out 0.6 px toward the top-left at Half, 0.8 at Quarter).

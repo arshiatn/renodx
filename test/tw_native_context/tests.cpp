@@ -162,12 +162,14 @@ int main() {
   std::setvbuf(stdout, nullptr, _IONBF, 0);  // a crash keeps every line printed before it (R-670)
   ComPtr<ID3D11Device> device;
   ComPtr<ID3D11DeviceContext> immediate;
+  // WARP by choice (R-607 class D, wgc_ 12-01): no GPU result is judged here, so no GPU lock to wait for.
   CHECK(SUCCEEDED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, &device, nullptr,
                                     &immediate)));
   ComPtr<ID3D11DeviceContext> deferred;
   CHECK(SUCCEEDED(device->CreateDeferredContext(0, &deferred)));
   ComPtr<ID3D11Device> second_device;
   ComPtr<ID3D11DeviceContext> second_immediate;
+  // WARP by choice (R-607 class D, wgc_ 12-01): no GPU result is judged here, so no GPU lock to wait for.
   CHECK(SUCCEEDED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, &second_device,
                                     nullptr, &second_immediate)));
   mock::Device game_device;
@@ -1345,6 +1347,7 @@ int main() {
         const std::unique_lock lock(runtime.mutex);
         runtime.settings = frame.settings;
         runtime.bounced_frame = (frame.bounced ? runtime.frame - 1 : UINT64_MAX);
+        runtime.applied_bounce_frame = runtime.bounced_frame;
         runtime.lights_last = frame.lights;
       }
       std::vector<core::LocalLight> old_last = frame.lights;

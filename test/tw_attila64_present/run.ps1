@@ -298,14 +298,60 @@ $gameCodeCases = [ordered]@{
   plugin_game_code_default = @{ plugin = '1 1027 0 2 1027'; ini = @(); offered = '0x403'; tried = '0x403' }
   plugin_game_code_refused = @{ plugin = '1 3 0 2 1027'; ini = @('FasterGameCpuCode=0'); offered = '0x3'; tried = '0x403' }
 }
-foreach ($name in $gameCodeCases.Keys) {
-  $gameCode = $gameCodeCases[$name]
-  $table[$name] = @{
-    addon = 'current'; args = 'd3d11 fixed upgraded plugin'; encoding = 0; plugin = $gameCode.plugin; ini = $gameCode.ini
-    lines = @($identity, $mapped, "[Total War] 64-bit Attila: engine plugin ready, rows offered $($gameCode.offered)",
-              "[Total War] 64-bit Attila: engine plugin rows tried $($gameCode.tried)") + @($gameCode.value | Where-Object { $_ }) + $upgraded
-    forbid = @('engine plugin not installed', 'callbacks registered', 'engine scales active', 'engine plugin notices') +
-             @(if (-not $gameCode.value) { $gameCodeValue })
+# The sprite shadows row the same way (a v2 block offering it, rows 0x4003): Skip Sprite Shadow Builds mirrored into
+# [Attila64Plugin.Values] SpriteShadowBuild. plugin_sprite_shadow_build: the row On, the key absent (off): 1 written
+# against this start's 0. plugin_sprite_shadow_build_key_on: the key 1 and the row at its default Off: 0 written against
+# this start's 1. plugin_sprite_shadow_build_default: the row Off, the key absent: nothing written.
+# plugin_sprite_shadow_build_refused: the row tried, not offered (rows 0x3, tried 0x4003): the row On, nothing written.
+$spriteShadowValue = '[Total War] 64-bit Attila: engine value SpriteShadowBuild'
+$spriteShadowCases = [ordered]@{
+  plugin_sprite_shadow_build = @{ plugin = '1 16387 0 2 16387'; ini = @('SkipSpriteShadowBuilds=1'); offered = '0x4003'
+                                  tried = '0x4003'; value = "${spriteShadowValue}: 0x1 at the next start (this start: 0x0)" }
+  plugin_sprite_shadow_build_key_on = @{ plugin = '1 16387 0 2 16387'; ini = @('[Attila64Plugin.Values]', 'SpriteShadowBuild=1')
+                                         offered = '0x4003'; tried = '0x4003'
+                                         value = "${spriteShadowValue}: 0x0 at the next start (this start: 0x1)" }
+  plugin_sprite_shadow_build_default = @{ plugin = '1 16387 0 2 16387'; ini = @(); offered = '0x4003'; tried = '0x4003' }
+  plugin_sprite_shadow_build_refused = @{ plugin = '1 3 0 2 16387'; ini = @('SkipSpriteShadowBuilds=1'); offered = '0x3'
+                                          tried = '0x4003' }
+}
+# The node clears and list warm rows the same way, both on when the key is absent (a v2 block offering the row: rows
+# 0x40003 / 0x80003): Parallel Node Clears mirrored into [Attila64Plugin.Values] ParallelNodeClears, List Warm into
+# ListWarm. <row>: the row Off, the key absent (on): 0 written against this start's 1. <row>_key_off: the key 0 and the
+# row at its default On: 1 written against this start's 0. <row>_default: the row On, the key absent: nothing written.
+# <row>_refused: the row tried, not offered (rows 0x3): the row Off, nothing written.
+$nodeClearsValue = '[Total War] 64-bit Attila: engine value ParallelNodeClears'
+$nodeClearsCases = [ordered]@{
+  plugin_node_clears = @{ plugin = '1 262147 0 2 262147'; ini = @('ParallelNodeClears=0'); offered = '0x40003'
+                          tried = '0x40003'; value = "${nodeClearsValue}: 0x0 at the next start (this start: 0x1)" }
+  plugin_node_clears_key_off = @{ plugin = '1 262147 0 2 262147'; ini = @('[Attila64Plugin.Values]', 'ParallelNodeClears=0')
+                                  offered = '0x40003'; tried = '0x40003'
+                                  value = "${nodeClearsValue}: 0x1 at the next start (this start: 0x0)" }
+  plugin_node_clears_default = @{ plugin = '1 262147 0 2 262147'; ini = @(); offered = '0x40003'; tried = '0x40003' }
+  plugin_node_clears_refused = @{ plugin = '1 3 0 2 262147'; ini = @('ParallelNodeClears=0'); offered = '0x3'
+                                  tried = '0x40003' }
+}
+$listWarmValue = '[Total War] 64-bit Attila: engine value ListWarm'
+$listWarmCases = [ordered]@{
+  plugin_list_warm = @{ plugin = '1 524291 0 2 524291'; ini = @('ListWarm=0'); offered = '0x80003'
+                        tried = '0x80003'; value = "${listWarmValue}: 0x0 at the next start (this start: 0x1)" }
+  plugin_list_warm_key_off = @{ plugin = '1 524291 0 2 524291'; ini = @('[Attila64Plugin.Values]', 'ListWarm=0')
+                                offered = '0x80003'; tried = '0x80003'
+                                value = "${listWarmValue}: 0x1 at the next start (this start: 0x0)" }
+  plugin_list_warm_default = @{ plugin = '1 524291 0 2 524291'; ini = @(); offered = '0x80003'; tried = '0x80003' }
+  plugin_list_warm_refused = @{ plugin = '1 3 0 2 524291'; ini = @('ListWarm=0'); offered = '0x3'; tried = '0x80003' }
+}
+foreach ($group in @(@($gameCodeValue, $gameCodeCases), @($spriteShadowValue, $spriteShadowCases),
+                     @($nodeClearsValue, $nodeClearsCases), @($listWarmValue, $listWarmCases))) {
+  $valueLine, $restartCases = $group
+  foreach ($name in $restartCases.Keys) {
+    $restartRow = $restartCases[$name]
+    $table[$name] = @{
+      addon = 'current'; args = 'd3d11 fixed upgraded plugin'; encoding = 0; plugin = $restartRow.plugin; ini = $restartRow.ini
+      lines = @($identity, $mapped, "[Total War] 64-bit Attila: engine plugin ready, rows offered $($restartRow.offered)",
+                "[Total War] 64-bit Attila: engine plugin rows tried $($restartRow.tried)") + @($restartRow.value | Where-Object { $_ }) + $upgraded
+      forbid = @('engine plugin not installed', 'callbacks registered', 'engine scales active', 'engine plugin notices') +
+               @(if (-not $restartRow.value) { $valueLine })
+    }
   }
 }
 # The core rows (a v2 block offering the CPU row, rows 0x7, the render part built: render_core_status 1, WAITING): each
@@ -426,6 +472,9 @@ $table['plugin_plain_empty'] = @{ addon = 'current'; args = 'd3d11 fixed upgrade
 $flagsOn = '01:37:48.419 flag wave: on (a pack carries flagwave\flag_wave.txt = 1; log: flagwave.log)'
 $perffixCases = [ordered]@{
   perffix_on = @{ bridge = $true; settings = @('addon=on'); log = @($flagsOn); result = 'on, waving flags on' }
+  perffix_on_771 = @{ bridge = $true; settings = @('addon=on'); result = 'on, waving flags on'
+                     log = @('01:37:48.419 flag wave on: a pack carries flagwave\flag_wave.txt = 1; the game''s prop shaders are made from ours',
+                             '01:37:48.420 flag wave: flags ON at start; Ctrl+Shift+F in game switches them off / on') }
   perffix_off = @{ bridge = $true; settings = @('frame_generation=on', 'ADDON=OFF'); log = @($flagsOn); flags_off = $true
                    result = 'off, waving flags off' }
   perffix_none = @{ bridge = $false; log = @('01:37:48.419 flag wave not installed: no loaded pack carries flagwave\flag_wave.txt (a flag pack does)')

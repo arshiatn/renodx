@@ -31,7 +31,6 @@
 // tests.exe <repository> <the dump's cso folder> <folder of dxcompiler.dll and dxil.dll>; exit 0 when every gate passes
 // and every control fails.
 #include <windows.h>
-#include <psapi.h>
 #include <d3d11.h>
 #include <d3d11shader.h>
 #include <d3d12.h>
@@ -145,13 +144,6 @@ std::string Name(const Variant& variant) {
 
 ComPtr<ID3D11Device> device;
 ComPtr<ID3D11DeviceContext> context;
-
-// The process's private bytes (its commit) in GB, now or its peak: the run's memory line and its stop.
-static double PrivateGb(bool peak) {
-  PROCESS_MEMORY_COUNTERS_EX counters = {.cb = sizeof(counters)};
-  GetProcessMemoryInfo(GetCurrentProcess(), reinterpret_cast<PROCESS_MEMORY_COUNTERS*>(&counters), sizeof(counters));
-  return double(peak ? counters.PeakPagefileUsage : counters.PrivateUsage) / double(1ull << 30);
-}
 
 using Constants = std::map<std::string, std::vector<uint32_t>>;
 
@@ -512,8 +504,7 @@ int main(int argc, char** argv) {
   // The byte gate is WARP at 4K (run.ps1 -Warp; ATN 12-04, R-626 / R-627 / R-630's one rule): W1 and the model judged
   // there. On the GPU (the 5090 runs the game's skinlm two ways itself, shipped against written) their bits are
   // information and the gate a smoke bar: no NaN against a number, stencil 0 / 2 still 0, the lit share, the controls.
-  char warp_text[2] = {};
-  const bool warp = GetEnvironmentVariableA("RENODX_TW_TEST_WARP", warp_text, sizeof(warp_text)) == 1 && warp_text[0] == '1';
+  const bool warp = tw_test::Warp();
   int byte_gates = 0;
   int smoke_only = 0;  // GPU: byte gates that pass on the smoke bar alone (their bits off WARP's bar)
   const auto byte_gate = [&](const std::string& what, bool within, bool smoke, const std::string& detail) {
@@ -712,10 +703,6 @@ int main(int argc, char** argv) {
   std::vector<Distance> pair_distances(VARIANTS.size());
   std::vector<size_t> zero_apart(VARIANTS.size(), 0);
   std::vector<Controls> controls(VARIANTS.size());
-  // Past RENODX_TW_TEST_MAX_PRIVATE_GB (default 16) private bytes the run stops (a setup failure): two 4K tests beside
-  // each other once took the PC's whole commit (12-04).
-  char cap_text[16] = {};
-  const double cap_gb = GetEnvironmentVariableA("RENODX_TW_TEST_MAX_PRIVATE_GB", cap_text, sizeof(cap_text)) != 0 ? std::atof(cap_text) : 16.0;
   for (size_t r = 0; r < runs.size(); ++r) {
     context->Flush();  // the last run's released textures go
     const Inputs inputs = MakeInputs(runs[r].seed, runs[r].hdr, false);
@@ -860,8 +847,8 @@ int main(int argc, char** argv) {
       }
     }
     std::printf("run %zu of %zu (seed %u, HDR %s) done; private bytes %.2f GB, peak %.2f GB\n", r + 1, runs.size(), runs[r].seed,
-                runs[r].hdr ? "on" : "off", PrivateGb(false), PrivateGb(true));
-    if (PrivateGb(true) > cap_gb) return setup_failed("private bytes past RENODX_TW_TEST_MAX_PRIVATE_GB");
+                runs[r].hdr ? "on" : "off", tw_test::PrivateGb(false), tw_test::PrivateGb(true));
+    if (tw_test::PrivateGb(true) > tw_test::MaxPrivateGb()) return setup_failed("private bytes past RENODX_TW_TEST_MAX_PRIVATE_GB");
   }
 
   // The soft path (PCF over the lit map) of the shadow variants, information only.
@@ -931,7 +918,7 @@ int main(int argc, char** argv) {
                 variant.shadow ? soft_distances[variant.index].Text().c_str() : "-", control_text[variant.index].c_str());
   }
   const bool all_ok = gates_failed == 0 && controls_passed == 0;
-  std::printf("\npeak private bytes %.2f GB\n", PrivateGb(true));
+  std::printf("\npeak private bytes %.2f GB\n", tw_test::PrivateGb(true));
   std::printf("\n%s: %d gate(s) failed, %d control(s) passed that must fail (%s)\n", all_ok ? "ALL OK" : "NOT OK", gates_failed,
               controls_passed,
               warp ? "WARP: the byte gate"

@@ -223,6 +223,7 @@ static size_t AskedOnThread(ID3D11Device* device, DWORD thread) {
 static ComPtr<IDXGIFactory1> factory;
 
 static bool MakeDevice(mock::Device* device, ComPtr<ID3D11DeviceContext>* context, UINT flags = 0) {
+  // WARP by choice (R-607 class D, wgc_ 12-01): no GPU result is judged here, so no GPU lock to wait for.
   return SUCCEEDED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, flags, nullptr, 0, D3D11_SDK_VERSION, device->native.GetAddressOf(),
                                      nullptr, context->GetAddressOf()))
          && Patch(device->native.Get());

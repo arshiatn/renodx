@@ -37,7 +37,7 @@ struct Config {
   // device_loss): Decide and Apply leave the output as the addon set it.
   float* shader_encoding = nullptr;
   int setting = AUTO;
-  // The HDR output of a setting other than SDR. Null: HDR10 where chosen, else scRGB.
+  // The HDR output of a setting other than SDR. Null: scRGB where chosen, else HDR10 (Auto: Encoding).
   int (*hdr_encoding)(int setting) = nullptr;
   // The game's SDR preset: a player's first start (no look rows saved yet) on a display without HDR takes it. Null: none.
   void (*first_start_without_hdr)() = nullptr;
@@ -87,7 +87,9 @@ inline int Encoding(int setting, const WindowsHdr& windows_hdr, std::optional<in
     return SDR;
   }
   if (config.hdr_encoding != nullptr) return config.hdr_encoding(setting);
-  return (setting == HDR10) ? HDR10 : SCRGB;
+  // ours: Auto's HDR is HDR10 in every game (ATN 12-08): frame generation takes no scRGB (an scRGB chain's frames are
+  // converted to HDR10 first, or it does not generate), and one rule everywhere; scRGB only where chosen.
+  return (setting == SCRGB) ? SCRGB : HDR10;
 }
 
 inline void Apply(int encoding) {

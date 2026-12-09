@@ -55,6 +55,7 @@ int main() {
     runtime.path_ambient_on = state.path_ambient_on;
     runtime.traced_frame = state.traced_frame;
     runtime.bounced_frame = state.bounced_frame;
+    runtime.applied_bounce_frame = state.bounced_frame;
     runtime.frame = state.frame;
     bridge.ray_tracing = state.ray_tracing;
     rt::internal::PublishAmbientReplaced();

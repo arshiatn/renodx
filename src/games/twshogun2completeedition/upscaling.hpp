@@ -62,14 +62,16 @@ struct UpscaleRequest {
 
 // What the bridge serves, set each present: the ray tracing (installed), its guides (reflections, paths, Ray
 // Reconstruction) and reflections, the upscaler (0 the game's DLSS, else dlaa_bridge::UPSCALER_* + 1), Ray
-// Reconstruction (0 off, else its NGX preset + 1; with the rays only) and frame generation (its frames' format:
-// frame_generation::Format, unknown while off; its backend).
+// Reconstruction (0 off, else its NGX preset + 1; with the rays only) and its Reflection Distance Hint (dlaa_bridge
+// Prepare's `hit_distance_fill`), frame generation (its frames' format: frame_generation::Format, unknown while off;
+// its backend).
 struct BridgeUse {
   bool ray_tracing = false;
   bool guides = false;
   bool reflections = false;
   uint32_t upscaler = 0;
   uint32_t ray_reconstruction = 0;
+  bool reflection_distance_hint = false;
   DXGI_FORMAT frame_format = DXGI_FORMAT_UNKNOWN;
   uint32_t frame_backend = twattila::dlaa_bridge::FG_BACKEND_DLSS;
   uint32_t debug_view = 0;  // the Upscaling Debug View: 1 the motion the upscaler gets
@@ -172,7 +174,7 @@ inline bool PrepareBridge(ID3D11Device* device, UINT width, UINT height) {
   const bool reconstruct = use.upscaler == twattila::dlaa_bridge::UPSCALER_DLSS + 1 && use.ray_reconstruction != 0;
   return twattila::dlaa_bridge::Prepare(device, width, height, use.guides || reconstruct, use.ray_tracing, use.frame_format,
                                         use.reflections, (use.upscaler != 0) ? use.upscaler - 1 : twattila::dlaa_bridge::UPSCALER_DLSS,
-                                        use.frame_backend);
+                                        use.frame_backend, 0u, reconstruct && use.reflection_distance_hint);
 }
 
 // The game's DLSS evaluation through the helper (frame generation alone: its inputs, the game's DLSS

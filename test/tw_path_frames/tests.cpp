@@ -102,18 +102,22 @@ int main() {
   core::runtime.path_frames = 2 * core::PATH_AMBIENT_FRAMES;
   core::runtime.path_ambient_on = true;
   core::runtime.bounced_frame = core::runtime.frame;
+  core::runtime.applied_bounce_frame = core::runtime.frame;
   twattila::rt_scene::Update({.path_ambient = true});
   CHECK(core::runtime.path_frames == 2 * core::PATH_AMBIENT_FRAMES && core::runtime.path_ambient_on);
   CHECK(core::ambient_replaced.load());
   // The row off: path_ambient_on stays TraceLightBounce's until its next run, the game's AO back from this present.
   core::runtime.bounced_frame = core::runtime.frame;
+  core::runtime.applied_bounce_frame = core::runtime.frame;
   twattila::rt_scene::Update({});
   CHECK(core::runtime.path_ambient_on && !core::ambient_replaced.load());
   core::runtime.bounced_frame = core::runtime.frame;
+  core::runtime.applied_bounce_frame = core::runtime.frame;
   twattila::rt_scene::Update({.path_ambient = true});
   CHECK(core::ambient_replaced.load());
   ++shared.rt_device;
   core::runtime.bounced_frame = core::runtime.frame;
+  core::runtime.applied_bounce_frame = core::runtime.frame;
   twattila::rt_scene::Update({.path_ambient = true});
   CHECK(core::runtime.path_frames == 0 && !core::runtime.path_ambient_on);
   CHECK(!core::ambient_replaced.load() && !core::AmbientReplacedNow());

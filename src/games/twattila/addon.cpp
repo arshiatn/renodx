@@ -54,6 +54,7 @@
 #include "./graphics_hooks.hpp"
 #include "./anti_aliasing.hpp"
 #include "./ao_pass.hpp"
+#include "./attila64_plugin/cpu_isa.hpp"
 #include "./attila64_plugin_link.hpp"
 #include "./buffer_pool.hpp"
 #include "./cpu_sets.hpp"
@@ -1242,6 +1243,10 @@ enum class PluginRow : uint8_t {
   SOLDIER_PARTS = twattila::attila64_plugin::ROW_SOLDIER_PARTS,
   HAND_OVER = twattila::attila64_plugin::ROW_HAND_OVER,
   ANIM_PAGES = twattila::attila64_plugin::ROW_ANIM_PAGES,
+  SPRITE_SHADOWS = twattila::attila64_plugin::ROW_SPRITE_SHADOWS,
+  NODE_CLEARS = twattila::attila64_plugin::ROW_NODE_CLEARS,
+  LIST_WARM = twattila::attila64_plugin::ROW_LIST_WARM,
+  SOUND_GUARD = twattila::attila64_plugin::ROW_SOUND_GUARD,
   TWEAKS = 0xFE,
   NONE = 0xFF,
 };
@@ -1810,6 +1815,24 @@ float battle_hand_over_row = 0.f;
 // Loader Frame Cap (the port only, off: ATN 11-26): the 64-bit loader's 240 fps cap at the next start, through the
 // engine plugin (attila64_plugin_link::MirrorRestartValues).
 float loader_frame_cap_row = 0.f;
+// Skip Sprite Shadow Builds (the port only, Experimental, off): the sprite shadows row's builder guard at the next
+// start, through the engine plugin (attila64_plugin_link::MirrorSwitch). Off as the plugin's key: off until a game run
+// shows no stale sprite drawn (attila64_plugin main.cpp).
+float sprite_shadow_build_row = 0.f;
+// Parallel Node Clears and List Warm (the port only, on: ATN 12-07): the node clears and list warm rows at the next
+// start, through the engine plugin (attila64_plugin_link::MirrorSwitch). On as the plugin's keys.
+float parallel_node_clears_row = 1.f;
+float list_warm_row = 1.f;
+// Sound Guard (the port only, on: a fix): the sound guard row's relay at the next start, through the engine plugin
+// (attila64_plugin_link::MirrorSwitch). On as the plugin's key.
+float sound_guard_row = 1.f;
+// AVX2 Game Code, Faster Line Of Sight, Faster Fatigue Lookups and Faster Soldier Pool (the port only): the game code
+// row's own pieces at the next start, through the engine plugin (attila64_plugin_link::MirrorSwitch). As the plugin's
+// keys: AVX2 Game Code and Faster Soldier Pool on, the other two off until their in-game bars pass.
+float game_code_avx2_row = 1.f;
+float los_lanes_row = 0.f;
+float fatigue_memo_row = 0.f;
+float soldier_pool_row = 1.f;
 // The restart notes' text: UI 4K Mod Compatibility's, and the port's audio and Loader Frame Cap notes.
 constexpr const char* RESTART_NOW = "Restart the game now to apply this!";
 // Parallel Effect Update (Experimental, off): effect_update.hpp, the game's effect update on the worker pool. Parallel Effect Spawns
@@ -2412,11 +2435,13 @@ void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchain* swap
           const std::filesystem::path framebridge = exe_dir.parent_path() / L"FrameBridge";
           framebridge_on = std::filesystem::exists(framebridge / L"helper64.exe", error)
                            && !twattila::start_files::FrameBridgeOff(framebridge / L"settings.txt");
-          // PerfFix's own line for them on (its other flag wave lines say why not), and no flagwave_off.txt from the
-          // start window's tick (S28 plugins.inc:200-211).
+          // PerfFix's own line for them installed (7.7.1: "flag wave on: <pack> carries flagwave\flag_wave.txt = 1";
+          // earlier: "flag wave: on ("; its other flag wave lines say why not), and no flagwave_off.txt from the start
+          // window's tick (S28 plugins.inc:200-211).
           bool flags_installed = false;
           twattila::start_files::ForEachLine(exe_dir / L"perffix64.log", [&flags_installed](std::string_view line) {
-            flags_installed = flags_installed || line.find(" flag wave: on (") != std::string_view::npos;
+            flags_installed = flags_installed || line.find(" flag wave on: ") != std::string_view::npos
+                              || line.find(" flag wave: on (") != std::string_view::npos;
           });
           waving_flags_on = flags_installed && !std::filesystem::exists(exe_dir / L"flagwave_off.txt", error);
           renodx::utils::log::i(std::format("[Total War] 64-bit Attila: Engine Performance Fix loaded: FrameBridge upscaling {}, waving flags {}",
@@ -2474,6 +2499,22 @@ void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchain* swap
       const int animation_pages_choice =
           std::clamp(static_cast<int>(animation_pages_row), 0, static_cast<int>(ANIMATION_PAGE_COUNTS.size()) - 1);
       twattila::attila64_plugin_link::MirrorAnimationPages(ANIMATION_PAGE_COUNTS[animation_pages_choice]);
+      twattila::attila64_plugin_link::MirrorSwitch(twattila::attila64_plugin_link::RestartSwitch::SPRITE_SHADOW_BUILD,
+                                                   sprite_shadow_build_row != 0.f);
+      twattila::attila64_plugin_link::MirrorSwitch(twattila::attila64_plugin_link::RestartSwitch::PARALLEL_NODE_CLEARS,
+                                                   parallel_node_clears_row != 0.f);
+      twattila::attila64_plugin_link::MirrorSwitch(twattila::attila64_plugin_link::RestartSwitch::LIST_WARM,
+                                                   list_warm_row != 0.f);
+      twattila::attila64_plugin_link::MirrorSwitch(twattila::attila64_plugin_link::RestartSwitch::SOUND_GUARD,
+                                                   sound_guard_row != 0.f);
+      twattila::attila64_plugin_link::MirrorSwitch(twattila::attila64_plugin_link::RestartSwitch::GAME_CODE_AVX2,
+                                                   game_code_avx2_row != 0.f);
+      twattila::attila64_plugin_link::MirrorSwitch(twattila::attila64_plugin_link::RestartSwitch::LOS_LANES,
+                                                   los_lanes_row != 0.f);
+      twattila::attila64_plugin_link::MirrorSwitch(twattila::attila64_plugin_link::RestartSwitch::FATIGUE_MEMO,
+                                                   fatigue_memo_row != 0.f);
+      twattila::attila64_plugin_link::MirrorSwitch(twattila::attila64_plugin_link::RestartSwitch::SOLDIER_POOL,
+                                                   soldier_pool_row != 0.f);
       // The scale rows' hooks, folded as the 32-bit hooks fold them (graphics_hooks.hpp OnUnitDistances, its battle
       // budget 1 until Big Battle Fix; engine_code.hpp's 1 / Model Detail squared); the other scales neutral.
       std::array<float, plugin::SCALE_COUNT> scales = plugin::NEUTRAL_SCALES;
@@ -2544,7 +2585,7 @@ void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchain* swap
                                     : twattila::attila64_plugin_link::BATTLE_STEP_DEFAULT),
           // Hidden until measured: no CORE_SPLIT write, so the plugin's ContactSplit key holds (a saved On waits too).
           (CONTACT_SPLIT_ROW_MEASURED ? std::optional<bool>(multithreaded_collisions_row != 0.f) : std::nullopt),
-          // Hidden until measured: no CORE_HAND_OVER_POINT write, so the plugin's HandOver key holds.
+          // Greyed out until measured: no CORE_HAND_OVER_POINT write, so the plugin's HandOver key holds.
           (twattila::attila64_plugin_link::HAND_OVER_ROW_MEASURED ? std::optional<bool>(battle_hand_over_row != 0.f)
                                                                    : std::nullopt));
     }
@@ -3482,7 +3523,6 @@ void ConfigureAddon() {
     twattila::output_encoding::Configure({
         .shader_encoding = &shader_injection.swap_chain_encoding,
         .setting = value,
-        .hdr_encoding = [](int output) { return (output == twattila::output_encoding::SCRGB) ? twattila::output_encoding::SCRGB : twattila::output_encoding::HDR10; },
         .first_start_without_hdr = &ApplySdrPreset,
         .recommended_preset = &ApplyRecommendedPreset,
     });
@@ -3834,7 +3874,9 @@ void ConfigureAddon() {
     // The toggle hides while the row cannot run (its key 0 in the plugin's ini, the game's code differs, a spot another
     // mod changes holds unknown bytes, or a newer plugin's state); its line says why. ours: a multiplayer battle keeps
     // the toggle, because that state lasts one battle and the player must reach Off from it (the hand-over point still
-    // refuses multiplayer). The graphics preset buttons leave the rows alone (not look settings).
+    // refuses multiplayer). The graphics preset buttons leave the rows alone (not look settings). A row its batch has not
+    // measured yet shows greyed out reading Off, with no status line (ATN 12-09: a reminder, not hidden): its saved
+    // value stays in the ini and waits, and nothing is written to the plugin for it.
     struct EngineRow {
       const char* key = nullptr;
       float* binding = nullptr;
@@ -3848,11 +3890,11 @@ void ConfigureAddon() {
       bool measured = false;
     };
     const auto add_engine_row = [&cpu_rows](const EngineRow& row) {
-      const auto status_shown = [row] {
-        return row.measured
-               && twattila::attila64_plugin_link::Result() == twattila::attila64_plugin_link::Found::READY
+      const auto lane_built = [row] {
+        return twattila::attila64_plugin_link::Result() == twattila::attila64_plugin_link::Found::READY
                && twattila::attila64_plugin_link::EngineLaneState(row.lane_shift) != 0;
       };
+      const auto status_shown = [row, lane_built] { return row.measured && lane_built(); };
       cpu_rows.insert(
           cpu_rows.end(),
           {
@@ -3863,12 +3905,14 @@ void ConfigureAddon() {
                   .default_value = row.default_value,
                   .label = row.label,
                   .section = CPU_SECTION,
-                  .tooltip = row.tooltip,
-                  .labels = {"Off", "On"},
-                  .is_visible = [row, status_shown] {
+                  .tooltip = std::string(row.tooltip) + (row.measured ? "" : "\nWaits for its in-game test."),
+                  // Not measured: both labels Off, so a saved On reads Off without being changed in the ini.
+                  .labels = {"Off", (row.measured ? "On" : "Off")},
+                  .is_enabled = [row] { return row.measured; },
+                  .is_visible = [row, lane_built] {
                     const uint32_t state = twattila::attila64_plugin_link::EngineLaneState(row.lane_shift);
-                    // NOT_USED_YET .. OFF and MULTIPLAYER: the states that can run (status_shown: not 0).
-                    return status_shown() && GameCodeRowShown(row.plugin_row)
+                    // NOT_USED_YET .. OFF and MULTIPLAYER: the states that can run (lane_built: not 0).
+                    return lane_built() && GameCodeRowShown(row.plugin_row)
                            && (state <= plugin::ENGINE_OFF || state == plugin::ENGINE_MULTIPLAYER);
                   },
               },
@@ -3959,7 +4003,143 @@ void ConfigureAddon() {
                             },
                         },
                     });
-    // Loader Frame Cap and its restart note, after the game code row (restart-only: a v2 plugin reads it at the next
+    // The restart-only on / off rows and their restart notes (the plugin reads their [Attila64Plugin.Values] keys at
+    // its init: attila64_plugin_link::MirrorSwitch): each shown while the plugin offers its row. The graphics preset
+    // buttons leave them alone. An AVX2 row (`avx2`) is hidden where the CPU lacks AVX2 and greyed with IsaRowFor's
+    // tooltip where Windows keeps its state off (read once).
+    struct SwitchRow {
+      const char* key = nullptr;
+      float* binding = nullptr;
+      float default_value = 0.f;
+      const char* label = nullptr;
+      const char* tooltip = nullptr;
+      PluginRow plugin_row = PluginRow::NONE;
+      twattila::attila64_plugin_link::RestartSwitch restart_switch = twattila::attila64_plugin_link::RestartSwitch::COUNT;
+      std::function<bool()> is_enabled = nullptr;
+      bool avx2 = false;
+    };
+    namespace cpu_isa = twattila::attila64_plugin::cpu_isa;
+    const cpu_isa::IsaRow avx2_row = cpu_isa::IsaRowFor(cpu_isa::SupportedIsa(cpu_isa::ReadCpuFeatures()).avx2);
+    const auto add_switch_row = [&cpu_rows, RESTART_TINT, avx2_row](const SwitchRow& row) {
+      const auto shown = [plugin_row = row.plugin_row, isa_shown = !row.avx2 || avx2_row.shown] {
+        return isa_shown && GameCodeRowShown(plugin_row);
+      };
+      cpu_rows.insert(cpu_rows.end(),
+                      {
+                          new renodx::utils::settings::Setting{
+                              .key = row.key,
+                              .binding = row.binding,
+                              .value_type = renodx::utils::settings::SettingValueType::BOOLEAN,
+                              .default_value = row.default_value,
+                              .label = row.label,
+                              .section = CPU_SECTION,
+                              .tooltip = ((row.avx2 && !avx2_row.enabled) ? avx2_row.greyed_tooltip : row.tooltip),
+                              .labels = {"Off", "On"},
+                              .is_enabled = row.is_enabled,
+                              .is_visible = shown,
+                          },
+                          new renodx::utils::settings::Setting{
+                              .value_type = renodx::utils::settings::SettingValueType::TEXT,
+                              .label = RESTART_NOW,
+                              .section = CPU_SECTION,
+                              .tint = RESTART_TINT,
+                              .is_visible = [shown, restart_switch = row.restart_switch] {
+                                return shown() && twattila::attila64_plugin_link::SwitchPending(restart_switch);
+                              },
+                          },
+                      });
+    };
+    // The game code row's pieces, after it: greyed while Faster Game CPU Code is off (the plugin then writes none of
+    // them), Faster Line Of Sight also while AVX2 Game Code is off or unusable.
+    add_switch_row({
+        .key = "GameCodeAvx2",
+        .binding = &game_code_avx2_row,
+        .default_value = 1.f,
+        .label = "AVX2 Game Code (restart)",
+        .tooltip = "Lets the faster game code use AVX2 on CPUs that have it.\nApplies after a restart.",
+        .plugin_row = PluginRow::GAME_CODE,
+        .restart_switch = twattila::attila64_plugin_link::RestartSwitch::GAME_CODE_AVX2,
+        .is_enabled = [enabled = avx2_row.enabled] { return enabled && engine_code_row != 0.f; },
+        .avx2 = true,
+    });
+    add_switch_row({
+        .key = "LineOfSightLanes",
+        .binding = &los_lanes_row,
+        .default_value = 0.f,
+        .label = "Faster Line Of Sight (restart)",
+        .tooltip = "Speeds up the game's visibility checks with AVX2. Same results.\n"
+                   "Needs AVX2 Game Code. Applies after a restart.",
+        .plugin_row = PluginRow::GAME_CODE,
+        .restart_switch = twattila::attila64_plugin_link::RestartSwitch::LOS_LANES,
+        .is_enabled =
+            [enabled = avx2_row.enabled] {
+              return enabled && engine_code_row != 0.f && game_code_avx2_row != 0.f;
+            },
+        .avx2 = true,
+    });
+    add_switch_row({
+        .key = "FatigueMemo",
+        .binding = &fatigue_memo_row,
+        .default_value = 0.f,
+        .label = "Faster Fatigue Lookups (restart)",
+        .tooltip = "Remembers the game's fatigue lookups instead of searching again. Same results.\n"
+                   "Applies after a restart.",
+        .plugin_row = PluginRow::GAME_CODE,
+        .restart_switch = twattila::attila64_plugin_link::RestartSwitch::FATIGUE_MEMO,
+        .is_enabled = [] { return engine_code_row != 0.f; },
+    });
+    add_switch_row({
+        .key = "SoldierPool",
+        .binding = &soldier_pool_row,
+        .default_value = 1.f,
+        .label = "Faster Soldier Pool (restart)",
+        .tooltip = "Lets the game's threads hand out soldier memory without waiting on each other. Same results.\n"
+                   "Applies after a restart.",
+        .plugin_row = PluginRow::GAME_CODE,
+        .restart_switch = twattila::attila64_plugin_link::RestartSwitch::SOLDIER_POOL,
+        .is_enabled = [] { return engine_code_row != 0.f; },
+    });
+    add_switch_row({
+        .key = "SkipSpriteShadowBuilds",
+        .binding = &sprite_shadow_build_row,
+        .default_value = 0.f,
+        .label = "Skip Sprite Shadow Builds (Experimental, restart)",
+        .tooltip = "With ray-traced sun shadows: the game builds no sprite soldiers for its unused shadow map.\n"
+                   "Less CPU work in big battles. Applies after a restart.",
+        .plugin_row = PluginRow::SPRITE_SHADOWS,
+        .restart_switch = twattila::attila64_plugin_link::RestartSwitch::SPRITE_SHADOW_BUILD,
+    });
+    add_switch_row({
+        .key = "ParallelNodeClears",
+        .binding = &parallel_node_clears_row,
+        .default_value = 1.f,
+        .label = "Parallel Node Clears (restart)",
+        .tooltip = "Clears the game's big scene lists on several cores.\n"
+                   "Less CPU time per frame in big battles. Applies after a restart.",
+        .plugin_row = PluginRow::NODE_CLEARS,
+        .restart_switch = twattila::attila64_plugin_link::RestartSwitch::PARALLEL_NODE_CLEARS,
+    });
+    add_switch_row({
+        .key = "ListWarm",
+        .binding = &list_warm_row,
+        .default_value = 1.f,
+        .label = "List Warm (restart)",
+        .tooltip = "Loads soldier data early, before the game draws it.\n"
+                   "Less CPU time per frame in big battles. Applies after a restart.",
+        .plugin_row = PluginRow::LIST_WARM,
+        .restart_switch = twattila::attila64_plugin_link::RestartSwitch::LIST_WARM,
+    });
+    add_switch_row({
+        .key = "SoundGuard",
+        .binding = &sound_guard_row,
+        .default_value = 1.f,
+        .label = "Sound Guard (restart)",
+        .tooltip = "Stops a crash when a huge battle runs out of sound memory.\n"
+                   "Applies after a restart.",
+        .plugin_row = PluginRow::SOUND_GUARD,
+        .restart_switch = twattila::attila64_plugin_link::RestartSwitch::SOUND_GUARD,
+    });
+    // Loader Frame Cap and its restart note, after the game code rows (restart-only: a v2 plugin reads it at the next
     // start).
     const auto loader_frame_cap_shown = [] {
       return PLUGIN_READY_FORCED

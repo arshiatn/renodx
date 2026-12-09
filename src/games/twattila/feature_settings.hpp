@@ -61,6 +61,7 @@ struct AaSliders {
   float render_scale = 100.f;  // Custom, in percent (below 100: DLSS)
   float effects_at_output = 1.f;   // DLSS: the effects keep their 100% detail (their resolutions follow the render scale)
   float ray_reconstruction = 0.f;  // DLAA's: off, NVIDIA's preset, D, E, F
+  float reflection_distance_hint = 1.f;  // Ray Reconstruction's: the far distance without RT reflections
   float frame_generation = 0.f;    // DLAA's: off, 2x-6x, Dynamic
   float frame_backend = 1.f;       // Attila's (graphics_page.hpp): frame generation's: Auto, DLSS, FSR, XeSS
   float reflex = 0.f;              // NVIDIA Reflex: off, on, on + boost (frame generation: always on)
@@ -103,6 +104,8 @@ inline screen_space_shadows::Settings SssSettings(const SssSliders& sliders) {
 // DLSS's modes, as Tales of Arise's and Shogun 2's: DLAA (100%), Ultra Quality, Quality, Balanced, Performance, Ultra
 // Performance; then Custom.
 constexpr std::array<float, 6> DLSS_MODE_SCALES = {1.f, 0.77f, 2.f / 3.f, 0.58f, 0.5f, 1.f / 3.f};
+// Balanced: the torch shadows' light forms from their timed Length there (screen_space_lights.hpp).
+static_assert(DLSS_MODE_SCALES[3] == screen_space_lights::internal::BALANCED_SHARE);
 constexpr int MIN_CUSTOM_SCALE = 1;  // The lowest Custom where the game owns its scale (Warhammer III's row; whole at 1% in game).
 
 // An upscaler in the helper: DLSS, FSR or XeSS (only Attila's list has more than DLSS).
@@ -132,6 +135,7 @@ inline anti_aliasing::Settings AaSettings(const AaSliders& sliders) {
       .ray_reconstruction = sliders.method == 5.f && sliders.ray_reconstruction != 0.f && !dlss_refused,
       // NVSDK_NGX_RayReconstruction_Hint_Render_Preset Default, D, E, F.
       .ray_reconstruction_preset = std::array<uint32_t, 5>{0u, 0u, 4u, 5u, 6u}[std::clamp(static_cast<int>(sliders.ray_reconstruction), 0, 4)],
+      .reflection_distance_hint = (sliders.reflection_distance_hint != 0.f),
       // 2-6 frames shown per rendered frame, 1 Dynamic (frame_generation.hpp), 0 off.
       .frame_generation = (sliders.frame_generation >= 6.f   ? 1u
                            : sliders.frame_generation >= 1.f ? static_cast<uint32_t>(sliders.frame_generation) + 1u
@@ -574,6 +578,18 @@ inline void AppendAa(std::vector<renodx::utils::settings::Setting*>* settings, A
                    "Needs nvngx_dlssd.dll next to nvngx_dlss.dll.",
         .labels = {"Off", "NVIDIA's", "D", "E", "F"},
         .is_enabled = [sliders] { return sliders->method == 5.f; },
+    });
+    settings->push_back(new renodx::utils::settings::Setting{
+        .key = "AntiAliasingReflectionDistanceHint",
+        .binding = &sliders->reflection_distance_hint,
+        .value_type = renodx::utils::settings::SettingValueType::BOOLEAN,
+        .default_value = 1.f,
+        .label = "Reflection Distance Hint",
+        .section = AA_SECTION,
+        .tooltip = "Without ray-traced reflections: tells Ray Reconstruction that reflections show the far distance.\n"
+                   "Steadier water and metal reflections while the camera moves.",
+        .labels = {"Off", "On"},
+        .is_enabled = [sliders] { return sliders->method == 5.f && sliders->ray_reconstruction != 0.f; },
     });
   }
   // Frame generation (frame_generation.hpp: the helper presents).

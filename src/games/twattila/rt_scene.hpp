@@ -129,6 +129,7 @@ struct Sliders {
   float smoke_shadows = 0.f;  // games whose particles InstallSmokeShadows hooks
   float smoke_quality = 1.f;
   float smoke_fast_build = 0.f;  // SmokeFastBuildRow's (every game's graphics page)
+  float tlas_fast_build = 0.f;   // TLAS Build (graphics_page.hpp's row): 0 Fast Trace, 1 Fast Build
   float denoiser = 0.f;  // Ray Tracing Denoiser (Attila's page): Built-in, NRD
   float ao_reblur = 1.f;  // AO under Ray Reconstruction: Light History, REBLUR (games without graphics_page's row keep v34's REBLUR)
   float start_past = 0.f;  // Rays Start Past Hidden Shapes (Bindings::rays_start_past)
@@ -233,6 +234,7 @@ inline Settings SettingsOf(const Sliders& sliders, const feature_settings::AaSli
       .units_range = sliders.units_range,
       .batched_units = sliders.batched_units != 0.f,
       .smoke_fast_build = sliders.smoke_fast_build != 0.f,
+      .tlas_fast_build = sliders.tlas_fast_build != 0.f,
       .path_ser = sliders.path_ser != 0.f,
       .sharc = sliders.sharc != 0.f,
       .reuse_lean = sliders.reuse_lean != 0.f,
@@ -873,8 +875,9 @@ constexpr auto OnSunDraw = []<typename T, typename Context>(Context& command) ->
 // the cube took that sheen too, the far ground came out darker and warmer), its foliage ones also t52 the sun texture
 // (their share of the bounce: light_bounce_apply); both unbound after it. Else the draw's lighting constants without the
 // game's ambient cube (the copy made once a frame), the game's put back after it. Only while the paths run (a frame
-// without them keeps the game's ambient). Put back in finalize callbacks: the Light Bounce draws the sun draw itself
-// (bypass), which skips post callbacks (ATN's debug33: t51 left bound took the ambient away under Rays and Off).
+// after neither their bounce nor a kept one, TraceLightBounce's PATHS_KEPT_FRAMES, keeps the game's ambient). Put back in
+// finalize callbacks: the Light Bounce draws the sun draw itself (bypass), which skips post callbacks (ATN's debug33: t51
+// left bound took the ambient away under Rays and Off).
 constexpr auto OnPathAmbientDraw = []<typename T, typename Context>(Context& command) -> renodx::utils::command_action::CallbackResult<Context> {
   if (!internal::active.load(std::memory_order_relaxed)) return {};
   const auto& draw = command.template GetCallbackData<light_bounce::SunDraw>();
@@ -2606,10 +2609,11 @@ inline void AppendSettings(std::vector<renodx::utils::settings::Setting*>* setti
           .label = "Path-Traced AO: Own Sky Rays",
           .section = section,
           .tooltip = "The sky's light averaged from each pixel's own rays, as in Ray-Traced AO:\n"
-                     "less noise, and more rays help. Off: through ReSTIR GI.",
+                     "less noise, and more rays help. Off: through ReSTIR GI.\n"
+                     "Balanced ReSTIR Light Off and Basic always use them.",
           .labels = {"Off", "On"},
           .is_enabled = [sliders, aa] { return feature_settings::Upscaling(*aa) && sliders->light_bounce == 2.f && sliders->path_ambient != 0.f; },
-          .is_visible = [] { return internal::ambient_cube != 0; },
+          .is_visible = [sliders] { return internal::ambient_cube != 0 && sliders->reuse_balanced == 2.f; },
       },
       new renodx::utils::settings::Setting{
           .key = "RayTracedPathKeptCube",

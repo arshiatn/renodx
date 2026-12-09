@@ -1,9 +1,11 @@
-// Standalone tests of the production bridge's IPC/process/thread lifetime. No game or vendor helper runs.
+// Standalone tests of the production bridge's IPC/process/thread lifetime. No game runs; the real helper only with --shot.
 #include <windows.h>
 #include <d3d11.h>
 #include <d3d12.h>
 #include <dxgi1_4.h>
+#include <algorithm>
 #include <atomic>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -11,6 +13,11 @@
 #include <mutex>
 #include <string>
 #include <thread>
+#include <vector>
+#include <wincodec.h>
+
+#pragma comment(lib, "ole32.lib")
+#pragma comment(lib, "windowscodecs.lib")
 
 namespace {
 unsigned fail_transfer_at = 0;
@@ -112,6 +119,8 @@ constexpr uint32_t SILENT = 995;           // never answers
 // Answers with the request's own value and signals nothing, as a helper whose fence went (a GPU reset, not reopened):
 // from then on it reads the fence as all ones.
 constexpr uint32_t FENCELESS = 994;
+// R-863: answers OPEN_FIRST_MS + 1.5 s late (a cold opening), then as HEALTHY.
+constexpr uint32_t LATE = 993;
 
 void Check(bool passed, const char* message) {
   if (passed) return;
@@ -281,6 +290,7 @@ ComPtr<ID3D12Device> MakeHelperDevice() {
   ComPtr<IDXGIAdapter> adapter;
   ComPtr<ID3D12Device> device;
   Check(SUCCEEDED(CreateDXGIFactory1(IID_PPV_ARGS(&factory))), "helper DXGI factory");
+  // WARP (R-607 class C): the test patches the device's and fences' vtables and removes devices; never on the shared GPU.
   Check(SUCCEEDED(factory->EnumWarpAdapter(IID_PPV_ARGS(&adapter))), "helper WARP adapter");
   Check(SUCCEEDED(D3D12CreateDevice(adapter.Get(), D3D_FEATURE_LEVEL_11_0, IID_PPV_ARGS(&device))), "helper D3D12 device");
   return device;
@@ -354,7 +364,7 @@ int HelperStub(char** argv) {
       continue;
     }
     const uint32_t mode = shared->rt_request;
-    if (mode != HEALTHY && mode != EXITS_AFTER_ANSWER && mode != STUCK_AFTER_ANSWER && mode != SILENT && mode != FENCELESS) return 0;
+    if (mode != HEALTHY && mode != EXITS_AFTER_ANSWER && mode != STUCK_AFTER_ANSWER && mode != SILENT && mode != FENCELESS && mode != LATE) return 0;
     if (shared->generation != opened_generation) {
       if (!device) {
         device = MakeHelperDevice();
@@ -376,6 +386,7 @@ int HelperStub(char** argv) {
       SetEvent(done);
       continue;
     }
+    if (mode == LATE) Sleep(bridge_api::OPEN_FIRST_MS + 1500);
     shared->evaluated = 1;
     shared->done_value = value + 1;
     SetEvent(done);  // The CPU answer comes before the GPU work, as the real helper's queued ray tracing.
@@ -383,7 +394,7 @@ int HelperStub(char** argv) {
       Sleep(100);
       return 0;
     }
-    if (mode == HEALTHY) {
+    if (mode == HEALTHY || mode == LATE) {
       Sleep(100);
       Check(SUCCEEDED(queue->Wait(fence.Get(), value)), "helper waits for game input");
       Check(SUCCEEDED(queue->Signal(fence.Get(), value + 1)), "helper signals completion");
@@ -424,12 +435,167 @@ bool RequestAs(const Game& game, bridge_api::RequestKind kind, uint32_t mode) {
 }
 }
 
+// R-899's HDR screenshot through the real helper (renodx-tw-dlaa64.exe next to this exe; no set, no DLSS): a 3840 x 2160
+// HDR10 frame and an scRGB one, each written by the helper as a PNG next to it and read back here by WIC. Bars: the
+// signature, IHDR 16-bit RGB, cICP 9 / 16 / 0 / 1 before IDAT, every chunk's CRC; HDR10 codes v -> (v << 6) | (v >> 4)
+// exactly; scRGB 1.25 (100 nits) -> PQ 0.5081 (SMPTE ST 2084's value for 100 cd/m2) within 2 codes, scRGB 0 -> 0.
+int ShotTest() {
+  Game game;
+  Check(SUCCEEDED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION,
+                                    game.device.GetAddressOf(), nullptr, game.context.GetAddressOf())),
+        "the game's D3D11 device on the GPU");
+  auto& bridge = bridge_api::bridge;
+  Check(bridge_api::internal::Start(game.device.Get()), "the real helper started");
+  for (const ULONGLONG until = GetTickCount64() + 10000; bridge.shared->ready == 0 && GetTickCount64() < until;) Sleep(1);
+  Check(bridge.shared->ready != 0, "the helper ready within 10 s");
+  std::wstring folder(MAX_PATH, L'\0');
+  folder.resize(GetModuleFileNameW(nullptr, folder.data(), MAX_PATH));
+  folder = folder.substr(0, folder.find_last_of(L"\\/"));
+  Check(SUCCEEDED(CoInitializeEx(nullptr, COINIT_MULTITHREADED)), "COM for WIC");
+  constexpr UINT WIDTH = 3840;
+  constexpr UINT HEIGHT = 2160;
+  for (const DXGI_FORMAT format : {DXGI_FORMAT_R10G10B10A2_UNORM, DXGI_FORMAT_R16G16B16A16_FLOAT}) {
+    const bool hdr10 = format == DXGI_FORMAT_R10G10B10A2_UNORM;
+    // HDR10: R a ramp over x (0-1023), G 512, B a ramp over y. scRGB: the left half 1.25, the right half 0.
+    std::vector<uint64_t> texels(size_t{WIDTH} * HEIGHT);
+    for (UINT y = 0; y < HEIGHT; ++y) {
+      for (UINT x = 0; x < WIDTH; ++x) {
+        if (hdr10) {
+          const uint64_t red = (uint64_t{x} * 1023) / (WIDTH - 1);
+          const uint64_t blue = (uint64_t{y} * 1023) / (HEIGHT - 1);
+          texels[(size_t{y} * WIDTH) + x] = red | (uint64_t{512} << 10) | (blue << 20) | (uint64_t{3} << 30);
+        } else {
+          const uint64_t half = (x < WIDTH / 2) ? 0x3D00u : 0u;  // 1.25 in binary16
+          texels[(size_t{y} * WIDTH) + x] = half | (half << 16) | (half << 32) | (uint64_t{0x3C00} << 48);
+        }
+      }
+    }
+    const D3D11_TEXTURE2D_DESC desc = {.Width = WIDTH, .Height = HEIGHT, .MipLevels = 1, .ArraySize = 1, .Format = format,
+                                       .SampleDesc = {.Count = 1, .Quality = 0}, .Usage = D3D11_USAGE_DEFAULT,
+                                       .BindFlags = D3D11_BIND_SHADER_RESOURCE, .CPUAccessFlags = 0, .MiscFlags = 0};
+    // Packed 4-byte texels for HDR10: the low half of each 64-bit one.
+    std::vector<uint32_t> packed;
+    if (hdr10) {
+      packed.reserve(texels.size());
+      for (const uint64_t texel : texels) packed.push_back(static_cast<uint32_t>(texel));
+    }
+    const D3D11_SUBRESOURCE_DATA initial = {.pSysMem = hdr10 ? static_cast<const void*>(packed.data()) : static_cast<const void*>(texels.data()),
+                                            .SysMemPitch = WIDTH * (hdr10 ? 4u : 8u), .SysMemSlicePitch = 0};
+    ComPtr<ID3D11Texture2D> frame;
+    Check(SUCCEEDED(game.device->CreateTexture2D(&desc, &initial, frame.GetAddressOf())), "the test frame");
+    WIN32_FIND_DATAW found = {};
+    std::vector<std::wstring> before;
+    if (HANDLE find = FindFirstFileW((folder + L"\\renodx-tw-hdr-*.png").c_str(), &found); find != INVALID_HANDLE_VALUE) {
+      do before.emplace_back(found.cFileName); while (FindNextFileW(find, &found));
+      FindClose(find);
+    }
+    bridge_api::Screenshot(game.context.Get(), frame.Get(), true);
+    Check(bridge.shot.texture != nullptr, "the copy made");
+    game.context->Flush();
+    for (const ULONGLONG until = GetTickCount64() + 30000; bridge.shot.texture && GetTickCount64() < until; Sleep(10)) {
+      bridge_api::Screenshot(game.context.Get(), frame.Get(), false);
+      game.context->Flush();
+    }
+    Check(!bridge.shot.texture && bridge.shared->shot_read == bridge.shared->shot_serial, "the helper read the copy within 30 s");
+    std::wstring written;
+    for (const ULONGLONG until = GetTickCount64() + 60000; written.empty() && GetTickCount64() < until; Sleep(100)) {
+      if (HANDLE find = FindFirstFileW((folder + L"\\renodx-tw-hdr-*.png").c_str(), &found); find != INVALID_HANDLE_VALUE) {
+        do {
+          if (std::find(before.begin(), before.end(), found.cFileName) == before.end()) written = folder + L"\\" + found.cFileName;
+        } while (FindNextFileW(find, &found));
+        FindClose(find);
+      }
+    }
+    Check(!written.empty(), "the PNG written within 60 s");
+    Sleep(500);  // its write's close (the file is listed when made)
+    // The chunks: signature, IHDR first, cICP before IDAT, every CRC.
+    std::vector<unsigned char> bytes;
+    if (HANDLE file = CreateFileW(written.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr); file != INVALID_HANDLE_VALUE) {
+      LARGE_INTEGER size = {};
+      GetFileSizeEx(file, &size);
+      bytes.resize(static_cast<size_t>(size.QuadPart));
+      DWORD read = 0;
+      ReadFile(file, bytes.data(), static_cast<DWORD>(bytes.size()), &read, nullptr);
+      CloseHandle(file);
+    }
+    const unsigned char SIGNATURE[8] = {0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A};
+    Check(bytes.size() > 8 && std::memcmp(bytes.data(), SIGNATURE, 8) == 0, "the PNG signature");
+    const auto big_endian = [&](size_t at) {
+      return (uint32_t{bytes[at]} << 24) | (uint32_t{bytes[at + 1]} << 16) | (uint32_t{bytes[at + 2]} << 8) | bytes[at + 3];
+    };
+    std::vector<std::string> order;
+    bool cicp = false;
+    for (size_t at = 8; at + 12 <= bytes.size();) {
+      const uint32_t length = big_endian(at);
+      Check(at + 12 + length <= bytes.size(), "a chunk inside the file");
+      const std::string type(reinterpret_cast<const char*>(bytes.data() + at + 4), 4);
+      uint32_t crc = 0xFFFFFFFFu;
+      for (size_t index = at + 4; index < at + 8 + length; ++index) {
+        crc ^= bytes[index];
+        for (int bit = 0; bit < 8; ++bit) crc = (crc >> 1) ^ (0xEDB88320u & (0u - (crc & 1u)));
+      }
+      Check((crc ^ 0xFFFFFFFFu) == big_endian(at + 8 + length), "the chunk's CRC");
+      if (type == "IHDR") {
+        Check(big_endian(at + 8) == WIDTH && big_endian(at + 12) == HEIGHT && bytes[at + 16] == 16 && bytes[at + 17] == 2, "IHDR: 3840 x 2160, 16-bit RGB");
+      }
+      if (type == "cICP") {
+        cicp = length == 4 && bytes[at + 8] == 9 && bytes[at + 9] == 16 && bytes[at + 10] == 0 && bytes[at + 11] == 1
+               && std::find(order.begin(), order.end(), "IDAT") == order.end();
+      }
+      order.push_back(type);
+      at += 12 + length;
+    }
+    Check(!order.empty() && order.front() == "IHDR" && order.back() == "IEND" && cicp, "IHDR first, cICP 9 / 16 / 0 / 1 before IDAT, IEND last");
+    // The codes, as WIC decodes them (48bppRGB, native order).
+    ComPtr<IWICImagingFactory> factory;
+    ComPtr<IWICBitmapDecoder> decoder;
+    ComPtr<IWICBitmapFrameDecode> decoded;
+    ComPtr<IWICFormatConverter> converter;
+    std::vector<uint16_t> codes(size_t{WIDTH} * HEIGHT * 3);
+    Check(SUCCEEDED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(factory.GetAddressOf())))
+              && SUCCEEDED(factory->CreateDecoderFromFilename(written.c_str(), nullptr, GENERIC_READ, WICDecodeMetadataCacheOnDemand, decoder.GetAddressOf()))
+              && SUCCEEDED(decoder->GetFrame(0, decoded.GetAddressOf())) && SUCCEEDED(factory->CreateFormatConverter(converter.GetAddressOf()))
+              && SUCCEEDED(converter->Initialize(decoded.Get(), GUID_WICPixelFormat48bppRGB, WICBitmapDitherTypeNone, nullptr, 0, WICBitmapPaletteTypeCustom))
+              && SUCCEEDED(converter->CopyPixels(nullptr, WIDTH * 6, static_cast<UINT>(codes.size() * 2), reinterpret_cast<BYTE*>(codes.data()))),
+          "WIC decodes the PNG");
+    uint32_t wrong = 0;
+    uint32_t worst = 0;
+    for (UINT y = 0; y < HEIGHT; ++y) {
+      for (UINT x = 0; x < WIDTH; ++x) {
+        const size_t at = ((size_t{y} * WIDTH) + x) * 3;
+        for (size_t channel = 0; channel < 3; ++channel) {
+          uint32_t expected = 0;
+          uint32_t allowed = 0;
+          if (hdr10) {
+            const uint32_t value = static_cast<uint32_t>(texels[(size_t{y} * WIDTH) + x] >> (10 * channel)) & 0x3FFu;
+            expected = (value << 6) | (value >> 4);
+          } else {
+            expected = (x < WIDTH / 2) ? static_cast<uint32_t>(std::lround(0.5081 * 65535.0)) : 0u;
+            allowed = (x < WIDTH / 2) ? 2u : 0u;
+          }
+          const uint32_t off = static_cast<uint32_t>(std::abs(static_cast<int>(codes[at + channel]) - static_cast<int>(expected)));
+          worst = std::max(worst, off);
+          wrong += (off > allowed) ? 1u : 0u;
+        }
+      }
+    }
+    std::printf("%s: %ls, %zu bytes, worst code error %u, %u codes outside the bar\n", (hdr10 ? "HDR10" : "scRGB"), written.c_str(), bytes.size(), worst, wrong);
+    Check(wrong == 0, "every code within its bar");
+  }
+  CoUninitialize();
+  bridge_api::Shutdown();
+  std::puts("PASS: HDR screenshots through the real helper: HDR10 exact, scRGB 100 nits at PQ 0.5081, cICP 9 / 16 / 0 / 1");
+  return 0;
+}
+
 int main(int argc, char** argv) {
   std::setvbuf(stdout, nullptr, _IONBF, 0);
+  if (argc > 1 && std::strcmp(argv[1], "--shot") == 0) return ShotTest();
   if (argc > 2 && std::strcmp(argv[2], "rescue") == 0) return RescueStub(argc, argv);
   if (argc > 1 && std::strcmp(argv[1], "--missing") != 0) return HelperStub(argv);
   reshade::internal::get_reshade_module_handle(GetModuleHandleW(nullptr));
   Game game;
+  // WARP (R-607 class C): the test patches the device's and fences' vtables and removes devices; never on the shared GPU.
   Check(SUCCEEDED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION,
                                   game.device.GetAddressOf(), nullptr, game.context.GetAddressOf())), "create software D3D11 device");
   ID3D11Device* device = game.device.Get();
@@ -725,7 +891,7 @@ int main(int argc, char** argv) {
     fail_exit_read = (test.mode == SILENT);
     Check(RequestAs(game, test.kind, test.mode), "request sent");
     if (test.mode == SILENT) {
-      Check(!bridge_api::internal::Answer(200) && bridge.status.find("did not answer a steady request in 200 ms") != std::string::npos,
+      Check(bridge_api::internal::Answer(200, false) == bridge_api::internal::Answered::FAILED && bridge.status.find("did not answer a steady request in 200 ms") != std::string::npos,
             "no answer within the wait, said as a timeout");
     }
     if (test.kind == bridge_api::PRESENT_FRAME) bridge_api::BeforeSharedWrites(game.context.Get());
@@ -751,7 +917,10 @@ int main(int argc, char** argv) {
       Check(ExitLogged(exits_before, "exit code 0x00000000: ended normally", false), "the helper's own end logged once");
     } else if (test.mode == SILENT) {
       Check(ExitLogged(exits_before, "the helper did not end within 5 s after the watcher ended it.", false), "STILL_ACTIVE said as not ended");
-      Check(!fake_still_active && !fail_exit_read, "both exit-code reads were the bridge's");
+      // The rescue's exit code is read once the rescue ended, which can come after the helper's line (a loaded PC): the
+      // watcher ends after both reads and the rescue's line.
+      Check(WaitForSingleObject(bridge.watcher, 8000) == WAIT_OBJECT_0 && !fake_still_active && !fail_exit_read,
+            "both exit-code reads were the bridge's");
       const std::unique_lock lock(exit_line_mutex);
       Check(last_rescue_line.find("was not freed (the rescue's exit code not read (error 5))") != std::string::npos,
             "the rescue's unread exit code said as such, not as the addon's end");
@@ -778,6 +947,7 @@ int main(int argc, char** argv) {
     const uint64_t waited = bridge.watchdog.waited.load();
     {
       ComPtr<ID3D11Device> other;
+      // WARP (R-607 class C): the test patches the device's and fences' vtables and removes devices; never on the shared GPU.
       Check(SUCCEEDED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, other.GetAddressOf(),
                                         nullptr, nullptr)), "another device");
       bridge_api::OnDestroyDevice(other.Get());
@@ -973,6 +1143,90 @@ int main(int argc, char** argv) {
     }
   }
   CloseHandle(rescue_event);
+
+  // R-863 (grs_first_frame v6 step 4, W3): a request that may open the helper's devices and finds no answer in
+  // OPEN_FIRST_MS goes on without it (not off); the next poll takes the late answer; a Release(true) meanwhile owes the
+  // empty set until then; the deadline turns it off; RENODX_TW_OPEN_LATCH=1 keeps the 20 s wait and the latch.
+  const auto poll_until_answered = [] {
+    const ULONGLONG until = GetTickCount64() + 10000;
+    while (bridge_api::Opening() && GetTickCount64() < until) {
+      bridge_api::PollOpening();
+      Sleep(10);
+    }
+  };
+  StartReady(game, "start opening test");
+  {
+    Check(bridge_api::Prepare(device, 16, 16), "the set");
+    const ULONGLONG asked = GetTickCount64();
+    Check(!RequestAs(game, bridge_api::EVALUATE, LATE), "a cold opening's first request: no result");
+    const ULONGLONG blocked_ms = GetTickCount64() - asked;
+    Check(blocked_ms + 100 >= bridge_api::OPEN_FIRST_MS && blocked_ms < bridge_api::OPEN_FIRST_MS + 1000 && bridge_api::Opening()
+              && !bridge.failed && !bridge.watchdog.failed.load(),
+          "blocked OPEN_FIRST_MS, then opening, not off");
+    Check(!RequestAs(game, bridge_api::EVALUATE, HEALTHY) && bridge.shared->rt_request == LATE, "a request while opening asks nothing");
+    poll_until_answered();
+    Check(!bridge_api::Opening() && bridge.watchdog.waited.load() == bridge.value && bridge.deferred == bridge.value
+              && bridge.reset_after_opening[bridge_api::EVALUATE] && bridge.reset_after_opening[bridge_api::PRESENT_FRAME]
+              && bridge.last_open_ms + 100 >= bridge_api::OPEN_FIRST_MS && !bridge.failed,
+          "the late answer: waited before deferred, a reset for each, its time");
+    Check(RequestAs(game, bridge_api::EVALUATE, HEALTHY) && !bridge.failed, "the next request runs");
+    game.QueueTail();
+    Check(game.TailWithin(3000), "nothing left waiting after the late answer");
+  }
+  bridge_api::Shutdown();
+  CheckClosed();
+  StartReady(game, "start release while opening test");
+  {
+    Check(bridge_api::Prepare(device, 16, 16), "the set");
+    Check(!RequestAs(game, bridge_api::EVALUATE, LATE) && bridge_api::Opening(), "opening");
+    const uint64_t asked = bridge.shared->value;
+    bridge_api::Release(true);
+    Check(bridge_api::Opening() && bridge.opening.orphaned && bridge.opening.owe_empty && bridge.shared->color != 0
+              && bridge.shared->value == asked,
+          "Release(true) while opening writes no empty set under the busy helper");
+    poll_until_answered();
+    Check(!bridge_api::Opening() && bridge.shared->color == 0 && bridge.watchdog.waited.load() == 0 && bridge.deferred == 0 && !bridge.failed,
+          "the empty set after the late answer, nothing of the orphaned answer waited for");
+    game.QueueTail();
+    Check(game.TailWithin(3000), "nothing left waiting after the orphaned answer");
+  }
+  bridge_api::Shutdown();
+  CheckClosed();
+  StartReady(game, "start opening deadline test");
+  {
+    Check(bridge_api::Prepare(device, 16, 16), "the set");
+    processes_created = 0;
+    Check(!RequestAs(game, bridge_api::EVALUATE, SILENT) && bridge_api::Opening(), "a helper that never answers: opening");
+    Check(!bridge_api::PollOpening() && bridge_api::Opening() && !bridge.failed, "still opening before the deadline");
+    bridge.opening.since -= bridge_api::OPEN_BUDGET_MS * 10000;
+    Check(!bridge_api::PollOpening() && !bridge_api::Opening() && bridge.failed && bridge.watchdog.failed.load()
+              && bridge.status.find("did not open in 180 s") != std::string::npos,
+          "past the deadline: off, the opening cleared");
+    Check(WaitForSingleObject(bridge.process, 8000) == WAIT_OBJECT_0, "the watcher ends the helper");
+    // The game's GPU waits for nothing of an opening (no `waited`, no retired set in a fresh session): the watcher ends
+    // without a recovery, as after the healthy case's unload.
+    Check(WaitForSingleObject(bridge.watcher, 8000) == WAIT_OBJECT_0 && processes_created.load() == 0 && bridge.watchdog.waited.load() == 0,
+          "nothing of the opening waited for: no recovery");
+    game.QueueTail();
+    Check(game.TailWithin(8000), "the game's GPU gets past every wait after the deadline");
+  }
+  bridge_api::Shutdown();
+  CheckClosed();
+  SetEnvironmentVariableW(L"RENODX_TW_OPEN_LATCH", L"1");
+  StartReady(game, "start open latch test");
+  SetEnvironmentVariableW(L"RENODX_TW_OPEN_LATCH", nullptr);
+  {
+    Check(bridge.open_latch && bridge_api::Prepare(device, 16, 16), "the switch read at the start");
+    const ULONGLONG asked = GetTickCount64();
+    Check(!RequestAs(game, bridge_api::EVALUATE, SILENT) && !bridge_api::Opening() && bridge.failed
+              && bridge.status.find("did not answer a request in 20000 ms") != std::string::npos && GetTickCount64() - asked + 100 >= 20000,
+          "RENODX_TW_OPEN_LATCH=1: the 20 s wait, then off");
+    game.QueueTail();
+    Check(game.TailWithin(8000), "the game's GPU gets past every wait after the latch");
+  }
+  bridge_api::Shutdown();
+  CheckClosed();
+  std::puts("PASS: a cold opening goes on without the helper, its late answer, Release while opening, its deadline and the latch switch");
 
   // Textures that could not be made: tried again at another size or after 30 s, three times a session, a line each. Last:
   // a 32-bit process may find no room afterwards for a later case's 512 MB ray tracing texture.
