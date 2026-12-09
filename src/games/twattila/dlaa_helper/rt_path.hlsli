@@ -239,7 +239,11 @@ static const float CACHE_LIFETIME = CACHE_LIFETIME_FRAMES;
 #else
 static const float CACHE_LIFETIME = 1800.f;
 #endif
+#if defined(CONTROL_CACHE_NO_RELEARN)
+static const float CACHE_RELEARN = 0.f;
+#else
 static const float CACHE_RELEARN = 0.125f;  // the share of the paths that leaves the cache out (PathRadiance)
+#endif
 static const float LIGHT_FIT_X = 4096.f;
 static const float LIGHT_FIT_Y = 64.f;
 static const float LIGHT_FIT_MAX_Y = 16.f;

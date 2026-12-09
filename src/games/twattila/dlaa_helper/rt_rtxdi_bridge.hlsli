@@ -334,7 +334,11 @@ RTXDI_DISpatialResamplingParameters DiSpatialParameters() {
   // ours: 4, not RTXDI's 0 (ReSTIRDI.cpp:86: no boost), so a pixel with under four frames of history takes the eight
   // boost neighbours; no change at a still camera (the 640 harness A/B, lab G-1126-69 / -70), the moving-camera A/B is
   // box S4 (pdi4cr_).
+#if defined(CONTROL_DI_TARGET_HISTORY_0)
+  parameters.targetHistoryLength = 0u;
+#else
   parameters.targetHistoryLength = 4u;
+#endif
   parameters.enableMaterialSimilarityTest = 1u;
   parameters.neighborOffsetSamplingMode = RTXDI_DI_NEIGHBOR_OFFSET_SAMPLING_MODE_STRATIFIED_LOW_DISCREPANCY;
   return parameters;
