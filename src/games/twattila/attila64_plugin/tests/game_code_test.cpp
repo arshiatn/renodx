@@ -944,6 +944,8 @@ int wmain(int argc, wchar_t** argv) {
   const size_t stubs_bytes = (game_code::BLOCK_ALIGNMENT - 1) + game_code::LAYOUT.bytes;
   // The maths step's request for its pointer slots, after the stubs' (main.cpp): a cache line of their own.
   constexpr size_t MATHS_SLOTS_BYTES = (game_code::BLOCK_ALIGNMENT - 1) + game_code::BLOCK_ALIGNMENT;
+  static_assert(FORM_COUNT * sizeof(uintptr_t) <= game_code::BLOCK_ALIGNMENT,
+                "the slot cases count the cache line's request, which main.cpp makes while the slots fit one line");
   const auto stubs_line = [](uintptr_t stubs) {
     char line[160];
     std::snprintf(line, sizeof(line), "renodx_attila64: game code stubs %#zx..%#zx (sprite rows 0x51b bytes at %#zx)",
@@ -1733,7 +1735,7 @@ int wmain(int argc, wchar_t** argv) {
                  && std::memcmp(at(kernels + game_code::PB_ENT_ENTRY), game_code::PB_ENT_KERNEL.data(),
                                 game_code::PB_ENT_KERNEL.size())
                         == 0
-                 && game_code::PB_ENT_ENTRY % 16 == 0 && maths_latches->fp_state_seen == 0
+                 && game_code::PB_ENT_ENTRY % game_code::BLOCK_ALIGNMENT == 0 && maths_latches->fp_state_seen == 0
                  && std::ranges::all_of(maths_latches->used, [](const std::atomic<uint8_t>& used) { return used == 0; }),
              "maths: the block is the kernels' bytes with the latches' address, in memory of the plugin's own that "
              "cannot be written; no latch is set");
@@ -2141,9 +2143,9 @@ int wmain(int argc, wchar_t** argv) {
         };
         CpuState in = random_state();
         const auto entry_differs = [&](const EntryCall& append) -> const char* {
+          if (!site_written) return "the written site (not run)";
           in.gpr[RSP] = arena_at(ARENA_RSP);
           in.gpr[RDI] = arena_at(ARENA_INPUT);
-          if (!site_written) return "the written site (not run)";
           in.gpr[RSI] = append.entry_address;
           std::memcpy(arena.bytes.data() + ARENA_RSP, &exit_pad, sizeof(exit_pad));
           std::memcpy(arena.bytes.data() + RETURN_SLOT, &RETURN_SENTINEL, sizeof(RETURN_SENTINEL));
@@ -2162,8 +2164,9 @@ int wmain(int argc, wchar_t** argv) {
           if (const char* differs = difference(game_out, out, ~uint64_t{0}); differs != nullptr) return differs;
           uint64_t return_address = 0;
           std::memcpy(&return_address, arena.bytes.data() + RETURN_SLOT, sizeof(return_address));
-          const bool site_runs = append.data + (ENTRY_BYTES * uint64_t{append.size}) != 0;
-          if (return_address != (site_runs ? (site.address + game_code::CALL_SITE_SLOT_END) : RETURN_SENTINEL)) {
+          if (return_address != ((append.data + (ENTRY_BYTES * uint64_t{append.size}) != 0)
+                                     ? (site.address + game_code::CALL_SITE_SLOT_END)
+                                     : RETURN_SENTINEL)) {
             return "the return address below the frame";
           }
           if (std::memcmp(game_arena.bytes.data() + RETURN_SLOT, &RETURN_SENTINEL, sizeof(RETURN_SENTINEL)) != 0) {
@@ -2250,6 +2253,7 @@ int wmain(int argc, wchar_t** argv) {
         entry_expect(edge_differs,
                      "entry copy: the last free element, the largest list, an entry that overlaps its element and a "
                      "list without storage leave the game's registers, flags and memory");
+        // The zeros: the two list appends' kernels and their bytes, which come with their own sites.
         char kernel_line[160];
         std::snprintf(kernel_line, sizeof(kernel_line),
                       "renodx_attila64: game code: push_back kernels 0 0 %#zx (0, 0, %zu bytes; slots asked %zu B, "
