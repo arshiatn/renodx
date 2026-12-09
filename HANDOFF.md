@@ -1733,6 +1733,8 @@
 
 - 12-09 08:10 (real clock) coord: c6 sqrt DONE (sqrt_1209 6357158fc pushed, gate 0 / 0, 22 / 22 mutants, T-3 PASS; S-SQ timing on the quiet list) -> Opus + Sonnet code reviews; c7 sound (Fable Medium) running on sqrt_1209; R-1601 add-on rows DONE (addon_cpu_1209 50ea74ee3; F7 on the GPU chain); R-1600 Opus 2 MUST -> fix 3 then Fable; R-1547 FIX3 1a499514 -> Fable re-check; utils Fable critic 3 MUST -> fix 1 + S0 script; R-1558 Sonnet 3 MUST -> fix 1.
 
+- 12-09 08:15 (real clock) coord: b11 trimmed (trim11): default 308.7 min / 109.3 GB with pools + 0a on (like for like the trim saves 41 min / 23 GB); cs1 pair / Discord d / CTB2 / LR2 rec off behind switches; b12_gpu_1209.ps1 written (86 min, all blocked); [ ] ATN Q3: R-1548 / R-1549 parts without the cs1 pair (coord pick: pair on, +18 min); [ ] gpud_census.py + pool_lock_rows.py owed before b11.
+
 ## Working with ATN
 - Very short answers, short code comments. Deliver changed files as a zip in `C:\Users\arshi\Downloads` (game folder
   at the zip root). Never push upstream. ATN tests in game and sends `ReShade.log` (next to `Ryse.exe`).
