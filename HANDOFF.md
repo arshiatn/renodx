@@ -1621,7 +1621,7 @@
   again; GPU-lock jobs freely; Ultra in the morning = no cap. Sol note rewritten: r1600_1208\sol_msg_1209_claude.txt.
 - [x] 01:3x R-1601 DONE (r1601_1209 0bcb06edb, pushed own branch): CPU row 'Skip Sprite Shadow Builds (Experimental,
   restart)', default off; builds 64 + 32, F7 8 / 8. [ ] mrg_1209 merges it. [ ] NodeClears + ListWarm rows (plugin keys,
-  next plugin round). [ ] ATN Q-H1: show Battle Hand-over now as Experimental off? [ ] look check before default on (R-840).
+  next plugin round). [x] ATN Q-H1 (01:48): Battle Hand-over appears once we test it (nothing ships before we're done). [ ] look check before default on (R-840).
 - [x] 01:3x R-1544 / R-1545 S-1 PASS (s1_1209): SR ours 2.96 vs game 5.62 ns (47 %), CC 1.77 vs 5.27 ns (66 %); cleared
   for b11. [x] quiet confirmation run 01:34-01:41 VALID: SR 47 %, CC 66 % again. [x] R-876 job 8 ran 01:28-01:34
   (bg brdbu9nrw): BAR FAIL x2 (below). [ ] R-1599 FIX1 queued for a free slot (0 MUST, 11 SHOULD + ATN's Q-F answers).
@@ -1631,7 +1631,7 @@
   hook 0x33937a0, 0 FORMS, order v1 -> v3 -> v2, code Fable Medium 120 / 240. [ ] r1602s_1209 Sonnet check running (01:37). [ ] Fable critic queued.
   [ ] ATN Q-C1..Q-C3: decal list too (pick yes), order v1, v3, v2 (yes), bars on W3R + an LR2 pair recorded (yes).
 - [x] 01:37 Sol note corrected after r1600_1208s (the byte-repeat claim is unmeasured for soldier keys; guess now 20-50 %):
-  r1600_1208\sol_msg_1209_claude.txt 1,602 chars (v1 kept). [ ] ATN told to use the corrected text. Queue under the cap
+  r1600_1208\sol_msg_1209_claude.txt 1,602 chars (v1 kept). [x] ATN sent the corrected Sol note (01:48). Queue under the cap
   (2 any + 1 Sonnet): R-1599 FIX1, R-1595 v2 FIX1, R-1600 FIX1, NRD cost diagnosis (R-876), Fable critics.
 
 ## Working with ATN
