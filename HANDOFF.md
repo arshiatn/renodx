@@ -1761,6 +1761,8 @@
 
 - 12-09 08:35 (true clock) coord: R-1600 FIX4 20a143e1 (opt-in table reading keeps the sqrt pins; bars only tightened) -> Opus + Sonnet re-checks running; c17p on Fable Medium (engine code rule).
 
+- 12-09 08:40 (true clock) coord: R-1642 root cause = R-721 (the bad-list switch stopped making an invalid call); fix dbgmsg_1209 8147116aa (refused 0-byte resource -> #597, WARP-proven); 4K proof running; then cherry-pick to w9u2_1208 + R-825 D / C2 re-run. Worktree D:\RenoDX_wt\dbgmsg_1209 has junctions (delete links first).
+
 ## Working with ATN
 - Very short answers, short code comments. Deliver changed files as a zip in `C:\Users\arshi\Downloads` (game folder
   at the zip root). Never push upstream. ATN tests in game and sends `ReShade.log` (next to `Ryse.exe`).
