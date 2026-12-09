@@ -30,7 +30,7 @@
 // adopted, or a pointer that does not fit in 48 bits: those calls are the game's function alone.
 // The memo is identical for every order of calls in which no lookup runs while the game's free runs (from its hook
 // to its end): the game frees its tables only at its start, before any battle, and at its exit. A lookup inside that
-// span, or one whose caller fetched the table before it, is the game's own use of freed memory.
+// span, or one whose caller fetched the table before it, is the game racing its own free, or using freed memory.
 namespace twattila::attila64_plugin::fatigue_memo {
 
 // The keys the memo holds: the game asks for fatigue 0..6 and the stats 0, 6, 9 and 24 (read from its callers).
@@ -77,9 +77,9 @@ static State state;
 // what the hook left at the game's start), then the held code against its hash. 0: all as expected.
 [[nodiscard]] static uint32_t ChangedCode(const std::array<const uint8_t*, ENTRY_COUNT>& site_bytes) noexcept {
   for (size_t entry = 0; entry < ENTRY_COUNT; ++entry) {
-    if (std::memcmp(reinterpret_cast<const void*>(uintptr_t{ENTRY_SITES[entry].address}), site_bytes[entry], ENTRY_BYTES)
-        != 0) {
-      return ENTRY_SITES[entry].address;
+    const uint32_t address = ENTRY_SITES[entry].address;
+    if (std::memcmp(reinterpret_cast<const void*>(uintptr_t{address}), site_bytes[entry], ENTRY_BYTES) != 0) {
+      return address;
     }
   }
   for (const HeldCode& held : HELD_CODE) {
@@ -143,7 +143,7 @@ static ATTILA64_GAME_CALL void TablesFreeEntry(void* databases) {
 }
 
 // Each site's hook, by EntryLabel.
-static_assert(ENTRY_TABLES_FREE == 0 && ENTRY_LOOKUP == 1);
+static_assert(ENTRY_TABLES_FREE == 0 && ENTRY_LOOKUP == 1 && ENTRY_COUNT == 2);
 static const std::array<void*, ENTRY_COUNT> HOOKS = {reinterpret_cast<void*>(&TablesFreeEntry),
                                                      reinterpret_cast<void*>(&LookupEntry)};
 

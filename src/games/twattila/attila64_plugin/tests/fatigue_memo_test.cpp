@@ -15,9 +15,9 @@
 // the gate is clear, a generation that wraps, an answer and a table that do not fit in 48 bits, the gate clear, keys
 // past the slots. Eight threads of 10^6 random lookups each.
 // The install, through copies of the built DLL (dll_cases\memo_*, a ReShade.ini next to this exe for the keys): both
-// hooks and the on line, every way out of the step (the key, the row, the game's code, the loader's page, a refused
-// hook, an original that does not answer as the game's lookup), the first lookup's line, the free through its hooked
-// entry, and the game-start check.
+// hooks and the on line, every way out of the step (the key, the row out or refused, the game's code, the loader's
+// page, a refused hook, a hook claimed and not written, an original that does not answer as the game's lookup), the
+// first lookup's line, the free through its hooked entry, and the game-start check.
 // fatigue_memo_test.exe <renodx_attila64.dll> <game ELF> [-bench]; SKIPPED (exit 77) without the ELF or when the
 // game's range is taken.
 // -bench times instead (no gate; alone on a quiet CPU): the game's lookup in place, the hooked path on a hit, and the
@@ -196,7 +196,8 @@ int wmain(int argc, wchar_t** argv) {
 
   // Another image's bytes are never run: the test fails here instead of crashing in them.
   const bool image_read = memo::ChangedCode(game_site_bytes) == 0;
-  Expect(image_read, "the mapped image holds the lookup, the publish stores and the free block as the design read them");
+  Expect(image_read,
+         "the mapped image holds the lookup, the publish stores and the free block as the design read them");
   if (!image_read) {
     std::printf("FAIL: %d checks, %d failure(s)\n", checks, failures);
     return 1;
@@ -378,6 +379,15 @@ int wmain(int argc, wchar_t** argv) {
     memo::state.originals[memo::ENTRY_LOOKUP] = reinterpret_cast<void*>(game_lookup);
     return held;
   };
+  // What lies behind the slot array (the owner, the originals, the gate), for the bounds checks: the owner word is
+  // the first thing behind the last slot.
+  static_assert(offsetof(memo::State, owner) == sizeof(memo::State::slots));
+  const auto state_tail = [] {
+    std::array<uint8_t, sizeof(memo::State) - offsetof(memo::State, owner)> tail = {};
+    std::memcpy(tail.data(), reinterpret_cast<const uint8_t*>(&memo::state) + offsetof(memo::State, owner),
+                tail.size());
+    return tail;
+  };
   {
     // First, since the sweeps below go past the slots: the first keys past them on each axis read and store nothing
     // behind the slot array. Their slots would be the owner word (a hit: the table's own address comes back) and the
@@ -385,18 +395,14 @@ int wmain(int argc, wchar_t** argv) {
     memo::TablesFreeEntry(nullptr);
     contents.front().Fill(&table);
     hooked(&table, 0, 0);
-    const size_t tail_offset = offsetof(memo::State, owner);
-    std::array<uint8_t, sizeof(memo::State) - offsetof(memo::State, owner)> tail_before = {};
-    std::memcpy(tail_before.data(), reinterpret_cast<const uint8_t*>(&memo::state) + tail_offset, tail_before.size());
+    const auto tail_before = state_tail();
+    constexpr uint32_t LAST_STAT = memo::STAT_COUNT - 1;
     bool past_kept = true;
     for (const auto& [fatigue, stat] : std::initializer_list<std::pair<uint32_t, uint32_t>>{
-             {memo::FATIGUE_COUNT, memo::STAT_COUNT - 1}, {memo::FATIGUE_COUNT + 1, memo::STAT_COUNT - 1}, {0, memo::STAT_COUNT}}) {
+             {memo::FATIGUE_COUNT, LAST_STAT}, {memo::FATIGUE_COUNT + 1, LAST_STAT}, {0, memo::STAT_COUNT}}) {
       past_kept = past_kept && hooked(&table, fatigue, stat) == reference(&table, fatigue, stat);
     }
-    past_kept = past_kept
-                && std::memcmp(tail_before.data(), reinterpret_cast<const uint8_t*>(&memo::state) + tail_offset,
-                               tail_before.size())
-                       == 0;
+    past_kept = past_kept && state_tail() == tail_before;
     Expect(past_kept,
            "bounds: the first keys past the slots (fatigue 8 and 9, stat 32) are the game's answers, nothing behind "
            "the slot array read or written");
@@ -417,7 +423,8 @@ int wmain(int argc, wchar_t** argv) {
     tables_equal = tables_equal && sweep_equal();
     tables_held = tables_held && hits_without_lookup();
   }
-  Expect(tables_equal, "identity: reference, trampoline, fill and hit give the same pointer for every key of every table");
+  Expect(tables_equal,
+         "identity: reference, trampoline, fill and hit give the same pointer for every key of every table");
   Expect(tables_held,
          "identity: every key in the slots is held under the generation's tag and answered without a "
          "lookup, every other key passes through");
@@ -431,11 +438,12 @@ int wmain(int argc, wchar_t** argv) {
     content->Fill(&table);
     return sweep_equal();
   };
+  // The second table of the next two blocks: one object, so both orders run on the same pair of addresses.
+  Table other;
   {
     // Another table while one is adopted: the game's answers, nothing stored, the owner kept.
     Expect(adopt_and_fill(&first), "free: a table adopted and filled");
     const uint64_t owner = memo::state.owner.load();
-    Table other;
     second.Fill(&other);
     bool other_equal = true;
     for (int fatigue = -1; fatigue <= SWEEP_FATIGUE_LAST; ++fatigue) {
@@ -457,7 +465,6 @@ int wmain(int argc, wchar_t** argv) {
     // The other way round, `other` adopted and `table` asked: of two addresses at least one has a bit the other
     // lacks, so an adoption on top of the adopted table changes the owner word in one of the two orders.
     memo::TablesFreeEntry(nullptr);
-    Table other;
     second.Fill(&other);
     first.Fill(&table);
     hooked(&other, 0, 0);
@@ -538,20 +545,15 @@ int wmain(int argc, wchar_t** argv) {
   {
     // Keys past the slots write nothing: what lies behind the slot array (the owner, the originals, the gate) stays.
     Expect(adopt_and_fill(&first), "bounds: a table adopted and filled");
-    const size_t tail_offset = offsetof(memo::State, owner);
-    std::array<uint8_t, sizeof(memo::State) - offsetof(memo::State, owner)> tail_before = {};
-    std::memcpy(tail_before.data(), reinterpret_cast<const uint8_t*>(&memo::state) + tail_offset, tail_before.size());
+    const auto tail_before = state_tail();
     bool passed_through = true;
     for (uint32_t stat = memo::STAT_COUNT; stat < 2 * memo::STAT_COUNT; ++stat) {
       for (uint32_t fatigue = 0; fatigue < 2 * memo::FATIGUE_COUNT; ++fatigue) {
         passed_through = passed_through && hooked(&table, fatigue, stat) == reference(&table, fatigue, stat);
       }
     }
-    Expect(passed_through
-               && std::memcmp(tail_before.data(), reinterpret_cast<const uint8_t*>(&memo::state) + tail_offset,
-                              tail_before.size())
-                      == 0,
-           "bounds: stats 32..63 and fatigue 8..15 pass through and change nothing behind the slot array");
+    Expect(passed_through && state_tail() == tail_before,
+           "bounds: stats 32..63 at fatigue 0..15 pass through and change nothing behind the slot array");
   }
 
   std::printf("  threads\n");
@@ -614,13 +616,17 @@ int wmain(int argc, wchar_t** argv) {
     std::memcpy(tail + 10, REST.data(), REST.size());
   };
   const auto game_free = reinterpret_cast<memo::TablesFreeFn>(uintptr_t{TABLES_FREE});
-  // The image as mapped but for one bit of the byte at `changed` (0: none), one DLL copy loaded, the log emptied; the
-  // copy and its init's result (-1: not loaded).
+  // The image as mapped but for one bit of the byte at `changed` (0: none) and at each of `also_changed`, one DLL copy
+  // loaded, the log emptied; the copy and its init's result (-1: not loaded).
+  std::vector<uintptr_t> also_changed;
   const auto init_case = [&](const wchar_t* folder, uintptr_t changed) {
     restore_image();
     write_free_tail();
     if (changed != 0) {
       *at(changed) ^= 1;
+    }
+    for (const uintptr_t address : also_changed) {
+      *at(address) ^= 1;
     }
     const std::wstring directory = cases_dir + L"\\" + folder;
     CreateDirectoryW(directory.c_str(), nullptr);
@@ -687,16 +693,23 @@ int wmain(int argc, wchar_t** argv) {
   std::printf("  install: off by its key, on with it\n");
   std::vector<std::string> lines_without;
   int requests_ahead = 0;
+  int hooks_ahead = 0;
   {
     write_ini(nullptr, true);
-    // How many requests for the loader's page this init makes in front of the memo's step: the fake shifts its mask
-    // once a request, and a bit this high refuses none of them.
+    // How many requests for the loader's page, and how many hook calls, this whole init makes without the memo: the
+    // fake shifts each mask once a call, and a bit this high refuses none of them. The memo's own come right behind
+    // them only while its step is the init's last taker, so the cases below that refuse "the next request" also
+    // hold that order (the second guard beside build.ps1's memo-last-taker).
     failing_code_calls = 0x80000000;
+    failing_hook_calls = 0x80000000;
     const auto [plugin, result] = init_case(L"memo_no_key", 0);
     requests_ahead = std::countl_zero(failing_code_calls);
+    hooks_ahead = std::countl_zero(failing_hook_calls);
     failing_code_calls = 0;
+    failing_hook_calls = 0;
     lines_without = row_lines();
-    Expect(requests_ahead > 0 && requests_ahead < 30, "the requests for the loader's page ahead of the memo's are counted");
+    Expect(requests_ahead > 0 && requests_ahead < 30 && hooks_ahead < 30,
+           "the requests for the loader's page and the hook calls ahead of the memo's are counted");
     Expect(result == 0 && rows_are(plugin, GAME_CODE, 0) && start_game(plugin) && off_line("FatigueMemo 0")
                && holds_game_bytes(memo::ENTRY_TABLES_FREE) && holds_game_bytes(memo::ENTRY_LOOKUP),
            "install: without its key the memo is off, both sites the game's, nothing at the game's start");
@@ -711,7 +724,8 @@ int wmain(int argc, wchar_t** argv) {
     const auto [plugin, result] = init_case(L"memo_on", 0);
     char thread_words[48];
     std::snprintf(thread_words, sizeof(thread_words), " records; thread %lu)", GetCurrentThreadId());
-    Expect(result == 0 && rows_are(plugin, GAME_CODE, 0) && lines_with(ON_LINE) == 1 && lines_with("fatigue memo: ") == 1
+    Expect(result == 0 && rows_are(plugin, GAME_CODE, 0) && lines_with(ON_LINE) == 1
+               && lines_with("fatigue memo: ") == 1
                && lines_with("; handler ") == 1 && lines_with(" B left)") == 1 && *at(TABLES_FREE) == 0xe9
                && *at(LOOKUP) == 0xe9 && row_lines() == lines_without,
            "install: both hooks in, the on line, the rows and every site's line as without the memo");
@@ -740,12 +754,27 @@ int wmain(int argc, wchar_t** argv) {
     write_ini(L"1", true);
     WritePrivateProfileStringW(INI_SECTION, ROW_INI_KEYS[ROW_GAME_CODE], L"0", ini_path.c_str());
     const auto [plugin, result] = init_case(L"memo_row_out", 0);
-    Expect(result == 0 && plugin.block != nullptr && plugin.block->rows_applied == 0
-               && plugin.block->rows_changed.load() == 0 && start_game(plugin) && off_line("game code row not applied")
+    Expect(result == 0 && rows_are(plugin, 0, GAME_CODE) && start_game(plugin) && off_line("game code row not applied")
                && holds_game_bytes(memo::ENTRY_TABLES_FREE) && holds_game_bytes(memo::ENTRY_LOOKUP),
            "install: the game code row out: one off line, no hook, nothing at the game's start");
   }
   write_ini(L"1", true);
+  {
+    // The row tried and refused whole: one bit of every one of its sites changed, so each of its sites is refused
+    // (one site's change alone may take out only that site's group). The memo reads the applied rows after the
+    // init's refusals are taken off them.
+    for (const Site& site : SITES) {
+      if (site.row == ROW_GAME_CODE) {
+        also_changed.push_back(site.address);
+      }
+    }
+    const auto [plugin, result] = init_case(L"memo_row_refused", 0);
+    also_changed.clear();
+    Expect(result == 0 && plugin.block != nullptr && (plugin.block->rows_tried & GAME_CODE) != 0
+               && rows_are(plugin, 0, GAME_CODE) && start_game(plugin) && off_line("game code row not applied")
+               && holds_game_bytes(memo::ENTRY_TABLES_FREE) && holds_game_bytes(memo::ENTRY_LOOKUP),
+           "install: the game code row refused whole: one off line, no hook, nothing at the game's start");
+  }
   // One changed byte of the memo's code before the init: off with the first address that differs, no hook, the row in.
   const auto differs_case = [&](const wchar_t* folder, uintptr_t changed, const char* why) {
     const auto [plugin, result] = init_case(folder, changed);
@@ -785,7 +814,7 @@ int wmain(int argc, wchar_t** argv) {
            "install: room for one hook: the free's is in, the lookup the game's bytes, off");
   }
   {
-    failing_hook_calls = 0b1;
+    failing_hook_calls = 1u << hooks_ahead;
     const auto [plugin, result] = init_case(L"memo_free_refused", 0);
     failing_hook_calls = 0;
     Expect(result == 0 && rows_are(plugin, GAME_CODE, 0) && off_line("no hook memory at 0x265bad0")
@@ -794,7 +823,7 @@ int wmain(int argc, wchar_t** argv) {
            "install: the loader refuses the free's hook: off, the lookup is never hooked without it");
   }
   {
-    failing_hook_calls = 0b10;
+    failing_hook_calls = 2u << hooks_ahead;
     const auto [plugin, result] = init_case(L"memo_lookup_refused", 0);
     failing_hook_calls = 0;
     const int calls_before = free_calls;
@@ -807,13 +836,13 @@ int wmain(int argc, wchar_t** argv) {
   }
   {
     // A loader that returns an original and writes nothing.
-    lying_hook_calls = 0b1;
+    lying_hook_calls = 1u << hooks_ahead;
     const auto [plugin, result] = init_case(L"memo_free_unwritten", 0);
     lying_hook_calls = 0;
     Expect(result == 0 && rows_are(plugin, GAME_CODE, 0) && off_line("bytes differ at 0x265bad0")
                && holds_game_bytes(memo::ENTRY_TABLES_FREE) && holds_game_bytes(memo::ENTRY_LOOKUP),
            "install: the free's hook claimed and not written: off, both sites the game's");
-    lying_hook_calls = 0b10;
+    lying_hook_calls = 2u << hooks_ahead;
     const auto [plugin_2, result_2] = init_case(L"memo_lookup_unwritten", 0);
     lying_hook_calls = 0;
     Expect(result_2 == 0 && rows_are(plugin_2, GAME_CODE, 0) && off_line("bytes differ at 0x1e79490")
