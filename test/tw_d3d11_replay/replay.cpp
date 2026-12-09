@@ -2074,6 +2074,9 @@ static Replayed ReplayBounce(const Frame& frame, const json& event) {
     if (traced.texel_centre != 0.f) return {.why = "the rays traced it (constants_trace's texel_centre)"};
   }
   if (Value(event, "bounce.directional") != 0.0 && Value(event, "bounce.ray_traced") != 0.0) return {.why = "Directional with rays set"};
+  // A held frame's draw (rt_core TraceLightBounce `held`): it shows the last frame's bounce, from rays.
+  const uint64_t held_frame = event["values"].value("bounce.held_frame", UINT64_MAX);
+  if (held_frame == Counter(event, "bounce.frame")) return {.why = "a held frame's draw: the replay has no rays"};
   const json& rtv = event["host"]["om"]["rtv"];
   if (rtv.empty() || rtv[0][0] != 0) return {.why = "no host render target 0"};
   HostResources resources;
@@ -2130,6 +2133,7 @@ static Replayed ReplayBounce(const Frame& frame, const json& event) {
       Make(*copy).As(&objects.previous_camera);
     }
     objects.traced_frame = Counter(event, "bounce.traced_frame");
+    objects.held_frame = held_frame;
     objects.history_index = static_cast<size_t>(Value(event, "bounce.history_index"));
     objects.sh_traced = Value(event, "bounce.sh_traced") != 0.0;
     objects.texel_centre = case_value("texel_centre").value_or(static_cast<float>(Value(event, "bounce.texel_centre")));

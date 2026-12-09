@@ -18,6 +18,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstring>
+#include <format>
 #include <initializer_list>
 #include <memory>
 #include <mutex>
@@ -197,6 +198,25 @@ struct PreparedTarget {
   ComPtr<ID3D11ShaderResourceView> srv;  // every level
 };
 
+// The picture line's readout (test only: RENODX_TW_BOUNCE_STEP=1, read once; d_r907_1209 10.6): the light after each
+// apply reduced on the GPU (a mip chain's 1 x 1 level: its mean, box-filtered) into a 1 x 1 staging copy a frame, read a
+// frame later (Update: no stall) into a ring with the frame's held bit (rt_core TraceLightBounce `held`), then a window
+// of lines around each held frame (rt_core logs each hold with its calls since the sky: the dwell), at most
+// STEP_WINDOWS.
+static const bool step_readout = [] {
+  std::array<char, 2> value = {};
+  return GetEnvironmentVariableA("RENODX_TW_BOUNCE_STEP", value.data(), static_cast<DWORD>(value.size())) == 1 && value[0] == '1';
+}();
+constexpr uint64_t STEP_BEFORE = 120;
+constexpr uint64_t STEP_AFTER = 60;
+constexpr size_t STEP_RING = 192;
+constexpr uint32_t STEP_WINDOWS = 4;
+struct StepMean {
+  uint64_t frame = UINT64_MAX;
+  std::array<double, 3> mean = {};
+  bool held = false;
+};
+
 // Made on the game's device, again when it changes.
 struct DeviceObjects {
   ComPtr<ID3D11Device> device;
@@ -241,6 +261,17 @@ struct DeviceObjects {
   bool traced_rays = false;  // `traced` holds the rays' bounce (the screen-space trace writes over it)
   uint64_t traced_frame = UINT64_MAX;
   float texel_centre = 0.f;  // the last trace's LightBounceConstants::texel_centre (its history's)
+  // A frame that shows the last frame's bounce (rt_core TraceLightBounce's `held`), and that bounce's texel_centre and
+  // sh_traced (this frame's trace sets the two above for its own history).
+  uint64_t held_frame = UINT64_MAX;
+  float held_texel_centre = 0.f;
+  bool held_sh = false;
+  // The readout's (step_readout): the light's mip chain, its 1 x 1 level's staging copies (even and odd frames) and the
+  // frame each holds.
+  ComPtr<ID3D11Texture2D> step_mips;
+  ComPtr<ID3D11ShaderResourceView> step_mips_srv;
+  std::array<ComPtr<ID3D11Texture2D>, 2> step_copies;
+  std::array<uint64_t, 2> step_copied = {UINT64_MAX, UINT64_MAX};
 };
 
 struct Runtime {
@@ -254,6 +285,13 @@ struct Runtime {
   bool denoise = false;
   bool directional = false;
   DeviceObjects objects;
+  // The readout's (step_readout): the light's means, the held frame whose window is due, the windows logged, and
+  // whether it stopped (STEP_WINDOWS logged, or the light's format refused).
+  std::array<StepMean, STEP_RING> step_means = {};
+  uint64_t step_held = UINT64_MAX;
+  uint64_t step_logged_held = UINT64_MAX;
+  uint32_t step_windows = 0;
+  bool step_done = false;
 };
 
 // 2^`exponent` (0 to `most`).
@@ -263,9 +301,10 @@ inline float PowerOfTwo(float exponent, float most) {
 
 static Runtime runtime;
 // The trace through rays (rt_scene.hpp: the prepared light's first level, its texels' size and scale, the raw target;
-// `traced_kept`: `traced` holds the rays' last bounce; false: the screen-space trace); null: off.
+// `traced_kept`: `traced` holds the rays' last bounce; false: the screen-space trace; `held`: in, the history holds this
+// caller's traces since its targets were made; out, this frame shows its last frame's bounce); null: off.
 using RayTracedTrace = bool (*)(ID3D11DeviceContext* context, ID3D11Texture2D* prepared_light, UINT width, UINT height, UINT scale,
-                                ID3D11Texture2D* traced, bool traced_kept);
+                                ID3D11Texture2D* traced, bool traced_kept, bool* held);
 static std::atomic<RayTracedTrace> ray_traced_trace = nullptr;
 
 // The shaders and states on `device`, then the textures for this light buffer and scale (with `directional`
@@ -331,6 +370,9 @@ inline bool Prepare(ID3D11DeviceContext* context, ID3D11Device* device, const D3
   objects.history_sh = {};
   objects.denoised_sh = {};
   objects.sh_traced = false;
+  objects.step_mips.Reset();
+  objects.step_mips_srv.Reset();
+  objects.step_copies = {};
   objects.traced_rays = false;
   objects.light_desc = light_desc;
   objects.light_view_format = light_view_format;
@@ -484,8 +526,9 @@ constexpr auto OnSunDraw = []<typename T, typename Context>(
     const auto& sun_draw = command.template GetCallbackData<T>();
     runtime.settings.diffuse_rule = sun_draw.diffuse_rule;
     runtime.settings.sun_direction_first = static_cast<float>(sun_draw.sun_direction);
-    runtime.settings.texel_centre = objects.texel_centre;
-    runtime.settings.directional = (objects.sh_traced ? 1.f : 0.f);
+    bool shows_held = (objects.held_frame == runtime.frame);
+    runtime.settings.texel_centre = (shows_held ? objects.held_texel_centre : objects.texel_centre);
+    runtime.settings.directional = ((shows_held ? objects.held_sh : objects.sh_traced) ? 1.f : 0.f);
     // `name`: the pass dump's. Unlike the compute sites, this pass does not stop on a mismatch: the game's draw ran
     // already and our state is half set, so it runs on to the normal end (restore + bypass).
     const auto upload = [&](const char* name) {
@@ -507,6 +550,7 @@ constexpr auto OnSunDraw = []<typename T, typename Context>(
     if (pass_dump::Recording()) {
       pass_dump::Value("bounce.frame", runtime.frame);
       pass_dump::Value("bounce.traced_frame", objects.traced_frame);
+      pass_dump::Value("bounce.held_frame", objects.held_frame);
       pass_dump::Value("bounce.history_index", objects.history_index);
       pass_dump::Value("bounce.sh_traced", objects.sh_traced);
       pass_dump::Value("bounce.texel_centre", objects.texel_centre);
@@ -648,11 +692,20 @@ constexpr auto OnSunDraw = []<typename T, typename Context>(
       // The trace through rays when ray tracing has it, or their last bounce kept (TraceLightBounce; the prepared
       // textures no longer targets: it reads their first level).
       native->OMSetRenderTargets(0, nullptr, nullptr);
+      // In: the history holds this caller's traces since its targets were made; out: this frame shows its last
+      // frame's bounce (TraceLightBounce `held`).
+      bool held = (objects.traced_frame != UINT64_MAX);
       const bool rays = ray_traced != nullptr
                         && ray_traced(native, objects.prepared_light.texture.Get(), static_cast<UINT>(trace_viewport.Width),
                                       static_cast<UINT>(trace_viewport.Height), scale, objects.traced.texture.Get(),
-                                      objects.traced_rays);
+                                      objects.traced_rays, &held);
       objects.traced_rays = rays;
+      if (rays && held) {
+        objects.held_frame = runtime.frame;
+        objects.held_texel_centre = objects.texel_centre;
+        objects.held_sh = objects.sh_traced;
+        shows_held = true;
+      }
       // The apply weighs the texels where this trace took them: the rays' at their block's centre pixel (scale / 2 off the
       // top-left the screen-space trace's sit at: weighed there, their light, torches' too, came out that far toward the
       // top-left; at a crack, light from its lit side onto the dark one).
@@ -728,10 +781,17 @@ constexpr auto OnSunDraw = []<typename T, typename Context>(
            {&objects.history[objects.history_index], &objects.history_frames[objects.history_index], &resolved_sh.direction, &resolved_sh.zonal},
            objects.resolve.Get());
       inputs[internal::FRAMES_VIEW] = nullptr;
+      // Shown: the history before this resolve, under its constants (the denoiser smooths that one again).
+      if (shows_held) {
+        runtime.settings.texel_centre = objects.held_texel_centre;
+        runtime.settings.directional = (objects.held_sh ? 1.f : 0.f);
+        upload("bounce.constants_held");
+      }
       if (runtime.denoise) {
-        inputs[internal::LIGHT_VIEW] = objects.history[objects.history_index].srv.Get();
+        inputs[internal::LIGHT_VIEW] = objects.history[shows_held ? previous_index : objects.history_index].srv.Get();
         inputs[internal::HISTORY_VIEW] = nullptr;
-        sh_inputs = {resolved_sh.direction.srv.Get(), resolved_sh.zonal.srv.Get(), nullptr, nullptr};
+        const internal::ShTargets& smoothed_sh = (shows_held ? previous_sh : resolved_sh);
+        sh_inputs = {smoothed_sh.direction.srv.Get(), smoothed_sh.zonal.srv.Get(), nullptr, nullptr};
         pass(sh ? "light_bounce_denoise_sh" : "light_bounce_denoise", {&objects.denoised, &objects.denoised_sh.direction, &objects.denoised_sh.zonal},
              objects.denoise.Get());
       }
@@ -754,13 +814,19 @@ constexpr auto OnSunDraw = []<typename T, typename Context>(
     }
     // The apply: the game's draw again (its pixels), added to the light buffer (the denoised bounce with the Denoiser).
     inputs[internal::LIGHT_VIEW] = nullptr;
-    inputs[internal::HISTORY_VIEW] = runtime.denoise ? objects.denoised.srv.Get() : objects.history[objects.history_index].srv.Get();
+    // The denoised bounce, but not before the trace in the frame after a held one: `denoised` holds the held bounce
+    // smoothed again, the resolve's output is that frame's own.
+    const bool smoothed = runtime.denoise
+                          && !(objects.held_frame + 1 == runtime.frame && objects.traced_frame != runtime.frame);
+    const size_t shown_index = (shows_held ? (objects.history_index ^ 1) : objects.history_index);
+    inputs[internal::HISTORY_VIEW] = (smoothed ? objects.denoised.srv.Get() : objects.history[shown_index].srv.Get());
     inputs[internal::PREPARED_VIEW] = nullptr;
     // Directional Light Bounce: the texels' trace normals (light_bounce_apply.hlsli).
-    inputs[internal::PREPARED_VIEW + 1] = (objects.sh_traced ? objects.prepared_geometry.srv.Get() : nullptr);
+    const bool shown_sh = (shows_held ? objects.held_sh : objects.sh_traced);
+    inputs[internal::PREPARED_VIEW + 1] = (shown_sh ? objects.prepared_geometry.srv.Get() : nullptr);
     native->PSSetShaderResources(internal::VIEWS_SLOT, internal::VIEW_COUNT, inputs.data());
     if (objects.directional) {
-      const internal::ShTargets& bounce_sh = (runtime.denoise ? objects.denoised_sh : objects.history_sh[objects.history_index]);
+      const internal::ShTargets& bounce_sh = (smoothed ? objects.denoised_sh : objects.history_sh[shown_index]);
       sh_inputs = {bounce_sh.direction.srv.Get(), bounce_sh.zonal.srv.Get(), nullptr, nullptr};
       native->PSSetShaderResources(internal::SH_VIEWS_SLOT, internal::SH_VIEW_COUNT, sh_inputs.data());
     }
@@ -774,6 +840,47 @@ constexpr auto OnSunDraw = []<typename T, typename Context>(
                                                                           {"light_bounce_apply_ms_pixel", "light_bounce_apply_ms_pixel_sh"}}};
       const pass_timing::OwnPass mark(native, APPLY_NAMES[msaa ? (runtime.apply_per_pixel ? 2 : 1) : 0][sh ? 1 : 0], pass_timing::Stage::PIXEL);
       frame_history::DrawAgain(native, command.arguments);
+    }
+    if (internal::step_readout && !runtime.step_done) {
+      ComPtr<ID3D11Texture2D>& step_copy = objects.step_copies[runtime.frame & 1];
+      if (msaa || (light_view.Format != DXGI_FORMAT_R11G11B10_FLOAT && light_view.Format != DXGI_FORMAT_R16G16B16A16_FLOAT)) {
+        renodx::utils::log::w("[Total War] Light Bounce step: the light is not a single-sampled R11G11B10 or R16G16B16A16 float (",
+                              static_cast<int>(light_view.Format), ", ", light_desc.SampleDesc.Count, " samples): no readout.");
+        runtime.step_done = true;
+      } else {
+        if (!objects.step_mips) {
+          D3D11_TEXTURE2D_DESC mips = light_desc;
+          mips.MipLevels = 0;
+          mips.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
+          mips.MiscFlags = D3D11_RESOURCE_MISC_GENERATE_MIPS;
+          const D3D11_SHADER_RESOURCE_VIEW_DESC mips_view = {.Format = light_view.Format, .ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D,
+                                                             .Texture2D = {.MipLevels = UINT_MAX}};
+          if (FAILED(device->CreateTexture2D(&mips, nullptr, objects.step_mips.GetAddressOf()))
+              || FAILED(device->CreateShaderResourceView(objects.step_mips.Get(), &mips_view, objects.step_mips_srv.GetAddressOf()))) {
+            renodx::utils::log::w("[Total War] Light Bounce step: could not make its mip chain: no readout.");
+            runtime.step_done = true;
+            objects.step_mips.Reset();
+          }
+        }
+        if (objects.step_mips && !step_copy) {
+          D3D11_TEXTURE2D_DESC staging = light_desc;
+          staging.Width = 1;
+          staging.Height = 1;
+          staging.Usage = D3D11_USAGE_STAGING;
+          staging.BindFlags = 0;
+          staging.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+          staging.MiscFlags = 0;
+          device->CreateTexture2D(&staging, nullptr, step_copy.GetAddressOf());
+        }
+        if (objects.step_mips && step_copy) {
+          D3D11_TEXTURE2D_DESC mips = {};
+          objects.step_mips->GetDesc(&mips);
+          native->CopySubresourceRegion(objects.step_mips.Get(), 0, 0, 0, 0, light_texture.Get(), 0, nullptr);
+          native->GenerateMips(objects.step_mips_srv.Get());
+          native->CopySubresourceRegion(step_copy.Get(), 0, 0, 0, 0, objects.step_mips.Get(), mips.MipLevels - 1, nullptr);
+          objects.step_copied[runtime.frame & 1] = runtime.frame;
+        }
+      }
     }
 
     native->PSSetShader(game_shader.Get(), nullptr, 0);
@@ -840,6 +947,62 @@ inline void Update(reshade::api::swapchain* swapchain, const Sliders& sliders) {
   internal::runtime.directional = internal::DIRECTIONAL_BUILT && (sliders.directional != 0.f);
   // Ray Reconstruction or NRD denoises it (the bounce's resolve over frames stays: its texels are coarser).
   internal::runtime.denoise = (sliders.denoise != 0.f) && !dlaa_bridge::bridge.reconstructing && !dlaa_bridge::bridge.nrd_bounce;
+  // The readout (step_readout): the frame before's 1 x 1 mean (done on the GPU by now) into the ring; STEP_AFTER frames
+  // after a held one, its window logged.
+  if (auto& objects = internal::runtime.objects; internal::step_readout && !internal::runtime.step_done && objects.device) {
+    auto& runtime = internal::runtime;
+    const uint64_t frame = runtime.frame - 1;
+    if (runtime.step_held == UINT64_MAX && objects.held_frame != UINT64_MAX && objects.held_frame != runtime.step_logged_held) {
+      runtime.step_held = objects.held_frame;
+    }
+    ID3D11Texture2D* step_copy = objects.step_copies[frame & 1].Get();
+    ComPtr<ID3D11DeviceContext> immediate;
+    objects.device->GetImmediateContext(immediate.GetAddressOf());
+    D3D11_MAPPED_SUBRESOURCE mapped = {};
+    if (step_copy != nullptr && objects.step_copied[frame & 1] == frame
+        && SUCCEEDED(immediate->Map(step_copy, 0, D3D11_MAP_READ, 0, &mapped))) {
+      // Each channel's value from its bits: 5 exponent bits over `mantissa` bits (R11G11B10's and half's; no sign: light).
+      const auto small_float = [](uint32_t bits, int mantissa) {
+        const uint32_t exponent = bits >> mantissa;
+        const auto fraction = static_cast<float>(bits & ((1u << mantissa) - 1u)) / static_cast<float>(1u << mantissa);
+        return (exponent == 0u) ? std::ldexp(fraction, -14) : std::ldexp(1.f + fraction, static_cast<int>(exponent) - 15);
+      };
+      std::array<double, 3> mean = {};
+      if (objects.light_view_format == DXGI_FORMAT_R11G11B10_FLOAT) {
+        uint32_t texel = 0;
+        std::memcpy(&texel, mapped.pData, sizeof(texel));
+        mean = {small_float(texel & 0x7FFu, 6), small_float((texel >> 11) & 0x7FFu, 6), small_float(texel >> 22, 5)};
+      } else {
+        std::array<uint16_t, 4> texel = {};
+        std::memcpy(texel.data(), mapped.pData, sizeof(texel));
+        for (size_t channel = 0; channel < 3; ++channel) mean[channel] = small_float(texel[channel] & 0x7FFFu, 10);
+      }
+      immediate->Unmap(step_copy, 0);
+      runtime.step_means[frame % internal::STEP_RING] = {
+          .frame = frame,
+          .mean = mean,
+          .held = (frame == objects.held_frame || frame == runtime.step_held),
+      };
+    }
+    if (runtime.step_held != UINT64_MAX && frame >= runtime.step_held + internal::STEP_AFTER) {
+      renodx::utils::log::i("[Total War] Light Bounce step: window ", runtime.step_windows + 1, ", held frame ", runtime.step_held, ".");
+      for (uint64_t at = runtime.step_held - internal::STEP_BEFORE; at <= runtime.step_held + internal::STEP_AFTER; ++at) {
+        if (const internal::StepMean& step = runtime.step_means[at % internal::STEP_RING]; step.frame == at) {
+          renodx::utils::log::i(std::format("[Total War] Light Bounce step: {} {:.6f} {:.6f} {:.6f} held {}",
+                                            static_cast<int64_t>(at - runtime.step_held), step.mean[0], step.mean[1],
+                                            step.mean[2], step.held ? 1 : 0));
+        }
+      }
+      runtime.step_logged_held = runtime.step_held;
+      runtime.step_held = UINT64_MAX;
+      if (++runtime.step_windows == internal::STEP_WINDOWS) {
+        runtime.step_done = true;
+        objects.step_mips.Reset();
+        objects.step_mips_srv.Reset();
+        objects.step_copies = {};
+      }
+    }
+  }
   // Off: its memory back (Prepare makes it again).
   if (!(sliders.strength > 0.f) && internal::runtime.objects.device) {
     internal::runtime.objects = {};

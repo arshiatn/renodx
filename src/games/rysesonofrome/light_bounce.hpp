@@ -88,6 +88,7 @@ struct Objects {
   UINT prepared_levels = 0;
   Target traced;
   bool traced_rays = false;  // `traced` holds the rays' bounce (the screen-space trace writes over it)
+  bool history_shown = false;  // the history holds this caller's traces (false: its targets made since)
   std::array<Target, 2> history;
   std::array<Target, 2> history_frames;
   size_t history_index = 0;
@@ -147,6 +148,7 @@ inline bool CreateTextures(ID3D11DeviceContext* context, ID3D11Resource* scene, 
   objects.scene_desc = scene_desc;
   objects.bounce_scale = scale;
   objects.traced_rays = false;
+  objects.history_shown = false;
   objects.scene_target.Reset();
   D3D11_TEXTURE2D_DESC copy = scene_desc;
   copy.BindFlags = D3D11_BIND_SHADER_RESOURCE;
@@ -217,10 +219,11 @@ inline bool CreateTextures(ID3D11DeviceContext* context, ID3D11Resource* scene, 
 // apply.
 // The trace through rays (ray_tracing.hpp: twattila/rt_core.hpp's TraceLightBounce, path traced when on): the prepared
 // light (its first level's top-left `width` x `height`, a texel each `scale` scene pixels) in, the bounce into `traced`
-// (`traced_kept`: it holds the rays' last bounce, which a miss may keep); false: not this frame (the screen-space trace
-// then). Null: never.
+// (`traced_kept`: it holds the rays' last bounce, which a miss may keep; `held`: in, the history holds this caller's
+// traces since its targets were made; out, this frame shows its last frame's bounce); false: not this frame (the
+// screen-space trace then). Null: never.
 inline bool (*ray_traced_trace)(ID3D11DeviceContext* context, ID3D11Texture2D* prepared_light, UINT width, UINT height, UINT scale,
-                                ID3D11Texture2D* traced, bool traced_kept) = nullptr;
+                                ID3D11Texture2D* traced, bool traced_kept, bool* held) = nullptr;
 
 inline void Apply(ID3D11DeviceContext* context, const LightBounceConstants& constants, bool denoise) {
   using internal::objects;
@@ -328,11 +331,15 @@ inline void Apply(ID3D11DeviceContext* context, const LightBounceConstants& cons
   inputs[internal::HISTORY_VIEW] = objects.history[previous_index].srv.Get();
   inputs[internal::PREPARED_VIEW] = objects.prepared_light.srv.Get();
   inputs[internal::PREPARED_VIEW + 1] = objects.prepared_geometry.srv.Get();
+  bool held = objects.history_shown;
   const bool rays = ray_traced_trace != nullptr
                     && ray_traced_trace(context, objects.prepared_light.texture.Get(), static_cast<UINT>(trace_viewport.Width),
                                         static_cast<UINT>(trace_viewport.Height), scale, objects.traced.texture.Get(),
-                                        objects.traced_rays);
+                                        objects.traced_rays, &held);
   objects.traced_rays = rays;
+  // This frame shows the last one's bounce (TraceLightBounce `held`): its history, under its texel_centre.
+  const bool shows_held = (rays && held);
+  const float shown_texel_centre = objects.texel_centre;
   if (!rays) pass(objects.traced, objects.trace.Get());
   // The apply weighs the texels where this trace took them: the rays' at their block's centre pixel (rt_path.hlsli
   // TexelSurface), the screen-space trace's at its top-left (twattila/light_bounce.hpp's rule: weighed at the top-left
@@ -344,15 +351,21 @@ inline void Apply(ID3D11DeviceContext* context, const LightBounceConstants& cons
   inputs[internal::FRAMES_VIEW] = objects.history_frames[previous_index].srv.Get();
   pass(objects.history[objects.history_index], objects.resolve.Get(), &objects.history_frames[objects.history_index]);
   inputs[internal::FRAMES_VIEW] = nullptr;
+  objects.history_shown = true;
+  const size_t shown_index = (shows_held ? previous_index : objects.history_index);
+  if (shows_held) {
+    settings.texel_centre = shown_texel_centre;
+    upload();
+  }
   if (denoise) {
-    inputs[internal::LIGHT_VIEW] = objects.history[objects.history_index].srv.Get();
+    inputs[internal::LIGHT_VIEW] = objects.history[shown_index].srv.Get();
     inputs[internal::HISTORY_VIEW] = nullptr;
     pass(objects.denoised, objects.denoise.Get());
   }
 
   // The apply: over the whole scene at its size, added (the bounce x albedo x strength).
   inputs[internal::LIGHT_VIEW] = nullptr;
-  inputs[internal::HISTORY_VIEW] = (denoise ? objects.denoised.srv.Get() : objects.history[objects.history_index].srv.Get());
+  inputs[internal::HISTORY_VIEW] = (denoise ? objects.denoised.srv.Get() : objects.history[shown_index].srv.Get());
   inputs[internal::PREPARED_VIEW] = nullptr;
   inputs[internal::PREPARED_VIEW + 1] = nullptr;
   ID3D11RenderTargetView* scene_target = objects.scene_target.Get();

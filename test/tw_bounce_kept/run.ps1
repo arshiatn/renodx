@@ -1,21 +1,26 @@
-# twattila/rt_core.hpp's kept Light Bounce (tests.cpp: R-052, d_r052_1207 and its fix round r052c_1207): the static bars
-# (B7, the helper's PATH_KEEP_LIGHT pinned to dlaa_bridge.h's PATH_KEEP_LIGHT_FRAMES), then the test on the GPU at 4K
-# under a SHARED ticket of tools\tw's GPU lock (-Warp: WARP, no ticket). -Mutants: each mutant applied to a copy of src
-# in the test folder (the worktree is never written), its static bars and its test run; every one must fail.
+# twattila/rt_core.hpp's kept Light Bounce (tests.cpp: R-052, d_r052_1207 and its fix round r052c_1207) and its held one
+# (R-907, d_r907_1209 section 10; tests_ryse.cpp: Ryse's caller): the static bars (B7, R-907's pins, the helper's
+# PATH_KEEP_LIGHT pinned to dlaa_bridge.h's PATH_KEEP_LIGHT_FRAMES), then the tests on the GPU at 4K under a SHARED ticket
+# of tools\tw's GPU lock (-Warp: WARP, no ticket). -Mutants: each mutant applied to a copy of src in the test folder (the
+# worktree is never written), its static bars and its exe's run; every one must fail. -Only M1,M2,...: those mutants
+# alone (chunks: the src copy, about 77 MB, is made again on every -Mutants run).
 # Needs a twattila build's include folder (rt_scene.hpp's embedded shaders): -Include, by default build\twattila.include
-# (the x64 build's; the x86 test takes the same byte arrays). Test programs only in the maintainer's excluded folder.
+# (the x64 build's; the x86 test takes the same byte arrays); and for tests_ryse.exe (amd64 only) Ryse's, -RyseInclude,
+# by default build\rysesonofrome.include. Test programs only in the maintainer's excluded folder.
 # -DebugLayer: the D3D11 debug layer (its corruptions, errors and warnings fail the run). Every run fails on a display
 # driver event in the System log (nvlddmkm, Display 4101) while its test program ran, which the program cannot see.
-param([ValidateSet('x86', 'amd64')][string]$Architecture = 'amd64', [string]$Include = '', [switch]$Warp, [switch]$Mutants,
-      [switch]$DebugLayer, [string]$OutDir = '')
+param([ValidateSet('x86', 'amd64')][string]$Architecture = 'amd64', [string]$Include = '', [string]$RyseInclude = '', [switch]$Warp,
+      [switch]$Mutants, [string[]]$Only = @(), [switch]$DebugLayer, [string]$OutDir = '')
 $ErrorActionPreference = 'Stop'
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 if ($Include -eq '') { $Include = Join-Path $repairRoot 'build\twattila.include' }
+if ($RyseInclude -eq '') { $RyseInclude = Join-Path $repairRoot 'build\rysesonofrome.include' }
 if ($OutDir -eq '') { $OutDir = Join-Path $env:USERPROFILE ".claude\projects\D--Dev-renodx\tools\tw\testbin\tw_bounce_kept_$Architecture" }
 $testRoot = Join-Path $repairRoot 'test\tw_bounce_kept'
 $external = Join-Path $repairRoot 'external'
+$ryse = ($Architecture -eq 'amd64')
 
-# B7: the static bars over a source root (the worktree, or a mutant's copy). Returns the failed bars' lines.
+# B7 and R-907's pins: the static bars over a source root (the worktree, or a mutant's copy). Returns the failed bars' lines.
 function Test-StaticBars([string]$Root) {
   $games = Join-Path $Root 'src\games'
   $code = { param($file) @(Get-Content -LiteralPath $file | Where-Object { $_ -notmatch '^\s*//' }) }
@@ -27,17 +32,24 @@ function Test-StaticBars([string]$Root) {
   $core = & $code (Join-Path $games 'twattila\rt_core.hpp')
   if ((& $count $core 'applied_bounce_frame \+ 1 >=') -ne 1) { $failed += "B7 'applied_bounce_frame + 1 >=' lines: want 1" }
   $lately = & $count $core 'RaysBounceLately\(\)'
-  if ($lately -ne 3) { $failed += "B7 'RaysBounceLately()' lines: $lately (want 3: its definition, PathsReplaceAmbientNow, Trace)" }
+  if ($lately -ne 3) { $failed += "B7 'RaysBounceLately()' lines: $lately (want 3: its definition, Update's answer, Trace)" }
+  if ((& $count $core 'HELD_AFTER_SKY_FRAMES = 15;') -ne 1) { $failed += "R-907 'HELD_AFTER_SKY_FRAMES = 15;' lines: want 1" }
+  foreach ($file in 'twattila\rt_core.hpp', 'twattila\light_bounce.hpp', 'rysesonofrome\light_bounce.hpp') {
+    $held = & $count (& $code (Join-Path $games $file)) 'bool\* held'
+    if ($held -ne 1) { $failed += "R-907 $file 'bool* held' lines: $held (want 1)" }
+  }
   foreach ($file in 'twattila\light_bounce.hpp', 'rysesonofrome\light_bounce.hpp') {
     $lines = & $code (Join-Path $games $file)
     $field = & $count $lines 'bool traced_rays = false;'
     $reset = & $count $lines '^\s*objects\.traced_rays = false;'
-    $argument = & $count $lines 'objects\.traced_rays\);'
+    $argument = & $count $lines 'objects\.traced_rays, &held\);'
     $assignment = & $count $lines '^\s*objects\.traced_rays = rays;'
     if (@($field, $reset, $argument, $assignment | Where-Object { $_ -ne 1 }).Count -ne 0 -or (& $count $lines 'traced_rays') -ne 4) {
       $failed += "B7 $file traced_rays: field $field, reset $reset, argument $argument, assignment $assignment (want 1 each, 4 lines)"
     }
   }
+  $shown = & $count (& $code (Join-Path $games 'rysesonofrome\light_bounce.hpp')) 'history_shown'
+  if ($shown -ne 4) { $failed += "R-907 Ryse history_shown lines: $shown (want 4: field, reset, input, set)" }
   if ((& $count (& $code (Join-Path $games 'twattila\rt_scene.hpp')) 'if \(!internal::PathsReplaceAmbientNow\(\)\) return \{\};') -ne 1) {
     $failed += "B7 OnPathAmbientDraw's PathsReplaceAmbientNow(): want 1"
   }
@@ -54,7 +66,7 @@ function Test-StaticBars([string]$Root) {
 
 $static = @(Test-StaticBars $repairRoot)
 if ($static.Count -ne 0) { $static | ForEach-Object { Write-Host "FAIL $_" }; throw 'Bounce kept static bars failed' }
-Write-Host 'B7 static bars and the helper pin: ok'
+Write-Host 'B7 static bars, R-907 pins and the helper pin: ok'
 
 $env:PATH = "C:\Program Files (x86)\Microsoft Visual Studio\Installer;$env:PATH"
 $vsRoot = & 'C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe' -products '*' -latest -property installationPath
@@ -63,19 +75,23 @@ New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
 Set-Location -LiteralPath $OutDir
 $triple = if ($Architecture -eq 'x86') { 'i686-pc-windows-msvc' } else { 'x86_64-pc-windows-msvc' }
 $detoursArch = if ($Architecture -eq 'x86') { 'X86' } else { 'X64' }
-function Build-Test([string]$Root, [string]$Exe) {
+# `$Source`: tests.cpp (twattila's embedded shaders) or tests_ryse.cpp (Ryse's).
+function Build-Test([string]$Root, [string]$Source, [string]$Exe) {
+  $embed = if ($Source -eq 'tests_ryse.cpp') { $RyseInclude } else { $Include }
   & 'C:\Program Files\LLVM\bin\clang-cl.exe' "--target=$triple" /nologo /std:c++20 /EHsc /O2 /MT /bigobj /DNOMINMAX /DWIN32=1 `
-    -Wno-deprecated-declarations /I $Root /I $repairRoot /I $Include /I "$external\reshade" /I "$external\frozen\include" `
-    /I "$external\Detours\include" /I "$external\gtl\include" "$testRoot\tests.cpp" "/Fe:$Exe" /link /OPT:REF /OPT:ICF `
+    -Wno-deprecated-declarations /I $Root /I $repairRoot /I $embed /I "$external\reshade" /I "$external\frozen\include" `
+    /I "$external\Detours\include" /I "$external\gtl\include" "$testRoot\$Source" "/Fe:$Exe" /link /OPT:REF /OPT:ICF `
     "$external\Detours\lib.$detoursArch\detours.lib" user32.lib advapi32.lib d3d11.lib d3d12.lib dxgi.lib d3dcompiler.lib dxguid.lib | Out-Host
   return $LASTEXITCODE
 }
 
-# The mutants (r052c_1207 fix round, part 4.4): file, the text replaced (exactly once), its replacement, the bar meant to kill it.
+# The mutants (r052c_1207 fix round 4.4; R-907 d_r907_1209 10.4; recheck2: M35 presents counted in place of calls, M36
+# the request's sky tidied to paths_replace): file, the text
+# replaced (exactly once; Old2 / New2 a second place), its replacement, its exe (Ryse: tests_ryse), the bars meant to kill it.
 $mutantList = @(
   @{ Name = 'M1'; File = 'twattila\rt_core.hpp'; Kills = 'B1 B2'
-     Old = 'return runtime.settings.path_ambient && runtime.path_ambient_on && RaysBounceLately();'
-     New = 'return runtime.settings.path_ambient && runtime.path_ambient_on && runtime.bounced_frame != UINT64_MAX && runtime.bounced_frame + 1 >= runtime.frame;' },
+     Old = 'runtime.path_ambient_on && internal::RaysBounceLately();'
+     New = 'runtime.path_ambient_on && runtime.bounced_frame != UINT64_MAX && runtime.bounced_frame + 1 >= runtime.frame;' },
   @{ Name = 'M2'; File = 'twattila\rt_core.hpp'; Kills = 'B1 B2 B3 B4'
      Old = "    if (runtime.frame - runtime.bounced_frame <= PATHS_KEPT_FRAMES) {`n      runtime.applied_bounce_frame = runtime.frame;`n    }"
      New = "    if (runtime.frame - runtime.bounced_frame <= PATHS_KEPT_FRAMES) {`n    }" },
@@ -85,11 +101,11 @@ $mutantList = @(
      Old = 'if (runtime.frame - runtime.bounced_frame <= PATHS_KEPT_FRAMES) {'; New = 'if (true) {' },
   @{ Name = 'M6'; File = 'twattila\rt_core.hpp'; Kills = 'B1 B2 B4'
      Old = 'runtime.frame - runtime.bounced_frame <= PATHS_KEPT_FRAMES'; New = 'runtime.frame - runtime.bounced_frame < PATHS_KEPT_FRAMES' },
-  @{ Name = 'M7'; File = 'twattila\rt_core.hpp'; Kills = 'B2 B3'; Old = '!traced_kept || !replacing ||'; New = '!traced_kept || !PathsReplaceAmbientNow() ||' },
   @{ Name = 'M8'; File = 'twattila\rt_core.hpp'; Kills = 'B7'
      Old = '&& runtime.settings.path_tracing && RaysBounceLately();'; New = '&& runtime.settings.path_tracing && runtime.bounced_frame + 1 == runtime.frame;' },
-  @{ Name = 'M9'; File = 'twattila\rt_core.hpp'; Kills = 'B8'
-     Old = "  runtime.applied_bounce_frame = runtime.frame;`n  PublishAmbientReplaced();"; New = '  runtime.applied_bounce_frame = runtime.frame;' },
+  @{ Name = 'M9b'; File = 'twattila\rt_core.hpp'; Kills = 'B5 B8'
+     Old = "internal::RaysBounceLately();`n  internal::PublishAmbientReplaced();"; New = 'internal::RaysBounceLately();' },
+  @{ Name = 'M9c'; File = 'twattila\rt_core.hpp'; Kills = 'B8'; Old = "!hold;`n  PublishAmbientReplaced();"; New = '!hold;' },
   @{ Name = 'M10'; File = 'twattila\light_bounce.hpp'; Kills = 'part 2, B7'
      Old = "  objects.traced_rays = false;`n  objects.light_desc = light_desc;"; New = '  objects.light_desc = light_desc;' },
   @{ Name = 'M11'; File = 'twattila\rt_core.hpp'; Kills = 'B9'
@@ -99,27 +115,86 @@ $mutantList = @(
   @{ Name = 'M14'; File = 'twattila\light_bounce.hpp'; Kills = 'part 2'; Old = 'objects.traced_rays = rays;'; New = 'objects.traced_rays = true;' },
   @{ Name = 'M15'; File = 'twattila\rt_core.hpp'; Kills = 'B1 B2 B10'
      Old = 'return runtime.applied_bounce_frame != UINT64_MAX && runtime.applied_bounce_frame + 1 >= runtime.frame;'
-     New = 'return runtime.bounced_frame != UINT64_MAX && runtime.bounced_frame + 1 >= runtime.frame;' }
+     New = 'return runtime.bounced_frame != UINT64_MAX && runtime.bounced_frame + 1 >= runtime.frame;' },
+  @{ Name = 'M16'; File = 'twattila\rt_core.hpp'; Kills = 'H1 R1 R3 B7'
+     Old = 'return runtime.paths_replace;'; New = 'return runtime.settings.path_ambient && runtime.path_ambient_on && RaysBounceLately();' },
+  @{ Name = 'M17'; File = 'twattila\rt_core.hpp'; Kills = 'H1 R1 R3'
+     Old = "runtime.path_ambient_on`n                    && (plain_resolves == UINT64_MAX || plain_resolves >= HELD_AFTER_SKY_FRAMES);"
+     New = 'runtime.path_ambient_on;' },
+  @{ Name = 'M18'; File = 'twattila\rt_core.hpp'; Kills = 'H1 R3'
+     Old = 'const bool history_stands = (held != nullptr && *held);'; New = 'const bool history_stands = (held != nullptr);' },
+  @{ Name = 'M19'; File = 'twattila\rt_core.hpp'; Kills = 'H1 R1'
+     Old = 'const bool can_hold = history_stands && runtime.bounce_call_frame + 1 == runtime.frame'; New = 'const bool can_hold = history_stands' },
+  @{ Name = 'M20'; File = 'twattila\rt_core.hpp'; Kills = 'H1 R1'
+     Old = "`n                        && runtime.bounce_call_layout == layout;"; New = ';' },
+  @{ Name = 'M21'; File = 'twattila\rt_core.hpp'; Kills = 'H1'
+     Old = 'runtime.plain_resolves = 0;  // its bounce brought'; New = '// its bounce brought' },
+  @{ Name = 'M22'; File = 'twattila\rt_core.hpp'; Kills = 'H1 R3'
+     Old = "  if (runtime.path_ambient_on) {`n    runtime.plain_resolves = 0;`n  }`n"; New = '' },
+  @{ Name = 'M23'; File = 'twattila\rt_core.hpp'; Kills = 'R1 R3'
+     Old = 'runtime.paths_replace = runtime.path_ambient_on && !hold;'; New = 'runtime.paths_replace = runtime.path_ambient_on;' },
+  @{ Name = 'M24'; File = 'twattila\rt_core.hpp'; Kills = 'H1'; Old = 'HELD_AFTER_SKY_FRAMES = 15;'; New = 'HELD_AFTER_SKY_FRAMES = 14;' },
+  @{ Name = 'M25'; File = 'twattila\rt_core.hpp'; Kills = 'H1'; Old = 'HELD_AFTER_SKY_FRAMES = 15;'; New = 'HELD_AFTER_SKY_FRAMES = 16;' },
+  @{ Name = 'M26'; File = 'twattila\rt_core.hpp'; Kills = 'B4'
+     Old = "  runtime.paths_replace = runtime.settings.path_ambient && runtime.path_ambient_on && internal::RaysBounceLately();`n  internal::PublishAmbientReplaced();`n"
+     New = "  internal::PublishAmbientReplaced();`n"
+     Old2 = '  if (const uint32_t device = dlaa_bridge::RayTracingDevice(); device != runtime.helper_device) {'
+     New2 = "  runtime.paths_replace = runtime.settings.path_ambient && runtime.path_ambient_on && internal::RaysBounceLately();`n  if (const uint32_t device = dlaa_bridge::RayTracingDevice(); device != runtime.helper_device) {" },
+  @{ Name = 'M27'; File = 'twattila\light_bounce.hpp'; Kills = 'P2'
+     Old = 'const size_t shown_index = (shows_held ? (objects.history_index ^ 1) : objects.history_index);'; New = 'const size_t shown_index = objects.history_index;' },
+  @{ Name = 'M28'; File = 'twattila\light_bounce.hpp'; Kills = 'P2'; Old = "        runtime.settings.texel_centre = objects.held_texel_centre;`n"; New = '' },
+  @{ Name = 'M29'; File = 'twattila\light_bounce.hpp'; Kills = 'P2'
+     Old = "const bool smoothed = runtime.denoise`n                          && !(objects.held_frame + 1 == runtime.frame && objects.traced_frame != runtime.frame);"
+     New = 'const bool smoothed = runtime.denoise;' },
+  @{ Name = 'M30'; File = 'twattila\light_bounce.hpp'; Kills = 'P2'
+     Old = 'const bool shown_sh = (shows_held ? objects.held_sh : objects.sh_traced);'; New = 'const bool shown_sh = objects.sh_traced;' },
+  @{ Name = 'M31'; File = 'twattila\light_bounce.hpp'; Kills = 'P2'; Old = 'bool held = (objects.traced_frame != UINT64_MAX);'; New = 'bool held = true;' },
+  @{ Name = 'M32'; File = 'rysesonofrome\light_bounce.hpp'; Exe = 'tests_ryse.cpp'; Kills = 'P3'
+     Old = 'const size_t shown_index = (shows_held ? previous_index : objects.history_index);'; New = 'const size_t shown_index = objects.history_index;' },
+  @{ Name = 'M33'; File = 'rysesonofrome\light_bounce.hpp'; Exe = 'tests_ryse.cpp'; Kills = 'P3'
+     Old = "    settings.texel_centre = shown_texel_centre;`n"; New = '' },
+  @{ Name = 'M34'; File = 'rysesonofrome\light_bounce.hpp'; Exe = 'tests_ryse.cpp'; Kills = 'P3, static'
+     Old = "  objects.history_shown = true;`n"; New = '' },
+  @{ Name = 'M35'; File = 'twattila\rt_core.hpp'; Kills = 'H1 (S20 / S21: +1567, +1665)'
+     Old = '++runtime.plain_resolves;'; New = 'runtime.plain_resolves += runtime.frame - runtime.bounce_call_frame;' },
+  @{ Name = 'M36'; File = 'twattila\rt_core.hpp'; Kills = 'R2 R5'
+     Old = '(runtime.path_ambient_on ? dlaa_bridge::RT_PATH_AMBIENT : 0u)'; New = '(runtime.paths_replace ? dlaa_bridge::RT_PATH_AMBIENT : 0u)' }
 )
+if ($Only.Count -ne 0) {
+  $Only = @($Only | ForEach-Object { $_ -split ',' } | Where-Object { $_ })
+  $unknown = @($Only | Where-Object { $_ -notin $mutantList.Name })
+  if ($unknown.Count -ne 0) { throw "-Only: no mutant $($unknown -join ', ')" }
+  $mutantList = @($mutantList | Where-Object { $_.Name -in $Only })
+}
 
 $runs = @(@{ Name = 'test'; Exe = (Join-Path $OutDir 'bounce_kept.exe'); Static = @() })
-if ((Build-Test $repairRoot $runs[0].Exe) -ne 0) { throw 'Bounce kept test compile failed' }
+if ((Build-Test $repairRoot 'tests.cpp' $runs[0].Exe) -ne 0) { throw 'Bounce kept test compile failed' }
+if ($ryse) {
+  $runs += @{ Name = 'test'; Exe = (Join-Path $OutDir 'bounce_kept_ryse.exe'); Static = @() }
+  if ((Build-Test $repairRoot 'tests_ryse.cpp' $runs[1].Exe) -ne 0) { throw 'Bounce kept Ryse test compile failed' }
+}
 if ($Mutants) {
   $copy = Join-Path $OutDir 'mutant_root'
   if (Test-Path -LiteralPath $copy) { Remove-Item -LiteralPath $copy -Recurse -Force }
   New-Item -ItemType Directory -Force -Path $copy | Out-Null
   Copy-Item -LiteralPath (Join-Path $repairRoot 'src') -Destination $copy -Recurse
   foreach ($mutant in $mutantList) {
+    $source = if ($mutant.Exe) { $mutant.Exe } else { 'tests.cpp' }
+    if ($source -eq 'tests_ryse.cpp' -and -not $ryse) { continue }
     $file = Join-Path $copy "src\games\$($mutant.File)"
     $original = [IO.File]::ReadAllText($file)
     $text = $original.Replace("`r`n", "`n")
-    $found = ([regex]::Matches($text, [regex]::Escape($mutant.Old))).Count
-    if ($found -ne 1) { throw "mutant $($mutant.Name): its text found $found times in $($mutant.File)" }
-    [IO.File]::WriteAllText($file, $text.Replace($mutant.Old, $mutant.New))
+    foreach ($edit in @(@($mutant.Old, $mutant.New), @($mutant.Old2, $mutant.New2))) {
+      if ($null -eq $edit[0]) { continue }
+      $found = ([regex]::Matches($text, [regex]::Escape($edit[0]))).Count
+      if ($found -ne 1) { throw "mutant $($mutant.Name): its text found $found times in $($mutant.File)" }
+      $text = $text.Replace($edit[0], $edit[1])
+    }
+    [IO.File]::WriteAllText($file, $text)
     try {
       $exe = Join-Path $OutDir "bounce_kept_$($mutant.Name).exe"
       $static = @(Test-StaticBars $copy)
-      $built = Build-Test $copy $exe
+      $built = Build-Test $copy $source $exe
       $runs += @{ Name = $mutant.Name; Exe = $(if ($built -eq 0) { $exe } else { '' }); Static = $static; Kills = $mutant.Kills }
     } finally {
       [IO.File]::WriteAllText($file, $original)
@@ -137,7 +212,7 @@ if ($DebugLayer) { $env:RENODX_TW_TEST_DEBUG = '1' }
 $failed = $false
 try {
   foreach ($run in $runs) {
-    Write-Host "== $($run.Name)"
+    Write-Host "== $($run.Name) $(if ($run.Exe) { Split-Path -Leaf $run.Exe })"
     $code = 1
     if ($run.Exe) {
       $started = Get-Date
@@ -166,4 +241,5 @@ try {
   if ($Warp) { Remove-Item Env:\RENODX_TW_TEST_WARP -ErrorAction SilentlyContinue } else { Exit-GpuLock -Record $record }
 }
 if ($failed) { throw 'Bounce kept tests failed' }
-Write-Host "BOUNCE KEPT $Architecture PASS$(if ($Mutants) { ", $($runs.Count - 1) mutants killed" })"
+$tests = @($runs | Where-Object { $_.Name -eq 'test' }).Count
+Write-Host "BOUNCE KEPT $Architecture PASS ($tests test exes)$(if ($Mutants) { ", $($runs.Count - $tests) mutants killed" })"

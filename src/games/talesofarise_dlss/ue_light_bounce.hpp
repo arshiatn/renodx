@@ -359,7 +359,7 @@ inline ID3D11ShaderResourceView* Apply(ID3D11DeviceContext* context, const Input
   const auto ray_traced = twattila::light_bounce::internal::ray_traced_trace.load(std::memory_order_relaxed);
   const bool rays = ray_traced != nullptr
                     && ray_traced(context1.Get(), objects.prepared_light.texture.Get(), static_cast<UINT>(trace_viewport.Width),
-                                  static_cast<UINT>(trace_viewport.Height), scale, objects.traced.texture.Get(), false);
+                                  static_cast<UINT>(trace_viewport.Height), scale, objects.traced.texture.Get(), false, nullptr);
   // The apply weighs the texels where this trace took them: the rays' at their block's centre pixel (rt_path.hlsli
   // TexelSurface), the screen-space trace's at its top-left (twattila/light_bounce.hpp's rule: weighed at the top-left
   // the rays' bounce came out 0.6 px toward the top-left at Half, 0.8 at Quarter).
