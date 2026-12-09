@@ -1588,9 +1588,16 @@
 - [x] 01:13 PFX READY (pfx_1208, R-1597 / R-1598; d_pfx_1208.md 60e69904): AVX-512 form over his 2325 floor / ceil
   blocks (step -0.13 ms/f), SSE chop form over 328 chop blocks (workers -1.0..-1.4 ms/f), 0 slots, gate on his 7.7.1
   text, CPU-page rows 'Faster Engine Fix Conversions (restart)' + 'AVX-512 Game Code (restart)', code c16 Fable Medium
-  after the switch. [ ] pfx_1208s Sonnet High check running. [ ] Fable critic after the switch. [ ] ATN Q-P1..Q-P6:
+  after the switch. [ ] pfx_1208s Sonnet High check running. [ ] Fable critic after the switch. [x] ATN Q-P1..Q-P6 (01:20: 'Your picks for all 6 questions'):
   game's own blocks without PerfFix (pick later), two rows or one (two), census on the smoke start (yes), +1 key-off pair
   start (yes), 185 round-to-float blocks to R-1599 (yes), Caesar zip after the verdict (after).
+- [x] 01:17 R1599 READY (r1599_1208; d_r1599_1208.md 5c3e979e): first set R-1554 AVX2 / R-1597 A1 / R-1598 K / R-1555
+  AVX2; measure first M-1 sprite AVX-512VL, M-2 FMA maths kernels (cells written, Fable Medium prep builds the wrappers);
+  17 no-go (every zmm form, F16C, BMI); keys GameCodeAvx2 (replaces SpriteRowsAvx2) + GameCodeAvx512, one cpu_isa.hpp
+  reader in c10. [ ] r1599_1208s Sonnet High check running. [ ] Fable xHigh critic after the switch. [ ] ATN Q-F1..Q-F4:
+  fold SpriteRowsAvx2 into one AVX2 switch (pick yes), 256-bit AVX-512 forms only (yes), no SSE4.1 switch (no switch),
+  hide switches on CPUs without the set (hide). [ ] d_pfx section 14 gets ATN's answers after pfx_1208s (coord).
+  ATN asked if PFX needs a Fable critic: coord yes, after the switch.
 
 ## Working with ATN
 - Very short answers, short code comments. Deliver changed files as a zip in `C:\Users\arshi\Downloads` (game folder
