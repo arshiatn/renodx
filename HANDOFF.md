@@ -1739,6 +1739,8 @@
 
 - 12-09 08:30 (real clock) coord: pools Opus re-check: 1 shared MUST (test fake returns to r14) + v2 deciding bar loosened vs ATN's Q-B3 (kept T-1595 live; [ ] ATN Q: judge v2 on SUM = T-1595 + lock rows? pick SUM) -> fix round fpool, then Fable; lane-A rows = 4 commits; pool_lock_rows.py = one contract, tool step before b11.
 
+- 12-09 08:35 (real clock) coord: GPUD Opus re-check = same 2 MUST as Sonnet -> fix round 4 (FIX2's T-UPS bar stays live); [ ] ATN QC (T-UPS bar form, pick (b) 4 off + 4 on, every on > every off) + QD (drop DLAA / SR+FG modes, pick yes); then Fable.
+
 ## Working with ATN
 - Very short answers, short code comments. Deliver changed files as a zip in `C:\Users\arshi\Downloads` (game folder
   at the zip root). Never push upstream. ATN tests in game and sends `ReShade.log` (next to `Ryse.exe`).
