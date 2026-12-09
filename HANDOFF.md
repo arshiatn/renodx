@@ -1909,6 +1909,8 @@
 
 - [ ] 12-10 01:35 coord, AFTER THE RESTART (owner: coord): ATN stopped the 2 R-907 re-checks (rc907fxo / rc907fxs) for the restart: re-run both fresh (partial review files aside as .partial), then queue g1_r907fx_job.ps1 on the restarted GPU chain. Nothing was running at the restart. No agent cap ('then we can run everything').
 
+- [ ] 12-10 02:10 coord (owner: coord): after the restart, ATN: CPU plan first (trimmed b11 ASAP), GPU when resources allow, no agent cap. GPU chain restarted on coord_\gpu_queue_1210.txt (fresh; job 1 = g1_r907fx_job.ps1). 14 agents running (briefs coord_\brief_*_1210.md + brief_restart_1210.md): c9b2, r1546, c12c, v3b, c17a1b, c11bp2, c10, c16b, c13dr0, tr4 (train phase 4), lt2 (lane T 2), rc907fxo / rc907fxs, smk. HELD for RAM: helper fix round (R-876 / R-799) + wflip fix (R-948). Old 1209 HANDOFF restart boxes are now covered by this line.
+
 ## Working with ATN
 - Very short answers, short code comments. Deliver changed files as a zip in `C:\Users\arshi\Downloads` (game folder
   at the zip root). Never push upstream. ATN tests in game and sends `ReShade.log` (next to `Ryse.exe`).
