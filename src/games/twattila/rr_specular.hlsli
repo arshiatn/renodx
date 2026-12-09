@@ -8,6 +8,8 @@
 #ifndef SRC_GAMES_TWATTILA_RR_SPECULAR_HLSLI_
 #define SRC_GAMES_TWATTILA_RR_SPECULAR_HLSLI_
 
+// ours: below it alpha is 0.0064-0.0071 at either lobe, one ray in place of so narrow a lobe. src: reference suite E5 (a
+// mirror is one exact ray): REF_REFLECT traces the same mirrors (rt_reference.cs_6_5.hlsl), so a compare cannot see this.
 static const float MIRROR_ROUGHNESS = 0.05f;  // smoother reflections are traced as mirrors (one ray, a delta lobe)
 
 // A reflection's GGX alpha by the G-buffer's roughness (1 - gloss): GGX as wide as the game's own lights' highlight on it

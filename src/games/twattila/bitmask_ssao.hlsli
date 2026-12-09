@@ -252,6 +252,10 @@ float4 BitmaskAmbientOcclusion(float4 v0)
 // within 0.2 of this frame's (not free: old shading lingered there; WARP: 0.1 tripled the worst outline flicker at one
 // direction, 0.2 doubles it, 0.3 none). Into the next history: the result, its distance
 // and the count.
+// The numbers are ours (Salvi 2016 and SVGF give the method, not these; no reference test, so they change the picture
+// untested): 1.5 x spread and its 0.05 floor, a looser hold than 1 x so a few rays' noise in the 3 x 3 does not set it
+// (the floor where the spread is near 0); 5% for the same surface; 95% history, about 20 frames (SVGF's alpha 0.2 keeps
+// 80%: ours longer for a steadier AO); the count stops at 32, a bound only (from 19 frames the weight is at 0.95).
 float4 BitmaskResolve(float4 v0)
 {
   const int2 texel = int2(v0.xy);

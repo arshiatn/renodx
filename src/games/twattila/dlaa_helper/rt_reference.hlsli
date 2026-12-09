@@ -637,6 +637,8 @@ float3 RefIncoming(float3 origin, float3 direction, float3 origin_normal, float 
     radiance += throughput * RefEmitted(hit, normal, record_index, albedo, furnace, sun_point, overflow);
     throughput *= albedo;
     if (vertex + 1u >= REF_ROULETTE_FROM) {
+      // Variance only, mean kept: a kept path divided by its survival (src: pbrt-v4 PathIntegrator's max-component rule;
+      // ours: the 0.95 cap, so even a full-throughput path ends at each vertex with 5%).
       const float survival = min(max(throughput.r, max(throughput.g, throughput.b)), 0.95f);
       if (RefRandom(texel, sample_index, dimension + 4u) >= survival) break;
       throughput /= survival;

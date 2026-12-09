@@ -2495,6 +2495,7 @@ void ReflectPixel(uint2 id) {
     lobe += weight;
     // A normal map can turn a ray into its own surface: on waves, the more the view grazes them (the sides of the screen),
     // the riverbed under the water showed in them (ATN's debug36). Such a ray bounces off the surface, as off the next wave.
+    // src: reference suite E5 names it a model term (for its `model` variant, or water reads BIAS); REF_REFLECT has no fold yet.
     if (fold) {
       direction -= 2.f * min(dot(direction, surface_normal), 0.f) * surface_normal;
     }

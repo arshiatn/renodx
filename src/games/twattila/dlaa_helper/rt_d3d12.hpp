@@ -10264,9 +10264,9 @@ class RtScene12 {
     list->SetComputeRootShaderResourceView(ROOT_SCENE, (ptlas_ != nullptr ? ptlas_ : tlas_.Get())->GetGPUVirtualAddress());
     list->SetComputeRootShaderResourceView(ROOT_SMOKE, (smoke_scene ? smoke_tlas_.Get() : (ptlas_ != nullptr ? ptlas_ : tlas_.Get()))->GetGPUVirtualAddress());
     const float softness = (version >= 6) ? std::clamp(shared.rt_sun_softness, 0.f, 5.000012f) : 0.f;
-    // Under Ray Reconstruction no soft-shadow filter (rt_trace jitters its sun ray). AO only reaches RR multiplied into the
-    // game's colour, and RR is no AO denoiser: the ambient keeps its history (the harness's RR test left 19-23% of the raw
-    // 4-ray AO's noise, a third of that with it), or REBLUR cleans it first when the addon asks (RT_AO_REBLUR).
+    // Under Ray Reconstruction no soft-shadow filter (rt_trace jitters its sun ray; src: RRG 3.5, "turn off other denoisers").
+    // AO only reaches RR multiplied into the game's colour, and RR is no AO denoiser: the ambient keeps its history (the
+    // harness's RR test left 19-23% of the raw 4-ray AO's noise, a third of that with it), or REBLUR first (RT_AO_REBLUR).
     const bool reconstructed = (shared.rt_flags & dlaa_bridge::RT_RECONSTRUCTED) != 0;
     // PKG-F F6 (ours; pkgf_census: 32 MiB at 4K made at every Open): the soft shadows' rays made at the first trace that
     // filters them (EnsureSunRays), so hard shadows never hold them. Ray Reconstruction (one ray toward the sun's disk, no

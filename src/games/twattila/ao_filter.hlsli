@@ -94,6 +94,7 @@ float FilterDistance(float3 world)
 // the camera then within 5%), held within this frame's 3 x 3 of the same surface (mean +- 1.5 x their spread, at least
 // 0.05), frames counted (newly seen spots average their first frames evenly, then 95% history); the Edge Fix as
 // Attila's. Without history this frame's. Into this frame's history: the result, its distance, the frames.
+// Sources and numbers (ours where uncited): BitmaskResolve's (bitmask_ssao.hlsli).
 void FilterResolve(int2 pixel)
 {
   const int2 size = int2(g_filter_size);
