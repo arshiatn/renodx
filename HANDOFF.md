@@ -1853,6 +1853,8 @@
 
 - 12-09 18:05 coord: ATN 18:03: FULL CPU set in ONE b11 batch (~08:15 12-10; c12c with an SSE4.1 gate). Started v3 (pool v3), cells2 (B-3 + S-H cells), brf2 (full-set briefs + schedule). Train reviews both FIX FIRST (same MUST: nullptr greyed tooltip crash on AVX2-less CPUs) -> one fix round + atn-mods merge-in + builds running. c9a DONE (7ffbba04b, gate pass, picks wait for B-2; qj08 re-pointed to the branch exe) -> reviews running. c16a READY -> qj15 queued. R-1546 section 13 (+0 page bytes slot) -> re-checks running. Quiet block still waits (slots + RAM).
 
+- 12-09 18:26 coord: train_1209 MERGED into atn-mods (f0b2acc05) after both delta re-checks APPROVE. QUIET BLOCK RUNNING since 18:25 after tooling fixes: RAM floor 18 -> 15 GB (kernel-pool residue, reason in each script), bench_want.lock drains build slots while a quiet job waits, qj01 restarted on the new script, B-3 + S-H appended (qj16 / qj17). Done: c12b (c4e972301), c9a (7ffbba04b, picks after qj08), lane T (b11 27 starts / 202 min), cells2, brf2 briefs (b11 ~08:55 with G0b), R-907 FIX2. Running: c9b, v3, c11b prep, c17a1, R-907 part A + re-checks, c12b Opus review. ATN asked: scenery-sort campaign windows; cs1 pair on (+18 min).
+
 ## Working with ATN
 - Very short answers, short code comments. Deliver changed files as a zip in `C:\Users\arshi\Downloads` (game folder
   at the zip root). Never push upstream. ATN tests in game and sends `ReShade.log` (next to `Ryse.exe`).
