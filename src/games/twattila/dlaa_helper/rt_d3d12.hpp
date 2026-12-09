@@ -5098,11 +5098,13 @@ class RtScene12 {
             .previous_positions_slice = previous_positions_slice_,
             // Torch and Fire Light in the Light Bounce: ReuseTexel shades the lights' samples (the paths with ReSTIR GI), or
             // keeps their shadow ratio (ratio_written below). Torch Light in Path-Traced GI (RT_PATH_TORCH_LIGHT): the
-            // local lights on the screen's surfaces a path meets too (LIGHTS_IN_PATHS).
+            // local lights on the screen's surfaces a path meets too (LIGHTS_IN_PATHS). Sky Light at Path End
+            // (RT_PATH_TAIL_SKY, the paths' or the reflections' request): LIGHTS_TAIL_SKY.
             .lights_in_bounce = carried_mode | ((ratio_written && ratio_parity_ != 0) ? 16u : 0u)
                                 | ((ratio_written && history_valid_ && ratio_frame_ != UINT32_MAX && ratio_frame_ + 1 == frame && ratio_size_ == reuse_size) ? 32u : 0u)
                                 | (ratio_follows ? 64u : 0u)
-                                | (torch_light ? LIGHTS_IN_PATHS : 0u) | (regir ? LIGHTS_REGIR : 0u) | (torch_traced ? LIGHTS_TORCH_IRRADIANCE : 0u),
+                                | (torch_light ? LIGHTS_IN_PATHS : 0u) | (regir ? LIGHTS_REGIR : 0u) | (torch_traced ? LIGHTS_TORCH_IRRADIANCE : 0u)
+                                | (((requested & dlaa_bridge::RT_PATH_TAIL_SKY) != 0) ? LIGHTS_TAIL_SKY : 0u),
             // Balanced ReSTIR Light's kept light: the test bit the player's paths read (rt_path.hlsli REUSE_SUSPECTS; the
             // tests pipelines' choice stays the environment's).
             .reuse_tests = reuse_tests | (balanced ? REUSE_TEST_VALIDATE_KEEP_LIGHT : 0u),
@@ -5673,12 +5675,13 @@ class RtScene12 {
   // rt_trace.cs_6_5.hlsl SHEETS_MET: a capture with RT_THIN seen (ht_1204 MUST 2: hosts without sheets skip its ray).
   static constexpr uint32_t TRACE_SHEETS = 1u << 25;
   static_assert(TRACE_SHEETS == dlaa_bridge::RT_START_PAST);  // its bit, masked out of the trace's flags
-  // rt_scene.hlsli TEST_GRASS_BLOCKER_CAP / _FIRST (RENODX_TW_TEST_GRASS_BLOCKER_CAP / _FIRST, R-876's arms): bits masked
-  // out of the trace's flags (no trace shader reads RT_ONE_AT_A_PLACE: rt_place takes it in its own constants).
+  // rt_scene.hlsli TEST_GRASS_BLOCKER_CAP (RENODX_TW_TEST_GRASS_BLOCKER_CAP, R-876's fix 1a arm) / GRASS_BLOCKER_FIRST (Grass
+  // Shadow Fix): bits masked out of the trace's flags (no trace shader reads RT_ONE_AT_A_PLACE: rt_place takes it in its own
+  // constants).
   static constexpr uint32_t TRACE_TEST_GRASS_BLOCKER_CAP = 1u << 24;
   static_assert(TRACE_TEST_GRASS_BLOCKER_CAP == dlaa_bridge::RT_AO_REBLUR);
-  static constexpr uint32_t TRACE_TEST_GRASS_BLOCKER_FIRST = 1u << 27;
-  static_assert(TRACE_TEST_GRASS_BLOCKER_FIRST == dlaa_bridge::RT_ONE_AT_A_PLACE);
+  static constexpr uint32_t TRACE_GRASS_BLOCKER_FIRST = 1u << 27;
+  static_assert(TRACE_GRASS_BLOCKER_FIRST == dlaa_bridge::RT_ONE_AT_A_PLACE);
   static constexpr uint32_t RECORD_GRASS = 8;
   static constexpr uint32_t RECORD_LEAF = 16;
   // TLAS instance masks (rt_scene.hlsli; rt_place.cs_6_5.hlsl for the placed meshes): the smoke in an instance of its
@@ -5913,6 +5916,7 @@ class RtScene12 {
   // rt_camera.hlsli, a paths request's: rt_lights wrote this frame's torch light (torch_irradiance), read at
   // screen hits
   static constexpr uint32_t LIGHTS_TORCH_IRRADIANCE = 1024;
+  static constexpr uint32_t LIGHTS_TAIL_SKY = 2048;  // rt_camera.hlsli: a paths or reflections request's RT_PATH_TAIL_SKY
   static constexpr UINT LIGHT_KEPT_TEXELS = 5;  // rt_path.hlsli light_kept
   static constexpr UINT CACHE_ENTRIES = 1u << 20;
   // rt_path.hlsli's b3.
@@ -10374,18 +10378,22 @@ class RtScene12 {
     const bool ratio_kept = light_ratio && light_ratio_[0] && EnsureHistory(HISTORY_RATIO, frame) && ratio_frame_ != UINT32_MAX && ratio_frame_ + 1 == frame;
     // Its pixels the ratio can't serve traced, their own bits (the addon's light shaders read them: RT_SCENE_LIGHT_BITS).
     const bool ratio_bits = light_ratio && ((shared.rt_scene_flags & dlaa_bridge::RT_SCENE_LIGHT_BITS) != 0 || LightsInBounceTest() == 3u);
-    // Test switches (R-876's arms on one helper; rt_trace.cs_6_5.hlsl, under NRD only): RENODX_TW_TEST_GRASS_BLOCKER_CAP,
-    // the grass ray's nearest blocker over fewer blades (fix 1a); RENODX_TW_TEST_GRASS_BLOCKER_FIRST, its first blade met
-    // (fix 1b: a look arm, never a default).
-    static const uint32_t grass_blocker_test =
-        ((GetEnvironmentVariableW(L"RENODX_TW_TEST_GRASS_BLOCKER_CAP", nullptr, 0) != 0) ? TRACE_TEST_GRASS_BLOCKER_CAP : 0u)
-        | ((GetEnvironmentVariableW(L"RENODX_TW_TEST_GRASS_BLOCKER_FIRST", nullptr, 0) != 0) ? TRACE_TEST_GRASS_BLOCKER_FIRST : 0u);
+    // Grass Shadow Fix (R-876 fix 1b; rt_trace.cs_6_5.hlsl, under NRD only): the grass ray's blocker distance from the first
+    // blade it met, unless the request has RT_SCENE_GRASS_NEAREST_BLOCKER (the addon's row off; recordings and harness runs
+    // made without the row have the fix). Test switches (R-876's arms; each turns the fix off on every request):
+    // RENODX_TW_TEST_GRASS_BLOCKER_NEAREST, NearestBlocker as before the fix (the control); RENODX_TW_TEST_GRASS_BLOCKER_CAP,
+    // NearestBlocker over fewer blades (fix 1a).
+    static const uint32_t grass_blocker_cap =
+        (GetEnvironmentVariableW(L"RENODX_TW_TEST_GRASS_BLOCKER_CAP", nullptr, 0) != 0) ? TRACE_TEST_GRASS_BLOCKER_CAP : 0u;
+    static const bool grass_blocker_nearest = grass_blocker_cap != 0u || GetEnvironmentVariableW(L"RENODX_TW_TEST_GRASS_BLOCKER_NEAREST", nullptr, 0) != 0;
     // v18: rays a pixel toward the sun and each light, the lights' radius for soft shadows (rt_lights: under RR).
     const std::array<uint32_t, 12> settings = {
         frame,
         (shared.rt_flags & ~(dlaa_bridge::RT_LOCAL_LIGHTS | dlaa_bridge::RT_NRD | dlaa_bridge::RT_AO_REBLUR | dlaa_bridge::RT_START_PAST | dlaa_bridge::RT_LIGHTS_IN_BOUNCE
                              | dlaa_bridge::RT_LIGHT_RATIO | dlaa_bridge::RT_MICROMAPS | dlaa_bridge::RT_ONE_AT_A_PLACE))
-            | grass_blocker_test | (leaf_micromaps_ ? dlaa_bridge::RT_MICROMAPS : 0u)
+            | grass_blocker_cap
+            | ((!grass_blocker_nearest && (shared.rt_scene_flags & dlaa_bridge::RT_SCENE_GRASS_NEAREST_BLOCKER) == 0) ? TRACE_GRASS_BLOCKER_FIRST : 0u)
+            | (leaf_micromaps_ ? dlaa_bridge::RT_MICROMAPS : 0u)
             | (local_lights ? dlaa_bridge::RT_LOCAL_LIGHTS : 0u) | (lights_in_bounce ? dlaa_bridge::RT_LIGHTS_IN_BOUNCE : 0u) | (light_ratio ? dlaa_bridge::RT_LIGHT_RATIO : 0u)
             | (smoke_scene ? TRACE_SMOKE : 0u) | (sheets_met_ ? TRACE_SHEETS : 0u)
             | (nrd_sun ? dlaa_bridge::RT_NRD : 0u) | (nrd_ambient ? TRACE_NRD_AMBIENT : 0u),

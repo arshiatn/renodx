@@ -100,6 +100,7 @@ struct Sliders {
   float fast_leaves = 0.f;
   float grass_shadow_range = 0.f;  // metres (0: everywhere)
   float grass_range = 0.f;         // metres (0: everywhere; placed, compact and drawn grass)
+  float grass_shadow_fix = 1.f;    // Grass Shadow Fix: its row in graphics_page.hpp
   float units_range = 0.f;         // metres (0: everywhere; compact unit draws)
   float batched_units = 1.f;       // Batched Unit Capture (games whose scene shaders have batch versions)
   float path_ser = 0.f;
@@ -115,6 +116,7 @@ struct Sliders {
   float light_ratio = 0.f;
   float light_ratio_follow = 0.f;  // with light_ratio: its row in graphics_page.hpp, next to light_ratio's
   float path_torch_light = 0.f;    // Torch Light in Path-Traced GI: its row in graphics_page.hpp, next to light_ratio's
+  float path_tail_sky = 0.f;       // Sky Light at Path End: its row in graphics_page.hpp (Global Illumination's)
   float light_count = 0.f;  // Torch and Fire Shadow Lights: 32, 64, 128
   float light_range = 0.f;  // metres (0: any distance)
   float game_point_shadows = 0.f;  // Rays Replace Point Light Shadows (games that InstallPointShadowLights)
@@ -231,6 +233,7 @@ inline Settings SettingsOf(const Sliders& sliders, const feature_settings::AaSli
                                 ? sliders.grass_range
                                 : sliders.grass_shadow_range,
       .grass_range = sliders.grass_range,
+      .grass_shadow_fix = sliders.grass_shadow_fix != 0.f,
       .units_range = sliders.units_range,
       .batched_units = sliders.batched_units != 0.f,
       .smoke_fast_build = sliders.smoke_fast_build != 0.f,
@@ -247,6 +250,7 @@ inline Settings SettingsOf(const Sliders& sliders, const feature_settings::AaSli
       .light_ratio = sliders.light_ratio != 0.f,
       .light_ratio_follow = sliders.light_ratio_follow != 0.f,
       .path_torch_light = sliders.path_torch_light != 0.f,
+      .path_tail_sky = sliders.path_tail_sky != 0.f,
       // A page's preset can set it where no fog is hooked: nothing would read the trace.
       .fog_shadows = sliders.fog_shadows != 0.f && dlaa && internal::fog_shadows_installed,
       .micromaps = sliders.micromaps != 0.f,

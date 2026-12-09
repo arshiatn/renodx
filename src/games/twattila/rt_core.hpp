@@ -155,6 +155,9 @@ struct Settings {
   bool fast_leaves = false;
   float grass_shadow_range = 0.f;
   float grass_range = 0.f;
+  // Grass Shadow Fix (Experimental, on; off: bridge RT_SCENE_GRASS_NEAREST_BLOCKER): under NRD the grass's soft shadow edge
+  // from the first blade the sun's ray meets, not the nearest one (a second search through the grass).
+  bool grass_shadow_fix = true;
   // Units Ray Tracing Range (Experimental; older helpers ignore it): units farther than these metres are out of the scene
   // (0: all in).
   float units_range = 0.f;
@@ -197,6 +200,9 @@ struct Settings {
   // Torch Light in Path-Traced GI (bridge RT_PATH_TORCH_LIGHT, with the lights traced): the torches' and fires' light on
   // the screen's surfaces a path meets too, not only on those nobody saw. Experimental, off.
   bool path_torch_light = false;
+  // Sky Light at Path End (bridge RT_PATH_TAIL_SKY, with Path Tracing): a path's last surface adds its open-shade light only
+  // where a ray toward the sky finds nothing near. Experimental, off.
+  bool path_tail_sky = false;
   // Fog shadows (bridge v11): the games' fog loses the sun's light where the camera's ray runs through shadow
   // (BindFogShadows for their fog pass).
   bool fog_shadows = false;
@@ -3891,7 +3897,8 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
       // RT_SCENE_LIGHT_BITS: every host's light shaders read the mask through rt_local_lights.hlsli.
       .scene_flags = (runtime.settings.smoke_fast_build ? dlaa_bridge::RT_SCENE_SMOKE_FAST_BUILD : 0u) | dlaa_bridge::RT_SCENE_LIGHT_BITS
                      | ((runtime.settings.light_gradient_noise && dlaa_bridge::bridge.reconstructing) ? dlaa_bridge::RT_SCENE_LIGHT_GRADIENT_NOISE : 0u)
-                     | (runtime.settings.tlas_fast_build ? dlaa_bridge::RT_SCENE_TLAS_FAST_BUILD : 0u),
+                     | (runtime.settings.tlas_fast_build ? dlaa_bridge::RT_SCENE_TLAS_FAST_BUILD : 0u)
+                     | (runtime.settings.grass_shadow_fix ? 0u : dlaa_bridge::RT_SCENE_GRASS_NEAREST_BLOCKER),
       .leaf_cutoff = leaf_cutoff,
   };
   part_done(3);
@@ -4016,6 +4023,7 @@ inline bool TraceLightBounce(ID3D11DeviceContext* native, ID3D11Texture2D* prepa
                                                      | ((runtime.lights_in_bounce == 3) ? dlaa_bridge::RT_PATH_LIGHT_RATIO : 0u)
                                                      | ((runtime.lights_in_bounce == 3 && runtime.settings.light_ratio_follow) ? dlaa_bridge::RT_PATH_RATIO_FOLLOW : 0u)
                                                      | (runtime.settings.path_torch_light ? dlaa_bridge::RT_PATH_TORCH_LIGHT : 0u)
+                                                     | (runtime.settings.path_tail_sky ? dlaa_bridge::RT_PATH_TAIL_SKY : 0u)
                                                      | (dlaa_bridge::bridge.nrd_ask_bounce ? dlaa_bridge::RT_PATH_NRD : 0u))
                                                   : ((dlaa_bridge::bridge.nrd_ask_bounce ? dlaa_bridge::RT_PATH_NRD : 0u)
                                                      | (runtime.settings.reflections ? dlaa_bridge::RT_PATH_CACHE_FILL : 0u)),
@@ -4395,6 +4403,8 @@ inline std::array<ID3D11ShaderResourceView*, 2> Reflections(ID3D11DeviceContext*
                  | (runtime.settings.water_steady ? dlaa_bridge::RT_REFLECTIONS_STEADY : 0u)
                  | ((runtime.settings.water_soft && runtime.water_traced) ? dlaa_bridge::RT_REFLECTIONS_WATER_POSITIONS : 0u)
                  | (runtime.settings.reflection_squared_lobe ? dlaa_bridge::RT_REFLECTIONS_SQUARED_LOBE : 0u)
+                 // The reflections' paths (Path Tracing's bounces) end as the Light Bounce's.
+                 | ((runtime.settings.path_tracing && runtime.settings.path_tail_sky) ? dlaa_bridge::RT_PATH_TAIL_SKY : 0u)
                  | (light_copied ? dlaa_bridge::RT_REFLECTIONS_LIGHT : 0u)
                  // Only over the scene's light before its fog (this pass's buffer, or the Light Bounce's prepared light): last
                  // frame's picture has its fog in it.

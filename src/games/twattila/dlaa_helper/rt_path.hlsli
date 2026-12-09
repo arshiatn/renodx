@@ -178,7 +178,8 @@ static const float REUSE_W_CLAMP = 10.f;      // a sample's weight at most this 
 #define REUSE_SUSPECTS (reuse_tests & REUSE_TEST_VALIDATE_KEEP_LIGHT)
 #endif
 // gi_route_1208 (w8pt_1208, ATN Q50 (c)): new routes behind their own defines, today's route the default until each is
-// proven (then the default, today's a CONTROL_* define): PATH_TAIL_SKY (R-117 (b), PathRadiance's last vertex),
+// proven (then the default, today's a CONTROL_* define): PATH_TAIL_SKY (R-117 (b), PathRadiance's last vertex; since
+// 12-09 also a request's own choice, Sky Light at Path End's LIGHTS_TAIL_SKY: the define asks it on every request),
 // PATH_SHORT_RANGE=<m> (R-575 (b), its first vertex, with Validate's rule; 0.3 = CONTACT_RANGE). R-103 (b)'s
 // PATH_SKY_REVALIDATE was dropped (ATN 12-08). Their lab arms and controls (gi_route_1208.md 4.1, tests only):
 // LAB_TAIL_OPEN=<0|1> (C1 / C2 / JZ: the tail's open share forced, no ray), MUTANT_TAIL_X3 (C5: today's tail x 3),
@@ -857,11 +858,12 @@ bool ProbeScreen(uint vertex) {
 #define PATH_BOUNCES path_bounces
 #endif
 
+float FirstRange();  // below (R-117 (b)'s tail ray); declared here, so the tail's builds keep hab's function order
+// R-117 (b)'s tail ray: a request's Sky Light at Path End (LIGHTS_TAIL_SKY), or every request in its lab builds.
 #if defined(PATH_TAIL_SKY) || defined(MUTANT_TAIL_X3) || defined(MUTANT_TAIL_COIN)
-float FirstRange();  // below (R-117 (b)'s tail ray); the off build keeps hab's function order, so its DXIL stays hab's
-#define TAIL_OPEN_TIMES * tail_open
+#define TAIL_SKY_ASKED true
 #else
-#define TAIL_OPEN_TIMES
+#define TAIL_SKY_ASKED ((lights_in_bounce & LIGHTS_TAIL_SKY) != 0u)
 #endif
 #if defined(PATH_SHORT_RANGE)
 #define SHORT_GO_ON(value) value,
@@ -1048,16 +1050,16 @@ float3 PathRadiance(float3 origin, float3 direction, float range, float3 sky_cal
     // origin, leaf / cloth pass and direction draws, unused at the last vertex today) finds no surface within
     // FirstRange, PT Ambient's open-sky reach (a deviation from the next ray's bounce_range: the tail stands for its
     // open shade). ours: no NVIDIA tracer has a tail model (RTXPT PathTracerHandleHit.hlsli:395-414 truncates cleanly,
-    // arm C2); V is the paths' own visibility, SURFACE_OCCLUDED.
-#if defined(PATH_TAIL_SKY) || defined(MUTANT_TAIL_X3) || defined(MUTANT_TAIL_COIN)
-    float tail_open = 1.f;
-    if (vertex == PATH_BOUNCES) {
+    // arm C2); V is the paths' own visibility, SURFACE_OCCLUDED. The tail's shade is KeptShade's, 0 where V is closed (a
+    // value, not a factor: without the ray the tail's arithmetic stays as before the row).
+    float3 tail_shade = shade.rgb;
+    if (vertex == PATH_BOUNCES && TAIL_SKY_ASKED) {
 #if defined(MUTANT_TAIL_X3)
-      tail_open = 3.f;
+      tail_shade *= 3.f;
 #elif defined(MUTANT_TAIL_COIN)
-      tail_open = (Random(uint4(seed, frame, DIM_PATH_THROUGH + path * 32u + vertex * 2u + 1u)) < 0.5f) ? 1.f : 0.f;
+      if (Random(uint4(seed, frame, DIM_PATH_THROUGH + path * 32u + vertex * 2u + 1u)) >= 0.5f) tail_shade = 0.f;
 #elif defined(LAB_TAIL_OPEN)
-      tail_open = LAB_TAIL_OPEN;
+      tail_shade *= LAB_TAIL_OPEN;
 #else
       const bool tail_through = transmittance > 0.f && Random(uint4(seed, frame, DIM_PATH_THROUGH + path * 32u + vertex * 2u)) < transmittance;
       const float3 tail_direction = CosineDirection(tail_through ? -normal : normal,
@@ -1065,18 +1067,17 @@ float3 PathRadiance(float3 origin, float3 direction, float range, float3 sky_cal
                                                     Random(uint4(seed, frame, DIM_PATH_DIRECTION + path * 32u + vertex * 2u + 1u)));
       if (SURFACE_OCCLUDED(tail_through ? behind : LeavingOrigin(surface, direction, offset, query.CommittedRayT()), tail_direction,
                            FirstRange())) {
-        tail_open = 0.f;
+        tail_shade = 0.f;
       }
 #endif
     }
-#endif
 #if defined(PATH_PROBE)
     if (vertex == 0u) {
       probe_emitted += throughput * emitted;
     } else {
       probe_deeper += throughput * emitted;
     }
-    if (vertex == PATH_BOUNCES) probe_deeper += throughput * albedo * shade.rgb TAIL_OPEN_TIMES;
+    if (vertex == PATH_BOUNCES) probe_deeper += throughput * albedo * tail_shade;
 #endif
     if (!unseen) {
       unseen = true;
@@ -1091,7 +1092,7 @@ float3 PathRadiance(float3 origin, float3 direction, float range, float3 sky_cal
 #endif
     }
     if (vertex == PATH_BOUNCES) {
-      radiance += throughput * (emitted + albedo * shade.rgb TAIL_OPEN_TIMES);
+      radiance += throughput * (emitted + albedo * tail_shade);
       break;
     }
     radiance += throughput * emitted;

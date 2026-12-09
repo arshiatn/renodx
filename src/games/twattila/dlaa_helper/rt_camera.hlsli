@@ -38,6 +38,9 @@ static const uint LIGHTS_IN_PATHS = 128u;
 // this frame's (rt_lights' twins write it).
 static const uint LIGHTS_REGIR = 512u;
 static const uint LIGHTS_TORCH_IRRADIANCE = 1024u;
+// A paths or reflections request's (every build; path_flags has no free bit): Sky Light at Path End (dlaa_bridge.h
+// RT_PATH_TAIL_SKY; rt_path.hlsli PathRadiance's tail).
+static const uint LIGHTS_TAIL_SKY = 2048u;
 #if defined(TORCHES_IN_BOUNCE)
 // lights_in_bounce in the TORCHES_IN_BOUNCE builds: its mode (bits 0-1: 1
 // a local light's sample a bounce texel, its light in the bounce; 2 the bounce only theirs, a measurement; 3 Torch and

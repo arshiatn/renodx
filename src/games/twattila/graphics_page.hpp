@@ -1201,6 +1201,20 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
     page.Take({.match = "RayTracedSwayRange", .section = section, .shown = more_rays, .label = "Swaying Shadows Range"});
     page.Take({.match = "RayTracedOffScreenSway", .section = section, .shown = more_rays, .label = "Off-Screen Sway"});
     page.Take({.match = "RayTracedGrassShadowRange", .section = section, .shown = more_rays, .label = "Grass Shadow Range"});
+    // R-876 fix 1b: only NRD's soft sun shadows search the grass for the nearest blade (greyed elsewhere: nothing to fix).
+    page.Add(new Setting{
+        .key = "RayTracedGrassShadowFix",
+        .binding = &b.rt->grass_shadow_fix,
+        .value_type = SettingValueType::BOOLEAN,
+        .default_value = 1.f,
+        .label = "Grass Shadow Fix (Experimental)",
+        .section = section,
+        .tooltip = "Much faster grass shadows with NRD, nearly the same look.\n"
+                   "Needs Ray Tracing Denoiser NRD (Ray Reconstruction off) and Softness above 0.",
+        .labels = {"Off", "On"},
+        .is_enabled = [b] { return b.rt->denoiser != 0.f && b.rt->sun_softness > 0.f && !(b.aa->method == 5.f && b.aa->ray_reconstruction != 0.f); },
+        .is_visible = more_rays,
+    });
     page.Take({.match = "RayTracedGrassRange", .section = section, .shown = more_rays});
     page.Take({.match = "RayTracedUnitsRange", .section = section, .shown = more_rays, .label = b.texts->units_range_label,
                .tooltip = b.texts->units_range_tooltip});
@@ -1324,6 +1338,18 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
     page.Take({.match = "RayTracedReuseLean", .section = section, .shown = more_paths});
     page.Take({.match = "RayTracedReuseNear", .section = section, .shown = more_paths});
     page.Take({.match = "RayTracedReuseBalanced", .section = section, .shown = more_paths});
+    page.Add(new Setting{
+        .key = "RayTracedPathTailSky",
+        .binding = &b.rt->path_tail_sky,
+        .value_type = SettingValueType::BOOLEAN,
+        .default_value = 0.f,
+        .label = "Sky Light at Path End (Experimental)",
+        .section = section,
+        .tooltip = "The last bounce adds sky light only where the sky is open: less stray light inside buildings and\n"
+                   "under roofs. Costs a little.",
+        .labels = {"Off", "On"},
+        .is_visible = more_paths,
+    });
     page.Add(EmptyLine(section));
   }
 

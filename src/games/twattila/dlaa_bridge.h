@@ -331,6 +331,10 @@ constexpr uint32_t RT_PATH_REUSE_BALANCED = 1u << 28;
 // With RT_PATH_REUSE_BALANCED, Balanced ReSTIR Light Raytraced (older helpers ignore it: Basic): a neighbour could have made
 // the merge's sample only where it sees the sample's surface (RTXDI's ray-traced bias correction, one shadow ray a neighbour).
 constexpr uint32_t RT_PATH_REUSE_BALANCED_RAYTRACED = 1u << 29;
+// Sky Light at Path End (Experimental; a path-traced Light Bounce request's and its reflections request's, older helpers
+// ignore it): a path's last surface adds its open-shade light only where one ray toward the sky within Path-Traced AO's
+// reach finds nothing (R-117 (b), dlaa_helper/rt_path.hlsli PathRadiance's tail): less light inside closed spaces.
+constexpr uint32_t RT_PATH_TAIL_SKY = 1u << 30;
 // Reflection flags (Shared::rt_reflection_flags, a reflections request's; older helpers ignore them). Grazing-Angle
 // Reflections (Experimental): a pixel's lobe turned toward the view up to n.v 0.05, not 1e-3 (the helper's reflection
 // builds with rt_path.hlsli's BACK_FACING_COSINE at 0.05: RTXPT's start).
@@ -352,6 +356,10 @@ constexpr uint32_t RT_SCENE_TLAS_FAST_BUILD = 8;
 // The shared `motion` holds this frame's motion, written before this request (anti_aliasing.hpp WriteTraceMotion; older
 // helpers ignore it): the helper's NRD denoisers over the render pixels reproject by it, not by the camera alone.
 constexpr uint32_t RT_SCENE_TRACE_MOTION = 16;
+// Grass Shadow Fix off (older helpers ignore it: always this way): under RT_NRD the grass's shadow takes its soft edge from the
+// nearest blade toward the sun (a second traversal of the grass), not from the first blade its ray met (R-876 fix 1b, the
+// helper's default: dlaa_helper/rt_trace.cs_6_5.hlsl).
+constexpr uint32_t RT_SCENE_GRASS_NEAREST_BLOCKER = 32;
 constexpr uint32_t RT_NRD_OFF_AMBIENT = 1;
 constexpr uint32_t RT_NRD_OFF_BOUNCE = 2;
 constexpr uint32_t RT_NRD_OFF_REFLECTIONS = 4;
