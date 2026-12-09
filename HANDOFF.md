@@ -1801,6 +1801,8 @@
 
 - 12-09 09:36 coord: GPUD census tool 6b86db46 matches the final design (89 / 89; FIX7b 7eb10240) -> Sonnet review. Pools fix 7 final (cb15e504 / ca9b7ea6 / 2ba11c34, tool 636f0e50 42 / 42) -> Opus xHigh + Sonnet High re-check running.
 
+- 12-09 09:47 coord: nrdfix identity dumps IDENTICAL (both scenes) -> nrdfix_1209_rb e3f1730b1 merged into helper_ab_1201 (fast-forward, pushed); U2 post-nrdfix rebase running (--no-smoke). Pools fix 7 Sonnet re-check CLOSED 0 MUST; Opus running. g117: 5 arms missing (ngfx attach timeout + judge rows) -> fix + re-run script; R-117 V slower (+8.5 % / +9.7 % PT) goes to ATN.
+
 ## Working with ATN
 - Very short answers, short code comments. Deliver changed files as a zip in `C:\Users\arshi\Downloads` (game folder
   at the zip root). Never push upstream. ATN tests in game and sends `ReShade.log` (next to `Ryse.exe`).
