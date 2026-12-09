@@ -12,7 +12,8 @@
 // sizes and cascade counts the add-on's keys ask for into the game's shadow setup, stores the animation cache's page
 // count the add-on's key asks for into the game's data, puts hand-made stubs in front of game code and maths kernels
 // behind x87 windows, and writes the game's square root calls as sqrtss in place (game_code.hpp: the same results,
-// faster), and guards the game's sound mix against a null buffer (sound_guard.hpp). The loader loads it from its
+// faster), and guards the game's sound mix against a null buffer (sound_guard.hpp), and gives each thread its own
+// blocks of the game's soldier pool (soldier_pool.hpp). The loader loads it from its
 // plugins folder,
 // after its own patches and before any game code runs; the add-on finds its block once ReShade loads it. Built by
 // build.ps1.
@@ -43,6 +44,7 @@
 #include "patcher.hpp"
 #include "plugin_block.h"
 #include "sites.h"
+#include "soldier_pool.hpp"
 #include "sound_guard.hpp"
 #include "trampoline.hpp"
 #include "tweaks.h"
@@ -149,6 +151,10 @@ inline constexpr std::array<SqrtTable, 2> SQRT_TABLES = {{
 size_t sqrt_written = 0;
 // The sound guard's relay is in and its sites point at it (sound_guard.hpp), for the game-start check.
 bool sound_guard_in = false;
+// A game start has run the soldier pool's checks (soldier_pool.hpp): only the first one can turn the pool on.
+bool soldier_pool_started = false;
+// The pool's entry as the loader's hook left it (the pool's step writes it), for the game-start compare.
+AppliedSite soldier_pool_site;
 
 // The engine rows (battle_step.hpp, hand_over.hpp): each with its switch in core_wanted, its lane of engine_status,
 // and the check of the game code its reasoning stands on, at init and again at the game's start.
@@ -411,6 +417,23 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
     }
     near_code_ours += bytes;
   };
+  // The loader's entry hook at a site CheckSite accepted (the site loop's, and the soldier pool's own step).
+  // Without an original: no code memory while the site still holds the game's bytes, else a write that failed under
+  // us. With one the site must no longer hold the game's bytes (the loader's jump is its own, so that is all there
+  // is to compare): a "hooked" from the loader is not taken on trust.
+  const auto apply_hook = [&](const Site& site, void* replacement, AppliedSite* applied) {
+    const uint8_t* expect = site.window.data() + SITE_MARGIN;
+    void* original = api->hook(site.address, expect, site.length, replacement);
+    const bool unchanged =
+        std::memcmp(reinterpret_cast<const void*>(uintptr_t{site.address}), expect, site.length) == 0;
+    if (original == nullptr) return (unchanged ? REFUSAL_NO_MEMORY : REFUSAL_WRITE_FAILED);
+    if (unchanged) return REFUSAL_WRITE_FAILED;
+    applied->original = original;
+    std::memcpy(applied->bytes.data(), reinterpret_cast<const void*>(uintptr_t{site.address}), site.length);
+    applied->applied = true;
+    count_near_code(original, LOADER_HOOK_BYTES);
+    return REFUSAL_NONE;
+  };
   for (size_t index = 0; index < SITES.size(); ++index) {
     const Site& site = SITES[index];
     const auto row = static_cast<Row>(site.row);
@@ -449,24 +472,7 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
       continue;
     }
     if (check.refusal == REFUSAL_NONE && site.kind == SITE_HOOK) {
-      // The loader's entry hook. Without an original: no code memory while the site still holds the game's bytes, else
-      // a write that failed under us. With one the site must no longer hold the game's bytes (the loader's jump is its
-      // own, so that is all there is to compare): a "hooked" from the loader is not taken on trust.
-      const uint8_t* expect = site.window.data() + SITE_MARGIN;
-      void* original = api->hook(site.address, expect, site.length, REPLACEMENTS[site.label]);
-      const bool unchanged =
-          std::memcmp(reinterpret_cast<const void*>(uintptr_t{site.address}), expect, site.length) == 0;
-      if (original == nullptr) {
-        check.refusal = (unchanged ? REFUSAL_NO_MEMORY : REFUSAL_WRITE_FAILED);
-      } else if (unchanged) {
-        check.refusal = REFUSAL_WRITE_FAILED;
-      } else {
-        applied_sites[index].original = original;
-        std::memcpy(applied_sites[index].bytes.data(), reinterpret_cast<const void*>(uintptr_t{site.address}),
-                    site.length);
-        applied_sites[index].applied = true;
-        count_near_code(original, LOADER_HOOK_BYTES);
-      }
+      check.refusal = apply_hook(site, REPLACEMENTS[site.label], &applied_sites[index]);
     } else if (check.refusal == REFUSAL_NONE && site.kind == SITE_MID) {
       check.refusal = ApplyMidSite(*api, site, reinterpret_cast<trampoline::MidHandler>(REPLACEMENTS[site.label]),
                                    MID_SITE_GATES[site.label].word, MID_SITE_GATES[site.label].mask,
@@ -1070,6 +1076,51 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
       }
     }
   }
+  // The soldier pool (soldier_pool.hpp): a step of its own behind the game code row, with a value key of its own, and
+  // this init's last request for code near the game. It never writes rows_applied, rows_refused or rows_changed and
+  // no other site: whatever refuses the pool leaves the row and every site of it as they are, and the row's own
+  // refusals never reach the pool's site (it is not in SITES). The hook stays the game's own function until the
+  // game's start has checked the code and the list sort (soldier_pool::review.reviewed).
+  if ((block.rows_applied & RowBit(ROW_GAME_CODE)) != 0 && game_code_wanted) {
+    if (values_int(INI_SOLDIER_POOL, SOLDIER_POOL_DEFAULT) == 0) {
+      loader->log("renodx_attila64: soldier pool: off (key)");
+    } else {
+      Refusal refusal = CheckSite(soldier_pool::SITE, FOREIGN).refusal;
+      // Game code the pool would not run on gets no jump in front of it.
+      if (refusal == REFUSAL_NONE && !soldier_pool::CheckGameCode(*api)) {
+        refusal = REFUSAL_DIFFERS;
+      }
+      if (refusal == REFUSAL_NONE) {
+        refusal = apply_hook(soldier_pool::SITE, reinterpret_cast<void*>(&soldier_pool::PoolEntry),
+                             &soldier_pool_site);
+      }
+      if (refusal == REFUSAL_NONE) {
+        soldier_pool::review.original = reinterpret_cast<soldier_pool::PoolFn>(soldier_pool_site.original);
+        loader->log("renodx_attila64: soldier pool: site %#x: applied", soldier_pool::SITE.address);
+        // Where the pool's code is, for a profile's samples: its two functions, each as the DLL's own unwind table
+        // has it (offset in the DLL, length), and the loader's block every call runs through (in the loader's page).
+        std::array<uintptr_t, 2> code_offsets = {};
+        std::array<uint32_t, 2> code_lengths = {};
+        const std::array<uintptr_t, 2> functions = {reinterpret_cast<uintptr_t>(&soldier_pool::PoolEntry),
+                                                    reinterpret_cast<uintptr_t>(&soldier_pool::TakeBatch)};
+        for (size_t index = 0; index < functions.size(); ++index) {
+          DWORD64 image_base = 0;
+          if (const RUNTIME_FUNCTION* entry = RtlLookupFunctionEntry(functions[index], &image_base, nullptr);
+              entry != nullptr) {
+            code_offsets[index] = entry->BeginAddress;
+            code_lengths[index] = entry->EndAddress - entry->BeginAddress;
+          }
+        }
+        loader->log("renodx_attila64: game code: soldier pool %u blocks per take, threads up to %u, code "
+                    "renodx_attila64+%#zx+%#x, +%#zx+%#x, trampoline %#zx+%zu",
+                    soldier_pool::BLOCKS_PER_TAKE, soldier_pool::MAX_THREADS, code_offsets[0], code_lengths[0],
+                    code_offsets[1], code_lengths[1], reinterpret_cast<uintptr_t>(soldier_pool_site.original),
+                    LOADER_HOOK_BYTES);
+      } else {
+        loader->log("renodx_attila64: soldier pool: not used (%s)", REFUSAL_WORDS[refusal]);
+      }
+    }
+  }
   if ((block.rows_applied & RowBit(ROW_SHADOW_MAP)) != 0) {
     if (shadow_sizes_written) {
       // The size at Max and High (Medium's is half), from the site's own float.
@@ -1274,6 +1325,80 @@ extern "C" __declspec(dllexport) void attila64_plugin_game_started(const LoaderA
                   "%#x): both on",
                   SOUND_RANGES[std::countr_zero(differing)].lo, differing);
     }
+  }
+  // The soldier pool (soldier_pool.hpp), at every start with its hook in: the hook's bytes, the game code once more
+  // after the loader's late writes, the object's first word (the game's static init has run), then the list sort that
+  // runs on this start, the game's or another mod's at the same two entries. The probe: the same records (a serial
+  // number, a key out of three values, not in key order) at two address layouts, sorted as the lists' callers sort
+  // (0x34183aa..0x34183ca); both results must be in key order, each every record once, and the two the same order
+  // of records. A sort that orders by address fails the last. Only the first start can turn the pool on; every
+  // start can turn it off. The hook stays in either way and passes every call on.
+  if (soldier_pool_site.applied) {
+    bool holds = SiteUnchanged(soldier_pool::SITE, soldier_pool_site);
+    if (!holds) {
+      loader->log("renodx_attila64: soldier pool: site %#x changed after we wrote it: not used",
+                  soldier_pool::SITE.address);
+    } else if (!soldier_pool::CheckGameCode(*loader)
+               || !battle_step::CheckCodeRanges({}, soldier_pool::OBJECT_WORDS, soldier_pool::CODE_LINE, *loader)) {
+      holds = false;
+      loader->log("renodx_attila64: soldier pool: not used after game start");
+    }
+    constexpr std::array<uint64_t, 3> PROBE_KEYS = {0x4000000000000300, 0x0000000100000000, 0x2000080000000001};
+    for (size_t count_index = 0; holds && count_index < soldier_pool::PROBE_COUNTS.size(); ++count_index) {
+      const uint32_t count = soldier_pool::PROBE_COUNTS[count_index];
+      std::array<std::array<uint32_t, soldier_pool::PROBE_COUNTS[1]>, soldier_pool::PROBE_LAYOUTS> serials = {};
+      uint32_t failed_item = 0;
+      for (uint32_t layout = 0; holds && layout < soldier_pool::PROBE_LAYOUTS; ++layout) {
+        auto& records = soldier_pool::probe_lists.records[(count_index * soldier_pool::PROBE_LAYOUTS) + layout];
+        auto& list = soldier_pool::probe_lists.lists[(count_index * soldier_pool::PROBE_LAYOUTS) + layout];
+        records.fill(0);
+        for (uint32_t item = 0; item < count; ++item) {
+          // The first layout in list order, the second with the records' addresses reversed.
+          const uint32_t place = ((layout == 0) ? item : (count - 1 - item));
+          uint8_t* record = records.data() + (place * soldier_pool::PROBE_RECORD_STRIDE);
+          battle_step::At<uint32_t>(record, 0) = item;
+          battle_step::At<uint64_t>(record, soldier_pool::PROBE_KEY) = PROBE_KEYS[((item * 7) + 1) % PROBE_KEYS.size()];
+          list[item] = record;
+        }
+        reinterpret_cast<soldier_pool::ListSortFn>(soldier_pool::LIST_SORT)(
+            list.data(), list.data() + count, 2 * static_cast<uint64_t>(std::bit_width(count) - 1));
+        reinterpret_cast<soldier_pool::ListSortFinishFn>(soldier_pool::LIST_SORT_FINISH)(list.data(), list.data() + count);
+        std::array<bool, soldier_pool::PROBE_COUNTS[1]> seen = {};
+        uint64_t key_before = 0;
+        for (uint32_t item = 0; holds && item < count; ++item) {
+          const auto offset = static_cast<size_t>(static_cast<uint8_t*>(list[item]) - records.data());
+          // An unsigned offset: a pointer below the records is far above them.
+          holds = offset < count * soldier_pool::PROBE_RECORD_STRIDE && offset % soldier_pool::PROBE_RECORD_STRIDE == 0;
+          if (holds) {
+            const uint32_t serial = battle_step::At<uint32_t>(list[item], 0);
+            const uint64_t key = battle_step::At<uint64_t>(list[item], soldier_pool::PROBE_KEY);
+            holds = serial < count && !seen[serial] && key >= key_before;
+            if (holds) {
+              seen[serial] = true;
+              key_before = key;
+              serials[layout][item] = serial;
+            }
+          }
+          failed_item = item;
+        }
+      }
+      for (uint32_t item = 0; holds && item < count; ++item) {
+        holds = serials[0][item] == serials[1][item];
+        failed_item = item;
+      }
+      if (!holds) {
+        loader->log("renodx_attila64: soldier pool: the list sort orders by address (%u items, item %u): not used", count,
+                    failed_item);
+      }
+    }
+    if (holds) {
+      loader->log("renodx_attila64: soldier pool: list sort checked (%u / %u items, order free of addresses)",
+                  soldier_pool::PROBE_COUNTS[0], soldier_pool::PROBE_COUNTS[1]);
+    }
+    soldier_pool::review.reviewed.store(
+        holds && (!soldier_pool_started || soldier_pool::review.reviewed.load(std::memory_order_relaxed)),
+        std::memory_order_relaxed);
+    soldier_pool_started = true;
   }
   loader->log("renodx_attila64: game started: %u sites unchanged", unchanged);
   // The square root sites init wrote: each still ours, and the import's slot still the loader's. A site another

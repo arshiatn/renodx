@@ -413,6 +413,11 @@ inline constexpr int SHADOW_MAP_SIZE_STEPS = 2;  // the largest ShadowMapSize
 // key, writes them. The add-on writes 0 or 1.
 inline constexpr wchar_t INI_FASTER_GAME_CODE[] = L"FasterGameCpuCode";
 inline constexpr int FASTER_GAME_CODE_DEFAULT = 1;
+// Soldier Pool for the next start, a whole number (ProfileInt): 0 writes no hook at the game's soldier pool (the game's
+// own allocator runs; text that is no number reads as 0), any other number, or no key, writes it. Only with the game
+// code row in and Faster Game CPU Code not 0. The add-on writes 0 or 1.
+inline constexpr wchar_t INI_SOLDIER_POOL[] = L"SoldierPool";
+inline constexpr int SOLDIER_POOL_DEFAULT = 1;
 // Two Shadow Cascades Under Rays for the next start, a whole number (ProfileInt): exactly 1 writes Medium's cascade
 // numbers (2, 0) over High's and Max's, anything else (0, absent) keeps the game's. The add-on writes 0 or 1 (1 only
 // with its row and the rays' shadows on). Written only on the DirectX 11 route.

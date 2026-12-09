@@ -807,6 +807,9 @@ int wmain(int argc, wchar_t** argv) {
     if (!stubs_wanted) {
       WritePrivateProfileStringW(INI_VALUES_SECTION, INI_FASTER_GAME_CODE, L"0", ini_path.c_str());
     }
+    // The soldier pool is a step of its own behind this row with a hook of its own (soldier_pool_test.cpp has its
+    // cases): off here, so the bytes and the code memory these cases count are the row's.
+    WritePrivateProfileStringW(INI_VALUES_SECTION, INI_SOLDIER_POOL, L"0", ini_path.c_str());
   };
   // The game's bytes back but for one bit of the byte at `changed` (0: none), one DLL copy loaded, the log emptied;
   // the copy and its init's result (-1: not loaded).
@@ -2540,6 +2543,7 @@ int wmain(int argc, wchar_t** argv) {
       if (value_key_off != nullptr) {
         WritePrivateProfileStringW(INI_VALUES_SECTION, value_key_off, L"0", ini_path.c_str());
       }
+      WritePrivateProfileStringW(INI_VALUES_SECTION, INI_SOLDIER_POOL, L"0", ini_path.c_str());  // as write_ini
       restore_sites();
       return init_case(folder, changed);
     };

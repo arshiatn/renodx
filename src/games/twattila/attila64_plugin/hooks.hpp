@@ -33,6 +33,7 @@
 #include "node_clears.hpp"
 #include "plugin_block.h"
 #include "sites.h"
+#include "soldier_pool.hpp"
 #include "trampoline.hpp"
 
 // The plugin's hooks on game code: the shared block, the callback guard and the hook bodies. The game calls them with
@@ -91,7 +92,10 @@ static NearCodeWatch near_code_watch;
 // site's handler calls no game code. The hand-over points' handlers call game code under their mid-function stubs (the
 // unit, hand_over.hpp OnPoint); both sites are in the function 0x574b30, and no frame above it or above the frame
 // handler catches (gates 574b30 and 570680). The node clear's handler calls game code from its transcription, and no
-// frame above its site catches (gate 33f6f10). So the hook bodies need no landing pads, and every function they call
+// frame above its site catches (gate 33f6f10). The soldier pool's entry (soldier_pool.hpp PoolEntry, a site and step of
+// its own) passes on by a tail call; its kernel calls the game's thread index virtual and, when it takes blocks, the
+// game's heap under a frame of ours, and no frame above its site catches (gate 353dd70: the entry and its one caller,
+// the soldier add function 0x34185f0). So the hook bodies need no landing pads, and every function they call
 // is noexcept. The list warm hook calls no game code before its tail call; its prefetch is an inline builtin
 // (prefetcht0), not a call.
 using PackFn = bool(ATTILA64_GAME_CALL*)(void* self, void* context, bool flag, void* list, uint32_t first,
