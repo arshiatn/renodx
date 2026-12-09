@@ -1871,6 +1871,8 @@
 
 - 12-09 20:35 coord: u2m DONE: U2 on hab 8e7c9d349 = gu2_rb2_1209 c36c9f8a6 (pushed), W0 PASS; smoke + M6 trimmed queued, merge into hab after both PASS. [ ] coord: re-pin w9hab_1208\smoke_ab.ps1 (harness deleted) before wflip / nvapi620 smoke. Next single agent: c9afx_1209 (Opus High): c9a S1-S5 + Sonnet S1-S2, pass-2 exes.
 
+- 12-09 20:50 coord: U2 MERGED into helper_ab_1201 b52a838f2 (pushed): smoke 4 / 4 rows equal + M6-U2rb2 trimmed PASS on the new hab. helper_ab now = sharc + R-1536 + nrdlook + U2. c9afx_1209 still running.
+
 ## Working with ATN
 - Very short answers, short code comments. Deliver changed files as a zip in `C:\Users\arshi\Downloads` (game folder
   at the zip root). Never push upstream. ATN tests in game and sends `ReShade.log` (next to `Ryse.exe`).
