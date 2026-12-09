@@ -1791,6 +1791,8 @@
 
 - 12-09 09:02 coord: SoundGuard CPU-page row f531029c0 (moving to a .Values key per the 12-09 ruling; c8 adds the plugin key). Pools FIX6 READY (80e00610 / 80b6472d / e9ab0fb5) + pool tool 240c21dc; CL-1 (plugin PDB build) in c8 = b11 blocker for pool arms; Fable re-check after renumbering. Census tool review GO 0 MUST -> gcen_1209c.
 
+- 12-09 09:04 coord: c7 reviews GO (Opus 1 MUST = single-use test lambda) -> fixes ride c8. Pools tool 78b4ad8d (A/A on all three keys) -> Fable re-check fkpool2 running; GPUD Fable re-check fkgpud6 running.
+
 ## Working with ATN
 - Very short answers, short code comments. Deliver changed files as a zip in `C:\Users\arshi\Downloads` (game folder
   at the zip root). Never push upstream. ATN tests in game and sends `ReShade.log` (next to `Ryse.exe`).
