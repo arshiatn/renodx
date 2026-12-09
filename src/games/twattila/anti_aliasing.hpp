@@ -1760,8 +1760,12 @@ inline void Update(reshade::api::swapchain* swapchain, const Settings& settings)
   frame_history::render_width.store(scaled ? runtime.render_width : 0u);
   frame_history::render_height.store(scaled ? runtime.render_height : 0u);
   if ((settings.method == Method::TAA || Upscales(settings.method)) && ran) {
-    // NVIDIA, AMD and Intel: 8 phases at native size, 8 / scale^2 below it.
-    const uint32_t least = (settings.method == Method::DLAA && settings.ray_reconstruction) ? internal::RR_PHASES : internal::TAA_PHASES;
+    // NVIDIA, AMD and Intel: 8 phases at native size, 8 / scale^2 below it. DLAA without Ray Reconstruction takes 32
+    // behind RENODX_TW_TEST_DLAA_PHASES (R-127: the harness's DLAA error at 4K 0.0598 with 32 vs 0.0671 with 8; how it
+    // looks in game is ATN's call, R-840), off by default.
+    static const bool dlaa_phases_test = GetEnvironmentVariableW(L"RENODX_TW_TEST_DLAA_PHASES", nullptr, 0) != 0;
+    const bool many_phases = settings.method == Method::DLAA && (settings.ray_reconstruction || dlaa_phases_test);
+    const uint32_t least = (many_phases ? internal::RR_PHASES : internal::TAA_PHASES);
     const uint32_t phases = (scaled ? std::max(least, static_cast<uint32_t>(std::ceil(8.f / (render_scale * render_scale)))) : least);
     const auto phase = static_cast<uint32_t>(runtime.frame % phases) + 1;
     runtime.jitter = {internal::Halton(phase, 2) - 0.5f, internal::Halton(phase, 3) - 0.5f};
