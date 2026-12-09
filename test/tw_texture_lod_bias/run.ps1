@@ -5,16 +5,16 @@
 # -Configuration Debug: /Od /MTd (std::array's bounds checks on). -Mutants: after the tree's test, part 3 alone on each arm,
 # each its own build and process with the arm's copy of texture_lod_bias.hpp first on the include path: -Base <git ref>
 # (the change's parent: must equal the oracle, 0 differing cases) and the mutants MU-F1a..d of the tree's header (each
-# must differ in at least one case; a process that ends without its GATE line is killed too).
+# must differ in at least one case; a process that ends without its GATE line is killed too). -OutDir: where the exes go.
 param([ValidateSet('x86', 'amd64')][string]$Architecture = 'x86', [string]$Lock = '', [switch]$Warp, [switch]$NoLock,
-  [ValidateSet('Release', 'Debug')][string]$Configuration = 'Release', [switch]$Mutants, [string]$Base = '')
+  [ValidateSet('Release', 'Debug')][string]$Configuration = 'Release', [switch]$Mutants, [string]$Base = '', [string]$OutDir = '')
 $ErrorActionPreference = 'Stop'
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $testRoot = Join-Path $repairRoot 'test\tw_texture_lod_bias'
 $vsRoot = & 'C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe' -products '*' -latest -property installationPath
 & (Join-Path $vsRoot 'Common7\Tools\Launch-VsDevShell.ps1') -Arch $Architecture -HostArch amd64 -SkipAutomaticLocation
 $suffix = if ($Configuration -eq 'Debug') { "${Architecture}_debug" } else { $Architecture }
-$testBuild = Join-Path $repairRoot "build\tw_texture_lod_bias_test_$suffix"
+$testBuild = if ($OutDir -ne '') { $OutDir } else { Join-Path $repairRoot "build\tw_texture_lod_bias_test_$suffix" }
 New-Item -ItemType Directory -Force -Path $testBuild | Out-Null
 Set-Location -LiteralPath $testBuild
 $triple = if ($Architecture -eq 'x86') { 'i686-pc-windows-msvc' } else { 'x86_64-pc-windows-msvc' }

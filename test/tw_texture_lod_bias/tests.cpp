@@ -46,12 +46,15 @@ ComPtr<ID3DBlob> Compile(const char* source, const char* target) {
 
 int main(int argc, char** argv) {
   namespace lod = twattila::texture_lod_bias;
-  // Part 3's faulting pushes (a wrong gate's writes past the 16 slots) end as a counted case, never as a dialog: Debug's
-  // std::array check raises a structured exception that the push's __except takes.
+  // Never a dialog: part 3's faulting pushes (a wrong gate's writes past the 16 slots) end as a counted case or end the
+  // process (Debug's std::array check raises a structured exception that the push's __except takes, or fails fast).
   SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX);
+  _set_error_mode(_OUT_TO_STDERR);
   _set_abort_behavior(0, _WRITE_ABORT_MSG | _CALL_REPORTFAULT);
   _CrtSetReportMode(_CRT_ASSERT, _CRTDBG_MODE_FILE);
   _CrtSetReportFile(_CRT_ASSERT, _CRTDBG_FILE_STDERR);
+  _CrtSetReportMode(_CRT_ERROR, _CRTDBG_MODE_FILE);
+  _CrtSetReportFile(_CRT_ERROR, _CRTDBG_FILE_STDERR);
   _set_invalid_parameter_handler([](const wchar_t*, const wchar_t*, const wchar_t*, unsigned int, uintptr_t) {
     RaiseException(EXCEPTION_ARRAY_BOUNDS_EXCEEDED, 0, 0, nullptr);
   });
