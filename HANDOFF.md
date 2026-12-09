@@ -1861,6 +1861,8 @@
 
 - 12-09 19:20 coord: ATN: never disk E (C and D only; memory feedback_no_disk_e); R-930's run used E: once (ATN: let it finish), script now on D:. ATN: all K stay on + a b11 K pair. Quiet block done: R-930 FAIL (B2 +0.02-0.03 ms, B3 battle +117 MB: 64 lights = option only, numbers to ATN), c12b S-B / S-C PASS, S-FM PASS (c13 DR0 go), pfx decisions (c16b go), pool K 8 PASS, LOS recorded, R-1536 + nrdlook gates PASS -> merged into a temp hab worktree (compile check before push), B-3 FAIL (c9c to ATN), S-H FAIL (c12c to ATN), pb3 INVALID (c11a reads it). M6-U2 floor 18 -> 15 GB, re-queued. R-907 part A still running. No new subagents until ATN lifts the pause.
 
+- 12-09 19:32 coord: ATN: c12c = H2 + H3 only (H1 tied the game in S-H; H2+H3 +0.78 ns). Brief brief_c12c_1209.md trimmed (3d905486), c12c stays on the after-pause start list, lands after c11b. Still open with ATN: c9c (B-3 FAIL) and R-930 as an off-by-default option.
+
 ## Working with ATN
 - Very short answers, short code comments. Deliver changed files as a zip in `C:\Users\arshi\Downloads` (game folder
   at the zip root). Never push upstream. ATN tests in game and sends `ReShade.log` (next to `Ryse.exe`).
