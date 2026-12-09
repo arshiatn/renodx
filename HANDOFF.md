@@ -1588,7 +1588,7 @@
 - [x] 01:13 PFX READY (pfx_1208, R-1597 / R-1598; d_pfx_1208.md 60e69904): AVX-512 form over his 2325 floor / ceil
   blocks (step -0.13 ms/f), SSE chop form over 328 chop blocks (workers -1.0..-1.4 ms/f), 0 slots, gate on his 7.7.1
   text, CPU-page rows 'Faster Engine Fix Conversions (restart)' + 'AVX-512 Game Code (restart)', code c16 Fable Medium
-  after the switch. [ ] pfx_1208s Sonnet High check running. [ ] Fable critic after the switch. [x] ATN Q-P1..Q-P6 (01:20: 'Your picks for all 6 questions'):
+  after the switch. [x] pfx_1208s Sonnet High check: GO WITH 2 MUST (01:26). [ ] Fable critic after the switch. [x] ATN Q-P1..Q-P6 (01:20: 'Your picks for all 6 questions'):
   game's own blocks without PerfFix (pick later), two rows or one (two), census on the smoke start (yes), +1 key-off pair
   start (yes), 185 round-to-float blocks to R-1599 (yes), Caesar zip after the verdict (after).
 - [x] 01:17 R1599 READY (r1599_1208; d_r1599_1208.md 5c3e979e): first set R-1554 AVX2 / R-1597 A1 / R-1598 K / R-1555
@@ -1614,6 +1614,9 @@
   c16 (yes), R5b in the same switch + commit (yes).
 - [ ] 01:34 R-1602 NEW (the 4000 pool v3, ATN Q-B2): alloc_1208 resumed for its design (Opus xHigh, 45 / 90 min,
   designs\d_r1602_1209.md). [ ] d_r1595 + d_pfx section answers after their Sonnet checks (coord).
+- [ ] 01:27 R-1597 / R-1598 PFX FIX1 running (pfx_1208 resumed): MUST C-2 chop proof also scans pointers taken before
+  the block (6 of 330 overlap; 326 or fewer), MUST C-1 17 his contact blocks not 18, 11 SHOULD (G-P bars to d_c1550
+  8.3, R-1596 rows_refused vs the PFX row, chop pad bench, one AVX-512 check), 7 NIT; ATN's Q-P answers into section 14.
 
 ## Working with ATN
 - Very short answers, short code comments. Deliver changed files as a zip in `C:\Users\arshi\Downloads` (game folder
