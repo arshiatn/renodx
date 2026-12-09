@@ -1793,6 +1793,8 @@
 
 - 12-09 09:04 coord: c7 reviews GO (Opus 1 MUST = single-use test lambda) -> fixes ride c8. Pools tool 78b4ad8d (A/A on all three keys) -> Fable re-check fkpool2 running; GPUD Fable re-check fkgpud6 running.
 
+- 12-09 09:10 coord: SoundGuard CPU-page row on [Attila64Plugin.Values] (addon_cpu_1209 8f7f30de9; install section never written). Census tool ea50d8d7 matches GPUD FIX6 (71 / 71) -> Sonnet review running.
+
 ## Working with ATN
 - Very short answers, short code comments. Deliver changed files as a zip in `C:\Users\arshi\Downloads` (game folder
   at the zip root). Never push upstream. ATN tests in game and sends `ReShade.log` (next to `Ryse.exe`).
