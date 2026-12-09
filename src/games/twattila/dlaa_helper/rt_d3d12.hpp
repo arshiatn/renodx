@@ -10336,11 +10336,11 @@ class RtScene12 {
           {nrd::ResourceType::IN_DIFF_HITDIST, DXGI_FORMAT_R8_UNORM, NRD_AMBIENT_SIGNAL},
           {nrd::ResourceType::OUT_DIFF_HITDIST, DXGI_FORMAT_R8_UNORM, 0},
       }};
-      const D3D12_SHADER_BYTECODE sun_finish = nrd_finish_view_z ? D3D12_SHADER_BYTECODE{RT_NRD_FINISH_SUN_VIEW_Z, sizeof(RT_NRD_FINISH_SUN_VIEW_Z)}
-                                                                 : D3D12_SHADER_BYTECODE{RT_NRD_FINISH_SUN, sizeof(RT_NRD_FINISH_SUN)};
-      const D3D12_SHADER_BYTECODE ambient_finish = nrd_finish_view_z
-                                                       ? D3D12_SHADER_BYTECODE{RT_NRD_FINISH_AMBIENT_VIEW_Z, sizeof(RT_NRD_FINISH_AMBIENT_VIEW_Z)}
-                                                       : D3D12_SHADER_BYTECODE{RT_NRD_FINISH_AMBIENT, sizeof(RT_NRD_FINISH_AMBIENT)};
+      const D3D12_SHADER_BYTECODE sun_finish = (nrd_finish_view_z ? D3D12_SHADER_BYTECODE{RT_NRD_FINISH_SUN_VIEW_Z, sizeof(RT_NRD_FINISH_SUN_VIEW_Z)}
+                                                                  : D3D12_SHADER_BYTECODE{RT_NRD_FINISH_SUN, sizeof(RT_NRD_FINISH_SUN)});
+      const D3D12_SHADER_BYTECODE ambient_finish = (nrd_finish_view_z
+                                                        ? D3D12_SHADER_BYTECODE{RT_NRD_FINISH_AMBIENT_VIEW_Z, sizeof(RT_NRD_FINISH_AMBIENT_VIEW_Z)}
+                                                        : D3D12_SHADER_BYTECODE{RT_NRD_FINISH_AMBIENT, sizeof(RT_NRD_FINISH_AMBIENT)});
       nrd_sun = !reconstructed && soft
                 && EnsureNrd(&nrd_sun_, nrd::Denoiser::SIGMA_SHADOW_TRANSLUCENCY, "NRD SIGMA",
                              {RT_NRD_FRONT_SUN, sizeof(RT_NRD_FRONT_SUN)}, sun_finish, nrd_width, nrd_height, SUN_TEXTURES,
