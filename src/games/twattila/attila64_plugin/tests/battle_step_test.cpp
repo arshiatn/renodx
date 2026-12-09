@@ -3433,7 +3433,9 @@ void RunContactCases() {
   // chain. The world: 511 pairs, then a middle object between two that are out of each other's reach, so its first
   // kept node is the last of the thread's first node block; a second participant takes the block behind it (the
   // recorder's step), so its second kept node is not the next node of the pool. Behind them objects that keep nothing,
-  // and one that does not walk. Not in the bench build: it has no recorder.
+  // and one that does not walk. One recorded tick per part mask: every part (with the layout's checks), none, then
+  // each part alone, so a part whose test reads another bit, or not ContactState::prefetch_parts, records other lines.
+  // Not in the bench build: it has no recorder.
 #if !defined(CONTACT_BENCH)
   {
     constexpr uint32_t OBJECTS = 2304;
@@ -3453,86 +3455,98 @@ void RunContactCases() {
     contact_case = "prefetch lines";
     const ContactOutcome game = RunContact(false);
 
-    std::vector<uintptr_t> expected;
     const auto address = [](const void* object, size_t offset) { return reinterpret_cast<uintptr_t>(object) + offset; };
-    const auto lines = [&](uintptr_t first_byte, size_t bytes) {
-      for (uintptr_t line = (first_byte / 64) * 64; line < first_byte + bytes; line += 64) {
-        expected.push_back(line);
-      }
-    };
-    RestoreContactWorld();
-    for (uint32_t place = 0; place < OBJECTS; ++place) {
-      const uint32_t chunk_end = std::min(((place / CHUNK_OBJECTS) + 1) * CHUNK_OBJECTS, OBJECTS);
-      if (place + DETECT_AHEAD < chunk_end) {
-        lines(address(objects[place + DETECT_AHEAD], 0), 0x114);
-      }
-      if (place + (DETECT_AHEAD / 2) < chunk_end) {
-        void* const near_object = objects[place + (DETECT_AHEAD / 2)];
-        expected.push_back(address(At<void*>(near_object, 0x108), 0x28));
-        if (At<uint32_t>(near_object, 0x110) > 1) {
-          expected.push_back(address(At<void*>(near_object, 0x108), 0x30 + 0x28));
+    for (const uint32_t parts : {PREFETCH_PARTS, 0u, PART_APPLY, PART_DETECT_OBJECTS, PART_DETECT_CHAIN}) {
+      std::vector<uintptr_t> expected;
+      const auto lines = [&](uintptr_t first_byte, size_t bytes) {
+        for (uintptr_t line = (first_byte / 64) * 64; line < first_byte + bytes; line += 64) {
+          expected.push_back(line);
+        }
+      };
+      RestoreContactWorld();
+      for (uint32_t place = 0; place < OBJECTS; ++place) {
+        const uint32_t chunk_end = std::min(((place / CHUNK_OBJECTS) + 1) * CHUNK_OBJECTS, OBJECTS);
+        if ((parts & PART_DETECT_OBJECTS) != 0) {
+          if (place + DETECT_AHEAD < chunk_end) {
+            lines(address(objects[place + DETECT_AHEAD], 0), 0x114);
+          }
+          if (place + (DETECT_AHEAD / 2) < chunk_end) {
+            void* const near_object = objects[place + (DETECT_AHEAD / 2)];
+            expected.push_back(address(At<void*>(near_object, 0x108), 0x28));
+            if (At<uint32_t>(near_object, 0x110) > 1) {
+              expected.push_back(address(At<void*>(near_object, 0x108), 0x30 + 0x28));
+            }
+          }
+        }
+        if (place == IDLE || (parts & PART_DETECT_CHAIN) == 0) continue;
+        for (uint32_t cell = 0; cell < At<uint32_t>(objects[place], 0x110); ++cell) {
+          void* const entry = At<uint8_t*>(objects[place], 0x108) + (cell * 0x30);
+          for (const ContactNode* node = *At<ContactNode**>(entry, 0x28); node != nullptr; node = node->next) {
+            if (node->next == nullptr) continue;
+            lines(address(node->next->record, 0), 0x34);
+            expected.push_back(address(node->next->record, 0x8c));
+            expected.push_back(address(node->next->next, 0));
+          }
         }
       }
-      if (place == IDLE) continue;
-      for (uint32_t cell = 0; cell < At<uint32_t>(objects[place], 0x110); ++cell) {
-        void* const entry = At<uint8_t*>(objects[place], 0x108) + (cell * 0x30);
-        for (const ContactNode* node = *At<ContactNode**>(entry, 0x28); node != nullptr; node = node->next) {
-          if (node->next == nullptr) continue;
-          lines(address(node->next->record, 0), 0x34);
-          expected.push_back(address(node->next->record, 0x8c));
-          expected.push_back(address(node->next->next, 0));
+      const size_t detect_lines = expected.size();
+
+      // The pool's node behind the first block's last: the middle object's second record if the apply took it by index.
+      contact_nodes[NODE_BLOCK_NODES] = {.record = scene.database};
+      twattila::recorded_lines.assign(size_t{OBJECTS} * 64, 0);
+      twattila::recorded_count = 0;
+      twattila::recorder_on_line = []() noexcept {
+        uint32_t first_block_taken = 1;
+        contact.next_block.compare_exchange_strong(first_block_taken, 2);
+      };
+      contact.prefetch_parts = parts;
+      twattila::recorder_armed = true;
+      const ContactOutcome row = RunContact(true);
+      twattila::recorder_armed = false;
+      twattila::recorder_on_line = nullptr;
+
+      for (uint32_t place = 0; (parts & PART_APPLY) != 0 && place + APPLY_AHEAD < OBJECTS; ++place) {
+        const ContactItem& ahead = contact_items[place + APPLY_AHEAD];
+        lines(address(objects[place + APPLY_AHEAD], 0x54), 0x114 - 0x54);
+        if (ahead.mode != CONTACT_FAST || ahead.node_count == 0) continue;
+        const ContactNode* kept = &contact_nodes[ahead.first_node];
+        for (uint32_t listed_record = 0; listed_record < 2 && kept != nullptr; ++listed_record) {
+          lines(address(kept->record, 0), 0x90);
+          kept = kept->next;
         }
       }
-    }
-    const size_t detect_lines = expected.size();
-
-    // The pool's node behind the first block's last: the middle object's second record if the apply took it by index.
-    contact_nodes[NODE_BLOCK_NODES] = {.record = scene.database};
-    twattila::recorded_lines.assign(size_t{OBJECTS} * 64, 0);
-    twattila::recorded_count = 0;
-    twattila::recorder_on_line = []() noexcept {
-      uint32_t first_block_taken = 1;
-      contact.next_block.compare_exchange_strong(first_block_taken, 2);
-    };
-    twattila::recorder_armed = true;
-    const ContactOutcome row = RunContact(true);
-    twattila::recorder_armed = false;
-    twattila::recorder_on_line = nullptr;
-
-    for (uint32_t place = 0; place + APPLY_AHEAD < OBJECTS; ++place) {
-      const ContactItem& ahead = contact_items[place + APPLY_AHEAD];
-      lines(address(objects[place + APPLY_AHEAD], 0x54), 0x114 - 0x54);
-      if (ahead.mode != CONTACT_FAST || ahead.node_count == 0) continue;
-      const ContactNode* kept = &contact_nodes[ahead.first_node];
-      for (uint32_t listed_record = 0; listed_record < 2 && kept != nullptr; ++listed_record) {
-        lines(address(kept->record, 0), 0x90);
-        kept = kept->next;
+      Expect(row.handled && Same(game, row), "prefetch lines: every recorded tick is the game's");
+      if (parts == PREFETCH_PARTS) {
+        const ContactItem& middle = contact_items[MIDDLE];
+        const ContactNode& first_kept = contact_nodes[MIDDLE];
+        Expect(contact.listed == (2 * ((MIDDLE - 1) / 2)) + 4 && middle.node_count == 2 && middle.first_node == MIDDLE
+                   && first_kept.next == &contact_nodes[2 * NODE_BLOCK_NODES]
+                   && first_kept.record == static_cast<uint8_t*>(objects[MIDDLE + 1]) + OBJECT_RECORD
+                   && first_kept.next->record == static_cast<uint8_t*>(objects[MIDDLE - 1]) + OBJECT_RECORD
+                   && contact_items[MIDDLE + APPLY_AHEAD].mode == CONTACT_FAST
+                   && contact_items[MIDDLE + APPLY_AHEAD].node_count == 0 && contact_items[IDLE].mode == CONTACT_IDLE,
+               "prefetch lines: the middle object's first kept node is its block's last and leads into another block; "
+               "an object that keeps nothing and one that does not walk are in the list");
       }
+      const size_t recorded_kept = std::min(twattila::recorded_count, twattila::recorded_lines.size());
+      size_t first_other = 0;
+      while (first_other < expected.size() && first_other < recorded_kept
+             && twattila::recorded_lines[first_other] == expected[first_other]) {
+        ++first_other;
+      }
+      const bool lines_same = twattila::recorded_count == expected.size() && first_other == expected.size();
+      if (!lines_same) {
+        std::printf(
+            "  prefetch lines, parts %u: %zu recorded (room %zu), %zu expected (%zu in detect); at %zu "
+            "recorded %#zx, expected %#zx\n",
+            parts, twattila::recorded_count, twattila::recorded_lines.size(), expected.size(), detect_lines,
+            first_other, ((first_other < recorded_kept) ? twattila::recorded_lines[first_other] : 0),
+            ((first_other < expected.size()) ? expected[first_other] : 0));
+      }
+      Expect(lines_same,
+             "prefetch lines: each part mask's tick prefetches the case's own list of lines, in order, and no other");
     }
-    Expect(row.handled && Same(game, row), "prefetch lines: the recorded tick is the game's");
-    const ContactItem& middle = contact_items[MIDDLE];
-    const ContactNode& first_kept = contact_nodes[MIDDLE];
-    Expect(contact.listed == (2 * ((MIDDLE - 1) / 2)) + 4 && middle.node_count == 2 && middle.first_node == MIDDLE
-               && first_kept.next == &contact_nodes[2 * NODE_BLOCK_NODES]
-               && first_kept.record == static_cast<uint8_t*>(objects[MIDDLE + 1]) + OBJECT_RECORD
-               && first_kept.next->record == static_cast<uint8_t*>(objects[MIDDLE - 1]) + OBJECT_RECORD
-               && contact_items[MIDDLE + APPLY_AHEAD].mode == CONTACT_FAST
-               && contact_items[MIDDLE + APPLY_AHEAD].node_count == 0 && contact_items[IDLE].mode == CONTACT_IDLE,
-           "prefetch lines: the middle object's first kept node is its block's last and leads into another block; an "
-           "object that keeps nothing and one that does not walk are in the list");
-    size_t first_other = 0;
-    while (first_other < expected.size() && first_other < twattila::recorded_count && first_other < twattila::recorded_lines.size()
-           && twattila::recorded_lines[first_other] == expected[first_other]) {
-      ++first_other;
-    }
-    const bool lines_same = twattila::recorded_count == expected.size() && first_other == expected.size();
-    if (!lines_same) {
-      std::printf("  prefetch lines: %zu recorded (room %zu), %zu expected (%zu in detect); at %zu recorded %#zx, expected %#zx\n",
-                  twattila::recorded_count, twattila::recorded_lines.size(), expected.size(), detect_lines, first_other,
-                  ((first_other < std::min(twattila::recorded_count, twattila::recorded_lines.size())) ? twattila::recorded_lines[first_other] : 0),
-                  ((first_other < expected.size()) ? expected[first_other] : 0));
-    }
-    Expect(lines_same, "prefetch lines: the tick prefetches the case's own list of lines, in order, and no other");
+    contact.prefetch_parts = PREFETCH_PARTS;
   }
 #endif
   RunRegionCases(base_scene);
@@ -4668,13 +4682,18 @@ int RunContactBench(int argc, wchar_t** argv) {
           ((cell->other_work == 0 && cell->not_handled == 0) ? "same" : "OTHER"));
     }
   }
-  // The arena's own validity (d_c1548_1208_recheck4 S4): the same world scattered over the judged arena is slower than
-  // in build order by more than the floor, else the arena does not miss.
+  // The arena's own validity (d_c1548_1208_recheck4 S4, design 6.2): C0, the same world scattered over the judged arena,
+  // is slower than in build order by more than the floor, else the arena does not miss. Judged only by an exe whose
+  // base cell is C0 (the screen pass's, the C0 confirm cell's): a prefetching cell may close the gap, so the other
+  // confirm cells record it.
   const double arena_floor = std::max(floors[0], floors[1]);
+  const bool arena_judged = cells.front().parts == 0;
   const bool arena_misses = base_median[1] - base_median[0] > arena_floor;
-  say("\narena: C0 at %u MB %.1f us against compact %.1f us, floor %.1f us: %s\n", BENCH_JUDGED_MEGABYTES,
-      base_median[1] / 1e3, base_median[0] / 1e3, arena_floor / 1e3,
-      (arena_misses ? "the judged arena misses (valid)" : "NO difference beyond the floor (INVALID)"));
+  say("\narena: %s at %u MB %.1f us against compact %.1f us, floor %.1f us: %s\n",
+      cells.front().name.substr(0, cells.front().name.find(" | ")).c_str(), BENCH_JUDGED_MEGABYTES, base_median[1] / 1e3,
+      base_median[0] / 1e3, arena_floor / 1e3,
+      (arena_judged ? (arena_misses ? "the judged arena misses (valid)" : "NO difference beyond the floor (INVALID)")
+                    : "recorded, not judged (C0's run judges the arena)"));
 #if defined(CONTACT_BENCH_KNOBS)
   // The distance rule, fixed before data (d_c1548_1208 4): the smallest distance whose median is within the floor of
   // the best median in the judged arena.
@@ -4700,12 +4719,12 @@ int RunContactBench(int argc, wchar_t** argv) {
   }
 #endif
   const bool valid = pinned != 0 && off_cpu == 0 && clock_right && not_handled == 0 && other_work == 0 && counts_right
-                     && work_same_in_every_arena && worlds_same_as_game && arena_misses;
+                     && work_same_in_every_arena && worlds_same_as_game && (arena_misses || !arena_judged);
   say("\nchecks: pin %s, clock %s, every tick the row's %s, every cell's work the arena's first tick's %s, counts in the "
       "band %s, the same work in every arena %s, the row against the game's pass %s, arena %s\n",
       ((pinned != 0 && off_cpu == 0) ? "ok" : "FAILED"), (clock_right ? "ok" : "FAILED"), ((not_handled == 0) ? "ok" : "FAILED"),
       ((other_work == 0) ? "ok" : "FAILED"), (counts_right ? "ok" : "FAILED"), (work_same_in_every_arena ? "ok" : "FAILED"),
-      (worlds_same_as_game ? "same" : "DIFFERS"), (arena_misses ? "ok" : "FAILED"));
+      (worlds_same_as_game ? "same" : "DIFFERS"), (arena_judged ? (arena_misses ? "ok" : "FAILED") : "not judged here"));
   say("time: %s\n", (valid ? "VALID" : "INVALID (re-run in a quiet window, or see the failed check)"));
   std::fclose(summary);
   // The task threads wait on the pool's signal: the process ends here.

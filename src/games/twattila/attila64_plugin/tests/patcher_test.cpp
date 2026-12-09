@@ -2681,16 +2681,18 @@ int wmain(int argc, wchar_t** argv) {
   }
   set_ini_key_off(nullptr);
 
-  // The two value keys that keep a row in and its work off: ListWarm and ParallelNodeClears of [Attila64Plugin.Values].
-  // 0 is said in one line of the key's own row; any other number, or no key, says nothing. Both rows stay in either
-  // way (the add-on's page offers a row only while it is in).
+  // The three value keys that keep a row in and its work off: ListWarm, ParallelNodeClears and ContactPrefetch of
+  // [Attila64Plugin.Values]. 0 is said in one line of the key's own row; any other number, or no key, says nothing.
+  // Every row stays in either way (the add-on's page offers a row only while it is in).
   {
     constexpr const char* LIST_WARM_LINE =
         "renodx_attila64: list warm: ListWarm 0 in [Attila64Plugin.Values], nothing is prefetched";
     constexpr const char* NODE_CLEARS_LINE =
         "renodx_attila64: node clears: ParallelNodeClears 0, the game's own clears run";
+    constexpr const char* CONTACT_PREFETCH_LINE =
+        "renodx_attila64: contact split: ContactPrefetch 0, nothing is prefetched";
     const auto value_key_case = [&](const wchar_t* folder, const wchar_t* key, const wchar_t* key_text,
-                                    bool list_warm_line, bool node_clears_line) {
+                                    bool list_warm_line, bool node_clears_line, bool contact_prefetch_line) {
       set_ini_key_off(nullptr);
       if (key != nullptr) {
         WritePrivateProfileStringW(INI_VALUES_SECTION, key, key_text, ini_path.c_str());
@@ -2699,26 +2701,21 @@ int wmain(int argc, wchar_t** argv) {
       const auto [plugin, result] = init_copy(folder, MODULE_NAME, api);
       return result == 0 && plugin.block->rows_applied == ALL_ROWS && Logged(", node clears on")
              && Logged(", list warm on") && Logged(LIST_WARM_LINE) == list_warm_line
-             && Logged(NODE_CLEARS_LINE) == node_clears_line;
+             && Logged(NODE_CLEARS_LINE) == node_clears_line && Logged(CONTACT_PREFETCH_LINE) == contact_prefetch_line;
     };
-    Expect(value_key_case(L"work_keys_absent", nullptr, nullptr, false, false),
-           "dll: without the two value keys neither row says its work is off");
-    Expect(value_key_case(L"list_warm_value_0", INI_LIST_WARM, L"0", true, false),
-           "dll: ListWarm=0 keeps the list warm row in, with its line; the node clears row says nothing");
-    Expect(value_key_case(L"list_warm_value_2", INI_LIST_WARM, L"2", false, false),
+    Expect(value_key_case(L"work_keys_absent", nullptr, nullptr, false, false, false),
+           "dll: without the three value keys no row says its work is off");
+    Expect(value_key_case(L"list_warm_value_0", INI_LIST_WARM, L"0", true, false, false),
+           "dll: ListWarm=0 keeps the list warm row in, with its line; the other rows say nothing");
+    Expect(value_key_case(L"list_warm_value_2", INI_LIST_WARM, L"2", false, false, false),
            "dll: ListWarm=2 is on, as no key");
-    Expect(value_key_case(L"node_clears_value_0", INI_PARALLEL_NODE_CLEARS, L"0", false, true),
-           "dll: ParallelNodeClears=0 keeps the node clears row in, with its line; the list warm row says nothing");
-    Expect(value_key_case(L"node_clears_value_2", INI_PARALLEL_NODE_CLEARS, L"2", false, false),
+    Expect(value_key_case(L"node_clears_value_0", INI_PARALLEL_NODE_CLEARS, L"0", false, true, false),
+           "dll: ParallelNodeClears=0 keeps the node clears row in, with its line; the other rows say nothing");
+    Expect(value_key_case(L"node_clears_value_2", INI_PARALLEL_NODE_CLEARS, L"2", false, false, false),
            "dll: ParallelNodeClears=2 is on, as no key");
-    // The contact split row's value key the same way: its row stays in, 0 is said in one line.
-    constexpr const char* CONTACT_PREFETCH_LINE =
-        "renodx_attila64: contact split: ContactPrefetch 0, nothing is prefetched";
-    Expect(value_key_case(L"contact_prefetch_value_0", INI_CONTACT_PREFETCH, L"0", false, false)
-               && Logged(CONTACT_PREFETCH_LINE),
-           "dll: ContactPrefetch=0 keeps every row in, with its line");
-    Expect(value_key_case(L"contact_prefetch_value_2", INI_CONTACT_PREFETCH, L"2", false, false)
-               && !Logged(CONTACT_PREFETCH_LINE),
+    Expect(value_key_case(L"contact_prefetch_value_0", INI_CONTACT_PREFETCH, L"0", false, false, true),
+           "dll: ContactPrefetch=0 keeps every row in, with its line; the other rows say nothing");
+    Expect(value_key_case(L"contact_prefetch_value_2", INI_CONTACT_PREFETCH, L"2", false, false, false),
            "dll: ContactPrefetch=2 is on, as no key");
     set_ini_key_off(nullptr);
   }

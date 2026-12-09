@@ -709,8 +709,8 @@ inline constexpr size_t CACHE_LINE_BYTES = 64;
 // its first APPLY_RECORDS kept nodes; detect the object DETECT_AHEAD places on and the cell entries of the one
 // DETECT_AHEAD / 2 on, and in a chain the next node's record and the node behind it. A prefetch writes nothing and
 // cannot fault (Intel SDM PREFETCHh, AMD APM PREFETCHlevel), so no result depends on one. The distances are the
-// contact bench's picks (battle_step_test.cpp built with CONTACT_BENCH); its screen pass alone sets them at run time.
-// PREFETCH_PARTS is what a start prefetches (ContactState::prefetch_parts); a confirm cell of the bench builds its own.
+// contact bench's screen picks (its screen pass alone sets them at run time). PREFETCH_PARTS is the parts a build holds
+// (a confirm cell of the bench builds its own, the others compiled out) and a start prefetches, less prefetch_parts'.
 inline constexpr uint32_t PART_APPLY = 1u << 0;
 inline constexpr uint32_t PART_DETECT_OBJECTS = 1u << 1;
 inline constexpr uint32_t PART_DETECT_CHAIN = 1u << 2;
@@ -2885,7 +2885,7 @@ struct ContactState {
   std::atomic<uint32_t> original_ticks = 0;    // the ticks a reason or the skip latch left to the game's loop
   std::atomic<uint32_t> cores_key = 0;         // the ContactCores test key, written at init; 0: no key
   // The PART_ bits that prefetch: 0 from init on when the add-on's value key ContactPrefetch is 0 (main.cpp). Written
-  // before the first tick only; a tick's apply and each participant's share read it once.
+  // while no tick runs (init; the bench and tests between ticks); a tick's apply and each participant's share read it.
   uint32_t prefetch_parts = PREFETCH_PARTS;
   bool code_line_logged = false;
   // The line of the first tick with `foreign_windows` that passes the floating-point test; never cleared.
@@ -3066,7 +3066,7 @@ static uint32_t RunRegionShare(uint32_t slot) noexcept {
   const double addition = std::fabs(double{contact.radius_addition});
   const double margin = contact.reach_margin;
   std::array<uint64_t, DROP_COUNT> drops = {};
-  const uint32_t prefetch_parts = contact.prefetch_parts;
+  const uint32_t prefetch_parts = contact.prefetch_parts & PREFETCH_PARTS;
   uint32_t next_node = 0;  // the next free node of this participant's block, and the block's end
   uint32_t block_end = 0;
   uint32_t chunks_done = 0;
@@ -3631,7 +3631,7 @@ inline constexpr HelperTable HELPER_TABLE;
     return ((link != nullptr) ? uint64_t{At<uint32_t>(link, FENCE_COUNT)} : FENCE_NO_MANAGER);
   };
   const auto object_step = reinterpret_cast<ContactObjectFn>(CONTACT_OBJECT_STEP);
-  const bool apply_prefetches = (contact.prefetch_parts & PART_APPLY) != 0;
+  const bool apply_prefetches = (contact.prefetch_parts & PREFETCH_PARTS & PART_APPLY) != 0;
   bool plain_rest = false;  // the game's walk for every object from here on
   bool fence_fired = false;
   if (At<uint32_t>(manager, CONTACT_OBJECT_COUNT) != 0) {
