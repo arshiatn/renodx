@@ -1686,6 +1686,10 @@
   c6 sqrt code (sqrt_1209); R-852 G1 verdict v2 + reruns; R-876 NRD fix; planners cpuq_1209 / gpuq_1209 (launch
   queues). [x] R-1599 / R-1554 / PFX FIX2 READY (6c69739d / 43f31055 / 28aa5c1d). [x] R-1590 GPUD FIX2 (51122093).
   [ ] wave 2 from the planners' queues.
+- [x] 07:15 fk7_1209 ISA closure re-check CLOSED (d_r1554_r1599_recheck2.md): R-1554 / R-1599 / PFX 4 / 4 MUST closed,
+  no bar loosened; c10 prep, B-1 and B-FMA prep may start. [ ] coord: c10 brief + R2-S2 / S3 / S4 / S8, c12b brief
+  creates cpu_isa.hpp under X-2 (R2-S1), c16c brief + R2-S7 composed row rule. [ ] r1599 author: R2-S5 / S6 into
+  T-F2 / MF before B-FMA's data.
 
 ## Working with ATN
 - Very short answers, short code comments. Deliver changed files as a zip in `C:\Users\arshi\Downloads` (game folder
