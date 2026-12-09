@@ -13,7 +13,14 @@
 #include "NRD.hlsli"
 
 Texture2D<float4> denoised : register(t0);
+#if defined(NRD_FINISH_VIEW_Z)
+// RENODX_TW_TEST_NRD_FINISH_VIEW_Z (R-876 fix 3; SUN and AMBIENT): the sky from the front's view depth (R32F; its sky
+// SKY_VIEW_Z, rt_nrd_front.hlsl) instead of the RGBA32F positions, the same pixels.
+Texture2D<float> view_z : register(t1);
+static const float SKY_VIEW_Z = 1.0e7f;  // rt_nrd_front.hlsl's
+#else
 Texture2D<float4> positions : register(t1);
+#endif
 #if defined(NRD_FINISH_SUN) || defined(NRD_FINISH_AMBIENT)
 RWTexture2D<unorm float> written : register(u0);
 #else
@@ -27,7 +34,11 @@ void main(uint3 id : SV_DispatchThreadID) {
   if (before.w <= 0.f) return;
   written[id.xy] = float4(REBLUR_BackEnd_UnpackRadianceAndNormHitDist(denoised[id.xy]).rgb, before.w);
 #else
+#if defined(NRD_FINISH_VIEW_Z)
+  if (view_z[id.xy] >= SKY_VIEW_Z) {
+#else
   if (positions[id.xy].w <= 0.f) {
+#endif
 #if defined(NRD_FINISH_REFLECT)
     return;
 #else

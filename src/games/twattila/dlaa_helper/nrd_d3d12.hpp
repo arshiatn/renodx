@@ -324,13 +324,18 @@ class Nrd12 {
   }
 
   // The caller's finishing pass after Run, on its root signature: t0 this object's `output`, t1 the caller's `shown` as
-  // the format `shown_view` says (in a state it can be read in), u0 the caller's `written` (a UAV now), over the rect.
+  // the format `shown_view` says (in a state it can be read in; null: this object's IN_VIEWZ), u0 the caller's `written`
+  // (a UAV now), over the rect.
   void Finish(ID3D12GraphicsCommandList* list, nrd::ResourceType output, ID3D12Resource* shown, const D3D12_SHADER_RESOURCE_VIEW_DESC& shown_view, ID3D12Resource* written, DXGI_FORMAT written_format) {
     const UINT table = TableStart();
     std::vector<D3D12_RESOURCE_BARRIER> barriers;
     Shown(&own_[output], table, 0, &barriers);
+    if (shown != nullptr) {
+      device_->CreateShaderResourceView(shown, &shown_view, Cpu(table + 1));
+    } else {
+      Shown(&own_[nrd::ResourceType::IN_VIEWZ], table, 1, &barriers);
+    }
     if (!barriers.empty()) list->ResourceBarrier(static_cast<UINT>(barriers.size()), barriers.data());
-    device_->CreateShaderResourceView(shown, &shown_view, Cpu(table + 1));
     const D3D12_UNORDERED_ACCESS_VIEW_DESC written_view = {.Format = written_format, .ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2D};
     device_->CreateUnorderedAccessView(written, nullptr, &written_view, Cpu(table + srv_count_));
     list->SetComputeRootDescriptorTable(1, Gpu(table));

@@ -74,6 +74,11 @@ static const uint LIGHT_RATIO = 4194304u;
 static const uint NRD_SUN = 2097152u;      // RT_NRD: rt_trace's soft shadows for NRD (rt_nrd_front.hlsl)
 static const uint NRD_BOUNCE = 4194304u;   // rt_bounce: its hit distance for NRD
 static const uint NRD_AMBIENT = 8388608u;  // rt_trace: the ambient as traced for NRD, no history
+// Test switches (R-876's arms on one helper; rt_d3d12.hpp sets them from RENODX_TW_TEST_GRASS_BLOCKER_CAP / _FIRST, in
+// bits the trace's flags never carry otherwise): under NRD_SUN the grass ray's blocker distance from NearestBlocker over
+// at most GRASS_BLOCKER_CANDIDATES blades (fix 1a), or from the first passing blade the grass ray met (fix 1b, a look arm).
+static const uint TEST_GRASS_BLOCKER_CAP = 16777216u;
+static const uint TEST_GRASS_BLOCKER_FIRST = 134217728u;
 // REBLUR's hit distance parameters (A, B, C) as nrd::ReblurHitDistanceParameters' defaults [OFFICIAL: NRD
 // Include/NRDSettings.h:221-231]: both ends of the pair must equal them, this constant (the Light Bounce's writers'
 // clamp, the NRD front's decode) and rt_d3d12.hpp's `ReblurSettings reblur = {}`; a non-default REBLUR setting would
@@ -363,10 +368,10 @@ static const uint TRACE_NEAREST_CANDIDATES = MAX_CANDIDATES;
 static const uint TRACE_NEAREST_FAR_CANDIDATES = FAR_CANDIDATES;
 #endif
 #if defined(CONTROL_TRACE_NEAREST_65TH)
-#define TRACE_NEAREST_PASSED(query, ray, instances) TRACE_NEAREST(query, ray, instances)
+#define TRACE_NEAREST_PASSED(query, ray, instances, candidates) TRACE_NEAREST(query, ray, instances)
 #else
-#define TRACE_NEAREST_PASSED(query, ray, instances) \
-  TRACE_TESTED(query, ray, scene_ray_flags, instances, TRACE_NEAREST_CANDIDATES)
+#define TRACE_NEAREST_PASSED(query, ray, instances, candidates) \
+  TRACE_TESTED(query, ray, scene_ray_flags, instances, candidates)
 #endif
 
 // REACHING_LOOP: TRACE_NEAREST_PASSED's alpha test with a far cap and a culled re-trace (ours, G1 fallback C, g1fb_

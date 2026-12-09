@@ -54,6 +54,14 @@ RWTexture2D<float> view_z : register(u51);
 RWTexture2D<unorm float4> normal_roughness : register(u52);
 RWTexture2D<unorm float> signal : register(u53);
 #endif
+#if defined(NRD_FRONT_SUN) && defined(NRD_FRONT_AMBIENT)
+// Both at once (RENODX_TW_TEST_NRD_ONE_FRONT, R-876 fix 4: rt_nrd_front_SUN_AMBIENT): the AO's inputs beside the sun's,
+// the same view depth and normal, one dispatch.
+RWTexture2D<unorm float> ambient : register(u1);
+RWTexture2D<float> ambient_view_z : register(u51);
+RWTexture2D<unorm float4> ambient_normal_roughness : register(u52);
+RWTexture2D<unorm float> ambient_signal : register(u53);
+#endif
 
 [numthreads(8, 8, 1)]
 void main(uint3 id : SV_DispatchThreadID) {
@@ -66,13 +74,19 @@ void main(uint3 id : SV_DispatchThreadID) {
 #endif
   const float4 position = positions[pixel];
   if (position.w <= 0.f) {
+    const float4 sky_normal_roughness = NRD_FrontEnd_PackNormalAndRoughness(float3(0.f, 1.f, 0.f), 1.f, 0.f);
     view_z[id.xy] = SKY_VIEW_Z;
-    normal_roughness[id.xy] = NRD_FrontEnd_PackNormalAndRoughness(float3(0.f, 1.f, 0.f), 1.f, 0.f);
+    normal_roughness[id.xy] = sky_normal_roughness;
 #if defined(NRD_FRONT_SUN)
     penumbra[id.xy] = NRD_FP16_MAX;
     translucency[id.xy] = 1.f;
 #else
     signal[id.xy] = 0.f;
+#endif
+#if defined(NRD_FRONT_SUN) && defined(NRD_FRONT_AMBIENT)
+    ambient_view_z[id.xy] = SKY_VIEW_Z;
+    ambient_normal_roughness[id.xy] = sky_normal_roughness;
+    ambient_signal[id.xy] = 0.f;
 #endif
     return;
   }
@@ -101,7 +115,13 @@ void main(uint3 id : SV_DispatchThreadID) {
   const float3 normal = SurfaceNormal(pixel, position);
   const float roughness = 1.f;
 #endif
-  normal_roughness[id.xy] = NRD_FrontEnd_PackNormalAndRoughness(normal, roughness, 0.f);
+  const float4 packed_normal_roughness = NRD_FrontEnd_PackNormalAndRoughness(normal, roughness, 0.f);
+  normal_roughness[id.xy] = packed_normal_roughness;
+#if defined(NRD_FRONT_SUN) && defined(NRD_FRONT_AMBIENT)
+  ambient_view_z[id.xy] = depth;
+  ambient_normal_roughness[id.xy] = packed_normal_roughness;
+  ambient_signal[id.xy] = ambient[id.xy];
+#endif
 #if defined(NRD_FRONT_SUN)
   const float2 ray = sun_rays[id.xy];
   const float occluder = (ray.x >= LIT_FROM) ? NRD_FP16_MAX : ray.y;
