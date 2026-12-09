@@ -1063,91 +1063,189 @@ void RunFakeCases(bool pool) {
     Expect(LinesWith("renodx_attila64: node clears: the game's loop for a list (over 16384 meshes)") == (pool ? 1u : 0u),
            "N15: the size line once");
   }
-  if (!pool) {
-    // The list trace (node_clears.hpp), on memory of its own: one soldier mesh whose third view list has four parts
-    // of eight entries, and 63 meshes of a type not reviewed, in a list of 64.
+  if (pool) {
+    // The list trace (node_clears.hpp), on memory of its own. A node clear here is two node lists: a small one (a
+    // soldier mesh and 7 of a type not reviewed) and one of 64 (a rigid mesh, a vegetation mesh, 62 not reviewed).
+    // Four view lists have parts: each a table of four headers with arrays of eight entries, and a ninth word after
+    // each array that no fill and no count may reach.
     Begin("T1");
+    constexpr uint64_t AFTER_ARRAY = 0xa11a11a11a11a11a;
+    struct Parts {
+      alignas(64) std::array<uint8_t, 4 * 0x10> table = {};
+      std::array<std::array<uint64_t, 9>, 4> data = {};
+    };
+    // `first_array`: the parts before it have no array (a null pointer, capacity 0).
+    const auto attach = [](uint8_t* record, Parts* parts, uint32_t first_array) {
+      At<uint32_t>(record, 0x1c) = 4;
+      At<uint8_t*>(record, 0x20) = parts->table.data();
+      for (uint32_t part = first_array; part < 4; ++part) {
+        At<uint32_t>(&parts->table[part * 0x10], 0) = 8;
+        At<uint64_t*>(&parts->table[part * 0x10], 8) = parts->data[part].data();
+        parts->data[part][8] = AFTER_ARRAY;
+      }
+    };
+    const auto used = [](Parts* parts, uint32_t part) -> uint32_t& { return At<uint32_t>(&parts->table[part * 0x10], 4); };
+    const auto all_free = [](const Parts& parts, uint32_t part, uint32_t from) {
+      return std::ranges::all_of(parts.data[part].begin() + from, parts.data[part].begin() + 8,
+                                 [](uint64_t entry) { return entry == node_clears::TRACE_FREE; })
+             && parts.data[part][8] == AFTER_ARRAY;
+    };
     std::vector<uint8_t> soldier_mesh(0x3a8 + (23 * 0x30));
+    std::vector<uint8_t> rigid_mesh(0x358 + (23 * 0x30));
+    std::vector<uint8_t> vegetation_mesh(0x358 + (23 * 0x30));
     std::vector<uint8_t> other_mesh(8);
     At<void*>(soldier_mesh.data(), 0) = tables[0].data();
+    At<void*>(rigid_mesh.data(), 0) = tables[1].data();
+    At<void*>(vegetation_mesh.data(), 0) = tables[2].data();
     At<void*>(other_mesh.data(), 0) = tables[5].data();
-    std::array<void*, 64> list_items;
-    list_items.fill(other_mesh.data());
-    list_items[7] = soldier_mesh.data();
-    std::array<uint8_t, 0x40> list = {};
-    At<void*>(list.data(), 0x10) = list_items.data();
-    std::array<std::array<uint64_t, 8>, 4> part_data = {};
-    alignas(64) std::array<uint8_t, 4 * 0x10> part_table = {};
-    for (uint32_t part = 0; part < 4; ++part) {
-      At<uint32_t>(&part_table[part * 0x10], 0) = 8;
-      At<uint64_t*>(&part_table[part * 0x10], 8) = part_data[part].data();
-    }
-    uint8_t* record = soldier_mesh.data() + 0x3a8 + (2 * 0x30);
-    At<uint32_t>(record, 0x1c) = 4;
-    At<uint8_t*>(record, 0x20) = part_table.data();
-    const auto used = [&part_table](uint32_t part) -> uint32_t& { return At<uint32_t>(&part_table[part * 0x10], 4); };
-    const auto frame = [&list] {
-      node_clears::TraceMeshLists(node_clears::LIST_BLOCKS.front(), list.data(), 0, api);
-      node_clears::TraceMeshLists(node_clears::LIST_BLOCKS.back(), list.data(), 64, api);
+    std::array<void*, 8> small_items;
+    small_items.fill(other_mesh.data());
+    small_items[3] = soldier_mesh.data();
+    std::array<void*, 64> big_items;
+    big_items.fill(other_mesh.data());
+    big_items[7] = rigid_mesh.data();
+    big_items[63] = vegetation_mesh.data();
+    std::array<uint8_t, 0x40> small_list = {};
+    std::array<uint8_t, 0x40> big_list = {};
+    At<void*>(small_list.data(), 0x10) = small_items.data();
+    At<void*>(big_list.data(), 0x10) = big_items.data();
+    Parts soldier_parts;  // the soldier mesh's view list 2
+    Parts open_parts;     // its view list 5: only thread 3 has an array
+    Parts rigid_parts;    // the rigid mesh's view list 0
+    Parts vegetation_parts;  // the vegetation mesh's last view list
+    uint8_t* soldier_record = soldier_mesh.data() + 0x3a8 + (2 * 0x30);
+    uint8_t* open_record = soldier_mesh.data() + 0x3a8 + (5 * 0x30);
+    uint8_t* rigid_record = rigid_mesh.data() + 0x358;
+    uint8_t* vegetation_record = vegetation_mesh.data() + 0x358 + (22 * 0x30);
+    attach(soldier_record, &soldier_parts, 0);
+    attach(open_record, &open_parts, 3);
+    attach(rigid_record, &rigid_parts, 0);
+    attach(vegetation_record, &vegetation_parts, 0);
+    const auto small_clear = [&small_list] {
+      node_clears::TraceMeshLists(node_clears::LIST_BLOCKS.front(), small_list.data(), 8, api);
+      node_clears::TraceMeshLists(node_clears::LIST_BLOCKS.back(), small_list.data(), 8, api);
+    };
+    const auto big_clear = [&small_list, &big_list] {
+      node_clears::TraceMeshLists(node_clears::LIST_BLOCKS.front(), small_list.data(), 8, api);
+      node_clears::TraceMeshLists(node_clears::LIST_BLOCKS.back(), big_list.data(), 64, api);
     };
     const size_t lines_before = LinesWith("");
-    // Before the fills: a frame is counted and nothing is read or written.
-    part_data[0] = {0x1000, 0x1008, 0x1010, 0x1018, 0x1020, 0, 0, 0};
-    const auto data_before = part_data;
+    // Before the fills: a big clear is counted and nothing is read or written.
+    soldier_parts.data[0] = {0x1000, 0x1008, 0x1010, 0x1018, 0x1020, 0, 0, 0, AFTER_ARRAY};
+    const auto data_before = soldier_parts.data;
     node_clears::list_trace.frames_left = node_clears::TRACE_MARK_FRAMES + 2;
-    frame();
-    Expect(node_clears::list_trace.frames_left == node_clears::TRACE_MARK_FRAMES + 1 && part_data == data_before
+    big_clear();
+    Expect(node_clears::list_trace.frames_left == node_clears::TRACE_MARK_FRAMES + 1 && soldier_parts.data == data_before
                && LinesWith("") == lines_before,
-           "T1: a frame before the fills is counted, with no store and no line");
-    // A list of under 64 meshes does not count.
-    node_clears::TraceMeshLists(node_clears::LIST_BLOCKS.back(), list.data(), 63, api);
-    Expect(node_clears::list_trace.frames_left == node_clears::TRACE_MARK_FRAMES + 1, "T1: a frame of small lists is not counted");
-    // The fills: every entry past the used field; an open part's entries stay.
-    part_data[1] = {0x2000, 0x2008, 0x2010, 0x2018, 0, 0, 0, 0};
-    used(1) = 2;
-    frame();
-    const bool filled = std::ranges::all_of(part_data[0], [](uint64_t entry) { return entry == node_clears::TRACE_FREE; })
-                        && part_data[1][0] == 0x2000 && part_data[1][1] == 0x2008
-                        && std::ranges::all_of(part_data[1].begin() + 2, part_data[1].end(),
-                                               [](uint64_t entry) { return entry == node_clears::TRACE_FREE; });
-    Expect(filled && LinesWith("") == lines_before, "T1: a fill frame marks each part past its used field, without a line");
-    used(1) = 0;
-    for (uint32_t fills = 1; fills < node_clears::TRACE_MARK_FRAMES; ++fills) {
-      frame();
+           "T1: a big clear before the fills is counted, with no store and no line");
+    // A small clear is not counted, and fills: every entry past the used field, an open part's entries stay, the
+    // word after an array too.
+    soldier_parts.data[1] = {0x2000, 0x2008, 0x2010, 0x2018, 0, 0, 0, 0, AFTER_ARRAY};
+    used(&soldier_parts, 1) = 2;
+    small_clear();
+    Expect(node_clears::list_trace.frames_left == node_clears::TRACE_MARK_FRAMES + 1, "T1: a small clear is not counted");
+    Expect(all_free(soldier_parts, 0, 0) && soldier_parts.data[1][0] == 0x2000 && soldier_parts.data[1][1] == 0x2008
+               && all_free(soldier_parts, 1, 2) && all_free(open_parts, 3, 0) && open_parts.data[0][0] == 0
+               && LinesWith("") == lines_before,
+           "T1: a fill marks each part past its used field and inside its array, without a line");
+    used(&soldier_parts, 1) = 0;
+    for (uint32_t fills = 0; fills < node_clears::TRACE_MARK_FRAMES; ++fills) {
+      big_clear();
     }
-    Expect(node_clears::list_trace.frames_left == 1 && part_data[1][0] == node_clears::TRACE_FREE,
-           "T1: the last fill frame leaves the traced one next");
-    // The traced frame: thread 0 appended 3 and thread 2 appended 2, merged (used fields 0, count 5); thread 3 has
-    // one open.
-    part_data[0][0] = 0x1000;
-    part_data[0][1] = 0x1008;
-    part_data[0][2] = 0x1010;
-    part_data[2][0] = 0x3000;
-    part_data[2][1] = 0x3008;
-    part_data[3][0] = 0x4000;
-    used(3) = 1;
-    At<uint32_t>(record, 0xc) = 5;
-    const auto traced_data = part_data;
-    frame();
-    char record_line[256];
-    std::snprintf(record_line, sizeof(record_line),
-                  "renodx_attila64: list trace: rec type=s mesh=%llx view=2 table=%llx stride=16 parts=4 appends=6 "
-                  "attributed=6 sizes=0:3,2:2,3:1",
-                  static_cast<unsigned long long>(reinterpret_cast<uintptr_t>(soldier_mesh.data())),
-                  static_cast<unsigned long long>(reinterpret_cast<uintptr_t>(part_table.data())));
-    Expect(LinesWith(record_line) == 1
-               && LinesWith("renodx_attila64: list trace: done meshes=1 other=63 records=1 lines=1 appends=6 unresolved=0 "
-                            "big=1")
-                      == 1
-               && LinesWith("") == lines_before + 2 && part_data == traced_data && node_clears::list_trace.frames_left == 0,
-           "T1: the traced frame: each thread's appends, the totals, no store, and the trace is over");
-    // A view list merged twice in the frame: its counts do not add up, and the line says so.
-    At<uint32_t>(record, 0xc) = 9;
+    Expect(node_clears::list_trace.frames_left == 1 && all_free(soldier_parts, 1, 0) && all_free(rigid_parts, 2, 0)
+               && all_free(vegetation_parts, 0, 0),
+           "T1: the big clears with fills leave the traced one next, every type's arrays marked");
+    // The frame to trace. Soldier list: thread 0 appended 3, thread 1 filled its array (8), thread 2 appended 2, all
+    // merged (count 13). The open list: thread 3 has one open entry and an older word behind it, nothing merged.
+    // Rigid list: thread 2 appended 4, merged. Vegetation list: 5 entries where the merged count says 2.
+    soldier_parts.data[0] = {0x1000, 0x1008, 0x1010, node_clears::TRACE_FREE, node_clears::TRACE_FREE,
+                             node_clears::TRACE_FREE, node_clears::TRACE_FREE, node_clears::TRACE_FREE, AFTER_ARRAY};
+    soldier_parts.data[1] = {0x2000, 0x2008, 0x2010, 0x2018, 0x2020, 0x2028, 0x2030, 0x2038, AFTER_ARRAY};
+    soldier_parts.data[2][0] = 0x3000;
+    soldier_parts.data[2][1] = 0x3008;
+    At<uint32_t>(soldier_record, 0xc) = 13;
+    open_parts.data[3][0] = 0x4000;
+    open_parts.data[3][1] = 0x4008;
+    used(&open_parts, 3) = 1;
+    for (uint32_t entry = 0; entry < 4; ++entry) {
+      rigid_parts.data[2][entry] = 0x5000 + (8 * entry);
+    }
+    At<uint32_t>(rigid_record, 0xc) = 4;
+    for (uint32_t entry = 0; entry < 5; ++entry) {
+      vegetation_parts.data[0][entry] = 0x6000 + (8 * entry);
+    }
+    At<uint32_t>(vegetation_record, 0xc) = 2;
+    const std::array<Parts, 4> traced_parts = {soldier_parts, open_parts, rigid_parts, vegetation_parts};
+    const auto parts_unchanged = [&] {
+      return soldier_parts.data == traced_parts[0].data && open_parts.data == traced_parts[1].data
+             && rigid_parts.data == traced_parts[2].data && vegetation_parts.data == traced_parts[3].data;
+    };
+    // A small clear first: it is not the traced one, and nothing of it is logged, then or later.
+    small_clear();
+    Expect(node_clears::list_trace.frames_left == 1 && LinesWith("") == lines_before && parts_unchanged(),
+           "T1: a small clear in the traced one's place logs nothing and leaves the trace waiting");
+    big_clear();
+    const auto record_line = [](char type, const std::vector<uint8_t>& mesh, uint32_t view, const Parts& parts,
+                                const char* counts) {
+      char line[256];
+      std::snprintf(line, sizeof(line), "renodx_attila64: list trace: rec type=%c mesh=%llx view=%u table=%llx stride=16 parts=4 %s",
+                    type, static_cast<unsigned long long>(reinterpret_cast<uintptr_t>(mesh.data())), view,
+                    static_cast<unsigned long long>(reinterpret_cast<uintptr_t>(parts.table.data())), counts);
+      return LinesWith(line);
+    };
+    Expect(record_line('s', soldier_mesh, 2, soldier_parts, "appends=13 attributed=13 sizes=0:3,1:8,2:2") == 1,
+           "T1 soldier: each thread's appends, a full array counted to its end and no further");
+    Expect(record_line('s', soldier_mesh, 5, open_parts, "appends=1 attributed=1 sizes=3:1") == 1,
+           "T1 open: an open part counts its used field, not the older words behind it");
+    Expect(record_line('r', rigid_mesh, 0, rigid_parts, "appends=4 attributed=4 sizes=2:4") == 1,
+           "T1 rigid: a rigid mesh's view list, with its letter");
+    Expect(record_line('v', vegetation_mesh, 22, vegetation_parts, "appends=2 attributed=5 sizes=0:5") == 1,
+           "T1 vegetation: a vegetation mesh's view list, with its letter, its counts as they are");
+    Expect(LinesWith("renodx_attila64: list trace: done meshes=3 other=69 records=4 lines=4 appends=20 unresolved=2 big=1") == 1
+               && LinesWith("") == lines_before + 5 && parts_unchanged() && node_clears::list_trace.frames_left == 0,
+           "T1: the totals (more counted than appended is unresolved), the small list's lines too, no store, the trace over");
+    // Fewer counted than appended, and a list merged and then appended to again: both unresolved.
+    At<uint32_t>(soldier_record, 0xc) = 20;
+    At<uint32_t>(open_record, 0xc) = 3;
     node_clears::list_trace = {.frames_left = 1};
-    frame();
-    Expect(LinesWith("appends=10 attributed=6 sizes=0:3,2:2,3:1") == 1
-               && LinesWith("done meshes=1 other=63 records=1 lines=1 appends=10 unresolved=10 big=1") == 1,
-           "T1: counts that do not add up are logged as they are and summed as unresolved");
+    big_clear();
+    Expect(record_line('s', soldier_mesh, 2, soldier_parts, "appends=20 attributed=13 sizes=0:3,1:8,2:2") == 1,
+           "T1 under: fewer counted than appended is logged as it is");
+    Expect(record_line('s', soldier_mesh, 5, open_parts, "appends=4 attributed=0 sizes=3:1") == 1,
+           "T1 again: a list merged and then appended to again is attributed to no thread");
+    Expect(LinesWith("done meshes=3 other=69 records=4 lines=4 appends=30 unresolved=26 big=1") == 1,
+           "T1: both summed as unresolved");
+    node_clears::list_trace = {};
+
+    // T2: the trace through the hook, on the fake world: a list whose merge swaps 70 meshes in for 65.
+    // Without the guard pages' gate: the trace reads a mesh before the pool is asked.
+    Begin("T2");
+    World world = NewWorld(false);
+    Fill(&world, 0, 70, EXPECT_ANY, mixed);
+    world.swap_block = 0;
+    world.swap_items = At<uint8_t*>(world.lists[0], 0x10);
+    world.swap_count = 70;
+    auto** before = reinterpret_cast<uint8_t**>(Allocate(8 * 65, 0));
+    for (uint32_t index = 0; index < 65; ++index) {
+      before[index] = NewMesh({}, 0, index, false);
+    }
+    At<uint32_t>(world.lists[0], 0xc) = 65;
+    At<uint8_t**>(world.lists[0], 0x10) = before;
+    Seal(&world);
+    const size_t trace_lines = LinesWith("list trace: ");
+    const size_t record_lines = LinesWith("list trace: rec type=");
+    compare(world, {.gate = false}, "T2 off: the key off leaves the reference's bytes");
+    Expect(node_clears::list_trace.frames_left == 0 && LinesWith("list trace: ") == trace_lines,
+           "T2 off: no line, and the trace stays off");
+    node_clears::list_trace.frames_left = 2;
+    compare(world, {.gate = false}, "T2 fill: a clear with fills leaves the reference's bytes");
+    Expect(node_clears::list_trace.frames_left == 1 && LinesWith("list trace: ") == trace_lines,
+           "T2 fill: counted (the list is big after its merge), without a line");
+    compare(world, {.gate = false}, "T2 traced: the traced clear leaves the reference's bytes");
+    Expect(node_clears::list_trace.frames_left == 0
+               && LinesWith("renodx_attila64: list trace: done meshes=70 other=0 records=1610 lines=1610 ") == 1
+               && LinesWith("list trace: rec type=") == record_lines + 1610,
+           "T2 traced: one totals line for the merged list's 70 meshes, a line for each of their 23 view lists");
     node_clears::list_trace = {};
   }
   Expect(LinesWith("renodx_attila64: NODE_CLEARS_ENTRY: first call (thread ") == 1, "N9: one first-call line for all calls");
@@ -1411,6 +1509,22 @@ int wmain(int argc, wchar_t** argv) {
     }
     Expect(offsets, "G2: the view lists' base, stride and count, the dirty bytes and each merge's early return, as the "
                     "clears' and merges' own code has them");
+    // A part header as the list trace reads it: the append's load of the capacity, and each merge's loads of a
+    // part's used field and array.
+    constexpr std::array<uint8_t, 4> CAPACITY_LOAD = {0x41, 0x8b, 0x14, 0x24};    // mov edx, [r12]
+    constexpr std::array<uint8_t, 4> USED_LOAD = {0x8b, 0x5c, 0x11, 0x04};        // mov ebx, [rcx + rdx + 4]
+    constexpr std::array<uint8_t, 5> DATA_LOAD = {0x48, 0x8b, 0x74, 0x11, 0x08};  // mov rsi, [rcx + rdx + 8]
+    constexpr std::array<uint8_t, 4> TIMES_16 = {0x48, 0xc1, 0xe2, 0x04};         // shl rdx, 4
+    bool headers = std::memcmp(at(0x353dc3e), CAPACITY_LOAD.data(), CAPACITY_LOAD.size()) == 0
+                   && node_clears::PART_CAPACITY == 0 && node_clears::PART_USED == USED_LOAD.back()
+                   && node_clears::PART_DATA == DATA_LOAD.back() && node_clears::PART_BYTES == (size_t{1} << TIMES_16.back());
+    for (const uintptr_t merge : {uintptr_t{0x353df40}, uintptr_t{0x338f690}, uintptr_t{0x3524ce0}, GAME_LIST_MERGE}) {
+      headers = headers && std::memcmp(at(merge + 0x149), TIMES_16.data(), TIMES_16.size()) == 0
+                && std::memcmp(at(merge + 0x14d), USED_LOAD.data(), USED_LOAD.size()) == 0
+                && std::memcmp(at(merge + 0x15b), DATA_LOAD.data(), DATA_LOAD.size()) == 0;
+    }
+    Expect(headers, "G2: a part header's capacity, used field, array and size, as the append's and each merge's loads "
+                    "have them");
   }
 
   // G3: the game's own function as the referee, on its real clears and merges with clean lists.
