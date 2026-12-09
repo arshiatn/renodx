@@ -1775,6 +1775,8 @@
 
 - 12-09 08:32 coord: pools fix 5 READY (v1 d5e81143, v2 013559bc, v3 8999d0c1; aligned with pool_lock_rows.py cc397ad5) -> Opus xHigh + Sonnet High re-checks running.
 
+- 12-09 08:36 coord: R-1592 utils fix 3 READY de5e133c (s0_tables_f3.py 6c95cc99 waits for the swap after S0) -> Opus xHigh + Sonnet High diff re-checks running.
+
 ## Working with ATN
 - Very short answers, short code comments. Deliver changed files as a zip in `C:\Users\arshi\Downloads` (game folder
   at the zip root). Never push upstream. ATN tests in game and sends `ReShade.log` (next to `Ryse.exe`).
