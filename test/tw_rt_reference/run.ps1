@@ -1,5 +1,5 @@
 # The reference build's samplers (tests.cpp: rt_reference.hlsli's random numbers, disk, cosine directions, basis, visible
-# normals with their G2 / G1 weight, strata) on the GPU against their closed forms. amd64.
+# normals with their G2 / G1 weight, Sobol points) on the GPU against their closed forms. amd64.
 # -Bin: the folder of dxcompiler.dll and dxil.dll (the repository's bin; a worktree without one: the main checkout's).
 # -Dump: a folder for each sampler's inputs and outputs (tools/tw/reference/xcheck reads them).
 # The exe run holds a shared ticket of tools/tw's GPU lock (-Lock: another lock file; '' = the default gpu_job.lock

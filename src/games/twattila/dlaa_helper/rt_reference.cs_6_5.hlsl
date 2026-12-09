@@ -292,12 +292,14 @@ void main(uint3 id : SV_DispatchThreadID) {
     const float3 view = normalize(Camera() - surface);
     const float3 view_local = float3(dot(view, tangent), dot(view, bitangent), dot(view, normal));
 #endif
+    // The texel's and group's Sobol seeds. RefRandom hashes (texel, sample, dimension ^ the seed word), so it meets this
+    // input only for dimension 0xFFFFFFFF, which none uses.
+    const uint3 sobol_seeds = Pcg4d(uint4(id.xy, ref_c, ~(ref_e * REF_SEED_SPREAD))).xyz;
     [loop]
     for (uint sample = 0u; sample < ref_a; ++sample) {
       const uint in_group = ref_b + sample;
       const uint sample_index = ref_c * ref_d + in_group;
-      // The group's seeds: Pcg4d's lanes of (texel, group, the run's seed apart from RefRandom's dimensions).
-      const float2 u = RefSobol(in_group, Pcg4d(uint4(id.xy, ref_c, ~(ref_e * 0x9E3779B9u))).xyz);
+      const float2 u = RefSobol(in_group, sobol_seeds);
 #if defined(REF_PATHS)
       if (variant == REF_PARTICLE || variant == REF_PARTICLE_SHADOWED) {
         sum += float4(RefParticleLight(origin, normal, variant == REF_PARTICLE_SHADOWED, u, overflow), 1.f);
