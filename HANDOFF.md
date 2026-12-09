@@ -1855,6 +1855,8 @@
 
 - 12-09 18:26 coord: train_1209 MERGED into atn-mods (f0b2acc05) after both delta re-checks APPROVE. QUIET BLOCK RUNNING since 18:25 after tooling fixes: RAM floor 18 -> 15 GB (kernel-pool residue, reason in each script), bench_want.lock drains build slots while a quiet job waits, qj01 restarted on the new script, B-3 + S-H appended (qj16 / qj17). Done: c12b (c4e972301), c9a (7ffbba04b, picks after qj08), lane T (b11 27 starts / 202 min), cells2, brf2 briefs (b11 ~08:55 with G0b), R-907 FIX2. Running: c9b, v3, c11b prep, c17a1, R-907 part A + re-checks, c12b Opus review. ATN asked: scenery-sort campaign windows; cs1 pair on (+18 min).
 
+- 12-09 18:27 coord: ATN PAUSE (Fable weekly 99 %, reset 00:00): NO new subagents and no resumed rounds until ATN says (~23:00). Running agents finish; the four Fable lanes (c9b, v3, c11b prep, c17a1) commit / push WIP and keep state files. Quiet block keeps running (scripts). The ordered start list for when the pause lifts is in the R-1542 row (coord 12-09 18:32): c10, c9a picks + fixes, c12b fixes + train phase 4, R-1546 code, c16b, c13 DR0 / c15 if their benches say so, reviews, c9c, c11b, c12c, v2, c17a2 / c17b, 512 / FMA preps, R-907 review; then G0, G0b, b11.
+
 ## Working with ATN
 - Very short answers, short code comments. Deliver changed files as a zip in `C:\Users\arshi\Downloads` (game folder
   at the zip root). Never push upstream. ATN tests in game and sends `ReShade.log` (next to `Ryse.exe`).
