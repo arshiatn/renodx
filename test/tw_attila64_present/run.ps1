@@ -298,14 +298,33 @@ $gameCodeCases = [ordered]@{
   plugin_game_code_default = @{ plugin = '1 1027 0 2 1027'; ini = @(); offered = '0x403'; tried = '0x403' }
   plugin_game_code_refused = @{ plugin = '1 3 0 2 1027'; ini = @('FasterGameCpuCode=0'); offered = '0x3'; tried = '0x403' }
 }
-foreach ($name in $gameCodeCases.Keys) {
-  $gameCode = $gameCodeCases[$name]
-  $table[$name] = @{
-    addon = 'current'; args = 'd3d11 fixed upgraded plugin'; encoding = 0; plugin = $gameCode.plugin; ini = $gameCode.ini
-    lines = @($identity, $mapped, "[Total War] 64-bit Attila: engine plugin ready, rows offered $($gameCode.offered)",
-              "[Total War] 64-bit Attila: engine plugin rows tried $($gameCode.tried)") + @($gameCode.value | Where-Object { $_ }) + $upgraded
-    forbid = @('engine plugin not installed', 'callbacks registered', 'engine scales active', 'engine plugin notices') +
-             @(if (-not $gameCode.value) { $gameCodeValue })
+# The sprite shadows row the same way (a v2 block offering it, rows 0x4003): Skip Sprite Shadow Builds mirrored into
+# [Attila64Plugin.Values] SpriteShadowBuild. plugin_sprite_shadow_build: the row On, the key absent (off): 1 written
+# against this start's 0. plugin_sprite_shadow_build_key_on: the key 1 and the row at its default Off: 0 written against
+# this start's 1. plugin_sprite_shadow_build_default: the row Off, the key absent: nothing written.
+# plugin_sprite_shadow_build_refused: the row tried, not offered (rows 0x3, tried 0x4003): the row On, nothing written.
+$spriteShadowValue = '[Total War] 64-bit Attila: engine value SpriteShadowBuild'
+$spriteShadowCases = [ordered]@{
+  plugin_sprite_shadow_build = @{ plugin = '1 16387 0 2 16387'; ini = @('SkipSpriteShadowBuilds=1'); offered = '0x4003'
+                                  tried = '0x4003'; value = "${spriteShadowValue}: 0x1 at the next start (this start: 0x0)" }
+  plugin_sprite_shadow_build_key_on = @{ plugin = '1 16387 0 2 16387'; ini = @('[Attila64Plugin.Values]', 'SpriteShadowBuild=1')
+                                         offered = '0x4003'; tried = '0x4003'
+                                         value = "${spriteShadowValue}: 0x0 at the next start (this start: 0x1)" }
+  plugin_sprite_shadow_build_default = @{ plugin = '1 16387 0 2 16387'; ini = @(); offered = '0x4003'; tried = '0x4003' }
+  plugin_sprite_shadow_build_refused = @{ plugin = '1 3 0 2 16387'; ini = @('SkipSpriteShadowBuilds=1'); offered = '0x3'
+                                          tried = '0x4003' }
+}
+foreach ($group in @(@($gameCodeValue, $gameCodeCases), @($spriteShadowValue, $spriteShadowCases))) {
+  $valueLine, $restartCases = $group
+  foreach ($name in $restartCases.Keys) {
+    $restartRow = $restartCases[$name]
+    $table[$name] = @{
+      addon = 'current'; args = 'd3d11 fixed upgraded plugin'; encoding = 0; plugin = $restartRow.plugin; ini = $restartRow.ini
+      lines = @($identity, $mapped, "[Total War] 64-bit Attila: engine plugin ready, rows offered $($restartRow.offered)",
+                "[Total War] 64-bit Attila: engine plugin rows tried $($restartRow.tried)") + @($restartRow.value | Where-Object { $_ }) + $upgraded
+      forbid = @('engine plugin not installed', 'callbacks registered', 'engine scales active', 'engine plugin notices') +
+               @(if (-not $restartRow.value) { $valueLine })
+    }
   }
 }
 # The core rows (a v2 block offering the CPU row, rows 0x7, the render part built: render_core_status 1, WAITING): each

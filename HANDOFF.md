@@ -1514,6 +1514,126 @@
 - [ ] R-063 pan R pairs (d25p_job.ps1) running on a shared GPU ticket (coord_\d25p_gpu.sh).
 - [ ] R-788 / R-114 / R-1539 w8hlp_1208 rebased onto hab f62c476c4, run 3 queued; merge only on judge exit 0.
 
+### 12-08 evening (coord, ~17:45-18:35)
+- ATN ~17:45: no game batch tonight; ONE extremely trimmed batch after the whole CPU plan = b11_1209.ps1 (b9p_1208:
+  182 min, 218 with x1.2, <= 67 GB; blocked on the final merged build + a64_ab A1-A11); R-1542 settings confirmed;
+  Sassanid legendary autosave (11 Oct) for the campaign steps; g27 gate installed by ATN, mode = enforce.
+- ATN ~18:10 weekly limit 93 %; ~18:30: NO new subagents until ATN says the current ones are done, then max 6 (4-5 CPU +
+  1-2 GPU); he switches account at the weekly reset. Launch queue: all_plans_1127.md R-1542 note 18:32.
+- [x] X87T VALID (17:58-18:05): T-912 / T-913 / T-914 PASS (ours 2-3x faster); T-915 FAIL as written (floor 2.44 ns set
+  by the fpatan pair; ours 1.1 ns faster) -> [ ] ATN rules (a) drop R-915's 3 sites or (b) fast-pair floor.
+- [x] x87 C-1 MUST closed (C-1b: M9 / M10 FIRED); c3f prepared; [ ] lane P: sfi c4 bc8460bd9 / c5, x87i c3f, then c6 sqrt
+  (design GO), c7 sound (design GO after re-check, 5 SHOULDs for the brief).
+- [x] Study designs + Fable critics: R-1547 (critic running), R-1548 / R-1549 / R-1550 / R-1555 fix round 1 done (R-1550
+  re-check GO after a coord one-line fix; three re-checks running), R-1552 allocator (critic running, Sonnet check FAIL 7
+  bar issues), R-1554 critic GO WITH 5 MUST; joint slot order PROVISIONAL until c1547k.
+- [x] R-1590 GPU-driven draws design READY (~380 h; soldier lists main -5..-8 ms/f); ATN: vegetation in game first, ask
+  Caesar for his part-cull rule in the after-batch message, stage 3 yes. [ ] Fable critic on ATN's go.
+- [x] R-801 R4r2 INVALID -> r801d: Reflection Reuse / Own act only at roughness 0.733-0.75 with the default lobe (3da5b3c78
+  by design); squared lobe reaches them. [ ] R4r3. [x] R-045 UNJUDGED (V-b lifetime 1, clocks); [ ] settle re-run after
+  d2rc4 merge, alone.
+- [x] GPU queue w9gq_1208 ended 17:57: lanes byte-identical to sequential (392 / 392), GPU-busy bar FAIL 7 % (expected).
+- [ ] foreign_sites.tsv: 5 PerfFix 7.7.1 sound rows (coord_\fs_sndk_m2.py) + x87 rows' low side 7-10 B late, after c1547k.
+- [x] 19:00 lane x87_1208 FREE at ebb581a18 (pushed, not merged): c4 bc8460bd9 R-1545, c5 cb4a8e518 R-1544 (sfi), c3f
+  fc4052c13 (reviews' fix list, mutants 6 / 6 killed), ebb581a18 R-915 removal on ATN's ruling; gates 0 failures; newest
+  lane DLL 888e5592. [ ] R-912 / R-913 / R-914 in-game rider in b11, then merge. [x] R-915 closed (removed).
+- [x] Re-checks: R-012 sound GO, R-1549 GO, R-1550 GO + R-1555 GO (one-line coord fixes), R-1548 2 MUST (kernel trace
+  would fault; whole-row refusal) -> new row R-1596 per-site refusal; R-1547 critic GO WITH 6 MUST + the joint slot
+  ruling (FORMS append-only in landing order); R-1552 critic GO WITH 4 MUST. [ ] fix rounds + Fable Medium code on ATN's go.
+- [ ] Next launches wait for ATN's go (launch queue: all_plans_1127.md R-1542 note 18:32); no agent running at 19:00.
+- [x] 19:05 ATN's new agent rule: this account does only Opus / Sonnet work (CPU plan first, GPU too); every Fable step
+  waits for his account switch; max 2 Opus subagents at once, Sonnet extra only when needed; he says when the cap goes.
+- [ ] 19:05 running: f1547_1208 (R-1547 fix round 1) + f1554_1208 (R-1554 fix round 1), Opus High. Next Opus slots:
+  tool9_1208, b9p b11 touch-up, R4r3 (GPU), R-1552 fix round, R-1548 round 2 + R-1596, R-1595, merges, R-876, R-045.
+- [x] 19:03 w9har_1208's leftover wait loop stopped (its verdict file never prints RESULT); stray 4.6 GB REPL output deleted.
+- [x] 19:13 R-1554 FIX1 READY 5 / 5 MUST (f1554_1208, 7 min; d_r1554_1208.md 29539583). [ ] ATN: X-3 AVX2 or SSE2 on CPUs
+  that split 256-bit ops (c10 waits), X-4 show SpriteRowsAvx2 or keep it hidden, S2 optional fps start -> [x] ATN ~19:20:
+  AVX2 everywhere + key SHOWN (off = SSE2), fps pair yes (design 160e0590; b9p adds nbnw3s + nbnw3savx0). [ ] re-check after
+  the account switch. [ ] 19:15 tool9_1208 running (a64_ab A1-A11 + SoundGuard / SpriteRowsAvx2 keys + avx0 arm).
+- [x] 19:25 R-1547 FIX1 READY 6 / 6 MUST (f1547_1208, 22 min; d_c1547_1208.md 1ff09edf, RUN_ALL PASS, Sonnet's 8 issues
+  fixed). [ ] re-check after the account switch. [x] 19:28 R-1548 FIX2 READY 2 / 2 MUST (e986b671; P3 waits for R-1596,
+  P4 goes ahead). [ ] re-check after the switch. [ ] 19:30 running: tool9_1208 + r1596_1208 (R-1596 design, Opus xHigh).
+- [x] 19:40 ATN: we MAY change Caesar's PerfFix code (in our plugin) and send him everything in a zip (memory fixed).
+  New rows: [ ] R-1597 his floor / ceil blocks -> our AVX-512 form, [ ] R-1598 his 340 x87 chop blocks -> our SSE form
+  (one design, Opus xHigh), [ ] R-1599 faster-form study (AVX-512 / AVX2 forms + one add-on key per instruction set),
+  [ ] R-1600 the two loader-left render-list sorts (radix; Sol's code untouched). R-026's Caesar text changes after.
+- [x] 19:40 TOOL9 READY 13 / 13 (a64_ab.ps1 dd98242a; dry runs only, old kinds byte-equal). [ ] b9p b11 touch-up running
+  (J4 / SG1 / SG2 per d_sound 7, R-1554 pairs, campaign click + End Turn fallbacks) -> [x] 19:5x B11 TOUCH1 READY (205 /
+  246 min, <= 77 GB, dry runs exit 0). [ ] A12 for tool9 (menu picture, -CampClick / -EndTurnClick; CAMPW blocked till
+  then). [ ] -TipOffKeys list when the final build is known. Running: r1596_1208 + pfx_1208 (R-1597 / R-1598 design).
+- [x] 19:57 R1596 READY (d_r1596_1208.md 98eda960): refusal by generated group (72 groups), the row stays in while one
+  group is in; R-1548 P3 unblocked; lands as c8b; code Fable Medium 110 / 220; 3 ATN questions answered by coord picks
+  (yes / before R-1548 / yes; ATN may overrule). [ ] critic after the account switch. [x] 20:0x TOOL9 A12 READY
+  (1783a8b8; b11 dry run: campaign steps wait only on the final build). [ ] f1552_1208 (R-1552 fix round) + pfx running.
+- [x] 20:10 ATN: 2 more subagents -> cap 4 Opus (no Fable yet). [ ] running: pfx_1208 (R-1597 / R-1598), f1552_1208
+  (R-1552 fix round), r1599_1208 (R-1599 faster-form study), rk_1208 R4r3 (R-801 GPU test) -> [x] 20:11 R4R3 PASS (Squared
+  Lobe: Reuse / Own reach roughness 0.3-0.75, P14 closer to the reference; default lobe only 0.733-0.75 -> ATN's look
+  block R-840). [ ] r1600_1208 (R-1600 loader sorts study) running. [x] 20:2x R-1552 FIX1 READY 4 / 4 MUST (2e6fd866;
+  re-check after the switch; ATN Q-A3 pool key shown or ini-only). [ ] alloc_1208 resumed for R-1595 v2 design.
+- [x] 20:31 STOPPED for ATN's PC restart (the weekly limit had stopped them ~20:24): resume with SendMessage after the
+  restart, cap 4 Opus, no Fable until the account switch: pfx_1208 a244d7a67a48cbe60 (R-1597 / R-1598, mid-census, scratch
+  only), r1599_1208 a81bc20be0fbf39fa (R-1599, early scratch only), r1600_1208 ab3e092d0119ad7b9 (R-1600, nothing on disk),
+  alloc_1208 ad735e3664d525d73 (R-1595 v2, nothing on disk). [x] ATN Q-A3: soldier pool key shown or ini-only (pick: shown) -> 12-09 ANSWERED: shown on the CPU page.
+- [x] 12-09 01:0x ATN: "Soldier pool and basically everything that we add, should be visible in the CPU page of our
+  addon." Q-A3 answered (d_r1552 8, sha b4dc577a); rule for every CPU key = R-1601 (CPU page audit; SpriteShadowBuild
+  is the known hidden feature key; test arms stay ini-only, coord's reading). Auto compact 450k: User variable set to 45;
+  [x] ATN ran the settings.json line (45, checked 01:07).
+- [ ] 12-09 01:05 RESUMED (cap 4 Opus, no Fable): pfx_1208 a244d7a67a48cbe60 (R-1597 / R-1598), r1599_1208
+  a81bc20be0fbf39fa (R-1599), r1600_1208 ab3e092d0119ad7b9 (R-1600), alloc_1208 ad735e3664d525d73 (R-1595 v2); each told
+  the CPU-page rule.
+- [x] 12-09 01:10 ATN: "You can run 4 more subagents now" -> cap 8 Opus (no Fable until the switch). [ ] 01:15 running
+  (Opus High, from the launch queue): r876_1209 (R-876 tooling fix + 6 traces), mrg_1209 (merge census, d2rc4 merge,
+  then R-045 settle alone), r1601_1209 (CPU page audit + SpriteShadowBuild setting, own branch), s1_1209 (R-1544 /
+  R-1545 S-1 offline screen). Ids: coord_\agent_ids_1208.txt.
+- [x] 01:13 PFX READY (pfx_1208, R-1597 / R-1598; d_pfx_1208.md 60e69904): AVX-512 form over his 2325 floor / ceil
+  blocks (step -0.13 ms/f), SSE chop form over 328 chop blocks (workers -1.0..-1.4 ms/f), 0 slots, gate on his 7.7.1
+  text, CPU-page rows 'Faster Engine Fix Conversions (restart)' + 'AVX-512 Game Code (restart)', code c16 Fable Medium
+  after the switch. [x] pfx_1208s Sonnet High check: GO WITH 2 MUST (01:26). [ ] Fable critic after the switch. [x] ATN Q-P1..Q-P6 (01:20: 'Your picks for all 6 questions'):
+  game's own blocks without PerfFix (pick later), two rows or one (two), census on the smoke start (yes), +1 key-off pair
+  start (yes), 185 round-to-float blocks to R-1599 (yes), Caesar zip after the verdict (after).
+- [x] 01:17 R1599 READY (r1599_1208; d_r1599_1208.md 5c3e979e): first set R-1554 AVX2 / R-1597 A1 / R-1598 K / R-1555
+  AVX2; measure first M-1 sprite AVX-512VL, M-2 FMA maths kernels (cells written, Fable Medium prep builds the wrappers);
+  17 no-go (every zmm form, F16C, BMI); keys GameCodeAvx2 (replaces SpriteRowsAvx2) + GameCodeAvx512, one cpu_isa.hpp
+  reader in c10. [x] r1599_1208s Sonnet High check: GO WITH 0 MUST (11 SHOULD). [ ] Fable xHigh critic after the switch. [x] ATN Q-F1..Q-F4 (01:22 'All sounds good'; 256-bit AVX-512 runs on his 7950X3D; hidden only where unusable):
+  fold SpriteRowsAvx2 into one AVX2 switch (pick yes), 256-bit AVX-512 forms only (yes), no SSE4.1 switch (no switch),
+  hide switches on CPUs without the set (hide). [ ] d_pfx section 14 gets ATN's answers after pfx_1208s (coord).
+  ATN asked if PFX needs a Fable critic: coord yes, after the switch.
+- [x] 01:19 R-1595 V2 READY, small gain (alloc_1208; d_r1595_1208.md 3907fbcf): vegetation pool <= 0.19 ms/f gross,
+  0.06-0.15 net (the ~0.6 was the whole shared pool); both censuses clean; the 4000 pool (0x31aa610, 0.79 ms/f, E
+  0.52-0.62, no dispatch) = v3 candidate; option A entry hook 0 FORMS; own CPU-page key; code Fable Medium 95 / 190.
+  [x] alloc_1208v2s Sonnet High check: GO WITH 3 MUST (ctor / dtor ranges, ELEM scan shape, VD-1 split); [ ] FIX1 after v3 (alloc_1208). [ ] Fable critic after the switch. [x] ATN Q-B1..Q-B3 (01:32 'Your picks sound great'): option A (pick A),
+  v3 for the 4000 pool next (yes), default on once T-1595 shows a gain (yes).
+- [x] 01:21 R-876 tooling fixed, NOT RUN (r876_1209; s1's bench held the PC): job 8 now on harness 7cd89216 (helper's
+  rev, include handler) + the helper's shader tree; dry run exit 0. [ ] coord's waiter (bg brdbu9nrw) starts job 8 when
+  the PC is quiet; judge verdict.txt on bars.md.
+- [x] 01:22 R-1600 READY (r1600_1208; d_r1600_1208.md 443c08f3): Sol's soldier sort is already a stable radix (the
+  -3..-5 ms/f premise was wrong); soldiers 6.9 of 7.8 ms/f G0 have no route without his code -> Sol note; rigid parts R5
+  (4 call windows -> our stable sort, 0 FORMS, -0.25..-0.36 ms/f maxed) + R5b PerfFix's 3 lists (-0.3..-0.45); CPU row
+  'Faster Object List Sort (restart)'; code c17 after c16. [x] r1600_1208s Sonnet High check: GO WITH 1 MUST (held range vs R-1596's generator). [ ] Fable critic
+  after the switch. [x] ATN Q-S1..Q-S3 (01:30, picks; Sol text rewritten clear, Claude's voice): Sol note now (pick yes; text in r1600_1208\handback.md, pasted to ATN), R5 after
+  c16 (yes), R5b in the same switch + commit (yes).
+- [ ] 01:34 R-1602 NEW (the 4000 pool v3, ATN Q-B2): alloc_1208 resumed for its design (Opus xHigh, 45 / 90 min,
+  designs\d_r1602_1209.md). [ ] d_r1595 + d_pfx section answers after their Sonnet checks (coord).
+- [ ] 01:27 R-1597 / R-1598 PFX FIX1 running (pfx_1208 resumed): MUST C-2 chop proof also scans pointers taken before
+  the block (6 of 330 overlap; 326 or fewer), MUST C-1 17 his contact blocks not 18, 11 SHOULD (G-P bars to d_c1550
+  8.3, R-1596 rows_refused vs the PFX row, chop pad bench, one AVX-512 check), 7 NIT; ATN's Q-P answers into section 14.
+- [x] 01:30 ATN (on Max): after the running agents finish, max 2 subagents (Opus / Fable / Sonnet) + 1 Sonnet; Fable OK
+  again; GPU-lock jobs freely; Ultra in the morning = no cap. Sol note rewritten: r1600_1208\sol_msg_1209_claude.txt.
+- [x] 01:3x R-1601 DONE (r1601_1209 0bcb06edb, pushed own branch): CPU row 'Skip Sprite Shadow Builds (Experimental,
+  restart)', default off; builds 64 + 32, F7 8 / 8. [ ] mrg_1209 merges it. [ ] NodeClears + ListWarm rows (plugin keys,
+  next plugin round). [ ] ATN Q-H1: show Battle Hand-over now as Experimental off? [ ] look check before default on (R-840).
+- [x] 01:3x R-1544 / R-1545 S-1 PASS (s1_1209): SR ours 2.96 vs game 5.62 ns (47 %), CC 1.77 vs 5.27 ns (66 %); cleared
+  for b11. [ ] quiet confirmation run queued after R-876 job 8 (bg bks3kblg8). [x] R-876 job 8 ran 01:28-01:34
+  (bg brdbu9nrw): BAR FAIL x2 (below). [ ] R-1599 FIX1 queued for a free slot (0 MUST, 11 SHOULD + ATN's Q-F answers).
+- [x] 01:34 R-876 BAR FAIL x2 (valid run, noise 0.10): NRD sun +1.273 ms whole frame (bar <= +0.3), NRD grass +3.913 ms
+  (bar <= +0.3); bar unchanged. [ ] ATN told with numbers. [ ] Opus diagnosis of NRD's cost queued under the cap.
+- [x] 01:33 R-1602 READY (alloc_1208 v3; d_r1602_1209.md c7bb5fa0): 4000 pool, rigid + decal, E 0.52-0.62 ms/f, entry
+  hook 0x33937a0, 0 FORMS, order v1 -> v3 -> v2, code Fable Medium 120 / 240. [ ] r1602s_1209 Sonnet check running (01:37). [ ] Fable critic queued.
+  [ ] ATN Q-C1..Q-C3: decal list too (pick yes), order v1, v3, v2 (yes), bars on W3R + an LR2 pair recorded (yes).
+- [x] 01:37 Sol note corrected after r1600_1208s (the byte-repeat claim is unmeasured for soldier keys; guess now 20-50 %):
+  r1600_1208\sol_msg_1209_claude.txt 1,602 chars (v1 kept). [ ] ATN told to use the corrected text. Queue under the cap
+  (2 any + 1 Sonnet): R-1599 FIX1, R-1595 v2 FIX1, R-1600 FIX1, NRD cost diagnosis (R-876), Fable critics.
+
 ## Working with ATN
 - Very short answers, short code comments. Deliver changed files as a zip in `C:\Users\arshi\Downloads` (game folder
   at the zip root). Never push upstream. ATN tests in game and sends `ReShade.log` (next to `Ryse.exe`).
