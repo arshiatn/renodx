@@ -1737,6 +1737,8 @@
 
 - 12-09 08:25 (real clock) coord: c6 Sonnet code review GO 0 MUST (B-2 list ratified: rule written before data; S2 / S5 sent to c7; other SHOULDs = c6 follow-up after c7); R-851 S3-d pushed (vmf3s_1207 a8e05a46c, WARP bars PASS), Attila half waits w1_cut, GPU smoke on the chain.
 
+- 12-09 08:30 (real clock) coord: pools Opus re-check: 1 shared MUST (test fake returns to r14) + v2 deciding bar loosened vs ATN's Q-B3 (kept T-1595 live; [ ] ATN Q: judge v2 on SUM = T-1595 + lock rows? pick SUM) -> fix round fpool, then Fable; lane-A rows = 4 commits; pool_lock_rows.py = one contract, tool step before b11.
+
 ## Working with ATN
 - Very short answers, short code comments. Deliver changed files as a zip in `C:\Users\arshi\Downloads` (game folder
   at the zip root). Never push upstream. ATN tests in game and sends `ReShade.log` (next to `Ryse.exe`).
