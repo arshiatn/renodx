@@ -1807,6 +1807,8 @@
 
 - 12-09 09:53 coord: g117 attach failures = ngfx's 30 s timeout on new builds' first launch -> ns_trace_run.py retries once (6 / 6 test); g117_rerun.ps1 (~6 GPU min) queued. GPU chain: m6_u2 skipped (slot / RAM; runs after the U2 rebase), chain_gop stopped on e6_base_a 10 failed tests -> gop_1209b root cause.
 
+- 12-09 09:56 coord: pools designs CLOSED by both re-checks (0 MUST) -> final text + tool pass, no further re-check; c8 has the CL-1 notes (fallback link line, PDB not reproducible). R-1558 FIX3 READY (linear output, R-1645 in) -> Opus + Sonnet re-check. gop runner fixed (panned rows), chain_gop re-queued.
+
 ## Working with ATN
 - Very short answers, short code comments. Deliver changed files as a zip in `C:\Users\arshi\Downloads` (game folder
   at the zip root). Never push upstream. ATN tests in game and sends `ReShade.log` (next to `Ryse.exe`).
