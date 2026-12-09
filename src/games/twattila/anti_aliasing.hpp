@@ -813,6 +813,18 @@ inline bool PrepareDevice(ID3D11Device* device) {
                                       .BindFlags = D3D11_BIND_CONSTANT_BUFFER};
   const D3D11_BUFFER_DESC guides_camera_desc = {.ByteWidth = sizeof(GuidesCamera), .Usage = D3D11_USAGE_DEFAULT,
                                                 .BindFlags = D3D11_BIND_CONSTANT_BUFFER};
+  // [Total War] TestWaterRrFresnel=1 (R-1565, a test key: ReShade.ini only, off; Attila's add-on alone, the others lack
+  // its build): Ray Reconstruction's guides with water's Fresnel (aa_rr_guides_water_fresnel), read at the device's start.
+#if __has_include(<embed/aa_rr_guides_water_fresnel.h>)
+  bool water_fresnel = false;
+  reshade::get_config_value(nullptr, "Total War", "TestWaterRrFresnel", water_fresnel);
+  if (water_fresnel) {
+    renodx::utils::log::i("[Total War] Anti-aliasing: Ray Reconstruction's water guide with its Fresnel (TestWaterRrFresnel=1).");
+  }
+  const std::span<const uint8_t> rr_guides_code = (water_fresnel ? __aa_rr_guides_water_fresnel : __aa_rr_guides);
+#else
+  const std::span<const uint8_t> rr_guides_code = __aa_rr_guides;
+#endif
   const bool made = compute(__aa_smaa_edges, &objects.smaa_edges) && compute(__aa_smaa_weights, &objects.smaa_weights)
                     && compute(__aa_smaa_blend, &objects.smaa_blend) && compute(__aa_cmaa2_prepare, &objects.cmaa2_prepare)
                     && compute(__aa_cmaa2_edges, &objects.cmaa2_edges) && compute(__aa_cmaa2_args, &objects.cmaa2_args)
@@ -821,7 +833,7 @@ inline bool PrepareDevice(ID3D11Device* device) {
                     && compute(__aa_cmaa2_resolve, &objects.cmaa2_resolve)
                     && compute(__aa_taa_resolve, &objects.taa_resolve) && compute(__aa_taa_sharpen, &objects.taa_sharpen)
                     && compute(__aa_dlaa_prepare, &objects.dlaa_prepare) && compute(__aa_dlaa_finish, &objects.dlaa_finish)
-                    && compute(__aa_rr_guides, &objects.rr_guides)
+                    && compute(rr_guides_code, &objects.rr_guides)
                     && sampler(D3D11_FILTER_MIN_MAG_LINEAR_MIP_POINT, &objects.linear_clamp)
                     && sampler(D3D11_FILTER_MIN_MAG_MIP_POINT, &objects.point_clamp)
                     && lookup(AREATEX_WIDTH, AREATEX_HEIGHT, DXGI_FORMAT_R8G8_UNORM, areaTexBytes, AREATEX_PITCH,
