@@ -1614,13 +1614,13 @@
   c16 (yes), R5b in the same switch + commit (yes).
 - [ ] 01:34 R-1602 NEW (the 4000 pool v3, ATN Q-B2): alloc_1208 resumed for its design (Opus xHigh, 45 / 90 min,
   designs\d_r1602_1209.md). [ ] d_r1595 + d_pfx section answers after their Sonnet checks (coord).
-- [ ] 01:27 R-1597 / R-1598 PFX FIX1 running (pfx_1208 resumed): MUST C-2 chop proof also scans pointers taken before
+- [x] 01:27 R-1597 / R-1598 PFX FIX1 (pfx_1208 resumed; READY 01:50, 65346cde): MUST C-2 chop proof also scans pointers taken before
   the block (6 of 330 overlap; 326 or fewer), MUST C-1 17 his contact blocks not 18, 11 SHOULD (G-P bars to d_c1550
   8.3, R-1596 rows_refused vs the PFX row, chop pad bench, one AVX-512 check), 7 NIT; ATN's Q-P answers into section 14.
 - [x] 01:30 ATN (on Max): after the running agents finish, max 2 subagents (Opus / Fable / Sonnet) + 1 Sonnet; Fable OK
   again; GPU-lock jobs freely; Ultra in the morning = no cap. Sol note rewritten: r1600_1208\sol_msg_1209_claude.txt.
 - [x] 01:3x R-1601 DONE (r1601_1209 0bcb06edb, pushed own branch): CPU row 'Skip Sprite Shadow Builds (Experimental,
-  restart)', default off; builds 64 + 32, F7 8 / 8. [ ] mrg_1209 merges it. [ ] NodeClears + ListWarm rows (plugin keys,
+  restart)', default off; builds 64 + 32, F7 8 / 8. [x] mrg_1209 merged it (c546ec223; 64 + 32 builds, F7 8 / 8). [ ] NodeClears + ListWarm rows (plugin keys,
   next plugin round). [x] ATN Q-H1 (01:48): Battle Hand-over appears once we test it (nothing ships before we're done). [ ] look check before default on (R-840).
 - [x] 01:3x R-1544 / R-1545 S-1 PASS (s1_1209): SR ours 2.96 vs game 5.62 ns (47 %), CC 1.77 vs 5.27 ns (66 %); cleared
   for b11. [x] quiet confirmation run 01:34-01:41 VALID: SR 47 %, CC 66 % again. [x] R-876 job 8 ran 01:28-01:34
@@ -1633,6 +1633,14 @@
 - [x] 01:37 Sol note corrected after r1600_1208s (the byte-repeat claim is unmeasured for soldier keys; guess now 20-50 %):
   r1600_1208\sol_msg_1209_claude.txt 1,602 chars (v1 kept). [x] ATN sent the corrected Sol note (01:48). Queue under the cap
   (2 any + 1 Sonnet): R-1599 FIX1, R-1595 v2 FIX1, R-1600 FIX1, NRD cost diagnosis (R-876), Fable critics.
+- [x] 01:50 mrg_1209 DONE: merged d2rc3 + d2rc4 (R-852) + r1601 (R-1601) to atn-mods (tip c546ec223), gates pass; census
+  in mrg_1209\census.md (b11-held, gate-held, ATN-held lists). R-045 settle UNJUDGED: GPU HELD AT BASE 2010 MHz (P0,
+  perf-decrease API triggered; still at 01:47 idle, ~60 W; likely a leftover Nsight lock-to-base from R-876's traces).
+  [ ] ATN clears the hold (restart, or nvidia-smi -rgc as admin). [ ] then R-045 settle2 + R-876 strict re-run (alone).
+  [ ] g1_d2_job.ps1 re-pin to the merged replay exe (coord).
+- [x] 01:50 PFX FIX1 READY (d_pfx_1208.md 65346cde): the real frame scan proves K on 155 of his chop blocks (not ~326);
+  new K-S form for 184 more (bench-gated); c16 170 / 340. [ ] 01:55 Fable xHigh critics running under ATN's Max cap:
+  gpudk_1209 (R-1590 GPU-driven draws) + pfxk_1209 (PFX); r1602s_1209 Sonnet check in the +1 slot.
 
 ## Working with ATN
 - Very short answers, short code comments. Deliver changed files as a zip in `C:\Users\arshi\Downloads` (game folder
