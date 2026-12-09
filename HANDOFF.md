@@ -1781,6 +1781,8 @@
 
 - 12-09 08:40 coord: R-1600 design FINAL 20a143e1 (Opus + Sonnet re-checks CLOSED; c17a2 / c17p items + selftest timing in brief_carries).
 
+- 12-09 08:43 coord: R-825 CLOSED (all bars PASS; R-1644 harness warm-up row). c7 sound guard DONE a51561eaa -> reviews rvc7o / rvc7s, c8 + SoundGuard add-on commit running. nrdfix DONE: sun SIGMA PASS, AO (R-1643) + grass FAIL; fixes 3 + 4 identical + faster -> default round, then hab merge. gcen tool 2a3c6dcf -> Sonnet review. Pools: Sonnet GO WITH 1 MUST (no-PDB route), Opus pending.
+
 ## Working with ATN
 - Very short answers, short code comments. Deliver changed files as a zip in `C:\Users\arshi\Downloads` (game folder
   at the zip root). Never push upstream. ATN tests in game and sends `ReShade.log` (next to `Ryse.exe`).
