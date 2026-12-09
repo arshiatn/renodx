@@ -1887,6 +1887,8 @@
 
 - 12-09 22:58 coord: ATN: after rcfxs_1209 NO new subagents until he says (memory feedback_keep_going_usage_limit). Start list saved in R-1542 (R-907A reviews, c10 + Fable resumes, train phase 4, ... b11). Scripts / GPU chain may still run; nothing queued.
 
+- 12-09 23:10 coord: rcfxs_1209 (Sonnet High re-check) APPROVES c9afx, c9akey and c12bfx: MUST 0, SHOULD 0, NIT 10. c9a NIT 1 closed from pass 2's arena lines. The rest go to their train phase 4 hunks; the 40-min gen_stlf selftest runs before fold_c12b.py (R-1547). Last agent before ATN's pause: none running, nothing queued.
+
 ## Working with ATN
 - Very short answers, short code comments. Deliver changed files as a zip in `C:\Users\arshi\Downloads` (game folder
   at the zip root). Never push upstream. ATN tests in game and sends `ReShade.log` (next to `Ryse.exe`).
