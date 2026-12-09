@@ -4,7 +4,9 @@ param(
   [string]$RealHelper = '',
   [int]$Cold = 2,
   [int]$Warm = 2,
-  # With -RealHelper: the three late warm-ahead starts alone (RENODX_TW_TEST_WARM_DELAY_MS 25000, khc4 P4).
+  # With -RealHelper: only the three late warm-ahead starts (RENODX_TW_TEST_WARM_DELAY_MS 25000, khc4 P4). Without it a
+  # -RealHelper run also runs them after the cold / warm starts (R-752, khc4 n1: the default starts never catch a game
+  # request that waits a short normal warm; about 27 s more).
   [switch]$DelayedWarm
 )
 $ErrorActionPreference = 'Stop'
@@ -28,10 +30,12 @@ if ($RealHelper -ne '') {
   if (-not (Test-Path -LiteralPath (Join-Path $realRoot 'renodx-tw-dlaa64.exe'))) { throw "No renodx-tw-dlaa64.exe in $realRoot" }
   Copy-Item -LiteralPath (Join-Path $testBuild 'helper_lifetime.exe') -Destination $realRoot -Force
   Set-Location -LiteralPath $realRoot
-  $delayed = @()
-  if ($DelayedWarm) { $delayed = @('delayed') }
-  & (Join-Path $realRoot 'helper_lifetime.exe') --real $Cold $Warm @delayed
-  if ($LASTEXITCODE -ne 0) { throw 'Real helper regression failed' }
+  if (-not $DelayedWarm) {
+    & (Join-Path $realRoot 'helper_lifetime.exe') --real $Cold $Warm
+    if ($LASTEXITCODE -ne 0) { throw 'Real helper regression failed' }
+  }
+  & (Join-Path $realRoot 'helper_lifetime.exe') --real $Cold $Warm delayed
+  if ($LASTEXITCODE -ne 0) { throw 'Real helper delayed-warm regression failed' }
   return
 }
 $helperPath = Join-Path $testBuild 'renodx-tw-dlaa64.exe'
