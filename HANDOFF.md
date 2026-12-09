@@ -1795,6 +1795,8 @@
 
 - 12-09 09:10 coord: SoundGuard CPU-page row on [Attila64Plugin.Values] (addon_cpu_1209 8f7f30de9; install section never written). Census tool ea50d8d7 matches GPUD FIX6 (71 / 71) -> Sonnet review running.
 
+- 12-09 09:29 coord: GPUD FIX6 Fable re-check CLOSED (0 MUST) -> final text pass + census tool polish running. R-1558 FIX2 Fable re-check: 3 MUST (output ratio biased when the lobe is partly connectable) -> fix 3 takes the linear output into W1 (R-1645 closes into it), then Opus + Sonnet re-check.
+
 ## Working with ATN
 - Very short answers, short code comments. Deliver changed files as a zip in `C:\Users\arshi\Downloads` (game folder
   at the zip root). Never push upstream. ATN tests in game and sends `ReShade.log` (next to `Ryse.exe`).
