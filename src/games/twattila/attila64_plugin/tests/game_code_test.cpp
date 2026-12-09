@@ -937,11 +937,12 @@ int wmain(int argc, wchar_t** argv) {
   // The next init_case's copy gets this import pointed at the stand-in (nullptr: none; set back once it is done).
   const char* swapped_import = nullptr;
   void* import_stand_in = nullptr;
-  // Every case starts here: the fake loader's patch calls all go through again (a case before it may have left bits
-  // it never reached), then the case sets its own.
+  // A case that starts here starts with the fake loader refusing nothing (a case before it may have left bits it
+  // never reached), then sets its own. The cases of rows_case and the shadows' do not come through here.
   const auto write_ini = [&](bool installed, bool stubs_wanted) {
     failing_patch_calls = 0;
     lying_patch_calls = 0;
+    failing_code_calls = 0;
     DeleteFileW(ini_path.c_str());
     WritePrivateProfileStringW(INI_SECTION, INI_TWEAKS, L"0", ini_path.c_str());
     for (uint32_t row = 0; row < ROW_COUNT; ++row) {
@@ -1537,6 +1538,10 @@ int wmain(int argc, wchar_t** argv) {
     };
     // The stub and its 16-byte seed, in code near the game: movaps xmm0, [rip + seed]; ret.
     auto* stub_memory = static_cast<uint8_t*>(api.code_near_game(48));
+    if (stub_memory == nullptr) {
+      std::printf("FAIL: no code near the game for the thunks' stub\n");
+      return 1;
+    }
     uint8_t* const seed = stub_memory + ((16 - (reinterpret_cast<uintptr_t>(stub_memory) % 16)) % 16);
     uint8_t* const stub = seed + 16;
     {
@@ -3065,10 +3070,9 @@ int wmain(int argc, wchar_t** argv) {
     write_ini(true, true);
     const uintptr_t memory = next_code();
     const StlfRow& left = STLF_ROWS[2];
+    const CodePatch& left_patch = *std::ranges::find(CODE_PATCHES, left.label, &CodePatch::label);
     failing_patch_calls =
-        (1U << FIRST_CALL_SITE)
-        | (1U << (FIRST_CALL_SITE + 1
-                  + (&CODE_PATCHES.back() - &*std::ranges::find(CODE_PATCHES, left.label, &CodePatch::label))));
+        (1U << FIRST_CALL_SITE) | (1U << (FIRST_CALL_SITE + 1 + (&CODE_PATCHES.back() - &left_patch)));
     const auto [plugin, result] = init_case(L"stlf_window_left", 0);
     Expect(result == 0 && failing_patch_calls == 0 && rows_are(plugin, 0, GAME_CODE, GAME_CODE)
                && logged_line(site_line(SITES[CALL_SITES[0].label], "skipped (WRITE_FAILED)"))
@@ -3188,6 +3192,11 @@ int wmain(int argc, wchar_t** argv) {
       return std::ranges::count(log_lines, line);
     };
 
+    // This section's cases set their refusals before rows_case, which so cannot take them off: none is left over
+    // from the cases before it.
+    failing_patch_calls = 0;
+    lying_patch_calls = 0;
+    failing_code_calls = 0;
     {
       // The loader stand-in's block for a hook is its own number (fake_loader.hpp FakeHook), the plugin's count is
       // loader_api.h's.
