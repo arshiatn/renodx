@@ -59,7 +59,8 @@ RWTexture2D<float4> nrd_reflection : register(u50);        // out (PATH_NRD, the
 #include "./rt_reuse_bits.h"  // RT_RESERVOIR_COMPACT; reuse_tests' bits (RENODX_TW_REUSE_*, rt_d3d12.hpp)
 // RT_RESERVOIR_COMPACT (G4): the position's bits, f16 sqrt(W) (W past f16's 65504 kept) | M; the light RGB9E5, its
 // normal | the texel's (8 + 8 octahedral, SNORM). A non-finite light or W is stored empty (W 0, M 0), never as a bright
-// or huge sample. rec_scan finds such values in a play of the 32-byte layout, where they reach the bounce.
+// or huge sample. rec_scan finds such values in a play of the 32-byte layout, where they reach the bounce. M: samples.w
+// >> 16 (G4), data.y >> 16 (32-byte); ReflectReservoirTexel's early return writes only that texture.
 #if RT_RESERVOIR_COMPACT
 typedef uint4 ReservoirPoint;
 typedef uint2 ReservoirData;
@@ -2360,23 +2361,32 @@ uint2 ReservoirPixel(uint2 texel) {
 // frame (its target over its density: its light's luminance; the samples that met a surface only, as the reflections'
 // light: the sky's is the game's), merged with last frame's at the same surface as the texel's lobe (its pixel changes
 // each frame: near walls a pixel's shift moves the lobe's density at a sample far); kept with the weights' mean in
-// place of W (ReflectPixel merges neighbours').
+// place of W (ReflectPixel merges neighbours'). R-1536: a texel outside the band costs its roughness load and one store;
+// on the sky in the band, its position load too: the position is loaded only in the band, and only the texture holding M
+// is written, as the empty reservoir's (all 0). The other keeps an older frame's sample, which no reader takes at M 0:
+// ReflectPixel counts a reservoir by its M (a neighbour's other fields only in its shift test, both of whose outcomes
+// leave it uncounted), and the history below merges only M > 0.
 void ReflectReservoirTexel(uint2 id) {
   if (any(id >= (uint2(width, height) + 1u) / 2u)) return;
   const uint set = ((path_flags & PATH_REFLECT_PARITY) != 0u) ? 1u : 0u;
   const uint2 pixel = ReservoirPixel(id);
-  const float4 position = positions[pixel];
   const float roughness = saturate(guide_roughness[pixel]);
-  Reservoir reservoir = (Reservoir)0;
-  if (position.w <= 0.f || ReflectAlpha(roughness) < REFLECT_REUSE_ALPHA || roughness > ROUGH_LIMIT) {
-    StoreReservoir(reflect_samples[set], reflect_data[set], id, reservoir, 0.f);
+  const float alpha = ReflectAlpha(roughness);
+  float4 position = 0.f;
+  if (alpha >= REFLECT_REUSE_ALPHA && roughness <= ROUGH_LIMIT) position = positions[pixel];
+  if (position.w <= 0.f) {
+#if RT_RESERVOIR_COMPACT
+    reflect_samples[set][id] = 0u;
+#else
+    reflect_data[set][id] = 0u;
+#endif
     return;
   }
+  Reservoir reservoir = (Reservoir)0;
   const float3 view = normalize(Camera() - position.xyz);
   const float3 normal = ViewFacingNormal(PixelNormal(pixel, position), view);
   const float n_dot_v = max(dot(normal, view), BACK_FACING_COSINE);  // the clamp: CONTROL_N_DOT_V_CLAMP's alone
   const float3 origin = RayOrigin(position, normal, Planar(int2(pixel), position, normal));
-  const float alpha = ReflectAlpha(roughness);
   const float3x3 basis = Basis(normal);
   const float3 direction = GgxDirection(basis, view, float3(dot(view, basis[0]), dot(view, basis[1]), n_dot_v), alpha,
                                         float2(Random(uint4(pixel, frame, DIM_TEXEL_DIRECTION)), Random(uint4(pixel, frame, DIM_TEXEL_DIRECTION + 1u))));
@@ -2407,7 +2417,7 @@ void ReflectReservoirTexel(uint2 id) {
     float invalidity = 0.f;
     if (previous.count > 0.f && previous.weight > 0.f && frame % REUSE_VALIDATION_PERIOD == 0u) invalidity = Validate(previous, origin, false);
     previous.count = min(previous.count, exp2(log2(REUSE_HISTORY) * (1.f - invalidity)));
-    if (LobeDensity(origin, normal, view, alpha, previous.hit) > 0.f) {
+    if (previous.count > 0.f && LobeDensity(origin, normal, view, alpha, previous.hit) > 0.f) {
       Merge(reservoir, previous, previous.weight * previous.count, Random(uint4(pixel, frame, DIM_TEXEL_MERGE + 1u)));
     }
   }
