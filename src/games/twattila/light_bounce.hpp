@@ -818,10 +818,11 @@ constexpr auto OnSunDraw = []<typename T, typename Context>(
     }
     // The apply: the game's draw again (its pixels), added to the light buffer (the denoised bounce with the Denoiser).
     inputs[internal::LIGHT_VIEW] = nullptr;
-    // The denoised bounce, but not before the trace in the frame after a held one: `denoised` holds the held bounce
-    // smoothed again, the resolve's output is that frame's own.
+    // The denoised bounce, but not while the last trace was a held frame's and not this frame's (the frame after it
+    // before its trace, or later ones with no standard draw since): `denoised` holds the held bounce smoothed again,
+    // the resolve's output is the last trace's own.
     const bool smoothed = runtime.denoise
-                          && !(objects.held_frame + 1 == runtime.frame && objects.traced_frame != runtime.frame);
+                          && !(objects.traced_frame == objects.held_frame && objects.traced_frame != runtime.frame);
     const size_t shown_index = (shows_held ? (objects.history_index ^ 1) : objects.history_index);
     inputs[internal::HISTORY_VIEW] = (smoothed ? objects.denoised.srv.Get() : objects.history[shown_index].srv.Get());
     inputs[internal::PREPARED_VIEW] = nullptr;

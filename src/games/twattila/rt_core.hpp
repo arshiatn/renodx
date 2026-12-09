@@ -4030,7 +4030,7 @@ inline bool TraceLightBounce(ID3D11DeviceContext* native, ID3D11Texture2D* prepa
     }
   }
   // The caller's resolves since its last sky before this call's; this call's counted (its sky sets 0 below).
-  const uint64_t plain_resolves = runtime.plain_resolves;
+  const uint64_t resolves_since_sky = runtime.plain_resolves;
   if (runtime.plain_resolves != UINT64_MAX) {
     ++runtime.plain_resolves;
   }
@@ -4065,7 +4065,7 @@ inline bool TraceLightBounce(ID3D11DeviceContext* native, ID3D11Texture2D* prepa
   // and the sky goes on screen at the next present with the readers. Not while that history still holds the last sky
   // (HELD_AFTER_SKY_FRAMES resolves): this bounce goes on screen now, as the readers after it.
   const bool hold = can_hold && !replacing && runtime.path_ambient_on
-                    && (plain_resolves == UINT64_MAX || plain_resolves >= HELD_AFTER_SKY_FRAMES);
+                    && (resolves_since_sky == UINT64_MAX || resolves_since_sky >= HELD_AFTER_SKY_FRAMES);
   const dlaa_bridge::BounceRequest request = {
       .frame = static_cast<uint32_t>(runtime.frame),
       .width = runtime.traced_size[0],
@@ -4131,9 +4131,10 @@ inline bool TraceLightBounce(ID3D11DeviceContext* native, ID3D11Texture2D* prepa
   // Each held frame (rare: the warm-up's end, the row turned on, the paths back), for the picture line's readout
   // (light_bounce RENODX_TW_BOUNCE_STEP): its history's calls since the sky, the dwell its window is judged on.
   if (hold) {
-    const std::string since = (plain_resolves == UINT64_MAX ? std::string("no sky in its history")
-                                                            : std::format("{} calls since the sky", plain_resolves));
-    renodx::utils::log::i("[Total War] Light Bounce: held (the paths' sky from the next present), ", since, ".");
+    renodx::utils::log::i("[Total War] Light Bounce: held (the paths' sky from the next present), ",
+                          (resolves_since_sky == UINT64_MAX ? std::string("no sky in its history")
+                                                            : std::format("{} calls since the sky", resolves_since_sky)),
+                          ".");
   }
   return true;
 }

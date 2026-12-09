@@ -122,7 +122,7 @@ $mutantList = @(
   @{ Name = 'M16'; File = 'twattila\rt_core.hpp'; Kills = 'R1 R3 B7'
      Old = 'return runtime.paths_replace;'; New = 'return runtime.settings.path_ambient && runtime.path_ambient_on && RaysBounceLately();' },
   @{ Name = 'M17'; File = 'twattila\rt_core.hpp'; Kills = 'H1 R1 R3'
-     Old = "runtime.path_ambient_on`n                    && (plain_resolves == UINT64_MAX || plain_resolves >= HELD_AFTER_SKY_FRAMES);"
+     Old = "runtime.path_ambient_on`n                    && (resolves_since_sky == UINT64_MAX || resolves_since_sky >= HELD_AFTER_SKY_FRAMES);"
      New = 'runtime.path_ambient_on;' },
   @{ Name = 'M18'; File = 'twattila\rt_core.hpp'; Kills = 'H1 R3'
      Old = 'const bool history_stands = (held != nullptr && *held);'; New = 'const bool history_stands = (held != nullptr);' },
@@ -147,7 +147,7 @@ $mutantList = @(
      Old = 'const size_t shown_index = (shows_held ? (objects.history_index ^ 1) : objects.history_index);'; New = 'const size_t shown_index = objects.history_index;' },
   @{ Name = 'M28'; File = 'twattila\light_bounce.hpp'; Kills = 'P2'; Old = "        runtime.settings.texel_centre = objects.held_texel_centre;`n"; New = '' },
   @{ Name = 'M29'; File = 'twattila\light_bounce.hpp'; Kills = 'P2'
-     Old = "const bool smoothed = runtime.denoise`n                          && !(objects.held_frame + 1 == runtime.frame && objects.traced_frame != runtime.frame);"
+     Old = "const bool smoothed = runtime.denoise`n                          && !(objects.traced_frame == objects.held_frame && objects.traced_frame != runtime.frame);"
      New = 'const bool smoothed = runtime.denoise;' },
   @{ Name = 'M30'; File = 'twattila\light_bounce.hpp'; Kills = 'P2'
      Old = 'const bool shown_sh = (shows_held ? objects.held_sh : objects.sh_traced);'; New = 'const bool shown_sh = objects.sh_traced;' },
