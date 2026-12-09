@@ -29,7 +29,7 @@ using Microsoft::WRL::ComPtr;
 namespace bounce = rysesonofrome::light_bounce;
 
 int failures = 0;
-#define CHECK(x) do { if (!(x)) { std::printf("FAIL line %d: %s\n", __LINE__, #x); ++failures; } } while (false)
+#define CHECK(bar, x) do { if (!(x)) { std::printf("FAIL %s line %d: %s\n", bar, __LINE__, #x); ++failures; } } while (false)
 
 constexpr UINT WIDTH = 3840;
 constexpr UINT HEIGHT = 2160;
@@ -163,12 +163,12 @@ int main() {
   const auto same = [&](size_t first, size_t second) { return (scenes[first] == scenes[second]) ? "same" : "differ"; };
   std::printf("; scene 1 vs 2 %s, 3 vs 4 %s, 4 vs 5 %s, 5 vs 6 %s, 6 vs 7 %s, 7 vs 8 %s; uploaded texel_centre after 4 %.1f, 5 %.1f\n",
               same(1, 2), same(3, 4), same(4, 5), same(5, 6), same(6, 7), same(7, 8), uploaded_centres[4], uploaded_centres[5]);
-  CHECK(held_inputs == std::vector<bool>(HELD_INPUTS.begin(), HELD_INPUTS.end()));
+  CHECK("P3", held_inputs == std::vector<bool>(HELD_INPUTS.begin(), HELD_INPUTS.end()));
   // Must differ (the controls: the stub's bounce reaches the scene, each look a held call repeats is its own).
-  CHECK(scenes[2] != scenes[1] && scenes[5] != scenes[4] && scenes[7] != scenes[6]);
-  CHECK(scenes[4] == scenes[3] && scenes[6] == scenes[5] && scenes[8] == scenes[7]);
-  CHECK(uploaded_centres[4] == 0.f && uploaded_centres[5] == 1.f);
-  CHECK(device->GetDeviceRemovedReason() == S_OK);
+  CHECK("P3", scenes[2] != scenes[1] && scenes[5] != scenes[4] && scenes[7] != scenes[6]);
+  CHECK("P3", scenes[4] == scenes[3] && scenes[6] == scenes[5] && scenes[8] == scenes[7]);
+  CHECK("P3", uploaded_centres[4] == 0.f && uploaded_centres[5] == 1.f);
+  CHECK("debug", device->GetDeviceRemovedReason() == S_OK);
   if (info_queue != nullptr) {
     uint64_t messages = 0;
     for (UINT64 index = 0; index < info_queue->GetNumStoredMessages(); ++index) {
@@ -181,7 +181,7 @@ int main() {
       std::printf("  debug layer (severity %d, id %d): %.*s\n", static_cast<int>(message->Severity), static_cast<int>(message->ID),
                   static_cast<int>(message->DescriptionByteLength), message->pDescription);
     }
-    CHECK(messages == 0);
+    CHECK("debug", messages == 0);
   }
   bounce::Release();
   if (failures != 0) {

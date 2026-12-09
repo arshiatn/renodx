@@ -198,11 +198,11 @@ struct PreparedTarget {
   ComPtr<ID3D11ShaderResourceView> srv;  // every level
 };
 
-// The picture line's readout (test only: RENODX_TW_BOUNCE_STEP=1, read once; d_r907_1209 10.6): the light after each
-// apply reduced on the GPU (a mip chain's 1 x 1 level: its mean, box-filtered) into a 1 x 1 staging copy a frame, read a
-// frame later (Update: no stall) into a ring with the frame's held bit (rt_core TraceLightBounce `held`), then a window
-// of lines around each held frame (rt_core logs each hold with its calls since the sky: the dwell), at most
-// STEP_WINDOWS.
+// The picture line's readout (test only: RENODX_TW_BOUNCE_STEP=1, read once; d_r907_1209 10.6 / 10.13; Attila's alone:
+// light_bounce_step): the light after each apply summed on the GPU over STEP_TILE x STEP_TILE tiles in 32-bit float into
+// a staging copy a frame, read a frame later (Update: no stall) and added in double (the exact mean: its step no longer
+// the light format's) into a ring with the frame's held bit (rt_core TraceLightBounce `held`), then a window of lines
+// around each held frame (rt_core logs each hold with its calls since the sky: the dwell), at most STEP_WINDOWS.
 static const bool step_readout = [] {
   std::array<char, 2> value = {};
   return GetEnvironmentVariableA("RENODX_TW_BOUNCE_STEP", value.data(), static_cast<DWORD>(value.size())) == 1 && value[0] == '1';
@@ -211,6 +211,10 @@ constexpr uint64_t STEP_BEFORE = 120;
 constexpr uint64_t STEP_AFTER = 60;
 constexpr size_t STEP_RING = 192;
 constexpr uint32_t STEP_WINDOWS = 4;
+constexpr UINT STEP_TILE = 64;  // light_bounce_step's: 16 x 16 threads, 4 x 4 texels each
+// The mean's step, relative to it: a tile's sum rounds 24 times at 2^-24 (16 adds in a thread, 8 tree levels; the
+// double sum after adds no more), far above one texel's own quantum over the texel count (ours, from the shader).
+constexpr double STEP_RELATIVE = 24.0 / 16777216.0;
 struct StepMean {
   uint64_t frame = UINT64_MAX;
   std::array<double, 3> mean = {};
@@ -266,10 +270,10 @@ struct DeviceObjects {
   uint64_t held_frame = UINT64_MAX;
   float held_texel_centre = 0.f;
   bool held_sh = false;
-  // The readout's (step_readout): the light's mip chain, its 1 x 1 level's staging copies (even and odd frames) and the
+  // The readout's (step_readout): the light's tile sums, their shader, their staging copies (even and odd frames) and the
   // frame each holds.
-  ComPtr<ID3D11Texture2D> step_mips;
-  ComPtr<ID3D11ShaderResourceView> step_mips_srv;
+  ComPtr<ID3D11Texture2D> step_sums;
+  ComPtr<ID3D11ComputeShader> step_reduce;
   std::array<ComPtr<ID3D11Texture2D>, 2> step_copies;
   std::array<uint64_t, 2> step_copied = {UINT64_MAX, UINT64_MAX};
 };
@@ -286,7 +290,7 @@ struct Runtime {
   bool directional = false;
   DeviceObjects objects;
   // The readout's (step_readout): the light's means, the held frame whose window is due, the windows logged, and
-  // whether it stopped (STEP_WINDOWS logged, or the light's format refused).
+  // whether it stopped (STEP_WINDOWS logged, or the light or its objects refused).
   std::array<StepMean, STEP_RING> step_means = {};
   uint64_t step_held = UINT64_MAX;
   uint64_t step_logged_held = UINT64_MAX;
@@ -370,8 +374,8 @@ inline bool Prepare(ID3D11DeviceContext* context, ID3D11Device* device, const D3
   objects.history_sh = {};
   objects.denoised_sh = {};
   objects.sh_traced = false;
-  objects.step_mips.Reset();
-  objects.step_mips_srv.Reset();
+  objects.step_sums.Reset();
+  objects.step_reduce.Reset();
   objects.step_copies = {};
   objects.traced_rays = false;
   objects.light_desc = light_desc;
@@ -841,47 +845,68 @@ constexpr auto OnSunDraw = []<typename T, typename Context>(
       const pass_timing::OwnPass mark(native, APPLY_NAMES[msaa ? (runtime.apply_per_pixel ? 2 : 1) : 0][sh ? 1 : 0], pass_timing::Stage::PIXEL);
       frame_history::DrawAgain(native, command.arguments);
     }
+#if __has_include(<embed/light_bounce_step.h>)
     if (internal::step_readout && !runtime.step_done) {
       ComPtr<ID3D11Texture2D>& step_copy = objects.step_copies[runtime.frame & 1];
-      if (msaa || (light_view.Format != DXGI_FORMAT_R11G11B10_FLOAT && light_view.Format != DXGI_FORMAT_R16G16B16A16_FLOAT)) {
-        renodx::utils::log::w("[Total War] Light Bounce step: the light is not a single-sampled R11G11B10 or R16G16B16A16 float (",
-                              static_cast<int>(light_view.Format), ", ", light_desc.SampleDesc.Count, " samples): no readout.");
-        runtime.step_done = true;
-      } else {
-        if (!objects.step_mips) {
-          D3D11_TEXTURE2D_DESC mips = light_desc;
-          mips.MipLevels = 0;
-          mips.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
-          mips.MiscFlags = D3D11_RESOURCE_MISC_GENERATE_MIPS;
-          const D3D11_SHADER_RESOURCE_VIEW_DESC mips_view = {.Format = light_view.Format, .ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D,
-                                                             .Texture2D = {.MipLevels = UINT_MAX}};
-          if (FAILED(device->CreateTexture2D(&mips, nullptr, objects.step_mips.GetAddressOf()))
-              || FAILED(device->CreateShaderResourceView(objects.step_mips.Get(), &mips_view, objects.step_mips_srv.GetAddressOf()))) {
-            renodx::utils::log::w("[Total War] Light Bounce step: could not make its mip chain: no readout.");
-            runtime.step_done = true;
-            objects.step_mips.Reset();
-          }
-        }
-        if (objects.step_mips && !step_copy) {
-          D3D11_TEXTURE2D_DESC staging = light_desc;
-          staging.Width = 1;
-          staging.Height = 1;
-          staging.Usage = D3D11_USAGE_STAGING;
-          staging.BindFlags = 0;
-          staging.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
-          staging.MiscFlags = 0;
-          device->CreateTexture2D(&staging, nullptr, step_copy.GetAddressOf());
-        }
-        if (objects.step_mips && step_copy) {
-          D3D11_TEXTURE2D_DESC mips = {};
-          objects.step_mips->GetDesc(&mips);
-          native->CopySubresourceRegion(objects.step_mips.Get(), 0, 0, 0, 0, light_texture.Get(), 0, nullptr);
-          native->GenerateMips(objects.step_mips_srv.Get());
-          native->CopySubresourceRegion(step_copy.Get(), 0, 0, 0, 0, objects.step_mips.Get(), mips.MipLevels - 1, nullptr);
-          objects.step_copied[runtime.frame & 1] = runtime.frame;
+      const UINT tiles_wide = (light_desc.Width + internal::STEP_TILE - 1) / internal::STEP_TILE;
+      const UINT tiles_high = (light_desc.Height + internal::STEP_TILE - 1) / internal::STEP_TILE;
+      if (!objects.step_sums) {
+        const D3D11_TEXTURE2D_DESC sums = {.Width = tiles_wide, .Height = tiles_high, .MipLevels = 1, .ArraySize = 1,
+                                           .Format = DXGI_FORMAT_R32G32B32A32_FLOAT, .SampleDesc = {.Count = 1},
+                                           .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_UNORDERED_ACCESS};
+        if (SUCCEEDED(device->CreateTexture2D(&sums, nullptr, objects.step_sums.GetAddressOf()))
+            && SUCCEEDED(device->CreateComputeShader(__light_bounce_step.data(), __light_bounce_step.size(), nullptr,
+                                                     objects.step_reduce.GetAddressOf()))) {
+          renodx::utils::log::i(std::format("[Total War] Light Bounce step: the mean of {} x {} texels (format {}) from {} x {}"
+                                            " tiles' 32-bit sums added in double: step {:.3g} x the mean.",
+                                            light_desc.Width, light_desc.Height, static_cast<int>(light_view.Format),
+                                            tiles_wide, tiles_high, internal::STEP_RELATIVE));
+        } else {
+          objects.step_sums.Reset();
         }
       }
+      if (objects.step_sums && !step_copy) {
+        D3D11_TEXTURE2D_DESC staging = {};
+        objects.step_sums->GetDesc(&staging);
+        staging.Usage = D3D11_USAGE_STAGING;
+        staging.BindFlags = 0;
+        staging.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+        device->CreateTexture2D(&staging, nullptr, step_copy.GetAddressOf());
+      }
+      // Each frame's views (test only): the light's, read where the game left it, and the sums'.
+      ComPtr<ID3D11ShaderResourceView> light_read;
+      ComPtr<ID3D11UnorderedAccessView> sums_write;
+      const D3D11_SHADER_RESOURCE_VIEW_DESC light_read_desc = {.Format = light_view.Format, .ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D,
+                                                               .Texture2D = {.MipLevels = 1}};
+      if (msaa || !step_copy
+          || FAILED(device->CreateShaderResourceView(light_texture.Get(), &light_read_desc, light_read.GetAddressOf()))
+          || FAILED(device->CreateUnorderedAccessView(objects.step_sums.Get(), nullptr, sums_write.GetAddressOf()))) {
+        renodx::utils::log::w("[Total War] Light Bounce step: no readout (", light_desc.SampleDesc.Count, " samples, bind flags ",
+                              light_desc.BindFlags, ", format ", static_cast<int>(light_view.Format), ", its objects ",
+                              (step_copy ? "made" : "not made"), ").");
+        runtime.step_done = true;
+      } else {
+        // The light is the game's target: off the output stage while the compute stage reads it, then back.
+        ComPtr<ID3D11ComputeShader> game_compute;
+        native->CSGetShader(game_compute.GetAddressOf(), nullptr, nullptr);
+        ComPtr<ID3D11ShaderResourceView> game_compute_view;
+        native->CSGetShaderResources(0, 1, game_compute_view.GetAddressOf());
+        ComPtr<ID3D11UnorderedAccessView> game_compute_write;
+        native->CSGetUnorderedAccessViews(0, 1, game_compute_write.GetAddressOf());
+        native->OMSetRenderTargets(0, nullptr, nullptr);
+        native->CSSetShader(objects.step_reduce.Get(), nullptr, 0);
+        native->CSSetShaderResources(0, 1, light_read.GetAddressOf());
+        native->CSSetUnorderedAccessViews(0, 1, sums_write.GetAddressOf(), nullptr);
+        native->Dispatch(tiles_wide, tiles_high, 1);
+        native->CSSetShader(game_compute.Get(), nullptr, 0);
+        native->CSSetShaderResources(0, 1, game_compute_view.GetAddressOf());
+        native->CSSetUnorderedAccessViews(0, 1, game_compute_write.GetAddressOf(), nullptr);
+        native->OMSetRenderTargets(static_cast<UINT>(game_target_pointers.size()), game_target_pointers.data(), game_depth.Get());
+        native->CopyResource(step_copy.Get(), objects.step_sums.Get());
+        objects.step_copied[runtime.frame & 1] = runtime.frame;
+      }
     }
+#endif
 
     native->PSSetShader(game_shader.Get(), nullptr, 0);
     native->PSSetShaderResources(internal::VIEWS_SLOT, internal::VIEW_COUNT, game_views.data());
@@ -947,8 +972,8 @@ inline void Update(reshade::api::swapchain* swapchain, const Sliders& sliders) {
   internal::runtime.directional = internal::DIRECTIONAL_BUILT && (sliders.directional != 0.f);
   // Ray Reconstruction or NRD denoises it (the bounce's resolve over frames stays: its texels are coarser).
   internal::runtime.denoise = (sliders.denoise != 0.f) && !dlaa_bridge::bridge.reconstructing && !dlaa_bridge::bridge.nrd_bounce;
-  // The readout (step_readout): the frame before's 1 x 1 mean (done on the GPU by now) into the ring; STEP_AFTER frames
-  // after a held one, its window logged.
+  // The readout (step_readout): the frame before's tile sums (done on the GPU by now) added in double over its texels
+  // into the ring; STEP_AFTER frames after a held one, its window logged (9 digits: finer than STEP_RELATIVE).
   if (auto& objects = internal::runtime.objects; internal::step_readout && !internal::runtime.step_done && objects.device) {
     auto& runtime = internal::runtime;
     const uint64_t frame = runtime.frame - 1;
@@ -961,23 +986,24 @@ inline void Update(reshade::api::swapchain* swapchain, const Sliders& sliders) {
     D3D11_MAPPED_SUBRESOURCE mapped = {};
     if (step_copy != nullptr && objects.step_copied[frame & 1] == frame
         && SUCCEEDED(immediate->Map(step_copy, 0, D3D11_MAP_READ, 0, &mapped))) {
-      // Each channel's value from its bits: 5 exponent bits over `mantissa` bits (R11G11B10's and half's; no sign: light).
-      const auto small_float = [](uint32_t bits, int mantissa) {
-        const uint32_t exponent = bits >> mantissa;
-        const auto fraction = static_cast<float>(bits & ((1u << mantissa) - 1u)) / static_cast<float>(1u << mantissa);
-        return (exponent == 0u) ? std::ldexp(fraction, -14) : std::ldexp(1.f + fraction, static_cast<int>(exponent) - 15);
-      };
+      D3D11_TEXTURE2D_DESC sums = {};
+      step_copy->GetDesc(&sums);
       std::array<double, 3> mean = {};
-      if (objects.light_view_format == DXGI_FORMAT_R11G11B10_FLOAT) {
-        uint32_t texel = 0;
-        std::memcpy(&texel, mapped.pData, sizeof(texel));
-        mean = {small_float(texel & 0x7FFu, 6), small_float((texel >> 11) & 0x7FFu, 6), small_float(texel >> 22, 5)};
-      } else {
-        std::array<uint16_t, 4> texel = {};
-        std::memcpy(texel.data(), mapped.pData, sizeof(texel));
-        for (size_t channel = 0; channel < 3; ++channel) mean[channel] = small_float(texel[channel] & 0x7FFFu, 10);
+      for (UINT y = 0; y < sums.Height; ++y) {
+        const auto* row = static_cast<const uint8_t*>(mapped.pData) + (static_cast<size_t>(y) * mapped.RowPitch);
+        for (UINT x = 0; x < sums.Width; ++x) {
+          std::array<float, 4> tile = {};
+          std::memcpy(tile.data(), row + (static_cast<size_t>(x) * sizeof(tile)), sizeof(tile));
+          for (size_t channel = 0; channel < mean.size(); ++channel) {
+            mean[channel] += tile[channel];
+          }
+        }
       }
       immediate->Unmap(step_copy, 0);
+      const double texels = static_cast<double>(objects.light_desc.Width) * static_cast<double>(objects.light_desc.Height);
+      for (double& channel : mean) {
+        channel /= texels;
+      }
       runtime.step_means[frame % internal::STEP_RING] = {
           .frame = frame,
           .mean = mean,
@@ -988,7 +1014,7 @@ inline void Update(reshade::api::swapchain* swapchain, const Sliders& sliders) {
       renodx::utils::log::i("[Total War] Light Bounce step: window ", runtime.step_windows + 1, ", held frame ", runtime.step_held, ".");
       for (uint64_t at = runtime.step_held - internal::STEP_BEFORE; at <= runtime.step_held + internal::STEP_AFTER; ++at) {
         if (const internal::StepMean& step = runtime.step_means[at % internal::STEP_RING]; step.frame == at) {
-          renodx::utils::log::i(std::format("[Total War] Light Bounce step: {} {:.6f} {:.6f} {:.6f} held {}",
+          renodx::utils::log::i(std::format("[Total War] Light Bounce step: {} {:.9g} {:.9g} {:.9g} held {}",
                                             static_cast<int64_t>(at - runtime.step_held), step.mean[0], step.mean[1],
                                             step.mean[2], step.held ? 1 : 0));
         }
@@ -997,8 +1023,8 @@ inline void Update(reshade::api::swapchain* swapchain, const Sliders& sliders) {
       runtime.step_held = UINT64_MAX;
       if (++runtime.step_windows == internal::STEP_WINDOWS) {
         runtime.step_done = true;
-        objects.step_mips.Reset();
-        objects.step_mips_srv.Reset();
+        objects.step_sums.Reset();
+        objects.step_reduce.Reset();
         objects.step_copies = {};
       }
     }

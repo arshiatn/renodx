@@ -1,9 +1,12 @@
 # twattila/rt_core.hpp's kept Light Bounce (tests.cpp: R-052, d_r052_1207 and its fix round r052c_1207) and its held one
 # (R-907, d_r907_1209 section 10; tests_ryse.cpp: Ryse's caller): the static bars (B7, R-907's pins, the helper's
 # PATH_KEEP_LIGHT pinned to dlaa_bridge.h's PATH_KEEP_LIGHT_FRAMES), then the tests on the GPU at 4K under a SHARED ticket
-# of tools\tw's GPU lock (-Warp: WARP, no ticket). -Mutants: each mutant applied to a copy of src in the test folder (the
-# worktree is never written), its static bars and its exe's run; every one must fail. -Only M1,M2,...: those mutants
-# alone (chunks: the src copy, about 77 MB, is made again on every -Mutants run).
+# of tools\tw's GPU lock (-Warp: WARP, no ticket), with RENODX_TW_BOUNCE_STEP=1 (P4, the readout). -Mutants: each mutant
+# applied to a copy of src in the test folder (the worktree is never written), its static bars and its exe's run; each
+# must fail with a FAIL line naming one of its Kills bars (the tests' CHECKs and the static bars name theirs), else NOT
+# KILLED; one that does not build is BUILD FAILED; either fails the run. -Only M1,M2,...: those mutants alone (chunks:
+# the src copy, about 77 MB, is made again on every -Mutants run). The controls C1 (does not build) and C2 (M24 meant
+# for P3 alone) run only when -Only names them, and each must fail the run.
 # Needs a twattila build's include folder (rt_scene.hpp's embedded shaders): -Include, by default build\twattila.include
 # (the x64 build's; the x86 test takes the same byte arrays); and for tests_ryse.exe (amd64 only) Ryse's, -RyseInclude,
 # by default build\rysesonofrome.include. Test programs only in the maintainer's excluded folder.
@@ -106,17 +109,17 @@ $mutantList = @(
   @{ Name = 'M9b'; File = 'twattila\rt_core.hpp'; Kills = 'B5 B8'
      Old = "internal::RaysBounceLately();`n  internal::PublishAmbientReplaced();"; New = 'internal::RaysBounceLately();' },
   @{ Name = 'M9c'; File = 'twattila\rt_core.hpp'; Kills = 'B8'; Old = "!hold;`n  PublishAmbientReplaced();"; New = '!hold;' },
-  @{ Name = 'M10'; File = 'twattila\light_bounce.hpp'; Kills = 'part 2, B7'
+  @{ Name = 'M10'; File = 'twattila\light_bounce.hpp'; Kills = 'P2 B7'
      Old = "  objects.traced_rays = false;`n  objects.light_desc = light_desc;"; New = '  objects.light_desc = light_desc;' },
   @{ Name = 'M11'; File = 'twattila\rt_core.hpp'; Kills = 'B9'
      Old = "      runtime.applied_bounce_frame = runtime.frame;`n    }"; New = "      runtime.applied_bounce_frame = runtime.frame;`n      runtime.bounced_frame = runtime.frame;`n    }" },
   @{ Name = 'M12'; File = 'twattila\rt_core.hpp'; Kills = 'B2 B3'; Old = ' || runtime.bounce_size != std::array{width, height}'; New = '' },
   @{ Name = 'M13'; File = 'twattila\rt_core.hpp'; Kills = 'B2 B3'; Old = ' || runtime.bounce_scale != scale) {'; New = ') {' },
-  @{ Name = 'M14'; File = 'twattila\light_bounce.hpp'; Kills = 'part 2'; Old = 'objects.traced_rays = rays;'; New = 'objects.traced_rays = true;' },
+  @{ Name = 'M14'; File = 'twattila\light_bounce.hpp'; Kills = 'P2'; Old = 'objects.traced_rays = rays;'; New = 'objects.traced_rays = true;' },
   @{ Name = 'M15'; File = 'twattila\rt_core.hpp'; Kills = 'B1 B2 B10'
      Old = 'return runtime.applied_bounce_frame != UINT64_MAX && runtime.applied_bounce_frame + 1 >= runtime.frame;'
      New = 'return runtime.bounced_frame != UINT64_MAX && runtime.bounced_frame + 1 >= runtime.frame;' },
-  @{ Name = 'M16'; File = 'twattila\rt_core.hpp'; Kills = 'H1 R1 R3 B7'
+  @{ Name = 'M16'; File = 'twattila\rt_core.hpp'; Kills = 'R1 R3 B7'
      Old = 'return runtime.paths_replace;'; New = 'return runtime.settings.path_ambient && runtime.path_ambient_on && RaysBounceLately();' },
   @{ Name = 'M17'; File = 'twattila\rt_core.hpp'; Kills = 'H1 R1 R3'
      Old = "runtime.path_ambient_on`n                    && (plain_resolves == UINT64_MAX || plain_resolves >= HELD_AFTER_SKY_FRAMES);"
@@ -153,18 +156,24 @@ $mutantList = @(
      Old = 'const size_t shown_index = (shows_held ? previous_index : objects.history_index);'; New = 'const size_t shown_index = objects.history_index;' },
   @{ Name = 'M33'; File = 'rysesonofrome\light_bounce.hpp'; Exe = 'tests_ryse.cpp'; Kills = 'P3'
      Old = "    settings.texel_centre = shown_texel_centre;`n"; New = '' },
-  @{ Name = 'M34'; File = 'rysesonofrome\light_bounce.hpp'; Exe = 'tests_ryse.cpp'; Kills = 'P3, static'
+  @{ Name = 'M34'; File = 'rysesonofrome\light_bounce.hpp'; Exe = 'tests_ryse.cpp'; Kills = 'P3 R-907'
      Old = "  objects.history_shown = true;`n"; New = '' },
-  @{ Name = 'M35'; File = 'twattila\rt_core.hpp'; Kills = 'H1 (S20 / S21: +1567, +1665)'
+  @{ Name = 'M35'; File = 'twattila\rt_core.hpp'; Kills = 'H1'  # S20 / S21: +1567, +1665
      Old = '++runtime.plain_resolves;'; New = 'runtime.plain_resolves += runtime.frame - runtime.bounce_call_frame;' },
   @{ Name = 'M36'; File = 'twattila\rt_core.hpp'; Kills = 'R2 R5'
-     Old = '(runtime.path_ambient_on ? dlaa_bridge::RT_PATH_AMBIENT : 0u)'; New = '(runtime.paths_replace ? dlaa_bridge::RT_PATH_AMBIENT : 0u)' }
+     Old = '(runtime.path_ambient_on ? dlaa_bridge::RT_PATH_AMBIENT : 0u)'; New = '(runtime.paths_replace ? dlaa_bridge::RT_PATH_AMBIENT : 0u)' },
+  # The controls (only by -Only; each must fail the run): C1 does not build (BUILD FAILED), C2 dies on H1 alone (NOT KILLED).
+  @{ Name = 'C1'; File = 'twattila\light_bounce.hpp'; Kills = 'P4'; Control = $true
+     Old = 'constexpr uint32_t STEP_WINDOWS = 4;'; New = 'constexpr uint32_t STEP_WINDOWS = ;' },
+  @{ Name = 'C2'; File = 'twattila\rt_core.hpp'; Kills = 'P3'; Control = $true; Old = 'HELD_AFTER_SKY_FRAMES = 15;'; New = 'HELD_AFTER_SKY_FRAMES = 14;' }
 )
 if ($Only.Count -ne 0) {
   $Only = @($Only | ForEach-Object { $_ -split ',' } | Where-Object { $_ })
   $unknown = @($Only | Where-Object { $_ -notin $mutantList.Name })
   if ($unknown.Count -ne 0) { throw "-Only: no mutant $($unknown -join ', ')" }
   $mutantList = @($mutantList | Where-Object { $_.Name -in $Only })
+} else {
+  $mutantList = @($mutantList | Where-Object { -not $_.Control })
 }
 
 $runs = @(@{ Name = 'test'; Exe = (Join-Path $OutDir 'bounce_kept.exe'); Static = @() })
@@ -209,35 +218,45 @@ if (-not $Warp) {
   $env:RENODX_TW_TEST_WARP = '1'
 }
 if ($DebugLayer) { $env:RENODX_TW_TEST_DEBUG = '1' }
+$env:RENODX_TW_BOUNCE_STEP = '1'
 $failed = $false
 try {
   foreach ($run in $runs) {
     Write-Host "== $($run.Name) $(if ($run.Exe) { Split-Path -Leaf $run.Exe })"
     $code = 1
+    $output = @()
     if ($run.Exe) {
       $started = Get-Date
-      & $run.Exe | Out-Host
+      $output = @(& $run.Exe)
       $code = $LASTEXITCODE
+      $output | Out-Host
       Start-Sleep -Seconds 2  # the driver's event written after the program ended
       $driver = @(Get-WinEvent -FilterHashtable @{ LogName = 'System'; StartTime = $started.AddSeconds(-1) } -ErrorAction SilentlyContinue |
                   Where-Object { $_.ProviderName -eq 'nvlddmkm' -or ($_.ProviderName -eq 'Display' -and $_.Id -eq 4101) })
       $driver | ForEach-Object { Write-Host "FAIL display driver event $($_.ProviderName) $($_.Id) at $($_.TimeCreated.ToString('HH:mm:ss.fff')): $(($_.Properties | ForEach-Object { $_.Value }) -join ' | ')" }
       if ($driver.Count -ne 0) { $code = 1; if ($run.Name -ne 'test') { $failed = $true } }
-    } else {
-      Write-Host 'did not build'
     }
     $run.Static | ForEach-Object { Write-Host "FAIL $_" }
+    # The bars its FAIL lines name: the tests' "FAIL <bar> line N" and the static bars' first word.
+    $named = @(@($output) + @($run.Static | ForEach-Object { "FAIL $_" }) | ForEach-Object { if ("$_" -match '^FAIL (\S+)') { $Matches[1] } })
+    $meant = @("$($run.Kills)" -split '\s+' | Where-Object { $_ })
     if ($run.Name -eq 'test') {
       if ($code -ne 0) { $failed = $true }
+    } elseif (-not $run.Exe) {
+      Write-Host "MUTANT $($run.Name) BUILD FAILED (not killed; meant for $($run.Kills))"
+      $failed = $true
     } elseif ($code -eq 0 -and $run.Static.Count -eq 0) {
       Write-Host "MUTANT $($run.Name) SURVIVED (meant for $($run.Kills))"
       $failed = $true
+    } elseif (@($named | Where-Object { $_ -in $meant }).Count -eq 0) {
+      Write-Host "MUTANT $($run.Name) NOT KILLED by name (exit $code; its FAIL lines name $(($named | Select-Object -Unique) -join ' '), meant for $($run.Kills))"
+      $failed = $true
     } else {
-      Write-Host "MUTANT $($run.Name) KILLED (exit $code, static bars failed $($run.Static.Count); meant for $($run.Kills))"
+      Write-Host "MUTANT $($run.Name) KILLED (exit $code, static bars failed $($run.Static.Count); named $((@($named | Where-Object { $_ -in $meant }) | Select-Object -Unique) -join ' '); meant for $($run.Kills))"
     }
   }
 } finally {
-  Remove-Item Env:\RENODX_TW_TEST_DEBUG -ErrorAction SilentlyContinue
+  Remove-Item Env:\RENODX_TW_TEST_DEBUG, Env:\RENODX_TW_BOUNCE_STEP -ErrorAction SilentlyContinue
   if ($Warp) { Remove-Item Env:\RENODX_TW_TEST_WARP -ErrorAction SilentlyContinue } else { Exit-GpuLock -Record $record }
 }
 if ($failed) { throw 'Bounce kept tests failed' }

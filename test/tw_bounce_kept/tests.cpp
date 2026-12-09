@@ -33,6 +33,8 @@
 // bounce-less on this flat G-buffer, given content and shown by a non-standard draw first), with must-differ controls;
 // the frame after a held one's non-standard draw on the resolve's own output.
 // Part 3 (P3, Ryse's caller): tests_ryse.cpp.
+// Part 4 (P4, r907fx): the RENODX_TW_BOUNCE_STEP readout's mean against the light's own on an R11G11B10 checkerboard.
+// Every CHECK names its bar (run.ps1 kills a mutant only by a FAIL line naming one of its Kills bars).
 #include <windows.h>
 
 #include <DirectXPackedVector.h>
@@ -70,7 +72,7 @@ namespace core = twattila::rt_scene::internal;
 namespace bounce = twattila::light_bounce;
 
 int failures = 0;
-#define CHECK(x) do { if (!(x)) { std::printf("FAIL line %d: %s\n", __LINE__, #x); ++failures; } } while (false)
+#define CHECK(bar, x) do { if (!(x)) { std::printf("FAIL %s line %d: %s\n", bar, __LINE__, #x); ++failures; } } while (false)
 
 constexpr uint64_t LAST = 1699;
 constexpr UINT RENDER_WIDTH = 3840;
@@ -159,7 +161,7 @@ int main() {
     const HRESULT removed = device->GetDeviceRemovedReason();
     std::printf("  %s: GPU drained 0x%08X, device removed reason 0x%08X\n", part, static_cast<uint32_t>(drained),
                 static_cast<uint32_t>(removed));
-    CHECK(drained == S_OK && removed == S_OK);
+    CHECK("debug", drained == S_OK && removed == S_OK);
     if (info_queue == nullptr) return;
     uint64_t messages = 0;
     for (UINT64 index = 0; index < info_queue->GetNumStoredMessages(); ++index) {
@@ -174,7 +176,7 @@ int main() {
     }
     info_queue->ClearStoredMessages();
     std::printf("  %s: debug layer corruptions / errors / warnings %llu\n", part, messages);
-    CHECK(messages == 0);
+    CHECK("debug", messages == 0);
   };
   ComPtr<ID3D11Device5> device5;
   if (FAILED(device.As(&device5))) {
@@ -299,7 +301,7 @@ int main() {
       Row& row = rows[frame];
       {
         const std::unique_lock lock(core::runtime.mutex);
-        CHECK(core::runtime.frame == frame);
+        CHECK("plan", core::runtime.frame == frame);
         if (!no_rays.contains(frame)) core::runtime.traced_frame = frame;  // as Trace would
         row.pre = core::PathsReplaceAmbientNow();
         row.old_pre = settings.path_ambient && core::runtime.path_ambient_on && core::runtime.bounced_frame != UINT64_MAX
@@ -416,7 +418,7 @@ int main() {
     if (row.held) held.insert(frame);
     if (row.post != row.pre) {
       post_not_pre.insert(frame);
-      CHECK(row.post);
+      CHECK("R1", row.post);
     }
     if (row.call && row.live != row.post) live_not_post.insert(frame);
     if (row.pre && !row.post) pre_not_post.insert(frame);
@@ -430,27 +432,27 @@ int main() {
     if (frame > 151 && !row.pre) game.insert(frame);
     if (row.lately != row.old_lately) {
       lately_differs.insert(frame);
-      CHECK(row.lately);
+      CHECK("B10", row.lately);
     }
     if (row.a == POISON) ++poison_seen;
     if (row.ssao_out != row.pre || row.replaced != row.pre) ++one_window_off;
   }
-  CHECK(core::PATHS_KEPT_FRAMES == 1);  // the bars below are these values'; re-derive them with them
-  CHECK(core::HELD_AFTER_SKY_FRAMES == 15);
+  CHECK("B2", core::PATHS_KEPT_FRAMES == 1);  // the bars below are these values'; re-derive them with them
+  CHECK("H1", core::HELD_AFTER_SKY_FRAMES == 15);
   std::printf("Part 1 (PATHS_KEPT_FRAMES %llu, HELD_AFTER_SKY_FRAMES %llu):\n", core::PATHS_KEPT_FRAMES, core::HELD_AFTER_SKY_FRAMES);
   const std::set<uint64_t> expected_held = {151, 470, 521, 600, 800, 1365};
   Print("H1 held", held);
-  CHECK(held == expected_held);
+  CHECK("H1", held == expected_held);
   Print("R1 R_post off R_pre", post_not_pre);
   Print("R1 CONTROL the old live expression off R_post", live_not_post);
-  CHECK(post_not_pre == (std::set<uint64_t>{302, 353, 404, 541, 546, 901, 913, 970, 1070, 1170, 1264, 1466, 1567, 1665}));
-  CHECK(live_not_post == (std::set<uint64_t>{151, 470, 521, 600, 799, 800, 1365}));
+  CHECK("R1", post_not_pre == (std::set<uint64_t>{302, 353, 404, 541, 546, 901, 913, 970, 1070, 1170, 1264, 1466, 1567, 1665}));
+  CHECK("R1", live_not_post == (std::set<uint64_t>{151, 470, 521, 600, 799, 800, 1365}));
   std::printf("  R2 requests whose RT_PATH_AMBIENT is not path_ambient_on: %llu\n", request_mismatches);
   Print("R2 CONTROL sky requests with R_pre false", sky_not_pre);
-  CHECK(request_mismatches == 0);
+  CHECK("R2", request_mismatches == 0);
   std::set<uint64_t> expected_sky_not_pre = Frames({{352, 353}, {402, 404}, {452, 470}, {799, 800}, {912, 913}, {1452, 1466}, {1566, 1567}, {1664, 1665}});
   expected_sky_not_pre.insert({151, 302, 521, 541, 546, 600, 901, 970, 1070, 1170, 1264, 1365});
-  CHECK(sky_not_pre == expected_sky_not_pre && sky_not_pre.size() == 59);
+  CHECK("R2", sky_not_pre == expected_sky_not_pre && sky_not_pre.size() == 59);
 
   // R3: the 0.95 resolve (light_bounce_resolve.hlsli:90-104) over the rows, one texel, in units of the plain bounce P = 1
   // (the paths' sky S = 1 + 0.5; the screen-space raw P; a kept one the last traced raw). A cleared history takes the raw
@@ -536,81 +538,80 @@ int main() {
       std::printf("    %llu: first %+.3f (today %+.3f), later %+.3f (today %+.3f)\n", frame, fix[frame][1], today[frame][1],
                   fix[frame][2], today[frame][2]);
     }
-    CHECK(differs[0].empty() && differs[1] == expected_held && differs[2] == expected_later);
-    CHECK(worse.empty() && brighter_first.empty() && new_flashes.empty());
-    CHECK(control == expected_held);
+    CHECK("R3", differs[0].empty() && differs[1] == expected_held && differs[2] == expected_later);
+    CHECK("R3", worse.empty() && brighter_first.empty() && new_flashes.empty());
+    CHECK("R3", control == expected_held);
   }
 
   std::printf("  R4 902 a %.0f, 912 a %.0f, 971 R_pre %d\n", at(902).a, at(912).a, at(971).pre ? 1 : 0);
-  CHECK(at(902).a == 901.f && at(912).a == -1.f && at(971).pre);
+  CHECK("R4", at(902).a == 901.f && at(912).a == -1.f && at(971).pre);
   for (const uint64_t frame : {913, 970, 1070, 1170, 1264, 1466, 1567, 1665}) {
     const Row& row = at(frame);
     std::printf("  R4 %llu: traced %d, sky request %d, R_pre %d, held %d\n", static_cast<uint64_t>(frame),
                 row.a == static_cast<float>(frame) ? 1 : 0, row.request, row.pre ? 1 : 0, row.held ? 1 : 0);
-    CHECK(row.a == static_cast<float>(frame) && row.request == 1 && !row.pre && !row.held);
+    CHECK("R4", row.a == static_cast<float>(frame) && row.request == 1 && !row.pre && !row.held);
   }
   std::printf("  R5 sky requests %llu\n", sky_requests);
-  CHECK(sky_requests == 1239);
+  CHECK("R5", sky_requests == 1239);
 
   Print("B1 frames' violations", b1_violations);
   Print("B1 CONTROL (the old window) violations", old_violations);
   const auto control_s1_s3 = std::ranges::count_if(old_violations, [](uint64_t frame) { return frame <= 352; });
   std::printf("  B1 frames %zu; CONTROL %lld in S1-S3, %zu in all\n", b1_frames.size(), static_cast<long long>(control_s1_s3),
               old_violations.size());
-  CHECK(b1_frames.size() == 1178 && b1_violations.empty());
-  CHECK(control_s1_s3 == 4 && old_violations == (std::set<uint64_t>{200, 250, 300, 350, 400, 450, 902, 910, 914, 916, 918, 1450}));
+  CHECK("B1", b1_frames.size() == 1178 && b1_violations.empty());
+  CHECK("B1", control_s1_s3 == 4 && old_violations == (std::set<uint64_t>{200, 250, 300, 350, 400, 450, 902, 910, 914, 916, 918, 1450}));
   Print("B2 kept", kept);
   Print("B2 not kept", not_kept);
   std::set<uint64_t> expected_kept = Frames({{300, 301}, {350, 351}, {400, 401}, {450, 451}, {910, 911}, {1450, 1451}});
   expected_kept.insert({200, 250, 902, 914, 916, 918});
-  CHECK(kept == expected_kept && kept.size() == 18);
+  CHECK("B2", kept == expected_kept && kept.size() == 18);
   for (const uint64_t frame : kept) {
-    CHECK(at(frame).a == static_cast<float>(at(frame).bounced));
+    CHECK("B2", at(frame).a == static_cast<float>(at(frame).bounced));
   }
   std::set<uint64_t> expected_not_kept = Frames({{402, 403}, {452, 469}, {1452, 1465}});
   expected_not_kept.insert({352, 520, 540, 545, 570, 799, 900, 912, 1566, 1664});
-  CHECK(not_kept == expected_not_kept && not_kept.size() == 44);
+  CHECK("B2", not_kept == expected_not_kept && not_kept.size() == 44);
   std::printf("  B2 poison seen %llu\n", poison_seen);
-  CHECK(poison_seen == 0);
+  CHECK("B2", poison_seen == 0);
   Print("B3 dark before", dark_before);
   Print("B3 dark after", dark_after);
-  CHECK(pre_not_post.empty());
-  CHECK(dark_before == (std::set<uint64_t>{520, 540, 545, 900}));
-  CHECK(dark_after == dark_before);
+  CHECK("B3", pre_not_post.empty());
+  CHECK("B3", dark_before == (std::set<uint64_t>{520, 540, 545, 900}));
+  CHECK("B3", dark_after == dark_before);
   std::set<uint64_t> expected_game = Frames({{352, 353}, {402, 404}, {452, 470}, {560, 600}, {650, 800}, {912, 913}, {950, 970},
                                              {1050, 1070}, {1150, 1170}, {1250, 1264}, {1350, 1365}, {1452, 1466}, {1551, 1567},
                                              {1651, 1665}});
   expected_game.insert({302, 521, 541, 546, 901});
   std::printf("  B4 the game's ambient after W: %zu frames\n", game.size());
-  CHECK(game == expected_game && game.size() == 364);
+  CHECK("B4", game == expected_game && game.size() == 364);
   std::printf("  B5 frames GameSsaoOut or AmbientReplaced off R_pre: %llu\n", one_window_off);
-  CHECK(one_window_off == 0);
+  CHECK("B5", one_window_off == 0);
   std::printf("  B6 S10: rays %d, applied %llu, bounced %llu\n", at(900).rays ? 1 : 0, at(900).applied, at(900).bounced);
-  CHECK(!at(900).rays && at(900).applied == 899 && at(900).bounced == 899);
+  CHECK("B6", !at(900).rays && at(900).applied == 899 && at(900).bounced == 899);
   std::printf("  B8 published answer mismatches %u (part 1), %u (with part 1b)\n", part1_mismatches, published_mismatches.load());
-  CHECK(published_mismatches.load() == 0);
+  CHECK("B8", published_mismatches.load() == 0);
   std::printf("  B9 frames whose bounced_frame is not the last traced one: %llu\n", b9_violations);
-  CHECK(b9_violations == 0);
+  CHECK("B9", b9_violations == 0);
   Print("B10 RaysBounceLately off the old rule", lately_differs);
-  CHECK(lately_differs == (std::set<uint64_t>{201, 251, 301, 351, 401, 451, 903, 911, 915, 917, 919, 1451}));
+  CHECK("B10", lately_differs == (std::set<uint64_t>{201, 251, 301, 351, 401, 451, 903, 911, 915, 917, 919, 1451}));
 
   // R6, part 1b: the direct callers' request, R_pre and R_post as today's.
   uint64_t direct_request_mismatches = 0;
   uint64_t direct_pre_mismatches = 0;
-  uint64_t direct_held = 0;
   std::set<uint64_t> direct_live_not_post;
   for (uint64_t frame = 1; frame <= LAST; ++frame) {
     const Row& row = direct_rows[frame];
     if (row.request != -1 && (row.request == 1) != row.on_post) ++direct_request_mismatches;
     if (row.pre != row.old_start) ++direct_pre_mismatches;
     if (row.call && row.live != row.post) direct_live_not_post.insert(frame);
-    if (row.held) ++direct_held;
   }
-  std::printf("Part 1b: request mismatches %llu, R_pre off the old frame-start expression %llu, held %llu, B9 %llu\n",
-              direct_request_mismatches, direct_pre_mismatches, direct_held, direct_b9);
+  // (`held` is never written for them: the 6-argument call has none.)
+  std::printf("Part 1b: request mismatches %llu, R_pre off the old frame-start expression %llu, B9 %llu\n",
+              direct_request_mismatches, direct_pre_mismatches, direct_b9);
   Print("R6 R_post off the old live expression", direct_live_not_post);
-  CHECK(direct_request_mismatches == 0 && direct_pre_mismatches == 0 && direct_held == 0);
-  CHECK(direct_live_not_post == (std::set<uint64_t>{799}));
+  CHECK("R6", direct_request_mismatches == 0 && direct_pre_mismatches == 0);
+  CHECK("R6", direct_live_not_post == (std::set<uint64_t>{799}));
   bridge.fence.Reset();
   bridge.rt_light = {};
   bridge.rt_bounce = {};
@@ -653,8 +654,8 @@ int main() {
                                          .BindFlags = D3D11_BIND_CONSTANT_BUFFER};
   const D3D11_SUBRESOURCE_DATA camera_data = {.pSysMem = camera_values.data()};
   ComPtr<ID3D11Buffer> camera;
-  CHECK(SUCCEEDED(device->CreateBuffer(&camera_desc, &camera_data, camera.GetAddressOf())));
-  CHECK(gbuffer[0] && gbuffer[1] && gbuffer[2] && gbuffer[3]);
+  CHECK("setup", SUCCEEDED(device->CreateBuffer(&camera_desc, &camera_data, camera.GetAddressOf())));
+  CHECK("setup", gbuffer[0] && gbuffer[1] && gbuffer[2] && gbuffer[3]);
   const std::array<ID3D11ShaderResourceView*, 4> gbuffer_views = {gbuffer[0].Get(), gbuffer[1].Get(), gbuffer[2].Get(), gbuffer[3].Get()};
   context->PSSetShaderResources(0, 4, gbuffer_views.data());
   context->PSSetConstantBuffers(0, 1, camera.GetAddressOf());
@@ -709,22 +710,27 @@ int main() {
   // add-on's own) and topology, no input layout. Without them the draw had no vertex shader and no topology (the debug
   // layer's errors 341 / 362 / 365), which on the RTX 5090 logged nvlddmkm Event 153 (22:49:07, 22:50:05).
   ComPtr<ID3D11VertexShader> sun_vertex_shader;
-  CHECK(SUCCEEDED(device->CreateVertexShader(__light_bounce_vs.data(), __light_bounce_vs.size(), nullptr,
+  CHECK("setup", SUCCEEDED(device->CreateVertexShader(__light_bounce_vs.data(), __light_bounce_vs.size(), nullptr,
                                              sun_vertex_shader.GetAddressOf())));
   context->VSSetShader(sun_vertex_shader.Get(), nullptr, 0);
   context->IASetInputLayout(nullptr);
   context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-  CHECK(bounce::internal::DIRECTIONAL_BUILT);  // calls 18-20 need Directional Light Bounce's shaders
+  CHECK("setup", bounce::internal::DIRECTIONAL_BUILT);  // calls 18-20 need Directional Light Bounce's shaders
   std::map<uint64_t, uint64_t> lights;
   std::map<uint64_t, float> texel_centres;
   uint64_t other_draw_17 = 0;
   std::map<uint64_t, uint64_t> shown_looks;  // 12's and 19's histories given content, shown by a non-standard draw
+  const auto sun_draw = [&](const bounce::SunDraw* draw) {
+    renodx::utils::command_action::CommandContext<renodx::utils::command_action::DrawArguments> command = {
+        .cmd_list = &commands, .arguments = {.vertex_count = 3, .instance_count = 1}, .callback_data = draw};
+    bounce::OnSunDraw.template operator()<bounce::SunDraw>(command);
+  };
   for (uint64_t call = 1; call <= STUB_ANSWERS.size(); ++call) {
     const UINT width = (call < 5 ? RENDER_WIDTH : 3200);
     const UINT height = (call < 5 ? RENDER_HEIGHT : 1800);
     const ComPtr<ID3D11Texture2D> light = Texture(device.Get(), width, height, D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE);
     const ComPtr<ID3D11RenderTargetView> light_rtv = make_rtv(light.Get());
-    CHECK(light_rtv != nullptr);
+    CHECK("setup", light_rtv != nullptr);
     constexpr std::array<float, 4> GAME_LIGHT = {0.25f, 0.25f, 0.25f, 1.f};
     context->ClearRenderTargetView(light_rtv.Get(), GAME_LIGHT.data());
     auto& light_bounce = bounce::internal::runtime;
@@ -738,11 +744,6 @@ int main() {
     const D3D11_VIEWPORT viewport = {.Width = static_cast<float>(width), .Height = static_cast<float>(height), .MaxDepth = 1.f};
     context->RSSetViewports(1, &viewport);
     context->OMSetRenderTargets(1, light_rtv.GetAddressOf(), nullptr);
-    const auto sun_draw = [&](const bounce::SunDraw* draw) {
-      renodx::utils::command_action::CommandContext<renodx::utils::command_action::DrawArguments> command = {
-          .cmd_list = &commands, .arguments = {.vertex_count = 3, .instance_count = 1}, .callback_data = draw};
-      bounce::OnSunDraw.template operator()<bounce::SunDraw>(command);
-    };
     // 17: a non-standard sun draw before the standard one (the frame after a held one, before its trace).
     if (call == 17) {
       sun_draw(&OTHER_SUN);
@@ -787,19 +788,94 @@ int main() {
               same(lights[13], lights[14]), same(lights[14], lights[15]), same(lights[15], lights[16]),
               same(lights[16], other_draw_17), same(lights[19], shown_looks[19]), same(shown_looks[19], lights[20]),
               texel_centres[13], texel_centres[14]);
-  CHECK(kept_args == std::vector<bool>(KEPT_ARGS.begin(), KEPT_ARGS.end()));
-  CHECK(held_inputs == std::vector<bool>(HELD_INPUTS.begin(), HELD_INPUTS.end()));
+  CHECK("P2", kept_args == std::vector<bool>(KEPT_ARGS.begin(), KEPT_ARGS.end()));
+  CHECK("P2", held_inputs == std::vector<bool>(HELD_INPUTS.begin(), HELD_INPUTS.end()));
   // Must differ (the controls: each look a held call repeats carries a bounce of its own).
-  CHECK(lights[11] != lights[10]);
-  CHECK(shown_looks[12] != lights[12] && lights[14] != lights[13]);
-  CHECK(lights[15] != lights[14]);
-  CHECK(shown_looks[19] != lights[19]);
+  CHECK("P2", lights[11] != lights[10]);
+  CHECK("P2", shown_looks[12] != lights[12] && lights[14] != lights[13]);
+  CHECK("P2", lights[15] != lights[14]);
+  CHECK("P2", shown_looks[19] != lights[19]);
   // The held calls repeat the frame before's look bit-exact.
-  CHECK(lights[13] == shown_looks[12]);
-  CHECK(texel_centres[13] == 0.f && texel_centres[14] == 2.f);
-  CHECK(lights[16] == lights[15]);
-  CHECK(other_draw_17 != lights[16]);
-  CHECK(lights[20] == shown_looks[19]);
+  CHECK("P2", lights[13] == shown_looks[12]);
+  CHECK("P2", texel_centres[13] == 0.f && texel_centres[14] == 2.f);
+  CHECK("P2", lights[16] == lights[15]);
+  CHECK("P2", other_draw_17 != lights[16]);
+  CHECK("P2", lights[20] == shown_looks[19]);
+
+  // Part 4 (P4, the readout: d_r907_1209 10.6 / 10.13, RENODX_TW_BOUNCE_STEP=1 from run.ps1): a 4K R11G11B10 light of
+  // neighbouring values in a checkerboard (1 and 1 + 1/64 in R and G, 1 + 1/32 in B: each 2 x 2 mean falls between two
+  // of the format's steps) through the sun draw (screen-space, the stub off), read a frame later (Update). Its mean
+  // must equal the light's own (read back, added in double) within 4 x STEP_RELATIVE; the old readout (the format's own
+  // 1 x 1 level) was half a step off: 0.8 % in R and G, 1.6 % in B.
+  {
+    CHECK("P4", bounce::internal::step_readout);
+    constexpr uint64_t FRAME = 30;
+    const DirectX::PackedVector::XMFLOAT3PK low(1.f, 1.f, 1.f);
+    const DirectX::PackedVector::XMFLOAT3PK high(1.f + (1.f / 64.f), 1.f + (1.f / 64.f), 1.f + (1.f / 32.f));
+    std::vector<uint32_t> board(size_t{RENDER_WIDTH} * RENDER_HEIGHT);
+    for (UINT y = 0; y < RENDER_HEIGHT; ++y) {
+      for (UINT x = 0; x < RENDER_WIDTH; ++x) {
+        board[(size_t{y} * RENDER_WIDTH) + x] = (((x ^ y) & 1u) != 0u ? high : low).v;
+      }
+    }
+    D3D11_TEXTURE2D_DESC light_desc = {.Width = RENDER_WIDTH, .Height = RENDER_HEIGHT, .MipLevels = 1, .ArraySize = 1,
+                                       .Format = DXGI_FORMAT_R11G11B10_FLOAT, .SampleDesc = {.Count = 1},
+                                       .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE};
+    const D3D11_SUBRESOURCE_DATA board_data = {.pSysMem = board.data(), .SysMemPitch = RENDER_WIDTH * 4};
+    ComPtr<ID3D11Texture2D> light;
+    CHECK("setup", SUCCEEDED(device->CreateTexture2D(&light_desc, &board_data, light.GetAddressOf())));
+    const ComPtr<ID3D11RenderTargetView> light_rtv = make_rtv(light.Get());
+    CHECK("setup", light_rtv != nullptr);
+    auto& light_bounce = bounce::internal::runtime;
+    light_bounce.settings.scale = 2.f;
+    light_bounce.frame = FRAME;
+    light_bounce.display_width = RENDER_WIDTH;
+    light_bounce.display_height = RENDER_HEIGHT;
+    light_bounce.denoise = false;
+    light_bounce.directional = false;
+    const D3D11_VIEWPORT viewport = {.Width = static_cast<float>(RENDER_WIDTH), .Height = static_cast<float>(RENDER_HEIGHT), .MaxDepth = 1.f};
+    context->RSSetViewports(1, &viewport);
+    context->OMSetRenderTargets(1, light_rtv.GetAddressOf(), nullptr);
+    sun_draw(&SUN);
+    context->OMSetRenderTargets(0, nullptr, nullptr);
+    // The light's own mean (after the apply, whatever it added).
+    light_desc.Usage = D3D11_USAGE_STAGING;
+    light_desc.BindFlags = 0;
+    light_desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+    ComPtr<ID3D11Texture2D> light_copy;
+    std::array<double, 3> own = {};
+    D3D11_MAPPED_SUBRESOURCE mapped = {};
+    CHECK("setup", SUCCEEDED(device->CreateTexture2D(&light_desc, nullptr, light_copy.GetAddressOf())));
+    context->CopyResource(light_copy.Get(), light.Get());
+    if (SUCCEEDED(context->Map(light_copy.Get(), 0, D3D11_MAP_READ, 0, &mapped))) {
+      for (UINT y = 0; y < RENDER_HEIGHT; ++y) {
+        const auto* row = static_cast<const uint8_t*>(mapped.pData) + (static_cast<size_t>(y) * mapped.RowPitch);
+        for (UINT x = 0; x < RENDER_WIDTH; ++x) {
+          DirectX::PackedVector::XMFLOAT3PK texel;
+          std::memcpy(&texel.v, row + (size_t{x} * 4), 4);
+          DirectX::XMFLOAT3 value;
+          DirectX::XMStoreFloat3(&value, DirectX::PackedVector::XMLoadFloat3PK(&texel));
+          own[0] += value.x;
+          own[1] += value.y;
+          own[2] += value.z;
+        }
+      }
+      context->Unmap(light_copy.Get(), 0);
+    }
+    for (double& channel : own) {
+      channel /= static_cast<double>(RENDER_WIDTH) * RENDER_HEIGHT;
+    }
+    light_bounce.frame = FRAME + 1;
+    bounce::Update(nullptr, bounce::Sliders{});  // strength 0: no swapchain read; the readout, then its objects let go
+    settle("part 4");
+    const bounce::internal::StepMean& step = light_bounce.step_means[FRAME % bounce::internal::STEP_RING];
+    std::printf("Part 4: the readout's frame %llu, mean %.9f %.9f %.9f; the light's own %.9f %.9f %.9f (step %.3g x the mean)\n",
+                step.frame, step.mean[0], step.mean[1], step.mean[2], own[0], own[1], own[2], bounce::internal::STEP_RELATIVE);
+    CHECK("P4", step.frame == FRAME && own[0] >= 1.0 && own[1] >= 1.0 && own[2] >= 1.0);
+    for (size_t channel = 0; channel < own.size(); ++channel) {
+      CHECK("P4", std::abs(step.mean[channel] - own[channel]) <= 4.0 * bounce::internal::STEP_RELATIVE * own[channel]);
+    }
+  }
 
   if (failures != 0) {
     std::printf("BOUNCE KEPT FAIL (%d)\n", failures);
