@@ -274,12 +274,19 @@ if (Test-Path "$xess\inc\xess\xess_d3d12.h") {
   Copy-Item "$xess\bin\libxess.dll", "$xess\bin\libxess_fg.dll", "$xess\bin\libxell.dll" $out -Force -ErrorAction Stop
 }
 # NVIDIA's NRD (NVIDIA RTX SDKs License, github.com/NVIDIA-RTX/NRD: tag v4.18.0, source only) for the Denoiser setting when it
-# sits built in build\downloads\nrd\NRD: git clone --recursive --branch v4.18.0, then cmake -S . -B _Build -G Ninja
+# sits built in build\downloads\nrd\NRD_lean: git clone --branch v4.18.0, then cmake -S . -B _Build -G Ninja
 # -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_COMPILER=clang-cl -DCMAKE_C_COMPILER=clang-cl -DCMAKE_CXX_FLAGS=-mssse3
 # -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded -DNRD_STATIC_LIBRARY=ON -DNRD_EMBEDS_SPIRV_SHADERS=OFF -DNRD_EMBEDS_DXBC_SHADERS=OFF
-# -DSHADERMAKE_FXC_PATH=<fxc.exe>, cmake --build _Build --target NRD. Its library goes into the helper (else the helper
-# builds without it).
-$nrd = Join-Path $root "build\downloads\nrd\NRD"
+# -DSHADERMAKE_FXC_PATH=<fxc.exe> -DNRD_SUPPORTS_CHECKERBOARD=OFF -DNRD_SUPPORTS_HISTORY_CONFIDENCE=OFF
+# -DNRD_SUPPORTS_DISOCCLUSION_THRESHOLD_MIX=OFF, cmake --build _Build --target NRD. Those three are NVIDIA's own switches
+# (its README: "prefer to disable unused functionality to increase performance") for what the helper never asks: every
+# Reblur / SigmaSettings::checkerboardMode stays OFF, CommonSettings::isHistoryConfidenceAvailable and
+# isDisocclusionThresholdMixAvailable false (no IN_*_CONFIDENCE / IN_DISOCCLUSION_THRESHOLD_MIX). Anti-firefly (REBLUR's
+# default, used) and quad intrinsics stay in. RENODX_TW_NRD_PERFORMANCE_BUILD set: build\downloads\nrd\NRD_lean_perf, the
+# same plus -DREBLUR_PERFORMANCE_MODE=ON (NVIDIA: "better performance and worse image quality"; every REBLUR: AO, Light
+# Bounce, reflections; tests only until ATN picks it). Its library goes into the helper (else the helper builds without it).
+$nrd = Join-Path $root "build\downloads\nrd\$(if ($env:RENODX_TW_NRD_PERFORMANCE_BUILD) { 'NRD_lean_perf' } else { 'NRD_lean' })"
+if (Test-Path "$nrd\_Bin\NRD.lib") { "NRD: $nrd" } else { "NRD: NOT FOUND ($nrd): the helper builds without NRD" }
 $nrd_include = @()
 $nrd_library = @()
 $nrd_signals = @('SUN', 'AMBIENT', 'BOUNCE', 'REFLECT')
