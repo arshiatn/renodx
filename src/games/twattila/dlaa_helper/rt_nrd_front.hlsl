@@ -55,7 +55,7 @@ RWTexture2D<unorm float4> normal_roughness : register(u52);
 RWTexture2D<unorm float> signal : register(u53);
 #endif
 #if defined(NRD_FRONT_SUN) && defined(NRD_FRONT_AMBIENT)
-// Both at once (RENODX_TW_TEST_NRD_ONE_FRONT, R-876 fix 4: rt_nrd_front_SUN_AMBIENT): the AO's inputs beside the sun's,
+// Both at once (R-876: rt_nrd_front_SUN_AMBIENT; RENODX_TW_TEST_NRD_OLD_FRONT: two): the AO's inputs beside the sun's,
 // the same view depth and normal, one dispatch.
 RWTexture2D<unorm float> ambient : register(u1);
 RWTexture2D<float> ambient_view_z : register(u51);

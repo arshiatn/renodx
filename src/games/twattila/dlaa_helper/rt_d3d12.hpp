@@ -10307,12 +10307,13 @@ class RtScene12 {
     bool nrd_sun = false;
     bool nrd_ambient = false;
 #if defined(RENODX_NRD)
-    // Test switches (R-876's arms on one helper): RENODX_TW_TEST_NRD_AO_OFF, no AO denoiser (the ambient keeps the
-    // built-in history; SIGMA alone); RENODX_TW_TEST_NRD_ONE_FRONT, one front dispatch for SIGMA and the AO REBLUR;
-    // RENODX_TW_TEST_NRD_FINISH_VIEW_Z, their finishes' sky from the front's R32F view depth, not the RGBA32F positions.
+    // R-876 (bit-identical, faster): one front dispatch for SIGMA and the AO REBLUR (rt_nrd_front_SUN_AMBIENT), and their
+    // finishes' sky from the front's R32F view depth, not the RGBA32F positions. Test switches (A/B arms on one helper):
+    // RENODX_TW_TEST_NRD_OLD_FRONT / _OLD_FINISH, the two fronts / the positions as before; RENODX_TW_TEST_NRD_AO_OFF, no
+    // AO denoiser (the ambient keeps the built-in history; SIGMA alone).
     static const bool nrd_ao_off = GetEnvironmentVariableW(L"RENODX_TW_TEST_NRD_AO_OFF", nullptr, 0) != 0;
-    static const bool nrd_one_front = GetEnvironmentVariableW(L"RENODX_TW_TEST_NRD_ONE_FRONT", nullptr, 0) != 0;
-    static const bool nrd_finish_view_z = GetEnvironmentVariableW(L"RENODX_TW_TEST_NRD_FINISH_VIEW_Z", nullptr, 0) != 0;
+    static const bool nrd_one_front = GetEnvironmentVariableW(L"RENODX_TW_TEST_NRD_OLD_FRONT", nullptr, 0) == 0;
+    static const bool nrd_finish_view_z = GetEnvironmentVariableW(L"RENODX_TW_TEST_NRD_OLD_FINISH", nullptr, 0) == 0;
     for (NrdSignal* signal : {&nrd_sun_, &nrd_ambient_, &nrd_bounce_, &nrd_reflections_}) {
       if (signal->denoiser && signal->used_frame + NRD_RELEASE_FRAMES < frame) {
         if (!WaitFor(own_value_)) break;
@@ -10354,7 +10355,7 @@ class RtScene12 {
                                                         .CS = {RT_NRD_FRONT_SUN_AMBIENT, sizeof(RT_NRD_FRONT_SUN_AMBIENT)}};
         nrd_front_both_failed_ = FAILED(device_->CreateComputePipelineState(&desc, IID_PPV_ARGS(nrd_front_both_.GetAddressOf())));
         if (nrd_front_both_failed_) {
-          slow_report_ += std::format("{}[TW ray tracing] NRD: the one front's pipeline failed (test): two fronts", slow_report_.empty() ? "" : "\n");
+          slow_report_ += std::format("{}[TW ray tracing] NRD: the one front's pipeline failed: two fronts", slow_report_.empty() ? "" : "\n");
         }
 #if defined(RENODX_RECORDER)
         if (!nrd_front_both_failed_) {
@@ -13162,7 +13163,7 @@ class RtScene12 {
   NrdSignal nrd_ambient_;
   NrdSignal nrd_bounce_;
   NrdSignal nrd_reflections_;
-  // RENODX_TW_TEST_NRD_ONE_FRONT's front for SIGMA and the AO REBLUR at once (rt_nrd_front_SUN_AMBIENT), made at its first use.
+  // The front for SIGMA and the AO REBLUR at once (rt_nrd_front_SUN_AMBIENT; R-876), made at its first use.
   ComPtr<ID3D12PipelineState> nrd_front_both_;
   bool nrd_front_both_failed_ = false;
   ComPtr<ID3D12Resource> nrd_bounce_hit_distance_;

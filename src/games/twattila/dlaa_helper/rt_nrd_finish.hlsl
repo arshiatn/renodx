@@ -14,8 +14,8 @@
 
 Texture2D<float4> denoised : register(t0);
 #if defined(NRD_FINISH_VIEW_Z)
-// RENODX_TW_TEST_NRD_FINISH_VIEW_Z (R-876 fix 3; SUN and AMBIENT): the sky from the front's view depth (R32F; its sky
-// SKY_VIEW_Z, rt_nrd_front.hlsl) instead of the RGBA32F positions, the same pixels.
+// SUN and AMBIENT (R-876; RENODX_TW_TEST_NRD_OLD_FINISH: the positions variant): the sky from the front's view depth
+// (R32F; its sky SKY_VIEW_Z, rt_nrd_front.hlsl) instead of the RGBA32F positions, the same pixels.
 Texture2D<float> view_z : register(t1);
 static const float SKY_VIEW_Z = 1.0e7f;  // rt_nrd_front.hlsl's
 #else

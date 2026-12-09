@@ -292,8 +292,8 @@ if (Test-Path "$nrd\_Bin\NRD.lib") {
     Dxc -nologo -T cs_6_5 -E main -O3 -I "$nrd\Shaders" -D "NRD_FRONT_$signal" -Fh "$out\rt_nrd_front_$signal.h" -Vn "RT_NRD_FRONT_$signal" "$PSScriptRoot\rt_nrd_front.hlsl"
     Dxc -nologo -T cs_6_5 -E main -O3 -I "$nrd\Shaders" -D "NRD_FINISH_$signal" -Fh "$out\rt_nrd_finish_$signal.h" -Vn "RT_NRD_FINISH_$signal" "$PSScriptRoot\rt_nrd_finish.hlsl"
   }
-  # R-876's test switches (rt_d3d12.hpp): RENODX_TW_TEST_NRD_ONE_FRONT's front for SIGMA and the AO REBLUR at once,
-  # RENODX_TW_TEST_NRD_FINISH_VIEW_Z's finishes (the sky from the front's view depth).
+  # R-876 (rt_d3d12.hpp): the front for SIGMA and the AO REBLUR at once, and their finishes with the sky from the front's
+  # view depth (the plain ones above: RENODX_TW_TEST_NRD_OLD_FRONT / _OLD_FINISH).
   Dxc -nologo -T cs_6_5 -E main -O3 -I "$nrd\Shaders" -D NRD_FRONT_SUN -D NRD_FRONT_AMBIENT -Fh "$out\rt_nrd_front_SUN_AMBIENT.h" -Vn RT_NRD_FRONT_SUN_AMBIENT "$PSScriptRoot\rt_nrd_front.hlsl"
   foreach ($signal in 'SUN', 'AMBIENT') {
     Dxc -nologo -T cs_6_5 -E main -O3 -I "$nrd\Shaders" -D "NRD_FINISH_$signal" -D NRD_FINISH_VIEW_Z -Fh "$out\rt_nrd_finish_${signal}_VIEW_Z.h" -Vn "RT_NRD_FINISH_${signal}_VIEW_Z" "$PSScriptRoot\rt_nrd_finish.hlsl"
