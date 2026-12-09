@@ -7015,7 +7015,7 @@ class RtScene12 {
   static constexpr bool REF_CAP_CENSUS_BUILT = false;
 #endif
   static constexpr uint32_t REF_BREAK_SHIFT = 10;  // rt_reference.hlsli REF_BREAK_*: their index in REF_BREAKS ("": none)
-  static constexpr std::array<std::string_view, 6> REF_BREAKS = {"", "nocal", "range_half", "cone2", "onelight", "no_g2g1"};
+  static constexpr std::array<std::string_view, 7> REF_BREAKS = {"", "nocal", "range_half", "cone2", "onelight", "no_g2g1", "uniform"};
   static constexpr uint32_t REF_INSIDE_DARK = 1u << 14;  // rt_reference.hlsli's: REF_INSIDE_MODES's "dark"
   static constexpr std::array<std::string_view, 3> REF_INSIDE_MODES = {"", "count", "dark"};
   static constexpr uint32_t REF_SOURCE_BOUNCE = 0;

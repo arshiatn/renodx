@@ -159,6 +159,8 @@ static const uint REF_BREAK_CONE2 = 3u;       // the sun's disk twice its radius
                                               // lout) twice as wide; in the bounce only at path hits (averages out)
 static const uint REF_BREAK_ONELIGHT = 4u;    // RefLights: the first local light only
 static const uint REF_BREAK_NO_G2G1 = 5u;     // REF_REFLECT: every visible-normal sample above the horizon weighed 1, not G2 / G1
+static const uint REF_BREAK_UNIFORM = 6u;     // RefCosineDirection uniform over the hemisphere, still weighed as
+                                              // cosine-sampled: E[d_n^2] 1/3, not 1/2 (G0 open's sampler control, R-1575)
 // The word's bit 14 (RENODX_TW_REF_INSIDE=dark): a hit inside a solid (RefNearest's `inside`) ends its path with no light;
 // without it inside hits are only counted and lit two-sided as the helper's. ours: the dark rule (reference_suite.md 1.1)
 // holds for scenes wound outward (the analytic harness); a game snapshot's winding is unproven (mirrored or two-sided
@@ -214,6 +216,10 @@ float3 RefCosineDirection(float3 normal, float2 u) {
   float3 tangent;
   float3 bitangent;
   RefBasis(normal, tangent, bitangent);
+  if (RefBreak() == REF_BREAK_UNIFORM) {
+    const float sine = sqrt(max(1.f - u.x * u.x, 0.f));
+    return normalize(tangent * (sine * cos(6.28318531f * u.y)) + bitangent * (sine * sin(6.28318531f * u.y)) + normal * u.x);
+  }
   return normalize(tangent * disk.x + bitangent * disk.y + normal * sqrt(max(1.f - dot(disk, disk), 0.f)));
 }
 
