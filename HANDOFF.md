@@ -1606,7 +1606,7 @@
 - [x] 01:21 R-876 tooling fixed, NOT RUN (r876_1209; s1's bench held the PC): job 8 now on harness 7cd89216 (helper's
   rev, include handler) + the helper's shader tree; dry run exit 0. [ ] coord's waiter (bg brdbu9nrw) starts job 8 when
   the PC is quiet; judge verdict.txt on bars.md.
-- [x] 01:22 R1600 READY (r1600_1208; d_r1600_1208.md 443c08f3): Sol's soldier sort is already a stable radix (the
+- [x] 01:22 R-1600 READY (r1600_1208; d_r1600_1208.md 443c08f3): Sol's soldier sort is already a stable radix (the
   -3..-5 ms/f premise was wrong); soldiers 6.9 of 7.8 ms/f G0 have no route without his code -> Sol note; rigid parts R5
   (4 call windows -> our stable sort, 0 FORMS, -0.25..-0.36 ms/f maxed) + R5b PerfFix's 3 lists (-0.3..-0.45); CPU row
   'Faster Object List Sort (restart)'; code c17 after c16. [ ] r1600_1208s Sonnet High check running. [ ] Fable critic
