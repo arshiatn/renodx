@@ -19,6 +19,8 @@
 // a failure of the test.
 // Controls: every wrong copy of the stub (los_mutants.h) must differ from the game on the input class named for it
 // (INVALID otherwise); a class without a span on the lane path is INVALID, not a pass.
+// The CPU reader (cpu_isa.hpp) is created with the lanes, so its checks are here: its table, its bits against
+// Windows' own answers, and the DLL's init on a copy whose GetEnabledXStateFeatures import is swapped.
 // -bench: the same spans timed (the game's code, ours, the copy that always falls back); a screen on built spans,
 // not the design's TB-1, which needs the trace corpus.
 
@@ -425,6 +427,7 @@ struct Counts {
   uint32_t status_differing = 0;
   uint32_t prediction_wrong = 0;
   uint32_t row_end_wrong = 0;
+  uint32_t row_end_hits = 0;
   uint32_t valid_cells = 0;
   uint32_t visible_cells = 0;
   uint32_t failed_spans = 0;
@@ -440,8 +443,11 @@ void CompareSpan(const Harness& harness, const Scene& scene, const Span& span, b
   const size_t row_start = size_t{span.row} * scene.size;
   const size_t row_bytes = scene.size * sizeof(float);
   const auto read_fixed = [&scene] {
-    std::array<uint8_t, los_lanes::VIEW_BYTES + los_lanes::IMAGE_BYTES + (los_lanes::CAMERA_FLOATS * sizeof(float))>
+    std::array<uint8_t, los_lanes::VIEW_BYTES + los_lanes::IMAGE_BYTES + (los_lanes::CAMERA_FLOATS * sizeof(float))
+                            + (4 * sizeof(float)) + sizeof(uint32_t)>
         bytes = {};
+    std::memcpy(bytes.data() + bytes.size() - (4 * sizeof(float)) - sizeof(uint32_t), scene.plane, 4 * sizeof(float));
+    std::memcpy(bytes.data() + bytes.size() - sizeof(uint32_t), scene.colour, sizeof(uint32_t));
     std::memcpy(bytes.data(), scene.view, los_lanes::VIEW_BYTES);
     std::memcpy(bytes.data() + los_lanes::VIEW_BYTES, scene.image, los_lanes::IMAGE_BYTES);
     std::memcpy(bytes.data() + los_lanes::VIEW_BYTES + los_lanes::IMAGE_BYTES, scene.camera,
@@ -515,6 +521,7 @@ void CompareSpan(const Harness& harness, const Scene& scene, const Span& span, b
     counts->differing += same ? 0 : 1;
     // The lane path's way to the row loop's end hands over rbx, r10d, r12, r13 and r15 (the early return hands
     // over nothing but al).
+    counts->row_end_hits += row_end_capture.count;
     if (row_end_capture.count != 0
         && (row_end_capture.count != 1 || row_end_capture.rbx != SENTINEL_SPAN
             || static_cast<uint32_t>(row_end_capture.r10) != span.row || row_end_capture.r12 != span.row
@@ -626,6 +633,7 @@ void Add(Counts* sum, const Counts& part) {
   sum->status_differing += part.status_differing;
   sum->prediction_wrong += part.prediction_wrong;
   sum->row_end_wrong += part.row_end_wrong;
+  sum->row_end_hits += part.row_end_hits;
   sum->valid_cells += part.valid_cells;
   sum->visible_cells += part.visible_cells;
   sum->failed_spans += part.failed_spans;
@@ -703,9 +711,35 @@ int wmain(int argc, wchar_t** argv) {
   const bool bench = argc > 3 && std::wstring_view(argv[3]) == L"-bench";
   GameImage image;
   if (const int mapped = MapGameElf(argv[2], &image); mapped != 0) return mapped;
-  if (cpu_isa::SupportedIsa(cpu_isa::ReadCpuFeatures()).avx2 != cpu_isa::ISA_USABLE) {
-    std::printf("SKIPPED: this CPU or system has no AVX2, the lanes cannot run here\n");
-    return EXIT_SKIPPED;
+  // The CPU reader (cpu_isa.hpp) against Windows' own answers, before anything stands on it: its three sources bit
+  // for bit (Windows reports a set only with its register state on), and its answer. A reader that disagrees is a
+  // failure; the test is skipped on Windows' word alone, never on the reader's.
+  {
+    const cpu_isa::CpuFeatures features = cpu_isa::ReadCpuFeatures();
+    const uint64_t enabled_state = GetEnabledXStateFeatures();
+    const bool ymm_state = (enabled_state & (XSTATE_MASK_LEGACY_SSE | XSTATE_MASK_AVX))
+                           == (XSTATE_MASK_LEGACY_SSE | XSTATE_MASK_AVX);
+    const bool windows_avx = IsProcessorFeaturePresent(PF_AVX_INSTRUCTIONS_AVAILABLE) != FALSE;
+    const bool windows_avx2 = IsProcessorFeaturePresent(PF_AVX2_INSTRUCTIONS_AVAILABLE) != FALSE;
+    std::printf("cpu reader: max leaf %u, leaf 1 ecx %#x, leaf 7 ebx %#x, state %#llx; Windows: AVX %d, AVX2 %d, state "
+                "%#llx\n",
+                features.max_leaf, features.leaf1_ecx, features.leaf7_ebx, features.enabled_state, windows_avx,
+                windows_avx2, enabled_state);
+    Expect(features.enabled_state == enabled_state && features.max_leaf >= 1
+               && (!ymm_state
+                   || (((features.leaf1_ecx & cpu_isa::LEAF1_ECX_AVX) != 0) == windows_avx
+                       && (features.max_leaf >= 7 && (features.leaf7_ebx & cpu_isa::LEAF7_EBX_AVX2) != 0) == windows_avx2))
+               && (cpu_isa::SupportedIsa(features).avx2 == cpu_isa::ISA_USABLE) == (ymm_state && windows_avx && windows_avx2),
+           "C-G: the CPU reader's bits and its answer are Windows' own (IsProcessorFeaturePresent, "
+           "GetEnabledXStateFeatures)");
+    if (failures != 0) {
+      std::printf("FAIL: %d checks, %d failure(s)\n", checks, failures);
+      return failures;
+    }
+    if (!(ymm_state && windows_avx && windows_avx2)) {
+      std::printf("SKIPPED: Windows reports no usable AVX2 here, the lanes cannot run\n");
+      return EXIT_SKIPPED;
+    }
   }
   char exe_dir[MAX_PATH];
   GetModuleFileNameA(nullptr, exe_dir, MAX_PATH);
@@ -744,6 +778,17 @@ int wmain(int argc, wchar_t** argv) {
                                 .enabled_state = YMM_STATE}).avx2 == cpu_isa::ISA_NO_CPU_BIT);
     static_assert(SupportedIsa({.max_leaf = 7, .leaf1_ecx = FULL.leaf1_ecx, .leaf7_ebx = FULL.leaf7_ebx,
                                 .enabled_state = XSTATE_MASK_LEGACY_SSE}).avx2 == cpu_isa::ISA_NO_SYSTEM_STATE);
+    static_assert(SupportedIsa({.max_leaf = 7, .leaf1_ecx = FULL.leaf1_ecx, .leaf7_ebx = FULL.leaf7_ebx,
+                                .enabled_state = XSTATE_MASK_AVX}).avx2 == cpu_isa::ISA_NO_SYSTEM_STATE,
+                  "the AVX state without the SSE state is not enough");
+    static_assert(SupportedIsa({.max_leaf = 7, .leaf1_ecx = FULL.leaf1_ecx, .leaf7_ebx = FULL.leaf7_ebx,
+                                .enabled_state = 0}).avx2 == cpu_isa::ISA_NO_SYSTEM_STATE);
+    static_assert(SupportedIsa({.max_leaf = 7, .leaf1_ecx = FULL.leaf1_ecx, .leaf7_ebx = FULL.leaf7_ebx,
+                                .enabled_state = 0xe7}).avx2 == cpu_isa::ISA_USABLE,
+                  "with the AVX-512 states on as well");
+    static_assert(SupportedIsa({.max_leaf = 7, .leaf1_ecx = ~FULL.leaf1_ecx, .leaf7_ebx = ~FULL.leaf7_ebx,
+                                .enabled_state = 0xe7}).avx2 == cpu_isa::ISA_NO_CPU_BIT,
+                  "every other CPU bit is not the two");
     static_assert(SupportedIsa({}).avx2 == cpu_isa::ISA_NO_CPU_BIT);
     static_assert(!cpu_isa::IsaRowFor(cpu_isa::ISA_NO_CPU_BIT).shown);
     static_assert(cpu_isa::IsaRowFor(cpu_isa::ISA_NO_SYSTEM_STATE).shown
@@ -806,6 +851,20 @@ int wmain(int argc, wchar_t** argv) {
     los_lanes::Install(api, los_lanes::LANES, &placement);
     Expect(!placement.in && lines_with("was not written") == 1 && site_is_games(),
            "T-1d: the loader says written and writes nothing: one line, the site the game's");
+    // The other lie: written, and the answer is "refused". The site's bytes decide: the check runs and the step is in.
+    {
+      LoaderApi contrary = api;
+      contrary.patch = [](uintptr_t address, const uint8_t* expect, const uint8_t* bytes, size_t len) noexcept {
+        FakePatch(address, expect, bytes, len);
+        return 0;
+      };
+      clear_log();
+      los_lanes::Install(contrary, los_lanes::LANES, &placement);
+      Expect(placement.in && lines_with("los stub at") == 1 && log_lines.size() == 1 && !site_is_games(),
+             "T-1d: the loader writes and says refused: the site is ours, checked and tracked");
+      SetSite({.ours = placement.written}, false);
+      placement = {};
+    }
     // T-1e's control: a stub whose fold takes s on equal fails the placement check on its built-in +0 / -0 tie, and
     // the site's bytes go back.
     const auto fold_equal = std::ranges::find(LOS_MUTANTS, std::string_view("FOLD_EQUAL"), &LosMutant::name);
@@ -814,6 +873,64 @@ int wmain(int argc, wchar_t** argv) {
     Expect(!placement.in && lines_with("the placement check failed") == 1 && lines_with("put back") == 1
                && site_is_games(),
            "T-1e: the fold-on-equal copy fails the placement check, the site's bytes go back");
+    // The check masks the exceptions for its own length: with one unmasked on this thread the stub would leave
+    // every span to the game's loop and the check would pass on any stub.
+    clear_log();
+    _mm_setcsr(MXCSR_MASKED & ~0x200u);
+    los_lanes::Install(api, fold_equal->stub, &placement);
+    const uint32_t control_behind = _mm_getcsr() & MXCSR_CONTROL;
+    _mm_setcsr(MXCSR_MASKED);
+    Expect(!placement.in && lines_with("the placement check failed") == 1 && site_is_games()
+               && control_behind == ((MXCSR_MASKED & ~0x200u) & MXCSR_CONTROL),
+           "T-1e: the same with an exception unmasked on the thread: the check still runs the lanes, MXCSR as it was");
+    // The failed copy and a put-back the loader refuses (its second call): our jump stays, its slot leads to the
+    // site's own two branches, and the site then runs the game's loop.
+    clear_log();
+    failing_patch_calls = 2;
+    los_lanes::Install(api, fold_equal->stub, &placement);
+    {
+      int32_t displacement = 0;
+      std::memcpy(&displacement, at(los_lanes::SITE + 2), sizeof(displacement));
+      const uint8_t* slot_target = nullptr;
+      std::memcpy(&slot_target, at(los_lanes::SITE + los_lanes::SITE_JUMP_END + displacement), sizeof(slot_target));
+      const bool site_only = !site_is_games() && *at(los_lanes::SITE) == 0xff
+                             && std::memcmp(slot_target, los_lanes::SITE_ONLY.data(), los_lanes::SITE_ONLY.size()) == 0;
+      Expect(!placement.in && lines_with("could not be put back, its jump now leads to the game's own loop") == 1
+                 && log_lines.size() == 1 && site_only,
+             "T-1e: the failed copy whose put-back is refused: the slot at the site's own two branches, one line");
+      if (site_only) {
+        // The tie span the copy fails on, through the site as it is now and through the game's bytes.
+        std::array<uint8_t, los_lanes::SITE_BYTES.size()> jump = {};
+        std::memcpy(jump.data(), at(los_lanes::SITE), jump.size());
+        enter = reinterpret_cast<los_lanes::EnterFn>(
+            const_cast<uint8_t*>(slot_target) - los_lanes::SITE_ONLY_OFFSET + los_lanes::ENTER_OFFSET);
+        Scene scene = MakeScene(128, true);
+        Random random;
+        uint32_t same = 0;
+        for (uint32_t repeat = 0; repeat < 16; ++repeat) {
+          SetCamera(scene, ((repeat % 2 == 0) ? FAMILY_ZERO_TIE : FAMILY_REGULAR), &random);
+          FillDepth(&scene, repeat % 5, &random);
+          Span span = DrawSpan(scene, FAMILY_REGULAR, 1 + (repeat % 2), &random);
+          span.options = OPTION_SETS[repeat % OPTION_SETS.size()];
+          const Outcome ours = RunSpan(scene, span);
+          const std::vector<float> our_depth(scene.depth, scene.depth + (size_t{scene.size} * scene.size));
+          const std::vector<uint32_t> our_pixels(scene.pixels, scene.pixels + (size_t{scene.size} * scene.size));
+          std::ranges::copy(scene.depth_before, scene.depth);
+          std::ranges::copy(scene.pixels_before, scene.pixels);
+          SetSite({.ours = jump}, false);
+          const Outcome game = RunSpan(scene, span);
+          SetSite({.ours = jump}, true);
+          same += (!ours.faulted && !game.faulted && ours.returned == game.returned
+                   && std::memcmp(our_depth.data(), scene.depth, our_depth.size() * sizeof(float)) == 0
+                   && std::memcmp(our_pixels.data(), scene.pixels, our_pixels.size() * sizeof(uint32_t)) == 0)
+                      ? 1
+                      : 0;
+        }
+        Expect(same == 16, "T-1e: through that slot the site runs the game's loop (16 spans, the tie among them)");
+        enter = nullptr;
+      }
+      SetSite({}, false);
+    }
     const auto always_fallback = std::ranges::find(LOS_MUTANTS, std::string_view("ALWAYS_FALLBACK"), &LosMutant::name);
     clear_log();
     los_lanes::Install(api, always_fallback->stub, &placement);
@@ -873,7 +990,7 @@ int wmain(int argc, wchar_t** argv) {
     *at(0x6ed38c) ^= 1;
     los_lanes::RecheckAtGameStart(api, &started);
     *at(0x6ed38c) ^= 1;
-    Expect(!started.in && lines_with("could not be put back") == 1 && loader_sites.empty()
+    Expect(!started.in && lines_with("are no longer ours, left") == 1 && loader_sites.empty()
                && *at(los_lanes::SITE + 6) == 0xcc,
            "T-1d (i): a held byte changed and the site no longer ours: nothing written, one line");
     std::memcpy(at(los_lanes::SITE), los_lanes::SITE_BYTES.data(), los_lanes::SITE_BYTES.size());
@@ -998,7 +1115,7 @@ int wmain(int argc, wchar_t** argv) {
                        && std::ranges::all_of(sweep.by_length, class_valid)
                        && std::ranges::all_of(sweep.by_family, class_valid)
                        && std::ranges::all_of(sweep.by_layout, class_valid) && class_valid(sweep.full_width_1024)
-                       && class_valid(sweep.buffer_edges);
+                       && class_valid(sweep.buffer_edges) && sweep.total.row_end_hits != 0;
   // And the coverage the families are for.
   classes_valid = classes_valid && sweep.total.visible_cells != 0 && sweep.total.status_compared != 0
                   && sweep.by_family[FAMILY_MIXED].failed_spans != 0 && sweep.by_family[FAMILY_MIXED].valid_cells != 0
@@ -1018,7 +1135,7 @@ int wmain(int argc, wchar_t** argv) {
     Counts counts;
   };
   std::array<Trigger, 4> triggers = {{{.name = "spans of 1 and 2 cells"},
-                                      {.name = "an unmasked exception bit"},
+                                      {.name = "an unmasked exception bit (5 of the 6)"},
                                       {.name = "another image type"},
                                       {.name = "a view of 1025"}}};
   const auto run_triggers = [&] {
@@ -1039,9 +1156,10 @@ int wmain(int argc, wchar_t** argv) {
       Span narrow = span;
       narrow.end_cell = narrow.first_cell + 1 + (repeat % 2);
       CompareSpan(harness, scene, narrow, false, &triggers[0].counts);
-      // Zero-divide or invalid unmasked: no regular corner raises either, so the game's code does not trap.
+      // Invalid, denormal, zero-divide, overflow or underflow unmasked: no regular corner raises any of them, so
+      // the game's code does not trap. (Precision is below: nearly every corner is inexact.)
       Span unmasked = span;
-      unmasked.control = MXCSR_MASKED & ~(((repeat & 1) != 0) ? 0x200u : 0x80u);
+      unmasked.control = MXCSR_MASKED & ~(0x80u << (repeat % 5));
       CompareSpan(harness, scene, unmasked, false, &triggers[1].counts);
       // Another type's table with the game's own set-pixel in its slot; the stub reads the type only when it may
       // have to set a pixel (the early return off).
@@ -1061,6 +1179,30 @@ int wmain(int argc, wchar_t** argv) {
     }
   };
   run_triggers();
+  // The sixth mask bit, precision: the game's own loop traps on an inexact corner, so the span cannot be compared.
+  // The stub must hand it to the game's loop before it computes anything: the fault then comes behind the
+  // fallback's counting thunk (a lane that ran would trap inside the stub, with the count at 0).
+  {
+    Random random;
+    Scene& scene = scenes[2][0];
+    uint32_t handed_over = 0;
+    for (uint32_t repeat = 0; repeat < 16; ++repeat) {
+      SetCamera(scene, FAMILY_REGULAR, &random);
+      FillDepth(&scene, 0, &random);
+      Span span = DrawSpan(scene, FAMILY_REGULAR, 1 + (repeat % 2), &random);
+      span.control = MXCSR_MASKED & ~0x1000u;
+      SetSite(harness, true);
+      fallback_count = 0;
+      const Outcome ours = RunSpan(scene, span);
+      SetSite(harness, false);
+      handed_over += (ours.faulted && fallback_count == 1) ? 1 : 0;
+      std::ranges::copy(scene.depth_before, scene.depth);
+      std::ranges::copy(scene.pixels_before, scene.pixels);
+    }
+    std::printf("  precision unmasked: %u of 16 spans handed to the game's loop before a lane ran\n", handed_over);
+    Expect(handed_over == 16, "T-1b trigger, precision unmasked: the game's loop gets the span (and traps as it does "
+                              "without us)");
+  }
   for (const Trigger& trigger : triggers) {
     PrintCounts(trigger.name, trigger.counts);
     char what[160];
@@ -1087,10 +1229,22 @@ int wmain(int argc, wchar_t** argv) {
     const char* named_class = nullptr;
     uint32_t (*kills)(const Sweep&, std::span<const Trigger>) = nullptr;
   };
+  // A copy with one wrong operation: regular corners differ, and nothing else is broken (no fault, the row end's
+  // registers right, and no difference where no corner is valid: a copy that is wrong wholesale differs there too).
   static constexpr auto ANY = [](const Sweep& s, std::span<const Trigger>) {
-    return s.by_family[FAMILY_REGULAR].differing;
+    return (s.total.faulted == 0 && s.total.row_end_wrong == 0 && s.by_family[FAMILY_EDGE_ON].differing == 0)
+               ? s.by_family[FAMILY_REGULAR].differing
+               : 0u;
   };
-  const std::array<Kill, 14> kills = {{
+  const std::array<Kill, 18> kills = {{
+      {.name = "NO_TYPE_TEST", .named_class = "the image-type trigger: spans on the lane path",
+       .kills = [](const Sweep&, std::span<const Trigger> t) { return t[2].counts.lane; }},
+      {.name = "NO_SIZE_TEST", .named_class = "the size-1025 trigger: spans on the lane path",
+       .kills = [](const Sweep&, std::span<const Trigger> t) { return t[3].counts.lane; }},
+      {.name = "NO_SHORT_TEST", .named_class = "the 1-and-2-cell trigger: spans on the lane path",
+       .kills = [](const Sweep&, std::span<const Trigger> t) { return t[0].counts.lane; }},
+      {.name = "NO_ROW_END_RESTORE", .named_class = "the registers handed to the row loop's end",
+       .kills = [](const Sweep& s, std::span<const Trigger>) { return s.total.row_end_wrong; }},
       {.name = "FMA", .named_class = "regular corners", .kills = ANY},
       {.name = "RCP", .named_class = "regular corners", .kills = ANY},
       {.name = "FOLD_EQUAL", .named_class = "the +0 / -0 tie",
@@ -1178,17 +1332,32 @@ int wmain(int argc, wchar_t** argv) {
       uint32_t changed;            // one bit of this byte is not the game's (0: none)
       const char* line;            // the step's one line at init (nullptr: none)
       bool in;
+      DWORD64 (WINAPI* xstate)();  // the copy's GetEnabledXStateFeatures (nullptr: kernel32's)
+      bool page_full;              // the loader's page holds what the default case took and no 15 bytes more
     };
+    // C-I: the DLL's own init asks the reader, and the reader asks Windows: with Windows' answer swapped in the
+    // copy's import table the step follows it.
     const DllCase cases[] = {
-        {L"default", nullptr, nullptr, nullptr, true, 0, "line of sight lanes: off", false},
-        {L"key_0", L"0", nullptr, nullptr, true, 0, "line of sight lanes: off", false},
+        {L"default", nullptr, nullptr, nullptr, true, 0, "line of sight lanes: off (LineOfSightLanes 0)", false},
+        {L"key_0", L"0", nullptr, nullptr, true, 0, "line of sight lanes: off (LineOfSightLanes 0)", false},
         {L"key_1", L"1", nullptr, nullptr, true, 0, "los stub at", true},
-        {L"avx2_0", L"1", L"0", nullptr, true, 0, "line of sight lanes: no AVX2", false},
-        {L"game_code_0", L"1", nullptr, L"0", true, 0, "line of sight lanes: off", false},
-        {L"row_0", L"1", nullptr, nullptr, false, 0, nullptr, false},
+        {L"avx2_0", L"1", L"0", nullptr, true, 0, "line of sight lanes: off (GameCodeAvx2 0)", false},
+        {L"game_code_0", L"1", nullptr, L"0", true, 0, "line of sight lanes: off (FasterGameCpuCode 0)", false},
+        {L"row_0", L"1", nullptr, nullptr, false, 0, "line of sight lanes: off (the game code row is not in)", false},
         {L"held_byte", L"1", nullptr, nullptr, true, los_lanes::HELD[0].lo, "is not the game's (ranges", false},
         {L"site_byte", L"1", nullptr, nullptr, true, los_lanes::SITE + 2, "is not the game's, left out", false},
+        {.folder = L"xstate_3", .lanes = L"1", .row = true,
+         .line = "line of sight lanes: off (Windows keeps the AVX register state off)",
+         .xstate = []() -> DWORD64 { return XSTATE_MASK_LEGACY; }},
+        {.folder = L"xstate_avx_alone", .lanes = L"1", .row = true,
+         .line = "line of sight lanes: off (Windows keeps the AVX register state off)",
+         .xstate = []() -> DWORD64 { return XSTATE_MASK_LEGACY_FLOATING_POINT | XSTATE_MASK_AVX; }},
+        {.folder = L"xstate_7", .lanes = L"1", .row = true, .line = "los stub at", .in = true,
+         .xstate = []() -> DWORD64 { return XSTATE_MASK_LEGACY | XSTATE_MASK_AVX; }},
+        {.folder = L"page_full", .lanes = L"1", .row = true, .line = "no code near the game for its slot",
+         .page_full = true},
     };
+    size_t default_near_bytes = 0;
     const auto los_lines = [&] { return lines_with("line of sight lanes") + lines_with("los stub at"); };
     uint32_t default_rows = 0;
     ptrdiff_t default_other_lines = 0;
@@ -1211,8 +1380,24 @@ int wmain(int argc, wchar_t** argv) {
       if (plugin.init == nullptr) continue;
       clear_log();
       char what[200];
+      if (dll_case.xstate != nullptr) {
+        std::snprintf(what, sizeof(what), "C-I, the DLL, case %ls: the copy imports GetEnabledXStateFeatures",
+                      dll_case.folder);
+        Expect(SwapImport(plugin, "GetEnabledXStateFeatures", reinterpret_cast<void*>(dll_case.xstate)), what);
+      }
+      const size_t near_at_start = near_code_used;
+      if (dll_case.page_full) {
+        near_code_used = (32 * LOADER_NEAR_CODE_BYTES) - default_near_bytes - 8;
+      }
       std::snprintf(what, sizeof(what), "T-1d, the DLL, case %ls: init accepts the game", dll_case.folder);
       Expect(plugin.init(&api) == 0, what);
+      if (dll_case.page_full) {
+        std::snprintf(what, sizeof(what), "T-1d (h), the DLL: every other step got its code memory (%zu bytes, as the "
+                                           "default case)",
+                      default_near_bytes);
+        Expect(near_code_used == (32 * LOADER_NEAR_CODE_BYTES) - 8 && default_near_bytes != 0, what);
+        near_code_used = near_at_start + default_near_bytes;
+      }
       const uint32_t rows = plugin.block->rows_applied;
       const ptrdiff_t init_lines = static_cast<ptrdiff_t>(log_lines.size());
       const ptrdiff_t init_los_lines = los_lines();
@@ -1241,6 +1426,7 @@ int wmain(int argc, wchar_t** argv) {
                "T-1d, the DLL: the site's slot points at the generated stub");
       }
       if (dll_case.lanes == nullptr) {
+        default_near_bytes = near_code_used - near_at_start;
         default_rows = rows;
         default_other_lines = init_lines - init_los_lines;
         Expect((rows & RowBit(ROW_GAME_CODE)) != 0, "T-1d, the DLL: the game code row is in on this image");

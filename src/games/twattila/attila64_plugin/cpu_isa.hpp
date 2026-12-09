@@ -64,7 +64,8 @@ inline constexpr uint32_t LEAF7_EBX_AVX2 = 1u << 5;
 }
 
 // How an instruction-set row of the add-on's CPU page shows for a state: hidden where the CPU lacks the set, shown
-// greyed with the tooltip where Windows keeps it off, else shown and enabled.
+// greyed with the tooltip where Windows keeps it off, else shown and enabled. No caller yet: the rule lands with the
+// reader, its caller is the add-on's AVX2 Game Code row.
 struct IsaRow {
   bool shown = false;
   bool enabled = false;

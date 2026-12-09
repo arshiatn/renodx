@@ -439,6 +439,35 @@ static Plugin LoadPlugin(const wchar_t* dll_path) {
   return plugin;
 }
 
+// One kernel32 import of a loaded copy of the plugin pointed at `stand_in`: the copy's import address table holds
+// kernel32's function, as the loader resolved it. False when the copy does not import it.
+static bool SwapImport(const Plugin& plugin, const char* name, void* stand_in) {
+  HMODULE module = nullptr;
+  if (GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                         reinterpret_cast<LPCWSTR>(plugin.init), &module)
+      == FALSE) {
+    return false;
+  }
+  auto* image = reinterpret_cast<uint8_t*>(module);
+  const auto* headers =
+      reinterpret_cast<const IMAGE_NT_HEADERS*>(image + reinterpret_cast<const IMAGE_DOS_HEADER*>(image)->e_lfanew);
+  const IMAGE_DATA_DIRECTORY& imports = headers->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_IMPORT];
+  const auto resolved = reinterpret_cast<uintptr_t>(GetProcAddress(GetModuleHandleW(L"kernel32.dll"), name));
+  bool swapped = false;
+  for (const auto* library = reinterpret_cast<const IMAGE_IMPORT_DESCRIPTOR*>(image + imports.VirtualAddress);
+       resolved != 0 && library->Name != 0; ++library) {
+    for (auto* entry = reinterpret_cast<uintptr_t*>(image + library->FirstThunk); *entry != 0; ++entry) {
+      if (*entry != resolved) continue;
+      DWORD protection = 0;
+      VirtualProtect(entry, sizeof(*entry), PAGE_READWRITE, &protection);
+      *entry = reinterpret_cast<uintptr_t>(stand_in);
+      VirtualProtect(entry, sizeof(*entry), protection, &protection);
+      swapped = true;
+    }
+  }
+  return swapped;
+}
+
 // The rows whose hand-made stubs stand on held game code (sites.h HELD_RANGES): the game code row and the sprite
 // shadows row.
 inline constexpr uint32_t HELD_ROWS = [] {

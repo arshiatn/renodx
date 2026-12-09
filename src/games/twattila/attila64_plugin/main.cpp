@@ -1075,14 +1075,26 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
     }
   }
   // The line-of-sight lanes (los_lanes.hpp): a site of its own behind the game code row, which is final here. It
-  // refuses no row and nothing of a row is put back for it: left out, the game's own cell loop runs.
-  if ((block.rows_applied & RowBit(ROW_GAME_CODE)) != 0) {
-    if (!game_code_wanted || values_int(INI_LOS_LANES, LOS_LANES_DEFAULT) == 0) {
-      loader->log("renodx_attila64: line of sight lanes: off (LineOfSightLanes or FasterGameCpuCode 0), site not "
-                  "written");
-    } else if (values_int(INI_GAME_CODE_AVX2, GAME_CODE_AVX2_DEFAULT) == 0
-               || cpu_isa::SupportedIsa(cpu_isa::ReadCpuFeatures()).avx2 != cpu_isa::ISA_USABLE) {
-      loader->log("renodx_attila64: line of sight lanes: no AVX2 (or GameCodeAvx2 0), site not written");
+  // refuses no row and nothing of a row is put back for it: left out, the game's own cell loop runs. The CPU is asked
+  // only when the keys want the lanes.
+  if (const bool lanes_wanted = values_int(INI_LOS_LANES, LOS_LANES_DEFAULT) != 0;
+      lanes_wanted || (block.rows_applied & RowBit(ROW_GAME_CODE)) != 0) {
+    const char* off = nullptr;
+    if (!lanes_wanted) {
+      off = "LineOfSightLanes 0";
+    } else if ((block.rows_applied & RowBit(ROW_GAME_CODE)) == 0) {
+      off = "the game code row is not in";
+    } else if (!game_code_wanted) {
+      off = "FasterGameCpuCode 0";
+    } else if (values_int(INI_GAME_CODE_AVX2, GAME_CODE_AVX2_DEFAULT) == 0) {
+      off = "GameCodeAvx2 0";
+    } else if (const cpu_isa::IsaState avx2 = cpu_isa::SupportedIsa(cpu_isa::ReadCpuFeatures()).avx2;
+               avx2 != cpu_isa::ISA_USABLE) {
+      off = ((avx2 == cpu_isa::ISA_NO_SYSTEM_STATE) ? "Windows keeps the AVX register state off"
+                                                    : "this CPU has no AVX2");
+    }
+    if (off != nullptr) {
+      loader->log("renodx_attila64: line of sight lanes: off (%s), site not written", off);
     } else {
       los_lanes::Install(*api, los_lanes::LANES, &los_placement);
     }
