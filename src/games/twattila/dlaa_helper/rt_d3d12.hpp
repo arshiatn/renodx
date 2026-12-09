@@ -4475,8 +4475,9 @@ class RtScene12 {
       }
     }
     // The GPU harness's RENODX_TW_TEST_BAD_LIST: the third trace's list refused at its Close (Record) as an invalid
-    // call makes it. R-721: the invalid call itself (an out-of-bounds copy) was undefined behaviour the driver did not
-    // survive (Record's next call on that list faulted in nvwgf2umx).
+    // call makes it, beside a device call the runtime refuses (the debug layer's message). R-721: an invalid call in the
+    // list itself (an out-of-bounds copy) was undefined behaviour the driver did not survive (Record's next call on that
+    // list faulted in nvwgf2umx).
     test_bad_list_ = reset && test_traces == 3 && GetEnvironmentVariableW(L"RENODX_TW_TEST_BAD_LIST", nullptr, 0) != 0;
     const bool recorded = reset && Record(shared, version, cluster_data, slot_index, &slot);
     if (!recorded) slot.capture_keys.clear();
@@ -10861,6 +10862,12 @@ class RtScene12 {
     Resolve(list, slot_index);
     HRESULT closed = list->Close();
     if (test_bad_list_) {
+      // An invalid call the runtime refuses before the driver (a 0-byte buffer; no resource asked back, so nothing is
+      // made), so RENODX_TW_D3D12_DEBUG's drain after Record has a message to log: the GPU harness's control that the
+      // debug layer's lines reach the helper log (R-721's refused Close alone made none).
+      const D3D12_HEAP_PROPERTIES heap = {.Type = D3D12_HEAP_TYPE_DEFAULT};
+      const D3D12_RESOURCE_DESC empty = BufferDesc(0, D3D12_RESOURCE_FLAG_NONE);
+      device_->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &empty, D3D12_RESOURCE_STATE_COMMON, nullptr, __uuidof(ID3D12Resource), nullptr);
       closed = E_INVALIDARG;
     }
     if (FAILED(closed)) {
