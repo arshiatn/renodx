@@ -1711,6 +1711,11 @@
   finishes first. ATN ~06:58: removed the stale h1m_ worktree (junctions first). In: R-1548 FIX3 (re-check pair
   running), GPUD re-check 5 MUST (FIX3 running), R-1557 camera spin cause + d11 fix (frame-pair pins need re-takes),
   R-478 script started by coord (shared). [ ] coord: apply d_c1549 sentences (f1548 :405-406 + f1547 X1) in one pass.
+- [x] 07:10 GPU chain: coord_\gpu_chain_1209.ps1 runs coord_\gpu_queue_1209.txt (append-only, one .ps1 per line,
+  'STOP' ends it; log gpu_chain_1209.log) in the background: R-886 traces (running, waits the lock), gq1 A2 + A3.
+  R-478 run_r478.ps1 runs beside it (shared). Quiet CPU benches: coord_\quiet_bench_1209.txt (R-1554 B-1 first) for
+  the first quiet window. In: R-1547 FIX2 (re-check pair running), R-1548 Sonnet CLOSED (Opus running), R-1554 prep
+  READY. [ ] coord: run quiet_bench_1209.txt in a quiet window before c10.
 
 ## Working with ATN
 - Very short answers, short code comments. Deliver changed files as a zip in `C:\Users\arshi\Downloads` (game folder
