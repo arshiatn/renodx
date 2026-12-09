@@ -335,6 +335,11 @@ constexpr uint32_t RT_PATH_REUSE_BALANCED_RAYTRACED = 1u << 29;
 // ignore it): a path's last surface adds its open-shade light only where one ray toward the sky within Path-Traced AO's
 // reach finds nothing (R-117 (b), dlaa_helper/rt_path.hlsli PathRadiance's tail): less light inside closed spaces.
 constexpr uint32_t RT_PATH_TAIL_SKY = 1u << 30;
+// Short Ray Light Fix (Experimental; a path-traced Light Bounce request's, older helpers ignore it): a path's first surface
+// nearer than 0.3 m takes the paths' own light (its sun and lights, the path going on), not the screen's, which lacks that
+// face's own bounce at a narrow gap or junction; ReSTIR GI keeps such a sample's stored light (R-575 (b),
+// dlaa_helper/rt_path.hlsli SHORT_RANGE).
+constexpr uint32_t RT_PATH_SHORT_RANGE = 1u << 31;
 // Reflection flags (Shared::rt_reflection_flags, a reflections request's; older helpers ignore them). Grazing-Angle
 // Reflections (Experimental): a pixel's lobe turned toward the view up to n.v 0.05, not 1e-3 (the helper's reflection
 // builds with rt_path.hlsli's BACK_FACING_COSINE at 0.05: RTXPT's start).

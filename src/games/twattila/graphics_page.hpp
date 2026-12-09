@@ -1350,6 +1350,17 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
         .labels = {"Off", "On"},
         .is_visible = more_paths,
     });
+    page.Add(new Setting{
+        .key = "RayTracedPathShortRange",
+        .binding = &b.rt->path_short_range,
+        .value_type = SettingValueType::BOOLEAN,
+        .default_value = 0.f,
+        .label = "Short Ray Light Fix (Experimental)",
+        .section = section,
+        .tooltip = "Truer bounce light in narrow gaps and where walls meet the ground. Costs a little.",
+        .labels = {"Off", "On"},
+        .is_visible = more_paths,
+    });
     page.Add(EmptyLine(section));
   }
 
