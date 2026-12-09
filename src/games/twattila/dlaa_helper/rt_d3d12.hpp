@@ -3313,6 +3313,10 @@ class RtScene12 {
     // n, as the addon's one setting sends both (the recordings ask 1). Unset: as recorded.
     std::optional<uint32_t> rays;
     if (!ReadWholeNumber("RENODX_TW_PLAY_RAYS", &rays, report)) return false;
+    // RENODX_TW_PLAY_PATH_BOUNCES=<n> (tests: R-117 / R-575's Nsight N1 at 2 bounces): every request's Path Bounces n.
+    // Unset: as recorded.
+    std::optional<uint32_t> path_bounces;
+    if (!ReadWholeNumber("RENODX_TW_PLAY_PATH_BOUNCES", &path_bounces, report)) return false;
     // RENODX_TW_PLAY_LOOPS=<n> (Nsight Graphics' GPU trace): the requests n times over, each pass's frames after the last
     // pass's (the state loaded once: later passes are the same work, not the same pixels; only the first is dumped).
     std::array<wchar_t, 16> loops_value = {};
@@ -3418,6 +3422,12 @@ class RtScene12 {
             const uint32_t recorded_samples = std::exchange(block->rt_path_samples, *rays);
             if (loop == 0 && index == 0) {
               flags += std::format("; rays {} -> {}, path samples {} -> {}", recorded_rays, *rays, recorded_samples, *rays);
+            }
+          }
+          if (path_bounces.has_value()) {
+            const uint32_t recorded_bounces = std::exchange(block->rt_path_bounces, *path_bounces);
+            if (loop == 0 && index == 0) {
+              flags += std::format("; path bounces {} -> {}", recorded_bounces, *path_bounces);
             }
           }
         };
