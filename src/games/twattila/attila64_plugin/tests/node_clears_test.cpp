@@ -1412,7 +1412,9 @@ int wmain(int argc, wchar_t** argv) {
   if (with_pool) {
     plugin.game_started(&api);
     // The same rule in the same process: the DLL's pool is as large as this file's, beside it.
-    Expect(LinesWith(pool_line) == 1 && LinesWith("node clears: ") == 1 && LinesWith("game code differs") == 0
+    Expect(LinesWith(pool_line) == 1 && LinesWith("node clears: ") == 1
+               // The soldier pool's line is its unbuilt object's (fake_loader.hpp); no other row has one.
+               && LinesWith("game code differs") == LinesWith("soldier pool: game code differs (0x52700d0+0x8)")
                && named_threads() == 2 * node_clears::state.pool_threads,
            "G4: the start checks the code again and makes the pool: its line, once, and its named threads");
     Begin("G4 after the start");

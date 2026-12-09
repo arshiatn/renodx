@@ -683,15 +683,26 @@ static Plugin ExpectPluginDll(const LoaderApi& api, const wchar_t* dll_path, boo
   // The square root sites' own line follows the sites line where init wrote them (the game's file, the game code row
   // in).
   // The sound guard's line comes before the sites line where its relay is in.
+  // The soldier pool's two lines come before the sites line where init put its hook in (the game's file, the game
+  // code row in). The image's static init has not run, so each start finds the pool object's first word not the
+  // game's, says so and leaves the pool off without running its probe of the list sort (soldier_pool_test.cpp builds
+  // the object and has the pool's cases).
+  const bool pool_in = Logged("renodx_attila64: soldier pool: site 0x353dd70: applied");
   const size_t start_lines = 2 + (Logged("renodx_attila64: game started: sqrt sites ") ? 1 : 0)
-                             + (Logged("renodx_attila64: sound guard: in, game code unchanged") ? 1 : 0);
+                             + (Logged("renodx_attila64: sound guard: in, game code unchanged") ? 1 : 0) + (pool_in ? 2 : 0);
+  Expect(pool_in == Logged("renodx_attila64: soldier pool: game code differs (0x52700d0+0x8)")
+             && pool_in == Logged("renodx_attila64: soldier pool: not used after game start")
+             && !Logged("renodx_attila64: soldier pool: list sort"),
+         "the soldier pool: where init put its hook in, each start finds the pool object not built and leaves the pool "
+         "off, without a probe of the list sort");
   Expect(sound_guard_in == Logged("renodx_attila64: sound guard: in, game code unchanged")
              && !Logged("changed after our init"),
          "game start finds the game code beside the sound guard unchanged, where its relay is in");
   Expect(shared->render_core_status.load() == (uint32_t{CORE_WAITING} << CORE_STATE_SHIFT) && Logged(render_thread)
              && !Logged("render core:") && sites_and_fetch_lines_last && line_count() == lines_before + start_lines,
-         "game start captures the render thread once: a second start logs only the sound guard's line, its sites line, "
-         "the square root sites' line and the hand-over row's task fetch line (the engine values too)");
+         "game start captures the render thread once: a second start logs only the sound guard's line, the soldier "
+         "pool's two lines, its sites line, the square root sites' line and the hand-over row's task fetch line (the "
+         "engine values too)");
   return plugin;
 }
 
