@@ -1773,6 +1773,8 @@
 
 - 12-09 08:30 coord: R-1642 CLOSED (4K proof PASS, fix 8147116aa; cherry-pick + R-825 D / C2 re-run running). R-1590 GPUD Fable GO WITH 2 MUST (hooks never install on Attila 64; paused battle logs no steps) -> fix 5 + gcen tool fix, coord form (B). R-1592 utils Fable GO WITH 4 MUST (text) -> fix 3; S0 not re-run, summary unread. plr2 done cc397ad5.
 
+- 12-09 08:32 coord: pools fix 5 READY (v1 d5e81143, v2 013559bc, v3 8999d0c1; aligned with pool_lock_rows.py cc397ad5) -> Opus xHigh + Sonnet High re-checks running.
+
 ## Working with ATN
 - Very short answers, short code comments. Deliver changed files as a zip in `C:\Users\arshi\Downloads` (game folder
   at the zip root). Never push upstream. ATN tests in game and sends `ReShade.log` (next to `Ryse.exe`).
