@@ -415,20 +415,20 @@ inline constexpr wchar_t INI_FASTER_GAME_CODE[] = L"FasterGameCpuCode";
 inline constexpr int FASTER_GAME_CODE_DEFAULT = 1;
 // AVX2 Game Code for the next start, a whole number (ProfileInt): 0 keeps every piece of ours that needs AVX2 out
 // (the game's code, or our form without it, runs instead), any other number, or no key, uses them where the CPU and
-// Windows have AVX2 (cpu_isa.hpp). Today's one reader is the line-of-sight lanes. A key of the ini alone until the
-// add-on's CPU page has its row (it then writes 0 or 1).
+// Windows have AVX2 (cpu_isa.hpp). Today's one reader is the line-of-sight lanes. The add-on writes 0 or 1 while the
+// game code row is offered.
 inline constexpr wchar_t INI_GAME_CODE_AVX2[] = L"GameCodeAvx2";
 inline constexpr int GAME_CODE_AVX2_DEFAULT = 1;
 // Faster Line Of Sight for the next start, a whole number (ProfileInt): the line-of-sight lanes (los_lanes.hpp), a
 // piece of its own behind the game code row. 0, or no key, leaves its site unwritten; any other number writes it
 // when the game code row is in, Faster Game CPU Code is on and AVX2 Game Code is usable. Off until its timing bars
-// have passed. A key of the ini alone until the add-on's CPU page has its row (it then writes 0 or 1).
+// have passed. The add-on writes 0 or 1 while the game code row is offered.
 inline constexpr wchar_t INI_LOS_LANES[] = L"LineOfSightLanes";
 inline constexpr int LOS_LANES_DEFAULT = 0;
 // Soldier Pool for the next start, a whole number (ProfileInt): 0 writes no hook at the game's soldier pool (the game's
 // own allocator runs; text that is no number reads as 0), any other number, or no key, writes it. Only with the game
-// code row in and Faster Game CPU Code not 0 (with that key 0 the pool is off and says so in the log). No add-on
-// setting writes this key yet: until the CPU page has its row, only a hand-written ini line turns the pool alone off.
+// code row in and Faster Game CPU Code not 0 (with that key 0 the pool is off and says so in the log). The add-on
+// writes 0 or 1 while the game code row is offered (a hand-written line is written back to the row's value).
 inline constexpr wchar_t INI_SOLDIER_POOL[] = L"SoldierPool";
 inline constexpr int SOLDIER_POOL_DEFAULT = 1;
 // Two Shadow Cascades Under Rays for the next start, a whole number (ProfileInt): exactly 1 writes Medium's cascade
@@ -448,7 +448,7 @@ inline constexpr int ANIMATION_PAGES_MAX = 64;
 // Fatigue Memo for the next start, a whole number (ProfileInt): the game's fatigue-effect lookups answered from a memo
 // of the game's own answers (fatigue_memo.hpp), a piece of its own behind the game code row. 0, or no key, leaves its
 // two hooks out; any other number puts them in when the game code row is in and Faster Game CPU Code is on. Off until
-// its in-game bar has passed. The add-on will write 0 or 1.
+// its in-game bar has passed. The add-on writes 0 or 1 while the game code row is offered.
 inline constexpr wchar_t INI_FATIGUE_MEMO[] = L"FatigueMemo";
 inline constexpr int FATIGUE_MEMO_DEFAULT = 0;
 // Parallel Node Clears for the next start, a whole number (ProfileInt): 0 keeps the node clears row's hook on the game's

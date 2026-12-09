@@ -1208,10 +1208,10 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
     }
   }
   // The soldier pool (soldier_pool.hpp): a step of its own behind the game code row, with a value key of its own, and
-  // this init's last request for code near the game but the fatigue memo's. It never writes rows_applied, rows_refused or rows_changed and
-  // no other site: whatever refuses the pool leaves the row and every site of it as they are, and the row's own
-  // refusals never reach the pool's site (it is not in SITES). The hook stays the game's own function until the
-  // game's start has checked the code and the list sort (soldier_pool::review.reviewed).
+  // this init's last request for code near the game but the fatigue memo's. It never writes rows_applied,
+  // rows_refused or rows_changed and no other site: whatever refuses the pool leaves the row and every site of it as
+  // they are, and the row's own refusals never reach the pool's site (it is not in SITES). The hook stays the game's
+  // own function until the game's start has checked the code and the list sort (soldier_pool::review.reviewed).
   if ((block.rows_applied & RowBit(ROW_GAME_CODE)) != 0) {
     if (!game_code_wanted) {
       loader->log("renodx_attila64: soldier pool: off (Faster Game CPU Code 0)");
