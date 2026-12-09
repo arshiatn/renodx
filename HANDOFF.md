@@ -1641,6 +1641,11 @@
 - [x] 01:50 PFX FIX1 READY (d_pfx_1208.md 65346cde): the real frame scan proves K on 155 of his chop blocks (not ~326);
   new K-S form for 184 more (bench-gated); c16 170 / 340. [ ] 01:55 Fable xHigh critics running under ATN's Max cap:
   gpudk_1209 (R-1590 GPU-driven draws) + pfxk_1209 (PFX); r1602s_1209 Sonnet check in the +1 slot.
+- [x] 02:10 R-1590 GPUD CRITIC GO WITH 8 MUST (gpudk_1209; d_gpud_1208_critic.md 8faea7a4): GO for stage 0 + stage 1
+  (grass + tree billboards); 27 game shaders read an instance id by SV_InstanceID (stage 3 / 1b / 3D trees break as
+  written), compacted counts not on the CPU (object motion / RT capture need them), anim fill needs the soldier list;
+  stage 3 E restated -2.5..-8; stage 0 split (0a census can ride b11). [ ] GPUD FIX1 + 0a census queued. [ ] ATN later:
+  stage 3 range / order, stage 2 HOLD (likely NO-GO, told first), default under PT, effort 416-666 h.
 
 ## Working with ATN
 - Very short answers, short code comments. Deliver changed files as a zip in `C:\Users\arshi\Downloads` (game folder
