@@ -1,6 +1,7 @@
 # Builds renodx_attila64.dll (the 64-bit Attila loader's plugin for the Attila add-on; see main.cpp) into
 # build\attila64_plugin (or -Out), with its sha256 beside it (renodx_attila64.dll.sha256, for a64_ab) and its PDB
-# (renodx_attila64.pdb; the build fails when the debug options change the DLL's code). It is not a CMake
+# (renodx_attila64.pdb; the build fails when the debug options change the DLL outside its debug record's section;
+# the PDB of the build before stays in the folder under its GUID). It is not a CMake
 # target (the repository's targets are addons): clang-cl for the Linux calling convention and guaranteed tail calls,
 # kernel32 and the synch API set (WaitOnAddress: synchronization.lib, named in node_clears.hpp) only. The player puts
 # it into the loader's plugins folder under exactly this name.
@@ -24,38 +25,25 @@ Set-Location $Out
 trap { break }
 $clang = "C:\Program Files\LLVM\bin\clang-cl.exe"
 $flags = @('/nologo', '-std:c++20', '/O2', '/MT', '/EHsc', '/DWIN32', '/D_WINDOWS', '-DNOMINMAX')
-# The old DLL and its sidecar go first: a failed build leaves neither and fails the script.
+# The old DLL and its sidecar go first: a failed build leaves neither, nor a PDB, an object file or the reference
+# folder (the finally below), and fails the script.
 Remove-Item "$Out\renodx_attila64.dll", "$Out\renodx_attila64.dll.sha256" -ErrorAction SilentlyContinue
 if (Test-Path "$Out\renodx_attila64.dll") { throw "$Out\renodx_attila64.dll could not be deleted (still loaded?)" }
-Remove-Item "$Out\renodx_attila64.pdb" -ErrorAction SilentlyContinue
+# The PDB of the build before may be the only symbols of a DLL that ran under a profiler: it is kept under its GUID
+# (renodx_attila64_<guid>.pdb; a profile names its module's PDB by that GUID) before this build takes its name.
+if (Test-Path "$Out\renodx_attila64.pdb") {
+  $old_guid = (& "$(Split-Path $clang)\llvm-pdbutil.exe" dump --summary "$Out\renodx_attila64.pdb" |
+    Select-String 'GUID: \{([0-9A-Fa-f-]+)\}').Matches
+  if (-not $old_guid) { throw "$Out\renodx_attila64.pdb: no GUID read, so it is not replaced (move it away by hand)" }
+  $kept_pdb = "$Out\renodx_attila64_$($old_guid[0].Groups[1].Value.ToLower()).pdb"
+  if (-not (Test-Path $kept_pdb)) { Copy-Item "$Out\renodx_attila64.pdb" $kept_pdb }
+  Remove-Item "$Out\renodx_attila64.pdb"
+}
 # /Brepro: no link time in the file; the tree's folder in the asserts' file names becomes "renodx"
 # (-fmacro-prefix-map): the same sources give the same sha from any tree, and no build path is in a shipped DLL.
 $dll_flags = $flags + @("/clang:-fmacro-prefix-map=$root=renodx", '/LD', "$PSScriptRoot\main.cpp")
-# The DLL with its PDB beside it (renodx_attila64.pdb, for a profile's symbols; it is not shipped). /Z7 and /DEBUG
-# with /OPT:REF /OPT:ICF named (/DEBUG alone turns both off). /nodbgdirmerge: the linker's debug directory (with
-# /Brepro there is one without /DEBUG too) gets a section of its own, .cvinfo, in place of a spot in .rdata in front
-# of other data, so the PDB's record moves nothing the code reaches. The PDB and the DLL's record of it are the same
-# from any tree and folder too: the tree and the working folder as "renodx", no compiler command line in the debug
-# info, a fixed object name (the compiler's own is a random temporary one), the PDB's bare file name in the DLL,
-# and bare output names (the PDB keeps the linker's command line; the working folder is -Out). That is what this
-# machine's builds show; the same-sha promise above is the reference build's only (the DLL holds a hash of its
-# PDB, which also keeps the linker's library folders). The PDB is never shipped and goes into no zip.
-& $clang @dll_flags /Z7 "/clang:-fdebug-prefix-map=$root=renodx" '/clang:-fdebug-compilation-dir=renodx' `
-  '/clang:-gno-codeview-command-line' '/Forenodx_attila64.obj' '/Ferenodx_attila64.dll' `
-  /link kernel32.lib /Brepro /nodbgdirmerge /DEBUG /OPT:REF /OPT:ICF /PDB:renodx_attila64.pdb `
-  /PDBALTPATH:renodx_attila64.pdb /PDBSOURCEPATH:renodx
-if ($LASTEXITCODE -ne 0) { throw "renodx_attila64.dll failed to build (clang-cl exit $LASTEXITCODE)" }
-# The debug options must not change the code: the same sources once more without them (the reference build), and
-# the two files compared: the code sections byte-equal, and the same section table but for .cvinfo's two sizes.
-# -Out holds the PDB build: the DLL that is staged and shipped, the one with the CodeView entry. The reference build
-# goes to -Out's ref folder, is for this comparison only and is deleted after it.
-New-Item -ItemType Directory -Force "$Out\ref" | Out-Null
-Set-Location "$Out\ref"
-& $clang @dll_flags "/Fe$Out\ref\renodx_attila64.dll" /link kernel32.lib /Brepro /nodbgdirmerge
-if ($LASTEXITCODE -ne 0) { throw "the DLL without debug options failed to build (clang-cl exit $LASTEXITCODE)" }
-Set-Location $Out
 # A PE file's bytes, its header's offset and its section table: per section the name, the size and address in memory,
-# the place in the file, and the table row as text with .cvinfo's two sizes (in memory, in the file) left out.
+# the place and size in the file, and the table row as text with .cvinfo's two sizes (in memory, in the file) left out.
 function Read-PeFile([string]$path) {
   $bytes = [IO.File]::ReadAllBytes($path)
   $header = [BitConverter]::ToInt32($bytes, 0x3c)
@@ -68,59 +56,108 @@ function Read-PeFile([string]$path) {
     if ($name -eq '.cvinfo') { foreach ($size_byte in (8..11 + 16..19)) { $row_bytes[$size_byte] = 0 } }
     $file.Sections += @{
       Name = $name; Size = [BitConverter]::ToUInt32($bytes, $row + 8)
-      Address = [BitConverter]::ToUInt32($bytes, $row + 12); Place = [BitConverter]::ToUInt32($bytes, $row + 20)
-      Row = [BitConverter]::ToString($row_bytes) }
+      Address = [BitConverter]::ToUInt32($bytes, $row + 12); FileSize = [BitConverter]::ToUInt32($bytes, $row + 16)
+      Place = [BitConverter]::ToUInt32($bytes, $row + 20); Row = [BitConverter]::ToString($row_bytes) }
   }
   $file
 }
-$with_pdb = Read-PeFile "$Out\renodx_attila64.dll"
-$without_pdb = Read-PeFile "$Out\ref\renodx_attila64.dll"
-if ((($with_pdb.Sections | ForEach-Object { $_.Row }) -join ' ') `
-    -ne (($without_pdb.Sections | ForEach-Object { $_.Row }) -join ' ')) {
-  $with_pdb.Sections + $without_pdb.Sections | ForEach-Object { "$($_.Name) $($_.Row)" }
-  throw 'the debug options change the section table (the PDB build''s rows, then the reference build''s)'
-}
-$code = $with_pdb.Sections | Where-Object { $_.Name -eq '.text' }
-$plain_code = $without_pdb.Sections | Where-Object { $_.Name -eq '.text' }
-for ($offset = 0; $offset -lt $code.Size; $offset++) {
-  if ($with_pdb.Bytes[$code.Place + $offset] -ne $without_pdb.Bytes[$plain_code.Place + $offset]) {
-    throw "the debug options change the code at .text+0x$($offset.ToString('x'))"
+$dll_checked = $false
+try {
+  # The DLL with its PDB beside it (renodx_attila64.pdb, for a profile's symbols; it is not shipped). /Z7 and /DEBUG
+  # with /OPT:REF /OPT:ICF named (/DEBUG alone turns both off). /nodbgdirmerge: the linker's debug directory (with
+  # /Brepro there is one without /DEBUG too) gets a section of its own, .cvinfo, in place of a spot in .rdata in front
+  # of other data, so the PDB's record moves nothing the code reaches. The PDB and the DLL's record of it are the same
+  # from any tree and folder too: the tree and the working folder as "renodx", no compiler command line in the debug
+  # info, a fixed object name (the compiler's own is a random temporary one), the PDB's bare file name in the DLL,
+  # and bare output names (the PDB keeps the linker's command line; the working folder is -Out). That is what this
+  # machine's builds show; the same-sha promise above is the reference build's only (the DLL holds a hash of its
+  # PDB, which also keeps the linker's library folders). The PDB is never shipped and goes into no zip.
+  & $clang @dll_flags /Z7 "/clang:-fdebug-prefix-map=$root=renodx" '/clang:-fdebug-compilation-dir=renodx' `
+    '/clang:-gno-codeview-command-line' '/Forenodx_attila64.obj' '/Ferenodx_attila64.dll' `
+    /link kernel32.lib /Brepro /nodbgdirmerge /DEBUG /OPT:REF /OPT:ICF /PDB:renodx_attila64.pdb `
+    /PDBALTPATH:renodx_attila64.pdb /PDBSOURCEPATH:renodx
+  if ($LASTEXITCODE -ne 0) { throw "renodx_attila64.dll failed to build (clang-cl exit $LASTEXITCODE)" }
+  # The debug options must not change the DLL: the same sources once more without them (the reference build), and
+  # the two files compared: the same section table but for .cvinfo's two sizes, and every section but .cvinfo
+  # byte-equal (the code, and the data a code-only compare would not see).
+  # -Out holds the PDB build: the DLL that is staged and shipped, the one with the CodeView entry. The reference build
+  # goes to -Out's ref folder, is for this comparison only and is deleted after it.
+  New-Item -ItemType Directory -Force "$Out\ref" | Out-Null
+  Set-Location "$Out\ref"
+  & $clang @dll_flags "/Fe$Out\ref\renodx_attila64.dll" /link kernel32.lib /Brepro /nodbgdirmerge
+  if ($LASTEXITCODE -ne 0) { throw "the DLL without debug options failed to build (clang-cl exit $LASTEXITCODE)" }
+  Set-Location $Out
+  $with_pdb = Read-PeFile "$Out\renodx_attila64.dll"
+  $without_pdb = Read-PeFile "$Out\ref\renodx_attila64.dll"
+  # A reference build without a .cvinfo section fails here too. Not coded, because this toolchain's reference has
+  # the section: linking the reference with the PDB build's line without /Z7.
+  if ((($with_pdb.Sections | ForEach-Object { $_.Row }) -join ' ') `
+      -ne (($without_pdb.Sections | ForEach-Object { $_.Row }) -join ' ')) {
+    $with_pdb.Sections + $without_pdb.Sections | ForEach-Object { "$($_.Name) $($_.Row)" }
+    throw 'the debug options change the section table (the PDB build''s rows, then the reference build''s)'
   }
-}
-# The DLL names its PDB: a CodeView entry (type 2) in the debug directory (data directory 6 of a PE32+ header), whose
-# record starts with RSDS and ends with the PDB's bare file name.
-$debug_address = [BitConverter]::ToUInt32($with_pdb.Bytes, $with_pdb.Header + 24 + 112 + 8 * 6)
-$debug_bytes = [BitConverter]::ToUInt32($with_pdb.Bytes, $with_pdb.Header + 24 + 112 + 8 * 6 + 4)
-$debug_section = $with_pdb.Sections |
-  Where-Object { $debug_address -ge $_.Address -and $debug_address -lt $_.Address + $_.Size }
-$pdb_named = $false
-for ($entry = 0; $debug_section -and $entry -lt $debug_bytes; $entry += 28) {
-  $row = $debug_section.Place + ($debug_address - $debug_section.Address) + $entry
-  $record = [BitConverter]::ToUInt32($with_pdb.Bytes, $row + 24)
-  $record_end = $record + [BitConverter]::ToUInt32($with_pdb.Bytes, $row + 16)
-  if ([BitConverter]::ToUInt32($with_pdb.Bytes, $row + 12) -eq 2 `
-      -and [Text.Encoding]::ASCII.GetString($with_pdb.Bytes, $record, 4) -eq 'RSDS' `
-      -and [Text.Encoding]::ASCII.GetString($with_pdb.Bytes, $record + 24, $record_end - $record - 24) `
-           -eq "renodx_attila64.pdb`0") {
-    $pdb_named = $true
+  # The rows are equal, so each section has one place and size in both files.
+  $sha256 = [Security.Cryptography.SHA256]::Create()
+  $compared_bytes = 0
+  foreach ($section in ($with_pdb.Sections | Where-Object { $_.Name -ne '.cvinfo' })) {
+    $compared_bytes += $section.FileSize
+    if ([BitConverter]::ToString($sha256.ComputeHash($with_pdb.Bytes, $section.Place, $section.FileSize)) `
+        -eq [BitConverter]::ToString($sha256.ComputeHash($without_pdb.Bytes, $section.Place, $section.FileSize))) {
+      continue
+    }
+    for ($offset = 0; $offset -lt $section.FileSize; $offset++) {
+      if ($with_pdb.Bytes[$section.Place + $offset] -ne $without_pdb.Bytes[$section.Place + $offset]) {
+        throw "the debug options change the DLL at $($section.Name)+0x$($offset.ToString('x'))"
+      }
+    }
   }
-}
-if (-not $pdb_named -or -not (Test-Path "$Out\renodx_attila64.pdb")) {
-  throw 'renodx_attila64.dll has no CodeView entry that names renodx_attila64.pdb, or the PDB is not there'
-}
-"code unchanged by the debug options: $($code.Size) bytes of .text byte-equal, section table equal but for .cvinfo's sizes"
-'pdb sha256 ' + (Get-FileHash -Algorithm SHA256 -LiteralPath "$Out\renodx_attila64.pdb").Hash.ToLower()
-'reference dll sha256 ' + (Get-FileHash -Algorithm SHA256 -LiteralPath "$Out\ref\renodx_attila64.dll").Hash.ToLower()
-'.text sha256 ' + [BitConverter]::ToString([Security.Cryptography.SHA256]::Create().ComputeHash(
-    $with_pdb.Bytes, $code.Place, $code.Size)).Replace('-', '').ToLower()
-Remove-Item -Recurse -Force "$Out\ref"
-# The tree's folder in neither narrow nor wide text (a wide string at either byte offset).
-$dll_bytes = [IO.File]::ReadAllBytes("$Out\renodx_attila64.dll")
-$texts = @([Text.Encoding]::UTF8.GetString($dll_bytes), [Text.Encoding]::Unicode.GetString($dll_bytes),
-           [Text.Encoding]::Unicode.GetString($dll_bytes, 1, $dll_bytes.Length - 1))
-if ($texts | Where-Object { $_.IndexOf("$root", [StringComparison]::OrdinalIgnoreCase) -ge 0 }) {
-  Remove-Item "$Out\renodx_attila64.dll"
-  throw "renodx_attila64.dll holds the build path $root"
+  # The DLL names its PDB: a CodeView entry (type 2) in the debug directory (data directory 6 of a PE32+ header), whose
+  # record is RSDS, the PDB's GUID and age, and the PDB's bare file name.
+  $debug_address = [BitConverter]::ToUInt32($with_pdb.Bytes, $with_pdb.Header + 24 + 112 + 8 * 6)
+  $debug_bytes = [BitConverter]::ToUInt32($with_pdb.Bytes, $with_pdb.Header + 24 + 112 + 8 * 6 + 4)
+  $debug_section = $with_pdb.Sections |
+    Where-Object { $debug_address -ge $_.Address -and $debug_address -lt $_.Address + $_.Size }
+  $pdb_record = -1
+  for ($entry = 0; $debug_section -and $entry -lt $debug_bytes; $entry += 28) {
+    $row = $debug_section.Place + ($debug_address - $debug_section.Address) + $entry
+    $record = [BitConverter]::ToUInt32($with_pdb.Bytes, $row + 24)
+    $record_end = $record + [BitConverter]::ToUInt32($with_pdb.Bytes, $row + 16)
+    if ([BitConverter]::ToUInt32($with_pdb.Bytes, $row + 12) -eq 2 `
+        -and [Text.Encoding]::ASCII.GetString($with_pdb.Bytes, $record, 4) -eq 'RSDS' `
+        -and [Text.Encoding]::ASCII.GetString($with_pdb.Bytes, $record + 24, $record_end - $record - 24) `
+             -eq "renodx_attila64.pdb`0") {
+      $pdb_record = $record
+    }
+  }
+  if ($pdb_record -lt 0 -or -not (Test-Path "$Out\renodx_attila64.pdb")) {
+    throw 'renodx_attila64.dll has no CodeView entry that names renodx_attila64.pdb, or the PDB is not there'
+  }
+  # The tree's folder in neither narrow nor wide text (a wide string at either byte offset).
+  $texts = @([Text.Encoding]::UTF8.GetString($with_pdb.Bytes), [Text.Encoding]::Unicode.GetString($with_pdb.Bytes),
+             [Text.Encoding]::Unicode.GetString($with_pdb.Bytes, 1, $with_pdb.Bytes.Length - 1))
+  if ($texts | Where-Object { $_.IndexOf("$root", [StringComparison]::OrdinalIgnoreCase) -ge 0 }) {
+    throw "renodx_attila64.dll holds the build path $root"
+  }
+  $code = $with_pdb.Sections | Where-Object { $_.Name -eq '.text' }
+  "code unchanged by the debug options: $($code.Size) bytes of .text byte-equal, section table equal but for " +
+    ".cvinfo's sizes; every section but .cvinfo byte-equal ($compared_bytes bytes)"
+  'pdb sha256 ' + (Get-FileHash -Algorithm SHA256 -LiteralPath "$Out\renodx_attila64.pdb").Hash.ToLower()
+  # What a profile's module record and the batch's staging name the PDB by.
+  'pdb guid ' + ([Guid]::new([byte[]]$with_pdb.Bytes[($pdb_record + 4)..($pdb_record + 19)])).ToString('B').ToUpper() +
+    ' age ' + [BitConverter]::ToUInt32($with_pdb.Bytes, $pdb_record + 20)
+  'reference dll sha256 ' + (Get-FileHash -Algorithm SHA256 -LiteralPath "$Out\ref\renodx_attila64.dll").Hash.ToLower()
+  '.text sha256 ' + [BitConverter]::ToString($sha256.ComputeHash($with_pdb.Bytes, $code.Place, $code.Size)).Replace(
+    '-', '').ToLower()
+  $dll_checked = $true
+} finally {
+  # On every way out: the reference folder and the object file (it holds the debug info) go; a build that failed one
+  # of the checks above leaves no DLL and no PDB either. The working folder first: a folder in use cannot be deleted.
+  Set-Location $Out
+  Remove-Item -Recurse -Force "$Out\ref" -ErrorAction SilentlyContinue
+  Remove-Item "$Out\renodx_attila64.obj" -ErrorAction SilentlyContinue
+  if (-not $dll_checked) {
+    Remove-Item "$Out\renodx_attila64.dll", "$Out\renodx_attila64.pdb" -ErrorAction SilentlyContinue
+  }
 }
 # The sidecar a64_ab checks the copied DLL against: "<sha256>  <file name>".
 $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath "$Out\renodx_attila64.dll").Hash.ToLower()

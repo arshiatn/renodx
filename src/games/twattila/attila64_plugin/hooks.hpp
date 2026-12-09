@@ -302,7 +302,8 @@ inline constexpr size_t SOLDIER_FLAGS = 0x11c;  // a byte
 // (elf_sites_test holds the test, the read and the divide). The 32-bit game's flags bit 0 is the same rule. Nothing
 // clears the bit itself: every draw copies it (0xa502df) from the record's display node, which the per-soldier update
 // fills (0xa8837e, 0xa887e0) from the battle entity's alive byte at +0xf9, set when the entity is made (0x801861) and
-// cleared only by its two death paths (0x792407, 0xe4d210); elf_sites_test holds these instructions too.
+// cleared by the two death paths that were read (0x792407, 0xe4d210; the code was not searched for another writer of
+// +0xf9); elf_sites_test holds these instructions too.
 inline constexpr uint8_t SOLDIER_ALIVE = 1;
 inline constexpr size_t DISPLAY_SPRITE_DISTANCES = 0x370;
 // A soldier's height by its size, metres: the 32-bit add-on's estimates (graphics_hooks.hpp SOLDIER_HEIGHTS: a foot
@@ -481,15 +482,15 @@ static ATTILA64_GAME_CALL void* StepTaskEntry(void* task) {
   return result;
 }
 
+// False from init on when the add-on's value key ListWarm is 0 (main.cpp): the list warm row's hook then only passes
+// the task on.
+static bool list_warm_prefetches = true;
 // ROW_LIST_WARM: before the game's write task copies its range, every cache line of each instance in the range is
 // prefetched on this thread, so that the drawing thread's draw loop over the same range, right after the write, gets
 // them from this core's L2 by a transfer inside the core complex (or from its L3 after an eviction) instead of memory
 // [OURS: helper-thread prefetching (Collins et al., ISCA 2001) placed in the game's own parallel phase]. It reads only
 // what the game's task reads next; a prefetch writes nothing and cannot fault (Intel SDM PREFETCHh, AMD APM
 // PREFETCHlevel). Then the game's task with its own frame (a tail call).
-// list_warm_prefetches: false from init on when the add-on's value key is 0 (main.cpp); the hook then only passes the
-// task on.
-static bool list_warm_prefetches = true;
 static ATTILA64_GAME_CALL void* ListWarmEntry(void* task) {
   LogFirstCall(LABEL_LIST_WARM_ENTRY);
   const uint32_t first = battle_step::At<uint32_t>(task, TASK_RANGE_FIRST);

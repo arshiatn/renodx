@@ -215,7 +215,9 @@ int wmain(int argc, wchar_t** argv) {
     // every rip-relative operand of the code that points into the scratch (the mix's ten and five each of the three
     // functions behind it): in the code's order always four movss stores that cover the four floats, then one movaps
     // load of all 16 bytes, so no one reads a value the skipped mix would have left. The one field of the code that
-    // only looks like such an operand is named.
+    // only looks like such an operand is named. An operand with an immediate behind its disp32 (the store of a
+    // constant: 1, 2 or 4 bytes) counts from the immediate's end: no other field points into the scratch that way.
+    // Not scanned: an absolute address of the scratch (F2 scans the mix's own; 64-bit code reaches data rip-relative).
     constexpr uint32_t SCRATCH = 0x527c760;
     constexpr uint32_t SCRATCH_USERS_END = 0x36ffc17;  // behind the last load
     constexpr uint32_t NO_OPERAND = 0x13d061e;         // shr rdx, 3 (48 c1 ea 03)
@@ -225,7 +227,13 @@ int wmain(int argc, wchar_t** argv) {
     bool scratch_users_known = *at(NO_OPERAND) == 0x48 && *at(NO_OPERAND + 1) == 0xc1;
     for (uint32_t field = TEXT_LO; field + 4 <= TEXT_HI; ++field) {
       const uint32_t target = field + 4 + word_at(field);
-      if (target < SCRATCH || target >= SCRATCH + 16 || field == NO_OPERAND) continue;
+      if (field == NO_OPERAND) continue;
+      if (target < SCRATCH || target >= SCRATCH + 16) {
+        for (const uint32_t immediate_bytes : {1u, 2u, 4u}) {
+          scratch_users_known = scratch_users_known && target + immediate_bytes - SCRATCH >= 16;
+        }
+        continue;
+      }
       // A disp32 behind a modrm byte without a base register.
       scratch_users_known = scratch_users_known && field >= SOUND_MIX && field + 4 <= SCRATCH_USERS_END
                             && (*at(field - 1) & 0xc7) == 0x05;
@@ -601,7 +609,8 @@ int wmain(int argc, wchar_t** argv) {
             "sprite: a new battle entity starts with its alive byte (+0xf9) set"},
            {0x792407, {0xc6, 0x83, 0xf9, 0x00, 0x00, 0x00, 0x00}, "sprite: the death path clears that byte"},
            {0xe4d210, {0xc6, 0x83, 0xf9, 0x00, 0x00, 0x00, 0x00}, "sprite: a second death path clears it too"},
-           {0xa8837e, {0x44, 0x8a, 0xb5, 0xf9, 0x00, 0x00, 0x00}, "sprite: each per-soldier update reads the entity's byte"},
+           {0xa8837e, {0x44, 0x8a, 0xb5, 0xf9, 0x00, 0x00, 0x00},
+            "sprite: each per-soldier update reads the entity's byte"},
            {0xa887e0, {0x8a, 0x5c, 0x24, 0x17, 0x88, 0x9c, 0x0d, 0x80, 0x00, 0x00, 0x00},
             "sprite: and stores it in the record's newest display node (+0x28; nodes 0x2c apart from +0x58)"},
            {0xac3599, {0x88, 0x47, 0x28}, "sprite: the node read for a draw carries the byte at +0x28"},

@@ -1144,8 +1144,8 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
   }
   // The node clears row (node_clears.hpp) runs only on the game's code as read: here once its hook is in, and again
   // at the game's start, where its pool is made. No thread is made under this init.
-  // With the add-on's value key 0 the row stays in and checked, and no start makes its pool: the hook stays the game's
-  // function.
+  // With the add-on's value key 0 the row stays in and checked (the code check runs and logs either way), and no start
+  // makes its pool: the hook stays the game's function.
   if ((block.rows_applied & RowBit(ROW_NODE_CLEARS)) != 0) {
     const bool code_read = node_clears::CheckGameCode(*api);
     if (values_int(INI_PARALLEL_NODE_CLEARS, PARALLEL_NODE_CLEARS_DEFAULT) != 0) {
@@ -1157,7 +1157,7 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
   // The list warm row the same way: with its value key 0 its hook stays in and prefetches nothing.
   if ((block.rows_applied & RowBit(ROW_LIST_WARM)) != 0 && values_int(INI_LIST_WARM, LIST_WARM_DEFAULT) == 0) {
     list_warm_prefetches = false;
-    loader->log("renodx_attila64: list warm: ListWarm 0, nothing is prefetched");
+    loader->log("renodx_attila64: list warm: ListWarm 0 in [Attila64Plugin.Values], nothing is prefetched");
   }
   // A test key: the core count the contact split's helper cap uses in place of the CPU's. With the row's site in,
   // whatever its code check said; nothing else reads the key.

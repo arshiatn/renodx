@@ -40,6 +40,7 @@
 #include <vector>
 
 #include "../hooks.hpp"
+#include "../plugin_block.h"
 #include "fake_loader.hpp"
 
 namespace {
@@ -1380,7 +1381,8 @@ int wmain(int argc, wchar_t** argv) {
   // checked, its one line comes at init, and no start makes a pool.
   constexpr const char* KEY_0_LINE = "renodx_attila64: node clears: ParallelNodeClears 0, the game's own clears run";
   if (variant == L"key-0") {
-    WritePrivateProfileStringA("Attila64Plugin.Values", "ParallelNodeClears", "0", ini_path.c_str());
+    WritePrivateProfileStringW(INI_VALUES_SECTION, INI_PARALLEL_NODE_CLEARS, L"0",
+                               std::wstring(ini_path.begin(), ini_path.end()).c_str());
   }
   WriteTweakObjects();
   WriteLoaderGuards();

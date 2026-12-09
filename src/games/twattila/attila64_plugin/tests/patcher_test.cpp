@@ -2683,11 +2683,12 @@ int wmain(int argc, wchar_t** argv) {
   // 0 is said in one line of the key's own row; any other number, or no key, says nothing. Both rows stay in either
   // way (the add-on's page offers a row only while it is in).
   {
-    constexpr const char* LIST_WARM_LINE = "renodx_attila64: list warm: ListWarm 0, nothing is prefetched";
+    constexpr const char* LIST_WARM_LINE =
+        "renodx_attila64: list warm: ListWarm 0 in [Attila64Plugin.Values], nothing is prefetched";
     constexpr const char* NODE_CLEARS_LINE =
         "renodx_attila64: node clears: ParallelNodeClears 0, the game's own clears run";
-    const auto value_key_case = [&](const wchar_t* folder, const wchar_t* key, const wchar_t* key_text, bool list_warm_line,
-                                    bool node_clears_line) {
+    const auto value_key_case = [&](const wchar_t* folder, const wchar_t* key, const wchar_t* key_text,
+                                    bool list_warm_line, bool node_clears_line) {
       set_ini_key_off(nullptr);
       if (key != nullptr) {
         WritePrivateProfileStringW(INI_VALUES_SECTION, key, key_text, ini_path.c_str());

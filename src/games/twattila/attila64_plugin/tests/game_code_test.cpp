@@ -271,6 +271,11 @@ inline constexpr std::array<CellMutant, 4> CELL_MUTANTS = {{
      .bytes = {0x66, 0x90},
      .original = {0x74, 0x0e}},
 }};
+// As for the kernels' mutants: each `original` is what the table's rewrite holds at its offset.
+static_assert(std::ranges::all_of(CELL_MUTANTS, [](const CellMutant& mutant) {
+  const CodePatch& patch = *std::ranges::find(CODE_PATCHES, mutant.label, &CodePatch::label);
+  return std::equal(mutant.original.begin(), mutant.original.begin() + mutant.size, patch.bytes.begin() + mutant.offset);
+}), "each cell mutant's original is its site's rewrite (sites.h CODE_PATCHES) at its offset");
 
 // Wrong square roots, for this test's own control (-mutant <name>): a wrong rule in the test's reference, or wrong
 // bytes written at the call site or the tail jump's site in place of the plugin's. The sites' runs must fail on each.
@@ -331,10 +336,10 @@ inline constexpr std::array<SqrtMutant, 16> SQRT_MUTANTS = {{
 
 // The square root sites the generator drops (sites.h lists the others): each keeps the game's call after the
 // plugin's init.
-inline constexpr std::array<uint32_t, 34> SQRT_DROPPED = {
-    0x76633f, 0x76640b, 0x7664c2, 0x766cd9, 0x766f33, 0x76700f, 0x76708f, 0x76719b, 0x7672c9,
-    0x7686af, 0x76871b, 0x76878a, 0x76886b, 0x76a782, 0x7971da, 0x7b2ffe, 0x821ffc, 0x8696c9,
-    0x86d741, 0x95f499, 0xb0d5c3, 0xb27883, 0xd88e24, 0xd88ebf, 0x162d43a, 0x173cffc, 0x2123fff,
+inline constexpr std::array<uint32_t, 37> SQRT_DROPPED = {
+    0x76633f, 0x76640b, 0x7664c2, 0x766cd9, 0x766f33, 0x76700f, 0x76708f, 0x76719b, 0x7672c9, 0x7686af,
+    0x76871b, 0x76878a, 0x76886b, 0x768949, 0x76a782, 0x7971da, 0x7b2ffe, 0x821ffc, 0x8696c9, 0x86d741,
+    0x95f499, 0xb0d5c3, 0xb27883, 0xc278db, 0xd88e24, 0xd88ebf, 0x162d43a, 0x173cffc, 0x174272f, 0x2123fff,
     0x24de574, 0x24de603, 0x2f56629, 0x301b134, 0x301d7dd, 0x30e5ffd, 0x319d8b8};
 
 // Stand-ins for the loader's square root that do not answer as sqrtss does (the plugin's probe must refuse each): the
@@ -2528,17 +2533,17 @@ int wmain(int argc, wchar_t** argv) {
         std::memcpy(at(site.address), site.window.data() + SITE_MARGIN, site.length);
       }
     };
-    // `value_key_off`: a key of [Attila64Plugin.Values] set to 0 for this init (nullptr: none).
+    // `value_key`: a key of [Attila64Plugin.Values] set to `value_text` for this init (nullptr: none).
     const auto rows_case = [&](const wchar_t* folder, uint32_t rows, uintptr_t changed = 0,
-                               const wchar_t* value_key_off = nullptr) {
+                               const wchar_t* value_key = nullptr, const wchar_t* value_text = L"0") {
       DeleteFileW(ini_path.c_str());
       WritePrivateProfileStringW(INI_SECTION, INI_TWEAKS, L"0", ini_path.c_str());
       for (uint32_t row = 0; row < ROW_COUNT; ++row) {
         if ((rows & RowBit(static_cast<Row>(row))) != 0) continue;
         WritePrivateProfileStringW(INI_SECTION, ROW_INI_KEYS[row], L"0", ini_path.c_str());
       }
-      if (value_key_off != nullptr) {
-        WritePrivateProfileStringW(INI_VALUES_SECTION, value_key_off, L"0", ini_path.c_str());
+      if (value_key != nullptr) {
+        WritePrivateProfileStringW(INI_VALUES_SECTION, value_key, value_text, ini_path.c_str());
       }
       restore_sites();
       return init_case(folder, changed);
@@ -2561,10 +2566,8 @@ int wmain(int argc, wchar_t** argv) {
       std::memcpy(behind_site, game_code_behind.data(), game_code_behind.size());
       return returned;
     };
-    const auto watch_lines = [](const char* words) {
-      const std::string line = std::string("renodx_attila64: near code before the game code row ") + words;
-      const std::shared_lock lock(log_mutex);
-      return std::ranges::count(log_lines, line);
+    const auto watch_lines = [&logged_count](const char* words) {
+      return logged_count(std::string("renodx_attila64: near code before the game code row ") + words);
     };
 
     {
@@ -2928,7 +2931,7 @@ int wmain(int argc, wchar_t** argv) {
                  "first-skip byte set");
           Expect(tick_once() && tick_once()
                      && logged_count("renodx_attila64: sound guard: a mix with a null buffer was skipped "
-                                                      "(first time since start)")
+                                     "(first time since start)")
                             == 1,
                  "sound, D8: the next battle tick says the skip, once");
         }
@@ -2948,7 +2951,7 @@ int wmain(int argc, wchar_t** argv) {
           plugin.game_started(&api);
           *at(SOUND_RANGES[3].lo) ^= 1;
           Expect(logged_count("renodx_attila64: sound guard: in, game code at 0x3726170 changed after our "
-                                               "init (another guard; ranges 0x8): both on")
+                              "init (another guard; ranges 0x8): both on")
                          == 1
                      && !Logged("sound guard: in, game code unchanged") && Logged(started)
                      && (plugin.block->rows_changed.load() & SOUND) == 0,
@@ -2976,8 +2979,8 @@ int wmain(int argc, wchar_t** argv) {
                       "renodx_attila64: sound guard: game code at %#x is not the game's (another guard; ranges %#x): ours "
                       "left out, sites checked only",
                       SOUND_RANGES[range].lo, 1u << range);
-        return result == 0 && logged_line(line) && site_lines("applied (game's bytes kept)") == 5 && plugin.block->rows_applied == SOUND
-               && (plugin.block->rows_refused & SOUND) == 0 && plugin.block->rows_tried == SOUND
+        return result == 0 && logged_line(line) && site_lines("applied (game's bytes kept)") == 5
+               && plugin.block->rows_applied == SOUND && (plugin.block->rows_refused & SOUND) == 0 && plugin.block->rows_tried == SOUND
                && Logged("list warm off, sound guard on") && relay_line()[0] == 0 && near_code_used == used_before
                && fields_are_the_games();
       };
@@ -3088,6 +3091,11 @@ int wmain(int argc, wchar_t** argv) {
           plugin.game_started(&api);
           Expect(!Logged("sound guard: in"), "sound, D10: no relay, so no line of the row at game start");
         }
+        // D10b: any other number is on, as no key (the key's sense: only 0 is off).
+        const auto [other, other_result] = rows_case(L"sound_value_2", SOUND, 0, INI_SOUND_GUARD, L"2");
+        Expect(other_result == 0 && other.block->rows_applied == SOUND && site_lines("applied") == 5
+                   && relay_line()[0] != 0 && !fields_are_the_games() && !Logged("SoundGuard 0"),
+               "sound, D10b: the value key SoundGuard=2 installs the row as no key does, with no key line");
       }
     }
     restore_sites();
