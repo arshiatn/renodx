@@ -72,6 +72,9 @@ inline constexpr bool CONTACT_SPLIT_DEFAULT =
 // KNOWN_ROWS reads it too.
 inline constexpr bool HAND_OVER_ROW_MEASURED = false;
 
+// The restart-only on / off rows whose [Attila64Plugin.Values] key the plugin reads at its init (MirrorSwitch).
+enum class RestartSwitch : uint8_t { SPRITE_SHADOW_BUILD, PARALLEL_NODE_CLEARS, LIST_WARM, COUNT };
+
 namespace internal {
 
 namespace plugin = twattila::attila64_plugin;
@@ -113,14 +116,12 @@ static_assert(std::ranges::any_of(plugin::TWEAKS, [](const plugin::TweakEntry& e
   return entry.loader_writes && entry.name == EFFECTS_SLOT;
 }), "tweaks.h lists the loader's effect value");
 // The rows whose refusal raises the "could not turn on every engine option" note: all but the CPU row (refused, its rows
-// hide and the plugin's log says why), the hand-over row while HAND_OVER_ROW_MEASURED is false (no line on the page yet,
-// its switch off for every player), the node clears row (no settings row yet: nothing on the page to act on; the
-// plugin's log says why) and the list warm row (no settings row: nothing to act on; the plugin's log says why).
+// hide and the plugin's log says why) and the hand-over row while HAND_OVER_ROW_MEASURED is false (no line on the page
+// yet, its switch off for every player).
 // deviation: from p8.md 8.3 (A8 removes the mask), because the hand-over row stays hidden until G-E2 and ATN's battle:
 // its mask goes with the flag.
 inline constexpr uint32_t KNOWN_ROWS = ((1u << plugin::ROW_COUNT) - 1u) & ~plugin::RowBit(plugin::ROW_CPU_PLACEMENT) &
-                                       ~(HAND_OVER_ROW_MEASURED ? 0u : plugin::RowBit(plugin::ROW_HAND_OVER)) &
-                                       ~plugin::RowBit(plugin::ROW_NODE_CLEARS) & ~plugin::RowBit(plugin::ROW_LIST_WARM);
+                                       ~(HAND_OVER_ROW_MEASURED ? 0u : plugin::RowBit(plugin::ROW_HAND_OVER));
 
 // plugin_block.h's ini names in ReShade's narrow form (the plugin reads them as UTF-16; they are ASCII).
 template <size_t N>
@@ -136,6 +137,8 @@ inline constexpr auto SHADOW_CASCADES_KEY = Narrow(plugin::INI_SHADOW_CASCADES);
 inline constexpr auto FASTER_GAME_CODE_KEY = Narrow(plugin::INI_FASTER_GAME_CODE);
 inline constexpr auto ANIMATION_PAGES_KEY = Narrow(plugin::INI_ANIMATION_PAGES);
 inline constexpr auto SPRITE_SHADOW_BUILD_KEY = Narrow(plugin::INI_SPRITE_SHADOW_BUILD);
+inline constexpr auto PARALLEL_NODE_CLEARS_KEY = Narrow(plugin::INI_PARALLEL_NODE_CLEARS);
+inline constexpr auto LIST_WARM_KEY = Narrow(plugin::INI_LIST_WARM);
 
 // A restart-only engine value a row writes, by its slot's index: the row's Tweak points `value` at `bits`, where
 // engine_tweaks' Apply writes the slider's bits; the restart mirror copies them, clamped, into ReShade.ini.
@@ -181,13 +184,25 @@ static std::optional<int> animation_pages_at_start;
 static bool animation_pages_read = false;
 static std::optional<int> animation_pages_mirrored;
 static std::atomic_bool animation_pages_pending = false;
-// Skip Sprite Shadow Builds the same way: the key as this start read it (as the plugin's GetPrivateProfileIntW reads
-// it: exactly 1 writes the builder's guard), the key read since the lookup, the key as last read (a plain decimal
-// number; other text: none, so the row writes it again) or written, and whether the row differs from this start's.
-static std::optional<bool> sprite_shadow_build_at_start;
-static bool sprite_shadow_build_read = false;
-static std::optional<int> sprite_shadow_build_mirrored;
-static std::atomic_bool sprite_shadow_build_pending = false;
+// A restart-only on / off row's key the same way, by RestartSwitch: its name, the plugin's row, how the plugin's
+// GetPrivateProfileIntW reading means on (no key: `absent`; exactly 1, or any number but 0), then the key as this start
+// read it, the key read since the lookup, the key as last read (a plain decimal number; other text: none, so the row
+// writes it again) or written, and whether the row differs from this start's.
+struct SwitchKey {
+  const char* name = nullptr;
+  plugin::Row row = plugin::ROW_COUNT;
+  int absent = 0;
+  bool on_only_at_one = false;
+  std::optional<bool> at_start;
+  bool read = false;
+  std::optional<int> mirrored;
+  std::atomic_bool pending = false;
+};
+static std::array<SwitchKey, static_cast<size_t>(RestartSwitch::COUNT)> switch_keys = {{
+    {.name = SPRITE_SHADOW_BUILD_KEY.data(), .row = plugin::ROW_SPRITE_SHADOWS, .absent = 0, .on_only_at_one = true},
+    {.name = PARALLEL_NODE_CLEARS_KEY.data(), .row = plugin::ROW_NODE_CLEARS, .absent = plugin::PARALLEL_NODE_CLEARS_DEFAULT},
+    {.name = LIST_WARM_KEY.data(), .row = plugin::ROW_LIST_WARM, .absent = plugin::LIST_WARM_DEFAULT},
+}};
 // Under the mutex: the plugin's notices bits already logged.
 static uint32_t notices_logged = 0;
 // Under the mutex: the engine lanes (bit 1 << shift) that read ENGINE_OTHER_MOD, logged once per add-on load (a detach
@@ -414,8 +429,8 @@ inline bool GameCodePending() {
 inline bool AnimationPagesPending() {
   return internal::animation_pages_pending.load(std::memory_order_relaxed);
 }
-inline bool SpriteShadowBuildPending() {
-  return internal::sprite_shadow_build_pending.load(std::memory_order_relaxed);
+inline bool SwitchPending(RestartSwitch restart_switch) {
+  return internal::switch_keys[static_cast<size_t>(restart_switch)].pending.load(std::memory_order_relaxed);
 }
 
 // At each init_device until READY, final at the first present (`last`): the loader loads its plugins before the game's
@@ -919,35 +934,36 @@ inline void MirrorAnimationPages(int pages) {
   internal::animation_pages_pending.store(pending, std::memory_order_relaxed);
 }
 
-// Every present with Result() READY on a v2 block, beside MirrorRestartValues: Skip Sprite Shadow Builds for the next
-// start into ReShade.ini [Attila64Plugin.Values] SpriteShadowBuild, which the plugin reads at its init (exactly 1 writes
-// the sprite shadows row's builder guard too). Only while the plugin offers that row (a row that is not offered leaves
-// its key alone, as Faster Game CPU Code's). Read once (text that is no plain decimal number stays unmirrored and is
-// written back as 0 / 1), then written only when it differs, with one log line per write. Pending: the row against the
-// key this start read. The plugin writes this site on every route, so no DX11 exception.
-inline void MirrorSpriteShadowBuild(bool build) {
+// Every present with Result() READY on a v2 block, beside MirrorRestartValues: a restart-only on / off row (Skip Sprite
+// Shadow Builds, Parallel Node Clears, List Warm) for the next start into its ReShade.ini [Attila64Plugin.Values] key,
+// which the plugin reads at its init. Only while the plugin offers the row (a row that is not offered leaves its key
+// alone, as Faster Game CPU Code's). Read once (text that is no plain decimal number stays unmirrored and is written
+// back as 0 / 1), then written only when it differs, with one log line per write. Pending: the row against the key this
+// start read. The plugin reads these keys on every route, so no DX11 exception.
+inline void MirrorSwitch(RestartSwitch restart_switch, bool on) {
   namespace plugin = internal::plugin;
   const std::unique_lock lock(internal::mutex);
   if (internal::found.load(std::memory_order_relaxed) != Found::READY || !BlockV2()) return;
+  internal::SwitchKey& state = internal::switch_keys[static_cast<size_t>(restart_switch)];
   bool pending = false;
-  if ((RowsOffered() & plugin::RowBit(plugin::ROW_SPRITE_SHADOWS)) != 0) {
-    if (!std::exchange(internal::sprite_shadow_build_read, true)) {
-      const internal::ValuesKey key = internal::ReadValuesKey(internal::SPRITE_SHADOW_BUILD_KEY.data(), 0);
-      internal::sprite_shadow_build_mirrored = key.mirrored;
-      if (!internal::sprite_shadow_build_at_start.has_value()) {
-        internal::sprite_shadow_build_at_start = (key.plugin_read == 1);
+  if ((RowsOffered() & plugin::RowBit(state.row)) != 0) {
+    if (!std::exchange(state.read, true)) {
+      const internal::ValuesKey key = internal::ReadValuesKey(state.name, state.absent);
+      state.mirrored = key.mirrored;
+      if (!state.at_start.has_value()) {
+        state.at_start = (state.on_only_at_one ? (key.plugin_read == 1) : (key.plugin_read != 0));
       }
     }
-    const bool build_at_start = *internal::sprite_shadow_build_at_start;
-    if (const int key = (build ? 1 : 0); internal::sprite_shadow_build_mirrored != key) {
-      reshade::set_config_value(nullptr, internal::VALUES_SECTION.data(), internal::SPRITE_SHADOW_BUILD_KEY.data(), key);
-      internal::sprite_shadow_build_mirrored = key;
+    const bool on_at_start = *state.at_start;
+    if (const int key = (on ? 1 : 0); state.mirrored != key) {
+      reshade::set_config_value(nullptr, internal::VALUES_SECTION.data(), state.name, key);
+      state.mirrored = key;
       renodx::utils::log::i(std::format("[Total War] 64-bit Attila: engine value {}: {:#x} at the next start (this start: {:#x})",
-                                        internal::SPRITE_SHADOW_BUILD_KEY.data(), key, (build_at_start ? 1 : 0)));
+                                        state.name, key, (on_at_start ? 1 : 0)));
     }
-    pending = (build != build_at_start);
+    pending = (on != on_at_start);
   }
-  internal::sprite_shadow_build_pending.store(pending, std::memory_order_relaxed);
+  state.pending.store(pending, std::memory_order_relaxed);
 }
 
 // Every present with Result() READY on a v2 block (the loader's drawing thread): the scale rows' multipliers for the
@@ -1038,7 +1054,7 @@ inline void Uninstall() {
   internal::callback_failure_logged = false;
   internal::unit_flush_logged.reset();
   // The next READY finds the values again (a kept image's Tweaks too) and reads the keys again; this start's frame cap,
-  // shadow map, game code, animation pages and sprite shadow build keys stay.
+  // shadow map, game code, animation pages and on / off switch keys stay.
   internal::tweaks_found = false;
   internal::tweaks_refused = false;
   internal::values_pending = false;
@@ -1053,9 +1069,11 @@ inline void Uninstall() {
   internal::animation_pages_read = false;
   internal::animation_pages_mirrored.reset();
   internal::animation_pages_pending = false;
-  internal::sprite_shadow_build_read = false;
-  internal::sprite_shadow_build_mirrored.reset();
-  internal::sprite_shadow_build_pending = false;
+  for (internal::SwitchKey& state : internal::switch_keys) {
+    state.read = false;
+    state.mirrored.reset();
+    state.pending = false;
+  }
   internal::notices_logged = 0;
 }
 
