@@ -1706,6 +1706,11 @@
   g1557, gq1, gq2, grefl, g891); habm, addq, clsk; CPU rv2, tool10, utl2, stg, r1554p, c6, nrdfix, gpudk2.
   [ ] coord: ts_1204 -> atn-mods has a conflict (test files), merge by hand later. [ ] ATN: stale worktree
   .claude\worktrees\h1m_ holds local helper_ab_1201 (clean, since 12-06): remove it?
+- [x] 07:00 (REAL clock; the HANDOFF / plan stamps 07:15 .. 09:25 above ran ahead, all were before 06:58). ATN ~06:55:
+  no agent pauses > ~4 min (cold cache): agents hand back ready scripts, the coord runs them; before b11 every agent
+  finishes first. ATN ~06:58: removed the stale h1m_ worktree (junctions first). In: R-1548 FIX3 (re-check pair
+  running), GPUD re-check 5 MUST (FIX3 running), R-1557 camera spin cause + d11 fix (frame-pair pins need re-takes),
+  R-478 script started by coord (shared). [ ] coord: apply d_c1549 sentences (f1548 :405-406 + f1547 X1) in one pass.
 
 ## Working with ATN
 - Very short answers, short code comments. Deliver changed files as a zip in `C:\Users\arshi\Downloads` (game folder
