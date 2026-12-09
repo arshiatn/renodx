@@ -1148,6 +1148,11 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
   // function.
   if ((block.rows_applied & RowBit(ROW_NODE_CLEARS)) != 0) {
     const bool code_read = node_clears::CheckGameCode(*api);
+    // A test key (node_clears.hpp, the list trace): which node clear with a big list is traced.
+    node_clears::list_trace.frames_left = static_cast<uint32_t>(ini_int(node_clears::INI_LIST_TRACE, 0));
+    if (node_clears::list_trace.frames_left != 0) {
+      loader->log("renodx_attila64: list trace: NodeClearsListTrace %u", node_clears::list_trace.frames_left);
+    }
     if (values_int(INI_PARALLEL_NODE_CLEARS, PARALLEL_NODE_CLEARS_DEFAULT) != 0) {
       node_clears::state.start_pending.store(code_read, std::memory_order_relaxed);
     } else {

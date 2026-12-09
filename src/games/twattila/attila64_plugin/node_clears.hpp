@@ -13,6 +13,8 @@
 #include <bit>
 #include <cstddef>
 #include <cstdint>
+#include <cstdio>
+#include <iterator>
 #include <type_traits>
 
 #include "battle_step.hpp"
@@ -336,6 +338,124 @@ static void StartPool(const LoaderApi& loader) noexcept {
   }
   state.pool_threads = threads;
   loader.log("renodx_attila64: node clears: pool of %u threads", threads);
+}
+
+// The list trace, a test key of [Attila64Plugin] (absent or 0: off, and the hook's cost is one compare per node list):
+// N = at the N-th node clear with a list of SPLIT_MIN meshes or more, one log line per view list of a reviewed mesh
+// that was appended to in that frame, with the appends of each thread, then one line of totals. For the question
+// whether the threads' part headers share cache lines (a table of PART_BYTES each, thread k's at k): a reader of the
+// lines counts the appends whose header's line another thread wrote in the same frame.
+// - Ours: a part's used field no longer tells its thread's appends at the node clear, since a merge that works zeroes
+//   it (0x353e0fc, and the same store in the other three merges) and the draw's own merges run first. So the
+//   TRACE_MARK_FRAMES node clears before the traced one fill every part's array past its used field with TRACE_FREE,
+//   which no append stores (not a canonical address), and the traced one counts each array's leading entries that are
+//   not TRACE_FREE. The game never reads an array past its used field (an append stores before it grows the field, a
+//   growth copies the used entries, a merge reads them), so the fill changes nothing the game sees.
+// - What the count cannot tell is logged, not guessed: a view list whose counts do not add up to its merged count
+//   plus its open parts (merged twice in the frame, an array grown since the fill, a mesh the fills never saw) has
+//   `appends` != `attributed`, and the reader leaves it out as unresolved.
+inline constexpr wchar_t INI_LIST_TRACE[] = L"NodeClearsListTrace";
+inline constexpr uint64_t TRACE_FREE = 0x9155191551915519;
+inline constexpr uint32_t TRACE_MARK_FRAMES = 8;
+inline constexpr uint32_t TRACE_MAX_LINES = 20000;
+inline constexpr size_t PART_CAPACITY = 0;  // a uint32_t (0x353dc3e)
+inline constexpr size_t PART_DATA = 8;      // the part's array of pointers (0x353e09b)
+inline constexpr char TRACE_TYPES[] = "srv";  // REVIEWED_CLEARS' order: soldier, rigid, vegetation
+static_assert(std::size(TRACE_TYPES) == REVIEWED_CLEARS.size() + 1);
+// The main thread's, inside the transcription.
+struct ListTrace {
+  uint32_t frames_left = 0;  // 0 = off; 1 = the next node clear is the traced one
+  bool big_list = false;     // this node clear had a list of SPLIT_MIN meshes or more
+  uint32_t meshes = 0;
+  uint32_t other_meshes = 0;  // of a clear not reviewed: their lists' layout is not known
+  uint32_t records = 0;       // view lists appended to
+  uint32_t lines = 0;
+  uint64_t appends = 0;
+  uint64_t unresolved = 0;
+};
+static ListTrace list_trace;
+
+// One node list of the node clear that runs, after its merge and before its meshes' clears; called while
+// `list_trace.frames_left` is not 0.
+static void TraceMeshLists(const ListBlock& list_block, void* list, uint32_t count, const LoaderApi& loader) noexcept {
+  ListTrace* trace = &list_trace;
+  trace->big_list = trace->big_list || count >= SPLIT_MIN;
+  const bool traced_frame = trace->frames_left == 1;
+  if (trace->frames_left <= TRACE_MARK_FRAMES + 1) {
+    void* const* list_items = At<void**>(list, LIST_ITEMS);
+    for (uint32_t index = 0; index < count; ++index) {
+      void* mesh = list_items[index];
+      const auto reviewed =
+          std::ranges::find(REVIEWED_CLEARS, battle_step::Slot<uintptr_t>(mesh, MESH_CLEAR_SLOT), &ReviewedClear::clear);
+      if (reviewed == REVIEWED_CLEARS.end()) {
+        ++trace->other_meshes;
+        continue;
+      }
+      ++trace->meshes;
+      for (uint32_t view = 0; view < VIEW_LISTS; ++view) {
+        void* record = &At<uint8_t>(mesh, reviewed->view_lists + (view * VIEW_STRIDE));
+        const uint32_t parts = At<uint32_t>(record, LIST_PART_COUNT);
+        uint8_t* table = At<uint8_t*>(record, LIST_PARTS);
+        uint32_t appends = At<uint32_t>(record, LIST_COUNT);
+        uint32_t attributed = 0;
+        char sizes[400] = "";
+        size_t sizes_length = 0;
+        for (uint32_t part = 0; part < parts; ++part) {
+          uint8_t* header = table + (size_t{part} * PART_BYTES);
+          const uint32_t open = At<uint32_t>(header, PART_USED);
+          const uint32_t capacity = At<uint32_t>(header, PART_CAPACITY);
+          uint64_t* data = At<uint64_t*>(header, PART_DATA);
+          appends += open;
+          if (data == nullptr) continue;
+          if (traced_frame) {
+            uint32_t used = open;
+            while (open == 0 && used < capacity && data[used] != TRACE_FREE) {
+              ++used;
+            }
+            attributed += used;
+            // A line that has no room for a part leaves it out: its sizes then do not add up, which the reader finds.
+            if (used != 0 && sizes_length < sizeof(sizes) - 24) {
+              sizes_length += static_cast<size_t>(std::snprintf(sizes + sizes_length, sizeof(sizes) - sizes_length,
+                                                                 "%s%u:%u", ((sizes_length == 0) ? "" : ","), part, used));
+            }
+          } else if (open < capacity) {
+            std::fill(data + open, data + capacity, TRACE_FREE);
+          }
+        }
+        if (traced_frame && appends != 0) {
+          ++trace->records;
+          trace->appends += appends;
+          if (appends != attributed) {
+            trace->unresolved += appends;
+          }
+          if (trace->lines < TRACE_MAX_LINES) {
+            ++trace->lines;
+            loader.log("renodx_attila64: list trace: rec type=%c mesh=%llx view=%u table=%llx stride=%u parts=%u appends=%u "
+                       "attributed=%u sizes=%s",
+                       TRACE_TYPES[reviewed - REVIEWED_CLEARS.begin()],
+                       static_cast<unsigned long long>(reinterpret_cast<uintptr_t>(mesh)), view,
+                       static_cast<unsigned long long>(reinterpret_cast<uintptr_t>(table)),
+                       static_cast<unsigned>(PART_BYTES), parts, appends, attributed, sizes);
+          }
+        }
+      }
+    }
+  }
+  if (&list_block == &LIST_BLOCKS.back()) {
+    if (traced_frame) {
+      loader.log("renodx_attila64: list trace: done meshes=%u other=%u records=%u lines=%u appends=%llu "
+                 "unresolved=%llu big=%u",
+                 trace->meshes, trace->other_meshes, trace->records, trace->lines,
+                 static_cast<unsigned long long>(trace->appends), static_cast<unsigned long long>(trace->unresolved),
+                 static_cast<unsigned>(trace->big_list));
+    }
+    if (traced_frame || trace->big_list) {
+      --trace->frames_left;
+    }
+    trace->big_list = false;
+    trace->meshes = 0;
+    trace->other_meshes = 0;
+  }
 }
 
 }  // namespace twattila::attila64_plugin::node_clears
