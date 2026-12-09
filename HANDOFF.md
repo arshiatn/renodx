@@ -1751,6 +1751,8 @@
 
 - 12-09 08:00 (true clock) coord: R-1537 grass census ran (10 plays clean): pinned reader INVALID on V12 only (flag echo is in the play log, not the helper log; echo present in all 10); labelled copy reads LOOK RISK (G1 + G2 CHANGED) -> look to ATN at R-840. R-1558 FIX1 d905a0ea (+ new finding: M must count every candidate; today's Own ReSTIR = new row R-1641) -> Opus + Sonnet re-checks. Pools v1 / v2 / v3 FIX READY (22b730ae / 7dab0e81 / 57d0996e) -> Fable re-check fkpool + tool plr_1209 (pool_lock_rows.py + b11 keys).
 
+- 12-09 08:10 (true clock) coord: GPUD FIX4 ae638aef -> Fable re-check fkgpud4 + gpud_census.py tool gcen; R-1547 Fable re-check 1 MUST (MXCSR 0x0000 trap) -> fix 4 (+ lines-formula pick = d_c1547 :725-728); utils Opus re-check 4 MUST + Sonnet 3 -> fix 2 (+ s0_tables.py); S0 job stopped before it ran (no data read). [ ] ATN QC / QD still open.
+
 ## Working with ATN
 - Very short answers, short code comments. Deliver changed files as a zip in `C:\Users\arshi\Downloads` (game folder
   at the zip root). Never push upstream. ATN tests in game and sends `ReShade.log` (next to `Ryse.exe`).
