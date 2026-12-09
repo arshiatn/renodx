@@ -407,11 +407,11 @@ void main(uint3 id : SV_DispatchThreadID) {
             grass.CommitNonOpaqueTriangleHit();
           }
         }
-        // Under NRD the nearest blade (from the grass ray's start: not the pixel's own blade), not the first one met.
-        // TEST_GRASS_BLOCKER_FIRST: the first one met; TEST_GRASS_BLOCKER_CAP: the nearest of fewer blades.
+        // Under NRD the blocker distance: GRASS_BLOCKER_FIRST (Grass Shadow Fix, the default) the first blade met; else
+        // the nearest blade from the grass ray's start (not the pixel's own blade), TEST_GRASS_BLOCKER_CAP of fewer blades.
         if (grass.CommittedStatus() == COMMITTED_TRIANGLE_HIT) {
           float blocker = grass.CommittedRayT();
-          if ((flags & TEST_GRASS_BLOCKER_FIRST) == 0u) {
+          if ((flags & GRASS_BLOCKER_FIRST) == 0u) {
             const uint candidates = ((flags & TEST_GRASS_BLOCKER_CAP) != 0u) ? GRASS_BLOCKER_CANDIDATES : TRACE_NEAREST_CANDIDATES;
             blocker = NearestBlocker(start, toward, GRASS, grass_ray.TMin, blocker, candidates);
           }

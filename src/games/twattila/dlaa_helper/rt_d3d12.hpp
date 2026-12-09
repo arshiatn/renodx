@@ -136,6 +136,22 @@
 #include "rt_reuse_near_balanced_raytraced_omm.h"     // dxc -Fh (build.ps1)
 #include "rt_reflect_reservoir.h"      // dxc -Fh (build.ps1)
 #include "rt_reflect_reservoir_omm.h"  // dxc -Fh (build.ps1)
+#include "rt_path_rows.h"                        // dxc -Fh (build.ps1)
+#include "rt_path_rows_omm.h"                    // dxc -Fh (build.ps1)
+#include "rt_path_one_rows.h"                    // dxc -Fh (build.ps1)
+#include "rt_path_one_rows_omm.h"                // dxc -Fh (build.ps1)
+#include "rt_reflect_rows.h"                     // dxc -Fh (build.ps1)
+#include "rt_reflect_rows_omm.h"                 // dxc -Fh (build.ps1)
+#include "rt_reflect_one_rows.h"                 // dxc -Fh (build.ps1)
+#include "rt_reflect_one_rows_omm.h"             // dxc -Fh (build.ps1)
+#include "rt_reflect_reservoir_rows.h"           // dxc -Fh (build.ps1)
+#include "rt_reflect_reservoir_rows_omm.h"       // dxc -Fh (build.ps1)
+#include "rt_reflect_graze_rows.h"               // dxc -Fh (build.ps1)
+#include "rt_reflect_graze_rows_omm.h"           // dxc -Fh (build.ps1)
+#include "rt_reflect_one_graze_rows.h"           // dxc -Fh (build.ps1)
+#include "rt_reflect_one_graze_rows_omm.h"       // dxc -Fh (build.ps1)
+#include "rt_reflect_reservoir_graze_rows.h"     // dxc -Fh (build.ps1)
+#include "rt_reflect_reservoir_graze_rows_omm.h" // dxc -Fh (build.ps1)
 #include "rt_probe.h"             // dxc -Fh (build.ps1)
 #include "rt_probe_omm.h"         // dxc -Fh (build.ps1)
 #include "rt_scene_data.h"        // dxc -Fh (build.ps1)
@@ -148,6 +164,8 @@
 #if __has_include("rt_path_sharc.h")
 #include "rt_path_sharc.h"
 #include "rt_path_sharc_one.h"
+#include "rt_path_sharc_rows.h"
+#include "rt_path_sharc_one_rows.h"
 #include "rt_sharc_resolve.h"
 #include "rt_sharc_update.h"
 #define RENODX_SHARC 1
@@ -4871,6 +4889,37 @@ class RtScene12 {
           graze_logged_ = graze;
           slow_report_ += std::format("{}[TW ray tracing] Grazing-Angle Reflections: {}.", (slow_report_.empty() ? "" : "\n"), (graze ? "on" : "off"));
         }
+        // The test rows (Sky Light at Path End, Short Ray Light Fix): the paths' and reflections' PATH_TEST_ROWS twins, made
+        // on the first request that asks (a cold shader cache compiles them here, like Grazing-Angle Reflections'), then
+        // swapped in while a request asks and out while one does not; a failed build: the rows off, said once.
+        bool test_rows = !rows_failed_ && (requested & (dlaa_bridge::RT_PATH_TAIL_SKY | dlaa_bridge::RT_PATH_SHORT_RANGE)) != 0;
+        if (test_rows) {
+          const std::chrono::steady_clock::time_point rows_started = std::chrono::steady_clock::now();
+          size_t rows_made = 0;
+          for (RowsTwin& twin : rows_twins_) {
+            const std::span<const unsigned char> code = (dxr12_ ? twin.code_omm : twin.code);
+            if (*twin.state && !twin.twin) {
+              if (MakePso(code.data(), code.size(), &twin.twin)) {
+                ++rows_made;
+              } else {
+                rows_failed_ = true;
+              }
+            }
+          }
+          if (rows_made != 0 || rows_failed_) {
+            slow_report_ += std::format("{}[TW ray tracing] Sky Light at Path End / Short Ray Light Fix: {}", (slow_report_.empty() ? "" : "\n"),
+                                        rows_failed_ ? std::string("off, their builds failed.")
+                                                     : std::format("{} builds made in {} ms.", rows_made,
+                                                                   std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - rows_started).count()));
+          }
+          test_rows = !rows_failed_;
+        }
+        for (RowsTwin& twin : rows_twins_) {
+          if (*twin.state && twin.twin && twin.rows != test_rows) {
+            std::swap(*twin.state, twin.twin);
+            twin.rows = test_rows;
+          }
+        }
         if (reflect_own) {
           const uint32_t reflect_set = (reflect_made ? (reflect_parity_ ^ 1u) : reflect_parity_);
           flags |= PATH_REFLECT_OWN | (reflect_set != 0 ? PATH_REFLECT_PARITY : 0u);
@@ -5120,11 +5169,15 @@ class RtScene12 {
             .previous_positions_slice = previous_positions_slice_,
             // Torch and Fire Light in the Light Bounce: ReuseTexel shades the lights' samples (the paths with ReSTIR GI), or
             // keeps their shadow ratio (ratio_written below). Torch Light in Path-Traced GI (RT_PATH_TORCH_LIGHT): the
-            // local lights on the screen's surfaces a path meets too (LIGHTS_IN_PATHS).
+            // local lights on the screen's surfaces a path meets too (LIGHTS_IN_PATHS). Sky Light at Path End
+            // (RT_PATH_TAIL_SKY, the paths' or the reflections' request): LIGHTS_TAIL_SKY. Short Ray Light Fix
+            // (RT_PATH_SHORT_RANGE): LIGHTS_SHORT_RANGE.
             .lights_in_bounce = carried_mode | ((ratio_written && ratio_parity_ != 0) ? 16u : 0u)
                                 | ((ratio_written && history_valid_ && ratio_frame_ != UINT32_MAX && ratio_frame_ + 1 == frame && ratio_size_ == reuse_size) ? 32u : 0u)
                                 | (ratio_follows ? 64u : 0u)
-                                | (torch_light ? LIGHTS_IN_PATHS : 0u) | (regir ? LIGHTS_REGIR : 0u) | (torch_traced ? LIGHTS_TORCH_IRRADIANCE : 0u),
+                                | (torch_light ? LIGHTS_IN_PATHS : 0u) | (regir ? LIGHTS_REGIR : 0u) | (torch_traced ? LIGHTS_TORCH_IRRADIANCE : 0u)
+                                | (((requested & dlaa_bridge::RT_PATH_TAIL_SKY) != 0) ? LIGHTS_TAIL_SKY : 0u)
+                                | (((requested & dlaa_bridge::RT_PATH_SHORT_RANGE) != 0) ? LIGHTS_SHORT_RANGE : 0u),
             // Balanced ReSTIR Light's kept light: the test bit the player's paths read (rt_path.hlsli REUSE_SUSPECTS; the
             // tests pipelines' choice stays the environment's).
             .reuse_tests = reuse_tests | (balanced ? REUSE_TEST_VALIDATE_KEEP_LIGHT : 0u),
@@ -5353,7 +5406,8 @@ class RtScene12 {
         ProfileStamp(list, slot_index, 0);
         Mark(list, L"path tracing");
         // With Path Tracing SER (bridge v18) the paths' ray generation shaders.
-        const bool ser = path_ser_ && version >= 18 && (requested & dlaa_bridge::RT_PATH_SER) != 0;
+        // Not with the test rows: their compute twins (SER only regroups the same paths).
+        const bool ser = !test_rows && path_ser_ && version >= 18 && (requested & dlaa_bridge::RT_PATH_SER) != 0;
         // ReSTIR GI's suspects or bias correction asked (tests): the compute paths' and the reuse's REUSE_TESTS builds (not
         // with SHaRC; with SER the same picture). Declared before the probe's branch, which takes the chain below as its else.
         const bool reuse_suspects = reuse && path_tests_pipeline_ && (reuse_tests & REUSE_SUSPECT_BITS) != 0;
@@ -5807,12 +5861,13 @@ class RtScene12 {
   // rt_trace.cs_6_5.hlsl SHEETS_MET: a capture with RT_THIN seen (ht_1204 MUST 2: hosts without sheets skip its ray).
   static constexpr uint32_t TRACE_SHEETS = 1u << 25;
   static_assert(TRACE_SHEETS == dlaa_bridge::RT_START_PAST);  // its bit, masked out of the trace's flags
-  // rt_scene.hlsli TEST_GRASS_BLOCKER_CAP / _FIRST (RENODX_TW_TEST_GRASS_BLOCKER_CAP / _FIRST, R-876's arms): bits masked
-  // out of the trace's flags (no trace shader reads RT_ONE_AT_A_PLACE: rt_place takes it in its own constants).
+  // rt_scene.hlsli TEST_GRASS_BLOCKER_CAP (RENODX_TW_TEST_GRASS_BLOCKER_CAP, R-876's fix 1a arm) / GRASS_BLOCKER_FIRST (Grass
+  // Shadow Fix): bits masked out of the trace's flags (no trace shader reads RT_ONE_AT_A_PLACE: rt_place takes it in its own
+  // constants).
   static constexpr uint32_t TRACE_TEST_GRASS_BLOCKER_CAP = 1u << 24;
   static_assert(TRACE_TEST_GRASS_BLOCKER_CAP == dlaa_bridge::RT_AO_REBLUR);
-  static constexpr uint32_t TRACE_TEST_GRASS_BLOCKER_FIRST = 1u << 27;
-  static_assert(TRACE_TEST_GRASS_BLOCKER_FIRST == dlaa_bridge::RT_ONE_AT_A_PLACE);
+  static constexpr uint32_t TRACE_GRASS_BLOCKER_FIRST = 1u << 27;
+  static_assert(TRACE_GRASS_BLOCKER_FIRST == dlaa_bridge::RT_ONE_AT_A_PLACE);
   static constexpr uint32_t RECORD_GRASS = 8;
   static constexpr uint32_t RECORD_LEAF = 16;
   // TLAS instance masks (rt_scene.hlsli; rt_place.cs_6_5.hlsl for the placed meshes): the smoke in an instance of its
@@ -6047,6 +6102,8 @@ class RtScene12 {
   // rt_camera.hlsli, a paths request's: rt_lights wrote this frame's torch light (torch_irradiance), read at
   // screen hits
   static constexpr uint32_t LIGHTS_TORCH_IRRADIANCE = 1024;
+  static constexpr uint32_t LIGHTS_TAIL_SKY = 2048;  // rt_camera.hlsli: a paths or reflections request's RT_PATH_TAIL_SKY
+  static constexpr uint32_t LIGHTS_SHORT_RANGE = 4096;  // rt_camera.hlsli: a paths request's RT_PATH_SHORT_RANGE
   static constexpr UINT LIGHT_KEPT_TEXELS = 5;  // rt_path.hlsli light_kept
   static constexpr UINT CACHE_ENTRIES = 1u << 20;
   // rt_path.hlsli's b3.
@@ -10508,18 +10565,22 @@ class RtScene12 {
     const bool ratio_kept = light_ratio && light_ratio_[0] && EnsureHistory(HISTORY_RATIO, frame) && ratio_frame_ != UINT32_MAX && ratio_frame_ + 1 == frame;
     // Its pixels the ratio can't serve traced, their own bits (the addon's light shaders read them: RT_SCENE_LIGHT_BITS).
     const bool ratio_bits = light_ratio && ((shared.rt_scene_flags & dlaa_bridge::RT_SCENE_LIGHT_BITS) != 0 || LightsInBounceTest() == 3u);
-    // Test switches (R-876's arms on one helper; rt_trace.cs_6_5.hlsl, under NRD only): RENODX_TW_TEST_GRASS_BLOCKER_CAP,
-    // the grass ray's nearest blocker over fewer blades (fix 1a); RENODX_TW_TEST_GRASS_BLOCKER_FIRST, its first blade met
-    // (fix 1b: a look arm, never a default).
-    static const uint32_t grass_blocker_test =
-        ((GetEnvironmentVariableW(L"RENODX_TW_TEST_GRASS_BLOCKER_CAP", nullptr, 0) != 0) ? TRACE_TEST_GRASS_BLOCKER_CAP : 0u)
-        | ((GetEnvironmentVariableW(L"RENODX_TW_TEST_GRASS_BLOCKER_FIRST", nullptr, 0) != 0) ? TRACE_TEST_GRASS_BLOCKER_FIRST : 0u);
+    // Grass Shadow Fix (R-876 fix 1b; rt_trace.cs_6_5.hlsl, under NRD only): the grass ray's blocker distance from the first
+    // blade it met, unless the request has RT_SCENE_GRASS_NEAREST_BLOCKER (the addon's row off; recordings and harness runs
+    // made without the row have the fix). Test switches (R-876's arms; each turns the fix off on every request):
+    // RENODX_TW_TEST_GRASS_BLOCKER_NEAREST, NearestBlocker as before the fix (the control); RENODX_TW_TEST_GRASS_BLOCKER_CAP,
+    // NearestBlocker over fewer blades (fix 1a).
+    static const uint32_t grass_blocker_cap =
+        (GetEnvironmentVariableW(L"RENODX_TW_TEST_GRASS_BLOCKER_CAP", nullptr, 0) != 0) ? TRACE_TEST_GRASS_BLOCKER_CAP : 0u;
+    static const bool grass_blocker_nearest = grass_blocker_cap != 0u || GetEnvironmentVariableW(L"RENODX_TW_TEST_GRASS_BLOCKER_NEAREST", nullptr, 0) != 0;
     // v18: rays a pixel toward the sun and each light, the lights' radius for soft shadows (rt_lights: under RR).
     const std::array<uint32_t, 12> settings = {
         frame,
         (shared.rt_flags & ~(dlaa_bridge::RT_LOCAL_LIGHTS | dlaa_bridge::RT_NRD | dlaa_bridge::RT_AO_REBLUR | dlaa_bridge::RT_START_PAST | dlaa_bridge::RT_LIGHTS_IN_BOUNCE
                              | dlaa_bridge::RT_LIGHT_RATIO | dlaa_bridge::RT_MICROMAPS | dlaa_bridge::RT_ONE_AT_A_PLACE))
-            | grass_blocker_test | (leaf_micromaps_ ? dlaa_bridge::RT_MICROMAPS : 0u)
+            | grass_blocker_cap
+            | ((!grass_blocker_nearest && (shared.rt_scene_flags & dlaa_bridge::RT_SCENE_GRASS_NEAREST_BLOCKER) == 0) ? TRACE_GRASS_BLOCKER_FIRST : 0u)
+            | (leaf_micromaps_ ? dlaa_bridge::RT_MICROMAPS : 0u)
             | (local_lights ? dlaa_bridge::RT_LOCAL_LIGHTS : 0u) | (lights_in_bounce ? dlaa_bridge::RT_LIGHTS_IN_BOUNCE : 0u) | (light_ratio ? dlaa_bridge::RT_LIGHT_RATIO : 0u)
             | (smoke_scene ? TRACE_SMOKE : 0u) | (sheets_met_ ? TRACE_SHEETS : 0u)
             | (nrd_sun ? dlaa_bridge::RT_NRD : 0u) | (nrd_ambient ? TRACE_NRD_AMBIENT : 0u),
@@ -13535,6 +13596,32 @@ class RtScene12 {
   ComPtr<ID3D12PipelineState> cache_fill_pipeline_;
   ComPtr<ID3D12PipelineState> cache_resolve_pipeline_;
   ComPtr<ID3D12PipelineState> reflect_filter_pipeline_;
+  // The test rows' twins (Sky Light at Path End, Short Ray Light Fix: build.ps1's PATH_TEST_ROWS builds) of each pipeline
+  // they change: its twin's code (shader model 6.5 / with micromaps), the pipeline, the twin once made (the first request
+  // that asks) and whether the pipeline holds the twin's code now (the two swap places; both stay alive, so a list
+  // recorded earlier keeps its own). Not made: the pipeline's own is null (its build failed or not made yet).
+  struct RowsTwin {
+    std::span<const unsigned char> code;
+    std::span<const unsigned char> code_omm;
+    ComPtr<ID3D12PipelineState>* state;
+    ComPtr<ID3D12PipelineState> twin;
+    bool rows = false;
+  };
+  std::vector<RowsTwin> rows_twins_ = {
+      {.code = RT_PATH_ROWS, .code_omm = RT_PATH_ROWS_OMM, .state = &path_pipeline_},
+      {.code = RT_PATH_ONE_ROWS, .code_omm = RT_PATH_ONE_ROWS_OMM, .state = &path_one_pipeline_},
+      {.code = RT_REFLECT_ROWS, .code_omm = RT_REFLECT_ROWS_OMM, .state = &reflect_pipeline_},
+      {.code = RT_REFLECT_ONE_ROWS, .code_omm = RT_REFLECT_ONE_ROWS_OMM, .state = &reflect_one_pipeline_},
+      {.code = RT_REFLECT_RESERVOIR_ROWS, .code_omm = RT_REFLECT_RESERVOIR_ROWS_OMM, .state = &reflect_reservoir_pipeline_},
+      {.code = RT_REFLECT_GRAZE_ROWS, .code_omm = RT_REFLECT_GRAZE_ROWS_OMM, .state = &reflect_graze_pipeline_},
+      {.code = RT_REFLECT_ONE_GRAZE_ROWS, .code_omm = RT_REFLECT_ONE_GRAZE_ROWS_OMM, .state = &reflect_one_graze_pipeline_},
+      {.code = RT_REFLECT_RESERVOIR_GRAZE_ROWS, .code_omm = RT_REFLECT_RESERVOIR_GRAZE_ROWS_OMM, .state = &reflect_reservoir_graze_pipeline_},
+#if defined(RENODX_SHARC)
+      {.code = RT_PATH_SHARC_ROWS, .code_omm = RT_PATH_SHARC_ROWS, .state = &sharc_path_pipeline_},
+      {.code = RT_PATH_SHARC_ONE_ROWS, .code_omm = RT_PATH_SHARC_ONE_ROWS, .state = &sharc_path_one_pipeline_},
+#endif
+  };
+  bool rows_failed_ = false;
   // GPU times (but with RENODX_TW_NO_GPU_TIMES): each slot's timestamps (a trace: its start, its TLAS, its trace, its end; paths:
   // their start and end), read when the slot comes round again; the last trace's and paths' phases in milliseconds.
   ComPtr<ID3D12QueryHeap> timestamps_;
