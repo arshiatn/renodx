@@ -793,8 +793,9 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
   // proves the first over every call. For the second it proves that the thunks are reached only through their table
   // slots, by calls that take a float back in xmm0, where the ABI leaves rax and that slot dead. A changed window
   // must keep both.
-  // Each rewrite and the check site behind it are one group: a refusal takes out that group alone, nothing of it is
-  // written, and no written window is ever put back.
+  // Each pair or thunk rewrite and the check site behind it are one group of one rewrite: a refusal takes out that
+  // group alone and nothing of it is written. With [Attila64Plugin] StlfPairArm 0 (a test arm) the three pair rewrites
+  // are only checked, and their groups stay in.
   // The 20-byte element copy (STLF_DEFC29 and the three sites behind it, one group, then their check site): the game
   // copies an element's last 8 bytes with one load right after its callers stored them as two floats; the four sites
   // together copy the element as five dwords through edx. They leave rdx and xmm0 with other values than the game's:
@@ -803,12 +804,20 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
   // copies the last dword alone. So the table's order writes them first to last, each only when the ones before it
   // are in, and the loop that takes a group out keeps a site whose site behind it could not be put back.
   if ((block.rows_tried & RowBit(ROW_GAME_CODE)) != 0) {
+    const bool pair_forms_wanted = ini_int(INI_STLF_PAIR_ARM, 1) != 0;
+    if (!pair_forms_wanted) {
+      loader->log("renodx_attila64: game code: stlf pair forms: StlfPairArm 0, their sites checked only");
+    }
     for (const CodePatch& patch : CODE_PATCHES) {
       const Site& site = SITES[patch.label];
       if (group_skipped(site)) continue;
       const char* words = "applied";
       if (!game_code_wanted) {
         words = "checked (value 0)";
+      } else if (!pair_forms_wanted
+                 && (patch.label == LABEL_STLF_3004F8B || patch.label == LABEL_STLF_3020033
+                     || patch.label == LABEL_STLF_AC356A)) {
+        words = "checked (check only)";
       } else if (const Refusal refusal = ApplyPatch(*api, site, patch.bytes.data(), &applied_sites[patch.label]);
                  refusal != REFUSAL_NONE) {
         loader->log("renodx_attila64: site %s %#x: skipped (%s)", LABEL_WORDS[site.label], site.address,

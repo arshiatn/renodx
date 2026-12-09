@@ -50,14 +50,15 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
-#include <cstdlib>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <cwchar>
 #include <fstream>
 #include <initializer_list>
 #include <iterator>
 #include <random>
+#include <span>
 #include <string>
 #include <string_view>
 #include <thread>
@@ -3916,6 +3917,8 @@ int wmain(int argc, wchar_t** argv) {
       std::memcpy(written.data() + 2, &displacement, sizeof(displacement));
       uintptr_t entry = 0;
       std::memcpy(&entry, at(slots + (sizeof(uintptr_t) * FORM_STLF_34F37F6)), sizeof(entry));
+      char kernel_line[96];
+      std::snprintf(kernel_line, sizeof(kernel_line), "renodx_attila64: game code: stlf kernels %#zx (28 bytes)", entry);
       Expect(copy_windows_hold(COPY_ALL) && row_sites_are("applied", "applied", no_site_out) && kernels != 0
                  && copy16_site.length == written.size()
                  && std::memcmp(at(copy16_site.address), written.data(), written.size()) == 0
@@ -3925,11 +3928,7 @@ int wmain(int argc, wchar_t** argv) {
                  && std::memcmp(at(entry), game_code::STLF_34F37F6_KERNEL.data(),
                                 game_code::STLF_34F37F6_KERNEL.size())
                         == 0
-                 && logged_count("renodx_attila64: game code: stlf kernels " + [&] {
-                      char place[64];
-                      std::snprintf(place, sizeof(place), "%#zx (28 bytes)", entry);
-                      return std::string(place);
-                    }()) == 1,
+                 && logged_count(kernel_line) == 1,
              "store-forward: the element copy's four windows are ours and no byte around them; the 16-byte copy's "
              "site is the call through its own slot and the nop, its kernel's line names the kernel");
     }
@@ -3957,6 +3956,36 @@ int wmain(int argc, wchar_t** argv) {
                "nop is seen in its site's words");
       }
     }
+  }
+  {
+    // StlfPairArm 0 (a test key of [Attila64Plugin]): the three pair rewrites are only checked and hold the game's
+    // bytes, their groups in, with the arm's one line; the thunks, the element copy and every call site are written as
+    // with no key, and the slots and the code near the game asked for are the same (at this tip a cache line, 127
+    // bytes, for the 7 forms' slots: the pair rewrites need none).
+    write_ini(true, true);
+    WritePrivateProfileStringW(INI_SECTION, INI_STLF_PAIR_ARM, L"0", ini_path.c_str());
+    const size_t used_before = near_code_used;
+    const auto [plugin, result] = init_case(L"stlf_pair_arm_0", 0);
+    Expect(result == 0 && rows_are(plugin, GAME_CODE, 0, GAME_CODE)
+               && logged_count("renodx_attila64: game code: stlf pair forms: StlfPairArm 0, their sites checked only")
+                      == 1
+               && logged_count(groups_line(GROUP_COUNT, nullptr, REFUSAL_NONE)) == 1
+               && row_sites_are("applied", "applied",
+                                [](const Site& site) -> const char* {
+                                  if (site.label == LABEL_STLF_3004F8B || site.label == LABEL_STLF_3020033
+                                      || site.label == LABEL_STLF_AC356A) {
+                                    return "checked (check only)";
+                                  }
+                                  return nullptr;
+                                })
+               && std::ranges::all_of(std::span(STLF_ROWS).first(3),
+                                      [&](const StlfRow& row) {
+                                        return std::memcmp(at(row.address), row.game.data(), row.length) == 0;
+                                      })
+               && copy_windows_hold(COPY_ALL) && Logged("stlf kernels")
+               && Logged("slots asked 127 B, granted 7 of 7 forms") && near_code_used - used_before == ROW_NEAR_CODE,
+           "store-forward, StlfPairArm 0: the three pair rewrites checked only with the game's bytes and one line, "
+           "every other site written, the same slots and code near the game");
   }
   {
     // One byte of the first window changed before the init: that row's group is out in the window's words, its check
