@@ -249,7 +249,7 @@ uint RefOwenScramble(uint value, uint seed) {
 // ours: the seeds are three Pcg4d lanes of one hash (the caller's), not the paper's hash_combine(seed, dimension).
 // ours: dimension 1's direction numbers by the recurrence v_k = v_(k-1) ^ (v_(k-1) >> 1) from 0x80000000 (0x80000000,
 // 0xC0000000, 0xA0000000, 0xF0000000, ...: Sobol 1967's second dimension, the Pascal matrix mod 2; Joe and Kuo 2008's
-// table, m_k = 1 for x + 1), not a table.
+// table, m_1 = 1 for x + 1), not a table.
 float2 RefSobol(uint index, uint3 seeds) {
   const uint shuffled = RefOwenScramble(index, seeds.x);
   uint sobol_y = 0u;
