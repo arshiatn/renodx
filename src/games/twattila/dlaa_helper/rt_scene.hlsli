@@ -694,8 +694,30 @@ float3 SurfaceNormal(int2 pixel, float4 position) {
 // Off a surface by 3 mm plus 0.1% of the depth (depth precision and coarser far geometry grow with distance). The rays leave
 // by this along the normal and again toward the sun: at 2 cm they started past cheek guards and helmet rims, the sun came
 // through them (ATN's debug35).
+// R-933 test switches (build.ps1 RENODX_TW_CONTROL_DEFINES; unset: today's): SURFACE_OFFSET_SCALE=<x> that offset x
+// times (the 4K arms 0.25 / 0.5); SURFACE_OFFSET_DERIVED the offset from the position's own error instead (times
+// SURFACE_OFFSET_SCALE when both): the depth's step at that distance, t^2 / (n 2^24) for a 24-bit UNORM depth with the
+// near plane n ([REF: D3D11.3 functional spec, FLOAT -> UNORM round to nearest]; Attila's projection: standard depth,
+// n 1 m, far 12987 m, its depth D24 (w1_harn_1207 depth_fit v2 on night1_battle); a float32 depth has the same step for
+// z >= 0.5), 4 steps [OURS: rt_positions' float32 unprojection moved the depth 1.25-1.63 steps (median, depth_fit v2),
+// doubled for its tail, plus the half step of the rounding]; and 16 float32 ulps of the farthest the position can lie
+// from the world's origin (the camera's distance from it plus t), the unprojection's and the ray test's own rounding
+// across the ray [REF: Waechter and Binder 2019, "A Fast and Robust Method for Avoiding Self-Intersection", Ray Tracing
+// Gems ch. 6: offsets in ulps of the position's magnitude; OURS: 16, not their 256 for hit points from a transformed
+// ray (ours come from the depth), no local copy of the chapter]. The near plane (1 m in the step's 2^-24 / n) is
+// Attila's: another game's needs its own (the host's projection) before this ships.
+#if defined(SURFACE_OFFSET_DERIVED) && !defined(SURFACE_OFFSET_SCALE)
+#define SURFACE_OFFSET_SCALE 1.f
+#endif
 float SurfaceOffset(float depth) {
+#if defined(SURFACE_OFFSET_DERIVED)
+  return SURFACE_OFFSET_SCALE
+         * (depth * depth * (4.f / 16777216.f) + (length(sun[uint2(1, 0)].xyz) + depth) * (16.f / 8388608.f));
+#elif defined(SURFACE_OFFSET_SCALE)
+  return SURFACE_OFFSET_SCALE * (0.0029994224f + depth * 0.001f);
+#else
   return 0.0029994224f + depth * 0.001f;
+#endif
 }
 
 // Where a path's next ray starts from a surface it met: `off_surface` (the hit moved `offset` off it on the side the ray
