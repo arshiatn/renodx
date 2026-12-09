@@ -1594,7 +1594,7 @@
 - [x] 01:17 R1599 READY (r1599_1208; d_r1599_1208.md 5c3e979e): first set R-1554 AVX2 / R-1597 A1 / R-1598 K / R-1555
   AVX2; measure first M-1 sprite AVX-512VL, M-2 FMA maths kernels (cells written, Fable Medium prep builds the wrappers);
   17 no-go (every zmm form, F16C, BMI); keys GameCodeAvx2 (replaces SpriteRowsAvx2) + GameCodeAvx512, one cpu_isa.hpp
-  reader in c10. [ ] r1599_1208s Sonnet High check running. [ ] Fable xHigh critic after the switch. [x] ATN Q-F1..Q-F4 (01:22 'All sounds good'; 256-bit AVX-512 runs on his 7950X3D; hidden only where unusable):
+  reader in c10. [x] r1599_1208s Sonnet High check: GO WITH 0 MUST (11 SHOULD). [ ] Fable xHigh critic after the switch. [x] ATN Q-F1..Q-F4 (01:22 'All sounds good'; 256-bit AVX-512 runs on his 7950X3D; hidden only where unusable):
   fold SpriteRowsAvx2 into one AVX2 switch (pick yes), 256-bit AVX-512 forms only (yes), no SSE4.1 switch (no switch),
   hide switches on CPUs without the set (hide). [ ] d_pfx section 14 gets ATN's answers after pfx_1208s (coord).
   ATN asked if PFX needs a Fable critic: coord yes, after the switch.
@@ -1610,13 +1610,21 @@
   -3..-5 ms/f premise was wrong); soldiers 6.9 of 7.8 ms/f G0 have no route without his code -> Sol note; rigid parts R5
   (4 call windows -> our stable sort, 0 FORMS, -0.25..-0.36 ms/f maxed) + R5b PerfFix's 3 lists (-0.3..-0.45); CPU row
   'Faster Object List Sort (restart)'; code c17 after c16. [ ] r1600_1208s Sonnet High check running. [ ] Fable critic
-  after the switch. [ ] ATN Q-S1..Q-S3: Sol note now (pick yes; text in r1600_1208\handback.md, pasted to ATN), R5 after
+  after the switch. [x] ATN Q-S1..Q-S3 (01:30, picks; Sol text rewritten clear, Claude's voice): Sol note now (pick yes; text in r1600_1208\handback.md, pasted to ATN), R5 after
   c16 (yes), R5b in the same switch + commit (yes).
 - [ ] 01:34 R-1602 NEW (the 4000 pool v3, ATN Q-B2): alloc_1208 resumed for its design (Opus xHigh, 45 / 90 min,
   designs\d_r1602_1209.md). [ ] d_r1595 + d_pfx section answers after their Sonnet checks (coord).
 - [ ] 01:27 R-1597 / R-1598 PFX FIX1 running (pfx_1208 resumed): MUST C-2 chop proof also scans pointers taken before
   the block (6 of 330 overlap; 326 or fewer), MUST C-1 17 his contact blocks not 18, 11 SHOULD (G-P bars to d_c1550
   8.3, R-1596 rows_refused vs the PFX row, chop pad bench, one AVX-512 check), 7 NIT; ATN's Q-P answers into section 14.
+- [x] 01:30 ATN (on Max): after the running agents finish, max 2 subagents (Opus / Fable / Sonnet) + 1 Sonnet; Fable OK
+  again; GPU-lock jobs freely; Ultra in the morning = no cap. Sol note rewritten: r1600_1208\sol_msg_1209_claude.txt.
+- [x] 01:3x R-1601 DONE (r1601_1209 0bcb06edb, pushed own branch): CPU row 'Skip Sprite Shadow Builds (Experimental,
+  restart)', default off; builds 64 + 32, F7 8 / 8. [ ] mrg_1209 merges it. [ ] NodeClears + ListWarm rows (plugin keys,
+  next plugin round). [ ] ATN Q-H1: show Battle Hand-over now as Experimental off? [ ] look check before default on (R-840).
+- [x] 01:3x R-1544 / R-1545 S-1 PASS (s1_1209): SR ours 2.96 vs game 5.62 ns (47 %), CC 1.77 vs 5.27 ns (66 %); cleared
+  for b11. [ ] quiet confirmation run queued after R-876 job 8 (bg bks3kblg8). [ ] R-876 job 8 running since 01:28
+  (bg brdbu9nrw). [ ] R-1599 FIX1 queued for a free slot (0 MUST, 11 SHOULD + ATN's Q-F answers).
 
 ## Working with ATN
 - Very short answers, short code comments. Deliver changed files as a zip in `C:\Users\arshi\Downloads` (game folder
