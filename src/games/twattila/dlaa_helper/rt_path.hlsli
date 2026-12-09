@@ -184,6 +184,10 @@ static const float REUSE_W_CLAMP = 10.f;      // a sample's weight at most this 
 // LAB_TAIL_OPEN=<0|1> (C1 / C2 / JZ: the tail's open share forced, no ray), MUTANT_TAIL_X3 (C5: today's tail x 3),
 // MUTANT_TAIL_COIN (C6: a per-frame coin, p 0.5, no ray), MUTANT_SHORT_NO_DIRECT (C4: a continued short hit drops its
 // own sun and lights), LAB_SHORT_NO_VALIDATE_RULE (JN / C8: R-575 (b) without Validate's rule).
+// R-117 (b) proven (R117-P1 B2, Nsight N1): the default; CONTROL_TAIL_TODAY builds today's open-shade tail.
+#if !defined(CONTROL_TAIL_TODAY) && !defined(PATH_TAIL_SKY)
+#define PATH_TAIL_SKY
+#endif
 // The fidelity fixes' controls (11-26 wave 3; -D in a build of its own: a lab stem swap, the WARP tests, or a whole control
 // helper from build.ps1 with RENODX_TW_CONTROL_DEFINES, which it announces; one build A / B against the shipped one,
 // never a player's): CONTROL_TARGET_PAST_RANGE (X02, ReuseTarget), CONTROL_HISTORY_NO_DEPTH
