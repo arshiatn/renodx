@@ -1767,6 +1767,8 @@
 
 - 12-09 08:19 (TRUE clock; the 08:20-08:50 HANDOFF / plan stamps above were 08:00-08:17) coord: R-1600 Sonnet re-check CLOSED (Opus pending); gpud_census.py READY (18 / 18) but Q1: Attila 64's context hooks never install, so 0a's camera hash / VB binds are empty -> sent to fkgpud4; R-1642 repro script broke (plumbing) -> dbgmsg fixing + re-running.
 
+- 12-09 08:25 (true clock) coord: tbl2_names trampoline rows DONE (3 proofs PASS, after_b11.md). Pools Fable re-check GO WITH 3 MUST (text: objdump by address, real frame forms + PDB R check, shared-start rule) -> fix 5 running; plr resumed for the matching tool changes.
+
 ## Working with ATN
 - Very short answers, short code comments. Deliver changed files as a zip in `C:\Users\arshi\Downloads` (game folder
   at the zip root). Never push upstream. ATN tests in game and sends `ReShade.log` (next to `Ryse.exe`).
