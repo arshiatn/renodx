@@ -11023,15 +11023,20 @@ class RtScene12 {
       // render size (its reservoirs and surfaces are at its pixels).
 #if defined(RENODX_RTXDI_DI)
       // A10.1's DI row (U2): none on a cut (RT_DI_RESET; the hybrid too) nor on the mode's entry, the primary's first frame
-      // (any start: the mode's event, or RT AO or DI turned off / on). CONTROL_PT_NO_RESET (tests): the entry keeps it.
+      // (any start: the mode's event, or RT AO or DI turned off / on), nor in the mode on a stream's or a scene row's change
+      // (R-824; the hybrid keeps its history there, as before). One stream bit for every stream: a DI reset on a settings
+      // change that only another stream reads (ours: rare, and the history is back the next frame). CONTROL_PT_NO_RESET
+      // (tests): the mode keeps it.
 #if defined(CONTROL_PT_NO_RESET)
-      constexpr bool unified_entry = false;
+      constexpr bool unified_reset = false;
 #else
-      const bool unified_entry = unified_primary && (unified_primary_frame_ == UINT32_MAX || unified_primary_frame_ + 1 != frame);
+      const bool unified_reset = unified_primary
+                                 && (unified_primary_frame_ == UINT32_MAX || unified_primary_frame_ + 1 != frame
+                                     || (unified_events_ & (UNIFIED_EVENT_STREAM | UNIFIED_EVENT_SCENE)) != 0);
 #endif
       di_history = di && (constants.flags & PATH_LIGHT_HISTORY) != 0 && di_frame_ != UINT32_MAX && di_frame_ + 1 == frame
                    && di_trace_size_ == std::array{shared.rt_width, shared.rt_height} && (unified_events_ & UNIFIED_EVENT_CUT) == 0
-                   && !unified_entry;
+                   && !unified_reset;
 #endif
     }
     // The last trace's positions for the trace's and the local lights' dispatches.
