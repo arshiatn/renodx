@@ -7,6 +7,8 @@
 
 #include <windows.h>
 
+#include <xmmintrin.h>
+
 #include <algorithm>
 #include <array>
 #include <cstdarg>
@@ -34,6 +36,8 @@
 namespace twattila::attila64_plugin::test {
 
 inline constexpr uintptr_t GAME_RESERVE_END = 0x527d000;  // the last load segment's end, page-rounded
+// The hand-over row's second point (hand_over.hpp OnPoint's index; the first is 0).
+inline constexpr size_t LATE_POINT = 1;
 
 enum HookMode : uint8_t { HOOK_NORMAL, HOOK_NO_MEMORY, HOOK_WRITE_FAILS };
 
@@ -45,6 +49,8 @@ static std::vector<std::string> log_lines;
 static HookMode hook_mode = HOOK_NORMAL;
 // The calls FakePatch refuses of the ones still to come: bit 0 = the next, bit 1 = the one after; 0 = none.
 static uint32_t failing_patch_calls = 0;
+// FakePatch refuses each call at an address this says yes to, whatever the bits above say; nullptr: none.
+static bool (*refused_patch)(uintptr_t at) = nullptr;
 // The calls FakePatch answers "written" to and writes nothing, by the same bits.
 static uint32_t lying_patch_calls = 0;
 // The same for FakeHook: a refused call finds no memory near the game.
@@ -117,7 +123,7 @@ static int FakePatch(uintptr_t at, const uint8_t* expect, const uint8_t* bytes, 
   failing_patch_calls >>= 1;
   const bool lying = (lying_patch_calls & 1u) != 0;
   lying_patch_calls >>= 1;
-  if (refused) return 0;
+  if (refused || (refused_patch != nullptr && refused_patch(at))) return 0;
   if (std::memcmp(reinterpret_cast<void*>(at), expect, len) != 0) return 0;
   if (!lying) {
     std::memcpy(reinterpret_cast<void*>(at), bytes, len);
@@ -203,6 +209,12 @@ static int ApplyStackRule(uint8_t* begin, const uint8_t* end) {
   return rewritten;
 }
 
+// The loader's function behind the game's square root import, as the tests' loader has it: in this exe's image, with
+// sqrtss's result for every input (the plugin's game code row probes it before it writes the import's call sites).
+static float ATTILA64_GAME_CALL LoaderSqrt(float value) noexcept {
+  return _mm_cvtss_f32(_mm_sqrt_ss(_mm_set_ss(value)));
+}
+
 // A test that needs the game's file and did not run (build.ps1 reports it as SKIPPED, not as a pass).
 inline constexpr int EXIT_SKIPPED = 77;
 
@@ -213,8 +225,9 @@ struct GameImage {
   uintptr_t writable_hi = 0;
 };
 
-// The game ELF at `path` copied to its load addresses, with the loader's stack-check rewrite. EXIT_SKIPPED when the file
-// cannot be opened, 1 when it cannot be read or a segment lies outside the range, else 0.
+// The game ELF at `path` copied to its load addresses, with the loader's stack-check rewrite and the square root
+// import's slot bound to LoaderSqrt (the loader binds every import before it loads a plugin). EXIT_SKIPPED when the
+// file cannot be opened, 1 when it cannot be read or a segment lies outside the range, else 0.
 static int MapGameElf(const wchar_t* path, GameImage* image) {
   HANDLE file = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
   LARGE_INTEGER size = {};
@@ -263,6 +276,8 @@ static int MapGameElf(const wchar_t* path, GameImage* image) {
     }
   }
   const int rewritten = ApplyStackRule(reinterpret_cast<uint8_t*>(GAME_LO), reinterpret_cast<const uint8_t*>(image->end));
+  const auto loader_sqrt = reinterpret_cast<uintptr_t>(&LoaderSqrt);
+  std::memcpy(reinterpret_cast<void*>(uintptr_t{SQRT_GOT}), &loader_sqrt, sizeof(loader_sqrt));
   std::printf("  mapped %#llx..%#llx, %d stack-check reads rewritten\n", uint64_t{GAME_LO}, uint64_t{image->end}, rewritten);
   return 0;
 }
@@ -411,6 +426,10 @@ struct Plugin {
 // The DLL loaded and its three exports found; all nullptr (and a failure) otherwise.
 static Plugin LoadPlugin(const wchar_t* dll_path) {
   HMODULE dll = LoadLibraryW(dll_path);
+  if (dll == nullptr) {
+    // Why, for the log: a copy still held by a scanner, no memory, a missing import.
+    std::printf("  LoadLibraryW failed: error %lu\n", GetLastError());
+  }
   Expect(dll != nullptr, "the plugin DLL loads");
   if (dll == nullptr) return {};
   const auto block_export = reinterpret_cast<BlockExportFn>(GetProcAddress(dll, BLOCK_EXPORT));
@@ -424,6 +443,35 @@ static Plugin LoadPlugin(const wchar_t* dll_path) {
     return {};
   }
   return plugin;
+}
+
+// One kernel32 import of a loaded copy of the plugin pointed at `stand_in`: the copy's import address table holds
+// kernel32's function, as the loader resolved it. False when the copy does not import it.
+static bool SwapImport(const Plugin& plugin, const char* name, void* stand_in) {
+  HMODULE module = nullptr;
+  if (GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                         reinterpret_cast<LPCWSTR>(plugin.init), &module)
+      == FALSE) {
+    return false;
+  }
+  auto* image = reinterpret_cast<uint8_t*>(module);
+  const auto* headers =
+      reinterpret_cast<const IMAGE_NT_HEADERS*>(image + reinterpret_cast<const IMAGE_DOS_HEADER*>(image)->e_lfanew);
+  const IMAGE_DATA_DIRECTORY& imports = headers->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_IMPORT];
+  const auto resolved = reinterpret_cast<uintptr_t>(GetProcAddress(GetModuleHandleW(L"kernel32.dll"), name));
+  bool swapped = false;
+  for (const auto* library = reinterpret_cast<const IMAGE_IMPORT_DESCRIPTOR*>(image + imports.VirtualAddress);
+       resolved != 0 && library->Name != 0; ++library) {
+    for (auto* entry = reinterpret_cast<uintptr_t*>(image + library->FirstThunk); *entry != 0; ++entry) {
+      if (*entry != resolved) continue;
+      DWORD protection = 0;
+      VirtualProtect(entry, sizeof(*entry), PAGE_READWRITE, &protection);
+      *entry = reinterpret_cast<uintptr_t>(stand_in);
+      VirtualProtect(entry, sizeof(*entry), protection, &protection);
+      swapped = true;
+    }
+  }
+  return swapped;
 }
 
 // The rows whose hand-made stubs stand on held game code (sites.h HELD_RANGES): the game code row and the sprite
@@ -525,10 +573,21 @@ static Plugin ExpectPluginDll(const LoaderApi& api, const wchar_t* dll_path, boo
     return false;
   }();
   Expect(rows_line_follows_the_tables, "the rows line: an entry per row, on for each row with a site");
+  // The sound guard row writes its sites on the game's own code; on an image without it the row stands aside, in with
+  // its sites only checked: one of the two lines, never both.
+  const bool sound_guard_in = Logged("renodx_attila64: sound guard: in (5 sites), relay ");
+  Expect(sound_guard_in != Logged("renodx_attila64: sound guard: game code at "),
+         "the sound guard row: its relay's line, or its stand-aside line");
   size_t sites_in = 0;
+  constexpr std::array<uint8_t, 2> CALL_OPCODE = {0xff, 0x15};  // call qword ptr [rip + disp32]
   for (const Site& site : SITES) {
+    // A rewrite in place (the game code row's patches) is written by its row's step, like a call site.
+    const auto code_patch = std::ranges::find(CODE_PATCHES, site.label, &CodePatch::label);
+    const bool rewritten = code_patch != CODE_PATCHES.end();
     // Without a key nothing is written at these kinds: the site is in with the game's bytes.
-    const bool only_checked = (site.kind == SITE_PATCH || site.kind == SITE_CHECK || site.kind == SITE_DATA);
+    const bool relay_site = (site.row == ROW_SOUND_GUARD && sound_guard_in);
+    const bool only_checked =
+        ((site.kind == SITE_PATCH && !rewritten && !relay_site) || site.kind == SITE_CHECK || site.kind == SITE_DATA);
     char applied_line[96];
     std::snprintf(applied_line, sizeof(applied_line), "renodx_attila64: site %s %#x: applied%s", LABEL_WORDS[site.label],
                   site.address, (only_checked ? " (game's bytes kept)" : ""));
@@ -543,12 +602,14 @@ static Plugin ExpectPluginDll(const LoaderApi& api, const wchar_t* dll_path, boo
     char unwritten_line[112];
     std::snprintf(unwritten_line, sizeof(unwritten_line), "renodx_attila64: site %s %#x: %s", LABEL_WORDS[site.label],
                   site.address, unwritten_words);
-    if (site.kind == SITE_RAW_STUB && !Logged(applied_line)) {
+    const bool held_row_check = (site.kind == SITE_CHECK && (HELD_ROWS & RowBit(static_cast<Row>(site.row))) != 0);
+    if ((site.kind == SITE_RAW_STUB || site.kind == SITE_CALL || rewritten || held_row_check) && !Logged(applied_line)) {
       Expect(Logged(unwritten_line)
                  && std::memcmp(reinterpret_cast<const void*>(uintptr_t{site.address}), site.window.data() + SITE_MARGIN,
                                 site.length)
                         == 0,
-             "a hand-made stub's site that is not in keeps the game's bytes and says why");
+             "a hand-made stub's site, call site or check site of such a row that is not in keeps the game's bytes "
+             "and says why");
       continue;
     }
     ++sites_in;
@@ -556,6 +617,17 @@ static Plugin ExpectPluginDll(const LoaderApi& api, const wchar_t* dll_path, boo
     if (only_checked) {
       Expect(std::memcmp(reinterpret_cast<const void*>(uintptr_t{site.address}), site.window.data() + SITE_MARGIN, site.length) == 0,
              "each patch, check and data site keeps the game's bytes without a key");
+    } else if (site.kind == SITE_CALL) {
+      Expect(std::memcmp(reinterpret_cast<const void*>(uintptr_t{site.address}), CALL_OPCODE.data(), CALL_OPCODE.size()) == 0,
+             "each call site calls through a pointer slot");
+    } else if (rewritten) {
+      Expect(std::memcmp(reinterpret_cast<const void*>(uintptr_t{site.address}), code_patch->bytes.data(), site.length) == 0,
+             "each rewrite in place holds its bytes");
+    } else if (relay_site) {
+      int32_t rel32 = 0;
+      std::memcpy(&rel32, reinterpret_cast<const void*>(uintptr_t{site.address}), sizeof(rel32));
+      Expect(uintptr_t{site.address} + site.length + rel32 >= GAME_RESERVE_END,
+             "each sound guard site's rel32 leads out of the game, to the relay");
     } else {
       Expect(*reinterpret_cast<const uint8_t*>(site.address) == 0xe9, "each hook and stub site jumps to ours");
     }
@@ -578,8 +650,10 @@ static Plugin ExpectPluginDll(const LoaderApi& api, const wchar_t* dll_path, boo
              && lines_with("renodx_attila64: hand-over: game code differs (")
                     == ((hand_over_lane == ENGINE_CODE_DIFFERS) ? 1 : 0)
              && !Logged("CHECK_ENTRY: first call") && !Logged("TICK_ENTRY: first call")
-             && !Logged("HANDOVER_POINT_1: first call"),
-         "the hand-over row by default: its init line, one task fetch line, a code line only for other code, no call");
+             && !Logged("HANDOVER_POINT_1: first call") && !Logged("HANDOVER_POINT_2: first call")
+             && !Logged("test key HandOverPoints"),
+         "the hand-over row by default: its init line, one task fetch line, a code line only for other code, no call, "
+         "no test key line");
   // Every engine value checked once and published; nothing restart-only without its key.
   char tweaks_line[96];
   std::snprintf(tweaks_line, sizeof(tweaks_line), "renodx_attila64: tweaks: %zu checked, %zu ok, 2 absent, restart-only: 0 applied",
@@ -606,10 +680,29 @@ static Plugin ExpectPluginDll(const LoaderApi& api, const wchar_t* dll_path, boo
            && std::string_view(log_lines[log_lines.size() - 2]).starts_with("renodx_attila64: game started: ")
            && std::string_view(log_lines.back()).starts_with("renodx_attila64: hand-over: task fetch ");
   }();
+  // The square root sites' own line follows the sites line where init wrote them (the game's file, the game code row
+  // in).
+  // The sound guard's line comes before the sites line where its relay is in.
+  // The soldier pool's two lines come before the sites line where init put its hook in (the game's file, the game
+  // code row in). The image's static init has not run, so each start finds the pool object's first word not the
+  // game's, says so and leaves the pool off without running its probe of the list sort (soldier_pool_test.cpp builds
+  // the object and has the pool's cases).
+  const bool pool_in = Logged("renodx_attila64: soldier pool: site 0x353dd70: applied");
+  const size_t start_lines = 2 + (Logged("renodx_attila64: game started: sqrt sites ") ? 1 : 0)
+                             + (Logged("renodx_attila64: sound guard: in, game code unchanged") ? 1 : 0) + (pool_in ? 2 : 0);
+  Expect(pool_in == Logged("renodx_attila64: soldier pool: game code differs (0x52700d0+0x8)")
+             && pool_in == Logged("renodx_attila64: soldier pool: not used after game start")
+             && !Logged("renodx_attila64: soldier pool: list sort"),
+         "the soldier pool: where init put its hook in, each start finds the pool object not built and leaves the pool "
+         "off, without a probe of the list sort");
+  Expect(sound_guard_in == Logged("renodx_attila64: sound guard: in, game code unchanged")
+             && !Logged("changed after our init"),
+         "game start finds the game code beside the sound guard unchanged, where its relay is in");
   Expect(shared->render_core_status.load() == (uint32_t{CORE_WAITING} << CORE_STATE_SHIFT) && Logged(render_thread)
-             && !Logged("render core:") && sites_and_fetch_lines_last && line_count() == lines_before + 2,
-         "game start captures the render thread once: a second start logs only its sites line and the hand-over row's "
-         "task fetch line (the engine values too)");
+             && !Logged("render core:") && sites_and_fetch_lines_last && line_count() == lines_before + start_lines,
+         "game start captures the render thread once: a second start logs only the sound guard's line, the soldier "
+         "pool's two lines, its sites line, the square root sites' line and the hand-over row's task fetch line (the "
+         "engine values too)");
   return plugin;
 }
 

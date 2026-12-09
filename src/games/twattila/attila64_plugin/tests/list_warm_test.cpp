@@ -237,6 +237,21 @@ int wmain() {
            "L6: 5, 5, 6 and 6 whole cache lines for instances at 0, 56, 57 and 63 bytes into a line, each once, "
            "rising, in index order; none of an instance outside the range");
   }
+  begin_case("L7");
+  // L7 the value key 0 (main.cpp clears list_warm_prefetches): L1's range with the body pointer without access: the
+  // task is passed on, the body is not read and nothing is prefetched. Its control: the same task with the flag set
+  // again prefetches L1's lines.
+  {
+    auto* const items = reinterpret_cast<uintptr_t*>(item_page + PAGE_BYTES) - SLOTS;
+    set_instances(items, 0, ODD_OFFSETS);
+    set_task(3, 9, no_access, items);
+    list_warm_prefetches = false;
+    Expect(run() && recorded_count == 0, "L7: with the value key 0 the task is passed on, no body read, no prefetch");
+    list_warm_prefetches = true;
+    set_task(3, 9, body.data(), items);
+    Expect(run() && lines_are(std::span(instances).subspan(3, 6)) && recorded_count >= 6 * 5,
+           "L7 control: the same range with the flag set again prefetches its 6 instances' lines");
+  }
   begin_case("L5");
   // L5 first call: every case above called the hook; its line came once, and no other site's.
   {

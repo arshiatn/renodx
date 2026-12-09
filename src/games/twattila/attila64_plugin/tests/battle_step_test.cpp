@@ -1658,7 +1658,16 @@ void FreshContact() {
   block.core_wanted.store(CORE_SPLIT);
   block.engine_status.store(uint32_t{ENGINE_NOT_USED_YET} << ENGINE_SPLIT_SHIFT);
 }
-bool LaneIs(EngineState lane) { return block.engine_status.load() == (uint32_t{lane} << ENGINE_SPLIT_SHIFT); }
+// The lanes but the contact split's reasons (SplitWhy).
+bool LaneIs(EngineState lane) {
+  const uint32_t lanes = block.engine_status.load() & ~(ENGINE_LANE_MASK << ENGINE_SPLIT_WHY_SHIFT);
+  return lanes == (uint32_t{lane} << ENGINE_SPLIT_SHIFT);
+}
+uint32_t SplitWhy() { return (block.engine_status.load() >> ENGINE_SPLIT_WHY_SHIFT) & ENGINE_LANE_MASK; }
+// The floating-point test's two lines, as the DLL holds them.
+inline constexpr char FP_STATE_LINE[] = "renodx_attila64: contact split: partly (floating-point state: mxcsr 0x%x, x87 0x%x)";
+inline constexpr char FOREIGN_WINDOWS_LINE[] =
+    "renodx_attila64: contact split: another mod's checked windows in use (mxcsr 0x%x, x87 0x%x, sw 0x%x)";
 // The test thread's MXCSR and x87 control word for a scope; at its end the two it found are back. The x87 status word
 // is cleared before each load: a control word that unmasks an exception must find none pending.
 struct FpWords {
@@ -2428,6 +2437,10 @@ void RunContactCases() {
     std::vector<void*> objects = base_scene();
     At<void**>(objects[300], 0) = naval_table.data();
     expect_stop("renodx_attila64: contact split: partly (ships)", 3, "naval class: the game's tick");
+    Expect(SplitWhy() == ENGINE_WHY_SHIPS, "naval class: the lane's reasons name ships alone");
+    // The word as the add-on's build reads it: the lane in bits 8-15, the reasons from bit 24.
+    Expect(block.engine_status.load() == (0x01000000u | (uint32_t{ENGINE_PARTLY} << 8)),
+           "naval class: the status word holds partly in the split's lane and the ships bit at bit 24");
   }
   {
     // An object of another environment, in the first chunk.
@@ -2457,6 +2470,7 @@ void RunContactCases() {
     expect_stop("renodx_attila64: contact split: partly (list pool: objects 2100, chunks 8 of 17)", 8,
                 "list pool: the game's tick, the line with how far the pool reached");
     Expect(step_lines.size() == 1 && step_lines[0].size() < 1024, "list pool: the line once, under 1 KB");
+    Expect(SplitWhy() == ENGINE_WHY_LARGE_BATTLE, "list pool: the lane's reasons name a very large battle alone");
   }
   {
     // The pool's edge with the step's thread alone: 1448 x 1447 kept nodes fit, 1449 x 1448 do not.
@@ -2682,11 +2696,13 @@ void RunContactCases() {
     *reinterpret_cast<void**>(TASK_MANAGER_POINTER) = scene.task_manager;
     row([] { At<uint32_t>(scene.task_manager, TASK_MANAGER_THREADS) = MIN_TASK_THREADS - 1; }, ENGINE_PARTLY,
         "renodx_attila64: contact split: partly (too few task threads)", "gate: four task threads");
+    Expect(SplitWhy() == ENGINE_WHY_THREADS, "gate: four task threads: the lane's reasons name too few CPU threads");
     row([] { At<uint32_t>(scene.manager, CONTACT_OBJECT_COUNT) = MIN_OBJECTS - 1; }, ENGINE_NOT_USED_YET, nullptr, "gate: a short list");
     row([] { At<uint32_t>(scene.manager, CONTACT_OBJECT_COUNT) = OBJECT_LIMIT + 1; }, ENGINE_NOT_USED_YET, nullptr,
         "gate: more objects than ids");
     row([] { contact.skip_period = 1; }, ENGINE_NOT_USED_YET, nullptr, "gate: the skip latch's period");
     row([] { contact.busy.store(true); }, ENGINE_PARTLY, "renodx_attila64: contact split: partly (nested)", "gate: an entry while a tick runs");
+    Expect(SplitWhy() == 0, "gate: nested: no reason word (the plain partly text)");
     Expect(contact.busy.load(), "gate: the entry that found the row busy leaves `busy` set");
     contact.busy.store(false);
 
@@ -2758,12 +2774,12 @@ void RunContactCases() {
     constexpr uint16_t X87_INSIDE = FP_X87_WANTED | 0x40;
     constexpr uint32_t MXCSR_DAZ = MXCSR_INSIDE | 0x40;
     constexpr uint16_t X87_UP = X87_INSIDE | 0x0800;
-    constexpr char FP_LINE[] = "renodx_attila64: contact split: partly (floating-point state: mxcsr 0x%x, x87 0x%x)";
     constexpr std::string_view FP_WORDS = "floating-point state";
     constexpr std::string_view IN_USE_WORDS = "checked windows in use";
+    // The windows' line up to its status word's digits (status word 0: the text ends "0x0)").
     char in_use[128];
-    std::snprintf(in_use, sizeof(in_use), "renodx_attila64: contact split: another mod's checked windows in use (mxcsr 0x%x, x87 0x%x, sw 0x",
-                  MXCSR_INSIDE, uint32_t{X87_INSIDE});
+    const int in_use_length = std::snprintf(in_use, sizeof(in_use), FOREIGN_WINDOWS_LINE, MXCSR_INSIDE, uint32_t{X87_INSIDE}, 0u);
+    in_use[in_use_length - 2] = 0;
     Expect((MXCSR_INSIDE & FP_MXCSR_MASK) == FP_MXCSR_WANTED && (X87_INSIDE & FP_X87_MASK) == FP_X87_WANTED
                && (MXCSR_DAZ & FP_MXCSR_MASK) != FP_MXCSR_WANTED && (X87_UP & FP_X87_MASK) != FP_X87_WANTED
                && CONTACT_REASON_FP_STATE + 1 == CONTACT_REASON_COUNT && CONTACT_REASON_WORDS[CONTACT_REASON_FP_STATE] == FP_WORDS,
@@ -2776,7 +2792,7 @@ void RunContactCases() {
     // The same tick refused before the row touched anything: the game's, with the reason's one line for these words.
     const auto refused_in = [&](uint32_t mxcsr, uint16_t x87_control) {
       char line[128];
-      std::snprintf(line, sizeof(line), FP_LINE, mxcsr, uint32_t{x87_control});
+      std::snprintf(line, sizeof(line), FP_STATE_LINE, mxcsr, uint32_t{x87_control});
       FreshContact();
       const FpWords words(mxcsr, x87_control);
       return Refused() && LaneIs(ENGINE_PARTLY) && step_lines.size() == 1 && step_lines[0] == line && !contact.busy.load()
@@ -2834,6 +2850,14 @@ void RunContactCases() {
       }
     }
     Expect(bits_hold, "fp state: each bit of MXCSR and of the x87 control word changed alone: the row's tick or the game's, by the two masks");
+    // Fixed values, whatever the four constants say (d10 3.2; src: kp7eq final key S1): the measured baseline is the
+    // row's tick; 64-bit and 24-bit precision, denormals-are-zero, rounding up and one unmasked exception each are
+    // the game's.
+    Expect(tick_in(0x1fa0, 0x027f, true) && LinesWith(FP_WORDS) == 0 && LinesWith(IN_USE_WORDS) == 1,
+           "fp state: the measured baseline (mxcsr 0x1fa0, x87 0x27f) is the row's tick");
+    Expect(refused_in(0x1fa0, 0x037f) && refused_in(0x1fa0, 0x007f), "fp state: x87 precision 64-bit and 24-bit: the game's tick");
+    Expect(refused_in(0x1fe0, 0x027f) && refused_in(0x1fa0, 0x0a7f), "fp state: denormals-are-zero, x87 rounding up: the game's tick");
+    Expect(refused_in(0x1f20, 0x027f) && refused_in(0x1fa0, 0x027e), "fp state: one exception unmasked in either word: the game's tick");
 
     // The ticks that are the game's by their own state stay so outside the checked states: no line, and none of them
     // counted for this reason (the skip latch's tick counts as before).
@@ -2919,7 +2943,7 @@ void RunContactCases() {
                     row.usable_cores, row.cores_key, row.helpers, row.words);
       Expect(Same(game, tick) && tick.handled == (row.helpers != 0) && queued == row.helpers && tick.regions == ((row.helpers != 0) ? 1u : 0u)
                  && step_lines.size() == 1 && LinesWith(line) == 1 && LaneIs((row.helpers != 0) ? ENGINE_ACTIVE : ENGINE_PARTLY)
-                 && QueueIs({}) && HelpersAre(0),
+                 && SplitWhy() == ((row.helpers != 0) ? 0u : uint32_t{ENGINE_WHY_THREADS}) && QueueIs({}) && HelpersAre(0),
              what);
     }
     contact.cores_key.store(0);
@@ -3368,6 +3392,9 @@ inline constexpr char OTHER_MOD_LINE[] =
 // The other mod's windows: the pinned masks, the list's first 18, each with this many allowed values.
 inline constexpr size_t WINDOW_COUNT = 18;
 inline constexpr size_t PIN_VALUES = 3;
+// Our own x87 maths sites inside a contact range (sites.h CALL_SITES): the pinned masks behind the other mod's, each
+// with one allowed value.
+inline constexpr size_t MATHS_MASK_COUNT = 3;
 // One call of the row's code check as init makes its first: whether it held, and its line.
 struct CodeCheck {
   bool held = false;
@@ -3431,13 +3458,17 @@ void RunContactTableChecks() {
     }
   }
   ranges_in_order = ranges_in_order && mask_index == CONTACT_MASKS.size();
-  // The pin's shape: the 18 windows hold three allowed values each, the task-thread loop's mask none; the check's
-  // copy is the table.
+  // The pin's shape: the 18 windows hold three allowed values each, our three maths sites one, the task-thread loop's
+  // mask none; the check's copy is the table.
   Expect(std::ranges::all_of(std::span(CONTACT_MASKS).first(WINDOW_COUNT), [](const ContactMask& mask) { return mask.value_count == PIN_VALUES; })
-             && CONTACT_MASKS.size() == WINDOW_COUNT + 1 && CONTACT_MASKS.back().value_count == 0
-             && CONTACT_MASK_VALUES.size() == PIN_VALUES * WINDOW_COUNT && contact.mask_values == CONTACT_MASK_VALUES
+             && std::ranges::all_of(std::span(CONTACT_MASKS).subspan(WINDOW_COUNT, MATHS_MASK_COUNT),
+                                    [](const ContactMask& mask) { return mask.value_count == 1; })
+             && CONTACT_MASKS.size() == WINDOW_COUNT + MATHS_MASK_COUNT + 1 && CONTACT_MASKS.back().value_count == 0
+             && CONTACT_MASK_VALUES.size() == (PIN_VALUES * WINDOW_COUNT) + MATHS_MASK_COUNT
+             && contact.mask_values == CONTACT_MASK_VALUES
              && ENGINE_OTHER_MOD == ENGINE_CODE_DIFFERS + 1 && ENGINE_OTHER_MOD <= ENGINE_LANE_MASK,
-         "pin: 18 windows with three allowed values each, the task-thread loop's mask without; the new lane state is appended");
+         "pin: 18 windows with three allowed values each, our three maths sites with one, the task-thread loop's mask "
+         "without; the new lane state is appended");
   bool entries_in_order = true;
   for (size_t index = 1; index < CONTACT_ENTRIES.size(); ++index) {
     const battle_step::ContactEntry& before = CONTACT_ENTRIES[index - 1];
@@ -3450,7 +3481,7 @@ void RunContactTableChecks() {
   Expect((CORE_WANTED_DEFAULT & CORE_SPLIT) != 0, "the contact split's bit is in the build's default (ATN 12-06)");
   // The row's place in the block and in the site table: appended after the battle step's, its key as the batch tool
   // writes it, its one site the contact pass's first bytes, which the code check's range of the pass leaves out.
-  Expect(ROW_BATTLE_STEP == 12 && ROW_CONTACT_SPLIT == 13 && ROW_COUNT == 20
+  Expect(ROW_BATTLE_STEP == 12 && ROW_CONTACT_SPLIT == 13 && ROW_COUNT == 21
              && std::wstring_view(ROW_INI_KEYS[ROW_CONTACT_SPLIT]) == L"ContactSplit" && CORE_SPLIT == 1u << 3
              && ENGINE_SPLIT_SHIFT == 8,
          "the contact split's row, key, bit and lane");
@@ -3613,7 +3644,7 @@ void RunContactByteChecks() {
       window_bytes += mask.size;
     }
   }
-  Expect(functions_hold && window + 1 == CONTACT_MASKS.size(),
+  Expect(functions_hold && window + MATHS_MASK_COUNT + 1 == CONTACT_MASKS.size(),
          "contact code: the six functions with the other mod's windows hold 2, 2, 4, 4, 4, 2 masks; unmasked each is the census's value, the table's is the masked one");
   Expect(windows_decode && window == 18 && window_bytes == 744,
          "contact code: each of the 18 windows (744 bytes) is the game's nine-instruction control-word block, inside its function");
@@ -3840,7 +3871,9 @@ void RunContactByteChecks() {
       }
     }
     Expect(masked_pass, "code check: a changed byte under the unpinned mask is no miss, for each of its bytes");
-    Expect(windows_named, "pin: a changed byte inside a window is refused with the other mod's line naming the window, for every byte of the 18");
+    Expect(windows_named,
+           "pin: a changed byte inside a window is refused with the other mod's line naming the window, for every byte "
+           "of the 18 and of our three maths sites");
     Expect(beside_named, "code check: the byte before and the byte behind each mask are checked, the line names their block");
   }
   // The pin's later values: bytes that are not the game's pass in a window once their value stands in that window's
@@ -3888,8 +3921,72 @@ void RunContactByteChecks() {
     Expect(first_passes, "pin: the same value in the window's first place passes, as the game's");
     Expect(other_slots_refuse,
            "pin: a value that is allowed in every other window's same slot is refused in this one; a refused check has no other mod's checked windows");
-    const CodeCheck game = CheckCode();
-    Expect(game.held && !contact.foreign_windows, "pin: the game's bytes back, no other mod's windows");
+    Expect(CheckCode().held && !contact.foreign_windows, "pin: the game's bytes back, no other mod's windows");
+  }
+  // Our own x87 maths sites inside a contact range: each a pinned mask over the bytes its site writes, with one
+  // allowed value, the game's. The bytes written there hold where the loader's code page lies, so the plugin's init
+  // stores their value in that mask's place of the check's copy (main.cpp): then they pass as ours, not as another
+  // mod's checked windows. Without the store, with one byte of them changed, with the value in another site's place,
+  // or with the game's bytes under a stored value, the other mod's line names the site.
+  {
+    const std::span maths = std::span(CONTACT_MASKS).subspan(WINDOW_COUNT, MATHS_MASK_COUNT);
+    constexpr size_t FIRST_VALUE = PIN_VALUES * WINDOW_COUNT;
+    constexpr uintptr_t MADE_UP_SLOTS = 0x5301f80;
+    bool table_holds = true;
+    bool written_pass = true;
+    bool others_refused = true;
+    for (size_t index = 0; index < MATHS_MASK_COUNT && table_holds; ++index) {
+      const ContactMask& mask = maths[index];
+      const auto call =
+          std::ranges::find_if(CALL_SITES, [&](const CallSite& site) { return SITES[site.label].address == mask.start; });
+      table_holds = call != CALL_SITES.end() && SITES[call->label].kind == SITE_CALL && SITES[call->label].length == mask.size
+                    && call->form == FORM_ATAN2 && call->word_count == 2
+                    && CONTACT_MASK_VALUES[FIRST_VALUE + index] == Fnv1a<uint64_t>(at(mask.start), mask.size)
+                    && std::memcmp(at(mask.start), SITES[call->label].window.data() + SITE_MARGIN, mask.size) == 0;
+      if (!table_holds) break;
+      // The site as the plugin writes it: call qword [rip + disp32] to its form's slot, jmp short to the window's
+      // end, the two slot words.
+      std::array<uint8_t, 12> game_bytes = {};
+      std::memcpy(game_bytes.data(), at(mask.start), game_bytes.size());
+      std::array<uint8_t, 12> written = {0xff, 0x15, 0, 0, 0, 0, 0xeb, static_cast<uint8_t>(call->window_end - (mask.start + 8))};
+      const auto displacement = static_cast<uint32_t>(MADE_UP_SLOTS - (mask.start + 6));
+      std::memcpy(written.data() + 2, &displacement, sizeof(displacement));
+      std::memcpy(written.data() + 8, call->words.data(), 2 * sizeof(int16_t));
+      std::memcpy(at(mask.start), written.data(), written.size());
+      const uint64_t value = Fnv1a<uint64_t>(written.data(), written.size());
+      others_refused = others_refused && names_windows(CheckCode(), std::span(&mask, 1)) && contact.other_mod
+                       && !contact.foreign_windows;
+      // The value in the next site's place: this site's bytes and the next site's game bytes both miss.
+      const size_t next = (index + 1) % MATHS_MASK_COUNT;
+      contact.mask_values[FIRST_VALUE + next] = value;
+      const std::array both = {maths[std::min(index, next)], maths[std::max(index, next)]};
+      others_refused = others_refused && names_windows(CheckCode(), both) && contact.other_mod;
+      contact.mask_values = CONTACT_MASK_VALUES;
+      contact.mask_values[FIRST_VALUE + index] = value;
+      const CodeCheck check = CheckCode();
+      if (!(check.held && check.lines.empty() && !contact.other_mod && !contact.foreign_windows)) {
+        std::printf("  contact mask %#x+%u: our written bytes do not pass as ours\n", mask.start, mask.size);
+        written_pass = false;
+      }
+      // Another slot's address in the call.
+      *at(mask.start + 2) ^= 0x08;
+      others_refused = others_refused && names_windows(CheckCode(), std::span(&mask, 1)) && contact.other_mod;
+      *at(mask.start + 2) ^= 0x08;
+      // The row withdrawn: the game's bytes are back before the game's value is.
+      std::memcpy(at(mask.start), game_bytes.data(), game_bytes.size());
+      others_refused = others_refused && names_windows(CheckCode(), std::span(&mask, 1)) && contact.other_mod;
+      contact.mask_values = CONTACT_MASK_VALUES;
+    }
+    Expect(table_holds,
+           "maths sites: each of the three masks is an atan2 call site's written bytes, its one allowed value the game "
+           "file's");
+    Expect(written_pass,
+           "maths sites: the written call passes once its value stands in the site's place, without a line and not as "
+           "another mod's checked windows");
+    Expect(others_refused,
+           "maths sites: the written call without its value, with a byte changed, with the value in another site's "
+           "place, and the game's bytes under a written value are refused with the other mod's line naming the site");
+    Expect(CheckCode().held && !contact.foreign_windows, "maths sites: the game's bytes and values back, it holds");
   }
   // Every refused window gets its line, in address order, in one check; a second check logs nothing. With a byte of
   // the game's code changed as well, that range's line comes too and the row is off for the game's code.
@@ -4044,8 +4141,8 @@ int wmain(int argc, wchar_t** argv) {
                && dll_bytes.find("\0renodx_attila64: contact split: partly (%s)\0"sv) != std::string::npos,
            "dll: the file holds the contact split row's lines as whole strings");
     Expect(dll_bytes.find(std::string(1, '\0') + OTHER_MOD_LINE + std::string(1, '\0')) != std::string::npos
-               && dll_bytes.find("\0renodx_attila64: contact split: partly (floating-point state: mxcsr 0x%x, x87 0x%x)\0"sv) != std::string::npos
-               && dll_bytes.find("\0renodx_attila64: contact split: another mod's checked windows in use (mxcsr 0x%x, x87 0x%x, sw 0x%x)\0"sv)
+               && dll_bytes.find(std::string(1, '\0') + FP_STATE_LINE + std::string(1, '\0')) != std::string::npos
+               && dll_bytes.find(std::string(1, '\0') + FOREIGN_WINDOWS_LINE + std::string(1, '\0'))
                       != std::string::npos,
            "dll: the file holds the other mod's line and the two floating-point lines as whole strings");
   }

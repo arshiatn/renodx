@@ -67,13 +67,23 @@ inline constexpr bool BATTLE_STEP_DEFAULT =
     (attila64_plugin::CORE_WANTED_DEFAULT & attila64_plugin::CORE_STEP) != 0;
 inline constexpr bool CONTACT_SPLIT_DEFAULT =
     (attila64_plugin::CORE_WANTED_DEFAULT & attila64_plugin::CORE_SPLIT) != 0;
-// src: p8.md 8.1 / 8.3: Battle Hand-over's row and status line show only once G-E2 passed and ATN played a live battle
-// with it (pkge_design.md Q2); while hidden the add-on writes no CORE_HAND_OVER_POINT. Here, not in addon.cpp, because
-// KNOWN_ROWS reads it too.
+// src: p8.md 8.1 / 8.3: Battle Hand-over's row works and its status line shows only once G-E2 passed and ATN played a
+// live battle with it (pkge_design.md Q2); until then the row shows greyed out reading Off (ATN 12-09) and the add-on
+// writes no CORE_HAND_OVER_POINT. Here, not in addon.cpp, because KNOWN_ROWS reads it too.
 inline constexpr bool HAND_OVER_ROW_MEASURED = false;
 
 // The restart-only on / off rows whose [Attila64Plugin.Values] key the plugin reads at its init (MirrorSwitch).
-enum class RestartSwitch : uint8_t { SPRITE_SHADOW_BUILD, PARALLEL_NODE_CLEARS, LIST_WARM, SOUND_GUARD, COUNT };
+enum class RestartSwitch : uint8_t {
+  SPRITE_SHADOW_BUILD,
+  PARALLEL_NODE_CLEARS,
+  LIST_WARM,
+  SOUND_GUARD,
+  GAME_CODE_AVX2,
+  LOS_LANES,
+  FATIGUE_MEMO,
+  SOLDIER_POOL,
+  COUNT
+};
 
 namespace internal {
 
@@ -119,8 +129,8 @@ static_assert(std::ranges::any_of(plugin::TWEAKS, [](const plugin::TweakEntry& e
 // hide and the plugin's log says why) and the hand-over row while HAND_OVER_ROW_MEASURED is false (no line on the page
 // yet, its switch off for every player) and the sound guard row (a fix, not an option: refused, the game's own sound
 // code runs and the plugin's log says why; its stand-aside beside another guard is not a refusal).
-// deviation: from p8.md 8.3 (A8 removes the mask), because the hand-over row stays hidden until G-E2 and ATN's battle:
-// its mask goes with the flag.
+// deviation: from p8.md 8.3 (A8 removes the mask), because the hand-over row stays greyed out until G-E2 and ATN's
+// battle: its mask goes with the flag.
 inline constexpr uint32_t KNOWN_ROWS = ((1u << plugin::ROW_COUNT) - 1u) & ~plugin::RowBit(plugin::ROW_CPU_PLACEMENT) &
                                        ~(HAND_OVER_ROW_MEASURED ? 0u : plugin::RowBit(plugin::ROW_HAND_OVER)) &
                                        ~plugin::RowBit(plugin::ROW_SOUND_GUARD);
@@ -142,6 +152,10 @@ inline constexpr auto SPRITE_SHADOW_BUILD_KEY = Narrow(plugin::INI_SPRITE_SHADOW
 inline constexpr auto PARALLEL_NODE_CLEARS_KEY = Narrow(plugin::INI_PARALLEL_NODE_CLEARS);
 inline constexpr auto LIST_WARM_KEY = Narrow(plugin::INI_LIST_WARM);
 inline constexpr auto SOUND_GUARD_KEY = Narrow(plugin::INI_SOUND_GUARD);
+inline constexpr auto GAME_CODE_AVX2_KEY = Narrow(plugin::INI_GAME_CODE_AVX2);
+inline constexpr auto LOS_LANES_KEY = Narrow(plugin::INI_LOS_LANES);
+inline constexpr auto FATIGUE_MEMO_KEY = Narrow(plugin::INI_FATIGUE_MEMO);
+inline constexpr auto SOLDIER_POOL_KEY = Narrow(plugin::INI_SOLDIER_POOL);
 
 // A restart-only engine value a row writes, by its slot's index: the row's Tweak points `value` at `bits`, where
 // engine_tweaks' Apply writes the slider's bits; the restart mirror copies them, clamped, into ReShade.ini.
@@ -207,6 +221,11 @@ static std::array<SwitchKey, static_cast<size_t>(RestartSwitch::COUNT)> switch_k
     {.name = LIST_WARM_KEY.data(), .row = plugin::ROW_LIST_WARM, .absent = plugin::LIST_WARM_DEFAULT},
     // The sound guard: no key is on, as the plugin reads it (lane P1's c8: 0 skips the relay, the row stays offered).
     {.name = SOUND_GUARD_KEY.data(), .row = plugin::ROW_SOUND_GUARD, .absent = 1},
+    // The game code row's own pieces: their keys are read only while that row is offered.
+    {.name = GAME_CODE_AVX2_KEY.data(), .row = plugin::ROW_GAME_CODE, .absent = plugin::GAME_CODE_AVX2_DEFAULT},
+    {.name = LOS_LANES_KEY.data(), .row = plugin::ROW_GAME_CODE, .absent = plugin::LOS_LANES_DEFAULT},
+    {.name = FATIGUE_MEMO_KEY.data(), .row = plugin::ROW_GAME_CODE, .absent = plugin::FATIGUE_MEMO_DEFAULT},
+    {.name = SOLDIER_POOL_KEY.data(), .row = plugin::ROW_GAME_CODE, .absent = plugin::SOLDIER_POOL_DEFAULT},
 }};
 // Under the mutex: the plugin's notices bits already logged.
 static uint32_t notices_logged = 0;
@@ -294,8 +313,9 @@ inline void Unregister() {
 }
 
 // A whole-number key of [Attila64Plugin.Values], read for the restart mirrors: as the plugin read it at its init
-// (plugin::ProfileInt; no key: `absent`), and as the mirror's value: a plain decimal number, else none (hand-edited
-// text such as `0x1` or `+1`, which the mirror writes back as the row's number).
+// (plugin::ProfileInt on ReShade's trimmed value text; no key: `absent`), and as the mirror's value: a plain decimal
+// number, else none (hand-edited text such as `0x1` or `+1`, or text that fills the buffer and may be cut, which the
+// mirror writes back as the row's number).
 struct ValuesKey {
   int plugin_read = 0;
   std::optional<int> mirrored;
@@ -309,7 +329,9 @@ inline ValuesKey ReadValuesKey(const char* key, int absent) {
   const std::string_view value(text.data());
   int number = 0;
   const auto [end, error] = std::from_chars(value.data(), value.data() + value.size(), number);
-  const bool plain_decimal = (!value.empty() && error == std::errc() && end == value.data() + value.size());
+  // `size` counts the value's ending null: a text of text.size() - 1 characters or more leaves no room for it.
+  const bool plain_decimal = (!value.empty() && size < text.size() - 1 && error == std::errc()
+                              && end == value.data() + value.size());
   return {.plugin_read = plugin::ProfileInt(value, absent),
           .mirrored = (plain_decimal ? std::optional<int>(number) : std::nullopt)};
 }
@@ -384,8 +406,8 @@ inline bool RenderCoreWanted() {
 }
 
 // With Result() READY: an engine row's lane of engine_status (attila64_plugin::EngineState) at `shift`
-// (ENGINE_STEP_SHIFT, ENGINE_SPLIT_SHIFT, ENGINE_HAND_OVER_SHIFT); 0 for a v1 block or a plugin that did not build the
-// row.
+// (ENGINE_STEP_SHIFT, ENGINE_SPLIT_SHIFT, ENGINE_HAND_OVER_SHIFT), or the contact split's reason bits
+// (ENGINE_SPLIT_WHY_SHIFT); 0 for a v1 block or a plugin that did not build the row (or names no reason).
 inline uint32_t EngineLaneState(uint32_t shift) {
   if (!BlockV2()) return 0;
   return (internal::block->engine_status.load(std::memory_order_relaxed) >> shift) & internal::plugin::ENGINE_LANE_MASK;
@@ -533,8 +555,8 @@ inline void Lookup(bool last) {
 // Every present with Result() READY (the loader's drawing thread): the rows whose hooks are wanted now (bit:
 // attila64_plugin::Row), whether Keep Battle Core Free and Keep Render Core Free are on, Effects on All Cores' stop
 // (0 Off, 1 Automatic, 2 On), whether Faster Battle Step is on, and whether Multithreaded Collisions and Battle
-// Hand-over are on (nullopt: the row hidden, the plugin's bit left alone; tw_unit_shadows' calls pass none: Off, the
-// plugin's default and nullopt). The callbacks are registered while any row is wanted and offered.
+// Hand-over are on (nullopt: the row hidden or greyed out, the plugin's bit left alone; tw_unit_shadows' calls pass
+// none: Off, the plugin's default and nullopt). The callbacks are registered while any row is wanted and offered.
 inline void Update(uint32_t rows_wanted, bool battle_core, bool render_core, uint32_t effects_stop = 0,
                    bool battle_step = BATTLE_STEP_DEFAULT, std::optional<bool> contact_split = std::nullopt,
                    std::optional<bool> hand_over = std::nullopt) {
@@ -615,7 +637,7 @@ inline void Update(uint32_t rows_wanted, bool battle_core, bool render_core, uin
     internal::contact_split_written = contact_split;
   }
   // Battle Hand-over the same way (src: p8.md 8.3, Multithreaded Collisions' form): CORE_HAND_OVER_POINT only while the
-  // row shows, so the plugin's HandOver key holds for a bench arm, and only while the plugin offers ROW_HAND_OVER. The
+  // row works, so the plugin's HandOver key holds for a bench arm, and only while the plugin offers ROW_HAND_OVER. The
   // point's stub and the model update's hook read the bit at their next call.
   if (hand_over.has_value() && BlockV2() && (RowsOffered() & plugin::RowBit(plugin::ROW_HAND_OVER)) != 0
       && internal::hand_over_written != hand_over) {
@@ -817,10 +839,12 @@ inline void MirrorRestartValues(bool sol_frame_cap, int shadow_map_size, bool fa
   }
   internal::values_pending.store(pending, std::memory_order_relaxed);
   if (!internal::sol_frame_cap_mirrored.has_value()) {
-    int key = 0;  // absent: off, as the plugin reads it
-    reshade::get_config_value(nullptr, internal::VALUES_SECTION.data(), internal::SOL_FRAME_CAP_KEY.data(), key);
-    internal::sol_frame_cap_mirrored = key;
-    if (!internal::sol_frame_cap_at_start.has_value()) internal::sol_frame_cap_at_start = (key == 1);
+    // Absent: off, as the plugin reads it.
+    const internal::ValuesKey key = internal::ReadValuesKey(internal::SOL_FRAME_CAP_KEY.data(), 0);
+    internal::sol_frame_cap_mirrored = key.mirrored;
+    if (!internal::sol_frame_cap_at_start.has_value()) {
+      internal::sol_frame_cap_at_start = (key.plugin_read == 1);
+    }
   }
   const bool cap_at_start = *internal::sol_frame_cap_at_start;
   if (const int key = (sol_frame_cap ? 1 : 0); internal::sol_frame_cap_mirrored != key) {
@@ -833,11 +857,12 @@ inline void MirrorRestartValues(bool sol_frame_cap, int shadow_map_size, bool fa
   bool shadow_pending = false;
   if ((RowsOffered() & plugin::RowBit(plugin::ROW_SHADOW_MAP)) != 0) {
     if (!internal::shadow_map_size_mirrored.has_value()) {
-      int key = 0;  // absent: the game's sizes
-      reshade::get_config_value(nullptr, internal::VALUES_SECTION.data(), internal::SHADOW_MAP_SIZE_KEY.data(), key);
-      internal::shadow_map_size_mirrored = key;
+      // Absent: the game's sizes.
+      const internal::ValuesKey key = internal::ReadValuesKey(internal::SHADOW_MAP_SIZE_KEY.data(), 0);
+      internal::shadow_map_size_mirrored = key.mirrored;
       if (!internal::shadow_map_size_at_start.has_value()) {
-        internal::shadow_map_size_at_start = ((key >= 0 && key <= plugin::SHADOW_MAP_SIZE_STEPS) ? key : 0);
+        internal::shadow_map_size_at_start =
+            ((key.plugin_read >= 0 && key.plugin_read <= plugin::SHADOW_MAP_SIZE_STEPS) ? key.plugin_read : 0);
       }
     }
     // This start's sizes: the key's, unless the plugin wrote nothing off DX11.
@@ -940,7 +965,8 @@ inline void MirrorAnimationPages(int pages) {
 }
 
 // Every present with Result() READY on a v2 block, beside MirrorRestartValues: a restart-only on / off row (Skip Sprite
-// Shadow Builds, Parallel Node Clears, List Warm, Sound Guard) for the next start into its ReShade.ini
+// Shadow Builds, Parallel Node Clears, List Warm, Sound Guard, and the game code row's AVX2 Game Code, Faster Line Of
+// Sight, Faster Fatigue Lookups and Faster Soldier Pool) for the next start into its ReShade.ini
 // [Attila64Plugin.Values] key, which the plugin reads at its init. Only while the plugin offers the row (a row that is not offered leaves its key
 // alone, as Faster Game CPU Code's). Read once (text that is no plain decimal number stays unmirrored and is written
 // back as 0 / 1), then written only when it differs, with one log line per write. Pending: the row against the key this

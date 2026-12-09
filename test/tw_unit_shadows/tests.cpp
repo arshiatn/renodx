@@ -70,11 +70,13 @@ extern "C" __declspec(dllexport) void ReShadeLogMessage(void*, int, const char* 
 extern "C" __declspec(dllexport) bool ReShadeGetConfigValue(void*, void*, const char* section, const char* key, char* value,
                                                             size_t* value_size) {
   const auto found = config.find(std::string(section) + "|" + key);
-  if (found == config.end()) {
+  // As ReShade's (source/addon.cpp, ini_file.cpp): a key without a value has no element and is answered as an absent
+  // key.
+  if (found == config.end() || found->second.empty()) {
     *value_size = 0;
     return false;
   }
-  // As ReShade's (source/addon.cpp): one element and its null copied, the size the count copied.
+  // One element and its null copied, the size the count copied.
   const std::string element = found->second + '\0';
   if (value == nullptr) {
     *value_size = element.size() + 1;
@@ -371,7 +373,8 @@ int main(int argc, char** argv) {
       taa::Update(&swapchain, {.method = Method::OFF});
       // DLSS below 100%: it answered last frame, so this frame scales (and jitters).
       if (frame.render_scale < 1.f) aa.upscaled_frame = aa.frame;
-      // TAA / SMAA T2x ran last frame: this frame jitters under them (so a jitter outside them would show in the bytes).
+      // TAA / SMAA T2x ran last frame: this frame jitters under them (so a jitter outside them would show in the
+      // bytes).
       aa.applied_frame = aa.frame;
       taa::Update(&swapchain,
                   {.method = frame.method, .render_scale = frame.render_scale, .main_focal = frame.main_focal});
@@ -429,7 +432,8 @@ int main(int argc, char** argv) {
     // Fails before the fix: the row on under Off / SMAA / CMAA2 (one sample): the focal, the uploaded bytes untouched
     // (CONTROL: nothing jittered), the camera's log line.
     const auto bytes_untouched = [&] {
-      return std::memcmp(uploaded.data(), camera_bytes(true, WIDTH, HEIGHT, TAN_HALF_FOV).data(), sizeof(uploaded)) == 0;
+      return std::memcmp(uploaded.data(), camera_bytes(true, WIDTH, HEIGHT, TAN_HALF_FOV).data(), sizeof(uploaded))
+             == 0;
     };
     for (const Method method : SPATIAL) {
       EXPECT(focal_is(run({.method = method, .main_focal = true}), EXPECTED));
@@ -1094,6 +1098,22 @@ int main(int argc, char** argv) {
       CHECK(!link::SolFrameCapPending());
       link::internal::sol_frame_cap_at_start = false;
       present(false);
+      // Hand-edited text read as the plugin reads it (ProfileInt): `+1` and `0x1` are this start's 1, written back as
+      // the row's 0 and pending; `0X1` is 0 (no such prefix), written back, not pending.
+      for (const auto& [text, start_line, pending] :
+           {std::tuple{"+1", "engine value SolFrameCap: 0x0 at the next start (this start: 0x1)", true},
+            std::tuple{"0x1", "engine value SolFrameCap: 0x0 at the next start (this start: 0x1)", true},
+            std::tuple{"0X1", "engine value SolFrameCap: 0x0 at the next start (this start: 0x0)", false}}) {
+        config["Attila64Plugin.Values|SolFrameCap"] = text;
+        link::internal::sol_frame_cap_mirrored.reset();
+        link::internal::sol_frame_cap_at_start.reset();
+        logged.clear();
+        present(false);
+        CHECK(key("SolFrameCap") == "0" && logged.size() == 1 && lines(start_line) == 1
+              && link::SolFrameCapPending() == pending);
+      }
+      link::internal::sol_frame_cap_at_start = false;
+      present(false);
       // A key not 8 hex digits (hand-edited) is written again at the next find; a valid equal one is not.
       config["Attila64Plugin.Values|SOUND_DEFAULT_BUFFER_SIZE_IN_KB"] = "5da4";
       logged.clear();
@@ -1384,17 +1404,19 @@ int main(int argc, char** argv) {
       link::MirrorShadowCascades(true);
       CHECK(cascades_key() == "0" && logged.size() == 6 && lines("engine value ShadowCascades: 0x0 at the next start") == 2);
       scale_block.rows_changed.store(0);
-      // A hand-edited key the plugin reads as 1 (hex): this start wrote the cascades, and the text is written back
-      // as the row's 0. A plain 1 with the row wanted: nothing written.
-      for (const auto& [text, wanted, key_after, writes] :
-           {std::tuple{"0x1", false, "0", 1}, std::tuple{"1", true, "1", 0}, std::tuple{"1", false, "0", 1}}) {
+      // A hand-edited key the plugin reads as 1 (hex, a sign): this start wrote the cascades, and the text is written
+      // back as the row's 0; `0X1` is the plugin's 0 (no such prefix). A plain 1 with the row wanted: nothing written.
+      for (const auto& [text, wanted, key_after, writes, start_line] :
+           {std::tuple{"0x1", false, "0", 1, "(this start: 0x1)"}, std::tuple{"+1", false, "0", 1, "(this start: 0x1)"},
+            std::tuple{"0X1", false, "0", 1, "(this start: 0x0)"}, std::tuple{"1", true, "1", 0, "(this start: 0x1)"},
+            std::tuple{"1", false, "0", 1, "(this start: 0x1)"}}) {
         config["Attila64Plugin.Values|ShadowCascades"] = text;
         link::internal::shadow_cascades_mirrored.reset();
         link::internal::shadow_cascades_at_start.reset();
         logged.clear();
         link::MirrorShadowCascades(wanted);
         CHECK(cascades_key() == key_after && logged.size() == static_cast<size_t>(writes)
-              && lines("engine value ShadowCascades: 0x0 at the next start (this start: 0x1)") == writes);
+              && lines(std::string("engine value ShadowCascades: 0x0 at the next start ") + start_line) == writes);
       }
       // The detach: the mirror's state reset, the scales kept (a hook reads them for the process).
       scales[0] = 2.f;
@@ -1417,6 +1439,18 @@ int main(int argc, char** argv) {
             && !link::ShadowMapSizePending());
       link::MirrorRestartValues(false, 1, true);
       CHECK(shadow_key() == "1" && link::ShadowMapSizePending());
+      // Hand-edited text read as the plugin reads it (ProfileInt): `0x2` and `+2` are this start's 2, written back as
+      // the row's 0 and pending.
+      for (const char* text : {"0x2", "+2"}) {
+        config["Attila64Plugin.Values|ShadowMapSize"] = text;
+        link::internal::shadow_map_size_mirrored.reset();
+        link::internal::shadow_map_size_at_start.reset();
+        logged.clear();
+        link::MirrorRestartValues(false, 0, true);
+        CHECK(shadow_key() == "0" && logged.size() == 1
+              && lines("engine value ShadowMapSize: 0x0 at the next start (this start: 0x2)") == 1
+              && link::ShadowMapSizePending());
+      }
       // A start the plugin saw as not DX11 (a restart-only value with a key: NOT_DX11): nothing patched, so the row at
       // the key's 1 is pending; the same value APPLIED: not pending.
       link::internal::shadow_map_size_at_start = 1;
@@ -1431,6 +1465,14 @@ int main(int argc, char** argv) {
       scale_block.tweak_count = 1;
       scale_block.tweaks_status.store(plugin::TWEAKS_READY);
       CHECK(link::FindTweaks(route_options));
+      // The cascades' key on such a start: the plugin read 1 and wrote nothing, so this start's is 0.
+      config["Attila64Plugin.Values|ShadowCascades"] = "1";
+      link::internal::shadow_cascades_mirrored.reset();
+      link::internal::shadow_cascades_at_start.reset();
+      logged.clear();
+      link::MirrorShadowCascades(false);
+      CHECK(cascades_key() == "0" && logged.size() == 1
+            && lines("engine value ShadowCascades: 0x0 at the next start (this start: 0x0)") == 1);
       logged.clear();
       link::MirrorRestartValues(false, 1, true);
       CHECK(link::ShadowMapSizePending() && logged.empty());
@@ -1491,19 +1533,26 @@ int main(int argc, char** argv) {
       link::MirrorRestartValues(false, 1, true);
       CHECK(code_key() == "1" && lines("engine value FasterGameCpuCode: 0x1 at the next start (this start: 0x1)") == 1
             && !link::GameCodePending());
-      // Read as the plugin reads it (GetPrivateProfileIntW): text 0 (off), written again; 0x1 and empty on, written
-      // again; a plain number left as it is when the row matches it (0 / Off, 1 / On: no line, not pending).
+      // Read as the plugin reads it (GetPrivateProfileIntW): text 0 (off), written again; 0x1 and +1 on, written
+      // again; empty as an absent key (on: nothing written); 16 digits fill the buffer: written again; a plain number
+      // left as it is when the row matches it (0 / Off, 1 / On: no line, not pending).
       code_start("abc");
       link::MirrorRestartValues(false, 1, true);
       CHECK(code_key() == "1" && lines("engine value FasterGameCpuCode: 0x1 at the next start (this start: 0x0)") == 1
             && link::GameCodePending());
-      code_start("0x1");
-      link::MirrorRestartValues(false, 1, true);
-      CHECK(code_key() == "1" && lines("engine value FasterGameCpuCode: 0x1 at the next start (this start: 0x1)") == 1
-            && !link::GameCodePending());
+      for (const char* text : {"0x1", "+1"}) {
+        code_start(text);
+        link::MirrorRestartValues(false, 1, true);
+        CHECK(code_key() == "1" && lines("engine value FasterGameCpuCode: 0x1 at the next start (this start: 0x1)") == 1
+              && !link::GameCodePending());
+      }
       code_start("");
       link::MirrorRestartValues(false, 1, true);
-      CHECK(code_key() == "1" && logged.size() == 1 && !link::GameCodePending());
+      CHECK(code_key().empty() && logged.empty() && !link::GameCodePending());
+      // (the row Off: the cut text would parse as a plain 0 and stay)
+      code_start("0000000000000001");
+      link::MirrorRestartValues(false, 1, false);
+      CHECK(code_key() == "0" && logged.size() == 1);
       code_start("0");
       link::MirrorRestartValues(false, 1, false);
       CHECK(code_key() == "0" && logged.empty() && !link::GameCodePending());
@@ -1603,10 +1652,13 @@ int main(int argc, char** argv) {
       CHECK(!link::AnimationPagesPending());
       // The on / off switch keys (MirrorSwitch, their rows offered), read once as the plugin reads them:
       // SpriteShadowBuild on only at exactly 1 (0x1 and +1 are 1; 2 and 0X1, no such prefix, are not), ParallelNodeClears,
-      // ListWarm and SoundGuard on when absent or any number but 0 (text and 0X1 read as 0). The row against this start's
-      // is written as a plain number with one line and pending; back at this start's, written again and not pending.
+      // ListWarm and SoundGuard on when absent or any number but 0 (text and 0X1 read as 0), and the game code row's
+      // GameCodeAvx2, LineOfSightLanes, FatigueMemo and SoldierPool with the plugin's defaults when absent. The row
+      // against this start's is written as a plain number with one line and pending; back at this start's, written
+      // again and not pending.
       const auto switch_bits = plugin::RowBit(plugin::ROW_SPRITE_SHADOWS) | plugin::RowBit(plugin::ROW_NODE_CLEARS)
-                               | plugin::RowBit(plugin::ROW_LIST_WARM) | plugin::RowBit(plugin::ROW_SOUND_GUARD);
+                               | plugin::RowBit(plugin::ROW_LIST_WARM) | plugin::RowBit(plugin::ROW_SOUND_GUARD)
+                               | plugin::RowBit(plugin::ROW_GAME_CODE);
       scale_block.rows_applied |= switch_bits;
       scale_block.rows_tried |= switch_bits;
       const auto switch_key = [](const std::string& entry) {
@@ -1632,6 +1684,10 @@ int main(int argc, char** argv) {
       constexpr auto NODE = link::RestartSwitch::PARALLEL_NODE_CLEARS;
       constexpr auto WARM = link::RestartSwitch::LIST_WARM;
       constexpr auto SOUND = link::RestartSwitch::SOUND_GUARD;
+      constexpr auto AVX2 = link::RestartSwitch::GAME_CODE_AVX2;
+      constexpr auto LOS = link::RestartSwitch::LOS_LANES;
+      constexpr auto MEMO = link::RestartSwitch::FATIGUE_MEMO;
+      constexpr auto POOL = link::RestartSwitch::SOLDIER_POOL;
       for (const auto& [restart_switch, name, text, on_at_start] : std::initializer_list<SwitchCase>{
                {SPRITE, "SpriteShadowBuild", nullptr, false}, {SPRITE, "SpriteShadowBuild", "1", true},
                {SPRITE, "SpriteShadowBuild", "0x1", true}, {SPRITE, "SpriteShadowBuild", "+1", true},
@@ -1641,7 +1697,12 @@ int main(int argc, char** argv) {
                {NODE, "ParallelNodeClears", "0X1", false}, {NODE, "ParallelNodeClears", "abc", false},
                {WARM, "ListWarm", nullptr, true}, {WARM, "ListWarm", "0", false}, {WARM, "ListWarm", "0x1", true},
                {SOUND, "SoundGuard", nullptr, true}, {SOUND, "SoundGuard", "0", false}, {SOUND, "SoundGuard", "2", true},
-               {SOUND, "SoundGuard", "abc", false}}) {
+               {SOUND, "SoundGuard", "abc", false}, {AVX2, "GameCodeAvx2", nullptr, true},
+               {AVX2, "GameCodeAvx2", "0", false}, {AVX2, "GameCodeAvx2", "2", true},
+               {LOS, "LineOfSightLanes", nullptr, false}, {LOS, "LineOfSightLanes", "1", true},
+               {LOS, "LineOfSightLanes", "2", true}, {MEMO, "FatigueMemo", nullptr, false},
+               {MEMO, "FatigueMemo", "2", true}, {POOL, "SoldierPool", nullptr, true}, {POOL, "SoldierPool", "0", false},
+               {POOL, "SoldierPool", "2", true}}) {
         const std::string entry = std::string("Attila64Plugin.Values|") + name;
         switch_start(entry, text);
         link::MirrorSwitch(restart_switch, !on_at_start);
@@ -1665,6 +1726,17 @@ int main(int argc, char** argv) {
       CHECK(switch_key(node_entry) == "0" && logged.empty() && !link::SwitchPending(NODE));
       scale_block.rows_changed.store(0);
       config.erase(node_entry);
+      // Each game code piece the same way: its key left alone while the game code row alone is not offered.
+      for (const auto& [restart_switch, name] : std::initializer_list<std::pair<link::RestartSwitch, const char*>>{
+               {AVX2, "GameCodeAvx2"}, {LOS, "LineOfSightLanes"}, {MEMO, "FatigueMemo"}, {POOL, "SoldierPool"}}) {
+        const std::string entry = std::string("Attila64Plugin.Values|") + name;
+        switch_start(entry, "0");
+        scale_block.rows_changed.store(plugin::RowBit(plugin::ROW_GAME_CODE));
+        link::MirrorSwitch(restart_switch, true);
+        CHECK(switch_key(entry) == "0" && logged.empty() && !link::SwitchPending(restart_switch));
+        scale_block.rows_changed.store(0);
+        config.erase(entry);
+      }
       // The install section is never written (SoundGuard is a [Attila64Plugin.Values] key; the plugin's install key
       // [Attila64Plugin] SoundGuard stays the player's own).
       CHECK(std::ranges::none_of(config | std::views::keys,
@@ -1681,9 +1753,11 @@ int main(int argc, char** argv) {
           "written again, one line per write, its own pending flag in both directions, left alone while its row is not "
           "offered; the detach resets the mirror and keeps this start's key\n");
       std::printf(
-          "7f switches: SpriteShadowBuild (exactly 1), ParallelNodeClears, ListWarm and SoundGuard (absent or not 0) read "
-          "once as the plugin reads them (signs, prefixes, text), written back as the row's number, one line per write, "
-          "their own pending flags, left alone while their row is not offered; [Attila64Plugin] never written\n");
+          "7f switches: SpriteShadowBuild (exactly 1), ParallelNodeClears, ListWarm and SoundGuard (absent or not 0), "
+          "and the game code row's GameCodeAvx2, LineOfSightLanes, FatigueMemo and SoldierPool (not 0; absent: the "
+          "plugin's defaults) read once as the plugin reads them (signs, prefixes, text), written back as the row's "
+          "number, one line per write, their own pending flags, left alone while their row is not offered (each game "
+          "code piece by the game code row); [Attila64Plugin] never written\n");
       std::printf(
           "7f scale rows: a scale stored on a change, its bit while not neutral and its row offered (not offered: none; "
           "grass 19-21 by the grass row alone, campaign trees 18, sprites 22-23, a sprite scale not finite and above 0 sent as 0), "

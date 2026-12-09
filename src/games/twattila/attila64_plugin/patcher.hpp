@@ -35,12 +35,14 @@ enum Refusal : uint8_t {
   REFUSAL_NO_MEMORY,     // the loader had no code memory near the game left
   REFUSAL_WRITE_FAILED,  // the loader refused: a hook whose bytes changed under us, or a patch
   REFUSAL_OFF,           // its row's install key is 0
-  REFUSAL_ROW,           // another site of its row was refused: a row goes in whole or not at all
-  REFUSAL_HELD,          // game code its row's stubs stand on (sites.h HELD_RANGES) is not the game's
+  REFUSAL_ROW,           // its row is out (a row of one group: another of its sites was refused; or a rule of the
+                         // row's own)
+  REFUSAL_HELD,          // game code its group stands on (sites.h HELD_RANGES) is not the game's
+  REFUSAL_GROUP,         // another site of its group was refused: a group goes in whole or not at all
   REFUSAL_COUNT
 };
 inline constexpr std::array<const char*, REFUSAL_COUNT> REFUSAL_WORDS = {
-    "", "DIFFERS", "NEIGHBOUR", "FOREIGN", "NO_MEMORY", "WRITE_FAILED", "OFF", "ROW", "HELD"};
+    "", "DIFFERS", "NEIGHBOUR", "FOREIGN", "NO_MEMORY", "WRITE_FAILED", "OFF", "ROW", "HELD", "GROUP"};
 
 struct SiteCheck {
   Refusal refusal = REFUSAL_NONE;
@@ -49,7 +51,10 @@ struct SiteCheck {
 
 // The loader's entry hook copies the first bytes into 32 bytes near the game, the jump back right after them and its
 // way in at +16: lengths 12..15 would overlap that (a sites.h row of that length needs the plugin's own trampoline).
-// A patch is one instruction's immediate. A mid-function site holds the plugin's own jump, a hand-made stub's site too.
+// A patch is one instruction's immediate, or whole instructions rewritten in place (sites.h CODE_PATCHES). A
+// mid-function site holds the plugin's own jump, a hand-made stub's site too.
+// A call site holds a call through a pointer slot, a jmp short and one to three int16 words, or (a call-only form)
+// the call alone (game_code.hpp).
 // A check site is only compared, so its window bounds it. A data site is one 32-bit value.
 // SITES is indexed by label (main.cpp's applied sites too).
 // A page of code memory. WriteNearCode puts the first page's access back over the whole block it wrote, which is right
@@ -61,8 +66,10 @@ static_assert([] {
   }
   return true;
 }());
-inline constexpr uint8_t PATCH_SITE_LONGEST = 8;
+inline constexpr uint8_t PATCH_SITE_LONGEST = 14;
 inline constexpr uint8_t RAW_STUB_SITE_LONGEST = 8;
+inline constexpr uint8_t CALL_SITE_SHORTEST = 6;
+inline constexpr uint8_t CALL_SITE_LONGEST = 14;
 inline constexpr uint8_t DATA_SITE_BYTES = sizeof(uint32_t);
 static_assert([] {
   for (const Site& site : SITES) {
@@ -73,6 +80,10 @@ static_assert([] {
       case SITE_MID:
       case SITE_CHECK:    longest = SITE_MAX_LENGTH; break;
       case SITE_RAW_STUB: longest = RAW_STUB_SITE_LONGEST; break;
+      case SITE_CALL:
+        shortest = CALL_SITE_SHORTEST;
+        longest = CALL_SITE_LONGEST;
+        break;
       case SITE_DATA:
         shortest = DATA_SITE_BYTES;
         longest = DATA_SITE_BYTES;
@@ -82,19 +93,54 @@ static_assert([] {
     if (site.length < shortest || site.length > longest) return false;
   }
   return true;
-}(), "a hook site is 5..11 bytes, what the loader's entry hook can take; a patch site 1..8; a mid-function site 5..15; "
-     "a hand-made stub's site 5..8; a check site 1..15; a data site exactly 4");
+}(), "a hook site is 5..11 bytes, what the loader's entry hook can take; a patch site 1..14; a mid-function site 5..15; "
+     "a hand-made stub's site 5..8; a check site 1..15; a data site exactly 4; a call site 6..14");
 // A stored data value is never put back (main.cpp's withdraw loop skips the kind): nothing else of its row can fail
 // after it.
 static_assert(std::ranges::all_of(SITES, [](const Site& data) {
   return data.kind != SITE_DATA || std::ranges::count(SITES, data.row, &Site::row) == 1;
 }), "a data site's row has no other site");
-// A held range is its own site's: the site inside it, on the same row.
+// main.cpp's init keeps a group's first refusal under its lead's label. Every row but the game code row is one group,
+// so their sites still go in whole or not at all.
+static_assert(std::ranges::all_of(SITES, [](const Site& site) {
+  const Site& lead = SITES[site.group];
+  const Site& row_first = *std::ranges::find(SITES, site.row, &Site::row);
+  return lead.group == lead.label && lead.row == site.row && lead.label <= site.label
+         && (site.row == ROW_GAME_CODE || site.group == row_first.label);
+}), "each site's group is led by its first site, of the same row; only the game code row has more than one group");
+// The kinds whose sites stand on held game code (sites.h HELD_RANGES); the generator's HELD_KINDS is its twin. The
+// held-range assert, init's check loop and game start's held loop all ask it, so the three cannot differ.
+[[nodiscard]] constexpr bool StandsOnHeldCode(const Site& site) {
+  return site.kind == SITE_RAW_STUB || site.kind == SITE_CALL;
+}
+// A held range is its site's: the site inside it, or the range apart from the site (game code the site's code stands
+// on elsewhere, hashed whole either way), on the same row.
 static_assert(std::ranges::all_of(HELD_RANGES, [](const HeldRange& range) {
   const Site& site = SITES[range.label];
-  return site.label == range.label && site.row == range.row && site.kind == SITE_RAW_STUB && range.lo <= site.address
-         && site.address + site.length <= range.hi;
-}), "each held range names a hand-made stub's site of its row, inside the range");
+  const bool inside = range.lo <= site.address && site.address + site.length <= range.hi;
+  const bool apart = site.address + site.length <= range.lo || range.hi <= site.address;
+  return site.row == range.row && StandsOnHeldCode(site) && (inside || (apart && range.span_hash == range.whole_hash));
+}), "each held range names a site of its row that stands on held code, inside the range or apart from it");
+// A search by label finds a site's own range before one that lies apart from it.
+static_assert(std::ranges::is_partitioned(HELD_RANGES, [](const HeldRange& range) {
+  return range.lo <= SITES[range.label].address && SITES[range.label].address < range.hi;
+}), "the held ranges apart from their sites come behind every site's own range");
+// A rewrite in place is a patch site of the game code row, whose maths step writes it (main.cpp); the row has no
+// other patch.
+static_assert(std::ranges::all_of(CODE_PATCHES, [](const CodePatch& patch) {
+  return SITES[patch.label].kind == SITE_PATCH && SITES[patch.label].row == ROW_GAME_CODE;
+}) && static_cast<size_t>(std::ranges::count_if(SITES, [](const Site& site) {
+  return site.kind == SITE_PATCH && site.row == ROW_GAME_CODE;
+})) == CODE_PATCHES.size(), "CODE_PATCHES names the game code row's patch sites, and all of them");
+// The cell copy's second site drops the game's null check, which its first site repeats: main.cpp writes
+// CODE_PATCHES in order, each only when the ones before it are in.
+static_assert(std::ranges::find(CODE_PATCHES, LABEL_CELL_COPY_3064CFB, &CodePatch::label)
+                  < std::ranges::find(CODE_PATCHES, LABEL_CELL_COPY_3064D08, &CodePatch::label),
+              "the cell copy's first site is written before its second");
+// main.cpp's withdraw loop keeps a patch site whose neighbour behind could not be put back: it looks at the next
+// label only.
+static_assert(LABEL_CELL_COPY_3064D08 == LABEL_CELL_COPY_3064CFB + 1,
+              "the cell copy's second site is the label right behind its first");
 // What the install and the game-start re-check take for granted about a generated table.
 static_assert(std::ranges::all_of(SITES, [](const Site& site) {
   return site.kind == SITE_CHECK || site.address / PAGE_BYTES == (site.address + site.length - 1) / PAGE_BYTES;
@@ -269,9 +315,9 @@ static_assert(trampoline::MID_STUB_CAPACITY <= PAGE_BYTES, "a mid-function site'
   return refusal;
 }
 
-// A patch site CheckSite accepted: `bytes` (the site's length) written over the game's through the loader; with
-// nullptr nothing is written and the site is in with the game's bytes (a check site always so). After the loader's
-// "written" the site must hold `bytes`.
+// A patch site CheckSite accepted, or a call site: `bytes` (the site's length) written over the game's through the
+// loader; with nullptr nothing is written and the site is in with the game's bytes (a check site always so). After
+// the loader's "written" the site must hold `bytes`.
 [[nodiscard]] inline Refusal ApplyPatch(const LoaderApi& api, const Site& site, const uint8_t* bytes, AppliedSite* applied) {
   if (bytes != nullptr) {
     std::memcpy(applied->bytes.data(), bytes, site.length);
@@ -297,8 +343,8 @@ inline void ApplyData(const Site& site, const uint8_t* bytes, AppliedSite* appli
   applied->applied = true;
 }
 
-// An applied patch site, check site (nothing to put back) or hand-made stub's site out again (a later site of its row
-// failed): the game's bytes back where ours were written.
+// An applied patch site, check site (nothing to put back), hand-made stub's site or call site out again (a later site
+// of its group failed): the game's bytes back where ours were written.
 // False when the loader could not write them back, or said it had and the site does not hold them; the site counts
 // as out either way.
 [[nodiscard]] inline bool RevertPatch(const LoaderApi& api, const Site& site, AppliedSite* applied) {

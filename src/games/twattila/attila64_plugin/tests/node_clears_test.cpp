@@ -16,7 +16,8 @@
 // and compared whole after it. In a list that must split, each mesh's fields lie on a guard page: the main thread's
 // first touch of one waits until a pool thread has touched one of that list, so a split that was not published, or a
 // pool that does no work, ends at the watchdog instead of passing by luck.
-// node_clears_test.exe <renodx_attila64.dll> [<game ELF> [stand-down | no-pool | pool-of-2]]; exit code = failures, 77
+// node_clears_test.exe <renodx_attila64.dll> [<game ELF> [stand-down | no-pool | pool-of-2 | key-0]]; exit code =
+// failures, 77
 // with none when the game-file part did not run, 124 when a case hung.
 
 #include <windows.h>
@@ -39,6 +40,7 @@
 #include <vector>
 
 #include "../hooks.hpp"
+#include "../plugin_block.h"
 #include "fake_loader.hpp"
 
 namespace {
@@ -1062,6 +1064,204 @@ void RunFakeCases(bool pool) {
     Expect(LinesWith("renodx_attila64: node clears: the game's loop for a list (over 16384 meshes)") == (pool ? 1u : 0u),
            "N15: the size line once");
   }
+  if (pool) {
+    // The list trace (node_clears.hpp), on memory of its own. A node clear here is two node lists: a small one (a
+    // soldier mesh and 7 of a type not reviewed) and one of 64 (a rigid mesh, a vegetation mesh, 62 not reviewed).
+    // Four view lists have parts: each a table of four headers with arrays of eight entries, and a ninth word after
+    // each array that no fill and no count may reach.
+    Begin("T1");
+    constexpr uint64_t AFTER_ARRAY = 0xa11a11a11a11a11a;
+    struct Parts {
+      alignas(64) std::array<uint8_t, 4 * 0x10> table = {};
+      std::array<std::array<uint64_t, 9>, 4> data = {};
+    };
+    // `first_array`: the parts before it have no array (a null pointer, capacity 0).
+    const auto attach = [](uint8_t* record, Parts* parts, uint32_t first_array) {
+      At<uint32_t>(record, 0x1c) = 4;
+      At<uint8_t*>(record, 0x20) = parts->table.data();
+      for (uint32_t part = first_array; part < 4; ++part) {
+        At<uint32_t>(&parts->table[part * 0x10], 0) = 8;
+        At<uint64_t*>(&parts->table[part * 0x10], 8) = parts->data[part].data();
+        parts->data[part][8] = AFTER_ARRAY;
+      }
+    };
+    const auto used = [](Parts* parts, uint32_t part) -> uint32_t& { return At<uint32_t>(&parts->table[part * 0x10], 4); };
+    const auto all_free = [](const Parts& parts, uint32_t part, uint32_t from) {
+      return std::ranges::all_of(parts.data[part].begin() + from, parts.data[part].begin() + 8,
+                                 [](uint64_t entry) { return entry == node_clears::TRACE_FREE; })
+             && parts.data[part][8] == AFTER_ARRAY;
+    };
+    std::vector<uint8_t> soldier_mesh(0x3a8 + (23 * 0x30));
+    std::vector<uint8_t> rigid_mesh(0x358 + (23 * 0x30));
+    std::vector<uint8_t> vegetation_mesh(0x358 + (23 * 0x30));
+    std::vector<uint8_t> other_mesh(8);
+    At<void*>(soldier_mesh.data(), 0) = tables[0].data();
+    At<void*>(rigid_mesh.data(), 0) = tables[1].data();
+    At<void*>(vegetation_mesh.data(), 0) = tables[2].data();
+    At<void*>(other_mesh.data(), 0) = tables[5].data();
+    std::array<void*, 8> small_items;
+    small_items.fill(other_mesh.data());
+    small_items[3] = soldier_mesh.data();
+    std::array<void*, 64> big_items;
+    big_items.fill(other_mesh.data());
+    big_items[7] = rigid_mesh.data();
+    big_items[63] = vegetation_mesh.data();
+    std::array<uint8_t, 0x40> small_list = {};
+    std::array<uint8_t, 0x40> big_list = {};
+    At<void*>(small_list.data(), 0x10) = small_items.data();
+    At<void*>(big_list.data(), 0x10) = big_items.data();
+    Parts soldier_parts;  // the soldier mesh's view list 2
+    Parts open_parts;     // its view list 5: only thread 3 has an array
+    Parts rigid_parts;    // the rigid mesh's view list 0
+    Parts vegetation_parts;  // the vegetation mesh's last view list
+    uint8_t* soldier_record = soldier_mesh.data() + 0x3a8 + (2 * 0x30);
+    uint8_t* open_record = soldier_mesh.data() + 0x3a8 + (5 * 0x30);
+    uint8_t* rigid_record = rigid_mesh.data() + 0x358;
+    uint8_t* vegetation_record = vegetation_mesh.data() + 0x358 + (22 * 0x30);
+    attach(soldier_record, &soldier_parts, 0);
+    attach(open_record, &open_parts, 3);
+    attach(rigid_record, &rigid_parts, 0);
+    attach(vegetation_record, &vegetation_parts, 0);
+    const auto small_clear = [&small_list] {
+      node_clears::TraceMeshLists(node_clears::LIST_BLOCKS.front(), small_list.data(), 8, api);
+      node_clears::TraceMeshLists(node_clears::LIST_BLOCKS.back(), small_list.data(), 8, api);
+    };
+    const auto big_clear = [&small_list, &big_list] {
+      node_clears::TraceMeshLists(node_clears::LIST_BLOCKS.front(), small_list.data(), 8, api);
+      node_clears::TraceMeshLists(node_clears::LIST_BLOCKS.back(), big_list.data(), 64, api);
+    };
+    const size_t lines_before = LinesWith("");
+    // Before the fills: a big clear is counted and nothing is read or written.
+    soldier_parts.data[0] = {0x1000, 0x1008, 0x1010, 0x1018, 0x1020, 0, 0, 0, AFTER_ARRAY};
+    const auto data_before = soldier_parts.data;
+    node_clears::list_trace.frames_left = node_clears::TRACE_MARK_FRAMES + 2;
+    big_clear();
+    Expect(node_clears::list_trace.frames_left == node_clears::TRACE_MARK_FRAMES + 1 && soldier_parts.data == data_before
+               && LinesWith("") == lines_before,
+           "T1: a big clear before the fills is counted, with no store and no line");
+    // A small clear is not counted, and fills: every entry past the used field, an open part's entries stay, the
+    // word after an array too.
+    soldier_parts.data[1] = {0x2000, 0x2008, 0x2010, 0x2018, 0, 0, 0, 0, AFTER_ARRAY};
+    used(&soldier_parts, 1) = 2;
+    small_clear();
+    Expect(node_clears::list_trace.frames_left == node_clears::TRACE_MARK_FRAMES + 1, "T1: a small clear is not counted");
+    Expect(all_free(soldier_parts, 0, 0) && soldier_parts.data[1][0] == 0x2000 && soldier_parts.data[1][1] == 0x2008
+               && all_free(soldier_parts, 1, 2) && all_free(open_parts, 3, 0) && open_parts.data[0][0] == 0
+               && LinesWith("") == lines_before,
+           "T1: a fill marks each part past its used field and inside its array, without a line");
+    used(&soldier_parts, 1) = 0;
+    for (uint32_t fills = 0; fills < node_clears::TRACE_MARK_FRAMES; ++fills) {
+      big_clear();
+    }
+    Expect(node_clears::list_trace.frames_left == 1 && all_free(soldier_parts, 1, 0) && all_free(rigid_parts, 2, 0)
+               && all_free(vegetation_parts, 0, 0),
+           "T1: the big clears with fills leave the traced one next, every type's arrays marked");
+    // The frame to trace. Soldier list: thread 0 appended 3, thread 1 filled its array (8), thread 2 appended 2, all
+    // merged (count 13). The open list: thread 3 has one open entry and an older word behind it, nothing merged.
+    // Rigid list: thread 2 appended 4, merged. Vegetation list: 5 entries where the merged count says 2.
+    const auto append_frame = [&] {
+    soldier_parts.data[0] = {0x1000, 0x1008, 0x1010, node_clears::TRACE_FREE, node_clears::TRACE_FREE,
+                             node_clears::TRACE_FREE, node_clears::TRACE_FREE, node_clears::TRACE_FREE, AFTER_ARRAY};
+    soldier_parts.data[1] = {0x2000, 0x2008, 0x2010, 0x2018, 0x2020, 0x2028, 0x2030, 0x2038, AFTER_ARRAY};
+    soldier_parts.data[2][0] = 0x3000;
+    soldier_parts.data[2][1] = 0x3008;
+    At<uint32_t>(soldier_record, 0xc) = 13;
+    open_parts.data[3][0] = 0x4000;
+    open_parts.data[3][1] = 0x4008;
+    used(&open_parts, 3) = 1;
+    for (uint32_t entry = 0; entry < 4; ++entry) {
+      rigid_parts.data[2][entry] = 0x5000 + (8 * entry);
+    }
+    At<uint32_t>(rigid_record, 0xc) = 4;
+    for (uint32_t entry = 0; entry < 5; ++entry) {
+      vegetation_parts.data[0][entry] = 0x6000 + (8 * entry);
+    }
+    At<uint32_t>(vegetation_record, 0xc) = 2;
+    };
+    // After a traced clear, small or big: the soldier mesh's arrays marked again past their used fields.
+    const auto soldier_marked = [&] {
+      return all_free(soldier_parts, 0, 0) && all_free(soldier_parts, 1, 0) && all_free(soldier_parts, 2, 0)
+             && open_parts.data[3][0] == 0x4000 && all_free(open_parts, 3, 1);
+    };
+    // A small clear first, in a frame where thread 2 appended 6: it is not the traced one, nothing of it is logged,
+    // then or later, and it fills, so the next clear counts its own frame's appends only (thread 2: 2).
+    append_frame();
+    for (uint32_t entry = 0; entry < 6; ++entry) {
+      soldier_parts.data[2][entry] = 0x3000 + (8 * entry);
+    }
+    small_clear();
+    Expect(node_clears::list_trace.frames_left == 1 && LinesWith("") == lines_before,
+           "T1: a small clear in the traced one's place logs nothing and leaves the trace waiting");
+    Expect(soldier_marked(), "T1 refill: a small clear in the traced one's place marks the arrays again");
+    append_frame();
+    big_clear();
+    const auto record_line = [](char type, const std::vector<uint8_t>& mesh, uint32_t view, const Parts& parts,
+                                const char* counts) {
+      char line[256];
+      std::snprintf(line, sizeof(line), "renodx_attila64: list trace: rec type=%c mesh=%llx view=%u table=%llx stride=16 parts=4 %s",
+                    type, static_cast<unsigned long long>(reinterpret_cast<uintptr_t>(mesh.data())), view,
+                    static_cast<unsigned long long>(reinterpret_cast<uintptr_t>(parts.table.data())), counts);
+      return LinesWith(line);
+    };
+    Expect(record_line('s', soldier_mesh, 2, soldier_parts, "appends=13 attributed=13 sizes=0:3,1:8,2:2") == 1,
+           "T1 soldier: each thread's appends, a full array counted to its end and no further");
+    Expect(record_line('s', soldier_mesh, 5, open_parts, "appends=1 attributed=1 sizes=3:1") == 1,
+           "T1 open: an open part counts its used field, not the older words behind it");
+    Expect(record_line('r', rigid_mesh, 0, rigid_parts, "appends=4 attributed=4 sizes=2:4") == 1,
+           "T1 rigid: a rigid mesh's view list, with its letter");
+    Expect(record_line('v', vegetation_mesh, 22, vegetation_parts, "appends=2 attributed=5 sizes=0:5") == 1,
+           "T1 vegetation: a vegetation mesh's view list, with its letter, its counts as they are");
+    Expect(LinesWith("renodx_attila64: list trace: done meshes=3 other=69 records=4 lines=4 appends=20 unresolved=2 big=1") == 1
+               && LinesWith("") == lines_before + 5 && soldier_marked() && all_free(rigid_parts, 2, 0)
+               && all_free(vegetation_parts, 0, 0) && node_clears::list_trace.frames_left == 0,
+           "T1: the totals (more counted than appended is unresolved), the small list's lines too, the arrays marked "
+           "again, the trace over");
+    // Fewer counted than appended, and a list merged and then appended to again: both unresolved.
+    append_frame();
+    At<uint32_t>(soldier_record, 0xc) = 20;
+    At<uint32_t>(open_record, 0xc) = 3;
+    node_clears::list_trace = {.frames_left = 1};
+    big_clear();
+    Expect(record_line('s', soldier_mesh, 2, soldier_parts, "appends=20 attributed=13 sizes=0:3,1:8,2:2") == 1,
+           "T1 under: fewer counted than appended is logged as it is");
+    Expect(record_line('s', soldier_mesh, 5, open_parts, "appends=4 attributed=0 sizes=3:1") == 1,
+           "T1 again: a list merged and then appended to again is attributed to no thread");
+    Expect(LinesWith("done meshes=3 other=69 records=4 lines=4 appends=30 unresolved=26 big=1") == 1,
+           "T1: both summed as unresolved");
+    node_clears::list_trace = {};
+
+    // T2: the trace through the hook, on the fake world: a list whose merge swaps 70 meshes in for 65.
+    // Without the guard pages' gate: the trace reads a mesh before the pool is asked. The fake meshes' parts are
+    // full (used == capacity), so no fill stores here: the fill's and the count's bounds are T1's.
+    Begin("T2");
+    World world = NewWorld(false);
+    Fill(&world, 0, 70, EXPECT_ANY, mixed);
+    world.swap_block = 0;
+    world.swap_items = At<uint8_t*>(world.lists[0], 0x10);
+    world.swap_count = 70;
+    auto** before = reinterpret_cast<uint8_t**>(Allocate(8 * 65, 0));
+    for (uint32_t index = 0; index < 65; ++index) {
+      before[index] = NewMesh({}, 0, index, false);
+    }
+    At<uint32_t>(world.lists[0], 0xc) = 65;
+    At<uint8_t**>(world.lists[0], 0x10) = before;
+    Seal(&world);
+    const size_t trace_lines = LinesWith("list trace: ");
+    const size_t record_lines = LinesWith("list trace: rec type=");
+    compare(world, {.gate = false}, "T2 off: the key off leaves the reference's bytes");
+    Expect(node_clears::list_trace.frames_left == 0 && LinesWith("list trace: ") == trace_lines,
+           "T2 off: no line, and the trace stays off");
+    node_clears::list_trace.frames_left = 2;
+    compare(world, {.gate = false}, "T2 fill: a clear with fills leaves the reference's bytes");
+    Expect(node_clears::list_trace.frames_left == 1 && LinesWith("list trace: ") == trace_lines,
+           "T2 fill: counted (the list is big after its merge), without a line");
+    compare(world, {.gate = false}, "T2 traced: the traced clear leaves the reference's bytes");
+    Expect(node_clears::list_trace.frames_left == 0
+               && LinesWith("renodx_attila64: list trace: done meshes=70 other=0 records=1610 lines=1610 ") == 1
+               && LinesWith("list trace: rec type=") == record_lines + 1610,
+           "T2 traced: one totals line for the merged list's 70 meshes, a line for each of their 23 view lists");
+    node_clears::list_trace = {};
+  }
   Expect(LinesWith("renodx_attila64: NODE_CLEARS_ENTRY: first call (thread ") == 1, "N9: one first-call line for all calls");
 }
 
@@ -1075,7 +1275,7 @@ int wmain(int argc, wchar_t** argv) {
     return 1;
   }
   if (argc < 2) {
-    std::printf("FAIL: node_clears_test.exe <renodx_attila64.dll> [<game ELF> [stand-down | no-pool]]\n");
+    std::printf("FAIL: node_clears_test.exe <renodx_attila64.dll> [<game ELF> [stand-down | no-pool | pool-of-2 | key-0]]\n");
     return 1;
   }
   const std::wstring_view variant = ((argc >= 4) ? argv[3] : L"");
@@ -1125,7 +1325,7 @@ int wmain(int argc, wchar_t** argv) {
     Expect(dll_bytes.find("\0node clears\0"sv) != std::string::npos
                && dll_bytes.find("\0NODE_CLEARS_ENTRY\0"sv) != std::string::npos,
            "N18: the DLL file holds the row's word and its site's word as whole strings");
-    Expect(ROW_NODE_CLEARS == 18 && ROW_COUNT == 20 && std::wstring_view(ROW_INI_KEYS[ROW_NODE_CLEARS]) == L"NodeClears"
+    Expect(ROW_NODE_CLEARS == 18 && ROW_COUNT == 21 && std::wstring_view(ROW_INI_KEYS[ROW_NODE_CLEARS]) == L"NodeClears"
                && SITES[LABEL_NODE_CLEARS_ENTRY].address == node_clears::NODE_CLEAR
                && SITES[LABEL_NODE_CLEARS_ENTRY].length == node_clears::HOOK_BYTES
                && SITES[LABEL_NODE_CLEARS_ENTRY].row == ROW_NODE_CLEARS && SITES[LABEL_NODE_CLEARS_ENTRY].kind == SITE_HOOK,
@@ -1323,6 +1523,22 @@ int wmain(int argc, wchar_t** argv) {
     }
     Expect(offsets, "G2: the view lists' base, stride and count, the dirty bytes and each merge's early return, as the "
                     "clears' and merges' own code has them");
+    // A part header as the list trace reads it: the append's load of the capacity, and each merge's loads of a
+    // part's used field and array.
+    constexpr std::array<uint8_t, 4> CAPACITY_LOAD = {0x41, 0x8b, 0x14, 0x24};    // mov edx, [r12]
+    constexpr std::array<uint8_t, 4> USED_LOAD = {0x8b, 0x5c, 0x11, 0x04};        // mov ebx, [rcx + rdx + 4]
+    constexpr std::array<uint8_t, 5> DATA_LOAD = {0x48, 0x8b, 0x74, 0x11, 0x08};  // mov rsi, [rcx + rdx + 8]
+    constexpr std::array<uint8_t, 4> TIMES_16 = {0x48, 0xc1, 0xe2, 0x04};         // shl rdx, 4
+    bool headers = std::memcmp(at(0x353dc3e), CAPACITY_LOAD.data(), CAPACITY_LOAD.size()) == 0
+                   && node_clears::PART_CAPACITY == 0 && node_clears::PART_USED == USED_LOAD.back()
+                   && node_clears::PART_DATA == DATA_LOAD.back() && node_clears::PART_BYTES == (size_t{1} << TIMES_16.back());
+    for (const uintptr_t merge : {uintptr_t{0x353df40}, uintptr_t{0x338f690}, uintptr_t{0x3524ce0}, GAME_LIST_MERGE}) {
+      headers = headers && std::memcmp(at(merge + 0x149), TIMES_16.data(), TIMES_16.size()) == 0
+                && std::memcmp(at(merge + 0x14d), USED_LOAD.data(), USED_LOAD.size()) == 0
+                && std::memcmp(at(merge + 0x15b), DATA_LOAD.data(), DATA_LOAD.size()) == 0;
+    }
+    Expect(headers, "G2: a part header's capacity, used field, array and size, as the append's and each merge's loads "
+                    "have them");
   }
 
   // G3: the game's own function as the referee, on its real clears and merges with clean lists.
@@ -1373,7 +1589,15 @@ int wmain(int argc, wchar_t** argv) {
   for (const uint32_t flagged : {1u, 5u, 8u}) {
     world.seed[(world.node - arena) + TEST_BLOCKS[flagged].flag] = 0;
   }
-  DeleteFileA((std::string(exe_dir) + "\\ReShade.ini").c_str());
+  const std::string ini_path = std::string(exe_dir) + "\\ReShade.ini";
+  DeleteFileA(ini_path.c_str());
+  // `key-0`: the add-on's value key ParallelNodeClears=0 (plugin_block.h INI_PARALLEL_NODE_CLEARS): the row is in and
+  // checked, its one line comes at init, and no start makes a pool.
+  constexpr const char* KEY_0_LINE = "renodx_attila64: node clears: ParallelNodeClears 0, the game's own clears run";
+  if (variant == L"key-0") {
+    WritePrivateProfileStringW(INI_VALUES_SECTION, INI_PARALLEL_NODE_CLEARS, L"0",
+                               std::wstring(ini_path.begin(), ini_path.end()).c_str());
+  }
   WriteTweakObjects();
   WriteLoaderGuards();
   const Plugin plugin = LoadPlugin(argv[1]);
@@ -1387,8 +1611,11 @@ int wmain(int argc, wchar_t** argv) {
   constexpr const char* OFF_THREAD_LINE = "renodx_attila64: node clears: off the render thread (thread ";
   Expect(plugin.init(&api) == 0 && (plugin.block->rows_applied & RowBit(ROW_NODE_CLEARS)) != 0
              && Logged("renodx_attila64: site NODE_CLEARS_ENTRY 0x33f6f10: applied") && Logged(", node clears on")
-             && *at(GAME_NODE_CLEAR) == 0xe9 && LinesWith("node clears: ") == 0,
-         "G4: the DLL's init puts the row in on the game's code, without a line of the row");
+             && *at(GAME_NODE_CLEAR) == 0xe9 && LinesWith(KEY_0_LINE) == ((variant == L"key-0") ? 1u : 0u)
+             && LinesWith("node clears: ") == LinesWith(KEY_0_LINE),
+         "G4: the DLL's init puts the row in on the game's code, without a line of the row (with the value key 0: "
+         "that key's line)");
+  DeleteFileA(ini_path.c_str());
   const auto same_bytes = [&game](const Result& result) {
     return result.arena == game.arena && result.pools == game.pools && result.flag == game.flag;
   };
@@ -1399,7 +1626,9 @@ int wmain(int argc, wchar_t** argv) {
   if (with_pool) {
     plugin.game_started(&api);
     // The same rule in the same process: the DLL's pool is as large as this file's, beside it.
-    Expect(LinesWith(pool_line) == 1 && LinesWith("node clears: ") == 1 && LinesWith("game code differs") == 0
+    Expect(LinesWith(pool_line) == 1 && LinesWith("node clears: ") == 1
+               // The soldier pool's line is its unbuilt object's (fake_loader.hpp); no other row has one.
+               && LinesWith("game code differs") == LinesWith("soldier pool: game code differs (0x52700d0+0x8)")
                && named_threads() == 2 * node_clears::state.pool_threads,
            "G4: the start checks the code again and makes the pool: its line, once, and its named threads");
     Begin("G4 after the start");
@@ -1416,15 +1645,18 @@ int wmain(int argc, wchar_t** argv) {
   } else {
     // The two starts that leave the row off, each with its one line. `stand-down`: a byte the clean lists never run
     // (the first of the vegetation merge's working path, past its early return's jump), changed after init, which
-    // the start's re-check finds. `no-pool`: the process is on N17's four logical CPUs.
+    // the start's re-check finds. `no-pool`: the process is on N17's four logical CPUs. `key-0`: the row's line came
+    // at init, and the start adds none (its code is not read again, no pool is asked for).
     const char* start_line = NO_POOL_LINE;
     if (variant == L"stand-down") {
       *at(0x3524ce0 + 0x16) ^= 1;
       start_line = "renodx_attila64: node clears: game code differs (0x3524ce0+0x1e0)";
+    } else if (variant == L"key-0") {
+      start_line = KEY_0_LINE;
     }
     plugin.game_started(&api);
     Expect(LinesWith(start_line) == 1 && LinesWith("node clears: ") == 1,
-           "G4 off: the start's one line of the row (the changed range, or no pool), and no pool line");
+           "G4 off: the row's one line (the changed range, no pool, or the value key 0), and no pool line");
     Begin("G4 off");
     Expect(same_bytes(Run(world, RUN_GAME_SITE, {.gate = false})) && LinesWith(LIST_LINE) == 0,
            "G4 off: the call after the start is the game's function");

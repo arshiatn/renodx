@@ -25,6 +25,7 @@
 #include <cstdio>
 #include <cstring>
 #include <span>
+#include <string>
 
 #include "../loader_api.h"
 #include "../patcher.hpp"
@@ -272,32 +273,56 @@ int main() {
     }
   }
 
-  // The hand-over point's own bytes (mov rdi, [r14 + 8]; mov rax, [rdi]) in the sprite bed's form: the site's result
-  // with the gate closed, with other bits set, and after a call of a handler that changes nothing.
+  // The hand-over row's two points' own bytes in the sprite bed's form (the first: mov rdi, [r14 + 8]; mov rax,
+  // [rdi]; the second: mov rax, [r14 + 0x10]; mov rcx, [rax + 0xb8]): the site's result with the gate closed, with
+  // other bits set, and after a call of a handler that changes nothing.
   {
-    const Site& point = SITES[LABEL_HANDOVER_POINT_1];
-    const Bed bed = make_bed(std::span(point.window).subspan(SITE_MARGIN, point.length), 0, 0, {});
-    const std::array<uint64_t, 1> object = {0x0123456789abcdef};
-    const std::array<uint64_t, 2> scene = {0, reinterpret_cast<uintptr_t>(object.data())};
-    Registers in = registers_in(STATUS_FLAGS);
-    in.gpr[14] = reinterpret_cast<uintptr_t>(scene.data());
-    Registers game = in;
-    game.gpr[0] = object[0];
-    game.gpr[7] = reinterpret_cast<uintptr_t>(object.data());
-    game.red_zone.fill(in.gpr[7]);
-    Expect(point.length == 7 && run(bed, in) == game,
-           "point bed: the site's two instructions: rdi = [r14 + 8], rax = [rdi], every other register and flag kept");
-    AppliedSite applied;
-    gate = 0;
-    plan = {};
-    Expect(ApplyMidSite(api, bed.site, &TestHandler, &gate, GATE_MASK, &applied) == REFUSAL_NONE && applied.applied,
-           "point bed: applied");
-    Expect(run(bed, in) == game && plan.calls == 0, "point bed, gate closed: the site's result, no call");
-    gate = ~GATE_MASK;
-    Expect(run(bed, in) == game && plan.calls == 0, "point bed: other bits do not open the gate");
-    gate = 0x00400000;
-    Expect(run(bed, in) == game && plan.calls == 1, "point bed, gate open: the handler called once, the same result");
-    gate = 0;
+    std::array<uint64_t, 0x18> object = {};
+    object.front() = 0x0123456789abcdef;
+    object.back() = 0xfedcba9876543210;
+    static_assert((object.size() - 1) * sizeof(uint64_t) == 0xb8);
+    const auto object_address = reinterpret_cast<uintptr_t>(object.data());
+    const std::array<uint64_t, 3> scene = {0, object_address, object_address};
+    struct PointBed {
+      SiteLabel label = LABEL_COUNT;
+      uint8_t length = 0;
+      // The two registers the site's instructions load, by number, and what they hold after them.
+      std::array<size_t, 2> loaded = {};
+      std::array<uint64_t, 2> values = {};
+    };
+    for (const PointBed& point_bed : {PointBed{.label = LABEL_HANDOVER_POINT_1,
+                                               .length = 7,
+                                               .loaded = {7, 0},
+                                               .values = {object_address, object.front()}},
+                                      PointBed{.label = LABEL_HANDOVER_POINT_2,
+                                               .length = 11,
+                                               .loaded = {0, 1},
+                                               .values = {object_address, object.back()}}}) {
+      const Site& point = SITES[point_bed.label];
+      const Bed bed = make_bed(std::span(point.window).subspan(SITE_MARGIN, point.length), 0, 0, {});
+      // Each check's name with the point's site in front.
+      const auto named = [&](const char* what) { return std::string(LABEL_WORDS[point_bed.label]) + " bed: " + what; };
+      Registers in = registers_in(STATUS_FLAGS);
+      in.gpr[14] = reinterpret_cast<uintptr_t>(scene.data());
+      Registers game = in;
+      game.gpr[point_bed.loaded[0]] = point_bed.values[0];
+      game.gpr[point_bed.loaded[1]] = point_bed.values[1];
+      game.red_zone.fill(in.gpr[7]);
+      Expect(point.length == point_bed.length && run(bed, in) == game,
+             named("the site's two instructions load their two registers, every other register and flag kept").c_str());
+      AppliedSite applied;
+      gate = 0;
+      plan = {};
+      Expect(ApplyMidSite(api, bed.site, &TestHandler, &gate, GATE_MASK, &applied) == REFUSAL_NONE && applied.applied,
+             named("applied").c_str());
+      Expect(run(bed, in) == game && plan.calls == 0, named("gate closed: the site's result, no call").c_str());
+      gate = ~GATE_MASK;
+      Expect(run(bed, in) == game && plan.calls == 0, named("other bits do not open the gate").c_str());
+      gate = 0x00400000;
+      Expect(run(bed, in) == game && plan.calls == 1,
+             named("gate open: the handler called once, the same result").c_str());
+      gate = 0;
+    }
   }
 
   // Refusals: each leaves the site's bytes alone.

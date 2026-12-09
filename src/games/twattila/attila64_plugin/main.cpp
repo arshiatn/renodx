@@ -10,32 +10,46 @@
 // resolver and contact pass (battle_step.hpp; they work without the add-on too). It also checks the game's engine
 // values for the add-on, writes the restart-only ones, sets the loader's frame cap (tweaks.hpp), writes the shadow map
 // sizes and cascade counts the add-on's keys ask for into the game's shadow setup, stores the animation cache's page
-// count the add-on's key asks for into the game's data, and puts hand-made stubs in front of game code
-// (game_code.hpp: the same results, faster). The loader loads it from its plugins folder, after its own
-// patches and before any game code runs; the add-on finds its block once ReShade loads it. Built by build.ps1.
+// count the add-on's key asks for into the game's data, puts hand-made stubs in front of game code and maths kernels
+// behind x87 windows, and writes the game's square root calls as sqrtss in place (game_code.hpp: the same results,
+// faster), and guards the game's sound mix against a null buffer (sound_guard.hpp), and gives each thread its own
+// blocks of the game's soldier pool (soldier_pool.hpp). The loader loads it from its
+// plugins folder,
+// after its own patches and before any game code runs; the add-on finds its block once ReShade loads it. Built by
+// build.ps1.
 
 #include <windows.h>
+
+#include <xmmintrin.h>
 
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <bit>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
 #include <cwchar>
+#include <numeric>
 #include <span>
 #include <string_view>
+#include <utility>
 
 #include "../module_version.hpp"
 #include "battle_core.hpp"
 #include "battle_step.hpp"
+#include "cpu_isa.hpp"
+#include "fatigue_memo.hpp"
 #include "game_code.hpp"
 #include "hooks.hpp"
 #include "loader_api.h"
+#include "los_lanes.hpp"
 #include "node_clears.hpp"
 #include "patcher.hpp"
 #include "plugin_block.h"
 #include "sites.h"
+#include "soldier_pool.hpp"
+#include "sound_guard.hpp"
 #include "trampoline.hpp"
 #include "tweaks.h"
 #include "tweaks.hpp"
@@ -53,7 +67,7 @@ inline constexpr std::array<std::array<char, ROW_WORD_CAPACITY>, ROW_COUNT> ROW_
     {"bone flush"}, {"pass draw"},        {"battle core"}, {"unit lod"},       {"model detail"},
     {"shadow map"}, {"grass"},            {"grass cells"}, {"campaign trees"}, {"sprites"},
     {"game code"},  {"parallel effects"}, {"battle step"}, {"contact split"},  {"sprite shadows"},
-    {"soldier parts"}, {"hand over"}, {"animation pages"}, {"node clears"}, {"list warm"}}};
+    {"soldier parts"}, {"hand over"}, {"animation pages"}, {"node clears"}, {"list warm"}, {"sound guard"}}};
 static_assert(std::ranges::none_of(ROW_WORDS, [](const auto& word) { return word.front() == 0 || word.back() != 0; }),
               "a word for every row, with its zero byte");
 // The rows with a site in this build; the rows line shows the others as "-".
@@ -81,7 +95,8 @@ static_assert([] {
   }
   return true;
 }(), "the model detail row's sites come before the soldier parts row's");
-// The two blocks this file writes into code near the game (patcher.hpp WriteNearCode).
+// The two blocks of code this file writes into code near the game (patcher.hpp WriteNearCode); the maths kernels'
+// pointer slots go there too.
 static_assert(game_code::LAYOUT.bytes <= PAGE_BYTES && game_code::SHADOW_GUARDS.size() <= PAGE_BYTES,
               "the game code row's stubs and the sprite shadows row's guards are each no bigger than a page");
 // The install loop skips every accepted hand-made stub's site: only these two rows' steps write theirs. Another row's
@@ -94,6 +109,13 @@ static_assert(std::ranges::all_of(SITES, [](const Site& site) {
 static_assert(static_cast<size_t>(std::ranges::count_if(SITES, [](const Site& site) {
   return site.kind == SITE_RAW_STUB && site.row == ROW_SPRITE_SHADOWS;
 })) == game_code::GUARDS.size(), "the sprite shadows row's hand-made stub sites are the guards' and no more");
+// A contact mask over a call site holds that site's written bytes at run time (the maths step stores their hash).
+static_assert(std::ranges::all_of(battle_step::CONTACT_MASKS, [](const battle_step::ContactMask& mask) {
+  return std::ranges::all_of(CALL_SITES, [&mask](const CallSite& call) {
+    const Site& site = SITES[call.label];
+    return mask.start != site.address || (mask.size == site.length && mask.value_count == 1);
+  });
+}), "a contact mask that starts at a call site spans its written bytes and has one value");
 static_assert(std::ranges::all_of(SITES, [](const Site& site) {
   return (site.kind == SITE_DATA) == (site.label == LABEL_ANIM_PAGES);
 }), "the one data site is the animation pages': the site loop stores the page count at every data site");
@@ -109,6 +131,38 @@ inline constexpr auto MODULE_NAME_NARROW = [] {
 }();
 
 std::array<AppliedSite, SITES.size()> applied_sites = {};
+// The maths kernels as init placed them (game_code.hpp): their block, memory of the plugin's own, and the forms'
+// pointer slots in code near the game; nullptr = none placed. The block lives for the process: the call sites reach
+// it for as long as the game runs, so nothing frees it but init's own withdraw loop, before any game code runs.
+// maths_slot_count: the forms that got a slot, from the first on (every form, or fewer from the last form down to the
+// maths forms alone when the loader's page had no room for more).
+uint8_t* maths_kernels = nullptr;
+const uintptr_t* maths_slots = nullptr;
+size_t maths_slot_count = 0;
+// The square root sites (sites.h): each table with the opcode the game holds at its sites (then the rel32 to
+// SQRT_PLT) and the bytes the game code row's last step writes there (game_code.hpp).
+struct SqrtTable {
+  std::span<const uint32_t> sites;
+  uint8_t game_opcode = 0;
+  std::array<uint8_t, game_code::SQRT_CALL_BYTES.size()> bytes = {};
+};
+inline constexpr std::array<SqrtTable, 2> SQRT_TABLES = {{
+    {.sites = SQRT_CALLS, .game_opcode = 0xe8, .bytes = game_code::SQRT_CALL_BYTES},
+    {.sites = SQRT_TAIL_JUMPS, .game_opcode = 0xe9, .bytes = game_code::SQRT_TAIL_BYTES},
+}};
+// How many of them init wrote, for the game-start check; 0 = none (the row out, the value 0, a first check that
+// failed).
+size_t sqrt_written = 0;
+// The sound guard's relay is in and its sites point at it (sound_guard.hpp), for the game-start check.
+bool sound_guard_in = false;
+// The line-of-sight lanes as init placed them (los_lanes.hpp), for the game-start check.
+los_lanes::Placement los_placement;
+// The fatigue memo's two sites as its hooks left them (fatigue_memo.hpp), for the game-start check.
+std::array<std::array<uint8_t, fatigue_memo::ENTRY_BYTES>, fatigue_memo::ENTRY_COUNT> memo_site_bytes = {};
+// A game start has run the soldier pool's checks (soldier_pool.hpp): only the first one can turn the pool on.
+bool soldier_pool_started = false;
+// The pool's entry as the loader's hook left it (the pool's step writes it), for the game-start compare.
+AppliedSite soldier_pool_site;
 
 // The engine rows (battle_step.hpp, hand_over.hpp): each with its switch in core_wanted, its lane of engine_status,
 // and the check of the game code its reasoning stands on, at init and again at the game's start.
@@ -295,9 +349,26 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
                                    GRASS_DRAW_NO_LOD_BYTES)
           == GRASS_DRAW_NO_LOD_HASH,
       std::memory_order_relaxed);
-  // Every site is checked before any is written: a row goes in whole or not at all, and one site's bytes can lie in
-  // another's window (the shadow sizes and cascade counts).
   const bool hand_over_measure = ini_int(INI_HAND_OVER_MEASURE, 0) == 1;
+  // The first refusal of each group, under its lead's label (sites.h Site::group); REFUSAL_NONE: in so far. The game
+  // code row is in while one of its groups is (set after its steps). Any other row is one group: its bit goes into
+  // rows_refused with its first refusal.
+  std::array<Refusal, SITES.size()> group_refusals = {};
+  const auto refuse_site = [&group_refusals](const Site& site, Refusal refusal) {
+    if (group_refusals[site.group] == REFUSAL_NONE) {
+      group_refusals[site.group] = refusal;
+    }
+    if (site.row != ROW_GAME_CODE) {
+      block.rows_refused |= RowBit(static_cast<Row>(site.row));
+    }
+  };
+  // Also true for a row that a rule of its own took out (its bit alone).
+  const auto group_out = [&group_refusals](const Site& site) {
+    return group_refusals[site.group] != REFUSAL_NONE
+           || (block.rows_refused & RowBit(static_cast<Row>(site.row))) != 0;
+  };
+  // Every site is checked before any is written: a group goes in whole or not at all (every row but the game code row
+  // is one group), and one site's bytes can lie in another's window (the shadow sizes and cascade counts).
   std::array<SiteCheck, SITES.size()> site_checks = {};
   for (size_t index = 0; index < SITES.size(); ++index) {
     const auto row = static_cast<Row>(SITES[index].row);
@@ -305,17 +376,18 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
     if (ini_int(ROW_INI_KEYS[row], ROW_INSTALL_DEFAULT) != 0) {
       block.rows_tried |= RowBit(row);
       site_checks[index] = CheckSite(SITES[index], FOREIGN);
-      // A hand-made stub stands on all of its row's held game code, not only on its own range: the sprite rows' stub
-      // computes what the half's function computes.
-      if (site_checks[index].refusal == REFUSAL_NONE && SITES[index].kind == SITE_RAW_STUB
-          && !std::ranges::all_of(HELD_RANGES, [row](const HeldRange& range) {
-               return range.row != row || HeldRangeUnchanged(range, false);
+      // A hand-made stub or a call site stands on all of its group's held game code: the sprite rows' stub computes
+      // what the half's function computes, so the two are one group (sites.h). A call site's window is held the same
+      // way, and is a group of its own.
+      if (site_checks[index].refusal == REFUSAL_NONE && StandsOnHeldCode(SITES[index])
+          && !std::ranges::all_of(HELD_RANGES, [index](const HeldRange& range) {
+               return SITES[range.label].group != SITES[index].group || HeldRangeUnchanged(range, false);
              })) {
         site_checks[index].refusal = REFUSAL_HELD;
       }
     }
     if (site_checks[index].refusal != REFUSAL_NONE) {
-      block.rows_refused |= RowBit(row);
+      refuse_site(SITES[index], site_checks[index].refusal);
     }
   }
   // The shadow row stands on Medium's own cascade writes too, whatever the keys say: part of the row's check.
@@ -329,6 +401,23 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
     loader->log("renodx_attila64: shadow cascades: Medium's own writes at %#x are not the game's, "
                 "the shadow map row stays out",
                 static_cast<uint32_t>(MEDIUM_CASCADES_ADDRESS));
+  }
+  // The sound guard row's own check (sound_guard.hpp), with the row tried and each of its sites the game's: whether
+  // its step below writes them. When it does not, the site loop takes them as patch sites with nothing to write
+  // (checked, the game's bytes kept) and the row is in: standing aside for another guard is no refusal.
+  // The add-on's value key SoundGuard (the row's install key has the same name in its own section) set to 0 is the
+  // same state by the player's choice: nothing is written, the row stays in. No key, or any other number: on.
+  bool sound_guard_written = false;
+  if ((block.rows_tried & ~block.rows_refused & RowBit(ROW_SOUND_GUARD)) != 0) {
+    if (values_int(INI_SOUND_GUARD, 1) != 0) {
+      SYSTEM_INFO system = {};
+      GetSystemInfo(&system);
+      sound_guard_written = sound_guard::CheckGameCode(
+          *api, SOUND_RANGES, reinterpret_cast<uintptr_t>(system.lpMinimumApplicationAddress));
+    } else {
+      loader->log("renodx_attila64: sound guard: SoundGuard 0 in [Attila64Plugin.Values], ours left out, sites "
+                  "checked only");
+    }
   }
   // Shadow Map Size, restart-only like the engine values: the add-on's key, written only where the add-on runs.
   const int shadow_map_size = values_int(INI_SHADOW_MAP_SIZE, 0);
@@ -353,6 +442,25 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
     }
     near_code_ours += bytes;
   };
+  // The loader's entry hook at a site CheckSite accepted (the site loop's, and the soldier pool's own step).
+  // Without an original: no code memory while the site still holds the game's bytes, else a write that failed under
+  // us. With one the site must no longer hold the game's bytes (the loader's jump is its own, so that is all there
+  // is to compare): a "hooked" from the loader is not taken on trust.
+  const auto apply_hook = [&](const Site& site, void* replacement, AppliedSite* applied) {
+    const uint8_t* expect = site.window.data() + SITE_MARGIN;
+    void* original = api->hook(site.address, expect, site.length, replacement);
+    const bool unchanged =
+        std::memcmp(reinterpret_cast<const void*>(uintptr_t{site.address}), expect, site.length) == 0;
+    // Null with the site changed has no way back and gets none: the loader's hook returns null only before it writes
+    // (the bytes differ, no memory near the game), and init runs alone, so no other writer comes between.
+    if (original == nullptr) return (unchanged ? REFUSAL_NO_MEMORY : REFUSAL_WRITE_FAILED);
+    if (unchanged) return REFUSAL_WRITE_FAILED;
+    applied->original = original;
+    std::memcpy(applied->bytes.data(), reinterpret_cast<const void*>(uintptr_t{site.address}), site.length);
+    applied->applied = true;
+    count_near_code(original, LOADER_HOOK_BYTES);
+    return REFUSAL_NONE;
+  };
   for (size_t index = 0; index < SITES.size(); ++index) {
     const Site& site = SITES[index];
     const auto row = static_cast<Row>(site.row);
@@ -364,8 +472,8 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
       block.rows_refused |= RowBit(ROW_SOLDIER_PARTS);
       loader->log("renodx_attila64: soldier parts: the model detail row is not in, the soldier parts row stays out");
     }
-    if (check.refusal == REFUSAL_NONE && (block.rows_refused & RowBit(row)) != 0) {
-      check.refusal = REFUSAL_ROW;
+    if (check.refusal == REFUSAL_NONE && group_out(site)) {
+      check.refusal = (((block.rows_refused & RowBit(row)) != 0) ? REFUSAL_ROW : REFUSAL_GROUP);
     }
     // A size site's two floats become the game's x 2^ShadowMapSize, a cascade site's number Medium's (2 cascades, 0),
     // as the 32-bit add-on writes them (graphics_hooks.hpp shadow_map::Set). A site whose key asks for nothing is only
@@ -382,28 +490,16 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
         default:                      break;
       }
     }
-    // A hand-made stub's site belongs to its row's step after this loop, which takes its code memory after this
+    // A hand-made stub's site, a call site, a rewrite in place (the game code row's patches) and a sound guard site
+    // that will be written belong to their row's steps after this loop, which take their code memory after this
     // loop's rows.
-    if (check.refusal == REFUSAL_NONE && site.kind == SITE_RAW_STUB) continue;
+    if (check.refusal == REFUSAL_NONE
+        && (site.kind == SITE_RAW_STUB || site.kind == SITE_CALL || (site.kind == SITE_PATCH && row == ROW_GAME_CODE)
+            || (row == ROW_SOUND_GUARD && sound_guard_written))) {
+      continue;
+    }
     if (check.refusal == REFUSAL_NONE && site.kind == SITE_HOOK) {
-      // The loader's entry hook. Without an original: no code memory while the site still holds the game's bytes, else
-      // a write that failed under us. With one the site must no longer hold the game's bytes (the loader's jump is its
-      // own, so that is all there is to compare): a "hooked" from the loader is not taken on trust.
-      const uint8_t* expect = site.window.data() + SITE_MARGIN;
-      void* original = api->hook(site.address, expect, site.length, REPLACEMENTS[site.label]);
-      const bool unchanged =
-          std::memcmp(reinterpret_cast<const void*>(uintptr_t{site.address}), expect, site.length) == 0;
-      if (original == nullptr) {
-        check.refusal = (unchanged ? REFUSAL_NO_MEMORY : REFUSAL_WRITE_FAILED);
-      } else if (unchanged) {
-        check.refusal = REFUSAL_WRITE_FAILED;
-      } else {
-        applied_sites[index].original = original;
-        std::memcpy(applied_sites[index].bytes.data(), reinterpret_cast<const void*>(uintptr_t{site.address}),
-                    site.length);
-        applied_sites[index].applied = true;
-        count_near_code(original, LOADER_HOOK_BYTES);
-      }
+      check.refusal = apply_hook(site, REPLACEMENTS[site.label], &applied_sites[index]);
     } else if (check.refusal == REFUSAL_NONE && site.kind == SITE_MID) {
       check.refusal = ApplyMidSite(*api, site, reinterpret_cast<trampoline::MidHandler>(REPLACEMENTS[site.label]),
                                    MID_SITE_GATES[site.label].word, MID_SITE_GATES[site.label].mask,
@@ -441,12 +537,23 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
         loader->log("renodx_attila64: site %s %#x: applied", LABEL_WORDS[site.label], site.address);
       }
     } else {
-      block.rows_refused |= RowBit(row);
+      // The site's one line: its row's steps below say nothing more of it (the lambda behind this loop).
+      site_checks[index].refusal = check.refusal;
+      refuse_site(site, check.refusal);
       const bool foreign = (check.refusal == REFUSAL_FOREIGN);
       loader->log("renodx_attila64: site %s %#x: skipped (%s%s%s)", LABEL_WORDS[site.label], site.address,
                   REFUSAL_WORDS[check.refusal], (foreign ? " " : ""), (foreign ? OWNER_WORDS[check.owner] : ""));
     }
   }
+  // A site of a group that is out: one `skipped (GROUP)` line unless the site loop printed its own, and no write.
+  const auto group_skipped = [&group_out, &site_checks](const Site& site) {
+    if (!group_out(site)) return false;
+    if (site_checks[site.label].refusal == REFUSAL_NONE) {
+      loader->log("renodx_attila64: site %s %#x: skipped (%s)", LABEL_WORDS[site.label], site.address,
+                  REFUSAL_WORDS[REFUSAL_GROUP]);
+    }
+    return true;
+  };
   // A hand-made stub's jump back into the game, for where the stub will run: the rel32 at `rel32_offset` of `code`,
   // which will lie at `code_address`. False: the target is out of a rel32's reach.
   const auto link_exit = [](std::span<uint8_t> code, size_t rel32_offset, uintptr_t code_address, uintptr_t target) {
@@ -455,17 +562,21 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
     std::memcpy(code.data() + rel32_offset, &displacement, sizeof(displacement));
     return trampoline::InJumpReach(jump, target);
   };
+  // The add-on's value key of the game code row, for both of its steps (0: its sites are checked, nothing written).
+  const bool game_code_wanted = values_int(INI_FASTER_GAME_CODE, FASTER_GAME_CODE_DEFAULT) != 0;
   // The game code row, after the loop's rows have their code memory and before the sprite shadows row's step: when
-  // the loader's page is full, only these two rows stay out. All of its stubs go into one piece of code memory, whole
-  // before the first site points at it, then the sites one by one; a site that fails ends the row (the loop below
-  // takes its earlier sites out again). With the add-on's value key 0 nothing is written and the row is in: its checks
-  // passed, and the key is the player's own.
-  if ((block.rows_tried & RowBit(ROW_GAME_CODE)) != 0 && (block.rows_refused & RowBit(ROW_GAME_CODE)) == 0) {
-    const bool stubs_wanted = values_int(INI_FASTER_GAME_CODE, FASTER_GAME_CODE_DEFAULT) != 0;
-    Refusal row_refusal = REFUSAL_NONE;
+  // the loader's page is full, only these two rows' stubs stay out. All of its stubs go into one piece of code memory,
+  // whole before the first site points at it, then the sites one by one; a site that fails takes its group out (the
+  // loop below takes the group's earlier sites out again) and the other groups go on. With the add-on's value key 0
+  // nothing is written and the row is in: its checks passed, and the key is the player's own.
+  if ((block.rows_tried & RowBit(ROW_GAME_CODE)) != 0) {
+    // The stubs' one piece of code memory failed: each hand-made stub's site says so, and its group is out.
+    Refusal stubs_refusal = REFUSAL_NONE;
     uintptr_t stubs_address = 0;
-    // With no stub to place (every site of the row check only) no code memory is taken.
-    if (stubs_wanted && game_code::LAYOUT.bytes != 0) {
+    // With no stub to place (every stub's group out by now) no code memory is taken.
+    if (game_code_wanted && std::ranges::any_of(SITES, [&group_out](const Site& site) {
+          return site.row == ROW_GAME_CODE && !game_code::STUBS[site.label].code.empty() && !group_out(site);
+        })) {
       // In front of the stubs, the part of the gap the plugin's earlier blocks do not cover (std::min: with more of
       // them than the gap the lead is 0, not a wrapped size). First with that lead, then without it (ours: without the
       // gap the results are the same, only the speed rule of game_code.hpp's LEAD_GAP_BYTES is not kept); with no lead
@@ -483,7 +594,8 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
       bool in_reach = true;
       for (const Site& site : SITES) {
         const game_code::Stub& stub = game_code::STUBS[site.label];
-        if (stub.code.empty()) continue;
+        // A stub whose group is out is not jumped to: where it would reach is nothing to the groups that are in.
+        if (stub.code.empty() || group_out(site)) continue;
         const size_t offset = game_code::LAYOUT.offsets[site.label];
         in_reach = in_reach && trampoline::InJumpReach(site.address, stubs_address + offset);
         for (const game_code::StubExit& stub_exit : stub.exits) {
@@ -494,9 +606,9 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
       }
       DWORD close_error = 0;
       if (memory == nullptr || !in_reach) {
-        row_refusal = REFUSAL_NO_MEMORY;
+        stubs_refusal = REFUSAL_NO_MEMORY;
       } else if (!WriteNearCode(reinterpret_cast<uint8_t*>(stubs_address), code, &close_error)) {
-        row_refusal = REFUSAL_WRITE_FAILED;
+        stubs_refusal = REFUSAL_WRITE_FAILED;
       } else if (close_error != 0) {
         loader->log("renodx_attila64: game code stubs: their code near the game stays writable (error %lu)", close_error);
       }
@@ -505,69 +617,66 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
     size_t stub_words_length = 0;
     for (size_t index = 0; index < SITES.size(); ++index) {
       const Site& site = SITES[index];
-      if (site.row != ROW_GAME_CODE) continue;
+      // The row's call sites and rewrites in place are the maths step's, below; its check site is in since the loop
+      // above compared it.
+      if (site.row != ROW_GAME_CODE || site.kind != SITE_RAW_STUB || group_skipped(site)) continue;
       const game_code::Stub& stub = game_code::STUBS[site.label];
       const uintptr_t stub_address = stubs_address + game_code::LAYOUT.offsets[site.label];
-      const bool written = (stubs_wanted && !stub.code.empty() && row_refusal == REFUSAL_NONE);
-      Refusal refusal = row_refusal;
+      const bool written = (game_code_wanted && !stub.code.empty() && stubs_refusal == REFUSAL_NONE);
+      Refusal refusal = stubs_refusal;
       if (written) {
         refusal = ApplyJump(*api, site, stub_address, &applied_sites[index]);
       }
       if (refusal != REFUSAL_NONE) {
         loader->log("renodx_attila64: site %s %#x: skipped (%s)", LABEL_WORDS[site.label], site.address,
                     REFUSAL_WORDS[refusal]);
-        // The row's later sites are not tried.
-        row_refusal = (written ? REFUSAL_ROW : row_refusal);
-        block.rows_refused |= RowBit(ROW_GAME_CODE);
+        // Its group's later sites are skipped (group_skipped); the other groups go on.
+        refuse_site(site, refusal);
       } else if (written) {
         loader->log("renodx_attila64: site %s %#x: applied", LABEL_WORDS[site.label], site.address);
         const int words = std::snprintf(stub_words + stub_words_length, sizeof(stub_words) - stub_words_length,
                                         "%s%s %#x bytes at %#zx", ((stub_words_length == 0) ? "" : ", "), stub.word,
                                         static_cast<uint32_t>(stub.code.size()), stub_address);
         stub_words_length = std::min(stub_words_length + std::max(words, 0), sizeof(stub_words) - 1);
-      } else if (stubs_wanted) {
+      } else if (game_code_wanted) {
         // No stub of its own is placed: the site and its held code stay watched for the row's other stubs.
         loader->log("renodx_attila64: site %s %#x: checked (check only)", LABEL_WORDS[site.label], site.address);
       } else {
         loader->log("renodx_attila64: site %s %#x: checked (value 0)", LABEL_WORDS[site.label], site.address);
       }
     }
-    if (row_refusal == REFUSAL_NONE) {
-      block.rows_applied |= RowBit(ROW_GAME_CODE);
-      // Where our code is, for a crash address or a profiler's samples in the loader's page (it holds the loader's own
-      // code too).
-      if (stub_words_length != 0) {
-        loader->log("renodx_attila64: game code stubs %#zx..%#zx (%s)", stubs_address,
-                    stubs_address + game_code::LAYOUT.bytes, stub_words);
-        // The plugin's earlier blocks as they are now, for the first battle tick's compare (game_code.hpp
-        // LEAD_GAP_BYTES). The tick reads them on the game's main thread, so they are noted only when they are one
-        // run in front of the stubs in the loader's page and every byte up to the stubs is committed memory that can
-        // be read; anything else is not read, here or there, and said here.
-        const auto* stubs_start = reinterpret_cast<const uint8_t*>(stubs_address);
-        if (near_code_first != nullptr) {
-          const char* unread = nullptr;
-          if (near_code_first >= stubs_start
-              || static_cast<size_t>(stubs_start - near_code_first) > LOADER_PAGE_BYTES) {
-            unread = "not one run in front of its stubs";
+    // Where our code is, for a crash address or a profiler's samples in the loader's page (it holds the loader's own
+    // code too).
+    if (stub_words_length != 0) {
+      loader->log("renodx_attila64: game code stubs %#zx..%#zx (%s)", stubs_address,
+                  stubs_address + game_code::LAYOUT.bytes, stub_words);
+      // The plugin's earlier blocks as they are now, for the first battle tick's compare (game_code.hpp
+      // LEAD_GAP_BYTES). The tick reads them on the game's main thread, so they are noted only when they are one
+      // run in front of the stubs in the loader's page and every byte up to the stubs is committed memory that can
+      // be read; anything else is not read, here or there, and said here.
+      const auto* stubs_start = reinterpret_cast<const uint8_t*>(stubs_address);
+      if (near_code_first != nullptr) {
+        const char* unread = nullptr;
+        if (near_code_first >= stubs_start || static_cast<size_t>(stubs_start - near_code_first) > LOADER_PAGE_BYTES) {
+          unread = "not one run in front of its stubs";
+        }
+        for (const uint8_t* region_start = near_code_first; unread == nullptr && region_start < stubs_start;) {
+          constexpr DWORD READABLE = PAGE_READONLY | PAGE_READWRITE | PAGE_WRITECOPY | PAGE_EXECUTE_READ
+                                     | PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY;
+          MEMORY_BASIC_INFORMATION region = {};
+          if (VirtualQuery(region_start, &region, sizeof(region)) == 0 || region.State != MEM_COMMIT
+              || (region.Protect & PAGE_GUARD) != 0 || (region.Protect & READABLE) == 0) {
+            unread = "not all readable memory up to its stubs";
           }
-          for (const uint8_t* region_start = near_code_first; unread == nullptr && region_start < stubs_start;) {
-            constexpr DWORD READABLE = PAGE_READONLY | PAGE_READWRITE | PAGE_WRITECOPY | PAGE_EXECUTE_READ
-                                       | PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY;
-            MEMORY_BASIC_INFORMATION region = {};
-            if (VirtualQuery(region_start, &region, sizeof(region)) == 0 || region.State != MEM_COMMIT
-                || (region.Protect & PAGE_GUARD) != 0 || (region.Protect & READABLE) == 0) {
-              unread = "not all readable memory up to its stubs";
-            }
-            region_start = static_cast<const uint8_t*>(region.BaseAddress) + region.RegionSize;
-          }
-          if (unread == nullptr) {
-            near_code_watch.start = near_code_first;
-            near_code_watch.bytes = static_cast<size_t>(stubs_start - near_code_first);
-            near_code_watch.hash = battle_step::Fnv1a<uint64_t>(near_code_watch.start, near_code_watch.bytes);
-          } else {
-            loader->log("renodx_attila64: near code before the game code row: %s (from %p), not compared", unread,
-                        static_cast<const void*>(near_code_first));
-          }
+          region_start = static_cast<const uint8_t*>(region.BaseAddress) + region.RegionSize;
+        }
+        if (unread == nullptr) {
+          near_code_watch.start = near_code_first;
+          near_code_watch.bytes = static_cast<size_t>(stubs_start - near_code_first);
+          near_code_watch.hash = battle_step::Fnv1a<uint64_t>(near_code_watch.start, near_code_watch.bytes);
+        } else {
+          loader->log("renodx_attila64: near code before the game code row: %s (from %p), not compared", unread,
+                      static_cast<const void*>(near_code_first));
         }
       }
     }
@@ -641,28 +750,627 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
                   switch_address);
     }
   }
-  // A row is on only when all of its sites are. A patch, check or hand-made stub's site that went in before a later
-  // site of its row failed comes out again (the stub's code stays, unused; the loader has no call to give it back); when
-  // the loader cannot put its bytes back, the row stays refused and its log line names the site. A data site never
-  // comes out: its row has no other site (patcher.hpp).
+  // A call site's contact mask (battle_step.hpp CONTACT_MASKS: the contact split's code check reads the three call
+  // sites of one of its ranges): the hash of the site's written bytes, which hold this run's slot address, in the
+  // check's run-time values; with nullptr the game's own back. A site without a mask: nothing.
+  const auto set_maths_mask = [](const Site& site, const AppliedSite* written) {
+    size_t value_index = 0;
+    for (const battle_step::ContactMask& mask : battle_step::CONTACT_MASKS) {
+      if (mask.start == site.address) {
+        battle_step::contact.mask_values[value_index] =
+            ((written != nullptr) ? battle_step::Fnv1a<uint64_t>(written->bytes.data(), site.length)
+                                  : battle_step::CONTACT_MASK_VALUES[value_index]);
+        return;
+      }
+      value_index += mask.value_count;
+    }
+  };
+  // The maths kernels (game_code.hpp), the game code row's second step, after the sprite shadows row's so that a full
+  // page of the loader's costs only this step: the kernels into memory of the plugin's own, executable before anything
+  // points at it; each form's pointer slot into code near the game; the call sites one by one through the loader; each
+  // written site's contact mask value, before the contact split's code check below reads them. Without memory for the
+  // kernels or the slots nothing is written, the sites are only checked and their groups stay in. A site the loader
+  // refuses is out alone (a call site is a group of its own) and the later ones go on. With the add-on's value key 0
+  // nothing is written, as for the row's stubs.
+  // The block also holds the call-only forms' kernels (sort result, entry copy: their sites are the call alone, or
+  // the call and one nop), each with a slot of its own behind the maths forms'.
+  // First the row's rewrites in place (sites.h CODE_PATCHES). They need no kernel and no slot, so they go in with or
+  // without the kernels.
+  // The line-of-sight cell copy (two sites that follow each other, CELL_COPY_3064CFB then CELL_COPY_3064D08): the
+  // game loads a cell's 8 bytes right after its caller stored them as two dwords, which the CPU cannot forward from
+  // the store buffer; the second site copies the two dwords one by one. That takes the bytes of the game's null
+  // check, so the first site repeats the check as a short jump to the game's own jump behind both (a check site).
+  // The first site alone is the game's code with the check done twice; the second alone would drop the check. So the
+  // table's order writes the first one first, and the second only when the first is in (one group, sites.h).
+  // The store-forward rows (STLF_*, a check site behind each): a function stores two floats one by one and its caller
+  // loads both as 8 bytes right after, which the CPU cannot forward from the store buffer either; the site stores
+  // them as 8 bytes (unpcklps, movq). And two thunks store their product into their own push slot ([rsp + 4]) only
+  // to load it again before pop rax; ret: a register move, and the thunk ends there.
+  // What these rest on, outside the windows: no caller of a pair's function reads lanes 1..3 of the pair's first
+  // register after the call (unpcklps leaves the second float, the first's lane 1 and the second's lane 1 there; the
+  // game's stores keep them), and no caller of a thunk reads rax after it (the game's pop leaves the pushed rax's
+  // lower half with the product above it, ours the block's address) or the slot below its own rsp. The generator
+  // proves the first over every call. For the second it proves that the thunks are reached only through their table
+  // slots, by calls that take a float back in xmm0, where the ABI leaves rax and that slot dead. A changed window
+  // must keep both.
+  // Each rewrite and the check site behind it are one group: a refusal takes out that group alone, nothing of it is
+  // written, and no written window is ever put back.
+  if ((block.rows_tried & RowBit(ROW_GAME_CODE)) != 0) {
+    for (const CodePatch& patch : CODE_PATCHES) {
+      const Site& site = SITES[patch.label];
+      if (group_skipped(site)) continue;
+      const char* words = "applied";
+      if (!game_code_wanted) {
+        words = "checked (value 0)";
+      } else if (const Refusal refusal = ApplyPatch(*api, site, patch.bytes.data(), &applied_sites[patch.label]);
+                 refusal != REFUSAL_NONE) {
+        loader->log("renodx_attila64: site %s %#x: skipped (%s)", LABEL_WORDS[site.label], site.address,
+                    REFUSAL_WORDS[refusal]);
+        refuse_site(site, refusal);
+        continue;
+      }
+      loader->log("renodx_attila64: site %s %#x: %s", LABEL_WORDS[site.label], site.address, words);
+    }
+    // Why no call site is written: each site's words in the log. The kernels and their slots are made only while a
+    // call site's group is in: with all of them out nothing is asked of Windows or of the loader's page.
+    const char* unwritten = nullptr;
+    size_t slots_request_bytes = 0;
+    if (!game_code_wanted) {
+      unwritten = "checked (value 0)";
+    } else if (std::ranges::any_of(CALL_SITES, [&group_out](const CallSite& call) {
+                 return !group_out(SITES[call.label]);
+               })) {
+      char why[96] = {};
+      auto* kernels = static_cast<uint8_t*>(
+          VirtualAlloc(nullptr, game_code::KERNEL_BLOCK_BYTES, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
+      if (kernels != nullptr) {
+        std::ranges::copy(game_code::MATHS_KERNELS, kernels);
+        std::ranges::copy(game_code::SORT_RESULT_KERNEL, kernels + game_code::SORT_RESULT_ENTRY);
+        std::ranges::copy(game_code::PB_ENT_KERNEL, kernels + game_code::PB_ENT_ENTRY);
+        const auto latches = reinterpret_cast<uintptr_t>(&maths_latches);
+        for (const uint16_t offset : game_code::MATHS_LATCH_ADDRESSES) {
+          std::memcpy(kernels + offset, &latches, sizeof(latches));
+        }
+        DWORD protection = 0;
+        if (VirtualProtect(kernels, game_code::KERNEL_BLOCK_BYTES, PAGE_EXECUTE_READ, &protection) == FALSE
+            || FlushInstructionCache(GetCurrentProcess(), kernels, game_code::KERNEL_BLOCK_BYTES) == FALSE) {
+          std::snprintf(why, sizeof(why), "its kernels not made executable (error %lu)", GetLastError());
+        }
+      } else {
+        std::snprintf(why, sizeof(why), "no memory for its kernels (error %lu)", GetLastError());
+      }
+      uintptr_t slots_address = 0;
+      size_t slot_count = FORM_COUNT;
+      if (why[0] == '\0') {
+        // A cache line of their own while the forms' slots fit one and the loader's page has it left (every call of
+        // a site reads its slot), else every form's slot alone, else one form fewer from the last form down to the
+        // maths forms alone: a form without a slot has its sites only checked, so a later form's slot never costs an
+        // earlier form the room it had without it. A request the loader refuses takes nothing from its page.
+        size_t alignment = sizeof(uintptr_t);
+        uint8_t* memory = nullptr;
+        if (FORM_COUNT * sizeof(uintptr_t) <= game_code::BLOCK_ALIGNMENT) {
+          alignment = game_code::BLOCK_ALIGNMENT;
+          slots_request_bytes = (alignment - 1) + alignment;
+          memory = static_cast<uint8_t*>(api->code_near_game(slots_request_bytes));
+        }
+        for (size_t count = FORM_COUNT; memory == nullptr && count >= FORM_MATHS_COUNT; --count) {
+          alignment = sizeof(uintptr_t);
+          slot_count = count;
+          slots_request_bytes = (alignment - 1) + (slot_count * sizeof(uintptr_t));
+          memory = static_cast<uint8_t*>(api->code_near_game(slots_request_bytes));
+        }
+        slots_address = (reinterpret_cast<uintptr_t>(memory) + (alignment - 1)) & ~(alignment - 1);
+        std::array<uint8_t, FORM_COUNT * sizeof(uintptr_t)> slots = {};
+        for (size_t form = 0; form < slot_count; ++form) {
+          const uintptr_t entry = reinterpret_cast<uintptr_t>(kernels) + game_code::MATHS_ENTRIES[form];
+          std::memcpy(slots.data() + (form * sizeof(uintptr_t)), &entry, sizeof(entry));
+        }
+        // Each site's call reaches its slot with a 32-bit displacement.
+        const bool in_reach =
+            memory != nullptr && std::ranges::all_of(CALL_SITES, [slots_address, slot_count](const CallSite& call) {
+              return call.form >= slot_count
+                     || std::in_range<int32_t>(
+                         static_cast<int64_t>(slots_address + (call.form * sizeof(uintptr_t)))
+                         - static_cast<int64_t>(SITES[call.label].address + game_code::CALL_SITE_SLOT_END));
+            });
+        // Only the slots that were asked for are written: the bytes behind them in the loader's page are not ours.
+        DWORD close_error = 0;
+        if (!in_reach
+            || !WriteNearCode(reinterpret_cast<uint8_t*>(slots_address),
+                              std::span(slots).first(slot_count * sizeof(uintptr_t)), &close_error)) {
+          std::snprintf(why, sizeof(why), "no code near the game for its slots (%zu bytes asked)", slots_request_bytes);
+        } else if (close_error != 0) {
+          loader->log("renodx_attila64: game code: x87 maths slots: their code near the game stays writable (error %lu)",
+                      close_error);
+        }
+      }
+      if (why[0] == '\0') {
+        maths_kernels = kernels;
+        maths_slots = reinterpret_cast<const uintptr_t*>(slots_address);
+        maths_slot_count = slot_count;
+      } else {
+        // Nothing points at the block yet.
+        if (kernels != nullptr) {
+          VirtualFree(kernels, 0, MEM_RELEASE);
+        }
+        loader->log("renodx_attila64: game code: x87 maths: %s, its sites checked only", why);
+        unwritten = "checked (check only)";
+      }
+    }
+    std::array<size_t, FORM_COUNT> sites_written = {};
+    for (const CallSite& call : CALL_SITES) {
+      const Site& site = SITES[call.label];
+      if (group_skipped(site)) continue;
+      // A form without a slot (the loader's page had room for the forms before it only): its sites are only checked.
+      const char* site_unwritten = unwritten;
+      if (site_unwritten == nullptr && call.form >= maths_slot_count) {
+        site_unwritten = "checked (check only)";
+      }
+      if (site_unwritten != nullptr) {
+        loader->log("renodx_attila64: site %s %#x: %s", LABEL_WORDS[site.label], site.address, site_unwritten);
+        continue;
+      }
+      // call qword ptr [rip + displacement]: the form's slot. A maths form's site then jmp short: the window's end,
+      // and the words; a call-only form's site is the call alone, its kernel returns behind it: into the game's next
+      // instruction, or (a site longer than the call) onto the one nop of sites.h CALL_PADS that fills its length.
+      std::array<uint8_t, CALL_SITE_LONGEST> bytes = {0xff, 0x15};
+      const auto displacement =
+          static_cast<int32_t>(reinterpret_cast<uintptr_t>(maths_slots + call.form)
+                               - (uintptr_t{site.address} + game_code::CALL_SITE_SLOT_END));
+      std::memcpy(bytes.data() + 2, &displacement, sizeof(displacement));
+      if (call.form < FORM_MATHS_COUNT) {
+        bytes[game_code::CALL_SITE_SLOT_END] = 0xeb;
+        bytes[game_code::CALL_SITE_SLOT_END + 1] =
+            static_cast<uint8_t>(call.window_end - (site.address + game_code::CALL_SITE_FIXED_BYTES));
+        std::memcpy(bytes.data() + game_code::CALL_SITE_FIXED_BYTES, call.words.data(),
+                    sizeof(int16_t) * call.word_count);
+      } else if (const auto pad =
+                     std::ranges::find(CALL_PADS, site.length - game_code::CALL_SITE_SLOT_END, &CallPad::length);
+                 pad != CALL_PADS.end()) {
+        std::memcpy(bytes.data() + game_code::CALL_SITE_SLOT_END, pad->bytes.data(), pad->length);
+      }
+      if (const Refusal refusal = ApplyPatch(*api, site, bytes.data(), &applied_sites[call.label]);
+          refusal != REFUSAL_NONE) {
+        loader->log("renodx_attila64: site %s %#x: skipped (%s)", LABEL_WORDS[site.label], site.address,
+                    REFUSAL_WORDS[refusal]);
+        refuse_site(site, refusal);
+        continue;
+      }
+      set_maths_mask(site, &applied_sites[call.label]);
+      ++sites_written[call.form];
+      loader->log("renodx_attila64: site %s %#x: applied", LABEL_WORDS[site.label], site.address);
+    }
+    // Where the kernels are, for a crash address or a profiler's samples (they are in no module): the maths kernels
+    // and their sites, then the sort result kernel alone, which a profile counts with the sort's own function, then
+    // the append kernels: three places, a 0 for the place and the bytes where no kernel is (the two list appends'
+    // kernels come with their own sites), the entry copy's last, and what the slots took.
+    if (const size_t maths_sites_written =
+            std::reduce(sites_written.begin(), sites_written.begin() + FORM_MATHS_COUNT);
+        maths_sites_written != 0) {
+      const auto slots_address = reinterpret_cast<uintptr_t>(maths_slots);
+      loader->log("renodx_attila64: game code: x87 maths slots %#zx..%#zx, kernels %#zx (%zu bytes), %zu sites",
+                  slots_address, slots_address + (maths_slot_count * sizeof(uintptr_t)),
+                  reinterpret_cast<uintptr_t>(maths_kernels), game_code::MATHS_KERNELS.size(), maths_sites_written);
+    }
+    if (sites_written[FORM_SORT_RESULT] != 0) {
+      loader->log("renodx_attila64: game code: sort result kernel %#zx (%zu bytes)",
+                  reinterpret_cast<uintptr_t>(maths_kernels) + game_code::SORT_RESULT_ENTRY,
+                  game_code::SORT_RESULT_KERNEL.size());
+    }
+    if (sites_written[FORM_PB_ENT] != 0) {
+      loader->log(
+          "renodx_attila64: game code: push_back kernels 0 0 %#zx (0, 0, %zu bytes; slots asked %zu B, granted %zu of "
+          "%zu forms)",
+          reinterpret_cast<uintptr_t>(maths_kernels) + game_code::PB_ENT_ENTRY, game_code::PB_ENT_KERNEL.size(),
+          slots_request_bytes, maths_slot_count, size_t{FORM_COUNT});
+    }
+  }
+  // The game code row is in while one of its groups is (each went in whole or not at all above); with every group out
+  // the row is refused, and the loop below takes the written sites of its groups out. A row that was not tried (its
+  // install key 0) has every group out too.
+  {
+    size_t groups = 0;
+    size_t groups_in = 0;
+    const Site* first_out = nullptr;
+    for (const Site& site : SITES) {
+      if (site.row != ROW_GAME_CODE || site.group != site.label) continue;
+      ++groups;
+      if (group_refusals[site.label] == REFUSAL_NONE) {
+        ++groups_in;
+      } else if (first_out == nullptr) {
+        first_out = &site;
+      }
+    }
+    if (groups_in != 0) {
+      block.rows_applied |= RowBit(ROW_GAME_CODE);
+    } else {
+      block.rows_refused |= RowBit(ROW_GAME_CODE);
+    }
+    // One line for the row's groups, each format whole (a log reader matches it): the menu shows the row on while one
+    // group is in, so only this line and the sites' own say what is out. No line for a row that was not tried: its
+    // sites said `skipped (OFF)`.
+    const bool tried = (block.rows_tried & RowBit(ROW_GAME_CODE)) != 0;
+    if (tried && first_out == nullptr) {
+      loader->log("renodx_attila64: game code: %zu of %zu groups in", groups_in, groups);
+    } else if (tried) {
+      loader->log("renodx_attila64: game code: %zu of %zu groups in, first out %s (%s)", groups_in, groups,
+                  LABEL_WORDS[first_out->label], REFUSAL_WORDS[group_refusals[first_out->label]]);
+    }
+  }
+  // The sound guard row's step (sound_guard.hpp), after the maths step: the last row's request for code near the game
+  // of this init (only the pieces of their own behind the game code row ask later: the line-of-sight lanes, the
+  // soldier pool and the fatigue memo), so a full page of the loader's costs only this row and those pieces. Before
+  // the loop below, which takes the row's written sites out again when a later one failed. It refuses no other row
+  // and writes nothing of theirs.
+  if (sound_guard_written) {
+    const auto first_skip_byte = reinterpret_cast<uintptr_t>(&sound_first_skip);
+    uintptr_t relay_address = 0;
+    if (sound_guard::Install(*api, first_skip_byte, applied_sites, &relay_address) == REFUSAL_NONE) {
+      block.rows_applied |= RowBit(ROW_SOUND_GUARD);
+      sound_guard_in = true;
+      // Where our code and the byte are, as the stubs' and guards' lines say it.
+      loader->log("renodx_attila64: sound guard: in (%zu sites), relay %#zx..%#zx, byte at %#zx", sound_guard::SITE_COUNT,
+                  relay_address, relay_address + sound_guard::RELAY.size(), first_skip_byte);
+    } else {
+      block.rows_refused |= RowBit(ROW_SOUND_GUARD);
+    }
+  }
+  // A group is in only when all of its sites are (every row but the game code row is one group). A patch, check,
+  // hand-made stub's or call site that went in before a later site of its group failed comes out again (the stub's
+  // code and the maths slots stay, unused; the loader has no call to give them back); when the loader cannot put its
+  // bytes back, the group stays out and its log line names the site. A call site that is out gets its contact mask's
+  // own value back. A data site never comes out: its row has no other site (patcher.hpp).
   // A hook cannot come out (a mid-function site is left in like one): a refused row's hook stays in and the game keeps
   // calling it, with the row's bit clear in rows_applied. So the add-on sets a row's scales_active bits only while the
   // row is in rows_applied, final from here on. Two rows have more than one such site: the grass row tests its bit in
-  // rows_applied itself (hooks.hpp GrassRowRuns); the hand-over row's two hooks and its point (the row's last site: in
-  // only with both hooks in) pass their calls on while the row is out, since its game code then counts as not read
-  // (hooks.hpp ModelUpdateEntry, TickEntry; hand_over.hpp OnPoint).
+  // rows_applied itself (hooks.hpp GrassRowRuns); the hand-over row's two hooks and its two points (the second is the
+  // row's last site: in only with both hooks and the first point in; a first point left in without it stands on a row
+  // that is out) pass their calls on while the row is out, since its game code then counts as not read (hooks.hpp
+  // ModelUpdateEntry, TickEntry; hand_over.hpp OnPoint).
+  // The sites come out last in, first out: of two patch sites that follow each other (the cell copy's), the second
+  // is tried first.
   block.rows_applied &= ~block.rows_refused;
-  for (size_t index = 0; index < SITES.size(); ++index) {
+  bool call_site_left = false;
+  for (size_t index = SITES.size(); index-- > 0;) {
     const Site& site = SITES[index];
-    if ((site.kind != SITE_PATCH && site.kind != SITE_CHECK && site.kind != SITE_RAW_STUB)
-        || !applied_sites[index].applied || (block.rows_refused & RowBit(static_cast<Row>(site.row))) == 0) {
+    if ((site.kind != SITE_PATCH && site.kind != SITE_CHECK && site.kind != SITE_RAW_STUB && site.kind != SITE_CALL)
+        || !applied_sites[index].applied || !group_out(site)) {
       continue;
     }
+    // A patch site right behind this one, in the same group, that does not hold the game's bytes (its put-back just
+    // failed): this site stays written, since the one behind it runs right only with it. The site's memory is
+    // compared, not its `applied`, which RevertPatch clears before it tries. This site's own `applied` stays set: its
+    // bytes are still ours, and the game's start looks at them again.
+    if (site.kind == SITE_PATCH && index + 1 < SITES.size()) {
+      const Site& behind = SITES[index + 1];
+      if (behind.kind == SITE_PATCH && behind.group == site.group && behind.address == site.address + site.length
+          && std::memcmp(reinterpret_cast<const void*>(uintptr_t{behind.address}), behind.window.data() + SITE_MARGIN,
+                         behind.length)
+                 != 0) {
+        loader->log("renodx_attila64: site %s %#x: kept (the site behind it could not be put back)",
+                    LABEL_WORDS[site.label], site.address);
+        continue;
+      }
+    }
     if (RevertPatch(*api, site, &applied_sites[index])) {
-      loader->log("renodx_attila64: site %s %#x: withdrawn (a later site of its row failed)", LABEL_WORDS[site.label],
-                  site.address);
+      // A check site was only compared: nothing of ours comes out, the game's start just no longer looks at it.
+      // The game code row's sites say "group": its other groups stay in.
+      // Each text whole: a log reader matches it.
+      const bool by_group = (site.row == ROW_GAME_CODE);
+      const char* words = (by_group ? "withdrawn (a later site of its group failed)"
+                                    : "withdrawn (a later site of its row failed)");
+      if (site.kind == SITE_CHECK) {
+        words = (by_group ? "check dropped (a site of its group failed)" : "check dropped (a site of its row failed)");
+      }
+      loader->log("renodx_attila64: site %s %#x: %s", LABEL_WORDS[site.label], site.address, words);
+      if (site.kind == SITE_CALL) {
+        set_maths_mask(site, nullptr);
+      }
     } else {
       loader->log("renodx_attila64: site %s %#x: its bytes could not be put back", LABEL_WORDS[site.label], site.address);
+      call_site_left = call_site_left || site.kind == SITE_CALL;
+    }
+  }
+  // The maths kernels' only free: no call site is in any more (every call group out, with the row out or in) and none
+  // is left calling the block, and no game code has run yet (loader_api.h). A site whose bytes could not be put back
+  // still calls into the block: it stays.
+  if (maths_kernels != nullptr && !call_site_left
+      && std::ranges::none_of(CALL_SITES, [](const CallSite& call) { return applied_sites[call.label].applied; })) {
+    VirtualFree(maths_kernels, 0, MEM_RELEASE);
+    maths_kernels = nullptr;
+    maths_slots = nullptr;
+    maths_slot_count = 0;
+  }
+  // The game's calls of the C library's square root, each as sqrtss in place (game_code.hpp).
+  // [build.ps1 marker: the next line, word for word; its test fails when a line behind it refuses the row.]
+  // The last write of ROW_GAME_CODE: no later step may refuse the row. So nothing here is ever put back.
+  // Each site stands alone (no shared code, slot or state): one whose bytes are not the game's is skipped and keeps
+  // calling the loader's function, whose result is the same.
+  if ((block.rows_applied & RowBit(ROW_GAME_CODE)) != 0) {
+    const size_t site_count = SQRT_CALLS.size() + SQRT_TAIL_JUMPS.size();
+    const auto game_bytes = [](const SqrtTable& table, uint32_t address) {
+      std::array<uint8_t, game_code::SQRT_CALL_BYTES.size()> bytes = {table.game_opcode};
+      const auto displacement = static_cast<int32_t>(SQRT_PLT - (address + bytes.size()));
+      std::memcpy(bytes.data() + 1, &displacement, sizeof(displacement));
+      return bytes;
+    };
+    const auto* image = reinterpret_cast<const uint8_t*>(GetModuleHandleW(nullptr));
+    const auto image_lo = reinterpret_cast<uintptr_t>(image);
+    const uintptr_t image_hi =
+        image_lo
+        + reinterpret_cast<const IMAGE_NT_HEADERS*>(image + reinterpret_cast<const IMAGE_DOS_HEADER*>(image)->e_lfanew)
+              ->OptionalHeader.SizeOfImage;
+    // What the game's calls reach: the loader binds the import's slot to its own function before it loads a plugin.
+    uintptr_t shim = 0;
+    std::memcpy(&shim, reinterpret_cast<const void*>(uintptr_t{SQRT_GOT}), sizeof(shim));
+    if (!game_code_wanted) {
+      size_t checked = 0;
+      for (const SqrtTable& table : SQRT_TABLES) {
+        for (const uint32_t address : table.sites) {
+          const auto expect = game_bytes(table, address);
+          if (std::memcmp(reinterpret_cast<const void*>(uintptr_t{address}), expect.data(), expect.size()) == 0) {
+            ++checked;
+          }
+        }
+      }
+      loader->log("renodx_attila64: game code: sqrt sites %zu of %zu checked (value 0)", checked, site_count);
+    } else if (std::memcmp(reinterpret_cast<const void*>(uintptr_t{SQRT_PLT}), SQRT_PLT_BYTES.data(),
+                           SQRT_PLT_BYTES.size())
+                   != 0
+               || shim < image_lo || shim >= image_hi) {
+      loader->log("renodx_attila64: game code: sqrt sites not written (sqrtf's PLT entry or slot is not the loader's)");
+    } else {
+      // The running loader's function must answer as sqrtss does, bit for bit, in the input classes where C libraries
+      // differ: both zeros, the denormal ends, the infinities, negative values, NaNs by sign, payload and quieting
+      // (any correctly rounded sqrtf agrees on the other positive values). It is a pure function of xmm0, the one the
+      // game calls at every site once it starts.
+      constexpr std::array<uint32_t, 16> PROBE_INPUTS = {0x00000000, 0x80000000, 0x3f800000, 0x40000000,
+                                                         0x40400000, 0x3f800001, 0x00000001, 0x007fffff,
+                                                         0x7f7fffff, 0x7f800000, 0xbf800000, 0xff800000,
+                                                         0x80000001, 0x7fc12345, 0xffc12345, 0x7f812345};
+      using SqrtFn = float(ATTILA64_GAME_CALL*)(float) noexcept;
+      bool shim_is_sqrtss = true;
+      for (const uint32_t probe_input : PROBE_INPUTS) {
+        // volatile: the square root is taken by the CPU at run time, under this thread's MXCSR as the loader's is; a
+        // compiler that worked it out at build time would use its own NaN rules.
+        volatile uint32_t input_bits = probe_input;
+        float input = 0.f;
+        const uint32_t run_time_bits = input_bits;
+        std::memcpy(&input, &run_time_bits, sizeof(input));
+        const float shim_result = reinterpret_cast<SqrtFn>(shim)(input);
+        const float sqrtss_result = _mm_cvtss_f32(_mm_sqrt_ss(_mm_set_ss(input)));
+        uint32_t shim_bits = 0;
+        uint32_t sqrtss_bits = 0;
+        std::memcpy(&shim_bits, &shim_result, sizeof(shim_bits));
+        std::memcpy(&sqrtss_bits, &sqrtss_result, sizeof(sqrtss_bits));
+        if (shim_bits == sqrtss_bits) continue;
+        loader->log("renodx_attila64: game code: sqrt sites not written (the loader's sqrtf gives %#x for %#x, sqrtss %#x)",
+                    shim_bits, run_time_bits, sqrtss_bits);
+        shim_is_sqrtss = false;
+        break;
+      }
+      if (shim_is_sqrtss) {
+        LARGE_INTEGER frequency = {};
+        LARGE_INTEGER write_start = {};
+        LARGE_INTEGER write_end = {};
+        QueryPerformanceFrequency(&frequency);
+        QueryPerformanceCounter(&write_start);
+        uint32_t first_skipped = 0;
+        for (const SqrtTable& table : SQRT_TABLES) {
+          for (const uint32_t address : table.sites) {
+            const auto expect = game_bytes(table, address);
+            if (api->patch(address, expect.data(), table.bytes.data(), table.bytes.size()) != 0) {
+              ++sqrt_written;
+            } else if (first_skipped == 0) {
+              first_skipped = address;
+            }
+          }
+        }
+        QueryPerformanceCounter(&write_end);
+        const auto microseconds = static_cast<unsigned long long>(((write_end.QuadPart - write_start.QuadPart) * 1000000)
+                                                                  / frequency.QuadPart);
+        if (sqrt_written == site_count) {
+          loader->log("renodx_attila64: game code: sqrt sites %zu of %zu written in %llu us, shim attila64+%#zx",
+                      sqrt_written, site_count, microseconds, shim - image_lo);
+        } else {
+          loader->log(
+              "renodx_attila64: game code: sqrt sites %zu of %zu written in %llu us, %zu not the game's bytes "
+              "(first at %#x), shim attila64+%#zx",
+              sqrt_written, site_count, microseconds, site_count - sqrt_written, first_skipped,
+              shim - image_lo);
+        }
+      }
+    }
+  }
+  // The line-of-sight lanes (los_lanes.hpp): a site of its own behind the game code row, which is final here. It
+  // refuses no row and nothing of a row is put back for it: left out, the game's own cell loop runs. The CPU is asked
+  // only when the keys want the lanes.
+  if (const bool lanes_wanted = values_int(INI_LOS_LANES, LOS_LANES_DEFAULT) != 0;
+      lanes_wanted || (block.rows_applied & RowBit(ROW_GAME_CODE)) != 0) {
+    const char* off = nullptr;
+    if (!lanes_wanted) {
+      off = "LineOfSightLanes 0";
+    } else if ((block.rows_applied & RowBit(ROW_GAME_CODE)) == 0) {
+      off = "the game code row is not in";
+    } else if (!game_code_wanted) {
+      off = "FasterGameCpuCode 0";
+    } else if (values_int(INI_GAME_CODE_AVX2, GAME_CODE_AVX2_DEFAULT) == 0) {
+      off = "GameCodeAvx2 0";
+    } else if (const cpu_isa::IsaState avx2 = cpu_isa::SupportedIsa(cpu_isa::ReadCpuFeatures()).avx2;
+               avx2 != cpu_isa::ISA_USABLE) {
+      off = ((avx2 == cpu_isa::ISA_NO_SYSTEM_STATE) ? "Windows keeps the AVX register state off"
+                                                    : "this CPU has no AVX2");
+    }
+    if (off != nullptr) {
+      loader->log("renodx_attila64: line of sight lanes: off (%s), site not written", off);
+    } else {
+      los_lanes::Install(*api, los_lanes::LANES, &los_placement);
+    }
+  }
+  // The soldier pool (soldier_pool.hpp): a step of its own behind the game code row, with a value key of its own, and
+  // this init's last request for code near the game but the fatigue memo's. It never writes rows_applied,
+  // rows_refused or rows_changed and no other site: whatever refuses the pool leaves the row and every site of it as
+  // they are, and the row's own refusals never reach the pool's site (it is not in SITES). The hook stays the game's
+  // own function until the game's start has checked the code and the list sort (soldier_pool::review.reviewed).
+  if ((block.rows_applied & RowBit(ROW_GAME_CODE)) != 0) {
+    if (!game_code_wanted) {
+      loader->log("renodx_attila64: soldier pool: off (Faster Game CPU Code 0)");
+    } else if (values_int(INI_SOLDIER_POOL, SOLDIER_POOL_DEFAULT) == 0) {
+      loader->log("renodx_attila64: soldier pool: off (key)");
+    } else {
+      Refusal refusal = CheckSite(soldier_pool::SITE, FOREIGN).refusal;
+      // Game code the pool would not run on gets no jump in front of it.
+      if (refusal == REFUSAL_NONE && !soldier_pool::CheckGameCode(*api)) {
+        refusal = REFUSAL_DIFFERS;
+      }
+      if (refusal == REFUSAL_NONE) {
+        refusal = apply_hook(soldier_pool::SITE, reinterpret_cast<void*>(&soldier_pool::PoolEntry),
+                             &soldier_pool_site);
+      }
+      if (refusal == REFUSAL_NONE) {
+        soldier_pool::review.original = reinterpret_cast<soldier_pool::PoolFn>(soldier_pool_site.original);
+        loader->log("renodx_attila64: soldier pool: site %#x: applied", soldier_pool::SITE.address);
+        // Where the pool's code is, for a profile's samples: its two functions, each as the DLL's own unwind table
+        // has it (offset in the DLL, length), and the loader's block every call runs through (in the loader's page).
+        std::array<uintptr_t, 2> code_offsets = {};
+        std::array<uint32_t, 2> code_lengths = {};
+        const std::array<uintptr_t, 2> functions = {reinterpret_cast<uintptr_t>(&soldier_pool::PoolEntry),
+                                                    reinterpret_cast<uintptr_t>(&soldier_pool::TakeBatch)};
+        for (size_t index = 0; index < functions.size(); ++index) {
+          DWORD64 image_base = 0;
+          if (const RUNTIME_FUNCTION* entry = RtlLookupFunctionEntry(functions[index], &image_base, nullptr);
+              entry != nullptr) {
+            code_offsets[index] = entry->BeginAddress;
+            code_lengths[index] = entry->EndAddress - entry->BeginAddress;
+          }
+        }
+        loader->log("renodx_attila64: game code: soldier pool %u blocks per take, threads up to %u, code "
+                    "renodx_attila64+%#zx+%#x, +%#zx+%#x, trampoline %#zx+%zu",
+                    soldier_pool::BLOCKS_PER_TAKE, soldier_pool::MAX_THREADS, code_offsets[0], code_lengths[0],
+                    code_offsets[1], code_lengths[1], reinterpret_cast<uintptr_t>(soldier_pool_site.original),
+                    LOADER_HOOK_BYTES);
+      } else {
+        loader->log("renodx_attila64: soldier pool: not used (%s)", REFUSAL_WORDS[refusal]);
+      }
+    }
+  }
+  // The fatigue memo (fatigue_memo.hpp), a piece of its own behind the game code row, which is final here, and the
+  // last taker of the loader's page in this init: a full page costs only the memo. Its two entry hooks are no sites of
+  // the row: nothing here refuses, applies or changes a row, and the row's loops never see them; left out, the game's
+  // own lookup runs. In order: the game's code as read (both sites, the held code); the hook of the tables' free, then
+  // the lookup's (a refused second hook leaves a free hook that only ends generations, and the lookup is never hooked
+  // without it); the lookup's original probed; the gate.
+  {
+    char why[96] = {};
+    if (values_int(INI_FATIGUE_MEMO, FATIGUE_MEMO_DEFAULT) == 0) {
+      std::snprintf(why, sizeof(why), "FatigueMemo 0");
+    } else if ((block.rows_applied & RowBit(ROW_GAME_CODE)) == 0) {
+      std::snprintf(why, sizeof(why), "game code row not applied");
+    } else if (!game_code_wanted) {
+      std::snprintf(why, sizeof(why), "FasterGameCpuCode 0");
+    } else if (const uint32_t changed =
+                   fatigue_memo::ChangedCode({fatigue_memo::ENTRY_SITES[fatigue_memo::ENTRY_TABLES_FREE].bytes.data(),
+                                              fatigue_memo::ENTRY_SITES[fatigue_memo::ENTRY_LOOKUP].bytes.data()});
+               changed != 0) {
+      std::snprintf(why, sizeof(why), "game code differs at %#x", changed);
+    }
+    for (size_t entry = 0; entry < fatigue_memo::ENTRY_COUNT && why[0] == '\0'; ++entry) {
+      const fatigue_memo::EntrySite& site = fatigue_memo::ENTRY_SITES[entry];
+      // The loader's answer is not taken on trust, as for a row's entry hook above.
+      void* original = api->hook(site.address, site.bytes.data(), fatigue_memo::ENTRY_BYTES, fatigue_memo::HOOKS[entry]);
+      const bool unchanged = std::memcmp(reinterpret_cast<const void*>(uintptr_t{site.address}), site.bytes.data(),
+                                         fatigue_memo::ENTRY_BYTES)
+                             == 0;
+      if (original == nullptr || unchanged) {
+        std::snprintf(why, sizeof(why), "%s at %#x",
+                      ((original == nullptr && unchanged) ? "no hook memory" : "bytes differ"), site.address);
+      } else {
+        fatigue_memo::state.originals[entry] = original;
+        std::memcpy(memo_site_bytes[entry].data(), reinterpret_cast<const void*>(uintptr_t{site.address}),
+                    fatigue_memo::ENTRY_BYTES);
+      }
+    }
+    const fatigue_memo::EntrySite& lookup = fatigue_memo::ENTRY_SITES[fatigue_memo::ENTRY_LOOKUP];
+    if (why[0] == '\0') {
+      // The running loader's original must answer as the game's lookup: the hook's copied bytes hold the lookup's
+      // `xor eax, eax`, whose result an empty table returns, so a trampoline that came back through rax would hand out
+      // its own jump target as a record. Tables in the game's layout with no record, one that matches, two with the
+      // second matching, and a key that matches none.
+      struct ProbeRecord {
+        uint32_t stat = 0;
+        float value = 0.f;
+        uint32_t fatigue = 0;
+      };
+      struct ProbeTable {
+        std::array<uint8_t, fatigue_memo::TABLE_COUNT> head = {};
+        uint32_t count = 0;
+        const ProbeRecord* const* records = nullptr;
+      };
+      static_assert(offsetof(ProbeTable, count) == fatigue_memo::TABLE_COUNT
+                    && offsetof(ProbeTable, records) == fatigue_memo::TABLE_RECORDS
+                    && offsetof(ProbeRecord, stat) == fatigue_memo::RECORD_STAT
+                    && offsetof(ProbeRecord, fatigue) == fatigue_memo::RECORD_FATIGUE);
+      struct ProbeCase {
+        ProbeTable table;
+        uint32_t fatigue = 0;
+        const ProbeRecord* expected = nullptr;
+      };
+      constexpr uint32_t PROBE_STAT = 24;
+      constexpr uint32_t PROBE_FATIGUE = 3;
+      const std::array<ProbeRecord, 2> records = {{{.stat = 9, .fatigue = PROBE_FATIGUE},
+                                                   {.stat = PROBE_STAT, .fatigue = PROBE_FATIGUE}}};
+      const std::array<const ProbeRecord*, 2> pointers = {&records[0], &records[1]};
+      const std::array<ProbeCase, 4> cases = {{
+          {.table = {.count = 0, .records = pointers.data()}, .fatigue = PROBE_FATIGUE, .expected = nullptr},
+          {.table = {.count = 1, .records = pointers.data() + 1}, .fatigue = PROBE_FATIGUE, .expected = &records[1]},
+          {.table = {.count = 2, .records = pointers.data()}, .fatigue = PROBE_FATIGUE, .expected = &records[1]},
+          {.table = {.count = 2, .records = pointers.data()}, .fatigue = PROBE_FATIGUE + 1, .expected = nullptr},
+      }};
+      const auto original =
+          reinterpret_cast<fatigue_memo::LookupFn>(fatigue_memo::state.originals[fatigue_memo::ENTRY_LOOKUP]);
+      for (uint32_t index = 0; index < cases.size() && why[0] == '\0'; ++index) {
+        if (const void* answer = original(&cases[index].table, cases[index].fatigue, PROBE_STAT);
+            answer != cases[index].expected) {
+          std::snprintf(why, sizeof(why), "the loader's original differs (%p for case %u)", answer, index);
+        }
+      }
+      // With a wrong original the gate alone is not enough (the hook passes calls on through that original): the
+      // game's bytes go back over the hook and the game's own lookup runs. No thread is in it: no game code has run.
+      if (why[0] != '\0') {
+        const bool put_back = api->patch(lookup.address, memo_site_bytes[fatigue_memo::ENTRY_LOOKUP].data(),
+                                         lookup.bytes.data(), fatigue_memo::ENTRY_BYTES)
+                                  != 0
+                              && std::memcmp(reinterpret_cast<const void*>(uintptr_t{lookup.address}),
+                                             lookup.bytes.data(), fatigue_memo::ENTRY_BYTES)
+                                     == 0;
+        if (!put_back) {
+          loader->log(
+              "renodx_attila64: fatigue memo: site %s %#x: its bytes could not be put back, lookups go "
+              "through an original that failed its probe",
+              lookup.word, lookup.address);
+        }
+      }
+    }
+    if (why[0] == '\0') {
+      fatigue_memo::state.on.store(true);
+      // Where the lookup's hook block and handler are, for a profiler's samples, and what is left of the loader's
+      // page behind that block: the page is one piece at an allocation's start, handed out front to back
+      // (loader_api.h), and the block starts at the original the loader returned (as in 1.3.28), so anything else
+      // reads as unknown.
+      const auto hook_block = reinterpret_cast<uintptr_t>(fatigue_memo::state.originals[fatigue_memo::ENTRY_LOOKUP]);
+      SYSTEM_INFO system_info = {};
+      GetSystemInfo(&system_info);
+      const uintptr_t page_used =
+          (hook_block + LOADER_HOOK_BYTES) - (hook_block & ~(uintptr_t{system_info.dwAllocationGranularity} - 1));
+      char page_left[24] = "unknown";
+      if (page_used <= LOADER_PAGE_BYTES) {
+        std::snprintf(page_left, sizeof(page_left), "%zu", LOADER_PAGE_BYTES - page_used);
+      }
+      loader->log("renodx_attila64: fatigue memo: on (%#x, %#x; block %p; handler %p; near page %s B left)",
+                  lookup.address, fatigue_memo::ENTRY_SITES[fatigue_memo::ENTRY_TABLES_FREE].address,
+                  reinterpret_cast<void*>(hook_block), fatigue_memo::HOOKS[fatigue_memo::ENTRY_LOOKUP], page_left);
+    } else {
+      loader->log("renodx_attila64: fatigue memo: off (%s)", why);
     }
   }
   if ((block.rows_applied & RowBit(ROW_SHADOW_MAP)) != 0) {
@@ -739,8 +1447,27 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
   }
   // The node clears row (node_clears.hpp) runs only on the game's code as read: here once its hook is in, and again
   // at the game's start, where its pool is made. No thread is made under this init.
+  // With the add-on's value key 0 the row stays in and checked (the code check runs and logs either way), and no start
+  // makes its pool: the hook stays the game's function.
   if ((block.rows_applied & RowBit(ROW_NODE_CLEARS)) != 0) {
-    node_clears::state.start_pending.store(node_clears::CheckGameCode(*api), std::memory_order_relaxed);
+    const bool code_read = node_clears::CheckGameCode(*api);
+    // A test key (node_clears.hpp, the list trace): which node clear with a big list is traced; under 0 is off.
+    node_clears::list_trace.frames_left = static_cast<uint32_t>(std::max(0, ini_int(node_clears::INI_LIST_TRACE, 0)));
+    if (node_clears::list_trace.frames_left != 0) {
+      loader->log("renodx_attila64: list trace: NodeClearsListTrace %u (%u big node clears with fills before it)",
+                  node_clears::list_trace.frames_left,
+                  std::min(node_clears::list_trace.frames_left - 1, node_clears::TRACE_MARK_FRAMES));
+    }
+    if (values_int(INI_PARALLEL_NODE_CLEARS, PARALLEL_NODE_CLEARS_DEFAULT) != 0) {
+      node_clears::state.start_pending.store(code_read, std::memory_order_relaxed);
+    } else {
+      loader->log("renodx_attila64: node clears: ParallelNodeClears 0, the game's own clears run");
+    }
+  }
+  // The list warm row the same way: with its value key 0 its hook stays in and prefetches nothing.
+  if ((block.rows_applied & RowBit(ROW_LIST_WARM)) != 0 && values_int(INI_LIST_WARM, LIST_WARM_DEFAULT) == 0) {
+    list_warm_prefetches = false;
+    loader->log("renodx_attila64: list warm: ListWarm 0 in [Attila64Plugin.Values], nothing is prefetched");
   }
   // A test key: the core count the contact split's helper cap uses in place of the CPU's. With the row's site in,
   // whatever its code check said; nothing else reads the key.
@@ -760,6 +1487,12 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
     loader->log("renodx_attila64: hand-over: sites in (switch %s, measure %s)",
                 (((block.core_wanted.load(std::memory_order_relaxed) & CORE_HAND_OVER_POINT) != 0) ? "on" : "off"),
                 (hand_over::state.measuring ? "on" : "off"));
+    // A test key: the row's second point on (k = 3). Only with the row in: with it out the point's site is out too
+    // (the row's last site), so the bit would gate nothing.
+    if (ini_int(INI_HAND_OVER_POINTS, 1) == 2) {
+      block.core_wanted.fetch_or(CORE_HAND_OVER_POINT_2, std::memory_order_relaxed);
+      loader->log("renodx_attila64: hand-over: test key HandOverPoints=2");
+    }
     if (hand_over::state.measuring && (block.rows_applied & RowBit(ROW_CPU_PLACEMENT)) == 0) {
       loader->log("renodx_attila64: hand-over: the battle core row is not in: wait, h and other threads print -");
     }
@@ -801,15 +1534,23 @@ extern "C" __declspec(dllexport) void attila64_plugin_game_started(const LoaderA
       loader->log("renodx_attila64: site %s changed after we patched it", LABEL_WORDS[site.label]);
     }
   }
-  // The game code a written stub stands on (with none written, no code of ours runs on it): the range without our
-  // jump where its site is written, the whole range where the site was only checked. No count: a line only on a change.
+  // The game code a written stub or call site of its group stands on (with none written, no code of ours runs on it;
+  // a group that is out is not looked at): the range without our bytes where its site is written, the whole range
+  // where the site was only checked. No count: a line only on a change.
   for (const HeldRange& range : HELD_RANGES) {
-    const bool row_written = std::ranges::any_of(SITES, [&range](const Site& site) {
-      return site.row == range.row && site.kind == SITE_RAW_STUB && applied_sites[site.label].applied;
+    const bool group_written = std::ranges::any_of(SITES, [&range](const Site& site) {
+      return site.group == SITES[range.label].group && StandsOnHeldCode(site) && applied_sites[site.label].applied;
     });
-    if (!row_written || HeldRangeUnchanged(range, applied_sites[range.label].applied)) continue;
+    if (!group_written || HeldRangeUnchanged(range, applied_sites[range.label].applied)) continue;
     block.rows_changed.fetch_or(RowBit(static_cast<Row>(range.row)));
     loader->log("renodx_attila64: site %s changed after we patched it", LABEL_WORDS[range.label]);
+  }
+  // The maths kernels' pointer slots, which every call site jumps through: each still its kernel's address. Only the
+  // slots init wrote: the bytes behind them are not ours.
+  for (size_t form = 0; form < maths_slot_count; ++form) {
+    if (maths_slots[form] == reinterpret_cast<uintptr_t>(maths_kernels) + game_code::MATHS_ENTRIES[form]) continue;
+    block.rows_changed.fetch_or(RowBit(ROW_GAME_CODE));
+    loader->log("renodx_attila64: x87 maths slot %s changed after we wrote it", FORM_WORDS[form]);
   }
   // The soldier parts row's scale is applied by the model detail row's hook (hooks.hpp ModelLodEntry): with that row's
   // site changed the soldier parts row stops too.
@@ -832,7 +1573,132 @@ extern "C" __declspec(dllexport) void attila64_plugin_game_started(const LoaderA
     block.rows_changed.fetch_or(RowBit(ROW_SHADOW_MAP));
     loader->log("renodx_attila64: shadow cascades: Medium's own writes changed after we patched the counts");
   }
+  // The game code the sound guard stands beside once more, where its relay is in. Read only: with another guard's
+  // bytes there now both guards run, and a mix with buffers passes both.
+  if (sound_guard_in) {
+    if (const uint32_t differing = sound_guard::DifferingRanges(SOUND_RANGES); differing == 0) {
+      loader->log("renodx_attila64: sound guard: in, game code unchanged");
+    } else {
+      loader->log("renodx_attila64: sound guard: in, game code at %#x changed after our init (another guard; ranges "
+                  "%#x): both on",
+                  SOUND_RANGES[std::countr_zero(differing)].lo, differing);
+    }
+  }
+  if (los_placement.in) {
+    los_lanes::RecheckAtGameStart(*loader, &los_placement);
+  }
+  // The soldier pool (soldier_pool.hpp), at every start with its hook in: the hook's bytes, the game code once more
+  // after the loader's late writes, the object's first word (the game's static init has run), then the list sort that
+  // runs on this start, the game's or another mod's at the same two entries. The probe: the same records (a serial
+  // number, a key out of three values, not in key order) at two address layouts, sorted as the lists' callers sort
+  // (0x34183aa..0x34183ca); both results must be in key order, each every record once, and the two the same order
+  // of records. A sort that orders by address fails the last. Only the first start can turn the pool on; every
+  // start can turn it off. The hook stays in either way and passes every call on.
+  if (soldier_pool_site.applied) {
+    bool holds = SiteUnchanged(soldier_pool::SITE, soldier_pool_site);
+    if (!holds) {
+      loader->log("renodx_attila64: soldier pool: site %#x changed after we wrote it: not used",
+                  soldier_pool::SITE.address);
+    } else if (!soldier_pool::CheckGameCode(*loader)
+               || !battle_step::CheckCodeRanges({}, soldier_pool::OBJECT_WORDS, soldier_pool::CODE_LINE, *loader)) {
+      holds = false;
+      loader->log("renodx_attila64: soldier pool: not used after game start");
+    }
+    // A later start of a pool that is off asks the sort nothing and prints no sort line: it cannot turn the pool on.
+    holds = holds && (!soldier_pool_started || soldier_pool::review.reviewed.load(std::memory_order_relaxed));
+    constexpr std::array<uint64_t, 3> PROBE_KEYS = {0x4000000000000300, 0x0000000100000000, 0x2000080000000001};
+    for (size_t count_index = 0; holds && count_index < soldier_pool::PROBE_COUNTS.size(); ++count_index) {
+      const uint32_t count = soldier_pool::PROBE_COUNTS[count_index];
+      std::array<std::array<uint32_t, soldier_pool::PROBE_COUNTS[1]>, soldier_pool::PROBE_LAYOUTS> serials = {};
+      uint32_t failed_item = 0;
+      for (uint32_t layout = 0; holds && layout < soldier_pool::PROBE_LAYOUTS; ++layout) {
+        auto& records = soldier_pool::probe_lists.records[(count_index * soldier_pool::PROBE_LAYOUTS) + layout];
+        auto& list = soldier_pool::probe_lists.lists[(count_index * soldier_pool::PROBE_LAYOUTS) + layout];
+        records.fill(0);
+        for (uint32_t item = 0; item < count; ++item) {
+          // The first layout in list order, the second with the records' addresses reversed.
+          const uint32_t place = ((layout == 0) ? item : (count - 1 - item));
+          uint8_t* record = records.data() + (place * soldier_pool::PROBE_RECORD_STRIDE);
+          battle_step::At<uint32_t>(record, 0) = item;
+          battle_step::At<uint64_t>(record, soldier_pool::PROBE_KEY) = PROBE_KEYS[((item * 7) + 1) % PROBE_KEYS.size()];
+          list[item] = record;
+        }
+        reinterpret_cast<soldier_pool::ListSortFn>(soldier_pool::LIST_SORT)(
+            list.data(), list.data() + count, 2 * static_cast<uint64_t>(std::bit_width(count) - 1));
+        reinterpret_cast<soldier_pool::ListSortFinishFn>(soldier_pool::LIST_SORT_FINISH)(list.data(), list.data() + count);
+        std::array<bool, soldier_pool::PROBE_COUNTS[1]> seen = {};
+        uint64_t key_before = 0;
+        for (uint32_t item = 0; holds && item < count; ++item) {
+          const auto offset = static_cast<size_t>(static_cast<uint8_t*>(list[item]) - records.data());
+          // An unsigned offset: a pointer below the records is far above them.
+          holds = offset < count * soldier_pool::PROBE_RECORD_STRIDE && offset % soldier_pool::PROBE_RECORD_STRIDE == 0;
+          if (holds) {
+            const uint32_t serial = battle_step::At<uint32_t>(list[item], 0);
+            const uint64_t key = battle_step::At<uint64_t>(list[item], soldier_pool::PROBE_KEY);
+            holds = serial < count && !seen[serial] && key >= key_before;
+            if (holds) {
+              seen[serial] = true;
+              key_before = key;
+              serials[layout][item] = serial;
+            }
+          }
+          failed_item = item;
+        }
+      }
+      for (uint32_t item = 0; holds && item < count; ++item) {
+        holds = serials[0][item] == serials[1][item];
+        failed_item = item;
+      }
+      if (!holds) {
+        loader->log("renodx_attila64: soldier pool: the list sort orders by address (%u items, item %u): not used", count,
+                    failed_item);
+      }
+    }
+    if (holds) {
+      loader->log("renodx_attila64: soldier pool: list sort checked (%u / %u items, order free of addresses)",
+                  soldier_pool::PROBE_COUNTS[0], soldier_pool::PROBE_COUNTS[1]);
+    }
+    soldier_pool::review.reviewed.store(holds, std::memory_order_relaxed);
+    soldier_pool_started = true;
+  }
   loader->log("renodx_attila64: game started: %u sites unchanged", unchanged);
+  // The square root sites init wrote: each still ours, and the import's slot still the loader's. A site another
+  // writer changed runs what that writer put there, and every other part of the row is still right: a line, the row
+  // stays. With the slot moved, every written site differs from what the game would call now: the row counts as
+  // changed.
+  if (sqrt_written != 0) {
+    size_t sqrt_unchanged = 0;
+    for (const SqrtTable& table : SQRT_TABLES) {
+      for (const uint32_t address : table.sites) {
+        if (std::memcmp(reinterpret_cast<const void*>(uintptr_t{address}), table.bytes.data(), table.bytes.size())
+            == 0) {
+          ++sqrt_unchanged;
+        }
+      }
+    }
+    uintptr_t shim = 0;
+    std::memcpy(&shim, reinterpret_cast<const void*>(uintptr_t{SQRT_GOT}), sizeof(shim));
+    const bool slot_moved = shim < image_lo || shim >= image_hi;
+    if (slot_moved) {
+      block.rows_changed.fetch_or(RowBit(ROW_GAME_CODE));
+    }
+    if (slot_moved || sqrt_unchanged < sqrt_written) {
+      loader->log("renodx_attila64: game code: sqrt sites changed after we wrote them (%zu of %zu, slot %s)",
+                  sqrt_unchanged, sqrt_written, (slot_moved ? "moved" : "kept"));
+    }
+    loader->log("renodx_attila64: game started: sqrt sites %zu of %zu unchanged", sqrt_unchanged, sqrt_written);
+  }
+  // The fatigue memo's two sites as its hooks left them and the game code it stands on, once more, while its gate is
+  // set (after an "off" at init nothing of its is in to compare). A change clears the gate for good: the lookup's
+  // hook then passes every call on. No row changes with it.
+  if (fatigue_memo::state.on.load()) {
+    if (const uint32_t changed = fatigue_memo::ChangedCode({memo_site_bytes[fatigue_memo::ENTRY_TABLES_FREE].data(),
+                                                            memo_site_bytes[fatigue_memo::ENTRY_LOOKUP].data()});
+        changed != 0) {
+      fatigue_memo::state.on.store(false);
+      loader->log("renodx_attila64: fatigue memo: off at game start (game code differs at %#x)", changed);
+    }
+  }
   // The hand-over row: what stands at the game's task fetch on this loader (census pkge_census_cs D2: the 1.3.28
   // loader hooks it). Logged only; the row has no site there.
   if ((block.rows_applied & RowBit(ROW_HAND_OVER)) != 0) {

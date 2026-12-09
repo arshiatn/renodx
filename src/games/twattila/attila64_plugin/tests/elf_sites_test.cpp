@@ -9,8 +9,9 @@
 // must be refused, the shadow row's instructions, the rest pack's call, the grass and sprite rows' layout facts and
 // camera getters, each engine value's static constructor call (tweaks.h: the object, its name and its default), and
 // the built DLL's init.
-// elf_sites_test.exe <renodx_attila64.dll> <game ELF>; SKIPPED (exit 77, reported by build.ps1 as not run)
-// without the ELF or when the game's range is taken.
+// elf_sites_test.exe <renodx_attila64.dll> <game ELF> [-mutant M-SQq]; SKIPPED (exit 77, reported by build.ps1 as not
+// run) without the ELF or when the game's range is taken. -mutant M-SQq moves one square root site by a byte: the
+// sites' own check must then fail (its control, run by hand).
 
 #include <windows.h>
 
@@ -20,7 +21,10 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <cwchar>
+#include <functional>
 #include <initializer_list>
+#include <span>
 #include <string>
 #include <utility>
 #include <vector>
@@ -29,6 +33,7 @@
 #include "../hooks.hpp"
 #include "../loader_api.h"
 #include "../patcher.hpp"
+#include "../sound_guard.hpp"
 #include "../trampoline.hpp"
 #include "../tweaks.h"
 #include "../tweaks.hpp"
@@ -69,6 +74,222 @@ int wmain(int argc, wchar_t** argv) {
     std::memcpy(&word, at(address), sizeof(word));
     return word;
   };
+  // The square root sites (sites.h SQRT_CALLS, SQRT_TAIL_JUMPS): the game's file holds a call rel32 or a jmp rel32 to
+  // the import's PLT entry at each one, the entry jumps through the import's slot, each table rises and they share no
+  // address, and no site's bytes lie in game code that another part of the plugin compares or hashes.
+  {
+    constexpr uint32_t SQRT_SITE_BYTES = game_code::SQRT_CALL_BYTES.size();
+    std::vector<uint32_t> calls(SQRT_CALLS.begin(), SQRT_CALLS.end());
+    if (argc > 4 && std::wcscmp(argv[3], L"-mutant") == 0 && std::wcscmp(argv[4], L"M-SQq") == 0) {
+      ++calls.front();
+      std::printf("  mutant M-SQq is in\n");
+    }
+    const auto branches_to_entry = [&](std::span<const uint32_t> sites, uint8_t opcode) {
+      return std::ranges::all_of(sites, [&](uint32_t address) {
+        return *at(address) == opcode && address + SQRT_SITE_BYTES + word_at(address + 1) == SQRT_PLT;
+      });
+    };
+    Expect(branches_to_entry(calls, 0xe8) && branches_to_entry(SQRT_TAIL_JUMPS, 0xe9),
+           "sqrt sites: the game's file holds a call rel32 at each call site and a jmp rel32 at each tail jump, to "
+           "the import's PLT entry");
+    Expect(std::memcmp(at(SQRT_PLT), SQRT_PLT_BYTES.data(), SQRT_PLT_BYTES.size()) == 0 && SQRT_PLT_BYTES[0] == 0xff
+               && SQRT_PLT_BYTES[1] == 0x25 && SQRT_PLT + SQRT_PLT_BYTES.size() + word_at(SQRT_PLT + 2) == SQRT_GOT,
+           "sqrt sites: the PLT entry is a jmp through the import's slot");
+    const auto rises = [](std::span<const uint32_t> sites) {
+      return std::ranges::adjacent_find(sites, std::ranges::greater_equal()) == sites.end();
+    };
+    Expect(rises(SQRT_CALLS) && rises(SQRT_TAIL_JUMPS)
+               && std::ranges::none_of(SQRT_TAIL_JUMPS,
+                                       [](uint32_t address) { return std::ranges::binary_search(SQRT_CALLS, address); }),
+           "sqrt sites: each table rises and the two share no address");
+    const auto outside = [&](uint32_t lo, uint32_t hi) {
+      const auto clear = [lo, hi](uint32_t address) { return address + SQRT_SITE_BYTES <= lo || address >= hi; };
+      return std::ranges::all_of(SQRT_CALLS, clear) && std::ranges::all_of(SQRT_TAIL_JUMPS, clear);
+    };
+    bool outside_ours = true;
+    for (const battle_step::ContactRange& range : battle_step::CONTACT_RANGES) {
+      outside_ours = outside_ours && outside(range.start, range.start + range.size);
+    }
+    for (const auto& ranges : {std::span<const battle_step::CodeRange>(battle_step::CODE_RANGES),
+                               std::span<const battle_step::CodeRange>(hand_over::CODE_RANGES),
+                               std::span<const battle_step::CodeRange>(node_clears::CODE_RANGES)}) {
+      for (const battle_step::CodeRange& range : ranges) {
+        outside_ours = outside_ours && outside(range.address, range.address + range.length);
+      }
+    }
+    for (const HeldRange& range : HELD_RANGES) {
+      outside_ours = outside_ours && outside(range.lo, range.hi);
+    }
+    for (const Site& site : SITES) {
+      outside_ours = outside_ours && outside(site.address - SITE_MARGIN, site.address + site.length + SITE_MARGIN);
+    }
+    // The ranges with tables of their own: the sound guard's (sound_guard.hpp) and the grass draw's code that init
+    // and the game's start hash (hooks.hpp GRASS_DRAW_NO_LOD_BYTES). A later commit that compares or hashes game code
+    // adds its range here.
+    for (const SoundRange& range : SOUND_RANGES) {
+      outside_ours = outside_ours && outside(range.lo, range.hi);
+    }
+    const uint32_t grass_draw = SITES[LABEL_GRASS_DRAW_ENTRY].address;
+    outside_ours = outside_ours && grass_draw == 0x33f3e00 && outside(grass_draw, grass_draw + GRASS_DRAW_NO_LOD_BYTES);
+    Expect(outside_ours, "sqrt sites: none lies in a contact range, a code range, a held range, a site's window, a "
+                         "sound guard range or the grass draw's hashed code");
+    std::printf("  sqrt sites: %zu calls, %zu tail jumps\n", SQRT_CALLS.size(), SQRT_TAIL_JUMPS.size());
+  }
+  // The sound guard row's facts (sound_guard.hpp), read from the game's file.
+  {
+    constexpr uint32_t TEXT_LO = 0x40a400;  // the file's code section
+    constexpr uint32_t TEXT_HI = 0x37832b0;
+    std::vector<Site> sound_sites;
+    std::ranges::copy_if(SITES, std::back_inserter(sound_sites), [](const Site& site) { return site.row == ROW_SOUND_GUARD; });
+    // F1: every 4-byte field of the code that, as a rel32, ends at the mix: the row's five, four after a call's opcode
+    // and the first after a jmp's. F2: no such field from outside into the mix's body behind a call, jmp or jcc
+    // opcode; the mix's address as a 4-byte value (an absolute operand, or the low half of an 8-byte pointer) nowhere
+    // in the loaded file; no short jump from the 130 bytes around the mix into its body, but for byte pairs that are
+    // another instruction's operand (the `and eax, 0x1c` in front of it: 83 e0 1c).
+    std::vector<uint32_t> direct;
+    size_t into_body = 0;
+    size_t absolute = 0;
+    for (uint32_t field = TEXT_LO; field + 4 <= TEXT_HI; ++field) {
+      const uint32_t target = field + 4 + word_at(field);
+      if (target == SOUND_MIX) {
+        direct.push_back(field);
+      }
+      const bool outside_mix = field + 4 <= SOUND_MIX || field >= SOUND_MIX_END;
+      const uint8_t opcode = *at(field - 1);
+      if (outside_mix && target > SOUND_MIX && target < SOUND_MIX_END
+          && (opcode == 0xe8 || opcode == 0xe9 || (*at(field - 2) == 0x0f && (opcode & 0xf0) == 0x80))) {
+        ++into_body;
+      }
+    }
+    for (uintptr_t address = GAME_LO; address + 4 <= image.end; ++address) {
+      absolute += (word_at(address) == SOUND_MIX) ? 1 : 0;
+    }
+    size_t short_jumps = 0;
+    for (uint32_t opcode_at = SOUND_MIX - 130; opcode_at < SOUND_MIX_END + 130; ++opcode_at) {
+      if (opcode_at >= SOUND_MIX && opcode_at < SOUND_MIX_END) continue;
+      const uint8_t opcode = *at(opcode_at);
+      const uint32_t target = opcode_at + 2 + static_cast<int8_t>(*at(opcode_at + 1));
+      if (((opcode & 0xf0) == 0x70 || opcode == 0xeb || (opcode >= 0xe0 && opcode <= 0xe3)) && target > SOUND_MIX
+          && target < SOUND_MIX_END && *at(opcode_at - 1) != 0x83) {
+        ++short_jumps;
+      }
+    }
+    bool five_direct = direct.size() == sound_sites.size() && sound_sites.size() == 5;
+    for (size_t index = 0; index < sound_sites.size() && five_direct; ++index) {
+      five_direct = direct[index] == sound_sites[index].address
+                    && *at(direct[index] - 1) == ((index == 0) ? 0xe9 : 0xe8);
+    }
+    Expect(five_direct, "sound, F1: exactly five direct references to the mix, the row's sites: one jmp, four calls");
+    Expect(into_body == 0 && absolute == 0 && short_jumps == 0,
+           "sound, F2: no branch from outside into the mix's body and its address nowhere as a value");
+    // F3: each range's FNV-1a 64 without its field, from this test's own loop; the mix's is the design critic's own
+    // number. F3b: a caller range ends with its field and starts more than a window's margin before it. (That each
+    // starts at an instruction boundary is the generator's check, which decodes the function.)
+    bool hashes = SOUND_RANGES.size() == 6 && SOUND_RANGES[0].hash == 0xef1978cfac273d70 && SOUND_RANGES[0].lo == SOUND_MIX
+                  && SOUND_RANGES[0].hi == SOUND_MIX_END && SOUND_RANGES[0].field == SOUND_MIX_END;
+    for (size_t index = 0; index < SOUND_RANGES.size(); ++index) {
+      const SoundRange& range = SOUND_RANGES[index];
+      uint64_t hash = 0xcbf29ce484222325;
+      for (uint32_t address = range.lo; address < range.hi; ++address) {
+        if (address >= range.field && address < range.field + sizeof(uint32_t)) continue;
+        hash = (hash ^ *at(address)) * 0x100000001b3;
+      }
+      hashes = hashes && hash == range.hash
+               && (index == 0
+                   || (range.field == sound_sites[index - 1].address && range.hi == range.field + sizeof(uint32_t)
+                       && range.field - range.lo > SITE_MARGIN));
+    }
+    Expect(hashes && sound_guard::DifferingRanges(SOUND_RANGES) == 0,
+           "sound, F3: the six ranges hash as sites.h says, each caller range ends with its field and starts outside "
+           "its window");
+    // F4: the mix writes xmm2, rdx, rax and the flags before its first branch (xorps xmm2, xmm2; mov edx, edx;
+    // lea rax, [rdi + rdx*4]; ucomiss xmm1, xmm2; jp), so on every path. With both gains zero it returns without
+    // touching a buffer (0x36ff910 jne; 0x36ff912 ret).
+    constexpr std::array<uint8_t, 13> MIX_HEAD = {0x0f, 0x57, 0xd2, 0x89, 0xd2, 0x48, 0x8d, 0x04, 0x97, 0x0f, 0x2e, 0xca, 0x7a};
+    constexpr std::array<uint8_t, 4> MIX_ZERO_GAINS = {0x75, 0xa3, 0xf3, 0xc3};
+    Expect(std::memcmp(at(SOUND_MIX), MIX_HEAD.data(), MIX_HEAD.size()) == 0
+               && std::memcmp(at(0x36ff910), MIX_ZERO_GAINS.data(), MIX_ZERO_GAINS.size()) == 0,
+           "sound, F4: the mix writes xmm2, rdx, rax and the flags before its first branch, and returns early for zero "
+           "gains");
+    // F5: the mix's 16-byte scratch (0x527c760): on each of its two paths four float stores, then the one load. And
+    // every rip-relative operand of the code that points into the scratch (the mix's ten and five each of the three
+    // functions behind it): in the code's order always four movss stores that cover the four floats, then one movaps
+    // load of all 16 bytes, so no one reads a value the skipped mix would have left. The one field of the code that
+    // only looks like such an operand is named. An operand with an immediate behind its disp32 (the store of a
+    // constant: 1, 2 or 4 bytes) counts from the immediate's end: no other field points into the scratch that way.
+    // Not scanned: an absolute address of the scratch (F2 scans the mix's own; 64-bit code reaches data rip-relative).
+    constexpr uint32_t SCRATCH = 0x527c760;
+    constexpr uint32_t SCRATCH_USERS_END = 0x36ffc17;  // behind the last load
+    constexpr uint32_t NO_OPERAND = 0x13d061e;         // shr rdx, 3 (48 c1 ea 03)
+    uint32_t scratch_stores = 0;
+    uint32_t scratch_loads = 0;
+    uint32_t stored_floats = 0;
+    bool scratch_users_known = *at(NO_OPERAND) == 0x48 && *at(NO_OPERAND + 1) == 0xc1;
+    for (uint32_t field = TEXT_LO; field + 4 <= TEXT_HI; ++field) {
+      const uint32_t target = field + 4 + word_at(field);
+      if (field == NO_OPERAND) continue;
+      if (target < SCRATCH || target >= SCRATCH + 16) {
+        for (const uint32_t immediate_bytes : {1u, 2u, 4u}) {
+          scratch_users_known = scratch_users_known && target + immediate_bytes - SCRATCH >= 16;
+        }
+        continue;
+      }
+      // A disp32 behind a modrm byte without a base register.
+      scratch_users_known = scratch_users_known && field >= SOUND_MIX && field + 4 <= SCRATCH_USERS_END
+                            && (*at(field - 1) & 0xc7) == 0x05;
+      if (*at(field - 4) == 0xf3 && *at(field - 3) == 0x0f && *at(field - 2) == 0x11) {
+        ++scratch_stores;
+        stored_floats |= 1u << ((target - SCRATCH) / sizeof(float));
+        scratch_users_known = scratch_users_known && (target - SCRATCH) % sizeof(float) == 0;
+      } else if (*at(field - 3) == 0x0f && *at(field - 2) == 0x28) {
+        ++scratch_loads;
+        scratch_users_known = scratch_users_known && target == SCRATCH && stored_floats == 0b1111;
+        stored_floats = 0;
+      } else {
+        scratch_users_known = false;
+      }
+    }
+    Expect(scratch_users_known && scratch_stores == 20 && scratch_loads == 5 && stored_floats == 0,
+           "sound, F5: the code's 25 operands into the scratch are five runs of four float stores and one load, all in "
+           "the mix and the three functions behind it");
+    const auto rip_target = [&](uint32_t instruction, uint32_t length) {
+      return instruction + length + word_at(instruction + length - 4);
+    };
+    bool scratch_written_first = true;
+    for (const auto& path : {std::array<uint32_t, 5>{0x36ff817, 0x36ff82f, 0x36ff852, 0x36ff85a, 0x36ff862},
+                             std::array<uint32_t, 5>{0x36ff8b9, 0x36ff8c1, 0x36ff8c9, 0x36ff8d1, 0x36ff8d9}}) {
+      uint32_t stored = 0;
+      for (size_t store = 0; store < 4; ++store) {
+        // movss dword ptr [rip + disp32], xmm: f3 0f 11 /r
+        scratch_written_first = scratch_written_first && *at(path[store]) == 0xf3 && *at(path[store] + 2) == 0x11;
+        stored |= 1u << ((rip_target(path[store], 8) - SCRATCH) / sizeof(float));
+      }
+      // movaps xmm2, xmmword ptr [rip + disp32]: 0f 28 15
+      scratch_written_first = scratch_written_first && stored == 0b1111 && *at(path[4]) == 0x0f && *at(path[4] + 1) == 0x28
+                              && rip_target(path[4], 7) == SCRATCH;
+    }
+    Expect(scratch_written_first, "sound, F5: each path of the mix stores its scratch's four floats before it loads them");
+    // F6: the tail-call site's function moves its arguments, computes the step and jumps: no push, no rsp change.
+    constexpr std::array<uint8_t, 34> TAIL_FUNCTION = {0x48, 0x89, 0xf7, 0x48, 0x89, 0xd6, 0x0f, 0xb7, 0xd1, 0xf3, 0x0f, 0x2a,
+                                                       0xda, 0xf3, 0x0f, 0x5c, 0xc8, 0xf3, 0x0f, 0x10, 0x15, 0x87, 0xc6, 0x08,
+                                                       0x00, 0xf3, 0x0f, 0x5e, 0xd3, 0xf3, 0x0f, 0x59, 0xca, 0xe9};
+    Expect(SOUND_RANGES[1].lo + TAIL_FUNCTION.size() == sound_sites[0].address
+               && std::memcmp(at(SOUND_RANGES[1].lo), TAIL_FUNCTION.data(), TAIL_FUNCTION.size()) == 0,
+           "sound, F6: the tail-call site's function is register moves, the step and the jmp, with no stack change");
+    // F7: the voice-to-bus step forms both pointers as base + (16-bit frame count) x (4 x channel): a null base at
+    // 1024 frames stays below 64 KB for 16 channels (15 x 4096 = 61440). movzx edi, word [rbp + 0x10] ...
+    // movzx esi, word [rbx + 0x58]; lea rax, [r12*4]; ...; imul rdi, rax; add rdi, [rbp]; imul rsi, rax;
+    // add rsi, [rbx + 0x48]; call.
+    constexpr std::array<uint8_t, 4> FRAMES_SOURCE = {0x0f, 0xb7, 0x7d, 0x10};
+    constexpr std::array<uint8_t, 12> FRAMES_DESTINATION = {0x0f, 0xb7, 0x73, 0x58, 0x4a, 0x8d, 0x04, 0xa5, 0x00, 0x00, 0x00, 0x00};
+    constexpr std::array<uint8_t, 17> POINTERS = {0x48, 0x0f, 0xaf, 0xf8, 0x48, 0x03, 0x7d, 0x00, 0x48,
+                                                  0x0f, 0xaf, 0xf0, 0x48, 0x03, 0x73, 0x48, 0xe8};
+    Expect(std::memcmp(at(SOUND_RANGES[2].lo), FRAMES_SOURCE.data(), FRAMES_SOURCE.size()) == 0
+               && std::memcmp(at(0x36fbb18), FRAMES_DESTINATION.data(), FRAMES_DESTINATION.size()) == 0
+               && std::memcmp(at(0x36fbb2c), POINTERS.data(), POINTERS.size()) == 0
+               && 0x36fbb2c + POINTERS.size() == sound_sites[1].address && 15 * 4 * 1024 < sound_guard::NULL_PARTITION_END,
+           "sound, F7: the voice-to-bus step's pointers are base + 16-bit frames x 4 x channel");
+  }
   for (const Site& site : SITES) {
     std::printf("  site %s %#x\n", LABEL_WORDS[site.label], site.address);
     Expect(CheckSite(site, FOREIGN).refusal == REFUSAL_NONE, "the site's window is the game's");
@@ -107,6 +328,109 @@ int wmain(int argc, wchar_t** argv) {
                  && std::memcmp(at(site.address), other.data(), site.length) == 0,
              "the fake loader writes the patch site, snapshot matches");
       Expect(RevertPatch(api, site, &applied) && CheckSite(site, FOREIGN).refusal == REFUSAL_NONE, "the patch site put back");
+      continue;
+    }
+    if (site.kind == SITE_CALL) {
+      // The whole window in the game file, byte by byte (no decoder): fld dword [rsp + d] is d9 /0, fstp d9 /3,
+      // fild word [rsp + d] df /0, each with an 8- or 32-bit offset; fpatan d9 f3, fsincos d9 fb. The table's words
+      // are those offsets in the kernel's order, its end the window's. The call-only form sort_result: the 8-byte
+      // load of [rsp + SORT_RESULT_SLOT] into xmm2, then a float load into xmm0 and one into xmm1 from one base. The
+      // call-only form pb_ent: the two 16-byte loads of [r14 + 0x10] and [r14 + 0x20] into xmm0 and xmm1, all written.
+      const CallSite& call = *std::ranges::find(CALL_SITES, site.label, &CallSite::label);
+      const HeldRange& range = *std::ranges::find(HELD_RANGES, site.label, &HeldRange::label);
+      uint32_t cursor = site.address;
+      constexpr int32_t NO_SLOT = INT32_MIN;
+      const auto slot = [&](uint8_t reg_field, uint8_t first = 0xd9) {
+        const uint8_t modrm = *at(cursor + 1);
+        const uint8_t offset_kind = modrm >> 6;
+        if (*at(cursor) != first || (offset_kind != 1 && offset_kind != 2) || ((modrm >> 3) & 7) != reg_field
+            || (modrm & 7) != 4 || *at(cursor + 2) != 0x24) {
+          return NO_SLOT;
+        }
+        const int32_t offset =
+            ((offset_kind == 1) ? int32_t{static_cast<int8_t>(*at(cursor + 3))} : static_cast<int32_t>(word_at(cursor + 3)));
+        cursor += ((offset_kind == 1) ? 4 : 7);
+        return offset;
+      };
+      const auto opcode = [&](uint8_t second) {
+        const bool found = *at(cursor) == 0xd9 && *at(cursor + 1) == second;
+        cursor += 2;
+        return found;
+      };
+      constexpr uint8_t FLD = 0;
+      constexpr uint8_t FSTP = 3;
+      bool shape = false;
+      // A maths form's site: the call, the jmp short and its words. A call-only form's: its instructions' bytes.
+      size_t written_bytes = 8 + (2 * size_t{call.word_count});
+      if (call.form == FORM_ATAN2 || call.form == FORM_ATAN_I16) {
+        const int32_t y = slot(FLD);
+        const int32_t x = ((call.form == FORM_ATAN2) ? slot(FLD) : slot(FLD, 0xdf));
+        const bool fpatan = opcode(0xf3);
+        const int32_t result = slot(FSTP);
+        shape = fpatan && call.word_count == 2 && y == call.words[0] && x == call.words[1] && result == y;
+      } else if (call.form == FORM_SIN) {
+        const int32_t in = slot(FLD);
+        const bool fsin = opcode(0xfe);
+        const int32_t result = slot(FSTP);
+        shape = fsin && call.word_count == 1 && in == call.words[0] && result == in;
+      } else if (call.form == FORM_PB_ENT) {
+        constexpr std::array<uint8_t, 10> ENTRY_LOADS = {0x41, 0x0f, 0x10, 0x46, 0x10, 0x41, 0x0f, 0x10, 0x4e, 0x20};
+        shape = std::memcmp(at(cursor), ENTRY_LOADS.data(), ENTRY_LOADS.size()) == 0 && call.word_count == 0;
+        cursor += ENTRY_LOADS.size();
+        written_bytes = ENTRY_LOADS.size();
+      } else if (call.form == FORM_SORT_RESULT) {
+        constexpr std::array<uint8_t, 6> RESULT_LOAD = {0xf3, 0x0f, 0x7e, 0x54, 0x24, SORT_RESULT_SLOT};
+        const bool result_load = std::memcmp(at(cursor), RESULT_LOAD.data(), RESULT_LOAD.size()) == 0;
+        cursor += RESULT_LOAD.size();
+        written_bytes = RESULT_LOAD.size();
+        // movss xmmN, dword [base + d]: f3, no REX prefix or one with B alone, 0f 10, an 8- or 32-bit offset, and a
+        // SIB byte without an index when the base's low bits are 4. The base register's number, else NO_SLOT.
+        const auto float_load = [&](uint8_t xmm) {
+          const uint8_t rex = (((*at(cursor + 1) & 0xf0) == 0x40) ? *at(cursor + 1) : uint8_t{0});
+          const uint32_t opcode_at = cursor + ((rex != 0) ? 2 : 1);
+          const uint8_t modrm = *at(opcode_at + 2);
+          const uint8_t offset_kind = modrm >> 6;
+          const bool sib = (modrm & 7) == 4;
+          if (*at(cursor) != 0xf3 || (rex & 0x0e) != 0 || *at(opcode_at) != 0x0f || *at(opcode_at + 1) != 0x10
+              || (offset_kind != 1 && offset_kind != 2) || ((modrm >> 3) & 7) != xmm
+              || (sib && *at(opcode_at + 3) != 0x24)) {
+            return NO_SLOT;
+          }
+          cursor = opcode_at + 3 + (sib ? 1 : 0) + ((offset_kind == 1) ? 1 : 4);
+          return int32_t{(modrm & 7) | ((rex & 1) << 3)};
+        };
+        const int32_t first_base = float_load(0);
+        const int32_t second_base = float_load(1);
+        shape = result_load && first_base != NO_SLOT && first_base == second_base && call.word_count == 0;
+      } else {
+        const int32_t in = slot(FLD);
+        const bool fsincos = opcode(0xfb);
+        const int32_t cos = slot(FSTP);
+        const int32_t sin = slot(FSTP);
+        shape = call.form == FORM_SINCOS && fsincos && call.word_count == 3 && in == call.words[0]
+                && cos == call.words[1] && sin == call.words[2];
+      }
+      Expect(shape && cursor == call.window_end && site.length == written_bytes && site.row == ROW_GAME_CODE,
+             "the call site's window is the form's instructions on the table's slots, ending at the table's end");
+      Expect(range.lo == site.address && range.hi == call.window_end && range.row == site.row
+                 && HeldRangeUnchanged(range, false) && HeldRangeUnchanged(range, true),
+             "the call site's held range is its whole window, with the game's bytes");
+      // Any other bytes do for the write and its way back; the rest of the window is then held as the game's.
+      std::array<uint8_t, SITE_MAX_LENGTH> other = {};
+      for (size_t index = 0; index < site.length; ++index) {
+        other[index] = static_cast<uint8_t>(~site.window[SITE_MARGIN + index]);
+      }
+      Expect(ApplyPatch(api, site, other.data(), &applied) == REFUSAL_NONE && SiteUnchanged(site, applied)
+                 && HeldRangeUnchanged(range, true) && !HeldRangeUnchanged(range, false),
+             "the fake loader writes the call site, snapshot matches, the window behind it is held");
+      if (range.hi != site.address + site.length) {
+        *at(range.hi - 1) ^= 1;
+        Expect(!HeldRangeUnchanged(range, true), "control: one byte changed in the window behind the written bytes");
+        *at(range.hi - 1) ^= 1;
+      }
+      Expect(RevertPatch(api, site, &applied) && CheckSite(site, FOREIGN).refusal == REFUSAL_NONE
+                 && HeldRangeUnchanged(range, false),
+             "the call site put back");
       continue;
     }
     if (site.kind == SITE_CHECK) {
@@ -285,6 +609,21 @@ int wmain(int argc, wchar_t** argv) {
            {0xa56725, {0x48, 0x89, 0xd3}, "sprite: the reader of the alive bit keeps the soldier's record (rdx) in rbx"},
            {0xa56786, {0xf6, 0x83, 0x1c, 0x01, 0x00, 0x00, 0x01, 0x75, 0x3a, 0xf3, 0x0f, 0x10, 0x8b, 0x18, 0x01, 0x00, 0x00},
             "sprite: only with bit 0 of the flags byte clear it reads the record's float at +0x118"},
+           {0xa56797, {0xf3, 0x0f, 0x5e, 0x0d, 0x7d, 0x1e, 0x43, 0x04},
+            "sprite: it divides that float by the game constant at 0x4e8861c (0xa5679f + 0x4431e7d)"},
+           // Where bit 0 comes from: the battle entity's alive byte, copied on through the record's display nodes.
+           {0x801861, {0xc6, 0x83, 0xf9, 0x00, 0x00, 0x00, 0x01},
+            "sprite: a new battle entity starts with its alive byte (+0xf9) set"},
+           {0x792407, {0xc6, 0x83, 0xf9, 0x00, 0x00, 0x00, 0x00}, "sprite: the death path clears that byte"},
+           {0xe4d210, {0xc6, 0x83, 0xf9, 0x00, 0x00, 0x00, 0x00}, "sprite: a second death path clears it too"},
+           {0xa8837e, {0x44, 0x8a, 0xb5, 0xf9, 0x00, 0x00, 0x00},
+            "sprite: each per-soldier update reads the entity's byte"},
+           {0xa887e0, {0x8a, 0x5c, 0x24, 0x17, 0x88, 0x9c, 0x0d, 0x80, 0x00, 0x00, 0x00},
+            "sprite: and stores it in the record's newest display node (+0x28; nodes 0x2c apart from +0x58)"},
+           {0xac3599, {0x88, 0x47, 0x28}, "sprite: the node read for a draw carries the byte at +0x28"},
+           {0xa502df, {0x8a, 0x8c, 0x24, 0xf8, 0x03, 0x00, 0x00, 0x41, 0x8a, 0x85, 0x1c, 0x01, 0x00,
+                       0x00, 0x24, 0xfe, 0x08, 0xc8, 0x41, 0x88, 0x85, 0x1c, 0x01, 0x00, 0x00},
+            "sprite: every draw copies that byte into bit 0 of the flags byte (+0x11c)"},
            // The parallel effects row: the bytes the loader checks before it hooks its five guards, and each
            // instruction of the walk and of the per-type update whose number sites.h holds.
            {0x34e0130, {0x8b, 0x47, 0x14, 0x85, 0xc0}, "effects: the pool take's first bytes"},
@@ -423,14 +762,19 @@ int wmain(int argc, wchar_t** argv) {
                     == ((uint32_t{ENGINE_NOT_USED_YET} << ENGINE_STEP_SHIFT) | (uint32_t{ENGINE_NOT_USED_YET} << ENGINE_SPLIT_SHIFT)
                         | HAND_OVER_OFF),
          "contact split: init and the game's start find the code that was read");
-  Expect(!Logged("hand-over: game code differs") && Logged("renodx_attila64: site HANDOVER_POINT_1 0x574c7f: applied"),
-         "hand-over: init and the game's start find the code that was read, the point's stub is in on the game's bytes");
+  Expect(!Logged("hand-over: game code differs") && Logged("renodx_attila64: site HANDOVER_POINT_1 0x574c7f: applied")
+             && Logged("renodx_attila64: site HANDOVER_POINT_2 0x574c8c: applied"),
+         "hand-over: init and the game's start find the code that was read, both points' stubs are in on the game's "
+         "bytes");
   std::printf("  code near the game: %#zx bytes\n", near_code_used - near_code_before);
   Expect(near_code_used - near_code_before <= LOADER_NEAR_CODE_BYTES - LOADER_OWN_NEAR_CODE_BYTES,
          "dll: one game run's code near the game, the game code row's too, fits the loader's page");
   // The same figure from the tables (a later hook or mid-function site needs no edit here): the loader's block for
   // each hook, each mid-function site's stub, no gap behind them, then the game code row's stubs and the sprite
-  // shadows row's guards, each with its alignment slack. It holds only with every row in.
+  // shadows row's guards, each with its alignment slack, then the x87 maths sites' pointer slots: one whole 64-byte
+  // line with its slack (main.cpp's request while the page has room for it), then the soldier pool's hook (a step of
+  // its own behind the game code row, outside SITES). It holds only with every row in.
+  constexpr size_t MATHS_SLOTS_REQUEST = 63 + 64;
   constexpr size_t NEAR_CODE_BEFORE_STUBS = [] {
     size_t bytes = 0;
     for (const Site& site : SITES) {
@@ -454,9 +798,11 @@ int wmain(int argc, wchar_t** argv) {
   Expect(plugin.block != nullptr && plugin.block->rows_applied == EVERY_ROW
              && near_code_used - near_code_before
                     == NEAR_CODE_BEFORE_STUBS + (game_code::BLOCK_ALIGNMENT - 1) + game_code::LAYOUT.bytes
-                           + (game_code::BLOCK_ALIGNMENT - 1) + game_code::SHADOW_GUARDS.size(),
+                           + (game_code::BLOCK_ALIGNMENT - 1) + game_code::SHADOW_GUARDS.size() + MATHS_SLOTS_REQUEST
+                           + LOADER_HOOK_BYTES + sound_guard::RELAY.size(),
          "dll: with every row in, one game run's code near the game is each hook's block, each mid-function stub, the "
-         "game code row's stubs with no gap and the sprite shadows row's guards");
+         "game code row's stubs with no gap, the sprite shadows row's guards, the maths sites' pointer slots, the "
+         "soldier pool's hook and the sound guard's relay");
   // The game code row's stubs, from where its first written site jumps to: a gap past the plugin's first block.
   const Site& stub_site =
       *std::ranges::find_if(SITES, [](const Site& site) { return !game_code::STUBS[site.label].code.empty(); });
@@ -574,36 +920,60 @@ int wmain(int argc, wchar_t** argv) {
     Expect(dead_scaled, "sprite run: a dead soldier's distance x its scale, with the cap and alone; a living one's not");
   }
 
-  // The hand-over point in the game's own code, with the DLL's stub and handler: the only run of the DLL's own stub at
-  // the point, so the proof of the gate word and mask the DLL gave it. A bed enters at the site with r14 = a scene
-  // whose qword at +8 points at an object whose first qword is a marker; the 6-byte instruction after the site is
-  // replaced by a jump back to the bed (nothing is put back: the next case maps the game file again). The site's two
-  // instructions leave the object in rdi and the marker in rax, whatever the gate says.
-  constexpr Site POINT_SITE = SITES[LABEL_HANDOVER_POINT_1];
-  constexpr uintptr_t POINT_LEAVE = uintptr_t{POINT_SITE.address} + POINT_SITE.length;
-  auto* point_bed = static_cast<uint8_t*>(api.code_near_game(MID_BED_CAPACITY));
-  protection = 0;
-  Expect(plugin.block != nullptr && point_bed != nullptr
-             && VirtualProtect(at(POINT_LEAVE), 5, PAGE_EXECUTE_READWRITE, &protection) != FALSE,
-         "point run: the bed's memory, the game's code executable");
-  if (plugin.block != nullptr && point_bed != nullptr && protection != 0) {
+  // The hand-over row's two points in the game's own code, with the DLL's stubs and handlers: the only run of the
+  // DLL's own stubs at the points, so the proof of the gate word and mask the DLL gave each. A bed enters at the site
+  // with r14 = a scene; the instruction after the site is replaced by a jump back to the bed (nothing is put back: the
+  // next case maps the game file again; the first point's jump back lies in front of the second point's site, which
+  // holds the DLL's jump by then). The site's two instructions run whatever the gate says:
+  // - the first point's leave the scene's object (its qword at +8) in rdi and that object's first qword in rax;
+  // - the second point's leave the scene's object at +0x10 in rax and that object's qword at +0xb8 in rcx.
+  std::array<uint64_t, 0x18> point_object = {};
+  point_object.front() = 0x0123456789abcdef;
+  point_object.back() = 0xfedcba9876543210;
+  static_assert((point_object.size() - 1) * sizeof(uint64_t) == 0xb8);
+  const auto point_object_address = reinterpret_cast<uintptr_t>(point_object.data());
+  const std::array<uint64_t, 3> point_scene = {0, point_object_address, point_object_address};
+  struct PointRun {
+    SiteLabel label = LABEL_COUNT;
+    uint32_t bit = 0;  // the point's own bit of core_wanted
+    // The two registers the site's instructions load, by number, and what they hold after them.
+    std::array<size_t, 2> loaded = {};
+    std::array<uint64_t, 2> values = {};
+  };
+  for (const PointRun& run :
+       {PointRun{.label = LABEL_HANDOVER_POINT_1,
+                 .bit = CORE_HAND_OVER_POINT,
+                 .loaded = {7, 0},
+                 .values = {point_object_address, point_object.front()}},
+        PointRun{.label = LABEL_HANDOVER_POINT_2,
+                 .bit = CORE_HAND_OVER_POINT_2,
+                 .loaded = {0, 1},
+                 .values = {point_object_address, point_object.back()}}}) {
+    const Site& point_site = SITES[run.label];
+    const uintptr_t point_leave = uintptr_t{point_site.address} + point_site.length;
+    auto* point_bed = static_cast<uint8_t*>(api.code_near_game(MID_BED_CAPACITY));
+    // Each check's name with the point's site in front.
+    const auto named = [&](const char* what) { return std::string(LABEL_WORDS[run.label]) + " run: " + what; };
+    protection = 0;
+    Expect(plugin.block != nullptr && point_bed != nullptr
+               && VirtualProtect(at(point_leave), 5, PAGE_EXECUTE_READWRITE, &protection) != FALSE,
+           named("the bed's memory, the game's code executable").c_str());
+    if (plugin.block == nullptr || point_bed == nullptr || protection == 0) continue;
     uintptr_t capture = 0;
-    WriteMidBed(point_bed, {}, POINT_SITE.address, 0x100, 0, {}, &capture);
-    const auto back = static_cast<uint32_t>(capture - (POINT_LEAVE + 5));
-    *at(POINT_LEAVE) = 0xe9;
-    std::memcpy(at(POINT_LEAVE + 1), &back, sizeof(back));
-    FlushInstructionCache(GetCurrentProcess(), at(POINT_LEAVE), 5);
+    WriteMidBed(point_bed, {}, point_site.address, 0x100, 0, {}, &capture);
+    const auto back = static_cast<uint32_t>(capture - (point_leave + 5));
+    *at(point_leave) = 0xe9;
+    std::memcpy(at(point_leave + 1), &back, sizeof(back));
+    FlushInstructionCache(GetCurrentProcess(), at(point_leave), 5);
 
-    const std::array<uint64_t, 1> object = {0x0123456789abcdef};
-    const std::array<uint64_t, 2> scene = {0, reinterpret_cast<uintptr_t>(object.data())};
-    // One pass of the site: true when rdi and rax hold the site's result and every other register, the flags (all six
-    // status flags set going in) and the red zone are as they went in.
+    // One pass of the site: true when the two loaded registers hold the site's result and every other register, the
+    // flags (all six status flags set going in) and the red zone are as they went in.
     const auto point_once = [&] {
       Registers in;
       for (size_t number = 0; number < in.gpr.size(); ++number) {
         in.gpr[number] = 0x0101010101010101 * (number + 1);
       }
-      in.gpr[14] = reinterpret_cast<uintptr_t>(scene.data());
+      in.gpr[14] = reinterpret_cast<uintptr_t>(point_scene.data());
       in.flags = 0x202 | 0x8d5;
       for (size_t number = 0; number < in.xmm.size(); ++number) {
         in.xmm[number].fill(static_cast<uint8_t>(0x30 + number));
@@ -611,33 +981,35 @@ int wmain(int argc, wchar_t** argv) {
       Registers out;
       reinterpret_cast<MidBed>(point_bed)(&in, &out);
       Registers kept = in;
-      kept.gpr[0] = object[0];
-      kept.gpr[7] = reinterpret_cast<uintptr_t>(object.data());
+      kept.gpr[run.loaded[0]] = run.values[0];
+      kept.gpr[run.loaded[1]] = run.values[1];
       kept.gpr[4] = out.gpr[4];  // rsp: the bed's own
       kept.red_zone.fill(in.gpr[7]);
       return out == kept;
     };
-    const auto first_calls = [] {
+    const auto first_calls = [&] {
+      const std::string first_call = std::string("renodx_attila64: ") + LABEL_WORDS[run.label] + ": first call";
       const std::shared_lock lock(log_mutex);
-      return std::ranges::count_if(log_lines, [](const std::string& line) {
-        return line.find("renodx_attila64: HANDOVER_POINT_1: first call") != std::string::npos;
-      });
+      return std::ranges::count_if(
+          log_lines, [&](const std::string& line) { return line.find(first_call) != std::string::npos; });
     };
     Block* shared = plugin.block;
     Expect(point_once() && first_calls() == 0,
-           "point run: the default start, the gate closed: the game's two instructions, no call of the handler");
+           named("the default start, the gate closed: the game's two instructions, no call of the handler").c_str());
     const uint32_t scales_before = shared->scales_active.exchange(~0u);
-    const uint32_t wanted_before = shared->core_wanted.exchange(~CORE_HAND_OVER_POINT);
+    const uint32_t wanted_before = shared->core_wanted.exchange(~run.bit);
     Expect(point_once() && first_calls() == 0,
-           "point run: every scale bit and every other bit of core_wanted do not open the gate");
+           named("every scale bit and every other bit of core_wanted (the other point's too) do not open the gate")
+               .c_str());
     shared->scales_active.store(scales_before);
-    shared->core_wanted.store(wanted_before | CORE_HAND_OVER_POINT);
+    shared->core_wanted.store(wanted_before | run.bit);
     Expect(point_once() && point_once() && first_calls() == 1,
-           "point run: the row's switch opens the gate: the DLL's handler runs (its first-call line, once) and the "
-           "site's result is the same");
+           named("the point's own bit opens the gate: the DLL's handler runs (its first-call line, once) and the "
+                 "site's result is the same")
+               .c_str());
     shared->core_wanted.store(wanted_before);
-    Expect((wanted_before & CORE_HAND_OVER_POINT) == 0 && point_once() && first_calls() == 1,
-           "point run: the switch off again closes the gate");
+    Expect((wanted_before & run.bit) == 0 && point_once() && first_calls() == 1,
+           named("the bit clear again closes the gate").c_str());
   }
 
   // The engine rows at the game's start, each case on another copy of the DLL (its own module and globals, in its own
@@ -750,6 +1122,27 @@ int wmain(int argc, wchar_t** argv) {
              "engine rows: a row off for a changed site stays off at its hook's next call");
     }
   }
+  // The same for the hand-over row's second point alone: its row off, the other engine rows as they were.
+  {
+    const Plugin late_point_copy = copy_on_the_game_again(L"site_changed_case_2");
+    Expect(late_point_copy.init != nullptr && late_point_copy.init(&api) == 0, "engine rows: a copy's init");
+    if (late_point_copy.init != nullptr) {
+      {
+        const std::scoped_lock lock(log_mutex);
+        log_lines.clear();
+      }
+      *at(SITES[LABEL_HANDOVER_POINT_2].address + 1) ^= 1;
+      late_point_copy.game_started(&api);
+      Expect(ROW_HAND_OVER == 16 && late_point_copy.block->rows_changed.load() == RowBit(ROW_HAND_OVER)
+                 && late_point_copy.block->engine_status.load()
+                        == ((uint32_t{ENGINE_NOT_USED_YET} << ENGINE_STEP_SHIFT)
+                            | (uint32_t{ENGINE_NOT_USED_YET} << ENGINE_SPLIT_SHIFT) | HAND_OVER_DIFFERS)
+                 && Logged("renodx_attila64: site HANDOVER_POINT_2 changed after we patched it")
+                 && !Logged("HANDOVER_POINT_1 changed") && !Logged("hand-over: game code differs"),
+             "hand-over: the second point's site changed after init turns the row off at the game's start, without a "
+             "code line");
+    }
+  }
   // The contact split's pin: a byte inside one of the other mod's windows (the first one's, and the fifth's in another
   // function) is neither the game's nor that mod's known byte. Changed before the copy's init, or between its init and
   // its game start: the row's lane says another mod, with one line per window; the battle step's lane is its own.
@@ -781,13 +1174,56 @@ int wmain(int argc, wchar_t** argv) {
                          | HAND_OVER_OFF)
                  && Logged("renodx_attila64: contact split: off (another mod changed the game code at 0x773ba6: hash 0x")
                  && Logged("renodx_attila64: contact split: off (another mod changed the game code at 0x78c91d: hash 0x")
-                 && Logged("is not one this plugin checked (the game's, PerfFix 7.5's or 7.7.1's))") && !Logged("game code differs"),
+                 && Logged("is not one this plugin checked (the game's, PerfFix 7.5's or 7.7.1's))")
+                 // No row's own "game code differs" line (the soldier pool's is its unbuilt object's: fake_loader.hpp).
+                 && !Logged("battle step: game code differs") && !Logged("contact split: off (game code differs")
+                 && !Logged("hand-over: game code differs") && !Logged("node clears: game code differs"),
              "pin: a changed window gives the lane 'another mod' and each window's line, at init and at the game's start");
       std::array<uint8_t, 0x20> dummy_manager = {};
       pinned.block->core_wanted.fetch_or(CORE_SPLIT);
       reinterpret_cast<PairsFn>(engine_ways_in()[1])(dummy_manager.data());
       Expect(((pinned.block->engine_status.load() >> ENGINE_SPLIT_SHIFT) & ENGINE_LANE_MASK) == ENGINE_OTHER_MOD,
              "pin: the row stays off for another mod at its hook's next call, switched on or not");
+    }
+  }
+
+  // A call site the loader refuses is out alone (its group, R-1596), on the game file: its contact mask keeps the
+  // game's value while the other call sites' masks hold their written bytes' hashes, and the contact split's code
+  // check passes with that mix, at init and at the game's start. The pin cases above are this one's control.
+  {
+    const auto masked = [](const CallSite& call) {
+      return std::ranges::any_of(battle_step::CONTACT_MASKS, [&call](const battle_step::ContactMask& mask) {
+        return mask.start == SITES[call.label].address;
+      });
+    };
+    const Site& refused = SITES[std::ranges::find_if(CALL_SITES, masked)->label];
+    const Site& written = SITES[std::ranges::find_if(CALL_SITES.rbegin(), CALL_SITES.rend(), masked)->label];
+    const Plugin mixed = copy_on_the_game_again(L"mask_mix_case");
+    {
+      const std::scoped_lock lock(log_mutex);
+      log_lines.clear();
+    }
+    char refused_line[128];
+    std::snprintf(refused_line, sizeof(refused_line), "site %s %#x: skipped (WRITE_FAILED)", LABEL_WORDS[refused.label],
+                  refused.address);
+    char written_line[128];
+    std::snprintf(written_line, sizeof(written_line), "site %s %#x: applied", LABEL_WORDS[written.label],
+                  written.address);
+    constexpr uint32_t LANES_UNUSED = (uint32_t{ENGINE_NOT_USED_YET} << ENGINE_STEP_SHIFT)
+                                      | (uint32_t{ENGINE_NOT_USED_YET} << ENGINE_SPLIT_SHIFT) | HAND_OVER_OFF;
+    static uintptr_t refused_address = 0;
+    refused_address = refused.address;
+    refused_patch = [](uintptr_t at) { return at == refused_address; };
+    const int mixed_result = ((mixed.init != nullptr) ? mixed.init(&api) : -1);
+    refused_patch = nullptr;
+    Expect(mixed_result == 0 && refused.label != written.label && Logged(refused_line) && Logged(written_line)
+               && mixed.block->engine_status.load() == LANES_UNUSED && !Logged("contact split: off"),
+           "mask mix: a refused call site keeps the game's mask value beside the written sites' and the contact "
+           "split's code check passes at init");
+    if (mixed_result == 0) {
+      mixed.game_started(&api);
+      Expect(mixed.block->engine_status.load() == LANES_UNUSED && !Logged("contact split: off"),
+             "mask mix: the check passes at the game's start too");
     }
   }
 
@@ -849,7 +1285,7 @@ int wmain(int argc, wchar_t** argv) {
     SetEnvironmentVariableA(tweaks::ROUTE_VARIABLE, nullptr);
   }
 
-  // The hand-over row on the game file. The first init above put its three sites in with no key (lane off, no code
+  // The hand-over row on the game file. The first init above put its four sites in with no key (lane off, no code
   // line). Here each case is a copy's init on the file mapped again, with a ReShade.ini beside this exe for the one
   // init: the test key only adds the measuring; the install key 1 sets the row's switch (the lane waits); one byte of
   // the code the unit stands on changed before the init is the lane "code differs" with the row's line.
@@ -863,9 +1299,11 @@ int wmain(int argc, wchar_t** argv) {
              && (copy.block->rows_refused & RowBit(ROW_HAND_OVER)) == 0
              && *at(SITES[LABEL_CHECK_ENTRY].address) == 0xe9 && *at(SITES[LABEL_TICK_ENTRY].address) == 0xe9
              && *at(SITES[LABEL_HANDOVER_POINT_1].address) == 0xe9
+             && *at(SITES[LABEL_HANDOVER_POINT_2].address) == 0xe9
              && Logged("renodx_attila64: site CHECK_ENTRY 0xce75f0: applied")
              && Logged("renodx_attila64: site TICK_ENTRY 0xb99870: applied")
-             && Logged("renodx_attila64: site HANDOVER_POINT_1 0x574c7f: applied");
+             && Logged("renodx_attila64: site HANDOVER_POINT_1 0x574c7f: applied")
+             && Logged("renodx_attila64: site HANDOVER_POINT_2 0x574c8c: applied");
     };
     // `key` 1 for the one init (nullptr: no key); `changed`: an address whose byte is changed before it (0: none).
     const auto init_with = [&](const Plugin& copy, const wchar_t* key, uintptr_t changed) {
@@ -907,6 +1345,22 @@ int wmain(int argc, wchar_t** argv) {
                  && Logged("renodx_attila64: hand-over: sites in (switch on, measure off)")
                  && !Logged("hand-over: game code differs"),
              "hand-over on the game file: HandOver=1 sets the switch, the lane waits for the first hand-over");
+    }
+    {
+      const Plugin copy = copy_on_the_game_again(L"hand_over_points");
+      WritePrivateProfileStringW(INI_SECTION, INI_HAND_OVER_POINTS, L"2", ini_path.c_str());
+      const bool init_ran = init_with(copy, ROW_INI_KEYS[ROW_HAND_OVER], 0);
+      const auto key_lines = [] {
+        const std::shared_lock lock(log_mutex);
+        return std::ranges::count(log_lines, std::string("renodx_attila64: hand-over: test key HandOverPoints=2"));
+      }();
+      Expect(init_ran && all_in(copy) && lane_of(copy) == ENGINE_NOT_USED_YET
+                 && copy.block->core_wanted.load()
+                        == (CORE_WANTED_DEFAULT | CORE_HAND_OVER_POINT | CORE_HAND_OVER_POINT_2)
+                 && Logged("renodx_attila64: hand-over: sites in (switch on, measure off)") && key_lines == 1
+                 && !Logged("hand-over: game code differs"),
+             "hand-over on the game file: HandOver=1 with HandOverPoints=2 sets both points' bits, the key's line "
+             "once");
     }
     // One changed byte in each kind of range the row checks: the first and the last code range, and a table word.
     for (const auto& [folder, changed] :
