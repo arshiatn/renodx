@@ -1907,6 +1907,8 @@
 
 - [ ] 12-10 01:30 coord (owner: coord): r907fx done (0ace26f5b pushed; both SHOULDs + 10.13; all builds / WARP / 36 mutants pass; 65 min, over budget from a build-slot wait while ATN gamed). AFTER THE RESTART: queue r907a_1209\g1_r907fx_job.ps1 on the restarted GPU chain. Delta re-checks rc907fxo / rc907fxs running (write as you go; read their review files if the restart cuts them).
 
+- [ ] 12-10 01:35 coord, AFTER THE RESTART (owner: coord): ATN stopped the 2 R-907 re-checks (rc907fxo / rc907fxs) for the restart: re-run both fresh (partial review files aside as .partial), then queue g1_r907fx_job.ps1 on the restarted GPU chain. Nothing was running at the restart. No agent cap ('then we can run everything').
+
 ## Working with ATN
 - Very short answers, short code comments. Deliver changed files as a zip in `C:\Users\arshi\Downloads` (game folder
   at the zip root). Never push upstream. ATN tests in game and sends `ReShade.log` (next to `Ryse.exe`).
