@@ -1769,6 +1769,8 @@
 
 - 12-09 08:25 (true clock) coord: tbl2_names trampoline rows DONE (3 proofs PASS, after_b11.md). Pools Fable re-check GO WITH 3 MUST (text: objdump by address, real frame forms + PDB R check, shared-start rule) -> fix 5 running; plr resumed for the matching tool changes.
 
+- 12-09 08:24 (true clock) coord: R-1547 design FINAL 823ded70 (Opus + Sonnet re-checks CLOSED; c12 brief items in brief_carries).
+
 ## Working with ATN
 - Very short answers, short code comments. Deliver changed files as a zip in `C:\Users\arshi\Downloads` (game folder
   at the zip root). Never push upstream. ATN tests in game and sends `ReShade.log` (next to `Ryse.exe`).
