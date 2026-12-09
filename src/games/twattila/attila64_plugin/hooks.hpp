@@ -1218,6 +1218,9 @@ static ATTILA64_GAME_CALL void NodeClearsEntry(void* node) {
     reinterpret_cast<node_clears::GameCallFn>(node_clears::LIST_MERGE)(list);
     // After the merge: one that works replaces the count and the items.
     const uint32_t count = At<uint32_t>(list, node_clears::LIST_COUNT);
+    if (node_clears::list_trace.frames_left != 0) {
+      node_clears::TraceMeshLists(list_block, list, count, *loader);
+    }
 
     // A split needs the pool, a list of a size worth it, every mesh's clear a reviewed one and no mesh twice. The
     // pre-pass copies the items, each with its clear: no clear writes a node list, so one read is the game's read
