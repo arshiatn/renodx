@@ -1827,6 +1827,8 @@
 
 - 12-09 11:57 coord: (stamps 11:15..11:44 in earlier entries ran ahead of the clock and were corrected in the plan by fix_stamps_1132.py.) Hand-backs: nrdlook d5e0ba995 (grass fix row On, V + J rows Off; chain queued; [ ] Nsight A/B script nrdlook_1209b before merge); los_1209 d27cf441a gate GREEN -> reviews rv1555o / rv1555s; f1546 FIX1 b89bb6ac -> re-checks rk1546o1 / rk1546s1; gref RTXPT cloned + configured, exe building, gq_rtxpt_1209 queued; U2 smoke PASS -> w9u2_1209rb pushed, m6_u2rb.ps1 ready for the quiet window. Disk: N1 control hit the C: disk stop (46.7 GB), N2 refused -> [ ] re-queue both after ATN confirms dsk_1209's delete list. Third Bitdefender quarantine = utlc before its safe-folder stop. [ ] ATN: delete list yes / no.
 
+- 12-09 12:15 coord: ATN's yes: deleted 36 'safe' items (52.9 GB listed; r162h_1208 runs kept for its refs, a8s2_1207 worktree kept: untracked files) + the r162f / r162rc2 / r162h rest (25.3 GB; refs, traces and small text evidence kept); ATN also removed a game -> C: 170 GB free. C: had hit 44.7 GB at 12:02 and stopped 7 chain jobs -> re-queued (N1, N2, g852, wflip, nvapi620, nrdperf, nrdlook chain + gate). RTXPT run judged DROP but INVALID (ours failed its own furnace) -> gref_1209c. R-1546 fix round 2 (coord slot ruling), R-1558 waits rk1558s5, R-1555 Opus review running. [ ] 'check' items (82, 240 GB) stay until rows close.
+
 ## Working with ATN
 - Very short answers, short code comments. Deliver changed files as a zip in `C:\Users\arshi\Downloads` (game folder
   at the zip root). Never push upstream. ATN tests in game and sends `ReShade.log` (next to `Ryse.exe`).
