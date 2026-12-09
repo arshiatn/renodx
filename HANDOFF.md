@@ -1787,6 +1787,8 @@
 
 - 12-09 08:54 coord: pools fix 5: Opus CLOSED 0 MUST, Sonnet 1 MUST (no-PDB route not real) -> fix 6 (PDB route, frame-form check) + plr tool round, then Fable xHigh re-check. GPUD fix 5: Sonnet CLOSED, Opus 1 MUST (self-test only on hook=on) -> fix 6 + gcen tool round, then Fable xHigh re-check.
 
+- 12-09 08:56 coord: R-1558 FIX2 READY 101f9ec2 (Lum-free target, resampling-weighted output) -> Fable xHigh re-check; coord picks Q7 accept + follow-up R-1645, Q8 keep 0 lmem. c7 Sonnet review GO 0 MUST (SHOULDs -> c8 with Opus's).
+
 ## Working with ATN
 - Very short answers, short code comments. Deliver changed files as a zip in `C:\Users\arshi\Downloads` (game folder
   at the zip root). Never push upstream. ATN tests in game and sends `ReShade.log` (next to `Ryse.exe`).
