@@ -1897,6 +1897,8 @@
 
 - [ ] 12-09 23:55 coord, AFTER ATN'S PC RESTART (owner: coord): 10 Opus / Sonnet reviews started 23:53 (rvnrdo/s, rvu2o/s, rvcelo/s, rvsmao/s, rvsmho/s; write-as-you-go coord_\review_<id>.md) + r907fx_1209 were cut by the restart. 1) read every review_rv*_1209.md, re-run only unfinished ones; 2) restart gpu_chain_1209.ps1 on gpu_queue_1209.txt (last job 87); 3) check D:\RenoDX_wt\r907a_1209 status / log before anything (finish r907fx in a new agent, never reset); 4) Fable rvnrdf / rvu2f dropped (covered); 5) saved start list (R-1542), c10 Fable first, max 2 agents unless ATN says. No work after 00:00 (ATN).
 
+- [ ] 12-10 00:00 coord, AFTER THE RESTART (owner: coord; ATN's word): NO subagent cap any more; RE-RUN the 2 Fable reviews rvnrdf_1209 + rvu2f_1209 as fresh agents (same briefs; replaces 'drop them'). Ask ATN: c12c keeps H1 too? (rvcels: H1 latency tie, throughput 5.31 -> 1.94 ns, never slower). rvu2s APPROVE 0/0/1, rvcels 0/1/6 done.
+
 ## Working with ATN
 - Very short answers, short code comments. Deliver changed files as a zip in `C:\Users\arshi\Downloads` (game folder
   at the zip root). Never push upstream. ATN tests in game and sends `ReShade.log` (next to `Ryse.exe`).
