@@ -143,7 +143,8 @@ struct Placement {
   return std::memcmp(reinterpret_cast<const void*>(uintptr_t{SITE}), bytes.data(), bytes.size()) == 0;
 }
 
-// `target` into the site's slot (one aligned 8-byte store); false when the slot could not be written.
+// `target` into the site's slot; false when the slot could not be written. The slot is 8-aligned, and a move from
+// the stub to SITE_ONLY changes its low two bytes only (both lie in the one block).
 [[nodiscard]] inline bool WriteSlot(const LoaderApi& api, uintptr_t slot, uintptr_t target) {
   DWORD close_error = 0;
   if (!WriteNearCode(reinterpret_cast<uint8_t*>(slot), {reinterpret_cast<const uint8_t*>(&target), sizeof(target)},
@@ -166,7 +167,8 @@ struct Placement {
 // placement->in when the site is written, with the stub's line. One line otherwise, and nothing of the game's is
 // changed: the site or a held range is not the game's, no memory, no slot in a 32-bit displacement's reach, a refused
 // or failed write, a failed check. The one case that leaves our jump in the site without placement->in: a failed
-// check whose put-back the loader refuses; the slot then points at the site's own two branches (SITE_ONLY).
+// check whose put-back the loader refuses; the slot then goes to the site's own two branches (SITE_ONLY), and where
+// even that write fails the line says so in capitals.
 // The site's bytes decide what was written, not the loader's answer.
 inline void Install(const LoaderApi& api, std::span<const uint8_t> stub, Placement* placement) {
   if (stub.size() > ENTER_OFFSET) {
@@ -320,12 +322,13 @@ inline void Install(const LoaderApi& api, std::span<const uint8_t> stub, Placeme
     }
     // Our jump stays in the site: its slot to the site's own two branches, so the failed stub never runs again (the
     // game has not started: no thread is inside it).
+    const char* outcome = "ERROR: THE FAILED STUB STAYS IN";
+    if (WriteSlot(api, slot, reinterpret_cast<uintptr_t>(block) + SITE_ONLY_OFFSET)) {
+      outcome = "the slot now leads to the game's own loop";
+    }
     api.log("renodx_attila64: line of sight lanes: the placement check failed (%016llx, the game's code %016llx), "
             "the site's bytes could not be put back, %s",
-            our_hash, game_hash,
-            (WriteSlot(api, slot, reinterpret_cast<uintptr_t>(block) + SITE_ONLY_OFFSET)
-                 ? "the slot now leads to the game's own loop"
-                 : "ERROR: THE FAILED STUB STAYS IN"));
+            our_hash, game_hash, outcome);
     return;
   }
   *placement = {.block = block, .slot = slot, .written = jump, .in = true};
@@ -337,8 +340,8 @@ inline void Install(const LoaderApi& api, std::span<const uint8_t> stub, Placeme
 // The game's start, with the site written: the held ranges once more. A range that changed after our write means
 // the stub no longer computes what the game's code there computes, so the site's bytes go back if they are still
 // ours (the stub's block stays: a thread may be inside it). Where the loader refuses that, the slot goes to the
-// site's own two branches, as in Install: the game's own loop runs, changed or not. One line either way. A function
-// of its own for the tests, as Install is.
+// site's own two branches, as in Install: the game's own loop runs, changed or not. One line either way (and
+// WriteSlot's own where the slot stays writable). A function of its own for the tests, as Install is.
 inline void RecheckAtGameStart(const LoaderApi& api, Placement* placement) {
   const uint32_t differing = DifferingRanges();
   const bool site_ours = SiteHolds(placement->written);

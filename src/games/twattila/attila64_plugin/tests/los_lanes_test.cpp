@@ -632,6 +632,9 @@ struct Sweep {
   std::array<Counts, 2> by_layout = {};
   Counts full_width_1024;
   Counts buffer_edges;
+  // Spans without a cell (not in `total`), and how many of them end one below their first cell.
+  Counts empty;
+  uint32_t empty_below = 0;
 };
 
 void Add(Counts* sum, const Counts& part) {
@@ -703,6 +706,19 @@ Sweep RunSweep(const Harness& harness, std::array<std::array<Scene, 2>, SIZES.si
         }
       }
     }
+  }
+  // Spans without a cell (end == first, and end one below first): the stub's first instruction, the site's jge to
+  // the row's end. Nothing is written, and the row end is reached through the stub's own target.
+  Random empty_random;
+  for (uint32_t repeat = 0; repeat < 32; ++repeat) {
+    Scene& scene = (*scenes)[repeat % SIZES.size()][repeat & 1];
+    SetCamera(scene, FAMILY_REGULAR, &empty_random);
+    Span span = DrawSpan(scene, FAMILY_REGULAR, 1, &empty_random);
+    span.options = OPTION_SETS[repeat % OPTION_SETS.size()];
+    span.first_cell = std::max(span.first_cell, 1u);
+    span.end_cell = span.first_cell - ((repeat / 8) % 2);
+    sweep.empty_below += span.first_cell - span.end_cell;
+    CompareSpan(harness, scene, span, true, &sweep.empty);
   }
   return sweep;
 }
@@ -864,12 +880,36 @@ int wmain(int argc, wchar_t** argv) {
     Expect(!placement.in && lines_with("was not written") == 1 && site_is_games(),
            "T-1d: the loader says written and writes nothing: one line, the site the game's");
     {
-      const std::vector<uint8_t> long_stub(los_lanes::ENTER_OFFSET + 1, 0xcc);
+      std::vector<uint8_t> long_stub(los_lanes::ENTER_OFFSET + 1, 0xcc);
+      std::ranges::copy(los_lanes::LANES, long_stub.begin());
       clear_log();
+      const size_t near_before = near_code_used;
       los_lanes::Install(api, long_stub, &placement);
       Expect(!placement.in && lines_with("does not fit, left out") == 1 && log_lines.size() == 1 && site_is_games()
-                 && loader_sites.empty(),
-             "T-1d: a stub longer than its place: one line, nothing written");
+                 && loader_sites.empty() && near_code_used == near_before,
+             "T-1d: a stub one byte longer than its place: one line, nothing written, no code memory taken");
+      long_stub.pop_back();
+      clear_log();
+      los_lanes::Install(api, long_stub, &placement);
+      Expect(placement.in && lines_with("los stub at") == 1,
+             "T-1d: a stub exactly as long as its place (the lanes and filler behind them) is taken");
+      SetSite({.ours = placement.written}, false);
+      placement = {};
+    }
+    // A write that leaves neither the game's bytes nor ours (the stand-in writes our jump with another last byte).
+    {
+      LoaderApi torn = api;
+      torn.patch = [](uintptr_t address, const uint8_t* expect, const uint8_t* bytes, size_t len) noexcept {
+        FakePatch(address, expect, bytes, len);
+        *reinterpret_cast<uint8_t*>(address + len - 1) = 0xcc;
+        return 1;
+      };
+      clear_log();
+      los_lanes::Install(torn, los_lanes::LANES, &placement);
+      Expect(!placement.in && log_lines.size() == 1 && lines_with("holds neither the game's bytes nor ours") == 1
+                 && *at(los_lanes::SITE) == 0xff && *at(los_lanes::SITE + 6) == 0xcc,
+             "T-1d: a write that leaves neither the game's bytes nor ours: one line, the site left as it is");
+      SetSite({}, false);
     }
     // The other lie: written, and the answer is "refused". The site's bytes decide: the check runs and the step is in.
     {
@@ -934,6 +974,7 @@ int wmain(int argc, wchar_t** argv) {
           Span span = DrawSpan(scene, FAMILY_REGULAR, 1 + (repeat % 2), &random);
           span.options = OPTION_SETS[repeat % OPTION_SETS.size()];
           if (repeat >= 12) {
+            span.first_cell = std::max(span.first_cell, 1u);
             span.end_cell = span.first_cell - (repeat % 2);
           }
           const Outcome ours = RunSpan(scene, span);
@@ -951,7 +992,7 @@ int wmain(int argc, wchar_t** argv) {
                       : 0;
         }
         Expect(same == 16, "T-1e: through that slot the site runs the game's loop (16 spans, the tie and 4 without a "
-                           "cell among them)");
+                           "cell among them, 2 of those with end one below first)");
         enter = nullptr;
       }
       SetSite({}, false);
@@ -960,12 +1001,14 @@ int wmain(int argc, wchar_t** argv) {
     // slot's page away for the length of the step): the one line says so in capitals.
     {
       static uint8_t* slot_page = nullptr;
+      static std::vector<uint8_t> page_bytes;
       LoaderApi stuck = api;
       stuck.patch = [](uintptr_t address, const uint8_t* expect, const uint8_t* bytes, size_t len) noexcept {
         if (bytes[0] == 0xff) return FakePatch(address, expect, bytes, len);
         int32_t displacement = 0;
         std::memcpy(&displacement, reinterpret_cast<const void*>(address + 2), sizeof(displacement));
         slot_page = reinterpret_cast<uint8_t*>((address + los_lanes::SITE_JUMP_END + displacement) & ~uintptr_t{0xfff});
+        page_bytes.assign(slot_page, slot_page + 0x1000);
         VirtualFree(slot_page, 0x1000, MEM_DECOMMIT);
         return 0;
       };
@@ -973,6 +1016,9 @@ int wmain(int argc, wchar_t** argv) {
       los_lanes::Install(stuck, fold_equal->stub, &placement);
       const bool page_back = slot_page != nullptr
                              && VirtualAlloc(slot_page, 0x1000, MEM_COMMIT, PAGE_EXECUTE_READWRITE) != nullptr;
+      if (page_back) {
+        std::ranges::copy(page_bytes, slot_page);
+      }
       Expect(page_back && !placement.in && log_lines.size() == 1
                  && lines_with("could not be put back, ERROR: THE FAILED STUB STAYS IN") == 1 && !site_is_games(),
              "T-1e: put-back refused and the slot unwritable: one line, in capitals");
@@ -1214,24 +1260,11 @@ int wmain(int argc, wchar_t** argv) {
     std::printf("INVALID: T-1b: a class has no span on the lane path, or a family does not hold what it is built for\n");
   }
 
-  // Spans without a cell (end == first, and end one below first): the stub's first instruction, the site's jge to
-  // the row's end. Nothing is written, and the row end is reached through the stub's own target.
-  {
-    Counts empty;
-    Random random;
-    for (uint32_t repeat = 0; repeat < 32; ++repeat) {
-      Scene& scene = scenes[repeat % SIZES.size()][repeat & 1];
-      SetCamera(scene, FAMILY_REGULAR, &random);
-      Span span = DrawSpan(scene, FAMILY_REGULAR, 1, &random);
-      span.options = OPTION_SETS[repeat % OPTION_SETS.size()];
-      span.end_cell = span.first_cell - ((((repeat / 8) % 2) != 0 && span.first_cell != 0) ? 1 : 0);
-      CompareSpan(harness, scene, span, true, &empty);
-    }
-    PrintCounts("spans without a cell", empty);
-    Expect(empty.spans == 32 && empty.row_end_hits == 64 && empty.fallback == 0 && empty.visible_cells == 0
-               && Identical(empty),
-           "T-1b: spans without a cell: the stub's jge to the row's end, 0 differences");
-  }
+  PrintCounts("spans without a cell", sweep.empty);
+  Expect(sweep.empty.spans == 32 && sweep.empty_below == 16 && sweep.empty.row_end_hits == 64
+             && sweep.empty.fallback == 0 && sweep.empty.visible_cells == 0 && Identical(sweep.empty),
+         "T-1b: spans without a cell (16 with end == first, 16 with end one below): the stub's jge to the row's end, "
+         "each through the row-end capture once a run, 0 differences");
 
   // T-1b's fallback triggers: each must take the game's path for every span (lane count 0).
   struct Trigger {
@@ -1340,7 +1373,9 @@ int wmain(int argc, wchar_t** argv) {
                ? s.by_family[FAMILY_REGULAR].differing
                : 0u;
   };
-  const std::array<Kill, 18> kills = {{
+  const std::array<Kill, 19> kills = {{
+      {.name = "NO_EMPTY_TEST", .named_class = "spans without a cell: handed to the game's cell loop",
+       .kills = [](const Sweep& s, std::span<const Trigger>) { return s.empty.fallback; }},
       {.name = "NO_TYPE_TEST", .named_class = "the image-type trigger: spans on the lane path",
        .kills = [](const Sweep&, std::span<const Trigger> t) { return t[2].counts.lane; }},
       {.name = "NO_SIZE_TEST", .named_class = "the size-1025 trigger: spans on the lane path",
