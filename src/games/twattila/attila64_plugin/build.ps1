@@ -5,10 +5,10 @@
 # it into the loader's plugins folder under exactly this name.
 # -Test also builds the tests into -TestOut and runs them (patcher_test, tweaks_test, elf_sites_test, game_code_test,
 # battle_step_test and node_clears_test with the DLL, battle_core_test, model_lods_test, trampoline_test,
-# effect_guard_test, hand_over_test and list_warm_test on their own; elf_sites_test, game_code_test and the game-file
-# parts of battle_step_test and node_clears_test with -Elf <the game's Linux executable>; without it, with a path that
-# cannot be opened, or with the game's address range taken, those are SKIPPED and say so in the last line); the exit
-# code is the number of failures. -Bench has game_code_test
+# effect_guard_test, hand_over_test, list_warm_test and sound_guard_test on their own; elf_sites_test, game_code_test
+# and the game-file parts of battle_step_test and node_clears_test with -Elf <the game's Linux executable>; without
+# it, with a path that cannot be opened, or with the game's address range taken, those are SKIPPED and say so in the
+# last line); the exit code is the number of failures. -Bench has game_code_test
 # time its code instead of its long runs (every input of the half and of each of the sprite rows' lanes, about 15
 # minutes on four threads): a -Bench run is no gate.
 param([string]$Out = '', [switch]$Test, [string]$TestOut = '', [string]$Elf = '', [switch]$Bench)
@@ -50,7 +50,7 @@ New-Item -ItemType Directory -Force $TestOut | Out-Null
 Set-Location $TestOut
 foreach ($name in @('patcher_test', 'tweaks_test', 'elf_sites_test', 'battle_core_test', 'model_lods_test',
                         'trampoline_test', 'game_code_test', 'effect_guard_test', 'hand_over_test',
-                        'list_warm_test', 'battle_step_test', 'node_clears_test')) {
+                        'list_warm_test', 'sound_guard_test', 'battle_step_test', 'node_clears_test')) {
   Remove-Item "$TestOut\$name.exe" -ErrorAction SilentlyContinue
   # tweaks_test takes the C library as a DLL, as the loader exe does: the frame cap goes through that library's getenv.
   $test_flags = if ($name -eq 'tweaks_test') { $flags -replace '^/MT$', '/MD' } else { $flags }
@@ -89,6 +89,18 @@ $failures += $LASTEXITCODE
 $failures += $LASTEXITCODE
 & "$TestOut\list_warm_test_o2.exe"
 $failures += $LASTEXITCODE
+# The sound guard row's relay on a fake mix, and its check and step on a fake image at the game's addresses.
+& "$TestOut\sound_guard_test.exe"
+$failures += $LASTEXITCODE
+# The square root step is the game code row's last write and nothing is put back after it (main.cpp): no line behind
+# it may refuse that row, or its sites would stay written with the row out.
+$main_text = [IO.File]::ReadAllText("$PSScriptRoot\main.cpp")
+$sqrt_step = $main_text.IndexOf('// The last write of ROW_GAME_CODE: no later step may refuse the row.')
+if ($sqrt_step -lt 0 -or $main_text.IndexOf('rows_refused |= RowBit(ROW_GAME_CODE)', $sqrt_step) -ge 0 `
+    -or $main_text.IndexOf('rows_refused |= RowBit(ROW_GAME_CODE)') -lt 0) {
+  'FAIL: main.cpp refuses the game code row behind its square root step (or the step''s comment is gone)'
+  $failures += 1
+}
 # The tests on the game file exit with 77 when they did not run (tests\fake_loader.hpp EXIT_SKIPPED).
 $elf_results = @()
 foreach ($name in @('elf_sites_test', 'game_code_test')) {

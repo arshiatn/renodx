@@ -101,6 +101,10 @@ enum Row : uint32_t {
   // List Warm: the soldier instances prefetched in the game's parallel write task, before the drawing thread's draw
   // loop reads them (hooks.hpp ListWarmEntry). Restart-only; changes no data.
   ROW_LIST_WARM,
+  // The sound guard: the game's gain-ramp mix is skipped for a voice whose buffer is null (sound_guard.hpp). Five
+  // patch sites, restart-only; the same output for every mix with buffers. With another guard's bytes in the game
+  // code it stands beside, its sites are only checked and the row counts as in.
+  ROW_SOUND_GUARD,
   ROW_COUNT
 };
 
@@ -356,7 +360,8 @@ inline constexpr const wchar_t* ROW_INI_KEYS[ROW_COUNT] = {L"BoneFlush", L"PassD
                                                            L"CampaignTrees", L"Sprites",  L"GameCode",
                                                            L"ParallelEffects", L"BattleStep", L"ContactSplit",
                                                            L"SpriteShadows", L"SoldierParts", L"HandOver",
-                                                           L"AnimPages", L"NodeClears", L"ListWarm"};
+                                                           L"AnimPages", L"NodeClears", L"ListWarm",
+                                                           L"SoundGuard"};
 inline constexpr int ROW_INSTALL_DEFAULT = 1;
 // The restart-only values the add-on writes and the plugin reads at init.
 inline constexpr wchar_t INI_VALUES_SECTION[] = L"Attila64Plugin.Values";

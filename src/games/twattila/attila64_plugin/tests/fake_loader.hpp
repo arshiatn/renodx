@@ -538,6 +538,11 @@ static Plugin ExpectPluginDll(const LoaderApi& api, const wchar_t* dll_path, boo
     return false;
   }();
   Expect(rows_line_follows_the_tables, "the rows line: an entry per row, on for each row with a site");
+  // The sound guard row writes its sites on the game's own code; on an image without it the row stands aside, in with
+  // its sites only checked: one of the two lines, never both.
+  const bool sound_guard_in = Logged("renodx_attila64: sound guard: in (5 sites), relay ");
+  Expect(sound_guard_in != Logged("renodx_attila64: sound guard: game code at "),
+         "the sound guard row: its relay's line, or its stand-aside line");
   size_t sites_in = 0;
   constexpr std::array<uint8_t, 2> CALL_OPCODE = {0xff, 0x15};  // call qword ptr [rip + disp32]
   for (const Site& site : SITES) {
@@ -545,8 +550,9 @@ static Plugin ExpectPluginDll(const LoaderApi& api, const wchar_t* dll_path, boo
     const auto code_patch = std::ranges::find(CODE_PATCHES, site.label, &CodePatch::label);
     const bool rewritten = code_patch != CODE_PATCHES.end();
     // Without a key nothing is written at these kinds: the site is in with the game's bytes.
+    const bool relay_site = (site.row == ROW_SOUND_GUARD && sound_guard_in);
     const bool only_checked =
-        ((site.kind == SITE_PATCH && !rewritten) || site.kind == SITE_CHECK || site.kind == SITE_DATA);
+        ((site.kind == SITE_PATCH && !rewritten && !relay_site) || site.kind == SITE_CHECK || site.kind == SITE_DATA);
     char applied_line[96];
     std::snprintf(applied_line, sizeof(applied_line), "renodx_attila64: site %s %#x: applied%s", LABEL_WORDS[site.label],
                   site.address, (only_checked ? " (game's bytes kept)" : ""));
@@ -582,6 +588,11 @@ static Plugin ExpectPluginDll(const LoaderApi& api, const wchar_t* dll_path, boo
     } else if (rewritten) {
       Expect(std::memcmp(reinterpret_cast<const void*>(uintptr_t{site.address}), code_patch->bytes.data(), site.length) == 0,
              "each rewrite in place holds its bytes");
+    } else if (relay_site) {
+      int32_t rel32 = 0;
+      std::memcpy(&rel32, reinterpret_cast<const void*>(uintptr_t{site.address}), sizeof(rel32));
+      Expect(uintptr_t{site.address} + site.length + rel32 >= GAME_RESERVE_END,
+             "each sound guard site's rel32 leads out of the game, to the relay");
     } else {
       Expect(*reinterpret_cast<const uint8_t*>(site.address) == 0xe9, "each hook and stub site jumps to ours");
     }
@@ -636,11 +647,16 @@ static Plugin ExpectPluginDll(const LoaderApi& api, const wchar_t* dll_path, boo
   }();
   // The square root sites' own line follows the sites line where init wrote them (the game's file, the game code row
   // in).
-  const size_t start_lines = (Logged("renodx_attila64: game started: sqrt sites ") ? 3 : 2);
+  // The sound guard's line comes before the sites line where its relay is in.
+  const size_t start_lines = 2 + (Logged("renodx_attila64: game started: sqrt sites ") ? 1 : 0)
+                             + (Logged("renodx_attila64: sound guard: in, game code unchanged") ? 1 : 0);
+  Expect(sound_guard_in == Logged("renodx_attila64: sound guard: in, game code unchanged")
+             && !Logged("changed after our init"),
+         "game start finds the game code beside the sound guard unchanged, where its relay is in");
   Expect(shared->render_core_status.load() == (uint32_t{CORE_WAITING} << CORE_STATE_SHIFT) && Logged(render_thread)
              && !Logged("render core:") && sites_and_fetch_lines_last && line_count() == lines_before + start_lines,
-         "game start captures the render thread once: a second start logs only its sites line, the square root sites' "
-         "line and the hand-over row's task fetch line (the engine values too)");
+         "game start captures the render thread once: a second start logs only the sound guard's line, its sites line, "
+         "the square root sites' line and the hand-over row's task fetch line (the engine values too)");
   return plugin;
 }
 

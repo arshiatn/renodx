@@ -63,6 +63,7 @@
 #include "../game_code.hpp"
 #include "../loader_api.h"
 #include "../patcher.hpp"
+#include "../sound_guard.hpp"
 #include "../trampoline.hpp"
 #include "fake_loader.hpp"
 #include "maths_mutants.h"
@@ -2415,7 +2416,9 @@ int wmain(int argc, wchar_t** argv) {
     const Site& tick_site = SITES[LABEL_TICK_ENTRY];
     constexpr uint32_t UNIT_LOD = RowBit(ROW_UNIT_LOD);
     constexpr uint32_t SPRITES = RowBit(ROW_SPRITES);
-    // Every row with a site but the sprite shadows row (which asks after the game code row).
+    // Every row with a site but the sprite shadows row (which asks after the game code row). The sound guard row is
+    // among them: its relay is the last request of an init, behind the stubs and the maths slots.
+    constexpr size_t SOUND_RELAY_BYTES = sound_guard::RELAY.size();
     constexpr uint32_t EVERY_ROW = [] {
       uint32_t rows = 0;
       for (const Site& site : SITES) {
@@ -2457,13 +2460,14 @@ int wmain(int argc, wchar_t** argv) {
     static_assert(LOD_HOOK < SITES.size() && SPRITE_MID < SITES.size());
     const Site& lod_site = SITES[LOD_HOOK];
     const Site& sprite_site = SITES[SPRITE_MID];
+    // The sound guard row's written fields too: a case before this one may have pointed them at its relay.
     const auto restore_sites = [&] {
       for (const Site& site : SITES) {
-        if (site.kind != SITE_HOOK && site.kind != SITE_MID) continue;
+        if (site.kind != SITE_HOOK && site.kind != SITE_MID && site.row != ROW_SOUND_GUARD) continue;
         std::memcpy(at(site.address), site.window.data() + SITE_MARGIN, site.length);
       }
     };
-    const auto rows_case = [&](const wchar_t* folder, uint32_t rows) {
+    const auto rows_case = [&](const wchar_t* folder, uint32_t rows, uintptr_t changed = 0) {
       DeleteFileW(ini_path.c_str());
       WritePrivateProfileStringW(INI_SECTION, INI_TWEAKS, L"0", ini_path.c_str());
       for (uint32_t row = 0; row < ROW_COUNT; ++row) {
@@ -2471,7 +2475,7 @@ int wmain(int argc, wchar_t** argv) {
         WritePrivateProfileStringW(INI_SECTION, ROW_INI_KEYS[row], L"0", ini_path.c_str());
       }
       restore_sites();
-      return init_case(folder, 0);
+      return init_case(folder, changed);
     };
     // One battle tick as the game calls it, through the DLL's hook. The site's own bytes are the game's push r15,
     // push r14, push r12, which the fake loader's trampoline runs before it jumps behind the site: for the call the
@@ -2578,10 +2582,11 @@ int wmain(int argc, wchar_t** argv) {
                  && plugin.block->rows_refused == RowBit(ROW_SPRITE_SHADOWS)
                  && logged_line(stubs_line(stubs)),
              "near code: every row but the sprite shadows row in, the game code row behind them");
-      Expect(rows_stub_is_in(stubs) && near_code_used - used_before == EVERY_ROW_BYTES + stubs_bytes + MATHS_SLOTS_BYTES
+      Expect(rows_stub_is_in(stubs)
+                 && near_code_used - used_before == EVERY_ROW_BYTES + stubs_bytes + MATHS_SLOTS_BYTES + SOUND_RELAY_BYTES
                  && stubs - memory >= game_code::LEAD_GAP_BYTES,
              "near code: with more than the gap in front no lead is taken, the stubs right behind the other rows' "
-             "code");
+             "code, the sound guard's relay last");
       // The first battle tick compares the code in front of the stubs with what init left, once.
       Expect(watch_lines("unchanged since init") == 0 && tick_once() && watch_lines("unchanged since init") == 1
                  && tick_once() && watch_lines("unchanged since init") == 1 && watch_lines("CHANGED since init") == 0,
@@ -2597,8 +2602,9 @@ int wmain(int argc, wchar_t** argv) {
       const auto [plugin, result] = rows_case(L"near_code_full_page", EVERY_ROW);
       Expect(result == 0 && failing_code_calls == 0 && rows_are(plugin, EVERY_ROW & ~GAME_CODE, GAME_CODE, EVERY_ROW)
                  && logged_line(site_line(ROWS_SITE, "skipped (NO_MEMORY)")) && !Logged("game code stubs")
-                 && holds_game_bytes(ROWS_SITE) && near_code_used - used_before == EVERY_ROW_BYTES,
-             "near code: no code memory for the stubs behind every row refuses the row, with one request");
+                 && holds_game_bytes(ROWS_SITE) && near_code_used - used_before == EVERY_ROW_BYTES + SOUND_RELAY_BYTES,
+             "near code: no code memory for the stubs behind every row refuses the row, with one request (the sound "
+             "guard's relay still gets its own)");
       Expect(tick_once() && !Logged("near code before the game code row"),
              "near code: without the stubs the battle tick compares nothing");
     }
@@ -2647,7 +2653,8 @@ int wmain(int argc, wchar_t** argv) {
       code_skip_bytes = 0;
       Expect(result == 0 && skipping_code_calls == 0 && rows_are(plugin, EVERY_ROW, 0, EVERY_ROW)
                  && logged_line(stubs_line(stubs_at(memory + EVERY_ROW_BYTES + LOADER_NEAR_CODE_BYTES, 0)))
-                 && near_code_used - used_before == EVERY_ROW_BYTES + LOADER_NEAR_CODE_BYTES + stubs_bytes + MATHS_SLOTS_BYTES
+                 && near_code_used - used_before
+                        == EVERY_ROW_BYTES + LOADER_NEAR_CODE_BYTES + stubs_bytes + MATHS_SLOTS_BYTES + SOUND_RELAY_BYTES
                  && Logged("near code before the game code row: not one run in front of its stubs (from ")
                  && Logged("), not compared"),
              "near code: stubs more than the loader's page past the plugin's first block: the row in, the code in "
@@ -2701,6 +2708,285 @@ int wmain(int argc, wchar_t** argv) {
       } else {
         Expect(VirtualProtect(page, PAGE_BYTES, PAGE_EXECUTE_READWRITE, &before) != FALSE,
                "near code: the page's access back");
+      }
+    }
+    // The sound guard row (sound_guard.hpp) through the DLL's own init and game start, on the game's own code: its
+    // relay installed behind the game code row's memory, the game's tail-call function run through it against the
+    // game's own mix, the stand-aside for each of the six ranges, the key, the refusals, the game-start line and the
+    // first-skip line. Each case has a control on which its checks must fail. A changed byte is flipped back after
+    // its case; the row's fields are put back by rows_case.
+    std::printf("  the sound guard row\n");
+    {
+      constexpr uint32_t SOUND = RowBit(ROW_SOUND_GUARD);
+      constexpr uint32_t HAND_OVER = RowBit(ROW_HAND_OVER);
+      constexpr uint32_t WITH_CODE = GAME_CODE | HAND_OVER | SOUND;
+      // The game code row's memory behind the hand-over row's hooks and stubs, without the relay.
+      constexpr size_t CODE_ROWS_BYTES = std::max(near_use(HAND_OVER).bytes, game_code::LEAD_GAP_BYTES);
+      constexpr uint32_t CODE_ROWS_REQUESTS = near_use(HAND_OVER).requests + 2;  // the stubs, the maths slots
+      std::vector<Site> sound_sites;
+      std::ranges::copy_if(SITES, std::back_inserter(sound_sites), [](const Site& site) { return site.row == ROW_SOUND_GUARD; });
+      const auto fields_are_the_games = [&] { return std::ranges::all_of(sound_sites, holds_game_bytes); };
+      const auto site_lines = [&](const char* state) {
+        return std::ranges::count_if(sound_sites, [&](const Site& site) { return logged_line(site_line(site, state)); });
+      };
+      const auto line_index = [](const char* text) {
+        const std::shared_lock lock(log_mutex);
+        const auto found = std::ranges::find_if(log_lines, [text](const std::string& line) {
+          return line.find(text) != std::string::npos;
+        });
+        return found - log_lines.begin();
+      };
+      // The relay's start and end and the first-skip byte's address, from the row's line; zeros without it.
+      const auto relay_line = [] {
+        std::array<size_t, 3> numbers = {};
+        const std::shared_lock lock(log_mutex);
+        for (const std::string& line : log_lines) {
+          if (sscanf_s(line.c_str(), "renodx_attila64: sound guard: in (5 sites), relay %zx..%zx, byte at %zx",
+                       &numbers[0], &numbers[1], &numbers[2])
+              == 3) {
+            return numbers;
+          }
+        }
+        return std::array<size_t, 3>{};
+      };
+      const auto stand_aside_line = [](uint32_t address, uint32_t mask) {
+        char line[192];
+        std::snprintf(line, sizeof(line),
+                      "renodx_attila64: sound guard: game code at %#x is not the game's (another guard; ranges %#x): ours "
+                      "left out, sites checked only",
+                      address, mask);
+        return std::string(line);
+      };
+      // D1's checks: the row installed by an init that started at `memory` with `used_before` bytes handed out.
+      const auto installed = [&](const Plugin& plugin, int result, uintptr_t memory, size_t used_before) {
+        const auto [relay, relay_end, skip_byte] = relay_line();
+        if (result != 0 || relay == 0) return false;
+        const auto expected_relay = sound_guard::FillRelay(relay, SOUND_MIX, skip_byte);
+        int32_t relay_jump = 0;
+        std::memcpy(&relay_jump, at(relay + sound_guard::RELAY_JUMP + 1), sizeof(relay_jump));
+        bool fields_decode = true;
+        for (const Site& site : sound_sites) {
+          int32_t rel32 = 0;
+          std::memcpy(&rel32, at(site.address), sizeof(rel32));
+          fields_decode = fields_decode && uintptr_t{site.address} + site.length + rel32 == relay;
+        }
+        return (plugin.block->rows_tried & plugin.block->rows_applied & SOUND) != 0
+               && (plugin.block->rows_refused & SOUND) == 0 && site_lines("applied") == 5 && fields_decode
+               && relay_end == relay + SOUND_RELAY_BYTES
+               && std::memcmp(at(relay), expected_relay.data(), expected_relay.size()) == 0
+               && relay + sound_guard::RELAY_JUMP + 5 + relay_jump == SOUND_MIX
+               // The place: the last request of the init, right behind the game code row's stubs and slots, and
+               // nothing but the relay's own bytes taken for the row.
+               && relay == memory + CODE_ROWS_BYTES + stubs_bytes + MATHS_SLOTS_BYTES && relay_end == next_code()
+               && near_code_used - used_before == CODE_ROWS_BYTES + stubs_bytes + MATHS_SLOTS_BYTES + SOUND_RELAY_BYTES
+               && line_index("game code: x87 maths slots ") < line_index("sound guard: in (5 sites)")
+               && line_index("sound guard: in (5 sites)") < line_index("game code: sqrt sites ")
+               && Logged("list warm off, sound guard on") && !Logged("is not the game's (another guard");
+      };
+      // D4's checks: the row out by its key.
+      const auto key_off = [&](const Plugin& plugin, int result) {
+        return result == 0 && (plugin.block->rows_tried & SOUND) == 0 && (plugin.block->rows_applied & SOUND) == 0
+               && site_lines("skipped (OFF)") == 5 && Logged("list warm off, sound guard off") && relay_line()[0] == 0
+               && fields_are_the_games();
+      };
+      // The game's own tail-call function in front of the mix (0x36f9260: rsi = source, rdx = destination, xmm0 = start
+      // gain, xmm1 = end gain, cx = frames; the step is (end - start) x (its constant / frames)), and the mix itself.
+      using TailFn = void(ATTILA64_GAME_CALL*)(void*, float*, float*, float, float, uint32_t) noexcept;
+      using MixFn = void(ATTILA64_GAME_CALL*)(float*, float*, float, float, uint32_t) noexcept;
+      const auto tail_function = reinterpret_cast<TailFn>(uintptr_t{SOUND_RANGES[1].lo});
+      const auto game_mix = reinterpret_cast<MixFn>(uintptr_t{SOUND_MIX});
+      constexpr uint32_t FRAMES = 64;
+      constexpr float START_GAIN = 0.25f;
+      constexpr float END_GAIN = 0.8125f;
+      struct alignas(16) Buffer {
+        std::array<float, FRAMES> samples = {};
+      };
+      Buffer source;
+      Buffer filled;
+      for (uint32_t frame = 0; frame < FRAMES; ++frame) {
+        source.samples[frame] = 0.001f * static_cast<float>(frame + 1);
+        filled.samples[frame] = 1e-9f * static_cast<float>(frame + 1);
+      }
+      size_t code_rows_sites = 0;  // D4's game-start count: the same rows without the sound guard's
+
+      {
+        // D4, and the count of sites the other rows of these cases have in.
+        const auto [plugin, result] = rows_case(L"sound_key_0", GAME_CODE | HAND_OVER);
+        Expect(key_off(plugin, result), "sound, D4: SoundGuard=0: five skipped (OFF) lines, the row off and not tried, "
+                                        "no relay");
+        if (plugin.game_started != nullptr) {
+          plugin.game_started(&api);
+          const std::shared_lock lock(log_mutex);
+          for (const std::string& line : log_lines) {
+            sscanf_s(line.c_str(), "renodx_attila64: game started: %zu sites unchanged", &code_rows_sites);
+          }
+        }
+        Expect(code_rows_sites != 0 && !Logged("sound guard: in"), "sound, D4: no line of the row at game start");
+      }
+      {
+        // D1, D2, D7, D8 on one copy.
+        const uintptr_t memory = next_code();
+        const size_t used_before = near_code_used;
+        const auto [plugin, result] = rows_case(L"sound_in", WITH_CODE);
+        const bool in = installed(plugin, result, memory, used_before);
+        Expect(in, "sound, D1: five applied lines, the relay's line, the row tried and applied, the five fields decode to "
+                   "one relay that is the relay-fill function's bytes with its jmp to the mix; the relay's 37 bytes the "
+                   "last request, behind the maths step's lines and before the square root step's");
+        Expect(!key_off(plugin, result), "sound, D4 control: the installed row fails D4's checks");
+        const auto [relay, relay_end, skip_byte] = relay_line();
+        if (in) {
+          // D2: the game's function through the relay against the game's own mix called directly, bit for bit.
+          Buffer through_relay = filled;
+          Buffer reference = filled;
+          Buffer flipped = filled;
+          float unit = 0.f;
+          std::memcpy(&unit, at(0x36f9279 + 0x8c687), sizeof(unit));
+          volatile float frames_value = static_cast<float>(FRAMES);
+          volatile float gain_range = END_GAIN - START_GAIN;
+          const float step = gain_range * (unit / frames_value);
+          tail_function(nullptr, source.samples.data(), through_relay.samples.data(), START_GAIN, END_GAIN, FRAMES);
+          game_mix(source.samples.data(), reference.samples.data(), START_GAIN, step, FRAMES);
+          uint32_t start_bits = 0;
+          std::memcpy(&start_bits, &START_GAIN, sizeof(start_bits));
+          start_bits ^= 1;
+          float flipped_start = 0.f;
+          std::memcpy(&flipped_start, &start_bits, sizeof(flipped_start));
+          game_mix(source.samples.data(), flipped.samples.data(), flipped_start, step, FRAMES);
+          Expect(unit == 1.0f && std::memcmp(&through_relay, &reference, sizeof(reference)) == 0
+                     && std::memcmp(&through_relay, &filled, sizeof(filled)) != 0 && *at(skip_byte) == 0,
+                 "sound, D2: the game's tail-call function through the relay mixes exactly as the game's own mix "
+                 "called directly, the first-skip byte 0");
+          Expect(std::memcmp(&flipped, &reference, sizeof(reference)) != 0,
+                 "sound, D2 control: the reference with the start gain's lowest bit flipped differs");
+          // D8's control first: only valid calls so far, two ticks, no line.
+          Expect(tick_once() && tick_once() && !Logged("a mix with a null buffer was skipped"),
+                 "sound, D8 control: without a skipped mix two battle ticks print no line");
+          Buffer untouched = filled;
+          tail_function(nullptr, nullptr, untouched.samples.data(), START_GAIN, END_GAIN, FRAMES);
+          Expect(std::memcmp(&untouched, &filled, sizeof(filled)) == 0 && *at(skip_byte) == 1,
+                 "sound, D2: with a null source the game's function returns, the destination untouched, the "
+                 "first-skip byte set");
+          Expect(tick_once() && tick_once()
+                     && std::ranges::count(log_lines, "renodx_attila64: sound guard: a mix with a null buffer was skipped "
+                                                      "(first time since start)")
+                            == 1,
+                 "sound, D8: the next battle tick says the skip, once");
+        }
+        if (in && plugin.game_started != nullptr) {
+          // D7
+          plugin.game_started(&api);
+          char started[64];
+          std::snprintf(started, sizeof(started), "game started: %zu sites unchanged", code_rows_sites + sound_sites.size());
+          Expect(std::ranges::count(log_lines, "renodx_attila64: sound guard: in, game code unchanged") == 1
+                     && !Logged("changed after our init") && Logged(started) && !Logged("changed after we patched it"),
+                 "sound, D7: game start finds the six ranges unchanged, the five written sites in the unchanged count");
+          {
+            const std::scoped_lock lock(log_mutex);
+            log_lines.clear();
+          }
+          *at(SOUND_RANGES[3].lo) ^= 1;
+          plugin.game_started(&api);
+          *at(SOUND_RANGES[3].lo) ^= 1;
+          Expect(std::ranges::count(log_lines, "renodx_attila64: sound guard: in, game code at 0x3726170 changed after our "
+                                               "init (another guard; ranges 0x8): both on")
+                         == 1
+                     && !Logged("sound guard: in, game code unchanged") && Logged(started)
+                     && (plugin.block->rows_changed.load() & SOUND) == 0,
+                 "sound, D7: a byte of a range changed after init is said at game start with its address and bit, the "
+                 "row stays");
+        }
+        // D1's control: the same rows with the mix's first byte changed stand aside and fail D1's checks.
+        const uintptr_t control_memory = next_code();
+        const size_t control_used = near_code_used;
+        const auto [control, control_result] = rows_case(L"sound_in_control", WITH_CODE, SOUND_MIX);
+        *at(SOUND_MIX) ^= 1;
+        Expect(control_result == 0 && !installed(control, control_result, control_memory, control_used)
+                   && near_code_used - control_used == CODE_ROWS_BYTES + stubs_bytes + MATHS_SLOTS_BYTES,
+               "sound, D1 control: with the mix's first byte changed D1's checks fail, the other rows' memory as it was");
+      }
+      // D3: the sound guard row alone. Each range's first byte, the mix's last byte and each caller range's byte 17
+      // before its field (the last one no site window holds) stand aside; the byte just before each range and the one
+      // behind the mix install.
+      const auto stands_aside = [&](const wchar_t* folder, uintptr_t changed, size_t range) {
+        const size_t used_before = near_code_used;
+        const auto [plugin, result] = rows_case(folder, SOUND, changed);
+        *at(changed) ^= 1;
+        return result == 0 && logged_line(stand_aside_line(SOUND_RANGES[range].lo, 1u << range))
+               && site_lines("applied (game's bytes kept)") == 5 && plugin.block->rows_applied == SOUND
+               && (plugin.block->rows_refused & SOUND) == 0 && plugin.block->rows_tried == SOUND
+               && Logged("list warm off, sound guard on") && relay_line()[0] == 0 && near_code_used == used_before
+               && fields_are_the_games();
+      };
+      bool first_bytes = true;
+      bool seam_bytes = true;
+      bool controls_install = true;
+      for (size_t range = 0; range < SOUND_RANGES.size(); ++range) {
+        const SoundRange& sound_range = SOUND_RANGES[range];
+        const std::wstring number = std::to_wstring(range);
+        first_bytes = first_bytes && stands_aside((L"sound_aside_first_" + number).c_str(), sound_range.lo, range);
+        seam_bytes = seam_bytes
+                     && stands_aside((L"sound_aside_seam_" + number).c_str(),
+                                     ((sound_range.field == sound_range.hi) ? sound_range.hi - 1
+                                                                            : sound_range.field - SITE_MARGIN - 1),
+                                     range);
+        for (const uintptr_t outside : {uintptr_t{sound_range.lo} - 1, uintptr_t{SOUND_MIX_END}}) {
+          if (outside == SOUND_MIX_END && range != 0) continue;
+          const size_t used_before = near_code_used;
+          const auto [plugin, result] = rows_case((L"sound_aside_control_" + number + ((outside == SOUND_MIX_END) ? L"_end" : L"")).c_str(), SOUND, outside);
+          *at(outside) ^= 1;
+          controls_install = controls_install && result == 0 && relay_line()[0] != 0 && site_lines("applied") == 5
+                             && !Logged("is not the game's (another guard") && plugin.block->rows_applied == SOUND
+                             && near_code_used - used_before == SOUND_RELAY_BYTES && !fields_are_the_games();
+        }
+      }
+      Expect(first_bytes, "sound, D3: the first byte of each of the six ranges changed: the stand-aside line with that "
+                          "range's address and bit, five sites checked only, the row in, no code memory, no write");
+      Expect(seam_bytes, "sound, D3: the mix's last byte and each caller range's byte 17 before its field stand aside");
+      Expect(controls_install, "sound, D3 control: the byte just before each range and the byte behind the mix changed: "
+                               "the row installs");
+      {
+        // D5: no code memory at the relay's request, the last one.
+        static_assert(CODE_ROWS_REQUESTS < 31);
+        const size_t used_before = near_code_used;
+        failing_code_calls = uint32_t{1} << CODE_ROWS_REQUESTS;
+        const auto [plugin, result] = rows_case(L"sound_no_memory", WITH_CODE);
+        Expect(result == 0 && failing_code_calls == 0 && plugin.block->rows_applied == (GAME_CODE | HAND_OVER)
+                   && (plugin.block->rows_refused & WITH_CODE) == SOUND && plugin.block->rows_tried == WITH_CODE
+                   && site_lines("skipped (NO_MEMORY)") == 5 && relay_line()[0] == 0 && fields_are_the_games()
+                   && Logged("list warm off, sound guard off") && !Logged("withdrawn")
+                   && near_code_used - used_before == CODE_ROWS_BYTES + stubs_bytes + MATHS_SLOTS_BYTES,
+               "sound, D5: no code memory for the relay refuses the row alone (NO_MEMORY), no field written, the "
+               "other rows as they were");
+        // Control: the request before the relay's refused (the maths slots', which then ask again for less): the
+        // sound guard row installs.
+        failing_code_calls = uint32_t{1} << (CODE_ROWS_REQUESTS - 1);
+        const auto [control, control_result] = rows_case(L"sound_no_memory_control", WITH_CODE);
+        Expect(control_result == 0 && failing_code_calls == 0 && (control.block->rows_applied & SOUND) != 0
+                   && relay_line()[0] != 0 && site_lines("applied") == 5 && relay_line()[1] == next_code(),
+               "sound, D5 control: the request before the relay's refused: the row installs, its relay the last request");
+      }
+      {
+        // D6: the loader refuses the third site's write.
+        failing_patch_calls = 0b100;
+        const auto [plugin, result] = rows_case(L"sound_write_refused", SOUND);
+        Expect(result == 0 && failing_patch_calls == 0 && plugin.block->rows_applied == 0
+                   && (plugin.block->rows_refused & SOUND) != 0 && logged_line(site_line(sound_sites[0], "applied"))
+                   && logged_line(site_line(sound_sites[1], "applied"))
+                   && logged_line(site_line(sound_sites[2], "skipped (WRITE_FAILED)"))
+                   && logged_line(site_line(sound_sites[0], "withdrawn (a later site of its row failed)"))
+                   && logged_line(site_line(sound_sites[1], "withdrawn (a later site of its row failed)"))
+                   && site_lines("skipped (ROW)") == 2 && relay_line()[0] == 0 && fields_are_the_games()
+                   && Logged("list warm off, sound guard off"),
+               "sound, D6: a write refused at the third site refuses the row, the two written fields the game's again");
+        if (plugin.game_started != nullptr) {
+          plugin.game_started(&api);
+          Expect(!Logged("sound guard: in") && Logged("game started: 0 sites unchanged"),
+                 "sound, D6: the refused row has no site in and no line at game start");
+        }
+        const auto [control, control_result] = rows_case(L"sound_write_control", SOUND);
+        Expect(control_result == 0 && control.block->rows_applied == SOUND && !Logged("withdrawn")
+                   && !fields_are_the_games() && site_lines("applied") == 5,
+               "sound, D6 control: with no refused write the five fields are written and nothing is withdrawn");
       }
     }
     restore_sites();

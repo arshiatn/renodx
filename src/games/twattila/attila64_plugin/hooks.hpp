@@ -65,6 +65,11 @@ struct MathsLogged {
   bool fp_state = false;
 };
 static MathsLogged maths_logged;
+// The sound guard's first-skip byte (sound_guard.hpp): its relay stores 1 here, as a plain byte through this address
+// in its code, on the game's sound thread; TickEntry reports it once (the game's main thread only).
+static std::atomic<uint8_t> sound_first_skip = 0;
+static_assert(sizeof(sound_first_skip) == sizeof(uint8_t));
+static bool sound_skip_logged = false;
 static std::array<std::atomic_bool, LABEL_COUNT> first_call_logged = {};
 // The plugin's code near the game in front of the game code row's stubs as init left it (game_code.hpp
 // LEAD_GAP_BYTES): set by main.cpp, `bytes` 0 = nothing to compare; the hash is never logged.
@@ -504,7 +509,7 @@ static ATTILA64_GAME_CALL void* ListWarmEntry(void* task) {
 
 // ROW_HAND_OVER. The tick function, on the game's main thread: the first one compares the near code init noted, once;
 // every one logs what is new in the maths kernels' latches (the game code row's; here because this hook runs on every
-// battle tick);
+// battle tick), and the sound guard's first skip, once;
 // while the row measures, its entry is one tick of the 1000-tick line (a point's unit's tick counted as the
 // points'); then the game's tick with its own frame (a tail call).
 static ATTILA64_GAME_CALL uint32_t TickEntry(uint8_t* battle, void* tick_record) {
@@ -532,6 +537,12 @@ static ATTILA64_GAME_CALL uint32_t TickEntry(uint8_t* battle, void* tick_record)
     loader->log("renodx_attila64: game code: x87 maths found cw 0x%x mxcsr 0x%x",
                 maths_latches.fp_control_word.load(std::memory_order_relaxed),
                 maths_latches.mxcsr.load(std::memory_order_relaxed));
+  }
+  // "Skipped", not a crash stopped: with both gains zero the game's mix returns without touching its buffers, and the
+  // relay skips such a call too.
+  if (!sound_skip_logged && sound_first_skip.load(std::memory_order_relaxed) != 0) {
+    sound_skip_logged = true;
+    loader->log("renodx_attila64: sound guard: a mix with a null buffer was skipped (first time since start)");
   }
   if (hand_over::state.measuring) {
     hand_over::OnTick(&hand_over::state, &hand_over::step_stamps, block, battle, hand_over::Now(), *loader);

@@ -137,6 +137,11 @@ enum SiteLabel : uint8_t {
   LABEL_CELL_JMP_3064D14,
   LABEL_SORT_RESULT_75A3AB,
   LABEL_SORT_RESULT_75A49E,
+  LABEL_SOUND_CALL_1,
+  LABEL_SOUND_CALL_2,
+  LABEL_SOUND_CALL_3,
+  LABEL_SOUND_CALL_4,
+  LABEL_SOUND_CALL_5,
   LABEL_COUNT
 };
 inline constexpr std::array<const char*, LABEL_COUNT> LABEL_WORDS = {
@@ -166,12 +171,14 @@ inline constexpr std::array<const char*, LABEL_COUNT> LABEL_WORDS = {
     "X87_ATAN_I16_A87F50", "X87_SINCOS_A88000", "X87_SINCOS_3498BFB", "X87_SINCOS_3498C1B",
     "X87_SINCOS_3498C3B", "X87_ATAN_I16_AC3911", "X87_SIN_AC395E", "X87_SIN_AC3988",
     "X87_SIN_AC39A7", "CELL_COPY_3064CFB", "CELL_COPY_3064D08", "CELL_JMP_3064D14",
-    "SORT_RESULT_75A3AB", "SORT_RESULT_75A49E",
+    "SORT_RESULT_75A3AB", "SORT_RESULT_75A49E", "SOUND_CALL_1", "SOUND_CALL_2",
+    "SOUND_CALL_3", "SOUND_CALL_4", "SOUND_CALL_5",
 };
 
 // HOOK: a function's first whole instructions, replaced by the loader's entry hook. PATCH: one instruction's
-// immediate, or whole instructions with others of the same total length for them (CODE_PATCHES): checked like a
-// hook's bytes, and rewritten in place only when its row has other bytes for it.
+// immediate, the rel32 of one direct call or jmp (the sound guard row), or whole instructions with others of the
+// same total length for them (CODE_PATCHES): checked like a hook's bytes, and rewritten in place only when its
+// row has other bytes for it.
 // MID: whole instructions inside a function, replaced by a jump to the plugin's own stub (trampoline.hpp), whose
 // trampoline runs them. RAW_STUB: whole instructions replaced by a jump to hand-made bytes in code near the game
 // (game_code.hpp), not a C++ function; the game code they stand on is a HELD range. CHECK: whole instructions
@@ -193,7 +200,7 @@ struct Site {
   std::array<uint8_t, (2 * SITE_MARGIN) + SITE_MAX_LENGTH> window = {};
 };
 
-inline constexpr std::array<Site, 106> SITES = {{
+inline constexpr std::array<Site, 111> SITES = {{
     {
         .address = 0x3416d50,
         .length = 5,
@@ -1466,6 +1473,66 @@ inline constexpr std::array<Site, 106> SITES = {{
             0x10, 0x8c, 0x24, 0x80, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
         },
     },
+    {
+        .address = 0x36f9282,
+        .length = 4,
+        .row = ROW_SOUND_GUARD,
+        .label = LABEL_SOUND_CALL_1,
+        .kind = SITE_PATCH,
+        .window = {
+            0x0f, 0x10, 0x15, 0x87, 0xc6, 0x08, 0x00, 0xf3, 0x0f, 0x5e, 0xd3, 0xf3, 0x0f, 0x59, 0xca, 0xe9,
+            0x7a, 0x65, 0x00, 0x00, 0x66, 0x2e, 0x0f, 0x1f, 0x84, 0x00, 0x00, 0x00, 0x00, 0x00, 0x48, 0x81,
+            0xef, 0xd0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        },
+    },
+    {
+        .address = 0x36fbb3d,
+        .length = 4,
+        .row = ROW_SOUND_GUARD,
+        .label = LABEL_SOUND_CALL_2,
+        .kind = SITE_PATCH,
+        .window = {
+            0x0f, 0xaf, 0xf8, 0x48, 0x03, 0x7d, 0x00, 0x48, 0x0f, 0xaf, 0xf0, 0x48, 0x03, 0x73, 0x48, 0xe8,
+            0xbf, 0x3c, 0x00, 0x00, 0x45, 0x39, 0xe5, 0x77, 0xc2, 0xe9, 0xb2, 0xfe, 0xff, 0xff, 0x90, 0x0f,
+            0x1f, 0x40, 0x00, 0x41, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        },
+    },
+    {
+        .address = 0x37261ab,
+        .length = 4,
+        .row = ROW_SOUND_GUARD,
+        .label = LABEL_SOUND_CALL_3,
+        .kind = SITE_PATCH,
+        .window = {
+            0x04, 0x49, 0x03, 0x75, 0x00, 0xf3, 0x0f, 0x5c, 0xc8, 0xf3, 0x0f, 0x59, 0x4c, 0x24, 0x10, 0xe8,
+            0x51, 0x96, 0xfd, 0xff, 0x4c, 0x3b, 0x74, 0x24, 0x08, 0x75, 0xba, 0x4c, 0x89, 0xf8, 0x4d, 0x89,
+            0xef, 0x49, 0x89, 0xc5, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        },
+    },
+    {
+        .address = 0x372627a,
+        .length = 4,
+        .row = ROW_SOUND_GUARD,
+        .label = LABEL_SOUND_CALL_4,
+        .kind = SITE_PATCH,
+        .window = {
+            0xe7, 0x02, 0x48, 0x0f, 0xaf, 0xf8, 0x48, 0x03, 0x39, 0xf3, 0x0f, 0x59, 0x4c, 0x24, 0x10, 0xe8,
+            0x82, 0x95, 0xfd, 0xff, 0x0f, 0xb7, 0x44, 0x24, 0x48, 0x66, 0x41, 0x89, 0x47, 0x12, 0x48, 0x83,
+            0xc4, 0x58, 0x5b, 0x5d, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        },
+    },
+    {
+        .address = 0x372632d,
+        .length = 4,
+        .row = ROW_SOUND_GUARD,
+        .label = LABEL_SOUND_CALL_5,
+        .kind = SITE_PATCH,
+        .window = {
+            0x0f, 0x5c, 0xc8, 0x48, 0x89, 0xc6, 0x49, 0x03, 0x36, 0xf3, 0x0f, 0x59, 0x4c, 0x24, 0x14, 0xe8,
+            0xcf, 0x94, 0xfd, 0xff, 0x48, 0x3b, 0x5c, 0x24, 0x18, 0x75, 0xb8, 0x48, 0x83, 0xc4, 0x28, 0x5b,
+            0x5d, 0x41, 0x5c, 0x41, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        },
+    },
 }};
 
 enum MathsForm : uint8_t { FORM_ATAN2, FORM_SINCOS, FORM_ATAN_I16, FORM_SIN, FORM_SORT_RESULT, FORM_COUNT };
@@ -2012,6 +2079,27 @@ inline constexpr std::array<uint32_t, 32> SQRT_TAIL_JUMPS = {
     0x3020b85, 0x3499e11,
 };
 static_assert(SQRT_CALLS.size() == 2923 && SQRT_TAIL_JUMPS.size() == 32);
+
+// The sound guard row: the game's gain-ramp mix [SOUND_MIX, SOUND_MIX_END), which the row's five sites (the rel32
+// of each direct call or jmp to it) reach, and the game code the row stands beside: memory [lo, hi), hash = FNV-1a
+// 64 of it without the 4 bytes at `field` (a site of the row; field == hi: no site inside). The mix first, then
+// each caller's code up to the end of its call, in site order.
+inline constexpr uint32_t SOUND_MIX = 0x36ff800;
+inline constexpr uint32_t SOUND_MIX_END = 0x36ff920;
+struct SoundRange {
+  uint32_t lo = 0;
+  uint32_t field = 0;
+  uint32_t hi = 0;
+  uint64_t hash = 0;
+};
+inline constexpr std::array<SoundRange, 6> SOUND_RANGES = {{
+    {.lo = 0x36ff800, .field = 0x36ff920, .hi = 0x36ff920, .hash = 0xef1978cfac273d70},
+    {.lo = 0x36f9260, .field = 0x36f9282, .hi = 0x36f9286, .hash = 0x03b4c90dc432197e},
+    {.lo = 0x36fbb08, .field = 0x36fbb3d, .hi = 0x36fbb41, .hash = 0x7b91e4303cefe5d3},
+    {.lo = 0x3726170, .field = 0x37261ab, .hi = 0x37261af, .hash = 0x14758d33cc51d4c3},
+    {.lo = 0x3726222, .field = 0x372627a, .hi = 0x372627e, .hash = 0xd07a689e565944c6},
+    {.lo = 0x37262f0, .field = 0x372632d, .hi = 0x3726331, .hash = 0x4e50eab064ff7702},
+}};
 
 // The game's parallel effect update (hooks.hpp EffectWalkEntry). The entries the loader guards it with (its particle
 // pool take, list take and return, its spawn thunk and its piece body): all or none. Each is one of the loader's own

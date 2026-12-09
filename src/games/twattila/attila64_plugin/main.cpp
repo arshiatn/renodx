@@ -12,7 +12,8 @@
 // sizes and cascade counts the add-on's keys ask for into the game's shadow setup, stores the animation cache's page
 // count the add-on's key asks for into the game's data, puts hand-made stubs in front of game code and maths kernels
 // behind x87 windows, and writes the game's square root calls as sqrtss in place (game_code.hpp: the same results,
-// faster). The loader loads it from its plugins folder,
+// faster), and guards the game's sound mix against a null buffer (sound_guard.hpp). The loader loads it from its
+// plugins folder,
 // after its own patches and before any game code runs; the add-on finds its block once ReShade loads it. Built by
 // build.ps1.
 
@@ -23,6 +24,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <bit>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -41,6 +43,7 @@
 #include "patcher.hpp"
 #include "plugin_block.h"
 #include "sites.h"
+#include "sound_guard.hpp"
 #include "trampoline.hpp"
 #include "tweaks.h"
 #include "tweaks.hpp"
@@ -58,7 +61,7 @@ inline constexpr std::array<std::array<char, ROW_WORD_CAPACITY>, ROW_COUNT> ROW_
     {"bone flush"}, {"pass draw"},        {"battle core"}, {"unit lod"},       {"model detail"},
     {"shadow map"}, {"grass"},            {"grass cells"}, {"campaign trees"}, {"sprites"},
     {"game code"},  {"parallel effects"}, {"battle step"}, {"contact split"},  {"sprite shadows"},
-    {"soldier parts"}, {"hand over"}, {"animation pages"}, {"node clears"}, {"list warm"}}};
+    {"soldier parts"}, {"hand over"}, {"animation pages"}, {"node clears"}, {"list warm"}, {"sound guard"}}};
 static_assert(std::ranges::none_of(ROW_WORDS, [](const auto& word) { return word.front() == 0 || word.back() != 0; }),
               "a word for every row, with its zero byte");
 // The rows with a site in this build; the rows line shows the others as "-".
@@ -144,6 +147,8 @@ inline constexpr std::array<SqrtTable, 2> SQRT_TABLES = {{
 // How many of them init wrote, for the game-start check; 0 = none (the row out, the value 0, a first check that
 // failed).
 size_t sqrt_written = 0;
+// The sound guard's relay is in and its sites point at it (sound_guard.hpp), for the game-start check.
+bool sound_guard_in = false;
 
 // The engine rows (battle_step.hpp, hand_over.hpp): each with its switch in core_wanted, its lane of engine_status,
 // and the check of the game code its reasoning stands on, at init and again at the game's start.
@@ -366,6 +371,16 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
                 "the shadow map row stays out",
                 static_cast<uint32_t>(MEDIUM_CASCADES_ADDRESS));
   }
+  // The sound guard row's own check (sound_guard.hpp), with the row tried and each of its sites the game's: whether
+  // its step below writes them. When it does not, the site loop takes them as patch sites with nothing to write
+  // (checked, the game's bytes kept) and the row is in: standing aside for another guard is no refusal.
+  bool sound_guard_written = false;
+  if ((block.rows_tried & ~block.rows_refused & RowBit(ROW_SOUND_GUARD)) != 0) {
+    SYSTEM_INFO system = {};
+    GetSystemInfo(&system);
+    sound_guard_written = sound_guard::CheckGameCode(*api, SOUND_RANGES,
+                                                     reinterpret_cast<uintptr_t>(system.lpMinimumApplicationAddress));
+  }
   // Shadow Map Size, restart-only like the engine values: the add-on's key, written only where the add-on runs.
   const int shadow_map_size = values_int(INI_SHADOW_MAP_SIZE, 0);
   const bool shadow_size_in_range = (shadow_map_size >= 1 && shadow_map_size <= SHADOW_MAP_SIZE_STEPS);
@@ -418,10 +433,12 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
         default:                      break;
       }
     }
-    // A hand-made stub's site, a call site and a rewrite in place (the game code row's patches) belong to their
-    // row's steps after this loop, which take their code memory after this loop's rows.
+    // A hand-made stub's site, a call site, a rewrite in place (the game code row's patches) and a sound guard site
+    // that will be written belong to their row's steps after this loop, which take their code memory after this
+    // loop's rows.
     if (check.refusal == REFUSAL_NONE
-        && (site.kind == SITE_RAW_STUB || site.kind == SITE_CALL || (site.kind == SITE_PATCH && row == ROW_GAME_CODE))) {
+        && (site.kind == SITE_RAW_STUB || site.kind == SITE_CALL || (site.kind == SITE_PATCH && row == ROW_GAME_CODE)
+            || (row == ROW_SOUND_GUARD && sound_guard_written))) {
       continue;
     }
     if (check.refusal == REFUSAL_NONE && site.kind == SITE_HOOK) {
@@ -871,6 +888,22 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
                   game_code::SORT_RESULT_KERNEL.size());
     }
   }
+  // The sound guard row's step (sound_guard.hpp), after the maths step: the last request for code near the game of
+  // this init, so a full page of the loader's costs only this row. Before the loop below, which takes the row's
+  // written sites out again when a later one failed. It refuses no other row and writes nothing of theirs.
+  if (sound_guard_written) {
+    const auto first_skip_byte = reinterpret_cast<uintptr_t>(&sound_first_skip);
+    uintptr_t relay_address = 0;
+    if (sound_guard::Install(*api, first_skip_byte, applied_sites, &relay_address) == REFUSAL_NONE) {
+      block.rows_applied |= RowBit(ROW_SOUND_GUARD);
+      sound_guard_in = true;
+      // Where our code and the byte are, as the stubs' and guards' lines say it.
+      loader->log("renodx_attila64: sound guard: in (%zu sites), relay %#zx..%#zx, byte at %#zx", sound_guard::SITE_COUNT,
+                  relay_address, relay_address + sound_guard::RELAY.size(), first_skip_byte);
+    } else {
+      block.rows_refused |= RowBit(ROW_SOUND_GUARD);
+    }
+  }
   // A row is on only when all of its sites are. A patch, check, hand-made stub's or call site that went in before a
   // later site of its row failed comes out again (the stub's code and the maths slots stay, unused; the loader has no
   // call to give them back); when the loader cannot put its bytes back, the row stays refused and its log line names
@@ -1205,6 +1238,17 @@ extern "C" __declspec(dllexport) void attila64_plugin_game_started(const LoaderA
              != 0) {
     block.rows_changed.fetch_or(RowBit(ROW_SHADOW_MAP));
     loader->log("renodx_attila64: shadow cascades: Medium's own writes changed after we patched the counts");
+  }
+  // The game code the sound guard stands beside once more, where its relay is in. Read only: with another guard's
+  // bytes there now both guards run, and a mix with buffers passes both.
+  if (sound_guard_in) {
+    if (const uint32_t differing = sound_guard::DifferingRanges(SOUND_RANGES); differing == 0) {
+      loader->log("renodx_attila64: sound guard: in, game code unchanged");
+    } else {
+      loader->log("renodx_attila64: sound guard: in, game code at %#x changed after our init (another guard; ranges "
+                  "%#x): both on",
+                  SOUND_RANGES[std::countr_zero(differing)].lo, differing);
+    }
   }
   loader->log("renodx_attila64: game started: %u sites unchanged", unchanged);
   // The square root sites init wrote: each still ours, and the import's slot still the loader's. A site another

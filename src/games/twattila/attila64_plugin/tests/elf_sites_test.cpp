@@ -33,6 +33,7 @@
 #include "../hooks.hpp"
 #include "../loader_api.h"
 #include "../patcher.hpp"
+#include "../sound_guard.hpp"
 #include "../trampoline.hpp"
 #include "../tweaks.h"
 #include "../tweaks.hpp"
@@ -122,8 +123,141 @@ int wmain(int argc, wchar_t** argv) {
     for (const Site& site : SITES) {
       outside_ours = outside_ours && outside(site.address - SITE_MARGIN, site.address + site.length + SITE_MARGIN);
     }
-    Expect(outside_ours, "sqrt sites: none lies in a contact range, a code range, a held range or a site's window");
+    // The ranges with tables of their own: the sound guard's (sound_guard.hpp) and the grass draw's code that init
+    // and the game's start hash (hooks.hpp GRASS_DRAW_NO_LOD_BYTES). A later commit that compares or hashes game code
+    // adds its range here.
+    for (const SoundRange& range : SOUND_RANGES) {
+      outside_ours = outside_ours && outside(range.lo, range.hi);
+    }
+    const uint32_t grass_draw = SITES[LABEL_GRASS_DRAW_ENTRY].address;
+    outside_ours = outside_ours && grass_draw == 0x33f3e00 && outside(grass_draw, grass_draw + GRASS_DRAW_NO_LOD_BYTES);
+    Expect(outside_ours, "sqrt sites: none lies in a contact range, a code range, a held range, a site's window, a "
+                         "sound guard range or the grass draw's hashed code");
     std::printf("  sqrt sites: %zu calls, %zu tail jumps\n", SQRT_CALLS.size(), SQRT_TAIL_JUMPS.size());
+  }
+  // The sound guard row's facts (sound_guard.hpp), read from the game's file.
+  {
+    constexpr uint32_t TEXT_LO = 0x40a400;  // the file's code section
+    constexpr uint32_t TEXT_HI = 0x37832b0;
+    std::vector<Site> sound_sites;
+    std::ranges::copy_if(SITES, std::back_inserter(sound_sites), [](const Site& site) { return site.row == ROW_SOUND_GUARD; });
+    // F1: every 4-byte field of the code that, as a rel32, ends at the mix: the row's five, four after a call's opcode
+    // and the first after a jmp's. F2: no such field from outside into the mix's body behind a call, jmp or jcc
+    // opcode; the mix's address as a 4-byte value (an absolute operand, or the low half of an 8-byte pointer) nowhere
+    // in the loaded file; no short jump from the 130 bytes around the mix into its body, but for byte pairs that are
+    // another instruction's operand (the `and eax, 0x1c` in front of it: 83 e0 1c).
+    std::vector<uint32_t> direct;
+    size_t into_body = 0;
+    size_t absolute = 0;
+    for (uint32_t field = TEXT_LO; field + 4 <= TEXT_HI; ++field) {
+      const uint32_t target = field + 4 + word_at(field);
+      if (target == SOUND_MIX) {
+        direct.push_back(field);
+      }
+      const bool outside_mix = field + 4 <= SOUND_MIX || field >= SOUND_MIX_END;
+      const uint8_t opcode = *at(field - 1);
+      if (outside_mix && target > SOUND_MIX && target < SOUND_MIX_END
+          && (opcode == 0xe8 || opcode == 0xe9 || (*at(field - 2) == 0x0f && (opcode & 0xf0) == 0x80))) {
+        ++into_body;
+      }
+    }
+    for (uintptr_t address = GAME_LO; address + 4 <= image.end; ++address) {
+      absolute += (word_at(address) == SOUND_MIX) ? 1 : 0;
+    }
+    size_t short_jumps = 0;
+    for (uint32_t opcode_at = SOUND_MIX - 130; opcode_at < SOUND_MIX_END + 130; ++opcode_at) {
+      if (opcode_at >= SOUND_MIX && opcode_at < SOUND_MIX_END) continue;
+      const uint8_t opcode = *at(opcode_at);
+      const uint32_t target = opcode_at + 2 + static_cast<int8_t>(*at(opcode_at + 1));
+      if (((opcode & 0xf0) == 0x70 || opcode == 0xeb || (opcode >= 0xe0 && opcode <= 0xe3)) && target > SOUND_MIX
+          && target < SOUND_MIX_END && *at(opcode_at - 1) != 0x83) {
+        ++short_jumps;
+      }
+    }
+    bool five_direct = direct.size() == sound_sites.size() && sound_sites.size() == 5;
+    for (size_t index = 0; index < sound_sites.size() && five_direct; ++index) {
+      five_direct = direct[index] == sound_sites[index].address
+                    && *at(direct[index] - 1) == ((index == 0) ? 0xe9 : 0xe8);
+    }
+    Expect(five_direct, "sound, F1: exactly five direct references to the mix, the row's sites: one jmp, four calls");
+    Expect(into_body == 0 && absolute == 0 && short_jumps == 0,
+           "sound, F2: no branch from outside into the mix's body and its address nowhere as a value");
+    // F3: each range's FNV-1a 64 without its field, from this test's own loop; the mix's is the design critic's own
+    // number. F3b: a caller range ends with its field and starts more than a window's margin before it. (That each
+    // starts at an instruction boundary is the generator's check, which decodes the function.)
+    bool hashes = SOUND_RANGES.size() == 6 && SOUND_RANGES[0].hash == 0xef1978cfac273d70 && SOUND_RANGES[0].lo == SOUND_MIX
+                  && SOUND_RANGES[0].hi == SOUND_MIX_END && SOUND_RANGES[0].field == SOUND_MIX_END;
+    for (size_t index = 0; index < SOUND_RANGES.size(); ++index) {
+      const SoundRange& range = SOUND_RANGES[index];
+      uint64_t hash = 0xcbf29ce484222325;
+      for (uint32_t address = range.lo; address < range.hi; ++address) {
+        if (address >= range.field && address < range.field + sizeof(uint32_t)) continue;
+        hash = (hash ^ *at(address)) * 0x100000001b3;
+      }
+      hashes = hashes && hash == range.hash
+               && (index == 0
+                   || (range.field == sound_sites[index - 1].address && range.hi == range.field + sizeof(uint32_t)
+                       && range.field - range.lo > SITE_MARGIN));
+    }
+    Expect(hashes && sound_guard::DifferingRanges(SOUND_RANGES) == 0,
+           "sound, F3: the six ranges hash as sites.h says, each caller range ends with its field and starts outside "
+           "its window");
+    // F4: the mix writes xmm2, rdx, rax and the flags before its first branch (xorps xmm2, xmm2; mov edx, edx;
+    // lea rax, [rdi + rdx*4]; ucomiss xmm1, xmm2; jp), so on every path. With both gains zero it returns without
+    // touching a buffer (0x36ff910 jne; 0x36ff912 ret).
+    constexpr std::array<uint8_t, 13> MIX_HEAD = {0x0f, 0x57, 0xd2, 0x89, 0xd2, 0x48, 0x8d, 0x04, 0x97, 0x0f, 0x2e, 0xca, 0x7a};
+    constexpr std::array<uint8_t, 4> MIX_ZERO_GAINS = {0x75, 0xa3, 0xf3, 0xc3};
+    Expect(std::memcmp(at(SOUND_MIX), MIX_HEAD.data(), MIX_HEAD.size()) == 0
+               && std::memcmp(at(0x36ff910), MIX_ZERO_GAINS.data(), MIX_ZERO_GAINS.size()) == 0,
+           "sound, F4: the mix writes xmm2, rdx, rax and the flags before its first branch, and returns early for zero "
+           "gains");
+    // F5: the mix's 16-byte scratch (0x527c760): on each of its two paths four float stores, then the one load. (The
+    // three other functions that use the scratch were read by hand in the design's review.)
+    constexpr uint32_t SCRATCH = 0x527c760;
+    const auto rip_target = [&](uint32_t instruction, uint32_t length) {
+      return instruction + length + word_at(instruction + length - 4);
+    };
+    bool scratch_written_first = true;
+    for (const auto& path : {std::array<uint32_t, 5>{0x36ff817, 0x36ff82f, 0x36ff852, 0x36ff85a, 0x36ff862},
+                             std::array<uint32_t, 5>{0x36ff8b9, 0x36ff8c1, 0x36ff8c9, 0x36ff8d1, 0x36ff8d9}}) {
+      uint32_t stored = 0;
+      for (size_t store = 0; store < 4; ++store) {
+        // movss dword ptr [rip + disp32], xmm: f3 0f 11 /r
+        scratch_written_first = scratch_written_first && *at(path[store]) == 0xf3 && *at(path[store] + 2) == 0x11;
+        stored |= 1u << ((rip_target(path[store], 8) - SCRATCH) / sizeof(float));
+      }
+      // movaps xmm2, xmmword ptr [rip + disp32]: 0f 28 15
+      scratch_written_first = scratch_written_first && stored == 0b1111 && *at(path[4]) == 0x0f && *at(path[4] + 1) == 0x28
+                              && rip_target(path[4], 7) == SCRATCH;
+    }
+    Expect(scratch_written_first, "sound, F5: each path of the mix stores its scratch's four floats before it loads them");
+    // F6: the tail-call site's function moves its arguments, computes the step and jumps: no push, no rsp change.
+    constexpr std::array<uint8_t, 34> TAIL_FUNCTION = {0x48, 0x89, 0xf7, 0x48, 0x89, 0xd6, 0x0f, 0xb7, 0xd1, 0xf3, 0x0f, 0x2a,
+                                                       0xda, 0xf3, 0x0f, 0x5c, 0xc8, 0xf3, 0x0f, 0x10, 0x15, 0x87, 0xc6, 0x08,
+                                                       0x00, 0xf3, 0x0f, 0x5e, 0xd3, 0xf3, 0x0f, 0x59, 0xca, 0xe9};
+    Expect(SOUND_RANGES[1].lo + TAIL_FUNCTION.size() == sound_sites[0].address
+               && std::memcmp(at(SOUND_RANGES[1].lo), TAIL_FUNCTION.data(), TAIL_FUNCTION.size()) == 0,
+           "sound, F6: the tail-call site's function is register moves, the step and the jmp, with no stack change");
+    // F7: the voice-to-bus step forms both pointers as base + (16-bit frame count) x (4 x channel): a null base at
+    // 1024 frames stays below 64 KB for 16 channels (15 x 4096 = 61440). movzx edi, word [rbp + 0x10] ...
+    // movzx esi, word [rbx + 0x58]; lea rax, [r12*4]; ...; imul rdi, rax; add rdi, [rbp]; imul rsi, rax;
+    // add rsi, [rbx + 0x48]; call.
+    constexpr std::array<uint8_t, 4> FRAMES_SOURCE = {0x0f, 0xb7, 0x7d, 0x10};
+    constexpr std::array<uint8_t, 12> FRAMES_DESTINATION = {0x0f, 0xb7, 0x73, 0x58, 0x4a, 0x8d, 0x04, 0xa5, 0x00, 0x00, 0x00, 0x00};
+    constexpr std::array<uint8_t, 17> POINTERS = {0x48, 0x0f, 0xaf, 0xf8, 0x48, 0x03, 0x7d, 0x00, 0x48,
+                                                  0x0f, 0xaf, 0xf0, 0x48, 0x03, 0x73, 0x48, 0xe8};
+    Expect(std::memcmp(at(SOUND_RANGES[2].lo), FRAMES_SOURCE.data(), FRAMES_SOURCE.size()) == 0
+               && std::memcmp(at(0x36fbb18), FRAMES_DESTINATION.data(), FRAMES_DESTINATION.size()) == 0
+               && std::memcmp(at(0x36fbb2c), POINTERS.data(), POINTERS.size()) == 0
+               && 0x36fbb2c + POINTERS.size() == sound_sites[1].address && 15 * 4 * 1024 < sound_guard::NULL_PARTITION_END,
+           "sound, F7: the voice-to-bus step's pointers are base + 16-bit frames x 4 x channel");
+    // No site's window meets the mix; the row's windows reach no other row's site.
+    Expect(std::ranges::none_of(SITES,
+                                [](const Site& site) {
+                                  return site.address - SITE_MARGIN < SOUND_MIX_END + SITE_MARGIN
+                                         && site.address + site.length + SITE_MARGIN > SOUND_MIX - SITE_MARGIN;
+                                }),
+           "sound: no site's window meets the mix or the 16 bytes around it");
   }
   for (const Site& site : SITES) {
     std::printf("  site %s %#x\n", LABEL_WORDS[site.label], site.address);
@@ -612,9 +746,11 @@ int wmain(int argc, wchar_t** argv) {
   Expect(plugin.block != nullptr && plugin.block->rows_applied == EVERY_ROW
              && near_code_used - near_code_before
                     == NEAR_CODE_BEFORE_STUBS + (game_code::BLOCK_ALIGNMENT - 1) + game_code::LAYOUT.bytes
-                           + (game_code::BLOCK_ALIGNMENT - 1) + game_code::SHADOW_GUARDS.size() + MATHS_SLOTS_REQUEST,
+                           + (game_code::BLOCK_ALIGNMENT - 1) + game_code::SHADOW_GUARDS.size() + MATHS_SLOTS_REQUEST
+                           + sound_guard::RELAY.size(),
          "dll: with every row in, one game run's code near the game is each hook's block, each mid-function stub, the "
-         "game code row's stubs with no gap, the sprite shadows row's guards and the maths sites' pointer slots");
+         "game code row's stubs with no gap, the sprite shadows row's guards, the maths sites' pointer slots and the "
+         "sound guard's relay");
   // The game code row's stubs, from where its first written site jumps to: a gap past the plugin's first block.
   const Site& stub_site =
       *std::ranges::find_if(SITES, [](const Site& site) { return !game_code::STUBS[site.label].code.empty(); });
