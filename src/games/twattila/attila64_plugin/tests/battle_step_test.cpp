@@ -3434,7 +3434,8 @@ void RunContactCases() {
   // kept node is the last of the thread's first node block; a second participant takes the block behind it (the
   // recorder's step), so its second kept node is not the next node of the pool. Behind them objects that keep nothing,
   // and one that does not walk. One recorded tick per part mask: every part (with the layout's checks), none, then
-  // each part alone, so a part whose test reads another bit, or not ContactState::prefetch_parts, records other lines.
+  // each part alone, so a part whose test reads another bit, or not ContactState::prefetch_parts, records other lines;
+  // last the two detect parts (the bench pair's ContactPrefetchPartsArm=6): detect's lines alone, none in the apply.
   // Not in the bench build: it has no recorder.
 #if !defined(CONTACT_BENCH)
   {
@@ -3456,7 +3457,8 @@ void RunContactCases() {
     const ContactOutcome game = RunContact(false);
 
     const auto address = [](const void* object, size_t offset) { return reinterpret_cast<uintptr_t>(object) + offset; };
-    for (const uint32_t parts : {PREFETCH_PARTS, 0u, PART_APPLY, PART_DETECT_OBJECTS, PART_DETECT_CHAIN}) {
+    for (const uint32_t parts :
+         {PREFETCH_PARTS, 0u, PART_APPLY, PART_DETECT_OBJECTS, PART_DETECT_CHAIN, PART_DETECT_OBJECTS | PART_DETECT_CHAIN}) {
       std::vector<uintptr_t> expected;
       const auto lines = [&](uintptr_t first_byte, size_t bytes) {
         for (uintptr_t line = (first_byte / 64) * 64; line < first_byte + bytes; line += 64) {
@@ -3545,6 +3547,9 @@ void RunContactCases() {
       }
       Expect(lines_same,
              "prefetch lines: each part mask's tick prefetches the case's own list of lines, in order, and no other");
+      Expect(parts != (PART_DETECT_OBJECTS | PART_DETECT_CHAIN)
+                 || (twattila::recorded_count == detect_lines && detect_lines != 0),
+             "prefetch lines: parts 6 (ContactPrefetchPartsArm=6) prefetch in detect and nothing in the apply");
     }
     contact.prefetch_parts = PREFETCH_PARTS;
   }

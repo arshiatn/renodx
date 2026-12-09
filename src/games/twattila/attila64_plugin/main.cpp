@@ -1474,11 +1474,17 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
   }
   // A test key: the core count the contact split's helper cap uses in place of the CPU's. With the row's site in,
   // whatever its code check said; nothing else reads the key. And the row's value key, as the list warm row's: 0 keeps
-  // the split and prefetches nothing.
+  // the split and prefetches nothing; else the parts test key picks the parts that prefetch.
   if ((block.rows_applied & RowBit(ROW_CONTACT_SPLIT)) != 0) {
     if (values_int(INI_CONTACT_PREFETCH, CONTACT_PREFETCH_DEFAULT) == 0) {
       battle_step::contact.prefetch_parts = 0;
       loader->log("renodx_attila64: contact split: ContactPrefetch 0, nothing is prefetched");
+    } else if (const int parts_arm = ini_int(INI_CONTACT_PREFETCH_PARTS_ARM, -1); parts_arm >= 1 && parts_arm <= 7) {
+      battle_step::contact.prefetch_parts = static_cast<uint32_t>(parts_arm) & battle_step::PREFETCH_PARTS;
+      loader->log("renodx_attila64: contact split: ContactPrefetchPartsArm %d, prefetch parts %u", parts_arm,
+                  battle_step::contact.prefetch_parts);
+    } else if (parts_arm != -1) {
+      loader->log("renodx_attila64: contact split: ContactPrefetchPartsArm=%d is not 1..7 (no change)", parts_arm);
     }
     if (const int cores_key = ini_int(INI_CONTACT_CORES, 0); cores_key > 0) {
       battle_step::contact.cores_key.store(static_cast<uint32_t>(cores_key), std::memory_order_relaxed);

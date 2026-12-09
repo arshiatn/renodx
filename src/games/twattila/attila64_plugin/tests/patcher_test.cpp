@@ -2155,6 +2155,36 @@ int wmain(int argc, wchar_t** argv) {
            "dll: the ContactCores key's line comes once with the contact split's site in and a count of 1 or more, else not");
   }
 
+  // The ContactPrefetchPartsArm test key, with the contact split's site in: 6 puts parts 6 in the split's field (its
+  // line says the field), 8 is said and changes nothing, ContactPrefetch 0 wins over it. No key: no line (parts 7).
+  for (const auto& [case_name, parts_key, prefetch_key, key_line] :
+       {std::tuple{L"contact_parts_arm_absent", static_cast<const wchar_t*>(nullptr), static_cast<const wchar_t*>(nullptr),
+                   static_cast<const char*>(nullptr)},
+        std::tuple{L"contact_parts_arm_6", L"6", static_cast<const wchar_t*>(nullptr),
+                   "renodx_attila64: contact split: ContactPrefetchPartsArm 6, prefetch parts 6"},
+        std::tuple{L"contact_parts_arm_8", L"8", static_cast<const wchar_t*>(nullptr),
+                   "renodx_attila64: contact split: ContactPrefetchPartsArm=8 is not 1..7 (no change)"},
+        std::tuple{L"contact_parts_arm_6_prefetch_0", L"6", L"0",
+                   "renodx_attila64: contact split: ContactPrefetch 0, nothing is prefetched"}}) {
+    set_ini_key_off(nullptr);
+    WritePrivateProfileStringW(INI_SECTION, ROW_INI_KEYS[ROW_CONTACT_SPLIT], L"1", ini_path.c_str());
+    if (parts_key != nullptr) {
+      WritePrivateProfileStringW(INI_SECTION, INI_CONTACT_PREFETCH_PARTS_ARM, parts_key, ini_path.c_str());
+    }
+    if (prefetch_key != nullptr) {
+      WritePrivateProfileStringW(INI_VALUES_SECTION, INI_CONTACT_PREFETCH, prefetch_key, ini_path.c_str());
+    }
+    write_game();
+    const auto [plugin, result] = init_copy(case_name, MODULE_NAME, api);
+    const auto prefetch_lines = std::ranges::count_if(log_lines, [](const std::string& line) {
+      return line.find("contact split: ContactPrefetch") != std::string::npos;
+    });
+    Expect(result == 0 && prefetch_lines == ((key_line != nullptr) ? 1 : 0)
+               && (key_line == nullptr || std::ranges::count(log_lines, std::string(key_line)) == 1),
+           "dll: ContactPrefetchPartsArm=6 puts parts 6 in the contact split's field with its line once; no key, no line");
+  }
+  set_ini_key_off(nullptr);
+
   // The EffectsMode key: the two effect bits at init with the mode's line, and the DLL's walk hook through the site.
   // 2 (On): the first walk stores 1 in the game's flag; 0 then puts the loader's value back, once.
   for (const int mode_key : {1, 2, 0, 7}) {
