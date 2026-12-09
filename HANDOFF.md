@@ -1799,6 +1799,8 @@
 
 - 12-09 09:31 coord: GPUD design FINAL (FIX7 be2186a2). Pools FIX6 Fable re-check: 1 MUST x3 (the PDB build's .text test cannot pass: lld moves the IAT) -> /nodbgdirmerge on both builds + /PDBALTPATH; c8 told for CL-1; pools fix 7 + pool tool round running, then Opus + Sonnet re-check.
 
+- 12-09 09:36 coord: GPUD census tool 6b86db46 matches the final design (89 / 89; FIX7b 7eb10240) -> Sonnet review. Pools fix 7 final (cb15e504 / ca9b7ea6 / 2ba11c34, tool 636f0e50 42 / 42) -> Opus xHigh + Sonnet High re-check running.
+
 ## Working with ATN
 - Very short answers, short code comments. Deliver changed files as a zip in `C:\Users\arshi\Downloads` (game folder
   at the zip root). Never push upstream. ATN tests in game and sends `ReShade.log` (next to `Ryse.exe`).
