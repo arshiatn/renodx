@@ -1,18 +1,65 @@
-# Texture LOD Bias on the GPU (tests.cpp): the sample ops and the samplers the clones replace. Run as x86 and amd64.
+# Texture LOD Bias on the GPU (tests.cpp): the sample ops and the samplers the clones replace; part 3 the push_descriptors
+# gate's 1,920 cases against the oracle (T-F1, d_r1592_1209). Run as x86 and amd64.
 # -Lock: a shared ticket of tools/tw's GPU lock while the exe runs (another lock file; '' = the default gpu_job.lock ticket). -Warp
 # (or RENODX_TW_TEST_WARP=1): on WARP (CPU), no lock. -NoLock: the caller already holds the GPU lock.
-param([ValidateSet('x86', 'amd64')][string]$Architecture = 'x86', [string]$Lock = '', [switch]$Warp, [switch]$NoLock)
+# -Configuration Debug: /Od /MTd (std::array's bounds checks on). -Mutants: after the tree's test, part 3 alone on each arm,
+# each its own build and process with the arm's copy of texture_lod_bias.hpp first on the include path: -Base <git ref>
+# (the change's parent: must equal the oracle, 0 differing cases) and the mutants MU-F1a..d of the tree's header (each
+# must differ in at least one case; a process that ends without its GATE line is killed too).
+param([ValidateSet('x86', 'amd64')][string]$Architecture = 'x86', [string]$Lock = '', [switch]$Warp, [switch]$NoLock,
+  [ValidateSet('Release', 'Debug')][string]$Configuration = 'Release', [switch]$Mutants, [string]$Base = '')
 $ErrorActionPreference = 'Stop'
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $testRoot = Join-Path $repairRoot 'test\tw_texture_lod_bias'
 $vsRoot = & 'C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe' -products '*' -latest -property installationPath
 & (Join-Path $vsRoot 'Common7\Tools\Launch-VsDevShell.ps1') -Arch $Architecture -HostArch amd64 -SkipAutomaticLocation
-$testBuild = Join-Path $repairRoot "build\tw_texture_lod_bias_test_$Architecture"
+$suffix = if ($Configuration -eq 'Debug') { "${Architecture}_debug" } else { $Architecture }
+$testBuild = Join-Path $repairRoot "build\tw_texture_lod_bias_test_$suffix"
 New-Item -ItemType Directory -Force -Path $testBuild | Out-Null
 Set-Location -LiteralPath $testBuild
 $triple = if ($Architecture -eq 'x86') { 'i686-pc-windows-msvc' } else { 'x86_64-pc-windows-msvc' }
-& 'C:\Program Files\LLVM\bin\clang-cl.exe' "--target=$triple" /nologo /std:c++20 /EHsc /O2 /MT /DNOMINMAX /DWIN32=1 /I $repairRoot /I "$repairRoot\external\reshade" /I "$repairRoot\external\frozen\include" /I "$repairRoot\external\Detours\include" /I "$repairRoot\external\gtl\include" "$testRoot\tests.cpp" /Fe:texture_lod_bias.exe /link /OPT:REF /OPT:ICF user32.lib d3d11.lib d3d12.lib dxgi.lib d3dcompiler.lib
-if ($LASTEXITCODE -ne 0) { throw 'Texture LOD Bias test compile failed' }
+$configFlags = if ($Configuration -eq 'Debug') { @('/Od', '/MTd', '/D_DEBUG') } else { @('/O2', '/MT') }
+$includes = @('/I', $repairRoot, '/I', "$repairRoot\external\reshade", '/I', "$repairRoot\external\frozen\include", '/I', "$repairRoot\external\Detours\include",
+  '/I', "$repairRoot\external\gtl\include")
+$libraries = @('user32.lib', 'd3d11.lib', 'd3d12.lib', 'dxgi.lib', 'd3dcompiler.lib')
+# One build of tests.cpp; $first: a folder searched before the tree (an arm's src\games\twattila\texture_lod_bias.hpp).
+function Build-Test([string]$exe, [string]$first) {
+  $armIncludes = if ($first) { @('/I', $first) + $includes } else { $includes }
+  & 'C:\Program Files\LLVM\bin\clang-cl.exe' "--target=$triple" /nologo /std:c++20 /EHsc @configFlags /DNOMINMAX /DWIN32=1 @armIncludes "$testRoot\tests.cpp" "/Fe:$exe" /link /OPT:REF /OPT:ICF @libraries
+  if ($LASTEXITCODE -ne 0) { throw "Texture LOD Bias test compile failed ($exe)" }
+}
+Build-Test 'texture_lod_bias.exe' ''
+# The arms: the header text with its one relative include made repo-rooted (the copy lives outside src\).
+$arms = [ordered]@{}
+if ($Mutants) {
+  $header = 'src/games/twattila/texture_lod_bias.hpp'
+  $treeText = [System.IO.File]::ReadAllText((Join-Path $repairRoot $header)) -replace "`r`n", "`n"
+  if ($Base) {
+    $baseText = (& git -C $repairRoot show "${Base}:$header") -join "`n"
+    if ($LASTEXITCODE -ne 0) { throw "git show ${Base}:$header failed" }
+    $arms['base'] = @{ Text = $baseText; Expect = 0 }
+  }
+  # MU-F1a..d (design 4, T-F1): the enumerated differing cases on the table are 8 / 6 / 6 / 4.
+  $edits = [ordered]@{
+    'MU-F1a' = @('update.binding >= internal::SLOTS || update.count', 'update.count', 8)
+    'MU-F1b' = @("      || internal::tracking_devices.load(std::memory_order_relaxed) == 0u`n", '', 6)
+    'MU-F1c' = @('update.binding >= internal::SLOTS || update.count > internal::SLOTS - update.binding', 'update.binding >= internal::SLOTS', 6)
+    'MU-F1d' = @('update.binding >= internal::SLOTS || update.count > internal::SLOTS - update.binding', 'update.binding + update.count > internal::SLOTS', 4)
+  }
+  foreach ($name in $edits.Keys) {
+    $from, $to, $enumerated = $edits[$name]
+    $at = $treeText.IndexOf($from)
+    if ($at -lt 0 -or $treeText.IndexOf($from, $at + 1) -ge 0) { throw "$name`: its text is not in the header exactly once" }
+    $arms[$name] = @{ Text = $treeText.Remove($at, $from.Length).Insert($at, $to); Expect = $enumerated }
+  }
+  foreach ($name in $arms.Keys) {
+    $text = $arms[$name].Text -replace '#include "../../utils/data.hpp"', '#include "src/utils/data.hpp"'
+    $armRoot = Join-Path $testBuild "arm_$name"
+    New-Item -ItemType Directory -Force -Path (Join-Path $armRoot 'src\games\twattila') | Out-Null
+    [System.IO.File]::WriteAllText((Join-Path $armRoot $header), $text)
+    Build-Test "texture_lod_bias_$name.exe" $armRoot
+  }
+}
 $lockModule = Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\lab\GpuLock.psm1'
 $record = $null
 $callerWarp = $env:RENODX_TW_TEST_WARP
@@ -31,8 +78,28 @@ if ($Warp) {
 try {
   & (Join-Path $testBuild "texture_lod_bias.exe")
   if ($LASTEXITCODE -ne 0) { throw "Texture LOD Bias test failed" }
+  $failed = @()
+  foreach ($name in $arms.Keys) {
+    $lines = @(& (Join-Path $testBuild "texture_lod_bias_$name.exe") gate)
+    $code = $LASTEXITCODE
+    $lines | ForEach-Object { "  [$name] $_" }
+    $gate = $lines | Where-Object { $_ -match '^GATE cases (\d+) differ (\d+) faulted (\d+)$' } | Select-Object -Last 1
+    $null = $gate -match '^GATE cases (\d+) differ (\d+) faulted (\d+)$'
+    $expect = $arms[$name].Expect
+    if ($expect -eq 0) {
+      if ($code -eq 0 -and $gate -and $Matches[2] -eq '0') { $verdict = "PASS ($($Matches[1]) cases, 0 differ)" } else { $verdict = 'FAIL'; $failed += $name }
+    } elseif (-not $gate) {
+      $verdict = "killed (the process ended without its GATE line, exit $code)"
+    } elseif ([int]$Matches[2] -gt 0) {
+      $verdict = "killed: $($Matches[2]) of $($Matches[1]) cases differ ($($Matches[3]) faulted; enumerated $expect)"
+    } else {
+      $verdict = 'NOT killed'
+      $failed += $name
+    }
+    "$Architecture $Configuration $name`: $verdict"
+  }
+  if ($failed) { throw "Texture LOD Bias arms failed: $($failed -join ', ')" }
 } finally {
   if ($record) { Exit-GpuLock -Record $record -Lock $Lock }
   $env:RENODX_TW_TEST_WARP = $callerWarp
 }
-
