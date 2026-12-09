@@ -1765,6 +1765,8 @@
 
 - 12-09 08:50 (true clock) coord: R-1547 Sonnet re-check CLOSED (Opus pending; SHOULDs in brief_carries). R-1558 Opus re-check FIX FIRST 6 MUST (output biased with multi-candidate reservoirs) + Sonnet 1 MUST -> fix 2 (Opus xHigh), then Fable. R-1641 closed: today's Own ReSTIR is a plain mean over met candidates (no bias of that kind).
 
+- 12-09 08:19 (TRUE clock; the 08:20-08:50 HANDOFF / plan stamps above were 08:00-08:17) coord: R-1600 Sonnet re-check CLOSED (Opus pending); gpud_census.py READY (18 / 18) but Q1: Attila 64's context hooks never install, so 0a's camera hash / VB binds are empty -> sent to fkgpud4; R-1642 repro script broke (plumbing) -> dbgmsg fixing + re-running.
+
 ## Working with ATN
 - Very short answers, short code comments. Deliver changed files as a zip in `C:\Users\arshi\Downloads` (game folder
   at the zip root). Never push upstream. ATN tests in game and sends `ReShade.log` (next to `Ryse.exe`).
