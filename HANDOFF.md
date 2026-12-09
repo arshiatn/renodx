@@ -1819,6 +1819,8 @@
 
 - 12-09 10:14 coord: R-1558 FIX3 re-checks: Opus 5 MUST + Sonnet 2 MUST (linear output confirmed unbiased; open: rule 0 run proof, a's noise unjudged, 7f float tolerances, NO_CRITERIA control, Samples 2 / 4 unrun) -> fix 4 with coord rulings A-G, then a Fable xHigh re-check.
 
+- 12-09 10:37 coord: c8 reviews: Opus GO 0 MUST, Sonnet 1 MUST (failure-path cleanup in build.ps1); gate re-run green on the final commit. c8b (Fable) started: c8 review fixes + R-039 items 1 / 2 (per-row widening, 3 sqrt sites drop) + R-1596. O-HANG job ready for ATN's 11:00 window (dry run + smoke OK). ATN's 24 questions sent at 10:30 with picks.
+
 ## Working with ATN
 - Very short answers, short code comments. Deliver changed files as a zip in `C:\Users\arshi\Downloads` (game folder
   at the zip root). Never push upstream. ATN tests in game and sends `ReShade.log` (next to `Ryse.exe`).
