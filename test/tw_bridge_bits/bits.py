@@ -1,0 +1,205 @@
+# dlaa_bridge.h's flag words and the helper's TRACE_* / LIGHTS_* bits (d_lanei_1207 12.2, 12.6, 13.4; R-1032, R-157 lane I).
+# Every constexpr uint32_t of the bridge is placed in a word by the table below (prefix, the non-flag list, then the region it
+# sits in); an unplaced constant fails. In a flag word each value is one bit (or a field of its width), no two names on one
+# bit; rt_di_ok also holds its comment's reserved values. The helper's TRACE_* / LIGHTS_* constants each have a word too
+# (rt_flags for the trace request's b0 word 1), so a bridge rt_flags bit on a helper bit fails unless the pair is on the
+# baseline, and a baseline pair is kept only while its reason stands in the helper's code.
+# Out of scope (J-N1): the helper's PATH_* (its own path-constant word, translated from the bridge's, never passed raw) and
+# lights_in_bounce's unnamed literals (rt_d3d12.hpp carried_mode, 16, 32, 64): a new LIGHTS_* constant re-reads those lines.
+# Usage: bits.py <repo root> [git refs...]: the worktree's files, or each ref's (git show). Each tree must PASS and each of
+# the 9 controls applied to it must FAIL for its reason. Exit 0 PASS, 1 FAIL, 2 INVALID (a control did not fail as meant).
+import re
+import subprocess
+import sys
+
+BRIDGE = "src/games/twattila/dlaa_bridge.h"
+HELPER = "src/games/twattila/dlaa_helper/rt_d3d12.hpp"
+PREFIX = [("RT_DI_OK_", "rt_di_ok"), ("RT_DI_", "rt_di_flags"), ("RT_RESTIR_", "rt_restir_flags"),
+          ("RT_PLACE_", "placement_flags"), ("RT_REFLECTION_", "rt_reflection_flags"), ("RT_SCENE_", "rt_scene_flags"),
+          ("RT_NRD_OFF_", "rt_nrd_off"), ("UPSCALER_", "enum:upscaler"), ("FG_BACKEND_", "enum:fg_backend"),
+          ("HELPER_EXIT_", "enum:helper_exit"), ("READY_", "enum:ready")]
+REGIONS = [("struct RtCapture", "capture_flags"), ("// Request flags.", "rt_flags"), ("// Path flags (v8).", "rt_path_flags"),
+           ("// Reflection flags", None)]
+NON_FLAGS = {"VERSION", "OLDEST_VERSION", "RT_TRANSFER_WIDTH", "RT_TRANSFER_HEIGHT", "RT_CAPTURES", "RT_DRAWN",
+             "RT_ATLAS_SIZE", "RT_ATLAS_SLICES", "RT_MAX_LIGHTS", "RT_ALL_LIGHTS", "RT_LIGHT_TILE", "RT_NO_LIGHT",
+             "RT_PLACEMENTS", "RT_COMPACT_DRAWS", "RT_NEW_SETS", "RT_CLUSTER_DATA_BYTES", "RT_CLUSTER_TRIANGLES",
+             "RT_CLUSTER_VERTICES", "RT_DYNAMIC_TRIANGLES", "RT_DYNAMIC_CLUSTERS", "RT_CAPTURE_CLUSTER_TRIANGLES",
+             "RT_DYNAMIC_UVS", "PATH_KEEP_LIGHT_FRAMES"}
+FIELDS = {"RT_SMOKE_QUALITY_SHIFT": 2}  # a shift and its field's width in bits
+RESERVED = {"rt_di_ok": {4: "column lists", 8: "smoke shadows", 16: "FSR RR", 32: "DI pair", 64: "guided paths",
+                         1 << 31: "control"}}  # dlaa_bridge.h's rt_di_ok comment, until their constants land
+HELPER_WORDS = {"TRACE_SMOKE": "rt_flags", "TRACE_NRD_AMBIENT": "rt_flags", "TRACE_PART_SUN": "rt_flags",
+                "TRACE_PART_AMBIENT": "rt_flags", "LIGHTS_GRADIENT_NOISE": "rt_flags", "TRACE_SHEETS": "rt_flags",
+                "TRACE_NRD_BOUNCE": "bounce_word", "LIGHTS_IN_PATHS": "lights_in_bounce",
+                "LIGHTS_RATIO_BITS": "lights_in_bounce", "LIGHTS_REGIR": "lights_in_bounce",
+                "LIGHTS_TORCH_IRRADIANCE": "lights_in_bounce"}
+# The baseline (12.6): bit, the two names, the helper's code that gives the reason, the reason. Added only with that code.
+BASELINE = [
+  (25, "RT_START_PAST", "TRACE_SHEETS", r"static_assert\(TRACE_SHEETS == dlaa_bridge::RT_START_PAST\)",
+   "RT_START_PAST is masked out of the trace's word; the helper pins TRACE_SHEETS to it (hab)"),
+  (30, "TRACE_PART_SUN", "LIGHTS_GRADIENT_NOISE", r"on the local lights' dispatch alone \(rt_trace's PART_SUN there\)",
+   "helper vs helper: PART_SUN on rt_trace's dispatch, GRADIENT_NOISE on rt_lights'; the bridge never claims bit 30")]
+CONST = re.compile(r"^\s*(?:static\s+)?constexpr uint32_t (\w+) = ([0-9xXa-fA-F]+u?(?: << \d+)?);")
+
+
+def value(text):
+  text = text.rstrip("u") if text.lower().startswith("0x") else text.replace("u", "")
+  if "<<" in text:
+    a, b = text.split("<<")
+    return int(a.strip(), 0) << int(b)
+  return int(text, 0)
+
+
+def check(bridge, helper):
+  problems, words, region = [], {}, None
+  for n, line in enumerate(bridge.splitlines(), 1):
+    for mark, word in REGIONS:
+      if line.startswith(mark):
+        region = word
+    m = CONST.match(line)
+    if not m:
+      continue
+    name = m.group(1)
+    word = next((w for p, w in PREFIX if name.startswith(p)), None)
+    if word is None and name in NON_FLAGS:
+      continue
+    word = word or region
+    if word is None:
+      problems.append(f"unplaced {name} :{n}")
+      continue
+    words.setdefault(word, []).append((name, value(m.group(2))))
+  for m in filter(None, map(CONST.match, helper.splitlines())):
+    name = m.group(1)
+    if not name.startswith(("TRACE_", "LIGHTS_")):
+      continue
+    if name not in HELPER_WORDS:
+      problems.append(f"helper bit {name} has no word")
+      continue
+    words.setdefault(HELPER_WORDS[name], []).append((name, value(m.group(2))))
+  values = {name: v for members in words.values() for name, v in members}
+  active = set()
+  for b, first, second, reason, why in BASELINE:
+    if first in values and second in values:
+      if values[first] != 1 << b or values[second] != 1 << b:
+        problems.append(f"baseline ({b}, {first}, {second}) broken: {values[first]}, {values[second]} (want 1u << {b} each)")
+      elif not re.search(reason, helper):
+        problems.append(f"baseline ({b}, {first}, {second}) has no reason in the helper (want /{reason}/)")
+      else:
+        active.add((b, first, second))
+  for word, members in words.items():
+    if word.startswith("enum:"):
+      seen = {}
+      for name, v in members:
+        if v in seen:
+          problems.append(f"{word}: {name} = {seen[v]} ({v})")
+        seen[v] = name
+      continue
+    taken = {b.bit_length() - 1: f"reserved:{why}" for b, why in RESERVED.get(word, {}).items()}
+    for name, v in members:
+      if name in FIELDS:
+        got = range(v, v + FIELDS[name])
+      elif v == 0 or v & (v - 1):
+        problems.append(f"{word}: {name} = {v} not one bit")
+        continue
+      else:
+        got = [v.bit_length() - 1]
+      for b in got:
+        if b in taken and (b, taken[b], name) not in active and (b, name, taken[b]) not in active:
+          problems.append(f"{word}: bit {b} {taken[b]} and {name}")
+        taken[b] = name
+  return problems, words, active
+
+
+def insert_after(text, anchor, line):
+  m = re.search(anchor, text, re.M)
+  if not m:
+    raise LookupError(anchor)
+  end = text.index("\n", m.end()) + 1
+  return text[:end] + line + "\n" + text[end:]
+
+
+def sheets_pair(helper):
+  # hab's pair for the bit-25 controls, put in when the tree has none yet (atn-mods before hab merges).
+  return helper if "TRACE_SHEETS" in helper else insert_after(
+    helper, r"^\s*static constexpr uint32_t TRACE_SMOKE = .*$",
+    "  static constexpr uint32_t TRACE_SHEETS = 1u << 25;\n"
+    "  static_assert(TRACE_SHEETS == dlaa_bridge::RT_START_PAST);  // its bit, masked out of the trace's flags")
+
+
+# The 9 controls (12.2's six, the re-check's three, J-N2): name, edit (bridge, helper) -> (bridge, helper), expected reason.
+CONTROLS = [
+  ("a: a second RT_SCENE_* on the last one's value (the merge case, hab's 8 and w1_hcp's 16 moved onto 8)",
+   lambda br, he: (insert_after(br, r"^constexpr uint32_t RT_SCENE_\w+ = \d+;(?![\s\S]*^constexpr uint32_t RT_SCENE_)",
+                                "constexpr uint32_t RT_SCENE_MERGED_CONTROL = "
+                                + str(max(v for _, v in check(br, he)[1]["rt_scene_flags"])) + ";"), he),
+   r"rt_scene_flags: bit \d+ RT_SCENE_\w+ and RT_SCENE_MERGED_CONTROL"),
+  ("b: RT_UNIT = 1024 (a capture-flag duplicate)",
+   lambda br, he: (re.sub(r"^constexpr uint32_t RT_UNIT = \d+;", "constexpr uint32_t RT_UNIT = 1024;", br, count=1, flags=re.M), he),
+   r"capture_flags: bit 10 \w+ and RT_UNIT"),
+  ("c: a bridge rt_flags bit at 1u << 18 (TRACE_SMOKE's)",
+   lambda br, he: (insert_after(br, r"^constexpr uint32_t RT_START_PAST = .*$", "constexpr uint32_t RT_SMOKE_CONTROL = 1u << 18;"), he),
+   r"rt_flags: bit 18 .*TRACE_SMOKE"),
+  ("d: an unplaced RT_NEW_THING before the first region",
+   lambda br, he: (br.replace("\nstruct RtCapture", "\nconstexpr uint32_t RT_NEW_THING = 1;\nstruct RtCapture", 1), he),
+   r"unplaced RT_NEW_THING"),
+  ("e: RT_DI_OK_NEW = 64 (a reserved rt_di_ok value)",
+   lambda br, he: (insert_after(br, r"^constexpr uint32_t RT_START_PAST = .*$", "constexpr uint32_t RT_DI_OK_NEW = 64;"), he),
+   r"rt_di_ok: bit 6 reserved:guided paths and RT_DI_OK_NEW"),
+  ("f: a helper TRACE_NEW with no word",
+   lambda br, he: (br, insert_after(he, r"^\s*static constexpr uint32_t TRACE_SMOKE = .*$",
+                                    "  static constexpr uint32_t TRACE_NEW = 1u << 19;")),
+   r"helper bit TRACE_NEW has no word"),
+  ("g: a second RT_SCENE_* at 4",
+   lambda br, he: (insert_after(br, r"^constexpr uint32_t RT_SCENE_LIGHT_GRADIENT_NOISE = .*$",
+                                "constexpr uint32_t RT_SCENE_CONTROL_4 = 4;"), he),
+   r"rt_scene_flags: bit 2 RT_SCENE_LIGHT_GRADIENT_NOISE and RT_SCENE_CONTROL_4"),
+  ("h: hab's pair with RT_START_PAST moved off bit 25 (to 24: rt_flags has no free bit)",
+   lambda br, he: (re.sub(r"^constexpr uint32_t RT_START_PAST = .*$",
+                          "constexpr uint32_t RT_START_PAST = 1u << 24;",
+                          br, count=1, flags=re.M), sheets_pair(he)),
+   r"baseline \(25, RT_START_PAST, TRACE_SHEETS\) broken"),
+  ("i: hab's pair with a bridge rt_flags bit at 30",
+   lambda br, he: (insert_after(br, r"^constexpr uint32_t RT_START_PAST = .*$", "constexpr uint32_t RT_CLAIM30 = 1u << 30;"),
+                   sheets_pair(he)),
+   r"rt_flags: bit 30 (\w+ and RT_CLAIM30|RT_CLAIM30 and \w+)"),
+]
+
+
+def tree(root, ref, path):
+  if ref is None:
+    return open(f"{root}/{path}", encoding="utf-8").read()
+  return subprocess.run(["git", "-C", root, "show", f"{ref}:{path}"], capture_output=True, check=True).stdout.decode("utf-8")
+
+
+def main(root, refs):
+  status = 0
+  for ref in refs or [None]:
+    label = ref or "worktree"
+    bridge, helper = tree(root, ref, BRIDGE), tree(root, ref, HELPER)
+    problems, words, active = check(bridge, helper)
+    print(f"[{label}] words: " + ", ".join(f"{w} {len(m)}" for w, m in sorted(words.items())))
+    for b, first, second, _, why in BASELINE:
+      print(f"[{label}] baseline bit {b} {first} / {second}: {'in use: ' + why if (b, first, second) in active else 'not present'}")
+    print(f"[{label}] {'PASS' if not problems else 'FAIL'}")
+    for p in problems:
+      print(f"  {p}")
+    status = max(status, 1 if problems else 0)
+    for name, edit, expect in CONTROLS:
+      try:
+        got = check(*edit(bridge, helper))[0]
+      except LookupError as e:
+        print(f"[{label}] control {name}: INVALID (anchor not found: {e})")
+        status = 2
+        continue
+      new = [p for p in got if p not in problems]
+      if any(re.search(expect, p) for p in new):
+        print(f"[{label}] control {name}: fails as meant ({next(p for p in new if re.search(expect, p))})")
+      else:
+        print(f"[{label}] control {name}: INVALID (want /{expect}/, got {new or 'PASS'})")
+        status = 2
+  print({0: "PASS", 1: "FAIL", 2: "INVALID"}[status])
+  return status
+
+
+if __name__ == "__main__":
+  sys.exit(main(sys.argv[1], sys.argv[2:]))

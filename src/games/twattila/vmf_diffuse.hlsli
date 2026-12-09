@@ -6,7 +6,8 @@
 // Rough diffuse: the vMF diffuse BRDF (Eugene d'Eon and Andrea Weidlich 2024, "VMF Diffuse: A Unified Rough Diffuse
 // BRDF", EGSR 2024, Computer Graphics Forum 43(4), DOI 10.1111/cgf.15149; CC BY 4.0,
 // https://creativecommons.org/licenses/by/4.0/). Own code from the paper's preprint, changed: its Fourier series with
-// the factor 2 on the cosine terms that the preprint omits, and Eq. 9's fm ramped in over r 0.15-0.40. As a ratio to
+// the factor 2 on the cosine terms that the preprint omits, Eq. 9's fm ramped in over r 0.15-0.40, and each scattering
+// order clamped at 0 (a value read from the authors' notebook was a comparison only; nothing copied). As a ratio to
 // Lambert per channel: "base colour x light x N.L" becomes "... x VmfLobe". The microsurface albedo c is chosen per
 // channel so that the model's bond albedo is the base colour (the game's brightness kept; only the angular shape and a
 // little saturation change). Roughness is the paper's r (its Eq. 2); r 0 returns 1 exactly. Used only where the camera
@@ -178,9 +179,11 @@ float3 VmfLobe(float n_dot_l, float n_dot_v, float l_dot_v, float3 base, float r
   const float fm_shape =
       (abs(tanh(r) - 0.09f) - 0.0579f / (p + 0.288f)) * saturate((r - VMF_FM_START) / VMF_FM_RANGE);
 
-  // Eq. 7: f = c f1 + c^2 f2 + c^3 f3 + fm.
-  const float3 lobe =
-      (c * (single + c * (second + c * third)) + VMF_PI * 0.384f * fm_shape * ck * (ca - 0.342f) * ca) / albedo;
+  // Eq. 7: f = c f1 + c^2 f2 + c^3 f3 + fm, each order's term clamped at 0 (ours, S2-0's VM-1: the fits go negative at
+  // grazing forward scatter; against S0's walk rms 14.8 % -> 5.5 % with 80 and 85 degrees, unchanged at u >= 0.2).
+  const float3 lobe = (c * (max(single, 0.f) + c * (max(second, 0.f) + c * max(third, 0.f)))
+                       + VMF_PI * 0.384f * fm_shape * ck * (ca - 0.342f) * ca)
+                      / albedo;
   return lerp(1.f, clamp(lobe, 0.f, VMF_LOBE_MAX), saturate(n_dot_v / VMF_FADE_COSINE));
 }
 

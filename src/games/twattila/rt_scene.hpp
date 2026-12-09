@@ -2607,10 +2607,11 @@ inline void AppendSettings(std::vector<renodx::utils::settings::Setting*>* setti
           .label = "Path-Traced AO: Own Sky Rays",
           .section = section,
           .tooltip = "The sky's light averaged from each pixel's own rays, as in Ray-Traced AO:\n"
-                     "less noise, and more rays help. Off: through ReSTIR GI.",
+                     "less noise, and more rays help. Off: through ReSTIR GI.\n"
+                     "Balanced ReSTIR Light Off and Basic always use them.",
           .labels = {"Off", "On"},
           .is_enabled = [sliders, aa] { return feature_settings::Upscaling(*aa) && sliders->light_bounce == 2.f && sliders->path_ambient != 0.f; },
-          .is_visible = [] { return internal::ambient_cube != 0; },
+          .is_visible = [sliders] { return internal::ambient_cube != 0 && sliders->reuse_balanced == 2.f; },
       },
       new renodx::utils::settings::Setting{
           .key = "RayTracedPathKeptCube",

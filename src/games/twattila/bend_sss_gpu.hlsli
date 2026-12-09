@@ -1510,7 +1510,7 @@ struct DispatchParameters
 			// apd_ O2d (designs\sss_aprime_cheaper.md 2, rank (3); ours): Light Through Foliage 0 (CasterLight, the host's
 			// g_sss_foliage_light) means sss_depth marks no depth negative (its g_sss_foliage_light > 0 test; Tales' host its own
 			// depth, none negative), so every LightData entry is 0 and its max() changes no delta: Bend's loops without the light
-			// reads then (a uniform branch, exact).
+			// reads then (a uniform branch, exact). The hosts' side: sss_depth.cs_5_0.hlsl, talesofarise_dlss/ue_screen_space_shadows.hpp.
 			[branch] if (!(inParameters.CasterLight > 0))
 				BendLoops(inParameters, sample_index, inSampleCount, start_depth, depth_scale, false, i, hard_shadow, shadow_value);
 			else

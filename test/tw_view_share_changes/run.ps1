@@ -4,8 +4,10 @@
 # water patches (as water_patch) are copied into the build folder's ambient_patch.h (the add-on's headers need ReShade's).
 # CHANGES_GAME / CHANGES_HASH (tests.cpp) narrow it.
 # -Lock: a shared ticket of tools/tw's GPU lock while the exe runs (another lock file; '' = the default gpu_job.lock ticket). -Warp
-# (or RENODX_TW_TEST_WARP=1): on WARP (CPU), no lock. -NoLock: the caller already holds the GPU lock.
-param([string]$Base = 'atn-mods', [string]$Dumps = 'D:\Dev\renodx\bin\cmd_Decompiler-1.3.16', [string]$Lock = '', [switch]$Warp, [switch]$NoLock)
+# (or RENODX_TW_TEST_WARP=1): on WARP (CPU), no lock. -NoLock: the caller already holds the GPU lock. -SitesOnly: the
+# synthetic site cases alone (CPU: no device, no lock, no dumps).
+param([string]$Base = 'atn-mods', [string]$Dumps = 'D:\Dev\renodx\bin\cmd_Decompiler-1.3.16', [string]$Lock = '', [switch]$Warp, [switch]$NoLock,
+      [switch]$SitesOnly)
 $ErrorActionPreference = 'Stop'
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $testRoot = Join-Path $repairRoot 'test\tw_view_share_changes'
@@ -52,6 +54,11 @@ $vsRoot = & 'C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.ex
 Set-Location -LiteralPath $testBuild
 & 'C:\Program Files\LLVM\bin\clang-cl.exe' --target=x86_64-pc-windows-msvc /nologo /std:c++20 /EHsc /O2 /MT /DNOMINMAX /DWIN32=1 "/I$testBuild" "$testRoot\tests.cpp" /Fe:view_share_changes.exe /link /OPT:REF /OPT:ICF d3d11.lib dxgi.lib d3dcompiler.lib dxguid.lib
 if ($LASTEXITCODE -ne 0) { throw 'view share changes test compile failed' }
+if ($SitesOnly) {
+  & (Join-Path $testBuild 'view_share_changes.exe') $repairRoot $Dumps sites
+  if ($LASTEXITCODE -ne 0) { throw 'view share sites test failed' }
+  return
+}
 $lockModule = Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\lab\GpuLock.psm1'
 $record = $null
 $callerWarp = $env:RENODX_TW_TEST_WARP

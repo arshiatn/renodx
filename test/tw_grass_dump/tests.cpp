@@ -545,6 +545,7 @@ int main(int argc, char** argv) {
     for (const PartDraw& draw : drawn) meshes[draw.part].push_back(&draw);
     Microsoft::WRL::ComPtr<ID3D11Device> device;
     Microsoft::WRL::ComPtr<ID3D11DeviceContext> context;
+    // WARP by choice (R-607 class D, wgc_ 12-01): no GPU result is judged here, so no GPU lock to wait for.
     CHECK(SUCCEEDED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION,
                                       device.GetAddressOf(), nullptr, context.GetAddressOf())));
     // A row: the part's 3x4 as DrawScrub passes it, then (the test's choice for TEXCOORD4) the burn (+0x8) and the bias (+0x10).

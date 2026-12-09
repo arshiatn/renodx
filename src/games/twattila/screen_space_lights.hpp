@@ -10,6 +10,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstdint>
 #include <cstring>
 #include <mutex>
@@ -19,6 +20,7 @@
 #include <embed/shaders.h>
 
 #include "../../utils/log.hpp"
+#include "./frame_history.hpp"
 #include "./pass_timing.hpp"
 #include "./screen_space_shadows.hpp"
 
@@ -28,9 +30,10 @@
 // rays trace them: copied on the GPU (POSITION2: position and reach, POSITION1: colour); at the frame's first light draw
 // last frame's copies give the lights (sss_lights: the rays' pick, the brightest and nearest, each once) and each one's
 // Bend dispatches over the rectangle its reach covers, all marched in one indirect dispatch over this frame's depth (the
-// sun draw's copy, screen_space_shadows.hpp: the light draws come after it). In Attila from LIGHT_FORMS_LENGTH the pick
-// is sss_lights_reach (each light's cull radius R_j too) and the march R-817's sss_bend_lights* forms; below it, and in
-// games without those forms, sss_lights and sss_bend_extended's light mode. Positions one frame late, matched within
+// sun draw's copy, screen_space_shadows.hpp: the light draws come after it). In Attila from the forms' Length (internal's
+// LIGHT_FORMS_LENGTH, light_forms_timed_length and light_forms_culled_length) the pick is sss_lights_reach (each light's
+// cull radius R_j too) and the march R-817's sss_bend_lights* forms; below it, and in games without those forms,
+// sss_lights and sss_bend_extended's light mode. Positions one frame late, matched within
 // the hook's 0.25 m. D3D11.
 namespace twattila::screen_space_lights {
 
@@ -50,19 +53,34 @@ constexpr UINT LIGHT_LIST = (LIST_LIGHTS * 2) + 1;      // b9's float4s: positio
 constexpr UINT LIGHT_MASK_SLOT = 42;
 constexpr UINT LIGHT_CONSTANTS_SLOT = 9;
 static bool logged_order = false;
-// R-817 L1 (designs\d_sssl_1205.md 2.5, MUST-5): S0c's proof of the light shaders' six inputs; true by the commit that
-// records its pass. Test only (the add-on reads it once): RENODX_TW_TEST_LIGHT_CULL, or the GPU check, turns L1 on
-// before it (the timing and GPU checks' arms). Frames below LIGHT_FORMS_LENGTH run sss_lights, which zeroes the list
-// header's z: Q3 (a)'s session-largest reach restarts after a Length change (matters once L1 is on).
-constexpr bool LIGHT_CULL_PROVEN = false;
-static bool light_cull_test = GetEnvironmentVariableW(L"RENODX_TW_TEST_LIGHT_CULL", nullptr, 0) != 0;
+// R-817 L1 (designs\d_sssl_1205.md 2.5, MUST-5): S0c's proof of the light shaders' six inputs. S0c-2 (s0c2_1207)
+// passed all six at the first light draw of 14 night1 frames (9 at 100 %, 5 at 67 %): t3's depth bits equal sss.depth's
+// (0 ulps), so LIGHT_CULL_DEPTH_ULPS keeps 4. Test only (the add-on reads it once): the cases set false for their
+// L1-off arms; RENODX_TW_TEST_NO_LIGHT_CULL turns L1 off (the timing checks' L1-off arm). Frames below
+// the forms' Length run sss_lights, which zeroes the list header's z: Q3 (a)'s session-largest reach restarts after a
+// Length change.
+constexpr bool LIGHT_CULL_PROVEN = true;
+static bool light_cull_test = LIGHT_CULL_PROVEN && GetEnvironmentVariableW(L"RENODX_TW_TEST_NO_LIGHT_CULL", nullptr, 0) == 0;
 // The light forms' block skip from this Length (BendShader's 960 for the extended march without Find, night 12-04's T2),
 // kept at 960 pending ATN: the 12-06 skip pairing (skip form minus its noskip twin) gave +0.035..+0.136 ms in the light
 // scenes and -0.30 / -0.67 ms in "all in reach" at L960 / L1920. No Resolution term: the torches march at Full.
 constexpr float LIGHT_SKIP_LENGTH = 960.f;
-// From 480: Step A's forms (A / A-off) were faster in every timed row, slower or within noise below (stage 6, 12-06).
+// The light forms from this Length (R-861 rule R1, gq 41 12-08: r861_table_1208.md section 5). From 480 Step A's forms
+// (A / A-off) were faster than the march before in every timed row (stage 6, 12-06); at 67% (DLSS Quality) Length 240's
+// A rows were slower (+0.009 / +0.011 ms), and the other shares below 100% are untimed at 240.
 constexpr float LIGHT_FORMS_LENGTH = 480.f;
-// Test only (the add-on keeps true; the cases set false: Step A's forms at every Length): LIGHT_FORMS_LENGTH's cut.
+// From this Length at 100% (L1 on or off) and at DLSS Balanced: faster in every timed cell (100% -0.04 .. -1.63 ms, L1-off
+// frames -0.006 .. -0.27; Balanced 9 faster, 1 within noise). Test only (the add-on keeps 240): the cases' control sets
+// LIGHT_FORMS_LENGTH, the cut before R1.
+static float light_forms_timed_length = 240.f;
+// From this Length (every Length) at 100% with L1 on: Q56 (a), ATN 12-08: 6 cells -0.06 .. -0.23 ms, 2 "all in reach"
+// cells +0.005 / +0.009 ms (r861_table_1208.md). 120 is untimed (between 60's and 240's faster rows). Not with L1 off
+// (L60 A-off: 8 of 8 cells slower) nor at Balanced (L60 A: 8 of 8 slower): those keep light_forms_timed_length. Test only
+// (the add-on keeps 60): the cases' controls set the cuts before it.
+static float light_forms_culled_length = 60.f;
+// DLSS Balanced's share (feature_settings.hpp's DLSS_MODE_SCALES, which asserts it).
+constexpr float BALANCED_SHARE = 0.58f;
+// Test only (the add-on keeps true; the cases set false: Step A's forms at every Length): the forms' Length cut.
 static bool light_forms_cut = true;
 // Test only (the add-on keeps true): R-817 Q3 (a), every R_j at least the session's largest reach.
 static bool light_reach_floor = true;
@@ -149,7 +167,7 @@ inline bool OnLightDraw(ID3D11DeviceContext* native, const Instances& instances)
              && SUCCEEDED(device->CreateShaderResourceView(lights.instances[index].Get(), &instances_view, lights.instances_srv[index].GetAddressOf()));
     }
 #if __has_include(<embed/sss_bend_lights.h>)
-    // R-817's light forms (LightObjects::forms' order), sss_lights for below LIGHT_FORMS_LENGTH and the list cleared
+    // R-817's light forms (LightObjects::forms' order), sss_lights for below the forms' Length and the list cleared
     // once: its header's z holds the session's largest reach (sss_lights_reach), from 0.
     const auto compute = [&](const auto& code, ComPtr<ID3D11ComputeShader>* shader) {
       return SUCCEEDED(device->CreateComputeShader(code.data(), code.size(), nullptr, shader->ReleaseAndGetAddressOf()));
@@ -213,6 +231,7 @@ inline bool OnLightDraw(ID3D11DeviceContext* native, const Instances& instances)
         pass_dump::Value("sss.frame", runtime.frame);
         pass_dump::Value("sss.lights_current", lights.current);
         pass_dump::Value("sss.lights_last_bytes", lights.bytes[last]);
+        pass_dump::Value("sss.lights_last_complete", lights.complete[last]);
         pass_dump::Resource(native, "sss.lights_instances", lights.instances[last].Get());
         pass_dump::Resource(native, "sss.lights_camera", lights.camera.Get());
         pass_dump::Resource(native, "sss.settings", objects.settings.Get());
@@ -241,13 +260,29 @@ inline bool OnLightDraw(ID3D11DeviceContext* native, const Instances& instances)
       const auto [steps, short_tier] = screen_space_shadows::internal::PickBendForm(objects.uploaded);
       // R-817 L1 (MUST-2, MUST-5): the cull spheres cut the march only where S0c proved the light shaders' inputs,
       // the depth is single-sample and last frame's copy holds every light draw's instances; else every R_j +inf (L2
-      // stays). F1: S0c's capture is at 100% render scale only (the DLSS shares' viewport and rounding not proven).
+      // stays). F1: below 100 % render scale only 67 % was captured (its viewport at 0, 0 and its b12 share exactly
+      // 2560 / 3840); the other DLSS shares' viewport and rounding are not proven, so every steps form keeps L1 off.
       const bool light_cull_scale = !steps;
-      const bool proven = internal::LIGHT_CULL_PROVEN || internal::light_cull_test;
-      settings.light_cull = ((proven && light_cull_scale && !lights.msaa && lights.complete[last]) ? 1u : 0u);
+      settings.light_cull = ((internal::light_cull_test && light_cull_scale && !lights.msaa && lights.complete[last]) ? 1u : 0u);
       settings.light_reach_floor = (internal::light_reach_floor ? 1u : 0u);
-      // Below LIGHT_FORMS_LENGTH sss_lights (it zeroes the list header's z: the session's largest reach restarts there).
-      const bool light_forms = !internal::light_forms_cut || runtime.settings.samples >= internal::LIGHT_FORMS_LENGTH;
+      // Below the forms' Length sss_lights (it zeroes the list header's z: the session's largest reach restarts there).
+      // Balanced: anti_aliasing sizes the render by frame_history::AspectSize (whole aspect units), so its width is
+      // 0.58 of the display's within that rounding (4K: 2224 of 2227.2) or a plain round's half pixel (the timed rows'
+      // 2227); Quality (67%) and a Custom 57% (4K: 2192) lie outside.
+      const auto& uploaded = objects.uploaded;
+      const float balanced_width = internal::BALANCED_SHARE * uploaded.width;
+      const auto balanced_size = frame_history::AspectSize(static_cast<uint32_t>(uploaded.width), static_cast<uint32_t>(uploaded.height),
+                                                           internal::BALANCED_SHARE);
+      const bool balanced = std::abs(uploaded.render_width - balanced_width)
+                            <= std::abs(static_cast<float>(balanced_size[0]) - balanced_width) + 0.5f;
+      // L1 on means 100% (light_cull_scale). A frame with L1 off at Length 60 / 120 restarts the session's largest reach.
+      float forms_length = internal::LIGHT_FORMS_LENGTH;
+      if (settings.light_cull != 0u) {
+        forms_length = internal::light_forms_culled_length;
+      } else if (!steps || balanced) {
+        forms_length = internal::light_forms_timed_length;
+      }
+      const bool light_forms = !internal::light_forms_cut || runtime.settings.samples >= forms_length;
       const auto& pick = (light_forms ? lights.shader : lights.noreach_shader);
 #else
       const auto& pick = lights.shader;
@@ -278,7 +313,7 @@ inline bool OnLightDraw(ID3D11DeviceContext* native, const Instances& instances)
       // The sun's render share and sample count (screen_space_shadows' Compute): the march's steps and its tier.
 #if __has_include(<embed/sss_bend_lights.h>)
       // R-817's light forms (b1: the lights' positions, L1's sphere centres): the block skip from LIGHT_SKIP_LENGTH,
-      // else its twin (the *_steps and Auto Thickness forms have no skip). Below LIGHT_FORMS_LENGTH the march before them
+      // else its twin (the *_steps and Auto Thickness forms have no skip). Below the forms' Length the march before them
       // (they read no b1).
       const bool auto_thickness = runtime.settings.auto_thickness;
       const size_t tier = (runtime.settings.precise ? 2 : 0) + (short_tier ? 1 : 0);

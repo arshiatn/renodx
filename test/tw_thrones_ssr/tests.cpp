@@ -49,7 +49,6 @@
 //    occlusion once, 2 twice, 0 none), at 1 and at 0.5 (against 0.5 + 0.5 x t46), and o1.y the same as without t46.
 // The march's share of the picture: pixels whose result changes at 100% with the light buffer black (it reflects there).
 #include <windows.h>
-#include <psapi.h>
 #include <d3d11.h>
 #include <d3dcompiler.h>
 #include <wrl/client.h>
@@ -74,10 +73,7 @@ using Microsoft::WRL::ComPtr;
 static ComPtr<ID3D11Device> device;
 static ComPtr<ID3D11DeviceContext> context;
 static int failures = 0;
-static const bool warp = [] {
-  char value[2] = {};
-  return GetEnvironmentVariableA("RENODX_TW_TEST_WARP", value, sizeof(value)) == 1 && value[0] == '1';
-}();
+static const bool warp = tw_test::Warp();
 
 #define CHECK(x, ...)                                  \
   do {                                                 \
@@ -192,13 +188,6 @@ struct Targets {
   std::vector<float> o0, o1;
 };
 
-// The process's peak private bytes (its commit) in GB.
-static double PeakPrivateGb() {
-  PROCESS_MEMORY_COUNTERS_EX counters = {.cb = sizeof(counters)};
-  GetProcessMemoryInfo(GetCurrentProcess(), reinterpret_cast<PROCESS_MEMORY_COUNTERS*>(&counters), sizeof(counters));
-  return double(counters.PeakPagefileUsage) / double(1ull << 30);
-}
-
 // One draw of `shader` (a full-screen triangle) into two RGBA float targets of `width` x `height`, its viewport the
 // top-left `view_width` x `view_height`; `textures` t0-t9, b0-b2 the camera / lighting / parameters, b12 `render_scale` or none,
 // b13 the add-on's settings, t46 `specular_occlusion` or none, t47 `reflection` and b10 `reflection_flags` or none.
@@ -207,14 +196,10 @@ static Targets Draw(ID3D11PixelShader* shader, UINT width, UINT height, UINT vie
                     ID3D11Buffer* render_scale, ID3D11Buffer* settings, ID3D11ShaderResourceView* specular_occlusion = nullptr,
                     ID3D11ShaderResourceView* reflection = nullptr, ID3D11Buffer* reflection_flags = nullptr) {
   // The last draw's released 4K targets and textures go (made and released per draw, the driver keeps them until a
-  // Flush). Past RENODX_TW_TEST_MAX_PRIVATE_GB (default 16) private bytes the run stops: two 4K tests beside each other
-  // once took the PC's whole commit (12-04).
+  // Flush). Past tw_test::MaxPrivateGb() the run stops (a setup failure).
   context->Flush();
-  static const double cap_gb = [] {
-    char text[16] = {};
-    return GetEnvironmentVariableA("RENODX_TW_TEST_MAX_PRIVATE_GB", text, sizeof(text)) != 0 ? std::atof(text) : 16.0;
-  }();
-  if (PeakPrivateGb() > cap_gb) {
+  static const double cap_gb = tw_test::MaxPrivateGb();
+  if (tw_test::PrivateGb(true) > cap_gb) {
     std::printf("FAIL setup: private bytes past RENODX_TW_TEST_MAX_PRIVATE_GB (%.1f GB)\n", cap_gb);
     std::exit(1);
   }
@@ -581,7 +566,7 @@ int main(int argc, char** argv) {
   int b_rows = 0;
   int smoke_only = 0;
   for (const Pair& pair : PAIRS) {
-    std::printf("  memory before %s: peak private bytes %.2f GB\n", pair.name, PeakPrivateGb());
+    std::printf("  memory before %s: peak private bytes %.2f GB\n", pair.name, tw_test::PrivateGb(true));
     if (pair.multisampled && !ms_100[0]) {
       at_50 = {};
       context->Flush();
@@ -879,7 +864,7 @@ int main(int argc, char** argv) {
       CHECK(half_error < 1e-4 && o1y_changed == 0, "%s: the strength does not scale the occlusion alone", pair.name);
     }
   }
-  std::printf("peak private bytes %.2f GB\n", PeakPrivateGb());
+  std::printf("peak private bytes %.2f GB\n", tw_test::PrivateGb(true));
   if (warp) {
     std::printf("%s (WARP: B's byte gate)\n", failures == 0 ? "PASS" : "FAIL");
   } else {

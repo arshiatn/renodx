@@ -34,6 +34,8 @@
 //     outputs to --out's <event>~2, against --against's (3.5, S10)
 //   --log-shaders (--exact, never --time): each event's draws and dispatches with their bound shaders' CRCs, tagged by
 //     the open OwnPass (3.6, S6)
+//   --crumbs (--exact, never --time): each draw-hosted replay's passes one at a time, a "crumb" line as each finishes
+//     (Crumb); --debug-layer (never --time): the D3D11 debug layer on, its errors and warnings printed ("debug" lines)
 //   replay.exe --profile [<exe name> ...]                            the driver profile's filtering keys (NVAPI DRS, read only)
 // Replayed: sss.compute (screen_space_shadows' Compute), ssr.build / ssr.resolve (ssr_hiz), ao_filter.filter, and the
 // draw-hosted ones (d3d11_draw_replay.md 3): ao.draw and bounce.sun_draw through the modules' own callbacks (the tests'
@@ -70,7 +72,8 @@
 // taps read a penumbra race pixel (SoftReach: R-621's double-written pixels, empty once one writer a pixel lands).
 // A texture an event makes (the first frame after a setting turns it on) is not one of its inputs: compared from the
 // next frame on.
-// Exit 0: every replayed event equal (and, for --self-test, every check and control as it must be).
+// Exit 0: every replayed event equal (and, for --self-test, every check and control as it must be). Exit 9 (GpuStop): a
+// readback or a GPU wait failed, the run stopped with no verdict.
 #include <windows.h>
 #include <d3d11_1.h>
 #include <dxgi1_4.h>
@@ -83,6 +86,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
@@ -140,6 +144,8 @@ static bool warp_device = false;  // --warp (the self test's runs of this exe ta
 static bool resident_compute = false;
 static bool settle = false;
 static int failures = 0;
+// --debug-layer: the debug layer's queue (its errors, warnings and corruption stored; null: no debug layer).
+static ComPtr<ID3D11InfoQueue> info_queue;
 
 #define CHECK(condition)                                                    \
   do {                                                                      \
@@ -259,6 +265,112 @@ static std::vector<uint8_t> Bytes(const Frame& frame, const json& event, const s
   return frame.copies[static_cast<size_t>(index)].subresources[0].data;
 }
 
+// ---- GPU waits, stops and crumbs ------------------------------------------------------------------------------------
+
+// --debug-layer's stored messages printed ("debug <severity> #<id>: <text>") and cleared; with none stored, or no debug
+// layer, nothing. Its CORRUPTION and ERROR messages counted (the self test's bar under --debug-layer).
+static size_t debug_errors = 0;
+static void PrintDebugMessages() {
+  if (!info_queue) return;
+  constexpr std::array<const char*, 5> SEVERITIES = {"CORRUPTION", "ERROR", "WARNING", "INFO", "MESSAGE"};
+  for (UINT64 index = 0; index < info_queue->GetNumStoredMessages(); ++index) {
+    SIZE_T size = 0;
+    info_queue->GetMessage(index, nullptr, &size);
+    std::vector<uint8_t> bytes(size);
+    auto* message = reinterpret_cast<D3D11_MESSAGE*>(bytes.data());
+    if (FAILED(info_queue->GetMessage(index, message, &size))) continue;
+    const auto severity = static_cast<size_t>(message->Severity);
+    if (message->Severity <= D3D11_MESSAGE_SEVERITY_ERROR) ++debug_errors;
+    std::printf("  debug %s #%d: %.*s\n", (severity < SEVERITIES.size()) ? SEVERITIES[severity] : "?", static_cast<int>(message->ID),
+                static_cast<int>(message->DescriptionByteLength), message->pDescription);
+  }
+  if (const UINT64 dropped = info_queue->GetNumMessagesDiscardedByMessageCountLimit(); dropped != 0) {
+    std::printf("  debug: %llu messages dropped (the queue's limit)\n", static_cast<unsigned long long>(dropped));
+  }
+  info_queue->ClearStoredMessages();
+}
+
+// A readback or a GPU wait that failed. The device may be gone (its removed reason printed: S_OK = not removed), and
+// nothing read after it can be judged: before this stop a failed readback came back empty, and two empty ones compared
+// equal (the 12-08 02:51 hardware run's "second real-build replay: equal" lines). The run stops here with its own exit
+// code, which the jobs' verdicts read as INVALID, never as a verdict; stopping is the only safe response for a test exe
+// whose every later line would compare nothing.
+constexpr int EXIT_GPU_STOP = 9;
+[[noreturn]] static void GpuStop(const std::string& what, HRESULT result) {
+  const HRESULT removed = device->GetDeviceRemovedReason();
+  std::printf("GPU STOP: %s failed (0x%08X), device removed reason 0x%08X (%s): no verdict (exit %d)\n", what.c_str(),
+              static_cast<unsigned>(result), static_cast<unsigned>(removed), (removed == S_OK) ? "not removed" : "device lost", EXIT_GPU_STOP);
+  PrintDebugMessages();
+  std::exit(EXIT_GPU_STOP);
+}
+
+// The GPU idle: an event query ended, the context flushed, the query's GetData waited on (--settle's wait before a
+// sample's first stamp, --crumbs' after each step). Each 10 s of waiting prints a line, `what` naming the work waited for.
+// A GetData failure, a removed device or 30 s of waiting stops the run (GpuStop): the 12-08 03:55 hang's event query read
+// "not yet" for 43 s after the driver's Event 153 and never failed, so only the job's time stop ended that run.
+static void WaitIdle(const std::string& what) {
+  constexpr auto LONGEST_WAIT = std::chrono::seconds(30);
+  static ComPtr<ID3D11Query> idle;
+  if (!idle) {
+    const D3D11_QUERY_DESC desc = {.Query = D3D11_QUERY_EVENT};
+    if (const HRESULT result = device->CreateQuery(&desc, idle.GetAddressOf()); FAILED(result)) {
+      GpuStop(what + ": its event query's CreateQuery", result);
+    }
+  }
+  context->End(idle.Get());
+  context->Flush();
+  const auto start = std::chrono::steady_clock::now();
+  auto next_line = start + std::chrono::seconds(10);
+  for (HRESULT result = context->GetData(idle.Get(), nullptr, 0, 0); result != S_OK; result = context->GetData(idle.Get(), nullptr, 0, 0)) {
+    if (FAILED(result)) {
+      GpuStop(what + ": GetData", result);
+    }
+    if (const HRESULT removed = device->GetDeviceRemovedReason(); removed != S_OK) {
+      GpuStop(what + ": the wait (the device was removed while waiting)", removed);
+    }
+    const auto now = std::chrono::steady_clock::now();
+    if (now - start >= LONGEST_WAIT) {
+      GpuStop(std::format("{}: the wait ({} s without the GPU reaching it)", what, LONGEST_WAIT.count()), DXGI_ERROR_WAIT_TIMEOUT);
+    }
+    if (now >= next_line) {
+      std::printf("  waiting for %s: %.0f s\n", what.c_str(), std::chrono::duration<double>(now - start).count());
+      next_line += std::chrono::seconds(10);
+    }
+    std::this_thread::yield();
+  }
+  PrintDebugMessages();
+}
+
+// --crumbs (d2rc_1208): the 12-08 02:51 GPU reset came inside one unflushed batch of ao.draw's passes, which left no trace
+// of the pass it hung in. With --crumbs (the shader log's hooks installed) each draw-hosted replay's steps run one at a
+// time: before each step and after the event, the work issued so far is waited on (WaitIdle) and "crumb <event> <step>
+// done <ms> ms (run <n>)" printed: ms the wall time since the last crumb (the step's calls and its GPU work), run n the
+// event's nth replay in this process. The steps: "setup: make <id> (<kind> <size>, bind <flags>)" (a resource made,
+// with its bytes but a bound depth stencil), "setup: restore <id>" (Restore's CopyResource or upload), "setup: the
+// callback" (its work before its first pass), then each pass (before its first draw or dispatch, the hooks' OwnPass tag
+// changed). The 12-08 03:55 hang was in the one "setup" step these replace. "crumb startup ..." is the shader log's
+// probe draw (InstallShaderLog). The last crumb before a hang names the step before the one that hung.
+static bool crumbs = false;
+struct CrumbTrail {
+  std::string event;  // the event replaying (empty: none)
+  std::string pass;   // what was issued since the last crumb
+  int run = 0;
+  std::chrono::steady_clock::time_point since = {};
+};
+static CrumbTrail crumb_trail;
+static std::map<std::string, int> crumb_runs;  // by event: its replays so far
+
+// The crumb of the work since the last one; `next` the step that starts after it. Nothing outside a crumbed replay.
+static void Crumb(const std::string& next) {
+  if (crumb_trail.event.empty()) return;
+  WaitIdle(std::format("crumb {} {}", crumb_trail.event, crumb_trail.pass));
+  const auto now = std::chrono::steady_clock::now();
+  std::printf("  crumb %s %s done %.3f ms (run %d)\n", crumb_trail.event.c_str(), crumb_trail.pass.c_str(),
+              std::chrono::duration<double, std::milli>(now - crumb_trail.since).count(), crumb_trail.run);
+  crumb_trail.pass = next;
+  crumb_trail.since = now;
+}
+
 // ---- Resources from copies --------------------------------------------------------------------------------------------
 
 // `bound` (a host state's, d3d11_draw_replay.md 3.1): a depth-stencil texture stays one, made without data: Restore fills
@@ -273,6 +385,10 @@ static ComPtr<ID3D11Resource> Make(const Copy& copy, bool bound = false) {
     if (subresource.data.empty()) return nullptr;
     initial.push_back({subresource.data.data(), subresource.row_bytes, subresource.row_bytes * subresource.rows});
   }
+  Crumb(std::format("setup: make {} ({} {}, bind 0x{:X}{})", copy.id, copy.kind,
+                    ((copy.kind == "buffer") ? std::format("{} B", d["ByteWidth"].get<UINT>())
+                                             : std::format("{}x{} format {}", d["Width"].get<UINT>(), d["Height"].get<UINT>(), d["Format"].get<int>())),
+                    d["BindFlags"].get<UINT>(), (bound ? ", bound" : "")));
   if (copy.kind == "buffer") {
     const D3D11_BUFFER_DESC desc = {.ByteWidth = d["ByteWidth"], .Usage = D3D11_USAGE_DEFAULT, .BindFlags = d["BindFlags"],
                                     .MiscFlags = d["MiscFlags"].get<UINT>() & (D3D11_RESOURCE_MISC_DRAWINDIRECT_ARGS | D3D11_RESOURCE_MISC_BUFFER_ALLOW_RAW_VIEWS
@@ -322,6 +438,7 @@ static void Restore(const Frame& frame, ID3D11Resource* resource, const Copy* co
   if (!initial) {
     initial = Make(*copy);
   }
+  Crumb(std::format("setup: restore {}", copy->id));
   if (initial) {
     context->CopyResource(resource, initial.Get());
   } else {
@@ -373,8 +490,8 @@ static ID3D11Resource* Of(ID3D11View* view) {
   return resource.Get();  // the view holds it
 }
 
-// `resource` read back in `like`'s packing (its subresources' rows); a subresource that can't be mapped is empty, and no
-// staging copy none at all (Compare counts both as differing).
+// `resource` read back in `like`'s packing (its subresources' rows); a staging copy that can't be made or mapped stops
+// the run (GpuStop): a readback never comes back short.
 static std::vector<std::vector<uint8_t>> Read(ID3D11Resource* resource, const Copy& like) {
   std::vector<std::vector<uint8_t>> out;
   D3D11_RESOURCE_DIMENSION dimension = {};
@@ -385,7 +502,9 @@ static std::vector<std::vector<uint8_t>> Read(ID3D11Resource* resource, const Co
     static_cast<ID3D11Buffer*>(resource)->GetDesc(&desc);
     desc = {.ByteWidth = desc.ByteWidth, .Usage = D3D11_USAGE_STAGING, .CPUAccessFlags = D3D11_CPU_ACCESS_READ};
     ComPtr<ID3D11Buffer> buffer;
-    device->CreateBuffer(&desc, nullptr, buffer.GetAddressOf());
+    if (const HRESULT result = device->CreateBuffer(&desc, nullptr, buffer.GetAddressOf()); FAILED(result)) {
+      GpuStop(std::format("readback: the staging CreateBuffer ({} bytes)", desc.ByteWidth), result);
+    }
     staging = buffer;
   } else if (dimension == D3D11_RESOURCE_DIMENSION_TEXTURE2D) {
     D3D11_TEXTURE2D_DESC desc = {};
@@ -399,24 +518,29 @@ static std::vector<std::vector<uint8_t>> Read(ID3D11Resource* resource, const Co
     desc = {.Width = desc.Width, .Height = desc.Height, .MipLevels = desc.MipLevels, .ArraySize = desc.ArraySize, .Format = desc.Format,
             .SampleDesc = {.Count = 1}, .Usage = D3D11_USAGE_STAGING, .CPUAccessFlags = D3D11_CPU_ACCESS_READ};
     ComPtr<ID3D11Texture2D> texture;
-    device->CreateTexture2D(&desc, nullptr, texture.GetAddressOf());
+    if (const HRESULT result = device->CreateTexture2D(&desc, nullptr, texture.GetAddressOf()); FAILED(result)) {
+      GpuStop(std::format("readback: the staging CreateTexture2D ({} x {}, {} mips, format {})", desc.Width, desc.Height, desc.MipLevels,
+                          static_cast<int>(desc.Format)),
+              result);
+    }
     staging = texture;
+  } else {
+    GpuStop(std::format("readback: a resource of dimension {} (no staging copy for it)", static_cast<int>(dimension)), E_NOTIMPL);
   }
-  if (!staging) return out;
   context->CopyResource(staging.Get(), resource);
   for (const auto& subresource : like.subresources) {
     D3D11_MAPPED_SUBRESOURCE mapped = {};
-    std::vector<uint8_t> data;
-    if (SUCCEEDED(context->Map(staging.Get(), subresource.index, D3D11_MAP_READ, 0, &mapped))) {
-      data.resize(size_t{subresource.row_bytes} * subresource.rows * subresource.depth);
-      for (UINT slice = 0; slice < subresource.depth; ++slice) {
-        for (UINT row = 0; row < subresource.rows; ++row) {
-          std::memcpy(data.data() + ((size_t{slice} * subresource.rows) + row) * subresource.row_bytes,
-                      static_cast<const uint8_t*>(mapped.pData) + (size_t{slice} * mapped.DepthPitch) + (size_t{row} * mapped.RowPitch), subresource.row_bytes);
-        }
-      }
-      context->Unmap(staging.Get(), subresource.index);
+    if (const HRESULT result = context->Map(staging.Get(), subresource.index, D3D11_MAP_READ, 0, &mapped); FAILED(result)) {
+      GpuStop(std::format("readback: Map of subresource {}", subresource.index), result);
     }
+    std::vector<uint8_t> data(size_t{subresource.row_bytes} * subresource.rows * subresource.depth);
+    for (UINT slice = 0; slice < subresource.depth; ++slice) {
+      for (UINT row = 0; row < subresource.rows; ++row) {
+        std::memcpy(data.data() + ((size_t{slice} * subresource.rows) + row) * subresource.row_bytes,
+                    static_cast<const uint8_t*>(mapped.pData) + (size_t{slice} * mapped.DepthPitch) + (size_t{row} * mapped.RowPitch), subresource.row_bytes);
+      }
+    }
+    context->Unmap(staging.Get(), subresource.index);
     out.push_back(std::move(data));
   }
   return out;
@@ -561,12 +685,6 @@ static RaceResult ReadRaceMap() {
     buffer->GetDesc(&desc);
     const Copy like = {.kind = "buffer", .subresources = {{.width = desc.ByteWidth, .row_bytes = desc.ByteWidth}}};
     const auto data = Read(buffer, like);
-    // A failed readback: no race pixels (every byte then compared, nothing excused).
-    if (data.empty() || data[0].empty()) {
-      std::printf("race map: its readback failed\n");
-      out->clear();
-      return;
-    }
     out->resize(data[0].size() / sizeof((*out)[0]));
     std::memcpy(out->data(), data[0].data(), data[0].size());
   };
@@ -574,9 +692,6 @@ static RaceResult ReadRaceMap() {
   read(race_map.count.Get(), &result.count);
   read(race_map.tuples[0].Get(), &result.tuples[0]);
   read(race_map.tuples[1].Get(), &result.tuples[1]);
-  if (result.tuples[0].empty() || result.tuples[1].empty()) {
-    result.count.clear();
-  }
   return result;
 }
 
@@ -857,7 +972,7 @@ static void STDMETHODCALLTYPE DrawHook(ID3D11DeviceContext* self, Arguments... a
   if (shaders.find('?') == std::string::npos) {
     ++shader_log_calls[CALL.second];
   }
-  if (!shader_log_event.empty()) {
+  if (!shader_log_event.empty() || !crumb_trail.event.empty()) {
     auto& timing = twattila::pass_timing::internal::state;
     std::string tag = "game";
     {
@@ -868,8 +983,14 @@ static void STDMETHODCALLTYPE DrawHook(ID3D11DeviceContext* self, Arguments... a
         tag = "host";
       }
     }
-    shader_log_lines.push_back(std::format("shaders {} {}: {} {}", shader_log_event, tag, CALL.second, shaders));
-    std::printf("  %s\n", shader_log_lines.back().c_str());
+    // --crumbs: this call starts another pass, so the work before it is waited on first.
+    if (!crumb_trail.event.empty() && tag != crumb_trail.pass) {
+      Crumb(tag);
+    }
+    if (!shader_log_event.empty()) {
+      shader_log_lines.push_back(std::format("shaders {} {}: {} {}", shader_log_event, tag, CALL.second, shaders));
+      std::printf("  %s\n", shader_log_lines.back().c_str());
+    }
   }
   original(self, arguments...);
   --shader_log_depth;
@@ -885,10 +1006,32 @@ static std::array<void*, SHADER_LOG_SLOTS.size() - 3> DrawHooks() {
           reinterpret_cast<void*>(&DrawHook<11, VERSION, ID3D11Buffer*, UINT>)};
 }
 
+// `source` compiled for `target` (empty, printed: it failed).
+static std::vector<uint8_t> Compile(const std::string& source, const char* target) {
+  ComPtr<ID3DBlob> code;
+  ComPtr<ID3DBlob> errors;
+  if (FAILED(D3DCompile(source.data(), source.size(), nullptr, nullptr, nullptr, "main", target, 0, 0, code.GetAddressOf(), errors.GetAddressOf()))) {
+    std::printf("D3DCompile failed: %s\n", errors ? static_cast<const char*>(errors->GetBufferPointer()) : "");
+    return {};
+  }
+  const auto* bytes = static_cast<const uint8_t*>(code->GetBufferPointer());
+  return {bytes, bytes + code->GetBufferSize()};
+}
+
 // The hooks for `hooked_device` and `hooked_context` (main's device right after its creation, the self test's second
 // device); returns the slots written plus the bodies detoured, or none (printed): a third version of a body, or Detours
-// failed. Flushes the context and issues one empty Draw (no vertices) to read the bodies' versions.
+// failed, or the probe's vertex shader could not be made. Flushes the context and issues one valid draw of no vertices
+// (the state cleared after) to read the bodies' versions.
 static std::optional<size_t> InstallShaderLog(ID3D11Device* hooked_device, ID3D11DeviceContext* hooked_context) {
+  // The probe draw binds a vertex shader and a topology: the bare Draw(0, 0) it replaces failed the debug layer's
+  // #341 / #362 / #365 and preceded nvlddmkm 153 engine resets on the RTX 5090 (r052's 50ed09b8c; d2rc_1208's 03:55
+  // hang, the first wait after it). Made before the hooks below (a new device's shader log does not count it).
+  const auto probe_code = Compile("float4 main() : SV_Position { return 0; }", "vs_5_0");
+  ComPtr<ID3D11VertexShader> probe;
+  if (probe_code.empty() || FAILED(hooked_device->CreateVertexShader(probe_code.data(), probe_code.size(), nullptr, probe.GetAddressOf()))) {
+    std::printf("shader log: the probe draw's vertex shader could not be made\n");
+    return std::nullopt;
+  }
   size_t written = 0;
   const auto patch = [&](void* object, std::initializer_list<std::pair<size_t, void*>> hooks) {
     void** vtable = *reinterpret_cast<void***>(object);
@@ -912,7 +1055,12 @@ static std::optional<size_t> InstallShaderLog(ID3D11Device* hooked_device, ID3D1
   void* const* table = *reinterpret_cast<void* const* const*>(hooked_context);
   for (const int step : {0, 1, 2}) {
     if (step == 1) hooked_context->Flush();
-    if (step == 2) hooked_context->Draw(0, 0);
+    if (step == 2) {
+      hooked_context->VSSetShader(probe.Get(), nullptr, 0);
+      hooked_context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_POINTLIST);
+      hooked_context->Draw(0, 0);
+      hooked_context->ClearState();
+    }
     for (size_t index = 3; index < SHADER_LOG_SLOTS.size(); ++index) {
       void* body = table[SHADER_LOG_SLOTS[index].first];
       auto& bodies = shader_log_bodies[index];
@@ -1024,14 +1172,7 @@ static std::vector<ComPtr<ID3D11Query>> own_stamps;
 static void Stamp(size_t index) {
   if (stamps[index] == nullptr) return;
   if (index == 0 && settle) {
-    static ComPtr<ID3D11Query> idle;
-    if (!idle) {
-      const D3D11_QUERY_DESC desc = {.Query = D3D11_QUERY_EVENT};
-      device->CreateQuery(&desc, idle.GetAddressOf());
-    }
-    context->End(idle.Get());
-    context->Flush();
-    while (context->GetData(idle.Get(), nullptr, 0, 0) == S_FALSE) std::this_thread::yield();
+    WaitIdle("the settle before a sample");
   }
   auto& timing = twattila::pass_timing::internal::state;
   if (!timing.in_frame.load()) {
@@ -1687,6 +1828,7 @@ static ID3D11Resource* HostOutput(const Frame& frame, const json& event, const s
 // its finalize callback (:584-587). Returns its bypass; `posted`: its post callback ran.
 template <typename Data>
 static bool RunDraw(const auto& callback, const Data& data, const json& draw, bool* posted) {
+  Crumb("setup: the callback");
   mock::Device mock_device;
   mock_device.native = device;
   mock::CommandList commands;
@@ -2114,6 +2256,10 @@ static Replayed ReplayLights(const Frame& frame, const json& event, Kept* kept) 
   own.records[last].resize(light_settings.light_draws);
   std::memcpy(own.records[last].data(), draws_bytes.data(), own.records[last].size() * 16);
   own.bytes[last] = static_cast<UINT>(Value(event, "sss.lights_last_bytes"));
+  // R-817 L1's light_cull reads earlier frames' CPU state a new process (--only) lacks: whether last frame's copy holds
+  // every light draw's instances and the sun draw's MSAA (sss.compute's). A dump without the first: false (L1 off).
+  own.complete[last] = Value(event, "sss.lights_last_complete") != 0.0;
+  own.msaa = Value(*FindEvent(frame, "sss.compute"), "sss.msaa") != 0.0;
   own.uploaded_settings = {};
   const Outputs inputs = {{"sss.lights_instances", own.instances[last].Get()}, {"sss.lights_camera", own.camera.Get()},
                           {"sss.settings", objects.settings.Get()},           {"sss.depth", Of(objects.depth_srv.Get())},
@@ -2161,6 +2307,10 @@ static Replayed Replay(const Frame& frame, const json& event, Kept* kept, bool w
     timing.phase = twattila::pass_timing::internal::Phase::TIMING;
     timing.in_frame.store(true);
   }
+  if (crumbs) {
+    const std::string label = std::format("{}#{}", name, event["index"].get<int>());
+    crumb_trail = {.event = label, .pass = "setup: start", .run = ++crumb_runs[label], .since = std::chrono::steady_clock::now()};
+  }
   Replayed out;
   try {
     if (name == "ao.draw") {
@@ -2173,6 +2323,10 @@ static Replayed Replay(const Frame& frame, const json& event, Kept* kept, bool w
   } catch (const std::runtime_error& error) {
     dump::internal::checking.store(false);
     out = {.why = std::format("mock threw: {}", error.what()), .threw = true};
+  }
+  if (crumbs) {
+    Crumb("");
+    crumb_trail.event.clear();
   }
   {
     const std::lock_guard lock(timing.mutex);
@@ -2360,8 +2514,7 @@ static std::string flipped_output;
 // make them again and read FAIL.
 static bool drop_host_objects = false;
 
-// A replay's outputs read back, shaped as the dump's afters: only what was read (a failed or short readback stays short,
-// and Compare counts it).
+// A replay's outputs read back, shaped as the dump's afters (a failed readback stops the run: GpuStop).
 static std::map<std::string, Copy> Snapshot(const Frame& frame, const json& event, const Replayed& replay) {
   std::map<std::string, Copy> outputs;
   for (const auto& [name, resource] : replay.outputs) {
@@ -2369,7 +2522,6 @@ static std::map<std::string, Copy> Snapshot(const Frame& frame, const json& even
     if (like == nullptr || resource == nullptr) continue;
     Copy copy = *like;
     const auto data = Read(resource, *like);
-    copy.subresources.resize(std::min(copy.subresources.size(), data.size()));
     for (size_t sub = 0; sub < copy.subresources.size(); ++sub) copy.subresources[sub].data = data[sub];
     outputs[name] = std::move(copy);
   }
@@ -3006,17 +3158,6 @@ static const std::string SYNTHETIC_AO_SHADER = std::format(
     " struct In {{ {} }}; float4 main(In i) : SV_Target {{ return depth.SampleLevel(depth_sampler, i.uv, 0.f).rrrr; }}",
     SYNTHETIC_INTERPOLANTS);
 
-static std::vector<uint8_t> Compile(const std::string& source, const char* target) {
-  ComPtr<ID3DBlob> code;
-  ComPtr<ID3DBlob> errors;
-  if (FAILED(D3DCompile(source.data(), source.size(), nullptr, nullptr, nullptr, "main", target, 0, 0, code.GetAddressOf(), errors.GetAddressOf()))) {
-    std::printf("self test: D3DCompile failed: %s\n", errors ? static_cast<const char*>(errors->GetBufferPointer()) : "");
-    return {};
-  }
-  const auto* bytes = static_cast<const uint8_t*>(code->GetBufferPointer());
-  return {bytes, bytes + code->GetBufferSize()};
-}
-
 // A synthetic frame for each module: a ground plane and boxes seen from above at an angle (the depth), a camera in
 // Attila's layout, the sun's direction, a reflection target and an AO texture of noise.
 struct Synthetic {
@@ -3363,17 +3504,30 @@ static bool SelfTest(const fs::path& folder) {
   CHECK(frames.size() == 3);
   std::ranges::sort(frames);
   bool all = !frames.empty();
+  // --debug-layer: this process's stored messages printed after each step, under a line naming the step.
+  const auto debug_messages = [](const std::string& step) {
+    if (info_queue && info_queue->GetNumStoredMessages() != 0) {
+      std::printf("self test: debug layer messages after %s\n", step.c_str());
+    }
+    PrintDebugMessages();
+  };
+  debug_messages("the dump of its frames");
   // This exe again in a new process (no module state carried over; --synthetic-ao: its frames' AO shader, and --warp as
   // this one), its output into `log`: whether it ended within 5 minutes (else it is ended), its exit code, what it printed.
+  // Under --debug-layer each run but --time's takes it too, its "debug" CORRUPTION / ERROR lines counted as this one's.
   struct ChildRun {
     bool finished = false;
     DWORD exit_code = 0;
     std::string printed;
   };
   const auto run = [](std::vector<std::string> arguments, const fs::path& log) {
+    const bool debug_layer = info_queue && arguments[0] != "--time";
     arguments.emplace_back("--synthetic-ao");
     if (warp_device) {
       arguments.emplace_back("--warp");
+    }
+    if (debug_layer) {
+      arguments.emplace_back("--debug-layer");
     }
     std::array<wchar_t, MAX_PATH> own = {};
     GetModuleFileNameW(nullptr, own.data(), MAX_PATH);
@@ -3403,6 +3557,13 @@ static bool SelfTest(const fs::path& folder) {
     CloseHandle(output);
     const auto printed = ReadFile(log);
     result.printed.assign(printed.begin(), printed.end());
+    if (debug_layer) {
+      for (const char* severity : {"  debug CORRUPTION #", "  debug ERROR #"}) {
+        for (size_t found = result.printed.find(severity); found != std::string::npos; found = result.printed.find(severity, found + 1)) {
+          ++debug_errors;
+        }
+      }
+    }
     return result;
   };
   for (const auto& path : frames) {
@@ -3527,7 +3688,7 @@ static bool SelfTest(const fs::path& folder) {
     }
     only_events.clear();
     {
-      // MUST 2: a short or failed readback (Read's empty subresource, no staging copy, an extra subresource) differs.
+      // MUST 2: a short or empty one (an --against file; Read's own failures stop the run) or an extra subresource differs.
       const Copy& raw = *Find(frame, *FindEvent(frame, "ao.draw"), "after", "ao.raw");
       std::vector<std::vector<uint8_t>> read;
       for (const auto& subresource : raw.subresources) read.push_back(subresource.data);
@@ -3738,15 +3899,19 @@ static bool SelfTest(const fs::path& folder) {
         CHECK(ReplayAgain("CONTROL flipped byte", frame, sss_event, race, first, {}) == expected);
       }
     }
+    debug_messages(path.filename().string());
   }
 
   // The shader log's control (5.3, S6): each of its 12 hooked calls seen with every bound shader's CRC known (this test
   // issues each draw and dispatch kind itself, each right after a Flush and again after a draw: both body versions,
   // each call logged exactly once), the same objects installed again write nothing, and a second device (WARP) adds no
-  // detour (the same d3d11.dll bodies), its calls not recursing.
+  // detour (the same d3d11.dll bodies), its calls not recursing. Every call valid under the debug layer and of no work
+  // (no vertices, no indirect counts: the log needs the calls, not their output): the vertex shader reads no input
+  // layout, DrawAuto reads a stream-output buffer never written (0 bytes filled), bound for it alone (d2rc3_1208: the
+  // control's earlier POSITION input without a layout and DrawAuto without that buffer failed the debug layer).
   {
-    const auto vs = Compile(std::format("struct Out {{ {} }}; Out main(float2 position : POSITION) {{ Out o; o.position = float4(position, 0.f, 1.f);"
-                                        " o.uv = position; o.uv1 = position; return o; }}",
+    const auto vs = Compile(std::format("struct Out {{ {} }}; Out main(uint vertex : SV_VertexID) {{ Out o; o.position = float4(vertex, 0.f, 0.f, 1.f);"
+                                        " o.uv = vertex; o.uv1 = vertex; return o; }}",
                                         SYNTHETIC_INTERPOLANTS),
                             "vs_5_0");
     const auto cs = Compile("[numthreads(1, 1, 1)] void main() {}", "cs_5_0");
@@ -3757,7 +3922,7 @@ static bool SelfTest(const fs::path& folder) {
     const auto ps = Compile(SYNTHETIC_AO_SHADER, "ps_5_0");
     device->CreatePixelShader(ps.data(), ps.size(), nullptr, pixel.GetAddressOf());
     device->CreateComputeShader(cs.data(), cs.size(), nullptr, compute.GetAddressOf());
-    constexpr std::array<uint32_t, 5> ARGUMENTS = {3, 1, 0, 0, 0};
+    constexpr std::array<uint32_t, 5> ARGUMENTS = {};
     const D3D11_BUFFER_DESC arguments_desc = {.ByteWidth = sizeof(ARGUMENTS), .Usage = D3D11_USAGE_DEFAULT, .MiscFlags = D3D11_RESOURCE_MISC_DRAWINDIRECT_ARGS};
     const D3D11_SUBRESOURCE_DATA arguments_data = {ARGUMENTS.data(), 0, 0};
     ComPtr<ID3D11Buffer> arguments;
@@ -3767,6 +3932,9 @@ static bool SelfTest(const fs::path& folder) {
     const D3D11_SUBRESOURCE_DATA indices_data = {INDICES.data(), 0, 0};
     ComPtr<ID3D11Buffer> indices;
     device->CreateBuffer(&indices_desc, &indices_data, indices.GetAddressOf());
+    const D3D11_BUFFER_DESC streamed_desc = {.ByteWidth = 64, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_VERTEX_BUFFER | D3D11_BIND_STREAM_OUTPUT};
+    ComPtr<ID3D11Buffer> streamed;
+    device->CreateBuffer(&streamed_desc, nullptr, streamed.GetAddressOf());
     context->ClearState();
     context->VSSetShader(vertex.Get(), nullptr, 0);
     context->PSSetShader(pixel.Get(), nullptr, 0);
@@ -3776,15 +3944,20 @@ static bool SelfTest(const fs::path& folder) {
     const auto before = shader_log_calls;
     for (const bool flushed : {true, false}) {
       if (flushed) context->Flush();
-      context->Draw(3, 0);
+      context->Draw(0, 0);
       if (flushed) context->Flush();
-      context->DrawIndexed(3, 0, 0);
+      context->DrawIndexed(0, 0, 0);
       if (flushed) context->Flush();
-      context->DrawInstanced(3, 1, 0, 0);
+      context->DrawInstanced(0, 1, 0, 0);
       if (flushed) context->Flush();
-      context->DrawIndexedInstanced(3, 1, 0, 0, 0);
+      context->DrawIndexedInstanced(0, 1, 0, 0, 0);
       if (flushed) context->Flush();
+      const UINT stride = 16;
+      const UINT offset = 0;
+      context->IASetVertexBuffers(0, 1, streamed.GetAddressOf(), &stride, &offset);
       context->DrawAuto();
+      ID3D11Buffer* const no_buffer = nullptr;
+      context->IASetVertexBuffers(0, 1, &no_buffer, &stride, &offset);
       if (flushed) context->Flush();
       context->DrawInstancedIndirect(arguments.Get(), 0);
       if (flushed) context->Flush();
@@ -3795,6 +3968,7 @@ static bool SelfTest(const fs::path& folder) {
       context->DispatchIndirect(arguments.Get(), 0);
     }
     context->ClearState();
+    debug_messages("the shader log control's calls");
     for (size_t index = 0; index < SHADER_LOG_SLOTS.size(); ++index) {
       const auto& [slot, call] = SHADER_LOG_SLOTS[index];
       const size_t calls = shader_log_calls[call] - (before.contains(call) ? before.at(call) : 0);
@@ -3810,16 +3984,30 @@ static bool SelfTest(const fs::path& folder) {
     ComPtr<ID3D11Device> second;
     ComPtr<ID3D11DeviceContext> second_context;
     constexpr D3D_FEATURE_LEVEL LEVEL = D3D_FEATURE_LEVEL_11_0;
-    CHECK(SUCCEEDED(D3D11CreateDevice(tw_test::Adapter(true).Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, &LEVEL, 1, D3D11_SDK_VERSION, second.GetAddressOf(),
-                                      nullptr, second_context.GetAddressOf())));
+    // Under --debug-layer the second device has it too: the debug layer's bodies are other functions than d3d11's
+    // (the control's "no new detour" holds for the same kind of device), and its messages count as the first's.
+    CHECK(SUCCEEDED(D3D11CreateDevice(tw_test::Adapter(true).Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, (info_queue ? D3D11_CREATE_DEVICE_DEBUG : 0), &LEVEL, 1,
+                                      D3D11_SDK_VERSION, second.GetAddressOf(), nullptr, second_context.GetAddressOf())));
     if (second) {
+      const ComPtr<ID3D11InfoQueue> first_queue = info_queue;
+      if (first_queue) {
+        CHECK(SUCCEEDED(second.As(&info_queue)));
+        std::array<D3D11_MESSAGE_SEVERITY, 2> quiet = {D3D11_MESSAGE_SEVERITY_INFO, D3D11_MESSAGE_SEVERITY_MESSAGE};
+        D3D11_INFO_QUEUE_FILTER filter = {.DenyList = {.NumSeverities = static_cast<UINT>(quiet.size()), .pSeverityList = quiet.data()}};
+        info_queue->PushStorageFilter(&filter);
+      }
       const size_t detours = shader_log_detours.size();
       const auto second_written = InstallShaderLog(second.Get(), second_context.Get());
       ComPtr<ID3D11VertexShader> second_vertex;
       second->CreateVertexShader(vs.data(), vs.size(), nullptr, second_vertex.GetAddressOf());
       second_context->VSSetShader(second_vertex.Get(), nullptr, 0);
+      second_context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
       const size_t draws = shader_log_calls["Draw"];
-      second_context->Draw(3, 0);
+      second_context->Draw(0, 0);
+      if (first_queue) {
+        debug_messages("the second device's calls");
+        info_queue = first_queue;
+      }
       // Every table this exe saw (both devices'): no original is a hook (else a call would recurse), and the first
       // device's tables keep the originals they had.
       bool hook_kept = false;
@@ -3918,6 +4106,12 @@ static bool SelfTest(const fs::path& folder) {
     CHECK(!loaded);
     fs::remove_all(unnamed, ignored);
   }
+  debug_messages("its last checks");
+  if (info_queue) {
+    // g1_d2_job.ps1 reads this line: a hardware self test needs a WARP run of the same exe with 0 here.
+    std::printf("self test: debug layer (%s): %zu ERROR / CORRUPTION (this process and its runs)\n", warp_device ? "WARP" : "hardware", debug_errors);
+    CHECK(debug_errors == 0);
+  }
   CHECK(all);
   return failures == 0;
 }
@@ -3965,24 +4159,54 @@ int main(int argc, char** argv) {
     }
     chain_length = 2;
   }
-  // --case: one --settings item, a file or the JSON itself (3.5).
+  // --case: one --settings item, a file or the JSON itself (3.5). Not JSON is refused, never thrown: Windows
+  // PowerShell 5.1 strips a native argument's double quotes, and the uncaught parse error ended the 12-08 gq 23 h0
+  // controls in a fail-fast (0xC0000409) with nothing printed.
   if (const auto item = option("--case"); !item.empty()) {
-    settings_override = item.starts_with("{") ? json::parse(item) : json::parse(std::ifstream(item));
+    settings_override = item.starts_with("{") ? json::parse(item, nullptr, false) : json::parse(std::ifstream(item), nullptr, false);
+    if (settings_override.is_discarded()) {
+      std::printf("--case %s: not JSON (refused)\n", item.c_str());
+      return 2;
+    }
   }
   settle = std::ranges::find(arguments, "--settle") != arguments.end();
-  constexpr D3D_FEATURE_LEVEL LEVEL = D3D_FEATURE_LEVEL_11_0;
-  if (FAILED(D3D11CreateDevice(tw_test::Adapter(warp).Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, &LEVEL, 1, D3D11_SDK_VERSION,
-                               device.GetAddressOf(), nullptr, context.GetAddressOf()))) {
-    std::printf("no D3D11 device\n");
-    return 2;
-  }
   log_shaders = std::ranges::find(arguments, "--log-shaders") != arguments.end();
-  if (log_shaders && !option("--time").empty()) {
-    std::printf("--log-shaders: never with --time (its hooks' CPU time between draws)\n");
+  crumbs = std::ranges::find(arguments, "--crumbs") != arguments.end();
+  const bool debug_layer = std::ranges::find(arguments, "--debug-layer") != arguments.end();
+  for (const auto& [flag, on] : {std::pair{"--log-shaders", log_shaders}, std::pair{"--crumbs", crumbs}, std::pair{"--debug-layer", debug_layer}}) {
+    if (on && !option("--time").empty()) {
+      std::printf("%s: never with --time (its CPU time between draws)\n", flag);
+      return 2;
+    }
+  }
+  constexpr D3D_FEATURE_LEVEL LEVEL = D3D_FEATURE_LEVEL_11_0;
+  if (FAILED(D3D11CreateDevice(tw_test::Adapter(warp).Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, (debug_layer ? D3D11_CREATE_DEVICE_DEBUG : 0), &LEVEL, 1,
+                               D3D11_SDK_VERSION, device.GetAddressOf(), nullptr, context.GetAddressOf()))) {
+    std::printf("no D3D11 device%s\n", (debug_layer ? " (--debug-layer: the Graphics Tools' SDK layers installed?)" : ""));
     return 2;
   }
-  // Right after the device, before any shader exists, so every create is seen (3.6).
-  if ((log_shaders || !option("--self-test").empty()) && !InstallShaderLog(device.Get(), context.Get())) return 2;
+  if (debug_layer) {
+    if (FAILED(device.As(&info_queue))) {
+      std::printf("--debug-layer: no ID3D11InfoQueue (refused)\n");
+      return 2;
+    }
+    // Errors, warnings and corruption only, none dropped.
+    std::array<D3D11_MESSAGE_SEVERITY, 2> quiet = {D3D11_MESSAGE_SEVERITY_INFO, D3D11_MESSAGE_SEVERITY_MESSAGE};
+    D3D11_INFO_QUEUE_FILTER filter = {.DenyList = {.NumSeverities = static_cast<UINT>(quiet.size()), .pSeverityList = quiet.data()}};
+    info_queue->PushStorageFilter(&filter);
+    info_queue->SetMessageCountLimit(UINT64_MAX);
+  }
+  // Right after the device, before any shader exists, so every create is seen (3.6); --crumbs' pass changes are the
+  // hooks' too.
+  if (log_shaders || crumbs || !option("--self-test").empty()) {
+    const auto installing = std::chrono::steady_clock::now();
+    if (!InstallShaderLog(device.Get(), context.Get())) return 2;
+    if (crumbs) {
+      crumb_trail = {.event = "startup", .pass = "the shader log's probe draw", .run = 1, .since = installing};
+      Crumb("");
+      crumb_trail.event.clear();
+    }
+  }
   if (const auto csos = option("--race-map"); !csos.empty() && !LoadRaceMap(csos)) return 2;
   if (std::ranges::find(arguments, "--synthetic-ao") != arguments.end()) {
     const auto code = Compile(SYNTHETIC_AO_SHADER, "ps_5_0");
@@ -3996,7 +4220,9 @@ int main(int argc, char** argv) {
   if (const auto path = option("--exact"); !path.empty()) {
     Frame frame;
     if (!LoadFrame(path, &frame)) return 1;
-    return Exact(frame, option("--out"), option("--against")) ? 0 : 1;
+    const bool all = Exact(frame, option("--out"), option("--against"));
+    PrintDebugMessages();
+    return all ? 0 : 1;
   }
   if (const auto n = option("--time"); !n.empty()) {
     const auto found = std::ranges::find(arguments, "--time");
