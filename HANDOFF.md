@@ -1895,6 +1895,8 @@
 
 - 12-09 23:47 coord: rv907o (Opus xHigh) APPROVES R-907 part A (0 MUST, 2 SHOULD: readout precision = Sonnet S2, design 10.13 note) and c9akey (0 / 0 / 2 NIT). r907fx_1209 (Opus High) fix round started (brief_r907fx_1209.md); then the coord queues g1_r907fx_job.ps1 + a short delta re-check. Fable reviews resume 00:02; c10 next.
 
+- [ ] 12-09 23:55 coord, AFTER ATN'S PC RESTART (owner: coord): 10 Opus / Sonnet reviews started 23:53 (rvnrdo/s, rvu2o/s, rvcelo/s, rvsmao/s, rvsmho/s; write-as-you-go coord_\review_<id>.md) + r907fx_1209 were cut by the restart. 1) read every review_rv*_1209.md, re-run only unfinished ones; 2) restart gpu_chain_1209.ps1 on gpu_queue_1209.txt (last job 87); 3) check D:\RenoDX_wt\r907a_1209 status / log before anything (finish r907fx in a new agent, never reset); 4) Fable rvnrdf / rvu2f dropped (covered); 5) saved start list (R-1542), c10 Fable first, max 2 agents unless ATN says. No work after 00:00 (ATN).
+
 ## Working with ATN
 - Very short answers, short code comments. Deliver changed files as a zip in `C:\Users\arshi\Downloads` (game folder
   at the zip root). Never push upstream. ATN tests in game and sends `ReShade.log` (next to `Ryse.exe`).
