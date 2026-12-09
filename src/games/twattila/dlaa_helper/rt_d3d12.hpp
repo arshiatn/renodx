@@ -2554,19 +2554,49 @@ class RtScene12 {
         std::memcpy(&recorded, found->second.data(), sizeof(recorded));
         if (recorded.format != static_cast<uint32_t>((*resource.member)->GetDesc().Format)) continue;
       }
-      // R-930: the light mask or a light history recorded at another size (before 64 lights a tile: no words 8-15, no high
-      // plane): left out, the histories not valid (lights_frame_: every listed light traced at the first trace).
+      // R-930: the light mask or a light history recorded before 64 lights a tile (the textures' size + LightTileRows: no
+      // words 8-15, no high plane) widened here into today's layout, so a play starts from the recorded history as the
+      // older helper's play does: the pixel rows and the tiles' words 0-7 where they were (rt_light_tiles.hlsli TileWord,
+      // MaskHighWord), words 8-15 RT_NO_LIGHT (no slot past 31 was listed), the high plane 0 (no bit past 31). Any other
+      // size: left out, the histories not valid (lights_frame_: every listed light traced at the first trace).
+      std::vector<uint8_t> widened;
       if ((resource.history == HISTORY_LIGHTS || (resource.output && std::string_view(resource.name) == "light_mask"))
           && found->second.size() >= sizeof(recording::TextureHeader)) {
         recording::TextureHeader recorded = {};
         std::memcpy(&recorded, found->second.data(), sizeof(recorded));
         const D3D12_RESOURCE_DESC made = (*resource.member)->GetDesc();
-        if (recorded.width != made.Width || recorded.height != made.Height) {
+        const uint32_t height = made.Height - std::min<uint32_t>(recorded.height, made.Height);
+        const uint32_t tile_rows = dlaa_bridge::LightTileRows(height);
+        const uint32_t across = (recorded.width + dlaa_bridge::RT_LIGHT_TILE - 1) / dlaa_bridge::RT_LIGHT_TILE;
+        const bool older = recorded.format == DXGI_FORMAT_R32_UINT && recorded.slices == 1 && recorded.first_row == 0
+                           && recorded.rows == recorded.height && recorded.row_bytes == recorded.width * 4 && recorded.height == height + tile_rows
+                           && made.Width == dlaa_bridge::LightMaskWidth(recorded.width) && made.Height == dlaa_bridge::LightMaskHeight(height)
+                           && found->second.size() >= sizeof(recorded) + (size_t{recorded.rows} * recorded.row_bytes);
+        if (older) {
+          recording::TextureHeader header = recorded;
+          header.width = static_cast<uint32_t>(made.Width);
+          header.height = made.Height;
+          header.row_bytes = header.width * 4;
+          header.rows = header.height;
+          widened.resize(sizeof(header) + (size_t{header.rows} * header.row_bytes));
+          std::memcpy(widened.data(), &header, sizeof(header));
+          for (uint32_t row = 0; row < recorded.height; ++row) {
+            uint8_t* to = widened.data() + sizeof(header) + (size_t{row} * header.row_bytes);
+            const uint8_t* from = found->second.data() + sizeof(recorded) + (size_t{row} * recorded.row_bytes);
+            if (row < height) {
+              std::memcpy(to, from, recorded.row_bytes);
+            } else {
+              std::memcpy(to, from, size_t{across} * 16);
+              std::fill(to + (size_t{across} * 16), to + (size_t{across} * 32), uint8_t{0xFF});
+            }
+          }
+        } else if (recorded.width != made.Width || recorded.height != made.Height) {
           if (resource.history == HISTORY_LIGHTS) lights_frame_ = UINT32_MAX;
           continue;
         }
       }
-      if (!UploadRecorded(list, resource.name, resource.member->Get(), resource.state, found->second, &uploads, why)) break;
+      const std::span<const uint8_t> uploaded = (widened.empty() ? found->second : std::span<const uint8_t>(widened));
+      if (!UploadRecorded(list, resource.name, resource.member->Get(), resource.state, uploaded, &uploads, why)) break;
       batch_bytes += found->second.size();
       if (batch_bytes > (512ull << 20) && !flush()) break;
     }
