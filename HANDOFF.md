@@ -1783,6 +1783,8 @@
 
 - 12-09 08:43 coord: R-825 CLOSED (all bars PASS; R-1644 harness warm-up row). c7 sound guard DONE a51561eaa -> reviews rvc7o / rvc7s, c8 + SoundGuard add-on commit running. nrdfix DONE: sun SIGMA PASS, AO (R-1643) + grass FAIL; fixes 3 + 4 identical + faster -> default round, then hab merge. gcen tool 2a3c6dcf -> Sonnet review. Pools: Sonnet GO WITH 1 MUST (no-PDB route), Opus pending.
 
+- 12-09 08:46 coord: R-1592 / R-1593 design FINAL 98296b99 (both diff re-checks CLOSED + coord text fix: item 8 = pass rule). GPUD FIX5: Sonnet CLOSED 0 MUST, Opus pending. Running: rvc7o / rvc7s, c8, sgaddon, rvgcen, nrdfix round 2, rkpool5o, rkgpud5o, f1558.
+
 ## Working with ATN
 - Very short answers, short code comments. Deliver changed files as a zip in `C:\Users\arshi\Downloads` (game folder
   at the zip root). Never push upstream. ATN tests in game and sends `ReShade.log` (next to `Ryse.exe`).
