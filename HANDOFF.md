@@ -1889,6 +1889,8 @@
 
 - 12-09 23:10 coord: rcfxs_1209 (Sonnet High re-check) APPROVES c9afx, c9akey and c12bfx: MUST 0, SHOULD 0, NIT 10. c9a NIT 1 closed from pass 2's arena lines. The rest go to their train phase 4 hunks; the 40-min gen_stlf selftest runs before fold_c12b.py (R-1547). Last agent before ATN's pause: none running, nothing queued.
 
+- 12-09 23:25 coord: ATN 23:15: 'Continue again with 2 subagents max' (pause lifted, memory updated). Running: rv907o_1209 (Opus xHigh, R-907 part A + c9akey delta) and rv907s_1209 (Sonnet High blind), briefs in coord_. Next free slot: c10 (Fable, after 00:00), then the saved R-1542 list.
+
 ## Working with ATN
 - Very short answers, short code comments. Deliver changed files as a zip in `C:\Users\arshi\Downloads` (game folder
   at the zip root). Never push upstream. ATN tests in game and sends `ReShade.log` (next to `Ryse.exe`).
