@@ -1881,6 +1881,8 @@
 
 - 12-09 22:50 coord: rcfxo: c9afx + c12bfx APPROVE; KPAIR uses d_c1547 8.4's per-window bars. c9a part-1 bench re-run INVALID twice (64 MB arena swings 10-15 % even quiet); 512 MB: part 1 adds ~0.6 ms beside C2a + C2b. ATN: keep all three + a short b11 pair (CPAIR); combination-gap check YES -> gapc_1209 (Opus xHigh) running; next single agent: c9akey_1209 (brief_c9akey_1209.md, Opus High).
 
+- 12-09 23:10 coord: gapc DONE (16 min, no builds): no combined bench needed; c9c P3 is not in c9a's loop (per-unit advance query, not the contact pass) -> stays unbuilt; c11b F1 + c9a P1 share a loop, covered by the b11 cs1 pair; S-SQ next to H2/H3 ~0. c12c builds as approved. Single agent now: c9akey_1209 (Opus High).
+
 ## Working with ATN
 - Very short answers, short code comments. Deliver changed files as a zip in `C:\Users\arshi\Downloads` (game folder
   at the zip root). Never push upstream. ATN tests in game and sends `ReShade.log` (next to `Ryse.exe`).
