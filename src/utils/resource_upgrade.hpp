@@ -3336,10 +3336,11 @@ __declspec(noinline) inline void UpgradePushDescriptors(
 }
 
 // The view filter's pre-scan of a push, out of line for the body's reason (a loop with a frame in the gate makes every
-// push pay it); a namespace-scope template, not a lambda, because the gate needs its two instances' addresses. VIEW_OFFSET and
-// STRIDE place each view in update.descriptors. A push whose views are all 0 or settled by the filter is the body's "no
-// action" (each GetResourceViewClone returns no clone without the lock); the first other view tail calls the body, which
-// reads everything again: nothing from the scan is carried over. The gate saw view_filter_reading true.
+// push pay it); a namespace-scope template, not a lambda, because the gate needs its two instances' addresses.
+// VIEW_OFFSET and STRIDE place each view in update.descriptors. A push whose views are all 0 or settled by the filter
+// is the body's "no action" (each GetResourceViewClone returns no clone without the lock); the first other view tail
+// calls the body, which reads everything again: nothing from the scan is carried over. The gate saw view_filter_reading
+// true.
 template <size_t VIEW_OFFSET, size_t STRIDE>
 __declspec(noinline) inline void ScanPushDescriptors(
     reshade::api::command_list* cmd_list,
@@ -3352,7 +3353,9 @@ __declspec(noinline) inline void ScanPushDescriptors(
     const auto& view =
         *reinterpret_cast<const reshade::api::resource_view*>(descriptors + (size_t{index} * STRIDE) + VIEW_OFFSET);
     if (view.handle == 0u
-        || utils::resource::ReadViewFilter(view.handle) == utils::resource::ViewFilterAnswer::SETTLED) continue;
+        || utils::resource::ReadViewFilter(view.handle) == utils::resource::ViewFilterAnswer::SETTLED) {
+      continue;
+    }
     return UpgradePushDescriptors(cmd_list, stages, layout, layout_param, update);
   }
 }

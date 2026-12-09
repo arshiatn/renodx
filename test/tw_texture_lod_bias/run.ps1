@@ -5,7 +5,8 @@
 # -Configuration Debug: /Od /MTd (std::array's bounds checks on). -Mutants: after the tree's test, part 3 alone on each arm,
 # each its own build and process with the arm's copy of texture_lod_bias.hpp first on the include path: -Base <git ref>
 # (the change's parent: must equal the oracle, 0 differing cases) and the mutants MU-F1a..d of the tree's header (each
-# must differ in at least one case; a process that ends without its GATE line is killed too). -OutDir: where the exes go.
+# must differ in exactly its enumerated cases, 8 / 6 / 6 / 4, of the table's 1,920; without its GATE line only Debug's
+# bounds-check fail fast counts as killed). -OutDir: where the exes go.
 param([ValidateSet('x86', 'amd64')][string]$Architecture = 'x86', [string]$Lock = '', [switch]$Warp, [switch]$NoLock,
   [ValidateSet('Release', 'Debug')][string]$Configuration = 'Release', [switch]$Mutants, [string]$Base = '', [string]$OutDir = '')
 $ErrorActionPreference = 'Stop'

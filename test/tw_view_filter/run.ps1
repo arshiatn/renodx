@@ -40,6 +40,8 @@ function Build-Test([string]$folder, [string]$first) {
 }
 Build-Test $testBuild $Root
 $exe = Join-Path $testBuild "view_filter_$Architecture.exe"
+# The tree's push logs from an earlier run never reach the cross-build compare below.
+Remove-Item -LiteralPath (Join-Path $testBuild 'push_oracle.log'), (Join-Path $testBuild 'push_candidate.log') -ErrorAction SilentlyContinue
 if ($Part) {
   & $exe --part $Part
 } else {
@@ -52,7 +54,7 @@ if (-not $Mutants) { exit 0 }
 $utils = 'src/utils'
 $arms = [ordered]@{}
 if ($Base) { $arms['base'] = @() }
-$scanTest = "if (view.handle == 0u`n        || utils::resource::ReadViewFilter(view.handle) == utils::resource::ViewFilterAnswer::SETTLED) continue;"
+$scanTest = "if (view.handle == 0u`n        || utils::resource::ReadViewFilter(view.handle) == utils::resource::ViewFilterAnswer::SETTLED) {"
 $scanAt = '// The view filter''s pre-scan'
 # A settle test with one defect, inserted before the scan: phase / check / bit / OFF ignored. An edit's text must be in
 # the header exactly once, or (a leading '*') at least once: every occurrence.
@@ -69,13 +71,13 @@ inline bool MutantSettled(uint64_t handle) {
 
 '@
 $mutantEdits = [ordered]@{
-  'MU-F2a' = @(@($scanAt, ($settled -replace 'MUTANT_RULE', 'on && bit_clear && check_off') + $scanAt), @($scanTest, 'if (view.handle == 0u || MutantSettled(view.handle)) continue;'))
-  'MU-F2b' = @(@($scanAt, ($settled -replace 'MUTANT_RULE', 'on && bit_clear && phase_off') + $scanAt), @($scanTest, 'if (view.handle == 0u || MutantSettled(view.handle)) continue;'))
-  'MU-F2c' = @(@($scanAt, ($settled -replace 'MUTANT_RULE', 'on && phase_off && check_off') + $scanAt), @($scanTest, 'if (view.handle == 0u || MutantSettled(view.handle)) continue;'))
+  'MU-F2a' = @(@($scanAt, ($settled -replace 'MUTANT_RULE', 'on && bit_clear && check_off') + $scanAt), @($scanTest, 'if (view.handle == 0u || MutantSettled(view.handle)) {'))
+  'MU-F2b' = @(@($scanAt, ($settled -replace 'MUTANT_RULE', 'on && bit_clear && phase_off') + $scanAt), @($scanTest, 'if (view.handle == 0u || MutantSettled(view.handle)) {'))
+  'MU-F2c' = @(@($scanAt, ($settled -replace 'MUTANT_RULE', 'on && phase_off && check_off') + $scanAt), @($scanTest, 'if (view.handle == 0u || MutantSettled(view.handle)) {'))
   'MU-F2d' = @(, @('*if (utils::resource::view_filter_reading.load(std::memory_order_acquire)) {', 'if (false) {'))
   'MU-F2e' = @(, @('ScanPushDescriptors<offsetof(reshade::api::sampler_with_resource_view, view),', 'ScanPushDescriptors<0u,'))
-  'MU-F2f' = @(, @($scanTest, 'if (view.handle == 0u) return; if (utils::resource::ReadViewFilter(view.handle) == utils::resource::ViewFilterAnswer::SETTLED) continue;'))
-  'MU-F2g' = @(@($scanAt, ($settled -replace 'MUTANT_RULE', 'bit_clear && phase_off && check_off') + $scanAt), @($scanTest, 'if (view.handle == 0u || MutantSettled(view.handle)) continue;'))
+  'MU-F2f' = @(, @($scanTest, 'if (view.handle == 0u) return; if (utils::resource::ReadViewFilter(view.handle) == utils::resource::ViewFilterAnswer::SETTLED) {'))
+  'MU-F2g' = @(@($scanAt, ($settled -replace 'MUTANT_RULE', 'bit_clear && phase_off && check_off') + $scanAt), @($scanTest, 'if (view.handle == 0u || MutantSettled(view.handle)) {'))
   'MU-F2h' = @(, @('return UpgradePushDescriptors(cmd_list, stages, layout, layout_param, update);', 'return UpgradePushDescriptors(cmd_list, stages, {0u}, layout_param, update);'))
 }
 # MU-F2a / b / c / g change the settle rule, which is NDEBUG only: Release arms (in Debug the tree never settles, so any
@@ -142,7 +144,7 @@ foreach ($name in $arms.Keys) {
       $afterBar = { param($path) [System.IO.File]::ReadAllLines($path) | ForEach-Object { $_.Substring($_.IndexOf(' | ')) } }
       $treeAfter = & $afterBar $treeLogs[1]
       $baseAfter = & $afterBar $baseLogs[1]
-      $candidateSame = ($treeAfter.Count -eq $baseAfter.Count) -and -not (Compare-Object $treeAfter $baseAfter -SyncWindow 0)
+      $candidateSame = ($treeAfter.Count -eq $baseAfter.Count) -and -not (Compare-Object $treeAfter $baseAfter -SyncWindow 0 -CaseSensitive)
       $results += "$Architecture $Configuration cross-build: oracle logs $(if ($oracleSame) { 'identical' } else { 'DIFFER' }), the gates' pushes after the bar $(if ($candidateSame) { "identical ($($treeAfter.Count) lines)" } else { 'DIFFER' })"
       if (-not ($oracleSame -and $candidateSame)) { $failed += 'cross-build' }
     }

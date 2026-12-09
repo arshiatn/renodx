@@ -32,7 +32,10 @@ struct Device : device {
   std::unordered_map<uint64_t, uint64_t> views;  // view -> resource
 
   uint64_t Fresh() { return base + 0x100000u + ((next.fetch_add(1u) + 1u) << 4u); }
-  void SetView(uint64_t view, uint64_t resource) {
+  // Virtual: `views` belongs to the module that made the device, so its nodes come from that module's CRT heap even
+  // when the partner DLL (its own /MT CRT) calls this (an inline call allocated them in the partner's heap, and the
+  // owner freed them in its own: the Debug heap's __acrt_first_block reports).
+  virtual void SetView(uint64_t view, uint64_t resource) {
     const std::unique_lock lock(mutex);
     views[view] = resource;
   }
