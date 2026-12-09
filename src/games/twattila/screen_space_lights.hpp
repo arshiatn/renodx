@@ -231,6 +231,7 @@ inline bool OnLightDraw(ID3D11DeviceContext* native, const Instances& instances)
         pass_dump::Value("sss.frame", runtime.frame);
         pass_dump::Value("sss.lights_current", lights.current);
         pass_dump::Value("sss.lights_last_bytes", lights.bytes[last]);
+        pass_dump::Value("sss.lights_last_complete", lights.complete[last]);
         pass_dump::Resource(native, "sss.lights_instances", lights.instances[last].Get());
         pass_dump::Resource(native, "sss.lights_camera", lights.camera.Get());
         pass_dump::Resource(native, "sss.settings", objects.settings.Get());
