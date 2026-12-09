@@ -1885,6 +1885,8 @@
 
 - 12-09 22:55 coord: c9akey DONE (c9a_1209 0007405be: ContactPrefetchPartsArm ini test key, gate 0 / 0, key read = the only code change; CPAIR row text ready, a tie passes, +1 start). Single agent now: rcfxs_1209 (Sonnet High blind re-check of c9afx + c9akey + c12bfx). Then R-907A reviews; Fable lanes after 00:00.
 
+- 12-09 22:58 coord: ATN: after rcfxs_1209 NO new subagents until he says (memory feedback_keep_going_usage_limit). Start list saved in R-1542 (R-907A reviews, c10 + Fable resumes, train phase 4, ... b11). Scripts / GPU chain may still run; nothing queued.
+
 ## Working with ATN
 - Very short answers, short code comments. Deliver changed files as a zip in `C:\Users\arshi\Downloads` (game folder
   at the zip root). Never push upstream. ATN tests in game and sends `ReShade.log` (next to `Ryse.exe`).
