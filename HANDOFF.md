@@ -1763,6 +1763,8 @@
 
 - 12-09 08:40 (true clock) coord: R-1642 root cause = R-721 (the bad-list switch stopped making an invalid call); fix dbgmsg_1209 8147116aa (refused 0-byte resource -> #597, WARP-proven); 4K proof running; then cherry-pick to w9u2_1208 + R-825 D / C2 re-run. Worktree D:\RenoDX_wt\dbgmsg_1209 has junctions (delete links first).
 
+- 12-09 08:50 (true clock) coord: R-1547 Sonnet re-check CLOSED (Opus pending; SHOULDs in brief_carries). R-1558 Opus re-check FIX FIRST 6 MUST (output biased with multi-candidate reservoirs) + Sonnet 1 MUST -> fix 2 (Opus xHigh), then Fable. R-1641 closed: today's Own ReSTIR is a plain mean over met candidates (no bias of that kind).
+
 ## Working with ATN
 - Very short answers, short code comments. Deliver changed files as a zip in `C:\Users\arshi\Downloads` (game folder
   at the zip root). Never push upstream. ATN tests in game and sends `ReShade.log` (next to `Ryse.exe`).
