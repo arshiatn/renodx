@@ -1155,27 +1155,32 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
       }
       // With a wrong original the gate alone is not enough (the hook passes calls on through that original): the
       // game's bytes go back over the hook and the game's own lookup runs. No thread is in it: no game code has run.
-      if (why[0] != '\0'
-          && (api->patch(lookup.address, memo_site_bytes[fatigue_memo::ENTRY_LOOKUP].data(), lookup.bytes.data(),
-                         fatigue_memo::ENTRY_BYTES)
-                  == 0
-              || std::memcmp(reinterpret_cast<const void*>(uintptr_t{lookup.address}), lookup.bytes.data(),
-                             fatigue_memo::ENTRY_BYTES)
-                     != 0)) {
-        loader->log("renodx_attila64: fatigue memo: site %s %#x: its bytes could not be put back", lookup.word,
-                    lookup.address);
+      if (why[0] != '\0') {
+        const bool put_back = api->patch(lookup.address, memo_site_bytes[fatigue_memo::ENTRY_LOOKUP].data(),
+                                         lookup.bytes.data(), fatigue_memo::ENTRY_BYTES)
+                                  != 0
+                              && std::memcmp(reinterpret_cast<const void*>(uintptr_t{lookup.address}),
+                                             lookup.bytes.data(), fatigue_memo::ENTRY_BYTES)
+                                     == 0;
+        if (!put_back) {
+          loader->log(
+              "renodx_attila64: fatigue memo: site %s %#x: its bytes could not be put back, lookups go "
+              "through an original that failed its probe",
+              lookup.word, lookup.address);
+        }
       }
     }
     if (why[0] == '\0') {
       fatigue_memo::state.on.store(true);
       // Where the lookup's hook block and handler are, for a profiler's samples, and what is left of the loader's
       // page behind that block: the page is one piece at an allocation's start, handed out front to back
-      // (loader_api.h), so anything else reads as unknown.
+      // (loader_api.h), and the block starts at the original the loader returned (as in 1.3.28), so anything else
+      // reads as unknown.
       const auto hook_block = reinterpret_cast<uintptr_t>(fatigue_memo::state.originals[fatigue_memo::ENTRY_LOOKUP]);
-      SYSTEM_INFO system = {};
-      GetSystemInfo(&system);
+      SYSTEM_INFO system_info = {};
+      GetSystemInfo(&system_info);
       const uintptr_t page_used =
-          (hook_block + LOADER_HOOK_BYTES) - (hook_block & ~(uintptr_t{system.dwAllocationGranularity} - 1));
+          (hook_block + LOADER_HOOK_BYTES) - (hook_block & ~(uintptr_t{system_info.dwAllocationGranularity} - 1));
       char page_left[24] = "unknown";
       if (page_used <= LOADER_PAGE_BYTES) {
         std::snprintf(page_left, sizeof(page_left), "%zu", LOADER_PAGE_BYTES - page_used);

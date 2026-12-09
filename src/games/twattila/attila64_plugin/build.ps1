@@ -8,8 +8,8 @@
 # battle_step_test and node_clears_test with the DLL, battle_core_test, model_lods_test, trampoline_test,
 # effect_guard_test, hand_over_test, list_warm_test and sound_guard_test on their own; elf_sites_test, game_code_test,
 # fatigue_memo_test and the game-file parts of battle_step_test and node_clears_test with -Elf <the game's Linux
-# executable>; without
-# it, with a path that cannot be opened, or with the game's address range taken, those are SKIPPED and say so in the
+# executable>; without it, with a path that cannot be opened, or with the game's address range taken, those are
+# SKIPPED and say so in the
 # last line); the exit code is the number of failures. -Bench has game_code_test
 # time its code instead of its long runs (every input of the half and of each of the sprite rows' lanes, about 15
 # minutes on four threads): a -Bench run is no gate.
@@ -184,6 +184,17 @@ $sqrt_step = $main_text.IndexOf('// The last write of ROW_GAME_CODE: no later st
 if ($sqrt_step -lt 0 -or $main_text.IndexOf('rows_refused |= RowBit(ROW_GAME_CODE)', $sqrt_step) -ge 0 `
     -or $main_text.IndexOf('rows_refused |= RowBit(ROW_GAME_CODE)') -lt 0) {
   'FAIL: main.cpp refuses the game code row behind its square root step (or the step''s comment is gone)'
+  $failures += 1
+}
+# memo-last-taker: the fatigue memo's step is the last taker of the loader's page in init (main.cpp: a full page then
+# costs only the memo, and its on line's bytes left are the page's). From the step's comment to the block's READY
+# store: its own hook call and no other request. A step that lands in front of the comment keeps this true.
+$memo_step = $main_text.IndexOf('// The fatigue memo (fatigue_memo.hpp), a piece of its own behind the game code row')
+$memo_end = if ($memo_step -ge 0) { $main_text.IndexOf('block.status.store(STATUS_READY', $memo_step) } else { -1 }
+$memo_text = if ($memo_end -ge 0) { $main_text.Substring($memo_step, $memo_end - $memo_step) } else { '' }
+if ($memo_end -lt 0 -or ([regex]::Matches($memo_text, 'api->hook\(')).Count -ne 1 `
+    -or $memo_text -match 'code_near_game\(|Install\(\*api') {
+  'FAIL: memo-last-taker: main.cpp takes loader memory behind the fatigue memo''s step (or the step''s comment is gone)'
   $failures += 1
 }
 # The tests on the game file exit with 77 when they did not run (tests\fake_loader.hpp EXIT_SKIPPED).

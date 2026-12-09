@@ -28,8 +28,9 @@
 // keeps what it said) and the databases' free (its handler ends the memo's generation before the game frees anything).
 // The memo never works out a match itself, and it stores nothing for a key outside its slots, a table it has not
 // adopted, or a pointer that does not fit in 48 bits: those calls are the game's function alone.
-// The memo is identical for every order of calls in which no lookup is in flight across the free. A lookup whose
-// caller fetched the table before the free and whose handler runs after it is the game's own use of freed memory.
+// The memo is identical for every order of calls in which no lookup runs while the game's free runs (from its hook
+// to its end): the game frees its tables only at its start, before any battle, and at its exit. A lookup inside that
+// span, or one whose caller fetched the table before it, is the game's own use of freed memory.
 namespace twattila::attila64_plugin::fatigue_memo {
 
 // The keys the memo holds: the game asks for fatigue 0..6 and the stats 0, 6, 9 and 24 (read from its callers).
@@ -40,18 +41,21 @@ inline constexpr uint32_t POINTER_BITS = 48;
 inline constexpr uint64_t POINTER_MASK = (uint64_t{1} << POINTER_BITS) - 1;
 inline constexpr uint64_t LAST_GENERATION = 0xffff;
 
-// The game's two functions (they throw nothing: the lookup is a leaf without a call; the free is entered by a tail
-// call, so no frame of ours is under it).
+// The game's two functions. The lookup throws nothing (a leaf without a call); the free runs after a tail call, so
+// no frame of ours is under it.
 using LookupFn = const void*(ATTILA64_GAME_CALL*)(const void* table, uint32_t fatigue, uint32_t stat) noexcept;
 using TablesFreeFn = void(ATTILA64_GAME_CALL*)(void* databases) noexcept;
 
 // The third stated exception to one lock per logical state (the others: hooks.hpp CallbackScope and the scales,
-// plugin_block.h): the lookup runs per entity on the game's threads, and a shared lock's two interlocked operations
-// cost what the memo saves (fatigue_memo_test's timing has the three numbers). The invariant that stands in for the
-// lock: a slot tagged g was computed by the game's lookup over the table adopted in g, and the free's hook ends g
-// before the game frees that table. A slot's tag and pointer are one aligned word, so no reader sees half of one;
-// every fill of a slot within one generation stores the same word. Version tags against a reused address: R. K.
-// Treiber, IBM RJ 5118, 1986. Every access uses the default memory order.
+// plugin_block.h), pending its timing: the lookup runs per entity on the game's threads, and a shared lock adds two
+// interlocked operations to each call. Whether that cost matters is not measured yet: fatigue_memo_test -bench
+// times the game's lookup, this form and a locked one, and when the locked one meets the bar written there, the
+// lock is used and this exception goes. The invariant that stands in for the lock: a slot tagged g was computed by
+// the game's lookup over the table adopted in g, the free's hook ends g before the game frees that table, and no
+// lookup runs from that hook to the free's end (the game's own lifecycle, above). A slot's tag and pointer are one
+// aligned word, so no reader sees half of one; every fill of a slot within one generation stores the same word.
+// Version tags against a reused address: R. K. Treiber, IBM RJ 5118, 1986. Every access uses the default memory
+// order.
 // One struct of whole cache lines, so no other plugin data that is written shares a line with it. The slots are
 // stat-major: each stat's eight fatigue levels are one line.
 struct alignas(64) State {
@@ -126,7 +130,9 @@ static ATTILA64_GAME_CALL const void* LookupEntry(const void* table, uint32_t fa
 }
 
 // No gate: always the next generation without a table and every slot empty, before the game frees anything. The
-// game's free runs on its main thread only (its start and its exit), so the load and the store are one writer's.
+// game's free runs on its main thread only (its start and its exit), so no second free writes between the load and
+// the store. The owner's other writer is an adoption's compare-exchange: an adoption that races the free is lost,
+// and its fills carry the ended generation.
 static ATTILA64_GAME_CALL void TablesFreeEntry(void* databases) {
   const uint64_t generation = state.owner.load() >> POINTER_BITS;
   state.owner.store(((generation == LAST_GENERATION) ? 1 : (generation + 1)) << POINTER_BITS);
@@ -137,11 +143,8 @@ static ATTILA64_GAME_CALL void TablesFreeEntry(void* databases) {
 }
 
 // Each site's hook, by EntryLabel.
-static const std::array<void*, ENTRY_COUNT> HOOKS = [] {
-  std::array<void*, ENTRY_COUNT> hooks = {};
-  hooks[ENTRY_TABLES_FREE] = reinterpret_cast<void*>(&TablesFreeEntry);
-  hooks[ENTRY_LOOKUP] = reinterpret_cast<void*>(&LookupEntry);
-  return hooks;
-}();
+static_assert(ENTRY_TABLES_FREE == 0 && ENTRY_LOOKUP == 1);
+static const std::array<void*, ENTRY_COUNT> HOOKS = {reinterpret_cast<void*>(&TablesFreeEntry),
+                                                     reinterpret_cast<void*>(&LookupEntry)};
 
 }  // namespace twattila::attila64_plugin::fatigue_memo
