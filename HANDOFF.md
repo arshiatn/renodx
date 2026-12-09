@@ -1809,6 +1809,8 @@
 
 - 12-09 09:56 coord: pools designs CLOSED by both re-checks (0 MUST) -> final text + tool pass, no further re-check; c8 has the CL-1 notes (fallback link line, PDB not reproducible). R-1558 FIX3 READY (linear output, R-1645 in) -> Opus + Sonnet re-check. gop runner fixed (panned rows), chain_gop re-queued.
 
+- 12-09 09:58 coord: GPUD census tool installed (tools\tw\gpud_census.py e5b5b64a, 96 / 96). U2 replayed onto the nrdfix hab: gu2_rb_1209 dfaa5e757 (sun move redone, W0 PASS) -> smoke queued in the GPU chain, then push + M6-U2.
+
 ## Working with ATN
 - Very short answers, short code comments. Deliver changed files as a zip in `C:\Users\arshi\Downloads` (game folder
   at the zip root). Never push upstream. ATN tests in game and sends `ReShade.log` (next to `Ryse.exe`).
