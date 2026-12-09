@@ -1893,6 +1893,8 @@
 
 - 12-09 23:37 coord: rv907s (Sonnet) APPROVES R-907 part A: 0 MUST, 2 SHOULD (run.ps1 KILLED on a build fail + Kills names unchecked; R11G11B10 readout steps vs the 10.6 bars). ATN 23:30: 2 extra Fable reviews (rvnrdf nrdlook merge, rvu2f U2 re-merge) used the last weekly Fable 1 % and stopped at the limit with nothing written; resume both by SendMessage after 00:00. rv907o (Opus) still running.
 
+- 12-09 23:47 coord: rv907o (Opus xHigh) APPROVES R-907 part A (0 MUST, 2 SHOULD: readout precision = Sonnet S2, design 10.13 note) and c9akey (0 / 0 / 2 NIT). r907fx_1209 (Opus High) fix round started (brief_r907fx_1209.md); then the coord queues g1_r907fx_job.ps1 + a short delta re-check. Fable reviews resume 00:02; c10 next.
+
 ## Working with ATN
 - Very short answers, short code comments. Deliver changed files as a zip in `C:\Users\arshi\Downloads` (game folder
   at the zip root). Never push upstream. ATN tests in game and sends `ReShade.log` (next to `Ryse.exe`).
